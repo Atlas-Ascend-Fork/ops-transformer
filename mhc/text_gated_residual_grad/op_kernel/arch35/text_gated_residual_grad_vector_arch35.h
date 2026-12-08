@@ -18,13 +18,17 @@
 #include "../text_gated_residual_grad_constants.h"
 
 #include <type_traits>
+#include "../text_gated_residual_grad_epilogue_tile.h"
 
 #include "kernel_operator.h"
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-#include "reg_compute/kernel_reg_compute_intf.h"
+#include "text_gated_residual_grad_epilogue_register.h"
 #endif
 #include "text_gated_residual_grad_pipeline_arch35.h"
 #include "text_gated_residual_grad_tiling_data_arch35.h"
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
+#include "../arch22/text_gated_residual_grad_catlass_pack.h"
+#endif
 
 namespace TextGatedResidualGrad {
 
@@ -32,22 +36,33 @@ using namespace AscendC;
 
 // DataCopyExtParams uses an architecture-dependent stride type.
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-// A5 reads packed directly as ColumnMajor and reserves no transpose scratch.
 using HcGradCopyStride = int64_t;
-constexpr uint64_t HC_GRAD_FIXED_VECTOR_BYTES = HC_GRAD_SIGMOID_SCRATCH;
 #else
 using HcGradCopyStride = uint32_t;
-constexpr uint64_t HC_GRAD_FIXED_VECTOR_BYTES = HC_GRAD_TRANSPOSE_SCRATCH + HC_GRAD_SIGMOID_SCRATCH;
+#endif
+
+// Keep the large 950 epilogue stages shared by the token and chunk schedulers.
+// All low-level tiles remain inline within their owning stage.
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+#define HC_GRAD_VECTOR_STAGE __aicore__ __attribute__((noinline))
+#else
+#define HC_GRAD_VECTOR_STAGE __aicore__ inline
 #endif
 
 template <typename D_T, int HAS_GAMMA>
 class HcGradVector {
+    static constexpr uint32_t REDUCTION_SLOT_BYTES =
+        HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2 ? HC_GRAD_A2_REDUCTION_SLOT_BYTES : HC_GRAD_DATA_BLOCK_BYTES;
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+    using RegisterTiles = GradientRegisterTiles<D_T>;
+#endif
 public:
     __aicore__ inline void Init(GM_ADDR gradMixed, GM_ADDR x, GM_ADDR wDown, GM_ADDR wUp, GM_ADDR invRms,
                                 GM_ADDR downPreAct, GM_ADDR up, GM_ADDR gradInject, GM_ADDR wGate, GM_ADDR gamma,
                                 GM_ADDR inject, GM_ADDR dx, GM_ADDR dwDown, GM_ADDR dwUp, GM_ADDR dwGate,
                                 GM_ADDR dgamma, GM_ADDR workspace, const HcGradWorkspaceLayout& layout,
-                                const TextGatedResidualGradTilingDataArch35* tilingData, TPipe* pipe)
+                                const TextGatedResidualGradTilingDataArch35* tilingData,
+                                const Catlass::Arch::LocalTensorBufferBase& scratch)
     {
         gmGradMixed_ = gradMixed;
         gmGradInject_ = gradInject;
@@ -71,7 +86,7 @@ public:
         gmDwGate_ = Pointer(layout_.dwGateAccum);
         taskRows_ = static_cast<uint32_t>(tilingData->taskRows);
 #if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A5
-        directWeights_ = tilingData->taskCount == 1 && tilingData->nnMatmul == 0;
+        directWeights_ = tilingData->directWeightOutput != 0;
 #endif
         recomputeDirect_ = (HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A5 || HAS_GAMMA) && tilingData->recomputeDirect != 0;
 #if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A2 && HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A5
@@ -88,10 +103,20 @@ public:
         hasGate_ = static_cast<uint32_t>(tilingData->hasGate);
         g56Rows_ = layout_.g56Rows;
         gateRows_ = layout_.gateRows;
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
+        xnPanelRows_ = tilingData->xnPanelRows;
+        if (tilingData->weightPackOffset != 0U) {
+            const auto plan =
+                BuildHcGradA2WeightNzLayout(tilingData->weightPackOffset, tilingData->fullBatchRows, c_, r_, d_);
+            actPanel_ = Pointer(plan.act);
+            gradientPanel_ = Pointer(plan.packed);
+        }
+#endif
         InitBufferLayout(tilingData);
         aivId_ = GetBlockIdx();
         aivNum_ = static_cast<uint32_t>(tilingData->aivNum);
-        InitGammaBuffers(pipe);
+        ub_.buffer = &scratch;
+        InitGammaBuffers();
     }
 
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
@@ -109,53 +134,41 @@ public:
         if (hasGate_ == 0 || d_ == 0U || r_ == 0U) {
             return;
         }
-        GM_ADDR dst = Pointer(layout_.wConcat);
-        const uint32_t totalRows = r_ + c_;
-        const uint32_t chunk = (bufCount_ < HC_GRAD_WEIGHT_COPY_CHUNK) ? bufCount_ : HC_GRAD_WEIGHT_COPY_CHUNK;
-        auto buf = HalfBuf(HC_GRAD_HALF_INPUT, chunk);
-        for (uint32_t row = aivId_; row < totalRows; row += aivNum_) {
-            const bool isGate = row >= r_;
-            GM_ADDR src = isGate ? gmWGate_ : gmWDown_;
-            const uint64_t srcRow = isGate ? static_cast<uint64_t>(row - r_) : static_cast<uint64_t>(row);
-            for (uint32_t off = 0; off < d_; off += chunk) {
-                const uint32_t n = (d_ - off < chunk) ? (d_ - off) : chunk;
-                CopyIn<D_T>(src, srcRow * d_ + off, buf, n);
-                CopyOut<D_T>(dst, static_cast<uint64_t>(row) * d_ + off, buf, n);
-            }
-        }
+        auto destination = Pointer(layout_.wConcat);
+        const uint64_t down = static_cast<uint64_t>(r_) * d_;
+        CopyWeightMatrix(destination, gmWDown_, down);
+        CopyWeightMatrix(destination + down * sizeof(D_T), gmWGate_, static_cast<uint64_t>(c_) * d_);
     }
 
-    __aicore__ inline void Prepare()
+    __aicore__ inline void ZeroEmptyOutputs()
     {
-        // V3 initializes each packed row, including gate padding, on its owning AIV.
-        if (taskCount_ == 0U) {
-            ZeroRangeT<D_T>(gmDwDownOutput_, static_cast<uint64_t>(r_) * d_);
-            ZeroRangeT<D_T>(gmDwUpOutput_, static_cast<uint64_t>(d_) * r_);
-            if (hasGate_ != 0) {
-                ZeroRangeT<D_T>(gmDwGateOutput_, static_cast<uint64_t>(c_) * d_);
-            }
+        ZeroRangeT<D_T>(gmDwDownOutput_, static_cast<uint64_t>(r_) * d_);
+        ZeroRangeT<D_T>(gmDwUpOutput_, static_cast<uint64_t>(d_) * r_);
+        if (hasGate_ != 0) {
+            ZeroRangeT<D_T>(gmDwGateOutput_, static_cast<uint64_t>(c_) * d_);
         }
         if constexpr (HAS_GAMMA) {
             ZeroRangeT<float>(gmDgamma_, static_cast<uint64_t>(c_) * h_);
         }
     }
 
-    __aicore__ inline void StoreWeightGradients()
+    __aicore__ inline void StoreUpGradient()
+    {
+        CastWeightGradient(gmDwUp_, gmDwUpOutput_, static_cast<uint64_t>(d_) * r_);
+    }
+
+    __aicore__ inline void StoreDownAndGateGradients()
     {
         CastWeightGradient(gmDwDown_, gmDwDownOutput_, static_cast<uint64_t>(r_) * d_);
-        CastWeightGradient(gmDwUp_, gmDwUpOutput_, static_cast<uint64_t>(d_) * r_);
         if (hasGate_ != 0U) {
             CastWeightGradient(gmDwGate_, gmDwGateOutput_, static_cast<uint64_t>(c_) * d_);
         }
     }
 
-    __aicore__ inline void CopyFullWeightGradients(bool accumulate = false)
+    __aicore__ inline void StoreWeightGradients()
     {
-        // Copy or accumulate one complete chunk result into the fixed FP32 workspaces.
-        CopyWeightRows(gmDwDown_, 0U, static_cast<uint64_t>(r_) * d_, accumulate);
-        if (hasGate_ != 0U) {
-            CopyWeightRows(gmDwGate_, layout_.dwGateRowElems, static_cast<uint64_t>(c_) * d_, accumulate);
-        }
+        StoreUpGradient();
+        StoreDownAndGateGradients();
     }
 
     // Each core caches H gamma elements for its channel and reloads them only when the channel changes.
@@ -195,17 +208,27 @@ public:
         taskCount_ = taskCount;
     }
 
-    __aicore__ inline TBuf<TPosition::VECCALC>& NnScratch()
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
+    __aicore__ inline void StoreProjectionPanel(GM_ADDR target, uint32_t first, uint32_t rows,
+                                                const LocalTensor<D_T>& values)
     {
-        PipeBarrier<PIPE_ALL>();
-        return ub_;
+        // Each burst stores the next 16 feature columns of one token. The
+        // row stride in GM jumps to the same token in the next feature panel.
+        constexpr uint32_t width = HC_GRAD_GATE_ALIGN;
+        for (uint32_t i = 0U; i < rows; ++i) {
+            GradientTileCopy<D_T>::Store(target, static_cast<uint64_t>(first + i) * width, values[i * r_], r_ / width,
+                                         width, n_ * width);
+        }
     }
 
-    __aicore__ inline void FinishNnScratch()
+    __aicore__ inline void PackCubeOperand(GM_ADDR dst, GM_ADDR src, uint32_t rows, uint32_t cols, uint32_t stride)
     {
         PipeBarrier<PIPE_ALL>();
+        PackProjectionRows<D_T>(dst, src, rows, cols, stride, ub_.GetWithOffset<D_T>(ubBytes_ / sizeof(D_T), 0), aivId_,
+                                aivNum_);
         gammaCachedCh_ = -1;
     }
+#endif
 
     __aicore__ inline bool TryProcessV3FullBatch()
     {
@@ -244,10 +267,10 @@ public:
     }
 #endif
 
-    __aicore__ inline void ResumeDgammaAfterNn(bool hasPreviousChunk)
+    __aicore__ inline void RestoreDgamma(bool hasPreviousChunk)
     {
         if constexpr (HAS_GAMMA) {
-            // V1 and NN borrow UB. Each AIV restores its own sum and Kahan compensation.
+            // V1 reuses this UB region. Each AIV restores its own sum and Kahan compensation.
             if (hasPreviousChunk) {
                 TransferDgammaPartial<true>();
             } else {
@@ -259,8 +282,7 @@ public:
 #if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A5
     __aicore__ inline bool CanUseFullV1Slabs() const
     {
-        return h_ == 2560U && c_ == 4U && r_ == 320U && aivNum_ >= c_ && aivNum_ % c_ == 0U &&
-               ubBytes_ >= FullV1RequiredBytes();
+        return h_ == 2560U && c_ == 4U && r_ == 320U && aivNum_ >= c_ && ubBytes_ >= FullV1RequiredBytes();
     }
 #endif
 
@@ -302,8 +324,8 @@ public:
     {
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
         const uint32_t channel = aivId_ % c_;
-        const uint32_t lanes = aivNum_ / c_;
-        const uint32_t rowsPerLane = (rows + lanes - 1U) / lanes;
+        const uint32_t laneCount = (aivNum_ - 1U - channel) / c_ + 1U;
+        const uint32_t rowsPerLane = (rows + laneCount - 1U) / laneCount;
         const uint32_t begin = (aivId_ / c_) * rowsPerLane;
         if (begin < rows) {
             const uint32_t end = (rows - begin < rowsPerLane) ? rows : begin + rowsPerLane;
@@ -316,7 +338,7 @@ public:
 #endif
     }
 
-    __aicore__ inline void ProcessFullV6()
+    HC_GRAD_VECTOR_STAGE void ProcessFullV6()
     {
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2 || HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
         if constexpr (HAS_GAMMA) {
@@ -423,19 +445,27 @@ public:
     }
 
 private:
+    __aicore__ inline void CopyWeightMatrix(GM_ADDR dst, GM_ADDR src, uint64_t elements)
+    {
+        const uint32_t capacity = bufCount_;
+        auto scratch = HalfBuf(HC_GRAD_HALF_INPUT, capacity);
+        const uint64_t step = static_cast<uint64_t>(aivNum_) * capacity;
+        PipeBarrier<PIPE_ALL>();
+        for (uint64_t offset = static_cast<uint64_t>(aivId_) * capacity; offset < elements; offset += step) {
+            const uint32_t count = static_cast<uint32_t>(AscendC::Std::min<uint64_t>(capacity, elements - offset));
+            GradientTileCopy<D_T>::Load(scratch, src, offset, 1U, count, count);
+            SetFlag<HardEvent::MTE2_MTE3>(HC_GRAD_VECTOR_EVENT);
+            WaitFlag<HardEvent::MTE2_MTE3>(HC_GRAD_VECTOR_EVENT);
+            GradientTileCopy<D_T>::Store(dst, offset, scratch, 1U, count, count);
+            SetFlag<HardEvent::MTE3_MTE2>(HC_GRAD_VECTOR_EVENT);
+            WaitFlag<HardEvent::MTE3_MTE2>(HC_GRAD_VECTOR_EVENT);
+        }
+    }
+
     __aicore__ inline void CastWeightGradient(GM_ADDR src, GM_ADDR dst, uint64_t count)
     {
-        // Reuse the serial scratch after the pipeline drains; no additional UB is required.
-        const uint32_t chunk = bufCount_ < HC_GRAD_WEIGHT_COPY_CHUNK ? bufCount_ : HC_GRAD_WEIGHT_COPY_CHUNK;
-        auto accum = FloatBuf(HC_GRAD_SCRATCH_BASE, chunk);
-        auto output = HalfBuf(HC_GRAD_HALF_INPUT, chunk);
-        const uint64_t stride = static_cast<uint64_t>(aivNum_) * chunk;
-        for (uint64_t offset = static_cast<uint64_t>(aivId_) * chunk; offset < count; offset += stride) {
-            const uint32_t current = count - offset < chunk ? static_cast<uint32_t>(count - offset) : chunk;
-            CopyIn<float>(src, offset, accum, current);
-            Cast(output, accum, RoundMode::CAST_RINT, current);
-            CopyOut<D_T>(dst, offset, output, current);
-        }
+        PipeBarrier<PIPE_ALL>();
+        GradientStoreWeights<D_T>{}(src, dst, count, ub_, ubBytes_, aivId_, aivNum_);
     }
 
     __aicore__ inline void InitBufferLayout(const TextGatedResidualGradTilingDataArch35* tilingData)
@@ -473,13 +503,24 @@ private:
         // Each stage stores rowBlock*C FP32 inv_rms values in a 32-byte-aligned segment.
         invStride_ = ((rowBlock_ * c_ * static_cast<uint32_t>(sizeof(float))) + HC_GRAD_DATA_BLOCK_MASK) &
                      ~HC_GRAD_DATA_BLOCK_MASK;
+        // Preserve the row-block budget and the inv_rms DMA offsets on A2/A3.
         scalarBytes_ = HC_GRAD_SCALAR_SLOTS * rowBlock_ * HC_GRAD_DATA_BLOCK_BYTES;
     }
 
-    __aicore__ inline void InitGammaBuffers(TPipe* pipe)
+    __aicore__ inline uint32_t ReservedTailBytes() const
+    {
+        if constexpr (HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2) {
+            const uint32_t bytes = HC_GRAD_SCALAR_SLOTS * rowBlock_ * REDUCTION_SLOT_BYTES;
+            return bytes > HC_GRAD_TRANSPOSE_SCRATCH ? bytes : HC_GRAD_TRANSPOSE_SCRATCH;
+        }
+        return 0U;
+    }
+
+    __aicore__ inline void InitGammaBuffers()
     {
         const bool cacheWanted = (HAS_GAMMA != 0) && taskCount_ >= HC_GRAD_GAMMA_CACHE_MIN_TASKS;
         const uint64_t ubBytes = static_cast<uint64_t>(ubBytes_);
+        const uint64_t fixedBytes = HC_GRAD_SIGMOID_SCRATCH + scalarBytes_ + ReservedTailBytes();
         dgammaBytes_ = HAS_GAMMA ? h_ * sizeof(float) : 0U;
         // Resident Kahan compensation follows the dgamma accumulator; other buffers follow both.
         // Each core stores H values for its channel: accumulator, compensation and gamma cache use 12 bytes per
@@ -487,18 +528,12 @@ private:
         kahanDgamma_ = false;
         useGammaCache_ = false;
         if constexpr (HAS_GAMMA) {
-            if (poolBytes_ + static_cast<uint64_t>(HC_GRAD_GAMMA_RESIDENT_BYTES) * h_ + HC_GRAD_FIXED_VECTOR_BYTES +
-                    scalarBytes_ <=
-                ubBytes) {
+            if (poolBytes_ + static_cast<uint64_t>(HC_GRAD_GAMMA_RESIDENT_BYTES) * h_ + fixedBytes <= ubBytes) {
                 kahanDgamma_ = true;
                 useGammaCache_ = cacheWanted;
-            } else if (poolBytes_ + static_cast<uint64_t>(HC_GRAD_KAHAN_RESIDENT_BYTES) * h_ +
-                           HC_GRAD_FIXED_VECTOR_BYTES + scalarBytes_ <=
-                       ubBytes) {
+            } else if (poolBytes_ + static_cast<uint64_t>(HC_GRAD_KAHAN_RESIDENT_BYTES) * h_ + fixedBytes <= ubBytes) {
                 kahanDgamma_ = true;
-            } else if (poolBytes_ + static_cast<uint64_t>(sizeof(float)) * h_ + HC_GRAD_FIXED_VECTOR_BYTES +
-                           scalarBytes_ <=
-                       ubBytes) {
+            } else if (poolBytes_ + static_cast<uint64_t>(sizeof(float)) * h_ + fixedBytes <= ubBytes) {
                 useGammaCache_ = cacheWanted;
             }
         }
@@ -507,9 +542,8 @@ private:
         // Two xn/dup pairs are the larger of the V1 and V6 output allocations.
         const uint64_t outputBytes = 2U * HC_GRAD_PIPE_MAX_STAGES * sizeof(D_T) * bufCount_;
         independentPipeOutput_ =
-            pipeStages_ != 0U && IndependentPipeOutputOffset() + outputBytes + HC_GRAD_TRANSPOSE_SCRATCH <= ubBytes;
+            pipeStages_ != 0U && IndependentPipeOutputOffset() + outputBytes + ReservedTailBytes() <= ubBytes;
 #endif
-        pipe->InitBuffer(ub_, ubBytes_);
         ZeroDgammaAccumulators();
     }
 
@@ -670,18 +704,23 @@ private:
         return GammaOffset() + (useGammaCache_ ? h_ * sizeof(float) : 0U);
     }
 
-    // The scalar area stores row sums followed by centered residual sums in 32-byte-aligned slots.
-    // inv_rms uses the contiguous InvOffset region. V_S synchronizes scalar reads after each reduction.
+    // A5 stores row sums and centered sums after the sigmoid scratch.
     __aicore__ inline uint32_t ScalarOffset() const
     {
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
+        // Transpose and V6 execute in separate vector stages. Keep both V6
+        // output banks at the UB tail, where a full repeat belongs to each row.
+        return ubBytes_ - HC_GRAD_SCALAR_SLOTS * rowBlock_ * REDUCTION_SLOT_BYTES;
+#else
         return SigmoidOffset() + HC_GRAD_SIGMOID_SCRATCH;
+#endif
     }
 
     // A block of n inv_rms rows contains n*C contiguous FP32 values in GM. Each pipeline stage has
     // a separate 32-byte-aligned segment immediately after the scalar area.
     __aicore__ inline uint32_t InvOffset(uint32_t stage = 0U) const
     {
-        return ScalarOffset() + scalarBytes_ + stage * invStride_;
+        return SigmoidOffset() + HC_GRAD_SIGMOID_SCRATCH + scalarBytes_ + stage * invStride_;
     }
 
     __aicore__ inline uint32_t IndependentPipeOutputOffset() const
@@ -691,12 +730,12 @@ private:
 
     __aicore__ inline LocalTensor<float> SumSlot(uint32_t row)
     {
-        return ub_.GetWithOffset<float>(1, ScalarOffset() + row * HC_GRAD_DATA_BLOCK_BYTES);
+        return ub_.GetWithOffset<float>(1, ScalarOffset() + row * REDUCTION_SLOT_BYTES);
     }
 
     __aicore__ inline LocalTensor<float> ResidualSlot(uint32_t row)
     {
-        return ub_.GetWithOffset<float>(1, ScalarOffset() + (rowBlock_ + row) * HC_GRAD_DATA_BLOCK_BYTES);
+        return ub_.GetWithOffset<float>(1, ScalarOffset() + (rowBlock_ + row) * REDUCTION_SLOT_BYTES);
     }
 
     __aicore__ inline void ReduceRmsProjection(LocalTensor<float> result, LocalTensor<float> product,
@@ -761,8 +800,9 @@ private:
 
     __aicore__ inline bool CanUseV1ThreeSlots() const
     {
-        return pipeStages_ == HC_GRAD_PIPE_MAX_STAGES && !independentPipeOutput_ && useGammaCache_ && rowBlock_ == 2U &&
-               c_ == 4U && h_ == 2560U && r_ == 320U && V1ExtraInvOffset() + invStride_ <= ubBytes_;
+        return pipeStages_ == HC_GRAD_PIPE_MAX_STAGES && !independentPipeOutput_ && useGammaCache_ &&
+               rowBlock_ == HC_GRAD_V6_ROW_BLOCK && c_ == 4U && h_ == 2560U && r_ == 320U &&
+               V1ExtraInvOffset() + invStride_ <= ubBytes_;
     }
 
     __aicore__ inline uint32_t V1InvOffset(uint32_t stage) const
@@ -835,8 +875,8 @@ private:
     __aicore__ inline bool CanUseV6ThreeSlots() const
     {
         return HAS_GAMMA && useGammaCache_ && !independentPipeOutput_ && !recomputeDirect_ && !lowpDx_ &&
-               pipeStages_ == HC_GRAD_PIPE_MAX_STAGES && rowBlock_ == 2U && c_ == 4U && h_ == 2560U && r_ == 320U &&
-               static_cast<uint64_t>(V6ExtraInvOffset()) + invStride_ <= ubBytes_;
+               pipeStages_ == HC_GRAD_PIPE_MAX_STAGES && rowBlock_ == HC_GRAD_V6_ROW_BLOCK && c_ == 4U && h_ == 2560U &&
+               r_ == 320U && static_cast<uint64_t>(V6ExtraInvOffset()) + invStride_ <= ubBytes_;
     }
 
     __aicore__ inline uint32_t V6InvOffset(uint32_t stage) const
@@ -923,22 +963,28 @@ private:
 
     // Prime the reuse events for each stage before its first operation.
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+    template <bool ScalarReads = true>
     __aicore__ inline void PipePrime(uint32_t stages = HC_GRAD_PIPE_MAX_STAGES)
     {
         for (uint32_t s = 0U; s < stages; ++s) {
             SetFlag<HardEvent::V_MTE2>(PipeInEvent(s));
-            SetFlag<HardEvent::S_MTE2>(PipeInEvent(s));
+            if constexpr (ScalarReads) {
+                SetFlag<HardEvent::S_MTE2>(PipeInEvent(s));
+            }
         }
         for (uint32_t s = 0U; s < stages; ++s) {
             SetPipeOutputReady(s);
         }
     }
 
+    template <bool ScalarReads = true>
     __aicore__ inline void PipeDrain(uint32_t stages = HC_GRAD_PIPE_MAX_STAGES)
     {
         for (uint32_t s = 0U; s < stages; ++s) {
             WaitFlag<HardEvent::V_MTE2>(PipeInEvent(s));
-            WaitFlag<HardEvent::S_MTE2>(PipeInEvent(s));
+            if constexpr (ScalarReads) {
+                WaitFlag<HardEvent::S_MTE2>(PipeInEvent(s));
+            }
         }
         for (uint32_t s = 0U; s < stages; ++s) {
             if (independentPipeOutput_) {
@@ -989,52 +1035,25 @@ private:
     __aicore__ inline void IssueCopyInRows(GM_ADDR src, uint64_t srcRow0ElementOffset, uint32_t rowStride,
                                            const LocalTensor<T>& dst, uint32_t n, uint32_t count)
     {
-        if (n == 0U || count == 0U) {
-            return;
+        if (n != 0U && count != 0U) {
+            GradientTileCopy<T, STREAM>::Load(dst, src, srcRow0ElementOffset, n, count, rowStride);
         }
-        GlobalTensor<T> source;
-        source.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(src));
-        if constexpr (STREAM) {
-            source.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
-        }
-        DataCopyPadExtParams<T> pad{false, 0, 0, 0};
-        DataCopyExtParams params{static_cast<uint16_t>(n), static_cast<uint32_t>(count * sizeof(T)),
-                                 static_cast<HcGradCopyStride>((rowStride - count) * sizeof(T)), 0, 0};
-        DataCopyPad(dst, source[srcRow0ElementOffset], params, pad);
     }
 
     template <typename T, bool STREAM = false>
     __aicore__ inline void IssueCopyIn(GM_ADDR src, uint64_t srcElementOffset, const LocalTensor<T>& dst,
                                        uint32_t count)
     {
-        if (count == 0U) {
-            return;
-        }
-        GlobalTensor<T> source;
-        source.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(src));
-        if constexpr (STREAM) {
-            source.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
-        }
-        DataCopyExtParams params{1, static_cast<uint32_t>(count * sizeof(T)), 0, 0, 0};
-        DataCopyPadExtParams<T> pad{false, 0, 0, 0};
-        DataCopyPad(dst, source[srcElementOffset], params, pad);
+        IssueCopyInRows<T, STREAM>(src, srcElementOffset, count, dst, 1U, count);
     }
 
     template <typename T, bool STREAM = false>
     __aicore__ inline void IssueCopyOutRows(GM_ADDR dst, uint64_t dstRow0ElementOffset, uint32_t rowStride,
                                             const LocalTensor<T>& src, uint32_t n, uint32_t count)
     {
-        if (n == 0U || count == 0U) {
-            return;
+        if (n != 0U && count != 0U) {
+            GradientTileCopy<T, STREAM>::Store(dst, dstRow0ElementOffset, src, n, count, rowStride);
         }
-        GlobalTensor<T> target;
-        target.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(dst));
-        if constexpr (STREAM) {
-            target.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
-        }
-        DataCopyExtParams params{static_cast<uint16_t>(n), static_cast<uint32_t>(count * sizeof(T)), 0,
-                                 static_cast<HcGradCopyStride>((rowStride - count) * sizeof(T)), 0};
-        DataCopyPad(target[dstRow0ElementOffset], src, params);
     }
 
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
@@ -1043,9 +1062,7 @@ private:
     {
         constexpr uint32_t TILE = HC_GRAD_G56_BLOCKED_XN_N;
         constexpr uint32_t PITCH = HC_GRAD_CHUNK_ROWS;
-        constexpr uint32_t TILE_BLOCKS = TILE * sizeof(D_T) / HC_GRAD_DATA_BLOCK_BYTES;
         static_assert(TILE * sizeof(D_T) % HC_GRAD_DATA_BLOCK_BYTES == 0U);
-        static_assert((PITCH - 1U) * TILE_BLOCKS <= 65535U);
         const uint64_t firstRow = static_cast<uint64_t>(task) * taskRows_ + row;
         const uint32_t endCol = col + cols;
         const uint32_t aligned = (col + TILE - 1U) / TILE * TILE;
@@ -1057,31 +1074,25 @@ private:
         const uint32_t prefixTileCol = col / TILE * TILE;
         const uint32_t prefixTileN = d_ - prefixTileCol < TILE ? d_ - prefixTileCol : TILE;
         const uint32_t suffixTileN = d_ - suffixCol < TILE ? d_ - suffixCol : TILE;
-        GlobalTensor<D_T> target;
-        target.SetGlobalBuffer(reinterpret_cast<__gm__ D_T*>(TaskPointer(layout_.xn, 0U, d_, sizeof(D_T))),
-                               static_cast<uint64_t>(PITCH) * d_);
-        target.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
+        GM_ADDR target = TaskPointer(layout_.xn, 0U, d_, sizeof(D_T));
+        using PanelCopy = GradientTileCopy<D_T, true>;
         // The final 64-column panel has a 64-element row stride, so there is
         // no padding or extra workspace. Adjacent channel pairs can share a
         // panel but own disjoint, 32B-aligned intervals within each row.
-        const DataCopyParams full{static_cast<uint16_t>(fullTiles), static_cast<uint16_t>(TILE_BLOCKS), 0U,
-                                  static_cast<uint16_t>((PITCH - 1U) * TILE_BLOCKS)};
-        const DataCopyParams first{1U, static_cast<uint16_t>(prefix * sizeof(D_T) / HC_GRAD_DATA_BLOCK_BYTES), 0U, 0U};
-        const DataCopyParams last{1U, static_cast<uint16_t>(suffix * sizeof(D_T) / HC_GRAD_DATA_BLOCK_BYTES), 0U, 0U};
         for (uint32_t r = 0U; r < rows; ++r) {
             const uint64_t token = firstRow + r;
             const uint32_t in = r * cols;
             if (prefix != 0U) {
-                DataCopy(
-                    target[static_cast<uint64_t>(prefixTileCol) * PITCH + token * prefixTileN + col - prefixTileCol],
-                    src[in], first);
+                const uint64_t offset = static_cast<uint64_t>(prefixTileCol) * PITCH + token * prefixTileN;
+                PanelCopy::Store(target, offset + col - prefixTileCol, src[in], 1U, prefix, prefix);
             }
             if (fullTiles != 0U) {
-                DataCopy(target[static_cast<uint64_t>(firstFullCol) * PITCH + token * TILE], src[in + prefix], full);
+                const uint64_t offset = static_cast<uint64_t>(firstFullCol) * PITCH + token * TILE;
+                PanelCopy::Store(target, offset, src[in + prefix], fullTiles, TILE, PITCH * TILE);
             }
             if (suffix != 0U) {
-                DataCopy(target[static_cast<uint64_t>(suffixCol) * PITCH + token * suffixTileN],
-                         src[in + prefix + fullTiles * TILE], last);
+                const uint64_t offset = static_cast<uint64_t>(suffixCol) * PITCH + token * suffixTileN;
+                PanelCopy::Store(target, offset, src[in + prefix + fullTiles * TILE], 1U, suffix, suffix);
             }
         }
     }
@@ -1096,6 +1107,28 @@ private:
         return false;
     }
 #endif
+
+    __aicore__ inline void WriteXnRows(uint32_t task, uint32_t row, uint32_t col, const LocalTensor<D_T>& src,
+                                       uint32_t rows, uint32_t cols)
+    {
+        GM_ADDR xn = TaskPointer(layout_.xn, task, d_, sizeof(D_T));
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
+        if (xnPanelRows_ != 0U) {
+            constexpr uint32_t width = HC_GRAD_A2_XN_PANEL;
+            const uint32_t stride = width * xnPanelRows_;
+            for (uint32_t i = 0U; i < rows; ++i) {
+                const uint64_t offset = static_cast<uint64_t>(col) * xnPanelRows_ + (row + i) * width;
+                GradientTileCopy<D_T, true>::Store(xn, offset, src[i * cols], cols / width, width, stride);
+            }
+            return;
+        }
+#elif HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+        if (TryIssueBlockedG56XnRows(task, row, col, src, rows, cols)) {
+            return;
+        }
+#endif
+        IssueCopyOutRows<D_T>(xn, static_cast<uint64_t>(row) * d_ + col, d_, src, rows, cols);
+    }
 
     // For power-of-two C, multiply by its exact reciprocal; otherwise use Div with the second sigmoid scratch buffer.
     // The latter requires 512 FP32 scratch elements.
@@ -1153,19 +1186,11 @@ private:
         if (n == 0U || count == 0U) {
             return;
         }
-        GlobalTensor<T> source;
-        source.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(src));
         SetFlag<HardEvent::V_MTE2>(HC_GRAD_VECTOR_EVENT);
         WaitFlag<HardEvent::V_MTE2>(HC_GRAD_VECTOR_EVENT);
-        DataCopyPadExtParams<T> pad{false, 0, 0, 0};
-        // Shared multi-burst DMA helpers: DataCopyPad uses byte strides for the source,
-        // while the destination is contiguous across rows.
-        DataCopyExtParams params{static_cast<uint16_t>(n), static_cast<uint32_t>(count * sizeof(T)),
-                                 static_cast<HcGradCopyStride>((rowStride - count) * sizeof(T)), 0, 0};
-        DataCopyPad(dst, source[srcRow0ElementOffset], params, pad);
+        GradientTileCopy<T>::Load(dst, src, srcRow0ElementOffset, n, count, rowStride);
         if (waitAfter) {
-            SetFlag<HardEvent::MTE2_V>(HC_GRAD_VECTOR_EVENT);
-            WaitFlag<HardEvent::MTE2_V>(HC_GRAD_VECTOR_EVENT);
+            SyncCopy();
         }
     }
 
@@ -1176,13 +1201,9 @@ private:
         if (n == 0U || count == 0U) {
             return;
         }
-        GlobalTensor<T> target;
-        target.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(dst));
         SetFlag<HardEvent::V_MTE3>(HC_GRAD_VECTOR_EVENT);
         WaitFlag<HardEvent::V_MTE3>(HC_GRAD_VECTOR_EVENT);
-        DataCopyExtParams params{static_cast<uint16_t>(n), static_cast<uint32_t>(count * sizeof(T)), 0,
-                                 static_cast<HcGradCopyStride>((rowStride - count) * sizeof(T)), 0};
-        DataCopyPad(target[dstRow0ElementOffset], src, params);
+        GradientTileCopy<T>::Store(dst, dstRow0ElementOffset, src, n, count, rowStride);
         SetFlag<HardEvent::MTE3_V>(HC_GRAD_VECTOR_EVENT);
         WaitFlag<HardEvent::MTE3_V>(HC_GRAD_VECTOR_EVENT);
     }
@@ -1191,23 +1212,7 @@ private:
     __aicore__ inline void CopyIn(GM_ADDR src, uint64_t srcElementOffset, LocalTensor<T>& dst, uint32_t count,
                                   bool waitAfter = true)
     {
-        if (count == 0) {
-            return;
-        }
-        GlobalTensor<T> source;
-        source.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(src));
-        // Workspace producers and cross-core consumers require L2 coherence; bypassing L2 can expose stale data.
-        // Reads that bypass L2 may see old data before writeback.
-        SetFlag<HardEvent::V_MTE2>(HC_GRAD_VECTOR_EVENT);
-        WaitFlag<HardEvent::V_MTE2>(HC_GRAD_VECTOR_EVENT);
-        // Use the 32-bit blockLen in DataCopyExtParams to avoid truncating transfers larger than 64 KiB.
-        DataCopyExtParams params{1, static_cast<uint32_t>(count * sizeof(T)), 0, 0, 0};
-        DataCopyPadExtParams<T> pad{false, 0, 0, 0};
-        DataCopyPad(dst, source[srcElementOffset], params, pad);
-        if (waitAfter) {
-            SetFlag<HardEvent::MTE2_V>(HC_GRAD_VECTOR_EVENT);
-            WaitFlag<HardEvent::MTE2_V>(HC_GRAD_VECTOR_EVENT);
-        }
+        CopyInRows<T>(src, srcElementOffset, count, dst, 1U, count, waitAfter);
     }
 
     // Issue all DMA transfers for the block before one shared wait.
@@ -1220,22 +1225,16 @@ private:
     template <typename T, bool ATOMIC_ADD = false>
     __aicore__ inline void CopyOut(GM_ADDR dst, uint64_t dstElementOffset, const LocalTensor<T>& src, uint32_t count)
     {
-        if (count == 0) {
-            return;
-        }
-        GlobalTensor<T> target;
-        target.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(dst));
-        SetFlag<HardEvent::V_MTE3>(HC_GRAD_VECTOR_EVENT);
-        WaitFlag<HardEvent::V_MTE3>(HC_GRAD_VECTOR_EVENT);
-        DataCopyExtParams params{1, static_cast<uint32_t>(count * sizeof(T)), 0, 0, 0};
-        if constexpr (ATOMIC_ADD) {
+        if constexpr (!ATOMIC_ADD) {
+            CopyOutRows<T>(dst, dstElementOffset, count, src, 1U, count);
+        } else if (count != 0U) {
+            SetFlag<HardEvent::V_MTE3>(HC_GRAD_VECTOR_EVENT);
+            WaitFlag<HardEvent::V_MTE3>(HC_GRAD_VECTOR_EVENT);
             SetAtomicAdd<float>();
             PipeBarrier<PIPE_MTE3>();
-        }
-        DataCopyPad(target[dstElementOffset], src, params);
-        SetFlag<HardEvent::MTE3_V>(HC_GRAD_VECTOR_EVENT);
-        WaitFlag<HardEvent::MTE3_V>(HC_GRAD_VECTOR_EVENT);
-        if constexpr (ATOMIC_ADD) {
+            GradientTileCopy<T>::Store(dst, dstElementOffset, src, 1U, count, count);
+            SetFlag<HardEvent::MTE3_V>(HC_GRAD_VECTOR_EVENT);
+            WaitFlag<HardEvent::MTE3_V>(HC_GRAD_VECTOR_EVENT);
             DisableDmaAtomic();
         }
     }
@@ -1257,29 +1256,13 @@ private:
         }
     }
 
-    // Hardware Exp and Div implement sigmoid; bitwise equality with CPU results is not guaranteed.
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
     __aicore__ inline void SigmoidFp32(const LocalTensor<float>& dst, const LocalTensor<float>& src, uint32_t count,
                                        uint32_t scratchOffset = 0U)
     {
-        const uint32_t base = scratchOffset != 0U ? scratchOffset : SigmoidOffset();
-#else
-    __aicore__ inline void SigmoidFp32(const LocalTensor<float>& dst, const LocalTensor<float>& src, uint32_t count)
-    {
-        const uint32_t base = SigmoidOffset();
-#endif
-        auto ones = ub_.GetWithOffset<float>(HC_GRAD_SIGMOID_CHUNK, base);
-        auto denom = ub_.GetWithOffset<float>(HC_GRAD_SIGMOID_CHUNK, base + HC_GRAD_SIGMOID_CHUNK * sizeof(float));
-        LocalTensor<float> dstH = dst;
-        LocalTensor<float> srcH = src;
-        Duplicate(ones, 1.0f, HC_GRAD_SIGMOID_CHUNK);
-        for (uint32_t off = 0; off < count; off += HC_GRAD_SIGMOID_CHUNK) {
-            const uint32_t n = (count - off < HC_GRAD_SIGMOID_CHUNK) ? (count - off) : HC_GRAD_SIGMOID_CHUNK;
-            Muls(denom, srcH[off], -1.0f, n);
-            Exp(denom, denom, n);
-            Adds(denom, denom, 1.0f, n);
-            Div(dstH[off], ones, denom, static_cast<int32_t>(n));
-        }
+        const uint32_t offset = scratchOffset == 0U ? SigmoidOffset() : scratchOffset;
+        auto ones = ub_.GetWithOffset<float>(HC_GRAD_SIGMOID_CHUNK, offset);
+        auto denom = ub_.GetWithOffset<float>(HC_GRAD_SIGMOID_CHUNK, offset + HC_GRAD_SIGMOID_CHUNK * sizeof(float));
+        GradientSigmoidTile{}(dst, src, ones, denom, count);
     }
 
     // A2 Transpose supports half/int16/uint16, but not bfloat16 directly. Reinterpret the same 16-bit
@@ -1328,7 +1311,6 @@ private:
         const uint64_t token = static_cast<uint64_t>(task) * taskRows_ + rowBegin;
         const uint64_t inputOffset = token * d_ + static_cast<uint64_t>(channel) * h_;
         const uint64_t outputOffset = static_cast<uint64_t>(rowBegin) * d_ + static_cast<uint64_t>(channel) * h_;
-        GM_ADDR xn = TaskPointer(layout_.xn, task, d_, sizeof(D_T));
         GM_ADDR dup = TaskPointer(layout_.dup, task, d_, sizeof(D_T));
         auto x = FloatBuf(HC_GRAD_V1_X, len);
         auto up = FloatBuf(HC_GRAD_V1_UP, len);
@@ -1357,18 +1339,11 @@ private:
         WaitFlag<HardEvent::MTE2_S>(HC_GRAD_VECTOR_EVENT);
         NormalizeV1Rows(n, channel, x, xnFloat, invBuf);
         Cast(xnHalf, xnFloat, RoundMode::CAST_RINT, len);
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-        if (blockedG56Xn_) {
-            SetFlag<HardEvent::V_MTE3>(HC_GRAD_VECTOR_EVENT);
-            WaitFlag<HardEvent::V_MTE3>(HC_GRAD_VECTOR_EVENT);
-            IssueBlockedG56XnRows(task, rowBegin, channel * h_, xnHalf, n, h_);
-            SetFlag<HardEvent::MTE3_V>(HC_GRAD_VECTOR_EVENT);
-            WaitFlag<HardEvent::MTE3_V>(HC_GRAD_VECTOR_EVENT);
-        } else
-#endif
-        {
-            CopyOutRows<D_T>(xn, outputOffset, d_, xnHalf, n, h_);
-        }
+        SetFlag<HardEvent::V_MTE3>(HC_GRAD_VECTOR_EVENT);
+        WaitFlag<HardEvent::V_MTE3>(HC_GRAD_VECTOR_EVENT);
+        WriteXnRows(task, rowBegin, channel * h_, xnHalf, n, h_);
+        SetFlag<HardEvent::MTE3_V>(HC_GRAD_VECTOR_EVENT);
+        WaitFlag<HardEvent::MTE3_V>(HC_GRAD_VECTOR_EVENT);
         SigmoidFp32(gate, up, len);
         Mul(temp, gradMixed, gate, len);
         ScaleByInvC(temp, temp, len);
@@ -1444,90 +1419,6 @@ private:
     }
 
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-    static __simd_vf__ inline void A5V1GateAndWeightGrad(__ubuf__ float* direct, __ubuf__ float* dup,
-                                                         __ubuf__ float* gradMixed, __ubuf__ float* up,
-                                                         __ubuf__ float* xn, uint16_t repeats)
-    {
-        namespace Reg = AscendC::Reg;
-        constexpr uint32_t FP32_LANES = 64U;
-        auto mask = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
-        Reg::RegTensor<float> ones;
-        Reg::Duplicate(ones, 1.0f);
-        for (uint16_t repeat = 0; repeat < repeats; ++repeat) {
-            const uint32_t offset = static_cast<uint32_t>(repeat) * FP32_LANES;
-            Reg::RegTensor<float> sigmoid, grad, normalized, directVal;
-            Reg::LoadAlign(sigmoid, up + offset);
-            Reg::LoadAlign(grad, gradMixed + offset);
-            Reg::LoadAlign(normalized, xn + offset);
-            Reg::Muls(sigmoid, sigmoid, -1.0f, mask);
-            Reg::Exp(sigmoid, sigmoid, mask);
-            Reg::Adds(sigmoid, sigmoid, 1.0f, mask);
-            Reg::Div(sigmoid, ones, sigmoid, mask);
-            Reg::Mul(directVal, grad, sigmoid, mask);
-            Reg::Muls(directVal, directVal, 0.25f, mask);
-            Reg::StoreAlign(direct + offset, directVal, mask);
-
-            Reg::Mul(grad, directVal, normalized, mask);
-            Reg::Muls(sigmoid, sigmoid, -1.0f, mask);
-            Reg::Adds(sigmoid, sigmoid, 1.0f, mask);
-            Reg::Mul(grad, grad, sigmoid, mask);
-            Reg::StoreAlign(dup + offset, grad, mask);
-        }
-    }
-#endif
-
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-    static constexpr AscendC::Reg::CastTrait A5_V1_B16_TO_FP32 = {
-        AscendC::Reg::RegLayout::ZERO, AscendC::Reg::SatMode::UNKNOWN, AscendC::Reg::MaskMergeMode::ZEROING,
-        RoundMode::UNKNOWN};
-    static constexpr AscendC::Reg::CastTrait A5_V1_FP32_TO_B16 = {
-        AscendC::Reg::RegLayout::ZERO, AscendC::Reg::SatMode::NO_SAT, AscendC::Reg::MaskMergeMode::ZEROING,
-        RoundMode::CAST_RINT};
-
-    // The tuned chunk path only exports xn and dup. Keep the cast, normalization,
-    // and gate intermediates in registers instead of round-tripping through the UB.
-    static __simd_vf__ inline void A5V1PackedXnDupRow(__ubuf__ D_T* xIn, __ubuf__ D_T* upIn, __ubuf__ D_T* mixedIn,
-                                                      __ubuf__ float* gamma, __ubuf__ D_T* xnOut, __ubuf__ D_T* dupOut,
-                                                      float inv)
-    {
-        namespace Reg = AscendC::Reg;
-        constexpr uint32_t ROW_ELEMS = 2560U;
-        constexpr uint32_t LANES = 64U;
-        auto mask = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
-        Reg::RegTensor<float> ones;
-        Reg::Duplicate(ones, 1.0f);
-        for (uint16_t repeat = 0; repeat < ROW_ELEMS / LANES; ++repeat) {
-            const uint32_t offset = static_cast<uint32_t>(repeat) * LANES;
-            Reg::RegTensor<D_T> packed;
-            Reg::RegTensor<float> normalized, gammaVal, sigmoid, grad;
-            // xnOut and dupOut may reuse xIn and upIn. Read the entire
-            // current vector before either store; different iterations are disjoint.
-            Reg::LoadAlign<D_T, Reg::LoadDist::DIST_UNPACK_B16>(packed, xIn + offset);
-            Reg::Cast<float, D_T, A5_V1_B16_TO_FP32>(normalized, packed, mask);
-            Reg::LoadAlign<D_T, Reg::LoadDist::DIST_UNPACK_B16>(packed, upIn + offset);
-            Reg::Cast<float, D_T, A5_V1_B16_TO_FP32>(sigmoid, packed, mask);
-            Reg::LoadAlign<D_T, Reg::LoadDist::DIST_UNPACK_B16>(packed, mixedIn + offset);
-            Reg::Cast<float, D_T, A5_V1_B16_TO_FP32>(grad, packed, mask);
-            Reg::LoadAlign(gammaVal, gamma + offset);
-            Reg::Muls(normalized, normalized, inv, mask);
-            Reg::Mul(normalized, normalized, gammaVal, mask);
-            Reg::Muls(sigmoid, sigmoid, -1.0f, mask);
-            Reg::Exp(sigmoid, sigmoid, mask);
-            Reg::Adds(sigmoid, sigmoid, 1.0f, mask);
-            Reg::Div(sigmoid, ones, sigmoid, mask);
-            Reg::Mul(grad, grad, sigmoid, mask);
-            Reg::Muls(grad, grad, 0.25f, mask);
-            // dup consumes the full FP32 normalized value, before xn is rounded.
-            Reg::Mul(grad, grad, normalized, mask);
-            Reg::Muls(sigmoid, sigmoid, -1.0f, mask);
-            Reg::Adds(sigmoid, sigmoid, 1.0f, mask);
-            Reg::Mul(grad, grad, sigmoid, mask);
-            Reg::Cast<D_T, float, A5_V1_FP32_TO_B16>(packed, normalized, mask);
-            Reg::StoreAlign<D_T, Reg::StoreDist::DIST_PACK_B32>(xnOut + offset, packed, mask);
-            Reg::Cast<D_T, float, A5_V1_FP32_TO_B16>(packed, grad, mask);
-            Reg::StoreAlign<D_T, Reg::StoreDist::DIST_PACK_B32>(dupOut + offset, packed, mask);
-        }
-    }
 
     template <bool THREE_SLOTS>
     __aicore__ inline void PrefetchForV1(uint32_t task, uint32_t rowBegin, uint32_t rowEnd, uint32_t blk,
@@ -1569,8 +1460,8 @@ private:
         for (uint32_t row = 0U; row < n; ++row) {
             const uint32_t rowOffset = row * h_;
             const float inv = invBuf.GetValue(row * c_ + channel);
-            asc_vf_call<A5V1PackedXnDupRow>(xAddr + rowOffset, upAddr + rowOffset, mixedAddr + rowOffset, gammaAddr,
-                                            xnAddr + rowOffset, dupAddr + rowOffset, inv);
+            asc_vf_call<RegisterTiles::PackNormalizedRow>(xAddr + rowOffset, upAddr + rowOffset, mixedAddr + rowOffset,
+                                                          gammaAddr, xnAddr + rowOffset, dupAddr + rowOffset, inv);
         }
     }
 
@@ -1613,18 +1504,16 @@ private:
             const uint64_t outputOffset = static_cast<uint64_t>(base) * d_ + static_cast<uint64_t>(channel) * h_;
             SetFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
             WaitFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
-            if (!TryIssueBlockedG56XnRows(task, base, channel * h_, xnHalf, n, h_)) {
-                IssueCopyOutRows<D_T>(TaskPointer(layout_.xn, task, d_, sizeof(D_T)), outputOffset, d_, xnHalf, n, h_);
-            }
+            WriteXnRows(task, base, channel * h_, xnHalf, n, h_);
         }
         if (c_ == 4U && h_ == 2560U && r_ == 320U && !independentPipeOutput_) {
             constexpr uint32_t FP32_LANES = 64U;
-            asc_vf_call<A5V1GateAndWeightGrad>(reinterpret_cast<__ubuf__ float*>(directOut.GetPhyAddr()),
-                                               reinterpret_cast<__ubuf__ float*>(dup.GetPhyAddr()),
-                                               reinterpret_cast<__ubuf__ float*>(gradMixed.GetPhyAddr()),
-                                               reinterpret_cast<__ubuf__ float*>(gate.GetPhyAddr()),
-                                               reinterpret_cast<__ubuf__ float*>(x.GetPhyAddr()),
-                                               static_cast<uint16_t>(len / FP32_LANES));
+            asc_vf_call<RegisterTiles::GateAndWeightGrad>(reinterpret_cast<__ubuf__ float*>(directOut.GetPhyAddr()),
+                                                          reinterpret_cast<__ubuf__ float*>(dup.GetPhyAddr()),
+                                                          reinterpret_cast<__ubuf__ float*>(gradMixed.GetPhyAddr()),
+                                                          reinterpret_cast<__ubuf__ float*>(gate.GetPhyAddr()),
+                                                          reinterpret_cast<__ubuf__ float*>(x.GetPhyAddr()),
+                                                          static_cast<uint16_t>(len / FP32_LANES));
             Cast(dupHalf, dup, RoundMode::CAST_RINT, len);
             return;
         }
@@ -1683,7 +1572,7 @@ private:
             const uint64_t outputOffset = static_cast<uint64_t>(base) * d_ + static_cast<uint64_t>(channel) * h_;
             SetFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
             WaitFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
-            IssueCopyOutRows<D_T>(TaskPointer(layout_.xn, task, d_, sizeof(D_T)), outputOffset, d_, xnHalf, n, h_);
+            WriteXnRows(task, base, channel * h_, xnHalf, n, h_);
         }
         SigmoidFp32(gate, gate, len);
         // direct = grad_mixed * gate / C. temp already holds grad_mixed, so write direct to its output buffer
@@ -1722,12 +1611,7 @@ private:
         SetFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
         WaitFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
         if (!independentPipeOutput_) {
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-            if (!TryIssueBlockedG56XnRows(task, base, channel * h_, xnHalf, n, h_))
-#endif
-            {
-                IssueCopyOutRows<D_T>(TaskPointer(layout_.xn, task, d_, sizeof(D_T)), outputOffset, d_, xnHalf, n, h_);
-            }
+            WriteXnRows(task, base, channel * h_, xnHalf, n, h_);
             if (!recomputeDirect_) {
                 IssueCopyOutRows<float>(TaskPointer(layout_.direct, task, d_, sizeof(float)), outputOffset, d_,
                                         directOut, n, h_);
@@ -1761,7 +1645,7 @@ private:
             WaitFlag<HardEvent::MTE2_V>(PipeInEvent(stage));
             if constexpr (HAS_GAMMA && AscendC::Std::is_same_v<D_T, half>) {
                 if (layout_.fullBatch && recomputeDirect_ && useGammaCache_ && !independentPipeOutput_ &&
-                    rowBlock_ == 2U && c_ == 4U && h_ == 2560U && r_ == 320U) {
+                    rowBlock_ == HC_GRAD_V6_ROW_BLOCK && c_ == 4U && h_ == 2560U && r_ == 320U) {
                     ComputeV1PackedFp16<THREE_SLOTS>(task, rowBegin, rowEnd, blk, blocks, channel, stage);
                 } else {
                     ComputeV1<THREE_SLOTS>(task, rowBegin, rowEnd, blk, blocks, channel, stage);
@@ -1852,7 +1736,14 @@ private:
             Cast(actHalf, actFloat, RoundMode::CAST_RINT, len);
             SetFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
             WaitFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
-            IssueCopyOutRows<D_T>(act, static_cast<uint64_t>(base) * r_, len, actHalf, 1U, len);
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
+            if (actPanel_ != nullptr) {
+                StoreProjectionPanel(actPanel_, task * taskRows_ + base, rows, actHalf);
+            } else
+#endif
+            {
+                IssueCopyOutRows<D_T>(act, static_cast<uint64_t>(base) * r_, len, actHalf, 1U, len);
+            }
             SetFlag<HardEvent::MTE3_V>(PipeOutEvent(stage));
             base = next;
             rows = nextRows;
@@ -1900,6 +1791,16 @@ private:
 
             Mul(actFloat, down, sigmoid, len);
             Cast(actHalf, actFloat, RoundMode::CAST_RINT, len);
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
+            if (actPanel_ != nullptr) {
+                SetFlag<HardEvent::V_MTE3>(HC_GRAD_VECTOR_EVENT);
+                WaitFlag<HardEvent::V_MTE3>(HC_GRAD_VECTOR_EVENT);
+                StoreProjectionPanel(actPanel_, task * taskRows_ + base, nb, actHalf);
+                SetFlag<HardEvent::MTE3_V>(HC_GRAD_VECTOR_EVENT);
+                WaitFlag<HardEvent::MTE3_V>(HC_GRAD_VECTOR_EVENT);
+                continue;
+            }
+#endif
             CopyOut<D_T>(act, static_cast<uint64_t>(base) * r_, actHalf, len);
         }
     }
@@ -1933,49 +1834,6 @@ private:
                ubBytes_ >= V1_FULL_GAMMA_BYTES + HC_GRAD_PIPE_MAX_STAGES * V1_FULL_STAGE_BYTES;
     }
 
-    static __simd_vf__ inline void A5V1FullRow(__ubuf__ D_T* xn, __ubuf__ D_T* up, __ubuf__ D_T* mixed,
-                                               __ubuf__ float* gamma, __ubuf__ float* inv)
-    {
-        namespace Reg = AscendC::Reg;
-        auto mask = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
-        Reg::RegTensor<float> one;
-        Reg::Duplicate(one, 1.0f);
-        for (uint16_t i = 0; i < V1_PAIR_H / 64U; ++i) {
-            const uint32_t col = i * 64U;
-            Reg::RegTensor<D_T> packed;
-            Reg::RegTensor<float> mixedVal;
-            Reg::LoadAlign<D_T, Reg::LoadDist::DIST_UNPACK_B16>(packed, mixed + col);
-            Reg::Cast<float, D_T, A5_V1_B16_TO_FP32>(mixedVal, packed, mask);
-#pragma unroll
-            for (uint16_t ch = 0U; ch < V1_FULL_C; ++ch) {
-                const uint32_t off = ch * V1_PAIR_H + col;
-                Reg::RegTensor<float> normalized, scale, invVal, sig, grad;
-                Reg::LoadAlign<D_T, Reg::LoadDist::DIST_UNPACK_B16>(packed, xn + off);
-                Reg::Cast<float, D_T, A5_V1_B16_TO_FP32>(normalized, packed, mask);
-                Reg::LoadAlign(scale, gamma + off);
-                Reg::LoadAlign<float, Reg::LoadDist::DIST_BRC_B32>(invVal, inv + ch);
-                Reg::Mul(normalized, normalized, invVal, mask);
-                Reg::Mul(normalized, normalized, scale, mask);
-                Reg::LoadAlign<D_T, Reg::LoadDist::DIST_UNPACK_B16>(packed, up + off);
-                Reg::Cast<float, D_T, A5_V1_B16_TO_FP32>(sig, packed, mask);
-                Reg::Muls(sig, sig, -1.0f, mask);
-                Reg::Exp(sig, sig, mask);
-                Reg::Adds(sig, sig, 1.0f, mask);
-                Reg::Div(sig, one, sig, mask);
-                Reg::Mul(grad, mixedVal, sig, mask);
-                Reg::Muls(grad, grad, 0.25f, mask);
-                Reg::Mul(grad, grad, normalized, mask);
-                Reg::Muls(sig, sig, -1.0f, mask);
-                Reg::Adds(sig, sig, 1.0f, mask);
-                Reg::Mul(grad, grad, sig, mask);
-                Reg::Cast<D_T, float, A5_V1_PAIR_FP32_TO_B16>(packed, normalized, mask);
-                Reg::StoreAlign<D_T, Reg::StoreDist::DIST_PACK_B32>(xn + off, packed, mask);
-                Reg::Cast<D_T, float, A5_V1_PAIR_FP32_TO_B16>(packed, grad, mask);
-                Reg::StoreAlign<D_T, Reg::StoreDist::DIST_PACK_B32>(up + off, packed, mask);
-            }
-        }
-    }
-
     template <class T>
     __aicore__ inline LocalTensor<T> FullV1Stage(uint32_t stage, uint32_t offset, uint32_t elements)
     {
@@ -1986,7 +1844,6 @@ private:
     {
         const uint64_t token = row;
         WaitFlag<HardEvent::V_MTE2>(PipeInEvent(stage));
-        WaitFlag<HardEvent::S_MTE2>(PipeInEvent(stage));
         WaitFlag<HardEvent::MTE3_MTE2>(PipeOutEvent(stage));
         IssueCopyIn<D_T, true>(gmX_, token * d_, FullV1Stage<D_T>(stage, 0U, rows * d_), rows * d_);
         IssueCopyIn<D_T, true>(gmUp_, token * d_, FullV1Stage<D_T>(stage, V1_FULL_UP_OFFSET, rows * d_), rows * d_);
@@ -2011,7 +1868,7 @@ private:
         GM_ADDR gmXn = TaskPointer(layout_.xn, 0U, d_, sizeof(D_T));
         GM_ADDR gmDup = TaskPointer(layout_.dup, 0U, d_, sizeof(D_T));
         uint32_t stage = 0U;
-        PipePrime();
+        PipePrime<false>();
         LoadFullV1Rows(stage, begin, first);
         for (uint32_t row = begin; row < end; row += V1_PAIR_ROWS) {
             const uint32_t rows = end - row < V1_PAIR_ROWS ? end - row : V1_PAIR_ROWS;
@@ -2025,14 +1882,14 @@ private:
             auto mixed = FullV1Stage<D_T>(stage, V1_FULL_MIXED_OFFSET, rows * h_);
             auto inv = FullV1Stage<float>(stage, V1_FULL_INV_OFFSET, 8U);
             for (uint32_t i = 0U; i < rows; ++i) {
-                asc_vf_call<A5V1FullRow>(reinterpret_cast<__ubuf__ D_T*>(xn.GetPhyAddr()) + i * d_,
-                                         reinterpret_cast<__ubuf__ D_T*>(up.GetPhyAddr()) + i * d_,
-                                         reinterpret_cast<__ubuf__ D_T*>(mixed.GetPhyAddr()) + i * h_,
-                                         reinterpret_cast<__ubuf__ float*>(gamma.GetPhyAddr()),
-                                         reinterpret_cast<__ubuf__ float*>(inv.GetPhyAddr()) + i * c_);
+                asc_vf_call<RegisterTiles::NormalizeFullRow>(
+                    reinterpret_cast<__ubuf__ D_T*>(xn.GetPhyAddr()) + i * d_,
+                    reinterpret_cast<__ubuf__ D_T*>(up.GetPhyAddr()) + i * d_,
+                    reinterpret_cast<__ubuf__ D_T*>(mixed.GetPhyAddr()) + i * h_,
+                    reinterpret_cast<__ubuf__ float*>(gamma.GetPhyAddr()),
+                    reinterpret_cast<__ubuf__ float*>(inv.GetPhyAddr()) + i * c_);
             }
             SetFlag<HardEvent::V_MTE2>(PipeInEvent(stage));
-            SetFlag<HardEvent::S_MTE2>(PipeInEvent(stage));
             SetFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
             WaitFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
             const uint64_t off = static_cast<uint64_t>(row) * d_;
@@ -2043,7 +1900,7 @@ private:
             SetPipeOutputReady(stage);
             stage ^= 1U;
         }
-        PipeDrain();
+        PipeDrain<false>();
         gammaCachedCh_ = -1;
     }
 
@@ -2079,57 +1936,6 @@ private:
         IssueCopyIn<float>(gmInvRms_, token * c_, inv, n * c_);
         SetFlag<HardEvent::MTE2_V>(PipeInEvent(stage));
         SetFlag<HardEvent::MTE2_S>(PipeScalarEvent(stage));
-    }
-
-    static constexpr AscendC::Reg::CastTrait A5_V1_PAIR_FP32_TO_B16 = {
-        AscendC::Reg::RegLayout::ZERO, AscendC::Reg::SatMode::SAT, AscendC::Reg::MaskMergeMode::ZEROING,
-        RoundMode::CAST_RINT};
-
-    static __simd_vf__ inline void A5V1NormalizeGatePair(__ubuf__ D_T* xn, __ubuf__ D_T* up, __ubuf__ D_T* mixed,
-                                                         __ubuf__ float* gamma0, __ubuf__ float* gamma1, float inv0,
-                                                         float inv1)
-    {
-        namespace Reg = AscendC::Reg;
-        constexpr uint32_t FP32_LANES = 64U;
-        auto mask = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
-        Reg::RegTensor<float> ones;
-        Reg::Duplicate(ones, 1.0f);
-        for (uint16_t repeat = 0; repeat < V1_PAIR_H / FP32_LANES; ++repeat) {
-            const uint32_t offset = static_cast<uint32_t>(repeat) * FP32_LANES;
-            Reg::RegTensor<D_T> packed;
-            Reg::RegTensor<float> mixedVal;
-            Reg::LoadAlign<D_T, Reg::LoadDist::DIST_UNPACK_B16>(packed, mixed + offset);
-            Reg::Cast<float, D_T, A5_V1_B16_TO_FP32>(mixedVal, packed, mask);
-            // The two channels share grad_mixed and each keeps xn in FP32 until dup is computed.
-#pragma unroll
-            for (uint16_t channel = 0U; channel < V1_PAIR_CHANNELS; ++channel) {
-                const uint32_t pairOff = offset + channel * V1_PAIR_H;
-                __ubuf__ float* gamma = channel == 0U ? gamma0 : gamma1;
-                const float inv = channel == 0U ? inv0 : inv1;
-                Reg::RegTensor<float> sigmoid, normalized, gammaVal, directVal, grad;
-                Reg::LoadAlign<D_T, Reg::LoadDist::DIST_UNPACK_B16>(packed, xn + pairOff);
-                Reg::Cast<float, D_T, A5_V1_B16_TO_FP32>(normalized, packed, mask);
-                Reg::LoadAlign(gammaVal, gamma + offset);
-                Reg::Muls(normalized, normalized, inv, mask);
-                Reg::Mul(normalized, normalized, gammaVal, mask);
-                Reg::LoadAlign<D_T, Reg::LoadDist::DIST_UNPACK_B16>(packed, up + pairOff);
-                Reg::Cast<float, D_T, A5_V1_B16_TO_FP32>(sigmoid, packed, mask);
-                Reg::Muls(sigmoid, sigmoid, -1.0f, mask);
-                Reg::Exp(sigmoid, sigmoid, mask);
-                Reg::Adds(sigmoid, sigmoid, 1.0f, mask);
-                Reg::Div(sigmoid, ones, sigmoid, mask);
-                Reg::Mul(directVal, mixedVal, sigmoid, mask);
-                Reg::Muls(directVal, directVal, 0.25f, mask);
-                Reg::Mul(grad, directVal, normalized, mask);
-                Reg::Muls(sigmoid, sigmoid, -1.0f, mask);
-                Reg::Adds(sigmoid, sigmoid, 1.0f, mask);
-                Reg::Mul(grad, grad, sigmoid, mask);
-                Reg::Cast<D_T, float, A5_V1_PAIR_FP32_TO_B16>(packed, normalized, mask);
-                Reg::StoreAlign<D_T, Reg::StoreDist::DIST_PACK_B32>(xn + pairOff, packed, mask);
-                Reg::Cast<D_T, float, A5_V1_PAIR_FP32_TO_B16>(packed, grad, mask);
-                Reg::StoreAlign<D_T, Reg::StoreDist::DIST_PACK_B32>(up + pairOff, packed, mask);
-            }
-        }
     }
 
     __aicore__ __attribute__((noinline)) void ProcessV1ChannelPairs(uint32_t task, uint32_t rows)
@@ -2181,8 +1987,8 @@ private:
                 const uint32_t pairOff = r * V1_PAIR_ROW_ELEMS;
                 const float inv0 = inv.GetValue(r * c_ + channel);
                 const float inv1 = inv.GetValue(r * c_ + channel + 1U);
-                asc_vf_call<A5V1NormalizeGatePair>(xnAddr + pairOff, upAddr + pairOff, mixedAddr + r * h_, gammaAddr0,
-                                                   gammaAddr1, inv0, inv1);
+                asc_vf_call<RegisterTiles::NormalizeChannelPair>(xnAddr + pairOff, upAddr + pairOff, mixedAddr + r * h_,
+                                                                 gammaAddr0, gammaAddr1, inv0, inv1);
             }
 
             SetFlag<HardEvent::V_MTE2>(PipeInEvent(stage));
@@ -2203,7 +2009,7 @@ private:
 
 #endif
 
-    __aicore__ inline void ProcessV1(uint32_t task, uint32_t rows)
+    HC_GRAD_VECTOR_STAGE void ProcessV1(uint32_t task, uint32_t rows)
     {
         bool produceAct = true;
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
@@ -2331,7 +2137,7 @@ private:
         Cast(xn, x, RoundMode::CAST_RINT, len);
         SetFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
         WaitFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
-        IssueCopyOutRows<D_T>(TaskPointer(layout_.xn, 0U, d_, sizeof(D_T)), offset, d_, xn, n, h_);
+        WriteXnRows(0U, row, channel * h_, xn, n, h_);
         Cast(direct, FullV1Half(inputSlot + 2U, len), RoundMode::CAST_NONE, len);
         SetFlag<HardEvent::V_MTE2>(PipeInEvent(stage));
         SetFlag<HardEvent::S_MTE2>(PipeInEvent(stage));
@@ -2603,48 +2409,8 @@ private:
         SetLoopModePara(loop, DataCopyMVType::UB_TO_OUT);
         DataCopyPad(dst[row], down, copy);
         ResetLoopModePara(DataCopyMVType::UB_TO_OUT);
-        DataCopy(dst[static_cast<uint64_t>(r_) * n_ + row], gate, rows * C0);
-    }
-
-    // The fused Act path has C=4 and R=320. Every row, including the
-    // final tile, contains a whole number of FP32 vector repeats.
-    static __simd_vf__ inline void A5V3DownAct(__ubuf__ float* dact, __ubuf__ D_T* downAct, __ubuf__ D_T* ddown,
-                                               uint16_t repeats)
-    {
-        namespace Reg = AscendC::Reg;
-        constexpr uint32_t FP32_LANES = 64U;
-        auto mask = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
-        Reg::RegTensor<float> zero, ones;
-        Reg::Duplicate(zero, 0.0f);
-        Reg::Duplicate(ones, 1.0f);
-        for (uint16_t repeat = 0U; repeat < repeats; ++repeat) {
-            const uint32_t offset = static_cast<uint32_t>(repeat) * FP32_LANES;
-            Reg::RegTensor<float> grad, down, sigmoid, derivative;
-            Reg::RegTensor<D_T> packed;
-            Reg::LoadAlign(grad, dact + offset);
-            Reg::LoadAlign<D_T, Reg::LoadDist::DIST_UNPACK_B16>(packed, downAct + offset);
-            Reg::Cast<float, D_T, A5_V6_B16_TO_FP32>(down, packed, mask);
-            // Keep the same FP32 operations as the full-K dact sum, SigmoidFp32
-            // and ComputeV3Down, including the +0 operand and operation order.
-            Reg::Add(grad, zero, grad, mask);
-            Reg::Muls(down, down, 0.25f, mask);
-            Reg::Muls(sigmoid, down, -1.0f, mask);
-            Reg::Exp(sigmoid, sigmoid, mask);
-            Reg::Adds(sigmoid, sigmoid, 1.0f, mask);
-            Reg::Div(sigmoid, ones, sigmoid, mask);
-            Reg::Mul(grad, grad, sigmoid, mask);
-            Reg::Muls(derivative, sigmoid, -1.0f, mask);
-            Reg::Adds(derivative, derivative, 1.0f, mask);
-            Reg::Mul(derivative, derivative, down, mask);
-            Reg::Adds(derivative, derivative, 1.0f, mask);
-            Reg::Mul(grad, grad, derivative, mask);
-            Reg::Muls(grad, grad, 0.25f, mask);
-            Reg::Cast<D_T, float, A5_V6_FP32_TO_B16>(packed, grad, mask);
-            Reg::StoreAlign<D_T, Reg::StoreDist::DIST_PACK_B32>(ddown + offset, packed, mask);
-            Reg::Mul(derivative, down, sigmoid, mask);
-            Reg::Cast<D_T, float, A5_V6_FP32_TO_B16>(packed, derivative, mask);
-            Reg::StoreAlign<D_T, Reg::StoreDist::DIST_PACK_B32>(downAct + offset, packed, mask);
-        }
+        GradientTileCopy<D_T>::Store(Pointer(layout_.dact), static_cast<uint64_t>(r_) * n_ + row, gate, 1U, rows * C0,
+                                     rows * C0);
     }
 
     static constexpr uint32_t V3_UB_BLOCK_ROWS = 24U;
@@ -2718,10 +2484,10 @@ private:
                 ub_.GetWithOffset<float>(count, HC_GRAD_C1A_UB_OFFSET + (base - begin) * r_ * sizeof(float));
             auto downHalf = V3UbHalf(stage, count);
             WaitFlag<HardEvent::MTE3_V>(PipeOutEvent(stage));
-            asc_vf_call<A5V3DownAct>(reinterpret_cast<__ubuf__ float*>(directDact.GetPhyAddr()),
-                                     reinterpret_cast<__ubuf__ D_T*>(downHalf.GetPhyAddr()),
-                                     reinterpret_cast<__ubuf__ D_T*>(ddownHalf.GetPhyAddr()),
-                                     static_cast<uint16_t>(count / 64U));
+            asc_vf_call<RegisterTiles::DownAndActivation>(reinterpret_cast<__ubuf__ float*>(directDact.GetPhyAddr()),
+                                                          reinterpret_cast<__ubuf__ D_T*>(downHalf.GetPhyAddr()),
+                                                          reinterpret_cast<__ubuf__ D_T*>(ddownHalf.GetPhyAddr()),
+                                                          static_cast<uint16_t>(count / 64U));
             const uint32_t gateCount = rows * HC_GRAD_GATE_ALIGN;
             const uint32_t gateSlot = stage * V3_GATE_HALF_SLOTS;
             if (hasGate_ != 0U) {
@@ -2939,20 +2705,28 @@ private:
             SetFlag<HardEvent::V_MTE2>(PipeInEvent(stage));
             SetFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
             WaitFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
-            const uint64_t offset = static_cast<uint64_t>(base) * g56Rows_;
-            IssueCopyOutRows<D_T>(packed, offset, g56Rows_, ddownHalf, rows, r_);
-            if (hasGate_ != 0U) {
-                IssueCopyOutRows<D_T>(packed, offset + r_, g56Rows_, V3PipeGate(gateSlot + 2U, gateCount, gateCapacity),
-                                      rows, HC_GRAD_GATE_ALIGN);
-            }
-            if (layout_.denseDx != 0U) {
-                const uint32_t columns = DenseDxColumns();
-                const uint64_t denseOffset = static_cast<uint64_t>(base) * columns;
-                GM_ADDR dense = DenseDxTaskPointer(task);
-                IssueCopyOutRows<D_T>(dense, denseOffset, columns, ddownHalf, rows, r_);
+            if (FUSE_DACT_SUM && gradientPanel_ != nullptr) {
+                StoreProjectionPanel(gradientPanel_, base, rows, ddownHalf);
+                const uint64_t gate = static_cast<uint64_t>(r_) * n_ + base * HC_GRAD_GATE_ALIGN;
+                const uint32_t gateElements = rows * HC_GRAD_GATE_ALIGN;
+                IssueCopyOutRows<D_T>(gradientPanel_, gate, gateElements,
+                                      V3PipeGate(gateSlot + 2U, gateCount, gateCapacity), 1U, gateElements);
+            } else {
+                const uint64_t offset = static_cast<uint64_t>(base) * g56Rows_;
+                IssueCopyOutRows<D_T>(packed, offset, g56Rows_, ddownHalf, rows, r_);
                 if (hasGate_ != 0U) {
-                    IssueCopyOutRows<D_T>(dense, denseOffset + r_, columns,
-                                          V3PipeGate(gateSlot + 2U, gateCount, gateCapacity), rows, c_);
+                    IssueCopyOutRows<D_T>(packed, offset + r_, g56Rows_,
+                                          V3PipeGate(gateSlot + 2U, gateCount, gateCapacity), rows, HC_GRAD_GATE_ALIGN);
+                }
+                if (layout_.denseDx != 0U) {
+                    const uint32_t columns = DenseDxColumns();
+                    const uint64_t denseOffset = static_cast<uint64_t>(base) * columns;
+                    GM_ADDR dense = DenseDxTaskPointer(task);
+                    IssueCopyOutRows<D_T>(dense, denseOffset, columns, ddownHalf, rows, r_);
+                    if (hasGate_ != 0U) {
+                        IssueCopyOutRows<D_T>(dense, denseOffset + r_, columns,
+                                              V3PipeGate(gateSlot + 2U, gateCount, gateCapacity), rows, c_);
+                    }
                 }
             }
             SetFlag<HardEvent::MTE3_V>(PipeOutEvent(stage));
@@ -2993,7 +2767,7 @@ private:
     }
 #endif
 
-    __aicore__ inline void ProcessV3(uint32_t task, uint32_t rows)
+    HC_GRAD_VECTOR_STAGE void ProcessV3(uint32_t task, uint32_t rows)
     {
         GM_ADDR dact = TaskPointer(layout_.dact, task, r_, sizeof(float));
         GM_ADDR packed = TaskPointer(layout_.packed, task, g56Rows_, sizeof(D_T));
@@ -3049,20 +2823,17 @@ private:
         }
     }
 
-    __aicore__ inline void TransposeDupRows(GlobalTensor<D_T>& source, LocalTensor<D_T> accum, LocalTensor<D_T> tile,
+    __aicore__ inline void TransposeDupRows(GM_ADDR source, LocalTensor<D_T> accum, LocalTensor<D_T> tile,
                                             LocalTensor<D_T> transposed, uint32_t rowBegin, uint32_t rowEnd,
                                             uint32_t rows, uint32_t columnBegin, uint32_t validCols)
     {
-        DataCopyPadExtParams<D_T> pad{false, 0, 0, 0};
         for (uint32_t rowTile = rowBegin; rowTile < rowEnd; ++rowTile) {
             const uint32_t rowBase = rowTile * HC_GRAD_TRANSPOSE_TILE;
             const uint32_t validRows =
                 (rows - rowBase < HC_GRAD_TRANSPOSE_TILE) ? (rows - rowBase) : HC_GRAD_TRANSPOSE_TILE;
-            DataCopyExtParams inParams{1, static_cast<uint32_t>(validCols * sizeof(D_T)), 0, 0, 0};
-            for (uint32_t tileRow = 0; tileRow < validRows; ++tileRow) {
-                DataCopyPad(tile[tileRow * HC_GRAD_TRANSPOSE_TILE],
-                            source[static_cast<uint64_t>(rowBase + tileRow) * d_ + columnBegin], inParams, pad);
-            }
+            // Each partial 16-element row occupies one 32-byte block in UB.
+            GradientTileCopy<D_T>::Load(tile, source, static_cast<uint64_t>(rowBase) * d_ + columnBegin, validRows,
+                                        validCols, d_);
             SetFlag<HardEvent::MTE2_V>(HC_GRAD_VECTOR_EVENT);
             WaitFlag<HardEvent::MTE2_V>(HC_GRAD_VECTOR_EVENT);
             Transpose16(transposed, tile);
@@ -3077,7 +2848,7 @@ private:
         }
     }
 
-    __aicore__ inline void StoreTransposeRows(GlobalTensor<D_T>& target, LocalTensor<D_T> accum, uint32_t rowBegin,
+    __aicore__ inline void StoreTransposeRows(GM_ADDR target, LocalTensor<D_T> accum, uint32_t rowBegin,
                                               uint32_t rowEnd, uint32_t rows, uint32_t columnBegin, uint32_t validCols,
                                               uint32_t targetStride)
     {
@@ -3087,11 +2858,10 @@ private:
         if (validCount > rows - rowBegin * HC_GRAD_TRANSPOSE_TILE) {
             validCount = rows - rowBegin * HC_GRAD_TRANSPOSE_TILE;
         }
-        DataCopyExtParams outParams{1, static_cast<uint32_t>(validCount * sizeof(D_T)), 0, 0, 0};
         for (uint32_t i = 0; i < validCols; ++i) {
-            DataCopyPad(
-                target[static_cast<uint64_t>(columnBegin + i) * targetStride + rowBegin * HC_GRAD_TRANSPOSE_TILE],
-                accum[i * taskRows_ + rowBegin * HC_GRAD_TRANSPOSE_TILE], outParams);
+            const uint32_t rowOffset = rowBegin * HC_GRAD_TRANSPOSE_TILE;
+            GradientTileCopy<D_T>::Store(target, static_cast<uint64_t>(columnBegin + i) * targetStride + rowOffset,
+                                         accum[i * taskRows_ + rowOffset], 1U, validCount, validCount);
         }
         SetFlag<HardEvent::MTE3_V>(HC_GRAD_VECTOR_EVENT);
         WaitFlag<HardEvent::MTE3_V>(HC_GRAD_VECTOR_EVENT);
@@ -3105,10 +2875,6 @@ private:
     {
         GM_ADDR src = TaskPointer(layout_.dup, task, d_, sizeof(D_T));
         GM_ADDR dst = TaskPointer(layout_.dupT, task, d_, sizeof(D_T));
-        GlobalTensor<D_T> source;
-        source.SetGlobalBuffer(reinterpret_cast<__gm__ D_T*>(src));
-        GlobalTensor<D_T> target;
-        target.SetGlobalBuffer(reinterpret_cast<__gm__ D_T*>(dst));
         const uint32_t columnTiles = (d_ + HC_GRAD_TRANSPOSE_TILE - 1U) / HC_GRAD_TRANSPOSE_TILE;
         const uint32_t rowTiles = (rows + HC_GRAD_TRANSPOSE_TILE - 1U) / HC_GRAD_TRANSPOSE_TILE;
         uint32_t groups = aivNum_ / columnTiles;
@@ -3138,24 +2904,18 @@ private:
             if (rowBegin >= rowEnd) {
                 continue;
             }
-            TransposeDupRows(source, accum, tile, transposed, rowBegin, rowEnd, rows, columnBegin, validCols);
-            StoreTransposeRows(target, accum, rowBegin, rowEnd, rows, columnBegin, validCols, taskRows_);
+            TransposeDupRows(src, accum, tile, transposed, rowBegin, rowEnd, rows, columnBegin, validCols);
+            StoreTransposeRows(dst, accum, rowBegin, rowEnd, rows, columnBegin, validCols, taskRows_);
         }
     }
 
-    __aicore__ inline void TransposePackedRows(GlobalTensor<D_T>& source, LocalTensor<D_T> accum, LocalTensor<D_T> tile,
+    __aicore__ inline void TransposePackedRows(GM_ADDR source, LocalTensor<D_T> accum, LocalTensor<D_T> tile,
                                                LocalTensor<D_T> transposed, uint32_t rowBegin, uint32_t rowEnd,
                                                uint32_t columnTile)
     {
-        DataCopyPadExtParams<D_T> pad{false, 0, 0, 0};
         for (uint32_t rowTile = rowBegin; rowTile < rowEnd; ++rowTile) {
-            DataCopyExtParams blockParams{
-                HC_GRAD_TRANSPOSE_TILE, static_cast<uint32_t>(HC_GRAD_TRANSPOSE_TILE * sizeof(D_T)),
-                static_cast<HcGradCopyStride>((g56Rows_ - HC_GRAD_TRANSPOSE_TILE) * sizeof(D_T)), 0, 0};
-            DataCopyPad(tile,
-                        source[static_cast<uint64_t>(rowTile) * HC_GRAD_TRANSPOSE_TILE * g56Rows_ +
-                               columnTile * HC_GRAD_TRANSPOSE_TILE],
-                        blockParams, pad);
+            const uint64_t first = (static_cast<uint64_t>(rowTile) * g56Rows_ + columnTile) * HC_GRAD_TRANSPOSE_TILE;
+            GradientTileCopy<D_T>::Load(tile, source, first, HC_GRAD_TRANSPOSE_TILE, HC_GRAD_TRANSPOSE_TILE, g56Rows_);
             SetFlag<HardEvent::MTE2_V>(HC_GRAD_VECTOR_EVENT);
             WaitFlag<HardEvent::MTE2_V>(HC_GRAD_VECTOR_EVENT);
             Transpose16(transposed, tile);
@@ -3175,10 +2935,6 @@ private:
     {
         GM_ADDR src = TaskPointer(layout_.packed, task, g56Rows_, sizeof(D_T));
         GM_ADDR dst = TaskPointer(layout_.packedT, task, g56Rows_, sizeof(D_T));
-        GlobalTensor<D_T> source;
-        source.SetGlobalBuffer(reinterpret_cast<__gm__ D_T*>(src));
-        GlobalTensor<D_T> target;
-        target.SetGlobalBuffer(reinterpret_cast<__gm__ D_T*>(dst));
         const uint32_t columnTiles = g56Rows_ / HC_GRAD_TRANSPOSE_TILE;
         const uint32_t rowTiles = (rows + HC_GRAD_TRANSPOSE_TILE - 1U) / HC_GRAD_TRANSPOSE_TILE;
         uint32_t groups = aivNum_ / columnTiles;
@@ -3205,8 +2961,8 @@ private:
             if (rowBegin >= rowEnd) {
                 continue;
             }
-            TransposePackedRows(source, accum, tile, transposed, rowBegin, rowEnd, columnTile);
-            StoreTransposeRows(target, accum, rowBegin, rowEnd, rows, columnTile * HC_GRAD_TRANSPOSE_TILE,
+            TransposePackedRows(src, accum, tile, transposed, rowBegin, rowEnd, columnTile);
+            StoreTransposeRows(dst, accum, rowBegin, rowEnd, rows, columnTile * HC_GRAD_TRANSPOSE_TILE,
                                HC_GRAD_TRANSPOSE_TILE, rows);
         }
     }
@@ -3376,7 +3132,7 @@ private:
     }
 
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2 || HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-    static constexpr uint32_t V6_ROWS = 2U;
+    static constexpr uint32_t V6_ROWS = HC_GRAD_V6_ROW_BLOCK;
 
     __aicore__ inline uint32_t V6TwoRowStageBytes() const
     {
@@ -3391,7 +3147,9 @@ private:
 
     __aicore__ inline uint32_t V6TwoRowStorageBytes() const
     {
-        return V6TwoRowScratchOffset() + (V6_ROWS + 2U) * h_ * sizeof(float) + 2U * V6_ROWS * HC_GRAD_DATA_BLOCK_BYTES;
+        constexpr uint32_t extraScalarBytes =
+            HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5 ? 2U * V6_ROWS * HC_GRAD_DATA_BLOCK_BYTES : 0U;
+        return V6TwoRowScratchOffset() + (V6_ROWS + 2U) * h_ * sizeof(float) + extraScalarBytes;
     }
 
     __aicore__ inline uint32_t V6TwoRowStageOffset(uint32_t stage) const
@@ -3399,12 +3157,19 @@ private:
         return HC_GRAD_GAMMA_RESIDENT_BYTES * h_ + stage * V6TwoRowStageBytes();
     }
 
-    __aicore__ inline LocalTensor<float> V6TwoRowScalar(uint32_t slot)
+    __aicore__ inline LocalTensor<float> V6TwoRowScalar(uint32_t stage, uint32_t slot)
     {
+        if constexpr (HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2) {
+            // Cast has consumed this stage's xHalf. Its four reduction repeats fit
+            // here, and S_MTE2 releases the stage only after the last scalar read.
+            const uint32_t xHalfOffset = V6TwoRowStageOffset(stage) + 2U * V6_ROWS * h_ * sizeof(float);
+            return ub_.GetWithOffset<float>(1U, xHalfOffset + slot * REDUCTION_SLOT_BYTES);
+        }
         return ub_.GetWithOffset<float>(
             1U, V6TwoRowScratchOffset() + (V6_ROWS + 2U) * h_ * sizeof(float) + slot * HC_GRAD_DATA_BLOCK_BYTES);
     }
 
+    template <bool ScalarReads = true>
     __aicore__ inline void IssueV6TwoRowIn(uint32_t task, uint32_t row, uint32_t n, uint32_t channel, uint32_t stage)
     {
         const uint64_t token = static_cast<uint64_t>(task) * taskRows_ + row;
@@ -3418,7 +3183,9 @@ private:
         auto inv = ub_.GetWithOffset<float>(HC_GRAD_DATA_BLOCK_BYTES / sizeof(float),
                                             base + 2U * block * (sizeof(float) + sizeof(D_T)));
         WaitFlag<HardEvent::V_MTE2>(PipeInEvent(stage));
-        WaitFlag<HardEvent::S_MTE2>(PipeInEvent(stage));
+        if constexpr (ScalarReads) {
+            WaitFlag<HardEvent::S_MTE2>(PipeInEvent(stage));
+        }
         if (recomputeDirect_) {
             auto gmHalf = ub_.GetWithOffset<D_T>(len, base);
             auto upHalf = ub_.GetWithOffset<D_T>(len, base + block * sizeof(D_T));
@@ -3442,64 +3209,24 @@ private:
             gmX_, token * d_ + static_cast<uint64_t>(channel) * h_, d_, xHalf, n, h_);
         IssueCopyIn<float>(gmInvRms_, token * c_, inv, n * c_);
         SetFlag<HardEvent::MTE2_V>(PipeInEvent(stage));
-        SetFlag<HardEvent::MTE2_S>(PipeScalarEvent(stage));
-    }
-
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-    static __simd_vf__ inline void A5V6Direct(__ubuf__ float* total, __ubuf__ float* up, __ubuf__ float* dx2,
-                                              uint16_t repeats)
-    {
-        namespace Reg = AscendC::Reg;
-        auto mask = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
-        Reg::RegTensor<float> ones;
-        Reg::Duplicate(ones, 1.0f);
-        for (uint16_t rep = 0; rep < repeats; ++rep) {
-            const uint32_t off = static_cast<uint32_t>(rep) * 64U;
-            Reg::RegTensor<float> z, grad, dx;
-            Reg::LoadAlign(z, up + off);
-            Reg::LoadAlign(grad, total + off);
-            Reg::LoadAlign(dx, dx2 + off);
-            Reg::Muls(z, z, -1.0f, mask);
-            Reg::Exp(z, z, mask);
-            Reg::Adds(z, z, 1.0f, mask);
-            Reg::Div(z, ones, z, mask);
-            Reg::Mul(grad, grad, z, mask);
-            Reg::Muls(grad, grad, 0.25f, mask);
-            Reg::Add(grad, grad, dx, mask);
-            Reg::StoreAlign(total + off, grad, mask);
+        if constexpr (ScalarReads) {
+            SetFlag<HardEvent::MTE2_S>(PipeScalarEvent(stage));
         }
     }
 
-    static __simd_vf__ inline void A5V6Project(__ubuf__ float* x, __ubuf__ float* total, __ubuf__ float* gamma,
-                                               __ubuf__ float* pending, __ubuf__ float* gn, __ubuf__ float* invPtr,
-                                               uint16_t repeats)
-    {
-        namespace Reg = AscendC::Reg;
-        auto mask = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
-        Reg::RegTensor<float> inv;
-        Reg::LoadAlign<float, Reg::LoadDist::DIST_BRC_B32>(inv, invPtr);
-        for (uint16_t rep = 0; rep < repeats; ++rep) {
-            const uint32_t off = static_cast<uint32_t>(rep) * 64U;
-            Reg::RegTensor<float> xhat, grad, g, p, product;
-            Reg::LoadAlign(xhat, x + off);
-            Reg::LoadAlign(grad, total + off);
-            Reg::LoadAlign(g, gamma + off);
-            Reg::LoadAlign(p, pending + off);
-            Reg::Mul(xhat, xhat, inv, mask);
-            Reg::Mul(product, xhat, grad, mask);
-            Reg::Add(p, p, product, mask);
-            Reg::Mul(grad, grad, g, mask);
-            Reg::Mul(product, grad, xhat, mask);
-            Reg::StoreAlign(x + off, xhat, mask);
-            Reg::StoreAlign(pending + off, p, mask);
-            Reg::StoreAlign(gn + off, grad, mask);
-            Reg::StoreAlign(total + off, product, mask);
-        }
-    }
-#endif
+    struct V6TwoRowTensors {
+        LocalTensor<float> pending;
+        LocalTensor<float> reduceWork;
+        LocalTensor<float> gn;
+        LocalTensor<float> gamma;
+        LocalTensor<float> total;
+        LocalTensor<float> x;
+        LocalTensor<D_T> xHalf;
+        LocalTensor<D_T> dxHalf;
+        LocalTensor<float> inv;
+    };
 
-    __aicore__ inline void ComputeV6TwoRows(uint32_t task, uint32_t row, uint32_t n, uint32_t channel, uint32_t stage,
-                                            bool flush)
+    CATLASS_DEVICE V6TwoRowTensors GetV6TwoRowTensors(uint32_t n, uint32_t stage)
     {
         const uint32_t len = n * h_;
         const uint32_t block = V6_ROWS * h_;
@@ -3517,9 +3244,18 @@ private:
         auto dxHalf = ub_.GetWithOffset<D_T>(len, base + block * (2U * sizeof(float) + sizeof(D_T)));
         auto inv = ub_.GetWithOffset<float>(HC_GRAD_DATA_BLOCK_BYTES / sizeof(float),
                                             base + 2U * block * (sizeof(float) + sizeof(D_T)));
-        WaitFlag<HardEvent::MTE2_V>(PipeInEvent(stage));
+        return {pending, reduceWork, gn, gamma, total, x, xHalf, dxHalf, inv};
+    }
+
+    CATLASS_DEVICE void AddV6TwoRowDirect(V6TwoRowTensors& tensors, uint32_t n, uint32_t len, uint32_t stage)
+    {
+        auto& x = tensors.x;
+        auto& total = tensors.total;
+        auto& reduceWork = tensors.reduceWork;
+        const uint32_t base = V6TwoRowStageOffset(stage);
+        const uint32_t block = V6_ROWS * h_;
         if (lowpDx_) {
-            Cast(x, dxHalf, RoundMode::CAST_NONE, len);
+            Cast(x, tensors.dxHalf, RoundMode::CAST_NONE, len);
         }
         if (recomputeDirect_) {
             auto gmHalf = ub_.GetWithOffset<D_T>(len, base);
@@ -3530,10 +3266,10 @@ private:
                 Cast(reduceWork, upHalf[off], RoundMode::CAST_NONE, h_);
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
                 // h is 2560 on this two-row path. Preserve the FP32 sigmoid and scale order.
-                asc_vf_call<A5V6Direct>(reinterpret_cast<__ubuf__ float*>(total[off].GetPhyAddr()),
-                                        reinterpret_cast<__ubuf__ float*>(reduceWork.GetPhyAddr()),
-                                        reinterpret_cast<__ubuf__ float*>(x[off].GetPhyAddr()),
-                                        static_cast<uint16_t>(h_ / 64U));
+                asc_vf_call<RegisterTiles::DirectGradient>(reinterpret_cast<__ubuf__ float*>(total[off].GetPhyAddr()),
+                                                           reinterpret_cast<__ubuf__ float*>(reduceWork.GetPhyAddr()),
+                                                           reinterpret_cast<__ubuf__ float*>(x[off].GetPhyAddr()),
+                                                           static_cast<uint16_t>(h_ / RegisterTiles::RMS_FP32_LANES));
 #else
                 auto work = ub_.GetWithOffset<float>(h_, base);
                 Muls(work, reduceWork, -1.0f, h_);
@@ -3549,22 +3285,29 @@ private:
         } else {
             Add(total, total, x, len);
         }
-        Cast(x, xHalf, RoundMode::CAST_NONE, len);
-#if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A5
-        WaitFlag<HardEvent::MTE2_S>(PipeScalarEvent(stage));
-#endif
+    }
 
-        float invValues[V6_ROWS];
+    CATLASS_DEVICE void ReduceV6TwoRowProducts(V6TwoRowTensors& tensors, uint32_t n, uint32_t channel, uint32_t stage,
+                                               [[maybe_unused]] float (&invValues)[V6_ROWS])
+    {
+        auto& x = tensors.x;
+        auto& total = tensors.total;
+        auto& gn = tensors.gn;
+        auto& gamma = tensors.gamma;
+        auto& pending = tensors.pending;
+        auto& inv = tensors.inv;
+        auto& reduceWork = tensors.reduceWork;
         for (uint32_t r = 0; r < n; ++r) {
             const uint32_t off = r * h_;
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-            asc_vf_call<A5V6Project>(reinterpret_cast<__ubuf__ float*>(x[off].GetPhyAddr()),
-                                     reinterpret_cast<__ubuf__ float*>(total[off].GetPhyAddr()),
-                                     reinterpret_cast<__ubuf__ float*>(gamma.GetPhyAddr()),
-                                     reinterpret_cast<__ubuf__ float*>(pending.GetPhyAddr()),
-                                     reinterpret_cast<__ubuf__ float*>(gn[off].GetPhyAddr()),
-                                     reinterpret_cast<__ubuf__ float*>(inv.GetPhyAddr()) + r * c_ + channel,
-                                     static_cast<uint16_t>(h_ / 64U));
+            asc_vf_call<RegisterTiles::ProjectRms>(
+                reinterpret_cast<__ubuf__ float*>(x[off].GetPhyAddr()),
+                reinterpret_cast<__ubuf__ float*>(total[off].GetPhyAddr()),
+                reinterpret_cast<__ubuf__ float*>(gamma.GetPhyAddr()),
+                reinterpret_cast<__ubuf__ float*>(pending.GetPhyAddr()),
+                reinterpret_cast<__ubuf__ float*>(gn[off].GetPhyAddr()),
+                reinterpret_cast<__ubuf__ float*>(inv.GetPhyAddr()) + r * c_ + channel,
+                static_cast<uint16_t>(h_ / RegisterTiles::RMS_FP32_LANES));
 #else
             invValues[r] = inv.GetValue(r * c_ + channel);
             Muls(x[off], x[off], invValues[r], h_);
@@ -3575,21 +3318,24 @@ private:
             // Recycle total as the normalized projection product.
             Mul(total[off], gn[off], x[off], h_);
 #endif
-            ReduceRmsProjection(V6TwoRowScalar(r), total[off], reduceWork, h_);
+            ReduceRmsProjection(V6TwoRowScalar(stage, r), total[off], reduceWork, h_);
         }
-        SetFlag<HardEvent::V_S>(HC_GRAD_VECTOR_EVENT);
-        WaitFlag<HardEvent::V_S>(HC_GRAD_VECTOR_EVENT);
+    }
+
+    CATLASS_DEVICE void ReduceV6TwoRowResiduals(V6TwoRowTensors& tensors, uint32_t n, uint32_t channel, uint32_t stage,
+                                                [[maybe_unused]] float (&invValues)[V6_ROWS], float (&means)[V6_ROWS])
+    {
+        auto& total = tensors.total;
+        auto& reduceWork = tensors.reduceWork;
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-        // V6's projection consumed inv_rms on V. S first needs it for the final dx scale.
-        WaitFlag<HardEvent::MTE2_S>(PipeScalarEvent(stage));
+        auto& inv = tensors.inv;
 #endif
-        float means[V6_ROWS];
         for (uint32_t r = 0; r < n; ++r) {
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
             invValues[r] = inv.GetValue(r * c_ + channel);
 #endif
-            means[r] = V6TwoRowScalar(r).GetValue(0) / static_cast<float>(static_cast<int32_t>(h_));
-            auto residual = V6TwoRowScalar(V6_ROWS + r);
+            means[r] = V6TwoRowScalar(stage, r).GetValue(0) / static_cast<float>(static_cast<int32_t>(h_));
+            auto residual = V6TwoRowScalar(stage, V6_ROWS + r);
             if (means[r] <= HC_GRAD_MAX_FINITE_FLOAT && means[r] >= -HC_GRAD_MAX_FINITE_FLOAT) {
                 Adds(total[r * h_], total[r * h_], -means[r], h_);
                 ReduceRmsProjection(residual, total[r * h_], reduceWork, h_);
@@ -3597,35 +3343,67 @@ private:
                 Duplicate(residual, 0.0f, 1U);
             }
         }
-        SetFlag<HardEvent::V_S>(HC_GRAD_VECTOR_EVENT);
-        WaitFlag<HardEvent::V_S>(HC_GRAD_VECTOR_EVENT);
-        WaitFlag<HardEvent::MTE3_V>(PipeOutEvent(stage));
+    }
+
+    CATLASS_DEVICE void ApplyV6TwoRowProjection(V6TwoRowTensors& tensors, uint32_t n, uint32_t stage,
+                                                const float (&invValues)[V6_ROWS], const float (&means)[V6_ROWS])
+    {
+        auto& gn = tensors.gn;
+        auto& x = tensors.x;
         for (uint32_t r = 0; r < n; ++r) {
             const uint32_t off = r * h_;
             const float residual =
-                V6TwoRowScalar(V6_ROWS + r).GetValue(0) / static_cast<float>(static_cast<int32_t>(h_));
+                V6TwoRowScalar(stage, V6_ROWS + r).GetValue(0) / static_cast<float>(static_cast<int32_t>(h_));
             Axpy(gn[off], x[off], -means[r], h_);
             if (residual != 0.0f) {
                 Axpy(gn[off], x[off], -residual, h_);
             }
             Muls(gn[off], gn[off], invValues[r], h_);
         }
-        Cast(dxHalf, gn, RoundMode::CAST_RINT, len);
+    }
+
+    __aicore__ inline void ComputeV6TwoRows(uint32_t task, uint32_t row, uint32_t n, uint32_t channel, uint32_t stage,
+                                            bool flush)
+    {
+        const uint32_t len = n * h_;
+        auto tensors = GetV6TwoRowTensors(n, stage);
+        WaitFlag<HardEvent::MTE2_V>(PipeInEvent(stage));
+        AddV6TwoRowDirect(tensors, n, len, stage);
+        Cast(tensors.x, tensors.xHalf, RoundMode::CAST_NONE, len);
+#if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A5
+        WaitFlag<HardEvent::MTE2_S>(PipeScalarEvent(stage));
+#endif
+        float invValues[V6_ROWS];
+        ReduceV6TwoRowProducts(tensors, n, channel, stage, invValues);
+        SetFlag<HardEvent::V_S>(HC_GRAD_VECTOR_EVENT);
+        WaitFlag<HardEvent::V_S>(HC_GRAD_VECTOR_EVENT);
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+        // V6's projection consumed inv_rms on V. S first needs it for the final dx scale.
+        WaitFlag<HardEvent::MTE2_S>(PipeScalarEvent(stage));
+#endif
+        float means[V6_ROWS];
+        ReduceV6TwoRowResiduals(tensors, n, channel, stage, invValues, means);
+        SetFlag<HardEvent::V_S>(HC_GRAD_VECTOR_EVENT);
+        WaitFlag<HardEvent::V_S>(HC_GRAD_VECTOR_EVENT);
+        WaitFlag<HardEvent::MTE3_V>(PipeOutEvent(stage));
+        ApplyV6TwoRowProjection(tensors, n, stage, invValues, means);
+        Cast(tensors.dxHalf, tensors.gn, RoundMode::CAST_RINT, len);
         SetFlag<HardEvent::S_MTE2>(PipeInEvent(stage));
         SetFlag<HardEvent::V_MTE2>(PipeInEvent(stage));
         SetFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
         WaitFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
         const uint64_t token = static_cast<uint64_t>(task) * taskRows_ + row;
-        IssueCopyOutRows<D_T>(gmDx_, token * d_ + static_cast<uint64_t>(channel) * h_, d_, dxHalf, n, h_);
+        IssueCopyOutRows<D_T>(gmDx_, token * d_ + static_cast<uint64_t>(channel) * h_, d_, tensors.dxHalf, n, h_);
         if (lowpDx_) {
             SetFlag<HardEvent::MTE3_MTE2>(PipeOutEvent(stage));
         }
         SetFlag<HardEvent::MTE3_V>(PipeOutEvent(stage));
         if (flush) {
+            const uint32_t scratch = V6TwoRowScratchOffset();
             auto tmp = ub_.GetWithOffset<float>(h_, scratch);
             auto tmp2 = ub_.GetWithOffset<float>(h_, scratch + h_ * sizeof(float));
-            DgammaAccumAdd(pending, h_, 0U, tmp, tmp2);
-            Duplicate(pending, 0.0f, h_);
+            DgammaAccumAdd(tensors.pending, h_, 0U, tmp, tmp2);
+            Duplicate(tensors.pending, 0.0f, h_);
         }
     }
 
@@ -3687,109 +3465,6 @@ private:
     }
 
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-    static constexpr AscendC::Reg::CastTrait A5_V6_B16_TO_FP32 = {
-        AscendC::Reg::RegLayout::ZERO, AscendC::Reg::SatMode::UNKNOWN, AscendC::Reg::MaskMergeMode::ZEROING,
-        RoundMode::UNKNOWN};
-    static constexpr AscendC::Reg::CastTrait A5_V6_FP32_TO_B16 = {
-        AscendC::Reg::RegLayout::ZERO, AscendC::Reg::SatMode::SAT, AscendC::Reg::MaskMergeMode::ZEROING,
-        RoundMode::CAST_RINT};
-
-    // Compute both RMS projection passes and the output in the vector pipeline.
-    // Only dx2/xhat and gn cross the projection reduction; inv_rms stays in a register.
-    static __simd_vf__ inline void A5V6PackedRow(__ubuf__ D_T* mixed, __ubuf__ D_T* up, __ubuf__ D_T* xIn,
-                                                 __ubuf__ float* dx2, __ubuf__ float* gamma, __ubuf__ float* pending,
-                                                 __ubuf__ float* gn, __ubuf__ float* invPtr, __ubuf__ D_T* dxOut)
-    {
-        namespace Reg = AscendC::Reg;
-        constexpr uint16_t LANES = 64;
-        constexpr uint16_t REPEATS = 2560 / LANES;
-        constexpr uint16_t HALF_REPEATS = REPEATS / 2U;
-        auto mask = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
-        Reg::RegTensor<float> zero, one, width, inv, sum, grad, xhat, product;
-        Reg::Duplicate(zero, 0.0f);
-        Reg::Duplicate(one, 1.0f);
-        Reg::Duplicate(width, 2560.0f);
-        Reg::Duplicate(sum, 0.0f);
-        Reg::LoadAlign<float, Reg::LoadDist::DIST_BRC_B32>(inv, invPtr);
-        for (uint16_t base = 0U; base < REPEATS; base += HALF_REPEATS) {
-            Reg::RegTensor<float> halfSum;
-            Reg::Duplicate(halfSum, 0.0f);
-            for (uint16_t i = 0U; i < HALF_REPEATS; ++i) {
-                const uint16_t off = (base + i) * LANES;
-                Reg::RegTensor<D_T> packed;
-                Reg::RegTensor<float> gate, dx, scale, partial;
-                Reg::LoadAlign<D_T, Reg::LoadDist::DIST_UNPACK_B16>(packed, mixed + off);
-                Reg::Cast<float, D_T, A5_V6_B16_TO_FP32>(grad, packed, mask);
-                Reg::LoadAlign<D_T, Reg::LoadDist::DIST_UNPACK_B16>(packed, up + off);
-                Reg::Cast<float, D_T, A5_V6_B16_TO_FP32>(gate, packed, mask);
-                Reg::LoadAlign<D_T, Reg::LoadDist::DIST_UNPACK_B16>(packed, xIn + off);
-                Reg::Cast<float, D_T, A5_V6_B16_TO_FP32>(xhat, packed, mask);
-                Reg::LoadAlign(dx, dx2 + off);
-                Reg::LoadAlign(scale, gamma + off);
-                Reg::LoadAlign(partial, pending + off);
-                Reg::Muls(gate, gate, -1.0f, mask);
-                Reg::Exp(gate, gate, mask);
-                Reg::Adds(gate, gate, 1.0f, mask);
-                Reg::Div(gate, one, gate, mask);
-                Reg::Mul(grad, grad, gate, mask);
-                Reg::Muls(grad, grad, 0.25f, mask);
-                Reg::Add(grad, grad, dx, mask);
-                Reg::Mul(xhat, xhat, inv, mask);
-                Reg::Mul(product, xhat, grad, mask);
-                Reg::Add(partial, partial, product, mask);
-                Reg::Mul(grad, grad, scale, mask);
-                Reg::Mul(product, grad, xhat, mask);
-                Reg::Add(halfSum, halfSum, product, mask);
-                Reg::StoreAlign(dx2 + off, xhat, mask);
-                Reg::StoreAlign(gn + off, grad, mask);
-                Reg::StoreAlign(pending + off, partial, mask);
-            }
-            Reg::Add(sum, sum, halfSum, mask);
-        }
-        Reg::RegTensor<float> reduced, mean, residual, absMean;
-        Reg::ReduceSum(reduced, sum, mask);
-        Reg::Duplicate(mean, reduced, mask);
-        Reg::Div(mean, mean, width, mask);
-        Reg::LocalMemBar<Reg::MemType::VEC_STORE, Reg::MemType::VEC_LOAD>();
-        Reg::Duplicate(sum, 0.0f);
-        for (uint16_t base = 0U; base < REPEATS; base += HALF_REPEATS) {
-            Reg::RegTensor<float> halfSum;
-            Reg::Duplicate(halfSum, 0.0f);
-            for (uint16_t i = 0U; i < HALF_REPEATS; ++i) {
-                const uint16_t off = (base + i) * LANES;
-                Reg::LoadAlign(xhat, dx2 + off);
-                Reg::LoadAlign(grad, gn + off);
-                Reg::Mul(product, grad, xhat, mask);
-                Reg::Sub(product, product, mean, mask);
-                Reg::Add(halfSum, halfSum, product, mask);
-            }
-            Reg::Add(sum, sum, halfSum, mask);
-        }
-        Reg::ReduceSum(reduced, sum, mask);
-        Reg::Duplicate(residual, reduced, mask);
-        Reg::Div(residual, residual, width, mask);
-        Reg::MaskReg finiteMean, hasResidual;
-        Reg::Abs(absMean, mean, mask);
-        Reg::CompareScalar<float, CMPMODE::LE>(finiteMean, absMean, HC_GRAD_MAX_FINITE_FLOAT, mask);
-        Reg::Select(residual, residual, zero, finiteMean);
-        Reg::CompareScalar<float, CMPMODE::NE>(hasResidual, residual, 0.0f, mask);
-        Reg::Muls(mean, mean, -1.0f, mask);
-        Reg::Muls(residual, residual, -1.0f, mask);
-        for (uint16_t i = 0; i < REPEATS; ++i) {
-            const uint16_t off = i * LANES;
-            Reg::RegTensor<D_T> packed;
-            Reg::RegTensor<float> corrected;
-            Reg::LoadAlign(xhat, dx2 + off);
-            Reg::LoadAlign(grad, gn + off);
-            Reg::MulAddDst(grad, xhat, mean, mask);
-            Reg::Add(corrected, grad, zero, mask);
-            Reg::MulAddDst(corrected, xhat, residual, mask);
-            Reg::Select(grad, corrected, grad, hasResidual);
-            Reg::Mul(grad, grad, inv, mask);
-            Reg::Cast<D_T, float, A5_V6_FP32_TO_B16>(packed, grad, mask);
-            Reg::StoreAlign<D_T, Reg::StoreDist::DIST_PACK_B32>(dxOut + off, packed, mask);
-        }
-    }
 
     __aicore__ __attribute__((noinline)) void ComputeV6PackedRows(uint32_t n, uint32_t channel, uint32_t stage)
     {
@@ -3807,15 +3482,16 @@ private:
         auto gamma = ub_.GetWithOffset<float>(h_, HC_GRAD_KAHAN_RESIDENT_BYTES * h_);
         for (uint32_t i = 0U; i < n; ++i) {
             const uint32_t off = i * h_;
-            asc_vf_call<A5V6PackedRow>(reinterpret_cast<__ubuf__ D_T*>(mixed.GetPhyAddr()) + off,
-                                       reinterpret_cast<__ubuf__ D_T*>(up.GetPhyAddr()) + off,
-                                       reinterpret_cast<__ubuf__ D_T*>(x.GetPhyAddr()) + off,
-                                       reinterpret_cast<__ubuf__ float*>(dx2.GetPhyAddr()) + off,
-                                       reinterpret_cast<__ubuf__ float*>(gamma.GetPhyAddr()),
-                                       reinterpret_cast<__ubuf__ float*>(pending.GetPhyAddr()),
-                                       reinterpret_cast<__ubuf__ float*>(gn.GetPhyAddr()) + off,
-                                       reinterpret_cast<__ubuf__ float*>(inv.GetPhyAddr()) + i * c_ + channel,
-                                       reinterpret_cast<__ubuf__ D_T*>(out.GetPhyAddr()) + off);
+            asc_vf_call<RegisterTiles::ProjectPackedRow>(
+                reinterpret_cast<__ubuf__ D_T*>(mixed.GetPhyAddr()) + off,
+                reinterpret_cast<__ubuf__ D_T*>(up.GetPhyAddr()) + off,
+                reinterpret_cast<__ubuf__ D_T*>(x.GetPhyAddr()) + off,
+                reinterpret_cast<__ubuf__ float*>(dx2.GetPhyAddr()) + off,
+                reinterpret_cast<__ubuf__ float*>(gamma.GetPhyAddr()),
+                reinterpret_cast<__ubuf__ float*>(pending.GetPhyAddr()),
+                reinterpret_cast<__ubuf__ float*>(gn.GetPhyAddr()) + off,
+                reinterpret_cast<__ubuf__ float*>(inv.GetPhyAddr()) + i * c_ + channel,
+                reinterpret_cast<__ubuf__ D_T*>(out.GetPhyAddr()) + off);
         }
     }
 
@@ -3845,25 +3521,24 @@ private:
         Adds(gamma, gamma, 1.0f, h_);
         const bool previousOutputMode = independentPipeOutput_;
         independentPipeOutput_ = true;
-        PipePrime();
+        // The register kernel consumes inv_rms on V. Its input slots have no Scalar reader.
+        PipePrime<false>();
         uint32_t stage = 0U;
         auto pending = ub_.GetWithOffset<float>(h_, V6TwoRowScratchOffset() + V6_ROWS * h_ * sizeof(float));
         Duplicate(pending, 0.0f, h_);
-        IssueV6TwoRowIn(0U, begin, end - begin < V6_ROWS ? end - begin : V6_ROWS, channel, stage);
+        IssueV6TwoRowIn<false>(0U, begin, end - begin < V6_ROWS ? end - begin : V6_ROWS, channel, stage);
         for (uint32_t row = begin; row < end; row += V6_ROWS) {
             const uint32_t count = end - row < V6_ROWS ? end - row : V6_ROWS;
             const uint32_t next = row + count;
             if (next < end) {
                 const uint32_t nextCount = end - next < V6_ROWS ? end - next : V6_ROWS;
-                IssueV6TwoRowIn(0U, next, nextCount, channel, stage ^ HC_GRAD_PIPE_STAGE_MASK);
+                IssueV6TwoRowIn<false>(0U, next, nextCount, channel, stage ^ HC_GRAD_PIPE_STAGE_MASK);
             }
             // Keep the original one-row pipeline's Kahan update after each four rows and at task end.
             const bool flush = next == end || (next - begin) % HC_GRAD_DGAMMA_FLUSH_BLOCKS == 0U;
             WaitFlag<HardEvent::MTE2_V>(PipeInEvent(stage));
-            WaitFlag<HardEvent::MTE2_S>(PipeScalarEvent(stage));
             WaitFlag<HardEvent::MTE3_V>(PipeOutEvent(stage));
             ComputeV6PackedRows(count, channel, stage);
-            SetFlag<HardEvent::S_MTE2>(PipeInEvent(stage));
             SetFlag<HardEvent::V_MTE2>(PipeInEvent(stage));
             const uint32_t block = V6_ROWS * h_;
             const uint32_t base = V6TwoRowStageOffset(stage);
@@ -3878,7 +3553,7 @@ private:
             }
             stage ^= HC_GRAD_PIPE_STAGE_MASK;
         }
-        PipeDrain();
+        PipeDrain<false>();
         independentPipeOutput_ = previousOutputMode;
         gammaCachedCh_ = -1;
     }
@@ -4117,7 +3792,7 @@ private:
         const uint32_t n = (rowEnd - base < rowBlock_) ? (rowEnd - base) : rowBlock_;
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
         if constexpr (HAS_GAMMA) {
-            if (rowBlock_ == 2U && useGammaCache_ && !recomputeDirect_ && !lowpDx_) {
+            if (rowBlock_ == HC_GRAD_V6_ROW_BLOCK && useGammaCache_ && !recomputeDirect_ && !lowpDx_) {
                 ComputeV6RetainedProjection<THREE_SLOTS>(task, rowBegin, rowEnd, blk, blocks, channel, stage, n);
                 return;
             }
@@ -4301,7 +3976,7 @@ private:
     }
 #endif
 
-    __aicore__ inline void ProcessV6Pipe(uint32_t task, uint32_t rowBegin, uint32_t rowEnd, uint32_t channel)
+    HC_GRAD_VECTOR_STAGE void ProcessV6Pipe(uint32_t task, uint32_t rowBegin, uint32_t rowEnd, uint32_t channel)
     {
         if (rowEnd <= rowBegin) {
             return;
@@ -4649,26 +4324,14 @@ private:
         }
     }
 
-    __aicore__ inline void CopyWeightRows(GM_ADDR output, uint64_t sourceOffset, uint64_t count, bool accumulate,
-                                          uint64_t partialOffset = ~0ULL)
-    {
-        const uint32_t chunkLimit = h_ < bufCount_ ? h_ : bufCount_;
-        const uint64_t coreStride = static_cast<uint64_t>(aivNum_) * chunkLimit;
-        auto value = FloatBuf(HC_GRAD_REDUCE_ACCUM, chunkLimit);
-        for (uint64_t offset = static_cast<uint64_t>(aivId_) * chunkLimit; offset < count; offset += coreStride) {
-            const uint32_t current = count - offset < chunkLimit ? static_cast<uint32_t>(count - offset) : chunkLimit;
-            CopyIn<float>(Pointer(partialOffset == ~0ULL ? layout_.dwPartial : partialOffset), sourceOffset + offset,
-                          value, current);
-            if (accumulate) {
-                CopyOut<float, true>(output, offset, value, current);
-            } else {
-                CopyOut<float>(output, offset, value, current);
-            }
-        }
-    }
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
     bool blockedG56Xn_{false};
     bool preparedG56A_{false};
+#endif
+#if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A5
+    uint32_t xnPanelRows_{0U};
+    GM_ADDR actPanel_{nullptr};
+    GM_ADDR gradientPanel_{nullptr};
 #endif
     GM_ADDR gmGradMixed_{nullptr};
     GM_ADDR gmGradInject_{nullptr};
@@ -4690,7 +4353,7 @@ private:
     GM_ADDR gmDgamma_{nullptr};
     GM_ADDR workspace_{nullptr};
     HcGradWorkspaceLayout layout_;
-    TBuf<TPosition::VECCALC> ub_;
+    GradientVectorScratch ub_;
     uint32_t n_{0};
     uint32_t c_{0};
     uint32_t h_{0};
@@ -4733,6 +4396,8 @@ private:
     int32_t gammaCachedCh_{-1};
     bool kahanDgamma_{false};
 };
+
+#undef HC_GRAD_VECTOR_STAGE
 
 } // namespace TextGatedResidualGrad
 

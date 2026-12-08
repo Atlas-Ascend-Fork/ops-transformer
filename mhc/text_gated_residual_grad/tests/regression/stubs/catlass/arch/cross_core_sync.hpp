@@ -7,8 +7,23 @@
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
  */
+#pragma once
 
-/*!
- * \file macro.h
- * \brief
- */
+#include "kernel_operator.h"
+
+namespace Catlass::Arch {
+struct CrossCoreFlag {
+    uint16_t id;
+};
+
+template <uint8_t Mode, int Pipe>
+inline void CrossCoreSetFlag(CrossCoreFlag& flag)
+{
+    AscendC::CrossCoreSetFlag<Mode, Pipe>(flag.id);
+}
+
+inline void CrossCoreWaitFlag(CrossCoreFlag& flag)
+{
+    AscendC::CrossCoreWaitFlag<0>(flag.id);
+}
+} // namespace Catlass::Arch

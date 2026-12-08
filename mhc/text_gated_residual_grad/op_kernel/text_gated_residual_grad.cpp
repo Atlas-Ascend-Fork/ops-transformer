@@ -30,7 +30,7 @@
 #if defined(__CCE_AICORE__) && __CCE_AICORE__ == HC_GRAD_CCE_A5
 #include "arch35/text_gated_residual_grad_kernel_arch35.h"
 #else
-// The v220 MIX wrapper calls matmul::clearWorkspace; include the same MatMul API used by the NN backend.
+// The generated v220 MIX entry uses matmul::clearWorkspace before invoking the operator.
 #include "lib/matmul_intf.h"
 #include "arch22/text_gated_residual_grad_kernel_arch22.h"
 #endif
@@ -40,7 +40,7 @@ using namespace TextGatedResidualGrad;
 
 #if !defined(__CCE_AICORE__) || __CCE_AICORE__ != HC_GRAD_CCE_A5
 // The v220 MIX wrapper installs the FFTS address before entering this kernel.
-// Restore its idle value only after all operator work and TPipe cleanup finish.
+// Restore its idle value after outstanding memory transfers have completed.
 struct HcGradSyncAddressGuard {
     __aicore__ inline ~HcGradSyncAddressGuard()
     {
@@ -71,35 +71,16 @@ __global__ __aicore__ void text_gated_residual_grad(GM_ADDR grad_mixed, GM_ADDR 
         return;
     }
 #if defined(__CCE_AICORE__) && __CCE_AICORE__ == HC_GRAD_CCE_A5
-    // NN Blaze uses raw Cube resources; the outer TPipe belongs only to the fusion Vector buffers.
-    if ASCEND_IS_AIV {
-        TPipe tPipe;
-        KernelTextGatedResidualGradArch35<D_T, HAS_GAMMA> op;
-        op.Init(grad_mixed, x, w_down, w_up, inv_rms, down_pre_act, up, grad_inject, w_gate, gamma, inject, dx, dw_down,
-                dw_up, dw_gate, dgamma, userWS, &tilingData, &tPipe);
-        op.Process();
-        tPipe.Destroy();
-    } else {
-        KernelTextGatedResidualGradArch35<D_T, HAS_GAMMA> op;
-        op.Init(grad_mixed, x, w_down, w_up, inv_rms, down_pre_act, up, grad_inject, w_gate, gamma, inject, dx, dw_down,
-                dw_up, dw_gate, dgamma, userWS, &tilingData, nullptr);
-        op.Process();
-    }
+    using Kernel = KernelTextGatedResidualGradArch35<D_T, HAS_GAMMA>;
 #else
-    // On A2/A3, each NN GEMM invocation owns and releases its Cube TPipe.
-    // Only AIV Vector execution needs the outer TPipe; construct it according to the core type.
-    if ASCEND_IS_AIV {
-        TPipe tPipe;
-        KernelTextGatedResidualGradArch22<D_T, HAS_GAMMA> op;
-        op.Init(grad_mixed, x, w_down, w_up, inv_rms, down_pre_act, up, grad_inject, w_gate, gamma, inject, dx, dw_down,
-                dw_up, dw_gate, dgamma, userWS, &tilingData, &tPipe);
-        op.Process();
-        tPipe.Destroy();
-    } else {
-        KernelTextGatedResidualGradArch22<D_T, HAS_GAMMA> op;
-        op.Init(grad_mixed, x, w_down, w_up, inv_rms, down_pre_act, up, grad_inject, w_gate, gamma, inject, dx, dw_down,
-                dw_up, dw_gate, dgamma, userWS, &tilingData, nullptr);
-        op.Process();
-    }
+    using Kernel = KernelTextGatedResidualGradArch22<D_T, HAS_GAMMA>;
 #endif
+    Kernel op;
+    GradientCoreResource resource;
+    op.Init(grad_mixed, x, w_down, w_up, inv_rms, down_pre_act, up, grad_inject, w_gate, gamma, inject, dx, dw_down,
+            dw_up, dw_gate, dgamma, userWS, &tilingData, resource);
+    op.Process();
+    if ASCEND_IS_AIV {
+        PipeBarrier<PIPE_ALL>();
+    }
 }

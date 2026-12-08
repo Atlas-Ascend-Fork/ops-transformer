@@ -15,15 +15,13 @@
 #ifndef TEXT_GATED_RESIDUAL_GRAD_KERNEL_ARCH35_H
 #define TEXT_GATED_RESIDUAL_GRAD_KERNEL_ARCH35_H
 
-#include "text_gated_residual_grad_gemm_arch35.h"
 #include "text_gated_residual_grad_kernel_common.h"
 
 namespace TextGatedResidualGrad {
 
-// Ascend 950: CATLASS ping-pong GEMM with TLA; C1b reads dup directly as ColumnMajor.
 template <typename D_T, int HAS_GAMMA>
 using KernelTextGatedResidualGradArch35 =
-    KernelTextGatedResidualGrad<D_T, HAS_GAMMA, HcGradGemm<D_T, HAS_GAMMA>, false, false>;
+    KernelTextGatedResidualGrad<D_T, HAS_GAMMA, CatlassGradProjections<D_T>, false, false>;
 
 } // namespace TextGatedResidualGrad
 

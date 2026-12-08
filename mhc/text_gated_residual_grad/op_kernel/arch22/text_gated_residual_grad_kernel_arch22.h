@@ -16,15 +16,12 @@
 #define TEXT_GATED_RESIDUAL_GRAD_KERNEL_ARCH22_H
 
 #include "../arch35/text_gated_residual_grad_kernel_common.h"
-#include "text_gated_residual_grad_gemm_arch22.h"
 
 namespace TextGatedResidualGrad {
 
-// Atlas A2/A3: ops-nn MatmulBaseKernel; G56 and C1b read Vector results directly as ColumnMajor,
-// as on A5. Init/Process/RunCube use the shared pipeline.
 template <typename D_T, int HAS_GAMMA>
 using KernelTextGatedResidualGradArch22 =
-    KernelTextGatedResidualGrad<D_T, HAS_GAMMA, HcGradGemmArch22<D_T, HAS_GAMMA>, HC_GRAD_USE_DUP_T, false>;
+    KernelTextGatedResidualGrad<D_T, HAS_GAMMA, CatlassGradProjections<D_T>, HC_GRAD_USE_DUP_T, false>;
 
 } // namespace TextGatedResidualGrad
 

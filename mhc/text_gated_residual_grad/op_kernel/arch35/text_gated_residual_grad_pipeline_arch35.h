@@ -28,17 +28,16 @@ namespace TextGatedResidualGrad {
 constexpr uint32_t HC_GRAD_FULL_BATCH_SCHEDULE = 2U;
 constexpr uint32_t HC_GRAD_A5_FULL_K_SCHEDULE = 3U;
 // The A2 tiler reports the usable UB after the 256-byte platform reserve.
-constexpr uint32_t HC_GRAD_A2_NN_UB_BYTES = 192U * 1024U - 256U;
+constexpr uint32_t HC_GRAD_CHUNK_MIN_UB_BYTES = 192U * 1024U - 256U;
 constexpr uint32_t HC_GRAD_C1A_UB_TILE_M = 192U;
 constexpr uint32_t HC_GRAD_C1A_UB_TILE_N = 320U;
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
 // The sole Vector TBuf begins at hardware UB address zero. Keep the
 // incoming C1a tile above the V3 pipelined down/gate staging and dgamma.
 constexpr uint32_t HC_GRAD_C1A_UB_OFFSET = 96U * 1024U;
-constexpr uint32_t HC_GRAD_C1A_UB_CORES = 27U;
 constexpr uint32_t HC_GRAD_C1A_UB_LIMIT =
     HC_GRAD_C1A_UB_OFFSET + HC_GRAD_C1A_UB_TILE_M / 2U * HC_GRAD_C1A_UB_TILE_N * sizeof(float);
-// These are the native Blaze FixpipeOpti mode-4 flags. The token-ring
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+// These mode-4 flags connect Fixpipe to the paired Vector cores. The token-ring
 // users of these IDs are disjoint from the retained chunk schedule.
 constexpr uint16_t HC_GRAD_C1A_UB_FREE = 4U;
 constexpr uint16_t HC_GRAD_C1A_UB_READY = 6U;

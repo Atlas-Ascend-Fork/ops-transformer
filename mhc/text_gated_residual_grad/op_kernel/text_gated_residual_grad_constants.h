@@ -33,8 +33,6 @@ namespace TextGatedResidualGrad {
 
 // Shared host/kernel geometry and workspace alignment.
 constexpr uint32_t HC_GRAD_TASK_ROWS = 1024U;
-constexpr uint32_t HC_GRAD_NN_C1A_TILE_M = 192U;
-constexpr uint32_t HC_GRAD_NN_C1A_TILE_N = 320U;
 constexpr uint32_t HC_GRAD_GATE_ALIGN = 16U;
 constexpr uint32_t HC_GRAD_MAX_AIV = 64U;
 constexpr int64_t HC_GRAD_MAX_CHANNELS = 20;
@@ -43,15 +41,18 @@ constexpr uint32_t HC_GRAD_RING_SLOTS = 3U;
 // Full-batch work is retained only for one fixed-size chunk, never for the whole BS.
 constexpr uint32_t HC_GRAD_CHUNK_ROWS = 5120U;
 constexpr uint32_t HC_GRAD_G56_BLOCKED_XN_N = 192U;
+constexpr uint32_t HC_GRAD_A2_XN_PANEL = 256U;
 constexpr uint64_t HC_GRAD_WS_ALIGN = 512U;
 constexpr uint32_t HC_GRAD_NO_TASK = 0xFFFFFFFFU;
 // All supported architectures read dup directly as ColumnMajor by default.
 constexpr bool HC_GRAD_USE_DUP_T = false;
-constexpr uint32_t HC_GRAD_CUBE_TILE_M_A2 = 128U;
-constexpr uint32_t HC_GRAD_CUBE_TILE_N_A2 = 256U;
-constexpr uint32_t HC_GRAD_CUBE_L1_TILE_K_A2 = 256U;
+constexpr uint32_t HC_GRAD_PROJECTION_TILE_M = 128U;
+constexpr uint32_t HC_GRAD_PROJECTION_TILE_N = 256U;
+constexpr uint32_t HC_GRAD_PROJECTION_L1_TILE_K = 256U;
 constexpr uint32_t HC_GRAD_C1B_TILE_M_A2 = 256U;
-constexpr uint32_t HC_GRAD_C1B_TILE_N_A2 = 128U;
+constexpr uint32_t HC_GRAD_WEIGHT_GRAD_TILE_M = 128U;
+constexpr uint32_t HC_GRAD_WEIGHT_GRAD_TILE_N = 128U;
+constexpr uint32_t HC_GRAD_CUBE_TAIL_TILE = 16U;
 constexpr uint32_t HC_GRAD_CUBE_TILE_M_A5 = 256U;
 constexpr uint32_t HC_GRAD_C1A_TILE_N = 128U;
 constexpr uint32_t HC_GRAD_CUBE_TILE_K = 64U;
@@ -73,6 +74,8 @@ constexpr uint32_t HC_GRAD_DRAIN_BEATS = 32U;
 
 // UB layouts: serial, V1 pipeline and V6 pipeline share one buffer pool.
 constexpr uint32_t HC_GRAD_DATA_BLOCK_BYTES = 32U;
+// On A2 a vector reduction may access a full 256-byte repeat at its destination.
+constexpr uint32_t HC_GRAD_A2_REDUCTION_SLOT_BYTES = 256U;
 constexpr uint32_t HC_GRAD_VECTOR_ALIGN = 16U;
 constexpr uint32_t HC_GRAD_VECTOR_ALIGN_MASK = HC_GRAD_VECTOR_ALIGN - 1U;
 constexpr uint32_t HC_GRAD_DATA_BLOCK_MASK = HC_GRAD_DATA_BLOCK_BYTES - 1U;
@@ -91,6 +94,7 @@ constexpr uint32_t HC_GRAD_SERIAL_HALF_SLOTS = 3U;
 constexpr uint32_t HC_GRAD_V1_SCRATCH_SLOTS = 3U;
 constexpr uint32_t HC_GRAD_V1_FLOAT_SLOTS = 5U;
 constexpr uint32_t HC_GRAD_V1_INPUT_SLOTS = 3U;
+constexpr uint32_t HC_GRAD_V6_ROW_BLOCK = 2U;
 constexpr uint32_t HC_GRAD_V6_INPUT_SLOTS = 2U;
 constexpr uint32_t HC_GRAD_V6_X_SLOT = 4U;
 constexpr uint32_t HC_GRAD_V6_FLOAT_SLOTS = 5U;
@@ -104,7 +108,7 @@ constexpr uint32_t HC_GRAD_V6_POOL_BYTES =
 // Recomputed direct needs per-stage BF16 grad_mixed/up inputs in addition to x.
 constexpr uint32_t HC_GRAD_V6_DIRECT_RECOMP_EXTRA_BYTES = 8U;
 constexpr uint32_t HC_GRAD_V6_ROW_BYTES = HC_GRAD_V6_ROW_SLOTS * sizeof(float);
-constexpr uint32_t HC_GRAD_SCALAR_SLOTS = 2U; // Sum and centered residual, each aligned to one data block.
+constexpr uint32_t HC_GRAD_SCALAR_SLOTS = 2U; // Sum and centered residual.
 constexpr uint32_t HC_GRAD_DGAMMA_SLOTS = 2U; // Kahan sum and compensation, per AIV.
 constexpr uint32_t HC_GRAD_GAMMA_CACHE_MIN_TASKS = 2U;
 constexpr uint32_t HC_GRAD_GAMMA_RESIDENT_BYTES = (HC_GRAD_DGAMMA_SLOTS + 1U) * sizeof(float);

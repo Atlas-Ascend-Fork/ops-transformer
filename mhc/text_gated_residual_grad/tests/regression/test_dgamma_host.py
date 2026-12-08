@@ -28,7 +28,7 @@ METHOD_NAMES = (
     "Pointer",
     "ZeroDgammaAccumulators",
     "TransferDgammaPartial",
-    "ResumeDgammaAfterNn",
+    "RestoreDgamma",
     "ReduceDgamma",
 )
 
@@ -94,7 +94,7 @@ int main(){
  const float contributions[] = {16777216.f, 1.f, -16777216.f};
  for(unsigned chunk=0;chunk<3;++chunk){
   for(float& word:producer.ub_.data)word=-19.f;
-  producer.ResumeDgammaAfterNn(chunk!=0);
+  producer.RestoreDgamma(chunk!=0);
   auto value=producer.FloatBuf(0,16),tmp=producer.FloatBuf(1,16),tmp2=producer.FloatBuf(2,16);
   Duplicate(value,contributions[chunk],16);
   producer.DgammaAccumAdd(value,16,0,tmp,tmp2);
