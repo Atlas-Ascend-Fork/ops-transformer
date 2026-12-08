@@ -16,6 +16,9 @@ import re
 import torch
 import copy
 import time
+import subprocess
+from functools import lru_cache
+from pathlib import Path
 
 if __package__:
     from . import generate_tensor_data
@@ -23,17 +26,108 @@ else:
     import generate_tensor_data
 
 
+def _read_soc_tool(*command):
+    try:
+        return subprocess.check_output(
+            command, stderr=subprocess.DEVNULL, text=True, errors="replace", timeout=3
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+@lru_cache(maxsize=8)
+def _soc_from_device(visible_devices):
+    device_ids = visible_devices.split(",") if visible_devices is not None else []
+    if any(not device_id.isdecimal() for device_id in device_ids):
+        return ""
+
+    model = r"(?:ascend[ \t]*)?((?:310|350|910|950|960)[a-z0-9_]*)\b"
+    # Use the chip logic ID from info -m and allow columns after the chip name.
+    rows = re.findall(
+        r"^[ \t]*\d+[ \t]+\d+[ \t]+(\d+)(?:[ \t]+(?:\d+|-))*?[ \t]+" + model,
+        _read_soc_tool("npu-smi", "info", "-m"),
+        re.IGNORECASE | re.MULTILINE,
+    )
+    chips = {
+        name.lower()
+        for device_id, name in rows
+        if not device_ids or device_id in device_ids
+    }
+    if len(chips) > 1:
+        return ""
+    chip = next(iter(chips), "")
+    if chip and chip not in ("910", "950", "960"):
+        return "ascend" + chip
+
+    if len(device_ids) <= 1:
+        # asys reports one device. Query the selected device when the process has one.
+        cann = os.environ.get("ASCEND_HOME_PATH") or os.environ.get(
+            "ASCEND_TOOLKIT_HOME"
+        )
+        asys = Path(cann) / "tools/ascend_system_advisor/asys/asys" if cann else None
+        command = str(asys) if asys and asys.is_file() else "asys"
+        device_id = device_ids[0] if device_ids else "0"
+        match = re.search(
+            r"^[ \t|]*Chip Name[ \t]*[|:][ \t]*" + model,
+            _read_soc_tool(command, "info", "-r=status", f"-d={device_id}"),
+            re.IGNORECASE | re.MULTILINE,
+        )
+        if match and match[1].lower() not in ("910", "960"):
+            return "ascend" + match[1].lower()
+    return "ascend950" if chip == "950" else ""
+
+
+def _soc_from_cann():
+    opp_path = os.environ.get("ASCEND_OPP_PATH")
+    if not opp_path:
+        return ""
+    opp = Path(opp_path).resolve()
+    install_info = (
+        opp.parent / f"{os.uname().machine}-linux" / "ascend_ops_install.info"
+    )
+    try:
+        package_fields = install_info.read_text(
+            encoding="utf-8", errors="replace"
+        ).splitlines()
+    except OSError:
+        package_fields = ()
+    package = next(
+        (
+            line.partition("=")[2].strip().lower()
+            for line in package_fields
+            if line.partition("=")[0].strip() == "package_name"
+        ),
+        "",
+    )
+    for marker, soc in (
+        ("cann-950", "ascend950"),
+        ("cann-960pr", "ascend960pr"),
+        ("cann-960dt", "ascend960dt"),
+        ("cann-910b", "ascend910b"),
+        ("cann-a3", "ascend910_93"),
+        ("cann-910_93", "ascend910_93"),
+    ):
+        if marker in package:
+            return soc
+    if os.environ.get("ASCEND_CUSTOM_OPP_PATH"):
+        return ""
+    config = opp / "built-in/op_impl/ai_core/tbe/kernel/config"
+    manifests = config.glob("*/ops_transformer/kv_quant_sparse_flash_attention_v2.json")
+    socs = {manifest.parents[1].name for manifest in manifests if manifest.is_file()}
+    return next(iter(socs)) if len(socs) == 1 else ""
+
+
 def _reference_soc(soc_hint=None):
-    if soc_hint and soc_hint.lower() == "cpu":
-        soc_hint = None
-    soc = os.environ.get("SOC_VERSION") or soc_hint
-    if not soc:
-        npu = getattr(torch, "npu", None)
-        if npu is not None and npu.is_available():
-            soc = npu.get_device_name()
-        else:
-            soc = os.environ.get("QSFA_MODEL_ARCH", "")
-    return soc.lower()
+    soc = (
+        _soc_from_device(os.environ.get("ASCEND_RT_VISIBLE_DEVICES"))
+        or _soc_from_cann()
+        or os.environ.get("SOC_VERSION")
+        or os.environ.get("QSFA_MODEL_ARCH")
+    )
+    soc = (soc or soc_hint or "").strip().lower()
+    if soc.startswith(("310", "910", "950", "960")):
+        return "ascend" + soc
+    return "" if soc == "cpu" else soc
 
 
 def uses_arch35_reference(soc_hint=None):
@@ -961,14 +1055,15 @@ def gatherKV(
     return emptyFlag, k_sparse, v_sparse
 
 
-def _repair_qk_cancellation(q, k, scores):
+def _repair_qk_cancellation(q, k, scores, *, preserve_rounded=None):
     """Recover finite QK residuals after the usual FP32 accumulation."""
     # If FP32 roundoff could cover the whole dot, retain the addition residuals.
     magnitude = q.abs() @ k.abs().T
     roundoff = magnitude * (q.shape[-1] * torch.finfo(torch.float32).eps)
-    affected = (
-        scores.isfinite() & (magnitude > 0) & (scores.abs() <= roundoff)
-    ).nonzero()
+    affected = scores.isfinite() & (magnitude > 0) & (scores.abs() <= roundoff)
+    if preserve_rounded is not None:
+        affected &= ~preserve_rounded
+    affected = affected.nonzero()
     for start in range(0, affected.shape[0], 256):
         heads, tokens = affected[start : start + 256].unbind(dim=1)
         terms = q[heads] * k[tokens]
@@ -1028,25 +1123,37 @@ def _attention_from_scores(scores, v, sink, q_dtype, promote):
 
 
 def compute_golden_row(
-    q, k, v, scale, sink, q_dtype, rope_dim, *, promote=False, preserve_overflow=False
+    q, k, v, scale, sink, q_dtype, rope_dim, *, promote=False, arch35_reference=False
 ):
     """Compute attention, max and shifted sum for one nonempty query/KV-head group."""
+    wide_rope = None
     if promote:
         dots = q @ k.T
     else:
-        # Ordinary V2 rounds the NoPE sum once and each 16-element RoPE addition to FP32.
         nope = q.shape[-1] - rope_dim
-        acc = (q[:, :nope].double() @ k[:, :nope].double().T).float()
-        for start in range(nope, q.shape[-1], 16):
-            acc = (
-                acc.double()
-                + q[:, start : start + 16].double()
-                @ k[:, start : start + 16].double().T
-            ).float()
+        nope_sum = q[:, :nope].double() @ k[:, :nope].double().T
+        rope_parts = [
+            q[:, start : start + 16].double() @ k[:, start : start + 16].double().T
+            for start in range(nope, q.shape[-1], 16)
+        ]
+        if arch35_reference and q_dtype == torch.float16 and rope_parts:
+            # Apply the A5 NoPE model where the RoPE accumulator's FP32 spacing
+            # reaches the 1/16 rounding grid.
+            nope_step = 1.0 / 16.0
+            rope_peak = torch.stack(rope_parts).cumsum(dim=0).abs().amax(dim=0)
+            wide_rope = rope_peak >= nope_step / torch.finfo(torch.float32).eps
+            nope_sum = torch.where(
+                wide_rope, torch.ceil(nope_sum / nope_step) * nope_step, nope_sum
+            )
+        # Round each 16-element RoPE addition to FP32.
+        acc = nope_sum.float()
+        for partial in rope_parts:
+            acc = (acc.double() + partial).float()
         dots = acc
-    scores = _repair_qk_cancellation(q, k, dots) * scale
+    # The ordinary A5 reference keeps the rounded accumulator in this range.
+    scores = _repair_qk_cancellation(q, k, dots, preserve_rounded=wide_rope) * scale
     result, maximum, total = _attention_from_scores(scores, v, sink, q_dtype, promote)
-    if not promote and preserve_overflow:
+    if not promote and arch35_reference:
         # Match A5 ordinary-precision overflow for TTK special-value comparison.
         return result, maximum, total
     overflow = ~scores.isfinite().all(dim=-1) | ~result.isfinite().all(dim=-1)
@@ -1109,7 +1216,6 @@ def _t_increattention_bnsd(fa_param, *, promote=False):
         lse_shape = [numKeyValueHeads, total_t1, g]
     softmax_max_all, softmax_sum_all = padding_statistics(lse_shape, y.device)
     arch35_reference = uses_arch35_reference()
-    preserve_overflow = not promote and arch35_reference
 
     t_offset = 0
     for batch in range(batch_size):
@@ -1159,7 +1265,7 @@ def _t_increattention_bnsd(fa_param, *, promote=False):
                     q_torch_dtype,
                     q_curr.shape[-1] - v_sparse.shape[-1],
                     promote=promote,
-                    preserve_overflow=preserve_overflow,
+                    arch35_reference=arch35_reference,
                 )
                 y[batch, n2Idx * g : (n2Idx + 1) * g, s1Idx, :] = bmm2Res
 

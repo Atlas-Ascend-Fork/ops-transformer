@@ -14,6 +14,10 @@ import math
 import numpy as np
 import os
 import torch
+import re
+import subprocess
+from functools import lru_cache
+from pathlib import Path
 
 DATA_RANGE_LEFT = -10
 DATA_RANGE_RIGHT = 10
@@ -53,12 +57,111 @@ def _nonfinite_fill(shape, left, right):
     return torch.full(shape, value, dtype=torch.float32)
 
 
-def uses_arch35_reference():
-    soc = os.environ.get("SOC_VERSION")
-    if not soc:
-        npu = getattr(torch, "npu", None)
-        soc = npu.get_device_name() if npu is not None and npu.is_available() else ""
-    soc = soc.lower()
+def _read_soc_tool(*command):
+    try:
+        return subprocess.check_output(
+            command, stderr=subprocess.DEVNULL, text=True, errors="replace", timeout=3
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+@lru_cache(maxsize=8)
+def _soc_from_device(visible_devices):
+    device_ids = visible_devices.split(",") if visible_devices is not None else []
+    if any(not device_id.isdecimal() for device_id in device_ids):
+        return ""
+
+    model = r"(?:ascend[ \t]*)?((?:310|350|910|950|960)[a-z0-9_]*)\b"
+    # Use the chip logic ID from info -m and allow columns after the chip name.
+    rows = re.findall(
+        r"^[ \t]*\d+[ \t]+\d+[ \t]+(\d+)(?:[ \t]+(?:\d+|-))*?[ \t]+" + model,
+        _read_soc_tool("npu-smi", "info", "-m"),
+        re.IGNORECASE | re.MULTILINE,
+    )
+    chips = {
+        name.lower()
+        for device_id, name in rows
+        if not device_ids or device_id in device_ids
+    }
+    if len(chips) > 1:
+        return ""
+    chip = next(iter(chips), "")
+    if chip and chip not in ("910", "950", "960"):
+        return "ascend" + chip
+
+    if len(device_ids) <= 1:
+        # asys reports one device. Query the selected device when the process has one.
+        cann = os.environ.get("ASCEND_HOME_PATH") or os.environ.get(
+            "ASCEND_TOOLKIT_HOME"
+        )
+        asys = Path(cann) / "tools/ascend_system_advisor/asys/asys" if cann else None
+        command = str(asys) if asys and asys.is_file() else "asys"
+        device_id = device_ids[0] if device_ids else "0"
+        match = re.search(
+            r"^[ \t|]*Chip Name[ \t]*[|:][ \t]*" + model,
+            _read_soc_tool(command, "info", "-r=status", f"-d={device_id}"),
+            re.IGNORECASE | re.MULTILINE,
+        )
+        if match and match[1].lower() not in ("910", "960"):
+            return "ascend" + match[1].lower()
+    return "ascend950" if chip == "950" else ""
+
+
+def _soc_from_cann():
+    opp_path = os.environ.get("ASCEND_OPP_PATH")
+    if not opp_path:
+        return ""
+    opp = Path(opp_path).resolve()
+    install_info = (
+        opp.parent / f"{os.uname().machine}-linux" / "ascend_ops_install.info"
+    )
+    try:
+        package_fields = install_info.read_text(
+            encoding="utf-8", errors="replace"
+        ).splitlines()
+    except OSError:
+        package_fields = ()
+    package = next(
+        (
+            line.partition("=")[2].strip().lower()
+            for line in package_fields
+            if line.partition("=")[0].strip() == "package_name"
+        ),
+        "",
+    )
+    for marker, soc in (
+        ("cann-950", "ascend950"),
+        ("cann-960pr", "ascend960pr"),
+        ("cann-960dt", "ascend960dt"),
+        ("cann-910b", "ascend910b"),
+        ("cann-a3", "ascend910_93"),
+        ("cann-910_93", "ascend910_93"),
+    ):
+        if marker in package:
+            return soc
+    if os.environ.get("ASCEND_CUSTOM_OPP_PATH"):
+        return ""
+    config = opp / "built-in/op_impl/ai_core/tbe/kernel/config"
+    manifests = config.glob("*/ops_transformer/sparse_flash_mla.json")
+    socs = {manifest.parents[1].name for manifest in manifests if manifest.is_file()}
+    return next(iter(socs)) if len(socs) == 1 else ""
+
+
+def _reference_soc(soc_hint=None):
+    soc = (
+        _soc_from_device(os.environ.get("ASCEND_RT_VISIBLE_DEVICES"))
+        or _soc_from_cann()
+        or os.environ.get("SOC_VERSION")
+    )
+    soc = (soc or soc_hint or "").strip().lower()
+    if soc.startswith(("310", "910", "950", "960")):
+        return "ascend" + soc
+    return "" if soc == "cpu" else soc
+
+
+def uses_arch35_reference(soc_hint=None):
+    soc = _reference_soc(soc_hint)
     return soc in ("a5", "arch35") or soc.startswith("ascend950")
 
 
@@ -333,6 +436,7 @@ class GeneralizedSFA:
         batch_consistency=False,
         *,
         promote=False,
+        soc_hint=None,
     ):
         output_dtype = torch.float32 if promote else q_bnsd.dtype
         attn_out = torch.zeros(q_bnsd.shape, dtype=output_dtype)
@@ -356,7 +460,7 @@ class GeneralizedSFA:
             act_q = [q_bnsd.shape[2]] * B
         G = int(self.N1 / self.N2)
         s2_base_size = 128
-        compensate_qk = promote and uses_arch35_reference()
+        compensate_qk = promote and uses_arch35_reference(soc_hint)
 
         for i_B in range(B):
             print(f"i_B = {i_B}/{B}")
@@ -1037,6 +1141,7 @@ class GeneralizedSFA:
         batch_consistency=False,
         *,
         promote=False,
+        soc_hint=None,
     ):
         q_bnsd, q_bnsd_shape = self.trans_shape_to_bnsd(
             q, q.shape, self.layout_q, cu_seqlens_q, seqused_q
@@ -1107,6 +1212,7 @@ class GeneralizedSFA:
             return_softmax_lse,
             batch_consistency,
             promote=promote,
+            soc_hint=soc_hint,
         )
         attn_out = self.trans_bnsd_to_target_layout(
             attn_out, self.layout_q, cu_seqlens_q
@@ -2643,7 +2749,7 @@ def _state_from_inputs(inputs):
     return state
 
 
-def generate_cpu_golden(input_data, *, promote=False):
+def generate_cpu_golden(input_data, *, promote=False, soc_hint=None):
     """Calculate CPU Golden from prepared state or the final operator inputs."""
     state = input_data.get("golden_state")
     if state is None:
@@ -2700,6 +2806,7 @@ def generate_cpu_golden(input_data, *, promote=False):
         state["return_softmax_lse"],
         state.get("batch_consistency", False),
         promote=promote,
+        soc_hint=soc_hint,
     )
     state["cpu_output"] = cpu_output
     state["softmax_lse"] = softmax_lse

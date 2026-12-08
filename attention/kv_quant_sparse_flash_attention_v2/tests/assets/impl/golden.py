@@ -453,7 +453,6 @@ def prepare_reference(
         if key.ndim != 4 or key.shape[0] != batch:
             raise ValueError("KV BSND batch mismatch")
         kv_lengths = [key.shape[1]] * batch if kv_lengths is None else kv_lengths
-        kv_starts = [b * key.shape[1] for b in range(batch)]
         if any(length < 0 or length > key.shape[1] for length in kv_lengths):
             raise ValueError("KV length exceeds BSND capacity")
     elif layout_kv == "TND":
@@ -487,6 +486,11 @@ def prepare_reference(
     ):
         raise ValueError("GQA heads or sparse_indices shape mismatch")
     group = heads // kv_heads
+    if layout_kv == "BSND":
+        # Sparse addressing only accesses the effective KV prefix of each batch.
+        active_kv_width = max(kv_lengths, default=0)
+        key = key[:, :active_kv_width]
+        kv_starts = [b * active_kv_width for b in range(batch)]
     key_parts = unpack_cache(
         key, query.dtype, dim, rope_head_dim, tile_size, key_quant_mode
     )
@@ -622,7 +626,6 @@ def reference_from_inputs(
         )
     rope = kwargs.get("rope_head_dim", 64)
     arch35_reference = uses_arch35_reference(kwargs.get("short_soc_version"))
-    preserve_overflow = not promote and arch35_reference
     for q, k, v, sink, out_index, stat_index in rows(mixed=not promote):
         if not k.shape[0]:
             if not arch35_reference:
@@ -637,7 +640,7 @@ def reference_from_inputs(
             dtype,
             rope,
             promote=promote,
-            preserve_overflow=preserve_overflow,
+            arch35_reference=arch35_reference,
         )
         output[out_index] = result
         statistics[0][stat_index], statistics[1][stat_index] = (
