@@ -1454,7 +1454,7 @@ static ge::graphStatus SplitMSingleXSingleWeightSingleY(gert::InferShapeContext*
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "weight",
                                                          "k dim value of x and weight is not matched"),
                 return GRAPH_FAILED);
-    innerAxisDimId = !transposeWeight ? 2 : -1; // Skip the inner-axis limit for transposed weights.
+    innerAxisDimId = !transposeWeight ? 2 : -1; // 2 is N in [B, K, N]. Skip the limit if transposed.
     OP_CHECK_IF(
         CheckInnerAxisOfTensorList(context, GMM_INDEX_IN_WEIGHT, innerAxisDimId, paramsInfo.numWeight, "weight") !=
             GRAPH_SUCCESS,

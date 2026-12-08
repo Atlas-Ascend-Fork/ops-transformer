@@ -16,6 +16,8 @@
 #define GROUPED_NO_QUANT_TILING_BASE_H
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 
 #include "securec.h"
 
@@ -104,7 +106,7 @@ protected:
         OP_CHECK_IF(context->GetRawTilingData() == nullptr,
                     OP_LOGE(context->GetNodeName(), "RawTilingData is nullptr."), return false);
         errno_t ret = memcpy_s(context->GetRawTilingData()->GetData(), context->GetRawTilingData()->GetCapacity(),
-                               reinterpret_cast<const void*>(&tilingData), sizeof(tilingData));
+                               &tilingData, sizeof(tilingData));
         if (ret != EOK) {
             OP_LOGE(context->GetNodeName(), "memcpy_s failed, ret = %d", ret);
             return false;
