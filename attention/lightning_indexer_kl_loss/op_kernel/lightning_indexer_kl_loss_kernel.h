@@ -38,6 +38,8 @@ public:
     __aicore__ inline void Process();
     __aicore__ inline void WriteBackNonDet();
     __aicore__ inline void WriteBackDet();
+    // 释放 Init 中分配的 EventID，必须在最后一次 SetFlag/WaitFlag（含 WriteBackDet）之后调用
+    __aicore__ inline void ReleaseEventIDs();
 
 private:
     // 纯 MTE2 搬运
@@ -390,7 +392,12 @@ __aicore__ inline void LightningIndexerKLLoss<T, isDeterministic, weightType>::P
     WaitFlag<HardEvent::V_MTE2>(eventVToMTE2Y_);
     WaitFlag<HardEvent::V_MTE2>(eventVToMTE2y_);
     WaitFlag<HardEvent::MTE3_V>(eventMTE3ToV_);
+}
 
+/* ---------- ReleaseEventIDs: 数据面收尾后才释放，WriteBackDet 仍会借用两个 EventID ---------- */
+template <typename T, bool isDeterministic, bool weightType>
+__aicore__ inline void LightningIndexerKLLoss<T, isDeterministic, weightType>::ReleaseEventIDs()
+{
     pipePtr->ReleaseEventID<HardEvent::MTE2_V>(eventMTE2YToV_);
     pipePtr->ReleaseEventID<HardEvent::MTE2_V>(eventMTE2yToV_);
     pipePtr->ReleaseEventID<HardEvent::V_MTE2>(eventVToMTE2Y_);
