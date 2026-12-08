@@ -47,7 +47,7 @@
 aclnnStatus aclnnEngramFusedWeightGetWorkspaceSize(
   const aclTensor *weightHidden,
   const aclTensor *weightEmbed,
-  aclTensor       *weightFused,
+  const aclTensor *weightFused,
   uint64_t        *workspaceSize,
   aclOpExecutor  **executor)
 ```
@@ -68,7 +68,7 @@ aclnnStatus aclnnEngramFusedWeight(
   |---|---|---|---|---|---|---|---|
   | weightHidden（const aclTensor*） | 输入 | Engram 门控的第一个权重（`q_weight`）。 | <li>支持空Tensor</li><li>必须为二维。</li> | BFLOAT16、FLOAT16| ND | [hcMult, hiddenSize] | √ |
   | weightEmbed（const aclTensor*） | 输入 | Engram 门控的第二个权重（`k_weight`）。 | <li>shape 和数据类型必须与 weightHidden 相同。</li> | BFLOAT16、FLOAT16| ND | [hcMult, hiddenSize] | √ |
-  | weightFused（aclTensor*） | 输出 | 融合权重。 | <li>shape 与输入相同，dtype 为 FLOAT32。</li> | FLOAT32 | ND | [hcMult, hiddenSize] | × |
+  | weightFused（const aclTensor*） | 输出 | 融合权重。 | <li>shape 与输入相同，dtype 为 FLOAT32。</li> | FLOAT32 | ND | [hcMult, hiddenSize] | × |
   | workspaceSize（uint64_t*） | 输出 | 返回需要在Device侧申请的workspace大小。 | - | - | - | - | - |
   | executor（aclOpExecutor**） | 输出 | 返回op执行器，包含了算子计算流程。 | - | - | - | - | - |
 
