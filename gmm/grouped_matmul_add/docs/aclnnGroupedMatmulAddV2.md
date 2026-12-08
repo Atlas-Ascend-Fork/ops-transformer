@@ -270,7 +270,7 @@ aclnnStatus aclnnGroupedMatmulAddV2(
 ## 约束说明
 
 - 确定性说明：aclnnGroupedMatmulAddV2默认确定性实现。
-- x和weight中每一组tensor的每一维大小在32字节对齐后都应小于int32的最大值2147483647。
+- x和weight中每一组Tensor的每一维大小在32字节对齐后都应小于INT32的最大值2147483647。
 - 支持的输入类型组合为：
   - x为FLOAT16、weight为FLOAT16、yRef为FLOAT32。
   - x为BFLOAT16、weight为BFLOAT16、yRef为FLOAT32。
@@ -278,15 +278,15 @@ aclnnStatus aclnnGroupedMatmulAddV2(
 - 在Ascend 950PR/950DT上，transposeX为false时可能需要额外的workspace调整x的布局，请以第一段接口返回的workspaceSize为准。
 - yRef须为连续Tensor。当yRef为FLOAT16或BFLOAT16时，视图偏移量须为非负数且为16个元素的倍数，N须为16的倍数。矩阵乘结果与yRef在FLOAT32中相加，再转换为yRef的数据类型。
 - groupListType：支持0、1。
-  - groupListType=0：groupList须为非负单调非递减数列（累积和），最后一个值不大于x中tensor的K维。以K=256、E=4（各组大小依次为64、0、128、64）为例：`[64, 64, 192, 256]`
-  - groupListType=1：groupList须为非负数列（各组大小），数值总和不大于x中tensor的K维。例如：`[64, 0, 128, 64]`
+  - groupListType=0：groupList须为非负单调非递减数列（累积和），最后一个值不大于x中Tensor的K维。以K=256、E=4（各组大小依次为64、0、128、64）为例：`[64, 64, 192, 256]`
+  - groupListType=1：groupList须为非负数列（各组大小），数值总和不大于x中Tensor的K维。例如：`[64, 0, 128, 64]`
 - groupList第1维最大支持1024，即最多支持1024个group。
 
 <!-- npu="A3,910b" id7 -->
-### Atlas A3/A2系列产品
+### Atlas A3系列产品、Atlas A2系列产品
 
 - x和weight的最后一维须小于65536。x的最后一维在transposeX为true时为M，为false时为K。weight的最后一维为N。
-- 当transposeX为false或yRef为16位时，M、K、N及分组数均须在int32的非负范围内，输出元素数（M × N × 分组数）须在int64范围内。
+- 当transposeX为false或yRef为16位时，M、K、N及分组数均须在INT32的非负范围内，输出元素数（M × N × 分组数）须在INT64范围内。
 <!-- end id7 -->
 
 ## 调用示例

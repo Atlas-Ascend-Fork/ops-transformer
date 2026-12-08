@@ -112,7 +112,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
       <td>tokens（aclTensor*）</td>
       <td>输入</td>
       <td>表示permute中的输入tokens。</td>
-      <td><ul><li>不支持空tensor。</li><li>要求为一个2D的Tensor，shape为(num_tokens, hidden_size)。</li></ul></td>
+      <td><ul><li>不支持空Tensor。</li><li>要求为一个2D的Tensor，shape为(num_tokens, hidden_size)。</li></ul></td>
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>2</td>
@@ -122,7 +122,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
       <td>indices（aclTensor*）</td>
       <td>输入</td>
       <td>表示输入tokens对应的专家索引。</td>
-      <td><ul><li>不支持空tensor。</li><li>要求shape为1D或2D。</li><li>paddedMode为false时表示每一个输入token对应的topK个处理专家索引，shape为(num_tokens, topK_num)或(num_tokens)。</li><li>paddedMode为true时表示每个专家选中的token索引（暂不支持）。</li><li>topK_num（二维时取最后一维大小，一维时为1）取值范围为[1, 512]。</li><li>元素个数（num_tokens * topK_num）取值小于16777215，即不超过16777214。</li><li>元素值取值范围为[0, 16777214]（大于等于0且小于16777215）。除该值域外，仅单点支持本数据类型（INT32或INT64）的最大值或最小值，用作无效位置标记；其余越界值的排序结果不正确。</li></ul></td>
+      <td><ul><li>不支持空Tensor。</li><li>要求shape为1D或2D。</li><li>paddedMode为false时表示每一个输入token对应的topK个处理专家索引，shape为(num_tokens, topK_num)或(num_tokens)。</li><li>paddedMode为true时表示每个专家选中的token索引（暂不支持）。</li><li>topK_num（二维时取最后一维大小，一维时为1）取值范围为[1, 512]。</li><li>元素个数（num_tokens * topK_num）取值小于16777215，即不超过16777214。</li><li>元素值取值范围为[0, 16777214]（大于等于0且小于16777215）。除该值域外，仅单点支持本数据类型（INT32或INT64）的最大值或最小值，用作无效位置标记；其余越界值的排序结果不正确。</li></ul></td>
       <td>INT32、INT64</td>
       <td>ND</td>
       <td>1或2</td>
@@ -132,7 +132,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
       <td>probsOptional（aclTensor*）</td>
       <td>可选输入</td>
       <td>表示输入tokens对应的专家概率。</td>
-      <td><ul><li>可选输入，不传入时不输出permuteProbsOut，此时permuteProbsOut不参与计算与结果比对，但仍须传入合法的aclTensor（不得传空指针）。</li><li>传入时shape与indices的shape相同，数据类型需与tokens相同，不得为空tensor。</li></ul></td>
+      <td><ul><li>可选输入，不传入时不输出permuteProbsOut，此时permuteProbsOut不参与计算与结果比对，但仍须传入合法的aclTensor（不得传空指针）。</li><li>传入时shape与indices的shape相同，数据类型需与tokens相同，不得为空Tensor。</li></ul></td>
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>1或2</td>
@@ -255,7 +255,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
         <td>tokens的shape维度不为2。</td>
       </tr>
       <tr>
-        <td>tokens或indices的shape第0维为0（不支持空tensor输入）。</td>
+        <td>tokens或indices的shape第0维为0（不支持空Tensor输入）。</td>
       </tr>
       <tr>
         <td>tokens的hidden_size（第1维）不大于0，或hidden_size过大导致整数溢出。</td>
@@ -348,7 +348,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
   - indices元素个数（num_tokens * topK_num）小于16777215（不超过16777214），元素值在[0, 16777214]范围内，单个int32/int64最大值或最小值可作无效位置标记。
   - topK_num取值范围为[1, 512]。
   - rangeOptional非空时size为2，两个元素start、end均在[0, num_tokens*topK_num]内；rangeOptional为空时numOutTokens取值范围为[0, num_tokens*topK_num]，0表示不删除任何token。
-  - 输入tokens、indices不支持空tensor：num_tokens与hidden_size均需大于0，num_tokens为0的调用不在支持范围内；probsOptional为可选输入，可不传入，传入时其shape与indices相同且不得为空tensor。
+  - 输入tokens、indices不支持空Tensor：num_tokens与hidden_size均需大于0，num_tokens为0的调用不在支持范围内；probsOptional为可选输入，可不传入，传入时其shape与indices相同且不得为空Tensor。
   - probsOptional不传入时，permuteProbsOut不参与计算与比对，但仍须传入合法的aclTensor（不得传空指针），建议其shape与参数表中permuteProbsOut的推导shape保持一致。
   - paddedMode仅支持false。
 - 确定性计算：

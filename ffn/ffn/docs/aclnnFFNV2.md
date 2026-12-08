@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：该FFN算子提供MoEFFN和FFN的计算功能。在没有专家分组（expertTokens为空）时是FFN，有专家分组时是MoeFFN，统称为FFN，属于MoE结构。MoE（Mixture-of-Experts，混合专家系统）是一种用于训练万亿参数量级模型的技术。MoE将预测建模任务分解为若干子任务，在每个子任务上训练一个专家模型（Expert Model），开发一个门控模型（Gating Model），该模型会根据输入数据分配一个或多个专家，最终综合多个专家计算结果作为预测结果。Mixture-of-Experts结构的模型是将输入数据分配给最相关的一个或者多个专家，综合涉及的所有专家的计算结果来确定最终结果。
+- 接口功能：该FFN算子提供MoEFFN和FFN的计算功能。在没有专家分组（expertTokens为空）时是FFN，有专家分组时是MoEFFN，统称为FFN，属于MoE结构。MoE（Mixture-of-Experts，混合专家系统）是一种用于训练万亿参数量级模型的技术。MoE将预测建模任务分解为若干子任务，在每个子任务上训练一个专家模型（Expert Model），开发一个门控模型（Gating Model），该模型会根据输入数据分配一个或多个专家，最终综合多个专家计算结果作为预测结果。Mixture-of-Experts结构的模型是将输入数据分配给最相关的一个或者多个专家，综合涉及的所有专家的计算结果来确定最终结果。
 
   相较于[FFN](aclnnFFN.md)接口，**此接口新增支持expertTokens索引输入，用tokensIndexFlag区分。**
 - 计算公式：
@@ -338,7 +338,7 @@ N2表示第二个matmul的输出通道数，对应transformer中的H。
     - x支持FLOAT16、BFLOAT16、INT8，支持输入的维度最少是2维[M, K1]、最多是8维。
     - weight1支持FLOAT16、BFLOAT16、INT8、INT4，有专家时维度为[E, K1, N1]，无专家时维度为[K1, N1]。
     - weight2支持FLOAT16、BFLOAT16、INT8、INT4，有专家时维度为[E, K2, N2]，无专家时维度为[K2, N2]。
-    - expertTokens支持INT64，若不为空时可支持的最大长度为256。
+    - expertTokens支持INT64，若不为空时可支持的最大长度为256个元素。
     - bias1支持FLOAT16、FLOAT32、INT32，有专家时维度为[E, N1]，无专家时维度为[N1]。
     - bias2支持FLOAT16、FLOAT32、INT32，有专家时维度为[E, N2]，无专家时维度为[N2]。
     - scale支持FLOAT32：per-tensor下输入在有/无专家时均为一维向量，输入元素个数在有/无专家时分别为[E]/[1]；per-channel下输入在有/无专家时为二维向量/一维向量，输入元素个数在有/无专家时分别为[E, N1]/[N1]。

@@ -91,7 +91,7 @@
           style Output fill:#e8f5e8,stroke:#4caf50,stroke-width:2px
       ```
 
-    3. 完成数据整理后，后续可供FFNWorkerBatching算子使用。
+    3. 完成数据整理后，可供FFNWorkerBatching算子使用。
 
 - 计算公式：
     1. 初始化，根据入参ScheduleContext中的session_num和sync_group_size计算分组个数。

@@ -154,7 +154,7 @@ aclnnStatus aclnnMoeTokenPermute(
       <td>sortedIndicesOut</td>
       <td>输出</td>
       <td>permuteTokensOut和tokens的映射关系。</td>
-      <td><ul><li>支持空Tensor。</li><li>要求是一个1D的Tensor，Shape为(num_tokens*topK)。</li></ul></td>
+      <td><ul><li>支持空Tensor。</li><li>要求是一个1D的Tensor，shape为(num_tokens*topK)。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>1</td>

@@ -130,7 +130,7 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
 
 ## aclnnAlltoAllQuantMatmulV2GetWorkspaceSize
 
-- ​**参数说明**​：
+- **参数说明**：
 
     <table style="undefined;table-layout: fixed; width: 1556px"> <colgroup>
     <col style="width: 154px">
@@ -151,7 +151,7 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
     <th>数据类型</th>
     <th>数据格式</th>
     <th>维度(shape)</th>
-    <th>非连续tensor</th>
+    <th>非连续Tensor</th>
     </tr></thead>
     <tbody>
     <tr>
@@ -247,7 +247,7 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
     <tr>
     <td>group</td>
     <td>输入</td>
-    <td>Host侧标识组的字符串，即通信域名称，通过Hccl接口HcclGetCommName获取commName作为该参数。</td>
+    <td>Host侧标识组的字符串，即通信域名称，通过HCCL接口HcclGetCommName获取commName作为该参数。</td>
     <td>字符串长度要求(0, 128)。</td>
     <td>-</td>
     <td>-</td>
@@ -503,14 +503,14 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
 
 * 参数说明中shape使用的变量BS必须被rankSize整除。
 * BS和N的值不得超过2147483647（INT32_MAX），BS的值不得小于2，N的值不得小于1。
-* 不支持空tensor。
-* 非连续tensor的支持度根据不同设备型号有不同的限制：
+* 不支持空Tensor。
+* 非连续Tensor的支持度根据不同设备型号有不同的限制：
 
   <!-- npu="910b" id13 -->
-  - <term>Atlas A2系列产品</term>：不支持任何非连续tensor。
+  - <term>Atlas A2系列产品</term>：不支持任何非连续Tensor。
   <!-- end id13 -->
   <!-- npu="950" id14 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2为非连续tensor，其它非连续tensor均不支持。
+  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2为非连续Tensor，其它非连续Tensor均不支持。
   <!-- end id14 -->
 
 * 传入的x1、x2、x2Scale和output不为空指针，且：

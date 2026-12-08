@@ -24,7 +24,7 @@
 
 ## 功能说明
 
-- 接口功能：DenseLightningIndexerSoftmaxLse算子是DenseLightningIndexerGradKlLoss算子计算Softmax输入的一个分支算子。
+- 接口功能：DenseLightningIndexerSoftmaxLse算子是DenseLightningIndexerGradKLLoss算子计算Softmax输入的一个分支算子。
 
 - 计算公式：
 
@@ -40,7 +40,7 @@
   \text{sumIndex}=\text{ReduceSum}\left(\text{exp}\left(\text{res}-\text{maxIndex}\right)\right)
   $$
 
-  maxIndex、sumIndex作为输出传递给算子DenseLightningIndexerGradKlLoss作为输入计算Softmax使用。
+  maxIndex、sumIndex作为输出传递给算子DenseLightningIndexerGradKLLoss作为输入计算Softmax使用。
 
 ## 函数原型
 

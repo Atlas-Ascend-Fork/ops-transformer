@@ -304,9 +304,9 @@ aclnnStatus aclnnMatmulAllReduceV2(
 <!-- npu="910b" id11 -->
 - <term>Atlas A2系列产品</term>：一个模型中的通算融合MC2算子，仅支持相同通信域。
 <!-- end id11 -->
-- 空tensor支持度：
+- 空Tensor支持度：
   - 支持k为0的场景，输出为bias + x3。
-  - 支持bs/m/n为0，此时传入的输出也应该是空tensor，此场景不进入kernel计算，直接返回。
+  - 支持bs/m/n为0，此时传入的输出也应该是空Tensor，此场景不进入Kernel计算，直接返回。
 
 ## 调用示例
 

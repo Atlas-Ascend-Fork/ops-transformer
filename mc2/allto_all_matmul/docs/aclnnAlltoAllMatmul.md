@@ -61,7 +61,7 @@ aclnnStatus aclnnAlltoAllMatmul(
 
 ## aclnnAlltoAllMatmulGetWorkspaceSize
 
-- ​**参数说明**​
+- **参数说明**
 
     <table style="undefined;table-layout: fixed; width: 1556px"> <colgroup>
     <col style="width: 154px">
@@ -82,7 +82,7 @@ aclnnStatus aclnnAlltoAllMatmul(
     <th>数据类型</th>
     <th>数据格式</th>
     <th>维度(shape)</th>
-    <th>非连续tensor</th>
+    <th>非连续Tensor</th>
     </tr></thead>
     <tbody>
     <tr>
@@ -139,7 +139,7 @@ aclnnStatus aclnnAlltoAllMatmul(
     <td>transposeX1</td>
     <td>输入</td>
     <td>标识左矩阵是否转置过。</td>
-    <td>暂不支持配为True。</td>
+    <td>暂不支持配置为True。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -316,22 +316,22 @@ aclnnStatus aclnnAlltoAllMatmul(
   - <term>Atlas A3系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：支持[2, 65535]。
   <!-- end id11 -->
 
-* 空tensor的支持度根据不同设备型号有不同的限制：
+* 空Tensor的支持度根据不同设备型号有不同的限制：
 
   <!-- npu="910b,A3" id12 -->
-  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：不支持任何空tensor。
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：不支持任何空Tensor。
   <!-- end id12 -->
   <!-- npu="950" id13 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持输入x1的第一维度（BS）为0的空tensor，其它空tensor均不支持。
+  - <term>Ascend 950PR&950DT系列产品</term>：仅支持输入x1的第一维度（BS）为0的空Tensor，其它空Tensor均不支持。
   <!-- end id13 -->
 
-* 非连续tensor的支持度根据不同设备型号有不同的限制：
+* 非连续Tensor的支持度根据不同设备型号有不同的限制：
 
   <!-- npu="A3,910b" id14 -->
-  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：不支持任何非连续tensor。
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：不支持任何非连续Tensor。
   <!-- end id14 -->
   <!-- npu="950" id15 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2为非连续tensor，其它非连续tensor均不支持。
+  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2为非连续Tensor，其它非连续Tensor均不支持。
   <!-- end id15 -->
 
 * x1、x2计算输入的数据类型要和output、alltoAllOutOptional计算输出的数据类型一致，传入的x1、x2与output均不为空指针。

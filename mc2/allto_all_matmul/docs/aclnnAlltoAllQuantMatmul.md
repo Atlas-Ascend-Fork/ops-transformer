@@ -117,7 +117,7 @@ aclnnStatus aclnnAlltoAllQuantMatmul(
 
 ## aclnnAlltoAllQuantMatmulGetWorkspaceSize
 
-- ​**参数说明**​：
+- **参数说明**：
 
     <table style="table-layout: fixed; width: 1556px"> <colgroup>
     <col style="width: 154px">
@@ -138,7 +138,7 @@ aclnnStatus aclnnAlltoAllQuantMatmul(
     <th>数据类型</th>
     <th>数据格式</th>
     <th>维度(shape)</th>
-    <th>非连续tensor</th>
+    <th>非连续Tensor</th>
     </tr></thead>
     <tbody>
     <tr>
@@ -480,14 +480,14 @@ aclnnStatus aclnnAlltoAllQuantMatmul(
 
 * 参数说明中shape使用的变量BS必须被rankSize整除。
 * BS和N的值不得超过2147483647（INT32_MAX），BS的值不得小于2，N的值不得小于1。
-* 不支持空tensor。
-* 非连续tensor的支持度根据不同设备型号有不同的限制：
+* 不支持空Tensor。
+* 非连续Tensor的支持度根据不同设备型号有不同的限制：
 
   <!-- npu="910b" id11 -->
-  - <term>Atlas A2系列产品</term>：不支持任何非连续tensor。
+  - <term>Atlas A2系列产品</term>：不支持任何非连续Tensor。
   <!-- end id11 -->
   <!-- npu="950" id12 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2为非连续tensor，其它非连续tensor均不支持。
+  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2为非连续Tensor，其他非连续Tensor均不支持。
   <!-- end id12 -->
 
 * 传入的x1、x2、x2Scale和output不为空指针，其他输入约束如下：
@@ -564,7 +564,7 @@ aclnnStatus aclnnAlltoAllQuantMatmul(
       * 目前支持：K-C动态量化，左矩阵perToken动态量化，x1QuantMode=7，右矩阵perChannel量化，x2QuantMode=2；mx量化，左矩阵mx量化，x1QuantMode=6，右矩阵mx量化，x2QuantMode=6。
     * 类型约束：
       * x1、alltoAllOutOptional的数据类型必须一致。
-      * x1QuantDtype在K-C动态量化场景下配置生效，支持配置35（表示aclDataType.ACL_FLOAT8_E5M2）和36（表示aclDataType.ACL_FLOAT8_E4M3FN）。其它量化场景配置不生效。
+      * x1QuantDtype在K-C动态量化场景下配置生效，支持配置35（表示aclDataType.ACL_FLOAT8_E5M2）和36（表示aclDataType.ACL_FLOAT8_E4M3FN）。其他量化场景配置不生效。
       * biasOptional可以为空。
       * 输入输出支持的数据类型组合有：
         * K-C动态量化：
