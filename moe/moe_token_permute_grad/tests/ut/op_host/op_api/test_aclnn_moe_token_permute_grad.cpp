@@ -8,10 +8,13 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#include <vector>
 #include <array>
 #include <float.h>
+#include <sstream>
+#include <string>
+#include <vector>
 #include <gmock/gmock.h>
+#include "experiment/metadef/common/util/error_manager/error_manager.h"
 #include "gtest/gtest.h"
 #include "../../../../op_host/op_api/aclnn_moe_token_permute_grad.h"
 #include "opdev/platform.h"
@@ -33,6 +36,7 @@ protected:
     void TearDown() override
     {
         cout << "l2_moe_token_permute_grad_test TearDown" << endl;
+        (void)ErrorManager::GetInstance().GetRawErrorMessages();
         op::SetPlatformSocVersion(originalSocVersion_);
     }
 
@@ -258,4 +262,74 @@ TEST_F(l2_moe_token_permute_grad_test, HiddenShapeWarningPreservesPaddedModeVali
         EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
         EXPECT_EQ(workspaceSize, 12345U);
     }
+}
+
+namespace {
+void ExpectNoOpShapeOrInternalError()
+{
+    // In op_api UT, L2_DFX_PHASE_1 runs before parameter validation and may record unrelated runtime/DFX items in
+    // ErrorManager, so verify warning-only shape checks never emit shape or internal ErrorManager codes.
+    const auto errors = ErrorManager::GetInstance().GetRawErrorMessages();
+    std::ostringstream detail;
+    bool hasUnexpectedCode = false;
+    for (const auto& item : errors) {
+        detail << item.error_id << " (" << item.error_message << "); ";
+        if (item.error_id == "EZ0010" || item.error_id == "EZ0011" || item.error_id == "EZ0015" ||
+            item.error_id == "EZ9999" || item.error_id == "EZ9903" || item.error_id == "EZ1001") {
+            hasUnexpectedCode = true;
+        }
+    }
+    SCOPED_TRACE(detail.str());
+    EXPECT_FALSE(hasUnexpectedCode);
+}
+} // namespace
+
+TEST_F(l2_moe_token_permute_grad_test, ShapeWarningsPreserveBaselineSuccess)
+{
+    struct ShapeCase {
+        const char* name;
+        vector<int64_t> gradShape;
+        vector<int64_t> indicesShape;
+        vector<int64_t> outShape;
+    };
+    const vector<ShapeCase> cases = {
+        {"1D gradient", {30}, {6}, {2, 5}},
+        {"3D gradient", {6, 5, 1}, {6}, {2, 5}},
+        {"2D indices", {6, 5}, {2, 3}, {2, 5}},
+        {"1D output", {6, 5}, {6}, {10}},
+        {"too few output rows", {6, 5}, {6}, {1, 5}},
+        {"too many output rows", {6, 5}, {6}, {3, 5}},
+        {"indices not multiple of topK", {7, 5}, {7}, {2, 5}},
+    };
+    for (const auto& shapeCase : cases) {
+        SCOPED_TRACE(shapeCase.name);
+        auto permutedOutputGrad = TensorDesc(shapeCase.gradShape, ACL_FLOAT16, ACL_FORMAT_ND).ValueRange(-10, 10);
+        auto sortedIndices = TensorDesc(shapeCase.indicesShape, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 2);
+        auto out = TensorDesc(shapeCase.outShape, ACL_FLOAT16, ACL_FORMAT_ND);
+        int64_t numTopk = 3;
+        bool paddedMode = false;
+        auto ut = OP_API_UT(aclnnMoeTokenPermuteGrad, INPUT(permutedOutputGrad, sortedIndices, numTopk, paddedMode),
+                            OUTPUT(out));
+        uint64_t workspaceSize = 0;
+        aclOpExecutor* executor = nullptr;
+        (void)ErrorManager::GetInstance().GetRawErrorMessages();
+        EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_SUCCESS);
+        ExpectNoOpShapeOrInternalError();
+    }
+}
+
+TEST_F(l2_moe_token_permute_grad_test, AcceptsSlicedGradientWithFullIndices)
+{
+    auto permutedOutputGrad = TensorDesc({4, 5}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto sortedIndices = TensorDesc({6}, ACL_INT32, ACL_FORMAT_ND);
+    auto out = TensorDesc({2, 5}, ACL_FLOAT16, ACL_FORMAT_ND);
+    int64_t numTopk = 3;
+    bool paddedMode = false;
+    auto ut =
+        OP_API_UT(aclnnMoeTokenPermuteGrad, INPUT(permutedOutputGrad, sortedIndices, numTopk, paddedMode), OUTPUT(out));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    (void)ErrorManager::GetInstance().GetRawErrorMessages();
+    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_SUCCESS);
+    ExpectNoOpShapeOrInternalError();
 }

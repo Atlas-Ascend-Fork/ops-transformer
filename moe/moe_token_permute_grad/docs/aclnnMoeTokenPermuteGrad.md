@@ -24,7 +24,7 @@
 ## 接口说明
 
 - **算子功能**：[aclnnMoeTokenPermute](../../moe_token_permute/docs/aclnnMoeTokenPermute.md)的反向传播计算。
-- **计算公式**：
+- **前向未裁剪时的计算公式**：
 
   $$
   inputGrad = permutedOutputGrad.indexSelect(0, sortedIndices)
@@ -91,17 +91,17 @@ aclnnStatus aclnnMoeTokenPermuteGrad(
       <td>permutedOutputGrad</td>
       <td>输入</td>
       <td>正向输出permutedTokens的梯度。</td>
-      <td>要求为一个维度为2D的Tensor，tokens_num为token数目，topK_num为numTopk的值。</td>
+      <td>要求为2D Tensor，形状与前向输出permuteTokensOut一致。前向裁剪后，梯度只包含保留的行，sortedIndices仍使用前向输出的完整索引。</td>
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
-      <td>[tokens_num * topK_num，hidden_size]</td>
+      <td>[前向输出行数，hidden_size]</td>
       <td>√</td>
   </tr>
   <tr>
       <td>sortedIndices</td>
       <td>输入</td>
       <td>排序的索引值。</td>
-      <td>取值范围是[0, tokens_num * topK_num - 1]，且没有重复索引。</td>
+      <td>使用前向输出的1D索引Tensor。索引值互不重复，范围为[0, tokens_num * topK_num - 1]。tokens_num为前向输入token数，topK_num为有效topK，长度需为有效topK的整数倍。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>tokens_num * topK_num</td>
@@ -131,7 +131,7 @@ aclnnStatus aclnnMoeTokenPermuteGrad(
       <td>out</td>
       <td>输出</td>
       <td>输入token的梯度。</td>
-      <td>-</td>
+      <td>要求为2D Tensor，行数等于sortedIndices的长度除以有效topK。Atlas A2/A3上numTopk为-1时，有效topK为1。</td>
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>（tokens_num，hidden_size）</td>

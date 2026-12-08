@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 #include <iostream>
+#include "experiment/metadef/common/util/error_manager/error_manager.h"
 #include "infer_shape_context_faker.h"
 #include "infer_shape_case_executor.h"
 #include "infer_datatype_context_faker.h"
@@ -109,4 +110,132 @@ TEST_F(MoeTokenPermuteGrad, infershape_inferdatatype)
     auto context = context_holder.GetContext<gert::InferDataTypeContext>();
     EXPECT_EQ(data_type_func(context), ge::GRAPH_SUCCESS);
     EXPECT_EQ(context->GetOutputDataType(0), input_dtype);
+}
+
+TEST_F(MoeTokenPermuteGrad, infershape_rank_mismatch_warns)
+{
+    gert::InfershapeContextPara grad1D(
+        "MoeTokenPermuteGrad",
+        {{{{49152}, {49152}}, ge::DT_BF16, ge::FORMAT_ND}, {{{49152}, {49152}}, ge::DT_INT32, ge::FORMAT_ND}},
+        {
+            {{{}, {}}, ge::DT_BF16, ge::FORMAT_ND},
+        },
+        {
+            {"num_topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+            {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        });
+    {
+        SCOPED_TRACE("1D gradient");
+        (void)ErrorManager::GetInstance().GetRawErrorMessages();
+        ExecuteTestCase(grad1D, ge::GRAPH_SUCCESS, {{6144, 0}});
+        EXPECT_EQ(ErrorManager::GetInstance().GetRawErrorMessages().size(), 0U);
+    }
+
+    gert::InfershapeContextPara grad3D("MoeTokenPermuteGrad",
+                                       {{{{49152, 5120, 1}, {49152, 5120, 1}}, ge::DT_BF16, ge::FORMAT_ND},
+                                        {{{49152}, {49152}}, ge::DT_INT32, ge::FORMAT_ND}},
+                                       {
+                                           {{{}, {}}, ge::DT_BF16, ge::FORMAT_ND},
+                                       },
+                                       {
+                                           {"num_topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+                                           {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+                                       });
+    {
+        SCOPED_TRACE("3D gradient");
+        (void)ErrorManager::GetInstance().GetRawErrorMessages();
+        ExecuteTestCase(grad3D, ge::GRAPH_SUCCESS, {{6144, 5120}});
+        EXPECT_EQ(ErrorManager::GetInstance().GetRawErrorMessages().size(), 0U);
+    }
+
+    gert::InfershapeContextPara indices2D("MoeTokenPermuteGrad",
+                                          {{{{49152, 5120}, {49152, 5120}}, ge::DT_BF16, ge::FORMAT_ND},
+                                           {{{49152, 1}, {49152, 1}}, ge::DT_INT32, ge::FORMAT_ND}},
+                                          {
+                                              {{{}, {}}, ge::DT_BF16, ge::FORMAT_ND},
+                                          },
+                                          {
+                                              {"num_topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+                                              {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+                                          });
+    {
+        SCOPED_TRACE("2D indices");
+        (void)ErrorManager::GetInstance().GetRawErrorMessages();
+        ExecuteTestCase(indices2D, ge::GRAPH_SUCCESS, {{6144, 5120}});
+        EXPECT_EQ(ErrorManager::GetInstance().GetRawErrorMessages().size(), 0U);
+    }
+}
+
+TEST_F(MoeTokenPermuteGrad, infershape_unknown_rank)
+{
+    gert::InfershapeContextPara infershapeContextPara(
+        "MoeTokenPermuteGrad",
+        {{{{-2}, {-2}}, ge::DT_BF16, ge::FORMAT_ND}, {{{49152}, {49152}}, ge::DT_INT32, ge::FORMAT_ND}},
+        {
+            {{{}, {}}, ge::DT_BF16, ge::FORMAT_ND},
+        },
+        {
+            {"num_topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+            {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        });
+    std::vector<std::vector<int64_t>> expectOutputShape = {
+        {-2},
+    };
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
+}
+
+TEST_F(MoeTokenPermuteGrad, infershape_sliced_grad)
+{
+    gert::InfershapeContextPara infershapeContextPara(
+        "MoeTokenPermuteGrad",
+        {{{{4, 5}, {4, 5}}, ge::DT_FLOAT16, ge::FORMAT_ND}, {{{6}, {6}}, ge::DT_INT32, ge::FORMAT_ND}},
+        {
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {"num_topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+            {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        });
+    std::vector<std::vector<int64_t>> expectOutputShape = {
+        {2, 5},
+    };
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
+}
+
+TEST_F(MoeTokenPermuteGrad, infershape_dynamic_indices)
+{
+    gert::InfershapeContextPara infershapeContextPara(
+        "MoeTokenPermuteGrad",
+        {{{{-1, 5120}, {-1, 5120}}, ge::DT_BF16, ge::FORMAT_ND}, {{{-1}, {-1}}, ge::DT_INT32, ge::FORMAT_ND}},
+        {
+            {{{}, {}}, ge::DT_BF16, ge::FORMAT_ND},
+        },
+        {
+            {"num_topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+            {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        });
+    std::vector<std::vector<int64_t>> expectOutputShape = {
+        {-1, 5120},
+    };
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
+}
+
+TEST_F(MoeTokenPermuteGrad, infershape_indices_not_multiple_of_topk_warns)
+{
+    gert::InfershapeContextPara infershapeContextPara(
+        "MoeTokenPermuteGrad",
+        {{{{7, 5}, {7, 5}}, ge::DT_FLOAT16, ge::FORMAT_ND}, {{{7}, {7}}, ge::DT_INT32, ge::FORMAT_ND}},
+        {
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {"num_topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+            {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        });
+    std::vector<std::vector<int64_t>> expectOutputShape = {
+        {2, 5},
+    };
+    (void)ErrorManager::GetInstance().GetRawErrorMessages();
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
+    EXPECT_EQ(ErrorManager::GetInstance().GetRawErrorMessages().size(), 0U);
 }

@@ -10,6 +10,7 @@
 
 #include <iostream>
 #include <gtest/gtest.h>
+#include "experiment/metadef/common/util/error_manager/error_manager.h"
 #include "../../../op_host/moe_token_permute_grad_tiling.h"
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
@@ -307,4 +308,70 @@ TEST_F(MoeTokenPermuteGradTiling, test_tiling_parse)
 
     auto ret = opImpl->tiling_parse(reinterpret_cast<gert::KernelContext*>(parseContext));
     EXPECT_EQ(ret, ge::GRAPH_SUCCESS);
+}
+
+TEST_F(MoeTokenPermuteGradTiling, test_tiling_rank_mismatch_warns)
+{
+    MoeTokenPermuteGradCompileInfo compileInfo = {};
+    std::vector<size_t> expectWorkspaces = {16 * 1024 * 1024};
+
+    gert::TilingContextPara grad1D("MoeTokenPermuteGrad",
+                                   {
+                                       {{{49152}, {49152}}, ge::DT_BF16, ge::FORMAT_ND},
+                                       {{{49152}, {49152}}, ge::DT_INT32, ge::FORMAT_ND},
+                                   },
+                                   {
+                                       {{{6144, 5120}, {6144, 5120}}, ge::DT_BF16, ge::FORMAT_ND},
+                                   },
+                                   {
+                                       {"num_topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+                                       {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+                                   },
+                                   &compileInfo);
+    {
+        SCOPED_TRACE("1D gradient");
+        (void)ErrorManager::GetInstance().GetRawErrorMessages();
+        ExecuteTestCase(grad1D, ge::GRAPH_SUCCESS, 0, "0 8 49152 0 1 0 96 0 96 1 0 4 ", expectWorkspaces);
+        EXPECT_EQ(ErrorManager::GetInstance().GetRawErrorMessages().size(), 0U);
+    }
+
+    gert::TilingContextPara grad3D("MoeTokenPermuteGrad",
+                                   {
+                                       {{{49152, 5120, 1}, {49152, 5120, 1}}, ge::DT_BF16, ge::FORMAT_ND},
+                                       {{{49152}, {49152}}, ge::DT_INT32, ge::FORMAT_ND},
+                                   },
+                                   {
+                                       {{{6144, 5120}, {6144, 5120}}, ge::DT_BF16, ge::FORMAT_ND},
+                                   },
+                                   {
+                                       {"num_topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+                                       {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+                                   },
+                                   &compileInfo);
+    {
+        SCOPED_TRACE("3D gradient");
+        (void)ErrorManager::GetInstance().GetRawErrorMessages();
+        ExecuteTestCase(grad3D, ge::GRAPH_SUCCESS, 0, "5120 8 49152 5120 1 0 96 0 96 1 0 4 ", expectWorkspaces);
+        EXPECT_EQ(ErrorManager::GetInstance().GetRawErrorMessages().size(), 0U);
+    }
+
+    gert::TilingContextPara indices2D("MoeTokenPermuteGrad",
+                                      {
+                                          {{{49152, 5120}, {49152, 5120}}, ge::DT_BF16, ge::FORMAT_ND},
+                                          {{{49152, 1}, {49152, 1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                      },
+                                      {
+                                          {{{6144, 5120}, {6144, 5120}}, ge::DT_BF16, ge::FORMAT_ND},
+                                      },
+                                      {
+                                          {"num_topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+                                          {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+                                      },
+                                      &compileInfo);
+    {
+        SCOPED_TRACE("2D indices");
+        (void)ErrorManager::GetInstance().GetRawErrorMessages();
+        ExecuteTestCase(indices2D, ge::GRAPH_SUCCESS, 0, "5120 8 49152 5120 1 0 96 0 96 1 0 4 ", expectWorkspaces);
+        EXPECT_EQ(ErrorManager::GetInstance().GetRawErrorMessages().size(), 0U);
+    }
 }

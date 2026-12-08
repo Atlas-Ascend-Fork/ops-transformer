@@ -26,7 +26,7 @@
 ## Description
 
 - **Description**: backward propagation computation of [aclnnMoeTokenPermute](../../moe_token_permute/docs/aclnnMoeTokenPermute_en.md).
-- **Formula**:
+- **Formula for an unsliced forward output**:
 
   $$
   inputGrad = permutedOutputGrad.indexSelect(0, sortedIndices)
@@ -93,17 +93,17 @@ aclnnStatus aclnnMoeTokenPermuteGrad(
       <td>permutedOutputGrad</td>
       <td>Input</td>
       <td>Gradient of the forward output permutedTokens.</td>
-      <td>Required to be a 2D tensor, where tokens_num is the number of tokens and topK_num is the value of numTopk.</td>
+      <td>A 2D tensor with the same shape as the forward output permuteTokensOut. If the forward output was sliced, the gradient contains only the retained rows and sortedIndices still contains the full mapping.</td>
       <td>BFLOAT16, FLOAT16, FLOAT32</td>
       <td>ND</td>
-      <td>[tokens_num * topK_num, hidden_size]</td>
+      <td>[forward output row count, hidden_size]</td>
       <td>√</td>
   </tr>
   <tr>
       <td>sortedIndices</td>
       <td>Input</td>
       <td>Sorted index values.</td>
-      <td>Value range: [0, tokens_num * topK_num - 1], with no duplicate indexes.</td>
+      <td>The 1D index tensor from the forward pass. Index values are unique and lie in [0, tokens_num * topK_num - 1], where tokens_num is the number of input tokens and topK_num is the effective topK. Its length must be a multiple of the effective topK.</td>
       <td>INT32</td>
       <td>ND</td>
       <td>tokens_num * topK_num</td>
@@ -133,7 +133,7 @@ aclnnStatus aclnnMoeTokenPermuteGrad(
       <td>out</td>
       <td>Output</td>
       <td>Gradient of input tokens.</td>
-      <td>-</td>
+      <td>A 2D tensor whose row count equals the length of sortedIndices divided by the effective topK. On Atlas A2 and A3, a numTopk value of -1 means an effective topK of 1.</td>
       <td>BFLOAT16, FLOAT16, FLOAT32.</td>
       <td>ND</td>
       <td>(tokens_num, hidden_size)</td>

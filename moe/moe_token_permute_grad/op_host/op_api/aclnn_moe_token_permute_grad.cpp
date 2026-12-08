@@ -57,20 +57,60 @@ static inline bool CheckDtypeValid(const aclTensor* permutedOutputGrad, const ac
     return true;
 }
 
-static void checkShape(const aclTensor* permutedOutputGrad, const aclTensor* out)
+static void CheckShape(const aclTensor* permutedOutputGrad, const aclTensor* sortedIndices, const aclTensor* out,
+                       int64_t numTopk)
 {
-    if (permutedOutputGrad == nullptr || out == nullptr) {
-        return;
+    const bool hasGrad = (permutedOutputGrad != nullptr);
+    const bool hasIndices = (sortedIndices != nullptr);
+    const bool hasOut = (out != nullptr);
+    if (hasGrad && permutedOutputGrad->GetViewShape().GetDimNum() != 2) {
+        OP_LOGW("Parameter permutedOutputGrad has rank %lu, expected 2D; execution may produce incorrect results or "
+                "fail on device. Please pass a 2D permutedOutputGrad tensor.",
+                static_cast<unsigned long>(permutedOutputGrad->GetViewShape().GetDimNum()));
     }
-    const auto& gradShape = permutedOutputGrad->GetViewShape();
-    const auto& outShape = out->GetViewShape();
-    if (gradShape.GetDimNum() <= HIDDEN_DIM_INDEX || outShape.GetDimNum() <= HIDDEN_DIM_INDEX) {
-        return;
+    if (hasIndices && sortedIndices->GetViewShape().GetDimNum() != 1) {
+        OP_LOGW("Parameter sortedIndices has rank %lu, expected 1D; execution may produce incorrect results or fail "
+                "on device. Please pass a 1D sortedIndices tensor.",
+                static_cast<unsigned long>(sortedIndices->GetViewShape().GetDimNum()));
     }
-    if (outShape.GetDim(HIDDEN_DIM_INDEX) != gradShape.GetDim(HIDDEN_DIM_INDEX)) {
-        OP_LOGW("Output hidden dimension mismatch: expected %ld, got %ld. Execution may write beyond the declared "
-                "output shape.",
-                gradShape.GetDim(HIDDEN_DIM_INDEX), outShape.GetDim(HIDDEN_DIM_INDEX));
+    if (hasOut && out->GetViewShape().GetDimNum() != 2) {
+        OP_LOGW("Parameter out has rank %lu, expected 2D; execution may write beyond the declared output shape or "
+                "fail on device. Please pass a 2D out tensor.",
+                static_cast<unsigned long>(out->GetViewShape().GetDimNum()));
+    }
+
+    if (hasIndices && sortedIndices->GetViewShape().GetDimNum() == 1) {
+        const int64_t topK = numTopk == -1 ? 1 : numTopk;
+        if (topK > 0) {
+            const int64_t indicesLen = sortedIndices->GetViewShape().GetDim(0);
+            if (indicesLen % topK != 0) {
+                OP_LOGW("Parameter sortedIndices length [%ld] is not a multiple of effective numTopk [%ld]; truncated "
+                        "token count may cause incorrect results or out-of-bounds access. Please align sortedIndices "
+                        "length with a multiple of numTopk.",
+                        indicesLen, topK);
+            } else if (hasOut && out->GetViewShape().GetDimNum() == 2) {
+                // sortedIndices retains the full mapping even when the forward output was sliced.
+                const int64_t expectedRows = indicesLen / topK;
+                const int64_t actualRows = out->GetViewShape().GetDim(0);
+                if (actualRows != expectedRows) {
+                    OP_LOGW("Output row count mismatch: expected %ld (sortedIndices length %ld / effective numTopk "
+                            "%ld), got %ld. Execution may write beyond or leave part of the declared output shape "
+                            "unwritten. Please align out dim 0 with sortedIndices length / numTopk.",
+                            expectedRows, indicesLen, topK, actualRows);
+                }
+            }
+        }
+    }
+
+    if (hasGrad && hasOut) {
+        const auto& gradShape = permutedOutputGrad->GetViewShape();
+        const auto& outShape = out->GetViewShape();
+        if (gradShape.GetDimNum() > HIDDEN_DIM_INDEX && outShape.GetDimNum() > HIDDEN_DIM_INDEX &&
+            outShape.GetDim(HIDDEN_DIM_INDEX) != gradShape.GetDim(HIDDEN_DIM_INDEX)) {
+            OP_LOGW("Output hidden dimension mismatch: expected %ld, got %ld. Execution may write beyond the declared "
+                    "output shape.",
+                    gradShape.GetDim(HIDDEN_DIM_INDEX), outShape.GetDim(HIDDEN_DIM_INDEX));
+        }
     }
 }
 
@@ -100,7 +140,7 @@ aclnnStatus aclnnMoeTokenPermuteGradGetWorkspaceSize(const aclTensor* permutedOu
         OP_LOGW("Invalid numTopk [%ld]: 0 and values less than -1 are not supported.", numTopk);
     }
 
-    MoeTokenPermuteGradCheck::checkShape(permutedOutputGrad, out);
+    MoeTokenPermuteGradCheck::CheckShape(permutedOutputGrad, sortedIndices, out, numTopk);
 
     bool useMoeInitRoutingV2Grad = Ops::Transformer::AclnnUtil::IsRegbase();
     if (!useMoeInitRoutingV2Grad) {

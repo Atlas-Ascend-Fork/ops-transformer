@@ -90,12 +90,23 @@ static inline ge::graphStatus InputParamCheck(const gert::TilingContext* context
     auto nodeName = context->GetNodeName();
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
     auto is310P = (ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_2002);
-    (void)tokensShape;
-    (void)indicesShape;
+
+    if (tokensShape != nullptr && tokensShape->GetStorageShape().GetDimNum() != 2) {
+        OP_LOGW(nodeName,
+                "Parameter permuted_output_grad has rank %lu, expected 2D; tiling parameters may be invalid and "
+                "execution may fail on device. Please pass a 2D permuted_output_grad tensor.",
+                static_cast<unsigned long>(tokensShape->GetStorageShape().GetDimNum()));
+    }
+    if (indicesShape != nullptr && indicesShape->GetStorageShape().GetDimNum() != 1) {
+        OP_LOGW(nodeName,
+                "Parameter sorted_indices has rank %lu, expected 1D; tiling parameters may be invalid and execution "
+                "may fail on device. Please pass a 1D sorted_indices tensor.",
+                static_cast<unsigned long>(indicesShape->GetStorageShape().GetDimNum()));
+    }
+
     (void)probsShape;
     (void)dataTensor0;
     (void)dataTensor1;
-    (void)nodeName;
     (void)is310P;
     return ge::GRAPH_SUCCESS;
 }
@@ -116,10 +127,14 @@ static inline void Init(gert::TilingContext* context, const int64_t topK, MoeTok
 
     param.input.tokensDtypeSize = GetLengthByType(dataTensor0->GetDataType());
     param.input.indicesDtypeSize = GetLengthByType(dataTensor1->GetDataType());
-    param.input.numOutTokens = tokensShape->GetStorageShape().GetDim(0); // numOutTokens根据tokens第0维获取；
-    param.input.hiddenSize = tokensShape->GetStorageShape().GetDim(1);
-    param.input.totalLength = sortedIndicesShape->GetStorageShape().GetDim(
-        0); // tokens可能存在numOutTokens，因此totalLength从sortedIndices获取。
+    const auto& tokensStorageShape = tokensShape->GetStorageShape();
+    const auto& indicesStorageShape = sortedIndicesShape->GetStorageShape();
+    param.input.numOutTokens =
+        (tokensStorageShape.GetDimNum() > 0) ? tokensStorageShape.GetDim(0) : 0; // numOutTokens根据tokens第0维获取；
+    param.input.hiddenSize = (tokensStorageShape.GetDimNum() > 1) ? tokensStorageShape.GetDim(1) : 0;
+    param.input.totalLength = (indicesStorageShape.GetDimNum() > 0) ?
+                                  indicesStorageShape.GetDim(0) :
+                                  0; // tokens可能存在numOutTokens，因此totalLength从sortedIndices获取。
     if (probsShape != nullptr) {
         auto dataTensor2 = context->GetInputTensor(2);
         param.input.probsDtypeSize = GetLengthByType(dataTensor2->GetDataType());
