@@ -616,7 +616,7 @@ aclnnStatus aclnnFlashAttentionScoreGradV4(
       <td>dpseOut</td>
       <td>Output</td>
       <td>Gradient of d(pse).</td>
-      <td>Not used yet. The input shape must be consistent with pse_shape.</td>
+      <td>dpse output is not supported on Arch22 (Atlas A2/A3). The input shape must be consistent with pse_shape; the output content is undefined and must not be used.</td>
       <td>FLOAT16, BFLOAT16, FLOAT32</td>
       <td>ND</td>
       <td>0, 4</td>

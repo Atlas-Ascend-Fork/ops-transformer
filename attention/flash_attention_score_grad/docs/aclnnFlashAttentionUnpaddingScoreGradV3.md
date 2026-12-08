@@ -487,7 +487,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV3(
         <td>dpseOut</td>
         <td>输出</td>
         <td>d(pse)梯度。</td>
-        <td>预留参数，暂未使用。</td>
+        <td>预留参数。Arch22（Atlas A2/A3）暂不支持dpse输出，输出内容未定义，请勿使用。</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
