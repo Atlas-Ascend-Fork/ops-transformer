@@ -76,7 +76,7 @@ private:
                 return true;
             }
         } else {
-            if (param.maxSeqlenQ <= 64 && param.maxSeqlenKv > 128) {
+            if (param.gSize * param.maxSeqlenQ <= 64 && param.maxSeqlenKv > 128) {
                 if (param.maskMode == 0 || param.maskMode == 3) {
                     return true;
                 } else if (param.maskMode == 4) {
