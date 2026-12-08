@@ -242,7 +242,9 @@ __aicore__ inline void AttentionUpdateWithLse<goType, RowStrided>::ComputeMaxVF(
                 AscendC::Reg::LoadAlign<float>(vreg12, lseAddr + i * VL + j * blockStride);
                 Reg::Compares<float, CMPMODE::EQ>(pregCompare, vreg12, POS_INF, pregAll);
                 Reg::Select<float>(vreg1, vreg10, vreg12, pregCompare);
-                AscendC::Reg::Sub<float, AscendC::Reg::MaskMergeMode::ZEROING>(vreg8, vreg1, vreg7, preg1);
+                // Cancel the common LSE offset before subtracting the log-sum term.
+                AscendC::Reg::Sub<float, AscendC::Reg::MaskMergeMode::ZEROING>(vreg8, vreg1, vreg2, preg1);
+                AscendC::Reg::Sub<float, AscendC::Reg::MaskMergeMode::ZEROING>(vreg8, vreg8, vreg6, preg1);
                 AscendC::Reg::Exp<float, &mode>(vreg9, vreg8, preg1);
                 AscendC::Reg::StoreAlign<float>(expAddr + i * VL + j * blockStride, vreg9, preg1);
             }
