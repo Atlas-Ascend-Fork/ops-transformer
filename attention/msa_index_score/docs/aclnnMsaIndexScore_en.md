@@ -247,6 +247,24 @@ aclnnStatus aclnnMsaIndexScore(
       <td>-</td>
     </tr>
     <tr>
+      <td>returnChoice</td>
+      <td>Input</td>
+      <td>Output mode.</td>
+      <td>Defaults to 0 and writes score only. 1 writes sparseIndices and sparseCount. 2 also writes sparseValues. The supported values are 0, 1 and 2.</td>
+      <td>INT64</td>
+      <td>-</td>
+      <td>-</td>
+    </tr>
+    <tr>
+      <td>topk</td>
+      <td>Input</td>
+      <td>Number of TopK output slots per row.</td>
+      <td>Defaults to 16 and must be in [1, 128]. It takes effect only when returnChoice is not 0. TopK requires pool_block_size=128.</td>
+      <td>INT64</td>
+      <td>-</td>
+      <td>-</td>
+    </tr>
+    <tr>
       <td>compressFactor</td>
       <td>Input</td>
       <td>Key compression factor.</td>

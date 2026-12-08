@@ -401,6 +401,11 @@ aclnnStatus aclnnMsaIndexScoreV2(
       <td>161002</td>
       <td>The data type, data format, dimension, or value does not satisfy the constraints.</td>
     </tr>
+    <tr>
+      <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+      <td>561002</td>
+      <td>Host tiling failed. Returned when an input constraint is not met, and also when platform information is missing, the AI Core count is 0, on-chip memory is insufficient, or the workspace overflows. Input constraints are listed in the Constraints section below.</td>
+    </tr>
   </tbody>
   </table>
 
