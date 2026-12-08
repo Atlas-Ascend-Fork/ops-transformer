@@ -77,44 +77,45 @@ static aclnnStatus CheckShape(const aclTensor* x, const aclTensor* cos, const ac
     const auto sinShape = sin->GetViewShape();
     const auto outShape = out->GetViewShape();
 
-    int64_t xIndex = 0;
-    int64_t cosIndex = 1;
-    int64_t sinIndex = 2;
     if (cosShape != sinShape) {
-        OP_LOGE_WITH_INVALID_INPUT_SHAPE("RotaryPositionEmbedding", sinIndex, op::ToString(sinShape).GetString(),
-                                         op::ToString(cosShape).GetString());
-        return ACLNN_ERR_INNER_TILING_ERROR;
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+            "RotaryPositionEmbedding", "sin, cos",
+            std::string(op::ToString(sinShape).GetString()) + ", " + std::string(op::ToString(cosShape).GetString()),
+            "the shapes of sin and cos must be equal");
+        return ACLNN_ERR_PARAM_INVALID;
     }
     if (xShape != outShape) {
         OP_LOGE_FOR_INVALID_SHAPE("RotaryPositionEmbedding", "out", op::ToString(outShape).GetString(),
                                   op::ToString(xShape).GetString());
-        return ACLNN_ERR_INNER_TILING_ERROR;
+        return ACLNN_ERR_PARAM_INVALID;
     }
     if (xShape.GetDimNum() != cosShape.GetDimNum()) {
-        OP_LOGE_WITH_INVALID_INPUT_SHAPE("RotaryPositionEmbedding", cosIndex, op::ToString(cosShape).GetString(),
-                                         "the same rank as x " + std::string(op::ToString(xShape).GetString()));
-        return ACLNN_ERR_INNER_TILING_ERROR;
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("RotaryPositionEmbedding", "cos", op::ToString(cosShape).GetString(),
+                                              "the same rank as x " + std::string(op::ToString(xShape).GetString()));
+        return ACLNN_ERR_PARAM_INVALID;
     }
 
     const auto dimNum = xShape.GetDimNum();
     if (dimNum == 0) {
-        OP_LOGE_WITH_INVALID_INPUT_SHAPE("RotaryPositionEmbedding", xIndex, op::ToString(xShape).GetString(),
-                                         "at least one dimension");
-        return ACLNN_ERR_INNER_TILING_ERROR;
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("RotaryPositionEmbedding", "x", op::ToString(xShape).GetString(),
+                                              "at least one dimension");
+        return ACLNN_ERR_PARAM_INVALID;
     }
     const auto lastDim = dimNum - 1;
     if (xShape.GetDim(lastDim) != cosShape.GetDim(lastDim)) {
-        OP_LOGE_WITH_INVALID_INPUT_SHAPE("RotaryPositionEmbedding", cosIndex, op::ToString(cosShape).GetString(),
-                                         "the same D dimension as x " + std::string(op::ToString(xShape).GetString()));
-        return ACLNN_ERR_INNER_TILING_ERROR;
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            "RotaryPositionEmbedding", "cos", op::ToString(cosShape).GetString(),
+            "the same D dimension as x " + std::string(op::ToString(xShape).GetString()));
+        return ACLNN_ERR_PARAM_INVALID;
     }
 
     for (size_t index = 0; index < lastDim; ++index) {
         if (cosShape.GetDim(index) != 1 && cosShape.GetDim(index) != xShape.GetDim(index)) {
-            OP_LOGE_WITH_INVALID_INPUT_SHAPE("RotaryPositionEmbedding", cosIndex, op::ToString(cosShape).GetString(),
-                                             "each non-last dimension equal to 1 or the corresponding dimension of x " +
-                                                 std::string(op::ToString(xShape).GetString()));
-            return ACLNN_ERR_INNER_TILING_ERROR;
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                "RotaryPositionEmbedding", "cos", op::ToString(cosShape).GetString(),
+                "each non-last dimension equal to 1 or the corresponding dimension of x " +
+                    std::string(op::ToString(xShape).GetString()));
+            return ACLNN_ERR_PARAM_INVALID;
         }
     }
     return ACLNN_SUCCESS;

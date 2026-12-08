@@ -283,14 +283,11 @@ aclnnStatus aclnnRotaryPositionEmbedding(
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td>传入的x、cos、sin、out的数据类型和格式不在支持的范围内。</td>
+      <td>传入的x、cos、sin、out的数据类型和格式不在支持的范围内，或shape不匹配。</td>
     </tr>
     <tr>
-      <td rowspan="2">ACLNN_ERR_INNER_TILING_ERROR</td>
-      <td rowspan="2">561002</td>
-      <td>传入的x、cos、sin、out的shape不匹配。</td>
-    </tr>
-    <tr>
+      <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+      <td>561002</td>
       <td>传入的mode参数不在支持的范围内。</td>
     </tr>
   </tbody>
