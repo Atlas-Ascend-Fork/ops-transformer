@@ -22,6 +22,7 @@
 #include "opdev/op_log.h"
 #include "mc2_log_compat.h"
 #include "opdev/platform.h"
+#include "opdev/tensor_view_utils.h"
 #include "op_host/util/op_const_def.h"
 #include "common/include/op_host/op_const_def_transformer.h"
 #include "common/op_host/op_api/mc2_3rd_matmul_util.h"
@@ -684,6 +685,12 @@ aclnnStatus allGatherMatmulV2GetWorkspaceSizeAIVMode(const aclTensor* x1, const 
     CHECK_RET(retParam == ACLNN_SUCCESS, retParam);
     // 【A2、A3】校验非连续入参合法性
     if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_2201) {
+        // A shape-inferred transpose is read as packed [N, K] by the ND kernel.
+        if (viewTransposeX2 && x2->GetStorageFormat() == op::Format::FORMAT_ND && !op::IsContiguous(x2)) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("aclnnAllGatherMatmulV2", "x2", "non-contiguous",
+                                                  "An ND x2 with inferred [N, K] layout must be contiguous.");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
         if (!transposeX2 && !MC2Aclnn::IsTensorContiguous(x2)) {
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("aclnnAllGatherMatmulV2", "x2", "non-contiguous",
                                                   "The value of x2 must be contiguous when not transposed");
