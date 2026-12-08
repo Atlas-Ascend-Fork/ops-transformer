@@ -645,6 +645,33 @@ TEST_F(MoeInitRoutingV4Tiling, moe_init_routing_v4_tiling_droppad_reject_scatter
                   ge::GRAPH_FAILED);
 }
 
+// DropPad 下 expertNum(256) * expertCapacity(8388609) = 2147483904 > INT32_MAX：目标行号超出 INT32
+// expanded_row_idx 表示范围，int32 索引截断会导致输出高段行静默漏写。v4 tiling 继承
+// MoeInitRoutingV3TilingArch35::CheckSetInputs 的乘积守卫（v4 仅重载属性读取），应在 tiling 层拒绝。
+TEST_F(MoeInitRoutingV4Tiling, moe_init_routing_v4_tiling_droppad_output_rows_gt_int32max_reject)
+{
+    RunV4Testcase(8388609, 1, 1, 8388609, 1, EXPERT_TOKENS_TYPE_COUNT, true, QUANT_MODE_UNQUANT, ge::DT_FLOAT,
+                  {0, EXPERT_NUM}, ROW_IDX_TYPE_GATHER, {}, ge::DT_FLOAT, {}, ge::DT_FLOAT, kExpandedXDtypeAuto, false,
+                  0, false, ge::GRAPH_FAILED);
+}
+
+// expertNum(256) * expertCapacity(8388608) = 2147483648 = 2^31 > INT32_MAX：按约束 EXPERT_NUM * EXPERT_CAPACITY
+// <= INT32_MAX 应拒绝（较数学精确界 2^31 更严一档，2^31 整时最大行号 2^31-1 虽可表示，仍统一按 INT32_MAX 拦截）。
+TEST_F(MoeInitRoutingV4Tiling, moe_init_routing_v4_tiling_droppad_output_rows_eq_2p31_reject)
+{
+    RunV4Testcase(8388608, 1, 1, 8388608, 1, EXPERT_TOKENS_TYPE_COUNT, true, QUANT_MODE_UNQUANT, ge::DT_FLOAT,
+                  {0, EXPERT_NUM}, ROW_IDX_TYPE_GATHER, {}, ge::DT_FLOAT, {}, ge::DT_FLOAT, kExpandedXDtypeAuto, false,
+                  0, false, ge::GRAPH_FAILED);
+}
+
+// expertNum(256) * expertCapacity(8388607) = 2147483392 <= INT32_MAX：恰好 floor(INT32_MAX/256) 边界，应通过。
+TEST_F(MoeInitRoutingV4Tiling, moe_init_routing_v4_tiling_droppad_output_rows_boundary_int32max_pass)
+{
+    RunV4Testcase(8388607, 1, 1, 8388607, 1, EXPERT_TOKENS_TYPE_COUNT, true, QUANT_MODE_UNQUANT, ge::DT_FLOAT,
+                  {0, EXPERT_NUM}, ROW_IDX_TYPE_GATHER, {}, ge::DT_FLOAT, {}, ge::DT_FLOAT, kExpandedXDtypeAuto, false,
+                  0, false, ge::GRAPH_SUCCESS);
+}
+
 // MXFP8 E5M2 fullload + no topk_weight
 TEST_F(MoeInitRoutingV4Tiling, moe_init_routing_v4_tiling_mxfp8_e5m2_no_topkweight)
 {

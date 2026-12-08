@@ -1691,7 +1691,6 @@ constexpr int64_t QUANT_MODE_MXFP8_ROUNDSCALE_AMAX_E4M3FN = 17LL;
 constexpr int64_t EXPERT_TOKENS_TYPE_CUMSUM = 0LL;
 // arch35可选rowIdxType
 constexpr int64_t ROW_IDX_TYPE_GATHER = 0LL;
-constexpr int64_t ROW_IDX_TYPE_SCATTER = 1LL;
 // quantModeMap
 const static std::unordered_map<int64_t, ge::DataType> QUANT_DST_TYPE_MAP = {
     {QUANT_MODE_UNQUANT, ge::DT_INT8},
@@ -2755,7 +2754,7 @@ TEST_F(MoeInitRoutingV3, moe_init_routing_v3_infershape_false_keeps_declared_cou
     }
 }
 
-TEST_F(MoeInitRoutingV3, moe_init_routing_v3_infershape_range_false_keeps_unbounded_count_range)
+TEST_F(MoeInitRoutingV3, moe_init_routing_v3_infershape_range_false_keeps_scalar_count_range)
 {
     auto registry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
     auto inferRange = registry->GetOpImpl("MoeInitRoutingV3")->infer_shape_range;
@@ -2784,9 +2783,40 @@ TEST_F(MoeInitRoutingV3, moe_init_routing_v3_infershape_range_false_keeps_unboun
         ASSERT_NE(context, nullptr);
         ASSERT_EQ(inferRange(context), ge::GRAPH_SUCCESS);
         const auto* countRange = context->GetOutputShapeRange(2);
-        ASSERT_EQ(countRange->GetMin()->GetDimNum(), 1U);
-        ASSERT_EQ(countRange->GetMax()->GetDimNum(), 1U);
-        EXPECT_EQ(countRange->GetMin()->GetDim(0), 0);
-        EXPECT_EQ(countRange->GetMax()->GetDim(0), -1);
+        ASSERT_EQ(countRange->GetMin()->GetDimNum(), 0U);
+        ASSERT_EQ(countRange->GetMax()->GetDimNum(), 0U);
     }
+}
+
+TEST_F(MoeInitRoutingV3, moe_init_routing_v3_infershape_range_true_keeps_unbounded_count_range)
+{
+    auto registry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    auto inferRange = registry->GetOpImpl("MoeInitRoutingV3")->infer_shape_range;
+    gert::Shape min0{}, max0{}, min1{}, max1{}, min2{}, max2{}, min3{}, max3{};
+    gert::Range<gert::Shape> range0(&min0, &max0), range1(&min1, &max1);
+    gert::Range<gert::Shape> range2(&min2, &max2), range3(&min3, &max3);
+    auto holder = gert::InferShapeRangeContextFaker()
+                      .IrInputNum(2)
+                      .NodeIoNum(2, 4)
+                      .NodeInputTd(0, ge::DT_FLOAT16, ge::FORMAT_ND, ge::FORMAT_ND)
+                      .NodeInputTd(1, ge::DT_INT32, ge::FORMAT_ND, ge::FORMAT_ND)
+                      .OutputShapeRanges({&range0, &range1, &range2, &range3})
+                      .Attr("active_num", static_cast<int64_t>(-1))
+                      .Attr("expert_capacity", static_cast<int64_t>(0))
+                      .Attr("expert_num", static_cast<int64_t>(256))
+                      .Attr("drop_pad_mode", static_cast<int64_t>(0))
+                      .Attr("expert_tokens_num_type", static_cast<int64_t>(1))
+                      .Attr("expert_tokens_num_flag", true)
+                      .Attr("quant_mode", static_cast<int64_t>(-1))
+                      .Attr("active_expert_range", std::vector<int64_t>{1, 8})
+                      .Attr("row_idx_type", static_cast<int64_t>(0))
+                      .Build();
+    auto context = holder.GetContext<gert::InferShapeRangeContext>();
+    ASSERT_NE(context, nullptr);
+    ASSERT_EQ(inferRange(context), ge::GRAPH_SUCCESS);
+    const auto* countRange = context->GetOutputShapeRange(2);
+    ASSERT_EQ(countRange->GetMin()->GetDimNum(), 1U);
+    ASSERT_EQ(countRange->GetMax()->GetDimNum(), 1U);
+    EXPECT_EQ(countRange->GetMin()->GetDim(0), 0);
+    EXPECT_EQ(countRange->GetMax()->GetDim(0), -1);
 }

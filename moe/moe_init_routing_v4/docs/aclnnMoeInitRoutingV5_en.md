@@ -296,7 +296,7 @@ aclnnStatus aclnnMoeInitRoutingV5(
       <td>expertCapacity (int64_t)</td>
       <td>Input</td>
       <td>Indicates the number of tokens that each expert can process.</td>
-      <td>In the Dropless scenario, only its value is validated and this parameter is not used. In the DropPad scenario, the value range is (0, NUM_ROWS].</td>
+      <td>In the Dropless scenario, only its value is validated and this parameter is not used. In the DropPad scenario, the value range is (0, NUM_ROWS], and `expertNum * expertCapacity ≤ 2147483647` must be satisfied.</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>

@@ -164,7 +164,7 @@ English | [简体中文](./README.md)
       <tr>
         <td>expertCapacity</td>
         <td>Attribute</td>
-        <td>Number of tokens that each expert can process. In the Dropless scenario, only the value is checked and this parameter is not used. In the DropPad scenario, the value range is (0, NUM_ROWS].</td>
+        <td>Number of tokens that each expert can process. In the Dropless scenario, only the value is checked and this parameter is not used. In the DropPad scenario, the value range is (0, NUM_ROWS], and expertNum * expertCapacity <= 2147483647 must be satisfied.</td>
         <td>INT</td>
         <td>-</td>
       </tr>
@@ -260,7 +260,7 @@ English | [简体中文](./README.md)
 
 - When explicitly provided, `activeNumOptional` only supports the value `NUM_ROWS*K`. Active truncation is currently not supported.
 
-- In the Dropless scenario, only the value of expertCapacity is checked and this parameter is not used. In the DropPad scenario, expertCapacity must be checked and its value range is (0, NUM_ROWS].
+- In the Dropless scenario, only the value of expertCapacity is checked and this parameter is not used. In the DropPad scenario, expertCapacity must be checked, its value range is (0, NUM_ROWS], and expertNum * expertCapacity <= 2147483647 must be satisfied.
 - The INT4 dynamic quantization scenario where quantMode is 13 is supported only when all the following conditions are met:
   - The data type of x is FLOAT32 or BFLOAT16, and the data type of expandedXOut is INT4.
   - H is an even number, so that every two INT4 values along the H dimension are packed into 1 byte.

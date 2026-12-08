@@ -1110,6 +1110,16 @@ static ge::graphStatus InferShapeRange4MoeInitRoutingV3(gert::InferShapeRangeCon
 
     LogShapeRangeInfo(context, "Before");
 
+    const auto* attrsPtr = context->GetAttrs();
+    OP_CHECK_IF(attrsPtr == nullptr,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context->GetNodeName(), "attrsPtr",
+                    "Required attrsPtr metadata is null; context->GetAttrs() must provide a valid object."),
+                return ge::GRAPH_FAILED);
+    const bool* experTokenNumFlagPtr = attrsPtr->GetAttrPointer<bool>(MOE_INIT_ROUTING_V3_ATTR_EXPERT_TOKEN_NUM_FLAG);
+    OP_CHECK_IF(experTokenNumFlagPtr == nullptr,
+                OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "expert_token_num_flag"), return ge::GRAPH_FAILED);
+
     if (expanded_x->GetMin() != nullptr && expanded_x->GetMax() != nullptr) {
         expanded_x->GetMin()->SetDimNum(DIM_TWO);
         expanded_x->GetMax()->SetDimNum(DIM_TWO);
@@ -1127,18 +1137,17 @@ static ge::graphStatus InferShapeRange4MoeInitRoutingV3(gert::InferShapeRangeCon
     }
 
     if (count->GetMin() != nullptr && count->GetMax() != nullptr) {
-        count->GetMin()->SetDimNum(DIM_ONE);
-        count->GetMax()->SetDimNum(DIM_ONE);
-        count->GetMin()->SetDim(0, 0);
-        count->GetMax()->SetDim(0, -1);
+        if (*experTokenNumFlagPtr) {
+            count->GetMin()->SetDimNum(DIM_ONE);
+            count->GetMax()->SetDimNum(DIM_ONE);
+            count->GetMin()->SetDim(0, 0);
+            count->GetMax()->SetDim(0, -1);
+        } else {
+            count->GetMin()->SetDimNum(0);
+            count->GetMax()->SetDimNum(0);
+        }
     }
 
-    const auto* attrsPtr = context->GetAttrs();
-    OP_CHECK_IF(attrsPtr == nullptr,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                    context->GetNodeName(), "attrsPtr",
-                    "Required attrsPtr metadata is null; context->GetAttrs() must provide a valid object."),
-                return ge::GRAPH_FAILED);
     const int64_t* quantModePtr = attrsPtr->GetAttrPointer<int64_t>(MOE_INIT_ROUTING_V3_ATTR_QUANT_MODE);
     OP_CHECK_IF(quantModePtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "quant_mode"),
                 return ge::GRAPH_FAILED);
