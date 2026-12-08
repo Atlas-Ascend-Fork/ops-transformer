@@ -96,6 +96,7 @@ constexpr half NUM_NEG_119 = static_cast<half>(-119.0f);
 constexpr half ZERO_VALUE = static_cast<half>(0.0f);
 constexpr int16_t SHIFT_VALUE = 23;
 
+constexpr uint8_t FP8_E4M3_MAX_CODE = 0x7E;
 constexpr uint8_t NUM_128 = static_cast<uint8_t>(128);
 constexpr int16_t NUM_1 = static_cast<int16_t>(1);
 constexpr int16_t NUM_2 = static_cast<int16_t>(2);
@@ -183,6 +184,7 @@ constexpr half MIN_VALUE = static_cast<half>(-65504.0f);
         Or((RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)(x0), (pregAll8)); \
         Or((RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)(x1), (pregAll8)); \
         Or((RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)(x2), (pregAll8)); \
+        Mins((RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)_q0, FP8_E4M3_MAX_CODE, (pregAll8)); \
         Gather((RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)_q0, (idx)); \
         StoreAlign<fp8_e4m3fn_t, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>( \
             ((__ubuf__ fp8_e4m3fn_t*&)(pPtr)), (RegTensor<fp8_e4m3fn_t>&)_q0, (blkStride), (repStride), (pregAll8)); \
@@ -199,6 +201,7 @@ constexpr half MIN_VALUE = static_cast<half>(-65504.0f);
         Or((RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)(x0), (pregAll8)); \
         Or((RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)(x1), (pregAll8)); \
         Or((RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)(x2), (pregAll8)); \
+        Mins((RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)_q0, FP8_E4M3_MAX_CODE, (pregAll8)); \
         Gather((RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)_q0, (idx)); \
         StoreAlign(((__ubuf__ uint8_t*&)(pDest)) + (offset), (RegTensor<uint8_t>&)_q0, (pregAll8)); \
     } while (0)
@@ -214,6 +217,7 @@ constexpr half MIN_VALUE = static_cast<half>(-65504.0f);
         Or((RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)(x0), (pregAll8)); \
         Or((RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)(x1), (pregAll8)); \
         Or((RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)(x2), (pregAll8)); \
+        Mins((RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)_q0, FP8_E4M3_MAX_CODE, (pregAll8)); \
         Gather((RegTensor<uint8_t>&)_q0, (RegTensor<uint8_t>&)_q0, (idx)); \
         StoreAlign(((__ubuf__ uint8_t*&)(pDest)) + (offLo), (RegTensor<uint8_t>&)_q0, (pregLo)); \
         StoreAlign(((__ubuf__ uint8_t*&)(pDest)) + (offHi), (RegTensor<uint8_t>&)_q0, (pregHi)); \
