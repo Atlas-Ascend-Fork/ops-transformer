@@ -18,13 +18,39 @@ import sys
 OPERATOR_ROOT = Path(__file__).resolve().parents[1]
 
 
+def resolve_backward_architecture():
+    """Use the same device selection for the operator and its TTK peer."""
+    requested = os.environ.get("FLASH_KDA_ARCH")
+    if requested not in (None, "arch35", "arch92"):
+        raise ValueError("FLASH_KDA_ARCH must be arch35 or arch92")
+    import torch
+
+    npu = getattr(torch, "npu", None)
+    if npu is None or not npu.is_available():
+        return requested or "arch35"
+
+    from cannbotdsl import get_platform_info
+
+    with npu.device(npu.current_device()):
+        target = get_platform_info(force_refresh=True).npu_arch
+    selected = {"dav-3510": "arch35", "dav-9201": "arch92"}.get(target)
+    if selected is None:
+        raise ValueError(f"FlashKDA Grad does not support NPU architecture {target!r}")
+    if requested is not None and requested != selected:
+        raise ValueError(
+            f"FLASH_KDA_ARCH={requested} does not match NPU architecture {target}"
+        )
+    return selected
+
+
 def load_sample(relative_path):
     relative = Path(relative_path)
     if len(relative.parts) != 2 or relative.suffix != ".py":
         raise ValueError(f"expected operator/module.py, got {relative_path!r}")
     operator, filename = relative.parts
     if operator == "flash_kda_grad":
-        root = OPERATOR_ROOT / "op_dsl"
+        architecture = resolve_backward_architecture()
+        root = OPERATOR_ROOT / "op_dsl" / architecture
     elif operator == "flash_kda_fwd":
         external = os.environ.get("KDA_DSL_ROOT")
         if not external:

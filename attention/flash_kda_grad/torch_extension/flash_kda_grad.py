@@ -9,6 +9,7 @@
 
 """Torch dispatcher adapter for the CANNBotDSL FlashKDA backward kernel."""
 
+import os
 from functools import lru_cache
 from importlib import import_module
 from pathlib import Path
@@ -19,12 +20,42 @@ from cann_ops_transformer.op_builder import OpBuilder, get_as_library
 from torch.library import impl
 
 
+def _architecture(tensor=None):
+    requested = os.environ.get("FLASH_KDA_ARCH")
+    if requested not in (None, "arch35", "arch92"):
+        raise ValueError("FLASH_KDA_ARCH must be arch35 or arch92")
+    fake_device = getattr(tensor, "fake_device", None)
+    if fake_device is not None and requested is not None:
+        return requested
+    device = fake_device if fake_device is not None else getattr(tensor, "device", None)
+    if device is not None and device.type not in ("npu", "privateuseone"):
+        return requested or "arch35"
+    npu = getattr(torch, "npu", None)
+    if npu is None or not npu.is_available():
+        return requested or "arch35"
+    from cannbotdsl import get_platform_info
+
+    device = npu.current_device() if device is None else device
+    with npu.device(device):
+        # The DSL hardware snapshot is process-wide, so query the selected
+        # device explicitly before choosing a device-specific module.
+        target = get_platform_info(force_refresh=True).npu_arch
+    selected = {"dav-3510": "arch35", "dav-9201": "arch92"}.get(target)
+    if selected is None:
+        raise ValueError(f"FlashKDA DSL does not support NPU architecture {target!r}")
+    if requested is not None and requested != selected:
+        raise ValueError(
+            f"FLASH_KDA_ARCH={requested} does not match NPU architecture {target}"
+        )
+    return selected
+
+
 @lru_cache(None)
-def _kernel_module(name):
+def _kernel_module(name, architecture):
     # Installed wheels carry op_dsl beside this adapter; source checkouts
     # keep it beside the torch_extension directory. Never import test helpers.
     prefix = ".op_dsl" if (Path(__file__).parent / "op_dsl").is_dir() else "..op_dsl"
-    return import_module(f"{prefix}.{name}", __package__)
+    return import_module(f"{prefix}.{architecture}.{name}", __package__)
 
 
 class FlashKdaGradOpBuilder(OpBuilder):
@@ -109,9 +140,9 @@ def _flash_kda_grad_meta(
     dbeta_dtype: Optional[torch.dtype] = None,
 ):
     if cu_seqlens_cpu is not None:
-        raise ValueError("cu_seqlens_cpu must be None")
+        raise ValueError("Input cu_seqlens_cpu must be None")
     if not isinstance(do, torch.Tensor):
-        raise ValueError("do must be a Tensor")
+        raise ValueError("Input do must be a Tensor")
     if not isinstance(Aqk, torch.Tensor) or not isinstance(Akk, torch.Tensor):
         raise ValueError("Aqk and Akk are required Tensors")
     # 融合开关打开时调用方传的是原始 g/beta：两种浮点都收，BF16 在核内提升到 FP32。
@@ -133,11 +164,11 @@ def _flash_kda_grad_meta(
             f"beta must have dtype in {beta_dtypes} for use_beta_sigmoid_in_kernel={use_beta_sigmoid_in_kernel}"
         )
     torch._check(
-        layout in ("TND", "BNSD", "BSND"), lambda: "unsupported FlashKDA layout"
+        layout in ("TND", "BNSD", "BSND"), lambda: "Unsupported FlashKDA layout"
     )
     expected_rank = 3 if layout == "TND" else 4
-    torch._check(q.dim() == expected_rank, lambda: "q rank does not match layout")
-    torch._check(v.dim() == expected_rank, lambda: "v rank does not match layout")
+    torch._check(q.dim() == expected_rank, lambda: "Input q rank does not match layout")
+    torch._check(v.dim() == expected_rank, lambda: "Input v rank does not match layout")
     torch._check(q.shape[-1] == 128, lambda: "FlashKDA Grad requires Dqk=128")
     torch._check(v.shape[-1] == 128, lambda: "FlashKDA Grad requires Dv=128")
     heads = v.shape[1] if layout in ("TND", "BNSD") else v.shape[2]
@@ -150,13 +181,15 @@ def _flash_kda_grad_meta(
     )
     expected_beta = (length, heads) if layout == "TND" else (v.shape[0], length, heads)
     torch._check(
-        beta.shape == expected_beta, lambda: "beta shape does not match layout"
+        beta.shape == expected_beta, lambda: "Input beta shape does not match layout"
     )
     torch._check(
-        g.shape == (*expected_beta, 128), lambda: "g shape does not match layout"
+        g.shape == (*expected_beta, 128), lambda: "Input g shape does not match layout"
     )
-    torch._check(k.shape == q.shape, lambda: "k must match q")
-    torch._check(do.shape == (*expected_beta, 128), lambda: "do must use BSND or TND")
+    torch._check(k.shape == q.shape, lambda: "Input k must match q")
+    torch._check(
+        do.shape == (*expected_beta, 128), lambda: "Input do must use BSND or TND"
+    )
     batch = v.shape[0]
     if layout == "TND":
         # ABI v2 metadata is a fixed-size plan buffer, so the packed batch is
@@ -170,7 +203,7 @@ def _flash_kda_grad_meta(
     state_shape = (batch, heads, 128, 128)
     if dht is not None:
         torch._check(
-            dht.shape == state_shape, lambda: "dht shape does not match layout"
+            dht.shape == state_shape, lambda: "Input dht shape does not match layout"
         )
     chunks = (length + 63) // 64
     prefix = (chunks + batch, heads) if layout == "TND" else (batch, chunks, heads)
@@ -198,7 +231,7 @@ def _flash_kda_grad_meta(
             )
     if chunk_states is not None:
         torch._check(
-            chunk_states.dtype == torch.bfloat16, lambda: "chunk_states must be BF16"
+            chunk_states.dtype == torch.bfloat16, lambda: "Chunk_states must be BF16"
         )
     read_caches = (("q", q), ("k", k), ("v", v), ("Aqk", Aqk), ("Akk", Akk))
     if disable_recompute:
@@ -210,18 +243,25 @@ def _flash_kda_grad_meta(
             ("kg", kg),
             ("g_cumsum", g_cumsum),
         )
+    scalar_caches = ()
     if use_qk_l2norm_in_kernel:
-        read_caches += (("q_rstd", q_rstd), ("k_rstd", k_rstd))
+        scalar_caches += (("q_rstd", q_rstd), ("k_rstd", k_rstd))
     if use_beta_sigmoid_in_kernel:
-        read_caches += (("beta_sigmoid", beta_sigmoid),)
+        scalar_caches += (("beta_sigmoid", beta_sigmoid),)
     for name, tensor in read_caches:
         if tensor is not None:
             torch._check(
                 tensor.stride(-1) == 1,
                 lambda: f"{name} must have last-dimension stride 1",
             )
+    for name, tensor in scalar_caches:
+        if tensor is not None:
+            torch._check(
+                (tensor.shape[-1] <= 1) | (tensor.stride(-1) == 1),
+                lambda: f"{name} must have last-dimension stride 1",
+            )
     if dbeta_dtype not in (None, beta.dtype, torch.bfloat16):
-        raise ValueError("dbeta_dtype must match beta.dtype or be BF16")
+        raise ValueError("Input dbeta_dtype must match beta.dtype or be BF16")
     dbeta = torch.empty_like(beta, dtype=dbeta_dtype)
     da = (
         torch.empty((heads,), dtype=torch.float32, device=q.device)
@@ -231,7 +271,7 @@ def _flash_kda_grad_meta(
     if dt_bias is not None:
         torch._check(
             dt_bias.shape in ((heads, 128), (heads * 128,)),
-            lambda: "invalid dt_bias shape",
+            lambda: "Invalid dt_bias shape",
         )
     dbias = (
         torch.empty_like(dt_bias, dtype=torch.float32, device=q.device)
@@ -253,9 +293,11 @@ def _flash_kda_grad_meta(
 
 
 @lru_cache(None)
-def _metadata_capacity():
-    """Fixed ABI v2 capacity, imported lazily so stubs need no op_dsl module."""
-    return int(_kernel_module("flash_kda_grad_metadata").metadata_capacity(1, 1))
+def _metadata_capacity(architecture):
+    """Fixed capacity of the selected architecture's metadata ABI."""
+    return int(
+        _kernel_module("flash_kda_grad_metadata", architecture).metadata_capacity(1, 1)
+    )
 
 
 def _metadata_meta(
@@ -270,24 +312,26 @@ def _metadata_meta(
     headdim_v=128,
     layout="TND",
 ):
-    torch._check(batch_size > 0, lambda: "batch_size must be positive")
-    torch._check(nheads_qk > 0, lambda: "nheads_qk must be positive")
-    torch._check(nheads_v > 0, lambda: "nheads_v must be positive")
+    torch._check(batch_size > 0, lambda: "Batch_size must be positive")
+    torch._check(nheads_qk > 0, lambda: "Nheads_qk must be positive")
+    torch._check(nheads_v > 0, lambda: "Nheads_v must be positive")
     torch._check(
-        nheads_v % nheads_qk == 0, lambda: "nheads_v must be divisible by nheads_qk"
+        nheads_v % nheads_qk == 0, lambda: "Nheads_v must be divisible by nheads_qk"
     )
     torch._check(
         headdim_qk == 128 and headdim_v == 128,
         lambda: "FlashKDA requires head dimensions 128",
     )
     torch._check(
-        layout in ("TND", "BNSD", "BSND"), lambda: "unsupported FlashKDA layout"
+        layout in ("TND", "BNSD", "BSND"), lambda: "Unsupported FlashKDA layout"
     )
     reference = cu_seqlens if cu_seqlens is not None else seqused
     device = reference.device if reference is not None else torch.device("npu")
-    # ABI v2: one fixed 32-word header plus three 36-core x 16-word core plans,
-    # independent of the batch and head count.
-    return torch.empty((_metadata_capacity(),), dtype=torch.int32, device=device)
+    return torch.empty(
+        (_metadata_capacity(_architecture(reference)),),
+        dtype=torch.int32,
+        device=device,
+    )
 
 
 _builder = FlashKdaGradOpBuilder()
@@ -337,7 +381,7 @@ def _flash_kda_grad(
     if not isinstance(Aqk, torch.Tensor) or not isinstance(Akk, torch.Tensor):
         raise ValueError("Aqk and Akk are required Tensors")
     dq, dk, dv, dh0, dg, dbeta, dA, dBias = _kernel_module(
-        "flash_kda_grad"
+        "flash_kda_grad", _architecture(q)
     ).flash_kda_grad_npu(
         q=q,
         k=k,
@@ -389,13 +433,28 @@ def _flash_kda_grad_autograd(*args, metadata, **kwargs):
     adapter = import_module(path, __package__)
     # Split on real dispatch so the original metadata's host cache also
     # survives AOT tracing, where a plain Tensor view would lose it.
-    forward, backward = adapter._split_combined_metadata(metadata, _metadata_capacity())
+    capacity = _metadata_capacity(_architecture(metadata))
+    forward, backward = adapter._split_combined_metadata(metadata, capacity)
     if not kwargs.get("disable_recompute", False):
         backward._flash_kda_round_recomputed_u_pre = adapter._round_recomputed_u_pre(
             forward
         )
     kwargs["metadata"] = backward
     return _flash_kda_grad(*args, _metadata_prepared=True, **kwargs)
+
+
+def _metadata_for_architecture(
+    architecture, cu_seqlens, seqused, *, nheads_qk, nheads_v, **sizes
+):
+    return _kernel_module(
+        "flash_kda_grad_metadata", architecture
+    ).flash_kda_grad_metadata(
+        cu_seqlens,
+        seqused,
+        n_heads_qk=nheads_qk,
+        n_heads_v=nheads_v,
+        **sizes,
+    )
 
 
 @torch.library.register_kernel("cann_ops_transformer::flash_kda_grad_metadata", None)
@@ -411,12 +470,16 @@ def _metadata(
     headdim_v=128,
     layout="TND",
 ):
-    return _kernel_module("flash_kda_grad_metadata").flash_kda_grad_metadata(
+    lengths = cu_seqlens if cu_seqlens is not None else seqused
+    if getattr(getattr(lengths, "device", None), "type", None) == "cpu":
+        lengths = None
+    return _metadata_for_architecture(
+        _architecture(lengths),
         cu_seqlens,
         seqused,
         batch_size=batch_size,
-        n_heads_qk=nheads_qk,
-        n_heads_v=nheads_v,
+        nheads_qk=nheads_qk,
+        nheads_v=nheads_v,
         seqlens=seqlens,
         headdim_qk=headdim_qk,
         headdim_v=headdim_v,

@@ -424,4 +424,4 @@ for gradients in (saved, rebuilt):
     assert dA.shape == A_log.shape and dBias.shape == dt_bias.shape
 ```
 
-接口实现见[torch_extension/flash_kda_grad.py](../torch_extension/flash_kda_grad.py)，缓存适配与设备启动见[op_dsl/flash_kda_grad.py](../op_dsl/flash_kda_grad.py)。前向返回值协议见[FlashKDA接口文档](../../flash_kda/docs/torchapi_flash_kda.md)。
+接口实现见[torch_extension/flash_kda_grad.py](../torch_extension/flash_kda_grad.py)，缓存适配与设备启动见[A5 arch35](../op_dsl/arch35/flash_kda_grad.py) / [A6 arch92](../op_dsl/arch92/flash_kda_grad.py)。前向返回值协议见[FlashKDA接口文档](../../flash_kda/docs/torchapi_flash_kda.md)。

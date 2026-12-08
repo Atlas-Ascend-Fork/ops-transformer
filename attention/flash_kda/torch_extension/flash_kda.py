@@ -60,21 +60,27 @@ def _architecture(tensor=None):
     npu = getattr(torch, "npu", None)
     if npu is None or not npu.is_available():
         return requested or "arch35"
+    from cannbotdsl import get_platform_info
+
     device = npu.current_device() if device is None else device
-    name = npu.get_device_properties(device).name.upper()
-    if name.startswith("ASCEND950"):
-        selected = "arch35"
-    elif name.startswith("ASCEND960"):
-        selected = "arch92"
-    else:
-        raise ValueError(f"FlashKDA DSL does not support device {name}")
+    with npu.device(device):
+        # The DSL hardware snapshot is process-wide, so query the selected
+        # device explicitly before choosing a device-specific module.
+        target = get_platform_info(force_refresh=True).npu_arch
+    selected = {"dav-3510": "arch35", "dav-9201": "arch92"}.get(target)
+    if selected is None:
+        raise ValueError(f"FlashKDA DSL does not support NPU architecture {target!r}")
     if requested is not None and requested != selected:
-        raise ValueError(f"FLASH_KDA_ARCH={requested} does not match device {name}")
+        raise ValueError(
+            f"FLASH_KDA_ARCH={requested} does not match NPU architecture {target}"
+        )
     return selected
 
 
-def _dsl_module(name, tensor=None):
-    return import_module(f"{_DSL_PREFIX}.{_architecture(tensor)}.{name}", __package__)
+def _dsl_module(name, tensor=None, *, architecture=None):
+    if architecture is None:
+        architecture = _architecture(tensor)
+    return import_module(f"{_DSL_PREFIX}.{architecture}.{name}", __package__)
 
 
 def _grad_ops():
@@ -94,8 +100,8 @@ def _backward_adapter():
     return import_module(module, __package__)
 
 
-def _backward_metadata_capacity():
-    return _backward_adapter()._metadata_capacity()
+def _backward_metadata_capacity(architecture):
+    return _backward_adapter()._metadata_capacity(architecture)
 
 
 def _needs_backward(*tensors):
@@ -121,10 +127,10 @@ def _needs_backward(*tensors):
     return any(tensor is not None and tensor.requires_grad for tensor in tensors)
 
 
-def _split_metadata(q, metadata, spec, needs_backward):
+def _split_metadata(architecture, metadata, spec, needs_backward):
     batch, _, heads, length, layout = spec
     metadata_capacity_upper_bound = _dsl_module(
-        "flash_kda_metadata", q
+        "flash_kda_metadata", architecture=architecture
     ).metadata_capacity_upper_bound
     capacity = metadata_capacity_upper_bound(
         batch,
@@ -136,7 +142,7 @@ def _split_metadata(q, metadata, spec, needs_backward):
         if needs_backward:
             raise ValueError("training requires flash_kda_metadata(enable_grad=True)")
         return metadata, None
-    backward_capacity = _backward_metadata_capacity()
+    backward_capacity = _backward_metadata_capacity(architecture)
     expected = capacity + backward_capacity
     if metadata.numel() != expected:
         raise ValueError(
@@ -147,12 +153,19 @@ def _split_metadata(q, metadata, spec, needs_backward):
     return _split_combined_metadata(metadata, backward_capacity)
 
 
+def _forward_schedule_attribute(metadata):
+    if hasattr(metadata, "_flash_kda_arch92_schedule"):
+        return "_flash_kda_arch92_schedule"
+    return "_flash_kda_schedule"
+
+
 def _split_combined_metadata(metadata, backward_capacity):
     capacity = metadata.numel() - backward_capacity
     forward, backward = metadata.split((capacity, backward_capacity))
-    schedule = getattr(metadata, "_flash_kda_schedule", None)
+    attribute = _forward_schedule_attribute(metadata)
+    schedule = getattr(metadata, attribute, None)
     if schedule is not None and schedule["owner"] == id(metadata):
-        forward._flash_kda_schedule = dict(schedule, owner=id(forward))
+        setattr(forward, attribute, dict(schedule, owner=id(forward)))
         backward_info = schedule.get("backward_host_info")
         version = None if metadata.is_inference() else metadata._version
         if backward_info is not None and schedule["versions"][0] == version:
@@ -163,7 +176,8 @@ def _split_combined_metadata(metadata, backward_capacity):
 def _round_recomputed_u_pre(forward_metadata):
     """Read the forward template at real backward dispatch, never in Meta."""
     meta = _dsl_module("flash_kda_metadata", forward_metadata)
-    schedule = getattr(forward_metadata, "_flash_kda_schedule", None)
+    attribute = _forward_schedule_attribute(forward_metadata)
+    schedule = getattr(forward_metadata, attribute, None)
     template = (
         schedule["template"]
         if schedule is not None
@@ -185,9 +199,13 @@ def _flash_kda_fwd(
     cu_seqlens=None,
     cu_seqlens_cpu=None,
     seqused=None,
+    *,
+    _selected_arch=None,
     **options,
 ):
-    flash_kda_fwd = _dsl_module("flash_kda", q).flash_kda_fwd
+    flash_kda_fwd = _dsl_module(
+        "flash_kda", q, architecture=_selected_arch
+    ).flash_kda_fwd
 
     return flash_kda_fwd(
         q,
@@ -243,7 +261,10 @@ def _flash_kda_fwd_autograd(
         "layout": "TND",
         **options,
     }
-    validate_inputs = _dsl_module("flash_kda_validation", q).validate_inputs
+    architecture = _architecture(q)
+    validate_inputs = _dsl_module(
+        "flash_kda_validation", architecture=architecture
+    ).validate_inputs
     spec = validate_inputs(
         q,
         k,
@@ -259,7 +280,7 @@ def _flash_kda_fwd_autograd(
         cu_seqlens_cpu=cu_seqlens_cpu,
         **options,
     )
-    forward, _ = _split_metadata(q, metadata, spec, needs_backward)
+    forward, _ = _split_metadata(architecture, metadata, spec, needs_backward)
     return _flash_kda_fwd(
         q,
         k,
@@ -273,6 +294,7 @@ def _flash_kda_fwd_autograd(
         cu_seqlens=cu_seqlens,
         cu_seqlens_cpu=cu_seqlens_cpu,
         seqused=seqused,
+        _selected_arch=architecture,
         **options,
     )
 
@@ -293,7 +315,8 @@ def _metadata(
 ):
     # The caller selects training independently of PyTorch grad mode.
     reference = cu_seqlens if cu_seqlens is not None else seqused
-    metadata_module = _dsl_module("flash_kda_metadata", reference)
+    architecture = _architecture(reference)
+    metadata_module = _dsl_module("flash_kda_metadata", architecture=architecture)
 
     sizes = dict(
         batch_size=batch_size,
@@ -312,9 +335,13 @@ def _metadata(
     )
     if not enable_grad:
         return forward
-    schedule = getattr(forward, "_flash_kda_schedule", None)
+    attribute = _forward_schedule_attribute(forward)
+    schedule = getattr(forward, attribute, None)
+    backward_adapter = _backward_adapter()
     if forward.is_meta:
-        backward = forward.new_empty((_backward_metadata_capacity(),))
+        backward = forward.new_empty(
+            (backward_adapter._metadata_capacity(architecture),)
+        )
     else:
         backward_cu, backward_used = cu_seqlens, seqused
         if layout == "TND":
@@ -331,7 +358,8 @@ def _metadata(
                     if schedule is not None
                     else cu_seqlens.diff()
                 )
-        backward = _grad_ops().flash_kda_grad_metadata(
+        backward = backward_adapter._metadata_for_architecture(
+            architecture,
             backward_cu,
             backward_used,
             nheads_qk=nheads_qk,
@@ -340,7 +368,7 @@ def _metadata(
         )
     metadata = torch.cat((forward, backward))
     if schedule is not None:
-        metadata._flash_kda_schedule = dict(
+        schedule = dict(
             schedule,
             owner=id(metadata),
             versions=metadata_module._schedule_versions(metadata, cu_seqlens, seqused),
@@ -348,12 +376,11 @@ def _metadata(
         if not forward.is_meta:
             # The graph's Tensor slice is a new wrapper and has no host cache
             # of its own. Snapshot the real header while readback is allowed.
-            grad_metadata = _backward_adapter()._kernel_module(
-                "flash_kda_grad_metadata"
+            grad_metadata = backward_adapter._kernel_module(
+                "flash_kda_grad_metadata", architecture
             )
-            metadata._flash_kda_schedule["backward_host_info"] = (
-                grad_metadata.metadata_host_info(backward)
-            )
+            schedule["backward_host_info"] = grad_metadata.metadata_host_info(backward)
+        setattr(metadata, attribute, schedule)
     return metadata
 
 
@@ -417,7 +444,7 @@ class _FlashKDAEntry(torch.autograd.Function):
             states = outputs[2]
             if states is None or states.dtype != torch.bfloat16:
                 raise RuntimeError(
-                    "saved-cache FlashKDA autograd requires BF16 chunk_states"
+                    "Saved-cache FlashKDA autograd requires BF16 chunk_states"
                 )
 
         ctx.save_for_backward(

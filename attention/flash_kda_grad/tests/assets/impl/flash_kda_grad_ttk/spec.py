@@ -172,6 +172,15 @@ def _log_output_comparison(name, output, golden):
     )
 
 
+class _PeerForDevice:
+    def __get__(self, instance, owner=None):
+        # Encode the target in the remote API name. The CPU XPU worker may be
+        # on another machine and cannot inspect the NPU under test.
+        if api.backward_architecture() == "arch92":
+            return {"torch": "flash_kda_grad_ttk.golden.bf16_peer_arch92"}
+        return {"torch": "flash_kda_grad_ttk.golden.bf16_peer"}
+
+
 class FlashKdaGradTestSpec:
     """Golden / peer / L2 acceptance standard for the FlashKDA backward operator."""
 
@@ -181,9 +190,8 @@ class FlashKdaGradTestSpec:
         "float32": {"standard": "cross_check", "level": "L2"},
     }
 
-    #: Dotted API path: resolved on the XPU server (`X-Spec-*`), so the peer runs
-    #: with the same named inputs and attributes as the operator under test.
-    third_party = {"torch": "flash_kda_grad_ttk.golden.bf16_peer"}
+    # TTK sends the selected dotted API to the CPU peer with the original inputs.
+    third_party = _PeerForDevice()
 
     def pre_compare(*outputs_and_goldens):
         """Read-only INFO tables; leave all arrays and the native verdict untouched."""

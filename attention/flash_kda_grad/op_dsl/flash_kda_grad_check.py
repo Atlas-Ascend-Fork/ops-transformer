@@ -367,14 +367,17 @@ def _validate_saved_cache_contract(inputs, shape, host_info):
     if inputs.disable_recompute:
         read_tensors += ("chunk_states", "w", "v_new", "qg", "kg", "g_cumsum")
     # TND scalar caches were checked in their public [N, T] layout.
+    scalar_caches = ()
     if inputs.layout != "TND":
         if inputs.use_qk_l2norm_in_kernel:
-            read_tensors += ("q_rstd", "k_rstd")
+            scalar_caches += ("q_rstd", "k_rstd")
         if inputs.use_beta_sigmoid_in_kernel:
-            read_tensors += ("beta_sigmoid",)
-    for name in read_tensors:
-        stride = getattr(inputs, name).stride(-1)
-        if stride != 1:
+            scalar_caches += ("beta_sigmoid",)
+    for name in read_tensors + scalar_caches:
+        tensor = getattr(inputs, name)
+        stride = tensor.stride(-1)
+        # A one-token scalar cache has no adjacent element along this axis.
+        if stride != 1 and (name not in scalar_caches or tensor.shape[-1] != 1):
             raise ValueError(f"{name} must have last-dimension stride 1, got {stride}")
     return batch
 

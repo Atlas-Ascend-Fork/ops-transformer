@@ -424,4 +424,4 @@ for gradients in (saved, rebuilt):
     assert dA.shape == A_log.shape and dBias.shape == dt_bias.shape
 ```
 
-See [torch_extension/flash_kda_grad.py](../torch_extension/flash_kda_grad.py) for the public interface and [op_dsl/flash_kda_grad.py](../op_dsl/flash_kda_grad.py) for cache adaptation and device launch. The forward return protocol is described in the [FlashKDA interface documentation](../../flash_kda/docs/torchapi_flash_kda_en.md).
+See [torch_extension/flash_kda_grad.py](../torch_extension/flash_kda_grad.py) for the public interface and [A5 arch35](../op_dsl/arch35/flash_kda_grad.py) / [A6 arch92](../op_dsl/arch92/flash_kda_grad.py) for cache adaptation and device launch. The forward return protocol is described in the [FlashKDA interface documentation](../../flash_kda/docs/torchapi_flash_kda_en.md).

@@ -778,12 +778,17 @@ def backward_schedule(metadata, heads, value_heads, core_num):
         raise ValueError("value_heads must be a positive multiple of query heads")
     info = metadata_host_info(metadata)
     header = info.header
-    if (
-        header[HEADER_QUERY_HEADS] != heads
-        or header[HEADER_VALUE_HEADS] != value_heads
-        or header[HEADER_CORE_NUM] != core_num
-    ):
-        raise ValueError("schedule dimensions or core count do not match metadata")
+    planned = (
+        header[HEADER_QUERY_HEADS],
+        header[HEADER_VALUE_HEADS],
+        header[HEADER_CORE_NUM],
+    )
+    requested = (heads, value_heads, core_num)
+    if planned != requested:
+        raise ValueError(
+            "schedule dimensions or core count do not match metadata "
+            f"(Q/K heads, V heads, Cube cores): metadata={planned}, launch={requested}"
+        )
     cached = getattr(metadata, "_kda_backward_owner_plan", None)
     if cached is not None and cached[0] is info:
         return cached[1]
@@ -871,6 +876,22 @@ def build_packaged_aicpu(output, target):
             path.unlink()
 
 
+def _metadata_target():
+    """Use the current device for runtime metadata and allow offline compilation."""
+    npu = getattr(torch, "npu", None)
+    if npu is not None and npu.is_available():
+        target = get_platform_info(force_refresh=True).npu_arch
+        if not target:
+            raise RuntimeError(
+                "Cannot determine the NPU architecture for FlashKDA Grad metadata"
+            )
+        return target
+
+    from cannbotdsl.core.toolchain.ascendc import resolve_npu_arch
+
+    return resolve_npu_arch()
+
+
 def _load_packaged_kernel():
     mode = os.environ.get("CANNBOTDSL_NATIVE_BINARY_MODE", "prefer")
     if mode not in ("prefer", "require", "off"):
@@ -894,8 +915,7 @@ def _load_packaged_kernel():
         != hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     ):
         raise RuntimeError("incompatible precompiled FlashKDA backward AICPU metadata")
-    target = os.environ.get("CANNBOTDSL_NPU_ARCH")
-    if target and target != manifest["target"]:
+    if _metadata_target() != manifest["target"]:
         raise RuntimeError(
             "precompiled FlashKDA backward AICPU metadata target mismatch"
         )
@@ -930,7 +950,10 @@ def _get_compiled_kernel():
             if compiled is None:
                 workdir = tempfile.mkdtemp(prefix="flash_kda_grad_metadata_aicpu_")
                 compiled = compile_aicpu_kernel(
-                    flash_kda_grad_meta, workdir=workdir, launch_mode="interface"
+                    flash_kda_grad_meta,
+                    workdir=workdir,
+                    launch_mode="interface",
+                    npu_arch=_metadata_target(),
                 )
             _COMPILED = compiled
         return _COMPILED

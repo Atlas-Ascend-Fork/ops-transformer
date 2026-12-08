@@ -45,6 +45,7 @@ import math
 import os
 import time
 from dataclasses import dataclass, replace
+from functools import partial
 from threading import local
 from typing import Optional, Tuple
 
@@ -1463,6 +1464,8 @@ def staged_backward(
     staged_recompute: bool = False,
     recomputed_cache: bool = False,
     backward_core_num: int = 32,
+    backward_arch: str = "arch35",
+    return_dh0: bool = True,
 ) -> Tuple[
     torch.Tensor,
     torch.Tensor,
@@ -1474,6 +1477,10 @@ def staged_backward(
     Optional[torch.Tensor],
 ]:
     """Return (dq, dk, dv, dh0, dg, dbeta, dA_log, ddt_bias) given the forward cache.
+
+    ``return_dh0`` mirrors the operator contract: the initial-state gradient only
+    exists when the caller supplied an initial state. Emitting ``None`` instead
+    lets the harness suppress that output rather than compare a phantom value.
 
     Every operand of a Cube product is rounded to BF16 exactly where the kernel
     rounds it (``_bf16_operand``), and the ``d_kg`` state operand keeps the
@@ -1831,7 +1838,13 @@ def staged_backward(
                     )
                 else:
                     dbeta[start:end, head] += dbeta_chunk
-                if quantize and use_gate_in_kernel and gate_mode == "softplus" and len(chunks) == 1:
+                if (
+                    backward_arch != "arch92"
+                    and quantize
+                    and use_gate_in_kernel
+                    and gate_mode == "softplus"
+                    and len(chunks) == 1
+                ):
                     sensitivity_da, sensitivity_db = _short_softplus_sensitivity(
                         q_chunk, k_chunk, v_chunk, g_cumsum, beta_chunk,
                         gate_state.T, do_chunk, dht[seq_index, head].to(dtype), scale,
@@ -1860,7 +1873,7 @@ def staged_backward(
         restore_layout(dq_heads.to(q.dtype), q, layout),
         restore_layout(dk_heads.to(k.dtype), k, layout),
         restore_layout(dv.to(v.dtype), v, layout),
-        dh0,
+        dh0 if return_dh0 else None,
         restore_layout(dg.to(g.dtype), g, layout),
         restore_layout(dbeta.to(beta.dtype), beta, layout),
         None if dA_log is None else dA_log.to(torch.float32),
@@ -2274,6 +2287,7 @@ def bf16_peer(
     cache_source: str = "ref",
     forward_template: Optional[str] = None,
     backward_core_num: int = 32,
+    backward_arch: str = "arch35",
     **_ignored,
 ):
     """Third-party reference with the operator's BF16 quantization budget.
@@ -2361,7 +2375,12 @@ def bf16_peer(
         staged_recompute=staged_recompute,
         recomputed_cache=recompute,
         backward_core_num=backward_core_num,
+        backward_arch=backward_arch,
         **kwargs
     )
     grads = restore_bias_gradient(grads, raw_bias)
     return grads if recompute else without_initial_state_gradient(grads)
+
+
+# The device-side TestSpec selects this endpoint before sending data to a CPU peer.
+bf16_peer_arch92 = partial(bf16_peer, backward_arch="arch92")

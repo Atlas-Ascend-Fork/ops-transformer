@@ -123,9 +123,14 @@ def native_compile_jobs(requested: int | str) -> int:
     return count
 
 
-def export_plan(source: Path):
+def export_plan(source: Path, target="dav-3510"):
     """Read the runtime export plan without importing Torch or initializing the DSL."""
-    names = {"_all_export_variants", "_backward_variants", "_recompute_export_variants"}
+    names = {
+        "_all_export_variants",
+        "_backward_variants",
+        "_recompute_variants",
+        "_resolve_chunk_template",
+    }
     tree = ast.parse(source.read_text())
     functions = [
         node
@@ -137,7 +142,8 @@ def export_plan(source: Path):
         compile(ast.Module(body=functions, type_ignores=[]), str(source), "exec"),
         namespace,
     )
-    return namespace["_all_export_variants"]()
+    variants = namespace["_all_export_variants"]
+    return variants(target) if variants.__code__.co_argcount else variants()
 
 
 def compile_schedule(plan, jobs):
@@ -376,11 +382,7 @@ def build_flash_kda_parallel(
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--source",
-        type=Path,
-        default=Path(__file__).resolve().parents[2] / "op_dsl" / "flash_kda_grad.py",
-    )
+    parser.add_argument("--source", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--work-dir", type=Path)
     parser.add_argument("--target", default="dav-3510")
@@ -392,6 +394,21 @@ def main():
         return
     if args.output is None or args.work_dir is None:
         parser.error("--output and --work-dir are required")
+    if args.source is None:
+        architectures = {"dav-3510": "arch35", "dav-9201": "arch92"}
+        architecture = architectures.get(args.target)
+        if architecture is None:
+            parser.error(f"no bundled FlashKDA Grad source for target {args.target}")
+        args.source = (
+            Path(__file__).resolve().parents[2]
+            / "op_dsl"
+            / architecture
+            / "flash_kda_grad.py"
+        )
+        if not args.source.is_file():
+            parser.error(
+                f"missing FlashKDA Grad source for {args.target}: {args.source}"
+            )
     source = args.source.resolve(strict=True)
     output = args.output.resolve()
     work = args.work_dir.resolve()
@@ -399,7 +416,7 @@ def main():
         raise FileExistsError(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     work.mkdir(parents=True, exist_ok=True)
-    plan = export_plan(source)
+    plan = export_plan(source, args.target)
     if not plan:
         raise ValueError("No FlashKDA Grad export variants")
     jobs = min(len(plan), native_compile_jobs(args.jobs))

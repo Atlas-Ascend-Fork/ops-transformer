@@ -35,7 +35,7 @@ _MODULES = {
 def _trees():
     return {
         p.stem: ast.parse(p.read_text(encoding="utf-8"))
-        for p in (_OPERATOR / "op_dsl").glob("*.py")
+        for p in (_OPERATOR / "op_dsl" / "arch92").glob("*.py")
     }
 
 
@@ -63,7 +63,6 @@ class ArchitectureTest(unittest.TestCase):
                 "BaseGradientVector",
                 "ValueBetaEpilogueVector",
                 "BetaCombineVector",
-                "SingleChunkGateSensitivity",
             },
         }
         for module, classes in expected.items():
@@ -227,11 +226,11 @@ def _check_host_input_guards(checks):
     assert checks._validate_scale(None) is None
     assert checks._validate_scale("0.125") == 0.125
     for scale in (float("nan"), float("inf"), object(), "bad"):
-        with case.assertRaisesRegex(ValueError, "scale must be a finite number"):
+        with case.assertRaisesRegex(ValueError, "(?i)scale must be a finite number"):
             checks._validate_scale(scale)
-    with case.assertRaisesRegex(ValueError, "do must be a Tensor"):
+    with case.assertRaisesRegex(ValueError, "(?i)do must be a Tensor"):
         checks._validate_input_structure(checks.BackwardInputs(*([None] * 21)))
-    with case.assertRaisesRegex(ValueError, "layout must be TND"):
+    with case.assertRaisesRegex(ValueError, "(?i)layout must be TND"):
         checks._validate_state_backward_inputs(
             aqk=None,
             qg=None,
@@ -243,10 +242,10 @@ def _check_host_input_guards(checks):
             layout="bad",
             metadata=None,
         )
-    with case.assertRaisesRegex(ValueError, "effective Q/K heads"):
+    with case.assertRaisesRegex(ValueError, "(?i)effective Q/K heads"):
         checks._validate_chunk_heads(2, 3)
     checks._validate_forward_outputs((None,) * 16)
-    with case.assertRaisesRegex(ValueError, "training forward must return 16"):
+    with case.assertRaisesRegex(ValueError, "(?i)training forward must return 16"):
         checks._validate_forward_outputs((None,) * 15)
     print("Pure input checks reject invalid arguments without metadata execution.")
 
@@ -381,6 +380,7 @@ def _check_device_entry_routes(kernels):
 
 def _check_execution_plans(host, dtypes):
     import inspect
+    from contextlib import nullcontext
 
     assert (
         inspect.signature(host._metadata.backward_chunk_paths)
@@ -391,8 +391,34 @@ def _check_execution_plans(host, dtypes):
     import types
     from unittest.mock import patch
 
+    m = host._metadata
+    assert m.ABI_VERSION == 3 and m.metadata_capacity(1, 1) == 3104
+    active_stream = types.SimpleNamespace(cube_core_num=64, vector_core_num=64)
+    npu = types.SimpleNamespace(
+        device=lambda _: nullcontext(), current_stream=lambda _: active_stream
+    )
+    ref = types.SimpleNamespace(device=types.SimpleNamespace(type="npu", index=0))
+    with (
+        patch.object(host.torch, "npu", npu, create=True),
+        patch.object(m, "get_platform_info", lambda *, stream: stream),
+    ):
+        for cube, vector, expected in (
+            (80, 80, 64),
+            (64, 64, 64),
+            (64, 48, 48),
+            (36, 64, 36),
+        ):
+            active_stream.cube_core_num = cube
+            active_stream.vector_core_num = vector
+            assert (
+                m._metadata_core_num(ref.device)
+                == host._device_block_num(ref)
+                == expected
+            )
+
     cases = [
         (64, 32, 32, 32, True, -0.1, False, (True, False, False, True, 32)),
+        (64, 64, 64, 64, True, -0.1, False, (True, False, False, True, 64)),
         (65, 32, 32, 32, True, -0.1, False, (True, True, False, True, 32)),
         (65, 32, 32, 32, True, -0.1, True, (False, True, True, False, 96)),
         (64, 2, 2, 32, True, -0.1, False, (False, True, True, False, 4)),
@@ -436,6 +462,40 @@ def _check_execution_plans(host, dtypes):
                 plan.gradient_slots,
             ) == expected
             assert plan.template == ("staged" if plan.staged else "persistent")
+            # A6 admits the same owner balance for both cache modes. Even
+            # aligned chunks use the single-AIV, tail-capable data path.
+            meta.device = types.SimpleNamespace(type="npu")
+            npu = types.SimpleNamespace(device=lambda _: nullcontext())
+            with (
+                patch.object(host.torch, "npu", npu, create=True),
+                patch(
+                    "cannbotdsl.get_platform_info",
+                    return_value=types.SimpleNamespace(npu_arch="dav-9201"),
+                ),
+                patch.dict("os.environ", {"CANNBOTDSL_NPU_ARCH": "dav-3510"}),
+            ):
+                a6_plan = host.make_backward_plan(
+                    meta,
+                    qh,
+                    vh,
+                    cores,
+                    use_gate=gate,
+                    lower_bound=bound,
+                    recompute=recompute,
+                )
+            assert a6_plan.cube_causal == (
+                a6_plan.use_full_chunks and bound is not None and abs(bound) * 63 <= 70
+            )
+            assert a6_plan.staged == (
+                not bool(header[host._metadata.HEADER_PERSIST_BALANCED])
+            )
+            assert a6_plan.use_full_chunks == (
+                not a6_plan.staged and qh == vh and gate and bound is not None
+            )
+            assert a6_plan.needs_masked_chunks
+            assert a6_plan.gradient_slots == (
+                vh * ((length + 63) // 64 + 1) if a6_plan.staged else cores
+            )
     raw = (0.125, 1, 0.5, 2, 1, 1, 1, 1, 0.0, True, 0, True, False, False, True)
     config = host.BackwardConfig.from_abi(raw)
     assert tuple(config) == raw
@@ -466,6 +526,7 @@ def _check_saved_input_contracts(g, checks, torch):
         def __init__(self, shape, dtype, device):
             self.shape, self.dtype, self.device = tuple(shape), dtype, device
             self.ndim = len(self.shape)
+            self.last_stride = 1
 
         def numel(self):
             return math.prod(self.shape)
@@ -474,7 +535,7 @@ def _check_saved_input_contracts(g, checks, torch):
             return True
 
         def stride(self, axis):
-            return 1
+            return self.last_stride if axis == -1 else 1
 
     case = unittest.TestCase()
     device = types.SimpleNamespace(type="npu", index=0)
@@ -491,7 +552,7 @@ def _check_saved_input_contracts(g, checks, torch):
     ):
         tested = 0
         for layout in ("TND", "BNSD", "BSND"):
-            for length in (0, 17, 64, 65):
+            for length in (0, 1, 17, 64, 65):
                 for saved in (False, True):
                     for g_dtype in (torch.bfloat16, torch.float32):
                         for beta_dtype in (torch.bfloat16, torch.float32):
@@ -530,9 +591,9 @@ def _check_saved_input_contracts(g, checks, torch):
                                 if layout == "TND"
                                 else (1, 2, chunks, 128, 128)
                             )
-                            meta = tensor((1760,), torch.int32)
-                            header = [0] * 32
                             m = g._metadata
+                            meta = tensor((m.METADATA_WORDS,), torch.int32)
+                            header = [0] * m.HEADER_WORDS
                             header[m.HEADER_MAGIC] = m.MAGIC
                             header[m.HEADER_ABI_VERSION] = m.ABI_VERSION
                             header[m.HEADER_STATUS] = m.STATUS_OK
@@ -547,8 +608,8 @@ def _check_saved_input_contracts(g, checks, torch):
                             header[m.HEADER_STATE_PARTS] = 1
                             header[m.HEADER_PERSIST_BALANCED] = 1
                             header[m.HEADER_GRADIENT_SLOTS] = (chunks + 1) * 2
-                            header[m.HEADER_CAPACITY] = 1760
-                            header[m.HEADER_CORE_CAPACITY] = 36
+                            header[m.HEADER_CAPACITY] = m.METADATA_WORDS
+                            header[m.HEADER_CORE_CAPACITY] = m.MAX_AIC_CORES
                             meta.info = types.SimpleNamespace(header=tuple(header))
                             args = dict(
                                 q=tensor(qs),
@@ -578,6 +639,19 @@ def _check_saved_input_contracts(g, checks, torch):
                             args["chunk_states"] = (
                                 tensor(states, torch.bfloat16) if saved else None
                             )
+                            scalar_names = ("q_rstd", "k_rstd", "beta_sigmoid")
+                            if layout != "TND" and length == 1:
+                                for name in scalar_names:
+                                    args[name].last_stride = 2
+                            if layout != "TND" and length == 17:
+                                for name in scalar_names:
+                                    args[name].last_stride = 2
+                                    with case.assertRaisesRegex(
+                                        ValueError,
+                                        rf"{name} must have last-dimension stride 1",
+                                    ):
+                                        g._validate_backward_inputs(**args)
+                                    args[name].last_stride = 1
                             waits.clear()
                             snapshots.clear()
                             g._validate_backward_inputs(**args)
@@ -585,25 +659,27 @@ def _check_saved_input_contracts(g, checks, torch):
                             tested += 1
         waits.clear()
         snapshots.clear()
-        with case.assertRaisesRegex(ValueError, "do must be a Tensor"):
+        with case.assertRaisesRegex(ValueError, "(?i)do must be a Tensor"):
             g._validate_backward_inputs(**dict(args, do=None))
         assert not waits and not snapshots
         with case.assertRaisesRegex(
-            ValueError, "metadata must use the fixed backward uint32"
+            ValueError, "metadata must use the fixed backward int32"
         ):
             g._validate_backward_inputs(
-                **dict(args, metadata=tensor((1760,), torch.bfloat16))
+                **dict(args, metadata=tensor((m.METADATA_WORDS,), torch.bfloat16))
             )
         assert not waits and not snapshots
         bad_header = list(meta.info.header)
         bad_header[0] = 0
         meta.info = types.SimpleNamespace(header=tuple(bad_header))
-        with case.assertRaisesRegex(ValueError, "backward metadata ABI does not match"):
+        with case.assertRaisesRegex(
+            ValueError, "(?i)backward metadata ABI does not match"
+        ):
             g._validate_backward_inputs(**args)
         assert waits == snapshots == [meta]
-    assert tested == 96
+    assert tested == 120
     print(
-        "96 saved/recompute input contracts cover all layouts, tails, empty inputs and dtype combinations; rejection order passed."
+        "120 saved/recompute input contracts cover all layouts, tails, empty inputs and dtype combinations; rejection order passed."
     )
 
 
@@ -616,7 +692,7 @@ def _run_mock_dsl_checks():
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[2]
-    folder = root / "op_dsl"
+    folder = root / "op_dsl" / "arch92"
 
     class Symbol:
         def __init__(self, key=""):
@@ -660,6 +736,9 @@ def _run_mock_dsl_checks():
     names = (
         "torch",
         "cannbotdsl",
+        "cannbotdsl.core",
+        "cannbotdsl.core.toolchain",
+        "cannbotdsl.core.toolchain.ascendc",
         "cannbotdsl.lang",
         "cannbotdsl.lang.jit",
         "cannbotdsl.lang.vf",
@@ -684,6 +763,13 @@ def _run_mock_dsl_checks():
         module(name)
     sys.modules["torch"].Tensor = type("Tensor", (), {})
     dsl = sys.modules["cannbotdsl"]
+    toolchain = sys.modules["cannbotdsl.core.toolchain.ascendc"]
+    toolchain.resolve_npu_arch = lambda: os.environ.get(
+        "CANNBOTDSL_NPU_ARCH", "dav-3510"
+    )
+    toolchain.npu_arch_mix_aiv_per_aic = lambda: (
+        1 if toolchain.resolve_npu_arch() == "dav-9201" else 2
+    )
     dsl.ProfileSpec = lambda **kw: kw
     dsl.Dim = lambda *args, **kw: Symbol(args)
     dsl.TensorSpec = lambda shape, dtype, **kw: types.SimpleNamespace(
@@ -713,6 +799,20 @@ def _run_mock_dsl_checks():
         for p in sorted(folder.glob("*.py")):
             importlib.import_module(prefix + p.stem)
         g = importlib.import_module(prefix + "flash_kda_grad")
+        a5_variants = g._all_export_variants("dav-3510")
+        a6_variants = g._all_export_variants("dav-9201")
+        assert len(a5_variants) == 54
+        assert len(set(a6_variants)) == len(a6_variants) == 48
+        assert all(v[3] for v in a6_variants)
+        assert sum(v[2] for v in a6_variants) == 24
+        assert all(not v[5] for v in a6_variants if v[2])
+        cube_variants = [v for v in a6_variants if v[7]]
+        assert all(v[2] and not v[5] for v in cube_variants)
+        assert sum(not v[0] for v in cube_variants) == 6
+        assert sum(v[0] for v in cube_variants) == 6
+        assert {(v[0], v[5]) for v in a6_variants} == {
+            (a, b) for a in (False, True) for b in (False, True)
+        }
         _check_host_input_guards(
             importlib.import_module(prefix + "flash_kda_grad_check")
         )

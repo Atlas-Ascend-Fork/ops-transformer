@@ -55,18 +55,22 @@ _OPERATOR_ROOT = Path(__file__).resolve().parents[4]
 _OPERATOR_CACHE: dict[str, object] = {}
 
 
-def _source_loader():
+def _test_paths():
     """Load only this checkout; a broken source import must fail the test."""
     test_dir = str(_OPERATOR_ROOT / "tests")
     added = test_dir not in sys.path
     if added:
         sys.path.insert(0, test_dir)
     try:
-        from _kdag_paths import load_sample  # noqa: PLC0415
+        import _kdag_paths  # noqa: PLC0415
     finally:
         if added:
             sys.path.remove(test_dir)
-    return load_sample
+    return _kdag_paths
+
+
+def backward_architecture():
+    return _test_paths().resolve_backward_architecture()
 
 
 def _load_operator():
@@ -76,7 +80,7 @@ def _load_operator():
             from cannbotdsl.aot import register_directory  # noqa: PLC0415
 
             register_directory(package)
-        load_sample = _source_loader()
+        load_sample = _test_paths().load_sample
         integration = load_sample("flash_kda_grad/flash_kda_grad.py")
         metadata = load_sample("flash_kda_grad/flash_kda_grad_metadata.py")
         _OPERATOR_CACHE["pair"] = (
@@ -488,6 +492,7 @@ def npu(
         cache_bias = dt_bias.reshape(v.shape[2 if layout == "BSND" else 1], q.shape[-1])
     recompute = _RECOMPUTE if disable_recompute is None else not bool(disable_recompute)
     if q.device.type != "npu":
+        arch = backward_architecture()
         _, dht = golden.normalize_backward_optionals(
             q, v, initial_state, None, dht, layout, cu_seqlens
         )
@@ -507,6 +512,7 @@ def npu(
                 cache_source=cache_source,
                 forward_template=forward_template,
                 backward_core_num=backward_core_num,
+                backward_arch=arch,
                 **common,
             )
         # Host replay: identical signature and identical cache dtypes.
@@ -522,8 +528,22 @@ def npu(
             emulate_bf16=True,
             **common,
         )
+        # The operator receives initial_state=None on the saved-cache path, so the
+        # reference must report the same absent dh0 instead of a phantom tensor.
         grads = golden.staged_backward(
-            q, k, v, g, beta, do, dht, cache, A_log=A_log, dt_bias=cache_bias, **common
+            q,
+            k,
+            v,
+            g,
+            beta,
+            do,
+            dht,
+            cache,
+            A_log=A_log,
+            dt_bias=cache_bias,
+            return_dh0=recompute,
+            backward_arch=arch,
+            **common,
         )
         grads = golden.restore_bias_gradient(grads, dt_bias)
         return golden.without_initial_state_gradient(grads)

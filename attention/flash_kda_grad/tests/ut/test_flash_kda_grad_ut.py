@@ -2248,24 +2248,28 @@ def test_head_reduction_assigns_disjoint_token_rows_to_both_aivs():
 
 
 @pytest.mark.parametrize(
-    "physical_cores, expected", [(1, 1), (16, 16), (32, 32), (40, 32)]
+    "cube_cores, vector_cores", [(1, 1), (16, 32), (32, 16), (64, 48), (80, 64)]
 )
-def test_backward_launch_uses_platform_cube_cores_up_to_32(
-    monkeypatch,
-    physical_cores,
-    expected,
+def test_backward_launch_uses_platform_core_limits(
+    monkeypatch, cube_cores, vector_cores
 ):
     stream = object()
     fake_npu = SimpleNamespace(
-        current_device=lambda: 0, current_stream=lambda device: stream
+        current_device=lambda: 0,
+        current_stream=lambda device: stream,
+        device=lambda _: nullcontext(),
     )
     monkeypatch.setattr(integration.torch, "npu", fake_npu, raising=False)
+    mixed_a6 = integration._metadata.ABI_VERSION == 3
+    provider = integration._metadata if mixed_a6 else integration
     monkeypatch.setattr(
-        integration,
+        provider,
         "get_platform_info",
-        lambda stream: SimpleNamespace(cube_core_num=physical_cores),
-        raising=False,
+        lambda stream: SimpleNamespace(
+            cube_core_num=cube_cores, vector_core_num=vector_cores
+        ),
     )
+    expected = min(cube_cores, vector_cores, 64) if mixed_a6 else min(cube_cores, 32)
     assert integration._device_block_num() == expected
 
 
@@ -6487,7 +6491,7 @@ def test_public_sequence_lengths_reach_compute_preparation(
     monkeypatch.setattr(integration, "_prepare_state_backward", prepare)
     with pytest.raises(
         Prepared if supplied_metadata else ValueError,
-        match=None if supplied_metadata else "metadata is required",
+        match=None if supplied_metadata else "[Mm]etadata is required",
     ):
         if from_forward:
             saved = tuple(
@@ -6557,7 +6561,7 @@ def test_explicit_sequence_lengths_reject_stale_metadata(
     metadata = host_sequence_metadata.flash_kda_grad_metadata(
         **_metadata_arguments(q, q, layout, **{name: old})
     )
-    with pytest.raises(ValueError, match="metadata does not match"):
+    with pytest.raises(ValueError, match="[Mm]etadata does not match"):
         integration._resolve_backward_metadata(
             q,
             q,
@@ -6663,7 +6667,7 @@ def test_dma_gradient_view_preserves_aligned_strides(dtype):
         ("k_wrong_dtype", "BF16"),
         ("state_wrong_dtype", "FP32"),
         ("gamma_wrong_dtype", "FP32"),
-        ("unsupported_layout", "layout must"),
+        ("unsupported_layout", "[Ll]ayout must"),
         ("wrong_width", "Q/K layout or width"),
         ("zero_value_heads", "value heads"),
         ("invalid_gqa_ratio", "value heads"),
@@ -6674,21 +6678,21 @@ def test_dma_gradient_view_preserves_aligned_strides(dtype):
         ("missing_output_gradient", "do must be a BF16 Tensor"),
         ("output_gradient_not_tensor", "do must be a BF16 Tensor"),
         ("metadata_dtype", "metadata must"),
-        ("missing_metadata", "metadata is required"),
+        ("missing_metadata", "[Mm]etadata is required"),
         ("metadata_capacity", "metadata must"),
         ("metadata_magic", "metadata ABI"),
         ("metadata_version", "metadata ABI"),
         ("metadata_status", "metadata status"),
         ("metadata_storage_length", "metadata input shape"),
         ("metadata_layout_flag", "metadata input shape"),
-        ("short_token_cache", "qg must"),
+        ("short_token_cache", "[Qq]g must"),
         ("short_matrix_cache", "Aqk/Akk"),
         ("short_state_cache", "chunk_states shape"),
         ("short_physical_state_cache", "chunk_states shape"),
         ("short_norm_cache", "FP32 q_rstd and k_rstd caches"),
         ("short_beta_cache", "activated beta"),
-        ("token_cache_shape", "qg must"),
-        ("saved_row_mismatch", "saved token caches"),
+        ("token_cache_shape", "[Qq]g must"),
+        ("saved_row_mismatch", "[Ss]aved token caches"),
         ("matrix_cache_shape", "Aqk/Akk"),
         ("inverse_shape", "Aqk/Akk"),
         ("state_shape", "chunk_states shape"),
@@ -6815,7 +6819,7 @@ def test_invalid_public_abi_rejected_before_compute(
     [
         ("stale_storage", "metadata input shape"),
         ("stale_layout", "metadata input shape"),
-        ("short_tokens", "qg must"),
+        ("short_tokens", "[Qq]g must"),
         ("short_matrices", "Aqk/Akk"),
         ("short_states", "chunk_states shape"),
         ("short_physical_states", "chunk_states shape"),
@@ -7753,13 +7757,25 @@ def test_fused_phases_publish_caches_for_the_selected_owners():
         if isinstance(n, ast.ClassDef) and n.name == "FlashKDAGradKernel"
     )
     method = next(n for n in entry.body if isinstance(n, ast.FunctionDef))
-    scope = method.body[0]
+    # Device printf guards may surround any phase without changing its order.
+    for block in (method, next(n for n in method.body if isinstance(n, ast.With))):
+        block.body = [
+            n
+            for n in block.body
+            if not (
+                isinstance(n, ast.If)
+                and ast.unparse(n.test) == "const_expr(_KERNEL_PRINT)"
+            )
+        ]
+    assert ast.unparse(method.body[0]) == "_prime_stage_barriers()"
+    assert ast.unparse(method.body[-1]) == "_drain_stage_barriers()"
+    scope = method.body[1]
     assert isinstance(scope, ast.With)
     assert ast.unparse(scope.items[0].context_expr) == "_SharedCubeScope()"
     assert ast.unparse(scope.body[0].value.func) == "_initialize_backward_gradients"
     assert ast.unparse(scope.body[0].value.args[-1]) == "has_dht"
     assert (
-        ast.unparse(method.body[-1].value.func)
+        ast.unparse(method.body[-2].value.func)
         == "_finish_deterministic_gate_gradients"
     )
     rebuild = scope.body[1]
@@ -8526,6 +8542,10 @@ def test_beta_gradient_vector_preserves_output_precision(
         assert not torch.equal(out, out.bfloat16().float())
 
 
+@pytest.mark.skipif(
+    Path(outputs_module.__file__).parent.name == "arch92",
+    reason="arch92 writes short-sequence beta gradients through the generic path",
+)
 @pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float32))
 @pytest.mark.parametrize("fused,factor", ((False, 1.0), (True, 1.0), (True, 0.5)))
 def test_short_softplus_beta_gradient_preserves_output_precision(
@@ -9395,6 +9415,40 @@ def test_dynamic_export_verifies_frontend_and_lowering(
 
 @pytest.mark.whitebox
 @pytest.mark.ascendc_toolchain
+@pytest.mark.usefixtures("_uncached_compiler_validation")
+@pytest.mark.parametrize("recompute", [False, True], ids=["saved", "recompute"])
+def test_a6_saved_staged_reverse_translates(monkeypatch, recompute):
+    """Translate the full staged entry without the A5 half-tile replay."""
+    from cannbotdsl.core.compiler import kernel_materialize
+
+    def reject_replay(*args, **kwargs):
+        pytest.fail("A6 staged backward must not replay its entire device entry")
+
+    monkeypatch.setattr(kernel_materialize, "_replay_device_entry", reject_replay)
+    monkeypatch.setenv("CANNBOTDSL_NPU_ARCH", "dav-9201")
+    monkeypatch.setenv("CANNBOTDSL_PIPE_STAGE", "translate")
+    request = (
+        integration._recompute_dynamic_compile_request
+        if recompute
+        else integration.backward_dynamic_compile_request
+    )
+    specs, scalars = request(
+        beta_fp32=False,
+        use_full_chunks=False,
+        needs_masked_chunks=True,
+        gate_fp32=False,
+        staged=True,
+        beta_grad_fp32=False,
+    )
+    launcher = (
+        integration._RecomputeBackward() if recompute else integration.FlashKDAGrad()
+    )
+    program = integration.cannbotdsl.compile(launcher.run, *specs, *scalars)
+    program.close()
+
+
+@pytest.mark.whitebox
+@pytest.mark.ascendc_toolchain
 @pytest.mark.parametrize("beta_fp32", [True, False])
 def test_dynamic_export_translates_with_runtime_switches(monkeypatch, beta_fp32):
     """Exercise the real DSL frontend, lowering passes and AscendC codegen."""
@@ -9418,11 +9472,25 @@ def test_dynamic_export_translates_with_runtime_switches(monkeypatch, beta_fp32)
 
 
 def _packaged_metadata(tmp_path, monkeypatch):
+    architecture = Path(metadata_module.__file__).parent.name
+    target = "dav-9201" if architecture == "arch92" else "dav-3510"
+    offline_target = "dav-3510" if target == "dav-9201" else "dav-9201"
     source = tmp_path / "flash_kda_grad_metadata.py"
     source.write_bytes(Path(metadata_module.__file__).read_bytes())
     monkeypatch.setattr(metadata_module, "__file__", str(source))
     monkeypatch.setenv("CANNBOTDSL_NATIVE_BINARY_MODE", "require")
-    monkeypatch.setenv("CANNBOTDSL_NPU_ARCH", "dav-3510")
+    monkeypatch.setenv("CANNBOTDSL_NPU_ARCH", offline_target)
+    monkeypatch.setattr(
+        metadata_module.torch,
+        "npu",
+        SimpleNamespace(is_available=lambda: True),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        metadata_module,
+        "get_platform_info",
+        lambda **_: SimpleNamespace(npu_arch=target),
+    )
     root = tmp_path / "_aicpu" / "flash_kda_grad_metadata"
     root.mkdir(parents=True)
     name = metadata_module.flash_kda_grad_meta.fn.__name__
@@ -9430,7 +9498,7 @@ def _packaged_metadata(tmp_path, monkeypatch):
     binary.write_bytes(b"metadata test binary")
     info = dict(
         schema=1,
-        target="dav-3510",
+        target=target,
         name=name,
         launch_mode="interface",
         metadata_abi=metadata_module.ABI_VERSION,
@@ -10810,7 +10878,7 @@ def test_backward_metadata_handoff_between_nondefault_streams():
 @pytest.mark.parametrize(
     "case,expected_message",
     [
-        ("layout", "layout must"),
+        ("layout", "[Ll]ayout must"),
         ("missing_cu", "requires cu_seqlens"),
         ("padded_cu", "only supported for TND"),
         ("batch_zero", "batch_size"),
@@ -10820,7 +10888,7 @@ def test_backward_metadata_handoff_between_nondefault_streams():
         ("gqa", "divisible"),
         ("length_negative", "seqlens"),
         ("length_overflow", "seqlens"),
-        ("storage_overflow", "sequence storage"),
+        ("storage_overflow", "[Ss]equence storage"),
         ("float_attr", "seqlens"),
         ("bool_attr", "n_heads_qk"),
         ("tensor_attr", "batch_size"),
@@ -10974,12 +11042,14 @@ def _metadata_reference_units(lengths, query_heads, ratio, plan, parts):
 
 
 def _assert_metadata_plan(module, table, lengths, query_heads, ratio, cores):
-    assert table.shape == (1760,)
-    assert table.dtype == np.uint32
-    assert table[module.HEADER_ABI_VERSION] == 2
+    capacity = module.metadata_capacity(len(lengths), query_heads * ratio)
+    assert table.shape == (capacity,)
+    assert table.dtype == np.int32
+    assert table[module.HEADER_ABI_VERSION] == module.ABI_VERSION
     assert table[module.HEADER_STATUS] == 0
     assert table[module.HEADER_CORE_NUM] == cores
-    assert table[module.HEADER_CAPACITY] == 1760
+    assert table[module.HEADER_CAPACITY] == capacity
+    assert table[module.HEADER_CORE_CAPACITY] == module.MAX_AIC_CORES
     assert (
         table[module.HEADER_GRADIENT_SLOTS]
         == sum((n + 63) // 64 + 1 for n in lengths) * query_heads * ratio
@@ -11004,7 +11074,10 @@ def _assert_metadata_plan(module, table, lengths, query_heads, ratio, cores):
         loads = []
         active = 0
         for core in range(cores):
-            record = 32 + (plan * 36 + core) * 16
+            record = (
+                module.HEADER_WORDS
+                + (plan * module.MAX_AIC_CORES + core) * module.CORE_WORDS
+            )
             words = table[record : record + 16].tolist()
             begin, end = words[11:13]
             assert begin == next_begin
@@ -11033,8 +11106,14 @@ def _assert_metadata_plan(module, table, lengths, query_heads, ratio, cores):
                 sum(loads) * 10 >= max(loads) * cores * 8
             )
         # Slots beyond the device's actual core count remain fully zero.
-        inactive = 32 + (plan * 36 + cores) * 16
-        assert not table[inactive : 32 + (plan + 1) * 36 * 16].any()
+        inactive = (
+            module.HEADER_WORDS
+            + (plan * module.MAX_AIC_CORES + cores) * module.CORE_WORDS
+        )
+        end = (
+            module.HEADER_WORDS + (plan + 1) * module.MAX_AIC_CORES * module.CORE_WORDS
+        )
+        assert not table[inactive:end].any()
 
 
 # Tests and helpers from test_flash_kda_grad_scheduling.py.
@@ -11066,7 +11145,12 @@ def _assert_fixed_plans(table, lengths, query_heads, ratio, cores):
     )
 
 
-@pytest.mark.parametrize("cores", [1, 2, 4, 16, 32, 36])
+@pytest.mark.parametrize(
+    "cores",
+    [1, 2, 4, 16, 32, 36, metadata.MAX_AIC_CORES]
+    if metadata.MAX_AIC_CORES > 36
+    else [1, 2, 4, 16, 32, 36],
+)
 def test_metadata_schedule_matches_independent_reference(metadata_x86, cores):
     rng = random.Random(20261027 + cores)
     for _ in range(20):
@@ -11149,7 +11233,7 @@ def test_ragged_t8192_b32_n96_uses_aicpu_contiguous_ranges(metadata_x86):
     plan = metadata.backward_schedule(table, 96, 96, 32)
     assert plan.strategy == "persistent"
     schedule = metadata.owner_schedule_for_launch(table, 96, 96, 32, False)
-    assert schedule is table and schedule.numel() == 1760
+    assert schedule is table and schedule.numel() == metadata.METADATA_WORDS
 
 
 def test_schedule_cache_tracks_metadata_mutation_and_core_count(metadata_x86):
@@ -11234,7 +11318,7 @@ def test_metadata_owner_schedule_can_be_reused_on_another_stream():
         metadata.wait_metadata_ready(table)
         reused = metadata.owner_schedule_for_launch(table, 1, 2, cores, False)
         assert reused is first is table
-        assert reused.cpu().shape == (1760,)
+        assert reused.cpu().shape == (metadata.METADATA_WORDS,)
 
 
 # CPU reference checks previously run by ttk/selfcheck/test_reference.py.
@@ -11343,7 +11427,12 @@ def test_ttk_spec_uses_framework_l2(monkeypatch):
     loader.loader.exec_module(module)
     assert module.__spec__ == {"flash_kda_grad_ttk.npu": "FlashKdaGradTestSpec"}
     selected = module.FlashKdaGradTestSpec
+    monkeypatch.setenv("FLASH_KDA_ARCH", "arch35")
     assert selected.third_party == {"torch": "flash_kda_grad_ttk.golden.bf16_peer"}
+    monkeypatch.setenv("FLASH_KDA_ARCH", "arch92")
+    assert selected.third_party == {
+        "torch": "flash_kda_grad_ttk.golden.bf16_peer_arch92"
+    }
     assert selected.tolerance == {
         "bfloat16": {"standard": "cross_check", "level": "L2"},
         "float32": {"standard": "cross_check", "level": "L2"},

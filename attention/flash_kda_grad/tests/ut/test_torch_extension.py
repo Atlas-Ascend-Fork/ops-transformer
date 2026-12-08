@@ -96,22 +96,26 @@ def test_fake_backward_contract(extension, layout, fused_gate, has_bias):
             extension.flash_kda_grad(q, k, v, g, beta, do, Aqk=matrices, **attrs)
 
 
-def test_metadata_fake_without_lengths(extension):
+@pytest.mark.parametrize("arch, capacity", [("arch35", 1760), ("arch92", 3104)])
+def test_metadata_fake_without_lengths(extension, monkeypatch, arch, capacity):
+    monkeypatch.setenv("FLASH_KDA_ARCH", arch)
     with FakeTensorMode():
         metadata = extension.flash_kda_grad_metadata(
             batch_size=2, nheads_qk=2, nheads_v=4, seqlens=65, layout="BNSD"
         )
-        assert metadata.shape == (64,)
+        assert metadata.shape == (capacity,)
         assert metadata.dtype == torch.int32
 
 
-def test_metadata_meta_dispatch(extension):
+@pytest.mark.parametrize("arch, capacity", [("arch35", 1760), ("arch92", 3104)])
+def test_metadata_meta_dispatch(extension, monkeypatch, arch, capacity):
+    monkeypatch.setenv("FLASH_KDA_ARCH", arch)
     lengths = torch.empty((3,), dtype=torch.int32, device="meta")
     metadata = extension.flash_kda_grad_metadata(
         lengths, batch_size=2, nheads_qk=2, nheads_v=4, seqlens=65
     )
     assert metadata.device.type == "meta"
-    assert metadata.shape == (64,)
+    assert metadata.shape == (capacity,)
 
 
 def _npu_ready():

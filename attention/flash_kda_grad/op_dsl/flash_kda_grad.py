@@ -291,16 +291,16 @@ class WorkspacePool:
 def _device_block_num(ref: Optional[torch.Tensor] = None) -> int:
     """Use the resident Cube core count, capped for whole-grid barriers."""
     if ref is not None and ref.device.type not in {"npu", "privateuseone"}:
-        return MAX_AIC_CORES
+        return _metadata.MAX_ACTIVE_AIC_CORES
     npu = getattr(torch, "npu", None)
     if npu is None:
-        return MAX_AIC_CORES
+        return _metadata.MAX_ACTIVE_AIC_CORES
     device_index = ref.device.index if ref is not None else None
     if device_index is None:
         try:
             device_index = npu.current_device()
         except RuntimeError:
-            return MAX_AIC_CORES
+            return _metadata.MAX_ACTIVE_AIC_CORES
     platform_info = get_platform_info(stream=npu.current_stream(device_index))
     try:
         cube_core_num = int(platform_info.cube_core_num)
@@ -308,7 +308,7 @@ def _device_block_num(ref: Optional[torch.Tensor] = None) -> int:
         raise RuntimeError(f"NPU {device_index} has no valid cube_core_num") from exc
     if cube_core_num <= 0:
         raise RuntimeError(f"NPU {device_index} reports cube_core_num={cube_core_num}")
-    return min(cube_core_num, MAX_AIC_CORES)
+    return min(cube_core_num, _metadata.MAX_ACTIVE_AIC_CORES)
 
 
 @dataclass(frozen=True)
@@ -2599,7 +2599,12 @@ def flash_kda_grad_npu(
             ("k_rstd", k_rstd, use_qk_l2norm_in_kernel),
             ("beta_sigmoid", beta_sigmoid, use_beta_sigmoid_in_kernel),
         ):
-            if enabled and tensor is not None and tensor.stride(-1) != 1:
+            if (
+                enabled
+                and tensor is not None
+                and tensor.shape[-1] != 1
+                and tensor.stride(-1) != 1
+            ):
                 raise ValueError(
                     f"{name} must have last-dimension stride 1, got {tensor.stride(-1)}"
                 )
