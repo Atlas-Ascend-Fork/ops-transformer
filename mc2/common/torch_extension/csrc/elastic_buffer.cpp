@@ -3573,8 +3573,8 @@ ElasticBuffer::~ElasticBuffer()
     }
     try {
         Destroy();
-    } catch (const std::exception& e) {
-        ASCEND_LOGE("ElasticBuffer destructor cleanup failed: %s", e.what());
+    } catch (const c10::Error& e) {
+        ASCEND_LOGE("ElasticBuffer destructor cleanup failed: %s", e.what_without_backtrace());
     }
 }
 
@@ -4031,8 +4031,8 @@ void ElasticBuffer::Destroy()
     } else {
         try {
             EngramBarrier(true, true);
-        } catch (const std::exception& e) {
-            ASCEND_LOGE("EngramBarrier in Destroy failed: %s", e.what());
+        } catch (const c10::Error& e) {
+            ASCEND_LOGE("EngramBarrier in Destroy failed: %s", e.what_without_backtrace());
         }
     }
 
