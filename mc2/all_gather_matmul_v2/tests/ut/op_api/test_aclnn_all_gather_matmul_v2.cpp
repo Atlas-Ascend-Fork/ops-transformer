@@ -901,6 +901,31 @@ TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVNonContiguousX2WithoutTranspose)
     EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
 }
 
+TEST_F(AllGatherMatmulV2AclnnAIVTest, TransposedNDWeightLayout)
+{
+    auto getWorkspaceStatus = [](const TensorDesc& x2, int64_t n) {
+        TensorDesc x1({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+        TensorDesc output({16, n}, ACL_FLOAT16, ACL_FORMAT_ND);
+        auto ut =
+            OP_API_UT(aclnnAllGatherMatmulV2,
+                      INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "aiv"),
+                      OUTPUT(output, nullptr, nullptr));
+        uint64_t workspaceSize = 0;
+        return ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, nullptr);
+    };
+
+    // Same [N, K] view shape, but only the packed weight matches the kernel's addressing.
+    TensorDesc reversedView({4, 256}, ACL_FLOAT16, ACL_FORMAT_ND, {1, 4}, 0, {256, 4});
+    TensorDesc packedWeight({4, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    EXPECT_EQ(getWorkspaceStatus(reversedView, 4), ACLNN_ERR_PARAM_INVALID);
+    EXPECT_NE(getWorkspaceStatus(packedWeight, 4), ACLNN_ERR_PARAM_INVALID);
+
+    TensorDesc logicalKN({256, 4}, ACL_FLOAT16, ACL_FORMAT_ND, {1, 256}, 0, {4, 256});
+    TensorDesc singleRow({1, 256}, ACL_FLOAT16, ACL_FORMAT_ND, {1, 1}, 0, {256, 1});
+    EXPECT_NE(getWorkspaceStatus(logicalKN, 4), ACLNN_ERR_PARAM_INVALID);
+    EXPECT_NE(getWorkspaceStatus(singleRow, 1), ACLNN_ERR_PARAM_INVALID);
+}
+
 TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVX1TransposedRejected)
 {
     TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND, {1, 8});

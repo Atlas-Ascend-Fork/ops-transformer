@@ -330,7 +330,7 @@ aclnnStatus aclnnAllGatherMatmulV2(
         - x1, x2: Supports FLOAT16, BFLOAT16, INT8, and INT4 data types.
         - bias: When commMode is aiv, the current version only supports passing in nullptr.
         - x1Scale: The data type supports FLOAT. When the data types of x1 and x2 are FLOAT16/BFLOAT16, only nullptr is supported as input. In the pertoken scenario, the shape is (m, 1).
-        - x2Scale: supports the FLOAT and INT64 data types. The INT64 data type is supported only when x1 and x2 are of the INT8 data type or output is of the FLOAT16 data type. When x1 and x2 are of the FLOAT16/BFLOAT16 data type, only nullptr can be input. In the perchannel use case, the shape is (1, n).
+        - x2Scale: supports the FLOAT and INT64 data types. The INT64 data type is supported only when output is of the FLOAT16 data type. When x1 and x2 are of the FLOAT16/BFLOAT16 data type, only nullptr can be input. In the perchannel use case, the shape is (1, n).
         - groupSize: The current version only supports an input of 0.
         - commMode: Currently only supports aiv mode. In aiv mode, AI VECTOR cores are used to complete communication tasks. The current version only supports passing in "aiv".
         - output: supports the FLOAT16 and BFLOAT16 data types. If x1 is of the FLOAT16 or BFLOAT16 data type, the data type of output is the same as that of x1.

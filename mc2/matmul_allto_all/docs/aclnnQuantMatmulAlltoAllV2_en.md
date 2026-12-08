@@ -271,7 +271,7 @@ aclnnStatus aclnnQuantMatmulAlltoAllV2(
     <td>commQuantMode</td>
     <td>Input</td>
     <td>Quantization mode for low-bit communication.</td>
-    <td>Reserved parameter. Currently, only 0 is supported, indicating no quantization.</td>
+    <td>Reserved parameter.</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -281,7 +281,7 @@ aclnnStatus aclnnQuantMatmulAlltoAllV2(
     <td>commQuantDtype</td>
     <td>Input</td>
     <td>Quantization type for low-bit communication.</td>
-    <td>Reserved Parameter. Currently, only -1 is supported, indicating ACL_DT_UNDEFINED.</td>
+    <td>Reserved parameter.</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>

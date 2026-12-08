@@ -49,8 +49,8 @@ extern "C" {
  *        - 6：Mx Quant量化
  *        当前仅支持配置为3，表示PerToken。
  * @param [in] x2QuantMode: 右矩阵的量化模式，同上，当前仅支持配置为2，表示PerChannel。
- * @param [in] commQuantMode: 低比特通信的量化模式，预留参数，当前仅支持配置为0，表示不量化。
- * @param [in] commQuantDtype: 低比特通信的量化类型，预留参数，当前仅支持配置为-1，表示ACL_DT_UNDEFINED。
+ * @param [in] commQuantMode: 低比特通信的量化模式，预留参数。
+ * @param [in] commQuantDtype: 低比特通信的量化类型，预留参数。
  * @param [in] groupSize: 用于Matmul计算三个方向上的量化分组大小，预留参数，T-C量化模式下仅支持配置为0，取值不生效。
  * @param [in] transposeX1: 标识左矩阵是否转置过，配置为True时左矩阵Shape为（H1，BS），暂不支持配置为True。
  * @param [in] transposeX2: 标识右矩阵是否转置过，配置为True时右矩阵Shape为（H2，H1）。

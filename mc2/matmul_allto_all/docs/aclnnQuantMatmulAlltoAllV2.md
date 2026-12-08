@@ -269,7 +269,7 @@ aclnnStatus aclnnQuantMatmulAlltoAllV2(
     <td>commQuantMode</td>
     <td>输入</td>
     <td>低比特通信的量化方式。</td>
-    <td>预留参数，当前仅支持配置为0，表示不量化。</td>
+    <td>预留参数。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -279,7 +279,7 @@ aclnnStatus aclnnQuantMatmulAlltoAllV2(
     <td>commQuantDtype</td>
     <td>输入</td>
     <td>低比特通信的量化类型。</td>
-    <td>预留参数，当前仅支持配置为-1，表示ACL_DT_UNDEFINED。</td>
+    <td>预留参数。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
