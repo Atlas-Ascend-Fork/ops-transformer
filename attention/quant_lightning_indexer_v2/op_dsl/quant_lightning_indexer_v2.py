@@ -8102,40 +8102,66 @@ def _validate_public_tensor_contract(
     if query.dtype != torch.uint8 or key.dtype != torch.uint8:
         raise TypeError("Public q/k storage must be uint8 packed MXFP4")
     if key.ndim != (3 if tnd_layout else 4):
-        raise ValueError("TND keys require rank 3 and PA_BBND keys require rank 4")
+        expected_rank = 3 if tnd_layout else 4
+        raise ValueError(
+            f"{layout_k} key must have rank {expected_rank}, got shape {tuple(key.shape)}"
+        )
     if key.shape[-2] != N2 or key.shape[-1] != PACKED_D:
-        raise ValueError("Keys require one head and 64 packed MXFP4 bytes per token")
+        raise ValueError(
+            f"Parameter key requires one head and {PACKED_D} packed MXFP4 bytes per token, got shape {tuple(key.shape)}"
+        )
     if tuple(weights.shape) != tuple(query.shape[:2]) or weights.dtype != torch.float32:
         raise ValueError("W must be FP32 with shape (T1,N1)")
     if query_dequant_scale is None:
-        raise ValueError("Descale_q is a required xlsx input")
+        raise ValueError("Parameter query_dequant_scale is required")
     expected_q_scale = (*query.shape[:2], LOGICAL_D // 64, 2)
     if tuple(query_dequant_scale.shape) != expected_q_scale:
-        raise ValueError("Descale_q must have corrected xlsx shape (T1,N1,D/64,2)")
+        raise ValueError(
+            f"Parameter query_dequant_scale must have shape {expected_q_scale}, got {tuple(query_dequant_scale.shape)}"
+        )
     if key_dequant_scale is None:
-        raise ValueError("Descale_k is a required xlsx input")
+        raise ValueError("Parameter key_dequant_scale is required")
     expected_k_scale = tuple(key.shape[:-1]) + (2, 2)
     if tuple(key_dequant_scale.shape) != expected_k_scale:
-        raise ValueError("Descale_k must have xlsx shape (block_num,block_size,N2,2,2)")
+        raise ValueError(
+            f"{layout_k} key_dequant_scale must have shape {expected_k_scale}, got {tuple(key_dequant_scale.shape)}"
+        )
     if key.device != query.device or key_dequant_scale.device != query.device:
         raise ValueError("Q, k and descale_k must share an NPU device")
 
 
 def _validate_query_heads(q, w, descale_q):
-    if q.ndim not in (3, 4) or q.shape[-1] != PACKED_D or not 1 <= q.shape[-2] <= N1:
-        raise ValueError("Q requires N1=1..32 and logical D=128")
-    if w is None or tuple(w.shape) != tuple(q.shape[:-1]):
-        raise ValueError("W must match the query token and head axes")
-    if descale_q is None or tuple(descale_q.shape) != (*q.shape[:-1], 2, 2):
-        raise ValueError("Descale_q must match the query token and head axes")
+    if q.ndim not in (3, 4) or q.shape[-1] != PACKED_D:
+        raise ValueError(
+            f"Parameter query must have rank 3 or 4 and last dimension {PACKED_D}, got shape {tuple(q.shape)}"
+        )
+    if not 1 <= q.shape[-2] <= N1:
+        raise ValueError(
+            f"The query head count must be in [1, {N1}], got {q.shape[-2]}"
+        )
+    expected_weights = tuple(q.shape[:-1])
+    if w is None or tuple(w.shape) != expected_weights:
+        actual_weights = None if w is None else tuple(w.shape)
+        raise ValueError(
+            f"Parameter weights must have shape {expected_weights}, got {actual_weights}"
+        )
+    expected_scale = (*q.shape[:-1], 2, 2)
+    if descale_q is None or tuple(descale_q.shape) != expected_scale:
+        actual_scale = None if descale_q is None else tuple(descale_q.shape)
+        raise ValueError(
+            f"Parameter query_dequant_scale must have shape {expected_scale}, got {actual_scale}"
+        )
     if q.device.type != "npu" or w.device != q.device or descale_q.device != q.device:
         raise ValueError("Q, w and descale_q must share an NPU device")
-    if (
-        q.dtype != torch.uint8
-        or w.dtype != torch.float32
-        or descale_q.dtype not in (torch.uint8, torch.float8_e8m0fnu)
+    if w.dtype != torch.float32:
+        raise TypeError(f"Parameter weights must be float32, got {w.dtype}")
+    if q.dtype != torch.uint8 or descale_q.dtype not in (
+        torch.uint8,
+        torch.float8_e8m0fnu,
     ):
-        raise TypeError("Q/w/scale require packed MXFP4, FP32 and E8M0 storage")
+        raise TypeError(
+            "Parameters query and query_dequant_scale require packed MXFP4 and E8M0 storage"
+        )
     if not all(tensor.is_contiguous() for tensor in (q, w, descale_q)):
         raise ValueError("Q, w and descale_q must be contiguous")
     return int(q.shape[-2])

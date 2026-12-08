@@ -382,6 +382,14 @@ class QuantSparseLightningIndexerOpBuilder(OpBuilder):
                 )
             if topk <= 0:
                 raise ValueError(f"topk must be greater than 0, got {topk}")
+            if layout_k == "PA_BBND" and key.dim() not in (3, 4):
+                if _is_ascend_950(query.device):
+                    raise ValueError(
+                        f"PA_BBND key must have shape (block_num, block_size/8, 544), got {tuple(key.shape)}"
+                    )
+                raise ValueError(
+                    f"PA_BBND key must have rank 4, got shape {tuple(key.shape)}"
+                )
             key_head_num = (
                 1
                 if layout_k == "PA_BBND" and key.dim() == 3

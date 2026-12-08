@@ -3088,10 +3088,15 @@ def _validate_candidate_inputs(
         or candidate_block_indices.device.type != "npu"
     ):
         raise TypeError("Candidate_block_indices must be an NPU int32 tensor")
+    expected_length_shape = (query_rows, N2)
+    if tuple(candidate_block_length.shape) != expected_length_shape:
+        raise ValueError(
+            f"Parameter candidate_block_length must have shape {expected_length_shape} with one row per query token, "
+            f"got {tuple(candidate_block_length.shape)}"
+        )
     if (
         candidate_block_length.dtype != torch.int32
         or candidate_block_length.device.type != "npu"
-        or tuple(candidate_block_length.shape) != (query_rows, N2)
         or not candidate_block_length.is_contiguous()
     ):
         raise ValueError("Candidate_block_length must be contiguous NPU int32 (T1,1)")
@@ -3173,20 +3178,37 @@ def _validate_pa_sequences(sequences, geometry, options):
 
 
 def _validate_query_heads(q, w, descale_q):
-    if q.ndim not in (3, 4) or q.shape[-1] != PACKED_D or not 1 <= q.shape[-2] <= N1:
-        raise ValueError("Q requires N1=1..32 and logical D=128")
-    if w is None or tuple(w.shape) != tuple(q.shape[:-1]):
-        raise ValueError("W must match the query token and head axes")
-    if descale_q is None or tuple(descale_q.shape) != (*q.shape[:-1], 2, 2):
-        raise ValueError("Descale_q must match the query token and head axes")
+    if q.ndim not in (3, 4) or q.shape[-1] != PACKED_D:
+        raise ValueError(
+            f"Parameter query must have rank 3 or 4 and last dimension {PACKED_D}, got shape {tuple(q.shape)}"
+        )
+    if not 1 <= q.shape[-2] <= N1:
+        raise ValueError(
+            f"The query head count must be in [1, {N1}], got {q.shape[-2]}"
+        )
+    expected_weights = tuple(q.shape[:-1])
+    if w is None or tuple(w.shape) != expected_weights:
+        actual_weights = None if w is None else tuple(w.shape)
+        raise ValueError(
+            f"Parameter weights must have shape {expected_weights}, got {actual_weights}"
+        )
+    expected_scale = (*q.shape[:-1], 2, 2)
+    if descale_q is None or tuple(descale_q.shape) != expected_scale:
+        actual_scale = None if descale_q is None else tuple(descale_q.shape)
+        raise ValueError(
+            f"Parameter query_dequant_scale must have shape {expected_scale}, got {actual_scale}"
+        )
     if q.device.type != "npu" or w.device != q.device or descale_q.device != q.device:
         raise ValueError("Q, w and descale_q must share an NPU device")
-    if (
-        q.dtype != torch.uint8
-        or w.dtype != torch.float32
-        or descale_q.dtype not in (torch.uint8, torch.float8_e8m0fnu)
+    if w.dtype != torch.float32:
+        raise TypeError(f"Parameter weights must be float32, got {w.dtype}")
+    if q.dtype != torch.uint8 or descale_q.dtype not in (
+        torch.uint8,
+        torch.float8_e8m0fnu,
     ):
-        raise TypeError("Q/w/scale require packed MXFP4, FP32 and E8M0 storage")
+        raise TypeError(
+            "Parameters query and query_dequant_scale require packed MXFP4 and E8M0 storage"
+        )
     if not all(tensor.is_contiguous() for tensor in (q, w, descale_q)):
         raise ValueError("Q, w and descale_q must be contiguous")
     return int(q.shape[-2])
@@ -3423,7 +3445,8 @@ def quant_sparse_lightning_indexer(
         raise ValueError("Q must have shape (T1,Nq,64)")
     if k.ndim != 3 or int(k.shape[2]) != PACKED_BLOCK_BYTES:
         raise ValueError(
-            "K must have shape (block_num,block_size/8,544), each block K[512] followed by scale[32]"
+            f"PA_BBND key must have shape (block_num, block_size/8, {PACKED_BLOCK_BYTES}), "
+            f"got {tuple(k.shape)}. Each group packs 512 key bytes and 32 scale bytes."
         )
     pa_block_size = int(k.shape[1]) * CANDIDATE_BLOCK_SIZE
     if (
@@ -4722,9 +4745,15 @@ def _run_tnd(inputs, sequences, options) -> tuple[torch.Tensor, ...]:
         query_rows <= 0 or k.ndim != 3 or tuple(k.shape[1:]) != (1, PACKED_D)
     )
     if invalid_input or k.shape[0] <= 0:
-        raise ValueError("TND k must have shape (T2,1,64), T1/T2>0")
-    if descale_k is None or tuple(descale_k.shape) != (k.shape[0], 1, 2, 2):
-        raise ValueError("Descale_k is required with shape (T2,1,2,2)")
+        raise ValueError(
+            f"TND key must have shape (T2,1,{PACKED_D}) with T1/T2>0, got {tuple(k.shape)}"
+        )
+    expected_scale = (k.shape[0], 1, 2, 2)
+    if descale_k is None or tuple(descale_k.shape) != expected_scale:
+        actual_scale = None if descale_k is None else tuple(descale_k.shape)
+        raise ValueError(
+            f"TND key_dequant_scale must have shape {expected_scale}, got {actual_scale}"
+        )
     if descale_k.dtype not in (torch.uint8, torch.float8_e8m0fnu):
         raise TypeError("Descale_k must contain E8M0 or uint8 bits")
     if not k.is_contiguous() or not descale_k.is_contiguous():

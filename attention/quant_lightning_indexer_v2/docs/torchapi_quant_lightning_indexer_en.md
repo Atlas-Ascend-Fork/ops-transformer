@@ -68,7 +68,7 @@ cann_ops_transformer.quant_lightning_indexer_metadata(
   seqused_q=None,
   seqused_k=None,
   cmp_residual_k=None,
-  batch_size=0,
+  batch_size=None,
   max_seqlen_q=-1,
   max_seqlen_k=-1,
   layout_q="BSND",
@@ -163,7 +163,7 @@ The base API and the two-level TopK candidate source mode share the following ta
 | seqused_q | Tensor | Optional | Sequence Length of q actually participating in the computation in each batch. The data format is ND. Non-contiguous tensors are supported. | int32 | (b, ) |
 | seqused_k | Tensor | Optional | Sequence Length of k actually participating in the computation in each batch. Must be passed when layout_k is PA_BBND. The data format is ND. | int32 | (b, ) |
 | cmp_residual_k | Tensor | Optional | Remainder of the Sequence Length of cmp_kv before compression divided by cmp_ratio in each batch. Used together with cmp_ratio to implement mask and load computation for the cmp_kv part. Must be passed when cmp_ratio is not 1 and mask_mode is 3. Must satisfy 0 \<= cmp_residual_k\[i\] \< cmp_ratio. The data format is ND. Non-contiguous tensors are supported. | int32 | (b, ) |
-| batch_size | int | Optional | Number of batches. The default value is 0. | int64 | - |
+| batch_size | int | Optional | Number of batches. The default value is None. | int64 | - |
 | max_seqlen_q | int | Optional | Maximum Sequence Length of q. -1 indicates any possible length. The default value is -1. | int64 | - |
 | max_seqlen_k | int | Optional | Maximum Sequence Length of k. -1 indicates any possible length. The default value is -1. | int64 | - |
 | layout_q | str | Optional | Layout of q. Supports BSND and TND. The default value is BSND. | string | - |

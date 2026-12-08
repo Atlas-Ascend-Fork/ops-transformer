@@ -16,8 +16,12 @@ M is the operator's query tile index; S2 is a 512-token tile index.
 
 __all__ = ["quant_sparse_lightning_indexer_metadata"]
 
+import atexit
+import ctypes
 from functools import lru_cache
+import os
 import tempfile
+from threading import Lock
 import torch
 from cannbotdsl import get_platform_info
 from cannbotdsl.aicpu import (
@@ -29,6 +33,8 @@ from cannbotdsl.aicpu import (
     aicpu_kernel,
     current_raw_stream,
 )
+from cannbotdsl.aicpu.builtins import dbp
+from cannbotdsl.aicpu.launcher import pack_struct_bytes
 
 
 # metadata 为 int32[1024]；每条分核记录包含 8 个字段。
@@ -42,6 +48,235 @@ MAX_MERGE_PARTS = 8
 CANDIDATE_CAPACITY = 2048
 TOPK_TRUNK_LEN = 16384
 S2_TILE_TOKENS = 512  # 与主算子的 TILE_N 一致，metadata 边界以此为单位。
+
+
+# States stored in the diagnostic record shared by the AICPU kernel and Host callback.
+_METADATA_DIAGNOSTIC_NONE = 0
+_METADATA_DIAGNOSTIC_QUERY_LENGTH_LIMIT = 1
+_METADATA_DIAGNOSTIC_KEY_LENGTH_LIMIT = 2
+_METADATA_DIAGNOSTIC_QUERY_PREFIX_START = 3
+_METADATA_DIAGNOSTIC_KEY_PREFIX_START = 4
+_METADATA_DIAGNOSTIC_QUERY_PREFIX_DECREASE = 5
+_METADATA_DIAGNOSTIC_KEY_PREFIX_DECREASE = 6
+_METADATA_DIAGNOSTIC_NEGATIVE_QUERY_LENGTH = 7
+_METADATA_DIAGNOSTIC_NEGATIVE_KEY_LENGTH = 8
+_METADATA_DIAGNOSTIC_QUERY_SEQUENCE_LIMIT = 9
+_METADATA_DIAGNOSTIC_KEY_SEQUENCE_LIMIT = 10
+_METADATA_DIAGNOSTIC_KEY_PREFIX_LENGTH_LIMIT = 11
+_METADATA_DIAGNOSTIC_RESIDUAL_RANGE = 12
+_METADATA_DIAGNOSTIC_CANDIDATE_ROWS = 13
+_METADATA_DIAGNOSTIC_CANDIDATE_LENGTH = 14
+_METADATA_DIAGNOSTIC_STATE_SLOT = 0
+_METADATA_DIAGNOSTIC_INDEX_SLOT = 1
+_METADATA_DIAGNOSTIC_ACTUAL_VALUE_SLOT = 2
+_METADATA_DIAGNOSTIC_REFERENCE_VALUE_SLOT = 3
+_METADATA_DIAGNOSTIC_FIELDS = _METADATA_DIAGNOSTIC_REFERENCE_VALUE_SLOT + 1
+
+_METADATA_DIAGNOSTIC_MESSAGES = {
+    _METADATA_DIAGNOSTIC_QUERY_LENGTH_LIMIT: (
+        "seqused_q[{index}]",
+        "exceeds max_seqlen_q = {reference}",
+    ),
+    _METADATA_DIAGNOSTIC_KEY_LENGTH_LIMIT: (
+        "seqused_k[{index}]",
+        "exceeds max_seqlen_k = {reference}",
+    ),
+    _METADATA_DIAGNOSTIC_QUERY_PREFIX_START: (
+        "cu_seqlens_q[0]",
+        "must be 0",
+    ),
+    _METADATA_DIAGNOSTIC_KEY_PREFIX_START: (
+        "cu_seqlens_k[0]",
+        "must be 0",
+    ),
+    _METADATA_DIAGNOSTIC_QUERY_PREFIX_DECREASE: (
+        "cu_seqlens_q[{index}]",
+        "must be >= cu_seqlens_q[{previous_index}] = {reference}",
+    ),
+    _METADATA_DIAGNOSTIC_KEY_PREFIX_DECREASE: (
+        "cu_seqlens_k[{index}]",
+        "must be >= cu_seqlens_k[{previous_index}] = {reference}",
+    ),
+    _METADATA_DIAGNOSTIC_NEGATIVE_QUERY_LENGTH: (
+        "seqused_q[{index}]",
+        "must be >= 0",
+    ),
+    _METADATA_DIAGNOSTIC_NEGATIVE_KEY_LENGTH: (
+        "seqused_k[{index}]",
+        "must be >= 0",
+    ),
+    _METADATA_DIAGNOSTIC_QUERY_SEQUENCE_LIMIT: (
+        "seqused_q[{index}]",
+        "exceeds the sequence length {reference} derived from cu_seqlens_q",
+    ),
+    _METADATA_DIAGNOSTIC_KEY_SEQUENCE_LIMIT: (
+        "seqused_k[{index}]",
+        "exceeds the sequence length {reference} derived from cu_seqlens_k",
+    ),
+    _METADATA_DIAGNOSTIC_KEY_PREFIX_LENGTH_LIMIT: (
+        "cu_seqlens_k-derived length for batch {index}",
+        "exceeds max_seqlen_k = {reference}",
+    ),
+    _METADATA_DIAGNOSTIC_RESIDUAL_RANGE: (
+        "cmp_residual_k[{index}]",
+        "must be >= 0 and < cmp_ratio ({reference})",
+    ),
+    _METADATA_DIAGNOSTIC_CANDIDATE_ROWS: (
+        "candidate_block_length row count",
+        "must match cu_seqlens_q[-1] = {reference}",
+    ),
+    _METADATA_DIAGNOSTIC_CANDIDATE_LENGTH: (
+        "candidate_block_length[{index}]",
+        "must be in [0, {reference}]",
+    ),
+}
+
+_METADATA_OPERATOR = b"QSLI metadata"
+_DEVICE_TO_HOST = 2
+_CALLBACK_TYPE = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+
+_INVALID_VALUE_KEYS = (b"param_name", b"op_name", b"incorrect_value", b"reason")
+_INVALID_VALUE_FIELDS = (ctypes.c_char_p * len(_INVALID_VALUE_KEYS))(
+    *_INVALID_VALUE_KEYS
+)
+# Use the CANN operator error template also used by the DSL runtime.
+_INVALID_VALUE_SCHEMA = (
+    b'{"error_info_list":[{"errClass":"Operator Errors","errTitle":"Invalid_Argument","ErrCode":"EZ0026",'
+    b'"ErrMessage":"Parameter %s of %s has incorrect value %s. Reason: %s.",'
+    b'"Arglist":"param_name, op_name, incorrect_value, reason",'
+    b'"suggestion":{"Possible Cause":"N/A","Solution":"Check whether the parameter value is correct."}}]}'
+)
+
+_registration_lock = Lock()
+_registration_pid = None
+_registered_callback = None
+
+
+def _bind(acl, name, *argtypes):
+    function = getattr(acl, name)
+    function.argtypes = argtypes
+    function.restype = ctypes.c_int
+    return function
+
+
+class _MetadataErrorCallback:
+    def __init__(self):
+        acl = ctypes.CDLL("libascendcl.so")
+        pointer = ctypes.c_void_p
+        self.register = _bind(acl, "aclrtExceptionInfoCallbackRegister", _CALLBACK_TYPE)
+        self.unregister = _bind(
+            acl, "aclrtExceptionInfoCallbackUnregister", _CALLBACK_TYPE
+        )
+        self.get_function = _bind(
+            acl, "aclrtGetFuncHandleFromExceptionInfo", pointer, ctypes.POINTER(pointer)
+        )
+        self.get_name = _bind(
+            acl, "aclrtGetFunctionName", pointer, ctypes.c_uint32, ctypes.c_char_p
+        )
+        self.get_args = _bind(
+            acl,
+            "aclrtGetArgsFromExceptionInfo",
+            pointer,
+            ctypes.POINTER(pointer),
+            ctypes.POINTER(ctypes.c_uint32),
+        )
+        self.memcpy = _bind(
+            acl,
+            "aclrtMemcpy",
+            pointer,
+            ctypes.c_size_t,
+            pointer,
+            ctypes.c_size_t,
+            ctypes.c_int,
+        )
+        error_manager = ctypes.CDLL("liberror_manager.so")
+        register_template = _bind(
+            error_manager,
+            "RegisterFormatErrorMessageForC",
+            ctypes.c_char_p,
+            ctypes.c_ulong,
+        )
+        self.report = _bind(
+            error_manager,
+            "ReportPredefinedErrMsgForC",
+            ctypes.c_char_p,
+            ctypes.POINTER(ctypes.c_char_p),
+            ctypes.POINTER(ctypes.c_char_p),
+            ctypes.c_ulong,
+        )
+        self.template_registered = (
+            register_template(_INVALID_VALUE_SCHEMA, len(_INVALID_VALUE_SCHEMA)) == 0
+        )
+        self.callback = _CALLBACK_TYPE(self._report)
+
+    def _copy_from_device(self, target, source):
+        size = ctypes.sizeof(target)
+        return (
+            self.memcpy(ctypes.byref(target), size, source, size, _DEVICE_TO_HOST) == 0
+        )
+
+    def _report(self, info):
+        function = ctypes.c_void_p()
+        if self.get_function(info, ctypes.byref(function)) != 0 or not function:
+            return
+        name = ctypes.create_string_buffer(128)
+        if self.get_name(function, len(name), name) != 0:
+            return
+        if name.value not in _METADATA_KERNEL_SYMBOLS:
+            return
+        address = ctypes.c_void_p()
+        size = ctypes.c_uint32()
+        if self.get_args(info, ctypes.byref(address), ctypes.byref(size)) != 0:
+            return
+        if not address or size.value != _METADATA_ARGS_SIZE:
+            return
+        # aclrtMemcpy performs immediate copy without stream/device synchronization.
+        diagnostic = ctypes.c_uint64()
+        # The diagnostic pointer is the last field in MetadataDiagnosticArgs.
+        pointer_offset = _METADATA_ARGS_SIZE - ctypes.sizeof(diagnostic)
+        if not self._copy_from_device(diagnostic, address.value + pointer_offset):
+            return
+        record = (ctypes.c_int64 * _METADATA_DIAGNOSTIC_FIELDS)()
+        if not diagnostic.value or not self._copy_from_device(record, diagnostic.value):
+            return
+        state = record[_METADATA_DIAGNOSTIC_STATE_SLOT]
+        index = record[_METADATA_DIAGNOSTIC_INDEX_SLOT]
+        actual = record[_METADATA_DIAGNOSTIC_ACTUAL_VALUE_SLOT]
+        reference = record[_METADATA_DIAGNOSTIC_REFERENCE_VALUE_SLOT]
+        message = _METADATA_DIAGNOSTIC_MESSAGES.get(state)
+        if message is None or index < 0:
+            return
+        parameter, reason = message
+        values = (ctypes.c_char_p * len(_INVALID_VALUE_KEYS))(
+            parameter.format(index=index).encode(),
+            _METADATA_OPERATOR,
+            str(actual).encode(),
+            reason.format(previous_index=index - 1, reference=reference).encode(),
+        )
+        self.report(b"EZ0026", _INVALID_VALUE_FIELDS, values, len(_INVALID_VALUE_KEYS))
+
+
+def _register_metadata_error_callback():
+    """Enable the native AICPU error report once per process."""
+    global _registration_pid, _registered_callback
+    pid = os.getpid()
+    if _registration_pid == pid:
+        return _registered_callback is not None
+    with _registration_lock:
+        if _registration_pid != pid:
+            try:
+                reporter = _MetadataErrorCallback()
+            except (AttributeError, OSError):
+                reporter = None
+            if reporter is not None and not reporter.template_registered:
+                reporter = None
+            if reporter is not None and reporter.register(reporter.callback) != 0:
+                reporter = None
+            if reporter is not None:
+                atexit.register(reporter.unregister, reporter.callback)
+            _registered_callback = reporter
+            _registration_pid = pid
+        return _registered_callback is not None
 
 
 class Args:
@@ -73,36 +308,194 @@ class Args:
     heads: I64
     ld: U32
     has_offset: U32
+    max_seqlen_q: I64
 
 
-def _check_sequence(cu, used, has_cu, has_used, batch):
+class MetadataDiagnosticArgs(Args):
+    diagnostic: GmOut(I64)
+
+
+def _write_metadata_diagnostic(diagnostic, state, index, actual, reference):
+    diagnostic[_METADATA_DIAGNOSTIC_INDEX_SLOT] = index
+    diagnostic[_METADATA_DIAGNOSTIC_ACTUAL_VALUE_SLOT] = actual
+    diagnostic[_METADATA_DIAGNOSTIC_REFERENCE_VALUE_SLOT] = reference
+    diagnostic[_METADATA_DIAGNOSTIC_STATE_SLOT] = state
+
+
+def _check_sequence(args, is_query, report_errors):
+    if is_query:
+        cu = args.cu
+        used = args.used_q
+        has_cu = args.has_cu
+        has_used = args.has_q
+        max_length = args.max_seqlen_q
+    else:
+        cu = args.cu_k
+        used = args.used_k
+        has_cu = args.has_cu_k
+        has_used = args.has_k
+        max_length = args.capacity
     if has_cu != 0 and cu[0] != 0:
+        if report_errors:
+            state = (
+                _METADATA_DIAGNOSTIC_QUERY_PREFIX_START
+                if is_query
+                else _METADATA_DIAGNOSTIC_KEY_PREFIX_START
+            )
+            _write_metadata_diagnostic(args.diagnostic, state, 0, cu[0], 0)
+        elif is_query:
+            dbp("QSLI metadata: cu_seqlens_q[0] must be 0. Actual value:", cu[0])
+        else:
+            dbp("QSLI metadata: cu_seqlens_k[0] must be 0. Actual value:", cu[0])
         return 0
-    for i in range(batch):
+    for i in range(args.batch):
         if has_cu != 0 and cu[i] > cu[i + 1]:
+            if report_errors:
+                state = (
+                    _METADATA_DIAGNOSTIC_QUERY_PREFIX_DECREASE
+                    if is_query
+                    else _METADATA_DIAGNOSTIC_KEY_PREFIX_DECREASE
+                )
+                _write_metadata_diagnostic(
+                    args.diagnostic, state, i + 1, cu[i + 1], cu[i]
+                )
+            elif is_query:
+                dbp(
+                    "QSLI metadata: cu_seqlens_q must not decrease. Index, value and previous value:",
+                    i + 1,
+                    cu[i + 1],
+                    cu[i],
+                )
+            else:
+                dbp(
+                    "QSLI metadata: cu_seqlens_k must not decrease. Index, value and previous value:",
+                    i + 1,
+                    cu[i + 1],
+                    cu[i],
+                )
             return 0
         if has_used != 0:
             if used[i] < 0:
+                if report_errors:
+                    state = (
+                        _METADATA_DIAGNOSTIC_NEGATIVE_QUERY_LENGTH
+                        if is_query
+                        else _METADATA_DIAGNOSTIC_NEGATIVE_KEY_LENGTH
+                    )
+                    _write_metadata_diagnostic(args.diagnostic, state, i, used[i], 0)
+                elif is_query:
+                    dbp(
+                        "QSLI metadata: seqused_q must be >= 0. Batch index and actual value:",
+                        i,
+                        used[i],
+                    )
+                else:
+                    dbp(
+                        "QSLI metadata: seqused_k must be >= 0. Batch index and actual value:",
+                        i,
+                        used[i],
+                    )
                 return 0
             if has_cu != 0 and used[i] > cu[i + 1] - cu[i]:
+                length = cu[i + 1] - cu[i]
+                if report_errors:
+                    state = (
+                        _METADATA_DIAGNOSTIC_QUERY_SEQUENCE_LIMIT
+                        if is_query
+                        else _METADATA_DIAGNOSTIC_KEY_SEQUENCE_LIMIT
+                    )
+                    _write_metadata_diagnostic(
+                        args.diagnostic, state, i, used[i], length
+                    )
+                elif is_query:
+                    dbp(
+                        "QSLI metadata: seqused_q exceeds the sequence length. Batch index, actual value and length:",
+                        i,
+                        used[i],
+                        length,
+                    )
+                else:
+                    dbp(
+                        "QSLI metadata: seqused_k exceeds the sequence length. Batch index, actual value and length:",
+                        i,
+                        used[i],
+                        length,
+                    )
+                return 0
+            if max_length >= 0 and used[i] > max_length:
+                if report_errors:
+                    state = (
+                        _METADATA_DIAGNOSTIC_QUERY_LENGTH_LIMIT
+                        if is_query
+                        else _METADATA_DIAGNOSTIC_KEY_LENGTH_LIMIT
+                    )
+                    _write_metadata_diagnostic(
+                        args.diagnostic, state, i, used[i], max_length
+                    )
+                elif is_query:
+                    dbp(
+                        "QSLI metadata: seqused_q exceeds max_seqlen_q. Batch index, actual value and limit:",
+                        i,
+                        used[i],
+                        max_length,
+                    )
+                else:
+                    dbp(
+                        "QSLI metadata: seqused_k exceeds max_seqlen_k. Batch index, actual value and limit:",
+                        i,
+                        used[i],
+                        max_length,
+                    )
+                return 0
+        elif not is_query and max_length >= 0 and has_cu != 0:
+            length = cu[i + 1] - cu[i]
+            if length > max_length:
+                if report_errors:
+                    _write_metadata_diagnostic(
+                        args.diagnostic,
+                        _METADATA_DIAGNOSTIC_KEY_PREFIX_LENGTH_LIMIT,
+                        i,
+                        length,
+                        max_length,
+                    )
+                else:
+                    dbp(
+                        "QSLI metadata: Length derived from cu_seqlens_k exceeds max_seqlen_k. "
+                        "Batch index, derived length and limit:",
+                        i,
+                        length,
+                        max_length,
+                    )
                 return 0
     return 1
 
 
-@aicpu_kernel
-def metadata_kernel(args: Args):
+def _build_metadata_kernel(args, report_errors):
     for i in range(METADATA_ELEMENTS):
         args.output[i] = 0
-    if _check_sequence(args.cu, args.used_q, args.has_cu, args.has_q, args.batch) == 0:
+    if _check_sequence(args, True, report_errors) == 0:
         return 1
-    if (
-        _check_sequence(args.cu_k, args.used_k, args.has_cu_k, args.has_k, args.batch)
-        == 0
-    ):
+    if _check_sequence(args, False, report_errors) == 0:
         return 1
     if args.has_residual != 0:
         for i in range(args.batch):
             if args.residual[i] < 0 or args.residual[i] >= args.ratio:
+                if report_errors:
+                    _write_metadata_diagnostic(
+                        args.diagnostic,
+                        _METADATA_DIAGNOSTIC_RESIDUAL_RANGE,
+                        i,
+                        args.residual[i],
+                        args.ratio,
+                    )
+                else:
+                    dbp(
+                        "QSLI metadata: cmp_residual_k must be in [0, cmp_ratio). "
+                        "Batch index, actual value and cmp_ratio:",
+                        i,
+                        args.residual[i],
+                        args.ratio,
+                    )
                 return 1
     total_q = args.total_q
     if args.has_cu != 0:
@@ -110,12 +503,40 @@ def metadata_kernel(args: Args):
     groups = args.groups
     if args.sparse != 0:
         if total_q != args.total_q:
+            if report_errors:
+                _write_metadata_diagnostic(
+                    args.diagnostic,
+                    _METADATA_DIAGNOSTIC_CANDIDATE_ROWS,
+                    0,
+                    args.total_q,
+                    total_q,
+                )
+            else:
+                dbp(
+                    "QSLI metadata: candidate_block_length row count must match cu_seqlens_q[-1]. Expected and actual:",
+                    total_q,
+                    args.total_q,
+                )
             return 1
         for i in range(total_q):
             if (
                 args.candidate_length[i] < 0
                 or args.candidate_length[i] > CANDIDATE_CAPACITY
             ):
+                if report_errors:
+                    _write_metadata_diagnostic(
+                        args.diagnostic,
+                        _METADATA_DIAGNOSTIC_CANDIDATE_LENGTH,
+                        i,
+                        args.candidate_length[i],
+                        CANDIDATE_CAPACITY,
+                    )
+                else:
+                    dbp(
+                        "QSLI metadata: candidate_block_length must be in [0, 2048]. Row index and actual value:",
+                        i,
+                        args.candidate_length[i],
+                    )
                 return 1
         groups = total_q
     workers = args.workers
@@ -406,22 +827,55 @@ def metadata_kernel(args: Args):
     return 0
 
 
+@aicpu_kernel
+def metadata_kernel(args: Args):
+    return _build_metadata_kernel(args, False)
+
+
+@aicpu_kernel
+def qsli_metadata_diagnostics_kernel(args: MetadataDiagnosticArgs):
+    args.diagnostic[_METADATA_DIAGNOSTIC_STATE_SLOT] = _METADATA_DIAGNOSTIC_NONE
+    return _build_metadata_kernel(args, True)
+
+
+_METADATA_ARGS_SIZE = len(pack_struct_bytes(qsli_metadata_diagnostics_kernel.spec, {}))
+_METADATA_DIAGNOSTIC_KERNEL = qsli_metadata_diagnostics_kernel.fn.__name__
+_METADATA_DIAGNOSTIC_ARGS = MetadataDiagnosticArgs.__name__
+_METADATA_KERNEL_SYMBOLS = (
+    (
+        f"_Z{len(_METADATA_DIAGNOSTIC_KERNEL)}{_METADATA_DIAGNOSTIC_KERNEL}"
+        f"{len(_METADATA_DIAGNOSTIC_ARGS)}{_METADATA_DIAGNOSTIC_ARGS}_interface"
+    ).encode(),
+    f"cannbot_dsl_{_METADATA_DIAGNOSTIC_KERNEL}_interface".encode(),
+)
+
+
 @lru_cache(None)
-def compiled_metadata():
+def compiled_metadata(report_errors=True):
     from pathlib import Path
     from cannbotdsl.aicpu.toolchain import CompiledAicpuKernel, compile_aicpu_kernel
 
-    binary = Path(__file__).parent / "_aicpu" / "qsli_metadata_kernel.so"
+    artifact_dir = Path(__file__).parent / "_aicpu"
+    legacy_binary = artifact_dir / "qsli_metadata_kernel.so"
+    if report_errors:
+        kernel = qsli_metadata_diagnostics_kernel
+        binary = artifact_dir / f"{_METADATA_DIAGNOSTIC_KERNEL}.so"
+    else:
+        kernel = metadata_kernel
+        binary = legacy_binary
+    if not binary.is_file() and legacy_binary.is_file():
+        kernel = metadata_kernel
+        binary = legacy_binary
     if binary.is_file():
         return None, CompiledAicpuKernel(
             str(binary),
-            metadata_kernel.spec,
-            name="metadata_kernel",
+            kernel.spec,
+            name=kernel.fn.__name__,
             launch_mode="interface",
         )
     directory = tempfile.TemporaryDirectory(prefix="qsli_metadata_aicpu_")
     return directory, compile_aicpu_kernel(
-        metadata_kernel, workdir=directory.name, launch_mode="interface"
+        kernel, workdir=directory.name, launch_mode="interface"
     )
 
 
@@ -441,6 +895,7 @@ def build_metadata(
     *,
     batch,
     max_tasks,
+    max_seqlen_q,
     capacity,
     splits,
     mask,
@@ -463,7 +918,8 @@ def build_metadata(
     scratch = torch.empty(
         (groups * (12 + 3 * splits),), dtype=torch.int64, device=q.device
     )
-    _, compiled = compiled_metadata()
+    report_errors = _register_metadata_error_callback()
+    _, compiled = compiled_metadata(report_errors)
     tensors = dict(
         cu=cu,
         cu_k=cu_k,
@@ -473,6 +929,10 @@ def build_metadata(
         candidate_length=candidate_length,
         output_offset=output_idx_offset,
     )
+    if compiled.name == _METADATA_DIAGNOSTIC_KERNEL:
+        tensors["diagnostic"] = torch.empty(
+            (_METADATA_DIAGNOSTIC_FIELDS,), dtype=torch.int64, device=q.device
+        )
     compiled.launch(
         current_raw_stream(q.device.index),
         **{k: 0 if v is None else v.data_ptr() for k, v in tensors.items()},
@@ -489,6 +949,7 @@ def build_metadata(
         total_q=q.shape[0],
         batch=batch,
         max_tasks=max_tasks,
+        max_seqlen_q=max_seqlen_q,
         capacity=capacity,
         splits=splits,
         workers=workers,
@@ -543,26 +1004,32 @@ def metadata_geometry(
         raise ValueError(f"cmp_ratio must be in [1, 128], got {cmp_ratio}")
     if not 1 <= topk <= 8192:
         raise ValueError(f"topk must be in [1, 8192], got {topk}")
-    tensors = [
-        x for x in (cu_seqlens_q, seqused_q, seqused_k, cmp_residual_k) if x is not None
-    ]
+    sequence_inputs = (
+        ("cu_seqlens_q", cu_seqlens_q),
+        ("seqused_q", seqused_q),
+        ("seqused_k", seqused_k),
+        ("cmp_residual_k", cmp_residual_k),
+    )
+    tensors = [(name, tensor) for name, tensor in sequence_inputs if tensor is not None]
     device = (
-        tensors[0].device
+        tensors[0][1].device
         if tensors
         else torch.device("npu", torch.npu.current_device())
     )
     if device.type != "npu":
-        raise ValueError("Metadata sequence inputs must be on NPU")
-    if any(
-        x.dtype != torch.int32
-        or x.ndim != 1
-        or x.device != device
-        or not x.is_contiguous()
-        for x in tensors
-    ):
-        raise ValueError(
-            "Sequence inputs must be one-dimensional int32 tensors on one device"
-        )
+        raise ValueError(f"Parameter {tensors[0][0]} must be on NPU, got {device}")
+    for name, tensor in tensors:
+        invalid_dtype_or_rank = tensor.dtype != torch.int32 or tensor.ndim != 1
+        if (
+            invalid_dtype_or_rank
+            or tensor.device != device
+            or not tensor.is_contiguous()
+        ):
+            raise ValueError(
+                f"Parameter {name} must be a contiguous 1-D int32 tensor on {device}, "
+                f"got shape {tuple(tensor.shape)}, dtype {tensor.dtype}, "
+                f"device {tensor.device}, contiguous={tensor.is_contiguous()}"
+            )
     batch = (
         cu_seqlens_q.numel() - 1
         if cu_seqlens_q is not None
@@ -614,8 +1081,13 @@ def quant_sparse_lightning_indexer_metadata(
             raise ValueError("PA_BBND metadata requires seqused_k")
         if cu_seqlens_k is not None:
             raise ValueError("PA_BBND must not supply cu_seqlens_k")
-        if mask_mode == 3 and cmp_ratio != 1 and cmp_residual_k is None:
+        needs_residual = mask_mode == 3 and cmp_ratio != 1
+        if needs_residual and cmp_residual_k is None:
             raise ValueError("Cmp_residual_k is required for causal compressed K")
+        if not needs_residual and cmp_residual_k is not None:
+            raise ValueError(
+                "Parameter cmp_residual_k must be None unless mask_mode=3 and cmp_ratio!=1"
+            )
     if layout_q == "TND" and cu_seqlens_q is None:
         raise ValueError("When layout_q is TND, cu_seqlens_q must be provided.")
     if layout_k == "TND" and cu_seqlens_k is None:
@@ -689,13 +1161,15 @@ def quant_sparse_lightning_indexer_metadata(
             cmp_residual_k,
             batch=batch,
             topk=topk,
+            max_seqlen_q=max_seqlen_q,
+            max_seqlen_k=max_seqlen_k,
             mask_mode=mask_mode,
             cmp_ratio=cmp_ratio,
         )
 
     if int(quant_mode) != 5 or candidate_block_size != 8:
         raise ValueError("QSLI requires MXFP4 quant_mode=5, candidate block size8")
-    q, batch, _, capacity = metadata_geometry(
+    q, batch, max_q, capacity = metadata_geometry(
         cu_seqlens_q,
         seqused_q,
         seqused_k,
@@ -735,6 +1209,7 @@ def quant_sparse_lightning_indexer_metadata(
         candidate_block_length.reshape(-1, 1),
         batch=batch,
         max_tasks=1,
+        max_seqlen_q=max_q,
         capacity=capacity,
         splits=choose_splits(topk),
         mask=mask_mode,
@@ -744,12 +1219,24 @@ def quant_sparse_lightning_indexer_metadata(
 
 
 def _sequence(tensor, name, device, count=None):
-    if tensor is None or tensor.dtype != torch.int32 or tensor.ndim != 1:
-        raise ValueError(f"{name} must be a one-dimensional int32 tensor")
+    if tensor is None:
+        raise ValueError(
+            f"Parameter {name} must be a one-dimensional int32 tensor, got None"
+        )
+    if tensor.dtype != torch.int32 or tensor.ndim != 1:
+        raise ValueError(
+            f"Parameter {name} must be a one-dimensional int32 tensor, "
+            f"got shape {tuple(tensor.shape)} and dtype {tensor.dtype}"
+        )
     if tensor.device != device or device.type != "npu" or not tensor.is_contiguous():
-        raise ValueError(f"{name} must be contiguous on the input NPU device")
+        raise ValueError(
+            f"Parameter {name} must be contiguous on the input NPU device {device}, "
+            f"got device {tensor.device}, contiguous={tensor.is_contiguous()}"
+        )
     if count is not None and tensor.numel() != count:
-        raise ValueError(f"{name} must have {count} entries")
+        raise ValueError(
+            f"Parameter {name} must have {count} entries, got {tensor.numel()}"
+        )
 
 
 def _tnd_geometry(
@@ -795,6 +1282,8 @@ def _build_tnd_metadata(
     *,
     batch,
     topk,
+    max_seqlen_q,
+    max_seqlen_k,
     mask_mode,
     cmp_ratio,
     output_idx_offset=None,
@@ -811,7 +1300,8 @@ def _build_tnd_metadata(
         lengths,
         batch=batch,
         max_tasks=1,
-        capacity=0,
+        max_seqlen_q=int(max_seqlen_q),
+        capacity=int(max_seqlen_k),
         splits=choose_splits(int(topk)),
         mask=int(mask_mode),
         ratio=int(cmp_ratio),
