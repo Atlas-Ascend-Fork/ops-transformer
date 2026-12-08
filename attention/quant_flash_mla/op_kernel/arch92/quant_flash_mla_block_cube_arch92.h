@@ -126,6 +126,15 @@ public:
     static constexpr uint32_t L0B_BUFFER_ID1 = 9U;
     static constexpr uint32_t L0C_BUFFER_ID0 = 10U;
     static constexpr uint32_t L0C_BUFFER_ID1 = 11U;
+    // K子块同步id链: 每个KV子块的copy(MTE2)->load(MTE1)在同一id上严格交替,
+    // 每任务子块数上限kLoops(3) x nLoops(2) = 6条链并行, copy(t+LEAD)与load(t)/Mmad(t)重叠;
+    // 同id跨任务copy(T+1,t)被load(T,t)节流, MTE2最多领先MTE1一个任务, flag无合并风险
+    static constexpr uint32_t KV_SUB_SYNC_ID0 = 12U;
+    static constexpr uint32_t KV_SUB_SYNC_CNT = 6U;
+    // K子块搬运流水深度: MTE2领先MTE1的子块数
+    // 只保持2个子块在途: prologue发2块, 之后每消费一块补发一块, 避免一次灌满整槽
+    // 抢占vec侧带宽; 首个Mmad仍只等t=0子块落地
+    static constexpr uint32_t KEY_COPY_LEAD = 2U;
 
     /* =====================Buffer尺寸常量==================== */
     // UB (shared between AIC cube and AIV vec)
@@ -319,51 +328,77 @@ public:
     }
 
     // Full default tile: interleave two independent accumulators across K.
+    // K按(192x128)子块流水搬运: 子块copy->load走KV_SUB_SYNC专用id链(见CopyKeySubTileAsync),
+    // 6条链并行, copy(t+LEAD)与load(t)/Mmad(t)重叠, 首个Mmad只等一个子块的拷贝;
+    // 槽位mutex为任务级, 由Mm1MatmulK持有(首子块copy前Lock/末子块copy后Unlock)
     __aicore__ inline void Mm1FullTile(const LocalTensor<INPUT_T>& qCache, const LocalTensor<INPUT_T>& kv,
-                                       const LocalTensor<T>& cL0Tensor)
+                                       const LocalTensor<T>& cL0Tensor, RunInfoX& runInfo)
     {
+        // 前LEAD个子块通常已由上一任务尾部预取; 仅首个任务(无上一任务)在此补发
+        if (unlikely(runInfo.subTilePrefetchedCnt == 0U)) {
 #pragma unroll
-        for (uint32_t k = 0; k < 3U; ++k) {
-#pragma unroll
-            for (uint32_t ni = 0; ni < 2U; ++ni) {
-                const uint32_t bL0BufId = L0B_BUFFER_ID0 + l0ABSlot_;
-                auto aL0Tensor = qCache[k * 192U * 64U];
-                auto bL0Tensor = l0BBuffers_[l0ABSlot_ * BUFFER_SIZE_BYTE_32K].template ReinterpretCast<INPUT_T>();
-                Mutex::Lock<PIPE_MTE1>(bL0BufId);
-                LoadOperand(bL0Tensor, kv[k * 192U * 256U + ni * 128U * 32U], 128U, 192U, false, 256U);
-                Mutex::Unlock<PIPE_MTE1>(bL0BufId);
-                Mutex::Lock<PIPE_M>(bL0BufId);
-                MmadParams mp;
-                mp.m = 64U;
-                mp.n = 128U;
-                mp.k = 192U;
-                mp.cmatrixInitVal = k == 0U;
-                mp.cmatrixSource = false;
-                mp.unitFlag = 0;
-                Mmad(cL0Tensor[ni * 128U * 64U], aL0Tensor, bL0Tensor, mp);
-                Mutex::Unlock<PIPE_M>(bL0BufId);
-                l0ABSlot_ ^= 1U;
+            for (uint32_t p = 0; p < KEY_COPY_LEAD; ++p) {
+                CopyKeySubTileAsync(kv, runInfo, (p >> 1) * 192U, (p & 1U) * 128U, 192U, 128U, 256U, p);
             }
+        }
+#pragma unroll
+        for (uint32_t t = 0; t < KV_SUB_SYNC_CNT; ++t) {
+            const uint32_t nt = t + KEY_COPY_LEAD;
+            if (nt < KV_SUB_SYNC_CNT) {
+                // 提前发LEAD个子块的copy, 与本子块load/Mmad并行
+                CopyKeySubTileAsync(kv, runInfo, (nt >> 1) * 192U, (nt & 1U) * 128U, 192U, 128U, 256U, nt);
+            }
+            const uint32_t k = t >> 1;
+            const uint32_t ni = t & 1U;
+            const uint32_t subId = KV_SUB_SYNC_ID0 + t;
+            const uint32_t bL0BufId = L0B_BUFFER_ID0 + l0ABSlot_;
+            auto aL0Tensor = qCache[k * 192U * 64U];
+            auto bL0Tensor = l0BBuffers_[l0ABSlot_ * BUFFER_SIZE_BYTE_32K].template ReinterpretCast<INPUT_T>();
+            // 子块id: MTE1等copy(t)落地; L0B槽锁等Mmad释放该L0B槽
+            Mutex::Lock<PIPE_MTE1>(subId);
+            Mutex::Lock<PIPE_MTE1>(bL0BufId);
+            LoadOperand(bL0Tensor, kv[k * 192U * 256U + ni * 128U * 32U], 128U, 192U, false, 256U);
+            Mutex::Unlock<PIPE_MTE1>(bL0BufId);
+            Mutex::Unlock<PIPE_MTE1>(subId);
+            Mutex::Lock<PIPE_M>(bL0BufId);
+            MmadParams mp;
+            mp.m = 64U;
+            mp.n = 128U;
+            mp.k = 192U;
+            mp.cmatrixInitVal = k == 0U;
+            mp.cmatrixSource = false;
+            mp.unitFlag = 0;
+            Mmad(cL0Tensor[ni * 128U * 64U], aL0Tensor, bL0Tensor, mp);
+            Mutex::Unlock<PIPE_M>(bL0BufId);
+            l0ABSlot_ ^= 1U;
         }
     }
 
     // QK: three equal K=192 blocks, Q resident across the full S2 loop.
     // MTE1 fills the alternate B slot while Cube consumes the current slot.
+    // K的GM->L1搬运下沉至此: 子块流水见Mm1FullTile/CopyKeySubTileAsync;
+    // 槽位mutex为任务级: 首子块copy前Lock(等3任务前bmm2读完V释放), 末子块copy后Unlock,
+    // bmm2侧Lock槽位即等本任务全部子块copy落地(V就绪语义不变)
     __aicore__ inline void Mm1MatmulK(const LocalTensor<INPUT_T>& qL1Tensor, const LocalTensor<INPUT_T>& kvL1Tensor,
-                                      const LocalTensor<T>& cL0Tensor, uint32_t mSize, uint32_t nSize, bool first,
-                                      bool last)
+                                      const LocalTensor<T>& cL0Tensor, RunInfoX& runInfo, bool first, bool last)
     {
         static_assert(mBaseSize * baseK <= BUFFER_SIZE_BYTE_32K);
         static_assert(baseN * baseK <= BUFFER_SIZE_BYTE_32K);
+        // K子块序号t = n*kLoops + k 恒小于KV_SUB_SYNC_CNT, subId无需取模; 此处静态固化该前提
+        static_assert((dBaseSize / baseK) * (s2BaseSize / baseN) <= KV_SUB_SYNC_CNT,
+                      "K sub-tile count must fit KV_SUB_SYNC id chain");
         auto qCache = l0ABuffers_.template ReinterpretCast<INPUT_T>();
+        const uint32_t mSize = runInfo.actMSize;
+        const uint32_t nSize = runInfo.actSingleLoopS2Size;
         if (first) {
             Mutex::Lock<PIPE_MTE1>(L0A_BUFFER_ID0);
             LoadOperand(qCache, qL1Tensor, mSize, dBaseSize, false);
             Mutex::Unlock<PIPE_MTE1>(L0A_BUFFER_ID0);
             Mutex::Lock<PIPE_M>(L0A_BUFFER_ID0);
         }
+        Mutex::Lock<PIPE_MTE2>(KV_L1_BUFFER_ID0 + runInfo.kvL1BufId);
         if (likely(mSize == mBaseSize && nSize == s2BaseSize)) {
-            Mm1FullTile(qCache, kvL1Tensor, cL0Tensor);
+            Mm1FullTile(qCache, kvL1Tensor, cL0Tensor, runInfo);
         } else {
             // M 方向按 cube 基块 16 对齐
             const uint32_t mAligned = (mSize + 15U) >> 4 << 4;
@@ -371,33 +406,56 @@ public:
             const uint32_t nAligned = (nSize + 31U) >> 5 << 5;
             const uint32_t kLoops = dBaseSize / baseK;
             const uint32_t nLoops = (nSize + baseN - 1U) / baseN;
-            for (uint32_t n = 0; n < nLoops; ++n) {
-                const uint32_t tileN = n == (nLoops - 1U) ? nSize - n * baseN : baseN;
-                const uint32_t cL0Offset = n * baseN * mAligned;
+            const uint32_t subCnt = nLoops * kLoops; // 子块序号t = n*kLoops + k, ≤ KV_SUB_SYNC_CNT
+            // 前LEAD个子块通常已由上一任务尾部预取; 仅首个任务在此补发(尾n块的tileN取实际剩余列数)
+            if (unlikely(runInfo.subTilePrefetchedCnt == 0U)) {
 #pragma unroll
-                for (uint32_t k = 0; k < kLoops; ++k) {
-                    const uint32_t bL0BufId = L0B_BUFFER_ID0 + l0ABSlot_;
-                    auto aL0Tensor = qCache[k * baseK * mAligned];
-                    auto bL0Tensor = l0BBuffers_[l0ABSlot_ * BUFFER_SIZE_BYTE_32K].template ReinterpretCast<INPUT_T>();
-                    Mutex::Lock<PIPE_MTE1>(bL0BufId);
-                    // kv 偏移: [D块][n块][C0=32] 排布
-                    LoadOperand(bL0Tensor, kvL1Tensor[k * baseK * nAligned + n * baseN * 32U], tileN, baseK, false,
-                                nSize);
-                    Mutex::Unlock<PIPE_MTE1>(bL0BufId);
-                    Mutex::Lock<PIPE_M>(bL0BufId);
-                    MmadParams mmadParams;
-                    mmadParams.m = mSize == 1U ? 16U : mSize; // m=1 时按 cube 基块 16 补足
-                    mmadParams.n = tileN;
-                    mmadParams.k = baseK;
-                    mmadParams.cmatrixInitVal = k == 0U;
-                    mmadParams.cmatrixSource = false;
-                    mmadParams.unitFlag = 0;
-                    Mmad(cL0Tensor[cL0Offset], aL0Tensor, bL0Tensor, mmadParams);
-                    Mutex::Unlock<PIPE_M>(bL0BufId);
-                    l0ABSlot_ ^= 1U;
+                for (uint32_t p = 0; p < KEY_COPY_LEAD; ++p) {
+                    const uint32_t nP = p / kLoops;
+                    const uint32_t tileNP = nP == (nLoops - 1U) ? nSize - nP * baseN : baseN;
+                    CopyKeySubTileAsync(kvL1Tensor, runInfo, (p % kLoops) * baseK, nP * baseN, baseK, tileNP, nAligned,
+                                        p);
                 }
             }
+            for (uint32_t t = 0; t < subCnt; ++t) {
+                const uint32_t nt = t + KEY_COPY_LEAD;
+                if (nt < subCnt) {
+                    // 提前发LEAD个子块的copy, 与本子块load/Mmad并行
+                    const uint32_t nNext = nt / kLoops;
+                    const uint32_t kNext = nt % kLoops;
+                    const uint32_t tileNNext = nNext == (nLoops - 1U) ? nSize - nNext * baseN : baseN;
+                    CopyKeySubTileAsync(kvL1Tensor, runInfo, kNext * baseK, nNext * baseN, baseK, tileNNext, nAligned,
+                                        nt);
+                }
+                const uint32_t n = t / kLoops;
+                const uint32_t k = t % kLoops;
+                const uint32_t tileN = n == (nLoops - 1U) ? nSize - n * baseN : baseN;
+                const uint32_t cL0Offset = n * baseN * mAligned;
+                const uint32_t subId = KV_SUB_SYNC_ID0 + t;
+                const uint32_t bL0BufId = L0B_BUFFER_ID0 + l0ABSlot_;
+                auto aL0Tensor = qCache[k * baseK * mAligned];
+                auto bL0Tensor = l0BBuffers_[l0ABSlot_ * BUFFER_SIZE_BYTE_32K].template ReinterpretCast<INPUT_T>();
+                // 子块id: MTE1等copy(t)落地; L0B槽锁等Mmad释放该L0B槽
+                Mutex::Lock<PIPE_MTE1>(subId);
+                Mutex::Lock<PIPE_MTE1>(bL0BufId);
+                // kv 偏移: [D块][n块][C0=32] 排布
+                LoadOperand(bL0Tensor, kvL1Tensor[k * baseK * nAligned + n * baseN * 32U], tileN, baseK, false, nSize);
+                Mutex::Unlock<PIPE_MTE1>(bL0BufId);
+                Mutex::Unlock<PIPE_MTE1>(subId);
+                Mutex::Lock<PIPE_M>(bL0BufId);
+                MmadParams mmadParams;
+                mmadParams.m = mSize == 1U ? 16U : mSize; // m=1 时按 cube 基块 16 补足
+                mmadParams.n = tileN;
+                mmadParams.k = baseK;
+                mmadParams.cmatrixInitVal = k == 0U;
+                mmadParams.cmatrixSource = false;
+                mmadParams.unitFlag = 0;
+                Mmad(cL0Tensor[cL0Offset], aL0Tensor, bL0Tensor, mmadParams);
+                Mutex::Unlock<PIPE_M>(bL0BufId);
+                l0ABSlot_ ^= 1U;
+            }
         }
+        Mutex::Unlock<PIPE_MTE2>(KV_L1_BUFFER_ID0 + runInfo.kvL1BufId);
         if (last) {
             Mutex::Unlock<PIPE_M>(L0A_BUFFER_ID0);
         }
@@ -406,11 +464,16 @@ public:
     // PV: four N=128 blocks at K=256 fill the 32 KiB B slots.
     // P is loaded once and protected across all four Mmad instructions.
     __aicore__ inline void Mm2MatmulN(const LocalTensor<INPUT_T>& pL1Tensor, const LocalTensor<INPUT_T>& vL1Tensor,
-                                      const LocalTensor<T>& cL0Tensor, uint32_t kSize)
+                                      const LocalTensor<T>& cL0Tensor, uint32_t kSize, uint32_t mSize)
     {
+        // C2只算实际M行: L0C的M方向按16行分形落位(不满16也占满一个分形),
+        // 因此各n块的L0C偏移必须用mAligned; L0A加载行数与Mmad的m用实际值(与Mm1MatmulK一致)
+        const uint32_t mAligned = (mSize + 15U) >> 4 << 4;
         auto aL0Tensor = l0ABuffers_[mBaseSize * dBaseSize].template ReinterpretCast<INPUT_T>();
         Mutex::Lock<PIPE_MTE1>(L0A_BUFFER_ID1);
-        LoadOperand(aL0Tensor, pL1Tensor, mBaseSize, kSize, false);
+        // P的L1布局恒定按mBaseSize行落位(vec侧写出dstStride=mBaseSize-actVecMSize, 与实际M无关),
+        // 故取32列块的跨距必须用srcRows=mBaseSize, 否则mSize<32时跨距算小, 后续K块读错位置
+        LoadOperand(aL0Tensor, pL1Tensor, mSize, kSize, false, mBaseSize);
         Mutex::Unlock<PIPE_MTE1>(L0A_BUFFER_ID1);
         Mutex::Lock<PIPE_M>(L0A_BUFFER_ID1);
         // N(V的head dim)按 baseN 切块, K 方向按 C0=32 对齐
@@ -425,13 +488,13 @@ public:
             Mutex::Unlock<PIPE_MTE1>(bL0BufId);
             Mutex::Lock<PIPE_M>(bL0BufId);
             MmadParams mmadParams;
-            mmadParams.m = mBaseSize;
+            mmadParams.m = mSize == 1U ? 16U : mSize; // m=1 时按 cube 基块 16 补足
             mmadParams.n = baseN;
             mmadParams.k = kSize;
             mmadParams.cmatrixInitVal = true;
             mmadParams.cmatrixSource = false;
             mmadParams.unitFlag = 0;
-            Mmad(cL0Tensor[n * mBaseSize * baseN], aL0Tensor, bL0Tensor, mmadParams);
+            Mmad(cL0Tensor[n * mAligned * baseN], aL0Tensor, bL0Tensor, mmadParams);
             Mutex::Unlock<PIPE_M>(bL0BufId);
             l0ABSlot_ ^= 1U;
         }
@@ -453,38 +516,73 @@ public:
         copyQueryGmToL1_(l1Tensor, queryGm_, gmCoord);
     }
 
-    // rope方案A: 整维拷贝k(含rope, D=576)到L1 NZ布局
-    __aicore__ inline void CopyKeyTile(const LocalTensor<KV_T>& dstTensor, RunInfoX& runInfo, uint32_t s2RealSize)
+    // rope方案A: 按切分子块拷贝k(含rope)到L1 NZ布局
+    // (dOffset, nOffset)为子块起始, dTileSize x nTileSize为子块大小;
+    // rowCount保持整块K的n向对齐stride, 子块落位与整块NZ布局一致(供bmm2复用V)
+    __aicore__ inline void CopyKeySubTile(const LocalTensor<KV_T>& dstTensor, RunInfoX& runInfo, uint32_t dOffset,
+                                          uint32_t nOffset, uint32_t dTileSize, uint32_t nTileSize, uint32_t rowCount)
     {
-        uint32_t dstStride = (s2RealSize + 31) >> 5 << 5;
-        FaL1Tensor<KV_T, L1Format::NZ> l1Tensor{.tensor = dstTensor, .rowCount = dstStride};
+        FaL1Tensor<KV_T, L1Format::NZ> l1Tensor{.tensor = dstTensor, .rowCount = rowCount};
 
         GmKvCoord gmCoord{.bIdx = runInfo.bIdx,
                           .n2Idx = runInfo.n2Idx,
-                          .s2Idx = runInfo.s2Idx,
-                          .dIdx = 0,
-                          .s2DealSize = s2RealSize,
-                          .dDealSize = constInfo_.dSize};
+                          .s2Idx = runInfo.s2Idx + nOffset,
+                          .dIdx = dOffset,
+                          .s2DealSize = nTileSize,
+                          .dDealSize = dTileSize};
         copyKvGmToL1_(l1Tensor, keyGm_, gmCoord);
     }
 
-    // MLA中V = K_nope, bmm2复用K的L1 buffer, 无需独立搬运V
-
-    // 提前一轮发起下一任务的K搬运(仅MTE2、不等落地): MAC算本轮(L)与上轮(L-1)时, MTE2后台搬L+1,
-    // 避免bmm1现场等MTE2断流; buffer轮转取task.loop % L1_KV_BUFCNT
-    __aicore__ inline void IterateBmm1Load(RunInfoX& runInfo)
+    // 发起一个K子块的GM->L1搬运: 子块id交替链的MTE2侧(Lock等上一链消费者load释放, Unlock通知load可载)
+    // dst指针落位 = dOffset*nAligned + nOffset*32, 与LoadOperand取数偏移一致(整块NZ布局的切片);
+    // 调用后立即返回, 不等落地(由load侧Lock同id等待)
+    __aicore__ inline void CopyKeySubTileAsync(const LocalTensor<INPUT_T>& kvL1Tensor, RunInfoX& runInfo,
+                                               uint32_t dOffset, uint32_t nOffset, uint32_t dTileSize,
+                                               uint32_t nTileSize, uint32_t nAligned, uint32_t subIdx)
     {
-        if (!runInfo.isValid || runInfo.keyPrefetched) {
-            return;
-        }
-        uint32_t kvBufId = runInfo.loop % L1_KV_BUFCNT;
-        runInfo.kvL1BufId = kvBufId;
+        const uint32_t subId = KV_SUB_SYNC_ID0 + subIdx; // subIdx < KV_SUB_SYNC_CNT, 调用方static_assert保证
+        Mutex::Lock<PIPE_MTE2>(subId);
+        CopyKeySubTile(kvL1Tensor[dOffset * nAligned + nOffset * 32U], runInfo, dOffset, nOffset, dTileSize, nTileSize,
+                       nAligned);
+        Mutex::Unlock<PIPE_MTE2>(subId);
+    }
+
+    // C方案: 任务尾部预取下一任务的前KEY_COPY_LEAD个K子块(各24KB)到下一任务将要使用的L1槽位,
+    // 下一任务Mm1FullTile/Mm1MatmulK据此跳过这些子块的重复搬运(subTilePrefetchedCnt);
+    // 安全性: 目标槽位(loop+1)%L1_KV_BUFCNT的上一消费者bmm2(loop-2)已在ExecuteTask(loop-1)释放,
+    // 本预取的MTE2 get排在bmm2的MTE1 rls之后, 不会覆盖在途V;
+    // 子块id取KV_SUB_SYNC_ID0+0/1, 与下一任务t=0/1的MTE1 load天然配对, id链收支平衡
+    __aicore__ inline void IterateKeySubTilePreload(RunInfoX& runInfo)
+    {
+        const uint32_t kvBufId = runInfo.loop % L1_KV_BUFCNT;
+        const uint32_t nSize = runInfo.actSingleLoopS2Size;
+        // 与Mm1MatmulK通用路径(N方向按C0=32对齐)同式; 全子块路径(nSize==s2BaseSize)下同值
+        const uint32_t nAligned = (nSize + 31U) >> 5 << 5;
         LocalTensor<KV_T> kL1Tensor = l1KvBuffers_[kvBufId * L1_KV_BUF_BYTES].template ReinterpretCast<KV_T>();
         Mutex::Lock<PIPE_MTE2>(KV_L1_BUFFER_ID0 + kvBufId);
-        CopyKeyTile(kL1Tensor, runInfo, runInfo.actSingleLoopS2Size);
+        if (likely(runInfo.actMSize == mBaseSize && nSize == s2BaseSize)) {
+            // 与Mm1FullTile prologue同布局: 子块p = (d=(p>>1)*baseK, n=(p&1)*baseN)
+#pragma unroll
+            for (uint32_t p = 0; p < KEY_COPY_LEAD; ++p) {
+                CopyKeySubTileAsync(kL1Tensor, runInfo, (p >> 1) * baseK, (p & 1U) * baseN, baseK, baseN, nAligned, p);
+            }
+        } else {
+            // 与Mm1MatmulK通用路径同布局: 子块序号t = n*kLoops + k
+            static_assert(dBaseSize / baseK >= KEY_COPY_LEAD, "K sub-tile count must cover prefetch depth");
+            const uint32_t kLoops = dBaseSize / baseK;
+            const uint32_t nLoops = (nSize + baseN - 1U) / baseN;
+#pragma unroll
+            for (uint32_t p = 0; p < KEY_COPY_LEAD; ++p) {
+                const uint32_t nP = p / kLoops;
+                const uint32_t tileNP = nP == (nLoops - 1U) ? nSize - nP * baseN : baseN;
+                CopyKeySubTileAsync(kL1Tensor, runInfo, (p % kLoops) * baseK, nP * baseN, baseK, tileNP, nAligned, p);
+            }
+        }
         Mutex::Unlock<PIPE_MTE2>(KV_L1_BUFFER_ID0 + kvBufId);
-        runInfo.keyPrefetched = true;
+        runInfo.subTilePrefetchedCnt = KEY_COPY_LEAD;
     }
+
+    // MLA中V = K_nope, bmm2复用K的L1 buffer, 无需独立搬运V
 
     // Q预加载: 仅MTE2发起Q(含rope, D=576)拷贝到L1 NZ布局
     // 启动首任务(loop==0): 与首任务K同拍发出, 压缩启动期;
@@ -530,23 +628,17 @@ public:
             Mutex::Lock<PIPE_MTE1>(Q_L1_BUFFER_ID0 + qL1BufId_);
         }
 
-        // 加载当前轮的K(含rope)到L1: 已由IterateBmm1Load预取则直接锁MTE1使用, 否则现场加载
+        // 加载当前轮的K(含rope)到L1: GM->L1搬运已下沉到Mm1MatmulK内按切分子块流水执行,
+        // 子块copy->load走KV_SUB_SYNC专用id链, copy(t+1)与load(t)/Mmad(t)并行
         uint32_t kvBufId = runInfo.loop % L1_KV_BUFCNT;
         runInfo.kvL1BufId = kvBufId;
         uint32_t s2CurSize = runInfo.actSingleLoopS2Size;
         LocalTensor<KV_T> kL1Tensor = l1KvBuffers_[kvBufId * L1_KV_BUF_BYTES].template ReinterpretCast<KV_T>();
-        if (!runInfo.keyPrefetched) {
-            Mutex::Lock<PIPE_MTE2>(KV_L1_BUFFER_ID0 + kvBufId);
-            CopyKeyTile(kL1Tensor, runInfo, s2CurSize);
-            Mutex::Unlock<PIPE_MTE2>(KV_L1_BUFFER_ID0 + kvBufId);
-        }
-        Mutex::Lock<PIPE_MTE1>(KV_L1_BUFFER_ID0 + kvBufId);
         {
             // MatMul: Q[64,576] @ K[576,256], K维含rope(方案A单次matmul)
             Mutex::Lock<PIPE_M>(L0C_BUFFER_ID0 + l0cBufId_);
             LocalTensor<T> l0CSubTensor = l0CBuffers_[l0cBufId_ * L0C_BUF_BYTES].template ReinterpretCast<T>();
-            Mm1MatmulK(qL1Tensor, kL1Tensor, l0CSubTensor, runInfo.actMSize, s2CurSize, runInfo.isFirstS2Loop,
-                       runInfo.isLastS2Loop);
+            Mm1MatmulK(qL1Tensor, kL1Tensor, l0CSubTensor, runInfo, runInfo.isFirstS2Loop, runInfo.isLastS2Loop);
 
             Mutex::Unlock<PIPE_M>(L0C_BUFFER_ID0 + l0cBufId_);
             Mutex::Lock<PIPE_FIX>(L0C_BUFFER_ID0 + l0cBufId_);
@@ -559,8 +651,7 @@ public:
             Mutex::Unlock<PIPE_FIX>(L0C_BUFFER_ID0 + l0cBufId_);
             l0cBufId_ = (l0cBufId_ + 1) % L0C_BUFCNT;
         }
-        // 释放K的MTE1锁, 允许bmm2复用读取
-        Mutex::Unlock<PIPE_MTE1>(KV_L1_BUFFER_ID0 + kvBufId);
+        // K的槽位锁由Mm1MatmulK在全部子块copy入队后释放, bmm2锁槽位即等V就绪, 允许复用读取
 
         if (unlikely(runInfo.isLastS2Loop)) {
             Mutex::Unlock<PIPE_MTE1>(Q_L1_BUFFER_ID0 + qL1BufId_);
@@ -611,7 +702,7 @@ public:
         // d. L0C + Matmul
         Mutex::Lock<PIPE_M>(L0C_BUFFER_ID0 + l0cBufId_);
         LocalTensor<T> l0CSubTensor = l0CBuffers_[l0cBufId_ * L0C_BUF_BYTES].template ReinterpretCast<T>();
-        Mm2MatmulN(pL1Tensor, vL1Tensor, l0CSubTensor, runInfo.actSingleLoopS2Size);
+        Mm2MatmulN(pL1Tensor, vL1Tensor, l0CSubTensor, runInfo.actSingleLoopS2Size, runInfo.actMSize);
 
         Mutex::Unlock<PIPE_M>(L0C_BUFFER_ID0 + l0cBufId_);
         Mutex::Lock<PIPE_FIX>(L0C_BUFFER_ID0 + l0cBufId_);
@@ -646,8 +737,10 @@ public:
         } else {
             fixpipeParams.nSize = constInfo_.dSizeV;
         }
-        fixpipeParams.mSize = mBaseSize;
-        fixpipeParams.srcStride = (mBaseSize + 15) >> 4 << 4;
+        // mSize给实际行数(同FixpipeMm1, dualDstCtl=1按M对半分核); srcStride是L0C的分形行跨度,
+        // 单位为一个分形行(16元素), 必须是16的倍数
+        fixpipeParams.mSize = (runInfo.actMSize + 1) >> 1 << 1;
+        fixpipeParams.srcStride = (runInfo.actMSize + 15) >> 4 << 4;
         if constexpr (BMM2_TOUB) {
             fixpipeParams.dstStride = ((uint32_t)dVBaseSize + 15) >> 4 << 4;
         } else {
@@ -700,8 +793,8 @@ public:
     __aicore__ inline void InitBuffers() {}
     __aicore__ inline void AllocEventID() {}
     __aicore__ inline void FreeEventID() {}
-    __aicore__ inline void IterateBmm1Load(RunInfoX& runInfo) {}
     __aicore__ inline void IterateQPreload(RunInfoX& runInfo) {}
+    __aicore__ inline void IterateKeySubTilePreload(RunInfoX& runInfo) {}
     __aicore__ inline void IterateBmm1(RunInfoX& runInfo, bool qPreloaded = false) {}
     __aicore__ inline void IterateBmm2(RunInfoX& runInfo) {}
 };

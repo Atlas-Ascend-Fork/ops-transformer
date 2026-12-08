@@ -358,6 +358,9 @@ void QuantFlashMlaMetadataCpuKernel::SelectFdStrategyOn960()
     // 试算要用基本块尺寸；调用点在这两行赋值之前，这里先同步一次。
     param.mBaseSize = mBaseSize_;
     param.s2BaseSize = s2BaseSize_;
+    // fdTolerance 在函数开头一次性设定：原来只在默认分支设，走第一道门（varlen 整行装得下）
+    // 时该字段保持结构体默认值 0，与其它出口不一致；kernel 侧若也读该字段会得到不同的阈值
+    param.fdTolerance = 3;
     // varlen: KV 长度逐 batch 不均匀（负载均衡场景）。
     // 关掉 FD 后每核按「整条 M 行」分核，只有当一行的块数超过每核平均块数时，
     // 整行才会吃不下、必须靠切 s2 摊平。实测各分布的比值（= 最大行块数 / 每核平均块数）：
@@ -368,12 +371,19 @@ void QuantFlashMlaMetadataCpuKernel::SelectFdStrategyOn960()
     bool kvUniform = true;
     uint64_t totalBlocks = 0U;
     uint64_t maxRowBlocks = 0U;
+    uint64_t totalRowsAll = 0U; // 逐 batch 累加 M 行数，qs 变长也准
+    // 逐核均衡判据要按"块数"算，需要每个 batch 的行数和单行块数
+    std::vector<uint64_t> mBlkOfBatch(bSize, 0U);
+    std::vector<uint64_t> rowBlkOfBatch(bSize, 0U);
     for (uint32_t b = 0U; b < bSize; ++b) {
         const uint64_t kv = static_cast<uint64_t>(baseInfo.GetKvSeqSize(b));
         const uint64_t qs = static_cast<uint64_t>(baseInfo.GetQuerySeqSize(b));
         const uint32_t mBlk = static_cast<uint32_t>((qs * grpSize + mBaseSize_ - 1U) / mBaseSize_);
         const uint64_t rowBlk = (kv + s2BaseSize_ - 1U) / s2BaseSize_; // 单行 s2 块数（上界）
         totalBlocks += static_cast<uint64_t>(mBlk) * rowBlk;
+        totalRowsAll += static_cast<uint64_t>(mBlk);
+        mBlkOfBatch[b] = static_cast<uint64_t>(mBlk);
+        rowBlkOfBatch[b] = rowBlk;
         if (rowBlk > maxRowBlocks) {
             maxRowBlocks = rowBlk;
         }
@@ -381,18 +391,31 @@ void QuantFlashMlaMetadataCpuKernel::SelectFdStrategyOn960()
             kvUniform = false;
         }
     }
+    // ================= l2Byte 统一出口 =================
+    // 分段（l2Byte=128MB）只在 FD 开着时才安全：
+    //   FD 开：段内行数不足核数时，FD 会用 s2 切分把空闲核补满（实测 2 段仍 100% 核利用）
+    //   FD 关：核只能整行处理，段内行数 < 核数就有一半以上的核空转
+    // 唯一值得分段的情形是"恰好 1 行/核"：此时拿不到第二行做行级 KV 复用，
+    // 只能靠段级 L2 局部性（每段 KV 需装得进 L2）。
+    auto finishL2Byte = [&]() {
+        constexpr uint64_t kL2Budget = 128ULL * 1024ULL * 1024ULL;
+        const bool oneRowPerCore = (totalRowsAll == static_cast<uint64_t>(deviceInfo.aicCoreMaxNum));
+        param.l2Byte = (param.fdOn && oneRowPerCore) ? kL2Budget : 0ULL;
+    };
+
     if (!kvUniform) {
         const uint64_t avgBlocks = totalBlocks / static_cast<uint64_t>(deviceInfo.aicCoreMaxNum);
-        if (avgBlocks > 0U && maxRowBlocks <= avgBlocks) {
-            param.l2Byte = 0U; // 整行装得下 → 单段 + 不切 s2
+        // 关 FD 后并行粒度是「整条 M 行」，行数不能被核数整除时必然有核多扛一行，
+        // 单行块数装得下并不代表分核均衡，需交给后面的行数/块数校验兜底。
+        const bool rowsDivideEvenly = (totalRowsAll % static_cast<uint64_t>(deviceInfo.aicCoreMaxNum)) == 0U;
+        if (avgBlocks > 0U && maxRowBlocks <= avgBlocks && rowsDivideEvenly) {
             param.fdOn = false;
+            finishL2Byte();
             return;
         }
-        // 整行超过每核平均 → 保留 FD，靠 s2 切分摊平
+        // 整行超过每核平均，或行数不能整除核数 → 保留 FD，靠 s2 切分摊平
     }
     // 默认：一段装一个 (b,n2)，沿 s2 切分（开 FD）
-    param.l2Byte = 128U * 1024U * 1024U;
-    param.fdTolerance = 3;
     param.fdOn = true;
 
     // 试算一遍「单段 + 不切 s2」，只为了看它的分核均不均
@@ -402,47 +425,57 @@ void QuantFlashMlaMetadataCpuKernel::SelectFdStrategyOn960()
 
     SectionStreamKResult trialRes{};
     if (load_balance::SectionStreamK::Compute(deviceInfo, baseInfo, trialParam, trialRes) != SECTION_STREAM_K_SUCCESS) {
+        finishL2Byte();
         return;
     }
     // 没分满核，关 FD 必输，保留 FD
     if (trialRes.sectionNum == 0U || trialRes.sectionFaResult[0].usedCoreNum < deviceInfo.aicCoreMaxNum) {
+        finishL2Byte();
         return;
     }
 
-    const uint32_t gs1 = baseInfo.GetQuerySeqSize() * baseInfo.GetGroupSize();
-    const uint32_t mBlocks = (gs1 + mBaseSize_ - 1U) / mBaseSize_;
-    if (mBlocks == 0U) {
+    const uint32_t aicNum = deviceInfo.aicCoreMaxNum;
+    if (totalRowsAll == 0U) {
+        finishL2Byte();
         return;
     }
-    const uint32_t aicNum = deviceInfo.aicCoreMaxNum;
-    const uint64_t totalRows = static_cast<uint64_t>(baseInfo.GetBatchSize()) * mBlocks;
-    // 总 M 行数不能被核数整除 → 必然有核多扛一行，保留 FD
-    if ((totalRows % aicNum) != 0U) {
+    // 行数用逐 batch 累加的 totalRowsAll：原来用标量 q × batchSize，qs 变长时会高估
+    if ((totalRowsAll % static_cast<uint64_t>(aicNum)) != 0U) {
+        finishL2Byte();
         return;
     }
 
     // 从 bNEnd/mEnd 数出每个核分到几行（mEnd 是批内行号，跨 batch 会回绕）
     const auto& fa = trialRes.sectionFaResult[0];
-    int64_t maxRowsPerCore = 0;
+    // 逐核统计改成按 s2 块数。原来按行数判均衡，但因果掩码下一行在序列前部可能只有
+    // 几个有效 s2 块、末尾却有全部块数，行数均不等于块数均，会把该开 FD 的形状误判成均匀。
+    uint64_t maxBlocksPerCore = 0U;
     int64_t prevBn = 0;
     int64_t prevM = 0;
     for (uint32_t c = 0; c < fa.usedCoreNum; ++c) {
         const int64_t bn = static_cast<int64_t>(fa.bNEnd[c]);
         const int64_t m = static_cast<int64_t>(fa.mEnd[c]);
-        const int64_t rowsOfCore = (bn - prevBn) * static_cast<int64_t>(mBlocks) + (m - prevM);
-        if (rowsOfCore > maxRowsPerCore) {
-            maxRowsPerCore = rowsOfCore;
+        uint64_t blocksOfCore = 0U;
+        for (int64_t bb = prevBn; bb <= bn && bb < static_cast<int64_t>(bSize); ++bb) {
+            const int64_t from = (bb == prevBn) ? prevM : 0;
+            const int64_t to = (bb == bn) ? m : static_cast<int64_t>(mBlkOfBatch[bb]);
+            if (to > from) {
+                blocksOfCore += static_cast<uint64_t>(to - from) * rowBlkOfBatch[bb];
+            }
+        }
+        if (blocksOfCore > maxBlocksPerCore) {
+            maxBlocksPerCore = blocksOfCore;
         }
         prevBn = bn;
         prevM = m;
     }
 
-    const int64_t avgRows = static_cast<int64_t>(totalRows / aicNum);
-    // 最慢核行数 / 平均行数 <= 1.15 才认为分得够均匀
-    if (avgRows > 0 && maxRowsPerCore * 100 <= avgRows * 115) {
-        param.l2Byte = 0U; // 均匀 → 单段 + 关 FD
+    const uint64_t avgBlocksPerCore = totalBlocks / static_cast<uint64_t>(aicNum);
+    // 最慢核块数 / 每核平均块数 <= 1.15 才认为关掉 FD 后分得够均匀
+    if (avgBlocksPerCore > 0U && maxBlocksPerCore * 100U <= avgBlocksPerCore * 115U) {
         param.fdOn = false;
     }
+    finishL2Byte();
 }
 
 bool QuantFlashMlaMetadataCpuKernel::CheckNeedInitOutput()

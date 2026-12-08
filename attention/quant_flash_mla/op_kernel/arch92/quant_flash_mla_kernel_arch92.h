@@ -313,7 +313,7 @@ public:
                 }
             }
             // 执行门控: 分发未结束时须保证ExecuteTask(L)前任务L+1已创建(validTaskCount>=2),
-            // 供ExecuteTask提前一轮预取下一任务的K/Q; 收尾阶段(分发完毕)放行, 逐个排空流水
+            // 供ExecuteTask提前一轮预取下一任务的Q; 收尾阶段(分发完毕)放行, 逐个排空流水
             if (validTaskCount >= 2 || (!shouldDispatchTask && validTaskCount > 0)) {
                 ExecuteTask(executedTaskCount, taskRunInfo);
                 executedTaskCount++;
@@ -407,23 +407,16 @@ public:
     {
         RunInfoX& runInfo0 = taskRunInfo[loop % PRELOAD_TASK_CACHE_SIZE];                  // 本轮任务: C1
         RunInfoX& runInfoNegN = taskRunInfo[(loop - PRELOAD_N) % PRELOAD_TASK_CACHE_SIZE]; // 上PRELOAD_N轮: C2
-        RunInfoX& runInfoNext = taskRunInfo[(loop + 1) % PRELOAD_TASK_CACHE_SIZE]; // 下一轮: 仅用于提前搬运K/Q
+        RunInfoX& runInfoNext = taskRunInfo[(loop + 1) % PRELOAD_TASK_CACHE_SIZE]; // 下一轮: 仅用于提前搬运Q
 
-        // 提前一轮发起下一任务的K搬运(仅MTE2、不等落地): MAC算本轮(L)与上轮(L-1)时, MTE2后台搬L+1
-        if (runInfoNext.isValid) {
-            if ASCEND_IS_AIC {
-                ComputeBmm1Load(runInfoNext);
-            }
-        }
-        // 首个任务(loop==0)无"上一轮"可预取, 须在本轮同轮发起K搬运
+        // 首个任务(loop==0)无"上一轮"可预取, Q的MTE2在本轮同拍发出, 压缩启动期
         if (loop == 0) {
             if (runInfo0.isValid) {
                 if ASCEND_IS_AIC {
-                    // Q的MTE2与首任务K同拍发出, 压缩启动期(仅首任务安全: 无前序Q的MTE1读)
+                    // Q的MTE2与首任务同拍发出(仅首任务安全: 无前序Q的MTE1读)
                     if (runInfo0.isFirstS2Loop) {
                         ComputeQPreload(runInfo0);
                     }
-                    ComputeBmm1Load(runInfo0);
                 }
             }
         }
@@ -454,11 +447,19 @@ public:
                 runInfoNegN.isValid = false;
             }
         }
+
+        // 任务尾部预取下一任务的前KEY_COPY_LEAD个K子块: 此时本核MTE2已空闲(本轮bmm1的K搬运已完成),
+        // 与bmm2的Mmad/Fixpipe并行; 下一任务Mm1据此跳过这些子块(见IterateKeySubTilePreload)
+        if (runInfo0.isValid && runInfoNext.isValid) {
+            if ASCEND_IS_AIC {
+                ComputeKeyPreload(runInfoNext);
+            }
+        }
     }
 
-    __aicore__ inline void ComputeBmm1Load(RunInfoX& runInfo)
+    __aicore__ inline void ComputeKeyPreload(RunInfoX& runInfo)
     {
-        cubeBlock_.IterateBmm1Load(runInfo);
+        cubeBlock_.IterateKeySubTilePreload(runInfo);
     }
 
     __aicore__ inline void ComputeQPreload(RunInfoX& runInfo)
@@ -492,8 +493,8 @@ public:
         RunInfoX& runInfo = taskRunInfo[loop % PRELOAD_TASK_CACHE_SIZE];
         CalcParams(loop, bN2Cur, gS1Cur, s2Cur, runInfo);
         runInfo.isValid = true;
-        runInfo.keyPrefetched = false; // slot复用, 清除上一个任务残留的预取标记
         runInfo.qPreloaded = false;
+        runInfo.subTilePrefetchedCnt = 0;
     }
 
     __aicore__ inline void CalcParams(uint64_t loop, uint32_t bN2Cur, uint32_t gS1Cur, uint32_t s2Cur, RunInfoX& info)
