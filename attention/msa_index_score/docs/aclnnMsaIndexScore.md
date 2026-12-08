@@ -247,6 +247,24 @@ aclnnStatus aclnnMsaIndexScore(
       <td>-</td>
     </tr>
     <tr>
+      <td>returnChoice</td>
+      <td>输入</td>
+      <td>输出模式。</td>
+      <td>默认0，只输出score。为1时写sparseIndices和sparseCount，为2时再写sparseValues。取值0、1、2。</td>
+      <td>INT64</td>
+      <td>-</td>
+      <td>-</td>
+    </tr>
+    <tr>
+      <td>topk</td>
+      <td>输入</td>
+      <td>每行的TopK输出槽数。</td>
+      <td>默认16，范围1到128，只在returnChoice非0时生效。pool_block_size=128时支持输出TopK。</td>
+      <td>INT64</td>
+      <td>-</td>
+      <td>-</td>
+    </tr>
+    <tr>
       <td>compressFactor</td>
       <td>输入</td>
       <td>key的压缩倍数。</td>

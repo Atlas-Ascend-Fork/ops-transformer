@@ -399,6 +399,11 @@ aclnnStatus aclnnMsaIndexScoreV2(
       <td>161002</td>
       <td>数据类型、数据格式、维度或取值不满足约束。</td>
     </tr>
+    <tr>
+      <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+      <td>561002</td>
+      <td>host tiling 失败。入参不满足约束时返回该码；平台信息缺失、AI Core 数为 0、片上内存不足或 workspace 溢出也返回该码。取值约束见下方约束说明。</td>
+    </tr>
   </tbody>
   </table>
 
