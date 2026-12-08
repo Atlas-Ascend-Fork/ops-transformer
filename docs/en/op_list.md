@@ -920,6 +920,16 @@ All operator categories and operators provided by the project are as follows:
   </tr>
   <tr>
     <td>attention</td>
+    <td><a href="../../attention/quant_flash_mla/README_en.md">quant_flash_mla</a></td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✗</td>
+    <td>✗</td>
+    <td>AI Core</td>
+    <td>Implements MLA attention computation in quantization scenarios for the fully quantized KV-cache Paged Attention scenario, and must be used together with quant_flash_mla_metadata.</td>
+  </tr>
+  <tr>
+    <td>attention</td>
     <td><a href="../../attention/sparse_flash_mla_softmax_l1_norm_metadata/README_en.md">sparse_flash_mla_softmax_l1_norm_metadata</a></td>
     <td>✓</td>
     <td>✓</td>
