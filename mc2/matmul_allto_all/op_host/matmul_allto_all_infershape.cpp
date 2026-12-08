@@ -60,6 +60,9 @@ constexpr uint64_t X2_MXFP8_QUANT_NUM = 6;
 // kc量化模式
 constexpr uint64_t X1_PERTOKEN_QUANT_NUM = 3;
 constexpr uint64_t X2_PERCHANNEL_QUANT_NUM = 2;
+// hifloat4量化模式
+constexpr uint64_t X1_HIFLOAT4_QUANT_MODE_NUM = 8;
+constexpr uint64_t X2_HIFLOAT4_QUANT_MODE_NUM = 8;
 
 static const char* INNER_DEBUG = "MC2: MatmulAlltoAll InferShape Debug";
 
@@ -269,6 +272,38 @@ static ge::graphStatus InferShapeMatmulAlltoAll(gert::InferShapeContext* context
     return ge::GRAPH_SUCCESS;
 }
 
+static ge::graphStatus CheckSupportedQuantMode(gert::InferDataTypeContext* context, int64_t x1QuantMode,
+                                               int64_t x2QuantMode)
+{
+    const bool supported = (x1QuantMode == 0 && x2QuantMode == 0) ||
+                           (x1QuantMode == static_cast<int64_t>(X1_PERTOKEN_QUANT_NUM) &&
+                            x2QuantMode == static_cast<int64_t>(X2_PERCHANNEL_QUANT_NUM)) ||
+                           (x1QuantMode == static_cast<int64_t>(X1_MXFP8_QUANT_NUM) &&
+                            x2QuantMode == static_cast<int64_t>(X2_MXFP8_QUANT_NUM)) ||
+                           (x1QuantMode == static_cast<int64_t>(X1_HIFLOAT4_QUANT_MODE_NUM) &&
+                            x2QuantMode == static_cast<int64_t>(X2_HIFLOAT4_QUANT_MODE_NUM));
+    if (!supported) {
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+            context->GetNodeName(), "x1_quant_mode, x2_quant_mode",
+            (std::to_string(x1QuantMode) + "/" + std::to_string(x2QuantMode)).c_str(),
+            "supported combinations are (0,0), (3,2), (6,6) or (8,8)");
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+static ge::graphStatus CheckHif4YDtype(gert::InferDataTypeContext* context, int64_t x1QuantMode, ge::DataType yType,
+                                       int64_t yDtype)
+{
+    if (x1QuantMode == static_cast<int64_t>(X1_HIFLOAT4_QUANT_MODE_NUM) && yType != ge::DataType::DT_FLOAT16 &&
+        yType != ge::DataType::DT_BF16) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "y_dtype", std::to_string(yDtype).c_str(),
+                                              "hifloat4 quant mode only supports float16 or bfloat16");
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
 /**
  * @brief 推导输出datatype
  *
@@ -299,14 +334,9 @@ static ge::graphStatus InferDataTypeMatmulAlltoAll(gert::InferDataTypeContext* c
                   context->GetNodeName(),
                   "InferDataType: x2_quant_mode actual=null; expected materialized schema-defaulted attribute"),
               return ge::GRAPH_FAILED);
-    OPS_CHECK(!(*x1QuantMode == 0 && *x2QuantMode == 0) &&
-                  !(*x1QuantMode == X1_PERTOKEN_QUANT_NUM && *x2QuantMode == X2_PERCHANNEL_QUANT_NUM) &&
-                  !(*x1QuantMode == X1_MXFP8_QUANT_NUM && *x2QuantMode == X2_MXFP8_QUANT_NUM),
-              OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-                  context->GetNodeName(), "x1_quant_mode, x2_quant_mode",
-                  (std::to_string(*x1QuantMode) + "/" + std::to_string(*x2QuantMode)).c_str(),
-                  "supported combinations are (0,0), (3,2), or (6,6)"),
-              return ge::GRAPH_FAILED);
+    if (CheckSupportedQuantMode(context, *x1QuantMode, *x2QuantMode) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
 
     auto yType = ge::DataType::DT_UNDEFINED;
     const int64_t* yDtypePtr = attrs->GetInt(INDEX_ATTR_Y_DTYPE);
@@ -321,6 +351,9 @@ static ge::graphStatus InferDataTypeMatmulAlltoAll(gert::InferDataTypeContext* c
     } else {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "y_dtype", std::to_string(*yDtypePtr).c_str(),
                                               "DT_UNDEFINED is not a concrete output dtype; provide y_dtype");
+        return ge::GRAPH_FAILED;
+    }
+    if (CheckHif4YDtype(context, *x1QuantMode, yType, *yDtypePtr) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
     // 设置推导的datatype

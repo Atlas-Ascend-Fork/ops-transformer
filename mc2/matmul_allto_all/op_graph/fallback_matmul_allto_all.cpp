@@ -45,6 +45,9 @@ constexpr uint64_t X2_PERCHANNEL_QUANT_MODE_NUM = 2;
 // mx量化模式
 constexpr uint64_t X1_MX_QUANT_MODE_NUM = 6;
 constexpr uint64_t X2_MX_QUANT_MODE_NUM = 6;
+// hifloat4量化模式
+constexpr uint64_t X1_HIFLOAT4_QUANT_MODE_NUM = 8;
+constexpr uint64_t X2_HIFLOAT4_QUANT_MODE_NUM = 8;
 
 const char* MatmulAlltoAllInfo = "MatmulAlltoAllFallback";
 
@@ -106,8 +109,12 @@ static ge::graphStatus GetCommonMatmulInputPara(const gert::OpExecuteContext* ho
     const int64_t* x1QuantModePtr = attrs->GetInt(INDEX_ATTR_X1_QUANT_MODE);
     const int64_t x1QuantMode = (x1QuantModePtr != nullptr ? *x1QuantModePtr : 0);
 
-    if (x1QuantMode == X1_MX_QUANT_MODE_NUM && x2QuantMode == X2_MX_QUANT_MODE_NUM) {
-        // 适配fusion pass的.t()场景，这里固定传false
+    // mx：适配fusion pass的.t()场景；hifloat4：x2 的转置信息只通过 transpose_x2 属性下传，
+    // acl tensor 必须保持连续。ConvertMmType(transpose=true) 会交换最后两维的 stride 与
+    // view shape，造出"非连续 + 已转置"的张量，与 aclnn 侧 "contiguous or not transposed"
+    // 的约束互斥，动态 shape 入图的 fallback 回调会被直接拒绝。
+    if ((x1QuantMode == X1_MX_QUANT_MODE_NUM && x2QuantMode == X2_MX_QUANT_MODE_NUM) ||
+        (x1QuantMode == X1_HIFLOAT4_QUANT_MODE_NUM && x2QuantMode == X2_HIFLOAT4_QUANT_MODE_NUM)) {
         para.x2Acl = ConvertMmType(x2, false);
     } else {
         // 针对以下场景：
@@ -210,8 +217,11 @@ static ge::graphStatus GetQuantMatmulPara(const gert::OpExecuteContext* host_api
     const int64_t* x1QuantModePtr = attrs->GetInt(INDEX_ATTR_X1_QUANT_MODE);
     const int64_t x1QuantMode = (x1QuantModePtr != nullptr ? *x1QuantModePtr : 0);
 
-    if (x1QuantMode == X1_MX_QUANT_MODE_NUM && x2QuantMode == X2_MX_QUANT_MODE_NUM) {
-        // 适配fusion pass的.t()场景，这里固定传false
+    // mx：适配 fusion pass 的 .t() 场景，这里固定传 false；
+    // hifloat4：x2_scale 固定为逻辑布局（非转置 [ceil(K/64), N, 1] / 转置 [N, ceil(K/64), 1]），
+    // 不随 x2 的转置视图改变，ConvertMmType(transpose=false) 保持其存储连续。
+    if ((x1QuantMode == X1_MX_QUANT_MODE_NUM && x2QuantMode == X2_MX_QUANT_MODE_NUM) ||
+        (x1QuantMode == X1_HIFLOAT4_QUANT_MODE_NUM && x2QuantMode == X2_HIFLOAT4_QUANT_MODE_NUM)) {
         para.x2ScaleAcl = ConvertMmType(x2Scale, false);
     } else {
         // 针对以下场景：
@@ -274,7 +284,8 @@ static ge::graphStatus MatmulAlltoAllExecuteFunc(gert::OpExecuteContext* host_ap
                    OPS_LOG_E(MatmulAlltoAllInfo, "Aclnn matmul allto all api error code %d", ret),
                    return ge::GRAPH_FAILED);
     } else if ((x1QuantMode == X1_PERTOKEN_QUANT_MODE_NUM && x2QuantMode == X2_PERCHANNEL_QUANT_MODE_NUM) ||
-               (x1QuantMode == X1_MX_QUANT_MODE_NUM && x2QuantMode == X2_MX_QUANT_MODE_NUM)) {
+               (x1QuantMode == X1_MX_QUANT_MODE_NUM && x2QuantMode == X2_MX_QUANT_MODE_NUM) ||
+               (x1QuantMode == X1_HIFLOAT4_QUANT_MODE_NUM && x2QuantMode == X2_HIFLOAT4_QUANT_MODE_NUM)) {
         QuantMatmulParas quantMatmulParas;
         retPara = GetQuantMatmulPara(host_api_ctx, quantMatmulParas);
         OPS_CHECK(retPara != ge::SUCCESS,

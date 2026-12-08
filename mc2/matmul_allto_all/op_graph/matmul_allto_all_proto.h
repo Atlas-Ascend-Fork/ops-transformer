@@ -16,19 +16,20 @@
 #define MATMUL_ALLTO_ALL_PROTO_H
 
 #include <graph/operator_reg.h>
+#include "common/include/op_host/op_const_def_transformer.h"
 
 namespace ge {
 /**
  * @brief Fusion op of alltoall and matmul.
  * @par Inputs:
  * two inputs, including:
- * @li x1: A matrix Tensor. The type support bfloat16, float16, float8_e4m3fn, float8_e5m2, float4_e2m1. The format
- * supports ND.
- * @li x2: A matrix Tensor. The type support bfloat16, float16, float8_e4m3fn, float8_e5m2, float4_e2m1. The format
- * supports ND.
+ * @li x1: A matrix Tensor. The type support bfloat16, float16, float8_e4m3fn, float8_e5m2, float4_e2m1,
+ * hifloat4. The format supports ND.
+ * @li x2: A matrix Tensor. The type support bfloat16, float16, float8_e4m3fn, float8_e5m2, float4_e2m1,
+ * hifloat4. The format supports ND.
  * @li bias: A matrix Tensor. The type support bfloat16, float16, float. The format supports ND.
- * @li x1_scale: A matrix Tensor. The type support float, float8_e8m0. The format supports ND.
- * @li x2_scale: A matrix Tensor. The type support float, float8_e8m0. The format supports ND.
+ * @li x1_scale: A matrix Tensor. The type support float, float8_e8m0, hifloat4_scale. The format supports ND.
+ * @li x2_scale: A matrix Tensor. The type support float, float8_e8m0, hifloat4_scale. The format supports ND.
  * @li comm_scale: A matrix Tensor. The type support float. The format supports ND.
  * @li x1_offset: A matrix Tensor. The type support float. The format supports ND.
  * @li x2_offset: A matrix Tensor. The type support float. The format supports ND.
@@ -39,10 +40,11 @@ namespace ge {
  * @li world_size: An int.
  * @li all2all_axes: An ListInt. Indicate the data direction for All2All communication. Default: {-1, -2}.
  * @li y_dtype: An int. Declare the output dtype. Default: static_cast<int64_t>(ge::DT_UNDEFINED), which equals 28.
- * @li x1_quant_mode: An int. Quantization mode of x1, which support 0(non-quant), 3(pertoken-quant), 6(mx-quant).
- * Default: 0.
- * @li x2_quant_mode: An int. Quantization mode of x2, which support 0(non-quant), 2(perchannel-quant), 6(mx-quant).
- * Default: 0.
+ * hifloat4 quant mode only supports float16 or bfloat16.
+ * @li x1_quant_mode: An int. Quantization mode of x1, which support 0(non-quant), 3(pertoken-quant), 6(mx-quant),
+ * 8(hifloat4-quant). Default: 0.
+ * @li x2_quant_mode: An int. Quantization mode of x2, which support 0(non-quant), 2(perchannel-quant), 6(mx-quant),
+ * 8(hifloat4-quant). Default: 0.
  * @li comm_quant_mode: An int. Quantitative types for communication. Default: 0.
  * @li comm_quant_dtype: An int. Communication accuracy. Default: static_cast<int64_t>(ge::DT_UNDEFINED), which
  * equals 28.
@@ -52,11 +54,13 @@ namespace ge {
  * @li comm_mode: A string. Communication engine. Default: "".
  */
 REG_OP(MatmulAlltoAll)
-    .INPUT(x1, TensorType({DT_BF16, DT_FLOAT16, DT_FLOAT8_E4M3FN, DT_FLOAT8_E5M2, DT_FLOAT4_E2M1}))
-    .INPUT(x2, TensorType({DT_BF16, DT_FLOAT16, DT_FLOAT8_E4M3FN, DT_FLOAT8_E5M2, DT_FLOAT4_E2M1}))
+    .INPUT(x1, TensorType({DT_BF16, DT_FLOAT16, DT_FLOAT8_E4M3FN, DT_FLOAT8_E5M2, DT_FLOAT4_E2M1,
+                           Ops::Transformer::DT_HIFLOAT4}))
+    .INPUT(x2, TensorType({DT_BF16, DT_FLOAT16, DT_FLOAT8_E4M3FN, DT_FLOAT8_E5M2, DT_FLOAT4_E2M1,
+                           Ops::Transformer::DT_HIFLOAT4}))
     .OPTIONAL_INPUT(bias, TensorType({DT_BF16, DT_FLOAT16, DT_FLOAT}))
-    .OPTIONAL_INPUT(x1_scale, TensorType({DT_FLOAT, DT_FLOAT8_E8M0}))
-    .OPTIONAL_INPUT(x2_scale, TensorType({DT_FLOAT, DT_FLOAT8_E8M0}))
+    .OPTIONAL_INPUT(x1_scale, TensorType({DT_FLOAT, DT_FLOAT8_E8M0, Ops::Transformer::DT_HIFLOAT4_SCALE}))
+    .OPTIONAL_INPUT(x2_scale, TensorType({DT_FLOAT, DT_FLOAT8_E8M0, Ops::Transformer::DT_HIFLOAT4_SCALE}))
     .OPTIONAL_INPUT(comm_scale, TensorType({DT_FLOAT}))
     .OPTIONAL_INPUT(x1_offset, TensorType({DT_FLOAT}))
     .OPTIONAL_INPUT(x2_offset, TensorType({DT_FLOAT}))
