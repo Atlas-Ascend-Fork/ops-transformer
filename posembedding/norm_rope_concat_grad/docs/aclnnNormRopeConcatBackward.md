@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 算子功能：（多模态）transformer注意力机制中，针对query、key和value实现归一化（Norm）、旋转位置编码（Rope）、特征拼接（Concat）融合算子功能反向推导：
+- 算子功能：（多模态）transformer注意力机制中，针对query、key和value实现归一化（Norm）、旋转位置编码（RoPE）、特征拼接（Concat）融合算子功能反向推导：
 
     - 归一化（Norm）当前支持层归一化（LayerNorm）和带仿射变换参数层归一化（AFFINE LayerNorm）类型。
     - 旋转位置编码（RoPE）支持Interleave和Half类型。
@@ -51,12 +51,12 @@
       \hat{x} = \frac{x - \mu}{\sqrt{\sigma^2 + \epsilon}}, \quad \quad \frac{\partial L}{\partial \hat{x}} = \frac{\partial L}{\partial y} \odot \gamma, \quad \quad \text{rstd} = \frac{1}{\sqrt{\sigma^2 + \epsilon}}
     $$
 
-    - **Rope-Interleave反向推导：**
+    - **RoPE-Interleave反向推导：**
     $$
         \frac{\partial L}{\partial x} = \frac{\partial L}{\partial y} \cdot \text{cos} + Interleave({\frac{\partial L}{\partial y} \cdot \text{sin}}) \odot  \text{negMask}
     $$
 
-    - **Rope-Half反向推导：**
+    - **RoPE-Half反向推导：**
     $$
         \frac{\partial L}{\partial x} = \frac{\partial L}{\partial y} \cdot \text{cos} + Half({\frac{\partial L}{\partial y} \cdot \text{sin}}) \odot  \text{negMask}
     $$

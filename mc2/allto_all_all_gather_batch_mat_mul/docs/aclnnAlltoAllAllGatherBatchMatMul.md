@@ -176,8 +176,8 @@ aclnnStatus aclnnAlltoAllAllGatherBatchMatMul(
     <tr>
     <td>xShardType（int64_t）</td>
     <td>输入</td>
-    <td>表示在tp域上allgather的维度</td>
-    <td><ul><li>0表示在H维度（即x的第2维，x为3维，分别为第0维、第1维、第2维）按tp域进行allgather。</li><li>1表示在C维度（即x的第1维）上按tp域进行allgather。</li></ul></td>
+    <td>表示在tp域上AllGather的维度</td>
+    <td><ul><li>0表示在H维度（即x的第2维，x为3维，分别为第0维、第1维、第2维）按tp域进行AllGather。</li><li>1表示在C维度（即x的第1维）上按tp域进行AllGather。</li></ul></td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -324,7 +324,7 @@ aclnnStatus aclnnAlltoAllAllGatherBatchMatMul(
     <tr>
         <td>stream</td>
         <td>输入</td>
-        <td>指定执行任务的Stream。</td>
+        <td>指定执行任务的stream。</td>
     </tr>
     </tbody>
     </table>

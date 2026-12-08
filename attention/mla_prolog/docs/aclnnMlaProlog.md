@@ -52,7 +52,7 @@
     q^N = q^C \cdot W^{UK}
     $$
 
-    对Query进行ROPE旋转位置编码
+    对Query进行RoPE旋转位置编码
 
     $$
     q^R = ROPE(c^Q \cdot W^{QR})
@@ -68,7 +68,7 @@
     k^C = Cache(c^{KV})
     $$
 
-    对Key进行ROPE旋转位置编码，并将结果存入cache
+    对Key进行RoPE旋转位置编码，并将结果存入cache
 
     $$
     k^R = Cache(ROPE(x \cdot W^{KR}))
@@ -146,7 +146,7 @@ aclnnStatus aclnnMlaProlog(
         <tr>
           <td>tokenX</td>
           <td>输入</td>
-          <td>公式中用于计算Query和Key的输入tensor。</td>
+          <td>公式中用于计算Query和Key的输入Tensor。</td>
           <td>
             <ul>
               <li>支持B=0,S=0,T=0的空Tensor</li>
@@ -468,7 +468,7 @@ aclnnStatus aclnnMlaProlog(
         <tr>
           <td>queryOut</td>
           <td>输出</td>
-          <td>公式中Query的输出tensor（对应 <i>q<sup>N</sup></i>）。</td>
+          <td>公式中Query的输出Tensor（对应 <i>q<sup>N</sup></i>）。</td>
           <td>-</td>
           <td>BFLOAT16、INT8</td>
           <td>ND</td>
@@ -483,7 +483,7 @@ aclnnStatus aclnnMlaProlog(
         <tr>
           <td>queryRopeOut</td>
           <td>输出</td>
-          <td>公式中Query位置编码的输出tensor（对应 <i>q<sup>R</sup></i>）。</td>
+          <td>公式中Query位置编码的输出Tensor（对应 <i>q<sup>R</sup></i>）。</td>
           <td>-</td>
           <td>BFLOAT16</td>
           <td>ND</td>

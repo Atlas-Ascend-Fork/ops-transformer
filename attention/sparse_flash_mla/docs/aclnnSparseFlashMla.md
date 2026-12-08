@@ -195,7 +195,7 @@ aclnnStatus aclnnSparseFlashMla(
           <li>layoutKvOptional为BSND时：(B, S2, N2, D)</li>
           <li>layoutKvOptional为TND时：(T2, N2, D)</li>
         </ul>
-        N2仅支持1，D仅支持512，由nope(448)和rope(64)拼接而成。
+        N2仅支持1，D仅支持512，由nope(448)和RoPE(64)拼接而成。
       </td>
       <td>√</td>
     </tr>
@@ -212,7 +212,7 @@ aclnnStatus aclnnSparseFlashMla(
           <li>layoutKvOptional为BSND时：(B, S3, N2, D)</li>
           <li>layoutKvOptional为TND时：(T3, N2, D)</li>
         </ul>
-        N2仅支持1，D仅支持512，由nope(448)和rope(64)拼接而成。
+        N2仅支持1，D仅支持512，由nope(448)和RoPE(64)拼接而成。
       </td>
       <td>√</td>
     </tr>
@@ -1028,7 +1028,7 @@ int main()
   uint64_t metadataWorkspaceSize = 0;
   aclOpExecutor* metadataExecutor = nullptr;
 
-  // 3. 调用CANN算子库API，需要修改为具体的Api名称
+  // 3. 调用CANN算子库API，需要修改为具体的API名称
   ret = aclnnSparseFlashMlaMetadataGetWorkspaceSize(
       cuSeqLensQ, cuSeqLensOriKv, cuSeqLensCmpKv,
       seqUsedQ, seqUsedOriKv,

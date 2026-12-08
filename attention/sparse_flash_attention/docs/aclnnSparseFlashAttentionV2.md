@@ -177,7 +177,7 @@ aclnnStatus aclnnSparseFlashAttentionV2(
       <td>
           <ul>
                 <li>不支持空tensor。</li>
-                <li>第二维长度不小于所有batch中最大的S2对应的block数量，即S2_max / block_size向上取整。</li>
+                <li>第二维长度不小于所有Batch中最大的S2对应的block数量，即S2_max / block_size向上取整。</li>
           </ul>
       </td>
       <td>INT32</td>
@@ -227,7 +227,7 @@ aclnnStatus aclnnSparseFlashAttentionV2(
       <td>表示多头潜在注意力（Multi-head Latent Attention，MLA）结构中query的旋转位置编码（RoPE）信息。</td>
       <td>
           <ul>
-                <li>可选项。须与keyRopeOptional成对为空指针（不使用rope），或成对传入非空tensor（使用rope，Dr为64）。</li>
+                <li>可选项。须与keyRopeOptional成对为空指针（不使用RoPE），或成对传入非空tensor（使用RoPE，Dr为64）。</li>
                 <li>不支持空tensor。</li>
           </ul>
       </td>
@@ -247,7 +247,7 @@ aclnnStatus aclnnSparseFlashAttentionV2(
       <td>表示MLA结构中key的RoPE信息。</td>
       <td>
           <ul>
-                <li>可选项。须与queryRopeOptional成对为空指针（不使用rope），或成对传入非空tensor（使用rope，Dr为64）。</li>
+                <li>可选项。须与queryRopeOptional成对为空指针（不使用RoPE），或成对传入非空tensor（使用RoPE，Dr为64）。</li>
                 <li>不支持空tensor。</li>
           </ul>
       </td>

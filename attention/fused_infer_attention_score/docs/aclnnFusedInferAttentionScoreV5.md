@@ -271,7 +271,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
         <td>
         <ul>
             <li>不支持空Tensor。</li>
-            <li>支持per-tensor。 </li>
+            <li>支持per-tensor。</li>
             <li>支持MxFP8。 </li>
             <li>支持范围应满足[1, 448]。 </li>
             <li>不使用该功能时可传入nullptr。</li>
@@ -290,7 +290,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
         <td>
         <ul>
             <li>不支持空Tensor。</li>
-            <li>支持per-tensor。 </li>
+            <li>支持per-tensor。</li>
             <li>使用全量化功能时，该参数由实际量化过程计算得来。</li>
             <li>不使用该功能时可传入nullptr。</li>
             <li>综合约束请见<a href="#约束说明">约束说明</a>。</li>
@@ -308,7 +308,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
         <td>
         <ul>
             <li>不支持空Tensor。</li>
-            <li>支持per-tensor、per-channel。 </li>
+            <li>支持per-tensor、per-channel。</li>
             <li>不使用该功能时可传入nullptr。</li>
             <li>综合约束请见<a href="#约束说明">约束说明</a>。</li>
         </ul>
@@ -325,7 +325,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
         <td>
         <ul>
             <li>不支持空Tensor。</li>
-            <li>支持per-tensor、per-channel。 </li>
+            <li>支持per-tensor、per-channel。</li>
             <li>不使用该功能时可传入nullptr。</li>
             <li>综合约束请见<a href="#约束说明">约束说明</a>。</li>
         </ul>
@@ -1566,7 +1566,7 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
     - 伪量化场景下，当pseType为0且Q_S为1时，pseShift的第三维仅支持1
     - GQA全量化场景下，不支持pse，不能传入pseShift
 
-#### <span id="MaskChecker">Attention Mask参数组</span>
+#### <a id="MaskChecker"></a>Attention Mask参数组
 
 - 单参数约束
   - 公共
@@ -1657,7 +1657,7 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
   - 全量化
     - Decode MLA场景下，若传入actualSeqLengths，query的layout必须为TND/NTD
 
-#### <span id="DequantChecker">伪量化/全量化参数组（DequantChecker）</span>
+#### <a id="DequantChecker"></a>伪量化/全量化参数组（DequantChecker）
 
 - 单参数约束
   - 伪量化场景
@@ -1769,7 +1769,7 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
     - PagedAttention场景下，支持kv cache及scale/offset传入非连续tensor，约束如下：
       - kv cache排布为BnNBsD或NZ时支持axis 0、axis 1非连续，BnBsH时仅支持axis 0非连续；非PagedAttention场景不支持非连续
       - scale/offset仅per-token模式使用page attention管理scale/offset(mode 4)或per-token叠加per-head模式并使用page attention管理scale/offset(mode 5)时支持非连续：mode 4时shape为(blockNum, blockSize)仅支持axis 0非连续，mode 5时shape为(blockNum, N, blockSize)支持axis 0、axis 1非连续；非PagedAttention场景不支持非连续
-    - 不支持合并rope
+    - 不支持合并RoPE
     - kv cache排布为NZ且最后一维D0维等于32的场景（kv cache排布为[blockNum, KV_N, D/32, blockSize, 32]）：
       - query：BFLOAT16，Q_S支持[1,16]，Q_D=128
       - key/value：INT8，K_D=V_D=128
@@ -1808,7 +1808,7 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
       - Q_S支持[1, 64k]，KV_S支持[0, 256k]
       - 不支持公共前缀场景、不支持pse场景、不支持alibi场景、不支持左padding场景、不支持tensorlist场景、不支持rope场景、不支持后量化场景
 
-#### <span id="PostQuantChecker">后量化参数组（PostQuantChecker）</span>
+#### <a id="PostQuantChecker"></a>后量化参数组（PostQuantChecker）
 
 - 单参数约束
   - 公共
@@ -1938,7 +1938,7 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
       - Q_S = 1时，伪量化方式为per-channel、per-token、per-token叠加per-head、key支持per-channel
         叠加value支持per-token，key/value数据类型支持INT8、INT4(INT32)
 
-#### Rope参数组
+#### RoPE参数组
 
 - 单参数约束
   - 公共

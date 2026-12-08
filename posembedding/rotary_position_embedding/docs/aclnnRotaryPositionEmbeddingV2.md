@@ -738,6 +738,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
       return 0;
   }
   ```
+
 <!-- end id18 -->
 
 - 辅助矩阵rotate生成示例（仅在<term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>上使用）：

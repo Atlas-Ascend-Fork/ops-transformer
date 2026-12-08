@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：基于一系列计算得到MHC架构中hidden层的$H^{res}$和$H^{post}$投影矩阵以及Attention或MLP层的输入矩阵$h^{in}$。
+- 接口功能：基于一系列计算得到mHC架构中hidden层的$H^{res}$和$H^{post}$投影矩阵以及Attention或MLP层的输入矩阵$h^{in}$。
 
 - 计算公式：
 
@@ -208,7 +208,7 @@ aclnnStatus aclnnMhcPre(
   <tr>
       <td>hRes（aclTensor*）</td>
       <td>输出</td>
-      <td>输出的mHC的h_res变换矩阵（未做sinkhorn变换），对应公式中的hRes。</td>
+      <td>输出的mHC的h_res变换矩阵（未做Sinkhorn变换），对应公式中的hRes。</td>
       <td><ul><li>不支持空Tensor。</li><li>当alpha=(2)时可传空指针。</li><li>shape为(B, S, n, n)、(T, n, n)、(B, S, n!)或(T, n!)。</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>

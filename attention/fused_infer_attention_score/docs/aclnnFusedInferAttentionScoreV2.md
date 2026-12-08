@@ -341,7 +341,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
       <tr>
        <td>keyAntiquantScaleOptional</td>
         <td>输入</td>
-        <td>kv伪量化参数分离时表示key的反量化因子。</td>
+        <td>KV伪量化参数分离时表示key的反量化因子。</td>
         <td><ul><li>不支持空Tensor。</li>
         <li>不使用该功能时可传入nullptr。</li>
             <li>综合约束请见<a href="#约束说明">约束说明</a>。</li></ul></td>
@@ -721,7 +721,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
   - Q_S为1时建议shape输入(B,KV_S); (B,1,KV_S); (B,1,1,KV_S)。
   - 其中Q_S为query的shape中的S，KV_S为key和value的shape中的S，但如果Q_S、KV_S非16或32对齐，可以向上取到对齐的S。
 
-- 当attenMask数据类型取INT8、UINT8时，其tensor中的值需要为0或1。
+- 当attenMask数据类型取INT8、UINT8时，其Tensor中的值需要为0或1。
 
 - actualSeqLengthsOptional：Host侧的aclIntArray，代表不同Batch中query的有效Sequence Length，数据类型支持INT64。如果不指定seqlen可以传入nullptr，表示和query的shape的S长度相同。限制：该入参中每个batch的有效Sequence Length应该不大于query中对应batch的Sequence Length，Q_S为1时该参数无效。seqlen的传入长度为1时，每个Batch使用相同seqlen；传入长度大于等于Batch时取seqlen的前Batch个数。其他长度不支持。
 
@@ -748,7 +748,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
   - <term>Atlas A2系列产品</term>：Q_S等于1时，数据类型支持FLOAT16、BFLOAT16、FLOAT32。Q_S大于等于2时只支持FLOAT16。
   <!-- end id8 -->
 
-- keyAntiquantScaleOptional：Device侧的aclTensor，数据格式支持ND，kv伪量化参数分离时表示key的反量化因子。如不使用该功能时可传入nullptr。
+- keyAntiquantScaleOptional：Device侧的aclTensor，数据格式支持ND，KV伪量化参数分离时表示key的反量化因子。如不使用该功能时可传入nullptr。
 
   <!-- npu="910b" id10 -->
   - <term>Atlas A2系列产品</term>：数据类型支持FLOAT16、BFLOAT16、FLOAT32。Q_S大于等于2时仅支持per-token和per-channel模式。Q_S等于1时仅支持per-tensor、per-channel、per-token、per-tensor叠加per-head、per-token叠加per-head、per-token叠加使用page attention模式管理scale/offset、per-token叠加per head并使用page attention模式管理scale/offset。
@@ -982,7 +982,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
 
     - 支持N轴小于等于256，支持D轴小于等于512。inputLayout为BSH或者BSND时，建议N*D小于65535。
 
-    - S支持小于等于20971520（20M）。部分长序列场景下，如果计算量过大可能会导致pfa算子执行超时（AI Core error类型报错，errorStr为：timeout or trap error），此场景下建议做S切分处理，注：这里计算量会受B、S、N、D等的影响，值越大计算量越大。典型的会超时的长序列（即B、S、N、D的乘积较大）场景包括但不限于：
+    - S支持小于等于20971520（20M）。部分长序列场景下，如果计算量过大可能会导致PFA算子执行超时（AI Core error类型报错，errorStr为：timeout or trap error），此场景下建议做S切分处理，注：这里计算量会受B、S、N、D等的影响，值越大计算量越大。典型的会超时的长序列（即B、S、N、D的乘积较大）场景包括但不限于：
 
       <div style="overflow-x: auto;">
       <table style="undefined;table-layout: fixed; width: 900px"><colgroup>
@@ -1106,7 +1106,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
     <!-- end id32 -->
 
   - 输出为int8时，quantScale2和quantOffset2为per-channel时，暂不支持左padding、Ring Attention或者D非32字节对齐的场景。
-  - 输出为int8时，暂不支持sparse为band且preTokens/nextTokens为负数。
+  - 输出为INT8时，暂不支持sparse为band且preTokens/nextTokens为负数。
   - 输出为INT8时，入参quantOffset2传入非空指针和非空tensor值，并且sparseMode、preTokens和nextTokens满足以下条件，矩阵会存在某几行不参与计算的情况，导致计算结果误差，该场景会拦截（解决方案：如果希望该场景不被拦截，需要在FIA接口外部做后量化操作，不在FIA接口内部开启）：
 
     - sparseMode = 0，attenMask如果非空指针，每个batch actualSeqLengths - actualSeqLengthsKv - actualSharedPrefixLen - preTokens > 0或nextTokens < 0时，满足拦截条件。

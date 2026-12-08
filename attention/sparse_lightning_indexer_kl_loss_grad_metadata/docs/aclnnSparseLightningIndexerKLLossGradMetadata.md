@@ -564,7 +564,7 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
         <tr>
         <td>coreNum</td>
         <td>0</td>
-        <td>主kernel实际使用的cube core数量。</td>
+        <td>主Kernel实际使用的Cube Core数量。</td>
         </tr>
         <tr>
         <td>totalSize</td>
@@ -608,7 +608,7 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
         <tr>
         <td>coreNum</td>
         <td>0</td>
-        <td>主kernel实际使用的cube core数量。</td>
+        <td>主Kernel实际使用的Cube Core数量。</td>
         </tr>
         <tr>
         <td>totalSize</td>

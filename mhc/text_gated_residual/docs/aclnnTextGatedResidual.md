@@ -78,7 +78,7 @@ $$
 
 ### 符号说明
 
-其中 $B,S$ 为 batch 和序列长度，$C$ 为通道数，$H$ 为每通道隐藏维度，$R$ 为瓶颈维度；`gamma` 为 shape $(C\times H)$ 的可选原始权重，缩放因子为 $1+\gamma_{cH+h}$。
+其中 $B,S$ 为 Batch 和序列长度，$C$ 为通道数，$H$ 为每通道隐藏维度，$R$ 为瓶颈维度；`gamma` 为 shape $(C\times H)$ 的可选原始权重，缩放因子为 $1+\gamma_{cH+h}$。
 
 `needBackward=true` 时，前向另输出 `invRmsOptional`、`downPreActOptional` 和 `upPreActOptional` 供反向计算；`wGateOptional` 非空时输出 `injectOptional`，反向由 `injectOptional / 2` 还原注入门控值。
 
@@ -185,7 +185,7 @@ aclnnStatus aclnnTextGatedResidual(
   <td>gammaOptional（aclTensor*）</td>
   <td>可选输入</td>
   <td>分组 RMS 归一化权重。</td>
-  <td>使用逐元素 gamma[C×H] 原始权重，缩放因子为 1+gamma，沿 batch 和 sequence 维广播。</td>
+  <td>使用逐元素 gamma[C×H] 原始权重，缩放因子为 1+gamma，沿 Batch 和 sequence 维广播。</td>
   <td>FLOAT32</td>
   <td>ND</td>
   <td>(C×H)</td>

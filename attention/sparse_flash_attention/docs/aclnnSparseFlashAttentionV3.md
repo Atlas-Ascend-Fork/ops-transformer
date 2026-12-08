@@ -102,8 +102,8 @@ aclnnStatus aclnnSparseFlashAttentionV3(
 | actualSeqLengthsKvOptional（aclTensor） | 输入 | 各batch的Key和Value有效token数。 | TND时可与cuSeqLengthsKvOptional同时传入，指定每段前缀中参与计算的token数；不传时使用cu相邻差。BSND时可选，不传使用Key的S长度；PA_BSND时必传。值须非负且不超过对应存储段长度，由调用方保证；不支持空tensor。 | INT32 | ND | (B,) | x |
 | cuSeqLengthsQueryOptional（aclTensor） | 输入 | TND布局中各batch的Query累计存储边界。 | layoutQueryOptional为TND时必传，BSND时不传。首项为0，后续值非递减，末项为Query的T1，相邻差表示各batch存储段长度；数据内容由调用方保证，不支持空tensor。 | INT32 | ND | (B+1,) | x |
 | cuSeqLengthsKvOptional（aclTensor） | 输入 | TND布局中各batch的KV累计存储边界。 | layoutKvOptional为TND时必传，BSND或PA_BSND时不传。首项为0，后续值非递减，末项为KV的T2，相邻差表示各batch存储段长度；数据内容由调用方保证，不支持空tensor。 | INT32 | ND | (B+1,) | x |
-| queryRopeOptional（aclTensor） | 输入 | 表示MLA结构中的query的RoPE信息。 | 可选项。须与keyRopeOptional成对为空指针（不使用rope），或成对传入非空tensor（使用rope，Dr为64）。<br>不支持空tensor。 | FLOAT16、BFLOAT16 | ND | layoutQueryOptional为TND时，shape为(T1,N1,Dr)。<br>layoutQueryOptional为BSND时，shape为(B,S1,N1,Dr)。 | x |
-| keyRopeOptional（aclTensor） | 输入 | 表示MLA结构中的key的rope信息。 | 可选项。须与queryRopeOptional成对为空指针（不使用rope），或成对传入非空tensor（使用rope，Dr为64）。<br>不支持空tensor。 | FLOAT16、BFLOAT16 | ND | layoutKvOptional为TND时，shape为(T2,N2,Dr)。<br>layoutKvOptional为BSND时，shape为(B,S2,N2,Dr)。<br>layoutKvOptional为PA_BSND时，shape为(block_num,block_size,N2,Dr)。 | ✓ |
+| queryRopeOptional（aclTensor） | 输入 | 表示MLA结构中的query的RoPE信息。 | 可选项。须与keyRopeOptional成对为空指针（不使用RoPE），或成对传入非空tensor（使用RoPE，Dr为64）。<br>不支持空tensor。 | FLOAT16、BFLOAT16 | ND | layoutQueryOptional为TND时，shape为(T1,N1,Dr)。<br>layoutQueryOptional为BSND时，shape为(B,S1,N1,Dr)。 | x |
+| keyRopeOptional（aclTensor） | 输入 | 表示MLA结构中的key的RoPE信息。 | 可选项。须与queryRopeOptional成对为空指针（不使用RoPE），或成对传入非空tensor（使用RoPE，Dr为64）。<br>不支持空tensor。 | FLOAT16、BFLOAT16 | ND | layoutKvOptional为TND时，shape为(T2,N2,Dr)。<br>layoutKvOptional为BSND时，shape为(B,S2,N2,Dr)。<br>layoutKvOptional为PA_BSND时，shape为(block_num,block_size,N2,Dr)。 | ✓ |
 | sinksOptional（aclTensor） | 输入 | attention结构中的可学习的sinks信息。 | 当前支持的平台须传入空指针。 | FLOAT | ND | shape支持(N1)。 | x |
 | scaleValue（double） | 输入 | 代表缩放系数。 | - | - | - | - | - |
 | sparseBlockSizeOptional（int64_t） | 输入 | 代表sparse阶段的block大小。 | sparseBlockSizeOptional为1时，为Token-wise稀疏化场景，将每个token视为独立单元，在计算重要性分数时，评估每个查询token与每个键值token之间的独立关联程度。<br>sparseBlockSizeOptional为大于1小于等于128时，为Block-wise稀疏化场景，将token序列划分为固定大小的连续块，以块为单位进行重要性评估，块内token共享相同的稀疏化决策。 | INT64 | - | - | - |
@@ -387,7 +387,7 @@ int main() {
     char layoutQuery[5] = {'T', 'N', 'D', 0};
     char layoutKey[5] = {'T', 'N', 'D', 0};
 
-    // 3. 调用CANN算子库API，需要修改为具体的Api名称
+    // 3. 调用CANN算子库API，需要修改为具体的API名称
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
     bool returnSoftmaxLse = false;

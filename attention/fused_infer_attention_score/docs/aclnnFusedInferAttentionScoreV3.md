@@ -445,7 +445,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV3(
       <tr>
         <td>queryRopeOptional</td>
         <td>输入</td>
-        <td>MLA结构中的query的rope信息。</td>
+        <td>MLA结构中的query的RoPE信息。</td>
         <td><ul><li>不支持空Tensor。</li>
                 <li>综合约束请见<a href="#约束说明">约束说明</a>。</li></ul></td>
         <td>FLOAT16、BFLOAT16</td>
@@ -747,7 +747,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV3(
   - aclnnFusedInferAttentionScoreV3默认确定性实现。
 - 该接口与PyTorch配合使用时，需要保证CANN相关包与PyTorch相关包的版本匹配。
 
-- 入参为空的处理：算子内部需要判断参数query是否为空，如果是空则直接返回。参数query不为空Tensor，参数key、value为空tensor（即S2为0），则attentionOut填充为全零。attentionOut为空Tensor时，AscendCL框架会处理。其余在上述参数说明中标注了“可传入nullptr”的入参为空指针时，不进行处理。
+- 入参为空的处理：算子内部需要判断参数query是否为空，如果是空则直接返回。参数query不为空Tensor，参数key、value为空Tensor（即S2为0），则attentionOut填充为全零。attentionOut为空Tensor时，AscendCL框架会处理。其余在上述参数说明中标注了“可传入nullptr”的入参为空指针时，不进行处理。
 
 - 参数key、value中对应tensor的shape需要完全一致；非连续场景下key、value的tensorlist中的batch只能为1，个数等于query的B，N和D需要相等。由于tensorlist限制，非连续场景下B不能大于256。
 
@@ -781,7 +781,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV3(
       - 必须开启page attention，此时actualSeqLengthsKv长度等于key/value的batch值，每个元素表示对应batch的逻辑KV长度，且不大于blockTable第二维长度与blockSize的乘积（可大于单个cache block的blockSize）。
       - 支持query每个batch的s为1-16。
       - 要求query的n为32/64/128，key、value的n为1。
-      - 要求queryRope和keyRope不等于空，queryRope和keyRope的d为64。
+      - 要求queryRope和keyRope不为空，queryRope和keyRope的d为64。
       - 不支持左padding、tensorlist、pse、prefix、伪量化、全量化、后量化。
       - NTD_TND场景，不支持开启softmaxLse。
     - 当query的d不等于512时：
@@ -1120,7 +1120,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV3(
     - sparseMode = 1、2、3的场景忽略入参preTokens、nextTokens并按照相关规则赋值。
   - KV Cache反量化的合成参数场景仅支持query为FLOAT16时，将INT8类型的key和value反量化到FLOAT16。入参key/value的datarange与入参antiquantScale的datarange乘积在（-1，1）范围内，高性能模式可以保证精度，否则需要开启高精度模式来保证精度。
   - page attention场景：
-    - page attention的开启必要条件是blockTable存在且有效，同时key、value是按照blockTable中的索引在一片连续内存中排布，在该场景下key、value的inputLayout参数无效。blockTable中填充的是blockid，当前不会对blockid的合法性进行校验，需用户自行保证。
+    - page attention的开启必要条件是blockTable存在且有效，同时key、value是按照blockTable中的索引在一片连续内存中排布，在该场景下key、value的inputLayout参数无效。blockTable中填充的是BlockID，当前不会对BlockID的合法性进行校验，需用户自行保证。
     - blockSize是用户自定义的参数，该参数的取值会影响page attention的性能，在开启page attention场景下，blockSize最小为128，最大为512，且要求是128的倍数。通常情况下，page attention可以提高吞吐量，但会带来性能上的下降。
     - page attention场景下，当输入KV Cache排布格式为BnBsH（blocknum, blocksize, H），且KV_N * D超过65535时，受硬件指令约束，会被拦截报错。可通过开启GQA（减小KV_N）或调整KV Cache排布格式为BnNBsD（blocknum, KV_N, blocksize, D）解决。当query的inputLayout为BNSD、TND时，KV Cache排布支持BnBsH和BnNBsD两种格式，当query的inputLayout为BSH、BSND时，KV Cache排布只支持BnBsH一种格式。blocknum不能小于根据actualSeqLengthsKv和blockSize计算的每个batch的block数量之和。且key和value的shape需保证一致。
     - page attention伪量化场景：
@@ -1155,7 +1155,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV3(
     <!-- end id29 -->
   - 输出为int8时，quantScale2和quantOffset2为per-channel时，暂不支持左padding、Ring Attention或者D非32Byte对齐的场景。
   - 输出为int8时，暂不支持sparse为band且preTokens/nextTokens为负数。
-  - 输出为INT8时，入参quantOffset2传入非空指针和非空tensor值，并且sparseMode、preTokens和nextTokens满足以下条件，矩阵会存在某几行不参与计算的情况，导致计算结果误差，该场景会拦截（解决方案：如果希望该场景不被拦截，需要在FIA接口外部做后量化操作，不在FIA接口内部开启）：
+  - 输出为INT8时，入参quantOffset2传入非空指针和非空Tensor值，并且sparseMode、preTokens和nextTokens满足以下条件，矩阵会存在某几行不参与计算的情况，导致计算结果误差，该场景会拦截（解决方案：如果希望该场景不被拦截，需要在FIA接口外部做后量化操作，不在FIA接口内部开启）：
     - sparseMode = 0，attenMask如果非空指针，每个batch actualSeqLengths - actualSeqLengthsKv - actualSharedPrefixLen - preTokens > 0或nextTokens < 0时，满足拦截条件。
     - sparseMode = 1或2，不会出现满足拦截条件的情况。
     - sparseMode = 3，每个batch actualSeqLengthsKv + actualSharedPrefixLen - actualSeqLengths < 0，满足拦截条件。

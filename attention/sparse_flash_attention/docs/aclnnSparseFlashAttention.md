@@ -225,7 +225,7 @@ aclnnStatus aclnnSparseFlashAttention(
       <td>表示多头潜在注意力（Multi-head Latent Attention，MLA）结构中query的旋转位置编码（RoPE）信息。</td>
       <td>
           <ul>
-                <li>可选项。须与keyRopeOptional成对为空指针（不使用rope），或成对传入非空tensor（使用rope，Dr为64）。</li>
+                <li>可选项。须与keyRopeOptional成对为空指针（不使用RoPE），或成对传入非空tensor（使用RoPE，Dr为64）。</li>
                 <li>不支持空tensor。</li>
           </ul>
       </td>
@@ -245,7 +245,7 @@ aclnnStatus aclnnSparseFlashAttention(
       <td>表示MLA结构中key的RoPE信息。</td>
       <td>
           <ul>
-                <li>可选项。须与queryRopeOptional成对为空指针（不使用rope），或成对传入非空tensor（使用rope，Dr为64）。</li>
+                <li>可选项。须与queryRopeOptional成对为空指针（不使用RoPE），或成对传入非空tensor（使用RoPE，Dr为64）。</li>
                 <li>不支持空tensor。</li>
           </ul>
       </td>
@@ -527,7 +527,7 @@ aclnnStatus aclnnSparseFlashAttention(
 - N2仅支持1。
 - blockSize为一个block的token数，blockSize取值为16的倍数，且最大支持1024。
 - 参数query中的D和key、value的D值相等为512。
-- queryRopeOptional与keyRopeOptional须成对为空指针或成对传入非空tensor：均为空指针时表示不使用rope，仅对512维nope部分做注意力计算；均传入非空tensor时Dr相等为64。不支持空tensor。
+- queryRopeOptional与keyRopeOptional须成对为空指针或成对传入非空tensor：均为空指针时表示不使用RoPE，仅对512维nope部分做注意力计算；均传入非空tensor时Dr相等为64。不支持空tensor。
 - 参数query、key、value的数据类型必须保持一致。
 - <term>Ascend 950PR&950DT系列产品</term>：
   - N1支持1~128。

@@ -355,7 +355,7 @@ aclnnStatus aclnnSparseLightningIndexer(
     <td>sparseValuesOut（const aclTensor*）</td>
     <td>输出</td>
     <td>Values输出（TopK分数，双分支）。</td>
-    <td><ul><li>aclnn层仍做非空校验，须传入非空tensor。</li><li>returnValue为0：实际输出shape为(0,)，Kernel不写入。</li><li>returnValue为1：shape与sparseIndicesOut完全相同，有效槽为入选位置真实TopK分数（fp32打分域直出），-1槽对应位value=0。</li><li>layout_q为BSND时shape为(B, S1, N2, topk)，layout_q为TND时shape为(T, N2, topk)。</li></ul></td>
+    <td><ul><li>aclnn层仍做非空校验，须传入非空tensor。</li><li>returnValue为0：实际输出shape为(0,)，Kernel不写入。</li><li>returnValue为1：shape与sparseIndicesOut完全相同，有效槽为入选位置真实TopK分数（FP32打分域直出），-1槽对应位value=0。</li><li>layout_q为BSND时shape为(B, S1, N2, topk)，layout_q为TND时shape为(T, N2, topk)。</li></ul></td>
     <td>FLOAT</td>
     <td>ND</td>
     <td>1、3-4</td>

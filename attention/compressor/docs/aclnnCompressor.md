@@ -196,7 +196,7 @@ aclnnStatus aclnnCompressor(
       <td>stateBlockTableOptional（const aclTensor*）</td>
       <td>可选输入</td>
       <td>表示state_cache存储使用的block映射表。</td>
-      <td><ul><li>cacheMode=1时，shape为[B, ceil(Smax/block_size)]，Smax为每个Batch中最大的Sequence Length。当x的shape为[B,S,H]时，Smax=max(start_pos)+S；当x的shape为[T,H]时，Smax=max(start_pos)+max(cuSeqlensOptional[n+1] - cuSeqlensOptional[n])。</li><li>cacheMode=2时，shape为[B]。</li><li>在当前算子支持的cachemode=1/2场景下，该参数为必选。</li></ul></td>
+      <td><ul><li>cacheMode=1时，shape为[B, ceil(Smax/block_size)]，Smax为每个Batch中最大的Sequence Length。当x的shape为[B,S,H]时，Smax=max(start_pos)+S；当x的shape为[T,H]时，Smax=max(start_pos)+max(cuSeqlensOptional[n+1] - cuSeqlensOptional[n])。</li><li>cacheMode=2时，shape为[B]。</li><li>在当前算子支持的cacheMode=1/2场景下，该参数为必选。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>cacheMode=1时：[B, ceil(Smax/block_size)]<br>cacheMode=2时：[B]</td>
@@ -424,7 +424,7 @@ aclnnStatus aclnnCompressor(
     <tr>
       <td>executor</td>
       <td>输入</td>
-      <td>op执行器，包含了算子计算流程。</td>
+      <td>OP执行器，包含了算子计算流程。</td>
     </tr>
     <tr>
       <td>stream</td>
@@ -442,7 +442,7 @@ aclnnStatus aclnnCompressor(
 
 - 确定性计算：
   - aclnnCompressor默认确定性实现。
-  - batch一致性：通过aclrtSetSysParamOpt()配置ACL_OPT_DETERMINISTIC为3来开启batch一致性，开启后可以满足计算结果和所在批次大小、位置无关。
+  - batch一致性：通过aclrtSetSysParamOpt()配置ACL_OPT_DETERMINISTIC为3来开启batch一致性，开启后可以保证计算结果和所在批次大小、位置无关。
 - x参数维度含义：B（Batch Size）表示输入样本批量大小、S（Sequence Length）表示输入样本序列长度、H（Head Size）表示hidden层的大小、D（Head Dim）表示hidden层的最小单元大小、T表示所有Batch输入样本序列长度的累加和。
 - 输入shape限制：
   - stateCacheRef支持输入shape为[block_num, block_size, 2\*coff\*D]，要求block_num>0。

@@ -27,7 +27,7 @@
 
 - 计算公式：
 
-    各batch独立计算完整窗口，其中W=compressBlockSize，S=compressStride。
+    各Batch独立计算完整窗口，其中W=compressBlockSize，S=compressStride。
 
 $$
 \mathrm{output}_{i,n,d}=\sum_{j=0}^{W-1}\mathrm{input}_{iS+j,n,d}\cdot\mathrm{weight}_{j,n}
@@ -219,7 +219,7 @@ aclnnStatus aclnnNsaCompress(
     </tbody>
   </table>
 
-  - input数据排布格式支持从多种维度解读，其中B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、H（Head-Size）表示隐藏层的大小、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸，且满足D=H/N；其中T是B和S合轴紧密排列的数据（每个batch的actSeqLen）。
+  - input数据排布格式支持从多种维度解读，其中B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、H（Head-Size）表示隐藏层的大小、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸，且满足D=H/N；其中T是B和S合轴紧密排列的数据（每个Batch的actSeqLen）。
 
 - **返回值**
 
@@ -267,7 +267,7 @@ aclnnStatus aclnnNsaCompress(
   </tbody>
   </table>
 
-  形状推导或 Tiling 会检查块大小对齐、步长、累计序列长度是否非递减且末项是否等于 `input.shape[0]`，以及输入 Tensor 是否为空。若 `output` 的形状不符合推导结果，内部 `ViewCopy` 也可能失败。
+  形状推导或Tiling会检查块大小对齐、步长、累计序列长度是否非递减且末项是否等于 `input.shape[0]`，以及输入Tensor是否为空。若 `output` 的形状不符合推导结果，内部 `ViewCopy` 也可能失败。
 
 ## aclnnNsaCompress
 

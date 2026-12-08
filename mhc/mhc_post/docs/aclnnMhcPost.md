@@ -101,7 +101,7 @@ aclnnStatus aclnnMhcPost(
     <tr>
       <td>hRes</td>
       <td>输入（可选）</td>
-      <td>mHC的hRes变换矩阵，是做完sinkhorn变换后的双随机矩阵。传nullptr时退化为直接残差连接（仅Ascend 950支持）。</td>
+      <td>mHC的hRes变换矩阵，是做完Sinkhorn变换后的双随机矩阵。传nullptr时退化为直接残差连接（仅Ascend 950支持）。</td>
       <td>-</td>
       <td>FLOAT32</td>
       <td>ND</td>

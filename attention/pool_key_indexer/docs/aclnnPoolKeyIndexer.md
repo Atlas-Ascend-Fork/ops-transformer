@@ -191,7 +191,7 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>公式中的输入Q。</td>
       <td>
           <ul>
-                <li>不支持空tensor。</li>
+                <li>不支持空Tensor。</li>
                 <li>layoutQueryOptional为BSND时，shape为(B,S1,N1,D)。</li>
                 <li>layoutQueryOptional为TND时，shape为(T1,N1,D)。</li>
           </ul>
@@ -227,7 +227,7 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>公式中的输入W。</td>
       <td>
           <ul>
-                <li>不支持空tensor。</li>
+                <li>不支持空Tensor。</li>
                 <li>layoutQueryOptional为BSND时，shape为(B,S1,N1)。</li>
                 <li>layoutQueryOptional为TND时，shape为(T1,N1)。</li>
                 <li>quantMode为2（int8量化）时，数据类型仅支持FLOAT16。</li>
@@ -244,7 +244,7 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>每个Batch中尾部不完整pool的有效token数。</td>
       <td>
           <ul>
-                <li>不支持空tensor。</li>
+                <li>不支持空Tensor。</li>
                 <li>取值范围为[0, pool_size-1]，0表示无尾部有效token。</li>
                 <li>不完整尾池不包含在poolKey中，poolKey仅包含完整pool；每个Batch的有效token总数=完整pool数×pool_size+poolTailK，调用方需保证下游原始KV的有效token数与该值一致。</li>
                 <li>元素数必须等于B。</li>
@@ -490,7 +490,7 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>公式中的SparseIndices输出，展开后的稀疏token索引。</td>
       <td>
           <ul>
-                <li>不支持空tensor。</li>
+                <li>不支持空Tensor。</li>
                 <li>元素为原始KV token索引（batch内局部口径），合法域为[0, 完整pool数×pool_size+poolTailK)，其中完整pool数为poolKey的S2（BSND）/T2（TND）维大小或actualSeqLengthsKeyOptional对应元素（PA_BBND）；索引不指向poolKey内部，尾部poolTailK个token由下游从原始KV中按索引回取。</li>
                 <li>无尾token（poolTailK为0）或因果可见性不可见的尾token位置填充-1。</li>
                 <li>layoutQueryOptional为BSND时，输出shape为(B, S1, topk + pool_size - 1)。</li>
@@ -508,7 +508,7 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>公式中的SparseValues输出，即选中pool对应的分数值。</td>
       <td>
           <ul>
-                <li>当returnValue为true时，输出有效结果，不支持空tensor。</li>
+                <li>当returnValue为true时，输出有效结果，不支持空Tensor。</li>
                 <li>当returnValue为false时，输出shape为(0,)的空tensor。</li>
                 <li>layoutQueryOptional为BSND时，输出shape为(B, S1, topk // pool_size)。</li>
                 <li>layoutQueryOptional为TND时，输出shape为(T1, topk // pool_size)。</li>

@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- **接口功能**：推理场景，Multi-Head Latent Attention前处理的计算。主要计算过程如下：
+- **接口功能**：推理场景，Multi-head Latent Attention前处理的计算。主要计算过程如下：
     - 首先对输入$x$做RmsNormQuant后乘以$W^{DQKV}$进行下采样后分为通路1和通路2。
     - 通路1做RmsNormQuant后乘以$W^{UQ}$后再分为通路3和通路4。
     - 通路3后乘以$W^{uk}$后输出$q^N$。
@@ -62,7 +62,7 @@
     q^R = ROPE(x^Q)
     $$
 
-    Key计算公式，包括RmsNorm和rope，将计算结果存入cache
+    Key计算公式，包括RmsNorm和RoPE，将计算结果存入cache
 
     $$
     k^N = Cache({RmsNorm}(RmsNormQuant(x)))
@@ -425,7 +425,7 @@ aclnnStatus aclnnMlaPreprocessV2(
     <tr>
       <td>qRopeDim</td>
       <td>输入</td>
-      <td>表示q传入rope的dim大小。</td>
+      <td>表示q传入RoPE的dim大小。</td>
       <td>预留参数，目前只支持64。</td>
       <td>int64_t</td>
       <td>-</td>
@@ -435,7 +435,7 @@ aclnnStatus aclnnMlaPreprocessV2(
     <tr>
       <td>kRopeDim</td>
       <td>输入</td>
-      <td>表示k传入rope的dim大小。</td>
+      <td>表示k传入RoPE的dim大小。</td>
       <td>预留参数，目前只支持64。</td>
       <td>int64_t</td>
       <td>-</td>
@@ -611,7 +611,7 @@ aclnnStatus aclnnMlaPreprocessV2(
     <tr>
       <td>krCacheOut</td>
       <td>输出</td>
-      <td>表示Key经过ROPE和ReshapeAndCache后的输出。</td>
+      <td>表示Key经过RoPE和ReshapeAndCache后的输出。</td>
       <td>必填参数，不支持空指针。不参与计算时仍需传入占位张量，其内容不会被写入。shape和dtype随cacheMode变化：<ul>
         <li>cacheMode为0：不参与计算。占位张量shape为[blockNum, blockSize, 1, 64]，dtype与input一致，<a href="../../../docs/zh/context/data_format.md">数据格式</a>为ND。</li>
         <li>cacheMode为1：shape为[blockNum, blockSize, 1, 64]，dtype与input一致，<a href="../../../docs/zh/context/data_format.md">数据格式</a>为ND。</li>
@@ -750,7 +750,7 @@ aclnnStatus aclnnMlaPreprocessV2(
     - keyTotalDim：表示Key部分的总维度，取值固定为：576（512主维度+64 RoPE维度）
     - qRopeDim：表示Q矩阵中旋转编码部分的维度，取值固定为：64
     - qNoRopeDim：表示Q矩阵中无旋转编码部分的维度，取值范围：16~256，为16的倍数
-- rope模式约束
+- RoPE模式约束
     - mla_preprocess_v2算子中的Rotary Position Embedding（RoPE）操作采用half模式，暂不支持interleave模式
 
 ## 调用示例

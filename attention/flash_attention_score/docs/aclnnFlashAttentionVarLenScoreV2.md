@@ -470,7 +470,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV2(
 - 新业务的非量化 GQA 场景推荐使用 [`flash_attn`](https://gitcode.com/cann/ops-transformer/blob/master/attention/flash_attn/docs/torchapi_flash_attn.md)，具体适用范围及约束请参见该算子文档。
   <!-- end id7 -->
 - 输入query、key、value的约束如下：
-  - B：Batch Size必须相等。
+  - B：Batch size必须相等。
   - D：Head-Dim必须满足(qD == kD && kD >= vD)。
   - inputLayout必须一致。
 - 关于数据shape的约束，其中：

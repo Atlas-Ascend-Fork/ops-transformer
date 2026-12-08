@@ -216,7 +216,7 @@ aclnnStatus aclnnNsaCompressWithCache(
       <tr>
         <td>pageBlockSize</td>
         <td>输入</td>
-        <td>page attention场景下page的blocksize大小。</td>
+        <td>page attention场景下page的blockSize大小。</td>
         <td>只能是64或者128。</td>
         <td>INT64</td>
         <td>-</td>

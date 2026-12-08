@@ -368,7 +368,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
           <td>softmaxOutLayout</td>
           <td>可选输入</td>
           <td>控制softmaxMaxOut和softmaxSumOut的存储顺序。</td>
-          <td>传入"same_as_input"时，按[T,N,8]顺序存储。传入空字符串时，按batch顺序依次存储各序列，第i条序列内的顺序为[N,Sq_i,8]，其中Sq_i为该序列的query长度。</td>
+          <td>传入"same_as_input"时，按[T,N,8]顺序存储。传入空字符串时，按Batch顺序依次存储各序列，第i条序列内的顺序为[N,Sq_i,8]，其中Sq_i为该序列的query长度。</td>
           <td>String</td>
           <td>-</td>
           <td>-</td>
@@ -539,15 +539,15 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
   - N：取值范围为1\~256。
   - S：取值范围为1\~1M。
   - D：取值范围为1\~768。
-- query、key、value数据排布格式仅支持TND，T是B和S合轴紧密排列的数据（每个batch的SeqLenQ和SeqLenKV），其中B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、H（Head-Size）表示隐藏层的大小、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸，且满足D=H/N。
+- query、key、value数据排布格式仅支持TND，T是B和S合轴紧密排列的数据（每个Batch的SeqLenQ和SeqLenKV），其中B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、H（Head-Size）表示隐藏层的大小、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸，且满足D=H/N。
 - 空Tensor场景说明：
     - 当T(B*S)、N1(headNum)中任一维度为0时，算子不执行任何计算，直接返回成功，workspaceSize为0。
     - 当N2(key/value的head数)、D(Head-Dim)中任一维度为0时，query/key/value为空Tensor（shapeSize为0），但softmaxMaxOut和softmaxSumOut的输出shape可能非空（其shape不依赖D维度），算子将执行空输入处理流程，对非空输出进行初始化。
     - 上述空Tensor场景下，算子正常返回，不报错。
-- realShiftOptional：如果Sq大于1024且每个batch的Sq与Skv等长且是sparseMode为0、2、3的下三角掩码场景，可开启alibi位置编码压缩，此时只需要输入原始PSE最后1024行，实现内存优化，即alibi_compress = ori_pse[:, :, -1024:, :]，具体如下：
-  - 参数每个batch不相同时，shape为BNHSkv(H=1024)。
-  - 每个batch相同时，shape为1NHSkv(H=1024)。
-  - TND场景下，每个batch段内部仍按[N, Sq\_i, Skv\_i]生成，但存储与传参时统一flatten。若第i个batch段的真实query长度为Sq\_i、真实key/value长度为Skv\_i，则该段PSE元素个数为N\*Sq_i\*Skv_i，整段PSE总长度pseTotalLen为sum_i(N\*Sq_i\*Skv_i)。
+- realShiftOptional：如果Sq大于1024且每个Batch的Sq与Skv等长且是sparseMode为0、2、3的下三角掩码场景，可开启alibi位置编码压缩，此时只需要输入原始PSE最后1024行，实现内存优化，即alibi_compress = ori_pse[:, :, -1024:, :]，具体如下：
+  - 参数每个Batch不相同时，shape为BNHSkv(H=1024)。
+  - 每个Batch相同时，shape为1NHSkv(H=1024)。
+  - TND场景下，每个Batch段内部仍按[N, Sq\_i, Skv\_i]生成，但存储与传参时统一flatten。若第i个Batch段的真实query长度为Sq\_i、真实key/value长度为Skv\_i，则该段PSE元素个数为N\*Sq_i\*Skv_i，整段PSE总长度pseTotalLen为sum_i(N\*Sq_i\*Skv_i)。
   - 如果pseType为2或3，数据类型需为FLOAT32，对应shape支持范围是[B,N]或[N]。
   - 如果不开启该参数，realShiftOptional需要传入nullptr，pseType需要传入1。
 - innerPrecise：当前0、1为保留配置值，2为开启无效行计算，其功能是避免在计算过程中存在整行mask进而导致精度有损失，但是该配置会导致性能下降。如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparseMode为0、2且Sq > Skv的场景。
@@ -558,7 +558,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
   - 用户不特意指定时建议传入0。
   - sparse不同模式的详细说明请参见[sparse模式说明](../../../docs/zh/context/sparse_mode_introduction.md)。
   - 配置为1、2、3、4、6、7、8时，应传入对应正确的attenMaskOptional，否则将导致计算结果错误。当attenMaskOptional输入为None时，sparseMode、preTokens、nextTokens参数不生效，固定为全计算。
-  - 配置为3时，不支持无效行计算，需要满足每个batch的Sq <= Skv。
+  - 配置为3时，不支持无效行计算，需要满足每个Batch的Sq <= Skv。
   - 配置为7时，不支持可选输入realShiftOptional。
   - 配置为8时，当每个sequence的q、kv等长时支持可选输入realShiftOptional，针对全局做pse生成。支持q方向进行外切，需要外切前每个sequence的q、kv等长，外切后传入的actualSeqQLenOptional[0] - actualSeqKvLenOptional[0] + qStartIdxOptional - kvStartIdxOptional == 0（本功能属实验性功能）。
 - 部分场景下，如果计算量过大可能会导致算子执行超时（AI Core error类型报错，errorStr为：timeout or trap error），此时建议做轴切分处理，注：这里的计算量会受B、S、N、D等参数的影响，值越大计算量越大。

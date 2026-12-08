@@ -55,7 +55,7 @@
     q_i = \mathrm{clip}\left(\mathrm{RNE}\left(\frac{x_i}{scale_g}\right), -128, 127\right)
     $$
 
-  - 场景5（quantMode=3，MXFP8全行）：整行按`quantGroupSize`（仅支持32）分组做MXFP8动态量化，cache为`float8_e4m3fn/float8_e5m2`（`FP8\_MAX`分别取448/57344）：
+  - 场景5（quantMode=3，MXFP8全行）：整行按`quantGroupSize`（仅支持32）分组做MXFP8动态量化，cache为`FLOAT8_E4M3FN/FLOAT8_E5M2`（`FP8\_MAX`分别取448/57344）：
 
     $$
     scale_g = \frac{\max(|x_g|, 10^{-4})}{FP8\_MAX}, \quad q_i = \mathrm{round}\left(\frac{x_i}{scale_g}\right)
@@ -195,7 +195,7 @@ aclnnStatus aclnnKvCompressEpilog(
       <td>quantMode（int64_t）</td>
       <td>输入</td>
       <td>量化模式。</td>
-      <td>枚举值支持0、1、2、3、4，其中0表示group量化（scale存储为bfloat16），1表示group量化（scale存储为float8_e8m0），2表示RoPE段hifloat8静态量化 + nope段FLOAT4_E2M1动态量化（scale存储为bfloat16），3表示MXFP8全行量化（cache为float8_e4m3fn/float8_e5m2，group仅支持32），4表示MXFP4 packed全行量化（cache为uint8，group支持16/32）。默认值为1。</td>
+      <td>枚举值支持0、1、2、3、4，其中0表示group量化（scale存储为bfloat16），1表示group量化（scale存储为float8_e8m0），2表示RoPE段hifloat8静态量化 + nope段FLOAT4_E2M1动态量化（scale存储为bfloat16），3表示MXFP8全行量化（cache为FLOAT8_E4M3FN/FLOAT8_E5M2，group仅支持32），4表示MXFP4 packed全行量化（cache为UINT8，group支持16/32）。默认值为1。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
