@@ -387,7 +387,7 @@ ge::graphStatus LIInfoParser::GetAndCheckInOutDataType()
                     OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(opName_, "query, key and weights",
                                                            LIDataTypeToSerialString(inputQType_) + ", " +
                                                                LIDataTypeToSerialString(inputKType_) + " and " +
-                                                               LIDataTypeToSerialString(inputKType_),
+                                                               LIDataTypeToSerialString(weightsType_),
                                                            "The dtype of query, key and weights must be same"),
                     return ge::GRAPH_FAILED);
     } else {
@@ -396,7 +396,7 @@ ge::graphStatus LIInfoParser::GetAndCheckInOutDataType()
                         OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(opName_, "query, key and weights",
                                                                LIDataTypeToSerialString(inputQType_) + ", " +
                                                                    LIDataTypeToSerialString(inputKType_) + " and " +
-                                                                   LIDataTypeToSerialString(inputKType_),
+                                                                   LIDataTypeToSerialString(weightsType_),
                                                                "The dtype of query, key and weights must be same"),
                         return ge::GRAPH_FAILED);
         }
