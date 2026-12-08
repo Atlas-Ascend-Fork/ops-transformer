@@ -754,7 +754,7 @@ __aicore__ inline void AllToAllQbmmMxKernel<QBMM_MX_KERNEL_FUNC_TEM_PARAMS>::Pro
                 const int64_t nBlocks =
                     CeilDiv(asc::te::get<MNK_N>(scheduleShape), static_cast<int64_t>(scheduleParams.baseN));
                 const int64_t mBlocks = bs.GetTotalCnt() / nBlocks;
-                constexpr int64_t kSchedulerWindowLen = 1L;
+                constexpr int64_t kSchedulerWindowLen = 4L;
                 const int64_t window = Min(kSchedulerWindowLen, mBlocks);
                 const int64_t mainRows = mBlocks / window - 1;
                 const int64_t row = Min(static_cast<int64_t>(computeTileIdx) / (nBlocks * window), mainRows);
