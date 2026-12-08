@@ -94,12 +94,12 @@
     3. 完成数据整理后，后续可供FFNWorkerBatching算子使用。
 
 - 计算公式：
-    1. 初始化，根据入参ScheduleContext中的session_num和sync_group_size计算分组个数。
+    1. 初始化，根据`ScheduleContext`的`common.session_num`字段和接口入参`syncGroupSize`计算分组个数。
     2. 若分组个数为1，表示全同步处理数据，待全部session数据准备就绪后，进行数据整理。
     3. 若分组个数不为1，表示非全同步处理数据，待group内的session数据准备就绪后，进行数据整理。
 
 $$
-\text{Initialize:} \quad\text{group\_num} = \frac{\text{session\_num}}{\text{sync\_group\_size}}
+\text{Initialize:} \quad\text{group\_num} = \frac{\text{session\_num}}{\text{syncGroupSize}}
 $$
 
 $$
@@ -171,7 +171,7 @@ aclnnStatus aclnnInplaceFfnWorkerScheduler(
       <td>syncGroupSize（int32_t）</td>
       <td>输入</td>
       <td>每个同步组处理的session个数。</td>
-      <td>取值范围为(0, session_num]，session_num表示待处理数据的最大会话数，即调用示例中结构体ScheduleContext中CommonArea域的session_num字段，且session_num必须能被同步组大小整除。</td>
+      <td>取值范围为(0, session_num]，session_num表示调度会话数，即调用示例中结构体ScheduleContext中CommonArea域的session_num字段，且session_num必须能被同步组大小整除。</td>
       <td>INT32</td>
       <td>-</td>
       <td>-</td>
@@ -208,6 +208,34 @@ aclnnStatus aclnnInplaceFfnWorkerScheduler(
       <td>-</td>
     </tr>
   </tbody>
+  </table>
+
+  `scheduleContextRef`中的`ScheduleContext`由Attention和FFN共用。所有缓冲区容量均以字节计，保留字段用于将结构体填充至1 KiB。
+
+  <table>
+    <thead><tr><th>结构体字段</th><th>含义与取值</th></tr></thead>
+    <tbody>
+      <tr><td><code>common.session_num</code></td><td>调度会话数，每个会话对应一个Attention Worker节点。</td></tr>
+      <tr><td><code>common.micro_batch_num</code></td><td>每个调度会话的微批个数。</td></tr>
+      <tr><td><code>common.micro_batch_size</code></td><td>每个微批的token数。</td></tr>
+      <tr><td><code>common.selected_expert_num</code></td><td>每个token选中的专家数，包含参与计算的共享专家。</td></tr>
+      <tr><td><code>common.expert_num</code></td><td>模型每个MoE层的专家总数，包含路由专家和共享专家。</td></tr>
+      <tr><td><code>common.attn_to_ffn_token_size</code></td><td>Attention向FFN搬运单个token的字节步长，按512字节对齐。</td></tr>
+      <tr><td><code>common.ffn_to_attn_token_size</code></td><td>FFN向Attention回传单个专家的单个token结果时的字节步长，按512字节对齐。</td></tr>
+      <tr><td><code>common.schedule_mode</code></td><td>调度模式。0表示仅调度FFN侧，1表示仅调度Attention侧。</td></tr>
+      <tr><td><code>control.run_flag</code></td><td>运行标志。1表示运行，0表示退出。</td></tr>
+      <tr><td><code>attention.token_info_buf</code>、<code>attention.token_info_buf_size</code></td><td>Attention侧就绪标志缓冲区的Device地址和容量（字节）。</td></tr>
+      <tr><td><code>attention.token_data_buf</code>、<code>attention.token_data_buf_size</code></td><td>FFN回传token数据的Device地址和缓冲区容量（字节）。</td></tr>
+      <tr><td><code>attention.micro_batch_id</code></td><td>最近就绪的微批次编号。</td></tr>
+      <tr><td><code>ffn.token_info_buf</code>、<code>ffn.token_info_buf_size</code></td><td>FFN侧描述符缓冲区的Device地址和容量（字节）。每条记录依次存放就绪标志、层编号和专家编号数组。</td></tr>
+      <tr><td><code>ffn.token_data_buf</code>、<code>ffn.token_data_buf_size</code></td><td>发往FFN的token数据的Device地址和缓冲区容量（字节）。</td></tr>
+      <tr><td><code>ffn.polling_index</code></td><td>全同步模式下待轮询的微批次编号。</td></tr>
+      <tr><td><code>ffn.layer_ids_buf</code>、<code>ffn.layer_ids_buf_size</code></td><td>层编号输出数组的Device地址和容量。数组可容纳<code>session_num</code>个<code>int32_t</code>元素。</td></tr>
+      <tr><td><code>ffn.session_ids_buf</code>、<code>ffn.session_ids_buf_size</code></td><td>会话编号输出数组的Device地址和容量。数组可容纳<code>session_num</code>个<code>int32_t</code>元素。</td></tr>
+      <tr><td><code>ffn.micro_batch_ids_buf</code>、<code>ffn.micro_batch_ids_buf_size</code></td><td>微批次编号输出数组的Device地址和容量。数组可容纳<code>session_num</code>个<code>int32_t</code>元素。</td></tr>
+      <tr><td><code>ffn.expert_ids_buf</code>、<code>ffn.expert_ids_buf_size</code></td><td>专家编号输出数组的Device地址和容量。数组形状为<code>[session_num, micro_batch_size, selected_expert_num]</code>，所需字节数为<code>session_num * micro_batch_size * selected_expert_num * sizeof(int32_t)</code>。</td></tr>
+      <tr><td><code>ffn.out_num</code></td><td>本次已处理的会话数，也是各输出数组中有效的会话条目数。</td></tr>
+    </tbody>
   </table>
 
 - **返回值：**
@@ -395,49 +423,49 @@ struct FfnDataDesc {
 
 struct ScheduleContext {
   struct CommonArea {
-    uint32_t session_num;  // Number of attention nodes
+    uint32_t session_num;
     uint32_t micro_batch_num;
     uint32_t micro_batch_size;
     uint32_t selected_expert_num;
-    uint32_t expert_num; // Number of experts per layer, including routing experts and shared experts.
-    uint32_t attn_to_ffn_token_size;  // Each token in the Ffn window data area has a space size aligned to 512 bytes.
-    uint32_t ffn_to_attn_token_size;  // Each token in the Attention window data area has a space size aligned to 512 bytes.
-    int32_t schedule_mode;  // 0: Ffn only 1: Attention only
+    uint32_t expert_num;
+    uint32_t attn_to_ffn_token_size;
+    uint32_t ffn_to_attn_token_size;
+    int32_t schedule_mode;
     int8_t reserve0[96];
   };
   struct ControlArea {
-    int32_t run_flag;  // 0 : exited  1 : running
+    int32_t run_flag;
     int8_t reserve2[124];
   };
   struct FfnArea {
     // ffn area
-    uint64_t token_info_buf;  // Points to device memory.
+    uint64_t token_info_buf;
     uint64_t token_info_buf_size;
-    uint64_t token_data_buf;  // Points to device memory.
+    uint64_t token_data_buf;
     uint64_t token_data_buf_size;
-    uint64_t polling_index;  // For synchronous computation only: records the micro-batch ids to be processed internally by the ffn worker scheduler.
+    uint64_t polling_index;
     int8_t reserve3[88];
 
     // ffn out area
-    uint64_t layer_ids_buf;  // Points to a device memory region that stores the organized layer ids, with an array size of session_num.
-    uint64_t layer_ids_buf_size;  // Total size: session_num * sizeof(int32_t)
-    uint64_t session_ids_buf;  //  Points to a device memory region that stores the organized session ids. The array size is session_num.
-    uint64_t session_ids_buf_size;  // Total size: session_num * sizeof(int32_t)
-    uint64_t micro_batch_ids_buf;  // Points to a device memory region that stores the organized micro batch ids. The array size is session_num.
-    uint64_t micro_batch_ids_buf_size;  // Total size: session_num * sizeof(int32_t)
-    uint64_t expert_ids_buf;  //  Points to a device memory region that stores the organized expert ids. The tensor dimensions are [session_num, batch_size, selected_expert_num].
-    uint64_t expert_ids_buf_size;  // Total memory size: session_num * batch_size * selected_expert_num * sizeof(int32_t)
-    uint32_t out_num;  // Indicates the number of sessions that have been processed.
+    uint64_t layer_ids_buf;
+    uint64_t layer_ids_buf_size;
+    uint64_t session_ids_buf;
+    uint64_t session_ids_buf_size;
+    uint64_t micro_batch_ids_buf;
+    uint64_t micro_batch_ids_buf_size;
+    uint64_t expert_ids_buf;
+    uint64_t expert_ids_buf_size;
+    uint32_t out_num;
     int8_t reserve4[60];
   };
 
   struct AttentionArea {
     // attention area
-    uint64_t token_info_buf;  // Points to device memory.
+    uint64_t token_info_buf;
     uint64_t token_info_buf_size;
-    uint64_t token_data_buf;  // Points to device memory.
+    uint64_t token_data_buf;
     uint64_t token_data_buf_size;
-    uint32_t micro_batch_id; // Records the latest ready micro batch id.
+    uint32_t micro_batch_id;
     int8_t reserve5[92];
   };
 
@@ -447,9 +475,9 @@ struct ScheduleContext {
   AttentionArea attention;
   FfnArea ffn;
   // reserve area
-  int8_t reserve6[384];  // Padding to 1024 bytes.
+  int8_t reserve6[384];
 };
-static_assert(sizeof(ScheduleContext) == 1024, "ScheduleContext size must be 1024 bytes");
+static_assert(sizeof(ScheduleContext) == 1024, "ScheduleContext size must be 1 KiB");
 #pragma pack(pop)
 
 uint64_t CalcFfnTokenInfoSize(ScheduleContext& schedule_context)
@@ -609,7 +637,13 @@ int main() {
   schedule_context.control.run_flag = 1;
   schedule_context.common.schedule_mode = 0;
   schedule_context.ffn.polling_index = 1;
-  InitFfn(schedule_context);
+  ret = InitFfn(schedule_context);
+  if (ret != ACL_SUCCESS) {
+    LOG_PRINT("InitFfn failed. ERROR: %d\n", ret);
+    UninitFfn(schedule_context);
+    Finalize(deviceId, stream);
+    return ret;
+  }
   ret = aclrtMemcpy(selfHostData.data(), sizeof(ScheduleContext), &schedule_context, sizeof(ScheduleContext), ACL_MEMCPY_HOST_TO_HOST);
   if (ret != ACL_SUCCESS) {
     LOG_PRINT("copy schedule context to host failed. ERROR: %d\n", ret);
