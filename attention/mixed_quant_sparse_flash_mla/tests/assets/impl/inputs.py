@@ -180,6 +180,9 @@ class MixedQuantSparseFlashMlaInputAdapter:
         seq_ori = self.list_value(kwargs, "seqused_ori_kv")
         seq_cmp = self.list_value(kwargs, "seqused_cmp_kv")
         residual = self.list_value(kwargs, "cmp_residual_kv")
+        cmp_only = (
+            kwargs.get("quant_mode") == 4 and ori_kv is None and cmp_kv is not None
+        )
 
         if layout_q == "BSND":
             batch_size, q_seq, q_heads, head_dim = [int(x) for x in q.shape]
@@ -190,7 +193,24 @@ class MixedQuantSparseFlashMlaInputAdapter:
         if kwargs.get("S1") is not None:
             q_seq = int(kwargs["S1"])
 
-        if layout_kv == "BSND":
+        if cmp_only:
+            kv_heads = int(cmp_kv.shape[-2])
+            kv_seq = 0
+            block_num1 = 0
+            block_size1 = kwargs.get("block_size1") or self.PYTEST_BLOCK_SIZE
+            seq_ori = [0] * batch_size
+            cu_ori = [0] * (batch_size + 1)
+            if layout_kv == "BSND":
+                capacity = int(cmp_kv.shape[1])
+                if seq_cmp is None:
+                    seq_cmp = [capacity] * batch_size
+                cu_cmp = [batch * capacity for batch in range(batch_size + 1)]
+            elif layout_kv == "TND" and cu_cmp is not None:
+                if seq_cmp is None:
+                    seq_cmp = self.prefix_lengths(cu_cmp)
+            elif seq_cmp is None:
+                raise ValueError("CMP-only KV requires valid sequence lengths")
+        elif layout_kv == "BSND":
             _, kv_seq, kv_heads, _ = [int(x) for x in ori_kv.shape]
             block_num1 = kwargs.get("block_num1")
             block_size1 = kwargs.get("block_size1")
@@ -236,7 +256,16 @@ class MixedQuantSparseFlashMlaInputAdapter:
             if block_size2 is None:
                 block_size2 = block_size1
 
-        mode = self.select_template_mode(kwargs)
+        template = kwargs.get("template_run_mode") or kwargs.get("template_mode")
+        if (
+            cmp_only
+            and cmp_sparse_indices is not None
+            and template in (None, "CMP_SPARSE")
+        ):
+            # CSA already implements sparse CMP gathering with an empty ORI stream.
+            mode = "CSA"
+        else:
+            mode = self.select_template_mode(kwargs)
 
         params = dict(kwargs)
         input_ranges = kwargs.get("input_ranges") or ()
@@ -251,7 +280,7 @@ class MixedQuantSparseFlashMlaInputAdapter:
                 "layout_q": layout_q,
                 "layout_kv": layout_kv,
                 "q_type": q.dtype,
-                "ori_kv_type": ori_kv.dtype,
+                "ori_kv_type": None if cmp_only else ori_kv.dtype,
                 "cmp_kv_type": cmp_kv.dtype if cmp_kv is not None else None,
                 "B": batch_size,
                 "S1": q_seq,
@@ -322,6 +351,8 @@ class MixedQuantSparseFlashMlaInputAdapter:
             "golden", "mixed_quant_sparse_flash_mla_golden.py"
         )
         filled = pytest_utils.fill_none_params(params)
+        if params.get("cmp_block_table_width") is not None:
+            filled["cmp_block_table_width"] = params["cmp_block_table_width"]
         # Select the batch reference without enabling pytest's own relation generation.
         filled["batch_consistency"] = params.get(
             "batch_consistency", batch_random is not None
@@ -420,6 +451,8 @@ def generate_mixed_quant_sparse_flash_mla_inputs(
         return None
 
     params = dict(kwargs)
+    if quant_mode == 4 and cmp_block_table is not None:
+        params["cmp_block_table_width"] = int(cmp_block_table.shape[-1])
     for name in ("ori_topk_length", "cmp_topk_length"):
         if name + "_values" in params:
             params[name] = params[name + "_values"]

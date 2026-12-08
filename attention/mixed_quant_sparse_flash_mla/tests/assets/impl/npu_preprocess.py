@@ -131,7 +131,10 @@ def build_metadata_arguments(q, ori_kv, cmp_kv, quant_mode, kwargs):
 
     num_heads_q = q_shape[2] if layout_q == "BSND" else q_shape[1]
     if ori_kv is None:
-        num_heads_kv, ori_fallback = 0, 0
+        num_heads_kv = (
+            int(cmp_kv.shape[-2]) if quant_mode == 4 and cmp_kv is not None else 0
+        )
+        ori_fallback = 0
     elif layout_kv == "TND":
         num_heads_kv, ori_fallback = int(ori_kv.shape[1]), int(ori_kv.shape[0])
     elif layout_kv == "PA_BBND":

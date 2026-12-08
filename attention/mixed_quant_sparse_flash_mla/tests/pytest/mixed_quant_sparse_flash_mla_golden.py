@@ -565,6 +565,12 @@ class GeneralizedSFAQuant:
                 print(f"    i_N2 = {i_N2}/{self.N2}")
                 cur_sinks = sinks[i_N2 * G : (i_N2 + 1) * G]
                 cur_sinks_expand = cur_sinks.unsqueeze(1)
+                if (
+                    self.quant_mode == 4
+                    and return_softmax_lse
+                    and self.layout_q == "BSND"
+                ):
+                    softmax_lse[i_B, i_N2, cur_act_q:, :] = cur_sinks
                 for i_S1 in range(cur_act_q):
                     milestones = [
                         int(cur_act_q * pct / 100) for pct in range(10, 101, 10)
@@ -695,6 +701,8 @@ class GeneralizedSFAQuant:
                         attn_out[i_B, i_N2 * G : (i_N2 + 1) * G, i_S1, :] = torch.zeros(
                             [G, self.D], dtype=torch.float
                         )
+                        if self.quant_mode == 4 and return_softmax_lse:
+                            softmax_lse[i_B, i_N2, i_S1, :] = cur_sinks
                         continue
 
                     cur_attn_out = attn_out[i_B, i_N2 * G : (i_N2 + 1) * G, i_S1, :]
@@ -901,6 +909,14 @@ class GeneralizedSFAQuant:
             )
         else:
             valid_count = min(self.K, math.ceil(threshold / sparse_block_size))
+        if self.quant_mode == 4 and sparse_block_size == 1:
+            indices = topk_id[: max(valid_count, 0)]
+            # The first -1 ends the selected prefix, including in replayed inputs.
+            prefix = torch.cumprod(indices != -1, dim=0, dtype=torch.int32).bool()
+            indices = indices[prefix & (indices >= 0) & (indices < threshold)].long()
+            if indices.numel() == 0:
+                return True, []
+            return False, k_tensor[i_B, i_N2, indices, :]
         for i_valid in range(valid_count):
             cur_topk_id = topk_id[i_valid]
 
@@ -1275,6 +1291,27 @@ def gen_ori_window_indices(
     return indices, lengths
 
 
+def _check_topk_length(
+    topk_length, kv_lengths, query_lengths, query_starts, width, side
+):
+    if topk_length is None:
+        return
+    if kv_lengths is None or width is None:
+        raise ValueError(f"{side}_topk_length requires KV lengths and a TopK width")
+    rows = topk_length.reshape(-1, topk_length.shape[-1])
+    for batch, (kv_len, q_len, start) in enumerate(
+        zip(kv_lengths, query_lengths, query_starts)
+    ):
+        # The kernel and Golden truncate explicit lengths to the index width.
+        limit = int(kv_len)
+        active = rows[start : start + q_len]
+        if torch.any((active < 0) | (active > limit)):
+            raise ValueError(
+                f"{side}_topk_length must be in [0, {limit}] for batch {batch} "
+                f"(seqused_{side}_kv={kv_len}, topk={width})"
+            )
+
+
 def gen_sparse_indices_bsnd(
     cmp_ratio,
     B,
@@ -1352,7 +1389,7 @@ def gen_sparse_indices_bsnd(
                             1, cur_valid_s2_max, (1, 1)
                         )[0]
                     else:
-                        cur_valid_s2_max_update = 1
+                        cur_valid_s2_max_update = cur_valid_s2_max
                 else:
                     cur_valid_s2_max_update = cur_valid_s2_max
 
@@ -1454,7 +1491,7 @@ def gen_sparse_indices_tnd(
                             1, cur_valid_s2_max, (1, 1)
                         )[0]
                     else:
-                        cur_valid_s2_max_update = 1
+                        cur_valid_s2_max_update = cur_valid_s2_max
                 else:
                     cur_valid_s2_max_update = cur_valid_s2_max
 
@@ -2495,11 +2532,27 @@ def gen_cmp_kv(
     cmp_kv_topk_mode="no",
     cmp_sparse_indices_mode="full",
     cmp_topk_length_override=None,
+    block_table_width=None,
 ):
-    if cmp_max_s2 == 0:
+    paged_mode4 = quant_mode == 4 and layout_kv == "PA_BBND"
+    if cmp_max_s2 == 0 and quant_mode != 4:
         return None, None, None, None, None
+    if paged_mode4:
+        width = (
+            cmp_max_block_num_per_batch
+            if block_table_width is None
+            else block_table_width
+        )
+        page_counts = (seqused_cmp_kv + block_size2 - 1) // block_size2
+        if (seqused_cmp_kv < 0).any() or (page_counts > width).any():
+            raise ValueError("CMP KV lengths exceed the paged cache capacity")
+        if not block_num2 and page_counts.any():
+            raise ValueError("Nonempty CMP KV requires a physical page pool")
+        record_shape = (block_num2, block_size2, N2)
+    else:
+        record_shape = (B, N2, cmp_max_s2)
     cmp_k_bnsd, cmp_k_bnsd_npu = _gen_kv_records(
-        (B, N2, cmp_max_s2),
+        record_shape,
         q_type,
         cmp_kv_type,
         quant_mode,
@@ -2515,7 +2568,23 @@ def gen_cmp_kv(
         fp4=True,
     )
     d_aligned_32 = cmp_k_bnsd_npu.shape[-1]
-    if layout_kv == "TND":
+    if paged_mode4:
+        # Generate each physical page once. Logical pages may share a page pool.
+        cmp_block_table = torch.full((B, width), -1, dtype=torch.int32)
+        if block_num2:
+            pages = torch.arange(B * width).reshape(B, width) % block_num2
+            used_pages = torch.arange(width) < page_counts[:, None]
+            cmp_block_table[used_pages] = pages[used_pages].to(torch.int32)
+        cmp_k_in_pa_shape = cmp_k_bnsd_npu
+        cmp_k_bnsd = _paged_bnsd(
+            cmp_k_bnsd,
+            lambda values, _: values,
+            cmp_block_table,
+            seqused_cmp_kv.tolist(),
+            D,
+            dtype=cmp_k_bnsd.dtype,
+        )
+    elif layout_kv == "TND":
         cmp_k_in_pa_shape = trans_kv_bnsd_to_tnd(
             cmp_k_bnsd_npu,
             cu_seqlens_cmp_kv,
@@ -2588,7 +2657,7 @@ def gen_cmp_kv(
     # generate cmp_sparse_indices
     cmp_sparse_indices = None
     cmp_topk_length = None
-    if template_run_mode in ("CSA", "ORI_CMP_SPARSE") and cmp_max_s2 != 0:
+    if template_run_mode in ("CSA", "ORI_CMP_SPARSE"):
         cmp_restored_lengths = restore_cmp_kv_lengths(
             seqused_cmp_kv, cmp_ratio, cmp_residual_kv, cmp_mask_mode
         )
@@ -2726,6 +2795,7 @@ def gen_data(params, generate_golden=True, *, int8_validator=None):
     q_type = params["q_type"]
     ori_kv_type = params["ori_kv_type"]
     cmp_kv_type = params["cmp_kv_type"]
+    has_ori_kv = quant_mode != 4 or ori_kv_type is not None
     ori_kv_compute_type = get_kv_compute_dtype(ori_kv_type, quant_mode)
     cmp_kv_compute_type = get_kv_compute_dtype(cmp_kv_type, quant_mode)
     B = params["B"]
@@ -2821,6 +2891,30 @@ def gen_data(params, generate_golden=True, *, int8_validator=None):
             cmp_topk_length_override = torch.tensor(
                 cmp_topk_length_override, dtype=torch.int32
             ).reshape(T1, N2)
+    if ori_topk_length_override is not None or cmp_topk_length_override is not None:
+        query_starts = (
+            [batch * S1 for batch in range(B)]
+            if layout_q == "BSND"
+            else cu_seqlens_q[:-1]
+        )
+        if template_run_mode in ("ORI_SPARSE", "ORI_CMP_SPARSE"):
+            _check_topk_length(
+                ori_topk_length_override,
+                seqused_ori_kv,
+                seqused_q,
+                query_starts,
+                K1,
+                "ori",
+            )
+        if template_run_mode in ("CSA", "ORI_CMP_SPARSE"):
+            _check_topk_length(
+                cmp_topk_length_override,
+                seqused_cmp_kv,
+                seqused_q,
+                query_starts,
+                K,
+                "cmp",
+            )
     # generate q
     if layout_q == "BSND":
         q = gen_data_in_range(q_datarange[0], q_datarange[1], (B, S1, N1, D), q_type)
@@ -2884,7 +2978,12 @@ def gen_data(params, generate_golden=True, *, int8_validator=None):
     )
 
     # generate ori_kv tensor
-    if quant_mode in (1, 4):
+    if not has_ori_kv:
+        ori_k_bnsd = q.new_empty((B, N2, 0, D))
+        ori_k_in_pa_shape = ori_block_table = ori_sparse_indices = ori_topk_length = (
+            None
+        )
+    elif quant_mode in (1, 4):
         (
             ori_k_bnsd,
             ori_k_in_pa_shape,
@@ -3017,6 +3116,7 @@ def gen_data(params, generate_golden=True, *, int8_validator=None):
                 cmp_kv_topk_mode=cmp_kv_topk_mode,
                 cmp_sparse_indices_mode=cmp_sparse_indices_mode,
                 cmp_topk_length_override=cmp_topk_length_override,
+                block_table_width=params.get("cmp_block_table_width"),
             )
         else:
             (
@@ -3206,7 +3306,9 @@ def gen_data(params, generate_golden=True, *, int8_validator=None):
     keep_cmp_length = not ori_sparse_template or (
         layout_kv == "PA_BBND" and (cmp_mask_mode != 0 or cmp_topk == 0)
     )
-    op_cu_seqlens_ori_kv = cu_seqlens_ori_kv if layout_kv == "TND" else None
+    op_cu_seqlens_ori_kv = (
+        cu_seqlens_ori_kv if has_ori_kv and layout_kv == "TND" else None
+    )
     op_cu_seqlens_cmp_kv = cu_seqlens_cmp_kv if layout_kv == "TND" else None
 
     input_data = {
@@ -3220,7 +3322,9 @@ def gen_data(params, generate_golden=True, *, int8_validator=None):
             "seqused_q": seqused_q,
             "cu_seqlens_ori_kv": op_cu_seqlens_ori_kv,
             "cu_seqlens_cmp_kv": op_cu_seqlens_cmp_kv,
-            "seqused_ori_kv": seqused_ori_kv if keep_ori_length else None,
+            "seqused_ori_kv": seqused_ori_kv
+            if has_ori_kv and keep_ori_length
+            else None,
             "seqused_cmp_kv": seqused_cmp_kv if keep_cmp_length else None,
             "cmp_residual_kv": cmp_residual_kv,
             "ori_topk_length": ori_topk_length,
@@ -3240,7 +3344,7 @@ def gen_data(params, generate_golden=True, *, int8_validator=None):
             "ori_win_right": ori_win_right,
             "layout_q": layout_q,
             "layout_kv": layout_kv,
-            "has_ori_kv": True,
+            "has_ori_kv": has_ori_kv,
             "has_cmp_kv": False if template_run_mode in ("SWA", "ORI_SPARSE") else True,
             "quant_mode": quant_mode,
             "rope_head_dim": rope_head_dim,
@@ -3259,7 +3363,7 @@ def gen_data(params, generate_golden=True, *, int8_validator=None):
             "seqused_q": seqused_q,
             "cu_seqlens_ori_kv": op_cu_seqlens_ori_kv,
             "cu_seqlens_cmp_kv": op_cu_seqlens_cmp_kv,
-            "seqused_ori_kv": seqused_ori_kv,
+            "seqused_ori_kv": seqused_ori_kv if has_ori_kv else None,
             "seqused_cmp_kv": seqused_cmp_kv,
             "cmp_residual_kv": cmp_residual_kv,
             "sinks": sinks,
@@ -3358,10 +3462,11 @@ def _physical_to_logical(indices, table, block_size, state, topk):
     return result
 
 
-def _paged_bnsd(cache, decode, pages, lengths, dim):
+def _paged_bnsd(cache, decode, pages, lengths, dim, *, dtype=torch.float32):
     block_size = cache.shape[1]
     logical = torch.zeros(
-        (len(lengths), max(lengths), cache.shape[-2], dim), dtype=torch.float32
+        (len(lengths), max(lengths), cache.shape[-2], dim),
+        dtype=dtype,
     )
     for batch, length in enumerate(lengths):
         count = (length + block_size - 1) // block_size
@@ -3504,12 +3609,17 @@ def _restore_kv(state, inputs, decode_ori, decode_cmp=None, *, cmp_lengths=None)
         state[f"{side}_kv_type"] = values.dtype if values is not None else None
         state[f"cu_seqlens_{side}_kv"] = None
     ori = state["ori_k_bnsd"]
+    cmp = state["cmp_k_bnsd"]
     if ori is None:
-        raise ValueError("MLA reference requires ori_kv")
+        if state["quant_mode"] != 4 or cmp is None:
+            raise ValueError("MLA reference requires ori_kv")
+        ori = cmp.new_empty((state["B"], cmp.shape[1], 0, state["D"]))
+        state["ori_k_bnsd"] = ori
+        state["seqused_ori_kv"] = [0] * state["B"]
     state.update(N2=ori.shape[1], S2=ori.shape[2])
     if not state["N2"] or state["N1"] % state["N2"]:
         raise ValueError("query heads must be a multiple of KV heads")
-    if state["cmp_k_bnsd"] is not None and state["cmp_k_bnsd"].shape[1] != state["N2"]:
+    if cmp is not None and cmp.shape[1] != state["N2"]:
         raise ValueError("ORI and CMP KV head counts must match")
     for key in ("block_num1", "block_num2", "block_size1", "block_size2", "K1", "K"):
         state[key] = None
@@ -3645,10 +3755,12 @@ def _state_from_inputs(inputs, *, promote):
         )
     else:
         ori_kv = inputs.get("ori_kv")
-        if ori_kv is None:
+        if ori_kv is None and (quant_mode != 4 or inputs.get("cmp_kv") is None):
             raise ValueError("MQSMLA grouped quantization requires ori_kv")
         payload_dtype = (
-            torch.int8 if ori_kv.dtype == torch.int8 else torch.float8_e4m3fn
+            torch.int8
+            if ori_kv is not None and ori_kv.dtype == torch.int8
+            else torch.float8_e4m3fn
         )
         _restore_kv(
             state,
