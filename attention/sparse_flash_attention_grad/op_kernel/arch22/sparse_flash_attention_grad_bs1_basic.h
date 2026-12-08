@@ -51,6 +51,14 @@ private:
                                                 GM_ADDR query_rope, GM_ADDR key_rope, GM_ADDR dq, GM_ADDR dk,
                                                 GM_ADDR dv, GM_ADDR dq_rope, GM_ADDR dk_rope, GM_ADDR workspace,
                                                 const TILING_CLASS* __restrict tilingData);
+    __aicore__ inline bool NeedsRowSynchronizedScatter(GM_ADDR actualSeqQ, GM_ADDR actualSeqKv) const;
+    __aicore__ inline void ProcessRowSynchronizedScatter(GM_ADDR query, GM_ADDR key, GM_ADDR value,
+                                                         GM_ADDR attentionOut, GM_ADDR attentionOutGrad,
+                                                         GM_ADDR softmaxMax, GM_ADDR softmaxSum, GM_ADDR topkIndices,
+                                                         GM_ADDR actualSeqQ, GM_ADDR actualSeqKv, GM_ADDR queryRope,
+                                                         GM_ADDR keyRope, GM_ADDR dq, GM_ADDR dk, GM_ADDR dv,
+                                                         GM_ADDR dqRope, GM_ADDR dkRope, GM_ADDR workspace,
+                                                         const TILING_CLASS* __restrict tilingData);
     __aicore__ inline void ProcessNonDeterministic(GM_ADDR query, GM_ADDR key, GM_ADDR value, GM_ADDR attention_out,
                                                    GM_ADDR attention_out_grad, GM_ADDR softmax_max, GM_ADDR softmax_sum,
                                                    GM_ADDR topk_indices, GM_ADDR actual_seq_qlen,
@@ -151,6 +159,7 @@ private:
     constexpr static uint32_t SCATTER_SYNC_FLAG = 6;
     constexpr static uint32_t SCATTER_CUBE_SYNC_FLAG = 7;
     constexpr static uint32_t SCATTER_VECTOR_SYNC_FLAG = 8;
+    constexpr static uint32_t SCATTER_WAVE_DONE_FLAG = 9;
     bool isLastBlockSelected = false;
     bool isLastBlockSelectedScatter = false;
 
@@ -245,6 +254,12 @@ __aicore__ inline void SelectedAttentionGradBasic<SFAGT>::Process(
     }
 
     if constexpr (IS_DETERMINISTIC) {
+        if (NeedsRowSynchronizedScatter(actual_seq_qlen, actual_seq_kvlen)) {
+            ProcessRowSynchronizedScatter(query, key, value, attention_out, attention_out_grad, softmax_max,
+                                          softmax_sum, topk_indices, actual_seq_qlen, actual_seq_kvlen, query_rope,
+                                          key_rope, dq, dk, dv, dq_rope, dk_rope, workspace, tilingData);
+            return;
+        }
         ProcessDeterministic(query, key, value, attention_out, attention_out_grad, softmax_max, softmax_sum,
                              topk_indices, actual_seq_qlen, actual_seq_kvlen, query_rope, key_rope, dq, dk, dv, dq_rope,
                              dk_rope, workspace, tilingData);
@@ -443,6 +458,131 @@ __aicore__ inline void SelectedAttentionGradBasic<SFAGT>::ProcessNonDeterministi
                         &pipeCast);
             opCast.Process();
         }
+    }
+}
+
+template <typename SFAGT>
+__aicore__ inline bool SelectedAttentionGradBasic<SFAGT>::NeedsRowSynchronizedScatter(GM_ADDR actualSeqQ,
+                                                                                      GM_ADDR actualSeqKv) const
+{
+    if constexpr (IS_BSND) {
+        return ATTEN_ENABLE && curS1 > curS2;
+    } else {
+        if (validT1 < totalS1) {
+            return true;
+        }
+        const auto q = reinterpret_cast<__gm__ const int32_t*>(actualSeqQ);
+        const auto kv = reinterpret_cast<__gm__ const int32_t*>(actualSeqKv);
+        int32_t prevQ = 0;
+        int32_t prevKv = 0;
+        for (int64_t b = 0; b < dimB; ++b) {
+            const int32_t endQ = q[b];
+            const int32_t endKv = kv[b];
+            if (endQ > prevQ && (endKv == prevKv || (ATTEN_ENABLE && endQ - prevQ > endKv - prevKv))) {
+                return true;
+            }
+            prevQ = endQ;
+            prevKv = endKv;
+        }
+        return false;
+    }
+}
+
+template <typename SFAGT>
+__aicore__ inline void SelectedAttentionGradBasic<SFAGT>::ProcessRowSynchronizedScatter(
+    GM_ADDR query, GM_ADDR key, GM_ADDR value, GM_ADDR attentionOut, GM_ADDR attentionOutGrad, GM_ADDR softmaxMax,
+    GM_ADDR softmaxSum, GM_ADDR topkIndices, GM_ADDR actualSeqQ, GM_ADDR actualSeqKv, GM_ADDR queryRope,
+    GM_ADDR keyRope, GM_ADDR dq, GM_ADDR dk, GM_ADDR dv, GM_ADDR dqRope, GM_ADDR dkRope, GM_ADDR workspace,
+    const TILING_CLASS* __restrict tilingData)
+{
+    if constexpr (!IS_BSND) {
+        totalS1 = validT1;
+    }
+    // Drain each row before publishing its scatter phase. Every launched core participates,
+    // including cores whose row is empty or out of range in the final wave.
+    int64_t task = 0;
+    if ASCEND_IS_AIC {
+        TPipe pipeCube;
+        CubeOp<SFAGT> cubeOp;
+        cubeOp.Init(query, key, value, attentionOut, attentionOutGrad, softmaxMax, softmaxSum, topkIndices, actualSeqQ,
+                    actualSeqKv, queryRope, keyRope, dq, dk, dv, workspace, tilingData, &pipeCube);
+        AllocEventID();
+        for (int64_t wave = 0; wave * usedCoreNum < totalS1; ++wave) {
+            const int64_t row = wave * usedCoreNum + cubeBlockIdx;
+            if (cubeBlockIdx < usedCoreNum && row < totalS1) {
+                scatterTaskId = wave % PING_PONG_BUFFER;
+                GetTndSeqLen(actualSeqQ, actualSeqKv, row, bIndex);
+                isLastBlockSelected = false;
+                GetActualSelCount(row, 0, actualSelectedBlockCount);
+                for (blkCntOffset = 0; blkCntOffset < actualSelectedBlockCount; blkCntOffset += selectedCountOffset) {
+                    UpdateGmOffset(task++, true);
+                    CubeCompute(cubeOp);
+                }
+                RunInfo& pending = runInfo[1 - mmPingPongIdx];
+                if (pending.valid) {
+                    CrossCoreWaitFlag<2, PIPE_MTE2>((pending.task & 1) == 0 ? CUBE_WAIT_VEC_PING : CUBE_WAIT_VEC_PONG);
+                    pending.noReload = true;
+                    cubeOp.cube345Process(pending, lastblkCntOffset, 1 - mmPingPongIdx);
+                    pending.noReload = false;
+                    pending.valid = false;
+                }
+            }
+            CrossCoreSetFlag<0, PIPE_FIX>(SCATTER_CUBE_SYNC_FLAG);
+            CrossCoreWaitFlag<0, PIPE_FIX>(SCATTER_CUBE_SYNC_FLAG);
+            CrossCoreSetFlag<2, PIPE_FIX>(SCATTER_SYNC_FLAG);
+            // Keep the notification count bounded even across consecutive empty waves.
+            CrossCoreWaitFlag<2, PIPE_MTE2>(SCATTER_WAVE_DONE_FLAG);
+        }
+        FreeEventID();
+    }
+
+    if ASCEND_IS_AIV {
+        TPipe pipeVec;
+        VecOp<SFAGT> vecOp;
+        vecOp.Init(query, key, value, attentionOut, attentionOutGrad, softmaxMax, softmaxSum, topkIndices, actualSeqQ,
+                   actualSeqKv, keyRope, dq, dk, dv, workspace, tilingData, &pipeVec);
+        SyncAll();
+        processMte2WaitV = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::V_MTE2>());
+        SET_FLAG(V, MTE2, processMte2WaitV);
+        for (int64_t wave = 0; wave * usedCoreNum < totalS1; ++wave) {
+            const int64_t begin = wave * usedCoreNum;
+            const int64_t row = begin + cubeBlockIdx;
+            scatterTaskId = wave % PING_PONG_BUFFER;
+            if (cubeBlockIdx < usedCoreNum && row < totalS1) {
+                GetTndSeqLen(actualSeqQ, actualSeqKv, row, bIndex);
+                isLastBlockSelected = false;
+                GetActualSelCount(row, 0, actualSelectedBlockCount);
+                for (blkCntOffset = 0; blkCntOffset < actualSelectedBlockCount; blkCntOffset += selectedCountOffset) {
+                    UpdateGmOffset(task++, true);
+                    VecCompute(vecOp, actualSeqQ, actualSeqKv);
+                }
+                if (actualSelectedBlockCount == 0) {
+                    UpdateGmOffset(task, false);
+                    vecOp.CleanDqRow(runInfo[mmPingPongIdx]);
+                } else {
+                    RunInfo& pending = runInfo[1 - mmPingPongIdx];
+                    const bool ping = (pending.task & 1) == 0;
+                    CrossCoreWaitFlag(ping ? VEC_WAIT_CUBE_PING : VEC_WAIT_CUBE_PONG);
+                    vecOp.Process(pending);
+                    pending.valid = false;
+                    CrossCoreSetFlag<2, PIPE_MTE3>(ping ? CUBE_WAIT_VEC_PING : CUBE_WAIT_VEC_PONG);
+                }
+            }
+            CrossCoreWaitFlag<2, PIPE_MTE2>(SCATTER_SYNC_FLAG);
+            scatterRunInfo.s1Begin = begin;
+            scatterRunInfo.s1End = Min(begin + usedCoreNum, totalS1);
+            scatterRunInfo.scatterTaskId = scatterTaskId;
+            ScatterAddByS1(vecOp, actualSeqQ, actualSeqKv);
+            CrossCoreSetFlag<2, PIPE_MTE3>(SCATTER_WAVE_DONE_FLAG);
+        }
+        WAIT_FLAG(V, MTE2, processMte2WaitV);
+        SyncAll();
+        pipeVec.Destroy();
+
+        TPipe pipeCast;
+        SparseFlashAttentionGradPost<T1, TILING_CLASS, !KV_MERGE, 3, 0, HAS_ROPE> opCast;
+        opCast.Init(dq, dk, dv, actualSeqQ, actualSeqKv, dqRope, dkRope, workspace, tilingData, &pipeCast);
+        opCast.Process();
     }
 }
 
@@ -688,9 +828,6 @@ __aicore__ inline void SelectedAttentionGradBasic<SFAGT>::ScatterAddByS1(VecOp<S
                                                                          const GM_ADDR actual_seq_qlen,
                                                                          const GM_ADDR actual_seq_kvlen)
 {
-    if (cubeBlockIdx >= usedCoreNum) {
-        return;
-    }
     if constexpr (IS_DETERMINISTIC) {
         for (int32_t t1ScatterIndex = scatterRunInfo.s1Begin; t1ScatterIndex < scatterRunInfo.s1End; t1ScatterIndex++) {
             GetTndSeqLenScatter(actual_seq_qlen, actual_seq_kvlen, t1ScatterIndex, bIndexScatterIndex);
@@ -706,6 +843,9 @@ __aicore__ inline void SelectedAttentionGradBasic<SFAGT>::ScatterAddByS1(VecOp<S
             }
         }
     } else {
+        if (cubeBlockIdx >= usedCoreNum) {
+            return;
+        }
         if (!enableOptimizedScatter) {
             vecOp.ScatterAdd(scatterRunInfo);
             return;
