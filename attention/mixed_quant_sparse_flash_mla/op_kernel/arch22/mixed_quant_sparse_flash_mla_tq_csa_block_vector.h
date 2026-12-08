@@ -1727,6 +1727,8 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::DealBmm2ResBas
 
     LocalTensor<T> mqBmm2ResultUb = tmpBuff1.Get<T>();
     mqBmm2ResultUb.SetSize(vec2ComputeSize);
+    // Finish the previous Vec2 read before reusing tmpBuff1.
+    PipeBarrier<PIPE_V>();
     DataCopy(mqBmm2ResultUb, tmpBmm2ResUb, vec2ComputeSize);
     if constexpr (SAST::int8Kv) {
         // The first KV tile can immediately copy this UB result to outUb.
