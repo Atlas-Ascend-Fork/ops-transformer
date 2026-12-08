@@ -386,7 +386,8 @@ ge::graphStatus GBSAGTiling::ProcessAttrs(gert::TilingContext* context)
         return ge::GRAPH_FAILED;
     }
     if (blockShapeArr->GetSize() != 2) {
-        OP_LOGE_WITH_INVALID_ATTR_SIZE(opName, "block_shape", std::to_string(blockShapeArr->GetSize()).c_str(), "2");
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "block_shape is",
+                                              std::to_string(blockShapeArr->GetSize()).c_str(), " , but it must be 2");
         return ge::GRAPH_FAILED;
     }
     blockShapeX_ = blockShapeArr->GetData()[0];
