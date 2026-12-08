@@ -109,7 +109,7 @@ protected:
     void SetFATilingDataInputParams(const FiaTilingInfo& fiaInfo);
     void SetFATilingDataInitOutput(const FiaTilingInfo& fiaInfo);
 
-    ge::graphStatus AdjustSinnerAndSouter(gert::TilingContext* context, const FiaTilingInfo& fiaInfo);
+    ge::graphStatus AdjustSinnerAndSouter(const gert::TilingContext* context, const FiaTilingInfo& fiaInfo);
     bool CheckPfaMergeLayout(const FiaTilingInfo& fiaInfo) const;
     bool CheckSmallHeadOptimization(const FiaTilingInfo& fiaInfo) const;
     void GetPreNextTokensLeftUp(const FiaTilingInfo& fiaInfo, int64_t actualSeqLength, int64_t actualSeqLengthKV,

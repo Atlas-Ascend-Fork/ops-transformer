@@ -20,8 +20,6 @@
 #include "quant_flash_mla_common_def.h"
 #include "quant_flash_mla_tiling_data.h"
 
-using namespace optiling;
-
 ASCENDC_TPL_ARGS_DECL(QuantFlashMla,
                       //    InOutLayoutType (8-bit)
                       //    0: InOutLayoutType_TND_TND（输入TND, 输出TND）
@@ -59,6 +57,6 @@ ASCENDC_TPL_SEL(
         ASCENDC_TPL_BOOL_SEL(HasAttenMask, false, true),
         ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_PA_BBND, KvLayoutType_PA_BNBD,
                              KvLayoutType_PA_NZ),
-        ASCENDC_TPL_BOOL_SEL(IsFd, true), ASCENDC_TPL_TILING_STRUCT_SEL(QuantFlashMlaTilingData)));
+        ASCENDC_TPL_BOOL_SEL(IsFd, true), ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashMlaTilingData)));
 
 #endif // TEMPLATE_TILING_KEY_QUANT_FLASH_MLA_H_

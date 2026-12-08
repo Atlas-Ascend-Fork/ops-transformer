@@ -952,16 +952,14 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
         // 基本块随 decode/prefill 与 vHeadDim 分级，按 vHeadDim 判档
         optiling::quant_flash_attn::qfa_tiling_util::AdjustSinnerAndSouterArch92(
             static_cast<uint32_t>(headDimV_), static_cast<int64_t>(maxSeqlenQ_), static_cast<int64_t>(maxSeqlenKv_),
-            maskMode_, static_cast<int64_t>(winLeft_), static_cast<int64_t>(winRight_),
-            optiling::quant_flash_attn::qfa_tiling_util::LAYOUT_BSND, static_cast<uint32_t>(quantMode_), isMxfp8Decode,
-            sOuterFactor, sInnerFactor);
+            static_cast<int64_t>(winLeft_), static_cast<int64_t>(winRight_), static_cast<uint32_t>(quantMode_),
+            isMxfp8Decode, sOuterFactor, sInnerFactor);
     } else {
         // 保持原有逻辑与入参不变
         optiling::quant_flash_attn::qfa_tiling_util::AdjustSinnerAndSouter(
             static_cast<uint32_t>(headDimV_), static_cast<int64_t>(maxSeqlenQ_), static_cast<int64_t>(maxSeqlenKv_),
-            maskMode_, static_cast<int64_t>(winLeft_), static_cast<int64_t>(winRight_),
-            optiling::quant_flash_attn::qfa_tiling_util::LAYOUT_BSND, static_cast<uint32_t>(quantMode_), sOuterFactor,
-            sInnerFactor);
+            static_cast<int64_t>(winLeft_), static_cast<int64_t>(winRight_), static_cast<uint32_t>(quantMode_),
+            sOuterFactor, sInnerFactor);
     }
     mBaseSize_ = sOuterFactor;
     s2BaseSize_ = sInnerFactor;

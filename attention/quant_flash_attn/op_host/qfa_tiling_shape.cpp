@@ -81,7 +81,7 @@ const std::map<QfaCompareType, QfaCompareFunc<int64_t>> QfaTilingShapeCompare::c
     {QfaCompareType::IGNORE_INPUT, CompareFuncs::IgnoreInput}};
 
 static ge::graphStatus GetLayoutAxes(std::vector<QfaAxis>& layoutAxes, const QfaLayout& layout,
-                                     const std::string& opName, const std::string& funcName)
+                                     const std::string& opName)
 {
     auto it = QFA_LAYOUT_AXIS_MAP.find(layout);
     if (it == QFA_LAYOUT_AXIS_MAP.end()) {
@@ -118,7 +118,7 @@ int64_t QfaTilingShape::GetAxisNum(const QfaAxis& axis) const
     return HasAxis(axis) ? shape_.GetDim(GetAxisIdx(axis)) : invalidDimValue_;
 }
 
-ge::graphStatus QfaTilingShape::CheckHasAxis(const QfaAxis& axis, const std::string& funcName) const
+ge::graphStatus QfaTilingShape::CheckHasAxis(const QfaAxis& axis) const
 {
     if (shape_.GetDimNum() == 0) {
         OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(opName_, name_.c_str(), "0D",
@@ -127,7 +127,7 @@ ge::graphStatus QfaTilingShape::CheckHasAxis(const QfaAxis& axis, const std::str
     }
 
     std::vector<QfaAxis> layoutAxes;
-    if (GetLayoutAxes(layoutAxes, layout_, opName_, funcName) != ge::GRAPH_SUCCESS) {
+    if (GetLayoutAxes(layoutAxes, layout_, opName_) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
 
@@ -182,8 +182,7 @@ std::string QfaTilingShapeCompare::CompareTypeToSerialSymbolString(const QfaComp
 }
 
 ge::graphStatus QfaTilingShapeCompare::GetExpectedShape(gert::Shape& shapeExpected,
-                                                        const QfaTilingShapeCompareParam& param,
-                                                        const std::string& funcName) const
+                                                        const QfaTilingShapeCompareParam& param) const
 {
     switch (layout_) {
         case QfaLayout::BSND:
@@ -246,12 +245,12 @@ ge::graphStatus QfaTilingShapeCompare::CompareShape(QfaTilingShapeCompareParam& 
                                                     const std::string& funcName) const
 {
     gert::Shape shapeExpected;
-    if (GetExpectedShape(shapeExpected, param, funcName) != ge::GRAPH_SUCCESS) {
+    if (GetExpectedShape(shapeExpected, param) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
 
     std::vector<QfaAxis> layoutAxes;
-    if (GetLayoutAxes(layoutAxes, layout_, opName_, funcName) != ge::GRAPH_SUCCESS) {
+    if (GetLayoutAxes(layoutAxes, layout_, opName_) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
 

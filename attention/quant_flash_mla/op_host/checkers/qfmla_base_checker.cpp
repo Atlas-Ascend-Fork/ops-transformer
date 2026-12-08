@@ -31,7 +31,7 @@ ge::graphStatus QfmlaBaseChecker::CheckTensorContiguous(const gert::Shape& input
     if (tensorDimNum == 0 || tensorDimNum == 1) {
         return ge::GRAPH_SUCCESS;
     }
-    uint64_t preStride = 1;
+    int64_t preStride = 1;
     for (index = tensorDimNum - 1; index >= 0; index--) {
         if (inputShape.GetDim(index) == 1) {
             continue;

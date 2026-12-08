@@ -358,7 +358,7 @@ bool FusedInferAttentionScoreTilingImpl::CheckSmallHeadOptimization(const FiaTil
     return true;
 }
 
-ge::graphStatus FusedInferAttentionScoreTilingImpl::AdjustSinnerAndSouter(gert::TilingContext* context,
+ge::graphStatus FusedInferAttentionScoreTilingImpl::AdjustSinnerAndSouter(const gert::TilingContext* context,
                                                                           const FiaTilingInfo& fiaInfo)
 {
     (void)context;

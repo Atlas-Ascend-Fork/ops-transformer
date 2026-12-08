@@ -355,7 +355,7 @@ ge::graphStatus QfaInfoParser::GetQuantMode()
 
 ge::graphStatus QfaInfoParser::GetBlockSize()
 {
-    if (keyShape_->CheckHasShapeBlockSize(__func__) != ge::GRAPH_SUCCESS) {
+    if (keyShape_->CheckHasShapeBlockSize() != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
     blockSize_ = keyShape_->GetShapeBlockSize();
@@ -387,7 +387,7 @@ ge::graphStatus QfaInfoParser::GetBatchSize()
     if (layoutQ_ == QfaLayout::TND || layoutQ_ == QfaLayout::NTD) {
         return GetCuSeqLenQSize(bSize_);
     } else {
-        if (queryShape_->CheckHasShapeB(__func__) != ge::GRAPH_SUCCESS) {
+        if (queryShape_->CheckHasShapeB() != ge::GRAPH_SUCCESS) {
             return ge::GRAPH_FAILED;
         }
         bSize_ = queryShape_->GetShapeB();
@@ -407,7 +407,7 @@ void QfaInfoParser::GetKeyTSize()
 
 ge::graphStatus QfaInfoParser::GetQkHeadDim()
 {
-    if (queryShape_->CheckHasShapeD(__func__) != ge::GRAPH_SUCCESS) {
+    if (queryShape_->CheckHasShapeD() != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
     qkHeadDim_ = static_cast<uint32_t>(queryShape_->GetShapeD());
@@ -419,7 +419,7 @@ ge::graphStatus QfaInfoParser::GetS1Size()
     if (layoutQ_ == QfaLayout::TND || layoutQ_ == QfaLayout::NTD) {
         s1Size_ = (opParamInfo_.maxSeqlenQ == nullptr) ? -1 : *opParamInfo_.maxSeqlenQ;
     } else {
-        if (queryShape_->CheckHasShapeS(__func__) != ge::GRAPH_SUCCESS) {
+        if (queryShape_->CheckHasShapeS() != ge::GRAPH_SUCCESS) {
             return ge::GRAPH_FAILED;
         }
         s1Size_ = static_cast<uint32_t>(queryShape_->GetShapeS());
@@ -454,7 +454,7 @@ ge::graphStatus QfaInfoParser::GetS2SizeForBatchContinuous()
     if (layoutKV_ == QfaLayout::TND) {
         s2Size_ = keyTSize_;
     } else {
-        if (keyShape_->CheckHasShapeS(__func__) != ge::GRAPH_SUCCESS) {
+        if (keyShape_->CheckHasShapeS() != ge::GRAPH_SUCCESS) {
             return ge::GRAPH_FAILED;
         }
         s2Size_ = keyShape_->GetShapeS();
@@ -464,7 +464,7 @@ ge::graphStatus QfaInfoParser::GetS2SizeForBatchContinuous()
 
 ge::graphStatus QfaInfoParser::GetBlockNum()
 {
-    if (keyShape_->CheckHasShapeBlockNum(__func__) != ge::GRAPH_SUCCESS) {
+    if (keyShape_->CheckHasShapeBlockNum() != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
     blockNum_ = keyShape_->GetShapeBlockNum();
@@ -499,7 +499,7 @@ ge::graphStatus QfaInfoParser::GetS2Size()
 
 ge::graphStatus QfaInfoParser::GetValueHeadDim()
 {
-    if (valueShape_->CheckHasShapeD(__func__) != ge::GRAPH_SUCCESS) {
+    if (valueShape_->CheckHasShapeD() != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
     vHeadDim_ = static_cast<uint32_t>(valueShape_->GetShapeD());
@@ -608,8 +608,8 @@ void QfaInfoParser::GenerateFeatureInfo(QfaTilingInfo& qfaInfo)
     qfaInfo.sinksFlag = sinksFlag_;
 
     qfaInfo.softmaxLseFlag = softmaxLseFlag_;
-    qfaInfo.totalLseSize =
-        (opParamInfo_.lseOut.shape == nullptr) ? 0 : opParamInfo_.lseOut.shape->GetStorageShape().GetShapeSize();
+    qfaInfo.totalLseSize = static_cast<uint64_t>(
+        (opParamInfo_.lseOut.shape == nullptr) ? 0 : opParamInfo_.lseOut.shape->GetStorageShape().GetShapeSize());
 
     qfaInfo.maxSeqQ = maxSeqQ_;
     qfaInfo.maxSeqKv = maxSeqKv_;
@@ -693,7 +693,7 @@ void QfaInfoParser::GenerateInfo(QfaTilingInfo& qfaInfo)
     qfaInfo.batchContinuousFlag = (kvStorageMode_ == KvStorageMode::BATCH_CONTINUOUS);
     qfaInfo.emptyTensorFlag = emptyTensorFlag_;
 
-    qfaInfo.totalOutputSize = opParamInfo_.attnOut.shape->GetStorageShape().GetShapeSize();
+    qfaInfo.totalOutputSize = static_cast<uint64_t>(opParamInfo_.attnOut.shape->GetStorageShape().GetShapeSize());
     qfaInfo.totalBlockNum = blockNum_;
     qfaInfo.softmaxScale = softmaxScale_;
     qfaInfo.maxBlockNumPerBatch = maxBlockNumPerBatch_;

@@ -369,8 +369,7 @@ public:
         LocalTensor<float> maxUb = this->softmaxMaxBuf_[slot];
         // sink 初值行数必须与 softmax VF / 输出实际消费的行数一致:
         //   DN : actVecMSize 即"有效行对半切", 与 sub-block 输出行数一致, 直接使用;
-        //   ND : VF 以 actMSizeAlign32/2 行为窗口, sub-block 输出行数 =
-        //        min(actMSizeAlign32/2, actMSize - vecMbaseIdx);
+        //   ND : VF 以 actMSizeAlign32/2 行为窗口, sub-block 输出行数取窗口行数与剩余有效行的较小值;
         //        不可沿用 actVecMSize(=(actMSize+1)/2), 否则 actMSize 为奇数时
         //        后半有效行保留 (0, -inf) 默认初值, sink 静默丢失。
         uint32_t sinkRows = runInfo.actVecMSize;

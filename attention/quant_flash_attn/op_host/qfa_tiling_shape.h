@@ -163,40 +163,40 @@ public:
         return invalidDimValue_;
     }
 
-    ge::graphStatus CheckHasShapeB(const std::string& funcName) const
+    ge::graphStatus CheckHasShapeB() const
     {
-        return CheckHasAxis(QfaAxis::B, funcName);
+        return CheckHasAxis(QfaAxis::B);
     }
-    ge::graphStatus CheckHasShapeS(const std::string& funcName) const
+    ge::graphStatus CheckHasShapeS() const
     {
-        return CheckHasAxis(QfaAxis::S, funcName);
+        return CheckHasAxis(QfaAxis::S);
     }
-    ge::graphStatus CheckHasShapeD(const std::string& funcName) const
+    ge::graphStatus CheckHasShapeD() const
     {
-        return CheckHasAxis(QfaAxis::D, funcName);
+        return CheckHasAxis(QfaAxis::D);
     }
-    ge::graphStatus CheckHasShapeN(const std::string& funcName) const
+    ge::graphStatus CheckHasShapeN() const
     {
-        return CheckHasAxis(QfaAxis::N, funcName);
+        return CheckHasAxis(QfaAxis::N);
     }
-    ge::graphStatus CheckHasShapeT(const std::string& funcName) const
+    ge::graphStatus CheckHasShapeT() const
     {
-        return CheckHasAxis(QfaAxis::T, funcName);
+        return CheckHasAxis(QfaAxis::T);
     }
-    ge::graphStatus CheckHasShapeBlockSize(const std::string& funcName) const
+    ge::graphStatus CheckHasShapeBlockSize() const
     {
-        return CheckHasAxis(QfaAxis::Bs, funcName);
+        return CheckHasAxis(QfaAxis::Bs);
     }
-    ge::graphStatus CheckHasShapeBlockNum(const std::string& funcName) const
+    ge::graphStatus CheckHasShapeBlockNum() const
     {
-        return CheckHasAxis(QfaAxis::Bn, funcName);
+        return CheckHasAxis(QfaAxis::Bn);
     }
 
 private:
     bool HasAxis(const QfaAxis& axis) const;
     size_t GetAxisIdx(const QfaAxis& axis) const;
     int64_t GetAxisNum(const QfaAxis& axis) const;
-    ge::graphStatus CheckHasAxis(const QfaAxis& axis, const std::string& funcName) const;
+    ge::graphStatus CheckHasAxis(const QfaAxis& axis) const;
 };
 
 class QfaTilingShapeCompare {
@@ -217,8 +217,7 @@ public:
 
     std::string CompareTypeToSerialString(const QfaCompareType compareType) const;
     std::string CompareTypeToSerialSymbolString(const QfaCompareType& compareType) const;
-    ge::graphStatus GetExpectedShape(gert::Shape& shapeExpected, const QfaTilingShapeCompareParam& param,
-                                     const std::string& funcName) const;
+    ge::graphStatus GetExpectedShape(gert::Shape& shapeExpected, const QfaTilingShapeCompareParam& param) const;
     QfaCompareType GetCompareType(const std::map<QfaAxis, QfaCompareType>& compareTypeMap, const QfaAxis& axis) const;
     ge::graphStatus GetCompareFunc(const QfaCompareType& compareType, QfaCompareFunc<int64_t>& compareFunc,
                                    const std::string& funcName) const;

@@ -101,8 +101,8 @@ void QuantFlashAttnTilingImpl::InitImplParam()
 {
     const gert::Tensor* actSeqLenQ = qfaInfo_->opParamInfo.cuSeqlensQ.tensor;
     const gert::Tensor* actSeqLenKV = qfaInfo_->opParamInfo.cuSeqlensKv.tensor;
-    uint32_t actSeqLenQDims = (actSeqLenQ != nullptr) ? actSeqLenQ->GetShapeSize() : 0;
-    uint32_t actSeqLenKVDims = (actSeqLenKV != nullptr) ? actSeqLenKV->GetShapeSize() : 0;
+    uint32_t actSeqLenQDims = (actSeqLenQ != nullptr) ? static_cast<uint32_t>(actSeqLenQ->GetShapeSize()) : 0;
+    uint32_t actSeqLenKVDims = (actSeqLenKV != nullptr) ? static_cast<uint32_t>(actSeqLenKV->GetShapeSize()) : 0;
     const gert::Tensor* actSeqLenQTensor = qfaInfo_->opParamInfo.cuSeqlensQ.tensor;
     const gert::Tensor* seqUsedQTensor = qfaInfo_->opParamInfo.sequsedQ.tensor;
     const gert::Tensor* actSeqLenKVTensor = qfaInfo_->opParamInfo.cuSeqlensKv.tensor;
@@ -141,10 +141,9 @@ void QuantFlashAttnTilingImpl::InitImplParam()
 
 void QuantFlashAttnTilingImpl::SplitPolicy()
 {
-    qfa_tiling_util::AdjustSinnerAndSouter(qfaInfo_->vHeadDim, qfaInfo_->maxSeqQ, qfaInfo_->maxSeqKv,
-                                           static_cast<int32_t>(qfaInfo_->maskMode), qfaInfo_->winLeft,
-                                           qfaInfo_->winRight, static_cast<uint32_t>(qfaInfo_->qLayout),
-                                           static_cast<uint32_t>(qfaInfo_->quantMode), sOuterFactor_, sInnerFactor_);
+    qfa_tiling_util::AdjustSinnerAndSouter(qfaInfo_->vHeadDim, qfaInfo_->maxSeqQ, qfaInfo_->maxSeqKv, qfaInfo_->winLeft,
+                                           qfaInfo_->winRight, static_cast<uint32_t>(qfaInfo_->quantMode),
+                                           sOuterFactor_, sInnerFactor_);
     CalcNumBlocks(platformInfo_.aicNum);
     flashDecodeFlag_ = true;
 }
@@ -302,8 +301,10 @@ void QuantFlashAttnTilingImpl::ComputeTilingData()
 
     if (qfaInfo_->maskMode != static_cast<int64_t>(MaskMode::NO_MASK)) {
         uint64_t maskDimNum = qfaInfo_->opParamInfo.attnMask.tensor->GetStorageShape().GetDimNum();
-        uint64_t maskS1Size = qfaInfo_->opParamInfo.attnMask.tensor->GetStorageShape().GetDim(maskDimNum - 2);
-        uint64_t maskS2Size = qfaInfo_->opParamInfo.attnMask.tensor->GetStorageShape().GetDim(maskDimNum - 1);
+        uint32_t maskS1Size =
+            static_cast<uint32_t>(qfaInfo_->opParamInfo.attnMask.tensor->GetStorageShape().GetDim(maskDimNum - 2));
+        uint32_t maskS2Size =
+            static_cast<uint32_t>(qfaInfo_->opParamInfo.attnMask.tensor->GetStorageShape().GetDim(maskDimNum - 1));
         tilingData_.baseTiling.quantFlashAttnAttenMaskParams.attenMaskS1Size = maskS1Size;
         tilingData_.baseTiling.quantFlashAttnAttenMaskParams.attenMaskS2Size = maskS2Size;
     }

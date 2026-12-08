@@ -613,7 +613,6 @@ public:
         initConstValueParams.initValue = 0;
         InitConstValue(valueL1.template ReinterpretCast<half>()[offset], initConstValueParams);
     }
-
 }; // QuantFlashAttnBlockCubeHif8
 
 template <typename INPUT_T, typename T, LayOutTypeEnum layout = LayOutTypeEnum::None,
