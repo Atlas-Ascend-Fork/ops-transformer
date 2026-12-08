@@ -135,6 +135,7 @@ public:
 
 protected:
     bool IsCapable() override;
+    bool SupportsDeterministicRope() const;
     ge::graphStatus GetPlatformInfo() override;
     ge::graphStatus GetShapeAttrsInfo() override;
     ge::graphStatus DoOpTiling() override;

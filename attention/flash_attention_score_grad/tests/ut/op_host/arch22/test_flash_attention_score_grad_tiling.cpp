@@ -934,3 +934,83 @@ TEST_F(FlashAttentionScoreGradTiling, FlashAttentionScoreGrad_tiling_mla_tnd)
     EXPECT_GT(result.tilingKey, 0U);
     EXPECT_FALSE(result.workspaceSizes.empty());
 }
+
+namespace {
+gert::TilingContextPara MakeDeterministicRopeContext(int64_t dim, int64_t sparseMode)
+{
+    using Ops::Transformer::AnyValue;
+    using Tensor = gert::TilingContextPara::TensorDescription;
+    constexpr int64_t seq = 512;
+    constexpr int64_t heads = 2;
+    constexpr int64_t ropeDim = 32;
+    static int64_t actualSeqLen[] = {seq};
+    static Ops::Transformer::OpTiling::FlashAttentionScoreGradCompileInfo compileInfo = {
+        40, 20, 196608, 524288, 65536, 65536, 131072, 201326592, 20, platform_ascendc::SocVersion::ASCEND910B};
+    const std::string socInfo = R"({"hardware_info":{
+        "CORE_NUM":20,"cube_core_cnt":20,"vector_core_cnt":40,"UB_SIZE":196608,"L1_SIZE":524288,
+        "L0A_SIZE":65536,"L0B_SIZE":65536,"L0C_SIZE":131072,"L2_SIZE":201326592,"socVersion":"Ascend910B"
+    }})";
+    const Tensor main{{{seq, heads, dim}, {seq, heads, dim}}, ge::DT_BF16, ge::FORMAT_ND};
+    const Tensor rope{{{seq, heads, ropeDim}, {seq, heads, ropeDim}}, ge::DT_BF16, ge::FORMAT_ND};
+    const Tensor stat{{{seq, heads, 8}, {seq, heads, 8}}, ge::DT_FLOAT, ge::FORMAT_ND};
+    const Tensor absent{{{}, {}}, ge::DT_BF16, ge::FORMAT_ND};
+    std::vector<Tensor> inputs{
+        main,
+        main,
+        main,
+        main,
+        absent,
+        absent,
+        absent,
+        {{{seq, seq}, {seq, seq}}, ge::DT_UINT8, ge::FORMAT_ND},
+        stat,
+        stat,
+        absent,
+        main,
+        absent,
+        {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND, true, actualSeqLen},
+        {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND, true, actualSeqLen},
+        absent,
+        absent,
+        absent,
+        absent,
+        absent,
+        absent,
+        absent,
+        rope,
+        rope,
+        absent,
+    };
+    return gert::TilingContextPara("FlashAttentionScoreGrad", inputs, {main, main, main, absent, rope, rope, absent},
+                                   {{"scale_value", AnyValue::CreateFrom<float>(0.125f)},
+                                    {"keep_prob", AnyValue::CreateFrom<float>(1.0f)},
+                                    {"pre_tockens", AnyValue::CreateFrom<int64_t>(65536)},
+                                    {"next_tockens", AnyValue::CreateFrom<int64_t>(65536)},
+                                    {"head_num", AnyValue::CreateFrom<int64_t>(heads)},
+                                    {"input_layout", AnyValue::CreateFrom<std::string>("TND")},
+                                    {"inner_precise", AnyValue::CreateFrom<int64_t>(0)},
+                                    {"sparse_mode", AnyValue::CreateFrom<int64_t>(sparseMode)},
+                                    {"pse_type", AnyValue::CreateFrom<int64_t>(1)},
+                                    {"seed", AnyValue::CreateFrom<int64_t>(0)},
+                                    {"offset", AnyValue::CreateFrom<int64_t>(0)},
+                                    {"out_dtype", AnyValue::CreateFrom<int64_t>(0)},
+                                    {"softmax_in_layout", AnyValue::CreateFrom<std::string>("")}},
+                                   &compileInfo, "Ascend910B", socInfo, 8192, 1);
+}
+} // namespace
+
+TEST_F(FlashAttentionScoreGradTiling, DeterministicRopeUsesSameAbForSingleTile)
+{
+    auto context = MakeDeterministicRopeContext(64, 0);
+    TilingInfo result;
+    ASSERT_TRUE(ExecuteTiling(context, result));
+    EXPECT_EQ(result.tilingKey, 13194273870900ULL);
+}
+
+TEST_F(FlashAttentionScoreGradTiling, DeterministicRopeSkipsBasicDet)
+{
+    auto context = MakeDeterministicRopeContext(256, 1);
+    TilingInfo result;
+    ASSERT_TRUE(ExecuteTiling(context, result));
+    EXPECT_EQ(result.tilingKey, 13194273870900ULL);
+}

@@ -298,6 +298,10 @@ bool FlashAttentionScoreGraTilingBasicDet::IsCapable()
      *
      * D256 supports BNSD under the additional conditions in IsShapeCapable().
      */
+    if (context_->GetOptionalInputShape(QUERY_ROPE) != nullptr) {
+        // BasicDet does not compute the separate RoPE gradients.
+        return false;
+    }
     auto sinkShape = context_->GetOptionalInputShape(SINK_IN);
     if (sinkShape != nullptr && sinkShape->GetStorageShape().GetDimNum() == 1) {
         OP_LOGI(context_, "FlashAttentionScoreGraTilingBasicDet does not support sink, skip this template.");

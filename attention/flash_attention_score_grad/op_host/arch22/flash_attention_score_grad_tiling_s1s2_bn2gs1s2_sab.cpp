@@ -172,6 +172,14 @@ ge::graphStatus FlashAttentionScoreGradTilingS1s2Bn2gs1s2SameAb::GetMaxWorkspace
     return ge::GRAPH_SUCCESS;
 }
 
+bool FlashAttentionScoreGradTilingS1s2Bn2gs1s2SameAb::SupportsDeterministicRope() const
+{
+    // Match the BF16 SameAB RoPE template with attention mask, no PSE and no dropout.
+    return fBaseParams.queryType == ge::DT_BF16 && fBaseParams.layoutType == INPUT_FORMAT_TND &&
+           fBaseParams.attenMaskOptional != EMPTY_TENSOR && fBaseParams.pseOptional != NORMAL_TENSOR &&
+           fBaseParams.keepProb == 1.0f;
+}
+
 bool FlashAttentionScoreGradTilingSameABDeterministic::IsCapable()
 {
     OP_LOGD(context_, "Get deterministic flag is %d", context_->GetDeterministic());
@@ -185,7 +193,7 @@ bool FlashAttentionScoreGradTilingSameABDeterministic::IsCapable()
     }
 
     if (context_->GetOptionalInputShape(QUERY_ROPE) != nullptr) {
-        return false;
+        return SupportsDeterministicRope();
     }
 
     // fp32不支持
@@ -229,8 +237,9 @@ uint64_t FlashAttentionScoreGradTilingS1s2Bn2gs1s2SameAb::GetTilingKey() const
     auto isDeterministic = 0;
     if (context_->GetDeterministic() == 1) {
         isDeterministic = 1;
-        // s小于基本块大小时，可以走回非确定性模板
-        if (fBaseParams.s1 <= fBaseParams.s1CvInner && fBaseParams.s2 <= fBaseParams.s2CvInner && fBaseParams.g == 1) {
+        // Keep deterministic reduction for RoPE even when both sequences fit in one tile.
+        if (fBaseParams.rope_d == 0 && fBaseParams.s1 <= fBaseParams.s1CvInner &&
+            fBaseParams.s2 <= fBaseParams.s2CvInner && fBaseParams.g == 1) {
             isDeterministic = 0;
         }
     }
