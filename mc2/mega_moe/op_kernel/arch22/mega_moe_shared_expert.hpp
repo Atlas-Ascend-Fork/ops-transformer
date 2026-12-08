@@ -14,6 +14,7 @@
 #include "a2_a3_copy_helpers.hpp"
 #include "catlass/arch/resource.hpp"
 #include "catlass/gemm_coord.hpp"
+#include "utils/const_args.hpp"
 #include "utils/get_tensor_addr.hpp"
 #include "utils/block_epilogue_pertoken_swiglu.hpp"
 #include "utils/block_epilogue_pertoken_row.hpp"
@@ -88,7 +89,7 @@ public:
         const uint64_t n = params.problemShape.n();
         const uint64_t k = params.problemShape.k();
         const uint64_t experts = params.sharedExpertNum;
-        constexpr uint64_t msd = std::is_same_v<ElementB, AscendC::int4b_t> ? 2U : 1U;
+        constexpr uint64_t msd = std::is_same_v<ElementB, AscendC::int4b_t> ? MSD_ROWS_PER_TOKEN : 1U;
         auto& w = workspaceInfo;
         w.ptrSharedGmmBuffer = params.ptrWorkspace + params.sharedWorkspaceOffset;
         w.ptrSharedActivation =
@@ -214,7 +215,7 @@ private:
 
         uint32_t startCoreIdx = 0U;
         const uint32_t m = params.problemShape.m();
-        constexpr uint32_t msdFactor = std::is_same_v<ElementB, AscendC::int4b_t> ? 2U : 1U;
+        constexpr uint32_t msdFactor = std::is_same_v<ElementB, AscendC::int4b_t> ? MSD_ROWS_PER_TOKEN : 1U;
         const uint32_t computeM = m * msdFactor;
         const uint32_t n = params.problemShape.n();
         const uint32_t k = params.problemShape.k();
@@ -350,7 +351,7 @@ private:
 
         uint32_t startCoreIdx = 0U;
         const uint32_t m = params.problemShape.m();
-        constexpr uint32_t msdFactor = std::is_same_v<ElementB, AscendC::int4b_t> ? 2U : 1U;
+        constexpr uint32_t msdFactor = std::is_same_v<ElementB, AscendC::int4b_t> ? MSD_ROWS_PER_TOKEN : 1U;
         const uint32_t computeM = m * msdFactor;
         const uint32_t n = params.problemShape.k();
         const uint32_t k = params.problemShape.n() / 2U;
@@ -392,7 +393,7 @@ private:
         const uint32_t m = params.problemShape.m();
         const uint32_t n = params.problemShape.n();
         const uint32_t k2 = n / 2U;
-        constexpr uint32_t msdFactor = std::is_same_v<ElementB, AscendC::int4b_t> ? 2U : 1U;
+        constexpr uint32_t msdFactor = std::is_same_v<ElementB, AscendC::int4b_t> ? MSD_ROWS_PER_TOKEN : 1U;
         BlockEpilogue1 sharedEpilogue(resource, n);
         for (uint32_t sharedIdx = 0U; sharedIdx < params.sharedExpertNum; ++sharedIdx) {
             if constexpr (std::is_same_v<ElementC, int32_t>) {
@@ -454,8 +455,9 @@ private:
                 if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
                     AscendC::GlobalTensor<float> bias;
                     bias.SetGlobalBuffer(GetTensorAddr<float>(expert, params.ptrSharedBias2));
-                    epilogue.SharedExpert(gmSharedGmmBuffer[2U * offset], gmSharedActivationScale[scaleOffset], bias,
-                                          gmSharedResult[offset], m, n, params.epilogueCoreNum);
+                    epilogue.SharedExpert(gmSharedGmmBuffer[MSD_ROWS_PER_TOKEN * offset],
+                                          gmSharedActivationScale[scaleOffset], bias, gmSharedResult[offset], m, n,
+                                          params.epilogueCoreNum);
                 } else {
                     epilogue.SharedExpert(gmSharedGmmBuffer[offset], MatrixCoord{m, n},
                                           gmSharedActivationScale[scaleOffset], gmSharedResult[offset],

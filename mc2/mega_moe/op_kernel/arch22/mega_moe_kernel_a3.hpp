@@ -1080,7 +1080,7 @@ private:
 
         uint32_t startCoreIdx = 0U;
         const uint32_t m = params.problemShape.m();
-        constexpr uint32_t msdFactor = std::is_same_v<SharedElementB, AscendC::int4b_t> ? 2U : 1U;
+        constexpr uint32_t msdFactor = std::is_same_v<SharedElementB, AscendC::int4b_t> ? MSD_ROWS_PER_TOKEN : 1U;
         const uint32_t computeM = m * msdFactor;
         const uint32_t n = params.sharedN;
         const uint32_t k = params.problemShape.k();
@@ -1230,7 +1230,7 @@ private:
 
         uint32_t startCoreIdx = 0U;
         const uint32_t m = params.problemShape.m();
-        constexpr uint32_t msdFactor = std::is_same_v<SharedElementB, AscendC::int4b_t> ? 2U : 1U;
+        constexpr uint32_t msdFactor = std::is_same_v<SharedElementB, AscendC::int4b_t> ? MSD_ROWS_PER_TOKEN : 1U;
         const uint32_t computeM = m * msdFactor;
         const uint32_t n = params.problemShape.k();
         const uint32_t k = params.sharedN / 2U;
@@ -1396,7 +1396,7 @@ private:
             }
 
             if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
-                currentM = currentM * GATE_UP_ROWS_PER_TOKEN;
+                currentM = currentM * MSD_ROWS_PER_TOKEN;
             }
 
             if (UseDecodeFastPath<BatchedDispatch>(params) && currentM == 0 &&
@@ -1411,7 +1411,7 @@ private:
                                                gmGroupOffsetA, gmGroupOffsetB, gmGroupOffsetC);
             NotifyGmm1Expert(params, blockMmad, groupIdx, syncLoopIdx, chunkIdx);
             if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
-                preCurrentmSum += currentM / GATE_UP_ROWS_PER_TOKEN;
+                preCurrentmSum += currentM / MSD_ROWS_PER_TOKEN;
             } else {
                 preCurrentmSum += currentM;
             }
@@ -1561,7 +1561,7 @@ private:
             }
 
             if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
-                currentM = currentM * GATE_UP_ROWS_PER_TOKEN;
+                currentM = currentM * MSD_ROWS_PER_TOKEN;
             }
 
             WaitForGmm2Input(params, groupIdx, lastDequantExpertNum, chunkIdx);
@@ -1575,7 +1575,7 @@ private:
                 RunGmm2Expert(params, blockScheduler, blockMmad, groupIdx, currentM, n2, k2, startCoreIdx, syncLoopIdx,
                               gmGroupOffsetA, gmGroupOffsetB, gmGroupOffsetC);
             if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
-                preCurrentmSum += currentM / GATE_UP_ROWS_PER_TOKEN;
+                preCurrentmSum += currentM / MSD_ROWS_PER_TOKEN;
             } else {
                 preCurrentmSum += currentM;
             }
@@ -2199,7 +2199,7 @@ private:
                 LayoutC layoutC{curRowNum, params.gmmOutPreRowStride};
                 int64_t gmOffsetC = layoutC.GetOffset(offsetC);
                 int64_t gmOffsetD = params.layoutD1.GetOffset(offsetC);
-                blockEpilogue1(gmC[gmOffsetC * 2], shapeC, gmPerTokenScale1[rowStartThisCore],
+                blockEpilogue1(gmC[gmOffsetC * MSD_ROWS_PER_TOKEN], shapeC, gmPerTokenScale1[rowStartThisCore],
                                reinterpret_cast<__gm__ float*>(params.ptrBias1), gmA2I4_I8[gmOffsetD], cumsumMM,
                                rowStartThisCore, gmPerTokenScale2[rowStartThisCore], params.expertPerRank, params.EP,
                                runtimeRank, params.listLen, resource, params.epilogueCoreNum, params.swigluLimit,
@@ -2321,7 +2321,7 @@ private:
         const uint32_t m = params.problemShape.m();
         const uint32_t n = params.sharedN;
         const uint32_t k2 = n / 2U;
-        constexpr uint32_t msdFactor = kSharedIsW4A8 ? 2U : 1U;
+        constexpr uint32_t msdFactor = kSharedIsW4A8 ? MSD_ROWS_PER_TOKEN : 1U;
         SharedEpilogue1 sharedEpilogue(resource, n);
         for (uint32_t sharedIdx = 0U; sharedIdx < params.sharedExpertNum; ++sharedIdx) {
             if constexpr (std::is_same_v<SharedElementC, int32_t>) {
@@ -2405,7 +2405,7 @@ private:
         if constexpr (kSharedIsQuant && !SharedGmm2Bf16_) {
             const uint32_t m = params.problemShape.m();
             const uint32_t n = params.problemShape.k();
-            constexpr uint32_t msdFactor = kSharedIsW4A8 ? 2U : 1U;
+            constexpr uint32_t msdFactor = kSharedIsW4A8 ? MSD_ROWS_PER_TOKEN : 1U;
             if constexpr (kSharedIsW4A8) {
                 RunSharedW4A8Output(params, m, n, msdFactor);
             } else {
@@ -2955,7 +2955,8 @@ private:
             GemmCoord realTileShape{actualm, actualBlockShape.n(), 1};
             if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
                 blockEpilogue(gmC2, gmPerTokenScale2, reinterpret_cast<__gm__ float*>(params.ptrBias2), realTileCoord,
-                              realTileShape, groupIdx, preSrcExpertSum * 2, preSumBeforeRank, params.listLen);
+                              realTileShape, groupIdx, preSrcExpertSum * MSD_ROWS_PER_TOKEN, preSumBeforeRank,
+                              params.listLen);
             } else if constexpr (std::is_same_v<ElementB, int8_t>) {
                 blockEpilogue(gmC2, gmPerTokenScale2, realTileCoord, realTileShape, groupIdx, preSrcExpertSum,
                               preSumBeforeRank);
@@ -2977,7 +2978,7 @@ private:
         }
 
         if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
-            currentExpertM = currentExpertM * GATE_UP_ROWS_PER_TOKEN;
+            currentExpertM = currentExpertM * MSD_ROWS_PER_TOKEN;
         }
         return currentExpertM;
     }
@@ -3019,7 +3020,7 @@ private:
             }
 
             if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
-                preSrcExpertSum += currentExpertM / GATE_UP_ROWS_PER_TOKEN;
+                preSrcExpertSum += currentExpertM / MSD_ROWS_PER_TOKEN;
             } else {
                 preSrcExpertSum += currentExpertM;
             }
@@ -3136,7 +3137,7 @@ private:
         void LayoutSharedBuffers(Params const& params)
         {
             ptrSharedGmmBuffer = params.ptrWorkspace + params.sharedWorkspaceOffset;
-            constexpr uint64_t sharedMsdFactor = kSharedIsW4A8 ? 2UL : 1UL;
+            constexpr uint64_t sharedMsdFactor = kSharedIsW4A8 ? MSD_ROWS_PER_TOKEN : 1UL;
             const uint32_t sharedRowStride =
                 params.sharedN > params.problemShape.k() ? params.sharedN : params.problemShape.k();
             const uint64_t sharedGmmElementCount = static_cast<uint64_t>(params.sharedExpertNum) *

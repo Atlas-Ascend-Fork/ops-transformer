@@ -20,6 +20,7 @@
 #include "catlass/matrix_coord.hpp"
 #include "catlass/layout/layout.hpp"
 #include "catlass/detail/callback.hpp"
+#include "const_args.hpp"
 #include "gated_activation.hpp"
 #include "swiglu_epilogue_common.hpp"
 #include "get_tensor_addr.hpp"
@@ -67,18 +68,12 @@ public:
     static constexpr uint32_t C_TILES_PER_STAGE = 4;
     // 每 stage 的权重辅助缓冲份数
     static constexpr uint32_t WEIGHT_AUX_COUNT = 2;
-    // int4 每字节元素数
-    static constexpr uint32_t INT4_PER_BYTE = 2;
-    // 半字节掩码的 int16 元素数
-    static constexpr uint32_t NIBBLE_MASK_LEN = 128;
     // 权重辅助缓冲步长（float 计）
     static constexpr uint32_t BATCH_AUX_STRIDE = 512;
     // 归约 scratch 的额外元素数
     static constexpr uint32_t BATCH_REDUCE_SCRATCH = 64;
     // 八行批处理的 tile 长度
     static constexpr uint32_t BATCH_TILE_LENGTH = 4096;
-    // int4 有符号取值偏置
-    static constexpr int32_t INT4_SIGNED_BIAS = 8;
 
     using ElementC = typename CType_::Element;
     using LayoutC = typename CType_::Layout;
@@ -93,8 +88,9 @@ public:
                   "The scale input batch must be block aligned");
     static constexpr uint32_t SCALE_INPUT_BYTES = SCALE_INPUT_COUNT * sizeof(float);
     static constexpr size_t BUFFER_SIZE =
-        UB_STAGES * (4 * TILE_LENGTH * sizeof(ElementC) + 2 * TILE_LENGTH * sizeof(float) + TILE_LENGTH) +
-        3 * TILE_LENGTH * sizeof(float) + TILE_LENGTH * sizeof(ElementD) + 128 * sizeof(int16_t) +
+        UB_STAGES * (C_TILES_PER_STAGE * TILE_LENGTH * sizeof(ElementC) +
+                     WEIGHT_AUX_COUNT * TILE_LENGTH * sizeof(float) + 2 * (TILE_LENGTH / INT4_NUM_PER_BYTE)) +
+        3 * TILE_LENGTH * sizeof(float) + TILE_LENGTH * sizeof(ElementD) + INT4_MASK_BYTES_PER_REPEAT +
         SCALE_BUFFER_COUNT * SCALE_BUFFER_BYTES + ROW_MAX_BYTES + SCALE_INPUT_BYTES;
     static_assert(TILE_LENGTH % 256 == 0, "The W4A8 activation tile must be aligned to 256 elements");
     static_assert(UB_STAGES >= 2, "The pipelined W4A8 activation epilogue requires double buffering");
@@ -152,9 +148,9 @@ public:
             ubWeightAuxList[i] = resource.ubBuf.template GetBufferByByte<float>(ubOffset);
             ubOffset += WEIGHT_AUX_COUNT * TILE_LENGTH * sizeof(float);
             xHighI4TensorList[i] = resource.ubBuf.template GetBufferByByte<int4b_t>(ubOffset);
-            ubOffset += TILE_LENGTH / INT4_PER_BYTE;
+            ubOffset += TILE_LENGTH / INT4_NUM_PER_BYTE;
             xLowI4TensorList[i] = resource.ubBuf.template GetBufferByByte<int4b_t>(ubOffset);
-            ubOffset += TILE_LENGTH / INT4_PER_BYTE;
+            ubOffset += TILE_LENGTH / INT4_NUM_PER_BYTE;
 
             eventUbCVMTE2List[i] = eventVMTE2++;
             eventUbCMTE2VList[i] = eventMTE2V++;
@@ -179,7 +175,7 @@ public:
         ubD = resource.ubBuf.template GetBufferByByte<ElementD>(ubOffset);
         ubOffset += TILE_LENGTH * sizeof(ElementD);
         xLowI16Tensor = resource.ubBuf.template GetBufferByByte<int16_t>(ubOffset);
-        ubOffset += NIBBLE_MASK_LEN * sizeof(int16_t);
+        ubOffset += INT4_MASK_BYTES_PER_REPEAT;
         for (uint32_t i = 0; i < SCALE_BUFFER_COUNT; ++i) {
             ubPerTokenScaleOutputList[i] = resource.ubBuf.template GetBufferByByte<float>(ubOffset);
             ubOffset += SCALE_BUFFER_BYTES;
@@ -304,12 +300,12 @@ public:
         uint32_t scaleBatchStart = loopStartIdx;
         uint32_t scaleBatchCount = 0;
         uint32_t scaleBatchIndex = 0;
-        Duplicate(xLowI16Tensor, static_cast<int16_t>(0x0F0F), NIBBLE_MASK_LEN);
+        Duplicate(xLowI16Tensor, INT4_LOW_NIBBLE_MASK, INT4_MASK_ELEMENT_NUM);
         PipeBarrier<PIPE_V>();
 
         constexpr float DEFAULT_MUL_SCALE = 16.0f;
         for (uint32_t loopIdx = loopStartIdx; loopIdx < loopStartIdx + tasksForIdx; ++loopIdx) {
-            auto gmTileC = gmC[loopIdx * gmmOutPreRowStride * 2];
+            auto gmTileC = gmC[loopIdx * gmmOutPreRowStride * MSD_ROWS_PER_TOKEN];
             auto gmTileD = gmD[loopIdx * branchLength];
             uint32_t weightAuxOffset;
             auto weightAux = GetExpertWeightAux(cumsumMM, MOffset + loopIdx, expertPerRank, EP, listLen, gmWeightAux,
@@ -370,8 +366,8 @@ public:
             return;
         }
         if constexpr (EnableBatched_) {
-            if ((branchLength == 512 || branchLength == 640)) {
-                if (branchLength == 512 && this->eightRowsEnabled_ && !this->eightRowConfigured_) {
+            if (branchLength == REDUCE_BATCH_WIDTH || branchLength == FOUR_ROW_BATCH_WIDTH) {
+                if (branchLength == REDUCE_BATCH_WIDTH && this->eightRowsEnabled_ && !this->eightRowConfigured_) {
                     ConfigureEightRows(resource);
                 }
                 RunFourRows(gmC, gmPerTokenScale1, gmWeightAux, gmD, cumsumMM, MOffset, gmPerTokenScale2, expertPerRank,
@@ -398,12 +394,12 @@ public:
         uint32_t scaleBatchStart = loopStartIdx;
         uint32_t scaleBatchCount = 0;
         uint32_t scaleBatchIndex = 0;
-        Duplicate(xLowI16Tensor, static_cast<int16_t>(0x0F0F), NIBBLE_MASK_LEN);
+        Duplicate(xLowI16Tensor, INT4_LOW_NIBBLE_MASK, INT4_MASK_ELEMENT_NUM);
         PipeBarrier<PIPE_V>();
 
         constexpr float DEFAULT_MUL_SCALE = 16.0f;
         for (uint32_t loopIdx = loopStartIdx; loopIdx < loopStartIdx + tasksForIdx; ++loopIdx) {
-            auto gmTileC = gmC[loopIdx * gmmOutPreRowStride * 2];
+            auto gmTileC = gmC[loopIdx * gmmOutPreRowStride * MSD_ROWS_PER_TOKEN];
             auto gmTileD = gmD[loopIdx * branchLength];
             ElementPerTokenScale perTokenScale =
                 ::Catlass::Epilogue::Block::detail::ReadSwigluInputScale<SCALE_INPUT_COUNT>(
@@ -461,6 +457,16 @@ public:
     }
 
 private:
+    static constexpr uint32_t FOUR_ROW_BATCH_WIDTH = 640;
+    static constexpr uint32_t FOUR_ROW_BATCH_ROWS = 4;
+    static constexpr uint32_t EIGHT_ROW_BATCH_ROWS = 8;
+    static constexpr int32_t REDUCE_BATCH_WIDTH = 512;
+    static constexpr int32_t REDUCE_CHUNK_ELEMENTS = 64;
+    static constexpr int32_t REDUCE_PARTIALS_PER_ROW = REDUCE_BATCH_WIDTH / REDUCE_CHUNK_ELEMENTS;
+    static constexpr uint32_t REDUCE_RESULT_STRIDE = BYTE_PER_BLK / sizeof(float);
+    static constexpr int32_t REDUCE_CHUNK_STRIDE = REDUCE_CHUNK_ELEMENTS / REDUCE_RESULT_STRIDE;
+    static constexpr uint32_t REDUCE_SCRATCH_OFFSET = EIGHT_ROW_BATCH_ROWS * REDUCE_RESULT_STRIDE;
+
     CATLASS_DEVICE
     bool GetTaskRange(uint32_t blockM, uint32_t epilogueCoreNum, uint32_t& loopStartIdx, uint32_t& tasksForIdx)
     {
@@ -586,35 +592,41 @@ private:
     CATLASS_DEVICE
     void ConfigureEightRows(Arch::Resource<ArchTag> const& resource)
     {
-        static constexpr uint32_t BATCH = 4096;
+        static constexpr size_t C_TILE_BYTES = C_TILES_PER_STAGE * BATCH_TILE_LENGTH * sizeof(ElementC);
+        static constexpr size_t WEIGHT_AUX_BYTES = WEIGHT_AUX_COUNT * BATCH_AUX_STRIDE * sizeof(float);
+        static constexpr size_t PACKED_TILE_BYTES = BATCH_TILE_LENGTH / INT4_NUM_PER_BYTE;
+        static constexpr size_t FP32_TILE_BYTES = BATCH_TILE_LENGTH * sizeof(float);
+        static constexpr size_t UP_TILE_BYTES = FP32_TILE_BYTES + BATCH_REDUCE_SCRATCH * sizeof(float);
+        static constexpr size_t D_TILE_BYTES = BATCH_TILE_LENGTH * sizeof(ElementD);
         static constexpr size_t EIGHT_BUFFER_BYTES =
-            UB_STAGES * (4 * BATCH * sizeof(ElementC) + 2 * 512 * sizeof(float) + BATCH) +
-            (3 * BATCH + 64) * sizeof(float) + BATCH * sizeof(ElementD) + 128 * sizeof(int16_t) +
+            UB_STAGES * (C_TILE_BYTES + WEIGHT_AUX_BYTES + PACKED_TILE_BYTES + PACKED_TILE_BYTES) + FP32_TILE_BYTES +
+            UP_TILE_BYTES + FP32_TILE_BYTES + D_TILE_BYTES + INT4_MASK_BYTES_PER_REPEAT +
             SCALE_BUFFER_COUNT * SCALE_BUFFER_BYTES + ROW_MAX_BYTES + SCALE_INPUT_BYTES;
+        static_assert(REDUCE_BATCH_WIDTH <= BATCH_AUX_STRIDE, "Eight-row auxiliary weights exceed their UB stride");
         static_assert(EIGHT_BUFFER_BYTES + Activation::MIN_SHARED_TMP_BYTES <= ArchTag::UB_SIZE,
                       "Eight-row double buffers exceed UB");
         size_t offset = 0;
         for (uint32_t stage = 0; stage < UB_STAGES; ++stage) {
             ubCList[stage] = resource.ubBuf.template GetBufferByByte<ElementC>(offset);
-            offset += C_TILES_PER_STAGE * BATCH * sizeof(ElementC);
+            offset += C_TILE_BYTES;
             ubWeightAuxList[stage] = resource.ubBuf.template GetBufferByByte<float>(offset);
-            offset += WEIGHT_AUX_COUNT * BATCH_AUX_STRIDE * sizeof(float);
+            offset += WEIGHT_AUX_BYTES;
             xHighI4TensorList[stage] = resource.ubBuf.template GetBufferByByte<int4b_t>(offset);
-            offset += BATCH / INT4_PER_BYTE;
+            offset += PACKED_TILE_BYTES;
             xLowI4TensorList[stage] = resource.ubBuf.template GetBufferByByte<int4b_t>(offset);
-            offset += BATCH / INT4_PER_BYTE;
+            offset += PACKED_TILE_BYTES;
             this->auxCacheValid_[stage] = false;
         }
         ubGateFp32 = resource.ubBuf.template GetBufferByByte<float>(offset);
-        offset += BATCH * sizeof(float);
+        offset += FP32_TILE_BYTES;
         ubUpFp32 = resource.ubBuf.template GetBufferByByte<float>(offset);
-        offset += (BATCH + BATCH_REDUCE_SCRATCH) * sizeof(float);
+        offset += UP_TILE_BYTES;
         ubActivation = resource.ubBuf.template GetBufferByByte<float>(offset);
-        offset += BATCH * sizeof(float);
+        offset += FP32_TILE_BYTES;
         ubD = resource.ubBuf.template GetBufferByByte<ElementD>(offset);
-        offset += BATCH * sizeof(ElementD);
+        offset += D_TILE_BYTES;
         xLowI16Tensor = resource.ubBuf.template GetBufferByByte<int16_t>(offset);
-        offset += NIBBLE_MASK_LEN * sizeof(int16_t);
+        offset += INT4_MASK_BYTES_PER_REPEAT;
         for (uint32_t stage = 0; stage < SCALE_BUFFER_COUNT; ++stage) {
             ubPerTokenScaleOutputList[stage] = resource.ubBuf.template GetBufferByByte<float>(offset);
             offset += SCALE_BUFFER_BYTES;
@@ -624,9 +636,9 @@ private:
         ubPerTokenScaleInput = resource.ubBuf.template GetBufferByByte<float>(offset);
         offset += SCALE_INPUT_BYTES;
         sharedTmpBuffer = resource.ubBuf.template GetBufferByByte<uint8_t>(offset);
-        Duplicate(xLowI16Tensor, static_cast<int16_t>(0x0F0F), NIBBLE_MASK_LEN);
+        Duplicate(xLowI16Tensor, INT4_LOW_NIBBLE_MASK, INT4_MASK_ELEMENT_NUM);
         AscendC::PipeBarrier<PIPE_V>();
-        this->batchTileLength_ = BATCH;
+        this->batchTileLength_ = BATCH_TILE_LENGTH;
         this->batchAuxStride_ = BATCH_AUX_STRIDE;
         this->eightRowConfigured_ = true;
     }
@@ -680,8 +692,9 @@ private:
     {
         const uint32_t group = GetGroupIndex(sums, offset + row, epr, ep);
         uint32_t rows = 1;
-        while (rows < (this->batchTileLength_ == BATCH_TILE_LENGTH ? 8u : 4u) && row + rows < end &&
-               GetGroupIndex(sums, offset + row + rows, epr, ep) == group)
+        const uint32_t maxRows =
+            this->batchTileLength_ == BATCH_TILE_LENGTH ? EIGHT_ROW_BATCH_ROWS : FOUR_ROW_BATCH_ROWS;
+        while (rows < maxRows && row + rows < end && GetGroupIndex(sums, offset + row + rows, epr, ep) == group)
             ++rows;
         return rows;
     }
@@ -700,9 +713,9 @@ private:
                             this->auxCacheGroup_[stage] == group && this->auxCacheWidth_[stage] == width;
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(eventUbCVMTE2List[stage]);
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(eventUbWAVMTE2List[stage]);
-        const uint64_t source = static_cast<uint64_t>(row) * stride * 2;
+        const uint64_t source = static_cast<uint64_t>(row) * stride * MSD_ROWS_PER_TOKEN;
         LayoutC ubLayout{rows, width};
-        LayoutC gmLayout{rows, width, stride * 2};
+        LayoutC gmLayout{rows, width, stride * MSD_ROWS_PER_TOKEN};
         copyGmToUbC(ubCList[stage], input[source], ubLayout, gmLayout);
         copyGmToUbC(ubCList[stage][this->batchTileLength_], input[source + width], ubLayout, gmLayout);
         copyGmToUbC(ubCList[stage][2 * this->batchTileLength_], input[source + stride], ubLayout, gmLayout);
@@ -725,20 +738,31 @@ private:
     void ReduceFourRowAbsMax(uint32_t rows, uint32_t width)
     {
         // One Abs over the batch, with an independent aligned result and scratch per row.
-        static_assert(64 + 8 * 512 <= 4096 + 64, "Eight-row reduction scratch bound");
+        constexpr uint32_t EIGHT_ROW_REDUCE_ELEMENTS = EIGHT_ROW_BATCH_ROWS * REDUCE_BATCH_WIDTH;
+        static_assert(REDUCE_BATCH_WIDTH == REDUCE_CHUNK_ELEMENTS * REDUCE_RESULT_STRIDE,
+                      "One UB block must hold all partial maxima for one token");
+        static_assert(REDUCE_CHUNK_ELEMENTS % REDUCE_RESULT_STRIDE == 0,
+                      "Each partial reduction must start on a UB block boundary");
+        static_assert(EIGHT_ROW_REDUCE_ELEMENTS <= BATCH_TILE_LENGTH, "Eight-row reduction input tile bound");
+        static_assert(REDUCE_SCRATCH_OFFSET + EIGHT_ROW_REDUCE_ELEMENTS <= BATCH_TILE_LENGTH + BATCH_REDUCE_SCRATCH,
+                      "Eight-row reduction scratch bound");
+        static_assert(REDUCE_SCRATCH_OFFSET + FOUR_ROW_BATCH_ROWS * FOUR_ROW_BATCH_WIDTH <= TILE_LENGTH,
+                      "Four-row reduction scratch bound");
         AscendC::Abs(ubGateFp32, ubActivation, rows * width);
         AscendC::PipeBarrier<PIPE_V>();
-        if (width == 512) {
+        if (width == REDUCE_BATCH_WIDTH) {
             // Eight 64-element partial maxima per token, then one maximum per token.
-            AscendC::WholeReduceMax(ubUpFp32[64], ubGateFp32, 64, rows * 8, 1, 1, 8,
+            AscendC::WholeReduceMax(ubUpFp32[REDUCE_SCRATCH_OFFSET], ubGateFp32, REDUCE_CHUNK_ELEMENTS,
+                                    rows * REDUCE_PARTIALS_PER_ROW, 1, 1, REDUCE_CHUNK_STRIDE,
                                     AscendC::ReduceOrder::ORDER_ONLY_VALUE);
             AscendC::PipeBarrier<PIPE_V>();
-            AscendC::WholeReduceMax(ubUpFp32, ubUpFp32[64], 8, rows, 1, 1, 1, AscendC::ReduceOrder::ORDER_ONLY_VALUE);
+            AscendC::WholeReduceMax(ubUpFp32, ubUpFp32[REDUCE_SCRATCH_OFFSET], REDUCE_PARTIALS_PER_ROW, rows, 1, 1, 1,
+                                    AscendC::ReduceOrder::ORDER_ONLY_VALUE);
             AscendC::PipeBarrier<PIPE_V>();
         } else {
             for (uint32_t j = 0; j < rows; ++j) {
-                AscendC::ReduceMax<float>(ubUpFp32[j * 8], ubGateFp32[j * width], ubUpFp32[64 + j * width], width,
-                                          false);
+                AscendC::ReduceMax<float>(ubUpFp32[j * REDUCE_RESULT_STRIDE], ubGateFp32[j * width],
+                                          ubUpFp32[REDUCE_SCRATCH_OFFSET + j * width], width, false);
             }
         }
         AscendC::SetFlag<AscendC::HardEvent::V_S>(0);
@@ -751,7 +775,7 @@ private:
                                    float* quantMultipliers)
     {
         for (uint32_t j = 0; j < rows; ++j) {
-            const float maximum = ubUpFp32.GetValue(width == 512 ? j : j * 8);
+            const float maximum = ubUpFp32.GetValue(width == REDUCE_BATCH_WIDTH ? j : j * REDUCE_RESULT_STRIDE);
             const uint32_t scaleStage = scaleIndex % SCALE_BUFFER_COUNT;
             if (scaleCount == 0 && scaleIndex >= SCALE_BUFFER_COUNT) {
                 WaitScaleBuffer(scaleStage);
@@ -780,7 +804,7 @@ private:
         uint32_t rows = FourRowCount(sums, offset, row, end, epr, ep);
         LoadFourRows(input, aux, GetGroupIndex(sums, offset + row, epr, ep), listLen, row, rows, width, stride, stage);
         uint32_t scaleStart = first, scaleCount = 0, scaleIndex = 0;
-        Duplicate(xLowI16Tensor, static_cast<int16_t>(0x0F0F), NIBBLE_MASK_LEN);
+        Duplicate(xLowI16Tensor, INT4_LOW_NIBBLE_MASK, INT4_MASK_ELEMENT_NUM);
         PipeBarrier<PIPE_V>();
         while (row < end) {
             float scales[8];
@@ -818,30 +842,30 @@ private:
         auto ubQuantF16 = ubGateFp32.template ReinterpretCast<half>();
         auto xLowHalfTensor = ubUpFp32.template ReinterpretCast<half>();
         auto xLowHalfTensor2 = xLowHalfTensor[this->batchTileLength_];
-        uint32_t lenVk = (tileLength / INT4_PER_BYTE) / NIBBLE_MASK_LEN;
-        uint32_t lastLenVk = (tileLength % (INT4_PER_BYTE * NIBBLE_MASK_LEN)) / INT4_PER_BYTE;
+        uint32_t lenVk = tileLength / INT4_MASK_BYTES_PER_REPEAT;
+        uint32_t lastLenVk = (tileLength % INT4_MASK_BYTES_PER_REPEAT) / INT4_MASK_ELEMENT_BYTES;
         // A 128-element activation tail has no full 256-element group.
         // Avoid issuing a vector instruction with a zero repeat count.
         if (lenVk > 0) {
             And(xLowHalfTensor.template ReinterpretCast<int16_t>(), ubD.template ReinterpretCast<int16_t>(),
-                xLowI16Tensor, NIBBLE_MASK_LEN, lenVk, {1, 1, 1, 8, 8, 0});
+                xLowI16Tensor, INT4_MASK_ELEMENT_NUM, lenVk, {1, 1, 1, 8, 8, 0});
         }
         if (lastLenVk > 0) {
-            And(xLowHalfTensor[lenVk * NIBBLE_MASK_LEN].template ReinterpretCast<int16_t>(),
-                ubD[lenVk * INT4_PER_BYTE * NIBBLE_MASK_LEN].template ReinterpretCast<int16_t>(), xLowI16Tensor,
-                lastLenVk, 1, {1, 1, 1, 8, 8, 0});
+            And(xLowHalfTensor[lenVk * INT4_MASK_ELEMENT_NUM].template ReinterpretCast<int16_t>(),
+                ubD[lenVk * INT4_MASK_BYTES_PER_REPEAT].template ReinterpretCast<int16_t>(), xLowI16Tensor, lastLenVk,
+                1, {1, 1, 1, 8, 8, 0});
         }
         PipeBarrier<PIPE_V>();
         Cast(xLowHalfTensor2, xLowHalfTensor.template ReinterpretCast<int8_t>(), AscendC::RoundMode::CAST_NONE,
              tileLength);
         PipeBarrier<PIPE_V>();
-        Adds(ubQuantF16, xLowHalfTensor2, static_cast<half>(-INT4_SIGNED_BIAS), tileLength);
+        Adds(ubQuantF16, xLowHalfTensor2, static_cast<half>(INT4_LOW_NIBBLE_BIAS), tileLength);
         PipeBarrier<PIPE_V>();
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(eventxLowMTE3VList[stageId]);
         Cast(xLowI4Tensor, ubQuantF16, AscendC::RoundMode::CAST_NONE, tileLength);
         AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(eventxLowVMTE3List[stageId]);
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(eventxLowVMTE3List[stageId]);
-        DataCopyPad(gmTileD[width / 2], xLowI4Tensor.template ReinterpretCast<int8_t>(), outputCopy);
+        DataCopyPad(gmTileD[width / INT4_NUM_PER_BYTE], xLowI4Tensor.template ReinterpretCast<int8_t>(), outputCopy);
         AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(eventxLowMTE3VList[stageId]);
     }
 
@@ -867,13 +891,14 @@ private:
         auto& xHighI4Tensor = xHighI4TensorList[stageId];
         Cast(ubQuantF16, ubD, AscendC::RoundMode::CAST_NONE, tileLength);
         PipeBarrier<PIPE_V>();
-        Muls(ubQuantF16, ubQuantF16, static_cast<half>(0.0625f), tileLength);
+        Muls(ubQuantF16, ubQuantF16, static_cast<half>(INT4_HIGH_NIBBLE_SCALE), tileLength);
         PipeBarrier<PIPE_V>();
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(eventxHighMTE3VList[stageId]);
         Cast(xHighI4Tensor, ubQuantF16, AscendC::RoundMode::CAST_FLOOR, tileLength);
         AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(eventxHighVMTE3List[stageId]);
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(eventxHighVMTE3List[stageId]);
-        DataCopyExtParams outputCopy{static_cast<uint16_t>(rows), width / 2, 0, width / 2, 0};
+        const uint32_t packedRowBytes = width / INT4_NUM_PER_BYTE;
+        DataCopyExtParams outputCopy{static_cast<uint16_t>(rows), packedRowBytes, 0, packedRowBytes, 0};
         DataCopyPad(gmTileD, xHighI4Tensor.template ReinterpretCast<int8_t>(), outputCopy);
         AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(eventxHighMTE3VList[stageId]);
 
@@ -900,41 +925,41 @@ private:
         auto& xLowI4Tensor = xLowI4TensorList[stageId];
         Cast(ubQuantF16, ubD, AscendC::RoundMode::CAST_NONE, tileLength);
         PipeBarrier<PIPE_V>();
-        Muls(ubQuantF16, ubQuantF16, static_cast<half>(0.0625f), tileLength);
+        Muls(ubQuantF16, ubQuantF16, static_cast<half>(INT4_HIGH_NIBBLE_SCALE), tileLength);
         PipeBarrier<PIPE_V>();
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(eventxHighMTE3VList[stageId]);
         Cast(xHighI4Tensor, ubQuantF16, AscendC::RoundMode::CAST_FLOOR, tileLength);
         AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(eventxHighVMTE3List[stageId]);
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(eventxHighVMTE3List[stageId]);
-        DataCopy(gmTileD[tileOffset / INT4_PER_BYTE], xHighI4Tensor.template ReinterpretCast<int8_t>(),
-                 tileLength / INT4_PER_BYTE);
+        DataCopy(gmTileD[tileOffset / INT4_NUM_PER_BYTE], xHighI4Tensor.template ReinterpretCast<int8_t>(),
+                 tileLength / INT4_NUM_PER_BYTE);
         AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(eventxHighMTE3VList[stageId]);
 
         auto xLowHalfTensor = ubActivation.template ReinterpretCast<half>();
         auto xLowHalfTensor2 = xLowHalfTensor[TILE_LENGTH];
-        uint32_t lenVk = (tileLength / INT4_PER_BYTE) / NIBBLE_MASK_LEN;
-        uint32_t lastLenVk = (tileLength % (INT4_PER_BYTE * NIBBLE_MASK_LEN)) / INT4_PER_BYTE;
+        uint32_t lenVk = tileLength / INT4_MASK_BYTES_PER_REPEAT;
+        uint32_t lastLenVk = (tileLength % INT4_MASK_BYTES_PER_REPEAT) / INT4_MASK_ELEMENT_BYTES;
         if (lenVk > 0) {
             And(xLowHalfTensor.template ReinterpretCast<int16_t>(), ubD.template ReinterpretCast<int16_t>(),
-                xLowI16Tensor, NIBBLE_MASK_LEN, lenVk, {1, 1, 1, 8, 8, 0});
+                xLowI16Tensor, INT4_MASK_ELEMENT_NUM, lenVk, {1, 1, 1, 8, 8, 0});
         }
         if (lastLenVk > 0) {
-            And(xLowHalfTensor[lenVk * NIBBLE_MASK_LEN].template ReinterpretCast<int16_t>(),
-                ubD[lenVk * INT4_PER_BYTE * NIBBLE_MASK_LEN].template ReinterpretCast<int16_t>(), xLowI16Tensor,
-                lastLenVk, 1, {1, 1, 1, 8, 8, 0});
+            And(xLowHalfTensor[lenVk * INT4_MASK_ELEMENT_NUM].template ReinterpretCast<int16_t>(),
+                ubD[lenVk * INT4_MASK_BYTES_PER_REPEAT].template ReinterpretCast<int16_t>(), xLowI16Tensor, lastLenVk,
+                1, {1, 1, 1, 8, 8, 0});
         }
         PipeBarrier<PIPE_V>();
         Cast(xLowHalfTensor2, xLowHalfTensor.template ReinterpretCast<int8_t>(), AscendC::RoundMode::CAST_NONE,
              tileLength);
         PipeBarrier<PIPE_V>();
-        Adds(ubQuantF16, xLowHalfTensor2, static_cast<half>(-INT4_SIGNED_BIAS), tileLength);
+        Adds(ubQuantF16, xLowHalfTensor2, static_cast<half>(INT4_LOW_NIBBLE_BIAS), tileLength);
         PipeBarrier<PIPE_V>();
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(eventxLowMTE3VList[stageId]);
         Cast(xLowI4Tensor, ubQuantF16, AscendC::RoundMode::CAST_NONE, tileLength);
         AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(eventxLowVMTE3List[stageId]);
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(eventxLowVMTE3List[stageId]);
-        DataCopy(gmTileD[branchLength / INT4_PER_BYTE + tileOffset / INT4_PER_BYTE],
-                 xLowI4Tensor.template ReinterpretCast<int8_t>(), tileLength / INT4_PER_BYTE);
+        DataCopy(gmTileD[branchLength / INT4_NUM_PER_BYTE + tileOffset / INT4_NUM_PER_BYTE],
+                 xLowI4Tensor.template ReinterpretCast<int8_t>(), tileLength / INT4_NUM_PER_BYTE);
         AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(eventxLowMTE3VList[stageId]);
     }
 

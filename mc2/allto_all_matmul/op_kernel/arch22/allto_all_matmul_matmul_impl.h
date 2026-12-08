@@ -15,6 +15,9 @@
 
 namespace Mc2Kernel {
 
+constexpr int32_t A2A_MATMUL_SWIZZLE_GROUP_ROWS = 3;
+constexpr int32_t A2A_MATMUL_SWIZZLE_DIRECTION_ZN = 0;
+
 template <typename ArchTag, typename AType_, typename BType_, typename CType_, typename BiasType_>
 struct AlltoAllMatmulTileCopy : public Catlass::Gemm::Tile::TileCopy<ArchTag, AType_, BType_, CType_, BiasType_> {
     using Base = Catlass::Gemm::Tile::TileCopy<ArchTag, AType_, BType_, CType_, BiasType_>;
@@ -38,13 +41,23 @@ struct AlltoAllMatmulTileCopy : public Catlass::Gemm::Tile::TileCopy<ArchTag, AT
 template <typename ElementB>
 constexpr uint32_t GetAlltoAllL1TileShapeK()
 {
-    return std::is_same<ElementB, int4b_t>::value ? 1024 : (std::is_same<ElementB, int8_t>::value ? 512 : 256);
+    constexpr uint32_t INT4_L1_TILE_K = 1024;
+    constexpr uint32_t INT8_L1_TILE_K = 512;
+    constexpr uint32_t DEFAULT_L1_TILE_K = 256;
+    return std::is_same<ElementB, int4b_t>::value ?
+               INT4_L1_TILE_K :
+               (std::is_same<ElementB, int8_t>::value ? INT8_L1_TILE_K : DEFAULT_L1_TILE_K);
 }
 
 template <typename ElementB>
 constexpr uint32_t GetAlltoAllL0TileShapeK()
 {
-    return std::is_same<ElementB, int4b_t>::value ? 256 : (std::is_same<ElementB, int8_t>::value ? 128 : 64);
+    constexpr uint32_t INT4_L0_TILE_K = 256;
+    constexpr uint32_t INT8_L0_TILE_K = 128;
+    constexpr uint32_t DEFAULT_L0_TILE_K = 64;
+    return std::is_same<ElementB, int4b_t>::value ?
+               INT4_L0_TILE_K :
+               (std::is_same<ElementB, int8_t>::value ? INT8_L0_TILE_K : DEFAULT_L0_TILE_K);
 }
 
 template <TemplateA2AMMClass, uint32_t TileM, uint32_t TileN>
@@ -79,7 +92,8 @@ struct AlltoAllMatmulTraits {
     using L0TileShape = GemmShape<TileM, TileN, GetAlltoAllL0TileShapeK<ElementB>()>;
     using BlockMmadOpt =
         Gemm::Block::BlockMmad<DispatchPolicy, L1TileShape, L0TileShape, AType_, BType_, CType_, BiasType_, TileCopy>;
-    using BlockScheduler30 = typename Gemm::Block::GemmIdentityBlockSwizzle<3, 0>;
+    using BlockScheduler30 =
+        typename Gemm::Block::GemmIdentityBlockSwizzle<A2A_MATMUL_SWIZZLE_GROUP_ROWS, A2A_MATMUL_SWIZZLE_DIRECTION_ZN>;
     using MatmulKernel =
         Gemm::Kernel::AlltoAllMatmulKernel<void, void, BlockMmadOpt, void, BlockScheduler30, aicCalBias>;
 };
@@ -91,8 +105,19 @@ __aicore__ inline typename MatmulKernel::Params BuildAlltoAllMatmulParams(GM_ADD
                                                                           LayoutA_ layoutA, LayoutB_ layoutB,
                                                                           LayoutC_ layoutC, int32_t pValue)
 {
-    return typename MatmulKernel::Params{processSize, srcGM,  layoutA, bGM, layoutB,  biasGM,         matmulResultGM,
-                                         layoutC,     pValue, 3,       0,   rankSize, MAX_BLOCK_COUNT};
+    return typename MatmulKernel::Params{processSize,
+                                         srcGM,
+                                         layoutA,
+                                         bGM,
+                                         layoutB,
+                                         biasGM,
+                                         matmulResultGM,
+                                         layoutC,
+                                         pValue,
+                                         A2A_MATMUL_SWIZZLE_GROUP_ROWS,
+                                         A2A_MATMUL_SWIZZLE_DIRECTION_ZN,
+                                         rankSize,
+                                         MAX_BLOCK_COUNT};
 }
 
 template <TemplateA2AMMClass>

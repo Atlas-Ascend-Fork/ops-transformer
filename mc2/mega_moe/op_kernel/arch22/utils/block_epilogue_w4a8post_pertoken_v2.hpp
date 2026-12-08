@@ -26,6 +26,7 @@
 
 #include "dispatch_policy_custom.hpp"
 #include "block_epilogue_pertoken_v2.hpp"
+#include "const_args.hpp"
 #include "get_tensor_addr.hpp"
 #include "hccl_shmem.hpp"
 #include "layout3d.hpp"
@@ -231,14 +232,13 @@ public:
         int64_t gmOffsetwA = blockCoord.n() + (listLen == 1 ? groupIdx * params.n2 : 0);
         gmWeighAux = weightAux[gmOffsetwA];
 
-        LayoutC layoutGM{actualBlockShape.m() / 2, actualBlockShape.n(), params.n2};
-        LayoutC layoutGM2{actualBlockShape.m() / 2, actualBlockShape.n(), params.n2 * 2};
-        LayoutC layoutUB{actualBlockShape.m() / 2, actualBlockShape.n(), n0};
-        LayoutC layoutUBW{1, actualBlockShape.n(), n0};
+        const auto tokenRows = actualBlockShape.m() / MSD_ROWS_PER_TOKEN;
+        LayoutC layoutGM{tokenRows, actualBlockShape.n(), params.n2 * MSD_ROWS_PER_TOKEN};
+        LayoutC layoutUB{tokenRows, actualBlockShape.n(), n0};
 
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(eventUbTileCVMTE2List[ubListId]);
-        copyGmToUbC(ubCH, gmTileCH, layoutUB, layoutGM2);
-        copyGmToUbC(ubCL, gmTileCL, layoutUB, layoutGM2);
+        copyGmToUbC(ubCH, gmTileCH, layoutUB, layoutGM);
+        copyGmToUbC(ubCL, gmTileCL, layoutUB, layoutGM);
         AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(eventUbTileCMTE2VList[ubListId]);
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(eventUbTileCMTE2VList[ubListId]);
         DataCopyExtParams copyParamsW{1, static_cast<uint32_t>(actualBlockShape.n() * sizeof(float)), 0, 0, 0};
@@ -273,11 +273,12 @@ public:
             AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(eventUbTileCVMTE2List[ubListId]);
         }
         PipeBarrier<PIPE_V>();
-        ReconstructMsd(actualBlockShape.m() / 2, actualBlockShape.n());
+        const auto tokenRows = actualBlockShape.m() / MSD_ROWS_PER_TOKEN;
+        ReconstructMsd(tokenRows, actualBlockShape.n());
         // Add W4A8 auxiliary matrix on UB
         PipeBarrier<PIPE_V>();
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(eventUbTileWMTE2VList[ubListId]);
-        for (uint32_t i = 0; i < actualBlockShape.m() / 2; ++i) {
+        for (uint32_t i = 0; i < tokenRows; ++i) {
             AscendC::Add(ubFp32[i * n0], ubFp32[i * n0], ubweighAux, actualBlockShape.n());
         }
         if constexpr (EnableBatched_) {
@@ -294,8 +295,9 @@ public:
                               AscendC::LocalTensor<float>& ubFp32, AscendC::LocalTensor<float>& scaleUb,
                               AscendC::LocalTensor<ElementD>& ubD)
     {
-        int32_t gmScaleOffset = (preSrcExpertSum + blockCoord.m()) / 2;
-        layout::VectorLayout scaleLayout{actualBlockShape.m() / 2};
+        const auto tokenRows = actualBlockShape.m() / MSD_ROWS_PER_TOKEN;
+        int32_t gmScaleOffset = (preSrcExpertSum + blockCoord.m()) / MSD_ROWS_PER_TOKEN;
+        layout::VectorLayout scaleLayout{tokenRows};
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(eventUbScaleVMTE2List[ubListId]);
         if (source_scale_offset[ubListId] != gmScaleOffset) {
             source_scale_offset[ubListId] = gmScaleOffset;
@@ -303,10 +305,11 @@ public:
         }
         AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(0);
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(0);
-        for (int32_t row = 0; row < actualBlockShape.m() / 2; ++row) {
+        const auto scaleRepeats = (actualBlockShape.n() + (SCALE_REPEAT_GROUP_ELEMENTS - 1)) /
+                                  SCALE_REPEAT_GROUP_ELEMENTS * SCALE_REPEATS_PER_GROUP;
+        for (int32_t row = 0; row < tokenRows; ++row) {
             float scale = scaleUb(row);
-            Muls<float, false>(ubFp32[n0 * row], ubFp32[n0 * row], scale, -1, (actualBlockShape.n() + 127) / 128 * 2,
-                               {1, 1, 8, 8});
+            Muls<float, false>(ubFp32[n0 * row], ubFp32[n0 * row], scale, -1, scaleRepeats, {1, 1, 8, 8});
         }
         AscendC::PipeBarrier<PIPE_V>();
         AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(eventUbScaleVMTE2List[ubListId]);
@@ -333,7 +336,7 @@ public:
                 AscendC::GlobalTensor<ElementD> gmLocalWindowsOut;
                 gmLocalWindowsOut.SetGlobalBuffer(
                     reinterpret_cast<__gm__ ElementD*>(params.shmem.windowsOutAddr() + params.offsetWinOutD));
-                MatrixCoord srcOffset{(uint32_t)(stData + preSrcExpertSum / 2), blockCoord.n()};
+                MatrixCoord srcOffset{(uint32_t)(stData + preSrcExpertSum / MSD_ROWS_PER_TOKEN), blockCoord.n()};
                 int64_t gmSrcOffset = params.layoutC.GetOffset(srcOffset);
                 auto gmTileLocal = gmLocalWindowsOut[gmSrcOffset];
                 copyUbToGmD(gmTileLocal, ubD[tileOffset * n0], layoutGM2, layoutUB2);
@@ -350,8 +353,8 @@ public:
                             int32_t preSrcExpertSum, AscendC::GlobalTensor<int32_t>& preSumBeforeRank,
                             AscendC::LocalTensor<ElementD>& ubD)
     {
-        int32_t lenTile = actualBlockShape.m() / 2;
-        int32_t stTile = blockCoord.m() / 2;
+        int32_t lenTile = actualBlockShape.m() / MSD_ROWS_PER_TOKEN;
+        int32_t stTile = blockCoord.m() / MSD_ROWS_PER_TOKEN;
         int32_t edTile = stTile + lenTile;
         int32_t preSumRankInExpert = 0;
         int32_t tileOffset = 0;
@@ -398,7 +401,7 @@ public:
         auto& ubweighAux = ubweighAuxList[ubListId];
         auto& ubFp32 = GetFp32Buffer();
         auto& ubFp32L = GetFp32LowBuffer();
-        const uint32_t elements = actualBlockShape.m() / 2 * n0;
+        const uint32_t elements = actualBlockShape.m() / MSD_ROWS_PER_TOKEN * n0;
         LoadW4A8Tile(gmC, gmWeightAux, blockCoord, actualBlockShape, groupIdx, preSrcExpertSum, listLen, ubCH, ubCL,
                      ubweighAux);
         ReconstructW4A8Tile(actualBlockShape, elements, ubCH, ubCL, ubFp32, ubFp32L, ubweighAux);
@@ -423,10 +426,11 @@ public:
         copyScaleGmToUb(scaleUb, gmPerTokenScale[rowStart], scaleLayout, scaleLayout);
         AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(0);
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(0);
+        const auto scaleRepeats =
+            (actualN + (SCALE_REPEAT_GROUP_ELEMENTS - 1)) / SCALE_REPEAT_GROUP_ELEMENTS * SCALE_REPEATS_PER_GROUP;
         for (uint32_t row = 0U; row < actualM; ++row) {
             const float scale = scaleUb(row);
-            AscendC::Muls<float, false>(ubFp32[n0 * row], ubFp32[n0 * row], scale, -1, (actualN + 127U) / 128U * 2U,
-                                        {1, 1, 8, 8});
+            AscendC::Muls<float, false>(ubFp32[n0 * row], ubFp32[n0 * row], scale, -1, scaleRepeats, {1, 1, 8, 8});
         }
         AscendC::PipeBarrier<PIPE_V>();
         AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(eventUbScaleVMTE2List[ubListId]);
@@ -455,10 +459,10 @@ public:
         auto& ubweighAux = ubweighAuxList[ubListId];
         auto& ubFp32 = GetFp32Buffer();
         auto& ubFp32L = GetFp32LowBuffer();
-        auto gmTileCH = gmC[(static_cast<uint64_t>(rowStart) * 2U) * blockN + colStart];
+        auto gmTileCH = gmC[(static_cast<uint64_t>(rowStart) * MSD_ROWS_PER_TOKEN) * blockN + colStart];
         auto gmTileCL = gmTileCH[blockN];
 
-        LayoutC layoutGM{actualM, actualN, blockN * 2U};
+        LayoutC layoutGM{actualM, actualN, blockN * MSD_ROWS_PER_TOKEN};
         LayoutC layoutUB{actualM, actualN, static_cast<uint32_t>(n0)};
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(eventUbTileCVMTE2List[ubListId]);
         copyGmToUbC(ubCH, gmTileCH, layoutUB, layoutGM);
@@ -519,6 +523,10 @@ public:
     }
 
 private:
+    // Round the scale width in pairs of 64-element FP32 vector repeats.
+    static constexpr int32_t SCALE_REPEAT_GROUP_ELEMENTS = 128;
+    static constexpr int32_t SCALE_REPEATS_PER_GROUP = 2;
+
     CATLASS_DEVICE
     void ReconstructMsd(uint32_t rows, uint32_t columns)
     {
