@@ -171,6 +171,33 @@ def _collect_op(op_cat, op_dir, op_te_dir, exported=True):
                         )
                     )
 
+    # Operator implementations split out of op_dsl into sibling operator
+    # directories (mc2/<op>_plan / <op>_prefetch_weight / <op>_reduce_grad).
+    # Package them under moonep/op_dsl/<opdir>/ so the flat module namespace is
+    # preserved inside the wheel and they survive the collected-op cleanup
+    # (nested beneath the collected op, not a removable sibling of ops/<cat>/).
+    if os.path.isdir(dsl_dir):
+        mc2_root = os.path.dirname(os.path.dirname(dsl_dir))
+        for suffix in ("plan", "prefetch_weight", "reduce_grad"):
+            sibling = os.path.join(mc2_root, f"{op_dir}_{suffix}")
+            if not os.path.isdir(sibling):
+                continue
+            sib_name = os.path.basename(sibling)
+            for directory, subdirs, filenames in os.walk(sibling):
+                subdirs[:] = sorted(d for d in subdirs if d != "__pycache__")
+                for filename in sorted(filenames):
+                    if filename.endswith(".py"):
+                        source = os.path.join(directory, filename)
+                        relative = os.path.relpath(source, sibling)
+                        _op_py_files.append(
+                            (
+                                os.path.join(
+                                    "ops", op_cat, op_dir, "op_dsl", sib_name, relative
+                                ),
+                                source,
+                            )
+                        )
+
     csrc_dir = os.path.join(op_te_dir, "csrc")
     if os.path.isdir(csrc_dir):
         for cpp in sorted(os.listdir(csrc_dir)):

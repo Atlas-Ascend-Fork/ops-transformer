@@ -26,14 +26,21 @@ plan 固定分两个 launch（块角色由 block_idx 决定）：
     阶段 1  token 落位
 """
 
+import os
 import threading
 from typing import NamedTuple
 
 import cannbotdsl
 import torch
-from cannbotdsl import TensorSpec, dtypes
+
+try:
+    from cannbotdsl import aot
+except ImportError:
+    aot = None
+
+from cannbotdsl import Constexpr, TensorSpec, dtypes
 from cannbotdsl.buffer import Buffer
-from cannbotdsl.lang.constexpr import const_expr, range_constexpr
+from cannbotdsl.lang.constexpr import const_expr
 from cannbotdsl.lang.host import host
 from cannbotdsl.lang.jit import jit
 from cannbotdsl.lang.kernel import kernel
@@ -62,7 +69,14 @@ from cannbotdsl.ops.reg import (
     vunpack,
 )
 from cannbotdsl.ops.sync import BlockSync, PIPE, vec_pipe_barrier
-from cannbotdsl.tensor import MemLoc, make_layout, make_pointer, make_tensor, tile_slice
+from cannbotdsl.tensor import (
+    MemLoc,
+    from_tensor,
+    make_layout,
+    make_pointer,
+    make_tensor,
+    tile_slice,
+)
 from cannbotdsl.types.datastruct import StructRef
 from moonep_context import (
     DEM_ALL_OFF,
@@ -83,11 +97,8 @@ from moonep_comm import (
     check_urma_block_limit,
     make_urma_pack_table,
     make_wqe_rb,
-    make_xfer_rb,
     spin_u32_ge,
     tensor_address,
-    ub_flag_write_snapshot,
-    ub_write,
     _gm_view,
     urma_ctx_open,
     urma_drain_cover,
@@ -97,7 +108,6 @@ from moonep_comm import (
     urma_pack_mesh_peers,
     urma_pack_peers,
     urma_submit,
-    xfer_open,
 )
 
 try:
@@ -115,10 +125,29 @@ _MAX_PLAN_BLOCKS = 64  # 单次启动 block 上限，实际取 min(AIV 核数, c
 # 编译期烘焙的块数上限（_get_plan_program 锁内按实际机型核数覆写）
 _PLAN_BLOCK_LIMIT = _MAX_PLAN_BLOCKS
 # 编译期烘焙的通信模型（_get_plan_program 锁内覆写；URMA = 批路径形态位）
-_TRANSPORT = "UBMEM"
+_TRANSPORT = "URMA"
 _CHUNK_MIN = 128  # chunk 下限（token/块），再小则每块 O(E) 重建占比过高
-_VF_SAFE_CHUNK = 2048
-_PLAN_UB_BUDGET = 192 * 1024  # Greedy 的 dem+order 两个 R*E 表的 UB 预算
+_VF_SAFE_CHUNK = 1024
+_MAX_PLAN_CHUNK = 1024
+# plan 只在 R/transport 上特化；E/N/chunk 由运行期 spec 决定。
+# AOT 只烘焙 2 的幂 R；其余 R 仍走 JIT/静态编译。
+PLAN_RANKS = (2, 4, 8, 16, 32, 64, 128)
+URMA_TRANSPORTS = ("URMA", "URMA_PAIR")
+_PLAN_UB_BUDGET = 192 * 1024
+_MAX_PLAN_UB_ELEMENTS = _PLAN_UB_BUDGET // 8
+
+
+def _plan_matrix_expert_capacity(rank_size):
+    # 逻辑 R*E 仍受 192 KiB 约束；物理行跨度对齐到 16 元素以满足 DMA。
+    rank_size = int(rank_size)
+    unaligned = _MAX_PLAN_UB_ELEMENTS // rank_size
+    return min(MAX_E, ((unaligned + 15) // 16) * 16)
+
+
+def _plan_matrix_buffer(rows, cols):
+    # 物理形状与跨度均为编译期常量；运行期 E 只限定有效 tile。
+    return Buffer(MemLoc.UB, dtypes.int32, make_layout((int(rows), int(cols))))
+
 
 # 向量粒度（2048-bit 向量）
 _I32_LANES = 64  # int32 lanes（Assign 冷专家路径步长）
@@ -153,6 +182,42 @@ _WS_ALIGN = 16  # workspace 每段按 16 元素（64B）对齐
 def ceil_div(x, y):
     """向上取整除法。"""
     return (x + y - 1) // y
+
+
+def _flat_i32_tensor(tensor):
+    # 在 vf 外建立零拷贝扁平视图，避免 vf 内做 layout/地址操作。
+    numel = 1
+    for dim in tensor.shape:
+        numel = numel * dim
+    return from_tensor(
+        tensor,
+        layout=make_layout((numel,)),
+    )
+
+
+def _flatten_plan_views(views):
+    return _PlanViews(
+        dem=_flat_i32_tensor(views.dem),
+        rem=_flat_i32_tensor(views.rem),
+        order=_flat_i32_tensor(views.order),
+        counts=_flat_i32_tensor(views.counts),
+        pcnt=_flat_i32_tensor(views.pcnt),
+        vid=_flat_i32_tensor(views.vid),
+        ord_rank=_flat_i32_tensor(views.ord_rank),
+        ord_end=_flat_i32_tensor(views.ord_end),
+        rep_slot=_flat_i32_tensor(views.rep_slot),
+        rhome=_flat_i32_tensor(views.rhome),
+    )
+
+
+def _i32_ptr(tensor, index):
+    # 用扁平 GM 地址替代 ptr((x, y))，后者依赖动态 2D 跨度。
+    return tensor.ptr((dtypes.int64(index),))
+
+
+def _dynamic_tile(*shape):
+    # 为动态 tile 提供对齐声明，规避静态 leaf 限制。
+    return cannbotdsl.make_tiler(shape, alignment=tuple(1 for _ in shape))
 
 
 def align_up(x, alignment):
@@ -191,15 +256,22 @@ class _PlanKernel:
         pfx_blocks,
         phase,
         transport,
+        *,
+        chunk=None,
     ):
-        """绑定编译期形状参数（transport 为通信模型形态位，进编译键）。"""
+        """绑定静态形状参数；动态 plan 的 chunk 数经运行期参数传入。"""
         self._phase = int(phase)
         self._rank_size = int(rank_size)
         self._num_experts = int(num_experts)
         self._epn = self._num_experts // self._rank_size
-        self._chunk = int(num_rows) // int(num_chunks)
-        self._num_chunks = int(num_chunks)
-        self._token_blocks = int(token_blocks)
+        if chunk is None:
+            self._chunk = int(num_rows) // int(num_chunks)
+            self._num_chunks = int(num_chunks)
+            self._token_blocks = int(token_blocks)
+        else:
+            self._chunk = int(chunk)
+            self._num_chunks = num_chunks
+            self._token_blocks = token_blocks
         self._pfx_blocks = int(pfx_blocks)
         # 通信模型（编译期常量——"URMA" = 共享单连接批路径形态位；
         # "URMA_PAIR" = fullmesh-only 逐 peer 连接形态位）
@@ -215,11 +287,22 @@ class _PlanKernel:
         gm_topk,
         gm_io,
         ctx: StructRef[MoonepCommCtx],
+        runtime_chunk,
+        runtime_num_chunks,
+        runtime_token_blocks,
+        runtime_pfx_blocks,
     ):
         """按 launch phase 分派交换、规划、表生成与落位。"""
+        self._chunk = runtime_chunk
+        self._num_chunks = runtime_num_chunks
+        self._token_blocks = runtime_token_blocks
+        self._num_experts = gm_tpe.shape[0]
+        self._epn = self._num_experts // self._rank_size
+        self._pfx_blocks = runtime_pfx_blocks
         rank_size, num_experts = self._rank_size, self._num_experts
         epn = self._epn
         views = _bind_plan_views(gm_ws, rank_size, num_experts, self._num_chunks)
+        flat_views = _flatten_plan_views(views)
         # 三份输出共用一块 io：cu [2epn] | copy_list [R,epn] | vtopk [N]
         cu_elems = _SLOTS_PER_RANK * epn
         etc_end = cu_elems + rank_size * epn
@@ -228,8 +311,8 @@ class _PlanKernel:
         vtopk_end = etc_end + self._chunk * self._num_chunks
         gm_vtopk = gm_io[etc_end:vtopk_end,]
         block_id = get_block_idx()
-        ub_demand = Buffer(
-            MemLoc.UB, dtypes.int32, make_layout((rank_size, num_experts))
+        ub_demand = _plan_matrix_buffer(
+            rank_size, _plan_matrix_expert_capacity(rank_size)
         )
 
         if const_expr(self._phase == 0) and block_id < dtypes.int64(rank_size):
@@ -257,7 +340,7 @@ class _PlanKernel:
         if const_expr(self._phase == 0):
             self._tables_loop(block_id, num_blocks, views, gm_copy_list)
         if const_expr(self._phase == 0) and block_id < dtypes.int64(self._pfx_blocks):
-            self._pfx(ctx, block_id, views)
+            self._pfx(ctx, block_id, flat_views)
 
         # ---- 阶段 1：token 落位 ----
         if const_expr(self._phase == 1) and block_id < dtypes.int64(self._token_blocks):
@@ -283,9 +366,15 @@ class _PlanKernel:
             make_layout((MAX_R, MAX_E)),
         )
 
-        ub_tpe = Buffer(MemLoc.UB, dtypes.int32, make_layout((1, num_experts)))
-        mem_copy(ub_tpe, gm_tpe.view(1, num_experts))
-        mem_copy(tile_slice(dem_all, (1, num_experts), (my_rank, 0)), ub_tpe)
+        ub_tpe = Buffer(MemLoc.UB, dtypes.int32, make_layout((1, MAX_E)))
+        mem_copy(
+            tile_slice(ub_tpe, _dynamic_tile(1, num_experts), (0, 0)),
+            gm_tpe.view(1, num_experts),
+        )
+        mem_copy(
+            tile_slice(dem_all, _dynamic_tile(1, num_experts), (my_rank, 0)),
+            tile_slice(ub_tpe, _dynamic_tile(1, num_experts), (0, 0)),
+        )
         # 本地行写（MTE 写管）落定后再进标量自旋——自旋只观测对端旗标，
         # 不等 MTE 管完成；跨管序下后续 dem 全矩阵读（MTE2）可越过未
         # 落地的本地行写，greedy 读到本 rank 行的陈旧零值（dem 总量缺
@@ -293,15 +382,21 @@ class _PlanKernel:
         # 封住写读跨管序。
         vec_pipe_barrier(PIPE.ALL)
         # 收齐：全部对端到达槽 ≥ epoch（tpe 行落地证明）
-        for p in range_constexpr(world_size):
+        for p in cannbotdsl.range(world_size):
             if dtypes.uint64(p) != my_rank_u64:
                 spin_u32_ge(
                     ctx,
                     dtypes.uint64(p) * dtypes.uint64(NOTIFY_STRIDE),
                     epoch,
                 )
-        mem_copy(ub_demand, tile_slice(dem_all, (world_size, num_experts), (0, 0)))
-        mem_copy(gm_dem, ub_demand)
+        ub_demand_valid = tile_slice(
+            ub_demand, _dynamic_tile(world_size, num_experts), (0, 0)
+        )
+        mem_copy(
+            ub_demand_valid,
+            tile_slice(dem_all, _dynamic_tile(world_size, num_experts), (0, 0)),
+        )
+        mem_copy(gm_dem, ub_demand_valid)
 
     @jit
     def _exchange_put_peer(self, ctx, gm_tpe, gm_flag, block_id):
@@ -310,44 +405,8 @@ class _PlanKernel:
         my_rank_u64 = dtypes.uint64(ctx.rankId)
         if const_expr(self._urma and not self._urma_pair):
             self._exchange_put_batch(ctx, gm_tpe, gm_flag, block_id)
-        elif const_expr(self._urma_pair):
-            self._exchange_put_pair(ctx, gm_tpe, gm_flag, block_id)
         else:
-            # UBMEM 形态：plan 交换走 UbMem 基础连接（mem_copy 不支持
-            # GM→GM 含远端 dst，经 UB 环两跳）
-            xfer_rb = make_xfer_rb()
-            tpe_addr = tensor_address(gm_tpe)
-            epoch_addr = tensor_address(gm_flag)
-            # 同一轮 epoch 只在每个 block 做一次 UB 快照，各 peer 复用
-            # （避免逐 peer 重复 GM→UB flag 读取）
-            epoch_ub = Buffer(MemLoc.UB, dtypes.uint32, make_layout((1,)))
-            mem_copy(epoch_ub, _gm_view(epoch_addr, 1, dtypes.uint32))
-            num_blocks = get_block_num()
-            for peer in cannbotdsl.range(
-                dtypes.int64(block_id), dtypes.int64(world_size), num_blocks
-            ):
-                if dtypes.uint64(peer) != my_rank_u64:
-                    peer_idx = dtypes.uint32(dtypes.uint64(peer))
-                    if dtypes.uint64(peer) > my_rank_u64:
-                        peer_idx = peer_idx - dtypes.uint32(1)
-                    peerh = xfer_open(ctx, peer_idx)
-                    # ① tpe 行 → 对端 dem_all[my_rank]
-                    ub_write(
-                        peerh,
-                        dtypes.uint64(HEAP_BASE + DEM_ALL_OFF)
-                        + my_rank_u64 * dtypes.uint64(MAX_E * _INT32_BYTES),
-                        tpe_addr,
-                        num_experts * _INT32_BYTES,
-                        xfer_rb,
-                    )
-                    # ② epoch 哨兵 → 对端到达槽[my_rank]（ub_flag_write_snapshot
-                    #    首尾 fence——MTE3 同通道保序：哨兵到达即此前数据
-                    #    全部落地）
-                    ub_flag_write_snapshot(
-                        peerh,
-                        my_rank_u64 * dtypes.uint64(NOTIFY_STRIDE),
-                        epoch_ub,
-                    )
+            self._exchange_put_pair(ctx, gm_tpe, gm_flag, block_id)
 
     @jit
     def _exchange_put_pair(self, ctx, gm_tpe, gm_flag, block_id):
@@ -419,7 +478,7 @@ class _PlanKernel:
         """
         world_size, num_experts = self._rank_size, self._num_experts
         my_rank_u64 = dtypes.uint64(ctx.rankId)
-        if const_expr(world_size > 1):
+        if world_size > 1:
             jq, head, cq_tail, sq_tail = urma_ctx_open(ctx)
             pack_table = make_urma_pack_table()
             urma_pack_peers(ctx, pack_table, world_size)
@@ -487,7 +546,7 @@ class _PlanKernel:
 
         for k in cannbotdsl.range(num_chunks // token_blocks):
             chunk_id = block_id + k * token_blocks
-            if const_expr(use_vec):
+            if use_vec:
                 self._count_vec(chunk_id, num_hist_groups, gm_topk, gm_counts)
             else:
                 self._count_scalar(chunk_id, gm_topk, gm_counts)
@@ -496,19 +555,18 @@ class _PlanKernel:
     def _count_vec(self, chunk_id, num_hist_groups, gm_topk, gm_counts):
         """向量直方图路径（uint8 打包 + 双 bin）。"""
         num_experts, chunk = self._num_experts, self._chunk
-        ub_topk = Buffer(MemLoc.UB, dtypes.int32, make_layout((chunk,)))
-        ub_hist = Buffer(
-            MemLoc.UB,
-            dtypes.int32,
-            make_layout((num_hist_groups * _HISTOGRAM_U8_LANES,)),
+        ub_topk = Buffer(MemLoc.UB, dtypes.int32, make_layout((_MAX_PLAN_CHUNK,)))
+        ub_hist = Buffer(MemLoc.UB, dtypes.int32, make_layout((MAX_E,)))
+        mem_copy(
+            tile_slice(ub_topk, _dynamic_tile(chunk), (0,)),
+            tile_slice(gm_topk, _dynamic_tile(chunk), (chunk_id,)),
         )
-        mem_copy(ub_topk, tile_slice(gm_topk, (chunk,), (chunk_id,)))
         with vf(mode="simd"):
             bmask = full_mask(32)
             sentinel = vdups(
                 dtypes.int32(_HISTOGRAM_SENTINEL), dtypes.int32, mask=bmask
             )
-            for boff in range_constexpr(0, chunk, _I32_LANES):
+            for boff in cannbotdsl.range(0, chunk, _I32_LANES):
                 topk_vec = vload(ub_topk, boff)
                 vstore(
                     ub_topk,
@@ -521,10 +579,10 @@ class _PlanKernel:
             mask8 = full_mask(8)
             mask16 = full_mask(16)
             mask32 = full_mask(32)
-            for group in range_constexpr(num_hist_groups):
+            for group in cannbotdsl.range(num_hist_groups):
                 acc0 = vdups(0, dtypes.uint16, mask=mask16)
                 acc1 = vdups(0, dtypes.uint16, mask=mask16)
-                for off in range_constexpr(0, chunk, _HISTOGRAM_U8_LANES):
+                for off in cannbotdsl.range(0, chunk, _HISTOGRAM_U8_LANES):
                     low0, group0 = vload_deinterleave(ub_topk, off, width="b8")
                     low1, group1 = vload_deinterleave(
                         ub_topk, off + _HISTOGRAM_BINS_PER_VL, width="b8"
@@ -574,27 +632,30 @@ class _PlanKernel:
                     mask32,
                 )
         mem_copy(
-            tile_slice(gm_counts, (1, num_experts), (chunk_id, 0)),
-            ub_hist.view(1, num_experts),
+            tile_slice(gm_counts, _dynamic_tile(1, num_experts), (chunk_id, 0)),
+            tile_slice(ub_hist.view(1, MAX_E), _dynamic_tile(1, num_experts), (0, 0)),
         )
 
     @jit
     def _count_scalar(self, chunk_id, gm_topk, gm_counts):
         """标量回退路径（chunk 非 256 倍数或过大时）。"""
         num_experts, chunk = self._num_experts, self._chunk
-        ub_topk = Buffer(MemLoc.UB, dtypes.int32, make_layout((chunk,)))
-        ub_cnt = Buffer(MemLoc.UB, dtypes.int32, make_layout((num_experts,)))
+        ub_topk = Buffer(MemLoc.UB, dtypes.int32, make_layout((_MAX_PLAN_CHUNK,)))
+        ub_cnt = Buffer(MemLoc.UB, dtypes.int32, make_layout((MAX_E,)))
         with vf(mode="simt", thread=1):
             for e in cannbotdsl.range(num_experts):
                 ub_cnt[dtypes.int64(e)] = dtypes.int32(0)
-        mem_copy(ub_topk, tile_slice(gm_topk, (chunk,), (chunk_id,)))
+        mem_copy(
+            tile_slice(ub_topk, _dynamic_tile(chunk), (0,)),
+            tile_slice(gm_topk, _dynamic_tile(chunk), (chunk_id,)),
+        )
         with vf(mode="simt", thread=1):
             for i in cannbotdsl.range(chunk):
                 e = ub_topk[dtypes.int64(i)]
                 ub_cnt[e] = ub_cnt[e] + dtypes.int32(1)
         mem_copy(
-            tile_slice(gm_counts, (1, num_experts), (chunk_id, 0)),
-            ub_cnt.view(1, num_experts),
+            tile_slice(gm_counts, _dynamic_tile(1, num_experts), (chunk_id, 0)),
+            tile_slice(ub_cnt.view(1, MAX_E), _dynamic_tile(1, num_experts), (0, 0)),
         )
 
     @jit
@@ -603,16 +664,15 @@ class _PlanKernel:
         world_size, num_experts = self._rank_size, self._num_experts
         epn = self._epn
         # ub_demand 读出后复用为 rem（控制 UB 峰值）
-        ub_rem = ub_demand.view(num_experts, world_size)
-        ub_order = Buffer(
-            MemLoc.UB, dtypes.int32, make_layout((num_experts, world_size))
-        )
-        ub_served = Buffer(MemLoc.UB, dtypes.int32, make_layout((num_experts,)))
-        ub_loads = Buffer(MemLoc.UB, dtypes.int32, make_layout((world_size,)))
-        ub_rhome = Buffer(MemLoc.UB, dtypes.int32, make_layout((world_size,)))
-        ub_aux = Buffer(MemLoc.UB, dtypes.int32, make_layout((num_experts,)))
+        expert_capacity = _plan_matrix_expert_capacity(world_size)
+        ub_rem = ub_demand.view(expert_capacity, world_size)
+        ub_order = _plan_matrix_buffer(expert_capacity, world_size)
+        ub_served = Buffer(MemLoc.UB, dtypes.int32, make_layout((MAX_E,)))
+        ub_loads = Buffer(MemLoc.UB, dtypes.int32, make_layout((MAX_R,)))
+        ub_rhome = Buffer(MemLoc.UB, dtypes.int32, make_layout((MAX_R,)))
+        ub_aux = Buffer(MemLoc.UB, dtypes.int32, make_layout((MAX_E,)))
         # cu 与 vid 生命周期重叠，不能别名复用（否则 vid 写进 cu）
-        ub_cu = Buffer(MemLoc.UB, dtypes.int32, make_layout((_SLOTS_PER_RANK * epn,)))
+        ub_cu = Buffer(MemLoc.UB, dtypes.int32, make_layout((2 * MAX_E,)))
         # ctx.rankId 须在 vf scope 外读取（datastruct_ref_load 不支持 vf 内）
         my_rank = dtypes.int32(ctx.rankId)
 
@@ -652,7 +712,7 @@ class _PlanKernel:
             if thread_id < _WARP_SIZE:
                 lane = simt.lane_idx()
                 cap = dtypes.int32(0)
-                for j in range_constexpr((world_size + _WARP_SIZE - 1) // _WARP_SIZE):
+                for j in cannbotdsl.range((world_size + _WARP_SIZE - 1) // _WARP_SIZE):
                     k = lane + j * _WARP_SIZE
                     v = dtypes.int32(0)
                     if k < world_size:
@@ -697,11 +757,17 @@ class _PlanKernel:
                         home_rank * (_SLOTS_PER_RANK * epn) + (e % epn)
                     )
             simt.syncthreads()
-        mem_copy(views.rem, ub_rem)
-        mem_copy(views.order, ub_order)
-        mem_copy(views.rhome, ub_rhome)
-        mem_copy(views.vid, ub_aux)
-        mem_copy(gm_cu, tile_slice(ub_cu, (_SLOTS_PER_RANK * epn,), (0,)))
+        mem_copy(
+            views.rem,
+            tile_slice(ub_rem, _dynamic_tile(num_experts, world_size), (0, 0)),
+        )
+        mem_copy(
+            views.order,
+            tile_slice(ub_order, _dynamic_tile(num_experts, world_size), (0, 0)),
+        )
+        mem_copy(views.rhome, tile_slice(ub_rhome, _dynamic_tile(world_size), (0,)))
+        mem_copy(views.vid, tile_slice(ub_aux, _dynamic_tile(num_experts), (0,)))
+        mem_copy(gm_cu, tile_slice(ub_cu, _dynamic_tile(_SLOTS_PER_RANK * epn), (0,)))
 
     @jit
     def _warp_extreme_idx(self, ub_values, num_values, lane, maximize):
@@ -709,7 +775,7 @@ class _PlanKernel:
         best = dtypes.int32(_GREEDY_NEG_INF if maximize else _GREEDY_POS_INF)
         idx = dtypes.int32(0)
         pad = dtypes.int32(_GREEDY_NEG_INF if maximize else _GREEDY_POS_INF)
-        for j in range_constexpr((num_values + _WARP_SIZE - 1) // _WARP_SIZE):
+        for j in cannbotdsl.range((num_values + _WARP_SIZE - 1) // _WARP_SIZE):
             k = lane + j * _WARP_SIZE
             v = pad
             if k < num_values:
@@ -736,7 +802,7 @@ class _PlanKernel:
         """选择与源 rank 兼容的最轻目标 rank。"""
         best = dtypes.int32(_GREEDY_POS_INF)
         idx = dtypes.int32(-1)
-        for j in range_constexpr((world_size + _WARP_SIZE - 1) // _WARP_SIZE):
+        for j in cannbotdsl.range((world_size + _WARP_SIZE - 1) // _WARP_SIZE):
             k = lane + j * _WARP_SIZE
             value = dtypes.int32(_GREEDY_POS_INF)
             if k < world_size:
@@ -816,11 +882,11 @@ class _PlanKernel:
         """[2*epn] 槽位行数前缀和 → cu_seqlens；副本槽按源专家升序压缩。"""
         epn = self._epn
         src_rank = ub_rhome[dtypes.int64(my_rank)]
-        for i in range_constexpr(epn):
+        for i in cannbotdsl.range(epn):
             ub_cu[dtypes.int64(i)] = ub_rem[
                 dtypes.int64(my_rank * epn + i), dtypes.int64(my_rank)
             ]
-        for i in range_constexpr(epn):
+        for i in cannbotdsl.range(epn):
             ub_cu[dtypes.int64(epn + i)] = dtypes.int32(0)
         if src_rank >= dtypes.int32(0):
             copy_cnt = dtypes.int32(0)
@@ -835,11 +901,11 @@ class _PlanKernel:
                     ]
                     copy_cnt = copy_cnt + dtypes.int32(1)
         acc = dtypes.int32(0)
-        for i in range_constexpr(_SLOTS_PER_RANK * epn):
+        for i in cannbotdsl.range(_SLOTS_PER_RANK * epn):
             acc = acc + ub_cu[dtypes.int64(i)]
             ub_cu[dtypes.int64(i)] = acc
 
-    # ---- phase 0：Tables ----
+    # ---- 阶段 0：Tables ----
     @jit
     def _tables_loop(self, block_id, num_blocks, views, gm_copy_list):
         """按块步进轮询处理 rank 行（R 可大于块数）。"""
@@ -849,36 +915,43 @@ class _PlanKernel:
     def _tables(self, r, views, gm_copy_list):
         """生成 rank r 的副本槽映射与副本清单行。"""
         epn = self._epn
-        ub_rep_row = Buffer(MemLoc.UB, dtypes.int32, make_layout((1, epn)))
-        ub_copy_row = Buffer(MemLoc.UB, dtypes.int32, make_layout((1, epn)))
+        flat_views = _flatten_plan_views(views)
+        ub_rep_row = Buffer(MemLoc.UB, dtypes.int32, make_layout((1, MAX_E)))
+        ub_copy_row = Buffer(MemLoc.UB, dtypes.int32, make_layout((1, MAX_E)))
 
         with vf(mode="simt", thread=1):
             self._fill_rep_copy(
-                views.order, views.rhome, ub_rep_row, ub_copy_row, r, epn
+                flat_views.order, flat_views.rhome, ub_rep_row, ub_copy_row, r, epn
             )
-        mem_copy(tile_slice(views.rep_slot, (1, epn), (r, 0)), ub_rep_row)
-        mem_copy(tile_slice(gm_copy_list, (1, epn), (r, 0)), ub_copy_row)
+        mem_copy(
+            tile_slice(views.rep_slot, _dynamic_tile(1, epn), (r, 0)),
+            tile_slice(ub_rep_row, _dynamic_tile(1, epn), (0, 0)),
+        )
+        mem_copy(
+            tile_slice(gm_copy_list, _dynamic_tile(1, epn), (r, 0)),
+            tile_slice(ub_copy_row, _dynamic_tile(1, epn), (0, 0)),
+        )
 
     @jit
     def _fill_rep_copy(self, gm_order, gm_rhome, ub_rep_row, ub_copy_row, r, epn):
         """压缩副本映射：rep_slot 行与 copy_list 行。"""
-        for j in range_constexpr(epn):
+        for j in cannbotdsl.range(epn):
             ub_rep_row[dtypes.int64(0), dtypes.int64(j)] = dtypes.int32(0)
             ub_copy_row[dtypes.int64(0), dtypes.int64(j)] = dtypes.int32(-1)
-        home = simt.l2cache_load(gm_rhome.ptr((dtypes.int64(r),)))
+        home = simt.l2cache_load(_i32_ptr(gm_rhome, r))
         if home >= dtypes.int32(0):
             copy_idx = dtypes.int32(0)
             for i in cannbotdsl.range(epn):
                 e = home * epn + i
                 order_seg = simt.l2cache_load(
-                    gm_order.ptr((dtypes.int64(e), dtypes.int64(r)))
+                    _i32_ptr(gm_order, e * self._rank_size + r)
                 )
                 if order_seg >= _ORDER_FIRST_REPLICA:
                     ub_rep_row[dtypes.int64(0), dtypes.int64(i)] = copy_idx
                     ub_copy_row[dtypes.int64(0), copy_idx] = dtypes.int32(e)
                     copy_idx = copy_idx + dtypes.int32(1)
 
-    # ---- phase 0：Pfx ----
+    # ---- 阶段 0：Pfx ----
     @jit
     def _pfx(self, ctx, block_id, views):
         """热专家的 chunk 前缀位置表与段查找表。"""
@@ -888,7 +961,7 @@ class _PlanKernel:
         my_rank = dtypes.int32(ctx.rankId)  # 须在 vf 外读取
 
         # 每块最多 _PFX_THREADS 个线程；专家较少时按专家数截断。
-        with vf(mode="simt", thread=min(_PFX_THREADS, experts_per_block)):
+        with vf(mode="simt", thread=_PFX_THREADS):
             thread_id = simt.thread_idx()[0]
             num_threads = simt.thread_dim()[0]
             for k in cannbotdsl.range(thread_id, experts_per_block, num_threads):
@@ -904,23 +977,21 @@ class _PlanKernel:
         num_chunks = self._num_chunks
         gm_dem, gm_counts = views.dem, views.counts
         gm_rem, gm_order, gm_vid = views.rem, views.order, views.vid
-        vid = simt.l2cache_load(gm_vid.ptr((dtypes.int64(e),)))
+        vid = simt.l2cache_load(_i32_ptr(views.vid, e))
         if vid < dtypes.int32(0):
             # 先建段序表（偏好序依赖 home/副本段排列）
             for segment_index in cannbotdsl.range(world_size):
                 simt.l2cache_store(
-                    views.ord_rank.ptr((dtypes.int64(e), dtypes.int64(segment_index))),
+                    _i32_ptr(views.ord_rank, e * self._rank_size + segment_index),
                     dtypes.int32(-1),
                 )
             for r in cannbotdsl.range(world_size):
                 order_seg = simt.l2cache_load(
-                    gm_order.ptr((dtypes.int64(e), dtypes.int64(r)))
+                    _i32_ptr(gm_order, e * self._rank_size + r)
                 )
                 if order_seg >= _ORDER_HOME:
                     simt.l2cache_store(
-                        views.ord_rank.ptr(
-                            (dtypes.int64(e), dtypes.int64(order_seg - 1))
-                        ),
+                        _i32_ptr(views.ord_rank, e * self._rank_size + order_seg - 1),
                         dtypes.int32(r),
                     )
             # 偏好序 [home, 副本按段序, 非服务 rank]，pcnt 取其前序需求之和
@@ -928,14 +999,14 @@ class _PlanKernel:
             seen_self = dtypes.int32(0)
             for segment_index in cannbotdsl.range(world_size):
                 r = simt.l2cache_load(
-                    views.ord_rank.ptr((dtypes.int64(e), dtypes.int64(segment_index)))
+                    _i32_ptr(views.ord_rank, e * self._rank_size + segment_index)
                 )
                 if r >= dtypes.int32(0) and seen_self == dtypes.int32(0):
                     if r == my_rank:
                         seen_self = dtypes.int32(1)
                     else:
                         prefix_base = prefix_base + simt.l2cache_load(
-                            gm_dem.ptr((dtypes.int64(r), dtypes.int64(e)))
+                            _i32_ptr(views.dem, r * self._num_experts + e)
                         )
             for r in cannbotdsl.range(world_size):
                 if seen_self == dtypes.int32(0):
@@ -943,52 +1014,60 @@ class _PlanKernel:
                         seen_self = dtypes.int32(1)
                     else:
                         order_seg = simt.l2cache_load(
-                            gm_order.ptr((dtypes.int64(e), dtypes.int64(r)))
+                            _i32_ptr(gm_order, e * self._rank_size + r)
                         )
                         if order_seg == _ORDER_UNSERVED:
                             prefix_base = prefix_base + simt.l2cache_load(
-                                gm_dem.ptr((dtypes.int64(r), dtypes.int64(e)))
+                                _i32_ptr(views.dem, r * self._num_experts + e)
                             )
             chunk_prefix = dtypes.int32(0)
             for c in cannbotdsl.range(num_chunks):
                 simt.l2cache_store(
-                    views.pcnt.ptr((dtypes.int64(c), dtypes.int64(e))),
+                    _i32_ptr(views.pcnt, c * self._num_experts + e),
                     prefix_base + chunk_prefix,
                 )
                 chunk_prefix = chunk_prefix + simt.l2cache_load(
-                    gm_counts.ptr((dtypes.int64(c), dtypes.int64(e)))
+                    _i32_ptr(views.counts, c * self._num_experts + e)
                 )
             seg_acc = dtypes.int32(0)
             for segment_index in cannbotdsl.range(world_size):
                 seg_rank = simt.l2cache_load(
-                    views.ord_rank.ptr((dtypes.int64(e), dtypes.int64(segment_index)))
+                    _i32_ptr(views.ord_rank, e * self._rank_size + segment_index)
                 )
                 if seg_rank >= dtypes.int32(0):
                     seg_acc = seg_acc + simt.l2cache_load(
-                        gm_rem.ptr((dtypes.int64(e), dtypes.int64(seg_rank)))
+                        _i32_ptr(views.rem, e * self._rank_size + seg_rank)
                     )
                 simt.l2cache_store(
-                    views.ord_end.ptr((dtypes.int64(e), dtypes.int64(segment_index))),
+                    _i32_ptr(views.ord_end, e * self._rank_size + segment_index),
                     seg_acc,
                 )
 
-    # ---- phase 1：Assign ----
+    # ---- 阶段 1：Assign ----
     @jit
     def _assign(self, block_id, gm_topk, gm_vtopk, views):
         """token 落位：按 chunk 并行处理冷/热专家路径。"""
         world_size, num_experts = self._rank_size, self._num_experts
         num_chunks, token_blocks = self._num_chunks, self._token_blocks
+        flat_views = _flatten_plan_views(views)
 
         # ord_end 参与二分，驻 UB；ord_rank / rep_slot 每轮直读 L2，省 buf_id。
-        self._ub_ord_end = Buffer(
-            MemLoc.UB, dtypes.int32, make_layout((num_experts, world_size))
+        self._ub_ord_end = _plan_matrix_buffer(
+            _plan_matrix_expert_capacity(world_size), world_size
         )
-        mem_copy(self._ub_ord_end, views.ord_end)
-        self._ub_vid = Buffer(MemLoc.UB, dtypes.int32, make_layout((num_experts,)))
-        mem_copy(self._ub_vid, views.vid)
+        mem_copy(
+            tile_slice(
+                self._ub_ord_end, _dynamic_tile(num_experts, world_size), (0, 0)
+            ),
+            views.ord_end,
+        )
+        self._ub_vid = Buffer(MemLoc.UB, dtypes.int32, make_layout((MAX_E,)))
+        mem_copy(tile_slice(self._ub_vid, _dynamic_tile(num_experts), (0,)), views.vid)
 
         for k in cannbotdsl.range(num_chunks // token_blocks):
-            self._assign_chunk(block_id + k * token_blocks, gm_topk, gm_vtopk, views)
+            self._assign_chunk(
+                block_id + k * token_blocks, gm_topk, gm_vtopk, flat_views
+            )
 
     @jit
     def _assign_chunk(self, chunk_id, gm_topk, gm_vtopk, views):
@@ -998,14 +1077,14 @@ class _PlanKernel:
         chunk = self._chunk
         gm_pcnt, gm_ord_rank, gm_rep_slot = views.pcnt, views.ord_rank, views.rep_slot
         gm_counts = views.counts
-        ub_topk = Buffer(MemLoc.UB, dtypes.int32, make_layout((chunk,)))
-        ub_vtopk = Buffer(MemLoc.UB, dtypes.int32, make_layout((chunk,)))
-        ub_hot_idx = Buffer(MemLoc.UB, dtypes.int32, make_layout((chunk,)))
+        ub_topk = Buffer(MemLoc.UB, dtypes.int32, make_layout((_MAX_PLAN_CHUNK,)))
+        ub_vtopk = Buffer(MemLoc.UB, dtypes.int32, make_layout((_MAX_PLAN_CHUNK,)))
+        ub_hot_idx = Buffer(MemLoc.UB, dtypes.int32, make_layout((_MAX_PLAN_CHUNK,)))
         ub_num_hot = Buffer(MemLoc.UB, dtypes.int32, make_layout((1,)))
-        ub_vid_chunk = Buffer(MemLoc.UB, dtypes.int32, make_layout((num_experts,)))
-        ub_pos = Buffer(MemLoc.UB, dtypes.int32, make_layout((num_experts,)))
-        ub_seg_end = Buffer(MemLoc.UB, dtypes.int32, make_layout((num_experts,)))
-        ub_cur_vid = Buffer(MemLoc.UB, dtypes.int32, make_layout((num_experts,)))
+        ub_vid_chunk = Buffer(MemLoc.UB, dtypes.int32, make_layout((MAX_E,)))
+        ub_pos = Buffer(MemLoc.UB, dtypes.int32, make_layout((MAX_E,)))
+        ub_seg_end = Buffer(MemLoc.UB, dtypes.int32, make_layout((MAX_E,)))
+        ub_cur_vid = Buffer(MemLoc.UB, dtypes.int32, make_layout((MAX_E,)))
 
         with vf(mode="simt", thread=_ASSIGN_INIT_THREADS):
             thread_id = simt.thread_idx()[0]
@@ -1014,10 +1093,10 @@ class _PlanKernel:
                 vid_e = self._ub_vid[dtypes.int64(e)]
                 if vid_e < dtypes.int32(0):
                     pos0 = simt.l2cache_load(
-                        gm_pcnt.ptr((dtypes.int64(chunk_id), dtypes.int64(e)))
+                        _i32_ptr(views.pcnt, chunk_id * self._num_experts + e)
                     )
                     cnt = simt.l2cache_load(
-                        gm_counts.ptr((dtypes.int64(chunk_id), dtypes.int64(e)))
+                        _i32_ptr(views.counts, chunk_id * self._num_experts + e)
                     )
                     if cnt > dtypes.int32(0):
                         pos1 = pos0 + cnt
@@ -1041,14 +1120,17 @@ class _PlanKernel:
                     ub_vid_chunk[dtypes.int64(e)] = vid_e
             simt.syncthreads()
         vec_pipe_barrier(PIPE.ALL)
-        mem_copy(ub_topk, tile_slice(gm_topk, (chunk,), (chunk_id,)))
+        mem_copy(
+            tile_slice(ub_topk, _dynamic_tile(chunk), (0,)),
+            tile_slice(gm_topk, _dynamic_tile(chunk), (chunk_id,)),
+        )
         vec_end = chunk - chunk % _I32_LANES
-        if const_expr(vec_end > 0):
+        if vec_end > 0:
             with vf(mode="simd"):
                 mask = full_mask(32)  # int32 全 lane
                 if const_expr(_HAS_LEGACY_SQUEEZE_STORE):
                     cursor = vstore_unalign_begin(ub_hot_idx)
-                    for off in range_constexpr(0, vec_end, _I32_LANES):
+                    for off in cannbotdsl.range(0, vec_end, _I32_LANES):
                         indices = vreinterpret(vload(ub_topk, off), dtypes.uint32)
                         values = vgather(ub_vid_chunk, indices, mask=mask)
                         vstore(ub_vtopk, off, values, mask)
@@ -1058,7 +1140,7 @@ class _PlanKernel:
                         vsqueeze_and_storeunalign(ub_hot_idx, 0, squeezed, cursor)
                 else:
                     cursor = vsqueeze_and_storeunalign_init(ub_hot_idx)
-                    for off in range_constexpr(0, vec_end, _I32_LANES):
+                    for off in cannbotdsl.range(0, vec_end, _I32_LANES):
                         indices = vreinterpret(vload(ub_topk, off), dtypes.uint32)
                         values = vgather(ub_vid_chunk, indices, mask=mask)
                         vstore(ub_vtopk, off, values, mask)
@@ -1072,11 +1154,10 @@ class _PlanKernel:
             vec_pipe_barrier(PIPE.ALL)
         with vf(mode="simt", thread=1):
             # squeeze 状态字节数 → int32 计数
-            if const_expr(vec_end > 0):
+            num_hot = dtypes.int32(0)
+            if vec_end > 0:
                 num_hot = ub_num_hot[dtypes.int64(0)] // _INT32_BYTES
-            else:
-                num_hot = dtypes.int32(0)
-            for i in range_constexpr(vec_end, chunk):
+            for i in cannbotdsl.range(vec_end, chunk):
                 e = ub_topk[dtypes.int64(i)]
                 cur_vid = ub_vid_chunk[dtypes.int64(e)]
                 ub_vtopk[dtypes.int64(i)] = cur_vid
@@ -1097,7 +1178,10 @@ class _PlanKernel:
                     ub_cur_vid[dtypes.int64(e)] = vid
                 ub_vtopk[dtypes.int64(i)] = ub_cur_vid[dtypes.int64(e)]
                 ub_pos[dtypes.int64(e)] = pos + dtypes.int32(1)
-        mem_copy(tile_slice(gm_vtopk, (chunk,), (chunk_id,)), ub_vtopk)
+        mem_copy(
+            tile_slice(gm_vtopk, _dynamic_tile(chunk), (chunk_id,)),
+            tile_slice(ub_vtopk, _dynamic_tile(chunk), (0,)),
+        )
 
     @jit
     def _relocate(self, e, pos, gm_ord_rank, gm_rep_slot):
@@ -1106,7 +1190,7 @@ class _PlanKernel:
         # ord_end[e,:] 非降累计——二分找首个 pos < end 的段
         low_index = dtypes.int32(0)
         span = dtypes.int32(world_size)
-        for _ in range_constexpr(world_size.bit_length()):
+        for _ in cannbotdsl.range(world_size.bit_length()):
             half = span // dtypes.int32(2)
             mid_index = low_index + half
             end_mid_value = self._ub_ord_end[dtypes.int64(e), dtypes.int64(mid_index)]
@@ -1117,16 +1201,14 @@ class _PlanKernel:
                 span = span - half - dtypes.int32(1)
         segment_index = low_index
         seg_rank = simt.l2cache_load(
-            gm_ord_rank.ptr((dtypes.int64(e), dtypes.int64(segment_index)))
+            _i32_ptr(gm_ord_rank, e * self._rank_size + segment_index)
         )
         vid = seg_rank * dtypes.int32(_SLOTS_PER_RANK * epn) + (e % dtypes.int32(epn))
         if segment_index >= dtypes.int32(1):
             vid = (
                 seg_rank * dtypes.int32(_SLOTS_PER_RANK * epn)
                 + dtypes.int32(epn)
-                + simt.l2cache_load(
-                    gm_rep_slot.ptr((dtypes.int64(seg_rank), dtypes.int64(e % epn)))
-                )
+                + simt.l2cache_load(_i32_ptr(gm_rep_slot, seg_rank * epn + (e % epn)))
             )
         return vid, segment_index
 
@@ -1150,6 +1232,19 @@ def _plan_chunking(num_rows, block_limit=None):
     while token_blocks > 1 and num_chunks % token_blocks != 0:
         token_blocks -= 1
     return chunk, num_chunks, token_blocks
+
+
+def _plan_profile_for_shape(num_rows, num_experts, world_size, block_limit, transport):
+    """URMA plan 仅在 AOT 声明域内复用 dynamic program；E 不参与 profile。"""
+    del num_experts
+    transport = str(transport).strip().upper()
+    if (
+        transport not in URMA_TRANSPORTS
+        or num_rows <= 0
+        or world_size not in PLAN_RANKS
+    ):
+        return None
+    return _plan_chunking(num_rows, block_limit)
 
 
 def _pfx_block_count(num_experts, block_limit=None):
@@ -1190,6 +1285,11 @@ def _moonep_plan_host(
     gm_topk,
     gm_io,
     ctx: StructRef[MoonepCommCtx],
+    runtime_chunk,
+    runtime_num_chunks,
+    runtime_token_blocks,
+    runtime_pfx_blocks,
+    runtime_phase0_blocks,
 ):
     """固定两个 launch：阶段 0 规划，阶段 1 token 落位。"""
     num_experts = gm_tpe.shape[0]
@@ -1197,7 +1297,7 @@ def _moonep_plan_host(
     num_rows = gm_topk.shape[0]  # 本 rank topk 扁平视图，直接作 Cnt/Asg 输入
     blocks = _plan_blocks(num_rows, num_experts, _PLAN_BLOCK_LIMIT)
     _PlanKernel(
-        world_size,
+        _RANK_SIZE,
         num_experts,
         num_rows,
         blocks.num_chunks,
@@ -1217,9 +1317,13 @@ def _moonep_plan_host(
         gm_topk,
         gm_io,
         ctx,
+        runtime_chunk,
+        runtime_num_chunks,
+        runtime_token_blocks,
+        runtime_pfx_blocks,
     )
     _PlanKernel(
-        world_size,
+        _RANK_SIZE,
         num_experts,
         num_rows,
         blocks.num_chunks,
@@ -1227,10 +1331,20 @@ def _moonep_plan_host(
         blocks.pfx_blocks,
         1,
         _TRANSPORT,
-    )[blocks.token_blocks](gm_tpe, gm_flag, gm_ws, gm_topk, gm_io, ctx)
+    )[blocks.token_blocks](
+        gm_tpe,
+        gm_flag,
+        gm_ws,
+        gm_topk,
+        gm_io,
+        ctx,
+        runtime_chunk,
+        runtime_num_chunks,
+        runtime_token_blocks,
+        runtime_pfx_blocks,
+    )
 
 
-_PLAN_PROGRAMS = {}
 _PLAN_LOCK = threading.Lock()
 
 # dst_n/src_n 零占位：只读、kernel 不写，进程级缓存省 alloc+H2D。
@@ -1336,6 +1450,146 @@ def _zero_placeholder(num_rows):
     return t
 
 
+@host
+def _moonep_plan_dynamic_host(
+    gm_tpe,
+    gm_flag,
+    gm_ws,
+    gm_topk,
+    gm_io,
+    ctx: StructRef[MoonepCommCtx],
+    runtime_chunk,
+    runtime_num_chunks,
+    runtime_token_blocks,
+    runtime_pfx_blocks,
+    runtime_phase0_blocks,
+    specialization: Constexpr[str],
+):
+    # E/N/chunk 均由运行期输入决定；仅 R 与 transport 静态特化。
+    _PlanKernel(
+        _RANK_SIZE,
+        1,
+        0,
+        1,
+        1,
+        1,
+        0,
+        _TRANSPORT,
+        chunk=1,
+    )[runtime_phase0_blocks](
+        gm_tpe,
+        gm_flag,
+        gm_ws,
+        gm_topk,
+        gm_io,
+        ctx,
+        runtime_chunk,
+        runtime_num_chunks,
+        runtime_token_blocks,
+        runtime_pfx_blocks,
+    )
+    _PlanKernel(
+        _RANK_SIZE,
+        1,
+        0,
+        1,
+        1,
+        1,
+        1,
+        _TRANSPORT,
+        chunk=1,
+    )[runtime_token_blocks](
+        gm_tpe,
+        gm_flag,
+        gm_ws,
+        gm_topk,
+        gm_io,
+        ctx,
+        runtime_chunk,
+        runtime_num_chunks,
+        runtime_token_blocks,
+        runtime_pfx_blocks,
+    )
+
+
+def _plan_compile_cache(fn):
+    if aot is not None and hasattr(aot, "compile_cache"):
+        return aot.compile_cache(fn)
+    return fn
+
+
+@_plan_compile_cache
+def _compile_dynamic_plan_program(world_size, limit, transport):
+    # 编译一份 URMA plan，覆盖所有 E/R 及对应 chunk 行数范围。
+    with _PLAN_LOCK:
+        global _PLAN_BLOCK_LIMIT, _TRANSPORT, _RANK_SIZE
+        _PLAN_BLOCK_LIMIT = limit
+        _TRANSPORT = transport
+        _RANK_SIZE = world_size
+        experts = cannbotdsl.Dim("MOONEP_EXPERTS", min=1, max=1024)
+        rows = cannbotdsl.Dim("MOONEP_PLAN_ROWS", min=1)
+        workspace = cannbotdsl.Dim("MOONEP_WORKSPACE_NUMEL", min=1)
+        io_numel = cannbotdsl.Dim("MOONEP_IO_NUMEL", min=1)
+        i32 = dtypes.int32
+        return cannbotdsl.compile(
+            _moonep_plan_dynamic_host,
+            TensorSpec((experts,), i32),
+            TensorSpec((1,), i32),
+            TensorSpec((workspace,), i32),
+            TensorSpec((rows,), i32),
+            TensorSpec((io_numel,), i32),
+            StructRef[MoonepCommCtx],
+            dtypes.int64,
+            dtypes.int64,
+            dtypes.int64,
+            dtypes.int64,
+            dtypes.int64,
+            repr((transport, world_size)),
+        )
+
+
+@_plan_compile_cache
+def _compile_static_plan_program(
+    num_tokens, top_k, num_experts, world_size, limit, transport
+):
+    with _PLAN_LOCK:
+        global _PLAN_BLOCK_LIMIT, _TRANSPORT, _RANK_SIZE
+        _PLAN_BLOCK_LIMIT = limit
+        _TRANSPORT = transport
+        _RANK_SIZE = world_size
+        num_rows = num_tokens * top_k
+        blocks = _plan_blocks(num_rows, num_experts, limit)
+        ws_total = _ws_layout(world_size, num_experts, blocks.num_chunks)["total"]
+        epn = num_experts // world_size
+        i32 = dtypes.int32
+        return cannbotdsl.compile(
+            _moonep_plan_host,
+            TensorSpec((num_experts,), i32),
+            TensorSpec((1,), i32),
+            TensorSpec((ws_total,), i32),
+            TensorSpec((num_rows,), i32),
+            TensorSpec((_SLOTS_PER_RANK * epn + world_size * epn + num_rows,), i32),
+            StructRef[MoonepCommCtx],
+            dtypes.int64,
+            dtypes.int64,
+            dtypes.int64,
+            dtypes.int64,
+            dtypes.int64,
+        )
+
+
+def _plan_launch_blocks(num_rows, num_experts, limit, transport, profile):
+    """AOT 域内用 manifest 固定 chunk；域外保留原自适应分块。"""
+    if profile is not None:
+        _, num_chunks, token_blocks = profile
+        return _PlanBlocks(
+            num_chunks,
+            token_blocks,
+            _pfx_block_count(num_experts, limit),
+        )
+    return _plan_blocks(num_rows, num_experts, limit)
+
+
 def _get_plan_program(
     num_tokens,
     top_k,
@@ -1345,54 +1599,35 @@ def _get_plan_program(
     *,
     transport,
 ):
-    """按 (S,K,E,R,块数) 键控的编译产物缓存。"""
+    """URMA 声明域复用 dynamic program；其余情形保留原静态特化。"""
     limit = (
         resident_blocks(_MAX_PLAN_BLOCKS) if block_limit is None else int(block_limit)
     )
-    # 块数也是编译期常量（角色分派），核数不同的机器不能复用同一 program
     transport = str(transport).strip().upper()
-    key = (
-        num_tokens,
-        top_k,
-        num_experts,
-        world_size,
-        limit,
-        transport,
+    num_rows = num_tokens * top_k
+    profile = _plan_profile_for_shape(
+        num_rows, num_experts, world_size, limit, transport
     )
-    with _PLAN_LOCK:
-        program = _PLAN_PROGRAMS.get(key)
-        if program is not None:
-            return program
-        global _PLAN_BLOCK_LIMIT, _TRANSPORT
-        _PLAN_BLOCK_LIMIT = limit
-        _TRANSPORT = transport
-        num_rows = num_tokens * top_k
-        blocks = _plan_blocks(num_rows, num_experts, limit)
-        if transport in ("URMA", "URMA_PAIR"):
-            # 共享单连接 / per-pair 连接 jetty 上限（block i 独占 jetty i）
-            # ——launch 断言
-            check_urma_block_limit(
-                min(max(blocks.token_blocks, blocks.pfx_blocks), limit),
-                "plan launch blocks",
-            )
-        ws_total = _ws_layout(world_size, num_experts, blocks.num_chunks)["total"]
-        global _RANK_SIZE
-        _RANK_SIZE = world_size
-        epn = num_experts // world_size
-        i32 = dtypes.int32
-        program = cannbotdsl.compile(
-            _moonep_plan_host,
-            TensorSpec((num_experts,), i32),  # tokens_per_expert
-            TensorSpec((1,), i32),  # epoch flag
-            TensorSpec((ws_total,), i32),  # dem + 打包 workspace
-            TensorSpec((num_rows,), i32),  # topk 扁平视图
-            TensorSpec(
-                (_SLOTS_PER_RANK * epn + world_size * epn + num_rows,), i32
-            ),  # 合并输出
-            StructRef[MoonepCommCtx],
+    dynamic = profile is not None
+    if not dynamic and os.environ.get("CANNBOTDSL_NATIVE_BINARY_MODE") == "require":
+        raise ValueError(
+            "MoonEP plan is not in the current URMA AOT manifest: "
+            f"N={num_rows}, E={num_experts}, R={world_size}, "
+            f"block_limit={limit}, transport={transport}"
         )
-        _PLAN_PROGRAMS[key] = program
-        return program
+    if transport in URMA_TRANSPORTS:
+        blocks = _plan_launch_blocks(num_rows, num_experts, limit, transport, profile)
+        launch_blocks = (
+            limit
+            if dynamic
+            else min(max(blocks.token_blocks, blocks.pfx_blocks), limit)
+        )
+        check_urma_block_limit(launch_blocks, "plan launch blocks")
+    if dynamic:
+        return _compile_dynamic_plan_program(world_size, limit, transport)
+    return _compile_static_plan_program(
+        num_tokens, top_k, num_experts, world_size, limit, transport
+    )
 
 
 class MoonepPlan(NamedTuple):
@@ -1441,7 +1676,7 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
 
     if tokens_per_expert.dtype != torch.int32 or topk_experts_sk.dtype != torch.int32:
         raise TypeError(
-            f"tpe/topk 须为 int32（bincount/topk 默认 int64，需 .to(torch.int32)）："
+            "tpe/topk must be int32 (bincount/topk default to int64, need .to(torch.int32)): "
             f"got {tokens_per_expert.dtype} / {topk_experts_sk.dtype}"
         )
     if context.effective_comm_model == "URMA" and context.rank_size > 1:
@@ -1457,29 +1692,32 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
         )
         if not shared_form:
             raise RuntimeError(
-                "URMA 形态仅支持共享单连接建连（ctx.urmaConnection "
-                "承载全部 peers）；当前建连为分组兜底形态——请确认共享"
-                "建连成功或改用 UBMEM 形态"
+                "URMA only supports the shared single-connection form "
+                "(ctx.urmaConnection carries all peers); the current setup is the "
+                "grouped fallback form — please confirm shared connection setup succeeded"
             )
     cur_stream = sync_transport_stream(context)  # 跨流护栏（握手状态机要求调用按序）
     world_size = context.rank_size
     # 硬约束：R ≤ MAX_R（dem/rhome 表维度；MAX_R=128 时 dem_all 区 512KB）
     if world_size > MAX_R:
         raise RuntimeError(
-            f"EP 组规模 {world_size} 超过 MAX_R={MAX_R}（dem/rhome 表维度上限）"
+            f"EP group size {world_size} exceeds MAX_R={MAX_R} (dem/rhome table dimension limit)"
         )
     num_tokens, top_k = topk_experts_sk.shape
     num_experts = tokens_per_expert.shape[0]
     if num_experts % world_size != 0:
-        raise ValueError(f"E={num_experts} 不能被 R={world_size} 整除")
+        raise ValueError(
+            f"E={num_experts} is not divisible by R={world_size} "
+            "(choose E as a multiple of the EP rank count)"
+        )
     if num_experts > MAX_E:
-        raise ValueError(f"E={num_experts} 超过 v1 上限 MAX_E={MAX_E}")
+        raise ValueError(f"E={num_experts} exceeds the v1 limit MAX_E={MAX_E}")
     ub_need = 2 * world_size * num_experts * _INT32_BYTES
     if ub_need > _PLAN_UB_BUDGET:
         raise ValueError(
-            f"plan 的 dem/order UB 需求 {ub_need}B 超过预算 {_PLAN_UB_BUDGET}B："
-            f"R={world_size}, E={num_experts}；"
-            f"当前支持 2*R*E*4 <= {_PLAN_UB_BUDGET}"
+            f"plan's dem/order UB requirement {ub_need}B exceeds the budget {_PLAN_UB_BUDGET}B: "
+            f"R={world_size}, E={num_experts}; "
+            f"currently supports 2*R*E*4 <= {_PLAN_UB_BUDGET}"
         )
     epn = num_experts // world_size
     num_rows = num_tokens * top_k  # 任意 N 原生整除（分块降档，无尾补机制）
@@ -1488,6 +1726,16 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
     bad_topk = (topk_safe != topk_flat).any()
     dims = _PlanDims(num_tokens, top_k, num_experts, world_size)
     block_limit = resident_blocks(_MAX_PLAN_BLOCKS)
+    profile = _plan_profile_for_shape(
+        num_rows,
+        dims.num_experts,
+        dims.world_size,
+        block_limit,
+        context.effective_comm_model,
+    )
+    blocks = _plan_launch_blocks(
+        num_rows, dims.num_experts, block_limit, context.effective_comm_model, profile
+    )
 
     dst_n = _zero_placeholder(num_rows)
     # 三份输出共享一次分配；kernel 全量覆写，empty 即可
@@ -1506,7 +1754,6 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
     # workspace 单槽缓存：同 shape 复用，shape 变化时按新布局重分配。
     ws_entry = context.plan_workspace
     if ws_entry is None or ws_entry[0] != dims:
-        blocks = _plan_blocks(num_rows, dims.num_experts, block_limit)
         ws_total = _ws_layout(dims.world_size, dims.num_experts, blocks.num_chunks)[
             "total"
         ]
@@ -1529,6 +1776,11 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
         topk_safe,
         gm_io,
         context.ctx_tensor,
+        num_rows // blocks.num_chunks,
+        blocks.num_chunks,
+        blocks.token_blocks,
+        blocks.pfx_blocks,
+        min(max(blocks.token_blocks, blocks.pfx_blocks), block_limit),
     )
     # 跨流护栏 fork 点：只等我方算子，不等主流尾部
     record_transport_event(context, stream=cur_stream)
@@ -1536,6 +1788,36 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
     # 本轮结果延迟到下一个算子校验，返回路径零同步。
     check_pending_overflow(context)
     context.pending_overflow = (cu_seqlens, num_rows, bad_topk)
-    context.last_plan_shape = (num_tokens, top_k)  # 供 prefetch/reduce 的调用顺序守卫
+    context.last_plan_shape = (
+        num_tokens,
+        top_k,
+    )  # 供 prefetch/reduce 的调用顺序守卫
     context.reduce_copy_plan_token += 1
     return MoonepPlan(dst_n, cu_seqlens, experts_to_copy, src_n, vtopk)
+
+
+if aot is not None and hasattr(aot, "export"):
+
+    @aot.export("moonep_plan")
+    def export_moonep_plan():
+        """导出常见的 2 的幂 URMA plan profile。"""
+        limit = resident_blocks(_MAX_PLAN_BLOCKS)
+        for transport in URMA_TRANSPORTS:
+            for world_size in PLAN_RANKS:
+                _compile_dynamic_plan_program(world_size, limit, transport)
+
+
+if __name__ == "__main__":
+    import sys
+    from pathlib import Path
+
+    from build_cannbotdsl import publication
+
+    source = Path(__file__).resolve()
+    with publication(Path(sys.argv[1])) as staging:
+        aot.build(
+            collectors=source.parent,
+            target="dav-3510",
+            output=staging,
+            pattern=source.name,
+        )

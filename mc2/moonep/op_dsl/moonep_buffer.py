@@ -10,10 +10,10 @@
 reduce_grad）；plan 在 dispatch 内部完成，不单独对外。
 
 一个 ``Buffer`` 同时持有 MoonEP 通信上下文与 ElasticBuffer：构造时按形状
-精算 workspace、按 ``comm_model`` 建立传输连接（URMA 连接或 UbMem 映射
-连接——两传输不共存）、定型窗口与 dtype；``dispatch`` 前向
-内部生成 plan，后续 ``prefetch_weight`` / ``combine`` / ``reduce_grad``
-复用同一 plan，反向 ``dispatch`` 直接传 ``plan=`` 免重规划。
+精算 workspace、按 ``comm_model`` 建立传输连接（URMA 连接）、定型窗口与
+dtype；``dispatch`` 前向内部生成 plan，后续 ``prefetch_weight`` /
+``combine`` / ``reduce_grad`` 复用同一 plan，反向 ``dispatch`` 直接传
+``plan=`` 免重规划。
 
 用法：
 
@@ -55,8 +55,8 @@ import threading
 import warnings
 
 import moonep_plan
-import prefetch_weight
-import reduce_grad
+import moonep_prefetch_weight as prefetch_weight
+import moonep_reduce_grad as reduce_grad
 import torch
 import torch.distributed as dist
 from moonep_comm import URMA_MAX_ROW_SLICES, URMA_MAX_WRITE_BYTES
@@ -69,7 +69,6 @@ from moonep_context import (
     check_heap_capacity,
     create_moonep_context,
     pick_weight_chunk,
-    reduce_region_end,
     reduce_urma_region_end,
     sym_barrier,
     sync_transport_stream,
@@ -86,21 +85,17 @@ _W_ALIGN = 512
 _UE8M0_BLOCK = 32  # mxfp8 block scale 粒度（每 32 权重元素 1 个 ue8m0 字节）
 # UB 分块 fail-fast 试算界（fp32 更严口径——bf16 更宽，取严者构造期报错）
 _CHUNK_TRIAL_UB = 16384
-# 公开构造接受的通信模型值（测试/冒烟可扩展该集合直达内部形态——
-# 如 per-pair 连接形态的测试臂）
-_VALID_COMM_MODELS = ("UBMEM", "URMA")
+# 公开构造接受的通信模型值（仅 URMA 为受支持的公开形态；
+# per-pair 形态经连接层 fallback 到达）
+_VALID_COMM_MODELS = ("URMA",)
 
 
-def _workspace_need(epn, w, gdtype, wdtype, rank_size, comm_model):
-    """moonep workspace（通信 buffer）实际容量唯一真源（分通信模型）。
+def _workspace_need(epn, w, gdtype, wdtype, rank_size, comm_model=None):
+    """moonep workspace（通信 buffer）实际容量的唯一真源（URMA 形态）。
 
-    - ``"UBMEM"``：``HEAP_BASE + reduce_region_end(...) +
-      LAYOUT_TAIL_BYTES``——权重+scale 发布区 + 梯度副本区
-      ``[epn, Wg] × 组``（sender host 拷入供 owner 映射远读）+ 尾部对齐。
-    - ``"URMA"``（缺省）：``HEAP_BASE + reduce_urma_region_end(...) +
-      LAYOUT_TAIL_BYTES``——公共区（发布区）偏移逐字节同 UBMEM，副本
-      发布区不预留，替换为 reduce 直读控制面（``RING_HEAD_BYTES``）+
-      落点环预算（满块域预留；贡献段留在用户张量原位免拷贝直读）。
+    ``HEAP_BASE + reduce_urma_region_end(...) + LAYOUT_TAIL_BYTES``——
+    公共区（权重/scale 发布区）+ reduce 直读控制面（``RING_HEAD_BYTES``）+
+    落点环预算（满块域预留；贡献段留在用户张量原位免拷贝直读）+ 尾部对齐。
     3 组等宽与 W13 交织的窗口步长不同（LCM 对齐），按两者较大者预留。
     """
     grad_elem = 2 if gdtype in (torch.bfloat16, torch.float16) else 4
@@ -114,36 +109,24 @@ def _workspace_need(epn, w, gdtype, wdtype, rank_size, comm_model):
         ]
     else:
         layouts = [((w, w, w), None), ((2 * w, w), None)]
-    urma = str(comm_model).strip().upper() in ("URMA", "URMA_PAIR")
     need = 0
     for widths, scale_widths in layouts:
-        if urma:
-            region_end = reduce_urma_region_end(
-                epn,
-                w,
-                len(widths),
-                grad_bytes_per_elem=grad_elem,
-                rank_size=rank_size,
-                widths=widths,
-                scale_widths=scale_widths,
-                weight_bytes=weight_elem,
-            )
-        else:
-            region_end = reduce_region_end(
-                epn,
-                w,
-                len(widths),
-                grad_bytes_per_elem=grad_elem,
-                widths=widths,
-                scale_widths=scale_widths,
-                weight_bytes=weight_elem,
-            )
+        region_end = reduce_urma_region_end(
+            epn,
+            w,
+            len(widths),
+            grad_bytes_per_elem=grad_elem,
+            rank_size=rank_size,
+            widths=widths,
+            scale_widths=scale_widths,
+            weight_bytes=weight_elem,
+        )
         need = max(need, HEAP_BASE + region_end + LAYOUT_TAIL_BYTES)
     return need
 
 
 def _normalize_grad_dtype(grad_dtype):
-    """grad_dtype 归一化："bf16"/"fp16"/"fp32"（或 torch.dtype）→ torch dtype。"""
+    """grad_dtype 归一化："bf16"/"fp16"/"fp32"（或 torch.dtype）-> torch dtype。"""
     if isinstance(grad_dtype, str):
         if grad_dtype == "bf16":
             return torch.bfloat16
@@ -152,21 +135,21 @@ def _normalize_grad_dtype(grad_dtype):
         if grad_dtype == "fp32":
             return torch.float32
         raise TypeError(
-            f"grad_dtype 仅支持 'bf16'/'fp16'/'fp32'"
-            f"（或 torch.bfloat16/torch.float16/torch.float32），"
+            f"grad_dtype supports only 'bf16'/'fp16'/'fp32'"
+            f" (or torch.bfloat16/torch.float16/torch.float32), "
             f"got {grad_dtype!r}"
         )
     if grad_dtype in (torch.bfloat16, torch.float16, torch.float32):
         return grad_dtype
     raise TypeError(
-        f"grad_dtype 仅支持 'bf16'/'fp16'/'fp32'"
-        f"（或 torch.bfloat16/torch.float16/torch.float32），"
+        f"grad_dtype supports only 'bf16'/'fp16'/'fp32'"
+        f" (or torch.bfloat16/torch.float16/torch.float32), "
         f"got {grad_dtype!r}"
     )
 
 
 def _normalize_weight_dtype(weight_dtype):
-    """weight_dtype 归一化："bf16"/"fp16"/"e4m3fn"/"e5m2"（或 torch.dtype）→ torch dtype。"""
+    """weight_dtype 归一化："bf16"/"fp16"/"e4m3fn"/"e5m2"（或 torch.dtype）-> torch dtype。"""
     if isinstance(weight_dtype, str):
         if weight_dtype == "bf16":
             return torch.bfloat16
@@ -177,8 +160,8 @@ def _normalize_weight_dtype(weight_dtype):
         if weight_dtype == "e5m2":
             return torch.float8_e5m2
         raise TypeError(
-            "weight_dtype 仅支持 'bf16'/'fp16'/'e4m3fn'/'e5m2'（或 torch 对应"
-            " dtype；uint8 不支持——mxfp8 用 e4m3fn/e5m2），"
+            "weight_dtype supports only 'bf16'/'fp16'/'e4m3fn'/'e5m2' (or the corresponding torch"
+            " dtype; uint8 is not supported — mxfp8 uses e4m3fn/e5m2), "
             f"got {weight_dtype!r}"
         )
     if weight_dtype in (
@@ -189,20 +172,20 @@ def _normalize_weight_dtype(weight_dtype):
     ):
         return weight_dtype
     raise TypeError(
-        "weight_dtype 仅支持 'bf16'/'fp16'/'e4m3fn'/'e5m2'（或 torch 对应"
-        f" dtype；uint8 不支持——mxfp8 用 e4m3fn/e5m2），got {weight_dtype!r}"
+        "weight_dtype supports only 'bf16'/'fp16'/'e4m3fn'/'e5m2' (or the corresponding torch"
+        f" dtype; uint8 is not supported — mxfp8 uses e4m3fn/e5m2), got {weight_dtype!r}"
     )
 
 
 def _fp8_scale_width(hidden: int, dtype: torch.dtype) -> int:
-    """dispatch FP8 透传形态的 scales 行宽（H1）。"""
+    """dispatch FP8 直通形态的 scale 行宽（H1）。"""
     if dtype == torch.float32:
         return (int(hidden) + 127) // 128
     return ((int(hidden) + 31) // 32 + 1) // 2 * 2
 
 
 def _scale_upper_bytes(w_elems):
-    """单组 scale 行宽上界（字节）：ceil(W/32) 个 ue8m0 block scale、32B 对齐。"""
+    """单组 scale 行宽（字节）上界：ceil(W/32) 个 ue8m0 block scale，32B 对齐。"""
     raw = (int(w_elems) + _UE8M0_BLOCK - 1) // _UE8M0_BLOCK
     return (raw + SCALE_ALIGN_BYTES - 1) // SCALE_ALIGN_BYTES * SCALE_ALIGN_BYTES
 
@@ -211,20 +194,22 @@ def _validate_group(group, num_ep_ranks):
     """校验通信组与 EP rank 数，返回通信组 world size。"""
     if not isinstance(group, torch.distributed.ProcessGroup):
         raise TypeError(
-            f"group 须为 torch.distributed.ProcessGroup，got {type(group).__name__}"
+            f"group must be a torch.distributed.ProcessGroup, got {type(group).__name__}"
         )
     rank_size = dist.get_world_size(group)
     if rank_size > MAX_R:
-        raise ValueError(f"EP 组规模 {rank_size} 超过 MAX_R={MAX_R}")
+        raise ValueError(f"EP group size {rank_size} exceeds MAX_R={MAX_R}")
     if (
         not isinstance(num_ep_ranks, int)
         or isinstance(num_ep_ranks, bool)
         or not 2 <= num_ep_ranks <= MAX_R
     ):
-        raise ValueError(f"num_ep_ranks 须为 2–{MAX_R} 的整数，got {num_ep_ranks!r}")
+        raise ValueError(
+            f"num_ep_ranks must be an integer in 2–{MAX_R}, got {num_ep_ranks!r}"
+        )
     if num_ep_ranks != rank_size:
         raise ValueError(
-            f"num_ep_ranks={num_ep_ranks} 与 group world size={rank_size} 不符"
+            f"num_ep_ranks={num_ep_ranks} does not match group world size={rank_size}"
         )
     return rank_size
 
@@ -232,42 +217,49 @@ def _validate_group(group, num_ep_ranks):
 def _validate_shape(S, H, Hp, K, E, rank_size):
     """校验 MoonEP 形状参数，返回权重行宽 W。"""
     if S < 1:
-        raise ValueError(f"S 须 >= 1，got {S}")
+        raise ValueError(f"S must be >= 1, got {S}")
     if not 1 <= K <= MAX_K:
-        raise ValueError(f"K 须在 [1, {MAX_K}]（moe_ep 算子 topK 上限），got {K}")
+        raise ValueError(
+            f"K must be in [1, {MAX_K}] (the moe_ep operator topK limit), got {K}"
+        )
     if not 1 <= E <= MAX_E:
-        raise ValueError(f"E 须在 [1, {MAX_E}]（MoonEP 使用 2E 虚拟专家空间），got {E}")
+        raise ValueError(
+            f"E must be in [1, {MAX_E}] (MoonEP uses a 2E virtual expert space), got {E}"
+        )
     if E % rank_size != 0:
         raise ValueError(
-            f"E={E} 必须能被 rank_size={rank_size} 整除（epn = E // rank_size）"
+            f"E={E} must be divisible by rank_size={rank_size} (epn = E // rank_size)"
         )
     if K > E:
         raise ValueError(
-            f"K={K} 不能大于 E={E}（moe_ep 算子要求 top_k <= num_experts）"
+            f"K={K} cannot be greater than E={E} (the moe_ep operator requires top_k <= num_experts)"
         )
     if not 1 <= H <= MAX_H:
-        raise ValueError(f"H 须在 [1, {MAX_H}]（moe_ep 算子 H_MAX），got {H}")
+        raise ValueError(
+            f"H must be in [1, {MAX_H}] (the moe_ep operator H_MAX), got {H}"
+        )
     if Hp < 1:
-        raise ValueError(f"Hp 须 >= 1，got {Hp}")
+        raise ValueError(f"Hp must be >= 1, got {Hp}")
     w = int(H) * int(Hp)
     if w % _W_ALIGN != 0:
-        raise ValueError(f"W={w} 须为 {_W_ALIGN} 的倍数（行宽对齐约束）")
+        raise ValueError(
+            f"W={w} must be a multiple of {_W_ALIGN} (row-width alignment constraint)"
+        )
     return w
 
 
 class Buffer:
-    """MoonEP 对外接口统一封装宿主（dispatch / prefetch_weight / combine /
-    reduce_grad；plan 在 dispatch 内部完成）。
+    """MoonEP 统一对外接口（dispatch / prefetch_weight / combine /
+    reduce_grad；plan 在 dispatch 内部完成）的 host 类。
 
     构造内化：workspace 精算 → 单通信组解析（moonep ctx 与 ElasticBuffer
     复用同一 ``ProcessGroup``）→ MoonepContext → dtype 定型。
     ``num_sms`` / ``token_padding`` 为预留参数，当前分别只接受 None 与缺省值。
 
     单 group 说明：MoonEP 数据面使用本 rank 私有注册 workspace，EB 自建
-    注册内存；两者共用同一 HCCL 通信器是刻意设计。``_ensure_eb`` 的锁只
-    保护 EB 懒构造（防并发重复构造），不改变集合操作的流序——调用方须按
-    常规 HCCL 约束保证自有 ``dist.*`` 集合操作与 MoonEP 建连/EB 操作不并发
-    发起。
+    注册内存；两者共用同一 HCCL communicator 是有意为之。``_ensure_eb`` 锁仅
+    保护 EB 懒构造（防并发重复构造），不改变集合操作的流序——调用方须在常规
+    HCCL 约束下，保证自身 ``dist.*`` 集合操作不与 MoonEP 建连/EB 操作并发。
     """
 
     def __init__(
@@ -290,11 +282,11 @@ class Buffer:
 
         Args:
             S: 每 rank token 数。
-            H: hidden size（EB token 维，同时是专家 FFN 输入维）。
+            H: hidden size（EB token 维，亦为专家 FFN 输入维）。
             Hp: 专家 FFN 中间维；权重行宽上界 ``W = H × Hp``。
-            K: 每 token top-k。
-            E: EP 组专家总数（``E % R == 0``）。
-            num_ep_ranks: EP rank 数，取值 2–128，须等于 ``group`` 的 world
+            K: 每 token 的 top-k。
+            E: EP 组内专家总数（``E % R == 0``）。
+            num_ep_ranks: EP rank 数，取值 2–128，须等于 ``group`` world
                 size。
             group: 通信组（必选）。同一个组同时用于 MoonEP ctx 与
                 ElasticBuffer。
@@ -306,26 +298,25 @@ class Buffer:
             comm_model: 通信模型（不区分大小写）。``"URMA"``（缺省）——
                 网络语义形态：共享单连接批路径 + 免拷贝直读，workspace
                 容量按 URMA 形态公式（副本发布区不预留，替换为直读控制
-                面 + 落点环预算）；``"UBMEM"``——
-                内存语义形态：发送侧
-                host 拷贝副本行入 workspace 副本区、owner 映射远读，
-                容量公式按副本发布区预留。传输选择的唯一真源——构造期
-                绑定（连接注册内存不可变），全 rank 须一致（调用方保
-                证）。共享建连失败（fullmesh-only 拓扑等）时建连层自动
-                回退 per-pair mesh 形态（经 ``effective_comm_model`` 对
-                算子可见，调用方无感）。
+                面 + 落点环预算）。传输选择的唯一真源——构造期绑定（连接
+                注册内存不可变），全 rank 须一致（调用方保证）。共享连接
+                建立失败（仅 fullmesh 拓扑等）时，连接层自动回退到 per-pair
+                mesh 形态（经 ``effective_comm_model`` 对算子可见，对调用方
+                透明）。
         """
         rank_size = _validate_group(group, num_ep_ranks)
         if num_sms is not None:
             raise NotImplementedError(
-                f"num_sms 为预留参数，当前仅支持 None，got {num_sms!r}"
+                f"num_sms is a reserved parameter; currently only None is supported, got {num_sms!r}"
             )
         if (
             not isinstance(token_padding, int)
             or isinstance(token_padding, bool)
             or token_padding <= 0
         ):
-            raise ValueError(f"token_padding 须为正整数，got {token_padding!r}")
+            raise ValueError(
+                f"token_padding must be a positive integer, got {token_padding!r}"
+            )
         w = _validate_shape(S, H, Hp, K, E, rank_size)
         gdtype = _normalize_grad_dtype(grad_dtype)
         wdtype = _normalize_weight_dtype(weight_dtype)
@@ -334,11 +325,11 @@ class Buffer:
         comm_model = str(comm_model).strip().upper()
         if comm_model not in _VALID_COMM_MODELS:
             raise ValueError(
-                f"comm_model 仅支持 'UBMEM'/'URMA'（不区分大小写），实得 {comm_model!r}"
+                f"comm_model supports only 'URMA' (case-insensitive), got {comm_model!r}"
             )
         if comm_model == "URMA":
             # 单笔写上限防御位：组行宽超 URMA 单笔写上限由行内切片路径
-            # 覆盖（urma_fill_write_row 编译期展开）；切片数超展开上限时
+            # （urma_fill_write_row 编译期展开）；切片数超展开上限时
             # 构造期报错——超限行静默发射超限 WQE 属引擎未定义行为。
             # 构造期按等宽三组最宽行（W）校验；W13 交织（2W 行）在
             # prefetch 按实际组形态校验（用户可能不用 W13，不得按 2W
@@ -347,17 +338,17 @@ class Buffer:
             slices = (row_bytes + URMA_MAX_WRITE_BYTES - 1) // URMA_MAX_WRITE_BYTES
             if slices > URMA_MAX_ROW_SLICES:
                 raise ValueError(
-                    f"URMA 权重行宽 {row_bytes} B 需 {slices} 片行内切片，"
-                    f"超编译期展开上限 {URMA_MAX_ROW_SLICES} 片"
-                    f"（单笔写上限 {URMA_MAX_WRITE_BYTES} B）——"
-                    "请缩小 H/Hp 或改用 UBMEM 通信模型"
+                    f"URMA weight row width {row_bytes} B needs {slices} in-row slice(s), "
+                    f"exceeding the compile-time expansion cap of {URMA_MAX_ROW_SLICES} slices "
+                    f"(single-write upper bound {URMA_MAX_WRITE_BYTES} B) — "
+                    "please reduce H/Hp"
                 )
             # 构造期预校验（URMA 形态 reduce 落点环契约——urma_reduce_
-            # ring_plan 单一真源）：两规范形态（等宽 3 组 / W13 交织——
-            # 含变宽组的按组环子区布局）的单块环需求对构造期预留预算
-            # 复核（预算按最坏形态预留恒过，防御性——真源公式漂移即报
-            # 错）。W13 形态行宽不可整除分块（窄奇行）时该形态不可用，
-            # 跳过预校验（reduce 首调按实形报错）。
+            # ring_plan 单一真源）：两种标准形态（等宽 3 组 / W13 交织，
+            # 含变宽组的逐组环子区布局）的单块环需求，对照构造期预留
+            # 预算复验（预算按最坏形态预留、必过，防御位——源公式漂移
+            # 即报错）。W13 形态行宽无法分块（窄奇数行）时该形态不可用，
+            # 跳过预校验（首次 reduce 按实际形状报错）。
             grad_16bit = gdtype in (torch.bfloat16, torch.float16)
             grad_elem = 2 if grad_16bit else 4
             ring_budget = urma_ring_budget(rank_size, grad_elem, w_elems=w)
@@ -378,9 +369,9 @@ class Buffer:
         )
         self._ctx.weight_dtype = wdtype
         self._ctx.grad_dtype = gdtype
-        check_heap_capacity(self._ctx, heap_need, "Buffer 构造")
-        self._eb = None  # 懒构造（首调 dispatch/combine）
-        self._eb_lock = threading.Lock()  # 首调并发守卫（EB 构造不可重入）
+        check_heap_capacity(self._ctx, heap_need, "Buffer construction")
+        self._eb = None  # 惰性构造（首次 dispatch/combine 调用时）
+        self._eb_lock = threading.Lock()  # 首次调用并发守卫（EB 构造不可重入）
         self._nmtr = int(S)
         self._S, self._K, self._E = int(S), int(K), int(E)
         self._H = int(H)
@@ -406,7 +397,9 @@ class Buffer:
 
     def _require_alive(self):
         if self._destroyed or self._ctx is None:
-            raise RuntimeError("Buffer 已 destroy：视图/plan 张量的使用须先于 destroy")
+            raise RuntimeError(
+                "Buffer has been destroyed: use of view/plan tensors must precede destroy"
+            )
         return self._ctx
 
     def _ensure_eb(self):
@@ -419,8 +412,8 @@ class Buffer:
                 from cann_ops_transformer.ops import ElasticBuffer
             except ImportError as exc:
                 raise ImportError(
-                    "dispatch/combine 需要 cann_ops_transformer（ElasticBuffer）。"
-                    "安装：pip install <cann_ops_transformer whl>"
+                    "dispatch/combine requires cann_ops_transformer (ElasticBuffer). "
+                    "Install: pip install <cann_ops_transformer whl>"
                 ) from exc
             self._eb = ElasticBuffer(
                 self._group,
@@ -436,17 +429,17 @@ class Buffer:
     def _plan(
         self, tokens_per_expert: torch.Tensor, topk_experts_sk: torch.Tensor
     ) -> MoonepPlan:
-        """内部规划入口（dispatch 前向调用）；不对外。"""
+        """内部规划入口（由正向 dispatch 调用）；不公开。"""
         ctx = self._require_alive()
         if tokens_per_expert.shape[0] != self._E:
             raise ValueError(
                 f"tokens_per_expert.shape[0]={tokens_per_expert.shape[0]} "
-                f"!= 构造期 E={self._E}"
+                f"!= construction-time E={self._E}"
             )
         if tuple(topk_experts_sk.shape) != (self._S, self._K):
             raise ValueError(
                 f"topk_experts_sk.shape={tuple(topk_experts_sk.shape)} "
-                f"!= 构造期 (S, K)=({self._S}, {self._K})"
+                f"!= construction-time (S, K)=({self._S}, {self._K})"
             )
         return moonep_plan.moonep_plan(ctx, tokens_per_expert, topk_experts_sk)
 
@@ -465,29 +458,31 @@ class Buffer:
         torch.Tensor,
         MoonepPlan,
     ]:
-        """前向（建 plan）或反向（复用 plan）的 token 分发。
+        """正向（建 plan）或反向（复用 plan）pass 的 token dispatch。
 
-        前向：传 ``topk_experts_sk`` + ``tokens_per_expert``（``plan`` 为空），
-        内部生成 plan；返回 ``(hidden_nvsh, route_weights_nvs, cu_seqlens, plan)``。
-        复用规划：传 ``plan=`` + ``route_weights_sk`` 为同路由前向重分发；
-        只传 ``plan=``（无权重）为反向梯度重分发。
+        正向：传 ``topk_experts_sk`` + ``tokens_per_expert``（``plan`` 留空），plan 在
+        内部构建；返回 ``(hidden_nvsh, route_weights_nvs, cu_seqlens, plan)``。
+        plan 复用：传 ``plan=`` + ``route_weights_sk`` 做同路由正向再 dispatch；只传
+        ``plan=``（不带权重）做反向梯度再 dispatch。
 
-        ``hidden_sh`` 支持 ``bf16/fp16`` 张量，或 FP8 透传 ``(x_fp8, scales)``
-        tuple；FP8 tuple 的格式与 scales 约束由本层校验。
+        ``hidden_sh`` 接受 ``bf16/fp16`` 张量，或 FP8 透传 ``(x_fp8, scales)`` 元组；FP8
+        元组格式与 scales 约束由本层校验。
         """
         self._require_alive()
         if isinstance(hidden_sh, tuple):
             if len(hidden_sh) != 2 or not all(
                 isinstance(item, torch.Tensor) for item in hidden_sh
             ):
-                raise TypeError("hidden_sh 须为 Tensor 或 (x_fp8, scales) tuple")
+                raise TypeError(
+                    "hidden_sh must be a Tensor or an (x_fp8, scales) tuple"
+                )
             hidden_tensor, hidden_scales = hidden_sh
             if hidden_tensor.dtype not in (
                 torch.float8_e4m3fn,
                 torch.float8_e5m2,
             ):
                 raise TypeError(
-                    "hidden_sh tuple 的第一个元素须为 float8_e4m3fn/float8_e5m2，"
+                    "the first element of the hidden_sh tuple must be float8_e4m3fn/float8_e5m2,"
                     f"got {hidden_tensor.dtype}"
                 )
             if hidden_scales.dtype not in (
@@ -496,44 +491,46 @@ class Buffer:
                 torch.uint8,
             ):
                 raise TypeError(
-                    "hidden_sh scales 须为 float32/float8_e8m0/uint8，"
+                    "hidden_sh scales must be float32/float8_e8m0/uint8,"
                     f"got {hidden_scales.dtype}"
                 )
             if not hidden_tensor.is_contiguous():
-                raise ValueError("hidden_sh x_fp8 须为连续张量")
+                raise ValueError("hidden_sh x_fp8 must be a contiguous tensor")
             if not hidden_scales.is_contiguous():
-                raise ValueError("hidden_sh scales 须为连续张量")
+                raise ValueError("hidden_sh scales must be a contiguous tensor")
             if tuple(hidden_tensor.shape) != (self._S, self._H):
                 raise ValueError(
                     f"hidden_sh x_fp8.shape={tuple(hidden_tensor.shape)} "
-                    f"须为 (S, H)=({self._S}, {self._H})"
+                    f"must be (S, H)=({self._S}, {self._H})"
                 )
             expected_h1 = _fp8_scale_width(self._H, hidden_scales.dtype)
             if tuple(hidden_scales.shape) != (self._S, expected_h1):
                 raise ValueError(
                     f"hidden_sh scales.shape={tuple(hidden_scales.shape)} "
-                    f"须为 (S, H1)=({self._S}, {expected_h1})"
+                    f"must be (S, H1)=({self._S}, {expected_h1})"
                 )
         else:
             if hidden_sh.dtype not in (torch.bfloat16, torch.float16):
                 raise TypeError(
-                    "hidden_sh dtype 须为 bfloat16/float16，或 FP8 tuple，"
+                    "hidden_sh dtype must be bfloat16/float16, or an FP8 tuple,"
                     f"got {hidden_sh.dtype}"
                 )
             if not hidden_sh.is_contiguous():
-                raise ValueError("hidden_sh 须为连续张量")
+                raise ValueError("hidden_sh must be a contiguous tensor")
             if tuple(hidden_sh.shape) != (self._S, self._H):
                 raise ValueError(
-                    f"hidden_sh.shape={tuple(hidden_sh.shape)} 须为 (S, H)="
+                    f"hidden_sh.shape={tuple(hidden_sh.shape)} must be (S, H)="
                     f"({self._S}, {self._H})"
                 )
         if plan is not None:
             if topk_experts_sk is not None or tokens_per_expert is not None:
-                raise ValueError("传 plan（复用规划）时不能再传 topk/tpe")
+                raise ValueError(
+                    "when passing plan (plan reuse), topk/tpe must not be passed"
+                )
             if not isinstance(plan, MoonepPlan):
-                raise TypeError(f"plan 须为 MoonepPlan，got {type(plan).__name__}")
-            # route_weights_sk 随车 = 前向复用 plan（同路由重分发，权重随车）；
-            # 不带权重 = 反向梯度重分发（recv_w 为 None）。
+                raise TypeError(f"plan must be a MoonepPlan, got {type(plan).__name__}")
+            # 提供 route_weights_sk = 正向 plan 复用（同路由再 dispatch，带权重）；
+            # 不带权重 = 反向梯度再 dispatch（recv_w 为 None）。
             return self._dispatch_and_return(
                 hidden_sh,
                 plan,
@@ -542,16 +539,18 @@ class Buffer:
                 forward=route_weights_sk is not None,
             )
         if topk_experts_sk is None or tokens_per_expert is None:
-            raise ValueError("前向 dispatch 须传 topk_experts_sk 与 tokens_per_expert")
+            raise ValueError(
+                "forward dispatch requires topk_experts_sk and tokens_per_expert"
+            )
         if tokens_per_expert.shape[0] != self._E:
             raise ValueError(
                 f"tokens_per_expert.shape[0]={tokens_per_expert.shape[0]} "
-                f"!= 构造期 E={self._E}"
+                f"!= construction-time E={self._E}"
             )
         if tuple(topk_experts_sk.shape) != (self._S, self._K):
             raise ValueError(
                 f"topk_experts_sk.shape={tuple(topk_experts_sk.shape)} "
-                f"!= 构造期 (S, K)=({self._S}, {self._K})"
+                f"!= construction-time (S, K)=({self._S}, {self._K})"
             )
         if route_weights_sk is not None and tuple(route_weights_sk.shape) != (
             self._S,
@@ -559,7 +558,7 @@ class Buffer:
         ):
             raise ValueError(
                 f"route_weights_sk.shape={tuple(route_weights_sk.shape)} "
-                f"!= 构造期 (S, K)=({self._S}, {self._K})"
+                f"!= construction-time (S, K)=({self._S}, {self._K})"
             )
         plan = moonep_plan.moonep_plan(self._ctx, tokens_per_expert, topk_experts_sk)
         return self._dispatch_and_return(
@@ -571,8 +570,8 @@ class Buffer:
         etc_shape = tuple(plan.experts_to_copy.shape)
         if etc_shape != (self._rank_size, expected_epn):
             raise ValueError(
-                f"plan 的专家空间与当前 Buffer 不一致："
-                f"etc.shape={etc_shape}, 期望=({self._rank_size}, {expected_epn})"
+                f"plan expert space does not match the current Buffer: "
+                f"etc.shape={etc_shape}, expected=({self._rank_size}, {expected_epn})"
             )
         if plan.cu_seqlens.numel() != 2 * expected_epn:
             raise ValueError(
@@ -582,7 +581,7 @@ class Buffer:
         if tuple(plan.vtopk.shape) != (self._S, self._K):
             raise ValueError(
                 f"plan.vtopk.shape={tuple(plan.vtopk.shape)} "
-                f"!= 构造期 (S, K)=({self._S}, {self._K})"
+                f"!= construction-time (S, K)=({self._S}, {self._K})"
             )
         self._ensure_eb()
         dispatch_kwargs = {
@@ -621,24 +620,24 @@ class Buffer:
         self._ensure_eb()
         if hidden_sh.dtype not in (torch.bfloat16, torch.float16):
             raise TypeError(
-                f"hidden_sh dtype 须为 bfloat16/float16，got {hidden_sh.dtype}"
+                f"hidden_sh dtype must be bfloat16/float16, got {hidden_sh.dtype}"
             )
         if not hidden_sh.is_contiguous():
-            raise ValueError("hidden_sh 须为连续张量")
+            raise ValueError("hidden_sh must be a contiguous tensor")
         if tuple(hidden_sh.shape) != (self._S, self._H):
             raise ValueError(
-                f"hidden_sh.shape={tuple(hidden_sh.shape)} 须为 (S, H)="
+                f"hidden_sh.shape={tuple(hidden_sh.shape)} must be (S, H)="
                 f"({self._S}, {self._H})"
             )
         if not isinstance(plan, MoonepPlan):
-            raise TypeError(f"plan 须为 MoonepPlan，got {type(plan).__name__}")
+            raise TypeError(f"plan must be a MoonepPlan, got {type(plan).__name__}")
         if route_weights_sk is not None and tuple(route_weights_sk.shape) != (
             self._S,
             self._K,
         ):
             raise ValueError(
                 f"route_weights_sk.shape={tuple(route_weights_sk.shape)} "
-                f"!= 构造期 (S, K)=({self._S}, {self._K})"
+                f"!= construction-time (S, K)=({self._S}, {self._K})"
             )
         recv_x, _meta, recv_w, _handle = self._eb.dispatch(
             hidden_sh,
@@ -664,16 +663,16 @@ class Buffer:
         local_gate_up_scales: torch.Tensor | None = None,
         async_finish: bool = False,
     ):
-        """推送 home 权重到各 rank 预取槽。
+        """将本家权重推送到各 rank 的 prefetch 槽位。
 
-        返回 ``(views, scales)``：3 组形态 views 为 ``(gate, up, down)``，
-        W13 交织形态为 ``(gate_up, down)``；scales 与权重逐组对应，未量化时
-        为空元组。``async_finish=True`` 时返回 ``((views, scales), event)``。
+        返回 ``(views, scales)``：3 组形态 views 为 ``(gate, up, down)``，W13
+        交织形态为 ``(gate_up, down)``；scales 逐组对应权重，未量化时为空
+        元组。``async_finish=True`` 时返回 ``((views, scales), event)``。
         """
         ctx = self._require_alive()
         if not isinstance(plan, MoonepPlan):
             raise TypeError(
-                f"prefetch_weight 需要 MoonepPlan，got {type(plan).__name__}"
+                f"prefetch_weight requires a MoonepPlan, got {type(plan).__name__}"
             )
         if local_gate_up_weight is None:
             if any(
@@ -681,28 +680,36 @@ class Buffer:
                 for x in (local_gate_weight, local_up_weight, local_down_weight)
             ):
                 raise ValueError(
-                    "prefetch_weight: 3 组形态须同时传 gate/up/down；"
-                    "W13 形态传 local_gate_up_weight + local_down_weight"
+                    "prefetch_weight: the 3-group form requires gate/up/down together; "
+                    "the W13 form takes local_gate_up_weight + local_down_weight"
                 )
             if local_gate_up_scales is not None:
-                raise ValueError("prefetch_weight: W13 scale 不能用于 3 组形态")
+                raise ValueError(
+                    "prefetch_weight: W13 scales cannot be used for the 3-group form"
+                )
             weights = (local_gate_weight, local_up_weight, local_down_weight)
             scale_args = (local_gate_scales, local_up_scales, local_down_scales)
         else:
             if local_gate_weight is not None or local_up_weight is not None:
-                raise ValueError("prefetch_weight: W13 形态不接受 gate/up 独立参数")
+                raise ValueError(
+                    "prefetch_weight: the W13 form does not accept separate gate/up arguments"
+                )
             if local_gate_scales is not None or local_up_scales is not None:
                 raise ValueError(
-                    "prefetch_weight: W13 形态不接受 gate/up 独立 scale，"
-                    "请传 local_gate_up_scales"
+                    "prefetch_weight: the W13 form does not accept separate gate/up scales; "
+                    "pass local_gate_up_scales"
                 )
             if local_down_weight is None:
-                raise ValueError("prefetch_weight: W13 形态须同时传 local_down_weight")
+                raise ValueError(
+                    "prefetch_weight: the W13 form requires local_down_weight together"
+                )
             weights = (local_gate_up_weight, local_down_weight)
             scale_args = (local_gate_up_scales, local_down_scales)
         provided = [s is not None for s in scale_args]
         if any(provided) and not all(provided):
-            raise ValueError("prefetch_weight: scales 须整组提供或全部省略")
+            raise ValueError(
+                "prefetch_weight: scales must be provided as a whole group or all omitted"
+            )
         scales = tuple(scale_args) if all(provided) else None
 
         result = prefetch_weight.prefetch_weight(
@@ -731,36 +738,36 @@ class Buffer:
         hidden_nvsh: torch.Tensor,
         route_weights_nvs: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None, object]:
-        """专家输出回收。
+        """聚合专家输出。
 
-        传 ``route_weights_nvs`` 为前向加权；不传时跟随最近一次 dispatch
-        的方向（支持前向不传 weights / 推理 combine 不传 weights 的形态）。
+        传 ``route_weights_nvs`` 做正向加权；省略时按最近一次 dispatch 的方向
+        （支持正向不带权重 / 推理 combine 不带权重的形态）。
         """
         self._require_alive()
         self._ensure_eb()
         if not isinstance(plan, MoonepPlan):
-            raise TypeError(f"combine 需要 MoonepPlan，got {type(plan).__name__}")
+            raise TypeError(f"combine requires a MoonepPlan, got {type(plan).__name__}")
         if not isinstance(hidden_nvsh, torch.Tensor):
             raise TypeError(
-                f"hidden_nvsh 须为 torch.Tensor，got {type(hidden_nvsh).__name__}"
+                f"hidden_nvsh must be a torch.Tensor, got {type(hidden_nvsh).__name__}"
             )
         if route_weights_nvs is not None and not isinstance(
             route_weights_nvs, torch.Tensor
         ):
             raise TypeError(
-                "route_weights_nvs 须为 torch.Tensor 或 None，"
+                "route_weights_nvs must be a torch.Tensor or None, "
                 f"got {type(route_weights_nvs).__name__}"
             )
         if hidden_nvsh.dim() != 2 or hidden_nvsh.shape[1] != self._H:
             raise ValueError(
-                f"hidden_nvsh.shape={tuple(hidden_nvsh.shape)} 须为 [cap, H={self._H}]"
+                f"hidden_nvsh.shape={tuple(hidden_nvsh.shape)} must be [cap, H={self._H}]"
             )
         if hidden_nvsh.dtype not in (torch.bfloat16, torch.float16):
             raise TypeError(
-                f"hidden_nvsh dtype 须为 bfloat16/float16，got {hidden_nvsh.dtype}"
+                f"hidden_nvsh dtype must be bfloat16/float16, got {hidden_nvsh.dtype}"
             )
         if not hidden_nvsh.is_contiguous():
-            raise ValueError("hidden_nvsh 须为连续张量")
+            raise ValueError("hidden_nvsh must be a contiguous tensor")
         if route_weights_nvs is not None:
             if (
                 route_weights_nvs.dim() != 1
@@ -768,7 +775,7 @@ class Buffer:
                 or not route_weights_nvs.is_contiguous()
             ):
                 raise ValueError(
-                    "route_weights_nvs 须为连续 1D float32，且行数等于对应 dispatch 的 recv 行数"
+                    "route_weights_nvs must be a contiguous 1D float32 tensor whose row count equals the recv row count of the corresponding dispatch"
                 )
             if route_weights_nvs.numel() != hidden_nvsh.shape[0]:
                 raise ValueError(
@@ -781,31 +788,33 @@ class Buffer:
             fwd = True
         elif have_fwd and have_bwd:
             raise RuntimeError(
-                "combine 方向歧义：前向/反向都有未消费的 dispatch handle，"
-                "请先 combine 其中一个方向（或传 route_weights_nvs 指明前向）"
+                "combine direction ambiguity: both forward and reverse have unconsumed dispatch handles; "
+                "combine one direction first (or pass route_weights_nvs to indicate forward)"
             )
         elif have_fwd:
             fwd = True
         elif have_bwd:
             fwd = False
         else:
-            raise RuntimeError("combine 前需先调用一次 dispatch（前向或反向）")
+            raise RuntimeError(
+                "combine requires one dispatch call first (forward or reverse)"
+            )
         handle = self._handle_fwd if fwd else self._handle_bwd
         bound_plan = self._handle_fwd_plan if fwd else self._handle_bwd_plan
         if handle is None:
             raise RuntimeError(
-                "combine 找不到对应 dispatch 的 handle——请先调用同方向的 "
-                "dispatch（单方向单飞行）"
+                "combine cannot find a handle for the corresponding dispatch — call the same-direction "
+                "dispatch first (single direction, single in-flight)"
             )
         if plan is not bound_plan:
             raise RuntimeError(
-                "combine 的 plan 与最近一次同方向 dispatch 不匹配"
-                "（同方向 dispatch→combine 之间不能插另一 plan）"
+                "combine's plan does not match the most recent same-direction dispatch "
+                "(another plan cannot be inserted between a same-direction dispatch and combine)"
             )
         out, out_w = self._eb.combine(
             hidden_nvsh, handle, topk_weights=route_weights_nvs
         )
-        # 用后置空：重复 combine / 旧 handle 复用立即报错
+        # 用后即清：重复 combine / 复用旧 handle 立即报错
         if fwd:
             self._handle_fwd = None
             self._handle_fwd_plan = None
@@ -826,28 +835,28 @@ class Buffer:
         self._require_alive()
         self._ensure_eb()
         if not isinstance(plan, MoonepPlan):
-            raise TypeError(f"combine 需要 MoonepPlan，got {type(plan).__name__}")
+            raise TypeError(f"combine requires a MoonepPlan, got {type(plan).__name__}")
         if not isinstance(hidden_nvsh, torch.Tensor):
             raise TypeError(
-                f"hidden_nvsh 须为 torch.Tensor，got {type(hidden_nvsh).__name__}"
+                f"hidden_nvsh must be a torch.Tensor, got {type(hidden_nvsh).__name__}"
             )
         if route_weights_nvs is not None and not isinstance(
             route_weights_nvs, torch.Tensor
         ):
             raise TypeError(
-                "route_weights_nvs 须为 torch.Tensor 或 None，"
+                "route_weights_nvs must be a torch.Tensor or None, "
                 f"got {type(route_weights_nvs).__name__}"
             )
         if hidden_nvsh.dim() != 2 or hidden_nvsh.shape[1] != self._H:
             raise ValueError(
-                f"hidden_nvsh.shape={tuple(hidden_nvsh.shape)} 须为 [cap, H={self._H}]"
+                f"hidden_nvsh.shape={tuple(hidden_nvsh.shape)} must be [cap, H={self._H}]"
             )
         if hidden_nvsh.dtype not in (torch.bfloat16, torch.float16):
             raise TypeError(
-                f"hidden_nvsh dtype 须为 bfloat16/float16，got {hidden_nvsh.dtype}"
+                f"hidden_nvsh dtype must be bfloat16/float16, got {hidden_nvsh.dtype}"
             )
         if not hidden_nvsh.is_contiguous():
-            raise ValueError("hidden_nvsh 须为连续张量")
+            raise ValueError("hidden_nvsh must be a contiguous tensor")
         if route_weights_nvs is not None:
             if (
                 route_weights_nvs.dim() != 1
@@ -855,7 +864,7 @@ class Buffer:
                 or not route_weights_nvs.is_contiguous()
             ):
                 raise ValueError(
-                    "route_weights_nvs 须为连续 1D float32，且行数等于对应 dispatch 的 recv 行数"
+                    "route_weights_nvs must be a contiguous 1D float32 tensor whose row count equals the recv row count of the corresponding dispatch"
                 )
             if route_weights_nvs.numel() != hidden_nvsh.shape[0]:
                 raise ValueError(
@@ -877,28 +886,34 @@ class Buffer:
         local_gate_up_grad: torch.Tensor | None = None,
         async_finish: bool = False,
     ):
-        """副本梯度归并回 home。
+        """将副本梯度归并回本家。
 
-        3 组形态返回 ``(gate, up, down)``；W13 交织返回 ``(gate_up, down)``；
-        ``async_finish=True`` 时再追加发起流事件。
+        3 组形态返回 ``(gate, up, down)``；W13 交织形态返回 ``(gate_up, down)``；
+        ``async_finish=True`` 时附带下发流事件。
         """
         ctx = self._require_alive()
         if not isinstance(plan, MoonepPlan):
-            raise TypeError(f"reduce_grad 需要 MoonepPlan，got {type(plan).__name__}")
+            raise TypeError(
+                f"reduce_grad requires a MoonepPlan, got {type(plan).__name__}"
+            )
         if local_gate_up_grad is None:
             if any(
                 x is None for x in (local_gate_grad, local_up_grad, local_down_grad)
             ):
                 raise ValueError(
-                    "reduce_grad: 3 组形态须同时传 gate/up/down；"
-                    "W13 形态传 local_gate_up_grad + local_down_grad"
+                    "reduce_grad: the 3-group form requires gate/up/down together; "
+                    "the W13 form takes local_gate_up_grad + local_down_grad"
                 )
             grads = (local_gate_grad, local_up_grad, local_down_grad)
         else:
             if local_gate_grad is not None or local_up_grad is not None:
-                raise ValueError("reduce_grad: W13 形态不接受 gate/up 独立参数")
+                raise ValueError(
+                    "reduce_grad: the W13 form does not accept separate gate/up arguments"
+                )
             if local_down_grad is None:
-                raise ValueError("reduce_grad: W13 形态须同时传 local_down_grad")
+                raise ValueError(
+                    "reduce_grad: the W13 form requires local_down_grad together"
+                )
             grads = (local_gate_up_grad, local_down_grad)
 
         result = reduce_grad.reduce_grad(
@@ -920,19 +935,19 @@ class Buffer:
         return (out, event) if async_finish else out
 
     def barrier(self) -> None:
-        """workspace flag 自旋 barrier：返回即全组此前流上工作全部完成。
+        """workspace flag 自旋屏障：返回即意味着全组 stream 上此前所有工作已完成。
 
-        多流场景：流 A 上还有未落地的异步算子时，切到流 B 调用本方法会
-        先经 ``sync_transport_stream`` 等待流 A 汇合再发射屏障——否则本
-        rank 的到达标志会先于流 A 的工作落地，对端看到标志先行、读到
-        流 A 的旧数据。
+        多 stream 情形：stream A 尚有未落地的异步算子时，切到 stream B 调本方法
+        会先经 ``sync_transport_stream`` 等 stream A 并入后再下发屏障——否则本
+        rank 的到达 flag 会先于 stream A 的工作落地，peer 先看到 flag 会读到
+        stream A 的陈旧数据。
         """
         ctx = self._require_alive()
         sync_transport_stream(ctx)
         sym_barrier(ctx)
 
     # ------------------------------------------------------------------
-    # 只读 property
+    # 只读属性
     # ------------------------------------------------------------------
 
     @property
@@ -942,7 +957,7 @@ class Buffer:
 
     @property
     def rank_size(self) -> int:
-        """通信组 rank 数。"""
+        """通信组内 rank 数。"""
         return self._rank_size
 
     @property
@@ -957,18 +972,18 @@ class Buffer:
 
     @property
     def weight_dtype(self) -> torch.dtype:
-        """权重 dtype 定型值。"""
+        """固定权重 dtype 值。"""
         return self._weight_dtype
 
     @property
     def layout_groups(self) -> int | None:
-        """运行期组数（首次 prefetch/reduce 后定型）。"""
+        """运行时组数（首次 prefetch/reduce 后固定）。"""
         ctx = self._require_alive()
         return ctx.layout_groups
 
     @property
     def grad_dtype(self) -> torch.dtype:
-        """梯度 dtype 定型值。"""
+        """固定梯度 dtype 值。"""
         return self._grad_dtype
 
     @property
@@ -978,19 +993,18 @@ class Buffer:
 
     @property
     def num_sms(self) -> int | None:
-        """预留参数：计划开放为 MoonEP kernel 使用的 AIV 核数；当前恒为 None。"""
+        """预留参数：计划暴露为 MoonEP kernel 使用的 AIV 核数；当前恒为 None。"""
         return self._num_sms
 
     @property
     def token_padding(self) -> int:
-        """token padding 参数（当前仅保留，不生效）。"""
+        """token padding 参数（当前仅保留、不生效）。"""
         return self._token_padding
 
     @property
     def heap_required_bytes(self) -> int:
-        """构造期布局需求（分通信模型，与 ``_workspace_need`` 两分支同式）。
+        """构造期布局需求（按通信模型，与 ``_workspace_need`` 两个分支同公式）。
 
-        UBMEM：``HEAP_BASE + reduce_region_end(...) + LAYOUT_TAIL_BYTES``；
         URMA：``HEAP_BASE + reduce_urma_region_end(...) +
         LAYOUT_TAIL_BYTES``。
         """
@@ -998,12 +1012,12 @@ class Buffer:
 
     @property
     def heap_bytes(self) -> int:
-        """workspace 实际字节数（构造期精算分配）。"""
+        """实际 workspace 字节数（按构造期 sizing 分配）。"""
         return self._heap_bytes
 
     @property
     def destroyed(self) -> bool:
-        """是否已显式销毁。"""
+        """是否已被显式销毁。"""
         return self._destroyed
 
     # ------------------------------------------------------------------
@@ -1013,8 +1027,8 @@ class Buffer:
     def destroy(self, *, release_group: bool = False, release_eb: bool = False) -> None:
         """显式释放逻辑资源（幂等）。
 
-        ``release_group=False`` 不销毁通信组（池化保活；WORLD 始终不销毁）；``release_eb=False``
-        不销毁 EB（其 Destroy 有分钟级屏障，缺省跳过），``True`` 才显式回收。
+        ``release_group=False`` 不销毁通信组（池中保活；WORLD 永不销毁）；``release_eb=False``
+        不销毁 EB（其 Destroy 有分钟级屏障，默认跳过）；仅 ``True`` 显式回收。
         """
         if self._destroyed:
             return
@@ -1029,9 +1043,9 @@ class Buffer:
         if getattr(self, "_destroyed", True):
             return
         warnings.warn(
-            "Buffer 未 destroy() 即被回收：子组/通信连接与 EB 留待进程退出或 GC"
-            " 回收（__del__ 内不调用 dist/comm API；EB 析构的硬退代价见"
-            " destroy 的 release_eb 说明）",
+            "Buffer was reclaimed without destroy(): the subgroup/communication connection and EB are left for process exit or GC "
+            "reclamation (no dist/comm API calls inside __del__; for the hard-exit cost of EB destruction see "
+            "the release_eb description of destroy)",
             ResourceWarning,
             stacklevel=2,
         )

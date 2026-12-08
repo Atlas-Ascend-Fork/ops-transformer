@@ -14,11 +14,10 @@
   bf16/fp16 不传 scale；
 - 返回 ``(weights, scales)``：前 ``epn`` 行为本地专家，后 ``epn`` 行为预取槽；
   ``async_finish=True`` 时追加完成事件；
-- 推送 kernel 按通信模型拆分（``prefetch_weight_ubmem.py`` / ``prefetch_weight_
-  urma.py``，``@kernel`` 元类不支持子类化故两类独立副本）：本模块持有
-  契约归一化（组数/组宽/dtype）、workspace 视图、加权分区 assignment 与
+- 推送 kernel 位于 ``prefetch_weight_urma.py``（URMA 为唯一数据面）：本模块
+  持有契约归一化（组数/组宽/dtype）、workspace 视图、加权分区 assignment 与
   编译键（``_PushConfig``）的 host 单一真源，``_get_push_program`` 按
-  ``context.effective_comm_model`` 派发到对应传输的 program 缓存；
+  ``context.effective_comm_model`` 派发到 URMA 的 program 缓存；
 - URMA 形态的推送块加权分区（host 按 etc 每紧凑 peer 的有效槽数把 block
   按数据量比例分配，每 peer 至少一块保证到达标志写者不缺位，块内领连续
   有效行段）；多块共伺一个 peer 时到达证明为本地块完成标志 + 首块聚合
@@ -33,6 +32,7 @@ from cannbotdsl.buffer import Buffer
 from cannbotdsl.tensor import MemLoc, make_layout
 from moonep_context import (
     HEAP_BASE,
+    MAX_E,
     ROWS_PER_EXPERT,
     SCALE_ALIGN_BYTES,
     check_heap_capacity,
@@ -66,9 +66,8 @@ _MAX_PUSH_BLOCKS = 64
 # 有效行段——等数布局（每 peer 等块数或 block-per-peer）仅在非批形态
 # 使用。模式位进 program 键隔离编译缓存
 _PREFETCH_WEIGHTED = True
-# 行分片上限（UBMEM 形态——与 reduce 归并的行分片同构）：每 peer 最多
-# 8 个 block 并发驱动其链路（跨 supernode 链路单核仅 ~26 GB/s，需多核
-# 聚合）。
+# 行分片上限：每 peer 最多 8 个 block 并发驱动其链路（跨 supernode 链路
+# 单核仅 ~26 GB/s，需多核聚合）。
 _PUSH_SPLIT = 8
 # 加权分区 assignment 张量每块 5 个 int32：紧凑 peer 号、scan 段起、scan
 # 段止（不含）、本 peer 块区间首块号、本 peer 块数
@@ -85,6 +84,9 @@ _MAX_SCALE_GROUPS = 3  # scale 组槽上限（fp8 形态每组权重配一个 sc
 _MAX_GROUPS = _MAX_WEIGHT_GROUPS + _MAX_SCALE_GROUPS  # kernel 入口固定 6 张量槽
 _MIN_GROUPS = 2  # 支持的权重组数下限
 _BITS_PER_BYTE = 8
+# 运行期 Dim epn 上界：最坏 E=MAX_E 且 R=2 -> MAX_E/2。UB 扫描
+# 缓冲按此容量分配。
+_MAX_EPN = MAX_E // 2
 
 _WEIGHT_DTYPES = (
     torch.bfloat16,
@@ -105,9 +107,10 @@ def _is_fp8_weight(dtype):
 def _push_layout(rank_size, block_limit=None):
     """块布局：(nblk, per_block, n_slices)。
 
-    优先「每 peer n_slices 个 block 行分片」（n_slices ≤ _PUSH_SPLIT）；
-    常驻核数不足时退回 block-per-peer（n_slices=1, per_block>1）。分片模式
-    下 nblk 裁齐到 n_rem 整数倍，保证每个 peer 的分片数一致。
+    计算行分片布局（n_slices = nblk/n_rem ≤ _PUSH_SPLIT，nblk 裁齐到
+    n_rem 的整数倍）；常驻核数不足时退回 block-per-peer（n_slices=1,
+    per_block>1）。注：调用方（_get_push_program）把 n_slices 固定为 1，
+    故行分片形态当前不进入下游。
     """
     n_rem = max(rank_size - 1, 0)
     if n_rem <= 0:
@@ -264,7 +267,7 @@ def _get_pad_assign(context, blocks, device):
 
 
 # ---------------------------------------------------------------------------
-# 设备侧 UB 构造点（两传输 kernel 模块共用——构造函数留在本模块，
+# 设备侧 UB 构造点（与传输 kernel 模块共用——构造函数留在本模块，
 # kernel trace 期经函数体解析 Buffer 名）
 # ---------------------------------------------------------------------------
 def make_ub_scan(epn):
@@ -281,27 +284,26 @@ def make_ub_epoch():
 # 编译键与派发
 # ---------------------------------------------------------------------------
 class _PushConfig(NamedTuple):
-    """推送程序编译键（纯形状/布局/传输维——rank 不进键）。"""
+    """推送程序编译键（纯形状/布局/传输维）。
+
+    epn 为运行期 Dim，不进键；window_bytes 仅 host 侧定尺寸用。
+    """
 
     rank_size: int
-    epn: int
     sizes: tuple  # 6 槽元素宽（权重 3 + scale 3，缺省槽复用末组）
     elem_bytes: tuple  # 6 槽逐组要素字节宽（bf16 2B / fp8·scale 1B）
     ngroups: int  # 实际推送组数（权重组数 + scale 组数）
-    window_bytes: int
     nblk: int
     per_block: int
     transport: str  # 通信模型（comm_model 键位）
-    n_slices: int = 1  # 每 peer 行分片数（1 = block-per-peer；UBMEM 形态）
+    n_slices: int = 1  # 保留（调用方固定为 1；行分片模式未使用）
     weighted: bool = False  # 加权分区模式位（块归属来自 gm_assign）
 
 
 def _get_push_program(
-    epn,
     weight_sizes,
     scale_sizes,
     weight_bytes,
-    window_bytes,
     rank_size,
     block_limit=None,
     *,
@@ -310,9 +312,8 @@ def _get_push_program(
 ):
     """按配置编译/复用推送程序；sizes/elem_bytes 进键，rank 不进键。
 
-    派发按 ``transport``（``context.effective_comm_model``）二选一：
-    URMA / URMA_PAIR → ``prefetch_weight_urma.get_urma_program``；
-    UBMEM → ``prefetch_weight_ubmem.get_ubmem_program``（延迟导入防环）。
+    URMA / URMA_PAIR → ``prefetch_weight_urma.get_urma_program``（延迟导入
+    防环）。
     """
     n_w = len(weight_sizes)
     n_s = len(scale_sizes)
@@ -333,31 +334,24 @@ def _get_push_program(
     elem6 = real_elem + pad_elem
     nblk, per_blk, n_slices = _push_layout(rank_size, block_limit)
     normalized_transport = str(transport).strip().upper()
-    if normalized_transport in ("URMA", "URMA_PAIR"):
-        n_slices = 1
-        # 共享单连接 / per-pair 连接 jetty 上限（block i 独占 jetty i）
-        # ——launch 断言
-        check_urma_block_limit(nblk, "prefetch push blocks")
+    n_slices = 1
+    # 共享单连接 / per-pair 连接 jetty 上限（block i 独占 jetty i）
+    # ——launch 断言
+    check_urma_block_limit(nblk, "prefetch push blocks")
     cfg = _PushConfig(
         rank_size,
-        epn,
         tuple(sizes),
         tuple(elem6),
         ngroups,
-        int(window_bytes),
         nblk,
         per_blk,
         normalized_transport,
         n_slices,
         bool(weighted),
     )
-    if normalized_transport in ("URMA", "URMA_PAIR"):
-        from prefetch_weight_urma import get_urma_program  # 延迟导入防环
+    from prefetch_weight_urma import get_urma_program  # 延迟导入防环
 
-        return get_urma_program(cfg)
-    from prefetch_weight_ubmem import get_ubmem_program  # 延迟导入防环
-
-    return get_ubmem_program(cfg)
+    return get_urma_program(cfg)
 
 
 # ---------------------------------------------------------------------------
@@ -386,14 +380,14 @@ def _torch_dtype_str(dtype):
         return "e8m0fnu"
     if dtype == torch.float32:
         return "fp32"
-    raise TypeError(f"不支持的视图 dtype {dtype}")
+    raise TypeError(f"unsupported view dtype {dtype}")
 
 
 def _as_sizes(sizes):
     """归一化每组件宽（元素数），要求为正。"""
     sizes = tuple(int(s) for s in sizes)
     if not sizes or any(s <= 0 for s in sizes):
-        raise ValueError(f"每组行宽必须为正，实得 {sizes}")
+        raise ValueError(f"each group's row width must be positive, got {sizes}")
     return sizes
 
 
@@ -403,24 +397,24 @@ def _freeze_layout(context, widths, scale_widths, *, what):
         context.layout_groups = len(widths)
     elif context.layout_groups != len(widths):
         raise RuntimeError(
-            f"窗口组数不一致（已有 {context.layout_groups}，本次 {len(widths)}），"
-            "会导致发布区重叠"
+            f"window group count mismatch (existing {context.layout_groups}, this time {len(widths)}), "
+            "which would cause publish-region overlap"
         )
     if context.layout_widths is None:
         context.layout_widths = tuple(int(w) for w in widths)
     elif tuple(int(w) for w in widths) != context.layout_widths:
         raise RuntimeError(
-            f"窗口组宽不一致（已有 {context.layout_widths}，本次 {tuple(widths)}）"
-            f"（{what}）：宽度变化会使梯度槽区基址错位、发布/槽区重叠"
+            f"window group width mismatch (existing {context.layout_widths}, this time {tuple(widths)}) "
+            f"({what}): a width change would misalign the gradient-slot-region base and overlap publish/slot regions"
         )
     scale_widths = tuple(int(s) for s in scale_widths) if scale_widths else ()
     if context.layout_scale_widths is None:
         context.layout_scale_widths = scale_widths
     elif scale_widths != context.layout_scale_widths:
         raise RuntimeError(
-            f"scale 组宽不一致（已有 {context.layout_scale_widths}，"
-            f"本次 {scale_widths}）（{what}）：scale 随窗口轮转，"
-            "宽度变化会使窗口步长错位"
+            f"scale group width mismatch (existing {context.layout_scale_widths}, "
+            f"this time {scale_widths}) ({what}): scale rotates with the window, "
+            "a width change would misalign the window stride"
         )
 
 
@@ -520,43 +514,43 @@ def _normalize_groups(local_weights, epn, context=None):
     """归一化 2/3 组权重，返回 ``(flats, widths, dtype)``。"""
     epn = int(epn)
     if epn <= 0:
-        raise ValueError(f"epn 必须为正，实得 {epn}")
+        raise ValueError(f"epn must be positive, got {epn}")
     if isinstance(local_weights, torch.Tensor):
         raise TypeError(
-            "local_weights 须为 2/3 组 list/tuple（每组 [epn, ...]）——不支持单张量"
+            "local_weights must be a 2/3-group list/tuple (each group [epn, ...]) — single tensor not supported"
         )
     local_weights = tuple(local_weights)
     if len(local_weights) not in (_MIN_GROUPS, _MAX_WEIGHT_GROUPS):
         raise ValueError(
-            f"prefetch 支持 2 组或 3 组权重（kernel 入口按组数固定），"
-            f"实得 {len(local_weights)} 组"
+            f"prefetch supports 2 or 3 weight groups (the kernel entry is fixed by group count), "
+            f"got {len(local_weights)} groups"
         )
     flats, sizes = [], []
     dtype = None
     for g, weight in enumerate(local_weights):
         if not isinstance(weight, torch.Tensor):
             raise TypeError(
-                f"第 {g} 组权重必须是 torch.Tensor，实得 {type(weight).__name__}"
+                f"group {g} weight must be a torch.Tensor, got {type(weight).__name__}"
             )
         if weight.dim() < 2 or int(weight.shape[0]) != int(epn):
             raise ValueError(
-                f"第 {g} 组权重形状应为 (epn, ...) >= 2 维，实得 {tuple(weight.shape)}"
+                f"group {g} weight shape should be (epn, ...) >= 2 dims, got {tuple(weight.shape)}"
             )
         if not weight.is_contiguous():
-            raise ValueError(f"第 {g} 组须连续（展平前置）")
+            raise ValueError(f"group {g} must be contiguous (flattening precondition)")
         if dtype is None:
             dtype = weight.dtype
         elif weight.dtype != dtype:
             raise TypeError(
-                f"多权重组的 dtype 必须一致（第 {g} 组 {weight.dtype} != {dtype}）"
+                f"dtype across multiple weight groups must be consistent (group {g} {weight.dtype} != {dtype})"
             )
         w = int(weight.numel() // int(epn))
         flats.append(weight.reshape(int(epn), w))
         sizes.append(w)
     if dtype not in _WEIGHT_DTYPES:
         raise TypeError(
-            "权重 dtype 仅支持 bf16 / fp16 / float8_e4m3fn / float8_e5m2"
-            f"（dtype 终态，uint8 不支持），got {dtype}"
+            "weight dtype supports only bf16 / fp16 / float8_e4m3fn / float8_e5m2 "
+            f"(dtype is final, uint8 not supported), got {dtype}"
         )
     if context is not None:
         frozen = getattr(context, "weight_dtype", None)
@@ -564,9 +558,8 @@ def _normalize_groups(local_weights, epn, context=None):
             context.weight_dtype = dtype  # 裸 API：首调冻结
         elif frozen != dtype:
             raise TypeError(
-                f"权重 dtype 与定型值不符（构造/首调 {frozen}，本次 {dtype}）"
-                "——dtype 进编译键与视图，不可运行期漂移；请以一致的 dtype "
-                "重建或转换权重"
+                f"weight dtype does not match the frozen value (construction/first call {frozen}, this time {dtype}) "
+                "— dtype goes into the compile key and views and must not drift at runtime; please rebuild or convert the weights with a consistent dtype"
             )
     return tuple(flats), _as_sizes(sizes), dtype
 
@@ -576,40 +569,42 @@ def _normalize_scales(local_scales, epn, num_weight_groups, weight_dtype):
     if local_scales is None:
         if _is_fp8_weight(weight_dtype):
             raise ValueError(
-                "mxfp8 契约：fp8 权重（e4m3fn/e5m2）⇒ 必须传 local_scales"
-                "（ue8m0 block scale 与权重同推；bf16/fp16 形态不传 scale）"
+                "mxfp8 contract: fp8 weights (e4m3fn/e5m2) => must pass local_scales "
+                "(ue8m0 block scale pushed along with the weights; bf16/fp16 shapes pass no scale)"
             )
         return (), ()
     if not _is_fp8_weight(weight_dtype):
         raise ValueError(
-            "mxfp8 契约：local_scales 仅支持 fp8 权重（e4m3fn/e5m2），"
-            f"bf16/fp16 权重不能传，实得权重 dtype {weight_dtype}"
+            "mxfp8 contract: local_scales supports only fp8 weights (e4m3fn/e5m2), "
+            f"bf16/fp16 weights cannot pass them, got weight dtype {weight_dtype}"
         )
     if isinstance(local_scales, torch.Tensor):
         raise TypeError(
-            "local_scales 须为与权重组同长度的 list/tuple"
-            f"（每组 [epn, ...] float8_e8m0fnu，共 {num_weight_groups} 组）"
-            "——不支持单张量"
+            "local_scales must be a list/tuple of the same length as the weight groups "
+            f"(each group [epn, ...] float8_e8m0fnu, {num_weight_groups} groups in total) "
+            "— single tensor not supported"
         )
     local_scales = tuple(local_scales)
     if len(local_scales) != num_weight_groups:
         raise ValueError(
-            f"local_scales 长度须等于权重组数 {num_weight_groups}（同组同序"
-            f"——量化 GEMM 按 (weights, scales) 成对消费），"
-            f"实得 {len(local_scales)} 组"
+            f"local_scales length must equal the weight group count {num_weight_groups} (same group, same order "
+            f"— the quantized GEMM consumes (weights, scales) in pairs), "
+            f"got {len(local_scales)} groups"
         )
     flats, sizes = [], []
     for g, sc in enumerate(local_scales):
         if sc.dim() < 2 or int(sc.shape[0]) != int(epn):
             raise ValueError(
-                f"第 {g} 组 scale 形状应为 (epn, ...) >= 2 维，实得 {tuple(sc.shape)}"
+                f"group {g} scale shape should be (epn, ...) >= 2 dims, got {tuple(sc.shape)}"
             )
         if not sc.is_contiguous():
-            raise ValueError(f"第 {g} 组 scale 须连续（展平前置）")
+            raise ValueError(
+                f"group {g} scale must be contiguous (flattening precondition)"
+            )
         if sc.dtype != torch.float8_e8m0fnu:
             raise TypeError(
-                f"第 {g} 组 scale 须为 float8_e8m0fnu（MX 标准 ue8m0 编码）"
-                f"，实得 {sc.dtype}"
+                f"group {g} scale must be float8_e8m0fnu (MX standard ue8m0 encoding), "
+                f"got {sc.dtype}"
             )
         s = int(sc.numel() // int(epn))
         if s <= 0 or s % SCALE_ALIGN_BYTES:
@@ -617,9 +612,9 @@ def _normalize_scales(local_scales, epn, num_weight_groups, weight_dtype):
                 (s + SCALE_ALIGN_BYTES - 1) // SCALE_ALIGN_BYTES * SCALE_ALIGN_BYTES
             )
             raise ValueError(
-                f"第 {g} 组 scale 行宽 Sg={s} 须为正且是 {SCALE_ALIGN_BYTES}B"
-                f"倍数（对齐约束）；请 pad 到 {padded}B"
-                f"（消费端按 padded 行宽解）"
+                f"group {g} scale row width Sg={s} must be positive and a multiple of {SCALE_ALIGN_BYTES}B "
+                f"(alignment constraint); please pad to {padded}B "
+                f"(the consumer side decodes by the padded row width)"
             )
         flats.append(sc.reshape(int(epn), s))
         sizes.append(s)
@@ -629,23 +624,23 @@ def _normalize_scales(local_scales, epn, num_weight_groups, weight_dtype):
 def _require_npu(tensors, name):
     for g, t in enumerate(tensors):
         if t.device.type != "npu":
-            raise ValueError(f"{name}[{g}] 必须在 NPU 上，实得 {t.device}")
+            raise ValueError(f"{name}[{g}] must be on NPU, got {t.device}")
 
 
 def _validate_etc(context, experts_to_copy, epn):
     if not isinstance(experts_to_copy, torch.Tensor):
-        raise TypeError("experts_to_copy 必须是 int32 Tensor")
+        raise TypeError("experts_to_copy must be an int32 Tensor")
     if experts_to_copy.dtype != torch.int32:
-        raise TypeError(f"experts_to_copy 须为 int32，实得 {experts_to_copy.dtype}")
+        raise TypeError(f"experts_to_copy must be int32, got {experts_to_copy.dtype}")
     expected = (int(context.rank_size), int(epn))
     if experts_to_copy.dim() != 2 or tuple(experts_to_copy.shape) != expected:
         raise ValueError(
-            f"experts_to_copy 形状应为 {expected}，实得 {tuple(experts_to_copy.shape)}"
+            f"experts_to_copy shape should be {expected}, got {tuple(experts_to_copy.shape)}"
         )
     if experts_to_copy.device.type != "npu":
-        raise ValueError("experts_to_copy 必须在 NPU 上")
+        raise ValueError("experts_to_copy must be on NPU")
     if not experts_to_copy.is_contiguous():
-        raise ValueError("experts_to_copy 必须连续")
+        raise ValueError("experts_to_copy must be contiguous")
 
 
 # ---------------------------------------------------------------------------
@@ -680,9 +675,9 @@ def prefetch_weight(
         )
         if not shared_form:
             raise RuntimeError(
-                "URMA 形态仅支持共享单连接建连（ctx.urmaConnection "
-                "承载全部 peers）；当前建连为分组兜底形态——请确认共享"
-                "建连成功或改用 UBMEM 形态"
+                "URMA only supports the shared single-connection form "
+                "(ctx.urmaConnection carries all peers); the current setup is the "
+                "grouped fallback form — please confirm shared connection setup succeeded"
             )
     flats, sizes, weight_dtype = _normalize_groups(local_weights, epn, context)
     scale_flats, scale_sizes = _normalize_scales(
@@ -703,10 +698,10 @@ def prefetch_weight(
         slices = (row_bytes + URMA_MAX_WRITE_BYTES - 1) // URMA_MAX_WRITE_BYTES
         if slices > URMA_MAX_ROW_SLICES:
             raise ValueError(
-                f"URMA 权重行宽 {row_bytes} B 需 {slices} 片行内切片，"
-                f"超编译期展开上限 {URMA_MAX_ROW_SLICES} 片"
-                f"（单笔写上限 {URMA_MAX_WRITE_BYTES} B）——"
-                "请缩小行宽或改用 UBMEM 通信模型"
+                f"URMA weight row width {row_bytes} B needs {slices} in-row slices, "
+                f"exceeding the compile-time unroll cap of {URMA_MAX_ROW_SLICES} slices "
+                f"(single-write cap {URMA_MAX_WRITE_BYTES} B) — "
+                "please reduce the row width"
             )
     # 加权分区激活判定（URMA 批路径形态）：block 数 ≥ 紧凑 peer 数（每
     # peer 至少一块——对端 per-sender flag 写者不缺位）；非批形态或块数
@@ -765,11 +760,9 @@ def prefetch_weight(
         # 签名统一占位（非加权形态 kernel 不读取其内容）
         gm_assign = _get_pad_assign(context, push_nblk, experts_to_copy.device)
     _get_push_program(
-        epn,
         sizes,
         scale_sizes,
         weight_bytes,
-        _window_bytes(epn, sizes, scale_sizes, weight_bytes),
         context.rank_size,
         _push_block_limit(),
         weighted=weighted_active,
@@ -785,3 +778,49 @@ def prefetch_weight(
     if async_finish:
         return (views, scale_views), event
     return views, scale_views
+
+
+# ---------------------------------------------------------------------------
+# AOT 注册（离线构建期预编译；源码树直跑不受影响）。@aot.export 任务编译
+# 一份代表性 URMA 配置；__main__ 入口驱动 cannbotdsl.aot.build 供 CMake
+# 原生回退。
+# ---------------------------------------------------------------------------
+try:
+    from cannbotdsl import aot
+except ImportError:  # 无 cannbotdsl -> 不注册（运行期路径不受影响）
+    aot = None
+
+if aot is not None and hasattr(aot, "export"):
+
+    @aot.export("prefetch_weight")
+    def export_prefetch_weight():
+        """预编译一份代表性配置（等宽 3 组 W=512，R=4，URMA）。
+
+        epn 为运行期 Dim，故一份 program 覆盖该形状下所有 epn。
+        """
+        sizes, weight_bytes, rank_size = (512, 512, 512), 2, 4
+        _get_push_program(
+            sizes,
+            (),
+            weight_bytes,
+            rank_size,
+            None,
+            weighted=True,
+            transport="URMA",
+        )
+
+
+if __name__ == "__main__":
+    import sys
+    from pathlib import Path
+
+    from build_cannbotdsl import publication
+
+    source = Path(__file__).resolve()
+    with publication(Path(sys.argv[1])) as staging:
+        aot.build(
+            collectors=source.parent,
+            target="dav-3510",
+            output=staging,
+            pattern=source.name,
+        )

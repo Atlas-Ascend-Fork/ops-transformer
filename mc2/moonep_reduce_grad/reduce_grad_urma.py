@@ -55,7 +55,7 @@ const_expr(pair_form) 分流。
   flush + 批覆盖 drain——1 个 CQE 即本 tile 全部 Read 的数据到达证
   明；tile 首 seed 全栅栏保留（环槽跨 tile 复用的跨管序约束与种子自
   身正确性独立于到达证明形态）；
-- 发射领先窗 W（=32）：发射侧领先消费 W 个 tile 跨 tile 连续推进，
+- 发射领先窗 W（按 R 自适应 32/16/8，见 ``_adaptive_cqe_window``）：发射侧领先消费 W 个 tile 跨 tile 连续推进，
   drain 后置到消费边界；主循环滑窗化（prologue 先发 W 个 tile，稳态
   每迭代消费 1 个旧 tile 后发 1 个新 tile，epilogue 排空）——读通信
   被消费计算掩盖（稳态吞吐 = max(通信, 消费)）；空 tile 整段跳过
@@ -73,8 +73,8 @@ const_expr(pair_form) 分流。
   由 host 上取整到 K（组不跨块）。WQE/NOP 笔数随 K 缩减（RTT 主导区
   按笔数计费）。
 
-仅 compact 归并路径（R ≤ MAX_R 全局上限——host 侧同源校验）。共享协议原语与
-``reduce_grad_ubmem.py`` 保持独立副本（``@kernel`` 元类不支持子类化）。
+仅 compact 归并路径（R ≤ MAX_R 全局上限——host 侧同源校验）。共享协议原语在本
+模块内保持独立副本（``@kernel`` 元类不支持子类化）。
 """
 
 import threading
@@ -108,7 +108,7 @@ from moonep_context import (
     BAR_FLAGS_OFF,
     HEAP_BASE,
 )
-from moonep_layout import MAX_R, URMA_WQE_MERGE_K, _TABLE_STRIDE
+from moonep_layout import MAX_E, MAX_R, URMA_WQE_MERGE_K, _TABLE_STRIDE
 from moonep_comm import (
     DOORBELL_EVERY,
     MoonepCommCtx,
@@ -138,7 +138,7 @@ from moonep_comm import (
     urma_read_fill,
     urma_submit,
 )
-from reduce_grad import _MAX_GRAD_GROUPS, _VL
+from moonep_reduce_grad import _MAX_GRAD_GROUPS, _VL
 
 # 副本区头部的直读控制区布局（全 rank 对称——偏移公式一致）：
 #   [copy_off, +32)          本 rank 基址表（4×u64：epoch + 3 组贡献段基址）
@@ -215,11 +215,11 @@ class _UrmaReduceAccKernel:
         pair_form=False,
     ):
         self._rank_size = int(rank_size)
-        self._epn = int(epn)
+        self._epn = int(epn)  # 占位；运行期从 gm_etc_inv.shape[0] 重绑
         self._sizes = tuple(int(s) for s in sizes)
         self._elem_bytes = tuple(int(b) for b in elem_bytes)
         self._ngroups = int(ngroups)
-        self._copy_off = int(copy_off)
+        self._copy_off = int(copy_off)  # 占位；运行期从 gm_params[0] 重绑
         self._row_bytes = tuple(s * b for s, b in zip(self._sizes, self._elem_bytes))
         self._chunks = tuple(int(c) for c in chunks)
         self._blocks = int(blocks)
@@ -232,7 +232,7 @@ class _UrmaReduceAccKernel:
         self._pair_form = bool(pair_form)
         # 落点环基址（副本区内偏移）：槽距 = 组 chunk 字节宽；块私有区
         # 布局形态（等宽单区 / 变宽组子区）见 _slot_pitch 处推导
-        self._ring_off = int(ring_off)
+        self._ring_off = int(ring_off)  # 占位；运行期从 gm_params[1] 重绑
         # 发射领先窗（cqe_window = W）：drain 后置 + 滑窗主循环——槽随
         # 消费回收，环区步长随窗扩容
         self._cqe_window = int(cqe_window)
@@ -313,12 +313,6 @@ class _UrmaReduceAccKernel:
         self._n_read = self._blocks
         self._grad_bf16 = bool(grad_bf16)
         self._grad_fp16 = bool(grad_fp16)
-        group_off = []
-        gbase = int(copy_off)
-        for g in range(3):
-            group_off.append(gbase)
-            gbase += self._epn * self._row_bytes[g]
-        self._group_off = tuple(group_off)
 
     def __call__(
         self,
@@ -328,10 +322,16 @@ class _UrmaReduceAccKernel:
         gm_etc_inv,
         gm_block_bounds,
         gm_epoch,
+        gm_params,
         ctx: StructRef[MoonepCommCtx],
     ):
         rank_size = self._rank_size
         reals = (k0, k1, k2)
+        # epn 是运行期 Dim（gm_etc_inv 为 [epn, R]）；copy_off/ring_off 随
+        # epn 缩放，故 host 经 gm_params 传递——单一 program 服务所有 epn。
+        self._epn = gm_etc_inv.shape[0]
+        self._copy_off = dtypes.int64(gm_params[dtypes.int64(0)])
+        self._ring_off = dtypes.int64(gm_params[dtypes.int64(1)])
         my_rank = dtypes.int64(ctx.rankId)
         my_rank_u64 = dtypes.uint64(ctx.rankId)
         epoch = dtypes.uint32(gm_epoch[dtypes.int64(0)])
@@ -523,7 +523,8 @@ class _UrmaReduceAccKernel:
                 dtypes.uint64,
                 dtypes.int64(
                     dtypes.uint64(ctx.localWsAddr)
-                    + dtypes.uint64(HEAP_BASE + int(self._copy_off))
+                    + dtypes.uint64(HEAP_BASE)
+                    + dtypes.uint64(self._copy_off)
                 ),
                 MemLoc.GM,
             ),
@@ -533,7 +534,7 @@ class _UrmaReduceAccKernel:
         for g in range_constexpr(_MAX_GRAD_GROUPS):
             if g < int(self._ngroups):
                 base = tensor_address(reals[g]) + dtypes.uint64(
-                    int(self._epn) * int(self._row_bytes[g])
+                    dtypes.int64(self._epn) * dtypes.int64(self._row_bytes[g])
                 )
                 cbd.scalar.vec_store_bypass(table.ptr(dtypes.int64(g + 1)), base)
 
@@ -619,7 +620,7 @@ class _UrmaReduceAccKernel:
         peer 连接写（FINAL 单笔 + 单 CQE drain）。
 
         写者守卫折叠进 ``p_slot < n_peer``（与共享形态同式）。head/两
-        tail 写回 GM（跨 kernel 持久化）并同步 UB 表——本块后续发射从
+        tail 写回 GM（跨 kernel 持久化）并镜像进 UB 表——本块后续发射从
         推进后的 head 续写（同 jetty 上先 flag 后读请求，不覆写）。
         """
         epoch_addr = tensor_address(gm_epoch)
@@ -672,10 +673,12 @@ class _UrmaReduceAccKernel:
         Constexpr 特化的 if-join（前端 FE201）。
         """
         n_peer = int(self._rank_size - 1)
-        ws_base = dtypes.uint64(ctx.localWsAddr) + dtypes.uint64(
-            HEAP_BASE + int(self._copy_off)
+        ws_base = (
+            dtypes.uint64(ctx.localWsAddr)
+            + dtypes.uint64(HEAP_BASE)
+            + dtypes.uint64(self._copy_off)
         )
-        table_off = dtypes.uint64(HEAP_BASE + int(self._copy_off))
+        table_off = dtypes.uint64(HEAP_BASE) + dtypes.uint64(self._copy_off)
         for t in cannbotdsl.range(
             dtypes.int64(0), dtypes.int64(n_peer - 1), dtypes.int64(1)
         ):
@@ -747,7 +750,8 @@ class _UrmaReduceAccKernel:
         """landing 槽内对端 peer 的第 g 组贡献段基址（u64 GM 读）。"""
         landing = (
             dtypes.uint64(ctx.localWsAddr)
-            + dtypes.uint64(HEAP_BASE + int(self._copy_off))
+            + dtypes.uint64(HEAP_BASE)
+            + dtypes.uint64(self._copy_off)
             + dtypes.uint64(_TABLE_STRIDE) * dtypes.uint64(peer_compact + 1)
         )
         slot = make_tensor(
@@ -832,8 +836,10 @@ class _UrmaReduceAccKernel:
         组槽距——组子区互不重叠（跨组碰撞构造性消除），组内 pitch 恒
         一致（原回绕安全论证组内完整恢复）。
         """
-        ring_base = dtypes.uint64(ctx.localWsAddr) + dtypes.uint64(
-            HEAP_BASE + int(self._ring_off)
+        ring_base = (
+            dtypes.uint64(ctx.localWsAddr)
+            + dtypes.uint64(HEAP_BASE)
+            + dtypes.uint64(self._ring_off)
         )
         blk = dtypes.int64(get_block_idx())
         s_ring = dtypes.int64(int(self._s_ring))
@@ -870,24 +876,22 @@ class _UrmaReduceAccKernel:
 
         ``t < n_valid`` 且 ``j ≥ 0`` 才发射、t 升序、SQE 编码同批口径；
         收口时机：NOP 盖帽后单次 flush 发布即返回——CQE 等待（drain）
-        后置到该 tile 的消费
-        边界（``ub_covered`` 账本记盖帽后 head，主循环消费侧取用）。
-        环槽数按贡献计数分配（``s_issue`` 单调推进，消费侧 ``s_consume``
-        同序重放对齐；等宽组为块内全局计数、变宽组为本组计数——计数
-        入参/返回按组三槽携带，g 槽位读写）。``urma_ensure_space`` 不调
-        用——滑窗形态的 SQ 在飞上界为 W 个 tile 的 WQE（W × (n_valid+1)/K，
-        上限 W=128 时 1024 笔），远低于回收阈值。无贡献 tile（n_valid=0）
-        不发射不盖帽不产 CQE。返回携带后的发射游标与计数。
+        后置到该 tile 的消费边界（``ub_covered`` 账本记盖帽后 head，主循环
+        消费侧取用）。环槽数按贡献计数分配（``s_issue`` 单调推进，消费侧
+        ``s_consume`` 同序重放对齐；等宽组为块内全局计数、变宽组为本组计数
+        ——计数入参/返回按组三槽携带，g 槽位读写）。``urma_ensure_space``
+        不调用——滑窗形态的 SQ 在飞上界为 W 个 tile 的 WQE（W ×
+        (n_valid+1)/K，上限 W=128 时 1024 笔），远低于回收阈值。无贡献
+        tile（n_valid=0）不发射不盖帽不产 CQE。返回携带后的发射游标与计数。
 
-        WQE 合并（``wqe_merge_k = K ≥ 2``）：组首 tile（块内 tile 序对
-        齐到 K——host 侧块界上取整保证组不跨块）把本组 K 个 tile 的同
-        peer 贡献并单笔 URMA 读：远端行段天然连续（同 peer 行内
-        c..c+K−1 tile 相邻），落点为 K 连续槽（槽距 = 组 chunk 字节宽，
-        组内槽布局为 t×K+j）；组内非首 tile 不发射不盖帽不推进——其贡
-        献已由组首 WQE 携带、到达证明由组首 NOP 的 CQE 覆盖（发射先于
-        盖帽）。组分配按组对齐回绕（组槽 span = n_valid×K ≤ S_ring，
-        不跨环尾）。WQE 笔数与 NOP 数随 K 缩减（RTT 主导区按笔数计
-        费）。返回携带后的发射游标与计数。
+        WQE 合并（``wqe_merge_k = K ≥ 2``）：组首 tile（块内 tile 序对齐到
+        K——host 侧块界上取整保证组不跨块）把本组 K 个 tile 的同 peer 贡献
+        并单笔 URMA 读：远端行段天然连续（同 peer 行内 c..c+K−1 tile 相邻），
+        落点为 K 连续槽（槽距 = 组 chunk 字节宽，组内槽布局为 t×K+j）；组内
+        非首 tile 不发射不盖帽不推进——其贡献已由组首 WQE 携带、到达证明由
+        组首 NOP 的 CQE 覆盖（发射先于盖帽）。组分配按组对齐回绕（组槽
+        span = n_valid×K ≤ S_ring，不跨环尾）。WQE 笔数与 NOP 数随 K 缩减
+        （RTT 主导区按笔数计费）。返回携带后的发射游标与计数。
         """
         if const_expr(bool(self._var_ring)):
             if const_expr(g == 0):
@@ -1507,17 +1511,16 @@ class _UrmaReduceAccKernel:
 
         确定性归并序（头部屏障 → 批口径表拉取 → seed → peer 升序折叠
         → 单次写回 → kernel 尾收口）；相位拆分：发射侧跨 tile 领先 W
-        连续推进（tile 边界 NOP 盖
-        帽只记 head 进 ``ub_covered`` 环形账本，``W+1`` 项按 tile 序号取
-        槽——issue 序号 k 的写恒晚于 k−(W+1) 的 drain 一个迭代），消费侧
-        每迭代 drain 本 tile CQE → seed → 逐拍消费 → 写回，之后发射下
-        一 tile（引擎在飞恒 ≤ W 个 tile——环槽复用只落在已消费 tile 上）。
-        稳态吞吐 = max(通信, 消费+发射)。tile 序跨行时 compact peer 表按
-        发射/消费各自行号重建（表内容仅依赖 etc_inv 行与 my_rank）。队列
-        游标 ``(head, cq_tail, sq_tail)`` 跨 tile 循环携带（本 block 独占
-        jetty）。
-        kernel 尾收口同基线（NOP 盖帽 + 单次发布 + 批覆盖回收 + head
-        写回）。
+        连续推进（tile 边界 NOP 盖帽只记 head 进 ``ub_covered`` 环形账
+        本，``W+1`` 项按 tile 序号取槽——issue 序号 k 的写恒晚于
+        k−(W+1) 的 drain 一个迭代），消费侧每迭代 drain 本 tile CQE →
+        seed → 逐拍消费 → 写回，之后发射下一 tile（引擎在飞恒 ≤ W 个
+        tile——环槽复用只落在已消费 tile 上）。稳态吞吐 = max(通信,
+        消费+发射)。tile 序跨行时 compact peer 表按发射/消费各自行号
+        重建（表内容仅依赖 etc_inv 行与 my_rank）。队列游标
+        ``(head, cq_tail, sq_tail)`` 跨 tile 循环携带（本 block 独占
+        jetty）。kernel 尾收口同基线（NOP 盖帽 + 单次发布 + 批覆盖回收
+        + head 写回）。
         """
         rank_size = int(self._rank_size)
         window = int(self._cqe_window)
@@ -1863,10 +1866,12 @@ class _UrmaReduceAccKernel:
         译期展开——与共享形态同款防 kernel 体积失控）。
         """
         n_peer = int(self._rank_size - 1)
-        ws_base = dtypes.uint64(ctx.localWsAddr) + dtypes.uint64(
-            HEAP_BASE + int(self._copy_off)
+        ws_base = (
+            dtypes.uint64(ctx.localWsAddr)
+            + dtypes.uint64(HEAP_BASE)
+            + dtypes.uint64(self._copy_off)
         )
-        table_off = dtypes.uint64(HEAP_BASE + int(self._copy_off))
+        table_off = dtypes.uint64(HEAP_BASE) + dtypes.uint64(self._copy_off)
         for t in cannbotdsl.range(
             dtypes.int64(0), dtypes.int64(n_peer), dtypes.int64(1)
         ):
@@ -1958,10 +1963,9 @@ class _UrmaReduceAccKernel:
         逐字同式（K 合并段宽 / 环槽布局 s_issue + t*K / 组对齐回绕——
         加法序与环复用安全不受连接形态影响；等宽组为块内全局计数、变
         宽组为本组计数——计数入参/返回按组三槽携带，g 槽位读写）。每笔
-        读即 FINAL
-        （Strong+compOrder+fence+CQE）——单 WQE 单 CQE，无 NOP 盖帽、
-        无 covered 账本（回收侧 urma_pair_drain_one 按 +SQE_BB 步进即跳
-        盖）。发射后组尾一次全管栅栏 + 逐 peer doorbell 批发布（组内
+        读即 FINAL（Strong+compOrder+fence+CQE）——单 WQE 单 CQE，无 NOP
+        盖帽、无 covered 账本（回收侧 urma_pair_drain_one 按 +SQE_BB 步进
+        即跳盖）。发射后组尾一次全管栅栏 + 逐 peer doorbell 批发布（组内
         各 peer 的读并发在飞——SQ 深度 32768 对窗内 W 上界远裕）。head
         游标经 UB 表按 peer 携带。返回推进后的发射计数。
         """
@@ -2681,6 +2685,8 @@ class _UrmaReduceAccKernel:
 # ---------------------------------------------------------------------------
 _URMA_PROGRAMS = {}
 _UR_LOCK = threading.Lock()  # program 缓存写入互斥锁
+# 运行期 Dim epn 上界：最坏 E=MAX_E、R=2 → MAX_E/2（与 prefetch push program 同款推导）。
+_MAX_EPN = MAX_E // 2
 # ★ 编译烘焙走模块级全局（get_urma_program 锁内赋值）：
 #   声明行 + 赋值行成对改，漏 global 声明则局部遮蔽、按缺省值 trace
 _UR_R = 4
@@ -2693,9 +2699,9 @@ _UR_CHUNKS = (1,)
 _UR_BF16 = True
 _UR_FP16 = False  # fp16 梯度（16 位路径同 bf16——dtype 三选一）
 _UR_BLOCKS = 1  # 归并块数（block i 独占共享连接 jetty i）
-_UR_DEPTH = 1  # 落点环发射-消费滞后窗（= min(rank_size, 16)）
+_UR_DEPTH = 1  # 落点环发射-消费滞后窗编译键残留字段（运行期经 _acc_depth 取 16；kernel 体不读取）
 _UR_RING_OFF = 0  # 落点环基址（副本区内偏移）
-_UR_CQE_WINDOW = 0  # 发射领先窗 W（URMA 形态恒 32）
+_UR_CQE_WINDOW = 0  # 发射领先窗 W（自适应：按 R 经 _adaptive_cqe_window 取 32/16/8）
 _UR_FOLD_STAGING_SLOTS = 0  # 折叠暂存槽数（= 3 按 rank 收缩）
 _UR_PAIR_FORM = False  # 连接形态烘焙位（URMA_PAIR = per-pair 连接族形态）
 
@@ -2708,11 +2714,13 @@ def _reduce_urma_host(
     gm_etc_inv,
     gm_block_bounds,
     gm_epoch,
+    gm_params,
     ctx: StructRef[MoonepCommCtx],
 ):
-    """reduce host entry（URMA / URMA_PAIR）：单 kernel——行单写者确定性
+    """reduce host 入口（URMA / URMA_PAIR）：单 kernel——行单写者确定性
     归并（固定 peer 升序 URMA 直读 + UB fp32 累加 + 单次写回；连接形态
-    经 pair_form 烘焙位分流）。"""
+    经 pair_form 烘焙位分流）。epn 为运行期 Dim；gm_params 携带依赖 epn 的
+    [copy_off, ring_off]，单一 program 服务所有 epn。"""
     _UrmaReduceAccKernel(
         _UR_R,
         _UR_EPN,
@@ -2729,7 +2737,7 @@ def _reduce_urma_host(
         cqe_window=_UR_CQE_WINDOW,
         fold_staging_slots=_UR_FOLD_STAGING_SLOTS,
         pair_form=_UR_PAIR_FORM,
-    )[_UR_BLOCKS](k0, k1, k2, gm_etc_inv, gm_block_bounds, gm_epoch, ctx)
+    )[_UR_BLOCKS](k0, k1, k2, gm_etc_inv, gm_block_bounds, gm_epoch, gm_params, ctx)
 
 
 def get_urma_program(spec):
@@ -2743,16 +2751,20 @@ def get_urma_program(spec):
     # 方也拦住）：compact 归并的 pack 表/紧凑 peer 表按 MAX_R 定宽
     if int(spec.rank_size) > MAX_R:
         raise ValueError(
-            f"{transport} compact 归并支持 R ≤ MAX_R={MAX_R}，实得 {int(spec.rank_size)}"
+            f"{transport} compact merge supports R <= MAX_R={MAX_R}, "
+            f"got {int(spec.rank_size)}"
         )
     fold_staging_slots = int(getattr(spec, "fold_staging_slots", 0))
     if fold_staging_slots > int(spec.rank_size) - 1:
         raise ValueError(
-            f"{transport} 折叠暂存槽数 fold_staging_slots={fold_staging_slots} 须"
-            f" ≤ rank_size-1={int(spec.rank_size) - 1}"
+            f"{transport} fold staging slot count fold_staging_slots={fold_staging_slots} "
+            f"must be <= rank_size-1={int(spec.rank_size) - 1}"
         )
     with _UR_LOCK:
-        prog = _URMA_PROGRAMS.get(spec)
+        # epn/copy_off/ring_off 均为运行期（gm_params）；三者从缓存键中
+        # 剔除，仅 epn 不同的配置共享同一 program。
+        key = spec._replace(epn=0, copy_off=0, ring_off=0)
+        prog = _URMA_PROGRAMS.get(key)
         if prog is not None:
             return prog
         global _UR_R, _UR_EPN, _UR_SIZES, _UR_ELEM
@@ -2777,16 +2789,21 @@ def get_urma_program(spec):
         _UR_FOLD_STAGING_SLOTS = fold_staging_slots
         _UR_PAIR_FORM = transport == "URMA_PAIR"
         i32 = dtypes.int32
+        i64 = dtypes.int64
         dt = (
             dtypes.float16
             if spec.grad_fp16
             else (dtypes.bfloat16 if spec.grad_bf16 else dtypes.float32)
         )
-        specs = [TensorSpec((2 * spec.epn * s,), dt) for s in spec.sizes]
-        specs.append(TensorSpec((spec.epn, spec.rank_size), i32))
+        epn = cannbotdsl.Dim("MOONEP_REDUCE_EPN", min=1, max=_MAX_EPN)
+        # grads 展平为 2*epn*Wg（Dim * int 是合法的 TensorSpec 槽）；
+        # etc_inv 为 [epn, R]
+        specs = [TensorSpec((2 * epn * s,), dt) for s in spec.sizes]
+        specs.append(TensorSpec((epn, spec.rank_size), i32))
         specs.append(TensorSpec((spec.blocks + 1,), i32))  # tile 分区 bounds
         specs.append(TensorSpec((1,), i32))  # epoch
+        specs.append(TensorSpec((2,), i64))  # [copy_off, ring_off] 依赖 epn 的基址
         specs.append(StructRef[MoonepCommCtx])
         prog = cannbotdsl.compile(_reduce_urma_host, *specs)
-        _URMA_PROGRAMS[spec] = prog
+        _URMA_PROGRAMS[key] = prog
         return prog

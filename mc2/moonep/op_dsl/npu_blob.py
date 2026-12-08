@@ -8,12 +8,12 @@
 
 """从设备地址构造 NPU 张量视图（非拥有型，供 workspace 权重视图使用）。
 
-仅 prefetch_weight 的 workspace 权重/scale 视图路径使用：调用方需保证
-地址来自 workspace（对称布局约定）且生命周期覆盖视图使用期。
+仅 prefetch_weight 的 workspace 权重/scale 视图路径使用：调用方需保证地址来自
+workspace（对称布局约定）且生命周期覆盖视图使用期。
 
-实现要点：必须走 at_npu::native::from_blob（见内嵌 _CPP_SOURCE），普通
+实现要点：必须走 at_npu::native::from_blob（见内嵌 _CPP_SOURCE）；普通
 at::from_blob 造出的张量底层不是 NPUStorageImpl，torch 侧进 NPU 算子会报
-“the tensor's storage is not an NPUStorageImpl”。
+"the tensor's storage is not an NPUStorageImpl"。
 
 C++ 源内嵌于本文件（_CPP_SOURCE 为唯一真源），运行时落到用户缓存目录
 ~/.cache/moonep_npu_blob 再现场编译——打包目录只登记 .py（CI 侧 native
@@ -40,7 +40,7 @@ _CPP_SOURCE = r"""
 
 // 必须用 torch_npu 的 from_blob：通用的 at::from_blob 只把 device 标成
 // PrivateUse1，底层仍是普通 StorageImpl，进 NPU 算子会报
-// “the tensor's storage is not an NPUStorageImpl”。at_npu::native::from_blob
+// "the tensor's storage is not an NPUStorageImpl"。at_npu::native::from_blob
 // 会构造真正的 NPUStorageImpl（含 NPUStorageDesc），可直接参与 NPU 算子。
 #include <torch_npu/csrc/aten/common/from_blob.h>
 

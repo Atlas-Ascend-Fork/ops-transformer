@@ -10,18 +10,15 @@
 """MoonEP expert-grad reduce：契约归一化、编译键与传输派发。
 
 owner 直累 reduce_grad：副本梯度归并回 home（full-dW 直入形态）。
-kernel 实现按传输拆分（``reduce_grad_ubmem.py`` / ``reduce_grad_urma.py``，
-``@kernel`` 元类不支持子类化故两类独立副本）；本模块持有：
+kernel 实现按传输拆分（``reduce_grad_urma.py``，``@kernel`` 元类不支持
+子类化故各传输独立副本）；本模块持有：
 
 - ``[2*epn, Wg]`` 梯度契约归一化（``_normalize_grad_views``）与编译键
   （``_ReduceSpec``）；
-- UBMEM 侧发送副本区入槽（``_copy_grads_to_ws``）——URMA 侧直读路径免拷贝；
-- 头部屏障写者原语（``_barrier_flags_put``——UBMEM kernel 专用，
-  URMA kernel 的屏障写者经 URMA Write WQE 承载，见 ``reduce_grad_urma.py``）；
 - ``reduce_grad`` 入口：按 ``context.comm_model``（构造期绑定的通信
-  模型）派发 kernel program
-  并维护调用序守卫；UBMEM 路径缺省 depth16 软件流水，tile 分区 bounds
-  按 etc 键缓存；
+  模型）派发 kernel program 并维护调用序守卫；URMA 路径缺省
+  issue-lead-window 软件流水（W 按 R 自适应 32/16/8），tile 分区
+  bounds 按 etc 键缓存；
 - URMA 形态（comm_model="URMA"：共享单连接多 jetty 批路径、
   blocks=N 多块归并；comm_model="URMA_PAIR"（含共享建连被端点一致
   性拒绝时建连层的拓扑自适应降级）：per-pair 连接族批路径——确定性
@@ -32,18 +29,17 @@ kernel 实现按传输拆分（``reduce_grad_ubmem.py`` / ``reduce_grad_urma.py`
   消费按 t 序滞后门询，累加序不变；等宽组为块私有单区（全局贡献
   计数取模 × 统一槽距），变宽组（组间 chunk×elem 槽距不一致——W13
   交织等）为按组环子区（组内独立计数取模，组间子区互不重叠）；环
-  区复用 URMA 免拷
-  贝形态下空闲的副本区段，块数按环区预算收缩——只改 tile→块归属）+
-  CQE 批到达证明（tile 边界 NOP 盖帽 + 单次 flush + 批覆盖 drain 的
-  1 个 CQE 替代逐槽哨兵门）+ 发射领先窗 W（发射侧领先消费 W 个 tile
-  连续推进、drain 后置到消费边界、环槽按贡献计数取模分配随
-  消费回收——读通信被消费计算掩盖，稳态吞吐 = max(通信, 消费)）+
-  空 tile 整段跳过（n_valid=0 的 tile 不 seed/消费/写回——home 行无远
-  端贡献，本地值即终值，逐位等价）+ 消费段折叠（拉贡献 MTE2 全量前
-  置 + 寄存器驻留单遍累加，暂存槽数收缩、贡献数超槽走批次接力——加
-  法序不变）+ WQE 合并（同行同 peer 的连续 tile 贡献并单笔 URMA 读）。
-  形态常量（加权/环槽数/领先窗/槽深/合并段数等）为模块内固定值，随
-  批路径整体生效。
+  区复用 URMA 免拷贝形态下空闲的副本区段，块数按环区预算收缩——
+  只改 tile→块归属）+ CQE 批到达证明（tile 边界 NOP 盖帽 + 单次
+  flush + 批覆盖 drain 的 1 个 CQE 替代逐槽哨兵门）+ 发射领先窗 W
+  （发射侧领先消费 W 个 tile 连续推进、drain 后置到消费边界、环槽
+  按贡献计数取模分配随消费回收——读通信被消费计算掩盖，稳态吞吐 =
+  max(通信, 消费)）+ 空 tile 整段跳过（n_valid=0 的 tile 不
+  seed/消费/写回——home 行无远端贡献，本地值即终值，逐位等价）+
+  消费段折叠（拉贡献 MTE2 全量前置 + 寄存器驻留单遍累加，暂存槽数
+  收缩、贡献数超槽走批次接力——加法序不变）+ WQE 合并（同行同
+  peer 的连续 tile 贡献并单笔 URMA 读）。形态常量（加权/环槽数/
+  领先窗/槽深/合并段数等）为模块内固定值，随批路径整体生效。
 
 本模块要求：E%R==0；grad_view 为 [2*epn, W]（home 段 + 副本段，行序与
 prefetch 视图一致）。
@@ -89,10 +85,7 @@ from moonep_layout import MAX_R
 from moonep_comm import (
     check_urma_block_limit,
     tensor_address,
-    ub_flag_write,
-    xfer_open,
 )
-from npu_blob import npu_from_blob
 
 # _VL：fp32 归并步进（vf 寄存器 256B//4 = 64）。
 _VL = 64
@@ -115,7 +108,7 @@ _WEIGHT_BYTES = 64
 
 
 def _acc_depth(rank_size):
-    """Pipeline depth for a rank group (UBMEM 归并流水环槽深)."""
+    """rank 组的流水深度（固定 16；残留编译键字段——URMA kernel 不读取）。"""
     return 16
 
 
@@ -125,27 +118,6 @@ def _acc_chunk_limit(depth, grad_16bit):
     power = 1 << ((_UB_BYTES // bytes_per_element).bit_length() - 1)
     base_limit = _CHUNK_UB_LIMIT_BF16 if grad_16bit else _CHUNK_UB_LIMIT_FP32
     return min(base_limit, power)
-
-
-@jit
-def _barrier_flags_put(ctx, blk, my_rank_u64, n_peer, n_writer, per_writer, gm_epoch):
-    """头部屏障写者块：把 my flag 写到本块分管的全部 peer（轮转分配）。
-
-    先写完分管 peer 再进自旋（调用方在循环外等全部 peer）——写者块全在
-    首波，写先于等，避免分波后互相等待。ub_flag_write 首尾 fence（MTE3
-    同通道保序），无需额外 drain。UBMEM kernel 专用。
-    """
-    for slot in range_constexpr(int(per_writer)):
-        p_slot = blk + dtypes.int64(slot * int(n_writer))
-        if p_slot < dtypes.int64(n_peer):
-            peer_idx = dtypes.uint32(dtypes.uint64(p_slot))
-            peerh = xfer_open(ctx, peer_idx)
-            ub_flag_write(
-                peerh,
-                dtypes.uint64(HEAP_BASE + BAR_FLAGS_OFF)
-                + my_rank_u64 * dtypes.uint64(4),
-                tensor_address(gm_epoch),
-            )
 
 
 def _normalize_grad_views(context, local_grads, epn):
@@ -160,28 +132,31 @@ def _normalize_grad_views(context, local_grads, epn):
     grad_dtype = local_grads[0].dtype
     if grad_dtype not in (torch.float32, torch.bfloat16, torch.float16):
         raise TypeError(
-            f"local_grads 须为 fp32/bf16/fp16（16 位时传输减半、归并期 "
-            f"fp32 累加保精度、写回原 dtype），got {grad_dtype}"
+            f"local_grads must be fp32/bf16/fp16 (16-bit halves the transfer, "
+            f"fp32 accumulation during merge preserves precision, write-back "
+            f"in original dtype), got {grad_dtype}"
         )
     frozen = getattr(context, "grad_dtype", None)
     if frozen is not None and frozen != grad_dtype:
         raise TypeError(
-            f"local_grads dtype 与构造定型值不符（定型 {frozen}，本次 {grad_dtype}）"
-            "——梯度接收区按定型 dtype 预留（fp32 为 bf16 的 2×），"
-            "不可运行期漂移；请以 grad_dtype=... 重建或转换 local_grads"
+            f"local_grads dtype does not match the construction-time fixed "
+            f"value (fixed {frozen}, this call {grad_dtype})"
+            "—the gradient receive region is reserved by the fixed dtype "
+            "(fp32 is 2× bf16), so it cannot drift at runtime; please "
+            "rebuild with grad_dtype=... or convert local_grads"
         )
     flats = []
     for g, t in enumerate(local_grads):
         if t.dtype != grad_dtype:
-            raise TypeError("多梯度组的 dtype 必须一致")
+            raise TypeError("dtype must be consistent across gradient groups")
         if int(t.shape[0]) != 2 * int(epn):
             raise ValueError(
-                f"第 {g} 组行数须为 2*epn={2 * int(epn)}（full-dW 形态：前 epn 行 "
-                f"home 种子、后 epn 行副本 dW——与 prefetch 权重视图同序），"
-                f"实得 {tuple(t.shape)}"
+                f"Group {g} row count must be 2*epn={2 * int(epn)} (full-dW "
+                f"form: first epn rows home seeds, last epn rows replica dW — "
+                f"same order as the prefetch weight views), got {tuple(t.shape)}"
             )
         if not t.is_contiguous():
-            raise ValueError(f"第 {g} 组须连续（展平前置）")
+            raise ValueError(f"Group {g} must be contiguous (flattening precondition)")
         flats.append(t.reshape(2 * int(epn), widths[g]))
     return flats, widths, grad_dtype == torch.bfloat16, grad_dtype == torch.float16
 
@@ -193,7 +168,7 @@ def _grad_region_params(context):
     if weight_dtype is None:
         weight_bytes = 2
     else:
-        weight_bytes = int(weight_dtype.itemsize)  # bf16/fp16=2，fp8=1
+        weight_bytes = int(weight_dtype.itemsize)  # bf16/fp16=2, fp8=1
     return scale_widths, weight_bytes
 
 
@@ -218,90 +193,20 @@ class _ReduceSpec(NamedTuple):
     blocks: int
     transport: str  # 通信模型（comm_model 键位）
     ring_off: int = 0  # 落点环基址（副本区内偏移；URMA 形态消费）
-    depth: int = 3  # 流水环槽深（≥2；进键——UB 占用 = depth×chunk）
-    cqe_window: int = 0  # 发射领先窗 W（URMA 形态 R 派生；UBMEM 0）
-    fold_staging_slots: int = 0  # 折叠暂存槽数（URMA 形态 3 按 rank 收缩；UBMEM 0）
-
-
-def _copy_grads_to_ws(
-    context, experts_to_copy, local_grads, epn, widths, grad_bf16, grad_fp16, copy_off
-):
-    """发送侧：副本行 local_grads[g][epn:] 拷入 workspace 副本区。
-
-    副本区 [epn, Wg] × 组（grad_slot_off 后，紧随权重发布区——
-    每 rank 只放自己的副本行，owner 远读。布局与 push 接收区共享
-    基址公式但无 R 维度——内存恒定 [epn, Wg]×组。
-
-    dst 视图 1 槽缓存（同 shape/dtype/copy_off 复用——每拍
-    narrow/view/view × 组的 aten 派发是 host 段 ~70 ops/拍的
-    削减项之一；源侧 local_grads 每拍新张量不可缓存）。dst 以
-    npu_from_blob 按裸地址直构（零 storage_offset）；缓存槽第三元
-    pin 住 workspace 张量——blob 视图不持 storage 引用，防 workspace
-    换代悬垂。
-    """
-    dt = (
-        torch.float16 if grad_fp16 else (torch.bfloat16 if grad_bf16 else torch.float32)
+    depth: int = (
+        3  # 残留流水环槽深编译键字段（运行期 16 经 _acc_depth；kernel 体不读取）
     )
-    elem = 2 if (grad_bf16 or grad_fp16) else 4
-    ws = context.workspace
-    blob_dt = {
-        torch.float16: "fp16",
-        torch.bfloat16: "bf16",
-        torch.float32: "fp32",
-    }[dt]
-    key = (
-        tuple(int(w) for w in widths),
-        bool(grad_bf16),
-        bool(grad_fp16),
-        int(copy_off),
-        int(epn),
-    )
-    cached = getattr(context, "_pull_ws_copy_views", None)
-    # blob 视图的裸地址仅在本 workspace 生命周期内有效——workspace
-    # 身份纳入失效判据（对象更换即随缓存失效重建），防换代后写入旧地址
-    if cached is None or cached[0] != key or cached[2] is not ws:
-        views = []
-        base = HEAP_BASE + int(copy_off)
-        if base % elem:
-            raise ValueError(
-                f"reduce 副本区偏移 {base}B 非 {elem}B 对齐（blob 直构要求元素对齐）"
-            )
-        ws_addr = int(ws.data_ptr())
-        for w in widths:
-            region = epn * w * elem
-            views.append(npu_from_blob(ws_addr + base, (epn, w), blob_dt))
-            base += region
-        cached = (key, views, ws)
-        context._pull_ws_copy_views = cached
-
-    index_cache = getattr(context, "_pull_ws_copy_indices", None)
-    index_key = (
-        int(context.reduce_copy_plan_token),
-        int(context.rank),
-        int(epn),
-    )
-    if index_cache is None or index_cache[0] != index_key:
-        active_rows = (
-            experts_to_copy[context.rank].ge(0).nonzero(as_tuple=False).flatten()
-        )
-        index_cache = (index_key, active_rows, experts_to_copy)
-        context._pull_ws_copy_indices = index_cache
-    for g, w in enumerate(widths):
-        source = local_grads[g][epn:]
-        cached[1][g].index_copy_(
-            0, index_cache[1], source.index_select(0, index_cache[1])
-        )
+    cqe_window: int = 0  # 发射领先窗 W（URMA 形态 R 派生；其他 0）
+    fold_staging_slots: int = 0  # 折叠暂存槽数（URMA 形态 3 按 rank 收缩；其他 0）
 
 
 def _get_acc_program(spec):
-    """按 spec.transport 派发到对应传输的 program 缓存（锁内原子烘焙）。"""
-    if spec.transport in ("URMA", "URMA_PAIR"):
-        from reduce_grad_urma import get_urma_program  # 延迟导入防环
+    """按 spec.transport 派发到 URMA program 缓存（锁内原子烘焙）。"""
+    from reduce_grad_urma import (
+        get_urma_program,
+    )  # 延迟导入防环
 
-        return get_urma_program(spec)
-    from reduce_grad_ubmem import get_ubmem_program  # 延迟导入防环
-
-    return get_ubmem_program(spec)
+    return get_urma_program(spec)
 
 
 def _weighted_block_bounds(etc_inv, epn, blocks, tiles_per_row):
@@ -350,11 +255,9 @@ def reduce_grad(
     epn 行 home 种子、后 epn 行副本 dW）。组数/各组行宽从张量解析；
     dtype 须与构造定型值一致（交织型传 ``[2*epn, 2W] + [2*epn, W]``）。
 
-    梯度搬运（owner 直累协议，按 ``context.comm_model`` 二选一）：
-    UBMEM——发送侧 host 拷贝副本行入 workspace 副本区 ``[epn, Wg]``
-    （恒定 ~19.3MB，不随 R 增长），owner 映射远读；URMA——发送侧
+    梯度搬运（owner 直累协议，URMA 传输）：发送侧
     免拷贝（``[epn, 2epn)`` 贡献段原位），owner 经基址表以 URMA Read
-    直读对端张量（R ≤ MAX_R），URMA 形态内
+    直读对端张量（R ≤ MAX_R）；URMA 形态内
     落点环：贡献读落副本区空闲段的独立环槽（槽互异解锁块内在飞），
     块数按环区预算收缩。owner 侧
     单 kernel 远读 → UB 流水环 → fp32 累加直写 home 段（原位）。
@@ -401,52 +304,29 @@ def reduce_grad(
         weight_bytes=weight_bytes,
     )
     rank_size = context.rank_size
-    copy_bytes = epn * sum(widths) * elem_bytes
     # 传输形态（唯一真源 = context.comm_model，构造期绑定；拓扑自适应
     # 后的实际形态经 effective_comm_model 折算——URMA 共享建连被端点一
     # 致性拒绝的 fullmesh-only 机型自动转 URMA_PAIR）：
     # "URMA" = 网络语义共享单连接批路径；"URMA_PAIR" = per-pair 连接族
-    # 批路径；"UBMEM" = 内存语义
+    # 批路径
     transport = context.effective_comm_model
     urma_form = transport in ("URMA", "URMA_PAIR")
-    if urma_form:
-        # URMA 形态堆需求（与 Buffer._workspace_need 同式）：副本发布区
-        # 不预留——直读控制面 + 落点环预算（域上界固定推导）
-        check_heap_capacity(
-            context,
-            HEAP_BASE
-            + copy_off
-            + _RING_HEAD_BYTES
-            + urma_ring_budget(rank_size, elem_bytes)
-            + LAYOUT_TAIL_BYTES,
-            "pull URMA 直读区",
-        )
-    else:
-        check_heap_capacity(
-            context,
-            HEAP_BASE + copy_off + copy_bytes + LAYOUT_TAIL_BYTES,
-            "pull 梯度副本区",
-        )
-        # UBMEM 数据面：发送侧 host 拷副本行入 workspace 副本区（映射远
-        # 读只能命中注册内存）；URMA 形态免拷贝直读——[epn, 2epn) 贡献段
-        # 留在调用方张量原位，副本区头部转作基址表/landing 槽（kernel 侧
-        # 发布与拉取）
-        _copy_grads_to_ws(
-            context,
-            experts_to_copy,
-            local_grads,
-            epn,
-            widths,
-            grad_bf16,
-            grad_fp16,
-            copy_off,
-        )
+    # URMA 形态堆需求（与 Buffer._workspace_need 同式）：副本发布区
+    # 不预留——直读控制面 + 落点环预算（域上界固定推导）
+    check_heap_capacity(
+        context,
+        HEAP_BASE
+        + copy_off
+        + _RING_HEAD_BYTES
+        + urma_ring_budget(rank_size, elem_bytes)
+        + LAYOUT_TAIL_BYTES,
+        "pull URMA 直读区",
+    )
     # 归并 kernel：owner 远读 peer 副本 + vf 流式归并
     gm_epoch = next_barrier_epoch(context)
     # 块数封顶常驻核数（950PR 64 块）——R>64 时不随 R 增长：屏障写者按
     # peer 轮转，读块按 tile 区间划分，避免写者被分波调度推到第二波互等。
-    # UBMEM 侧块数可小步收缩（环区预算 min 收缩）；URMA 侧块数由批路径/
-    # 落点环形态决定。
+    # URMA 侧块数由批路径/落点环形态决定。
     blocks = resident_blocks(_HEADER_BARRIER_CAP)
     acc_depth = _acc_depth(rank_size)
     if urma_form:
@@ -455,15 +335,16 @@ def reduce_grad(
         # R-1 动态索引、SQE 自描述寻址与 R 无关）
         if rank_size > MAX_R:
             raise ValueError(
-                f"URMA 形态支持 compact 归并 R ≤ MAX_R={MAX_R}，实得 R={rank_size}"
+                f"URMA forms support compact merge with R ≤ MAX_R={MAX_R}, got R={rank_size}"
             )
         # 免拷贝直读的基址表/landing 槽区（32B × R）落在直读控制面
         # （RING_HEAD_BYTES，容量 = _TABLE_STRIDE × MAX_R）内——超出即
         # 越界写穿环区（R ≤ MAX_R 时恒满足，与构造期上限同源）
         if _TABLE_STRIDE * rank_size > _RING_HEAD_BYTES:
             raise RuntimeError(
-                f"URMA 直读基址表 {_TABLE_STRIDE}×{rank_size}B 超出直读"
-                f"控制面 {_RING_HEAD_BYTES}B——rank 数超出控制面容量"
+                f"URMA direct-read base-address table {_TABLE_STRIDE}×{rank_size}B "
+                f"exceeds the direct-read control plane {_RING_HEAD_BYTES}B — "
+                f"rank count exceeds control-plane capacity"
             )
         # 批路径 kernel 侧连接面形态守卫：URMA 共享形态只认
         # ctx.urmaConnection 单连接（逐 peer 表/分组兜底形态与其不兼
@@ -476,21 +357,21 @@ def reduce_grad(
             )
             if not shared_form:
                 raise RuntimeError(
-                    "URMA 形态仅支持共享单连接建连（ctx.urmaConnection "
-                    "承载全部 peers）；当前建连为分组兜底形态——请确认共享"
-                    "建连成功或改用 UBMEM 形态"
+                    "URMA only supports the shared single-connection form "
+                    "(ctx.urmaConnection carries all peers); the current setup is "
+                    "the grouped fallback form — please confirm shared connection setup succeeded"
                 )
         else:
             if context.mesh_connection_table is None:
                 raise RuntimeError(
-                    "URMA_PAIR 形态要求 per-pair mesh 建连（ctx."
-                    "meshConnectionTable 承载）；当前建连无 mesh 表——"
-                    "请确认 URMA_PAIR 建连成功"
+                    "URMA_PAIR forms require per-pair mesh setup (carried by "
+                    "ctx.meshConnectionTable); the current setup has no mesh "
+                    "table — please confirm URMA_PAIR setup succeeded"
                 )
         # 批路径：block i 独占共享连接 jetty i（一 jetty 一 SQ 一驱动
         # 者）——多块归并解锁；行单写者分区 {b, b+blocks} 不变，
         # blocks 只改行→块归属（确定性归并序不受影响）
-        blocks = check_urma_block_limit(blocks, "reduce_grad URMA 归并")
+        blocks = check_urma_block_limit(blocks, "reduce_grad URMA merge")
     # 暂存槽数收缩（仅全量形态；批次接力为超槽 tile 的正确性兜底）
     fold_staging_slots = min(_FOLD_STAGING_SLOTS, rank_size - 1) if urma_form else 0
     # WQE 合并（仅领先窗折叠全量形态）：K | 每组 chunk 数（组槽布局与
@@ -503,7 +384,7 @@ def reduce_grad(
         # moonep_layout 单一真源（urma_reduce_ring_plan——Buffer 构造期
         # 预校验同源调用）。环预算对账基准 = workspace 尾段实际可用环
         # 区（Buffer 构造按最坏规范形态预留恒过；裸 ctx 按实际分配
-        # 硬校验——单块需求超即报错带 UBMEM 出路）
+        # 硬校验——单块需求超即报错）
         ring_avail = int(context.workspace_bytes) - (
             HEAP_BASE + copy_off + _RING_HEAD_BYTES
         )
@@ -524,7 +405,9 @@ def reduce_grad(
     # Buffer 构造期已查，裸 API 路径在此 fail-fast）
     for w in widths:
         if w % _VL:
-            raise ValueError(f"Wg={w} 须为 {_VL} 的倍数（归并 _VL 尾块越界防护）")
+            raise ValueError(
+                f"Wg={w} must be a multiple of {_VL} (merge _VL trailing-tile out-of-bounds protection)"
+            )
     ngroups = len(local_grads)
     # 3 槽：真实组前缀 + pad 尾置（缺省槽复用末组——kernel 不读取）
     sizes = tuple(widths) + (widths[-1],) * (_MAX_GRAD_GROUPS - ngroups)
@@ -545,9 +428,10 @@ def reduce_grad(
         per_writer = (rank_size - 1 + blocks - 1) // blocks
         if per_writer > 32:
             raise ValueError(
-                f"URMA 归并块数收缩至 {blocks} 后屏障写者需分管 "
-                f"{per_writer} 个 peer，超过编译期展开上限 32——"
-                "请增大 workspace（环预算）或改用 UBMEM 形态"
+                f"After URMA merge block count shrinks to {blocks}, barrier "
+                f"writers need to cover {per_writer} peers, exceeding the "
+                f"compile-time expansion cap of 32 — please increase the "
+                f"workspace (ring budget)"
             )
         ring_off = copy_off + _RING_HEAD_BYTES
     # 环深与 chunk 上限同源计算；depth 进入编译键。确定性归并保持
@@ -612,8 +496,8 @@ def reduce_grad(
         )
     # —— tile 分区 bounds（kernel 侧 tile 区间归属真源）：按每行远端贡献
     #    数前缀和切等负载连续区间；按 etc 键（id/_version）缓存——
-    #    graph/eager 重复执行免重算前缀和与 searchsorted。两传输共用同一
-    #    调用形态（URMA 与 UBMEM kernel 均按 bounds 消费 tile 区间）。——
+    #    graph/eager 重复执行免重算前缀和与 searchsorted。kernel 按
+    #    bounds 消费 tile 区间。——
     tiles_per_row = sum(
         (int(sizes[g]) + int(spec.chunks[g]) - 1) // int(spec.chunks[g])
         for g in range(ngroups)
@@ -650,18 +534,25 @@ def reduce_grad(
         ).to(torch.int32)
         block_bounds[0] = 0
         block_bounds = torch.clamp(block_bounds, max=total_tiles)
-    # 确定性归并路径（UbMem 映射读 / URMA 直读共用调用形态）
+    # 确定性归并路径（URMA 直读共用调用形态）。gm_params 携带依赖 epn 的
+    # [copy_off, ring_off] 基址，使单一 program 服务所有 epn（epn 从
+    # etc_inv.shape[0] 读取）。
+    gm_params = torch.tensor(
+        [int(copy_off), int(ring_off)],
+        dtype=torch.int64,
+        device=etc_inv.device,
+    )
     _get_acc_program(spec)(
         *(t.reshape(-1) for t in reals3),
         etc_inv,
         block_bounds,
         gm_epoch,
+        gm_params,
         context.ctx_tensor,
     )
     # 尾部屏障（入队形态）：保证全组 pull kernel 完成后下一轮的 host 侧
-    # 副本区拷贝才入队（_copy_grads_to_ws 在 kernel 前执行——若对端上轮
-    # 远读未完即被覆写，会归并到新旧混合行）。async 模式由返回事件一并
-    # 覆盖（barrier kernel 与 pull 同流序）。
+    # 副本区拷贝才入队（若对端上轮远读未完即被覆写，会归并到新旧混合
+    # 行）。async 模式由返回事件一并覆盖（barrier kernel 与 pull 同流序）。
     sym_barrier(context, sync=False)
 
     # 变长返回契约：sync 只返回 home_views 单值；async 二元组。
@@ -670,3 +561,82 @@ def reduce_grad(
     if async_finish:
         return home_views, event
     return home_views
+
+
+# ---------------------------------------------------------------------------
+# AOT 注册（离线构建期预编译；源码树直跑不受影响）。@aot.export 任务编译
+# 一份代表性 URMA 配置；__main__ 入口驱动 cannbotdsl.aot.build 供 CMake
+# 原生回退。
+# ---------------------------------------------------------------------------
+try:
+    from cannbotdsl import aot
+except ImportError:  # 无 cannbotdsl -> 不注册（运行期路径不受影响）
+    aot = None
+
+if aot is not None and hasattr(aot, "export"):
+
+    @aot.export("reduce_grad")
+    def export_reduce_grad():
+        """预编译一份代表性配置（等宽 3 组 W=512，R=4，bf16，URMA）。
+
+        epn 是运行期 Dim（etc_inv.shape[0]），copy_off/ring_off 经 gm_params
+        传递，故这一份产物服务所有 epn。
+
+        按 reduce_grad 运行期的同式构建 _ReduceSpec（单一真源
+        ``urma_reduce_ring_plan`` 派生 chunk/ring 布局），省去 context/
+        workspace 的环预算收缩（编译不受影响；运行期 spec 收缩到实际环区，
+        blocks 不同时按需编译）。
+        """
+        from reduce_grad_urma import get_urma_program
+
+        widths = (512, 512, 512)
+        epn, rank_size = 4, 4
+        grad_bf16, grad_fp16 = True, False
+        weight_bytes = 2  # bf16 weights (no scale groups)
+        copy_off = grad_slot_off(
+            epn, widths=widths, scale_widths=None, weight_bytes=weight_bytes
+        )
+        fold_staging_slots = min(_FOLD_STAGING_SLOTS, rank_size - 1)
+        ring_plan = urma_reduce_ring_plan(
+            widths, rank_size, grad_bf16 or grad_fp16, fold_staging_slots
+        )
+        chunks = ring_plan.chunks
+        blocks = check_urma_block_limit(
+            resident_blocks(_HEADER_BARRIER_CAP), "reduce_grad export"
+        )
+        ring_off = copy_off + _RING_HEAD_BYTES
+        ngroups = len(widths)
+        spec = _ReduceSpec(
+            epn=epn,
+            sizes=widths,
+            elem_bytes=(2,) * _MAX_GRAD_GROUPS,
+            ngroups=ngroups,
+            copy_off=copy_off,
+            chunks=chunks + (chunks[-1],) * (_MAX_GRAD_GROUPS - ngroups),
+            rank_size=rank_size,
+            grad_bf16=grad_bf16,
+            grad_fp16=grad_fp16,
+            blocks=blocks,
+            ring_off=ring_off,
+            depth=_acc_depth(rank_size),
+            transport="URMA",
+            cqe_window=_adaptive_cqe_window(rank_size),
+            fold_staging_slots=fold_staging_slots,
+        )
+        get_urma_program(spec)
+
+
+if __name__ == "__main__":
+    import sys
+    from pathlib import Path
+
+    from build_cannbotdsl import publication
+
+    source = Path(__file__).resolve()
+    with publication(Path(sys.argv[1])) as staging:
+        aot.build(
+            collectors=source.parent,
+            target="dav-3510",
+            output=staging,
+            pattern=source.name,
+        )
