@@ -396,7 +396,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGrad(
         <td>dpseOut</td>
         <td>Output</td>
         <td>The d(pse) gradient.</td>
-        <td>Reserved parameter, not used yet.</td>
+        <td>Reserved parameter. dpse output is not supported on Arch22 (Atlas A2/A3); the content is undefined and must not be used.</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>

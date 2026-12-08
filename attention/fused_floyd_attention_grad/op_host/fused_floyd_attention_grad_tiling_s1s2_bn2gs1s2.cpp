@@ -285,7 +285,12 @@ ge::graphStatus FusedFloydAttentionGradTilingS1s2Bn2gs1s2::GetShapeAttrsInfo()
     fBaseParams.kvSizeAlign = kvSizeAlign;
     fBaseParams.k1v1SizeAlign = k1v1SizeAlign;
 
-    fBaseParams.scaleValue = *(context_->GetAttrs()->GetAttrPointer<float>(0));
+    const float* scaleValuePtr = context_->GetAttrs()->GetAttrPointer<float>(0);
+    OP_CHECK_IF(scaleValuePtr == nullptr,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "scale_value",
+                                                         "required attribute scale_value is missing"),
+                return ge::GRAPH_FAILED);
+    fBaseParams.scaleValue = *scaleValuePtr;
     fBaseParams.keepProb = 1;
 
     OP_CHECK_IF((fBaseParams.keepProb <= 0 || fBaseParams.keepProb > 1),
