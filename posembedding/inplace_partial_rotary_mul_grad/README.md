@@ -22,10 +22,10 @@
     dy' = dy[..., start:end]
     $$
     $$
-    cos' = cos[..., start:end]
+    cos' = cos
     $$
     $$
-    sin' = sin[..., start:end]
+    sin' = sin
     $$
     则梯度计算公式可表达如下：
 
@@ -149,7 +149,7 @@
   <tr>
     <td>rotary_mode</td>
     <td>属性</td>
-    <td>旋转模式，0=half，1=interleave，2=quarter，3=interleave-half。当前仅支持interleave模式（rotary_mode=1）。</td>
+    <td>旋转模式，0=half，1=interleave，2=quarter，3=interleave-half。当前支持half模式（rotary_mode=0）和interleave模式（rotary_mode=1）。</td>
     <td>INT64</td>
     <td>-</td>
   </tr>
@@ -167,7 +167,7 @@
 
 - 该算子仅支持Ascend 950 AI Processor。
 - 输入张量dy仅支持连续Tensor，不支持非连续Tensor（dy为Inplace模式原地写回，非连续时无法正确写回结果）；cos、sin支持非连续Tensor。
-- 该算子当前版本仅支持 interleave 模式（`rotary_mode=1`）。其他模式暂不支持。
+- 该算子当前版本支持half模式（`rotary_mode=0`）和interleave模式（`rotary_mode=1`），quarter和interleave-half模式暂不支持。
 - Inplace执行：输入dy和输出共享同一个Tensor，计算结果直接写回输入dy。
 - 输入dy当前只支持BSND排布，输入cos/sin的shape必须与dy满足B/S/N维度的广播关系（如BSND、111D、1SND、B1ND、BS1D、11ND、B11D、1S1D等）。各参数的shape约束可以描述如下：
   - 输入张量dy的最后一维大小D必须小于等于1024。
@@ -175,7 +175,7 @@
   - 输入张量cos和sin的shape必须完全相同，cos和sin的B、S、N维度需要与dy满足[broadcast关系](../../docs/zh/context/broadcast_relationship.md)，且广播后的B、S、N必须等于dy的B、S、N。
   - half、interleave和interleave-half模式下，当切片长度(end - start)大于0时，切片长度必须能被2整除。
   - quarter模式下，当切片长度(end - start)大于0时，切片长度必须能被4整除。
-  - 输入张量cos和sin的数据类型必须相同。
+  - 输入张量cos和sin的数据类型必须相同，dy与cos/sin的数据类型可以不同。
 - **空输入支持**：当切片长度为0（`partial_slice`的start等于end，如`[0, 0]`），或dy、cos、sin中存在空Tensor（某维大小为0）时，算子执行no-op操作，不做旋转位置编码计算，直接返回。
 
 

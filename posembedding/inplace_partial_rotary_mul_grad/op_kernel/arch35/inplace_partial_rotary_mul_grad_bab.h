@@ -163,11 +163,22 @@ __aicore__ inline void InplacePartialRotaryMulGradBAB<TDY, TCOS>::ProcessN(Local
         int64_t currNNum = (idxN == tilingData_->ubLoopNumN - 1) ? tilingData_->ubTailFactorN : ubFactorN_;
         int64_t offset = baseOffset + idxN * ubFactorN_ * tilingData_->d;
         dyTensor = dyInQue_.template AllocTensor<TDY>();
-        DataCopyExtParams copyInParams{
-            static_cast<uint16_t>(currSNum * currNNum * tilingData_->dSplitCoef), dSplitSizeDy_,
-            static_cast<uint32_t>((tilingData_->d - tilingData_->sliceLength) * sizeof(TDY)), 0, 0};
         DataCopyPadExtParams<TDY> padParams{false, 0, 0, 0};
-        DataCopyPad(dyTensor, dyGm_[offset], copyInParams, padParams);
+        if (tilingData_->rotaryMode == ROTARY_MODE_HALF) {
+            // Copy the two half rows separately: their GM strides differ from the inter-row stride.
+            int64_t halfD = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+            int64_t halfAlignDy = dAlignLenDy_ / HALF_INTERLEAVE_COEF;
+            DataCopyExtParams copyInParams{static_cast<uint16_t>(currSNum * currNNum), dSplitSizeDy_,
+                                           (tilingData_->d - halfD) * static_cast<int64_t>(sizeof(TDY)),
+                                           halfAlignDy * static_cast<int64_t>(sizeof(TDY)) / BLOCK_TYPE_SIZE, 0};
+            DataCopyPad(dyTensor, dyGm_[offset], copyInParams, padParams);
+            DataCopyPad(dyTensor[halfAlignDy], dyGm_[offset + halfD], copyInParams, padParams);
+        } else {
+            DataCopyExtParams copyInParams{
+                static_cast<uint16_t>(currSNum * currNNum * tilingData_->dSplitCoef), dSplitSizeDy_,
+                static_cast<uint32_t>((tilingData_->d - tilingData_->sliceLength) * sizeof(TDY)), 0, 0};
+            DataCopyPad(dyTensor, dyGm_[offset], copyInParams, padParams);
+        }
         dyInQue_.EnQue(dyTensor);
         dyTensor = dyInQue_.template DeQue<TDY>();
         dxTensor = dxOutQue_.template AllocTensor<TDY>();
@@ -175,10 +186,20 @@ __aicore__ inline void InplacePartialRotaryMulGradBAB<TDY, TCOS>::ProcessN(Local
         dyInQue_.FreeTensor(dyTensor);
         dxOutQue_.EnQue(dxTensor);
         dxTensor = dxOutQue_.template DeQue<TDY>();
-        DataCopyExtParams copyOutParams{
-            static_cast<uint16_t>(currSNum * currNNum * tilingData_->dSplitCoef), dSplitSizeDy_, 0,
-            static_cast<uint32_t>((tilingData_->d - tilingData_->sliceLength) * sizeof(TDY)), 0};
-        DataCopyPad(dxGm_[offset], dxTensor, copyOutParams);
+        if (tilingData_->rotaryMode == ROTARY_MODE_HALF) {
+            int64_t halfD = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+            int64_t halfAlignDy = dAlignLenDy_ / HALF_INTERLEAVE_COEF;
+            DataCopyExtParams copyOutParams{static_cast<uint16_t>(currSNum * currNNum), dSplitSizeDy_,
+                                            halfAlignDy * static_cast<int64_t>(sizeof(TDY)) / BLOCK_TYPE_SIZE,
+                                            (tilingData_->d - halfD) * static_cast<int64_t>(sizeof(TDY)), 0};
+            DataCopyPad(dxGm_[offset], dxTensor, copyOutParams);
+            DataCopyPad(dxGm_[offset + halfD], dxTensor[halfAlignDy], copyOutParams);
+        } else {
+            DataCopyExtParams copyOutParams{
+                static_cast<uint16_t>(currSNum * currNNum * tilingData_->dSplitCoef), dSplitSizeDy_, 0,
+                static_cast<uint32_t>((tilingData_->d - tilingData_->sliceLength) * sizeof(TDY)), 0};
+            DataCopyPad(dxGm_[offset], dxTensor, copyOutParams);
+        }
         dxOutQue_.FreeTensor(dxTensor);
     }
 }
@@ -188,8 +209,13 @@ __aicore__ inline void InplacePartialRotaryMulGradBAB<TDY, TCOS>::Compute(
     LocalTensor<TCOS>& sinTensor, LocalTensor<TCOS>& cosTensor, LocalTensor<TDY>& dyTensor, LocalTensor<TDY>& dxTensor,
     const int64_t currSNum, const uint32_t currNNum)
 {
-    InterleaveModeGradVF<TDY, TCOS>(sinTensor, cosTensor, dyTensor, dxTensor, tilingData_->sliceLength, dSplitCoef_,
-                                    static_cast<uint16_t>(currSNum), static_cast<uint16_t>(currNNum));
+    if (tilingData_->rotaryMode == ROTARY_MODE_HALF) {
+        HalfModeGradVF<TDY, TCOS>(sinTensor, cosTensor, dyTensor, dxTensor, tilingData_->sliceLength, dAlignLenDy_,
+                                  dAlignLenCos_, static_cast<uint16_t>(currSNum), static_cast<uint16_t>(currNNum));
+    } else {
+        InterleaveModeGradVF<TDY, TCOS>(sinTensor, cosTensor, dyTensor, dxTensor, tilingData_->sliceLength, dSplitCoef_,
+                                        static_cast<uint16_t>(currSNum), static_cast<uint16_t>(currNNum));
+    }
 }
 
 } // namespace InplacePartialRotaryMulGrad

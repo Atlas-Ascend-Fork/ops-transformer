@@ -27,6 +27,7 @@ except ImportError:
 
 
 _ROTARY_MODE_MAP = {
+    "half": 0,
     "interleave": 1,
 }
 
@@ -99,7 +100,7 @@ if _TORCHAIR_AVAILABLE:
         partial_slice = [0, 0] if partial_slice is None else partial_slice
         if rotary_mode not in _ROTARY_MODE_MAP:
             raise ValueError(
-                f"rotary_mode only supports 'interleave', got '{rotary_mode}'."
+                f"rotary_mode only supports 'half' and 'interleave', got '{rotary_mode}'."
             )
         return inplace_partial_rotary_mul_backward(
             grad_output=grad_output,

@@ -9,11 +9,13 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 # ----------------------------------------------------------------------------
-"""Golden reference for InplacePartialRotaryMulGrad (interleave mode, partial slice).
+"""Golden reference for InplacePartialRotaryMulGrad (half/interleave, partial slice).
 
-Matches the kernel formula in op_kernel/arch35/inplace_partial_rotary_mul_grad_common.h
-(InterleaveModeGradVF), rotary_mode = 1 (interleave):
+half (rotary_mode=0), with H = sliceLength / 2:
+    dx1 = cos1 * dy1 + sin2 * dy2
+    dx2 = cos2 * dy2 - sin1 * dy1
 
+interleave (rotary_mode=1):
     dx[2k]   = cos[2k]*dy[2k]     + sin[2k+1]*dy[2k+1]
     dx[2k+1] = cos[2k+1]*dy[2k+1] - sin[2k]*dy[2k]
 
@@ -66,9 +68,9 @@ def _rotary_grad_compute(dy_f32, cos_f32, sin_f32, rotary_mode, start, end):
     ):
         return dx
 
-    if rotary_mode != 1:
+    if rotary_mode not in (0, 1):
         raise NotImplementedError(
-            f"golden only supports interleave mode (rotary_mode=1), got {rotary_mode}"
+            f"golden only supports half/interleave mode (rotary_mode=0/1), got {rotary_mode}"
         )
 
     slice_len = end - start
@@ -77,12 +79,19 @@ def _rotary_grad_compute(dy_f32, cos_f32, sin_f32, rotary_mode, start, end):
     c = torch.ops.aten.slice(cos_f32, -1, 0, slice_len).broadcast_to(d.shape)
     s = torch.ops.aten.slice(sin_f32, -1, 0, slice_len).broadcast_to(d.shape)
 
-    even = torch.arange(0, slice_len, 2, device=d.device)
-    odd = torch.arange(1, slice_len, 2, device=d.device)
-
-    out_even = c[..., even] * d[..., even] + s[..., odd] * d[..., odd]
-    out_odd = c[..., odd] * d[..., odd] - s[..., even] * d[..., even]
-    out = torch.cat([out_even.unsqueeze(-1), out_odd.unsqueeze(-1)], dim=-1).flatten(-2)
+    if rotary_mode == 0:
+        half = slice_len // 2
+        out_first = c[..., :half] * d[..., :half] + s[..., half:] * d[..., half:]
+        out_second = c[..., half:] * d[..., half:] - s[..., :half] * d[..., :half]
+        out = torch.cat([out_first, out_second], dim=-1)
+    else:
+        even = torch.arange(0, slice_len, 2, device=d.device)
+        odd = torch.arange(1, slice_len, 2, device=d.device)
+        out_even = c[..., even] * d[..., even] + s[..., odd] * d[..., odd]
+        out_odd = c[..., odd] * d[..., odd] - s[..., even] * d[..., even]
+        out = torch.cat(
+            [out_even.unsqueeze(-1), out_odd.unsqueeze(-1)], dim=-1
+        ).flatten(-2)
     dx = torch.cat(
         [
             torch.ops.aten.slice(dx, -1, 0, start),

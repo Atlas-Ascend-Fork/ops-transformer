@@ -517,25 +517,27 @@ TEST_F(InplacePartialRotaryMulGradTilingTest, nonzero_empty_partial_slice_noop)
 }
 
 // ==================== CheckAttr: unsupported rotary_mode values ====================
-TEST_F(InplacePartialRotaryMulGradTilingTest, rejects_mode_half)
+TEST_F(InplacePartialRotaryMulGradTilingTest, accepts_half_mode_with_partial_slice_and_mixed_dtype)
 {
     gert::TilingContextPara tilingPara(
         "InplacePartialRotaryMulGrad",
         {
-            {{{2, 2, 2, 8}, {2, 2, 2, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{2, 2, 2, 8}, {2, 2, 2, 8}}, ge::DT_FLOAT16, ge::FORMAT_ND},
             {{{1, 1, 1, 4}, {1, 1, 1, 4}}, ge::DT_FLOAT, ge::FORMAT_ND},
             {{{1, 1, 1, 4}, {1, 1, 1, 4}}, ge::DT_FLOAT, ge::FORMAT_ND},
         },
         {
-            {{{2, 2, 2, 8}, {2, 2, 2, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{2, 2, 2, 8}, {2, 2, 2, 8}}, ge::DT_FLOAT16, ge::FORMAT_ND},
         },
         {
             {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
-            {"partial_slice", Ops::Transformer::AnyValue::CreateFrom<vector<int64_t>>({0, 4})},
+            {"partial_slice", Ops::Transformer::AnyValue::CreateFrom<vector<int64_t>>({2, 6})},
         },
         &compileInfo_, kSocVersion, k950CoreNum, k950UbSize);
 
-    ExecuteTestCase(tilingPara, ge::GRAPH_FAILED);
+    uint64_t expectTilingKey = 206;
+    vector<size_t> expectWorkspaces = {16 * 1024 * 1024};
+    ExecuteTestCase(tilingPara, ge::GRAPH_SUCCESS, expectTilingKey, "", expectWorkspaces);
 }
 
 // partial_slice must contain exactly 2 elements [start, end); 0/1/3 elements are rejected
@@ -768,6 +770,28 @@ TEST_F(InplacePartialRotaryMulGradTilingTest, rejects_odd_slice_length_interleav
         },
         {
             {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"partial_slice", Ops::Transformer::AnyValue::CreateFrom<vector<int64_t>>({0, 3})},
+        },
+        &compileInfo_, kSocVersion, k950CoreNum, k950UbSize);
+
+    ExecuteTestCase(tilingPara, ge::GRAPH_FAILED);
+}
+
+// odd slice length under half mode
+TEST_F(InplacePartialRotaryMulGradTilingTest, rejects_odd_slice_length_half)
+{
+    gert::TilingContextPara tilingPara(
+        "InplacePartialRotaryMulGrad",
+        {
+            {{{2, 2, 2, 8}, {2, 2, 2, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{1, 1, 1, 3}, {1, 1, 1, 3}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{1, 1, 1, 3}, {1, 1, 1, 3}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {{{2, 2, 2, 8}, {2, 2, 2, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
             {"partial_slice", Ops::Transformer::AnyValue::CreateFrom<vector<int64_t>>({0, 3})},
         },
         &compileInfo_, kSocVersion, k950CoreNum, k950UbSize);

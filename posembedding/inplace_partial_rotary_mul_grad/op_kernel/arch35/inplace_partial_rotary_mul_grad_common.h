@@ -205,5 +205,133 @@ __aicore__ inline void BatchInterleaveModeGradVF(__ubuf__ TDY* in, __ubuf__ TCOS
     }
 }
 
+// ---- HalfModeGradVF ----
+// half mode (rotary_mode=0), with each half row independently aligned to 32B in UB:
+//   dx1 = cos1*dy1 + sin2*dy2
+//   dx2 = cos2*dy2 - sin1*dy1
+template <typename TDY, typename TCOS>
+__aicore__ inline void HalfModeGradVF(const LocalTensor<TCOS>& sinTensor, const LocalTensor<TCOS>& cosTensor,
+                                      const LocalTensor<TDY>& inTensor, const LocalTensor<TDY>& outTensor, int64_t dLen,
+                                      int64_t dAlignLenDy, int64_t dAlignLenCos, uint16_t currSNum, uint16_t currNNum)
+{
+    __ubuf__ TCOS* sinUb = (__ubuf__ TCOS*)sinTensor.GetPhyAddr();
+    __ubuf__ TCOS* cosUb = (__ubuf__ TCOS*)cosTensor.GetPhyAddr();
+    __ubuf__ TDY* inUb = (__ubuf__ TDY*)inTensor.GetPhyAddr();
+    __ubuf__ TDY* outUb = (__ubuf__ TDY*)outTensor.GetPhyAddr();
+    uint32_t halfNum = dLen / HALF_INTERLEAVE_COEF;
+    uint32_t halfAlignDy = dAlignLenDy / HALF_INTERLEAVE_COEF;
+    uint32_t halfAlignCos = dAlignLenCos / HALF_INTERLEAVE_COEF;
+    uint16_t loopNum = (halfNum + VL_FLOAT32_SIZE - 1) / VL_FLOAT32_SIZE;
+    __ubuf__ TDY *currInUb, *currOutUb;
+    __ubuf__ TCOS *currSinUb, *currCosUb;
+
+    __VEC_SCOPE__
+    {
+        Reg::RegTensor<float> inPart1Reg, inPart2Reg, cosPart1Reg, cosPart2Reg, sinPart1Reg, sinPart2Reg;
+        Reg::MaskReg pregLoop;
+        for (uint16_t sIdx = 0; sIdx < currSNum; sIdx++) {
+            currSinUb = sinUb + sIdx * dAlignLenCos;
+            currCosUb = cosUb + sIdx * dAlignLenCos;
+            for (uint16_t idxD = 0; idxD < currNNum; idxD++) {
+                uint32_t count = halfNum;
+                currInUb = inUb + (sIdx * currNNum + idxD) * dAlignLenDy;
+                currOutUb = outUb + (sIdx * currNNum + idxD) * dAlignLenDy;
+                for (uint16_t i = 0; i < loopNum; i++) {
+                    pregLoop = Reg::UpdateMask<float>(count);
+                    uint32_t offset = i * VL_FLOAT32_SIZE;
+                    ops::LoadOneTensorForDtypeT<TDY>(currInUb, inPart1Reg, pregLoop, offset);
+                    ops::LoadOneTensorForDtypeT<TDY>(currInUb, inPart2Reg, pregLoop, offset + halfAlignDy);
+                    ops::LoadOneTensorForDtypeT<TCOS>(currCosUb, cosPart1Reg, pregLoop, offset);
+                    ops::LoadOneTensorForDtypeT<TCOS>(currCosUb, cosPart2Reg, pregLoop, offset + halfAlignCos);
+                    ops::LoadOneTensorForDtypeT<TCOS>(currSinUb, sinPart1Reg, pregLoop, offset);
+                    ops::LoadOneTensorForDtypeT<TCOS>(currSinUb, sinPart2Reg, pregLoop, offset + halfAlignCos);
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
+                    Mul(cosPart1Reg, cosPart1Reg, inPart1Reg, pregLoop);
+                    MulAddDst(cosPart1Reg, sinPart2Reg, inPart2Reg, pregLoop);
+                    Mul(cosPart2Reg, cosPart2Reg, inPart2Reg, pregLoop);
+                    FusedMulSubDst(cosPart2Reg, sinPart1Reg, inPart1Reg, pregLoop);
+#else
+                    Mul(cosPart1Reg, cosPart1Reg, inPart1Reg, pregLoop);
+                    Mul(sinPart2Reg, sinPart2Reg, inPart2Reg, pregLoop);
+                    Add(cosPart1Reg, cosPart1Reg, sinPart2Reg, pregLoop);
+                    Mul(cosPart2Reg, cosPart2Reg, inPart2Reg, pregLoop);
+                    Mul(sinPart1Reg, sinPart1Reg, inPart1Reg, pregLoop);
+                    Sub(cosPart2Reg, cosPart2Reg, sinPart1Reg, pregLoop);
+#endif
+                    ops::StoreOneTensorForDtypeT<TDY>(currOutUb, cosPart1Reg, pregLoop, offset);
+                    ops::StoreOneTensorForDtypeT<TDY>(currOutUb, cosPart2Reg, pregLoop, offset + halfAlignDy);
+                }
+            }
+        }
+    }
+}
+
+// ---- BatchHalfModeGradVF ----
+// Batch half mode supporting mixed precision. UB layout matches BatchInterleaveModeGradVF,
+// except that the two halves of every row are independently aligned to 32B.
+template <typename TDY, typename TCOS, bool IsBroadCast>
+__aicore__ inline void BatchHalfModeGradVF(__ubuf__ TDY* in, __ubuf__ TCOS* cos, __ubuf__ TCOS* sin, __ubuf__ TDY* out,
+                                           uint16_t sLength, uint16_t bLength, uint16_t nLength, int64_t dLen,
+                                           int64_t dAlignDy, int64_t dAlignCos, int64_t ubFactorS, int64_t ubFactorN)
+{
+    uint32_t halfNum = dLen / HALF_INTERLEAVE_COEF;
+    uint16_t dLoopCount = (halfNum + VL_FLOAT32_SIZE - 1) / VL_FLOAT32_SIZE;
+    uint32_t halfAlignDy = dAlignDy / HALF_INTERLEAVE_COEF;
+    uint32_t halfAlignCos = dAlignCos / HALF_INTERLEAVE_COEF;
+
+    int32_t bStepUb = ubFactorN * ubFactorS * dAlignDy;
+    int32_t nStepUb = ubFactorS * dAlignDy;
+    int32_t cosBStepUb = ubFactorS * dAlignCos;
+
+    __VEC_SCOPE__
+    {
+        Reg::RegTensor<float> inPart1Reg, inPart2Reg, cosPart1Reg, cosPart2Reg, sinPart1Reg, sinPart2Reg;
+        Reg::MaskReg pregLoop;
+        __ubuf__ TDY *currInUb, *currOutUb;
+        __ubuf__ TCOS *currSinUb, *currCosUb;
+        for (uint16_t bIdx = 0; bIdx < bLength; bIdx++) {
+            for (uint16_t nIdx = 0; nIdx < nLength; nIdx++) {
+                for (uint16_t sIdx = 0; sIdx < sLength; sIdx++) {
+                    uint32_t count = halfNum;
+                    currInUb = in + bIdx * bStepUb + nIdx * nStepUb + sIdx * dAlignDy;
+                    currOutUb = out + bIdx * bStepUb + nIdx * nStepUb + sIdx * dAlignDy;
+                    if constexpr (IsBroadCast) {
+                        currCosUb = cos + sIdx * dAlignCos;
+                        currSinUb = sin + sIdx * dAlignCos;
+                    } else {
+                        currCosUb = cos + bIdx * cosBStepUb + sIdx * dAlignCos;
+                        currSinUb = sin + bIdx * cosBStepUb + sIdx * dAlignCos;
+                    }
+                    for (uint16_t i = 0; i < dLoopCount; i++) {
+                        pregLoop = Reg::UpdateMask<float>(count);
+                        uint32_t offset = i * VL_FLOAT32_SIZE;
+                        ops::LoadOneTensorForDtypeT<TDY>(currInUb, inPart1Reg, pregLoop, offset);
+                        ops::LoadOneTensorForDtypeT<TDY>(currInUb, inPart2Reg, pregLoop, offset + halfAlignDy);
+                        ops::LoadOneTensorForDtypeT<TCOS>(currCosUb, cosPart1Reg, pregLoop, offset);
+                        ops::LoadOneTensorForDtypeT<TCOS>(currCosUb, cosPart2Reg, pregLoop, offset + halfAlignCos);
+                        ops::LoadOneTensorForDtypeT<TCOS>(currSinUb, sinPart1Reg, pregLoop, offset);
+                        ops::LoadOneTensorForDtypeT<TCOS>(currSinUb, sinPart2Reg, pregLoop, offset + halfAlignCos);
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
+                        Mul(cosPart1Reg, cosPart1Reg, inPart1Reg, pregLoop);
+                        MulAddDst(cosPart1Reg, sinPart2Reg, inPart2Reg, pregLoop);
+                        Mul(cosPart2Reg, cosPart2Reg, inPart2Reg, pregLoop);
+                        FusedMulSubDst(cosPart2Reg, sinPart1Reg, inPart1Reg, pregLoop);
+#else
+                        Mul(cosPart1Reg, cosPart1Reg, inPart1Reg, pregLoop);
+                        Mul(sinPart2Reg, sinPart2Reg, inPart2Reg, pregLoop);
+                        Add(cosPart1Reg, cosPart1Reg, sinPart2Reg, pregLoop);
+                        Mul(cosPart2Reg, cosPart2Reg, inPart2Reg, pregLoop);
+                        Mul(sinPart1Reg, sinPart1Reg, inPart1Reg, pregLoop);
+                        Sub(cosPart2Reg, cosPart2Reg, sinPart1Reg, pregLoop);
+#endif
+                        ops::StoreOneTensorForDtypeT<TDY>(currOutUb, cosPart1Reg, pregLoop, offset);
+                        ops::StoreOneTensorForDtypeT<TDY>(currOutUb, cosPart2Reg, pregLoop, offset + halfAlignDy);
+                    }
+                }
+            }
+        }
+    }
+}
+
 } // namespace InplacePartialRotaryMulGrad
 #endif

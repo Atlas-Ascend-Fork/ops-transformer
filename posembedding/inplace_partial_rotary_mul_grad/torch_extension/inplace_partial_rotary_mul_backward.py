@@ -49,8 +49,8 @@ class InplacePartialRotaryMulBackwardOpBuilder(OpBuilder):
                 raise ValueError(
                     f"Input tensor grad_output's dim num should be 4, actual {grad_output.dim()}."
                 )
-            if rotary_mode != "interleave":
-                raise ValueError("rotary_mode only supports 'interleave'.")
+            if rotary_mode not in ("half", "interleave"):
+                raise ValueError("rotary_mode only supports 'half' and 'interleave'.")
             if len(partial_slice) != 2:
                 raise ValueError("partial_slice must contain exactly two integers.")
             start, end = partial_slice
@@ -126,7 +126,7 @@ def inplace_partial_rotary_mul_backward(
             original input ``x``.
         r1 (Tensor): Cosine component tensor (same as forward).
         r2 (Tensor): Sine component tensor (same as forward).
-        rotary_mode (str): Only ``"interleave"`` is currently supported.
+        rotary_mode (str): ``"half"`` or ``"interleave"``.
             Defaults to ``"interleave"``.
         partial_slice (List[int]): Two-element slice range along the head
             dimension. Defaults to ``[0, 0]``.

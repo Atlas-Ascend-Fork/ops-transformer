@@ -188,11 +188,21 @@ __aicore__ inline void InplacePartialRotaryMulGradAAndB<TDY, TCOS, IsBroadCast>:
     // After MergeDim: tensor is effectively [B, D]
     int64_t dyOffset = bStart * D_ + tilingData_->sliceStart;
 
-    DataCopyExtParams copyParams = {static_cast<uint16_t>(bLength * dSplitCoef_), dSplitSizeDy_,
-                                    static_cast<uint32_t>((D_ - tilingData_->sliceLength) * sizeof(TDY)), 0, 0};
     DataCopyPadExtParams<TDY> padParams = {false, 0, 0, 0};
+    if (tilingData_->rotaryMode == ROTARY_MODE_HALF) {
+        int64_t halfD = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+        int64_t halfAlignDy = dAlignDy_ / HALF_INTERLEAVE_COEF;
+        DataCopyExtParams copyParams = {static_cast<uint16_t>(bLength), dSplitSizeDy_,
+                                        (D_ - halfD) * static_cast<int64_t>(sizeof(TDY)),
+                                        halfAlignDy * static_cast<int64_t>(sizeof(TDY)) / BLOCK_TYPE_SIZE, 0};
+        DataCopyPad(dyUb, dyGm_[dyOffset], copyParams, padParams);
+        DataCopyPad(dyUb[halfAlignDy], dyGm_[dyOffset + halfD], copyParams, padParams);
+    } else {
+        DataCopyExtParams copyParams = {static_cast<uint16_t>(bLength * dSplitCoef_), dSplitSizeDy_,
+                                        static_cast<uint32_t>((D_ - tilingData_->sliceLength) * sizeof(TDY)), 0, 0};
+        DataCopyPad(dyUb, dyGm_[dyOffset], copyParams, padParams);
+    }
 
-    DataCopyPad(dyUb, dyGm_[dyOffset], copyParams, padParams);
     dyInQue_.EnQue(dyUb);
 }
 
@@ -205,10 +215,20 @@ __aicore__ inline void InplacePartialRotaryMulGradAAndB<TDY, TCOS, IsBroadCast>:
 
     int64_t dxOffset = bStart * D_ + tilingData_->sliceStart;
 
-    DataCopyExtParams copyParams = {static_cast<uint16_t>(bLength * dSplitCoef_), dSplitSizeDy_, 0,
-                                    static_cast<uint32_t>((D_ - tilingData_->sliceLength) * sizeof(TDY)), 0};
+    if (tilingData_->rotaryMode == ROTARY_MODE_HALF) {
+        int64_t halfD = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+        int64_t halfAlignDy = dAlignDy_ / HALF_INTERLEAVE_COEF;
+        DataCopyExtParams copyParams = {static_cast<uint16_t>(bLength), dSplitSizeDy_,
+                                        halfAlignDy * static_cast<int64_t>(sizeof(TDY)) / BLOCK_TYPE_SIZE,
+                                        (D_ - halfD) * static_cast<int64_t>(sizeof(TDY)), 0};
+        DataCopyPad(dxGm_[dxOffset], dxUb, copyParams);
+        DataCopyPad(dxGm_[dxOffset + halfD], dxUb[halfAlignDy], copyParams);
+    } else {
+        DataCopyExtParams copyParams = {static_cast<uint16_t>(bLength * dSplitCoef_), dSplitSizeDy_, 0,
+                                        static_cast<uint32_t>((D_ - tilingData_->sliceLength) * sizeof(TDY)), 0};
+        DataCopyPad(dxGm_[dxOffset], dxUb, copyParams);
+    }
 
-    DataCopyPad(dxGm_[dxOffset], dxUb, copyParams);
     dxOutQue_.FreeTensor(dxUb);
 }
 
@@ -221,7 +241,18 @@ __aicore__ inline void InplacePartialRotaryMulGradAAndB<TDY, TCOS, IsBroadCast>:
     LocalTensor<TDY> inUb = dyInQue_.DeQue<TDY>();
     LocalTensor<TDY> outUb = dxOutQue_.AllocTensor<TDY>();
 
-    if constexpr (IsBroadCast) {
+    if (tilingData_->rotaryMode == ROTARY_MODE_HALF) {
+        if constexpr (IsBroadCast) {
+            HalfModeGradVF<TDY, TCOS>(sinUb, cosUb, inUb, outUb, tilingData_->sliceLength, dAlignDy_, dAlignCos_,
+                                      static_cast<uint16_t>(1), static_cast<uint16_t>(bLength));
+        } else {
+            BatchHalfModeGradVF<TDY, TCOS, IsBroadCast>(
+                (__ubuf__ TDY*)inUb.GetPhyAddr(), (__ubuf__ TCOS*)cosUb.GetPhyAddr(),
+                (__ubuf__ TCOS*)sinUb.GetPhyAddr(), (__ubuf__ TDY*)outUb.GetPhyAddr(), static_cast<uint16_t>(bLength),
+                static_cast<uint16_t>(1), static_cast<uint16_t>(1), tilingData_->sliceLength, dAlignDy_, dAlignCos_,
+                ubFactorB_, static_cast<int64_t>(1));
+        }
+    } else if constexpr (IsBroadCast) {
         // cos/sin 1 shared row, dy bLength rows: treat B as "N" dimension
         InterleaveModeGradVF<TDY, TCOS>(sinUb, cosUb, inUb, outUb, tilingData_->sliceLength, dSplitCoef_,
                                         static_cast<uint16_t>(1), static_cast<uint16_t>(bLength));

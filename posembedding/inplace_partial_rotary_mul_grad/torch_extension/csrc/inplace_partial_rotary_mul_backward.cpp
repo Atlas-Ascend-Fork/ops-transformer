@@ -30,7 +30,8 @@ void InplacePartialRotaryMulBackward(at::Tensor& gradOutput, const at::Tensor& r
     TORCH_CHECK(it != mode_map.end(),
                 "rotary_mode must be one of 'half', 'interleave', 'quarter', 'interleave-half', got '", rotaryMode,
                 "'.");
-    TORCH_CHECK(rotaryMode == "interleave", "rotary_mode only supports 'interleave', got '", rotaryMode, "'.");
+    TORCH_CHECK(rotaryMode == "half" || rotaryMode == "interleave",
+                "rotary_mode only supports 'half' and 'interleave', got '", rotaryMode, "'.");
     int64_t modeInt = it->second;
 
     TORCH_CHECK(partialSlice.size() == 2, "partial_slice must contain exactly two integers.");

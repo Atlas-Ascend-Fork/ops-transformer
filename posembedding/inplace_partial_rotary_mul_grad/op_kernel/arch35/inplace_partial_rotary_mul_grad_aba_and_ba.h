@@ -167,13 +167,23 @@ __aicore__ inline void InplacePartialRotaryMulGradABAAndBA<TDY, TCOS, IsBroadCas
     loopParams.loop1DstStride = ubFactorS_ * dAlignDy_ * sizeof(TDY);
     SetLoopModePara(loopParams, DataCopyMVType::OUT_TO_UB);
 
-    DataCopyExtParams copyParams = {static_cast<uint16_t>(sLength * dSplitCoef_), dSplitSizeDy_,
-                                    static_cast<uint32_t>((D_ - tilingData_->sliceLength) * sizeof(TDY)), 0, 0};
     DataCopyPadExtParams<TDY> padParams = {false, 0, 0, 0};
 
     int64_t dyOffset = bStart * nTotalSize * tilingData_->s * D_ + nStart * tilingData_->s * D_ + sStart * D_ +
                        tilingData_->sliceStart;
-    DataCopyPad(dyUb, dyGm_[dyOffset], copyParams, padParams);
+    if (tilingData_->rotaryMode == ROTARY_MODE_HALF) {
+        int64_t halfD = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+        int64_t halfAlignDy = dAlignDy_ / HALF_INTERLEAVE_COEF;
+        DataCopyExtParams copyParams = {static_cast<uint16_t>(sLength), dSplitSizeDy_,
+                                        (D_ - halfD) * static_cast<int64_t>(sizeof(TDY)),
+                                        halfAlignDy * static_cast<int64_t>(sizeof(TDY)) / BLOCK_TYPE_SIZE, 0};
+        DataCopyPad(dyUb, dyGm_[dyOffset], copyParams, padParams);
+        DataCopyPad(dyUb[halfAlignDy], dyGm_[dyOffset + halfD], copyParams, padParams);
+    } else {
+        DataCopyExtParams copyParams = {static_cast<uint16_t>(sLength * dSplitCoef_), dSplitSizeDy_,
+                                        static_cast<uint32_t>((D_ - tilingData_->sliceLength) * sizeof(TDY)), 0, 0};
+        DataCopyPad(dyUb, dyGm_[dyOffset], copyParams, padParams);
+    }
     ResetLoopModePara(DataCopyMVType::OUT_TO_UB);
 
     dyInQue_.EnQue(dyUb);
@@ -195,12 +205,21 @@ __aicore__ inline void InplacePartialRotaryMulGradABAAndBA<TDY, TCOS, IsBroadCas
     loopParams.loop1SrcStride = ubFactorS_ * dAlignDy_ * sizeof(TDY);
     SetLoopModePara(loopParams, DataCopyMVType::UB_TO_OUT);
 
-    DataCopyExtParams copyParams = {static_cast<uint16_t>(sLength * dSplitCoef_), dSplitSizeDy_, 0,
-                                    static_cast<uint32_t>((D_ - tilingData_->sliceLength) * sizeof(TDY)), 0};
-
     int64_t dxOffset = bStart * nTotalSize * tilingData_->s * D_ + nStart * tilingData_->s * D_ + sStart * D_ +
                        tilingData_->sliceStart;
-    DataCopyPad(dxGm_[dxOffset], dxUb, copyParams);
+    if (tilingData_->rotaryMode == ROTARY_MODE_HALF) {
+        int64_t halfD = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+        int64_t halfAlignDy = dAlignDy_ / HALF_INTERLEAVE_COEF;
+        DataCopyExtParams copyParams = {static_cast<uint16_t>(sLength), dSplitSizeDy_,
+                                        halfAlignDy * static_cast<int64_t>(sizeof(TDY)) / BLOCK_TYPE_SIZE,
+                                        (D_ - halfD) * static_cast<int64_t>(sizeof(TDY)), 0};
+        DataCopyPad(dxGm_[dxOffset], dxUb, copyParams);
+        DataCopyPad(dxGm_[dxOffset + halfD], dxUb[halfAlignDy], copyParams);
+    } else {
+        DataCopyExtParams copyParams = {static_cast<uint16_t>(sLength * dSplitCoef_), dSplitSizeDy_, 0,
+                                        static_cast<uint32_t>((D_ - tilingData_->sliceLength) * sizeof(TDY)), 0};
+        DataCopyPad(dxGm_[dxOffset], dxUb, copyParams);
+    }
     ResetLoopModePara(DataCopyMVType::UB_TO_OUT);
 
     dxOutQue_.FreeTensor(dxUb);
@@ -213,10 +232,17 @@ __aicore__ inline void InplacePartialRotaryMulGradABAAndBA<TDY, TCOS, IsBroadCas
     LocalTensor<TDY> inUb = dyInQue_.DeQue<TDY>();
     LocalTensor<TDY> outUb = dxOutQue_.AllocTensor<TDY>();
 
-    BatchInterleaveModeGradVF<TDY, TCOS, IsBroadCast>(
-        (__ubuf__ TDY*)inUb.GetPhyAddr(), (__ubuf__ TCOS*)cosUb.GetPhyAddr(), (__ubuf__ TCOS*)sinUb.GetPhyAddr(),
-        (__ubuf__ TDY*)outUb.GetPhyAddr(), static_cast<uint16_t>(sLength), static_cast<uint16_t>(bLength),
-        static_cast<uint16_t>(nLength), tilingData_->sliceLength, dAlignDy_, dAlignCos_, ubFactorS_, ubFactorN_);
+    if (tilingData_->rotaryMode == ROTARY_MODE_HALF) {
+        BatchHalfModeGradVF<TDY, TCOS, IsBroadCast>(
+            (__ubuf__ TDY*)inUb.GetPhyAddr(), (__ubuf__ TCOS*)cosUb.GetPhyAddr(), (__ubuf__ TCOS*)sinUb.GetPhyAddr(),
+            (__ubuf__ TDY*)outUb.GetPhyAddr(), static_cast<uint16_t>(sLength), static_cast<uint16_t>(bLength),
+            static_cast<uint16_t>(nLength), tilingData_->sliceLength, dAlignDy_, dAlignCos_, ubFactorS_, ubFactorN_);
+    } else {
+        BatchInterleaveModeGradVF<TDY, TCOS, IsBroadCast>(
+            (__ubuf__ TDY*)inUb.GetPhyAddr(), (__ubuf__ TCOS*)cosUb.GetPhyAddr(), (__ubuf__ TCOS*)sinUb.GetPhyAddr(),
+            (__ubuf__ TDY*)outUb.GetPhyAddr(), static_cast<uint16_t>(sLength), static_cast<uint16_t>(bLength),
+            static_cast<uint16_t>(nLength), tilingData_->sliceLength, dAlignDy_, dAlignCos_, ubFactorS_, ubFactorN_);
+    }
 
     dyInQue_.FreeTensor(inUb);
     dxOutQue_.EnQue(outUb);

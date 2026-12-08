@@ -31,14 +31,14 @@
     dy' = dy[..., start:end]
     $$
     $$
-    cos' = cos[..., start:end]
+    cos' = cos
     $$
     $$
-    sin' = sin[..., start:end]
+    sin' = sin
     $$
     则梯度计算公式可表达如下：
 
-    （1）half模式（rotary_mode等于0）（当前版本未实现）：
+    （1）half模式（rotary_mode等于0）：
 
     $$
     dy1', dy2' = chunk(dy', chunks=2, dim=-1)
@@ -276,7 +276,7 @@ aclnnStatus aclnnInplacePartialRotaryMulGrad(
       <td>传入的参数shape不满足约束说明章节中的条件。</td>
     </tr>
     <tr>
-      <td>传入的rotaryMode参数不在支持范围内（当前仅支持1，即interleave模式）。</td>
+      <td>传入的rotaryMode参数不在支持范围内（当前支持0和1，即half和interleave模式）。</td>
     </tr>
     <tr>
       <td>传入的partialSlice元素个数不为2（必须为[start, end)两个元素）。</td>
@@ -336,7 +336,7 @@ aclnnStatus aclnnInplacePartialRotaryMulGrad(
 
 - 该算子仅支持Ascend 950PR&950DT系列产品。
 - 输入张量dyRef仅支持连续Tensor，不支持非连续Tensor（dyRef为Inplace模式原地写回，非连续时无法正确写回结果）；cos、sin支持非连续Tensor。
-- **该算子当前版本仅支持interleave模式（`rotary_mode=1`）**。half（0）、quarter（2）、interleave-half（3）模式暂未实现。
+- **该算子当前版本支持half模式（`rotary_mode=0`）和interleave模式（`rotary_mode=1`）**。quarter（2）、interleave-half（3）模式暂未实现。
 
 - 确定性计算：
   - aclnnInplacePartialRotaryMulGrad默认确定性实现。
@@ -347,7 +347,7 @@ aclnnStatus aclnnInplacePartialRotaryMulGrad(
   - 输入张量cos和sin的shape必须完全相同，cos和sin的B、S、N维度需要与dyRef满足[broadcast关系](../../../docs/zh/context/broadcast_relationship.md)，且广播后的B、S、N必须等于dyRef的B、S、N。
   - half、interleave和interleave-half模式下，当切片长度(end - start)大于0时，切片长度必须能被2整除。
   - quarter模式下，当切片长度(end - start)大于0时，切片长度必须能被4整除。
-  - 输入张量cos和sin的数据类型必须相同。
+  - 输入张量cos和sin的数据类型必须相同，dyRef与cos/sin的数据类型可以不同。
 - **空输入支持**：当切片长度为0（`partial_slice`的start等于end，如`[0, 0]`），或dyRef、cos、sin中存在空Tensor（某维大小为0）时，算子执行no-op操作，不做旋转位置编码计算，直接返回。
 
 ## 调用示例

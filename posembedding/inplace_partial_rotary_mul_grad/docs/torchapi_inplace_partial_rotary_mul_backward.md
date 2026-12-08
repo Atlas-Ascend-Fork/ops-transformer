@@ -29,15 +29,27 @@
 
 - **计算公式**：
 
-    interleave模式（`rotary_mode`为`"interleave"`）下，设`partial_slice=[start, end]`，被计算的局部张量为：
+    设`partial_slice=[start, end]`，被计算的局部张量为：
 
     $$dy' = grad\_output[..., start:end]$$
 
-    $$cos' = r1[..., start:end]$$
+    $$cos' = r1$$
 
-    $$sin' = r2[..., start:end]$$
+    $$sin' = r2$$
 
-    令：
+    half模式（`rotary_mode`为`"half"`）下，令：
+
+    $$dy1', dy2' = chunk(dy', chunks=2, dim=-1)$$
+
+    $$cos1', cos2' = chunk(cos', chunks=2, dim=-1)$$
+
+    $$sin1', sin2' = chunk(sin', chunks=2, dim=-1)$$
+
+    则梯度计算为：
+
+    $$dx' = cat((cos1' \cdot dy1' + sin2' \cdot dy2', \ cos2' \cdot dy2' - sin1' \cdot dy1'), \ dim=-1)$$
+
+    interleave模式（`rotary_mode`为`"interleave"`）下，令：
 
     $$dy1', dy2' = dy'[..., ::2], dy'[..., 1::2]$$
 
@@ -53,7 +65,7 @@
 
 - **说明**：
 
-  - 该算子当前仅实现了`rotary_mode="interleave"`模式。half（0）、quarter（2）、interleave-half（3）模式暂未支持。
+  - 该算子支持`rotary_mode="half"`和`rotary_mode="interleave"`模式。quarter（2）、interleave-half（3）模式暂未支持。
   - 输入`grad_output`采用BSND维度格式，其中B（Batch）表示批量大小，S（Seq-Length）表示序列长度，N（Head-Num）表示多头数，D（Head-Dim）表示每个头的隐藏维度大小。
   - `partial_slice`作用于输入`grad_output`的最后一维D维，取值范围为左闭右开区间`[start, end)`。
 
@@ -70,7 +82,7 @@ cann_ops_transformer.inplace_partial_rotary_mul_backward(grad_output, r1, r2, *,
 | grad_output | Tensor | 必选 | 正向输出y的梯度，对应正向算子`inplace_partial_rotary_mul`的`x`的梯度。Inplace模式下，计算结果直接写回该Tensor，成为正向输入`x`的梯度`dx`。 | bfloat16、float16、float32 | (B, S, N, D) |
 | r1 | Tensor | 必选 | 位置编码张量，对应正向计算中的cos分量。 | bfloat16、float16、float32 | 4维，需与grad_output满足广播关系 |
 | r2 | Tensor | 必选 | 位置编码张量，对应正向计算中的sin分量。`r2`和`r1`的数据类型必须一致。 | bfloat16、float16、float32 | 4维，需与grad_output满足广播关系 |
-| rotary_mode | str | 可选 | 旋转模式。当前仅支持`"interleave"`，默认值为`"interleave"`。 | - | - |
+| rotary_mode | str | 可选 | 旋转模式。支持`"half"`和`"interleave"`，默认值为`"interleave"`。 | - | - |
 | partial_slice | List[int] | 可选 | 部分旋转的切片范围`[start, end)`，作用于`grad_output`的最后一维D维。默认值为`None`，接口内部按`[0, 0]`处理。 | - | - |
 
 ## 返回值说明
@@ -81,8 +93,9 @@ cann_ops_transformer.inplace_partial_rotary_mul_backward(grad_output, r1, r2, *,
 
 - 该接口支持单算子模式和TorchAir图模式调用。
 - 该算子仅支持连续Tensor，不支持非连续Tensor。
-- **该算子当前版本仅支持interleave模式（`rotary_mode="interleave"`）**。half（0）、quarter（2）、interleave-half（3）模式暂未实现。
+- **该算子当前版本支持half模式（`rotary_mode="half"`）和interleave模式（`rotary_mode="interleave"`）**。quarter（2）、interleave-half（3）模式暂未实现。
 - **空输入支持**：当切片长度为0（`partial_slice`的start等于end，如`[0, 0]`），或`grad_output`、`r1`、`r2`中存在空Tensor（某维大小为0）时，算子执行no-op操作，不做旋转位置编码梯度计算，直接返回。
+- `grad_output`与`r1`/`r2`的数据类型可以不同，`r1`和`r2`的数据类型必须相同。
 - `grad_output`最后一维D大小不超过1024。
 - `partial_slice`必须包含两个整数，满足`start >= 0`、`end >= 0`、`end <= D`、`end - start >= 0`。
 - 当切片长度（即`end - start`）大于0时，切片长度必须为2的倍数。

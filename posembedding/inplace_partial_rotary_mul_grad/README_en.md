@@ -24,10 +24,10 @@ English | [简体中文](./README.md)
     dy' = dy[..., start:end]
     $$
     $$
-    cos' = cos[..., start:end]
+    cos' = cos
     $$
     $$
-    sin' = sin[..., start:end]
+    sin' = sin
     $$
     The gradient computation formulas are as follows:
 
@@ -151,7 +151,7 @@ English | [简体中文](./README.md)
   <tr>
     <td>rotary_mode</td>
     <td>Attribute</td>
-    <td>Rotary mode: 0=half, 1=interleave, 2=quarter, 3=interleave-half. Currently only the interleave mode (rotary_mode=1) is supported.</td>
+    <td>Rotary mode: 0=half, 1=interleave, 2=quarter, 3=interleave-half. Currently half (rotary_mode=0) and interleave (rotary_mode=1) modes are supported.</td>
     <td>INT64</td>
     <td>-</td>
   </tr>
@@ -169,7 +169,7 @@ English | [简体中文](./README.md)
 
 - This operator supports only the Ascend 950 AI Processor.
 - Input tensor dy supports only contiguous tensors. Non-contiguous tensors are not supported (dy is written back in place in Inplace mode; a non-contiguous dy cannot be written back correctly). cos and sin support non-contiguous tensors.
-- The current version of this operator supports only the interleave mode (`rotary_mode=1`). Other modes are not supported yet.
+- The current version supports half (`rotary_mode=0`) and interleave (`rotary_mode=1`) modes. The quarter and interleave-half modes are not supported yet.
 - In-place execution: the input dy and the output share the same tensor, and the computation result is written back to the input dy directly.
 - The input dy currently supports only the BSND layout, and the shapes of the input cos/sin must satisfy the broadcast relationship with dy on the B/S/N dimensions (such as BSND, 111D, 1SND, B1ND, BS1D, 11ND, B11D, 1S1D, and so on). The shape constraints on each parameter are described as follows:
   - The last dimension D of the input tensor dy must be less than or equal to 1024.
@@ -177,7 +177,7 @@ English | [简体中文](./README.md)
   - The shapes of the input tensors cos and sin must be exactly the same. The B, S, and N dimensions of cos and sin must satisfy the [broadcast relationship](../../docs/en/context/broadcast_relationship.md) with dy, and the broadcast B, S, and N must equal the B, S, and N of dy.
   - In half, interleave, and interleave-half modes, when the slice length (end - start) is greater than 0, the slice length must be divisible by 2.
   - In quarter mode, when the slice length (end - start) is greater than 0, the slice length must be divisible by 4.
-  - The input tensors cos and sin must have the same data type.
+  - The input tensors cos and sin must have the same data type. The data type of dy can be different from that of cos/sin.
 - **Empty input support**: when the slice length is 0 (the start of `partial_slice` equals end, such as `[0, 0]`), or an empty tensor exists in dy, cos, or sin (a dimension size is 0), the operator performs a no-op operation, does not compute rotary position encoding, and returns directly.
 
 

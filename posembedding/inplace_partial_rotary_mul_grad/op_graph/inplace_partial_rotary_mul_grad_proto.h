@@ -40,7 +40,7 @@ namespace ge {
  * embedding. The value is a list of two integers. Defaults to {0, 0}.
  * @attention Constraints:
  * @li This operator is only supported on Ascend 950PR&950DT products.
- * @li Currently only interleave mode (rotary_mode=1) is supported. Other modes (half=0, quarter=2,
+ * @li Currently half (rotary_mode=0) and interleave (rotary_mode=1) modes are supported. Other modes (quarter=2,
  * interleave-half=3) are not implemented yet.
  * Let (B, S, N, D) represents the shape of the input "dy". Under this
  * representation, the shape constraints of each parameter can be described as follows:
