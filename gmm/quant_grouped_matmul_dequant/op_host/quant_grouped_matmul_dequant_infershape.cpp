@@ -13,9 +13,7 @@
  * \brief
  */
 
-#include "base/err_msg.h"
 #include "log/log.h"
-#include <vector>
 #include "runtime_util.h"
 using namespace ge;
 namespace ops {
@@ -38,12 +36,8 @@ static ge::graphStatus QuantMatmulDequantInferShape(gert::InferShapeContext* con
         return ge::GRAPH_FAILED);
     gert::Shape* yShape = context->GetOutputShape(Y_OUTPUT_IDX);
     OP_CHECK_IF(yShape == nullptr,
-                REPORT_PREDEFINED_ERR_MSG(
-                    "EZ1014", (std::vector<const char*>{"opName", "reason"}),
-                    (std::vector<const char*>{
-                        (context->GetNodeName() == nullptr ? "QuantGroupedMatmulDequant" : context->GetNodeName()),
-                        "InferShape framework object yShape is unavailable; check the operator registration and "
-                        "context construction."})),
+                OP_LOGE_WITH_INVALID_INPUT(
+                    (context->GetNodeName() == nullptr ? "QuantGroupedMatmulDequant" : context->GetNodeName()), "y"),
                 return ge::GRAPH_FAILED);
     auto M = xShape->GetDim(0);
     auto weightScaleDimNum = weightScaleShape->GetDimNum();

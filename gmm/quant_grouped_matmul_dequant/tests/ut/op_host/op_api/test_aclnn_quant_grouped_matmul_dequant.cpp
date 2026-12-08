@@ -130,4 +130,100 @@ TEST_F(l2_quant_grouped_matmul_dequant_test, ascend310P_normal_4)
     aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspace_size);
     EXPECT_EQ(aclRet, ACLNN_SUCCESS);
 }
+
+TEST_F(l2_quant_grouped_matmul_dequant_test, ascend310P_bias_not_null_case)
+{
+    auto x_desc = TensorDesc({64, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto weight_desc = TensorDesc({4, 512, 256}, ACL_INT8, ACL_FORMAT_ND);
+    auto weight_scale_desc = TensorDesc({4, 512}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto group_list_desc = TensorDesc({4}, ACL_INT64, ACL_FORMAT_ND).Value(vector<int64_t>{7, 29, 31, 64});
+    auto bias_desc = TensorDesc({4, 512}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto x_scale_desc = TensorDesc({64}, ACL_FLOAT, ACL_FORMAT_ND);
+    aclTensor* x_offset_desc = nullptr;
+    auto smooth_scale_desc = TensorDesc({256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto out_desc = TensorDesc({64, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
+    bool weightTrans = true;
+    char* quantMode = "pertoken";
+
+    auto ut = OP_API_UT(aclnnQuantGroupedMatmulDequant,
+                        INPUT(x_desc, weight_desc, weight_scale_desc, group_list_desc, bias_desc, x_scale_desc,
+                              x_offset_desc, smooth_scale_desc, quantMode, weightTrans),
+                        OUTPUT(out_desc));
+
+    uint64_t workspace_size = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspace_size);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_NULLPTR);
+}
+
+TEST_F(l2_quant_grouped_matmul_dequant_test, ascend310P_weight_nd_not_align_case)
+{
+    auto x_desc = TensorDesc({64, 254}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto weight_desc = TensorDesc({4, 510, 254}, ACL_INT8, ACL_FORMAT_ND);
+    auto weight_scale_desc = TensorDesc({4, 510}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto group_list_desc = TensorDesc({4}, ACL_INT64, ACL_FORMAT_ND).Value(vector<int64_t>{7, 29, 31, 64});
+    aclTensor* bias_desc = nullptr;
+    auto x_scale_desc = TensorDesc({64}, ACL_FLOAT, ACL_FORMAT_ND);
+    aclTensor* x_offset_desc = nullptr;
+    auto smooth_scale_desc = TensorDesc({254}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto out_desc = TensorDesc({64, 510}, ACL_FLOAT16, ACL_FORMAT_ND);
+    bool weightTrans = true;
+    char* quantMode = "pertoken";
+
+    auto ut = OP_API_UT(aclnnQuantGroupedMatmulDequant,
+                        INPUT(x_desc, weight_desc, weight_scale_desc, group_list_desc, bias_desc, x_scale_desc,
+                              x_offset_desc, smooth_scale_desc, quantMode, weightTrans),
+                        OUTPUT(out_desc));
+
+    uint64_t workspace_size = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspace_size);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(l2_quant_grouped_matmul_dequant_test, ascend310P_weight_nd5dim_not_nz_case)
+{
+    auto x_desc = TensorDesc({64, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto weight_desc = TensorDesc({4, 8, 32, 16, 32}, ACL_INT8, ACL_FORMAT_ND);
+    auto weight_scale_desc = TensorDesc({4, 512}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto group_list_desc = TensorDesc({4}, ACL_INT64, ACL_FORMAT_ND).Value(vector<int64_t>{7, 29, 31, 64});
+    aclTensor* bias_desc = nullptr;
+    auto x_scale_desc = TensorDesc({64}, ACL_FLOAT, ACL_FORMAT_ND);
+    aclTensor* x_offset_desc = nullptr;
+    auto smooth_scale_desc = TensorDesc({256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto out_desc = TensorDesc({64, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
+    bool weightTrans = true;
+    char* quantMode = "pertoken";
+
+    auto ut = OP_API_UT(aclnnQuantGroupedMatmulDequant,
+                        INPUT(x_desc, weight_desc, weight_scale_desc, group_list_desc, bias_desc, x_scale_desc,
+                              x_offset_desc, smooth_scale_desc, quantMode, weightTrans),
+                        OUTPUT(out_desc));
+
+    uint64_t workspace_size = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspace_size);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(l2_quant_grouped_matmul_dequant_test, ascend310P_out_not_contiguous_case)
+{
+    auto x_desc = TensorDesc({64, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto weight_desc = TensorDesc({4, 512, 256}, ACL_INT8, ACL_FORMAT_ND);
+    auto weight_scale_desc = TensorDesc({4, 512}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto group_list_desc = TensorDesc({4}, ACL_INT64, ACL_FORMAT_ND).Value(vector<int64_t>{7, 29, 31, 64});
+    aclTensor* bias_desc = nullptr;
+    auto x_scale_desc = TensorDesc({64}, ACL_FLOAT, ACL_FORMAT_ND);
+    aclTensor* x_offset_desc = nullptr;
+    auto smooth_scale_desc = TensorDesc({256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto out_desc = TensorDesc({64, 512}, ACL_FLOAT16, ACL_FORMAT_ND, {1, 64});
+    bool weightTrans = true;
+    char* quantMode = "pertoken";
+
+    auto ut = OP_API_UT(aclnnQuantGroupedMatmulDequant,
+                        INPUT(x_desc, weight_desc, weight_scale_desc, group_list_desc, bias_desc, x_scale_desc,
+                              x_offset_desc, smooth_scale_desc, quantMode, weightTrans),
+                        OUTPUT(out_desc));
+
+    uint64_t workspace_size = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspace_size);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
 } // namespace
