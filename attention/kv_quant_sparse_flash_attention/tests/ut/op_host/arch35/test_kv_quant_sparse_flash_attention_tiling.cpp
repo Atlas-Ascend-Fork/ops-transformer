@@ -105,6 +105,119 @@ TEST_F(KvQuantSparseFlashAttentionTilingArch35, KvQuantSparseFlashAttention_950_
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData);
 }
 
+TEST_F(KvQuantSparseFlashAttentionTilingArch35, KvQuantSparseFlashAttention_950_workspace_bsnd_boundary)
+{
+    struct KvQuantSparseFlashAttentionCompileInfo {
+    } compileInfo;
+    int32_t actualSeqQuery[] = {1048576, 1048576};
+    int32_t actualSeqKv[] = {4096, 4096};
+    gert::TilingContextPara tilingContextPara(
+        "KvQuantSparseFlashAttention",
+        {{{{2, 1048576, 8, 576}, {2, 1048576, 8, 576}}, ge::DT_BF16, ge::FORMAT_ND},
+         {{{32, 128, 1, 656}, {32, 128, 1, 656}}, ge::DT_FLOAT8_E4M3FN, ge::FORMAT_ND},
+         {{{32, 128, 1, 656}, {32, 128, 1, 656}}, ge::DT_FLOAT8_E4M3FN, ge::FORMAT_ND},
+         {{{2, 1048576, 1, 2048}, {2, 1048576, 1, 2048}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+         {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+         {{{2, 32}, {2, 32}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND, true, actualSeqQuery},
+         {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND, true, actualSeqKv}},
+        {{{{2, 1048576, 8, 512}, {2, 1048576, 8, 512}}, ge::DT_BF16, ge::FORMAT_ND}},
+        {{"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.044194173f)},
+         {"key_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+         {"value_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+         {"sparse_block_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"layout_query", Ops::Transformer::AnyValue::CreateFrom<std::string>("BSND")},
+         {"layout_kv", Ops::Transformer::AnyValue::CreateFrom<std::string>("PA_BSND")},
+         {"sparse_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+         {"pre_tokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(INT64_MAX)},
+         {"next_tokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(INT64_MAX)},
+         {"attention_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+         {"quant_scale_repo_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"tile_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(128)},
+         {"rope_head_dim", Ops::Transformer::AnyValue::CreateFrom<int64_t>(64)}},
+        &compileInfo, "Ascend950", 64, 262144, 16384);
+
+    constexpr size_t libapiWorkspace = 16777216;
+    constexpr size_t phyAddrTableBytes = (size_t{1} << 21) * 2048 * sizeof(int64_t);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, UINT64_MAX, "", {libapiWorkspace + phyAddrTableBytes});
+}
+
+TEST_F(KvQuantSparseFlashAttentionTilingArch35, KvQuantSparseFlashAttention_950_workspace_tnd_boundary)
+{
+    struct KvQuantSparseFlashAttentionCompileInfo {
+    } compileInfo;
+    int32_t actualSeqQuery[] = {2097152};
+    int32_t actualSeqKv[] = {4096};
+    gert::TilingContextPara tilingContextPara(
+        "KvQuantSparseFlashAttention",
+        {{{{2097152, 8, 576}, {2097152, 8, 576}}, ge::DT_BF16, ge::FORMAT_ND},
+         {{{32, 128, 1, 656}, {32, 128, 1, 656}}, ge::DT_FLOAT8_E4M3FN, ge::FORMAT_ND},
+         {{{32, 128, 1, 656}, {32, 128, 1, 656}}, ge::DT_FLOAT8_E4M3FN, ge::FORMAT_ND},
+         {{{2097152, 1, 2048}, {2097152, 1, 2048}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+         {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+         {{{1, 32}, {1, 32}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND, true, actualSeqQuery},
+         {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND, true, actualSeqKv}},
+        {{{{2097152, 8, 512}, {2097152, 8, 512}}, ge::DT_BF16, ge::FORMAT_ND}},
+        {{"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.044194173f)},
+         {"key_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+         {"value_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+         {"sparse_block_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"layout_query", Ops::Transformer::AnyValue::CreateFrom<std::string>("TND")},
+         {"layout_kv", Ops::Transformer::AnyValue::CreateFrom<std::string>("PA_BSND")},
+         {"sparse_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+         {"pre_tokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(INT64_MAX)},
+         {"next_tokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(INT64_MAX)},
+         {"attention_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+         {"quant_scale_repo_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"tile_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(128)},
+         {"rope_head_dim", Ops::Transformer::AnyValue::CreateFrom<int64_t>(64)}},
+        &compileInfo, "Ascend950", 64, 262144, 16384);
+
+    constexpr size_t libapiWorkspace = 16777216;
+    constexpr size_t phyAddrTableBytes = (size_t{1} << 21) * 2048 * sizeof(int64_t);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, UINT64_MAX, "", {libapiWorkspace + phyAddrTableBytes});
+}
+
+TEST_F(KvQuantSparseFlashAttentionTilingArch35, KvQuantSparseFlashAttention_950_workspace_no_vectorize)
+{
+    struct KvQuantSparseFlashAttentionCompileInfo {
+    } compileInfo;
+    int32_t actualSeqQuery[] = {1048576, 1048576};
+    int32_t actualSeqKv[] = {4096, 4096};
+    gert::TilingContextPara tilingContextPara(
+        "KvQuantSparseFlashAttention",
+        {{{{2, 1048576, 8, 576}, {2, 1048576, 8, 576}}, ge::DT_BF16, ge::FORMAT_ND},
+         {{{32, 128, 1, 656}, {32, 128, 1, 656}}, ge::DT_FLOAT8_E4M3FN, ge::FORMAT_ND},
+         {{{32, 128, 1, 656}, {32, 128, 1, 656}}, ge::DT_FLOAT8_E4M3FN, ge::FORMAT_ND},
+         {{{2, 1048576, 1, 2047}, {2, 1048576, 1, 2047}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+         {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+         {{{2, 32}, {2, 32}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND, true, actualSeqQuery},
+         {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND, true, actualSeqKv}},
+        {{{{2, 1048576, 8, 512}, {2, 1048576, 8, 512}}, ge::DT_BF16, ge::FORMAT_ND}},
+        {{"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.044194173f)},
+         {"key_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+         {"value_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+         {"sparse_block_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"layout_query", Ops::Transformer::AnyValue::CreateFrom<std::string>("BSND")},
+         {"layout_kv", Ops::Transformer::AnyValue::CreateFrom<std::string>("PA_BSND")},
+         {"sparse_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+         {"pre_tokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(INT64_MAX)},
+         {"next_tokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(INT64_MAX)},
+         {"attention_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+         {"quant_scale_repo_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"tile_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(128)},
+         {"rope_head_dim", Ops::Transformer::AnyValue::CreateFrom<int64_t>(64)}},
+        &compileInfo, "Ascend950", 64, 262144, 16384);
+
+    constexpr size_t libapiWorkspace = 16777216;
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, UINT64_MAX, "", {libapiWorkspace});
+}
+
 // sparse block size must be 1, but got 2
 TEST_F(KvQuantSparseFlashAttentionTilingArch35, KvQuantSparseFlashAttention_950_tiling_2)
 {
