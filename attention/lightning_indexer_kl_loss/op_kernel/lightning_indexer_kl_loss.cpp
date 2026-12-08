@@ -38,12 +38,14 @@ __global__ __aicore__ void lightning_indexer_kl_loss(GM_ADDR targetScore, GM_ADD
         op.InitHalfBufs();
         op.Process();
         op.WriteBackDet();
+        op.ReleaseEventIDs();
     } else if constexpr (dataType == 2) { // BFLOAT16
         LightningIndexerKLLoss<bfloat16_t, isDeterministic, weightType> op;
         op.Init(targetScore, indexProbs, loss, user, &tilingData, &pipe);
         op.InitHalfBufs();
         op.Process();
         op.WriteBackDet();
+        op.ReleaseEventIDs();
     } else { // FLOAT32
         LightningIndexerKLLoss<float, isDeterministic, weightType> op;
         GM_ADDR user = GetUserWorkspace(workspace);
@@ -52,5 +54,6 @@ __global__ __aicore__ void lightning_indexer_kl_loss(GM_ADDR targetScore, GM_ADD
         if constexpr (isDeterministic) {
             op.WriteBackDet();
         }
+        op.ReleaseEventIDs();
     }
 }

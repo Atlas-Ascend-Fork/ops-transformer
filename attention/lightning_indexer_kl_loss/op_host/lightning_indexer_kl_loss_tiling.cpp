@@ -200,7 +200,9 @@ static ge::graphStatus LightningIndexerKLLossTilingFunc(gert::TilingContext* con
 
     // TilingKey: [bit 0: deterministic] | [bits 1-2: DataType]
     //   DataType 0: FLOAT16, 1: FLOAT32, 2: BFLOAT16, 3: FLOAT16_PRECISION
-    auto dataType = context->GetInputDesc(0)->GetDataType();
+    auto targetScoreDesc = context->GetInputDesc(0);
+    OP_CHECK_NULL_WITH_CONTEXT(context, targetScoreDesc);
+    auto dataType = targetScoreDesc->GetDataType();
     uint8_t dataTypeVal = (dataType == ge::DT_FLOAT16) ? 0 :
                           (dataType == ge::DT_BF16)    ? 2 :
                           (dataType == ge::DT_FLOAT)   ? 1 :
