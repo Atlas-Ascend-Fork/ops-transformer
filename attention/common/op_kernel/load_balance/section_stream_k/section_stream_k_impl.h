@@ -295,7 +295,9 @@ inline uint32_t SectionStreamKImpl::SetParam(const SectionStreamKParam& param)
     }
     if (m_param.isConsiderHbm) {
         if (m_param.hbmCostFunc == nullptr) {
-            m_param.hbmCostFunc = [&](uint32_t basicM, uint32_t basicS2) { return CalcCost(basicM, basicS2) * 2; };
+            m_param.hbmCostFunc = [&](uint32_t basicM, uint32_t basicS2) {
+                return CalcCost(basicM, basicS2) * 2;
+            }; // 2: double cost of calCost by default
         }
     }
 
