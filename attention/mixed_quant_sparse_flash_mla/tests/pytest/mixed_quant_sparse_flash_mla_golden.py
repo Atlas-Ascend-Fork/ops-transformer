@@ -1238,6 +1238,27 @@ def get_max_adjacent_diff(cu_seqlens_q):
     return max_diff
 
 
+def _check_topk_length(
+    topk_length, kv_lengths, query_lengths, query_starts, width, side
+):
+    if topk_length is None:
+        return
+    if kv_lengths is None or width is None:
+        raise ValueError(f"{side}_topk_length requires KV lengths and a TopK width")
+    rows = topk_length.reshape(-1, topk_length.shape[-1])
+    for batch, (kv_len, q_len, start) in enumerate(
+        zip(kv_lengths, query_lengths, query_starts)
+    ):
+        # The kernel and Golden truncate explicit lengths to the index width.
+        limit = int(kv_len)
+        active = rows[start : start + q_len]
+        if torch.any((active < 0) | (active > limit)):
+            raise ValueError(
+                f"{side}_topk_length must be in [0, {limit}] for batch {batch} "
+                f"(seqused_{side}_kv={kv_len}, topk={width})"
+            )
+
+
 def gen_sparse_indices_bsnd(
     cmp_ratio,
     B,
@@ -1315,7 +1336,7 @@ def gen_sparse_indices_bsnd(
                             1, cur_valid_s2_max, (1, 1)
                         )[0]
                     else:
-                        cur_valid_s2_max_update = 1
+                        cur_valid_s2_max_update = cur_valid_s2_max
                 else:
                     cur_valid_s2_max_update = cur_valid_s2_max
 
@@ -1417,7 +1438,7 @@ def gen_sparse_indices_tnd(
                             1, cur_valid_s2_max, (1, 1)
                         )[0]
                     else:
-                        cur_valid_s2_max_update = 1
+                        cur_valid_s2_max_update = cur_valid_s2_max
                 else:
                     cur_valid_s2_max_update = cur_valid_s2_max
 
@@ -2906,30 +2927,41 @@ def _prepare_qm4_inputs(q, tensors, params, generator):
             raise ValueError(
                 "raw generated inputs cannot be combined with fullK rewriting"
             )
-        default_topk = torch.full(indices.shape[:-1], k, dtype=torch.int32)
-        if mode == "fullK":
-            if topk is None:
-                raise ValueError(f"fullK requires a declared {side}_topk_length tensor")
-            default_topk.zero_()
-            flat_topk = default_topk.reshape(-1)
-            # CMP lengths already describe the compressed pool; do not divide again.
-            for b, begin in enumerate(spans[:-1]):
-                flat_topk[begin : begin + query_lengths[b]] = min(lengths[b], k)
+        if mode == "fullK" and topk is None:
+            raise ValueError(f"fullK requires a declared {side}_topk_length tensor")
+        default_topk = torch.zeros(indices.shape[:-1], dtype=torch.int32)
+        flat_topk = default_topk.reshape(-1)
+        # CMP lengths are in the compressed pool's token units.
+        for b, begin in enumerate(spans[:-1]):
+            flat_topk[begin : begin + query_lengths[b]] = min(lengths[b], k)
         _qm4_fill(topk, side + "_topk_length", params, default_topk)
+        _check_topk_length(topk, lengths, query_lengths, spans[:-1], k, side)
         if topk is not None and torch.any((topk < 0) | (topk > k)):
             raise ValueError("TopK length is outside the sparse-index width")
-        _qm4_pack_kv(kv, side, params, generator)
         if side + "_sparse_indices_values" in params:
             _qm4_fill(indices, side + "_sparse_indices", params, None)
-        elif not preserve_generated:
+        if topk is not None and (
+            preserve_generated or side + "_sparse_indices_values" in params
+        ):
+            flat_indices = indices.reshape(-1, k)
+            flat_topk = topk.reshape(-1, 1)
+            columns = torch.arange(k)
+            for b, begin in enumerate(spans[:-1]):
+                end = begin + query_lengths[b]
+                prefix = columns < flat_topk[begin:end]
+                selected = flat_indices[begin:end]
+                if torch.any(prefix & ((selected < 0) | (selected >= lengths[b]))):
+                    raise ValueError(
+                        f"active {side} sparse index is outside its sequence (batch {b})"
+                    )
+        _qm4_pack_kv(kv, side, params, generator)
+        if side + "_sparse_indices_values" not in params and not preserve_generated:
             flat = indices.reshape(-1, k)
             for b, (begin, end) in enumerate(zip(spans, spans[1:])):
                 if mode == "fullK":
                     flat[begin:end].fill_(-1)
                     for row in range(begin, begin + query_lengths[b]):
                         count = int(topk.reshape(-1)[row])
-                        if count > lengths[b]:
-                            raise ValueError("fullK length exceeds available KV tokens")
                         flat[row, :count] = torch.randperm(
                             lengths[b], generator=generator
                         )[:count].to(torch.int32)
@@ -3322,6 +3354,30 @@ def gen_data(params, generate_golden=True, *, int8_validator=None):
             cmp_topk_length_override = torch.tensor(
                 cmp_topk_length_override, dtype=torch.int32
             ).reshape(T1, N2)
+    if ori_topk_length_override is not None or cmp_topk_length_override is not None:
+        query_starts = (
+            [batch * S1 for batch in range(B)]
+            if layout_q == "BSND"
+            else cu_seqlens_q[:-1]
+        )
+        if template_run_mode in ("ORI_SPARSE", "ORI_CMP_SPARSE"):
+            _check_topk_length(
+                ori_topk_length_override,
+                seqused_ori_kv,
+                seqused_q,
+                query_starts,
+                K1,
+                "ori",
+            )
+        if template_run_mode in ("CSA", "ORI_CMP_SPARSE"):
+            _check_topk_length(
+                cmp_topk_length_override,
+                seqused_cmp_kv,
+                seqused_q,
+                query_starts,
+                K,
+                "cmp",
+            )
     # generate q
     if layout_q == "BSND":
         q = gen_data_in_range(q_datarange[0], q_datarange[1], (B, S1, N1, D), q_type)
