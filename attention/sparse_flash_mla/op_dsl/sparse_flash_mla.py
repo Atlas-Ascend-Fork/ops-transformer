@@ -12,6 +12,7 @@ from .sparse_flash_mla_checks import (
     SparseN64RawInputs,
     _BASE_TILE_SIZE,
     _BSND_RANK,
+    _TND_RANK,
     _HEAD_DIM,
     _MASK_CAUSAL,
     _MASK_SLIDING_WINDOW,
@@ -2925,7 +2926,47 @@ class CubeLoopState:
     active_query_idx: dtypes.int64
 
 
-@kernel
+@jit
+def _linearize_tensor(tensor):
+    return tensor.view(math.prod(tensor.shape))
+
+
+@jit
+def _linearize_pa_storage(cache, page_stride_elements):
+    # Cover the physical span, including gaps between consecutive pages.
+    pages, page_size, _, head_dim = cache.shape
+    span = (pages - 1) * page_stride_elements + page_size * head_dim
+    span = scalar_select(pages > 0, span, 0)
+    return from_tensor(cache, layout=make_layout((span,)))
+
+
+@kernel(
+    profile=cannbotdsl.ProfileSpec(
+        name="SparseN64Kernel",
+        op_type="SparseFlashMla",
+        inputs=(
+            "q",
+            "ori_kv_gm",
+            "cmp_kv_gm",
+            "ori_sparse_indices_gm",
+            "cmp_sparse_indices_gm",
+            "ori_block_table_gm",
+            "cmp_block_table_gm",
+            "cu_seqlens_q",
+            "cu_seqlens_ori_kv",
+            "cu_seqlens_cmp_kv",
+            "seqused_q_gm",
+            "seqused_ori_kv_gm",
+            "seqused_cmp_kv_gm",
+            "cmp_residual_kv_gm",
+            "ori_topk_length_gm",
+            "cmp_topk_length_gm",
+            "sinks_gm",
+            "metadata_gm",
+        ),
+        outputs=("attention_out_gm", "softmax_lse_gm"),
+    )
+)
 class SparseN64Kernel:
     # Coordinates Cube and Vector stages.
 
@@ -2974,6 +3015,25 @@ class SparseN64Kernel:
         const_info: HighPerfSmlaConstInfo,
         fd_workspace_gm: Tensor,
     ):
+        q = _linearize_tensor(q)
+        if const_expr(self.kv_mode == _KV_MODE_PA):
+            ori_kv_gm = _linearize_pa_storage(
+                ori_kv_gm, const_info.ori_page_stride_elems
+            )
+            cmp_kv_gm = _linearize_pa_storage(
+                cmp_kv_gm, const_info.cmp_page_stride_elems
+            )
+        else:
+            ori_kv_gm = _linearize_tensor(ori_kv_gm)
+            cmp_kv_gm = _linearize_tensor(cmp_kv_gm)
+        ori_sparse_indices_gm = _linearize_tensor(ori_sparse_indices_gm)
+        cmp_sparse_indices_gm = _linearize_tensor(cmp_sparse_indices_gm)
+        ori_block_table_gm = _linearize_tensor(ori_block_table_gm)
+        cmp_block_table_gm = _linearize_tensor(cmp_block_table_gm)
+        ori_topk_length_gm = _linearize_tensor(ori_topk_length_gm)
+        cmp_topk_length_gm = _linearize_tensor(cmp_topk_length_gm)
+        attention_out_gm = _linearize_tensor(attention_out_gm)
+        softmax_lse_gm = _linearize_tensor(softmax_lse_gm)
         self._initialize_fd_metadata(
             metadata_gm, cu_seqlens_q, const_info, fd_workspace_gm
         )
@@ -5326,36 +5386,48 @@ class HighPerfSparseFlashMlaLauncher:
         )
 
 
-def _sparse_n64_tensor_specs(storage_dtype):
+def _sparse_n64_tensor_specs(storage_dtype, query_ndim, paged):
+    kv_ndim = _BSND_RANK if paged else query_ndim
     tensor_types = (
-        ("q_numel", storage_dtype),
-        ("ori_kv_numel", storage_dtype),
-        ("cmp_numel", storage_dtype),
-        ("ori_index_numel", dtypes.int32),
-        ("cmp_index_numel", dtypes.int32),
-        ("ori_block_table_numel", dtypes.int32),
-        ("cmp_block_table_numel", dtypes.int32),
-        ("ori_physical_numel", dtypes.int32),
-        ("cmp_physical_numel", dtypes.int32),
-        ("ori_length_numel", dtypes.int32),
-        ("cmp_length_numel", dtypes.int32),
-        ("ori_seqused_numel", dtypes.int32),
-        ("cmp_seqused_numel", dtypes.int32),
-        ("residual_numel", dtypes.int32),
-        ("metadata_numel", dtypes.int32),
-        ("q_length_numel", dtypes.int32),
-        ("cu_q_numel", dtypes.int32),
-        ("cu_ori_kv_numel", dtypes.int32),
-        ("cu_cmp_kv_numel", dtypes.int32),
-        ("sink_numel", dtypes.float32),
-        ("out_numel", storage_dtype),
-        ("lse_numel", dtypes.float32),
-        ("fd_workspace_numel", dtypes.float32),
+        ("q", storage_dtype, query_ndim),
+        ("ori_kv", storage_dtype, kv_ndim),
+        ("cmp_kv", storage_dtype, kv_ndim),
+        ("ori_indices", dtypes.int32, query_ndim),
+        ("cmp_indices", dtypes.int32, query_ndim),
+        ("ori_block_table", dtypes.int32, 2),
+        ("cmp_block_table", dtypes.int32, 2),
+        ("ori_physical", dtypes.int32, 1),
+        ("cmp_physical", dtypes.int32, 1),
+        ("ori_topk_length", dtypes.int32, query_ndim - 1),
+        ("cmp_topk_length", dtypes.int32, query_ndim - 1),
+        ("ori_seqused", dtypes.int32, 1),
+        ("cmp_seqused", dtypes.int32, 1),
+        ("residual", dtypes.int32, 1),
+        ("metadata", dtypes.int32, 1),
+        ("q_length", dtypes.int32, 1),
+        ("cu_q", dtypes.int32, 1),
+        ("cu_ori_kv", dtypes.int32, 1),
+        ("cu_cmp_kv", dtypes.int32, 1),
+        ("sinks", dtypes.float32, 1),
+        ("attention_out", storage_dtype, query_ndim),
+        ("softmax_lse", dtypes.float32, query_ndim),
+        ("fd_workspace", dtypes.float32, 1),
     )
-    specs = [
-        TensorSpec((Dim(name, min=0 if name == "lse_numel" else 1),), dtype)
-        for name, dtype in tensor_types
-    ]
+    specs = []
+    for name, dtype, ndim in tensor_types:
+        shape = tuple(
+            Dim(f"{name}_axis_{axis}", min=0 if axis == 0 else 1)
+            for axis in range(ndim)
+        )
+        stride = None
+        if paged and name in ("ori_kv", "cmp_kv"):
+            stride = (
+                Dim(f"{name}_page_stride", min=1),
+                shape[2] * shape[3],
+                shape[3],
+                1,
+            )
+        specs.append(TensorSpec(shape, dtype, stride=stride))
     return specs
 
 
@@ -5364,10 +5436,11 @@ def _compile_sparse_n64_variant(
     batch_mode,
     kv_mode,
     is_ori_dense,
+    query_ndim,
     pa_scalar=False,
     pa_offset_narrow=None,
 ):
-    specs = _sparse_n64_tensor_specs(storage_dtype)
+    specs = _sparse_n64_tensor_specs(storage_dtype, query_ndim, kv_mode == _KV_MODE_PA)
     return cannbotdsl.compile(
         HighPerfSparseFlashMlaLauncher(storage_dtype).run,
         *specs[:-1],
@@ -5385,6 +5458,7 @@ def _compile_sparse_n64_variant(
 @aot.compile_cache
 def _compile_sparse_n64(dtype, batch_mode, kv_mode, is_ori_dense, pa_narrow):
     storage_dtype = _DSL_DTYPE_BY_LABEL[dtype]
+    query_ndim = _BSND_RANK if batch_mode == "bsnd" else _TND_RANK
     batch_mode_value = _BATCH_MODE_BY_LABEL[batch_mode]
     pa_scalar = kv_mode == "pa_scalar"
     kv_mode_value = _KV_MODE_BY_LABEL["pa" if pa_scalar else kv_mode]
@@ -5394,6 +5468,7 @@ def _compile_sparse_n64(dtype, batch_mode, kv_mode, is_ori_dense, pa_narrow):
             batch_mode_value,
             kv_mode_value,
             is_ori_dense,
+            query_ndim,
             pa_scalar=pa_scalar,
             pa_offset_narrow=pa_narrow if kv_mode == "pa" else None,
         )
@@ -5444,8 +5519,8 @@ def _pa_window_configuration(
 
 
 def _pa_sparse_widths(call, storage, prepared):
-    ori_topk = 0 if call.is_ori_dense else prepared.ori_indices.shape[-1]
-    cmp_topk = prepared.cmp_indices.shape[-1] if call.has_cmp else 0
+    ori_topk = 0 if call.is_ori_dense else call.ori_sparse_indices.shape[-1]
+    cmp_topk = call.cmp_sparse_indices.shape[-1] if call.has_cmp else 0
     ori_table_width = storage.ori.table_width if ori_topk else 0
     cmp_table_width = storage.cmp.table_width if cmp_topk else 0
     return ori_topk, cmp_topk, ori_table_width, cmp_table_width
@@ -5516,8 +5591,7 @@ def _prepare_pa_arguments(call, layout, storage, prepared, params):
     )
     if prepared.query.shape[0] == 0:
         return (), outputs, None
-    lengths = _prepare_n64_length_descriptors(call, prepared)
-    scratch = _prepare_n64_scratch(call, prepared, True)
+    scratch = _prepare_n64_scratch(prepared, True)
     # Both arguments alias one combined MQ table. Wide uses two i32 words per
     # element; typed device views preserve the existing launcher argument ABI.
     words = (
@@ -5531,7 +5605,7 @@ def _prepare_pa_arguments(call, layout, storage, prepared, params):
     )
     info = _build_n64_runtime_constants(call, layout, storage, prepared, params)
     arguments = _pack_n64_kernel_arguments(
-        call, prepared, storage, lengths, scratch, outputs, info
+        call, scratch, outputs, info, prepared.cube_core_count
     )
     specialization = (
         _storage_dtype_label(prepared.query.dtype),
@@ -5575,46 +5649,23 @@ class SparseN64Storage:
 @dataclass(frozen=True)
 class SparseN64Prepared:
     query: torch.Tensor
-    ori_indices: torch.Tensor
-    cmp_indices: object
-    ori_topk_length: object
-    cmp_topk_length: object
     lse_shape: tuple
     cube_core_count: int
 
 
 @dataclass(frozen=True)
-class SparseN64Lengths:
-    ori_topk_length_gm: torch.Tensor
-    cmp_topk_length_gm: torch.Tensor
-    seqused_ori_kv_gm: torch.Tensor
-    seqused_cmp_kv_gm: torch.Tensor
-
-
-@dataclass(frozen=True)
 class SparseN64Scratch:
-    ori_table: torch.Tensor
-    cmp_table: torch.Tensor
     ori_kv_byte_offsets_gm: torch.Tensor
     cmp_kv_byte_offsets_gm: torch.Tensor
-    cmp_residual_kv_gm: torch.Tensor
-    metadata_tensor: torch.Tensor
-    seqused_q_gm: torch.Tensor
-    cu_q: torch.Tensor
-    cu_ori_kv: torch.Tensor
-    cu_cmp_kv: torch.Tensor
-    sinks_gm: torch.Tensor
     fd_workspace_gm: torch.Tensor
 
 
 def _prepare_n64_pa_cache(kv, block_table):
-    block_count, page_size, _, head_dim = kv.shape
+    page_size = kv.shape[1]
     page_stride = kv.stride(0)
     table_width = block_table.shape[1]
-    storage_elements = (block_count - 1) * page_stride + page_size * head_dim
-    page_storage = kv.as_strided((storage_elements,), (1,))
     return SparseN64Cache(
-        page_storage,
+        None,
         page_size * table_width,
         page_size,
         0,
@@ -5626,10 +5677,7 @@ def _prepare_n64_pa_cache(kv, block_table):
 
 def _prepare_n64_linear_cache(kv):
     rows = kv.shape[1] if kv.ndim == _BSND_RANK else kv.shape[0]
-    view = kv.as_strided(
-        (kv.numel() // _HEAD_DIM, 1, _HEAD_DIM), (_HEAD_DIM, _HEAD_DIM, 1)
-    )
-    return SparseN64Cache(view, rows)
+    return SparseN64Cache(None, rows)
 
 
 def _prepare_n64_storage(call):
@@ -5650,25 +5698,8 @@ def _prepare_n64_storage(call):
     return SparseN64Storage(ori, cmp, False)
 
 
-def _reshape_optional_length(tensor):
-    return None if tensor is None else tensor.reshape(-1)
-
-
 def _prepare_n64_call_descriptors(call, layout, cube_core_count):
     query_row_count = call.q.numel() // (call.q.shape[-2] * _HEAD_DIM)
-    ori_k = 1 if call.is_ori_dense else call.ori_sparse_indices.shape[-1]
-    ori_sparse_indices_gm = (
-        torch.empty((query_row_count, 1, 1), dtype=torch.int32, device=call.q.device)
-        if call.is_ori_dense
-        else call.ori_sparse_indices.reshape(query_row_count, 1, ori_k)
-    )
-    cmp_sparse_indices_gm = (
-        None
-        if call.cmp_sparse_indices is None
-        else call.cmp_sparse_indices.reshape(
-            query_row_count, 1, call.cmp_sparse_indices.shape[-1]
-        )
-    )
     lse_shape = (
         (1, query_row_count, call.q.shape[-2])
         if call.layout_q == "TND"
@@ -5681,80 +5712,16 @@ def _prepare_n64_call_descriptors(call, layout, cube_core_count):
     )
     return SparseN64Prepared(
         query=call.q.reshape(query_row_count, call.q.shape[-2], _HEAD_DIM),
-        ori_indices=ori_sparse_indices_gm,
-        cmp_indices=cmp_sparse_indices_gm,
-        ori_topk_length=_reshape_optional_length(call.ori_topk_length),
-        cmp_topk_length=_reshape_optional_length(call.cmp_topk_length),
         lse_shape=lse_shape if call.return_softmax_lse else (0,),
         cube_core_count=cube_core_count,
     )
 
 
-def _prepare_n64_length_descriptors(call, prepared):
-    ori_topk_length_gm = (
-        prepared.ori_topk_length
-        if prepared.ori_topk_length is not None
-        else torch.empty(1, dtype=torch.int32, device=prepared.query.device)
-    )
-    cmp_topk_length_gm = (
-        prepared.cmp_topk_length
-        if prepared.cmp_topk_length is not None
-        else torch.empty(1, dtype=torch.int32, device=prepared.query.device)
-    )
-    seqused_ori_kv_gm = (
-        call.seqused_ori_kv
-        if call.seqused_ori_kv is not None
-        else torch.empty(1, dtype=torch.int32, device=prepared.query.device)
-    )
-    seqused_cmp_kv_gm = (
-        call.seqused_cmp_kv
-        if call.seqused_cmp_kv is not None
-        else torch.empty(1, dtype=torch.int32, device=prepared.query.device)
-    )
-    return SparseN64Lengths(
-        ori_topk_length_gm, cmp_topk_length_gm, seqused_ori_kv_gm, seqused_cmp_kv_gm
-    )
-
-
-def _prepare_n64_scratch(call, prepared, pa_scalar=False):
+def _prepare_n64_scratch(prepared, pa_scalar=False):
     empty_int32 = torch.empty(1, dtype=torch.int32, device=prepared.query.device)
-    ori_table = (
-        call.ori_block_table if call.ori_block_table is not None else empty_int32
-    )
-    cmp_table = (
-        (call.cmp_block_table if call.has_cmp else call.ori_block_table)
-        if (call.cmp_block_table if call.has_cmp else call.ori_block_table) is not None
-        else empty_int32
-    )
-    ori_kv_byte_offsets_gm, cmp_kv_byte_offsets_gm = empty_int32, empty_int32
-    cmp_residual_kv_gm = (
-        call.cmp_residual_kv if call.cmp_residual_kv is not None else empty_int32
-    )
-    seqused_q_gm = call.seqused_q if call.seqused_q is not None else empty_int32
-    cu_q = call.cu_seqlens_q if call.cu_seqlens_q is not None else empty_int32
-    cu_ori_kv = (
-        call.cu_seqlens_ori_kv if call.cu_seqlens_ori_kv is not None else empty_int32
-    )
-    cu_cmp_kv = (
-        call.cu_seqlens_cmp_kv if call.cu_seqlens_cmp_kv is not None else empty_int32
-    )
-    sinks_gm = (
-        call.sinks
-        if call.sinks is not None
-        else torch.empty(1, dtype=torch.float32, device=prepared.query.device)
-    )
     return SparseN64Scratch(
-        ori_table=ori_table,
-        cmp_table=cmp_table,
-        ori_kv_byte_offsets_gm=ori_kv_byte_offsets_gm,
-        cmp_kv_byte_offsets_gm=cmp_kv_byte_offsets_gm,
-        cmp_residual_kv_gm=cmp_residual_kv_gm,
-        metadata_tensor=call.metadata,
-        seqused_q_gm=seqused_q_gm,
-        cu_q=cu_q,
-        cu_ori_kv=cu_ori_kv,
-        cu_cmp_kv=cu_cmp_kv,
-        sinks_gm=sinks_gm,
+        ori_kv_byte_offsets_gm=empty_int32,
+        cmp_kv_byte_offsets_gm=empty_int32,
         fd_workspace_gm=torch.empty(
             2 * prepared.cube_core_count * (prepared.query.shape[1] * _HEAD_DIM + 128),
             dtype=torch.float32,
@@ -5768,9 +5735,11 @@ def _n64_runtime_shape(call, layout, storage, prepared):
         query_row_count=prepared.query.shape[0],
         ori_kv_capacity=storage.ori.rows,
         cmp_kv_capacity=storage.cmp.rows if call.has_cmp else 0,
-        cmp_sparse_index_width=prepared.cmp_indices.shape[2] if call.has_cmp else 0,
+        cmp_sparse_index_width=call.cmp_sparse_indices.shape[-1] if call.has_cmp else 0,
         num_heads_q=prepared.query.shape[1],
-        ori_sparse_index_width=prepared.ori_indices.shape[2],
+        ori_sparse_index_width=1
+        if call.is_ori_dense
+        else call.ori_sparse_indices.shape[-1],
         batch_mode=_BATCH_MODE_BY_LABEL[layout.batch_mode],
         batch_count=layout.batch_count,
         query_rows_per_batch=prepared.query.shape[0]
@@ -5780,14 +5749,14 @@ def _n64_runtime_shape(call, layout, storage, prepared):
     )
 
 
-def _n64_runtime_features(call, prepared):
+def _n64_runtime_features(call):
     return dict(
-        has_cmp_topk_length=int(prepared.cmp_topk_length is not None),
+        has_cmp_topk_length=int(call.cmp_topk_length is not None),
         has_sink=int(call.sinks is not None),
         return_softmax_lse=int(call.return_softmax_lse),
         ori_win_left=call.ori_win_left,
         ori_win_right=call.ori_win_right,
-        has_ori_topk_length=int(prepared.ori_topk_length is not None),
+        has_ori_topk_length=int(call.ori_topk_length is not None),
         has_seqused_ori_kv=int(call.seqused_ori_kv is not None),
         has_seqused_cmp_kv=int(call.seqused_cmp_kv is not None),
         has_cmp=int(call.has_cmp),
@@ -5854,47 +5823,69 @@ def _n64_runtime_pa(pa_params):
 def _build_n64_runtime_constants(call, layout, storage, prepared, pa_params=()):
     return HighPerfSmlaConstInfo(
         **_n64_runtime_shape(call, layout, storage, prepared),
-        **_n64_runtime_features(call, prepared),
+        **_n64_runtime_features(call),
         **_n64_runtime_ori_pages(storage),
         **_n64_runtime_cmp_pages(call, storage),
         **_n64_runtime_pa(pa_params),
     )
 
 
-def _pack_n64_kernel_arguments(
-    call, prepared, storage, lengths, scratch, outputs, const_info
-):
-    cmp_kv_gm = storage.cmp.tensor if call.has_cmp else storage.ori.tensor
-    cmp_sparse_indices_gm = (
-        prepared.cmp_indices if call.has_cmp else prepared.ori_indices
-    )
-    arguments = (
-        prepared.query.view(-1),
-        storage.ori.tensor.reshape(-1),
-        cmp_kv_gm.reshape(-1),
-        prepared.ori_indices.view(-1),
-        cmp_sparse_indices_gm.view(-1),
-        scratch.ori_table.view(-1),
-        scratch.cmp_table.view(-1),
+def _optional_profile_tensor(tensor, empty, ndim=1, squeeze_batch=False):
+    if tensor is None:
+        return empty.view((0,) + (1,) * (ndim - 1))
+    return tensor.squeeze(0) if squeeze_batch else tensor
+
+
+def _pack_n64_kernel_arguments(call, scratch, outputs, const_info, cube_core_count):
+    # The existing single-batch specialization uses the TND rank for both
+    # query layouts. PA always retains its four-dimensional strided view.
+    single_bsnd = call.layout_q == "BSND" and call.q.shape[0] == 1
+    query_ndim = call.q.ndim - int(single_bsnd)
+    single_linear_bsnd = single_bsnd and not call.pa_mode
+    kv_ndim = call.ori_kv.ndim - int(single_linear_bsnd)
+    int_empty = torch.empty(0, dtype=torch.int32, device=call.q.device)
+    kv_empty = torch.empty(0, dtype=call.q.dtype, device=call.q.device)
+    float_empty = outputs[1].view(-1)[:0]
+    return (
+        _optional_profile_tensor(call.q, kv_empty, query_ndim, single_bsnd),
+        _optional_profile_tensor(call.ori_kv, kv_empty, kv_ndim, single_linear_bsnd),
+        _optional_profile_tensor(call.cmp_kv, kv_empty, kv_ndim, single_linear_bsnd),
+        _optional_profile_tensor(
+            call.ori_sparse_indices, int_empty, query_ndim, single_bsnd
+        ),
+        _optional_profile_tensor(
+            call.cmp_sparse_indices, int_empty, query_ndim, single_bsnd
+        ),
+        _optional_profile_tensor(call.ori_block_table, int_empty, 2),
+        _optional_profile_tensor(call.cmp_block_table, int_empty, 2),
         scratch.ori_kv_byte_offsets_gm,
         scratch.cmp_kv_byte_offsets_gm,
-        lengths.ori_topk_length_gm,
-        lengths.cmp_topk_length_gm,
-        lengths.seqused_ori_kv_gm,
-        lengths.seqused_cmp_kv_gm,
-        scratch.cmp_residual_kv_gm,
-        scratch.metadata_tensor,
-        scratch.seqused_q_gm,
-        scratch.cu_q.reshape(-1),
-        scratch.cu_ori_kv.reshape(-1),
-        scratch.cu_cmp_kv.reshape(-1),
-        scratch.sinks_gm,
-        *(tensor.reshape(-1) for tensor in outputs),
+        _optional_profile_tensor(
+            call.ori_topk_length, int_empty, query_ndim - 1, single_bsnd
+        ),
+        _optional_profile_tensor(
+            call.cmp_topk_length, int_empty, query_ndim - 1, single_bsnd
+        ),
+        _optional_profile_tensor(call.seqused_ori_kv, int_empty),
+        _optional_profile_tensor(call.seqused_cmp_kv, int_empty),
+        _optional_profile_tensor(call.cmp_residual_kv, int_empty),
+        call.metadata,
+        _optional_profile_tensor(call.seqused_q, int_empty),
+        _optional_profile_tensor(call.cu_seqlens_q, int_empty),
+        _optional_profile_tensor(call.cu_seqlens_ori_kv, int_empty),
+        _optional_profile_tensor(call.cu_seqlens_cmp_kv, int_empty),
+        _optional_profile_tensor(call.sinks, float_empty),
+        outputs[0].view(call.q.shape[1:] if single_bsnd else call.q.shape),
+        _optional_profile_tensor(
+            outputs[1] if call.return_softmax_lse else None,
+            float_empty,
+            query_ndim,
+            single_bsnd,
+        ),
         const_info,
-        prepared.cube_core_count,
+        cube_core_count,
         scratch.fd_workspace_gm,
     )
-    return arguments
 
 
 def _prepare_kernel_arguments(call, layout, storage, prepared):
@@ -5913,11 +5904,10 @@ def _prepare_kernel_arguments(call, layout, storage, prepared):
     )
     if prepared.query.shape[0] == 0:
         return (), outputs, None
-    lengths = _prepare_n64_length_descriptors(call, prepared)
-    scratch = _prepare_n64_scratch(call, prepared, storage.pa_scalar)
+    scratch = _prepare_n64_scratch(prepared, storage.pa_scalar)
     const_info = _build_n64_runtime_constants(call, layout, storage, prepared)
     arguments = _pack_n64_kernel_arguments(
-        call, prepared, storage, lengths, scratch, outputs, const_info
+        call, scratch, outputs, const_info, prepared.cube_core_count
     )
     specialization = (
         dtype_label,
@@ -6043,7 +6033,7 @@ def sparse_flash_mla(
 
 
 def _smla_n64_precompile_variants():
-    """Yield finite compile keys; runtime LSE/sinks/page size/stride are absent."""
+    """Yield the existing N64 compile configurations."""
     for dtype, batch_mode, dense, kv_mode in product(
         ("bf16", "fp16"),
         ("single", "bsnd", "tnd"),
