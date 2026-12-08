@@ -204,7 +204,8 @@ cann_ops_transformer.ops.quant_flash_attn(
 | KV_S |                                                              输入k/v tensor的序列长度，对应k/v shape中的S                                                              |
 |  Q_T |                                                                  输入q tensor所有batch序列长度的累加和                                                                 |
 | KV_T |                                                                 输入k/v tensor所有batch序列长度的累加和                                                                |
-|   D   |                                                        输入q/k/v tensor以及输出attn_out隐藏层最小的单元尺寸headdim                                                        |
+|   D   |                                                        输入q/k tensor最小的单元尺寸headdim                                                        |
+|   D_v   |     输入v tensor以及输出attn_out隐藏层最小的单元尺寸headdim（默认与D相同，仅支持D=192，D_v=128一种不等长场景）          |
 |   Bs  |                                                               Paged Attention场景下的KV cache的块大小                                                              |
 |   Bn  | Paged Attention场景下KV cache的块数。在k/v的shape中Bn为KV cache物理存储的总块数，Bn = Σ ⌈各batch KV序列长度 / Bs⌉；在block_table的shape中Bn为单个batch的最大块数，Bn = max ⌈各batch KV序列长度 / Bs⌉ |
 
@@ -243,10 +244,10 @@ cann_ops_transformer.ops.quant_flash_attn(
 | :------------------- | :------------ | :---- | :--------------------------------------------------- | :---------------------- | :--- | :----------------------------------------------------------------------------------------------------------------- | :-------- |
 | q                    | Tensor        | 必选    | 公式中的Q                                                | int8/float8_e4m3fn/hifloat8 | ND   | <ul><li>(Q_T, Q_N, D)</li><li>(B, Q_N, Q_S, D)</li><li>(B, Q_S, Q_N, D)</li><li>(Q_N, Q_T, D)</li></ul> | ×         |
 | k                    | Tensor        | 必选    | 公式中的K                                                | int8/float8_e4m3fn/hifloat8 | ND   | <ul><li>(KV_T, KV_N, D)</li><li>(B, KV_N, KV_S, D)</li><li>(B, KV_S, KV_N, D)</li><li>(Bn, KV_N, Bs, D)</li><li>(Bn, KV_N, D/32, Bs, 32)</li><li>(Bn, Bs, KV_N, D)</li></ul> | √         |
-| v                    | Tensor        | 必选    | 公式中的V                                                | int8/float8_e4m3fn/hifloat8 | ND   | <ul><li>(KV_T, KV_N, D)</li><li>(B, KV_N, KV_S, D)</li><li>(B, KV_S, KV_N, D)</li><li>(Bn, KV_N, Bs, D)</li><li>(Bn, KV_N, D/32, Bs, 32)</li><li>(Bn, Bs, KV_N, D)</li></ul> | √         |
+| v                    | Tensor        | 必选    | 公式中的V                                                | int8/float8_e4m3fn/hifloat8 | ND   | <ul><li>(KV_T, KV_N, D_v)</li><li>(B, KV_N, KV_S, D_v)</li><li>(B, KV_S, KV_N, D_v)</li><li>(Bn, KV_N, Bs, D_v)</li><li>(Bn, KV_N, D_v/32, Bs, 32)</li><li>(Bn, Bs, KV_N, D_v)</li></ul> | √         |
 | q_descale           | Tensor        | 必选    | q的反量化scale                                           | float8_e8m0/float32    | ND   | <ul><li>(Q_T, Q_N, ⌈D/64⌉, 2)</li><li>(KV_N, Q_T, G, ⌈D/64⌉, 2)</li><li>(B, Q_N, Q_S, ⌈D/64⌉, 2)</li><li>(B, Q_S, Q_N, ⌈D/64⌉, 2)</li><li>(B, KV_N, Q_S, G, ⌈D/64⌉, 2)</li><li>(Q_N, Q_T)</li><li>(1,)</li><li>(Q_T, Q_N)</li><li>(B, Q_N, Q_S)</li><li>(B, Q_S, Q_N)</li></ul> | ×         |
 | k_descale           | Tensor        | 必选    | k的反量化scale                                           | float8_e8m0/float32    | ND   | <ul><li>(KV_T, KV_N, ⌈D/64⌉, 2)</li><li>(B, KV_N, KV_S, ⌈D/64⌉, 2)</li><li>(B, KV_S, KV_N, ⌈D/64⌉, 2)</li><li>(Bn, KV_N, Bs, ⌈D/64⌉, 2)</li><li>(Bn, KV_N, Bs/16, ⌈D/64⌉, 16, 2)</li><li>(Bn, KV_N, Bs)</li><li>(1,)</li><li>(KV_T, KV_N)</li><li>(B, KV_N, KV_S)</li><li>(B, KV_S, KV_N)</li><li>(Bn, Bs, KV_N, ⌈D/64⌉, 2)</li></ul> | √         |
-| v_descale           | Tensor        | 必选    | v的反量化scale                                           | float8_e8m0/float32    | ND   | <ul><li>(KV_T/64, KV_N, D, 2)</li><li>(B, KV_N, KV_S/64, D, 2)</li><li>(B, KV_S/64, KV_N, D, 2)</li><li>(Bn, KV_N, Bs/64, D, 2)</li><li>(Bn, KV_N, D/16, Bs/64, 16, 2)</li><li>(KV_N,)</li><li>(1,)</li><li>(Bn, Bs/64, KV_N, D, 2)</li></ul> | √         |
+| v_descale           | Tensor        | 必选    | v的反量化scale                                           | float8_e8m0/float32    | ND   | <ul><li>(KV_T/64, KV_N, D_v, 2)</li><li>(B, KV_N, KV_S/64, D_v, 2)</li><li>(B, KV_S/64, KV_N, D_v, 2)</li><li>(Bn, KV_N, Bs/64, D_v, 2)</li><li>(Bn, KV_N, D_v/16, Bs/64, 16, 2)</li><li>(KV_N,)</li><li>(1,)</li><li>(Bn, Bs/64, KV_N, D_v, 2)</li></ul> | √         |
 | quant_mode          | int/QuantMode | 必选    | 量化模式，取值为 0、1、6 或 12 | int32                   | -    | -                                                                                                                  | -         |
 | block_table         | Tensor        | 可选    | 用于分块注意力计算中的块索引映射                                     | int32                   | ND   | (B, Bn)                                                                                                            | ×         |
 | cu_seqlens_q       | Tensor        | 可选    | Q的累积序列长度，用于处理变长序列，第一个元素必须为0                          | int32                   | ND   | (B+1,)                                                                                                             | ×         |
@@ -284,7 +285,7 @@ cann_ops_transformer.ops.quant_flash_attn(
 
 | 参数名          | 参数类型   | 可选/必选 | 描述                                                                                                           | 数据类型     | 数据格式 | 维度              | 非连续Tensor |
 | :----------- | :----- | :---- | :----------------------------------------------------------------------------------------------------------- | :------- | :--- | :-------------- | :-------- |
-| attn_out    | Tensor | 必选    | quant_flash_attn的计算输出                                                                                     | bfloat16 | ND   | <ul><li>(Q_T, Q_N, D)（TND）</li><li>(B, Q_S, Q_N, D)（BSND）</li><li>(B, Q_N, Q_S, D)（BNSD）</li></ul> | ×         |
+| attn_out    | Tensor | 必选    | quant_flash_attn的计算输出                                                                                     | bfloat16 | ND   | <ul><li>(Q_T, Q_N, D_v)（TND）</li><li>(B, Q_S, Q_N, D_v)（BSND）</li><li>(B, Q_N, Q_S, D_v)（BNSD）</li></ul> | ×         |
 | softmax_lse | Tensor | 可选    | softmax的LSE结果。`return_softmax_lse`为True时，输出shape随layout_q变化的Tensor；`return_softmax_lse`为False时，则输出空Tensor | float32  | ND   | <ul><li>(Q_N, Q_T)（TND/NTD）</li><li>(B, Q_N, Q_S)（BSND）</li><li>(B, Q_N, Q_S)（BNSD）</li></ul> | ×         |
 
 ## 约束说明
@@ -847,27 +848,27 @@ k_descale/v_descale shape匹配关系表：
         <tr>
             <td rowspan="6">v_descale</td>
             <td>TND</td>
-            <td>(KV_T/64, KV_N, D, 2)</td>
+            <td>(KV_T/64, KV_N, D_v, 2)</td>
         </tr>
         <tr>
             <td>BNSD</td>
-            <td>(B, KV_N, KV_S/64, D, 2)</td>
+            <td>(B, KV_N, KV_S/64, D_v, 2)</td>
         </tr>
         <tr>
             <td>BSND</td>
-            <td>(B, KV_S/64, KV_N, D, 2)</td>
+            <td>(B, KV_S/64, KV_N, D_v, 2)</td>
         </tr>
         <tr>
             <td>PA_BBND</td>
-            <td>(Bn, Bs/64, KV_N, D, 2)</td>
+            <td>(Bn, Bs/64, KV_N, D_v, 2)</td>
         </tr>
         <tr>
             <td>PA_BNBD</td>
-            <td>(Bn, KV_N, Bs/64, D, 2)</td>
+            <td>(Bn, KV_N, Bs/64, D_v, 2)</td>
         </tr>
         <tr>
             <td>PA_NZ</td>
-            <td>(Bn, KV_N, D/16, Bs/64, 16, 2)</td>
+            <td>(Bn, KV_N, D_v/16, Bs/64, 16, 2)</td>
         </tr>
         <tr>
             <td rowspan="2">6</td>
@@ -922,28 +923,28 @@ q/k/v/attn_out shape匹配关系表：<a name="qkv_attn_out_shape匹配关系表
         <tr>
             <td rowspan="3">k/v</td>
             <td>TND</td>
-            <td>(KV_T, KV_N, D)</td>
+            <td>(KV_T, KV_N, D)/(KV_T, KV_N, D_v)</td>
         </tr>
         <tr>
             <td>BSND</td>
-            <td>(B, KV_S, KV_N, D)</td>
+            <td>(B, KV_S, KV_N, D)/(B, KV_S, KV_N, D_v)</td>
         </tr>
         <tr>
             <td>BNSD</td>
-            <td>(B, KV_N, KV_S, D)</td>
+            <td>(B, KV_N, KV_S, D)/(B, KV_N, KV_S, D_v)</td>
         </tr>
         <tr>
             <td rowspan="3">attn_out</td>
             <td>TND</td>
-            <td>(Q_T, Q_N, D)</td>
+            <td>(Q_T, Q_N, D_v)</td>
         </tr>
         <tr>
             <td>BSND</td>
-            <td>(B, Q_S, Q_N, D)</td>
+            <td>(B, Q_S, Q_N, D_v)</td>
         </tr>
         <tr>
             <td>BNSD</td>
-            <td>(B, Q_N, Q_S, D)</td>
+            <td>(B, Q_N, Q_S, D_v)</td>
         </tr>
         <tr>
             <td rowspan="12">1</td>
@@ -962,40 +963,40 @@ q/k/v/attn_out shape匹配关系表：<a name="qkv_attn_out_shape匹配关系表
         <tr>
             <td rowspan="6">k/v</td>
             <td>TND</td>
-            <td>(KV_T, KV_N, D)</td>
+            <td>(KV_T, KV_N, D)/(KV_T, KV_N, D_v)</td>
         </tr>
         <tr>
             <td>BNSD</td>
-            <td>(B, KV_N, KV_S, D)</td>
+            <td>(B, KV_N, KV_S, D)/(B, KV_N, KV_S, D_v)</td>
         </tr>
         <tr>
             <td>BSND</td>
-            <td>(B, KV_S, KV_N, D)</td>
+            <td>(B, KV_S, KV_N, D)/(B, KV_S, KV_N, D_v)</td>
         </tr>
         <tr>
             <td>PA_BBND</td>
-            <td>(Bn, Bs, KV_N, D)</td>
+            <td>(Bn, Bs, KV_N, D)/(Bn, Bs, KV_N, D_v)</td>
         </tr>
         <tr>
             <td>PA_BNBD</td>
-            <td>(Bn, KV_N, Bs, D)</td>
+            <td>(Bn, KV_N, Bs, D)/(Bn, KV_N, Bs, D_v)</td>
         </tr>
         <tr>
             <td>PA_NZ</td>
-            <td>(Bn, KV_N, D/32, Bs, 32)</td>
+            <td>(Bn, KV_N, D/32, Bs, 32)/(Bn, KV_N, D_v/32, Bs, 32)</td>
         </tr>
         <tr>
             <td rowspan="3">attn_out</td>
             <td>TND</td>
-            <td>(Q_T, Q_N, D)</td>
+            <td>(Q_T, Q_N, D_v)</td>
         </tr>
         <tr>
             <td>BNSD</td>
-            <td>(B, Q_N, Q_S, D)</td>
+            <td>(B, Q_N, Q_S, D_v)</td>
         </tr>
         <tr>
             <td>BSND</td>
-            <td>(B, Q_S, Q_N, D)</td>
+            <td>(B, Q_S, Q_N, D_v)</td>
         </tr>
         <tr>
             <td rowspan="3">6</td>
@@ -1006,12 +1007,12 @@ q/k/v/attn_out shape匹配关系表：<a name="qkv_attn_out_shape匹配关系表
         <tr>
             <td>k/v</td>
             <td>PA_BNBD</td>
-            <td>(Bn, KV_N, Bs, D)</td>
+            <td>(Bn, KV_N, Bs, D)/(Bn, KV_N, Bs, D_v)</td>
         </tr>
         <tr>
             <td>attn_out</td>
             <td>TND</td>
-            <td>(Q_T, Q_N, D)</td>
+            <td>(Q_T, Q_N, D_v)</td>
         </tr>
     </tbody>
 </table>
@@ -1368,15 +1369,15 @@ mask_mode参数解释：
     <tbody>
         <tr>
             <td>PA_BNBD</td>
-            <td>(Bn_tail, KV_N, Bs, D)</td>
+            <td>(Bn_tail, KV_N, Bs, D_v)</td>
         </tr>
         <tr>
             <td>PA_BBND</td>
-            <td>(Bn_tail, Bs, KV_N, D)</td>
+            <td>(Bn_tail, Bs, KV_N, D_v)</td>
         </tr>
         <tr>
             <td>PA_NZ</td>
-            <td>(Bn_tail, KV_N, D/16, Bs, 16)</td>
+            <td>(Bn_tail, KV_N, D_v/16, Bs, 16)</td>
         </tr>
     </tbody>
 </table>

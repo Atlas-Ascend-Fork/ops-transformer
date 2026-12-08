@@ -205,7 +205,8 @@ In the document constraints, common fields are defined as follows:
 | KV_S |                                                              Sequence length of the input k/v tensor, corresponding to S in the k/v shape.                                                              |
 |  Q_T |                                                                  Cumulative sum of sequence lengths of all batches in the input q tensor.                                                                  |
 | KV_T |                                                                 Cumulative sum of sequence lengths of all batches in the input k/v tensor.                                                                 |
-|   D   |                                                        Minimum hidden layer unit size (headdim) of the input q/k/v tensors and the output attn_out.                                                       |
+|   D   |                                                        Minimum hidden layer unit size (headdim) of the input q/k.                                        |
+|   D_v   |        Minimum hidden layer unit size (headdim) of the input v tensors and the output attn_out. (Defaults to the same as D; only one unequal-length case is supported: D=192, D_v=128.)                                       |
 |   Bs  |                                                               Block size of the KV cache in the Paged Attention use case.                                                              |
 |   Bn  | Number of blocks of the KV cache in the Paged Attention use case. In the shape of k/v, Bn is the total number of physically stored blocks in the KV cache, Bn = Σ ⌈KV sequence length of each batch / Bs⌉; in the shape of block_table, Bn is the maximum number of blocks for a single batch, Bn = max ⌈KV sequence length of each batch / Bs⌉. |
 
@@ -244,10 +245,10 @@ The tables list the combined support across products. Use values that satisfy th
 | :------------------- | :------------ | :---- | :--------------------------------------------------- | :---------------------- | :--- | :----------------------------------------------------------------------------------------------------------------- | :-------- |
 | q                    | Tensor        | Required | Q in the formula. | int8/float8_e4m3fn/hifloat8 | ND   | <ul><li>(Q_T, Q_N, D)</li><li>(B, Q_N, Q_S, D)</li><li>(B, Q_S, Q_N, D)</li><li>(Q_N, Q_T, D)</li></ul> | ×         |
 | k                    | Tensor        | Required | K in the formula. | int8/float8_e4m3fn/hifloat8 | ND   | <ul><li>(KV_T, KV_N, D)</li><li>(B, KV_N, KV_S, D)</li><li>(B, KV_S, KV_N, D)</li><li>(Bn, KV_N, Bs, D)</li><li>(Bn, KV_N, D/32, Bs, 32)</li><li>(Bn, Bs, KV_N, D)</li></ul> | √         |
-| v                    | Tensor        | Required | V in the formula. | int8/float8_e4m3fn/hifloat8 | ND   | <ul><li>(KV_T, KV_N, D)</li><li>(B, KV_N, KV_S, D)</li><li>(B, KV_S, KV_N, D)</li><li>(Bn, KV_N, Bs, D)</li><li>(Bn, KV_N, D/32, Bs, 32)</li><li>(Bn, Bs, KV_N, D)</li></ul> | √         |
+| v                    | Tensor        | Required | V in the formula. | int8/float8_e4m3fn/hifloat8 | ND   | <ul><li>(KV_T, KV_N, D_v)</li><li>(B, KV_N, KV_S, D_v)</li><li>(B, KV_S, KV_N, D_v)</li><li>(Bn, KV_N, Bs, D_v)</li><li>(Bn, KV_N, D_v/32, Bs, 32)</li><li>(Bn, Bs, KV_N, D_v)</li></ul> | √         |
 | q_descale           | Tensor        | Required | Dequantization scale of q. | float8_e8m0/float32 | ND   | <ul><li>(Q_T, Q_N, ⌈D/64⌉, 2)</li><li>(KV_N, Q_T, G, ⌈D/64⌉, 2)</li><li>(B, Q_N, Q_S, ⌈D/64⌉, 2)</li><li>(B, Q_S, Q_N, ⌈D/64⌉, 2)</li><li>(B, KV_N, Q_S, G, ⌈D/64⌉, 2)</li><li>(Q_N, Q_T)</li><li>(1,)</li><li>(Q_T, Q_N)</li><li>(B, Q_N, Q_S)</li><li>(B, Q_S, Q_N)</li></ul> | ×         |
 | k_descale           | Tensor        | Required | Dequantization scale of k. | float8_e8m0/float32 | ND   | <ul><li>(KV_T, KV_N, ⌈D/64⌉, 2)</li><li>(B, KV_N, KV_S, ⌈D/64⌉, 2)</li><li>(B, KV_S, KV_N, ⌈D/64⌉, 2)</li><li>(Bn, KV_N, Bs, ⌈D/64⌉, 2)</li><li>(Bn, KV_N, Bs/16, ⌈D/64⌉, 16, 2)</li><li>(Bn, KV_N, Bs)</li><li>(1,)</li><li>(KV_T, KV_N)</li><li>(B, KV_N, KV_S)</li><li>(B, KV_S, KV_N)</li><li>(Bn, Bs, KV_N, ⌈D/64⌉, 2)</li></ul> | √         |
-| v_descale           | Tensor        | Required | Dequantization scale of v. | float8_e8m0/float32 | ND   | <ul><li>(KV_T/64, KV_N, D, 2)</li><li>(B, KV_N, KV_S/64, D, 2)</li><li>(B, KV_S/64, KV_N, D, 2)</li><li>(Bn, KV_N, Bs/64, D, 2)</li><li>(Bn, KV_N, D/16, Bs/64, 16, 2)</li><li>(KV_N,)</li><li>(1,)</li><li>(Bn, Bs/64, KV_N, D, 2)</li></ul> | √         |
+| v_descale           | Tensor        | Required | Dequantization scale of v. | float8_e8m0/float32 | ND   | <ul><li>(KV_T/64, KV_N, D_v, 2)</li><li>(B, KV_N, KV_S/64, D_v, 2)</li><li>(B, KV_S/64, KV_N, D_v, 2)</li><li>(Bn, KV_N, Bs/64, D_v, 2)</li><li>(Bn, KV_N, D_v/16, Bs/64, 16, 2)</li><li>(KV_N,)</li><li>(1,)</li><li>(Bn, Bs/64, KV_N, D_v, 2)</li></ul> | √         |
 | quant_mode          | int/QuantMode | Required | Quantization mode. Pass a QuantMode member or the corresponding integer 0, 1, 6, or 12. | int32                   | -    | -                                                                                                                  | -         |
 | block_table         | Tensor        | Optional | Block index mapping in block-wise attention computation. | int32                   | ND   | (B, Bn)                                                                                                            | ×         |
 | cu_seqlens_q       | Tensor        | Optional | Cumulative sequence length of Q, used to handle variable-length sequences. The first element must be 0. | int32                   | ND   | (B+1,)                                                                                                             | ×         |
@@ -285,7 +286,7 @@ The tables list the combined support across products. Use values that satisfy th
 
 | Name      | Type   | Required/Optional | Description | Data Type     | Data Format | Dimension              | Non-contiguous Tensor |
 | :----------- | :----- | :---- | :--- | :------- | :--- | :--- | :-------- |
-| attn_out    | Tensor | Required    | Computation output of quant_flash_attn. | bfloat16 | ND   | <ul><li>(Q_T, Q_N, D) (TND)</li><li>(B, Q_S, Q_N, D) (BSND)</li><li>(B, Q_N, Q_S, D) (BNSD)</li></ul> | ×         |
+| attn_out    | Tensor | Required    | Computation output of quant_flash_attn. | bfloat16 | ND   | <ul><li>(Q_T, Q_N, D_v) (TND)</li><li>(B, Q_S, Q_N, D_v) (BSND)</li><li>(B, Q_N, Q_S, D_v) (BNSD)</li></ul> | ×         |
 | softmax_lse | Tensor | Optional    | LSE result of softmax. When `return_softmax_lse` is True, a Tensor is output with a shape that depends on the layout_q; when `return_softmax_lse` is False, an empty Tensor is output. | float32  | ND   | <ul><li>(Q_N, Q_T) (TND/NTD)</li><li>(B, Q_N, Q_S) (BSND)</li><li>(B, Q_N, Q_S) (BNSD)</li></ul> | ×         |
 
 ## Constraints
@@ -827,27 +828,27 @@ k_descale/v_descale shape matching relationship table:
         <tr>
             <td rowspan="6">v_descale</td>
             <td>TND</td>
-            <td>(KV_T/64, KV_N, D, 2)</td>
+            <td>(KV_T/64, KV_N, D_v, 2)</td>
         </tr>
         <tr>
             <td>BNSD</td>
-            <td>(B, KV_N, KV_S/64, D, 2)</td>
+            <td>(B, KV_N, KV_S/64, D_v, 2)</td>
         </tr>
         <tr>
             <td>BSND</td>
-            <td>(B, KV_S/64, KV_N, D, 2)</td>
+            <td>(B, KV_S/64, KV_N, D_v, 2)</td>
         </tr>
         <tr>
             <td>PA_BBND</td>
-            <td>(Bn, Bs/64, KV_N, D, 2)</td>
+            <td>(Bn, Bs/64, KV_N, D_v, 2)</td>
         </tr>
         <tr>
             <td>PA_BNBD</td>
-            <td>(Bn, KV_N, Bs/64, D, 2)</td>
+            <td>(Bn, KV_N, Bs/64, D_v, 2)</td>
         </tr>
         <tr>
             <td>PA_NZ</td>
-            <td>(Bn, KV_N, D/16, Bs/64, 16, 2)</td>
+            <td>(Bn, KV_N, D_v/16, Bs/64, 16, 2)</td>
         </tr>
         <tr>
             <td rowspan="2">6</td>
@@ -902,28 +903,28 @@ q/k/v/attn_out shape matching relationship table:<a name="qkv_attn_out_shape-mat
         <tr>
             <td rowspan="3">k/v</td>
             <td>TND</td>
-            <td>(KV_T, KV_N, D)</td>
+            <td>(KV_T, KV_N, D)/(KV_T, KV_N, D_v)</td>
         </tr>
         <tr>
             <td>BSND</td>
-            <td>(B, KV_S, KV_N, D)</td>
+            <td>(B, KV_S, KV_N, D)/(B, KV_S, KV_N, D_v)</td>
         </tr>
         <tr>
             <td>BNSD</td>
-            <td>(B, KV_N, KV_S, D)</td>
+            <td>(B, KV_N, KV_S, D)/(B, KV_N, KV_S, D_v)</td>
         </tr>
         <tr>
             <td rowspan="3">attn_out</td>
             <td>TND</td>
-            <td>(Q_T, Q_N, D)</td>
+            <td>(Q_T, Q_N, D_v)</td>
         </tr>
         <tr>
             <td>BSND</td>
-            <td>(B, Q_S, Q_N, D)</td>
+            <td>(B, Q_S, Q_N, D_v)</td>
         </tr>
         <tr>
             <td>BNSD</td>
-            <td>(B, Q_N, Q_S, D)</td>
+            <td>(B, Q_N, Q_S, D_v)</td>
         </tr>
         <tr>
             <td rowspan="12">1</td>
@@ -942,40 +943,40 @@ q/k/v/attn_out shape matching relationship table:<a name="qkv_attn_out_shape-mat
         <tr>
             <td rowspan="6">k/v</td>
             <td>TND</td>
-            <td>(KV_T, KV_N, D)</td>
+            <td>(KV_T, KV_N, D)/(KV_T, KV_N, D_v)</td>
         </tr>
         <tr>
             <td>BNSD</td>
-            <td>(B, KV_N, KV_S, D)</td>
+            <td>(B, KV_N, KV_S, D)/(B, KV_N, KV_S, D_v)</td>
         </tr>
         <tr>
             <td>BSND</td>
-            <td>(B, KV_S, KV_N, D)</td>
+            <td>(B, KV_S, KV_N, D)/(B, KV_S, KV_N, D_v)</td>
         </tr>
         <tr>
             <td>PA_BBND</td>
-            <td>(Bn, Bs, KV_N, D)</td>
+            <td>(Bn, Bs, KV_N, D)/(Bn, Bs, KV_N, D_v)</td>
         </tr>
         <tr>
             <td>PA_BNBD</td>
-            <td>(Bn, KV_N, Bs, D)</td>
+            <td>(Bn, KV_N, Bs, D)/(Bn, KV_N, Bs, D_v)</td>
         </tr>
         <tr>
             <td>PA_NZ</td>
-            <td>(Bn, KV_N, D/32, Bs, 32)</td>
+            <td>(Bn, KV_N, D/32, Bs, 32)/(Bn, KV_N, D_v/32, Bs, 32)</td>
         </tr>
         <tr>
             <td rowspan="3">attn_out</td>
             <td>TND</td>
-            <td>(Q_T, Q_N, D)</td>
+            <td>(Q_T, Q_N, D_v)</td>
         </tr>
         <tr>
             <td>BNSD</td>
-            <td>(B, Q_N, Q_S, D)</td>
+            <td>(B, Q_N, Q_S, D_v)</td>
         </tr>
         <tr>
             <td>BSND</td>
-            <td>(B, Q_S, Q_N, D)</td>
+            <td>(B, Q_S, Q_N, D_v)</td>
         </tr>
         <tr>
             <td rowspan="3">6</td>
@@ -986,12 +987,12 @@ q/k/v/attn_out shape matching relationship table:<a name="qkv_attn_out_shape-mat
         <tr>
             <td>k/v</td>
             <td>PA_BNBD</td>
-            <td>(Bn, KV_N, Bs, D)</td>
+            <td>(Bn, KV_N, Bs, D)/(Bn, KV_N, Bs, D_v)</td>
         </tr>
         <tr>
             <td>attn_out</td>
             <td>TND</td>
-            <td>(Q_T, Q_N, D)</td>
+            <td>(Q_T, Q_N, D_v)</td>
         </tr>
     </tbody>
 </table>
@@ -1328,15 +1329,15 @@ The block size `Bs`, KV head count `KV_N`, and head dimension `D` of `v_tail` ar
     <tbody>
         <tr>
             <td>PA_BNBD</td>
-            <td>(Bn_tail, KV_N, Bs, D)</td>
+            <td>(Bn_tail, KV_N, Bs, D_v)</td>
         </tr>
         <tr>
             <td>PA_BBND</td>
-            <td>(Bn_tail, Bs, KV_N, D)</td>
+            <td>(Bn_tail, Bs, KV_N, D_v)</td>
         </tr>
         <tr>
             <td>PA_NZ</td>
-            <td>(Bn_tail, KV_N, D/16, Bs, 16)</td>
+            <td>(Bn_tail, KV_N, D_v/16, Bs, 16)</td>
         </tr>
     </tbody>
 </table>
