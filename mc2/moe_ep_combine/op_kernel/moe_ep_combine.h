@@ -134,7 +134,6 @@ private:
     uint32_t numMaxTokensPerRank_{0};
     uint32_t topK_{0};
     uint32_t axisH_{0};
-    uint32_t hAlignSize_{0};
     uint64_t combineStateWinOffset_{0};
     uint64_t combineDataWinOffset_{0};
     uint64_t totalWinSizeEp_{0};
@@ -200,7 +199,6 @@ __aicore__ inline void MoeEpCombine<TemplateMoeEpCombineTypeFunc>::Init(GM_ADDR 
     numMaxTokensPerRank_ = tilingData_->cfg.numMaxTokensPerRank;
     topK_ = tilingData_->cfg.topK;
     axisH_ = tilingData_->cfg.hidden;
-    hAlignSize_ = Ceil(axisH_ * sizeof(XType), UB_ALIGN) * UB_ALIGN;
     perSlotBytes_ = tilingData_->cfg.perSlotBytes;
     aivNum_ = tilingData_->aivNum;
     recvCapacity_ = tilingData_->recvCapacity;
@@ -434,8 +432,9 @@ __aicore__ inline void MoeEpCombine<TemplateMoeEpCombineTypeFunc>::EmitTokenWrit
     GM_ADDR dst = remoteDataBase + addrUb.GetValue(regionOff + tokenIdx);
     GM_ADDR src = xBase + addrUb.GetValue(regionOff + X_OFFSET_REGION + tokenIdx);
     if constexpr (HasTopkWeight == 1) {
+        // Multi-SGE concatenates the weight immediately after the packed x row.
         AscendC::BufDesc srcDescs[2] = {
-            {src, hAlignSize_},
+            {src, static_cast<uint32_t>(tokenBytes)},
             {weightBase + addrUb.GetValue(regionOff + WEIGHT_OFFSET_REGION + tokenIdx), sizeof(float)}};
         (void)hcomm_.WriteNbi<config>(activeBatchHandle_, dst, srcDescs, 2U);
     } else {

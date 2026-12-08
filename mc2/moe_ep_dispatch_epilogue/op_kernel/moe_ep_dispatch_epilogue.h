@@ -73,8 +73,11 @@ static constexpr uint32_t META_RECV_X_IDX_OFFSET = 4U;
 static constexpr uint32_t HIT_ROW_OFFSET = 0U;
 static constexpr uint32_t HIT_TOPK_OFFSET = 1U;
 static constexpr uint32_t HIT_ENTRY_SIZE = 2U;
-static constexpr uint32_t ALIGNED_LEN_256 = 256U;
 static constexpr uint32_t SLOTS_TILE = 128U;
+static constexpr uint32_t SHARED_PHASE_BYTES = 64U * 1024U;
+static constexpr uint32_t WAIT_STATUS_RANKS_PER_BATCH = 16U;
+static constexpr uint32_t MOE_EP_BUFFER_NUM = 2U;
+static constexpr uint32_t SHARED_HALF_BYTES = SHARED_PHASE_BYTES / MOE_EP_BUFFER_NUM;
 static constexpr uint32_t UB_CONTROL_RESERVE = 4096U; // 诊断、通信结束及框架临时空间
 static constexpr uint32_t PLAN_END_EXTRA = 1U;        // UB额外读前一slot终点，GM不存起始0
 
@@ -107,14 +110,16 @@ private:
     __aicore__ inline void CountHits();
     __aicore__ inline void BuildRankRowStarts();
     __aicore__ inline void WaitDispatch();
+    __aicore__ inline void WaitDispatchBatch(GM_ADDR statusAddr, uint32_t notifyCount);
     __aicore__ inline void CopySlots();
     __aicore__ inline uint32_t BuildSlotHits(uint32_t metaBuf, uint32_t localSlot, uint32_t globalTileSlot);
     // 把 (rank, tile) 两层循环拍平成「取下一个 tile」。预读 meta 必须知道下一拍在哪，而下一拍会跨 rank，
     // 每个 rank 的槽位数又只有标量读得到；epWorldSize_ 很小，逐 rank 扫一遍的代价可以忽略。
     __aicore__ inline bool NextTile(uint32_t rankId, uint32_t tileStart, uint32_t& nextRank, uint32_t& nextTileStart,
-                                    uint32_t& nextTileCnt, uint32_t& nextSlotStart);
+                                    uint32_t& nextTileCnt, uint32_t& nextSlotStart, uint32_t slotsPerTile);
+    __aicore__ inline void IssueTopkIds(uint32_t rankId, uint32_t slotIdx, uint32_t tileCnt, uint32_t buf);
     __aicore__ inline void IssueMeta(uint32_t rankId, uint32_t slotIdx, uint32_t tileCnt, uint32_t buf);
-    __aicore__ inline void InitSlotBuffers(uint32_t tokenBytes, uint32_t sharedBytes, uint64_t ubBytes);
+    __aicore__ inline void InitSlotBuffers(uint32_t tokenBytes, uint64_t ubBytes);
     __aicore__ inline uint32_t GlobalSlot(uint32_t rankId, uint32_t slotId);
     __aicore__ inline void CopyCachedArray(GlobalTensor<int32_t> src, GlobalTensor<int32_t> dst, uint32_t count);
     __aicore__ inline void CopyCachedMetadata();
@@ -135,15 +140,6 @@ private:
         auto ctx = reinterpret_cast<__gm__ Mc2Aclnn::MoeCommContext*>(mc2Context_);
         return (GM_ADDR)ctx->epHcclBuffer[rankId] + offset;
     }
-    __aicore__ inline uint32_t ReduceSumWorkNeedSize(int32_t count, int32_t typeSize)
-    {
-        int32_t elementsPerBlock = UB_ALIGN / typeSize;
-        int32_t elementsPerRepeat = ALIGNED_LEN_256 / typeSize;
-        int32_t iter1OutputCount = (count + elementsPerRepeat - 1) / elementsPerRepeat;
-        uint32_t iter1AlignEnd = ((iter1OutputCount + elementsPerBlock - 1) / elementsPerBlock) * elementsPerBlock;
-        return iter1AlignEnd;
-    }
-
     TPipe* tpipe_{nullptr};
     GM_ADDR mc2Context_{nullptr};
     bool useSharedJetty_{false};
@@ -178,7 +174,7 @@ private:
     LocalTensor<int32_t> ubRankOffsets_;
     LocalTensor<int64_t> ubRowStart_;
     LocalTensor<int32_t> ubMeta_;
-    LocalTensor<int32_t> ubTopkIds_;
+    LocalTensor<uint8_t> ubSharedTmp_;
     LocalTensor<int32_t> ubRecvCnt_;
     LocalTensor<int64_t> ubExpertPfx_;
     LocalTensor<int64_t> ubHitCountRowI64_;
@@ -191,6 +187,7 @@ private:
     LocalTensor<int32_t> ubSlotPlan_;
     TBuf<QuePosition::VECIN> ubSlotPlanBuf_;
     uint32_t slotsPerTile_{SLOTS_TILE};
+    uint32_t countSlotsPerTile_{1U};
     uint32_t planEndsElems_{0};
     uint32_t planRingElems_{0};
     uint32_t planRowBegin_[META_RING] = {0};
@@ -203,8 +200,7 @@ private:
     TBuf<QuePosition::VECIN> ubRankExpertRowStartBuf_;
     TBuf<QuePosition::VECIN> ubRankOffsetsBuf_;
     TBuf<QuePosition::VECIN> ubRowStartBuf_;
-    TBuf<QuePosition::VECIN> ubMetaBuf_;
-    TBuf<QuePosition::VECIN> ubTopkIdsBuf_;
+    TBuf<QuePosition::VECIN> sharedPhaseBuf_;
     TBuf<QuePosition::VECIN> ubRecvCntBuf_;
     TBuf<QuePosition::VECIN> ubExpertPfxBuf_;
     TBuf<QuePosition::VECIN> ubHitCountRowI64Buf_;
@@ -215,9 +211,6 @@ private:
     TBuf<QuePosition::VECIN> ubStageWeightsRingBuf_;
     TBuf<QuePosition::VECIN> ubStageMetaRingBuf_;
     TBuf<QuePosition::VECIN> ubStageLocalIndexRingBuf_;
-    TBuf<> waitStatusBuf_;
-    TBuf<> waitSumBuf_;
-    TBuf<> sharedTmpBuf_;
 
     uint32_t expertSum_{0};
     GM_ADDR localWinAddr_{nullptr};
@@ -247,7 +240,8 @@ private:
     uint32_t numMaxTokensPerRank_{0};
     uint32_t perSlotBytes_{0};
     uint32_t dispatchNotifyCount_{1};
-    uint32_t totalNotifyCnt_{0};
+    uint32_t waitNotifyCount_{0};
+    uint32_t waitNotifyBatchCount_{0};
     uint64_t winDataOffset_{0};
     uint64_t slotWinStateOffset_{0};
     uint64_t totalWinSizeEp_{0};
@@ -320,7 +314,21 @@ __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTop
         MoeEpExceptionDump::WriteMetadata<Mc2Aclnn::MoeCommContext>(context, tilingGM + metadataOffset);
         diagWriter_.Init<Mc2Aclnn::MoeCommContext>(context, MOE_EP_CORE_DIAG_DISPATCH_EPILOGUE, tpipe_);
     }
-    localSlotStateWinAddr_ = GetWinAddrByRankId(epRankId_, slotWinStateOffset_);
+    uint32_t startRankId = 0U;
+    uint32_t endRankId = epWorldSize_;
+    if (useSharedJetty_) {
+        uint32_t rankCount = 0U;
+        SplitToCore(epWorldSize_, aivNum_, startRankId, endRankId, rankCount);
+    }
+    // Dispatch groups the flags by source rank, then by send core.
+    waitNotifyCount_ = (endRankId - startRankId) * dispatchNotifyCount_;
+    waitNotifyBatchCount_ = waitNotifyCount_;
+    if (useSharedJetty_) {
+        const uint32_t maxBatchNotifyCount = WAIT_STATUS_RANKS_PER_BATCH * dispatchNotifyCount_;
+        waitNotifyBatchCount_ = waitNotifyCount_ < maxBatchNotifyCount ? waitNotifyCount_ : maxBatchNotifyCount;
+    }
+    uint64_t waitStatusOffset = static_cast<uint64_t>(startRankId) * dispatchNotifyCount_ * WIN_ADDR_ALIGN;
+    localSlotStateWinAddr_ = GetWinAddrByRankId(epRankId_, slotWinStateOffset_ + waitStatusOffset);
     localWinAddr_ = GetWinAddrByRankId(epRankId_, winDataOffset_);
     // 槽内 scales/meta 基址: direct 紧拼 tokenSize; hybrid 为 ALIGN32(tokenSize)（hybrid dispatch 整槽布局）
     uint32_t hAlignSize = Ceil((uint32_t)(axisH_ * sizeof(XType)), UB_ALIGN) * UB_ALIGN;
@@ -361,20 +369,16 @@ __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTop
 
     axisKAlign_ = Ceil(axisK_, ELEM_ALIGN) * ELEM_ALIGN;
     metaBytes_ = (META_TOPK_SECTION * axisKAlign_) * (uint32_t)sizeof(int32_t) + UB_ALIGN;
-    totalNotifyCnt_ = epWorldSize_ * dispatchNotifyCount_;
     uint32_t ubExpertPfxBytes = Ceil((uint32_t)(numLocalExperts_ * sizeof(int64_t)), UB_ALIGN) * UB_ALIGN;
-    uint32_t expertReduceTmpBytes =
-        ReduceSumWorkNeedSize(static_cast<int32_t>(numLocalExperts_), sizeof(int64_t)) * sizeof(int64_t);
-    uint32_t statusReduceTmpBytes =
-        ReduceSumWorkNeedSize(static_cast<int32_t>(totalNotifyCnt_), sizeof(float)) * sizeof(float);
-    uint32_t sharedBytes = expertReduceTmpBytes > statusReduceTmpBytes ? expertReduceTmpBytes : statusReduceTmpBytes;
+    uint32_t waitStatusBytes = waitNotifyBatchCount_ * UB_ALIGN;
+    tpipe_->InitBuffer(sharedPhaseBuf_, SHARED_PHASE_BYTES);
     tpipe_->InitBuffer(ubExpertPfxBuf_, ubExpertPfxBytes);
-    tpipe_->InitBuffer(waitStatusBuf_, totalNotifyCnt_ * UB_ALIGN);
-    tpipe_->InitBuffer(waitSumBuf_, UB_ALIGN);
-    tpipe_->InitBuffer(sharedTmpBuf_, sharedBytes);
     ubExpertPfx_ = ubExpertPfxBuf_.Get<int64_t>();
-    ubWaitStatus_ = waitStatusBuf_.Get<int32_t>();
-    ubWaitSum_ = waitSumBuf_.Get<int32_t>();
+    // 归约的输入、结果和scratch在本阶段互不重叠；结束后整块空间交给搬入流水。
+    ubMeta_ = sharedPhaseBuf_.Get<int32_t>();
+    ubWaitStatus_ = ubMeta_;
+    ubWaitSum_ = ubMeta_[waitStatusBytes / sizeof(int32_t)];
+    ubSharedTmp_ = sharedPhaseBuf_.Get<uint8_t>()[waitStatusBytes + UB_ALIGN];
     uint32_t ubRankOffsetsBytes = Ceil((epWorldSize_ + 1U) * sizeof(int32_t), UB_ALIGN) * UB_ALIGN;
     tpipe_->InitBuffer(ubRankOffsetsBuf_, ubRankOffsetsBytes);
     ubRankOffsets_ = ubRankOffsetsBuf_.Get<int32_t>();
@@ -389,15 +393,15 @@ __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTop
         recvScalesGm_.SetGlobalBuffer((__gm__ ScalesType*)recvScales);
     }
 
-    InitSlotBuffers(hAlignSize + scalesBytesAlign, sharedBytes, tilingData->totalUbSize);
+    InitSlotBuffers(hAlignSize + scalesBytesAlign, tilingData->totalUbSize);
 
     DataCopyExtParams expertPfxCopyParams{1U, static_cast<uint32_t>(numLocalExperts_ * sizeof(int64_t)), 0U, 0U, 0U};
     DataCopyPadExtParams<int64_t> expertPfxPadParams{false, 0U, 0U, 0};
     DataCopyPad(ubExpertPfx_, numRecvPerExpertGm_, expertPfxCopyParams, expertPfxPadParams);
     SyncFunc<AscendC::HardEvent::MTE2_V>();
 
-    LocalTensor<int64_t> expertReduceTmp = sharedTmpBuf_.Get<int64_t>();
-    LocalTensor<int64_t> expertSumOut = waitSumBuf_.Get<int64_t>();
+    LocalTensor<int64_t> expertReduceTmp = ubSharedTmp_.ReinterpretCast<int64_t>();
+    LocalTensor<int64_t> expertSumOut = ubWaitSum_.ReinterpretCast<int64_t>();
     ReduceSum<int64_t>(expertSumOut, ubExpertPfx_, expertReduceTmp, static_cast<int32_t>(numLocalExperts_));
     SyncFunc<AscendC::HardEvent::V_S>();
     expertSum_ = static_cast<uint32_t>(expertSumOut.GetValue(0));
@@ -406,11 +410,14 @@ __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTop
 
 template <typename XType, typename ScalesType, uint32_t IsCached, bool HasTopkWeights>
 __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTopkWeights>::InitSlotBuffers(
-    uint32_t tokenBytes, uint32_t sharedBytes, uint64_t ubBytes)
+    uint32_t tokenBytes, uint64_t ubBytes)
 {
     rankExpertRowStride_ = Ceil(numLocalExperts_, ELEM_ALIGN) * ELEM_ALIGN;
     rankExpertCountStride_ = rankExpertRowStride_ * epWorldSize_;
     paddedMetaElems_ = Ceil(META_TOPK_SECTION * axisKAlign_ + META_EXTRA_FIELDS, ELEM_ALIGN) * ELEM_ALIGN;
+    metaRingElems_ = SHARED_HALF_BYTES / sizeof(int32_t);
+    // Compact IDs use K int32s per slot; each CountHits buffer owns a full 32 KiB half.
+    countSlotsPerTile_ = metaRingElems_ / axisK_;
     stageSlotElems_ = axisK_ * ELEM_ALIGN;
     uint32_t expertBytes = Ceil(numLocalExperts_ * sizeof(int64_t), UB_ALIGN) * UB_ALIGN;
     uint32_t countBytes = Ceil(numLocalExperts_ * sizeof(int32_t), UB_ALIGN) * UB_ALIGN;
@@ -418,8 +425,8 @@ __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTop
     uint32_t rankOffsetBytes = Ceil((epWorldSize_ + 1U) * sizeof(int32_t), UB_ALIGN) * UB_ALIGN;
     uint32_t hitBytes = Ceil(axisK_ * HIT_ENTRY_SIZE * sizeof(int64_t), UB_ALIGN) * UB_ALIGN;
     uint32_t stageBytes = stageSlotElems_ * sizeof(int32_t) * STAGE_RING;
-    uint64_t fixedBytes = expertBytes + totalNotifyCnt_ * UB_ALIGN + UB_ALIGN + sharedBytes + rankOffsetBytes +
-                          recvCountBytes + hitBytes + TOKEN_RING * tokenBytes + UB_CONTROL_RESERVE;
+    uint64_t fixedBytes = expertBytes + SHARED_PHASE_BYTES + rankOffsetBytes + recvCountBytes + hitBytes +
+                          TOKEN_RING * tokenBytes + UB_CONTROL_RESERVE;
     if constexpr (!IsCached) {
         fixedBytes +=
             2U * countBytes + 2U * rankExpertCountStride_ * sizeof(int32_t) + 2U * expertBytes + 2U * stageBytes;
@@ -427,30 +434,26 @@ __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTop
     if constexpr (HasTopkWeights) {
         fixedBytes += stageBytes;
     }
-    // 按当前tiling全部buffer核算，最大K/专家数/卡数也不能挤出UB。
-    while (true) {
-        metaRingElems_ = slotsPerTile_ * paddedMetaElems_;
-        if constexpr (!IsCached) {
-            metaRingElems_ = metaRingElems_ < rankExpertCountStride_ ? rankExpertCountStride_ : metaRingElems_;
-        }
+    // Keep the existing slot pipeline; each metadata tile must fit one shared half.
+    while (slotsPerTile_ > 1U) {
         planEndsElems_ = Ceil(slotsPerTile_ + PLAN_END_EXTRA, ELEM_ALIGN) * ELEM_ALIGN;
         planRingElems_ = planEndsElems_ + Ceil(slotsPerTile_ * axisK_, ELEM_ALIGN) * ELEM_ALIGN;
-        uint64_t routeBytes = META_RING * metaRingElems_ * sizeof(int32_t);
         uint64_t planBytes = META_RING * planRingElems_ * sizeof(int32_t);
-        uint64_t countTileBytes = IsCached ? 0U : slotsPerTile_ * axisKAlign_ * sizeof(int32_t);
-        if (fixedBytes + routeBytes + planBytes + countTileBytes <= ubBytes || slotsPerTile_ == 1U) {
+        if (slotsPerTile_ * paddedMetaElems_ <= metaRingElems_ && fixedBytes + planBytes <= ubBytes) {
             break;
         }
         slotsPerTile_ /= 2U;
     }
+    planEndsElems_ = Ceil(slotsPerTile_ + PLAN_END_EXTRA, ELEM_ALIGN) * ELEM_ALIGN;
+    planRingElems_ = planEndsElems_ + Ceil(slotsPerTile_ * axisK_, ELEM_ALIGN) * ELEM_ALIGN;
+    ASCENDC_ASSERT(fixedBytes + META_RING * planRingElems_ * sizeof(int32_t) <= ubBytes,
+                   { KERNEL_LOG(KERNEL_ERROR, "MoeEpDispatchEpilogue buffers exceed UB"); });
     tokenRingElems_ = tokenBytes / sizeof(XType);
     tpipe_->InitBuffer(ubRecvCntBuf_, recvCountBytes);
-    tpipe_->InitBuffer(ubMetaBuf_, metaRingElems_ * sizeof(int32_t) * META_RING);
     tpipe_->InitBuffer(ubHitListBuf_, hitBytes);
     tpipe_->InitBuffer(ubSlotPlanBuf_, planRingElems_ * sizeof(int32_t) * META_RING);
     tpipe_->InitBuffer(tokenRingBuf_, tokenBytes * TOKEN_RING);
     ubRecvCnt_ = ubRecvCntBuf_.Get<int32_t>();
-    ubMeta_ = ubMetaBuf_.Get<int32_t>();
     ubHitList_ = ubHitListBuf_.Get<int64_t>();
     ubSlotPlan_ = ubSlotPlanBuf_.Get<int32_t>();
     tokenRing_ = tokenRingBuf_.Get<XType>();
@@ -463,7 +466,6 @@ __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTop
         tpipe_->InitBuffer(ubRankExpertHitCountBuf_, rankExpertCountStride_ * sizeof(int32_t));
         tpipe_->InitBuffer(ubRankExpertRowStartBuf_, rankExpertCountStride_ * sizeof(int32_t));
         tpipe_->InitBuffer(ubRowStartBuf_, expertBytes);
-        tpipe_->InitBuffer(ubTopkIdsBuf_, slotsPerTile_ * axisKAlign_ * sizeof(int32_t));
         tpipe_->InitBuffer(ubHitCountRowI64Buf_, expertBytes);
         tpipe_->InitBuffer(ubStageMetaRingBuf_, stageBytes);
         tpipe_->InitBuffer(ubStageLocalIndexRingBuf_, stageBytes);
@@ -472,7 +474,6 @@ __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTop
         ubRankExpertHitCount_ = ubRankExpertHitCountBuf_.Get<int32_t>();
         ubRankExpertRowStart_ = ubRankExpertRowStartBuf_.Get<int32_t>();
         ubRowStart_ = ubRowStartBuf_.Get<int64_t>();
-        ubTopkIds_ = ubTopkIdsBuf_.Get<int32_t>();
         ubHitCountRowI64_ = ubHitCountRowI64Buf_.Get<int64_t>();
         ubStageMetaRing_ = ubStageMetaRingBuf_.Get<int32_t>();
         ubStageLocalIndexRing_ = ubStageLocalIndexRingBuf_.Get<int32_t>();
@@ -557,21 +558,40 @@ __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTop
 template <typename XType, typename ScalesType, uint32_t IsCached, bool HasTopkWeights>
 __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTopkWeights>::WaitDispatch()
 {
-    if (aivId_ != aivNum_ - 1) {
+    if (useSharedJetty_) {
+        uint32_t remaining = waitNotifyCount_;
+        GM_ADDR slotStateAddr = localSlotStateWinAddr_;
+        for (uint32_t offset = 0U; offset < waitNotifyCount_; offset += waitNotifyBatchCount_) {
+            uint32_t notifyCount = remaining < waitNotifyBatchCount_ ? remaining : waitNotifyBatchCount_;
+            WaitDispatchBatch(slotStateAddr, notifyCount);
+            remaining -= notifyCount;
+            slotStateAddr += notifyCount * WIN_ADDR_ALIGN;
+        }
+    } else {
+        uint32_t notifyCount = aivId_ == aivNum_ - 1 ? waitNotifyCount_ : 0;
+        WaitDispatchBatch(localSlotStateWinAddr_, notifyCount);
+    }
+}
+
+template <typename XType, typename ScalesType, uint32_t IsCached, bool HasTopkWeights>
+__aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTopkWeights>::WaitDispatchBatch(
+    GM_ADDR statusAddr, uint32_t notifyCount)
+{
+    if (notifyCount == 0U) {
         return;
     }
 
     uint32_t mask = 1;
     int32_t sumOfFlag = 0;
-    int32_t commpareFlag = static_cast<int32_t>(totalNotifyCnt_);
+    int32_t commpareFlag = static_cast<int32_t>(notifyCount);
     GlobalTensor<int32_t> statusGMTensor;
-    LocalTensor<float> sharedTmp = sharedTmpBuf_.Get<float>();
+    LocalTensor<float> sharedTmp = ubSharedTmp_.ReinterpretCast<float>();
     LocalTensor<float> ubWaitStatusFp32 = ubWaitStatus_.template ReinterpretCast<float>();
     LocalTensor<float> ubWaitSumFp32 = ubWaitSum_.template ReinterpretCast<float>();
-    statusGMTensor.SetGlobalBuffer((__gm__ int32_t*)localSlotStateWinAddr_);
-    DataCopyParams statusCopyParams = {static_cast<uint16_t>(totalNotifyCnt_), 1U,
+    statusGMTensor.SetGlobalBuffer((__gm__ int32_t*)statusAddr);
+    DataCopyParams statusCopyParams = {static_cast<uint16_t>(notifyCount), 1U,
                                        static_cast<uint16_t>((WIN_ADDR_ALIGN - UB_ALIGN) / UB_ALIGN), 0U};
-    DataCopyParams clearStatusCopyParams = {static_cast<uint16_t>(totalNotifyCnt_), 1U, 0U,
+    DataCopyParams clearStatusCopyParams = {static_cast<uint16_t>(notifyCount), 1U, 0U,
                                             static_cast<uint16_t>((WIN_ADDR_ALIGN - UB_ALIGN) / UB_ALIGN)};
 
     SyncFunc<AscendC::HardEvent::S_V>(); // 确保expertSum_计算完成
@@ -579,11 +599,11 @@ __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTop
     while (sumOfFlag != commpareFlag) {
         DataCopy(ubWaitStatus_, statusGMTensor, statusCopyParams);
         SyncFunc<AscendC::HardEvent::MTE2_V>();
-        ReduceSum(ubWaitSumFp32, ubWaitStatusFp32, sharedTmp, mask, totalNotifyCnt_, 1);
+        ReduceSum(ubWaitSumFp32, ubWaitStatusFp32, sharedTmp, mask, notifyCount, 1);
         SyncFunc<AscendC::HardEvent::V_S>();
         sumOfFlag = ubWaitSum_.GetValue(0);
     }
-    Duplicate<int32_t>(ubWaitStatus_, 0, totalNotifyCnt_ * UB_ALIGN / sizeof(int32_t));
+    Duplicate<int32_t>(ubWaitStatus_, 0, notifyCount * UB_ALIGN / sizeof(int32_t));
     SyncFunc<AscendC::HardEvent::V_MTE3>();
     DataCopy(statusGMTensor, ubWaitStatus_, clearStatusCopyParams);
     // Dispatch reuses these notification slots in the next continue round.  SyncAll only synchronizes AIVs; it does
@@ -604,63 +624,93 @@ __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTop
 }
 
 template <typename XType, typename ScalesType, uint32_t IsCached, bool HasTopkWeights>
+__aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTopkWeights>::IssueTopkIds(
+    uint32_t rankId, uint32_t slotIdx, uint32_t tileCnt, uint32_t buf)
+{
+    GlobalTensor<int32_t> srcTopkIdsGm;
+    srcTopkIdsGm.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(
+        localWinAddr_ + (static_cast<int64_t>(rankId) * numMaxTokensPerRank_ + slotIdx) * perSlotBytes_ + metaOffset_));
+    const uint32_t topkBytes = axisK_ * sizeof(int32_t);
+    // 每slot仅搬K个ID，UB中紧密排列；VF按tileCnt*K屏蔽整批末尾的无效lane。
+    asc_copy_gm2ub_align((__ubuf__ uint8_t*)ubMeta_[buf * metaRingElems_].GetPhyAddr(),
+                         (__gm__ uint8_t*)srcTopkIdsGm.GetPhyAddr(), tileCnt, topkBytes, 0U, 0U, false,
+                         asc_load_l2_cache_mode::NORMAL_FIRST_VICTIM, perSlotBytes_, topkBytes);
+}
+
+template <typename XType, typename ScalesType, uint32_t IsCached, bool HasTopkWeights>
 __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTopkWeights>::CountHits()
 {
     DataCopyExtParams recvCntCopyParams{1U, static_cast<uint32_t>(epWorldSize_ * sizeof(int32_t)), 0U, 0U, 0U};
     DataCopyPadExtParams<int32_t> recvCntPadParams{false, 0U, 0U, 0};
     DataCopyPad(ubRecvCnt_, numRecvPerRankGm_, recvCntCopyParams, recvCntPadParams);
     SyncFunc<AscendC::HardEvent::MTE2_S>();
-    Duplicate(ubHitCount_, (int32_t)0, numLocalExperts_);
     Duplicate(ubRankExpertHitCount_, (int32_t)0, rankExpertCountStride_);
+    // Reserve IDs only for CountHits; the existing slot pipeline owns its own IDs.
+    int32_t countEvtMte2V[MOE_EP_BUFFER_NUM];
+    int32_t countEvtVMte2[MOE_EP_BUFFER_NUM];
+    for (uint32_t buf = 0U; buf < MOE_EP_BUFFER_NUM; ++buf) {
+        countEvtMte2V[buf] = tpipe_->AllocEventID<AscendC::HardEvent::MTE2_V>();
+        countEvtVMte2[buf] = tpipe_->AllocEventID<AscendC::HardEvent::V_MTE2>();
+    }
 
-    for (uint32_t rankId = 0; rankId < epWorldSize_; ++rankId) {
-        int32_t slotCnt = ubRecvCnt_.GetValue(rankId);
-        if (slotCnt == 0) {
-            continue;
+    uint32_t rankId = 0U;
+    uint32_t tileStart = 0U;
+    uint32_t tileCnt = 0U;
+    uint32_t slotStart = 0U;
+    uint32_t nextRank = 0U;
+    uint32_t nextTileStart = 0U;
+    uint32_t nextTileCnt = 0U;
+    uint32_t nextSlotStart = 0U;
+    uint32_t sequence = 0U;
+    bool hasTile = NextTile(0U, TILE_NONE, rankId, tileStart, tileCnt, slotStart, countSlotsPerTile_);
+    if (hasTile) {
+        IssueTopkIds(rankId, slotStart + tileStart, tileCnt, 0U);
+        SetFlag<AscendC::HardEvent::MTE2_V>(countEvtMte2V[0]);
+    }
+    while (hasTile) {
+        const uint32_t buf = sequence % MOE_EP_BUFFER_NUM;
+        WaitFlag<AscendC::HardEvent::MTE2_V>(countEvtMte2V[buf]);
+        hasTile = NextTile(rankId, tileStart, nextRank, nextTileStart, nextTileCnt, nextSlotStart, countSlotsPerTile_);
+        if (hasTile) {
+            const uint32_t nextBuf = (sequence + 1U) % MOE_EP_BUFFER_NUM;
+            if (sequence + 1U >= MOE_EP_BUFFER_NUM) {
+                // 只在覆盖旧半区前等Vector归还，另一半区的当前统计仍可并行。
+                WaitFlag<AscendC::HardEvent::V_MTE2>(countEvtVMte2[nextBuf]);
+            }
+            IssueTopkIds(nextRank, nextSlotStart + nextTileStart, nextTileCnt, nextBuf);
+            SetFlag<AscendC::HardEvent::MTE2_V>(countEvtMte2V[nextBuf]);
         }
-
-        uint32_t slotStart, slotEnd, slotCntPerAiv;
-        SplitToCore(static_cast<uint32_t>(slotCnt), aivNum_, slotStart, slotEnd, slotCntPerAiv);
-        if (slotStart >= slotEnd) {
-            continue;
-        }
-
-        GM_ADDR srcRankBase = localWinAddr_ + (int64_t)rankId * numMaxTokensPerRank_ * perSlotBytes_;
-        GlobalTensor<int32_t> srcTopkIdsGm;
-
-        uint32_t topkBytes = axisK_ * sizeof(int32_t);
-
-        for (uint32_t tileStart = 0; tileStart < slotCntPerAiv; tileStart += slotsPerTile_) {
-            uint32_t tileCnt =
-                (slotCntPerAiv - tileStart > slotsPerTile_) ? slotsPerTile_ : (slotCntPerAiv - tileStart);
-
-            srcTopkIdsGm.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(
-                srcRankBase + (int64_t)(slotStart + tileStart) * perSlotBytes_ + metaOffset_));
-            DataCopyExtParams topkCopyParams{static_cast<uint16_t>(tileCnt), static_cast<uint32_t>(topkBytes),
-                                             static_cast<int64_t>(perSlotBytes_ - topkBytes), 0, 0};
-            DataCopyPadExtParams<int32_t> topkPadParams{true, 0, static_cast<uint8_t>(axisKAlign_ - axisK_), -1};
-            DataCopyPad(ubTopkIds_, srcTopkIdsGm, topkCopyParams, topkPadParams);
-            SyncFunc<AscendC::HardEvent::MTE2_V>();
-
-            // 一次直方图统计整批topk，避免每个专家都扫描和等待V_S。
-            asc_vf_call<MoeEpDispatchEpilogueCount::CountTopkHits>(
-                (__ubuf__ int32_t*)ubTopkIds_.GetPhyAddr(),
-                (__ubuf__ int32_t*)ubRankExpertHitCount_[rankId * rankExpertRowStride_].GetPhyAddr(),
-                tileCnt * axisKAlign_, numLocalExperts_, epRankId_ * numLocalExperts_);
-            SyncFunc<AscendC::HardEvent::V_MTE2>();
-        }
-        Add(ubHitCount_, ubHitCount_, ubRankExpertHitCount_[rankId * rankExpertRowStride_], numLocalExperts_);
+        // 预取可跨rank，计数目标始终属于当前任务，不能使用nextRank。
+        asc_vf_call<MoeEpDispatchEpilogueCount::CountTopkHits>(
+            (__ubuf__ int32_t*)ubMeta_[buf * metaRingElems_].GetPhyAddr(),
+            (__ubuf__ int32_t*)ubRankExpertHitCount_[rankId * rankExpertRowStride_].GetPhyAddr(), tileCnt * axisK_,
+            numLocalExperts_, epRankId_ * numLocalExperts_);
+        SetFlag<AscendC::HardEvent::V_MTE2>(countEvtVMte2[buf]);
+        ++sequence;
+        rankId = nextRank;
+        tileStart = nextTileStart;
+        tileCnt = nextTileCnt;
+        slotStart = nextSlotStart;
+    }
+    // 最后每个使用过的半区各剩一次归还；空任务不发也不等，所有事件在本阶段配平。
+    for (uint32_t buf = 0; buf < MOE_EP_BUFFER_NUM && buf < sequence; ++buf) {
+        WaitFlag<AscendC::HardEvent::V_MTE2>(countEvtVMte2[buf]);
     }
 
     SyncFunc<AscendC::HardEvent::V_MTE3>();
     SyncFunc<AscendC::HardEvent::S_MTE3>();
-    // 每核一份的 hitCount 矩阵不再落 GM：它是 CopySlots 里唯一的使用者，而那处已经改成
-    // 对 ubRankExpertHitCount_ 的 rank 维求和，不需要再绕一趟 GM。ubHitCount_ 本身还有用（本核累计值）。
+    // Only the joint counts are needed until CopySlots rebuilds ubHitCount_.
     DataCopyExtParams jointCountCopyParams{1U, rankExpertCountStride_ * static_cast<uint32_t>(sizeof(int32_t)), 0U, 0U,
                                            0U};
     DataCopyPad(rankExpertHitCountGm_[(int64_t)aivId_ * rankExpertCountStride_], ubRankExpertHitCount_,
                 jointCountCopyParams);
     SyncFunc<AscendC::HardEvent::MTE3_S>();
+    // Finish all half-buffer reuse waits before releasing their event IDs.
+    SyncFunc<AscendC::HardEvent::MTE2_S>();
+    for (uint32_t buf = 0U; buf < MOE_EP_BUFFER_NUM; ++buf) {
+        tpipe_->ReleaseEventID<AscendC::HardEvent::MTE2_V>(countEvtMte2V[buf]);
+        tpipe_->ReleaseEventID<AscendC::HardEvent::V_MTE2>(countEvtVMte2[buf]);
+    }
 }
 
 template <typename XType, typename ScalesType, uint32_t IsCached, bool HasTopkWeights>
@@ -732,20 +782,20 @@ __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTop
 template <typename XType, typename ScalesType, uint32_t IsCached, bool HasTopkWeights>
 __aicore__ inline bool MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTopkWeights>::NextTile(
     uint32_t rankId, uint32_t tileStart, uint32_t& nextRank, uint32_t& nextTileStart, uint32_t& nextTileCnt,
-    uint32_t& nextSlotStart)
+    uint32_t& nextSlotStart, uint32_t slotsPerTile)
 {
     for (uint32_t r = rankId; r < epWorldSize_; ++r) {
         int32_t slotCnt = ubRecvCnt_.GetValue(r);
         uint32_t slotStart, slotEnd, slotCntPerAiv;
         SplitToCore(static_cast<uint32_t>(slotCnt), aivNum_, slotStart, slotEnd, slotCntPerAiv);
         // 同一个 rank 内接着上一拍往后走；跨到下一个 rank 就从它的第 0 拍开始。TILE_NONE 表示还没发过任何一拍。
-        uint32_t start = (r == rankId && tileStart != TILE_NONE) ? (tileStart + slotsPerTile_) : 0U;
+        uint32_t start = (r == rankId && tileStart != TILE_NONE) ? (tileStart + slotsPerTile) : 0U;
         if (start >= slotCntPerAiv) {
             continue;
         }
         nextRank = r;
         nextTileStart = start;
-        nextTileCnt = (slotCntPerAiv - start > slotsPerTile_) ? slotsPerTile_ : (slotCntPerAiv - start);
+        nextTileCnt = (slotCntPerAiv - start > slotsPerTile) ? slotsPerTile : (slotCntPerAiv - start);
         nextSlotStart = slotStart;
         return true;
     }
@@ -865,7 +915,7 @@ __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTop
     uint32_t tokenSeq = 0U;
     uint32_t stageSeq = 0U;
     uint32_t planRowCursor = 0U;
-    bool hasTile = NextTile(0U, TILE_NONE, rankId, tileStart, tileCnt, slotStart);
+    bool hasTile = NextTile(0U, TILE_NONE, rankId, tileStart, tileCnt, slotStart, slotsPerTile_);
     if (hasTile) { // 先发首拍路由，后续在处理当前拍时预取下一拍
         IssueMeta(rankId, slotStart + tileStart, tileCnt, 0U);
     }
@@ -880,7 +930,7 @@ __aicore__ inline void MoeEpDispatchEpilogue<XType, ScalesType, IsCached, HasTop
         WaitFlag<AscendC::HardEvent::MTE2_S>(metaEvtMte2ToS_[metaBuf]);
         ++metaSeq;
         // 先把下一拍定位并预读，再处理当前拍：读延迟盖在当前拍的 MTE3 写里，标量 pipe 不用等。
-        hasTile = NextTile(rankId, tileStart, nextRank, nextTileStart, nextTileCnt, nextSlotStart);
+        hasTile = NextTile(rankId, tileStart, nextRank, nextTileStart, nextTileCnt, nextSlotStart, slotsPerTile_);
         if (hasTile) {
             const uint32_t nextMetaBuf = metaSeq % META_RING;
             if (metaSeq >= META_RING) { // 这一份上一次用是 META_RING 拍之前，先确认标量已经读完
