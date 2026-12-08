@@ -6,36 +6,29 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""moonep_comm：MoonEP 跨 rank 数据面原语（UbMem 映射内存 + URMA 批路径）。
+"""moonep_comm：MoonEP 跨 rank 数据面原语（URMA 批路径）。
 
-本模块承接 moonep 全部跨 rank 数据面：设备侧原语、host 侧建连与重排屏障。
+本模块承接 moonep 全部跨 rank 数据面：设备侧原语、host 侧建连与对称屏障。
 
 - Host 控制面（``connect_moonep_comm``）：本 rank 独立分配 workspace 张量
   并注册（``MemoryDesc``），全组以相同布局公式各自分配（对称布局约定——
   本 rank 私有注册内存，不受 HCCL_BUFFSIZE 约束、与 EB 通信域天然隔离）。
-  通信模型二选一且不共存：``UBMEM`` 建 UbMem 映射连接（优先「全部 peer
-  均可达」的最低层单连接；无全覆盖层时按逐 peer 分组诊断，部分可达/多层
-  分组直接拒绝）；``URMA``/``URMA_PAIR`` 只建 URMA 连接、不建 UbMem 通路。
-- URMA 传输（``comm_model="URMA"``，Buffer 构造参数——传输选择唯一
-  真源）：共享单连接多 jetty 批形态（jetty_count 连接期固定，kernel
-  block i 独占 get_jetty(i)，地址进 ctx.urmaConnection）。全覆盖层逐层
-  try-connect，CommError（端点一致性类）回退下一层；无全覆盖层或全层
-  失败时按层分组兜底（组内仍多 jetty，组连接地址表进 connectionTable）；
-  共享建连失败时自动回退 per-pair mesh 建连（调用方无感，实际形态经
+  通信模型二选一且不共存：``URMA``/``URMA_PAIR`` 只建 URMA 连接。
+- URMA 传输（``comm_model="URMA"``，Buffer 构造参数——传输选择唯一真源）：
+  共享单连接多 jetty 批形态（jetty_count 连接期固定，kernel block i 独占
+  get_jetty(i)，地址进 ctx.urmaConnection）。全覆盖层逐层 try-connect，
+  CommError（端点一致性类）回退下一层；无全覆盖层或全层失败时按层分组
+  兜底（组内仍多 jetty，组连接地址表进 connectionTable）；共享建连失败时
+  自动回退 per-pair mesh 建连（调用方无感，实际形态经
   ``MoonepContext.effective_comm_model`` 对算子可见）。
-- UbMem 设备写（``ub_write``）：两跳搬运（GM→UB staging 环→对端
-  mapped GM；``mem_copy`` 不支持 GM→GM——含远端 dst），
-  字节粒度分块编译期展开。
 - 到达信号（sentinel write）：每 (peer, 轮) 的末笔额外一笔 4B epoch 写
   对端的 per-sender 到达槽（fence + 经 MTE3 数据通道写）——"哨兵到达
   ⇒ 同通道此前数据全部落地"。接收侧 ``spin_u32_ge``（scalar load_bypass
   轮询）等本端到达槽 ≥ epoch。URMA 形态的到达信号为批末 FINAL WQE
   （Strong+compOrder+fence+CQE——同 SQ 引擎内保序），哨兵语义同构。
-- 对称同步屏障（``comm_barrier_all``，UBMEM 形态）：多 block 对称分担
-  peer——epoch 先经 MTE2 入 UB 一份，逐 peer flag 写为 batched mem_copy
-  （MTE3 管栅栏 + data_barrier 收敛），自旋收齐；块数取 world_size
-  （封顶常驻核数）。URMA 形态的屏障 kernel（共享/PAIR 两形态）见
-  moonep_context——flag 经 URMA Write WQE 直推，自旋侧同款。
+- 对称屏障（``sym_barrier``，在 moonep_context，URMA 形态）：多 block
+  对称分担 peers——epoch flag 经 URMA Write WQE 直推后自旋收齐；块数取
+  world_size（封顶常驻核数）。
 
 布局约定（workspace 相对偏移；公式唯一真源 moonep_layout）：
     到达槽（per sender rank）：offset(r) = r * NOTIFY_STRIDE
@@ -81,16 +74,16 @@ class MoonepCommCtx:
 
     rankId: dtypes.uint64
     rankSize: dtypes.uint64
-    connection: dtypes.uint64  # UbMem 单连接地址
+    connection: dtypes.uint64  # 单连接地址（遗留；URMA-only 数据面恒为 0）
     connectionTable: dtypes.uint64  # URMA 逐 peer 连接地址表
     localWsAddr: dtypes.uint64  # 本端 workspace 基址（到达槽/flags 轮询寻址）
     # URMA 共享单连接地址（多 jetty 批路径）。0 = 逐 peer 表路径或分组
     # 兜底（connectionTable 承载）；非 0 = 单连接承载全部 peers——kernel
     # 侧据此分流（urma_ctx_open/urma_pack_peers 仅在非 0 形态下使用）。
     urmaConnection: dtypes.uint64
-    # 通信模型（0 = UBMEM 内存语义；1 = URMA 网络语义批路径）。末位追加
-    # ——前序字段偏移不变；kernel 侧当前不经此分流（传输形态为编译期
-    # spec 键），字段随 ctx 携带供设备侧自描述。
+    # 通信模型（1 = URMA 网络语义批路径；URMA-only 数据面下 0 未使用）。
+    # 末位追加——前序字段偏移不变；kernel 侧当前不经此分流（传输形态为
+    # 编译期 spec 键），字段随 ctx 携带供设备侧自描述。
     commModel: dtypes.uint64
     # mesh per-pair 连接表地址（URMA_PAIR / 双平面第二平面）。0 = 未启用；
     # 非 0 = 指向 (MAX_R,) int64 GM 表（原始 rank 索引，每 peer 一条单
@@ -128,25 +121,15 @@ def marshal_ctx(
     return torch.tensor(list(payload), dtype=torch.uint8).npu()
 
 
-# ---------------------------------------------------------------------------
-# UbMem 字节 staging 环（两跳搬运的 UB 中转；depth 流水 MTE2→MTE3）
-# ---------------------------------------------------------------------------
-UB_XFER_CHUNK = 32768  # 分块（字节）——行 224KB→7 块；小行单块
-# depth=3：in-flight 3×32KB=96KB（A5 UB 预算约束：dispatch 表扫描
-# 占 128KB，ring 可用 ≤ 96KB（248-128-杂项）；depth=8 会 MLIR UB 超限
-# 编译失败——深度 2→3 是预算内最大加深）
-UB_XFER_DEPTH = 3
-
-TRANSPORT_UBMEM = "UBMEM"
 TRANSPORT_URMA = "URMA"
 TRANSPORT_URMA_PAIR = "URMA_PAIR"
 _BYTE_WEIGHTS = tuple(256**index for index in range(8))
 SQE_U64_WORDS = 8
-SQE_U64_WORDS_MAX = 12  # WQE UB 暂存槽宽（读写 8 word；notify 96B 上限兼容）
+SQE_U64_WORDS_MAX = 12  # WQE UB staging slot width (read/write 8 words; compatible with notify 96B limit)
 SQE_BB = 1
 SQE_RB_DEPTH = 4
 DOORBELL_EVERY = 8
-URMA_FLAG_INNER = 0x05  # 批内非末：Relax+compOrder，无 CQE
+URMA_FLAG_INNER = 0x05  # non-final within batch: Relax+compOrder, no CQE
 URMA_FLAG_FINAL = 0x2E  # 批末：Strong+compOrder+fence+CQE（批覆盖收尾笔）
 URMA_FLAG_SOLO = 0x2D  # 独立单笔：Relax+compOrder+fence+CQE
 _URMA_BATCH_MARGIN = 64  # SQ 空闲余量阈值（WQEBB）——低于即提前封批回收
@@ -177,17 +160,6 @@ URMA_MESH_FLAG_OFF = 4
 # 编译期常量（静态分片红线）；带宽比调优改这两个值。
 URMA_MESH_SHARE_NUM = 53
 URMA_MESH_SHARE_DEN = 346
-
-
-def make_xfer_rb(depth=UB_XFER_DEPTH):
-    """UbMem 字节 staging 环（kernel __call__ 期分配，逐笔 next_write）。
-
-    depth 由调用方按其 UB 预算选（如 prefetch 用深环提高 MTE 在飞量；
-    reduce 的 UB 被 ub_row/ub_acc 大头占据，维持缺省浅环）。
-    """
-    return RingBuffer(
-        MemLoc.UB, dtypes.uint8, make_layout((UB_XFER_CHUNK,)), depth=depth
-    )
 
 
 def make_wqe_rb():
@@ -235,96 +207,6 @@ def spin_u32_ge(ctx, offset, epoch):
         cbd.vec_busy_wait(view[0], v, cmp=cbd.CmpOp.EQ)
         v = dtypes.uint32(cbd.scalar.load_bypass(view.ptr(0)))
     return v
-
-
-@jit
-def ub_write(peer, remote_off, src_addr, nbytes, xfer_rb):
-    """UbMem 两跳写：GM(src)→UB(staging 环)→对端 mapped GM（字节粒度）。
-
-    nbytes 为编译期常量——整块/尾块编译期展开（tile 计数静态）。当前
-    mem_copy 不支持 GM→GM（含远端 dst），故以 UB 环中转；
-    depth=2 使 MTE2（GM→UB）与 MTE3（UB→远端）流水。数据落地的完成由
-    调用方 fence（``_ub_fence``）或末笔 flag 写（``ub_flag_write``）收敛。
-    """
-    mapped = dtypes.uint64(peer.get_mapped_addr(0))
-    if const_expr(nbytes <= UB_XFER_CHUNK):
-        stage = xfer_rb.next_write()
-        cbd.mem_copy(
-            tile_slice(stage, (nbytes,), (0,)), _gm_view(src_addr, nbytes, dtypes.uint8)
-        )
-        cbd.mem_copy(
-            _gm_view(mapped + dtypes.uint64(remote_off), nbytes, dtypes.uint8),
-            tile_slice(stage, (nbytes,), (0,)),
-        )
-    else:
-        full = int(nbytes) // UB_XFER_CHUNK
-        tail = int(nbytes) % UB_XFER_CHUNK
-        # 运行时循环：IR 恒为一个 loop body（RingBuffer 游标与地址均为
-        # 运行期值；小行/大行统一走此路径，避免按块展开导致 IR 随行宽爆炸）。
-        for c in cbd.range(full):
-            stage = xfer_rb.next_write()
-            off = c * dtypes.int64(UB_XFER_CHUNK)
-            cbd.mem_copy(
-                tile_slice(stage, (UB_XFER_CHUNK,), (0,)),
-                _gm_view(src_addr + dtypes.uint64(off), UB_XFER_CHUNK, dtypes.uint8),
-            )
-            cbd.mem_copy(
-                _gm_view(
-                    mapped + dtypes.uint64(remote_off) + dtypes.uint64(off),
-                    UB_XFER_CHUNK,
-                    dtypes.uint8,
-                ),
-                tile_slice(stage, (UB_XFER_CHUNK,), (0,)),
-            )
-        if const_expr(tail > 0):
-            stage = xfer_rb.next_write()
-            off = full * UB_XFER_CHUNK
-            cbd.mem_copy(
-                tile_slice(stage, (tail,), (0,)),
-                _gm_view(src_addr + dtypes.uint64(off), tail, dtypes.uint8),
-            )
-            cbd.mem_copy(
-                _gm_view(
-                    mapped + dtypes.uint64(remote_off) + dtypes.uint64(off),
-                    tail,
-                    dtypes.uint8,
-                ),
-                tile_slice(stage, (tail,), (0,)),
-            )
-
-
-@jit
-def _ub_fence():
-    """管同步 + 数据栅栏（MTE 写落地收敛——flag 写前/flush 用）。"""
-    cbd.vec_pipe_barrier(cbd.PIPE.ALL)
-    cbd.scalar.data_barrier()
-
-
-@jit
-def ub_flag_write_snapshot(peer, slot_off, epoch_ub):
-    """4B epoch 快照写对端槽——值取 kernel 起始的一次性 UB 快照。
-
-    与 ``ub_flag_write`` 同通道保序（首尾 fence + MTE3 数据通道：flag
-    落地即此前全部行已到对端）。快照源保证同一 kernel 内的自旋阈值、
-    本地完成标志与远端写值始终同代。
-    """
-    mapped = dtypes.uint64(peer.get_mapped_addr(0))
-    _ub_fence()
-    cbd.mem_copy(_gm_view(mapped + dtypes.uint64(slot_off), 1, dtypes.uint32), epoch_ub)
-    _ub_fence()
-
-
-@jit
-def ub_flag_write(peer, slot_off, src_addr):
-    """4B epoch 写对端槽——经 MTE3 数据通道（与数据写同 pipe 保序）。"""
-    mapped = dtypes.uint64(peer.get_mapped_addr(0))
-    _ub_fence()
-    # 值经 GM 源（epoch 张量视图）→ UB → MTE3 写对端——全程数据通道，
-    # 免 UB 标量运行期赋值（@jit 不支持动态标量写 UB 元素）
-    ub_flag = Buffer(MemLoc.UB, dtypes.uint32, make_layout((1,)))
-    cbd.mem_copy(ub_flag, _gm_view(src_addr, 1, dtypes.uint32))
-    cbd.mem_copy(_gm_view(mapped + dtypes.uint64(slot_off), 1, dtypes.uint32), ub_flag)
-    _ub_fence()
 
 
 @jit
@@ -408,10 +290,11 @@ def urma_fill_write(
     """Fill one single-SGE Write WQE into UB; no GM write, no cursor update.
 
     Word layout: w0 = flag<<16 | tokenEn<<28 | rmtJettyType(01)<<29 |
-    owner<<31 | opcode(3)<<40（sqeBbIdx 置 0）；w1-w4 取 pack_table；
-    w5 = rmt_base + remote_off（对端注册区偏移语义）；w6 = SGE.len；
-    w7 = SGE.va = 本地源绝对地址。返回 head + SQE_BB（单 SGE = 1 BB）；
-    提交须以本笔槽位序号（本函数的 head 入参，非返回值）调 ``urma_submit``。
+    owner<<31 | opcode(3)<<40 (sqeBbIdx set to 0); w1-w4 from pack_table;
+    w5 = rmt_base + remote_off (peer registered-region offset semantics);
+    w6 = SGE.len; w7 = SGE.va = local source absolute address. Returns head + SQE_BB
+    (single SGE = 1 BB); submission must use this slot's index (this function's head
+    input, not the return value) to call ``urma_submit``.
     """
     _sq_base, sq_depth, _bb_bytes, _head_t, _jetty = jq
     row = dtypes.int64(peer_rank)
@@ -445,11 +328,13 @@ def urma_read_fill(
 ):
     """Fill one single-SGE Read WQE into UB; no GM write, no cursor update.
 
-    与 ``urma_fill_write`` 同 word 布局、opcode 6、方向镜像：w5 为远端源
-    （``absolute`` 为真时取绝对地址，否则 pack_table 的 rmt_base + 偏移）；
-    w6 = SGE.len；w7 = SGE.va = 本地目的绝对地址（须落在本地注册段）。
-    ``flag`` 取 INNER/FINAL 为批内非末/批末形态、SOLO 为独立单笔形态。
-    返回 head + SQE_BB。
+    Same word layout as ``urma_fill_write``, opcode 6, mirrored direction: w5 is the
+    remote source (when ``absolute`` is true, the absolute address, otherwise
+    pack_table's rmt_base + offset); w6 = SGE.len; w7 = SGE.va = local destination
+    absolute address (must land in the local registered segment).
+    ``flag`` takes INNER/FINAL for non-final/batch-final forms, SOLO for the
+    standalone single-write form.
+    Returns head + SQE_BB.
     """
     _sq_base, sq_depth, _bb_bytes, _head_t, _jetty = jq
     row = dtypes.int64(peer_rank)
@@ -475,10 +360,12 @@ def urma_read_fill(
 def urma_submit(jq, wqe_ub, head):
     """Copy one staged WQE from UB into its SQ slot (single burst copy).
 
-    槽位 = sq_base + (head % sq_depth) * bb_bytes；拷贝取暂存槽前
-    ``SQE_U64_WORDS`` word（12 word 槽的读/写路径只用前 8）。SQ 槽覆写
-    旧行即弃——store 侧不分配策略（UB→GM 仅支持 0/1/2/4，NOTALLOC_CI=6
-    为 load 侧专用）。单 WQE 64B ≤ BB 粒度，天然不跨环尾。
+    Slot = sq_base + (head % sq_depth) * bb_bytes; the copy takes the first
+    ``SQE_U64_WORDS`` words of the staging slot (the read/write path of a 12-word
+    slot only uses the first 8). Overwriting an old row in the SQ slot is simply
+    discarded -- store side has no allocation policy (UB->GM only supports
+    0/1/2/4, NOTALLOC_CI=6 is load-side only). A single WQE 64B <= BB granularity,
+    naturally never crosses the ring tail.
     """
     sq_base, sq_depth, bb_bytes, _head_t, _jetty = jq
     slot = sq_base + (head % sq_depth) * bb_bytes
@@ -493,8 +380,9 @@ def urma_submit(jq, wqe_ub, head):
 def urma_cover_nop(jq, wqe_ub, head):
     """Append and submit a one-BB NOP WQE carrying the FINAL flag set.
 
-    无自然收尾笔的批以 NOP 盖帽：其 Strong+fence+CQE 头使一个完成项覆盖
-    批内全部前序 Relax WQE。返回 head + SQE_BB。
+    A batch with no natural closing write is capped with a NOP: its
+    Strong+fence+CQE header lets one completion cover all preceding Relax WQEs in
+    the batch. Returns head + SQE_BB.
     """
     _sq_base, sq_depth, _bb_bytes, _head_t, _jetty = jq
     owner = dtypes.uint64(1) - ((head // sq_depth) & dtypes.uint64(1))
@@ -511,9 +399,10 @@ def urma_cover_nop(jq, wqe_ub, head):
 def urma_drain_cover(jq, covered_head, cq_tail, sq_tail):
     """Reclaim one covered batch: poll its single CQE, then jump sq_tail to the batch end.
 
-    批末 FINAL WQE 是批内唯一 CQE 产生者（Strong 不超越前面 Relax +
-    compOrder 保 CQE 序）——追平该 CQE 后 SQ 回收游标直接覆盖为
-    covered_head（批末 head），不走逐 SQE 步进口径。
+    The batch-final FINAL WQE is the only CQE producer in the batch (Strong does
+    not overtake preceding Relax + compOrder preserves CQE order) -- once that CQE
+    is caught up to, the SQ reclaim cursor is set directly to covered_head (the
+    batch-final head), not stepped in per-SQE.
     """
     _sq_base, _sq_depth, _bb_bytes, _head_t, jetty = jq
     cq_tail, _sq_tail = urma_drain(jetty, 1, cq_tail, sq_tail)
@@ -526,9 +415,9 @@ def urma_drain_cover(jq, covered_head, cq_tail, sq_tail):
 def urma_ensure_space(jq, wqe_rb, head, cq_tail, sq_tail):
     """Close and reclaim the open batch when free SQ space runs low.
 
-    在飞 WQEBB（head - sq_tail）使空闲槽低于 ``_URMA_BATCH_MARGIN`` 时，
-    提前封批：NOP 盖帽 + flush + 批口径 drain。返回
-    (head, cq_tail, sq_tail)。
+    When in-flight WQEBB (head - sq_tail) makes free slots fall below
+    ``_URMA_BATCH_MARGIN``, close the batch early: NOP cap + flush + batch-form
+    drain. Returns (head, cq_tail, sq_tail).
     """
     _sq_base, sq_depth, _bb_bytes, _head_t, jetty = jq
     if (head - sq_tail) >= (sq_depth - dtypes.uint64(_URMA_BATCH_MARGIN)):
@@ -555,15 +444,17 @@ def urma_fill_write_row(
 ):
     """Fill and submit one row, slicing in-row under the single-write cap.
 
-    组行宽 ``nbytes`` 超单笔写上限 ``limit`` 时按 ``limit`` 行内切片（片数
-    为编译期常量展开）：第 i 片 rmtAddr = remote_off + i*limit（对端注册区
-    偏移域）、SGE.va = src_addr + i*limit（本端绝对地址域）、尾片长
-    ``nbytes - (N-1)*limit``。每片走 fill + submit + DOORBELL_EVERY 档
-    doorbell + ensure_space 的批协议序列（片数计入 batched）。全部
-    INNER——批末 FINAL 盖帽的 Strong 语义天然覆盖全部前序 Relax WQE，
-    无位点/完成项要求。``nbytes`` 不超 ``limit`` 时展开为单笔，WQE 流与
-    逐笔 fill+submit+doorbell+ensure_space 序列逐字节一致。返回
-    (head, cq_tail, sq_tail, batched)。
+    When a group row width ``nbytes`` exceeds the single-write cap ``limit``, slice
+    in-row by ``limit`` (slice count unrolled as a compile-time constant): slice i
+    has rmtAddr = remote_off + i*limit (peer registered-region offset domain),
+    SGE.va = src_addr + i*limit (local absolute-address domain), tail slice length
+    ``nbytes - (N-1)*limit``. Each slice goes through the batch-protocol sequence of
+    fill + submit + DOORBELL_EVERY-threshold doorbell + ensure_space (slice count
+    counted into batched). All INNER -- the batch-final FINAL cap's Strong semantics
+    naturally cover all preceding Relax WQEs, with no slot/completion requirements.
+    When ``nbytes`` does not exceed ``limit``, it unrolls to a single write, and the
+    WQE stream is byte-for-byte identical to the per-slice fill+submit+doorbell+
+    ensure_space sequence. Returns (head, cq_tail, sq_tail, batched).
     """
     slices = (nbytes + limit - 1) // limit
     tail = nbytes - (slices - 1) * limit
@@ -638,22 +529,6 @@ def urma_cursors(jetty):
     return cq_tail, sq_tail
 
 
-@jit
-def connection_from_address(addr):
-    """构造 UbMem 连接借用视图（kernel 侧从 ctx.connection 取地址后解析）。"""
-    return comm.UbMemConnection.from_address(addr)
-
-
-@jit
-def xfer_open(ctx, peer_idx):
-    """解析 peer 传输句柄（ctx.connection 上 get_peer(peer_idx)）。
-
-    返回 peer handle（``peer.get_mapped_addr`` 直接寻址对端 workspace）。
-    """
-    conn = comm.UbMemConnection.from_address(dtypes.uint64(ctx.connection))
-    return conn.get_peer(peer_idx)
-
-
 def make_urma_pack_table():
     """(MAX_R, 5) u64 UB 表：每 peer 的 Write SQE 不变字（热路径查表）。
 
@@ -670,7 +545,7 @@ def urma_pack_peers(ctx, pack_table, rank_size: Constexpr[int]):
     """全 peer SQE 不变字一次进 UB（kernel 序；热路径免逐字段 getter）。
 
     共享单连接形态（ctx.urmaConnection 非 0）：peer 紧凑序 = 全组升序
-    去自身（与 comm_barrier_all 同式），表按原始 rank 索引。
+    去自身，表按原始 rank 索引。
     """
     conn = comm.UrmaConnection.from_address(dtypes.uint64(ctx.urmaConnection))
     my_rank = dtypes.uint64(ctx.rankId)
@@ -968,69 +843,6 @@ def urma_pair_head_writeback(ctx, ub_pair_head, rank_size: Constexpr[int]):
 
 
 # ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
-@jit
-def comm_barrier_all(
-    ctx,
-    rank_size: Constexpr[int],
-    flags_off,
-    gm_epoch,
-    epoch,
-):
-    """向全部 peer 直推本轮 epoch flag 并自旋收齐（多 block 并行对称）。
-
-    flags 区：workspace 相对偏移 flags_off 起的 (MAX_R,) int32 槽（旧
-    BAR_FLAGS_OFF 布局同款，flag 槽按 sender rank 索引）；flag 数据取
-    gm_epoch（[1] int32 张量，host 侧按 epoch 填好）。
-
-    每个 block 以 block_id 起步、num_blocks 为步长分管一部分 peer
-    （对称分布——多 block 并行写 + 并行收）。epoch 先经 MTE2 入 UB 一份
-    （窄化 MTE2 管栅栏保证读源就绪），逐 peer flag 写复用该 UB 副本
-    （batched mem_copy，MTE3 单管批量发射——替代逐 peer ub_flag_write 的
-    首尾全管栅栏）；写侧以 MTE3 管栅栏 + data_barrier 收敛后进入自旋。
-    返回即：本轮全部 flag 已落地对端且全部对端 flag 已收齐——头部屏障
-    语义（对端 kernel 启动即其流序在前的 host 写入已完成）。
-    """
-    my_rank_u64 = dtypes.uint64(ctx.rankId)
-    src_addr = tensor_address(gm_epoch)
-    ub_epoch = Buffer(MemLoc.UB, dtypes.uint32, make_layout((1,)))
-    block_id = get_block_idx()
-    num_blocks = get_block_num()
-
-    cbd.vec_pipe_barrier(cbd.PIPE.MTE2)
-    cbd.mem_copy(ub_epoch, _gm_view(src_addr, 1, dtypes.uint32))
-    for p in cbd.range(
-        dtypes.int64(block_id), dtypes.int64(rank_size), dtypes.int64(num_blocks)
-    ):
-        if dtypes.uint64(p) != my_rank_u64:
-            peer_idx = dtypes.uint32(dtypes.uint64(p))
-            if dtypes.uint64(p) > my_rank_u64:
-                peer_idx = peer_idx - dtypes.uint32(1)
-            peer = xfer_open(ctx, peer_idx)
-            mapped = dtypes.uint64(peer.get_mapped_addr(0))
-            cbd.mem_copy(
-                _gm_view(
-                    mapped + dtypes.uint64(flags_off) + my_rank_u64 * dtypes.uint64(4),
-                    1,
-                    dtypes.uint32,
-                ),
-                ub_epoch,
-            )
-    cbd.vec_pipe_barrier(cbd.PIPE.MTE3)
-    cbd.scalar.data_barrier()
-
-    for p in cbd.range(
-        dtypes.int64(block_id), dtypes.int64(rank_size), dtypes.int64(num_blocks)
-    ):
-        if dtypes.uint64(p) != my_rank_u64:
-            spin_u32_ge(
-                ctx,
-                dtypes.uint64(flags_off) + dtypes.uint64(p) * dtypes.uint64(4),
-                epoch,
-            )
-
-
-# ---------------------------------------------------------------------------
 # Host 控制面：建连（layer 选择 + 校验 + 上下文字节）
 # ---------------------------------------------------------------------------
 _CONNECT_LOCK = threading.Lock()
@@ -1112,8 +924,9 @@ def _topo_surface(domain):
     if hasattr(domain, "get_peer_protocols"):
         return _TopoPeerProto(domain)
     raise comm.CommError(
-        "通信域无可用拓扑查询面（get_protocols/get_peer_protocols）："
-        "native 与 Python handle 均缺失",
+        "communication domain has no available topology query surface "
+        "(get_protocols/get_peer_protocols): both native and Python handle "
+        "are missing",
     )
 
 
@@ -1136,7 +949,7 @@ def _full_coverage_layers(domain, peers, proto_enum):
     surface = _topo_surface(domain)
     layers = domain.get_layers()
     if not layers:
-        raise ValueError("通信域无可用网络层级")
+        raise ValueError("communication domain has no available network layer")
     proto = _proto_value(proto_enum)
     ordered = sorted(peers)
     return [
@@ -1149,17 +962,11 @@ def _full_coverage_layers(domain, peers, proto_enum):
     ]
 
 
-def _full_coverage_layer(domain, peers, proto_enum):
-    """全部 peer 均可达目标协议的最低 layer（不存在则 None）。"""
-    layers = _full_coverage_layers(domain, peers, proto_enum)
-    return layers[0] if layers else None
-
-
 def _full_coverage_layers_urma(domain, peers):
     """全部 peer 均 UB_CTP 可达的全部 layer（升序；共享建连的候选层集）。
 
     URMA 共享单连接的层选择：单层全覆盖时一条连接承载全部 peers，
-    kernel 侧 peer 紧凑序 = 全组升序去自身（与 UbMem 单连接同款契约）。
+    kernel 侧 peer 紧凑序 = 全组升序去自身。
     """
     return _full_coverage_layers(domain, peers, comm.UrmaProtocol.UB_CTP)
 
@@ -1175,7 +982,7 @@ def _group_peers_by_layer(domain, peers, proto_enum):
     surface = _topo_surface(domain)
     layers = domain.get_layers()
     if not layers:
-        raise ValueError("通信域无可用网络层级")
+        raise ValueError("communication domain has no available network layer")
     proto = _proto_value(proto_enum)
     groups = {}
     for p in sorted(peers):
@@ -1190,108 +997,6 @@ def _group_peers_by_layer(domain, peers, proto_enum):
     return groups
 
 
-def _connect_moonep_ubmem(group_name, rank, rank_size, workspace, tag="moonep"):
-    """注册 workspace 并建立单层全覆盖 UbMem 连接。
-
-    - workspace：torch uint8 NPU 张量（调用方持有；对称布局约定——全组
-      以相同公式各自分配，区域偏移一致）。
-    - UbMem（映射内存）：优先选全部 peer 均可达的最低层，以单连接承载
-      全部 peers（kernel 紧凑序契约）；不存在全覆盖层时，部分可达或
-      跨层多组直接拒绝（多层混合形态留二期）。
-    - 通信域分离不变量自然消解：workspace 为本 rank 私有注册内存。
-    """
-
-    ws_addr = int(workspace.data_ptr())
-    if not isinstance(workspace, torch.Tensor) or workspace.dtype != torch.uint8:
-        raise TypeError("workspace 须为 uint8 NPU 张量（布局公式以字节计）")
-    ws_bytes = int(workspace.numel())
-    if ws_addr <= 0 or ws_bytes <= 0:
-        raise ValueError("workspace 须为有效 NPU 张量")
-    if rank_size < 2:
-        raise ValueError("rank_size >= 2 才需要建连（单 rank 无通信）")
-    domain = comm.get_comm_by_name(group_name)
-    if domain.get_rank_size() != rank_size:
-        raise ValueError(f"通信域 rank size {domain.get_rank_size()} != {rank_size}")
-    peers = [r for r in range(rank_size) if r != rank]
-    memories = [comm.MemoryDesc(ws_addr, ws_bytes)]
-    global _TAG_SEQ
-    connection = None  # 建连真源（None = 尚未连通）
-    with _CONNECT_LOCK:
-        # tag 追加进程级序号：同通信域多 context（测试池化等）防重名——
-        # 全 rank 以同序构造（集体纪律）⇒ 序号一致
-        unique_tag = f"{tag}-{_TAG_SEQ}"
-        # —— 直连建链：优先「单层全覆盖」——kernel 紧凑序换算假设单条
-        #     连接承载全部 peers。16 卡 UB 拓扑（layer 0 仅同 8 卡组可达、
-        #     layer 1 全覆盖）由此选 layer 1 单连接，而非被逐 peer 贪心
-        #     拆成两组误拒。≤8 卡仍选 layer 0（见 _full_coverage_layer）。
-        coverage_layer = _full_coverage_layer(domain, peers, comm.UbMemProtocol.UB_MEM)
-        if coverage_layer is not None:
-            connection = domain.connect(
-                peers=peers,
-                layer=coverage_layer,
-                transport=comm.UbMem(),
-                memories=memories,
-                tag=unique_tag,
-            )
-            _register_connection(connection)
-        else:
-            # —— 无全覆盖层：逐 peer 分组诊断（同层全互联聚单组；跨层级/
-            #     supernode 异构多组当前不支持——单连接 ctx 结构 + kernel
-            #     侧 blk↔紧凑序换算假设连接承载全部 peers），直接拒绝。
-            ub_groups = _group_peers_by_layer(domain, peers, comm.UbMemProtocol.UB_MEM)
-            fallback = ub_groups.pop(None, [])
-            if fallback:
-                missing = sorted(fallback)
-                raise comm.CommError(
-                    f"UbMem 不可达 {len(fallback)}/{len(peers)} peers"
-                    f"（不可达：{missing}）——部分可达/多层分组形态当前不支持"
-                )
-            if len(ub_groups) == 1:
-                layer, plist = next(iter(ub_groups.items()))
-                if len(plist) < len(peers):
-                    # 部分可达：kernel 紧凑序换算假设全 peers——直接拒绝
-                    raise comm.CommError(
-                        f"UbMem 组仅覆盖 {len(plist)}/{len(peers)} peers"
-                        "——部分可达形态当前不支持",
-                    )
-                connection = domain.connect(
-                    peers=plist,
-                    layer=layer,
-                    transport=comm.UbMem(),
-                    memories=memories,
-                    tag=unique_tag,
-                )
-                _register_connection(connection)
-            elif len(ub_groups) > 1:
-                # 多层 UbMem 且无全覆盖层：单连接 ctx 结构不支持多组
-                raise comm.CommError(
-                    f"UbMem 分层多组（{len(ub_groups)} 组，且无单层全覆盖）"
-                )
-            else:
-                # 拓扑查询全空（协议查询可能返回空列表）——直接 UbMem 试连
-                # layer 0：单层全互联形态下连接本身可行（探针观察：查询面空
-                # ≠ 传输不可用）；失败即报错（无回退）
-                try:
-                    connection = domain.connect(
-                        peers=peers,
-                        layer=0,
-                        transport=comm.UbMem(),
-                        memories=memories,
-                        tag=unique_tag,
-                    )
-                    _register_connection(connection)
-                except comm.CommError:
-                    pass  # 试连失败——落到下方统一报错
-        _TAG_SEQ += 1
-        if connection is None:
-            raise comm.CommError(
-                "无法建立 UbMem 通信连接——检查 CANN 环境与拓扑"
-                "（native 查询面全空且 layer-0 试连失败）",
-            )
-    ctx_tensor = marshal_ctx(rank, rank_size, connection, ws_addr)
-    return connection, ctx_tensor
-
-
 def check_urma_block_limit(blocks, what):
     """校验算子启动 block 数不超过共享 URMA 连接的 jetty 数。
 
@@ -1299,14 +1004,14 @@ def check_urma_block_limit(blocks, what):
     独占 get_jetty(i)——block 数越界即取到未分配 jetty。URMA 形态
     （comm_model="URMA"）下的算子 launch 处调用：plan 的 token_blocks、
     prefetch 的 push blocks、reduce 的归并 blocks（环境变量或显式
-    block_limit 覆盖核数上界的形态）。返回校验后的
-    block 数。
+    block_limit 覆盖核数上界的形态）。返回校验后的 block 数。
     """
     blocks = int(blocks)
     if blocks > _URMA_MAX_BLOCKS:
         raise ValueError(
-            f"{what} 启动 block 数 {blocks} 超过共享 URMA 连接 jetty 上限 "
-            f"{_URMA_MAX_BLOCKS}（block i 独占 jetty i）"
+            f"{what} launch block count {blocks} exceeds the shared URMA "
+            f"connection jetty limit {_URMA_MAX_BLOCKS} (block i exclusively "
+            f"owns jetty i)"
         )
     return blocks
 
@@ -1362,9 +1067,9 @@ def _connect_urma_shared(domain, rank, peers, memories, unique_tag):
     unreachable = groups.pop(None, [])
     detail = ""
     if layer_failures:
-        detail = "；全覆盖层建连失败：" + "；".join(layer_failures)
+        detail = "; full-coverage-layer connection failure: " + ";".join(layer_failures)
     if unreachable:
-        raise comm.CommError(f"URMA 不可达 peers: {sorted(unreachable)}{detail}")
+        raise comm.CommError(f"URMA unreachable peers: {sorted(unreachable)}{detail}")
     connections = []
     addresses = [0] * MAX_R
     for layer in sorted(groups):
@@ -1424,8 +1129,9 @@ def _connect_urma_mesh_table(domain, rank, peers, memories, unique_tag, exclude_
     layers = [layer for layer in domain.get_layers() if layer != exclude_layer]
     if not layers:
         raise comm.CommError(
-            f"mesh 双平面无可用层（通信域层 {domain.get_layers()} 均被共享"
-            f"平面层 {exclude_layer} 占用）"
+            f"mesh dual plane has no available layer (communication-domain layers "
+            f"{domain.get_layers()} are all occupied by the shared-plane layer "
+            f"{exclude_layer})"
         )
     proto = _proto_value(comm.UrmaProtocol.UB_CTP)
     connections = []
@@ -1472,44 +1178,35 @@ def _connect_urma_mesh_table(domain, rank, peers, memories, unique_tag, exclude_
             except Exception:  # noqa: BLE001
                 pass
         raise comm.CommError(
-            f"mesh 双平面建连失败 peers: {sorted(failures)}"
-            f"（无异于共享层 {exclude_layer} 的可建层）"
+            f"mesh dual-plane connection failure peers: {sorted(failures)} "
+            f"(no buildable layer different from the shared layer {exclude_layer})"
         )
     table = torch.tensor(addresses, dtype=torch.int64).npu()
     return connections, table
 
 
 def connect_moonep_comm(
-    group_name, rank, rank_size, workspace, tag="moonep", comm_model=TRANSPORT_UBMEM
+    group_name, rank, rank_size, workspace, tag="moonep", comm_model=TRANSPORT_URMA
 ):
-    """注册 workspace 并按通信模型建连（URMA 与 UbMem 不共存）。
+    """注册 workspace 并按通信模型建 URMA 连接。
 
-    ``comm_model="UBMEM"``：注册 workspace 为映射内存并建单层全覆盖
-    UbMem 连接（``ctx.connection`` 承载全部跨 rank 读写——内存语义
-    形态）。``comm_model="URMA"`` / ``"URMA_PAIR"`` 只建 URMA 连接，
-    **不建 UbMem 通路**（``ctx.connection`` 恒 0，控制面 flag/屏障与本
-    体数据同走 URMA Write）：``"URMA"`` 为共享单连接多 jetty 批形态
-    （jetty_count 连接期固定，kernel block i 独占 get_jetty(i)，地址进
-    ctx.urmaConnection）。共享（clos/L1）建连失败时自动回退 per-pair
-    mesh 建连（调用方无感；comm_model 语义不变，实际传输形态转
-    URMA_PAIR，经 ``MoonepContext.effective_comm_model`` 对算子可见）；
+    ``comm_model="URMA"``：共享单连接多 jetty 批形态（jetty_count 连接期
+    固定，kernel block i 独占 get_jetty(i)，地址进 ctx.urmaConnection）。
+    共享（clos/L1）建连失败时自动回退 per-pair mesh 建连（调用方无感；
+    comm_model 语义不变，实际传输形态转 URMA_PAIR，经
+    ``MoonepContext.effective_comm_model`` 对算子可见）；
     ``"URMA_PAIR"`` 直接建 per-pair mesh 表、不尝试共享建连（内部
     形态——建链层支持值，公开构造缺省不收）。
 
     返回 ``(connection, ctx_tensor, urma_connections, connection_table,
-    mesh_connections, mesh_table)``：URMA 形态 connection 恒 None；
+    mesh_connections, mesh_table)``：connection 恒 None；
     URMA_PAIR（含共享失败自动回退）时 mesh_connections 为 per-pair 连接列表、
-    mesh_table 为连接地址表（原始 rank 序）；其余形态为空表/None。
+    mesh_table 为连接地址表（原始 rank 序）；其余为空表/None。
     """
     global _TAG_SEQ
     comm_model = str(comm_model).strip().upper()
-    if comm_model not in (TRANSPORT_UBMEM, TRANSPORT_URMA, TRANSPORT_URMA_PAIR):
-        raise ValueError(f"comm_model 仅支持 UBMEM/URMA/URMA_PAIR，实得 {comm_model}")
-    if comm_model == TRANSPORT_UBMEM:
-        connection, _ubmem_ctx = _connect_moonep_ubmem(
-            group_name, rank, rank_size, workspace, tag=tag
-        )
-        return connection, _ubmem_ctx, [], None, [], None
+    if comm_model not in (TRANSPORT_URMA, TRANSPORT_URMA_PAIR):
+        raise ValueError(f"comm_model only supports URMA/URMA_PAIR, got {comm_model}")
     ws_addr = int(workspace.data_ptr())
     memories = [comm.MemoryDesc(ws_addr, int(workspace.numel()))]
     domain = comm.get_comm_by_name(group_name)
@@ -1538,9 +1235,10 @@ def connect_moonep_comm(
                 # 算子派发自动走 per-pair 分支）。per-pair 建连自身的
                 # 失败（peer 不可达等）由其报错原样上抛，不静默吞错。
                 warnings.warn(
-                    f"URMA 共享建连失败（{exc}）——回退 per-pair mesh 建连"
-                    "（comm_model='URMA' 语义不变，传输形态经连接表自适应"
-                    "为 URMA_PAIR）",
+                    f"URMA shared connection setup failed ({exc}) -- falling back to "
+                    f"per-pair mesh connection setup (comm_model='URMA' semantics "
+                    f"unchanged, transport form adaptively becomes URMA_PAIR via the "
+                    f"connection table)",
                     RuntimeWarning,
                     stacklevel=2,
                 )

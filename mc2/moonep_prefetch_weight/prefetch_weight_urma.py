@@ -10,8 +10,7 @@
 """prefetch_weight 的 URMA 推送 kernel（comm_model="URMA" / "URMA_PAIR"）。
 
 单一 ``_MoonepPrefetchPushKernel`` 以 ``pair_form`` 编译期形态位分流
-（``@kernel`` 元类不支持子类化——与 ``prefetch_weight_ubmem.py`` 各持
-独立 kernel 副本）：
+（``@kernel`` 元类不支持子类化——各传输形态各持独立 kernel 副本）：
 
 - ``URMA``（共享单连接多 jetty 批路径，pair_form=False）：block i 独占
   共享连接 jetty i，head/游标跨 peer 累积、kernel 尾写回；加权分区
@@ -53,14 +52,14 @@ from cannbotdsl.ops.reg import (
     vstore,
 )
 from cannbotdsl.ops.sync import PIPE, vec_sync_notify, vec_sync_wait
-from cannbotdsl.tensor import tile_slice
+from cannbotdsl.tensor import make_tiler, tile_slice
 from cannbotdsl.types.datastruct import StructRef
 from moonep_context import (
     HEAP_BASE,
-    group_row_offsets,
+    ROWS_PER_EXPERT,
     prefetch_weight_off,
 )
-from moonep_layout import NOTIFY_STRIDE, PREFETCH_SLICE_FLAGS_OFF
+from moonep_layout import NOTIFY_STRIDE, PREFETCH_BLOCK_FLAGS_OFF
 from moonep_comm import (
     URMA_FLAG_FINAL,
     URMA_MAX_WRITE_BYTES,
@@ -81,9 +80,10 @@ from moonep_comm import (
     urma_pack_peers,
     urma_submit,
 )
-from prefetch_weight import (
+from moonep_prefetch_weight import (
     _ASSIGN_COLS,
     _MAX_GROUPS,
+    _MAX_EPN,
     _dsl_dtype,
     make_ub_epoch,
     make_ub_scan,
@@ -103,15 +103,16 @@ _BITS_PER_BYTE = 8
 class _MoonepPrefetchPushKernel:
     """按组推送：窗口是一维 uint8 workspace 视图，每组以“本组一行”为瓦片。
 
-    控制面在算子内：rank 取自 ``MoonepCommCtx``，组起始行号由编译期
-    ``sizes`` 计算，收尾（对端回执自旋）内联在推送 kernel 里。单一入口
-    固定 6 个张量槽（3 权重 + 3 scale），``ngroups``（权重组数 + scale 组
-    数，2..6）在 trace 阶段裁剪实际推送组数；缺组槽由 host 填入重复
-    值、不读取。
+    控制面在算子内：rank 取自 ``MoonepCommCtx``，``epn`` 是运行期 Dim
+    （``gm_etc.shape[1]``，即 experts_to_copy 的专家行数），组起始行号由
+    ``epn`` 与编译期 ``sizes`` 在运行期计算，收尾（对端回执自旋）内联在
+    推送 kernel 里。单一入口固定 6 个张量槽（3 权重 + 3 scale），
+    ``ngroups``（权重组数 + scale 组数，2..6）在 trace 阶段裁剪实际推送
+    组数；缺组槽由 host 填入重复值、不读取。
 
     组宽 ``sizes``（元素数）与逐组要素字节宽 ``elem_bytes``（权重 bf16
-    2B / fp8 1B；scale 恒 1B）均为编译期常量（tile_slice 的瓦片尺寸必须
-    静态）；组基址用“本组一行字节宽”为单位的行号表示。各槽区按
+    2B / fp8 1B；scale 恒 1B）均为编译期常量（hidden dim 运行期不变）；
+    组基址用“本组一行字节宽”为单位的行号表示。各槽区按
     (sizes × elem_bytes) 字节前缀和紧密排布，组宽可以不同（交织型
     W13=2W、down=W；scale 组 Sg 与权重组 Wg 独立）。
 
@@ -134,16 +135,21 @@ class _MoonepPrefetchPushKernel:
         pair_form,
     ):
         self._r = int(rank_size)
-        self._epn = int(epn)
+        self._epn = int(epn)  # 占位；运行期从 gm_etc.shape[1] 重绑
         # 固定 6 槽，缺省槽用末组占位、不推送
         self._sizes = tuple(int(s) for s in sizes)
         self._elem_bytes = tuple(int(b) for b in elem_bytes)
         self._ngroups = int(ngroups)
         # 逐组一行字节数
         self._row_bytes = tuple(s * b for s, b in zip(self._sizes, self._elem_bytes))
-        ngroups = self._ngroups
-        actual = self._row_bytes[:ngroups]
-        self._group_rows = group_row_offsets(self._epn, actual)
+        # 运行期组起始行：grp_base[g] = (grp_num[g] * epn) // row_bytes[g]
+        # （grp_num[g] 为编译期）；host 在发射前校验整除性。
+        nums = []
+        base = 0
+        for g in range(_MAX_GROUPS):
+            nums.append(base)
+            base += self._row_bytes[g] * ROWS_PER_EXPERT
+        self._grp_num = tuple(nums)
         self._nblk = int(nblk)
         self._per_block = int(per_block)
         self._weighted = bool(weighted)
@@ -165,6 +171,11 @@ class _MoonepPrefetchPushKernel:
         ctx: StructRef[MoonepCommCtx],
     ):
         world_size = self._r
+        # epn 是运行期 Dim（gm_etc 为 [rank_size, epn]）；在 push/scan 辅助
+        # 读取 self._epn 前重绑。
+        epn = gm_etc.shape[1]
+        self._epn = epn
+        epn64 = dtypes.int64(epn)
         # 真实组在前、pad 槽在后
         reals = (k0, k1, k2, k3, k4, k5)
         # rank 从 ctx 读，不进编译键。三态类型分流（值同、类型按用途）：
@@ -179,13 +190,14 @@ class _MoonepPrefetchPushKernel:
 
         blk = dtypes.int64(get_block_idx())
         n_rem = dtypes.int64(world_size - 1)
-        ub_etc = make_ub_scan(self._epn)
-        ub_row = make_ub_scan(self._epn)
+        # 按最坏容量分配；_scan_peer 内经动态瓦片视图到运行期 epn。
+        ub_etc = make_ub_scan(_MAX_EPN)
+        ub_row = make_ub_scan(_MAX_EPN)
         if const_expr(self._weighted):
             # 加权分区（共享单连接批形态——host 侧激活条件即共享形态且
             # R>1）：kernel 级一次 open + pack（block i 独占 jetty i），
             # head/游标 kernel 级携带并写回。分派与消费保持在同一
-            # const_expr 分支（赋值不跨分支逃逸）
+            # const_expr 分支（赋值不跨分支逃逸）。
             base5 = blk * dtypes.int64(_ASSIGN_COLS)
             peer_id = dtypes.int64(gm_assign[base5])
             seg_begin = dtypes.int64(gm_assign[base5 + 1])
@@ -319,7 +331,6 @@ class _MoonepPrefetchPushKernel:
         由 Strong 盖帽语义承担），单次 flush + 批口径 drain；接收侧
         ``spin_u32_ge`` 口径不变。返回推进后的 (head, cq_tail,
         sq_tail) 供调用方跨 peer 续用。
-
         """
         epn, ngroups = self._epn, self._ngroups
         row_bytes = self._row_bytes
@@ -339,7 +350,10 @@ class _MoonepPrefetchPushKernel:
                 slot_row = epn64 + i
                 for g in range_constexpr(_MAX_GROUPS):
                     if g < ngroups:
-                        dst = dtypes.int64(self._group_rows[g]) + slot_row
+                        grp_base = (
+                            dtypes.int64(self._grp_num[g]) * epn64
+                        ) // dtypes.int64(row_bytes[g])
+                        dst = grp_base + slot_row
                         remote_off = push_base + dtypes.uint64(dst) * dtypes.uint64(
                             row_bytes[g]
                         )
@@ -423,7 +437,6 @@ class _MoonepPrefetchPushKernel:
         flag（FINAL WQE + 盖帽 drain）并等对端回执。单块独伺 peer 时该链
         自写标志自旋即过，与批形态原口径一致。返回推进后的 (head,
         cq_tail, sq_tail) 供调用方写回。
-
         """
         epn, ngroups = self._epn, self._ngroups
         row_bytes = self._row_bytes
@@ -443,7 +456,10 @@ class _MoonepPrefetchPushKernel:
                 slot_row = epn64 + i
                 for g in range_constexpr(_MAX_GROUPS):
                     if g < ngroups:
-                        dst = dtypes.int64(self._group_rows[g]) + slot_row
+                        grp_base = (
+                            dtypes.int64(self._grp_num[g]) * epn64
+                        ) // dtypes.int64(row_bytes[g])
+                        dst = grp_base + slot_row
                         remote_off = push_base + dtypes.uint64(dst) * dtypes.uint64(
                             row_bytes[g]
                         )
@@ -471,7 +487,7 @@ class _MoonepPrefetchPushKernel:
         cq_tail, sq_tail = urma_drain_cover(jq, head, cq_tail, sq_tail)
         # 本地块完成标志（drain 已证数据落地；标志值为 epoch 快照）
         flag_addr = dtypes.uint64(ctx.localWsAddr) + (
-            dtypes.uint64(PREFETCH_SLICE_FLAGS_OFF)
+            dtypes.uint64(PREFETCH_BLOCK_FLAGS_OFF)
             + dtypes.uint64(blk) * dtypes.uint64(4)
         )
         mem_copy(_gm_view(flag_addr, 1, dtypes.uint32), ub_epoch)
@@ -481,7 +497,7 @@ class _MoonepPrefetchPushKernel:
             ):
                 spin_u32_ge(
                     ctx,
-                    PREFETCH_SLICE_FLAGS_OFF + dtypes.uint64(b) * dtypes.uint64(4),
+                    PREFETCH_BLOCK_FLAGS_OFF + dtypes.uint64(b) * dtypes.uint64(4),
                     epoch,
                 )
             # 对端 per-sender flag（FINAL WQE）+ 盖帽 drain + 等对端回执
@@ -555,7 +571,10 @@ class _MoonepPrefetchPushKernel:
                 slot_row = epn64 + i
                 for g in range_constexpr(_MAX_GROUPS):
                     if g < ngroups:
-                        dst = dtypes.int64(self._group_rows[g]) + slot_row
+                        grp_base = (
+                            dtypes.int64(self._grp_num[g]) * epn64
+                        ) // dtypes.int64(row_bytes[g])
+                        dst = grp_base + slot_row
                         remote_off = push_base + dtypes.uint64(dst) * dtypes.uint64(
                             row_bytes[g]
                         )
@@ -614,9 +633,11 @@ class _MoonepPrefetchPushKernel:
         n_chunks = (dtypes.int64(epn) + vl - 1) // vl
         lo_e = my_rank_i32 * dtypes.int32(epn)  # 本 rank 负责的专家区间 [lo, hi)
         hi_e = lo_e + dtypes.int32(epn)
+        # 对齐使 (1, epn) 瓦片在按容量分配的 UB 缓冲与 GM etc 行上都合法
+        scan_tiler = make_tiler((1, epn), alignment=(1, 1))
         mem_copy(
-            tile_slice(ub_etc, (1, epn), (0, 0)),
-            tile_slice(gm_etc, (1, epn), (peer, 0)),
+            tile_slice(ub_etc, scan_tiler, (0, 0)),
+            tile_slice(gm_etc, scan_tiler, (peer, 0)),
         )
         vec_sync_notify(PIPE.MTE2, PIPE.V, _SCAN_EVENT_ID)
         vec_sync_wait(PIPE.MTE2, PIPE.V, _SCAN_EVENT_ID)
@@ -661,7 +682,7 @@ def _make_urma_push_host(cfg):
     ):
         _MoonepPrefetchPushKernel(
             cfg.rank_size,
-            cfg.epn,
+            1,  # epn 占位；运行期从 gm_etc.shape[1] 重绑
             cfg.sizes,
             cfg.elem_bytes,
             cfg.ngroups,
@@ -687,16 +708,20 @@ def _make_urma_push_host(cfg):
 
 def get_urma_program(cfg):
     """URMA / URMA_PAIR 推送 program 缓存（``_PushConfig`` 键控——锁内
-    原子烘焙；cfg.transport 已含形态键，缓存天然分形态）。"""
+    原子烘焙；cfg.transport 已含形态键，缓存天然分形态）。
+
+    epn 是运行期 Dim，仅 epn 不同的配置共享同一 program。
+    """
     with _URMA_LOCK:
         prog = _URMA_PROGRAMS.get(cfg)
         if prog is not None:
             return prog
+        epn = cannbotdsl.Dim("MOONEP_PUSH_EPN", min=1, max=_MAX_EPN)
         specs = [
-            TensorSpec((cfg.epn, s), _dsl_dtype(b))
+            TensorSpec((epn, s), _dsl_dtype(b))
             for s, b in zip(cfg.sizes, cfg.elem_bytes)
         ]
-        specs.append(TensorSpec((cfg.rank_size, cfg.epn), dtypes.int32))
+        specs.append(TensorSpec((cfg.rank_size, epn), dtypes.int32))
         specs.append(TensorSpec((_ASSIGN_COLS * cfg.nblk,), dtypes.int32))
         specs.append(TensorSpec((1,), dtypes.int32))  # barrier epoch
         specs.append(StructRef[MoonepCommCtx])
