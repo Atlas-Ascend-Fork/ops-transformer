@@ -382,7 +382,8 @@ def _finite_abs_peak(value, dim):
     return torch.where(peak.isfinite(), peak, 0).double()
 
 
-def _kv_projection(x, weight, projected):
+def _preserve_bf16_cube_overflow(x, weight, projected):
+    """Preserve BF16 Cube projection overflow at K=16 FP32 accumulation boundaries."""
     x_low, x_high = x.aminmax()
     w_low, w_high = weight.aminmax()
     x_peak = max(abs(x_low.item()), abs(x_high.item()))
@@ -639,18 +640,17 @@ def golden_mla_prolog(
         cq = _scale(_rms_norm(cq_raw, norm_weight_qa, norm_eps), qr_scale).to(
             torch.bfloat16
         )
-    if action_type == "bm_output_gold":
-        q_projected = (cq @ qb.float().T).reshape(t, n, dn + dr)
+    qb_fp32 = qb.float()
+    if high_precision:
+        q_projected = cq @ qb_fp32.T
     else:
-        q_projected = (
-            (cq.float() @ qb.float().T)
-            .to(torch.bfloat16)
-            .float()
-            .reshape(t, n, dn + dr)
-        )
+        cq_fp32 = cq.float()
+        q_projected = (cq_fp32 @ qb_fp32.T).to(torch.bfloat16).float()
+        q_projected = _preserve_bf16_cube_overflow(cq_fp32, qb_fp32, q_projected)
+    q_projected = q_projected.reshape(t, n, dn + dr)
     q_nope_input, wkb_fp32 = q_projected[..., :dn], wkb.float()
     q_nope = torch.einsum("tnd,ndk->tnk", q_nope_input, wkb_fp32)
-    if not high_precision and qkv_quant_mode in (0, 1):
+    if not high_precision:
         q_nope = _wkb_projection(q_nope_input, wkb_fp32, q_nope)
     q_rope = _rope(q_projected[..., dn:], rope_sin, rope_cos, rope_mode)
     q, descale_q = _dynamic_q(
@@ -664,7 +664,7 @@ def golden_mla_prolog(
         kva_raw = (x.float() @ kva.float().T).to(torch.bfloat16).float()
     kv_projection = kva_raw[:, :_KV_LORA]
     if not high_precision and qkv_quant_mode == 0:
-        kv_projection = _kv_projection(x, kva[:_KV_LORA], kv_projection)
+        kv_projection = _preserve_bf16_cube_overflow(x, kva[:_KV_LORA], kv_projection)
     ckv = _scale(_rms_norm(kv_projection, norm_weight_kva, norm_eps), kvr_scale)
     kr_projection = kva_raw[:, _KV_LORA:]
     if not high_precision:
@@ -1503,7 +1503,7 @@ def compare_outputs(cpu, actual, attrs, outputs, before):
     return report
 
 
-_FROZEN_NUMERIC_AST = "ebbf339f383eeb225f63727f47f7a91d9b0a6d3d57230b80b4c65e067ee44065"
+_FROZEN_NUMERIC_AST = "17bceaa764edc84989ed196c6f8a727fee986e9c6c26243d1652cdc4b97aba70"
 
 
 _FROZEN_NUMERIC_NAMES = (
@@ -1533,7 +1533,7 @@ _FROZEN_NUMERIC_NAMES = (
     "_cache_payload",
     "_kr_projection",
     "_finite_abs_peak",
-    "_kv_projection",
+    "_preserve_bf16_cube_overflow",
     "_wkb_projection",
     "_write_cache",
     "cache_to_logical",

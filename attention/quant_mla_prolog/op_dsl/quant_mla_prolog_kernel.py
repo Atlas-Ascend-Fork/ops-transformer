@@ -4599,7 +4599,7 @@ class _Projection(_ProjectionGeometry):
         weight_input: Tensor,
         descale_activation: Tensor,
         descale_weight: Tensor,
-        projection_fp32: Tensor,
+        _projection_fp32: Tensor,
         q_nope: Tensor,
         wkb: Tensor,
         q: Tensor,
@@ -7073,7 +7073,7 @@ class _QueryPrepare:
             mask = rr.full_mask()
             for row in range(valid_rows):
                 for offset in range(0, self.Dn, VECTOR_FLOAT_ELEMENTS):
-                    __encoded = store_bf16_rounded_zero_layout(
+                    _encoded_nope = store_bf16_rounded_zero_layout(
                         nope_values,
                         row * self.Dn + offset,
                         rr.vload(values, row * width + offset),
@@ -15125,7 +15125,7 @@ class _PrefillMxKernel(_QuantMlaPrologKernel):
                     qa_next,
                     front=front,
                 )
-            cache_norm_weight = self.execute_prepare_cache_norm_weight(
+            kva_norm_weight_for_cache = self.execute_prepare_cache_norm_weight(
                 qa_current,
                 inputs,
                 local_qr,
@@ -15145,7 +15145,7 @@ class _PrefillMxKernel(_QuantMlaPrologKernel):
                     local_s,
                     inputs,
                     group_kv_norm,
-                    cache_norm_weight,
+                    kva_norm_weight_for_cache,
                     kv,
                     group_descale_x,
                     group_rope_sin,
@@ -15163,7 +15163,7 @@ class _PrefillMxKernel(_QuantMlaPrologKernel):
                     group_rope_sin,
                     group_rope_cos,
                     slots,
-                    cache_norm_weight,
+                    kva_norm_weight_for_cache,
                     first,
                     heads,
                     rows,
@@ -15842,7 +15842,7 @@ class _RuntimeGeometryKernel:
         qkv_quant_mode,
         weight_is_nz,
         input_tile_rows,
-        wqb_tile_rows,
+        _wqb_tile_rows,
         absorb_tile_rows,
         token_profile,
         qa_l1_reduction,

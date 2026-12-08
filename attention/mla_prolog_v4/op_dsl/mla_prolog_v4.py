@@ -554,12 +554,12 @@ class NzProjection:
     def project_tile(self, a_gm, weight, out_gm, k_total, n_idx, m_tiles, m_begin=0):
         bm = self.bm
         width = self.width
-        for m_tile in dsl.range(m_begin, m_tiles):
+        for m_idx in dsl.range(m_begin, m_tiles):
             c_view = self.c_l0.next_write()
             for k_idx in dsl.range(0, k_total // self.panel_k):
                 mem_copy(
                     self.a_l1.next_write(),
-                    tile_slice(a_gm, (bm, self.panel_k), (m_tile, k_idx)),
+                    tile_slice(a_gm, (bm, self.panel_k), (m_idx, k_idx)),
                     options=copy_options(l2_cache_ctl=self.l2_hint),
                 )
                 self.copy_weight(
@@ -587,7 +587,7 @@ class NzProjection:
                         init=k_idx == 0 and inner == 0,
                     )
             mem_copy(
-                tile_slice(out_gm, (bm, width), (m_tile, n_idx)), self.c_l0.next_read()
+                tile_slice(out_gm, (bm, width), (m_idx, n_idx)), self.c_l0.next_read()
             )
 
     @jit
@@ -1342,9 +1342,9 @@ def write_cache_row_fp8(cache, cache_index, payload_read, token, kvr, cache_mode
     if cache_mode == 0:
         slot = cache_index[token]
         if slot >= 0:
-            cache_2d = cache_row_view(cache, slot // cache.shape[1])
+            cache_page = cache_row_view(cache, slot // cache.shape[1])
             mem_copy(
-                tile_slice(cache_2d, row_tiler, (slot % cache.shape[1], 0)), byte_view
+                tile_slice(cache_page, row_tiler, (slot % cache.shape[1], 0)), byte_view
             )
     else:
         write_row_panz_quantized(cache, cache_index, payload_read, token)
@@ -1543,12 +1543,12 @@ class QaRmsNorm:
         gamma_tiler = make_tiler((1, q_lora), alignment=(1, VECTOR_SEG))
         inv_q_lora = 1.0 / dtypes.float32(q_lora)
         mem_copy(self.gamma.next_write(), tile_slice(gamma_gm, gamma_tiler, (0, 0)))
-        gamma_read = self.gamma.next_read()
+        norm_weight = self.gamma.next_read()
         for token in dsl.range(start, rows, stride):
             row_read = self.row.read(ws_raw, q_lora, token)
             self.compute_root(row_read, q_lora, norm_eps, inv_q_lora)
             out_write = self.out_bf16.next_write()
-            self.normalize_bf16_row(row_read, gamma_read, out_write, q_lora, qr_scale)
+            self.normalize_bf16_row(row_read, norm_weight, out_write, q_lora, qr_scale)
             mem_copy(
                 tile_slice(out_gm, row_tiler, (token, 0)),
                 from_tensor(self.out_bf16.next_read(), layout=make_layout((1, q_lora))),
@@ -1633,15 +1633,15 @@ class Rope:
             vmul(second, sin_low, mask=half),
             mask=half,
         )
-        upper = vadd(
+        upper_rotated = vadd(
             vmul(second, cos_high, mask=half),
             vmul(first, sin_high, mask=half),
             mask=half,
         )
         vstore(self.out, 0, lower, half)
-        vstore(self.out, HALF, upper, half)
+        vstore(self.out, HALF, upper_rotated, half)
         vmem_bar(mode="vst_vld")
-        return lower, upper
+        return lower, upper_rotated
 
     def __init__(self):
         self.tbl = RingBuffer(
@@ -1992,11 +1992,11 @@ class KvChain:
         scale_read,
     ):
         with vf(mode="simd"):
-            divisor = vload_broadcast(self.scalar, 0)
+            kv_rms = vload_broadcast(self.scalar, 0)
             scale_vec = vload_broadcast(scale_read, 0)
             for segment in range_constexpr(VECTOR_KV_LORA // VECTOR_SEG):
                 value, normalized = normalize_row_segment(
-                    row_read, gamma_read, segment * VECTOR_SEG, divisor, kvr_scale
+                    row_read, gamma_read, segment * VECTOR_SEG, kv_rms, kvr_scale
                 )
                 scaled = vmul(normalized, scale_vec, mask=full_mask())
                 vstore_pack(
@@ -2111,7 +2111,7 @@ class KvChain:
         rows,
         cache_mode,
     ):
-        row_state = self.prepare_row_state(gamma_gm, scale_gm, cache, kvr)
+        cache_state = self.prepare_row_state(gamma_gm, scale_gm, cache, kvr)
         for token in dsl.range(start, rows, stride):
             row_read = self.row.read(ws_raw, kvr, token)
             self.latent_root(row_read, norm_eps)
@@ -2128,7 +2128,7 @@ class KvChain:
                 kvr,
                 kvr_scale,
                 cache_mode,
-                row_state,
+                cache_state,
             )
 
 
@@ -2804,13 +2804,13 @@ class QRowQuant:
                     vdups(0.0, dtypes.float32, mask=full_mask()),
                     mask=full_mask(),
                 )
-                zeros_vec = vdups(0.0, dtypes.float32, mask=full_mask())
+                zero_payload = vdups(0.0, dtypes.float32, mask=full_mask())
                 for segment in dsl.range(0, kvr, VECTOR_SEG):
                     value = vload(row_read, segment)
                     normalized = vdiv(
                         value, denom_vec, mask=full_mask(), precision_mode=True
                     )
-                    normalized = vselect(zeros_vec, normalized, cond_mask=zero_full)
+                    normalized = vselect(zero_payload, normalized, cond_mask=zero_full)
                     vstore_pack(
                         payload_write,
                         segment,
@@ -2819,12 +2819,12 @@ class QRowQuant:
                         pack_mode=PackMode.B32_TO_B8,
                     )
                 vmem_bar(mode="vst_vld")
-            payload_read = self.payload.next_read()
+            packed_q_row = self.payload.next_read()
             if const_expr(isinstance(kvr, int)):
-                byte_view = tile_slice(payload_read, (1, kvr), (0, 0))
+                byte_view = tile_slice(packed_q_row, (1, kvr), (0, 0))
             else:
                 byte_view = from_tensor(
-                    payload_read,
+                    packed_q_row,
                     dtype=dtypes.float8_e4m3fn,
                     layout=make_layout((1, kvr)),
                     offset=0,
@@ -5263,7 +5263,7 @@ def validate_attributes(attributes):
     kvr_scale = attributes.kvr_scale
     rope_mode = attributes.rope_mode
     return_qr = attributes.return_qr
-    for name, value, enum_type, allowed in (
+    for name, value, enum_type, valid_modes in (
         ("qkv_quant_mode", qkv_quant_mode, QkvQuantMode, _QKV_QUANT_MODE_VALUES),
         ("rope_mode", rope_mode, RopeMode, _ROPE_MODE_VALUES),
     ):
@@ -5275,7 +5275,7 @@ def validate_attributes(attributes):
                 describe_received_value(value),
                 f"an integer from {_mode_options(enum_type)}",
             )
-        if value not in allowed:
+        if value not in valid_modes:
             expected = _mode_options(enum_type)
             reject_input(
                 "INVALID_ARGUMENT",
@@ -5399,7 +5399,7 @@ def validate_projection_dimensions(inputs, rope_mode):
         kv_lora,
         "512",
     )
-    for name, weight, nd_shape, nz_shape in (
+    for name, weight, nd_shape, expected_nz_shape in (
         ("wqa", wqa, "(q_lora, dim)", "(dim, q_lora)"),
         ("wqb", wqb, "(N * (Dn + Dr), q_lora)", "(q_lora, N * (Dn + Dr))"),
         ("wkva", wkva, "(512 + Dr, dim)", "(dim, 512 + Dr)"),
@@ -5409,7 +5409,7 @@ def validate_projection_dimensions(inputs, rope_mode):
             weight,
             2,
             f"with logical shape {nd_shape} in ND (format 2) "
-            f"or {nz_shape} in FRACTAL_NZ (format 29)",
+            f"or {expected_nz_shape} in FRACTAL_NZ (format 29)",
         )
         if weight.device != x.device:
             raise _make_validation_exception(
