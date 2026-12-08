@@ -53,9 +53,9 @@ CATLASS_DEVICE void InitSharedInputQuantBuffers(Arch::Resource<ArchTag>& resourc
 
     if constexpr (IsW4A8) {
         buffers.highI4 = resource.ubBuf.template GetBufferByByte<int4b_t>(ubOffset);
-        ubOffset += AlignUp(k / 2U, 32U);
+        ubOffset += AlignUp(k / INT4_NUM_PER_BYTE, 32U);
         buffers.lowI4 = resource.ubBuf.template GetBufferByByte<int4b_t>(ubOffset);
-        ubOffset += AlignUp(k / 2U, 32U);
+        ubOffset += AlignUp(k / INT4_NUM_PER_BYTE, 32U);
         buffers.highHalf = resource.ubBuf.template GetBufferByByte<half>(ubOffset);
         ubOffset += AlignUp(k * sizeof(half), 32U);
         buffers.lowHalf = resource.ubBuf.template GetBufferByByte<half>(ubOffset);
@@ -63,7 +63,7 @@ CATLASS_DEVICE void InitSharedInputQuantBuffers(Arch::Resource<ArchTag>& resourc
         buffers.lowHalf2 = resource.ubBuf.template GetBufferByByte<half>(ubOffset);
         ubOffset += AlignUp(k * sizeof(half), 32U);
         buffers.lowMask = resource.ubBuf.template GetBufferByByte<int16_t>(ubOffset);
-        AscendC::Duplicate(buffers.lowMask, static_cast<int16_t>(0x0F0F), 128U);
+        AscendC::Duplicate(buffers.lowMask, INT4_LOW_NIBBLE_MASK, INT4_MASK_ELEMENT_NUM);
         AscendC::PipeBarrier<PIPE_V>();
     }
 }
@@ -105,27 +105,27 @@ CATLASS_DEVICE void PackSharedInputInt4(SharedInputQuantBuffers<ElementD2>& buff
 {
     AscendC::Cast(buffers.highHalf, buffers.quantLocal, AscendC::RoundMode::CAST_NONE, k);
     AscendC::PipeBarrier<PIPE_V>();
-    AscendC::Muls(buffers.highHalf, buffers.highHalf, static_cast<half>(0.0625F), k);
+    AscendC::Muls(buffers.highHalf, buffers.highHalf, static_cast<half>(INT4_HIGH_NIBBLE_SCALE), k);
     AscendC::PipeBarrier<PIPE_V>();
     AscendC::Cast(buffers.highI4, buffers.highHalf, AscendC::RoundMode::CAST_FLOOR, k);
 
-    const uint32_t repeat = (k / 2U) / 128U;
-    const uint32_t tail = (k % 256U) / 2U;
+    const uint32_t repeat = k / INT4_MASK_BYTES_PER_REPEAT;
+    const uint32_t tail = (k % INT4_MASK_BYTES_PER_REPEAT) / INT4_MASK_ELEMENT_BYTES;
     if (repeat > 0U) {
         AscendC::And(buffers.lowHalf.template ReinterpretCast<int16_t>(),
-                     buffers.quantLocal.template ReinterpretCast<int16_t>(), buffers.lowMask, 128U, repeat,
-                     {1U, 1U, 1U, 8U, 8U, 0U});
+                     buffers.quantLocal.template ReinterpretCast<int16_t>(), buffers.lowMask, INT4_MASK_ELEMENT_NUM,
+                     repeat, {1U, 1U, 1U, 8U, 8U, 0U});
     }
     if (tail > 0U) {
-        AscendC::And(buffers.lowHalf[repeat * 128U].template ReinterpretCast<int16_t>(),
-                     buffers.quantLocal[repeat * 256U].template ReinterpretCast<int16_t>(), buffers.lowMask, tail, 1U,
-                     {1U, 1U, 1U, 8U, 8U, 0U});
+        AscendC::And(buffers.lowHalf[repeat * INT4_MASK_ELEMENT_NUM].template ReinterpretCast<int16_t>(),
+                     buffers.quantLocal[repeat * INT4_MASK_BYTES_PER_REPEAT].template ReinterpretCast<int16_t>(),
+                     buffers.lowMask, tail, 1U, {1U, 1U, 1U, 8U, 8U, 0U});
     }
     AscendC::PipeBarrier<PIPE_V>();
     AscendC::Cast(buffers.lowHalf2, buffers.lowHalf.template ReinterpretCast<int8_t>(), AscendC::RoundMode::CAST_NONE,
                   k);
     AscendC::PipeBarrier<PIPE_V>();
-    AscendC::Adds(buffers.highHalf, buffers.lowHalf2, static_cast<half>(-8.0F), k);
+    AscendC::Adds(buffers.highHalf, buffers.lowHalf2, static_cast<half>(INT4_LOW_NIBBLE_BIAS), k);
     AscendC::PipeBarrier<PIPE_V>();
     AscendC::Cast(buffers.lowI4, buffers.highHalf, AscendC::RoundMode::CAST_NONE, k);
 }
@@ -139,10 +139,11 @@ CATLASS_DEVICE void WriteSharedInputRow(SharedInputQuantBuffers<ElementD2>& buff
     AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID6);
     AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID6);
     if constexpr (IsW4A8) {
+        const uint32_t packedRowBytes = k / INT4_NUM_PER_BYTE;
         AscendC::DataCopy(output[static_cast<uint64_t>(row) * k], buffers.highI4.template ReinterpretCast<int8_t>(),
-                          k / 2U);
-        AscendC::DataCopy(output[static_cast<uint64_t>(row) * k + k / 2U],
-                          buffers.lowI4.template ReinterpretCast<int8_t>(), k / 2U);
+                          packedRowBytes);
+        AscendC::DataCopy(output[static_cast<uint64_t>(row) * k + packedRowBytes],
+                          buffers.lowI4.template ReinterpretCast<int8_t>(), packedRowBytes);
     } else {
         AscendC::DataCopyPad(output[static_cast<uint64_t>(row) * k], buffers.quantLocal,
                              {1U, static_cast<uint32_t>(k * sizeof(int8_t)), 0U, 0U, 0U});
@@ -331,9 +332,9 @@ CATLASS_DEVICE void InitBatchedMsdBuffers(Arch::Resource<ArchTag>& resource, uin
         buffers.compactScale[stage] = resource.ubBuf.template GetBufferByByte<float>(offset);
         offset += 32;
         buffers.high[stage] = resource.ubBuf.template GetBufferByByte<int4b_t>(offset);
-        offset += capacity / 2;
+        offset += capacity / INT4_NUM_PER_BYTE;
         buffers.low[stage] = resource.ubBuf.template GetBufferByByte<int4b_t>(offset);
-        offset += capacity / 2;
+        offset += capacity / INT4_NUM_PER_BYTE;
         SetFlag<HardEvent::V_MTE2>(stage == 0 ? EVENT_ID6 : EVENT_ID7);
         SetFlag<HardEvent::MTE3_MTE2>(stage == 0 ? EVENT_ID6 : EVENT_ID7);
         SetFlag<HardEvent::MTE3_V>(stage == 0 ? EVENT_ID6 : EVENT_ID7);
@@ -345,7 +346,7 @@ CATLASS_DEVICE void InitBatchedMsdBuffers(Arch::Resource<ArchTag>& resource, uin
     buffers.lowHalf2 = resource.ubBuf.template GetBufferByByte<half>(offset);
     offset += capacity * sizeof(half);
     buffers.mask = resource.ubBuf.template GetBufferByByte<int16_t>(offset);
-    Duplicate(buffers.mask, static_cast<int16_t>(0x0F0F), 128);
+    Duplicate(buffers.mask, INT4_LOW_NIBBLE_MASK, INT4_MASK_ELEMENT_NUM);
     PipeBarrier<PIPE_V>();
 }
 
@@ -358,27 +359,28 @@ void WriteBatchedMsdRows(BatchedMsdBuffers& buffers, uint32_t stage, uint32_t fi
     const auto event = stage == 0 ? EVENT_ID6 : EVENT_ID7;
     Cast(buffers.highHalf, buffers.input[stage], RoundMode::CAST_NONE, elements);
     PipeBarrier<PIPE_V>();
-    Muls(buffers.highHalf, buffers.highHalf, static_cast<half>(0.0625f), elements);
+    Muls(buffers.highHalf, buffers.highHalf, static_cast<half>(INT4_HIGH_NIBBLE_SCALE), elements);
     PipeBarrier<PIPE_V>();
     Cast(buffers.high[stage], buffers.highHalf, RoundMode::CAST_FLOOR, elements);
     SetFlag<HardEvent::V_MTE3>(event);
     WaitFlag<HardEvent::V_MTE3>(event);
-    DataCopyExtParams outputCopy{static_cast<uint16_t>(count), static_cast<uint32_t>(hiddenSize / 2), 0,
-                                 static_cast<uint32_t>(outputStride - hiddenSize / 2), 0};
+    const uint32_t packedRowBytes = hiddenSize / INT4_NUM_PER_BYTE;
+    DataCopyExtParams outputCopy{static_cast<uint16_t>(count), packedRowBytes, 0, outputStride - packedRowBytes, 0};
     const uint64_t out = gmOffsetA + static_cast<uint64_t>(first) * outputStride;
     DataCopyPad(gmOutput[out], buffers.high[stage].template ReinterpretCast<int8_t>(), outputCopy);
     And(buffers.lowHalf.template ReinterpretCast<int16_t>(), buffers.input[stage].template ReinterpretCast<int16_t>(),
-        buffers.mask, 128, elements / 256, {1, 1, 1, 8, 8, 0});
+        buffers.mask, INT4_MASK_ELEMENT_NUM, elements / INT4_MASK_BYTES_PER_REPEAT, {1, 1, 1, 8, 8, 0});
     PipeBarrier<PIPE_V>();
     SetFlag<HardEvent::V_MTE2>(event);
     Cast(buffers.lowHalf2, buffers.lowHalf.template ReinterpretCast<int8_t>(), RoundMode::CAST_NONE, elements);
     PipeBarrier<PIPE_V>();
-    Adds(buffers.highHalf, buffers.lowHalf2, static_cast<half>(-8), elements);
+    Adds(buffers.highHalf, buffers.lowHalf2, static_cast<half>(INT4_LOW_NIBBLE_BIAS), elements);
     PipeBarrier<PIPE_V>();
     Cast(buffers.low[stage], buffers.highHalf, RoundMode::CAST_NONE, elements);
     SetFlag<HardEvent::V_MTE3>(event);
     WaitFlag<HardEvent::V_MTE3>(event);
-    DataCopyPad(gmOutput[out + outputStride / 2], buffers.low[stage].template ReinterpretCast<int8_t>(), outputCopy);
+    DataCopyPad(gmOutput[out + outputStride / INT4_NUM_PER_BYTE], buffers.low[stage].template ReinterpretCast<int8_t>(),
+                outputCopy);
     SetFlag<HardEvent::MTE3_V>(event);
     SetFlag<HardEvent::MTE3_MTE2>(event);
 }
@@ -431,8 +433,6 @@ CATLASS_DEVICE void FetchAndPreprocessInt8ToInt4BatchedShared(Arch::Resource<Arc
         WaitFlag<HardEvent::MTE3_V>(event);
     }
 }
-
-constexpr int32_t INT4_MASK_ELEMENT_NUM = 128; // Number of int16 elements holding the 0x0F0F mask.
 
 struct Int4PreprocessBuffers {
     AscendC::LocalTensor<int8_t> xTensor0;
@@ -489,7 +489,7 @@ CATLASS_DEVICE Int4PreprocessBuffers InitInt4PreprocessBuffers(Arch::Resource<Ar
     tmpBufferOffset += hiddenSize * sizeof(half);
 
     buffers.xLowI16Tensor = resource.ubBuf.template GetBufferByByte<int16_t>(tmpBufferOffset);
-    buffers.xLowI16Tensor.SetSize(INT4_MASK_ELEMENT_NUM * sizeof(int16_t));
+    buffers.xLowI16Tensor.SetSize(INT4_MASK_BYTES_PER_REPEAT);
 
     return buffers;
 }
@@ -518,16 +518,15 @@ void WriteInt4Nibbles(AscendC::GlobalTensor<int8_t>& gmA1I4_I8, uint64_t absStar
         maskElementNum, lenVk, {1, 1, 1, 8, 8, 0});
     if (lastLenVk > 0) {
         And(buffers.xLowHalfTensor[lenVk * maskElementNum].ReinterpretCast<int16_t>(),
-            xTensor[lenVk * maskElementNum * TWO].ReinterpretCast<int16_t>(), buffers.xLowI16Tensor, lastLenVk, 1,
-            {1, 1, 1, 8, 8, 0});
+            xTensor[lenVk * maskElementNum * INT4_MASK_ELEMENT_BYTES].ReinterpretCast<int16_t>(), buffers.xLowI16Tensor,
+            lastLenVk, 1, {1, 1, 1, 8, 8, 0});
     }
     PipeBarrier<PIPE_V>();
     SetFlag<HardEvent::V_MTE2>(eventId);
     Cast(buffers.xLowHalfTensor2.ReinterpretCast<half>(), buffers.xLowHalfTensor.ReinterpretCast<int8_t>(),
          AscendC::RoundMode::CAST_NONE, hiddenSize);
     PipeBarrier<PIPE_V>();
-    const half MINUS_EIGHT = static_cast<half>(-8);
-    Adds(buffers.xHighHalfTensor, buffers.xLowHalfTensor2, MINUS_EIGHT, hiddenSize);
+    Adds(buffers.xHighHalfTensor, buffers.xLowHalfTensor2, static_cast<half>(INT4_LOW_NIBBLE_BIAS), hiddenSize);
     PipeBarrier<PIPE_V>();
     WaitFlag<HardEvent::MTE3_V>(EVENT_ID6);
     Cast(buffers.xLowI4Tensor, buffers.xHighHalfTensor.ReinterpretCast<half>(), AscendC::RoundMode::CAST_NONE,
@@ -586,11 +585,11 @@ CATLASS_DEVICE void FetchAndPreprocessInt8ToInt4Shared(Arch::Resource<ArchTag>& 
     AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID6);
     AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID7);
 
-    Duplicate(buffers.xLowI16Tensor, static_cast<int16_t>(0x0F0F), INT4_MASK_ELEMENT_NUM);
+    Duplicate(buffers.xLowI16Tensor, INT4_LOW_NIBBLE_MASK, INT4_MASK_ELEMENT_NUM);
     PipeBarrier<PIPE_V>();
-    const size_t lenVk = (hiddenSize / INT4_NUM_PER_BYTE) / INT4_MASK_ELEMENT_NUM;
-    const size_t lastLenVk = (hiddenSize % 256) / 2;
-    const half oneSixteenth = static_cast<half>(0.0625f);
+    const size_t lenVk = hiddenSize / INT4_MASK_BYTES_PER_REPEAT;
+    const size_t lastLenVk = (hiddenSize % INT4_MASK_BYTES_PER_REPEAT) / INT4_MASK_ELEMENT_BYTES;
+    const half oneSixteenth = static_cast<half>(INT4_HIGH_NIBBLE_SCALE);
 
     SetFlag<HardEvent::S_MTE2>(EVENT_ID6);
     WaitFlag<HardEvent::S_MTE2>(EVENT_ID6);

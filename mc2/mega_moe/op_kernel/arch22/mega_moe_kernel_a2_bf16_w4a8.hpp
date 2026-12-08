@@ -552,7 +552,7 @@ private:
             } else if (preCurrentmSum + currentM >= params.maxOutputSize) {
                 currentM = params.maxOutputSize - preCurrentmSum;
             }
-            currentM = currentM * GATE_UP_ROWS_PER_TOKEN;
+            currentM = currentM * MSD_ROWS_PER_TOKEN;
 
             uint32_t coreLoops = 0;
             if (!UseDecodeFastPath<BatchedDispatch>(params) || currentM != 0) {
@@ -568,7 +568,7 @@ private:
                 }
                 blockMmad.Finalize(syncLoopIdx, SYNCFLAGC2V);
             }
-            preCurrentmSum += currentM / GATE_UP_ROWS_PER_TOKEN;
+            preCurrentmSum += currentM / MSD_ROWS_PER_TOKEN;
 
             gmGroupOffsetA += static_cast<int64_t>(currentM) * params.gmmA1PreRowStride;
             if (params.listLen == 1) {
@@ -675,7 +675,7 @@ private:
             } else if (preCurrentmSum + currentM > params.maxOutputSize) {
                 currentM = params.maxOutputSize - preCurrentmSum;
             }
-            currentM = currentM * GATE_UP_ROWS_PER_TOKEN;
+            currentM = currentM * MSD_ROWS_PER_TOKEN;
 
             if (groupIdx == 0 || IsActivationBoundary<BatchedDispatch>(params, groupIdx - 1)) {
                 AscendC::CrossCoreWaitFlag<0x2>(SYNCFLAGV2C);
@@ -689,7 +689,7 @@ private:
             uint32_t coreLoops =
                 ComputeGmm2Expert(params, blockScheduler, blockMmad, groupIdx, currentM, n2, k2, startCoreIdx,
                                   syncLoopIdx, gmGroupOffsetA, gmGroupOffsetB, gmGroupOffsetC);
-            preCurrentmSum += currentM / GATE_UP_ROWS_PER_TOKEN;
+            preCurrentmSum += currentM / MSD_ROWS_PER_TOKEN;
             gmGroupOffsetA += currentM * k2;
             if (params.listLen == 1) {
                 gmGroupOffsetB += k2 * n2;
@@ -1415,7 +1415,7 @@ private:
                 LayoutC layoutC{curRowNum, params.gmmOutPreRowStride};
                 int64_t gmOffsetC = layoutC.GetOffset(offsetC);
                 int64_t gmOffsetD = params.layoutD1.GetOffset(offsetC);
-                blockEpilogue1(gmC[gmOffsetC * 2], shapeC, gmPerTokenScale1[rowStartThisCore],
+                blockEpilogue1(gmC[gmOffsetC * MSD_ROWS_PER_TOKEN], shapeC, gmPerTokenScale1[rowStartThisCore],
                                reinterpret_cast<__gm__ float*>(params.ptrBias1), gmA2I4_I8[gmOffsetD],
                                cumsumMM[tokenPerExpertLayout(params.EP - 1, RuntimeRank(params), 0) -
                                         tokenPerExpertLayout(0, params.EP - 1, 0)],
@@ -1495,7 +1495,8 @@ private:
             }
             GemmCoord realTileShape{actualm, actualBlockShape.n(), 1};
             blockEpilogue(gmC2, gmPerTokenScale2, reinterpret_cast<__gm__ float*>(params.ptrBias2), realTileCoord,
-                          realTileShape, groupIdx, preSrcExpertSum * 2, preSumBeforeRankForCombine, params.listLen);
+                          realTileShape, groupIdx, preSrcExpertSum * MSD_ROWS_PER_TOKEN, preSumBeforeRankForCombine,
+                          params.listLen);
             m_offset += m0;
         }
     }
@@ -1554,7 +1555,7 @@ private:
         } else if (preSrcExpertSum + currentExpertM > params.maxOutputSize) {
             currentExpertM = params.maxOutputSize - preSrcExpertSum;
         }
-        currentExpertM = currentExpertM * GATE_UP_ROWS_PER_TOKEN;
+        currentExpertM = currentExpertM * MSD_ROWS_PER_TOKEN;
 
         return currentExpertM;
     }
@@ -1598,14 +1599,14 @@ private:
 
             if (Detail::CanSkipCombineExpertSync<BatchedDispatch>(params.EP, coreNum, DISPATCH_PEER_WORKERS)) {
                 // Single-server tiles write disjoint destinations; no RDMA posting follows.
-                preSrcExpertSum += currentExpertM / GATE_UP_ROWS_PER_TOKEN;
+                preSrcExpertSum += currentExpertM / MSD_ROWS_PER_TOKEN;
                 startCoreIdx = (startCoreIdx + coreLoops) % aicCoreNum;
                 continue;
             }
             AscendC::SyncAll<true>();
             SendCombineV2Remote(params, groupIdx, currentExpertM, preSrcExpertSum, n2, gmLocalWindowsOut, rdmaUbLocal,
                                 rdmaUbLocalHead);
-            preSrcExpertSum += currentExpertM / GATE_UP_ROWS_PER_TOKEN;
+            preSrcExpertSum += currentExpertM / MSD_ROWS_PER_TOKEN;
             startCoreIdx = (startCoreIdx + coreLoops) % aicCoreNum;
         }
         for (; syncLoopIdx < params.expertPerRank; syncLoopIdx++) {

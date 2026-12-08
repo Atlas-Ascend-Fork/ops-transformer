@@ -53,6 +53,11 @@ using namespace Catlass;
 
 namespace Mc2Kernel {
 
+constexpr uint32_t MATMUL_A2A_SWIZZLE_GROUP_ROWS = 3;
+constexpr uint32_t MATMUL_A2A_SWIZZLE_DIRECTION_ZN = 0;
+using MatmulAlltoAllBlockScheduler =
+    Gemm::Block::GemmIdentityBlockSwizzle<MATMUL_A2A_SWIZZLE_GROUP_ROWS, MATMUL_A2A_SWIZZLE_DIRECTION_ZN>;
+
 // MMA2A : MatmulAlltoAll
 #define TemplateMMA2AClass \
     typename AType, typename BType, typename BiasType, typename pertokenScaleType, typename scaleType, typename cType, \
@@ -111,7 +116,7 @@ struct CatlassMatmulTraits {
     using TileCopy = TileCopyOpt;
 
     using BlockEpilogue = void;
-    using BlockScheduler30 = typename Gemm::Block::GemmIdentityBlockSwizzle<3, 0>;
+    using BlockScheduler30 = MatmulAlltoAllBlockScheduler;
 
     using BlockMmadOpt =
         Gemm::Block::BlockMmad<DispatchPolicy, L1TileShape, L0TileShape, AType_, BType_, CType_, BiasType_, TileCopy>;
@@ -177,7 +182,7 @@ struct QuantCatlassMatmulTraits {
     };
 
     using EpilogueTileScheduler = Epilogue::Tile::EpilogueHorizontalTileSwizzle;
-    using BlockScheduler = typename Gemm::Block::GemmIdentityBlockSwizzle<3, 0>;
+    using BlockScheduler = MatmulAlltoAllBlockScheduler;
 
     using TileRowBroadcastMul = Epilogue::Tile::TileRowBroadcastMul<ArchTag, RowBroadcastMulType, EpilogueTileShape>;
 

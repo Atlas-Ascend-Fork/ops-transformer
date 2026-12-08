@@ -15,8 +15,9 @@
 #ifndef __ALL_GATHER_MATMUL_TILING_BASE_H__
 #define __ALL_GATHER_MATMUL_TILING_BASE_H__
 
-#include "vector"
-#include "mc2_hcom_topo_info.h"
+#include <map>
+#include <string>
+#include <vector>
 #include "op_host/op_tiling/matmul_formulaic_tiling.h"
 #include "all_gather_formulaic_tiling.h"
 #include "graph/utils/type_utils.h"

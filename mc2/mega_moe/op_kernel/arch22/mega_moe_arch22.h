@@ -338,12 +338,14 @@ struct MegaMoe<MegaMoeFunc>::DispatchTypes {
         typename std::conditional<Nz_, layout::zN,
                                   typename std::conditional<TB1_, layout::ColumnMajor, layout::RowMajor>::type>::type;
 
-    using L1TileShape =
-        std::conditional_t<isW4A8, GemmShape<128, 256, 1024>,
-                           std::conditional_t<isInt8, GemmShape<128, 256, 512>, GemmShape<128, 256, 256>>>;
-    using L0TileShape =
-        std::conditional_t<isW4A8, GemmShape<128, 256, 256>,
-                           std::conditional_t<isInt8, GemmShape<128, 256, 128>, GemmShape<128, 256, 64>>>;
+    using W8L1TileShape = GemmShape<GEMM_TILE_M, GEMM_TILE_N, W8A8_L1_TILE_K>;
+    using W8L0TileShape = GemmShape<GEMM_TILE_M, GEMM_TILE_N, W8A8_L0_TILE_K>;
+    using Bf16L1TileShape = GemmShape<GEMM_TILE_M, GEMM_TILE_N, BF16_L1_TILE_K>;
+    using Bf16L0TileShape = GemmShape<GEMM_TILE_M, GEMM_TILE_N, BF16_L0_TILE_K>;
+    using L1TileShape = std::conditional_t<isW4A8, GemmShape<GEMM_TILE_M, GEMM_TILE_N, W4A8_L1_TILE_K>,
+                                           std::conditional_t<isInt8, W8L1TileShape, Bf16L1TileShape>>;
+    using L0TileShape = std::conditional_t<isW4A8, GemmShape<GEMM_TILE_M, GEMM_TILE_N, W4A8_L0_TILE_K>,
+                                           std::conditional_t<isInt8, W8L0TileShape, Bf16L0TileShape>>;
 
     static constexpr uint32_t preloadStages = 1;
     static constexpr uint32_t l1Stages = 2;
@@ -416,7 +418,7 @@ struct MegaMoe<MegaMoeFunc>::DispatchTypes {
     using BlockEpilogueDedup =
         Epilogue::Block::BlockEpilogue<EpilogueDispatchPolicyDedup, CType, PerTokenScaleType, D2Type, TileCopy2>;
 
-    using BlockScheduler = typename Gemm::Block::GemmIdentityBlockSwizzle<9, 1>;
+    using BlockScheduler = Gemm::Block::GemmIdentityBlockSwizzle<GEMM_SWIZZLE_OFFSET, GEMM_SWIZZLE_DIRECTION>;
     using ElementGroupList = int64_t;
 
     // The mixed shared path retains INT8 GMM1, but does not quantize its
@@ -426,8 +428,8 @@ struct MegaMoe<MegaMoeFunc>::DispatchTypes {
     using SharedBf16Weight = Gemm::GemmType<bfloat16_t, SharedBf16Layout>;
     using SharedBf16Dispatch = Gemm::MmadDispatchPolicyFor_t<bfloat16_t, IS_A2_, preloadStages, l1Stages, l0AStages,
                                                              l0BStages, l0CStages, enableUnitFlag, enableShuffleK>;
-    using SharedBf16Mmad = Gemm::Block::BlockMmad<SharedBf16Dispatch, GemmShape<128, 256, 256>, GemmShape<128, 256, 64>,
-                                                  SharedBf16Type, SharedBf16Weight, SharedBf16Type>;
+    using SharedBf16Mmad = Gemm::Block::BlockMmad<SharedBf16Dispatch, Bf16L1TileShape, Bf16L0TileShape, SharedBf16Type,
+                                                  SharedBf16Weight, SharedBf16Type>;
     using SharedTileCopy = Epilogue::Tile::TileCopy<ArchTag, CType, ScaleType, PerTokenScaleType, SharedBf16Type>;
     using SharedBf16Epilogue =
         Epilogue::Block::BlockEpilogue<Epilogue::EpilogueAtlasA2PerTokenDequantSwigluQuant<ubStages>, CType,
@@ -444,8 +446,8 @@ struct MegaMoe<MegaMoeFunc>::DispatchTypes {
     using SharedW8Weight = Gemm::GemmType<int8_t, LayoutB>;
     using SharedW8Dispatch = Gemm::MmadDispatchPolicyFor_t<int8_t, false, preloadStages, l1Stages, l0AStages, l0BStages,
                                                            l0CStages, enableUnitFlag, enableShuffleK>;
-    using SharedW8Mmad = Gemm::Block::BlockMmad<SharedW8Dispatch, GemmShape<128, 256, 512>, GemmShape<128, 256, 128>,
-                                                SharedW8Type, SharedW8Weight, SharedW8C>;
+    using SharedW8Mmad =
+        Gemm::Block::BlockMmad<SharedW8Dispatch, W8L1TileShape, W8L0TileShape, SharedW8Type, SharedW8Weight, SharedW8C>;
     using SharedW8Copy1 = Epilogue::Tile::TileCopy<ArchTag, SharedW8C, ScaleType, PerTokenScaleType, SharedW8Type>;
     using SharedW8Copy2 = Epilogue::Tile::TileCopy<ArchTag, SharedW8C, ScaleType, PerTokenScaleType, D2Type>;
     using SharedW8Epilogue1 =

@@ -11,6 +11,8 @@
 #ifndef MEGA_MOE_INDEPENDENT_SHARED_HPP
 #define MEGA_MOE_INDEPENDENT_SHARED_HPP
 
+#include "utils/const_args.hpp"
+
 namespace MegaMoeImpl {
 
 template <typename Weight, bool Nz, bool Transpose, bool Mixed, bool SharedW2Nz>
@@ -32,13 +34,22 @@ struct IndependentSharedTypes {
     using Out = Catlass::Gemm::GemmType<bfloat16_t, LA>;
     using Scale = Catlass::Gemm::GemmType<uint64_t, Catlass::layout::VectorLayout>;
     using TokenScale = Catlass::Gemm::GemmType<float, Catlass::layout::VectorLayout>;
-    using Policy = Catlass::Gemm::MmadDispatchPolicyFor_t<B, false, 1, 2, 2, 2, 1, false, true>;
-    using Tile = std::conditional_t<
-        w4, Catlass::GemmShape<128, 256, 1024>,
-        std::conditional_t<w8, Catlass::GemmShape<128, 256, 512>, Catlass::GemmShape<128, 256, 256>>>;
-    using L0 =
-        std::conditional_t<w4, Catlass::GemmShape<128, 256, 256>,
-                           std::conditional_t<w8, Catlass::GemmShape<128, 256, 128>, Catlass::GemmShape<128, 256, 64>>>;
+    static constexpr uint32_t preloadStages = 1;
+    static constexpr uint32_t l1Stages = 2;
+    static constexpr uint32_t l0AStages = 2;
+    static constexpr uint32_t l0BStages = 2;
+    static constexpr uint32_t l0CStages = 1;
+    static constexpr uint32_t ubStages = 2;
+    using Policy = Catlass::Gemm::MmadDispatchPolicyFor_t<B, false, preloadStages, l1Stages, l0AStages, l0BStages,
+                                                          l0CStages, false, true>;
+    using W8L1TileShape = Catlass::GemmShape<GEMM_TILE_M, GEMM_TILE_N, W8A8_L1_TILE_K>;
+    using W8L0TileShape = Catlass::GemmShape<GEMM_TILE_M, GEMM_TILE_N, W8A8_L0_TILE_K>;
+    using Bf16L1TileShape = Catlass::GemmShape<GEMM_TILE_M, GEMM_TILE_N, BF16_L1_TILE_K>;
+    using Bf16L0TileShape = Catlass::GemmShape<GEMM_TILE_M, GEMM_TILE_N, BF16_L0_TILE_K>;
+    using Tile = std::conditional_t<w4, Catlass::GemmShape<GEMM_TILE_M, GEMM_TILE_N, W4A8_L1_TILE_K>,
+                                    std::conditional_t<w8, W8L1TileShape, Bf16L1TileShape>>;
+    using L0 = std::conditional_t<w4, Catlass::GemmShape<GEMM_TILE_M, GEMM_TILE_N, W4A8_L0_TILE_K>,
+                                  std::conditional_t<w8, W8L0TileShape, Bf16L0TileShape>>;
     using QuantCopy = Catlass::Gemm::Tile::QuantTileCopy<ArchTag, AT, BT, CT, void,
                                                          Catlass::Gemm::Tile::ScaleGranularity::PER_CHANNEL>;
     using Mmad = std::conditional_t<w4, Catlass::Gemm::Block::BlockMmad<Policy, Tile, L0, AT, BT, CT, void, QuantCopy>,
@@ -46,10 +57,10 @@ struct IndependentSharedTypes {
     using Mul = Catlass::Epilogue::Tile::TileElemWiseMuls<ArchTag, Catlass::Gemm::GemmType<float, LA>, 0>;
     using Copy1 = Catlass::Epilogue::Tile::TileCopy<ArchTag, CT, Scale, TokenScale, DT>;
     using Copy2 = Catlass::Epilogue::Tile::TileCopy<ArchTag, CT, Scale, TokenScale, Out>;
-    using P1 = std::conditional_t<w4, Catlass::Epilogue::EpilogueAtlasA2W4A8PostPerTokenDequantSwigluQuant<2>,
-                                  Catlass::Epilogue::EpilogueAtlasA2PerTokenDequantSwigluQuant<2>>;
-    using P2 = std::conditional_t<w4, Catlass::Epilogue::EpilogueAtlasA2W4A8PostPerTokenDequantV2<2>,
-                                  Catlass::Epilogue::EpilogueAtlasA2PerTokenDequant<2>>;
+    using P1 = std::conditional_t<w4, Catlass::Epilogue::EpilogueAtlasA2W4A8PostPerTokenDequantSwigluQuant<ubStages>,
+                                  Catlass::Epilogue::EpilogueAtlasA2PerTokenDequantSwigluQuant<ubStages>>;
+    using P2 = std::conditional_t<w4, Catlass::Epilogue::EpilogueAtlasA2W4A8PostPerTokenDequantV2<ubStages>,
+                                  Catlass::Epilogue::EpilogueAtlasA2PerTokenDequant<ubStages>>;
     using E1 = Catlass::Epilogue::Block::BlockEpilogue<P1, CT, TokenScale, DT, Mul, Copy1>;
     using E2 = std::conditional_t<w4,
                                   Catlass::Epilogue::Block::BlockEpilogue<P2, CT, TokenScale, Out, Copy2,
@@ -58,10 +69,10 @@ struct IndependentSharedTypes {
     using Bf = Catlass::Gemm::GemmType<bfloat16_t, LA>;
     using LBF = std::conditional_t<Mixed && !SharedW2Nz, LA, LB>;
     using BfW = Catlass::Gemm::GemmType<bfloat16_t, LBF>;
-    using BfPolicy = Catlass::Gemm::MmadDispatchPolicyFor_t<bfloat16_t, false, 1, 2, 2, 2, 1, false, true>;
-    using BfMmad = Catlass::Gemm::Block::BlockMmad<BfPolicy, Catlass::GemmShape<128, 256, 256>,
-                                                   Catlass::GemmShape<128, 256, 64>, Bf, BfW, Bf>;
-    using Scheduler = Catlass::Gemm::Block::GemmIdentityBlockSwizzle<9, 1>;
+    using BfPolicy = Catlass::Gemm::MmadDispatchPolicyFor_t<bfloat16_t, false, preloadStages, l1Stages, l0AStages,
+                                                            l0BStages, l0CStages, false, true>;
+    using BfMmad = Catlass::Gemm::Block::BlockMmad<BfPolicy, Bf16L1TileShape, Bf16L0TileShape, Bf, BfW, Bf>;
+    using Scheduler = Catlass::Gemm::Block::GemmIdentityBlockSwizzle<GEMM_SWIZZLE_OFFSET, GEMM_SWIZZLE_DIRECTION>;
     using Kernel = Catlass::Gemm::Kernel::SharedExpert<Mmad, Scheduler, E1, E2, BfMmad, Mixed>;
 };
 

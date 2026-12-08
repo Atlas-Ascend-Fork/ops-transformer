@@ -15,6 +15,20 @@
 
 #ifndef CONST_ARGS_HPP
 #define CONST_ARGS_HPP
+
+namespace MegaMoeImpl {
+constexpr int32_t GEMM_TILE_M = 128;
+constexpr int32_t GEMM_TILE_N = 256;
+constexpr int32_t W4A8_L1_TILE_K = 1024;
+constexpr int32_t W4A8_L0_TILE_K = 256;
+constexpr int32_t W8A8_L1_TILE_K = 512;
+constexpr int32_t W8A8_L0_TILE_K = 128;
+constexpr int32_t BF16_L1_TILE_K = 256;
+constexpr int32_t BF16_L0_TILE_K = 64;
+constexpr uint32_t GEMM_SWIZZLE_OFFSET = 9;
+constexpr uint32_t GEMM_SWIZZLE_DIRECTION = 1;
+} // namespace MegaMoeImpl
+
 constexpr static uint64_t MB_SIZE = 1024 * 1024UL;
 constexpr static int32_t NUMS_PER_FLAG = 16;
 constexpr static int32_t CACHE_LINE = 512;
@@ -43,10 +57,16 @@ constexpr static int32_t FLAG_VALUE_MAGIC = 123456789; // 0x075BCD15
 constexpr static int32_t AIV_PER_AIC = 2;
 // AIC 内 m 维拆分给两个 subblock 处理
 constexpr static int32_t SUBBLOCK_NUM_PER_AIC = 2;
-// W4 SwiGLU 场景 GMM/Combine 的 M 维展开倍数（gate+up 双行）
-constexpr static uint32_t GATE_UP_ROWS_PER_TOKEN = 2;
+// W4A8 的 M 维 MSD 行数，高位和低位各占一行。
+constexpr static int32_t MSD_ROWS_PER_TOKEN = 2;
 // int4 打包密度：每字节 2 个 nibble
 constexpr static int32_t INT4_NUM_PER_BYTE = 2;
+constexpr static int16_t INT4_LOW_NIBBLE_MASK = 0x0F0F; // Selects the low nibble of each byte in an int16 element.
+constexpr static int32_t INT4_MASK_ELEMENT_NUM = 128;
+constexpr static int32_t INT4_MASK_ELEMENT_BYTES = sizeof(int16_t);
+constexpr static int32_t INT4_MASK_BYTES_PER_REPEAT = INT4_MASK_ELEMENT_NUM * INT4_MASK_ELEMENT_BYTES;
+constexpr static int32_t INT4_LOW_NIBBLE_BIAS = -8;
+constexpr static float INT4_HIGH_NIBBLE_SCALE = 0.0625F;
 // icache 预取行数
 constexpr static int32_t ICACHE_PRELOAD_LINES = 8;
 // rdma 描述符区在 UB 中的起始偏移（128KB）

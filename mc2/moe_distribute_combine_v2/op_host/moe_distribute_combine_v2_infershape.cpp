@@ -13,7 +13,6 @@
  * \brief
  */
 #include "register/op_impl_registry.h"
-#include "mc2_log.h"
 #include "../../common/moe/op_host/mc2_combine_infershape.h"
 #include "platform/platform_info.h"
 using namespace ge;

@@ -397,10 +397,8 @@ static ge::graphStatus PrintfTilingData(AllGatherMatmulAIVModeInfo& info, CoCTil
 }
 
 void GetUsrWorkSpaceSize(uint32_t nElemAlign, uint32_t elementSize, uint64_t& userWorkSpaceSize, int64_t rankSize,
-                         AllGatherMatmulAIVModeTilingData* tilingData)
+                         AllGatherMatmulAIVModeInfo& info, const CoCTiling& cocTiling)
 {
-    auto& info = tilingData->allGatherMatmulInfo;
-    const auto& cocTiling = tilingData->cocTiling;
     bool hasAAlign = (!IsMatrixAligned(info.M, info.K, info.isTransposeX1, nElemAlign) && info.M != 1);
     bool hasBAlign = !IsMatrixAligned(info.K, info.N, info.isTransposeX2, nElemAlign);
     uint64_t mAlign = AlignUp<uint64_t>(info.M, nElemAlign);
@@ -721,7 +719,8 @@ static void TilingAIVModeCalcWorkspaceSize(AllGatherMatmulAIVModeTilingData* til
     }
 
     uint64_t userWorkSpaceSize = 0;
-    GetUsrWorkSpaceSize(nElemAlign, elementSize, userWorkSpaceSize, rankSize, tilingData);
+    GetUsrWorkSpaceSize(nElemAlign, elementSize, userWorkSpaceSize, rankSize, tilingData->allGatherMatmulInfo,
+                        tilingData->cocTiling);
     workSpaces[0] = SYSTEM_NEED_WORKSPACE + userWorkSpaceSize;
 }
 

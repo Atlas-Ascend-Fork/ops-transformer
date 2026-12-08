@@ -434,7 +434,7 @@ CATLASS_DEVICE auto MegaMoeKernel<
     }
 
     typename BlockEpilogueDedup::RowCtx ctx;
-    ctx.curHiOff = (2LL * tokenId) * n2T;
+    ctx.curHiOff = static_cast<int64_t>(tokenId) * MSD_ROWS_PER_TOKEN * n2T;
     ctx.anchorF32Off = static_cast<int64_t>(anchorRow) * n2T;
     ctx.needAnchor = (anchorRow != tokenId);
     ctx.isLast = (lastRow == tokenId);
