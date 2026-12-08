@@ -6,10 +6,10 @@
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
 <!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：不支持
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id2 -->
 <!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：不支持
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id3 -->
 <!-- npu="310b" id4 -->
 - <term>Atlas 200I/500 A2推理产品</term>：不支持
@@ -26,8 +26,14 @@
 - 接口功能：基于一系列计算得到mHC架构中hidden层的$H^{res}$和$H^{post}$投影矩阵以及Attention或MLP层的输入矩阵$h^{in}$。
 
 - 相较于[aclnnMhcPre](aclnnMhcPre.md)接口，此接口新增`opImplMode`参数，用于指定MhcPre算子的计算模式：
+  <!-- npu="950" id9 -->
   - `opImplMode=0`：在Cube中使用FP32模式计算。
   - `opImplMode=1`：在Cube中使用HF32模式计算。
+  <!-- end id9 -->
+  <!-- npu="A3,910b" id10 -->
+  - `opImplMode=0`：在Cube中使用FP32模式计算。
+  - `opImplMode=1`：不生效（按FP32模式计算），建议仅配置为0。
+  <!-- end id10 -->
 
 - 计算公式：
 
@@ -43,7 +49,8 @@
   hMix &= xGamma @ phi^{T}\\
   w &= hMix \odot invRms\\
   [pPre, pPost, p_{Res}] &= \begin{cases}
-      split(w, [n, n, n^{2}]), & alpha.shape=[3] \\
+      split(w, [n, n, n^{2}]), & alpha.shape=[3], phi.shape=[n^{2}+2n, nD] \\
+      split(w, [n, n, n!]), & alpha.shape=[3], phi.shape=[n!+2n, nD] \\
       [split(w, [n, n]), 0], & alpha.shape=[2]
   \end{cases}\\
   hPre &= \sigma(pPre \odot alpha0 + bias0) + hcEps\\
@@ -58,6 +65,8 @@
   hIn_{d} &= \sum_{i=0}^{n-1} hPre_{i} x_{i,d}
   \end{aligned}
   $$
+
+  n!表示n的阶乘。
 
 ## 函数原型
 
@@ -191,10 +200,7 @@ aclnnStatus aclnnMhcPreV2(
       <td>opImplMode</td>
       <td>输入</td>
       <td>指定MhcPre算子的计算模式。</td>
-      <td>支持的枚举值如下：<ul>
-        <li>0：建议值，在Cube中使用FP32模式计算。</li>
-        <li>1：在Cube中使用HF32模式计算。</li>
-      </ul></td>
+      <td>支持的取值：0（FP32）、1（HF32），各产品下的取值差异见本表下方说明。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -281,6 +287,13 @@ aclnnStatus aclnnMhcPreV2(
       <td>-</td>
   </tr>
   </tbody></table>
+
+  <!-- npu="950" id11 -->
+  - 参数`opImplMode`支持配置为0或1，1选择Cube的HF32模式计算。
+  <!-- end id11 -->
+  <!-- npu="A3,910b" id12 -->
+  - 参数`opImplMode`仅支持配置为0，配置为1时不生效（按FP32模式计算），建议仅配置为0。
+  <!-- end id12 -->
 
 - **返回值**
 
@@ -377,9 +390,72 @@ aclnnStatus aclnnMhcPreV2(
   - 默认非Batch一致性实现，不支持通过aclrtSetSysParamOpt开启Batch一致性。
 
 - 规格约束：
-  - n目前支持4、6、8。
-  - D支持16~16384范围以内，需满足D为16对齐。
-  - 当alpha=[3]时，支持hRes输出，必须满足以下条件：输入phi=[n^2+2n, n×D]、bias=[n^2+2n]，输出hMixOptional=[B,S,n^2+2n] 或 [T,n^2+2n]；当alpha=[2]时，hRes输出为0，必须满足以下条件：输入phi=[2n, n×D]、bias=[2n]，输出hMixOptional=[B,S,2n] 或 [T,2n]。
+  <!-- npu="950" id7 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：
+    <table style="undefined;table-layout: fixed; width: 942px"><colgroup>
+        <col style="width: 100px">
+        <col style="width: 300px">
+        <col style="width: 360px">
+        </colgroup>
+        <thead>
+            <tr>
+                <th>规格项</th>
+                <th>规格说明</th>
+            </tr>
+        </thead>
+        <tbody>
+        <tr>
+            <td>n</td>
+            <td>n目前支持4、6、8。</td>
+        </tr>
+        <tr>
+            <td>D</td>
+            <td>D支持16~16384范围以内，需满足D为16对齐。</td>
+        </tr>
+        <tr>
+            <td>opImplMode</td>
+            <td>支持配置为0或1，1选择Cube的HF32模式计算。</td>
+        </tr>
+        <tr>
+            <td>alpha/phi/bias/hMixOptional</td>
+            <td>当alpha=[3]时，支持hRes输出，必须满足以下条件：输入phi=[n^2+2n, n×D]、bias=[n^2+2n]，输出hMixOptional=[B,S,n^2+2n] 或 [T,n^2+2n]；当alpha=[2]时，hRes输出为0，必须满足以下条件：输入phi=[2n, n×D]、bias=[2n]，输出hMixOptional=[B,S,2n] 或 [T,2n]。</td>
+        </tr>
+        </tbody>
+    </table>
+  <!-- end id7 -->
+  <!-- npu="A3,910b" id8 -->
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+    <table style="undefined;table-layout: fixed; width: 942px"><colgroup>
+        <col style="width: 100px">
+        <col style="width: 300px">
+        <col style="width: 360px">
+        </colgroup>
+        <thead>
+            <tr>
+                <th>规格项</th>
+                <th>规格说明</th>
+            </tr>
+        </thead>
+        <tbody>
+        <tr>
+            <td>n</td>
+            <td>n目前支持4。</td>
+        </tr>
+        <tr>
+            <td>D</td>
+            <td>D支持1~100000范围以内，需满足D为128对齐。</td>
+        </tr>
+        <tr>
+            <td>opImplMode</td>
+            <td>仅支持配置为0，配置为1时不生效（按FP32模式计算）。</td>
+        </tr>
+        <tr>
+            <td>alpha/phi/bias/hMixOptional</td>
+            <td>当alpha=[3]时，支持hRes输出，必须满足以下条件：输入phi=[n^2+2n, n×D]、bias=[n^2+2n]或phi=[n!+2n, n×D]、bias=[n!+2n]；输出hMixOptional=[B,S,n^2+2n]、[B,S,n!+2n]或[T,n^2+2n]、[T,n!+2n]；当alpha=[2]时，hRes输出为0，必须满足以下条件：输入phi=[2n, n×D]、bias=[2n]，输出hMixOptional=[B,S,2n] 或 [T,2n]。</td>
+        </tr>
+        </tbody>
+    </table>
+  <!-- end id8 -->
   - 可选输出invRmsOptional、hMixOptional、hPreOptional为互存关系，需同时输出或全部不输出，不支持仅返回其中部分，输出条件：invRmsOptional!=nullptr && hMixOptional!=nullptr && hPreOptional!=nullptr。
 
 ## 调用示例
@@ -481,23 +557,19 @@ int CreateAclTensorFloat32(const std::vector<float> &host_data, const std::vecto
     int64_t size = GetShapeSize(shape) * sizeof(float);
 
     // 调用aclrtMalloc申请device侧内存
-    // 调用aclrtMalloc申请device侧内存
     aclError ret = aclrtMalloc(&device_addr, size, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed, error: %d\n", ret); return -1);
 
     // 调用aclrtMemcpy将host侧数据拷贝到device侧内存上
-    // 调用aclrtMemcpy将host侧数据拷贝到device侧内存上
     ret = aclrtMemcpy(device_addr, size, host_data.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed, error: %d\n", ret); return -1);
 
-    // 计算连续tensor的strides
     // 计算连续tensor的strides
     std::vector<int64_t> strides(shape.size(), 1);
     for (int64_t i = shape.size() - 2; i >= 0; --i) {
         strides[i] = strides[i + 1] * shape[i + 1];
     }
 
-    // 调用aclCreateTensor接口创建aclTensor
     // 调用aclCreateTensor接口创建aclTensor
     tensor = aclCreateTensor(shape.data(), shape.size(), ACL_FLOAT, strides.data(), 0, ACL_FORMAT_ND, shape.data(),
                              shape.size(), device_addr);
@@ -513,7 +585,6 @@ int CreateAclTensorFloat16(const std::vector<float> &host_data, const std::vecto
     int64_t size = GetShapeSize(shape);
     std::vector<aclFloat16> host_data_fp16(size);
     // 将Host侧float数据转换为aclFloat16类型
-    // 将Host侧float数据转换为aclFloat16类型
     for (int64_t i = 0; i < size; ++i) {
         host_data_fp16[i] = aclFloatToFloat16(host_data[i]);
     }
@@ -521,23 +592,19 @@ int CreateAclTensorFloat16(const std::vector<float> &host_data, const std::vecto
     int64_t byte_size = size * sizeof(aclFloat16);
 
     // 调用aclrtMalloc申请device侧内存
-    // 调用aclrtMalloc申请device侧内存
     aclError ret = aclrtMalloc(&device_addr, byte_size, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed, error: %d\n", ret); return -1);
 
     // 调用aclrtMemcpy将host侧数据拷贝到device侧内存上
-    // 调用aclrtMemcpy将host侧数据拷贝到device侧内存上
     ret = aclrtMemcpy(device_addr, byte_size, host_data_fp16.data(), byte_size, ACL_MEMCPY_HOST_TO_DEVICE);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed, error: %d\n", ret); return -1);
 
-    // 计算连续tensor的strides
     // 计算连续tensor的strides
     std::vector<int64_t> strides(shape.size(), 1);
     for (int64_t i = shape.size() - 2; i >= 0; --i) {
         strides[i] = strides[i + 1] * shape[i + 1];
     }
 
-    // 调用aclCreateTensor接口创建aclTensor
     // 调用aclCreateTensor接口创建aclTensor
     tensor = aclCreateTensor(shape.data(), shape.size(), ACL_FLOAT16, strides.data(), 0, ACL_FORMAT_ND, shape.data(),
                              shape.size(), device_addr);
@@ -553,11 +620,9 @@ int CreateAclTensorFloat16Output(const std::vector<int64_t> &shape, void *&devic
     int64_t byte_size = size * sizeof(aclFloat16);
 
     // 调用aclrtMalloc申请device侧内存
-    // 调用aclrtMalloc申请device侧内存
     aclError ret = aclrtMalloc(&device_addr, byte_size, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed, error: %d\n", ret); return -1);
 
-    // 调用aclCreateTensor接口创建aclTensor
     // 调用aclCreateTensor接口创建aclTensor
     tensor = aclCreateTensor(shape.data(), shape.size(), ACL_FLOAT16, nullptr, 0, ACL_FORMAT_ND, shape.data(),
                              shape.size(), device_addr);
@@ -573,11 +638,9 @@ int CreateAclTensorFloat32Output(const std::vector<int64_t> &shape, void *&devic
     int64_t byte_size = size * sizeof(float);
 
     // 调用aclrtMalloc申请device侧内存
-    // 调用aclrtMalloc申请device侧内存
     aclError ret = aclrtMalloc(&device_addr, byte_size, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed, error: %d\n", ret); return -1);
 
-    // 调用aclCreateTensor接口创建aclTensor
     // 调用aclCreateTensor接口创建aclTensor
     tensor = aclCreateTensor(shape.data(), shape.size(), ACL_FLOAT, nullptr, 0, ACL_FORMAT_ND, shape.data(),
                              shape.size(), device_addr);
@@ -595,7 +658,6 @@ struct Tensors {
     aclTensor *h_mix = nullptr, *h_pre = nullptr;
 };
 
-// 构造算子输入Tensor（含Host侧数据填充与Device侧内存申请）
 // 构造算子输入Tensor（含Host侧数据填充与Device侧内存申请）
 int CreateInputTensors(const std::vector<int64_t> &x_shape, const std::vector<int64_t> &phi_shape,
                        const std::vector<int64_t> &alpha_shape, const std::vector<int64_t> &bias_shape,
@@ -621,7 +683,6 @@ int CreateInputTensors(const std::vector<int64_t> &x_shape, const std::vector<in
 }
 
 // 构造算子输出Tensor（仅申请Device侧内存）
-// 构造算子输出Tensor（仅申请Device侧内存）
 int CreateOutputTensors(const std::vector<int64_t> &hin_shape, const std::vector<int64_t> &h_post_shape,
                         const std::vector<int64_t> &h_res_shape, const std::vector<int64_t> &inv_rms_shape,
                         const std::vector<int64_t> &h_mix_shape, const std::vector<int64_t> &h_pre_shape,
@@ -643,7 +704,6 @@ int CreateOutputTensors(const std::vector<int64_t> &hin_shape, const std::vector
 }
 
 // 释放aclTensor对象
-// 释放aclTensor对象
 void DestroyTensors(Tensors &tensors)
 {
     aclDestroyTensor(tensors.x);
@@ -659,7 +719,6 @@ void DestroyTensors(Tensors &tensors)
     aclDestroyTensor(tensors.h_pre);
 }
 
-// 释放Device侧内存
 // 释放Device侧内存
 void FreeDeviceMemory(Tensors &tensors)
 {
@@ -680,13 +739,10 @@ int main()
 {
     // 1.（固定写法）device/stream初始化，参考acl API手册
     // 根据自己的实际device填写deviceId
-    // 1.（固定写法）device/stream初始化，参考acl API手册
-// 根据自己的实际device填写deviceId
     int32_t device_id = 0;
     aclrtContext context = nullptr;
     aclrtStream stream = nullptr;
     Tensors tensors;
-    // 2. 构造输入与输出，需要根据API的接口自定义构造
     // 2. 构造输入与输出，需要根据API的接口自定义构造
     int B = 1, S = 2048, n = 4, D = 2560;
     std::vector<int64_t> x_shape = {B * S, n, D}, phi_shape = {n * n + 2 * n, n * D}, alpha_shape = {3},
@@ -700,18 +756,17 @@ int main()
     ret = CreateOutputTensors(hin_shape, h_post_shape, h_res_shape, inv_rms_shape, h_mix_shape, h_pre_shape, tensors);
     CHECK_RET(ret == 0, return -1);
     // 3. 调用CANN算子库API，需要修改为具体的API名称
-    // 3. 调用CANN算子库API，需要修改为具体的API名称
     uint64_t workspace_size = 0;
     aclOpExecutor *executor = nullptr;
+    // opImplMode: 0 = FP32, 1 = HF32. HF32仅在Ascend 950PR&950DT系列生效，
+    // Atlas A3/A2系列上传入1不生效（按FP32计算），建议配置0
     int64_t opImplMode = 1;
     // 调用aclnnMhcPreV2第一段接口
-// 调用aclnnMhcPreV2第一段接口
     aclnnStatus aclnn_ret = aclnnMhcPreV2GetWorkspaceSize(
         tensors.x, tensors.phi, tensors.alpha, tensors.bias, tensors.gamma, 1e-6, 1e-6, opImplMode, tensors.hin,
         tensors.h_post, tensors.h_res, tensors.inv_rms, tensors.h_mix, tensors.h_pre, &workspace_size, &executor);
     CHECK_RET(aclnn_ret == ACL_SUCCESS, LOG_PRINT("aclnnMhcPreV2GetWorkspaceSize failed, error: %d\n", aclnn_ret);
               return -1);
-    // 根据第一段接口计算出的workspaceSize申请device内存
     // 根据第一段接口计算出的workspaceSize申请device内存
     void *workspace_addr = nullptr;
     if (workspace_size > 0) {
@@ -719,13 +774,10 @@ int main()
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc workspace failed, error: %d\n", ret); return -1);
     }
     // 调用aclnnMhcPreV2第二段接口
-// 调用aclnnMhcPreV2第二段接口
     aclnn_ret = aclnnMhcPreV2(workspace_addr, workspace_size, executor, stream);
     CHECK_RET(aclnn_ret == ACL_SUCCESS, LOG_PRINT("aclnnMhcPreV2 failed, error: %d\n", aclnn_ret); return -1);
     // 4.（固定写法）同步等待任务执行结束
-    // 4.（固定写法）同步等待任务执行结束
     CHECK_RET(aclrtSynchronizeStream(stream) == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed\n"); return -1);
-    // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧，需要根据具体API的接口定义修改
     // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧，需要根据具体API的接口定义修改
     LOG_PRINT("MhcPre compute success!\nOutput tensor data: \n");
     PrintTensorDataFloat16(hin_shape, tensors.hin_addr);
@@ -735,9 +787,7 @@ int main()
     PrintTensorDataFloat(h_mix_shape, tensors.h_mix_addr);
     PrintTensorDataFloat(h_pre_shape, tensors.h_pre_addr);
     // 6. 释放aclTensor，需要根据具体API的接口定义修改
-    // 6. 释放aclTensor，需要根据具体API的接口定义修改
     DestroyTensors(tensors);
-    // 7. 释放device资源
     // 7. 释放device资源
     FreeDeviceMemory(tensors);
     if (workspace_size > 0)

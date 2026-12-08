@@ -376,7 +376,7 @@ aclnnStatus aclnnMhcPre(
   <!-- npu="A3,910b" id8 -->
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
     - n目前支持4。
-    - D支持100000范围以内，需满足D为128对齐。
+    - D支持1~100000范围以内，需满足D为128对齐。
     - 当alpha=(3)时，支持hRes输出，必须满足以下条件：
       - 输入phi=(n<sup>2</sup>+2n, n×D)，bias=(n<sup>2</sup>+2n)；输出hMixOptional=(B, S, n<sup>2</sup>+2n)或(T, n<sup>2</sup>+2n)。
       - 输入phi=(n!+2n, n×D)，bias=(n!+2n)；输出hMixOptional=(B, S, n!+2n)或(T, n!+2n)。
