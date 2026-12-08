@@ -295,7 +295,7 @@ aclnnStatus aclnnMoeInitRoutingV3(
       <td>expertCapacity (int64_t)</td>
       <td>Input</td>
       <td>Indicates the number of tokens that each expert can process.</td>
-      <td>This parameter is not used in Dropless scenarios. In DropPad scenarios, the input must be validated and its value range is (0, NUM_ROWS].</td>
+      <td>This parameter is not used in Dropless scenarios. In DropPad scenarios, the input must be validated, its value range is (0, NUM_ROWS].</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -547,7 +547,7 @@ aclnnStatus aclnnMoeInitRoutingV3(
   <!-- npu="950" id9 -->
   - <term>Ascend 950PR&950DT products</term> support only the values of the following parameters:
     - The activeNum parameter is not used. The supported values are -1, 0, or NUM_ROWS*K.
-    - In the Dropless scenario, expertCapacity is not used; in the DropPad scenario, it must be validated, and the value range is (0, NUM_ROWS].
+    - In the Dropless scenario, expertCapacity is not used; in the DropPad scenario, it must be validated, and the value range is (0, NUM_ROWS], and expertNum * expertCapacity <= 2147483647 must be satisfied.
     - dropPadMode supports the values 0 and 1. The DropPad mode (dropPadMode=1) has the following additional constraints: <ul><li>rowIdxType only supports taking the value 0 (gather index).</li><li>activeExpertRangeOptional must be [0, expertNum].</li><li>expertTokensNumType only supports taking the value 1 (count mode).</li><li>In the DropPad mode, quantMode only supports -1 (non-quantized), and only the data types FLOAT16, BFLOAT16, FLOAT32, INT8, and HIFLOAT8 are supported.</li><li>expandedXOut must be a 3D tensor with the shape [expertNum, expertCapacity, H].</li></ul>
     - expertTokensNumType only supports taking the values 0, 1, and 2.
     - expertTokensNumFlag only supports taking the value true.

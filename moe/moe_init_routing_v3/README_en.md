@@ -261,7 +261,7 @@ English | [简体中文](./README.md)
 - Input value range restrictions:
   - expertIdx: <term>Ascend 950PR&950DT products</term>: The number of elements must satisfy `NUM_ROWS * K <= 2147483647`.
   - activeNum: <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: When dropPadMode=0, activeNum supports values greater than or equal to -1. -1 and 0 indicate no limit on the number of processed rows, and a value greater than 0 indicates that at most min(activeNum, NUM_ROWS*K) rows are processed. <term>Ascend 950PR&950DT products</term>: This attribute is not used to limit the number of processed rows and accepts only -1, 0, or NUM_ROWS*K.
-  - expertCapacity is not used in the Dropless scenario; in the DropPad scenario, it must be checked and the value range is (0, NUM_ROWS].
+  - expertCapacity is not used in the Dropless scenario; in the DropPad scenario, it must be checked, and the value range is (0, NUM_ROWS]. <term>Ascend 950PR&950DT products</term>: In the DropPad scenario, `expertNum * expertCapacity <= 2147483647` must also be satisfied.
   - dropPadMode supports the values 0 and 1, indicating the Dropless scenario and the DropPad scenario respectively.
   - expertTokensNumType currently supports only 0, 1, and 2, indicating the cumsum mode, count mode, and key\_value mode respectively.
   - quantMode:

@@ -162,7 +162,7 @@
       <tr>
         <td>expertCapacity</td>
         <td>属性</td>
-        <td>表示每个专家能够处理的tokens数。Dropless场景下仅校验其值，不使用该参数；DropPad场景下取值范围为(0, NUM_ROWS]。</td>
+        <td>表示每个专家能够处理的tokens数。Dropless场景下仅校验其值，不使用该参数；DropPad场景下取值范围为(0, NUM_ROWS]，且须满足`expertNum * expertCapacity ≤ 2147483647`。</td>
         <td>INT</td>
         <td>-</td>
       </tr>
@@ -258,7 +258,7 @@
 
 - `activeNumOptional`显式传入时仅支持值等于`NUM_ROWS*K`，当前不支持Active截断场景。
 
-- expertCapacity在Dropless场景下仅校验其值，不使用该参数；在DropPad场景下必须校验且取值范围为(0, NUM_ROWS]。
+- expertCapacity在Dropless场景下仅校验其值，不使用该参数；在DropPad场景下必须校验且取值范围为(0, NUM_ROWS]，且须满足`expertNum * expertCapacity ≤ 2147483647`。
 - 支持quantMode为13的INT4动态量化场景，需同时满足：
   - x数据类型为FLOAT32或BFLOAT16，expandedXOut数据类型为INT4。
   - H为偶数，用于沿H维每两个INT4值打包为1个字节。

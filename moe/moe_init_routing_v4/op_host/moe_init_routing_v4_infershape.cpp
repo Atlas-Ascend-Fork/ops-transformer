@@ -1053,6 +1053,11 @@ static ge::graphStatus InferShapeRange4MoeInitRoutingV4(gert::InferShapeRangeCon
 
     LogShapeRangeInfo(context, "Before");
 
+    const auto* attrsPtr = context->GetAttrs();
+    OP_CHECK_NULL_WITH_CONTEXT(context, attrsPtr);
+    const bool* experTokenNumFlagPtr = attrsPtr->GetAttrPointer<bool>(MOE_INIT_ROUTING_V4_ATTR_EXPERT_TOKEN_NUM_FLAG);
+    OP_CHECK_NULL_WITH_CONTEXT(context, experTokenNumFlagPtr);
+
     if (expanded_x->GetMin() != nullptr && expanded_x->GetMax() != nullptr) {
         expanded_x->GetMin()->SetDimNum(DIM_TWO);
         expanded_x->GetMax()->SetDimNum(DIM_TWO);
@@ -1070,14 +1075,17 @@ static ge::graphStatus InferShapeRange4MoeInitRoutingV4(gert::InferShapeRangeCon
     }
 
     if (count->GetMin() != nullptr && count->GetMax() != nullptr) {
-        count->GetMin()->SetDimNum(DIM_ONE);
-        count->GetMax()->SetDimNum(DIM_ONE);
-        count->GetMin()->SetDim(0, 0);
-        count->GetMax()->SetDim(0, -1);
+        if (*experTokenNumFlagPtr) {
+            count->GetMin()->SetDimNum(DIM_ONE);
+            count->GetMax()->SetDimNum(DIM_ONE);
+            count->GetMin()->SetDim(0, 0);
+            count->GetMax()->SetDim(0, -1);
+        } else {
+            count->GetMin()->SetDimNum(0);
+            count->GetMax()->SetDimNum(0);
+        }
     }
 
-    const auto* attrsPtr = context->GetAttrs();
-    OP_CHECK_NULL_WITH_CONTEXT(context, attrsPtr);
     const int64_t* quantModePtr = attrsPtr->GetAttrPointer<int64_t>(MOE_INIT_ROUTING_V4_ATTR_QUANT_MODE);
     OP_CHECK_NULL_WITH_CONTEXT(context, quantModePtr);
     int64_t quantMode = *quantModePtr;

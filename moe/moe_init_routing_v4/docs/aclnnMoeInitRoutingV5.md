@@ -294,7 +294,7 @@ aclnnStatus aclnnMoeInitRoutingV5(
       <td>expertCapacity（int64_t）</td>
       <td>输入</td>
       <td>表示每个专家能够处理的tokens数</td>
-      <td>Dropless场景下仅校验其值，不使用该参数；DropPad场景下取值范围为(0, NUM_ROWS]。</td>
+      <td>Dropless场景下仅校验其值，不使用该参数；DropPad场景下取值范围为(0, NUM_ROWS]，且须满足`expertNum * expertCapacity ≤ 2147483647`。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>

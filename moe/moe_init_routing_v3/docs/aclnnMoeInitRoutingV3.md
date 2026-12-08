@@ -556,7 +556,7 @@ aclnnStatus aclnnMoeInitRoutingV3(
   <!-- npu="950" id9 -->
   - <term>Ascend 950PR&950DT系列产品</term>仅支持如下参数的值：
     - activeNum参数不使用，支持取值为-1、0或NUM_ROWS*K。
-    - expertCapacity在Dropless场景下不使用该参数；在DropPad场景下必须校验且取值范围为(0, NUM_ROWS]。
+    - expertCapacity在Dropless场景下不使用该参数；在DropPad场景下必须校验且取值范围为(0, NUM_ROWS]，且须满足`expertNum * expertCapacity ≤ 2147483647`。
     - dropPadMode支持取值为0和1，DropPad模式（dropPadMode=1）具有如下额外约束：<ul><li>rowIdxType仅支持取值为0（gather索引）。</li><li>activeExpertRangeOptional必须为[0, expertNum]。</li><li>expertTokensNumType仅支持取值为1（count模式）。</li><li>quantMode在DropPad模式下仅支持-1（非量化），且数据类型仅支持FLOAT16、BFLOAT16、FLOAT32、INT8、HIFLOAT8。</li><li>expandedXOut必须是3D Tensor，shape为[expertNum, expertCapacity, H]。</li></ul>
     - expertTokensNumType仅支持取值0、1、2。
   <!-- end id9 -->

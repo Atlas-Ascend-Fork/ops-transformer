@@ -170,7 +170,7 @@ cann_ops_transformer.moe_init_routing(
 |  offset  |  Tensor |  可选  |  用于计算量化结果的偏移值，对应公式中offsetOptional。默认值为None。  |  float32   | 1  |
 |  topk_weight  |  Tensor |  可选  |  表示topk专家的路由权重，用于按排序索引重排以与`expanded_x`一一对应。默认值为None，不输入表示不输出`expanded_topk_weight`。shape为(NUM_ROWS, K)，与`expanded_topk_weight`联动：必须同时传入或同时不传入。  |  float32   | 2  |
 |  active_num  |  Union[int, torch.SymInt] |  可选  |  表示总的最大处理row数，当前固定为NUM_ROWS*K；实际有效行数由专家范围过滤等路由规则决定。默认值为-1，表示按NUM_ROWS*K处理；显式指定处理数量时仅支持NUM_ROWS*K，当前不支持Active截断场景。支持`int`或`torch.SymInt`类型，图模式下传入`torch.SymInt`（如`x.size(0) * k`）可避免被固化为常量，实现动态shape编译缓存复用。eager模式下传入`int`即可，上层调用脚本无需感知类型差异，同一份代码在两种模式下均可正常运行。  |  int  | - |
-|  expert_capacity  |  int |  可选  |  表示每个专家能够处理的tokens数。默认值为-1，入参校验大于0小于NUM_ROWS。Dropless场景下仅校验其值，不使用该参数；DropPad场景下取值范围为(0, NUM_ROWS]。  |  -  | - |
+|  expert_capacity  |  int |  可选  |  表示每个专家能够处理的tokens数。默认值为-1，入参校验大于0小于NUM_ROWS。Dropless场景下仅校验其值，不使用该参数；DropPad场景下取值范围为(0, NUM_ROWS]，且须满足`expertNum * expertCapacity ≤ 2147483647`。  |  -  | - |
 |  expert_num  |  int |  可选  |  表示专家数。默认值为-1，必须大于0。`expert_tokens_num_type`为key_value模式时，取值范围为[1, 5120]；其他模式取值范围为[1, 10240]。  |  -  | - |
 |  drop_pad_mode  |  int |  可选  |  表示是否为drop_pad场景。默认值为0，0表示Dropless场景，该场景下不校验`expert_capacity`；1表示DropPad场景。  |  -  | - |
 |  expert_tokens_num_type  |  int |  可选  |  表示直方图的不同模式。默认值为0，取值为0、1和2。0表示cumsum模式；1表示count模式；2表示key_value模式。  |  -  | - |

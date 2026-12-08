@@ -547,6 +547,28 @@ TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_droppad_cols_z
                              SORT_ONE_CORE_GATHER_DROP_TILING_KEY);
 }
 
+TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_droppad_output_rows_gt_int32max_reject)
+{
+    // expertNum(256) * expertCapacity(8388609) = 2147483904 > 2147483647(INT32_MAX)：目标行号超出INT32
+    // expanded_row_idx表示范围，kernel侧int32索引截断会导致输出高段行静默漏写，应在tiling层拒绝
+    RunDropPadTilingTestcase(8388609, 1, 1, 8388609, {0, EXPERT_NUM}, ROW_IDX_TYPE_GATHER, ge::GRAPH_FAILED);
+}
+
+TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_droppad_output_rows_eq_2p31_reject)
+{
+    // expertNum(256) * expertCapacity(8388608) = 2147483648 = 2^31 > INT32_MAX：按约束EXPERT_NUM*EXPERT_CAPACITY
+    // <= INT32_MAX应拒绝（较数学精确界2^31更严一档，2^31整时最大行号2^31-1虽可表示，仍统一按INT32_MAX拦截）
+    RunDropPadTilingTestcase(8388608, 1, 1, 8388608, {0, EXPERT_NUM}, ROW_IDX_TYPE_GATHER, ge::GRAPH_FAILED);
+}
+
+TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_droppad_output_rows_boundary_int32max_pass)
+{
+    // expertNum(256) * expertCapacity(8388607) = 2147483392 <= 2147483647(INT32_MAX)：恰好floor(INT32_MAX/256)
+    // 边界，应通过
+    RunDropPadTilingTestcase(8388607, 1, 1, 8388607, {0, EXPERT_NUM}, ROW_IDX_TYPE_GATHER, ge::GRAPH_SUCCESS,
+                             UINT64_MAX);
+}
+
 TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_empty_active_expert_range)
 {
     int64_t h = 83;

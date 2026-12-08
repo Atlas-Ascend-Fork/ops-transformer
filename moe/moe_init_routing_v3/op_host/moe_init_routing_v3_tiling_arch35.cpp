@@ -924,6 +924,17 @@ ge::graphStatus MoeInitRoutingV3TilingArch35::CheckSetInputs()
             OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "expert_capacity", std::to_string(expertCapacity_),
                                       "less than or equal to " + std::to_string(n_)),
             return ge::GRAPH_FAILED);
+
+        if (expertCapacity_ > 0) {
+            OP_CHECK_IF(
+                expertNum_ > (static_cast<int64_t>(std::numeric_limits<int32_t>::max())) / expertCapacity_,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    context_->GetNodeName(), "expertNum * expertCapacity",
+                    (std::to_string(expertNum_) + " * " + std::to_string(expertCapacity_)),
+                    ("must be less than or equal to INT32_MAX in DropPad mode, because the dst row index "
+                     "(expertId * expertCapacity + tokenCount) would overflow the INT32 expanded_row_idx output")),
+                return ge::GRAPH_FAILED);
+        }
     }
 
     return ge::GRAPH_SUCCESS;

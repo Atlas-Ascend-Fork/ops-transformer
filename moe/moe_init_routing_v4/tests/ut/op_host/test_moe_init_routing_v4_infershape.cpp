@@ -677,7 +677,6 @@ constexpr int64_t EXPERT_CAPACITY = 0LL;
 constexpr int64_t DROP_PAD_MODE = 0LL;
 constexpr bool EXPERT_TOKENS_NUM_FLAG = true;
 constexpr int64_t EXPERT_TOKENS_TYPE_COUNT = 1LL;
-constexpr int64_t EXPERT_TOKENS_TYPE_CUMSUM = 0LL;
 constexpr int64_t QUANT_MODE_UNQUANT = -1LL;
 constexpr int64_t QUANT_MODE_STATIC = 0LL;
 constexpr int64_t QUANT_MODE_DYNAMIC = 1LL;
@@ -784,11 +783,6 @@ void RunQuantInferShape(ShapeList xShape, ge::DataType xDtype, ShapeList expertI
                         ShapeList expectOutShape3, int64_t scaleAlg = 0,
                         ge::graphStatus expectedStatus = ge::GRAPH_SUCCESS)
 {
-    int64_t n = xShape.begin()[0];
-    int64_t k = expertIdxShape.begin()[1];
-    int64_t outNum = n * k;
-    int64_t cols = xShape.begin()[1];
-
     ge::DataType expandedXDtype = GetExpandedXDtype(xDtype, quantMode);
     ge::DataType expandedScaleDtype = GetExpandedScaleDtype(quantMode);
 
