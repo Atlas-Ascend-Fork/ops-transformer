@@ -13,7 +13,7 @@ extern "C" {
  * @brief Prepare split-M MXFP4 E2M1 grouped matmul on Ascend 950.
  * @param x Required one-element TensorList: E2M1 ND (M,K). K must be even and must be
  *        greater than 2 when M and N are both positive. When M or N is zero, K may also be zero.
- * @param weight Required one-element TensorList: E2M1 FRACTAL_NZ, logical view (E,K,N).
+ * @param weight Required one-element TensorList: E2M1 FRACTAL_NZ, logical view (E,K,N), with 1 <= E <= 1024.
  *        Canonical contiguous or transposed strides select the physical layout. N must be even
  *        for non-transposed weight. When M and N are both positive, N must be greater than 1.
  * @param biasOptional Optional one-element TensorList: FP32 ND (E,N); nullptr omits bias.

@@ -198,8 +198,13 @@ ge::graphStatus DualLevelGroupedMatmulTiling::CheckAddressBounds()
     auto& t = tilingData_;
     // Address products and hardware descriptor dimensions must be representable.
     constexpr int64_t maxDim = std::numeric_limits<int32_t>::max() - 1;
-    if (std::max({t.m, t.n, t.k, t.experts}) > maxDim) {
-        ReportInvalid(context_, "M,N,K,E", DimsString({t.m, t.n, t.k, t.experts}),
+    if (t.experts > MAX_EXPERT_COUNT) {
+        ReportInvalid(context_, "E", std::to_string(t.experts),
+                      "expert count must be at most " + std::to_string(MAX_EXPERT_COUNT));
+        return ge::GRAPH_FAILED;
+    }
+    if (std::max({t.m, t.n, t.k}) > maxDim) {
+        ReportInvalid(context_, "M,N,K", DimsString({t.m, t.n, t.k}),
                       "each dimension must be at most " + std::to_string(maxDim));
         return ge::GRAPH_FAILED;
     }

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
 // Licensed under CANN Open Software License Agreement Version 2.0.
 #include "dual_level_grouped_matmul_checker.h"
+#include "../op_kernel/dual_level_grouped_matmul_tiling_data.h"
 #include "gmm/common/op_api/gmm_tensor_storage_check.h"
 #include "opdev/op_executor.h"
 #include "log/log.h"
@@ -337,12 +338,16 @@ aclnnStatus CheckShapeAndFormat(const DualLevelGroupedMatmulParams& params, bool
         LogTensorMismatch("x", a, "K may be zero only when M or N is zero");
         return ACLNN_ERR_PARAM_INVALID;
     }
+    constexpr int64_t maxExperts = DualLevelGroupedMatmul::MAX_EXPERT_COUNT;
+    if (e <= 0 || e > maxExperts) {
+        LogTensorMismatch("weight", w, "expert count E must be in [1, " + std::to_string(maxExperts) + "]");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     constexpr int64_t maxDim = std::numeric_limits<int32_t>::max() - 1;
-    if (e <= 0 || e > maxDim || k > maxDim || k % FP4_ELEMENTS_PER_BYTE != 0 || n > maxDim ||
-        (!emptyOutput && (k <= MIN_K || n <= 1))) {
-        LogTensorMismatch("weight", w,
-                          "positive E, even K, dimensions at most " + std::to_string(maxDim) +
-                              ", and K > 2 and N > 1 for nonempty output");
+    if (k > maxDim || k % FP4_ELEMENTS_PER_BYTE != 0 || n > maxDim || (!emptyOutput && (k <= MIN_K || n <= 1))) {
+        LogTensorMismatch(
+            "weight", w,
+            "even K, K and N at most " + std::to_string(maxDim) + ", and K > 2 and N > 1 for nonempty output");
         return ACLNN_ERR_PARAM_INVALID;
     }
     const auto mxScaleGroups = Ops::Base::CeilDiv(k, MX_SCALE_K);

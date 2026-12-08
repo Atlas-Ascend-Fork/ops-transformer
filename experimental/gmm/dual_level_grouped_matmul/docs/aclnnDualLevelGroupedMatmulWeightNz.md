@@ -337,36 +337,35 @@ aclnnStatus aclnnDualLevelGroupedMatmulWeightNz(
 
 - `perTokenScaleOptional`和`scaleOptional`的最内层两个元素分别对应连续的两个level1分组。
 - `x`、`weight`、`xLevel0Scale`、`perTokenScaleOptional`、`weightLevel0Scale`、`scaleOptional`、`out`均须为长度为1的TensorList，且其中的张量须有效。传入`biasOptional`时，`biasOptional`也须为长度为1的TensorList，且其中的张量须有效。`groupListOptional`传入单个张量。
-- E须大于0，K须为偶数，`weight`不转置时N也须为偶数。当`M > 0`且`N > 0`时，要求`K > 2`、`N > 1`。
+- K须为偶数，`weight`不转置时N也须为偶数。当`M > 0`且`N > 0`时，要求`K > 2`、`N > 1`。
 - 支持M为0或N为0的空Tensor场景，此时允许K为0。参数校验通过后，第一段接口返回`ACLNN_SUCCESS`，`workspaceSize`为0。当M和N均不为0时，K为0将使第一段接口返回`ACLNN_ERR_PARAM_INVALID`。
-- E、M、K、N均不得超过`INT32_MAX - 1`。用于张量寻址的维度乘积及权重补齐后的元素数须可用`int64_t`表示。
+- E的取值范围为`[1, 1024]`。M、K、N均不得超过`INT32_MAX - 1`。
 - `groupListOptional`按`groupListType`填写。允许专家的行数为0。`out`仍为`(M,N)`。
   - `groupListType=0`表示累计结束位置，各项须非负且非递减，最后一项不得超过M。
   - `groupListType=1`表示各组行数，各项须非负，总和不得超过M。
   - `groupListType=2`表示稀疏分组，形状为`(E,2)`，每行为`[expert_id, row_count]`。专家编号须在`[0,E)`内，行数须非负且总和不得超过M。非零行组在前，零行组在后，两类分组内部均按专家编号递增排列。`x`和`out`按`groupListOptional`的行顺序分段，`weight`、`weightLevel0Scale`、`scaleOptional`、`biasOptional`按专家编号选取。
 
-- MXFP4 E2M1二级量化场景支持`weight`转置和非转置，`biasOptional`可省略。
-  - 非空参数支持的数据类型组合见下表。
+- 支持的数据类型组合见下表。
 
-    | 场景 | x | weight | xLevel0Scale | weightLevel0Scale | perTokenScaleOptional | scaleOptional | biasOptional | groupListOptional | out |
-    | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-    | MXFP4 E2M1二级量化，FP16输出 | FLOAT4_E2M1 | FLOAT4_E2M1 | FLOAT32 | FLOAT32 | FLOAT8_E8M0 | FLOAT8_E8M0 | FLOAT32 | INT64 | FLOAT16 |
-    | MXFP4 E2M1二级量化，BF16输出 | FLOAT4_E2M1 | FLOAT4_E2M1 | FLOAT32 | FLOAT32 | FLOAT8_E8M0 | FLOAT8_E8M0 | FLOAT32 | INT64 | BFLOAT16 |
+  | 场景 | x | weight | xLevel0Scale | weightLevel0Scale | perTokenScaleOptional | scaleOptional | biasOptional | groupListOptional | out |
+  | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+  | MXFP4 E2M1二级量化，FP16输出 | FLOAT4_E2M1 | FLOAT4_E2M1 | FLOAT32 | FLOAT32 | FLOAT8_E8M0 | FLOAT8_E8M0 | FLOAT32/null | INT64 | FLOAT16 |
+  | MXFP4 E2M1二级量化，BF16输出 | FLOAT4_E2M1 | FLOAT4_E2M1 | FLOAT32 | FLOAT32 | FLOAT8_E8M0 | FLOAT8_E8M0 | FLOAT32/null | INT64 | BFLOAT16 |
 
-  - 各张量参数支持的传入形状如下。对于TensorList参数，表中列出的是列表中唯一张量的形状。
+- 各张量参数支持的传入形状如下。对于TensorList参数，表中列出的是列表中唯一张量的形状。
 
-    | 参数名 | `x` | `weight` | `biasOptional` | `scaleOptional` | `perTokenScaleOptional` | `groupListOptional` | `xLevel0Scale` | `weightLevel0Scale` | `out` |
-    | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-    | 数据格式与形状 | ND，`(M,K)` | FRACTAL_NZ，`(E,K,N)` | ND，`(E,N)`，传入`nullptr`时省略 | ND，`(E,ceil(K/(2×level1GroupSize)),N,2)` | ND，`(M,ceil(K/(2×level1GroupSize)),2)` | ND，`groupListType=0`或`groupListType=1`时为`(E,)`，`groupListType=2`时为`(E,2)` | ND，`(M,ceil(K/level0GroupSize))` | ND，`(E,ceil(K/level0GroupSize),N)` | ND，`(M,N)` |
+  | 参数名 | `x` | `weight` | `biasOptional` | `scaleOptional` | `perTokenScaleOptional` | `groupListOptional` | `xLevel0Scale` | `weightLevel0Scale` | `out` |
+  | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+  | 形状 | `(M,K)` | `(E,K,N)` | `(E,N)` | `(E,ceil(K/(2×level1GroupSize)),N,2)` | `(M,ceil(K/(2×level1GroupSize)),2)` | `(E,)`或`(E,2)` | `(M,ceil(K/level0GroupSize))` | `(E,ceil(K/level0GroupSize),N)` | `(M,N)` |
 
-  - 按下表的NZ存储形状为`weight`分配空间并填充FP4数据。`scaleOptional`的转置状态须与`weight`一致。
+- 按下表的NZ存储形状为`weight`分配空间并填充FP4数据。`scaleOptional`的转置状态须与`weight`一致。
 
-    | 布局 | weight的stride | weight的storage shape | scaleOptional的stride |
-    | --- | --- | --- | --- |
-    | 非转置 | `(K×N,N,1)` | `(E,ceil(N/64),ceil(K/16),16,64)` | `(ceil(K/(2×level1GroupSize))×N×2,N×2,2,1)` |
-    | 转置 | `(K×N,1,K)` | `(E,ceil(K/64),ceil(N/16),16,64)` | `(N×ceil(K/(2×level1GroupSize))×2,2,ceil(K/(2×level1GroupSize))×2,1)` |
+  | 布局 | weight的stride | weight的storage shape | scaleOptional的stride |
+  | --- | --- | --- | --- |
+  | 非转置 | `(K×N,N,1)` | `(E,ceil(N/64),ceil(K/16),16,64)` | `(ceil(K/(2×level1GroupSize))×N×2,N×2,2,1)` |
+  | 转置 | `(K×N,1,K)` | `(E,ceil(K/64),ceil(N/16),16,64)` | `(N×ceil(K/(2×level1GroupSize))×2,2,ceil(K/(2×level1GroupSize))×2,1)` |
 
-    非转置时，`weight`转NZ前的形状为`(E,K,N)`，`scaleOptional`的ND存储形状为`(E,ceil(K/(2×level1GroupSize)),N,2)`。转置时，`weight`转NZ前的形状为`(E,N,K)`，`scaleOptional`的ND存储形状为`(E,N,ceil(K/(2×level1GroupSize)),2)`。
+  非转置时，`weight`转NZ前的形状为`(E,K,N)`，`scaleOptional`的ND存储形状为`(E,ceil(K/(2×level1GroupSize)),N,2)`。转置时，`weight`转NZ前的形状为`(E,N,K)`，`scaleOptional`的ND存储形状为`(E,N,ceil(K/(2×level1GroupSize)),2)`。
 
 ## 调用示例
 
