@@ -525,9 +525,10 @@ void QSFAMlaTiling::GetWorkspaceSize()
         }
         // 稀疏kv物理地址向量化：仅向量化开启时预计算物理地址表（挂在V0结果区之后）
         if (vectorizeFlag_ != 0) {
-            uint32_t totalBS1 =
-                (qsfaInfo_->qLayout == QSFALayout::TND) ? qsfaInfo_->s1Size : (qsfaInfo_->bSize * qsfaInfo_->s1Size);
-            workspaceSize_ += totalBS1 * static_cast<uint32_t>(qsfaInfo_->sparseBlockCount) * sizeof(int64_t);
+            uint64_t totalBS1 = (qsfaInfo_->qLayout == QSFALayout::TND) ?
+                                    static_cast<uint64_t>(qsfaInfo_->s1Size) :
+                                    static_cast<uint64_t>(qsfaInfo_->bSize) * qsfaInfo_->s1Size;
+            workspaceSize_ += totalBS1 * static_cast<uint64_t>(qsfaInfo_->sparseBlockCount) * sizeof(int64_t);
         }
     } else {
         uint32_t mmResElemSize = 4;       // 4:fp32
