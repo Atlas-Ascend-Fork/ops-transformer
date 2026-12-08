@@ -205,7 +205,7 @@ struct CopyGmToL1<ArchTag, Gemm::GemmType<Element, layout::RowMajor>,
                                       LayoutSrc const& layoutSrc)
     {
         AscendC::Nd2NzParams intriParams;
-        uint32_t srcNdStride = C0_NUM_PER_FRACTAL * layoutSrc.stride(0);
+        uint64_t srcNdStride = C0_NUM_PER_FRACTAL * layoutSrc.stride(0);
         uint32_t ndNum = layoutSrc.shape(0) / C0_NUM_PER_FRACTAL;
         uint32_t remains = layoutSrc.shape(0) % C0_NUM_PER_FRACTAL;
         if (srcNdStride < STRIDE_LIMIT) {
@@ -284,7 +284,7 @@ struct CopyGmToL1<ArchTag, Gemm::GemmType<Element, layout::RowMajor>,
                 intriParams.dstNzMatrixStride = 0;
 
                 uint32_t offsetDst = i * idxR0 * layoutDst.stride(1) + idxInR0 * ELE_NUM_PER_C0;
-                uint32_t offsetSrc = i * layoutSrc.stride(0);
+                uint64_t offsetSrc = i * layoutSrc.stride(0);
                 AscendC::DataCopy(dstTensor[offsetDst], srcTensor[offsetSrc], intriParams);
             }
         }
@@ -308,7 +308,7 @@ struct CopyGmToL1<ArchTag, Gemm::GemmType<Element, layout::ColumnMajor>,
                                       LayoutSrc const& layoutSrc)
     {
         AscendC::Nd2NzParams intriParams;
-        uint32_t srcNdStride = C0_NUM_PER_FRACTAL * layoutSrc.stride(1);
+        uint64_t srcNdStride = C0_NUM_PER_FRACTAL * layoutSrc.stride(1);
         uint32_t ndNum = layoutSrc.shape(1) / C0_NUM_PER_FRACTAL;
         uint32_t remains = layoutSrc.shape(1) % C0_NUM_PER_FRACTAL;
         if (srcNdStride < STRIDE_LIMIT) {
@@ -387,7 +387,7 @@ struct CopyGmToL1<ArchTag, Gemm::GemmType<Element, layout::ColumnMajor>,
                 intriParams.dstNzMatrixStride = 0;
 
                 uint32_t offsetDst = i * idxR0 * layoutDst.stride(3) + idxInR0 * ELE_NUM_PER_C0;
-                uint32_t offsetSrc = i * layoutSrc.stride(1);
+                uint64_t offsetSrc = i * layoutSrc.stride(1);
                 AscendC::DataCopy(dstTensor[offsetDst], srcTensor[offsetSrc], intriParams);
             }
         }
@@ -526,7 +526,7 @@ struct CopyGmToL1<ArchTag, Gemm::GemmType<Element, layout::ColumnMajor>,
                                       LayoutSrc const& layoutSrc)
     {
         AscendC::Nd2NzParams intriParams;
-        uint32_t srcNdStride = C0_NUM_PER_FRACTAL * layoutSrc.stride(1);
+        uint64_t srcNdStride = C0_NUM_PER_FRACTAL * layoutSrc.stride(1);
         uint32_t ndNum = layoutSrc.shape(1) / C0_NUM_PER_FRACTAL;
         uint32_t remains = layoutSrc.shape(1) % C0_NUM_PER_FRACTAL;
         if (srcNdStride < STRIDE_LIMIT) {
@@ -605,7 +605,7 @@ struct CopyGmToL1<ArchTag, Gemm::GemmType<Element, layout::ColumnMajor>,
                 intriParams.dstNzMatrixStride = 0;
 
                 uint32_t offsetDst = i * idxR0 * layoutDst.stride(3) + idxInR0 * ELE_NUM_PER_C0;
-                uint32_t offsetSrc = i * layoutSrc.stride(1);
+                uint64_t offsetSrc = i * layoutSrc.stride(1);
                 AscendC::DataCopy(dstTensor[offsetDst], srcTensor[offsetSrc], intriParams);
             }
         }
@@ -926,7 +926,7 @@ struct CopyGmToL1<Arch::AtlasA2, Gemm::GemmType<Element, layout::RowMajor>,
     {
         uint32_t rows = layoutSrc.shape(0);
         uint32_t cols = layoutSrc.shape(1);
-        uint32_t srcStride = (layoutSrc.stride(0) - layoutSrc.shape(1)) / ELE_NUM_PER_BLK;
+        uint64_t srcStride = (layoutSrc.stride(0) - layoutSrc.shape(1)) / ELE_NUM_PER_BLK;
         uint32_t dstStride = (layoutDst.stride(0) - layoutDst.shape(1)) / ELE_NUM_PER_BLK;
 
         if ((layoutSrc.shape(1) == layoutSrc.stride(0)) && (layoutDst.shape(1) == layoutDst.stride(0))) {

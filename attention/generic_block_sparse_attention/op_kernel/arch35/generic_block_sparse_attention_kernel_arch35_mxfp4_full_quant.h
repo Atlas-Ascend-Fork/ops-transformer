@@ -674,10 +674,10 @@ private:
         if (task.tileCount <= 1U && (!flashDecode || item.partialId < 0)) {
             const uint32_t headStride = QFormat == Format::BNSD ? tiling.qSeqCapacity : 1U;
             const uint32_t lseStride = QFormat == Format::TND ? 1U : tiling.qSeqCapacity;
-            auto taskOutput = output[task.outputOffset + rowOffset * headStride * HeadDim];
+            auto taskOutput = output[task.outputOffset + static_cast<uint64_t>(rowOffset) * headStride * HeadDim];
             auto taskLse = lse;
             if (writeLse) {
-                taskLse = lse[task.lseOffset + rowOffset * lseStride];
+                taskLse = lse[task.lseOffset + static_cast<uint64_t>(rowOffset) * lseStride];
             }
             if (task.tileCount == 0U) {
                 epilogue.StoreEmpty(taskOutput, taskLse, rows, writeLse, headStride, lseStride);
@@ -719,11 +719,12 @@ private:
             // frontend's MTE3->V credits while reusing P storage.
             auto taskLse = lse;
             if (writeLse) {
-                taskLse = lse[task.lseOffset + rowOffset * (QFormat == Format::TND ? 1U : tiling.qSeqCapacity)];
+                taskLse = lse[task.lseOffset +
+                              static_cast<uint64_t>(rowOffset) * (QFormat == Format::TND ? 1U : tiling.qSeqCapacity)];
             }
             const uint32_t headStride = QFormat == Format::BNSD ? tiling.qSeqCapacity : 1U;
-            epilogue.Store(output[task.outputOffset + rowOffset * headStride * HeadDim], taskLse, rows, writeLse,
-                           headStride, QFormat == Format::TND ? 1U : tiling.qSeqCapacity);
+            epilogue.Store(output[task.outputOffset + static_cast<uint64_t>(rowOffset) * headStride * HeadDim], taskLse,
+                           rows, writeLse, headStride, QFormat == Format::TND ? 1U : tiling.qSeqCapacity);
             // NormalizeCallVF has overwritten P storage, including padding.
             frontend.InvalidatePadding();
         }

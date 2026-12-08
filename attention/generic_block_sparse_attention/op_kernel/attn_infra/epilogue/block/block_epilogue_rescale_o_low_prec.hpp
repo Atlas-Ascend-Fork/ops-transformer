@@ -113,7 +113,8 @@ public:
         uint32_t innerGOUbOffset = 0;
         const uint32_t srcGap = (embedRound - embed) * SIZE_OF_16BIT;
         if (proTokenNum != 0U) {
-            AscendC::DataCopyPad(gOutput[innerOGmOffset + proTokenIdx * oHiddenSize], goUbTensor[innerGOUbOffset],
+            AscendC::DataCopyPad(gOutput[innerOGmOffset + static_cast<uint64_t>(proTokenIdx) * oHiddenSize],
+                                 goUbTensor[innerGOUbOffset],
                                  AscendC::DataCopyExtParams(proTokenNum, embed * SIZE_OF_16BIT, srcGap,
                                                             (oHiddenSize - embed) * SIZE_OF_16BIT, 0));
             innerOGmOffset += embed;

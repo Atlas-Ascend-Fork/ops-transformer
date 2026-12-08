@@ -155,7 +155,7 @@ public:
     __aicore__ inline void LoadKvL1(uint32_t stage, uint32_t nIdx, uint32_t nL1Idx, uint32_t nL1Loop,
                                     uint32_t stackSeqTile, uint32_t embed, AscendC::GlobalTensor<ElementB> gB,
                                     LayoutB layoutB, AscendC::GlobalTensor<int32_t> gBlockTable,
-                                    AscendC::GlobalTensor<int32_t> gSelectIdx, uint32_t blockSize, uint32_t strideKV,
+                                    AscendC::GlobalTensor<int32_t> gSelectIdx, uint32_t blockSize, uint64_t strideKV,
                                     uint32_t y, uint32_t selectNum, uint32_t kvYBlockNum, uint32_t kvSeqlen,
                                     uint32_t pageSize, uint64_t pageStride, uint32_t localExplicitBlockCount,
                                     uint32_t residualBlockId, uint64_t peerPageStride,
@@ -345,7 +345,7 @@ public:
                                       AscendC::GlobalTensor<ElementC> gC, AscendC::GlobalTensor<int32_t> gBlockTable,
                                       AscendC::GlobalTensor<int32_t> gSelectIdx, LayoutA layoutA, LayoutB layoutB,
                                       LayoutC layoutC, GemmCoord actualOriShape, uint32_t nIdx, uint32_t nLoop,
-                                      uint32_t& blockSize, uint32_t strideKV, uint32_t& y, uint32_t selectNum,
+                                      uint32_t& blockSize, uint64_t strideKV, uint32_t& y, uint32_t selectNum,
                                       uint32_t kvYBlockNum, uint32_t& kvSeqlen, uint32_t pageSize, uint64_t pageStride,
                                       uint32_t localExplicitBlockCount, uint32_t residualBlockId,
                                       uint64_t peerPageStride, GbsaSparsePairCopy::KvCopyInfo* kvCopyInfo = nullptr)

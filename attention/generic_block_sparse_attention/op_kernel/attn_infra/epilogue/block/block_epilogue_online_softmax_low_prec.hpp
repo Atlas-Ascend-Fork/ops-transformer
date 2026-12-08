@@ -350,7 +350,7 @@ public:
     {
         uint32_t innerUbRowOffset = 0;
         if (proTokenNum != 0U) {
-            AscendC::DataCopyPad(maskUbTensor[innerUbRowOffset], gMask[proTokenIdx * maskStride],
+            AscendC::DataCopyPad(maskUbTensor[innerUbRowOffset], gMask[static_cast<uint64_t>(proTokenIdx) * maskStride],
                                  AscendC::DataCopyExtParams(proTokenNum, columnNum * sizeof(ElementMask),
                                                             (maskStride - columnNum) * sizeof(ElementMask), 0, 0),
                                  AscendC::DataCopyPadExtParams<ElementMask>(false, 0, 0, 0));

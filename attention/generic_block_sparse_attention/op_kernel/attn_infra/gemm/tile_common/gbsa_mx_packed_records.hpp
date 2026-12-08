@@ -113,11 +113,12 @@ struct CopyQueryScaleGmToL1Mxfp8Full {
         params.dValue = rows;
         params.nValue = pairs;
         params.srcDnMatrixStride = 0;
-        params.srcDValue = pairs * headStride;
+        params.srcDValue = static_cast<uint64_t>(pairs) * headStride;
         params.dstNzC0Stride = pairs;
         params.dstNzNStride = 1;
         params.dstNzMatrixStride = 0;
-        AscendC::DataCopy(dst.ReinterpretCast<half>()[destinationRow * pairs], source[sourceRow * pairs], params);
+        AscendC::DataCopy(dst.ReinterpretCast<half>()[destinationRow * pairs],
+                          source[static_cast<uint64_t>(sourceRow) * pairs], params);
     }
 };
 

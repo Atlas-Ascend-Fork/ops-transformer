@@ -197,8 +197,8 @@ public:
 #endif
 
         uint32_t groupSize = groupSize_;
-        int64_t strideQO = qHeads_ * embed_;
-        int64_t strideKVRow = (kvLayout == 2U || kvLayout == 3U) ? embed_ : kvHeads_ * embed_;
+        int64_t strideQO = static_cast<int64_t>(qHeads_) * embed_;
+        int64_t strideKVRow = (kvLayout == 2U || kvLayout == 3U) ? embed_ : static_cast<int64_t>(kvHeads_) * embed_;
         uint32_t embedRound = RoundUp(embed_, 16);
         uint32_t rowNumRound = RoundUp(groupSize, 16);
 
