@@ -29,7 +29,6 @@
 #include "tiling_case_executor.h"
 #include "gmm_csv_ge_parse_utils.h"
 
-
 using namespace std;
 using namespace ge;
 
@@ -67,15 +66,16 @@ string TilingData2Str(const void *tilingData, size_t tilingSize)
     return oss.str();
 }
 
-vector<gert::TilingContextPara::OpAttr> GetGroupedQmmAttrs(bool transposeX, bool transposeWeight, int64_t groupType)
+vector<gert::TilingContextPara::OpAttr> GetGroupedQmmAttrs(bool transposeX, bool transposeWeight, int64_t groupType,
+                                                           int64_t splitItem, int64_t groupListType)
 {
     return {
-        {"split_item", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+        {"split_item", Ops::Transformer::AnyValue::CreateFrom<int64_t>(splitItem)},
         {"dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
         {"transpose_weight", Ops::Transformer::AnyValue::CreateFrom<bool>(transposeWeight)},
         {"transpose_x", Ops::Transformer::AnyValue::CreateFrom<bool>(transposeX)},
         {"group_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(groupType)},
-        {"group_list_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"group_list_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(groupListType)},
         {"act_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
         {"tuning_config", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({0})},
     };
@@ -111,15 +111,18 @@ public:
         bool isSplitKPertensor = groupType == 2 && scaleDtype != ge::DT_FLOAT8_E8M0;
         gert::StorageShape perTokenScaleShape =
             isSplitKPertensor ? ops::ut::MakeGertStorageShape({groupNum}, {groupNum}) :
-            groupType == 2 ? ops::ut::MakeGertStorageShape({splitKScaleBlocks, m, 2}, {splitKScaleBlocks, m, 2}) :
-                             ops::ut::MakeGertStorageShape({m, kScaleBlocks, 2}, {m, kScaleBlocks, 2});
+            groupType == 2    ? ops::ut::MakeGertStorageShape({splitKScaleBlocks, m, 2}, {splitKScaleBlocks, m, 2}) :
+                                ops::ut::MakeGertStorageShape({m, kScaleBlocks, 2}, {m, kScaleBlocks, 2});
 
         vector<int64_t> weightOriginDims =
             transposeWeight ? vector<int64_t>{groupNum, n, k} : vector<int64_t>{groupNum, k, n};
+        if (groupType == 2 && weightFormat == "ND") {
+            weightOriginDims = transposeWeight ? vector<int64_t>{n, k} : vector<int64_t>{k, n};
+        }
         vector<int64_t> weightStorageDims;
         if (weightFormat == "NZ") {
-            const bool weight4Bit = weightDtype == ge::DT_INT4 || weightDtype == ge::DT_FLOAT4_E2M1 ||
-                                    weightDtype == ge::DT_FLOAT4_E1M2;
+            const bool weight4Bit =
+                weightDtype == ge::DT_INT4 || weightDtype == ge::DT_FLOAT4_E2M1 || weightDtype == ge::DT_FLOAT4_E1M2;
             const int64_t n0 = weight4Bit ? 64 : 32;
             const int64_t n1 = (n + n0 - 1) / n0;
             const int64_t k1 = (k + 15) / 16;
@@ -130,11 +133,10 @@ public:
         }
         gert::StorageShape weightShape = ops::ut::MakeGertStorageShape(weightOriginDims, weightStorageDims);
 
-        vector<int64_t> scaleDims =
-            isSplitKPertensor ? vector<int64_t>{groupNum} :
-            groupType == 2 ? vector<int64_t>{splitKScaleBlocks, n, 2}
-                           : (transposeWeight ? vector<int64_t>{groupNum, n, kScaleBlocks, 2}
-                                              : vector<int64_t>{groupNum, kScaleBlocks, n, 2});
+        vector<int64_t> scaleDims = isSplitKPertensor ? vector<int64_t>{groupNum} :
+                                    groupType == 2    ? vector<int64_t>{splitKScaleBlocks, n, 2} :
+                                                        (transposeWeight ? vector<int64_t>{groupNum, n, kScaleBlocks, 2} :
+                                                                           vector<int64_t>{groupNum, kScaleBlocks, n, 2});
         gert::StorageShape scaleShape = ops::ut::MakeGertStorageShape(scaleDims, scaleDims);
 
         gert::TilingContextPara tilingContextPara(
@@ -150,15 +152,34 @@ public:
                 {groupListShape, ge::DT_INT64, ge::FORMAT_ND},           // groupList
                 {perTokenScaleShape, perTokenScaleDtype, ge::FORMAT_ND}, // perTokenScale
             },
-            {{ops::ut::MakeGertStorageShape({m}, {n}), yDtype, ge::FORMAT_ND}},
-            GetGroupedQmmAttrs(transposeX, transposeWeight, groupType),
-            &compileInfo, "3510", compileInfo.aicNum, compileInfo.ubSize);
+            {{groupType == 2 ? ops::ut::MakeGertStorageShape(vector<int64_t>{groupNum, m, n}) :
+                               ops::ut::MakeGertStorageShape({m}, {n}),
+              yDtype, ge::FORMAT_ND}},
+            GetGroupedQmmAttrs(transposeX, transposeWeight, groupType, splitItem, groupListType), &compileInfo, "3510",
+            compileInfo.aicNum, compileInfo.ubSize);
 
         TilingInfo tilingInfo;
         bool tilingResult = ExecuteTiling(tilingContextPara, tilingInfo);
         ASSERT_EQ(tilingResult, result) << "prefix=" << prefix << ", case=" << caseName;
         if (!result) {
             return;
+        }
+        if (k == 0 && groupType == 2 && scaleDtype == ge::DT_FLOAT8_E8M0) {
+            ASSERT_EQ(tilingInfo.tilingKey, expectTilingKey) << "case=" << caseName;
+            ASSERT_EQ(tilingInfo.tilingDataSize, sizeof(GroupedMatmulTilingData::GMMQuantBasicApiTilingData));
+            const auto *data = reinterpret_cast<const GroupedMatmulTilingData::GMMQuantBasicApiTilingData *>(
+                tilingInfo.tilingData.get());
+            EXPECT_EQ(data->gmmQuantParams.groupNum, groupNum);
+            EXPECT_EQ(data->gmmQuantParams.groupType, 2);
+            EXPECT_EQ(data->gmmQuantParams.groupListType, groupListType);
+            EXPECT_EQ(data->mmTilingData.m, m);
+            EXPECT_EQ(data->mmTilingData.n, n);
+            EXPECT_EQ(data->mmTilingData.k, 0);
+            EXPECT_EQ(data->mmTilingData.baseK, 0);
+            EXPECT_EQ(data->mmTilingData.kAL1, 0);
+            EXPECT_EQ(data->mmTilingData.kBL1, 0);
+            EXPECT_EQ(data->mmTilingData.scaleKAL1, 0);
+            EXPECT_EQ(data->mmTilingData.scaleKBL1, 0);
         }
         if (expectTilingData.empty()) {
             // For some csv cases we only care success/failure path, not exact tiling binary details.
@@ -193,6 +214,8 @@ public:
     bool transposeX = false;
     bool transposeWeight = false;
     int64_t groupType = 0;
+    int64_t splitItem = 3;
+    int64_t groupListType = 0;
     string weightFormat;
     ge::DataType xDtype = ge::DT_UNDEFINED;
     ge::DataType weightDtype = ge::DT_UNDEFINED;
@@ -206,7 +229,6 @@ public:
     uint64_t expectTilingKey = 0;
     string expectTilingData;
 };
-
 
 vector<GroupedQuantArch35TilingTestParam> GetParams(const string &socVersion)
 {
@@ -269,6 +291,13 @@ vector<GroupedQuantArch35TilingTestParam> GetParams(const string &socVersion)
             param.expectBlockDim = static_cast<uint64_t>(stoull(items[idx++]));
             param.expectTilingKey = static_cast<uint64_t>(stoull(items[idx++]));
             param.expectTilingData = items[idx++];
+            if (idx < items.size() && !Trim(items[idx]).empty()) {
+                param.splitItem = stoll(items[idx]);
+            }
+            ++idx;
+            if (idx < items.size() && !Trim(items[idx]).empty()) {
+                param.groupListType = stoll(items[idx]);
+            }
             params.push_back(param);
         } catch (const std::exception &error) {
             ADD_FAILURE() << ops::ut::BuildCsvParseErrorMessage(csvPath, lineNo, caseName, error);
@@ -294,20 +323,14 @@ const vector<GroupedQuantArch35TilingTestParam> &GetAscend950Params()
 
 class TestGroupedQuantArch35Tiling : public testing::TestWithParam<GroupedQuantArch35TilingTestParam> {
 protected:
-    static void SetUpTestCase()
-    {
-    }
-    static void TearDownTestCase()
-    {
-    }
+    static void SetUpTestCase() {}
+    static void TearDownTestCase() {}
 };
 
 TEST_P(TestGroupedQuantArch35Tiling, generalTest)
 {
     GetParam().Test();
 }
-
-
 
 INSTANTIATE_TEST_SUITE_P(GROUPED_QMM_950, TestGroupedQuantArch35Tiling, testing::ValuesIn(GetAscend950Params()),
                          MakeParamName);

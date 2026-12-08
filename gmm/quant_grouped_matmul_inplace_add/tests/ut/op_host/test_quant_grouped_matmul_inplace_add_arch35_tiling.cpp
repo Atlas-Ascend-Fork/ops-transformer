@@ -68,7 +68,15 @@ struct QGmmInplaceAddArch35Param {
     void Test() const
     {
         optiling::GMMCompileInfo compileInfo = {
-            32, 64, 262144, 524288, 134217728, 262144, 65536, 65536, platform_ascendc::SocVersion::ASCEND950,
+            32,
+            64,
+            262144,
+            524288,
+            134217728,
+            262144,
+            65536,
+            65536,
+            platform_ascendc::SocVersion::ASCEND950,
             NpuArch::DAV_3510,
         };
 
@@ -92,8 +100,7 @@ struct QGmmInplaceAddArch35Param {
             {{yShape, yDtype, ge::FORMAT_ND}},
             {{"group_list_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(groupListType)},
              {"group_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}},
-            &compileInfo,
-            "3510", compileInfo.aicNum, compileInfo.ubSize, actualTilingDataSize);
+            &compileInfo, "3510", compileInfo.aicNum, compileInfo.ubSize, actualTilingDataSize);
 
         TilingInfo tilingInfo;
         bool tilingResult = ExecuteTiling(tilingContextPara, tilingInfo);
@@ -108,6 +115,27 @@ struct QGmmInplaceAddArch35Param {
             << "case=" << caseName << " tilingDataSize=" << tilingInfo.tilingDataSize;
         if (checkTilingKey) {
             ASSERT_EQ(tilingInfo.tilingKey, expectTilingKey) << "case=" << caseName;
+        }
+        if (k == 0 && xDtype == ge::DT_HIFLOAT8 &&
+            (scale2Shape.size() == 1U || (scale2Shape.size() == 2U && scale2Shape[1] == 1))) {
+            // The empty T-T reduction must still serialize the BasicApi layout;
+            // the kernel skips the product and leaves the existing yRef intact.
+            ASSERT_EQ(tilingInfo.tilingDataSize,
+                      sizeof(QuantGroupedMatmulInplaceAdd::QGmmInplaceAddBasicApiTilingData));
+            const auto *data = reinterpret_cast<const QuantGroupedMatmulInplaceAdd::QGmmInplaceAddBasicApiTilingData *>(
+                tilingInfo.tilingData.get());
+            EXPECT_EQ(data->gmmQuantParams.groupNum, groupNum);
+            EXPECT_EQ(data->gmmQuantParams.groupListType, groupListType);
+            EXPECT_EQ(data->gmmQuantParams.aQuantMode, static_cast<uint32_t>(optiling::QuantMode::PERTENSOR_MODE));
+            EXPECT_EQ(data->gmmQuantParams.bQuantMode, static_cast<uint32_t>(optiling::QuantMode::PERTENSOR_MODE));
+            EXPECT_EQ(data->mmTilingData.m, m);
+            EXPECT_EQ(data->mmTilingData.n, n);
+            EXPECT_GT(data->mmTilingData.baseM, 0U);
+            EXPECT_GT(data->mmTilingData.baseN, 0U);
+            EXPECT_EQ(data->mmTilingData.k, 0U);
+            EXPECT_EQ(data->mmTilingData.baseK, 0U);
+            EXPECT_EQ(data->mmTilingData.kAL1, 0U);
+            EXPECT_EQ(data->mmTilingData.kBL1, 0U);
         }
     }
 };
@@ -188,8 +216,7 @@ const vector<QGmmInplaceAddArch35Param> &GetAscend950Params()
     return params;
 }
 
-class TestQuantGroupedMatmulInplaceAddArch35Tiling : public testing::TestWithParam<QGmmInplaceAddArch35Param> {
-};
+class TestQuantGroupedMatmulInplaceAddArch35Tiling : public testing::TestWithParam<QGmmInplaceAddArch35Param> {};
 
 TEST_P(TestQuantGroupedMatmulInplaceAddArch35Tiling, csvDrivenCase)
 {

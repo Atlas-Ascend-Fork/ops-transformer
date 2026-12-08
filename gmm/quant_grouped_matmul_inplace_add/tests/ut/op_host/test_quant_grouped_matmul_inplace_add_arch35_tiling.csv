@@ -18,3 +18,11 @@ Ascend950,hif8_scale2_firstdim_mismatch,true,hif8_scale2_firstdim_mismatch,4,96,
 Ascend950,mxfp8_e4m3_dtype_invalid,true,mxfp8_e4m3_dtype_invalid,4,96,512,128,FLOAT8-E4M3FN,FLOAT8-E4M3FN,FLOAT8-E8M0,FLOAT8-E8M0,FLOAT,0,false,NONE,12:128:2,12:96:2,0
 Ascend950,mxfp8_memcpy_fail_buffer_too_small,true,mxfp8_memcpy_fail_buffer_too_small,4,96,512,128,FLOAT8-E5M2,FLOAT8-E5M2,FLOAT8-E8M0,FLOAT8-E8M0,FLOAT,0,false,NONE,12:128:2,12:96:2,8
 Ascend950,hif8_tt_memcpy_fail_buffer_too_small,true,hif8_tt_memcpy_fail_buffer_too_small,4,96,512,128,HIFLOAT8,HIFLOAT8,FLOAT,FLOAT,FLOAT,0,false,NONE,4,4,8
+Ascend950,hif8_tt_empty_k_1d_glt0,true,hif8_tt_empty_k_1d_glt0,2,128,0,256,HIFLOAT8,HIFLOAT8,FLOAT,FLOAT,FLOAT,0,true,4,2,2,0
+Ascend950,hif8_tt_empty_k_1d_glt1,true,hif8_tt_empty_k_1d_glt1,2,128,0,256,HIFLOAT8,HIFLOAT8,FLOAT,FLOAT,FLOAT,1,true,4,2,2,0
+Ascend950,hif8_tt_empty_k_scale1_2d_glt0,true,hif8_tt_empty_k_scale1_2d_glt0,2,128,0,256,HIFLOAT8,HIFLOAT8,FLOAT,FLOAT,FLOAT,0,true,4,2,2:1,0
+Ascend950,hif8_tt_empty_k_scale1_2d_glt1,true,hif8_tt_empty_k_scale1_2d_glt1,2,128,0,256,HIFLOAT8,HIFLOAT8,FLOAT,FLOAT,FLOAT,1,true,4,2,2:1,0
+Ascend950,hif8_tt_empty_k_scale2_2d_glt0,true,hif8_tt_empty_k_scale2_2d_glt0,2,128,0,256,HIFLOAT8,HIFLOAT8,FLOAT,FLOAT,FLOAT,0,true,4,2:1,2,0
+Ascend950,hif8_tt_empty_k_scale2_2d_glt1,true,hif8_tt_empty_k_scale2_2d_glt1,2,128,0,256,HIFLOAT8,HIFLOAT8,FLOAT,FLOAT,FLOAT,1,true,4,2:1,2,0
+Ascend950,hif8_tt_empty_k_both_2d_glt0,true,hif8_tt_empty_k_both_2d_glt0,2,128,0,256,HIFLOAT8,HIFLOAT8,FLOAT,FLOAT,FLOAT,0,true,4,2:1,2:1,0
+Ascend950,hif8_tt_empty_k_both_2d_glt1,true,hif8_tt_empty_k_both_2d_glt1,2,128,0,256,HIFLOAT8,HIFLOAT8,FLOAT,FLOAT,FLOAT,1,true,4,2:1,2:1,0
