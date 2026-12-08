@@ -12,6 +12,7 @@
 #define GROUPED_MATMUL_INFER_SHAPE_STUB_H
 
 #include "opdev/make_op_executor.h"
+#include "common/include/op_host/op_const_def_transformer.h"
 
 bool& GroupedMatmulInferShapeStubEnabled()
 {
@@ -27,6 +28,33 @@ inline aclnnStatus InferGroupedMatmulShapeForUt(const aclTensorList* x, const ac
                                                 const aclTensorList* out, int64_t groupType, bool transposeWeight,
                                                 const aclIntArray* tuningConfig, const aclTensor* groupList)
 {
+    // L0 receives contiguous physical views after the API has processed transpose strides.
+    // Model HiF4 output inference from these views, independently of CSV case names.
+    if (x != nullptr && weight != nullptr && out != nullptr && x->Size() == 1 && weight->Size() == 1 &&
+        out->Size() == 1 && (*x)[0] != nullptr && (*weight)[0] != nullptr && (*out)[0] != nullptr &&
+        (*x)[0]->GetDataType() == Ops::Transformer::DT_HIFLOAT4 &&
+        (*weight)[0]->GetDataType() == Ops::Transformer::DT_HIFLOAT4) {
+        const auto& xShape = (*x)[0]->GetViewShape();
+        const auto& wShape = (*weight)[0]->GetViewShape();
+        const auto weightRank = wShape.GetDimNum();
+        if (xShape.GetDimNum() != 2 || (weightRank != 2 && weightRank != 3)) {
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        const auto n = wShape.GetDim(weightRank - (transposeWeight ? 2 : 1));
+        op::Shape shape;
+        if (groupType == 0) {
+            shape = op::Shape{xShape.GetDim(0), n};
+        } else if (groupType == 2 && groupList != nullptr && groupList->GetViewShape().GetDimNum() == 1) {
+            shape = op::Shape{groupList->GetViewShape().GetDim(0), xShape.GetDim(1), n};
+        } else {
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        auto* output = const_cast<aclTensor*>((*out)[0]);
+        output->SetViewShape(shape);
+        output->SetStorageShape(shape);
+        output->SetOriginalShape(shape);
+        return ACLNN_SUCCESS;
+    }
     if (GroupedMatmulInferShapeStubEnabled() && groupType == 2 && x != nullptr && weight != nullptr && out != nullptr &&
         groupList != nullptr && x->Size() == 1 && weight->Size() == 1 && out->Size() == 1) {
         const auto& xShape = (*x)[0]->GetViewShape();

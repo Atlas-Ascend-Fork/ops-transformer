@@ -1286,26 +1286,30 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckGroupedMatmulHif4DimValue(
         auto weightKIndex = GetInputTensor(gmmParams_.weight, i)->GetViewShape().GetDimNum() - LAST_TWO_DIM_INDEX;
         auto weightKDimValue = GetInputTensor(gmmParams_.weight, i)->GetViewShape().GetDim(weightKIndex);
         auto xKDimValue = GetInputTensor(gmmParams_.x, i)->GetViewShape().GetDim(1);
-        auto xLastDimValue = GetInputTensor(gmmParams_.x, i)->GetViewShape().GetDim(1);
+        auto xInnerDimValue = GetInputTensor(gmmParams_.x, i)->GetViewShape().GetDim(gmmParams_.transposeX ? 0 : 1);
         // 2：检查N是否为偶数（weight未转置时；N在最后一维）
         auto weightNDimModValue = weightNDimValue % 2;
-        // 2：检查x最后一维是否为偶数（未转置时为K，转置时为M）
-        auto xLastDimModValue = xLastDimValue % 2;
+        // 2：检查x的物理内轴是否为偶数（ViewShape为[M, K]，未转置时为K，转置时为M）
+        auto xInnerDimModValue = xInnerDimValue % 2;
         if (!gmmParams_.transposeWeight) {
             CHECK_COND(weightNDimModValue == 0, ACLNN_ERR_PARAM_INVALID,
                        "When the weight is not transposed, the dim N value of %s should be even, but actual dim \
 value is %lu",
                        weightName_.c_str(), weightNDimValue);
         }
-        CHECK_COND(xLastDimModValue == 0, ACLNN_ERR_PARAM_INVALID,
-                   "When the dtypes of x and weight inputs are hifloat4, the last dim value of %s should be even, but \
+        CHECK_COND(
+            xInnerDimModValue == 0, ACLNN_ERR_PARAM_INVALID,
+            "When the dtypes of x and weight inputs are hifloat4, the innermost dimension of %s should be even, but \
 actual dim value is %lu",
-                   xName_.c_str(), xLastDimValue);
-        // 不支持k轴为2
-        CHECK_COND(xKDimValue != 2 && weightKDimValue != 2, ACLNN_ERR_PARAM_INVALID,
-                   "When the dtypes of x and weight inputs are hifloat4, the dim K value should not be 2, but actual \
+            xName_.c_str(), xInnerDimValue);
+        // split-M不支持K轴为2；split-K的物理打包轴为M/N。
+        if (gmmParams_.groupType == SPLIT_M) {
+            CHECK_COND(
+                xKDimValue != 2 && weightKDimValue != 2, ACLNN_ERR_PARAM_INVALID,
+                "When the dtypes of x and weight inputs are hifloat4, the dim K value should not be 2, but actual \
 dim K value of %s is %lu and dim K value of %s is %lu",
-                   xName_.c_str(), xKDimValue, weightName_.c_str(), weightKDimValue);
+                xName_.c_str(), xKDimValue, weightName_.c_str(), weightKDimValue);
+        }
     }
     return ACLNN_SUCCESS;
 }
