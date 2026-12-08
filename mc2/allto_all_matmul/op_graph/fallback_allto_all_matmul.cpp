@@ -49,6 +49,7 @@ constexpr uint64_t X2_PERCHANNEL_QUANT_MODE_NUM = 2;
 // mx量化模式
 constexpr uint64_t X1_MX_QUANT_MODE_NUM = 6;
 constexpr uint64_t X2_MX_QUANT_MODE_NUM = 6;
+constexpr int64_t HIF4_QUANT_MODE_NUM = 8;
 
 const char* AlltoAllMatmulInfo = "AlltoAllMatmulFallback";
 
@@ -109,8 +110,10 @@ static ge::graphStatus GetCommonMatmulInputPara(const gert::OpExecuteContext* ho
     const int64_t* x2QuantModePtr = attrs->GetInt(INDEX_ATTR_X2_QUANT_MODE);
     const int64_t x2QuantMode = (x2QuantModePtr != nullptr ? *x2QuantModePtr : 0);
 
-    if (x1QuantMode == X1_MX_QUANT_MODE_NUM && x2QuantMode == X2_MX_QUANT_MODE_NUM) {
+    if ((x1QuantMode == X1_MX_QUANT_MODE_NUM && x2QuantMode == X2_MX_QUANT_MODE_NUM) ||
+        (x1QuantMode == HIF4_QUANT_MODE_NUM && x2QuantMode == HIF4_QUANT_MODE_NUM)) {
         // 适配fusion pass的.t()场景，这里固定传false
+        // HiF4 converter 已确定 GE 输入布局，transpose_x2 单独传给 ACLNN，此处不再交换 shape/stride。
         para.x2Acl = ConvertMmType(x2, false);
     } else {
         // 针对以下场景：
@@ -218,8 +221,10 @@ static ge::graphStatus GetQuantMatmulPara(const gert::OpExecuteContext* host_api
     const int64_t* x1QuantModePtr = attrs->GetInt(INDEX_ATTR_X1_QUANT_MODE);
     const int64_t x1QuantMode = (x1QuantModePtr != nullptr ? *x1QuantModePtr : 0);
 
-    if (x1QuantMode == X1_MX_QUANT_MODE_NUM && x2QuantMode == X2_MX_QUANT_MODE_NUM) {
+    if ((x1QuantMode == X1_MX_QUANT_MODE_NUM && x2QuantMode == X2_MX_QUANT_MODE_NUM) ||
+        (x1QuantMode == HIF4_QUANT_MODE_NUM && x2QuantMode == HIF4_QUANT_MODE_NUM)) {
         // 适配fusion pass的.t()场景，这里固定传false
+        // HiF4 converter 已确定 GE 输入布局，transpose_x2 单独传给 ACLNN，此处不再交换 shape/stride。
         para.x2ScaleAcl = ConvertMmType(x2Scale, false);
     } else {
         // 针对以下场景：
@@ -260,7 +265,11 @@ static ge::graphStatus AlltoAllMatmulExecuteFunc(gert::OpExecuteContext* host_ap
     OPS_CHECK(output == nullptr, OP_LOGE_WITH_INVALID_INPUT(host_api_ctx->GetNodeName(), "output"),
               return ge::GRAPH_FAILED);
 
-    const auto alltoAllOut = host_api_ctx->GetOutputTensor(INDEX_OUT_ALL2ALL_OUT);
+    const auto alltoAllOut = attrParas.alltoAllOutFlag ? host_api_ctx->GetOutputTensor(INDEX_OUT_ALL2ALL_OUT) : nullptr;
+    const auto x1Mode = attrs->GetInt(INDEX_ATTR_X1_QUANT_MODE);
+    const auto x2Mode = attrs->GetInt(INDEX_ATTR_X2_QUANT_MODE);
+    const bool isHiF4 =
+        x1Mode != nullptr && x2Mode != nullptr && *x1Mode == HIF4_QUANT_MODE_NUM && *x2Mode == HIF4_QUANT_MODE_NUM;
     if (attrParas.alltoAllOutFlag) {
         OPS_CHECK(alltoAllOut == nullptr, OP_LOGE_WITH_INVALID_INPUT(host_api_ctx->GetNodeName(), "alltoAllOut"),
                   return ge::GRAPH_FAILED);
@@ -287,9 +296,21 @@ static ge::graphStatus AlltoAllMatmulExecuteFunc(gert::OpExecuteContext* host_ap
                    OPS_LOG_E(AlltoAllMatmulInfo, "Aclnn allto all matmul api error code %d", ret),
                    return ge::GRAPH_FAILED);
     } else if ((x1QuantMode == X1_DYN_PERTOKEN_QUANT_MODE_NUM && x2QuantMode == X2_PERCHANNEL_QUANT_MODE_NUM) ||
-               (x1QuantMode == X1_MX_QUANT_MODE_NUM && x2QuantMode == X2_MX_QUANT_MODE_NUM)) {
+               (x1QuantMode == X1_MX_QUANT_MODE_NUM && x2QuantMode == X2_MX_QUANT_MODE_NUM) || isHiF4) {
         QuantMatmulParas quantMatmulParas;
         retPara = GetQuantMatmulPara(host_api_ctx, attrs, quantMatmulParas);
+        if (isHiF4 && retPara != ge::GRAPH_SUCCESS) {
+            aclTensor* createdTensors[] = {matmulParas.x1Acl,           matmulParas.x2Acl,
+                                           quantMatmulParas.x1ScaleAcl, quantMatmulParas.x2ScaleAcl,
+                                           attrParas.commScaleOptional, attrParas.x1OffsetOptional,
+                                           attrParas.x2OffsetOptional};
+            for (aclTensor* tensor : createdTensors) {
+                if (tensor != nullptr) {
+                    Release(tensor);
+                }
+            }
+            return ge::GRAPH_FAILED;
+        }
         const auto ret = EXEC_OPAPI_CMD(
             aclnnAlltoAllQuantMatmulV2, matmulParas.x1Acl, matmulParas.x2Acl, matmulParas.bias,
             quantMatmulParas.x1ScaleAcl, quantMatmulParas.x2ScaleAcl, attrParas.commScaleOptional,

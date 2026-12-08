@@ -19,6 +19,7 @@
 #include "mc2_log.h"
 #include "op_host/mc2_common_infershape.h"
 #include "util/math_util.h"
+#include "common/include/op_host/op_const_def_transformer.h"
 
 namespace ops {
 
@@ -40,7 +41,8 @@ constexpr size_t INDEX_ATTR_X1_QUANT_MODE = 4;
 constexpr size_t INDEX_ATTR_X2_QUANT_MODE = 5;
 constexpr size_t INDEX_ATTR_TRANS_X1 = 9;
 constexpr size_t INDEX_ATTR_TRANS_X2 = 10;
-constexpr size_t INDEX_ATTR_ALLTOALL_OUT_FLAG = 12;
+// Match the proto attribute order: comm_mode is String at 12, alltoall_out_flag is Bool at 13.
+constexpr size_t INDEX_ATTR_ALLTOALL_OUT_FLAG = 13;
 // output tensor index
 constexpr size_t INDEX_OUT = 0;
 constexpr size_t INDEX_ALLTO_ALL_OUT = 1;
@@ -61,6 +63,7 @@ constexpr int64_t NUM_MINUS_TWO = -2;
 constexpr int64_t OUTPUT_INFER_SHAPE = 2;
 constexpr int64_t SCALE_LAST_DIM = 2;
 constexpr int64_t AXIS_K_UPPER_LIMIT = 65535;
+constexpr int64_t HIF4_SCALE_GROUP_K = 64;
 const std::vector<int64_t> SUPPORT_RANK_NUM{2, 4, 8, 16};
 
 static const char* INNER_DEBUG = "MC2: AlltoAllMatmul InferShape Debug";
@@ -75,6 +78,67 @@ struct AlltoAllMatmulShapeInfo {
 };
 
 } // namespace
+
+// HiF4 uses logical (unpacked) GE shapes. Keep the legacy inference path intact.
+static bool IsHiF4Mode(const gert::RuntimeAttrs* attrs)
+{
+    const auto x1Mode = attrs->GetInt(INDEX_ATTR_X1_QUANT_MODE);
+    const auto x2Mode = attrs->GetInt(INDEX_ATTR_X2_QUANT_MODE);
+    return x1Mode != nullptr && x2Mode != nullptr && *x1Mode == 8 && *x2Mode == 8;
+}
+
+static ge::graphStatus InferHiF4Shape(gert::InferShapeContext* context)
+{
+    OPS_CHECK(context == nullptr, OP_LOGE_WITH_INVALID_INPUT(INNER_DEBUG, "context"), return ge::GRAPH_FAILED);
+    const auto attrs = context->GetAttrs();
+    OPS_CHECK_NULL_WITH_CONTEXT(context, attrs);
+    const auto x1 = context->GetInputShape(INDEX_IN_X1);
+    OPS_CHECK_NULL_WITH_CONTEXT(context, x1);
+    const auto x2 = context->GetInputShape(INDEX_IN_X2);
+    OPS_CHECK_NULL_WITH_CONTEXT(context, x2);
+    const auto ranks = attrs->GetInt(INDEX_ATTR_WORLD_SIZE);
+    const auto transX1 = attrs->GetBool(INDEX_ATTR_TRANS_X1);
+    const auto transX2 = attrs->GetBool(INDEX_ATTR_TRANS_X2);
+    const auto outFlag = attrs->GetBool(INDEX_ATTR_ALLTOALL_OUT_FLAG);
+    OPS_CHECK(ranks == nullptr ||
+                  std::find(SUPPORT_RANK_NUM.begin(), SUPPORT_RANK_NUM.end(), *ranks) == SUPPORT_RANK_NUM.end() ||
+                  transX1 == nullptr || *transX1 || transX2 == nullptr || outFlag == nullptr || x1->GetDimNum() != 2 ||
+                  x2->GetDimNum() != 2,
+              OP_LOGE(context->GetNodeName(), "HiF4 requires rank-2 inputs, world_size in %s and transpose_x1=false.",
+                      VectorToString(SUPPORT_RANK_NUM).c_str()),
+              return ge::GRAPH_FAILED);
+    const int64_t m = x1->GetDim(0);
+    const int64_t ka = x1->GetDim(1);
+    const int64_t k = x2->GetDim(*transX2 ? 1 : 0);
+    const int64_t n = x2->GetDim(*transX2 ? 0 : 1);
+    const bool kaKnown = ka != NUM_MINUS_ONE;
+    const bool kKnown = k != NUM_MINUS_ONE;
+    // Validate each known K axis even when the other input is still symbolic.
+    OPS_CHECK((kaKnown && (ka <= 0 || ka > AXIS_K_UPPER_LIMIT / *ranks || ka % HIF4_SCALE_GROUP_K != 0)) ||
+                  (kKnown && (k <= 0 || k > AXIS_K_UPPER_LIMIT || k % (*ranks * HIF4_SCALE_GROUP_K) != 0)) ||
+                  (kaKnown && kKnown && k != ka * *ranks) ||
+                  (n != NUM_MINUS_ONE && (n <= 0 || (!*transX2 && n % 2 != 0))) ||
+                  (m != NUM_MINUS_ONE && (m <= 0 || m % *ranks != 0)),
+              OP_LOGE(context->GetNodeName(), "Invalid HiF4 logical M/Ka/K/N or rank divisibility."),
+              return ge::GRAPH_FAILED);
+    auto y = context->GetOutputShape(INDEX_OUT);
+    auto commOut = context->GetOutputShape(INDEX_ALLTO_ALL_OUT);
+    OPS_CHECK_NULL_WITH_CONTEXT(context, y);
+    OPS_CHECK_NULL_WITH_CONTEXT(context, commOut);
+    y->SetDimNum(2);
+    const int64_t rows = m == NUM_MINUS_ONE ? NUM_MINUS_ONE : m / *ranks;
+    y->SetDim(0, rows);
+    y->SetDim(1, n);
+    if (*outFlag) {
+        commOut->SetDimNum(2);
+        commOut->SetDim(0, rows);
+        commOut->SetDim(1, kKnown ? k : (kaKnown ? ka * *ranks : NUM_MINUS_ONE));
+    } else {
+        commOut->SetDimNum(1);
+        commOut->SetDim(0, 0);
+    }
+    return ge::GRAPH_SUCCESS;
+}
 
 /**
  * @brief allToAllAxes合法性校验
@@ -205,8 +269,8 @@ static ge::graphStatus InferAllToAllOutShapeAlltoAllMatmul(gert::InferShapeConte
     auto allToAllOut = context->GetOutputShape(INDEX_ALLTO_ALL_OUT);
     OPS_CHECK_NULL_WITH_CONTEXT(context, allToAllOut);
 
-    allToAllOut->SetDimNum(OUTPUT_INFER_SHAPE);
     if (*allToAllOutFlag) {
+        allToAllOut->SetDimNum(OUTPUT_INFER_SHAPE);
         if (shape.m != NUM_MINUS_ONE) {
             int64_t allToAllOutFirstDim = CeilDiv(shape.m, shape.rankNum);
             int64_t allToAllOutSecondDim = shape.k1 * shape.rankNum;
@@ -219,6 +283,9 @@ static ge::graphStatus InferAllToAllOutShapeAlltoAllMatmul(gert::InferShapeConte
             allToAllOut->SetDim(0U, shape.m);
             allToAllOut->SetDim(1U, shape.n);
         }
+    } else {
+        allToAllOut->SetDimNum(DIM_ONE);
+        allToAllOut->SetDim(0U, 0);
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -237,6 +304,11 @@ static ge::graphStatus InferShapeAlltoAllMatmul(gert::InferShapeContext* context
     OPS_CHECK_NULL_WITH_CONTEXT(context, x2Shape);
     const auto attrs = context->GetAttrs();
     OPS_CHECK_NULL_WITH_CONTEXT(context, attrs);
+    if (IsHiF4Mode(attrs)) {
+        OPS_CHECK(CheckAllToAllAxesShapeForAlltoAllMatmul(context) != ge::GRAPH_SUCCESS,
+                  OP_LOGE(context->GetNodeName(), "Invalid HiF4 all2all_axes."), return ge::GRAPH_FAILED);
+        return InferHiF4Shape(context);
+    }
     // 初始化shape结构体
     AlltoAllMatmulShapeInfo shape;
     OPS_CHECK(CheckRankDimForAlltoAllMatmul(context, shape) != ge::GRAPH_SUCCESS,
@@ -288,6 +360,19 @@ static ge::graphStatus InferDataTypeAlltoAllMatmul(gert::InferDataTypeContext* c
     const int64_t* x2QuantMode = attrs->GetAttrPointer<int64_t>(INDEX_ATTR_X2_QUANT_MODE);
     OPS_CHECK_NULL_WITH_CONTEXT(context, x1QuantMode);
     OPS_CHECK_NULL_WITH_CONTEXT(context, x2QuantMode);
+    if (IsHiF4Mode(attrs)) {
+        const auto yDtype = attrs->GetInt(INDEX_ATTR_Y_DTYPE);
+        OPS_CHECK(context->GetInputDataType(INDEX_IN_X1) != Ops::Transformer::DT_HIFLOAT4 ||
+                      context->GetInputDataType(INDEX_IN_X2) != Ops::Transformer::DT_HIFLOAT4 ||
+                      context->GetOptionalInputDataType(INDEX_IN_X1_SCALE) != Ops::Transformer::DT_HIFLOAT4_SCALE ||
+                      context->GetOptionalInputDataType(INDEX_IN_X2_SCALE) != Ops::Transformer::DT_HIFLOAT4_SCALE ||
+                      yDtype == nullptr || (*yDtype != ge::DT_FLOAT16 && *yDtype != ge::DT_BF16),
+                  OP_LOGE(context->GetNodeName(), "HiF4 requires HiF4 inputs, HiF4Scale scales and FP16/BF16 output."),
+                  return ge::GRAPH_FAILED);
+        context->SetOutputDataType(0, static_cast<ge::DataType>(*yDtype));
+        context->SetOutputDataType(1, Ops::Transformer::DT_HIFLOAT4);
+        return ge::GRAPH_SUCCESS;
+    }
     OPS_CHECK(!(*x1QuantMode == 0 && *x2QuantMode == 0) &&
                   !(*x1QuantMode == X1_DYN_PERTOKEN_QUANT_NUM && *x2QuantMode == X2_PERCHANNEL_QUANT_NUM) &&
                   !(*x1QuantMode == X1_MXFP8_QUANT_NUM && *x2QuantMode == X2_MXFP8_QUANT_NUM),
