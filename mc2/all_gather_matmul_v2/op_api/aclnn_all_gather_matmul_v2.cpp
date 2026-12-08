@@ -8,10 +8,16 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <dlfcn.h>
+#include <limits>
+#include <memory>
+#include <string>
+
 #include "../../common/matmul/op_api/mc2_api_error.h"
 #include "aclnn_all_gather_matmul_v2.h"
 #include "securec.h"
 #include "acl/acl.h"
+#include "hccl/hcom.h"
 #include "common/utils/op_mc2.h"
 #include "common/utils/op_mc2_def.h"
 #include "aclnn_kernels/common/op_error_check.h"
@@ -175,6 +181,10 @@ static bool CheckAIVModeDtypeValid(const aclTensor* x1, const aclTensor* x2, con
     OP_CHECK_DTYPE_NOT_SUPPORT(x1, AIV_MODE_INPUT_DTYPE_SUPPORT_LIST, return false);
     OP_CHECK_DTYPE_NOT_SUPPORT(x2, AIV_MODE_INPUT_DTYPE_SUPPORT_LIST, return false);
     OP_CHECK_DTYPE_NOT_SUPPORT(output, AIV_MODE_OUTPUT_DTYPE_SUPPORT_LIST, return false);
+    OP_CHECK_DTYPE_NOT_SAME(x1, x2, return false);
+    if (IsFp16orBf16Input(x1)) {
+        OP_CHECK_DTYPE_NOT_SAME(x1, output, return false);
+    }
     return true;
 }
 
@@ -314,23 +324,16 @@ static aclnnStatus CheckParams(const aclTensor* x1, const aclTensor* x2, const a
     return ACLNN_SUCCESS;
 }
 
+static aclnnStatus CheckOutputDimsForAIVMode(const aclTensor* output, const aclTensor* gatherOut);
+static aclnnStatus CheckScaleForAIVMode(const aclTensor* x1, const aclTensor* x1Scale, const aclTensor* x2Scale,
+                                        const aclTensor* output, int64_t mValue, int64_t nValue);
+static aclnnStatus CheckOutputShapeForAIVMode(const aclTensor* x1, const aclTensor* output, const aclTensor* gatherOut,
+                                              uint32_t rankSize);
+
 static aclnnStatus CheckParamsForAIVMode(const aclTensor* x1, const aclTensor* x2, const aclTensor* output,
                                          int64_t streamMode)
 {
     CHECK_RET(CheckNotNull(x1, x2, output), ACLNN_ERR_PARAM_NULLPTR);
-
-    CHECK_RET(CheckAIVModeDtypeValid(x1, x2, output), ACLNN_ERR_PARAM_INVALID);
-
-    CHECK_RET(CheckAIVModeFormatValid(x2), ACLNN_ERR_PARAM_INVALID);
-
-    CHECK_RET(CheckAttr(streamMode), ACLNN_ERR_PARAM_INVALID);
-
-    return ACLNN_SUCCESS;
-}
-
-static aclnnStatus CheckShapeForAIVMode(const aclTensor* x1, const aclTensor* x2, const aclTensor* output,
-                                        const aclTensor* gatherOut, bool isTransA, bool isViewTransB)
-{
     if (x1->GetViewShape().GetDimNum() != TWO_DIMS) {
         OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("aclnnAllGatherMatmulV2", "x1",
                                                  (std::to_string(x1->GetViewShape().GetDimNum()) + "D").c_str(),
@@ -343,6 +346,20 @@ static aclnnStatus CheckShapeForAIVMode(const aclTensor* x1, const aclTensor* x2
                                                  "The shape of x2 must be 2D.");
         return ACLNN_ERR_PARAM_INVALID;
     }
+    CHECK_RET(CheckAIVModeDtypeValid(x1, x2, output), ACLNN_ERR_PARAM_INVALID);
+
+    CHECK_RET(CheckAIVModeFormatValid(x2), ACLNN_ERR_PARAM_INVALID);
+
+    CHECK_RET(CheckAttr(streamMode), ACLNN_ERR_PARAM_INVALID);
+
+    return ACLNN_SUCCESS;
+}
+
+static aclnnStatus CheckShapeForAIVMode(const aclTensor* x1, const aclTensor* x2, const aclTensor* output,
+                                        const aclTensor* gatherOut, bool isTransA, bool isViewTransB)
+{
+    auto ret = CheckOutputDimsForAIVMode(output, gatherOut);
+    CHECK_RET(ret == ACLNN_SUCCESS, ret);
     // A矩阵不能转置
     if (isTransA) {
         OP_LOGE_FOR_INVALID_VALUE("aclnnAllGatherMatmulV2", "x1", "transposed", "not transposed");
@@ -356,6 +373,15 @@ static aclnnStatus CheckShapeForAIVMode(const aclTensor* x1, const aclTensor* x2
         std::string reasonMsg = "The k-axis of x1 and x2 must be the same";
         OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("aclnnAllGatherMatmulV2", "x1 and x2", shapeMsg.c_str(),
                                                reasonMsg.c_str());
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+
+    const auto mVal = x1->GetViewShape().GetDim(0);
+    const auto nVal = x2->GetViewShape().GetDim(isViewTransB ? 0 : 1);
+    if (mVal < 0 || kValX1 <= 0 || nVal < 0) {
+        std::string shapeMsg = std::to_string(mVal) + ", " + std::to_string(kValX1) + ", " + std::to_string(nVal);
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("aclnnAllGatherMatmulV2", "x1 and x2", shapeMsg.c_str(),
+                                               "m and n must be nonnegative and k must be positive in AIV mode");
         return ACLNN_ERR_PARAM_INVALID;
     }
 
@@ -657,6 +683,32 @@ bool IsViewTransposeX2(const aclTensor* x1, const aclTensor* x2, bool isTransX1)
     return (kValX1 != x2Dim0) && (kValX1 == x2Dim1);
 }
 
+static aclnnStatus GetGroupRankSizeForAIVMode(const char* group, uint32_t& rankSize)
+{
+    // Keep driver-dependent libraries resident while balancing the dlopen reference.
+    std::unique_ptr<void, int (*)(void*)> handle(dlopen("libhcomm.so", RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE), dlclose);
+    if (handle == nullptr) {
+        OP_LOGE_LIBOPAPI_REPORT("aclnnAllGatherMatmulV2", "Load HCOMM library failed: %s.", dlerror());
+        return ACLNN_ERR_INNER;
+    }
+    dlerror();
+    auto getRankSize = reinterpret_cast<decltype(&HcomGetRankSize)>(dlsym(handle.get(), "HcomGetRankSize"));
+    const char* error = dlerror();
+    if (error != nullptr || getRankSize == nullptr) {
+        OP_LOGE_LIBOPAPI_REPORT("aclnnAllGatherMatmulV2", "Load HcomGetRankSize failed: %s.",
+                                error == nullptr ? "null function address" : error);
+        return ACLNN_ERR_INNER;
+    }
+    const auto ret = getRankSize(group, &rankSize);
+    if (ret != HCCL_SUCCESS || rankSize == 0) {
+        OP_LOGE_LIBOPAPI_REPORT("aclnnAllGatherMatmulV2",
+                                "Get HCCL rank size failed, group: %s, ret: %d, rank size: %u.", group,
+                                static_cast<int>(ret), rankSize);
+        return ACLNN_ERR_INNER;
+    }
+    return ACLNN_SUCCESS;
+}
+
 aclnnStatus allGatherMatmulV2GetWorkspaceSizeAIVMode(const aclTensor* x1, const aclTensor* x2, const aclTensor* bias,
                                                      const aclTensor* x1Scale, const aclTensor* x2Scale,
                                                      const aclTensor* quantScale, int64_t blockSize, const char* group,
@@ -669,6 +721,11 @@ aclnnStatus allGatherMatmulV2GetWorkspaceSizeAIVMode(const aclTensor* x1, const 
     // 先检查参数
     auto retParam = CheckParamsForAIVMode(x1, x2, output, streamMode);
     CHECK_RET(retParam == ACLNN_SUCCESS, retParam);
+    if (bias != nullptr) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("aclnnAllGatherMatmulV2", "bias", "non-null",
+                                              "bias must be nullptr in AIV mode");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     // 校验comm_mode取值
     if (std::strncmp(commMode, "aiv", CMP_MAX_LEN) != 0) {
         OP_LOGE_FOR_INVALID_VALUE("aclnnAllGatherMatmulV2", "commMode", commMode, "'aiv'");
@@ -682,6 +739,10 @@ aclnnStatus allGatherMatmulV2GetWorkspaceSizeAIVMode(const aclTensor* x1, const 
     bool isGatherOut = IsGatherOut(gatherOut);
     uint64_t yDtype = static_cast<uint64_t>(output->GetDataType());
     retParam = CheckShapeForAIVMode(x1, x2, output, gatherOut, transposeX1, viewTransposeX2);
+    CHECK_RET(retParam == ACLNN_SUCCESS, retParam);
+    const int64_t mValue = x1->GetViewShape().GetDim(0);
+    const int64_t nValue = x2->GetViewShape().GetDim(viewTransposeX2 ? 0 : 1);
+    retParam = CheckScaleForAIVMode(x1, x1Scale, x2Scale, output, mValue, nValue);
     CHECK_RET(retParam == ACLNN_SUCCESS, retParam);
     // 【A2、A3】校验非连续入参合法性
     if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_2201) {
@@ -697,6 +758,15 @@ aclnnStatus allGatherMatmulV2GetWorkspaceSizeAIVMode(const aclTensor* x1, const 
             return ACLNN_ERR_PARAM_INVALID;
         }
     }
+    if (group == nullptr) {
+        OP_LOGE_LIBOPAPI_REPORT("aclnnAllGatherMatmulV2", "group must not be nullptr in AIV mode.");
+        return ACLNN_ERR_PARAM_NULLPTR;
+    }
+    uint32_t groupRankSize = 0;
+    const auto rankRet = GetGroupRankSizeForAIVMode(group, groupRankSize);
+    CHECK_RET(rankRet == ACLNN_SUCCESS, rankRet);
+    retParam = CheckOutputShapeForAIVMode(x1, output, gatherOut, groupRankSize);
+    CHECK_RET(retParam == ACLNN_SUCCESS, retParam);
     aclnnStatus ret = aclnnInnerAllGatherMatmulV2GetWorkspaceSize(
         x1, x2, bias, x1Scale, x2Scale, quantScale, const_cast<char*>(group), transposeX1, transposeX2, gatherIndex,
         commTurn, rankSize, blockSize, groupSize, isGatherOut, isAmaxOut, yDtype, const_cast<char*>(commMode), output,
@@ -770,6 +840,95 @@ aclnnStatus aclnnAllGatherMatmulV2(void* workspace, uint64_t workspaceSize, aclO
     }
 
     return aclnnInnerAllGatherMatmulV2(workspace, workspaceSize, executor, stream);
+}
+
+static aclnnStatus CheckScaleShapeForAIVMode(const aclTensor* scale, const char* name, int64_t dim0, int64_t dim1)
+{
+    const auto format = scale->GetStorageFormat();
+    if (format != op::Format::FORMAT_ND && format != op::Format::FORMAT_NCL) {
+        OP_LOGE_FOR_INVALID_FORMATS_WITH_REASON("aclnnAllGatherMatmulV2", name, op::ToString(format).GetString(),
+                                                "Only ND/NCL formats are supported for scale tensors");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    const auto& shape = scale->GetViewShape();
+    if (shape.GetDimNum() != TWO_DIMS || shape.GetDim(0) != dim0 || shape.GetDim(1) != dim1) {
+        const std::string reason = "The shape must be (" + std::to_string(dim0) + ", " + std::to_string(dim1) + ")";
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("aclnnAllGatherMatmulV2", name, op::ToString(shape).GetString(),
+                                               reason.c_str());
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    return ACLNN_SUCCESS;
+}
+
+// A2/A3 AIV量化场景：x2Scale必填，x1Scale可选以支持perchannel；fp16/bf16沿用原处理
+static aclnnStatus CheckScaleForAIVMode(const aclTensor* x1, const aclTensor* x1Scale, const aclTensor* x2Scale,
+                                        const aclTensor* output, int64_t mValue, int64_t nValue)
+{
+    if (IsFp16orBf16Input(x1)) {
+        return ACLNN_SUCCESS;
+    }
+    OP_CHECK_NULL(x2Scale, return ACLNN_ERR_PARAM_INVALID);
+    static const std::initializer_list<op::DataType> x1ScaleDtypes = {op::DataType::DT_FLOAT};
+    static const std::initializer_list<op::DataType> x2ScaleDtypes = {op::DataType::DT_FLOAT, op::DataType::DT_INT64};
+    OP_CHECK_DTYPE_NOT_SUPPORT(x2Scale, x2ScaleDtypes, return ACLNN_ERR_PARAM_INVALID);
+    const bool isX2ScaleInt64 = (x2Scale->GetDataType() == op::DataType::DT_INT64);
+    if (isX2ScaleInt64 && x1->GetDataType() != op::DataType::DT_INT8 &&
+        output->GetDataType() != op::DataType::DT_FLOAT16) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("aclnnAllGatherMatmulV2", "x2Scale", "INT64",
+                                              "INT64 x2Scale is only supported when x1 is INT8 or output is FLOAT16");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+
+    if (x1Scale != nullptr) {
+        OP_CHECK_DTYPE_NOT_SUPPORT(x1Scale, x1ScaleDtypes, return ACLNN_ERR_PARAM_INVALID);
+        auto ret = CheckScaleShapeForAIVMode(x1Scale, "x1Scale", mValue, 1);
+        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+    }
+    return CheckScaleShapeForAIVMode(x2Scale, "x2Scale", 1, nValue);
+}
+
+static aclnnStatus CheckOutputDimsForAIVMode(const aclTensor* output, const aclTensor* gatherOut)
+{
+    if (output->GetViewShape().GetDimNum() < TWO_DIMS) {
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("aclnnAllGatherMatmulV2", "output",
+                                                 std::to_string(output->GetViewShape().GetDimNum()).c_str(),
+                                                 "At least two dimensions are required");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (IsGatherOut(gatherOut) && gatherOut->GetViewShape().GetDimNum() < TWO_DIMS) {
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("aclnnAllGatherMatmulV2", "gatherOut",
+                                                 std::to_string(gatherOut->GetViewShape().GetDimNum()).c_str(),
+                                                 "At least two dimensions are required");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    return ACLNN_SUCCESS;
+}
+
+// A2/A3 AIV模式：output/gatherOut首维至少为m*rankSize，少声明会导致越界写
+static aclnnStatus CheckOutputShapeForAIVMode(const aclTensor* x1, const aclTensor* output, const aclTensor* gatherOut,
+                                              uint32_t rankSize)
+{
+    CHECK_RET(rankSize != 0, ACLNN_ERR_INNER);
+    const int64_t mValue = x1->GetViewShape().GetDim(0);
+    if (mValue > std::numeric_limits<int64_t>::max() / static_cast<int64_t>(rankSize)) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("aclnnAllGatherMatmulV2", "x1.dim0", std::to_string(mValue).c_str(),
+                                              "x1.dim0 * rankSize must not exceed INT64_MAX");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    const int64_t expectDim0 = mValue * static_cast<int64_t>(rankSize);
+    const int64_t outputDim0 = output->GetViewShape().GetDim(0);
+    if (outputDim0 < expectDim0) {
+        OP_LOGE_FOR_INVALID_SHAPESIZE("aclnnAllGatherMatmulV2", "output.dim0", std::to_string(outputDim0).c_str(),
+                                      ("at least " + std::to_string(expectDim0)).c_str());
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (IsGatherOut(gatherOut) && gatherOut->GetViewShape().GetDim(0) < expectDim0) {
+        OP_LOGE_FOR_INVALID_SHAPESIZE("aclnnAllGatherMatmulV2", "gatherOut.dim0",
+                                      std::to_string(gatherOut->GetViewShape().GetDim(0)).c_str(),
+                                      ("at least " + std::to_string(expectDim0)).c_str());
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    return ACLNN_SUCCESS;
 }
 
 #ifdef __cplusplus
