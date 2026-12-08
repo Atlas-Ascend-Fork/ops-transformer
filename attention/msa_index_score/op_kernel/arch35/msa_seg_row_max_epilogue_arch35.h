@@ -63,6 +63,33 @@ __simd_vf__ inline void MxReducePagesToStageVf(__ubuf__ half* src, __ubuf__ floa
         }
     }
 }
+// Fixpipe stores the two 64-column panels of each page consecutively.
+__simd_vf__ inline void ReduceFp32PagesVf(__ubuf__ float* src, __ubuf__ float* dst, uint32_t rows, uint32_t panelRows,
+                                          uint32_t pages, uint32_t dstStride)
+{
+    constexpr uint32_t panelWidth = MSA_FP32_PER_REPEAT;
+    auto all = AscendC::Reg::CreateMask<float, AscendC::Reg::MaskPattern::ALL>();
+    uint32_t one = 1U;
+    auto lane0 = AscendC::Reg::UpdateMask<float>(one);
+    AscendC::Reg::RegTensor<uint32_t> index;
+    AscendC::Reg::RegTensor<float> fill;
+    AscendC::Reg::Duplicate(index, 0U);
+    AscendC::Reg::Duplicate(fill, MSA_FILL_VALUE);
+    for (uint16_t page = 0; page < static_cast<uint16_t>(pages); ++page) {
+        auto* lo = src + page * 2U * panelRows * panelWidth;
+        auto* hi = lo + panelRows * panelWidth;
+        for (uint16_t row = 0; row < static_cast<uint16_t>(rows); ++row) {
+            AscendC::Reg::RegTensor<float> left, right;
+            AscendC::Reg::LoadAlign(left, lo + row * panelWidth);
+            AscendC::Reg::LoadAlign(right, hi + row * panelWidth);
+            AscendC::Reg::Max(left, left, right, all);
+            AscendC::Reg::ReduceMax(left, left, all);
+            AscendC::Reg::Max(left, left, fill, lane0);
+            AscendC::Reg::Scatter(dst + row * dstStride + page, left, index, lane0);
+        }
+    }
+}
+
 // Reads only the existing fallback WRM half maxima. No new half-UB round trip.
 // Columns already written by the direct prefix keep exclusive stage ownership.
 template <bool LEGACY_ADDS>
@@ -320,7 +347,7 @@ __simd_vf__ inline void StageBlockScoresHalfVf(__ubuf__ half* dst, __ubuf__ floa
 /// 归约在 block 内 maxpool 之前先做 head 间 maxpool，输出对一个 token 的全部 head 取同一个值。
 /// FP32_MAX：fp16/bf16 块长 16 的两级 max 直接在 FP32 点积上做。
 template <bool IS_QUANT, bool IS_BLOCK16 = false, bool FP32_MAX = false, bool ENABLE_TOPK = false,
-          bool IS_MXFP4 = false, bool MX_FUSED_STAGE = false>
+          bool IS_MXFP4 = false, bool MX_FUSED_STAGE = false, bool FP8_FP32_PAGE = false>
 class MsaSegRowMaxEpilogue {
 public:
     using ArchTag = Catlass::Arch::AtlasA5;
@@ -331,7 +358,7 @@ public:
     // 单窗 MSA_STAGE_BLOCKS 列（= 每行 1KB）；更宽的 score 末维按窗滑动 flush。
     static constexpr uint32_t MSA_STAGE_ROWS = MSA_ROW_TILE_M / MSA_AIV_PER_AIC;
     // nWin=4 一组 32 个块，256 列仍然盖得住。
-    static constexpr uint32_t MSA_STAGE_BLOCKS = 256;
+    static constexpr uint32_t MSA_STAGE_BLOCKS = FP8_FP32_PAGE ? 128U : 256U;
     static_assert(MSA_STAGE_BLOCKS % MSA_BLOCKS_PER_STILE == 0, "stage window must hold whole S-tiles");
     static_assert(!IS_BLOCK16 || MSA_STAGE_BLOCKS >= MSA_BLOCKS_PER_STILE * MSA_BLOCK16_MAX_WIN_GROUP,
                   "stage must hold one block16 win-group");
@@ -341,16 +368,18 @@ public:
     static constexpr uint32_t MSA_MAX_REP_STRIDE = 255;
 
     // block16 的 S ping 按 nWin=4 加宽。两级 ping 共 128KB，后面的 T64 顺延，避免 ping1 踩进 T64。
-    static constexpr uint32_t S_PING_BYTES = IS_BLOCK16 ? MSA_A5_S_PING_BYTES_B16 : MSA_A5_S_PING_BYTES;
+    // Keep the existing FP8 page grouping by doubling the slot capacity for FP32 panels.
+    static constexpr uint32_t S_PING_BYTES =
+        IS_BLOCK16 ? MSA_A5_S_PING_BYTES_B16 : (FP8_FP32_PAGE ? 2U : 1U) * MSA_A5_S_PING_BYTES;
     static constexpr uint32_t UB_OFF_S = 0;
     static constexpr uint32_t UB_SIZE_S_GM = MSA_ROWS_PER_PASS * MSA_BLOCKS_PER_STILE * MSA_BLOCK_SIZE * sizeof(float);
-    static constexpr uint32_t UB_SIZE_S = IS_BLOCK16 ? (S_PING_BYTES * MSA_A5_S_STAGES) : UB_SIZE_S_GM;
+    static constexpr uint32_t UB_SIZE_S = (IS_BLOCK16 || FP8_FP32_PAGE) ? S_PING_BYTES * MSA_A5_S_STAGES : UB_SIZE_S_GM;
     static constexpr uint32_t UB_OFF_T64 = UB_OFF_S + UB_SIZE_S;
     // GM：SegRowMax 的 [128,64] fp32（32KB）。C2UB：拼 [mSub,128] fp16 的 pack 区（16KB）复用这块。
     static constexpr uint32_t UB_SIZE_T64 = MSA_REDUCE_ROWS * (MSA_BLOCK_SIZE / 2) * sizeof(float);
-    static constexpr uint32_t UB_OFF_T8 = UB_OFF_T64 + UB_SIZE_T64;
+    static constexpr uint32_t UB_OFF_T8 = UB_OFF_T64 + (FP8_FP32_PAGE ? 0U : UB_SIZE_T64);
     static constexpr uint32_t UB_SIZE_T8 = MSA_REDUCE_ROWS * MSA_FP32_PER_BLOCK * sizeof(float);
-    static constexpr uint32_t UB_OFF_ROWMAX = UB_OFF_T8 + UB_SIZE_T8;
+    static constexpr uint32_t UB_OFF_ROWMAX = UB_OFF_T8 + (FP8_FP32_PAGE ? 0U : UB_SIZE_T8);
     static constexpr uint32_t UB_SIZE_ROWMAX_GM = MSA_REDUCE_ROWS * sizeof(float);
     static constexpr uint32_t UB_SIZE_ROWMAX_C2UB =
         MSA_A5_S_PING_ROWS * MSA_BLOCKS_PER_STILE * (IS_BLOCK16 ? MSA_BLOCK16_MAX_WIN_GROUP : 1U) * sizeof(float);
@@ -370,7 +399,9 @@ public:
     // score 暂存：本 subcore 的行 × 一次 flush 覆盖的 block 数。逐 pass 只写 32B 到 GM
     // 会把 MTE3 压到 ~9GB/s；改为在 UB 内按行累积、整行（≥1KB）一次写回。
     static constexpr uint32_t UB_OFF_STAGE =
-        ((UB_OFF_RED16 + UB_SIZE_RED16 + MSA_UB_ALIGN_BYTES - 1U) / MSA_UB_ALIGN_BYTES) * MSA_UB_ALIGN_BYTES;
+        ((UB_OFF_DEQ + (FP8_FP32_PAGE ? 0U : UB_SIZE_DEQ + UB_SIZE_RED16) + MSA_UB_ALIGN_BYTES - 1U) /
+         MSA_UB_ALIGN_BYTES) *
+        MSA_UB_ALIGN_BYTES;
     static constexpr uint32_t UB_SIZE_STAGE = MSA_STAGE_ROWS * MSA_STAGE_BLOCKS * sizeof(float);
     // 非量化：S16（fp16 载入缓冲）复用量化路径的 fp32 S 区（64KB = 两级 32KB 乒乓）。
     // 两级缓冲让下一 pass 的 MTE2 叠在当前 pass 的 V 上。
@@ -804,6 +835,43 @@ public:
                 ReduceStileToStage(task, cur - col);
             }
         }
+    }
+
+    __aicore__ inline void ProcessFp32PageGroupUb(uint32_t ping, const MsaTask& task, uint32_t blk, uint32_t pages)
+    {
+#if !defined(__DAV_C310_CUBE__) && !defined(__DAV_310R6_CUBE__)
+        if (mSub_ == 0U || !stageOn_ || blk >= task.visibleEndBlk) {
+            return;
+        }
+        AdvanceStageWindow(blk);
+        auto page = ubSPing_[ping];
+        const uint32_t panelStride = panelRows_ * MSA_FP32_PER_REPEAT;
+        const uint32_t end = MsaMinU32(blk + pages, task.visibleEndBlk);
+        for (uint32_t tail = blk < task.fullEndBlk ? task.fullEndBlk : blk; tail < end; ++tail) {
+            ApplyMaskPage(task, tail, page[(tail - blk) * 2U * panelStride]);
+        }
+        auto* src = reinterpret_cast<__ubuf__ float*>(page.GetPhyAddr());
+        if (task.initBlocks == 0U && task.localBlocks == 0U) {
+            auto* dst = reinterpret_cast<__ubuf__ float*>(ubStage_.GetPhyAddr()) + blk - stageBlkBase_;
+            ReduceFp32PagesVf(src, dst, mSub_, panelRows_, end - blk, StageWidth());
+            AscendC::PipeBarrier<PIPE_V>();
+            return;
+        }
+        const uint32_t col = blk % MSA_BLOCKS_PER_STILE;
+        const uint32_t stileBase = blk - col;
+        const uint32_t stileEnd = stileBase + MSA_BLOCKS_PER_STILE;
+        if (col == 0U && (stileEnd > task.visibleEndBlk || stileEnd > task.sBlkEnd)) {
+            AscendC::Duplicate(ubRowMax_, MSA_FILL_VALUE, mSub_ * MSA_BLOCKS_PER_STILE);
+            AscendC::PipeBarrier<PIPE_V>();
+        }
+        auto* dst = reinterpret_cast<__ubuf__ float*>(ubRowMax_.GetPhyAddr()) + col;
+        ReduceFp32PagesVf(src, dst, mSub_, panelRows_, end - blk, MSA_BLOCKS_PER_STILE);
+        AscendC::PipeBarrier<PIPE_V>();
+        if (end == stileEnd || end == task.sBlkEnd || end == task.visibleEndBlk) {
+            ApplyLocalMaskUb(task, stileBase, mSub_, mOff_);
+            StageScore(stileBase, 0, mSub_);
+        }
+#endif
     }
 
     /// 读完 S ping 后还 VC。block16 循环不要再 Set 同一个 ping。
@@ -1787,6 +1855,15 @@ private:
         return -__builtin_inff();
     }
 
+    __aicore__ inline uint32_t StageWidth() const
+    {
+        if constexpr (FP8_FP32_PAGE) {
+            // A short row tile can reuse the same stage storage for twice as many blocks.
+            return stageRows_ <= MSA_STAGE_ROWS / 2U ? MSA_STAGE_BLOCKS * 2U : MSA_STAGE_BLOCKS;
+        }
+        return MSA_STAGE_BLOCKS;
+    }
+
     __aicore__ inline void StageScore(uint32_t blkBase, uint32_t stageRow, uint32_t rows)
     {
         const uint32_t colOff = blkBase - stageBlkBase_;
@@ -1796,9 +1873,10 @@ private:
                                  AscendC::UnaryRepeatParams(1, 1, MSA_STAGE_BLOCKS / MSA_FP32_PER_BLOCK,
                                                             MSA_BLOCKS_PER_STILE / MSA_FP32_PER_BLOCK));
         } else {
-            AscendC::Adds<float>(ubStage_[stageRow * MSA_STAGE_BLOCKS + colOff], ubRowMax_, 0.0F,
+            const uint32_t stageWidth = StageWidth();
+            AscendC::Adds<float>(ubStage_[stageRow * stageWidth + colOff], ubRowMax_, 0.0F,
                                  static_cast<int32_t>(MSA_BLOCKS_PER_STILE), static_cast<uint8_t>(rows),
-                                 AscendC::UnaryRepeatParams(1, 1, MSA_STAGE_BLOCKS / MSA_FP32_PER_BLOCK,
+                                 AscendC::UnaryRepeatParams(1, 1, stageWidth / MSA_FP32_PER_BLOCK,
                                                             MSA_BLOCKS_PER_STILE / MSA_FP32_PER_BLOCK));
         }
         AscendC::PipeBarrier<PIPE_V>();
@@ -1807,12 +1885,13 @@ private:
     /// 打开以 base 为起点的 score 暂存窗口，整窗先填 -inf。
     __aicore__ inline void OpenStageWindow(uint32_t base)
     {
+        const uint32_t stageWidth = StageWidth();
         stageBlkBase_ = base;
-        stageBlkEnd_ = MsaMinU32(base + MSA_STAGE_BLOCKS, strideOutToken_);
+        stageBlkEnd_ = MsaMinU32(base + stageWidth, strideOutToken_);
         if (fusedHalfStage_) {
             AscendC::Duplicate(ubStageHalf_, static_cast<half>(-__builtin_inff()), stageRows_ * MSA_STAGE_BLOCKS);
         } else {
-            AscendC::Duplicate(ubStage_, IS_BLOCK16 ? Block16NegInf() : MSA_FILL_VALUE, stageRows_ * MSA_STAGE_BLOCKS);
+            AscendC::Duplicate(ubStage_, IS_BLOCK16 ? Block16NegInf() : MSA_FILL_VALUE, stageRows_ * stageWidth);
         }
         AscendC::PipeBarrier<PIPE_V>();
     }
@@ -1823,9 +1902,10 @@ private:
         if (!stageOn_) {
             return;
         }
-        while (blk >= stageBlkBase_ + MSA_STAGE_BLOCKS) {
+        const uint32_t stageWidth = StageWidth();
+        while (blk >= stageBlkBase_ + stageWidth) {
             FlushStage();
-            OpenStageWindow(stageBlkBase_ + MSA_STAGE_BLOCKS);
+            OpenStageWindow(stageBlkBase_ + stageWidth);
         }
     }
 
@@ -1868,6 +1948,7 @@ private:
         }
         const uint32_t count = hi - lo;
         const uint32_t ubOff = lo - stageBlkBase_;
+        const uint32_t stageWidth = StageWidth();
         // GetMTile borrows preceding rows for a tail smaller than MSA_M_ALIGN.
         // Keep those rows for Cube, but leave their score writes to the previous task.
         uint32_t firstRow = 0U;
@@ -1878,7 +1959,7 @@ private:
                 return;
             }
         }
-        if constexpr (MSA_A5_USE_C2UB) {
+        if constexpr (MSA_A5_USE_C2UB && !FP8_FP32_PAGE) {
             // Both row masking and FP16 overflow can leave -inf in stage.
             const uint32_t firstStageRow = firstRow;
             const uint32_t rows = stageRows_ - firstStageRow;
@@ -1903,9 +1984,9 @@ private:
         uint64_t tokenBase = static_cast<uint64_t>(tokenBase0_ + tOff) * strideOutToken_ + lo;
         uint32_t h = rowInReqBase_ + firstRow - tOff * numQHeads_;
         bool grouped = false;
-        if constexpr (IS_MXFP4 && MX_FUSED_STAGE) {
+        if constexpr ((IS_MXFP4 && MX_FUSED_STAGE) || FP8_FP32_PAGE) {
             if (firstRow == 0U && mSub_ >= 32U && mSub_ > numQHeads_) {
-                const uint64_t srcStep = static_cast<uint64_t>(numQHeads_) * MSA_STAGE_BLOCKS;
+                const uint64_t srcStep = static_cast<uint64_t>(numQHeads_) * stageWidth;
                 const uint64_t srcGap = (srcStep - count) / MSA_FP32_PER_BLOCK;
                 const uint64_t dstGap = (strideOutToken_ - count) / MSA_FP32_PER_BLOCK;
                 if (numQHeads_ > 0U && mSub_ > numQHeads_ && count % MSA_FP32_PER_BLOCK == 0U && srcGap <= 65535U &&
@@ -1919,7 +2000,7 @@ private:
                                                        static_cast<uint16_t>(srcGap), static_cast<uint16_t>(dstGap));
                         AscendC::DataCopy(gScore_[tokenBase + static_cast<uint64_t>(advance) * strideOutToken_ +
                                                   static_cast<uint64_t>(head) * strideOutHead_],
-                                          ubStage_[firstRow * MSA_STAGE_BLOCKS + ubOff], params);
+                                          ubStage_[firstRow * stageWidth + ubOff], params);
                     }
                     grouped = true;
                 }
@@ -1928,7 +2009,7 @@ private:
         if (!grouped) {
             for (uint32_t r = firstRow; r < mSub_; ++r) {
                 AscendC::DataCopy(gScore_[tokenBase + static_cast<uint64_t>(h) * strideOutHead_],
-                                  ubStage_[r * MSA_STAGE_BLOCKS + ubOff], count);
+                                  ubStage_[r * stageWidth + ubOff], count);
                 if (++h == numQHeads_) {
                     h = 0;
                     tokenBase += strideOutToken_;
@@ -2477,7 +2558,7 @@ private:
             const uint32_t v0 = (vc >= 64U) ? 64U : vc;
             const uint32_t v1 = (vc >= 64U) ? (vc - 64U) : 0U;
             FillBlockTailAt(ubPage, r * 64U, v0, 64U);
-            FillBlockTailAt(ubPage[mSub_ * 64U], r * 64U, v1, 64U);
+            FillBlockTailAt(ubPage[(FP8_FP32_PAGE ? panelRows_ : mSub_) * 64U], r * 64U, v1, 64U);
             touched = true;
         }
         if (touched) {

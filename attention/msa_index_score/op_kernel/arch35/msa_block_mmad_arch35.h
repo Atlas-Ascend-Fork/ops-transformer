@@ -912,8 +912,9 @@ private:
             AscendC::SetFlag<AscendC::HardEvent::M_FIX>(l0CEventList_[l0CListId_]);
             AscendC::WaitFlag<AscendC::HardEvent::M_FIX>(l0CEventList_[l0CListId_]);
         }
-        if constexpr (GROUP_FP32_UB) {
-            (void)mEven;
+        // FP8 block128 and the AIV epilogue must use the same even-row split.
+        // A plain dual-destination copy halves M, which can differ from that split.
+        if constexpr (GROUP_FP32_UB || (FP8_N512 && std::is_same_v<ElementC, float>)) {
             StoreGroupFp32Ub(actualShape, mRound, mEven, nAlign);
         } else if constexpr (sizeof(ElementC) == 2) {
             uint32_t m0 = 0;

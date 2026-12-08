@@ -40,6 +40,7 @@ public:
                                const AscendC::LocalTensor<float>& ubTrunk, GM_ADDR sparseCount = nullptr)
     {
         ubTrunk_ = ubTrunk;
+        outputRows_ = 0;
         hasCount_ = sparseCount != nullptr;
         if (hasCount_) {
             gCount_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(sparseCount));
@@ -53,16 +54,33 @@ public:
         const uint32_t vid = coreIdx * MSA_AIV_PER_AIC + subIdx;
         const uint32_t aivNum = coreNum * MSA_AIV_PER_AIC;
         CacheLens(tiling, qlen, klen);
-        BuildRowMeta(tiling, qlen, klen);
+        uniformBlocks_ = false;
+        rowMetaReady_ = false;
+        if (tiling->topk == MSA_TOPK_DEFAULT && tiling->batch == 1U && tiling->sparseMode == MSA_SPARSE_MODE_DEFAULT &&
+            LensAt(qUb_, qlen, 0) == 0) {
+            int32_t qLen = 0;
+            int32_t kvLen = 0;
+            int32_t tOff = 0;
+            LoadRequest(tiling, qlen, klen, 0, qLen, kvLen, tOff);
+            uniformBlocks_ = static_cast<uint32_t>(qLen) == tiling->totalQ;
+            commonBlocks_ = ValidBlocks(tiling, kvLen, qLen, tOff);
+        }
+        if (!uniformBlocks_) {
+            BuildRowMeta(tiling, qlen, klen);
+        }
         const uint32_t rows = tiling->numQHeads * tiling->totalQ;
         if (tiling->topk == MSA_TOPK_MAX && rowMetaReady_) {
             RunDense128(tiling, score, indices, values, qlen, klen, writeValues, vid, aivNum, rows);
-            return;
+        } else {
+            for (uint32_t row = vid; row < rows; row += aivNum) {
+                const uint32_t head = row / tiling->totalQ;
+                const uint32_t token = row - head * tiling->totalQ;
+                SelectRow(tiling, score, indices, values, qlen, klen, head, token, writeValues);
+            }
         }
-        for (uint32_t row = vid; row < rows; row += aivNum) {
-            const uint32_t head = row / tiling->totalQ;
-            const uint32_t token = row - head * tiling->totalQ;
-            SelectRow(tiling, score, indices, values, qlen, klen, head, token, writeValues);
+        DrainOutputRows();
+        if (uniformBlocks_) {
+            AscendC::PipeBarrier<PIPE_ALL>();
         }
     }
 
@@ -532,24 +550,12 @@ private:
         auto byteOff = ubTrunk_[n * MSA_TOPK_SORT_PAIR].ReinterpretCast<uint32_t>();
         AscendC::ShiftLeft(byteOff, slotOut, MSA_TOPK_GATHER_BYTE_SHIFT, static_cast<int32_t>(k));
         AscendC::PipeBarrier<PIPE_V>();
-        auto outScore = ubTrunk_[n * MSA_TOPK_SORT_PAIR * 2U];
-        auto outIndex = ubTrunk_[n * MSA_TOPK_SORT_PAIR * 2U + k].ReinterpretCast<int32_t>();
+        AscendC::LocalTensor<float> output = AcquireOutputRow();
+        auto outScore = output[MSA_TOPK_MAX];
+        auto outIndex = output.ReinterpretCast<int32_t>();
         AscendC::Gather(outScore, extScore, byteOff, 0U, k);
         AscendC::Gather(outIndex, extIndex.ReinterpretCast<int32_t>(), byteOff, 0U, k);
-        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-        AscendC::DataCopy(indices[outBase], outIndex, k);
-        if (writeValues) {
-            AscendC::DataCopy(values[outBase], outScore, k);
-        }
-        if constexpr (NATIVE_A8C8) {
-            // The next row can reuse this buffer through Scalar, Vector or MTE2.
-            AscendC::PipeBarrier<PIPE_ALL>();
-        } else {
-            AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
-        }
-        WriteCount(outBase / k, k);
+        CopyOutputRow(output, indices, values, outBase, k, k, writeValues, true);
         return true;
     }
 
@@ -616,20 +622,23 @@ private:
         AscendC::PipeBarrier<PIPE_V>();
         AscendC::Muls(key, key, -1.0f, limit);
         if (mAlign > limit) {
-            AscendC::SetFlag<AscendC::HardEvent::V_S>(EVENT_ID2);
-            AscendC::WaitFlag<AscendC::HardEvent::V_S>(EVENT_ID2);
-            for (uint32_t i = limit; i < mAlign; ++i) {
-                key.SetValue(i, MSA_FILL_VALUE);
+            if (limit % MSA_FP32_PER_BLOCK == 0U) {
+                AscendC::Duplicate(key[limit], MSA_FILL_VALUE, mAlign - limit);
+            } else {
+                AscendC::SetFlag<AscendC::HardEvent::V_S>(EVENT_ID2);
+                AscendC::WaitFlag<AscendC::HardEvent::V_S>(EVENT_ID2);
+                for (uint32_t i = limit; i < mAlign; ++i) {
+                    key.SetValue(i, MSA_FILL_VALUE);
+                }
+                AscendC::SetFlag<AscendC::HardEvent::S_V>(EVENT_ID2);
+                AscendC::WaitFlag<AscendC::HardEvent::S_V>(EVENT_ID2);
             }
-            AscendC::SetFlag<AscendC::HardEvent::S_V>(EVENT_ID2);
-            AscendC::WaitFlag<AscendC::HardEvent::S_V>(EVENT_ID2);
         }
         auto slotI = ubTrunk_[slotBase].ReinterpretCast<int32_t>();
         AscendC::CreateVecIndex(slotI, static_cast<int32_t>(0), mAlign);
         auto sorted2 = ubTrunk_[sort2];
         auto tmp = ubTrunk_[tmp2];
-        AscendC::SetFlag<AscendC::HardEvent::S_V>(EVENT_ID3);
-        AscendC::WaitFlag<AscendC::HardEvent::S_V>(EVENT_ID3);
+        AscendC::PipeBarrier<PIPE_V>();
         AscendC::Sort<float, true>(sorted2, key, slotI.ReinterpretCast<uint32_t>(), tmp,
                                    static_cast<int32_t>(mAlign / MSA_TOPK_SORT32_LEN));
         auto slotOut = ubTrunk_[keyBase].ReinterpretCast<uint32_t>();
@@ -640,37 +649,23 @@ private:
         auto byteOff = ubTrunk_[sort2].ReinterpretCast<uint32_t>();
         AscendC::ShiftLeft(byteOff, slotOut, MSA_TOPK_GATHER_BYTE_SHIFT, static_cast<int32_t>(limit));
         AscendC::PipeBarrier<PIPE_V>();
-        auto outScore = ubTrunk_[tmp2];
-        auto outIndex = ubTrunk_[tmp2 + k].ReinterpretCast<int32_t>();
+        const bool reuseAfterLoad = uniformBlocks_ && k == limit;
+        AscendC::LocalTensor<float> output =
+            reuseAfterLoad ? ubTrunk_[UNIFORM_OUTPUT_FLOAT_OFFSET] : AcquireOutputRow();
+        auto outScore = output[MSA_TOPK_MAX];
+        auto outIndex = output.ReinterpretCast<int32_t>();
         AscendC::Gather(outScore, extScore, byteOff, 0U, limit);
         AscendC::Gather(outIndex, extIndex.ReinterpretCast<int32_t>(), byteOff, 0U, limit);
         if (k > limit) {
-            AscendC::SetFlag<AscendC::HardEvent::V_S>(EVENT_ID2);
-            AscendC::WaitFlag<AscendC::HardEvent::V_S>(EVENT_ID2);
+            WaitForOutputVector();
             for (uint32_t j = limit; j < k; ++j) {
                 outIndex.SetValue(j, MSA_TOPK_INVALID_INDEX);
                 if (writeValues) {
                     outScore.SetValue(j, MSA_FILL_VALUE);
                 }
             }
-            AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(EVENT_ID0);
-            AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(EVENT_ID0);
-        } else {
-            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
         }
-        AscendC::DataCopy(indices[outBase], outIndex, k);
-        if (writeValues) {
-            AscendC::DataCopy(values[outBase], outScore, k);
-        }
-        if constexpr (NATIVE_A8C8) {
-            // The next row can reuse this buffer through Scalar, Vector or MTE2.
-            AscendC::PipeBarrier<PIPE_ALL>();
-        } else {
-            AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
-        }
-        WriteCount(outBase / k, limit);
+        CopyOutputRow(output, indices, values, outBase, k, limit, writeValues, k == limit, reuseAfterLoad);
         return true;
     }
 
@@ -749,39 +744,47 @@ private:
         }
     }
 
-    __aicore__ inline void WriteCount(uint64_t row, uint32_t count)
+    __aicore__ inline void WaitForOutputVector()
     {
-        if (!hasCount_) {
-            return;
-        }
-        // 快路径刚用向量读过 ubTrunk_ 开头。标量覆盖同一地址前要等向量结束，否则是 UB 上的 WAR。
+        // Finish vector writes before MTE3 consumes the row, and complete any Gather reads before scratch reuse.
         AscendC::SetFlag<AscendC::HardEvent::V_S>(EVENT_ID2);
         AscendC::WaitFlag<AscendC::HardEvent::V_S>(EVENT_ID2);
-        auto slot = ubTrunk_.ReinterpretCast<int32_t>();
-        slot.SetValue(0, static_cast<int32_t>(count));
-        AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(EVENT_ID2);
-        AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(EVENT_ID2);
-        AscendC::DataCopyExtParams params;
-        params.blockCount = 1;
-        params.blockLen = static_cast<uint32_t>(sizeof(int32_t));
-        params.srcStride = 0;
-        params.dstStride = 0;
-        AscendC::DataCopyPad(gCount_[row], slot, params);
-        AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID2);
-        AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID2);
+    }
+
+    __aicore__ inline AscendC::LocalTensor<float> AcquireOutputRow()
+    {
+        // The four MTE3_S events each belong to one output slot, independent of sort scratch.
+        if (outputRows_ >= OUTPUT_SLOTS) {
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(outputRows_ % OUTPUT_SLOTS);
+        }
+        return ubTrunk_[OUTPUT_FLOAT_OFFSET + outputRows_ % OUTPUT_SLOTS * OUTPUT_ROW_FLOATS];
+    }
+
+    __aicore__ inline void DrainOutputRows()
+    {
+        const uint32_t pending = MsaMinU32(outputRows_, OUTPUT_SLOTS);
+        for (uint32_t row = outputRows_ - pending; row < outputRows_; ++row) {
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(row % OUTPUT_SLOTS);
+        }
     }
 
     __aicore__ inline void WriteOutputs(AscendC::GlobalTensor<int32_t>& indices, AscendC::GlobalTensor<float>& values,
                                         uint64_t outBase, uint32_t k, uint32_t tailStart, bool writeValues)
     {
         OrderSelected(tailStart);
-        // 先在 UB 里排好。k 是 8 的倍数时按 32B DataCopy。
-        // 否则按字节 DataCopyPad，避免 32B DataCopy 写进下一行，也不走刷不干净的 GM SetValue。
-        const bool copyOut = (k % MSA_FP32_PER_BLOCK) == 0U;
-        auto dstIndex = ubTrunk_.ReinterpretCast<int32_t>();
-        const uint32_t valueOff = MsaAlignUpPow2(k, MSA_FP32_PER_BLOCK);
-        auto dstValue = ubTrunk_[valueOff];
-        for (uint32_t j = 0; j < k; ++j) {
+        AscendC::LocalTensor<float> output = AcquireOutputRow();
+        auto dstIndex = output.ReinterpretCast<int32_t>();
+        auto dstValue = output[MSA_TOPK_MAX];
+        const uint32_t alignedCount = MsaAlignUpPow2(nsel_, MSA_FP32_PER_BLOCK);
+        const bool vectorPad = k - nsel_ >= MSA_TOPK_SORT32_LEN && alignedCount < k;
+        const uint32_t scalarEnd = vectorPad ? alignedCount : k;
+        if (vectorPad) {
+            AscendC::Duplicate(dstIndex[alignedCount], MSA_TOPK_INVALID_INDEX, k - alignedCount);
+            if (writeValues) {
+                AscendC::Duplicate(dstValue[alignedCount], MSA_FILL_VALUE, k - alignedCount);
+            }
+        }
+        for (uint32_t j = 0; j < scalarEnd; ++j) {
             int32_t index = MSA_TOPK_INVALID_INDEX;
             float value = MSA_FILL_VALUE;
             if (j < nsel_) {
@@ -793,16 +796,35 @@ private:
                 dstValue.SetValue(j, value);
             }
         }
-        // DataCopyPad 的 UB 源须 32B 对齐。topk 不是 8 的倍数且同时写 values 时，
-        // 紧跟在分数后的 int32 会落在 16B 边界，950 上报 MTE 地址不对齐。
-        const uint32_t countElems = valueOff + (writeValues ? k : 0U);
-        const uint32_t countOff = MsaAlignUpPow2(countElems, MSA_FP32_PER_BLOCK);
-        auto countSlot = ubTrunk_[countOff].ReinterpretCast<int32_t>();
-        if (hasCount_) {
-            countSlot.SetValue(0, static_cast<int32_t>(nsel_));
+        if (vectorPad) {
+            WaitForOutputVector();
         }
-        AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(EVENT_ID0);
-        AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(EVENT_ID0);
+        CopyOutputRow(output, indices, values, outBase, k, nsel_, writeValues);
+    }
+
+    __aicore__ inline void CopyOutputRow(const AscendC::LocalTensor<float>& output,
+                                         AscendC::GlobalTensor<int32_t>& indices, AscendC::GlobalTensor<float>& values,
+                                         uint64_t outBase, uint32_t k, uint32_t count, bool writeValues,
+                                         bool vectorPending = false, bool reuseAfterLoad = false)
+    {
+        const bool copyOut = (k % MSA_FP32_PER_BLOCK) == 0U;
+        auto dstIndex = output.ReinterpretCast<int32_t>();
+        auto dstValue = output[MSA_TOPK_MAX];
+        auto countSlot = output[2U * MSA_TOPK_MAX].ReinterpretCast<int32_t>();
+        const auto outputEvent = reuseAfterLoad ? EVENT_ID0 : outputRows_ % OUTPUT_SLOTS;
+        if (vectorPending) {
+            if (hasCount_) {
+                AscendC::Duplicate(countSlot, static_cast<int32_t>(count), MSA_FP32_PER_BLOCK);
+            }
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(outputEvent);
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(outputEvent);
+        } else {
+            if (hasCount_) {
+                countSlot.SetValue(0, static_cast<int32_t>(count));
+            }
+            AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(outputEvent);
+            AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(outputEvent);
+        }
         if (copyOut) {
             AscendC::DataCopy(indices[outBase], dstIndex, k);
             if (writeValues) {
@@ -828,21 +850,32 @@ private:
             countParams.dstStride = 0;
             AscendC::DataCopyPad(gCount_[outBase / k], countSlot, countParams);
         }
-        if constexpr (NATIVE_A8C8) {
-            // The next row can reuse this buffer through Scalar, Vector or MTE2.
-            AscendC::PipeBarrier<PIPE_ALL>();
-        } else {
+        if (reuseAfterLoad) {
+            // Every subsequent row in this request loads the same nonempty score span in SortColumns.
+            // Its MTE2-to-Scalar wait completes the previous output before it can reuse this slot.
             AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
             AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
+            AscendC::PipeBarrier<PIPE_V>();
+            return;
+        }
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(outputEvent);
+        ++outputRows_;
+        if (vectorPending) {
+            // Gather can still read the sort scratch. Fence the next Vector and MTE2 writers.
+            // A later scalar sort write already waits for MTE2 and Vector in SortColumns.
+            AscendC::PipeBarrier<PIPE_V>();
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0);
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0);
         }
     }
 
-    __aicore__ inline void SelectRow(const MsaIndexScoreTilingData* __restrict tiling,
-                                     const AscendC::GlobalTensor<float>& score, AscendC::GlobalTensor<int32_t>& indices,
-                                     AscendC::GlobalTensor<float>& values, const AscendC::GlobalTensor<int32_t>& qlen,
-                                     const AscendC::GlobalTensor<int32_t>& klen, uint32_t head, uint32_t token,
-                                     bool writeValues)
+    __aicore__ inline uint32_t GetRowValidBlocks(const MsaIndexScoreTilingData* __restrict tiling,
+                                                 const AscendC::GlobalTensor<int32_t>& qlen,
+                                                 const AscendC::GlobalTensor<int32_t>& klen, uint32_t token) const
     {
+        if (uniformBlocks_) {
+            return commonBlocks_;
+        }
         int32_t qLen = 0;
         int32_t kvLen = 0;
         int32_t tOff = 0;
@@ -853,7 +886,16 @@ private:
         } else {
             LoadRequest(tiling, qlen, klen, token, qLen, kvLen, tOff);
         }
-        const uint32_t valid = ValidBlocks(tiling, kvLen, qLen, tOff);
+        return ValidBlocks(tiling, kvLen, qLen, tOff);
+    }
+
+    __aicore__ inline void SelectRow(const MsaIndexScoreTilingData* __restrict tiling,
+                                     const AscendC::GlobalTensor<float>& score, AscendC::GlobalTensor<int32_t>& indices,
+                                     AscendC::GlobalTensor<float>& values, const AscendC::GlobalTensor<int32_t>& qlen,
+                                     const AscendC::GlobalTensor<int32_t>& klen, uint32_t head, uint32_t token,
+                                     bool writeValues)
+    {
+        const uint32_t valid = GetRowValidBlocks(tiling, qlen, klen, token);
         const uint32_t k = tiling->topk;
         const uint64_t rowBase =
             static_cast<uint64_t>(head) * tiling->strideOutHead + static_cast<uint64_t>(token) * tiling->strideOutToken;
@@ -883,6 +925,11 @@ private:
 
     MsaTopkCand sel_[MSA_TOPK_MAX];
     MsaTopkCand cand_[MSA_TOPK_MAX];
+    static constexpr uint32_t OUTPUT_SLOTS = 4U;
+    static constexpr uint32_t OUTPUT_ROW_FLOATS = 2U * MSA_TOPK_MAX + MSA_FP32_PER_BLOCK;
+    static constexpr uint32_t OUTPUT_FLOAT_OFFSET = MSA_TOPK_LEN_FLOAT_OFF_A2 - OUTPUT_SLOTS * OUTPUT_ROW_FLOATS;
+    static constexpr uint32_t UNIFORM_OUTPUT_FLOAT_OFFSET = OUTPUT_FLOAT_OFFSET - OUTPUT_ROW_FLOATS;
+    static_assert(UNIFORM_OUTPUT_FLOAT_OFFSET >= 14336U, "A2 TopK output rows overlap the sort buffer");
     AscendC::LocalTensor<float> ubTrunk_;
     AscendC::LocalTensor<int32_t> qUb_;
     AscendC::LocalTensor<int32_t> kUb_;
@@ -891,8 +938,11 @@ private:
     AscendC::LocalTensor<int32_t> tOffMeta_;
     uint32_t nsel_ = 0;
     uint32_t worst_ = 0;
+    uint32_t outputRows_ = 0;
+    uint32_t commonBlocks_ = 0;
     bool lensReady_ = false;
     bool rowMetaReady_ = false;
+    bool uniformBlocks_ = false;
     bool hasCount_ = false;
     AscendC::GlobalTensor<int32_t> gCount_;
 };
