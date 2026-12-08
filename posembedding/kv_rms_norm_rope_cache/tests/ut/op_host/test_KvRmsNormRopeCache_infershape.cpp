@@ -140,7 +140,8 @@ TEST_F(KvRmsNormRopeCache, KvRmsNormRopeCache_infershape_2A)
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
 }
 
-// Dynamic shape B: kv_shape {-2}, v_shape also {-2}
+// Dynamic shape B: kv_shape {-2} with v2 gamma (192); ckvCacheRef is a known 4D shape [64,288,1,128]
+// (the {-2} at the optional vOptional slot), so cKvOut last dim follows ckvCacheRef itself (128)
 TEST_F(KvRmsNormRopeCache, KvRmsNormRopeCache_infershape_2B)
 {
     gert::InfershapeContextPara infershapeContextPara(
@@ -168,7 +169,39 @@ TEST_F(KvRmsNormRopeCache, KvRmsNormRopeCache_infershape_2B)
         CommonAttrs());
 
     std::vector<std::vector<int64_t>> expectOutputShape = {
-        {64, 288, 1, 64}, {64, 288, 1, 128}, {-1, -1, -1, 192}, {-1, -1, -1, 64}};
+        {64, 288, 1, 64}, {64, 288, 1, 128}, {-1, -1, -1, 192}, {-1, -1, -1, 128}};
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
+}
+
+// Dynamic shape C: kv {-2} with v2 gamma (192) and ckvCacheRef itself of unknown rank ([-2]);
+// the InferShape guard must skip deriving cKvOut's last dim (stays -1) instead of reading a dim
+TEST_F(KvRmsNormRopeCache, KvRmsNormRopeCache_infershape_2C_unknown_rank_cache)
+{
+    gert::InfershapeContextPara infershapeContextPara(
+        "KvRmsNormRopeCache",
+        {
+            {{{-2}, {-2}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{192}, {192}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{64, 1, 1, 64}, {64, 1, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{64, 1, 1, 64}, {64, 1, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{64}, {64}}, ge::DT_INT64, ge::FORMAT_ND},
+            {{{64, 288, 1, 64}, {64, 288, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{-2}, {-2}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{64}, {64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{128}, {128}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            kOptionalInput,
+            kOptionalInput,
+            kOptionalInput,
+        },
+        {
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        CommonAttrs());
+
+    std::vector<std::vector<int64_t>> expectOutputShape = {{64, 288, 1, 64}, {-2}, {-1, -1, -1, 192}, {-1, -1, -1, -1}};
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
 }
 
