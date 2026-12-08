@@ -207,13 +207,13 @@
 
   - Special expert cases:
 
-      Zero expert case, i.e., `zero_Expert_Num` is not 0:
+      Zero expert case, i.e., `zero_expert_num` is not 0:
 
       $$
       Moe(ori\_x) = 0
       $$
 
-      Copy expert case, i.e., `copy_Expert_Num` is not 0:
+      Copy expert case, i.e., `copy_expert_num` is not 0:
 
       $$
       Moe(ori\_x) = ori\_x
@@ -361,7 +361,7 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
         <td>const_expert_num</td>
         <td>int</td>
         <td>Optional</td>
-        <td>Number of constant experts. Value range: [0, MAX_int32), where MAX_int32 = 2^31 - 1. Valid constant expert IDs range from [moe_expert_num+zero_expert_num+copy_expert_num, moe_expert_num+zero_expert_num+copy_expert_num+const_expert_num).</td>
+        <td>Number of constant experts. Value range: [0, MAX_int32), where MAX_int32 = 2^31 - 1. Valid constant expert IDs range from [num_experts+zero_expert_num+copy_expert_num, num_experts+zero_expert_num+copy_expert_num+const_expert_num).</td>
         <td>int</td>
         <td>-</td>
     </tr>
@@ -815,7 +815,8 @@ Defaults to a deterministic implementation.
           shared_expert_rank_num=shared_expert_rank_num,
           num_experts=num_experts,
           quant_mode=quant_mode,
-          num_max_dispatch_tokens_per_rank=globalBS,
+          x_smooth_scale=scales,
+          num_max_dispatch_tokens_per_rank=bs,
           zero_expert_num=zero_expert_num,
           copy_expert_num=copy_expert_num,
           const_expert_num=const_expert_num)
@@ -832,7 +833,7 @@ Defaults to a deterministic implementation.
                                               shared_expert_num=0,
                                               shared_expert_rank_num=shared_expert_rank_num,
                                               num_experts=num_experts,
-                                              num_max_dispatch_tokens_per_rank=globalBS,
+                                              num_max_dispatch_tokens_per_rank=bs,
                                               ori_x=x,
                                               const_expert_alpha_1=const_expert_alpha_1,
                                               const_expert_alpha_2=const_expert_alpha_2,
@@ -845,7 +846,7 @@ Defaults to a deterministic implementation.
 
   if __name__ == "__main__":
       print(f"bs={bs}")
-      print(f"num_max_dispatch_tokens_per_rank={globalBS}")
+      print(f"num_max_dispatch_tokens_per_rank={bs}")
       print(f"shared_expert_rank_num={shared_expert_rank_num}")
       print(f"num_experts={num_experts}")
       print(f"k={k}")
@@ -1049,7 +1050,7 @@ Defaults to a deterministic implementation.
         output = model.forward(
             x, topk_idx, ep_hcomm_info, ep_world_size,
             rank, 0, shared_expert_rank_num, num_experts, scales,
-            quant_mode, globalBS, topk_weights, elastic_info, const_expert_alpha_1, const_expert_alpha_2, const_expert_v,
+            quant_mode, bs, topk_weights, elastic_info, const_expert_alpha_1, const_expert_alpha_2, const_expert_v,
             zero_expert_num, copy_expert_num, const_expert_num
         )
         torch.npu.synchronize()
@@ -1060,7 +1061,7 @@ Defaults to a deterministic implementation.
 
     if __name__ == "__main__":
         print(f"bs={bs}")
-        print(f"num_max_dispatch_tokens_per_rank={globalBS}")
+        print(f"num_max_dispatch_tokens_per_rank={bs}")
         print(f"shared_expert_rank_num={shared_expert_rank_num}")
         print(f"num_experts={num_experts}")
         print(f"k={k}")

@@ -26,11 +26,16 @@
 ## Function
 
 - **Description**: Backward propagation of [aclnnMoeInitRoutingV2](../../moe_init_routing_v2/docs/aclnnMoeInitRoutingV2_en.md), which performs the weighted sum of tokens.
-- **Formula**:
+- **Formula**: In the non-Active Dropless scenario (`dropPadMode=0` and `activeNum=0`), sum the rows at valid indices:
 
     $$
-    gradX_i=\sum_{t=0}^{topK}gradExpandedX[expandedRowIdx[i * topK + t]]
+    gradX_i=\sum_{t=0}^{topK-1}gradExpandedX[expandedRowIdx[i * topK + t]]
     $$
+
+    For the other scenarios, let `r = expandedRowIdx[i * topK + t]` and accumulate each term as follows:
+
+    - Active (`dropPadMode=0` and `activeNum>0`): Accumulate `gradExpandedX[r]` when `0 <= r < activeNum`; the term contributes zero when `r >= activeNum`. Indices must still satisfy the nonnegative input constraint for non-Drop/Pad scenarios.
+    - Drop/Pad (`dropPadMode=1`): Flatten the first two dimensions `[E, C]` of `gradExpandedX` into the row dimension. The term contributes zero when `r = -1`; for other valid indices, accumulate the corresponding row.
 
 ## Function Prototype
 
@@ -105,7 +110,7 @@ aclnnStatus aclnnMoeInitRoutingV2Grad(
     <tr>
       <td>topK</td>
       <td>Input</td>
-      <td>Value of topK.</td>
+      <td>Number of experts to which each token is routed.</td>
       <td>Must be greater than 0, and the size of dimension 0 of expandedRowIdx must be divisible by topK.</td>
       <td>-</td>
       <td>-</td>
@@ -125,7 +130,7 @@ aclnnStatus aclnnMoeInitRoutingV2Grad(
     <tr>
       <td>activeNum</td>
       <td>Input</td>
-      <td>Indicates whether the scenario is an Active scenario.</td>
+      <td>Number of tokens participating in computation in the Active scenario.</td>
       <td>Value range: greater than or equal to 0. This parameter takes effect when dropPadMode is 0. 0 indicates a non-Active scenario, and a value greater than 0 indicates an Active scenario. In the Active scenario, the size of axis 0 of gradExpandedX must be equal to activeNum.</td>
       <td>-</td>
       <td>-</td>
@@ -354,37 +359,27 @@ int main() {
     // 2. Construct the inputs and outputs according to the API definition.
     std::vector<int64_t> gradExpandedXShape = {4, 2};
     std::vector<int64_t> expandedRowIdxShape = {4};
-    std::vector<int64_t> gradXShape = {2, 2};
+    std::vector<int64_t> outShape = {2, 2};
     void* gradExpandedXDeviceAddr = nullptr;
     void* expandedRowIdxDeviceAddr = nullptr;
-    void* gradXDeviceAddr = nullptr;
+    void* outDeviceAddr = nullptr;
     aclTensor* gradExpandedX = nullptr;
     aclTensor* expandedRowIdx = nullptr;
-    aclScalar* k = nullptr;
-    aclScalar* dropPadMode = nullptr;
-    aclScalar* activeNum = nullptr;
-    aclTensor* expertIdx = nullptr;
     aclTensor* out = nullptr;
     std::vector<float> gradExpandedXHostData = {0.1, 0.1, 0.3, 0.3, 0.2, 0.2, 0.4, 0.4};
     std::vector<int32_t> expandedRowIdxHostData = {2, 0, 1, 3};
-    std::vector<float> gradXOutHostData = {0, 0, 0, 0};
-    int32_t kValue = 2;
-    int32_t dropPadModeValue = 0;
-    int32_t activeNumValue = 0;
+    std::vector<float> outHostData = {0, 0, 0, 0};
+    int64_t kValue = 2;
+    int64_t dropPadModeValue = 0;
+    int64_t activeNumValue = 0;
 
     // Create the input aclTensor.
     ret = CreateAclTensor(gradExpandedXHostData, gradExpandedXShape, &gradExpandedXDeviceAddr, aclDataType::ACL_FLOAT, &gradExpandedX);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(expandedRowIdxHostData, expandedRowIdxShape, &expandedRowIdxDeviceAddr, aclDataType::ACL_INT32, &expandedRowIdx);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    k = aclCreateScalar(&kValue, aclDataType::ACL_INT32);
-    CHECK_RET(k != nullptr, return ret);
-    dropPadMode = aclCreateScalar(&dropPadModeValue, aclDataType::ACL_INT32);
-    CHECK_RET(dropPadMode != nullptr, return ret);
-    activeNum = aclCreateScalar(&activeNumValue, aclDataType::ACL_INT32);
-    CHECK_RET(activeNum != nullptr, return ret);
     // Create the output aclTensor.
-    ret = CreateAclTensor(gradXOutHostData, gradXShape, &gradXDeviceAddr, aclDataType::ACL_FLOAT, &out);
+    ret = CreateAclTensor(outHostData, outShape, &outDeviceAddr, aclDataType::ACL_FLOAT, &out);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
     // 3. Call the CANN operator library API. Change it to the actual API.
@@ -408,27 +403,24 @@ int main() {
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
 
     // 5. Obtain the output values and copy the results on the device to the host. Modify it according to the specific API definition.
-    auto gradXSize = GetShapeSize(gradXShape);
-    std::vector<float> gradXData(gradXSize, 0);
-    ret = aclrtMemcpy(gradXData.data(), gradXData.size() * sizeof(gradXData[0]), gradXDeviceAddr, gradXSize * sizeof(float),
+    auto outSize = GetShapeSize(outShape);
+    std::vector<float> outData(outSize, 0);
+    ret = aclrtMemcpy(outData.data(), outData.size() * sizeof(outData[0]), outDeviceAddr, outSize * sizeof(float),
                       ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
-    for (int64_t i = 0; i < gradXSize; i++) {
-        LOG_PRINT("gradXData[%ld] is: %f\n", i, gradXData[i]);
+    for (int64_t i = 0; i < outSize; i++) {
+        LOG_PRINT("outData[%ld] is: %f\n", i, outData[i]);
     }
 
-    // 6. Release aclTensor and aclScalar. Modify it according to the specific API definition.
+    // 6. Release aclTensor. Modify it according to the specific API definition.
     aclDestroyTensor(gradExpandedX);
     aclDestroyTensor(expandedRowIdx);
-    aclDestroyScalar(k);
-    aclDestroyScalar(dropPadMode);
-    aclDestroyScalar(activeNum);
     aclDestroyTensor(out);
 
     // 7. Release device resources. Modify it according to the specific API definition.
     aclrtFree(gradExpandedXDeviceAddr);
     aclrtFree(expandedRowIdxDeviceAddr);
-    aclrtFree(gradXDeviceAddr);
+    aclrtFree(outDeviceAddr);
     if (workspaceSize > 0) {
       aclrtFree(workspaceAddr);
     }

@@ -55,7 +55,7 @@ cann_ops_transformer.moe_init_routing_grad(
 | expanded_row_idx | Tensor | Required | Output `expanded_row_idx` of the forward `moe_init_routing`, indicating the row mapping between `expanded_x` and `x`. A 1D tensor with shape `(NUM_ROWS * K,)`. | int32 | ND |
 | top_k | int | Required | Dimension size K of the second dimension of the forward input `expert_idx`, that is, the number of top-K experts selected for each token. The value must be greater than 0. | - | - |
 | drop_pad_mode | int | Optional | Default value 0, indicating the drop/pad mode, which must be consistent with the forward computation. 0 indicates the Dropless scenario; 1 indicates the DropPad scenario. | - | - |
-| active_num | int | Optional | Default value 0, indicating the `active_num` parameter value of the forward `moe_init_routing`. The value must be greater than or equal to 0 and takes effect when `drop_pad_mode=0`: 0 indicates the non-Active scenario, and a value greater than 0 indicates the Active scenario (in this case, the dimension size of dimension 0 of `grad_expanded_x` must be equal to `active_num`). | - | - |
+| active_num | int | Optional | Default value 0, indicating the number of tokens participating in computation. The value must be greater than or equal to 0 and takes effect when `drop_pad_mode=0`: 0 indicates the non-Active scenario, and a value greater than 0 indicates the Active scenario (in this case, the dimension size of dimension 0 of `grad_expanded_x` must be equal to `active_num`). | - | - |
 
 ## Return Values
 
@@ -74,7 +74,7 @@ cann_ops_transformer.moe_init_routing_grad(
 - `active_num` must be greater than or equal to 0.
 - In the Dropless scenario where `active_num=0`, the dimension size of dimension 0 of `grad_expanded_x` must be the same as the length of `expanded_row_idx`. In the Dropless scenario where `active_num>0`, the dimension size of dimension 0 of `grad_expanded_x` must be equal to `active_num`.
 - The last dimension of `grad_expanded_x` (the third dimension in the DropPad scenario) must be consistent with the second dimension of output `grad_x`.
-- This operator is the backward computation of [moe\_init\_routing](../../moe_init_routing_v4/docs/torchapi_moe_init_routing_en.md). `expanded_row_idx`, `top_k`, `drop_pad_mode`, and `active_num` must be consistent with those in the forward call.
+- This operator is the backward computation of [moe\_init\_routing](../../moe_init_routing_v4/docs/torchapi_moe_init_routing_en.md). `expanded_row_idx`, `top_k`, and `drop_pad_mode` must be consistent with the forward call. When forward `active_num=-1` indicates a non-Active scenario, use `active_num=0` for backward; otherwise, use the same `active_num` as in the forward call.
 - This backward computation only supports the non-quantization scenario (forward `quant_mode=-1`) and does not support features specific to aclnnMoeInitRoutingV4 (`scale`, `offset`, `topk_weight`, `x_dtype`, and non-zero `row_idx_type`). If the forward pass uses these features, the automatic backward call throws `NotImplementedError`.
 
 ## Deterministic Computation

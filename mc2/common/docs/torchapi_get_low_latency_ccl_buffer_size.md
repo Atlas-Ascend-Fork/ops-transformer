@@ -231,7 +231,7 @@ list[Tensor]长度 / 是否转置 / 是否支持非连续Tensor：
   world_size = server_num * dev_num
   shared_expert_num = 1
   shared_expert_rank_num = 1  # 共享专家卡数
-  num_experts = 32  # moe专家数
+  num_experts = 30  # moe专家数
   bs = 8  # token数量
   h = 7168  # 每个token的长度
   k = 8
@@ -242,7 +242,7 @@ list[Tensor]长度 / 是否转置 / 是否支持非连续Tensor：
       shared_expert_num, shared_expert_rank_num, comm_alg)
 
   # 3. 将计算结果写入HCCL_BUFFSIZE环境变量，供后续low_latency_dispatch/low_latency_combine使用
-  os.environ['HCCL_BUFFSIZE'] = f'buffer_size'
+  os.environ['HCCL_BUFFSIZE'] = str(buffer_size)
   print(f"buffer_size is {buffer_size}")
   print("run ccl_buffer_size success.")
   ```

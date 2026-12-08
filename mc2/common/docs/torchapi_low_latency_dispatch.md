@@ -362,7 +362,7 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
         <td>const_expert_num</td>
         <td>int</td>
         <td>可选</td>
-        <td>表示常量专家的数量，取值范围[0, MAX_int32)，MAX_int32 = 2^31 - 1，合法的常量专家的ID值是[moe_expert_num+zero_expert_num+copy_expert_num, moe_expert_num+zero_expert_num+copy_expert_num+const_expert_num)。</td>
+        <td>表示常量专家的数量，取值范围[0, MAX_int32)，MAX_int32 = 2^31 - 1，合法的常量专家的ID值是[num_experts+zero_expert_num+copy_expert_num, num_experts+zero_expert_num+copy_expert_num+const_expert_num)。</td>
         <td>int</td>
         <td>-</td>
     </tr>
@@ -815,7 +815,8 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
           shared_expert_rank_num=shared_expert_rank_num,
           num_experts=num_experts,
           quant_mode=quant_mode,
-          num_max_dispatch_tokens_per_rank=globalBS,
+          x_smooth_scale=scales,
+          num_max_dispatch_tokens_per_rank=bs,
           zero_expert_num=zero_expert_num,
           copy_expert_num=copy_expert_num,
           const_expert_num=const_expert_num)
@@ -832,7 +833,7 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
                                               shared_expert_num=0,
                                               shared_expert_rank_num=shared_expert_rank_num,
                                               num_experts=num_experts,
-                                              num_max_dispatch_tokens_per_rank=globalBS,
+                                              num_max_dispatch_tokens_per_rank=bs,
                                               ori_x=x,
                                               const_expert_alpha_1=const_expert_alpha_1,
                                               const_expert_alpha_2=const_expert_alpha_2,
@@ -845,7 +846,7 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
 
   if __name__ == "__main__":
       print(f"bs={bs}")
-      print(f"num_max_dispatch_tokens_per_rank={globalBS}")
+      print(f"num_max_dispatch_tokens_per_rank={bs}")
       print(f"shared_expert_rank_num={shared_expert_rank_num}")
       print(f"num_experts={num_experts}")
       print(f"k={k}")
@@ -1049,7 +1050,7 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
         output = model.forward(
             x, topk_idx, ep_hcomm_info, ep_world_size,
             rank, 0, shared_expert_rank_num, num_experts, scales,
-            quant_mode, globalBS, topk_weights, elastic_info, const_expert_alpha_1, const_expert_alpha_2, const_expert_v,
+            quant_mode, bs, topk_weights, elastic_info, const_expert_alpha_1, const_expert_alpha_2, const_expert_v,
             zero_expert_num, copy_expert_num, const_expert_num
         )
         torch.npu.synchronize()
@@ -1060,7 +1061,7 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
 
     if __name__ == "__main__":
         print(f"bs={bs}")
-        print(f"num_max_dispatch_tokens_per_rank={globalBS}")
+        print(f"num_max_dispatch_tokens_per_rank={bs}")
         print(f"shared_expert_rank_num={shared_expert_rank_num}")
         print(f"num_experts={num_experts}")
         print(f"k={k}")

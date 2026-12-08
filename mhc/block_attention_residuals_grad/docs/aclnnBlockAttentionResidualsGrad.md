@@ -27,6 +27,8 @@
 
 - 计算公式：
 
+  正向计算中，$v_{t,i,h}$ 在 $i < N$ 时取自 `blockRes`，在 $i = N$ 时取自 `partialBlock`；$inv\_rms_{t,i}$ 为前向保存的 `invNorm`，$k_{t,i,h} = v_{t,i,h} \cdot inv\_rms_{t,i}$。
+
   $$
   g_{t,i} = \sum_{h=0}^{H-1} grad\_output_{t,h} \cdot v_{t,i,h}
   $$
@@ -168,16 +170,6 @@ aclnnStatus aclnnBlockAttentionResidualsGrad(
               <td>√</td>
           </tr>
           <tr>
-              <td>validBlockNum（int64_t）</td>
-              <td>属性</td>
-              <td>预留属性，当前不参与计算。</td>
-              <td><li>支持-1（使用全部N个block）或N（blockRes.shape[1]）。</li></td>
-              <td>INT64</td>
-              <td>-</td>
-              <td>标量</td>
-              <td>-</td>
-          </tr>
-          <tr>
               <td>gradHiddenStates（aclTensor*）</td>
               <td>输入</td>
               <td>前向输出out的梯度。</td>
@@ -206,6 +198,16 @@ aclnnStatus aclnnBlockAttentionResidualsGrad(
               <td>ND</td>
               <td>(T,N+1)</td>
               <td>√</td>
+          </tr>
+          <tr>
+              <td>validBlockNum（int64_t）</td>
+              <td>属性</td>
+              <td>预留属性，当前不参与计算。</td>
+              <td><li>支持-1（使用全部N个block）或N（blockRes.shape[1]）。</li></td>
+              <td>INT64</td>
+              <td>-</td>
+              <td>标量</td>
+              <td>-</td>
           </tr>
           <tr>
               <td>gradPartialBlock（aclTensor*）</td>
@@ -302,6 +304,16 @@ aclnnStatus aclnnBlockAttentionResidualsGrad(
                   <td>ACLNN_ERR_RUNTIME_ERROR</td>
                   <td>361001</td>
                   <td>API内部调用NPU runtime的接口异常。</td>
+              </tr>
+              <tr>
+                  <td>ACLNN_ERR_INNER_CREATE_EXECUTOR</td>
+                  <td>561101</td>
+                  <td>内部创建aclOpExecutor失败。</td>
+              </tr>
+              <tr>
+                  <td>ACLNN_ERR_INNER_NULLPTR</td>
+                  <td>561103</td>
+                  <td>内部处理过程中出现空指针。</td>
               </tr>
           </tbody>
       </table>
@@ -427,11 +439,13 @@ int CreateAclTensor(
 
 int main()
 {
+    // 初始化ACL并创建stream。
     int32_t deviceId = 0;
     aclrtStream stream;
     auto ret = Init(deviceId, &stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
 
+    // 定义输入形状；下方张量数据分别使用FP16或FP32。
     const int64_t T  = 64;
     const int64_t N  = 4;
     const int64_t H  = 2048;
@@ -445,20 +459,21 @@ int main()
     std::vector<int64_t> invNormShape         = {T, N1};
     std::vector<int64_t> probsShape          = {T, N1};
 
-    std::vector<uint16_t> partialBlockData     (GetShapeSize(partialBlockShape),     0x3C00);
-    std::vector<uint16_t> blockResData (GetShapeSize(blockResShape),  0x3C00);
-    std::vector<uint16_t> projWeightData    (GetShapeSize(projWeightShape),     0x3C00);
-    std::vector<uint16_t> normWeightData    (GetShapeSize(normWeightShape),     0x3C00);
-    std::vector<uint16_t> gradHiddenStatesData    (GetShapeSize(gradHiddenStatesShape),     0x3C00);
-    std::vector<float> invNormData           (GetShapeSize(invNormShape),         1.0f);
-    std::vector<float> probsData            (GetShapeSize(probsShape),          1.0f);
-    int64_t validBlockNum = -1; // 预留属性，支持-1或N（blockRes.shape[1]）
+    std::vector<uint16_t> partialBlockData(GetShapeSize(partialBlockShape),     0x3C00);
+    std::vector<uint16_t> blockResData(GetShapeSize(blockResShape),  0x3C00);
+    std::vector<uint16_t> projWeightData(GetShapeSize(projWeightShape),     0x3C00);
+    std::vector<uint16_t> normWeightData(GetShapeSize(normWeightShape),     0x3C00);
+    std::vector<uint16_t> gradHiddenStatesData(GetShapeSize(gradHiddenStatesShape),     0x3C00);
+    std::vector<float> invNormData(GetShapeSize(invNormShape),         1.0f);
+    std::vector<float> probsData(GetShapeSize(probsShape),          1.0f);
+    int64_t validBlockNum = -1;
 
     aclTensor *partialBlock = nullptr, *blockRes = nullptr, *projWeight = nullptr, *normWeight = nullptr;
     aclTensor *gradHiddenStates = nullptr, *invNorm = nullptr, *probs = nullptr;
     void *d_partialBlock = nullptr, *d_blockRes = nullptr, *d_projWeight = nullptr, *d_normWeight = nullptr;
     void *d_gradHiddenStates = nullptr, *d_invNorm = nullptr, *d_probs = nullptr;
 
+    // 创建输入张量并将数据复制到设备。
     ret = CreateAclTensor(partialBlockData, partialBlockShape, &d_partialBlock, aclDataType::ACL_FLOAT16, &partialBlock); CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(blockResData, blockResShape, &d_blockRes, aclDataType::ACL_FLOAT16, &blockRes); CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(projWeightData, projWeightShape, &d_projWeight, aclDataType::ACL_FLOAT16, &projWeight); CHECK_RET(ret == ACL_SUCCESS, return ret);
@@ -470,16 +485,17 @@ int main()
     aclTensor *gradPartialBlock = nullptr, *gradBlockRes = nullptr, *gradProjWeight = nullptr, *gradNormWeight = nullptr;
     void *d_gradPartialBlock = nullptr, *d_gradBlockRes = nullptr, *d_gradProjWeight = nullptr, *d_gradNormWeight = nullptr;
 
-    std::vector<uint16_t> gradPartialBlockData    (GetShapeSize(partialBlockShape),     0);
+    std::vector<uint16_t> gradPartialBlockData(GetShapeSize(partialBlockShape),     0);
     std::vector<uint16_t> gradBlockResData(GetShapeSize(blockResShape), 0);
-    std::vector<uint16_t> gradProjWeightData   (GetShapeSize(projWeightShape),    0);
-    std::vector<uint16_t> gradNormWeightData   (GetShapeSize(normWeightShape),    0);
+    std::vector<uint16_t> gradProjWeightData(GetShapeSize(projWeightShape),    0);
+    std::vector<uint16_t> gradNormWeightData(GetShapeSize(normWeightShape),    0);
 
     ret = CreateAclTensor(gradPartialBlockData, partialBlockShape, &d_gradPartialBlock, aclDataType::ACL_FLOAT16, &gradPartialBlock); CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(gradBlockResData, blockResShape, &d_gradBlockRes, aclDataType::ACL_FLOAT16, &gradBlockRes); CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(gradProjWeightData, projWeightShape, &d_gradProjWeight, aclDataType::ACL_FLOAT16, &gradProjWeight); CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(gradNormWeightData, normWeightShape, &d_gradNormWeight, aclDataType::ACL_FLOAT16, &gradNormWeight); CHECK_RET(ret == ACL_SUCCESS, return ret);
 
+    // 调用第一段接口查询workspace大小和executor。
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor;
 
@@ -490,6 +506,7 @@ int main()
         &workspaceSize, &executor);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnBlockAttentionResidualsGradGetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
 
+    // 按需申请workspace，执行算子并同步。
     void* workspaceAddr = nullptr;
     if (workspaceSize > static_cast<uint64_t>(0)) {
         ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
@@ -503,6 +520,7 @@ int main()
 
     LOG_PRINT("BlockAttentionResidualsGrad example ran successfully!\n");
 
+    // 释放张量描述符和设备内存。
     aclDestroyTensor(partialBlock); aclDestroyTensor(blockRes); aclDestroyTensor(projWeight);
     aclDestroyTensor(normWeight); aclDestroyTensor(gradHiddenStates); aclDestroyTensor(invNorm);
     aclDestroyTensor(probs);

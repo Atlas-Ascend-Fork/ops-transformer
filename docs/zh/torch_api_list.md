@@ -10,7 +10,7 @@
 
 - **调用方式**：
 
-  调用torch\_extension接口时，依赖`cann-ops-transformer`模块，定义在`${INSTALL_DIR}/python/sitepackages/cann-ops-transformer`，\$\{INSTALL\_DIR\}表示CANN安装后文件路径。
+  调用torch\_extension接口时，依赖`cann_ops_transformer`模块，请按照[安装说明](../../torch_extension/README.md)安装。
 
   ```python
   import torch
@@ -60,8 +60,8 @@
 |[ffn_to_attention](../../mc2/ffn_to_attention_v2/docs/torchapi_ffn_to_attention.md)| 一个通信域内的FFN节点对Attention节点发送数据并写状态位，以检测通信链路是否正常。 | - | 默认支持确定性计算  |-|
 |[flash_kda](../../attention/flash_kda/docs/torchapi_flash_kda.md)|计算Kimi Delta Attention（KDA）前向输出及可选状态；先通过`flash_kda_metadata`生成调度信息，再调用`flash_kda`，支持自动求导。|-|默认支持确定性计算|-|
 |[flash_kda_grad](../../attention/flash_kda_grad/docs/torchapi_flash_kda_grad.md)|计算Kimi Delta Attention（KDA）的训练反向，支持保存缓存与重算；先通过`flash_kda_grad_metadata`生成反向调度信息，再调用`flash_kda_grad`。|-|默认支持反向确定性计算；端到端训练还受前向确定性约束。|-|
-|[fused_causal_conv1d](../../attention/fused_causal_conv1d/docs/torchapi_fused_causal_conv1d.md)|对序列执行因果一维卷积，沿序列维度使用缓存数据（长度为卷积核宽减1）对各序列头部进行padding，确保输出依赖当前及历史输入；卷积完成后，将当前序列部分数据更新到缓存；在因果一维卷积输出的基础上，将原始输入加到输出上以实现残差连接。支持APC（Automatic Prefix Caching）、MTP（投机解码）、残差连接等特性。| - | 默认支持确定性计算 |-|
-|[fused_causal_conv1d_](../../attention/inplace_fused_causal_conv1d/docs/torchapi_fused_causal_conv1d_.md)|对序列执行因果一维卷积，沿序列维度使用缓存数据（长度为卷积核宽减1）对各序列头部进行padding，确保输出依赖当前及历史输入；卷积完成后，将当前序列部分数据更新到缓存；在因果一维卷积输出的基础上，将原始输入加到输出上以实现残差连接。支持APC（Automatic Prefix Caching）、MTP（投机解码）、残差连接等特性，且支持原地更新。| - | 默认支持确定性计算 |-|
+|[fused_causal_conv1d](../../attention/fused_causal_conv1d/docs/torchapi_fused_causal_conv1d.md)|对序列执行因果一维卷积，沿序列维度使用缓存数据（长度为卷积核宽减1）对各序列头部进行padding，确保输出依赖当前及历史输入；卷积完成后，将当前序列部分数据更新到缓存；在因果一维卷积输出的基础上，将原始输入加到输出上以实现残差连接。支持APC（Automatic Prefix Caching）、MTP（Multi-Token Prediction，多Token预测，可用于投机解码）、残差连接等特性。| - | 默认支持确定性计算 |-|
+|[fused_causal_conv1d_](../../attention/inplace_fused_causal_conv1d/docs/torchapi_fused_causal_conv1d_.md)|对序列执行因果一维卷积，沿序列维度使用缓存数据（长度为卷积核宽减1）对各序列头部进行padding，确保输出依赖当前及历史输入；卷积完成后，将当前序列部分数据更新到缓存；在因果一维卷积输出的基础上，将原始输入加到输出上以实现残差连接。支持APC（Automatic Prefix Caching）、MTP（Multi-Token Prediction，多Token预测，可用于投机解码）、残差连接等特性，且支持原地更新。| - | 默认支持确定性计算 |-|
 |[get_low_latency_ccl_buffer_size](../../mc2/common/docs/torchapi_get_low_latency_ccl_buffer_size.md)|计算low_latency_dispatch/low_latency_combine所需的HCCL通信buffer_size（单位MB），为MoeDistributeBuffer的静态方法，可在初始化前调用。|默认支持确定性计算|默认支持确定性计算|-|
 |[generic_block_sparse_attention](../../attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md)|调用`GenericBlockSparseAttention`完成任意粒度块稀疏注意力计算。|-|-|-|
 |[generic_block_sparse_attention_grad](../../attention/generic_block_sparse_attention_grad/docs/torchapi_generic_block_sparse_attention_grad.md)|调用`GenericBlockSparseAttentionGrad`完成通用块稀疏注意力反向计算。|-|-|-|

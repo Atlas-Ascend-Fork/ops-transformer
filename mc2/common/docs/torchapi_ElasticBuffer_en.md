@@ -253,7 +253,7 @@ ElasticBuffer.engram_fetch(indices) -> Callable
 
 **Input Parameters**:
 
-- **indices** (`Tensor`): Required parameter. NPU tensor of query indices with shape `(num_tokens,)`, indicating the global indices of the entries to fetch (`len(indices)` must be the same on all devices in training use cases and can differ in inference use cases). The supported data type is `int32`, and the data format is $ND$. The value range of the elements must be within `[0, world_size × num_entries)`; if the value of an element at a position exceeds this range, the data at the corresponding position in the return value is 0.
+- **indices** (`Tensor`): Required parameter. NPU tensor of query indices with shape `(num_tokens,)`, indicating the global indices of the entries to fetch (`len(indices)` must be the same on all devices in training use cases and can differ in inference use cases). The supported data type is `int32`, and the data format is $ND$. The value range of elements must be within `[0, world_size × num_entries)`; out-of-range indices are caller errors and no result is guaranteed; the rail-aligned distributed training path may trigger a device assertion.
 
 **Output Description**:
 

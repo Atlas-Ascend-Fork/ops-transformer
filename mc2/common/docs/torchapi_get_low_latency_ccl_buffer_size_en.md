@@ -232,7 +232,7 @@ Defaults to a deterministic implementation.
   world_size = server_num * dev_num
   shared_expert_num = 1
   shared_expert_rank_num = 1  # Number of shared expert devices.
-  num_experts = 32  # Number of MoE experts.
+  num_experts = 30  # Number of MoE experts.
   bs = 8  # Number of tokens.
   h = 7168  # Length of each token.
   k = 8
@@ -243,7 +243,7 @@ Defaults to a deterministic implementation.
       shared_expert_num, shared_expert_rank_num, comm_alg)
 
   # 3. Write the computation result to the HCCL_BUFFSIZE environment variable for use in subsequent low_latency_dispatch/low_latency_combine calls.
-  os.environ['HCCL_BUFFSIZE'] = f'buffer_size'
+  os.environ['HCCL_BUFFSIZE'] = str(buffer_size)
   print(f"buffer_size is {buffer_size}")
   print("run ccl_buffer_size success.")
   ```

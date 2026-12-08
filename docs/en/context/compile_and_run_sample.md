@@ -39,7 +39,7 @@ This section uses a combined development and running environment as an example. 
 
     The following is an example of the CMake file. Modify it based on the actual situation:
 
-    ```bash
+    ```cmake
     # Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
 
     # CMake lowest version requirement
@@ -95,7 +95,7 @@ This section uses a combined development and running environment as an example. 
 
     Operators that integrate collective communication with MatMul computation and parallelism are collectively referred to as communication-computation fusion operators (MC2 operators for short), including AllGatherMatmul, AlltoAllAllGatherBatchMatMul, BatchMatMulReduceScatterAlltoAll, MatmulAllReduce, MatmulAllReduceAddRmsNorm, MatmulReduceScatter, and others. When calling APIs of such operators, multi-threading and HCCL (Huawei Collective Communication Library) are typically involved. Therefore, the CMake file must additionally import the following content; otherwise, compilation will fail.
 
-  ```bash
+  ```cmake
   # Set the library paths to link
   find_package(Threads REQUIRED)
   target_link_libraries(opapi_test PRIVATE
@@ -174,7 +174,7 @@ This section uses a combined development and running environment as an example. 
         // q is nullptr
         ret = aclnnFlashAttentionScoreGetWorkspaceSize(
           q, k, v, pse, dropMask, padding, attenmask, prefix, scaleValue,
-          keepProb, preTokens, nextTokens, headNum, layOut, innerPrecise,
+          keepProb, preTokens, nextTokens, headNum, inputLayout, innerPrecise,
           sparseMode, softmaxMax, softmaxSum, softmaxOut, attentionOut, &workspaceSize, &executor);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnFlashAttentionScoreGetWorkspaceSize failed. ERROR: %d.\n[ERROR msg]%s", ret, aclGetRecentErrMsg()); return ret);
         ```
