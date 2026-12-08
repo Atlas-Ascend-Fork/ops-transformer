@@ -995,6 +995,16 @@
   </tr>
   <tr>
     <td>attention</td>
+    <td><a href="../../attention/quant_flash_mla/README.md">quant_flash_mla</a></td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✗</td>
+    <td>✗</td>
+    <td>AI Core</td>
+    <td>量化场景下的MLA注意力计算，面向全量化KV-cache的Paged Attention场景，须与quant_flash_mla_metadata配套使用。</td>
+  </tr>
+  <tr>
+    <td>attention</td>
     <td><a href="../../attention/sparse_flash_mla_softmax_l1_norm_metadata/README.md">sparse_flash_mla_softmax_l1_norm_metadata</a></td>
     <td>✓</td>
     <td>✓</td>

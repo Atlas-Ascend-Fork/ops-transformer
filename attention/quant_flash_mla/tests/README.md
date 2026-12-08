@@ -1,4 +1,4 @@
-# quant\_flash\_mla\_with\_kvcache 测试套件
+# quant\_flash\_mla 测试套件
 
 MLA FP8 量化 Flash Attention（含 KV cache）算子的 TTK E2E 测试与 pytest 测试。
 
@@ -6,43 +6,41 @@ MLA FP8 量化 Flash Attention（含 KV cache）算子的 TTK E2E 测试与 pyte
 
 ```
 tests/
-├── assets/                              # TTK 插件目录（--plugin 指向此目录）
-│   ├── _xlsx_minireader.py              # 无依赖 xlsx 读取器（zipfile + minidom）
-│   ├── excel_to_csv.py                  # xlsx → TTK CSV 转换脚本
-│   ├── qfmla_golden.py      # MLA FP8 golden 参考实现
-│   ├── spec.py                          # TTK TestSpec 注册（含 torch_graph）
-│   └── impl/                            # TTK 插件实现
-│       ├── inputs.py                    # customize_inputs: 生成 BNSD FP8 数据 → 转目标 layout → 写入 tensor slot
-│       ├── golden.py                    # golden: 设置全局变量 → 生成 CPU 数据 → 调 golden 函数 → 转目标 layout
-│       ├── compare.py                   # compare: NPU vs golden 精度比对（rtol/atol/PctThd）
-│       ├── npu_preprocess.py            # npu_preprocess: 调 metadata 算子生成 metadata → 回填 slot
-│       └── graph.py                     # aclgraph 编译目标（QuantMlaAclGraph）
+├── assets/                                # TTK 插件目录（--plugin 指向此目录）
+│   ├── _xlsx_minireader.py                # 无依赖 xlsx 读取器（zipfile + minidom）
+│   ├── excel_to_csv.py                    # xlsx → TTK CSV 转换脚本
+│   ├── qfmla_golden.py                    # MLA FP8 golden 参考实现
+│   ├── spec.py                            # TTK TestSpec 注册（含 torch_graph）
+│   └── impl/                              # TTK 插件实现
+│       ├── inputs.py                      # customize_inputs: 生成 BNSD FP8 数据 → 转目标 layout → 写入 tensor slot
+│       ├── golden.py                      # golden: 设置全局变量 → 生成 CPU 数据 → 调 golden 函数 → 转目标 layout
+│       ├── compare.py                     # compare: NPU vs golden 精度比对（rtol/atol/PctThd）
+│       ├── npu_preprocess.py              # npu_preprocess: 调 metadata 算子生成 metadata → 回填 slot
+│       └── graph.py                       # aclgraph 编译目标（QuantMlaAclGraph）
 │
-├── pytest/qfmla_mxfp8_test/             # pytest 测试目录（与 mxfp8 风格对齐）
-│   ├── excel_to_pytest_paramset.py      # xlsx → pytest paramset（TEST_PARAMS 字典）
-│   ├── pytest_paramset_to_csv.py        # pytest paramset → TTK e2e CSV
+├── pytest/                                # pytest 测试目录
+│   ├── excel_to_pytest_paramset.py        # xlsx → pytest paramset（TEST_PARAMS 字典）
+│   ├── pytest_paramset_to_csv.py          # pytest paramset → TTK e2e CSV
 │   ├── quant_flash_mla_paramset_common.py  # 公共展开逻辑（expand_paramset_to_cases）
-│   ├── quant_flash_mla_paramset_debug.py   # 自动生成的用例集
-│   ├── test_quant_flash_mla_func_rdv.py # pytest 测试入口
-│   ├── conftest.py                     # pytest 插件（--golden-mode, --cache-dir）
-│   ├── pytest.ini                      # pytest marker 定义
+│   ├── qfmla_paramset_debug.py            # 自动生成的用例集
+│   ├── test_qfmla_func_rdv.py             # pytest 测试入口
+│   ├── conftest.py                        # pytest 插件（--golden-mode, --cache-dir）
+│   ├── pytest.ini                         # pytest marker 定义
 │   └── common/
 │       ├── __init__.py
-│       └── test_runner.py              # 测试执行器（gen → cpu → npu → compare 四阶段）
+│       └── test_runner.py                 # 测试执行器（gen → cpu → npu → compare 四阶段）
 │
-├── qfmla_excel.csv                      # 当前 TTK 测试用 CSV（由 excel_to_csv.py 生成）
-├── ttk_mla_run.sh                      # TTK 运行脚本（source CANN + conda + custom_transformer）
-└── validate_red_tnd.py                 # TND 格式验证脚本
+├── qfmla_excel.csv                        # 当前 TTK 测试用 CSV（由 excel_to_csv.py 生成）
 ```
 
 ## 转换链
 
 ```
-Excel (red_modified.xlsx)
+Excel (example.xlsx)
   │
   ├─ excel_to_csv.py          ─→ TTK CSV (qfmla_excel.csv)
   │
-  └─ excel_to_pytest_paramset.py ─→ pytest paramset (quant_flash_mla_paramset_debug.py)
+  └─ excel_to_pytest_paramset.py ─→ pytest paramset (qfmla_paramset_debug.py)
                                      │
                                      └─ pytest_paramset_to_csv.py ─→ TTK CSV (qfmla_pytest.csv)
 ```
@@ -55,7 +53,7 @@ Excel (red_modified.xlsx)
 
 ```bash
 cd tests/assets
-python excel_to_csv.py --xlsx /home/z00954345/red_modified.xlsx --out ../qfmla_excel.csv
+python excel_to_csv.py --xlsx <xlsx_path>/example.xlsx --out ../qfmla_excel.csv
 ```
 
 可选参数：`--sheet 1` / `--list-sheets`
@@ -64,20 +62,17 @@ python excel_to_csv.py --xlsx /home/z00954345/red_modified.xlsx --out ../qfmla_e
 
 ```bash
 cd tests
-source /root/miniconda3/etc/profile.d/conda.sh && conda activate zxx
-source /home/wangke293/Ascend_0909/cann/set_env.sh
-source /home/z00954345/Ascend_0909_custom/vendors/custom_transformer/bin/set_env.bash
-export TORCH_EXTENSIONS_DIR=/home/z00954345/.cache/torch_extensions
+# 激活已安装 torch 与 torch_npu 的 Python 环境
+source <conda_path>/etc/profile.d/conda.sh && conda activate <env_name>
+# 加载 CANN 环境变量
+source <cann_path>/set_env.sh
+# 加载自定义算子包环境变量（可选，按需 source）
+source <install_path>/vendors/custom_transformer/bin/set_env.bash
+export TORCH_EXTENSIONS_DIR=$HOME/.cache/torch_extensions
 export MULTIPROCESSING_START_METHOD=fork
 ```
 
-直接运行：
-
-```bash
-bash ttk_mla_run.sh
-```
-
-或手动调用：
+运行命令：
 
 ```bash
 python -c "
@@ -100,15 +95,15 @@ from ttk.__main__ import main; main()
 ### 1. Excel → pytest paramset
 
 ```bash
-cd tests/pytest/qfmla_mxfp8_test
-python excel_to_pytest_paramset.py --xlsx /home/z00954345/red_modified.xlsx --sheet 1
+cd tests/pytest
+python excel_to_pytest_paramset.py --xlsx <xlsx_path>/example.xlsx --sheet 1
 ```
 
 ### 2. 运行 pytest
 
 ```bash
-cd tests/pytest/qfmla_mxfp8_test
-pytest test_quant_flash_mla_func_rdv.py -v
+cd tests/pytest
+pytest test_qfmla_func_rdv.py -v
 ```
 
 支持 `--golden-mode` 分阶段执行：
@@ -121,12 +116,12 @@ pytest test_quant_flash_mla_func_rdv.py -v
 | `npu` | 仅跑 NPU |
 | `compare` | 仅精度比对 |
 
-示例：`pytest test_quant_flash_mla_func_rdv.py -v --golden-mode=npu,compare`
+示例：`pytest test_qfmla_func_rdv.py -v --golden-mode=npu,compare`
 
 ### 3. pytest paramset → TTK CSV
 
 ```bash
-python pytest_paramset_to_csv.py --paramset quant_flash_mla_paramset_debug --output qfmla_pytest.csv
+python pytest_paramset_to_csv.py --paramset qfmla_paramset_debug --output qfmla_pytest.csv
 ```
 
 ## TTK 执行流程
@@ -193,7 +188,7 @@ TTK 读取 CSV
 
 ## 环境依赖
 
-- CANN 9.2.0（`/home/wangke293/Ascend_0909/cann`）
-- custom_transformer vendor（`/home/z00954345/Ascend_0909_custom/vendors/custom_transformer`）
-- conda env `zxx`（Python 3.x + torch + torch_npu）
-- NPU: Ascend950DT_9582
+- CANN 9.3.0
+- 自定义算子包（可选）：本测试不要求特定预置包，只要`quant_flash_mla`算子可被加载即可。若使用自行编译的包，先通过 build.sh --pkg 编译并安装，再执行 `source ${install_path}/vendors/custom_transformer/bin/set_env.bash`。
+- Python 环境（已安装 torch、torch_npu）
+- NPU: Ascend 950PR&950DT系列产品
