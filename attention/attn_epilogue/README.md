@@ -74,7 +74,9 @@
 - `T` 不是 `base_m` 整数倍时，输出缓冲和工作区按完整 Cube tile 对齐，多占不足一个 tile 的行（最多 255 行）；返回值仍为 `[T,5120]`。
 - 所有输入须连续、位于同一 NPU，并符合参数表中的 shape、dtype；两级权重可以分别选择 ND/NZ，scale 始终为 ND。
 - NZ 指通过 `torch_npu.npu_format_cast(weight_kn,29)` 生成的私有张量，保留逻辑 `(K,N)` 轴；不是显式增加打包维度的普通 ND 张量。
-- 入口校验激活的有效维度以及权重与scale的dtype、维数和shape（规则见[入口校验](#入口校验)）。入口不逐项扫描device、stride、连续性和私有格式；`x`、`woa`、`wob`的dtype、stride和格式由kernel侧的参数校验拦截，非法输入会抛错。
+- 入口校验三类内容：激活的有效维度，权重与scale的dtype、秩、shape，以及按权重逻辑轴识别的ND或NZ布局（规则见[入口校验](#入口校验)）。
+- 入口不逐项检查device、stride、连续性和私有格式；`x`、`woa`、`wob`的dtype、stride和格式由kernel侧的参数校验拦截，非法输入会抛错。
+- scale在入口之后按uint8字节重解释，入口和kernel都不检查其字节内容。
 - 若从 uint8 文件加载 scale，使用 `.view(torch.float8_e8m0fnu)` 恢复位模式，不能做数值转换。
 - `x`须为有限值且不能过大。`|x|`过大时两级Matmul的结果会超出BF16表示范围，`x`接近BF16最大值时inverse RoPE的中间结果还会溢出；这些情况下输出为未定义行为，不保证正确性，且输出可能是有限值或全0而不是NaN/Inf，不能依赖NaN/Inf检查来发现。实测权重在`[-2, 2]`、scale为1时，`|x| <= 1e34`与原生链路逐bit一致，`|x| = 1e35`起出现偏差。
 - 当前提供前向实现，不提供反向。
@@ -132,6 +134,40 @@ out = attn_epilogue(x, wa_nz, wb_nz,
 ### 图模式调用
 
 支持`torch.npu.NPUGraph`，也支持`torch.compile`的`npugraph_ex`后端。入口`attn_epilogue`经`torch.ops.cann_ops_transformer.attn_epilogue`分发，可以直接写在被编译的`forward`中，`torch.compile`将其作为自定义算子处理。模型中建议将量化权重及scale注册为固定的buffer，保留其私有NZ存储：
+
+下面的示例共用同一组输入，构造方式与单算子模式相同：
+
+```python
+import torch
+import torch_npu
+from cann_ops_transformer.ops import attn_epilogue
+
+# 构造激活、两级量化权重和inverse RoPE表
+torch.npu.set_device(0)
+device = torch.device("npu:0")
+t, ng = 72, 8
+
+x = (torch.randn(t, ng * 8, 512, device=device) * 0.3).bfloat16()
+wa = (torch.randn(ng, 1024, 4096, device=device) * 0.3).bfloat16()
+wb = (torch.randn(5120, ng * 1024, device=device) * 0.2).bfloat16()
+woa, descale_woa = torch_npu.npu_dynamic_mx_quant(
+    wa.reshape(-1, 4096), dst_type=292
+)
+wob, descale_wob = torch_npu.npu_dynamic_mx_quant(wb, dst_type=292)
+e8 = torch.float8_e8m0fnu
+woa = woa.reshape(ng, 1024, 4096)
+descale_woa = descale_woa.view(e8).reshape(ng, 1024, 64, 2)
+descale_wob = descale_wob.view(e8)
+angles = torch.outer(
+    torch.arange(t).float() + 3,
+    10000.0 ** (-torch.arange(0, 64, 2).float() / 64),
+)
+rope_sin = angles.sin().repeat_interleave(2, -1).to(device)
+rope_cos = angles.cos().repeat_interleave(2, -1).to(device)
+
+```
+
+把量化权重及scale注册为固定的buffer，保留其私有NZ存储：
 
 ```python
 class Projection(torch.nn.Module):

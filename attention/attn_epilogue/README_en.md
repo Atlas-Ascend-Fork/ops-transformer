@@ -76,7 +76,9 @@ Each group contains 8 heads, with fixed `F=4096`, `O_LORA=1024`, and `DIM=5120`.
 - When `T` is not a multiple of `base_m`, the output buffer and workspaces are padded to complete Cube tiles, occupying less than one extra tile of rows (at most 255). The return value is still `[T,5120]`.
 - All inputs must be contiguous, reside on the same NPU, and match the shapes and dtypes in the parameter table. The two weight stages can independently use ND or NZ, and scales are always ND.
 - NZ refers to a private tensor produced by `torch_npu.npu_format_cast(weight_kn,29)` that keeps the logical `(K,N)` axes; it is not a normal ND tensor with an extra packing dimension.
-- The entry validates the effective activation dimensions and the dtype, rank, and shape of the weights and scales; see [Entry Validation](#entry-validation) for the exact rules. It does not scan device, stride, contiguity, or private format. The dtype, stride, and format of `x`, `woa`, and `wob` are enforced by the kernel-side argument checks, which raise on invalid input.
+- The entry validates three things: the effective activation dimensions; the dtype, rank, and shape of the weights and scales; and the ND or NZ layout identified from the logical weight axes (see [Entry Validation](#entry-validation)).
+- The entry does not check device, stride, contiguity, or private format one by one. The dtype, stride, and format of `x`, `woa`, and `wob` are enforced by the kernel-side argument checks, which raise on invalid input.
+- Scales are reinterpreted as uint8 bytes after the entry; neither the entry nor the kernel checks their byte content.
 - When loading scales from a uint8 file, use `.view(torch.float8_e8m0fnu)` to restore the bit pattern; do not perform numeric conversion.
 - `x` must be finite and not too large. When `|x|` is too large, the results of the two Matmul stages exceed the BF16 range; when `x` is close to the BF16 maximum, the intermediate result of inverse RoPE also overflows. In these cases the output is undefined and correctness is not guaranteed. The output may be finite values or all zeros instead of NaN/Inf, so NaN/Inf checks cannot detect it. Measured with weights in `[-2, 2]` and unit scales: the output matches the native chain bit-exactly for `|x| <= 1e34` and starts to deviate at `|x| = 1e35`.
 - The current implementation provides forward only, not backward.
@@ -136,6 +138,40 @@ out = attn_epilogue(x, wa_nz, wb_nz,
 ### Graph Mode
 
 `torch.npu.NPUGraph` and the `npugraph_ex` backend of `torch.compile` are supported. The `attn_epilogue` entry dispatches through `torch.ops.cann_ops_transformer.attn_epilogue`, so it can be written directly inside a compiled `forward` and `torch.compile` treats it as a custom op. In a model, register the quantized weights and scales as fixed buffers to preserve their private NZ storage:
+
+The examples below share one set of inputs, constructed in the same way as in single-operator mode:
+
+```python
+import torch
+import torch_npu
+from cann_ops_transformer.ops import attn_epilogue
+
+# Build the activation, the two-stage quantized weights and the inverse RoPE tables
+torch.npu.set_device(0)
+device = torch.device("npu:0")
+t, ng = 72, 8
+
+x = (torch.randn(t, ng * 8, 512, device=device) * 0.3).bfloat16()
+wa = (torch.randn(ng, 1024, 4096, device=device) * 0.3).bfloat16()
+wb = (torch.randn(5120, ng * 1024, device=device) * 0.2).bfloat16()
+woa, descale_woa = torch_npu.npu_dynamic_mx_quant(
+    wa.reshape(-1, 4096), dst_type=292
+)
+wob, descale_wob = torch_npu.npu_dynamic_mx_quant(wb, dst_type=292)
+e8 = torch.float8_e8m0fnu
+woa = woa.reshape(ng, 1024, 4096)
+descale_woa = descale_woa.view(e8).reshape(ng, 1024, 64, 2)
+descale_wob = descale_wob.view(e8)
+angles = torch.outer(
+    torch.arange(t).float() + 3,
+    10000.0 ** (-torch.arange(0, 64, 2).float() / 64),
+)
+rope_sin = angles.sin().repeat_interleave(2, -1).to(device)
+rope_cos = angles.cos().repeat_interleave(2, -1).to(device)
+
+```
+
+Register the quantized weights and scales as fixed buffers to preserve their private NZ storage:
 
 ```python
 class Projection(torch.nn.Module):
