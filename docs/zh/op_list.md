@@ -985,6 +985,16 @@
   </tr>
   <tr>
     <td>attention</td>
+    <td><a href="../../attention/quant_flash_attn/README.md">quant_flash_attn</a></td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✗</td>
+    <td>✗</td>
+    <td>AI Core</td>
+    <td>基于FlashAttention算法实现量化self-attention（自注意力）的计算，支持MXFP8、HIF8、FP8与INT8量化，需配合quant_flash_attn_metadata前置算子生成的分核metadata使用。</td>
+  </tr>
+  <tr>
+    <td>attention</td>
     <td><a href="../../attention/quant_flash_attn_grad/README.md">quant_flash_attn_grad</a></td>
     <td>✓</td>
     <td>✓</td>
