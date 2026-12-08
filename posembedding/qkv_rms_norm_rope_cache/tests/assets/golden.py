@@ -186,25 +186,6 @@ def _compute(
     """
     if qkv.dim() == 2:
         qkv = qkv.unsqueeze(0) if qkv.numel() == 0 else qkv
-    # 统一抬到 fp64:参考值必须是"真值"。
-    #   1) TTK 的 Promote(ttk/utilities/dtypes.py:75-85 `DTYPE_PROMOTE_MAP`)对 fp16/bf16
-    #      只抬到 fp32,对 **fp32 输入则规定抬到 fp64** —— 本 golden 原先把目标停在 fp32,
-    #      等于比框架自己的约定还低一档;fp32 输入的用例根本没被抬过。
-    #   2) 抬升是**精确转换**(fp16/bf16 经 Promote 已是 fp32,而 fp32/fp16 的每个值在
-    #      fp64 里都可精确表示),不改变任何一个输入值,只抬高中间计算精度。
-    #   3) 算子契约没有规定 fp32 中间量。fp32 中间量在 RoPE 的灾难性相消点上会把误差
-    #      放大到 1e-1 量级(实测 L0_133:归一化输出偏 1 个 fp32-ULP → 输出跳 128 个
-    #      fp16-ULP = 7.1%),此时用 golden 当分母判"实现是否正确"= 判舍入运气。
-    #      fp64 下同样的 1 个末位噪声只有 ~2e-16 相对量级,远小于 1 个输出 ULP。
-    # 整型 qkv(契约上不出现)不参与提升,保持原 dtype。
-    qkv = qkv.to(torch.float64) if qkv.is_floating_point() else qkv
-    # gamma/cos/sin 一律跟随 qkv 提升后的 dtype(现为 fp64):它们只承载输入值
-    # (fp16/bf16→fp32→fp64 或 fp32→fp64 都是精确转换),绝不能在这里落回 fp32,
-    # 否则后面的乘加会重新引入 fp32 舍入 —— 本算子 RoPE 相消点对这点极敏感。
-    q_gamma = q_gamma.to(qkv.dtype)
-    k_gamma = k_gamma.to(qkv.dtype)
-    cos = cos.to(qkv.dtype)
-    sin = sin.to(qkv.dtype)
     total, n_all_dim = qkv.shape
 
     b_size, s_size, n_all, d_dim = [int(v) for v in _as_int_list(qkv_size)]
@@ -249,7 +230,6 @@ def _compute(
         n_v,
     )
 
-    # 全程保持提升后的 fp64(除 cache 输出由 _scatter_pa_nz 按 cache 自身 dtype 落地),
     # 向下 cast 到算子的输出 dtype 由各通路外壳负责 —— 那一步是**唯一**的降档点,
     # 且 fp64→fp16/bf16/int8 是一次性直接舍入,不存在 fp64→fp32→fp16 的二次舍入。
     return [q_rows, k_final, v_final, q_rows.clone(), k_rows, v_rows]
