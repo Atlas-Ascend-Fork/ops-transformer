@@ -135,11 +135,10 @@ void QuantFlashAttnTilingDn::GenTilingKey()
     // ND 判据: TND + 任意 KV 布局(PA BBND/BNBD/NZ 或 CONTINUE) + mask 0/3,
     // 且每个 batch 的 M 行 = S1*G <= 64(连续 KV 同规格已验证)
     constexpr int64_t ND_MAX_M_ROWS = 64;
-    int64_t bNum = (tilingInfo_->bSize > 0) ? tilingInfo_->bSize : 1;
-    int64_t mRows = (tilingInfo_->maxSeqLenQ >= 0) ? tilingInfo_->maxSeqLenQ : (tilingInfo_->s1Size + bNum - 1) / bNum;
     bool useNd = false;
     bool ndMaskOk = (tilingInfo_->maskMode == 0) || (tilingInfo_->maskMode == 3);
-    if ((queryOutLayout == LAYOUT_ENUM_TND) && ndMaskOk && (mRows * tilingInfo_->gSize <= ND_MAX_M_ROWS)) {
+    if ((queryOutLayout == LAYOUT_ENUM_TND) && ndMaskOk &&
+        (tilingInfo_->s1Size * tilingInfo_->gSize <= ND_MAX_M_ROWS)) {
         useNd = true;
     }
 
