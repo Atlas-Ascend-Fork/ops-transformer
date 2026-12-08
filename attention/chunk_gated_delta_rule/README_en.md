@@ -19,17 +19,20 @@ English | [简体中文](./README.md)
 
 - Computation formula:
 
-  The Gated Delta Rule (GDR) is an operator applied in recurrent neural networks and also applied in a linear attention mechanism. At each time step $t$, GDR computes the current attention output $o_t$ and the new hidden state $S_t$ based on the current inputs $q_t$, $k_t$, and $v_t$, the previous hidden state $S_{t-1}$, the decay coefficient $\alpha_t$, and the update strength $\beta_t$. The computation formulas are as follows:
+  The Gated Delta Rule (GDR) is an operator applied in recurrent neural networks and also applied in a linear attention mechanism. The following formulas describe one sequence and omit the batch and head subscripts. For the $i$th batch, the sequence length is $L_i$. At each time step $t$, GDR computes the current attention output $o_t$ and the new hidden state $S_t$ based on the current inputs $q_t$, $k_t$, and $v_t$, the previous hidden state $S_{t-1}$, the log decay coefficient $g_t$, the decay coefficient $\alpha_t$, and the update strength $\beta_t$. The computation formulas are as follows:
+  $$
+  \alpha_t := \exp(g_t)
+  $$
   $$
   S_t := S_{t-1}(\alpha_t(I - \beta_t k_t k_t^T)) + \beta_t v_t k_t^T = \alpha_t S_{t-1} + \beta_t (v_t - \alpha_t S_{t-1}k_t)k_t^T
   $$
   $$
-  o_t := S_t (q_t \cdot scale)
+  o_t := S_t (\mathit{scale\_value} \cdot q_t)
   $$
 
-  Here $S_{t-1},S_t \in \mathbb{R}^{D_v \times D_k}$, $q_t, k_t \in \mathbb{R}^{D_k}$, $v_t \in \mathbb{R}^{D_v}$, $\alpha_t \in \mathbb{R}$, $\beta_t \in \mathbb{R}$, and $o_t \in \mathbb{R}^{D_v}$.
+  Here $S_{t-1},S_t \in \mathbb{R}^{D_v \times D_k}$, $q_t, k_t \in \mathbb{R}^{D_k}$, $v_t \in \mathbb{R}^{D_v}$, $g_t, \alpha_t, \beta_t, \mathit{scale\_value} \in \mathbb{R}$, and $o_t \in \mathbb{R}^{D_v}$.
 
-  Chunked Gated Delta Rule is the chunked implementation of GDR ([reference paper](https://arxiv.org/abs/2412.06464)). It divides the input sequence into chunks to achieve a certain parallelization effect. In long-context scenarios, its computation efficiency is higher than that of Recurrent Gated Delta Rule, making it suitable for the prefill stage. Given an input sequence of length L, this operator computes the output $o_t, t \in \{1, 2, .., L\}$ at each step and the final state matrix $S_L$.
+  Chunked Gated Delta Rule is the chunked implementation of GDR ([reference paper](https://arxiv.org/abs/2412.06464)). It divides the input sequence into chunks to achieve a certain parallelization effect. In long-context scenarios, its computation efficiency is higher than that of Recurrent Gated Delta Rule, making it suitable for the prefill stage. Given an input sequence of length $L_i$, this operator computes the output $o_t, t \in \{1, 2, .., L_i\}$ at each step and the final state matrix $S_{L_i}$.
 
 ## Parameter Description
 
@@ -52,49 +55,49 @@ English | [简体中文](./README.md)
   <tr>
     <td>query</td>
     <td>Input</td>
-    <td>q in the formula.</td>
+    <td>q_t in the formula.</td>
     <td>BFLOAT16</td>
     <td>ND</td>
   </tr>
   <tr>
     <td>key</td>
     <td>Input</td>
-    <td>Input k in the formula.</td>
+    <td>k_t in the formula.</td>
     <td>BFLOAT16</td>
     <td>ND</td>
   </tr>
   <tr>
     <td>value</td>
     <td>Input</td>
-    <td>Input v in the formula.</td>
+    <td>v_t in the formula.</td>
     <td>BFLOAT16</td>
     <td>ND</td>
   </tr>
   <tr>
     <td>beta</td>
     <td>Input</td>
-    <td>β in the formula.</td>
+    <td>β_t in the formula.</td>
     <td>BFLOAT16</td>
     <td>ND</td>
   </tr>
   <tr>
     <td>initial_state</td>
     <td>Input</td>
-    <td>Initial state matrix, that is, the input S_0 in the formula.</td>
+    <td>Initial state matrix, that is, S_0 in the formula; it serves as S_(t-1) only in the first recurrence step.</td>
     <td>BFLOAT16, FLOAT32</td>
     <td>ND</td>
   </tr>
   <tr>
     <td>actual_seq_lengths</td>
     <td>Input</td>
-    <td>Sequence length of each batch.</td>
+    <td>Sequence length of each batch, that is, L_i in the formula.</td>
     <td>INT32</td>
     <td>ND</td>
   </tr>
   <tr>
     <td>g</td>
     <td>Optional input</td>
-    <td>Decay coefficient, α=e^g in the formula</td>
+    <td>Log decay coefficient, that is, g_t in the formula, where α_t=exp(g_t).</td>
     <td>FLOAT32</td>
     <td>ND</td>
   </tr>
@@ -108,14 +111,14 @@ English | [简体中文](./README.md)
   <tr>
     <td>final_state</td>
     <td>Output</td>
-    <td>Final state matrix, that is, S_L in the formula.</td>
+    <td>Final state matrix, that is, S_(L_i) in the formula.</td>
     <td>BFLOAT16, FLOAT32</td>
     <td>ND</td>
   </tr>
   <tr>
     <td>scale_value</td>
     <td>Optional attribute</td>
-    <td>Scaling factor of query, that is, scale in the formula. The default value is 1.0</td>
+    <td>Scaling factor of query, that is, scale_value in the formula. The default value is 1.0</td>
     <td>FLOAT</td>
     <td>-</td>
   </tr>
@@ -145,10 +148,10 @@ English | [简体中文](./README.md)
   - $B \gt 0, T \gt 0$
 
 - Due to the numerical characteristics of the algorithm, the following value constraints must be satisfied; otherwise, numerical overflow and precision anomalies easily occur:
-  - Tensor elements: $-1 \le query[i][j][k] \le 1$
-  - Tensor elements: $-1 \le key[i][j][k] \le 1$
-  - Tensor elements: $-1 \le g[i][j] \le 0$
-  - Tensor elements: $0 < beta[i][j] < 1$
+  - Tensor elements: $-1 \le query[t][n_k][d_k] \le 1$
+  - Tensor elements: $-1 \le key[t][n_k][d_k] \le 1$
+  - Tensor elements: $-1 \le g[t][n_v] \le 0$
+  - Tensor elements: $0 < beta[t][n_v] < 1$
 
 ## Calling Instructions
 

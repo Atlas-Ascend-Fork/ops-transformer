@@ -17,17 +17,20 @@
 
 - 计算公式：
 
-  Gated Delta Rule（门控Delta规则，GDR）是一种应用于循环神经网络的算子，也被应用于一种线性注意力机制中。在每个时间步 $t$，GDR根据当前的输入 $q_t$、$k_t$、$v_t$、上一个隐藏状态 $S_{t-1}$、衰减系数 $\alpha_t$ 以及更新强度 $\beta_t$，计算当前的注意力输出 $o_t$ 和新的隐藏状态 $S_t$，其计算公式如下：
+  Gated Delta Rule（门控Delta规则，GDR）是一种应用于循环神经网络的算子，也被应用于一种线性注意力机制中。下面以单个序列为例说明公式，并省略batch和head下标；对于第 $i$ 个batch，序列长度为 $L_i$。在每个时间步 $t$，GDR根据当前的输入 $q_t$、$k_t$、$v_t$、上一个隐藏状态 $S_{t-1}$、对数衰减系数 $g_t$、衰减系数 $\alpha_t$ 以及更新强度 $\beta_t$，计算当前的注意力输出 $o_t$ 和新的隐藏状态 $S_t$，其计算公式如下：
+  $$
+  \alpha_t := \exp(g_t)
+  $$
   $$
   S_t := S_{t-1}(\alpha_t(I - \beta_t k_t k_t^T)) + \beta_t v_t k_t^T = \alpha_t S_{t-1} + \beta_t (v_t - \alpha_t S_{t-1}k_t)k_t^T
   $$
   $$
-  o_t := S_t (q_t \cdot scale)
+  o_t := S_t (\mathit{scale\_value} \cdot q_t)
   $$
 
-  其中，$S_{t-1},S_t \in \mathbb{R}^{D_v \times D_k}$，$q_t, k_t \in \mathbb{R}^{D_k}$，$v_t \in \mathbb{R}^{D_v}$，$\alpha_t \in \mathbb{R}$，$\beta_t \in \mathbb{R}$，$o_t \in \mathbb{R}^{D_v}$。
+  其中，$S_{t-1},S_t \in \mathbb{R}^{D_v \times D_k}$，$q_t, k_t \in \mathbb{R}^{D_k}$，$v_t \in \mathbb{R}^{D_v}$，$g_t, \alpha_t, \beta_t, \mathit{scale\_value} \in \mathbb{R}$，$o_t \in \mathbb{R}^{D_v}$。
 
-  Chunked Gated Delta Rule是GDR的chunk版实现([参考论文](https://arxiv.org/abs/2412.06464))，它通过将输入序列切块，实现了一定的并行效果，在长上下文场景其计算效率相对Recurrent Gated Delta Rule更高，适用于prefill阶段。输入一个长度为L的序列，该算子可以计算出每一步的输出 $o_t, t \in \{1, 2, .., L\}$ 以及最终的状态矩阵 $S_L$。
+  Chunked Gated Delta Rule是GDR的chunk版实现([参考论文](https://arxiv.org/abs/2412.06464))，它通过将输入序列切块，实现了一定的并行效果，在长上下文场景其计算效率相对Recurrent Gated Delta Rule更高，适用于prefill阶段。输入一个长度为 $L_i$ 的序列，该算子可以计算出每一步的输出 $o_t, t \in \{1, 2, .., L_i\}$ 以及最终的状态矩阵 $S_{L_i}$。
 
 ## 参数说明
 
@@ -50,49 +53,49 @@
   <tr>
     <td>query</td>
     <td>输入</td>
-    <td>公式中的q。</td>
+    <td>公式中的q_t。</td>
     <td>BFLOAT16</td>
     <td>ND</td>
   </tr>
   <tr>
     <td>key</td>
     <td>输入</td>
-    <td>公式中的输入k。</td>
+    <td>公式中的k_t。</td>
     <td>BFLOAT16</td>
     <td>ND</td>
   </tr>
   <tr>
     <td>value</td>
     <td>输入</td>
-    <td>公式中的输入v。</td>
+    <td>公式中的v_t。</td>
     <td>BFLOAT16</td>
     <td>ND</td>
   </tr>
   <tr>
     <td>beta</td>
     <td>输入</td>
-    <td>公式中的β。</td>
+    <td>公式中的β_t。</td>
     <td>BFLOAT16</td>
     <td>ND</td>
   </tr>
   <tr>
     <td>initial_state</td>
     <td>输入</td>
-    <td>初始状态矩阵，公式中的输入S_0。</td>
+    <td>初始状态矩阵，即公式中的S_0，仅在首步递推时作为S_(t-1)。</td>
     <td>BFLOAT16、FLOAT32</td>
     <td>ND</td>
   </tr>
   <tr>
     <td>actual_seq_lengths</td>
     <td>输入</td>
-    <td>每个batch的序列长度。</td>
+    <td>每个batch的序列长度，公式中的L_i。</td>
     <td>INT32</td>
     <td>ND</td>
   </tr>
   <tr>
     <td>g</td>
     <td>可选输入</td>
-    <td>衰减系数，公式中的α=e^g</td>
+    <td>对数衰减系数，公式中的g_t，且α_t=exp(g_t)。</td>
     <td>FLOAT32</td>
     <td>ND</td>
   </tr>
@@ -106,14 +109,14 @@
   <tr>
     <td>final_state</td>
     <td>输出</td>
-    <td>最终的状态矩阵，公式中的S_L。</td>
+    <td>最终的状态矩阵，公式中的S_(L_i)。</td>
     <td>BFLOAT16、FLOAT32</td>
     <td>ND</td>
   </tr>
   <tr>
     <td>scale_value</td>
     <td>可选属性</td>
-    <td>query的缩放因子，公式中的scale。默认为1.0</td>
+    <td>query的缩放因子，公式中的scale_value。默认为1.0</td>
     <td>FLOAT</td>
     <td>-</td>
   </tr>
@@ -143,10 +146,10 @@
   - $B \gt 0，T \gt 0$
 
 - 受算法数值特性限制，需满足以下取值约束，否则易出现数值溢出、精度异常：
-  - 张量元素：$-1 \le query[i][j][k] \le 1$
-  - 张量元素：$-1 \le key[i][j][k] \le 1$
-  - 张量元素：$-1 \le g[i][j] \le 0$
-  - 张量元素：$0 < beta[i][j] < 1$
+  - 张量元素：$-1 \le query[t][n_k][d_k] \le 1$
+  - 张量元素：$-1 \le key[t][n_k][d_k] \le 1$
+  - 张量元素：$-1 \le g[t][n_v] \le 0$
+  - 张量元素：$0 < beta[t][n_v] < 1$
 
 ## 调用说明
 

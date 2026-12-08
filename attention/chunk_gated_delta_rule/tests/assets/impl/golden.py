@@ -199,6 +199,71 @@ def _run_benchmark(
     return o_bench, state_bench
 
 
+def _flatten_tensor_dtypes(dtypes):
+    """Flatten TTK tensor_dtypes to per-input dtype names."""
+    if dtypes is None:
+        return []
+    if not isinstance(dtypes, (tuple, list)):
+        return [dtypes]
+
+    flat = []
+    for dtype in dtypes:
+        if isinstance(dtype, (tuple, list)):
+            flat.extend(_flatten_tensor_dtypes(dtype))
+        else:
+            flat.append(dtype)
+    return flat
+
+
+def _restore_original_dtype(tensor, dtype_name):
+    """Restore one tensor to the dtype declared by the TTK testcase table."""
+    if tensor is None or dtype_name is None or not torch.is_tensor(tensor):
+        return tensor
+
+    dtype = (
+        dtype_name
+        if isinstance(dtype_name, torch.dtype)
+        else getattr(torch, str(dtype_name), None)
+    )
+    if not isinstance(dtype, torch.dtype) or tensor.dtype == dtype:
+        return tensor
+    return tensor.to(dtype)
+
+
+def _restore_benchmark_input_dtypes(
+    query,
+    key,
+    value,
+    beta,
+    initial_state,
+    actual_seq_lengths,
+    g,
+    tensor_dtypes,
+):
+    """Restore the local benchmark inputs to their original interface dtypes.
+
+    TTK Promote lifts only the golden inputs so the CPU reference can compute at
+    a higher precision. The local third-party benchmark must still model the
+    operator's public interface, so restore the declared dtypes before running it.
+    The upward promotion used by TTK is exact (BF16->FP32, FP32->FP64), so this
+    round trip does not change the original input values.
+    """
+    dtypes = _flatten_tensor_dtypes(tensor_dtypes)
+
+    def declared(index):
+        return dtypes[index] if index < len(dtypes) else None
+
+    return (
+        _restore_original_dtype(query, declared(0)),
+        _restore_original_dtype(key, declared(1)),
+        _restore_original_dtype(value, declared(2)),
+        _restore_original_dtype(beta, declared(3)),
+        _restore_original_dtype(initial_state, declared(4)),
+        _restore_original_dtype(actual_seq_lengths, declared(5)),
+        _restore_original_dtype(g, declared(6)),
+    )
+
+
 def _compute_and_store(
     query,
     key,
@@ -209,6 +274,7 @@ def _compute_and_store(
     scale,
     g,
     testcase_name=None,
+    tensor_dtypes=None,
 ):
     """Compute both golden and benchmark, store benchmark in _GOLDEN_CONTEXT.
 
@@ -226,6 +292,25 @@ def _compute_and_store(
     )
 
     gc.collect()
+
+    (
+        query,
+        key,
+        value,
+        beta,
+        initial_state,
+        actual_seq_lengths,
+        g,
+    ) = _restore_benchmark_input_dtypes(
+        query,
+        key,
+        value,
+        beta,
+        initial_state,
+        actual_seq_lengths,
+        g,
+        tensor_dtypes,
+    )
 
     o_b, state_b = _run_benchmark(
         query,
@@ -268,6 +353,7 @@ def cpu_chunk_gated_delta_rule(query, key, value, *args, **kwargs):
         p["scale"],
         p["g"],
         testcase_name=kwargs.get("testcase_name"),
+        tensor_dtypes=kwargs.get("tensor_dtypes"),
     )
     return [o, state]
 
@@ -301,6 +387,7 @@ def aclnn_chunk_gated_delta_rule_golden(
         scaleValue,
         gOptional,
         testcase_name=kwargs.get("testcase_name"),
+        tensor_dtypes=kwargs.get("tensor_dtypes"),
     )
     return [o, state]
 
