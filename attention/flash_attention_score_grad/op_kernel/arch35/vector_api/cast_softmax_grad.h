@@ -19,37 +19,6 @@
 
 using namespace commondef;
 
-template <typename T1>
-__aicore__ inline DataCopyPadExtParams<T1> GradPadParams(const FagConstInfo& info)
-{
-    return {true, 0, static_cast<uint8_t>(info.dAlignToBlock - info.commonConstInfo.dSizeV), 0};
-}
-
-template <typename T1>
-__aicore__ inline DataCopyExtParams GradCopyParams(int32_t rows, int64_t width, int64_t stride, uint32_t dstStride)
-{
-    return {static_cast<uint16_t>(rows), static_cast<uint32_t>(width * sizeof(T1)), static_cast<uint32_t>(stride),
-            dstStride, 0};
-}
-
-template <const uint32_t VECTOR_BASEM, typename S>
-__aicore__ inline int64_t GetSoftmaxGradRowOffset(FagRunInfo& runInfo, int32_t loopIdx, int32_t loopSize, S stride)
-{
-    return runInfo.commonRunInfo.s1oIdx * VECTOR_BASEM * CV_CORE_RATIO * stride +
-           runInfo.commonRunInfo.firstHalfS1RealSize * GetSubBlockIdx() * stride + loopIdx * loopSize * stride;
-}
-
-template <typename T1, uint32_t HEAD_DIM_ALIGN, bool IS_D_NO_EQUAL>
-__aicore__ inline void ClearSoftmaxGradPadding(LocalTensor<T1>& yTensor, LocalTensor<T1>& dxTensor, int32_t curLoopSize)
-{
-    if constexpr (IS_D_NO_EQUAL) {
-        Duplicate<T1>(yTensor, 0, curLoopSize * HEAD_DIM_ALIGN);
-        Duplicate<T1>(dxTensor, 0, curLoopSize * HEAD_DIM_ALIGN);
-        SetFlag<HardEvent::V_MTE2>(static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE2)));
-        WaitFlag<HardEvent::V_MTE2>(static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE2)));
-    }
-}
-
 template <typename T1, typename T2, const uint32_t VECTOR_BASEM = 64, const uint32_t HEAD_DIM_ALIGN = 128,
           const bool IS_D_NO_EQUAL = false>
 __aicore__ inline void CopyInSoftmaxGrad(FagConstInfo& constInfo, FagRunInfo& runInfo, int32_t loopIdx,
@@ -57,51 +26,71 @@ __aicore__ inline void CopyInSoftmaxGrad(FagConstInfo& constInfo, FagRunInfo& ru
                                          TQue<QuePosition::VECIN, 1>& dxInQue, GlobalTensor<T1>& dxGm,
                                          GlobalTensor<T1>& yGm)
 {
-    const auto& dims = constInfo.commonConstInfo;
-    const auto& tile = runInfo.commonRunInfo;
     int64_t srcGmOffset = 0;
-    int64_t srcGapBytes = 0;
+    int64_t transpose_stride = 0;
     int64_t bOffset = 0;
     int64_t n2Offset = 0;
     int64_t gOffset = 0;
     int64_t s1Offset = 0;
-    if (dims.layoutType == BNGSD) {
-        bOffset = tile.boIdx * dims.n2GS1Dv;
-        n2Offset = tile.n2oIdx * dims.gS1Dv;
-        gOffset = tile.goIdx * dims.s1Dv;
-        s1Offset = GetSoftmaxGradRowOffset<VECTOR_BASEM>(runInfo, loopIdx, loopSize, dims.dSizeV);
-    } else if (dims.layoutType == SBNGD) {
-        s1Offset = GetSoftmaxGradRowOffset<VECTOR_BASEM>(runInfo, loopIdx, loopSize, dims.bN2GDv);
-        bOffset = tile.boIdx * dims.n2GDv;
-        n2Offset = tile.n2oIdx * dims.gDv;
-        gOffset = tile.goIdx * dims.dSizeV;
-        srcGapBytes = (dims.bN2GDv - dims.dSizeV) * sizeof(T1);
-    } else if (dims.layoutType == BSNGD) {
-        bOffset = tile.boIdx * dims.n2GS1Dv;
-        s1Offset = GetSoftmaxGradRowOffset<VECTOR_BASEM>(runInfo, loopIdx, loopSize, dims.n2GDv);
-        n2Offset = tile.n2oIdx * dims.gDv;
-        gOffset = tile.goIdx * dims.dSizeV;
-        srcGapBytes = (dims.n2GDv - dims.dSizeV) * sizeof(T1);
-    } else if (dims.layoutType == TND) {
-        int64_t tndS1PrefixSum = (tile.boIdx == 0 ? 0 : ((__gm__ int64_t*)constInfo.seqS1_addr)[tile.boIdx - 1]);
-        bOffset = tndS1PrefixSum * dims.n2G * dims.dSizeV;
-        s1Offset = GetSoftmaxGradRowOffset<VECTOR_BASEM>(runInfo, loopIdx, loopSize, dims.n2GDv);
-        gOffset = tile.goIdx * dims.dSizeV;
-        n2Offset = tile.n2oIdx * dims.gDv;
-        srcGapBytes = (dims.n2GDv - dims.dSizeV) * sizeof(T1);
+    if (constInfo.commonConstInfo.layoutType == BNGSD) {
+        bOffset = runInfo.commonRunInfo.boIdx * constInfo.commonConstInfo.n2GS1Dv;
+        n2Offset = runInfo.commonRunInfo.n2oIdx * constInfo.commonConstInfo.gS1Dv;
+        gOffset = runInfo.commonRunInfo.goIdx * constInfo.commonConstInfo.s1Dv;
+        s1Offset = runInfo.commonRunInfo.s1oIdx * VECTOR_BASEM * CV_CORE_RATIO * constInfo.commonConstInfo.dSizeV +
+                   runInfo.commonRunInfo.firstHalfS1RealSize * GetSubBlockIdx() * constInfo.commonConstInfo.dSizeV +
+                   loopIdx * loopSize * constInfo.commonConstInfo.dSizeV;
+        transpose_stride = 0;
+    } else if (constInfo.commonConstInfo.layoutType == SBNGD) {
+        s1Offset = runInfo.commonRunInfo.s1oIdx * VECTOR_BASEM * CV_CORE_RATIO * constInfo.commonConstInfo.bN2GDv +
+                   runInfo.commonRunInfo.firstHalfS1RealSize * GetSubBlockIdx() * constInfo.commonConstInfo.bN2GDv +
+                   loopIdx * loopSize * constInfo.commonConstInfo.bN2GDv;
+        bOffset = runInfo.commonRunInfo.boIdx * constInfo.commonConstInfo.n2GDv;
+        n2Offset = runInfo.commonRunInfo.n2oIdx * constInfo.commonConstInfo.gDv;
+        gOffset = runInfo.commonRunInfo.goIdx * constInfo.commonConstInfo.dSizeV;
+        transpose_stride = (constInfo.commonConstInfo.bN2GDv - constInfo.commonConstInfo.dSizeV) * sizeof(T1);
+    } else if (constInfo.commonConstInfo.layoutType == BSNGD) {
+        bOffset = runInfo.commonRunInfo.boIdx * constInfo.commonConstInfo.n2GS1Dv;
+        s1Offset = runInfo.commonRunInfo.s1oIdx * VECTOR_BASEM * CV_CORE_RATIO * constInfo.commonConstInfo.n2GDv +
+                   runInfo.commonRunInfo.firstHalfS1RealSize * GetSubBlockIdx() * constInfo.commonConstInfo.n2GDv +
+                   loopIdx * loopSize * constInfo.commonConstInfo.n2GDv;
+        n2Offset = runInfo.commonRunInfo.n2oIdx * constInfo.commonConstInfo.gDv;
+        gOffset = runInfo.commonRunInfo.goIdx * constInfo.commonConstInfo.dSizeV;
+        transpose_stride = (constInfo.commonConstInfo.n2GDv - constInfo.commonConstInfo.dSizeV) * sizeof(T1);
+    } else if (constInfo.commonConstInfo.layoutType == TND) {
+        int64_t tndS1PrefixSum = (runInfo.commonRunInfo.boIdx == 0 ?
+                                      0 :
+                                      ((__gm__ int64_t*)constInfo.seqS1_addr)[runInfo.commonRunInfo.boIdx - 1]);
+        bOffset = tndS1PrefixSum * constInfo.commonConstInfo.n2G * constInfo.commonConstInfo.dSizeV;
+        s1Offset = runInfo.commonRunInfo.s1oIdx * VECTOR_BASEM * CV_CORE_RATIO * constInfo.commonConstInfo.n2GDv +
+                   runInfo.commonRunInfo.firstHalfS1RealSize * GetSubBlockIdx() * constInfo.commonConstInfo.n2GDv +
+                   loopIdx * loopSize * constInfo.commonConstInfo.n2GDv;
+        gOffset = runInfo.commonRunInfo.goIdx * constInfo.commonConstInfo.dSizeV;
+        n2Offset = runInfo.commonRunInfo.n2oIdx * constInfo.commonConstInfo.gDv;
+        transpose_stride = (constInfo.commonConstInfo.n2GDv - constInfo.commonConstInfo.dSizeV) * sizeof(T1);
     }
     srcGmOffset = bOffset + n2Offset + gOffset + s1Offset;
 
     LocalTensor<T1> yTensor = yInQue.AllocTensor<T1>();
     LocalTensor<T1> dxTensor = dxInQue.AllocTensor<T1>();
 
-    ClearSoftmaxGradPadding<T1, HEAD_DIM_ALIGN, IS_D_NO_EQUAL>(yTensor, dxTensor, curLoopSize);
+    if constexpr (IS_D_NO_EQUAL) {
+        Duplicate<T1>(yTensor, 0, curLoopSize * HEAD_DIM_ALIGN);
+        Duplicate<T1>(dxTensor, 0, curLoopSize * HEAD_DIM_ALIGN);
+        SetFlag<HardEvent::V_MTE2>(static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE2)));
+        WaitFlag<HardEvent::V_MTE2>(static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE2)));
+    }
 
-    uint32_t dstGapBlocks = (HEAD_DIM_ALIGN - constInfo.dAlignToBlock) * sizeof(T1) / 32;
-    DataCopyPad(dxTensor, dxGm[srcGmOffset], GradCopyParams<T1>(curLoopSize, dims.dSizeV, srcGapBytes, dstGapBlocks),
-                GradPadParams<T1>(constInfo));
-    DataCopyPad(yTensor, yGm[srcGmOffset], GradCopyParams<T1>(curLoopSize, dims.dSizeV, srcGapBytes, dstGapBlocks),
-                GradPadParams<T1>(constInfo));
+    uint32_t dstBlockStride = (HEAD_DIM_ALIGN - constInfo.dAlignToBlock) * sizeof(T1) / 32;
+    DataCopyPad(
+        dxTensor, dxGm[srcGmOffset],
+        {static_cast<uint16_t>(curLoopSize), static_cast<uint32_t>(constInfo.commonConstInfo.dSizeV * sizeof(T1)),
+         static_cast<uint32_t>(transpose_stride), dstBlockStride, 0},
+        {true, 0, static_cast<uint8_t>((constInfo.dAlignToBlock - constInfo.commonConstInfo.dSizeV)), 0});
+    DataCopyPad(
+        yTensor, yGm[srcGmOffset],
+        {static_cast<uint16_t>(curLoopSize), static_cast<uint32_t>(constInfo.commonConstInfo.dSizeV * sizeof(T1)),
+         static_cast<uint32_t>(transpose_stride), dstBlockStride, 0},
+        {true, 0, static_cast<uint8_t>((constInfo.dAlignToBlock - constInfo.commonConstInfo.dSizeV)), 0});
 
     yInQue.EnQue(yTensor);
     dxInQue.EnQue(dxTensor);
@@ -117,30 +106,41 @@ __aicore__ inline void CalculateCastSoftmaxGrad(FagConstInfo& constInfo, int32_t
     if constexpr (HEAD_DIM_ALIGN <= 256) {
         AscendC::MySoftmaxGradFrontCast<T1, T2, HEAD_DIM_ALIGN, HEAD_DIM_ALIGN>(dstTensor, yTensor, dxTensor,
                                                                                 curLoopSize, constInfo.dAlignToBlock);
-    } else if (IsSameType<T1, float>::value && constInfo.dAlignToBlock <= 320) {
-        AscendC::MySoftmaxGradFrontCast<T1, T2, 320, HEAD_DIM_ALIGN>(dstTensor, yTensor, dxTensor, curLoopSize,
-                                                                     constInfo.dAlignToBlock);
-    } else if (constInfo.dAlignToBlock <= 384) {
-        AscendC::MySoftmaxGradFrontCast<T1, T2, 384, HEAD_DIM_ALIGN>(dstTensor, yTensor, dxTensor, curLoopSize,
-                                                                     constInfo.dAlignToBlock);
-    } else if (IsSameType<T1, float>::value && constInfo.dAlignToBlock <= 448) {
-        AscendC::MySoftmaxGradFrontCast<T1, T2, 448, HEAD_DIM_ALIGN>(dstTensor, yTensor, dxTensor, curLoopSize,
-                                                                     constInfo.dAlignToBlock);
-    } else if (constInfo.dAlignToBlock <= 512) {
-        AscendC::MySoftmaxGradFrontCast<T1, T2, 512, HEAD_DIM_ALIGN>(dstTensor, yTensor, dxTensor, curLoopSize,
-                                                                     constInfo.dAlignToBlock);
-    } else if (IsSameType<T1, float>::value && constInfo.dAlignToBlock <= 576) {
-        AscendC::MySoftmaxGradFrontCast<T1, T2, 576, HEAD_DIM_ALIGN>(dstTensor, yTensor, dxTensor, curLoopSize,
-                                                                     constInfo.dAlignToBlock);
-    } else if (constInfo.dAlignToBlock <= 640) {
-        AscendC::MySoftmaxGradFrontCast<T1, T2, 640, HEAD_DIM_ALIGN>(dstTensor, yTensor, dxTensor, curLoopSize,
-                                                                     constInfo.dAlignToBlock);
-    } else if (IsSameType<T1, float>::value && constInfo.dAlignToBlock <= 704) {
-        AscendC::MySoftmaxGradFrontCast<T1, T2, 704, HEAD_DIM_ALIGN>(dstTensor, yTensor, dxTensor, curLoopSize,
-                                                                     constInfo.dAlignToBlock);
     } else {
-        AscendC::MySoftmaxGradFrontCast<T1, T2, HEAD_DIM_ALIGN, HEAD_DIM_ALIGN>(dstTensor, yTensor, dxTensor,
-                                                                                curLoopSize, constInfo.dAlignToBlock);
+        if (constInfo.dAlignToBlock <= 384 && !IsSameType<T1, float>::value) {
+            AscendC::MySoftmaxGradFrontCast<T1, T2, 384, HEAD_DIM_ALIGN>(dstTensor, yTensor, dxTensor, curLoopSize,
+                                                                         constInfo.dAlignToBlock);
+        } else if (constInfo.dAlignToBlock <= 320 && IsSameType<T1, float>::value) {
+            AscendC::MySoftmaxGradFrontCast<T1, T2, 320, HEAD_DIM_ALIGN>(dstTensor, yTensor, dxTensor, curLoopSize,
+                                                                         constInfo.dAlignToBlock);
+        } else if (constInfo.dAlignToBlock > 320 && constInfo.dAlignToBlock <= 384 && IsSameType<T1, float>::value) {
+            AscendC::MySoftmaxGradFrontCast<T1, T2, 384, HEAD_DIM_ALIGN>(dstTensor, yTensor, dxTensor, curLoopSize,
+                                                                         constInfo.dAlignToBlock);
+        } else if (constInfo.dAlignToBlock > 384 && constInfo.dAlignToBlock <= 448 && IsSameType<T1, float>::value) {
+            AscendC::MySoftmaxGradFrontCast<T1, T2, 448, HEAD_DIM_ALIGN>(dstTensor, yTensor, dxTensor, curLoopSize,
+                                                                         constInfo.dAlignToBlock);
+        } else if (constInfo.dAlignToBlock > 448 && constInfo.dAlignToBlock <= 512 && IsSameType<T1, float>::value) {
+            AscendC::MySoftmaxGradFrontCast<T1, T2, 512, HEAD_DIM_ALIGN>(dstTensor, yTensor, dxTensor, curLoopSize,
+                                                                         constInfo.dAlignToBlock);
+        } else if (constInfo.dAlignToBlock <= 512 && !IsSameType<T1, float>::value) {
+            AscendC::MySoftmaxGradFrontCast<T1, T2, 512, HEAD_DIM_ALIGN>(dstTensor, yTensor, dxTensor, curLoopSize,
+                                                                         constInfo.dAlignToBlock);
+        } else if (constInfo.dAlignToBlock > 512 && constInfo.dAlignToBlock <= 576 && IsSameType<T1, float>::value) {
+            AscendC::MySoftmaxGradFrontCast<T1, T2, 576, HEAD_DIM_ALIGN>(dstTensor, yTensor, dxTensor, curLoopSize,
+                                                                         constInfo.dAlignToBlock);
+        } else if (constInfo.dAlignToBlock > 576 && constInfo.dAlignToBlock <= 640 && IsSameType<T1, float>::value) {
+            AscendC::MySoftmaxGradFrontCast<T1, T2, 640, HEAD_DIM_ALIGN>(dstTensor, yTensor, dxTensor, curLoopSize,
+                                                                         constInfo.dAlignToBlock);
+        } else if (constInfo.dAlignToBlock <= 640 && !IsSameType<T1, float>::value) {
+            AscendC::MySoftmaxGradFrontCast<T1, T2, 640, HEAD_DIM_ALIGN>(dstTensor, yTensor, dxTensor, curLoopSize,
+                                                                         constInfo.dAlignToBlock);
+        } else if (constInfo.dAlignToBlock > 640 && constInfo.dAlignToBlock <= 704 && IsSameType<T1, float>::value) {
+            AscendC::MySoftmaxGradFrontCast<T1, T2, 704, HEAD_DIM_ALIGN>(dstTensor, yTensor, dxTensor, curLoopSize,
+                                                                         constInfo.dAlignToBlock);
+        } else {
+            AscendC::MySoftmaxGradFrontCast<T1, T2, HEAD_DIM_ALIGN, HEAD_DIM_ALIGN>(
+                dstTensor, yTensor, dxTensor, curLoopSize, constInfo.dAlignToBlock);
+        }
     }
     yInQue.FreeTensor(yTensor);
     dxInQue.FreeTensor(dxTensor);

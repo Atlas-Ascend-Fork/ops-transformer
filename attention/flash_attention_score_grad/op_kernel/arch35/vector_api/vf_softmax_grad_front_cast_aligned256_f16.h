@@ -14,7 +14,6 @@
 #ifndef MY_SOFTMAX_GRAD_CAST_ALIGNED256_F16_INTERFACE_H_
 #define MY_SOFTMAX_GRAD_CAST_ALIGNED256_F16_INTERFACE_H_
 #include "kernel_tensor.h"
-#include "vf_softmax_grad_products.h"
 #include "vf_common_utils.h"
 
 namespace AscendC {
@@ -87,28 +86,80 @@ __simd_vf__ inline void CastAligned256F16VF256(uint64_t srcLocalInt, uint64_t ds
                                                const uint32_t fullExeSize, uint32_t reduceSize,
                                                uint64_t srcLocalIntTail, uint64_t gradLocalIntTail, uint32_t srcM)
 {
-    MaskReg fullMask = CreateMask<float, MaskPattern::ALL>();
-    MaskReg inputMask = CreateMask<T1, MaskPattern::ALL>();
-    UnalignReg uregReduceSum;
-    MaskReg tailMask = UpdateMask<float>(reduceSize);
+    RegTensor<float> vregSrc;
+    RegTensor<float> vregGrad;
+    RegTensor<float> vregMul;
+    RegTensor<float> vregSrc1;
+    RegTensor<float> vregGrad1;
+    RegTensor<float> vregMul2;
 
-    SoftmaxGradInputs inputs[] = {
-        {srcLocalInt, gradLocalInt},
-        {srcLocalIntTail, gradLocalIntTail},
-    };
-    PackedGradProductRegs<T1> regs[2];
-    RegTensor<float> vregAdd, vregAddTail, vregAddLast;
+    RegTensor<float> vregSrcTail;
+    RegTensor<float> vregGradTail;
+    RegTensor<float> vregMulTail;
+    RegTensor<float> vregSrc1Tail;
+    RegTensor<float> vregGrad1Tail;
+    RegTensor<float> vregMul2Tail;
+
+    RegTensor<half> vregSrcHalf;
+    RegTensor<half> vregGradHalf;
+    RegTensor<bfloat16_t> vregSrcBf;
+    RegTensor<bfloat16_t> vregGradBf;
+
+    RegTensor<half> vregSrcHalfTail;
+    RegTensor<half> vregGradHalfTail;
+    RegTensor<bfloat16_t> vregSrcBfTail;
+    RegTensor<bfloat16_t> vregGradBfTail;
+
+    RegTensor<float> vregAdd;
+    RegTensor<float> vregAddTail;
+    RegTensor<float> vregAddLast;
     RegTensor<float> vregReduceSum;
+
+    MaskReg pregFullExe = CreateMask<float, MaskPattern::ALL>();
+    MaskReg pregFullExeB16 = CreateMask<T1, MaskPattern::ALL>();
+    UnalignReg uregReduceSum;
+    MaskReg pregTailExe = UpdateMask<float>(reduceSize);
+
     for (uint16_t m = 0; m < static_cast<uint16_t>(srcM); m++) {
-        if constexpr (IsSameType<T1, half>::value || IsSameType<T1, bfloat16_t>::value) {
-            LoadGradBlocks<T1, srcN>(regs, inputs);
-            CastGradBlocks(regs, inputMask);
+        // 手动unroll 128个数分64个数做mul和add
+        if constexpr (IsSameType<T1, half>::value) {
+            LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrcHalf, ((__ubuf__ T1*&)srcLocalInt), srcN);
+            LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGradHalf, ((__ubuf__ T1*&)gradLocalInt), srcN);
+            LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrcHalfTail, ((__ubuf__ T1*&)srcLocalIntTail), srcN);
+            LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGradHalfTail, ((__ubuf__ T1*&)gradLocalIntTail),
+                                                              srcN);
+            Cast<float, T1, castTraitB162B32Even>(vregSrc, vregSrcHalf, pregFullExeB16);
+            Cast<float, T1, castTraitB162B32Odd>(vregSrc1, vregSrcHalf, pregFullExeB16);
+            Cast<float, T1, castTraitB162B32Even>(vregGrad, vregGradHalf, pregFullExeB16);
+            Cast<float, T1, castTraitB162B32Odd>(vregGrad1, vregGradHalf, pregFullExeB16);
+            Cast<float, T1, castTraitB162B32Even>(vregSrcTail, vregSrcHalfTail, pregFullExeB16);
+            Cast<float, T1, castTraitB162B32Odd>(vregSrc1Tail, vregSrcHalfTail, pregFullExeB16);
+            Cast<float, T1, castTraitB162B32Even>(vregGradTail, vregGradHalfTail, pregFullExeB16);
+            Cast<float, T1, castTraitB162B32Odd>(vregGrad1Tail, vregGradHalfTail, pregFullExeB16);
+        } else if constexpr (IsSameType<T1, bfloat16_t>::value) {
+            LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrcBf, ((__ubuf__ T1*&)srcLocalInt), srcN);
+            LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGradBf, ((__ubuf__ T1*&)gradLocalInt), srcN);
+            LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrcBfTail, ((__ubuf__ T1*&)srcLocalIntTail), srcN);
+            LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregGradBfTail, ((__ubuf__ T1*&)gradLocalIntTail), srcN);
+            Cast<float, T1, castTraitB162B32Even>(vregSrc, vregSrcBf, pregFullExeB16);
+            Cast<float, T1, castTraitB162B32Even>(vregGrad, vregGradBf, pregFullExeB16);
+            Cast<float, T1, castTraitB162B32Odd>(vregSrc1, vregSrcBf, pregFullExeB16);
+            Cast<float, T1, castTraitB162B32Odd>(vregGrad1, vregGradBf, pregFullExeB16);
+            Cast<float, T1, castTraitB162B32Even>(vregSrcTail, vregSrcBfTail, pregFullExeB16);
+            Cast<float, T1, castTraitB162B32Even>(vregGradTail, vregGradBfTail, pregFullExeB16);
+            Cast<float, T1, castTraitB162B32Odd>(vregSrc1Tail, vregSrcBfTail, pregFullExeB16);
+            Cast<float, T1, castTraitB162B32Odd>(vregGrad1Tail, vregGradBfTail, pregFullExeB16);
         }
-        MultiplyPackedGradBlocks(regs, fullMask, tailMask);
-        Add(vregAdd, regs[0].evenProduct, regs[0].oddProduct, fullMask);
-        Add(vregAddTail, regs[1].evenProduct, regs[1].oddProduct, tailMask);
-        Add(vregAddLast, vregAdd, vregAddTail, fullMask);
-        ReduceSum(vregReduceSum, vregAddLast, fullMask);
+        Mul(vregMul, vregGrad, vregSrc, pregFullExe);
+        Mul(vregMul2, vregGrad1, vregSrc1, pregFullExe);
+        Mul(vregMulTail, vregGradTail, vregSrcTail, pregTailExe);
+        Mul(vregMul2Tail, vregGrad1Tail, vregSrc1Tail, pregTailExe);
+        Add(vregAdd, vregMul, vregMul2, pregFullExe);
+        Add(vregAddTail, vregMulTail, vregMul2Tail, pregTailExe);
+
+        Add(vregAddLast, vregAdd, vregAddTail, pregFullExe);
+
+        ReduceSum(vregReduceSum, vregAddLast, pregFullExe);
         StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ float*&)dstLocalInt), vregReduceSum,
                                                                 uregReduceSum, 1);
     }

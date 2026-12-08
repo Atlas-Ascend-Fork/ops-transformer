@@ -98,226 +98,6 @@ public:
     uint64_t curS = 0;
     uint64_t curD = 0; // copy in headDim
     uint64_t outD = 0; // copy out headDim
-
-private:
-    __aicore__ inline void ReadOutputTiling()
-    {
-        // Get tiling info
-        b = tilingData->s1s2BNGS1S2BaseParams.b;
-        n2 = tilingData->s1s2BNGS1S2BaseParams.n2;
-        n1 = n2 * tilingData->s1s2BNGS1S2BaseParams.g;
-        s1 = tilingData->s1s2BNGS1S2BaseParams.s1;
-        s2 = tilingData->s1s2BNGS1S2BaseParams.s2;
-        d = tilingData->s1s2BNGS1S2BaseParams.d;
-        d1 = tilingData->s1s2BNGS1S2BaseParams.d1;
-        dAlign16 = AlignTo16(d);
-        d1Align16 = AlignTo16(d1);
-
-        usedCoreNum = tilingData->s1s2BNGS1S2SplitCoreParams.blockOuter >> 1;
-        vBlockIdx = GetBlockIdx();
-        s1Outer = tilingData->s1s2BNGS1S2SplitCoreParams.s1Outer;
-        s2Outer = tilingData->s1s2BNGS1S2SplitCoreParams.s2Outer;
-        s1Tail = s1 - (s1Outer - 1) * CUBE_BASEM;
-        s2Tail = s2 - (s2Outer - 1) * CUBE_BASEN;
-        scaleValue = tilingData->s1s2BNGS1S2BaseParams.scaleValue;
-        layoutType = tilingData->s1s2BNGS1S2BaseParams.layout;
-    }
-
-    template <uint8_t MM_IDX>
-    __aicore__ inline void GetTaskRange(uint64_t& blockNum, uint64_t& coreLoopOffsetNum)
-    {
-        uint64_t totalBlockNum = 0;
-        if constexpr (IS_TND) {
-            if constexpr (MM_IDX == DQ_IDX) {
-                for (uint64_t bDimIdx = 0; bDimIdx < b; bDimIdx++) {
-                    uint64_t sq = (bDimIdx == 0) ? ((__gm__ int64_t*)actualSeqQlenAddr)[bDimIdx] :
-                                                   (((__gm__ int64_t*)actualSeqQlenAddr)[bDimIdx] -
-                                                    ((__gm__ int64_t*)actualSeqQlenAddr)[bDimIdx - 1]);
-                    totalBlockNum += n1 * Ceil<int64_t>(sq, CUBE_BASEM);
-                }
-                blockNum = Ceil<uint64_t>(totalBlockNum, usedCoreNum);
-                curN = n1;
-                curD = dAlign16; // dq headDim
-                outD = d;
-            } else {
-                for (uint64_t bDimIdx = 0; bDimIdx < b; bDimIdx++) {
-                    uint64_t skv = (bDimIdx == 0) ? ((__gm__ int64_t*)actualSeqKVlenAddr)[bDimIdx] :
-                                                    (((__gm__ int64_t*)actualSeqKVlenAddr)[bDimIdx] -
-                                                     ((__gm__ int64_t*)actualSeqKVlenAddr)[bDimIdx - 1]);
-                    totalBlockNum += n2 * Ceil<int64_t>(skv, CUBE_BASEN);
-                }
-                blockNum = Ceil<uint64_t>(totalBlockNum, usedCoreNum);
-                curN = n2;
-                curD = ((MM_IDX == DK_IDX) ? dAlign16 : d1Align16);
-                outD = ((MM_IDX == DK_IDX) ? d : d1);
-            }
-        } else {
-            if constexpr (MM_IDX == DQ_IDX) {
-                totalBlockNum = b * n1 * s1Outer;
-                blockNum = Ceil<uint64_t>(totalBlockNum, usedCoreNum);
-                curN = n1;
-                curS = s1;
-                curD = dAlign16; // dq headDim
-                outD = d;
-            } else {
-                totalBlockNum = b * n2 * s2Outer;
-                blockNum = Ceil<uint64_t>(totalBlockNum, usedCoreNum);
-                curN = n2;
-                curS = s2;
-                curD = ((MM_IDX == DK_IDX) ? dAlign16 : d1Align16);
-                outD = ((MM_IDX == DK_IDX) ? d : d1);
-            }
-        }
-        usedCoreNum = Ceil<uint64_t>(totalBlockNum, blockNum);
-        coreLoopOffsetNum = vBlockIdx * blockNum; // 核间
-        if (vBlockIdx == usedCoreNum - 1) {
-            blockNum = totalBlockNum - (usedCoreNum - 1) * blockNum;
-        }
-    }
-
-    template <uint8_t MM_IDX>
-    __aicore__ inline uint64_t GetWorkspaceOffset(uint64_t& prefixS)
-    {
-        uint64_t srcOffset = 0;
-        if constexpr (IS_TND) {
-            if (unlikely(bIdx == 0)) {
-                srcOffset = nIdx * curS * curD + sIdx * CUBE_BASEM * curD;
-            } else {
-                prefixS = MM_IDX == DQ_IDX ? ((__gm__ int64_t*)actualSeqQlenAddr)[bIdx - 1] :
-                                             ((__gm__ int64_t*)actualSeqKVlenAddr)[bIdx - 1];
-                srcOffset = prefixS * curN * curD + nIdx * curS * curD + sIdx * CUBE_BASEM * curD;
-            }
-        } else {
-            srcOffset = bIdx * curN * curS * curD + nIdx * curS * curD + sIdx * CUBE_BASEM * curD;
-        }
-        return srcOffset;
-    }
-
-    template <uint8_t MM_IDX>
-    __aicore__ inline uint64_t GetGradientOffset(uint64_t prefixS, DataCopyExtParams& intriParamsOut)
-    {
-        uint64_t dqkvGmOffset = 0;
-        if constexpr (IS_TND) {
-            if (unlikely(bIdx == 0)) {
-                dqkvGmOffset = sIdx * CUBE_BASEM * curN * outD + nIdx * outD;
-            } else {
-                dqkvGmOffset = prefixS * curN * outD + sIdx * CUBE_BASEM * curN * outD + nIdx * outD;
-            }
-            intriParamsOut.dstStride = static_cast<uint32_t>((curN - 1) * outD * sizeof(OUTDTYPE));
-        } else {
-            if (layoutType == BNGSD) {
-                dqkvGmOffset = bIdx * curN * curS * outD + nIdx * curS * outD + sIdx * CUBE_BASEM * outD;
-                intriParamsOut.dstStride = 0;
-            } else if (layoutType == SBNGD) {
-                dqkvGmOffset = sIdx * CUBE_BASEM * b * curN * outD + bIdx * curN * outD + nIdx * outD;
-                intriParamsOut.dstStride = static_cast<uint32_t>((b * curN - 1) * outD * sizeof(OUTDTYPE));
-            } else if (layoutType == BSNGD) {
-                dqkvGmOffset = bIdx * curS * curN * outD + sIdx * CUBE_BASEM * curN * outD + nIdx * outD;
-                intriParamsOut.dstStride = static_cast<uint32_t>((curN - 1) * outD * sizeof(OUTDTYPE));
-            }
-        }
-        return dqkvGmOffset;
-    }
-
-    template <uint8_t MM_IDX>
-    __aicore__ inline void StoreGradientTile(uint8_t taskIdMod2, uint64_t srcM, uint64_t prefixS,
-                                             LocalTensor<OUTDTYPE>& outTensor)
-    {
-        // rope场景分两次copy out，d大小分别为128和64
-        DataCopyExtParams intriParamsOut;
-        intriParamsOut.blockCount = srcM;
-        if constexpr (IS_ROPE && !(MM_IDX == DV_IDX)) {
-            outD = curD - ROPE_D;
-            intriParamsOut.blockLen = outD * sizeof(OUTDTYPE);
-            intriParamsOut.srcStride = ROPE_D * C0_SIZE;
-        } else {
-            intriParamsOut.blockLen = outD * sizeof(OUTDTYPE);
-            intriParamsOut.srcStride = 0;
-        }
-        const uint64_t dqkvGmOffset = GetGradientOffset<MM_IDX>(prefixS, intriParamsOut);
-        outQueue[taskIdMod2].EnQue(outTensor);
-        outQueue[taskIdMod2].DeQue<OUTDTYPE>();
-        if constexpr (MM_IDX == DQ_IDX) {
-            DataCopyPad(dqGm[dqkvGmOffset], outTensor, intriParamsOut); // copy dq out
-            if constexpr (IS_ROPE) {
-                intriParamsOut.blockLen = ROPE_D * sizeof(OUTDTYPE);
-                intriParamsOut.srcStride = outD * C0_SIZE;
-                DataCopyPad(dqRopeGm[dqkvGmOffset >> 1], outTensor[outD], intriParamsOut);
-            }
-        } else if constexpr (MM_IDX == DK_IDX) {
-            DataCopyPad(dkGm[dqkvGmOffset], outTensor, intriParamsOut); // copy dk out
-            if constexpr (IS_ROPE) {
-                intriParamsOut.blockLen = ROPE_D * sizeof(OUTDTYPE);
-                intriParamsOut.srcStride = outD * C0_SIZE;
-                DataCopyPad(dkRopeGm[dqkvGmOffset >> 1], outTensor[outD], intriParamsOut);
-            }
-        } else {
-            DataCopyPad(dvGm[dqkvGmOffset], outTensor, intriParamsOut); // copy dv out
-        }
-    }
-
-    __aicore__ inline void FinishSinkPong(LocalTensor<float>& vecInPong, uint64_t pongSize, event_t eventIDVToSPong,
-                                          float& dsinkAccu)
-    {
-        LocalTensor<float> vecOutPong;
-        inQueue[1].EnQue(vecInPong);
-        inQueue[1].DeQue<float>();
-        vecOutPong = outQueue[1].AllocTensor<float>();
-        ReduceSink<float>(vecOutPong, vecInPong, pongSize);
-        SetFlag<HardEvent::V_S>(eventIDVToSPong);
-        WaitFlag<HardEvent::V_S>(eventIDVToSPong);
-        dsinkAccu += vecOutPong.GetValue(0);
-        outQueue[1].EnQue(vecOutPong);
-        outQueue[1].DeQue<float>();
-        inQueue[1].FreeTensor(vecInPong);
-        outQueue[1].FreeTensor(vecOutPong);
-    }
-
-    __aicore__ inline void ReduceSinkTilePair(uint64_t pingIdx, uint64_t dsinkBaseOffset, uint64_t sinkReduceAxis,
-                                              uint64_t sinkPostTailNum, event_t eventIDVToSPing,
-                                              event_t eventIDVToSPong, float& dsinkAccu)
-    {
-        LocalTensor<float> vecInPing = inQueue[0].AllocTensor<float>();
-        uint64_t pongIdx = pingIdx + maxBufferNum;
-        uint64_t pingSize = pongIdx < sinkReduceAxis ? maxBufferNum : sinkPostTailNum;
-        DataCopyExtParams copyParams;
-        copyParams.blockCount = 1;
-        copyParams.blockLen = pingSize * sizeof(float);
-        copyParams.srcStride = 0;
-        copyParams.dstStride = 0;
-        copyParams.rsv = 0;
-        DataCopyPadExtParams<float> copyPadParams;
-        copyPadParams.isPad = (pingSize % commondef::NUM_EIGHT) != 0;
-        copyPadParams.leftPadding = 0;
-        copyPadParams.rightPadding = commondef::NUM_EIGHT - (pingSize % commondef::NUM_EIGHT);
-        copyPadParams.paddingValue = 0.0;
-        DataCopyPad(vecInPing, dsinkWorkSpace[dsinkBaseOffset + pingIdx], copyParams, copyPadParams);
-        inQueue[0].EnQue(vecInPing);
-        inQueue[0].DeQue<float>();
-        LocalTensor<float> vecOutPing = outQueue[0].AllocTensor<float>();
-        ReduceSink<float>(vecOutPing, vecInPing, pingSize);
-        uint64_t pongSize = 0;
-        LocalTensor<float> vecInPong;
-        bool needPong = pongIdx < sinkReduceAxis;
-        if (needPong) {
-            vecInPong = inQueue[1].AllocTensor<float>();
-            pongSize = pongIdx + maxBufferNum < sinkReduceAxis ? maxBufferNum : sinkPostTailNum;
-            copyParams.blockLen = pongSize * sizeof(float);
-            copyPadParams.isPad = (pongSize % commondef::NUM_EIGHT) != 0;
-            copyPadParams.rightPadding = commondef::NUM_EIGHT - (pongSize % commondef::NUM_EIGHT);
-            DataCopyPad(vecInPong, dsinkWorkSpace[dsinkBaseOffset + pongIdx], copyParams, copyPadParams);
-        }
-        SetFlag<HardEvent::V_S>(eventIDVToSPing);
-        WaitFlag<HardEvent::V_S>(eventIDVToSPing);
-        dsinkAccu += vecOutPing.GetValue(0);
-        outQueue[0].EnQue(vecOutPing);
-        outQueue[0].DeQue<float>();
-        inQueue[0].FreeTensor(vecInPing);
-        outQueue[0].FreeTensor(vecOutPing);
-        if (needPong) {
-            FinishSinkPong(vecInPong, pongSize, eventIDVToSPong, dsinkAccu);
-        }
-    }
 };
 
 TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void FlashAttentionScoreGradNzPost<TEMPLATE_ARGS>::Init(
@@ -356,7 +136,25 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void FlashAttentionScoreGradNzPost<TE
         actualSeqKVlenAddr = actual_seq_kvlen;
     }
 
-    ReadOutputTiling();
+    // Get tiling info
+    b = tilingData->s1s2BNGS1S2BaseParams.b;
+    n2 = tilingData->s1s2BNGS1S2BaseParams.n2;
+    n1 = n2 * tilingData->s1s2BNGS1S2BaseParams.g;
+    s1 = tilingData->s1s2BNGS1S2BaseParams.s1;
+    s2 = tilingData->s1s2BNGS1S2BaseParams.s2;
+    d = tilingData->s1s2BNGS1S2BaseParams.d;
+    d1 = tilingData->s1s2BNGS1S2BaseParams.d1;
+    dAlign16 = AlignTo16(d);
+    d1Align16 = AlignTo16(d1);
+
+    usedCoreNum = tilingData->s1s2BNGS1S2SplitCoreParams.blockOuter >> 1;
+    vBlockIdx = GetBlockIdx();
+    s1Outer = tilingData->s1s2BNGS1S2SplitCoreParams.s1Outer;
+    s2Outer = tilingData->s1s2BNGS1S2SplitCoreParams.s2Outer;
+    s1Tail = s1 - (s1Outer - 1) * CUBE_BASEM;
+    s2Tail = s2 - (s2Outer - 1) * CUBE_BASEN;
+    scaleValue = tilingData->s1s2BNGS1S2BaseParams.scaleValue;
+    layoutType = tilingData->s1s2BNGS1S2BaseParams.layout;
 
     // Init ub buffer
     maxBufferNum = CUBE_BASEM * dAlign16;
@@ -476,8 +274,57 @@ __aicore__ inline void FlashAttentionScoreGradNzPost<TEMPLATE_ARGS>::ProcessSink
         float dsinkAccu = 0.0;
         uint64_t dsinkBaseOffset = nIdx * b * s1SinkOuter * s2SinkOuter;
         for (uint64_t pingIdx = 0; pingIdx < sinkReduceAxis; pingIdx = pingIdx + (maxBufferNum << 1)) {
-            ReduceSinkTilePair(pingIdx, dsinkBaseOffset, sinkReduceAxis, sinkPostTailNum, eventIDVToSPing,
-                               eventIDVToSPong, dsinkAccu);
+            LocalTensor<float> vecInPing = inQueue[0].AllocTensor<float>();
+            uint64_t pongIdx = pingIdx + maxBufferNum;
+            uint64_t pingSize = pongIdx < sinkReduceAxis ? maxBufferNum : sinkPostTailNum;
+            DataCopyExtParams copyParams;
+            copyParams.blockCount = 1;
+            copyParams.blockLen = pingSize * sizeof(float);
+            copyParams.srcStride = 0;
+            copyParams.dstStride = 0;
+            copyParams.rsv = 0;
+            DataCopyPadExtParams<float> copyPadParams;
+            copyPadParams.isPad = ((pingSize % commondef::NUM_EIGHT) == 0) ? false : true;
+            copyPadParams.leftPadding = 0;
+            copyPadParams.rightPadding = commondef::NUM_EIGHT - (pingSize % commondef::NUM_EIGHT);
+            copyPadParams.paddingValue = 0.0;
+            DataCopyPad(vecInPing, dsinkWorkSpace[dsinkBaseOffset + pingIdx], copyParams, copyPadParams);
+            inQueue[0].EnQue(vecInPing);
+            inQueue[0].DeQue<float>();
+            LocalTensor<float> vecOutPing = outQueue[0].AllocTensor<float>();
+            ReduceSink<float>(vecOutPing, vecInPing, pingSize);
+            uint64_t pongSize = 0;
+            LocalTensor<float> vecInPong;
+            bool neeedPong = pongIdx < sinkReduceAxis;
+            if (neeedPong) {
+                vecInPong = inQueue[1].AllocTensor<float>();
+                pongSize = pongIdx + maxBufferNum < sinkReduceAxis ? maxBufferNum : sinkPostTailNum;
+                copyParams.blockLen = pongSize * sizeof(float);
+                copyPadParams.isPad = ((pongSize % commondef::NUM_EIGHT) == 0) ? false : true;
+                copyPadParams.rightPadding = commondef::NUM_EIGHT - (pongSize % commondef::NUM_EIGHT);
+                DataCopyPad(vecInPong, dsinkWorkSpace[dsinkBaseOffset + pongIdx], copyParams, copyPadParams);
+            }
+            SetFlag<HardEvent::V_S>(eventIDVToSPing);
+            WaitFlag<HardEvent::V_S>(eventIDVToSPing);
+            dsinkAccu += vecOutPing.GetValue(0);
+            outQueue[0].EnQue(vecOutPing);
+            outQueue[0].DeQue<float>();
+            inQueue[0].FreeTensor(vecInPing);
+            outQueue[0].FreeTensor(vecOutPing);
+            LocalTensor<float> vecOutPong;
+            if (neeedPong) {
+                inQueue[1].EnQue(vecInPong);
+                inQueue[1].DeQue<float>();
+                vecOutPong = outQueue[1].AllocTensor<float>();
+                ReduceSink<float>(vecOutPong, vecInPong, pongSize);
+                SetFlag<HardEvent::V_S>(eventIDVToSPong);
+                WaitFlag<HardEvent::V_S>(eventIDVToSPong);
+                dsinkAccu += vecOutPong.GetValue(0);
+                outQueue[1].EnQue(vecOutPong);
+                outQueue[1].DeQue<float>();
+                inQueue[1].FreeTensor(vecInPong);
+                outQueue[1].FreeTensor(vecOutPong);
+            }
         }
         dsinkAccu = -dsinkAccu;
         LocalTensor<float> dsinkResTensor = dsinkResBuf.Get<float>();
@@ -492,12 +339,63 @@ TEMPLATES_DEF_NO_DEFAULT
 template <uint8_t MM_IDX>
 __aicore__ inline void FlashAttentionScoreGradNzPost<TEMPLATE_ARGS>::DoWork()
 {
-    uint64_t blockNum = 0; // 每个核需要处理的基本块数量
-
+    uint64_t blockNum = 0;      // 每个核需要处理的基本块数量
+    uint64_t totalBlockNum = 0; // 所有核需要处理的基本块总和
+    uint64_t copyLoopTimes = 0;
     uint64_t sOuter = MM_IDX == DQ_IDX ? s1Outer : s2Outer;
     uint64_t sTail = MM_IDX == DQ_IDX ? s1Tail : s2Tail;
     uint64_t coreLoopOffsetNum = 0;
-    GetTaskRange<MM_IDX>(blockNum, coreLoopOffsetNum);
+    if constexpr (IS_TND) {
+        if constexpr (MM_IDX == DQ_IDX) {
+            for (uint64_t bDimIdx = 0; bDimIdx < b; bDimIdx++) {
+                uint64_t sq = (bDimIdx == 0) ? ((__gm__ int64_t*)actualSeqQlenAddr)[bDimIdx] :
+                                               (((__gm__ int64_t*)actualSeqQlenAddr)[bDimIdx] -
+                                                ((__gm__ int64_t*)actualSeqQlenAddr)[bDimIdx - 1]);
+                totalBlockNum += n1 * Ceil<int64_t>(sq, CUBE_BASEM);
+            }
+            blockNum = Ceil<uint64_t>(totalBlockNum, usedCoreNum);
+            curN = n1;
+            curD = dAlign16; // dq headDim
+            outD = d;
+        } else {
+            for (uint64_t bDimIdx = 0; bDimIdx < b; bDimIdx++) {
+                uint64_t skv = (bDimIdx == 0) ? ((__gm__ int64_t*)actualSeqKVlenAddr)[bDimIdx] :
+                                                (((__gm__ int64_t*)actualSeqKVlenAddr)[bDimIdx] -
+                                                 ((__gm__ int64_t*)actualSeqKVlenAddr)[bDimIdx - 1]);
+                totalBlockNum += n2 * Ceil<int64_t>(skv, CUBE_BASEN);
+            }
+            blockNum = Ceil<uint64_t>(totalBlockNum, usedCoreNum);
+            curN = n2;
+            curD = ((MM_IDX == DK_IDX) ? dAlign16 : d1Align16);
+            outD = ((MM_IDX == DK_IDX) ? d : d1);
+        }
+        usedCoreNum = Ceil<uint64_t>(totalBlockNum, blockNum);
+        coreLoopOffsetNum = vBlockIdx * blockNum; // 核间
+        if (vBlockIdx == usedCoreNum - 1) {
+            blockNum = totalBlockNum - (usedCoreNum - 1) * blockNum;
+        }
+    } else {
+        if constexpr (MM_IDX == DQ_IDX) {
+            totalBlockNum = b * n1 * s1Outer;
+            blockNum = Ceil<uint64_t>(totalBlockNum, usedCoreNum);
+            curN = n1;
+            curS = s1;
+            curD = dAlign16; // dq headDim
+            outD = d;
+        } else {
+            totalBlockNum = b * n2 * s2Outer;
+            blockNum = Ceil<uint64_t>(totalBlockNum, usedCoreNum);
+            curN = n2;
+            curS = s2;
+            curD = ((MM_IDX == DK_IDX) ? dAlign16 : d1Align16);
+            outD = ((MM_IDX == DK_IDX) ? d : d1);
+        }
+        usedCoreNum = Ceil<uint64_t>(totalBlockNum, blockNum);
+        coreLoopOffsetNum = vBlockIdx * blockNum; // 核间
+        if (vBlockIdx == usedCoreNum - 1) {
+            blockNum = totalBlockNum - (usedCoreNum - 1) * blockNum;
+        }
+    }
     if (vBlockIdx >= usedCoreNum) {
         return;
     }
@@ -511,8 +409,19 @@ __aicore__ inline void FlashAttentionScoreGradNzPost<TEMPLATE_ARGS>::DoWork()
             sTail = curS - (sOuter - 1) * CUBE_BASEM;
         }
         srcM = (sIdx == sOuter - 1) ? sTail : CUBE_BASEM;
+        uint64_t srcOffset = 0;
         uint64_t prefixS = 0;
-        const uint64_t srcOffset = GetWorkspaceOffset<MM_IDX>(prefixS);
+        if constexpr (IS_TND) {
+            if (unlikely(bIdx == 0)) {
+                srcOffset = nIdx * curS * curD + sIdx * CUBE_BASEM * curD;
+            } else {
+                prefixS = MM_IDX == DQ_IDX ? ((__gm__ int64_t*)actualSeqQlenAddr)[bIdx - 1] :
+                                             ((__gm__ int64_t*)actualSeqKVlenAddr)[bIdx - 1];
+                srcOffset = prefixS * curN * curD + nIdx * curS * curD + sIdx * CUBE_BASEM * curD;
+            }
+        } else {
+            srcOffset = bIdx * curN * curS * curD + nIdx * curS * curD + sIdx * CUBE_BASEM * curD;
+        }
         CopyIn<MM_IDX>(inQueue[taskIdMod2], srcM, curD, srcOffset);
         LocalTensor<OUTDTYPE> outTensor = outQueue[taskIdMod2].AllocTensor<OUTDTYPE>();
         LocalTensor<float> srcTensor = inQueue[taskIdMod2].DeQue<float>();
@@ -523,7 +432,56 @@ __aicore__ inline void FlashAttentionScoreGradNzPost<TEMPLATE_ARGS>::DoWork()
         Cast(srcTensorB16, srcTensor, RoundMode::CAST_ROUND, srcM * curD);
         Transdata<OUTDTYPE>(outTensor, srcTensorB16, srcM, curD); // ub n轴保证block对齐
 
-        StoreGradientTile<MM_IDX>(taskIdMod2, srcM, prefixS, outTensor);
+        // rope场景分两次copy out，d大小分别为128和64
+        DataCopyExtParams intriParamsOut;
+        intriParamsOut.blockCount = srcM;
+        if constexpr (IS_ROPE && !(MM_IDX == DV_IDX)) {
+            outD = curD - ROPE_D;
+            intriParamsOut.blockLen = outD * sizeof(OUTDTYPE);
+            intriParamsOut.srcStride = ROPE_D * C0_SIZE;
+        } else {
+            intriParamsOut.blockLen = outD * sizeof(OUTDTYPE);
+            intriParamsOut.srcStride = 0;
+        }
+        uint64_t dqkvGmOffset = 0;
+        if constexpr (IS_TND) {
+            if (unlikely(bIdx == 0)) {
+                dqkvGmOffset = sIdx * CUBE_BASEM * curN * outD + nIdx * outD;
+            } else {
+                dqkvGmOffset = prefixS * curN * outD + sIdx * CUBE_BASEM * curN * outD + nIdx * outD;
+            }
+            intriParamsOut.dstStride = static_cast<uint32_t>((curN - 1) * outD * sizeof(OUTDTYPE));
+        } else {
+            if (layoutType == BNGSD) {
+                dqkvGmOffset = bIdx * curN * curS * outD + nIdx * curS * outD + sIdx * CUBE_BASEM * outD;
+                intriParamsOut.dstStride = 0;
+            } else if (layoutType == SBNGD) {
+                dqkvGmOffset = sIdx * CUBE_BASEM * b * curN * outD + bIdx * curN * outD + nIdx * outD;
+                intriParamsOut.dstStride = static_cast<uint32_t>((b * curN - 1) * outD * sizeof(OUTDTYPE));
+            } else if (layoutType == BSNGD) {
+                dqkvGmOffset = bIdx * curS * curN * outD + sIdx * CUBE_BASEM * curN * outD + nIdx * outD;
+                intriParamsOut.dstStride = static_cast<uint32_t>((curN - 1) * outD * sizeof(OUTDTYPE));
+            }
+        }
+        outQueue[taskIdMod2].EnQue(outTensor);
+        outQueue[taskIdMod2].DeQue<OUTDTYPE>();
+        if constexpr (MM_IDX == DQ_IDX) {
+            DataCopyPad(dqGm[dqkvGmOffset], outTensor, intriParamsOut); // copy dq out
+            if constexpr (IS_ROPE) {
+                intriParamsOut.blockLen = ROPE_D * sizeof(OUTDTYPE);
+                intriParamsOut.srcStride = outD * C0_SIZE;
+                DataCopyPad(dqRopeGm[dqkvGmOffset >> 1], outTensor[outD], intriParamsOut);
+            }
+        } else if constexpr (MM_IDX == DK_IDX) {
+            DataCopyPad(dkGm[dqkvGmOffset], outTensor, intriParamsOut); // copy dk out
+            if constexpr (IS_ROPE) {
+                intriParamsOut.blockLen = ROPE_D * sizeof(OUTDTYPE);
+                intriParamsOut.srcStride = outD * C0_SIZE;
+                DataCopyPad(dkRopeGm[dqkvGmOffset >> 1], outTensor[outD], intriParamsOut);
+            }
+        } else {
+            DataCopyPad(dvGm[dqkvGmOffset], outTensor, intriParamsOut); // copy dv out
+        }
         inQueue[taskIdMod2].FreeTensor(srcTensor);
         outQueue[taskIdMod2].FreeTensor(outTensor);
     }

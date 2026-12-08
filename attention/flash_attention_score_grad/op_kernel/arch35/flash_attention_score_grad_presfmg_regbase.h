@@ -48,10 +48,6 @@ public:
     __aicore__ inline void CalculateSoftmaxGrad(uint64_t taskId, uint64_t sfmgOutputOffset, uint64_t curNBurst,
                                                 uint64_t deqScaleIdx = 0);
     __aicore__ inline void DoSoftmaxGrad();
-    template <bool initGradients>
-    __aicore__ inline void ProcessSoftmaxGradTile(uint64_t i, uint64_t singleCoreLoopTimes,
-                                                  uint64_t singleCoreLastLoopNBurstNum, uint64_t& nBurst,
-                                                  uint64_t& taskId, uint64_t& sfmgOutputOffset, uint64_t& curS);
     template <uint8_t GM_IDX>
     __aicore__ inline void CopyDqkvToGm(const uint64_t& loopIdx);
 
@@ -126,85 +122,7 @@ public:
     TQue<QuePosition::VECIN, 1> input1Que[2];
     TQue<QuePosition::VECIN, 1> input2Que[2];
     TQue<QuePosition::VECOUT, 1> out1Que;
-
-private:
-    __aicore__ inline void InitTilingDimensions();
-    __aicore__ inline void InitGradientBuffers();
-    __aicore__ inline void ClearInputBuffers(uint64_t nBurst);
-    template <uint8_t GM_IDX>
-    __aicore__ inline void CopyGradientOutput(const uint64_t& loopIdx);
-    template <uint8_t GM_IDX>
-    __aicore__ inline void CopyGradientWorkspace(const uint64_t& loopIdx);
 };
-
-PRE_FUNCTION_TEMPLATE
-__aicore__ inline void FlashAttentionScoreGradPresfmgRegbase<PRE_FUNCTION_ARGS_TEMPLATE>::InitTilingDimensions()
-{
-    // tiling_data
-    qPreBlockFactor = tilingData->preTilingData.qPreBlockFactor;
-    qPreBlockTotal = tilingData->preTilingData.qPreBlockTotal;
-    qPreBlockTail = tilingData->preTilingData.qPreBlockTail;
-    kPreBlockFactor = tilingData->preTilingData.kPreBlockFactor;
-    kPreBlockTotal = tilingData->preTilingData.kPreBlockTotal;
-    kPreBlockTail = tilingData->preTilingData.kPreBlockTail;
-    vPreBlockFactor = tilingData->preTilingData.vPreBlockFactor;
-    vPreBlockTotal = tilingData->preTilingData.vPreBlockTotal;
-    vPreBlockTail = tilingData->preTilingData.vPreBlockTail;
-
-    b = tilingData->s1s2BNGS1S2BaseParams.b;
-    n1 = tilingData->s1s2BNGS1S2BaseParams.n2 * tilingData->s1s2BNGS1S2BaseParams.g;
-    s1 = tilingData->s1s2BNGS1S2BaseParams.s1;
-    d = tilingData->s1s2BNGS1S2BaseParams.d1;
-    ns1d = n1 * s1 * d;
-    s1d = s1 * d;
-    nd = n1 * d;
-    bnd = b * n1 * d;
-
-    usedCoreNum = tilingData->preTilingData.sfmgUsedCoreNum;
-    layout = tilingData->s1s2BNGS1S2BaseParams.layout;
-
-    uint64_t blockNums = BLOCK_BYTE_SIZE / sizeof(T1);
-    uint64_t blockNumsB16 = BLOCK_BYTE_SIZE / sizeof(OUTDTYPE);
-    dAlignToBlock = AlignTo(d, blockNums);
-    dAlignToBlockB16 = AlignTo(d, blockNumsB16);
-}
-
-PRE_FUNCTION_TEMPLATE
-__aicore__ inline void FlashAttentionScoreGradPresfmgRegbase<PRE_FUNCTION_ARGS_TEMPLATE>::InitGradientBuffers()
-{
-    initdqSize = vBlockIdx == qPreBlockTotal - 1 ? qPreBlockTail : qPreBlockFactor;
-    dqOffset = ((uint64_t)vBlockIdx) * qPreBlockFactor;
-    initdkSize = vBlockIdx == kPreBlockTotal - 1 ? kPreBlockTail : kPreBlockFactor;
-    dkOffset = ((uint64_t)vBlockIdx) * kPreBlockFactor;
-    initdvSize = vBlockIdx == vPreBlockTotal - 1 ? vPreBlockTail : vPreBlockFactor;
-    dvOffset = ((uint64_t)vBlockIdx) * vPreBlockFactor;
-    if (SPLIT_AXIS == BN2S2 && !(tilingData->preTilingData.sValueZeroUnderTND ||
-                                 (IS_DETER_NEW(DETER_SPARSE_TYPE) && tilingData->preTilingData.hasInvalidCol))) {
-        singleInitSize = PRE_INIT_UB_SIZE * NUM_THREE / sizeof(T2);
-        dqLoopNum = Ceil(initdqSize, singleInitSize);
-        dkLoopNum = 0;
-        dvLoopNum = 0;
-        dqBlockTail = initdqSize % singleInitSize == 0 ? singleInitSize : initdqSize % singleInitSize;
-        dkBlockTail = 0;
-        dvBlockTail = 0;
-        pipe->InitBuffer(dqInitBuf, PRE_INIT_UB_SIZE * NUM_THREE);
-        dqTensor = dqInitBuf.template Get<T2>();
-    } else {
-        singleInitSize = PRE_INIT_UB_SIZE / sizeof(T2);
-        dqLoopNum = Ceil(initdqSize, singleInitSize);
-        dkLoopNum = Ceil(initdkSize, singleInitSize);
-        dvLoopNum = Ceil(initdvSize, singleInitSize);
-        dqBlockTail = initdqSize % singleInitSize == 0 ? singleInitSize : initdqSize % singleInitSize;
-        dkBlockTail = initdkSize % singleInitSize == 0 ? singleInitSize : initdkSize % singleInitSize;
-        dvBlockTail = initdvSize % singleInitSize == 0 ? singleInitSize : initdvSize % singleInitSize;
-        pipe->InitBuffer(dqInitBuf, PRE_INIT_UB_SIZE);
-        pipe->InitBuffer(dkInitBuf, PRE_INIT_UB_SIZE);
-        pipe->InitBuffer(dvInitBuf, PRE_INIT_UB_SIZE);
-        dqTensor = dqInitBuf.template Get<T2>();
-        dkTensor = dkInitBuf.template Get<T2>();
-        dvTensor = dvInitBuf.template Get<T2>();
-    }
-}
 
 PRE_FUNCTION_TEMPLATE
 __aicore__ inline void FlashAttentionScoreGradPresfmgRegbase<PRE_FUNCTION_ARGS_TEMPLATE>::Init(
@@ -217,7 +135,33 @@ __aicore__ inline void FlashAttentionScoreGradPresfmgRegbase<PRE_FUNCTION_ARGS_T
         tilingData = orgTilingData;
         pipe = pipe_in;
 
-        InitTilingDimensions();
+        // tiling_data
+        qPreBlockFactor = tilingData->preTilingData.qPreBlockFactor;
+        qPreBlockTotal = tilingData->preTilingData.qPreBlockTotal;
+        qPreBlockTail = tilingData->preTilingData.qPreBlockTail;
+        kPreBlockFactor = tilingData->preTilingData.kPreBlockFactor;
+        kPreBlockTotal = tilingData->preTilingData.kPreBlockTotal;
+        kPreBlockTail = tilingData->preTilingData.kPreBlockTail;
+        vPreBlockFactor = tilingData->preTilingData.vPreBlockFactor;
+        vPreBlockTotal = tilingData->preTilingData.vPreBlockTotal;
+        vPreBlockTail = tilingData->preTilingData.vPreBlockTail;
+
+        b = tilingData->s1s2BNGS1S2BaseParams.b;
+        n1 = tilingData->s1s2BNGS1S2BaseParams.n2 * tilingData->s1s2BNGS1S2BaseParams.g;
+        s1 = tilingData->s1s2BNGS1S2BaseParams.s1;
+        d = tilingData->s1s2BNGS1S2BaseParams.d1;
+        ns1d = n1 * s1 * d;
+        s1d = s1 * d;
+        nd = n1 * d;
+        bnd = b * n1 * d;
+
+        usedCoreNum = tilingData->preTilingData.sfmgUsedCoreNum;
+        layout = tilingData->s1s2BNGS1S2BaseParams.layout;
+
+        uint64_t blockNums = BLOCK_BYTE_SIZE / sizeof(T1);
+        uint64_t blockNumsB16 = BLOCK_BYTE_SIZE / sizeof(OUTDTYPE);
+        dAlignToBlock = AlignTo(d, blockNums);
+        dAlignToBlockB16 = AlignTo(d, blockNumsB16);
         actual_seq_qlen_addr = actual_seq_qlen;
 
         dxGm.SetGlobalBuffer((__gm__ T1*)dx);
@@ -236,7 +180,38 @@ __aicore__ inline void FlashAttentionScoreGradPresfmgRegbase<PRE_FUNCTION_ARGS_T
         sfmgWorkspaceGm.SetGlobalBuffer((__gm__ float*)workspace +
                                         tilingData->postTilingData.sfmgWorkSpaceOffset / sizeof(T2));
 
-        InitGradientBuffers();
+        initdqSize = vBlockIdx == qPreBlockTotal - 1 ? qPreBlockTail : qPreBlockFactor;
+        dqOffset = ((uint64_t)vBlockIdx) * qPreBlockFactor;
+        initdkSize = vBlockIdx == kPreBlockTotal - 1 ? kPreBlockTail : kPreBlockFactor;
+        dkOffset = ((uint64_t)vBlockIdx) * kPreBlockFactor;
+        initdvSize = vBlockIdx == vPreBlockTotal - 1 ? vPreBlockTail : vPreBlockFactor;
+        dvOffset = ((uint64_t)vBlockIdx) * vPreBlockFactor;
+        if (SPLIT_AXIS == BN2S2 && !(tilingData->preTilingData.sValueZeroUnderTND ||
+                                     (IS_DETER_NEW(DETER_SPARSE_TYPE) && tilingData->preTilingData.hasInvalidCol))) {
+            singleInitSize = PRE_INIT_UB_SIZE * NUM_THREE / sizeof(T2);
+            dqLoopNum = Ceil(initdqSize, singleInitSize);
+            dkLoopNum = 0;
+            dvLoopNum = 0;
+            dqBlockTail = initdqSize % singleInitSize == 0 ? singleInitSize : initdqSize % singleInitSize;
+            dkBlockTail = 0;
+            dvBlockTail = 0;
+            pipe->InitBuffer(dqInitBuf, PRE_INIT_UB_SIZE * NUM_THREE);
+            dqTensor = dqInitBuf.template Get<T2>();
+        } else {
+            singleInitSize = PRE_INIT_UB_SIZE / sizeof(T2);
+            dqLoopNum = Ceil(initdqSize, singleInitSize);
+            dkLoopNum = Ceil(initdkSize, singleInitSize);
+            dvLoopNum = Ceil(initdvSize, singleInitSize);
+            dqBlockTail = initdqSize % singleInitSize == 0 ? singleInitSize : initdqSize % singleInitSize;
+            dkBlockTail = initdkSize % singleInitSize == 0 ? singleInitSize : initdkSize % singleInitSize;
+            dvBlockTail = initdvSize % singleInitSize == 0 ? singleInitSize : initdvSize % singleInitSize;
+            pipe->InitBuffer(dqInitBuf, PRE_INIT_UB_SIZE);
+            pipe->InitBuffer(dkInitBuf, PRE_INIT_UB_SIZE);
+            pipe->InitBuffer(dvInitBuf, PRE_INIT_UB_SIZE);
+            dqTensor = dqInitBuf.template Get<T2>();
+            dkTensor = dkInitBuf.template Get<T2>();
+            dvTensor = dvInitBuf.template Get<T2>();
+        }
         eventIDVToMte3 = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE3));
         pipe->InitBuffer(input1Que[0], 1, tilingData->preTilingData.sfmgYBufferLen);
         pipe->InitBuffer(input1Que[1], 1, tilingData->preTilingData.sfmgYBufferLen);
@@ -434,129 +409,56 @@ __aicore__ inline void FlashAttentionScoreGradPresfmgRegbase<PRE_FUNCTION_ARGS_T
 
 PRE_FUNCTION_TEMPLATE
 template <uint8_t GM_IDX>
-__aicore__ inline void FlashAttentionScoreGradPresfmgRegbase<PRE_FUNCTION_ARGS_TEMPLATE>::CopyGradientOutput(
-    const uint64_t& loopIdx)
-{
-    if constexpr (GM_IDX == DQ_IDX) {
-        if (loopIdx == dqLoopNum - 1) {
-            DataCopyPad(dqGm[dqOffset + loopIdx * singleInitSize], dqTensor,
-                        {1, static_cast<uint32_t>(dqBlockTail * sizeof(T2)), 0, 0, 0});
-        } else {
-            DataCopy(dqGm[dqOffset + loopIdx * singleInitSize], dqTensor, singleInitSize);
-        }
-    } else if constexpr (GM_IDX == DK_IDX) {
-        if (loopIdx == dkLoopNum - 1) {
-            DataCopyPad(dkGm[dkOffset + loopIdx * singleInitSize], dkTensor,
-                        {1, static_cast<uint32_t>(dkBlockTail * sizeof(T2)), 0, 0, 0});
-        } else {
-            DataCopy(dkGm[dkOffset + loopIdx * singleInitSize], dkTensor, singleInitSize);
-        }
-    } else {
-        if (loopIdx == dvLoopNum - 1) {
-            DataCopyPad(dvGm[dvOffset + loopIdx * singleInitSize], dvTensor,
-                        {1, static_cast<uint32_t>(dvBlockTail * sizeof(T2)), 0, 0, 0});
-        } else {
-            DataCopy(dvGm[dvOffset + loopIdx * singleInitSize], dvTensor, singleInitSize);
-        }
-    }
-}
-
-PRE_FUNCTION_TEMPLATE
-template <uint8_t GM_IDX>
-__aicore__ inline void FlashAttentionScoreGradPresfmgRegbase<PRE_FUNCTION_ARGS_TEMPLATE>::CopyGradientWorkspace(
-    const uint64_t& loopIdx)
-{
-    if constexpr (GM_IDX == DQ_IDX) {
-        if (loopIdx == dqLoopNum - 1) {
-            DataCopyPad(dqWorkSpaceGm[dqOffset + loopIdx * singleInitSize], dqTensor,
-                        {1, static_cast<uint32_t>(dqBlockTail * sizeof(T2)), 0, 0, 0});
-        } else {
-            DataCopy(dqWorkSpaceGm[dqOffset + loopIdx * singleInitSize], dqTensor, singleInitSize);
-        }
-    } else if constexpr (GM_IDX == DK_IDX) {
-        if (loopIdx == dkLoopNum - 1) {
-            DataCopyPad(dkWorkSpaceGm[dkOffset + loopIdx * singleInitSize], dkTensor,
-                        {1, static_cast<uint32_t>(dkBlockTail * sizeof(T2)), 0, 0, 0});
-        } else {
-            DataCopy(dkWorkSpaceGm[dkOffset + loopIdx * singleInitSize], dkTensor, singleInitSize);
-        }
-    } else {
-        if (loopIdx == dvLoopNum - 1) {
-            DataCopyPad(dvWorkSpaceGm[dvOffset + loopIdx * singleInitSize], dvTensor,
-                        {1, static_cast<uint32_t>(dvBlockTail * sizeof(T2)), 0, 0, 0});
-        } else {
-            DataCopy(dvWorkSpaceGm[dvOffset + loopIdx * singleInitSize], dvTensor, singleInitSize);
-        }
-    }
-}
-
-PRE_FUNCTION_TEMPLATE
-template <uint8_t GM_IDX>
 __aicore__ inline void FlashAttentionScoreGradPresfmgRegbase<PRE_FUNCTION_ARGS_TEMPLATE>::CopyDqkvToGm(
     const uint64_t& loopIdx)
 {
     if constexpr (IsSameType<T1, float>::value) {
-        CopyGradientOutput<GM_IDX>(loopIdx);
+        if constexpr (GM_IDX == DQ_IDX) {
+            if (loopIdx == dqLoopNum - 1) {
+                DataCopyPad(dqGm[dqOffset + loopIdx * singleInitSize], dqTensor,
+                            {1, static_cast<uint32_t>(dqBlockTail * sizeof(T2)), 0, 0, 0});
+            } else {
+                DataCopy(dqGm[dqOffset + loopIdx * singleInitSize], dqTensor, singleInitSize);
+            }
+        } else if constexpr (GM_IDX == DK_IDX) {
+            if (loopIdx == dkLoopNum - 1) {
+                DataCopyPad(dkGm[dkOffset + loopIdx * singleInitSize], dkTensor,
+                            {1, static_cast<uint32_t>(dkBlockTail * sizeof(T2)), 0, 0, 0});
+            } else {
+                DataCopy(dkGm[dkOffset + loopIdx * singleInitSize], dkTensor, singleInitSize);
+            }
+        } else {
+            if (loopIdx == dvLoopNum - 1) {
+                DataCopyPad(dvGm[dvOffset + loopIdx * singleInitSize], dvTensor,
+                            {1, static_cast<uint32_t>(dvBlockTail * sizeof(T2)), 0, 0, 0});
+            } else {
+                DataCopy(dvGm[dvOffset + loopIdx * singleInitSize], dvTensor, singleInitSize);
+            }
+        }
     } else {
-        CopyGradientWorkspace<GM_IDX>(loopIdx);
-    }
-}
-
-PRE_FUNCTION_TEMPLATE
-__aicore__ inline void FlashAttentionScoreGradPresfmgRegbase<PRE_FUNCTION_ARGS_TEMPLATE>::ClearInputBuffers(
-    uint64_t nBurst)
-{
-    if constexpr (IS_D_NO_EQUAL) {
-        input1Buf = input1Que[0].AllocTensor<OUTDTYPE>();
-        input2Buf = input2Que[0].AllocTensor<T1>();
-        Duplicate<T1>(input1Buf, 0, nBurst * tempDimAlign);
-        Duplicate<T1>(input2Buf, 0, nBurst * tempDimAlign);
-        input1Que[0].FreeTensor(input1Buf);
-        input2Que[0].FreeTensor(input2Buf);
-
-        input1Buf = input1Que[1].AllocTensor<OUTDTYPE>();
-        input2Buf = input2Que[1].AllocTensor<T1>();
-        Duplicate<OUTDTYPE>(input1Buf, 0, nBurst * tempDimAlign);
-        Duplicate<T1>(input2Buf, 0, nBurst * tempDimAlign);
-        input1Que[1].FreeTensor(input1Buf);
-        input2Que[1].FreeTensor(input2Buf);
-    }
-}
-
-PRE_FUNCTION_TEMPLATE
-template <bool initGradients>
-__aicore__ inline void FlashAttentionScoreGradPresfmgRegbase<PRE_FUNCTION_ARGS_TEMPLATE>::ProcessSoftmaxGradTile(
-    uint64_t i, uint64_t singleCoreLoopTimes, uint64_t singleCoreLastLoopNBurstNum, uint64_t& nBurst, uint64_t& taskId,
-    uint64_t& sfmgOutputOffset, uint64_t& curS)
-{
-    if (i == singleCoreLoopTimes - 1) {
-        nBurst = singleCoreLastLoopNBurstNum;
-    }
-
-    input1Buf = input1Que[taskId & 1].AllocTensor<OUTDTYPE>();
-    input2Buf = input2Que[taskId & 1].AllocTensor<T1>();
-    // sync
-    InitIndex(sfmgOutputOffset * d, curS);
-    CopyInSfmg(nBurst, curS);
-    input1Que[taskId & 1].EnQue(input1Buf);
-    input2Que[taskId & 1].EnQue(input2Buf);
-    CalculateSoftmaxGrad(taskId, sfmgOutputOffset, nBurst);
-    if constexpr (initGradients) {
-        CopyDqkvToGm<DQ_IDX>(i);
-        CopyDqkvToGm<DK_IDX>(i);
-        CopyDqkvToGm<DV_IDX>(i);
-    }
-
-    if constexpr (IS_D_NO_EQUAL != 0) {
-        if (i < singleCoreLoopTimes - 1) {
-            Duplicate<OUTDTYPE>(input1Buf, 0, nBurst * tempDimAlign);
-            Duplicate<T1>(input2Buf, 0, nBurst * tempDimAlign);
+        if constexpr (GM_IDX == DQ_IDX) {
+            if (loopIdx == dqLoopNum - 1) {
+                DataCopyPad(dqWorkSpaceGm[dqOffset + loopIdx * singleInitSize], dqTensor,
+                            {1, static_cast<uint32_t>(dqBlockTail * sizeof(T2)), 0, 0, 0});
+            } else {
+                DataCopy(dqWorkSpaceGm[dqOffset + loopIdx * singleInitSize], dqTensor, singleInitSize);
+            }
+        } else if constexpr (GM_IDX == DK_IDX) {
+            if (loopIdx == dkLoopNum - 1) {
+                DataCopyPad(dkWorkSpaceGm[dkOffset + loopIdx * singleInitSize], dkTensor,
+                            {1, static_cast<uint32_t>(dkBlockTail * sizeof(T2)), 0, 0, 0});
+            } else {
+                DataCopy(dkWorkSpaceGm[dkOffset + loopIdx * singleInitSize], dkTensor, singleInitSize);
+            }
+        } else {
+            if (loopIdx == dvLoopNum - 1) {
+                DataCopyPad(dvWorkSpaceGm[dvOffset + loopIdx * singleInitSize], dvTensor,
+                            {1, static_cast<uint32_t>(dvBlockTail * sizeof(T2)), 0, 0, 0});
+            } else {
+                DataCopy(dvWorkSpaceGm[dvOffset + loopIdx * singleInitSize], dvTensor, singleInitSize);
+            }
         }
     }
-    input1Que[taskId & 1].FreeTensor(input1Buf);
-    input2Que[taskId & 1].FreeTensor(input2Buf);
-    sfmgOutputOffset += tilingData->preTilingData.singleLoopNBurstNum;
-    taskId++;
 }
 
 PRE_FUNCTION_TEMPLATE
@@ -578,16 +480,75 @@ __aicore__ inline void FlashAttentionScoreGradPresfmgRegbase<PRE_FUNCTION_ARGS_T
         uint64_t nBurst = tilingData->preTilingData.singleLoopNBurstNum; // 一次普通loop处理多少个D
         uint64_t curS = s1;
         uint64_t taskId = 0;
-        ClearInputBuffers(nBurst);
+        if constexpr (IS_D_NO_EQUAL) {
+            input1Buf = input1Que[0].AllocTensor<OUTDTYPE>();
+            input2Buf = input2Que[0].AllocTensor<T1>();
+            Duplicate<T1>(input1Buf, 0, nBurst * tempDimAlign);
+            Duplicate<T1>(input2Buf, 0, nBurst * tempDimAlign);
+            input1Que[0].FreeTensor(input1Buf);
+            input2Que[0].FreeTensor(input2Buf);
+
+            input1Buf = input1Que[1].AllocTensor<OUTDTYPE>();
+            input2Buf = input2Que[1].AllocTensor<T1>();
+            Duplicate<OUTDTYPE>(input1Buf, 0, nBurst * tempDimAlign);
+            Duplicate<T1>(input2Buf, 0, nBurst * tempDimAlign);
+            input1Que[1].FreeTensor(input1Buf);
+            input2Que[1].FreeTensor(input2Buf);
+        }
         uint64_t commonLoopTimes = Min(Min(Min(dqLoopNum, dkLoopNum), dvLoopNum), singleCoreLoopTimes);
         WaitFlag<HardEvent::V_MTE3>(eventIDVToMte3);
         for (uint64_t i = 0; i < commonLoopTimes; i++) {
-            ProcessSoftmaxGradTile<true>(i, singleCoreLoopTimes, singleCoreLastLoopNBurstNum, nBurst, taskId,
-                                         sfmgOutputOffset, curS);
+            if (i == singleCoreLoopTimes - 1) {
+                nBurst = singleCoreLastLoopNBurstNum;
+            }
+
+            input1Buf = input1Que[taskId & 1].AllocTensor<OUTDTYPE>();
+            input2Buf = input2Que[taskId & 1].AllocTensor<T1>();
+            // sync
+            InitIndex(sfmgOutputOffset * d, curS);
+            CopyInSfmg(nBurst, curS);
+            input1Que[taskId & 1].EnQue(input1Buf);
+            input2Que[taskId & 1].EnQue(input2Buf);
+            CalculateSoftmaxGrad(taskId, sfmgOutputOffset, nBurst);
+            CopyDqkvToGm<DQ_IDX>(i);
+            CopyDqkvToGm<DK_IDX>(i);
+            CopyDqkvToGm<DV_IDX>(i);
+
+            if constexpr (IS_D_NO_EQUAL != 0) {
+                if (i < singleCoreLoopTimes - 1) {
+                    Duplicate<OUTDTYPE>(input1Buf, 0, nBurst * tempDimAlign);
+                    Duplicate<T1>(input2Buf, 0, nBurst * tempDimAlign);
+                }
+            }
+            input1Que[taskId & 1].FreeTensor(input1Buf);
+            input2Que[taskId & 1].FreeTensor(input2Buf);
+            sfmgOutputOffset += tilingData->preTilingData.singleLoopNBurstNum;
+            taskId++;
         }
         for (uint64_t i = commonLoopTimes; i < singleCoreLoopTimes; i++) {
-            ProcessSoftmaxGradTile<false>(i, singleCoreLoopTimes, singleCoreLastLoopNBurstNum, nBurst, taskId,
-                                          sfmgOutputOffset, curS);
+            if (i == singleCoreLoopTimes - 1) {
+                nBurst = singleCoreLastLoopNBurstNum;
+            }
+
+            input1Buf = input1Que[taskId & 1].AllocTensor<OUTDTYPE>();
+            input2Buf = input2Que[taskId & 1].AllocTensor<T1>();
+            // sync
+            InitIndex(sfmgOutputOffset * d, curS);
+            CopyInSfmg(nBurst, curS);
+
+            input1Que[taskId & 1].EnQue(input1Buf);
+            input2Que[taskId & 1].EnQue(input2Buf);
+            CalculateSoftmaxGrad(taskId, sfmgOutputOffset, nBurst);
+            if constexpr (IS_D_NO_EQUAL != 0) {
+                if (i < singleCoreLoopTimes - 1) {
+                    Duplicate<OUTDTYPE>(input1Buf, 0, nBurst * tempDimAlign);
+                    Duplicate<T1>(input2Buf, 0, nBurst * tempDimAlign);
+                }
+            }
+            input1Que[taskId & 1].FreeTensor(input1Buf);
+            input2Que[taskId & 1].FreeTensor(input2Buf);
+            sfmgOutputOffset += tilingData->preTilingData.singleLoopNBurstNum;
+            taskId++;
         }
         for (uint64_t i = commonLoopTimes; i < dqLoopNum; i++) {
             CopyDqkvToGm<DQ_IDX>(i);

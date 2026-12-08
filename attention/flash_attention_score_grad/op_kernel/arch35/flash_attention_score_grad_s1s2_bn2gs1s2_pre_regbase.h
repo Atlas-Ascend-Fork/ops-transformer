@@ -98,70 +98,6 @@ public:
     DataCopyPadParams padParams;
     BinaryRepeatParams repParams;
     half padValue{1.0};
-
-private:
-    __aicore__ inline void InitDropMask(__gm__ uint8_t* actual_seq_kvlen, __gm__ uint8_t* workspace)
-    {
-        // dropMask params init
-        isDropBoolMode = tilingData->preTilingData.dropoutIsDivisibleBy8 == 0;
-        if constexpr (IS_TND) {
-            if (!isDropBoolMode && tilingData->s1s2BNGS1S2BaseParams.keepProb < 1) {
-                isDropBoolMode = (((__gm__ int64_t*)actual_seq_kvlen)[0] % 8 != 0);
-                for (uint32_t i = 0; i + 1 < tilingData->s1s2BNGS1S2BaseParams.b; i++) {
-                    const int64_t seqS2iplus1 =
-                        ((__gm__ int64_t*)actual_seq_kvlen)[i + 1] - ((__gm__ int64_t*)actual_seq_kvlen)[i];
-                    isDropBoolMode = (isDropBoolMode || (seqS2iplus1 % 8 != 0));
-                }
-            }
-        }
-        if (tilingData->s1s2BNGS1S2BaseParams.dropMaskOuter && isDropBoolMode) {
-            maskWorkSpaceGm.SetGlobalBuffer((__gm__ uint8_t*)workspace + tilingData->postTilingData.dropMaskGmOffset);
-
-            pipe->InitBuffer(helpQue, 1, HELP_LEN);
-            pipe->InitBuffer(inputQue, 1, tilingData->preTilingData.inputBufferLen);
-            pipe->InitBuffer(castQue, 1, tilingData->preTilingData.castBufferLen);
-            pipe->InitBuffer(outQue, 1, tilingData->preTilingData.outputBufferLen);
-
-            // reset params
-            repParams.src0BlkStride = 1;
-            repParams.src0RepStride = 0;
-            repParams.src1BlkStride = 0;
-            repParams.src1RepStride = 0;
-            repParams.dstBlkStride = 1;
-            repParams.dstRepStride = NUMBER_8;
-
-            copyParams.blockCount = 1;
-            copyParams.srcStride = 0;
-            copyParams.dstStride = 0;
-        }
-    }
-
-    __aicore__ inline void ClearGradientWorkspace()
-    {
-        // clear dq dk dv workspace
-        if constexpr (IsSameType<T1, float>::value) {
-            InitOutput<T1>(dqGm[dqOffset], initdqSize, 0);
-            InitOutput<T1>(dkGm[dkOffset], initdkSize, 0);
-            InitOutput<T1>(dvGm[dvOffset], initdvSize, 0);
-        } else if constexpr (SPLIT_AXIS != 1) {
-            InitOutput<float>(dqWorkSpaceGm[dqOffset], initdqSize, 0);
-            if constexpr (SPLIT_AXIS == 0) {
-                InitOutput<float>(dkWorkSpaceGm[dkOffset], initdkSize, 0);
-                InitOutput<float>(dvWorkSpaceGm[dvOffset], initdvSize, 0);
-            } else if constexpr (SPLIT_AXIS == 5) {
-                if (tilingData->preTilingData.sValueZeroUnderTND ||
-                    (IS_DETER_NEW(DETER_SPARSE_TYPE) && tilingData->preTilingData.hasInvalidCol)) {
-                    // BN2S2针对TND中有S为0的场景 或 newDeter与无效列叠加场景，增加gm清零
-                    InitOutput<T1>(dkGm[dkOffset], initdkSize, 0);
-                    InitOutput<T1>(dvGm[dvOffset], initdvSize, 0);
-                }
-            }
-        }
-
-        if (unlikely(isSink && (IS_ATTEN_MASK || IS_TND))) {
-            InitOutput<float>(dsinkWorkSpaceGm[dsinkOffset], initdsinkSize, 0);
-        }
-    }
 };
 
 FAG_PRE_FUNCTION_TEMPLATE
@@ -216,7 +152,38 @@ __aicore__ inline void FlashAttentionScoreGradS1S2BNGS1S2PreRegbase<FAG_PRE_FUNC
     initdvSize = cBlockIdx == vPreBlockTotal - 1 ? vPreBlockTail : vPreBlockFactor;
     dvOffset = ((uint64_t)cBlockIdx) * vPreBlockFactor;
 
-    InitDropMask(actual_seq_kvlen, workspace);
+    // dropMask params init
+    isDropBoolMode = tilingData->preTilingData.dropoutIsDivisibleBy8 == 0;
+    if constexpr (IS_TND) {
+        if (!isDropBoolMode && tilingData->s1s2BNGS1S2BaseParams.keepProb < 1) {
+            isDropBoolMode = (((__gm__ int64_t*)actual_seq_kvlen)[0] % 8 != 0);
+            for (uint32_t i = 0; i + 1 < tilingData->s1s2BNGS1S2BaseParams.b; i++) {
+                const int64_t seqS2iplus1 =
+                    ((__gm__ int64_t*)actual_seq_kvlen)[i + 1] - ((__gm__ int64_t*)actual_seq_kvlen)[i];
+                isDropBoolMode = (isDropBoolMode || (seqS2iplus1 % 8 != 0));
+            }
+        }
+    }
+    if (tilingData->s1s2BNGS1S2BaseParams.dropMaskOuter && isDropBoolMode) {
+        maskWorkSpaceGm.SetGlobalBuffer((__gm__ uint8_t*)workspace + tilingData->postTilingData.dropMaskGmOffset);
+
+        pipe->InitBuffer(helpQue, 1, HELP_LEN);
+        pipe->InitBuffer(inputQue, 1, tilingData->preTilingData.inputBufferLen);
+        pipe->InitBuffer(castQue, 1, tilingData->preTilingData.castBufferLen);
+        pipe->InitBuffer(outQue, 1, tilingData->preTilingData.outputBufferLen);
+
+        // reset params
+        repParams.src0BlkStride = 1;
+        repParams.src0RepStride = 0;
+        repParams.src1BlkStride = 0;
+        repParams.src1RepStride = 0;
+        repParams.dstBlkStride = 1;
+        repParams.dstRepStride = NUMBER_8;
+
+        copyParams.blockCount = 1;
+        copyParams.srcStride = 0;
+        copyParams.dstStride = 0;
+    }
 }
 
 FAG_PRE_FUNCTION_TEMPLATE
@@ -224,7 +191,29 @@ __aicore__ inline void FlashAttentionScoreGradS1S2BNGS1S2PreRegbase<FAG_PRE_FUNC
 {
     // process
     if (g_coreType == AIV && cBlockIdx < tilingData->preTilingData.maskCoreNum) {
-        ClearGradientWorkspace();
+        // clear dq dk dv workspace
+        if constexpr (IsSameType<T1, float>::value) {
+            InitOutput<T1>(dqGm[dqOffset], initdqSize, 0);
+            InitOutput<T1>(dkGm[dkOffset], initdkSize, 0);
+            InitOutput<T1>(dvGm[dvOffset], initdvSize, 0);
+        } else if constexpr (SPLIT_AXIS != 1) {
+            InitOutput<float>(dqWorkSpaceGm[dqOffset], initdqSize, 0);
+            if constexpr (SPLIT_AXIS == 0) {
+                InitOutput<float>(dkWorkSpaceGm[dkOffset], initdkSize, 0);
+                InitOutput<float>(dvWorkSpaceGm[dvOffset], initdvSize, 0);
+            } else if constexpr (SPLIT_AXIS == 5) {
+                if (tilingData->preTilingData.sValueZeroUnderTND ||
+                    (IS_DETER_NEW(DETER_SPARSE_TYPE) && tilingData->preTilingData.hasInvalidCol)) {
+                    // BN2S2针对TND中有S为0的场景 或 newDeter与无效列叠加场景，增加gm清零
+                    InitOutput<T1>(dkGm[dkOffset], initdkSize, 0);
+                    InitOutput<T1>(dvGm[dvOffset], initdvSize, 0);
+                }
+            }
+        }
+
+        if (unlikely(isSink && (IS_ATTEN_MASK || IS_TND))) {
+            InitOutput<float>(dsinkWorkSpaceGm[dsinkOffset], initdsinkSize, 0);
+        }
         if (!(tilingData->s1s2BNGS1S2BaseParams.dropMaskOuter && isDropBoolMode)) {
             return;
         }

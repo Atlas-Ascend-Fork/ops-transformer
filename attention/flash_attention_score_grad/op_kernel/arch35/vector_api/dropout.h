@@ -23,30 +23,6 @@ using namespace AscendC::Reg;
 using namespace commondef;
 
 #ifndef __CCE_KT_TEST__
-template <uint32_t repeatElm>
-__simd_callee__ inline void ApplyDropoutTail(uint64_t& srcLocalInt, uint64_t& dstLocalInt, uint64_t& maskLocalInt,
-                                             float divValue, RegTensor<float>& vreg1, uint32_t& sreg, MaskReg& preg0,
-                                             uint16_t repeatTimes)
-{
-    RegTensor<float> vreg7;
-    RegTensor<float> vreg8;
-    RegTensor<float> vreg9;
-    MaskReg preg7;
-    MaskReg preg8;
-    uint32_t offset0 = (repeatTimes / UNROLL_FACTOR) * 2 * repeatElm;
-    uint32_t offset2 = (repeatTimes / UNROLL_FACTOR) * 2 * repeatElm;
-    uint32_t selOffset = (repeatTimes / UNROLL_FACTOR) * 4;
-    for (uint16_t i = 0; i < (uint16_t)(repeatTimes % UNROLL_FACTOR); ++i) {
-        preg0 = UpdateMask<float>(sreg);
-        LoadAlign<uint32_t, Reg::MaskDist::DIST_US>(preg7, (__ubuf__ uint32_t*&)maskLocalInt + selOffset);
-        UnPack<AscendC::Reg::HighLowPart::LOWEST>(preg8, preg7);
-        LoadAlign(vreg7, (__ubuf__ float*&)srcLocalInt + offset0);
-        Select(vreg8, vreg7, vreg1, preg8);
-        Muls(vreg9, vreg8, divValue, preg0);
-        StoreAlign<float, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ float*&)dstLocalInt + offset2, vreg9, preg0);
-    }
-}
-
 __simd_vf__ inline void CalculateDropoutVF(uint64_t srcLocalInt, uint64_t dstLocalInt, uint64_t maskLocalInt,
                                            float divValue, const uint32_t dataSize)
 {
@@ -64,7 +40,7 @@ __simd_vf__ inline void CalculateDropoutVF(uint64_t srcLocalInt, uint64_t dstLoc
     MaskReg preg2 = CreateMask<int8_t, MaskPattern::ALLF>();
     MaskReg preg3;
     MaskReg preg4;
-    constexpr uint32_t repeatElm = VECTOR_REG_WIDTH / sizeof(float);
+    uint32_t repeatElm = VECTOR_REG_WIDTH / sizeof(float);
     uint16_t repeatTimes = CeilDivision(dataSize, repeatElm);
 
     for (uint16_t i = 0; i < (uint16_t)(repeatTimes / UNROLL_FACTOR); ++i) {
@@ -84,7 +60,23 @@ __simd_vf__ inline void CalculateDropoutVF(uint64_t srcLocalInt, uint64_t dstLoc
                                                          preg0);
     }
 
-    ApplyDropoutTail<repeatElm>(srcLocalInt, dstLocalInt, maskLocalInt, divValue, vreg1, sreg, preg0, repeatTimes);
+    RegTensor<float> vreg7;
+    RegTensor<float> vreg8;
+    RegTensor<float> vreg9;
+    MaskReg preg7;
+    MaskReg preg8;
+    uint32_t offset0 = (repeatTimes / UNROLL_FACTOR) * 2 * repeatElm;
+    uint32_t offset2 = (repeatTimes / UNROLL_FACTOR) * 2 * repeatElm;
+    uint32_t selOffset = (repeatTimes / UNROLL_FACTOR) * 4;
+    for (uint16_t i = 0; i < (uint16_t)(repeatTimes % UNROLL_FACTOR); ++i) {
+        preg0 = UpdateMask<float>(sreg);
+        LoadAlign<uint32_t, Reg::MaskDist::DIST_US>(preg7, (__ubuf__ uint32_t*&)maskLocalInt + selOffset);
+        UnPack<AscendC::Reg::HighLowPart::LOWEST>(preg8, preg7);
+        LoadAlign(vreg7, (__ubuf__ float*&)srcLocalInt + offset0);
+        Select(vreg8, vreg7, vreg1, preg8);
+        Muls(vreg9, vreg8, divValue, preg0);
+        StoreAlign<float, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ float*&)dstLocalInt + offset2, vreg9, preg0);
+    }
 }
 
 template <typename T2, const uint32_t IS_DROP = 0, uint32_t srcN>

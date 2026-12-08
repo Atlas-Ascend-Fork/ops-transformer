@@ -69,137 +69,6 @@ public:
     uint64_t bSinkSize = 0;
     uint64_t s1SinkOuter = 0;
     uint64_t s2SinkOuter = 0;
-
-private:
-    __aicore__ inline void CopyPingSinkInput(LocalTensor<float>& input, uint64_t offset, uint64_t size,
-                                             DataCopyExtParams& copyParams, DataCopyPadExtParams<float>& copyPadParams)
-    {
-        copyParams.blockCount = 1;
-        copyParams.blockLen = size * sizeof(float);
-        copyParams.srcStride = 0;
-        copyParams.dstStride = 0;
-        copyParams.rsv = 0;
-        copyPadParams.isPad = ((size % 8) == 0) ? false : true;
-        copyPadParams.leftPadding = 0;
-        copyPadParams.rightPadding = 8 - (size % 8);
-        copyPadParams.paddingValue = 0.0;
-        DataCopyPad(input, dsinkWorkspace[offset], copyParams, copyPadParams);
-    }
-
-    __aicore__ inline void ReduceSinkTilePair(uint64_t pingIdx, uint64_t dsinkBaseOffset, uint64_t sinkReduceAxis,
-                                              uint64_t sinkPostTailNum, event_t eventIDVToSPing,
-                                              event_t eventIDVToSPong, float& dsinkAccu)
-    {
-        LocalTensor<float> vecInPing = inQueuePing.AllocTensor<float>();
-        uint64_t pongIdx = pingIdx + REGBASE_POST_BASE;
-        uint64_t pingSize = pongIdx < sinkReduceAxis ? REGBASE_POST_BASE : sinkPostTailNum;
-        DataCopyExtParams copyParams;
-        DataCopyPadExtParams<float> copyPadParams;
-        CopyPingSinkInput(vecInPing, dsinkBaseOffset + pingIdx, pingSize, copyParams, copyPadParams);
-        inQueuePing.EnQue(vecInPing);
-        inQueuePing.DeQue<float>();
-        LocalTensor<float> vecOutPing = outQueuePing.AllocTensor<float>();
-        ReduceSink<float>(vecOutPing, vecInPing, pingSize);
-        uint64_t pongSize = 0;
-        LocalTensor<float> vecInPong;
-        bool neeedPong = pongIdx < sinkReduceAxis;
-        if (neeedPong) {
-            vecInPong = inQueuePong.AllocTensor<float>();
-            pongSize = pongIdx + REGBASE_POST_BASE < sinkReduceAxis ? REGBASE_POST_BASE : sinkPostTailNum;
-            copyParams.blockLen = pongSize * sizeof(float);
-            copyPadParams.isPad = ((pongSize % 8) == 0) ? false : true;
-            copyPadParams.rightPadding = 8 - (pongSize % 8);
-            DataCopyPad(vecInPong, dsinkWorkspace[dsinkBaseOffset + pongIdx], copyParams, copyPadParams);
-        }
-        SetFlag<HardEvent::V_S>(eventIDVToSPing);
-        WaitFlag<HardEvent::V_S>(eventIDVToSPing);
-        dsinkAccu += vecOutPing.GetValue(0);
-        outQueuePing.EnQue(vecOutPing);
-        outQueuePing.DeQue<float>();
-        inQueuePing.FreeTensor(vecInPing);
-        outQueuePing.FreeTensor(vecOutPing);
-        LocalTensor<float> vecOutPong;
-        if (neeedPong) {
-            inQueuePong.EnQue(vecInPong);
-            inQueuePong.DeQue<float>();
-            vecOutPong = outQueuePong.AllocTensor<float>();
-            ReduceSink<float>(vecOutPong, vecInPong, pongSize);
-            SetFlag<HardEvent::V_S>(eventIDVToSPong);
-            WaitFlag<HardEvent::V_S>(eventIDVToSPong);
-            dsinkAccu += vecOutPong.GetValue(0);
-            outQueuePong.EnQue(vecOutPong);
-            outQueuePong.DeQue<float>();
-            inQueuePong.FreeTensor(vecInPong);
-            outQueuePong.FreeTensor(vecOutPong);
-        }
-    }
-
-    __aicore__ inline void StoreGradientTile(int qkvIdx, uint64_t index, uint64_t size, uint64_t seqSize,
-                                             uint64_t gradientOffset, LocalTensor<OUTDTYPE>& output)
-    {
-        if constexpr (IS_ROPE) {
-            if (qkvIdx == 2) {
-                DataCopy(dqkv[qkvIdx][index], output, size);
-            } else {
-                // 96 * (128 + 64)基本块
-                DataCopyParams dataCopyParams;
-                dataCopyParams.blockCount = seqSize;
-                // 128 * sizeof(OUTDTYPE) / 32B
-                dataCopyParams.blockLen = 4 * sizeof(OUTDTYPE);
-                // 64 * sizeof(OUTDTYPE) / 32B
-                dataCopyParams.srcStride = 2 * sizeof(OUTDTYPE);
-                DataCopy(dqkv[qkvIdx][gradientOffset], output, dataCopyParams);
-
-                dataCopyParams.blockLen = 2 * sizeof(OUTDTYPE);
-                dataCopyParams.srcStride = 4 * sizeof(OUTDTYPE);
-                DataCopy(dqkRope[qkvIdx][gradientOffset / 2], output[128], dataCopyParams);
-            }
-        } else {
-            DataCopy(dqkv[qkvIdx][index], output, (size + 15) >> 4 << 4);
-        }
-    }
-
-    __aicore__ inline void ProcessPongGradient(int qkvIdx, uint64_t pongIdx, uint64_t pongSize, uint64_t seqPongSize,
-                                               uint64_t dqPongGmOffset, uint64_t& dqPingGmOffset,
-                                               LocalTensor<float>& vecInPong)
-    {
-        LocalTensor<OUTDTYPE> vecOutPong;
-        vecOutPong = outQueuePong.AllocTensor<OUTDTYPE>();
-        inQueuePong.EnQue(vecInPong);
-        inQueuePong.DeQue<float>();
-        if (qkvIdx < 2) {
-            Muls(vecInPong, vecInPong, (float)tilingData->s1s2BNGS1S2BaseParams.scaleValue, pongSize);
-        }
-        Cast(vecOutPong, vecInPong, RoundMode::CAST_ROUND, pongSize);
-        outQueuePong.EnQue(vecOutPong);
-        outQueuePong.DeQue<OUTDTYPE>();
-        inQueuePong.FreeTensor(vecInPong);
-        StoreGradientTile(qkvIdx, pongIdx, pongSize, seqPongSize, dqPongGmOffset, vecOutPong);
-        if constexpr (IS_ROPE) {
-            dqPingGmOffset += VALUE_DIM * POST_S_BASE;
-        }
-        outQueuePong.FreeTensor(vecOutPong);
-    }
-
-    __aicore__ inline void GetGradientCoreRange(int qkvIdx, uint64_t& begin, uint64_t& end)
-    {
-        if (qkvIdx == 1) {
-            loop = tilingData->postTilingData.kPostBlockFactor;
-            inputTotalSize = tilingData->postTilingData.kPostBlockTotal;
-            qPostTailNum = tilingData->postTilingData.kPostTailNum;
-        } else if (qkvIdx == 2) {
-            loop = tilingData->postTilingData.vPostBlockFactor;
-            inputTotalSize = tilingData->postTilingData.vPostBlockTotal;
-            qPostTailNum = tilingData->postTilingData.vPostTailNum;
-        }
-        uint64_t blockCore = loop * REGBASE_POST_BASE;
-        begin = vBlockIdx * blockCore;
-        end = begin + blockCore;
-
-        if (end > inputTotalSize) {
-            end = inputTotalSize;
-        }
-    }
 };
 
 FAG_POST_FUNCTION_TEMPLATE
@@ -273,8 +142,57 @@ __aicore__ inline void FlashAttentionScoreGradS1S2BNGS1S2PostRegbase<FAG_POST_FU
         float dsinkAccu = 0.0;
         uint64_t dsinkBaseOffset = nIdx * bSinkSize * s1SinkOuter * s2SinkOuter;
         for (uint64_t pingIdx = 0; pingIdx < sinkReduceAxis; pingIdx = pingIdx + (REGBASE_POST_BASE << 1)) {
-            ReduceSinkTilePair(pingIdx, dsinkBaseOffset, sinkReduceAxis, sinkPostTailNum, eventIDVToSPing,
-                               eventIDVToSPong, dsinkAccu);
+            LocalTensor<float> vecInPing = inQueuePing.AllocTensor<float>();
+            uint64_t pongIdx = pingIdx + REGBASE_POST_BASE;
+            uint64_t pingSize = pongIdx < sinkReduceAxis ? REGBASE_POST_BASE : sinkPostTailNum;
+            DataCopyExtParams copyParams;
+            copyParams.blockCount = 1;
+            copyParams.blockLen = pingSize * sizeof(float);
+            copyParams.srcStride = 0;
+            copyParams.dstStride = 0;
+            copyParams.rsv = 0;
+            DataCopyPadExtParams<float> copyPadParams;
+            copyPadParams.isPad = ((pingSize % 8) == 0) ? false : true;
+            copyPadParams.leftPadding = 0;
+            copyPadParams.rightPadding = 8 - (pingSize % 8);
+            copyPadParams.paddingValue = 0.0;
+            DataCopyPad(vecInPing, dsinkWorkspace[dsinkBaseOffset + pingIdx], copyParams, copyPadParams);
+            inQueuePing.EnQue(vecInPing);
+            inQueuePing.DeQue<float>();
+            LocalTensor<float> vecOutPing = outQueuePing.AllocTensor<float>();
+            ReduceSink<float>(vecOutPing, vecInPing, pingSize);
+            uint64_t pongSize = 0;
+            LocalTensor<float> vecInPong;
+            bool neeedPong = pongIdx < sinkReduceAxis;
+            if (neeedPong) {
+                vecInPong = inQueuePong.AllocTensor<float>();
+                pongSize = pongIdx + REGBASE_POST_BASE < sinkReduceAxis ? REGBASE_POST_BASE : sinkPostTailNum;
+                copyParams.blockLen = pongSize * sizeof(float);
+                copyPadParams.isPad = ((pongSize % 8) == 0) ? false : true;
+                copyPadParams.rightPadding = 8 - (pongSize % 8);
+                DataCopyPad(vecInPong, dsinkWorkspace[dsinkBaseOffset + pongIdx], copyParams, copyPadParams);
+            }
+            SetFlag<HardEvent::V_S>(eventIDVToSPing);
+            WaitFlag<HardEvent::V_S>(eventIDVToSPing);
+            dsinkAccu += vecOutPing.GetValue(0);
+            outQueuePing.EnQue(vecOutPing);
+            outQueuePing.DeQue<float>();
+            inQueuePing.FreeTensor(vecInPing);
+            outQueuePing.FreeTensor(vecOutPing);
+            LocalTensor<float> vecOutPong;
+            if (neeedPong) {
+                inQueuePong.EnQue(vecInPong);
+                inQueuePong.DeQue<float>();
+                vecOutPong = outQueuePong.AllocTensor<float>();
+                ReduceSink<float>(vecOutPong, vecInPong, pongSize);
+                SetFlag<HardEvent::V_S>(eventIDVToSPong);
+                WaitFlag<HardEvent::V_S>(eventIDVToSPong);
+                dsinkAccu += vecOutPong.GetValue(0);
+                outQueuePong.EnQue(vecOutPong);
+                outQueuePong.DeQue<float>();
+                inQueuePong.FreeTensor(vecInPong);
+                outQueuePong.FreeTensor(vecOutPong);
+            }
         }
         dsinkAccu = -dsinkAccu;
         LocalTensor<float> dsinkResTensor = dsinkResBuf.Get<float>();
@@ -289,9 +207,22 @@ FAG_POST_FUNCTION_TEMPLATE
 __aicore__ inline void FlashAttentionScoreGradS1S2BNGS1S2PostRegbase<FAG_POST_FUNCTION_PARAMS_TEMPLATE>::ProcessDqkv()
 {
     for (int qkvIdx = 0; qkvIdx < 3; qkvIdx++) {
-        uint64_t begin;
-        uint64_t end;
-        GetGradientCoreRange(qkvIdx, begin, end);
+        if (qkvIdx == 1) {
+            loop = tilingData->postTilingData.kPostBlockFactor;
+            inputTotalSize = tilingData->postTilingData.kPostBlockTotal;
+            qPostTailNum = tilingData->postTilingData.kPostTailNum;
+        } else if (qkvIdx == 2) {
+            loop = tilingData->postTilingData.vPostBlockFactor;
+            inputTotalSize = tilingData->postTilingData.vPostBlockTotal;
+            qPostTailNum = tilingData->postTilingData.vPostTailNum;
+        }
+        uint64_t blockCore = loop * REGBASE_POST_BASE;
+        uint64_t begin = vBlockIdx * blockCore;
+        uint64_t end = begin + blockCore;
+
+        if (end > inputTotalSize) {
+            end = inputTotalSize;
+        }
 
         uint64_t dqPingGmOffset = vBlockIdx * loop * POST_S_BASE * VALUE_DIM;
         for (uint64_t pingIdx = begin; pingIdx < end; pingIdx = pingIdx + (REGBASE_POST_BASE << 1)) {
@@ -321,13 +252,62 @@ __aicore__ inline void FlashAttentionScoreGradS1S2BNGS1S2PostRegbase<FAG_POST_FU
             outQueuePing.EnQue(vecOutPing);
             outQueuePing.DeQue<OUTDTYPE>();
             inQueuePing.FreeTensor(vecInPing);
-            StoreGradientTile(qkvIdx, pingIdx, pingSize, seqPingSize, dqPingGmOffset, vecOutPing);
             if constexpr (IS_ROPE) {
-                dqPingGmOffset += VALUE_DIM * POST_S_BASE;
+                if (qkvIdx == 2) {
+                    DataCopy(dqkv[qkvIdx][pingIdx], vecOutPing, pingSize);
+                } else {
+                    // 96 * (128 + 64)基本块
+                    DataCopyParams dataCopyParams;
+                    dataCopyParams.blockCount = seqPingSize;
+                    // 128 * sizeof(OUTDTYPE) / 32B
+                    dataCopyParams.blockLen = 4 * sizeof(OUTDTYPE);
+                    // 64 * sizeof(OUTDTYPE) / 32B
+                    dataCopyParams.srcStride = 2 * sizeof(OUTDTYPE);
+                    DataCopy(dqkv[qkvIdx][dqPingGmOffset], vecOutPing, dataCopyParams);
+
+                    dataCopyParams.blockLen = 2 * sizeof(OUTDTYPE);
+                    dataCopyParams.srcStride = 4 * sizeof(OUTDTYPE);
+                    DataCopy(dqkRope[qkvIdx][dqPingGmOffset / 2], vecOutPing[128], dataCopyParams);
+                }
+                dqPingGmOffset = dqPingGmOffset + VALUE_DIM * POST_S_BASE;
+            } else {
+                DataCopy(dqkv[qkvIdx][pingIdx], vecOutPing, (pingSize + 15) >> 4 << 4);
             }
             outQueuePing.FreeTensor(vecOutPing);
+            LocalTensor<OUTDTYPE> vecOutPong;
             if (neeedPong) {
-                ProcessPongGradient(qkvIdx, pongIdx, pongSize, seqPongSize, dqPongGmOffset, dqPingGmOffset, vecInPong);
+                vecOutPong = outQueuePong.AllocTensor<OUTDTYPE>();
+                inQueuePong.EnQue(vecInPong);
+                inQueuePong.DeQue<float>();
+                if (qkvIdx < 2) {
+                    Muls(vecInPong, vecInPong, (float)tilingData->s1s2BNGS1S2BaseParams.scaleValue, pongSize);
+                }
+                Cast(vecOutPong, vecInPong, RoundMode::CAST_ROUND, pongSize);
+                outQueuePong.EnQue(vecOutPong);
+                outQueuePong.DeQue<OUTDTYPE>();
+                inQueuePong.FreeTensor(vecInPong);
+                if constexpr (IS_ROPE) {
+                    if (qkvIdx == 2) {
+                        DataCopy(dqkv[qkvIdx][pongIdx], vecOutPong, pongSize);
+                    } else {
+                        // 96 * (128 + 64)基本块
+                        DataCopyParams dataCopyParams;
+                        dataCopyParams.blockCount = seqPongSize;
+                        // 128 * sizeof(OUTDTYPE) / 32B
+                        dataCopyParams.blockLen = 4 * sizeof(OUTDTYPE);
+                        // 64 * sizeof(OUTDTYPE) / 32B
+                        dataCopyParams.srcStride = 2 * sizeof(OUTDTYPE);
+                        DataCopy(dqkv[qkvIdx][dqPongGmOffset], vecOutPong, dataCopyParams);
+
+                        dataCopyParams.blockLen = 2 * sizeof(OUTDTYPE);
+                        dataCopyParams.srcStride = 4 * sizeof(OUTDTYPE);
+                        DataCopy(dqkRope[qkvIdx][dqPongGmOffset / 2], vecOutPong[128], dataCopyParams);
+                    }
+                    dqPingGmOffset = dqPingGmOffset + VALUE_DIM * POST_S_BASE;
+                } else {
+                    DataCopy(dqkv[qkvIdx][pongIdx], vecOutPong, (pongSize + 15) >> 4 << 4);
+                }
+                outQueuePong.FreeTensor(vecOutPong);
             }
         }
 

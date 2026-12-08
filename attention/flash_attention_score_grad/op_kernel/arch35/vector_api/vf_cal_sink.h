@@ -30,38 +30,30 @@ param [in] pTensor input p LocalTensor
 param [in] dpTensor input dp LocalTensor
 */
 
-template <typename T>
-struct SinkChunkRegs {
-    RegTensor<T> p, dp, product, expValue, probability, reduced;
-};
-
-template <typename T>
-__simd_callee__ inline void AccumulateSinkChunk(SinkChunkRegs<T>& chunk, RegTensor<T>& result, __ubuf__ T* pData,
-                                                __ubuf__ T* dpData, RegTensor<T>& sink, RegTensor<T>& maximum,
-                                                RegTensor<T>& sum, MaskReg& fullMask, MaskReg& dataMask,
-                                                MaskReg& accumulatorMask)
-{
-    LoadAlign(chunk.p, pData);
-    LoadAlign(chunk.dp, dpData);
-    Mul(chunk.product, chunk.p, chunk.dp, dataMask);
-    ExpSub(chunk.expValue, sink, maximum, fullMask);
-    Div(chunk.probability, chunk.expValue, sum, fullMask);
-    Mul(chunk.product, chunk.product, chunk.probability, dataMask);
-    Reduce<Reg::ReduceType::SUM>(chunk.reduced, chunk.product, dataMask);
-    Add(result, result, chunk.reduced, accumulatorMask);
-}
-
 template <typename T, uint16_t srcN>
 __simd_vf__ inline void CalculateSinkVF(T sinkScale, uint64_t dstLocalInt, uint64_t pLocalInt, uint64_t dpLocalInt,
                                         uint64_t pLocalIntTail, uint64_t dpLocalIntTail, uint64_t maxLocalInt,
                                         uint64_t sumLocalInt, uint16_t srcM, uint16_t loopTimes, uint16_t fullExeSize,
                                         uint32_t realTailSize)
 {
-    SinkChunkRegs<T> full, tail;
+    RegTensor<T> vregSrc;
+    RegTensor<T> vregP;
+    RegTensor<T> vregDp;
+    RegTensor<T> vregPTail;
+    RegTensor<T> vregDpTail;
+
     RegTensor<T> vregMax;
     RegTensor<T> vregSum;
     RegTensor<T> vregSink;
 
+    RegTensor<T> vregMul;
+    RegTensor<T> vregSub;
+    RegTensor<T> vregDiv;
+    RegTensor<T> vregReduceSum;
+    RegTensor<T> vregMulTail;
+    RegTensor<T> vregSubTail;
+    RegTensor<T> vregDivTail;
+    RegTensor<T> vregReduceSumTail;
     RegTensor<T> vregRes;
     UnalignRegForStore uregRes;
 
@@ -77,14 +69,24 @@ __simd_vf__ inline void CalculateSinkVF(T sinkScale, uint64_t dstLocalInt, uint6
         LoadAlign<T, Reg::PostLiteral::POST_MODE_UPDATE, Reg::LoadDist::DIST_BRC_B32>(vregSum,
                                                                                       ((__ubuf__ T*&)sumLocalInt), 8);
         for (uint16_t n = 0; n < loopTimes; n++) {
-            const uint32_t offset = m * srcN + n * fullExeSize;
-            AccumulateSinkChunk(full, vregRes, (__ubuf__ T*)pLocalInt + offset, (__ubuf__ T*)dpLocalInt + offset,
-                                vregSink, vregMax, vregSum, pregFullExe, pregFullExe, pregAccu);
+            LoadAlign(vregP, ((__ubuf__ T*&)pLocalInt + m * srcN + n * fullExeSize));
+            LoadAlign(vregDp, ((__ubuf__ T*&)dpLocalInt + m * srcN + n * fullExeSize));
+            Mul(vregMul, vregP, vregDp, pregFullExe);
+            ExpSub(vregSub, vregSink, vregMax, pregFullExe);
+            Div(vregDiv, vregSub, vregSum, pregFullExe);
+            Mul(vregMul, vregMul, vregDiv, pregFullExe);
+            Reduce<Reg::ReduceType::SUM>(vregReduceSum, vregMul, pregFullExe);
+            Add(vregRes, vregRes, vregReduceSum, pregAccu);
         }
         // 尾块
-        AccumulateSinkChunk(tail, vregRes, (__ubuf__ T*)pLocalIntTail + m * srcN,
-                            (__ubuf__ T*)dpLocalIntTail + m * srcN, vregSink, vregMax, vregSum, pregFullExe,
-                            pregTailExe, pregAccu);
+        LoadAlign(vregPTail, ((__ubuf__ T*&)pLocalIntTail + m * srcN));
+        LoadAlign(vregDpTail, ((__ubuf__ T*&)dpLocalIntTail + m * srcN));
+        Mul(vregMulTail, vregPTail, vregDpTail, pregTailExe);
+        ExpSub(vregSubTail, vregSink, vregMax, pregFullExe);
+        Div(vregDivTail, vregSubTail, vregSum, pregFullExe);
+        Mul(vregMulTail, vregMulTail, vregDivTail, pregTailExe);
+        Reduce<Reg::ReduceType::SUM>(vregReduceSumTail, vregMulTail, pregTailExe);
+        Add(vregRes, vregRes, vregReduceSumTail, pregAccu);
     }
     StoreUnAlign<T>(((__ubuf__ T*&)dstLocalInt), vregRes, uregRes, 1);
     StoreUnAlignPost<T>(((__ubuf__ T*&)dstLocalInt), uregRes, 0);

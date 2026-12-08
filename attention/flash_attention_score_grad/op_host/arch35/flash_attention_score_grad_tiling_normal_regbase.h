@@ -66,56 +66,6 @@ public:
 protected:
     bool IsCapable() override;
     ge::graphStatus GetPlatformInfo() override;
-    void SetSwizzleAndOutputLayout();
-    void ResetGroupedSchedules(bool& isGqaBand, bool& isGqaCausal);
-    void SetBn2SparseCoreRanges(int64_t s1s2oCount, int64_t fusedOuter, int64_t blockFactor, int64_t blockOuter,
-                                int64_t (*parseInfo)[ARRAY_LENGTH]);
-    void SplitSparseLayoutBlocks();
-    void GetLayoutSparseConditions(bool& casualCondition, bool& bandCondition);
-    void SetDeterministicLayoutSchedule();
-    void SetDropMaskPreTiling(uint64_t inputBufferLen, uint64_t singleUBProcessNum, uint64_t maskSize,
-                              uint64_t singleCoreNum, uint64_t maskUsedCoreNum);
-    void SetSinkPreTiling(uint64_t maskUsedCoreNum);
-    void SetQkvPreBlocks(uint64_t maskUsedCoreNum);
-    void SetSinkPostTiling(uint64_t postUbBaseSize);
-    void AddSplitAxisWorkspace(size_t& workspaceSize, int64_t qSize, int64_t kSize, int64_t vSize);
-    void AddOptionalInputWorkspace(size_t& workspaceSize);
-    uint8_t GetDeterTemplateType() const;
-    void SetSparseCoreRanges(int64_t s1s2oCount, int64_t fusedOuter, int64_t blockFactor, int64_t blockOuter,
-                             int64_t (*parseInfo)[ARRAY_LENGTH]);
-    void CollectPrefixValidBlocks(std::vector<std::vector<std::pair<int64_t, int64_t>>>& s1ValidIdx,
-                                  uint64_t& totalValidBaseBlock);
-    void SaveShapeAndInputTiling();
-    void SaveSplitCoreTiling();
-    void SaveDeterministicAndTndTiling();
-    uint64_t SetSfmgCoreTiling(uint32_t valueDAlign, uint64_t normalAxisSize, int32_t inputSize,
-                               uint64_t singleLoopNBurstNum, uint32_t availUbSize, uint32_t sfmgDyBufferLen,
-                               uint32_t sfmgYBufferLen, uint32_t sfmgOutputBufferLen);
-    int32_t GetL2InputSize();
-    bool CheckMaskL2Footprint(uint64_t usedl2CacheSize, bool isExceed);
-    ge::graphStatus InitSwizzledTndDeterData();
-    ge::graphStatus InitDeterData();
-    ge::graphStatus InitSwizzledTndData();
-    ge::graphStatus InitTndData();
-    ge::graphStatus InitFixedLengthData();
-    struct LayoutShapes;
-    ge::graphStatus ReadSbhShapes(LayoutShapes& shapes);
-    ge::graphStatus ReadBshShapes(LayoutShapes& shapes);
-    ge::graphStatus ReadBnsdShapes(LayoutShapes& shapes);
-    ge::graphStatus ReadBsndShapes(LayoutShapes& shapes);
-    ge::graphStatus ReadTndSequenceLengths(const int64_t* qValue, const int64_t* kvValue, size_t seqQShapeSize);
-    ge::graphStatus CheckTndShapeAxes(const LayoutShapes& shapes);
-    ge::graphStatus ReadTndShapes(LayoutShapes& shapes);
-    ge::graphStatus ReadLayoutShapes(const char* inputLayout, LayoutShapes& shapes);
-    ge::graphStatus CheckRopeDimensions(const LayoutShapes& shapes);
-    ge::graphStatus CheckOptionalLayoutShapes(const gert::Shape* queryRopeShape, bool hasQueryRope,
-                                              const gert::Shape* keyRopeShape, bool hasKeyRope,
-                                              const gert::StorageShape* dy, const gert::Shape* dyShape,
-                                              const gert::StorageShape* attentionIn,
-                                              const gert::Shape* attentionInShape);
-    void SetNzOutputLayout();
-    bool SupportsTndSwizzleTemplate(bool deterTndSwizzleSupported, bool isLongSeqTndSwizzle, bool isShortSeqTndSwizzle);
-    bool IsTndCausalLayout();
     ge::graphStatus GetShapeAttrsInfo() override;
     ge::graphStatus DoOpTiling() override;
     ge::graphStatus DoLibApiTiling() override;

@@ -40,146 +40,7 @@ public:
                                             int64_t taskId);
     __aicore__ inline void ComputeDqkvBn2(FagRunInfo& prevRunInfo, bool& needSyncDkMM, int64_t taskId);
     __aicore__ inline void ProcessBn2gs1s2LastVec(FagRunInfo& prevRunInfo, bool& needSyncDkMM);
-
-private:
-    __aicore__ inline void ProcessLastDropoutGrad(FagRunInfo& prevRunInfo, bool& needSyncDkMM,
-                                                  LocalTensor<CALC_TYPE>& mm1ResTensor,
-                                                  LocalTensor<CALC_TYPE>& mm2ResTensor);
-    __aicore__ inline void ProcessLastAttentionGrad(FagRunInfo& prevRunInfo, bool& needSyncDkMM,
-                                                    LocalTensor<CALC_TYPE>& mm1ResTensor,
-                                                    LocalTensor<CALC_TYPE>& mm2ResTensor);
-    __aicore__ inline void PrepareBn2SoftmaxGrad(FagRunInfo& prevRunInfo, bool& needSyncDkMM, int64_t taskId,
-                                                 LocalTensor<CALC_TYPE>& mm1ResTensor,
-                                                 LocalTensor<CALC_TYPE>& mm2ResTensor);
-    __aicore__ inline void WriteBn2Dq(FagRunInfo& prevRunInfo, LocalTensor<CALC_TYPE>& mm1ResTensor,
-                                      MutexBuffer<BufferType::L1, SyncType::NO_SYNC>& dSL1Buffer);
-    __aicore__ inline void WriteBn2Dk(FagRunInfo& prevRunInfo, LocalTensor<CALC_TYPE>& mm2ResTensor,
-                                      MutexBuffer<BufferType::L1, SyncType::NO_SYNC>& dSL1Buffer);
-    __aicore__ inline void WriteMultiBlockDqkv(FagRunInfo& prevRunInfo, bool& needSyncDkMM,
-                                               MutexBuffer<BufferType::L1, SyncType::NO_SYNC>& dSL1Buffer,
-                                               MutexBuffer<BufferType::L1, SyncType::NO_SYNC>& pL1Buffer);
-    __aicore__ inline void ComputePreviousGradients(FagRunInfo& runInfo, int64_t taskId, bool& needSyncDkMM,
-                                                    bool& needSyncDkDvFixUb);
-    __aicore__ inline void PrepareNextMatmuls(int64_t taskId, FagRunInfo& runInfo, bool needSyncDkMM,
-                                              bool& needSyncDkDvFixUb);
 };
-
-template <typename CubeBlockType, typename VecBlockType>
-__aicore__ inline void FlashAttentionScoreGradKernel<CubeBlockType, VecBlockType>::ProcessLastDropoutGrad(
-    FagRunInfo& prevRunInfo, bool& needSyncDkMM, LocalTensor<CALC_TYPE>& mm1ResTensor,
-    LocalTensor<CALC_TYPE>& mm2ResTensor)
-{
-    if ASCEND_IS_AIV {
-        if (needSyncDkMM) {
-            CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SYNC_C4_TO_V3_FLAG);
-        }
-    }
-    MutexBuffer<BufferType::L1, SyncType::NO_SYNC> dSL1Buffer = this->dSL1Buf.Get();
-    MutexBuffer<BufferType::L1, SyncType::NO_SYNC> pL1Buffer = this->pL1Buf.Get();
-    this->vecBlock.ProcessVec3(dSL1Buffer, mm1ResTensor, mm2ResTensor, this->constInfo,
-                               prevRunInfo); // v3: dropout + cast + nd2nz
-    if (unlikely(this->constInfo.isSink)) {
-        this->vecBlock.ProcessVecSink(mm1ResTensor, mm2ResTensor, this->constInfo, prevRunInfo);
-    }
-    if ASCEND_IS_AIV {
-        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE3>(SYNC_V3_TO_C3_FLAG); // dqk must wait ds copy completely
-    } else {
-        // wait ds in ub copy to l1
-        CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(SYNC_V3_TO_C3_FLAG);
-        CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_V3_TO_C3_FLAG);
-    }
-    // compute dq
-    this->cubeBlock.template IterateMmDsK<CALC_TYPE, BaseClass::IS_DQ_WRITE_UB>(this->dqWorkSpaceGm, dSL1Buffer,
-                                                                                this->constInfo,
-                                                                                prevRunInfo); // c3
-    // compute dk
-    this->cubeBlock.template IterateMmDsQ<CALC_TYPE, BaseClass::IS_DK_WRITE_UB>(this->dkWorkSpaceGm, dSL1Buffer,
-                                                                                this->constInfo,
-                                                                                prevRunInfo); // c4
-    if ASCEND_IS_AIV {
-        if (needSyncDkMM) {
-            CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SYNC_C5_TO_V4_FLAG);
-        }
-    } else {
-        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C4_TO_V3_FLAG);
-        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C4_TO_V3_FLAG);
-    }
-    this->vecBlock.ProcessVec4(pL1Buffer, mm2ResTensor, this->constInfo, prevRunInfo); // v4: cast + nd2nz
-    if ASCEND_IS_AIV {
-        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE3>(SYNC_V4_TO_C5_FLAG); // dv must wait ds copy completely
-    } else {
-        // wait p in ub copy to l1
-        CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(SYNC_V4_TO_C5_FLAG);
-        CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_V4_TO_C5_FLAG);
-    }
-
-    // compute dv
-    this->cubeBlock.template IterateMmPDy<CALC_TYPE, BaseClass::IS_DV_WRITE_UB>(this->dvWorkSpaceGm, pL1Buffer,
-                                                                                this->constInfo, prevRunInfo); // c5
-    if ASCEND_IS_AIC {
-        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C5_TO_V4_FLAG);
-        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C5_TO_V4_FLAG);
-    }
-    needSyncDkMM = true;
-}
-
-template <typename CubeBlockType, typename VecBlockType>
-__aicore__ inline void FlashAttentionScoreGradKernel<CubeBlockType, VecBlockType>::ProcessLastAttentionGrad(
-    FagRunInfo& prevRunInfo, bool& needSyncDkMM, LocalTensor<CALC_TYPE>& mm1ResTensor,
-    LocalTensor<CALC_TYPE>& mm2ResTensor)
-{
-    if (unlikely(this->constInfo.isSink)) {
-        this->vecBlock.ProcessVecSink(mm1ResTensor, mm2ResTensor, this->constInfo, prevRunInfo);
-    }
-    if ASCEND_IS_AIV {
-        if (needSyncDkMM) {
-            CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SYNC_C5_TO_V4_FLAG);
-        }
-    }
-    MutexBuffer<BufferType::L1, SyncType::NO_SYNC> dSL1Buffer = this->dSL1Buf.Get();
-    MutexBuffer<BufferType::L1, SyncType::NO_SYNC> pL1Buffer = this->pL1Buf.Get();
-    this->vecBlock.ProcessVec4(pL1Buffer, mm2ResTensor, this->constInfo, prevRunInfo); // v4: cast + nd2nz
-
-    if ASCEND_IS_AIV {
-        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE3>(SYNC_V4_TO_C5_FLAG); // dv must wait ds copy completely
-        if (needSyncDkMM) {
-            CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SYNC_C4_TO_V3_FLAG);
-        }
-    }
-    this->vecBlock.ProcessVec3(dSL1Buffer, mm1ResTensor, mm2ResTensor, this->constInfo,
-                               prevRunInfo); // v3: dropout + cast + nd2nz
-
-    if ASCEND_IS_AIV {
-        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE3>(SYNC_V3_TO_C3_FLAG); // dqk must wait ds copy completely
-    } else {
-        // wait p in ub copy to l1
-        CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(SYNC_V4_TO_C5_FLAG);
-        CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_V4_TO_C5_FLAG);
-    }
-    // compute dv
-    this->cubeBlock.template IterateMmPDy<CALC_TYPE, BaseClass::IS_DV_WRITE_UB>(this->dvWorkSpaceGm, pL1Buffer,
-                                                                                this->constInfo, prevRunInfo); // c5
-    if ASCEND_IS_AIC {
-        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C5_TO_V4_FLAG);
-        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C5_TO_V4_FLAG);
-        // wait ds in ub copy to l1
-        CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(SYNC_V3_TO_C3_FLAG);
-        CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_V3_TO_C3_FLAG);
-    }
-    // compute dq
-    this->cubeBlock.template IterateMmDsK<CALC_TYPE, BaseClass::IS_DQ_WRITE_UB>(this->dqWorkSpaceGm, dSL1Buffer,
-                                                                                this->constInfo,
-                                                                                prevRunInfo); // c3
-    // compute dk
-    this->cubeBlock.template IterateMmDsQ<CALC_TYPE, BaseClass::IS_DK_WRITE_UB>(this->dkWorkSpaceGm, dSL1Buffer,
-                                                                                this->constInfo,
-                                                                                prevRunInfo); // c4
-    if ASCEND_IS_AIC {
-        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C4_TO_V3_FLAG);
-        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C4_TO_V3_FLAG);
-    }
-    needSyncDkMM = true;
-}
 
 template <typename CubeBlockType, typename VecBlockType>
 __aicore__ inline void FlashAttentionScoreGradKernel<CubeBlockType, VecBlockType>::ProcessBn2gs1s2LastVec(
@@ -190,9 +51,110 @@ __aicore__ inline void FlashAttentionScoreGradKernel<CubeBlockType, VecBlockType
     LocalTensor<CALC_TYPE> mm2ResTensor =
         this->mm2ResBuf[prevRunInfo.commonRunInfo.taskIdMod2].template Get<CALC_TYPE>();
     if constexpr (IS_DROP) {
-        ProcessLastDropoutGrad(prevRunInfo, needSyncDkMM, mm1ResTensor, mm2ResTensor);
+        if ASCEND_IS_AIV {
+            if (needSyncDkMM) {
+                CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SYNC_C4_TO_V3_FLAG);
+            }
+        }
+        MutexBuffer<BufferType::L1, SyncType::NO_SYNC> dSL1Buffer = this->dSL1Buf.Get();
+        MutexBuffer<BufferType::L1, SyncType::NO_SYNC> pL1Buffer = this->pL1Buf.Get();
+        this->vecBlock.ProcessVec3(dSL1Buffer, mm1ResTensor, mm2ResTensor, this->constInfo,
+                                   prevRunInfo); // v3: dropout + cast + nd2nz
+        if (unlikely(this->constInfo.isSink)) {
+            this->vecBlock.ProcessVecSink(mm1ResTensor, mm2ResTensor, this->constInfo, prevRunInfo);
+        }
+        if ASCEND_IS_AIV {
+            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE3>(SYNC_V3_TO_C3_FLAG); // dqk must wait ds copy completely
+        } else {
+            // wait ds in ub copy to l1
+            CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(SYNC_V3_TO_C3_FLAG);
+            CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_V3_TO_C3_FLAG);
+        }
+        // compute dq
+        this->cubeBlock.template IterateMmDsK<CALC_TYPE, BaseClass::IS_DQ_WRITE_UB>(this->dqWorkSpaceGm, dSL1Buffer,
+                                                                                    this->constInfo,
+                                                                                    prevRunInfo); // c3
+        // compute dk
+        this->cubeBlock.template IterateMmDsQ<CALC_TYPE, BaseClass::IS_DK_WRITE_UB>(this->dkWorkSpaceGm, dSL1Buffer,
+                                                                                    this->constInfo,
+                                                                                    prevRunInfo); // c4
+        if ASCEND_IS_AIV {
+            if (needSyncDkMM) {
+                CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SYNC_C5_TO_V4_FLAG);
+            }
+        } else {
+            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C4_TO_V3_FLAG);
+            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C4_TO_V3_FLAG);
+        }
+        this->vecBlock.ProcessVec4(pL1Buffer, mm2ResTensor, this->constInfo, prevRunInfo); // v4: cast + nd2nz
+        if ASCEND_IS_AIV {
+            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE3>(SYNC_V4_TO_C5_FLAG); // dv must wait ds copy completely
+        } else {
+            // wait p in ub copy to l1
+            CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(SYNC_V4_TO_C5_FLAG);
+            CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_V4_TO_C5_FLAG);
+        }
+
+        // compute dv
+        this->cubeBlock.template IterateMmPDy<CALC_TYPE, BaseClass::IS_DV_WRITE_UB>(this->dvWorkSpaceGm, pL1Buffer,
+                                                                                    this->constInfo, prevRunInfo); // c5
+        if ASCEND_IS_AIC {
+            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C5_TO_V4_FLAG);
+            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C5_TO_V4_FLAG);
+        }
+        needSyncDkMM = true;
     } else {
-        ProcessLastAttentionGrad(prevRunInfo, needSyncDkMM, mm1ResTensor, mm2ResTensor);
+        if (unlikely(this->constInfo.isSink)) {
+            this->vecBlock.ProcessVecSink(mm1ResTensor, mm2ResTensor, this->constInfo, prevRunInfo);
+        }
+        if ASCEND_IS_AIV {
+            if (needSyncDkMM) {
+                CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SYNC_C5_TO_V4_FLAG);
+            }
+        }
+        MutexBuffer<BufferType::L1, SyncType::NO_SYNC> dSL1Buffer = this->dSL1Buf.Get();
+        MutexBuffer<BufferType::L1, SyncType::NO_SYNC> pL1Buffer = this->pL1Buf.Get();
+        this->vecBlock.ProcessVec4(pL1Buffer, mm2ResTensor, this->constInfo, prevRunInfo); // v4: cast + nd2nz
+
+        if ASCEND_IS_AIV {
+            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE3>(SYNC_V4_TO_C5_FLAG); // dv must wait ds copy completely
+            if (needSyncDkMM) {
+                CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SYNC_C4_TO_V3_FLAG);
+            }
+        }
+        this->vecBlock.ProcessVec3(dSL1Buffer, mm1ResTensor, mm2ResTensor, this->constInfo,
+                                   prevRunInfo); // v3: dropout + cast + nd2nz
+
+        if ASCEND_IS_AIV {
+            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE3>(SYNC_V3_TO_C3_FLAG); // dqk must wait ds copy completely
+        } else {
+            // wait p in ub copy to l1
+            CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(SYNC_V4_TO_C5_FLAG);
+            CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_V4_TO_C5_FLAG);
+        }
+        // compute dv
+        this->cubeBlock.template IterateMmPDy<CALC_TYPE, BaseClass::IS_DV_WRITE_UB>(this->dvWorkSpaceGm, pL1Buffer,
+                                                                                    this->constInfo, prevRunInfo); // c5
+        if ASCEND_IS_AIC {
+            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C5_TO_V4_FLAG);
+            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C5_TO_V4_FLAG);
+            // wait ds in ub copy to l1
+            CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(SYNC_V3_TO_C3_FLAG);
+            CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_V3_TO_C3_FLAG);
+        }
+        // compute dq
+        this->cubeBlock.template IterateMmDsK<CALC_TYPE, BaseClass::IS_DQ_WRITE_UB>(this->dqWorkSpaceGm, dSL1Buffer,
+                                                                                    this->constInfo,
+                                                                                    prevRunInfo); // c3
+        // compute dk
+        this->cubeBlock.template IterateMmDsQ<CALC_TYPE, BaseClass::IS_DK_WRITE_UB>(this->dkWorkSpaceGm, dSL1Buffer,
+                                                                                    this->constInfo,
+                                                                                    prevRunInfo); // c4
+        if ASCEND_IS_AIC {
+            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C4_TO_V3_FLAG);
+            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C4_TO_V3_FLAG);
+        }
+        needSyncDkMM = true;
     }
 }
 
@@ -347,10 +309,13 @@ __aicore__ inline void FlashAttentionScoreGradKernel<CubeBlockType, VecBlockType
 }
 
 template <typename CubeBlockType, typename VecBlockType>
-__aicore__ inline void FlashAttentionScoreGradKernel<CubeBlockType, VecBlockType>::PrepareBn2SoftmaxGrad(
-    FagRunInfo& prevRunInfo, bool& needSyncDkMM, int64_t taskId, LocalTensor<CALC_TYPE>& mm1ResTensor,
-    LocalTensor<CALC_TYPE>& mm2ResTensor)
+__aicore__ inline void FlashAttentionScoreGradKernel<CubeBlockType, VecBlockType>::ComputeDqkvBn2(
+    FagRunInfo& prevRunInfo, bool& needSyncDkMM, int64_t taskId)
 {
+    LocalTensor<CALC_TYPE> mm1ResTensor =
+        this->mm1ResBuf[prevRunInfo.commonRunInfo.taskIdMod2].template Get<CALC_TYPE>();
+    LocalTensor<CALC_TYPE> mm2ResTensor =
+        this->mm2ResBuf[prevRunInfo.commonRunInfo.taskIdMod2].template Get<CALC_TYPE>();
     // wait mm2 result
     if ASCEND_IS_AIV {
         CrossCoreWaitFlag<SYNC_MODE, PIPE_V>(SYNC_C2_TO_V2_FLAG[(taskId + 1) & 1]);
@@ -368,155 +333,6 @@ __aicore__ inline void FlashAttentionScoreGradKernel<CubeBlockType, VecBlockType
             CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SYNC_C4_TO_V3_FLAG);
         }
     }
-}
-
-template <typename CubeBlockType, typename VecBlockType>
-__aicore__ inline void FlashAttentionScoreGradKernel<CubeBlockType, VecBlockType>::WriteBn2Dq(
-    FagRunInfo& prevRunInfo, LocalTensor<CALC_TYPE>& mm1ResTensor,
-    MutexBuffer<BufferType::L1, SyncType::NO_SYNC>& dSL1Buffer)
-{
-    // compute dq
-    if constexpr (BaseClass::IS_DQ_WRITE_UB) {
-        mm1ResTensor = this->mm1ResBuf[prevRunInfo.commonRunInfo.taskIdMod2].template Get<CALC_TYPE>();
-        this->cubeBlock.template IterateMmDsK<CALC_TYPE, BaseClass::IS_DQ_WRITE_UB>(mm1ResTensor, dSL1Buffer,
-                                                                                    this->constInfo,
-                                                                                    prevRunInfo); // c3
-        if ASCEND_IS_AIC {
-            CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C3_TO_V5_FLAG);
-            CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C3_TO_V5_FLAG);
-        } else {
-            CrossCoreWaitFlag<SYNC_MODE, PIPE_V>(SYNC_C3_TO_V5_FLAG);
-        }
-        this->vecBlock.template ProcessMulsAndCast<CALC_TYPE, BaseClass::IS_DQ_WRITE_UB, DQ_IDX>(
-            mm1ResTensor, this->constInfo, prevRunInfo); // v5: dq muls + cast
-    } else {
-        this->cubeBlock.template IterateMmDsK<CALC_TYPE, BaseClass::IS_DQ_WRITE_UB>(this->dqWorkSpaceGm, dSL1Buffer,
-                                                                                    this->constInfo,
-                                                                                    prevRunInfo); // c3
-        if ASCEND_IS_AIC {
-            CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C3_TO_V5_FLAG);
-            CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C3_TO_V5_FLAG);
-        } else {
-            CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE2>(SYNC_C3_TO_V5_FLAG);
-        }
-        this->vecBlock.template ProcessMulsAndCast<CALC_TYPE, BaseClass::IS_DQ_WRITE_UB, DQ_IDX>(
-            this->dqWorkSpaceGm, this->constInfo, prevRunInfo); // v5: dq muls + cast
-    }
-}
-
-template <typename CubeBlockType, typename VecBlockType>
-__aicore__ inline void FlashAttentionScoreGradKernel<CubeBlockType, VecBlockType>::WriteBn2Dk(
-    FagRunInfo& prevRunInfo, LocalTensor<CALC_TYPE>& mm2ResTensor,
-    MutexBuffer<BufferType::L1, SyncType::NO_SYNC>& dSL1Buffer)
-{
-    // compute dk
-    if constexpr (BaseClass::IS_DK_WRITE_UB) {
-        mm2ResTensor = this->mm2ResBuf[prevRunInfo.commonRunInfo.taskIdMod2].template Get<CALC_TYPE>();
-        this->cubeBlock.template IterateMmDsQ<CALC_TYPE, BaseClass::IS_DK_WRITE_UB>(mm2ResTensor, dSL1Buffer,
-                                                                                    this->constInfo,
-                                                                                    prevRunInfo); // c4
-        if ASCEND_IS_AIC {
-            CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C4_TO_V6_FLAG);
-            CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C4_TO_V6_FLAG);
-        } else {
-            CrossCoreWaitFlag<SYNC_MODE, PIPE_V>(SYNC_C4_TO_V6_FLAG);
-        }
-        this->vecBlock.template ProcessMulsAndCast<CALC_TYPE, BaseClass::IS_DK_WRITE_UB, DK_IDX>(
-            mm2ResTensor, this->constInfo, prevRunInfo); // v6: dk muls + cast
-        if ASCEND_IS_AIC {
-            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C4_TO_V3_FLAG);
-            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C4_TO_V3_FLAG);
-        }
-        if ASCEND_IS_AIV {
-            CrossCoreSetFlag<SYNC_MODE, PIPE_V>(SYNC_DETER_FIX_FLAG);
-        }
-    } else {
-        this->cubeBlock.template IterateMmDsQ<CALC_TYPE, BaseClass::IS_DK_WRITE_UB>(this->dkWorkSpaceGm, dSL1Buffer,
-                                                                                    this->constInfo,
-                                                                                    prevRunInfo); // c4
-        if ASCEND_IS_AIC {
-            CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C4_TO_V6_FLAG);
-            CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C4_TO_V6_FLAG);
-        } else {
-            CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE2>(SYNC_C4_TO_V6_FLAG);
-        }
-        this->vecBlock.template ProcessMulsAndCast<CALC_TYPE, BaseClass::IS_DK_WRITE_UB, DK_IDX>(
-            this->dkWorkSpaceGm, this->constInfo, prevRunInfo); // v6: dk muls + cast
-        if ASCEND_IS_AIC {
-            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C4_TO_V3_FLAG);
-            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C4_TO_V3_FLAG);
-        }
-    }
-}
-
-template <typename CubeBlockType, typename VecBlockType>
-__aicore__ inline void FlashAttentionScoreGradKernel<CubeBlockType, VecBlockType>::WriteMultiBlockDqkv(
-    FagRunInfo& prevRunInfo, bool& needSyncDkMM, MutexBuffer<BufferType::L1, SyncType::NO_SYNC>& dSL1Buffer,
-    MutexBuffer<BufferType::L1, SyncType::NO_SYNC>& pL1Buffer)
-{
-    // compute dq
-    this->cubeBlock.template IterateMmDsK<CALC_TYPE, BaseClass::IS_DQ_WRITE_UB>(this->dqWorkSpaceGm, dSL1Buffer,
-                                                                                this->constInfo,
-                                                                                prevRunInfo); // c3
-    if (prevRunInfo.isLastS1Outer) {
-        if ASCEND_IS_AIC {
-            CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C3_TO_V5_FLAG);
-            CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C3_TO_V5_FLAG);
-        } else {
-            CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE2>(SYNC_C3_TO_V5_FLAG);
-        }
-        this->vecBlock.template ProcessMulsAndCast<CALC_TYPE, BaseClass::IS_DQ_WRITE_UB, DQ_IDX>(
-            this->dqWorkSpaceGm, this->constInfo, prevRunInfo); // v5: dq muls + cast
-    }
-
-    // compute dk
-    this->cubeBlock.template IterateMmDsQ<CALC_TYPE, BaseClass::IS_DK_WRITE_UB>(this->dkWorkSpaceGm, dSL1Buffer,
-                                                                                this->constInfo,
-                                                                                prevRunInfo); // c4
-    if (!prevRunInfo.isNextS2IdxNoChange) {
-        if ASCEND_IS_AIC {
-            CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C4_TO_V6_FLAG);
-            CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C4_TO_V6_FLAG);
-        } else {
-            CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE2>(SYNC_C4_TO_V6_FLAG);
-        }
-        this->vecBlock.template ProcessMulsAndCast<CALC_TYPE, BaseClass::IS_DK_WRITE_UB, DK_IDX>(
-            this->dkWorkSpaceGm, this->constInfo, prevRunInfo); // v6: dk muls + cast
-    }
-    if ASCEND_IS_AIC {
-        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C4_TO_V3_FLAG);
-        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C4_TO_V3_FLAG);
-    }
-
-    // compute dv
-    this->cubeBlock.template IterateMmPDy<CALC_TYPE, BaseClass::IS_DV_WRITE_UB>(this->dvWorkSpaceGm, pL1Buffer,
-                                                                                this->constInfo, prevRunInfo); // c5
-    if (!prevRunInfo.isNextS2IdxNoChange) {
-        if ASCEND_IS_AIC {
-            CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C3_TO_V5_FLAG);
-            CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C3_TO_V5_FLAG);
-        } else {
-            CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE2>(SYNC_C3_TO_V5_FLAG);
-        }
-        this->vecBlock.template ProcessMulsAndCast<CALC_TYPE, BaseClass::IS_DV_WRITE_UB, DV_IDX>(
-            this->dvWorkSpaceGm, this->constInfo, prevRunInfo); // v6: dv muls + cast
-    }
-    if ASCEND_IS_AIC {
-        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C5_TO_V4_FLAG);
-        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C5_TO_V4_FLAG);
-    }
-    needSyncDkMM = true;
-}
-
-template <typename CubeBlockType, typename VecBlockType>
-__aicore__ inline void FlashAttentionScoreGradKernel<CubeBlockType, VecBlockType>::ComputeDqkvBn2(
-    FagRunInfo& prevRunInfo, bool& needSyncDkMM, int64_t taskId)
-{
-    LocalTensor<CALC_TYPE> mm1ResTensor =
-        this->mm1ResBuf[prevRunInfo.commonRunInfo.taskIdMod2].template Get<CALC_TYPE>();
-    LocalTensor<CALC_TYPE> mm2ResTensor =
-        this->mm2ResBuf[prevRunInfo.commonRunInfo.taskIdMod2].template Get<CALC_TYPE>();
-    PrepareBn2SoftmaxGrad(prevRunInfo, needSyncDkMM, taskId, mm1ResTensor, mm2ResTensor);
     MutexBuffer<BufferType::L1, SyncType::NO_SYNC> dSL1Buffer = this->dSL1Buf.Get();
     MutexBuffer<BufferType::L1, SyncType::NO_SYNC> pL1Buffer = this->pL1Buf.Get();
     this->vecBlock.ProcessVec3(dSL1Buffer, mm1ResTensor, mm2ResTensor, this->constInfo,
@@ -545,8 +361,71 @@ __aicore__ inline void FlashAttentionScoreGradKernel<CubeBlockType, VecBlockType
     }
 
     if constexpr (SPLIT_AXIS == BN2 && !IS_BN2_MULTIBLK) {
-        WriteBn2Dq(prevRunInfo, mm1ResTensor, dSL1Buffer);
-        WriteBn2Dk(prevRunInfo, mm2ResTensor, dSL1Buffer);
+        // compute dq
+        if constexpr (BaseClass::IS_DQ_WRITE_UB) {
+            mm1ResTensor = this->mm1ResBuf[prevRunInfo.commonRunInfo.taskIdMod2].template Get<CALC_TYPE>();
+            this->cubeBlock.template IterateMmDsK<CALC_TYPE, BaseClass::IS_DQ_WRITE_UB>(mm1ResTensor, dSL1Buffer,
+                                                                                        this->constInfo,
+                                                                                        prevRunInfo); // c3
+            if ASCEND_IS_AIC {
+                CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C3_TO_V5_FLAG);
+                CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C3_TO_V5_FLAG);
+            } else {
+                CrossCoreWaitFlag<SYNC_MODE, PIPE_V>(SYNC_C3_TO_V5_FLAG);
+            }
+            this->vecBlock.template ProcessMulsAndCast<CALC_TYPE, BaseClass::IS_DQ_WRITE_UB, DQ_IDX>(
+                mm1ResTensor, this->constInfo, prevRunInfo); // v5: dq muls + cast
+        } else {
+            this->cubeBlock.template IterateMmDsK<CALC_TYPE, BaseClass::IS_DQ_WRITE_UB>(this->dqWorkSpaceGm, dSL1Buffer,
+                                                                                        this->constInfo,
+                                                                                        prevRunInfo); // c3
+            if ASCEND_IS_AIC {
+                CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C3_TO_V5_FLAG);
+                CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C3_TO_V5_FLAG);
+            } else {
+                CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE2>(SYNC_C3_TO_V5_FLAG);
+            }
+            this->vecBlock.template ProcessMulsAndCast<CALC_TYPE, BaseClass::IS_DQ_WRITE_UB, DQ_IDX>(
+                this->dqWorkSpaceGm, this->constInfo, prevRunInfo); // v5: dq muls + cast
+        }
+        // compute dk
+        if constexpr (BaseClass::IS_DK_WRITE_UB) {
+            mm2ResTensor = this->mm2ResBuf[prevRunInfo.commonRunInfo.taskIdMod2].template Get<CALC_TYPE>();
+            this->cubeBlock.template IterateMmDsQ<CALC_TYPE, BaseClass::IS_DK_WRITE_UB>(mm2ResTensor, dSL1Buffer,
+                                                                                        this->constInfo,
+                                                                                        prevRunInfo); // c4
+            if ASCEND_IS_AIC {
+                CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C4_TO_V6_FLAG);
+                CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C4_TO_V6_FLAG);
+            } else {
+                CrossCoreWaitFlag<SYNC_MODE, PIPE_V>(SYNC_C4_TO_V6_FLAG);
+            }
+            this->vecBlock.template ProcessMulsAndCast<CALC_TYPE, BaseClass::IS_DK_WRITE_UB, DK_IDX>(
+                mm2ResTensor, this->constInfo, prevRunInfo); // v6: dk muls + cast
+            if ASCEND_IS_AIC {
+                CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C4_TO_V3_FLAG);
+                CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C4_TO_V3_FLAG);
+            }
+            if ASCEND_IS_AIV {
+                CrossCoreSetFlag<SYNC_MODE, PIPE_V>(SYNC_DETER_FIX_FLAG);
+            }
+        } else {
+            this->cubeBlock.template IterateMmDsQ<CALC_TYPE, BaseClass::IS_DK_WRITE_UB>(this->dkWorkSpaceGm, dSL1Buffer,
+                                                                                        this->constInfo,
+                                                                                        prevRunInfo); // c4
+            if ASCEND_IS_AIC {
+                CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C4_TO_V6_FLAG);
+                CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C4_TO_V6_FLAG);
+            } else {
+                CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE2>(SYNC_C4_TO_V6_FLAG);
+            }
+            this->vecBlock.template ProcessMulsAndCast<CALC_TYPE, BaseClass::IS_DK_WRITE_UB, DK_IDX>(
+                this->dkWorkSpaceGm, this->constInfo, prevRunInfo); // v6: dk muls + cast
+            if ASCEND_IS_AIC {
+                CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C4_TO_V3_FLAG);
+                CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C4_TO_V3_FLAG);
+            }
+        }
         // compute dv
         this->cubeBlock.template IterateMmPDy<OUTDTYPE, BaseClass::IS_DV_WRITE_UB>(this->dvGm, pL1Buffer,
                                                                                    this->constInfo, prevRunInfo); // c5
@@ -556,61 +435,59 @@ __aicore__ inline void FlashAttentionScoreGradKernel<CubeBlockType, VecBlockType
         }
         needSyncDkMM = true;
     } else if constexpr (IS_BN2_MULTIBLK) {
-        WriteMultiBlockDqkv(prevRunInfo, needSyncDkMM, dSL1Buffer, pL1Buffer);
-    }
-}
-
-template <typename CubeBlockType, typename VecBlockType>
-__aicore__ inline void FlashAttentionScoreGradKernel<CubeBlockType, VecBlockType>::ComputePreviousGradients(
-    FagRunInfo& prevRunInfo, int64_t taskId, bool& needSyncDkMM, bool& needSyncDkDvFixUb)
-{
-    if constexpr (SPLIT_AXIS == BN2GS1S2) {
-        ComputeDqkvBn2gs1s2(prevRunInfo, needSyncDkMM, taskId);
-    } else if constexpr (SPLIT_AXIS == BN2S2) {
-        ComputeDqkvBn2s2(prevRunInfo, needSyncDkMM, needSyncDkDvFixUb, taskId);
-    } else {
-        ComputeDqkvBn2(prevRunInfo, needSyncDkMM, taskId);
-    }
-}
-
-template <typename CubeBlockType, typename VecBlockType>
-__aicore__ inline void FlashAttentionScoreGradKernel<CubeBlockType, VecBlockType>::PrepareNextMatmuls(
-    int64_t taskId, FagRunInfo& runInfo, bool needSyncDkMM, bool& needSyncDkDvFixUb)
-{
-    if constexpr (SPLIT_AXIS == BN2 && BaseClass::IS_DK_WRITE_UB) {
-        if ASCEND_IS_AIC {
-            if (needSyncDkMM) {
-                CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(SYNC_DETER_FIX_FLAG);
-                CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_DETER_FIX_FLAG);
+        // compute dq
+        this->cubeBlock.template IterateMmDsK<CALC_TYPE, BaseClass::IS_DQ_WRITE_UB>(this->dqWorkSpaceGm, dSL1Buffer,
+                                                                                    this->constInfo,
+                                                                                    prevRunInfo); // c3
+        if (prevRunInfo.isLastS1Outer) {
+            if ASCEND_IS_AIC {
+                CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C3_TO_V5_FLAG);
+                CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C3_TO_V5_FLAG);
+            } else {
+                CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE2>(SYNC_C3_TO_V5_FLAG);
             }
+            this->vecBlock.template ProcessMulsAndCast<CALC_TYPE, BaseClass::IS_DQ_WRITE_UB, DQ_IDX>(
+                this->dqWorkSpaceGm, this->constInfo, prevRunInfo); // v5: dq muls + cast
         }
-    }
-    if constexpr (SPLIT_AXIS == BN2S2 && BaseClass::IS_DK_WRITE_UB) {
-        if ASCEND_IS_AIC {
-            if (needSyncDkDvFixUb) {
-                CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(SYNC_DETER_FIX_FLAG);
-                CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_DETER_FIX_FLAG);
+
+        // compute dk
+        this->cubeBlock.template IterateMmDsQ<CALC_TYPE, BaseClass::IS_DK_WRITE_UB>(this->dkWorkSpaceGm, dSL1Buffer,
+                                                                                    this->constInfo,
+                                                                                    prevRunInfo); // c4
+        if (!prevRunInfo.isNextS2IdxNoChange) {
+            if ASCEND_IS_AIC {
+                CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C4_TO_V6_FLAG);
+                CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C4_TO_V6_FLAG);
+            } else {
+                CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE2>(SYNC_C4_TO_V6_FLAG);
             }
+            this->vecBlock.template ProcessMulsAndCast<CALC_TYPE, BaseClass::IS_DK_WRITE_UB, DK_IDX>(
+                this->dkWorkSpaceGm, this->constInfo, prevRunInfo); // v6: dk muls + cast
         }
-        needSyncDkDvFixUb = false; // BN2S2存在l0c累加，不一定每一次mm345的结果都需要搬到mm1，mm2resbuf上
-    }
+        if ASCEND_IS_AIC {
+            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C4_TO_V3_FLAG);
+            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C4_TO_V3_FLAG);
+        }
 
-    LocalTensor<CALC_TYPE> mm2ResTensor = this->mm2ResBuf[runInfo.commonRunInfo.taskIdMod2].template Get<CALC_TYPE>();
-    this->cubeBlock.IterateMmQK(mm2ResTensor, this->constInfo, runInfo, this->preloadArgs);
-    if ASCEND_IS_AIC {
-        CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C2_TO_V2_FLAG[taskId & 1]);
-        CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C2_TO_V2_FLAG[taskId & 1]);
+        // compute dv
+        this->cubeBlock.template IterateMmPDy<CALC_TYPE, BaseClass::IS_DV_WRITE_UB>(this->dvWorkSpaceGm, pL1Buffer,
+                                                                                    this->constInfo, prevRunInfo); // c5
+        if (!prevRunInfo.isNextS2IdxNoChange) {
+            if ASCEND_IS_AIC {
+                CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C3_TO_V5_FLAG);
+                CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C3_TO_V5_FLAG);
+            } else {
+                CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE2>(SYNC_C3_TO_V5_FLAG);
+            }
+            this->vecBlock.template ProcessMulsAndCast<CALC_TYPE, BaseClass::IS_DV_WRITE_UB, DV_IDX>(
+                this->dvWorkSpaceGm, this->constInfo, prevRunInfo); // v6: dv muls + cast
+        }
+        if ASCEND_IS_AIC {
+            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C5_TO_V4_FLAG);
+            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(16 + SYNC_C5_TO_V4_FLAG);
+        }
+        needSyncDkMM = true;
     }
-
-    LocalTensor<CALC_TYPE> mm1ResTensor = this->mm1ResBuf[runInfo.commonRunInfo.taskIdMod2].template Get<CALC_TYPE>();
-    this->cubeBlock.IterateMmDyV(mm1ResTensor, this->constInfo, runInfo, this->preloadArgs);
-    if ASCEND_IS_AIC {
-        CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C1_TO_V2_FLAG[taskId & 1]);
-        CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C1_TO_V2_FLAG[taskId & 1]);
-    }
-
-    this->vecBlock.CopyMaxSum(this->constInfo, runInfo,
-                              taskId); // copy in max and sum double buffer
 }
 
 template <typename CubeBlockType, typename VecBlockType>
@@ -653,10 +530,52 @@ __aicore__ inline void FlashAttentionScoreGradKernel<CubeBlockType, VecBlockType
                 } else {
                     blockInnerIdx++;
                 }
-                PrepareNextMatmuls(taskId, runInfos[taskId & 1], needSyncDkMM, needSyncDkDvFixUb);
+
+                if constexpr (SPLIT_AXIS == BN2 && BaseClass::IS_DK_WRITE_UB) {
+                    if ASCEND_IS_AIC {
+                        if (needSyncDkMM) {
+                            CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(SYNC_DETER_FIX_FLAG);
+                            CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_DETER_FIX_FLAG);
+                        }
+                    }
+                }
+                if constexpr (SPLIT_AXIS == BN2S2 && BaseClass::IS_DK_WRITE_UB) {
+                    if ASCEND_IS_AIC {
+                        if (needSyncDkDvFixUb) {
+                            CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(SYNC_DETER_FIX_FLAG);
+                            CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_DETER_FIX_FLAG);
+                        }
+                    }
+                    needSyncDkDvFixUb = false; // BN2S2存在l0c累加，不一定每一次mm345的结果都需要搬到mm1，mm2resbuf上
+                }
+
+                LocalTensor<CALC_TYPE> mm2ResTensor =
+                    this->mm2ResBuf[runInfos[taskId & 1].commonRunInfo.taskIdMod2].template Get<CALC_TYPE>();
+                this->cubeBlock.IterateMmQK(mm2ResTensor, this->constInfo, runInfos[taskId & 1], this->preloadArgs);
+                if ASCEND_IS_AIC {
+                    CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C2_TO_V2_FLAG[taskId & 1]);
+                    CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C2_TO_V2_FLAG[taskId & 1]);
+                }
+
+                LocalTensor<CALC_TYPE> mm1ResTensor =
+                    this->mm1ResBuf[runInfos[taskId & 1].commonRunInfo.taskIdMod2].template Get<CALC_TYPE>();
+                this->cubeBlock.IterateMmDyV(mm1ResTensor, this->constInfo, runInfos[taskId & 1], this->preloadArgs);
+                if ASCEND_IS_AIC {
+                    CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C1_TO_V2_FLAG[taskId & 1]);
+                    CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(16 + SYNC_C1_TO_V2_FLAG[taskId & 1]);
+                }
+
+                this->vecBlock.CopyMaxSum(this->constInfo, runInfos[taskId & 1],
+                                          taskId); // copy in max and sum double buffer
             }
             if (taskId > 0) {
-                ComputePreviousGradients(prevRunInfo, taskId, needSyncDkMM, needSyncDkDvFixUb);
+                if constexpr (SPLIT_AXIS == BN2GS1S2) {
+                    ComputeDqkvBn2gs1s2(prevRunInfo, needSyncDkMM, taskId);
+                } else if constexpr (SPLIT_AXIS == BN2S2) {
+                    ComputeDqkvBn2s2(prevRunInfo, needSyncDkMM, needSyncDkDvFixUb, taskId);
+                } else {
+                    ComputeDqkvBn2(prevRunInfo, needSyncDkMM, taskId);
+                }
             }
             if (blockInnerIdx == -1) {
                 break;
@@ -835,7 +754,6 @@ __aicore__ inline void FlashAttentionScoreGradKernel<CubeBlockType, VecBlockType
         blockInnerIdx = nextValidBlockInnerIdx;
     }
 }
-
 } // namespace FagBaseApi
 
-#endif // FLASH_ATTENTION_SCORE_GRAD_KERNEL_H
+#endif

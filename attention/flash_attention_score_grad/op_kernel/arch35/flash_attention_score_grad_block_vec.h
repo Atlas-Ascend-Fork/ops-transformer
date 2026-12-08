@@ -196,53 +196,6 @@ public:
         dkGmLimitOffset;
     typename std::conditional<IS_DETER_OLD(DETER_SPARSE_TYPE) && IS_FP32_INPUT, uint64_t, std::nullptr_t>::type
         dvGmLimitOffset;
-
-private:
-    template <uint8_t resultIndex>
-    __aicore__ inline uint16_t AvailableGradientRows(FagConstInfo& constInfo, uint64_t baseAddress, int64_t offset,
-                                                     DataCopyExtParams& params);
-    template <bool loadOffsets>
-    __aicore__ inline void ReduceDqTiles(FagConstInfo& constInfo, uint32_t dqSrcOfs,
-                                         LocalTensor<int64_t>& deterOffsetTensor);
-    template <uint8_t MM_IDX, typename Output>
-    __aicore__ inline LocalTensor<Output> CastGradientTile(GlobalTensor<CALC_TYPE>& input, uint64_t offset,
-                                                           TQue<QuePosition::VECIN, 1>& inQue,
-                                                           TQue<QuePosition::VECOUT, 1>& outQue, const float& scale,
-                                                           uint32_t count);
-    __aicore__ inline void InitDeterGlobalBuffers(GM_ADDR dq, GM_ADDR dk, GM_ADDR dv, GM_ADDR workspace);
-    __aicore__ inline void ApplyScoreDropout(LocalTensor<CALC_TYPE>& mm1ResTensor, FagConstInfo& constInfo,
-                                             FagRunInfo& runInfo);
-    __aicore__ inline void ComputeScoreGradient(LocalTensor<CALC_TYPE>& mm1ResTensor,
-                                                LocalTensor<CALC_TYPE>& mm2ResTensor, FagConstInfo& constInfo,
-                                                FagRunInfo& runInfo, LocalTensor<CALC_TYPE>& softmaxGradResTensor);
-    template <uint8_t MM_IDX>
-    __aicore__ inline void InitRopeOutput(FagConstInfo& constInfo, FagRunInfo& runInfo, uint32_t& dSize,
-                                          uint64_t firsthalfSRealSize, uint64_t& dqkvGmOffset, uint64_t& ropeGmOffset,
-                                          GlobalTensor<OUTDTYPE>& dqkRopeGmTensor, int64_t& ropeDstStride);
-    __aicore__ inline void InitGradientStride(FagConstInfo& constInfo, uint32_t dSize, uint64_t firsthalfSRealSize,
-                                              DataCopyExtParams& intriParamsOut, uint64_t& dqkvGmOffset);
-    template <uint8_t MM_IDX>
-    __aicore__ inline void StoreCastGradient(FagConstInfo& constInfo, uint32_t dSize, uint32_t curLoopSize,
-                                             DataCopyExtParams& intriParamsOut, uint64_t dqkvGmOffset,
-                                             const uint64_t& ropeGmOffset, GlobalTensor<OUTDTYPE>& dqkRopeGmTensor,
-                                             const int64_t& ropeDstStride, GlobalTensor<OUTDTYPE>& dqkvGmTensor,
-                                             LocalTensor<OUTDTYPE>& dqkvCastTensor);
-    __aicore__ inline void AdvanceGradientOffsets(FagConstInfo& constInfo, uint32_t dSize, uint32_t loopSize,
-                                                  uint64_t& dqkvGmOffset, uint64_t& ropeGmOffset);
-    __aicore__ inline void WriteDeterDqRows(FagConstInfo& constInfo, DataCopyExtParams& dataCopyPadParams,
-                                            uint8_t eachLoopStart, uint8_t eachLoopEnd,
-                                            LocalTensor<CALC_TYPE>& dqDeterBuf);
-    __aicore__ inline void LoadDeterDkvBatch(LocalTensor<CALC_TYPE>& dkDeterBuf, LocalTensor<CALC_TYPE>& dvDeterBuf,
-                                             FagConstInfo& constInfo, uint32_t& dkSrcOfs, uint32_t& dvSrcOfs,
-                                             DataCopyParams& dataCopyParams, uint8_t eachLoopBlockCount,
-                                             uint8_t loopTimes, uint8_t loopIdx);
-    __aicore__ inline void WriteDeterDkvRows(LocalTensor<CALC_TYPE>& dkDeterBuf, LocalTensor<CALC_TYPE>& dvDeterBuf,
-                                             FagConstInfo& constInfo, DataCopyExtParams& dataCopyPadParams,
-                                             DataCopyExtParams& dataCopyDvPadParams, uint8_t eachLoopStart,
-                                             uint8_t eachLoopEnd);
-    template <uint8_t MM_IDX>
-    __aicore__ inline void GetGradientHalfRows(FagRunInfo& runInfo, uint64_t& halfSRealSize,
-                                               uint64_t& firsthalfSRealSize);
 };
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -292,30 +245,6 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::SetVecBlockParams(TPipe* pipe
 }
 
 TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::InitDeterGlobalBuffers(GM_ADDR dq, GM_ADDR dk, GM_ADDR dv,
-                                                                          GM_ADDR workspace)
-{
-    if constexpr (IS_DETER_OLD(DETER_SPARSE_TYPE)) {
-        deterGm.SetGlobalBuffer((__gm__ float*)workspace +
-                                tilingData->baseDeterParam.deterGmOffset / sizeof(CALC_TYPE));
-        deterOffsetGm.SetGlobalBuffer((__gm__ int64_t*)workspace +
-                                      tilingData->baseDeterParam.deterWorkSpaceOffset / sizeof(int64_t));
-        if constexpr (!IS_FP32_INPUT) {
-            dqWorkSpaceGm.SetGlobalBuffer((__gm__ float*)workspace +
-                                          tilingData->postTilingData.dqWorkSpaceOffset / sizeof(float));
-            dkWorkSpaceGm.SetGlobalBuffer((__gm__ float*)workspace +
-                                          tilingData->postTilingData.dkWorkSpaceOffset / sizeof(float));
-            dvWorkSpaceGm.SetGlobalBuffer((__gm__ float*)workspace +
-                                          tilingData->postTilingData.dvWorkSpaceOffset / sizeof(float));
-        } else {
-            dqWorkSpaceGm.SetGlobalBuffer((__gm__ float*)dq);
-            dkWorkSpaceGm.SetGlobalBuffer((__gm__ float*)dk);
-            dvWorkSpaceGm.SetGlobalBuffer((__gm__ float*)dv);
-        }
-    }
-}
-
-TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::InitGlobalBuffer(
     GM_ADDR value, GM_ADDR dy, GM_ADDR y, GM_ADDR pseShift, GM_ADDR dropMask, GM_ADDR attenMask, GM_ADDR softmaxMax,
     GM_ADDR softmaxSum, GM_ADDR deqScaleQ, GM_ADDR deqScaleK, GM_ADDR deqScaleV, GM_ADDR deqScaleDy, GM_ADDR dq,
@@ -354,7 +283,24 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::InitGlobalBuffer(
         dsinkWorkSpaceGm.SetGlobalBuffer((__gm__ float*)workspace +
                                          tilingData->postTilingData.dsinkWorkSpaceOffset / sizeof(float));
     }
-    InitDeterGlobalBuffers(dq, dk, dv, workspace);
+    if constexpr (IS_DETER_OLD(DETER_SPARSE_TYPE)) {
+        deterGm.SetGlobalBuffer((__gm__ float*)workspace +
+                                tilingData->baseDeterParam.deterGmOffset / sizeof(CALC_TYPE));
+        deterOffsetGm.SetGlobalBuffer((__gm__ int64_t*)workspace +
+                                      tilingData->baseDeterParam.deterWorkSpaceOffset / sizeof(int64_t));
+        if constexpr (!IS_FP32_INPUT) {
+            dqWorkSpaceGm.SetGlobalBuffer((__gm__ float*)workspace +
+                                          tilingData->postTilingData.dqWorkSpaceOffset / sizeof(float));
+            dkWorkSpaceGm.SetGlobalBuffer((__gm__ float*)workspace +
+                                          tilingData->postTilingData.dkWorkSpaceOffset / sizeof(float));
+            dvWorkSpaceGm.SetGlobalBuffer((__gm__ float*)workspace +
+                                          tilingData->postTilingData.dvWorkSpaceOffset / sizeof(float));
+        } else {
+            dqWorkSpaceGm.SetGlobalBuffer((__gm__ float*)dq);
+            dkWorkSpaceGm.SetGlobalBuffer((__gm__ float*)dk);
+            dvWorkSpaceGm.SetGlobalBuffer((__gm__ float*)dv);
+        }
+    }
 }
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -633,9 +579,14 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::CopyUBToL1Vec3(
 }
 
 TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ApplyScoreDropout(LocalTensor<CALC_TYPE>& mm1ResTensor,
-                                                                     FagConstInfo& constInfo, FagRunInfo& runInfo)
+__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ProcessVec3(
+    MutexBuffer<BufferType::L1, SyncType::NO_SYNC>& dstBuffer, LocalTensor<CALC_TYPE>& mm1ResTensor,
+    LocalTensor<CALC_TYPE>& mm2ResTensor, FagConstInfo& constInfo, FagRunInfo& runInfo, bool isDqNeedDeter)
 {
+    ///////////////////////////////////////////////////////////////
+    // VF3: sub + mul
+    // VF4: dq dk cast + nd2nz
+    ///////////////////////////////////////////////////////////////
     if (dropInfoPtr.dropMaskOuter) {
         if (dropInfoPtr.boolMode) {
             CopyInDropOuter<IS_DROP>(dropMaskBuf, attenMaskOrYInQue, dropMaskWorkspaceGm, runInfo.commonRunInfo,
@@ -656,14 +607,17 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ApplyScoreDropout(LocalTensor
     if (unlikely(constInfo.isSink && IS_DROP)) {
         CopyDpToTmpBuf(mm1ResTensor);
     }
-}
 
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ComputeScoreGradient(LocalTensor<CALC_TYPE>& mm1ResTensor,
-                                                                        LocalTensor<CALC_TYPE>& mm2ResTensor,
-                                                                        FagConstInfo& constInfo, FagRunInfo& runInfo,
-                                                                        LocalTensor<CALC_TYPE>& softmaxGradResTensor)
-{
+    LocalTensor<CALC_TYPE> softmaxGradResTensor;
+    if (unlikely(constInfo.enablePreSfmg)) {
+        softmaxGradResTensor = maxSumQue[runInfo.commonRunInfo.taskIdMod2]
+                                   .template AllocTensor<CALC_TYPE>()[VECTOR_BASEM * MAX_SUM_REDUCE_AXIS_SIZE /
+                                                                      sizeof(CALC_TYPE) * NUM_TWO];
+    } else {
+        softmaxGradResTensor = softmaxGradResBuf.Get<CALC_TYPE>();
+    }
+
+    LocalTensor<INPUT_TYPE> vecOutBuffer = dSOutQue.AllocTensor<INPUT_TYPE>();
     if (runInfo.commonRunInfo.s2RealSize > static_cast<uint32_t>(S2TemplateType::Aligned64)) {
         ComputeDs<static_cast<uint16_t>(S2TemplateType::Aligned128), false>(mm1ResTensor, softmaxGradResTensor,
                                                                             mm2ResTensor, constInfo, runInfo);
@@ -681,30 +635,6 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ComputeScoreGradient(LocalTen
                                                                                mm2ResTensor, constInfo, runInfo);
         }
     }
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ProcessVec3(
-    MutexBuffer<BufferType::L1, SyncType::NO_SYNC>& dstBuffer, LocalTensor<CALC_TYPE>& mm1ResTensor,
-    LocalTensor<CALC_TYPE>& mm2ResTensor, FagConstInfo& constInfo, FagRunInfo& runInfo, bool isDqNeedDeter)
-{
-    ///////////////////////////////////////////////////////////////
-    // VF3: sub + mul
-    // VF4: dq dk cast + nd2nz
-    ///////////////////////////////////////////////////////////////
-    ApplyScoreDropout(mm1ResTensor, constInfo, runInfo);
-
-    LocalTensor<CALC_TYPE> softmaxGradResTensor;
-    if (unlikely(constInfo.enablePreSfmg)) {
-        softmaxGradResTensor = maxSumQue[runInfo.commonRunInfo.taskIdMod2]
-                                   .template AllocTensor<CALC_TYPE>()[VECTOR_BASEM * MAX_SUM_REDUCE_AXIS_SIZE /
-                                                                      sizeof(CALC_TYPE) * NUM_TWO];
-    } else {
-        softmaxGradResTensor = softmaxGradResBuf.Get<CALC_TYPE>();
-    }
-
-    LocalTensor<INPUT_TYPE> vecOutBuffer = dSOutQue.AllocTensor<INPUT_TYPE>();
-    ComputeScoreGradient(mm1ResTensor, mm2ResTensor, constInfo, runInfo, softmaxGradResTensor);
 
     if (unlikely(constInfo.enablePreSfmg)) {
         maxSumQue[runInfo.commonRunInfo.taskIdMod2].FreeTensor(softmaxGradResTensor);
@@ -836,36 +766,48 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::DqkvMulsAndCastFromUB(FagCons
 }
 
 TEMPLATES_DEF_NO_DEFAULT
-template <uint8_t MM_IDX, typename Output>
-__aicore__ inline LocalTensor<Output> FAGBlockVec<TEMPLATE_ARGS>::CastGradientTile(GlobalTensor<CALC_TYPE>& input,
-                                                                                   uint64_t offset,
-                                                                                   TQue<QuePosition::VECIN, 1>& inQue,
-                                                                                   TQue<QuePosition::VECOUT, 1>& outQue,
-                                                                                   const float& scale, uint32_t count)
-{
-    LocalTensor<CALC_TYPE> tile = inQue.AllocTensor<CALC_TYPE>();
-    DataCopy(tile, input[offset], count);
-    inQue.EnQue(tile);
-    inQue.DeQue();
-    if constexpr (MM_IDX != DV_IDX) {
-        Muls(tile, tile, scale, count);
-    }
-    LocalTensor<Output> result = outQue.template AllocTensor<Output>();
-    Cast(result, tile, RoundMode::CAST_ROUND, count);
-    inQue.FreeTensor(tile);
-    outQue.EnQue(result);
-    outQue.template DeQue<Output>();
-    return result;
-}
-
-TEMPLATES_DEF_NO_DEFAULT
 template <uint8_t MM_IDX>
-__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::InitRopeOutput(FagConstInfo& constInfo, FagRunInfo& runInfo,
-                                                                  uint32_t& dSize, uint64_t firsthalfSRealSize,
-                                                                  uint64_t& dqkvGmOffset, uint64_t& ropeGmOffset,
-                                                                  GlobalTensor<OUTDTYPE>& dqkRopeGmTensor,
-                                                                  int64_t& ropeDstStride)
+__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::DqkvMulsAndCastFromGM(FagConstInfo& constInfo, FagRunInfo& runInfo,
+                                                                         GlobalTensor<CALC_TYPE>& inputTensor,
+                                                                         TQue<QuePosition::VECIN, 1>& inQue,
+                                                                         TQue<QuePosition::VECOUT, 1>& outQue)
 {
+    ////////////////////////////////////////////////////////////////////////////////////////////////////////
+    uint32_t dSize;
+    if constexpr (MM_IDX == DV_IDX && IS_D_NO_EQUAL) {
+        dSize = constInfo.commonConstInfo.dSizeV;
+    } else {
+        dSize = constInfo.commonConstInfo.dSize;
+    }
+    uint32_t curDAlign = AlignTo16(dSize);
+    uint64_t halfSRealSize = 0;
+    uint64_t firsthalfSRealSize = 0;
+    if constexpr (SPLIT_AXIS == BN2) {
+        halfSRealSize = (MM_IDX == DQ_IDX) ? runInfo.commonRunInfo.halfS1RealSize : runInfo.halfS2RealSize;
+        firsthalfSRealSize =
+            (MM_IDX == DQ_IDX) ? runInfo.commonRunInfo.firstHalfS1RealSize : runInfo.firstHalfS2RealSize;
+    } else {
+        halfSRealSize = runInfo.halfS2RealSize;
+        firsthalfSRealSize = runInfo.firstHalfS2RealSize;
+    }
+
+    uint32_t maxLoopSize = VECTOR_BASEM * VECTOR_BASEN / curDAlign;
+    uint32_t loopNum = Ceil<uint32_t>(halfSRealSize, maxLoopSize);
+    if (loopNum == 0) {
+        return;
+    }
+
+    uint32_t loopSize = Ceil<uint32_t>(halfSRealSize, loopNum);
+    uint32_t tailLoopSize = halfSRealSize - (loopNum - 1) * loopSize;
+    uint32_t curLoopSize = loopSize;
+    DataCopyExtParams intriParamsOut;
+    intriParamsOut.srcStride = 0;
+    uint64_t dqkvGmOffset =
+        (MM_IDX == DQ_IDX) ? runInfo.commonRunInfo.queryOffset :
+                             (MM_IDX == DK_IDX ? runInfo.commonRunInfo.keyOffset : runInfo.commonRunInfo.valueOffset);
+    uint64_t ropeGmOffset;
+    GlobalTensor<OUTDTYPE> dqkRopeGmTensor;
+    int64_t ropeDstStride;
     if constexpr (IS_ROPE) {
         dSize = constInfo.commonConstInfo.dSizeV;
         dqkvGmOffset = (MM_IDX == DQ_IDX) ?
@@ -890,14 +832,7 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::InitRopeOutput(FagConstInfo& 
             }
         }
     }
-}
 
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::InitGradientStride(FagConstInfo& constInfo, uint32_t dSize,
-                                                                      uint64_t firsthalfSRealSize,
-                                                                      DataCopyExtParams& intriParamsOut,
-                                                                      uint64_t& dqkvGmOffset)
-{
     if constexpr (IS_TND) {
         intriParamsOut.dstStride = (constInfo.commonConstInfo.n2G - 1) * dSize * sizeof(OUTDTYPE);
         dqkvGmOffset += vSubBlockIdx * firsthalfSRealSize * dSize * constInfo.commonConstInfo.n2G;
@@ -913,134 +848,6 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::InitGradientStride(FagConstIn
             dqkvGmOffset += vSubBlockIdx * firsthalfSRealSize * constInfo.commonConstInfo.n2G * dSize;
         }
     }
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-template <uint8_t MM_IDX>
-__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::StoreCastGradient(
-    FagConstInfo& constInfo, uint32_t dSize, uint32_t curLoopSize, DataCopyExtParams& intriParamsOut,
-    uint64_t dqkvGmOffset, const uint64_t& ropeGmOffset, GlobalTensor<OUTDTYPE>& dqkRopeGmTensor,
-    const int64_t& ropeDstStride, GlobalTensor<OUTDTYPE>& dqkvGmTensor, LocalTensor<OUTDTYPE>& dqkvCastTensor)
-{
-    if constexpr (IS_ROPE) {
-        intriParamsOut.blockCount = curLoopSize;
-        if (MM_IDX != DV_IDX) {
-            uint16_t dBlockLen = NUM_FOUR * sizeof(OUTDTYPE);
-            uint16_t dRopeBlockLen = NUM_TWO * sizeof(OUTDTYPE);
-            intriParamsOut.blockLen = constInfo.commonConstInfo.dSizeV * sizeof(OUTDTYPE);
-            intriParamsOut.srcStride = dRopeBlockLen;
-            DataCopyPad(dqkvGmTensor[dqkvGmOffset], dqkvCastTensor, intriParamsOut);
-            DataCopyExtParams ropeParamsOut;
-            ropeParamsOut.blockCount = curLoopSize;
-            ropeParamsOut.blockLen = constInfo.dRopeSize * sizeof(OUTDTYPE);
-            ropeParamsOut.srcStride = dBlockLen;
-            ropeParamsOut.dstStride = ropeDstStride;
-            DataCopyPad(dqkRopeGmTensor[ropeGmOffset], dqkvCastTensor[dSize], ropeParamsOut);
-        } else {
-            // 128 * sizeof(OUTDTYPE) / 32B
-            intriParamsOut.blockLen = constInfo.commonConstInfo.dSizeV * sizeof(OUTDTYPE);
-            intriParamsOut.srcStride = 0;
-            DataCopyPad(dqkvGmTensor[dqkvGmOffset], dqkvCastTensor, intriParamsOut);
-        }
-    } else {
-        intriParamsOut.blockCount = curLoopSize;
-        intriParamsOut.blockLen = dSize * sizeof(OUTDTYPE);
-        DataCopyPad(dqkvGmTensor[dqkvGmOffset], dqkvCastTensor, intriParamsOut);
-    }
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::AdvanceGradientOffsets(FagConstInfo& constInfo, uint32_t dSize,
-                                                                          uint32_t loopSize, uint64_t& dqkvGmOffset,
-                                                                          uint64_t& ropeGmOffset)
-{
-    if constexpr (IS_TND) {
-        dqkvGmOffset += loopSize * dSize * constInfo.commonConstInfo.n2G;
-    } else {
-        if (constInfo.commonConstInfo.layoutType == BNGSD) {
-            dqkvGmOffset += loopSize * dSize;
-        } else if (constInfo.commonConstInfo.layoutType == SBNGD) {
-            dqkvGmOffset += loopSize * constInfo.commonConstInfo.n2G * constInfo.bSize * dSize;
-        } else if (constInfo.commonConstInfo.layoutType == BSNGD) {
-            dqkvGmOffset += loopSize * constInfo.commonConstInfo.n2G * dSize;
-        }
-    }
-
-    if constexpr (IS_ROPE) {
-        if constexpr (IS_TND) {
-            ropeGmOffset += loopSize * constInfo.commonConstInfo.n2GDr; // use g axis because of bn2 limit: nq = nkv
-        } else {
-            if (constInfo.commonConstInfo.layoutType == BNGSD) {
-                ropeGmOffset += loopSize * constInfo.dRopeSize;
-            } else if (constInfo.commonConstInfo.layoutType == SBNGD) {
-                ropeGmOffset += loopSize * constInfo.commonConstInfo.bN2GDr;
-            } else if (constInfo.commonConstInfo.layoutType == BSNGD) {
-                ropeGmOffset += loopSize * constInfo.commonConstInfo.n2GDr;
-            }
-        }
-    }
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-template <uint8_t MM_IDX>
-__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::GetGradientHalfRows(FagRunInfo& runInfo, uint64_t& halfSRealSize,
-                                                                       uint64_t& firsthalfSRealSize)
-{
-    if constexpr (SPLIT_AXIS == BN2) {
-        halfSRealSize = (MM_IDX == DQ_IDX) ? runInfo.commonRunInfo.halfS1RealSize : runInfo.halfS2RealSize;
-        firsthalfSRealSize =
-            (MM_IDX == DQ_IDX) ? runInfo.commonRunInfo.firstHalfS1RealSize : runInfo.firstHalfS2RealSize;
-    } else {
-        halfSRealSize = runInfo.halfS2RealSize;
-        firsthalfSRealSize = runInfo.firstHalfS2RealSize;
-    }
-}
-
-template <bool useValueHeadSize>
-__aicore__ inline uint32_t GetCastGradientHeadSize(const FagConstInfo& constInfo)
-{
-    if constexpr (useValueHeadSize) {
-        return constInfo.commonConstInfo.dSizeV;
-    } else {
-        return constInfo.commonConstInfo.dSize;
-    }
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-template <uint8_t MM_IDX>
-__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::DqkvMulsAndCastFromGM(FagConstInfo& constInfo, FagRunInfo& runInfo,
-                                                                         GlobalTensor<CALC_TYPE>& inputTensor,
-                                                                         TQue<QuePosition::VECIN, 1>& inQue,
-                                                                         TQue<QuePosition::VECOUT, 1>& outQue)
-{
-    ////////////////////////////////////////////////////////////////////////////////////////////////////////
-    uint32_t dSize = GetCastGradientHeadSize<(MM_IDX == DV_IDX && IS_D_NO_EQUAL)>(constInfo);
-    uint32_t curDAlign = AlignTo16(dSize);
-    uint64_t halfSRealSize = 0;
-    uint64_t firsthalfSRealSize = 0;
-    GetGradientHalfRows<MM_IDX>(runInfo, halfSRealSize, firsthalfSRealSize);
-
-    uint32_t maxLoopSize = VECTOR_BASEM * VECTOR_BASEN / curDAlign;
-    uint32_t loopNum = Ceil<uint32_t>(halfSRealSize, maxLoopSize);
-    if (loopNum == 0) {
-        return;
-    }
-
-    uint32_t loopSize = Ceil<uint32_t>(halfSRealSize, loopNum);
-    uint32_t tailLoopSize = halfSRealSize - (loopNum - 1) * loopSize;
-    uint32_t curLoopSize = loopSize;
-    DataCopyExtParams intriParamsOut;
-    intriParamsOut.srcStride = 0;
-    uint64_t dqkvGmOffset =
-        (MM_IDX == DQ_IDX) ? runInfo.commonRunInfo.queryOffset :
-                             (MM_IDX == DK_IDX ? runInfo.commonRunInfo.keyOffset : runInfo.commonRunInfo.valueOffset);
-    uint64_t ropeGmOffset;
-    GlobalTensor<OUTDTYPE> dqkRopeGmTensor;
-    int64_t ropeDstStride;
-    InitRopeOutput<MM_IDX>(constInfo, runInfo, dSize, firsthalfSRealSize, dqkvGmOffset, ropeGmOffset, dqkRopeGmTensor,
-                           ropeDstStride);
-
-    InitGradientStride(constInfo, dSize, firsthalfSRealSize, intriParamsOut, dqkvGmOffset);
 
     GlobalTensor<OUTDTYPE> dqkvGmTensor = MM_IDX == DQ_IDX ? dqGm : (MM_IDX == DK_IDX ? dkGm : dvGm);
     int64_t dkvWorkSpaceOffet =
@@ -1057,15 +864,72 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::DqkvMulsAndCastFromGM(FagCons
             data_size = curLoopSize * curDAlign;
         }
 
-        auto dqkvCastTensor =
-            CastGradientTile<MM_IDX, OUTDTYPE>(inputTensor, dkvWorkSpaceOffet + loopIdx * loopSize * curDAlign, inQue,
-                                               outQue, constInfo.scaleValue, data_size);
+        LocalTensor<CALC_TYPE> dqkvTensor = inQue.AllocTensor<CALC_TYPE>();
+        DataCopy(dqkvTensor, inputTensor[dkvWorkSpaceOffet + loopIdx * loopSize * curDAlign], data_size);
 
-        StoreCastGradient<MM_IDX>(constInfo, dSize, curLoopSize, intriParamsOut, dqkvGmOffset, ropeGmOffset,
-                                  dqkRopeGmTensor, ropeDstStride, dqkvGmTensor, dqkvCastTensor);
+        inQue.EnQue(dqkvTensor);
+        inQue.DeQue();
+        if constexpr (MM_IDX != DV_IDX) {
+            Muls(dqkvTensor, dqkvTensor, constInfo.scaleValue, data_size);
+        }
+        LocalTensor<OUTDTYPE> dqkvCastTensor = outQue.template AllocTensor<OUTDTYPE>();
+        Cast(dqkvCastTensor, dqkvTensor, RoundMode::CAST_ROUND, data_size);
+        inQue.FreeTensor(dqkvTensor);
+        outQue.EnQue(dqkvCastTensor);
+        outQue.template DeQue<OUTDTYPE>();
+
+        if constexpr (IS_ROPE) {
+            intriParamsOut.blockCount = curLoopSize;
+            if (MM_IDX != DV_IDX) {
+                uint16_t dBlockLen = NUM_FOUR * sizeof(OUTDTYPE);
+                uint16_t dRopeBlockLen = NUM_TWO * sizeof(OUTDTYPE);
+                intriParamsOut.blockLen = constInfo.commonConstInfo.dSizeV * sizeof(OUTDTYPE);
+                intriParamsOut.srcStride = dRopeBlockLen;
+                DataCopyPad(dqkvGmTensor[dqkvGmOffset], dqkvCastTensor, intriParamsOut);
+                DataCopyExtParams ropeParamsOut;
+                ropeParamsOut.blockCount = curLoopSize;
+                ropeParamsOut.blockLen = constInfo.dRopeSize * sizeof(OUTDTYPE);
+                ropeParamsOut.srcStride = dBlockLen;
+                ropeParamsOut.dstStride = ropeDstStride;
+                DataCopyPad(dqkRopeGmTensor[ropeGmOffset], dqkvCastTensor[dSize], ropeParamsOut);
+            } else {
+                // 128 * sizeof(OUTDTYPE) / 32B
+                intriParamsOut.blockLen = constInfo.commonConstInfo.dSizeV * sizeof(OUTDTYPE);
+                intriParamsOut.srcStride = 0;
+                DataCopyPad(dqkvGmTensor[dqkvGmOffset], dqkvCastTensor, intriParamsOut);
+            }
+        } else {
+            intriParamsOut.blockCount = curLoopSize;
+            intriParamsOut.blockLen = dSize * sizeof(OUTDTYPE);
+            DataCopyPad(dqkvGmTensor[dqkvGmOffset], dqkvCastTensor, intriParamsOut);
+        }
         outQue.FreeTensor(dqkvCastTensor);
 
-        AdvanceGradientOffsets(constInfo, dSize, loopSize, dqkvGmOffset, ropeGmOffset);
+        if constexpr (IS_TND) {
+            dqkvGmOffset += loopSize * dSize * constInfo.commonConstInfo.n2G;
+        } else {
+            if (constInfo.commonConstInfo.layoutType == BNGSD) {
+                dqkvGmOffset += loopSize * dSize;
+            } else if (constInfo.commonConstInfo.layoutType == SBNGD) {
+                dqkvGmOffset += loopSize * constInfo.commonConstInfo.n2G * constInfo.bSize * dSize;
+            } else if (constInfo.commonConstInfo.layoutType == BSNGD) {
+                dqkvGmOffset += loopSize * constInfo.commonConstInfo.n2G * dSize;
+            }
+        }
+
+        if constexpr (IS_ROPE) {
+            if constexpr (IS_TND) {
+                ropeGmOffset += loopSize * constInfo.commonConstInfo.n2GDr; // use g axis because of bn2 limit: nq = nkv
+            } else {
+                if (constInfo.commonConstInfo.layoutType == BNGSD) {
+                    ropeGmOffset += loopSize * constInfo.dRopeSize;
+                } else if (constInfo.commonConstInfo.layoutType == SBNGD) {
+                    ropeGmOffset += loopSize * constInfo.commonConstInfo.bN2GDr;
+                } else if (constInfo.commonConstInfo.layoutType == BSNGD) {
+                    ropeGmOffset += loopSize * constInfo.commonConstInfo.n2GDr;
+                }
+            }
+        }
     }
 }
 
@@ -1076,7 +940,6 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ProcessPostDeter(
     int64_t specialHalfS2RealSize, int64_t specialFirstHalfS2RealSize, uint64_t dAlign16, uint64_t dvAlign16,
     int64_t specialDkGmOffset, int64_t specialDvGmOffset)
 {
-    constexpr uint8_t gradientIndex = IS_DK ? DK_IDX : DV_IDX;
     TQue outQue = IS_DK ? dSOutQue : pOutQue;
     if (specialHalfS2RealSize == 0) {
         return;
@@ -1111,10 +974,22 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ProcessPostDeter(
             data_size = curLoopSize * curDAlign;
         }
 
-        auto dkvCastTensor = CastGradientTile<gradientIndex, INPUT_TYPE>(
-            dkvWorkSpaceTensor,
-            this->vSubBlockIdx * specialFirstHalfS2RealSize * curDAlign + loopIdx * loopSize * curDAlign,
-            attenMaskOrYInQue, outQue, constInfo.scaleValue, data_size);
+        LocalTensor<CALC_TYPE> dkvTensor = attenMaskOrYInQue.AllocTensor<CALC_TYPE>();
+        DataCopy(dkvTensor,
+                 dkvWorkSpaceTensor[this->vSubBlockIdx * specialFirstHalfS2RealSize * curDAlign +
+                                    loopIdx * loopSize * curDAlign],
+                 data_size);
+
+        attenMaskOrYInQue.EnQue(dkvTensor);
+        attenMaskOrYInQue.DeQue();
+        if constexpr (IS_DK) {
+            Muls(dkvTensor, dkvTensor, constInfo.scaleValue, data_size);
+        }
+        LocalTensor<INPUT_TYPE> dkvCastTensor = outQue.template AllocTensor<INPUT_TYPE>();
+        Cast(dkvCastTensor, dkvTensor, RoundMode::CAST_ROUND, data_size);
+        attenMaskOrYInQue.FreeTensor(dkvTensor);
+        outQue.EnQue(dkvCastTensor);
+        outQue.template DeQue<INPUT_TYPE>();
 
         intriParamsOut.blockCount = curLoopSize;
         intriParamsOut.blockLen = dSize * sizeof(INPUT_TYPE);
@@ -1163,97 +1038,6 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::DeterCompute(LocalTensor<CALC
 }
 
 TEMPLATES_DEF_NO_DEFAULT
-template <bool loadOffsets>
-__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ReduceDqTiles(FagConstInfo& constInfo, uint32_t dqSrcOfs,
-                                                                 LocalTensor<int64_t>& deterOffsetTensor)
-{
-    // dq deter
-    DataCopyParams dataCopyParams;
-    dataCopyParams.blockLen = constInfo.deterConstInfo.dqEachVectorSize / FLOAT_BLOCK_SIZE;
-    dataCopyParams.srcStride = BASE_DQ_SIZE / FLOAT_BLOCK_SIZE - dataCopyParams.blockLen;
-    dataCopyParams.dstStride = 0;
-    DataCopyExtParams dataCopyPadParams;
-    dataCopyPadParams.blockCount = static_cast<uint16_t>(constInfo.deterConstInfo.eachVecCoreS1Offset);
-    dataCopyPadParams.blockLen = static_cast<uint32_t>(constInfo.commonConstInfo.dSize * sizeof(CALC_TYPE));
-    dataCopyPadParams.srcStride = static_cast<uint32_t>(constInfo.deterConstInfo.deterDqkSrcStride);
-    dataCopyPadParams.dstStride = static_cast<uint32_t>(constInfo.deterConstInfo.deterDqDstStride);
-
-    uint8_t eachLoopBlockCount =
-        static_cast<uint8_t>(DETER_DQ_UB_SIZE / (constInfo.deterConstInfo.dqEachVectorSize * sizeof(CALC_TYPE)));
-    uint8_t loopTimes =
-        static_cast<uint8_t>((constInfo.deterConstInfo.usedCubeCoreNum + eachLoopBlockCount - 1) / eachLoopBlockCount);
-    uint8_t eachLoopStart = 0;
-    uint8_t eachLoopEnd = 0;
-    AscendC::SetAtomicAdd<CALC_TYPE>();
-    if constexpr (loadOffsets) {
-        WaitFlag<HardEvent::MTE2_S>(constInfo.deterConstInfo.eventIDMte2ToScalar);
-    }
-    for (uint8_t loopIdx = 0; loopIdx < loopTimes; loopIdx++) {
-        LocalTensor<CALC_TYPE> dqDeterBuf = deterInOutQue.AllocTensor<CALC_TYPE>();
-        dataCopyParams.blockCount = (loopIdx < loopTimes - 1) ?
-                                        eachLoopBlockCount :
-                                        constInfo.deterConstInfo.usedCubeCoreNum - loopIdx * eachLoopBlockCount;
-        if (vBlockIdx < constInfo.deterConstInfo.usedVectorCoreNum) {
-            DataCopy(dqDeterBuf, deterGm[dqSrcOfs], dataCopyParams);
-        }
-        dqSrcOfs += eachLoopBlockCount * BASE_DQ_SIZE;
-        deterInOutQue.EnQue(dqDeterBuf);
-        deterInOutQue.DeQue<CALC_TYPE>();
-
-        eachLoopStart = loopIdx * eachLoopBlockCount;
-        if (loopIdx == loopTimes - 1) {
-            eachLoopEnd = constInfo.deterConstInfo.usedCubeCoreNum;
-        } else {
-            eachLoopEnd = Min((loopIdx + 1) * eachLoopBlockCount, constInfo.deterConstInfo.usedCubeCoreNum);
-        }
-        if constexpr (loadOffsets) {
-            for (uint16_t cIx = eachLoopStart; cIx < eachLoopEnd; cIx++) {
-                dqOffset[cIx] = deterOffsetTensor.GetValue(cIx * INT64_BLOCK_NUM * OFFSET_NUM);
-            }
-        }
-        WriteDeterDqRows(constInfo, dataCopyPadParams, eachLoopStart, eachLoopEnd, dqDeterBuf);
-        deterInOutQue.FreeTensor(dqDeterBuf);
-    }
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::WriteDeterDqRows(FagConstInfo& constInfo,
-                                                                    DataCopyExtParams& dataCopyPadParams,
-                                                                    uint8_t eachLoopStart, uint8_t eachLoopEnd,
-                                                                    LocalTensor<CALC_TYPE>& dqDeterBuf)
-{
-    // dq 每个V核需要处理所有C核的dq结果
-    for (uint16_t cIx = eachLoopStart; cIx < eachLoopEnd; cIx++) {
-        if (dqOffset[cIx] == OUTINDEX) {
-            continue;
-        }
-        dqOffset[cIx] += constInfo.deterConstInfo.deterVecCoreS1Offset;
-        if constexpr (IS_FP32_INPUT) {
-            dataCopyPadParams.blockCount = static_cast<uint16_t>(constInfo.deterConstInfo.eachVecCoreS1Offset);
-            uint64_t totalCopySizeBytes = dataCopyPadParams.blockCount <= 0 ?
-                                              0 :
-                                              ((dataCopyPadParams.blockCount * dataCopyPadParams.blockLen) +
-                                               ((dataCopyPadParams.blockCount - 1) * dataCopyPadParams.dstStride));
-            uint64_t writeStartAddr = dqGmBaseAddr + dqOffset[cIx] * sizeof(CALC_TYPE);
-            uint64_t writeLastAddr = writeStartAddr + totalCopySizeBytes;
-            uint16_t avaliableRows =
-                FindAvailableRows<DQ_IDX>(constInfo, writeStartAddr, writeLastAddr, dataCopyPadParams.blockCount,
-                                          dataCopyPadParams.blockLen, dataCopyPadParams.dstStride);
-            if (avaliableRows == 0) {
-                continue;
-            }
-            dataCopyPadParams.blockCount = avaliableRows;
-        }
-        if (vBlockIdx < constInfo.deterConstInfo.usedVectorCoreNum) {
-            AscendC::DataCopyPad(dqWorkSpaceGm[dqOffset[cIx]],
-                                 dqDeterBuf[(cIx - eachLoopStart) * constInfo.deterConstInfo.dqEachVectorSize],
-                                 dataCopyPadParams);
-        }
-        PipeBarrier<PIPE_MTE3>();
-    }
-}
-
-TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::DeterComputeDq(FagConstInfo& constInfo, bool isLastSort,
                                                                   int64_t computeBlockIdx, int64_t remainLoopNum,
                                                                   int16_t* deterPpFlag)
@@ -1281,7 +1065,77 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::DeterComputeDq(FagConstInfo& 
     uint32_t dqSrcOfs = bufId * (BASE_DQ_SIZE + BASE_DKV_SIZE * NUM_TWO) * constInfo.deterConstInfo.usedCubeCoreNum;
     dqSrcOfs += vBlockIdx * constInfo.deterConstInfo.dqEachVectorSize;
 
-    ReduceDqTiles<true>(constInfo, dqSrcOfs, deterOffsetTensor);
+    // dq deter
+    DataCopyParams dataCopyParams;
+    dataCopyParams.blockLen = constInfo.deterConstInfo.dqEachVectorSize / FLOAT_BLOCK_SIZE;
+    dataCopyParams.srcStride = BASE_DQ_SIZE / FLOAT_BLOCK_SIZE - dataCopyParams.blockLen;
+    dataCopyParams.dstStride = 0;
+    DataCopyExtParams dataCopyPadParams;
+    dataCopyPadParams.blockCount = static_cast<uint16_t>(constInfo.deterConstInfo.eachVecCoreS1Offset);
+    dataCopyPadParams.blockLen = static_cast<uint32_t>(constInfo.commonConstInfo.dSize * sizeof(CALC_TYPE));
+    dataCopyPadParams.srcStride = static_cast<uint32_t>(constInfo.deterConstInfo.deterDqkSrcStride);
+    dataCopyPadParams.dstStride = static_cast<uint32_t>(constInfo.deterConstInfo.deterDqDstStride);
+
+    uint8_t eachLoopBlockCount =
+        static_cast<uint8_t>(DETER_DQ_UB_SIZE / (constInfo.deterConstInfo.dqEachVectorSize * sizeof(CALC_TYPE)));
+    uint8_t loopTimes =
+        static_cast<uint8_t>((constInfo.deterConstInfo.usedCubeCoreNum + eachLoopBlockCount - 1) / eachLoopBlockCount);
+    uint8_t eachLoopStart = 0;
+    uint8_t eachLoopEnd = 0;
+    AscendC::SetAtomicAdd<CALC_TYPE>();
+    WaitFlag<HardEvent::MTE2_S>(constInfo.deterConstInfo.eventIDMte2ToScalar);
+    for (uint8_t loopIdx = 0; loopIdx < loopTimes; loopIdx++) {
+        LocalTensor<CALC_TYPE> dqDeterBuf = deterInOutQue.AllocTensor<CALC_TYPE>();
+        dataCopyParams.blockCount = (loopIdx < loopTimes - 1) ?
+                                        eachLoopBlockCount :
+                                        constInfo.deterConstInfo.usedCubeCoreNum - loopIdx * eachLoopBlockCount;
+        if (vBlockIdx < constInfo.deterConstInfo.usedVectorCoreNum) {
+            DataCopy(dqDeterBuf, deterGm[dqSrcOfs], dataCopyParams);
+        }
+        dqSrcOfs += eachLoopBlockCount * BASE_DQ_SIZE;
+        deterInOutQue.EnQue(dqDeterBuf);
+        deterInOutQue.DeQue<CALC_TYPE>();
+
+        eachLoopStart = loopIdx * eachLoopBlockCount;
+        if (loopIdx == loopTimes - 1) {
+            eachLoopEnd = constInfo.deterConstInfo.usedCubeCoreNum;
+        } else {
+            eachLoopEnd = Min((loopIdx + 1) * eachLoopBlockCount, constInfo.deterConstInfo.usedCubeCoreNum);
+        }
+        for (uint16_t cIx = eachLoopStart; cIx < eachLoopEnd; cIx++) {
+            dqOffset[cIx] = deterOffsetTensor.GetValue(cIx * INT64_BLOCK_NUM * OFFSET_NUM);
+        }
+        // dq 每个V核需要处理所有C核的dq结果
+        for (uint16_t cIx = eachLoopStart; cIx < eachLoopEnd; cIx++) {
+            if (dqOffset[cIx] == OUTINDEX) {
+                continue;
+            }
+            dqOffset[cIx] += constInfo.deterConstInfo.deterVecCoreS1Offset;
+            if constexpr (IS_FP32_INPUT) {
+                dataCopyPadParams.blockCount = static_cast<uint16_t>(constInfo.deterConstInfo.eachVecCoreS1Offset);
+                uint64_t totalCopySizeBytes = dataCopyPadParams.blockCount <= 0 ?
+                                                  0 :
+                                                  ((dataCopyPadParams.blockCount * dataCopyPadParams.blockLen) +
+                                                   ((dataCopyPadParams.blockCount - 1) * dataCopyPadParams.dstStride));
+                uint64_t writeStartAddr = dqGmBaseAddr + dqOffset[cIx] * sizeof(CALC_TYPE);
+                uint64_t writeLastAddr = writeStartAddr + totalCopySizeBytes;
+                uint16_t avaliableRows =
+                    FindAvailableRows<DQ_IDX>(constInfo, writeStartAddr, writeLastAddr, dataCopyPadParams.blockCount,
+                                              dataCopyPadParams.blockLen, dataCopyPadParams.dstStride);
+                if (avaliableRows == 0) {
+                    continue;
+                }
+                dataCopyPadParams.blockCount = avaliableRows;
+            }
+            if (vBlockIdx < constInfo.deterConstInfo.usedVectorCoreNum) {
+                AscendC::DataCopyPad(dqWorkSpaceGm[dqOffset[cIx]],
+                                     dqDeterBuf[(cIx - eachLoopStart) * constInfo.deterConstInfo.dqEachVectorSize],
+                                     dataCopyPadParams);
+            }
+            PipeBarrier<PIPE_MTE3>();
+        }
+        deterInOutQue.FreeTensor(dqDeterBuf);
+    }
     AscendC::SetAtomicNone();
 
     if (remainLoopNum > 0) {
@@ -1406,7 +1260,73 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::DeterComputeDqkv(LocalTensor<
     dkSrcOfs += vBlockIdx * constInfo.deterConstInfo.dkvEachVectorSize;
     dvSrcOfs += vBlockIdx * constInfo.deterConstInfo.dkvEachVectorSize;
 
-    ReduceDqTiles<false>(constInfo, dqSrcOfs, deterOffsetTensor);
+    // dq deter
+    DataCopyParams dataCopyParams;
+    dataCopyParams.blockLen = constInfo.deterConstInfo.dqEachVectorSize / FLOAT_BLOCK_SIZE;
+    dataCopyParams.srcStride = BASE_DQ_SIZE / FLOAT_BLOCK_SIZE - dataCopyParams.blockLen;
+    dataCopyParams.dstStride = 0;
+    DataCopyExtParams dataCopyPadParams;
+    dataCopyPadParams.blockCount = static_cast<uint16_t>(constInfo.deterConstInfo.eachVecCoreS1Offset);
+    dataCopyPadParams.blockLen = static_cast<uint32_t>(constInfo.commonConstInfo.dSize * sizeof(CALC_TYPE));
+    dataCopyPadParams.srcStride = static_cast<uint32_t>(constInfo.deterConstInfo.deterDqkSrcStride);
+    dataCopyPadParams.dstStride = static_cast<uint32_t>(constInfo.deterConstInfo.deterDqDstStride);
+
+    uint8_t eachLoopBlockCount =
+        static_cast<uint8_t>(DETER_DQ_UB_SIZE / (constInfo.deterConstInfo.dqEachVectorSize * sizeof(CALC_TYPE)));
+    uint8_t loopTimes =
+        static_cast<uint8_t>((constInfo.deterConstInfo.usedCubeCoreNum + eachLoopBlockCount - 1) / eachLoopBlockCount);
+    uint8_t eachLoopStart = 0;
+    uint8_t eachLoopEnd = 0;
+    AscendC::SetAtomicAdd<CALC_TYPE>();
+    for (uint8_t loopIdx = 0; loopIdx < loopTimes; loopIdx++) {
+        LocalTensor<CALC_TYPE> dqDeterBuf = deterInOutQue.AllocTensor<CALC_TYPE>();
+        dataCopyParams.blockCount = (loopIdx < loopTimes - 1) ?
+                                        eachLoopBlockCount :
+                                        constInfo.deterConstInfo.usedCubeCoreNum - loopIdx * eachLoopBlockCount;
+        if (vBlockIdx < constInfo.deterConstInfo.usedVectorCoreNum) {
+            DataCopy(dqDeterBuf, deterGm[dqSrcOfs], dataCopyParams);
+        }
+        dqSrcOfs += eachLoopBlockCount * BASE_DQ_SIZE;
+        deterInOutQue.EnQue(dqDeterBuf);
+        deterInOutQue.DeQue<CALC_TYPE>();
+
+        eachLoopStart = loopIdx * eachLoopBlockCount;
+        if (loopIdx == loopTimes - 1) {
+            eachLoopEnd = constInfo.deterConstInfo.usedCubeCoreNum;
+        } else {
+            eachLoopEnd = Min((loopIdx + 1) * eachLoopBlockCount, constInfo.deterConstInfo.usedCubeCoreNum);
+        }
+        // dq 每个V核需要处理所有C核的dq结果
+        for (uint16_t cIx = eachLoopStart; cIx < eachLoopEnd; cIx++) {
+            if (dqOffset[cIx] == OUTINDEX) {
+                continue;
+            }
+            dqOffset[cIx] += constInfo.deterConstInfo.deterVecCoreS1Offset;
+            if constexpr (IS_FP32_INPUT) {
+                dataCopyPadParams.blockCount = static_cast<uint16_t>(constInfo.deterConstInfo.eachVecCoreS1Offset);
+                uint64_t totalCopySizeBytes = dataCopyPadParams.blockCount <= 0 ?
+                                                  0 :
+                                                  ((dataCopyPadParams.blockCount * dataCopyPadParams.blockLen) +
+                                                   ((dataCopyPadParams.blockCount - 1) * dataCopyPadParams.dstStride));
+                uint64_t writeStartAddr = dqGmBaseAddr + dqOffset[cIx] * sizeof(CALC_TYPE);
+                uint64_t writeLastAddr = writeStartAddr + totalCopySizeBytes;
+                uint16_t avaliableRows =
+                    FindAvailableRows<DQ_IDX>(constInfo, writeStartAddr, writeLastAddr, dataCopyPadParams.blockCount,
+                                              dataCopyPadParams.blockLen, dataCopyPadParams.dstStride);
+                if (avaliableRows == 0) {
+                    continue;
+                }
+                dataCopyPadParams.blockCount = avaliableRows;
+            }
+            if (vBlockIdx < constInfo.deterConstInfo.usedVectorCoreNum) {
+                AscendC::DataCopyPad(dqWorkSpaceGm[dqOffset[cIx]],
+                                     dqDeterBuf[(cIx - eachLoopStart) * constInfo.deterConstInfo.dqEachVectorSize],
+                                     dataCopyPadParams);
+            }
+            PipeBarrier<PIPE_MTE3>();
+        }
+        deterInOutQue.FreeTensor(dqDeterBuf);
+    }
 
     // dk dv deter
     WriteDataToDkv(dkDeterBuf, dvDeterBuf, constInfo, dkSrcOfs, dvSrcOfs);
@@ -1417,91 +1337,6 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::DeterComputeDqkv(LocalTensor<
     }
     if (remainLoopNum > NUM_TWO) { // 最后两轮不需要卡
         SyncAll(); // 由于复用了mm1mm2的在ub中的buf，所以为了防止确定性计算还没有做完，后面的mm已经做完的情况，踩数据，所以只能卡scalar
-    }
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::LoadDeterDkvBatch(
-    LocalTensor<CALC_TYPE>& dkDeterBuf, LocalTensor<CALC_TYPE>& dvDeterBuf, FagConstInfo& constInfo, uint32_t& dkSrcOfs,
-    uint32_t& dvSrcOfs, DataCopyParams& dataCopyParams, uint8_t eachLoopBlockCount, uint8_t loopTimes, uint8_t loopIdx)
-{
-    dataCopyParams.blockCount = (loopIdx < loopTimes - 1) ?
-                                    eachLoopBlockCount :
-                                    constInfo.deterConstInfo.usedCubeCoreNum - loopIdx * eachLoopBlockCount;
-    if (loopIdx > 0) {
-        WaitFlag<HardEvent::MTE3_MTE2>(constInfo.deterConstInfo.eventIDMte3ToMte2);
-    }
-    if (vBlockIdx < constInfo.deterConstInfo.usedVectorCoreNum) {
-        DataCopy(dkDeterBuf, deterGm[dkSrcOfs], dataCopyParams);
-        DataCopy(dvDeterBuf, deterGm[dvSrcOfs], dataCopyParams);
-    }
-    dkSrcOfs += eachLoopBlockCount * BASE_DKV_SIZE;
-    dvSrcOfs += eachLoopBlockCount * BASE_DKV_SIZE;
-
-    SetFlag<HardEvent::MTE2_MTE3>(constInfo.deterConstInfo.eventIDMte2ToMte3);
-    WaitFlag<HardEvent::MTE2_MTE3>(constInfo.deterConstInfo.eventIDMte2ToMte3);
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-template <uint8_t resultIndex>
-__aicore__ inline uint16_t FAGBlockVec<TEMPLATE_ARGS>::AvailableGradientRows(FagConstInfo& constInfo,
-                                                                             uint64_t baseAddress, int64_t offset,
-                                                                             DataCopyExtParams& params)
-{
-    params.blockCount = static_cast<uint16_t>(constInfo.deterConstInfo.eachVecCoreS2Offset);
-    uint64_t sizeBytes =
-        params.blockCount == 0 ? 0 : params.blockCount * params.blockLen + (params.blockCount - 1) * params.dstStride;
-    uint64_t first = baseAddress + offset * sizeof(CALC_TYPE);
-    return FindAvailableRows<resultIndex>(constInfo, first, first + sizeBytes, params.blockCount, params.blockLen,
-                                          params.dstStride);
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::WriteDeterDkvRows(LocalTensor<CALC_TYPE>& dkDeterBuf,
-                                                                     LocalTensor<CALC_TYPE>& dvDeterBuf,
-                                                                     FagConstInfo& constInfo,
-                                                                     DataCopyExtParams& dataCopyPadParams,
-                                                                     DataCopyExtParams& dataCopyDvPadParams,
-                                                                     uint8_t eachLoopStart, uint8_t eachLoopEnd)
-{
-    // dq 每个V核需要处理所有C核的dk,dv结果
-    for (uint16_t cIx = eachLoopStart; cIx < eachLoopEnd; cIx++) {
-        if (dkOffset[cIx] == OUTINDEX && dvOffset[cIx] == OUTINDEX) {
-            continue;
-        }
-        dkOffset[cIx] += constInfo.deterConstInfo.deterDkVecCoreS2Offset;
-        dvOffset[cIx] += constInfo.deterConstInfo.deterDvVecCoreS2Offset;
-        if constexpr (IS_FP32_INPUT) {
-            uint16_t availableRowsDk =
-                AvailableGradientRows<DK_IDX>(constInfo, dkGmBaseAddr, dkOffset[cIx], dataCopyPadParams);
-            uint16_t availableRowsDv =
-                AvailableGradientRows<DV_IDX>(constInfo, dvGmBaseAddr, dvOffset[cIx], dataCopyDvPadParams);
-            if (availableRowsDk == 0 && availableRowsDv == 0) {
-                continue;
-            }
-            dataCopyPadParams.blockCount = availableRowsDk;
-            dataCopyDvPadParams.blockCount = availableRowsDv;
-            if (vBlockIdx < constInfo.deterConstInfo.usedVectorCoreNum && dataCopyPadParams.blockCount > 0) {
-                AscendC::DataCopyPad(dkWorkSpaceGm[dkOffset[cIx]],
-                                     dkDeterBuf[(cIx - eachLoopStart) * constInfo.deterConstInfo.dkvEachVectorSize],
-                                     dataCopyPadParams);
-            }
-            if (vBlockIdx < constInfo.deterConstInfo.usedVectorCoreNum && dataCopyDvPadParams.blockCount > 0) {
-                AscendC::DataCopyPad(dvWorkSpaceGm[dvOffset[cIx]],
-                                     dvDeterBuf[(cIx - eachLoopStart) * constInfo.deterConstInfo.dkvEachVectorSize],
-                                     dataCopyDvPadParams);
-            }
-        } else {
-            if (vBlockIdx < constInfo.deterConstInfo.usedVectorCoreNum) {
-                AscendC::DataCopyPad(dkWorkSpaceGm[dkOffset[cIx]],
-                                     dkDeterBuf[(cIx - eachLoopStart) * constInfo.deterConstInfo.dkvEachVectorSize],
-                                     dataCopyPadParams);
-                AscendC::DataCopyPad(dvWorkSpaceGm[dvOffset[cIx]],
-                                     dvDeterBuf[(cIx - eachLoopStart) * constInfo.deterConstInfo.dkvEachVectorSize],
-                                     dataCopyDvPadParams);
-            }
-        }
-        PipeBarrier<PIPE_MTE3>();
     }
 }
 
@@ -1536,8 +1371,21 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::WriteDataToDkv(LocalTensor<CA
     uint8_t eachLoopEnd = 0;
 
     for (uint8_t loopIdx = 0; loopIdx < loopTimes; loopIdx++) {
-        LoadDeterDkvBatch(dkDeterBuf, dvDeterBuf, constInfo, dkSrcOfs, dvSrcOfs, dataCopyParams, eachLoopBlockCount,
-                          loopTimes, loopIdx);
+        dataCopyParams.blockCount = (loopIdx < loopTimes - 1) ?
+                                        eachLoopBlockCount :
+                                        constInfo.deterConstInfo.usedCubeCoreNum - loopIdx * eachLoopBlockCount;
+        if (loopIdx > 0) {
+            WaitFlag<HardEvent::MTE3_MTE2>(constInfo.deterConstInfo.eventIDMte3ToMte2);
+        }
+        if (vBlockIdx < constInfo.deterConstInfo.usedVectorCoreNum) {
+            DataCopy(dkDeterBuf, deterGm[dkSrcOfs], dataCopyParams);
+            DataCopy(dvDeterBuf, deterGm[dvSrcOfs], dataCopyParams);
+        }
+        dkSrcOfs += eachLoopBlockCount * BASE_DKV_SIZE;
+        dvSrcOfs += eachLoopBlockCount * BASE_DKV_SIZE;
+
+        SetFlag<HardEvent::MTE2_MTE3>(constInfo.deterConstInfo.eventIDMte2ToMte3);
+        WaitFlag<HardEvent::MTE2_MTE3>(constInfo.deterConstInfo.eventIDMte2ToMte3);
 
         eachLoopStart = loopIdx * eachLoopBlockCount;
         if (loopIdx == loopTimes - 1) {
@@ -1545,8 +1393,63 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::WriteDataToDkv(LocalTensor<CA
         } else {
             eachLoopEnd = Min((loopIdx + 1) * eachLoopBlockCount, constInfo.deterConstInfo.usedCubeCoreNum);
         }
-        WriteDeterDkvRows(dkDeterBuf, dvDeterBuf, constInfo, dataCopyPadParams, dataCopyDvPadParams, eachLoopStart,
-                          eachLoopEnd);
+        // dq 每个V核需要处理所有C核的dk,dv结果
+        for (uint16_t cIx = eachLoopStart; cIx < eachLoopEnd; cIx++) {
+            if (dkOffset[cIx] == OUTINDEX && dvOffset[cIx] == OUTINDEX) {
+                continue;
+            }
+            dkOffset[cIx] += constInfo.deterConstInfo.deterDkVecCoreS2Offset;
+            dvOffset[cIx] += constInfo.deterConstInfo.deterDvVecCoreS2Offset;
+            if constexpr (IS_FP32_INPUT) {
+                dataCopyPadParams.blockCount = static_cast<uint16_t>(constInfo.deterConstInfo.eachVecCoreS2Offset);
+                dataCopyDvPadParams.blockCount = static_cast<uint16_t>(constInfo.deterConstInfo.eachVecCoreS2Offset);
+                uint64_t totalCopySizeBytesDk =
+                    dataCopyPadParams.blockCount <= 0 ?
+                        0 :
+                        ((dataCopyPadParams.blockCount * dataCopyPadParams.blockLen) +
+                         ((dataCopyPadParams.blockCount - 1) * dataCopyPadParams.dstStride));
+                uint64_t totalCopySizeBytesDv =
+                    dataCopyDvPadParams.blockCount <= 0 ?
+                        0 :
+                        ((dataCopyDvPadParams.blockCount * dataCopyDvPadParams.blockLen) +
+                         ((dataCopyDvPadParams.blockCount - 1) * dataCopyDvPadParams.dstStride));
+                uint64_t writeStartAddrDk = dkGmBaseAddr + dkOffset[cIx] * sizeof(CALC_TYPE);
+                uint64_t writeStartAddrDv = dvGmBaseAddr + dvOffset[cIx] * sizeof(CALC_TYPE);
+                uint64_t writeLastAddrDk = writeStartAddrDk + totalCopySizeBytesDk;
+                uint64_t writeLastAddrDv = writeStartAddrDv + totalCopySizeBytesDv;
+                uint16_t avaliableRowsDk = FindAvailableRows<DK_IDX>(
+                    constInfo, writeStartAddrDk, writeLastAddrDk, dataCopyPadParams.blockCount,
+                    dataCopyPadParams.blockLen, dataCopyPadParams.dstStride);
+                uint16_t avaliableRowsDv = FindAvailableRows<DV_IDX>(
+                    constInfo, writeStartAddrDv, writeLastAddrDv, dataCopyDvPadParams.blockCount,
+                    dataCopyDvPadParams.blockLen, dataCopyDvPadParams.dstStride);
+                if (avaliableRowsDk == 0 && avaliableRowsDv == 0) {
+                    continue;
+                }
+                dataCopyPadParams.blockCount = avaliableRowsDk;
+                dataCopyDvPadParams.blockCount = avaliableRowsDv;
+                if (vBlockIdx < constInfo.deterConstInfo.usedVectorCoreNum && dataCopyPadParams.blockCount > 0) {
+                    AscendC::DataCopyPad(dkWorkSpaceGm[dkOffset[cIx]],
+                                         dkDeterBuf[(cIx - eachLoopStart) * constInfo.deterConstInfo.dkvEachVectorSize],
+                                         dataCopyPadParams);
+                }
+                if (vBlockIdx < constInfo.deterConstInfo.usedVectorCoreNum && dataCopyDvPadParams.blockCount > 0) {
+                    AscendC::DataCopyPad(dvWorkSpaceGm[dvOffset[cIx]],
+                                         dvDeterBuf[(cIx - eachLoopStart) * constInfo.deterConstInfo.dkvEachVectorSize],
+                                         dataCopyDvPadParams);
+                }
+            } else {
+                if (vBlockIdx < constInfo.deterConstInfo.usedVectorCoreNum) {
+                    AscendC::DataCopyPad(dkWorkSpaceGm[dkOffset[cIx]],
+                                         dkDeterBuf[(cIx - eachLoopStart) * constInfo.deterConstInfo.dkvEachVectorSize],
+                                         dataCopyPadParams);
+                    AscendC::DataCopyPad(dvWorkSpaceGm[dvOffset[cIx]],
+                                         dvDeterBuf[(cIx - eachLoopStart) * constInfo.deterConstInfo.dkvEachVectorSize],
+                                         dataCopyDvPadParams);
+                }
+            }
+            PipeBarrier<PIPE_MTE3>();
+        }
         if (loopIdx < loopTimes - 1) {
             SetFlag<HardEvent::MTE3_MTE2>(constInfo.deterConstInfo.eventIDMte3ToMte2);
         }
