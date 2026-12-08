@@ -69,6 +69,20 @@ English | [简体中文](./README.md)
       <td>ND</td>
     </tr>
     <tr>
+      <td>key2</td>
+      <td>Input</td>
+      <td>Input key2 in the formula.</td>
+      <td>BFLOAT16, FLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>value2</td>
+      <td>Input</td>
+      <td>Input value2 in the formula.</td>
+      <td>BFLOAT16, FLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
       <td>attenMaskOptional</td>
       <td>Optional input</td>
       <td>atten_mask in the formula. In the current version, this parameter must be passed in, and null pointers are not supported. It indicates the attention mask. A value of 1 indicates that the position does not participate in the computation (does not take effect), and a value of 0 indicates that the position participates in the computation.</td>
@@ -115,7 +129,7 @@ English | [简体中文](./README.md)
 
 - When this API is used with PyTorch, ensure that the versions of the CANN-related packages match those of the PyTorch-related packages
 - The constraints on data shapes are as follows:
-  - B: The value range is 1\~2K.
+  - B: The value range is 1\~2k.
   - H: The value range is 1\~256.
   - N: The value range is 16\~1M and N%16==0.
   - M: The value range is 128\~1M and M%128==0.

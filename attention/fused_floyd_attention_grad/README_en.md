@@ -171,7 +171,7 @@ English | [简体中文](./README.md)
 
 - When this API is used with PyTorch, ensure that the versions of the CANN-related packages match those of the PyTorch-related packages
 - The constraints on data shapes are as follows:
-  - B: The value range is 1\~2K.
+  - B: The value range is 1\~2k.
   - H: The value range is 1\~256.
   - N: The value range is 16\~1M and N%16==0.
   - M: The value range is 128\~1M and M%128==0.

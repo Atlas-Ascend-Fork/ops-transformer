@@ -67,6 +67,20 @@
       <td>ND</td>
     </tr>
     <tr>
+      <td>key2</td>
+      <td>输入</td>
+      <td>公式中的输入key2。</td>
+      <td>BFLOAT16、FLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
+      <td>value2</td>
+      <td>输入</td>
+      <td>公式中的输入value2。</td>
+      <td>BFLOAT16、FLOAT16</td>
+      <td>ND</td>
+    </tr>
+    <tr>
       <td>attenMaskOptional</td>
       <td>可选输入</td>
       <td>公式中的atten_mask，当前版本必须传入，不支持空指针。表示注意力掩码，取值为1代表该位不参与计算（不生效），为0代表该位参与计算。</td>
@@ -113,7 +127,7 @@
 
 - 该接口与PyTorch配合使用时，需要保证CANN相关包与PyTorch相关包的版本匹配
 - 关于数据shape的约束，其中：
-  - B：取值范围为1\~2K。
+  - B：取值范围为1\~2k。
   - H：取值范围为1\~256。
   - N：取值范围为16\~1M且N%16==0。
   - M：取值范围为128\~1M且M%128==0。

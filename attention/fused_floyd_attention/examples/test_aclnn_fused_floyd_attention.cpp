@@ -41,6 +41,19 @@ int64_t GetShapeSize(const std::vector<int64_t>& shape)
     return shapeSize;
 }
 
+void PrintOutResultFp16(std::vector<int64_t>& shape, void** deviceAddr)
+{
+    auto size = GetShapeSize(shape);
+    std::vector<aclFloat16> resultData(size, 0);
+    auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), *deviceAddr,
+                           size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
+    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
+    size = size > 1000 ? 1000 : size; // 打印数据个数小于等于1000
+    for (int64_t i = 0; i < size; i++) {
+        LOG_PRINT("mean result[%ld] is: %f\n", i, aclFloat16ToFloat(resultData[i]));
+    }
+}
+
 void PrintOutResult(std::vector<int64_t>& shape, void** deviceAddr)
 {
     auto size = GetShapeSize(shape);
@@ -106,62 +119,62 @@ int main()
     int64_t M = 128;
     int64_t K = 128;
     int64_t D = 32;
-    double scaleValue = 1.0;
+    double scaleValue = 1.0; // 建议值1.0，也可取1/sqrt(D)
 
     int64_t q_size = B * H * N * M * D;
-    int64_t kv_size = B * H * N * K * D;
-    int64_t k1v1_size = B * H * K * M * D;
+    int64_t key1_size = B * H * N * K * D;
+    int64_t key2_size = B * H * K * M * D;
     int64_t atten_mask_size = B * 1 * N * 1 * K;
 
     std::vector<int64_t> qShape = {B, H, N, M, D};
-    std::vector<int64_t> kShape = {B, H, N, K, D};
-    std::vector<int64_t> k1Shape = {B, H, K, M, D};
-    std::vector<int64_t> vShape = {B, H, N, K, D};
-    std::vector<int64_t> v1Shape = {B, H, K, M, D};
+    std::vector<int64_t> key1Shape = {B, H, N, K, D};
+    std::vector<int64_t> key2Shape = {B, H, K, M, D};
+    std::vector<int64_t> value1Shape = {B, H, N, K, D};
+    std::vector<int64_t> value2Shape = {B, H, K, M, D};
     std::vector<int64_t> attenmaskShape = {B, 1, N, 1, K};
     std::vector<int64_t> attentionOutShape = {B, H, N, M, D};
     std::vector<int64_t> softmaxMaxShape = {B, H, N, M, 8};
     std::vector<int64_t> softmaxSumShape = {B, H, N, M, 8};
 
     void* qDeviceAddr = nullptr;
-    void* kDeviceAddr = nullptr;
-    void* vDeviceAddr = nullptr;
-    void* k1DeviceAddr = nullptr;
-    void* v1DeviceAddr = nullptr;
+    void* key1DeviceAddr = nullptr;
+    void* value1DeviceAddr = nullptr;
+    void* key2DeviceAddr = nullptr;
+    void* value2DeviceAddr = nullptr;
     void* attenmaskDeviceAddr = nullptr;
     void* attentionOutDeviceAddr = nullptr;
     void* softmaxMaxDeviceAddr = nullptr;
     void* softmaxSumDeviceAddr = nullptr;
 
     aclTensor* q = nullptr;
-    aclTensor* k = nullptr;
-    aclTensor* v = nullptr;
-    aclTensor* k1 = nullptr;
-    aclTensor* v1 = nullptr;
+    aclTensor* key1 = nullptr;
+    aclTensor* value1 = nullptr;
+    aclTensor* key2 = nullptr;
+    aclTensor* value2 = nullptr;
     aclTensor* attenMask = nullptr;
     aclTensor* softmaxMax = nullptr;
     aclTensor* softmaxSum = nullptr;
     aclTensor* attentionOut = nullptr;
 
-    std::vector<float> qHostData(q_size, 1.0);
-    std::vector<float> kHostData(kv_size, 1.0);
-    std::vector<float> vHostData(kv_size, 1.0);
-    std::vector<float> k1HostData(k1v1_size, 1.0);
-    std::vector<float> v1HostData(k1v1_size, 1.0);
+    std::vector<aclFloat16> qHostData(q_size, aclFloatToFloat16(1.0f));
+    std::vector<aclFloat16> key1HostData(key1_size, aclFloatToFloat16(1.0f));
+    std::vector<aclFloat16> value1HostData(key1_size, aclFloatToFloat16(1.0f));
+    std::vector<aclFloat16> key2HostData(key2_size, aclFloatToFloat16(1.0f));
+    std::vector<aclFloat16> value2HostData(key2_size, aclFloatToFloat16(1.0f));
     std::vector<uint8_t> attenmaskHostData(atten_mask_size, 0);
-    std::vector<float> attentionOutHostData(B * H * N * M * D, 0.0);
+    std::vector<aclFloat16> attentionOutHostData(B * H * N * M * D, aclFloatToFloat16(0.0f));
     std::vector<float> softmaxMaxHostData(B * H * N * M * 8, 0.0);
     std::vector<float> softmaxSumHostData(B * H * N * M * 8, 0.0);
 
     ret = CreateAclTensor(qHostData, qShape, &qDeviceAddr, aclDataType::ACL_FLOAT16, &q);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    ret = CreateAclTensor(kHostData, kShape, &kDeviceAddr, aclDataType::ACL_FLOAT16, &k);
+    ret = CreateAclTensor(key1HostData, key1Shape, &key1DeviceAddr, aclDataType::ACL_FLOAT16, &key1);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    ret = CreateAclTensor(vHostData, vShape, &vDeviceAddr, aclDataType::ACL_FLOAT16, &v);
+    ret = CreateAclTensor(value1HostData, value1Shape, &value1DeviceAddr, aclDataType::ACL_FLOAT16, &value1);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    ret = CreateAclTensor(k1HostData, k1Shape, &k1DeviceAddr, aclDataType::ACL_FLOAT16, &k1);
+    ret = CreateAclTensor(key2HostData, key2Shape, &key2DeviceAddr, aclDataType::ACL_FLOAT16, &key2);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    ret = CreateAclTensor(v1HostData, v1Shape, &v1DeviceAddr, aclDataType::ACL_FLOAT16, &v1);
+    ret = CreateAclTensor(value2HostData, value2Shape, &value2DeviceAddr, aclDataType::ACL_FLOAT16, &value2);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(attenmaskHostData, attenmaskShape, &attenmaskDeviceAddr, aclDataType::ACL_UINT8, &attenMask);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
@@ -175,13 +188,13 @@ int main()
                           &softmaxSum);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-    // 3. 调用CANN算子库API，需要修改为具体的Api名称
+    // 3. 调用CANN算子库API
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor;
 
     // 调用aclnnFusedFloydAttention第一段接口
-    ret = aclnnFusedFloydAttentionGetWorkspaceSize(q, k, v, k1, v1, attenMask, scaleValue, softmaxMax, softmaxSum,
-                                                   attentionOut, &workspaceSize, &executor);
+    ret = aclnnFusedFloydAttentionGetWorkspaceSize(q, key1, value1, key2, value2, attenMask, scaleValue, softmaxMax,
+                                                   softmaxSum, attentionOut, &workspaceSize, &executor);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnFusedFloydAttentionGetWorkspaceSize failed. ERROR: %d\n", ret);
               return ret);
 
@@ -200,17 +213,17 @@ int main()
     ret = aclrtSynchronizeStream(stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
 
-    // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧，需要根据具体API的接口定义修改
-    PrintOutResult(attentionOutShape, &attentionOutDeviceAddr);
+    // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧
+    PrintOutResultFp16(attentionOutShape, &attentionOutDeviceAddr);
     PrintOutResult(softmaxMaxShape, &softmaxMaxDeviceAddr);
     PrintOutResult(softmaxSumShape, &softmaxSumDeviceAddr);
 
-    // 6. 释放aclTensor和aclScalar，需要根据具体API的接口定义修改
+    // 6. 释放aclTensor和aclScalar
     aclDestroyTensor(q);
-    aclDestroyTensor(k);
-    aclDestroyTensor(v);
-    aclDestroyTensor(k1);
-    aclDestroyTensor(v1);
+    aclDestroyTensor(key1);
+    aclDestroyTensor(value1);
+    aclDestroyTensor(key2);
+    aclDestroyTensor(value2);
     aclDestroyTensor(attenMask);
     aclDestroyTensor(attentionOut);
     aclDestroyTensor(softmaxMax);
@@ -218,10 +231,10 @@ int main()
 
     // 7. 释放device资源
     aclrtFree(qDeviceAddr);
-    aclrtFree(kDeviceAddr);
-    aclrtFree(vDeviceAddr);
-    aclrtFree(k1DeviceAddr);
-    aclrtFree(v1DeviceAddr);
+    aclrtFree(key1DeviceAddr);
+    aclrtFree(value1DeviceAddr);
+    aclrtFree(key2DeviceAddr);
+    aclrtFree(value2DeviceAddr);
     aclrtFree(attenmaskDeviceAddr);
     aclrtFree(attentionOutDeviceAddr);
     aclrtFree(softmaxMaxDeviceAddr);

@@ -41,6 +41,19 @@ int64_t GetShapeSize(const std::vector<int64_t>& shape)
     return shapeSize;
 }
 
+void PrintOutResultFp16(std::vector<int64_t>& shape, void** deviceAddr)
+{
+    auto size = GetShapeSize(shape);
+    std::vector<aclFloat16> resultData(size, 0);
+    auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), *deviceAddr,
+                           size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
+    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
+    size = size > 1000 ? 1000 : size; // 打印数据个数小于等于1000
+    for (int64_t i = 0; i < size; i++) {
+        LOG_PRINT("mean result[%ld] is: %f\n", i, aclFloat16ToFloat(resultData[i]));
+    }
+}
+
 void PrintOutResult(std::vector<int64_t>& shape, void** deviceAddr)
 {
     auto size = GetShapeSize(shape);
@@ -156,21 +169,21 @@ int main()
     aclTensor* dk2 = nullptr;
     aclTensor* dv2 = nullptr;
 
-    std::vector<float> qHostData(q_size, 1.0);
-    std::vector<float> k1HostData(k1_v1_size, 1.0);
-    std::vector<float> v1HostData(k1_v1_size, 1.0);
-    std::vector<float> k2HostData(k2_v2_size, 1.0);
-    std::vector<float> v2HostData(k2_v2_size, 1.0);
-    std::vector<float> dxHostData(q_size, 1.0);
+    std::vector<aclFloat16> qHostData(q_size, aclFloatToFloat16(1.0f));
+    std::vector<aclFloat16> k1HostData(k1_v1_size, aclFloatToFloat16(1.0f));
+    std::vector<aclFloat16> v1HostData(k1_v1_size, aclFloatToFloat16(1.0f));
+    std::vector<aclFloat16> k2HostData(k2_v2_size, aclFloatToFloat16(1.0f));
+    std::vector<aclFloat16> v2HostData(k2_v2_size, aclFloatToFloat16(1.0f));
+    std::vector<aclFloat16> dxHostData(q_size, aclFloatToFloat16(1.0f));
     std::vector<uint8_t> attenmaskHostData(atten_mask_size, 0);
     std::vector<float> softmaxMaxHostData(softmax_size, 3.0);
     std::vector<float> softmaxSumHostData(softmax_size, 3.0);
-    std::vector<float> attentionInHostData(q_size, 1.0);
-    std::vector<float> dqHostData(q_size, 0);
-    std::vector<float> dk1HostData(k1_v1_size, 0);
-    std::vector<float> dv1HostData(k1_v1_size, 0);
-    std::vector<float> dk2HostData(k2_v2_size, 0);
-    std::vector<float> dv2HostData(k2_v2_size, 0);
+    std::vector<aclFloat16> attentionInHostData(q_size, aclFloatToFloat16(1.0f));
+    std::vector<aclFloat16> dqHostData(q_size, aclFloatToFloat16(0.0f));
+    std::vector<aclFloat16> dk1HostData(k1_v1_size, aclFloatToFloat16(0.0f));
+    std::vector<aclFloat16> dv1HostData(k1_v1_size, aclFloatToFloat16(0.0f));
+    std::vector<aclFloat16> dk2HostData(k2_v2_size, aclFloatToFloat16(0.0f));
+    std::vector<aclFloat16> dv2HostData(k2_v2_size, aclFloatToFloat16(0.0f));
 
     ret = CreateAclTensor(qHostData, qShape, &qDeviceAddr, aclDataType::ACL_FLOAT16, &q);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
@@ -206,9 +219,9 @@ int main()
     ret = CreateAclTensor(dv2HostData, dk2dv2Shape, &dv2DeviceAddr, aclDataType::ACL_FLOAT16, &dv2);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-    double scaleValue = 1.0 / sqrt(128);
+    double scaleValue = 1.0 / sqrt(static_cast<double>(D));
 
-    // 3. 调用CANN算子库API，需要修改为具体的Api名称
+    // 3. 调用CANN算子库API
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor;
 
@@ -234,12 +247,14 @@ int main()
     ret = aclrtSynchronizeStream(stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
 
-    // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧，需要根据具体API的接口定义修改
-    PrintOutResult(dqShape, &dqDeviceAddr);
-    // PrintOutResult(dkShape, &dkDeviceAddr);
-    // PrintOutResult(dvShape, &dvDeviceAddr);
+    // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧
+    PrintOutResultFp16(dqShape, &dqDeviceAddr);
+    PrintOutResultFp16(dk1dv1Shape, &dk1DeviceAddr);
+    PrintOutResultFp16(dk1dv1Shape, &dv1DeviceAddr);
+    PrintOutResultFp16(dk2dv2Shape, &dk2DeviceAddr);
+    PrintOutResultFp16(dk2dv2Shape, &dv2DeviceAddr);
 
-    // 6. 释放aclTensor和aclScalar，需要根据具体API的接口定义修改
+    // 6. 释放aclTensor和aclScalar
     aclDestroyTensor(q);
     aclDestroyTensor(k1);
     aclDestroyTensor(v1);

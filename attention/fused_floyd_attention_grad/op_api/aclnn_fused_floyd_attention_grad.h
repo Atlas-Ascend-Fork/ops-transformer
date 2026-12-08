@@ -42,7 +42,8 @@ extern "C" {
  * @param [in] attentionInOptional: Device 侧的 aclTensor，表示注意力正向计算的最终输出。
  * 数据类型和 shape 与 query 相同，数据类型支持 FLOAT16、BFLOAT16，数据格式为 ND，shape 为 [B,H,N,M,D]，支持非连续
  * Tensor。
- * @param [in] scaleValue: 注意力分数的缩放系数，Host 侧 DOUBLE 标量。
+ * @param [in] scaleValue:
+ * 注意力分数的缩放系数，Host侧DOUBLE标量。调用本接口时按值传入，建议值为1.0；源码未限制取值区间，常用取值为1/sqrt(D)，其中D为query的最后一维。
  * @param [out] dqOut: Device 侧的 aclTensor，表示 query 的梯度 dQ。
  * 数据类型支持 FLOAT16、BFLOAT16，数据格式为 ND，shape 与 query 相同，为 [B,H,N,M,D]，不支持非连续 Tensor。
  * @param [out] dk1Out: Device 侧的 aclTensor，表示 key1 的梯度 dK1。
