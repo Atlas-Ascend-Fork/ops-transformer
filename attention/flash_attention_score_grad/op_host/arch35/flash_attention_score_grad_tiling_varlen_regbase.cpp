@@ -13,7 +13,6 @@
  * \brief
  */
 #include "flash_attention_score_grad_tiling_normal_regbase.h"
-#include <algorithm>
 #include <limits>
 
 // Isolated candidate builds: 0 = frozen scheduling, 1 = D-A10 / P1, 2 = D-R / P2.
@@ -35,18 +34,6 @@ using namespace Ops::Transformer::OpTiling;
 using namespace optiling::fag;
 namespace optiling {
 namespace fag {
-constexpr int64_t CAUSAL_HEAD_PAIR = 2;
-constexpr int64_t CAUSAL_HEAD_QUARTET = 4;
-constexpr int64_t CAUSAL_ROW_WINDOW_HEADS = 8;
-constexpr int64_t CAUSAL_SHORT_ROW_STRIDE = 2;
-constexpr int64_t CAUSAL_LONG_ROW_STRIDE = 4;
-constexpr int64_t CAUSAL_ROW_STRIDE_TWO = CAUSAL_ROW_WINDOW_HEADS * CAUSAL_SHORT_ROW_STRIDE;
-constexpr int64_t CAUSAL_ROW_STRIDE_FOUR = CAUSAL_ROW_WINDOW_HEADS * CAUSAL_LONG_ROW_STRIDE;
-constexpr int64_t CAUSAL_TRAVERSAL_VARIANT = 64;
-constexpr int64_t CAUSAL_FAST_DECODE_VARIANT = 128;
-constexpr int64_t EXCLUSIVE_ROUND_CAP_NUM = 11;
-constexpr int64_t EXCLUSIVE_ROUND_CAP_DEN = 10;
-
 inline void GetTNDOuterMN(const FuzzyBaseInfoParamsRegbase& p, int64_t bIdx, int64_t& m, int64_t& n)
 {
     const int64_t cubeM = p.s1Inner * p.s1CvRatio;
@@ -279,7 +266,7 @@ inline bool TNDRunEmpty(const TNDRunShape& shape, bool isBand)
     return shape.m < 1 || shape.n < 1 || (isBand && shape.p + shape.q < NUM_TWO);
 }
 
-static bool SupportsTndLineDeter(FuzzyBaseInfoParamsRegbase& p)
+inline bool PreferTNDLineDeter(FuzzyBaseInfoParamsRegbase& p)
 {
     if (p.g != 1) {
         return false;
@@ -292,50 +279,6 @@ static bool SupportsTndLineDeter(FuzzyBaseInfoParamsRegbase& p)
         return false;
     }
     if (p.n2 < NUM_TWO) {
-        return false;
-    }
-    return true;
-}
-
-static bool IsLineDeterRunWorthy(FuzzyBaseInfoParamsRegbase& p, int64_t k, bool isBand, bool leftUp,
-                                 const TNDRunShape& shape, int64_t total, int64_t runPairs, bool runHasSingle)
-{
-    if (!isBand) {
-        int64_t virtM = 0;
-        int64_t virtN = 0;
-        if (leftUp) {
-            GetTNDLeftUpVirt(shape.m, shape.n, virtM, virtN);
-        } else {
-            GetTNDRightDownVirt(shape.m, shape.n, virtM, virtN);
-        }
-        const bool foldedCausalPairsSafe = !leftUp && k > 0 && runPairs > 0 && p.isS1S2Same && shape.m == shape.n;
-        const bool genericLineWorthy = TNDRunIsLineWorthy(k, virtM, virtN, runPairs);
-        if (!foldedCausalPairsSafe && !genericLineWorthy) {
-            return false;
-        }
-        if (!leftUp && runHasSingle && shape.m < std::min(k, shape.n)) {
-            return false;
-        }
-    } else if (shape.kind == TNDRunShapeKind::BAND_DENSE) {
-        if (!TNDRunIsLineWorthy(k, shape.m, shape.n, total)) {
-            return false;
-        }
-    } else if (shape.p + shape.q <= shape.m) {
-        if (shape.m * shape.n <= TND_LINE_TINY_AREA) {
-            return false;
-        }
-    } else {
-        const int64_t denseN = CalTNDBandWideCols(shape.m, shape.n, shape.p, shape.q);
-        if (!TNDRunIsLineWorthy(k, shape.m, denseN, total)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-inline bool PreferTNDLineDeter(FuzzyBaseInfoParamsRegbase& p)
-{
-    if (!SupportsTndLineDeter(p)) {
         return false;
     }
 
@@ -358,8 +301,35 @@ inline bool PreferTNDLineDeter(FuzzyBaseInfoParamsRegbase& p)
             continue;
         }
         hasWork = true;
-        if (!IsLineDeterRunWorthy(p, k, isBand, leftUp, shape, total, runPairs, runHasSingle)) {
-            return false;
+        if (!isBand) {
+            int64_t virtM = 0;
+            int64_t virtN = 0;
+            if (leftUp) {
+                GetTNDLeftUpVirt(shape.m, shape.n, virtM, virtN);
+            } else {
+                GetTNDRightDownVirt(shape.m, shape.n, virtM, virtN);
+            }
+            const bool foldedCausalPairsSafe = !leftUp && k > 0 && runPairs > 0 && p.isS1S2Same && shape.m == shape.n;
+            const bool genericLineWorthy = TNDRunIsLineWorthy(k, virtM, virtN, runPairs);
+            if (!foldedCausalPairsSafe && !genericLineWorthy) {
+                return false;
+            }
+            if (!leftUp && runHasSingle && shape.m < std::min(k, shape.n)) {
+                return false;
+            }
+        } else if (shape.kind == TNDRunShapeKind::BAND_DENSE) {
+            if (!TNDRunIsLineWorthy(k, shape.m, shape.n, total)) {
+                return false;
+            }
+        } else if (shape.p + shape.q <= shape.m) {
+            if (shape.m * shape.n <= TND_LINE_TINY_AREA) {
+                return false;
+            }
+        } else {
+            const int64_t denseN = CalTNDBandWideCols(shape.m, shape.n, shape.p, shape.q);
+            if (!TNDRunIsLineWorthy(k, shape.m, denseN, total)) {
+                return false;
+            }
         }
         i += groupSize;
     }
@@ -372,9 +342,15 @@ struct TNDLineDeterPack {
     int64_t rLine = 0;
 };
 
-static void BuildTndSinglePrefix(FuzzyBaseInfoParamsRegbase& p, TNDLineDeterPack& pack, int64_t n1, bool isBand,
-                                 bool leftUp)
+inline TNDLineDeterPack BuildTNDLineDeter(FuzzyBaseInfoParamsRegbase& p)
 {
+    TNDLineDeterPack pack;
+    const int64_t k = static_cast<int64_t>(p.aicNum);
+    const int64_t n1 = p.n2;
+    const bool isBand = (p.sparseMode == static_cast<uint32_t>(SparseMode::BAND)) ||
+                        (p.sparseMode == static_cast<uint32_t>(SparseMode::NO_MASK) &&
+                         p.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_BAND));
+    const bool leftUp = !isBand && (p.sparseMode != static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL));
     for (int64_t batch = 0; batch < p.b; ++batch) {
         int64_t m = 0;
         int64_t n = 0;
@@ -387,50 +363,6 @@ static void BuildTndSinglePrefix(FuzzyBaseInfoParamsRegbase& p, TNDLineDeterPack
         const int64_t tasks = !isBand && m == 1 && n == 1 ? n1 : 0;
         pack.prefixSingle.push_back(pack.prefixSingle.back() + tasks);
     }
-}
-
-static int64_t CalcTndSoloRounds(int64_t k, bool isBand, bool leftUp, const TNDRunShape& shape, int64_t total,
-                                 int64_t runPairs, bool runHasSingle)
-{
-    int64_t runSolo = 0;
-    if (!TNDRunEmpty(shape, isBand)) {
-        if (!isBand && shape.m == 1 && shape.n == 1) {
-            runSolo = 0;
-        } else if (!isBand) {
-            int64_t virtM = 0;
-            int64_t virtN = 0;
-            if (leftUp) {
-                GetTNDLeftUpVirt(shape.m, shape.n, virtM, virtN);
-            } else {
-                GetTNDRightDownVirt(shape.m, shape.n, virtM, virtN);
-            }
-            const int64_t pairRounds = (runPairs > 0 && virtN > 0) ? (CeilDivideBy(virtN * runPairs, k) * virtM) : 0;
-            const int64_t singleRounds = runHasSingle ? (leftUp ? CalTNDSingleCausalRounds(k, shape.m, shape.n) :
-                                                                  (CeilDivideBy(shape.n, k) * shape.m)) :
-                                                        0;
-            runSolo = pairRounds + singleRounds;
-        } else if (shape.kind == TNDRunShapeKind::BAND_DENSE) {
-            runSolo = CeilDivideBy(shape.n * total, k) * shape.m;
-        } else if (shape.p + shape.q <= shape.m) {
-            runSolo = CalTNDBandNarrowRounds(k, total, shape.m, shape.n, shape.p, shape.q);
-        } else {
-            const int64_t denseN = CalTNDBandWideCols(shape.m, shape.n, shape.p, shape.q);
-            runSolo = CeilDivideBy(denseN * total, k) * shape.m;
-        }
-    }
-    return runSolo;
-}
-
-inline TNDLineDeterPack BuildTNDLineDeter(FuzzyBaseInfoParamsRegbase& p)
-{
-    TNDLineDeterPack pack;
-    const int64_t k = static_cast<int64_t>(p.aicNum);
-    const int64_t n1 = p.n2;
-    const bool isBand = (p.sparseMode == static_cast<uint32_t>(SparseMode::BAND)) ||
-                        (p.sparseMode == static_cast<uint32_t>(SparseMode::NO_MASK) &&
-                         p.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_BAND));
-    const bool leftUp = !isBand && (p.sparseMode != static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL));
-    BuildTndSinglePrefix(p, pack, n1, isBand, leftUp);
     const int64_t singleRounds = CeilDivideBy(pack.prefixSingle.back(), k);
     std::vector<int64_t> prefixSolo = {singleRounds};
 
@@ -441,7 +373,33 @@ inline TNDLineDeterPack BuildTNDLineDeter(FuzzyBaseInfoParamsRegbase& p)
         const int64_t total = n1 * groupSize;
         const int64_t runPairs = total / NUM_TWO;
         const bool runHasSingle = (total % NUM_TWO == 1);
-        const int64_t runSolo = CalcTndSoloRounds(k, isBand, leftUp, shape, total, runPairs, runHasSingle);
+        int64_t runSolo = 0;
+        if (!TNDRunEmpty(shape, isBand)) {
+            if (!isBand && shape.m == 1 && shape.n == 1) {
+                runSolo = 0;
+            } else if (!isBand) {
+                int64_t virtM = 0;
+                int64_t virtN = 0;
+                if (leftUp) {
+                    GetTNDLeftUpVirt(shape.m, shape.n, virtM, virtN);
+                } else {
+                    GetTNDRightDownVirt(shape.m, shape.n, virtM, virtN);
+                }
+                const int64_t pairRounds =
+                    (runPairs > 0 && virtN > 0) ? (CeilDivideBy(virtN * runPairs, k) * virtM) : 0;
+                const int64_t singleRounds = runHasSingle ? (leftUp ? CalTNDSingleCausalRounds(k, shape.m, shape.n) :
+                                                                      (CeilDivideBy(shape.n, k) * shape.m)) :
+                                                            0;
+                runSolo = pairRounds + singleRounds;
+            } else if (shape.kind == TNDRunShapeKind::BAND_DENSE) {
+                runSolo = CeilDivideBy(shape.n * total, k) * shape.m;
+            } else if (shape.p + shape.q <= shape.m) {
+                runSolo = CalTNDBandNarrowRounds(k, total, shape.m, shape.n, shape.p, shape.q);
+            } else {
+                const int64_t denseN = CalTNDBandWideCols(shape.m, shape.n, shape.p, shape.q);
+                runSolo = CeilDivideBy(denseN * total, k) * shape.m;
+            }
+        }
         const int64_t soloEnd = prefixSolo.back() + runSolo;
         for (int64_t runIdx = 0; runIdx < groupSize; ++runIdx) {
             prefixSolo.push_back(soloEnd);
@@ -932,22 +890,28 @@ protected:
         return true;
     }
 
-    bool IsExclusiveCutValid(const TndExclusiveCandidate& candidate, int64_t core, int64_t cut, int64_t taskScale) const
+    bool AdmitExclusiveCandidate(const std::vector<TndExclusiveRun>& runs, int64_t taskScale,
+                                 const TndExclusiveCandidate& candidate, const char* mode,
+                                 bool columnMode = false) const
     {
-        return cut >= 0 && cut <= candidate.totalTasks && cut % taskScale == 0 &&
-               (core == 0 || cut >= candidate.cuts[core - 1]);
-    }
-
-    void ReplayExclusiveCuts(const std::vector<TndExclusiveRun>& runs, int64_t taskScale,
-                             const TndExclusiveCandidate& candidate, int64_t cores, const char*& reason,
-                             int64_t& maxRounds, int64_t& activeCores) const
-    {
+        const int64_t cores = static_cast<int64_t>(fBaseParams.aicNum);
+        const int64_t oldRounds = fBaseParams.deterMaxRound;
+        if (cores <= 0 || cores > CORE_LIST_NUM || taskScale <= 0 || candidate.totalTasks <= 0 || oldRounds <= 0 ||
+            candidate.cuts.size() != static_cast<size_t>(cores + 1)) {
+            OP_LOGD("AdmitExclusiveCandidate", "%s rejected: invalid candidate or fallback.", mode);
+            return false;
+        }
+        const int64_t lowerBound = ExclusiveCeilDivide(candidate.totalTasks, cores);
+        const char* reason = nullptr;
+        int64_t maxRounds = 0;
+        int64_t activeCores = 0;
         int64_t runBegin = 0;
         int64_t runEnd = 0;
         size_t runIdx = 0;
         for (int64_t core = 0; core <= cores; ++core) {
             const int64_t cut = candidate.cuts[core];
-            if (!IsExclusiveCutValid(candidate, core, cut, taskScale)) {
+            if (cut < 0 || cut > candidate.totalTasks || cut % taskScale != 0 ||
+                (core > 0 && cut < candidate.cuts[core - 1])) {
                 reason = "invalid or non-monotonic cut";
                 break;
             }
@@ -978,12 +942,8 @@ protected:
                                   runIdx != runs.size() || runEnd != candidate.totalTasks / taskScale)) {
             reason = "incomplete replay";
         }
-    }
-
-    void CheckExclusiveLoadBounds(const TndExclusiveCandidate& candidate, bool columnMode, int64_t cores,
-                                  int64_t oldRounds, int64_t lowerBound, const char*& reason, int64_t maxRounds,
-                                  int64_t activeCores) const
-    {
+        // CalDeterIndex uses uint32_t round arguments. The final drain asks for R + 1;
+        // allow R <= UINT32_MAX - 1 so neither the prefetch argument nor its search loop wraps.
         if (reason == nullptr && maxRounds >= std::numeric_limits<uint32_t>::max()) {
             reason = "rounds exceed decoder uint32 drain boundary";
         }
@@ -1000,27 +960,6 @@ protected:
         if (reason == nullptr && activeCores != std::min(cores, candidate.totalTasks)) {
             reason = "insufficient active cores";
         }
-    }
-
-    bool AdmitExclusiveCandidate(const std::vector<TndExclusiveRun>& runs, int64_t taskScale,
-                                 const TndExclusiveCandidate& candidate, const char* mode,
-                                 bool columnMode = false) const
-    {
-        const int64_t cores = static_cast<int64_t>(fBaseParams.aicNum);
-        const int64_t oldRounds = fBaseParams.deterMaxRound;
-        if (cores <= 0 || cores > CORE_LIST_NUM || taskScale <= 0 || candidate.totalTasks <= 0 || oldRounds <= 0 ||
-            candidate.cuts.size() != static_cast<size_t>(cores + 1)) {
-            OP_LOGD("AdmitExclusiveCandidate", "%s rejected: invalid candidate or fallback.", mode);
-            return false;
-        }
-        const int64_t lowerBound = ExclusiveCeilDivide(candidate.totalTasks, cores);
-        const char* reason = nullptr;
-        int64_t maxRounds = 0;
-        int64_t activeCores = 0;
-        ReplayExclusiveCuts(runs, taskScale, candidate, cores, reason, maxRounds, activeCores);
-        // CalDeterIndex uses uint32_t round arguments. The final drain asks for R + 1;
-        // allow R <= UINT32_MAX - 1 so neither the prefetch argument nor its search loop wraps.
-        CheckExclusiveLoadBounds(candidate, columnMode, cores, oldRounds, lowerBound, reason, maxRounds, activeCores);
         OP_LOGD("AdmitExclusiveCandidate", "%s %s: %s; tasks %ld, cores %ld, active %ld, old %ld, new %ld, lower %ld.",
                 mode, reason == nullptr ? "accepted" : "rejected", reason == nullptr ? "balanced" : reason,
                 candidate.totalTasks, cores, activeCores, oldRounds, maxRounds, lowerBound);
@@ -1034,12 +973,18 @@ protected:
         fBaseParams.deterMaxRound = candidate.maxRounds;
     }
 
-    template <int64_t kMax>
-    bool CollectBn2ExclusiveRuns(int64_t prefixArea, std::vector<TndExclusiveRun>& runs, int64_t& totalRounds,
-                                 int64_t& totalArea)
+    bool TryApplyTndGqaBn2Exclusive(int64_t prefixArea)
     {
+        if (!CanApplyTndGqaExclusive()) {
+            return false;
+        }
         constexpr int64_t kCubeSize = 128;
         constexpr int64_t kAlignSize = 16;
+        constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+        std::vector<TndExclusiveRun> runs;
+        runs.reserve(fBaseParams.b);
+        int64_t totalRounds = 0;
+        int64_t totalArea = 0;
         for (int64_t bIdx = 0; bIdx < fBaseParams.b; bIdx++) {
             const int64_t qLen = fBaseParams.actualSeqQlen[bIdx];
             const int64_t kvLen = fBaseParams.actualSeqKvlen[bIdx];
@@ -1058,26 +1003,9 @@ protected:
         if (prefixArea <= 0 || prefixArea > kMax / fBaseParams.n2 || totalRounds != prefixArea * fBaseParams.n2) {
             return false;
         }
-        return true;
-    }
-
-    bool TryApplyTndGqaBn2Exclusive(int64_t prefixArea)
-    {
-        if (!CanApplyTndGqaExclusive()) {
-            return false;
-        }
-        constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
-        std::vector<TndExclusiveRun> runs;
-        runs.reserve(fBaseParams.b);
-        int64_t totalRounds = 0;
-        int64_t totalArea = 0;
-        if (!CollectBn2ExclusiveRuns<kMax>(prefixArea, runs, totalRounds, totalArea)) {
-            return false;
-        }
         int64_t roundCap = MinExclusiveLimit(runs, totalRounds, totalArea, true);
-        if (FAG_GATE114_VARIANT == 1 && totalRounds <= kMax / EXCLUSIVE_ROUND_CAP_NUM) {
-            const int64_t candidateCap = EXCLUSIVE_ROUND_CAP_NUM * totalRounds /
-                                         (EXCLUSIVE_ROUND_CAP_DEN * static_cast<int64_t>(fBaseParams.aicNum));
+        if (FAG_GATE114_VARIANT == 1 && totalRounds <= kMax / 11) {
+            const int64_t candidateCap = 11 * totalRounds / (10 * static_cast<int64_t>(fBaseParams.aicNum));
             if (ExclusiveFits(runs, candidateCap, totalArea)) {
                 roundCap = candidateCap;
             }
@@ -1100,11 +1028,27 @@ protected:
         return true;
     }
 
-    bool CollectCausalMirrorRuns(std::vector<TndExclusiveRun>& runs, std::vector<int64_t>& prefix, int64_t& totalRounds,
-                                 int64_t& totalArea)
+    bool TryApplyTndGqaCausalMirrorColumnExclusive()
     {
         constexpr int64_t kCubeSize = 128;
+        constexpr int64_t kHeadPairGroup = FAG_GATE114_VARIANT == 2 ? 2 : 1;
+        // A token-window NO_MASK input may also be classified DETER_CAUSAL,
+        // but its skipped blocks invalidate the full-triangle load proof.
+        if (fBaseParams.sparseMode != static_cast<uint32_t>(SparseMode::LEFT_UP_CAUSAL) &&
+            fBaseParams.sparseMode != static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL)) {
+            return false;
+        }
+        if (!CanApplyTndGqaExclusive() || fBaseParams.n2 != 1 || fBaseParams.g % NUM_TWO != 0 ||
+            (fBaseParams.g / NUM_TWO) % kHeadPairGroup != 0) {
+            return false;
+        }
         constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+        std::vector<TndExclusiveRun> runs;
+        std::vector<int64_t> prefix = {0};
+        runs.reserve(fBaseParams.b * NUM_TWO);
+        prefix.reserve(fBaseParams.b + 1);
+        int64_t totalRounds = 0;
+        int64_t totalArea = 0;
         for (int64_t bIdx = 0; bIdx < fBaseParams.b; bIdx++) {
             const int64_t qLen = fBaseParams.actualSeqQlen[bIdx];
             if (qLen <= 0 || qLen != fBaseParams.actualSeqKvlen[bIdx]) {
@@ -1124,40 +1068,6 @@ protected:
             prefix.push_back(totalRounds / NUM_TWO);
         }
         if (totalRounds <= 0) {
-            return false;
-        }
-        return true;
-    }
-
-    template <int64_t kHeadPairGroup>
-    bool SupportsCausalMirrorColumns()
-    {
-        if (fBaseParams.sparseMode != static_cast<uint32_t>(SparseMode::LEFT_UP_CAUSAL) &&
-            fBaseParams.sparseMode != static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL)) {
-            return false;
-        }
-        if (!CanApplyTndGqaExclusive() || fBaseParams.n2 != 1 || fBaseParams.g % NUM_TWO != 0 ||
-            (fBaseParams.g / NUM_TWO) % kHeadPairGroup != 0) {
-            return false;
-        }
-        return true;
-    }
-
-    bool TryApplyTndGqaCausalMirrorColumnExclusive()
-    {
-        constexpr int64_t kHeadPairGroup = FAG_GATE114_VARIANT == 2 ? 2 : 1;
-        // A token-window NO_MASK input may also be classified DETER_CAUSAL,
-        // but its skipped blocks invalidate the full-triangle load proof.
-        if (!SupportsCausalMirrorColumns<kHeadPairGroup>()) {
-            return false;
-        }
-        std::vector<TndExclusiveRun> runs;
-        std::vector<int64_t> prefix = {0};
-        runs.reserve(fBaseParams.b * NUM_TWO);
-        prefix.reserve(fBaseParams.b + 1);
-        int64_t totalRounds = 0;
-        int64_t totalArea = 0;
-        if (!CollectCausalMirrorRuns(runs, prefix, totalRounds, totalArea)) {
             return false;
         }
         const int64_t roundCap = MinExclusiveLimit(runs, totalRounds, totalArea, true);
@@ -1226,14 +1136,33 @@ protected:
     // 列独占。把各核的切点吸附到虚拟列边界上，使每个物理 KV 列全程只被一个核写入。
     // dK/dV 因此不再需要跨核定序，kernel 可以去掉 dk、dv 两条全 cube 屏障链，只保留 dq 那条。
     // 代价是各核任务量不再严格相等，轮次会略增，超过现有轮次的 kRoundCapNum / kRoundCapDen 就不启用。
-    bool CollectLegacyColumnRuns(int64_t prefix0Area, int64_t N11, std::vector<int64_t>& runCount,
-                                 std::vector<int64_t>& runWeight, int64_t& total, int64_t& area)
+    void TryApplyTndGqaColumnExclusiveLegacy(int64_t prefix0Area, int64_t N11)
     {
+        constexpr int64_t kRoundCapNum = 23; // 1.15 倍
+        constexpr int64_t kRoundCapDen = 20;
+
+        if (!fBaseParams.tndGqaColumnOwnerAllowed || fBaseParams.coreDivide || fBaseParams.g <= 1 ||
+            fBaseParams.b <= 0 || fBaseParams.aicNum == 0 || fBaseParams.aicNum > CORE_LIST_NUM ||
+            fBaseParams.deterMaxRound <= 0) {
+            return;
+        }
+        if (static_cast<int64_t>(fBaseParams.actualSeqQlen.size()) < fBaseParams.b ||
+            static_cast<int64_t>(fBaseParams.actualSeqKvlen.size()) < fBaseParams.b) {
+            return;
+        }
+        const int64_t aicNum = static_cast<int64_t>(fBaseParams.aicNum);
+
+        std::vector<int64_t> runCount;
+        std::vector<int64_t> runWeight;
+        runCount.reserve(fBaseParams.b);
+        runWeight.reserve(fBaseParams.b);
+        int64_t total = 0;
+        int64_t area = 0;
         for (int64_t i = 0; i < fBaseParams.b; i++) {
             int64_t m = CeilDivideBy(fBaseParams.actualSeqQlen[i], fBaseParams.s1Inner * fBaseParams.s1CvRatio);
             int64_t n = CeilDivideBy(fBaseParams.actualSeqKvlen[i], fBaseParams.s2Inner * fBaseParams.s2CvRatio);
             if (m <= 0 || n <= 0) {
-                return false;
+                return;
             }
             if (m < n) {
                 n = m;
@@ -1248,14 +1177,27 @@ protected:
         if (total <= 0 || area != prefix0Area) {
             OP_LOGD("TryApplyTndGqaColumnExclusive", "virtual area %ld does not match prefix0 %ld, keep old schedule.",
                     area, prefix0Area);
-            return false;
+            return;
         }
-        return true;
-    }
 
-    void CommitLegacyColumnCuts(int64_t aicNum, const std::vector<int64_t>& runCount,
-                                const std::vector<int64_t>& runWeight, int64_t total, int64_t limit)
-    {
+        int64_t lo = *std::max_element(runWeight.begin(), runWeight.end());
+        int64_t hi = total;
+        while (lo < hi) {
+            const int64_t mid = lo + (hi - lo) / NUM_TWO;
+            if (ColumnExclusiveFits(runCount, runWeight, aicNum, mid)) {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        const int64_t limit = lo;
+        if (limit * kRoundCapDen > fBaseParams.deterMaxRound * kRoundCapNum) {
+            OP_LOGD("TryApplyTndGqaColumnExclusive", "rounds %ld -> %ld exceeds the cap, keep old schedule.",
+                    fBaseParams.deterMaxRound, limit);
+            return;
+        }
+
+        // 用选定的上限重放一遍顺序填充，记录每个核的起始任务号
         std::fill(std::begin(fBaseParams.deterColStart), std::end(fBaseParams.deterColStart), static_cast<int64_t>(0));
         int64_t coreIdx = 0;
         int64_t acc = 0;
@@ -1296,68 +1238,38 @@ protected:
         fBaseParams.tndGqaScheduleMode = DeterParamRegbase::SCHEDULE_TND_GQA_COLUMN_EXCLUSIVE;
     }
 
-    void TryApplyTndGqaColumnExclusiveLegacy(int64_t prefix0Area, int64_t N11)
-    {
-        constexpr int64_t kRoundCapNum = 23; // 1.15 倍
-        constexpr int64_t kRoundCapDen = 20;
-
-        if (!fBaseParams.tndGqaColumnOwnerAllowed || fBaseParams.coreDivide || fBaseParams.g <= 1 ||
-            fBaseParams.b <= 0 || fBaseParams.aicNum == 0 || fBaseParams.aicNum > CORE_LIST_NUM ||
-            fBaseParams.deterMaxRound <= 0) {
-            return;
-        }
-        if (static_cast<int64_t>(fBaseParams.actualSeqQlen.size()) < fBaseParams.b ||
-            static_cast<int64_t>(fBaseParams.actualSeqKvlen.size()) < fBaseParams.b) {
-            return;
-        }
-        const int64_t aicNum = static_cast<int64_t>(fBaseParams.aicNum);
-
-        std::vector<int64_t> runCount;
-        std::vector<int64_t> runWeight;
-        runCount.reserve(fBaseParams.b);
-        runWeight.reserve(fBaseParams.b);
-        int64_t total = 0;
-        int64_t area = 0;
-        if (!CollectLegacyColumnRuns(prefix0Area, N11, runCount, runWeight, total, area)) {
-            return;
-        }
-
-        int64_t lo = *std::max_element(runWeight.begin(), runWeight.end());
-        int64_t hi = total;
-        while (lo < hi) {
-            const int64_t mid = lo + (hi - lo) / NUM_TWO;
-            if (ColumnExclusiveFits(runCount, runWeight, aicNum, mid)) {
-                hi = mid;
-            } else {
-                lo = mid + 1;
-            }
-        }
-        const int64_t limit = lo;
-        if (limit * kRoundCapDen > fBaseParams.deterMaxRound * kRoundCapNum) {
-            OP_LOGD("TryApplyTndGqaColumnExclusive", "rounds %ld -> %ld exceeds the cap, keep old schedule.",
-                    fBaseParams.deterMaxRound, limit);
-            return;
-        }
-
-        // 用选定的上限重放一遍顺序填充，记录每个核的起始任务号
-        CommitLegacyColumnCuts(aicNum, runCount, runWeight, total, limit);
-    }
-
     // Validate dimensions before multiplying them; this method must not mutate fallback state.
-    bool SupportsColumnExclusiveShape(int64_t headGroup) const
+    bool CanApplyTndGqaColumnExclusive(int64_t N11, int64_t headGroup) const
     {
+        // DETER_CAUSAL can also describe a negative-token window in NO_MASK mode.
+        // Its folded columns may contain skipped blocks, so nominal task counts
+        // do not prove useful-core occupancy or load balance for that window.
+        // Explicit causal modes normalize their tokens before this scheduler.
+        if (fBaseParams.sparseMode != static_cast<uint32_t>(SparseMode::LEFT_UP_CAUSAL) &&
+            fBaseParams.sparseMode != static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL)) {
+            return false;
+        }
+        constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+        if (!fBaseParams.isDeterministic || fBaseParams.layoutType != INPUT_FORMAT_TND ||
+            fBaseParams.splitAxis != SplitAxisEnum::BN2GS1S2 || !fBaseParams.tndGqaColumnOwnerAllowed ||
+            fBaseParams.deterSparseType != static_cast<uint32_t>(DeterSparseType::DETER_CAUSAL) ||
+            fBaseParams.coreDivide || fBaseParams.g <= 1 || fBaseParams.b <= 0 || fBaseParams.n2 < 2 ||
+            fBaseParams.n2 % NUM_TWO != 0 || N11 != fBaseParams.n2 / NUM_TWO || fBaseParams.aicNum == 0 ||
+            fBaseParams.aicNum > CORE_LIST_NUM || fBaseParams.deterMaxRound <= 0 || fBaseParams.s1Inner <= 0 ||
+            fBaseParams.s2Inner <= 0 || fBaseParams.s1CvRatio <= 0 || fBaseParams.s2CvRatio <= 0 ||
+            fBaseParams.s1Inner > kMax / fBaseParams.s1CvRatio || fBaseParams.s2Inner > kMax / fBaseParams.s2CvRatio ||
+            static_cast<int64_t>(fBaseParams.actualSeqQlen.size()) < fBaseParams.b ||
+            static_cast<int64_t>(fBaseParams.actualSeqKvlen.size()) < fBaseParams.b) {
+            return false;
+        }
         const int64_t cubeM = fBaseParams.s1Inner * fBaseParams.s1CvRatio;
         const int64_t cubeN = fBaseParams.s2Inner * fBaseParams.s2CvRatio;
         if (cubeM != cubeN) {
             return false;
         }
-        if (headGroup != 0 &&
-            ((headGroup != CAUSAL_HEAD_PAIR && headGroup != CAUSAL_HEAD_QUARTET &&
-              headGroup != CAUSAL_ROW_WINDOW_HEADS) ||
-             fBaseParams.g % headGroup != 0 || cubeM != static_cast<int64_t>(ConstAxisTemplateNum::NUM128) ||
-             fBaseParams.inputDtype != DtypeEnum::BFLOAT16 || fBaseParams.d != fBaseParams.d1 ||
-             (fBaseParams.d != static_cast<int64_t>(ConstAxisTemplateNum::NUM128) &&
-              fBaseParams.d != static_cast<int64_t>(ConstAxisTemplateNum::NUM256)))) {
+        if (headGroup != 0 && ((headGroup != 2 && headGroup != 4 && headGroup != 8) || fBaseParams.g % headGroup != 0 ||
+                               cubeM != 128 || fBaseParams.inputDtype != DtypeEnum::BFLOAT16 ||
+                               fBaseParams.d != fBaseParams.d1 || (fBaseParams.d != 128 && fBaseParams.d != 256))) {
             return false;
         }
         for (int64_t batch = 0; batch < fBaseParams.b; ++batch) {
@@ -1371,77 +1283,16 @@ protected:
         return true;
     }
 
-    bool HasValidColumnExclusiveDimensions(int64_t N11) const
-    {
-        constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
-        if (fBaseParams.g <= 1 || fBaseParams.b <= 0 || fBaseParams.n2 < CAUSAL_HEAD_PAIR ||
-            fBaseParams.n2 % NUM_TWO != 0 || N11 != fBaseParams.n2 / NUM_TWO || fBaseParams.aicNum == 0 ||
-            fBaseParams.aicNum > CORE_LIST_NUM || fBaseParams.deterMaxRound <= 0 || fBaseParams.s1Inner <= 0 ||
-            fBaseParams.s2Inner <= 0 || fBaseParams.s1CvRatio <= 0 || fBaseParams.s2CvRatio <= 0 ||
-            fBaseParams.s1Inner > kMax / fBaseParams.s1CvRatio || fBaseParams.s2Inner > kMax / fBaseParams.s2CvRatio ||
-            static_cast<int64_t>(fBaseParams.actualSeqQlen.size()) < fBaseParams.b ||
-            static_cast<int64_t>(fBaseParams.actualSeqKvlen.size()) < fBaseParams.b) {
-            return false;
-        }
-        return true;
-    }
-
-    bool CanApplyTndGqaColumnExclusive(int64_t N11, int64_t headGroup) const
-    {
-        // DETER_CAUSAL can also describe a negative-token window in NO_MASK mode.
-        // Its folded columns may contain skipped blocks, so nominal task counts
-        // do not prove useful-core occupancy or load balance for that window.
-        // Explicit causal modes normalize their tokens before this scheduler.
-        if (fBaseParams.sparseMode != static_cast<uint32_t>(SparseMode::LEFT_UP_CAUSAL) &&
-            fBaseParams.sparseMode != static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL)) {
-            return false;
-        }
-        if (!fBaseParams.isDeterministic || fBaseParams.layoutType != INPUT_FORMAT_TND ||
-            fBaseParams.splitAxis != SplitAxisEnum::BN2GS1S2 || !fBaseParams.tndGqaColumnOwnerAllowed ||
-            fBaseParams.deterSparseType != static_cast<uint32_t>(DeterSparseType::DETER_CAUSAL) ||
-            fBaseParams.coreDivide) {
-            return false;
-        }
-        if (!HasValidColumnExclusiveDimensions(N11)) {
-            return false;
-        }
-        return SupportsColumnExclusiveShape(headGroup);
-    }
-
-    bool CheckCausalPairOwners(const TndExclusiveCandidate& candidate, int64_t stride, int64_t start, int64_t height,
-                               int64_t pairTasks, int64_t end) const
-    {
-        int64_t lastPair = -1;
-        int64_t owners = 1;
-        // Count cuts strictly inside a pair, without expanding its columns
-        // or all N2 pairs. Exact pair boundaries introduce no shared writer.
-        for (size_t core = 1; core + 1 < candidate.cuts.size(); ++core) {
-            const int64_t cut = candidate.cuts[core];
-            if (cut <= start || cut >= end || (cut - start) % pairTasks == 0) {
-                continue;
-            }
-            const int64_t pair = (cut - start) / pairTasks;
-            owners = pair == lastPair ? owners + 1 : CAUSAL_HEAD_PAIR;
-            lastPair = pair;
-            if (owners > height / stride) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     bool CanUseCausalRowWindow(const TndExclusiveCandidate& candidate, int64_t stride) const
     {
         // Called only after the complete C4 admission. Adjacent owners of one
         // KV-head pair have phases stride apart. C*stride <= M makes their
         // stride-row circular windows disjoint for every global token group.
-        if ((stride != CAUSAL_SHORT_ROW_STRIDE && stride != CAUSAL_LONG_ROW_STRIDE) ||
-            fBaseParams.g % CAUSAL_ROW_WINDOW_HEADS != 0 ||
-            candidate.maxRounds % (CAUSAL_ROW_WINDOW_HEADS * stride) != 0) {
+        if ((stride != 2 && stride != 4) || fBaseParams.g % 8 != 0 || candidate.maxRounds % (8 * stride) != 0) {
             return false;
         }
         constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
-        const int64_t pairs = fBaseParams.n2 / CAUSAL_HEAD_PAIR;
+        const int64_t pairs = fBaseParams.n2 / 2;
         const int64_t g = fBaseParams.g;
         if (pairs <= 0 || g <= 0 || candidate.cuts.size() != static_cast<size_t>(fBaseParams.aicNum) + 1) {
             return false;
@@ -1464,106 +1315,25 @@ protected:
             if (end > candidate.totalTasks) {
                 return false;
             }
-            if (!CheckCausalPairOwners(candidate, stride, start, height, pairTasks, end)) {
-                return false;
+            int64_t lastPair = -1;
+            int64_t owners = 1;
+            // Count cuts strictly inside a pair, without expanding its columns
+            // or all N2 pairs. Exact pair boundaries introduce no shared writer.
+            for (size_t core = 1; core + 1 < candidate.cuts.size(); ++core) {
+                const int64_t cut = candidate.cuts[core];
+                if (cut <= start || cut >= end || (cut - start) % pairTasks == 0) {
+                    continue;
+                }
+                const int64_t pair = (cut - start) / pairTasks;
+                owners = pair == lastPair ? owners + 1 : 2;
+                lastPair = pair;
+                if (owners > height / stride) {
+                    return false;
+                }
             }
             start = end;
         }
         return start == candidate.totalTasks;
-    }
-
-    bool CollectCausalColumnRuns(int64_t prefix0Area, int64_t N11, int64_t cubeM, int64_t cubeN,
-                                 std::vector<TndExclusiveRun>& runs, int64_t& area, int64_t& totalRounds,
-                                 int64_t& totalArea)
-    {
-        constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
-        for (int64_t batch = 0; batch < fBaseParams.b; ++batch) {
-            const int64_t q = fBaseParams.actualSeqQlen[batch];
-            const int64_t kv = fBaseParams.actualSeqKvlen[batch];
-            if (q <= 0 || kv <= 0) {
-                return false;
-            }
-            const int64_t m = ExclusiveCeilDivide(q, cubeM);
-            const int64_t n = std::min(m, ExclusiveCeilDivide(kv, cubeN));
-            if (m > (kMax - 1) / NUM_TWO || n > kMax / N11) {
-                return false;
-            }
-            const int64_t virtualHeight = m + (m - n) + 1;
-            if (virtualHeight > (kMax - area) / n) {
-                return false;
-            }
-            area += virtualHeight * n;
-            // Normalize out G: accepted ownership remains identical when only the query-head count changes.
-            if (!AppendExclusiveRun(runs, n * N11, virtualHeight, virtualHeight, totalRounds, totalArea)) {
-                return false;
-            }
-        }
-        if (area != prefix0Area || totalRounds <= 0 || totalRounds > kMax / fBaseParams.g) {
-            OP_LOGD("TryApplyTndGqaColumnExclusive", "candidate rejected: prefix extent or task overflow.");
-            return false;
-        }
-        return true;
-    }
-
-    void TryApplyTndGqaAlignedColumnCuts(int64_t prefix0Area, int64_t N11)
-    {
-        // Candidate 8 extends only the C4 domain: G=4 stays H=4 and G=6
-        // still falls back. In particular, do not introduce an H=2 subcase.
-        const int64_t kHeadGroup =
-            FAG_CAUSAL38_VARIANT >= CAUSAL_ROW_STRIDE_TWO ?
-                CAUSAL_HEAD_QUARTET :
-            FAG_CAUSAL38_VARIANT == CAUSAL_ROW_WINDOW_HEADS ?
-                (fBaseParams.g % CAUSAL_ROW_WINDOW_HEADS == 0 ? CAUSAL_ROW_WINDOW_HEADS : CAUSAL_HEAD_QUARTET) :
-                (FAG_CAUSAL38_VARIANT == 1 ? 0 : FAG_CAUSAL38_VARIANT);
-        if (!CanApplyTndGqaColumnExclusive(N11, kHeadGroup) || prefix0Area <= 0) {
-            OP_LOGD("TryApplyTndGqaColumnExclusive", "candidate %d rejected: entry or H prerequisites.",
-                    FAG_CAUSAL38_VARIANT);
-            return;
-        }
-        const int64_t cubeM = fBaseParams.s1Inner * fBaseParams.s1CvRatio;
-        const int64_t cubeN = fBaseParams.s2Inner * fBaseParams.s2CvRatio;
-        std::vector<TndExclusiveRun> runs;
-        runs.reserve(fBaseParams.b);
-        int64_t area = 0;
-        int64_t totalRounds = 0;
-        int64_t totalArea = 0;
-        if (!CollectCausalColumnRuns(prefix0Area, N11, cubeM, cubeN, runs, area, totalRounds, totalArea)) {
-            return;
-        }
-        const int64_t limit = MinExclusiveLimit(runs, totalRounds, totalArea, true);
-        TndExclusiveCandidate candidate;
-        if (!BuildExclusiveCuts(runs, limit, totalArea, totalRounds, fBaseParams.g, candidate) ||
-            !AdmitExclusiveCandidate(runs, fBaseParams.g, candidate, "Causal column", true)) {
-            return;
-        }
-        if (kHeadGroup != 0) {
-            // All column, batch and core boundaries are multiples of G, hence of H. Check serialized cuts too.
-            if (candidate.maxRounds % kHeadGroup != 0) {
-                return;
-            }
-            for (const int64_t cut : candidate.cuts) {
-                if (cut % kHeadGroup != 0) {
-                    return;
-                }
-            }
-        }
-        int64_t scheduleGroup = kHeadGroup;
-        if ((FAG_CAUSAL38_VARIANT == CAUSAL_ROW_STRIDE_TWO || FAG_CAUSAL38_VARIANT == CAUSAL_ROW_STRIDE_FOUR) &&
-            CanUseCausalRowWindow(candidate, FAG_CAUSAL38_VARIANT / CAUSAL_ROW_WINDOW_HEADS)) {
-            scheduleGroup = FAG_CAUSAL38_VARIANT;
-        }
-        if (FAG_CAUSAL38_VARIANT == CAUSAL_TRAVERSAL_VARIANT || FAG_CAUSAL38_VARIANT == CAUSAL_FAST_DECODE_VARIANT) {
-            // T4 changes traversal; F4 only simplifies the C4 decoder. Both
-            // retain the C4 domain, cuts and four-round dQ synchronization.
-            scheduleGroup = FAG_CAUSAL38_VARIANT;
-        }
-        // Encodings 16/32 mean H=8 and row stride 2/4. Internal boundaries
-        // remain H-aligned; global groups may cross them. Idle paths keep the
-        // same group clock and final R is group-aligned. Otherwise preserve C4.
-        // Commit only after final cuts, max load, active cores and decoder/synchronization premises agree.
-        CommitExclusiveCuts(candidate);
-        fBaseParams.tndGqaScheduleMode = DeterParamRegbase::SCHEDULE_TND_GQA_COLUMN_EXCLUSIVE;
-        fBaseParams.tndGqaHeadPairGroup = static_cast<uint8_t>(scheduleGroup);
     }
 
     void TryApplyTndGqaColumnExclusive(int64_t prefix0Area, int64_t N11)
@@ -1575,52 +1345,84 @@ protected:
             TryApplyTndGqaColumnExclusiveLegacy(prefix0Area, N11);
             return;
         }
-        TryApplyTndGqaAlignedColumnCuts(prefix0Area, N11);
-    }
-
-    void SaveCausalGqaPrefixes(DeterPrefixData& deterPrefixData, int64_t prefix0Max, int64_t prefix1Max,
-                               int64_t prefix2Max)
-    {
-        deterPrefixData.prefix0 = SliceVector(deterPrefixData.prefix0, fBaseParams.deterPrefixStep);
-        deterPrefixData.prefix1 = SliceVector(deterPrefixData.prefix1, fBaseParams.deterPrefixStep);
-        deterPrefixData.prefix2 = SliceVector(deterPrefixData.prefix2, fBaseParams.deterPrefixStep);
-        deterPrefixData.prefix0.push_back(prefix0Max);
-        deterPrefixData.prefix1.push_back(prefix1Max);
-        deterPrefixData.prefix2.push_back(prefix2Max);
-        std::copy(deterPrefixData.prefix0.begin(), deterPrefixData.prefix0.end(), fBaseParams.deterPrefix0);
-        std::copy(deterPrefixData.prefix1.begin(), deterPrefixData.prefix1.end(), fBaseParams.deterPrefix1);
-        std::copy(deterPrefixData.prefix2.begin(), deterPrefixData.prefix2.end(), fBaseParams.deterPrefix2);
-    }
-
-    void CalcMixedGqaCausalRounds(DeterPrefixData& deterPrefixData, int64_t m0Max, int64_t m1Max, int64_t m2Max,
-                                  int64_t N11, int64_t& prefix0Max, int64_t& prefix1Max, int64_t& prefix2Max)
-    {
-        prefix0Max = std::max(CeilDivideBy(deterPrefixData.prefix0.back() * fBaseParams.g * N11,
-                                           static_cast<int64_t>(fBaseParams.aicNum)),
-                              m0Max);
-        prefix1Max = std::max(
-            CeilDivideBy(deterPrefixData.prefix1.back() * fBaseParams.g, static_cast<int64_t>(fBaseParams.aicNum)),
-            m1Max);
-        prefix2Max = std::max(
-            CeilDivideBy(deterPrefixData.prefix2.back() * fBaseParams.g, static_cast<int64_t>(fBaseParams.aicNum)),
-            m2Max);
-        int64_t totalRound = prefix0Max + prefix1Max + prefix2Max;
-
-        int64_t k2 = CeilDivideBy(static_cast<int64_t>(fBaseParams.aicNum), fBaseParams.n2);
-        int64_t k1 = static_cast<int64_t>(fBaseParams.aicNum) - k2;
-
-        int64_t prefix0MaxNew = std::max(CeilDivideBy(deterPrefixData.prefix0.back() * fBaseParams.g * N11, k1), m0Max);
-        int64_t prefix1MaxNew = std::max(CeilDivideBy(deterPrefixData.prefix1.back() * fBaseParams.g, k2), m1Max);
-        int64_t prefix2MaxNew = std::max(CeilDivideBy(deterPrefixData.prefix2.back() * fBaseParams.g, k2), m2Max);
-        int64_t totalRoundNew = std::max(prefix0MaxNew, prefix1MaxNew + prefix2MaxNew);
-        if (totalRoundNew < totalRound) {
-            fBaseParams.coreDivide = true;
-            prefix0Max = prefix0MaxNew;
-            prefix1Max = prefix1MaxNew;
-            prefix2Max = prefix2MaxNew;
-            totalRound = totalRoundNew;
+        // Candidate 8 extends only the C4 domain: G=4 stays H=4 and G=6
+        // still falls back. In particular, do not introduce an H=2 subcase.
+        const int64_t kHeadGroup = FAG_CAUSAL38_VARIANT >= 16 ? 4 :
+                                   FAG_CAUSAL38_VARIANT == 8  ? (fBaseParams.g % 8 == 0 ? 8 : 4) :
+                                                                (FAG_CAUSAL38_VARIANT == 1 ? 0 : FAG_CAUSAL38_VARIANT);
+        if (!CanApplyTndGqaColumnExclusive(N11, kHeadGroup) || prefix0Area <= 0) {
+            OP_LOGD("TryApplyTndGqaColumnExclusive", "candidate %d rejected: entry or H prerequisites.",
+                    FAG_CAUSAL38_VARIANT);
+            return;
         }
-        fBaseParams.deterMaxRound = totalRound;
+        constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+        const int64_t cubeM = fBaseParams.s1Inner * fBaseParams.s1CvRatio;
+        const int64_t cubeN = fBaseParams.s2Inner * fBaseParams.s2CvRatio;
+        std::vector<TndExclusiveRun> runs;
+        runs.reserve(fBaseParams.b);
+        int64_t area = 0;
+        int64_t totalRounds = 0;
+        int64_t totalArea = 0;
+        for (int64_t batch = 0; batch < fBaseParams.b; ++batch) {
+            const int64_t q = fBaseParams.actualSeqQlen[batch];
+            const int64_t kv = fBaseParams.actualSeqKvlen[batch];
+            if (q <= 0 || kv <= 0) {
+                return;
+            }
+            const int64_t m = ExclusiveCeilDivide(q, cubeM);
+            const int64_t n = std::min(m, ExclusiveCeilDivide(kv, cubeN));
+            if (m > (kMax - 1) / NUM_TWO || n > kMax / N11) {
+                return;
+            }
+            const int64_t virtualHeight = m + (m - n) + 1;
+            if (virtualHeight > (kMax - area) / n) {
+                return;
+            }
+            area += virtualHeight * n;
+            // Normalize out G: accepted ownership remains identical when only the query-head count changes.
+            if (!AppendExclusiveRun(runs, n * N11, virtualHeight, virtualHeight, totalRounds, totalArea)) {
+                return;
+            }
+        }
+        if (area != prefix0Area || totalRounds <= 0 || totalRounds > kMax / fBaseParams.g) {
+            OP_LOGD("TryApplyTndGqaColumnExclusive", "candidate rejected: prefix extent or task overflow.");
+            return;
+        }
+        const int64_t limit = MinExclusiveLimit(runs, totalRounds, totalArea, true);
+        TndExclusiveCandidate candidate;
+        if (!BuildExclusiveCuts(runs, limit, totalArea, totalRounds, fBaseParams.g, candidate) ||
+            !AdmitExclusiveCandidate(runs, fBaseParams.g, candidate, "Causal column", true)) {
+            return;
+        }
+        if (kHeadGroup != 0) {
+            // All column, batch and core boundaries are multiples of G, hence of H. Check serialized cuts too.
+            const int64_t kAlignment = kHeadGroup;
+            if (candidate.maxRounds % kAlignment != 0) {
+                return;
+            }
+            for (const int64_t cut : candidate.cuts) {
+                if (cut % kAlignment != 0) {
+                    return;
+                }
+            }
+        }
+        int64_t scheduleGroup = kHeadGroup;
+        if ((FAG_CAUSAL38_VARIANT == 16 || FAG_CAUSAL38_VARIANT == 32) &&
+            CanUseCausalRowWindow(candidate, FAG_CAUSAL38_VARIANT / 8)) {
+            scheduleGroup = FAG_CAUSAL38_VARIANT;
+        }
+        if (FAG_CAUSAL38_VARIANT == 64 || FAG_CAUSAL38_VARIANT == 128) {
+            // T4 changes traversal; F4 only simplifies the C4 decoder. Both
+            // retain the C4 domain, cuts and four-round dQ synchronization.
+            scheduleGroup = FAG_CAUSAL38_VARIANT;
+        }
+        // Encodings 16/32 mean H=8 and row stride 2/4. Internal boundaries
+        // remain H-aligned; global groups may cross them. Idle paths keep the
+        // same group clock and final R is group-aligned. Otherwise preserve C4.
+        // Commit only after final cuts, max load, active cores and decoder/synchronization premises agree.
+        CommitExclusiveCuts(candidate);
+        fBaseParams.tndGqaScheduleMode = DeterParamRegbase::SCHEDULE_TND_GQA_COLUMN_EXCLUSIVE;
+        fBaseParams.tndGqaHeadPairGroup = static_cast<uint8_t>(scheduleGroup);
     }
 
     void CalcleTNDCausalDeterParamGQA(DeterPrefixData& deterPrefixData, const int64_t m0Max, const int64_t m1Max,
@@ -1649,34 +1451,44 @@ protected:
             TryApplyTndGqaColumnExclusive(deterPrefixData.prefix0.back(), N11);
             prefix0Max = fBaseParams.deterMaxRound;
         } else {
-            CalcMixedGqaCausalRounds(deterPrefixData, m0Max, m1Max, m2Max, N11, prefix0Max, prefix1Max, prefix2Max);
-        }
+            prefix0Max = std::max(CeilDivideBy(deterPrefixData.prefix0.back() * fBaseParams.g * N11,
+                                               static_cast<int64_t>(fBaseParams.aicNum)),
+                                  m0Max);
+            prefix1Max = std::max(
+                CeilDivideBy(deterPrefixData.prefix1.back() * fBaseParams.g, static_cast<int64_t>(fBaseParams.aicNum)),
+                m1Max);
+            prefix2Max = std::max(
+                CeilDivideBy(deterPrefixData.prefix2.back() * fBaseParams.g, static_cast<int64_t>(fBaseParams.aicNum)),
+                m2Max);
+            int64_t totalRound = prefix0Max + prefix1Max + prefix2Max;
 
-        SaveCausalGqaPrefixes(deterPrefixData, prefix0Max, prefix1Max, prefix2Max);
-    }
+            int64_t k2 = CeilDivideBy(static_cast<int64_t>(fBaseParams.aicNum), fBaseParams.n2);
+            int64_t k1 = static_cast<int64_t>(fBaseParams.aicNum) - k2;
 
-    void AppendBandRoundPrefix(DeterPrefixData& deterPrefixData, int64_t& mnMax, int64_t m, int64_t n, int64_t p,
-                               int64_t q, int64_t& mNew, int64_t& nNew)
-    {
-        if (p + q <= m) {
-            int64_t L1{q - 1}, L2{std::min(n - q + 1, m + NUM_TWO - p - q)},
-                L3{std::max(static_cast<int64_t>(0), std::min(p + n - m - 1, p + q - NUM_TWO))};
-            mNew = L3 == 0 ? p + q + L2 - NUM_TWO : m;
-            nNew = L1 + L2 + L3;
-            mnMax = n <= m || fBaseParams.g == 1 ? std::max({mnMax, (p + q - 1) * fBaseParams.g}) :
-                                                   std::max({mnMax, mNew * fBaseParams.g, p + q - 1});
-            deterPrefixData.prefix1.push_back(deterPrefixData.prefix1.back() + std::min(mNew, nNew) * (p + q - 1));
-        } else {
-            mNew = m;
-            nNew = std::min(m - 1 + q, n);
-            if (p + q <= n) {
-                mnMax = std::max({mnMax, mNew * fBaseParams.g, p + q - 1});
-                deterPrefixData.prefix1.push_back(deterPrefixData.prefix1.back() + mNew * (p + q - 1));
-            } else {
-                mnMax = std::max({mnMax, mNew * fBaseParams.g, nNew});
-                deterPrefixData.prefix1.push_back(deterPrefixData.prefix1.back() + mNew * nNew);
+            int64_t prefix0MaxNew =
+                std::max(CeilDivideBy(deterPrefixData.prefix0.back() * fBaseParams.g * N11, k1), m0Max);
+            int64_t prefix1MaxNew = std::max(CeilDivideBy(deterPrefixData.prefix1.back() * fBaseParams.g, k2), m1Max);
+            int64_t prefix2MaxNew = std::max(CeilDivideBy(deterPrefixData.prefix2.back() * fBaseParams.g, k2), m2Max);
+            int64_t totalRoundNew = std::max(prefix0MaxNew, prefix1MaxNew + prefix2MaxNew);
+            if (totalRoundNew < totalRound) {
+                fBaseParams.coreDivide = true;
+                prefix0Max = prefix0MaxNew;
+                prefix1Max = prefix1MaxNew;
+                prefix2Max = prefix2MaxNew;
+                totalRound = totalRoundNew;
             }
+            fBaseParams.deterMaxRound = totalRound;
         }
+
+        deterPrefixData.prefix0 = SliceVector(deterPrefixData.prefix0, fBaseParams.deterPrefixStep);
+        deterPrefixData.prefix1 = SliceVector(deterPrefixData.prefix1, fBaseParams.deterPrefixStep);
+        deterPrefixData.prefix2 = SliceVector(deterPrefixData.prefix2, fBaseParams.deterPrefixStep);
+        deterPrefixData.prefix0.push_back(prefix0Max);
+        deterPrefixData.prefix1.push_back(prefix1Max);
+        deterPrefixData.prefix2.push_back(prefix2Max);
+        std::copy(deterPrefixData.prefix0.begin(), deterPrefixData.prefix0.end(), fBaseParams.deterPrefix0);
+        std::copy(deterPrefixData.prefix1.begin(), deterPrefixData.prefix1.end(), fBaseParams.deterPrefix1);
+        std::copy(deterPrefixData.prefix2.begin(), deterPrefixData.prefix2.end(), fBaseParams.deterPrefix2);
     }
 
     void CalcleTNDBandDeterPrefix(DeterPrefixData& deterPrefixData, int64_t N11, int64_t& mnMax)
@@ -1709,7 +1521,25 @@ protected:
                 p = p + q;
                 q = 1;
             }
-            AppendBandRoundPrefix(deterPrefixData, mnMax, m, n, p, q, mNew, nNew);
+            if (p + q <= m) {
+                int64_t L1{q - 1}, L2{std::min(n - q + 1, m + NUM_TWO - p - q)},
+                    L3{std::max(static_cast<int64_t>(0), std::min(p + n - m - 1, p + q - NUM_TWO))};
+                mNew = L3 == 0 ? p + q + L2 - NUM_TWO : m;
+                nNew = L1 + L2 + L3;
+                mnMax = n <= m || fBaseParams.g == 1 ? std::max({mnMax, (p + q - 1) * fBaseParams.g}) :
+                                                       std::max({mnMax, mNew * fBaseParams.g, p + q - 1});
+                deterPrefixData.prefix1.push_back(deterPrefixData.prefix1.back() + std::min(mNew, nNew) * (p + q - 1));
+            } else {
+                mNew = m;
+                nNew = std::min(m - 1 + q, n);
+                if (p + q <= n) {
+                    mnMax = std::max({mnMax, mNew * fBaseParams.g, p + q - 1});
+                    deterPrefixData.prefix1.push_back(deterPrefixData.prefix1.back() + mNew * (p + q - 1));
+                } else {
+                    mnMax = std::max({mnMax, mNew * fBaseParams.g, nNew});
+                    deterPrefixData.prefix1.push_back(deterPrefixData.prefix1.back() + mNew * nNew);
+                }
+            }
 
             // 注意，这里更新后的mNewList和nNewList是可以替代list_m和list_n的，它们的引入是避免空白行/列
             deterPrefixData.mNewList.push_back(mNew);
@@ -1864,36 +1694,6 @@ protected:
         }
     }
 
-    static std::tuple<int64_t, int64_t, int64_t> MapTndDenseTile(int64_t N1, int64_t unPadRoundMax, int64_t w,
-                                                                 int64_t delta, int64_t m, int64_t n)
-    {
-        int64_t currentBaseNum = m * n;
-        int64_t batchId = w + 1;
-        int64_t deltaN = (delta - 1) / currentBaseNum + 1;
-        delta = delta % currentBaseNum;
-        delta = delta != 0 ? delta : currentBaseNum;
-
-        int64_t g = Gcd(m, unPadRoundMax);
-        if (g == 0) {
-            return std::make_tuple(-1, -1, -1);
-        }
-        int64_t t1{unPadRoundMax / g}, t2{m / g}, x{((delta - 1) % m) + 1}, y{(delta - 1) / m + 1};
-        if (t1 < n) {
-            int64_t n1 = n % t1;
-            n1 = n1 == 0 ? t1 : n1;
-            if (y <= n - n1) {
-                int64_t deltaAdj = CeilDivideBy(y, t1);
-                delta += deltaAdj;
-                if (delta > deltaAdj * t2 * unPadRoundMax) {
-                    delta -= t2 * unPadRoundMax;
-                }
-                x = ((delta - 1) % m) + 1;
-                y = (delta - 1) / m + 1;
-            }
-        }
-        return std::make_tuple((batchId - 1) * N1 + deltaN, x, y);
-    }
-
     template <const uint32_t deterSparseType>
     std::tuple<int64_t, int64_t, int64_t> CalTNDDenseIndex(DeterPrefixData& deterPrefixData, int64_t coreId,
                                                            int64_t roundId, int64_t N1)
@@ -1926,7 +1726,31 @@ protected:
             }
         }
 
-        return MapTndDenseTile(N1, unPadRoundMax, w, delta, m, n);
+        int64_t currentBaseNum = m * n;
+        int64_t batchId = w + 1;
+        int64_t deltaN = (delta - 1) / currentBaseNum + 1;
+        delta = delta % currentBaseNum;
+        delta = delta != 0 ? delta : currentBaseNum;
+
+        int64_t g = Gcd(m, unPadRoundMax);
+        if (g == 0) {
+            return std::make_tuple(-1, -1, -1);
+        }
+        int64_t t1{unPadRoundMax / g}, t2{m / g}, x{((delta - 1) % m) + 1}, y{(delta - 1) / m + 1};
+        if (t1 < n) {
+            int64_t n1 = n % t1;
+            n1 = n1 == 0 ? t1 : n1;
+            if (y <= n - n1) {
+                int64_t deltaAdj = CeilDivideBy(y, t1);
+                delta += deltaAdj;
+                if (delta > deltaAdj * t2 * unPadRoundMax) {
+                    delta -= t2 * unPadRoundMax;
+                }
+                x = ((delta - 1) % m) + 1;
+                y = (delta - 1) / m + 1;
+            }
+        }
+        return std::make_tuple((batchId - 1) * N1 + deltaN, x, y);
     }
 
     void UpdateSeparateDkOffsetLargeM(
@@ -2199,43 +2023,6 @@ protected:
         return ge::GRAPH_SUCCESS;
     }
 
-    void AccumulateBatchColumnBlocks(std::vector<std::vector<float>>& acturalBlockInfo, float& batchTotalValidBlk,
-                                     std::vector<bool>& invalidS1Array, int64_t i, int64_t actualS1Len,
-                                     int64_t actualS2Len, int64_t actualCalcS1Token, int64_t actualCalcS2Token)
-    {
-        // unpad 场景下s2Outer是按照最大的s2计算得到的
-        for (int64_t j = 0; j < fBaseParams.s2Outer; j++) {
-            if (fBaseParams.cvS2Inner * j >= actualS2Len) {
-                acturalBlockInfo[i][j] = 0;
-            } else {
-                int64_t leftIntersectionPoint = std::max(int64_t(fBaseParams.cvS2Inner * j) - actualCalcS2Token, 0L);
-                int64_t cvBlockTail = fBaseParams.cvS2Inner * (j + 1) > actualS2Len ?
-                                          actualS2Len - fBaseParams.cvS2Inner * j :
-                                          fBaseParams.cvS2Inner;
-
-                float acturalS1Begin =
-                    leftIntersectionPoint > int64_t(actualS1Len) ? actualS1Len : leftIntersectionPoint;
-                float acturalS1End = static_cast<float>(std::min(
-                    int64_t(actualS1Len), std::max(fBaseParams.cvS2Inner * j + cvBlockTail + actualCalcS1Token, 0L)));
-                float acturalS1Num = acturalS1Begin > acturalS1End ? 0 : acturalS1End - acturalS1Begin;
-                // float acturalS2Num = static_cast<float>(cvBlockTail);
-                acturalBlockInfo[i][j] = acturalS1Num / static_cast<float>(fBaseParams.s1CvInner);
-                batchTotalValidBlk += acturalBlockInfo[i][j];
-                acturalBlockInfo[fBaseParams.b][0] += acturalBlockInfo[i][j] * fBaseParams.n2 * fBaseParams.g;
-
-                if (acturalS1Begin >= acturalS1End) {
-                    fBaseParams.isInvalidCol = true;
-                }
-                // check invalid row or col block for BN2
-                for (size_t k = 0; k < invalidS1Array.size(); k++) {
-                    if (k >= acturalS1Begin && k < acturalS1End) {
-                        invalidS1Array[k] = true;
-                    }
-                }
-            }
-        }
-    }
-
     void FillBlockInfoLoadBalanceForBn2(std::vector<std::vector<int64_t>>& totalBlockInfo,
                                         std::vector<std::vector<float>>& acturalBlockInfo)
     {
@@ -2270,8 +2057,39 @@ protected:
                 " b idx = %ld: actualS1Len = %ld, actualS2Len = %ld, actualCalcS1Token = %ld, actualCalcS2Token = %ld",
                 i, actualS1Len, actualS2Len, actualCalcS1Token, actualCalcS2Token);
 
-            AccumulateBatchColumnBlocks(acturalBlockInfo, batchTotalValidBlk, invalidS1Array, i, actualS1Len,
-                                        actualS2Len, actualCalcS1Token, actualCalcS2Token);
+            // unpad 场景下s2Outer是按照最大的s2计算得到的
+            for (int64_t j = 0; j < fBaseParams.s2Outer; j++) {
+                if (fBaseParams.cvS2Inner * j >= actualS2Len) {
+                    acturalBlockInfo[i][j] = 0;
+                } else {
+                    int64_t leftIntersectionPoint =
+                        std::max(int64_t(fBaseParams.cvS2Inner * j) - actualCalcS2Token, 0L);
+                    int64_t cvBlockTail = fBaseParams.cvS2Inner * (j + 1) > actualS2Len ?
+                                              actualS2Len - fBaseParams.cvS2Inner * j :
+                                              fBaseParams.cvS2Inner;
+
+                    float acturalS1Begin =
+                        leftIntersectionPoint > int64_t(actualS1Len) ? actualS1Len : leftIntersectionPoint;
+                    float acturalS1End = static_cast<float>(
+                        std::min(int64_t(actualS1Len),
+                                 std::max(fBaseParams.cvS2Inner * j + cvBlockTail + actualCalcS1Token, 0L)));
+                    float acturalS1Num = acturalS1Begin > acturalS1End ? 0 : acturalS1End - acturalS1Begin;
+                    // float acturalS2Num = static_cast<float>(cvBlockTail);
+                    acturalBlockInfo[i][j] = acturalS1Num / static_cast<float>(fBaseParams.s1CvInner);
+                    batchTotalValidBlk += acturalBlockInfo[i][j];
+                    acturalBlockInfo[fBaseParams.b][0] += acturalBlockInfo[i][j] * fBaseParams.n2 * fBaseParams.g;
+
+                    if (acturalS1Begin >= acturalS1End) {
+                        fBaseParams.isInvalidCol = true;
+                    }
+                    // check invalid row or col block for BN2
+                    for (size_t k = 0; k < invalidS1Array.size(); k++) {
+                        if (k >= acturalS1Begin && k < acturalS1End) {
+                            invalidS1Array[k] = true;
+                        }
+                    }
+                }
+            }
 
             // BN2场景下检查是否无效基本块行，用于清零GM
             for (size_t j = 0; j < invalidS1Array.size(); j++) {
@@ -2334,98 +2152,24 @@ protected:
         return true;
     }
 
-    bool IsUnmaskedDenseTnd() const
+    ge::graphStatus GetSparseUnpadBlockInfo() override
     {
-        const auto& p = fBaseParams;
-        return p.layoutType == INPUT_FORMAT_TND && p.attenMaskOptional == EMPTY_TENSOR &&
-               p.sparseMode == static_cast<int64_t>(SparseMode::NO_MASK) &&
-               p.sparseType == static_cast<uint8_t>(SparseType::DENSE) && p.s1Token >= p.s1 && p.s2Token >= p.s2 &&
-               p.b >= 32;
-    }
+        std::vector<std::vector<std::vector<int64_t>>> calculatedBlockInfo(
+            fBaseParams.b,
+            std::vector<std::vector<int64_t>>(fBaseParams.s2Outer, std::vector<int64_t>(CALCULATED_BLOCK_DIMENSION)));
+        std::vector<std::vector<int64_t>> totalBlockInfo(fBaseParams.b, std::vector<int64_t>(TOTAL_BLOCK_DIMENSION));
+        FillBlockInfo(calculatedBlockInfo, totalBlockInfo);
 
-    bool TrySplitDenseUnpad()
-    {
-        const auto& p = fBaseParams;
-        if (!IsUnmaskedDenseTnd() || p.aicNum == 0 || p.aicNum > CORE_LIST_NUM || p.s1CvInner <= 0 ||
-            p.cvS2Inner <= 0 || p.s1Inner <= 0 || p.s2Inner <= 0) {
-            return false;
-        }
-        int64_t heads, prefixS1Step, prefixS2Step;
-        if (__builtin_mul_overflow(p.n2, p.g, &heads) || heads <= 0 ||
-            __builtin_mul_overflow(p.s1Inner, S1CV_RATIO_DEFAULT, &prefixS1Step) ||
-            __builtin_mul_overflow(p.s2Inner, S2CV_RATIO_DEFAULT, &prefixS2Step)) {
-            return false;
-        }
-        // All tiles in each batch are valid. Build the exclusive end of each batch in block order.
-        std::vector<int64_t> ends(p.b);
-        int64_t total = 0;
-        for (int64_t b = 0; b < p.b; ++b) {
-            const int64_t q = p.actualSeqQlen[b];
-            const int64_t kv = p.actualSeqKvlen[b];
-            if (q < 0 || kv < 0 || q > p.s1 || kv > p.s2) {
-                return false;
-            }
-            const int64_t rows = q / p.s1CvInner + (q % p.s1CvInner != 0);
-            const int64_t cols = kv / p.cvS2Inner + (kv % p.cvS2Inner != 0);
-            int64_t count;
-            if (__builtin_mul_overflow(rows, cols, &count) || __builtin_mul_overflow(count, heads, &count) ||
-                __builtin_add_overflow(total, count, &total)) {
-                return false;
-            }
-            ends[b] = total;
-        }
-        if (total == 0) {
-            return false;
-        }
-        const int64_t factor = 1 + (total - 1) / static_cast<int64_t>(p.aicNum);
-        const int64_t cores = 1 + (total - 1) / factor;
-        fBaseParams.blockFactor = factor;
-        fBaseParams.maxValidBBLen = factor;
-        fBaseParams.blockOuter = cores;
-        std::fill(std::begin(fBaseParams.blockStarts), std::end(fBaseParams.blockStarts), 0);
-        std::fill(std::begin(fBaseParams.blockEnds), std::end(fBaseParams.blockEnds), 0);
-        uint64_t area = 0, alignedArea = 0, tiles = 0;
-        int64_t b = 0;
-        for (int64_t c = 1; c < cores; ++c) {
-            const int64_t cut = c * factor;
-            while (ends[b] <= cut) {
-                const uint64_t q = p.actualSeqQlen[b];
-                const uint64_t kv = p.actualSeqKvlen[b];
-                area += q * kv;
-                alignedArea += q * AlignTo(kv, static_cast<uint64_t>(ConstAxisTemplateNum::NUM16));
-                tiles += (q / prefixS1Step + (q % prefixS1Step != 0)) * (kv / prefixS2Step + (kv % prefixS2Step != 0));
-                ++b;
-            }
-            fBaseParams.blockStarts[c] = cut;
-            fBaseParams.blockEnds[c - 1] = cut;
-            tndBaseInfo.tndStartBIdx[c] = b;
-            tndBaseInfo.tndS1S2PrefixSum[c] = area;
-            tndBaseInfo.tndS1S2AlignPrefixSum[c] = alignedArea;
-            tndBaseInfo.tndPrefixSum[c] = tiles;
-        }
-        fBaseParams.blockEnds[cores - 1] = total;
-        return true;
-    }
+        // block split
+        int64_t fusedOuter = calculatedBlockInfo[fBaseParams.b - 1][0][SUM_ALL];
+        int64_t blockFactor = (fusedOuter + fBaseParams.aicNum - 1) / fBaseParams.aicNum;
+        int64_t blockOuter = (fusedOuter + blockFactor - 1) / blockFactor;
 
-    void AdvanceUnpaddedPrefix(int64_t b, uint64_t& tndS1S2PrefixSumTmp, uint64_t& tndS1S2AlignPrefixSumTmp,
-                               uint64_t& tndPrefixSumTmp)
-    {
-        tndS1S2PrefixSumTmp += (fBaseParams.actualSeqQlen[b] * fBaseParams.actualSeqKvlen[b]);
-        tndS1S2AlignPrefixSumTmp +=
-            (fBaseParams.actualSeqQlen[b] *
-             AlignTo(fBaseParams.actualSeqKvlen[b], static_cast<int64_t>(ConstAxisTemplateNum::NUM16)));
-        int64_t s1Outer = (fBaseParams.actualSeqQlen[b] + fBaseParams.s1Inner * S1CV_RATIO_DEFAULT - 1) /
-                          (fBaseParams.s1Inner * S1CV_RATIO_DEFAULT);
-        int64_t s2Outer = (fBaseParams.actualSeqKvlen[b] + fBaseParams.s2Inner * S2CV_RATIO_DEFAULT - 1) /
-                          (fBaseParams.s2Inner * S2CV_RATIO_DEFAULT);
-        tndPrefixSumTmp += (s1Outer * s2Outer);
-    }
-
-    void FindUnpaddedCoreRanges(std::vector<std::vector<std::vector<int64_t>>>& calculatedBlockInfo,
-                                const std::vector<std::vector<int64_t>>& totalBlockInfo, int64_t blockOuter,
-                                int64_t blockFactor, int64_t fusedOuter, int64_t (&blockStarts)[CORE_LIST_NUM],
-                                int64_t (&blockEnds)[CORE_LIST_NUM])
-    {
+        OP_LOGD("GetSparseUnpadBlockInfo", " fusedOuter = %ld: blockFactor = %ld, blockOuter = %ld", fusedOuter,
+                blockFactor, blockOuter);
+        fBaseParams.blockOuter = blockOuter;
+        fBaseParams.blockFactor = blockFactor;
+        fBaseParams.maxValidBBLen = blockFactor;
         int64_t bIdx = 0;
         int64_t bTail = 0;
         int64_t n2Idx = 0;
@@ -2434,7 +2178,12 @@ protected:
         int64_t gTail = 0;
         int64_t s1oIdx = 0;
         int64_t s2oIdx = 0;
+        int64_t blockStarts[CORE_LIST_NUM];
+        int64_t blockEnds[CORE_LIST_NUM];
+        blockStarts[0] = 0;
+        blockEnds[blockOuter - 1] = totalBlockInfo[fBaseParams.b - 1][1];
         int64_t s1OuterTmp = 0;
+        OP_LOGD("GetSparseUnpadBlockInfo", "Load balancing calculation results in TND scenario:");
         for (int64_t c = 1; c < blockOuter; c++) {
             int64_t currentIdx = std::min(c * blockFactor, fusedOuter);
             uint64_t tndS1S2PrefixSumTmp = 0;
@@ -2460,7 +2209,15 @@ protected:
                     tndBaseInfo.tndPrefixSum[c] = tndPrefixSumTmp;
                     break;
                 } else {
-                    AdvanceUnpaddedPrefix(b, tndS1S2PrefixSumTmp, tndS1S2AlignPrefixSumTmp, tndPrefixSumTmp);
+                    tndS1S2PrefixSumTmp += (fBaseParams.actualSeqQlen[b] * fBaseParams.actualSeqKvlen[b]);
+                    tndS1S2AlignPrefixSumTmp +=
+                        (fBaseParams.actualSeqQlen[b] *
+                         AlignTo(fBaseParams.actualSeqKvlen[b], static_cast<int64_t>(ConstAxisTemplateNum::NUM16)));
+                    int64_t s1Outer = (fBaseParams.actualSeqQlen[b] + fBaseParams.s1Inner * S1CV_RATIO_DEFAULT - 1) /
+                                      (fBaseParams.s1Inner * S1CV_RATIO_DEFAULT);
+                    int64_t s2Outer = (fBaseParams.actualSeqKvlen[b] + fBaseParams.s2Inner * S2CV_RATIO_DEFAULT - 1) /
+                                      (fBaseParams.s2Inner * S2CV_RATIO_DEFAULT);
+                    tndPrefixSumTmp += (s1Outer * s2Outer);
                 }
             }
             if (bIdx == 0) {
@@ -2474,36 +2231,6 @@ protected:
 
             blockEnds[c - 1] = blockStarts[c];
         }
-    }
-
-    ge::graphStatus GetSparseUnpadBlockInfo() override
-    {
-        if (TrySplitDenseUnpad()) {
-            return ge::GRAPH_SUCCESS;
-        }
-        std::vector<std::vector<std::vector<int64_t>>> calculatedBlockInfo(
-            fBaseParams.b,
-            std::vector<std::vector<int64_t>>(fBaseParams.s2Outer, std::vector<int64_t>(CALCULATED_BLOCK_DIMENSION)));
-        std::vector<std::vector<int64_t>> totalBlockInfo(fBaseParams.b, std::vector<int64_t>(TOTAL_BLOCK_DIMENSION));
-        FillBlockInfo(calculatedBlockInfo, totalBlockInfo);
-
-        // block split
-        int64_t fusedOuter = calculatedBlockInfo[fBaseParams.b - 1][0][SUM_ALL];
-        int64_t blockFactor = (fusedOuter + fBaseParams.aicNum - 1) / fBaseParams.aicNum;
-        int64_t blockOuter = (fusedOuter + blockFactor - 1) / blockFactor;
-
-        OP_LOGD("GetSparseUnpadBlockInfo", " fusedOuter = %ld: blockFactor = %ld, blockOuter = %ld", fusedOuter,
-                blockFactor, blockOuter);
-        fBaseParams.blockOuter = blockOuter;
-        fBaseParams.blockFactor = blockFactor;
-        fBaseParams.maxValidBBLen = blockFactor;
-        int64_t blockStarts[CORE_LIST_NUM];
-        int64_t blockEnds[CORE_LIST_NUM];
-        blockStarts[0] = 0;
-        blockEnds[blockOuter - 1] = totalBlockInfo[fBaseParams.b - 1][1];
-        OP_LOGD("GetSparseUnpadBlockInfo", "Load balancing calculation results in TND scenario:");
-        FindUnpaddedCoreRanges(calculatedBlockInfo, totalBlockInfo, blockOuter, blockFactor, fusedOuter, blockStarts,
-                               blockEnds);
 
         for (int64_t c = 0; c < blockOuter; c++) {
             OP_LOGD("GetSparseUnpadBlockInfo", "blockNum[%ld], blockStarts = %ld , blockEnds = %ld ", c, blockStarts[c],
@@ -2723,91 +2450,14 @@ protected:
         return true;
     }
 
-    // Prefixes contain exact integer multiples of 1/scale. Skip this representation if it
-    // cannot reproduce the float additions, or if a single call would need over 2 MiB.
-    bool BuildDenseLoadPrefix(const std::vector<std::vector<float>>& weights, std::vector<int64_t>& prefix,
-                              int64_t& scale) const
-    {
-        const auto& p = fBaseParams;
-        if (!IsUnmaskedDenseTnd() || p.isBn2MultiBlk || p.splitAxis != SplitAxisEnum::BN2S2 || p.cvS2Inner <= 0) {
-            return false;
-        }
-        scale = std::max(p.s1CvInner, p.cvS2Inner);
-        if (scale <= 0 || (scale & (scale - 1)) != 0) {
-            return false;
-        }
-        constexpr int64_t maxEntries = 262144;
-        int64_t heads;
-        if (__builtin_mul_overflow(p.g, p.n2, &heads) || heads <= 0) {
-            return false;
-        }
-        int64_t entries = 0;
-        for (int64_t kv : p.actualSeqKvlen) {
-            if (kv < 0 || kv > p.s2) {
-                return false;
-            }
-            const int64_t cols = kv / p.cvS2Inner + (kv % p.cvS2Inner != 0);
-            if (cols > (maxEntries - 1 - entries) / heads) {
-                return false;
-            }
-            entries += cols * heads;
-        }
-        prefix.reserve(entries + 1);
-        prefix.push_back(0);
-        for (int64_t b = 0; b < p.b; ++b) {
-            const int64_t kv = p.actualSeqKvlen[b];
-            const int64_t cols = kv / p.cvS2Inner + (kv % p.cvS2Inner != 0);
-            const size_t start = prefix.size() - 1;
-            for (int64_t j = 0; j < cols; ++j) {
-                const double scaled = static_cast<double>(weights[b][j]) * scale;
-                if (!(scaled >= 0 && scaled <= (1 << 24)) || scaled != static_cast<int64_t>(scaled)) {
-                    return false;
-                }
-                prefix.push_back(prefix.back() + static_cast<int64_t>(scaled));
-            }
-            const int64_t headWeight = prefix.back() - prefix[start];
-            if (headWeight == 0) {
-                continue;
-            }
-            for (int64_t h = 1; h < heads; ++h) {
-                const size_t prev = prefix.size() - cols;
-                for (int64_t j = 0; j < cols; ++j) {
-                    prefix.push_back(prefix[prev + j] + headWeight);
-                }
-            }
-        }
-        return prefix.size() > 1;
-    }
-
-    bool DenseLoadFits(const std::vector<int64_t>& prefix, int64_t limit) const
-    {
-        auto current = prefix.begin();
-        for (uint64_t core = 0; core < fBaseParams.aicNum; ++core) {
-            const int64_t end = *current + limit;
-            if (prefix.back() <= end) {
-                return true;
-            }
-            current = std::upper_bound(current + 1, prefix.end(), end) - 1;
-        }
-        return false;
-    }
-
     float BinarySearchMaxBlockNumPerCore(const std::vector<std::vector<float>>& acturalBlockInfo)
     {
         float left = acturalBlockInfo[fBaseParams.b + 1][0];
         float right = acturalBlockInfo[fBaseParams.b][0];
         float mid = 0;
-        const float maxWeight = left;
-        std::vector<int64_t> prefix;
-        int64_t scale = 0;
-        const bool indexed = BuildDenseLoadPrefix(acturalBlockInfo, prefix, scale);
         while (left < right - 1) {
             mid = (left + right) / NUM_TWO;
-            // The old predicate evaluates currentSum + num in float before each comparison.
-            // Every possible trial sum must be exactly representable for integer prefix lookup.
-            const bool exact = indexed && (static_cast<double>(mid) + maxWeight) * scale <= (1 << 24);
-            if (exact ? DenseLoadFits(prefix, static_cast<int64_t>(static_cast<double>(mid) * scale)) :
-                        IsPossible(acturalBlockInfo, mid)) {
+            if (IsPossible(acturalBlockInfo, mid)) {
                 right = mid;
             } else {
                 left = mid + 1;
@@ -2837,43 +2487,6 @@ protected:
         }
     }
 
-    void AdvanceTndBatchPrefix(uint64_t& tndS1S2PrefixSumTmp, uint64_t& tndS1S2AlignPrefixSumTmp,
-                               uint64_t& tndPrefixSumTmp, bool isSetSwizzleParam, int64_t b)
-    {
-        tndS1S2PrefixSumTmp += (fBaseParams.actualSeqQlen[b] * fBaseParams.actualSeqKvlen[b]);
-        tndS1S2AlignPrefixSumTmp +=
-            (fBaseParams.actualSeqQlen[b] *
-             AlignTo(fBaseParams.actualSeqKvlen[b], static_cast<int64_t>(ConstAxisTemplateNum::NUM16)));
-        int64_t s1OuterTmp = (fBaseParams.actualSeqQlen[b] + fBaseParams.s1Inner * S1CV_RATIO_DEFAULT - 1) /
-                             (fBaseParams.s1Inner * S1CV_RATIO_DEFAULT);
-        int64_t s2OuterTmp = (fBaseParams.actualSeqKvlen[b] + fBaseParams.s2Inner * S2CV_RATIO_DEFAULT - 1) /
-                             (fBaseParams.s2Inner * S2CV_RATIO_DEFAULT);
-        tndPrefixSumTmp += (s1OuterTmp * s2OuterTmp);
-        if (isSetSwizzleParam) {
-            SetTndSwizzleParam(b, s1OuterTmp, s2OuterTmp);
-        }
-    }
-
-    void SetCoreBlockBoundary(const std::vector<std::vector<int64_t>>& totalBlockInfo,
-                              int64_t (&blockStarts)[CORE_LIST_NUM], int64_t (&blockEnds)[CORE_LIST_NUM],
-                              int64_t coreIdx, int64_t b, int64_t n, int64_t actualS1Outer, int64_t j)
-    {
-        int64_t preBatchBlockNum = b == 0 ? 0 : totalBlockInfo[b - 1][1];
-        int64_t preNGBlockNum = n * totalBlockInfo[b][0];
-        int64_t preS2BlockNum = j * actualS1Outer;
-        blockEnds[coreIdx] = preBatchBlockNum + preNGBlockNum + preS2BlockNum;
-        blockStarts[coreIdx + 1] = blockEnds[coreIdx];
-    }
-
-    void SaveTndCorePrefix(int64_t coreIdx, uint64_t tndS1S2PrefixSumTmp, uint64_t tndS1S2AlignPrefixSumTmp,
-                           uint64_t tndPrefixSumTmp, int64_t b)
-    {
-        tndBaseInfo.tndStartBIdx[coreIdx] = b;
-        tndBaseInfo.tndS1S2PrefixSum[coreIdx] = tndS1S2PrefixSumTmp;
-        tndBaseInfo.tndS1S2AlignPrefixSum[coreIdx] = tndS1S2AlignPrefixSumTmp;
-        tndBaseInfo.tndPrefixSum[coreIdx] = tndPrefixSumTmp;
-    }
-
     bool CaclePerCoreBlockInfo(const std::vector<std::vector<int64_t>>& totalBlockInfo,
                                const std::vector<std::vector<float>>& acturalBlockInfo,
                                const std::vector<std::vector<uint64_t>>& validBlockCount,
@@ -2900,19 +2513,37 @@ protected:
                         return false;
                     } else if (currentSum + num > maxBlockNumPerCore) {
                         OP_LOGD("GetBlockInfoOfBNS4TND", " blockIdx = %ld: actualBlock = %f", coreIdx, currentSum);
-                        SetCoreBlockBoundary(totalBlockInfo, blockStarts, blockEnds, coreIdx, b, n, actualS1Outer, j);
+                        int64_t preBatchBlockNum = b == 0 ? 0 : totalBlockInfo[b - 1][1];
+                        int64_t preNGBlockNum = n * totalBlockInfo[b][0];
+                        int64_t preS2BlockNum = j * actualS1Outer;
+                        blockEnds[coreIdx] = preBatchBlockNum + preNGBlockNum + preS2BlockNum;
+                        blockStarts[coreIdx + 1] = blockEnds[coreIdx];
                         maxValidBlockCount = std::max(maxValidBlockCount, currentValidBlockCount);
                         coreIdx += 1;
                         currentSum = num;
                         currentValidBlockCount = blockCount;
-                        SaveTndCorePrefix(coreIdx, tndS1S2PrefixSumTmp, tndS1S2AlignPrefixSumTmp, tndPrefixSumTmp, b);
+                        tndBaseInfo.tndStartBIdx[coreIdx] = b;
+                        tndBaseInfo.tndS1S2PrefixSum[coreIdx] = tndS1S2PrefixSumTmp;
+                        tndBaseInfo.tndS1S2AlignPrefixSum[coreIdx] = tndS1S2AlignPrefixSumTmp;
+                        tndBaseInfo.tndPrefixSum[coreIdx] = tndPrefixSumTmp;
                     } else {
                         currentSum += num;
                         currentValidBlockCount += blockCount;
                     }
                 }
             }
-            AdvanceTndBatchPrefix(tndS1S2PrefixSumTmp, tndS1S2AlignPrefixSumTmp, tndPrefixSumTmp, isSetSwizzleParam, b);
+            tndS1S2PrefixSumTmp += (fBaseParams.actualSeqQlen[b] * fBaseParams.actualSeqKvlen[b]);
+            tndS1S2AlignPrefixSumTmp +=
+                (fBaseParams.actualSeqQlen[b] *
+                 AlignTo(fBaseParams.actualSeqKvlen[b], static_cast<int64_t>(ConstAxisTemplateNum::NUM16)));
+            int64_t s1OuterTmp = (fBaseParams.actualSeqQlen[b] + fBaseParams.s1Inner * S1CV_RATIO_DEFAULT - 1) /
+                                 (fBaseParams.s1Inner * S1CV_RATIO_DEFAULT);
+            int64_t s2OuterTmp = (fBaseParams.actualSeqKvlen[b] + fBaseParams.s2Inner * S2CV_RATIO_DEFAULT - 1) /
+                                 (fBaseParams.s2Inner * S2CV_RATIO_DEFAULT);
+            tndPrefixSumTmp += (s1OuterTmp * s2OuterTmp);
+            if (isSetSwizzleParam) {
+                SetTndSwizzleParam(b, s1OuterTmp, s2OuterTmp);
+            }
         }
         OP_LOGD("GetBlockInfoOfBNS4TND", " blockIdx = %ld: actualBlock = %f", coreIdx, currentSum);
         blockStarts[0] = 0;
@@ -2921,27 +2552,6 @@ protected:
         fBaseParams.blockOuter = coreIdx + 1;
         tndBaseInfo.normalMaxValidBlockCount = maxValidBlockCount;
         return true;
-    }
-
-    void SetTndBandBlockPrefix(int64_t bIdx, int64_t s1OuterTmp, int64_t s2OuterTmp)
-    {
-        int64_t actualCalcS1Token, actualCalcS2Token;
-        CalcleActualToken(fBaseParams, bIdx, actualCalcS1Token, actualCalcS2Token);
-        int64_t p = CeilDivideBy(actualCalcS1Token, fBaseParams.s1Inner * fBaseParams.s1CvRatio) + 1;
-        int64_t q = CeilDivideBy(actualCalcS2Token, fBaseParams.s2Inner * fBaseParams.s2CvRatio) + 1;
-        p = p > s1OuterTmp ? s1OuterTmp : p;
-        q = q > s2OuterTmp ? s2OuterTmp : q;
-        if (p + q <= s1OuterTmp) {
-            tndBaseInfo.tndS2BlockPrefixSum[bIdx + 1] =
-                tndBaseInfo.tndS2BlockPrefixSum[bIdx] +
-                CeilDivideBy(s2OuterTmp * fBaseParams.n2 * fBaseParams.g, static_cast<int64_t>(fBaseParams.aicNum)) *
-                    (p + q - 1);
-        } else {
-            tndBaseInfo.tndS2BlockPrefixSum[bIdx + 1] =
-                tndBaseInfo.tndS2BlockPrefixSum[bIdx] +
-                CeilDivideBy(s2OuterTmp * fBaseParams.n2 * fBaseParams.g, static_cast<int64_t>(fBaseParams.aicNum)) *
-                    s1OuterTmp;
-        }
     }
 
     void SetTndSwizzleParam(int64_t bIdx, int64_t s1OuterTmp, int64_t s2OuterTmp)
@@ -2976,7 +2586,23 @@ protected:
                     CeilDivideBy(realS2OuterTmp * halfN2g, static_cast<int64_t>(fBaseParams.aicNum)) * m1;
             }
         } else if (fBaseParams.sparseType == static_cast<uint8_t>(SparseType::BAND)) {
-            SetTndBandBlockPrefix(bIdx, s1OuterTmp, s2OuterTmp);
+            int64_t actualCalcS1Token, actualCalcS2Token;
+            CalcleActualToken(fBaseParams, bIdx, actualCalcS1Token, actualCalcS2Token);
+            int64_t p = CeilDivideBy(actualCalcS1Token, fBaseParams.s1Inner * fBaseParams.s1CvRatio) + 1;
+            int64_t q = CeilDivideBy(actualCalcS2Token, fBaseParams.s2Inner * fBaseParams.s2CvRatio) + 1;
+            p = p > s1OuterTmp ? s1OuterTmp : p;
+            q = q > s2OuterTmp ? s2OuterTmp : q;
+            if (p + q <= s1OuterTmp) {
+                tndBaseInfo.tndS2BlockPrefixSum[bIdx + 1] =
+                    tndBaseInfo.tndS2BlockPrefixSum[bIdx] + CeilDivideBy(s2OuterTmp * fBaseParams.n2 * fBaseParams.g,
+                                                                         static_cast<int64_t>(fBaseParams.aicNum)) *
+                                                                (p + q - 1);
+            } else {
+                tndBaseInfo.tndS2BlockPrefixSum[bIdx + 1] =
+                    tndBaseInfo.tndS2BlockPrefixSum[bIdx] + CeilDivideBy(s2OuterTmp * fBaseParams.n2 * fBaseParams.g,
+                                                                         static_cast<int64_t>(fBaseParams.aicNum)) *
+                                                                s1OuterTmp;
+            }
         }
         tndBaseInfo.tndSwizzleS1S2PrefixSum[bIdx + 1] =
             tndBaseInfo.tndSwizzleS1S2PrefixSum[bIdx] +

@@ -42,8 +42,7 @@ enum class ValidSocVersion {
 
 inline bool IsTensorValid(Tensor* tensor)
 {
-    return tensor != nullptr && tensor->GetData() != nullptr && tensor->GetTensorShape() != nullptr &&
-           tensor->NumElements() > 0;
+    return tensor != nullptr && tensor->GetData() != nullptr && tensor->GetTensorShape() != nullptr;
 }
 
 template <typename T>

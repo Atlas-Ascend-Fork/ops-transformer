@@ -14,7 +14,6 @@
 #ifndef VF_MULS_SEL_SIMPLE_SOFTMAX_H
 #define VF_MULS_SEL_SIMPLE_SOFTMAX_H
 #include "kernel_tensor.h"
-#include "vf_softmax_score.h"
 
 namespace AscendC {
 #ifndef __CCE_KT_TEST__
@@ -33,21 +32,6 @@ param [in] inMaxTensor input max value of last axis
 param [in] src input LocalTensor
 param [in] tiling softmaxtiling
 */
-template <bool useSqrt, typename T>
-__simd_callee__ inline void ScaleWithSlopePse(RegTensor<float>& bias, RegTensor<float>& result, RegTensor<float>& score,
-                                              RegTensor<float>& position, T scale, float slope, MaskReg& fullMask,
-                                              MaskReg& scoreMask)
-{
-    Abs(bias, position, fullMask);
-    Adds(position, position, -1.0f, fullMask);
-    if constexpr (useSqrt) {
-        Sqrt(bias, bias, fullMask);
-    }
-    Muls(bias, bias, slope, fullMask);
-    Muls(result, score, scale, scoreMask);
-    Add(result, result, bias, scoreMask);
-}
-
 template <typename T1, typename T, uint32_t srcN, bool hasAtten, bool hasPse, bool isDeter>
 __simd_vf__ inline void MulsSelVFPseType1(uint64_t srcLocalInt, uint64_t dstLocalInt, uint64_t sumLocalInt,
                                           uint64_t maxLocalInt, uint64_t maskLocalInt, uint64_t srcLocalIntTail,
@@ -59,15 +43,39 @@ __simd_vf__ inline void MulsSelVFPseType1(uint64_t srcLocalInt, uint64_t dstLoca
     RegTensor<float> vregSrc;
     RegTensor<float> vregMax;
     RegTensor<float> vregSum;
-    NormalizedScoreRegs full, tail;
-    TensorPseRegs<T1> fullBias, tailBias;
+    RegTensor<float> vregPse;
+    RegTensor<half> vregPseHalf;
+    RegTensor<bfloat16_t> vregPseBf;
+    RegTensor<half> vregPseHalfEven;
+    RegTensor<half> vregPseHalfOdd;
+    RegTensor<bfloat16_t> vregPseBfEven;
+    RegTensor<bfloat16_t> vregPseBfOdd;
+    RegTensor<float> vregSub;
+    RegTensor<float> vregExp;
+    RegTensor<float> vregDiv;
     RegTensor<float> vregMuls;
     RegTensor<float> vregMin;
+    // tail
     RegTensor<float> vregSrcTail;
+    RegTensor<float> vregSubTail;
+    RegTensor<float> vregExpTail;
+    RegTensor<float> vregDivTail;
+
+    RegTensor<float> vregSel;
+    RegTensor<float> vregSelTail;
+    RegTensor<float> vregPseTail;
+    RegTensor<half> vregPseHalfTail;
+    RegTensor<bfloat16_t> vregPseBfTail;
+    RegTensor<half> vregPseHalfTailEven;
+    RegTensor<half> vregPseHalfTailOdd;
+    RegTensor<bfloat16_t> vregPseBfTailEven;
+    RegTensor<bfloat16_t> vregPseBfTailOdd;
     RegTensor<float> vregMulsTail;
     MaskReg pregFullExe = CreateMask<float, MaskPattern::ALL>();
     MaskReg pregFullExeB16 = CreateMask<half, MaskPattern::ALL>();
     MaskReg pregTailExe = UpdateMask<float>(tailSize);
+    MaskReg pregCompare;
+    MaskReg pregCompareTail;
 
     Duplicate(vregMin, minValue);
 
@@ -80,21 +88,70 @@ __simd_vf__ inline void MulsSelVFPseType1(uint64_t srcLocalInt, uint64_t dstLoca
         // 1 -> 64 【64，128】 【64，2，64】 64
         for (uint16_t n = 0; n < repeatTimes; n++) {
             LoadAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc, ((__ubuf__ float*&)srcLocalInt), srcN);
-            AddTensorPse<T1, hasPse>(fullBias, vregSrc, pseLocalInt, pseStride, pregFullExeB16, pregFullExe);
+            if constexpr (IsSameType<T1, half>::value && hasPse == 1) {
+                LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregPseHalf, ((__ubuf__ T1*&)pseLocalInt), pseStride);
+                Interleave(vregPseHalfEven, vregPseHalfOdd, vregPseHalf, vregPseHalf);
+                Cast<float, T1, castTraitB162B32Even>(vregPse, vregPseHalfEven, pregFullExeB16);
+                Add(vregSrc, vregSrc, vregPse, pregFullExe);
+            } else if constexpr (IsSameType<T1, bfloat16_t>::value && hasPse == 1) {
+                LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregPseBf, ((__ubuf__ T1*&)pseLocalInt), pseStride);
+                Interleave(vregPseBfEven, vregPseBfOdd, vregPseBf, vregPseBf);
+                Cast<float, T1, castTraitB162B32Even>(vregPse, vregPseBfEven, pregFullExeB16);
+                Add(vregSrc, vregSrc, vregPse, pregFullExe);
+            } else if constexpr (IsSameType<T1, float>::value && hasPse == 1) {
+                LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregPse, ((__ubuf__ T1*&)pseLocalInt), pseStride);
+                Add(vregSrc, vregSrc, vregPse, pregFullExe);
+            }
             Muls(vregMuls, vregSrc, scale, pregFullExe);
-            StoreNormalizedScore<hasAtten, srcN>(full, vregMuls, vregMin, vregMax, vregSum, maskLocalInt, dstLocalInt,
-                                                 pregFullExe, pregFullExe);
+            if constexpr (hasAtten == 1) {
+                LoadAlign<uint32_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::MaskDist::DIST_DS>(
+                    pregCompare, (__ubuf__ uint32_t*&)maskLocalInt, srcN);
+                Select(vregSel, vregMin, vregMuls, pregCompare);
+                Sub(vregSub, vregSel, vregMax, pregFullExe);
+            } else {
+                Sub(vregSub, vregMuls, vregMax, pregFullExe);
+            }
+            Exp(vregExp, vregSub, pregFullExe);
+            Div(vregDiv, vregExp, vregSum, pregFullExe);
+            StoreAlign<float, Reg::PostLiteral::POST_MODE_UPDATE, Reg::StoreDist::DIST_NORM_B32>(
+                ((__ubuf__ float*&)dstLocalInt), vregDiv, srcN, pregFullExe);
         }
         // tailLoop
         LoadAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrcTail, ((__ubuf__ float*&)srcLocalIntTail), 128);
-        AddTensorPse<T1, hasPse>(tailBias, vregSrcTail, pseLocalIntTail, pseTailStride, pregFullExeB16, pregTailExe);
+        if constexpr (IsSameType<T1, half>::value && hasPse == 1) {
+            LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregPseHalfTail, ((__ubuf__ T1*&)pseLocalIntTail),
+                                                              pseTailStride);
+            Interleave(vregPseHalfTailEven, vregPseHalfTailOdd, vregPseHalfTail, vregPseHalfTail);
+            Cast<float, T1, castTraitB162B32Even>(vregPseTail, vregPseHalfTailEven, pregFullExeB16);
+            Add(vregSrcTail, vregSrcTail, vregPseTail, pregTailExe);
+        } else if constexpr (IsSameType<T1, bfloat16_t>::value && hasPse == 1) {
+            LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregPseBfTail, ((__ubuf__ T1*&)pseLocalIntTail),
+                                                              pseTailStride);
+            Interleave(vregPseBfTailEven, vregPseBfTailOdd, vregPseBfTail, vregPseBfTail);
+            Cast<float, T1, castTraitB162B32Even>(vregPseTail, vregPseBfTailEven, pregFullExeB16);
+            Add(vregSrcTail, vregSrcTail, vregPseTail, pregTailExe);
+        } else if constexpr (IsSameType<T1, float>::value && hasPse == 1) {
+            LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregPseTail, ((__ubuf__ T1*&)pseLocalIntTail),
+                                                              pseTailStride);
+            Add(vregSrcTail, vregSrcTail, vregPseTail, pregTailExe);
+        }
         Muls(vregMulsTail, vregSrcTail, scale, pregTailExe);
-        StoreNormalizedScore<hasAtten, 128>(tail, vregMulsTail, vregMin, vregMax, vregSum, maskLocalIntTail,
-                                            dstLocalIntTail, pregTailExe, pregFullExe);
+        if constexpr (hasAtten == 1) {
+            LoadAlign<uint32_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::MaskDist::DIST_DS>(
+                pregCompareTail, (__ubuf__ uint32_t*&)maskLocalIntTail, 128);
+            Select(vregSelTail, vregMin, vregMulsTail, pregCompareTail);
+            Sub(vregSubTail, vregSelTail, vregMax, pregTailExe);
+        } else {
+            Sub(vregSubTail, vregMulsTail, vregMax, pregTailExe);
+        }
+        Exp(vregExpTail, vregSubTail, pregTailExe);
+        Div(vregDivTail, vregExpTail, vregSum, pregTailExe);
+        StoreAlign<float, Reg::PostLiteral::POST_MODE_UPDATE, Reg::StoreDist::DIST_NORM_B32>(
+            ((__ubuf__ float*&)dstLocalIntTail), vregDivTail, 128, pregFullExe);
         if constexpr (isDeter == 1 && srcN == 64) { // 确定性计算需要将64~128的数据补零， 否则会有脏数据inf
-            Duplicate(full.probability, 0);
+            Duplicate(vregDiv, 0);
             StoreAlign<float, Reg::PostLiteral::POST_MODE_UPDATE, Reg::StoreDist::DIST_NORM_B32>(
-                (__ubuf__ float*&)dstLocalIntTailZero, full.probability, 128, pregFullExe);
+                (__ubuf__ float*&)dstLocalIntTailZero, vregDiv, 128, pregFullExe);
         }
     }
 }
@@ -110,15 +167,39 @@ __simd_vf__ inline void MulsSelVFPseType0(uint64_t srcLocalInt, uint64_t dstLoca
     RegTensor<float> vregSrc;
     RegTensor<float> vregMax;
     RegTensor<float> vregSum;
-    NormalizedScoreRegs full, tail;
-    TensorPseRegs<T1> fullBias, tailBias;
+    RegTensor<float> vregPse;
+    RegTensor<half> vregPseHalf;
+    RegTensor<bfloat16_t> vregPseBf;
+    RegTensor<half> vregPseHalfEven;
+    RegTensor<half> vregPseHalfOdd;
+    RegTensor<bfloat16_t> vregPseBfEven;
+    RegTensor<bfloat16_t> vregPseBfOdd;
+    RegTensor<float> vregSub;
+    RegTensor<float> vregExp;
+    RegTensor<float> vregDiv;
     RegTensor<float> vregMuls;
     RegTensor<float> vregMin;
+    // tail
     RegTensor<float> vregSrcTail;
+    RegTensor<float> vregSubTail;
+    RegTensor<float> vregExpTail;
+    RegTensor<float> vregDivTail;
+
+    RegTensor<float> vregSel;
+    RegTensor<float> vregSelTail;
+    RegTensor<float> vregPseTail;
+    RegTensor<half> vregPseHalfTail;
+    RegTensor<bfloat16_t> vregPseBfTail;
+    RegTensor<half> vregPseHalfTailEven;
+    RegTensor<half> vregPseHalfTailOdd;
+    RegTensor<bfloat16_t> vregPseBfTailEven;
+    RegTensor<bfloat16_t> vregPseBfTailOdd;
     RegTensor<float> vregMulsTail;
     MaskReg pregFullExe = CreateMask<float, MaskPattern::ALL>();
     MaskReg pregFullExeB16 = CreateMask<half, MaskPattern::ALL>();
     MaskReg pregTailExe = UpdateMask<float>(tailSize);
+    MaskReg pregCompare;
+    MaskReg pregCompareTail;
 
     Duplicate(vregMin, minValue);
 
@@ -132,20 +213,69 @@ __simd_vf__ inline void MulsSelVFPseType0(uint64_t srcLocalInt, uint64_t dstLoca
         for (uint16_t n = 0; n < repeatTimes; n++) {
             LoadAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc, ((__ubuf__ float*&)srcLocalInt), srcN);
             Muls(vregMuls, vregSrc, scale, pregFullExe);
-            AddTensorPse<T1, hasPse>(fullBias, vregMuls, pseLocalInt, pseStride, pregFullExeB16, pregFullExe);
-            StoreNormalizedScore<hasAtten, srcN>(full, vregMuls, vregMin, vregMax, vregSum, maskLocalInt, dstLocalInt,
-                                                 pregFullExe, pregFullExe);
+            if constexpr (IsSameType<T1, half>::value && hasPse == 1) {
+                LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregPseHalf, ((__ubuf__ T1*&)pseLocalInt), pseStride);
+                Interleave(vregPseHalfEven, vregPseHalfOdd, vregPseHalf, vregPseHalf);
+                Cast<float, T1, castTraitB162B32Even>(vregPse, vregPseHalfEven, pregFullExeB16);
+                Add(vregMuls, vregMuls, vregPse, pregFullExe);
+            } else if constexpr (IsSameType<T1, bfloat16_t>::value && hasPse == 1) {
+                LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregPseBf, ((__ubuf__ T1*&)pseLocalInt), pseStride);
+                Interleave(vregPseBfEven, vregPseBfOdd, vregPseBf, vregPseBf);
+                Cast<float, T1, castTraitB162B32Even>(vregPse, vregPseBfEven, pregFullExeB16);
+                Add(vregMuls, vregMuls, vregPse, pregFullExe);
+            } else if constexpr (IsSameType<T1, float>::value && hasPse == 1) {
+                LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregPse, ((__ubuf__ T1*&)pseLocalInt), pseStride);
+                Add(vregMuls, vregMuls, vregPse, pregFullExe);
+            }
+            if constexpr (hasAtten == 1) {
+                LoadAlign<uint32_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::MaskDist::DIST_DS>(
+                    pregCompare, (__ubuf__ uint32_t*&)maskLocalInt, srcN);
+                Select(vregSel, vregMin, vregMuls, pregCompare);
+                Sub(vregSub, vregSel, vregMax, pregFullExe);
+            } else {
+                Sub(vregSub, vregMuls, vregMax, pregFullExe);
+            }
+            Exp(vregExp, vregSub, pregFullExe);
+            Div(vregDiv, vregExp, vregSum, pregFullExe);
+            StoreAlign<float, Reg::PostLiteral::POST_MODE_UPDATE, Reg::StoreDist::DIST_NORM_B32>(
+                ((__ubuf__ float*&)dstLocalInt), vregDiv, srcN, pregFullExe);
         }
         // tailLoop
         LoadAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrcTail, ((__ubuf__ float*&)srcLocalIntTail), 128);
         Muls(vregMulsTail, vregSrcTail, scale, pregTailExe);
-        AddTensorPse<T1, hasPse>(tailBias, vregMulsTail, pseLocalIntTail, pseTailStride, pregFullExeB16, pregTailExe);
-        StoreNormalizedScore<hasAtten, 128>(tail, vregMulsTail, vregMin, vregMax, vregSum, maskLocalIntTail,
-                                            dstLocalIntTail, pregTailExe, pregFullExe);
+        if constexpr (IsSameType<T1, half>::value && hasPse == 1) {
+            LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregPseHalfTail, ((__ubuf__ T1*&)pseLocalIntTail),
+                                                              pseTailStride);
+            Interleave(vregPseHalfTailEven, vregPseHalfTailOdd, vregPseHalfTail, vregPseHalfTail);
+            Cast<float, T1, castTraitB162B32Even>(vregPseTail, vregPseHalfTailEven, pregFullExeB16);
+            Add(vregMulsTail, vregMulsTail, vregPseTail, pregTailExe);
+        } else if constexpr (IsSameType<T1, bfloat16_t>::value && hasPse == 1) {
+            LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregPseBfTail, ((__ubuf__ T1*&)pseLocalIntTail),
+                                                              pseTailStride);
+            Interleave(vregPseBfTailEven, vregPseBfTailOdd, vregPseBfTail, vregPseBfTail);
+            Cast<float, T1, castTraitB162B32Even>(vregPseTail, vregPseBfTailEven, pregFullExeB16);
+            Add(vregMulsTail, vregMulsTail, vregPseTail, pregTailExe);
+        } else if constexpr (IsSameType<T1, float>::value && hasPse == 1) {
+            LoadAlign<T1, Reg::PostLiteral::POST_MODE_UPDATE>(vregPseTail, ((__ubuf__ T1*&)pseLocalIntTail),
+                                                              pseTailStride);
+            Add(vregMulsTail, vregMulsTail, vregPseTail, pregTailExe);
+        }
+        if constexpr (hasAtten == 1) {
+            LoadAlign<uint32_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::MaskDist::DIST_DS>(
+                pregCompareTail, (__ubuf__ uint32_t*&)maskLocalIntTail, 128);
+            Select(vregSelTail, vregMin, vregMulsTail, pregCompareTail);
+            Sub(vregSubTail, vregSelTail, vregMax, pregTailExe);
+        } else {
+            Sub(vregSubTail, vregMulsTail, vregMax, pregTailExe);
+        }
+        Exp(vregExpTail, vregSubTail, pregTailExe);
+        Div(vregDivTail, vregExpTail, vregSum, pregTailExe);
+        StoreAlign<float, Reg::PostLiteral::POST_MODE_UPDATE, Reg::StoreDist::DIST_NORM_B32>(
+            ((__ubuf__ float*&)dstLocalIntTail), vregDivTail, 128, pregFullExe);
         if constexpr (isDeter == 1 && srcN == 64) { // 确定性计算需要将64~128的数据补零， 否则会有脏数据inf
-            Duplicate(full.probability, 0);
+            Duplicate(vregDiv, 0);
             StoreAlign<float, Reg::PostLiteral::POST_MODE_UPDATE, Reg::StoreDist::DIST_NORM_B32>(
-                (__ubuf__ float*&)dstLocalIntTailZero, full.probability, 128, pregFullExe);
+                (__ubuf__ float*&)dstLocalIntTailZero, vregDiv, 128, pregFullExe);
         }
     }
 }
@@ -162,16 +292,28 @@ __simd_vf__ inline void MulsSelVFPseType2(uint64_t srcLocalInt, uint64_t dstLoca
     RegTensor<float> vregSrc;
     RegTensor<float> vregMax;
     RegTensor<float> vregSum;
+    RegTensor<float> vregPse;
     RegTensor<float> vregPseIdx;
-    NormalizedScoreRegs full, tail;
-    RegTensor<float> fullBias, tailBias;
+    RegTensor<float> vregSub;
+    RegTensor<float> vregExp;
+    RegTensor<float> vregDiv;
     RegTensor<float> vregMuls;
     RegTensor<float> vregMin;
+    // tail
     RegTensor<float> vregSrcTail;
+    RegTensor<float> vregSubTail;
+    RegTensor<float> vregExpTail;
+    RegTensor<float> vregDivTail;
+    RegTensor<float> vregSel;
+    RegTensor<float> vregPseTail;
     RegTensor<float> vregPseIdxTail;
     RegTensor<float> vregMulsTail;
+    RegTensor<float> vregSelTail;
     MaskReg pregFullExe = CreateMask<float, MaskPattern::ALL>();
     MaskReg pregTailExe = UpdateMask<float>(tailSize);
+    MaskReg pregFullExeB16 = CreateMask<half, MaskPattern::ALL>();
+    MaskReg pregCompare;
+    MaskReg pregCompareTail;
 
     Duplicate(vregMin, minValue);
     Arange(vregPseIdx, posShift);
@@ -185,20 +327,51 @@ __simd_vf__ inline void MulsSelVFPseType2(uint64_t srcLocalInt, uint64_t dstLoca
         // 1 -> 64 【64，128】 【64，2，64】 64
         for (uint16_t n = 0; n < repeatTimes; n++) {
             LoadAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc, ((__ubuf__ float*&)srcLocalInt), srcN);
-            ScaleWithSlopePse<false>(fullBias, vregMuls, vregSrc, vregPseIdx, scale, slopes, pregFullExe, pregFullExe);
-            StoreNormalizedScore<hasAtten, srcN>(full, vregMuls, vregMin, vregMax, vregSum, maskLocalInt, dstLocalInt,
-                                                 pregFullExe, pregFullExe);
+            // pse inner generate start
+            Abs(vregPse, vregPseIdx, pregFullExe);
+            Adds(vregPseIdx, vregPseIdx, -1.0f, pregFullExe);
+            Muls(vregPse, vregPse, slopes, pregFullExe);
+            // pse inner generate end
+            Muls(vregMuls, vregSrc, scale, pregFullExe);
+            Add(vregMuls, vregMuls, vregPse, pregFullExe);
+            if constexpr (hasAtten == 1) {
+                LoadAlign<uint32_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::MaskDist::DIST_DS>(
+                    pregCompare, (__ubuf__ uint32_t*&)maskLocalInt, srcN);
+                Select(vregSel, vregMin, vregMuls, pregCompare);
+                Sub(vregSub, vregSel, vregMax, pregFullExe);
+            } else {
+                Sub(vregSub, vregMuls, vregMax, pregFullExe);
+            }
+            Exp(vregExp, vregSub, pregFullExe);
+            Div(vregDiv, vregExp, vregSum, pregFullExe);
+            StoreAlign<float, Reg::PostLiteral::POST_MODE_UPDATE, Reg::StoreDist::DIST_NORM_B32>(
+                ((__ubuf__ float*&)dstLocalInt), vregDiv, srcN, pregFullExe);
         }
         // tailLoop
         LoadAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrcTail, ((__ubuf__ float*&)srcLocalIntTail), 128);
-        ScaleWithSlopePse<false>(tailBias, vregMulsTail, vregSrcTail, vregPseIdxTail, scale, slopes, pregFullExe,
-                                 pregTailExe);
-        StoreNormalizedScore<hasAtten, 128>(tail, vregMulsTail, vregMin, vregMax, vregSum, maskLocalIntTail,
-                                            dstLocalIntTail, pregTailExe, pregFullExe);
+        // pse inner generate start
+        Abs(vregPseTail, vregPseIdxTail, pregFullExe);
+        Adds(vregPseIdxTail, vregPseIdxTail, -1.0f, pregFullExe);
+        Muls(vregPseTail, vregPseTail, slopes, pregFullExe);
+        // pse inner generate end
+        Muls(vregMulsTail, vregSrcTail, scale, pregTailExe);
+        Add(vregMulsTail, vregMulsTail, vregPseTail, pregTailExe);
+        if constexpr (hasAtten == 1) {
+            LoadAlign<uint32_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::MaskDist::DIST_DS>(
+                pregCompareTail, (__ubuf__ uint32_t*&)maskLocalIntTail, 128);
+            Select(vregSelTail, vregMin, vregMulsTail, pregCompareTail);
+            Sub(vregSubTail, vregSelTail, vregMax, pregTailExe);
+        } else {
+            Sub(vregSubTail, vregMulsTail, vregMax, pregTailExe);
+        }
+        Exp(vregExpTail, vregSubTail, pregTailExe);
+        Div(vregDivTail, vregExpTail, vregSum, pregTailExe);
+        StoreAlign<float, Reg::PostLiteral::POST_MODE_UPDATE, Reg::StoreDist::DIST_NORM_B32>(
+            ((__ubuf__ float*&)dstLocalIntTail), vregDivTail, 128, pregFullExe);
         if constexpr (isDeter == 1 && srcN == 64) { // 确定性计算需要将64~128的数据补零， 否则会有脏数据inf
-            Duplicate(full.probability, 0);
+            Duplicate(vregDiv, 0);
             StoreAlign<float, Reg::PostLiteral::POST_MODE_UPDATE, Reg::StoreDist::DIST_NORM_B32>(
-                (__ubuf__ float*&)dstLocalIntTailZero, full.probability, 128, pregFullExe);
+                (__ubuf__ float*&)dstLocalIntTailZero, vregDiv, 128, pregFullExe);
         }
     }
 }
@@ -215,16 +388,29 @@ __simd_vf__ inline void MulsSelVFPseType3(uint64_t srcLocalInt, uint64_t dstLoca
     RegTensor<float> vregSrc;
     RegTensor<float> vregMax;
     RegTensor<float> vregSum;
+    RegTensor<float> vregPse;
     RegTensor<float> vregPseIdx;
-    NormalizedScoreRegs full, tail;
-    RegTensor<float> fullBias, tailBias;
+    RegTensor<float> vregSub;
+    RegTensor<float> vregExp;
+    RegTensor<float> vregDiv;
     RegTensor<float> vregMuls;
     RegTensor<float> vregMin;
+    // tail
     RegTensor<float> vregSrcTail;
+    RegTensor<float> vregSubTail;
+    RegTensor<float> vregExpTail;
+    RegTensor<float> vregDivTail;
+
+    RegTensor<float> vregSel;
+    RegTensor<float> vregPseTail;
     RegTensor<float> vregPseIdxTail;
     RegTensor<float> vregMulsTail;
+    RegTensor<float> vregSelTail;
     MaskReg pregFullExe = CreateMask<float, MaskPattern::ALL>();
     MaskReg pregTailExe = UpdateMask<float>(tailSize);
+    MaskReg pregFullExeB16 = CreateMask<half, MaskPattern::ALL>();
+    MaskReg pregCompare;
+    MaskReg pregCompareTail;
 
     Duplicate(vregMin, minValue);
     Arange(vregPseIdx, posShift);
@@ -239,20 +425,53 @@ __simd_vf__ inline void MulsSelVFPseType3(uint64_t srcLocalInt, uint64_t dstLoca
         // 1 -> 64 【64，128】 【64，2，64】 64
         for (uint16_t n = 0; n < repeatTimes; n++) {
             LoadAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrc, ((__ubuf__ float*&)srcLocalInt), srcN);
-            ScaleWithSlopePse<true>(fullBias, vregMuls, vregSrc, vregPseIdx, scale, slopes, pregFullExe, pregFullExe);
-            StoreNormalizedScore<hasAtten, srcN>(full, vregMuls, vregMin, vregMax, vregSum, maskLocalInt, dstLocalInt,
-                                                 pregFullExe, pregFullExe);
+            // pse inner generate start
+            Abs(vregPse, vregPseIdx, pregFullExe);
+            Adds(vregPseIdx, vregPseIdx, -1.0f, pregFullExe);
+            Sqrt(vregPse, vregPse, pregFullExe);
+            Muls(vregPse, vregPse, slopes, pregFullExe);
+            // pse inner generate end
+            Muls(vregMuls, vregSrc, scale, pregFullExe);
+            Add(vregMuls, vregMuls, vregPse, pregFullExe);
+            if constexpr (hasAtten == 1) {
+                LoadAlign<uint32_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::MaskDist::DIST_DS>(
+                    pregCompare, (__ubuf__ uint32_t*&)maskLocalInt, srcN);
+                Select(vregSel, vregMin, vregMuls, pregCompare);
+                Sub(vregSub, vregSel, vregMax, pregFullExe);
+            } else {
+                Sub(vregSub, vregMuls, vregMax, pregFullExe);
+            }
+            Exp(vregExp, vregSub, pregFullExe);
+            Div(vregDiv, vregExp, vregSum, pregFullExe);
+            StoreAlign<float, Reg::PostLiteral::POST_MODE_UPDATE, Reg::StoreDist::DIST_NORM_B32>(
+                ((__ubuf__ float*&)dstLocalInt), vregDiv, srcN, pregFullExe);
         }
         // tailLoop
         LoadAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrcTail, ((__ubuf__ float*&)srcLocalIntTail), 128);
-        ScaleWithSlopePse<true>(tailBias, vregMulsTail, vregSrcTail, vregPseIdxTail, scale, slopes, pregFullExe,
-                                pregTailExe);
-        StoreNormalizedScore<hasAtten, 128>(tail, vregMulsTail, vregMin, vregMax, vregSum, maskLocalIntTail,
-                                            dstLocalIntTail, pregTailExe, pregFullExe);
+        // pse inner generate start
+        Abs(vregPseTail, vregPseIdxTail, pregFullExe);
+        Adds(vregPseIdxTail, vregPseIdxTail, -1.0f, pregFullExe);
+        Sqrt(vregPseTail, vregPseTail, pregFullExe);
+        Muls(vregPseTail, vregPseTail, slopes, pregFullExe);
+        // pse inner generate end
+        Muls(vregMulsTail, vregSrcTail, scale, pregTailExe);
+        Add(vregMulsTail, vregMulsTail, vregPseTail, pregTailExe);
+        if constexpr (hasAtten == 1) {
+            LoadAlign<uint32_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::MaskDist::DIST_DS>(
+                pregCompareTail, (__ubuf__ uint32_t*&)maskLocalIntTail, 128);
+            Select(vregSelTail, vregMin, vregMulsTail, pregCompareTail);
+            Sub(vregSubTail, vregSelTail, vregMax, pregTailExe);
+        } else {
+            Sub(vregSubTail, vregMulsTail, vregMax, pregTailExe);
+        }
+        Exp(vregExpTail, vregSubTail, pregTailExe);
+        Div(vregDivTail, vregExpTail, vregSum, pregTailExe);
+        StoreAlign<float, Reg::PostLiteral::POST_MODE_UPDATE, Reg::StoreDist::DIST_NORM_B32>(
+            ((__ubuf__ float*&)dstLocalIntTail), vregDivTail, 128, pregFullExe);
         if constexpr (isDeter == 1 && srcN == 64) { // 确定性计算需要将64~128的数据补零， 否则会有脏数据inf
-            Duplicate(full.probability, 0);
+            Duplicate(vregDiv, 0);
             StoreAlign<float, Reg::PostLiteral::POST_MODE_UPDATE, Reg::StoreDist::DIST_NORM_B32>(
-                (__ubuf__ float*&)dstLocalIntTailZero, full.probability, 128, pregFullExe);
+                (__ubuf__ float*&)dstLocalIntTailZero, vregDiv, 128, pregFullExe);
         }
     }
 }

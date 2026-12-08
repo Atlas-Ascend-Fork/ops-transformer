@@ -34,20 +34,6 @@ public:
                                 const FlashAttentionScoreGradEmptyTensorTilingDataRegbase* __restrict tilingData);
     __aicore__ inline void Process();
 
-private:
-    __aicore__ inline void ClearOutput(AscendC::GlobalTensor<T>& output, const uint32_t& formerBlocks,
-                                       uint64_t fullSize, const uint64_t& tailSize)
-    {
-        if (fullSize == 0) {
-            return;
-        }
-        if (m_blockIdx < formerBlocks) {
-            InitOutput<T>(output[m_blockIdx * fullSize], fullSize, 0);
-        } else {
-            InitOutput<T>(output[formerBlocks * fullSize + (m_blockIdx - formerBlocks) * tailSize], tailSize, 0);
-        }
-    }
-
 protected:
     uint64_t m_blockIdx;
     AscendC::GlobalTensor<T> m_dqGm, m_dkGm, m_dvGm, m_dpseGm, m_dqRopeGm, m_dkRopeGm;
@@ -74,15 +60,61 @@ __aicore__ inline void FlashAttentionScoreGradEmptyTensorRegbase<T>::Init(
 template <typename T>
 __aicore__ inline void FlashAttentionScoreGradEmptyTensorRegbase<T>::Process()
 {
-    ClearOutput(m_dqGm, m_tilingData->formerDqNum, m_tilingData->singleCoreDqNum, m_tilingData->tailCoreDqNum);
-    ClearOutput(m_dkGm, m_tilingData->formerDkNum, m_tilingData->singleCoreDkNum, m_tilingData->tailCoreDkNum);
-    ClearOutput(m_dvGm, m_tilingData->formerDvNum, m_tilingData->singleCoreDvNum, m_tilingData->tailCoreDvNum);
-    ClearOutput(m_dpseGm, m_tilingData->formerDpseNum, m_tilingData->singleCoreDpseNum, m_tilingData->tailCoreDpseNum);
-    if (m_tilingData->isRope) {
-        ClearOutput(m_dqRopeGm, m_tilingData->formerDqRopeNum, m_tilingData->singleCoreDqRopeNum,
-                    m_tilingData->tailCoreDqRopeNum);
-        ClearOutput(m_dkRopeGm, m_tilingData->formerDkRopeNum, m_tilingData->singleCoreDkRopeNum,
-                    m_tilingData->tailCoreDkRopeNum);
+    if (m_tilingData->singleCoreDqNum > 0) {
+        if (m_blockIdx < m_tilingData->formerDqNum) {
+            InitOutput<T>(m_dqGm[m_blockIdx * m_tilingData->singleCoreDqNum], m_tilingData->singleCoreDqNum, 0);
+        } else {
+            InitOutput<T>(m_dqGm[m_tilingData->formerDqNum * m_tilingData->singleCoreDqNum +
+                                 (m_blockIdx - m_tilingData->formerDqNum) * m_tilingData->tailCoreDqNum],
+                          m_tilingData->tailCoreDqNum, 0);
+        }
+    }
+    if (m_tilingData->singleCoreDkNum > 0) {
+        if (m_blockIdx < m_tilingData->formerDkNum) {
+            InitOutput<T>(m_dkGm[m_blockIdx * m_tilingData->singleCoreDkNum], m_tilingData->singleCoreDkNum, 0);
+        } else {
+            InitOutput<T>(m_dkGm[m_tilingData->formerDkNum * m_tilingData->singleCoreDkNum +
+                                 (m_blockIdx - m_tilingData->formerDkNum) * m_tilingData->tailCoreDkNum],
+                          m_tilingData->tailCoreDkNum, 0);
+        }
+    }
+    if (m_tilingData->singleCoreDvNum > 0) {
+        if (m_blockIdx < m_tilingData->formerDvNum) {
+            InitOutput<T>(m_dvGm[m_blockIdx * m_tilingData->singleCoreDvNum], m_tilingData->singleCoreDvNum, 0);
+        } else {
+            InitOutput<T>(m_dvGm[m_tilingData->formerDvNum * m_tilingData->singleCoreDvNum +
+                                 (m_blockIdx - m_tilingData->formerDvNum) * m_tilingData->tailCoreDvNum],
+                          m_tilingData->tailCoreDvNum, 0);
+        }
+    }
+    if (m_tilingData->singleCoreDpseNum > 0) {
+        if (m_blockIdx < m_tilingData->formerDpseNum) {
+            InitOutput<T>(m_dpseGm[m_blockIdx * m_tilingData->singleCoreDpseNum], m_tilingData->singleCoreDpseNum, 0);
+        } else {
+            InitOutput<T>(m_dpseGm[m_tilingData->formerDpseNum * m_tilingData->singleCoreDpseNum +
+                                   (m_blockIdx - m_tilingData->formerDpseNum) * m_tilingData->tailCoreDpseNum],
+                          m_tilingData->tailCoreDpseNum, 0);
+        }
+    }
+    if (m_tilingData->isRope && m_tilingData->singleCoreDqRopeNum > 0) {
+        if (m_blockIdx < m_tilingData->formerDqRopeNum) {
+            InitOutput<T>(m_dqRopeGm[m_blockIdx * m_tilingData->singleCoreDqRopeNum], m_tilingData->singleCoreDqRopeNum,
+                          0);
+        } else {
+            InitOutput<T>(m_dqRopeGm[m_tilingData->formerDqRopeNum * m_tilingData->singleCoreDqRopeNum +
+                                     (m_blockIdx - m_tilingData->formerDqRopeNum) * m_tilingData->tailCoreDqRopeNum],
+                          m_tilingData->tailCoreDqRopeNum, 0);
+        }
+    }
+    if (m_tilingData->isRope && m_tilingData->singleCoreDkRopeNum > 0) {
+        if (m_blockIdx < m_tilingData->formerDkRopeNum) {
+            InitOutput<T>(m_dkRopeGm[m_blockIdx * m_tilingData->singleCoreDkRopeNum], m_tilingData->singleCoreDkRopeNum,
+                          0);
+        } else {
+            InitOutput<T>(m_dkRopeGm[m_tilingData->formerDkRopeNum * m_tilingData->singleCoreDkRopeNum +
+                                     (m_blockIdx - m_tilingData->formerDkRopeNum) * m_tilingData->tailCoreDkRopeNum],
+                          m_tilingData->tailCoreDkRopeNum, 0);
+        }
     }
 }
 

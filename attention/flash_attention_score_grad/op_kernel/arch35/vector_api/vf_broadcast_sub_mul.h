@@ -205,25 +205,6 @@ __simd_vf__ inline void BroadcastSubMulDropoutVF128(uint64_t srcLocalInt, uint64
     }
 }
 
-struct BroadcastGradientTailRegs {
-    RegTensor<float> src, sub, mul, sfm;
-};
-
-template <uint16_t srcN>
-__simd_callee__ inline void StoreBroadcastGradientTail(BroadcastGradientTailRegs& tail, uint64_t& srcLocalIntTail,
-                                                       uint64_t& sfmLocalIntTail, uint64_t& dstLocalIntTail,
-                                                       RegTensor<float>& vregGrad, MaskReg& pregFullExe,
-                                                       MaskReg& pregTailExe)
-{
-    // 尾块
-    DataCopy<float, Reg::PostLiteral::POST_MODE_UPDATE>(tail.src, ((__ubuf__ float*&)srcLocalIntTail), srcN);
-    Sub(tail.sub, tail.src, vregGrad, pregTailExe);
-    DataCopy<float, Reg::PostLiteral::POST_MODE_UPDATE>(tail.sfm, ((__ubuf__ float*&)sfmLocalIntTail), srcN);
-    Mul(tail.mul, tail.sub, tail.sfm, pregTailExe);
-    DataCopy<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ float*&)dstLocalIntTail), tail.mul, srcN,
-                                                        pregFullExe);
-}
-
 template <typename T, uint16_t srcN, const bool IS_DETER_OLD = 0, const bool IS_FP8_INPUT = false>
 __aicore__ inline void BroadcastSubMul(const LocalTensor<T>& dstTensor, const LocalTensor<T>& srcTensor,
                                        const LocalTensor<T>& gradTensor, const LocalTensor<T>& sfmTensor, uint32_t srcM,
@@ -252,7 +233,11 @@ __aicore__ inline void BroadcastSubMul(const LocalTensor<T>& dstTensor, const Lo
             RegTensor<float> vregMul;
             RegTensor<float> vregSfm;
 
-            BroadcastGradientTailRegs tail;
+            // tail reg
+            RegTensor<float> vregSrcTail;
+            RegTensor<float> vregSubTail;
+            RegTensor<float> vregMulTail;
+            RegTensor<float> vregSfmTail;
 
             MaskReg pregFullExe = CreateMask<float, MaskPattern::ALL>();
             MaskReg pregTailExe = UpdateMask<float>(realTailSize);
@@ -267,8 +252,15 @@ __aicore__ inline void BroadcastSubMul(const LocalTensor<T>& dstTensor, const Lo
                     Mul(vregMul, vregSub, vregSfm, pregFullExe);
                     DataCopy(((__ubuf__ float*&)dstLocalInt + m * srcN + n * fullExeSize), vregMul, pregFullExe);
                 }
-                StoreBroadcastGradientTail<srcN>(tail, srcLocalIntTail, sfmLocalIntTail, dstLocalIntTail, vregGrad,
-                                                 pregFullExe, pregTailExe);
+                // 尾块
+                DataCopy<float, Reg::PostLiteral::POST_MODE_UPDATE>(vregSrcTail, ((__ubuf__ float*&)srcLocalIntTail),
+                                                                    srcN);
+                Sub(vregSubTail, vregSrcTail, vregGrad, pregTailExe);
+                DataCopy<float, Reg::PostLiteral::POST_MODE_UPDATE>(vregSfmTail, ((__ubuf__ float*&)sfmLocalIntTail),
+                                                                    srcN);
+                Mul(vregMulTail, vregSubTail, vregSfmTail, pregTailExe);
+                DataCopy<float, Reg::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ float*&)dstLocalIntTail), vregMulTail,
+                                                                    srcN, pregFullExe);
             }
         }
     } else if constexpr (srcN == 64) {

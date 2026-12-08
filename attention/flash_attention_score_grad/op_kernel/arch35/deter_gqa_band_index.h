@@ -19,9 +19,6 @@
 
 namespace optiling {
 namespace fag {
-
-constexpr int64_t GQA_BAND_PAIR_SIZE = 2;
-
 // Device-side round permutations only. Candidate selection and geometry stay on the host.
 FAG_GQA_BAND_INLINE int64_t GqaBandMax(int64_t a, int64_t b)
 {
@@ -36,15 +33,14 @@ constexpr int64_t GQA_BAND_MIN_QUERY_HEADS_PER_KV = 2;
 // triangle cores and at least one rectangle lane. The tail uses its actual group count.
 FAG_GQA_BAND_INLINE bool CanUseGqaBandOverlap(int64_t k, int64_t groups, int64_t g, int64_t m, int64_t n)
 {
-    return k > 0 && groups > 0 && g > 1 && m >= GQA_BAND_PAIR_SIZE && n > 0 &&
-           groups <= k / (m / GQA_BAND_PAIR_SIZE + 1);
+    return k > 0 && groups > 0 && g > 1 && m >= 2 && n > 0 && groups <= k / (m / 2 + 1);
 }
 
 // The side-(m-1) triangle fits in floor(m/2) cores. For odd m its
 // paired columns need m rows; for even m they finish one row before the stripe.
 FAG_GQA_BAND_INLINE int64_t GqaBandOverlapTriangleRounds(int64_t m, int64_t g)
 {
-    return m >= GQA_BAND_PAIR_SIZE && g > 1 ? (m - 1 + m % GQA_BAND_PAIR_SIZE) * g : 0;
+    return m >= 2 && g > 1 ? (m - 1 + m % 2) * g : 0;
 }
 
 FAG_GQA_BAND_INLINE int64_t GqaBandOverlapCoreBudget(int64_t k, int64_t groups, int64_t m, int64_t n, int64_t group)
@@ -198,15 +194,14 @@ FAG_GQA_BAND_INLINE int64_t GqaBandClippedProgressionSum(int64_t first, int64_t 
     // Most prefix probes stay in one linear region of the clipped sequence.
     // Use its arithmetic sum directly; only probes crossing an edge divide.
     if (first >= 0 && last <= limit) {
-        return count * (first + last) / GQA_BAND_PAIR_SIZE;
+        return count * (first + last) / 2;
     }
     const int64_t positive = first < 1 ? (1 - first + step - 1) / step : 0;
     const int64_t saturated = first < limit ? (limit - first + step - 1) / step : 0;
     const int64_t begin = positive < count ? positive : count;
     const int64_t end = saturated < count ? saturated : count;
     const int64_t middle = end - begin;
-    return middle * (GQA_BAND_PAIR_SIZE * first + (begin + end - 1) * step) / GQA_BAND_PAIR_SIZE +
-           (count - end) * limit;
+    return middle * (2 * first + (begin + end - 1) * step) / 2 + (count - end) * limit;
 }
 
 FAG_GQA_BAND_INLINE int64_t GqaBandColumnOwnerSequencePrefix(int64_t m, int64_t n, int64_t p, int64_t q, int64_t first,
@@ -223,9 +218,8 @@ FAG_GQA_BAND_INLINE int64_t GqaBandColumnOwnerSequencePrefix(int64_t m, int64_t 
 FAG_GQA_BAND_INLINE int64_t GqaBandColumnOwnerPairPrefix(int64_t m, int64_t n, int64_t p, int64_t q, int64_t lanes,
                                                          int64_t lane, int64_t pairs)
 {
-    return GqaBandColumnOwnerSequencePrefix(m, n, p, q, lane + 1, GQA_BAND_PAIR_SIZE * lanes, pairs) +
-           GqaBandColumnOwnerSequencePrefix(m, n, p, q, GQA_BAND_PAIR_SIZE * lanes - lane, GQA_BAND_PAIR_SIZE * lanes,
-                                            pairs);
+    return GqaBandColumnOwnerSequencePrefix(m, n, p, q, lane + 1, 2 * lanes, pairs) +
+           GqaBandColumnOwnerSequencePrefix(m, n, p, q, 2 * lanes - lane, 2 * lanes, pairs);
 }
 
 // Positive BAND column heights form a clipped trapezoid. In descending-height
@@ -254,23 +248,19 @@ FAG_GQA_BAND_INLINE int64_t GqaBandBalancedSequencePrefix(int64_t m, int64_t n, 
     // step=2*lanes is even. At paired ranks the height drops once per two
     // ranks, so each progression drops by exactly step/2 per element.
     const int64_t diff = first - plateau;
-    const int64_t firstLevel = diff >= 0 ? diff / GQA_BAND_PAIR_SIZE + 1 : -((-diff - 1) / GQA_BAND_PAIR_SIZE);
-    const int64_t pairedDrop =
-        paired > 0 ? GqaBandClippedProgressionSum(firstLevel, step / GQA_BAND_PAIR_SIZE, count, paired) : 0;
-    const int64_t single = columns - plateau - GQA_BAND_PAIR_SIZE * paired;
+    const int64_t firstLevel = diff >= 0 ? diff / 2 + 1 : -((-diff - 1) / 2);
+    const int64_t pairedDrop = paired > 0 ? GqaBandClippedProgressionSum(firstLevel, step / 2, count, paired) : 0;
+    const int64_t single = columns - plateau - 2 * paired;
     const int64_t singleDrop =
-        single > 0 ?
-            GqaBandClippedProgressionSum(first - plateau - GQA_BAND_PAIR_SIZE * paired + 1, step, count, single) :
-            0;
+        single > 0 ? GqaBandClippedProgressionSum(first - plateau - 2 * paired + 1, step, count, single) : 0;
     return count * peak - pairedDrop - singleDrop;
 }
 
 FAG_GQA_BAND_INLINE int64_t GqaBandBalancedPairPrefix(int64_t m, int64_t n, int64_t p, int64_t q, int64_t lanes,
                                                       int64_t lane, int64_t pairs)
 {
-    return GqaBandBalancedSequencePrefix(m, n, p, q, lane, GQA_BAND_PAIR_SIZE * lanes, pairs) +
-           GqaBandBalancedSequencePrefix(m, n, p, q, GQA_BAND_PAIR_SIZE * lanes - 1 - lane, GQA_BAND_PAIR_SIZE * lanes,
-                                         pairs);
+    return GqaBandBalancedSequencePrefix(m, n, p, q, lane, 2 * lanes, pairs) +
+           GqaBandBalancedSequencePrefix(m, n, p, q, 2 * lanes - 1 - lane, 2 * lanes, pairs);
 }
 
 FAG_GQA_BAND_INLINE int64_t GqaBandBalancedPhysicalColumn(int64_t m, int64_t n, int64_t p, int64_t q, int64_t rank)
@@ -286,9 +276,9 @@ FAG_GQA_BAND_INLINE int64_t GqaBandBalancedPhysicalColumn(int64_t m, int64_t n, 
         return left + rank;
     }
     rank -= plateau;
-    if (rank < GQA_BAND_PAIR_SIZE * paired) {
-        const int64_t offset = rank / GQA_BAND_PAIR_SIZE + 1;
-        return rank % GQA_BAND_PAIR_SIZE == 0 ? left - offset : right + offset;
+    if (rank < 2 * paired) {
+        const int64_t offset = rank / 2 + 1;
+        return rank % 2 == 0 ? left - offset : right + offset;
     }
     const int64_t offset = rank - paired + 1;
     return left - 1 > columns - right ? left - offset : right + offset;
@@ -318,7 +308,7 @@ FAG_GQA_BAND_INLINE void GqaBandColumnOwnerIndexImpl(int64_t k, int64_t b, int64
     const int64_t group = (core - 1) / lanes;
     const int64_t rowSlot = (round - 1) / g;
     const int64_t columns = Balanced ? GqaBandBalancedColumnCount(m, n, q) : n;
-    const int64_t pairCount = (columns + GQA_BAND_PAIR_SIZE * lanes - 1) / (GQA_BAND_PAIR_SIZE * lanes);
+    const int64_t pairCount = (columns + 2 * lanes - 1) / (2 * lanes);
     if (rowSlot >= GqaBandOwnerPairPrefix(m, n, p, q, lanes, lane, pairCount, Balanced)) {
         return;
     }
@@ -327,7 +317,7 @@ FAG_GQA_BAND_INLINE void GqaBandColumnOwnerIndexImpl(int64_t k, int64_t b, int64
     int64_t lo = 0;
     int64_t hi = pairCount;
     while (lo + 1 < hi) {
-        const int64_t mid = lo + (hi - lo) / GQA_BAND_PAIR_SIZE;
+        const int64_t mid = lo + (hi - lo) / 2;
         if (GqaBandOwnerPairPrefix(m, n, p, q, lanes, lane, mid, Balanced) <= rowSlot) {
             lo = mid;
         } else {
@@ -335,14 +325,14 @@ FAG_GQA_BAND_INLINE void GqaBandColumnOwnerIndexImpl(int64_t k, int64_t b, int64
         }
     }
     int64_t localRow = rowSlot - GqaBandOwnerPairPrefix(m, n, p, q, lanes, lane, lo, Balanced);
-    const int64_t firstRank = GQA_BAND_PAIR_SIZE * lanes * lo + lane;
+    const int64_t firstRank = 2 * lanes * lo + lane;
     y = Balanced ? GqaBandBalancedPhysicalColumn(m, n, p, q, firstRank) : firstRank + 1;
     const int64_t last = y + p - 1 < m ? y + p - 1 : m;
     const int64_t first = GqaBandMax(1, y - q + 1);
     const int64_t height = y <= n ? GqaBandMax(0, last - first + 1) : 0;
     if (localRow >= height) {
         localRow -= height;
-        const int64_t secondRank = GQA_BAND_PAIR_SIZE * lanes * lo + GQA_BAND_PAIR_SIZE * lanes - 1 - lane;
+        const int64_t secondRank = 2 * lanes * lo + 2 * lanes - 1 - lane;
         y = Balanced ? GqaBandBalancedPhysicalColumn(m, n, p, q, secondRank) : secondRank + 1;
     }
     x = GqaBandMax(1, y - q + 1) + localRow;
@@ -359,42 +349,6 @@ FAG_GQA_BAND_INLINE void GqaBandBalancedColumnOwnerIndex(int64_t k, int64_t b, i
                                                          int64_t& x, int64_t& y)
 {
     GqaBandColumnOwnerIndexImpl<true>(k, b, g, m, n, p, q, core, round, w, x, y);
-}
-
-FAG_GQA_BAND_INLINE void MapGqaBandColumnPairs(int64_t m, int64_t n, int64_t p, int64_t q, int64_t lanes, int64_t lane,
-                                               int64_t rowSlot, int64_t group, int64_t g, int64_t round, int64_t& w,
-                                               int64_t& x, int64_t& y)
-{
-    const int64_t pairCount = (n + GQA_BAND_PAIR_SIZE * lanes - 1) / (GQA_BAND_PAIR_SIZE * lanes);
-    if (rowSlot >= GqaBandColumnOwnerPairPrefix(m, n, p, q, lanes, lane, pairCount)) {
-        return;
-    }
-    // Find the first column pair whose inclusive prefix exceeds rowSlot.
-    // Empty columns and an incomplete final pair need no shape-specific path.
-    int64_t lo = 0;
-    int64_t hi = pairCount;
-    while (lo + 1 < hi) {
-        const int64_t mid = lo + (hi - lo) / GQA_BAND_PAIR_SIZE;
-        if (GqaBandColumnOwnerPairPrefix(m, n, p, q, lanes, lane, mid) <= rowSlot) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    int64_t localRow = rowSlot - GqaBandColumnOwnerPairPrefix(m, n, p, q, lanes, lane, lo);
-    y = GQA_BAND_PAIR_SIZE * lanes * lo + lane + 1;
-    const int64_t last = y + p - 1 < m ? y + p - 1 : m;
-    const int64_t first = GqaBandMax(1, y - q + 1);
-    const int64_t height = y <= n ? GqaBandMax(0, last - first + 1) : 0;
-    if (localRow >= height) {
-        localRow -= height;
-        y = GQA_BAND_PAIR_SIZE * lanes * lo + GQA_BAND_PAIR_SIZE * lanes - lane;
-    }
-    x = GqaBandMax(1, y - q + 1) + localRow;
-    // lanes <= g gives distinct query heads within a group in every round.
-    // Unique column ownership protects dK/dV. Across g rounds each row visits
-    // every query head once, while all rows of a column remain consecutive.
-    w = group * g + ((round - 1 + lane) % g) + 1;
 }
 
 FAG_GQA_BAND_INLINE void GqaBandColumnOwnerIndex(int64_t k, int64_t b, int64_t g, int64_t m, int64_t n, int64_t p,
@@ -420,7 +374,7 @@ FAG_GQA_BAND_INLINE void GqaBandColumnOwnerIndex(int64_t k, int64_t b, int64_t g
     // At most one mirrored column pair per lane: evaluate its two intervals
     // directly instead of forming clipped progression prefixes. The selected
     // tasks, head order and empty slots are identical to the general mapper.
-    if (n <= GQA_BAND_PAIR_SIZE * lanes) {
+    if (n <= 2 * lanes) {
         int64_t localRow = rowSlot;
         y = lane + 1;
         int64_t first = GqaBandMax(1, y - q + 1);
@@ -428,7 +382,7 @@ FAG_GQA_BAND_INLINE void GqaBandColumnOwnerIndex(int64_t k, int64_t b, int64_t g
         const int64_t height = y <= n ? GqaBandMax(0, last - first + 1) : 0;
         if (localRow >= height) {
             localRow -= height;
-            y = GQA_BAND_PAIR_SIZE * lanes - lane;
+            y = 2 * lanes - lane;
             first = GqaBandMax(1, y - q + 1);
             const int64_t secondLast = y + p - 1 < m ? y + p - 1 : m;
             if (y > n || localRow >= GqaBandMax(0, secondLast - first + 1)) {
@@ -442,7 +396,36 @@ FAG_GQA_BAND_INLINE void GqaBandColumnOwnerIndex(int64_t k, int64_t b, int64_t g
         w = group * g + ((round - 1 + lane) % g) + 1;
         return;
     }
-    MapGqaBandColumnPairs(m, n, p, q, lanes, lane, rowSlot, group, g, round, w, x, y);
+    const int64_t pairCount = (n + 2 * lanes - 1) / (2 * lanes);
+    if (rowSlot >= GqaBandColumnOwnerPairPrefix(m, n, p, q, lanes, lane, pairCount)) {
+        return;
+    }
+    // Find the first column pair whose inclusive prefix exceeds rowSlot.
+    // Empty columns and an incomplete final pair need no shape-specific path.
+    int64_t lo = 0;
+    int64_t hi = pairCount;
+    while (lo + 1 < hi) {
+        const int64_t mid = lo + (hi - lo) / 2;
+        if (GqaBandColumnOwnerPairPrefix(m, n, p, q, lanes, lane, mid) <= rowSlot) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    int64_t localRow = rowSlot - GqaBandColumnOwnerPairPrefix(m, n, p, q, lanes, lane, lo);
+    y = 2 * lanes * lo + lane + 1;
+    const int64_t last = y + p - 1 < m ? y + p - 1 : m;
+    const int64_t first = GqaBandMax(1, y - q + 1);
+    const int64_t height = y <= n ? GqaBandMax(0, last - first + 1) : 0;
+    if (localRow >= height) {
+        localRow -= height;
+        y = 2 * lanes * lo + 2 * lanes - lane;
+    }
+    x = GqaBandMax(1, y - q + 1) + localRow;
+    // lanes <= g gives distinct query heads within a group in every round.
+    // Unique column ownership protects dK/dV. Across g rounds each row visits
+    // every query head once, while all rows of a column remain consecutive.
+    w = group * g + ((round - 1 + lane) % g) + 1;
 }
 
 // One-based head-inner -> head-major round in each independent headSpan * g block.
@@ -509,7 +492,7 @@ FAG_GQA_BAND_INLINE int64_t GqaBandTriangleSourceRound(int64_t k, int64_t size, 
     if (k <= 0 || size <= 0 || b <= 0 || g <= 1 || r <= 0 || (b < k && size < k)) {
         return r;
     }
-    const int64_t triangleSize = size * (size + 1) / GQA_BAND_PAIR_SIZE;
+    const int64_t triangleSize = size * (size + 1) / 2;
     const int64_t fullRounds = (b / k) * triangleSize * g;
     if (r <= fullRounds) {
         return GqaBandHeadInnerRound(r, triangleSize, g, 0);
@@ -517,8 +500,8 @@ FAG_GQA_BAND_INLINE int64_t GqaBandTriangleSourceRound(int64_t k, int64_t size, 
 
     const int64_t tail = b % k;
     const int64_t t = size / k;
-    const int64_t height = GQA_BAND_PAIR_SIZE * size - t * k + 1;
-    const int64_t pairedRounds = height * t * (tail / GQA_BAND_PAIR_SIZE) * g;
+    const int64_t height = 2 * size - t * k + 1;
+    const int64_t pairedRounds = height * t * (tail / 2) * g;
     int64_t localRound = r - fullRounds;
     if (localRound <= pairedRounds) {
         // For t == 1, a common cyclic shift aligns the two physical KV-column runs.
@@ -529,14 +512,14 @@ FAG_GQA_BAND_INLINE int64_t GqaBandTriangleSourceRound(int64_t k, int64_t size, 
 
     localRound -= pairedRounds;
     int64_t oddRounds = 0;
-    if (tail % GQA_BAND_PAIR_SIZE != 0) {
-        if (t % GQA_BAND_PAIR_SIZE != 0) {
-            const int64_t t1 = size / (GQA_BAND_PAIR_SIZE * k);
-            const int64_t m1 = size - t1 * GQA_BAND_PAIR_SIZE * k;
+    if (tail % 2 != 0) {
+        if (t % 2 != 0) {
+            const int64_t t1 = size / (2 * k);
+            const int64_t m1 = size - t1 * 2 * k;
             oddRounds = (size + m1 + 1) * t1;
-            oddRounds += size % k == 0 ? m1 : GqaBandMax(m1, GQA_BAND_PAIR_SIZE * m1 - GQA_BAND_PAIR_SIZE * k + 1);
+            oddRounds += size % k == 0 ? m1 : GqaBandMax(m1, 2 * m1 - 2 * k + 1);
         } else {
-            oddRounds = height * t / GQA_BAND_PAIR_SIZE;
+            oddRounds = height * t / 2;
         }
     }
     if (localRound <= oddRounds * g) {
