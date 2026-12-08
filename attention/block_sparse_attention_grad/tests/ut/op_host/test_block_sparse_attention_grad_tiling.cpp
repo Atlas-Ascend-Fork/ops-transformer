@@ -34,7 +34,8 @@ protected:
 
 namespace {
 void RunArch35BnsdTilingCase(int64_t s, int64_t s_kv, int64_t blockX, int64_t blockY, ge::graphStatus expectedResult,
-                             int64_t nKv = 2, bool isHif8 = false, int32_t deterministic = 0, int64_t quantMode = -1)
+                             int64_t nKv = 2, bool isHif8 = false, int32_t deterministic = 0, int64_t quantMode = -1,
+                             bool omitAttrs = false)
 {
     optiling::BlockSparseAttentionGradCompileInfo compileInfo;
     compileInfo.socVersion = platform_ascendc::SocVersion::ASCEND950;
@@ -58,6 +59,19 @@ void RunArch35BnsdTilingCase(int64_t s, int64_t s_kv, int64_t blockX, int64_t bl
     int64_t actualSeqKvData[1] = {s_kv};
     float scaleData[1] = {1.0F};
     ge::DataType inputType = isHif8 ? ge::DT_HIFLOAT8 : ge::DT_FLOAT16;
+    std::vector<gert::TilingContextPara::OpAttr> attrs = {
+        {"qInputLayout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
+        {"kvInputLayout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
+        {"numKeyValueHeads", Ops::Transformer::AnyValue::CreateFrom<int64_t>(n_kv)},
+        {"maskType", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"scaleValue", Ops::Transformer::AnyValue::CreateFrom<float>(0.088388f)},
+        {"preTokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2147483647)},
+        {"nextTokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2147483647)},
+        {"quantMode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(quantMode == -1 ? (isHif8 ? 5 : 0) : quantMode)}};
+    if (omitAttrs) {
+        attrs.clear();
+    }
+
     ge::DataType attentionType = isHif8 ? ge::DT_BF16 : ge::DT_FLOAT16;
     ge::DataType outputType = isHif8 ? ge::DT_BF16 : ge::DT_FLOAT16;
 
@@ -87,18 +101,7 @@ void RunArch35BnsdTilingCase(int64_t s, int64_t s_kv, int64_t blockX, int64_t bl
          {{{b, n, s, d}, {b, n, s, d}}, outputType, ge::FORMAT_ND},
          {{{b, n_kv, s_kv, d}, {b, n_kv, s_kv, d}}, outputType, ge::FORMAT_ND},
          {{{b, n_kv, s_kv, d}, {b, n_kv, s_kv, d}}, outputType, ge::FORMAT_ND}},
-        {// --- Attr Info ---
-
-         {"qInputLayout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
-         {"kvInputLayout", Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD")},
-         {"numKeyValueHeads", Ops::Transformer::AnyValue::CreateFrom<int64_t>(n_kv)},
-         {"maskType", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
-         {"scaleValue", Ops::Transformer::AnyValue::CreateFrom<float>(0.088388f)},
-         {"preTokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2147483647)},
-         {"nextTokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2147483647)},
-         {"quantMode",
-          Ops::Transformer::AnyValue::CreateFrom<int64_t>(quantMode == -1 ? (isHif8 ? 5 : 0) : quantMode)}},
-        &compileInfo, "3510", socInfo, 4096, deterministic);
+        attrs, &compileInfo, "3510", socInfo, 4096, deterministic);
 
     const uint64_t expectTilingKey = (isHif8 ? 2002UL : 1003UL) + (deterministic == 1 ? 8UL : 0UL);
     ExecuteTestCase(tilingContextPara, expectedResult, expectTilingKey);
@@ -165,4 +168,11 @@ TEST_F(BlockSparseAttentionGradTilingTest, tiling_arch35_rejects_fp16_with_quant
 TEST_F(BlockSparseAttentionGradTilingTest, tiling_arch35_rejects_unsupported_quant_mode)
 {
     RunArch35BnsdTilingCase(128, 128, 64, 64, ge::GRAPH_FAILED, 2, true, 0, 6);
+}
+
+TEST_F(BlockSparseAttentionGradTilingTest, tiling_arch35_rejects_missing_attrs)
+{
+    // All attributes are OPTIONAL; an empty attr map used to crash on the
+    // unconditional layout/scale reads.
+    RunArch35BnsdTilingCase(128, 128, 64, 64, ge::GRAPH_FAILED, 2, false, 0, -1, true);
 }

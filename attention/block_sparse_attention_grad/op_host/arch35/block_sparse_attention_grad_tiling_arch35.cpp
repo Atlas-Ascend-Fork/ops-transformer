@@ -15,6 +15,7 @@
 #include "tiling/platform/platform_ascendc.h"
 #include "../block_sparse_attention_grad_tiling.h"
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include "non_zero_tiling_arch35.h"
 
@@ -125,9 +126,23 @@ protected:
         const gert::StorageShape* queryShape = context_->GetInputShape(1);
         const gert::StorageShape* keyShape = context_->GetInputShape(2);
         const gert::StorageShape* valueShape = context_->GetInputShape(3);
-        const char* qInputLayout = context_->GetAttrs()->GetAttrPointer<char>(0);
-        const char* kvInputLayout = context_->GetAttrs()->GetAttrPointer<char>(1);
-        const float softmaxScale = *context_->GetAttrs()->GetAttrPointer<float>(4);
+        // All attributes are OPTIONAL, so the whole attr map or a single entry
+        // can be absent; index only after the count check, as arch22 does.
+        const auto* attrMap = context_->GetAttrs();
+        const size_t attrCount = (attrMap == nullptr) ? 0 : attrMap->GetAttrNum();
+        const char* qInputLayout = attrCount > 0 ? attrMap->GetAttrPointer<char>(0) : nullptr;
+        const char* kvInputLayout = attrCount > 1 ? attrMap->GetAttrPointer<char>(1) : nullptr;
+        const float* softmaxScalePtr = attrCount > 4 ? attrMap->GetAttrPointer<float>(4) : nullptr;
+        if (qInputLayout == nullptr) {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "qInputLayout",
+                                                     "Required query input layout is unavailable");
+            return ge::GRAPH_FAILED;
+        }
+        if (kvInputLayout == nullptr) {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "kvInputLayout",
+                                                     "Required key/value input layout is unavailable");
+            return ge::GRAPH_FAILED;
+        }
         auto blockShapeOptional = context_->GetInputTensor(8);
         if (blockShapeOptional == nullptr) {
             OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "blockShapeOptional",
@@ -335,6 +350,9 @@ protected:
         tilingData_.set_qHeadNum(q_head_num);
         tilingData_.set_kvHeadNum(k_head_num);
         tilingData_.set_headDim(q_head_dim);
+        // Missing scaleValue falls back to D^-0.5, the same default arch22 uses.
+        const float softmaxScale =
+            (softmaxScalePtr == nullptr) ? 1.0f / std::sqrt(static_cast<float>(q_head_dim)) : *softmaxScalePtr;
         tilingData_.set_softmaxScale(softmaxScale);
         batch_num_ = q_batch_num;
         q_seq_len_ = q_seq_len;
