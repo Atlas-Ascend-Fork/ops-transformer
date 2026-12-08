@@ -12,6 +12,7 @@
 #include <fstream>
 #include <vector>
 #include <gtest/gtest.h>
+#include "experiment/metadef/common/util/error_manager/error_manager.h"
 #include "../../../op_host/moe_token_permute_with_ep_tiling.h"
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
@@ -777,4 +778,52 @@ TEST_F(MoeTokenPermuteWithEpTiling, moe_token_permute_with_ep_tiling_vbs_ceil_al
     TilingInfo tilingInfo;
     ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
     EXPECT_EQ(tilingInfo.tilingKey, 6);
+}
+
+TEST_F(MoeTokenPermuteWithEpTiling, moe_token_permute_with_ep_tiling_equal_range)
+{
+    optiling::MoeTokenPermuteWithEpCompileInfo compileInfo = {};
+    std::vector<int64_t> range({3, 3});
+    gert::TilingContextPara tilingContextPara(
+        "MoeTokenPermuteWithEp",
+        {{{{2, 5}, {2, 5}}, ge::DT_BF16, ge::FORMAT_ND},
+         {{{2, 3}, {2, 3}}, ge::DT_INT64, ge::FORMAT_ND},
+         {{{2, 3}, {2, 3}}, ge::DT_BF16, ge::FORMAT_ND}},
+        {{{{6, 5}, {6, 5}}, ge::DT_BF16, ge::FORMAT_ND},
+         {{{6}, {6}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{6}, {6}}, ge::DT_BF16, ge::FORMAT_ND}},
+        {{"range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>(range)},
+         {"num_out_tokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}},
+        &compileInfo);
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
+}
+
+TEST_F(MoeTokenPermuteWithEpTiling, moe_token_permute_with_ep_tiling_probs_dtype_mismatch)
+{
+    optiling::MoeTokenPermuteWithEpCompileInfo compileInfo = {};
+    std::vector<int64_t> range({0, 16});
+    auto makePara = [&](ge::DataType probsDtype) {
+        return gert::TilingContextPara("MoeTokenPermuteWithEp",
+                                       {{{{8, 16}, {8, 16}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                        {{{8, 2}, {8, 2}}, ge::DT_INT32, ge::FORMAT_ND},
+                                        {{{8, 2}, {8, 2}}, probsDtype, ge::FORMAT_ND}},
+                                       {{{{16, 16}, {16, 16}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                        {{{16}, {16}}, ge::DT_INT32, ge::FORMAT_ND},
+                                        {{{16}, {16}}, ge::DT_FLOAT, ge::FORMAT_ND}},
+                                       {{"range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>(range)},
+                                        {"num_out_tokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                        {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}},
+                                       &compileInfo);
+    };
+
+    TilingInfo tilingInfo;
+    (void)ErrorManager::GetInstance().GetRawErrorMessages();
+    ASSERT_TRUE(ExecuteTiling(makePara(ge::DT_FLOAT), tilingInfo));
+    EXPECT_EQ(ErrorManager::GetInstance().GetRawErrorMessages().size(), 0U);
+
+    (void)ErrorManager::GetInstance().GetRawErrorMessages();
+    ASSERT_TRUE(ExecuteTiling(makePara(ge::DT_FLOAT16), tilingInfo));
+    EXPECT_EQ(ErrorManager::GetInstance().GetRawErrorMessages().size(), 0U);
 }

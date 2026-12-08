@@ -37,7 +37,7 @@
     sortedIndicesOut=argSort(sortedIndicesFirst)
     $$
 
-    When rangeOptional[0] <= sortedIndicesOut[i] < rangeOptional[1]:
+    When rangeOptional[0] < rangeOptional[1] and rangeOptional[0] <= sortedIndicesOut[i] < rangeOptional[1]:
 
     $$
     permuteTokensOut[sortedIndicesOut[i] - rangeOptional[0]]=tokens[i//topK]
@@ -46,6 +46,8 @@
     $$
     permuteProbsOut[sortedIndicesOut[i] - rangeOptional[0]]=probsOptional[i]
     $$
+
+    When rangeOptional[0] == rangeOptional[1] (including the default [0, 0]), no slicing is performed and the full range [0, num_tokens*topK) is output: permuteTokensOut[sortedIndicesOut[i]] = tokens[i//topK] and permuteProbsOut[sortedIndicesOut[i]] = probsOptional[i].
 
   - When paddedMode is `true` (not supported yet):
 
@@ -144,7 +146,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
       <td>rangeOptional</td>
       <td>Optional input</td>
       <td>Valid range of EP split.</td>
-      <td><ul><li>Empty is supported.</li><li>The size is 2, and the element type is INT64.</li><li>When not empty, both elements start and end must be within [0, num_tokens*topK]; otherwise an error is reported.</li><li>When empty, probsOptional and permuteProbsOut are ignored, and the execution logic falls back to aclnnMoeTokenPermute.</li></ul></td>
+      <td><ul><li>Empty is supported.</li><li>The size is 2, and the element type is INT64.</li><li>When not empty, both elements start and end must be within [0, num_tokens*topK]; otherwise an error is reported.</li><li>When start equals end (including the default [0, 0]), the full num_tokens*topK rows are output.</li><li>When empty, probsOptional and permuteProbsOut are ignored, and the execution logic falls back to aclnnMoeTokenPermute.</li></ul></td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -174,7 +176,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
       <td>permuteTokensOut</td>
       <td>Output</td>
       <td>Tokens that are expanded and sorted according to indices.</td>
-      <td><ul><li>Must be a 2D tensor: when rangeOptional is not empty, the shape is (rangeOptional[1] - rangeOptional[0], hidden_size); when rangeOptional is empty, the shape is (numOutTokens, hidden_size), and when numOutTokens is 0, the first dimension is num_tokens*topK_num.</li><li>The data type is the same as that of tokens.</li></ul></td>
+      <td><ul><li>Must be a 2D tensor: when rangeOptional is not empty and start &lt; end, the shape is (rangeOptional[1] - rangeOptional[0], hidden_size), and when start == end, the shape is (num_tokens*topK_num, hidden_size); when rangeOptional is empty, the shape is (numOutTokens, hidden_size), and when numOutTokens is 0, the first dimension is num_tokens*topK_num.</li><li>The data type is the same as that of tokens.</li></ul></td>
       <td>BFLOAT16, FLOAT16, FLOAT32</td>
       <td>ND</td>
       <td>2</td>
@@ -194,7 +196,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
       <td>permuteProbsOut</td>
       <td>Output</td>
       <td>Probs expanded and sorted based on indices.</td>
-      <td><ul><li>Must be a 1D tensor: when rangeOptional is not empty, the shape is (rangeOptional[1] - rangeOptional[0]); when rangeOptional is empty, the shape is (numOutTokens,), and when numOutTokens is 0, it is (num_tokens*topK_num,).</li><li>The data type is the same as that of tokens; when probsOptional is not passed in, this output does not participate in computation and result comparison.</li></ul></td>
+      <td><ul><li>Must be a 1D tensor: when rangeOptional is not empty and start &lt; end, the shape is (rangeOptional[1] - rangeOptional[0]), and when start == end, the shape is (num_tokens*topK_num,); when rangeOptional is empty, the shape is (numOutTokens,), and when numOutTokens is 0, it is (num_tokens*topK_num,).</li><li>The data type is the same as that of tokens; when probsOptional is not passed in, this output does not participate in computation and result comparison.</li></ul></td>
       <td>BFLOAT16, FLOAT16, FLOAT32</td>
       <td>ND</td>
       <td>1</td>
@@ -284,7 +286,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
         <td>When probsOptional is passed in, its shape contains a zero dimension.</td>
       </tr>
       <tr>
-        <td>When probsOptional is passed in, its data type is not within the supported range (BFLOAT16, FLOAT16, FLOAT32), or is inconsistent with the data type of tokens.</td>
+        <td>When probsOptional is passed in, its data type is not within the supported range (BFLOAT16, FLOAT16, FLOAT32).</td>
       </tr>
       <tr>
         <td>The shapes of the outputs permuteTokensOut, sortedIndicesOut, and permuteProbsOut are inconsistent with the inferred results.</td>

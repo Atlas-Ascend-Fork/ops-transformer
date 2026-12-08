@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 #include <iostream>
+#include "experiment/metadef/common/util/error_manager/error_manager.h"
 #include "infer_shape_context_faker.h"
 #include "infer_datatype_context_faker.h"
 #include "infer_shape_case_executor.h"
@@ -160,4 +161,41 @@ TEST_F(MoeTokenPermuteWithEpInferShape, MoeTokenPermuteWithEp_inferdtype)
     EXPECT_EQ(context->GetOutputDataType(0), ge::DT_BF16);
     EXPECT_EQ(context->GetOutputDataType(1), ge::DT_INT32);
     EXPECT_EQ(context->GetOutputDataType(2), ge::DT_BF16);
+}
+
+TEST_F(MoeTokenPermuteWithEpInferShape, MoeTokenPermuteWithEp_inferdtype_probs_mismatch)
+{
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto* opImpl = spaceRegistry->GetOpImpl("MoeTokenPermuteWithEp");
+    ASSERT_NE(opImpl, nullptr);
+    auto inferDtypeFunc = opImpl->infer_datatype;
+    ASSERT_NE(inferDtypeFunc, nullptr);
+
+    ge::DataType inputTokens = ge::DT_FLOAT;
+    ge::DataType inputIndices = ge::DT_INT32;
+    ge::DataType inputProbs = ge::DT_FLOAT16;
+    ge::DataType outputTokens = ge::DT_UNDEFINED;
+    ge::DataType outputIndices = ge::DT_UNDEFINED;
+    ge::DataType outputProbs = ge::DT_UNDEFINED;
+    auto contextHolder = gert::InferDataTypeContextFaker()
+                             .IrInputNum(3)
+                             .NodeIoNum(3, 3)
+                             .NodeInputTd(0, ge::DT_FLOAT, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeInputTd(1, ge::DT_INT32, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeInputTd(2, ge::DT_FLOAT16, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeOutputTd(0, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeOutputTd(1, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeOutputTd(2, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .InputDataTypes({&inputTokens, &inputIndices, &inputProbs})
+                             .OutputDataTypes({&outputTokens, &outputIndices, &outputProbs})
+                             .Build();
+    auto context = contextHolder.GetContext<gert::InferDataTypeContext>();
+    ASSERT_NE(context, nullptr);
+    (void)ErrorManager::GetInstance().GetRawErrorMessages();
+    EXPECT_EQ(inferDtypeFunc(context), ge::GRAPH_SUCCESS);
+    EXPECT_EQ(context->GetOutputDataType(0), ge::DT_FLOAT);
+    EXPECT_EQ(context->GetOutputDataType(1), ge::DT_INT32);
+    EXPECT_EQ(context->GetOutputDataType(2), ge::DT_FLOAT16);
+    EXPECT_EQ(ErrorManager::GetInstance().GetRawErrorMessages().size(), 0U);
 }

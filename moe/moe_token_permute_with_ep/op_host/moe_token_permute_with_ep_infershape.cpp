@@ -152,6 +152,11 @@ static ge::graphStatus InferDataType4MoeTokenPermuteWithEp(gert::InferDataTypeCo
     auto probsDtype = context->GetInputDataType(PERMUTE_WITH_EP_INPUT_PROBS);
     if (probsDtype == ge::DT_UNDEFINED) {
         probsDtype = xDtype;
+    } else if (probsDtype != xDtype) {
+        OP_LOGW(context->GetNodeName(),
+                "Parameter probs dtype [%s] does not match tokens dtype [%s]; output permuteProbsOut may be "
+                "incorrect. Please align probs dtype with tokens.",
+                Ops::Base::ToString(probsDtype).c_str(), Ops::Base::ToString(xDtype).c_str());
     }
     context->SetOutputDataType(PERMUTE_WITH_EP_OUTPUT_TOKENS, xDtype);
     context->SetOutputDataType(PERMUTE_WITH_EP_OUTPUT_IDX, ge::DT_INT32);

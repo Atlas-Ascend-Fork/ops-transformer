@@ -35,7 +35,7 @@
     sortedIndicesOut=argSort(sortedIndicesFirst)
     $$
 
-    当rangeOptional[0] <= sortedIndicesOut[i] < rangeOptional[1]时：
+    当rangeOptional[0] < rangeOptional[1]且rangeOptional[0] <= sortedIndicesOut[i] < rangeOptional[1]时：
 
     $$
     permuteTokensOut[sortedIndicesOut[i] - rangeOptional[0]]=tokens[i//topK]
@@ -44,6 +44,8 @@
     $$
     permuteProbsOut[sortedIndicesOut[i] - rangeOptional[0]]=probsOptional[i]
     $$
+
+    当rangeOptional[0] == rangeOptional[1]（含默认[0, 0]）时，不切片，按全量[0, num_tokens*topK)输出，即permuteTokensOut[sortedIndicesOut[i]] = tokens[i//topK]、permuteProbsOut[sortedIndicesOut[i]] = probsOptional[i]。
 
   - paddedMode为`true`时（暂不支持）：
 
@@ -142,7 +144,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
       <td>rangeOptional（aclIntArray*）</td>
       <td>可选输入</td>
       <td>EP切分的有效范围。</td>
-      <td><ul><li>支持空。</li><li>size为2，元素类型为INT64。</li><li>非空时两个元素start、end均要求在[0, num_tokens*topK]范围内，否则报错。</li><li>为空时，忽略probsOptional和permuteProbsOut，执行逻辑回退到aclnnMoeTokenPermute。</li></ul></td>
+      <td><ul><li>支持空。</li><li>size为2，元素类型为INT64。</li><li>非空时两个元素start、end均要求在[0, num_tokens*topK]范围内，否则报错。</li><li>start等于end时（含默认[0, 0]），输出全量num_tokens*topK行。</li><li>为空时，忽略probsOptional和permuteProbsOut，执行逻辑回退到aclnnMoeTokenPermute。</li></ul></td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -172,7 +174,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
       <td>permuteTokensOut（aclTensor*）</td>
       <td>输出</td>
       <td>根据indices进行扩展并排序过的tokens。</td>
-      <td><ul><li>要求是一个2D的Tensor：rangeOptional非空时shape为(rangeOptional[1] - rangeOptional[0], hidden_size)；rangeOptional为空时shape为(numOutTokens, hidden_size)，numOutTokens取0时第一维为num_tokens*topK_num。</li><li>数据类型同tokens。</li></ul></td>
+      <td><ul><li>要求是一个2D的Tensor：rangeOptional非空且start小于end时shape为(rangeOptional[1] - rangeOptional[0], hidden_size)，start等于end时shape为(num_tokens*topK_num, hidden_size)；rangeOptional为空时shape为(numOutTokens, hidden_size)，numOutTokens取0时第一维为num_tokens*topK_num。</li><li>数据类型同tokens。</li></ul></td>
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>2</td>
@@ -192,7 +194,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
       <td>permuteProbsOut（aclTensor*）</td>
       <td>输出</td>
       <td>根据indices进行扩展并排序过的probs。</td>
-      <td><ul><li>要求是一个1D的Tensor：rangeOptional非空时shape为(rangeOptional[1] - rangeOptional[0])，rangeOptional为空时shape为(numOutTokens,)，numOutTokens取0时为(num_tokens*topK_num,)。</li><li>数据类型同tokens；probsOptional不传入时该输出不参与计算与比对。</li></ul></td>
+      <td><ul><li>要求是一个1D的Tensor：rangeOptional非空且start小于end时shape为(rangeOptional[1] - rangeOptional[0])，start等于end时shape为(num_tokens*topK_num,)；rangeOptional为空时shape为(numOutTokens,)，numOutTokens取0时为(num_tokens*topK_num,)。</li><li>数据类型同tokens；probsOptional不传入时该输出不参与计算与比对。</li></ul></td>
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>1</td>
@@ -282,7 +284,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
         <td>传入probsOptional时，其shape包含0维。</td>
       </tr>
       <tr>
-        <td>传入probsOptional时，其数据类型不在支持范围内（BFLOAT16、FLOAT16、FLOAT32），或与tokens的数据类型不一致。</td>
+        <td>传入probsOptional时，其数据类型不在支持范围内（BFLOAT16、FLOAT16、FLOAT32）。</td>
       </tr>
       <tr>
         <td>输出permuteTokensOut、sortedIndicesOut、permuteProbsOut的shape与推导结果不一致。</td>

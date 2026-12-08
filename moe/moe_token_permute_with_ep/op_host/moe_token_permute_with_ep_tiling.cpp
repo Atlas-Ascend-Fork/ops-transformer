@@ -546,11 +546,21 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::GetShapeAttrsInfo()
     const gert::Shape IndicesShape = context_->GetInputShape(PERMUTE_WITH_EP_INPUT_IDX)->GetStorageShape();
     auto probsTensor = context_->GetOptionalInputTensor(PERMUTE_WITH_EP_INPUT_PROBS);
 
-    tokenBtypeSize = ge::GetSizeByDataType(context_->GetInputDesc(PERMUTE_WITH_EP_INPUT_TOKENS)->GetDataType());
+    auto tokensDtype = context_->GetInputDesc(PERMUTE_WITH_EP_INPUT_TOKENS)->GetDataType();
+    tokenBtypeSize = ge::GetSizeByDataType(tokensDtype);
     indicesBtypeSize = ge::GetSizeByDataType(context_->GetInputDesc(PERMUTE_WITH_EP_INPUT_IDX)->GetDataType());
-    probsBtypeSize = (probsTensor == nullptr) ?
-                         0 :
-                         ge::GetSizeByDataType(context_->GetInputDesc(PERMUTE_WITH_EP_INPUT_PROBS)->GetDataType());
+    if (probsTensor != nullptr) {
+        auto probsDtype = context_->GetInputDesc(PERMUTE_WITH_EP_INPUT_PROBS)->GetDataType();
+        if (probsDtype != tokensDtype) {
+            OP_LOGW(opName,
+                    "Parameter probs dtype [%s] does not match tokens dtype [%s]; output permuteProbsOut may be "
+                    "incorrect. Please align probs dtype with tokens.",
+                    Ops::Base::ToString(probsDtype).c_str(), Ops::Base::ToString(tokensDtype).c_str());
+        }
+        probsBtypeSize = ge::GetSizeByDataType(probsDtype);
+    } else {
+        probsBtypeSize = 0;
+    }
 
     size_t TokensDimNnum = tokensShape.GetDimNum();
     int64_t cols = 1;
@@ -617,6 +627,10 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::GetShapeAttrsInfo()
         OP_LOGW(context_->GetNodeName(),
                 "rangeOptional start [%ld] is greater than end [%ld]; some output entries may remain unwritten.", start,
                 end);
+    } else if (start == end && start != 0) {
+        OP_LOGW(context_->GetNodeName(),
+                "rangeOptional start [%ld] equals end [%ld]; full output (%ld rows) will be produced.", start, end,
+                totalLength);
     }
 
     numOutTokens = end - start;
