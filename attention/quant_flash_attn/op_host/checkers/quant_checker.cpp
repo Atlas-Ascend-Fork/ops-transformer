@@ -1704,7 +1704,6 @@ ge::graphStatus QuantChecker::CheckQkvShapeDim(const QfaTilingInfo& qfaInfo) con
                     return ge::GRAPH_FAILED);
         return ge::GRAPH_SUCCESS;
     };
-
     if (checkDim(qfaInfo.opParamInfo.query.shape, QUERY_NAME) != ge::GRAPH_SUCCESS ||
         checkDim(qfaInfo.opParamInfo.attnOut.shape, ATTN_OUT_NAME) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;

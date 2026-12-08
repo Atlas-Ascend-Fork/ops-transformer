@@ -286,8 +286,7 @@ public:
         constInfo_.scaleValue = static_cast<float>(qfaBaseParams.scaleValue);
         constInfo_.coreNum = qfaBaseParams.coreNum;
         constInfo_.outputLayout = static_cast<FA_LAYOUT>(qfaBaseParams.outputLayout);
-        constInfo_.sparseMode =
-            qfaAttenMaskParams.sparseMode; // TODO，后续sparseType、attenMaskCompressMode引用全部改成sparseMode
+        constInfo_.sparseMode = qfaAttenMaskParams.sparseMode;
         constInfo_.preTokens = qfaAttenMaskParams.winLefts;
         constInfo_.nextTokens = qfaAttenMaskParams.winRights;
         constInfo_.attenMaskBatch = qfaAttenMaskParams.attenMaskBatch;
