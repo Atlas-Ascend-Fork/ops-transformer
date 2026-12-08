@@ -18,6 +18,7 @@
 #if CANN_VERSION_NUM >= GROUPED_MATMUL_GRAPH_FUSION_SUPPORT_VERSION
 #include <algorithm>
 #include <cstdint>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -63,8 +64,7 @@ constexpr char kTransposeWeightAttr[] = "transpose_weight";
 constexpr char kXInputName[] = "x";
 constexpr char kWeightInputName[] = "weight";
 constexpr char kFixPipeIntrinsic[] = "Intrinsic_fix_pipe_l0c2out";
-constexpr char kAscend350ShortSocVersion[] = "Ascend350";
-constexpr char kAscend950ShortSocVersion[] = "Ascend950";
+static const std::set<std::string> GmmTransposeSupportSoc = {"Ascend350", "Ascend950", "Ascend960DT", "Ascend960PR"};
 
 constexpr int32_t kXIndex = 0;
 constexpr int32_t kWeightIndex = 1;
@@ -265,7 +265,7 @@ GmmPlatformSupport GetGmmPlatformSupport()
         return {};
     }
     const auto& shortSocVersion = platformInfo.str_info.short_soc_version;
-    return {shortSocVersion == kAscend350ShortSocVersion || shortSocVersion == kAscend950ShortSocVersion,
+    return {GmmTransposeSupportSoc.count(shortSocVersion) > 0,
             platformInfo.ai_core_intrinsic_dtype_map.find(kFixPipeIntrinsic) !=
                 platformInfo.ai_core_intrinsic_dtype_map.end()};
 }
