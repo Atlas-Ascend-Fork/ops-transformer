@@ -1074,11 +1074,15 @@ __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::ProcessInt8Bal
             CrossCoreWaitFlag(SYNC_INT8_FAST_DRAINED);
         }
         oriCacheValid = false;
-        if (hasRamp && !fallback) {
+        if (hasRamp) {
             // Ramp-only tail: replay just the skipped narrow-window queries,
             // keeping the full-128 fast-path outputs untouched. Starting from
             // the ramp with the same single generic-tail body keeps the call
             // site count (and thus the inlined copy) identical to upstream.
+            // On dynamic fallback the fast drain may have stopped before the
+            // full-window queries: replay from the ramp too and let the
+            // tail handle everything after it (rampOnly off), so skipped
+            // narrow queries are never left with their initialized output.
             resumeBatch = rampBatch;
             resumeQuery = rampQuery;
         }

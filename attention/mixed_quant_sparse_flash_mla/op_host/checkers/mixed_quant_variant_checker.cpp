@@ -70,12 +70,15 @@ ge::graphStatus MixedQuantVariantChecker::CheckSinglePara(const CheckContext& co
         // Pure SWA passes ori_kv only (cmp_kv null); CSA additionally requires cmp_kv and cmp_sparse_indices.
         OP_CHECK_IF(!context.oriKv.present || context.oriSparseIndices.present ||
                         (!context.cmpKv.present && context.cmpSparseIndices.present) ||
-                        (context.cmpKv.present && !context.cmpSparseIndices.present) ||
-                        (!context.cmpKv.present && context.kvLayout != Layout::PA_BBND),
+                        (context.cmpKv.present && !context.cmpSparseIndices.present),
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                         Op(context), "CSA inputs",
                         "INT8 CSA requires ori_kv, cmp_kv and cmp_sparse_indices; pure SWA requires ori_kv only, "
                         "without ori_sparse_indices"),
+                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(!context.cmpKv.present && context.kvLayout != Layout::PA_BBND,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(Op(context), "layout_kv", LayoutToString(context.kvLayout),
+                                                          "pure SWA (cmp_kv absent) requires PA_BBND KV layout"),
                     return ge::GRAPH_FAILED);
         if (context.kvLayout == Layout::PA_BBND) {
             OP_CHECK_IF(
