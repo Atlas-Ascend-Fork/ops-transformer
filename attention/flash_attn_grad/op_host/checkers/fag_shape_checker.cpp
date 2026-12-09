@@ -28,8 +28,8 @@ ge::graphStatus CheckDimNum(const char* opName, const char* layout, size_t expec
 {
     for (size_t i = 0; i < num; ++i) {
         OP_CHECK_IF(tensors[i].shape->GetDimNum() != expectDims,
-                    OP_LOGE(opName, "%s must be %zuD when layout is %s, but got %zu dims.", tensors[i].name, expectDims,
-                            layout, tensors[i].shape->GetDimNum()),
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(opName, tensors[i].name, std::to_string(tensors[i].shape->GetDimNum()),
+                                                 std::to_string(expectDims) + " for layout " + layout),
                     return ge::GRAPH_PARAM_INVALID);
     }
     return ge::GRAPH_SUCCESS;
@@ -42,8 +42,8 @@ ge::graphStatus CheckDimEqual(const char* opName, const char* dimTag, const char
     for (size_t i = 0; i < num; ++i) {
         const int64_t got = tensors[i].shape->GetDim(dimIdx);
         OP_CHECK_IF(got != refVal,
-                    OP_LOGE(opName, "%s dim of %s must equal %s %s(%ld), but got %ld.", dimTag, tensors[i].name,
-                            refName, dimTag, refVal, got),
+                    OP_LOGE_FOR_INVALID_VALUE(opName, std::string(tensors[i].name) + " " + dimTag, std::to_string(got),
+                                              std::to_string(refVal) + " (matching " + refName + ")"),
                     return ge::GRAPH_PARAM_INVALID);
     }
     return ge::GRAPH_SUCCESS;
@@ -80,15 +80,22 @@ ge::graphStatus CheckHeadDim(const char* opName, const AxisIndex& axis, const Te
         return ge::GRAPH_PARAM_INVALID;
     }
 
-    OP_CHECK_IF(vD <= 0 || qD <= 0, OP_LOGE(opName, "D dims must be positive, but got q D=%ld, v D=%ld.", qD, vD),
-                return ge::GRAPH_PARAM_INVALID);
-    OP_CHECK_IF(qD > MAX_HEAD_DIM || vD > MAX_HEAD_DIM,
-                OP_LOGE(opName, "D dims must be in (0, %ld], but got q D=%ld, v D=%ld.", MAX_HEAD_DIM, qD, vD),
-                return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF(
+        vD <= 0 || qD <= 0,
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(opName, "q D, v D", std::to_string(qD) + ", " + std::to_string(vD),
+                                               "Both dimensions must be positive."),
+        return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF(
+        qD > MAX_HEAD_DIM || vD > MAX_HEAD_DIM,
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(opName, "q D, v D", std::to_string(qD) + ", " + std::to_string(vD),
+                                               "Both dimensions must be <= " + std::to_string(MAX_HEAD_DIM)),
+        return ge::GRAPH_PARAM_INVALID);
     const bool allowMismatch = (qD == 192 && vD == 128);
-    OP_CHECK_IF(qD != vD && !allowMismatch,
-                OP_LOGE(opName, "D dim of q (%ld) must equal D dim of v (%ld); only D=192,Dv=128 is allowed.", qD, vD),
-                return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF(
+        qD != vD && !allowMismatch,
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(opName, "q D, v D", std::to_string(qD) + ", " + std::to_string(vD),
+                                               "Head dimensions must match unless D=192 and Dv=128."),
+        return ge::GRAPH_PARAM_INVALID);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -106,25 +113,29 @@ ge::graphStatus CheckCuSeqlens(const char* opName, gert::TilingContext* context,
         const auto* inputShape = context->GetOptionalInputShape(item.index);
         const bool exists = inputShape != nullptr;
         if (!isTnd) {
-            OP_CHECK_IF(exists, OP_LOGE(opName, "%s must not be provided when layout is not TND.", item.name),
+            OP_CHECK_IF(exists,
+                        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, item.name,
+                                                                 "Omit this tensor for layouts other than TND."),
                         return ge::GRAPH_PARAM_INVALID);
             continue;
         }
-        OP_CHECK_IF(!exists, OP_LOGE(opName, "%s must be provided when layout is TND.", item.name),
+        OP_CHECK_IF(!exists, OP_LOGE_WITH_INVALID_INPUT(opName, std::string(item.name) + " (TND layout)"),
                     return ge::GRAPH_PARAM_INVALID);
         const auto& shape = inputShape->GetStorageShape();
         OP_CHECK_IF(shape.GetDimNum() != 1U,
-                    OP_LOGE(opName, "%s must be 1D, but got %zu dims.", item.name, shape.GetDimNum()),
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(opName, item.name, std::to_string(shape.GetDimNum()), "1"),
                     return ge::GRAPH_PARAM_INVALID);
         OP_CHECK_IF(shape.GetDim(0) < 2,
-                    OP_LOGE(opName, "%s must contain B+1 entries for at least one batch.", item.name),
+                    OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(opName, item.name, std::to_string(shape.GetDim(0)),
+                                                              "Provide B+1 entries for at least one batch."),
                     return ge::GRAPH_PARAM_INVALID);
     }
     if (isTnd) {
         const auto& qShape = context->GetOptionalInputShape(CU_SEQLENS_Q_INDEX)->GetStorageShape();
         const auto& kvShape = context->GetOptionalInputShape(CU_SEQLENS_KV_INDEX)->GetStorageShape();
         OP_CHECK_IF(qShape.GetDim(0) != kvShape.GetDim(0),
-                    OP_LOGE(opName, "cu_seqlens_q and cu_seqlens_kv must describe the same number of batches."),
+                    OP_LOGE_FOR_INVALID_SHAPESIZE(opName, "cu_seqlens_kv", std::to_string(kvShape.GetDim(0)),
+                                                  std::to_string(qShape.GetDim(0))),
                     return ge::GRAPH_PARAM_INVALID);
     }
     return ge::GRAPH_SUCCESS;
@@ -150,10 +161,12 @@ ge::graphStatus CheckSeqused(FagCheckCtx& ctx, bool isTnd)
         hasSeqused = true;
         const auto& shape = inputShape->GetStorageShape();
         OP_CHECK_IF(shape.GetDimNum() != 1U,
-                    OP_LOGE(opName, "%s must be 1D [B], but got %zu dims.", item.name, shape.GetDimNum()),
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(opName, item.name, std::to_string(shape.GetDimNum()), "1"),
                     return ge::GRAPH_PARAM_INVALID);
         OP_CHECK_IF(batchSize <= 0 || shape.GetDim(0) != batchSize,
-                    OP_LOGE(opName, "%s must contain exactly one effective length per batch.", item.name),
+                    OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                        opName, item.name, std::to_string(shape.GetDim(0)),
+                        "Provide one length per batch with B > 0. B=" + std::to_string(batchSize)),
                     return ge::GRAPH_PARAM_INVALID);
     }
     if (!isTnd && hasSeqused) {
@@ -163,7 +176,11 @@ ge::graphStatus CheckSeqused(FagCheckCtx& ctx, bool isTnd)
         // Keep -1/default behavior: fixed-layout strides still come from shape.
         OP_CHECK_IF((ctx.maxSeqlenQ > 0 && ctx.maxSeqlenQ != qShape.GetDim(seqAxis)) ||
                         (ctx.maxSeqlenKv > 0 && ctx.maxSeqlenKv != kShape.GetDim(seqAxis)),
-                    OP_LOGE(opName, "with seqused, positive max_seqlen_q/kv must equal the physical S dimensions."),
+                    OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                        opName, "max_seqlen_q, max_seqlen_kv",
+                        std::to_string(ctx.maxSeqlenQ) + ", " + std::to_string(ctx.maxSeqlenKv),
+                        "Positive maxima must match physical sequence lengths " +
+                            std::to_string(qShape.GetDim(seqAxis)) + ", " + std::to_string(kShape.GetDim(seqAxis))),
                     return ge::GRAPH_PARAM_INVALID);
     }
     return ge::GRAPH_SUCCESS;
@@ -177,10 +194,10 @@ ge::graphStatus CheckSinks(const char* opName, gert::TilingContext* context, int
     }
     const auto& shape = context->GetOptionalInputShape(SINKS_INDEX)->GetStorageShape();
     OP_CHECK_IF(shape.GetDimNum() != 1U,
-                OP_LOGE(opName, "sinks must be 1D (N1,), but got %zu dims.", shape.GetDimNum()),
+                OP_LOGE_FOR_INVALID_SHAPEDIM(opName, "sinks", std::to_string(shape.GetDimNum()), "1"),
                 return ge::GRAPH_PARAM_INVALID);
     OP_CHECK_IF(shape.GetDim(0) != qN,
-                OP_LOGE(opName, "sinks shape[0] must equal Q head num N1 (%ld), but got %ld.", qN, shape.GetDim(0)),
+                OP_LOGE_FOR_INVALID_SHAPESIZE(opName, "sinks", std::to_string(shape.GetDim(0)), std::to_string(qN)),
                 return ge::GRAPH_PARAM_INVALID);
     return ge::GRAPH_SUCCESS;
 }
@@ -213,10 +230,10 @@ ge::graphStatus FagShapeChecker::Check(FagCheckCtx& ctx)
         return ge::GRAPH_PARAM_INVALID;
     }
     if (isTnd) {
-        OP_CHECK_IF(softmaxLseSS.GetDimNum() != 2U,
-                    OP_LOGE(opName, "softmax_lse must be 2D (N, T) when layout is TND, but got %zu dims.",
-                            softmaxLseSS.GetDimNum()),
-                    return ge::GRAPH_PARAM_INVALID);
+        OP_CHECK_IF(
+            softmaxLseSS.GetDimNum() != 2U,
+            OP_LOGE_FOR_INVALID_SHAPEDIM(opName, "softmax_lse", std::to_string(softmaxLseSS.GetDimNum()), "2 for TND"),
+            return ge::GRAPH_PARAM_INVALID);
     }
 
     const AxisIndex axis = GetAxisIndex(isTnd, isBnsd);
@@ -237,9 +254,11 @@ ge::graphStatus FagShapeChecker::Check(FagCheckCtx& ctx)
         CheckDimEqual(opName, "N", "k", kN, axis.n, kvSide, sizeof(kvSide) / sizeof(kvSide[0])) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_PARAM_INVALID;
     }
-    OP_CHECK_IF(kN <= 0 || qN <= 0 || qN % kN != 0,
-                OP_LOGE(opName, "N dim of q(%ld) must be divisible by N dim of k(%ld).", qN, kN),
-                return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF(
+        kN <= 0 || qN <= 0 || qN % kN != 0,
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(opName, "q N, k N", std::to_string(qN) + ", " + std::to_string(kN),
+                                               "Head counts must be positive and q N must be divisible by k N."),
+        return ge::GRAPH_PARAM_INVALID);
 
     // Packed T is a physical storage extent, independent of seqused.
     if (isTnd) {
@@ -250,7 +269,8 @@ ge::graphStatus FagShapeChecker::Check(FagCheckCtx& ctx)
             return ge::GRAPH_PARAM_INVALID;
         }
         OP_CHECK_IF(softmaxLseSS.GetDim(0) != qN || softmaxLseSS.GetDim(1) != q.shape->GetDim(0),
-                    OP_LOGE(opName, "softmax_lse must have physical TND shape [N1, T1]."),
+                    OP_LOGE_FOR_INVALID_SHAPE(opName, "softmax_lse", Ops::Base::ToString(softmaxLseSS),
+                                              std::to_string(qN) + ", " + std::to_string(q.shape->GetDim(0))),
                     return ge::GRAPH_PARAM_INVALID);
     } else {
         const int64_t qS = q.shape->GetDim(axis.s);

@@ -2104,7 +2104,8 @@ ge::graphStatus ProcessOptionalInput(const gert::TilingContext* context_, FuzzyB
             fBaseParams.isSparse ? "enable" : "disable");
 
     if (fBaseParams.isSparse == false && fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::PREFIX_COMPRESS)) {
-        OP_LOGE(context_, "Sparse capability must be supported under prefix compress mode, pls check input params");
+        OP_LOGE_WITHOUT_REPORT(
+            context_, "Sparse capability must be supported under prefix compress mode, pls check input params");
         return ge::GRAPH_FAILED;
     }
     if (fBaseParams.isSparse == false && fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::PREFIX)) {

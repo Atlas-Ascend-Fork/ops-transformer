@@ -7,6 +7,7 @@
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
  */
+#include "experiment/metadef/common/util/error_manager/error_manager.h"
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -200,8 +201,15 @@ TEST_F(DenseLISoftmaxLseV2Tiling, Arch35_Reject_WrongDimNum)
 TEST_F(DenseLISoftmaxLseV2Tiling, Arch35_Reject_D_Not128)
 {
     auto para = MakeBsndContext(1, 256, 256, 4, 1, 64);
-    TilingInfo tilingInfo;
-    EXPECT_FALSE(ExecuteTiling(para, tilingInfo));
+    auto& manager = ErrorManager::GetInstance();
+    (void)manager.GetRawErrorMessages();
+    ExecuteTestCase(para, ge::GRAPH_PARAM_INVALID, UINT64_MAX);
+    const auto errors = manager.GetRawErrorMessages();
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors.front().error_id, "EZ0024");
+    EXPECT_NE(errors.front().error_message.find("query_index D"), std::string::npos);
+    EXPECT_NE(errors.front().error_message.find("64"), std::string::npos);
+    EXPECT_NE(errors.front().error_message.find("128"), std::string::npos);
 }
 
 // ---------------------------------------------------------------------------

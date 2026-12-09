@@ -7,6 +7,7 @@
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
  */
+#include "experiment/metadef/common/util/error_manager/error_manager.h"
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -4678,7 +4679,13 @@ TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_fail_atten
          {"out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
          {"softmax_in_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("")}},
         &compileInfo, "Ascend960DT", A6SocInfo, 4096);
+    auto& manager = ErrorManager::GetInstance();
+    (void)manager.GetRawErrorMessages();
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+    const auto errors = manager.GetRawErrorMessages();
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors.front().error_id, "EZ0010");
+    EXPECT_NE(errors.front().error_message.find("attentionInOptional"), std::string::npos);
 }
 
 TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_fail_softmax_max_rank)
@@ -5019,7 +5026,13 @@ TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_fail_prefi
          {"out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
          {"softmax_in_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("")}},
         &compileInfo, "Ascend960DT", A6SocInfo, 4096);
+    auto& manager = ErrorManager::GetInstance();
+    (void)manager.GetRawErrorMessages();
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+    const auto errors = manager.GetRawErrorMessages();
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors.front().error_id, "EZ0037");
+    EXPECT_NE(errors.front().error_message.find("prefixOptional"), std::string::npos);
 }
 
 TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_tiling_43_prefix5_deter)
@@ -5967,7 +5980,13 @@ TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_fail_tnd_p
          {"out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
          {"softmax_in_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("")}},
         &compileInfo, "Ascend960DT", A6SocInfo, 4096);
+    auto& manager = ErrorManager::GetInstance();
+    (void)manager.GetRawErrorMessages();
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+    const auto errors = manager.GetRawErrorMessages();
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors.front().error_id, "EZ0010");
+    EXPECT_NE(errors.front().error_message.find("causal window"), std::string::npos);
 }
 
 TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_fail_pse_pad_not_alibi)

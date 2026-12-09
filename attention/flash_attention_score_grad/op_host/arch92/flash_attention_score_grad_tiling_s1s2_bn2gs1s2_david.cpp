@@ -311,7 +311,7 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
         std::string shapesMsg = "{" + Ops::Base::ToString(*dyShape) + ", " + attentionInShapeMsg + "}";
         OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy, attentionInOptional", shapesMsg.c_str(),
                                                "The shapes of dy and attentionInOptional must be the same");
-        return ge::GRAPH_PARAM_INVALID;
+        return ge::GRAPH_FAILED;
     }
 
     if (hasQueryRope ^ hasKeyRope) {
@@ -322,7 +322,7 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
             "FlashAttentionScoreGrad", "queryRopeOptional, keyRopeOptional", shapeMsg.c_str(),
             "queryRopeOptional, keyRopeOptional cannot be empty tensors, if queryRopeOptional is an "
             "empty tensor, keyRopeOptional must also be an empty tensor");
-        return ge::GRAPH_PARAM_INVALID;
+        return ge::GRAPH_FAILED;
     }
     fBaseParams.hasRope = hasQueryRope && hasKeyRope;
     int64_t qRopeD = 0;
@@ -348,19 +348,19 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
         OP_CHECK_IF(dyShape->GetDim(INPUT_DIM_2) % headNum != 0,
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
                                                            Ops::Base::ToString(*dyShape).c_str(), hAxisMsg.c_str()),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
         OP_CHECK_IF((qShape.GetDim(INPUT_DIM_0) != dyShape->GetDim(INPUT_DIM_0)) ||
                         (qShape.GetDim(INPUT_DIM_1) != dyShape->GetDim(INPUT_DIM_1)),
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
                         "FlashAttentionScoreGrad", "query, dy", qdyShapesMsg.c_str(),
                         "B axis and s axis of dy must be equal to b axis and s axis of query"),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
         OP_CHECK_IF((kShape.GetDim(INPUT_DIM_0) != vShape.GetDim(INPUT_DIM_0)) ||
                         (kShape.GetDim(INPUT_DIM_1) != vShape.GetDim(INPUT_DIM_1)),
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
                         "FlashAttentionScoreGrad", "keyIn, value", kvShapesMsg.c_str(),
                         "B axis and s axis of value must be equal to b axis and s axis of keyIn"),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
         auto dyDDim = dyShape->GetDim(INPUT_DIM_2) / headNum;
         auto qkDDim = qShape.GetDim(INPUT_DIM_2) / headNum;
         auto vNdim = kShape.GetDim(INPUT_DIM_2) / qkDDim;
@@ -368,7 +368,7 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
         OP_CHECK_IF(vDDim != dyDDim,
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", vdyShapesMsg.c_str(),
                                                            "D axis of dy must be equal to d axis of value"),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
     } else if (strcmp(inputLayout, "BSH") == 0) {
         OP_LOGD(context_, "inputLayout == BSH queryShape");
         fBaseParams.layoutType = INPUT_FORMAT_BS2N2GD;
@@ -391,17 +391,17 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
                         "FlashAttentionScoreGrad", "query, dy", qdyShapesMsg.c_str(),
                         "B axis and s axis of dy must be equal to b axis and s axis of query"),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
         OP_CHECK_IF(dyShape->GetDim(INPUT_DIM_2) % headNum != 0,
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
                                                            Ops::Base::ToString(*dyShape).c_str(), hAxisMsg.c_str()),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
         OP_CHECK_IF((kShape.GetDim(INPUT_DIM_0) != vShape.GetDim(INPUT_DIM_0)) ||
                         (kShape.GetDim(INPUT_DIM_1) != vShape.GetDim(INPUT_DIM_1)),
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
                         "FlashAttentionScoreGrad", "keyIn, value", kvShapesMsg.c_str(),
                         "B axis and s axis of value must be equal to b axis and s axis of keyIn"),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
         auto qkDDim = qShape.GetDim(INPUT_DIM_2) / headNum;
         auto vNdim = kShape.GetDim(INPUT_DIM_2) / qkDDim;
         auto vDDim = vShape.GetDim(INPUT_DIM_2) / vNdim;
@@ -409,7 +409,7 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
         OP_CHECK_IF(vDDim != dyDDim,
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", vdyShapesMsg.c_str(),
                                                            "D axis of dy must be equal to d axis of value"),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
     } else if (strcmp(inputLayout, "BNSD") == 0) {
         OP_LOGD(context_, "inputLayout == BNSD queryShape");
         fBaseParams.layoutType = INPUT_FORMAT_BN2GS2D;
@@ -431,25 +431,25 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
         OP_CHECK_IF(dyShape->GetDim(INPUT_DIM_1) != headNum,
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
                                                            Ops::Base::ToString(*dyShape).c_str(), hAxisMsg.c_str()),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
         OP_CHECK_IF((qShape.GetDim(INPUT_DIM_0) != dyShape->GetDim(INPUT_DIM_0)) ||
                         (qShape.GetDim(INPUT_DIM_1) != dyShape->GetDim(INPUT_DIM_1)) ||
                         (qShape.GetDim(INPUT_DIM_2) != dyShape->GetDim(INPUT_DIM_2)),
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
                         "FlashAttentionScoreGrad", "query, dy", qdyShapesMsg.c_str(),
                         "B axis, s axis and n axis of dy must be equal to b axis, s axis and n axis of query"),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
         OP_CHECK_IF((kShape.GetDim(INPUT_DIM_0) != vShape.GetDim(INPUT_DIM_0)) ||
                         (kShape.GetDim(INPUT_DIM_1) != vShape.GetDim(INPUT_DIM_1)) ||
                         (kShape.GetDim(INPUT_DIM_2) != vShape.GetDim(INPUT_DIM_2)),
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
                         "FlashAttentionScoreGrad", "keyIn, value", kvShapesMsg.c_str(),
                         "B axis, s axis and n axis of value must be equal to b axis, s axis and n axis of keyIn"),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
         OP_CHECK_IF(vShape.GetDim(INPUT_DIM_3) != dyShape->GetDim(INPUT_DIM_3),
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", vdyShapesMsg.c_str(),
                                                            "D axis of dy must be equal to d axis of value"),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
     } else if (strcmp(inputLayout, "TND") == 0) {
         OP_LOGD(context_, "inputLayout == TND");
         fBaseParams.layoutType = INPUT_FORMAT_TND;
@@ -459,7 +459,7 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
             context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::ACTUAL_SEQ_KV_LEN));
         if (actualSeqQlenTensor == nullptr || actualSeqKvlenTensor == nullptr) {
             OP_LOGE_WITH_INVALID_INPUT("FlashAttentionScoreGrad", "actualSeqQLenOptional, actualSeqKvLenOptional");
-            return ge::GRAPH_PARAM_INVALID;
+            return ge::GRAPH_FAILED;
         }
 
         const size_t seqQShapeSize = actualSeqQlenTensor->GetShapeSize();
@@ -469,7 +469,7 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
             OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
                 "FlashAttentionScoreGrad", "actualSeqQLenOptional, actualSeqKvLenOptional", shapeSizeMsg.c_str(),
                 "The shape sizes of actualSeqQLenOptional and actualSeqKvLenOptional must be same");
-            return ge::GRAPH_PARAM_INVALID;
+            return ge::GRAPH_FAILED;
         }
 
         int64_t lastQLen = 0;
@@ -509,7 +509,7 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
                         "FlashAttentionScoreGrad", "actualSeqQlenOptional, actualSeqKvlenOptional", valuesMsg.c_str(),
                         "When inputLayout is TND EOD, the values of last several actualSeqQlenOptional and "
                         "actualSeqKvlenOptional must be 0");
-                    return ge::GRAPH_PARAM_INVALID;
+                    return ge::GRAPH_FAILED;
                 }
                 fBaseParams.isAllSame = (kvValue[i] - kvValue[i - 1] == lastKvLen) &&
                                         (qValue[i] - qValue[i - 1] == lastQLen) && fBaseParams.isAllSame;
@@ -539,23 +539,23 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
         OP_CHECK_IF(dyShape->GetDim(INPUT_DIM_1) != headNum,
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
                                                            Ops::Base::ToString(*dyShape).c_str(), hAxisMsg.c_str()),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
         OP_CHECK_IF((qShape.GetDim(INPUT_DIM_0) != dyShape->GetDim(INPUT_DIM_0)) ||
                         (qShape.GetDim(INPUT_DIM_1) != dyShape->GetDim(INPUT_DIM_1)),
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
                         "FlashAttentionScoreGrad", "query, dy", qdyShapesMsg.c_str(),
                         "T axis and n axis of dy must be equal to t axis and n axis of query"),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
         OP_CHECK_IF((kShape.GetDim(INPUT_DIM_0) != vShape.GetDim(INPUT_DIM_0)) ||
                         (kShape.GetDim(INPUT_DIM_1) != vShape.GetDim(INPUT_DIM_1)),
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
                         "FlashAttentionScoreGrad", "keyIn, value", kvShapesMsg.c_str(),
                         "T axis and n axis of value must be equal to t axis and n axis of keyIn"),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
         OP_CHECK_IF(vShape.GetDim(INPUT_DIM_2) != dyShape->GetDim(INPUT_DIM_2),
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", vdyShapesMsg.c_str(),
                                                            "D axis of dy must be equal to d axis of value"),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
     } else {
         OP_LOGD(context_, "inputLayout == BSND queryShape");
         // inputLayout = "BSND"
@@ -576,25 +576,25 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
         OP_CHECK_IF(dyShape->GetDim(INPUT_DIM_2) != headNum,
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "dy",
                                                            Ops::Base::ToString(*dyShape).c_str(), hAxisMsg.c_str()),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
         OP_CHECK_IF((qShape.GetDim(INPUT_DIM_0) != dyShape->GetDim(INPUT_DIM_0)) ||
                         (qShape.GetDim(INPUT_DIM_1) != dyShape->GetDim(INPUT_DIM_1)) ||
                         (qShape.GetDim(INPUT_DIM_2) != dyShape->GetDim(INPUT_DIM_2)),
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
                         "FlashAttentionScoreGrad", "query, dy", qdyShapesMsg.c_str(),
                         "B axis, s axis and n axis of dy must be equal to b axis, s axis and n axis of query"),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
         OP_CHECK_IF((kShape.GetDim(INPUT_DIM_0) != vShape.GetDim(INPUT_DIM_0)) ||
                         (kShape.GetDim(INPUT_DIM_1) != vShape.GetDim(INPUT_DIM_1)) ||
                         (kShape.GetDim(INPUT_DIM_2) != vShape.GetDim(INPUT_DIM_2)),
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
                         "FlashAttentionScoreGrad", "keyIn, value", kvShapesMsg.c_str(),
                         "B axis, s axis and n axis of value must be equal to b axis, s axis and n axis of keyIn"),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
         OP_CHECK_IF(vShape.GetDim(INPUT_DIM_3) != dyShape->GetDim(INPUT_DIM_3),
                     OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "value, dy", vdyShapesMsg.c_str(),
                                                            "D axis of dy must be equal to d axis of value"),
-                    return ge::GRAPH_PARAM_INVALID);
+                    return ge::GRAPH_FAILED);
     }
 
     // check rope
@@ -604,7 +604,7 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
             OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "queryRopeOptional, keyRopeOptional",
                                                    shapesMsg.c_str(),
                                                    "D of queryRopeOptional and keyRopeOptional must be equal to 64");
-            return ge::GRAPH_PARAM_INVALID;
+            return ge::GRAPH_FAILED;
         }
     }
 
@@ -763,7 +763,9 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
             fBaseParams.isSparse ? "enable" : "disable");
 
     if (fBaseParams.isSparse == false && fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::PREFIX_COMPRESS)) {
-        OP_LOGE(context_, "Sparse capability must be supported under prefix compress mode, pls check input params");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "prefixOptional",
+                                                 "Prefix compression requires a one-dimensional prefix tensor with one "
+                                                 "value per batch and at most 2048 values.");
         return ge::GRAPH_FAILED;
     }
 
@@ -2293,7 +2295,7 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::ProcessPseNormal(con
         OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("FlashAttentionScoreGrad", "pseShiftOptional",
                                                  std::to_string(pseShapeDim).c_str(),
                                                  "The shape dim of pseShiftOptional must be 4");
-        return ge::GRAPH_PARAM_INVALID;
+        return ge::GRAPH_FAILED;
     }
 
     auto dim0 = pseShape->GetStorageShape().GetDim(DIM_0);
@@ -2364,14 +2366,13 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::ProcessPseNormal(con
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("FlashAttentionScoreGrad", "pseShiftOptional", shapeMsg.c_str(),
                                                   reasonMsg.c_str());
         } else {
-            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                "FlashAttentionScoreGrad", "pseShiftOptional", Ops::Base::ToString(pseShape->GetStorageShape()),
-                "When inputLayout is TND, Sq of pseShiftOptional cannot be less than 1024 and must be equal to Skv");
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                "FlashAttentionScoreGrad", "sparseMode", std::to_string(fBaseParams.sparseMode),
-                "When inputLayout is TND and pseShiftOptional is supported, the sparseMode must be 0 or 2 or 3");
+            std::string reason = "TND pseShiftOptional requires a causal window with effective preTokens >= " +
+                                 std::to_string(fBaseParams.s1) + " and nextTokens == 0, got " +
+                                 std::to_string(fBaseParams.s1Token) + " and " + std::to_string(fBaseParams.s2Token);
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "pseShiftOptional",
+                                                   Ops::Base::ToString(pseShape->GetStorageShape()), reason.c_str());
         }
-        return ge::GRAPH_PARAM_INVALID;
+        return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
 }

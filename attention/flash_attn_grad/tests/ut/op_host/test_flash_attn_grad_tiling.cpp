@@ -7,6 +7,7 @@
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
  */
+#include "experiment/metadef/common/util/error_manager/error_manager.h"
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -265,8 +266,15 @@ TEST_F(FlashAttnGradTiling, Arch35_Reject_Mask4_BadMaskShape)
     // mask_mode=4 必须传 [2048,2048] 模板，非标准 shape 应被拦截。
     auto para =
         MakeBsndContext(&compileInfo, 1, 256, 256, 4, 4, 128, 128, 4, "BSND", 0.0f, ge::DT_FLOAT16, -1, -1, 128);
-    TilingInfo tilingInfo;
-    EXPECT_FALSE(ExecuteTiling(para, tilingInfo));
+    auto& manager = ErrorManager::GetInstance();
+    (void)manager.GetRawErrorMessages();
+    ExecuteTestCase(para, ge::GRAPH_PARAM_INVALID, UINT64_MAX);
+    const auto errors = manager.GetRawErrorMessages();
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors.front().error_id, "EZ0008");
+    EXPECT_NE(errors.front().error_message.find("attn_mask"), std::string::npos);
+    EXPECT_NE(errors.front().error_message.find("128"), std::string::npos);
+    EXPECT_NE(errors.front().error_message.find("2048"), std::string::npos);
 }
 
 TEST_F(FlashAttnGradTiling, Arch35_Bsnd_Mask4_Window_WithMask)

@@ -33,7 +33,7 @@ ge::graphStatus FlashAttnGradTilingFunc(gert::TilingContext* context)
     }
 
     ret = FlashAttnGradCheck::CheckParams(context);
-    OP_CHECK_IF(ret != ge::GRAPH_SUCCESS, OP_LOGE(context->GetNodeName(), "CheckParams failed."),
+    OP_CHECK_IF(ret != ge::GRAPH_SUCCESS, OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "CheckParams failed."),
                 return ge::GRAPH_PARAM_INVALID);
 
     ret = ParseFlashAttnGradInfo(context, info);
