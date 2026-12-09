@@ -16,6 +16,7 @@
 #include "flash_attention_score_grad_tiling_s1s2_bn2gs1s2_david.h"
 #include "op_host/tiling_templates_registry.h"
 #include "op_host/tiling_type.h"
+#include "log/log.h"
 #include "err/ops_err.h"
 
 using namespace optiling::fag;
@@ -245,8 +246,14 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
     const gert::Shape* keyRopeShape = &keyRope->GetStorageShape();
     bool hasKeyRope = keyRope != nullptr && keyRopeShape->GetDimNum() != 0;
     if (hasQueryRope ^ hasKeyRope) {
-        OP_LOGE(context_, "query_rope and key_rope should be present or absent at the same time, check this.");
-        return ge::GRAPH_PARAM_INVALID;
+        std::string qrShape = hasQueryRope ? Ops::Base::ToString(*queryRopeShape) : "null";
+        std::string krShape = hasKeyRope ? Ops::Base::ToString(*keyRopeShape) : "null";
+        std::string shapeMsg = "{" + qrShape + ", " + krShape + "}";
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+            "FlashAttentionScoreGrad", "queryRopeOptional, keyRopeOptional", shapeMsg.c_str(),
+            "queryRopeOptional, keyRopeOptional cannot be empty tensors, if queryRopeOptional is an "
+            "empty tensor, keyRopeOptional must also be an empty tensor");
+        return ge::GRAPH_FAILED;
     }
     fBaseParams.hasRope = hasQueryRope && hasKeyRope;
     int64_t qRopeD = 0;
@@ -304,15 +311,18 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
         auto actualSeqKvlenTensor =
             context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::ACTUAL_SEQ_KV_LEN));
         if (actualSeqQlenTensor == nullptr || actualSeqKvlenTensor == nullptr) {
-            OP_LOGE("inputLayout = TND", "actualSeqQlenTensor or actualSeqKvlenTensor is nullptr");
-            return ge::GRAPH_PARAM_INVALID;
+            OP_LOGE_WITH_INVALID_INPUT("FlashAttentionScoreGrad", "actualSeqQLenOptional, actualSeqKvLenOptional");
+            return ge::GRAPH_FAILED;
         }
 
         const size_t seqQShapeSize = actualSeqQlenTensor->GetShapeSize();
         const size_t kvSeqShapeSize = actualSeqKvlenTensor->GetShapeSize();
         if (seqQShapeSize != kvSeqShapeSize) {
-            OP_LOGE("inputLayout = TND", "actualSeqQlenTensor shapeSize is not equal actualSeqKvlenTensor");
-            return ge::GRAPH_PARAM_INVALID;
+            std::string shapeSizeMsg = std::to_string(seqQShapeSize) + ", " + std::to_string(kvSeqShapeSize);
+            OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+                "FlashAttentionScoreGrad", "actualSeqQLenOptional, actualSeqKvLenOptional", shapeSizeMsg.c_str(),
+                "The shape sizes of actualSeqQLenOptional and actualSeqKvLenOptional must be same");
+            return ge::GRAPH_FAILED;
         }
 
         int64_t lastQLen = 0;
@@ -352,7 +362,7 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
                         "FlashAttentionScoreGrad", "actualSeqQlenOptional, actualSeqKvlenOptional", valuesMsg.c_str(),
                         "When inputLayout is TND EOD, the values of last several actualSeqQlenOptional and "
                         "actualSeqKvlenOptional must be 0");
-                    return ge::GRAPH_PARAM_INVALID;
+                    return ge::GRAPH_FAILED;
                 }
                 fBaseParams.isAllSame = (kvValue[i] - kvValue[i - 1] == lastKvLen) &&
                                         (qValue[i] - qValue[i - 1] == lastQLen) && fBaseParams.isAllSame;
@@ -397,8 +407,11 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
     // check rope
     if (fBaseParams.hasRope) {
         if (qRopeD != kRopeD || qRopeD != ROPE_D_64) {
-            OP_LOGE(context_, "query_rope and key_rope only support 64D, check this.");
-            return ge::GRAPH_PARAM_INVALID;
+            std::string shapesMsg = Ops::Base::ToString(*queryRopeShape) + ", " + Ops::Base::ToString(*keyRopeShape);
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "queryRopeOptional, keyRopeOptional",
+                                                   shapesMsg.c_str(),
+                                                   "D of queryRopeOptional and keyRopeOptional must be equal to 64");
+            return ge::GRAPH_FAILED;
         }
     }
 
@@ -552,7 +565,9 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
             fBaseParams.isSparse ? "enable" : "disable");
 
     if (fBaseParams.isSparse == false && fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::PREFIX_COMPRESS)) {
-        OP_LOGE(context_, "Sparse capability must be supported under prefix compress mode, pls check input params");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "prefixOptional",
+                                                 "Prefix compression requires a one-dimensional prefix tensor with one "
+                                                 "value per batch and at most 2048 values.");
         return ge::GRAPH_FAILED;
     }
 
@@ -2052,8 +2067,10 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::ProcessPseNormal(con
     auto pseShape = context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::PSE_SHIFT));
     auto pseShapeDim = pseShape->GetStorageShape().GetDimNum();
     if (pseShapeDim != PSE_NORMAL_SHAPE_DIM) {
-        OP_LOGE(context_, "The shape of pse is not 4 dimensions, got %ld", pseShapeDim);
-        return ge::GRAPH_PARAM_INVALID;
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("FlashAttentionScoreGrad", "pseShiftOptional",
+                                                 std::to_string(pseShapeDim).c_str(),
+                                                 "The shape dim of pseShiftOptional must be 4");
+        return ge::GRAPH_FAILED;
     }
 
     auto dim0 = pseShape->GetStorageShape().GetDim(DIM_0);
@@ -2089,9 +2106,12 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::ProcessPseNormal(con
     } else if (isAlibiBNHS) {
         fBaseParams.pseShapeType = static_cast<uint32_t>(PseShapeType::PSE_SHAPE_TYPE_BNHS);
     } else {
-        OP_LOGE(context_, "The shape of pse[%ld,%ld,%ld,%ld] is invalid or tocken[%ld,%ld] not casual", dim0, dim1,
-                dim2, dim3, fBaseParams.s1Token, fBaseParams.s2Token);
-        return ge::GRAPH_PARAM_INVALID;
+        const std::string reason = std::string("Unsupported PSE shape for inputLayout=") + inputLayout +
+                                   " with effective preTokens=" + std::to_string(fBaseParams.s1Token) +
+                                   " and nextTokens=" + std::to_string(fBaseParams.s2Token);
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "pseShiftOptional",
+                                              Ops::Base::ToString(pseShape->GetStorageShape()).c_str(), reason.c_str());
+        return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
 }

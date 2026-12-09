@@ -27,7 +27,7 @@ ge::graphStatus FagInputExistenceChecker::Check(FagCheckCtx& ctx)
                     context->GetInputShape(V_INDEX) == nullptr || context->GetInputShape(DOUT_INDEX) == nullptr ||
                     context->GetInputShape(ATTN_OUT_INDEX) == nullptr ||
                     context->GetInputShape(SOFTMAX_LSE_INDEX) == nullptr,
-                OP_LOGE(ctx.opName, "required input (q/k/v/dout/attn_out/softmax_lse) shape is nullptr."),
+                OP_LOGE_WITH_INVALID_INPUT(ctx.opName, "one of the required inputs (q/k/v/dout/attn_out/softmax_lse)"),
                 return ge::GRAPH_PARAM_INVALID);
     for (const auto index : {SEED_TENSOR_INDEX, OFFSET_TENSOR_INDEX}) {
         const auto* shape = context->GetOptionalInputShape(index);
@@ -35,22 +35,26 @@ ge::graphStatus FagInputExistenceChecker::Check(FagCheckCtx& ctx)
             continue;
         }
         const auto* desc = context->GetOptionalInputDesc(index);
-        OP_CHECK_IF(
-            desc == nullptr || desc->GetDataType() != ge::DT_UINT64 || shape->GetStorageShape().GetDimNum() != 1 ||
-                shape->GetStorageShape().GetDim(0) != 1,
-            OP_LOGE(ctx.opName, "%s must be uint64 with shape [1].", index == SEED_TENSOR_INDEX ? "seed" : "offset"),
-            return ge::GRAPH_PARAM_INVALID);
+        OP_CHECK_IF(desc == nullptr || desc->GetDataType() != ge::DT_UINT64 ||
+                        shape->GetStorageShape().GetDimNum() != 1 || shape->GetStorageShape().GetDim(0) != 1,
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(ctx.opName, index == SEED_TENSOR_INDEX ? "seed" : "offset",
+                                                             "Provide a uint64 tensor with shape [1]."),
+                    return ge::GRAPH_PARAM_INVALID);
     }
     const auto metadataShape = context->GetOptionalInputShape(METADATA_INDEX);
     const auto metadataDesc = context->GetOptionalInputDesc(METADATA_INDEX);
     // Every runner consumes the 16-word header and 416-word FAG body.
     // TND requires independent schedule extensions, checked after shape parsing.
-    OP_CHECK_IF(metadataShape == nullptr || metadataDesc == nullptr, OP_LOGE(ctx.opName, "metadata is required."),
+    OP_CHECK_IF(metadataShape == nullptr || metadataDesc == nullptr, OP_LOGE_WITH_INVALID_INPUT(ctx.opName, "metadata"),
                 return ge::GRAPH_PARAM_INVALID);
     OP_CHECK_IF(metadataShape->GetStorageShape().GetDimNum() != 1 ||
                     metadataShape->GetStorageShape().GetShapeSize() < 432 ||
                     metadataDesc->GetDataType() != ge::DT_INT32,
-                OP_LOGE(ctx.opName, "metadata must be a one-dimensional int32 tensor with at least 432 words."),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    ctx.opName, "metadata",
+                    "Expected a one-dimensional int32 tensor with at least 432 words. Got " +
+                        Ops::Base::ToString(metadataDesc->GetDataType()) + " " +
+                        Ops::Base::ToString(metadataShape->GetStorageShape())),
                 return ge::GRAPH_PARAM_INVALID);
     return ge::GRAPH_SUCCESS;
 }
@@ -83,8 +87,8 @@ ge::graphStatus FagDtypeChecker::Check(FagCheckCtx& ctx)
     const ge::DataType qDtype = qDesc->GetDataType();
     for (const auto& item : others) {
         OP_CHECK_IF(item.desc->GetDataType() != qDtype,
-                    OP_LOGE(opName, "dtype of %s must be the same as q(%d), but got %d.", item.name,
-                            static_cast<int32_t>(qDtype), static_cast<int32_t>(item.desc->GetDataType())),
+                    OP_LOGE_FOR_INVALID_DTYPE(opName, item.name, Ops::Base::ToString(item.desc->GetDataType()),
+                                              Ops::Base::ToString(qDtype)),
                     return ge::GRAPH_PARAM_INVALID);
     }
     const struct {
@@ -100,22 +104,25 @@ ge::graphStatus FagDtypeChecker::Check(FagCheckCtx& ctx)
             continue;
         }
         const auto desc = context->GetOptionalInputDesc(item.index);
-        OP_CHECK_IF(desc == nullptr || desc->GetDataType() != ge::DT_INT32,
-                    OP_LOGE(opName, "%s must have int32 dtype.", item.name), return ge::GRAPH_PARAM_INVALID);
+        OP_CHECK_IF(
+            desc == nullptr || desc->GetDataType() != ge::DT_INT32,
+            OP_LOGE_FOR_INVALID_DTYPE(opName, item.name,
+                                      desc == nullptr ? "null" : Ops::Base::ToString(desc->GetDataType()), "int32"),
+            return ge::GRAPH_PARAM_INVALID);
     }
     const auto sinksDesc = context->GetOptionalInputDesc(SINKS_INDEX);
     if (sinksDesc != nullptr) {
-        OP_CHECK_IF(sinksDesc->GetDataType() != ge::DT_FLOAT,
-                    OP_LOGE(opName, "dtype of sinks must be float32, but got %d.",
-                            static_cast<int32_t>(sinksDesc->GetDataType())),
-                    return ge::GRAPH_PARAM_INVALID);
+        OP_CHECK_IF(
+            sinksDesc->GetDataType() != ge::DT_FLOAT,
+            OP_LOGE_FOR_INVALID_DTYPE(opName, "sinks", Ops::Base::ToString(sinksDesc->GetDataType()), "float32"),
+            return ge::GRAPH_PARAM_INVALID);
     }
     const auto dsinkDesc = context->GetOutputDesc(DSINK_OUT_INDEX);
     if (dsinkDesc != nullptr) {
-        OP_CHECK_IF(dsinkDesc->GetDataType() != ge::DT_FLOAT,
-                    OP_LOGE(opName, "dtype of dsink must be float32, but got %d.",
-                            static_cast<int32_t>(dsinkDesc->GetDataType())),
-                    return ge::GRAPH_PARAM_INVALID);
+        OP_CHECK_IF(
+            dsinkDesc->GetDataType() != ge::DT_FLOAT,
+            OP_LOGE_FOR_INVALID_DTYPE(opName, "dsink", Ops::Base::ToString(dsinkDesc->GetDataType()), "float32"),
+            return ge::GRAPH_PARAM_INVALID);
     }
     return ge::GRAPH_SUCCESS;
 }

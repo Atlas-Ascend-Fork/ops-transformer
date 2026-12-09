@@ -29,155 +29,158 @@ ge::graphStatus DenseLISoftmaxLseV2CompileInfo::ParamCheck(
     int64_t outDim1, int64_t outDim2)
 {
     OP_CHECK_IF(layoutQStr != layoutKStr,
-                OP_LOGE(context->GetNodeName(), "layoutQ and layoutK must be the same, but got %s and %s.",
-                        layoutQStr.c_str(), layoutKStr.c_str()),
+                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(context->GetNodeName(), "layoutQ, layoutK",
+                                                       layoutQStr + ", " + layoutKStr, "Both layouts must match."),
                 return ge::GRAPH_PARAM_INVALID);
 
     OP_CHECK_IF(maskMode != 0 && maskMode != 3,
-                OP_LOGE(context->GetNodeName(), "mask_mode only supports 0 or 3, but got %ld.", maskMode),
+                OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "maskMode", std::to_string(maskMode), "0 or 3"),
                 return ge::GRAPH_PARAM_INVALID);
 
     OP_CHECK_IF(cmpRatio < 1 || cmpRatio > 128,
-                OP_LOGE(context->GetNodeName(), "cmp_ratio must be in [1, 128], but got %ld.", cmpRatio),
+                OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "cmpRatio", std::to_string(cmpRatio), "[1, 128]"),
                 return ge::GRAPH_PARAM_INVALID);
 
-    OP_CHECK_IF(dSize != 128, OP_LOGE(context->GetNodeName(), "head_dim must be 128, but got %ld.", dSize),
+    OP_CHECK_IF(dSize != 128,
+                OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "query_index D", std::to_string(dSize), "128"),
                 return ge::GRAPH_PARAM_INVALID);
 
-    OP_CHECK_IF(keyD != dSize,
-                OP_LOGE(context->GetNodeName(),
-                        "keyIndex D dim must be equal to queryIndex D dim, "
-                        "but got qD=%ld kD=%ld.",
-                        dSize, keyD),
-                return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF(
+        keyD != dSize,
+        OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "key_index D", std::to_string(keyD), std::to_string(dSize)),
+        return ge::GRAPH_PARAM_INVALID);
 
     OP_CHECK_IF(n1Size < 1 || n1Size > 128,
-                OP_LOGE(context->GetNodeName(), "num_heads_q must be in [1, 128], but got %ld.", n1Size),
+                OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "query_index N", std::to_string(n1Size), "[1, 128]"),
                 return ge::GRAPH_PARAM_INVALID);
 
-    OP_CHECK_IF(n2Size != 1, OP_LOGE(context->GetNodeName(), "num_heads_k must be 1, but got %ld.", n2Size),
+    OP_CHECK_IF(n2Size != 1,
+                OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "key_index N", std::to_string(n2Size), "1"),
                 return ge::GRAPH_PARAM_INVALID);
 
-    OP_CHECK_IF(bSize <= 0, OP_LOGE(context->GetNodeName(), "batch_size must be positive, but got %ld.", bSize),
+    OP_CHECK_IF(bSize <= 0,
+                OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "batch_size", std::to_string(bSize), "> 0"),
                 return ge::GRAPH_PARAM_INVALID);
 
     if (layout == 0) {
         OP_CHECK_IF(keyB != bSize,
-                    OP_LOGE(context->GetNodeName(),
-                            "keyIndex B dim must be equal to queryIndex B dim, "
-                            "but got qB=%ld kB=%ld.",
-                            bSize, keyB),
+                    OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "key_index B", std::to_string(keyB),
+                                              std::to_string(bSize)),
                     return ge::GRAPH_PARAM_INVALID);
-        OP_CHECK_IF(s1Size <= 0, OP_LOGE(context->GetNodeName(), "S1 must be positive for BSND, but got %ld.", s1Size),
+        OP_CHECK_IF(s1Size <= 0,
+                    OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "query_index S1", std::to_string(s1Size), "> 0"),
                     return ge::GRAPH_PARAM_INVALID);
         OP_CHECK_IF(s2Size < 0,
-                    OP_LOGE(context->GetNodeName(), "S2 must be non-negative for BSND, but got %ld.", s2Size),
+                    OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "key_index S2", std::to_string(s2Size), ">= 0"),
                     return ge::GRAPH_PARAM_INVALID);
     } else {
-        OP_CHECK_IF(s1Size <= 0, OP_LOGE(context->GetNodeName(), "T1 must be positive for TND, but got %ld.", s1Size),
+        OP_CHECK_IF(s1Size <= 0,
+                    OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "query_index T1", std::to_string(s1Size), "> 0"),
                     return ge::GRAPH_PARAM_INVALID);
         OP_CHECK_IF(s2Size < 0,
-                    OP_LOGE(context->GetNodeName(), "T2 must be non-negative for TND, but got %ld.", s2Size),
+                    OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "key_index T2", std::to_string(s2Size), ">= 0"),
                     return ge::GRAPH_PARAM_INVALID);
     }
 
     if (layout == 1) {
         auto cuSeqLensQShape = context->GetOptionalInputShape(3);
         OP_CHECK_IF(cuSeqLensQShape == nullptr,
-                    OP_LOGE(context->GetNodeName(), "cu_seqlens_q must be provided for TND layout."),
+                    OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "cu_seq_lens_q (layoutQ=TND)"),
                     return ge::GRAPH_PARAM_INVALID);
         auto cuSeqLensKShape = context->GetOptionalInputShape(4);
         OP_CHECK_IF(cuSeqLensKShape == nullptr,
-                    OP_LOGE(context->GetNodeName(), "cu_seqlens_k must be provided for TND layout."),
+                    OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "cu_seq_lens_k (layoutK=TND)"),
                     return ge::GRAPH_PARAM_INVALID);
     }
 
     if (maskMode == 3 && cmpRatio > 1) {
         auto cmpResidualKShape = context->GetOptionalInputShape(7);
         OP_CHECK_IF(cmpResidualKShape == nullptr,
-                    OP_LOGE(context->GetNodeName(), "cmp_residual_k must be provided when "
-                                                    "mask_mode=3 and cmp_ratio>1."),
+                    OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "cmp_residual_k (maskMode=3 and cmpRatio>1)"),
                     return ge::GRAPH_PARAM_INVALID);
     }
 
     auto cuSeqLensQShape = context->GetOptionalInputShape(3);
     if (cuSeqLensQShape != nullptr) {
         OP_CHECK_IF(cuSeqLensQShape->GetStorageShape().GetDim(0) != bSize + 1,
-                    OP_LOGE(context->GetNodeName(),
-                            "cu_seqlens_q length must be batch_size + 1, "
-                            "but got %ld and batch_size=%ld.",
-                            cuSeqLensQShape->GetStorageShape().GetDim(0), bSize),
+                    OP_LOGE_FOR_INVALID_SHAPESIZE(context->GetNodeName(), "cu_seq_lens_q",
+                                                  std::to_string(cuSeqLensQShape->GetStorageShape().GetDim(0)),
+                                                  std::to_string(bSize + 1)),
                     return ge::GRAPH_PARAM_INVALID);
     }
 
     auto cuSeqLensKShape = context->GetOptionalInputShape(4);
     if (cuSeqLensKShape != nullptr) {
         OP_CHECK_IF(cuSeqLensKShape->GetStorageShape().GetDim(0) != bSize + 1,
-                    OP_LOGE(context->GetNodeName(),
-                            "cu_seqlens_k length must be batch_size + 1, "
-                            "but got %ld and batch_size=%ld.",
-                            cuSeqLensKShape->GetStorageShape().GetDim(0), bSize),
+                    OP_LOGE_FOR_INVALID_SHAPESIZE(context->GetNodeName(), "cu_seq_lens_k",
+                                                  std::to_string(cuSeqLensKShape->GetStorageShape().GetDim(0)),
+                                                  std::to_string(bSize + 1)),
                     return ge::GRAPH_PARAM_INVALID);
     }
 
     auto seqUsedQShape = context->GetOptionalInputShape(5);
     if (seqUsedQShape != nullptr) {
         OP_CHECK_IF(seqUsedQShape->GetStorageShape().GetDim(0) != bSize,
-                    OP_LOGE(context->GetNodeName(),
-                            "seqused_q length must be batch_size, "
-                            "but got %ld and batch_size=%ld.",
-                            seqUsedQShape->GetStorageShape().GetDim(0), bSize),
+                    OP_LOGE_FOR_INVALID_SHAPESIZE(context->GetNodeName(), "seq_used_q",
+                                                  std::to_string(seqUsedQShape->GetStorageShape().GetDim(0)),
+                                                  std::to_string(bSize)),
                     return ge::GRAPH_PARAM_INVALID);
     }
 
     auto seqUsedKShape = context->GetOptionalInputShape(6);
     if (seqUsedKShape != nullptr) {
         OP_CHECK_IF(seqUsedKShape->GetStorageShape().GetDim(0) != bSize,
-                    OP_LOGE(context->GetNodeName(),
-                            "seqused_k length must be batch_size, "
-                            "but got %ld and batch_size=%ld.",
-                            seqUsedKShape->GetStorageShape().GetDim(0), bSize),
+                    OP_LOGE_FOR_INVALID_SHAPESIZE(context->GetNodeName(), "seq_used_k",
+                                                  std::to_string(seqUsedKShape->GetStorageShape().GetDim(0)),
+                                                  std::to_string(bSize)),
                     return ge::GRAPH_PARAM_INVALID);
     }
 
     auto cmpResidualKShape = context->GetOptionalInputShape(7);
     if (cmpResidualKShape != nullptr) {
         OP_CHECK_IF(cmpResidualKShape->GetStorageShape().GetDim(0) != bSize,
-                    OP_LOGE(context->GetNodeName(),
-                            "cmp_residual_k length must be batch_size, "
-                            "but got %ld and batch_size=%ld.",
-                            cmpResidualKShape->GetStorageShape().GetDim(0), bSize),
+                    OP_LOGE_FOR_INVALID_SHAPESIZE(context->GetNodeName(), "cmp_residual_k",
+                                                  std::to_string(cmpResidualKShape->GetStorageShape().GetDim(0)),
+                                                  std::to_string(bSize)),
                     return ge::GRAPH_PARAM_INVALID);
     }
 
     if (layout == 0) {
         OP_CHECK_IF(weightB != bSize,
-                    OP_LOGE(context->GetNodeName(), "weight B dim must be %ld, but got %ld.", bSize, weightB),
+                    OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "weight B", std::to_string(weightB),
+                                              std::to_string(bSize)),
                     return ge::GRAPH_PARAM_INVALID);
     }
     OP_CHECK_IF(weightS1 != s1Size,
-                OP_LOGE(context->GetNodeName(), "weight S1 dim must be %ld, but got %ld.", s1Size, weightS1),
+                OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "weight S1", std::to_string(weightS1),
+                                          std::to_string(s1Size)),
                 return ge::GRAPH_PARAM_INVALID);
     OP_CHECK_IF(weightN1 != n1Size,
-                OP_LOGE(context->GetNodeName(), "weight N1 dim must be %ld, but got %ld.", n1Size, weightN1),
+                OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "weight N1", std::to_string(weightN1),
+                                          std::to_string(n1Size)),
                 return ge::GRAPH_PARAM_INVALID);
 
     if (layout == 0) {
         OP_CHECK_IF(outDim0 != bSize,
-                    OP_LOGE(context->GetNodeName(), "output B dim must be %ld, but got %ld.", bSize, outDim0),
+                    OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "softmax_lse B", std::to_string(outDim0),
+                                              std::to_string(bSize)),
                     return ge::GRAPH_PARAM_INVALID);
         OP_CHECK_IF(outDim1 != n2Size,
-                    OP_LOGE(context->GetNodeName(), "output N2 dim must be %ld, but got %ld.", n2Size, outDim1),
+                    OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "softmax_lse N2", std::to_string(outDim1),
+                                              std::to_string(n2Size)),
                     return ge::GRAPH_PARAM_INVALID);
         OP_CHECK_IF(outDim2 != s1Size,
-                    OP_LOGE(context->GetNodeName(), "output S1 dim must be %ld, but got %ld.", s1Size, outDim2),
+                    OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "softmax_lse S1", std::to_string(outDim2),
+                                              std::to_string(s1Size)),
                     return ge::GRAPH_PARAM_INVALID);
     } else {
         OP_CHECK_IF(outDim0 != n2Size,
-                    OP_LOGE(context->GetNodeName(), "output N2 dim must be %ld, but got %ld.", n2Size, outDim0),
+                    OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "softmax_lse N2", std::to_string(outDim0),
+                                              std::to_string(n2Size)),
                     return ge::GRAPH_PARAM_INVALID);
         OP_CHECK_IF(outDim1 != s1Size,
-                    OP_LOGE(context->GetNodeName(), "output T1 dim must be %ld, but got %ld.", s1Size, outDim1),
+                    OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "softmax_lse T1", std::to_string(outDim1),
+                                              std::to_string(s1Size)),
                     return ge::GRAPH_PARAM_INVALID);
     }
 
@@ -192,30 +195,30 @@ ge::graphStatus DenseLISoftmaxLseV2CompileInfo::CheckShapeDims(gert::TilingConte
     if (layout == 1) {
         // TND: query [T1, N1, D], key [T2, N2, D], weight [T1, N1]
         OP_CHECK_IF(queryShape->GetStorageShape().GetDimNum() != 3,
-                    OP_LOGE(context->GetNodeName(), "TND layout expects 3D query, but got %ldD.",
-                            queryShape->GetStorageShape().GetDimNum()),
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "query_index",
+                                                 std::to_string(queryShape->GetStorageShape().GetDimNum()), "3"),
                     return ge::GRAPH_PARAM_INVALID);
         OP_CHECK_IF(keyShape->GetStorageShape().GetDimNum() != 3,
-                    OP_LOGE(context->GetNodeName(), "TND layout expects 3D key, but got %ldD.",
-                            keyShape->GetStorageShape().GetDimNum()),
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "key_index",
+                                                 std::to_string(keyShape->GetStorageShape().GetDimNum()), "3"),
                     return ge::GRAPH_PARAM_INVALID);
         OP_CHECK_IF(weightShape->GetStorageShape().GetDimNum() != 2,
-                    OP_LOGE(context->GetNodeName(), "TND layout expects 2D weight, but got %ldD.",
-                            weightShape->GetStorageShape().GetDimNum()),
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "weight",
+                                                 std::to_string(weightShape->GetStorageShape().GetDimNum()), "2"),
                     return ge::GRAPH_PARAM_INVALID);
     } else {
         // BSND: query [B, S1, N1, D], key [B, S2, N2, D], weight [B, S1, N1]
         OP_CHECK_IF(queryShape->GetStorageShape().GetDimNum() != 4,
-                    OP_LOGE(context->GetNodeName(), "BSND layout expects 4D query, but got %ldD.",
-                            queryShape->GetStorageShape().GetDimNum()),
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "query_index",
+                                                 std::to_string(queryShape->GetStorageShape().GetDimNum()), "4"),
                     return ge::GRAPH_PARAM_INVALID);
         OP_CHECK_IF(keyShape->GetStorageShape().GetDimNum() != 4,
-                    OP_LOGE(context->GetNodeName(), "BSND layout expects 4D key, but got %ldD.",
-                            keyShape->GetStorageShape().GetDimNum()),
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "key_index",
+                                                 std::to_string(keyShape->GetStorageShape().GetDimNum()), "4"),
                     return ge::GRAPH_PARAM_INVALID);
         OP_CHECK_IF(weightShape->GetStorageShape().GetDimNum() != 3,
-                    OP_LOGE(context->GetNodeName(), "BSND layout expects 3D weight, but got %ldD.",
-                            weightShape->GetStorageShape().GetDimNum()),
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "weight",
+                                                 std::to_string(weightShape->GetStorageShape().GetDimNum()), "3"),
                     return ge::GRAPH_PARAM_INVALID);
     }
     return ge::GRAPH_SUCCESS;
@@ -282,7 +285,7 @@ static ge::graphStatus DenseLightningIndexerSoftmaxLseV2TilingFunc(gert::TilingC
     auto keyShape = context->GetInputShape(1);
     auto weightShape = context->GetInputShape(2);
     OP_CHECK_IF(queryShape == nullptr || keyShape == nullptr || weightShape == nullptr,
-                OP_LOGE(context->GetNodeName(), "query_index, key_index or weight shape is null."),
+                OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "query_index/key_index/weight"),
                 return ge::GRAPH_PARAM_INVALID);
 
     auto outputShape = context->GetOutputShape(0);
@@ -292,8 +295,8 @@ static ge::graphStatus DenseLightningIndexerSoftmaxLseV2TilingFunc(gert::TilingC
     OP_CHECK_IF(outputDesc == nullptr, OP_LOGE(context->GetNodeName(), "output desc is null."),
                 return ge::GRAPH_PARAM_INVALID);
     OP_CHECK_IF(outputDesc->GetDataType() != ge::DT_FLOAT,
-                OP_LOGE(context->GetNodeName(), "output dtype must be float32, but got %d.",
-                        static_cast<int32_t>(outputDesc->GetDataType())),
+                OP_LOGE_FOR_INVALID_DTYPE(context->GetNodeName(), "softmax_lse",
+                                          Ops::Base::ToString(outputDesc->GetDataType()), "float32"),
                 return ge::GRAPH_PARAM_INVALID);
 
     // The aclnn adapter of this op is auto-generated and performs no Contiguous/ViewCopy for the
@@ -308,9 +311,8 @@ static ge::graphStatus DenseLightningIndexerSoftmaxLseV2TilingFunc(gert::TilingC
             const size_t dim = i - 1;
             const int64_t actualStride = outStrides->GetStride(dim);
             if (outShape.GetDim(dim) != 1 && actualStride != expectedStride) {
-                OP_LOGE(context->GetNodeName(),
-                        "output softmax_lse must be contiguous, but got stride[%zu]=%ld, expected=%ld.", dim,
-                        actualStride, expectedStride);
+                OP_LOGE_FOR_INVALID_STRIDE(context->GetNodeName(), "softmax_lse dimension " + std::to_string(dim),
+                                           std::to_string(actualStride), std::to_string(expectedStride));
                 return ge::GRAPH_PARAM_INVALID;
             }
             expectedStride *= outShape.GetDim(dim);
@@ -326,22 +328,21 @@ static ge::graphStatus DenseLightningIndexerSoftmaxLseV2TilingFunc(gert::TilingC
     auto queryDType = queryDesc->GetDataType();
     auto keyDType = keyDesc->GetDataType();
     OP_CHECK_IF(queryDType != keyDType,
-                OP_LOGE(context->GetNodeName(), "query_index and key_index dtype must be the same, but got %d and %d.",
-                        static_cast<int32_t>(queryDType), static_cast<int32_t>(keyDType)),
+                OP_LOGE_FOR_INVALID_DTYPE(context->GetNodeName(), "key_index", Ops::Base::ToString(keyDType),
+                                          Ops::Base::ToString(queryDType)),
                 return ge::GRAPH_PARAM_INVALID);
-    OP_CHECK_IF(
-        queryDType != ge::DT_FLOAT16 && queryDType != ge::DT_BF16,
-        OP_LOGE(context->GetNodeName(), "query_index and key_index dtype must be float16 or bfloat16, but got %d.",
-                static_cast<int32_t>(queryDType)),
-        return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF(queryDType != ge::DT_FLOAT16 && queryDType != ge::DT_BF16,
+                OP_LOGE_FOR_INVALID_DTYPE(context->GetNodeName(), "query_index", Ops::Base::ToString(queryDType),
+                                          "float16 or bfloat16"),
+                return ge::GRAPH_PARAM_INVALID);
     OP_CHECK_IF(weightDesc->GetDataType() != ge::DT_FLOAT,
-                OP_LOGE(context->GetNodeName(), "weight dtype must be float32, but got %d.",
-                        static_cast<int32_t>(weightDesc->GetDataType())),
+                OP_LOGE_FOR_INVALID_DTYPE(context->GetNodeName(), "weight",
+                                          Ops::Base::ToString(weightDesc->GetDataType()), "float32"),
                 return ge::GRAPH_PARAM_INVALID);
 
     // metadata (optional input index 8) is a mandatory input, must be provided
     OP_CHECK_IF(context->GetOptionalInputShape(8) == nullptr,
-                OP_LOGE(context->GetNodeName(), "metadata must be provided."), return ge::GRAPH_PARAM_INVALID);
+                OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "metadata"), return ge::GRAPH_PARAM_INVALID);
 
     const char* optInputNames[] = {"cu_seq_lens_q", "cu_seq_lens_k",  "seq_used_q",
                                    "seq_used_k",    "cmp_residual_k", "metadata"};
@@ -354,19 +355,20 @@ static ge::graphStatus DenseLightningIndexerSoftmaxLseV2TilingFunc(gert::TilingC
         OP_CHECK_IF(optDesc == nullptr, OP_LOGE(context->GetNodeName(), "%s desc is null.", optInputNames[i - 3]),
                     return ge::GRAPH_PARAM_INVALID);
         OP_CHECK_IF(optDesc->GetDataType() != ge::DT_INT32,
-                    OP_LOGE(context->GetNodeName(), "%s dtype must be int32, but got %d.", optInputNames[i - 3],
-                            static_cast<int32_t>(optDesc->GetDataType())),
+                    OP_LOGE_FOR_INVALID_DTYPE(context->GetNodeName(), optInputNames[i - 3],
+                                              Ops::Base::ToString(optDesc->GetDataType()), "int32"),
                     return ge::GRAPH_PARAM_INVALID);
         OP_CHECK_IF(optShape->GetStorageShape().GetDimNum() != 1,
-                    OP_LOGE(context->GetNodeName(), "%s must be 1D, but got %ldD.", optInputNames[i - 3],
-                            static_cast<int64_t>(optShape->GetStorageShape().GetDimNum())),
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), optInputNames[i - 3],
+                                                 std::to_string(optShape->GetStorageShape().GetDimNum()), "1"),
                     return ge::GRAPH_PARAM_INVALID);
     }
 
     auto dimRet = DenseLISoftmaxLseV2CompileInfo::CheckShapeDims(context, layout, queryShape, keyShape, weightShape);
-    OP_CHECK_IF(dimRet != ge::GRAPH_SUCCESS,
-                OP_LOGE(context->GetNodeName(), "DenseLISoftmaxLseV2CompileInfo::CheckShapeDims failed."),
-                return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF(
+        dimRet != ge::GRAPH_SUCCESS,
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "DenseLISoftmaxLseV2CompileInfo::CheckShapeDims failed."),
+        return ge::GRAPH_PARAM_INVALID);
 
     int64_t bSize;
     int64_t s1Size;
@@ -427,7 +429,7 @@ static ge::graphStatus DenseLightningIndexerSoftmaxLseV2TilingFunc(gert::TilingC
                                                           bSize, s1Size, s2Size, n1Size, n2Size, dSize, keyB, keyD,
                                                           weightB, weightS1, weightN1, outDim0, outDim1, outDim2);
     OP_CHECK_IF(ret != ge::GRAPH_SUCCESS,
-                OP_LOGE(context->GetNodeName(), "DenseLISoftmaxLseV2CompileInfo::ParamCheck failed."),
+                OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "DenseLISoftmaxLseV2CompileInfo::ParamCheck failed."),
                 return ge::GRAPH_PARAM_INVALID);
 
     // DenseLILseV2Tiling comes from the pypto kernel (.py dataclass) via force-include.

@@ -37,7 +37,7 @@ void ReadStrAttr(const gert::RuntimeAttrs* attrs, size_t index, std::string& out
 // "必须是 -1 或非负" 的属性反复出现，收成一条。-1 表示"未设置"。
 ge::graphStatus CheckMinusOneOrNonNegative(const char* opName, const char* attrName, int64_t value)
 {
-    OP_CHECK_IF(value < -1, OP_LOGE(opName, "%s must be -1 or >= 0, but got %ld.", attrName, value),
+    OP_CHECK_IF(value < -1, OP_LOGE_FOR_INVALID_VALUE(opName, attrName, std::to_string(value), "-1 or >= 0"),
                 return ge::GRAPH_PARAM_INVALID);
     return ge::GRAPH_SUCCESS;
 }
@@ -67,7 +67,8 @@ ge::graphStatus FagAttrRangeChecker::Check(FagCheckCtx& ctx)
 
     OP_CHECK_IF(
         ctx.maskMode != MASK_MODE_NO_MASK && ctx.maskMode != MASK_MODE_CAUSAL && ctx.maskMode != MASK_MODE_WINDOW,
-        OP_LOGE(opName, "mask_mode only supports 0, 3, 4, but got %ld.", ctx.maskMode), return ge::GRAPH_PARAM_INVALID);
+        OP_LOGE_FOR_INVALID_VALUE(opName, "mask_mode", std::to_string(ctx.maskMode), "0, 3 or 4"),
+        return ge::GRAPH_PARAM_INVALID);
 
     if (CheckMinusOneOrNonNegative(opName, "win_left", ctx.winLeft) != ge::GRAPH_SUCCESS ||
         CheckMinusOneOrNonNegative(opName, "win_right", ctx.winRight) != ge::GRAPH_SUCCESS ||
@@ -88,22 +89,23 @@ ge::graphStatus FagMaskChecker::Check(FagCheckCtx& ctx)
     //   3 causal，需要 attn_mask，但不吃 window；
     //   4 window：单侧/双侧有限窗要 attn_mask；两侧 -1（正无穷）改写 dense，mask 必传。
     if (ctx.maskMode == MASK_MODE_NO_MASK) {
-        OP_CHECK_IF(hasMask, OP_LOGE(opName, "attn_mask must not be provided when mask_mode is 0."),
+        OP_CHECK_IF(hasMask,
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "attn_mask", "Omit the mask when mask_mode is 0."),
                     return ge::GRAPH_PARAM_INVALID);
         OP_CHECK_IF(ctx.winLeft != -1,
-                    OP_LOGE(opName, "win_left must be -1 when mask_mode is 0, but got %ld.", ctx.winLeft),
+                    OP_LOGE_FOR_INVALID_VALUE(opName, "win_left", std::to_string(ctx.winLeft), "-1 for mask_mode 0"),
                     return ge::GRAPH_PARAM_INVALID);
         OP_CHECK_IF(ctx.winRight != -1,
-                    OP_LOGE(opName, "win_right must be -1 when mask_mode is 0, but got %ld.", ctx.winRight),
+                    OP_LOGE_FOR_INVALID_VALUE(opName, "win_right", std::to_string(ctx.winRight), "-1 for mask_mode 0"),
                     return ge::GRAPH_PARAM_INVALID);
     } else if (ctx.maskMode == MASK_MODE_CAUSAL) {
-        OP_CHECK_IF(!hasMask, OP_LOGE(opName, "attn_mask must be provided when mask_mode is 3."),
+        OP_CHECK_IF(!hasMask, OP_LOGE_WITH_INVALID_INPUT(opName, "attn_mask (mask_mode=3)"),
                     return ge::GRAPH_PARAM_INVALID);
         OP_CHECK_IF(ctx.winLeft != -1,
-                    OP_LOGE(opName, "win_left must be -1 when mask_mode is 3, but got %ld.", ctx.winLeft),
+                    OP_LOGE_FOR_INVALID_VALUE(opName, "win_left", std::to_string(ctx.winLeft), "-1 for mask_mode 3"),
                     return ge::GRAPH_PARAM_INVALID);
         OP_CHECK_IF(ctx.winRight != -1,
-                    OP_LOGE(opName, "win_right must be -1 when mask_mode is 3, but got %ld.", ctx.winRight),
+                    OP_LOGE_FOR_INVALID_VALUE(opName, "win_right", std::to_string(ctx.winRight), "-1 for mask_mode 3"),
                     return ge::GRAPH_PARAM_INVALID);
     } else if (ctx.maskMode == MASK_MODE_WINDOW) {
         OP_CHECK_IF(ctx.winLeft < -1,
@@ -114,7 +116,7 @@ ge::graphStatus FagMaskChecker::Check(FagCheckCtx& ctx)
                     return ge::GRAPH_PARAM_INVALID);
         // mask_mode=4 需要 [2048,2048] int8 压缩掩码模板，与前向 flash_attn 口径一致，
         // 两侧窗口均为 -1 时只是窗口不做限制，attn_mask 不能省略。
-        OP_CHECK_IF(!hasMask, OP_LOGE(opName, "attn_mask must be provided when mask_mode is 4."),
+        OP_CHECK_IF(!hasMask, OP_LOGE_WITH_INVALID_INPUT(opName, "attn_mask (mask_mode=4)"),
                     return ge::GRAPH_PARAM_INVALID);
     }
 
@@ -125,18 +127,19 @@ ge::graphStatus FagMaskChecker::Check(FagCheckCtx& ctx)
 
     // attn_mask 模板校验：mask_mode=3/4 都必须给 [2048,2048] int8 压缩模板。
     const auto maskDesc = ctx.context->GetOptionalInputDesc(ATTN_MASK_INDEX);
-    OP_CHECK_IF(maskDesc == nullptr || maskDesc->GetDataType() != ge::DT_INT8,
-                OP_LOGE(opName, "attn_mask dtype must be int8, but got %s.",
-                        (maskDesc == nullptr) ? "null" :
-                                                ge::TypeUtils::DataTypeToSerialString(maskDesc->GetDataType()).c_str()),
-                return ge::GRAPH_PARAM_INVALID);
+    OP_CHECK_IF(
+        maskDesc == nullptr || maskDesc->GetDataType() != ge::DT_INT8,
+        OP_LOGE_FOR_INVALID_DTYPE(
+            opName, "attn_mask",
+            maskDesc == nullptr ? "null" : ge::TypeUtils::DataTypeToSerialString(maskDesc->GetDataType()), "int8"),
+        return ge::GRAPH_PARAM_INVALID);
     auto& maskShape = ctx.context->GetOptionalInputShape(ATTN_MASK_INDEX)->GetStorageShape();
     OP_CHECK_IF(maskShape.GetDimNum() != 2U,
-                OP_LOGE(opName, "attn_mask must be 2D, but got %zu dims.", maskShape.GetDimNum()),
+                OP_LOGE_FOR_INVALID_SHAPEDIM(opName, "attn_mask", std::to_string(maskShape.GetDimNum()), "2"),
                 return ge::GRAPH_PARAM_INVALID);
     OP_CHECK_IF(maskShape.GetDim(0) != ATTN_MASK_DIM || maskShape.GetDim(1) != ATTN_MASK_DIM,
-                OP_LOGE(opName, "attn_mask shape must be [%ld, %ld], but got [%ld, %ld].", ATTN_MASK_DIM, ATTN_MASK_DIM,
-                        maskShape.GetDim(0), maskShape.GetDim(1)),
+                OP_LOGE_FOR_INVALID_SHAPE(opName, "attn_mask", Ops::Base::ToString(maskShape),
+                                          std::to_string(ATTN_MASK_DIM) + ", " + std::to_string(ATTN_MASK_DIM)),
                 return ge::GRAPH_PARAM_INVALID);
     return ge::GRAPH_SUCCESS;
 }
@@ -156,14 +159,15 @@ ge::graphStatus FagLayoutChecker::Check(FagCheckCtx& ctx)
 
     for (const auto& item : layouts) {
         OP_CHECK_IF(!IsSupportedLayout(item.value),
-                    OP_LOGE(opName, "%s only supports BSND, TND, BNSD, but got %s.", item.attrName, item.value.c_str()),
+                    OP_LOGE_FOR_INVALID_VALUE(opName, item.attrName, item.value, "BSND, TND or BNSD"),
                     return ge::GRAPH_PARAM_INVALID);
     }
 
     // 三者必须相同：kernel 只按一个 layout 推导视图参数，混用会静默读错内存。
     OP_CHECK_IF(ctx.layoutQ != ctx.layoutKv || ctx.layoutQ != ctx.layoutOut,
-                OP_LOGE(opName, "layout_q(%s), layout_kv(%s), layout_out(%s) must be the same.", ctx.layoutQ.c_str(),
-                        ctx.layoutKv.c_str(), ctx.layoutOut.c_str()),
+                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(opName, "layout_q, layout_kv, layout_out",
+                                                       ctx.layoutQ + ", " + ctx.layoutKv + ", " + ctx.layoutOut,
+                                                       "The three layouts must match."),
                 return ge::GRAPH_PARAM_INVALID);
     return ge::GRAPH_SUCCESS;
 }

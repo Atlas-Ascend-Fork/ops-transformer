@@ -7,6 +7,7 @@
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
  */
+#include "experiment/metadef/common/util/error_manager/error_manager.h"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -7020,7 +7021,13 @@ TEST_F(FlashAttentionScoreGradTiling, FlashAttentionScoreGrad_950_fail_prefix_le
          {"out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
          {"softmax_in_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("")}},
         &compileInfo, "Ascend950", A5SocInfo, 4096);
+    auto& manager = ErrorManager::GetInstance();
+    (void)manager.GetRawErrorMessages();
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+    const auto errors = manager.GetRawErrorMessages();
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors.front().error_id, "EZ0010");
+    EXPECT_NE(errors.front().error_message.find("prefixOptional"), std::string::npos);
 }
 
 TEST_F(FlashAttentionScoreGradTiling, FlashAttentionScoreGrad_950_tiling_43_prefix5_deter)

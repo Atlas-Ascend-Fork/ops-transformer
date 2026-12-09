@@ -79,13 +79,15 @@ ge::graphStatus ParseAttrs(gert::TilingContext* context, FagParsedInfo& info)
                                    nullptr;
     const float dropoutP = dropoutAttr != nullptr ? *dropoutAttr : 0.0F;
     OP_CHECK_IF(!std::isfinite(dropoutP) || dropoutP < 0.0F || dropoutP >= 1.0F,
-                OP_LOGE(context->GetNodeName(), "dropout_p must be finite and in [0, 1)."),
+                OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "dropout_p", std::to_string(dropoutP),
+                                          "finite and in [0, 1)"),
                 return ge::GRAPH_PARAM_INVALID);
     info.keepProb = 1.0F - dropoutP;
     info.hasSeedTensor = OptionalInputExists(context, SEED_TENSOR_INDEX);
     info.hasOffsetTensor = OptionalInputExists(context, OFFSET_TENSOR_INDEX);
     OP_CHECK_IF(dropoutP == 0.0F && (info.hasSeedTensor || info.hasOffsetTensor),
-                OP_LOGE(context->GetNodeName(), "seed and offset must be absent when dropout_p is 0."),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "seed, offset",
+                                                         "Omit both tensors when dropout_p is 0."),
                 return ge::GRAPH_PARAM_INVALID);
     if (attrs != nullptr) {
         const auto scalePtr = attrs->GetAttrPointer<float>(ATTR_SOFTMAX_SCALE_INDEX);
@@ -274,7 +276,9 @@ ge::graphStatus ConfigureDeterMetadata(gert::TilingContext* context, FagParsedIn
         const auto* shape = context->GetOptionalInputShape(METADATA_INDEX);
         OP_CHECK_IF(info.b <= 0 || info.b > 65536 || shape == nullptr ||
                         shape->GetStorageShape().GetShapeSize() < TND_FIXED_WORDS + 32 * info.b,
-                    OP_LOGE(context->GetNodeName(), "TND metadata lacks both versioned schedule extensions."),
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        context->GetNodeName(), "TND metadata",
+                        "Provide both schedule extensions for a batch count in [1, 65536]."),
                     return ge::GRAPH_PARAM_INVALID);
     }
     auto& config = info.deterConfig;
@@ -333,7 +337,9 @@ ge::graphStatus ConfigureDeterMetadata(gert::TilingContext* context, FagParsedIn
     const auto elements = metadata->GetStorageShape().GetDim(0);
     OP_CHECK_IF(elements < static_cast<int64_t>(16 + 416 + fd::METADATA_I32_WORDS) ||
                     elements > INT64_MAX / static_cast<int64_t>(sizeof(int32_t)),
-                OP_LOGE(context->GetNodeName(), "Metadata buffer is too small for deterministic FAG extension."),
+                OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                    context->GetNodeName(), "metadata", std::to_string(elements),
+                    "Provide the complete deterministic FAG extension with a byte size representable in int64."),
                 return ge::GRAPH_PARAM_INVALID);
     info.deterMetadataBytes = elements * static_cast<int64_t>(sizeof(int32_t));
     info.useDeterPlan = true;
