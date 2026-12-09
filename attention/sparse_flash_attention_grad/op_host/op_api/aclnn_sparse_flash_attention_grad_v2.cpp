@@ -11,15 +11,18 @@
 #include "aclnn_sparse_flash_attention_grad_v2.h"
 #include "base/err_msg.h"
 
+#include "opdev/op_executor.h"
 #include "opdev/platform.h"
 #include "opdev/op_log.h"
 #include "op_host/util/op_const_def.h"
 
 namespace sfag {
-aclnnStatus CheckOptionalOutputs(const aclTensor* value, const aclTensor* dValue, const aclTensor* queryRope,
-                                 const aclTensor* keyRope, const aclTensor* dQueryRope, const aclTensor* dKeyRope,
-                                 bool isArch35);
-}
+void ReportMissingOutput(const char* api, const char* name);
+aclnnStatus CheckOutputShape(const aclTensor* output, const char* name, const aclTensor* input, const char* inputName);
+aclnnStatus CheckOptionalOutputs(const char* api, const aclTensor* value, const aclTensor* dValue,
+                                 const aclTensor* queryRope, const aclTensor* keyRope, const aclTensor* dQueryRope,
+                                 const aclTensor* dKeyRope, bool checkTensorTypes);
+} // namespace sfag
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,13 +62,13 @@ aclnnStatus aclnnSparseFlashAttentionGradV2GetWorkspaceSize(
     // 不强制 sinks/dSinks 严格成对：host tiling 已把 nullptr/空 shape 的 sinks
     // 统一识别为 hasSinks=false（sparse_flash_attention_grad_tiling_bs1_regbase.cpp），此时内核
     // 走无 sink 路径、不写 dSinks，故 dSinks 允许为 nullptr 或空占位 tensor（shape {0}，PTA 无
-    // sink 时返回的占位输出）。仅保留危险方向校验：传了 sinks 却没给 dSinks 输出 buffer。
+    // sink 时返回的占位输出）。
     if (sinks != nullptr && dSinksOptional == nullptr) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                "The sinks input of aclnnSparseFlashAttentionGradV2 requires a corresponding dSinks output.");
+        sfag::ReportMissingOutput("aclnnSparseFlashAttentionGradV2GetWorkspaceSize", "dSinksOptional");
         return ACLNN_ERR_PARAM_INVALID;
     }
-    const bool isArch35 = op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510;
+    const auto arch = op::GetCurrentPlatformInfo().GetCurNpuArch();
+    const bool isArch35 = arch == Ops::Base::DAV_3510;
     if (sinks != nullptr && !isArch35) {
         REPORT_PREDEFINED_ERR_MSG(
             "EZ1009", (std::vector<const char*>{"opName", "reason"}),
@@ -74,12 +77,16 @@ aclnnStatus aclnnSparseFlashAttentionGradV2GetWorkspaceSize(
                 "The sinks input of aclnnSparseFlashAttentionGradV2 is only supported on Ascend950."}));
         return ACLNN_ERR_RUNTIME_ERROR;
     }
-    if (value != nullptr && dValueOut == nullptr) {
-        OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "dValueOut is required when value is provided.");
-        return ACLNN_ERR_PARAM_NULLPTR;
+    if (sinks != nullptr && !sinks->IsEmpty()) {
+        const auto status = sfag::CheckOutputShape(dSinksOptional, "dSinksOptional", sinks, "sinks");
+        if (status != ACLNN_SUCCESS) {
+            return status;
+        }
     }
-    auto status = sfag::CheckOptionalOutputs(value, dValueOut, queryRopeOptional, keyRopeOptional,
-                                             dQueryRopeOutOptional, dKeyRopeOutOptional, isArch35);
+    const bool checkTensorTypes = isArch35 || arch == Ops::Base::DAV_9201 || arch == Ops::Base::DAV_9202;
+    auto status = sfag::CheckOptionalOutputs("aclnnSparseFlashAttentionGradV2GetWorkspaceSize", value, dValueOut,
+                                             queryRopeOptional, keyRopeOptional, dQueryRopeOutOptional,
+                                             dKeyRopeOutOptional, checkTensorTypes);
     if (status != ACLNN_SUCCESS) {
         return status;
     }

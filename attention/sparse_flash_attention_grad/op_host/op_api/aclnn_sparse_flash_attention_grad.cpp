@@ -9,42 +9,78 @@
  */
 
 #include "aclnn_sparse_flash_attention_grad.h"
+#include "base/err_msg.h"
+#include "opdev/op_dfx.h"
 #include "opdev/op_executor.h"
 #include "opdev/op_log.h"
 #include "opdev/platform.h"
 #include "op_host/util/op_const_def.h"
 
 namespace sfag {
-aclnnStatus CheckOptionalOutputs(const aclTensor* value, const aclTensor* dValue, const aclTensor* queryRope,
-                                 const aclTensor* keyRope, const aclTensor* dQueryRope, const aclTensor* dKeyRope,
-                                 bool isArch35)
+void ReportMissingOutput(const char* api, const char* name)
 {
+    REPORT_PREDEFINED_ERR_MSG("EZ1011", (std::vector<const char*>{"functionName", "paraName"}),
+                              (std::vector<const char*>{api, name}));
+}
+
+static aclnnStatus ReportInvalidOutput(const char* name, const char* actual, const std::string& reason)
+{
+    REPORT_PREDEFINED_ERR_MSG("EZ1010", (std::vector<const char*>{"value", "paraName", "reason"}),
+                              (std::vector<const char*>{actual, name, reason.c_str()}));
+    return ACLNN_ERR_PARAM_INVALID;
+}
+
+aclnnStatus CheckOutputShape(const aclTensor* output, const char* name, const aclTensor* input, const char* inputName)
+{
+    if (output->GetViewShape() != input->GetViewShape()) {
+        const auto reason =
+            std::string("Expected the shape of ") + inputName + " " + op::ToString(input->GetViewShape()).GetString();
+        return ReportInvalidOutput(name, op::ToString(output->GetViewShape()).GetString(), reason);
+    }
+    return ACLNN_SUCCESS;
+}
+
+static aclnnStatus CheckRopeOutput(const aclTensor* input, const char* inputName, const aclTensor* output,
+                                   const char* name)
+{
+    if (output->GetDataType() != input->GetDataType()) {
+        const auto reason =
+            std::string("Expected the dtype of ") + inputName + " " + op::ToString(input->GetDataType()).GetString();
+        return ReportInvalidOutput(name, op::ToString(output->GetDataType()).GetString(), reason);
+    }
+    return CheckOutputShape(output, name, input, inputName);
+}
+
+aclnnStatus CheckOptionalOutputs(const char* api, const aclTensor* value, const aclTensor* dValue,
+                                 const aclTensor* queryRope, const aclTensor* keyRope, const aclTensor* dQueryRope,
+                                 const aclTensor* dKeyRope, bool checkTensorTypes)
+{
+    if (value != nullptr && dValue == nullptr) {
+        ReportMissingOutput(api, "dValueOut");
+        return ACLNN_ERR_PARAM_NULLPTR;
+    }
     if (queryRope != nullptr && keyRope != nullptr) {
-        if (dQueryRope == nullptr) {
-            OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "dQueryRopeOutOptional is required when RoPE is enabled.");
+        if (dQueryRope == nullptr || dKeyRope == nullptr) {
+            ReportMissingOutput(api, dQueryRope == nullptr ? "dQueryRopeOutOptional" : "dKeyRopeOutOptional");
             return ACLNN_ERR_PARAM_NULLPTR;
         }
-        if (dKeyRope == nullptr) {
-            OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "dKeyRopeOutOptional is required when RoPE is enabled.");
-            return ACLNN_ERR_PARAM_NULLPTR;
-        }
-        if (isArch35 && (dQueryRope->GetDataType() != queryRope->GetDataType() ||
-                         dQueryRope->GetViewShape() != queryRope->GetViewShape())) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                    "queryRopeOptional and dQueryRopeOutOptional must match in dtype and shape.");
-            return ACLNN_ERR_PARAM_INVALID;
-        }
-        if (isArch35 && (dKeyRope->GetDataType() != keyRope->GetDataType() ||
-                         dKeyRope->GetViewShape() != keyRope->GetViewShape())) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "keyRopeOptional and dKeyRopeOutOptional must match in dtype and shape.");
-            return ACLNN_ERR_PARAM_INVALID;
+        if (checkTensorTypes) {
+            auto status = CheckRopeOutput(queryRope, "queryRopeOptional", dQueryRope, "dQueryRopeOutOptional");
+            if (status != ACLNN_SUCCESS) {
+                return status;
+            }
+            status = CheckRopeOutput(keyRope, "keyRopeOptional", dKeyRope, "dKeyRopeOutOptional");
+            if (status != ACLNN_SUCCESS) {
+                return status;
+            }
         }
     }
-    if (isArch35 && value != nullptr && dValue != nullptr) {
-        auto dtype = dValue->GetDataType();
+    if (checkTensorTypes && value != nullptr) {
+        const auto dtype = dValue->GetDataType();
         if ((dtype != ge::DT_FLOAT16 && dtype != ge::DT_BF16) || dtype != value->GetDataType()) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "value and dValueOut must have the same FP16 or BF16 dtype.");
-            return ACLNN_ERR_PARAM_INVALID;
+            const auto reason = std::string("Expected the same FP16 or BF16 dtype as value, which has dtype ") +
+                                op::ToString(value->GetDataType()).GetString();
+            return ReportInvalidOutput("dValueOut", op::ToString(dtype).GetString(), reason);
         }
     }
     return ACLNN_SUCCESS;
@@ -82,9 +118,11 @@ aclnnStatus aclnnSparseFlashAttentionGradGetWorkspaceSize(
     const aclTensor* dQueryRopeOutOptional, const aclTensor* dKeyRopeOutOptional, uint64_t* workspaceSize,
     aclOpExecutor** executor)
 {
-    if (op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510) {
-        auto status = sfag::CheckOptionalOutputs(value, dValueOut, queryRopeOptional, keyRopeOptional,
-                                                 dQueryRopeOutOptional, dKeyRopeOutOptional, true);
+    const auto arch = op::GetCurrentPlatformInfo().GetCurNpuArch();
+    if (arch == Ops::Base::DAV_3510 || arch == Ops::Base::DAV_9201 || arch == Ops::Base::DAV_9202) {
+        auto status = sfag::CheckOptionalOutputs("aclnnSparseFlashAttentionGradGetWorkspaceSize", value, dValueOut,
+                                                 queryRopeOptional, keyRopeOptional, dQueryRopeOutOptional,
+                                                 dKeyRopeOutOptional, true);
         if (status != ACLNN_SUCCESS) {
             return status;
         }

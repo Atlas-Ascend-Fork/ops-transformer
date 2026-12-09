@@ -19,71 +19,76 @@
 namespace optiling {
 namespace sfag {
 
-ge::graphStatus CheckTndSoftmaxMaxShape(gert::TilingContext* context, int64_t t1, int64_t n2, int64_t g)
+void ReportTilingError(const char* opName, const std::string& reason)
 {
-    auto softmaxMaxShape = context->GetOptionalInputShape(static_cast<size_t>(InputIndex::SOFTMAX_MAX));
-    if (softmaxMaxShape == nullptr) {
-        return ge::GRAPH_SUCCESS;
-    }
-    auto softmaxMaxShapeDim = softmaxMaxShape->GetStorageShape().GetDimNum();
-    if (softmaxMaxShapeDim != 3) { // TND softmaxMax only support 3 dimensions
-        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(Ops::Base::GetOpInfo(context).c_str(), "softmax_max",
-                                               (std::string() + std::to_string(softmaxMaxShapeDim)).c_str(),
-                                               (std::string() + "The shape of softmaxMax is invalid, got " +
-                                                std::to_string(softmaxMaxShapeDim) + " dimensions")
-                                                   .c_str());
+    OP_LOGE_WITHOUT_REPORT(opName, "%s", reason.c_str());
+    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                              (std::vector<const char*>{opName, reason.c_str()}));
+}
+
+ge::graphStatus CheckGradOutputShape(const char* opName, const gert::Shape& inputShape, const char* inputName,
+                                     const gert::Shape& outputShape)
+{
+    if (inputShape != outputShape) {
+        const auto outputName = std::string("d_") + inputName;
+        OP_LOGE_FOR_INVALID_SHAPE(opName, outputName.c_str(), Ops::Base::ToString(outputShape).c_str(),
+                                  Ops::Base::ToString(inputShape).c_str());
         return ge::GRAPH_FAILED;
     }
-    auto dim0 = softmaxMaxShape->GetStorageShape().GetDim(0); // 0:n2
-    auto dim1 = softmaxMaxShape->GetStorageShape().GetDim(1); // 1:t1
-    auto dim2 = softmaxMaxShape->GetStorageShape().GetDim(2); // 2:g
-
-    // softmaxMax shape: [N2, T1, G]
-    OP_CHECK_IF((dim0 != n2 || dim1 != t1 || dim2 != g),
-                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                    Ops::Base::GetOpInfo(context).c_str(), "softmax_max",
-                    (std::string() + std::to_string(dim0) + ", " + std::to_string(dim1) + ", " + std::to_string(dim2) +
-                     ", " + std::to_string(n2) + ", " + std::to_string(t1) + ", " + std::to_string(g))
-                        .c_str(),
-                    (std::string() + "The shape of softmaxMax is invalid, got (" + std::to_string(dim0) + "," +
-                     std::to_string(dim1) + "," + std::to_string(dim2) + "), should be (" + std::to_string(n2) + "," +
-                     std::to_string(t1) + "," + std::to_string(g) + ")")
-                        .c_str()),
-                return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus CheckTndSoftmaxSumShape(gert::TilingContext* context, int64_t t1, int64_t n2, int64_t g)
+bool MatchesLayoutRank(const char* opName, const char* name, const gert::Shape& shape, size_t expectedRank)
 {
-    auto softmaxSumShape = context->GetOptionalInputShape(static_cast<size_t>(InputIndex::SOFTMAX_SUM));
-    if (softmaxSumShape == nullptr) {
-        return ge::GRAPH_SUCCESS;
+    if (shape.GetDimNum() == expectedRank) {
+        return true;
     }
-    auto softmaxSumShapeDim = softmaxSumShape->GetStorageShape().GetDimNum();
-    if (softmaxSumShapeDim != 3) { // TND softmaxSum only support 3 dimensions
-        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(Ops::Base::GetOpInfo(context).c_str(), "softmax_sum",
-                                               (std::string() + std::to_string(softmaxSumShapeDim)).c_str(),
-                                               (std::string() + "The shape of softmaxSum is invalid, got " +
-                                                std::to_string(softmaxSumShapeDim) + " dimensions")
-                                                   .c_str());
+    const auto reason = "The input layout requires rank " + std::to_string(expectedRank);
+    OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(opName, name, std::to_string(shape.GetDimNum()).c_str(), reason.c_str());
+    return false;
+}
+
+ge::graphStatus CheckValueDtype(gert::TilingContext* context)
+{
+    auto valueDesc = context->GetOptionalInputDesc(static_cast<size_t>(InputIndex::VALUE));
+    auto queryDesc = context->GetInputDesc(static_cast<size_t>(InputIndex::QUERY));
+    OP_CHECK_IF(valueDesc == nullptr || queryDesc == nullptr,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "query, value",
+                                                         "Missing query or value descriptor."),
+                return ge::GRAPH_FAILED);
+    auto valueType = valueDesc->GetDataType();
+    if (valueType != ge::DT_FLOAT16 && valueType != ge::DT_BF16) {
+        OP_LOGE_FOR_INVALID_DTYPE(context->GetNodeName(), "value", Ops::Base::ToString(valueType).c_str(),
+                                  "FP16 or BF16");
         return ge::GRAPH_FAILED;
     }
-    auto dim0 = softmaxSumShape->GetStorageShape().GetDim(0); // 0:n2
-    auto dim1 = softmaxSumShape->GetStorageShape().GetDim(1); // 1:t1
-    auto dim2 = softmaxSumShape->GetStorageShape().GetDim(2); // 2:g
+    if (valueType != queryDesc->GetDataType()) {
+        OP_LOGE_FOR_INVALID_DTYPE(context->GetNodeName(), "value", Ops::Base::ToString(valueType).c_str(),
+                                  Ops::Base::ToString(queryDesc->GetDataType()).c_str());
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
 
-    // softmaxMax shape: [N2, T1, G]
-    OP_CHECK_IF((dim0 != n2 || dim1 != t1 || dim2 != g),
-                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                    Ops::Base::GetOpInfo(context).c_str(), "softmax_sum",
-                    (std::string() + std::to_string(dim0) + ", " + std::to_string(dim1) + ", " + std::to_string(dim2) +
-                     ", " + std::to_string(n2) + ", " + std::to_string(t1) + ", " + std::to_string(g))
-                        .c_str(),
-                    (std::string() + "The shape of softmaxSum is invalid, got (" + std::to_string(dim0) + "," +
-                     std::to_string(dim1) + "," + std::to_string(dim2) + "), should be (" + std::to_string(n2) + "," +
-                     std::to_string(t1) + "," + std::to_string(g) + ")")
-                        .c_str()),
-                return ge::GRAPH_FAILED);
+static ge::graphStatus CheckTndSoftmaxShape(gert::TilingContext* context, InputIndex index, const char* name,
+                                            const gert::Shape& expected)
+{
+    auto tensor = context->GetOptionalInputShape(static_cast<size_t>(index));
+    if (tensor == nullptr) {
+        return ge::GRAPH_SUCCESS;
+    }
+    const auto& shape = tensor->GetStorageShape();
+    if (shape.GetDimNum() != expected.GetDimNum()) {
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context->GetNodeName(), name,
+                                                 std::to_string(shape.GetDimNum()).c_str(),
+                                                 "TND softmax statistics require rank 3");
+        return ge::GRAPH_FAILED;
+    }
+    if (shape != expected) {
+        OP_LOGE_FOR_INVALID_SHAPE(context->GetNodeName(), name, Ops::Base::ToString(shape).c_str(),
+                                  Ops::Base::ToString(expected).c_str());
+        return ge::GRAPH_FAILED;
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -95,6 +100,7 @@ ge::graphStatus CheckAttentionInShape(gert::TilingContext* context)
     }
     auto queryShape = context->GetInputShape(static_cast<size_t>(InputIndex::QUERY));
     auto valueShape = context->GetOptionalInputShape(static_cast<size_t>(InputIndex::VALUE));
+    const char* valueName = valueShape == nullptr ? "out, key" : "out, value";
     if (valueShape == nullptr) {
         valueShape = context->GetInputShape(static_cast<size_t>(InputIndex::KEY));
     }
@@ -103,7 +109,7 @@ ge::graphStatus CheckAttentionInShape(gert::TilingContext* context)
     auto valueShapeDim = valueShape->GetStorageShape().GetDimNum();
     if (attentionInShapeDim != queryShapeDim) {
         OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-            Ops::Base::GetOpInfo(context).c_str(), "query, out",
+            Ops::Base::GetOpInfo(context).c_str(), "out, query",
             (std::string() + std::to_string(attentionInShapeDim) + ", " + std::to_string(queryShapeDim)).c_str(),
             (std::string() + "The dimnum of attentionIn " + std::to_string(attentionInShapeDim) +
              " should be equal to query " + std::to_string(queryShapeDim))
@@ -112,10 +118,10 @@ ge::graphStatus CheckAttentionInShape(gert::TilingContext* context)
     }
     if (attentionInShapeDim != valueShapeDim) {
         OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-            Ops::Base::GetOpInfo(context).c_str(), "out",
+            Ops::Base::GetOpInfo(context).c_str(), valueName,
             (std::string() + std::to_string(attentionInShapeDim) + ", " + std::to_string(valueShapeDim)).c_str(),
             (std::string() + "The dimnum of attentionIn " + std::to_string(attentionInShapeDim) +
-             " should be equal to value " + std::to_string(valueShapeDim))
+             " must match the reference tensor rank " + std::to_string(valueShapeDim))
                 .c_str());
         return ge::GRAPH_FAILED;
     }
@@ -123,7 +129,7 @@ ge::graphStatus CheckAttentionInShape(gert::TilingContext* context)
     for (size_t i = 0; i < queryShapeDim - 1; i++) {
         if (attentionInShape->GetStorageShape().GetDim(i) != queryShape->GetStorageShape().GetDim(i)) {
             OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                Ops::Base::GetOpInfo(context).c_str(), "out",
+                Ops::Base::GetOpInfo(context).c_str(), "out, query",
                 (std::string() + std::to_string(i) + ", " +
                  std::to_string(attentionInShape->GetStorageShape().GetDim(i)) + ", " +
                  std::to_string(queryShape->GetStorageShape().GetDim(i)))
@@ -139,7 +145,7 @@ ge::graphStatus CheckAttentionInShape(gert::TilingContext* context)
     if (attentionInShape->GetStorageShape().GetDim(queryShapeDim - 1) !=
         valueShape->GetStorageShape().GetDim(queryShapeDim - 1)) {
         OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-            Ops::Base::GetOpInfo(context).c_str(), "out",
+            Ops::Base::GetOpInfo(context).c_str(), valueName,
             (std::string() + std::to_string(attentionInShape->GetStorageShape().GetDim(queryShapeDim - 1)) + ", " +
              std::to_string(valueShape->GetStorageShape().GetDim(queryShapeDim - 1)))
                 .c_str(),
@@ -161,16 +167,13 @@ ge::graphStatus CheckSoftmaxDtype(gert::TilingContext* context)
                                                          "softmax_max or softmax_sum is nullptr."),
                 return ge::GRAPH_FAILED);
 
-    auto softmaxMaxType = static_cast<uint32_t>(softmaxMax->GetDataType());
-    auto softmaxSumType = static_cast<uint32_t>(softmaxSum->GetDataType());
-
-    bool softmaxTypeCheck = (softmaxMaxType == softmaxSumType) && (softmaxMaxType == ge::DT_FLOAT);
-    OP_CHECK_IF(
-        softmaxTypeCheck != true,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "softmax_max, softmax_sum",
-                                                 "softmaxMaxType should be DT_FLOAT and same with softmaxSumType"),
-        return ge::GRAPH_FAILED);
-
+    if (softmaxMax->GetDataType() != ge::DT_FLOAT || softmaxSum->GetDataType() != ge::DT_FLOAT) {
+        const bool invalidMax = softmaxMax->GetDataType() != ge::DT_FLOAT;
+        auto dtype = invalidMax ? softmaxMax->GetDataType() : softmaxSum->GetDataType();
+        OP_LOGE_FOR_INVALID_DTYPE(context->GetNodeName(), invalidMax ? "softmax_max" : "softmax_sum",
+                                  Ops::Base::ToString(dtype).c_str(), "FLOAT");
+        return ge::GRAPH_FAILED;
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -183,14 +186,12 @@ ge::graphStatus CheckAttentionInDtype(gert::TilingContext* context)
                                                          "query or attentionIn is nullptr."),
                 return ge::GRAPH_FAILED);
 
-    auto queryType = static_cast<uint32_t>(query->GetDataType());
-    auto attentionInType = static_cast<uint32_t>(attentionIn->GetDataType());
-
-    OP_CHECK_IF(queryType != attentionInType,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "query, out",
-                                                         "invalid attentionIn dtype should be same with query's dtype"),
-                return ge::GRAPH_FAILED);
-
+    if (query->GetDataType() != attentionIn->GetDataType()) {
+        OP_LOGE_FOR_INVALID_DTYPE(context->GetNodeName(), "out",
+                                  Ops::Base::ToString(attentionIn->GetDataType()).c_str(),
+                                  Ops::Base::ToString(query->GetDataType()).c_str());
+        return ge::GRAPH_FAILED;
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -218,11 +219,12 @@ ge::graphStatus CheckTndShapeValid(gert::TilingContext* context, int64_t t1, int
                 return ge::GRAPH_FAILED);
 
     auto g = n1 / n2;
-    auto ret = CheckTndSoftmaxMaxShape(context, t1, n2, g);
+    const gert::Shape expected{n2, t1, g};
+    auto ret = CheckTndSoftmaxShape(context, InputIndex::SOFTMAX_MAX, "softmax_max", expected);
     if (ret != ge::GRAPH_SUCCESS) {
         return ret;
     }
-    ret = CheckTndSoftmaxSumShape(context, t1, n2, g);
+    ret = CheckTndSoftmaxShape(context, InputIndex::SOFTMAX_SUM, "softmax_sum", expected);
     if (ret != ge::GRAPH_SUCCESS) {
         return ret;
     }

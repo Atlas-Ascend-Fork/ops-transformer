@@ -16,10 +16,14 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
+#include <string>
+#include <utility>
 #include <vector>
 #include <register/tilingdata_base.h>
 #include <register/op_impl_registry.h>
 #include <tiling/tiling_api.h>
+#include "exe_graph/runtime/extended_kernel_context.h"
 #include "err/ops_err.h"
 #include "log/log.h"
 
@@ -33,6 +37,33 @@ constexpr size_t DIM_1 = 1;
 constexpr size_t DIM_2 = 2;
 constexpr size_t DIM_3 = 3;
 constexpr size_t DIM_4 = 4;
+
+inline size_t GetOutputInstanceIndex(const gert::ExtendedKernelContext* context, size_t irIndex)
+{
+    const auto* instance = context->GetIrOutputInstanceInfo(irIndex);
+    if (instance == nullptr) {
+        // Older graphs use fixed output slots.
+        return irIndex;
+    }
+    return instance->GetInstanceNum() == 0 ? context->GetComputeNodeOutputNum() : instance->GetInstanceStart();
+}
+
+inline ge::graphStatus CheckLayouts(const char* opName, const char* layoutQ, const char* layoutKV)
+{
+    for (const auto& layout : {std::make_pair("layout_q", layoutQ), std::make_pair("layout_kv", layoutKV)}) {
+        if (layout.second == nullptr || (strcmp(layout.second, TND_STR) != 0 && strcmp(layout.second, BSND_STR) != 0)) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                opName, layout.first, layout.second == nullptr ? "null" : layout.second, "Expected TND or BSND.");
+            return ge::GRAPH_FAILED;
+        }
+    }
+    if (strcmp(layoutQ, layoutKV) != 0) {
+        OP_LOGE_FOR_INVALID_FORMATS_WITH_REASON(opName, "layout_q, layout_kv", std::string(layoutQ) + ", " + layoutKV,
+                                                "Both layouts must match.");
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
 
 enum class InputLayout : uint32_t {
     BSH = 0,

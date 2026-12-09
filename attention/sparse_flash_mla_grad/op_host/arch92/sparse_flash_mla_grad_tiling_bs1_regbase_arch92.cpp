@@ -15,6 +15,7 @@
 
 #include "sparse_flash_mla_grad_tiling_bs1_regbase_arch92.h"
 #include "op_host/tiling_templates_registry.h"
+#include "util/shape_util.h"
 #include "op_host/tiling_type.h"
 
 namespace optiling {
@@ -41,14 +42,17 @@ ge::graphStatus CheckAttentionInShapeArch92(gert::TilingContext* context)
     auto attentionInShapeDim = attentionInShape->GetStorageShape().GetDimNum();
     auto queryShapeDim = queryShape->GetStorageShape().GetDimNum();
     if (attentionInShapeDim != queryShapeDim) {
-        OP_LOGE(context, "The dimnum of attentionIn %zu should be equal to query %zu", attentionInShapeDim,
-                queryShapeDim);
+        OP_LOGE_FOR_INVALID_SHAPEDIMS_WITH_REASON(
+            context->GetNodeName(), "out, query",
+            std::to_string(attentionInShapeDim) + ", " + std::to_string(queryShapeDim), "Both ranks must match.");
         return ge::GRAPH_FAILED;
     }
     for (size_t i = 0; i < queryShapeDim - 1; i++) {
         if (attentionInShape->GetStorageShape().GetDim(i) != queryShape->GetStorageShape().GetDim(i)) {
-            OP_LOGE(context, "The dim %zu of attentionIn shape is invalid, got %ld, should be %ld", i,
-                    attentionInShape->GetStorageShape().GetDim(i), queryShape->GetStorageShape().GetDim(i));
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context->GetNodeName(), "out, query",
+                                                   Ops::Base::ToString(attentionInShape->GetStorageShape()) + ", " +
+                                                       Ops::Base::ToString(queryShape->GetStorageShape()),
+                                                   "Leading dimensions must match.");
             return ge::GRAPH_FAILED;
         }
     }
@@ -65,9 +69,10 @@ ge::graphStatus CheckAttentionInShapeArch92(gert::TilingContext* context)
         // check head_dim, attention D == value D
         if (attentionInShape->GetStorageShape().GetDim(queryShapeDim - 1) !=
             oriKVShape->GetStorageShape().GetDim(queryShapeDim - 1)) {
-            OP_LOGE(context, "The head_dim of attentionIn shape is invalid, got %ld, should be %ld",
-                    attentionInShape->GetStorageShape().GetDim(queryShapeDim - 1),
-                    oriKVShape->GetStorageShape().GetDim(queryShapeDim - 1));
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context->GetNodeName(), "out, ori_kv",
+                                                   Ops::Base::ToString(attentionInShape->GetStorageShape()) + ", " +
+                                                       Ops::Base::ToString(oriKVShape->GetStorageShape()),
+                                                   "Head dimensions must match.");
             return ge::GRAPH_FAILED;
         }
     }
@@ -81,9 +86,10 @@ ge::graphStatus CheckAttentionInShapeArch92(gert::TilingContext* context)
         // check head_dim, attention D == value D
         if (attentionInShape->GetStorageShape().GetDim(queryShapeDim - 1) !=
             cmpKVShape->GetStorageShape().GetDim(queryShapeDim - 1)) {
-            OP_LOGE(context, "The head_dim of attentionIn shape is invalid, got %ld, should be %ld",
-                    attentionInShape->GetStorageShape().GetDim(queryShapeDim - 1),
-                    cmpKVShape->GetStorageShape().GetDim(queryShapeDim - 1));
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context->GetNodeName(), "out, cmp_kv",
+                                                   Ops::Base::ToString(attentionInShape->GetStorageShape()) + ", " +
+                                                       Ops::Base::ToString(cmpKVShape->GetStorageShape()),
+                                                   "Head dimensions must match.");
             return ge::GRAPH_FAILED;
         }
     }
@@ -103,8 +109,9 @@ ge::graphStatus CheckAttentionInDtypeArch92(gert::TilingContext* context)
     auto attentionInType = static_cast<uint32_t>(attentionIn->GetDataType());
 
     OP_CHECK_IF(queryType != attentionInType,
-                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
-                                            "invalid attentionIn dtype should be same with query's dtype"),
+                OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+                    context->GetNodeName(), "out, query",
+                    std::to_string(attentionInType) + ", " + std::to_string(queryType), "Both dtypes must match."),
                 return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
@@ -114,15 +121,18 @@ ge::graphStatus CheckTndShapeValidArch92(gert::TilingContext* context, int64_t t
                                          int64_t n2)
 {
     if (context == nullptr) {
-        OP_LOGE(context, "context is nullptr");
+        OP_LOGE("SparseFlashMlaGrad", "context is nullptr");
         return ge::GRAPH_FAILED;
     }
 
     auto isShapeInValid = (t1 == 0 || n1 == 0 || d == 0 || d2 == 0 || n2 == 0);
-    OP_CHECK_IF(
-        isShapeInValid,
-        OP_LOGE(context, "input shape error, got 0 in tnd(%ld,%ld,%ld) or tnd(%ld,%ld,%ld)", t1, n1, d, t1, n1, d2),
-        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(isShapeInValid,
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context->GetNodeName(), "query, out, kv",
+                                                      "T1=" + std::to_string(t1) + ", N1=" + std::to_string(n1) +
+                                                          ", D=" + std::to_string(d) + ", D2=" + std::to_string(d2) +
+                                                          ", N2=" + std::to_string(n2),
+                                                      "TND dimensions must be nonzero."),
+                return ge::GRAPH_FAILED);
 
     auto g = n1 / n2;
     auto ret = CheckAttentionInShapeArch92(context);
@@ -136,7 +146,7 @@ ge::graphStatus CheckTndShapeValidArch92(gert::TilingContext* context, int64_t t
 ge::graphStatus CheckDtypeValidArch92(gert::TilingContext* context)
 {
     if (context == nullptr) {
-        OP_LOGE(context, "context is nullptr");
+        OP_LOGE("SparseFlashMlaGrad", "context is nullptr");
         return ge::GRAPH_FAILED;
     }
 
@@ -172,9 +182,9 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::GetShapeAttrsInfo()
     /*
     Get all shape info and attr
     */
-    opName = context_->GetNodeName();
-    OP_CHECK_IF(context_ == nullptr, OPS_REPORT_VECTOR_INNER_ERR(opName, "context is nullptr."),
+    OP_CHECK_IF(context_ == nullptr, OPS_REPORT_VECTOR_INNER_ERR("SparseFlashMlaGrad", "context is nullptr."),
                 return ge::GRAPH_FAILED);
+    opName = context_->GetNodeName();
     OP_CHECK_IF(context_->GetAttrs() == nullptr, OPS_REPORT_VECTOR_INNER_ERR(opName, "GetAttrs is nullptr."),
                 return ge::GRAPH_FAILED);
 
@@ -657,29 +667,19 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::CheckOutShapeInfo(cons
                                                                             const gert::Shape& outputshape,
                                                                             const char* inputLayout)
 {
-    if (strcmp(inputLayout, TND_STR) == 0) {
-        if (inputshape.GetDim(DIM_0) != outputshape.GetDim(DIM_0) ||
-            inputshape.GetDim(DIM_1) != outputshape.GetDim(DIM_1) ||
-            inputshape.GetDim(DIM_2) != outputshape.GetDim(DIM_2)) {
-            OP_LOGE(context_, "SparseFlashMlaGrad Input %s [%ld, %ld, %ld] is not equal to Output d_%s [%ld, %ld, %ld]",
-                    inputName, inputshape.GetDim(DIM_0), inputshape.GetDim(DIM_1), inputshape.GetDim(DIM_2), inputName,
-                    outputshape.GetDim(DIM_0), outputshape.GetDim(DIM_1), outputshape.GetDim(DIM_2));
-            return ge::GRAPH_FAILED;
-        }
-    } else {
-        if (inputshape.GetDim(DIM_0) != outputshape.GetDim(DIM_0) ||
-            inputshape.GetDim(DIM_1) != outputshape.GetDim(DIM_1) ||
-            inputshape.GetDim(DIM_2) != outputshape.GetDim(DIM_2) ||
-            inputshape.GetDim(DIM_3) != outputshape.GetDim(DIM_3)) {
-            OP_LOGE(context_,
-                    "SparseFlashMlaGrad Input %s [%ld, %ld, %ld, %ld] is not equal to Output d_%s [%ld, %ld, %ld, %ld]",
-                    inputName, inputshape.GetDim(DIM_0), inputshape.GetDim(DIM_1), inputshape.GetDim(DIM_2),
-                    inputshape.GetDim(DIM_3), inputName, outputshape.GetDim(DIM_0), outputshape.GetDim(DIM_1),
-                    outputshape.GetDim(DIM_2), outputshape.GetDim(DIM_3));
-            return ge::GRAPH_FAILED;
-        }
+    const std::string names = std::string(inputName) + ", d_" + inputName;
+    if (inputshape.GetDimNum() != strlen(inputLayout) || outputshape.GetDimNum() != inputshape.GetDimNum()) {
+        OP_LOGE_FOR_INVALID_SHAPEDIMS_WITH_REASON(
+            opName, names, std::to_string(inputshape.GetDimNum()) + ", " + std::to_string(outputshape.GetDimNum()),
+            "Both ranks must match the layout.");
+        return ge::GRAPH_FAILED;
     }
-
+    if (inputshape != outputshape) {
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+            opName, names, Ops::Base::ToString(inputshape) + ", " + Ops::Base::ToString(outputshape),
+            "Gradient shape must match the input.");
+        return ge::GRAPH_FAILED;
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -691,15 +691,13 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::GetOriWinToken(int64_t
 
     auto oriWinLeft = *context_->GetAttrs()->GetAttrPointer<int64_t>(static_cast<size_t>(AttrIndex::ORI_WIN_LEFT));
     auto oriWinRight = *context_->GetAttrs()->GetAttrPointer<int64_t>(static_cast<size_t>(AttrIndex::ORI_WIN_RIGHT));
+    OP_CHECK_IF((oriWinLeft != -1 && oriWinLeft != 127) || (oriWinRight != -1 && oriWinRight != 0),
+                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(opName, "ori_win_left, ori_win_right",
+                                                       std::to_string(oriWinLeft) + ", " + std::to_string(oriWinRight),
+                                                       "Left must be 127 or -1 and right must be 0 or -1."),
+                return ge::GRAPH_FAILED);
     oriWinLeft = oriWinLeft == -1 ? INT32_MAX : oriWinLeft;
     oriWinRight = oriWinRight == -1 ? INT32_MAX : oriWinRight;
-    if (oriWinLeft < 0 || oriWinRight < 0) {
-        OP_LOGE(context_,
-                "ori_win_left and ori_win_right should be greater than or equal to 0 or equal to -1, but got "
-                "ori_win_left: [%ld], ori_win_right: [%ld].",
-                oriWinLeft, oriWinRight);
-        return ge::GRAPH_FAILED;
-    }
     baseParams_->set_oriWinLeft(oriWinLeft);
     baseParams_->set_oriWinRight(oriWinRight);
     return ge::GRAPH_SUCCESS;
@@ -717,17 +715,16 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::GetBaseShapeInfo()
     // input
     const gert::Shape& qShape = context_->GetInputShape(static_cast<size_t>(InputIndex::QUERY))->GetStorageShape();
     const gert::Shape& dqueryShape = context_->GetOutputShape(static_cast<size_t>(OutputIndex::DQ))->GetStorageShape();
-    const gert::Shape& doriKVShape =
-        context_->GetOutputShape(static_cast<size_t>(OutputIndex::DORI_KV))->GetStorageShape();
-    const gert::Shape& dcmpKVShape =
-        context_->GetOutputShape(static_cast<size_t>(OutputIndex::DCMP_KV))->GetStorageShape();
-    const gert::Shape& dsinksShape =
-        context_->GetOutputShape(static_cast<size_t>(OutputIndex::DSINKS))->GetStorageShape();
-    const gert::Shape& oriSoftmaxL1Shape =
-        context_->GetOutputShape(static_cast<size_t>(OutputIndex::ORI_SOFTMAX_L1_NORM))->GetStorageShape();
-    const gert::Shape& cmpSoftmaxL1Shape =
-        context_->GetOutputShape(static_cast<size_t>(OutputIndex::CMP_SOFTMAX_L1_NORM))->GetStorageShape();
     uint32_t dimSize = qShape.GetDimNum();
+    if (CheckLayouts(opName, layoutQ, layoutKV) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+
+    if (static_cast<size_t>(dimSize) != strlen(layoutQ)) {
+        OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(opName, "query", layoutQ,
+                                               "Layout rank must match query rank " + std::to_string(dimSize));
+        return ge::GRAPH_FAILED;
+    }
     int64_t dimDq = qShape.GetDim(dimSize - 1);
 
     auto status = CheckOutShapeInfo(qShape, "query", dqueryShape, layoutQ);
@@ -736,7 +733,7 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::GetBaseShapeInfo()
     }
 
     if (dimDq != D_SIZE) {
-        OP_LOGE(context_, "head_dim of Query[%ld] should be equal to 512.", dimDq);
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "query", std::to_string(dimDq), "Head dimension must be 512.");
         return ge::GRAPH_FAILED;
     }
 
@@ -744,17 +741,29 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::GetBaseShapeInfo()
     if (oriKV != nullptr) {
         tmpData.oriKV = true;
         const gert::Shape& oriKVShape = oriKV->GetStorageShape();
-        status = CheckOutShapeInfo(oriKVShape, "ori_kv", doriKVShape, layoutKV);
+        const auto* gradShape =
+            context_->GetOutputShape(GetOutputInstanceIndex(context_, static_cast<size_t>(OutputIndex::DORI_KV)));
+        OP_CHECK_IF(
+            gradShape == nullptr,
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "d_ori_kv", "A gradient output is required for ori_kv."),
+            return ge::GRAPH_FAILED);
+        status = CheckOutShapeInfo(oriKVShape, "ori_kv", gradShape->GetStorageShape(), layoutKV);
         if (status == ge::GRAPH_FAILED) {
             return ge::GRAPH_FAILED;
         }
         int64_t dimDorikv = oriKVShape.GetDim(dimSize - 1);
         if (dimDorikv != D_SIZE) {
-            OP_LOGE(context_, "head_dim of ori_kv[%ld] should be equal to 512.", dimDorikv);
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "ori_kv", std::to_string(dimDorikv),
+                                                  "Head dimension must be 512.");
             return ge::GRAPH_FAILED;
         }
         if (dimDq < dimDorikv) {
             OP_LOGE(context_, "head_dim of Query[%ld] cannot be less than head_dim of ori_kv[%ld].", dimDq, dimDorikv);
+            return ge::GRAPH_FAILED;
+        }
+        if (oriKVShape.GetDim(dimSize - 2) != 1) {
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "ori_kv", std::to_string(oriKVShape.GetDim(dimSize - 2)),
+                                                  "Expected one KV head.");
             return ge::GRAPH_FAILED;
         }
         if (strcmp(layoutQ, TND_STR) == 0) {
@@ -773,13 +782,20 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::GetBaseShapeInfo()
     if (cmpKV != nullptr) {
         tmpData.cmpKV = true;
         const gert::Shape& cmpKVShape = cmpKV->GetStorageShape();
-        status = CheckOutShapeInfo(cmpKVShape, "cmp_kv", dcmpKVShape, layoutKV);
+        const auto* gradShape =
+            context_->GetOutputShape(GetOutputInstanceIndex(context_, static_cast<size_t>(OutputIndex::DCMP_KV)));
+        OP_CHECK_IF(
+            gradShape == nullptr,
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "d_cmp_kv", "A gradient output is required for cmp_kv."),
+            return ge::GRAPH_FAILED);
+        status = CheckOutShapeInfo(cmpKVShape, "cmp_kv", gradShape->GetStorageShape(), layoutKV);
         if (status == ge::GRAPH_FAILED) {
             return ge::GRAPH_FAILED;
         }
         int64_t dimDcmpkv = cmpKVShape.GetDim(dimSize - 1);
         if (dimDcmpkv != D_SIZE) {
-            OP_LOGE(context_, "head_dim of cmp_kv[%ld] should be equal to 512.", dimDcmpkv);
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "cmp_kv", std::to_string(dimDcmpkv),
+                                                  "Head dimension must be 512.");
             return ge::GRAPH_FAILED;
         }
         if (dimDq < dimDcmpkv) {
@@ -841,6 +857,14 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::GetBaseShapeInfo()
 
     auto oriMaskMode = *context_->GetAttrs()->GetAttrPointer<int64_t>(static_cast<size_t>(AttrIndex::ORI_MASK_MODE));
     auto cmpMaskMode = *context_->GetAttrs()->GetAttrPointer<int64_t>(static_cast<size_t>(AttrIndex::CMP_MASK_MODE));
+    OP_CHECK_IF(oriMaskMode != 0 && oriMaskMode != 3 && oriMaskMode != 4,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "ori_mask_mode", std::to_string(oriMaskMode),
+                                                      "Expected 0, 3 or 4."),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        cmpMaskMode != 0 && cmpMaskMode != 3,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "cmp_mask_mode", std::to_string(cmpMaskMode), "Expected 0 or 3."),
+        return ge::GRAPH_FAILED);
     baseParams_->set_oriSparseMode(oriMaskMode);
     baseParams_->set_cmpSparseMode(cmpMaskMode);
     if (GetOriWinToken(oriMaskMode) != ge::GRAPH_SUCCESS) {
@@ -849,7 +873,8 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::GetBaseShapeInfo()
 
     auto cmpRatio = *context_->GetAttrs()->GetAttrPointer<int64_t>(static_cast<size_t>(AttrIndex::CMP_RATIO));
     if (cmpRatio < 1 || cmpRatio > 128) {
-        OP_LOGE(context_, "cmp_ratio must be in the range [1, 128], but got [%ld].", cmpRatio);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "cmp_ratio", std::to_string(cmpRatio),
+                                              "Expected a value in [1, 128].");
         return ge::GRAPH_FAILED;
     }
     auto usedSeqCmpKV = context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::SEQUSED_CMP_KV));
@@ -859,12 +884,15 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::GetBaseShapeInfo()
     }
     auto cmpResidualKV = context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::CMP_RESIDUAL_KV));
     if (cmpMaskMode == 3 && cmpRatio != 1 && cmpResidualKV == nullptr) {
-        OP_LOGE(context_, "cmp_residual_kv is required when cmp_mask_mode is 3 with cmp_ratio not equal to 1!");
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            opName, "cmp_residual_kv", "null",
+            "Tensor is required when cmp_mask_mode is 3 and cmp_ratio differs from 1.");
         return ge::GRAPH_FAILED;
     }
     auto oriTopkLength = context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::ORI_TOPK_LENGTH));
     if (oriSparseIndices != nullptr && oriMaskMode == 0 && oriTopkLength == nullptr) {
-        OP_LOGE(context_, "ori_topk_length is required when ori_sparse_indices exist with ori_mask_mode equal to 0!");
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "ori_topk_length", "null",
+                                              "Tensor is required with ori_sparse_indices and ori_mask_mode 0.");
         return ge::GRAPH_FAILED;
     }
     if (oriTopkLength != nullptr) {
@@ -874,7 +902,8 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::GetBaseShapeInfo()
 
     auto cmpTopkLength = context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::CMP_TOPK_LENGTH));
     if (cmpSparseIndices != nullptr && cmpMaskMode == 0 && cmpTopkLength == nullptr) {
-        OP_LOGE(context_, "cmp_topk_length is required when cmp_sparse_indices exist with cmp_mask_mode equal to 0!");
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "cmp_topk_length", "null",
+                                              "Tensor is required with cmp_sparse_indices and cmp_mask_mode 0.");
         return ge::GRAPH_FAILED;
     }
     if (cmpTopkLength != nullptr) {
@@ -884,7 +913,7 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::GetBaseShapeInfo()
 
     auto softmaxLseShape = context_->GetInputShape(static_cast<size_t>(InputIndex::LSE))->GetStorageShape();
     if (softmaxLseShape.GetDimNum() == 0) {
-        OP_LOGE(context_, "The shape of softmax_lse cannot be zero! ");
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "lse", "0", "Rank must be greater than zero.");
         return ge::GRAPH_FAILED;
     }
 
@@ -896,7 +925,8 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::GetBaseShapeInfo()
 
     auto metadataTensor = context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::METADATA));
     if (metadataTensor == nullptr) {
-        OP_LOGE(context_, "%s must be provided!", METADATA_NAME.c_str());
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "metadata", "null",
+                                              "Tensor is required for this tiling implementation.");
         return ge::GRAPH_FAILED;
     }
 
@@ -909,50 +939,38 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::GetBaseShapeInfo()
 
     tmpData.deterministic = (context_->GetDeterministic() == 1);
 
-    if (strcmp(layoutQ, TND_STR) != 0 && strcmp(layoutQ, BSND_STR) != 0 && strcmp(layoutKV, TND_STR) != 0 &&
-        strcmp(layoutKV, BSND_STR) != 0 && strcmp(layoutQ, layoutKV) != 0) {
-        OP_LOGE(context_,
-                "SparseFlashMlaGrad only support TND or BSND layout, and layoutQ must equal to layoutKV, but now "
-                "layoutQ is %s and layoutKV is %s.",
-                layoutQ, layoutKV);
-        return ge::GRAPH_FAILED;
-    }
-
-    if (static_cast<size_t>(dimSize) != strlen(layoutQ)) {
-        OP_LOGE(context_, "SparseFlashMlaGrad layout dims is not equal to the input's dim, now the query of dim is %u.",
-                dimSize);
-        return ge::GRAPH_FAILED;
-    }
-
     if (strcmp(layoutQ, TND_STR) == 0) {
-        const gert::Shape& actSeqQLenShape =
-            context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::CU_SEQLENS_Q))->GetStorageShape();
+        auto cuSeqQ = context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::CU_SEQLENS_Q));
+        OP_CHECK_IF(
+            cuSeqQ == nullptr,
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "cu_seqlens_q", "null", "Tensor is required for TND layout."),
+            return ge::GRAPH_FAILED);
+        const auto& actSeqQLenShape = cuSeqQ->GetStorageShape();
+        OP_CHECK_IF(actSeqQLenShape.GetDimNum() != 1 || actSeqQLenShape.GetDim(DIM_0) < 2,
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "cu_seqlens_q", Ops::Base::ToString(actSeqQLenShape),
+                                                          "Expected shape [B+1] with positive B."),
+                    return ge::GRAPH_FAILED);
         tmpData.b = actSeqQLenShape.GetDim(DIM_0) - 1;
         tmpData.t1 = qShape.GetDim(DIM_0);
         tmpData.s1 = tmpData.t1;
         tmpData.s2 = tmpData.t2;
         tmpData.s3 = tmpData.t3;
-        OP_CHECK_IF(tmpData.n2 == 0, OP_LOGE(context_, "headnum of key and value is 0"), return ge::GRAPH_FAILED);
-        tmpData.g = qShape.GetDim(DIM_1) / tmpData.n2;
         tmpData.layout = static_cast<uint32_t>(InputLayout::TND);
     } else { // BSND
         tmpData.b = qShape.GetDim(DIM_0);
         tmpData.s1 = qShape.GetDim(DIM_1);
-        OP_CHECK_IF(tmpData.n2 == 0, OP_LOGE(context_, "headnum of key and value is 0"), return ge::GRAPH_FAILED);
-        tmpData.g = qShape.GetDim(DIM_2) / tmpData.n2;
         tmpData.layout = static_cast<uint32_t>(InputLayout::BSND);
     }
 
-    if (tmpData.g <= 0) {
-        OP_LOGE(context_, "g (N1 / N2) should be larger than 0, but got g=%ld.", tmpData.g);
+    const int64_t n1 = qShape.GetDim(dimSize - 2);
+    if (tmpData.n2 != 1 || n1 < 1 || n1 > 128) {
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "query, kv",
+                                              std::to_string(n1) + ", " + std::to_string(tmpData.n2),
+                                              "Expected N1 in [1, 128] and N2 equal to 1.");
         return ge::GRAPH_FAILED;
     }
 
-    int64_t n1 = tmpData.n2 * tmpData.g;
-    if (tmpData.n2 != 1 && (n1 != 128 || n1 != 64)) {
-        OP_LOGE(context_, "SparseFlashMlaGrad only support n2=1 and n1=64/128, but got n2=%ld n1=%ld.", tmpData.n2, n1);
-    }
-
+    tmpData.g = n1;
     baseParams_->set_b(tmpData.b);
     baseParams_->set_g(tmpData.g);
     OP_CHECK_IF(baseParams_->get_g() == 0, OP_LOGE(context_, "g is 0"), return ge::GRAPH_FAILED);
@@ -977,8 +995,7 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::GetBaseShapeInfo()
 
     auto ret = CheckDtypeValidArch92(context_);
     if (ret != ge::GRAPH_SUCCESS) {
-        OP_LOGE(context_, "SparseFlashMlaGrad the dtype of input is invalid.");
-        return ge::GRAPH_FAILED;
+        return ret;
     }
 
     if (tmpData.layout == static_cast<uint32_t>(InputLayout::TND)) {
@@ -986,16 +1003,7 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::GetBaseShapeInfo()
     }
 
     if (ret != ge::GRAPH_SUCCESS) {
-        OP_LOGE(context_, "SparseFlashMlaGrad the input shape of TND Layout is invalid.");
-        return ge::GRAPH_FAILED;
-    }
-    if (tmpData.layout == static_cast<uint32_t>(InputLayout::TND)) {
-        ret = CheckTndShapeValidArch92(context_, tmpData.t1, tmpData.n2 * tmpData.g, tmpData.d, tmpData.d1, tmpData.n2);
-    }
-
-    if (ret != ge::GRAPH_SUCCESS) {
-        OP_LOGE(context_, "SparseFlashMlaGrad the input shape of TND Layout is invalid.");
-        return ge::GRAPH_FAILED;
+        return ret;
     }
     int32_t nNums = tmpData.layout == static_cast<uint32_t>(InputLayout::TND) ? tmpData.t1 : tmpData.b * tmpData.s1;
     baseParams_->set_totalSize(nNums);

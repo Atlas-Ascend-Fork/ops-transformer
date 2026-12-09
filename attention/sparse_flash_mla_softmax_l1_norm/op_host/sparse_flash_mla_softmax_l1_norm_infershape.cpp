@@ -15,6 +15,8 @@
 #include <graph/utils/type_utils.h>
 #include <register/op_impl_registry.h>
 #include "err/ops_err.h"
+#include "log/log.h"
+#include "platform/platform_info.h"
 
 using namespace ge;
 
@@ -25,6 +27,17 @@ constexpr uint32_t SPARSE_INDICES_INDEX = 3;
 constexpr uint32_t SOFTMAX_L1_NORM_INDEX = 0;
 constexpr uint32_t ATTR_MAX_SEQLEN_K_INDEX = 1;
 constexpr uint32_t ATTR_LAYOUT_Q_INDEX = 4;
+
+static bool UseDetailedInferShapeErrors()
+{
+    fe::PlatFormInfos platformInfo;
+    fe::OptionalInfos optionalInfo;
+    std::string arch;
+    return fe::PlatformInfoManager::Instance().GetPlatformInfoWithOutSocVersion(platformInfo, optionalInfo) ==
+               ge::GRAPH_SUCCESS &&
+           platformInfo.GetPlatformRes("version", "NpuArch", arch) &&
+           (arch == "3510" || arch == "9201" || arch == "9202");
+}
 
 static ge::graphStatus InferShapeSparseFlashMlaSoftmaxL1Norm(gert::InferShapeContext* context)
 {
@@ -41,9 +54,15 @@ static ge::graphStatus InferShapeSparseFlashMlaSoftmaxL1Norm(gert::InferShapeCon
     const char* layoutQPtr = attrs->GetAttrPointer<char>(ATTR_LAYOUT_Q_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context, layoutQPtr);
     std::string layoutQStr(layoutQPtr);
-    OP_CHECK_IF(layoutQStr != "BSND" && layoutQStr != "TND",
-                OP_LOGE(context, "layout_q only supports BSND or TND, but got %s.", layoutQStr.c_str()),
-                return ge::GRAPH_FAILED);
+    const char* opName = context->GetNodeName() ? context->GetNodeName() : "SparseFlashMlaSoftmaxL1Norm";
+    if (layoutQStr != "BSND" && layoutQStr != "TND") {
+        if (UseDetailedInferShapeErrors()) {
+            OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(opName, "layout_q", layoutQStr, "Expected BSND or TND");
+        } else {
+            OP_LOGE(context, "layout_q only supports BSND or TND, but got %s.", layoutQStr.c_str());
+        }
+        return ge::GRAPH_FAILED;
+    }
     const int64_t* maxSeqlenKPtr = attrs->GetAttrPointer<int64_t>(ATTR_MAX_SEQLEN_K_INDEX);
     int64_t maxSeqlenK = (maxSeqlenKPtr != nullptr) ? *maxSeqlenKPtr : 0;
 
@@ -51,13 +70,21 @@ static ge::graphStatus InferShapeSparseFlashMlaSoftmaxL1Norm(gert::InferShapeCon
     OP_CHECK_NULL_WITH_CONTEXT(context, outShape);
 
     const gert::Shape* sparseIndiceShape = context->GetOptionalInputShape(static_cast<size_t>(SPARSE_INDICES_INDEX));
+    const size_t expectedRank = layoutQStr == "BSND" ? 4 : 3;
+    if (queryShape->GetDimNum() != expectedRank || keyShape->GetDimNum() != expectedRank) {
+        const bool invalidQuery = queryShape->GetDimNum() != expectedRank;
+        const char* name = invalidQuery ? "query" : "key";
+        const size_t rank = (invalidQuery ? queryShape : keyShape)->GetDimNum();
+        if (UseDetailedInferShapeErrors()) {
+            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                opName, name, std::to_string(rank),
+                "Expected rank " + std::to_string(expectedRank) + " for " + layoutQStr + " layout");
+        } else {
+            OP_LOGE(context, "%s layout, %s dim num (%zu) must be %zu!", layoutQPtr, name, rank, expectedRank);
+        }
+        return ge::GRAPH_FAILED;
+    }
     if (layoutQStr == "BSND") {
-        OP_CHECK_IF(queryShape->GetDimNum() != 4,
-                    OP_LOGE(context, "BSND layout, query dim num (%zu) must be 4!", queryShape->GetDimNum()),
-                    return ge::GRAPH_FAILED);
-        OP_CHECK_IF(keyShape->GetDimNum() != 4,
-                    OP_LOGE(context, "BSND layout, key dim num (%zu) must be 4!", keyShape->GetDimNum()),
-                    return ge::GRAPH_FAILED);
         outShape->SetDimNum(4);
         outShape->SetDim(0, queryShape->GetDim(0)); // B
         outShape->SetDim(1, queryShape->GetDim(1)); // S1
@@ -69,12 +96,6 @@ static ge::graphStatus InferShapeSparseFlashMlaSoftmaxL1Norm(gert::InferShapeCon
             outShape->SetDim(3, keyShape->GetDim(1)); // S2
         }
     } else { // TND
-        OP_CHECK_IF(queryShape->GetDimNum() != 3,
-                    OP_LOGE(context, "TND layout, query dim num (%zu) must be 3!", queryShape->GetDimNum()),
-                    return ge::GRAPH_FAILED);
-        OP_CHECK_IF(keyShape->GetDimNum() != 3,
-                    OP_LOGE(context, "TND layout, key dim num (%zu) must be 3!", keyShape->GetDimNum()),
-                    return ge::GRAPH_FAILED);
         outShape->SetDimNum(3);
         outShape->SetDim(0, queryShape->GetDim(0)); // T1
         outShape->SetDim(1, keyShape->GetDim(1));   // N2

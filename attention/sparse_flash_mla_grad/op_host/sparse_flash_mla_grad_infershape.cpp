@@ -13,6 +13,7 @@
  * \brief
  */
 
+#include "sparse_flash_mla_grad_tiling_common.h"
 #include "log/log.h"
 #include <graph/utils/type_utils.h>
 #include <register/op_impl_registry.h>
@@ -76,29 +77,21 @@ ge::graphStatus InferShape4SparseFlashMlaGrad(gert::InferShapeContext* context)
     OP_LOGD(context, "Enter InferShape4SparseFlashMlaGrad.");
 
     const gert::Shape* queryShape = context->GetInputShape(static_cast<size_t>(InputIndex::QUERY));
-    const gert::Shape* oriKvShape = context->GetInputShape(static_cast<size_t>(InputIndex::ORI_KV));
-    const gert::Shape* cmpKvShape = context->GetInputShape(static_cast<size_t>(InputIndex::CMP_KV));
+    const gert::Shape* oriKvShape = context->GetOptionalInputShape(static_cast<size_t>(InputIndex::ORI_KV));
+    const gert::Shape* cmpKvShape = context->GetOptionalInputShape(static_cast<size_t>(InputIndex::CMP_KV));
     const gert::Shape* sinksShape = context->GetOptionalInputShape(static_cast<size_t>(InputIndex::SINKS));
     OP_CHECK_IF(queryShape == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(context).c_str(), "query",
                                                          "required shape, descriptor or attribute is missing"),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF(oriKvShape == nullptr,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(context).c_str(), "ori_kv",
-                                                         "required shape, descriptor or attribute is missing"),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(cmpKvShape == nullptr,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(context).c_str(), "cmp_kv",
-                                                         "required shape, descriptor or attribute is missing"),
-                return ge::GRAPH_FAILED);
 
     auto attrs = context->GetAttrs();
-    auto scaleValue = attrs->GetFloat(static_cast<size_t>(AttrIndex::SCALE_VALUE));
-    auto cmpRatio = attrs->GetInt(static_cast<size_t>(AttrIndex::CMP_RATIO));
     OP_CHECK_IF(attrs == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(context).c_str(), "attributes",
                                                          "required shape, descriptor or attribute is missing"),
                 return ge::GRAPH_FAILED);
+    auto scaleValue = attrs->GetFloat(static_cast<size_t>(AttrIndex::SCALE_VALUE));
+    auto cmpRatio = attrs->GetInt(static_cast<size_t>(AttrIndex::CMP_RATIO));
     OP_CHECK_IF(scaleValue == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(context).c_str(), "scale_value",
                                                          "required shape, descriptor or attribute is missing"),
@@ -109,29 +102,36 @@ ge::graphStatus InferShape4SparseFlashMlaGrad(gert::InferShapeContext* context)
                 return ge::GRAPH_FAILED);
 
     gert::Shape* dqShape = context->GetOutputShape(static_cast<size_t>(OutputIndex::DQ));
-    gert::Shape* dOriKvShape = context->GetOutputShape(static_cast<size_t>(OutputIndex::DORI_KV));
-    gert::Shape* dCmpKvShape = context->GetOutputShape(static_cast<size_t>(OutputIndex::DCMP_KV));
+    gert::Shape* dOriKvShape = context->GetOutputShape(
+        optiling::smlag::GetOutputInstanceIndex(context, static_cast<size_t>(OutputIndex::DORI_KV)));
+    gert::Shape* dCmpKvShape = context->GetOutputShape(
+        optiling::smlag::GetOutputInstanceIndex(context, static_cast<size_t>(OutputIndex::DCMP_KV)));
     OP_CHECK_IF(dqShape == nullptr,
                 REPORT_PREDEFINED_ERR_MSG("EZ1014", (std::vector<const char*>{"opName", "reason"}),
                                           (std::vector<const char*>{Ops::Base::GetOpInfo(context).c_str(),
                                                                     "dq is null; InferShape cannot continue"})),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF(dOriKvShape == nullptr,
+    OP_CHECK_IF(oriKvShape != nullptr && dOriKvShape == nullptr,
                 REPORT_PREDEFINED_ERR_MSG("EZ1014", (std::vector<const char*>{"opName", "reason"}),
                                           (std::vector<const char*>{Ops::Base::GetOpInfo(context).c_str(),
                                                                     "d_ori_kv is null; InferShape cannot continue"})),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF(dCmpKvShape == nullptr,
+    OP_CHECK_IF(cmpKvShape != nullptr && dCmpKvShape == nullptr,
                 REPORT_PREDEFINED_ERR_MSG("EZ1014", (std::vector<const char*>{"opName", "reason"}),
                                           (std::vector<const char*>{Ops::Base::GetOpInfo(context).c_str(),
                                                                     "d_cmp_kv is null; InferShape cannot continue"})),
                 return ge::GRAPH_FAILED);
     *dqShape = *queryShape;
-    *dOriKvShape = *oriKvShape;
-    *dCmpKvShape = *cmpKvShape;
+    if (dOriKvShape != nullptr) {
+        *dOriKvShape = oriKvShape != nullptr ? *oriKvShape : gert::Shape{0};
+    }
+    if (dCmpKvShape != nullptr) {
+        *dCmpKvShape = cmpKvShape != nullptr ? *cmpKvShape : gert::Shape{0};
+    }
 
     if (sinksShape != nullptr) {
-        gert::Shape* dSinksShape = context->GetOutputShape(static_cast<size_t>(OutputIndex::DSINKS));
+        gert::Shape* dSinksShape = context->GetOutputShape(
+            optiling::smlag::GetOutputInstanceIndex(context, static_cast<size_t>(OutputIndex::DSINKS)));
         OP_CHECK_IF(
             dSinksShape == nullptr,
             REPORT_PREDEFINED_ERR_MSG("EZ1014", (std::vector<const char*>{"opName", "reason"}),
@@ -154,15 +154,19 @@ ge::graphStatus InferDataType4SparseFlashMlaGrad(gert::InferDataTypeContext* con
     OP_LOGD(context, "Enter InferDataType4SparseFlashMlaGrad.");
 
     auto dtype = context->GetInputDataType(static_cast<size_t>(InputIndex::QUERY));
-    auto sinksDtype = context->GetInputDataType(static_cast<size_t>(InputIndex::SINKS));
+    auto sinksDtype = context->GetOptionalInputDataType(static_cast<size_t>(InputIndex::SINKS));
     auto softmaxDtype = context->GetInputDataType(static_cast<size_t>(InputIndex::LSE));
-    context->SetOutputDataType(static_cast<size_t>(OutputIndex::DQ), dtype);
-    context->SetOutputDataType(static_cast<size_t>(OutputIndex::DORI_KV), dtype);
-    context->SetOutputDataType(static_cast<size_t>(OutputIndex::DCMP_KV), dtype);
-    context->SetOutputDataType(static_cast<size_t>(OutputIndex::DSINKS), sinksDtype);
-    context->SetOutputDataType(static_cast<size_t>(OutputIndex::ORI_SOFTMAX_L1_NORM), softmaxDtype);
-    context->SetOutputDataType(static_cast<size_t>(OutputIndex::CMP_SOFTMAX_L1_NORM), softmaxDtype);
-
+    const ge::DataType outputTypes[] = {dtype, dtype, dtype, sinksDtype, softmaxDtype, softmaxDtype};
+    const size_t outputCount = context->GetComputeNodeOutputNum();
+    for (size_t irIndex = 0; irIndex < sizeof(outputTypes) / sizeof(outputTypes[0]); ++irIndex) {
+        const size_t index = optiling::smlag::GetOutputInstanceIndex(context, irIndex);
+        if (index < outputCount || irIndex == static_cast<size_t>(OutputIndex::DQ)) {
+            const auto status = context->SetOutputDataType(index, outputTypes[irIndex]);
+            if (status != GRAPH_SUCCESS) {
+                return status;
+            }
+        }
+    }
     return GRAPH_SUCCESS;
 }
 
