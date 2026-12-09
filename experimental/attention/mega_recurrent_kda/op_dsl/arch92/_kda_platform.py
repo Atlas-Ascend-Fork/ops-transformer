@@ -16,7 +16,6 @@ class Architecture:
     name: str = "dav-9201"
     directory: str = "arch92"
     aiv_per_aic: int = 1
-    mega_quotas: tuple[int, ...] = (8, 16, 24, 32, 64)
 
 
 _TARGET = Architecture()
@@ -33,7 +32,10 @@ def available_aic(ref):
     info = cannbotdsl.get_platform_info(stream=torch.npu.current_stream(ref.device))
     if info.npu_arch != _TARGET.name:
         raise ValueError("Mega KDA arch92 requires a dav-9201 device")
-    cube, vector = int(info.cube_core_num), int(info.vector_core_num)
-    if cube <= 0 or vector <= 0:
-        raise ValueError("KDA requires positive AIC and AIV stream quotas")
-    return min(cube, vector // _TARGET.aiv_per_aic)
+    hardware = torch.npu.get_device_properties(ref.device)
+    cube = min(int(hardware.cube_core_num), int(info.cube_core_num))
+    vector = min(int(hardware.vector_core_num), int(info.vector_core_num))
+    cores = min(cube, vector // _TARGET.aiv_per_aic)
+    if cores < 1:
+        raise ValueError("Mega KDA requires at least one AIC and its paired AIV cores")
+    return cores

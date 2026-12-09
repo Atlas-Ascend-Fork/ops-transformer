@@ -21,8 +21,8 @@ import torch
 __all__ = []
 
 _QUOTA_POLICY = {
-    "arch35": ("dav-3510", 2, (8, 16, 24, 28, 32)),
-    "arch92": ("dav-9201", 1, (8, 16, 24, 32, 64)),
+    "arch35": ("dav-3510", 2),
+    "arch92": ("dav-9201", 1),
 }
 
 
@@ -52,47 +52,38 @@ def _assert_environment(require_npu: bool) -> None:
         )
 
 
-def _available_core_quotas():
-    """Quotas supported by both the physical device and the current stream."""
+def _available_core_quota():
+    """Return the largest paired AIC quota available to the current stream."""
     import cannbotdsl  # noqa: PLC0415
 
     device_id = torch.npu.current_device()
     hardware = torch.npu.get_device_properties(device_id)
     stream = torch.npu.current_stream(device_id)
     platform = cannbotdsl.get_platform_info(stream=stream)
-    arch, ratio, quotas = _QUOTA_POLICY[fixtures.selected_architecture()]
+    arch, ratio = _QUOTA_POLICY[fixtures.selected_architecture()]
     if platform.npu_arch != arch:
         raise RuntimeError(
             f"TTK architecture {arch} does not match device {platform.npu_arch}"
         )
     cube = min(int(hardware.cube_core_num), int(platform.cube_core_num))
     vector = min(int(hardware.vector_core_num), int(platform.vector_core_num))
-    return tuple(core for core in quotas if core <= cube and ratio * core <= vector)
+    return min(cube, vector // ratio)
 
 
-def _call_with_quota(sample, tensors, scalars, cores: int, *, guard_case=False):
+def _call_with_quota(sample, tensors, scalars, cores: int):
     """Invoke the sample inside a stream whose AIC/AIV quota matches the designed stream quota.
 
     ``cores == 0`` means "max available" (``max``/``auto``); every invocation
     sets the stream quota explicitly, for each call.
     """
-    _, ratio, _ = _QUOTA_POLICY[fixtures.selected_architecture()]
-    available = _available_core_quotas()
-    if not available:
-        raise RuntimeError(
-            f"device/stream exposes no supported AIC quota (needs >= 8 AIC and {8 * ratio} AIV)"
-        )
-    quota = available[-1] if not cores else int(cores)
-    if guard_case:
-        hardware = torch.npu.get_device_properties(torch.npu.current_device())
-        if quota > hardware.cube_core_num or ratio * quota > hardware.vector_core_num:
-            raise RuntimeError(
-                "Requested negative stream quota unavailable on physical device"
-            )
-    elif quota not in available:
+    _, ratio = _QUOTA_POLICY[fixtures.selected_architecture()]
+    available = _available_core_quota()
+    if available < 1:
+        raise RuntimeError("Device/stream exposes no usable AIC/AIV core pair")
+    quota = int(cores) if cores else available
+    if not 1 <= quota <= available:
         raise ValueError(
-            f"requested cores={quota} is not in the device/stream supported set {available}; "
-            "regenerate cases with cores=0 for max/auto or use a supported quota"
+            f"Requested AIC quota {quota} is outside the current device/stream range [1, {available}]"
         )
 
     stream = torch.npu.Stream()
@@ -172,14 +163,14 @@ def _snapshot(a):
     }
 
 
-def _unchanged(actual, before):
+def _unchanged(actual, before, *, name, shape, region):
     # Compare storage bits: unchanged NaN payloads and signed zero must also survive.
     assert fixtures.digest(actual) == fixtures.digest(before), (
-        "Unexpected write outside the designed output region"
+        f"Unexpected modification in {name} with shape {list(shape)}: {region}"
     )
 
 
-def _pool_untouched(t, before, changed):
+def _pool_untouched(t, before, changed, *, name):
     after = _span(t).detach().cpu()
     stride = t.stride(0)
     payload = t[0].numel()
@@ -187,20 +178,64 @@ def _pool_untouched(t, before, changed):
         start = slot * stride
         rows = changed.get(slot, 0)
         offset = rows * t[0, 0].numel() if rows else 0
+        region = (
+            f"slot {slot} has sequence length {rows - 2} and allows writes only "
+            f"to the first {rows} rows (sequence length + 2), but a change was "
+            f"detected in protected rows [{rows}, {t.shape[1]})"
+            if slot in changed
+            else f"slot {slot} was not selected for this computation, but a change "
+            "was detected in this slot"
+        )
         _unchanged(
             after[start + offset : start + payload],
             before[start + offset : start + payload],
+            name=name,
+            shape=t.shape,
+            region=region,
         )
         if slot < t.shape[0] - 1:
             _unchanged(
                 after[start + payload : start + stride],
                 before[start + payload : start + stride],
+                name=name,
+                shape=t.shape,
+                region=(
+                    f"storage padding between slots {slot} and {slot + 1} must "
+                    f"remain unchanged, but a change was detected in storage "
+                    f"elements [{start + payload}, {start + stride}); "
+                    f"stride={list(t.stride())}"
+                ),
             )
     end = (t.shape[0] - 1) * stride + payload
-    _unchanged(after[end:], before[end:])
+    _unchanged(
+        after[end:],
+        before[end:],
+        name=name,
+        shape=t.shape,
+        region=(
+            "storage after the last slot must remain unchanged, but a change "
+            f"was detected in storage elements [{end}, {after.numel()}); "
+            f"stride={list(t.stride())}"
+        ),
+    )
+
+
+def _check_bsh_lengths(a, c):
+    if a["hidden_states"].ndim != 3:
+        return
+    lengths = c["lengths"]
+    if not lengths:
+        return  # Empty batch is rejected by the operator's host validation.
+    for index, length in enumerate(lengths[1:], 1):
+        if length != lengths[0]:
+            raise ValueError(
+                "BSH layout requires equal sequence lengths across all batch "
+                f"entries; got lengths={lengths}. Batch entry {index} has length {length}"
+            )
 
 
 def _check_mega(a, c, before, result, module):
+    _check_bsh_lengths(a, c)
     assert (
         len(result) == 5
         and result[0].shape == a["hidden_states"].shape
@@ -208,7 +243,13 @@ def _check_mega(a, c, before, result, module):
     )
     for actual, key in zip(result[1:], ("conv_state", *fixtures.REPLAY_POOLS)):
         assert actual is a[key], "InplaceOutput must return the original input Tensor"
-    _unchanged(_span(a["checkpoint_state"]), before["checkpoint_state"])
+    _unchanged(
+        _span(a["checkpoint_state"]),
+        before["checkpoint_state"],
+        name="checkpoint_state",
+        shape=a["checkpoint_state"].shape,
+        region="the entire storage must remain unchanged, but a change was detected",
+    )
     lengths = c["lengths"]
     slots = c["state_indices"]
     selected = dict(zip(slots, lengths))
@@ -216,6 +257,7 @@ def _check_mega(a, c, before, result, module):
         a["conv_state"],
         before["conv_state"],
         {slot: length + 2 for slot, length in selected.items()},
+        name="conv_state",
     )
     for key in fixtures.REPLAY_POOLS:
         tensor = a[key]
@@ -230,25 +272,59 @@ def _check_mega(a, c, before, result, module):
                 assert torch.isfinite(current[slot, :, :length]).all(), (
                     key + " produced NaN/Inf"
                 )
-            _unchanged(current[slot, :, length:], original[slot, :, length:])
+            region = (
+                f"slot {slot} has sequence length {length} and allows writes only "
+                f"to sequence positions [0, {length}), but a change was detected "
+                f"in protected positions [{length}, {tensor.shape[2]}) across the heads"
+                if slot in selected
+                else f"slot {slot} was not selected for this computation, but a change "
+                "was detected in this slot"
+            )
+            _unchanged(
+                current[slot, :, length:],
+                original[slot, :, length:],
+                name=key,
+                shape=tensor.shape,
+                region=region,
+            )
             if slot < tensor.shape[0] - 1:
                 _unchanged(
                     after[slot * stride + payload : (slot + 1) * stride],
                     before[key][slot * stride + payload : (slot + 1) * stride],
+                    name=key,
+                    shape=tensor.shape,
+                    region=(
+                        f"storage padding between slots {slot} and {slot + 1} must "
+                        f"remain unchanged, but a change was detected in storage "
+                        f"elements [{slot * stride + payload}, {(slot + 1) * stride}); "
+                        f"stride={list(tensor.stride())}"
+                    ),
                 )
         end = (tensor.shape[0] - 1) * stride + payload
-        _unchanged(after[end:], before[key][end:])
+        _unchanged(
+            after[end:],
+            before[key][end:],
+            name=key,
+            shape=tensor.shape,
+            region=(
+                "storage after the last slot must remain unchanged, but a change "
+                f"was detected in storage elements [{end}, {after.numel()}); "
+                f"stride={list(tensor.stride())}"
+            ),
+        )
     assert torch.isfinite(result[0]).all(), "out produced NaN/Inf"
     tp = 96 // c["N"]
     sequence = lengths[0]
+    implementation = module._implementation_for_device(a["hidden_states"])
     optimized = (
         fixtures.selected_architecture() == "arch35"
+        and (c["cores"] or _available_core_quota())
+        in implementation.OPTIMIZED_CORE_COUNTS
         and sequence in (4, 8)
         and all(n == sequence for n in lengths)
         and c["B"] % tp == 0
         and 1 <= c["B"] // tp <= 32
     )
-    implementation = module._implementation_for_device(a["hidden_states"])
     assert implementation._last_backend == (
         f"optimized_s{sequence}" if optimized else "variable_length"
     ), "Unexpected execution branch"
@@ -303,8 +379,8 @@ def verify(marker: torch.Tensor, *, case_id: str):
 
 def verify_hp(marker: torch.Tensor, *, case_id: str):
     assert marker.device.type == "cpu", "CPU FP32 golden requires a CPU marker"
-    arguments, _ = prepare(case_id)
-    return golden.run_fp32(**arguments)
+    arguments, config = prepare(case_id)
+    return golden.run_fp32(**arguments, reference_cores=config["cores"])
 
 
 def verify_peer(marker: torch.Tensor, *, case_id: str):
@@ -312,7 +388,12 @@ def verify_peer(marker: torch.Tensor, *, case_id: str):
     before = fixtures.manifest(arguments)
     if fixtures.selected_architecture() == "arch35":
         outputs = _call_with_quota(
-            lambda: npu_peer.run(**arguments), (), (), config["cores"]
+            lambda: npu_peer.run(
+                **arguments, reference_cores=config["cores"] or _available_core_quota()
+            ),
+            (),
+            (),
+            config["cores"],
         )
     else:
         outputs = npu_peer.run(**arguments)
@@ -343,12 +424,7 @@ def reject(marker: torch.Tensor, *, case_id: str = None, case_config: str = None
     c = _case_configuration(case_id, case_config)
     case_id = c["case_id"]
     assert c["expected"] == "REJECT_ATOMIC"
-    hardware = torch.npu.get_device_properties(torch.npu.current_device())
-    _, ratio, _ = _QUOTA_POLICY[fixtures.selected_architecture()]
-    if (
-        c["cores"] > hardware.cube_core_num
-        or ratio * c["cores"] > hardware.vector_core_num
-    ):
+    if c["cores"] > _available_core_quota():
         raise RuntimeError(
             "Required designed stream quota is unavailable; environment blocked, not an operator contract result"
         )
@@ -379,17 +455,27 @@ def reject(marker: torch.Tensor, *, case_id: str = None, case_config: str = None
             (),
             (),
             c["cores"],
-            guard_case=c.get("validation_layer") == "STREAM_CORE_GUARD",
         )
     except Exception as error:
         caught = error
         trace = traceback.format_exc()
     atomic = True
+    atomic_errors = []
     for key, value in watched.items():
         try:
-            _unchanged(_pool_storage(device[key]), value)
-        except AssertionError:
+            _unchanged(
+                _pool_storage(device[key]),
+                value,
+                name=key,
+                shape=device[key].shape,
+                region=(
+                    "the entire monitored region must remain unchanged when an "
+                    "input is rejected, but a change was detected"
+                ),
+            )
+        except AssertionError as error:
             atomic = False
+            atomic_errors.append(str(error))
     flags = [
         caught is not None and type(caught).__name__ in c["exception_types"],
         caught is not None
@@ -402,6 +488,7 @@ def reject(marker: torch.Tensor, *, case_id: str = None, case_config: str = None
         check_type="CONTRACT_NOT_NUMERICAL",
         actual_exception=type(caught).__name__ if caught else None,
         actual_message=str(caught),
+        atomic_errors=atomic_errors,
         flags=flags,
         status="PASS" if all(flags) else "FAIL",
         traceback=trace,
@@ -475,7 +562,7 @@ def run_pytest_case(case_id):
     if c["expected"] == "PASS_CAPTURE":
         return capture(marker, case_id=case_id)
     a, _ = prepare(case_id)
-    wanted = golden.run_fp32(**a)
+    wanted = golden.run_fp32(**a, reference_cores=c["cores"] or _available_core_quota())
     actual = verify(marker, case_id=case_id)
     for i, (value, reference) in enumerate(zip(actual, wanted, strict=True)):
         atol = (
@@ -887,7 +974,9 @@ def verify_csv(
 
 def verify_csv_hp(*tensors, case_config, **_):
     config = _case_configuration(None, case_config)
-    return golden.run_fp32(**_csv_arguments(tensors, config))
+    return golden.run_fp32(
+        **_csv_arguments(tensors, config), reference_cores=config["cores"]
+    )
 
 
 def verify_csv_peer(*tensors, case_config):
@@ -896,7 +985,12 @@ def verify_csv_peer(*tensors, case_config):
     before = fixtures.manifest(args)
     if fixtures.selected_architecture() == "arch35":
         outputs = _call_with_quota(
-            lambda: npu_peer.run(**args), (), (), config["cores"]
+            lambda: npu_peer.run(
+                **args, reference_cores=config["cores"] or _available_core_quota()
+            ),
+            (),
+            (),
+            config["cores"],
         )
     else:
         outputs = npu_peer.run(**args)

@@ -56,10 +56,9 @@ TP8_HEAD_COUNT = MODEL_HEAD_COUNT // TP8_DEGREE
 TP16_HEAD_COUNT = MODEL_HEAD_COUNT // TP16_DEGREE
 SUPPORTED_HEAD_COUNTS = (TP16_HEAD_COUNT, TP8_HEAD_COUNT, TP4_HEAD_COUNT)
 
-# 固定长度融合路径与支持的 AIC 配额
+# 固定长度融合路径
 S4_SEQUENCE_LENGTH = 4
 S8_SEQUENCE_LENGTH = 8
-VALID_CORES = _platform.architecture().mega_quotas
 
 
 def _shared_kda_call_state():
@@ -227,8 +226,8 @@ class InputValidation:
         InputValidation.require(u.ndim == 4, "replay_u must be [block_num,N,S,D]")
         blocks = a["checkpoint_state"].shape[0]
         InputValidation.require(
-            (blocks > 0) & (batch > 0) & (batch <= blocks),
-            "batch must be in [1,block_num]",
+            batch <= blocks,
+            f"Batch must not exceed paged-state block count; got batch={batch}, block_num={blocks}",
         )
         capacity = u.shape[2]
         InputValidation.require(capacity > 0, "record S capacity must be positive")
@@ -269,6 +268,7 @@ class InputValidation:
             batch = cu.shape[0] - 1
             width = x.shape[1]
             InputValidation.require(x.shape[0] > 0, "TH token count must be positive")
+        InputValidation.require(batch > 0, f"Batch must be positive; got batch={batch}")
         InputValidation.require(width == HIDDEN_SIZE, "hidden_states requires H=7168")
         InputValidation.tensor_metadata(
             "hidden_states", x, x.shape, torch.bfloat16, x.device
@@ -312,8 +312,12 @@ class InputValidation:
             device,
         )
         InputValidation.require(
-            conv.shape[0] > 0 and conv.shape[1] >= 3,
-            "paged-state block count must be positive and conv L >= 3",
+            conv.shape[0] > 0,
+            f"Paged-state block count must be positive; got block_num={conv.shape[0]}",
+        )
+        InputValidation.require(
+            conv.shape[1] >= 3,
+            f"Conv_state L must be >= 3; got L={conv.shape[1]}",
         )
         capacity = InputValidation._records(a, batch, n, device)
         if x.ndim == 3:
@@ -533,14 +537,8 @@ class KDAExecutionGuard:
 
 
 def resolve_core_count(ref):
-    """返回当前流支持的最大 AIC 配额。"""
-    available = _platform.available_aic(ref)
-    quotas = VALID_CORES
-    InputValidation.require(
-        available >= max(quotas) or available in quotas,
-        f"AIC quota {available} is not supported; use {quotas}",
-    )
-    return max(core for core in quotas if core <= available)
+    """返回通用内核在当前流可使用的 AIC 数。"""
+    return _platform.available_aic(ref)
 
 
 def implementation(heads):

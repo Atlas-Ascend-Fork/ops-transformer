@@ -208,7 +208,7 @@ else:
 
 # 模型维度与 TP 映射
 # 下发几何及固定长调度参数。
-VALID_CORES = (8, 16, 24, 28, 32)
+OPTIMIZED_CORE_COUNTS = (8, 16, 24, 28, 32)
 MAIN_TEMPLATES = (
     (32, 384),
     (64, 384),
@@ -403,8 +403,8 @@ class InputValidation:
         InputValidation.require(u.ndim == 4, "replay_u must be [block_num,N,S,D]")
         blocks = a["checkpoint_state"].shape[0]
         InputValidation.require(
-            (blocks > 0) & (batch > 0) & (batch <= blocks),
-            "batch must be in [1,block_num]",
+            batch <= blocks,
+            f"Batch must not exceed paged-state block count; got batch={batch}, block_num={blocks}",
         )
         capacity = u.shape[2]
         InputValidation.require(capacity > 0, "record S capacity must be positive")
@@ -445,6 +445,7 @@ class InputValidation:
             batch = cu.shape[0] - 1
             width = x.shape[1]
             InputValidation.require(x.shape[0] > 0, "TH token count must be positive")
+        InputValidation.require(batch > 0, f"Batch must be positive; got batch={batch}")
         InputValidation.require(width == HIDDEN_SIZE, "hidden_states requires H=7168")
         InputValidation.tensor_metadata(
             "hidden_states", x, x.shape, torch.bfloat16, x.device
@@ -488,8 +489,12 @@ class InputValidation:
             device,
         )
         InputValidation.require(
-            conv.shape[0] > 0 and conv.shape[1] >= 3,
-            "paged-state block count must be positive and conv L >= 3",
+            conv.shape[0] > 0,
+            f"Paged-state block count must be positive; got block_num={conv.shape[0]}",
+        )
+        InputValidation.require(
+            conv.shape[1] >= 3,
+            f"Conv_state L must be >= 3; got L={conv.shape[1]}",
         )
         capacity = InputValidation._records(a, batch, n, device)
         if x.ndim == 3:
@@ -709,7 +714,7 @@ class KDAExecutionGuard:
 
 
 def resolve_core_count(ref):
-    """查询硬件和当前流的有效配额，校验后返回支持的最大 AIC 核数。"""
+    """查询硬件和当前流配额，返回能配对运行的 AIC 数。"""
     if ref.device.type not in ("npu", "privateuseone"):
         raise ValueError("mega_recurrent_kda requires an NPU tensor")
     hardware = torch.npu.get_device_properties(ref.device)
@@ -718,10 +723,10 @@ def resolve_core_count(ref):
     vector_count = min(int(hardware.vector_core_num), int(info.vector_core_num))
     effective_quota = min(cube_count, vector_count // 2)
     InputValidation.require(
-        effective_quota >= max(VALID_CORES) or effective_quota in VALID_CORES,
-        f"AIC quota {effective_quota} is not supported; use 8/16/24/28/32 or a full stream with at least 32 AIC and 64 AIV",
+        effective_quota > 0,
+        "Mega KDA requires at least one AIC and its paired AIV cores",
     )
-    return max(core for core in VALID_CORES if core <= effective_quota)
+    return effective_quota
 
 
 class _MainGeometry(NamedTuple):
@@ -1486,8 +1491,8 @@ def _tp4_default_schedule(num_heads, model_batch):
 
 
 def _tp4_select_main(rows, heads, cores):
-    if heads != TP4_HEADS or cores not in VALID_CORES:
-        raise ValueError("unsupported heads or AIC quota")
+    if heads != TP4_HEADS:
+        raise ValueError("unsupported heads")
     return min(
         range(len(MAIN_TEMPLATES)),
         key=lambda i: main_geometry(rows, heads, cores, *MAIN_TEMPLATES[i]).cost,
@@ -1543,8 +1548,8 @@ def _tp4_output_policy(rows, heads, cores):
 
 
 def _tp4_plan(model_batch, tp, cores):
-    if tp != TP4_TP_DEGREE or not 1 <= model_batch <= 32 or cores not in VALID_CORES:
-        raise ValueError("requires TP4, model batch 1..32, AIC 8/16/24/28/32")
+    if tp != TP4_TP_DEGREE or not 1 <= model_batch <= 32:
+        raise ValueError("requires TP4, model batch 1..32")
     rows = model_batch * tp * S8_SEQUENCE_LENGTH
     heads = MODEL_HEAD_COUNT // tp
     if cores == 32:
@@ -1885,8 +1890,8 @@ class TP4S8Dispatch(TP4S8DefaultStage):
 
 def _tp4_plan_s4(model_batch, tp, cores):
     """采用保守的源码调度策略，不依赖实测性能查找表。"""
-    if tp != TP4_TP_DEGREE or not 1 <= model_batch <= 32 or cores not in VALID_CORES:
-        raise ValueError("S4 requires TP4, model batch 1..32, AIC 8/16/24/28/32")
+    if tp != TP4_TP_DEGREE or not 1 <= model_batch <= 32:
+        raise ValueError("S4 requires TP4, model batch 1..32")
     total_rows = model_batch * tp * S4_SEQUENCE_LENGTH
     main_rows = math.gcd(total_rows, 128)
     width = 384
@@ -3463,8 +3468,8 @@ def _tp8_default_schedule(num_heads, model_batch):
 
 
 def _tp8_select_main(rows, heads, cores):
-    if heads != TP8_HEADS or cores not in VALID_CORES:
-        raise ValueError("unsupported heads or AIC quota")
+    if heads != TP8_HEADS:
+        raise ValueError("unsupported heads")
     return min(
         range(len(MAIN_TEMPLATES)),
         key=lambda i: main_geometry(rows, heads, cores, *MAIN_TEMPLATES[i]).cost,
@@ -3520,8 +3525,8 @@ def _tp8_output_policy(rows, heads, cores):
 
 
 def _tp8_plan(model_batch, tp, cores):
-    if tp != TP8_TP_DEGREE or not 1 <= model_batch <= 32 or cores not in VALID_CORES:
-        raise ValueError("requires TP8, model batch 1..32, AIC 8/16/24/28/32")
+    if tp != TP8_TP_DEGREE or not 1 <= model_batch <= 32:
+        raise ValueError("requires TP8, model batch 1..32")
     rows = model_batch * tp * S8_SEQUENCE_LENGTH
     heads = MODEL_HEAD_COUNT // tp
     if cores == 32:
@@ -3915,8 +3920,8 @@ def _tp8_prefer_streamed_main(rows, heads, cores, normal_m, normal_n):
 
 def _tp8_plan_s4(model_batch, tp, cores):
     """采用保守的源码调度策略，不依赖实测性能查找表。"""
-    if tp != TP8_TP_DEGREE or not 1 <= model_batch <= 32 or cores not in VALID_CORES:
-        raise ValueError("S4 requires TP8, model batch 1..32, AIC 8/16/24/28/32")
+    if tp != TP8_TP_DEGREE or not 1 <= model_batch <= 32:
+        raise ValueError("S4 requires TP8, model batch 1..32")
     total_rows = model_batch * tp * S4_SEQUENCE_LENGTH
     main_rows = math.gcd(total_rows, 128)
     width = 384
@@ -5161,8 +5166,8 @@ class _ResidentDelayedZSchedule(TP16GridSchedule):
 
 
 def _tp16_plan(model_batch, tp, cores):
-    if tp != TP16_TP_DEGREE or not 1 <= model_batch <= 32 or cores not in VALID_CORES:
-        raise ValueError("requires TP16, model batch 1..32, AIC 8/16/24/28/32")
+    if tp != TP16_TP_DEGREE or not 1 <= model_batch <= 32:
+        raise ValueError("requires TP16, model batch 1..32")
     rows = model_batch * tp * S8_SEQUENCE_LENGTH
     heads = MODEL_HEAD_COUNT // tp
     compact = cores >= 24 and COMPACT_CORES_PER_MODEL_BATCH * model_batch <= cores
@@ -5430,10 +5435,10 @@ class TP16S8Dispatch(TP16S8DefaultStage):
             )
 
 
-def _tp16_plan_s4(model_batch, tp, cores):
+def _tp16_plan_s4(model_batch, tp, _cores):
     """采用保守的源码调度策略，不依赖实测性能查找表。"""
-    if tp != TP16_TP_DEGREE or not 1 <= model_batch <= 32 or cores not in VALID_CORES:
-        raise ValueError("S4 requires TP16, model batch 1..32, AIC 8/16/24/28/32")
+    if tp != TP16_TP_DEGREE or not 1 <= model_batch <= 32:
+        raise ValueError("S4 requires TP16, model batch 1..32")
     total_rows = model_batch * tp * S4_SEQUENCE_LENGTH
     main_rows = math.gcd(total_rows, 128)
     width = 128 if total_rows <= 128 else 384
@@ -6219,20 +6224,15 @@ def _execute_mega(arguments):
     heads = arguments["beta_projection_weight"].shape[0]
     tp = MODEL_HEAD_COUNT // heads
     module = implementation(heads)
-    if (
-        batch % tp == 0
-        and 1 <= batch // tp <= 32
-        and all(length == S8_SEQUENCE_LENGTH for length in lengths)
-    ):
+    can_use_optimized = (
+        cores in OPTIMIZED_CORE_COUNTS and batch % tp == 0 and 1 <= batch // tp <= 32
+    )
+    if can_use_optimized and all(length == S8_SEQUENCE_LENGTH for length in lengths):
         globals()["_last_backend"] = "optimized_s8"
         result, keep = module.execute_optimized(
             arguments, batch, S8_SEQUENCE_LENGTH, cores
         )
-    elif (
-        batch % tp == 0
-        and 1 <= batch // tp <= 32
-        and all(length == S4_SEQUENCE_LENGTH for length in lengths)
-    ):
+    elif can_use_optimized and all(length == S4_SEQUENCE_LENGTH for length in lengths):
         globals()["_last_backend"] = "optimized_s4"
         result, keep = module.execute_optimized(
             arguments, batch, S4_SEQUENCE_LENGTH, cores
