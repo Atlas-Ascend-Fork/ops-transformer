@@ -15,6 +15,43 @@ from cann_ops_transformer.op_builder import OpBuilder, get_as_library
 MLA_METADATA_OP_NAME = "flash_mla_metadata"
 
 
+def _validate_inputs(q, k_cache, layout_q, layout_kv, layout_out, head_dim_v):
+    # All-empty outputs bypass tiling, so check the inputs before inferring output shapes.
+    torch._check(
+        layout_q in ("BSND", "BNSD", "TND"),
+        lambda: f"Unsupported layout_q: {layout_q!r}. Expected BSND, BNSD or TND.",
+    )
+    torch._check(
+        layout_out == layout_q or (layout_q == "TND" and layout_out == "NTD"),
+        lambda: f"Invalid layout_out={layout_out!r} for layout_q={layout_q!r}. "
+        "Expected BSND/BSND, BNSD/BNSD, TND/TND or TND/NTD.",
+    )
+    torch._check(
+        layout_kv in ("PA_BBND", "PA_BNBD", "PA_NZ"),
+        lambda: f"Unsupported layout_kv: {layout_kv!r}. Expected PA_BBND, PA_BNBD or PA_NZ.",
+    )
+    q_rank = 3 if layout_q == "TND" else 4
+    kv_rank = 5 if layout_kv == "PA_NZ" else 4
+    torch._check(
+        q.dim() == q_rank,
+        lambda: f"q with layout {layout_q} expects {q_rank} dims, got {q.dim()}.",
+    )
+    torch._check(
+        k_cache.dim() == kv_rank,
+        lambda: f"k_cache with layout {layout_kv} expects {kv_rank} dims, got {k_cache.dim()}.",
+    )
+    torch._check(
+        q.numel() > 0, lambda: f"q must not be empty, got shape {tuple(q.shape)}."
+    )
+    torch._check(
+        k_cache.numel() > 0,
+        lambda: f"k_cache must not be empty, got shape {tuple(k_cache.shape)}.",
+    )
+    torch._check(
+        head_dim_v > 0, lambda: f"head_dim_v must be positive, got {head_dim_v}."
+    )
+
+
 def _get_core_nums():
     """从硬件获取 AIC/AIV 核数（与 aclnn host 侧 GetCurrentPlatformInfo 同源）。"""
     try:
@@ -121,6 +158,7 @@ class FlashMlaOpBuilder(OpBuilder):
         ):
             layout_q = "BSND" if layout_q is None else layout_q
             layout_out = "BSND" if layout_out is None else layout_out
+            _validate_inputs(q, k_cache, layout_q, layout_kv, layout_out, head_dim_v)
             if layout_q == "TND":
                 t_size = q.size(0)
                 n_size = q.size(1)
@@ -139,12 +177,6 @@ class FlashMlaOpBuilder(OpBuilder):
                 d_size = head_dim_v
                 softmax_out_size = (b_size, n_size, s_size)
 
-            if layout_out is not None:
-                torch._check(
-                    layout_out == layout_q
-                    or (layout_q == "TND" and layout_out == "NTD"),
-                    lambda: f"layout_out must equal layout_q ({layout_q}), but got {layout_out}",
-                )
             if layout_q == "TND":
                 if layout_out == "NTD":
                     attention_out_size = (n_size, t_size, d_size)
@@ -251,6 +283,7 @@ def flash_mla(
     layout_q = "BSND" if layout_q is None else layout_q
     layout_kv = "PA_BBND" if layout_kv is None else layout_kv
     layout_out = "BSND" if layout_out is None else layout_out
+    _validate_inputs(q, k_cache, layout_q, layout_kv, layout_out, head_dim_v)
     softmax_scale = 1.0 if softmax_scale is None else softmax_scale
 
     op_module = flash_mla_op_builder.load()
