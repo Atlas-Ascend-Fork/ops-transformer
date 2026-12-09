@@ -58,7 +58,7 @@ class Buffer:
         *,
         weight_dtype: Union[str, torch.dtype] = "bf16",
         grad_dtype: Union[str, torch.dtype] = "bf16",
-        comm_model: str = "URMA",
+        comm_alg: str = "auto",
     ) -> None
 
     def dispatch(
@@ -133,7 +133,7 @@ class Buffer:
 Buffer(
     S, H, Hp, K, E, num_ep_ranks, group,
     num_sms=None, token_padding=128,
-    *, weight_dtype="bf16", grad_dtype="bf16", comm_model="URMA",
+    *, weight_dtype="bf16", grad_dtype="bf16", comm_alg="auto",
 )
 ```
 
@@ -152,9 +152,9 @@ Buffer(
 | `token_padding` | `int` | Optional | Reserved and currently has no effect. Must be a positive integer; default `128`. | `int` | - |
 | `weight_dtype` | `Union[str, torch.dtype]` | Optional | Weight data type. Determines the weight dtype and whether FP8 scales are required; supports `bf16`, `fp16`, `e4m3fn` (corresponding to `FLOAT8_E4M3FN`), and `e5m2`. Default `bf16`. Weight scales are always `torch.float8_e8m0fnu`. | `str` or `torch.dtype` | - |
 | `grad_dtype` | `Union[str, torch.dtype]` | Optional | Gradient data type for the inputs and merged result of `reduce_grad`; supports `bf16`, `fp16`, and `fp32`. Default `bf16`. Input gradients must use this dtype. | `str` or `torch.dtype` | - |
-| `comm_model` | `str` | Optional | Communication model. Use `URMA` (default). | `str` | - |
+| `comm_alg` | `str` | Optional | Communication port strategy. Only `"auto"` / `"clos_only"` are supported, defaulting to `"auto"`. `"auto"` uses both the FullMesh and Clos ports (shared Clos main plane plus per-pair mesh second plane, dual-plane form); `"clos_only"` uses only the Clos port and never the FullMesh port. All EP ranks must use the same value. | `str` | - |
 
-**Return Values**: None. The `Buffer` instance is constructed. Construction registers the workspace and creates the URMA connection according to `comm_model`. The ElasticBuffer is created lazily on the first `dispatch` or `combine`.
+**Return Values**: None. The `Buffer` instance is constructed. Construction registers the workspace and creates the URMA connection according to the `comm_alg` port strategy. The ElasticBuffer is created lazily on the first `dispatch` or `combine`.
 
 In the following interfaces, `Wg` is the flattened row width of the corresponding weight or gradient group, and `Sg` is the flattened row width of the corresponding mxfp8 scale group. For equal-width three-group layouts, `Wg=W`; the W13 gate_up group has width `2W`.
 

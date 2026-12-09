@@ -37,13 +37,56 @@ HEAP_BASE = max(
 DEM_ALL_OFF = 0  # (MAX_R, MAX_E) int32：各 rank 本地计数交换区（512KB@R=128）
 READY_OFF = MAX_R * MAX_E * 4  # (MAX_R,) int32：元数据就绪标志
 BAR_FLAGS_OFF = READY_OFF + MAX_R * 4  # (MAX_R,) int32：rank 自旋同步屏障的 epoch flag
-LAYOUT_TAIL_BYTES = 4096  # 区域尾部对齐余量（32B 对齐要求下取整页）
-# prefetch 加权推送 block 完成标志（本 rank 本地，按 block id 索引）：
-# 至多 nblk 块 → 槽数 ≤ 64，占用尾部余量前 256B。各 peer 块区间的
-# 首块等到该 peer 全部块置位后，才向对端写该 peer 的 per-sender 到达
-# flag（见 prefetch_weight_urma._push_one_urma_weighted）。
+LAYOUT_TAIL_BYTES = 16384  # 区域尾部对齐余量（32B 对齐要求下取整页；含 MAX_R=128 双平面打包表 2×128×40B=10240B + 固定件 528B）
+# prefetch 加权 push 块完成标志（本 rank 本地，按 block 号索引）：
+# 块数至多 64 → 槽数 ≤ 64，占用尾部余量前 256B。每 peer 块区间的首块
+# 等到本 peer 全部块置位后，才向对端写 per-sender 到达 flag
+# （见 prefetch_weight_urma 加权 push 路径）。
 PREFETCH_BLOCK_FLAGS_OFF = BAR_FLAGS_OFF + MAX_R * 4
+# epoch 双槽（int64 × 2，本 rank 私有——epoch 消费 kernel 读当前槽、
+# 固定角色块把下一调值预推进到配偶槽，地址 ^8 互转；见 moonep_epoch
+# next_barrier_epoch 与 epoch_slot_advance）。落在 slice flags
+# 64×4B=256B 设计区之外、PLAN_REGION_END 尾部余量之内。
+EPOCH_OFF = PREFETCH_BLOCK_FLAGS_OFF + 256
+# reduce 尾屏障折入块完成会合槽（本 rank 本地，按 block 号索引）：
+# 块尾以 epoch+1 单调值 bypass 写己槽（陈旧轮值天然不满足会合判据，
+# 免逐轮初始化）；会合块（块 0）只读轮询全部读块槽。槽 ≤ 64，占尾部
+# 余量 epoch 双槽之后的 256B；槽 0 兼作尾屏障 flag WQE 的值源。
+REDUCE_BLK_DONE_SLOTS = 64
+REDUCE_BLK_DONE_OFF = EPOCH_OFF + 16
+# 元数据与同步 flag 区总界：自 PREFETCH_BLOCK_FLAGS_OFF 起的
+# LAYOUT_TAIL_BYTES 尾部余量承载块完成标志/epoch 双槽/块完成槽/打包
+# 表全部固定 flag 区（模块级静态断言封死越界——布局演进新增 flag 区
+# 耗尽余量时在 import 期报错，不得静默越界与后续区域写叠）。
 PLAN_REGION_END = PREFETCH_BLOCK_FLAGS_OFF + LAYOUT_TAIL_BYTES
+# URMA push kernel 的 SQE 不变字打包表（构造期一次写、push kernel 头一次
+# MTE2 装载）：主平面 + mesh 平面各 (rank_size, 5) u64——行 = 原始 rank，
+# 无连接行写零。两表合计 2×rank_size×5×8B 须容纳在尾部余量内（扣除
+# 块完成标志/epoch 双槽/块完成槽）——上限由实际偏移推导，超限形态回
+# 退 kernel 内逐 peer 打包路径（构造期守卫见 moonep_buffer）。
+PACK_TABLE_MAIN_OFF = REDUCE_BLK_DONE_OFF + REDUCE_BLK_DONE_SLOTS * 4
+# 上限 = 尾部余量几何推导与 MAX_R 取小（0b8d00fed 偏移推导公式；16384
+# 余量下推导值为 198，由 MAX_R 封顶至 128——表容量全档覆盖 R ≤ MAX_R）
+PACK_TABLE_MAX_RANKS = min(
+    (PLAN_REGION_END - PACK_TABLE_MAIN_OFF) // (5 * 8 * 2), MAX_R
+)
+
+
+def pack_table_mesh_off(rank_size) -> int:
+    """mesh 平面打包表基址（主平面表之后；偏移随 rank_size——全 rank
+    公式一致）。"""
+    return PACK_TABLE_MAIN_OFF + int(rank_size) * 5 * 8
+
+
+def pack_table_region_end(rank_size) -> int:
+    """两表合计上界（须 ≤ LAYOUT_TAIL_BYTES——超限由调用方守卫回退）。"""
+    return pack_table_mesh_off(rank_size) + int(rank_size) * 5 * 8
+
+
+# 尾部余量耗尽守卫：末区（打包表）末偏移不得超过 PLAN_REGION_END。
+assert pack_table_region_end(PACK_TABLE_MAX_RANKS) <= PLAN_REGION_END, (
+    "layout tail overflow: pack table region end exceeds PLAN_REGION_END"
+)
 WEIGHT_DTYPE = dtypes.bfloat16  # 权重发布区缺省 bf16（按构造 weight_dtype 参数化）
 WEIGHT_BYTES = WEIGHT_DTYPE.bytes_for(1)  # 权重要素字节数缺省（bf16 = 2；uint8 = 1）
 ROWS_PER_EXPERT = 2  # 每专家两行：前 epn 行真实权重，后 epn 行预取槽
@@ -51,16 +94,31 @@ ROWS_PER_EXPERT = 2  # 每专家两行：前 epn 行真实权重，后 epn 行�
 # （MVP-A 定档假设——不足时调用方 pad 到 ceil(Sg/32)*32，消费端按 padded 宽解）
 SCALE_ALIGN_BYTES = 32
 # ---------------------------------------------------------------------------
-# reduce URMA 批路径形态（comm_model="URMA"）堆上界公式（纯计算）
+# reduce URMA 批路径形态（comm_model="CLOS_ONLY"）堆上界公式（纯计算）
 # ---------------------------------------------------------------------------
 _TABLE_STRIDE = (
     32  # reduce 直读控制面步长（基址表 4×u64，单 cache line——字内落地即整行落地）
 )
+_TABLE_RING = 4  # 基址表每轮槽数：第 r 轮表落 r%4 槽——对端最晚 3 轮后才覆写，
+# 拉取侧轮次标记门（word0==epoch 精确等值）在对端领先时仍可终止且恒读整行
 RING_HEAD_BYTES = (
-    _TABLE_STRIDE * MAX_R  # reduce 直读控制面：基址表 + peer landing 槽，随 MAX_R 定容
+    _TABLE_STRIDE
+    * (
+        MAX_R + _TABLE_RING
+    )  # reduce 直读控制面：基址表环 + peer landing 槽，随 MAX_R 定容
 )
 URMA_MAX_BLOCKS = 64  # 共享 URMA 连接 jetty 上限（环预算按满块预留）
 URMA_WQE_MERGE_K = 4  # WQE 合并段数（环槽数公式 (W+2K)×(R−1) 的 K）
+# 加权 tile 分区字节权重倍率（kernel 侧区间扫描与 host 同源）。
+# R=16 为 8P 当前成本结构标定（B15 阶段 1 真账 + 板上扫描：R=64 为 E
+# 波 16P-era「热块 MTE2-bound」成本结构标定——热块边际成本已降后失准
+# （真实热:空 tile 成本比 ~11-16:1），空行区间在 R=64 下堆成万级 tile
+# 的遍历墙 pacer 块；R ∈ {8,16,32,64} 扫描，16 双档最优：MV0.2
+# 1419→1123.9µs（−20.8%）/ MV1.0 1879→1353.6µs（−28.0%），全臂 hash
+# 逐位锚——分区值不变性（行单写者 + 行内 tile 序不变）板上实证。
+# 16P 复核（B17）：R64→R16 同配比 3.1471→2.6905ms（−14.5%）——R=16
+# 双规模统一，无需规模派生。
+REDUCE_WEIGHT_BYTES = 16
 URMA_FOLD_STAGING_SLOTS = 3  # 折叠暂存槽数（pitch 上限公式的槽参）
 _MAX_GROUPS_PAD = 3  # kernel 组槽上限（3 槽 pad——变宽组子区基址表长）
 _URMA_UB_BYTES = 253952  # 折叠暂存 UB 预算（与 reduce 侧 UB 占用公式同源）
@@ -463,7 +521,7 @@ def reduce_urma_region_end(
     scale_widths=None,
     weight_bytes: int = WEIGHT_BYTES,
 ) -> int:
-    """URMA 形态（comm_model="URMA"）堆上界：副本发布区不预留。
+    """URMA 形态（comm_model="CLOS_ONLY"）堆上界：副本发布区不预留。
 
     公共区（到达槽/plan 元数据/权重发布区单窗口步长）逐字节一致；
     副本发布区替换为 reduce 直读控制面（``RING_HEAD_BYTES``, 基址表 +

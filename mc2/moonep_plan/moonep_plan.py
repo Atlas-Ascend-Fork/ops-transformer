@@ -17,8 +17,9 @@
 
 约束：E <= 1024、R <= MAX_R（128）、E % R == 0；N = S*K 任意规模。
 
-通信形态：``URMA`` 走共享单连接批路径；``URMA_PAIR`` 走 fullmesh-only
-逐 peer 连接路径（`_exchange_put_pair`），用于无共享全覆盖层的机型。
+通信形态：``CLOS_ONLY`` 走共享单连接批路径；``FULLMESH_ONLY`` 走
+fullmesh-only 逐 peer 连接路径（`_exchange_put_pair`），用于无共享
+全覆盖层的机型。
 
 plan 固定分两个 launch（块角色由 block_idx 决定）：
 
@@ -28,6 +29,7 @@ plan 固定分两个 launch（块角色由 block_idx 决定）：
 
 import os
 import threading
+import weakref
 from typing import NamedTuple
 
 import cannbotdsl
@@ -83,13 +85,19 @@ from moonep_context import (
     HEAP_BASE,
     MAX_E,
     MAX_R,
+    arm_pending_overflow_probe,
     check_pending_overflow,
-    next_barrier_epoch,
     record_transport_event,
     resident_blocks,
     sync_transport_stream,
 )
 from moonep_layout import NOTIFY_STRIDE
+from moonep_epoch import (
+    epoch_slot_advance,
+    next_barrier_epoch,
+    spin_u32_ge,
+    tensor_address,
+)
 from moonep_comm import (
     MoonepCommCtx,
     URMA_FLAG_FINAL,
@@ -97,9 +105,6 @@ from moonep_comm import (
     check_urma_block_limit,
     make_urma_pack_table,
     make_wqe_rb,
-    spin_u32_ge,
-    tensor_address,
-    _gm_view,
     urma_ctx_open,
     urma_drain_cover,
     urma_fill_write,
@@ -124,15 +129,15 @@ _HAS_LEGACY_SQUEEZE_STORE = vstore_unalign_begin is not None
 _MAX_PLAN_BLOCKS = 64  # 单次启动 block 上限，实际取 min(AIV 核数, cap)
 # 编译期烘焙的块数上限（_get_plan_program 锁内按实际机型核数覆写）
 _PLAN_BLOCK_LIMIT = _MAX_PLAN_BLOCKS
-# 编译期烘焙的通信模型（_get_plan_program 锁内覆写；URMA = 批路径形态位）
-_TRANSPORT = "URMA"
+# 编译期烘焙的通信模型（_get_plan_program 锁内覆写；CLOS_ONLY = 批路径形态位）
+_TRANSPORT = "CLOS_ONLY"
 _CHUNK_MIN = 128  # chunk 下限（token/块），再小则每块 O(E) 重建占比过高
 _VF_SAFE_CHUNK = 1024
 _MAX_PLAN_CHUNK = 1024
 # plan 只在 R/transport 上特化；E/N/chunk 由运行期 spec 决定。
 # AOT 只烘焙 2 的幂 R；其余 R 仍走 JIT/静态编译。
 PLAN_RANKS = (2, 4, 8, 16, 32, 64, 128)
-URMA_TRANSPORTS = ("URMA", "URMA_PAIR")
+URMA_TRANSPORTS = ("CLOS_ONLY", "FULLMESH_ONLY")
 _PLAN_UB_BUDGET = 192 * 1024
 _MAX_PLAN_UB_ELEMENTS = _PLAN_UB_BUDGET // 8
 
@@ -174,6 +179,7 @@ _VID_HOT = -1  # 热专家标记（需走 pcnt/ord 段查找）
 _INT32_BYTES = 4  # int32 字节宽（计数换算与字节偏移共用）
 _SLOTS_PER_RANK = 2  # 每 rank 两组槽位：本地专家 + 预取副本
 _WS_ALIGN = 16  # workspace 每段按 16 元素（64B）对齐
+_PLAN_WS_SLOTS = 8  # per-plan workspace 多槽 LRU 上限（覆盖多层交错）
 
 
 # ---------------------------------------------------------------------------
@@ -273,11 +279,17 @@ class _PlanKernel:
             self._num_chunks = num_chunks
             self._token_blocks = token_blocks
         self._pfx_blocks = int(pfx_blocks)
-        # 通信模型（编译期常量——"URMA" = 共享单连接批路径形态位；
-        # "URMA_PAIR" = fullmesh-only 逐 peer 连接形态位）
+        # 通信模型（编译期常量——"CLOS_ONLY" = 共享单连接批路径形态位；
+        # "FULLMESH_ONLY" = fullmesh-only 逐 peer 连接形态位）。
+        # CLOS_FULLMESH_DUALPLANE 同走共享批路径主平面（mesh 第二平面
+        # 为增强面，跨机 peer 恒走共享平面）——与 CLOS_ONLY 同分支。
         normalized_transport = str(transport).strip().upper()
-        self._urma = normalized_transport in ("URMA", "URMA_PAIR")
-        self._urma_pair = normalized_transport == "URMA_PAIR"
+        self._urma = normalized_transport in (
+            "CLOS_ONLY",
+            "FULLMESH_ONLY",
+            "CLOS_FULLMESH_DUALPLANE",
+        )
+        self._urma_pair = normalized_transport == "FULLMESH_ONLY"
 
     def __call__(
         self,
@@ -311,6 +323,11 @@ class _PlanKernel:
         vtopk_end = etc_end + self._chunk * self._num_chunks
         gm_vtopk = gm_io[etc_end:vtopk_end,]
         block_id = get_block_idx()
+        # epoch 双槽预推进：block 0 把下一调值（本调值 +1）写配偶槽，
+        # 下一调取号读该值（本调值 host 侧零设备写）；同调两 launch 各自
+        # block 0 幂等写同值，本槽本调无人写。
+        if block_id == (dtypes.int64(0)):
+            epoch_slot_advance(ctx, gm_flag)
         ub_demand = _plan_matrix_buffer(
             rank_size, _plan_matrix_expert_capacity(rank_size)
         )
@@ -401,8 +418,6 @@ class _PlanKernel:
     @jit
     def _exchange_put_peer(self, ctx, gm_tpe, gm_flag, block_id):
         """块并行发射 tpe 行 + 哨兵：按实际块数跨步覆盖全部 peer（B<R 安全）。"""
-        world_size, num_experts = self._rank_size, self._num_experts
-        my_rank_u64 = dtypes.uint64(ctx.rankId)
         if const_expr(self._urma and not self._urma_pair):
             self._exchange_put_batch(ctx, gm_tpe, gm_flag, block_id)
         else:
@@ -410,7 +425,7 @@ class _PlanKernel:
 
     @jit
     def _exchange_put_pair(self, ctx, gm_tpe, gm_flag, block_id):
-        """per-pair 连接形态发射（URMA_PAIR）：每分管 peer 经其单 peer
+        """per-pair 连接形态发射（FULLMESH_ONLY）：每分管 peer 经其单 peer
         连接连发两笔 Write WQE——tpe 行在前（INNER）、4B epoch 哨兵在后
         （FINAL——Strong+compOrder+fence+CQE：同 SQ 引擎内保序，哨兵落地
         即 tpe 行落地），单次 flush + 批覆盖 drain 收口 + head 写回 GM。"""
@@ -975,8 +990,7 @@ class _PlanKernel:
         """
         world_size = self._rank_size
         num_chunks = self._num_chunks
-        gm_dem, gm_counts = views.dem, views.counts
-        gm_rem, gm_order, gm_vid = views.rem, views.order, views.vid
+        gm_order = views.order
         vid = simt.l2cache_load(_i32_ptr(views.vid, e))
         if vid < dtypes.int32(0):
             # 先建段序表（偏好序依赖 home/副本段排列）
@@ -1075,8 +1089,7 @@ class _PlanKernel:
         跨段 token 走逐 token 标量兜底。"""
         num_experts = self._num_experts
         chunk = self._chunk
-        gm_pcnt, gm_ord_rank, gm_rep_slot = views.pcnt, views.ord_rank, views.rep_slot
-        gm_counts = views.counts
+        gm_ord_rank, gm_rep_slot = views.ord_rank, views.rep_slot
         ub_topk = Buffer(MemLoc.UB, dtypes.int32, make_layout((_MAX_PLAN_CHUNK,)))
         ub_vtopk = Buffer(MemLoc.UB, dtypes.int32, make_layout((_MAX_PLAN_CHUNK,)))
         ub_hot_idx = Buffer(MemLoc.UB, dtypes.int32, make_layout((_MAX_PLAN_CHUNK,)))
@@ -1293,7 +1306,7 @@ def _moonep_plan_host(
 ):
     """固定两个 launch：阶段 0 规划，阶段 1 token 落位。"""
     num_experts = gm_tpe.shape[0]
-    world_size = _RANK_SIZE  # trace 期烘焙；rank 运行时由 ctx.rankId 取
+    # world_size 取 _RANK_SIZE（trace 期烘焙；rank 运行时由 ctx.rankId 取）
     num_rows = gm_topk.shape[0]  # 本 rank topk 扁平视图，直接作 Cnt/Asg 输入
     blocks = _plan_blocks(num_rows, num_experts, _PLAN_BLOCK_LIMIT)
     _PlanKernel(
@@ -1679,13 +1692,15 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
             "tpe/topk must be int32 (bincount/topk default to int64, need .to(torch.int32)): "
             f"got {tokens_per_expert.dtype} / {topk_experts_sk.dtype}"
         )
-    if context.effective_comm_model == "URMA" and context.rank_size > 1:
+    if context.effective_comm_model in ("CLOS_ONLY", "CLOS_FULLMESH_DUALPLANE") and (
+        context.rank_size > 1
+    ):
         # 批路径 kernel 侧 urma_ctx_open 只认共享单连接（ctx.urmaConnection）；
         # 逐 peer 表 / 分组兜底形态（connectionTable 承载）与其不兼容。
-        # URMA_PAIR（含拓扑自适应降级）不触发本守卫——其 plan 交换走
+        # FULLMESH_ONLY（含拓扑自适应降级）不触发本守卫——其 plan 交换走
         # per-pair 连接分支（_exchange_put_pair），不经
         # ctx.urmaConnection 批路径；会触发 raise 的唯一形态为
-        # 「effective=URMA 且建连为分组兜底」
+        # 「effective=CLOS_ONLY 且建连为分组兜底」
         shared_form = (
             context.connection_table is None
             and len(context.urma_connections or ()) == 1
@@ -1751,15 +1766,45 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
     vtopk = gm_io[etc_end:].view(num_tokens, top_k)
     # epoch 全算子共用一个单调计数器（跨算子单调，哨兵不串轮）
     gm_flag = next_barrier_epoch(context)
-    # workspace 单槽缓存：同 shape 复用，shape 变化时按新布局重分配。
-    ws_entry = context.plan_workspace
-    if ws_entry is None or ws_entry[0] != dims:
-        ws_total = _ws_layout(dims.world_size, dims.num_experts, blocks.num_chunks)[
-            "total"
-        ]
-        gm_ws = torch.zeros(ws_total, dtype=torch.int32, device="npu")
-        ws_entry = (dims, gm_ws)
-        context.plan_workspace = ws_entry
+    # workspace per-plan 多槽注册表（键 = (id(etc), etc._version)）：
+    # 同形交替 plan（多层训练）各持独立 gm_ws——单槽时代的交替覆写错配
+    # 由此消除。kernel 每调用全量覆写其读取的表（单槽复用时代即如此）
+    # ——新槽分配用 empty 即可。槽体仅存裸表与偏移，消费侧视图由使用
+    # 者按 ws 张量身份缓存构建。
+    # 槽尾持 etc 弱引用（非强 pin）：plan 视图仍被调用方持有时（多层前
+    # 反向跨调用回用）槽不逐出——逐出只回收 etc 已亡的槽（无人能再以
+    # 该键查表，槽无用）；id 复用误撞由查表侧弱引用同一性校验拦截。
+    # 全槽活跃时允许超上限（表内存 KB 级，随存活 plan 数有界）。
+    etc_key = (id(experts_to_copy), experts_to_copy._version)
+    ws_slots = getattr(context, "plan_ws_slots", None)
+    if ws_slots is None:
+        ws_slots = {}
+        context.plan_ws_slots = ws_slots
+    ws_entry = ws_slots.get(etc_key)
+    if ws_entry is not None and ws_entry[4]() is not experts_to_copy:
+        # id 复用撞键（旧 etc 已亡、新张量复用同 id 与 _version）——清槽
+        # 重建
+        ws_slots.pop(etc_key, None)
+        ws_entry = None
+    if ws_entry is None:
+        ws_layout = _ws_layout(dims.world_size, dims.num_experts, blocks.num_chunks)
+        gm_ws = torch.empty(ws_layout["total"], dtype=torch.int32, device="npu")
+        ws_entry = (
+            dims,
+            gm_ws,
+            ws_layout["order"],
+            ws_layout["rep_slot"],
+            weakref.ref(experts_to_copy),
+        )
+        ws_slots[etc_key] = ws_entry
+        if len(ws_slots) > _PLAN_WS_SLOTS:
+            # 超限时回收 etc 已亡的槽（弱引用返回 None）——存活 plan 的
+            # 表不回收（reduce 直读绑定按 etc 键查表，逐出即断裂）
+            for stale_key in list(ws_slots):
+                if len(ws_slots) <= _PLAN_WS_SLOTS:
+                    break
+                if ws_slots[stale_key][4]() is None:
+                    ws_slots.pop(stale_key)
     gm_ws = ws_entry[1]
     # Cnt/Asg 只消费本 rank 的行，直接传 [S,K] 展平视图
     _get_plan_program(
@@ -1788,6 +1833,8 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
     # 本轮结果延迟到下一个算子校验，返回路径零同步。
     check_pending_overflow(context)
     context.pending_overflow = (cu_seqlens, num_rows, bad_topk)
+    # 判据随发异步读回（pinned + 完成事件）——尾部校验免同步直读
+    arm_pending_overflow_probe(context, cu_seqlens, bad_topk, cur_stream)
     context.last_plan_shape = (
         num_tokens,
         top_k,

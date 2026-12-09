@@ -94,7 +94,7 @@ $$G_{\mathrm{out}}[e,:] = \operatorname{Cast}_{dtype}\left(G_{\mathrm{home}}[e,:
 | `token_padding` | 输入 | 预留参数，当前不生效 | `int` | - |
 | `weight_dtype` | 输入 | 权重数据类型，支持`bf16`、`fp16`、`e4m3fn`、`e5m2` | `str`或`torch.dtype` | - |
 | `grad_dtype` | 输入 | 梯度数据类型，支持`bf16`、`fp16`、`fp32` | `str`或`torch.dtype` | - |
-| `comm_model` | 输入 | 通信模型，使用`URMA`（默认） | `str` | - |
+| `comm_alg` | 输入 | 通信端口策略，仅支持`"auto"` / `"clos_only"`，默认值为`"auto"`。`"auto"`表示组网中的FullMesh端口和Clos端口都会使用；`"clos_only"`表示只使用Clos端口、不使用FullMesh端口 | `str` | - |
 
 ## 处理流程
 
@@ -111,11 +111,12 @@ $$G_{\mathrm{out}}[e,:] = \operatorname{Cast}_{dtype}\left(G_{\mathrm{home}}[e,:
 2. `combine`回收专家输入梯度为`(S, H)`。
 3. `reduce_grad`根据`plan.experts_to_copy`归并副本梯度，产出home梯度。
 
-## 通信模型
+## 通信端口策略
 
-`Buffer`构造时通过`comm_model`选择通信模型：
+`Buffer`构造时通过`comm_alg`选择通信端口策略（构造期绑定，连接注册内存不可变，全EP rank须取相同值）：
 
-- `URMA`（默认）：网络语义形态；共享连接通过多jetty批量读写远端rank数据，`reduce_grad`远端梯度免拷贝直读。
+- `auto`（默认）：组网中的FullMesh端口和Clos端口都会使用——共享（Clos网络）主平面 + per-pair mesh（FullMesh）第二平面，发射侧按等完成时间预算把部分流量分流到mesh面（双平面形态）。内部为URMA网络语义批路径：单jetty多对端批量读写远端rank数据，`reduce_grad`远端梯度免拷贝直读。共享建连失败（fullmesh-only拓扑等）自动回退per-pair mesh形态，调用方无感。
+- `clos_only`：只使用Clos端口、不使用FullMesh端口——不建per-pair mesh第二平面；共享建连失败不回退per-pair而是直接报错。
 
 ## 接口概览
 
@@ -132,6 +133,7 @@ $$G_{\mathrm{out}}[e,:] = \operatorname{Cast}_{dtype}\left(G_{\mathrm{home}}[e,:
 ## 约束说明
 
 - 构造前完成`dist.init_process_group(backend="hccl")`；一进程一卡并绑定`torch.npu.set_device(local_rank)`。
+- `comm_alg`仅支持`"auto"` / `"clos_only"`（默认`"auto"`），构造期绑定；同一EP通信域中的所有rank必须使用相同取值，同一实例的`dispatch`、`prefetch_weight`、`combine`、`reduce_grad`使用同一种端口策略。
 - `2 <= num_ep_ranks <= 128`，且等于通信组world size；`E <= 1024`、`E % R == 0`、各rank的`S`一致。
 - `S >= 1`、`Hp >= 1`、`1 <= K <= 32`且`K <= E`、`1 <= H <= 8192`；`W = H × Hp`须为512的倍数。
 - 权重/梯度支持3组形态或W13交织形态，总宽不超过`3W`；两种形态二选一，W13不接受gate/up独立参数。
