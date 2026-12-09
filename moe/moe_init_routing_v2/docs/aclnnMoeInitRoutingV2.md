@@ -52,7 +52,7 @@
   expandedXOut[expandedRowIdxOut[i]]=x[i//k]
   $$
 
-  4. 在非 Drop/Pad 场景下，`expertTokensCountOrCumsumFlag` 取 1 时输出截至各专家的累计 token 数，取 2 时输出各专家的 token 数。
+  4. 在非Drop/Pad场景下，`expertTokensCountOrCumsumFlag` 取1时输出截至各专家的累计token数，取2时输出各专家的token数。
 
   5.对sortedExpertIdx的每个专家统计直方图结果，得出expertTokensBeforeCapacityOut：
 

@@ -14,7 +14,7 @@
 |<term>Atlas推理系列产品</term>                                                 |    ×    |
 |<term>Atlas训练系列产品</term>                                                 |    ×    |
 
-> 仅 <term>Ascend 950PR&950DT系列产品</term> 支持，使用 arch35 实现。
+> 仅 <term>Ascend 950PR&950DT系列产品</term> 支持，使用arch35实现。
 
 ## 功能说明
 
@@ -73,7 +73,7 @@
   dK=(dS^T*Q)*scale
   $$
 
-BlockSparseAttentionGrad输入dout、query、key、value、attentionOut的数据排布格式支持从多种维度排布解读，可通过qInputLayout和kvInputLayout传入。为了方便理解后续支持的具体排布格式（如 BNSD、TND 等），此处先对排布格式中各缩写字母所代表的维度含义进行统一说明：
+BlockSparseAttentionGrad输入dout、query、key、value、attentionOut的数据排布格式支持从多种维度排布解读，可通过qInputLayout和kvInputLayout传入。为了方便理解后续支持的具体排布格式（如BNSD、TND等），此处先对排布格式中各缩写字母所代表的维度含义进行统一说明：
 
 * B：表示输入样本批量大小（Batch）
 * T：B和S合轴紧密排列的长度（Total tokens）
@@ -92,7 +92,7 @@ BlockSparseAttentionGrad输入dout、query、key、value、attentionOut的数据
 
 每个算子分为[两段式接口](../../../../docs/zh/context/two_phase_api.md)，必须先调用"aclnnBlockSparseAttentionGradGetWorkspaceSize"接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用"aclnnBlockSparseAttentionGrad"接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnBlockSparseAttentionGradGetWorkspaceSize(
   const aclTensor   *dout,
   const aclTensor   *query,
@@ -119,7 +119,7 @@ aclnnStatus aclnnBlockSparseAttentionGradGetWorkspaceSize(
   aclOpExecutor    **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnBlockSparseAttentionGrad(
   void             *workspace,
   uint64_t          workspaceSize,
@@ -198,7 +198,7 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
     <tr>
     <td>attentionOut（aclTensor*）</td>
     <td>输入</td>
-    <td>正向 BlockSparseAttention 计算的输出结果，即公式中的attentionOut。</td>
+    <td>正向BlockSparseAttention计算的输出结果，即公式中的attentionOut。</td>
     <td>不支持空Tensor。<br>支持的shape为：<ul><li>TND: [totalQTokens, headNum, headDim]。</li><li>BNSD: [batch, headNum, maxQSeqLength, headDim]。</li><li>BSND: [batch, maxQSeqLength, headNum, headDim]。</li></ul></td>
     <td>FLOAT16、BFLOAT16</td>
     <td>ND</td>
@@ -228,8 +228,8 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
     <tr>
     <td>attenMaskOptional（aclTensor*）</td>
     <td>输入</td>
-    <td>PerBlockSizeMask 块级变长掩码（maskType=1 时使用）。按稀疏块粒度描述每个块 Q/KV 方向的实际计算长度，用于块内变长（actualSize 小于 blockShape）场景，与 blockSparseMaskOptional 共同决定参与计算的 token。</td>
-    <td>支持空Tensor。<br>maskType=1 时必选，shape 必须严格为 [batch, headNum, maxBlockNum, 2]，dtype 为 INT32：<ul><li>maxBlockNum = max(ceilDiv(maxQSeqLength, blockShapeX), ceilDiv(maxKvSeqLength, blockShapeY))。</li><li>[..., 0] 为 Q 方向 actualSizeX，[..., 1] 为 KV 方向 actualSizeY，需满足 0 ≤ actualSize ≤ 对应 blockShape。</li><li>块内 [0, actualSize) 有效参与计算，[actualSize, blockShape) 视为 padding，actualSize=0 表示该块不参与计算。</li></ul>maskType=0 时忽略此输入，应传入nullptr。</td>
+    <td>PerBlockSizeMask块级变长掩码（maskType=1 时使用）。按稀疏块粒度描述每个块Q/KV方向的实际计算长度，用于块内变长（actualSize小于blockShape）场景，与blockSparseMaskOptional共同决定参与计算的token。</td>
+    <td>支持空Tensor。<br>maskType=1 时必选，shape必须严格为 [batch, headNum, maxBlockNum, 2]，dtype为INT32：<ul><li>maxBlockNum = max(ceilDiv(maxQSeqLength, blockShapeX), ceilDiv(maxKvSeqLength, blockShapeY))。</li><li>[..., 0] 为Q方向actualSizeX，[..., 1] 为KV方向actualSizeY，需满足0 ≤ actualSize ≤ 对应blockShape。</li><li>块内 [0, actualSize) 有效参与计算，[actualSize, blockShape) 视为padding，actualSize=0 表示该块不参与计算。</li></ul>maskType=0 时忽略此输入，应传入nullptr。</td>
     <td>INT32</td>
     <td>ND</td>
     <td>4</td>
@@ -254,8 +254,8 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
     <tr>
     <td>actualSeqLengthsOptional（aclIntArray*）</td>
     <td>输入</td>
-    <td>query的实际序列长度数组。<br>用于描述变长序列场景下（即含有 Padding 填充数据的场景），每个 Batch 中实际有效的 query token 数量。</td>
-    <td> 变长序列场景（当 qInputLayout 为 "TND" 时）：该项输入必须配置。因为 TND 格式为一维连续排布，算子需要依赖该数组来准确切分界定各个序列的真实边界。</td>
+    <td>query的实际序列长度数组。<br>用于描述变长序列场景下（即含有Padding填充数据的场景），每个Batch中实际有效的query token数量。</td>
+    <td> 变长序列场景（当qInputLayout为 "TND" 时）：该项输入必须配置。因为TND格式为一维连续排布，算子需要依赖该数组来准确切分界定各个序列的真实边界。</td>
     <td>INT64</td>
     <td>-</td>
     <td>1</td>
@@ -264,8 +264,8 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
     <tr>
     <td>actualSeqLengthsKvOptional（aclIntArray*）</td>
     <td>输入</td>
-    <td>key/value的实际序列长度数组。<br>用于描述变长序列场景下（即含有 Padding 填充数据的场景），每个 Batch 中实际有效的 key/value token 数量。</td>
-    <td> 变长序列场景（当 kvInputLayout 为 "TND" 时）：该项输入必须配置。因为 TND 格式为一维连续排布，算子需要依赖该数组来准确切分界定各个序列的真实边界。</td>
+    <td>key/value的实际序列长度数组。<br>用于描述变长序列场景下（即含有Padding填充数据的场景），每个Batch中实际有效的key/value token数量。</td>
+    <td> 变长序列场景（当kvInputLayout为 "TND" 时）：该项输入必须配置。因为TND格式为一维连续排布，算子需要依赖该数组来准确切分界定各个序列的真实边界。</td>
     <td>INT64</td>
     <td>-</td>
     <td>1</td>
@@ -305,7 +305,7 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
     <td>maskType（int64_t）</td>
     <td>输入</td>
     <td>注意力计算中的掩码类型。指定采用何种预设规则的掩码逻辑。</td>
-    <td>当前支持传 0 和 1：<ul><li>0：不加mask场景，忽略 attenMaskOptional。</li><li>1：PerBlockSizeMask 场景，按块级变长掩码计算，需配置 attenMaskOptional。</li></ul></td>
+    <td>当前支持传0和1：<ul><li>0：不加mask场景，忽略attenMaskOptional。</li><li>1：PerBlockSizeMask场景，按块级变长掩码计算，需配置attenMaskOptional。</li></ul></td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -483,17 +483,17 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
 * actualSeqLengthsOptional在qInputLayout为“TND”时必选；actualSeqLengthsKvOptional在kvInputLayout为“TND”时必选。
 * softmaxLse的layout需要与query的layout保持一致。如果query的layout为"BSND"时，softmaxLse的layout应传入"BNS1"。
 * HeadDim必须等于128。
-* 根据算子支持的输入 Layout，query 张量 Shape 中对应的 head 维度大小记为 N1，key 和 value 张量 Shape 中对应的 head 维度大小记为 N2。必须满足N1 % N2 == 0。
+* 根据算子支持的输入Layout，query张量Shape中对应的head维度大小记为N1，key和value张量Shape中对应的head维度大小记为N2。必须满足N1 % N2 == 0。
   - 支持MQA、MHA、GQA场景。
 * actualSeqLengthsOptional与actualSeqLengthsKvOptional相关约束：
 
-  - 当qInputLayout或kvInputLayout 为非"TND"时，会忽略这两个入参。
+  - 当qInputLayout或kvInputLayout为非"TND"时，会忽略这两个入参。
 * PerBlockSizeMask（maskType=1）相关约束：
-  - attenMaskOptional的shape必须严格为 [batch, headNum, maxBlockNum, 2]，dtype必须为INT32（kernel 按固定stride索引，shape/dtype 不一致会导致错误结果）。
+  - attenMaskOptional的shape必须严格为 [batch, headNum, maxBlockNum, 2]，dtype必须为INT32（kernel按固定stride索引，shape/dtype不一致会导致错误结果）。
   - maxBlockNum = max(ceilDiv(maxQSeqLength, blockShapeX), ceilDiv(maxKvSeqLength, blockShapeY))，maxQSeqLength/maxKvSeqLength为各batch序列长度最大值（非"TND"时即shape的S维度）。
   - actualSizeX ∈ [0, blockShapeX]，actualSizeY ∈ [0, blockShapeY]；块内 [actualSize, blockShape) 视为padding，actualSize=0 表示该块不参与计算。
-  - PerBlockSizeMask仅在 blockSparseMaskOptional 对应块为 1 时生效（与块稀疏mask求AND）。
-  - PerBlockSizeMask路径仅在ascend950平台（arch35 实现）支持。
+  - PerBlockSizeMask仅在blockSparseMaskOptional对应块为1时生效（与块稀疏mask求AND）。
+  - PerBlockSizeMask路径仅在ascend950平台（arch35实现）支持。
 
 * 不支持确定性计算场景。
 
@@ -501,7 +501,7 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```cpp
 #include <iostream>
 #include <vector>
 #include <cstring>

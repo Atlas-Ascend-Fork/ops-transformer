@@ -29,19 +29,19 @@
 
 ## 功能说明
 
-- **接口功能**：计算块稀疏注意力的反向梯度 dq、dk 和 dv。通过 blockSparseMaskOptional 指定每个 Q 块参与计算的 KV 块，Q/KV 方向独立分块。
+- **接口功能**：计算块稀疏注意力的反向梯度dq、dk和dv。通过blockSparseMaskOptional指定每个Q块参与计算的KV块，Q/KV方向独立分块。
 
-  相比于 [aclnnBlockSparseAttentionGrad](aclnnBlockSparseAttentionGrad.md)，本接口新增 qDequantScaleOptional、kDequantScaleOptional、vDequantScaleOptional、doDequantScaleOptional、pQuantScaleOptional、dsQuantScaleOptional 六个 Tensor 参数和 quantMode 模式参数。原接口的参数列表保持不变，仅支持 FP16/BF16；所有 HiF8 量化功能通过 V2 提供。
+  相比于 [aclnnBlockSparseAttentionGrad](aclnnBlockSparseAttentionGrad.md)，本接口新增qDequantScaleOptional、kDequantScaleOptional、vDequantScaleOptional、doDequantScaleOptional、pQuantScaleOptional、dsQuantScaleOptional六个Tensor参数和quantMode模式参数。原接口的参数列表保持不变，仅支持FP16/BF16；所有HiF8量化功能通过V2提供。
 
-  quantMode=0 使用 FP16/BF16，六个 scale 均传 nullptr；quantMode=5 使用 HiF8 per-tensor，六个 scale 均必传。模式必须与输入 dtype 一致。quantMode 经 V2 ACLNN、L0 传入底层 BlockSparseAttentionGrad 的同名属性（默认值 0）。Tiling 校验模式与 dtype 一致，并据此选择 HiF8 或非量化内核；六个 scale 作为 Tensor 输入传入。原 ACLNN 内部固定传 quantMode=0，原参数列表保持不变。HiF8 仅支持 <term>Ascend 950PR&950DT系列产品</term>。
+  quantMode=0 使用FP16/BF16，六个scale均传nullptr；quantMode=5 使用HiF8 per-tensor，六个scale均必传。模式必须与输入dtype一致。quantMode经V2 ACLNN、L0传入底层BlockSparseAttentionGrad的同名属性（默认值0）。Tiling校验模式与dtype一致，并据此选择HiF8或非量化内核；六个scale作为Tensor输入传入。原ACLNN内部固定传quantMode=0，原参数列表保持不变。HiF8仅支持 <term>Ascend 950PR&950DT系列产品</term>。
 
-- **计算公式**：记 $Q$、$K$、$V$ 为 query、key、value，$O$ 为前向输出 attentionOut，$dO$ 为上游梯度 dout，$\alpha$ 为 scaleValue。在掩码保留的位置，使用前向输出的 softmaxLse 重构注意力概率 $P$。
+- **计算公式**：记 $Q$、$K$、$V$ 为query、key、value，$O$ 为前向输出attentionOut，$dO$ 为上游梯度dout，$\alpha$ 为scaleValue。在掩码保留的位置，使用前向输出的softmaxLse重构注意力概率 $P$。
 
   $$
   S = \alpha Q K^{T}, \quad P_{ij} = \exp(S_{ij} - \mathrm{softmaxLse}_i)
   $$
 
-  被掩蔽的位置上 $P_{ij}=0$。对每个 Q token，沿 headDim 求和得到 $\delta_i$，再计算 softmax 的输入梯度 $dS$。
+  被掩蔽的位置上 $P_{ij}=0$。对每个Q token，沿headDim求和得到 $\delta_i$，再计算softmax的输入梯度 $dS$。
 
   $$
   \delta_i = \sum_{h} dO_{ih} O_{ih}, \quad dP = dO V^{T}, \quad dS_{ij} = P_{ij}(dP_{ij} - \delta_i)
@@ -51,11 +51,11 @@
   dQ = \alpha dS K, \quad dK = \alpha dS^{T}Q, \quad dV = P^{T}dO
   $$
 
-在 GQA 和 MQA 场景中，多个 Q 头共享同一个 KV 头，dK 和 dV 在共享该 KV 头的 Q 头之间累加。
+在GQA和MQA场景中，多个Q头共享同一个KV头，dK和dV在共享该KV头的Q头之间累加。
 
-### HiF8 量化计算
+### HiF8量化计算
 
-本节仅适用于 V2 的 `quantMode=5`。原接口不能传入 HiF8 或量化参数。
+本节仅适用于V2的`quantMode=5`。原接口不能传入HiF8或量化参数。
 
 以下用Q8、K8、V8、dO8表示HiF8编码对应的数值（尚未乘反量化因子），O表示BF16的attentionOut。qDequantScaleOptional、kDequantScaleOptional、vDequantScaleOptional、doDequantScaleOptional是输入反量化因子，满足：
 
@@ -98,18 +98,18 @@ dsScaleUsed = 1              # amax <= 1e-12
 
 ### 数据排布
 
-qInputLayout 指定 query、dout、attentionOut 和 dq 的轴顺序，kvInputLayout 指定 key、value、dk 和 dv 的轴顺序。B 表示批量大小，N 表示注意力头数，S 表示序列长度，D 表示每个头的维度，T 表示沿 token 轴拼接各样本后的总 token 数。
+qInputLayout指定query、dout、attentionOut和dq的轴顺序，kvInputLayout指定key、value、dk和dv的轴顺序。B表示批量大小，N表示注意力头数，S表示序列长度，D表示每个头的维度，T表示沿token轴拼接各样本后的总token数。
 
-| 产品 | 支持的 Q/KV 布局 |
+| 产品 | 支持的Q/KV布局 |
 | --- | --- |
 | <term>Ascend 950PR&950DT系列产品</term> | BNSD、BSND、TND |
 | <term>Atlas A2训练系列产品</term>、<term>Atlas A3训练系列产品</term> | BNSD、TND |
 
-qInputLayout 与 kvInputLayout 必须一致。softmaxLse 的轴顺序见参数表。
+qInputLayout与kvInputLayout必须一致。softmaxLse的轴顺序见参数表。
 
 ## 函数原型
 
-本接口采用[两段式调用](../../../docs/zh/context/two_phase_api.md)。包含头文件 `aclnnop/aclnn_block_sparse_attention_grad_v2.h`，先调用 aclnnBlockSparseAttentionGradV2GetWorkspaceSize 获取 Device 侧 workspace 大小和执行器，再调用 aclnnBlockSparseAttentionGradV2 执行计算。
+本接口采用[两段式调用](../../../docs/zh/context/two_phase_api.md)。包含头文件 `aclnnop/aclnn_block_sparse_attention_grad_v2.h`，先调用aclnnBlockSparseAttentionGradV2GetWorkspaceSize获取Device侧workspace大小和执行器，再调用aclnnBlockSparseAttentionGradV2执行计算。
 
 ```c++
 aclnnStatus aclnnBlockSparseAttentionGradV2GetWorkspaceSize(
@@ -130,7 +130,7 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
 
 ## aclnnBlockSparseAttentionGradV2GetWorkspaceSize
 
-以下参数均属于 V2。名称中的 Optional 不表示在所有模式下都能省略：quantMode=5 时六个 scale 均必传；quantMode=0 时六个 scale 均传 nullptr。
+以下参数均属于V2。名称中的Optional不表示在所有模式下都能省略：quantMode=5 时六个scale均必传；quantMode=0 时六个scale均传nullptr。
 
 - **参数说明**
 
@@ -161,8 +161,8 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
       <tr>
         <td>dout（aclTensor*）</td>
         <td>输入</td>
-        <td>前向输出 attentionOut 的上游梯度。</td>
-        <td>shape 与 query 一致。</td>
+        <td>前向输出attentionOut的上游梯度。</td>
+        <td>shape与query一致。</td>
         <td>quantMode=0：FLOAT16、BFLOAT16；quantMode=5：HIFLOAT8</td>
         <td>ND</td>
         <td>3/4</td>
@@ -202,7 +202,7 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
         <td>attentionOut（aclTensor*）</td>
         <td>输入</td>
         <td>前向块稀疏注意力的输出。</td>
-        <td>shape 与 query 一致。HiF8 路径传 BFLOAT16，FP16/BF16 路径与 query 的数据类型相同。</td>
+        <td>shape与query一致。HiF8路径传BFLOAT16，FP16/BF16路径与query的数据类型相同。</td>
         <td>FLOAT16、BFLOAT16</td>
         <td>ND</td>
         <td>3/4</td>
@@ -211,8 +211,8 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
       <tr>
         <td>softmaxLse（aclTensor*）</td>
         <td>输入</td>
-        <td>前向计算得到的 Softmax log-sum-exp，每个 Q token、每个 Q 头对应一个值。</td>
-        <td>TND 传 [totalQTokens, headNum]，BNSD 传 [batch, headNum, maxQSeqLength]。BSND 中，FP16/BF16 路径仍按 [batch, headNum, maxQSeqLength] 传入，HiF8 路径按前向的 [batch, maxQSeqLength, headNum] 传入。上述 shape 均可在末尾增加一个大小为 1 的维度。</td>
+        <td>前向计算得到的Softmax log-sum-exp，每个Q token、每个Q头对应一个值。</td>
+        <td>TND传 [totalQTokens, headNum]，BNSD传 [batch, headNum, maxQSeqLength]。BSND中，FP16/BF16路径仍按 [batch, headNum, maxQSeqLength] 传入，HiF8路径按前向的 [batch, maxQSeqLength, headNum] 传入。上述shape均可在末尾增加一个大小为1的维度。</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>2/3/4</td>
@@ -221,8 +221,8 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
       <tr>
         <td>blockSparseMaskOptional（aclTensor*）</td>
         <td>输入</td>
-        <td>块稀疏掩码，指定每个 Q 块参与计算的 KV 块。</td>
-        <td>两个接口共用同一规格，必传，shape 为 [batch, headNum, qBlockNum, kvBlockNum]。headNum 是 Q 头数，GQA 时不是 KV 头数；TND 的 batch 是样本数。块数按对应方向最大单样本长度向上取整，见约束说明。只使用 0/1，1 保留、0 跳过；所有块参与时传全 1。它是块级布尔掩码，不是稀疏块索引列表。</td>
+        <td>块稀疏掩码，指定每个Q块参与计算的KV块。</td>
+        <td>两个接口共用同一规格，必传，shape为 [batch, headNum, qBlockNum, kvBlockNum]。headNum是Q头数，GQA时不是KV头数；TND的batch是样本数。块数按对应方向最大单样本长度向上取整，见约束说明。只使用0/1，1保留、0跳过；所有块参与时传全1。它是块级布尔掩码，不是稀疏块索引列表。</td>
         <td>BOOL、UINT8</td>
         <td>ND</td>
         <td>4</td>
@@ -231,8 +231,8 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
       <tr>
         <td>attenMaskOptional（aclTensor*）</td>
         <td>输入</td>
-        <td>每个逻辑块的有效前缀长度，与 blockSparseMaskOptional 一起确定参与计算的 token。</td>
-        <td>maskType 为 0 时必须传入 <code>nullptr</code>。maskType 为 1 时必须传入 [batch, headNum, M, 2]，其中 M ≥ max(qBlockNum, kvBlockNum)。<code>[b, n, i, 0]</code> 和 <code>[b, n, i, 1]</code> 分别为第 i 个 Q 块和第 i 个 KV 块的有效前缀长度，取值范围为 0 到对应方向的块大小。尾块仅计算有效 token，前缀长度为 0 的块跳过。<br>某一侧没有对应块时，该侧字段不参与计算，建议填 0。例：Q 有 2 块、KV 有 3 块，M=4，若各块有效长度均为 16，则一个样本的一个头可填 [[16,16], [16,16], [0,16], [0,0]]。</td>
+        <td>每个逻辑块的有效前缀长度，与blockSparseMaskOptional一起确定参与计算的token。</td>
+        <td>maskType为0时必须传入 <code>nullptr</code>。maskType为1时必须传入 [batch, headNum, M, 2]，其中M ≥ max(qBlockNum, kvBlockNum)。<code>[b, n, i, 0]</code> 和 <code>[b, n, i, 1]</code> 分别为第i个Q块和第i个KV块的有效前缀长度，取值范围为0到对应方向的块大小。尾块仅计算有效token，前缀长度为0的块跳过。<br>某一侧没有对应块时，该侧字段不参与计算，建议填0。例：Q有2块、KV有3块，M=4，若各块有效长度均为16，则一个样本的一个头可填 [[16,16], [16,16], [0,16], [0,0]]。</td>
         <td>INT32</td>
         <td>ND</td>
         <td>4</td>
@@ -241,8 +241,8 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
       <tr>
         <td>blockShapeOptional（aclIntArray*）</td>
         <td>输入</td>
-        <td>Q 和 KV 方向的稀疏块大小。</td>
-        <td>必传。数组至少包含两个元素，前两个元素分别为 blockShapeX 和 blockShapeY。两者均须大于 0。Ascend 950 的 FP16/BF16 路径要求两者均为 16 的正整数倍，例如 [48, 80]。HiF8 路径中，两者均取 32、64、96 或 128，例如 [32, 64]。</td>
+        <td>Q和KV方向的稀疏块大小。</td>
+        <td>必传。数组至少包含两个元素，前两个元素分别为blockShapeX和blockShapeY。两者均须大于0。Ascend 950 的FP16/BF16路径要求两者均为16的正整数倍，例如 [48, 80]。HiF8路径中，两者均取32、64、96 或128，例如 [32, 64]。</td>
         <td>INT64</td>
         <td>-</td>
         <td>1</td>
@@ -251,8 +251,8 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
       <tr>
         <td>actualSeqLengthsOptional（aclIntArray*）</td>
         <td>输入</td>
-        <td>TND 布局下的 Q 序列长度信息。</td>
-        <td>TND 布局时必传。A2/A3 传各样本的实际长度，950 传从首个样本开始的累计长度。其他布局可传 <code>nullptr</code>。</td>
+        <td>TND布局下的Q序列长度信息。</td>
+        <td>TND布局时必传。A2/A3传各样本的实际长度，950传从首个样本开始的累计长度。其他布局可传 <code>nullptr</code>。</td>
         <td>INT64</td>
         <td>-</td>
         <td>1</td>
@@ -261,8 +261,8 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
       <tr>
         <td>actualSeqLengthsKvOptional（aclIntArray*）</td>
         <td>输入</td>
-        <td>TND 布局下的 KV 序列长度信息。</td>
-        <td>TND 布局时必传。编码规则与 actualSeqLengthsOptional 相同，数组元素数须一致。其他布局可传 <code>nullptr</code>。</td>
+        <td>TND布局下的KV序列长度信息。</td>
+        <td>TND布局时必传。编码规则与actualSeqLengthsOptional相同，数组元素数须一致。其他布局可传 <code>nullptr</code>。</td>
         <td>INT64</td>
         <td>-</td>
         <td>1</td>
@@ -271,8 +271,8 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
       <tr>
         <td>qDequantScaleOptional（aclTensor*）</td>
         <td>输入</td>
-        <td>query 的反量化因子。</td>
-        <td>quantMode=0 传 <code>nullptr</code>；quantMode=5 必传 Device Tensor。取有限正数，与产生 Q 的 HiF8 编码所用尺度一致，可复用同一次 BSA 前向的 Q 反量化因子。</td>
+        <td>query的反量化因子。</td>
+        <td>quantMode=0 传 <code>nullptr</code>；quantMode=5 必传Device Tensor。取有限正数，与产生Q的HiF8编码所用尺度一致，可复用同一次BSA前向的Q反量化因子。</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td><code>[1]</code></td>
@@ -281,8 +281,8 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
       <tr>
         <td>kDequantScaleOptional（aclTensor*）</td>
         <td>输入</td>
-        <td>key 的反量化因子。</td>
-        <td>quantMode=0 传 <code>nullptr</code>；quantMode=5 必传 Device Tensor。取有限正数，与产生 K 的 HiF8 编码所用尺度一致，可复用同一次 BSA 前向的 K 反量化因子。</td>
+        <td>key的反量化因子。</td>
+        <td>quantMode=0 传 <code>nullptr</code>；quantMode=5 必传Device Tensor。取有限正数，与产生K的HiF8编码所用尺度一致，可复用同一次BSA前向的K反量化因子。</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td><code>[1]</code></td>
@@ -291,8 +291,8 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
       <tr>
         <td>vDequantScaleOptional（aclTensor*）</td>
         <td>输入</td>
-        <td>value 的反量化因子。</td>
-        <td>quantMode=0 传 <code>nullptr</code>；quantMode=5 必传 Device Tensor。取有限正数，与产生 V 的 HiF8 编码所用尺度一致，可复用同一次 BSA 前向的 V 反量化因子。</td>
+        <td>value的反量化因子。</td>
+        <td>quantMode=0 传 <code>nullptr</code>；quantMode=5 必传Device Tensor。取有限正数，与产生V的HiF8编码所用尺度一致，可复用同一次BSA前向的V反量化因子。</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td><code>[1]</code></td>
@@ -301,8 +301,8 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
       <tr>
         <td>doDequantScaleOptional（aclTensor*）</td>
         <td>输入</td>
-        <td>dout 的反量化因子。</td>
-        <td>quantMode=0 传 <code>nullptr</code>；quantMode=5 必传 Device Tensor。取有限正数，与产生 dO 的 HiF8 编码所用尺度一致。</td>
+        <td>dout的反量化因子。</td>
+        <td>quantMode=0 传 <code>nullptr</code>；quantMode=5 必传Device Tensor。取有限正数，与产生dO的HiF8编码所用尺度一致。</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td><code>[1]</code></td>
@@ -311,8 +311,8 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
       <tr>
         <td>pQuantScaleOptional（aclTensor*）</td>
         <td>输入</td>
-        <td>反向重计算概率 P 的静态量化倍率。</td>
-        <td>quantMode=0 传 <code>nullptr</code>；quantMode=5 必传 Device Tensor。取有限正数，由调用方指定。量化时对 P 乘此倍率。</td>
+        <td>反向重计算概率P的静态量化倍率。</td>
+        <td>quantMode=0 传 <code>nullptr</code>；quantMode=5 必传Device Tensor。取有限正数，由调用方指定。量化时对P乘此倍率。</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td><code>[1]</code></td>
@@ -321,8 +321,8 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
       <tr>
         <td>dsQuantScaleOptional（aclTensor*）</td>
         <td>输入</td>
-        <td>softmax 梯度 dS 的量化模式和静态倍率。</td>
-        <td>quantMode=0 传 <code>nullptr</code>；quantMode=5 必传 Device Tensor。取有限非负数。大于 0 时按该值静态量化，等于 0 时由内核按稀疏计算任务动态计算倍率。动态模式传入 shape 为 <code>[1]</code>、唯一元素为 <code>0.0f</code> 的 Tensor。</td>
+        <td>softmax梯度dS的量化模式和静态倍率。</td>
+        <td>quantMode=0 传 <code>nullptr</code>；quantMode=5 必传Device Tensor。取有限非负数。大于0时按该值静态量化，等于0时由内核按稀疏计算任务动态计算倍率。动态模式传入shape为 <code>[1]</code>、唯一元素为 <code>0.0f</code> 的Tensor。</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td><code>[1]</code></td>
@@ -331,15 +331,15 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
       <tr>
         <td>quantMode（int64_t）</td>
         <td>输入</td>
-        <td>显式量化模式参数，透传为底层算子的 quantMode 属性。</td>
-        <td>0：FP16/BF16，六个 scale 为空；5：HiF8 per-tensor，六个 scale 必传。其他值及 dtype 不匹配时报错。</td>
+        <td>显式量化模式参数，透传为底层算子的quantMode属性。</td>
+        <td>0：FP16/BF16，六个scale为空；5：HiF8 per-tensor，六个scale必传。其他值及dtype不匹配时报错。</td>
         <td>INT64</td><td>-</td><td>-</td><td>-</td>
       </tr>
       <tr>
         <td>qInputLayout（char*）</td>
         <td>输入</td>
         <td>query的数据排布格式。指示输入张量在内存中的具体排布（如连续或合轴排列）。</td>
-        <td>与 kvInputLayout 一致，产品支持的取值见数据排布。</td>
+        <td>与kvInputLayout一致，产品支持的取值见数据排布。</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -349,7 +349,7 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
         <td>kvInputLayout（char*）</td>
         <td>输入</td>
         <td>key和value的数据排布格式。指示输入张量在内存中的具体排布。</td>
-        <td>与 qInputLayout 一致，产品支持的取值见数据排布。</td>
+        <td>与qInputLayout一致，产品支持的取值见数据排布。</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -358,8 +358,8 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
       <tr>
         <td>numKeyValueHeads（int64_t）</td>
         <td>输入</td>
-        <td>key 和 value 的注意力头数。</td>
-        <td>传入与 key、value 的 N 轴大小相同的正整数。</td>
+        <td>key和value的注意力头数。</td>
+        <td>传入与key、value的N轴大小相同的正整数。</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -369,7 +369,7 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
         <td>maskType（int64_t）</td>
         <td>输入</td>
         <td>块内掩码类型。</td>
-        <td><ul><li>0：仅使用块稀疏掩码，attenMaskOptional 传 <code>nullptr</code>。</li><li>1：在块稀疏掩码的基础上按块内有效前缀计算，仅 Atlas A2/A3 训练系列产品支持，必须传入 attenMaskOptional。</li></ul></td>
+        <td><ul><li>0：仅使用块稀疏掩码，attenMaskOptional传 <code>nullptr</code>。</li><li>1：在块稀疏掩码的基础上按块内有效前缀计算，仅Atlas A2/A3训练系列产品支持，必须传入attenMaskOptional。</li></ul></td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -379,7 +379,7 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
         <td>scaleValue（double）</td>
         <td>输入</td>
         <td>缩放系数，对应公式中的 α。</td>
-        <td>与前向计算使用的缩放系数相同，通常取 1 / sqrt(headDim)。</td>
+        <td>与前向计算使用的缩放系数相同，通常取1 / sqrt(headDim)。</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -389,7 +389,7 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
         <td>preTokens（int64_t）</td>
         <td>输入</td>
         <td>滑窗左侧范围。</td>
-        <td>固定传入 2147483647。</td>
+        <td>固定传入2147483647。</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -399,7 +399,7 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
         <td>nextTokens（int64_t）</td>
         <td>输入</td>
         <td>滑窗右侧范围。</td>
-        <td>固定传入 2147483647。</td>
+        <td>固定传入2147483647。</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -409,7 +409,7 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
         <td>dq（aclTensor*）</td>
         <td>输出</td>
         <td>query的梯度输出结果，即公式中的dq。</td>
-        <td>shape 与 query 一致，数据类型与 attentionOut 一致。</td>
+        <td>shape与query一致，数据类型与attentionOut一致。</td>
         <td>FLOAT16、BFLOAT16</td>
         <td>ND</td>
         <td>3/4</td>
@@ -419,7 +419,7 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
         <td>dk（aclTensor*）</td>
         <td>输出</td>
         <td>key的梯度输出结果，即公式中的dk。</td>
-        <td>shape 与 key 一致，数据类型与 attentionOut 一致。</td>
+        <td>shape与key一致，数据类型与attentionOut一致。</td>
         <td>FLOAT16、BFLOAT16</td>
         <td>ND</td>
         <td>3/4</td>
@@ -429,7 +429,7 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
         <td>dv（aclTensor*）</td>
         <td>输出</td>
         <td>value的梯度输出结果，即公式中的dv。</td>
-        <td>shape 与 value 一致，数据类型与 attentionOut 一致。</td>
+        <td>shape与value一致，数据类型与attentionOut一致。</td>
         <td>FLOAT16、BFLOAT16</td>
         <td>ND</td>
         <td>3/4</td>
@@ -460,7 +460,7 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
 
 - **返回值**
 
-  返回 aclnnStatus 状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。下表列出 ACLNN 层直接返回的参数错误。布局支持范围和 Ascend 950 的块大小对齐要求会在 ACLNN 层校验，headDim、HiF8 块大小限制和序列长度等条件还会在 Tiling 阶段校验。
+  返回aclnnStatus状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。下表列出ACLNN层直接返回的参数错误。布局支持范围和Ascend 950 的块大小对齐要求会在ACLNN层校验，headDim、HiF8块大小限制和序列长度等条件还会在Tiling阶段校验。
 
   <table>
     <thead>
@@ -474,28 +474,28 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
       <tr>
         <td>ACLNN_ERR_PARAM_NULLPTR</td>
         <td>161001</td>
-        <td>dout、query、key、value、attentionOut、softmaxLse、blockSparseMaskOptional、blockShapeOptional、dq、dk、dv、workspaceSize 或 executor 为空指针，或 HiF8 路径缺少任一缩放 Tensor。</td>
+        <td>dout、query、key、value、attentionOut、softmaxLse、blockSparseMaskOptional、blockShapeOptional、dq、dk、dv、workspaceSize或executor为空指针，或HiF8路径缺少任一缩放Tensor。</td>
       </tr>
       <tr>
         <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
         <td rowspan="4">161002</td>
-        <td>输入输出的数据类型或 shape 校验失败，quantMode 不为 0/5、与 dtype 不匹配、mode 0 传入缩放 Tensor，或 mode 5 的缩放 Tensor 类型/shape 不符合要求，以及产品不支持 HiF8。</td>
+        <td>输入输出的数据类型或shape校验失败，quantMode不为0/5、与dtype不匹配、mode 0 传入缩放Tensor，或mode 5 的缩放Tensor类型/shape不符合要求，以及产品不支持HiF8。</td>
       </tr>
       <tr>
-        <td>qInputLayout 或 kvInputLayout 为空指针、取值非法、两者不一致，在 Atlas A2/A3 上使用 BSND，或 TND 布局缺少对应的序列长度数组。</td>
+        <td>qInputLayout或kvInputLayout为空指针、取值非法、两者不一致，在Atlas A2/A3上使用BSND，或TND布局缺少对应的序列长度数组。</td>
       </tr>
       <tr>
-        <td>maskType、attenMaskOptional、preTokens 或 nextTokens 的配置不符合要求。</td>
+        <td>maskType、attenMaskOptional、preTokens或nextTokens的配置不符合要求。</td>
       </tr>
       <tr>
-        <td>blockShapeOptional 的元素少于两个，数组数据为空，前两个元素存在非正值，或 Ascend 950 上任一块大小不是 16 的整数倍。</td>
+        <td>blockShapeOptional的元素少于两个，数组数据为空，前两个元素存在非正值，或Ascend 950 上任一块大小不是16的整数倍。</td>
       </tr>
     </tbody>
   </table>
 
 ## aclnnBlockSparseAttentionGradV2
 
-第二阶段应与同版本的 GetWorkspaceSize 配套使用。
+第二阶段应与同版本的GetWorkspaceSize配套使用。
 
 - **参数说明**
 
@@ -520,7 +520,7 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
     <tr>
       <td>workspaceSize</td>
       <td>输入</td>
-      <td>在Device侧申请的workspace大小，由同版本第一阶段 GetWorkspaceSize 接口获取。</td>
+      <td>在Device侧申请的workspace大小，由同版本第一阶段GetWorkspaceSize接口获取。</td>
     </tr>
     <tr>
       <td>executor</td>
@@ -537,34 +537,34 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
 
 - **返回值**
 
-  返回 aclnnStatus 状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
+  返回aclnnStatus状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
 
 ## 约束说明
 
 | 数据 | quantMode=0：FP16/BF16 | quantMode=5：HiF8 |
 | --- | --- | --- |
-| dout、query、key、value | 均为 FLOAT16 或均为 BFLOAT16 | 均为 HIFLOAT8 |
-| attentionOut、dq、dk、dv | 与 query 一致 | BFLOAT16 |
+| dout、query、key、value | 均为FLOAT16或均为BFLOAT16 | 均为HIFLOAT8 |
+| attentionOut、dq、dk、dv | 与query一致 | BFLOAT16 |
 | softmaxLse | FLOAT（FP32） | FLOAT（FP32） |
-| 六个缩放参数 | 均传 nullptr | 均为 Device 侧的 FLOAT（FP32）Tensor，shape 为 [1] |
+| 六个缩放参数 | 均传nullptr | 均为Device侧的FLOAT（FP32）Tensor，shape为 [1] |
 
-- 张量的数据格式为 ND。HiF8 的六个缩放参数各自为一维 Tensor，唯一维度的长度为 1。Q/K/V/dO 各自使用一个 per-tensor 反量化因子，P 使用一个静态量化倍率；dS 为正数时使用一个静态倍率，为 0 时只表示动态模式开关，实际倍率由每个稀疏任务独立计算，不能将该 0 值理解为量化倍率。取值范围见参数表。
-- Ascend 950 产品要求 headDim 取 128。query 的头数必须为 KV 头数的正整数倍。dq、dk、dv 由调用方按 query、key、value 的 shape 分别分配。
-- attentionOut 和 softmaxLse 须来自同一次前向计算。反向使用相同的 Q、K、V、缩放系数和掩码设置。
-- 在 <term>Ascend 950PR&950DT系列产品</term>上，BNSD/BSND 的 Q、K、V 序列长度须相等，TND 的 Q、K、V 总 token 数须相等。
-- TND 布局时，两个长度数组均须包含 batch 个元素，各样本按 batch 顺序沿 token 轴拼接。例如，某一侧的两个样本分别有 64、96 个 token，Atlas A2/A3 训练系列产品传 [64, 96]，Ascend 950PR&950DT 系列产品传 [64, 160]。950 的数组恰好包含 B 个累计结束位置，省略起始偏移 0；Q、KV 数组的末项分别须等于 query、key 的 T 轴长度。BNSD/BSND 布局直接使用 shape 中的 S 轴长度。
-- 块稀疏掩码的 qBlockNum = ceilDiv(maxQSeqLength, blockShapeX)，kvBlockNum = ceilDiv(maxKvSeqLength, blockShapeY)。BNSD/BSND 取各自 shape 的 S 轴作为最大序列长度，TND 取对应方向的最大单样本长度，累计长度须先差分。序列长度无需整除块大小，尾块只覆盖剩余 token。
+- 张量的数据格式为ND。HiF8的六个缩放参数各自为一维Tensor，唯一维度的长度为1。Q/K/V/dO各自使用一个per-tensor反量化因子，P使用一个静态量化倍率；dS为正数时使用一个静态倍率，为0时只表示动态模式开关，实际倍率由每个稀疏任务独立计算，不能将该0值理解为量化倍率。取值范围见参数表。
+- Ascend 950 产品要求headDim取128。query的头数必须为KV头数的正整数倍。dq、dk、dv由调用方按query、key、value的shape分别分配。
+- attentionOut和softmaxLse须来自同一次前向计算。反向使用相同的Q、K、V、缩放系数和掩码设置。
+- 在 <term>Ascend 950PR&950DT系列产品</term>上，BNSD/BSND的Q、K、V序列长度须相等，TND的Q、K、V总token数须相等。
+- TND布局时，两个长度数组均须包含batch个元素，各样本按batch顺序沿token轴拼接。例如，某一侧的两个样本分别有64、96 个token，Atlas A2/A3训练系列产品传 [64, 96]，Ascend 950PR&950DT系列产品传 [64, 160]。950 的数组恰好包含B个累计结束位置，省略起始偏移0；Q、KV数组的末项分别须等于query、key的T轴长度。BNSD/BSND布局直接使用shape中的S轴长度。
+- 块稀疏掩码的qBlockNum = ceilDiv(maxQSeqLength, blockShapeX)，kvBlockNum = ceilDiv(maxKvSeqLength, blockShapeY)。BNSD/BSND取各自shape的S轴作为最大序列长度，TND取对应方向的最大单样本长度，累计长度须先差分。序列长度无需整除块大小，尾块只覆盖剩余token。
 
-- 原接口与 V2 的块稀疏 mask 的 shape、0/1 语义及 Q 头维一致；HiF8 不要求更换 mask 规格。原接口与 V2 均只接受 BOOL、UINT8，不接受 INT8；BOOL 输入在 Host 调度中转换为 UINT8，底层算子注册类型保持 UINT8。
-- ND 格式的输入 Tensor 可非连续，ACLNN 会先执行连续化；这可能增加拷贝开销。scale 仍须满足 FLOAT32 `[1]`。输出通过 ViewCopy 写入调用方提供的 Tensor。
-- preTokens 和 nextTokens 均固定为 2147483647。仅 Atlas A2/A3 训练系列产品可通过 maskType = 1 配置块内有效前缀。
-- 与 PyTorch 配合使用时，CANN 与 PyTorch 相关软件包的版本须匹配。
+- 原接口与V2的块稀疏mask的shape、0/1 语义及Q头维一致；HiF8不要求更换mask规格。原接口与V2均只接受BOOL、UINT8，不接受INT8；BOOL输入在Host调度中转换为UINT8，底层算子注册类型保持UINT8。
+- ND格式的输入Tensor可非连续，ACLNN会先执行连续化；这可能增加拷贝开销。scale仍须满足FLOAT32 `[1]`。输出通过ViewCopy写入调用方提供的Tensor。
+- preTokens和nextTokens均固定为2147483647。仅Atlas A2/A3训练系列产品可通过maskType = 1 配置块内有效前缀。
+- 与PyTorch配合使用时，CANN与PyTorch相关软件包的版本须匹配。
 
 ## 调用示例
 
-### FP16/BF16 调用示例
+### FP16/BF16调用示例
 
-示例使用 V2、quantMode=0、BNSD 布局、FLOAT16 和全 1 块稀疏掩码演示两段式调用。实际计算应传入配套的前向 attentionOut 和 softmaxLse。编译与运行步骤见[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
+示例使用V2、quantMode=0、BNSD布局、FLOAT16和全1块稀疏掩码演示两段式调用。实际计算应传入配套的前向attentionOut和softmaxLse。编译与运行步骤见[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 ```c++
 #include <iostream>
@@ -838,11 +838,11 @@ int main() {
 }
 ```
 
-### HiF8 调用示例
+### HiF8调用示例
 
 完整的数据加载、Device Tensor创建、结果比较及资源释放代码见[HiF8 AscendCL示例](../examples/test_aclnn_block_sparse_attention_grad_hif8.cpp)。示例使用BNSD布局，B=1、Nq=4、Nkv=2、Sq=Skv=128、HeadDim=128、blockShape=[32, 32]。
 
-下面展示两段式调用的核心片段。假定已初始化ACL与stream，创建HIFLOAT8的dout/query/key/value、BF16的attentionOut/dq/dk/dv、FP32的softmaxLse，以及UINT8 或 BOOL 的 blockSparseMask。六个缩放 Tensor 均在 Device 侧创建，数据类型为 FLOAT32，shape 均为 [1]。dsQuantScaleOptional 的唯一元素为正数时使用静态倍率，写入 0.0f 时启用动态量化。
+下面展示两段式调用的核心片段。假定已初始化ACL与stream，创建HIFLOAT8的dout/query/key/value、BF16的attentionOut/dq/dk/dv、FP32的softmaxLse，以及UINT8或BOOL的blockSparseMask。六个缩放Tensor均在Device侧创建，数据类型为FLOAT32，shape均为 [1]。dsQuantScaleOptional的唯一元素为正数时使用静态倍率，写入0.0f时启用动态量化。
 
 ```c++
 int64_t blockDims[] = {32, 32};
@@ -889,11 +889,11 @@ if (syncRet != ACL_SUCCESS) {
 
 编译上述片段所在程序时需包含`<cmath>`、ACL头文件和`aclnn_block_sparse_attention_grad_v2.h`，输出内存按BF16元素大小分配。
 
-### PyTorch 配套调用
+### PyTorch配套调用
 
-Python 函数仍为 `cann_ops_transformer.block_sparse_attention_grad`，没有新增名为 V2 的 Python 函数。当前封装的 FP16/BF16 路径调用原 ACLNN，HiF8 路径调用本 V2 接口。`quant_mode=5` 选择 HiF8，`quant_mode=0` 选择非量化，省略或传 None 时按 query dtype 推断；其他值或 dtype 不匹配时报错。HiF8 需要配套安装包含 V2 符号的算子包与更新后的 Torch 扩展。
+Python函数仍为 `cann_ops_transformer.block_sparse_attention_grad`，没有新增名为V2的Python函数。当前封装的FP16/BF16路径调用原ACLNN，HiF8路径调用本V2接口。`quant_mode=5` 选择HiF8，`quant_mode=0` 选择非量化，省略或传None时按query dtype推断；其他值或dtype不匹配时报错。HiF8需要配套安装包含V2符号的算子包与更新后的Torch扩展。
 
-以下 Q/K/V/dO 已编码为 HiF8 字节，Python dtype 为 `torch.uint8`；O 为 `torch.bfloat16`，LSE 为 `torch.float32`，均与本次前向相对应。六个 scale 为同 Device 的 `torch.float32`、shape `[1]`。本例使用 BSND，LSE 为 `[B,Sq,Nq]` 或 `[B,Sq,Nq,1]`；三个返回梯度均为 BF16，shape 分别与 Q/K/V 一致。
+以下Q/K/V/dO已编码为HiF8字节，Python dtype为 `torch.uint8`；O为 `torch.bfloat16`，LSE为 `torch.float32`，均与本次前向相对应。六个scale为同Device的 `torch.float32`、shape `[1]`。本例使用BSND，LSE为 `[B,Sq,Nq]` 或 `[B,Sq,Nq,1]`；三个返回梯度均为BF16，shape分别与Q/K/V一致。
 
 ```python
 dq, dk, dv = cann_ops_transformer.block_sparse_attention_grad(
@@ -914,4 +914,4 @@ dq, dk, dv = cann_ops_transformer.block_sparse_attention_grad(
 )
 ```
 
-`ds_quant_scale=[0]` 选择任务级动态 dS 量化；改为有限正数时选择静态倍率。`p_quant_scale` 始终显式传入有限正数，没有 BSA V3 的默认 16 行为。原 [Torch 接口文档](torchapi_block_sparse_attention_grad.md)保留非量化接口说明。
+`ds_quant_scale=[0]` 选择任务级动态dS量化；改为有限正数时选择静态倍率。`p_quant_scale` 始终显式传入有限正数，没有BSA V3的默认16行为。原 [Torch 接口文档](torchapi_block_sparse_attention_grad.md)保留非量化接口说明。

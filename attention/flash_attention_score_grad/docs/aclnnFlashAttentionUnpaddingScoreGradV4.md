@@ -229,7 +229,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV4(
         <td>softmaxSumOptional</td>
         <td>可选输入</td>
         <td>正向softmax的中间输出。</td>
-        <td>正常 TND 反向计算时，传入前向的 softmaxSumOut，并同时提供 softmaxMaxOptional。softmaxInLayout 为空字符串时也须提供这两个张量。</td>
+        <td>正常TND反向计算时，传入前向的softmaxSumOut，并同时提供softmaxMaxOptional。softmaxInLayout为空字符串时也须提供这两个张量。</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>[T,N,8]、[N,T,8]</td>

@@ -143,7 +143,7 @@
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnKvRmsNormRopeCacheV2GetWorkspaceSize”接口获得入参并根据流程计算所需workspace大小，再调用“aclnnKvRmsNormRopeCacheV2”接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnKvRmsNormRopeCacheV2GetWorkspaceSize(
   const aclTensor* kv,
   const aclTensor* gamma,
@@ -166,7 +166,7 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2GetWorkspaceSize(
   aclOpExecutor**  executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnKvRmsNormRopeCacheV2(
   void*          workspace,
   uint64_t       workspaceSize,
@@ -602,13 +602,13 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
 
   * cache与index相关约束：
 
-    | cacheMode| kCacheRef 形状 | ckvCacheRef 形状 | index 形状 | 说明 |
+    | cacheMode| kCacheRef形状 | ckvCacheRef形状 | index形状 | 说明 |
     | :------: | :------: | :------: | :------: | :------ |
     |Norm|[Bcache, Ncache, Scache, Dk]|[Bcache, Ncache, Scache, Dv]|[Bkv, Skv]|KVCache更新模式，index表示每个Batch下的偏移。<br>要求index的value值范围为[-1,Scache)。不同的Bkv下，value数值可以重复。<br>$Scache \ge Skv$|
-    |PA/PA_BNSD|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × Skv]|PagedAttention 模式，index 表示每个 token 的偏移。<br>要求index的value值范围为[-1,block_num * block_size)。value数值不能重复。<br>$block\_size>1,\\ block\_num \ge Ceil(Skv * Bkv / block\_size)$|
-    |PA_NZ|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × Skv]|Cache 数据格式为 FRACTAL_NZ 的 PagedAttention 模式，index表示每个 token 的偏移。<br>要求index的value值范围为[-1,block_num * block_size)。value数值不能重复。<br>$block\_size>1,\\ block\_num \ge Ceil(Skv * Bkv / block\_size)$|
-    |PA_BLK_BNSD|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × ceil(Skv / block_size)]|特殊 PagedAttention 模式，index 表示每个 block 的起始偏移（不与 token逐一对应）。<br>要求index的value的数值范围为[-1,block_num * block_size)。value/block_size的值不能重复。<br>$block\_size>1,\\ block\_num \ge Ceil(Skv / block\_size) * Bkv$|
-    |PA_BLK_NZ|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × ceil(Skv / block_size)]|Cache 数据格式为 FRACTAL_NZ 的特殊的 PagedAttention 模式，index 表示每个 block 的起始偏移。<br>要求index的value的数值范围为[-1,block_num * block_size)。value/block_size的值不能重复。<br>$block\_size>1,\\ block\_num \ge Ceil(Skv / block\_size) * Bkv$|
+    |PA/PA_BNSD|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × Skv]|PagedAttention模式，index表示每个token的偏移。<br>要求index的value值范围为[-1,block_num * block_size)。value数值不能重复。<br>$block\_size>1,\\ block\_num \ge Ceil(Skv * Bkv / block\_size)$|
+    |PA_NZ|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × Skv]|Cache数据格式为FRACTAL_NZ的PagedAttention模式，index表示每个token的偏移。<br>要求index的value值范围为[-1,block_num * block_size)。value数值不能重复。<br>$block\_size>1,\\ block\_num \ge Ceil(Skv * Bkv / block\_size)$|
+    |PA_BLK_BNSD|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × ceil(Skv / block_size)]|特殊PagedAttention模式，index表示每个block的起始偏移（不与token逐一对应）。<br>要求index的value的数值范围为[-1,block_num * block_size)。value/block_size的值不能重复。<br>$block\_size>1,\\ block\_num \ge Ceil(Skv / block\_size) * Bkv$|
+    |PA_BLK_NZ|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × ceil(Skv / block_size)]|Cache数据格式为FRACTAL_NZ的特殊的PagedAttention模式，index表示每个block的起始偏移。<br>要求index的value的数值范围为[-1,block_num * block_size)。value/block_size的值不能重复。<br>$block\_size>1,\\ block\_num \ge Ceil(Skv / block\_size) * Bkv$|
 
     * 本算子支持下述slotmapping模式：
 
@@ -657,7 +657,7 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
             <td>Norm</td>
             <td rowspan="6"><li>V1场景：[Bkv, 1, Skv, Dv+Dk]（kv）</li><li>V2场景：<ul><li>[Bkv, N, Skv, Dk]（kv）</li><li>[Bkv, N, Skv, Dv]（vOptional）</li></ul></li></td>
             <td rowspan="2"><li>支持S轴无广播：Srope=Skv。</li><li>支持S轴广播：Srope=1。</li></td>
-            <td>在<b>非量化模式</b>下：isOutputKv无效，kRopeOut和cKvOut 无效。<li>V1场景：<ul><li>仅支持<b>非量化模式</b>，所有量化参数项皆为非法。</li></ul></li><li>V2场景：<ul><li>支持<b>非量化模式</b>和<b>静态量化模式</b>。</li><li>k和v对应的量化参数项必须为2维[N, D]。</li></ul></li></td>
+            <td>在<b>非量化模式</b>下：isOutputKv无效，kRopeOut和cKvOut无效。<li>V1场景：<ul><li>仅支持<b>非量化模式</b>，所有量化参数项皆为非法。</li></ul></li><li>V2场景：<ul><li>支持<b>非量化模式</b>和<b>静态量化模式</b>。</li><li>k和v对应的量化参数项必须为2维[N, D]。</li></ul></li></td>
         </tr>
         <tr>
             <td>PA</td>
@@ -694,7 +694,7 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```cpp
 #include <iostream>
 #include <vector>
 #include "acl/acl.h"

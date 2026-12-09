@@ -218,10 +218,10 @@ aclnnStatus aclnnMixedW2W4GroupedMatmulSwigluQuantDownWeightNz(
 
 #### 参数补充说明
 
-两项当前都是必填输入。虽然 W4 路径不读取它们，纯 W4 调用仍需提供 `[E,N]`、`[E,D]` 的合法 Tensor；
-API 校验、InferShape 和 tiling 使用这些 shape 获取 N/D，暂不支持 `nullptr` 或空 Tensor。
-数据大小合计为 `8 * E * (N + D)` Byte；设备数据占用 HBM，调用者保留的 Host 数据缓冲另占等量 Host 内存。
-W4 权重的 MX E8M0 scale 位于 WeightAux 中，仍按原约定提供。
+两项当前都是必填输入。虽然W4路径不读取它们，纯W4调用仍需提供 `[E,N]`、`[E,D]` 的合法Tensor；
+API校验、InferShape和tiling使用这些shape获取N/D，暂不支持 `nullptr` 或空Tensor。
+数据大小合计为 `8 * E * (N + D)` Byte；设备数据占用HBM，调用者保留的Host数据缓冲另占等量Host内存。
+W4权重的MX E8M0 scale位于WeightAux中，仍按原约定提供。
 
 `gateUpNormScale`和`downNormScale`的每个scale元素占用一个`uint64_t`：
 
@@ -381,4 +381,5 @@ groupList = [3,1,0,2]
       return static_cast<aclnnStatus>(syncRet);
   }
   ```
+
 <!-- end id8 -->

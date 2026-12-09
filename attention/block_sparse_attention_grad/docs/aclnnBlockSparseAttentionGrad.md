@@ -87,7 +87,7 @@
   dK=(dS^T*Q)*scale
   $$
 
-BlockSparseAttentionGrad输入dout、query、key、value、attentionOut的数据排布格式支持从多种维度排布解读，可通过qInputLayout和kvInputLayout传入。为了方便理解后续支持的具体排布格式（如 BNSD、TND 等），此处先对排布格式中各缩写字母所代表的维度含义进行统一说明：
+BlockSparseAttentionGrad输入dout、query、key、value、attentionOut的数据排布格式支持从多种维度排布解读，可通过qInputLayout和kvInputLayout传入。为了方便理解后续支持的具体排布格式（如BNSD、TND等），此处先对排布格式中各缩写字母所代表的维度含义进行统一说明：
 
 - B：表示输入样本批量大小（Batch）
 - T：B和S合轴紧密排列的长度（Total tokens）
@@ -105,7 +105,7 @@ qInputLayout和kvInputLayout必须一致。各产品支持的布局如下：
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用"aclnnBlockSparseAttentionGradGetWorkspaceSize"接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用"aclnnBlockSparseAttentionGrad"接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnBlockSparseAttentionGradGetWorkspaceSize(
   const aclTensor   *dout,
   const aclTensor   *query,
@@ -132,7 +132,7 @@ aclnnStatus aclnnBlockSparseAttentionGradGetWorkspaceSize(
   aclOpExecutor    **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnBlockSparseAttentionGrad(
   void             *workspace,
   uint64_t          workspaceSize,
@@ -211,7 +211,7 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
     <tr>
     <td>attentionOut（aclTensor*）</td>
     <td>输入</td>
-    <td>正向 BlockSparseAttention 计算的输出结果，即公式中的attentionOut。</td>
+    <td>正向BlockSparseAttention计算的输出结果，即公式中的attentionOut。</td>
     <td>不支持空Tensor。<br>支持的shape为：<ul><li>TND: [totalQTokens, headNum, headDim]。</li><li>BNSD: [batch, headNum, maxQSeqLength, headDim]。</li><li>BSND: [batch, maxQSeqLength, headNum, headDim]。</li></ul></td>
     <td>FLOAT16、BFLOAT16</td>
     <td>ND</td>
@@ -222,7 +222,7 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
     <td>softmaxLse（aclTensor*）</td>
     <td>输入</td>
     <td>Softmax计算的log-sum-exp中间结果。用于反向计算梯度的对数和指数逆推。</td>
-    <td>TND 查询传 [totalQTokens, headNum, 1]。BNSD 和 BSND 查询均传 [batch, headNum, maxQSeqLength, 1]。</td>
+    <td>TND查询传 [totalQTokens, headNum, 1]。BNSD和BSND查询均传[batch, headNum, maxQSeqLength, 1]。</td>
     <td>FLOAT</td>
     <td>ND</td>
     <td>3-4</td>
@@ -232,7 +232,7 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
     <td>blockSparseMaskOptional（aclTensor*）</td>
     <td>输入</td>
     <td>块状稀疏掩码，表示实际的稀疏pattern。决定哪些block实际参与注意力计算。</td>
-    <td>必传。shape 为 [batch, headNum, ceilDiv(maxQSeqLength, blockShapeX), ceilDiv(maxKvSeqLength, blockShapeY)]，headNum 为 Q 头数。TND 的两个最大长度分别取 Q 和 KV 侧最长样本的长度。1 表示保留该块，0 表示跳过；所有块参与时传全 1 掩码，尾块覆盖剩余 token。</td>
+    <td>必传。shape为[batch, headNum, ceilDiv(maxQSeqLength, blockShapeX), ceilDiv(maxKvSeqLength, blockShapeY)]，headNum为Q头数。TND的两个最大长度分别取Q和KV侧最长样本的长度。1表示保留该块，0表示跳过；所有块参与时传全1掩码，尾块覆盖剩余token。</td>
     <td>BOOL, UINT8</td>
     <td>ND</td>
     <td>4</td>
@@ -242,7 +242,7 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
     <td>attenMaskOptional（aclTensor*）</td>
     <td>输入</td>
     <td>注意力掩码，即公式中的atten_mask。用于屏蔽不应参与计算的特定token。</td>
-    <td>maskType=0 时必须传 nullptr。maskType=1 时（Atlas A2/A3 训练系列产品）必须传 INT32 张量，shape 为 [batch, headNum, M, 2]。M 的范围为 max(qBlockNum, kvBlockNum) 至 UINT32_MAX，qBlockNum 和 kvBlockNum 是 blockSparseMaskOptional 的后两维。在索引 i 处，最后一维的两个值依次为第 i 个 Q 块和第 i 个 KV 块的有效前缀长度，范围是 0 至对应块大小。取 0 时跳过对应块。<br>某一侧没有对应块时，该侧字段不参与计算，建议填 0。例：Q 有 2 块、KV 有 3 块，M=4，若各块有效长度均为 16，则一个样本的一个头可填 [[16,16], [16,16], [0,16], [0,0]]。</td>
+    <td>maskType=0 时必须传nullptr。maskType=1时（Atlas A2/A3训练系列产品）必须传INT32张量，shape为[batch, headNum, M, 2]。M的范围为max(qBlockNum, kvBlockNum) 至UINT32_MAX，qBlockNum和kvBlockNum是blockSparseMaskOptional的后两维。在索引i处，最后一维的两个值依次为第i个Q块和第i个KV块的有效前缀长度，范围是0至对应块大小。取0时跳过对应块。<br>某一侧没有对应块时，该侧字段不参与计算，建议填0。例：Q有2块、KV有3块，M=4，若各块有效长度均为16，则一个样本的一个头可填 [[16,16], [16,16], [0,16], [0,0]]。</td>
     <td>INT32</td>
     <td>ND</td>
     <td>4</td>
@@ -251,8 +251,8 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
     <tr>
     <td>blockShapeOptional（aclIntArray*）</td>
     <td>输入</td>
-    <td>Q 方向和 KV 方向的稀疏块大小。</td>
-    <td>必传。至少包含两个元素 [blockShapeX, blockShapeY]，两者均须大于 0，可以不同。Ascend 950 另要求两者均为 16 的整数倍。</td>
+    <td>Q方向和KV方向的稀疏块大小。</td>
+    <td>必传。至少包含两个元素 [blockShapeX, blockShapeY]，两者均须大于0，可以不同。Ascend 950另要求两者均为16的整数倍。</td>
     <td>INT64</td>
     <td>-</td>
     <td>1</td>
@@ -261,8 +261,8 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
     <tr>
     <td>actualSeqLengthsOptional（aclIntArray*）</td>
     <td>输入</td>
-    <td>TND 布局下的 Q 序列边界。</td>
-    <td>TND 布局必传，每个样本对应一个元素。例如，两批长度分别为 64、96 时，Atlas A2/A3 传逐样本长度 [64, 96]，Ascend 950 传累计结束位置 [64, 160]。950 的数组恰有 B 个结束位置，省略起始偏移 0，末项必须等于 query 的 T 轴长度。</td>
+    <td>TND布局下的Q序列边界。</td>
+    <td>TND布局必传，每个样本对应一个元素。例如，两批长度分别为64、96时，Atlas A2/A3传逐样本长度[64, 96]，Ascend 950传累计结束位置[64, 160]。950的数组恰有B个结束位置，省略起始偏移0，末项必须等于query的T轴长度。</td>
     <td>INT64</td>
     <td>-</td>
     <td>1</td>
@@ -271,8 +271,8 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
     <tr>
     <td>actualSeqLengthsKvOptional（aclIntArray*）</td>
     <td>输入</td>
-    <td>TND 布局下的 KV 序列边界。</td>
-    <td>TND 布局必传，每个样本对应一个元素。例如，两批长度分别为 64、96 时，Atlas A2/A3 传逐样本长度 [64, 96]，Ascend 950 传累计结束位置 [64, 160]。950 的数组恰有 B 个结束位置，省略起始偏移 0，末项必须等于 key 的 T 轴长度。</td>
+    <td>TND布局下的KV序列边界。</td>
+    <td>TND布局必传，每个样本对应一个元素。例如，两批长度分别为64、96时，Atlas A2/A3传逐样本长度[64, 96]，Ascend 950传累计结束位置[64, 160]。950的数组恰有B个结束位置，省略起始偏移0，末项必须等于key的T轴长度。</td>
     <td>INT64</td>
     <td>-</td>
     <td>1</td>
@@ -282,7 +282,7 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
     <td>qInputLayout（char*）</td>
     <td>输入</td>
     <td>query的数据排布格式。指示输入张量在内存中的具体排布（如连续或合轴排列）。</td>
-    <td>须与另一布局参数一致。Atlas A2/A3 支持 BNSD、TND，Ascend 950 还支持 BSND。</td>
+    <td>须与另一布局参数一致。Atlas A2/A3支持BNSD、TND，Ascend 950还支持BSND。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -292,7 +292,7 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
     <td>kvInputLayout（char*）</td>
     <td>输入</td>
     <td>key和value的数据排布格式。指示输入张量在内存中的具体排布。</td>
-    <td>须与另一布局参数一致。Atlas A2/A3 支持 BNSD、TND，Ascend 950 还支持 BSND。</td>
+    <td>须与另一布局参数一致。Atlas A2/A3支持BNSD、TND，Ascend 950还支持BSND。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -312,7 +312,7 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
     <td>maskType（int64_t）</td>
     <td>输入</td>
     <td>注意力计算中的掩码类型。指定采用何种预设规则的掩码逻辑。</td>
-    <td>当前支持传0和1：<ul><li>0：仅使用块稀疏掩码，attenMaskOptional 必须传 nullptr。</li><li>1：PerBlockSizeMask场景，按块级变长掩码计算，需配置attenMaskOptional。</li></ul></td>
+    <td>当前支持传0和1：<ul><li>0：仅使用块稀疏掩码，attenMaskOptional必须传nullptr。</li><li>1：PerBlockSizeMask场景，按块级变长掩码计算，需配置attenMaskOptional。</li></ul></td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -407,7 +407,7 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
    <!-- end id10 -->
 
   <!-- npu="950" id9 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：maskType 仅支持 0，attenMaskOptional 必须传 nullptr。
+  - <term>Ascend 950PR&950DT系列产品</term>：maskType仅支持0，attenMaskOptional必须传nullptr。
   <!-- end id9 -->
 
 - **返回值**：
@@ -432,21 +432,21 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
     <tr>
       <td>ACLNN_ERR_PARAM_NULLPTR</td>
       <td>161001</td>
-      <td>必传张量输入或 blockShapeOptional 为空指针。</td>
+      <td>必传张量输入或blockShapeOptional为空指针。</td>
     </tr>
     <tr>
       <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
       <td rowspan="4">161002</td>
-      <td>dout、query、key 或 value 的数据类型不在支持范围内。</td>
+      <td>dout、query、key或value的数据类型不在支持范围内。</td>
     </tr>
     <tr>
-      <td>TND 布局下未传入 actualSeqLengthsOptional 或 actualSeqLengthsKvOptional。</td>
+      <td>TND布局下未传入actualSeqLengthsOptional或actualSeqLengthsKvOptional。</td>
     </tr>
     <tr>
-      <td>qInputLayout 或 kvInputLayout 非法、两者不一致，或在 Atlas A2/A3 上使用 BSND。</td>
+      <td>qInputLayout或kvInputLayout非法、两者不一致，或在Atlas A2/A3上使用BSND。</td>
     </tr>
     <tr>
-      <td>blockShapeOptional 少于两个元素、任一块大小不大于 0，或 Ascend 950 上任一块大小不是 16 的整数倍。</td>
+      <td>blockShapeOptional少于两个元素、任一块大小不大于0，或Ascend 950上任一块大小不是16的整数倍。</td>
     </tr>
   </tbody></table>
 
@@ -497,17 +497,17 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
 
 - 该接口与PyTorch配合使用时，需要保证CANN相关包与PyTorch相关包的版本匹配。
 - actualSeqLengthsOptional在qInputLayout为“TND”时必选；actualSeqLengthsKvOptional在kvInputLayout为“TND”时必选。
-- Ascend 950 上，BNSD/BSND 布局要求 Q、K、V 的序列长度相等，TND 布局要求三者的总 token 数相等。
-- Ascend 950 产品要求 HeadDim 等于 128。
-- blockShapeOptional中的blockShapeX和blockShapeY分别表示Q方向和KV方向的稀疏粒度。两者均须大于 0，可以配置为不同值。Ascend 950 要求两者均为 16 的整数倍。BlockSparseMask的Q块数和KV块数应分别按照对应方向的稀疏粒度计算。
-- 根据算子支持的输入 Layout，query 张量 Shape 中对应的 head 维度大小记为 N1，key 和 value 张量 Shape 中对应的 head 维度大小记为 N2。必须满足N1 % N2 == 0。支持MQA、MHA、GQA场景。
+- Ascend 950上，BNSD/BSND布局要求Q、K、V的序列长度相等，TND布局要求三者的总token数相等。
+- Ascend 950产品要求HeadDim等于128。
+- blockShapeOptional中的blockShapeX和blockShapeY分别表示Q方向和KV方向的稀疏粒度。两者均须大于0，可以配置为不同值。Ascend 950 要求两者均为16的整数倍。BlockSparseMask的Q块数和KV块数应分别按照对应方向的稀疏粒度计算。
+- 根据算子支持的输入Layout，query张量Shape中对应的head维度大小记为N1，key和value张量Shape中对应的head维度大小记为N2。必须满足N1 % N2 == 0。支持MQA、MHA、GQA场景。
 - actualSeqLengthsOptional与actualSeqLengthsKvOptional相关约束：当qInputLayout或kvInputLayout为非“TND”时，会忽略这两个入参。
 
 ## 调用示例
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```cpp
 #include <iostream>
 #include <vector>
 #include <cstring>

@@ -521,7 +521,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
 
     - commAlg支持nullptr、""、"fullmesh"、"hierarchy"；推荐配置"hierarchy"并搭配≥25.0.RC1.1版本驱动；nullptr和""依HCCL环境变量选择算法（不推荐）；"fullmesh"通过RDMA直传token；"hierarchy"经机内、跨机两次发送减少跨机数据量。
     - 不支持共享专家场景。
-    - epSendCounts直接使用 Dispatch 的 `epRecvCountsOut`。Dispatch 传入专家权重时，其长度为 `moeExpertNum + 2 * globalBs * K * serverNum`，额外的元素保存预聚合所需的计数和偏移。未传入专家权重时长度为 `moeExpertNum`。`globalBs=0` 时按 `BS * epWorldSize` 计算。
+    - epSendCounts直接使用Dispatch的 `epRecvCountsOut`。Dispatch传入专家权重时，其长度为 `moeExpertNum + 2 * globalBs * K * serverNum`，额外的元素保存预聚合所需的计数和偏移。未传入专家权重时长度为 `moeExpertNum`。`globalBs=0` 时按 `BS * epWorldSize` 计算。
     - 当前不支持TP域通信。
     - xActiveMaskOptional依commAlg取值，"fullmesh"要求为1D Tensor，shape为(BS, )；true需排在false前（例：{true, false, true}非法）；"hierarchy"当前版本不支持，传空指针即可。
     - expandScalesOptional要求为1D Tensor，shape为(A, )。
@@ -583,7 +583,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
     <summary><term>Ascend 950DT系列产品</term>：</summary>
 
     - expertScales可选择是否使能专家权重功能；expertScales传形状为(BS, K)的有效Tensor时使能并进行加权，传空Tensor时不使能并直接对专家输出求和。
-    - commAlg支持默认的 UB Memory 模式和用于 RoCE 分层通信的"hierarchy"；"hierarchy"使用域内 UB Memory、域间 RoCE 通信。
+    - commAlg支持默认的UB Memory模式和用于RoCE分层通信的"hierarchy"；"hierarchy"使用域内UB Memory、域间RoCE通信。
     - epSendCounts的shape为(epWorldSize \* localExpertNum, )。
     - 当前不支持TP域通信。
     - xActiveMaskOptional要求为1D或2D Tensor（1D时shape为(BS, )，2D时shape为(BS, K)）；1D时true需排在false前，2D时token对应K个值全为false则不参与通信。
@@ -746,7 +746,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
   - BS：<term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：0 < BS ≤512。
   <!-- end id24 -->
   <!-- npu="910b" id25 -->
-  - serverNum：<term>Atlas A2系列产品</term>：A2 的计数张量长度按 `serverNum = epWorldSize / 8` 整除计算。分层通信支持 2、4、8，非分层通信在 8 卡时取 1，少于 8 卡时取 0。
+  - serverNum：<term>Atlas A2系列产品</term>：A2的计数张量长度按 `serverNum = epWorldSize / 8` 整除计算。分层通信支持2、4、8，非分层通信在8卡时取1，少于8卡时取0。
   <!-- end id25 -->
   <!-- npu="A3" id26 -->
   - localExpertNum：<term>Atlas A3系列产品</term>：应满足0 < localExpertNum * epWorldSize ≤ 2048。
@@ -822,7 +822,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
 
     本示例支持A2算子运行在卡数为[2, 8]的单机环境中，用户可以根据需要在示例代码中设置EP_WORLD_SIZE_A2为卡数，并更改moeExpertNum，使得moeExpertNum可以被EP_WORLD_SIZE_A2整除。
 
-    - 编译算子：A2 上的 DispatchV3 和 CombineV3 接口分别由 `moe_distribute_dispatch_v2` 和 `moe_distribute_combine_v2` 提供，需同时编译。
+    - 编译算子：A2上的DispatchV3和CombineV3接口分别由 `moe_distribute_dispatch_v2` 和 `moe_distribute_combine_v2` 提供，需同时编译。
 
         ```bash
         bash build.sh --pkg --soc=ascend910b --ops=moe_distribute_dispatch_v2,moe_distribute_combine_v2
@@ -830,7 +830,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
 
     - 创建A2示例代码：编译完成后请在算子[examples](../examples/)目录下参考已有[test_aclnn_moe_distribute_combine_v2.cpp](../examples/test_aclnn_moe_distribute_combine_v2.cpp)文件，用下方A2示例代码新建 `test_aclnn_moe_distribute_combine_v3.cpp`。
 
-    - 执行算子样例：使用以下命令运行刚创建的 V3 示例。
+    - 执行算子样例：使用以下命令运行刚创建的V3示例。
 
         ```bash
         bash build.sh --run_example moe_distribute_combine_v2 eager cust --example_name=test_aclnn_moe_distribute_combine_v3
@@ -1269,7 +1269,7 @@ aclnnStatus aclnnMoeDistributeCombineV3(
     具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 <!-- end id20 -->
-- 以下 Atlas A3 双卡示例使用 `HcclCommInitAll` 初始化 EP 通信域（`EP_WORLD_SIZE=2`）。每卡输入 `BS=8` 个 token，每个 token 含 `H=7168` 个特征，`expertIds` 为每个 token 选择 `K=3` 个路由，`moeExpertNum=7` 表示 MoE 专家总数。
+- 以下Atlas A3双卡示例使用 `HcclCommInitAll` 初始化EP通信域（`EP_WORLD_SIZE=2`）。每卡输入 `BS=8` 个token，每个token含 `H=7168` 个特征，`expertIds` 为每个token选择 `K=3` 个路由，`moeExpertNum=7` 表示MoE专家总数。
 
     `aclnnMoeDistributeDispatchV3` 按路由分发 `x`。示例将分发结果直接传给 `aclnnMoeDistributeCombineV3` 演示回收流程，省略专家计算。执行成功时，每卡的 `xOut` 包含聚合后的 `(BS, H)` 张量，日志输出执行成功信息。
 

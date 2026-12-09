@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 算子功能：`aclnnQuantSparseLightningIndexerMetadata`是`aclnnQuantSparseLightningIndexer`（两级 TopK 第二级 consumer）算子的前置算子，用于生成负载均衡的任务划分方案。本算子不执行实际的LightningIndexer计算，而是根据输入参数在AI CPU计算出每个AI Core应处理的计算起止范围，从而最大化计算资源的利用率，避免各Core间负载不均衡的问题。
+- 算子功能：`aclnnQuantSparseLightningIndexerMetadata`是`aclnnQuantSparseLightningIndexer`（两级TopK第二级consumer）算子的前置算子，用于生成负载均衡的任务划分方案。本算子不执行实际的LightningIndexer计算，而是根据输入参数在AI CPU计算出每个AI Core应处理的计算起止范围，从而最大化计算资源的利用率，避免各Core间负载不均衡的问题。
 
   **该算子不建议单独使用，建议与aclnnQuantSparseLightningIndexer算子配合使用，形成完整的工作流。**
     1. 接受aclnnQuantSparseLightningIndexer算子接口输入数据shape信息，包含batchSize、qSeqlen、kSeqlen、mask。通过对输入分块并模拟计算耗时，均匀分配分块到可用核上，以降低aclnnQuantSparseLightningIndexer算子的整体计算耗时，并提高硬件利用率。
@@ -237,7 +237,7 @@ aclnnStatus aclnnQuantSparseLightningIndexerMetadata(
       <td>layoutQOptional（char*）</td>
       <td>输入</td>
       <td>表示q的排列格式。</td>
-      <td><ul><li>支持 BSND、TND。</li><li>建议值为BSND。</li></ul></td>
+      <td><ul><li>支持BSND、TND。</li><li>建议值为BSND。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -247,7 +247,7 @@ aclnnStatus aclnnQuantSparseLightningIndexerMetadata(
       <td>layoutKOptional（char*）</td>
       <td>输入</td>
       <td>表示k的排列格式。</td>
-      <td><ul><li>支持 BSND、TND、PA_BBND。</li><li>建议值为BSND。</li></ul></td>
+      <td><ul><li>支持BSND、TND、PA_BBND。</li><li>建议值为BSND。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>

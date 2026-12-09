@@ -27,7 +27,7 @@
 
 - 计算公式：
 
-  设 \(a_b\) 为 batch \(b\) 在 input 上的起点，\(o_b\) 为该 batch 在 outputGrad 上的起点，\(s\) 为 compressStride，\(L\) 为 compressBlockSize。\(i\) 只遍历该 batch 的完整窗口。
+  设 \(a_b\) 为batch \(b\) 在input上的起点，\(o_b\) 为该batch在outputGrad上的起点，\(s\) 为compressStride，\(L\) 为compressBlockSize。\(i\) 只遍历该batch的完整窗口。
 
     $$
     \text{weightGrad}[r,n] = \sum_{b,i,d} \text{outputGrad}[o_b+i,n,d] \cdot \text{input}[a_b+i\cdot s+r,n,d], \quad 0 \le r < L

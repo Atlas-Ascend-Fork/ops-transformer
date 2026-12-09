@@ -515,7 +515,7 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllv(
   - Ascend 950DT系列产品：支持AI CPU通信。
   <!-- end id7 -->
 
-- e * epWorldSize乘积最大支持256，其中e（单卡专家数），最大支持32，epWorldSize支持 2/4/8/16/32/64/128/256。
+- e * epWorldSize乘积最大支持256，其中e（单卡专家数），最大支持32，epWorldSize支持2/4/8/16/32/64/128/256。
 - gmmX的shape(A, H1)，A为sendCounts之和，H1取值范围(0, 65536)。
 - gmmWeight的shape(e, H1, N1)，N1取值范围(0, 65536)。
 - y的shape为(BSK, N1)，其中K的范围[2, 8]，BSK为recvCounts之和。

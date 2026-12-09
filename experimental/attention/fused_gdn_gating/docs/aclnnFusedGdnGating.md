@@ -353,7 +353,7 @@ g, beta_output = torch.ops.cann_ops_transformer.fused_gdn_gating(
 
 ### aclnn调用示例
 
-```C++
+```c++
 #include <iostream>
 #include <vector>
 #include <cstdint>

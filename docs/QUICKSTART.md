@@ -20,7 +20,7 @@
 
 本阶段目的是**快速体验项目标准流程**，验证环境能否成功进行算子源码编译、打包、安装和运行。
 
-> 本指南以单算子编译过程为例，也支持编译整个算子库算子、离线编译等多种场景，编译过程中的常见问题均可参考[《源码构建指南》](zh/install/compile.md)。
+> 本指南以单算子编译过程为例，也支持编译整个算子库算子、离线编译等多种场景，编译过程中的常见问题均可参考《[源码构建指南](zh/install/compile.md)》。
 
 ### 1. 进入项目源码
 
@@ -196,7 +196,7 @@ __aicore__ inline void AddExample<T>::Compute(int32_t progress)
 
 - **PRINTF**
 
-  该接口支持打印Scalar类型数据，如整数、字符型、布尔型等，详细介绍请参见[《Ascend C API》](https://hiascend.com/document/redirect/CannCommunityAscendCApi)中“Ascend C算子开发接口 > SIMD API > 基础API > 调试接口 > 上板打印 > printf”。
+  该接口支持打印Scalar类型数据，如整数、字符型、布尔型等，详细介绍请参见《[Ascend C API](https://hiascend.com/document/redirect/CannCommunityAscendCApi)》中“Ascend C算子开发接口 > SIMD API > 基础API > 调试接口 > 上板打印 > printf”。
 
   ```c++
   blockLength_ = tilingData->totalLength / AscendC::GetBlockNum();
@@ -208,7 +208,7 @@ __aicore__ inline void AddExample<T>::Compute(int32_t progress)
 
 - **DumpTensor**
 
-  该接口支持Dump指定Tensor的内容，同时支持打印自定义附加信息，比如当前行号等，详细介绍请参见[《Ascend C API》](https://hiascend.com/document/redirect/CannCommunityAscendCApi)中“Ascend C算子开发接口 > SIMD API > 基础API > 调试接口 > 上板打印 > DumpTensor”。
+  该接口支持Dump指定Tensor的内容，同时支持打印自定义附加信息，比如当前行号等，详细介绍请参见《[Ascend C API](https://hiascend.com/document/redirect/CannCommunityAscendCApi)》中“Ascend C算子开发接口 > SIMD API > 基础API > 调试接口 > 上板打印 > DumpTensor”。
 
   ```c++
   // 在Compute函数中，Add之后、EnQue之前调用
@@ -237,7 +237,7 @@ __aicore__ inline void AddExample<T>::Compute(int32_t progress)
 
     执行后会直接打印算子基础信息（如Op Name、Op Type、Task Duration、Block Dim等）和性能瓶颈提示。
 
-采集结果保存在项目`ops-transformer/build/`目录下的`OPPROF_*`文件夹中，命令执行完后会自动解析并导出性能数据文件。如需进一步解读各项性能指标（如流水占比、带宽利用率等），请参见[《msProf工具使用指南》](https://www.hiascend.com/document/redirect/CannCommunityToolMsprof)。
+采集结果保存在项目`ops-transformer/build/`目录下的`OPPROF_*`文件夹中，命令执行完后会自动解析并导出性能数据文件。如需进一步解读各项性能指标（如流水占比、带宽利用率等），请参见《[msProf工具使用指南](https://www.hiascend.com/document/redirect/CannCommunityToolMsprof)》。
 
 ## 四、算子验证
 

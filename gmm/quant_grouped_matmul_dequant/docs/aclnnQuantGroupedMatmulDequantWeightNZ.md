@@ -78,7 +78,7 @@
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用"aclnnQuantGroupedMatmulDequantWeightNZGetWorkspaceSize"接口获取入参并根据流程计算所需workspace大小，再调用"aclnnQuantGroupedMatmulDequantWeightNZ"接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnQuantGroupedMatmulDequantWeightNZGetWorkspaceSize(
   const aclTensor *x,
   const aclTensor *weight,
@@ -95,7 +95,7 @@ aclnnStatus aclnnQuantGroupedMatmulDequantWeightNZGetWorkspaceSize(
   aclOpExecutor  **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnQuantGroupedMatmulDequantWeightNZ(
   void          *workspace,
   uint64_t       workspaceSize,
@@ -357,7 +357,7 @@ aclnnStatus aclnnQuantGroupedMatmulDequantWeightNZ(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```cpp
 // 示例演示aclnnQuantGroupedMatmulDequantWeightNZ算子调用流程：构造x、weight等输入张量并设置数据类型与数据格式，
 // 调用两段式接口获取workspace后执行计算，最后打印结果
 #include <iostream>

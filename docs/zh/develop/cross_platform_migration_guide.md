@@ -4,7 +4,7 @@
 
 ## 一、硬件架构及规格参数对比
 
-### Atlas A2 系列硬件架构
+### Atlas A2系列硬件架构
 
 <div align="center">
   <img src="../figures/atlas_a2_hardware_arch.png" width="900" alt="Atlas A2硬件架构" />
@@ -23,8 +23,8 @@
 <table>
   <tr>
     <th colspan="2" style="width: 25%;">规格项</th>
-    <th style="width:37.5%;">Atlas A2（以 Ascend910B2 为例）</th>
-    <th style="width:37.5%;">Ascend 950（以 Ascend950PR Server 档为例）</th>
+    <th style="width:37.5%;">Atlas A2（以Ascend910B2为例）</th>
+    <th style="width:37.5%;">Ascend 950（以Ascend950PR Server档为例）</th>
   </tr>
   <tr>
     <td rowspan="4">AI Core</td>
@@ -68,8 +68,8 @@
 
 > 注：
 >
-> - 总算力 = Cube + Vector：910B2 BF16/FP16 约376T（353T+22T）；Ascend950PR Server档 486T（432T+54T），详见《昇腾950 NPU架构白皮书》表3-1。
-> - Ascend950PR PCIE档：Cube 28核/Vector 56核、Memory 112GB @ 1.4TB/s、Cube BF16 378T、FP8族 756T、MXFP4 1513T、Vector 47T；Ascend950DT：Cube 36/32/28核三档、Memory 144/96GB @ 4TB/s，详见白皮书表3-1。
+> - 总算力 = Cube + Vector：910B2 BF16/FP16约376T（353T+22T）；Ascend950PR Server档486T（432T+54T），详见《昇腾950 NPU架构白皮书》表3-1。
+> - Ascend950PR PCIE档：Cube 28核/Vector 56核、Memory 112GB @ 1.4TB/s、Cube BF16 378T、FP8族756T、MXFP4 1513T、Vector 47T；Ascend950DT：Cube 36/32/28核三档、Memory 144/96GB @ 4TB/s，详见白皮书表3-1。
 > - INT8/TF32算力在白皮书表3-1中单独列出，此处未展开；本表算力均为纯Cube口径。
 > - 上表为典型SKU示例；算子代码中核数与Buffer容量应通过 `PlatformAscendC` 接口（`GetCoreNumAic`/`GetCoreNumAiv`/`GetCoreMemSize`）运行时获取，避免硬编码。
 
@@ -186,7 +186,7 @@ for (int64_t j = 0; j < rows; j++) {
 inQueue_.EnQue<int8_t>(xLocal);  // 入队等待输出
 ```
 
-以下为 SIMD 与 SIMT 混合编程的示例。快除参数 `m0` 和 `shift0` 由标量逻辑预计算，详见 [asc_uintdiv](https://asc.gitcode.com/api/SIMT-API/math_functions/integer_math_functions/asc_uintdiv.html)。
+以下为SIMD与SIMT混合编程的示例。快除参数 `m0` 和 `shift0` 由标量逻辑预计算，详见 [asc_uintdiv](https://asc.gitcode.com/api/SIMT-API/math_functions/integer_math_functions/asc_uintdiv.html)。
 
 ```cpp
 // SIMT: 使用线程级并行，无需显式buffer管理
@@ -227,7 +227,7 @@ Ascend 950系列引入了Regbase编程范式，相比传统的Membase（Vector A
 - 直接操作寄存器`RegTensor<T>`而非显式管理UB缓冲队列
 - 通过`MaskReg`实现灵活的元素级掩码控制
 
-> 注：`MicroAPI` 为 `Reg` 的历史别名（CANN 头文件中定义 `namespace MicroAPI = Reg;`，仅在部分新架构生效）。新代码统一使用 `AscendC::Reg` 命名空间，本仓已全量完成 MicroAPI→Reg 整改。
+> 注：`MicroAPI` 为 `Reg` 的历史别名（CANN头文件中定义 `namespace MicroAPI = Reg;`，仅在部分新架构生效）。新代码统一使用 `AscendC::Reg` 命名空间，本仓已全量完成MicroAPI→Reg整改。
 
 **与Membase编程模型对比**
 
@@ -406,7 +406,7 @@ Ascend 950引入集合通信加速器CCU1.0，降低了访存需求，减少了�
 以[MatmulAllReduce](https://atomgit.com/cann/ops-transformer/tree/master/mc2/matmul_all_reduce)算子迁移适配为例：
 设置NnopbaseSetHcclServerType枚举值，A2为NNOPBASE_HCCL_SERVER_AICPU，950为NNOPBASE_HCCL_SERVER_TYPE_CCU。
 
-```CPP
+```cpp
 // ...
 aclnnStatus aclnnMatmulAllReduce(
     void* workspace, uint64_t workspaceSize, aclOpExecutor* executor, const aclrtStream stream)
@@ -429,7 +429,7 @@ aclnnStatus aclnnMatmulAllReduce(
 
 静态图GE侧创建通信task的任务类型，A2为aicpu kfc server + kfc_stream；950为ccu server + ccu_stream。涉及代码文件：[matmul_all_reduce_gen_task.cpp](https://atomgit.com/cann/ops-transformer/blob/master/mc2/matmul_all_reduce/op_graph/matmul_all_reduce_gen_task.cpp)
 
-```CPP
+```cpp
 // ...
 ge::Status MatmulAllReduceCalcParamFunc(gert::ExeResGenerationContext *context)
 {
@@ -445,7 +445,7 @@ ge::Status MatmulAllReduceCalcParamFunc(gert::ExeResGenerationContext *context)
 
 静态图GenTask调用接口有区别，流程有差异。涉及代码文件：[matmul_all_reduce_gen_task.cpp](https://atomgit.com/cann/ops-transformer/blob/master/mc2/matmul_all_reduce/op_graph/matmul_all_reduce_gen_task.cpp)
 
-```CPP
+```cpp
 // ...
 // A2
 ge::Status MatmulAllReduceGenTaskOpsUtils::MatmulAllReduceGenTaskCallback(

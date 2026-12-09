@@ -24,7 +24,7 @@
 ## 功能说明
 
 - **接口功能**：根据topkIndices从key和value中选取大小为selectedBlockSize的数据重排，接着在训练场景下进行计算注意力的反向输出。
-- **与V1接口的关系**：V2在V1（aclnnSparseFlashAttentionGrad，商发兼容、5输出）基础上，仅新增可选的可学习 OSS Sink 输入 `sinksOptional` 与对应梯度输出 `dSinksOptional`（6 输出），其余参数与 V1 完全一致。V1/V2 共用同一 OpDef 与 inner 实现。
+- **与V1接口的关系**：V2在V1（aclnnSparseFlashAttentionGrad，商发兼容、5输出）基础上，仅新增可选的可学习OSS Sink输入 `sinksOptional` 与对应梯度输出 `dSinksOptional`（6 输出），其余参数与V1完全一致。V1/V2共用同一OpDef与inner实现。
 - **OSS Sink（可选）**：V2支持可学习OSS Sink输入（`sinksOptional`）与对应梯度输出（`dSinksOptional`），传入`sinksOptional`时必须同时提供`dSinksOptional`输出。`sinksOptional` 仅支持 <term>Ascend 950PR&950DT系列产品</term>。
 
 - **计算公式**：根据传入的topkIndices对key和value选取数量为selectedBlockCount个大小为selectedBlockSize的数据重排，公式如下：
@@ -118,20 +118,20 @@
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnSparseFlashAttentionGradV2GetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnSparseFlashAttentionGradV2”接口执行计算。
 
 > [!NOTE]
-> V2为新增接口，与V1共用同一OpDef（SparseFlashAttentionGrad）与同一inner aclnn实现。需要商发兼容签名（5 输出、无 sinks/dSinks）时请使用 [aclnnSparseFlashAttentionGrad](aclnnSparseFlashAttentionGrad.md)。
+> V2为新增接口，与V1共用同一OpDef（SparseFlashAttentionGrad）与同一inner aclnn实现。需要商发兼容签名（5 输出、无sinks/dSinks）时请使用 [aclnnSparseFlashAttentionGrad](aclnnSparseFlashAttentionGrad.md)。
 
 **与V1接口（aclnnSparseFlashAttentionGrad）的对比**
 
 | 对比项 | V1：aclnnSparseFlashAttentionGrad | V2：aclnnSparseFlashAttentionGradV2 |
 | :--- | :--- | :--- |
-| 接口定位 | 商发兼容接口，位置参数与商发 `npu_sparse_flash_attention_grad` 严格对齐 | 新增接口，支持 OSS Sink |
-| 输出个数 | 5（dQuery、dKey、dValue、dQueryRope、dKeyRope） | 6（在 V1 基础上新增 dSinks） |
-| sinksOptional 输入 | 无 | 新增（可选，仅 <term>Ascend 950PR&950DT系列产品</term> 支持） |
-| dSinksOptional 输出 | 无 | 新增（可选，与 sinksOptional 成对出现） |
-| 其余参数 | - | 与 V1 完全一致（参数顺序、类型、含义均不变） |
-| OpDef | SparseFlashAttentionGrad | 与 V1 共用同一 OpDef 与 inner aclnn |
+| 接口定位 | 商发兼容接口，位置参数与商发 `npu_sparse_flash_attention_grad` 严格对齐 | 新增接口，支持OSS Sink |
+| 输出个数 | 5（dQuery、dKey、dValue、dQueryRope、dKeyRope） | 6（在V1基础上新增dSinks） |
+| sinksOptional输入 | 无 | 新增（可选，仅 <term>Ascend 950PR&950DT系列产品</term> 支持） |
+| dSinksOptional输出 | 无 | 新增（可选，与sinksOptional成对出现） |
+| 其余参数 | - | 与V1完全一致（参数顺序、类型、含义均不变） |
+| OpDef | SparseFlashAttentionGrad | 与V1共用同一OpDef与inner aclnn |
 
-> 综上，V2相比V1仅新增了可选的sinksOptional输入与对应的dSinksOptional输出，其余参数与V1完全一致。不提供 sinksOptional/dSinksOptional 时，V2 的输入输出与 V1 行为保持一致。
+> 综上，V2相比V1仅新增了可选的sinksOptional输入与对应的dSinksOptional输出，其余参数与V1完全一致。不提供sinksOptional/dSinksOptional时，V2的输入输出与V1行为保持一致。
 
 ```c++
 aclnnStatus aclnnSparseFlashAttentionGradV2GetWorkspaceSize(

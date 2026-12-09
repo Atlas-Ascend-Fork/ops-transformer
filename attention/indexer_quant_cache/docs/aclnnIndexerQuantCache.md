@@ -257,14 +257,14 @@ aclnnStatus aclnnIndexerQuantCache(
 
 - 确定性计算：aclnnIndexerQuantCache默认确定性实现。
 - 数据类型组合需与quantMode匹配：Normal/HiFloat8模式cacheScale为FLOAT；MX-FP8/MX-FP4模式cacheScale为FLOAT8_E8M0；MX-FP4模式cache为FP4（uint8打包）。
-- **cache 与 cacheScale均仅支持四维shape** `[blockNum, blockSize, 1, headDim]`，倒数第二维固定为1（每token一个量化向量），不支持其他维数；num_slots = blockNum × blockSize。
+- **cache与cacheScale均仅支持四维shape** `[blockNum, blockSize, 1, headDim]`，倒数第二维固定为1（每token一个量化向量），不支持其他维数；num_slots = blockNum × blockSize。
 - cache/cacheScale**仅在blockNum维支持非连续**（分页）：各block可不紧密排布，但block内（blockSize、headDim维）须连续。
 - **headDim长度约束**：
   - **cache.headDim ≥ d**（MX-FP4模式以4位元素计，d个值占 ⌈d/2⌉ 字节）。
   - **MX-FP4（quantMode=3）模式下，cache.headDim必须为偶数**。
-  - **cacheScale.headDim ≥ scaleCol**，scaleCol：MX-FP8/MX-FP4（quantMode=0/3）为 ⌈d/32⌉；Normal/HiFloat8（quantMode=1/2）为 1。
-  - 示例：d=128、quantMode=0 → scaleCol=4 → cache.headDim ≥ 128 且 cacheScale.headDim ≥ 4。
-- x的最后一维（d轴）须能被32整除且 d ≤ 8192。
+  - **cacheScale.headDim ≥ scaleCol**，scaleCol：MX-FP8/MX-FP4（quantMode=0/3）为 ⌈d/32⌉；Normal/HiFloat8（quantMode=1/2）为1。
+  - 示例：d=128、quantMode=0 → scaleCol=4 → cache.headDim ≥ 128 且cacheScale.headDim ≥ 4。
+- x的最后一维（d轴）须能被32整除且d ≤ 8192。
 - slotMapping的维度应等于x的维度减1，即slotMapping为x除最后一维外的所有维度展平。
 - slotMapping中值为 -1的token会被跳过不处理；其余有效元素取值范围为[0, num_slots - 1]，且元素值应保证不重复，重复时不保证结果正确性。
 

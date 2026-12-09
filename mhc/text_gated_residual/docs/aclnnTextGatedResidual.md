@@ -23,13 +23,13 @@
 
 ## 功能说明
 
-- 接口功能：融合分组 RMSNorm、低秩 down/SiLU/up、sigmoid 混合及可选 inject，输出 mixed；needBackward=true 时同时输出 invRmsOptional、downPreActOptional、upPreActOptional。
+- 接口功能：融合分组RMSNorm、低秩down/SiLU/up、sigmoid混合及可选inject，输出mixed；needBackward=true时同时输出invRmsOptional、downPreActOptional、upPreActOptional。
 
 - 计算公式：
 
-### 分组 RMS 归一化
+### 分组RMS归一化
 
-设输入 `x` 的 shape 为 $(B,S,C\times H)$，按通道拆分为 $x_{b,s,c,h}$。分组 RMS 归一化定义为：
+设输入 `x` 的shape为 $(B,S,C\times H)$，按通道拆分为 $x_{b,s,c,h}$。分组RMS归一化定义为：
 
 $$
 invRms_{b,s,c}=\frac{1}{\sqrt{\frac{1}{H}\sum_{j=0}^{H-1}x_{b,s,c,j}^{2}+\epsilon}}
@@ -39,7 +39,7 @@ $$
 xNorm_{b,s,c,h}=x_{b,s,c,h}\cdot invRms_{b,s,c}\cdot(1+\gamma_{cH+h})
 $$
 
-未提供 `gamma` 时缩放因子为 1；传入的 gamma 不应提前加 1。
+未提供 `gamma` 时缩放因子为1；传入的gamma不应提前加1。
 
 ### 低秩融合路径
 
@@ -59,14 +59,14 @@ $$
 
 ### 反向缓存和使用方式
 
-定义 D=C×H，upPreActOptional 缓存为：
+定义D=C×H，upPreActOptional缓存为：
 
 $$
 upPreAct_{b,s,d}=\sum_{r=0}^{R-1}\operatorname{SiLU}\left(\frac{downPreAct_{b,s,r}}{C}\right)\,wUp_{d,r}
 $$
 
-downPreActOptional 为未除以 C 的下投影结果，upPreActOptional 为 sigmoid 之前的上投影结果，二者 dtype 均与 x 一致。
-needBackward=true 时必须提供 invRmsOptional、downPreActOptional 和 upPreActOptional；该要求不受 wGateOptional 是否传入影响。needBackward=false 时三个缓存输出可传入 nullptr，其内容无效，不应读取。
+downPreActOptional为未除以C的下投影结果，upPreActOptional为sigmoid之前的上投影结果，二者dtype均与x一致。
+needBackward=true时必须提供invRmsOptional、downPreActOptional和upPreActOptional；该要求不受wGateOptional是否传入影响。needBackward=false时三个缓存输出可传入nullptr，其内容无效，不应读取。
 
 ### 注入路径
 
@@ -78,7 +78,7 @@ $$
 
 ### 符号说明
 
-其中 $B,S$ 为 Batch 和序列长度，$C$ 为通道数，$H$ 为每通道隐藏维度，$R$ 为瓶颈维度；`gamma` 为 shape $(C\times H)$ 的可选原始权重，缩放因子为 $1+\gamma_{cH+h}$。
+其中 $B,S$ 为Batch和序列长度，$C$ 为通道数，$H$ 为每通道隐藏维度，$R$ 为瓶颈维度；`gamma` 为shape $(C\times H)$ 的可选原始权重，缩放因子为 $1+\gamma_{cH+h}$。
 
 `needBackward=true` 时，前向另输出 `invRmsOptional`、`downPreActOptional` 和 `upPreActOptional` 供反向计算；`wGateOptional` 非空时输出 `injectOptional`，反向由 `injectOptional / 2` 还原注入门控值。
 
@@ -145,7 +145,7 @@ aclnnStatus aclnnTextGatedResidual(
   <td>x（aclTensor*）</td>
   <td>输入</td>
   <td>前向输入张量。</td>
-  <td>shape 为 [B,S,C×H]。</td>
+  <td>shape为 [B,S,C×H]。</td>
   <td>FLOAT16、BFLOAT16</td>
   <td>ND</td>
   <td>(B,S,C×H)</td>
@@ -155,7 +155,7 @@ aclnnStatus aclnnTextGatedResidual(
   <td>wDown（aclTensor*）</td>
   <td>输入</td>
   <td>低秩融合路径降维投影权重。</td>
-  <td>shape 为 [R,C×H]。</td>
+  <td>shape为 [R,C×H]。</td>
   <td>FLOAT16、BFLOAT16</td>
   <td>ND</td>
   <td>(R,C×H)</td>
@@ -165,7 +165,7 @@ aclnnStatus aclnnTextGatedResidual(
   <td>wUp（aclTensor*）</td>
   <td>输入</td>
   <td>低秩融合路径升维投影权重。</td>
-  <td>shape 为 [C×H,R]。</td>
+  <td>shape为 [C×H,R]。</td>
   <td>FLOAT16、BFLOAT16</td>
   <td>ND</td>
   <td>(C×H,R)</td>
@@ -175,7 +175,7 @@ aclnnStatus aclnnTextGatedResidual(
   <td>wGateOptional（aclTensor*）</td>
   <td>可选输入</td>
   <td>注入路径投影权重。</td>
-  <td>传入时计算 inject，且 injectOptional 必须提供；省略时跳过；shape 为 [C,C×H]。</td>
+  <td>传入时计算inject，且injectOptional必须提供；省略时跳过；shape为 [C,C×H]。</td>
   <td>FLOAT16、BFLOAT16</td>
   <td>ND</td>
   <td>(C,C×H)</td>
@@ -184,8 +184,8 @@ aclnnStatus aclnnTextGatedResidual(
 <tr>
   <td>gammaOptional（aclTensor*）</td>
   <td>可选输入</td>
-  <td>分组 RMS 归一化权重。</td>
-  <td>使用逐元素 gamma[C×H] 原始权重，缩放因子为 1+gamma，沿 Batch 和 sequence 维广播。</td>
+  <td>分组RMS归一化权重。</td>
+  <td>使用逐元素gamma[C×H] 原始权重，缩放因子为1+gamma，沿Batch和sequence维广播。</td>
   <td>FLOAT32</td>
   <td>ND</td>
   <td>(C×H)</td>
@@ -194,8 +194,8 @@ aclnnStatus aclnnTextGatedResidual(
 <tr>
   <td>channels（int64_t）</td>
   <td>输入</td>
-  <td>通道数 C。</td>
-  <td>指定输入末维拆分出的通道数 C。</td>
+  <td>通道数C。</td>
+  <td>指定输入末维拆分出的通道数C。</td>
   <td>INT64</td>
   <td>-</td>
   <td>-</td>
@@ -204,8 +204,8 @@ aclnnStatus aclnnTextGatedResidual(
 <tr>
   <td>eps（double）</td>
   <td>可选属性</td>
-  <td>RMS 数值稳定参数。</td>
-  <td>可选属性，默认 1e-6；须为非负有限值且可表示为 FLOAT。</td>
+  <td>RMS数值稳定参数。</td>
+  <td>可选属性，默认1e-6；须为非负有限值且可表示为FLOAT。</td>
   <td>DOUBLE</td>
   <td>-</td>
   <td>-</td>
@@ -215,7 +215,7 @@ aclnnStatus aclnnTextGatedResidual(
   <td>needBackward（bool）</td>
   <td>可选属性</td>
   <td>是否返回反向计算需要保存的前向中间量。</td>
-  <td>可选属性，默认 false；为 true 时 invRms、downPreAct、upPreAct 必须提供，为 false 时均可为空指针。</td>
+  <td>可选属性，默认false；为true时invRms、downPreAct、upPreAct必须提供，为false时均可为空指针。</td>
   <td>BOOL</td>
   <td>-</td>
   <td>-</td>
@@ -225,7 +225,7 @@ aclnnStatus aclnnTextGatedResidual(
   <td>mixed（aclTensor*）</td>
   <td>输出</td>
   <td>通道维度加权平均后的混合结果。</td>
-  <td>shape 为 [B,S,H]；B 或 S 为 0 时支持空输出，dtype 与 x 相同。</td>
+  <td>shape为 [B,S,H]；B或S为0时支持空输出，dtype与x相同。</td>
   <td>FLOAT16、BFLOAT16</td>
   <td>ND</td>
   <td>(B,S,H)</td>
@@ -235,7 +235,7 @@ aclnnStatus aclnnTextGatedResidual(
   <td>injectOptional（aclTensor*）</td>
   <td>可选输出</td>
   <td>由注入门控生成的注入权重。</td>
-  <td>wGateOptional非空时 shape 为 [B,S,C]；wGateOptional 为空时可为空指针。</td>
+  <td>wGateOptional非空时shape为 [B,S,C]；wGateOptional为空时可为空指针。</td>
   <td>FLOAT16、BFLOAT16</td>
   <td>ND</td>
   <td>(B,S,C)</td>
@@ -244,8 +244,8 @@ aclnnStatus aclnnTextGatedResidual(
 <tr>
   <td>invRmsOptional（aclTensor*）</td>
   <td>可选输出</td>
-  <td>RMS 反向需要的逐组逆 RMS。</td>
-  <td>needBackward=true 时保存；shape 为 [B,S,C]。</td>
+  <td>RMS反向需要的逐组逆RMS。</td>
+  <td>needBackward=true时保存；shape为 [B,S,C]。</td>
   <td>FLOAT32</td>
   <td>ND</td>
   <td>(B,S,C)</td>
@@ -254,8 +254,8 @@ aclnnStatus aclnnTextGatedResidual(
 <tr>
   <td>downPreActOptional（aclTensor*）</td>
   <td>可选输出</td>
-  <td>下投影的 SiLU 输入，用于重建 SiLU 导数。</td>
-  <td>needBackward=true 时保存；shape 为 [B,S,R]。</td>
+  <td>下投影的SiLU输入，用于重建SiLU导数。</td>
+  <td>needBackward=true时保存；shape为 [B,S,R]。</td>
   <td>FLOAT16、BFLOAT16</td>
   <td>ND</td>
   <td>(B,S,R)</td>
@@ -264,8 +264,8 @@ aclnnStatus aclnnTextGatedResidual(
 <tr>
   <td>upPreActOptional（aclTensor*）</td>
   <td>可选输出</td>
-  <td>混合分支上投影的输出，即 sigmoid 输入，用于反向重建混合门控。</td>
-  <td>needBackward=true 时必须提供；shape 为 [B,S,C×H]，dtype 与 x 相同，支持 FLOAT16、BFLOAT16；false 时可为空指针。</td>
+  <td>混合分支上投影的输出，即sigmoid输入，用于反向重建混合门控。</td>
+  <td>needBackward=true时必须提供；shape为 [B,S,C×H]，dtype与x相同，支持FLOAT16、BFLOAT16；false时可为空指针。</td>
   <td>FLOAT16、BFLOAT16</td>
   <td>ND</td>
   <td>(B,S,C×H)</td>
@@ -274,8 +274,8 @@ aclnnStatus aclnnTextGatedResidual(
 <tr>
   <td>workspaceSize（uint64_t*）</td>
   <td>输出</td>
-  <td>返回 Device 侧所需 workspace 大小。</td>
-  <td>由第一段接口返回 workspace 大小与 executor；调用侧据返回值申请 workspace。</td>
+  <td>返回Device侧所需workspace大小。</td>
+  <td>由第一段接口返回workspace大小与executor；调用侧据返回值申请workspace。</td>
   <td>-</td>
   <td>-</td>
   <td>-</td>
@@ -284,7 +284,7 @@ aclnnStatus aclnnTextGatedResidual(
 <tr>
   <td>executor（aclOpExecutor**）</td>
   <td>输出</td>
-  <td>返回包含算子执行流程的 executor。</td>
+  <td>返回包含算子执行流程的executor。</td>
   <td>-</td>
   <td>-</td>
   <td>-</td>
@@ -317,17 +317,17 @@ aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/co
 <tr>
   <td>ACLNN_ERR_PARAM_NULLPTR</td>
   <td>161001</td>
-  <td>x、wDown、wUp或mixed为空指针；wGateOptional非空时，injectOptional为空指针；needBackward=true时，invRmsOptional、downPreActOptional或upPreActOptional 为空指针。</td>
+  <td>x、wDown、wUp或mixed为空指针；wGateOptional非空时，injectOptional为空指针；needBackward=true时，invRmsOptional、downPreActOptional或upPreActOptional为空指针。</td>
 </tr>
 <tr>
   <td>ACLNN_ERR_PARAM_INVALID</td>
   <td>161002</td>
-  <td>x、wDown、wUp、wGate、mixed、inject、downPreAct 支持 FLOAT16/BFLOAT16 且计算张量 dtype 一致；gamma、invRms 为 FLOAT32；upPreAct 与 x dtype 相同；shape/rank 不匹配或数据格式不为 ND。</td>
+  <td>x、wDown、wUp、wGate、mixed、inject、downPreAct支持FLOAT16/BFLOAT16且计算张量dtype一致；gamma、invRms为FLOAT32；upPreAct与x dtype相同；shape/rank不匹配或数据格式不为ND。</td>
 </tr>
 <tr>
   <td>ACLNN_ERR_PARAM_INVALID</td>
   <td>161002</td>
-  <td>eps非有限、小于0或超出FLOAT可表示范围，channels与 x/wDown/wUp/wGate shape不匹配，或C、H、R不满足输入限制。</td>
+  <td>eps非有限、小于0或超出FLOAT可表示范围，channels与x/wDown/wUp/wGate shape不匹配，或C、H、R不满足输入限制。</td>
 </tr>
 <tr>
   <td>ACLNN_ERR_INNER_CREATE_EXECUTOR</td>
@@ -368,12 +368,12 @@ aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/co
 <tr>
   <td>workspace</td>
   <td>输入</td>
-  <td>Device 侧 workspace 内存地址。</td>
+  <td>Device侧workspace内存地址。</td>
 </tr>
 <tr>
   <td>workspaceSize</td>
   <td>输入</td>
-  <td>workspace 大小，由第一段接口获取。</td>
+  <td>workspace大小，由第一段接口获取。</td>
 </tr>
 <tr>
   <td>executor</td>
@@ -383,7 +383,7 @@ aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/co
 <tr>
   <td>stream</td>
   <td>输入</td>
-  <td>指定执行任务的 Stream。</td>
+  <td>指定执行任务的Stream。</td>
 </tr>
 </tbody>
 </table>
@@ -404,14 +404,14 @@ aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/co
 
 ### 规格约束
 
-- 输入限制：通道数 C 为整数，满足 2≤C≤10；每通道隐藏维度 H 满足 256≤H≤4096 且 H%256=0；低秩维度 R 满足 64≤R≤896 且 R%64=0。
-- 输入 x 的 shape 为 [B,S,D]，D=C×H，H=D/C；wDown、wUp 的 shape 分别为 [R,D]、[D,R]，可选 wGateOptional 的 shape 为 [C,D]，可选 gammaOptional 的 shape 为 [D]。
-- 输入和输出计算张量支持 FLOAT16、BFLOAT16；gamma 和 invRms 为 FLOAT32；upPreAct 与 x 相同。
+- 输入限制：通道数C为整数，满足2≤C≤10；每通道隐藏维度H满足256≤H≤4096 且H%256=0；低秩维度R满足64≤R≤896 且R%64=0。
+- 输入x的shape为 [B,S,D]，D=C×H，H=D/C；wDown、wUp的shape分别为 [R,D]、[D,R]，可选wGateOptional的shape为 [C,D]，可选gammaOptional的shape为 [D]。
+- 输入和输出计算张量支持FLOAT16、BFLOAT16；gamma和invRms为FLOAT32；upPreAct与x相同。
 - `needBackward`为false时反向缓存输出可为空指针；为true时必须提供`invRmsOptional`、`downPreActOptional`和`upPreActOptional`。
 
 ## 调用示例
 
-以下示例使用 FLOAT16 输入，开启 inject，关闭反向缓存。
+以下示例使用FLOAT16输入，开启inject，关闭反向缓存。
 
 ```cpp
 #include <cstdint>

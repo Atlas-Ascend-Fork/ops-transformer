@@ -35,7 +35,7 @@
 
 算子执行接口为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnLightningIndexerV3GetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnLightningIndexerV3”接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnLightningIndexerV3GetWorkspaceSize(
     const aclTensor     *q,
     const aclTensor     *k,
@@ -65,7 +65,7 @@ aclnnStatus aclnnLightningIndexerV3GetWorkspaceSize(
     aclOpExecutor       **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnLightningIndexerV3(
     void             *workspace,
     uint64_t          workspaceSize,
@@ -476,7 +476,7 @@ aclnnStatus aclnnLightningIndexerV3(
 
 完整示例（与[examples/test_aclnn_lightning_indexer_v3.cpp](../examples/test_aclnn_lightning_indexer_v3.cpp)保持一致，candidate source模式，仅Ascend 910B/910_93支持）：
 
-```Cpp
+```cpp
 /**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of

@@ -422,8 +422,8 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
     <tr>
     <td>tpRecvCountsOut</td>
     <td>输出</td>
-    <td>TP 通信相关的预留输出，当前版本仅用于占位。</td>
-    <td>调用时需传入有效的一维 Tensor，例如 shape 为 <code>(1,)</code> 的 Tensor。</td>
+    <td>TP通信相关的预留输出，当前版本仅用于占位。</td>
+    <td>调用时需传入有效的一维Tensor，例如shape为 <code>(1,)</code> 的Tensor。</td>
     <td>INT32</td>
     <td>ND</td>
     <td>-</td>
@@ -541,15 +541,15 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
     - performanceInfoOptional可选择传入有效数据或空指针，传入空指针时表示不开启记录通信耗时功能；当传入有效数据时，要求是一个1D的Tensor，shape为(epWorldSize,)，数据类型支持int64；数据格式要求为ND。
     - scalesOptional quantMode取值为0时，若`x`的数据类型为`FLOAT16`或`BFLOAT16`则传空指针，若`x`的数据类型为`HIFLOAT8`、`FLOAT8_E5M2`、`FLOAT8_E4M3FN`、`FLOAT4_E2M1`、`FLOAT4_E1M2`则必传有效数据；quantMode取值为1时必传有效数据；quantMode取值为2或3时可传有效数据或空指针；quantMode取值为4或5时传空指针。
 
-    **RoCE 约束（commAlg="hierarchy"）**：
+    **RoCE约束（commAlg="hierarchy"）**：
 
-    - EP 通信域包含多个等规模 UB 通信域，各域内 rank 连续编号，域间相同局部 rank 具有 RoCE 链路。通信上下文从拓扑获取每个域的 rank 数。
+    - EP通信域包含多个等规模UB通信域，各域内rank连续编号，域间相同局部rank具有RoCE链路。通信上下文从拓扑获取每个域的rank数。
     - 不支持共享专家，`sharedExpertRankNum > 0`直接报错；`sharedExpertRankNum=0`时，`sharedExpertNum=0`或默认值1均表示未启用共享专家。elasticInfoOptional和performanceInfoOptional传空指针。
     - RoCE不支持`low_latency_dispatch`和`low_latency_combine`接口，请使用ACLNN或torch_npu V2接口。
     - RoCE（`commAlg="hierarchy"`）仅支持`quantMode=0`（非量化）、`quantMode=4`（`MX_QUANT`）或`quantMode=5`（`MX_QUANT_CLIP`）；其他取值均直接报错。模式4和5的`scalesOptional`必须传空指针。
-    - 各 rank 的 BS 不一致时，配置相同且非0的容量globalBs=epWorldSize*maxBS，其中maxBS不超过512。Dispatch、Combine 的拓扑、容量和通信模式保持一致。
-    - expertScalesOptional必须传入形状为(BS, K)的有效数据。路由辅助信息和expandScalesOut直接传入配套的 Combine 调用。
-    - 创建通信域前配置HCCL_BUFFSIZE，单位为MiB，窗口容量需同时满足 Dispatch 与 Combine 的需求。
+    - 各rank的BS不一致时，配置相同且非0的容量globalBs=epWorldSize*maxBS，其中maxBS不超过512。Dispatch、Combine的拓扑、容量和通信模式保持一致。
+    - expertScalesOptional必须传入形状为(BS, K)的有效数据。路由辅助信息和expandScalesOut直接传入配套的Combine调用。
+    - 创建通信域前配置HCCL_BUFFSIZE，单位为MiB，窗口容量需同时满足Dispatch与Combine的需求。
     </details>
     <!-- end id11 -->
 
@@ -647,7 +647,7 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
 - **接口配套约束**：
 
   - `aclnnMoeDistributeDispatchV4`与CombineV4系列算子必须配套使用，前者输出的`assistInfoForCombineOut`、`epRecvCountsOut`、`tpRecvCountsOut`需直接传入后者对应参数，业务逻辑不可依赖这些Tensor的具体值。
-  - 前者输出的`expandScalesOut`为有条件传入：仅 RoCE 预聚合使用专家权重时需传入后者的`expandScalesOptional`（要求 FP32 ND 一维、长度至少为A）；默认 UB Memory 模式不支持该输出，传空指针即可。
+  - 前者输出的`expandScalesOut`为有条件传入：仅RoCE预聚合使用专家权重时需传入后者的`expandScalesOptional`（要求FP32 ND一维、长度至少为A）；默认UB Memory模式不支持该输出，传空指针即可。
 
 - **参数一致性约束**：
 
@@ -811,7 +811,7 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
 - **通信方式约束**：
 
   <!-- npu="950" id23 -->
-  - <term>Ascend 950DT系列产品</term>：支持 UB Memory 通信；commAlg="hierarchy"时使用域内 UB Memory、域间 RoCE 通信。
+  - <term>Ascend 950DT系列产品</term>：支持UB Memory通信；commAlg="hierarchy"时使用域内UB Memory、域间RoCE通信。
 
   <!-- end id23 -->
 

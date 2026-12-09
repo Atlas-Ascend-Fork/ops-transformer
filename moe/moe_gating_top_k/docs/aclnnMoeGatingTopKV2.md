@@ -174,7 +174,7 @@
 
 每个算子分为两段式接口，必须先调用“aclnnMoeGatingTopKV2GetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnMoeGatingTopKV2”接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnMoeGatingTopKV2GetWorkspaceSize(
   const aclTensor *x,
   const aclTensor *biasOptional,
@@ -196,7 +196,7 @@ aclnnStatus aclnnMoeGatingTopKV2GetWorkspaceSize(
   aclOpExecutor  **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnMoeGatingTopKV2(
   void          *workspace,
   uint64_t       workspaceSize,
@@ -538,7 +538,7 @@ aclnnStatus aclnnMoeGatingTopKV2(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```cpp
 #include "acl/acl.h"
 #include "aclnnop/aclnn_moe_gating_top_k_v2.h"
 #include <iostream>

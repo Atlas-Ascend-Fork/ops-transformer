@@ -43,7 +43,7 @@ $$
 
 每个算子分为[两段式接口](../../../../docs/zh/context/two_phase_api.md)，必须先调用"aclnnQuantLightningIndexerV2GetWorkspaceSize"接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用"aclnnQuantLightningIndexerV2"接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnQuantLightningIndexerV2GetWorkspaceSize(
     const aclTensor *q,
     const aclTensor *k,
@@ -76,7 +76,7 @@ aclnnStatus aclnnQuantLightningIndexerV2GetWorkspaceSize(
     aclOpExecutor **executor);
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnQuantLightningIndexerV2(
     void             *workspace,
     uint64_t          workspaceSize,
@@ -119,7 +119,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
     <tr>
       <td>q</td>
       <td>输入</td>
-      <td>公式中量化后的 Query。</td>
+      <td>公式中量化后的Query。</td>
       <td>不支持空tensor。</td>
       <td>INT8</td>
       <td>ND</td>
@@ -134,7 +134,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
     <tr>
       <td>k</td>
       <td>输入</td>
-      <td>公式中量化后的 Key，支持0轴padding型非连续（仅PA_BBND布局，其余轴必须连续；stride由输入描述符携带，kernel按块号×stride寻址）。</td>
+      <td>公式中量化后的Key，支持0轴padding型非连续（仅PA_BBND布局，其余轴必须连续；stride由输入描述符携带，kernel按块号×stride寻址）。</td>
       <td>
           <ul>
                 <li>不支持空tensor。</li>
@@ -155,7 +155,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
     <tr>
       <td>w</td>
       <td>输入</td>
-      <td>公式中的权重系数 W。</td>
+      <td>公式中的权重系数W。</td>
       <td>不支持空tensor。</td>
       <td>FLOAT16、FLOAT32</td>
       <td>ND</td>
@@ -170,7 +170,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
     <tr>
       <td>qDescale</td>
       <td>输入</td>
-      <td>公式中 Query 的反量化系数。</td>
+      <td>公式中Query的反量化系数。</td>
       <td>不支持空tensor。</td>
       <td>FLOAT16</td>
       <td>ND</td>
@@ -184,7 +184,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
     <tr>
       <td>kDescale</td>
       <td>输入</td>
-      <td>公式中 Key 的反量化系数。</td>
+      <td>公式中Key的反量化系数。</td>
       <td>不支持空tensor。</td>
       <td>FLOAT16</td>
       <td>ND</td>
@@ -314,7 +314,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>量化模式。</td>
       <td>
           <ul>
-                <li>仅支持 2（Per-Token-Head 量化）。</li>
+                <li>仅支持2（Per-Token-Head量化）。</li>
           </ul>
       </td>
       <td>INT64</td>
@@ -352,7 +352,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>用于标识输入Key的数据排布格式。</td>
       <td>
           <ul>
-                <li>支持 PA_BSND、BSND、TND。</li>
+                <li>支持PA_BSND、BSND、TND。</li>
           </ul>
       </td>
       <td>STRING</td>
@@ -425,7 +425,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>候选块大小（每个块包含的位置数）。</td>
       <td>
           <ul>
-                <li>`candidate_topk_blocks` 为 -1（关闭）时必须为 -1（默认值）；开启时必须 > 0，当前仅支持 8。</li>
+                <li>`candidate_topk_blocks` 为 -1（关闭）时必须为 -1（默认值）；开启时必须 > 0，当前仅支持8。</li>
           </ul>
       </td>
       <td>INT64</td>
@@ -521,19 +521,19 @@ aclnnStatus aclnnQuantLightningIndexerV2(
 
 <!-- npu="A3,910b" id11 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
-  - `layout_key` 仅支持 PA_BSND。
-  - `quant_mode` 仅支持 2（Per-Token-Head量化）。
-  - `cmp_ratio` 仅支持 2 的幂次方且范围为 [1, 128]，即 1/2/4/8/16/32/64/128。
+  - `layout_key` 仅支持PA_BSND。
+  - `quant_mode` 仅支持2（Per-Token-Head量化）。
+  - `cmp_ratio` 仅支持2的幂次方且范围为 [1, 128]，即1/2/4/8/16/32/64/128。
   - 不支持 `outputIdxOffsetOptional`。
   - 不支持 `return_value`。
-  - query 和 key：支持 INT8，不支持 FLOAT8_e4m3fn、HIFLOAT8 和 FLOAT4_e2m1。
-  - query_dequant_scale 和 key_dequant_scale：支持 FLOAT16，不支持 FLOAT32 和 FLOAT8_e8m0。
-  - weights：支持 FLOAT16，不支持 FLOAT32。
-  - key 的 N 仅支持 1；query Q_N 与 key 的 N 之比仅支持 64 或 32（即 query Q_N 支持 64 或 32）。
-  - topk 仅支持 [1, 2048]。
+  - query和key：支持INT8，不支持FLOAT8_e4m3fn、HIFLOAT8和FLOAT4_e2m1。
+  - query_dequant_scale和key_dequant_scale：支持FLOAT16，不支持FLOAT32和FLOAT8_e8m0。
+  - weights：支持FLOAT16，不支持FLOAT32。
+  - key的N仅支持1；query Q_N与key的N之比仅支持64或32（即query Q_N支持64或32）。
+  - topk仅支持 [1, 2048]。
   - 两级TopK第一级由 `candidateTopkBlocks` 开关控制（本接口无独立的模式属性），当前仅在910B/910_93（arch22）上实现：
-    - `candidateTopkBlocks` 仅支持 -1（关闭，默认值）与 2048（开启第一级/source，输出 `candidateTopkIndexOutOutOptional`）；`candidateBlockSize` 在关闭时必须为 -1、开启时必须 > 0（当前仅支持 8）。
-    - 开启时 `layoutQOptional` 支持 BSND 与 TND（TND 需传入 `cuSeqlensQOptional`，且 `layoutKOptional` 必须为 PA_BBND）。
+    - `candidateTopkBlocks` 仅支持 -1（关闭，默认值）与2048（开启第一级/source，输出 `candidateTopkIndexOutOutOptional`）；`candidateBlockSize` 在关闭时必须为 -1、开启时必须 > 0（当前仅支持8）。
+    - 开启时 `layoutQOptional` 支持BSND与TND（TND需传入 `cuSeqlensQOptional`，且 `layoutKOptional` 必须为PA_BBND）。
     - 第二级（consumer，候选块内选token级topk）已拆分为独立算子 `aclnnQuantSparseLightningIndexer`：本接口不再有表达它的属性取值，其输入即本接口输出的 `candidateTopkIndexOutOutOptional`。
 <!-- end id11 -->
 
@@ -614,14 +614,14 @@ aclnnStatus aclnnQuantLightningIndexerV2(
 
 ## 约束说明
 
-- headdim 支持 128。
-- block_size 取值为 16 的倍数，最大支持 1024。
-- 当 `layout_key` 不为 PA_BSND 时，`layout_query` 和 `layout_key` 必须一致。
+- headdim支持128。
+- block_size取值为16的倍数，最大支持1024。
+- 当 `layout_key` 不为PA_BSND时，`layout_query` 和 `layout_key` 必须一致。
 - 当传入的参数layout_query为TND时，必须传入cuSeqlensQOptional，如果也传入sequsedQOptional，应保证由sequsedQOptional传入的各个batch的query长度不超过根据cuSeqlensQOptional计算出的各个batch的q序列长度。当某个batch由sequsedQOptional传入的q序列长度seqlen1小于由cuSeqlensQOptional计算出的query长度seqlen2时，会启用TND Padding功能，将该batch的seqlen2与seqlen1差值部分的query输出的sparseIndices和sparseValues全部置为无效值。部分长序列场景下，如果需要填充的无效数据过多，由于硬件限制可能会导致aicore执行超时，可以通过(seqlen2 - seqlen1) * topk来计算需要填充的数据量，建议将这个数据量控制在4亿以内。
-- **确定性说明：** aclnnQuantLightningIndexerV2 默认确定性实现。
+- **确定性说明：** aclnnQuantLightningIndexerV2默认确定性实现。
 
 ## 调用示例
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../../docs/zh/context/compile_and_run_sample.md)。
 
-本算子示例见 [test_aclnn_quant_lightning_indexer_v2.cpp](../examples/test_aclnn_quant_lightning_indexer_v2.cpp)（arch22/910B 用例: INT8 量化, BSND query + PA_BBND 分页 key, candidate_topk_blocks=2048 开启 source 并输出候选块索引）。
+本算子示例见 [test_aclnn_quant_lightning_indexer_v2.cpp](../examples/test_aclnn_quant_lightning_indexer_v2.cpp)（arch22/910B用例: INT8量化, BSND query + PA_BBND分页key, candidate_topk_blocks=2048 开启source并输出候选块索引）。

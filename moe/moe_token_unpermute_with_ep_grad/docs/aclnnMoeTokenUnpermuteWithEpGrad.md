@@ -27,7 +27,7 @@
 - 计算公式：
   公式中的rangeOptional表示归一化、裁剪后的有效区间；未设置时为[0, N)，其中N为sortedIndices的长度。
 
-  - 传入 `probsOptional` 时，令 $K$ 为其第二维的大小。对于第 $i$ 个 token 的第 $j$ 个专家，路由下标为 $t=iK+j$，其中 $0\le t<\mathrm{num\_tokens}\times K$。
+  - 传入 `probsOptional` 时，令 $K$ 为其第二维的大小。对于第 $i$ 个token的第 $j$ 个专家，路由下标为 $t=iK+j$，其中 $0\le t<\mathrm{num\_tokens}\times K$。
     - 首先计算unpermutedTokens：
       - 当rangeOptional[0] <= sortedIndices[t] < rangeOptional[1]时：
 
@@ -61,7 +61,7 @@
       permutedTokensGradOut[sortedIndices[t]-rangeOptional[0]] = ((unpermutedTokensGrad.unsqueeze(1) * probsOptional.unsqueeze(-1)).reshape(-1, hiddenSize))[t]
       $$
 
-  - 未传入 `probsOptional` 时，令 $K$ 为 `topkNum`。对每条路由 $0\le t<\mathrm{num\_tokens}\times K$，其输入 token 的下标为 $\lfloor t/K\rfloor$。
+  - 未传入 `probsOptional` 时，令 $K$ 为 `topkNum`。对每条路由 $0\le t<\mathrm{num\_tokens}\times K$，其输入token的下标为 $\lfloor t/K\rfloor$。
 
     - 当rangeOptional[0] <= sortedIndices[t] < rangeOptional[1]时：
 

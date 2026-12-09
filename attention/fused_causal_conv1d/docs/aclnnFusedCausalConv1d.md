@@ -705,10 +705,10 @@ aclnnStatus aclnnFusedCausalConv1d(
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 本示例演示：
-- 场景：prefill、非 APC、Qwen3-Next 实现、非残差连接；
-- 序列：4 条序列的 seqLen 为 [9, 3, 7, 4]，cuSeqLen 为 23，maxQueryLen 为 9（满足 prefill 场景 maxQueryLen > 8）；
-- 缓存：stateLen 为 K-1（即 2），numAcceptedTokens 各元素均为 0；
-- 可选入参：numComputedTokens、blockIdxFirstScheduledToken、blockIdxLastScheduledToken、initialStateIdx 在非 APC 场景传 nullptr；initialStateMode 与 bias 当前版本暂不支持，同样传 nullptr。
+- 场景：prefill、非APC、Qwen3-Next实现、非残差连接；
+- 序列：4 条序列的seqLen为 [9, 3, 7, 4]，cuSeqLen为23，maxQueryLen为9（满足prefill场景maxQueryLen > 8）；
+- 缓存：stateLen为K-1（即2），numAcceptedTokens各元素均为0；
+- 可选入参：numComputedTokens、blockIdxFirstScheduledToken、blockIdxLastScheduledToken、initialStateIdx在非APC场景传nullptr；initialStateMode与bias当前版本暂不支持，同样传nullptr。
 
 ```cpp
 #include <algorithm>

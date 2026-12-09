@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：aclnnSparseLightningIndexer实现candidate consumer语义：在 LightningIndexerV2 加权 ReLU 打分框架上消费上游 source 算子（aclnnLightningIndexerV3 开启 candidateTopkBlocks 时输出的 candidateBlockIndices）的候选块索引，对每个 query 行做无 leak 候选内 TopK：可达且命中候选块的位置以真实分数参与排序，其余位置（不可达 / 可达但不在候选内）一律无效不入选；非候选块索引一律不进入 topk 输出，候选内有效数不足 topk 时剩余槽位填 -1，输出每个 query 行的 top-k 索引与（returnValue为1时的）TopK 分数。算子仅注册 ascend910b / ascend910_93 平台（arch22），需与上游 aclnnLightningIndexerV3 的 candidate source 模式配套使用。
+- 接口功能：aclnnSparseLightningIndexer实现candidate consumer语义：在LightningIndexerV2加权ReLU打分框架上消费上游source算子（aclnnLightningIndexerV3开启candidateTopkBlocks时输出的candidateBlockIndices）的候选块索引，对每个query行做无leak候选内TopK：可达且命中候选块的位置以真实分数参与排序，其余位置（不可达 / 可达但不在候选内）一律无效不入选；非候选块索引一律不进入topk输出，候选内有效数不足topk时剩余槽位填 -1，输出每个query行的top-k索引与（returnValue为1时的）TopK分数。算子仅注册ascend910b / ascend910_93 平台（arch22），需与上游aclnnLightningIndexerV3的candidate source模式配套使用。
 
 - 计算公式（每batch b、query行i，N2=1）：
 
@@ -41,7 +41,7 @@
   \end{cases} \\
   sparseValues(b,i,k) &= \begin{cases}
       score(b,i,\ sparseIndices(b,i,k)) & k < \min(topk,\ nvalid(b,i)),\ returnValue=1 \\
-      \text{恒空 tensor } (0,) & returnValue=0
+      \text{恒空tensor } (0,) & returnValue=0
   \end{cases}
   \end{aligned}
   $$
@@ -55,7 +55,7 @@
   - $\mathrm{DoReduce}$：沿g（多头）方向的加权求和。
   - $W$：多头权重投影矩阵；$\odot$：逐元素乘法；@：矩阵乘法。
 
-- 候选块语义：候选块j表示该行可达前缀在压缩后 K 位置空间上的区间 [j×candidateBlockSize, (j+1)×candidateBlockSize)；块号按 batch 内相对编号消费，每行的块总数 numBlocks = ceil(actS2 / candidateBlockSize)，actS2 为由 sequsedKOptional/cuSeqlensKOptional/k shape 与 cmpRatio（含 cmpResidualKOptional 余数）推算的该 batch 压缩后 K 有效长度。
+- 候选块语义：候选块j表示该行可达前缀在压缩后K位置空间上的区间 [j×candidateBlockSize, (j+1)×candidateBlockSize)；块号按batch内相对编号消费，每行的块总数numBlocks = ceil(actS2 / candidateBlockSize)，actS2为由sequsedKOptional/cuSeqlensKOptional/k shape与cmpRatio（含cmpResidualKOptional余数）推算的该batch压缩后K有效长度。
 
 ## 函数原型
 
@@ -476,7 +476,7 @@ aclnnStatus aclnnSparseLightningIndexer(
   - layout_k非PA_BBND时，layout_q与layout_k必须一致；PA_BBND时block_table必传且dim0等于B，seqused_k必传，k仅允许0轴非连续。
   - layout_k为TND时cuSeqlensKOptional必传；layout_k为BSND时cuSeqlensKOptional传入报错。
 - candidate约束：
-  - candidateBlockIndices必传（REQUIRED，INT32）；candBlocks（shape末维）∈ (0, 2048] 且为 64 的倍数；本算子无 candidate_topk_blocks 属性（宽度由输入 shape 推导）。
+  - candidateBlockIndices必传（REQUIRED，INT32）；candBlocks（shape末维）∈ (0, 2048] 且为64的倍数；本算子无candidate_topk_blocks属性（宽度由输入shape推导）。
   - candidateBlockSize ∈ [2, 64] 内的2的幂；与上游source算子的candidateBlockSize保持一致（调用方约束，框架层无法跨算子校验）。
   - candidateBlockLength预留：仅接受nullptr/空tensor（numel==0），非空报错
     "candidate_block_length is reserved and only empty tensor is supported yet"。
@@ -484,13 +484,13 @@ aclnnStatus aclnnSparseLightningIndexer(
   - topk ∈ (0, 2048]，恒校验（>2048报错）。
   - returnValue ∈ {0,1}，其它值报错拒绝（"Return_value only supports 0 or 1"）。
   - maskMode仅支持0或3。
-  - cmpRatio由本算子host强校验 (0, 128] 且 2 的幂；上游 source 算子（aclnnLightningIndexerV3）host 仅校验 (0, 128]，两侧配置需保持一致。
-  - maxSeqlenQ仅支持-1；seqused_q / output_idx_offset / metadata由arch22 host侧校验拒绝（接口对齐保留位，传 nullptr 即可）。
-- 其余约束（layout组合、PA block_table、N2=1、head_dim=128等）与上游算子 aclnnLightningIndexerV3 一致。
+  - cmpRatio由本算子host强校验 (0, 128] 且2的幂；上游source算子（aclnnLightningIndexerV3）host仅校验 (0, 128]，两侧配置需保持一致。
+  - maxSeqlenQ仅支持-1；seqused_q / output_idx_offset / metadata由arch22 host侧校验拒绝（接口对齐保留位，传nullptr即可）。
+- 其余约束（layout组合、PA block_table、N2=1、head_dim=128等）与上游算子aclnnLightningIndexerV3一致。
 
 ## 跨算子约束
 
-- candidateBlockIndices直接对接aclnnLightningIndexerV3（开启 candidateTopkBlocks 时）的 candidateBlockIndices 输出，块号为同一 forward 内 batch 相对压缩块号，槽位无序（消费侧按集合消费）。
+- candidateBlockIndices直接对接aclnnLightningIndexerV3（开启candidateTopkBlocks时）的candidateBlockIndices输出，块号为同一forward内batch相对压缩块号，槽位无序（消费侧按集合消费）。
 - 候选块号不含output_idx_offset偏移。
 - candidateBlockSize、cmpRatio必须与source侧配置一致。
 

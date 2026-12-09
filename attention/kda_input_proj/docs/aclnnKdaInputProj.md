@@ -23,9 +23,9 @@
 
 ## 功能说明
 
-- **接口功能**：推理场景下 Recurrent KDA 的前处理计算，对输入 $x$ 分别投影得到 `qkv`、`beta`、`gate`、`g`：
-    - Stage1：AIC 并行计算 `X @ W_beta`、`X @ W_gate`、`X @ W_g`（BF16 Cube，FP32 累加）；AIV 并行执行 DynamicMxQuant。
-    - Stage2：AIV 对 `beta` 做逐元素 Sigmoid 并写回 FP32；AIC 执行 QuantMatmul(`qkv`)。
+- **接口功能**：推理场景下Recurrent KDA的前处理计算，对输入 $x$ 分别投影得到 `qkv`、`beta`、`gate`、`g`：
+    - Stage1：AIC并行计算 `X @ W_beta`、`X @ W_gate`、`X @ W_g`（BF16 Cube，FP32累加）；AIV并行执行DynamicMxQuant。
+    - Stage2：AIV对 `beta` 做逐元素Sigmoid并写回FP32；AIC执行QuantMatmul(`qkv`)。
 - **计算公式**：
 
     $$
@@ -42,7 +42,7 @@
     \mathbf{qkv} = \mathrm{QuantMatmul}\bigl(\mathrm{DynamicMxQuant}(X),\; W_{qkv},\; \mathrm{weight\_qkv\_scale}\bigr)
     $$
 
-    其中 $X$ 为 $[T,K]$ BF16；`gate`/`g` 为 BF16；`beta` 保持 FP32 后做 Sigmoid。
+    其中 $X$ 为 $[T,K]$ BF16；`gate`/`g` 为BF16；`beta` 保持FP32后做Sigmoid。
 
 ## 函数原型
 
@@ -151,11 +151,11 @@ aclnnStatus aclnnKdaInputProj(
     <tr>
       <td>weightQkvScale</td>
       <td>输入</td>
-      <td>weightQkv 的 MX 量化缩放因子，最后一维为高低位打包。</td>
+      <td>weightQkv的MX量化缩放因子，最后一维为高低位打包。</td>
       <td>必选。不支持空Tensor。最后一维固定为2。MX block大小为64。</td>
       <td>FLOAT8_E8M0</td>
       <td>ND</td>
-      <td>weightQkv 为转置 view 时：[N_qkv, Ceil(K/64), 2]；否则：[Ceil(K/64), N_qkv, 2]</td>
+      <td>weightQkv为转置view时：[N_qkv, Ceil(K/64), 2]；否则：[Ceil(K/64), N_qkv, 2]</td>
       <td>√</td>
     </tr>
     <tr>

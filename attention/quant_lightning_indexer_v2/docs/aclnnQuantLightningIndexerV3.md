@@ -445,11 +445,11 @@ aclnnStatus aclnnQuantLightningIndexerV3(
       <td>DCP参数列表，固定顺序 [cpWorld, cpRank, cpKvCacheInterleaveSize]：
           <ul>
                 <li>cpWorld：CP组大小，即全局KV被切分的份数，大于1时启用DCP。</li>
-                <li>cpRank：当前rank在CP组内的编号，需满足 0 &lt;= cpRank &lt; cpWorld。</li>
+                <li>cpRank：当前rank在CP组内的编号，需满足0 &lt;= cpRank &lt; cpWorld。</li>
                 <li>cpKvCacheInterleaveSize：KV cache的交错粒度，每S个token轮换一次rank，需大于等于1。</li>
           </ul>
       </td>
-      <td><ul><li>传nullptr表示非DCP（等价于 {1, 0, 1}）。</li><li>非空时长度必须为3；cpWorld>1启用DCP，且 0 <= cpRank < cpWorld、cpKvCacheInterleaveSize >= 1。</li></ul></td>
+      <td><ul><li>传nullptr表示非DCP（等价于 {1, 0, 1}）。</li><li>非空时长度必须为3；cpWorld>1启用DCP，且0 <= cpRank < cpWorld、cpKvCacheInterleaveSize >= 1。</li></ul></td>
       <td>INT64（列表）</td>
       <td>-</td>
       <td>-</td>

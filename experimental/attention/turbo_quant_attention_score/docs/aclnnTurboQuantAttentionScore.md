@@ -2,8 +2,8 @@
 
 ## 功能说明
 
-使用 2/3/4-bit 分页量化 Key cache 计算 Query-Key attention score。接口支持 Decode 和单 batch
-Prefill，输出 FLOAT32 score，并将每个 batch 的 `seq_lens` 之外的位置填充为负无穷。
+使用2/3/4-bit分页量化Key cache计算Query-Key attention score。接口支持Decode和单batch
+Prefill，输出FLOAT32 score，并将每个batch的 `seq_lens` 之外的位置填充为负无穷。
 
 ## 接口原型
 
@@ -32,20 +32,20 @@ aclnnStatus aclnnTurboQuantAttentionScore(
 ## 参数说明
 
 - `queryRotated`：必选输入，BFLOAT16，`[T, Nq, 128]`。
-- `queryQjl`：必选输入，BFLOAT16，shape 与 `queryRotated` 相同。
+- `queryQjl`：必选输入，BFLOAT16，shape与 `queryRotated` 相同。
 - `keyCacheIdx`：必选输入，UINT8，`[P, 128, Nkv, 16 * mseBits]`。
 - `keyCacheQjl`：必选输入，UINT8，`[P, 128, Nkv, 16]`。
-- `keyCacheNorm`：必选输入，BFLOAT16 或 FLOAT16，`[P, 128, Nkv]`。
-- `keyCacheGamma`：必选输入，shape 和 dtype 与 `keyCacheNorm` 相同。
+- `keyCacheNorm`：必选输入，BFLOAT16或FLOAT16，`[P, 128, Nkv]`。
+- `keyCacheGamma`：必选输入，shape和dtype与 `keyCacheNorm` 相同。
 - `blockTable`：必选输入，INT32，`[B, M]`，保存逻辑页到物理页的映射。有效物理页号应位于 `[0, P)`；运行时的无效页号会被安全屏蔽，对应页输出为负无穷。
-- `seqLens`：必选输入，INT32，`[B]`，保存每个 batch 的有效 Key 长度。
-- `mseBits`：量化 bit 数，仅支持 2、3、4。
-- `out`：必选输出，FLOAT32，`[T, Nq, L]`；接口从输出 Tensor 的最后一维取得 `L`。
-- `workspaceSize`：返回执行所需 workspace 字节数。
+- `seqLens`：必选输入，INT32，`[B]`，保存每个batch的有效Key长度。
+- `mseBits`：量化bit数，仅支持2、3、4。
+- `out`：必选输出，FLOAT32，`[T, Nq, L]`；接口从输出Tensor的最后一维取得 `L`。
+- `workspaceSize`：返回执行所需workspace字节数。
 - `executor`：返回算子执行器。
-- `stream`：执行使用的 ACL stream。
+- `stream`：执行使用的ACL stream。
 
-所有 Tensor 均要求连续 ND 布局。更完整的 Shape 约束见上级目录 `README.md`。
+所有Tensor均要求连续ND布局。更完整的Shape约束见上级目录 `README.md`。
 
 ## 调用流程
 

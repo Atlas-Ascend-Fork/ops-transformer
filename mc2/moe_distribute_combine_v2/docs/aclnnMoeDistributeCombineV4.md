@@ -521,10 +521,10 @@ aclnnStatus aclnnMoeDistributeCombineV4(
 
     - commAlg支持nullptr、""、"fullmesh"、"hierarchy"；推荐配置"hierarchy"并搭配≥25.0.RC1.1版本驱动；nullptr和""依HCCL环境变量选择算法（不推荐）；"fullmesh"通过RDMA直传token；"hierarchy"经机内、跨机两次发送减少跨机数据量。
     - 不支持共享专家场景。
-    - epSendCounts直接使用 Dispatch 的 `epRecvCountsOut`。Dispatch 传入专家权重时，其长度为 `moeExpertNum + 2 * globalBs * K * serverNum`，额外的元素保存预聚合所需的计数和偏移。未传入专家权重时长度为 `moeExpertNum`。`globalBs=0` 时按 `BS * epWorldSize` 计算。
+    - epSendCounts直接使用Dispatch的 `epRecvCountsOut`。Dispatch传入专家权重时，其长度为 `moeExpertNum + 2 * globalBs * K * serverNum`，额外的元素保存预聚合所需的计数和偏移。未传入专家权重时长度为 `moeExpertNum`。`globalBs=0` 时按 `BS * epWorldSize` 计算。
     - 当前不支持TP域通信。
     - xActiveMaskOptional依commAlg取值，"fullmesh"要求为1D Tensor，shape为(BS, )；true需排在false前（例：{true, false, true}非法）；"hierarchy"当前版本不支持，传空指针即可。
-    - A2 使用分发后的专家权重时，将 Dispatch 的一维 <code>expandScalesOut</code>（shape 为 <code>(A,)</code>）传入 <code>expandScalesOptional</code>。
+    - A2使用分发后的专家权重时，将Dispatch的一维 <code>expandScalesOut</code>（shape为 <code>(A,)</code>）传入 <code>expandScalesOptional</code>。
     - sharedExpertXOptional为预留参数，当前版本不支持，传空指针即可。
     - epWorldSize依commAlg取值，"fullmesh"支持2、3、4、5、6、7、8、16、32、64、128、192、256、384；"hierarchy"支持16、32、64。
     - moeExpertNum依commAlg取值，"fullmesh"支持(0, 1024]，"hierarchy"支持(0, 512]。
@@ -556,7 +556,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
     - epSendCounts的shape为(epWorldSize \* localExpertNum, )。
     - tpSendCountsOptional为预留参数，TP域通信不再支持，传空指针即可。
     - xActiveMaskOptional要求为1D或2D Tensor（1D时shape为(BS, )，2D时shape为(BS, K)）；1D时true需排在false前，2D时token对应K个值全为false则不参与通信。
-    - `commAlg="hierarchy"`时，`expandScalesOptional`传入 Dispatch 的一维`expandScalesOut`（长度至少为 A）。默认模式传空指针。
+    - `commAlg="hierarchy"`时，`expandScalesOptional`传入Dispatch的一维`expandScalesOut`（长度至少为A）。默认模式传空指针。
     - sharedExpertXOptional要求为2D或3D Tensor（2D时shape为(BS, H)；3D时前两位乘积等于BS、第三维等于H）；可传或不传，传入时sharedExpertRankNum需为0。
     - epWorldSize取值范围[2, 768]；当commAlg="hierarchy"场景时，取值范围为[16, 256]，且为16的整数倍。
     - moeExpertNum取值范围(0, 1024]；当commAlg="hierarchy"场景时，取值范围为(0, 512]。
@@ -583,7 +583,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
     <summary><term>Ascend 950DT系列产品</term>：</summary>
 
     - expertScales可选择是否使能专家权重功能；expertScales传形状为(BS, K)的有效Tensor时使能并进行加权，传空Tensor时不使能并直接对专家输出求和。
-    - commAlg支持默认的 UB Memory 模式和用于 RoCE 分层通信的"hierarchy"；"hierarchy"使用域内 UB Memory、域间 RoCE 通信。
+    - commAlg支持默认的UB Memory模式和用于RoCE分层通信的"hierarchy"；"hierarchy"使用域内UB Memory、域间RoCE通信。
     - epSendCounts的shape为(epWorldSize \* localExpertNum, )。
     - 当前不支持TP域通信。
     - xActiveMaskOptional要求为1D或2D Tensor（1D时shape为(BS, )，2D时shape为(BS, K)）；1D时true需排在false前，2D时token对应K个值全为false则不参与通信。
@@ -605,16 +605,16 @@ aclnnStatus aclnnMoeDistributeCombineV4(
     - copyExpertNum取值范围:[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的拷贝专家的ID的值是[<code>moeExpertNum + zeroExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum</code>)。
     - constExpertNum取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的常量专家的ID的值是[<code>moeExpertNum + zeroExpertNum + copyExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>)。
     - performanceInfoOptional可选择传入有效数据或空指针，传入空指针时表示不开启记录通信耗时功能；当传入有效数据时，要求是一个1D的Tensor，shape为(epWorldSize,)，数据类型支持int64；数据格式要求为ND。
-    - RoCE 预聚合使用专家权重时，expandScalesOptional必须传入 Dispatch 输出的 FP32 ND 一维 expandScalesOut，长度至少为A；默认 UB Memory 模式仍不支持该参数。
+    - RoCE预聚合使用专家权重时，expandScalesOptional必须传入Dispatch输出的FP32 ND一维expandScalesOut，长度至少为A；默认UB Memory模式仍不支持该参数。
 
-    **RoCE 约束（commAlg="hierarchy"）**：
+    **RoCE约束（commAlg="hierarchy"）**：
 
-    - EP 通信域包含多个等规模 UB 通信域，各域内 rank 连续编号，域间相同局部 rank 具有 RoCE 链路。通信上下文从拓扑获取每个域的 rank 数。
+    - EP通信域包含多个等规模UB通信域，各域内rank连续编号，域间相同局部rank具有RoCE链路。通信上下文从拓扑获取每个域的rank数。
     - 不支持共享专家，`sharedExpertRankNum > 0`直接报错；`sharedExpertRankNum=0`时，`sharedExpertNum=0`或默认值1均表示未启用共享专家。elasticInfoOptional和performanceInfoOptional传空指针。
     - RoCE不支持`low_latency_dispatch`和`low_latency_combine`接口，请使用ACLNN或torch_npu V2接口。
-    - 各 rank 的 BS 不一致时，配置相同且非0的容量globalBs=epWorldSize*maxBS，其中maxBS不超过512。Dispatch、Combine 的拓扑、容量和通信模式保持一致。
-    - sharedExpertXOptional传空指针。本 V4 接口启用预聚合，在域内聚合同一 token 的专家结果后通过 RoCE 发送。
-    - 创建通信域前配置HCCL_BUFFSIZE，单位为MiB，窗口容量需同时满足 Dispatch 与 Combine 的需求。
+    - 各rank的BS不一致时，配置相同且非0的容量globalBs=epWorldSize*maxBS，其中maxBS不超过512。Dispatch、Combine的拓扑、容量和通信模式保持一致。
+    - sharedExpertXOptional传空指针。本V4接口启用预聚合，在域内聚合同一token的专家结果后通过RoCE发送。
+    - 创建通信域前配置HCCL_BUFFSIZE，单位为MiB，窗口容量需同时满足Dispatch与Combine的需求。
     </details>
     <!-- end id9 -->
 
@@ -712,7 +712,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
 - **接口配套约束**：
 
   - `aclnnMoeDistributeDispatchV4`与`aclnnMoeDistributeCombineV4`必须配套使用，前者输出的`assistInfoForCombineOut`、`epRecvCountsOut`、`tpRecvCountsOut`需直接传入后者对应参数，业务逻辑不可依赖这些Tensor的具体值。
-  - 前者输出的`expandScalesOut`为有条件传入：仅 RoCE 预聚合使用专家权重时，需将 Dispatch 输出的 FP32 ND 一维`expandScalesOut`（长度至少为A）传给后者的`expandScalesOptional`；默认 UB Memory 模式不支持该参数，传空指针即可。
+  - 前者输出的`expandScalesOut`为有条件传入：仅RoCE预聚合使用专家权重时，需将Dispatch输出的FP32 ND一维`expandScalesOut`（长度至少为A）传给后者的`expandScalesOptional`；默认UB Memory模式不支持该参数，传空指针即可。
 
 - **参数一致性约束**：
 
@@ -762,7 +762,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
   - BS：<term>Ascend 950DT系列产品</term>：0 < BS ≤512。
   <!-- end id28 -->
   <!-- npu="910b" id29 -->
-  - serverNum：<term>Atlas A2系列产品</term>：A2 的计数张量长度按 `serverNum = epWorldSize / 8` 整除计算。分层通信支持 2、4、8，非分层通信在 8 卡时取 1，少于 8 卡时取 0。
+  - serverNum：<term>Atlas A2系列产品</term>：A2的计数张量长度按 `serverNum = epWorldSize / 8` 整除计算。分层通信支持2、4、8，非分层通信在8卡时取1，少于8卡时取0。
   <!-- end id29 -->
   <!-- npu="A3" id30 -->
   - localExpertNum：<term>Atlas A3系列产品</term>：应满足0 < localExpertNum \* epWorldSize ≤ 2048；当commAlg="hierarchy"时，需满足localExpertNum ≤ 24且localExpertNum \* epWorldSize ≤ 512。
@@ -822,7 +822,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
 - **通信方式约束**：
 
   <!-- npu="950" id18 -->
-  - <term>Ascend 950DT系列产品</term>：支持 UB Memory 通信；commAlg="hierarchy"时使用域内 UB Memory、域间 RoCE 通信。
+  - <term>Ascend 950DT系列产品</term>：支持UB Memory通信；commAlg="hierarchy"时使用域内UB Memory、域间RoCE通信。
 
   <!-- end id18 -->
 
@@ -842,7 +842,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
 <!-- npu="910b" id20 -->
 - <term>Atlas A2系列产品</term> ：
 
-    本示例固定使用非量化 Dispatch（`quantMode=0`），将 BFLOAT16 输出直接传给 Combine。使用量化 Dispatch 时，应先完成专家计算，并向 Combine 提供 FLOAT16 或 BFLOAT16 的专家输出。
+    本示例固定使用非量化Dispatch（`quantMode=0`），将BFLOAT16输出直接传给Combine。使用量化Dispatch时，应先完成专家计算，并向Combine提供FLOAT16或BFLOAT16的专家输出。
 
     本示例支持A2算子运行在卡数为[2, 8]的单机环境中，用户可以根据需要在示例代码中设置EP_WORLD_SIZE_A2为卡数，并更改moeExpertNum，使得moeExpertNum可以被EP_WORLD_SIZE_A2整除。
 
@@ -854,7 +854,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
 
     - 创建A2示例代码：编译完成后请在算子[examples](../examples/)目录下参考已有[test_aclnn_moe_distribute_combine_v2.cpp](../examples/test_aclnn_moe_distribute_combine_v2.cpp)文件，用A2示例代码新建测试文件test_aclnn_moe_distribute_combine_v4.cpp。
 
-    - 执行算子样例：使用以下命令运行刚创建的 V4 示例。
+    - 执行算子样例：使用以下命令运行刚创建的V4示例。
 
         ```bash
         bash build.sh --run_example moe_distribute_combine_v2 eager cust --example_name=test_aclnn_moe_distribute_combine_v4
@@ -1291,7 +1291,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
 <!-- npu="A3" id22 -->
 - <term>Atlas A3系列产品</term>：
 
-    本示例固定使用非量化 Dispatch（`quantMode=0`），将 BFLOAT16 输出直接传给 Combine。使用量化 Dispatch 时，应先完成专家计算，并向 Combine 提供 FLOAT16 或 BFLOAT16 的专家输出。
+    本示例固定使用非量化Dispatch（`quantMode=0`），将BFLOAT16输出直接传给Combine。使用量化Dispatch时，应先完成专家计算，并向Combine提供FLOAT16或BFLOAT16的专家输出。
 
     具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 

@@ -530,7 +530,7 @@ aclnnStatus aclnnMoeDistributeDispatchV3(
     - RoCE（`commAlg="hierarchy"`）不支持共享专家，`sharedExpertRankNum > 0`直接报错；`sharedExpertRankNum=0`时，`sharedExpertNum=0`或默认值1均表示未启用共享专家。
     - RoCE不支持`low_latency_dispatch`和`low_latency_combine`接口，请使用ACLNN或torch_npu V2接口。
     - RoCE（`commAlg="hierarchy"`）仅支持`quantMode=0`（非量化）、`quantMode=4`（`MX_QUANT`）或`quantMode=5`（`MX_QUANT_CLIP`）；其他取值均直接报错。模式4和5的`scalesOptional`必须传空指针。
-    - 对于RoCE（`commAlg="hierarchy"`），`expertScalesOptional` 必须传入形状为 `(BS, K)` 的有效 FP32 ND Tensor，`elasticInfoOptional` 和 `performanceInfoOptional` 必须传空指针。
+    - 对于RoCE（`commAlg="hierarchy"`），`expertScalesOptional` 必须传入形状为 `(BS, K)` 的有效FP32 ND Tensor，`elasticInfoOptional` 和 `performanceInfoOptional` 必须传空指针。
     - groupTp当前版本不支持，传空字符串即可。
     - tpWorldSize当前版本不支持，传0即可。
     - tpRankId当前版本不支持，传0即可。

@@ -98,7 +98,7 @@
 
     自定义算子包安装路径为```${ASCEND_HOME_PATH}/opp/vendors```，\$\{ASCEND\_HOME\_PATH\}已通过环境变量配置，表示CANN toolkit包安装路径，一般为\$\{install\_path\}/cann。
 
-    > 安装后执行 `grep load_priority ${ASCEND_HOME_PATH}/opp/vendors/config.ini` 校验，预期输出含本 vendor。若无输出，通常是 `${ASCEND_HOME_PATH}/opp/vendors` 属主或权限不对，请排查后重新安装。
+    > 安装后执行 `grep load_priority ${ASCEND_HOME_PATH}/opp/vendors/config.ini` 校验，预期输出含本vendor。若无输出，通常是 `${ASCEND_HOME_PATH}/opp/vendors` 属主或权限不对，请排查后重新安装。
 
     如果部署算子包时通过配置--install-path参数指定了算子包的安装目录，则在使用自定义算子前，需要执行```source ${install_path}/vendors/${vendor_name}/bin/set_env.bash```命令，set_env.bash脚本中将自定义算子包的安装路径追加到环境变量ASCEND_CUSTOM_OPP_PATH中，使自定义算子在当前环境中生效。
 
@@ -126,7 +126,7 @@
     ```
 
     - --soc：\$\{soc\_version\}表示NPU型号。Atlas A2系列产品使用"ascend910b"（默认），Atlas A3系列产品使用"ascend910_93"，Ascend 950PR&950DT系列产品使用"ascend950"。
-    - --pkg-type（可选）：指定打包类型，取值 run/rpm/deb/all，默认为 run，仅可与 --pkg 同时使用。
+    - --pkg-type（可选）：指定打包类型，取值run/rpm/deb/all，默认为run，仅可与 --pkg同时使用。
     - --experimental（可选）：表示编译experimental贡献目录下的算子。
 
     若提示如下信息，说明编译成功。
@@ -220,10 +220,10 @@
 
     > **说明**：
     >
-    > - 脚本会对每个文件做 SHA256 完整性校验，二次调用时已下载且校验通过的文件会自动跳过，无需重复下载。
-    > - 本仓库部分三方件（如abseil-cpp、makeself）编译构建时需要应用patch，patch 统一存放于三方件目录下`patch`子目录（即`${cann_3rd_lib_path}/patch`），脚本会自动下载所需patch，无需手工处理。
-    > - opbase/ops-tensor/catlass 为 git 仓库，脚本会自动 clone 到 `${cann_3rd_lib_path}` 下（需本机已安装 git）。若目录已存在，脚本会校验其当前 HEAD 是否为目标提交，不一致时自动 fetch 并 checkout 到目标提交。
-    > - 若上述目录已存在但不是 git 仓库（例如手工解压的源码目录），脚本会报错退出，不会删除目录内容；请手动删除该目录、更换存放目录，或自行准备正确版本的仓库。
+    > - 脚本会对每个文件做SHA256完整性校验，二次调用时已下载且校验通过的文件会自动跳过，无需重复下载。
+    > - 本仓库部分三方件（如abseil-cpp、makeself）编译构建时需要应用patch，patch统一存放于三方件目录下`patch`子目录（即`${cann_3rd_lib_path}/patch`），脚本会自动下载所需patch，无需手工处理。
+    > - opbase/ops-tensor/catlass为git仓库，脚本会自动clone到 `${cann_3rd_lib_path}` 下（需本机已安装git）。若目录已存在，脚本会校验其当前HEAD是否为目标提交，不一致时自动fetch并checkout到目标提交。
+    > - 若上述目录已存在但不是git仓库（例如手工解压的源码目录），脚本会报错退出，不会删除目录内容；请手动删除该目录、更换存放目录，或自行准备正确版本的仓库。
 
 3. **编译算子包**
 
@@ -341,4 +341,4 @@ bash build.sh --pkg --soc=${soc_version} --ops=${op_list} --opkernel_aicpu
 
 ### 编译失败或中断后恢复
 
-编译失败或强制中断可能导致 build 缓存损坏，再次编译异常时，执行 `bash build.sh --make_clean` 清理后重新编译。
+编译失败或强制中断可能导致build缓存损坏，再次编译异常时，执行 `bash build.sh --make_clean` 清理后重新编译。

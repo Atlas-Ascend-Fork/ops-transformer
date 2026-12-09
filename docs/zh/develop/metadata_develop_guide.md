@@ -5,7 +5,7 @@
 > 说明：
 >
 > 1. Metadata算子是一种前置调度算子：其在主算子（如`flash_attn`）执行之前运行，读取变长序列信息与形状等参数，完成任务切分与调度计算，并将切分与调度结果写入INT32的metadata张量，作为主算子的输入。
-> 2. Metadata算子的开发方式与AI CPU算子一致，本指南仅介绍Metadata类算子**区别于普通AI CPU算子的部分**。算子开发涉及的基本概念、CpuKernel基类用法、算子注册、UT验证等重复内容，详情请参考[《AI CPU算子开发指南》](./aicpu_develop_guide.md)；主算子（AI Core侧）的Tiling/Kernel开发，详情请参考[《AI Core算子开发指南》](./aicore_develop_guide.md)。
+> 2. Metadata算子的开发方式与AI CPU算子一致，本指南仅介绍Metadata类算子**区别于普通AI CPU算子的部分**。算子开发涉及的基本概念、CpuKernel基类用法、算子注册、UT验证等重复内容，详情请参考《[AI CPU算子开发指南](./aicpu_develop_guide.md)》；主算子（AI Core侧）的Tiling/Kernel开发，详情请参考《[AI Core算子开发指南](./aicore_develop_guide.md)》。
 > 3. build.sh：算子开发过程中涉及的命令可通过`bash build.sh --help`查看，功能参数介绍参考[build参数说明](../install/build.md)。
 
 本指南以`FlashAttnMetadata`算子开发为例，介绍新算子开发流程以及涉及的交付件，完整示例代码请参考仓内`attention/flash_attn_metadata`目录。
@@ -36,27 +36,27 @@ Metadata算子是一类运行于AI CPU的前置算子。其执行过程为：读
 
 ## 工程创建
 
-环境部署与目录创建流程与AI CPU算子完全一致，详情请参考[《AI CPU算子开发指南》](./aicpu_develop_guide.md)的[工程创建](./aicpu_develop_guide.md#工程创建)章节。
+环境部署与目录创建流程与AI CPU算子完全一致，详情请参考《[AI CPU算子开发指南](./aicpu_develop_guide.md)》的[工程创建](./aicpu_develop_guide.md#工程创建)章节。
 
 ## 算子定义
 
-算子定义要求与AI CPU算子一致，详情请参考[《AI CPU算子开发指南》](./aicpu_develop_guide.md)的[算子定义](./aicpu_develop_guide.md#算子定义)章节。
+算子定义要求与AI CPU算子一致，详情请参考《[AI CPU算子开发指南](./aicpu_develop_guide.md)》的[算子定义](./aicpu_develop_guide.md#算子定义)章节。
 
 ## Kernel实现
 
-Kernel实现与AI CPU算子一致，详情请参考[《AI CPU算子开发指南》](./aicpu_develop_guide.md)的[Kernel实现](./aicpu_develop_guide.md#Kernel实现)章节。
+Kernel实现与AI CPU算子一致，详情请参考《[AI CPU算子开发指南](./aicpu_develop_guide.md)》的[Kernel实现](./aicpu_develop_guide.md#Kernel实现)章节。
 
 ## aclnn适配
 
-aclnn接口遵循两段式规范，与AI CPU算子完全一致，详情请参考[《AI CPU算子开发指南》](./aicpu_develop_guide.md)的[aclnn适配](./aicpu_develop_guide.md#aclnn适配)章节。
+aclnn接口遵循两段式规范，与AI CPU算子完全一致，详情请参考《[AI CPU算子开发指南](./aicpu_develop_guide.md)》的[aclnn适配](./aicpu_develop_guide.md#aclnn适配)章节。
 
 ## torch适配
 
-torch适配方式与AI CPU算子一致。Metadata算子作为前置算子与主算子高度绑定，建议将两个算子的torch层适配代码集中编写，通常置于主算子的torch适配文件中。在调用方式上，Metadata算子支持Aclgraph与GE入图，详情请参考[《图模式适配指南》](./graph_develop_guide.md)。
+torch适配方式与AI CPU算子一致。Metadata算子作为前置算子与主算子高度绑定，建议将两个算子的torch层适配代码集中编写，通常置于主算子的torch适配文件中。在调用方式上，Metadata算子支持Aclgraph与GE入图，详情请参考《[图模式适配指南](./graph_develop_guide.md)》。
 
 ## 编译部署
 
-编译部署与AI CPU算子一致，详情请参考[《AI CPU算子开发指南》](./aicpu_develop_guide.md)的[编译部署](./aicpu_develop_guide.md#编译部署)章节。
+编译部署与AI CPU算子一致，详情请参考《[AI CPU算子开发指南](./aicpu_develop_guide.md)》的[编译部署](./aicpu_develop_guide.md#编译部署)章节。
 
 ## 负载均衡
 

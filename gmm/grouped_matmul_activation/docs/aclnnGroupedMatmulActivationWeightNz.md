@@ -322,4 +322,5 @@ aclnnStatus aclnnGroupedMatmulActivationWeightNz(
       return ok && ret == ACL_SUCCESS ? 0 : 1;
   }
   ```
+
 <!-- end id7 -->

@@ -33,13 +33,13 @@
 
 - DCP（Decode Context Parallel，解码上下文并行）模式：
 
-  `cpWorld > 1` 时启用。metadata需要感知 DCP 才能正确切分 S2 和判定 FD/LD：本接口读取每个请求的全局 exclusive 因果上界 `causalSeqlensKvGlobalOptional`（shape (B,)，值为该请求本次最后一个 query 的全局位置 + 1），并结合 `cpWorld/cpRank/cpKvCacheInterleaveSize` 计算每个 S1 组的可见本地 KV 前缀：
+  `cpWorld > 1` 时启用。metadata需要感知DCP才能正确切分S2和判定FD/LD：本接口读取每个请求的全局exclusive因果上界 `causalSeqlensKvGlobalOptional`（shape (B,)，值为该请求本次最后一个query的全局位置 + 1），并结合 `cpWorld/cpRank/cpKvCacheInterleaveSize` 计算每个S1组的可见本地KV前缀：
 
   $$
   visible = \min\left(L,\ \left\lfloor \frac{u}{P \times S} \right\rfloor S + \mathrm{clamp}\left(u \bmod (P \times S) - rS,\ 0,\ S\right)\right)
   $$
 
-  其中 `u = C - Q_len + i + 1`，P/r/S对应 dcpParams 中的 [cpWorld, cpRank, cpKvCacheInterleaveSize]，L 为本地有效 key 长度。DCP 场景下 `maskMode` 为 3（rightDownCausal模式）。DCP 与 candidate 互斥：启用 DCP 时 candidateTopkBlocks、candidateBlockSize 必须均为 -1。
+  其中 `u = C - Q_len + i + 1`，P/r/S对应dcpParams中的 [cpWorld, cpRank, cpKvCacheInterleaveSize]，L为本地有效key长度。DCP场景下 `maskMode` 为3（rightDownCausal模式）。DCP与candidate互斥：启用DCP时candidateTopkBlocks、candidateBlockSize必须均为 -1。
 
 - 与V2Metadata的关系：在[aclnnQuantLightningIndexerV2Metadata](aclnnQuantLightningIndexerV2Metadata.md)的参数基础上，新增candidateTopkBlocks、candidateBlockSize两个属性。两项仅支持(-1,-1)和(2048,8)，必须与V3计算接口一致。即使关闭候选选择，也必须使用本接口生成的metadata。DCP参数（causalSeqlensKvGlobalOptional与dcpParams）仅在V3Metadata提供，V2Metadata没有这些参数；DCP场景必须使用本接口，且参数与aclnnQuantLightningIndexerV3完全一致。
 
@@ -314,12 +314,12 @@ aclnnStatus aclnnQuantLightningIndexerV3Metadata(
       <td>输入</td>
       <td>DCP参数列表，固定顺序 [cpWorld, cpRank, cpKvCacheInterleaveSize]：
           <ul>
-                <li>cpWorld：CP组大小，即全局 KV 被切分的份数，大于 1 时启用 DCP。</li>
-                <li>cpRank：当前rank 在 CP 组内的编号，需满足 0 &lt;= cpRank &lt; cpWorld。</li>
-                <li>cpKvCacheInterleaveSize：KV cache的交错粒度，每 S 个 token 轮换一次 rank，需大于等于 1。</li>
+                <li>cpWorld：CP组大小，即全局KV被切分的份数，大于1时启用DCP。</li>
+                <li>cpRank：当前rank在CP组内的编号，需满足0 &lt;= cpRank &lt; cpWorld。</li>
+                <li>cpKvCacheInterleaveSize：KV cache的交错粒度，每S个token轮换一次rank，需大于等于1。</li>
           </ul>
       </td>
-      <td><ul><li>传nullptr表示非 DCP（等价于 {1, 0, 1}）。</li><li>非空时长度必须为 3；cpWorld>1 启用 DCP，且 0 <= cpRank < cpWorld、cpKvCacheInterleaveSize >= 1。</li></ul></td>
+      <td><ul><li>传nullptr表示非DCP（等价于 {1, 0, 1}）。</li><li>非空时长度必须为3；cpWorld>1 启用DCP，且0 <= cpRank < cpWorld、cpKvCacheInterleaveSize >= 1。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>

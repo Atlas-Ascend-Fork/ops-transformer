@@ -45,7 +45,7 @@
 
 算子执行接口为[两段式接口](../../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnLightningIndexerV2GetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnLightningIndexerV2”接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnLightningIndexerV2GetWorkspaceSize(
     const aclTensor     *q,
     const aclTensor     *k,
@@ -75,7 +75,7 @@ aclnnStatus aclnnLightningIndexerV2GetWorkspaceSize(
     aclOpExecutor       **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnLightningIndexerV2(
     void             *workspace,
     uint64_t          workspaceSize,
@@ -184,7 +184,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>cmpResidualKOptional（aclTensor*）</td>
     <td>输入</td>
     <td>表示k压缩前token数量除以cmpRatio的余数。</td>
-    <td><ul><li>可选输入。传入即参与k的有效长度计算（L_orig=S2×cmpRatio+res_k）；建议 maskMode=3 且 cmpRatio>1 时传入以保证因果前缀精确，其余场景不传入。</li><li>该参数每一个元素的值都应小于压缩率cmpRatio（由调用方保证，接口不做校验）。</li></ul></td>
+    <td><ul><li>可选输入。传入即参与k的有效长度计算（L_orig=S2×cmpRatio+res_k）；建议maskMode=3 且cmpRatio>1 时传入以保证因果前缀精确，其余场景不传入。</li><li>该参数每一个元素的值都应小于压缩率cmpRatio（由调用方保证，接口不做校验）。</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
     <td>(B,)</td>
@@ -214,7 +214,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>metadataOptional（aclTensor*）</td>
     <td>输入</td>
     <td>LightningIndexerV2Metadata算子传入的分核信息，包含使用核数、分块大小以及每个核处理数据的起始点等内容。</td>
-    <td><ul><li>本版本（Atlas A2/A3，arch22）不消费该参数且非空即拒绝，输入位仅为算子原型 IR 兼容保留。</li></ul></td>
+    <td><ul><li>本版本（Atlas A2/A3，arch22）不消费该参数且非空即拒绝，输入位仅为算子原型IR兼容保留。</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
     <td>shape固定为[1024]。</td>
@@ -295,7 +295,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>candidateTopkBlocks（int64_t）</td>
     <td>输入</td>
     <td>两级TopK候选源模式的候选块数量，即块级Top-k需要保留的候选块个数。</td>
-    <td><ul><li>缺省值-1表示关闭candidate模式，输出与单级TopK行为完全一致。</li><li>开启时支持(0, 2048]且必须是64的倍数。</li><li>仅Atlas A2/A3系列产品（本 experimental 版）支持开启；ascend950 不注册本 experimental 版算子。</li><li>开启时要求topk≤2048且returnValue=0。</li></ul></td>
+    <td><ul><li>缺省值-1表示关闭candidate模式，输出与单级TopK行为完全一致。</li><li>开启时支持(0, 2048]且必须是64的倍数。</li><li>仅Atlas A2/A3系列产品（本experimental版）支持开启；ascend950不注册本experimental版算子。</li><li>开启时要求topk≤2048且returnValue=0。</li></ul></td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -468,21 +468,21 @@ aclnnStatus aclnnLightningIndexerV2(
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - topk取值范围当前仅支持[1, 2048]，以及3072、4096、5120、6144、7168、8192。
   - 不支持sequsedQOptional、outputIdxOffsetOptional、metadataOptional与maxSeqlenQ≠-1：
-    arch22 kernel 不消费这些输入，传入即由 host 侧校验拒绝并返回明确错误（输入位在算子原型中保留仅为 IR 兼容）。
-    输出索引恒不叠加 offset；Q 侧序列有效性仅由 q shape / cuSeqlensQ 驱动。
-  - metadataOptional非空即拒绝（见上条）；arch22 分核由 kernel 运行时自行完成，与 metadata 无关。
+    arch22 kernel不消费这些输入，传入即由host侧校验拒绝并返回明确错误（输入位在算子原型中保留仅为IR兼容）。
+    输出索引恒不叠加offset；Q侧序列有效性仅由q shape / cuSeqlensQ驱动。
+  - metadataOptional非空即拒绝（见上条）；arch22分核由kernel运行时自行完成，与metadata无关。
   - 两级TopK候选源（source）模式仅在本系列产品上支持：candidateTopkBlocks传入非-1即开启；开启时topk仅支持[1, 2048]、returnValue必须为0，且必须传入实际的candidateTopkIndicesOut输出tensor（shape为[B, S1, N2, candidateTopkBlocks]或[T1, N2, candidateTopkBlocks]）。
 <!-- end id7 -->
 <!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT系列产品</term>：不支持（本 experimental 版不注册 ascend950，
-  aclnn 库中无该 SoC 产物，按文档调用将在库查找或运行期失败。）
+- <term>Ascend 950PR&950DT系列产品</term>：不支持（本experimental版不注册ascend950，
+  aclnn库中无该SoC产物，按文档调用将在库查找或运行期失败。）
 <!-- end id8 -->
 
 ## 调用示例
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```cpp
 /**
  * Copyright (c) 2025 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of

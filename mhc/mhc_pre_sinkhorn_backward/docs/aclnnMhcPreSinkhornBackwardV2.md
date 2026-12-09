@@ -282,7 +282,7 @@
     | $alpha$ | 前向参数alpha（输入参数，包含3个元素分别对应H_pre、H_post、H_res的缩放系数） |
     | $bias$ | 前向参数bias（输入参数，包含2N+N^2个元素） |
     | $hcEps$ | 数值稳定性参数（输入参数） |
-    | $B, S, N, C$ | 分别为batch size、sequence length、专家数、特征维度；TND（3维）格式下 B×S 合并为一维 T |
+    | $B, S, N, C$ | 分别为batch size、sequence length、专家数、特征维度；TND（3维）格式下B×S合并为一维T |
     | $\cdot$ | 点积（内积）或逐元素乘法 |
     | $\odot$ | 逐元素乘法 |
     | $\sum_{\dim=d,\text{keepdim}=\text{True}}$ | 在指定维度上求和并保持维度 |

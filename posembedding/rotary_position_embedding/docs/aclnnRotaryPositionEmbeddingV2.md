@@ -564,6 +564,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
       return 0;
   }
   ```
+
 <!-- end id17 -->
 
 <!-- npu="950" id18 -->

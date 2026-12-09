@@ -41,7 +41,7 @@
 
 算子执行接口为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnLightningIndexerV2GetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnLightningIndexerV2”接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnLightningIndexerV2GetWorkspaceSize(
     const aclTensor     *q,
     const aclTensor     *k,
@@ -67,7 +67,7 @@ aclnnStatus aclnnLightningIndexerV2GetWorkspaceSize(
     aclOpExecutor       **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnLightningIndexerV2(
     void             *workspace,
     uint64_t          workspaceSize,
@@ -445,7 +445,7 @@ aclnnStatus aclnnLightningIndexerV2(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```cpp
 // 示例说明：构造q、k、w、cmpResidualK、metadata张量，在950平台先生成metadata分核信息，再调用两段式接口aclnnLightningIndexerV2GetWorkspaceSize与aclnnLightningIndexerV2完成计算
 // 输入：q(B,S1,N1,D)等上表参数；输出：sparseIndicesOut（shape为(B,S1,N2,topk)的topk索引），预期打印每个索引值
 #include <iostream>

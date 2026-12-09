@@ -26,7 +26,7 @@
 - 接口功能：`lightning_indexer_kl_loss` 计算Lightning Indexer中teacher分布与student分布之间的KL散度损失函数。
 
   - **teacher侧**（targetScore）：压缩段的未归一化原始主注意力分数（sum ≠ 1），用 `clamp_min` 防止y=0处log(0)导致NaN。
-  - **student侧**（indexProbs）：indexer softmax后的概率分布，用 `+eps` 保持 Y→0处的梯度。
+  - **student侧**（indexProbs）：indexer softmax后的概率分布，用 `+eps` 保持Y→0处的梯度。
 
 - 计算公式：
 

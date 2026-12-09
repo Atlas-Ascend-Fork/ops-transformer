@@ -450,7 +450,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
 - 该接口与PyTorch配合使用时，需要保证CANN相关包与PyTorch相关包的版本匹配。
   <!-- npu="950" id8 -->
 - 对于<term>Ascend 950PR&950DT系列产品</term>，`flash_attention_score` 的输入规格以所调用接口文档中的参数要求和约束为准。调用方需自行确保输入满足这些要求和约束。超出文档规格的输入即使未触发报错，也可能导致未定义行为。
-- 新业务的非量化 GQA 场景推荐使用 [`flash_attn`](https://gitcode.com/cann/ops-transformer/blob/master/attention/flash_attn/docs/torchapi_flash_attn.md)，具体适用范围及约束请参见该算子文档。
+- 新业务的非量化GQA场景推荐使用 [`flash_attn`](https://gitcode.com/cann/ops-transformer/blob/master/attention/flash_attn/docs/torchapi_flash_attn.md)，具体适用范围及约束请参见该算子文档。
   <!-- end id8 -->
 - 输入query、key、value的约束：
   - B：Batch size必须相等。

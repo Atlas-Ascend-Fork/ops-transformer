@@ -53,7 +53,7 @@
 
   - qDequantScaleOptional：
 
-    - MX 量化模式，仅支持Rowwise E8M0 Micro Scaling
+    - MX量化模式，仅支持Rowwise E8M0 Micro Scaling
     - 数据类型: FLOAT8_E8M0
     - shape:
       - BNSD: [B, Nq, Sq, CeilDiv(D, 64), 2]；
@@ -61,7 +61,7 @@
       - TND: [Tq, Nq, CeilDiv(D, 64), 2]。
   - kDequantScaleOptional：
 
-    - MX 量化模式，仅支持Rowwise E8M0 Micro Scaling
+    - MX量化模式，仅支持Rowwise E8M0 Micro Scaling
     - 数据类型: FLOAT8_E8M0
     - shape:
       - BNSD:[B, Nkv, Skv, CeilDiv(D, 64), 2]；
@@ -69,7 +69,7 @@
       - TND: [Tkv, Nkv, CeilDiv(D, 64), 2]。
   - vDequantScaleOptional：
 
-    - MX 量化模式，仅支持Columnwise E8M0 Micro Scaling
+    - MX量化模式，仅支持Columnwise E8M0 Micro Scaling
     - 数据类型: FLOAT8_E8M0
     - shape
 
@@ -224,9 +224,9 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>输入</td>
       <td>块内有效行数（blockEffRows）。</td>
       <td>
-        可选。INT32，shape 为 [batch, numHeads, maxBlockNum, 2]，最后一维为 [effectiveX, effectiveY]，表示对应稀疏块从第 0 行起的前缀有效长度。
-        experimental 路径下 mxfp8（quantMode=4）支持 KV 侧 effectiveY 块内 mask；启用时 blockShape 仅支持 [128, 128]。
-        HIF8（quantMode=5）模式下形状为[batch, qHeads, maxBlockNum, 2]。不传入则为 nullptr。
+        可选。INT32，shape为 [batch, numHeads, maxBlockNum, 2]，最后一维为 [effectiveX, effectiveY]，表示对应稀疏块从第0行起的前缀有效长度。
+        experimental路径下mxfp8（quantMode=4）支持KV侧effectiveY块内mask；启用时blockShape仅支持 [128, 128]。
+        HIF8（quantMode=5）模式下形状为[batch, qHeads, maxBlockNum, 2]。不传入则为nullptr。
       </td>
       <td>INT32</td>
       <td>ND</td>
@@ -691,7 +691,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
   - 在<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上：blockShapeY须为128的倍数。
   <!-- end id8 -->
 - blockSparseMaskOptional当前必须传入，且shape为[batch, headNum, qBlockNum, kvBlockNum]。TND时，qBlockNum = ceilDiv(max(actualSeqLengths), blockShapeX)，kvBlockNum = ceilDiv(max(actualSeqLengthsKv), blockShapeY)。BNSD/BSND时，qBlockNum = ceilDiv(Q shape中的S, blockShapeX)，kvBlockNum = ceilDiv(K shape中的S, blockShapeY)；若传入actualSeqLengths和actualSeqLengthsKv，也可按实际长度计算：qBlockNum = ceilDiv(max(actualSeqLengths), blockShapeX)，kvBlockNum = ceilDiv(max(actualSeqLengthsKv), blockShapeY)。
-- attenMaskOptional可选。mxfp8（quantMode=4）可作为 blockEffRows（INT32，[batch,numHeads,maxBlockNum,2]）传入，启用时 blockShape 仅支持 [128, 128]。HIF8量化（quantMode=5）支持INT32的blockEffRows，形状为[batch, qHeads, maxBlockNum, 2]；最后一维分别为Q/KV块的有效前缀行数，maxBlockNum不小于Q/KV块数的最大值。
+- attenMaskOptional可选。mxfp8（quantMode=4）可作为blockEffRows（INT32，[batch,numHeads,maxBlockNum,2]）传入，启用时blockShape仅支持 [128, 128]。HIF8量化（quantMode=5）支持INT32的blockEffRows，形状为[batch, qHeads, maxBlockNum, 2]；最后一维分别为Q/KV块的有效前缀行数，maxBlockNum不小于Q/KV块数的最大值。
 - actualSeqLengthsOptional在qInputLayout为“TND”时必选；actualSeqLengthsKvOptional在kvInputLayout为“TND”时必选。
 - actualSeqLengthsOptional与actualSeqLengthsKvOptional当前必须同时配置或同时不配置，仅配置其中之一的行为将被算子拦截。
 - blockTableOptional当前只支持传入nullptr，表示不开启PagedAttention特性。
@@ -739,7 +739,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
   - 暂不支持attenMaskOptional、PagedAttention、softmaxLse等高阶特性。
   - **量化公式**
     - 以P的量化为例, 其中 $P_{\text{max}}$ 为一个group（32个元素）内元素绝对值的最大值。
-    - **OCP 量化公式**
+    - **OCP量化公式**
 
       $$ P_{\text{Scale}} = 2^{\lfloor \log_2 P_{\text{max}} \rfloor / 4} = 2^{\lfloor \log_2 P_{\text{max}} \rfloor - 2} $$
 
@@ -750,16 +750,16 @@ aclnnStatus aclnnBlockSparseAttentionV3(
 - **quantMode=4 (MXFP8 OCP量化模式)相关约束（新增）**
 
   - 仅Ascend 950PR&950DT系列产品支持
-  - 输入 query/key/value 为 FLOAT8_E4M3FN，scale 为 FLOAT8_E8M0
-  - blockShapeX 与 blockShapeY 均只支持 64 的倍数
+  - 输入query/key/value为FLOAT8_E4M3FN，scale为FLOAT8_E8M0
+  - blockShapeX与blockShapeY均只支持64的倍数
   - D仅支持64/128
   - attentionOut数据类型仅支持FLOAT16或BFLOAT16
-  - innerPrecise 必须为 4；暂不支持 PagedAttention。softmaxLseFlag=1 可以输出 softmaxLse。
-  - 支持 attenMaskOptional 作为 blockEffRows（块内前缀有效行）；启用时 blockShape 仅支持 [128, 128]。
-  - 仅支持 V3 接口显式传入 quantMode=4，V1/V2 不会自动推断 mxfp8
-  - **量化公式**（e4m3 的 emax=8）
+  - innerPrecise必须为4；暂不支持PagedAttention。softmaxLseFlag=1 可以输出softmaxLse。
+  - 支持attenMaskOptional作为blockEffRows（块内前缀有效行）；启用时blockShape仅支持 [128, 128]。
+  - 仅支持V3接口显式传入quantMode=4，V1/V2不会自动推断mxfp8
+  - **量化公式**（e4m3的emax=8）
     - 以P的量化为例, 其中 $P_{\text{max}}$ 为一个group（32个元素）内元素绝对值的最大值。
-    - **OCP 量化公式**
+    - **OCP量化公式**
 
       $$ P_{\text{Scale}} = 2^{\lfloor \log_2 P_{\text{max}} \rfloor - 8} $$
 

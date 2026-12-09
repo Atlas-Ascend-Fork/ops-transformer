@@ -1040,7 +1040,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
 <!-- npu="950" id9 -->
 对于<term>Ascend 950PR&950DT系列产品</term>，`aclnnFusedInferAttentionScoreV5` 的输入规格以本文中的参数要求和约束为准。调用方需自行确保输入满足这些要求和约束。超出文档规格的输入即使未触发报错，也可能导致未定义行为。
 
-新业务的非量化 GQA 场景推荐使用 [`flash_attn`](https://gitcode.com/cann/ops-transformer/blob/master/attention/flash_attn/docs/torchapi_flash_attn.md)，非量化 MLA 场景推荐使用 [`flash_mla`](https://gitcode.com/cann/ops-transformer/blob/master/attention/flash_mla/docs/torchapi_flash_mla.md)。迁移前请确认输入及功能满足对应接口的适用范围和约束。
+新业务的非量化GQA场景推荐使用 [`flash_attn`](https://gitcode.com/cann/ops-transformer/blob/master/attention/flash_attn/docs/torchapi_flash_attn.md)，非量化MLA场景推荐使用 [`flash_mla`](https://gitcode.com/cann/ops-transformer/blob/master/attention/flash_mla/docs/torchapi_flash_mla.md)。迁移前请确认输入及功能满足对应接口的适用范围和约束。
 <!-- end id9 -->
 
 ### 约束类型说明

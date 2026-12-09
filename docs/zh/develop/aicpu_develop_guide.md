@@ -4,7 +4,7 @@
 
 > 说明：
 >
-> 1. 算子开发过程中涉及的基本概念、AI CPU接口等，详细介绍请参考[《TBE&AI CPU算子开发》](https://hiascend.com/document/redirect/CannCommunityOpdevWizard)。
+> 1. 算子开发过程中涉及的基本概念、AI CPU接口等，详细介绍请参考《[TBE&AI CPU算子开发](https://hiascend.com/document/redirect/CannCommunityOpdevWizard)》。
 > 2. AI CPU算子是使用C++语言开发，运行在AI CPU硬件单元算子。
 > 3. build.sh：算子开发过程中涉及的命令可通过`bash build.sh --help`查看，功能参数介绍参考[build参数说明](../install/build.md)。
 
@@ -112,7 +112,7 @@ Kernel一共需要两个交付件：```${op_name}_aicpu.cpp``` ```${op_name}_aic
 Kernel实现的第一步，需在头文件```op_kernel_aicpu/${op_name}_aicpu.h```进行算子类的声明，算子类需继承CpuKernel基类。
 如需查看详细实现，请参考[add_example_aicpu.h](../../../examples/add_example/op_kernel_aicpu/add_example_aicpu.h)。
 
-```CPP
+```cpp
 // 1、算子类声明
 // 包含AI CPU基础库头文件
 #include "cpu_kernel.h"
@@ -136,7 +136,7 @@ Compute函数实现与AI CPU算子注册
 
 如需查看详细实现，请参考[add_example_aicpu.cpp](../../../examples/add_example/op_kernel_aicpu/add_example_aicpu.cpp)。
 
-```C++
+```c++
 // 2、Compute函数实现
 #include "add_example_aicpu.h"
 

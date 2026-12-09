@@ -26,7 +26,7 @@
 
 |    接口名   |   说明     | 确定性说明（A2）  | 确定性说明（A3）  | 确定性说明（Ascend 950） | 确定性说明（Ascend 960） |
 | ----------- | ------------------- | ---------  | ---------  | --------- | --------- |
-|[aclnnEngramGate](../../engram/engram_gate/docs/aclnnEngramGate.md)|执行 Engram 残差门控前向计算，可输出反向计算所需的中间结果。|-|-|默认确定性实现|-|
+|[aclnnEngramGate](../../engram/engram_gate/docs/aclnnEngramGate.md)|执行Engram残差门控前向计算，可输出反向计算所需的中间结果。|-|-|默认确定性实现|-|
 |[aclnnAllGatherMatmul](../../mc2/all_gather_matmul/docs/aclnnAllGatherMatmul.md)|完成AllGather通信与MatMul计算融合。|默认确定性实现|默认确定性实现|默认确定性实现|-|
 |[aclnnAllGatherMatmulV2](../../mc2/all_gather_matmul_v2/docs/aclnnAllGatherMatmulV2.md)|aclnnAllGatherMatmulV2接口是对aclnnAllGatherMatmul接口的功能拓展。|默认确定性实现|默认确定性实现|默认确定性实现|-|
 |[aclnnAlltoAllMatmul](../../mc2/allto_all_matmul/docs/aclnnAlltoAllMatmul.md)|完成AlltoAll通信与MatMul计算融合。|默认确定性实现|默认确定性实现|默认确定性实现|-|
@@ -42,9 +42,9 @@
 |[aclnnApplyRotaryPosEmbV2](../../posembedding/apply_rotary_pos_emb/docs/aclnnApplyRotaryPosEmbV2.md)|兼容[aclnnApplyRotaryPosEmb](../../posembedding/apply_rotary_pos_emb/docs/aclnnApplyRotaryPosEmb.md)支持的功能，在此基础上新增rotaryMode参数，供用户指定旋转编码方式（支持"half"、"interleave"、"quarter"三种模式）。|默认确定性实现|默认确定性实现|默认确定性实现|-|
 |[aclnnAttentionUpdate](../../attention/attention_update/docs/aclnnAttentionUpdate.md)|将各SP域PA算子输出的中间结果lse、localOut两个局部变量结果更新成全局结果。|默认确定性实现|默认确定性实现|默认确定性实现|-|
 |[aclnnAttentionWorkerCombine](../../attention/attention_worker_combine/docs/aclnnAttentionWorkerCombine.md)|Attention和FFN分离部署场景下，Attention侧数据融合算子，将多个计算单元处理的注意力token数据进行融合，结合专家权重对结果进行加权，输出最终的注意力融合结果，并更新层ID。|默认确定性实现|默认确定性实现|默认确定性实现|-|
-|[aclnnBlockAttentionResiduals](../../mhc/block_attention_residuals/docs/aclnnBlockAttentionResiduals.md)|将 `partialBlock` 与 `blockRes` 拼接后完成 RMS、投影打分与 Softmax 加权融合，输出 `hiddenStates`。|默认确定性实现|默认确定性实现|默认确定性实现|-|
-|[aclnnBlockAttentionResidualsGrad](../../mhc/block_attention_residuals_grad/docs/aclnnBlockAttentionResidualsGrad.md)|aclnnBlockAttentionResidualsGrad 是 BlockAttentionResiduals（注意力残差）的反向传播算子，根据前向保存的inv_norm、probs和上游梯度grad_hidden_states，计算partial_block、block_res、proj_weight、norm_weight的梯度。|默认确定性实现|默认确定性实现|默认确定性实现|-|
-|[aclnnBlockAttnResPrepare](../../attention/block_attn_res_prepare/docs/aclnnBlockAttnResPrepare.md)|计算历史残差块与伪 Query 的块间注意力，输出 softmax 加权分子、logit 最大值和指数和，供后续阶段融合当前残差。|-|-|默认确定性实现|-|
+|[aclnnBlockAttentionResiduals](../../mhc/block_attention_residuals/docs/aclnnBlockAttentionResiduals.md)|将 `partialBlock` 与 `blockRes` 拼接后完成RMS、投影打分与Softmax加权融合，输出 `hiddenStates`。|默认确定性实现|默认确定性实现|默认确定性实现|-|
+|[aclnnBlockAttentionResidualsGrad](../../mhc/block_attention_residuals_grad/docs/aclnnBlockAttentionResidualsGrad.md)|aclnnBlockAttentionResidualsGrad是BlockAttentionResiduals（注意力残差）的反向传播算子，根据前向保存的inv_norm、probs和上游梯度grad_hidden_states，计算partial_block、block_res、proj_weight、norm_weight的梯度。|默认确定性实现|默认确定性实现|默认确定性实现|-|
+|[aclnnBlockAttnResPrepare](../../attention/block_attn_res_prepare/docs/aclnnBlockAttnResPrepare.md)|计算历史残差块与伪Query的块间注意力，输出softmax加权分子、logit最大值和指数和，供后续阶段融合当前残差。|-|-|默认确定性实现|-|
 |[aclnnBlockAttnResUpdate](../../attention/block_attn_res_update/docs/aclnnBlockAttnResUpdate.md)|将当前增量原地累加到局部残差，计算归一化score，并与历史在线Softmax状态合并得到注意力输出。|-|-|默认确定性实现|-|
 |[aclnnBlockAttnResUpdateV2](../../attention/block_attn_res_update/docs/aclnnBlockAttnResUpdateV2.md)|在[aclnnBlockAttnResUpdate](../../attention/block_attn_res_update/docs/aclnnBlockAttnResUpdate.md)的基础上，新增可选输出RMSNorm，支持通过`outputNormWeightOptional`和独立的`outputNormEps`对BF16注意力混合结果进行归一化。|-|-|默认确定性实现|-|
 |[aclnnBlockSparseAttention](../../attention/block_sparse_attention/docs/aclnnBlockSparseAttention.md)|BlockSparseAttention通过BlockSparseMask指定每个Q块选择的KV块，实现高效的稀疏注意力计算。|默认确定性实现|默认确定性实现|默认确定性实现|-|
@@ -73,8 +73,8 @@
 |[aclnnDenseLightningIndexerSoftmaxLse](../../attention/dense_lightning_indexer_softmax_lse/docs/aclnnDenseLightningIndexerSoftmaxLse.md)|dense场景DenseLightningIndexerGradKlLoss算子计算Softmax输入的一个分支算子。|默认确定性实现|默认确定性实现|默认确定性实现|-|
 |[aclnnDenseLightningIndexerSoftmaxLseV2](../../attention/dense_lightning_indexer_softmax_lse_v2/docs/aclnnDenseLightningIndexerSoftmaxLseV2.md)|dense场景DenseLightningIndexerGradKlLoss算子计算Softmax输入的一个分支算子。相比aclnnDenseLightningIndexerSoftmaxLse，新增了压缩注意力（Compressed Attention）支持，并支持通过metadata前置算子进行分核负载均衡。|-|-|默认确定性实现|-|
 |[aclnnDenseLightningIndexerSoftmaxLseV2Metadata](../../attention/dense_lightning_indexer_softmax_lse_v2_metadata/docs/aclnnDenseLightningIndexerSoftmaxLseV2Metadata.md)|aclnnDenseLightningIndexerSoftmaxLseV2接口的前置接口，用于计算aclnnDenseLightningIndexerSoftmaxLseV2的负载均衡。|-|-|默认确定性实现|-|
-|[aclnnEngramFusedWeight](../../engram/engram_fused_weight/docs/aclnnEngramFusedWeight.md)|该Engram算子提供实现 Engram 门控的权重融合功能。|-|-|默认确定性实现|-|
-|[aclnnEngramHash](../../engram/engram_hash/docs/aclnnEngramHash.md)|该Engram算子提供实现 Engram 门控的 n-gram 哈希索引计算功能。|-|-|默认确定性实现|-|
+|[aclnnEngramFusedWeight](../../engram/engram_fused_weight/docs/aclnnEngramFusedWeight.md)|该Engram算子提供实现Engram门控的权重融合功能。|-|-|默认确定性实现|-|
+|[aclnnEngramHash](../../engram/engram_hash/docs/aclnnEngramHash.md)|该Engram算子提供实现Engram门控的n-gram哈希索引计算功能。|-|-|默认确定性实现|-|
 |[aclnnFFN](../../ffn/ffn/docs/aclnnFFN.md)|该FFN算子提供MoeFFN和FFN的计算功能。|默认非确定性实现，支持配置开启|-|-|-|
 |[aclnnFFNV2](../../ffn/ffn/docs/aclnnFFNV2.md)|该FFN算子提供MoeFFN和FFN的计算功能。|默认非确定性实现，支持配置开启|-|-|-|
 |[aclnnFFNV3](../../ffn/ffn/docs/aclnnFFNV3.md)|该FFN算子提供MoeFFN和FFN的计算功能。|默认非确定性实现，支持配置开启|-|-|-|
@@ -201,10 +201,10 @@
 |[aclnnMoeTokenUnpermuteWithRoutingMap](../../moe/moe_token_unpermute_with_routing_map/docs/aclnnMoeTokenUnpermuteWithRoutingMap.md)|对经过aclnnMoeTokenPermuteWithRoutingMap处理的permutedTokens，累加回原unpermutedTokens。|默认确定性实现|默认确定性实现|默认确定性实现|-|
 |[aclnnMoeTokenUnpermuteWithRoutingMapGrad](../../moe/moe_token_unpermute_with_routing_map_grad/docs/aclnnMoeTokenUnpermuteWithRoutingMapGrad.md)|[aclnnMoeTokenUnpermuteWithRoutingMap](../../moe/moe_token_unpermute_with_routing_map/docs/aclnnMoeTokenUnpermuteWithRoutingMap.md)的反向传播。|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|-|
 |[aclnnMoeUpdateExpert](../../mc2/moe_update_expert/docs/aclnnMoeUpdateExpert.md)|本API支持负载均衡和专家剪枝功能。经过映射后的专家表和Mask可传入MoE层进行数据分发和处理。|-|默认确定性实现|默认确定性实现|-|
-|[aclnnMsaIndexScore](../../attention/msa_index_score/docs/aclnnMsaIndexScore.md)|计算 MSA Index Branch 的 block score，对每个 query token 与 KV sparse block 做 matmul+maxpool 得到重要性分数。|默认确定性实现|默认确定性实现|默认确定性实现|-|
-|[aclnnMsaIndexScoreV2](../../attention/msa_index_score/docs/aclnnMsaIndexScoreV2.md)|兼容 [aclnnMsaIndexScore](../../attention/msa_index_score/docs/aclnnMsaIndexScore.md)，支持指定 layout_query 与 pool_block_size。|默认确定性实现|默认确定性实现|默认确定性实现|-|
+|[aclnnMsaIndexScore](../../attention/msa_index_score/docs/aclnnMsaIndexScore.md)|计算MSA Index Branch的block score，对每个query token与KV sparse block做matmul+maxpool得到重要性分数。|默认确定性实现|默认确定性实现|默认确定性实现|-|
+|[aclnnMsaIndexScoreV2](../../attention/msa_index_score/docs/aclnnMsaIndexScoreV2.md)|兼容 [aclnnMsaIndexScore](../../attention/msa_index_score/docs/aclnnMsaIndexScore.md)，支持指定layout_query与pool_block_size。|默认确定性实现|默认确定性实现|默认确定性实现|-|
 |[aclnnMegaMhc](../../mhc/mega_mhc/docs/aclnnMegaMhc.md)|融合rms_norm_0、MHC Post、可选rms_norm_mid、MHC Pre和rms_norm_1，计算下一层输入及新的混合系数和残差状态。|-|-|默认确定性实现|-|
-|[aclnnTextGatedResidual](../../mhc/text_gated_residual/docs/aclnnTextGatedResidual.md)|融合分组 RMSNorm、低秩变换、门控混合及可选 inject。|-|-|默认确定性实现|-|
+|[aclnnTextGatedResidual](../../mhc/text_gated_residual/docs/aclnnTextGatedResidual.md)|融合分组RMSNorm、低秩变换、门控混合及可选inject。|-|-|默认确定性实现|-|
 |[aclnnMhcPre](../../mhc/mhc_pre/docs/aclnnMhcPre.md)|基于一系列计算得到MHC架构中hidden层的$H^{res}$和$H^{post}$投影矩阵以及Attention或MLP层的输入矩阵$h^{in}$。|默认确定性实现|默认确定性实现|默认确定性实现|-|
 |[aclnnMhcPreV2](../../mhc/mhc_pre/docs/aclnnMhcPreV2.md)|兼容[aclnnMhcPre](../../mhc/mhc_pre/docs/aclnnMhcPre.md)支持的功能，在此基础上新增opImplMode参数，供用户选择MhcPre计算模式。|-|-|默认确定性实现|-|
 |[aclnnMhcPreBackward](../../mhc/mhc_pre_backward/docs/aclnnMhcPreBackward.md)|[aclnnMhcPre](../../mhc/mhc_pre/docs/aclnnMhcPre.md)的反向传播。|默认确定性实现|默认确定性实现|默认确定性实现|-|
@@ -285,7 +285,7 @@
 |[aclnnWeightQuantMatmulAllReduceV2](../../mc2/matmul_all_reduce/docs/aclnnWeightQuantMatmulAllReduceV2.md)|对入参x2进行伪量化计算后，完成MatMul和AllReduce计算。兼容[aclnnWeightQuantMatmulAllReduce](../../mc2/matmul_all_reduce/docs/aclnnWeightQuantMatmulAllReduce.md)支持的功能，在此基础上新增commMode参数，供用户指定通信引擎参数。|默认非确定性实现，支持配置开启|-|默认确定性实现|-|
 |[aclnnKvRmsNormRopeCache](../../posembedding/kv_rms_norm_rope_cache/docs/aclnnKvRmsNormRopeCache.md)|对输入张量（kv）的尾轴，拆分出左半边用于rms_norm计算，右半边用于RoPE计算，再将计算结果分别scatter到两块cache中。|默认确定性实现|默认确定性实现|默认确定性实现|-|
 |[aclnnKvRmsNormRopeCacheV2](../../posembedding/kv_rms_norm_rope_cache/docs/aclnnKvRmsNormRopeCacheV2.md)|融合了MLA（Multi-head Latent Attention）结构中RMSNorm归一化计算（对应$rms\_size$）与RoPE（Rotary Position Embedding）位置编码（对应$rope\_size$），以及更新KVCache的ScatterUpdate操作。本接口向下兼容aclnnKvRmsNormRopeCache。|默认确定性实现|默认确定性实现|默认确定性实现|-|
-|[aclnnKdaInputProj](../../attention/kda_input_proj/docs/aclnnKdaInputProj.md)|推理场景下 Recurrent KDA 的前处理，对输入投影得到 qkv、beta、gate、g。|-|-|默认确定性实现|-|
+|[aclnnKdaInputProj](../../attention/kda_input_proj/docs/aclnnKdaInputProj.md)|推理场景下Recurrent KDA的前处理，对输入投影得到qkv、beta、gate、g。|-|-|默认确定性实现|-|
 |[aclnnFusedFloydAttention](../../attention/fused_floyd_attention/docs/aclnnFusedFloydAttention.md)|训练场景下，使用FloydAttention算法实现多维自注意力的计算。|默认确定性实现|默认确定性实现|默认确定性实现|-|
 |[aclnnFusedFloydAttentionGrad](../../attention/fused_floyd_attention_grad/docs/aclnnFusedFloydAttentionGrad.md)|训练场景下，计算Floyd注意力的反向输出，FloydAttn相较于传统FA主要是计算qk/pv注意力时会额外将seq作为batch轴从而转换为batchMatmul。|默认非确定性实现，不支持配置开启|默认非确定性实现，不支持配置开启|默认非确定性实现，不支持配置开启|-|
 |[aclnnScatterPaKvCacheWithKScale](../../attention/scatter_pa_kv_cache_with_k_scale/docs/aclnnScatterPaKvCacheWithKScale.md)|训练场景下，更新KvCache中指定位置的key和value，同时更新key的scale值。|-|-|默认确定性实现|-|

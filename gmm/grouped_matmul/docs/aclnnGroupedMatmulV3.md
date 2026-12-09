@@ -275,7 +275,7 @@ aclnnStatus aclnnGroupedMatmulV3(
     - y支持FLOAT16、BFLOAT16、INT8、FLOAT32
     - 输入参数x、weight，输出参数y默认支持最多128个tensor，单多单扩展场景见下述说明。
 
-    > Atlas A2/A3 系列产品的切M单多单场景，splitItem=3时，weight的TensorList最大支持1024个tensor；splitItem=2时仍最多支持128个tensor。
+    > Atlas A2/A3系列产品的切M单多单场景，splitItem=3时，weight的TensorList最大支持1024个tensor；splitItem=2时仍最多支持128个tensor。
   <!-- end id9 -->
   <!-- npu="950" id10 -->
   - <term>Ascend 950PR&950DT系列产品</term>：

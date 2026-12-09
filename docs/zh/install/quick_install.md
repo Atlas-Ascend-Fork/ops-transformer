@@ -94,7 +94,7 @@ docker run --name cann_container --device /dev/davinci0 --device /dev/davinci_ma
 
     请参考《[CANN快速安装](https://www.hiascend.com/cann/download?versionId=794&ids=d806%2Ch0501%2Ch0601%2Ch0703&currentTab=1)》，选择`Weekly版本`，并根据产品系列、CPU架构、操作系统等下载对应包，最后参考页面提供的命令完成安装。
 
-- **场景2：基于CANN 稳定版本体验分支能力或开发**
+- **场景2：基于CANN稳定版本体验分支能力或开发**
 
     请参考《[CANN快速安装](https://www.hiascend.com/cann/download)》，选择`稳定版本`（仅支持CANN 8.5.0及后续版本），并根据产品系列、CPU架构、操作系统等下载对应包，最后参考页面提供的命令完成安装。
 
@@ -109,7 +109,7 @@ docker run --name cann_container --device /dev/davinci0 --device /dev/davinci_ma
 - dos2unix
 - make
 - patch
-- pkg-config（用于检测 googletest；选择安装 googletest 时若缺失将自动安装）
+- pkg-config（用于检测googletest；选择安装googletest时若缺失将自动安装）
 - googletest（仅执行UT时依赖，建议版本 [release-1.11.0](https://github.com/google/googletest/releases/tag/release-1.11.0)）
 
 上述依赖可通过项目脚本一键安装，操作步骤如下：

@@ -423,7 +423,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
     - <term>Atlas A2系列产品</term>：
         - `commAlg`支持nullptr、""、"fullmesh"、"hierarchy"；推荐配置"hierarchy"并搭配≥25.0.RC1.1版本驱动；nullptr和""依HCCL环境变量选择算法（不推荐）；"fullmesh"通过RDMA直传token；"hierarchy"经机内、跨机两次发送减少跨机数据量。
         - 不支持共享专家场景。
-        - `epSendCounts`直接使用 Dispatch 的 `epRecvCountsOut`。Dispatch 传入专家权重时，其长度为 `moeExpertNum + 2 * globalBs * K * serverNum`，额外的元素保存预聚合所需的计数和偏移。未传入专家权重时长度为 `moeExpertNum`。`globalBs=0` 时按 `BS * epWorldSize` 计算。
+        - `epSendCounts`直接使用Dispatch的 `epRecvCountsOut`。Dispatch传入专家权重时，其长度为 `moeExpertNum + 2 * globalBs * K * serverNum`，额外的元素保存预聚合所需的计数和偏移。未传入专家权重时长度为 `moeExpertNum`。`globalBs=0` 时按 `BS * epWorldSize` 计算。
         - 当前不支持TP域通信。
         - `xActiveMaskOptional`依commAlg取值，"fullmesh"要求为1D Tensor，shape为(BS, )；true需排在false前（例：{true, false, true}非法）；"hierarchy"当前版本不支持，传空指针即可。
         - `expandScalesOptional`要求为1D Tensor，shape为(A, )。
@@ -617,7 +617,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
   - BS：<term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：0 < BS ≤ 512。
   <!-- end id25 -->
   <!-- npu="910b" id26 -->
-  - serverNum：<term>Atlas A2系列产品</term>：A2 的计数张量长度按 `serverNum = epWorldSize / 8` 整除计算。分层通信支持 2、4、8，非分层通信在 8 卡时取 1，少于 8 卡时取 0。
+  - serverNum：<term>Atlas A2系列产品</term>：A2的计数张量长度按 `serverNum = epWorldSize / 8` 整除计算。分层通信支持2、4、8，非分层通信在8卡时取1，少于8卡时取0。
   <!-- end id26 -->
   <!-- npu="A3" id27 -->
   - localExpertNum：<term>Atlas A3系列产品</term>：应满足0 < localExpertNum * epWorldSize ≤ 2048。

@@ -707,11 +707,11 @@ aclnnStatus aclnnInplaceFusedCausalConv1dV2(
 
 本示例演示：
 
-- 场景：prefill、非 APC、Qwen3-Next 实现、非残差连接；
-- 序列：4 条序列的 seqLen 为 [9, 3, 7, 4]，cuSeqLen 为 23，maxQueryLen 为 9（满足 prefill 场景 maxQueryLen > maxDraftTokens + 1，本示例 maxDraftTokens 为 7）；
-- 缓存：stateLen 为 K-1（即 2），numAcceptedTokens 各元素均为 0；
-- 可选入参：numComputedTokens、blockIdxFirstScheduledToken、blockIdxLastScheduledToken、initialStateIdx 在非 APC 场景传 nullptr；initialStateMode 与 bias 当前版本暂不支持，同样传 nullptr；
-- 输出：weight 仅 k=0 为 1、其余为 0，且 convStates 初值为 0，因此每条序列前 K-1=2 行输出为 0，之后输出等于输入 1.0；结果原地写回 x，convStates 更新为各序列末尾 2 个 token。
+- 场景：prefill、非APC、Qwen3-Next实现、非残差连接；
+- 序列：4 条序列的seqLen为 [9, 3, 7, 4]，cuSeqLen为23，maxQueryLen为9（满足prefill场景maxQueryLen > maxDraftTokens + 1，本示例maxDraftTokens为7）；
+- 缓存：stateLen为K-1（即2），numAcceptedTokens各元素均为0；
+- 可选入参：numComputedTokens、blockIdxFirstScheduledToken、blockIdxLastScheduledToken、initialStateIdx在非APC场景传nullptr；initialStateMode与bias当前版本暂不支持，同样传nullptr；
+- 输出：weight仅k=0 为1、其余为0，且convStates初值为0，因此每条序列前K-1=2 行输出为0，之后输出等于输入1.0；结果原地写回x，convStates更新为各序列末尾2个token。
 
 ```cpp
 #include <algorithm>

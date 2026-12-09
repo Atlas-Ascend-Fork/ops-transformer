@@ -143,7 +143,7 @@
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用 "aclnnMoeInitRoutingV5GetWorkspaceSize"接口获取入参并计算所需Workspace大小以及包含了算子计算流程的执行器，再调用"aclnnMoeInitRoutingV5"接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnMoeInitRoutingV5GetWorkspaceSize(
   const aclTensor   *x,
   const aclTensor   *expertIdx,
@@ -169,7 +169,7 @@ aclnnStatus aclnnMoeInitRoutingV5GetWorkspaceSize(
   aclOpExecutor    **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnMoeInitRoutingV5(
   void          *workspace,
   uint64_t       workspaceSize,
@@ -633,7 +633,7 @@ aclnnStatus aclnnMoeInitRoutingV5(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```cpp
 #include <iostream>
 #include <vector>
 #include "acl/acl.h"

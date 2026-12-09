@@ -23,12 +23,12 @@
 
 ## 功能说明
 
-- 接口功能：aclnnRecurrentKda 是基于 Gated Delta Rule 的线性注意力前向计算接口的递归（recurrent）实现，面向 decode / MTP（Multi-Token Prediction）短序列场景。该接口按 token 逐步推进递归状态 $S_t$，支持变长输入（配合 `cuSeqlensOptional`）、MTP 槽位复用（配合 `ssmStateIndicesOptional` 与 `numAcceptedTokensOptional`），并可选在 kernel 内将 `gate` 解释为 raw gate、对 q/k 做 L2 normalize、对 beta 做 sigmoid 等数值稳定处理。
+- 接口功能：aclnnRecurrentKda是基于Gated Delta Rule的线性注意力前向计算接口的递归（recurrent）实现，面向decode / MTP（Multi-Token Prediction）短序列场景。该接口按token逐步推进递归状态 $S_t$，支持变长输入（配合 `cuSeqlensOptional`）、MTP槽位复用（配合 `ssmStateIndicesOptional` 与 `numAcceptedTokensOptional`），并可选在kernel内将 `gate` 解释为raw gate、对q/k做L2 normalize、对beta做sigmoid等数值稳定处理。
 - 计算公式：
 
-  设内部状态矩阵按 `[V_dim, K_dim]` 参与计算。`useQkL2normInKernel=true` 时，算子先对每个 token 的 $q_t$、$k_t$ 做 L2 normalize；随后仅对 $q_t$ 乘缩放系数 `scale`，得到 $\bar q_t$、$\bar k_t$。
+  设内部状态矩阵按 `[V_dim, K_dim]` 参与计算。`useQkL2normInKernel=true` 时，算子先对每个token的 $q_t$、$k_t$ 做L2 normalize；随后仅对 $q_t$ 乘缩放系数 `scale`，得到 $\bar q_t$、$\bar k_t$。
 
-  当 `useGateInKernel=false` 时，输入 `gate` 已经是 step log gate，即 $\ell_t=gate_t$。当 `useGateInKernel=true` 时，令 $x_t=gate_t+dtBias$（未传 `dtBiasOptional` 时不加偏置）、$a=\exp(A_{\log})$，则：
+  当 `useGateInKernel=false` 时，输入 `gate` 已经是step log gate，即 $\ell_t=gate_t$。当 `useGateInKernel=true` 时，令 $x_t=gate_t+dtBias$（未传 `dtBiasOptional` 时不加偏置）、$a=\exp(A_{\log})$，则：
 
   $$
   \ell_t =
@@ -40,7 +40,7 @@
   d_t=\exp(\ell_t)
   $$
 
-  beta 的有效值为：
+  beta的有效值为：
 
   $$
   \bar\beta_t =
@@ -51,7 +51,7 @@
   \end{cases}
   $$
 
-  每个 token 的递归更新为：
+  每个token的递归更新为：
 
   $$
   \begin{aligned}
@@ -62,34 +62,34 @@
   \end{aligned}
   $$
 
-  其中，$S_{t-1},S_t \in R^{V_{dim}\times K_{dim}}$，$q_t,k_t\in R^{K_{dim}}$，$v_t,o_t\in R^{V_{dim}}$。$d_t$ 沿状态矩阵的 K 维广播。多个 value head 可以共享同一个 query/key head，要求 $H_v$ 能被 $H_k$ 整除。
+  其中，$S_{t-1},S_t \in R^{V_{dim}\times K_{dim}}$，$q_t,k_t\in R^{K_{dim}}$，$v_t,o_t\in R^{V_{dim}}$。$d_t$ 沿状态矩阵的K维广播。多个value head可以共享同一个query/key head，要求 $H_v$ 能被 $H_k$ 整除。
 
 - 符号说明
 
   | 符号        | 含义                                                                               |
   | ----------- | ---------------------------------------------------------------------------------- |
   | B           | Batch Size，输入样本批量大小                                                       |
-  | T           | Token Capacity，BSND 为 B*T，TND 为输入首维；有效 token 数可以小于 T              |
-  | H_k         | Query/Key 头数                                                                     |
-  | H_v         | Value/Gate 头数（要求 H_v 能被 H_k 整除）                                          |
-  | K_dim       | Key 每一个头的维度                                                                 |
-  | V_dim       | Value 每一个头的维度                                                               |
-  | seq_num     | 逻辑序列数。传入 `cuSeqlensOptional` 时，等于其长度减 1。未传入时，BSND 布局下等于 `B`，TND 布局下等于 `1`。 |
-  | scale       | 缩放系数，通常为 K_dim**-0.5                                                       |
-  | gate        | gate 张量。`useGateInKernel=true` 时为 raw gate 输入，由算子内部转换为 step log gate $\ell_t$；`useGateInKernel=false` 时为外部已预计算好的 step log gate |
-  | $d_t$       | 递归衰减系数，$d_t=\exp(\ell_t)$，沿状态矩阵的 K 维广播                           |
-  | A_log       | raw gate 分支参数，算子使用 $\exp(A_{\log})$ 参与 gate 计算                      |
-  | dtBias      | raw gate 偏置                                                                      |
-  | beta        | Delta 更新系数                                                                     |
+  | T           | Token Capacity，BSND为B*T，TND为输入首维；有效token数可以小于T              |
+  | H_k         | Query/Key头数                                                                     |
+  | H_v         | Value/Gate头数（要求H_v能被H_k整除）                                          |
+  | K_dim       | Key每一个头的维度                                                                 |
+  | V_dim       | Value每一个头的维度                                                               |
+  | seq_num     | 逻辑序列数。传入 `cuSeqlensOptional` 时，等于其长度减1。未传入时，BSND布局下等于 `B`，TND布局下等于 `1`。 |
+  | scale       | 缩放系数，通常为K_dim**-0.5                                                       |
+  | gate        | gate张量。`useGateInKernel=true` 时为raw gate输入，由算子内部转换为step log gate $\ell_t$；`useGateInKernel=false` 时为外部已预计算好的step log gate |
+  | $d_t$       | 递归衰减系数，$d_t=\exp(\ell_t)$，沿状态矩阵的K维广播                           |
+  | A_log       | raw gate分支参数，算子使用 $\exp(A_{\log})$ 参与gate计算                      |
+  | dtBias      | raw gate偏置                                                                      |
+  | beta        | Delta更新系数                                                                     |
   | $S_t$       | 递归状态矩阵，按 `stateVFirst=True` 布局存储为 `[state_capacity, H_v, V_dim, K_dim]`，`stateVFirst=False` 布局存储为 `[state_capacity, H_v, K_dim, V_dim]` |
   | $\bar S_t$  | 衰减后的状态，$\bar S_t=S_{t-1}\odot d_t$                                        |
-  | $\Delta_t$  | Delta 更新量，$\Delta_t=\bar\beta_t(v_t-\bar S_t\bar k_t)$                    |
+  | $\Delta_t$  | Delta更新量，$\Delta_t=\bar\beta_t(v_t-\bar S_t\bar k_t)$                    |
 
 ## 函数原型
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnRecurrentKdaGetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnRecurrentKda”接口执行计算。
 
-```Cpp
+```cpp
 aclnnStatus aclnnRecurrentKdaGetWorkspaceSize(
     const aclTensor     *query,
     const aclTensor     *key,
@@ -119,7 +119,7 @@ aclnnStatus aclnnRecurrentKdaGetWorkspaceSize(
     aclOpExecutor      **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnRecurrentKda(
     void             *workspace,
     uint64_t          workspaceSize,
@@ -156,8 +156,8 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>query（aclTensor）</td>
       <td>输入</td>
-      <td>Query 张量。</td>
-      <td>按 layout 为 BSND: [B,T,H_k,K_dim] 或 TND: [T,H_k,K_dim]。</td>
+      <td>Query张量。</td>
+      <td>按layout为BSND: [B,T,H_k,K_dim] 或TND: [T,H_k,K_dim]。</td>
       <td>BFLOAT16</td>
       <td>ND</td>
       <td>[B,T,H_k,K_dim] 或 [T,H_k,K_dim]</td>
@@ -166,8 +166,8 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>key（aclTensor）</td>
       <td>输入</td>
-      <td>Key 张量。</td>
-      <td>与 query 形状相同，数据类型与 query 相同。</td>
+      <td>Key张量。</td>
+      <td>与query形状相同，数据类型与query相同。</td>
       <td>BFLOAT16</td>
       <td>ND</td>
       <td>[B,T,H_k,K_dim] 或 [T,H_k,K_dim]</td>
@@ -176,8 +176,8 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>value（aclTensor）</td>
       <td>输入</td>
-      <td>Value 张量。</td>
-      <td>按 layout 为 BSND: [B,T,H_v,V_dim] 或 TND: [T,H_v,V_dim]。</td>
+      <td>Value张量。</td>
+      <td>按layout为BSND: [B,T,H_v,V_dim] 或TND: [T,H_v,V_dim]。</td>
       <td>BFLOAT16</td>
       <td>ND</td>
       <td>[B,T,H_v,V_dim] 或 [T,H_v,V_dim]</td>
@@ -186,8 +186,8 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>gate（aclTensor）</td>
       <td>输入</td>
-      <td>预计算 step log gate 或 raw gate。</td>
-      <td>按 layout 为 BSND: [B,T,H_v,K_dim] 或 TND: [T,H_v,K_dim]。</td>
+      <td>预计算step log gate或raw gate。</td>
+      <td>按layout为BSND: [B,T,H_v,K_dim] 或TND: [T,H_v,K_dim]。</td>
       <td>FLOAT、BFLOAT16、FLOAT16</td>
       <td>ND</td>
       <td>[B,T,H_v,K_dim] 或 [T,H_v,K_dim]</td>
@@ -196,8 +196,8 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>beta（aclTensor）</td>
       <td>输入</td>
-      <td>Delta 更新系数。</td>
-      <td>按 layout 为 BSND: [B,T,H_v] 或 TND: [T,H_v]。</td>
+      <td>Delta更新系数。</td>
+      <td>按layout为BSND: [B,T,H_v] 或TND: [T,H_v]。</td>
       <td>FLOAT、BFLOAT16、FLOAT16</td>
       <td>ND</td>
       <td>[B,T,H_v] 或 [T,H_v]</td>
@@ -206,8 +206,8 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>initialStateRef（aclTensor）</td>
       <td>输入/输出</td>
-      <td>初始状态或 state pool。</td>
-      <td>stateVFirst=true 时 Shape: [state_capacity,H_v,V_dim,K_dim]；stateVFirst=false 时 Shape: [state_capacity,H_v,K_dim,V_dim]。未传 ssmStateIndicesOptional 时 state_capacity 必须等于 seq_num。</td>
+      <td>初始状态或state pool。</td>
+      <td>stateVFirst=true时Shape: [state_capacity,H_v,V_dim,K_dim]；stateVFirst=false时Shape: [state_capacity,H_v,K_dim,V_dim]。未传ssmStateIndicesOptional时state_capacity必须等于seq_num。</td>
       <td>BFLOAT16、FLOAT</td>
       <td>ND</td>
       <td>[state_capacity,H_v,V_dim,K_dim] 或 [state_capacity,H_v,K_dim,V_dim]</td>
@@ -216,8 +216,8 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>cuSeqlensOptional（aclTensor）</td>
       <td>输入</td>
-      <td>变长序列累计 token offset。</td>
-      <td>可选；设备侧一维 Tensor，Shape: [seq_num+1]，长度至少为 2。</td>
+      <td>变长序列累计token offset。</td>
+      <td>可选；设备侧一维Tensor，Shape: [seq_num+1]，长度至少为2。</td>
       <td>INT32、INT64</td>
       <td>ND</td>
       <td>[seq_num+1]</td>
@@ -226,8 +226,8 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>ssmStateIndicesOptional（aclTensor）</td>
       <td>输入</td>
-      <td>每个 token 对应的 state slot 索引。</td>
-      <td>可选；支持 packed 一维 [>=T] 或 speculative 二维 [seq_num,max_step]，可以不传 numAcceptedTokensOptional。</td>
+      <td>每个token对应的state slot索引。</td>
+      <td>可选；支持packed一维 [>=T] 或speculative二维 [seq_num,max_step]，可以不传numAcceptedTokensOptional。</td>
       <td>INT32、INT64</td>
       <td>ND</td>
       <td>[>=T] 或 [seq_num,max_step]</td>
@@ -236,8 +236,8 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>aLogOptional（aclTensor）</td>
       <td>输入</td>
-      <td>A_log 参数。</td>
-      <td>useGateInKernel=True 时必选；Shape: [H_v]。</td>
+      <td>A_log参数。</td>
+      <td>useGateInKernel=True时必选；Shape: [H_v]。</td>
       <td>FLOAT</td>
       <td>ND</td>
       <td>[H_v]</td>
@@ -246,7 +246,7 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>dtBiasOptional（aclTensor）</td>
       <td>输入</td>
-      <td>raw gate 偏置。</td>
+      <td>raw gate偏置。</td>
       <td>Shape: [H_v*K_dim] 或 [H_v,K_dim]。</td>
       <td>FLOAT</td>
       <td>ND</td>
@@ -256,8 +256,8 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>numAcceptedTokensOptional（aclTensor）</td>
       <td>输入</td>
-      <td>每条序列已接受的 token 数量。</td>
-      <td>可选；传入时必须同时传 ssmStateIndicesOptional；Shape: [seq_num]，每个值须位于对应序列的 [1,seq_len]，用于选择初始 State 槽位。</td>
+      <td>每条序列已接受的token数量。</td>
+      <td>可选；传入时必须同时传ssmStateIndicesOptional；Shape: [seq_num]，每个值须位于对应序列的 [1,seq_len]，用于选择初始State槽位。</td>
       <td>INT32、INT64</td>
       <td>ND</td>
       <td>[seq_num]</td>
@@ -266,7 +266,7 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>layout（char）</td>
       <td>输入</td>
-      <td>query、key、value 的数据 Layout 格式。</td>
+      <td>query、key、value的数据Layout格式。</td>
       <td>枚举值：BSND | TND。</td>
       <td>STRING</td>
       <td>-</td>
@@ -277,7 +277,7 @@ aclnnStatus aclnnRecurrentKda(
       <td>scale（double）</td>
       <td>输入</td>
       <td>缩放系数。</td>
-      <td>乘到 query 上，通常为 K_dim**-0.5。</td>
+      <td>乘到query上，通常为K_dim**-0.5。</td>
       <td>DOUBLE</td>
       <td>-</td>
       <td>-</td>
@@ -287,7 +287,7 @@ aclnnStatus aclnnRecurrentKda(
       <td>outputFinalState（bool）</td>
       <td>输入</td>
       <td>是否输出有效最终状态。</td>
-      <td>为 true 时 finalState 返回有效最终状态；是否原地更新由 inplaceFinalState 决定。</td>
+      <td>为true时finalState返回有效最终状态；是否原地更新由inplaceFinalState决定。</td>
       <td>BOOL</td>
       <td>-</td>
       <td>-</td>
@@ -297,7 +297,7 @@ aclnnStatus aclnnRecurrentKda(
       <td>inplaceFinalState（bool）</td>
       <td>输入</td>
       <td>状态是否原地更新。</td>
-      <td>为 true 时最终状态写回 initialStateRef；为 false 时 initialStateRef 不更新。</td>
+      <td>为true时最终状态写回initialStateRef；为false时initialStateRef不更新。</td>
       <td>BOOL</td>
       <td>-</td>
       <td>-</td>
@@ -306,7 +306,7 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>useQkL2normInKernel（bool）</td>
       <td>输入</td>
-      <td>是否对 q/k 做 L2 normalize。</td>
+      <td>是否对q/k做L2 normalize。</td>
       <td>-</td>
       <td>BOOL</td>
       <td>-</td>
@@ -316,8 +316,8 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>useGateInKernel（bool）</td>
       <td>输入</td>
-      <td>是否将 gate 解释为 raw gate。</td>
-      <td>为 true 时 aLogOptional 必选。</td>
+      <td>是否将gate解释为raw gate。</td>
+      <td>为true时aLogOptional必选。</td>
       <td>BOOL</td>
       <td>-</td>
       <td>-</td>
@@ -326,7 +326,7 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>useBetaSigmoidInKernel（bool）</td>
       <td>输入</td>
-      <td>是否在 kernel 内计算 sigmoid(beta)。</td>
+      <td>是否在kernel内计算sigmoid(beta)。</td>
       <td>-</td>
       <td>BOOL</td>
       <td>-</td>
@@ -336,7 +336,7 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>allowNegEigval（bool）</td>
       <td>输入</td>
-      <td>beta sigmoid 后是否乘 2。</td>
+      <td>beta sigmoid后是否乘2。</td>
       <td>-</td>
       <td>BOOL</td>
       <td>-</td>
@@ -346,8 +346,8 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>safeGate（bool）</td>
       <td>输入</td>
-      <td>raw gate 的 safe 分支开关。</td>
-      <td>与 useGateInKernel 配合使用。</td>
+      <td>raw gate的safe分支开关。</td>
+      <td>与useGateInKernel配合使用。</td>
       <td>BOOL</td>
       <td>-</td>
       <td>-</td>
@@ -356,8 +356,8 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>lowerBound（double）</td>
       <td>输入</td>
-      <td>safe gate 下界。</td>
-      <td>safeGate=True 时生效，取值范围 [-5,0)。</td>
+      <td>safe gate下界。</td>
+      <td>safeGate=True时生效，取值范围 [-5,0)。</td>
       <td>DOUBLE</td>
       <td>-</td>
       <td>-</td>
@@ -367,7 +367,7 @@ aclnnStatus aclnnRecurrentKda(
       <td>stateVFirst（bool）</td>
       <td>输入</td>
       <td>状态布局标志。</td>
-      <td>支持 true（[state_capacity,H_v,V_dim,K_dim]）/ false（[state_capacity,H_v,K_dim,V_dim]），默认为 false。</td>
+      <td>支持true（[state_capacity,H_v,V_dim,K_dim]）/ false（[state_capacity,H_v,K_dim,V_dim]），默认为false。</td>
       <td>BOOL</td>
       <td>-</td>
       <td>-</td>
@@ -376,8 +376,8 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>attnOut（aclTensor）</td>
       <td>输出</td>
-      <td>Recurrent KDA 输出。</td>
-      <td>Shape 与 value 相同。</td>
+      <td>Recurrent KDA输出。</td>
+      <td>Shape与value相同。</td>
       <td>BFLOAT16</td>
       <td>ND</td>
       <td>[B,T,H_v,V_dim] 或 [T,H_v,V_dim]</td>
@@ -387,7 +387,7 @@ aclnnStatus aclnnRecurrentKda(
       <td>finalState（aclTensor）</td>
       <td>输出</td>
       <td>最终状态。</td>
-      <td>Shape 和数据类型必须与 initialStateRef 一致；outputFinalState=true 时内容有效。</td>
+      <td>Shape和数据类型必须与initialStateRef一致；outputFinalState=true时内容有效。</td>
       <td>BFLOAT16、FLOAT</td>
       <td>ND</td>
       <td>[state_capacity,H_v,V_dim,K_dim] 或 [state_capacity,H_v,K_dim,V_dim]</td>
@@ -396,7 +396,7 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>workspaceSize（uint64_t*）</td>
       <td>输出</td>
-      <td>返回需要在 Device 侧申请的 workspace 大小。</td>
+      <td>返回需要在Device侧申请的workspace大小。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -406,7 +406,7 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>executor（aclOpExecutor）</td>
       <td>输出</td>
-      <td>返回 op 执行器，包含了算子计算流程。</td>
+      <td>返回op执行器，包含了算子计算流程。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -441,25 +441,25 @@ aclnnStatus aclnnRecurrentKda(
                 <td rowspan="20">ACLNN_ERR_PARAM_INVALID</td>
                 <td rowspan="20">161002</td>
             </tr>
-            <tr><td>query/key/value dtype 不属于 {BFLOAT16}</td></tr>
-            <tr><td>gate/beta dtype 不在 {FLOAT, BFLOAT16, FLOAT16} 范围内</td></tr>
-            <tr><td>initialState/finalState dtype 不在 {BFLOAT16, FLOAT} 范围内或两者不一致</td></tr>
-            <tr><td>cuSeqlensOptional/ssmStateIndicesOptional/numAcceptedTokensOptional dtype 不在 {INT32, INT64} 范围内</td></tr>
-            <tr><td>aLogOptional/dtBiasOptional dtype 不为 FLOAT</td></tr>
-            <tr><td>layout 为空指针，或不在 {BSND, TND} 集合内，或与 rank 不匹配</td></tr>
-            <tr><td>K_dim 不等于 128；V_dim 不属于 {128, 256}</td></tr>
-            <tr><td>H_v 不能被 H_k 整除</td></tr>
-            <tr><td>query/key shape 不一致，或 query/key/value/gate/beta 的 shape 关系不满足对应 layout 要求</td></tr>
-            <tr><td>cuSeqlensOptional 不是一维 Tensor，或长度小于 2</td></tr>
-            <tr><td>initialState/finalState shape 与 stateVFirst 不匹配；未传 ssmStateIndicesOptional 时 state_capacity 不等于 seq_num</td></tr>
-            <tr><td>ssmStateIndicesOptional 既不是长度大于等于 token capacity 的一维 Tensor，也不是 [seq_num,max_step] 二维 Tensor</td></tr>
-            <tr><td>numAcceptedTokensOptional 长度不等于 seq_num</td></tr>
-            <tr><td>useGateInKernel=true 时 aLogOptional 为空</td></tr>
-            <tr><td>useGateInKernel=false 时传入了 aLogOptional/dtBiasOptional 或 safeGate=true</td></tr>
-            <tr><td>aLogOptional shape 不为 [H_v]</td></tr>
-            <tr><td>dtBiasOptional shape 不为 [H_v*K_dim] 或 [H_v,K_dim]</td></tr>
-            <tr><td>safeGate=true 时 lowerBound 不在 [-5,0) 范围内</td></tr>
-            <tr><td>numAcceptedTokensOptional 未与 ssmStateIndicesOptional 同时提供</td></tr>
+            <tr><td>query/key/value dtype不属于 {BFLOAT16}</td></tr>
+            <tr><td>gate/beta dtype不在 {FLOAT, BFLOAT16, FLOAT16} 范围内</td></tr>
+            <tr><td>initialState/finalState dtype不在 {BFLOAT16, FLOAT} 范围内或两者不一致</td></tr>
+            <tr><td>cuSeqlensOptional/ssmStateIndicesOptional/numAcceptedTokensOptional dtype不在 {INT32, INT64} 范围内</td></tr>
+            <tr><td>aLogOptional/dtBiasOptional dtype不为FLOAT</td></tr>
+            <tr><td>layout为空指针，或不在 {BSND, TND} 集合内，或与rank不匹配</td></tr>
+            <tr><td>K_dim不等于128；V_dim不属于 {128, 256}</td></tr>
+            <tr><td>H_v不能被H_k整除</td></tr>
+            <tr><td>query/key shape不一致，或query/key/value/gate/beta的shape关系不满足对应layout要求</td></tr>
+            <tr><td>cuSeqlensOptional不是一维Tensor，或长度小于2</td></tr>
+            <tr><td>initialState/finalState shape与stateVFirst不匹配；未传ssmStateIndicesOptional时state_capacity不等于seq_num</td></tr>
+            <tr><td>ssmStateIndicesOptional既不是长度大于等于token capacity的一维Tensor，也不是 [seq_num,max_step] 二维Tensor</td></tr>
+            <tr><td>numAcceptedTokensOptional长度不等于seq_num</td></tr>
+            <tr><td>useGateInKernel=true时aLogOptional为空</td></tr>
+            <tr><td>useGateInKernel=false时传入了aLogOptional/dtBiasOptional或safeGate=true</td></tr>
+            <tr><td>aLogOptional shape不为 [H_v]</td></tr>
+            <tr><td>dtBiasOptional shape不为 [H_v*K_dim] 或 [H_v,K_dim]</td></tr>
+            <tr><td>safeGate=true时lowerBound不在 [-5,0) 范围内</td></tr>
+            <tr><td>numAcceptedTokensOptional未与ssmStateIndicesOptional同时提供</td></tr>
         </tbody>
     </table>
 
@@ -507,31 +507,31 @@ aclnnStatus aclnnRecurrentKda(
 
 ## 约束说明
 
-- 确定性计算：aclnnRecurrentKda 默认确定性实现。
-- dense 和 varlen 序列按固定大小的 token 窗口递归计算。
-- query、key、value 数据类型必须保持一致，且仅支持 BFLOAT16；out 与 value 同 dtype。
-- gate、beta 支持 FLOAT、BFLOAT16、FLOAT16（接口内部会转换为 FLOAT 参与计算）。
-- initialState 与 finalState 数据类型必须一致，支持 BFLOAT16 或 FLOAT；out 与 value 同 dtype。finalState 必须提供，仅在 outputFinalState=true 时保证内容有效。
-- cuSeqlensOptional、ssmStateIndicesOptional、numAcceptedTokensOptional 支持 INT32 或 INT64，kernel 按实际 dtype 读取。
-- aLogOptional、dtBiasOptional 必须为 FLOAT。
-- layout 取值仅支持 BSND、TND（必须大写）。
-- K_dim 仅支持 128，V_dim 仅支持 128 或 256。
+- 确定性计算：aclnnRecurrentKda默认确定性实现。
+- dense和varlen序列按固定大小的token窗口递归计算。
+- query、key、value数据类型必须保持一致，且仅支持BFLOAT16；out与value同dtype。
+- gate、beta支持FLOAT、BFLOAT16、FLOAT16（接口内部会转换为FLOAT参与计算）。
+- initialState与finalState数据类型必须一致，支持BFLOAT16或FLOAT；out与value同dtype。finalState必须提供，仅在outputFinalState=true时保证内容有效。
+- cuSeqlensOptional、ssmStateIndicesOptional、numAcceptedTokensOptional支持INT32或INT64，kernel按实际dtype读取。
+- aLogOptional、dtBiasOptional必须为FLOAT。
+- layout取值仅支持BSND、TND（必须大写）。
+- K_dim仅支持128，V_dim仅支持128或256。
 - H_k、H_v必须为正整数且均不超过256（1 ≤ H_k,H_v ≤ 256），并且H_v % H_k = 0（即H_v能被H_k整除）。
-- stateVFirst 支持 true 和 false（默认 false）：为 true 时 initialState 与 finalState 的 shape 必须满足 `[state_capacity, H_v, V_dim, K_dim]`；为 false 时必须满足 `[state_capacity, H_v, K_dim, V_dim]`。未传 ssmStateIndicesOptional 时 state_capacity 必须等于逻辑序列数；传入后 state_capacity 可以与 seq_num 不同，由索引选择有效槽位。
-- cuSeqlensOptional 首元素必须为 0、各 offset 必须非递减且不得超过输入 token capacity。末元素可以小于 token capacity，此时 padding tail 输出不保证有效且不更新 state。该值域由 kernel 校验，违反时会返回失败状态，不会静默返回成功。
-- ssmStateIndicesOptional 支持长度大于等于 token capacity 的一维 Tensor，或 shape 为 [seq_num,max_step] 的二维 Tensor；二维形式的 max_step 必须覆盖每条实际序列长度，索引值必须位于 [0,state_capacity)。numAcceptedTokensOptional 必须为长度等于 seq_num 的 1D tensor，且每个值位于对应序列的 [1,seq_len]；它依赖 ssmStateIndicesOptional，但 ssmStateIndicesOptional 可以单独提供。
-- useGateInKernel=true 时 aLogOptional 必选；useGateInKernel=false 时传入了 aLogOptional、dtBiasOptional 或 safeGate=true 均会报错。
-- aLogOptional shape 必须为 [H_v]；dtBiasOptional shape 必须为 [H_v*K_dim] 或 [H_v,K_dim]。
-- safeGate=true 时 lowerBound 必须落在 [-5, 0) 区间内。
-- inplaceFinalState=true 时最终状态写回 initialState；outputFinalState=true 时 finalState 返回有效最终状态，两个开关可独立组合。
-- inplaceFinalState=false 时，finalState 只有本次被序列引用的槽位内容有效；未被引用的槽位内容不保证，调用方不应依赖。
-- query/key/value/gate/beta 及可选 metadata tensor 支持非连续，接口内部会调用 Contiguous 处理。initialState/finalState 直接支持非连续 view，但内部二维 state 矩阵必须稠密：stride[3]=1、stride[2]=shape[3]，slot/head 外层 stride 不得造成地址区间重叠。
+- stateVFirst支持true和false（默认false）：为true时initialState与finalState的shape必须满足 `[state_capacity, H_v, V_dim, K_dim]`；为false时必须满足 `[state_capacity, H_v, K_dim, V_dim]`。未传ssmStateIndicesOptional时state_capacity必须等于逻辑序列数；传入后state_capacity可以与seq_num不同，由索引选择有效槽位。
+- cuSeqlensOptional首元素必须为0、各offset必须非递减且不得超过输入token capacity。末元素可以小于token capacity，此时padding tail输出不保证有效且不更新state。该值域由kernel校验，违反时会返回失败状态，不会静默返回成功。
+- ssmStateIndicesOptional支持长度大于等于token capacity的一维Tensor，或shape为 [seq_num,max_step] 的二维Tensor；二维形式的max_step必须覆盖每条实际序列长度，索引值必须位于 [0,state_capacity)。numAcceptedTokensOptional必须为长度等于seq_num的1D tensor，且每个值位于对应序列的 [1,seq_len]；它依赖ssmStateIndicesOptional，但ssmStateIndicesOptional可以单独提供。
+- useGateInKernel=true时aLogOptional必选；useGateInKernel=false时传入了aLogOptional、dtBiasOptional或safeGate=true均会报错。
+- aLogOptional shape必须为 [H_v]；dtBiasOptional shape必须为 [H_v*K_dim] 或 [H_v,K_dim]。
+- safeGate=true时lowerBound必须落在 [-5, 0) 区间内。
+- inplaceFinalState=true时最终状态写回initialState；outputFinalState=true时finalState返回有效最终状态，两个开关可独立组合。
+- inplaceFinalState=false时，finalState只有本次被序列引用的槽位内容有效；未被引用的槽位内容不保证，调用方不应依赖。
+- query/key/value/gate/beta及可选metadata tensor支持非连续，接口内部会调用Contiguous处理。initialState/finalState直接支持非连续view，但内部二维state矩阵必须稠密：stride[3]=1、stride[2]=shape[3]，slot/head外层stride不得造成地址区间重叠。
 
 ## 调用示例
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```Cpp
+```cpp
 #include <cerrno>
 #include <cmath>
 #include <cstdint>

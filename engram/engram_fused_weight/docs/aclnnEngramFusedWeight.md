@@ -23,9 +23,9 @@
 
 ## 功能说明
 
-- 接口功能：Engram 门控的权重融合，将两个BF16/FP16权重逐元素相乘并升精度输出 FP32：`weight_fused = fp32(weight_hidden) * fp32(weight_embed)`。
+- 接口功能：Engram门控的权重融合，将两个BF16/FP16权重逐元素相乘并升精度输出FP32：`weight_fused = fp32(weight_hidden) * fp32(weight_embed)`。
 
-- 计算公式（对展平后的每个元素 i）：
+- 计算公式（对展平后的每个元素i）：
 
   $$
   y_i = \mathrm{float}(x1_i) \times \mathrm{float}(x2_i)
@@ -66,9 +66,9 @@ aclnnStatus aclnnEngramFusedWeight(
 
   | 参数名 | 输入/输出 | 描述 | 使用说明 | 数据类型 | 数据格式 | 维度(shape) | 非连续Tensor |
   |---|---|---|---|---|---|---|---|
-  | weightHidden（const aclTensor*） | 输入 | Engram 门控的第一个权重（`q_weight`）。 | <li>支持空Tensor</li><li>必须为二维。</li> | BFLOAT16、FLOAT16| ND | [hcMult, hiddenSize] | √ |
-  | weightEmbed（const aclTensor*） | 输入 | Engram 门控的第二个权重（`k_weight`）。 | <li>shape 和数据类型必须与 weightHidden 相同。</li> | BFLOAT16、FLOAT16| ND | [hcMult, hiddenSize] | √ |
-  | weightFused（const aclTensor*） | 输出 | 融合权重。 | <li>shape 与输入相同，dtype 为 FLOAT32。</li> | FLOAT32 | ND | [hcMult, hiddenSize] | × |
+  | weightHidden（const aclTensor*） | 输入 | Engram门控的第一个权重（`q_weight`）。 | <li>支持空Tensor</li><li>必须为二维。</li> | BFLOAT16、FLOAT16| ND | [hcMult, hiddenSize] | √ |
+  | weightEmbed（const aclTensor*） | 输入 | Engram门控的第二个权重（`k_weight`）。 | <li>shape和数据类型必须与weightHidden相同。</li> | BFLOAT16、FLOAT16| ND | [hcMult, hiddenSize] | √ |
+  | weightFused（const aclTensor*） | 输出 | 融合权重。 | <li>shape与输入相同，dtype为FLOAT32。</li> | FLOAT32 | ND | [hcMult, hiddenSize] | × |
   | workspaceSize（uint64_t*） | 输出 | 返回需要在Device侧申请的workspace大小。 | - | - | - | - | - |
   | executor（aclOpExecutor**） | 输出 | 返回op执行器，包含了算子计算流程。 | - | - | - | - | - |
 
@@ -127,8 +127,8 @@ aclnnStatus aclnnEngramFusedWeight(
 ## 约束说明
 
 - 确定性计算：aclnnEngramFusedWeight为确定性实现。
-- 两个输入必须均为二维 `[hcMult, hiddenSize]` 且 shape 和数据类型必须相同。
-- 输入 dtype 仅支持 BF16、FP16，输出固定为 FP32。
+- 两个输入必须均为二维 `[hcMult, hiddenSize]` 且shape和数据类型必须相同。
+- 输入dtype仅支持BF16、FP16，输出固定为FP32。
 - 总元素数（hcMult × hiddenSize）必须能被256整除。
 
 ## 调用示例

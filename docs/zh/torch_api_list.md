@@ -31,9 +31,9 @@
 
 |    接口名   |   说明     |  确定性说明（A2/A3）  | 确定性说明（Ascend 950） | 确定性说明（Ascend 960） |
 | ----------- | ------------------- | ------------------- | ------------------- | ------------------- |
-|[block_attn_res_prepare](../../attention/block_attn_res_prepare/docs/torchapi_block_attn_res_prepare.md)|完成 Attention Residuals 历史残差注意力两阶段计算的第一阶段，返回 softmax 加权分子及统计量。|-|默认支持确定性计算|-|
+|[block_attn_res_prepare](../../attention/block_attn_res_prepare/docs/torchapi_block_attn_res_prepare.md)|完成Attention Residuals历史残差注意力两阶段计算的第一阶段，返回softmax加权分子及统计量。|-|默认支持确定性计算|-|
 |[block_attn_res_update](../../attention/block_attn_res_update/docs/torchapi_block_attn_res_update.md)|将`delta`原地累加到`partial_block`，计算归一化score并与历史online softmax状态合并，支持通过可选权重对BF16混合结果执行输出RMSNorm，返回当前层结果`h`。|-|默认支持确定性计算|-|
-|[block_attention_residuals](../../mhc/block_attention_residuals/docs/torchapi_block_attention_residuals.md)|将 `partial_block` 与 `block_res` 拼接后完成 RMS、投影打分与 Softmax 加权融合，输出 `hidden_states`。|默认支持确定性计算|默认支持确定性计算|-|
+|[block_attention_residuals](../../mhc/block_attention_residuals/docs/torchapi_block_attention_residuals.md)|将 `partial_block` 与 `block_res` 拼接后完成RMS、投影打分与Softmax加权融合，输出 `hidden_states`。|默认支持确定性计算|默认支持确定性计算|-|
 |[block_sparse_attention](../../attention/block_sparse_attention/docs/torchapi_block_sparse_attention.md)|调用`BlockSparseAttention`完成块级稀疏注意力计算。|-|-|-|
 |[block_sparse_attention_grad](../../attention/block_sparse_attention_grad/docs/torchapi_block_sparse_attention_grad.md)|调用`BlockSparseAttentionGrad`完成块级稀疏注意力计算。|-|-|-|
 |[apply_rotary_pos_emb](../../posembedding/apply_rotary_pos_emb/docs/torchapi_apply_rotary_pos_emb.md)|融合query和key两路旋转位置编码计算，返回旋转位置编码后的query和key输出张量。|默认支持确定性计算|默认支持确定性计算|-|
@@ -48,13 +48,13 @@
 |[causal_conv1d_update](../../mamba/causal_conv1d/docs/torchapi_causal_conv1d_update.md)| 因果一维卷积状态更新（decode/update），封装aclnnCausalConv1dUpdate。 | - | 默认支持确定性计算 |-|
 |[compressor](../../attention/compressor/docs/torchapi_compressor.md)| 将每cmp_ratio个token的KV cache压缩成一个，然后每个token与这些压缩的KV cache进行DSA计算。| 默认支持确定性计算 | 默认支持确定性计算  | 默认支持确定性计算 |
 |[compressor_v2](../../attention/compressor/docs/torchapi_compressor_v2.md)| 将每cmp_ratio个token的KV cache压缩成一个，然后每个token与这些压缩的KV cache进行DSA计算，支持不传ape。| 默认支持确定性计算 | 默认支持确定性计算  | 默认支持确定性计算  |
-|[engram_fused_weight](../../engram/engram_fused_weight/docs/torchapi_engram_fused_weight.md)| 实现 Engram 门控的权重融合。 | - | 默认支持确定性计算 |-|
-|[engram_gate](../../engram/engram_gate/docs/torchapi_engram_gate.md)| 执行 Engram 残差门控前向计算。 | - | 默认支持确定性计算 |-|
-|[engram_hash](../../engram/engram_hash/docs/torchapi_engram_hash.md)| 实现 Engram 门控的 n-gram 哈希索引计算 | - | 默认支持确定性计算 |-|
+|[engram_fused_weight](../../engram/engram_fused_weight/docs/torchapi_engram_fused_weight.md)| 实现Engram门控的权重融合。 | - | 默认支持确定性计算 |-|
+|[engram_gate](../../engram/engram_gate/docs/torchapi_engram_gate.md)| 执行Engram残差门控前向计算。 | - | 默认支持确定性计算 |-|
+|[engram_hash](../../engram/engram_hash/docs/torchapi_engram_hash.md)| 实现Engram门控的n-gram哈希索引计算 | - | 默认支持确定性计算 |-|
 |[ElasticBuffer](../../mc2/common/docs/torchapi_ElasticBuffer.md)|统一的分布式Engram存储与MoE dispatch/combine通信buffer管理；配套get_engram_storage_size_hint、engram_fetch/engram_fetch_grad等接口。|-|-|-|
 |[dense_lightning_indexer_softmax_lse_metadata](../../attention/dense_lightning_indexer_softmax_lse_v2/docs/torchapi_dense_lightning_indexer_softmax_lse.md)| dense场景DenseLightningIndexerGradKlLoss算子计算Softmax输入的一个分支算子。支持压缩注意力（Compressed Attention），并支持通过metadata前置算子进行分核负载均衡。需与`dense_lightning_indexer_softmax_lse_metadata`配套使用。|-|默认支持确定性计算|-|
 |[dense_lightning_indexer_softmax_lse_metadata](../../attention/dense_lightning_indexer_softmax_lse_v2/docs/torchapi_dense_lightning_indexer_softmax_lse.md)| dense_lightning_indexer_softmax_lse接口的前置接口，用于计算dense_lightning_indexer_softmax_lse的负载均衡。|-|默认支持确定性计算|-|
-|[ffn_worker_batching](../../ffn/ffn_worker_batching/docs/torchapi_ffn_worker_batching.md)|按专家聚合并重排 Attention 发送的 token，支持 NORM 和同步/异步 RECV。|-|固定输入及就绪快照下确定性计算；异步快照由生产者时序决定。|-|
+|[ffn_worker_batching](../../ffn/ffn_worker_batching/docs/torchapi_ffn_worker_batching.md)|按专家聚合并重排Attention发送的token，支持NORM和同步/异步RECV。|-|固定输入及就绪快照下确定性计算；异步快照由生产者时序决定。|-|
 |[flash_attn](../../attention/flash_attn/docs/torchapi_flash_attn.md)| 调用`FlashAttn`算子完成非量化注意力计算，训练推理归一化。需与`flash_attn_metadata`配套使用。 | - | 默认支持确定性计算  |-|
 |[flash_attn_grad](../../attention/flash_attn_grad/docs/torchapi_flash_attn_grad.md)| 调用`FlashAttnGrad`算子计算Flash Attention的反向梯度，根据前向`softmax_lse`、`attn_out`和上游梯度`dout`计算`dq`、`dk`、`dv`。需与`flash_attn_metadata`（is_grad_enabled=True）配套使用。 | - | 默认支持确定性计算  |-|
 |[ffn_to_attention](../../mc2/ffn_to_attention_v2/docs/torchapi_ffn_to_attention.md)| 一个通信域内的FFN节点对Attention节点发送数据并写状态位，以检测通信链路是否正常。 | - | 默认支持确定性计算  |-|
@@ -74,14 +74,14 @@
 |[key_pool](../../attention/key_pool/docs/torchapi_key_pool.md)|推理场景下的Key压缩算子：对输入token做K/Gate投影，按cmp_ratio分组加权池化为Key，未完成组状态经state_cache跨调用保存。|-|-|-|
 |[kv_compress_epilog](../../attention/kv_compress_epilog/docs/torchapi_kv_compress_epilog.md)| 在KV Cache的Epilog阶段对cache进行原地量化压缩更新，封装aclnnKvCompressEpilog。|默认支持确定性计算|-|-|
 |[kv_quant_sparse_flash_attention](../../attention/kv_quant_sparse_flash_attention_v2/docs/torchapi_kv_quant_sparse_flash_attention.md)|调用`KvQuantSparseFlashAttentionV2`完成量化和稀疏场景下的注意力计算，支持Per-Token-Head-Tile-128量化输入。|-|默认支持确定性计算|-|
-|[lightning_indexer_metadata](../../attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md)| 基于一系列操作得到每一个token对应的Top-k个位置。支持KV压缩场景。已融合candidate（两级 TopK）候选源模式：传入可选参数candidate_topk_blocks时额外返回候选块号两个输出（供`sparse_lightning_indexer`消费），未传入时保持2输出不变。|默认支持确定性计算|-|-|
+|[lightning_indexer_metadata](../../attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md)| 基于一系列操作得到每一个token对应的Top-k个位置。支持KV压缩场景。已融合candidate（两级TopK）候选源模式：传入可选参数candidate_topk_blocks时额外返回候选块号两个输出（供`sparse_lightning_indexer`消费），未传入时保持2输出不变。|默认支持确定性计算|-|-|
 |[lightning_indexer_metadata](../../attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md)| lightning_indexer接口的前置接口，用于计算lightning_indexer的负载均衡。|默认支持确定性计算|默认支持确定性计算|-|
 |[lightning_indexer_kl_loss](../../attention/lightning_indexer_kl_loss/docs/torchapi_lightning_indexer_kl_loss.md)|计算Lightning Indexer中teacher分布与student分布之间的KL散度损失。|默认非确定性，支持通过`torch.use_deterministic_algorithms`开启确定性计算。|-|-|
 |[low_latency_dispatch](../../mc2/common/docs/torchapi_low_latency_dispatch.md)|完成MoE并行部署下token的低时延dispatch分发，支持动态量化与EP域alltoallv通信，需与low_latency_combine配套使用。|默认支持确定性计算|默认支持确定性计算|-|
 |[low_latency_combine](../../mc2/common/docs/torchapi_low_latency_combine.md)|与low_latency_dispatch配套，按dispatch原路返回完成token的低时延combine反向聚合；topk_weights非空时乘路由权重再相加，为None时直接相加。|默认支持确定性计算|默认支持确定性计算|-|
 |[mega_moe](../../mc2/mega_moe/docs/torchapi_mega_moe.md)|MoE端到端通算融合算子，将Dispatch+GroupMatmul1+SwiGLUQuant+GroupMatmul2+Combine融合为单算子；配套get_mega_moe_ccl_buffer_size、get_symm_buffer_for_mega_moe使用。|-|默认支持确定性计算|-|
-|[mega_mhc](../../mhc/mega_mhc/docs/torchapi_mega_mhc.md)|融合 RMS0、Post、可选 Mid、Pre 和 RMS1，保留阶段舍入。|-|默认支持确定性计算|-|
-|[text_gated_residual](../../mhc/text_gated_residual/docs/torchapi_text_gated_residual.md)|融合分组 RMSNorm、低秩变换、门控混合及可选 inject。|-|默认支持确定性计算|-|
+|[mega_mhc](../../mhc/mega_mhc/docs/torchapi_mega_mhc.md)|融合RMS0、Post、可选Mid、Pre和RMS1，保留阶段舍入。|-|默认支持确定性计算|-|
+|[text_gated_residual](../../mhc/text_gated_residual/docs/torchapi_text_gated_residual.md)|融合分组RMSNorm、低秩变换、门控混合及可选inject。|-|默认支持确定性计算|-|
 |[mhc_post](../../mhc/mhc_post/docs/torchapi_mhc_post.md)|实现MHC Post组件的前向计算，用于Transformer模型中多层残差连接的后处理阶段。该算子将残差矩阵变换与输出状态投影融合为单次计算，避免多次独立算子调用带来的额外开销。|默认支持确定性计算|-|-|
 |[mhc_pre_sinkhorn](../../mhc/mhc_pre_sinkhorn/docs/torchapi_mhc_pre_sinkhorn.md)|基于一系列计算得到MHC架构中hidden层的$\mathbf{H}'_{\text{res}}$和$\mathbf{H}_{\text{post}}$投影矩阵以及Attention或MLP层的输入矩阵$\mathbf{h}_{\text{in}}$。对$\mathbf{H}'_{\text{res}}$矩阵执行Sinkhorn迭代归一化变换，最终得到双随机矩阵$\mathbf{H}_{\text{res}}$；支持输出中间计算结果，用于反向梯度计算。其中，该接口在Cube中的计算模式为HF32。|默认支持确定性计算|默认支持确定性计算|-|
 |[mixed_quant_sparse_flash_mla](../../attention/mixed_quant_sparse_flash_mla/docs/torchapi_mixed_quant_sparse_flash_mla.md)|量化场景下基于共享KV完成MixedQuantSparseFlashMla稀疏注意力计算。需与`mixed_quant_sparse_flash_mla_metadata`配套使用。|默认支持确定性计算|默认支持确定性计算|-|
@@ -94,8 +94,8 @@
 |[moe_re_routing](../../moe/moe_re_routing_v2/docs/torchapi_moe_re_routing.md)|MoE网络中，进行AlltoAll操作从其他卡上拿到需要算的token后，将token按照专家顺序重新排列。支持对topkWeight重排。|默认支持确定性计算|默认支持确定性计算|-|
 |[moe_token_permute](../../moe/moe_token_permute/docs/torchapi_moe_token_permute.md)|根据专家索引扩展并排序token。|-|默认支持确定性计算|-|
 |[moonep](../../mc2/moonep/docs/torchapi_moonep.md)|面向EP（Expert Parallelism）的动态冗余专家算子库，提供dispatch/prefetch_weight/combine/reduce_grad四个接口，实现专家并行下的token负载均衡与权重/梯度归并。|-|默认支持确定性计算|-|
-|[msa_index_score](../../attention/msa_index_score/docs/torchapi_msa_index_score.md)|计算 MSA Index Branch 的 block score，对每个 query token 与 KV sparse block 做 matmul+maxpool 得到重要性分数。|默认支持确定性计算|默认支持确定性计算|-|
-|[msa_index_score_v2](../../attention/msa_index_score/docs/torchapi_msa_index_score_v2.md)|兼容 msa_index_score，支持指定 layout_query 与 pool_block_size。|默认支持确定性计算|默认支持确定性计算|-|
+|[msa_index_score](../../attention/msa_index_score/docs/torchapi_msa_index_score.md)|计算MSA Index Branch的block score，对每个query token与KV sparse block做matmul+maxpool得到重要性分数。|默认支持确定性计算|默认支持确定性计算|-|
+|[msa_index_score_v2](../../attention/msa_index_score/docs/torchapi_msa_index_score_v2.md)|兼容msa_index_score，支持指定layout_query与pool_block_size。|默认支持确定性计算|默认支持确定性计算|-|
 |[pool_key_indexer](../../attention/pool_key_indexer/docs/torchapi_pool_key_indexer.md)|将多个连续token打包成一个pool（池），以pool为单位计算注意力相关性分数并选取top-k位置，从而在保持稀疏注意力优势的同时减少索引开销。|默认支持确定性计算|默认支持确定性计算|-|
 |[qkv_rms_norm_rope_cache_with_k_scale](../../posembedding/qkv_rms_norm_rope_cache_with_k_scale/docs/torchapi_qkv_rms_norm_rope_cache_with_k_scale.md)|融合Q/K/V拆分、Q/K RMSNorm、RoPE/M-RoPE、量化和KV Cache更新，支持原地与函数式接口及M-RoPE MX场景。|-|默认支持确定性计算|-|
 |[quant_all_reduce](../../mc2/quant_all_reduce/docs/torchapi_quant_all_reduce.md)|实现低比特数据的AllReduce通信，在通信的过程中对数据进行反量化，并输出通信结果。|-|-|-|

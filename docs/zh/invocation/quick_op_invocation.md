@@ -167,7 +167,7 @@ mean result[65535] is: 256.000000
 
 为方便理解，以`AddExample`算子为例，调用脚本如下，仅供参考，全量代码参见[test_aclnn_add_example.cpp](../../../examples/add_example/examples/test_aclnn_add_example.cpp)。
 
-```Cpp
+```cpp
 int aclnnAddExampleTest(int32_t deviceId, aclrtStream& stream)
 {
     // 1. 调用acl进行device/stream初始化
@@ -424,7 +424,7 @@ int main()
 
    为方便理解，以`AddExample`算子为例，调用脚本如下，仅供参考，全量代码参见[test_geir_add_example.cpp](../../../examples/add_example/examples/test_geir_add_example.cpp)。
 
-   ```CPP
+   ```cpp
    int main() {
        // 1. 创建图对象
        Graph graph(graphName);

@@ -253,7 +253,7 @@ aclnnStatus aclnnAllGatherAdd(
 <!-- npu="A3,910b" id7 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
 
-    ```Cpp
+    ```cpp
     #include <thread>
     #include <future>
     #include <iostream>

@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：Engram n-gram hash索引计算。对每层 `l`、每个 token `t`、每个输出列 `c`，按 n-gram 长度逐级计算 int64 多项式 hash 并取模 vocab，加上 embedding 表偏移，输出 INT32 索引。
+- 接口功能：Engram n-gram hash索引计算。对每层 `l`、每个token `t`、每个输出列 `c`，按n-gram长度逐级计算int64多项式hash并取模vocab，加上embedding表偏移，输出INT32索引。
 
 - 计算公式（对每个输出元素 `[l, t, c]`，`last = c / tables + 1`，`tb = c % tables`）：
 
@@ -36,7 +36,7 @@
   \end{aligned}
   $$
 
-  hash中间量为 int64（乘积可达 2^62），`%` 为截断取模（truncmod），余数为负时加 `V` 修正。
+  hash中间量为int64（乘积可达2^62），`%` 为截断取模（truncmod），余数为负时加 `V` 修正。
 
 - 示例：
 
@@ -77,11 +77,11 @@ aclnnStatus aclnnEngramHash(
 
   | 参数名 | 输入/输出 | 描述 | 使用说明 | 数据类型 | 数据格式 | 维度(shape) | 非连续Tensor |
   |---|---|---|---|---|---|---|---|
-  | ngramTokenIds（const aclTensor*） | 输入 | N-gram token ids。 | <li>支持空Tensor</li><li>不为空Tensor时必须为二维且 max_ngram_size ≥ 2。</li> | INT32 | ND | [num_tokens, max_ngram_size] | √ |
-  | multipliers（const aclTensor*） | 输入 | 每层 hash 乘子。 | <li>支持空Tensor</li><li>不为空Tensor时 shape 必须为 [num_ngram_layers, max_ngram_size] 且 num_ngram_layers ≥ 1。</li> | INT64 | ND | [num_ngram_layers, max_ngram_size] | √ |
-  | vocabSizes（const aclTensor*） | 输入 | 每个 n-gram 长度每张 embedding 表的大小。 | <li>支持空Tensor</li><li>不为空Tensor时必须为三维且 dim1 == max_ngram_size - 1，num_embed_table_per_ngram ≥ 1。</li> | INT32 | ND | [num_ngram_layers, max_ngram_size - 1, num_embed_table_per_ngram] | √ |
-  | offsets（const aclTensor*） | 输入 | 每层 embedding 表偏移（词表前缀和）。 | <li>支持空Tensor</li><li>不为空Tensor时 shape 必须为 [num_ngram_layers, num_out_cols] 且 num_out_cols == (max_ngram_size - 1) * num_embed_table_per_ngram。</li> | INT32 | ND | [num_ngram_layers, num_out_cols] | √ |
-  | hashIndices（const aclTensor*） | 输出 | hash 后的 embedding 索引。 | <li>支持空Tensor</li><li>不为空Tensor时 shape 为 [num_ngram_layers, num_tokens, num_out_cols]。</li> | INT32 | ND | [num_ngram_layers, num_tokens, num_out_cols] | × |
+  | ngramTokenIds（const aclTensor*） | 输入 | N-gram token ids。 | <li>支持空Tensor</li><li>不为空Tensor时必须为二维且max_ngram_size ≥ 2。</li> | INT32 | ND | [num_tokens, max_ngram_size] | √ |
+  | multipliers（const aclTensor*） | 输入 | 每层hash乘子。 | <li>支持空Tensor</li><li>不为空Tensor时shape必须为 [num_ngram_layers, max_ngram_size] 且num_ngram_layers ≥ 1。</li> | INT64 | ND | [num_ngram_layers, max_ngram_size] | √ |
+  | vocabSizes（const aclTensor*） | 输入 | 每个n-gram长度每张embedding表的大小。 | <li>支持空Tensor</li><li>不为空Tensor时必须为三维且dim1 == max_ngram_size - 1，num_embed_table_per_ngram ≥ 1。</li> | INT32 | ND | [num_ngram_layers, max_ngram_size - 1, num_embed_table_per_ngram] | √ |
+  | offsets（const aclTensor*） | 输入 | 每层embedding表偏移（词表前缀和）。 | <li>支持空Tensor</li><li>不为空Tensor时shape必须为 [num_ngram_layers, num_out_cols] 且num_out_cols == (max_ngram_size - 1) * num_embed_table_per_ngram。</li> | INT32 | ND | [num_ngram_layers, num_out_cols] | √ |
+  | hashIndices（const aclTensor*） | 输出 | hash后的embedding索引。 | <li>支持空Tensor</li><li>不为空Tensor时shape为 [num_ngram_layers, num_tokens, num_out_cols]。</li> | INT32 | ND | [num_ngram_layers, num_tokens, num_out_cols] | × |
   | workspaceSize（uint64_t*） | 输出 | 返回需要在Device侧申请的workspace大小。 | - | - | - | - | - |
   | executor（aclOpExecutor**） | 输出 | 返回op执行器，包含了算子计算流程。 | - | - | - | - | - |
 
@@ -140,10 +140,10 @@ aclnnStatus aclnnEngramHash(
 ## 约束说明
 
 - 确定性计算：默认确定性实现。
-- dtype固定：ngram_token_ids INT32、multipliers INT64、vocab_sizes INT32、offsets INT32，输出 INT32。
-- ngram_token_ids必须为二维 `[num_tokens, max_ngram_size]` 且 max_ngram_size ≥ 2；vocab_sizes 必须为三维 `[num_ngram_layers, max_ngram_size - 1, num_embed_table_per_ngram]` 且 num_ngram_layers ≥ 1、num_embed_table_per_ngram ≥ 1；multipliers shape 须为 `[num_ngram_layers, max_ngram_size]`；offsets shape 须为 `[num_ngram_layers, (max_ngram_size - 1) * num_embed_table_per_ngram]`。
-- 无num_tokens规模上限：tileTokens 随规模自适应。
-- max_ngram_size有上限，需要能满足全载 SIMT 的 UB 窗口。
+- dtype固定：ngram_token_ids INT32、multipliers INT64、vocab_sizes INT32、offsets INT32，输出INT32。
+- ngram_token_ids必须为二维 `[num_tokens, max_ngram_size]` 且max_ngram_size ≥ 2；vocab_sizes必须为三维 `[num_ngram_layers, max_ngram_size - 1, num_embed_table_per_ngram]` 且num_ngram_layers ≥ 1、num_embed_table_per_ngram ≥ 1；multipliers shape须为 `[num_ngram_layers, max_ngram_size]`；offsets shape须为 `[num_ngram_layers, (max_ngram_size - 1) * num_embed_table_per_ngram]`。
+- 无num_tokens规模上限：tileTokens随规模自适应。
+- max_ngram_size有上限，需要能满足全载SIMT的UB窗口。
 
 ## 调用示例
 

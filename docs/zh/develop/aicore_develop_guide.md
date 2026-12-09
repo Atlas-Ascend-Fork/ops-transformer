@@ -10,8 +10,8 @@
 
 算子开发前，请先了解如下信息：
 
-- 基础知识：请先学习Ascend C编程语言，了解基本语法和原理，参考[《Ascend C算子开发》](https://hiascend.com/document/redirect/CannCommunityOpdevAscendC)熟悉硬件架构、算子Tiling/Kernel等概念。
-- 开发API：算子开发过程中使用到的接口请参考[《Ascend C算子开发接口》](https://hiascend.com/document/redirect/CannCommunityAscendCApi)、[《基础数据结构和接口》](https://hiascend.com/document/redirect/CannCommunitybasicopapi)。
+- 基础知识：请先学习Ascend C编程语言，了解基本语法和原理，参考《[Ascend C算子开发](https://hiascend.com/document/redirect/CannCommunityOpdevAscendC)》熟悉硬件架构、算子Tiling/Kernel等概念。
+- 开发API：算子开发过程中使用到的接口请参考《[Ascend C算子开发接口](https://hiascend.com/document/redirect/CannCommunityAscendCApi)》、《[基础数据结构和接口](https://hiascend.com/document/redirect/CannCommunitybasicopapi)》。
 - 算子工程迁移：针对[Ascend/samples](https://gitee.com/ascend/samples/tree/master)仓已贡献的算子，请参考[附录 > 算子工程迁移](#算子工程迁移)完成存量算子往本项目工程迁移。
 - 算子跨平台迁移：针对涉及多平台算子实现迁移的场景，例如将Atlas A2上已实现的算子功能迁移到Ascend 950平台，请参考[附录 > 算子跨平台迁移](#算子跨平台迁移)完成适配。
 
@@ -152,7 +152,7 @@ Tiling主要切分逻辑。
 > 1. **TilingParse**：图模式标准交付件，保留函数定义以满足框架调用规范，无实际逻辑时可置空。
 > 2. **CompileInfo**：图模式标准交付件，保留函数定义以满足框架调用规范，无实际逻辑时可置空。
 
-```CPP
+```cpp
 // ${op_name}_tiling.cpp
 // 1.Tiling需要获取运行环境信息，包括可用核数、UB(Unified Buffer)大小，并将获取到的信息传递给CompileInfo, 自动生成aclnn不调用该函数，直接返回ge::GRAPH_SUCCESS即可。
 static ge::graphStatus TilingParse(gert::TilingParseContext* context)
@@ -226,9 +226,9 @@ TilingKey是一个算子内为了区分不同的实现而将kernel代码进行�
 
 如需查看详细实现，请参考[add_example_tiling_key.h](../../../examples/add_example/op_kernel/add_example_tiling_key.h)。
 
-> **说明：** 如需实现复杂参数组合完成分支选择（涉及多TilingKey场景），请参考[《Ascend C算子开发接口》](https://hiascend.com/document/redirect/CannCommunityAscendCApi)中“Utils API > Tiling模板编程 > 模板参数含义”。
+> **说明：** 如需实现复杂参数组合完成分支选择（涉及多TilingKey场景），请参考《[Ascend C算子开发接口](https://hiascend.com/document/redirect/CannCommunityAscendCApi)》中“Utils API > Tiling模板编程 > 模板参数含义”。
 
-```CPP
+```cpp
 // ${op_name}_tiling_key.h
 ASCENDC_TPL_ARGS_DECL(
     ${op_name},
@@ -244,7 +244,7 @@ ASCENDC_TPL_SEL(ASCENDC_TPL_ARGS_SEL(
 
 如需查看详细实现，请参考[add_example_tiling_data.h](../../../examples/add_example/op_kernel/add_example_tiling_data.h)。
 
-```CPP
+```cpp
 // ${op_name}_tiling_data.h
 struct ${op_name}TilingData {
     int64_t totalLength;
@@ -494,7 +494,7 @@ UT编写指导如下，如需查看详细实现，请参考样例UT实现[test_a
 
 测试类示例：
 
-```CPP
+```cpp
 class ${OpName}InfershapeTest : public testing::Test {
 protected:
     static void SetUpTestCase()
@@ -518,7 +518,7 @@ protected:
 
 简化示例：
 
-```CPP
+```cpp
 TEST_F(${OpName}InfershapeTest, test_case_xxx)
 {
     // 1. 构造用例上下文
@@ -559,7 +559,7 @@ UT编写指导如下，如需查看详细实现，请参考样例UT实现[test_a
 
 测试类示例：
 
-```CPP
+```cpp
 class ${OpName}TilingTest : public testing::Test {
 protected:
     static void SetUpTestCase()
@@ -585,7 +585,7 @@ protected:
 
 简化示例：
 
-```CPP
+```cpp
 TEST_F(${OpName}TilingTest, test_case_xxx)
 {
     // 声明结构体并初始化一个结构体变量
@@ -639,7 +639,7 @@ UT编写指导如下，如需查看详细实现，请参考样例UT实现[test_a
 
 测试类示例：
 
-```CPP
+```cpp
 class ${OpName}KernelTest : public testing::Test {
 protected:
     static void SetUpTestCase()
@@ -666,7 +666,7 @@ protected:
 
 简化示例：
 
-```CPP
+```cpp
 extern "C" __global__ __aicore__ void ${op_name}(GM_ADDR x, GM_ADDR y, GM_ADDR z,
                                                 GM_ADDR workspace, GM_ADDR tiling);
 
@@ -706,7 +706,7 @@ TEST_F(${OpName}KernelTest, test_case_basic)
 - **手动构造**：适合字段少、逻辑简单。
 - **调用Tiling函数自动生成**：适合字段多、依赖属性/shape复杂。可复用`tests/ut/framework_normal/common/tiling_context_faker.h`与`tiling_case_executor.h`。示例：
 
-```CPP
+```cpp
 gert::TilingContextPara para("OpName",
     {{{{2, 2, 2, 1}, {2, 2, 2, 1}}, ge::DT_FLOAT, ge::FORMAT_ND}},
     {{{{2, 1, 2, 2}, {2, 1, 2, 2}}, ge::DT_FLOAT, ge::FORMAT_ND}},
@@ -809,7 +809,7 @@ export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/opp/vendors/${vendor_name}_transforme
 
 将原有${op_name}.cpp中算子信息库内容独立迁移至该文件，需要去掉SetInferShape和SetTiling内容。
 
-```CPP
+```cpp
 // 原有${op_name}.cpp中算子信息库内容
 namespace ops {
 class AddCustom : public OpDef {
@@ -865,7 +865,7 @@ OP_ADD(AddCustom);
 
 图模式场景需要适配该文件，将原有${op_name}.cpp中shape推导部分独立迁至该文件，调用接口IMPL_OP_INFERSHAPE完成InferShape注册。
 
-```CPP
+```cpp
 // 原有${op_name}.cpp中的InferShape
 namespace ge {
 static graphStatus InferShape(gert::InferShapeContext *context)
@@ -899,7 +899,7 @@ IMPL_OP_INFERSHAPE(AddCustom).InferShape(InferShape);   // 在该文件中完成
 若是新增定义模板参数和模板参数组合，TilingFunc中需要同时配置模板参数tilingKey。
 可参考[add_example_tiling.cpp](../../../examples/add_example/op_host/add_example_tiling.cpp)。
 
-```CPP
+```cpp
 // 原有${op_name}.cpp中TilingFunc
 namespace optiling {
 const uint32_t BLOCK_DIM = 8;
@@ -957,7 +957,7 @@ IMPL_OP_OPTILING(AddCustom).Tiling(TilingFunc);   // 在该文件中完成Tiling
 </div>
 图模式场景需要适配该文件，将原有${op_name}.cpp中类型推导独立迁移至该文件后，调用接口IMPL_OP完成InferDataType注册。
 
-```CPP
+```cpp
 // 原有${op_name}.cpp中InferDataType
 namespace ge {
 static graphStatus InferDataType(gert::InferDataTypeContext *context)
@@ -984,7 +984,7 @@ IMPL_OP(AddCustom).InferDataType(InferDataType);   // 在该文件中完成Infer
 <p style="font-size:18px;"><b>op_kernel/{op_name}_tiling_data.h</b></p>
 </div>
 
-```CPP
+```cpp
 // 原有op_host/{op_name}_tiling.h中的宏定义TilingData结构体
 namespace optiling {
 BEGIN_TILING_DATA_DEF(TilingData)
@@ -1010,7 +1010,7 @@ struct TilingData {
 <p style="font-size:18px;"><b>op_kernel/{op_name}.cpp</b></p>
 </div>
 
-```CPP
+```cpp
 // 原有op_kernel/{op_name}.cpp中的核函数实现
 template<int D_T_X, int D_T_Y, int D_T_Z, int TILE_NUM, int IS_SPLIT>
  __global__ __aicore__ void add_custom(GM_ADDR x, GM_ADDR y, GM_ADDR z, GM_ADDR workspace, GM_ADDR tiling)

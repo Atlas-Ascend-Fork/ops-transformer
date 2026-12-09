@@ -25,7 +25,7 @@
 
 `TextGatedResidualGrad` 是 `TextGatedResidual` 的反向算子。根据混合输出和注入输出的上游梯度，以及前向保存的张量，计算输入 `x` 和权重 `wDown`、`wUp`、`wGate`、`gamma` 的梯度。
 
-记 $B$ 为批大小，$S$ 为序列长度，$C$ 为通道数，$H$ 为每通道的特征数，$R$ 为下投影维度，$D=C\times H$。$\odot$ 表示逐元素乘法，$@$ 表示矩阵乘法，$\sigma$ 表示 Sigmoid 函数。
+记 $B$ 为批大小，$S$ 为序列长度，$C$ 为通道数，$H$ 为每通道的特征数，$R$ 为下投影维度，$D=C\times H$。$\odot$ 表示逐元素乘法，$@$ 表示矩阵乘法，$\sigma$ 表示Sigmoid函数。
 
 对应的前向计算为：
 
@@ -71,7 +71,7 @@ $$
 接口接收前向保存的 `invRms`。完整输入梯度计入 $\frac{\partial r}{\partial x_{b,s,c,j}}=-r^3x_{b,s,c,j}/H$。
 求和只沿同一 $(b,s,c)$ 的 $H$ 个特征进行。
 
-`wGate` 缺省时不包含注入分支及其梯度；`gamma` 缺省时归一化缩放系数为 1，不输出 `dgamma`。`invRms`、`inject`、`downPreAct`、`up` 必须来自同一次前向计算，并与本次传入的输入、权重对应。
+`wGate` 缺省时不包含注入分支及其梯度；`gamma` 缺省时归一化缩放系数为1，不输出 `dgamma`。`invRms`、`inject`、`downPreAct`、`up` 必须来自同一次前向计算，并与本次传入的输入、权重对应。
 
 ## 函数原型
 
@@ -93,26 +93,26 @@ aclnnStatus aclnnTextGatedResidualGrad(void* workspace, uint64_t workspaceSize, 
 
 - **参数说明**
 
-| 参数名 | 输入/输出 | 描述 | 使用说明 | 数据类型 | 数据格式 | shape | 非连续 Tensor |
+| 参数名 | 输入/输出 | 描述 | 使用说明 | 数据类型 | 数据格式 | shape | 非连续Tensor |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :---: |
-| gradMixed（const aclTensor*） | 输入 | 混合输出 mixed 的上游梯度。 | 与 x 数据类型一致。 | FLOAT16、BFLOAT16 | ND | [B,S,H] | √ |
+| gradMixed（const aclTensor*） | 输入 | 混合输出mixed的上游梯度。 | 与x数据类型一致。 | FLOAT16、BFLOAT16 | ND | [B,S,H] | √ |
 | x（const aclTensor*） | 输入 | 前向输入。 | D=C*H。 | FLOAT16、BFLOAT16 | ND | [B,S,D] | √ |
-| wDown（const aclTensor*） | 输入 | 下投影权重。 | 与 x 数据类型一致。 | FLOAT16、BFLOAT16 | ND | [R,D] | √ |
-| wUp（const aclTensor*） | 输入 | 上投影权重。 | 与 x 数据类型一致。 | FLOAT16、BFLOAT16 | ND | [D,R] | √ |
-| invRms（const aclTensor*） | 输入 | 前向保存的各通道均方根倒数。 | 对应前向的归一化结果，包含前向 epsilon 的作用。 | FLOAT32 | ND | [B,S,C] | √ |
-| downPreAct（const aclTensor*） | 输入 | 前向保存的下投影结果 xNorm@wDownᵀ。 | 保存未除以 C、未经过 SiLU 的结果；与 x 数据类型一致。 | FLOAT16、BFLOAT16 | ND | [B,S,R] | √ |
-| up（const aclTensor*） | 输入 | 前向保存的上投影结果 act@wUpᵀ。 | 保存 Sigmoid 之前的值；与 x 数据类型一致。 | FLOAT16、BFLOAT16 | ND | [B,S,D] | √ |
-| gradInject（const aclTensor*） | 可选输入 | 注入输出 inject 的上游梯度。 | 与 x 数据类型一致；与 wGate、inject、dwGate 同时提供或同时缺省。 | FLOAT16、BFLOAT16 | ND | [B,S,C] | √ |
-| wGate（const aclTensor*） | 可选输入 | 注入分支权重。 | 与 x 数据类型一致；与 gradInject、inject、dwGate 同时提供或同时缺省。 | FLOAT16、BFLOAT16 | ND | [C,D] | √ |
-| gamma（const aclTensor*） | 可选输入 | 归一化缩放权重，实际缩放系数为 1+gamma。 | 传入原始 gamma；与 dgamma 同时提供或同时缺省。 | FLOAT32 | ND | [D] | √ |
-| inject（const aclTensor*） | 可选输入 | 前向保存的注入输出 2*sigmoid((xNorm@wGateᵀ)/C)。 | 与 x 数据类型一致；与 wGate、gradInject、dwGate 同时提供或同时缺省。 | FLOAT16、BFLOAT16 | ND | [B,S,C] | √ |
-| channels（int64_t） | 输入 | 通道数 C。 | C 为正整数，C ≤ 20。 | INT64 | - | 标量 | - |
-| dx（aclTensor*） | 输出 | x 的梯度。 | shape、数据类型与 x 一致。 | 同 x | ND | [B,S,D] | √ |
-| dwDown（aclTensor*） | 输出 | wDown 的梯度。 | shape 和数据类型与 wDown 一致。 | FLOAT16、BFLOAT16 | ND | [R,D] | √ |
-| dwUp（aclTensor*） | 输出 | wUp 的梯度。 | shape 和数据类型与 wUp 一致。 | FLOAT16、BFLOAT16 | ND | [D,R] | √ |
-| dwGate（aclTensor*） | 可选输出 | wGate 的梯度。 | shape 和数据类型与 wGate 一致；与 wGate、gradInject、inject 同时提供或同时缺省。 | FLOAT16、BFLOAT16 | ND | [C,D] | √ |
-| dgamma（aclTensor*） | 可选输出 | gamma 的梯度。 | shape 与 gamma 一致；与 gamma 同时提供或同时缺省。 | FLOAT32 | ND | [D] | √ |
-| workspaceSize（uint64_t*） | 输出 | 所需工作空间的字节数。 | 不能为空指针；按返回值申请 Device 内存。 | - | - | - | - |
+| wDown（const aclTensor*） | 输入 | 下投影权重。 | 与x数据类型一致。 | FLOAT16、BFLOAT16 | ND | [R,D] | √ |
+| wUp（const aclTensor*） | 输入 | 上投影权重。 | 与x数据类型一致。 | FLOAT16、BFLOAT16 | ND | [D,R] | √ |
+| invRms（const aclTensor*） | 输入 | 前向保存的各通道均方根倒数。 | 对应前向的归一化结果，包含前向epsilon的作用。 | FLOAT32 | ND | [B,S,C] | √ |
+| downPreAct（const aclTensor*） | 输入 | 前向保存的下投影结果xNorm@wDownᵀ。 | 保存未除以C、未经过SiLU的结果；与x数据类型一致。 | FLOAT16、BFLOAT16 | ND | [B,S,R] | √ |
+| up（const aclTensor*） | 输入 | 前向保存的上投影结果act@wUpᵀ。 | 保存Sigmoid之前的值；与x数据类型一致。 | FLOAT16、BFLOAT16 | ND | [B,S,D] | √ |
+| gradInject（const aclTensor*） | 可选输入 | 注入输出inject的上游梯度。 | 与x数据类型一致；与wGate、inject、dwGate同时提供或同时缺省。 | FLOAT16、BFLOAT16 | ND | [B,S,C] | √ |
+| wGate（const aclTensor*） | 可选输入 | 注入分支权重。 | 与x数据类型一致；与gradInject、inject、dwGate同时提供或同时缺省。 | FLOAT16、BFLOAT16 | ND | [C,D] | √ |
+| gamma（const aclTensor*） | 可选输入 | 归一化缩放权重，实际缩放系数为1+gamma。 | 传入原始gamma；与dgamma同时提供或同时缺省。 | FLOAT32 | ND | [D] | √ |
+| inject（const aclTensor*） | 可选输入 | 前向保存的注入输出2*sigmoid((xNorm@wGateᵀ)/C)。 | 与x数据类型一致；与wGate、gradInject、dwGate同时提供或同时缺省。 | FLOAT16、BFLOAT16 | ND | [B,S,C] | √ |
+| channels（int64_t） | 输入 | 通道数C。 | C为正整数，C ≤ 20。 | INT64 | - | 标量 | - |
+| dx（aclTensor*） | 输出 | x的梯度。 | shape、数据类型与x一致。 | 同x | ND | [B,S,D] | √ |
+| dwDown（aclTensor*） | 输出 | wDown的梯度。 | shape和数据类型与wDown一致。 | FLOAT16、BFLOAT16 | ND | [R,D] | √ |
+| dwUp（aclTensor*） | 输出 | wUp的梯度。 | shape和数据类型与wUp一致。 | FLOAT16、BFLOAT16 | ND | [D,R] | √ |
+| dwGate（aclTensor*） | 可选输出 | wGate的梯度。 | shape和数据类型与wGate一致；与wGate、gradInject、inject同时提供或同时缺省。 | FLOAT16、BFLOAT16 | ND | [C,D] | √ |
+| dgamma（aclTensor*） | 可选输出 | gamma的梯度。 | shape与gamma一致；与gamma同时提供或同时缺省。 | FLOAT32 | ND | [D] | √ |
+| workspaceSize（uint64_t*） | 输出 | 所需工作空间的字节数。 | 不能为空指针；按返回值申请Device内存。 | - | - | - | - |
 | executor（aclOpExecutor**） | 输出 | 本次调用的执行器。 | 不能为空指针；用于第二段接口。 | - | - | - | - |
 
 - **返回值**
@@ -122,10 +122,10 @@ aclnnStatus aclnnTextGatedResidualGrad(void* workspace, uint64_t workspaceSize, 
 | 返回值 | 错误码 | 描述 |
 | :--- | ---: | :--- |
 | ACLNN_SUCCESS | 0 | 参数校验及执行准备成功。 |
-| ACLNN_ERR_PARAM_NULLPTR | 161001 | 必选 Tensor、workspaceSize 或 executor 为空指针，或可选参数未按要求成组提供。 |
-| ACLNN_ERR_PARAM_INVALID | 161002 | Tensor 的数据类型、维度或 shape 不符合参数表；channels 不在 [1,20] 范围内或不能整除 D；R 不在 [1,640] 范围内；B、S 为负数或 B*S 超出 INT64 表示范围。 |
+| ACLNN_ERR_PARAM_NULLPTR | 161001 | 必选Tensor、workspaceSize或executor为空指针，或可选参数未按要求成组提供。 |
+| ACLNN_ERR_PARAM_INVALID | 161002 | Tensor的数据类型、维度或shape不符合参数表；channels不在 [1,20] 范围内或不能整除D；R不在 [1,640] 范围内；B、S为负数或B*S超出INT64表示范围。 |
 | ACLNN_ERR_INNER_CREATE_EXECUTOR | 561101 | 执行器创建失败。 |
-| ACLNN_ERR_INNER_NULLPTR | 561103 | 请求的形状组合不满足规格约束，或计算所需 Tensor 创建失败。 |
+| ACLNN_ERR_INNER_NULLPTR | 561103 | 请求的形状组合不满足规格约束，或计算所需Tensor创建失败。 |
 
 ## aclnnTextGatedResidualGrad
 
@@ -133,10 +133,10 @@ aclnnStatus aclnnTextGatedResidualGrad(void* workspace, uint64_t workspaceSize, 
 
 | 参数名 | 输入/输出 | 描述 |
 | :--- | :--- | :--- |
-| workspace（void*） | 输入 | Device 侧工作空间地址；workspaceSize 为 0 时可传入 nullptr。 |
+| workspace（void*） | 输入 | Device侧工作空间地址；workspaceSize为0时可传入nullptr。 |
 | workspaceSize（uint64_t） | 输入 | 第一段接口返回的工作空间字节数。 |
 | executor（aclOpExecutor*） | 输入 | 第一段接口返回的执行器。 |
-| stream（aclrtStream） | 输入 | 执行计算的 Stream。 |
+| stream（aclrtStream） | 输入 | 执行计算的Stream。 |
 
 - **返回值**
 
@@ -151,7 +151,7 @@ aclnnStatus aclnnTextGatedResidualGrad(void* workspace, uint64_t workspaceSize, 
 
 ## 约束说明
 
-- `C`、`H`、`R` 为正整数；`H`、`R` 均须为 16 的整数倍。
+- `C`、`H`、`R` 为正整数；`H`、`R` 均须为16的整数倍。
 
 通道数须满足 `C ≤ 20`。
 
@@ -194,14 +194,14 @@ $$
 
 `R` 须同时满足上述关系式和 `R ≤ 640`。
 
-其中，$\lceil\cdot\rceil$ 表示向上取整，$\lfloor\cdot\rfloor$ 表示向下取整。上述关系适用于 FLOAT16、BFLOAT16，以及所有合法的可选参数组合。
+其中，$\lceil\cdot\rceil$ 表示向上取整，$\lfloor\cdot\rfloor$ 表示向下取整。上述关系适用于FLOAT16、BFLOAT16，以及所有合法的可选参数组合。
 
 例如，`C=4、H=2560、R=320` 适用于上述三类产品。其他 `C/H/R` 组合须满足上述约束。调用时仍需通过第一段接口 `aclnnTextGatedResidualGradGetWorkspaceSize` 完成参数校验，并按返回的 `workspaceSize` 申请内存。
 
-- 所有 FLOAT16/BFLOAT16 输入以及 `dx`、`dwDown`、`dwUp`、`dwGate` 的数据类型必须一致；各权重梯度与对应权重的数据类型相同。`invRms`、`gamma` 和 `dgamma` 为 FLOAT32。
-- 支持非连续输入 Tensor。输入输出的 shape 必须符合参数表，同名维度的大小必须一致。
+- 所有FLOAT16/BFLOAT16输入以及 `dx`、`dwDown`、`dwUp`、`dwGate` 的数据类型必须一致；各权重梯度与对应权重的数据类型相同。`invRms`、`gamma` 和 `dgamma` 为FLOAT32。
+- 支持非连续输入Tensor。输入输出的shape必须符合参数表，同名维度的大小必须一致。
 - 支持 `B=0` 或 `S=0`：`dx` 为空，已提供的非空权重梯度和 `dgamma` 全部置零，其余参数仍须满足上述约束。
-- 输出梯度覆盖写入，调用前无需初始化，也不会累加到输出 Tensor 的原有数据中。
+- 输出梯度覆盖写入，调用前无需初始化，也不会累加到输出Tensor的原有数据中。
 - 默认执行确定性计算。
 
 可选参数的使用方式如下：
@@ -209,15 +209,15 @@ $$
 | 功能 | 提供时 | 缺省时 |
 | :--- | :--- | :--- |
 | 注入分支 | `wGate`、`gradInject`、`inject`、`dwGate` 四者必须同时提供 | 四者必须全部传入 `nullptr` |
-| 归一化缩放 | `gamma`、`dgamma` 必须同时提供 | 两者必须全部传入 `nullptr`，缩放系数取 1 |
+| 归一化缩放 | `gamma`、`dgamma` 必须同时提供 | 两者必须全部传入 `nullptr`，缩放系数取1 |
 
-两组可选参数相互独立。`nullptr` 表示省略该功能，不能用 shape 为 `[0]` 的占位 Tensor 代替。
+两组可选参数相互独立。`nullptr` 表示省略该功能，不能用shape为 `[0]` 的占位Tensor代替。
 
 ## 调用示例
 
-以下示例使用 BFLOAT16，`B=1、S=2、C=4、H=16、R=16`，同时计算注入分支和 gamma 梯度。
-输入 `x`、全部权重及 `gamma` 为 0，前向取 `epsilon=1e-6`，因此 `invRms=1000`、`downPreAct=0`、`up=0`、`inject=1`；两个上游梯度均为 1。
-预期 `dx` 的所有元素为 125，`dwDown`、`dwUp`、`dwGate`、`dgamma` 的所有元素为 0。
+以下示例使用BFLOAT16，`B=1、S=2、C=4、H=16、R=16`，同时计算注入分支和gamma梯度。
+输入 `x`、全部权重及 `gamma` 为0，前向取 `epsilon=1e-6`，因此 `invRms=1000`、`downPreAct=0`、`up=0`、`inject=1`；两个上游梯度均为1。
+预期 `dx` 的所有元素为125，`dwDown`、`dwUp`、`dwGate`、`dgamma` 的所有元素为0。
 
 编译与运行方式参见[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。请根据安装方式设置本算子的头文件和库搜索路径。
 

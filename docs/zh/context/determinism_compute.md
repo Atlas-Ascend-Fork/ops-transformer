@@ -18,7 +18,7 @@
 
 - **调用aclnn API**
 
-  该场景下，通过[《Runtime运行时API》](https://hiascend.com/document/redirect/CannCommunityRuntimeApi)中“运行时配置>aclrtSetSysParamOpt”接口（进程级）配置开启确定性计算。具体通过设置`ACL_OPT_DETERMINISTIC=1`开启确定性计算。
+  该场景下，通过《[Runtime运行时API](https://hiascend.com/document/redirect/CannCommunityRuntimeApi)》中“运行时配置>aclrtSetSysParamOpt”接口（进程级）配置开启确定性计算。具体通过设置`ACL_OPT_DETERMINISTIC=1`开启确定性计算。
 
 - **调用PyTorch API**
 

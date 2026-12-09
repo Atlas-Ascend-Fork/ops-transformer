@@ -354,6 +354,7 @@ aclnnStatus aclnnFFNToAttention(
 
     ./FFNtoAttentionDemo
     ```
+
 - 示例代码如下，仅供参考
 - 16个rank组成一个HCCL通信域（`WORLD_SIZE=16`）。rank 0～7是Attention Worker（`ATTN_NUM=8`），rank 8～15是FFN Worker。各rank调用两段式接口，将FFN计算得到的token写入目标Attention Worker的通信窗口。
 
