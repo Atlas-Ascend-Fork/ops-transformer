@@ -184,10 +184,10 @@ static ge::graphStatus CheckActivationParams(const gert::TilingContext* context,
                                               "one of 'swiglu', 'swiglustep', 'swigluoai', 'situglu' or 'gelu'"),
                     return ge::GRAPH_FAILED);
 
-    // URMA Layered 支持 swiglu、situglu 和逐元素 GELU。
-    OP_TILING_CHECK(IsLayeredTopology(topoType) && !isSwiGlu && !isSituGlu && !isGelu,
+    // Layered 拓扑（URMA/UBX/UBoE）共用同一执行模板，激活实现无拓扑差异。
+    OP_TILING_CHECK(IsLayeredTopology(topoType) && !isSwiGlu && !isSwiGluStep && !isSituGlu && !isGelu,
                     OP_LOGE_FOR_INVALID_VALUE(nodeName, "activation", activationPtr,
-                                              "'swiglu', 'situglu' or 'gelu' for URMA topology"),
+                                              "'swiglu', 'swiglustep', 'situglu' or 'gelu' for the Layered topology"),
                     return ge::GRAPH_FAILED);
 
     if (isSwiGlu || isSwiGluStep) {

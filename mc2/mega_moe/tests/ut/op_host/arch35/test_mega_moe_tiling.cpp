@@ -985,6 +985,10 @@ static void RunUrmaTilingCase(int64_t xBs, int64_t topkIdsBs, int64_t topkWeight
         EXPECT_GE(workspace.urma.serverCombine.tokenBitmaps.offsetBytes, 0);
         EXPECT_GT(workspace.reset.serverCombine.sizeBytes, 0);
     }
+    if (activation == "swiglustep") {
+        EXPECT_EQ(tilingData.actMode, static_cast<uint8_t>(MegaMoeImpl::MegaMoeActMode::SWIGLU_STEP));
+        return;
+    }
     if (activation != "situglu") {
         return;
     }
@@ -1107,6 +1111,17 @@ TEST_F(MegaMoeArch35TilingTest, UbxSupportsGeluServerCombineDedup)
     RunUrmaTilingCase(17, 17, 17, 33, 0, 2048, "gelu", {std::numeric_limits<float>::max()}, ge::GRAPH_SUCCESS, 2, 0, 2);
 }
 
+TEST_F(MegaMoeArch35TilingTest, UbxSupportsSwiGluStep)
+{
+    RunUrmaTilingCase(17, 17, 17, 33, 0, 2048, "swiglustep", {}, ge::GRAPH_SUCCESS, 0, 0,
+                      MegaMoeImpl::TOPO_TYPE_URMA_ROCE);
+}
+
+TEST_F(MegaMoeArch35TilingTest, UboeSupportsSwiGluStep)
+{
+    RunUrmaTilingCase(17, 17, 17, 33, 0, 2048, "swiglustep", {}, ge::GRAPH_SUCCESS, 0, 0, MegaMoeImpl::TOPO_TYPE_UBOE);
+}
+
 static void RunUrmaVariableBsInputShapeCase(int64_t xBs, int64_t topkIdsBs, int64_t topkWeightsBs,
                                             int64_t numMaxTokensPerRank, int64_t maxRecvTokenNum,
                                             ge::graphStatus expectedStatus)
@@ -1122,9 +1137,11 @@ static void RunUrmaVariableBsCase(int64_t bs, int64_t numMaxTokensPerRank, int64
 }
 
 static void RunUrmaActivationCase(int64_t hiddenDim, const std::string& activation,
-                                  const std::vector<float>& activationParams, ge::graphStatus expectedStatus)
+                                  const std::vector<float>& activationParams, ge::graphStatus expectedStatus,
+                                  int64_t topoType = 1, MegaMoeTilingData* result = nullptr)
 {
-    RunUrmaTilingCase(128, 128, 128, 256, 0, hiddenDim, activation, activationParams, expectedStatus);
+    RunUrmaTilingCase(128, 128, 128, 256, 0, hiddenDim, activation, activationParams, expectedStatus, 0, 0, topoType,
+                      4096, result);
 }
 
 TEST_F(MegaMoeArch35TilingTest, H4096_BS128_NumMaxTokens256_FP8E4M3FN_URMA_2Servers)
@@ -1179,7 +1196,9 @@ TEST_F(MegaMoeArch35TilingTest, H4096_BS128_N8448_SwiGlu_URMA_2Servers)
 
 TEST_F(MegaMoeArch35TilingTest, H4096_BS128_N2048_SwiGluStep_URMA_2Servers)
 {
-    RunUrmaActivationCase(2048, "swiglustep", {}, ge::GRAPH_FAILED);
+    MegaMoeTilingData result{};
+    RunUrmaActivationCase(2048, "swiglustep", {}, ge::GRAPH_SUCCESS, MegaMoeImpl::TOPO_TYPE_URMA, &result);
+    EXPECT_EQ(result.actMode, static_cast<uint8_t>(MegaMoeImpl::MegaMoeActMode::SWIGLU_STEP));
 }
 
 TEST_F(MegaMoeArch35TilingTest, H4096_BS128_N2048_SITU_MissingBeta_URMA_2Servers)
