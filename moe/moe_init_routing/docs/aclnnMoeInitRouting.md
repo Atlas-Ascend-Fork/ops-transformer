@@ -123,7 +123,7 @@ aclnnStatus aclnnMoeInitRouting(
     <tr>
       <td>activeNum</td>
       <td>输入</td>
-      <td>表示总的最大处理row数且大于等于0，expandedXOut只有这么多行是有效的。</td>
+      <td>表示参与路由的有效源行数上限且大于等于0（与NUM_ROWS取小），expandedXOut的有效行数为min(NUM_ROWS, activeNum) * K。</td>
       <td>-</td>
       <td>INT64</td>
       <td>-</td>
@@ -138,7 +138,7 @@ aclnnStatus aclnnMoeInitRouting(
       <td>与x一致</td>
       <td>ND</td>
       <td>shape为(min(NUM_ROWS, activeNum) * K, H)</td>
-      <td>-</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>expandedRowIdxOut</td>
@@ -148,7 +148,7 @@ aclnnStatus aclnnMoeInitRouting(
       <td>INT32</td>
       <td>ND</td>
       <td>shape为(NUM_ROWS*K, )</td>
-      <td>-</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>expandedExpertIdxOut</td>
@@ -158,7 +158,7 @@ aclnnStatus aclnnMoeInitRouting(
       <td>INT32</td>
       <td>ND</td>
       <td>shape为(NUM_ROWS*K, )</td>
-      <td>-</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>workspaceSize</td>
@@ -283,6 +283,9 @@ aclnnStatus aclnnMoeInitRouting(
 - 确定性计算：
   - aclnnMoeInitRouting默认确定性实现。
 - expertIdx内的元素的值需要大于-2\*\*24，不超过2\*\*24，否则可能会存在精度问题。
+<!-- npu="950" id7 -->
+- 输入`rowIdx`的元素限制：<term>Ascend 950PR&950DT系列产品</term>，元素个数须满足`NUM_ROWS * K ≤ 2147483647`。
+<!-- end id7 -->
 
 ## 调用示例
 

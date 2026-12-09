@@ -179,22 +179,24 @@ class AclnnMoeInitRoutingV2TestSpec:
         expert_tokens_count_or_cumsum = None
         expert_tokens_before_capacity = None
 
-        expert_idx_hist_np, _ = numpy.histogram(
-            sorted_expert_idx_np,
-            bins=expertNumOptional,
-            range=(0, expertNumOptional - 1),
-        )
-        expert_idx_hist = torch.from_numpy(expert_idx_hist_np.astype(numpy.int32))
-        expert_token_idx = torch.from_numpy(
-            numpy.cumsum(expert_idx_hist_np).astype(numpy.int32)
-        )
-
-        if dropPadModeOptional == 1 and expertTokensBeforeCapacityFlagOptional:
-            expert_tokens_before_capacity = expert_idx_hist
-        if dropPadModeOptional == 0 and expertTokensCountOrCumsumFlagOptional == 1:
-            expert_tokens_count_or_cumsum = expert_token_idx
-        elif dropPadModeOptional == 0 and expertTokensCountOrCumsumFlagOptional == 2:
-            expert_tokens_count_or_cumsum = expert_idx_hist
+        needs_histogram = (
+            dropPadModeOptional == 0 and expertTokensCountOrCumsumFlagOptional in (1, 2)
+        ) or (dropPadModeOptional == 1 and expertTokensBeforeCapacityFlagOptional)
+        if needs_histogram:
+            expert_idx_hist_np, _ = numpy.histogram(
+                sorted_expert_idx_np,
+                bins=expertNumOptional,
+                range=(0, expertNumOptional - 1),
+            )
+            expert_idx_hist = torch.from_numpy(expert_idx_hist_np.astype(numpy.int32))
+            if dropPadModeOptional == 1:
+                expert_tokens_before_capacity = expert_idx_hist
+            elif expertTokensCountOrCumsumFlagOptional == 1:
+                expert_tokens_count_or_cumsum = torch.from_numpy(
+                    numpy.cumsum(expert_idx_hist_np).astype(numpy.int32)
+                )
+            else:
+                expert_tokens_count_or_cumsum = expert_idx_hist
 
         if dropPadModeOptional == 0:
             expanded_row_idx = torch.zeros_like(sorted_row_idx, dtype=torch.int32)
@@ -224,7 +226,10 @@ class AclnnMoeInitRoutingV2TestSpec:
                         offset = 0
                         last_expert_id = current_expert
                     index = current_expert * expertCapacityOptional + offset
-                    if index < sort_row_tmp.shape[0]:
+                    if (
+                        offset < expertCapacityOptional
+                        and index < sort_row_tmp.shape[0]
+                    ):
                         sort_row_tmp[index] = val
                         offset += 1
 
@@ -261,8 +266,12 @@ class AclnnMoeInitRoutingV2TestSpec:
             expert_num = args[2]
         if not expert_num or expert_num <= 0:
             expert_num = 100
+        # 用 numpy 随机流生成：TTK 的 --seed 只按用例级播种 numpy/python RNG，
+        # 不控制 torch 全局生成器（原 torch.randint 导致同 CSV 同 seed 不可复现）；
+        # 与 Kernel 入口 customize_inputs 一致。numpy 默认 int64 生成，
+        # copy_ 按输入声明 dtype 落盘，int32/int64 expertIdx 均正确
         expertIdx.copy_(
-            torch.randint(0, expert_num, expertIdx.shape, dtype=torch.int32)
+            torch.from_numpy(numpy.random.randint(0, expert_num, size=expertIdx.shape))
         )
 
 
@@ -297,16 +306,21 @@ class MoeInitRoutingV2TestSpec:
 
         expert_tokens_count_or_cumsum = None
         expert_tokens_before_capacity = None
-        expert_idx_hist, bins = numpy.histogram(
-            sorted_expert_idx, bins=expert_num, range=(0, expert_num - 1)
-        )
-        expert_token_idx = numpy.cumsum(expert_idx_hist)
-        if drop_pad_mode == 1 and expert_tokens_before_capacity_flag:
-            expert_tokens_before_capacity = expert_idx_hist.astype("int32")
-        if drop_pad_mode == 0 and expert_tokens_count_or_cumsum_flag == 1:
-            expert_tokens_count_or_cumsum = expert_token_idx.astype("int32")
-        elif drop_pad_mode == 0 and expert_tokens_count_or_cumsum_flag == 2:
-            expert_tokens_count_or_cumsum = expert_idx_hist.astype("int32")
+        needs_histogram = (
+            drop_pad_mode == 0 and expert_tokens_count_or_cumsum_flag in (1, 2)
+        ) or (drop_pad_mode == 1 and expert_tokens_before_capacity_flag)
+        if needs_histogram:
+            expert_idx_hist, _ = numpy.histogram(
+                sorted_expert_idx, bins=expert_num, range=(0, expert_num - 1)
+            )
+            if drop_pad_mode == 1:
+                expert_tokens_before_capacity = expert_idx_hist.astype("int32")
+            elif expert_tokens_count_or_cumsum_flag == 1:
+                expert_tokens_count_or_cumsum = numpy.cumsum(expert_idx_hist).astype(
+                    "int32"
+                )
+            else:
+                expert_tokens_count_or_cumsum = expert_idx_hist.astype("int32")
 
         if drop_pad_mode == 0:
             expanded_row_idx = numpy.zeros(sorted_row_idx.shape, dtype=numpy.int32)
@@ -355,8 +369,11 @@ class MoeInitRoutingV2TestSpec:
 
     @staticmethod
     def customize_inputs(x, expert_idx, **kwargs):
-        expert_num = kwargs.get("expert_num", 100)
+        expert_num = kwargs.get("expert_num", 0)
+        # With no expert-count bound, keep the runner's original input values.
+        if expert_num == 0:
+            return (x, expert_idx)
         expert_idx = numpy.random.randint(
-            0, expert_num, size=expert_idx.size, dtype=numpy.int32
+            0, expert_num, size=expert_idx.size, dtype=expert_idx.dtype
         ).reshape(expert_idx.shape)
         return (x, expert_idx)

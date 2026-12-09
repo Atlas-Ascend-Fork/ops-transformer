@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <cstdint>
 #include <iostream>
 #include <gtest/gtest.h>
 #include "../../../op_host/moe_init_routing_tiling.h"
@@ -249,7 +250,7 @@ TEST_F(MoeInitRoutingTiling, moe_init_routing_tiling_07)
     int64_t expectTilingKey = 2; // tilngkey
     string expectTilingData =
         "64 40 5 3000 16 7520 1 7520 7520 7200 1 7200 7200 8096 4 1024 64 0 1875 0 0 0 1875 1875 1875 0 0 0 1875 1875 "
-        "0 0 64 120000 40 47 47 47 40 40 40 39 47 47 40 40 5 1 "; // tilingData
+        "0 0 64 120000 40 47 47 47 40 40 40 39 47 39 40 40 5 1 "; // tilingData
     std::vector<size_t> expectWorkspaces = {20141312};            // workspace
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
@@ -311,7 +312,7 @@ TEST_F(MoeInitRoutingTiling, moe_init_routing_tiling_09)
     int64_t expectTilingKey = 2; // tilngkey
     string expectTilingData =
         "64 39 500 3000 16 7328 1 7328 7328 7080 1 7104 7080 8096 4 1024 64 0 1829 0 0 0 1829 1829 1773 0 0 0 1773 "
-        "1773 0 0 64 117000 39 47 47 47 39 39 39 39 47 47 39 39 500 1 "; // tilingData
+        "1773 0 0 64 117000 39 47 47 47 39 39 39 39 47 39 39 39 500 1 "; // tilingData
     std::vector<size_t> expectWorkspaces = {20057312};                   // workspace
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
@@ -532,6 +533,35 @@ TEST_F(MoeInitRoutingTiling, moe_init_routing_tiling_17)
     gert::TilingContextPara tilingContextPara("MoeInitRouting", // op_name
                                               {
                                                   // input info
+                                                  {{{4, 2}, {4, 2}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{4, 2}, {4, 2}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{4, 2}, {4, 2}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              // output info
+                                              {
+                                                  {{{8, 2}, {8, 2}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8}, {8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8}, {8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              // attr
+                                              {
+                                                  {{"active_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(6)}},
+                                              },
+                                              &compileInfo);
+    int64_t expectTilingKey = 0; // tilngkey
+    string expectTilingData = "64 4 2 2 1 8 1 8 8 8 1 8 8 8096 0 1024 8 0 1 0 0 0 1 1 1 0 0 0 1 1 0 0 4 8 1 2 2 2 1 1 "
+                              "1 2 2 2 1 1 2 0 ";      // tilingData
+    std::vector<size_t> expectWorkspaces = {16781536}; // workspace
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
+}
+
+// x 仅支持 BF16/FP16/FP32，INT32 应被 tiling 拒绝
+TEST_F(MoeInitRoutingTiling, moe_init_routing_tiling_17_rejects_int32_x)
+{
+    optiling::MoeInitRoutingCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("MoeInitRouting", // op_name
+                                              {
+                                                  // input info
                                                   {{{4, 2}, {4, 2}}, ge::DT_INT32, ge::FORMAT_ND},
                                                   {{{4, 2}, {4, 2}}, ge::DT_INT32, ge::FORMAT_ND},
                                                   {{{4, 2}, {4, 2}}, ge::DT_INT32, ge::FORMAT_ND},
@@ -545,15 +575,9 @@ TEST_F(MoeInitRoutingTiling, moe_init_routing_tiling_17)
                                               // attr
                                               {
                                                   {{"active_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(6)}},
-
                                               },
-
                                               &compileInfo);
-    int64_t expectTilingKey = 0; // tilngkey
-    string expectTilingData = "64 4 2 2 1 8 1 8 8 8 1 8 8 8096 0 1024 8 0 1 0 0 0 1 1 1 0 0 0 1 1 0 0 4 8 1 2 2 2 1 1 "
-                              "1 2 2 2 1 1 2 0 ";      // tilingData
-    std::vector<size_t> expectWorkspaces = {16781536}; // workspace
-    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0, "", {});
 }
 
 TEST_F(MoeInitRoutingTiling, moe_init_routing_tiling_18)
@@ -891,3 +915,36 @@ INSTANTIATE_TEST_SUITE_P(OutputBuffers, MoeInitRoutingTilingOutputBuffers,
                          testing::Values(TilingOutputBufferCase::Valid, TilingOutputBufferCase::NullWorkspace,
                                          TilingOutputBufferCase::EmptyWorkspace,
                                          TilingOutputBufferCase::NullTilingData));
+
+// 950（regBase）下 NUM_ROWS * K 超过 INT32 上限时索引输出无法表达，tiling 拒绝；该约束仅针对 950
+static void CheckNkOverInt32(const std::string& socVersion, ge::graphStatus expectedStatus)
+{
+    optiling::MoeInitRoutingCompileInfo compileInfo = {};
+    const int64_t numRows = 2147483648LL; // INT32_MAX + 1，k = 1 时 NUM_ROWS * K 恰好越界
+    gert::TilingContextPara tilingContextPara("MoeInitRouting",
+                                              {
+                                                  {{{numRows, 5}, {numRows, 5}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{numRows, 1}, {numRows, 1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{numRows, 1}, {numRows, 1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{6, 5}, {6, 5}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{numRows}, {numRows}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{numRows}, {numRows}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{"active_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(6)}},
+                                              },
+                                              &compileInfo, socVersion);
+    ExecuteTestCase(tilingContextPara, expectedStatus, UINT64_MAX, "", {}); // UINT64_MAX：跳过 tilingKey 校验
+}
+
+TEST_F(MoeInitRoutingTiling, moe_init_routing_tiling_rejects_nk_over_int32_on_regbase)
+{
+    CheckNkOverInt32("Ascend950", ge::GRAPH_FAILED);
+}
+
+TEST_F(MoeInitRoutingTiling, moe_init_routing_tiling_nk_over_int32_not_rejected_on_a2a3)
+{
+    CheckNkOverInt32("Ascend910B", ge::GRAPH_SUCCESS);
+}

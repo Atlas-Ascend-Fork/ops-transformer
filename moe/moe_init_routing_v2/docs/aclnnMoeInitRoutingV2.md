@@ -130,7 +130,7 @@ aclnnStatus aclnnMoeInitRoutingV2(
       <td>expertIdx</td>
       <td>输入</td>
       <td>为每个Token对应的k个处理专家的序号。</td>
-      <td><ul><li>支持空Tensor。</li><li>在Drop/Pad场景下或者非Drop/Pad场景下且需要输出expertTokensCountOrCumsumOut时，要求值域范围是[0, expertNum - 1]，其他场景要求大于等于0。</li></ul></td>
+      <td><ul><li>支持空Tensor。</li><li>在Drop/Pad场景下或者非Drop/Pad场景下且需要输出expertTokensCountOrCumsumOut时，要求值域范围是[0, expertNum - 1]，其他场景要求expertIdx大于等于0且小于2^24（16777216）。</li><li>排序时expertIdx以FP32参与比较，INT32和INT64均受此限制，超出该范围的不同整数会合并为同一个值，导致排序结果错误。</li></ul></td>
       <td>INT32、INT64</td>
       <td>ND</td>
       <td>1或2</td>
@@ -205,7 +205,7 @@ aclnnStatus aclnnMoeInitRoutingV2(
       <td>FLOAT16、BFLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>2或3</td>
-      <td>×</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>expandedRowIdxOut</td>
@@ -215,27 +215,27 @@ aclnnStatus aclnnMoeInitRoutingV2(
       <td>INT32</td>
       <td>ND</td>
       <td>1</td>
-      <td>×</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>expertTokensCountOrCumsumOutOptional</td>
       <td>输出</td>
       <td>输出每个专家处理的token数量的统计结果及累加值。</td>
-      <td><ul><li>支持空Tensor</li><li>通过expertTokensCountOrCumsumFlag参数控制是否输出，该值仅在非Drop/Pad场景下输出，要求是一个1D的Tensor，Shape为[expertNum]。</li></ul></td>
+      <td><ul><li>支持空Tensor</li><li>不需要该统计结果时，该参数传入nullptr，接口正常执行，不会回写该输出。</li><li>通过expertTokensCountOrCumsumFlag参数控制是否输出，该值仅在非Drop/Pad场景下输出，要求是一个1D的Tensor，Shape为[expertNum]。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>1</td>
-      <td>×</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>expertTokensBeforeCapacityOutOptional</td>
       <td>输出</td>
       <td>输出drop之前每个专家处理的token数量的统计结果。</td>
-      <td><ul><li>支持空Tensor</li><li>通过expertTokensBeforeCapacityFlag参数控制是否输出，该值仅在Drop/Pad场景下输出，要求是一个1D的Tensor，Shape为[expertNum]。</li></ul></td>
+      <td><ul><li>支持空Tensor</li><li>不需要该统计结果时，该参数传入nullptr，接口正常执行，不会回写该输出。</li><li>通过expertTokensBeforeCapacityFlag参数控制是否输出，该值仅在Drop/Pad场景下输出，要求是一个1D的Tensor，Shape为[expertNum]。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>1</td>
-      <td>×</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>workspaceSize</td>
@@ -305,7 +305,7 @@ aclnnStatus aclnnMoeInitRoutingV2(
         <td>expertTokensCountOrCumsumOut需要输出时，expertNum等于0。</td>
       </tr>
       <tr>
-        <td>x和expertIdx的shape维度不等于2，且第一维不相等。在<term>Atlas推理系列产品</term>上输入x的尾轴大小不能整除32</td>
+        <td>x和expertIdx的shape维度不等于2，且第一维不相等。</td>
       </tr>
       <tr>
         <td>activeNum、expertNum、expertCapacity的值小于0。</td>
@@ -365,6 +365,9 @@ aclnnStatus aclnnMoeInitRoutingV2(
 
 - 确定性计算：
   - aclnnMoeInitRoutingV2默认确定性实现。
+<!-- npu="950" id10 -->
+- 输入`expertIdx`的元素限制：<term>Ascend 950PR&950DT系列产品</term>，元素个数须满足`numRows * k ≤ 2147483647`；Drop/Pad场景下还须满足`expertNum * expertCapacity ≤ 2147483647`。
+<!-- end id10 -->
 
 ## 调用示例
 

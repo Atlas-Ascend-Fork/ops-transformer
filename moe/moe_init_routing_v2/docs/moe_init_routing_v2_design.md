@@ -60,19 +60,27 @@ uint64_t MoeInitRoutingV2TilingBase::GetTilingKey() const {
   if (isFullLoad) {
     return TILING_KEY_HIGH_PERFORMANCE;                // 20000
   }
-  if (dropPadMode == 0) {
+  context_->SetScheduleMode(1);
+  bool histWithRegBase = regBase && expertNum <= HIST_REGBASE_MAX_EXPERT_NUM;
+  if (dropPadMode == DROP_LESS) {
     if (totalLength <= sortLoopMaxElement) {     // 排序只用到一个核排序
-      return TILING_KEY_DROPLESS_SORT_ONE_CORE;        // 10001
+      return histWithRegBase ? TILING_KEY_DROPLESS_HIST_REGBASE_SORT_ONE_CORE   // 11001
+                             : TILING_KEY_DROPLESS_SORT_ONE_CORE;               // 10001
     } else {
-      return TILING_KEY_DROPLESS_SORT_MULTI_CORE;      // 10002
-    }
-  } else {
-    if (totalLength <= sortLoopMaxElement) {
-      return TILING_KEY_DROP_PAD_MODE_SORT_ONE_CORE;   // 10011
-    } else {
-      return TILING_KEY_DROP_PAD_MODE_SORT_MULTI_CORE; // 10012
+      return histWithRegBase ? TILING_KEY_DROPLESS_HIST_REGBASE_SORT_MULTI_CORE // 11002
+                             : TILING_KEY_DROPLESS_SORT_MULTI_CORE;              // 10002
     }
   }
+  if (dropPadMode == DROP_PAD) {
+    if (totalLength <= sortLoopMaxElement) {
+      return histWithRegBase ? TILING_KEY_DROP_PAD_MODE_HIST_REGBASE_SORT_ONE_CORE   // 11011
+                             : TILING_KEY_DROP_PAD_MODE_SORT_ONE_CORE;              // 10011
+    } else {
+      return histWithRegBase ? TILING_KEY_DROP_PAD_MODE_HIST_REGBASE_SORT_MULTI_CORE // 11012
+                             : TILING_KEY_DROP_PAD_MODE_SORT_MULTI_CORE;            // 10012
+    }
+  }
+  return tilingKey_;
 }
 ```
 
@@ -81,6 +89,9 @@ TilingKey中字段说明：
 | 十进制位 | 变量 | 说明 |
 | --- | ---- | ---- |
 | 0 | 功能/性能 | 表示功能模板或性能模板，1表示功能模板，2表示性能模板 |
-| 1~2 | 0 | 预留位 |
+| 1 | hist | 1表示走regbase直方图通路（regBase且expertNum小于等于256），0表示其他 |
+| 2 | 0 | 预留位 |
 | 3 | dropPadMode | 0表示dropless模式，1表示drop&pad模式 |
 | 4 | sort | 1表示第一步expertIdx使用单核排序，2表示多核排序 |
+
+注：regbase直方图通路是arch35等regbase架构上的直方图实现分支，本文档未展开其设计细节，以op_host/moe_init_routing_v2_tiling.cpp的实现为准。
