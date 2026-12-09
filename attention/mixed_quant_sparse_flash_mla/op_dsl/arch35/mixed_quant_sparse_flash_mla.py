@@ -4017,7 +4017,7 @@ def _validate_inputs(
     if metadata is None:
         raise ValueError(
             "Invalid input: metadata is required and is never synthesized: generate it with "
-            "mixed_quant_sparse_flash_mla_metadata with quant_mode=1 and "
+            "mixed_quant_sparse_flash_mla_metadata with a compatible quant_mode and "
             "has_ori_kv/has_cmp_kv matching the supplied KV pools, then pass "
             "the result in (two-stage call)"
         )

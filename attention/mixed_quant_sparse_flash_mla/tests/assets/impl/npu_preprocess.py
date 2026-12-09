@@ -251,7 +251,7 @@ def run_metadata(arguments, metadata):
         int(arguments["num_heads_q"]),
         int(arguments["num_heads_kv"]),
         int(arguments["head_dim"]),
-        1 if quant_mode == 4 else quant_mode,
+        quant_mode,
         cu_seqlens_q=move_to_device(arguments.get("cu_seqlens_q"), metadata, True),
         cu_seqlens_ori_kv=move_to_device(
             arguments.get("cu_seqlens_ori_kv"), metadata, True

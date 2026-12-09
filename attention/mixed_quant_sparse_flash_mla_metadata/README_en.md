@@ -123,7 +123,7 @@ English | [简体中文](./README.md)
     <tr>
       <td>quant_mode</td>
       <td>Attribute</td>
-      <td>Represents the quantization mode. 1 indicates the BF16 scale quantization layout; 2 indicates the FLOAT8_E8M0 scale quantization layout; 3 indicates the metadata for TurboQuant TQ4. The Metadata API accepts 1, 2, and 3. For platform-specific constraints, see Constraints.</td>
+      <td>Represents the quantization mode. 1 indicates an FP8 (fp8_e4m3fn) layout with BF16 scales. 2 indicates an FP8 (fp8_e4m3fn) layout with FLOAT8_E8M0 scales. 3 indicates the metadata for TurboQuant TQ4. 4 indicates a mixed FP8/FP4 layout with BF16 scales. The original KV uses fp8_e4m3fn with 32 elements per group, and the compressed KV uses fp4_e2m1 with 16 elements per group. The Metadata API accepts 1, 2, 3, and 4. For platform-specific constraints, see Constraints.</td>
       <td>INT32</td>
       <td>-</td>
     </tr>
@@ -251,10 +251,10 @@ English | [简体中文](./README.md)
 
 ## Constraints
 
-- `quant_mode` supports 1, 2, and 3. The quantization modes supported by specific products are as follows.
+- `quant_mode` supports 1, 2, 3, and 4. The quantization modes supported by specific products are as follows.
 
 <!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: When used together with the `MixedQuantSparseFlashMla` operator, only `quant_mode=1/2` is supported.
+- <term>Ascend 950PR&950DT products</term>: When used together with the `MixedQuantSparseFlashMla` operator, only `quant_mode=1/2/4` is supported.
 <!-- end id1 -->
 
 <!-- npu="A3" id2 -->
