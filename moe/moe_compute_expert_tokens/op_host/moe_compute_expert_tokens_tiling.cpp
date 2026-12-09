@@ -95,15 +95,16 @@ inline static ge::graphStatus MoeComputeExpertTokensSetTilingData(gert::TilingCo
 static bool CheckParamsShape(const gert::TilingContext* context)
 {
     auto sortedExpertShapePtr = context->GetInputShape(0);
-    OP_CHECK_IF(sortedExpertShapePtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "sorted_experts"),
+    OP_CHECK_IF(sortedExpertShapePtr == nullptr,
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context->GetNodeName(), "sorted_experts", "nullptr",
+                                                      "Input shape metadata is missing"),
                 return ge::GRAPH_FAILED);
     auto sortedExpertShape = sortedExpertShapePtr->GetStorageShape();
 
     auto outShapePtr = context->GetOutputShape(0);
     OP_CHECK_IF(outShapePtr == nullptr,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                    context->GetNodeName(), "outShapePtr",
-                    "Required outShapePtr metadata is null; context->GetOutputShape(0) must provide a valid object."),
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context->GetNodeName(), "total_rows_before_expert", "nullptr",
+                                                      "Output shape metadata is missing"),
                 return ge::GRAPH_FAILED);
     auto outShape = outShapePtr->GetStorageShape();
 
@@ -120,17 +121,16 @@ static bool CheckParamsShape(const gert::TilingContext* context)
     }
     auto numOfExpert = *(attrs->GetAttrPointer<int64_t>(0));
 
-    std::string sortedExpertDimNum = std::to_string(sortedExpertShape.GetDimNum());
     OP_CHECK_IF(
         sortedExpertShape.GetDimNum() != SHAPE_SIZE,
-        OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "sorted_experts", sortedExpertDimNum.c_str(), "1D"),
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context->GetNodeName(), "sorted_experts",
+                                              Ops::Base::ToString(sortedExpertShape).c_str(), "Shape must be 1D"),
         return false);
 
-    std::string outDimNum = std::to_string(outShape.GetDimNum());
-    OP_CHECK_IF(
-        outShape.GetDimNum() != SHAPE_SIZE,
-        OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "total_rows_before_expert", outDimNum.c_str(), "1D"),
-        return false);
+    OP_CHECK_IF(outShape.GetDimNum() != SHAPE_SIZE,
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context->GetNodeName(), "total_rows_before_expert",
+                                                      Ops::Base::ToString(outShape).c_str(), "Shape must be 1D"),
+                return false);
 
     std::string sortedExpertDtype = Ops::Base::ToString(sortedExpertType);
     OP_CHECK_IF(sortedExpertType != ge::DT_INT32 || dtypeSize != 4,
@@ -145,9 +145,9 @@ static bool CheckParamsShape(const gert::TilingContext* context)
 
     if (outShape.GetDim(0) != numOfExpert) {
         OP_LOGW(context->GetNodeName(),
-                "The length of out (%ld) must be equal to num_experts (%ld). "
-                "Continuing with a smaller out may cause out-of-bounds writes.",
-                outShape.GetDim(0), numOfExpert);
+                "Output total_rows_before_expert has shape %s. Its length must equal num_experts (%ld). "
+                "Continuing with a smaller output may cause out-of-bounds writes.",
+                Ops::Base::ToString(outShape).c_str(), numOfExpert);
     }
 
     return true;
@@ -474,10 +474,9 @@ static inline ge::graphStatus SaveTilingDataToContext(gert::TilingContext* conte
 ge::graphStatus Tiling4MoeComputeExpertTokens(gert::TilingContext* context)
 {
     OP_LOGD(context->GetNodeName(), "[MoeComputeExpertTokens] Tiling4MoeComputeExpertTokens running begin");
-    OP_CHECK_IF(!CheckParamsShape(context),
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "CheckParamsShape", "GRAPH_FAILED",
-                                                      "Tiling4MoeComputeExpertTokens check shape failed."),
-                return ge::GRAPH_FAILED);
+    if (!CheckParamsShape(context)) {
+        return ge::GRAPH_FAILED;
+    }
 
     MoeComputeExpertTokensTilingData tilingData;
     if (InitPlatformTilingData(context, tilingData) != ge::GRAPH_SUCCESS) {
