@@ -894,6 +894,8 @@ Combination relationship between layout_q, layout_kv, and SeqLens parameters:
         mask_mode=0,
         win_left=-1,
         win_right=-1,
+        max_seqlen_q=S,
+        max_seqlen_kv=S,
         layout_q="BSND",
         layout_kv="BSND",
         layout_out="BSND",
