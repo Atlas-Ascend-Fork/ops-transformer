@@ -14,10 +14,10 @@
  */
 #ifndef MATMUL_H
 #define MATMUL_H
-#include "../../../common/op_kernel/buffers_policy.h"
+#include "fia_arch38_buffers_policy.h"
 using namespace AscendC;
 
-namespace fa_base_matmul {
+namespace fia_arch38_matmul {
 
 constexpr uint32_t UNITFLAG_DISABLE = 0;
 constexpr uint32_t UNITFLAG_ENABLE = 2;
@@ -1074,5 +1074,5 @@ __aicore__ inline void LoadDataToL0B(LocalTensor<T>& bL0Tensor, const LocalTenso
         }
     }
 }
-} // namespace fa_base_matmul
+} // namespace fia_arch38_matmul
 #endif

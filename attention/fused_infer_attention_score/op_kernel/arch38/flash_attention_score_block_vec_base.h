@@ -18,6 +18,7 @@
 #include "infer_flash_attention_comm_arch38.h"
 #include "flash_attention_score_common_regbase_arch38.h"
 #include "fia_arch38_policy.h"
+#include "fia_arch38_static_buffer.h"
 #include "kernel_operator_list_tensor_intf.h"
 #include "vf/vf_mul_sel_softmaxflashv2_cast_nz_regbase_v2.h"
 #include "vf/vf_mul_sel_softmaxflashv2_cast_nz_dn_regbase_v2.h"
@@ -44,8 +45,6 @@ public:
     static constexpr uint32_t vec1ScmBlockFp8 = s1BaseSize * 16;
     static constexpr uint32_t vec1ResOffsetDn = s2BaseSize * 32 + 64;
     static constexpr uint32_t vec1Srcstride = s1BaseSize + 1; // 无subblock再分块，vec1算完整的S1基本块，+1错开bank
-    // 每个分形vec1Srcstride行、每行一个32B block
-    static constexpr uint32_t stage1OutQueSize = vec1Srcstride * s2BaseSize * sizeof(INPUT_T);
     static constexpr uint32_t dTemplateAlign64 = Align64Func((uint16_t)dVTemplateType);
     // isD64Layout 即 D64 布局；fp16 非量化下 D64 走 *_VfD64 连续 fp32 通路，D128/D256 走 *_VfF32 反交织通路
     static constexpr bool isD64Layout = (dTemplateAlign64 == (uint16_t)DTemplateType::Aligned64);
@@ -88,6 +87,11 @@ public:
     static constexpr bool useSingleBmm2Res = IsSingleBmm2Res<INPUT_T, OUTPUT_T>(useDn, isFp8, hasAtten, dVTemplateType);
     using pseShiftW8InType = typename AscendC::Conditional<isInfer, half, OUTPUT_T>::type;
     using pseShiftType = typename AscendC::Conditional<isW8In, pseShiftW8InType, INPUT_T>::type;
+    using Stage2T = std::conditional_t<isFp16NoQuant, float, T>;
+    using StaticUbLayout =
+        FiaArch38StaticUbLayout<T, Stage2T, INPUT_T, s1BaseSize, s2BaseSize, dTemplateAlign64,
+                                bmm2Write2Ub ? (useSingleBmm2Res ? 1 : 2) : 0, singleBufStage1, hasAtten>;
+    using MaskBuffer = std::conditional_t<hasAtten, LocalTensor<uint8_t>, FiaArch38EmptyResource>;
     static constexpr int64_t FP8_QUANT_KV_BLOCK_SIZE = isInfer ? 256 : 128;
     // ==================== Functions ======================
     __aicore__ inline FABlockVecBase(){};
@@ -95,30 +99,45 @@ public:
                                         CVSharedParams<isInfer, isPa>& sharedParams, int32_t aicIdx,
                                         uint8_t subBlockIdx, AttenMaskInfo& attenMaskInfo, PseInfo& pseInfo)
     {
-        tPipe = pipe;
+        if constexpr (isFd) {
+            tPipe = pipe;
+        }
         tilingData = tiling;
         GetDerived()->InitCubeVecSharedParams(sharedParams, aicIdx, subBlockIdx);
         this->GetExtremeValue(this->negativeFloatScalar, this->positiveFloatScalar);
         attenMaskInfoPtr = &attenMaskInfo;
         pseInfoPtr = &pseInfo;
     }
+
     __aicore__ inline void InitCommonGlobalBuffer(__gm__ uint8_t* pse, __gm__ uint8_t* deqScaleQ,
                                                   __gm__ uint8_t* deqScaleK, __gm__ uint8_t* deqScaleV,
                                                   __gm__ uint8_t* quantScaleP, __gm__ uint8_t* prefix,
                                                   __gm__ uint8_t* attenMask, __gm__ uint8_t*& workspace,
                                                   ConstInfo<isInfer, hasRope>& constInfo);
-    __aicore__ inline void InitLocalBuffer(TPipe* pipe, ConstInfo<isInfer, hasRope>& constInfo);
+    __aicore__ inline void InitLocalBuffer(ConstInfo<isInfer, hasRope>& constInfo);
+    __aicore__ inline void FinishStaticResources(const ConstInfo<isInfer, hasRope>& constInfo)
+    {
+        WaitFlag<HardEvent::MTE3_V>(stage1Events[0]);
+        if constexpr (!singleBufStage1) {
+            WaitFlag<HardEvent::MTE3_V>(stage1Events[1]);
+        }
+        if constexpr (hasAtten) {
+            WaitFlag<HardEvent::V_MTE2>(maskConsumed);
+        }
+        if (constInfo.isSoftmaxLseEnable) {
+            WaitFlag<HardEvent::MTE3_V>(lseEvent);
+        }
+    }
 
-    __aicore__ inline void ProcessVec1(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD>& outputBuf,
-                                       Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& bmm1ResBuf,
+    __aicore__ inline void ProcessVec1(FiaArch38PBuffer& outputBuf, FiaArch38UbResultBuffer& bmm1ResBuf,
                                        RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo);
 
-    using mm2ResPos = typename std::conditional<bmm2Write2Ub, Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>,
+    using mm2ResPos = typename std::conditional<bmm2Write2Ub, FiaArch38UbResultBuffer,
                                                 Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_FORWARD>>::type;
     __aicore__ inline void ProcessVec2(mm2ResPos& bmm2ResBuf, RunInfo<isInfer>& runInfo,
                                        ConstInfo<isInfer, hasRope>& constInfo);
 
-    TPipe* tPipe;
+    std::conditional_t<isFd, TPipe*, FiaArch38EmptyResource> tPipe;
     const FlashAttentionScoreSimplifiedTilingData* __restrict tilingData;
     GlobalTensor<OUTPUT_T> attentionOutGm;
     GlobalTensor<half> attentionOutInitGm;
@@ -138,19 +157,21 @@ public:
     vec2ResGmType vec2ResGm[3];
 
     /* =====================V侧UB变量==================== */
-    TBuf<> commonTBuf; // common的复用空间
-    TQue<QuePosition::VECOUT, 1> stage1OutQue[2];
-    TQue<QuePosition::VECIN, 1> attenMaskInQue[2];
-    TQue<QuePosition::VECIN, 1> pseInQue;
-    TBuf<> stage2OutBuf;
-    TEventID mte3ToVId[2];               // 存放MTE3_V的eventId, 2份表示可能存在pingpong
-    TEventID vToMte3Id[2];               // 存放V_MTE3的eventId, 2份表示可能存在pingpong
-    CVSyncEventIds* cvSyncPtr = nullptr; // C/V跨队列同步事件号, 由KernelBase注入
-    TBuf<> softmaxMaxBuf[3];
-    TBuf<> softmaxSumBuf[3];
-    TBuf<> softmaxExpBuf[3];
-    TBuf<> vselrIndexesBuf[4];
-    TBuf<> mm2InBuf;
+    LocalTensor<uint8_t> commonTBuf; // common的复用空间
+    LocalTensor<INPUT_T> stage1Buffers[singleBufStage1 ? 1 : 2];
+    MaskBuffer attenMaskInput;
+    std::conditional_t<hasPseOuter, TQue<QuePosition::VECIN, 1>, FiaArch38EmptyResource> pseInQue;
+    LocalTensor<Stage2T> stage2OutBuf;
+    // MTE3_V / V_MTE3 的每个事件方向各有两个 Vec2 槽位。
+    static constexpr FiaArch38FixedEventSlots<FiaArch38FixedEvents::vec2> mte3ToVId{};
+    static constexpr FiaArch38FixedEventSlots<FiaArch38FixedEvents::vec2> vToMte3Id{};
+    static constexpr FiaArch38FixedEventSlots<FiaArch38FixedEvents::stage1> stage1Events{};
+    static constexpr TEventID lseEvent = FiaArch38FixedEvents::lse;
+    static constexpr TEventID maskConsumed = FiaArch38FixedEvents::mask;
+    static constexpr TEventID maskCopyDone = FiaArch38FixedEvents::mask;
+    LocalTensor<float> softmaxMaxBuf;
+    LocalTensor<float> softmaxSumBuf;
+    LocalTensor<float> softmaxExpBuf;
     /* =================初始化后不变的信息================= */
     PseInfo* pseInfoPtr;
     AttenMaskInfo* attenMaskInfoPtr;
@@ -176,19 +197,40 @@ protected:
 
 private:
     __aicore__ inline void SoftmaxInitBuffer();
-    __aicore__ inline void ProcessVec1NdRegbaseV2(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD>& outputBuf,
-                                                  LocalTensor<T> mmRes, RunInfo<isInfer>& runInfo,
-                                                  ConstInfo<isInfer, hasRope>& constInfo);
-    __aicore__ inline void ProcessVec1DnRegbaseV2(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD>& outputBuf,
-                                                  LocalTensor<T> mmRes, RunInfo<isInfer>& runInfo,
-                                                  ConstInfo<isInfer, hasRope>& constInfo);
+    template <typename U>
+    __aicore__ inline LocalTensor<U> GetSoftmaxSumTensor(uint32_t slot)
+    {
+        auto tensor = FiaArch38TensorView<U>(softmaxSumBuf)[slot * (StaticUbLayout::sumSlotBytes / sizeof(U))];
+        tensor.SetSize(StaticUbLayout::sumSlotBytes / sizeof(U));
+        return tensor;
+    }
+
+    template <typename U>
+    __aicore__ inline LocalTensor<U> GetSoftmaxMaxTensor(uint32_t slot)
+    {
+        auto tensor = FiaArch38TensorView<U>(softmaxMaxBuf)[slot * (StaticUbLayout::maxSlotBytes / sizeof(U))];
+        tensor.SetSize(StaticUbLayout::maxSlotBytes / sizeof(U));
+        return tensor;
+    }
+
+    template <typename U>
+    __aicore__ inline LocalTensor<U> GetSoftmaxExpTensor(uint32_t slot)
+    {
+        auto tensor = FiaArch38TensorView<U>(softmaxExpBuf)[slot * (StaticUbLayout::expSlotBytes / sizeof(U))];
+        tensor.SetSize(StaticUbLayout::expSlotBytes / sizeof(U));
+        return tensor;
+    }
+
+    __aicore__ inline void ProcessVec1NdRegbaseV2(FiaArch38PBuffer& outputBuf, LocalTensor<T> mmRes,
+                                                  RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo);
+    __aicore__ inline void ProcessVec1DnRegbaseV2(FiaArch38PBuffer& outputBuf, LocalTensor<T> mmRes,
+                                                  RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo);
     __aicore__ inline void ProcessVec2OnUbRegbaseV2(LocalTensor<T> mmRes, RunInfo<isInfer>& runInfo,
                                                     ConstInfo<isInfer, hasRope>& constInfo);
     __aicore__ inline void ProcessVec2DSplit(GlobalTensor<T>& mmRes, RunInfo<isInfer>& runInfo,
                                              ConstInfo<isInfer, hasRope>& constInfo);
     __aicore__ inline void ProcessVec2NoGlobalUpdate(RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo,
-                                                     Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& bmm2ResBuf,
-                                                     int64_t vec2CalcSize);
+                                                     FiaArch38UbResultBuffer& bmm2ResBuf, int64_t vec2CalcSize);
 
     __aicore__ inline void InvalidLineProcess(RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo,
                                               LocalTensor<T>& sumUb, LocalTensor<T>& maxUb);
@@ -255,10 +297,10 @@ __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::InitCommonGlobalBuffe
 }
 
 TEMPLATES_DEF_BASE_NO_DEFAULT
-__aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::ProcessVec1(
-    Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD>& outputBuf,
-    Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& bmm1ResBuf, RunInfo<isInfer>& runInfo,
-    ConstInfo<isInfer, hasRope>& constInfo)
+__aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::ProcessVec1(FiaArch38PBuffer& outputBuf,
+                                                                       FiaArch38UbResultBuffer& bmm1ResBuf,
+                                                                       RunInfo<isInfer>& runInfo,
+                                                                       ConstInfo<isInfer, hasRope>& constInfo)
 {
     LocalTensor<T> mmRes = bmm1ResBuf.template GetTensor<T>();
     if constexpr (useDn) {
@@ -271,21 +313,23 @@ __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::ProcessVec1(
 // =================================Private Functions=================================
 TEMPLATES_DEF_BASE_NO_DEFAULT
 __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::ProcessVec1DnRegbaseV2(
-    Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD>& outputBuf, LocalTensor<T> mmRes,
-    RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo)
+    FiaArch38PBuffer& outputBuf, LocalTensor<T> mmRes, RunInfo<isInfer>& runInfo,
+    ConstInfo<isInfer, hasRope>& constInfo)
 {
     LocalTensor<INPUT_T> tmpSoftmaxResUb[2];
-    LocalTensor<float> sumUb = this->softmaxSumBuf[runInfo.multiCoreIdxMod3].template Get<float>()[0];
-    LocalTensor<T> maxUb = this->softmaxMaxBuf[runInfo.multiCoreIdxMod3].template Get<T>()[0];
+    LocalTensor<float> sumUb = this->template GetSoftmaxSumTensor<float>(runInfo.multiCoreIdxMod3)[0];
+    LocalTensor<T> maxUb = this->template GetSoftmaxMaxTensor<T>(runInfo.multiCoreIdxMod3)[0];
 
-    auto expUb = this->softmaxExpBuf[runInfo.taskIdMod3].template Get<float>()[0];
+    auto expUb = this->template GetSoftmaxExpTensor<float>(runInfo.taskIdMod3)[0];
     int64_t stage1Offset = 0;
     if constexpr (!singleBufStage1) {
         stage1Offset = runInfo.taskIdMod2;
     }
-    AscendC::LocalTensor<INPUT_T> stage1CastTensor = this->stage1OutQue[stage1Offset].template AllocTensor<INPUT_T>();
+    LocalTensor<INPUT_T> stage1CastTensor;
+    WaitFlag<HardEvent::MTE3_V>(stage1Events[stage1Offset]);
+    stage1CastTensor = stage1Buffers[stage1Offset];
 
-    WaitFlag<HardEvent::FIX_V>(cvSyncPtr->syncC1V1FixV[runInfo.taskIdMod2]);
+    WaitFlag<HardEvent::FIX_V>(CVSyncEventIds::syncC1V1FixV[runInfo.taskIdMod2]);
 
     if (unlikely(runInfo.s2LoopCount == 0)) {
         FaVectorApi::ProcessVec1VfDnRegbaseV2<T, INPUT_T, false, s2BaseSize>(
@@ -297,10 +341,10 @@ __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::ProcessVec1DnRegbaseV
             static_cast<T>(constInfo.scaleValue), negativeFloatScalar, constInfo.quantScalePValue);
     }
 
-    SetFlag<HardEvent::V_FIX>(cvSyncPtr->syncC1V1VFix[runInfo.taskIdMod2]);
+    SetFlag<HardEvent::V_FIX>(CVSyncEventIds::syncC1V1VFix[runInfo.taskIdMod2]);
 
-    this->stage1OutQue[stage1Offset].template EnQue(stage1CastTensor);
-    stage1CastTensor = this->stage1OutQue[stage1Offset].template DeQue<INPUT_T>();
+    SetFlag<HardEvent::V_MTE3>(stage1Events[stage1Offset]);
+    WaitFlag<HardEvent::V_MTE3>(stage1Events[stage1Offset]);
     //-------------------------Data copy to l1-------------------------
     LocalTensor<INPUT_T> mm2AL1Tensor = outputBuf.GetTensor<INPUT_T>();
 
@@ -325,16 +369,16 @@ __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::ProcessVec1DnRegbaseV
                   static_cast<uint16_t>(s2BaseSize - runInfo.s2AlignedSize), 0});
     }
 
-    SetFlag<HardEvent::MTE3_MTE1>(cvSyncPtr->syncV1C2Mte3Mte1[runInfo.taskIdMod3]);
+    SetFlag<HardEvent::MTE3_MTE1>(CVSyncEventIds::syncV1C2Mte3Mte1[runInfo.taskIdMod3]);
     //-----------------------------------------------------------------
-    this->stage1OutQue[stage1Offset].template FreeTensor(stage1CastTensor);
+    SetFlag<HardEvent::MTE3_V>(stage1Events[stage1Offset]);
     return;
 }
 
 TEMPLATES_DEF_BASE_NO_DEFAULT
 __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::ProcessVec1NdRegbaseV2(
-    Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD>& outputBuf, LocalTensor<T> mmRes,
-    RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo)
+    FiaArch38PBuffer& outputBuf, LocalTensor<T> mmRes, RunInfo<isInfer>& runInfo,
+    ConstInfo<isInfer, hasRope>& constInfo)
 {
     LocalTensor<pseShiftType> pseUb;
     if constexpr (hasPseOuter == true) {
@@ -358,19 +402,17 @@ __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::ProcessVec1NdRegbaseV
 
     LocalTensor<uint8_t> attenMaskUb;
     if constexpr (hasAtten == true) {
-        // [1]只在band/prefix分支里被Alloc，这两种模式已被tiling门禁排除，此处未分配内存，
-        // 放开band/prefix时必须先恢复[1]的InitBuffer
-        AttenMaskCopyIn<hasAtten, isFd>(this->attenMaskInQue[0], this->attenMaskInQue[1], this->attenMaskGmInt, runInfo,
-                                        constInfo, *attenMaskInfoPtr);
-        attenMaskUb = this->attenMaskInQue[0].template DeQue<uint8_t>();
+        attenMaskUb = attenMaskInput;
+        AttenMaskCopyIn<hasAtten, isFd>(attenMaskUb, this->attenMaskGmInt, runInfo, constInfo, *attenMaskInfoPtr,
+                                        maskConsumed, maskCopyDone);
     }
     LocalTensor<uint8_t> dropMaskUb;
     GetDerived()->GenerateDropoutMask(runInfo, constInfo, dropMaskUb);
 
-    LocalTensor<float> sumUb = this->softmaxSumBuf[runInfo.multiCoreIdxMod3].template Get<float>();
-    LocalTensor<T> maxUb = this->softmaxMaxBuf[runInfo.multiCoreIdxMod3].template Get<T>();
-    LocalTensor<float> expUb = this->softmaxExpBuf[runInfo.taskIdMod3].template Get<float>();
-    LocalTensor<uint8_t> apiTmpBuffer = this->commonTBuf.template Get<uint8_t>();
+    LocalTensor<float> sumUb = this->template GetSoftmaxSumTensor<float>(runInfo.multiCoreIdxMod3);
+    LocalTensor<T> maxUb = this->template GetSoftmaxMaxTensor<T>(runInfo.multiCoreIdxMod3);
+    LocalTensor<float> expUb = this->template GetSoftmaxExpTensor<float>(runInfo.taskIdMod3);
+    LocalTensor<uint8_t> apiTmpBuffer = FiaArch38TensorView<uint8_t>(this->commonTBuf);
 
     int64_t stage1Offset = 0;
     if constexpr (!singleBufStage1 && !IsSameType<INPUT_T, float>::value) {
@@ -391,9 +433,11 @@ __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::ProcessVec1NdRegbaseV
         float deSCaleKValue = this->deScaleKGm.GetValue(runInfo.deScaleKvOffset);
         descaleQK = deSCaleQValue * deSCaleKValue;
     }
-    auto stage1CastTensor = this->stage1OutQue[stage1Offset].template AllocTensor<INPUT_T>();
+    LocalTensor<INPUT_T> stage1CastTensor;
+    WaitFlag<HardEvent::MTE3_V>(stage1Events[stage1Offset]);
+    stage1CastTensor = stage1Buffers[stage1Offset];
 
-    WaitFlag<HardEvent::FIX_V>(cvSyncPtr->syncC1V1FixV[runInfo.taskIdMod2]);
+    WaitFlag<HardEvent::FIX_V>(CVSyncEventIds::syncC1V1FixV[runInfo.taskIdMod2]);
 
     // SoftmaxFlashV510的 mode 选择：
     // mode 1 -> Impl128（单 128 宽向量，用 originN 做尾口罩，可正确覆盖 1..128 任意行宽）
@@ -443,24 +487,24 @@ __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::ProcessVec1NdRegbaseV
     }
 
     if constexpr (hasAtten) {
-        this->attenMaskInQue[0].template FreeTensor(attenMaskUb);
+        SetFlag<HardEvent::V_MTE2>(maskConsumed);
     }
     if constexpr (hasPseOuter) {
         this->pseInQue.template FreeTensor(pseUb);
     }
 
-    SetFlag<HardEvent::V_FIX>(cvSyncPtr->syncC1V1VFix[runInfo.taskIdMod2]);
+    SetFlag<HardEvent::V_FIX>(CVSyncEventIds::syncC1V1VFix[runInfo.taskIdMod2]);
 
     // ===================DataCopy to L1 ====================
-    this->stage1OutQue[stage1Offset].template EnQue(stage1CastTensor);
-    stage1CastTensor = this->stage1OutQue[stage1Offset].template DeQue<INPUT_T>();
+    SetFlag<HardEvent::V_MTE3>(stage1Events[stage1Offset]);
+    WaitFlag<HardEvent::V_MTE3>(stage1Events[stage1Offset]);
     LocalTensor<INPUT_T> mm2AL1Tensor = outputBuf.GetTensor<INPUT_T>();
     DataCopy(mm2AL1Tensor, stage1CastTensor,
              {(uint16_t)(s2BaseSize / (BLOCK_BYTE / sizeof(INPUT_T))), (uint16_t)(runInfo.s1RealSize),
               (uint16_t)(vec1Srcstride - runInfo.s1RealSize), (uint16_t)(s1BaseSize - runInfo.s1RealSize)});
 
-    SetFlag<HardEvent::MTE3_MTE1>(cvSyncPtr->syncV1C2Mte3Mte1[runInfo.taskIdMod3]);
-    this->stage1OutQue[stage1Offset].template FreeTensor(stage1CastTensor);
+    SetFlag<HardEvent::MTE3_MTE1>(CVSyncEventIds::syncV1C2Mte3Mte1[runInfo.taskIdMod3]);
+    SetFlag<HardEvent::MTE3_V>(stage1Events[stage1Offset]);
 
     // ======================================================
     if constexpr (implMode == ImplModeEnum::AA_INVALID_LINE_HIGH_PRECISION || IsSameType<INPUT_T, float>::value) {
@@ -475,12 +519,12 @@ TEMPLATES_DEF_BASE_NO_DEFAULT
 __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::ProcessVec2OnUbRegbaseV2(
     LocalTensor<T> mmRes, RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo)
 {
-    if (unlikely(runInfo.vec2S1BaseSize == 0)) {
+    if (unlikely(runInfo.s1RealSize == 0)) {
         // 本分支既不WaitFlag也不写stage2OutBuf，必须原样保留mte3ToVId[0]的信号量。
         // 多发一次SetFlag会让后续WaitFlag提前放行，与上一轮CopyOut的MTE3读形成WAR踩踏
         return;
     }
-    runInfo.vec2S1RealSize = runInfo.vec2S1BaseSize; // halfS1RealSize, 52没有除2
+    runInfo.vec2S1RealSize = runInfo.s1RealSize; // halfS1RealSize, 52没有除2
     int64_t vec2CalcSize = runInfo.vec2S1RealSize * dTemplateAlign64;
     float deSCaleVValue;
     if constexpr (isFp8) {
@@ -488,11 +532,11 @@ __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::ProcessVec2OnUbRegbas
     }
     WaitFlag<HardEvent::MTE3_V>(mte3ToVId[0]);
 
-    WaitFlag<HardEvent::FIX_V>(cvSyncPtr->syncC2V2FixV[useSingleBmm2Res ? 0 : runInfo.taskIdMod2]);
+    WaitFlag<HardEvent::FIX_V>(CVSyncEventIds::syncC2V2FixV[useSingleBmm2Res ? 0 : runInfo.taskIdMod2]);
 
     if constexpr (isFp16NoQuant) {
         // FP16→FP16 非量化：mmRes 保持 half 读取，累加/除法改用 fp32，避免未归一化结果溢出 half
-        LocalTensor<float> vec2ResUb = this->stage2OutBuf.template Get<float>();
+        LocalTensor<float> vec2ResUb = FiaArch38TensorView<float>(this->stage2OutBuf);
         if (unlikely(runInfo.s2LoopCount == 0)) {
             // block0：把 mmRes(half) 提升为 fp32 写入累加器（单块/多块共用）
             if constexpr (isD64Layout) {
@@ -503,7 +547,7 @@ __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::ProcessVec2OnUbRegbas
                                                               (uint16_t)dTemplateAlign64);
             }
         } else {
-            LocalTensor<float> expUb = softmaxExpBuf[runInfo.taskIdMod3].template Get<float>();
+            LocalTensor<float> expUb = this->template GetSoftmaxExpTensor<float>(runInfo.taskIdMod3);
             if (runInfo.s2LoopCount < runInfo.s2LoopLimit) {
                 if constexpr (isD64Layout) {
                     FlashUpdateLoopV510VfD64<dTemplateAlign64>(vec2ResUb, mmRes, vec2ResUb, expUb,
@@ -513,7 +557,7 @@ __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::ProcessVec2OnUbRegbas
                                                                runInfo.vec2S1RealSize, dTemplateAlign64);
                 }
             } else {
-                LocalTensor<float> sumUb = this->softmaxSumBuf[runInfo.multiCoreIdxMod3].template Get<float>();
+                LocalTensor<float> sumUb = this->template GetSoftmaxSumTensor<float>(runInfo.multiCoreIdxMod3);
                 if constexpr (isD64Layout) {
                     FlashUpdateLastLoopV510VfD64<dTemplateAlign64>(vec2ResUb, mmRes, vec2ResUb, expUb, sumUb,
                                                                    runInfo.vec2S1RealSize, dTemplateAlign64);
@@ -524,11 +568,11 @@ __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::ProcessVec2OnUbRegbas
             }
         }
 
-        SetFlag<HardEvent::V_FIX>(cvSyncPtr->syncC2V2VFix[useSingleBmm2Res ? 0 : runInfo.taskIdMod2]);
+        SetFlag<HardEvent::V_FIX>(CVSyncEventIds::syncC2V2VFix[useSingleBmm2Res ? 0 : runInfo.taskIdMod2]);
 
         if (runInfo.s2LoopCount == runInfo.s2LoopLimit) {
             if (unlikely(runInfo.s2LoopCount == 0)) {
-                LocalTensor<float> sumUb = this->softmaxSumBuf[runInfo.multiCoreIdxMod3].template Get<float>();
+                LocalTensor<float> sumUb = this->template GetSoftmaxSumTensor<float>(runInfo.multiCoreIdxMod3);
                 if constexpr (isD64Layout) {
                     FlashUpdateDivLoopV510VfD64<dTemplateAlign64>(vec2ResUb, vec2ResUb, sumUb, runInfo.vec2S1RealSize,
                                                                   (uint16_t)dTemplateAlign64);
@@ -541,11 +585,11 @@ __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::ProcessVec2OnUbRegbas
         }
         SetFlag<HardEvent::MTE3_V>(mte3ToVId[0]);
     } else {
-        LocalTensor<T> vec2ResUb = this->stage2OutBuf.template Get<T>();
+        LocalTensor<T> vec2ResUb = FiaArch38TensorView<T>(this->stage2OutBuf);
         if (unlikely(runInfo.s2LoopCount == 0)) {
             DataCopy(vec2ResUb, mmRes, vec2CalcSize);
         } else {
-            LocalTensor<float> expUb = softmaxExpBuf[runInfo.taskIdMod3].template Get<float>();
+            LocalTensor<float> expUb = this->template GetSoftmaxExpTensor<float>(runInfo.taskIdMod3);
             float deSCalePreVValue = 1.0f;
             if constexpr (isFp8) {
                 deSCalePreVValue = this->deScaleVGm.GetValue(runInfo.deScaleKvOffset - 1);
@@ -555,17 +599,17 @@ __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::ProcessVec2OnUbRegbas
                     vec2ResUb, mmRes, vec2ResUb, expUb, runInfo.vec2S1RealSize,
                     dTemplateAlign64); // deq2在mm2fixp完成，quant2在搬出时完成。与flashupdate无关
             } else {
-                LocalTensor<float> sumUb = this->softmaxSumBuf[runInfo.multiCoreIdxMod3].template Get<float>();
+                LocalTensor<float> sumUb = this->template GetSoftmaxSumTensor<float>(runInfo.multiCoreIdxMod3);
                 FlashUpdateLastLoopV510Vf<T, T, T, dTemplateAlign64>(vec2ResUb, mmRes, vec2ResUb, expUb, sumUb,
                                                                      runInfo.vec2S1RealSize, dTemplateAlign64);
             }
         }
 
-        SetFlag<HardEvent::V_FIX>(cvSyncPtr->syncC2V2VFix[useSingleBmm2Res ? 0 : runInfo.taskIdMod2]);
+        SetFlag<HardEvent::V_FIX>(CVSyncEventIds::syncC2V2VFix[useSingleBmm2Res ? 0 : runInfo.taskIdMod2]);
 
         if (runInfo.s2LoopCount == runInfo.s2LoopLimit) {
             if (unlikely(runInfo.s2LoopCount == 0)) {
-                LocalTensor<float> sumUb = this->softmaxSumBuf[runInfo.multiCoreIdxMod3].template Get<float>();
+                LocalTensor<float> sumUb = this->template GetSoftmaxSumTensor<float>(runInfo.multiCoreIdxMod3);
                 FlashUpdateDivLoopV510Vf<T, T, T, dTemplateAlign64>(vec2ResUb, vec2ResUb, sumUb, runInfo.vec2S1RealSize,
                                                                     (uint16_t)dTemplateAlign64);
             }
@@ -590,7 +634,7 @@ TEMPLATES_DEF_BASE_NO_DEFAULT
 __aicore__ inline int64_t FABlockVecBase<TEMPLATE_BASE_ARGS>::ComputeOffsetForSoftmax(RunInfo<isInfer>& runInfo,
                                                                                       const int64_t vec2S1Idx)
 {
-    return vec2S1Idx * runInfo.vec2S1BaseSize;
+    return vec2S1Idx * runInfo.s1RealSize;
 }
 
 TEMPLATES_DEF_BASE_NO_DEFAULT
@@ -607,30 +651,17 @@ __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::RowInvalid(LocalTenso
             return;
         }
         int64_t vec2MaxBufOffset = ComputeOffsetForSoftmax(runInfo, vec2S1Idx);
-        LocalTensor<float> maxTensor = softmaxMaxBuf[runInfo.multiCoreIdxMod3].template Get<float>()[vec2MaxBufOffset];
-        event_t eventIdVToS = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_S));
-        SetFlag<HardEvent::V_S>(eventIdVToS);
-        WaitFlag<HardEvent::V_S>(eventIdVToS);
-        bool isRowInvalidNeedUpdate = false;
-        for (uint32_t i = 0; i < runInfo.vec2S1RealSize; i++) {
-            float maxValue = maxTensor.GetValue(i);
-            uint32_t checkValue = *(uint32_t*)&maxValue;
-            if (checkValue == NEGATIVE_MIN_VAULE_FP32) {
-                isRowInvalidNeedUpdate = true;
-                break;
-            }
-        }
-        if (isRowInvalidNeedUpdate) {
-            if constexpr (!POST_QUANT) {
-                RowInvalidUpdateVF<float>(*((LocalTensor<float>*)&vec2ResUb), maxTensor, runInfo.vec2S1RealSize,
-                                          constInfo.dSizeV, static_cast<uint32_t>(dSizeAligned64));
-            } else {
-                uint32_t dStride =
-                    CeilDivision(static_cast<uint32_t>(static_cast<uint32_t>(dSizeAligned64)), sizeof(float));
-                uint16_t dSize = CeilDivision(constInfo.dSizeV, sizeof(float)); // w8后量化后的处理长度
-                RowInvalidUpdateVF<float>(*((LocalTensor<float>*)&vec2ResUb), maxTensor, runInfo.vec2S1RealSize, dSize,
-                                          dStride);
-            }
+        LocalTensor<float> maxTensor =
+            this->template GetSoftmaxMaxTensor<float>(runInfo.multiCoreIdxMod3)[vec2MaxBufOffset];
+        if constexpr (!POST_QUANT) {
+            RowInvalidUpdateVF(vec2ResUb, maxTensor, runInfo.vec2S1RealSize, constInfo.dSizeV,
+                               static_cast<uint32_t>(dSizeAligned64), NEGATIVE_MIN_VAULE_FP32);
+        } else {
+            // 后量化输出沿用原来的 32 位字长度和行步长。
+            const uint32_t strideWords = CeilDivision(static_cast<uint32_t>(dSizeAligned64), sizeof(uint32_t));
+            const uint16_t rowWords = CeilDivision(constInfo.dSizeV, sizeof(uint32_t)); // w8后量化后的处理长度
+            RowInvalidUpdateVF(vec2ResUb, maxTensor, runInfo.vec2S1RealSize, rowWords, strideWords,
+                               NEGATIVE_MIN_VAULE_FP32);
         }
     }
 }
@@ -653,7 +684,7 @@ __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::Bmm2DataCopyOut(RunIn
             static_cast<uint8_t>(ImplModeEnum::AA_INVALID_LINE_HIGH_PRECISION)) {
             int64_t vec2MaxBufOffset = ComputeOffsetForSoftmax(runInfo, vec2S1Idx);
             LocalTensor<float> maxTensor =
-                softmaxMaxBuf[runInfo.multiCoreIdxMod3].template Get<float>()[vec2MaxBufOffset];
+                this->template GetSoftmaxMaxTensor<float>(runInfo.multiCoreIdxMod3)[vec2MaxBufOffset];
             InvalidLineUpdate<T, dTemplateAlign64>(vec2ResUb, vec2ResUb, maxTensor, runInfo.vec2S1RealSize,
                                                    dSizeAligned64, this->negativeFloatScalar, 0.0);
         }
@@ -712,61 +743,48 @@ __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::Bmm2DataCopyOut(RunIn
     }
 
     dataCopyParams.blockCount = runInfo.vec2S1RealSize;
-    DataCopyPad(this->attentionOutGm[runInfo.attentionOutOffset + vec2S1Idx * runInfo.vec2S1BaseSize * attenOutOffset],
+    DataCopyPad(this->attentionOutGm[runInfo.attentionOutOffset + vec2S1Idx * runInfo.s1RealSize * attenOutOffset],
                 attenOut, dataCopyParams); //
 }
 TEMPLATES_DEF_BASE_NO_DEFAULT
 __aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::SoftmaxInitBuffer()
 {
-    tPipe->InitBuffer(softmaxSumBuf[0], 512); // [64, 1]
-    tPipe->InitBuffer(softmaxSumBuf[1], 512); // [64, 1]
-    tPipe->InitBuffer(softmaxSumBuf[2], 512); // [64, 1]
-    // vec2 侧按 s1RealSize（最大 s1BaseSize 行）读取 max，缓冲按 S1 基本块行数分配
-    tPipe->InitBuffer(softmaxMaxBuf[0], s1BaseSize * sizeof(float));
-    tPipe->InitBuffer(softmaxMaxBuf[1], s1BaseSize * sizeof(float));
-    tPipe->InitBuffer(softmaxMaxBuf[2], s1BaseSize * sizeof(float));
-    tPipe->InitBuffer(softmaxExpBuf[0], 512); // [64, 1]
-    tPipe->InitBuffer(softmaxExpBuf[1], 512); // [64, 1]
-    tPipe->InitBuffer(softmaxExpBuf[2], 512); // [64, 1]
+    using Layout = StaticUbLayout;
+    softmaxSumBuf = FiaArch38TensorAt<float>(TPosition::LCM, Layout::sumOffset, 3 * Layout::sumSlotBytes);
+    softmaxMaxBuf = FiaArch38TensorAt<float>(TPosition::LCM, Layout::maxOffset, 3 * Layout::maxSlotBytes);
+    softmaxExpBuf = FiaArch38TensorAt<float>(TPosition::LCM, Layout::expOffset, 3 * Layout::expSlotBytes);
 }
 
 TEMPLATES_DEF_BASE_NO_DEFAULT
-__aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::InitLocalBuffer(TPipe* pipe,
-                                                                           ConstInfo<isInfer, hasRope>& constInfo)
+__aicore__ inline void FABlockVecBase<TEMPLATE_BASE_ARGS>::InitLocalBuffer(ConstInfo<isInfer, hasRope>& constInfo)
 {
     SoftmaxInitBuffer();
     // FlashUpdate 尾块按整 VL 载入，最后一行可能多读一个 VL：stage2OutBuf 按 vec2 最大使用行数
     // （s1BaseSize，vec2S1RealSize = s1RealSize <= s1BaseSize）分配，并在末尾预留一个 VL。
     // 两个 vec buffer 共用同一 pad 规则，不再依赖"固定 128 行"的隐含前提。
-    if constexpr (isFp16NoQuant) {
-        // FP16→FP16 非量化：累加缓冲用 float（宽一倍），尾块读 pad 按 float 计算
-        constexpr uint32_t stage2TailPad = VfTailReadPadBytes<float, dTemplateAlign64>();
-        tPipe->InitBuffer(stage2OutBuf, s1BaseSize * dTemplateAlign64 * sizeof(float) + stage2TailPad);
-    } else {
-        constexpr uint32_t stage2TailPad = VfTailReadPadBytes<T, dTemplateAlign64>();
-        tPipe->InitBuffer(stage2OutBuf, s1BaseSize * dTemplateAlign64 * sizeof(T) + stage2TailPad);
+    using Layout = StaticUbLayout;
+    static_assert(Layout::totalBytes <= AscendC::GetUBSizeInBytes());
+    static_assert(Layout::stage1SlotBytes == vec1Srcstride * s2BaseSize * sizeof(INPUT_T));
+    stage2OutBuf = FiaArch38TensorAt<Stage2T>(TPosition::LCM, Layout::stage2Offset, Layout::stage2Bytes);
+    stage1Buffers[0] = FiaArch38TensorAt<INPUT_T>(TPosition::VECOUT, Layout::stage1Offset, Layout::stage1SlotBytes);
+    if constexpr (!singleBufStage1) {
+        stage1Buffers[1] = FiaArch38TensorAt<INPUT_T>(TPosition::VECOUT, Layout::stage1Offset + Layout::stage1SlotBytes,
+                                                      Layout::stage1SlotBytes);
     }
-    if constexpr (singleBufStage1) {
-        // D128 fp16 非量化：单缓冲 stage1OutQue，回收一个队列 ~32KB UB
-        tPipe->InitBuffer(stage1OutQue[0], 1, stage1OutQueSize);
-    } else {
-        tPipe->InitBuffer(stage1OutQue[0], 1, stage1OutQueSize);
-        tPipe->InitBuffer(stage1OutQue[1], 1, stage1OutQueSize);
-    }
-    tPipe->InitBuffer(commonTBuf, 512); // 实际上只需要512Bytes
+    commonTBuf = FiaArch38TensorAt<uint8_t>(TPosition::LCM, Layout::commonOffset, Layout::commonBytes);
     if constexpr (hasAtten) {
-        // mask为uint8，无subblock再分块，vec1算完整的S1基本块，故按s1BaseSize行、行stride为s2BaseSize分配。
-        // band/prefix模式还需要[1]作为Pre缓冲，这两种模式已被tiling门禁排除，重新放开时必须把[1]的分配加回来
-        constexpr uint32_t attenMaskUbSize = s1BaseSize * s2BaseSize;
-        tPipe->InitBuffer(attenMaskInQue[0], 1, attenMaskUbSize);
+        attenMaskInput =
+            FiaArch38TensorAt<uint8_t>(TPosition::VECIN, StaticUbLayout::maskOffset, StaticUbLayout::maskBytes);
     }
     GetDerived()->InitUniqueLocalBuffer(constInfo);
 
-    mte3ToVId[0] = GetTPipePtr()->AllocEventID<HardEvent::MTE3_V>();
-    mte3ToVId[1] = GetTPipePtr()->AllocEventID<HardEvent::MTE3_V>();
-
-    vToMte3Id[0] = GetTPipePtr()->AllocEventID<HardEvent::V_MTE3>();
-    vToMte3Id[1] = GetTPipePtr()->AllocEventID<HardEvent::V_MTE3>();
+    SetFlag<HardEvent::MTE3_V>(stage1Events[0]);
+    if constexpr (!singleBufStage1) {
+        SetFlag<HardEvent::MTE3_V>(stage1Events[1]);
+    }
+    if constexpr (hasAtten) {
+        SetFlag<HardEvent::V_MTE2>(maskConsumed);
+    }
 
     SetFlag<HardEvent::MTE3_V>(mte3ToVId[0]);
     SetFlag<HardEvent::MTE3_V>(mte3ToVId[1]);
@@ -828,13 +846,12 @@ public:
                                             ConstInfo<isInfer, hasRope>& constInfo)
     {}
 
-    __aicore__ inline void InitLocalBuffer(TPipe* pipe, ConstInfo<isInfer, hasRope>& constInfo) {}
-    __aicore__ inline void ProcessVec1(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD>& outputBuf,
-                                       Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& bmm1ResBuf,
+    __aicore__ inline void InitLocalBuffer(ConstInfo<isInfer, hasRope>& constInfo) {}
+    __aicore__ inline void ProcessVec1(FiaArch38PBuffer& outputBuf, FiaArch38UbResultBuffer& bmm1ResBuf,
                                        RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo)
     {}
 
-    using mm2ResPos = typename std::conditional<bmm2Write2Ub, Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>,
+    using mm2ResPos = typename std::conditional<bmm2Write2Ub, FiaArch38UbResultBuffer,
                                                 Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_FORWARD>>::type;
     __aicore__ inline void ProcessVec2(mm2ResPos& bmm2ResBuf, RunInfo<isInfer>& runInfo,
                                        ConstInfo<isInfer, hasRope>& constInfo)

@@ -29,15 +29,18 @@ namespace optiling {};
         } \
         GET_TILING_DATA_WITH_STRUCT(FlashAttentionScoreSimplifiedTilingData, tilingDataIn, tiling); \
         const FlashAttentionScoreSimplifiedTilingData* __restrict tilingData = &tilingDataIn; \
-        TPipe tPipe; \
+        BaseApi::InitFiaArch38StaticRuntime(); \
         using CubeBlockType = BaseApi::FABlockCube<__VA_ARGS__>; \
         using VecBlockType = BaseApi::FABlockVecInfer<__VA_ARGS__>; \
-        templateClass<CubeBlockType, VecBlockType> op; \
+        using KernelType = templateClass<CubeBlockType, VecBlockType>; \
+        KernelType op; \
         op.InitBaseAPI(query, key, value, pseShift, nullptr, nullptr, attenMask, nullptr, actualSeqLengths, \
                        actualSeqLengthsKV, blocktable, queryPaddingSize, kvPaddingSize, nullptr, nullptr, deq_scale2, \
                        deq_scale1, quant_scale1, postQuantScale, postQuantOffset, queryRope, keyRope, nullptr, \
-                       nullptr, nullptr, softmaxLse, attentionOut, user, tilingData, &tPipe); \
+                       nullptr, nullptr, softmaxLse, attentionOut, user, tilingData, nullptr); \
         op.Process(); \
+        op.FinishStaticResources(); \
+        BaseApi::FinishFiaArch38StaticRuntime(); \
     } while (0)
 
 // kv is empty tensor, return zero output
@@ -65,7 +68,6 @@ inline __aicore__ void fia_arch38_regbase(
     __gm__ uint8_t* softmaxLse, __gm__ uint8_t* workspace, __gm__ uint8_t* tiling)
 {
     __gm__ uint8_t* user = GetUserWorkspace(workspace);
-#if (__NPU_ARCH__ == 5102)
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
     TILING_KEY_IS(1002312000040001212);
     TILING_KEY_IS(1002312000040021212);
@@ -187,8 +189,6 @@ inline __aicore__ void fia_arch38_regbase(
         DTemplateType::Aligned64, PseTypeEnum::PSE_NONE_TYPE, false, false, false, true, false, false);
 #elif TILING_KEY_VAR == 1000000000000000090
     INVOKE_FIA_DUMMY();
-#endif
-
 #endif
 }
 #endif // end of FIA_ARCH38_ENTRY_REGBASE_H_

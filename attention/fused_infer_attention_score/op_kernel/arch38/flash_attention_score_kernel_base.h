@@ -18,6 +18,7 @@
 #include "flash_attention_score_block_cube.h"
 #include "flash_attention_score_block_vec_infer.h"
 #include "flash_attention_score_common_regbase_arch38.h"
+#include "fia_arch38_static_buffer.h"
 #include "kernel_operator.h"
 #include "attenmask_arch38.h"
 #include "../../../common/op_kernel/const_def.h"
@@ -65,8 +66,7 @@ public:
         __gm__ uint8_t* keyRope, __gm__ uint8_t* blockTable, __gm__ uint8_t* queryPaddingSize,
         __gm__ uint8_t* kvPaddingSize, __gm__ uint8_t* softmaxMax, __gm__ uint8_t* softmaxSum,
         __gm__ uint8_t* softmaxOut, __gm__ uint8_t* workspace,
-        const FlashAttentionScoreSimplifiedTilingData* __restrict tiling, TPipe* tPipe);
-    __aicore__ inline void InitLocalBuffer();
+        const FlashAttentionScoreSimplifiedTilingData* __restrict tiling);
     __aicore__ inline void InitMMResBuf();
     __aicore__ inline void ComputeConstexpr();
     __aicore__ inline void SetRunInfo(RunInfo<isInfer>& runInfo, RunParamStr<isInfer>& runParam, int64_t taskId,
@@ -79,7 +79,6 @@ public:
     {
         return static_cast<ChildClass*>(this);
     }
-    TPipe* pipe;
 
     const FlashAttentionScoreSimplifiedTilingData* __restrict tilingData;
     /* 编译期常量的基本块信息 */
@@ -92,24 +91,24 @@ public:
     // bmm2 结果是否用单缓冲：useDn&&isFp8 原本就用单缓冲；此外 fp16→fp16 的 D128+mask 模板
     // (s1=128/s2=128/d=128/hasAtten) 是 UB 最紧的组合(超限 1280 B，开 LSE 超 5376 B)，
     // 仅对它降单缓冲省一块 UB。其余 fp16→fp16 场景(D128无mask/D256/D64)UB 充裕，保持双缓冲避免串行损失性能。
-    static constexpr bool useSingleBmm2Res = IsSingleBmm2Res<INPUT_T, OUTPUT_T>(useDn, isFp8, hasAtten, dVTemplateType);
+    static constexpr bool useSingleBmm2Res = CubeBlockType::useSingleBmm2Res;
     static constexpr TPosition bmm2OutPos = CubeBlockType::bmm2OutPos;
-    static constexpr bool bmm2Write2Ub = CubeBlockType::bmm2Write2Ub;
-    static constexpr bool splitD = CubeBlockType::splitD;
     static constexpr uint64_t SYNC_MODE = 4;
 
     /* 核间通道 */
-    BufferManager<BufferType::GM> gmBufferManager;
-    BuffersPolicy3buff<BufferType::GM, SyncType::CROSS_CORE_SYNC_FORWARD> bmm2ResGmBuffers;
-
-    BufferManager<BufferType::UB> ubBufferManager;
+    // 保留原 GM 成员占用的布局空间，使静态缓冲成员的栈偏移保持一致。
+    uint64_t : 64;
     BuffersPolicyDB<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH> bmm1Buffers;
     using bmm2ResBufferType = typename Bmm2ResBuffSel<useSingleBmm2Res>::Type;
     bmm2ResBufferType bmm2Buffers;
 
     // mm2左矩阵P
-    BufferManager<BufferType::L1> l1BufferManager;
-    BuffersPolicy3buff<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD> l1PBuffers;
+    FiaArch38PBuffers l1PBuffers;
+
+    __aicore__ inline void FinishStaticResources()
+    {
+        vecBlock.FinishStaticResources(constInfo);
+    }
     CVSharedParams<isInfer, isPa> sharedParams;
     /* GM信息 */
     using keyGmType = typename std::conditional<isInfer, GlobalTensor<INPUT_T>, int32_t>::type;
@@ -132,8 +131,6 @@ public:
     /* 模板库Block */
     CubeBlockType cubeBlock;
     VecBlockType vecBlock;
-    /* C/V跨队列同步事件号 */
-    CVSyncEventIds cvSync;
 };
 
 template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
@@ -147,27 +144,23 @@ __aicore__ inline void FlashAttentionScoreKernelBase<ChildClass, CubeBlockType, 
     __gm__ uint8_t* softmaxSum, __gm__ uint8_t* softmaxOut, __gm__ uint8_t* softmaxLse, __gm__ uint8_t* attentionOut,
     __gm__ uint8_t* workspace, const FlashAttentionScoreSimplifiedTilingData* __restrict tiling, TPipe* tPipe)
 {
-    fa_base_matmul::ResetIdCounter();
     constInfo.subBlockIdx = GetSubBlockIdx();
     constInfo.aivIdx = GetBlockIdx();
     this->aicIdx = constInfo.aivIdx;
     this->tilingData = tiling;
-    this->pipe = tPipe;
     vecBlock.InitVecBlock(tPipe, this->tilingData, this->sharedParams, this->aicIdx, constInfo.subBlockIdx,
                           attenMaskInfo, pseInfo);
     vecBlock.CleanOutput(softmaxLse, attentionOut, constInfo);
     /* cube侧不依赖sharedParams的scalar前置 */
     InitMMResBuf();
-    cubeBlock.InitCubeBlock(pipe, &l1BufferManager, query, key, value, blockTable, queryRope, keyRope);
+    cubeBlock.InitCubeBlock(query, key, value, blockTable, queryRope, keyRope);
 
     this->ComputeConstexpr();
     this->InitGlobalBuffer(query, key, value, pse, dropMask, paddingMask, attenMask, prefix, actualSeqLengths,
                            actualSeqLengthsKv, deqScaleQ, deqScaleK, deqScaleV, deqScaleQK, quantScaleP, postQuantScale,
                            postQuantOffset, queryRope, keyRope, blockTable, queryPaddingSize, kvPaddingSize, softmaxMax,
-                           softmaxSum, softmaxOut, workspace, tiling, tPipe); // gm设置
-    vecBlock.cvSyncPtr = &cvSync;
-    cubeBlock.cvSyncPtr = &cvSync;
-    this->InitLocalBuffer();
+                           softmaxSum, softmaxOut, workspace, tiling); // gm设置
+    vecBlock.InitLocalBuffer(constInfo);
 }
 
 template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
@@ -179,7 +172,7 @@ __aicore__ inline void FlashAttentionScoreKernelBase<ChildClass, CubeBlockType, 
     __gm__ uint8_t* postQuantOffset, __gm__ uint8_t* queryRope, __gm__ uint8_t* keyRope, __gm__ uint8_t* blockTable,
     __gm__ uint8_t* queryPaddingSize, __gm__ uint8_t* kvPaddingSize, __gm__ uint8_t* softmaxMax,
     __gm__ uint8_t* softmaxSum, __gm__ uint8_t* softmaxOut, __gm__ uint8_t* workspace,
-    const FlashAttentionScoreSimplifiedTilingData* __restrict tiling, TPipe* tPipe)
+    const FlashAttentionScoreSimplifiedTilingData* __restrict tiling)
 {
     // 初始化vector用到的global buffer
     if constexpr (isInfer) {
@@ -214,29 +207,9 @@ __aicore__ inline void FlashAttentionScoreKernelBase<ChildClass, CubeBlockType, 
         }
     }
 
-    uint64_t singleCoreOffset = 0;
-    if constexpr (!bmm2Write2Ub) {
-        int64_t bmm2ResBlock = this->sharedParams.dSizeV;
-        if constexpr (splitD) {
-            bmm2ResBlock = (int64_t)dVTemplateType;
-        }
-        int64_t mm2ResultSize = (s1BaseSize)*bmm2ResBlock; // 使用Cube计算的总大小，Gm上的数据按照实际的dSize存储
-        int64_t mm2Offset = CeilDiv(mm2ResultSize, 128) * 128 * sizeof(T);
-        int64_t vec2ResultSize = (s1BaseSize)*constInfo.dBasicBlock;
-        int64_t vec2Offset = CeilDiv(vec2ResultSize, 128) * 128 * sizeof(T);
-        singleCoreOffset = mm2Offset;
-        if constexpr (splitD) {
-            singleCoreOffset = mm2Offset + vec2Offset;
-        }
-        int64_t totalOffset = this->aicIdx * 3 * singleCoreOffset; // 3为preload次数
-        // SameB模式下V0和V1调用IterateAll的时候填写的地址相同
-        gmBufferManager.Init(workspace + totalOffset);
-        bmm2ResGmBuffers.Init(gmBufferManager, mm2Offset);
-        workspace += (totalOffset + mm2Offset * 3);
-    }
     vecBlock.InitGlobalBuffer(pse, deqScaleQ, deqScaleK, deqScaleV, deqScaleQK, quantScaleP, postQuantScale,
                               postQuantOffset, prefix, attenMask, dropMask, queryPaddingSize, kvPaddingSize, softmaxMax,
-                              softmaxSum, workspace, singleCoreOffset, this->aicIdx, constInfo);
+                              softmaxSum, workspace, 0, this->aicIdx, constInfo);
     cubeBlock.InitGlobalBuffer(deqScaleQK, deqScaleV, constInfo);
     cubeBlock.InitCubeInput(key, value, &sharedParams, &attenMaskInfo, actualSeqQlenAddr, actualSeqKvlenAddr);
 }
@@ -251,29 +224,17 @@ __aicore__ inline void FlashAttentionScoreKernelBase<ChildClass, CubeBlockType, 
     constexpr uint32_t mm2TailPad = VfTailReadPadBytes<T, dTemplateAlign64>();
     constexpr uint32_t mm2ResultSize = s1BaseSize / CV_RATIO * dTemplateAlign64 * sizeof(T) + mm2TailPad;
     constexpr uint32_t mm2LeftSize = s1BaseSize * s2BaseSize * sizeof(INPUT_T);
-    l1BufferManager.Init(pipe, 524288); // 512 * 1024
+    using StaticL1Layout = typename CubeBlockType::StaticL1Layout;
+    static_assert(StaticL1Layout::pSlotBytes == mm2LeftSize);
     // 保存p结果的L1内存必须放在第一个L1 policy上，保证和vec申请的地址相同
-    l1PBuffers.Init(l1BufferManager, mm2LeftSize);
+    l1PBuffers.InitAt(0, mm2LeftSize);
 
-    if constexpr (bmm2Write2Ub) {
-        if constexpr (!useSingleBmm2Res) {
-            ubBufferManager.Init(pipe, mm1ResultSize * 2 + mm2ResultSize * 2);
-            bmm2Buffers.Init(ubBufferManager, mm2ResultSize);
-        } else {
-            ubBufferManager.Init(pipe, mm1ResultSize * 2 + mm2ResultSize);
-            bmm2Buffers.Init(ubBufferManager, mm2ResultSize);
-        }
-    } else {
-        ubBufferManager.Init(pipe, mm1ResultSize * 2);
-    }
-    bmm1Buffers.Init(ubBufferManager, mm1ResultSize);
-}
-
-template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
-__aicore__ inline void FlashAttentionScoreKernelBase<ChildClass, CubeBlockType, VecBlockType>::InitLocalBuffer()
-{
-    cvSync.Init();
-    vecBlock.InitLocalBuffer(pipe, constInfo);
+    constexpr uint32_t bmm2Slots = useSingleBmm2Res ? 1 : 2;
+    using StaticUbLayout = typename VecBlockType::StaticUbLayout;
+    static_assert(StaticUbLayout::bmm1SlotBytes == mm1ResultSize && StaticUbLayout::bmm2SlotBytes == mm2ResultSize);
+    static_assert(StaticUbLayout::resultBytes == bmm2Slots * mm2ResultSize + 2 * mm1ResultSize);
+    bmm2Buffers.InitAt(0, mm2ResultSize);
+    bmm1Buffers.InitAt(bmm2Slots * mm2ResultSize, mm1ResultSize);
 }
 
 template <typename ChildClass, typename CubeBlockType, typename VecBlockType>

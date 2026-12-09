@@ -23,11 +23,12 @@
 #include "infer_flash_attention_comm_arch38.h"
 #include "flash_attention_score_common_regbase_arch38.h"
 #include "fia_arch38_policy.h"
+#include "fia_arch38_static_buffer.h"
 #include "kernel_operator_list_tensor_intf.h"
 using namespace AscendC;
 using namespace AscendC::Impl::Detail;
 using namespace regbaseutil;
-using namespace fa_base_matmul;
+using namespace fia_arch38_matmul;
 namespace BaseApi {
 template <LayOutTypeEnum LAYOUT>
 __aicore__ inline constexpr GmFormat GetQueryGmFormat()
@@ -138,17 +139,16 @@ public:
     static constexpr uint8_t FIXP_FIXED_SHIFT_VAL = isInt8 ? 0 : 16;
     static constexpr FixpipeConfig BMM1_FIXPIPE_CONFIG = {CO2Layout::ROW_MAJOR, true, !isInt8};
     static constexpr FixpipeConfig BMM2_FIXPIPE_CONFIG = {CO2Layout::ROW_MAJOR, bmm2Write2Ub, !isInt8};
+    using StaticL1Layout = FiaArch38StaticL1Layout<INPUT_T, s1BaseSize, s2BaseSize, dBaseSize, dVBaseSize>;
     static constexpr uint32_t l1BaseD =
         isFp8 ? 256 : ((IsSameType<INPUT_T, float>::value) ? (dBaseSize > 128 ? 96 : 128) : 128);
-    using mm2ResPos = typename std::conditional<bmm2Write2Ub, Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>,
+    using mm2ResPos = typename std::conditional<bmm2Write2Ub, FiaArch38UbResultBuffer,
                                                 Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_FORWARD>>::type;
     GlobalTensor<uint32_t> deqScaleQKGm;
     GlobalTensor<uint32_t> deqScaleVGm;
-    CVSyncEventIds* cvSyncPtr = nullptr; // C/V跨队列同步事件号, 由KernelBase注入
 
     __aicore__ inline FABlockCube(){};
-    __aicore__ inline void InitCubeBlock(TPipe* pipe, BufferManager<BufferType::L1>* l1BufferManagerPtr,
-                                         __gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* value,
+    __aicore__ inline void InitCubeBlock(__gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* value,
                                          __gm__ uint8_t* blockTable, __gm__ uint8_t* queryRope,
                                          __gm__ uint8_t* keyRope);
     __aicore__ inline void InitCubeInput(__gm__ uint8_t* key, __gm__ uint8_t* value,
@@ -156,12 +156,11 @@ public:
                                          __gm__ int64_t* actualSeqQlenAddr, __gm__ int64_t* actualSeqKvlenAddr);
     __aicore__ inline void InitGlobalBuffer(__gm__ uint8_t* deqScaleQK, __gm__ uint8_t* deqScaleV,
                                             ConstInfo<isInfer, hasRope>& constInfo);
-    __aicore__ inline void IterateBmm1(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& output,
-                                       RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo);
+    __aicore__ inline void IterateBmm1(FiaArch38UbResultBuffer& output, RunInfo<isInfer>& runInfo,
+                                       ConstInfo<isInfer, hasRope>& constInfo);
 
-    __aicore__ inline void IterateBmm2(mm2ResPos& outputBuf,
-                                       BuffersPolicy3buff<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD>& inputBuf,
-                                       RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo);
+    __aicore__ inline void IterateBmm2(mm2ResPos& outputBuf, FiaArch38PBuffers& inputBuf, RunInfo<isInfer>& runInfo,
+                                       ConstInfo<isInfer, hasRope>& constInfo);
 
 private:
     __aicore__ inline void InitLocalBuffer();
@@ -175,27 +174,25 @@ private:
     __aicore__ inline GlobalTensor<INPUT_T> GetValueGm(RunInfo<isInfer>& runInfo,
                                                        ConstInfo<isInfer, hasRope>& constInfo);
 
-    __aicore__ inline void IterateBmm1Nd(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf,
-                                         RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo);
-    __aicore__ inline void IterateBmm1NdL0Split(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf,
-                                                RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo);
-    __aicore__ inline void IterateBmm1NdL1SplitK(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf,
-                                                 RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo);
+    __aicore__ inline void IterateBmm1Nd(FiaArch38UbResultBuffer& outputBuf, RunInfo<isInfer>& runInfo,
+                                         ConstInfo<isInfer, hasRope>& constInfo);
+    __aicore__ inline void IterateBmm1NdL0Split(FiaArch38UbResultBuffer& outputBuf, RunInfo<isInfer>& runInfo,
+                                                ConstInfo<isInfer, hasRope>& constInfo);
+    __aicore__ inline void IterateBmm1NdL1SplitK(FiaArch38UbResultBuffer& outputBuf, RunInfo<isInfer>& runInfo,
+                                                 ConstInfo<isInfer, hasRope>& constInfo);
 
-    __aicore__ inline void IterateBmm1DnSplitK(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf,
-                                               RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo);
-    __aicore__ inline void IterateBmm1Dn(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf,
-                                         RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo);
+    __aicore__ inline void IterateBmm1DnSplitK(FiaArch38UbResultBuffer& outputBuf, RunInfo<isInfer>& runInfo,
+                                               ConstInfo<isInfer, hasRope>& constInfo);
+    __aicore__ inline void IterateBmm1Dn(FiaArch38UbResultBuffer& outputBuf, RunInfo<isInfer>& runInfo,
+                                         ConstInfo<isInfer, hasRope>& constInfo);
 
     __aicore__ inline void InitQuant(ConstInfo<isInfer, hasRope>& constInfo, __gm__ uint8_t* deqScaleQK,
                                      __gm__ uint8_t* deqScaleV);
 
     // --------------------Bmm2--------------------------
-    __aicore__ inline void IterateBmm2L1SplitN(
-        mm2ResPos& outputBuf, BuffersPolicy3buff<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD>& inputBuf,
-        RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo);
+    __aicore__ inline void IterateBmm2L1SplitN(mm2ResPos& outputBuf, FiaArch38PBuffers& inputBuf,
+                                               RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo);
 
-    TPipe* tPipe;
     /* =====================GM变量==================== */
     __gm__ uint8_t* currentKey;         // pageattention需要
     __gm__ uint8_t* currentValue;       // pageattention需要
@@ -217,10 +214,15 @@ private:
     CubeCoordInfo coordInfo[3];
 
     /* =====================LocalBuffer变量==================== */
-    BufferManager<BufferType::L1>* l1BufferManagerPtr;
-    BufferManager<BufferType::L0A> l0aBufferManager;
-    BufferManager<BufferType::L0B> l0bBufferManager;
-    BufferManager<BufferType::L0C> l0cBufferManager;
+    using L0AType = typename L0ABuffSel<INPUT_T>::Type;
+    using L0BType = typename L0BBuffSel<INPUT_T, s2BaseSize, dBaseSize>::Type;
+    using L0CType = typename L0CBuffSel<INPUT_T, s1BaseSize, s2BaseSize, dVBaseSize>::Type;
+    // L0A B C 当前写死，能否通过基础api获取
+    static constexpr uint32_t l0abCapacity = 64 * KB_TO_BYTES;
+    static constexpr uint32_t l0cCapacity = L0C_SIZE * KB_TO_BYTES;
+    static constexpr uint32_t l0abSlotBytes = IsSameType<INPUT_T, float>::value ? l0abCapacity : l0abCapacity / NUM_2;
+    static constexpr uint32_t l0cSlots = std::is_same_v<L0CType, BuffersPolicy4buff<BufferType::L0C>> ? NUM_4 : NUM_2;
+    static constexpr uint32_t l0cSlotBytes = l0cCapacity / l0cSlots;
 
     // D小于等于256 mm1左矩阵Q，GS1循环内左矩阵复用,
     // GS1循环间开pingpong；D大于256使用单块Buffer，S1循环间驻留；fp32场景单块不驻留
@@ -230,24 +232,18 @@ private:
     // mm2右矩阵V
     typename KVL1BuffSel<INPUT_T, s2BaseSize, dBaseSize>::Type l1VBuffers;
     // L0A
-    using L0AType = typename L0ABuffSel<INPUT_T>::Type;
     L0AType mmL0ABuffers;
     // L0B
-    using L0BType = typename L0BBuffSel<INPUT_T, s2BaseSize, dBaseSize>::Type;
     L0BType mmL0BBuffers;
     // L0C
-    using L0CType = typename L0CBuffSel<INPUT_T, s1BaseSize, s2BaseSize, dVBaseSize>::Type;
     L0CType mmL0CBuffers;
 };
 
 TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FABlockCube<TEMPLATE_ARGS>::InitCubeBlock(TPipe* pipe, BufferManager<BufferType::L1>* l1BuffMgr,
-                                                                 __gm__ uint8_t* query, __gm__ uint8_t* key,
+__aicore__ inline void FABlockCube<TEMPLATE_ARGS>::InitCubeBlock(__gm__ uint8_t* query, __gm__ uint8_t* key,
                                                                  __gm__ uint8_t* value, __gm__ uint8_t* blockTable,
                                                                  __gm__ uint8_t* queryRope, __gm__ uint8_t* keyRope)
 {
-    tPipe = pipe;
-    l1BufferManagerPtr = l1BuffMgr;
     this->queryGm.gmTensor.SetGlobalBuffer((__gm__ INPUT_T*)query);
     if constexpr (hasRope) {
         this->queryRopeGm.gmTensor.SetGlobalBuffer((__gm__ INPUT_T*)queryRope);
@@ -334,47 +330,18 @@ __aicore__ inline void FABlockCube<TEMPLATE_ARGS>::InitQuant(ConstInfo<isInfer, 
 TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void FABlockCube<TEMPLATE_ARGS>::InitLocalBuffer()
 {
-    if constexpr ((dBaseSize > 256) || IsSameType<INPUT_T, float>::value) {
-        /* Float32场景以及D大于256的其他dtype场景，Bmm1左矩阵不开DB + 驻留 + 复用 + L1切K
-           Bmm2左矩阵3 Buffer循环，Bmm1右矩阵和Bmm2右矩阵在L1上切D轴，并开启DoubleBuffer
-           唯一不同的是D=256场景下的D轴只能切分到96，其余都可以切分到128，原因是D=256场景S1Base是128
-        */
-        constexpr uint32_t mm1LeftSize = s1BaseSize * dBaseSize * sizeof(INPUT_T);
-        /* fp8场景bmm1右矩阵在L1上全载*/
-        constexpr uint32_t mm1RightSize =
-            isFp8 ? (dBaseSize * s2BaseSize * sizeof(INPUT_T)) : (s2BaseSize * l1BaseD * sizeof(INPUT_T));
-        constexpr uint32_t mm2RightSize = s2BaseSize * l1BaseD * sizeof(INPUT_T);
-        l1QBuffers.Init((*l1BufferManagerPtr), mm1LeftSize);
-        l1KBuffers.Init((*l1BufferManagerPtr), mm1RightSize);
-        l1VBuffers.Init((*l1BufferManagerPtr), mm2RightSize);
-    } else {
-        constexpr uint32_t mm1LeftSize = s1BaseSize * dBaseSize * sizeof(INPUT_T);
-        constexpr uint32_t mm1RightSize = dBaseSize * s2BaseSize * sizeof(INPUT_T);
-        constexpr uint32_t mm2RightSize = (uint32_t)dVTemplateType * s2BaseSize * sizeof(INPUT_T);
-        l1QBuffers.Init((*l1BufferManagerPtr), mm1LeftSize);
-        l1KBuffers.Init((*l1BufferManagerPtr), mm1RightSize);
-        l1VBuffers.Init((*l1BufferManagerPtr), mm2RightSize);
-    }
+    using Events = FiaArch38FixedEvents;
+    l1QBuffers.InitAt(StaticL1Layout::qOffset, StaticL1Layout::qSlotBytes, Events::q, Events::q);
+    l1KBuffers.InitAt(StaticL1Layout::kOffset, StaticL1Layout::kSlotBytes, Events::k, Events::k);
+    l1VBuffers.InitAt(StaticL1Layout::vOffset, StaticL1Layout::vSlotBytes, Events::v, Events::v);
 
-    // L0A B C 当前写死，能否通过基础api获取
-    l0aBufferManager.Init(tPipe, 65536);  // 64 * 1024
-    l0bBufferManager.Init(tPipe, 65536);  // 64 * 1024
-    l0cBufferManager.Init(tPipe, 262144); // 256 * 1024
+    static_assert(2 * l0abSlotBytes == l0abCapacity && l0abSlotBytes % BLOCK_BYTE == 0);
+    static_assert(l0cSlotBytes % BLOCK_BYTE == 0 && s1BaseSize * s2BaseSize * FLOAT_BYTES <= l0cSlotBytes &&
+                  s1BaseSize * dVBaseSize * FLOAT_BYTES <= l0cSlotBytes);
     // L0A B C当前写死，要改成通过计算获取
-    if (IsSameType<INPUT_T, float>::value) {
-        mmL0ABuffers.Init(l0aBufferManager, 64 * 1024);
-        mmL0BBuffers.Init(l0bBufferManager, 64 * 1024);
-    } else {
-        mmL0ABuffers.Init(l0aBufferManager, 32 * 1024);
-        mmL0BBuffers.Init(l0bBufferManager, 32 * 1024);
-    }
-
-    if constexpr (s1BaseSize * s2BaseSize * FLOAT_BYTES <= (L0C_SIZE * KB_TO_BYTES) / NUM_4 &&
-                  s1BaseSize * dVBaseSize * FLOAT_BYTES <= (L0C_SIZE * KB_TO_BYTES) / NUM_4) {
-        mmL0CBuffers.Init(l0cBufferManager, (L0C_SIZE / NUM_4) * KB_TO_BYTES);
-    } else {
-        mmL0CBuffers.Init(l0cBufferManager, (L0C_SIZE / NUM_2) * KB_TO_BYTES);
-    }
+    mmL0ABuffers.InitAt(0, l0abSlotBytes, Events::l0aReady, Events::l0aFree);
+    mmL0BBuffers.InitAt(0, l0abSlotBytes, Events::l0bReady, Events::l0bFree);
+    mmL0CBuffers.InitAt(0, l0cSlotBytes, Events::l0c, Events::l0c);
 }
 
 /* 初始化GmTensor,设置shape信息并计算strides */
@@ -483,9 +450,9 @@ __aicore__ inline void FABlockCube<TEMPLATE_ARGS>::CalcS2Coord(RunInfo<isInfer>&
 }
 
 TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1(
-    Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf, RunInfo<isInfer>& runInfo,
-    ConstInfo<isInfer, hasRope>& constInfo)
+__aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1(FiaArch38UbResultBuffer& outputBuf,
+                                                               RunInfo<isInfer>& runInfo,
+                                                               ConstInfo<isInfer, hasRope>& constInfo)
 {
     CalcS1Coord(runInfo, constInfo);
     CalcS2Coord(runInfo, constInfo);
@@ -497,11 +464,12 @@ __aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1(
 }
 
 TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm2L1SplitN(
-    mm2ResPos& outputBuf, BuffersPolicy3buff<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD>& inputBuf,
-    RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo)
+__aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm2L1SplitN(mm2ResPos& outputBuf,
+                                                                       FiaArch38PBuffers& inputBuf,
+                                                                       RunInfo<isInfer>& runInfo,
+                                                                       ConstInfo<isInfer, hasRope>& constInfo)
 {
-    Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD> mm2A = inputBuf.Get();
+    FiaArch38PBuffer mm2A = inputBuf.Get();
 
     // dVTemplateType > 256, L1切N, 左矩阵不变，右矩阵每次循环搬运S2 * 128
     constexpr uint32_t baseN = l1BaseD;
@@ -599,9 +567,9 @@ __aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm2L1SplitN(
 }
 
 TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm2(
-    mm2ResPos& outputBuf, BuffersPolicy3buff<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD>& inputBuf,
-    RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo)
+__aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm2(mm2ResPos& outputBuf, FiaArch38PBuffers& inputBuf,
+                                                               RunInfo<isInfer>& runInfo,
+                                                               ConstInfo<isInfer, hasRope>& constInfo)
 {
     if constexpr (isInfer && layout == LayOutTypeEnum::LAYOUT_BNSD) {
         if (constInfo.isKvContinuous == 0) {
@@ -609,13 +577,13 @@ __aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm2(
         }
     }
 
-    WaitFlag<HardEvent::MTE3_MTE1>(cvSyncPtr->syncV1C2Mte3Mte1[runInfo.taskIdMod3]);
+    WaitFlag<HardEvent::MTE3_MTE1>(CVSyncEventIds::syncV1C2Mte3Mte1[runInfo.taskIdMod3]);
 
     if constexpr (IsSameType<INPUT_T, float>::value || (uint32_t)dVTemplateType > 256 ||
                   (uint32_t)dTemplateType > 256) {
         IterateBmm2L1SplitN(outputBuf, inputBuf, runInfo, constInfo);
     } else {
-        Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD> mm2A = inputBuf.GetCube();
+        FiaArch38PBuffer mm2A = inputBuf.GetCube();
         Buffer<BufferType::L1> mm2B = l1VBuffers.Get();
         mm2B.Wait<HardEvent::MTE1_MTE2>(); // 占用L1B
         LocalTensor<INPUT_T> mm2BTensor = mm2B.GetTensor<INPUT_T>();
@@ -674,7 +642,7 @@ __aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm2(
         mm2ResL0C.Set<HardEvent::M_FIX>();  // 通知
         mm2ResL0C.Wait<HardEvent::M_FIX>(); // 等待
 
-        WaitFlag<HardEvent::V_FIX>(cvSyncPtr->syncC2V2VFix[useSingleBmm2Res ? 0 : runInfo.taskIdMod2]);
+        WaitFlag<HardEvent::V_FIX>(CVSyncEventIds::syncC2V2VFix[useSingleBmm2Res ? 0 : runInfo.taskIdMod2]);
 
         FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams; // L0C→UB;FixpipeParamsM300:L0C→UB
         fixpipeParams.nSize = constInfo.dSizeV;                // L0C上的bmm1结果矩阵N方向的size大小
@@ -699,7 +667,7 @@ __aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm2(
                                                  fixpipeParams); // 将matmul结果从L0C搬运到UB
         mm2ResL0C.Set<HardEvent::FIX_M>();                       // 释放
     }
-    SetFlag<HardEvent::FIX_V>(cvSyncPtr->syncC2V2FixV[useSingleBmm2Res ? 0 : runInfo.taskIdMod2]);
+    SetFlag<HardEvent::FIX_V>(CVSyncEventIds::syncC2V2FixV[useSingleBmm2Res ? 0 : runInfo.taskIdMod2]);
 }
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -745,9 +713,9 @@ __aicore__ inline GlobalTensor<INPUT_T> FABlockCube<TEMPLATE_ARGS>::GetValueGm(R
 
 /* 针对S1Base=128, S2Base = 128, D > 128场景，L1全载，左矩阵驻留 + L0切D + L0Db*/
 TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1NdL0Split(
-    Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf, RunInfo<isInfer>& runInfo,
-    ConstInfo<isInfer, hasRope>& constInfo)
+__aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1NdL0Split(FiaArch38UbResultBuffer& outputBuf,
+                                                                        RunInfo<isInfer>& runInfo,
+                                                                        ConstInfo<isInfer, hasRope>& constInfo)
 {
     Buffer<BufferType::L1> mm1A;
     Buffer<BufferType::L1> mm1B;
@@ -898,9 +866,9 @@ __aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1NdL0Split(
 
 /* 针对useDn=true, S1Base=128, S2Base = 128, 128 < D <= 256场景，L1全载，左矩阵驻留 + L0切D + L0Db*/
 TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1DnSplitK(
-    Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf, RunInfo<isInfer>& runInfo,
-    ConstInfo<isInfer, hasRope>& constInfo)
+__aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1DnSplitK(FiaArch38UbResultBuffer& outputBuf,
+                                                                       RunInfo<isInfer>& runInfo,
+                                                                       ConstInfo<isInfer, hasRope>& constInfo)
 {
     Buffer<BufferType::L1> mm1A;
     Buffer<BufferType::L1> mm1B;
@@ -1003,34 +971,38 @@ __aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1DnSplitK(
 }
 
 TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1Nd(
-    Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf, RunInfo<isInfer>& runInfo,
-    ConstInfo<isInfer, hasRope>& constInfo)
+__aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1Nd(FiaArch38UbResultBuffer& outputBuf,
+                                                                 RunInfo<isInfer>& runInfo,
+                                                                 ConstInfo<isInfer, hasRope>& constInfo)
 {
     // 计算key的offset
-    Buffer<BufferType::L1> mm1A;
-    Buffer<BufferType::L1> mm1B;
+    LocalTensor<INPUT_T> mm1ATensor;
+    TEventID mm1AEvent;
     // 左矩阵复用，S2的第一次循环加载左矩阵
     // 加载左矩阵到L1 ,当前使用全载方式
     if (unlikely(runInfo.s2LoopCount == 0)) { // sOuter循环第一个基本块：搬运Q
-        mm1A = l1QBuffers.Get();
-        mm1A.Wait<HardEvent::MTE1_MTE2>(); // 占用L1A
-        LocalTensor<INPUT_T> mm1ATensor = mm1A.GetTensor<INPUT_T>();
+        auto& qSlot = l1QBuffers.Get();
+        mm1ATensor = qSlot.template GetTensor<INPUT_T>();
+        mm1AEvent = qSlot.template GetEventID<HardEvent::MTE1_MTE2>();
+        WaitFlag<HardEvent::MTE1_MTE2>(mm1AEvent); // 占用L1A
         uint64_t gmOffset = this->queryGm.offsetCalculator.GetOffset(runInfo.boIdx, runInfo.n2oIdx, runInfo.goIdx,
                                                                      coordInfo[runInfo.taskIdMod3].s1Coord, 0);
         CopyToL1Nd2Nz<INPUT_T>(mm1ATensor, this->queryGm.gmTensor[gmOffset], runInfo.s1RealSize, constInfo.dSize,
                                constInfo.mm1Ka);
-        mm1A.Set<HardEvent::MTE2_MTE1>(); // 通知
-    } else {                              // 非S2的第一次循环直接复用Q
-        mm1A = l1QBuffers.GetPre();
+        SetFlag<HardEvent::MTE2_MTE1>(mm1AEvent); // 通知
+    } else {                                      // 非S2的第一次循环直接复用Q
+        auto& qSlot = l1QBuffers.GetPre();
+        mm1ATensor = qSlot.template GetTensor<INPUT_T>();
+        mm1AEvent = qSlot.template GetEventID<HardEvent::MTE1_MTE2>();
         // 左矩阵复用时，sinner循环内不需要MTE2同步等待
-        mm1A.Set<HardEvent::MTE2_MTE1>(); // 通知
+        SetFlag<HardEvent::MTE2_MTE1>(mm1AEvent); // 通知
     }
 
     // 加载当前轮的右矩阵到L1
-    mm1B = l1KBuffers.Get();
-    mm1B.Wait<HardEvent::MTE1_MTE2>(); // 占用L1B
-    LocalTensor<INPUT_T> mm1BTensor = mm1B.GetTensor<INPUT_T>();
+    auto& kSlot = l1KBuffers.Get();
+    LocalTensor<INPUT_T> mm1BTensor = kSlot.template GetTensor<INPUT_T>();
+    const TEventID mm1BEvent = kSlot.template GetEventID<HardEvent::MTE1_MTE2>();
+    WaitFlag<HardEvent::MTE1_MTE2>(mm1BEvent); // 占用L1B
     if constexpr (isPa) {
         Position startPos;
         startPos.bIdx = runInfo.boIdx;
@@ -1062,10 +1034,10 @@ __aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1Nd(
         CopyToL1Nd2Nz<INPUT_T>(mm1BTensor, GetKeyGm(runInfo, constInfo)[runInfo.keyOffset], runInfo.s2RealSize,
                                constInfo.dSize, constInfo.mm1Kb);
     }
-    mm1B.Set<HardEvent::MTE2_MTE1>(); // 通知
+    SetFlag<HardEvent::MTE2_MTE1>(mm1BEvent); // 通知
 
-    mm1A.Wait<HardEvent::MTE2_MTE1>(); // 等待L1A
-    mm1B.Wait<HardEvent::MTE2_MTE1>(); // 等待L1B
+    WaitFlag<HardEvent::MTE2_MTE1>(mm1AEvent); // 等待L1A
+    WaitFlag<HardEvent::MTE2_MTE1>(mm1BEvent); // 等待L1B
 
     Buffer<BufferType::L0C> mm1ResL0C = mmL0CBuffers.Get();
     mm1ResL0C.Wait<HardEvent::FIX_M>(); // 占用
@@ -1079,18 +1051,17 @@ __aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1Nd(
     using L0C_TYPE = int32_t;
     constexpr uint32_t bmm1BaseK = (dBaseSize > 128) ? 128U : dBaseSize;
     MatmulBase<INPUT_T, INPUT_T, L0C_TYPE, 128, 128, bmm1BaseK, ABLayout::MK, ABLayout::KN>(
-        mm1A.GetTensor<INPUT_T>(), mm1B.GetTensor<INPUT_T>(), mmL0ABuffers, mmL0BBuffers,
-        mm1ResL0C.GetTensor<L0C_TYPE>(), param);
+        mm1ATensor, mm1BTensor, mmL0ABuffers, mmL0BBuffers, mm1ResL0C.GetTensor<L0C_TYPE>(), param);
     if (unlikely(runInfo.s2LoopCount == runInfo.s2LoopLimit)) {
-        mm1A.Set<HardEvent::MTE1_MTE2>(); // 释放L1A
+        SetFlag<HardEvent::MTE1_MTE2>(mm1AEvent); // 释放L1A
     }
 
-    mm1B.Set<HardEvent::MTE1_MTE2>(); // 释放L1B
+    SetFlag<HardEvent::MTE1_MTE2>(mm1BEvent); // 释放L1B
 
     mm1ResL0C.Set<HardEvent::M_FIX>();  // 通知
     mm1ResL0C.Wait<HardEvent::M_FIX>(); // 等待L0C
 
-    WaitFlag<HardEvent::V_FIX>(cvSyncPtr->syncC1V1VFix[runInfo.taskIdMod2]);
+    WaitFlag<HardEvent::V_FIX>(CVSyncEventIds::syncC1V1VFix[runInfo.taskIdMod2]);
 
     FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams; // L0C→UB
 
@@ -1116,14 +1087,14 @@ __aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1Nd(
     Fixpipe<T, L0C_TYPE, BMM1_FIXPIPE_CONFIG>(outputBuf.template GetTensor<T>(), mm1ResL0C.GetTensor<L0C_TYPE>(),
                                               fixpipeParams); // 将matmul结果从L0C搬运到UB
     mm1ResL0C.Set<HardEvent::FIX_M>();                        // 释放L0C
-    SetFlag<HardEvent::FIX_V>(cvSyncPtr->syncC1V1FixV[runInfo.taskIdMod2]);
+    SetFlag<HardEvent::FIX_V>(CVSyncEventIds::syncC1V1FixV[runInfo.taskIdMod2]);
 }
 
 /* 针对S1Base=128, S2Base = 128, D > 256场景，L1层面切K，且左矩阵单Buffer+驻留，右矩阵每次重新搬运。*/
 TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1NdL1SplitK(
-    Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf, RunInfo<isInfer>& runInfo,
-    ConstInfo<isInfer, hasRope>& constInfo)
+__aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1NdL1SplitK(FiaArch38UbResultBuffer& outputBuf,
+                                                                         RunInfo<isInfer>& runInfo,
+                                                                         ConstInfo<isInfer, hasRope>& constInfo)
 {
     constexpr uint32_t baseK = l1BaseD;
     uint32_t kLoops = (constInfo.dSize + baseK - 1) / baseK; // 尾块处理
@@ -1238,33 +1209,37 @@ __aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1NdL1SplitK(
 }
 
 TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1Dn(
-    Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf, RunInfo<isInfer>& runInfo,
-    ConstInfo<isInfer, hasRope>& constInfo)
+__aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1Dn(FiaArch38UbResultBuffer& outputBuf,
+                                                                 RunInfo<isInfer>& runInfo,
+                                                                 ConstInfo<isInfer, hasRope>& constInfo)
 {
-    Buffer<BufferType::L1> mm1A;
-    Buffer<BufferType::L1> mm1B;
+    LocalTensor<INPUT_T> mm1BTensor;
+    TEventID mm1BEvent;
     // 右矩阵复用，S2的第一次循环加载右矩阵
     // 加载右矩阵到L1 ,当前使用全载方式
     if (unlikely(runInfo.s2LoopCount == 0)) { // sOuter循环第一个基本块：搬运Q
-        mm1B = l1QBuffers.Get();
-        mm1B.Wait<HardEvent::MTE1_MTE2>(); // 占用L1A
-        LocalTensor<INPUT_T> mm1BTensor = mm1B.GetTensor<INPUT_T>();
+        auto& qSlot = l1QBuffers.Get();
+        mm1BTensor = qSlot.template GetTensor<INPUT_T>();
+        mm1BEvent = qSlot.template GetEventID<HardEvent::MTE1_MTE2>();
+        WaitFlag<HardEvent::MTE1_MTE2>(mm1BEvent); // 占用L1A
         uint64_t gmOffset = this->queryGm.offsetCalculator.GetOffset(runInfo.boIdx, runInfo.n2oIdx, runInfo.goIdx,
                                                                      coordInfo[runInfo.taskIdMod3].s1Coord, 0);
         CopyToL1Nd2Nz<INPUT_T>(mm1BTensor, this->queryGm.gmTensor[gmOffset], runInfo.s1RealSize, constInfo.dSize,
                                constInfo.mm1Ka);
-        mm1B.Set<HardEvent::MTE2_MTE1>(); // 通知
-    } else {                              // 非S2的第一次循环直接复用Q
-        mm1B = l1QBuffers.GetPre();
+        SetFlag<HardEvent::MTE2_MTE1>(mm1BEvent); // 通知
+    } else {                                      // 非S2的第一次循环直接复用Q
+        auto& qSlot = l1QBuffers.GetPre();
+        mm1BTensor = qSlot.template GetTensor<INPUT_T>();
+        mm1BEvent = qSlot.template GetEventID<HardEvent::MTE1_MTE2>();
         // 左矩阵复用时，sinner循环内不需要MTE2同步等待
-        mm1B.Set<HardEvent::MTE2_MTE1>(); // 通知
+        SetFlag<HardEvent::MTE2_MTE1>(mm1BEvent); // 通知
     }
     // 加载当前轮的左矩阵到L1
     // 计算key的offset
-    mm1A = l1KBuffers.Get();
-    mm1A.Wait<HardEvent::MTE1_MTE2>(); // 占用L1B
-    LocalTensor<INPUT_T> mm1ATensor = mm1A.GetTensor<INPUT_T>();
+    auto& kSlot = l1KBuffers.Get();
+    LocalTensor<INPUT_T> mm1ATensor = kSlot.template GetTensor<INPUT_T>();
+    const TEventID mm1AEvent = kSlot.template GetEventID<HardEvent::MTE1_MTE2>();
+    WaitFlag<HardEvent::MTE1_MTE2>(mm1AEvent); // 占用L1B
     if constexpr (isPa) {
         Position startPos;
         startPos.bIdx = runInfo.boIdx;
@@ -1292,10 +1267,10 @@ __aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1Dn(
         CopyToL1Nd2Nz<INPUT_T>(mm1ATensor, GetKeyGm(runInfo, constInfo)[runInfo.keyOffset], runInfo.s2RealSize,
                                constInfo.dSize, constInfo.mm1Kb);
     }
-    mm1A.Set<HardEvent::MTE2_MTE1>(); // 通知
+    SetFlag<HardEvent::MTE2_MTE1>(mm1AEvent); // 通知
 
-    mm1A.Wait<HardEvent::MTE2_MTE1>(); // 等待L1K
-    mm1B.Wait<HardEvent::MTE2_MTE1>(); // 等待L1Q
+    WaitFlag<HardEvent::MTE2_MTE1>(mm1AEvent); // 等待L1K
+    WaitFlag<HardEvent::MTE2_MTE1>(mm1BEvent); // 等待L1Q
 
     Buffer<BufferType::L0C> mm1ResL0C = mmL0CBuffers.Get();
     mm1ResL0C.Wait<HardEvent::FIX_M>(); // 占用
@@ -1308,17 +1283,16 @@ __aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1Dn(
     };
     using L0C_TYPE = int32_t;
     MatmulBase<INPUT_T, INPUT_T, L0C_TYPE, 128, 128, dBaseSize, ABLayout::MK, ABLayout::KN>(
-        mm1A.GetTensor<INPUT_T>(), mm1B.GetTensor<INPUT_T>(), mmL0ABuffers, mmL0BBuffers,
-        mm1ResL0C.GetTensor<L0C_TYPE>(), param);
+        mm1ATensor, mm1BTensor, mmL0ABuffers, mmL0BBuffers, mm1ResL0C.GetTensor<L0C_TYPE>(), param);
     if (unlikely(runInfo.s2LoopCount == runInfo.s2LoopLimit)) {
-        mm1B.Set<HardEvent::MTE1_MTE2>(); // 释放L1Q
+        SetFlag<HardEvent::MTE1_MTE2>(mm1BEvent); // 释放L1Q
     }
-    mm1A.Set<HardEvent::MTE1_MTE2>(); // 释放L1K
+    SetFlag<HardEvent::MTE1_MTE2>(mm1AEvent); // 释放L1K
 
     mm1ResL0C.Set<HardEvent::M_FIX>();  // 通知
     mm1ResL0C.Wait<HardEvent::M_FIX>(); // 等待L0C
 
-    WaitFlag<HardEvent::V_FIX>(cvSyncPtr->syncC1V1VFix[runInfo.taskIdMod2]);
+    WaitFlag<HardEvent::V_FIX>(CVSyncEventIds::syncC1V1VFix[runInfo.taskIdMod2]);
 
     FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams; // L0C→UB
     fixpipeParams.nSize =
@@ -1341,7 +1315,7 @@ __aicore__ inline void FABlockCube<TEMPLATE_ARGS>::IterateBmm1Dn(
     Fixpipe<T, int32_t, PFA_CFG_ROW_MAJOR_UB>(outputBuf.template GetTensor<T>(), mm1ResL0C.GetTensor<int32_t>(),
                                               fixpipeParams); // 将matmul结果从L0C搬运到UB
     mm1ResL0C.Set<HardEvent::FIX_M>();                        // 释放L0C
-    SetFlag<HardEvent::FIX_V>(cvSyncPtr->syncC1V1FixV[runInfo.taskIdMod2]);
+    SetFlag<HardEvent::FIX_V>(CVSyncEventIds::syncC1V1FixV[runInfo.taskIdMod2]);
 }
 
 TEMPLATES_DEF
@@ -1353,8 +1327,7 @@ public:
     static constexpr TPosition bmm2OutPos = FABlockCube<TEMPLATE_ARGS>::bmm2OutPos;
     static constexpr bool bmm2Write2Ub = FABlockCube<TEMPLATE_ARGS>::bmm2Write2Ub;
     __aicore__ inline FABlockCubeDummy(){};
-    __aicore__ inline void InitCubeBlock(TPipe* pipe, BufferManager<BufferType::L1>* l1BufferManagerPtr,
-                                         __gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* value,
+    __aicore__ inline void InitCubeBlock(__gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* value,
                                          __gm__ uint8_t* blockTable, __gm__ uint8_t* queryRope, __gm__ uint8_t* keyRope)
     {}
     __aicore__ inline void InitCubeInput(__gm__ uint8_t* key, __gm__ uint8_t* value,
@@ -1362,15 +1335,14 @@ public:
                                          __gm__ int64_t* actualSeqQlenAddr, __gm__ int64_t* actualSeqKvlenAddr)
     {}
 
-    __aicore__ inline void IterateBmm1(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf,
-                                       RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo)
+    __aicore__ inline void IterateBmm1(FiaArch38UbResultBuffer& outputBuf, RunInfo<isInfer>& runInfo,
+                                       ConstInfo<isInfer, hasRope>& constInfo)
     {}
 
-    using mm2ResPos = typename std::conditional<bmm2Write2Ub, Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>,
+    using mm2ResPos = typename std::conditional<bmm2Write2Ub, FiaArch38UbResultBuffer,
                                                 Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_FORWARD>>::type;
-    __aicore__ inline void IterateBmm2(mm2ResPos& outputBuf,
-                                       BuffersPolicy3buff<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD>& inputBuf,
-                                       RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo)
+    __aicore__ inline void IterateBmm2(mm2ResPos& outputBuf, FiaArch38PBuffers& inputBuf, RunInfo<isInfer>& runInfo,
+                                       ConstInfo<isInfer, hasRope>& constInfo)
     {}
     __aicore__ inline void InitGlobalBuffer(__gm__ uint8_t* deqScaleQK, __gm__ uint8_t* deqScaleV,
                                             ConstInfo<isInfer, hasRope>& constInfo)

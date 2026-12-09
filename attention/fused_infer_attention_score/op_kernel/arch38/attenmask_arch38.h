@@ -211,7 +211,7 @@ __aicore__ inline int64_t ComputeOffsetForPrefixRectangle(const int64_t& delta, 
 #ifndef __CCE_KT_TEST__
 template <bool hasAtten>
 __aicore__ inline void MergeBandModeMask(LocalTensor<uint8_t>& maskPre, LocalTensor<uint8_t>& maskNext,
-                                         int32_t& s1RealSize, int64_t s2BaseSize)
+                                         int32_t s1RealSize, int64_t s2BaseSize)
 {
     uint64_t maskPreUb = maskPre.GetPhyAddr();
     uint64_t maskNextUb = maskNext.GetPhyAddr();
@@ -249,7 +249,7 @@ __aicore__ inline void MergeBandModeMask(LocalTensor<uint8_t>& maskPre, LocalTen
 
 template <bool hasAtten>
 __aicore__ inline void MergePrefixModeMask(LocalTensor<uint8_t>& maskPre, LocalTensor<uint8_t>& maskNext,
-                                           int32_t& s1RealSize, int64_t s2BaseSize)
+                                           int32_t s1RealSize, int64_t s2BaseSize)
 {
     uint64_t maskPreUb = maskPre.GetPhyAddr();
     uint64_t maskNextUb = maskNext.GetPhyAddr();
@@ -283,12 +283,12 @@ __aicore__ inline void MergePrefixModeMask(LocalTensor<uint8_t>& maskPre, LocalT
 #else
 template <bool hasAtten>
 __aicore__ inline void MergeBandModeMask(LocalTensor<uint8_t>& maskPre, LocalTensor<uint8_t>& maskNext,
-                                         int32_t& halfS1RealSize, int64_t s2BaseSize)
+                                         int32_t halfS1RealSize, int64_t s2BaseSize)
 {}
 
 template <bool hasAtten>
 __aicore__ inline void MergePrefixModeMask(LocalTensor<uint8_t>& maskPre, LocalTensor<uint8_t>& maskNext,
-                                           int32_t& halfS1RealSize, int64_t s2BaseSize)
+                                           int32_t halfS1RealSize, int64_t s2BaseSize)
 {}
 #endif
 
@@ -499,6 +499,20 @@ __aicore__ inline void AttenMaskCopyIn(TQue<QuePosition::VECIN, 1>& attenMaskInQ
         }
         return;
     }
+}
+
+template <bool hasAtten, bool isFd = false, bool hasRope = false, bool isInfer = false>
+__aicore__ inline void AttenMaskCopyIn(LocalTensor<uint8_t>& attenMaskUb, GlobalTensor<uint8_t>& srcTensor,
+                                       RunInfo<isInfer>& runInfo, ConstInfo<isInfer, hasRope>& constInfo,
+                                       AttenMaskInfo& attenMaskInfo, TEventID maskConsumed, TEventID maskCopyDone)
+{
+    // 静态路径使用受支持的单份 mask 搬运流程。
+    WaitFlag<HardEvent::V_MTE2>(maskConsumed);
+    int64_t maskOffset = ComputeAttenMaskOffset<hasAtten, isFd>(runInfo, constInfo, attenMaskInfo);
+    BoolCopyInRegbase<isInfer>(attenMaskUb, srcTensor, maskOffset, runInfo.s1RealSize, runInfo.s2RealSize,
+                               attenMaskInfo.attenMaskS2Size, constInfo.s2BaseSize, constInfo);
+    SetFlag<HardEvent::MTE2_V>(maskCopyDone);
+    WaitFlag<HardEvent::MTE2_V>(maskCopyDone);
 }
 
 } // namespace regbaseutil

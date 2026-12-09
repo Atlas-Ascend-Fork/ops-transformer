@@ -741,65 +741,53 @@ __aicore__ inline void InvalidLineUpdate(const LocalTensor<T>& dstTensor, const 
     InvalidLineUpdate<T, srcD>(dstUb, srcUb, maxUb, m, d, minValue, invalidValue);
 }
 
-template <typename T, bool hasTail>
-__simd_vf__ inline void RowInvalidUpdateVF(__ubuf__ T* finalUb, __ubuf__ float* maxUb, const uint16_t m,
-                                           const uint16_t d, int64_t dSize)
+template <bool hasTail>
+__simd_vf__ inline void RowInvalidUpdateVF(__ubuf__ uint32_t* finalUb, __ubuf__ uint32_t* maxUb, const uint16_t m,
+                                           const uint16_t rowWords, const uint32_t strideWords,
+                                           const uint32_t invalidMaxBits)
 {
-    constexpr uint16_t floatRepSize = 64; // 64: a single register holds 64 float elements
-    const uint16_t dLoops = d / floatRepSize;
-
-    constexpr uint32_t tmpZero = 0x00000000; // zero value of fp16 and fp32
-    const T zeroValue = *((T*)&tmpZero);
-    constexpr uint32_t tmpMin = 0xFF7FFFFF; // min value of float
-    const float minValue = *((float*)&tmpMin);
-
-    Reg::RegTensor<float> vregMinValue;
-    Reg::RegTensor<T> vregZeroValue;
-    Reg::RegTensor<float> vregMax;
-    Reg::RegTensor<T> vregFinal;
-    Reg::RegTensor<T> vregFinalNew;
-
-    Reg::MaskReg pregAll = Reg::CreateMask<T, Reg::MaskPattern::ALL>();
-    Reg::MaskReg pregCompare;
-
-    Reg::MaskReg pregTailD;
+    constexpr uint16_t wordsPerReg = 64;
+    const uint16_t fullChunks = rowWords / wordsPerReg;
+    Reg::RegTensor<uint32_t> vregMax;
+    Reg::RegTensor<uint32_t> vregZero;
+    Reg::MaskReg pregAll = Reg::CreateMask<uint32_t, Reg::MaskPattern::ALL>();
+    Reg::MaskReg pregTail;
     if constexpr (hasTail) {
-        uint32_t pltTailD = static_cast<uint32_t>(d % floatRepSize);
-        pregTailD = Reg::UpdateMask<T>(pltTailD);
+        uint32_t tailWords = rowWords % wordsPerReg;
+        pregTail = Reg::UpdateMask<uint32_t>(tailWords);
     }
 
-    Reg::Duplicate<float, float>(vregMinValue, minValue);
-    Reg::Duplicate<T, T>(vregZeroValue, zeroValue);
+    Reg::Duplicate(vregZero, uint32_t{0});
     for (uint16_t i = 0; i < m; ++i) {
-        Reg::DataCopy<float, Reg::LoadDist::DIST_BRC_B32>(vregMax, maxUb + i);
-        Reg::Compare<float, CMPMODE::EQ>(pregCompare, vregMax, vregMinValue, pregAll);
-        for (uint16_t j = 0; j < dLoops; ++j) {
-            Reg::DataCopy<T, Reg::LoadDist::DIST_NORM>(vregFinal, finalUb + i * dSize + j * floatRepSize);
-            Reg::Select<T>(vregFinalNew, vregZeroValue, vregFinal, pregCompare);
-            Reg::DataCopy<T, Reg::StoreDist::DIST_NORM_B32>(finalUb + i * dSize + j * floatRepSize, vregFinalNew,
-                                                            pregAll);
+        __ubuf__ uint32_t* rowUb = finalUb + i * strideWords;
+        Reg::MaskReg pregInvalid;
+        Reg::DataCopy<uint32_t, Reg::LoadDist::DIST_BRC_B32>(vregMax, maxUb + i);
+        Reg::CompareScalar<uint32_t, CMPMODE::EQ>(pregInvalid, vregMax, invalidMaxBits, pregAll);
+        for (uint16_t j = 0; j < fullChunks; ++j) {
+            Reg::DataCopy<uint32_t, Reg::StoreDist::DIST_NORM_B32>(rowUb + j * wordsPerReg, vregZero, pregInvalid);
         }
         if constexpr (hasTail) {
-            Reg::DataCopy<T, Reg::LoadDist::DIST_NORM>(vregFinal, finalUb + i * dSize + dLoops * floatRepSize);
-            Reg::Select<T>(vregFinalNew, vregZeroValue, vregFinal, pregCompare);
-            Reg::DataCopy<T, Reg::StoreDist::DIST_NORM_B32>(finalUb + i * dSize + dLoops * floatRepSize, vregFinalNew,
-                                                            pregTailD);
+            Reg::MaskReg pregInvalidTail;
+            Reg::MaskAnd(pregInvalidTail, pregInvalid, pregTail, pregAll);
+            Reg::DataCopy<uint32_t, Reg::StoreDist::DIST_NORM_B32>(rowUb + fullChunks * wordsPerReg, vregZero,
+                                                                   pregInvalidTail);
         }
     }
 }
 
 template <typename T>
 __aicore__ inline void RowInvalidUpdateVF(const LocalTensor<T>& finalTensor, const LocalTensor<float>& maxTensor,
-                                          const uint16_t m, const uint16_t d, int64_t dSize)
+                                          const uint16_t m, const uint16_t rowWords, const uint32_t strideWords,
+                                          const uint32_t invalidMaxBits)
 {
-    __ubuf__ T* finalUb = (__ubuf__ T*)finalTensor.GetPhyAddr();
-    __ubuf__ float* maxUb = (__ubuf__ float*)maxTensor.GetPhyAddr();
-
-    constexpr uint16_t floatRepSize = 64;
-    if ((d % floatRepSize) > 0) {
-        RowInvalidUpdateVF<T, true>(finalUb, maxUb, m, d, dSize);
+    // 按 32 位字比较哨兵并清零，保持原物理写区间。
+    auto* finalUb = reinterpret_cast<__ubuf__ uint32_t*>(finalTensor.GetPhyAddr());
+    auto* maxUb = reinterpret_cast<__ubuf__ uint32_t*>(maxTensor.GetPhyAddr());
+    constexpr uint16_t wordsPerReg = 64;
+    if (rowWords % wordsPerReg != 0) {
+        RowInvalidUpdateVF<true>(finalUb, maxUb, m, rowWords, strideWords, invalidMaxBits);
     } else {
-        RowInvalidUpdateVF<T, false>(finalUb, maxUb, m, d, dSize);
+        RowInvalidUpdateVF<false>(finalUb, maxUb, m, rowWords, strideWords, invalidMaxBits);
     }
 }
 

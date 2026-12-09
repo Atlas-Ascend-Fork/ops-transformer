@@ -54,14 +54,17 @@ public:
     postQuantBf16GmType postQuantOffsetBf16Gm;
 
     /* =====================UB变量========================== */
-    TBuf<> lseTmpBuff;
-    TQue<QuePosition::VECOUT, 1> softmaxLseQueue;
-    TQue<QuePosition::VECOUT, 1> FDResOutputQue;
-    TQue<QuePosition::VECIN, 1> accumOutInputQue;
-    TQue<QuePosition::VECIN, 1> softmaxMaxInputQue; // FD
-    TQue<QuePosition::VECIN, 1> softmaxSumInputQue; // FD
-    TQue<QuePosition::VECIN, 1> postQuantScaleQue;  // postQuant
-    TQue<QuePosition::VECIN, 1> postQuantOffsetQue; // postQuant
+    using FDInputQueue = std::conditional_t<isFd, TQue<QuePosition::VECIN, 1>, FiaArch38EmptyResource>;
+    using FDPostQuantQueue =
+        std::conditional_t<isFd && POST_QUANT, TQue<QuePosition::VECIN, 1>, FiaArch38EmptyResource>;
+    std::conditional_t<isFd, TBuf<>, FiaArch38EmptyResource> lseTmpBuff;
+    std::conditional_t<isFd, TQue<QuePosition::VECOUT, 1>, LocalTensor<float>> softmaxLseQueue;
+    std::conditional_t<isFd, TQue<QuePosition::VECOUT, 1>, FiaArch38EmptyResource> FDResOutputQue;
+    FDInputQueue accumOutInputQue;
+    FDInputQueue softmaxMaxInputQue;     // FD
+    FDInputQueue softmaxSumInputQue;     // FD
+    FDPostQuantQueue postQuantScaleQue;  // postQuant
+    FDPostQuantQueue postQuantOffsetQue; // postQuant
 
     __aicore__ inline FABlockVecInfer(){};
     __aicore__ inline void InitCubeVecSharedParams(CVSharedParams<isInfer, isPa>& sharedParams, int32_t aicIdx,
@@ -287,14 +290,9 @@ TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::InitUniqueLocalBuffer(ConstInfo<isInfer, hasRope>& constInfo)
 {
     if (constInfo.isSoftmaxLseEnable) {
-        // 8: 适配TND，每行的结果存为8个重复lse元素（32B对齐）；无subblock再分块，vec1算完整的S1基本块
-        this->tPipe->InitBuffer(softmaxLseQueue, 1, BaseClass::s1BaseSize * sizeof(float) * 8);
-    }
-    if constexpr (POST_QUANT) {
-        this->tPipe->InitBuffer(postQuantScaleQue, 1, 2048); // 2K
-        if (constInfo.isPostQuantOffsetExist) {
-            this->tPipe->InitBuffer(postQuantOffsetQue, 1, 2048); // 2K
-        }
+        using Layout = typename BaseClass::StaticUbLayout;
+        softmaxLseQueue = FiaArch38TensorAt<float>(TPosition::VECOUT, Layout::lseOffset, Layout::lseBytes);
+        SetFlag<HardEvent::MTE3_V>(this->lseEvent);
     }
 }
 
@@ -412,10 +410,12 @@ __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::SoftmaxLseCopyOut(LocalTe
     if (!constInfo.isSoftmaxLseEnable) {
         return;
     }
-    LocalTensor<float> lseUb = this->softmaxLseQueue.template AllocTensor<float>();
+    LocalTensor<float> lseUb;
+    WaitFlag<HardEvent::MTE3_V>(this->lseEvent);
+    lseUb = softmaxLseQueue;
     ComputeLseOutputVF(lseUb, softmaxSumTmp, softmaxMaxTmp, runInfo.halfS1RealSize);
-    softmaxLseQueue.template EnQue(lseUb);
-    softmaxLseQueue.DeQue<float>();
+    SetFlag<HardEvent::V_MTE3>(this->lseEvent);
+    WaitFlag<HardEvent::V_MTE3>(this->lseEvent);
     DataCopyExtParams intriParams1;
     intriParams1.blockLen = sizeof(float);
     intriParams1.blockCount = runInfo.halfS1RealSize;
@@ -430,36 +430,39 @@ __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::SoftmaxLseCopyOut(LocalTe
         intriParams1.dstStride = 0;
     }
     DataCopyPad(this->softmaxLseGm[runInfo.softmaxLseOffset], lseUb, intriParams1);
-    softmaxLseQueue.FreeTensor(lseUb);
+    SetFlag<HardEvent::MTE3_V>(this->lseEvent);
 }
 
 TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::InitOutputSingleCore(ConstInfo<isInfer, hasRope>& constInfo)
 {
     auto& initParams = this->tilingData->initOutputParams;
-    uint32_t tailSize = initParams.totalOutputSize - constInfo.aivIdx * initParams.singleCoreSize;
-    uint32_t singleInitOutputSize = tailSize < initParams.singleCoreSize ? tailSize : initParams.singleCoreSize;
+    const int64_t coreOffset = static_cast<int64_t>(constInfo.aivIdx) * initParams.singleCoreSize;
+    if (coreOffset >= initParams.totalOutputSize) {
+        return;
+    }
+    const int64_t tailSize = initParams.totalOutputSize - coreOffset;
+    const int64_t singleInitOutputSize = tailSize < initParams.singleCoreSize ? tailSize : initParams.singleCoreSize;
     if constexpr (POST_QUANT) {
-        InitOutput<half>(this->attentionOutInitGm[constInfo.aivIdx * initParams.singleCoreSize / 2],
-                         singleInitOutputSize / 2, 0.0);
+        InitFiaArch38OutputStatic<half>(this->attentionOutInitGm[coreOffset / 2], singleInitOutputSize / 2, 0.0);
     } else {
-        InitOutput<OUTPUT_T>(this->attentionOutGm[constInfo.aivIdx * initParams.singleCoreSize], singleInitOutputSize,
-                             0.0);
+        InitFiaArch38OutputStatic<OUTPUT_T>(this->attentionOutGm[coreOffset], singleInitOutputSize, 0.0);
     }
 }
 
 TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::InitLseOutputSingleCore(ConstInfo<isInfer, hasRope>& constInfo)
 {
-    int64_t coreNum = GetBlockNum() * GetTaskRation();
+    const int64_t coreNum = static_cast<int64_t>(GetBlockNum()) * GetTaskRation();
     auto& initParams = this->tilingData->initOutputParams;
     if (coreNum != 0 && constInfo.aivIdx < coreNum) {
         int64_t singleCoreLseSize = initParams.totalSoftMaxLseOutputSize / coreNum;
         if (constInfo.aivIdx == coreNum - 1) {
             singleCoreLseSize += initParams.totalSoftMaxLseOutputSize % coreNum;
         }
-        InitOutput<float>(softmaxLseGm[constInfo.aivIdx * (initParams.totalSoftMaxLseOutputSize / coreNum)],
-                          singleCoreLseSize, 3e+99); // 3e+99:set the value of invalid batch to inf
+        InitFiaArch38OutputStatic<float>(
+            softmaxLseGm[constInfo.aivIdx * (initParams.totalSoftMaxLseOutputSize / coreNum)], singleCoreLseSize,
+            3e+99); // 无效 batch 使用正无穷。
     }
 }
 
@@ -482,7 +485,7 @@ __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::CombineSplitKVRes(ConstIn
     uint64_t lseOffset = 0;
 
     // 尾块与非尾块都使用这些ub，减少处理次数
-    LocalTensor<T> lseMaxUb = lseTmpBuff.Get<T>(); // 复用内存
+    LocalTensor<T> lseMaxUb = lseTmpBuff.template Get<T>(); // 复用内存
     uint32_t shapeArray[] = {(uint32_t)gSplitSize, fp32BaseSize};
     lseMaxUb.SetShapeInfo(ShapeInfo(2, shapeArray, DataFormat::ND)); // 2 for shape
 
@@ -491,9 +494,9 @@ __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::CombineSplitKVRes(ConstIn
     for (uint32_t i = 0; i < loopCount - 1; i++) {
         uint32_t startRow = i * gSplitSize;
         CopyLseIn(constInfo, bIdx, n2Idx, startRow, gSplitSize);
-        LocalTensor<T> softmaxMaxLocal = softmaxMaxInputQue.DeQue<T>();
+        LocalTensor<T> softmaxMaxLocal = softmaxMaxInputQue.template DeQue<T>();
         // 内存复用，同时作为输出 scale 值
-        LocalTensor<T> softmaxSumLocal = softmaxSumInputQue.DeQue<T>();
+        LocalTensor<T> softmaxSumLocal = softmaxSumInputQue.template DeQue<T>();
 
         lseOffset = (bIdx * constInfo.n2Size + n2Idx) * constInfo.gSize + i * gSplitSize;
         ComputeScaleValue(softmaxMaxLocal, softmaxSumLocal, constInfo, gSplitSize, lseOffset);
@@ -509,9 +512,9 @@ __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::CombineSplitKVRes(ConstIn
     if (tailSplitSize > 0) {
         uint32_t startRow = (loopCount - 1) * gSplitSize;
         CopyLseIn(constInfo, bIdx, n2Idx, startRow, tailSplitSize);
-        LocalTensor<T> softmaxMaxLocal = softmaxMaxInputQue.DeQue<T>();
+        LocalTensor<T> softmaxMaxLocal = softmaxMaxInputQue.template DeQue<T>();
         // 内存复用，同时作为输出 scale 值
-        LocalTensor<T> softmaxSumLocal = softmaxSumInputQue.DeQue<T>();
+        LocalTensor<T> softmaxSumLocal = softmaxSumInputQue.template DeQue<T>();
 
         lseOffset = (bIdx * constInfo.n2Size + n2Idx) * constInfo.gSize + (loopCount - 1) * gSplitSize;
         ComputeScaleValue(softmaxMaxLocal, softmaxSumLocal, constInfo, tailSplitSize, lseOffset);
@@ -539,7 +542,7 @@ __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::ComputeScaleValue(LocalTe
                          constInfo.isSoftmaxLseEnable);
     if (constInfo.isSoftmaxLseEnable) {
         softmaxLseQueue.template EnQue<T>(lseOutputUb);
-        softmaxLseQueue.DeQue<T>();
+        softmaxLseQueue.template DeQue<T>();
         DataCopyExtParams intriParams1;
         intriParams1.blockLen = sizeof(float);
         intriParams1.blockCount = splitSize;
@@ -585,8 +588,8 @@ __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::CopyLseIn(ConstInfo<isInf
                                                                  uint32_t n2Idx, uint32_t startRow,
                                                                  uint32_t dealRowCount)
 {
-    LocalTensor<T> softmaxMaxLocal = softmaxMaxInputQue.AllocTensor<T>();
-    LocalTensor<T> softmaxSumLocal = softmaxSumInputQue.AllocTensor<T>();
+    LocalTensor<T> softmaxMaxLocal = softmaxMaxInputQue.template AllocTensor<T>();
+    LocalTensor<T> softmaxSumLocal = softmaxSumInputQue.template AllocTensor<T>();
 
     DataCopyExtParams copyInParams;
     DataCopyPadExtParams<T> copyInPadParams;
@@ -618,7 +621,7 @@ __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::CopyFinalResOut(ConstInfo
                                                                        uint32_t dealRowCount,
                                                                        uint64_t perChannelQuantOffset)
 {
-    LocalTensor<OUTPUT_T> tmpBmm2ResCastTensor = FDResOutputQue.AllocTensor<OUTPUT_T>();
+    LocalTensor<OUTPUT_T> tmpBmm2ResCastTensor = FDResOutputQue.template AllocTensor<OUTPUT_T>();
     uint32_t dSizeAligned64 = (uint32_t)dVTemplateType;
     if constexpr (BaseClass::splitD) {
         dSizeAligned64 = constInfo.dBasicBlock;
@@ -633,7 +636,7 @@ __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::CopyFinalResOut(ConstInfo
     }
 
     FDResOutputQue.EnQue(tmpBmm2ResCastTensor);
-    FDResOutputQue.DeQue<OUTPUT_T>();
+    FDResOutputQue.template DeQue<OUTPUT_T>();
     ReduceFDDataCopyOut(constInfo, attenOutOffset, tmpBmm2ResCastTensor, startRow, dealRowCount, dSizeAligned64,
                         constInfo.dSizeV);
     FDResOutputQue.FreeTensor(tmpBmm2ResCastTensor);
@@ -652,7 +655,7 @@ __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::ReduceFinalRes(ConstInfo<
     for (uint32_t j = 0; j < constInfo.actualCombineLoopSize; ++j) {
         // 第一次，mul结果直接放到dst里
         CopyAccumOutIn(constInfo, bIdx, n2Idx, j, startRow, dealRowCount);
-        LocalTensor<T> accumOutLocal = accumOutInputQue.DeQue<T>();
+        LocalTensor<T> accumOutLocal = accumOutInputQue.template DeQue<T>();
         ReduceFinalRes_VF<T>(dst, lseLocal, accumOutLocal, dealRowCount, dSizeAligned64, j);
         accumOutInputQue.FreeTensor(accumOutLocal);
     }
@@ -664,7 +667,7 @@ __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::CopyAccumOutIn(ConstInfo<
                                                                       uint32_t splitKVIndex, uint32_t startRow,
                                                                       uint32_t dealRowCount)
 {
-    LocalTensor<T> accumOutLocal = accumOutInputQue.AllocTensor<T>();
+    LocalTensor<T> accumOutLocal = accumOutInputQue.template AllocTensor<T>();
     int64_t dSizeAligned64 = (int64_t)dVTemplateType;
     if constexpr (BaseClass::splitD) {
         dSizeAligned64 = constInfo.dBasicBlock;
@@ -739,7 +742,12 @@ __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::PostQuant(ConstInfo<isInf
                                                                  LocalTensor<VEC2_RES_T>& vec2ResUb, int64_t vec2S1Idx,
                                                                  int64_t dSizeAligned64)
 {
-    AscendQuant(attenOut, vec2ResUb, constInfo.postQuantScaleValue, constInfo.postQuantOffsetValue,
+    using Layout = typename BaseClass::StaticUbLayout;
+    constexpr uint32_t ubEnd = AscendC::GetUBSizeInBytes();
+    static_assert(Layout::totalBytes < ubEnd && Layout::totalBytes % BLOCK_BYTE == 0 &&
+                  (ubEnd - Layout::totalBytes) % BLOCK_BYTE == 0);
+    auto quantScratch = FiaArch38TensorAt<uint8_t>(TPosition::LCM, Layout::totalBytes, ubEnd - Layout::totalBytes);
+    AscendQuant(attenOut, vec2ResUb, quantScratch, constInfo.postQuantScaleValue, constInfo.postQuantOffsetValue,
                 runInfo.vec2S1RealSize * dSizeAligned64);
 }
 
