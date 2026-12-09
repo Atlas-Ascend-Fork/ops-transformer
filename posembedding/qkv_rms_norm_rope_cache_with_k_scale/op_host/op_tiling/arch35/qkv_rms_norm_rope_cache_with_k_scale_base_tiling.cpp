@@ -394,10 +394,13 @@ ge::graphStatus QkvRmsNormRopeCacheWithKScaleBaseTiling::ValidateMropeSection()
                                 .c_str()),
                         return ge::GRAPH_FAILED);
         }
-        OP_CHECK_IF(section > halfHeadDim - sectionSum,
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "mrope_section", "sum exceeds D/2",
-                                                          "the sum of mrope_section must not exceed D/2"),
-                    return ge::GRAPH_FAILED);
+        if (section > halfHeadDim - sectionSum) {
+            const uint64_t runningSum = static_cast<uint64_t>(sectionSum) + static_cast<uint64_t>(section);
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                opName_, "sum(mrope_section)", std::to_string(runningSum).c_str(),
+                ("the running sum must not exceed D/2 (" + std::to_string(halfHeadDim) + ")").c_str());
+            return ge::GRAPH_FAILED;
+        }
         sectionSum += section;
     }
     mropeSectionH_ = static_cast<uint64_t>(sectionData[1]);
@@ -1535,8 +1538,8 @@ ge::graphStatus QkvRmsNormRopeCacheWithKScaleBaseTiling::ValidateCompileInfo(
     const QkvRmsNormRopeCacheWithKScaleCompileInfo& compileInfo) const
 {
     OP_LOGD(context_,
-            "QkvRmsNormRopeCacheWithKScale compile info: aicNum=%u aivNum=%u ubSize=%llu l1Size=%llu "
-            "l0cSize=%llu opWorkspaceSize=%llu.",
+            "QkvRmsNormRopeCacheWithKScale compile info: aicNum=%u aivNum=%u ubSize=%lu bytes l1Size=%lu bytes "
+            "l0cSize=%lu bytes opWorkspaceSize=%lu bytes.",
             compileInfo.aicNum, compileInfo.aivNum, compileInfo.ubSize, compileInfo.l1Size, compileInfo.l0cSize,
             compileInfo.opWorkspaceSize);
     if (GetSceneTraits(scene_).usesAivOnlyKernel) {
@@ -1685,13 +1688,16 @@ ge::graphStatus QkvRmsNormRopeCacheWithKScaleBaseTiling::ResolveScene()
     const bool hasMropePosition = input_.mropePosition.descriptorPresent;
     const bool rotationPresent = input_.rotation.descriptorPresent;
     if (hasMropePosition != hasMropeSection_) {
-        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(opName_, "mrope_position/mrope_section", "presence mismatch",
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(opName_, "mrope_position, mrope_section",
+                                               hasMropePosition ? "present, absent" : "absent, present",
                                                "both M-RoPE parameters must be provided together");
         return ge::GRAPH_FAILED;
     }
     if (hasMropePosition && (hasQueryStartLoc || hasSeqLens)) {
-        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(opName_, "query_start_loc/seq_lens", "not absent",
-                                               "query_start_loc and seq_lens must be absent in the M-RoPE scene");
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+            opName_, "query_start_loc, seq_lens",
+            (std::string(hasQueryStartLoc ? "present" : "absent") + ", " + (hasSeqLens ? "present" : "absent")).c_str(),
+            "query_start_loc and seq_lens must be absent in the M-RoPE scene");
         return ge::GRAPH_FAILED;
     }
     ropeMode_ = hasMropePosition ? RopeMode::MROPE : RopeMode::ROPE;

@@ -44,8 +44,8 @@ ge::graphStatus TilingPrepare4QkvRmsNormRopeCacheWithKScale(gert::TilingParseCon
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_C, compileInfo->l0cSize);
     compileInfo->opWorkspaceSize = static_cast<uint64_t>(ascendcPlatform.GetLibApiWorkSpaceSize());
     OP_LOGD(context,
-            "QkvRmsNormRopeCacheWithKScale tiling prepare resources: aicNum=%u aivNum=%u ubSize=%llu "
-            "l1Size=%llu l0cSize=%llu opWorkspaceSize=%llu.",
+            "QkvRmsNormRopeCacheWithKScale tiling prepare resources: aicNum=%u aivNum=%u ubSize=%lu bytes "
+            "l1Size=%lu bytes l0cSize=%lu bytes opWorkspaceSize=%lu bytes.",
             compileInfo->aicNum, compileInfo->aivNum, compileInfo->ubSize, compileInfo->l1Size, compileInfo->l0cSize,
             compileInfo->opWorkspaceSize);
     return ge::GRAPH_SUCCESS;
