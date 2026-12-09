@@ -320,7 +320,7 @@ aclnnStatus aclnnRecurrentGatedDeltaRule(
 - 输入shape大小需满足约束：$0 < L_i \le 8$，$0 < N_k \le 256$，$N_k \le N_v \le 256$，$N_v$ % $N_k == 0$，$0 < D_k \le 512$，$0 < D_v \le 512$，$0 < T$，$0 < B$，$T \le BlockNum$。
 - stateRef仅支持0轴、1轴非连续Tensor。
 - 以下约束由于算子无法获取tensor中具体数值，故需用户保证，算子不校验：
-  - $ssmStateIndices[i] < BlockNum$
+  - $ssmStateIndices[i] < BlockNum$，确定性实现禁止多条序列共享同一槽位，若共享则不保证确定性实现。
   - $0 < actualSeqLengths[i] \le 8$，且$actualSeqLengths[i]$累加和等于$T$
   - 仅当提供numAcceptedTokens时，需满足$1 \le numAcceptedTokens[i] \le actualSeqLengths[i]$。
   - $-1 \le query[i][j][k] \le 1$

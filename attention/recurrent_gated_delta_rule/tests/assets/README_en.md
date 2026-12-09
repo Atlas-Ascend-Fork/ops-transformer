@@ -23,7 +23,7 @@ Based on the ops-test-kit (TTK) test framework, this directory implements E2E an
 ### Accuracy Standards
 
 - The tolerance declares the community standard `stat_rel_err` (bfloat16).
-- The comparison criteria (`impl/compare.py`): `np.isclose(rtol=0.0078125, atol=0.0001)`. A case passes only when the pass rate is ≥ 99.5% and the maximum relative error is < 10.0.
+- The comparison criteria (`impl/compare.py`): `np.isclose(rtol=0.0078125, atol=0.0001)`. A case passes only when the pass rate is ≥ 99.5% and the maximum relative error is < 10.0. A mismatched element with NaN or Inf on either side fails the case regardless of pass rate.
 
 ### Environment Configuration
 

@@ -1363,7 +1363,6 @@ if __name__ == "__main__":
         data_type = torch.bfloat16
     else:
         raise ValueError("Error: data_type only support bfloat16 and float16")
-        sys.exit(1)
 
     run_compressor_eager(
         args.B,

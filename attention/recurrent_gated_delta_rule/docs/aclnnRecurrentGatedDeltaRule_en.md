@@ -322,7 +322,7 @@ aclnnStatus aclnnRecurrentGatedDeltaRule(
 - The input shape sizes must meet the following constraints: $0 < L_i \le 8$, $0 < N_k \le 256$, $N_k \le N_v \le 256$, $N_v$ % $N_k == 0$, $0 < D_k \le 512$, $0 < D_v \le 512$, $0 < T$, $0 < B$, $T \le BlockNum$.
 - stateRef supports only non-contiguous tensors on axis 0 and axis 1.
 - The following constraints must be ensured by the user because the operator cannot obtain specific values in the tensor and does not validate them:
-  - $ssmStateIndices[i] < BlockNum$
+  - $ssmStateIndices[i] < BlockNum$, deterministic implementation prohibits multiple sequences from sharing the same slot; if they do share a slot, deterministic implementation is not guaranteed.
   - $0 < actualSeqLengths[i] \le 8$, and the cumulative sum of $actualSeqLengths[i]$ equals $T$
   - When numAcceptedTokens is provided, $1 \le numAcceptedTokens[i] \le actualSeqLengths[i]$.
   - $-1 \le query[i][j][k] \le 1$
