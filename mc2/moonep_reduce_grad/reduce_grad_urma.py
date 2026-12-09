@@ -6,7 +6,7 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 # ============================================================================
-"""reduce_grad 的 URMA 直累 kernel（comm_model="URMA" / "URMA_PAIR"）。
+"""reduce_grad 的 URMA 直累 kernel（comm_model="CLOS_ONLY" / "FULLMESH_ONLY"）。
 
 确定性归并 kernel（行单写者放宽为 tile 单写者 + 固定 peer 升序 + UB
 fp32 累加 + 单次写回）的 URMA 免拷贝直读数据面。两种连接形态共享
@@ -15,12 +15,14 @@ fp32 累加 + 单次写回）的 URMA 免拷贝直读数据面。两种连接形
 收的队列面——单类 ``_UrmaReduceAccKernel`` 以 ``pair_form`` 编译期
 形态位分流：
 
-- ``URMA``（共享单连接多 jetty 批路径，pair_form=False）：block i 独
+- ``CLOS_ONLY``（共享单连接多 jetty 批路径，pair_form=False）：block i 独
   占共享连接 jetty i；
-- ``URMA_PAIR``（per-pair 连接族批路径，pair_form=True——fullmesh-only
+- ``FULLMESH_ONLY``（per-pair 连接族批路径，pair_form=True——fullmesh-only
   拓扑，共享建连被端点一致性结构性拒绝时建连层自动降级）：每 peer 一
-  条单 peer 连接，连接族状态经 UB 表携带，每笔贡献读即 FINAL WQE
-  （CQE 产消天然平衡，NOP 盖帽/covered 账本退役）。
+  条单 peer 连接，连接族状态经 UB 表携带；贡献读全 INNER，per-peer 攒
+  批 DOORBELL_EVERY 才 NOP 盖帽 + 全管栅栏 + doorbell，per-(window,
+  peer) covered 账本记目标盖帽序，消费边界截止冲刷（与双平面 mesh 面
+  同款批化协议）。
 
 共用方法（发布/寻址/折叠消费体等）单源化；队列面方法按形态成对
 （``_fetch_peer_bases_batch``/``_fetch_peer_bases_pair``、
@@ -40,7 +42,8 @@ const_expr(pair_form) 分流。
   绝对地址直读 sender 张量（URMA 对未注册远端显存可读）；block i 独占
   共享连接 jetty i（一 jetty 一 SQ 一驱动者），blocks=N 多块归并；
 - 加权 tile 分区：host 按 weight = n_valid×R + 1 前缀和切 blocks 个
-  等负载连续 tile 区间（gm_block_bounds），kernel 侧块领区间、
+  等负载连续 tile 区间（逐值预计算界表随调用传递——kernel 块界 2 笔
+  直读），kernel 侧块领区间、
   (row, group, chunk) tile 为调度单位——行单写者放宽为 tile 单写者
   （同行不同 chunk 落点互异）；
 - 落点环：每笔贡献读的落点为独立环槽（副本区 ``ring_off`` 起的块私有
@@ -55,7 +58,7 @@ const_expr(pair_form) 分流。
   flush + 批覆盖 drain——1 个 CQE 即本 tile 全部 Read 的数据到达证
   明；tile 首 seed 全栅栏保留（环槽跨 tile 复用的跨管序约束与种子自
   身正确性独立于到达证明形态）；
-- 发射领先窗 W（按 R 自适应 32/16/8，见 ``_adaptive_cqe_window``）：发射侧领先消费 W 个 tile 跨 tile 连续推进，
+- 发射领先窗 W（=32）：发射侧领先消费 W 个 tile 跨 tile 连续推进，
   drain 后置到消费边界；主循环滑窗化（prologue 先发 W 个 tile，稳态
   每迭代消费 1 个旧 tile 后发 1 个新 tile，epilogue 排空）——读通信
   被消费计算掩盖（稳态吞吐 = max(通信, 消费)）；空 tile 整段跳过
@@ -73,8 +76,7 @@ const_expr(pair_form) 分流。
   由 host 上取整到 K（组不跨块）。WQE/NOP 笔数随 K 缩减（RTT 主导区
   按笔数计费）。
 
-仅 compact 归并路径（R ≤ MAX_R 全局上限——host 侧同源校验）。共享协议原语在本
-模块内保持独立副本（``@kernel`` 元类不支持子类化）。
+仅 compact 归并路径（R ≤ MAX_R 全局上限——host 侧同源校验）。
 """
 
 import threading
@@ -102,43 +104,74 @@ from cannbotdsl.ops.reg import (
     vstore,
     vstore_pack,
 )
-from cannbotdsl.tensor import MemLoc, make_layout, make_pointer, make_tensor, tile_slice
-from cannbotdsl.types.datastruct import StructRef
+from cannbotdsl.tensor import (
+    MemLoc,
+    from_tensor,
+    make_layout,
+    make_pointer,
+    make_tensor,
+    make_tiler,
+    tile_slice,
+)
 from moonep_context import (
     BAR_FLAGS_OFF,
     HEAP_BASE,
 )
-from moonep_layout import MAX_E, MAX_R, URMA_WQE_MERGE_K, _TABLE_STRIDE
+from moonep_layout import (
+    MAX_E,
+    MAX_R,
+    REDUCE_BLK_DONE_OFF,
+    URMA_WQE_MERGE_K,
+    _TABLE_RING,
+    _TABLE_STRIDE,
+)
+from moonep_plan import _ORDER_FIRST_REPLICA
+from moonep_epoch import (
+    _EPOCH_FLAG_BYTES,
+    epoch_slot_advance_addr,
+    epoch_slot_advance_fold,
+    spin_u32_ge_ws,
+)
 from moonep_comm import (
+    CTX_BYTES,
+    _JQ_HEAD_T,
+    _JQ_JETTY,
     DOORBELL_EVERY,
-    MoonepCommCtx,
     URMA_FLAG_FINAL,
     URMA_FLAG_INNER,
+    _CTX_LOCAL_WS,
+    _CTX_MESH_TABLE,
+    _CTX_RANK_ID,
+    _CTX_URMA_CONN,
     check_urma_block_limit,
+    ctx_field_u64,
+    load_urma_pack_table_ub as _load_pack_table_ub,
     make_urma_pack_table,
     make_wqe_rb,
-    spin_u32_ge,
     tensor_address,
     urma_cover_nop,
-    urma_ctx_open,
+    urma_ctx_open_addr,
     urma_drain,
     urma_drain_cover,
     urma_ensure_space,
     urma_fill_write,
     urma_flush,
-    urma_mesh_open,
-    urma_pack_mesh_peers,
-    urma_pack_peers,
+    urma_mesh_open_addr,
+    urma_pair_cover_nop,
     urma_pair_doorbell,
     urma_pair_drain_one,
-    urma_pair_head_writeback,
-    urma_pair_pack_state,
+    urma_pair_head_writeback_addr,
+    urma_pair_pack_state_addr,
     urma_pair_read_fill,
     urma_pair_submit,
     urma_read_fill,
     urma_submit,
 )
 from moonep_reduce_grad import _MAX_GRAD_GROUPS, _VL
+
+# 运行期 epn 维度上限（E=MAX_E、R=2 最小编组）——双平面配比表 UB 镜像
+# 按 epn×6×_MAX_EPN 容量静态分配，运行期实际占 epn×6 槽；Dim 上限同源
+_MAX_EPN = MAX_E // 2
 
 # 副本区头部的直读控制区布局（全 rank 对称——偏移公式一致）：
 #   [copy_off, +32)          本 rank 基址表（4×u64：epoch + 3 组贡献段基址）
@@ -163,8 +196,8 @@ class _UrmaReduceAccKernel:
     用安全不依赖连接形态），差异仅在发射/回收的队列面方法（成对方法
     + ``__call__`` 内 const_expr 分流）。
 
-    加权 tile 分区：块领 ``gm_block_bounds`` 连续区间（host 等负载前缀
-    和切分），(row, group, chunk) tile 为调度单位、行变更才重建 peer
+    加权 tile 分区：块领等负载连续区间（host 加权前缀和逐值预计算界
+    表——kernel 块界 2 笔直读），(row, group, chunk) tile 为调度单位、行变更才重建 peer
     表——行单写者放宽为 tile 单写者（同 tile 恰一块；tile 内序不动，
     确定性保持）。block i 独占共享连接 jetty i（一 SQ 一驱动者），多
     块并发驱动同一连接的共享 SQ/CQ 环会踩环（507035）。
@@ -213,16 +246,26 @@ class _UrmaReduceAccKernel:
         cqe_window=0,
         fold_staging_slots=0,
         pair_form=False,
+        dualplane_split=False,
     ):
         self._rank_size = int(rank_size)
-        self._epn = int(epn)  # 占位；运行期从 gm_etc_inv.shape[0] 重绑
+        # epn/copy_off/ring_off 均为占位值：运行期在 ``__call__`` 内重绑
+        # （epn 取 ``gm_rep_slot.shape[1]``；copy_off/ring_off 经 gm_params
+        # int64 张量传入——三者随 epn 缩放，不进程序缓存键）
+        self._epn = int(epn)
         self._sizes = tuple(int(s) for s in sizes)
         self._elem_bytes = tuple(int(b) for b in elem_bytes)
         self._ngroups = int(ngroups)
-        self._copy_off = int(copy_off)  # 占位；运行期从 gm_params[0] 重绑
+        self._copy_off = int(copy_off)
         self._row_bytes = tuple(s * b for s, b in zip(self._sizes, self._elem_bytes))
         self._chunks = tuple(int(c) for c in chunks)
         self._blocks = int(blocks)
+        # 每 real 行的 tile 数（tile 线性序的行基；仅 ngroups 实组——
+        # pad 槽不参与）
+        self._tiles_per_row = sum(
+            (int(self._sizes[g]) + int(self._chunks[g]) - 1) // int(self._chunks[g])
+            for g in range(int(self._ngroups))
+        )
         self._depth = int(depth)
         # 连接形态编译期位（进编译键）：False = 共享单连接多 jetty 批路径；
         # True = per-pair 连接族批路径（fullmesh-only 拓扑——共享建连被
@@ -230,9 +273,15 @@ class _UrmaReduceAccKernel:
         # 逐位同构，差异仅在发射/回收的队列面——共用方法单源化，队列面
         # 按 const_expr(pair_form) 分流
         self._pair_form = bool(pair_form)
-        # 落点环基址（副本区内偏移）：槽距 = 组 chunk 字节宽；块私有区
-        # 布局形态（等宽单区 / 变宽组子区）见 _slot_pitch 处推导
-        self._ring_off = int(ring_off)  # 占位；运行期从 gm_params[1] 重绑
+        # 双平面编译期位（进编译键；仅共享形态叠加——pair_form 与本位
+        # 互斥）：共享 L1 主平面 + per-pair mesh 第二平面并存，组级平面
+        # 位由 host 配比表（gm_plane 的 UB 镜像）承载——kernel 不感知形
+        # 态选择，仅按表分流发射/回收队列面
+        self._dualplane = bool(dualplane_split)
+        # 落点环基址（副本区内偏移，运行期经 gm_params[1] 重绑）：槽距 =
+        # 组 chunk 字节宽；块私有区布局形态（等宽单区 / 变宽组子区）见
+        # _slot_pitch 处推导
+        self._ring_off = int(ring_off)
         # 发射领先窗（cqe_window = W）：drain 后置 + 滑窗主循环——槽随
         # 消费回收，环区步长随窗扩容
         self._cqe_window = int(cqe_window)
@@ -256,6 +305,11 @@ class _UrmaReduceAccKernel:
                 wqe_merge_k = 1
                 break
         self._wqe_merge_k = wqe_merge_k
+        # 消费侧 mesh 分流门：发射侧 mesh 分流整体在 wqe_merge_k >= 2
+        # 门内（K 合并 WQE 是 mesh 段的载荷形态）——消费侧 go_mesh 判定
+        # 同扇，K=1（组宽不可整除降档）时双平面形态恒走共享面（发射侧
+        # 无 mesh WQE/账本写者，消费侧等 mesh 盖帽 CQE 即挂死）
+        self._dualplane_merge = bool(dualplane_split) and wqe_merge_k >= 2
         self._slot_pitch = tuple(
             self._chunks[g] * self._elem_bytes[g] for g in range(_MAX_GRAD_GROUPS)
         )
@@ -319,21 +373,42 @@ class _UrmaReduceAccKernel:
         k0,
         k1,
         k2,
-        gm_etc_inv,
-        gm_block_bounds,
+        gm_order,
+        gm_rep_slot,
         gm_epoch,
         gm_params,
-        ctx: StructRef[MoonepCommCtx],
+        ctx,
+        gm_plane,
+        gm_bounds,
     ):
+        # ctx 为 64B u8 上下文视图张量：kernel 序首按偏移一次读字段
+        # （冷位点）；深层 @jit 链签名不变——ctx 张量原样下传，热叶子
+        # 就地按偏移读（与 StructRef 字段访问同为单次 GM 标量读——
+        # 生成码负载点不变）。launch 操作数全 tensor 使 c-exchange
+        # 快路径可用（见 moonep_comm u8 上下文视图族）
+        #
+        # epn/copy_off/ring_off 运行期重绑（三者随 epn 缩放、不进程序
+        # 缓存键——同 shape/rank 不同 epn 共享同一 program）：epn 取
+        # ``gm_rep_slot``（[R, epn]）第 1 维；copy_off/ring_off 经
+        # ``gm_params`` int64[2] 张量传入（host 侧按实际 epn 布局算好）
         rank_size = self._rank_size
         reals = (k0, k1, k2)
-        # epn 是运行期 Dim（gm_etc_inv 为 [epn, R]）；copy_off/ring_off 随
-        # epn 缩放，故 host 经 gm_params 传递——单一 program 服务所有 epn。
-        self._epn = gm_etc_inv.shape[0]
+        self._epn = gm_rep_slot.shape[1]
         self._copy_off = dtypes.int64(gm_params[dtypes.int64(0)])
         self._ring_off = dtypes.int64(gm_params[dtypes.int64(1)])
-        my_rank = dtypes.int64(ctx.rankId)
-        my_rank_u64 = dtypes.uint64(ctx.rankId)
+        my_rank_u64 = ctx_field_u64(ctx, _CTX_RANK_ID)
+        my_rank = dtypes.int64(my_rank_u64)
+        urma_conn = ctx_field_u64(ctx, _CTX_URMA_CONN)
+        mesh_table = ctx_field_u64(ctx, _CTX_MESH_TABLE)
+        ws_addr = ctx_field_u64(ctx, _CTX_LOCAL_WS)
+        if get_block_idx() == (dtypes.int64(0)):
+            # epoch 预推进步长按尾屏障形态分流：折入形态（共享/双平面）
+            # 单 kernel 消耗 e 与 e+1 两值——预推进 +2（跨轮间隙载荷）；
+            # per-pair 形态保留独立尾屏障 kernel（acc +1、barrier +1）。
+            if const_expr(not self._pair_form):
+                epoch_slot_advance_fold(ws_addr, gm_epoch)
+            else:
+                epoch_slot_advance_addr(ws_addr, gm_epoch)
         epoch = dtypes.uint32(gm_epoch[dtypes.int64(0)])
         grad_dt = (
             dtypes.float16
@@ -376,22 +451,25 @@ class _UrmaReduceAccKernel:
             #     寻址真源；先于头部屏障发布——屏障 WQE 发布前的
             #     data_barrier 保证表先于 flag 全局可见）
             self._publish_base_table(ctx, reals, epoch)
-            inv_base = tensor_address(gm_etc_inv)
-            # —— 加权 tile 分区：块领 gm_block_bounds 连续区间
-            #    （host 侧等负载前缀和切分）——行单写者放宽为
-            #    tile 单写者（同行不同 chunk 落点互异）——发射领先窗
-            #    滑窗归并（drain 后置 + 跨 tile 发射窗，读通信被消费计
-            #    算掩盖）。队列面状态按连接形态一次建立、全程复用
-            #    （const_expr 分流——赋值与消费保持在同一分支）
-            tile_begin = dtypes.int64(gm_block_bounds[blk])
-            tile_end = dtypes.int64(gm_block_bounds[blk + 1])
+            order_base = tensor_address(gm_order)
+            rep_base = tensor_address(gm_rep_slot)
+            bounds_base = tensor_address(gm_bounds)
+            # —— ② 头部屏障写者提前：flag 写仅需发布表 + 本形态的最小
+            #     前置（WQE 组装的 pack words 整表装载 + 队列游标
+            #     open）——发布得越早，等它的对端 head
+            #     越短；块界直读（纯读，仅 merge 段消费）与队列面装载
+            #     挪到 flag 写之后
             if const_expr(self._pair_form):
                 # per-pair 形态：mesh pack 表（per-pair 连接的 SQE 不变字
-                # 一次进 UB）+ 连接族状态与三游标表（urma_pair_pack_state
+                # 一次进 UB）+ 连接族状态与三游标表（urma_pair_pack_state_addr
                 # 逐 peer 解析本 block 独占 jetty——发射/回收原语全程查
                 # 表，连接对象不跨函数域）
                 mesh_pack_table = make_urma_pack_table()
-                urma_pack_mesh_peers(ctx, mesh_pack_table, rank_size)
+                # 构造期打包表整表装载（MTE2 + 完成屏障——值与逐
+                # peer 指针追逐形态逐位同源）；装载先于头部屏障
+                # flag 写（flag WQE 组装读表）
+                _load_pack_table_ub(mesh_pack_table, ws_addr, rank_size, 1)
+                cbd.vec_sync_pipe(cbd.PIPE.MTE2)
                 ub_pair_q = Buffer(
                     MemLoc.UB, dtypes.uint64, make_layout((int(rank_size), 10))
                 )
@@ -404,8 +482,9 @@ class _UrmaReduceAccKernel:
                 ub_pair_sq_tail = Buffer(
                     MemLoc.UB, dtypes.uint64, make_layout((int(rank_size),))
                 )
-                urma_pair_pack_state(
-                    ctx,
+                urma_pair_pack_state_addr(
+                    mesh_table,
+                    my_rank,
                     ub_pair_q,
                     ub_pair_head,
                     ub_pair_cq_tail,
@@ -432,12 +511,40 @@ class _UrmaReduceAccKernel:
                     ub_pair_sq_tail,
                     gm_epoch,
                 )
+                # —— 加权 tile 分区：host 等负载前缀和切分逐值预计算界表
+                #    （gm_bounds[blk..blk+1]）——本块直读 2 笔替代逐核扫描；
+                #    分区等价保逐位归并序——行单写者放宽为 tile 单写者
+                #    （同行不同 chunk 落点互异）——发射领先窗滑窗归并
+                #    （drain 后置 + 跨 tile 发射窗，读通信被消费计算掩盖）
+                tile_begin, tile_end = self._det_bounds_read(bounds_base, blk)
+                # pair 面窗口 covered 账本（per-(window, peer) 展开：(W+1)×R
+                # 一维——发射按 (tile 序 mod (W+1))×R + peer 记目标盖帽序，
+                # 消费同键逐 peer 对齐 drain）与批化发射状态表（per-peer
+                # 四槽：0 批内计数 / 2 盖帽计数 / 3 消费侧已 drain 盖帽序）
+                # ——与双平面 mesh 面同款批化协议状态
+                ub_mesh_covered = Buffer(
+                    MemLoc.UB,
+                    dtypes.uint64,
+                    make_layout(((int(self._cqe_window) + 1) * int(self._rank_size),)),
+                )
+                ub_mesh_batch = Buffer(
+                    MemLoc.UB,
+                    dtypes.int64,
+                    make_layout((int(self._rank_size) * 4,)),
+                )
+                for pi in cannbotdsl.range(
+                    dtypes.int64(0),
+                    dtypes.int64(int(self._rank_size) * 4),
+                    dtypes.int64(1),
+                ):
+                    ub_mesh_batch[pi] = dtypes.int64(0)
                 self._det_merge_tiles_pair(
                     reals,
                     ctx,
                     my_rank,
                     epoch,
-                    inv_base,
+                    order_base,
+                    rep_base,
                     tile_begin,
                     tile_end,
                     ub_acc,
@@ -452,15 +559,21 @@ class _UrmaReduceAccKernel:
                     ub_pair_head,
                     ub_pair_cq_tail,
                     ub_pair_sq_tail,
+                    ub_mesh_covered,
+                    ub_mesh_batch,
                 )
             else:
                 # 共享形态：pack 表（全 peer SQE 不变字一次进 UB）+ WQE
                 # 暂存环 + 本 block 独占 jetty（block i ↔ jetty i；launch
                 # 侧 check_urma_block_limit 断言不越界）
                 pack_table = make_urma_pack_table()
-                urma_pack_peers(ctx, pack_table, rank_size)
+                # 构造期打包表整表装载（MTE2 + 完成屏障——值与逐
+                # peer 指针追逐形态逐位同源）；装载先于头部屏障
+                # flag 写（flag WQE 组装读表）
+                _load_pack_table_ub(pack_table, ws_addr, rank_size, 0)
+                cbd.vec_sync_pipe(cbd.PIPE.MTE2)
                 wqe_rb = make_wqe_rb()
-                jq, head, cq_tail, sq_tail = urma_ctx_open(ctx)
+                jq, head, cq_tail, sq_tail = urma_ctx_open_addr(urma_conn)
                 # —— ② 头部屏障写者（共享形态）：my flag 以 INNER 批 +
                 #     NOP 盖帽写到本块分管的全部 peer（p_slot < n_peer
                 #     折叠写者守卫——全部启动块安全调用）；head/游标推
@@ -481,12 +594,110 @@ class _UrmaReduceAccKernel:
                     sq_tail,
                     gm_epoch,
                 )
+                # —— 加权 tile 分区：host 等负载前缀和切分逐值预计算界表
+                #    （gm_bounds[blk..blk+1]）——本块直读 2 笔替代逐核扫描；
+                #    分区等价保逐位归并序——行单写者放宽为 tile 单写者
+                #    （同行不同 chunk 落点互异）——发射领先窗滑窗归并
+                #    （drain 后置 + 跨 tile 发射窗，读通信被消费计算掩盖）
+                tile_begin, tile_end = self._det_bounds_read(bounds_base, blk)
+                # 双平面第二平面状态：mesh pack 表 + per-pair 连接族状
+                # 态/游标表（urma_pair_pack_state_addr 逐 peer 解析本 block 独占
+                # jetty）+ host 配比表 UB 镜像（(i, g) 行 (m, s) 的
+                # Bresenham 段级交错——发射/回收逐组查表）。普通形态传占
+                # 位（const 分支不触达——发射/回收 mesh 代码整体不 trace，
+                # 占位类型不参与、UB 零开销）
+                if const_expr(self._dualplane):
+                    mesh_pack_table = make_urma_pack_table()
+                    # 构造期打包表整表装载（值与逐 peer 指针追逐
+                    # 形态逐位同源）；完成屏障由本分支尾部 plane 表
+                    # 装载后的 vec_sync_pipe 统一收口（两笔 MTE2
+                    # 同管）——首个消费读在全栅栏之后的滑窗主循环
+                    _load_pack_table_ub(mesh_pack_table, ws_addr, rank_size, 1)
+                    ub_pair_q = Buffer(
+                        MemLoc.UB, dtypes.uint64, make_layout((int(rank_size), 10))
+                    )
+                    ub_pair_head = Buffer(
+                        MemLoc.UB, dtypes.uint64, make_layout((int(rank_size),))
+                    )
+                    ub_pair_cq_tail = Buffer(
+                        MemLoc.UB, dtypes.uint64, make_layout((int(rank_size),))
+                    )
+                    ub_pair_sq_tail = Buffer(
+                        MemLoc.UB, dtypes.uint64, make_layout((int(rank_size),))
+                    )
+                    urma_pair_pack_state_addr(
+                        mesh_table,
+                        my_rank,
+                        ub_pair_q,
+                        ub_pair_head,
+                        ub_pair_cq_tail,
+                        ub_pair_sq_tail,
+                        rank_size,
+                    )
+                    # 配比表 UB 镜像按 _MAX_EPN 容量静态分配（UB 分配须
+                    # 编译期尺寸），实际占 epn×6 槽——读按下标
+                    # plane_off < epn×6 恒在容量内
+                    ub_plane = Buffer(
+                        MemLoc.UB,
+                        dtypes.int32,
+                        make_layout((_MAX_EPN * _MAX_GRAD_GROUPS * 2,)),
+                    )
+                    # mesh 面窗口 covered 账本（per-(window, peer) 展开：
+                    # (W+1)×R 一维——发射按 (tile 序 mod (W+1))×R + peer 记
+                    # 目标盖帽序，消费同键逐 peer 对齐 drain_cover；多贡献
+                    # 者组每贡献者独立账本行（drain 仅至本 peer 目标序，
+                    # 不跨 peer 等待——无 v0 互等死锁类））
+                    ub_mesh_covered = Buffer(
+                        MemLoc.UB,
+                        dtypes.uint64,
+                        make_layout(
+                            ((int(self._cqe_window) + 1) * int(self._rank_size),)
+                        ),
+                    )
+                    # mesh 批化发射状态表（per-peer 四槽一维展开：
+                    # 槽距 4——0 批内组计数 / 1 批首 tile 序 / 2 盖帽
+                    # 计数 / 3 消费侧已 drain 盖帽序；2-D 下标首轴用
+                    # range 归纳变量无编译先例，一律 1-D 计算下标）
+                    ub_mesh_batch = Buffer(
+                        MemLoc.UB,
+                        dtypes.int64,
+                        make_layout((int(self._rank_size) * 4,)),
+                    )
+                    for pi in cannbotdsl.range(
+                        dtypes.int64(0),
+                        dtypes.int64(int(self._rank_size) * 4),
+                        dtypes.int64(1),
+                    ):
+                        ub_mesh_batch[pi] = dtypes.int64(0)
+                    # 配比表 GM→UB 一次装载（MTE2 管栅栏保证先于滑窗主
+                    # 循环的标量读）：源侧 gm_plane（[epn, 3, 2]）重绑为
+                    # 动态扁平布局，与容量 UB 的动态 tile 同形（运行期
+                    # epn×6 元素）——mem_copy 双侧动态 tile 形态
+                    plane_src = from_tensor(
+                        gm_plane,
+                        layout=make_layout((self._epn * _MAX_GRAD_GROUPS * 2,)),
+                    )
+                    plane_tiler = make_tiler(
+                        (self._epn * _MAX_GRAD_GROUPS * 2,), alignment=(1,)
+                    )
+                    cbd.mem_copy(tile_slice(ub_plane, plane_tiler, (0,)), plane_src)
+                    cbd.vec_sync_pipe(cbd.PIPE.MTE2)
+                else:
+                    mesh_pack_table = pack_table
+                    ub_pair_q = ub_covered
+                    ub_pair_head = ub_covered
+                    ub_pair_cq_tail = ub_covered
+                    ub_pair_sq_tail = ub_covered
+                    ub_plane = ub_peer_j
+                    ub_mesh_covered = ub_covered
+                    ub_mesh_batch = ub_covered
                 self._det_merge_tiles_wdp(
                     reals,
                     ctx,
                     my_rank,
                     epoch,
-                    inv_base,
+                    order_base,
+                    rep_base,
                     tile_begin,
                     tile_end,
                     ub_acc,
@@ -502,11 +713,19 @@ class _UrmaReduceAccKernel:
                     head,
                     cq_tail,
                     sq_tail,
+                    mesh_pack_table,
+                    ub_pair_q,
+                    ub_pair_head,
+                    ub_pair_cq_tail,
+                    ub_pair_sq_tail,
+                    ub_plane,
+                    ub_mesh_covered,
+                    ub_mesh_batch,
                 )
 
     @jit
     def _publish_base_table(self, ctx, reals, epoch):
-        """把 per-group 贡献段基址发布进 workspace 副本区头部。
+        """把 per-group 贡献段基址发布进 workspace 副本区头部（每轮环槽）。
 
         免拷贝直读的寻址真源：本 rank 的 ``[2*epn, Wg]`` 梯度张量不再
         拷入副本区——``[epn, 2epn)`` 贡献段留在调用方张量原位，peer 经
@@ -514,29 +733,38 @@ class _UrmaReduceAccKernel:
         （4×u64，32B）：word0 为本轮次标记（单调 epoch——拉取侧的落地
         门），word1..3 为各组贡献段基址（``tensor_address + epn*行宽``）。
 
-        发布序：本表 vec_store_bypass 直写 GM 后，随后的头部屏障 flag
-        WQE 发布（urma_flush 的管栅栏 + data_barrier）保证表先于 flag
-        全局可见。
+        第 ``epoch`` 轮表落 ``copy_off + 32*(epoch % _TABLE_RING)`` 环槽
+        ——对端最晚 ``_TABLE_RING`` 轮后才覆写同槽，拉取侧按同式取槽后
+        其精确等值门（``word0 == epoch``）恒可终止且不受对端领先轮次
+        的部分写干扰（对端领先轮写异槽）。发布序：基址字（word1..3）
+        先写、轮次字（word0）末写——``word0 == epoch`` 即整行基址已落
+        地；本表 vec_store_bypass 直写 GM 后，随后的头部屏障 flag WQE
+        发布（urma_flush 的管栅栏 + data_barrier）保证表先于 flag 全局
+        可见。
         """
+        ring_slot = epoch - (epoch // dtypes.uint32(_TABLE_RING)) * dtypes.uint32(
+            _TABLE_RING
+        )
         table = make_tensor(
             make_pointer(
                 dtypes.uint64,
                 dtypes.int64(
-                    dtypes.uint64(ctx.localWsAddr)
+                    ctx_field_u64(ctx, _CTX_LOCAL_WS)
                     + dtypes.uint64(HEAP_BASE)
                     + dtypes.uint64(self._copy_off)
+                    + dtypes.uint64(_TABLE_STRIDE) * dtypes.uint64(ring_slot)
                 ),
                 MemLoc.GM,
             ),
             make_layout((4,)),
         )
-        cbd.scalar.vec_store_bypass(table.ptr(0), dtypes.uint64(epoch))
         for g in range_constexpr(_MAX_GRAD_GROUPS):
             if g < int(self._ngroups):
                 base = tensor_address(reals[g]) + dtypes.uint64(
                     dtypes.int64(self._epn) * dtypes.int64(self._row_bytes[g])
                 )
                 cbd.scalar.vec_store_bypass(table.ptr(dtypes.int64(g + 1)), base)
+        cbd.scalar.vec_store_bypass(table.ptr(0), dtypes.uint64(epoch))
 
     @jit
     def _barrier_flags_put_urma(
@@ -584,7 +812,7 @@ class _UrmaReduceAccKernel:
                     peer,
                     flag_off,
                     epoch_addr,
-                    4,
+                    _EPOCH_FLAG_BYTES,
                     head,
                     jq,
                     URMA_FLAG_INNER,
@@ -595,7 +823,7 @@ class _UrmaReduceAccKernel:
                 )
         if head != head_start:
             head = urma_cover_nop(jq, wqe_rb.next_write(), head)
-            urma_flush(jq[4], head)
+            urma_flush(jq[_JQ_JETTY], head)
             cq_tail, sq_tail = urma_drain_cover(jq, head, cq_tail, sq_tail)
         return head, cq_tail, sq_tail
 
@@ -620,7 +848,7 @@ class _UrmaReduceAccKernel:
         peer 连接写（FINAL 单笔 + 单 CQE drain）。
 
         写者守卫折叠进 ``p_slot < n_peer``（与共享形态同式）。head/两
-        tail 写回 GM（跨 kernel 持久化）并镜像进 UB 表——本块后续发射从
+        tail 写回 GM（跨 kernel 持久化）并同步 UB 表——本块后续发射从
         推进后的 head 续写（同 jetty 上先 flag 后读请求，不覆写）。
         """
         epoch_addr = tensor_address(gm_epoch)
@@ -631,7 +859,9 @@ class _UrmaReduceAccKernel:
             p_slot = blk + dtypes.int64(slot * int(n_writer))
             if p_slot < dtypes.int64(n_peer):
                 peer = p_slot if p_slot < my_rank else p_slot + dtypes.int64(1)
-                jq_p, head_p, cq_p, sq_p = urma_mesh_open(ctx, peer)
+                jq_p, head_p, cq_p, sq_p = urma_mesh_open_addr(
+                    ctx_field_u64(ctx, _CTX_MESH_TABLE), peer
+                )
                 wqe = wqe_rb.next_write()
                 slot_head = head_p
                 head_p = urma_fill_write(
@@ -640,15 +870,15 @@ class _UrmaReduceAccKernel:
                     peer,
                     flag_off,
                     epoch_addr,
-                    4,
+                    _EPOCH_FLAG_BYTES,
                     head_p,
                     jq_p,
                     URMA_FLAG_FINAL,
                 )
                 urma_submit(jq_p, wqe, slot_head)
-                urma_flush(jq_p[4], head_p)
-                cq_p, sq_p = urma_drain(jq_p[4], 1, cq_p, sq_p)
-                cannbotdsl.scalar.vec_store_bypass(jq_p[3].ptr(0), head_p)
+                urma_flush(jq_p[_JQ_JETTY], head_p)
+                cq_p, sq_p = urma_drain(jq_p[_JQ_JETTY], 1, cq_p, sq_p)
+                cannbotdsl.scalar.vec_store_bypass(jq_p[_JQ_HEAD_T].ptr(0), head_p)
                 ub_pair_head[peer] = head_p
                 ub_pair_cq_tail[peer] = cq_p
                 ub_pair_sq_tail[peer] = sq_p
@@ -660,12 +890,16 @@ class _UrmaReduceAccKernel:
         """批路径表拉取：全部 peer「先发后等」（单 flush + 批覆盖 drain）。
 
         每 peer 一笔 32B Read（INNER、末 peer FINAL）落各自 landing 槽
-        ——落点互异（``copy_off + 32*(compact+1)``），整批在飞；单次
-        flush 发布全部 WQE 后以 ``urma_drain_cover`` 回收（CQ 恰 1 CQE）。
-        SQE 不变字查 pack 表（peer 原始 rank 行——紧凑序在本函数换算）。
-        轮次标记门随后逐 peer 轮询（全发-全等，RTT 重叠）：word0 == 本轮
-        epoch 方为本轮表（单 32B 读同一 cache line 的行原子性假设——
-        word0 到达即整行到达）。返回携带后的队列游标。
+        ——落点互异（``copy_off + 32*(_TABLE_RING + compact + 1)``），整批
+        在飞；单次 flush 发布全部 WQE 后以 ``urma_drain_cover`` 回收（CQ
+        恰 1 CQE）。SQE 不变字查 pack 表（peer 原始 rank 行——紧凑序在
+        本函数换算）。读源为对端第 ``epoch % _TABLE_RING`` 环槽（发布侧
+        同式落槽——对端领先轮写异槽，本轮槽至多 ``_TABLE_RING`` 轮后才
+        被覆写）。轮次标记门随后逐 peer 轮询（全发-全等，RTT 重叠）：
+        word0 == 本轮 epoch 方为本轮表——环槽化后该精确等值门恒可终止
+        （本轮槽保持本轮标记直至对端领先逾环深），且发布侧基址先写、
+        轮次字末写——word0 命中即整行基址同轮落地。返回携带后的队列
+        游标。
 
         发射侧为动态循环 + 末笔剥离（不随 peer 数编译期展开——展开量随
         R 线性增长，大 R 下 kernel 体积与编译时长失控）：循环体与末笔
@@ -673,12 +907,19 @@ class _UrmaReduceAccKernel:
         Constexpr 特化的 if-join（前端 FE201）。
         """
         n_peer = int(self._rank_size - 1)
+        ring_slot = epoch - (epoch // dtypes.uint32(_TABLE_RING)) * dtypes.uint32(
+            _TABLE_RING
+        )
         ws_base = (
-            dtypes.uint64(ctx.localWsAddr)
+            ctx_field_u64(ctx, _CTX_LOCAL_WS)
             + dtypes.uint64(HEAP_BASE)
             + dtypes.uint64(self._copy_off)
         )
-        table_off = dtypes.uint64(HEAP_BASE) + dtypes.uint64(self._copy_off)
+        table_off = (
+            dtypes.uint64(HEAP_BASE)
+            + dtypes.uint64(self._copy_off)
+            + dtypes.uint64(_TABLE_STRIDE) * dtypes.uint64(ring_slot)
+        )
         for t in cannbotdsl.range(
             dtypes.int64(0), dtypes.int64(n_peer - 1), dtypes.int64(1)
         ):
@@ -686,7 +927,7 @@ class _UrmaReduceAccKernel:
             if peer_rank >= my_rank:
                 peer_rank = peer_rank + dtypes.int64(1)
             landing = ws_base + dtypes.uint64(_TABLE_STRIDE) * dtypes.uint64(
-                t + dtypes.int64(1)
+                t + dtypes.int64(1 + _TABLE_RING)
             )
             slot = wqe_rb.next_write()
             next_head = urma_read_fill(
@@ -710,7 +951,7 @@ class _UrmaReduceAccKernel:
             if peer_rank >= my_rank:
                 peer_rank = peer_rank + dtypes.int64(1)
             landing = ws_base + dtypes.uint64(_TABLE_STRIDE) * dtypes.uint64(
-                last + dtypes.int64(1)
+                last + dtypes.int64(1 + _TABLE_RING)
             )
             slot = wqe_rb.next_write()
             next_head = urma_read_fill(
@@ -727,13 +968,13 @@ class _UrmaReduceAccKernel:
             )
             urma_submit(jq, slot, head)
             head = next_head
-        urma_flush(jq[4], head)
+        urma_flush(jq[_JQ_JETTY], head)
         cq_tail, sq_tail = urma_drain_cover(jq, head, cq_tail, sq_tail)
         for t in cannbotdsl.range(
             dtypes.int64(0), dtypes.int64(n_peer), dtypes.int64(1)
         ):
             landing = ws_base + dtypes.uint64(_TABLE_STRIDE) * dtypes.uint64(
-                t + dtypes.int64(1)
+                t + dtypes.int64(1 + _TABLE_RING)
             )
             marker = make_tensor(
                 make_pointer(dtypes.uint32, dtypes.int64(landing), MemLoc.GM),
@@ -749,10 +990,11 @@ class _UrmaReduceAccKernel:
     def _peer_base(self, ctx, peer_compact, g):
         """landing 槽内对端 peer 的第 g 组贡献段基址（u64 GM 读）。"""
         landing = (
-            dtypes.uint64(ctx.localWsAddr)
+            ctx_field_u64(ctx, _CTX_LOCAL_WS)
             + dtypes.uint64(HEAP_BASE)
             + dtypes.uint64(self._copy_off)
-            + dtypes.uint64(_TABLE_STRIDE) * dtypes.uint64(peer_compact + 1)
+            + dtypes.uint64(_TABLE_STRIDE)
+            * dtypes.uint64(peer_compact + 1 + _TABLE_RING)
         )
         slot = make_tensor(
             make_pointer(dtypes.uint64, dtypes.int64(landing), MemLoc.GM),
@@ -761,26 +1003,69 @@ class _UrmaReduceAccKernel:
         return dtypes.uint64(slot[dtypes.int64(g) + dtypes.int64(1)])
 
     @jit
-    def _det_read_j(self, inv_base, i, p_actual, rank_size):
-        """etc_inv[i, p_actual] 的 GM 标量读（load_bypass）。
-
-        返回 int64 的 j（<0 = 无映射）。逐 tile 消费/发射侧各查一次——
-        GM 标量读 ~百 ns 级，DCache 行内命中后随查随取。
-        """
-        j_t = make_tensor(
+    def _ws_read_i64(self, base, elem_off):
+        """plan workspace 表 i64 元素的 GM 标量读（load_bypass）。"""
+        t = make_tensor(
             make_pointer(
-                dtypes.int32,
-                inv_base + dtypes.uint64(i * rank_size + p_actual) * dtypes.uint64(4),
+                dtypes.int64,
+                base + dtypes.uint64(elem_off) * dtypes.uint64(8),
                 MemLoc.GM,
             ),
             make_layout((1,)),
         )
-        return dtypes.int64(cbd.scalar.load_bypass(j_t.ptr(0)))
+        return dtypes.int64(cbd.scalar.load_bypass(t.ptr(0)))
+
+    @jit
+    def _det_bounds_read(self, bounds_base, blk):
+        """本块的等负载 tile 区间 [begin, end)。
+
+        host 加权 tile 分区（_weighted_block_bounds + WQE 合并对齐）逐值
+        预计算的界表（(blocks+1) 个 int64 界）直读 2 笔——分区等价是归并
+        序逐位等价的前提（区间改变会改 tile→块归属从而改折叠序），界表
+        由 host 按同构公式切出（reduce_grad.py，etc 键缓存）。
+        """
+        begin = self._ws_read_i64(bounds_base, blk)
+        end = self._ws_read_i64(bounds_base, blk + dtypes.int64(1))
+        return begin, end
+
+    @jit
+    def _det_read_j(self, order_base, rep_base, i, p_actual, my_rank, rank_size):
+        """etc_inv[i, p_actual] 的 plan workspace 双表直读（load_bypass）。
+
+        返回 int64 的 j（<0 = 无映射）：order[e, p] ≥ _ORDER_FIRST_REPLICA
+        时取 rep_slot[p, i]，否则 -1（与 host etc_inv 构建逐位同构——
+        8/8 rank 逐位全等板上实证）。逐 tile 消费/发射侧各查一次——
+        GM 标量读 ~百 ns 级，全表 DCache 驻留后随查随取。
+        """
+        epn = dtypes.int64(self._epn)
+        e = my_rank * epn + i
+        o_t = make_tensor(
+            make_pointer(
+                dtypes.int32,
+                order_base + dtypes.uint64(e * rank_size + p_actual) * dtypes.uint64(4),
+                MemLoc.GM,
+            ),
+            make_layout((1,)),
+        )
+        ord_val = dtypes.int32(cbd.scalar.load_bypass(o_t.ptr(0)))
+        j = dtypes.int64(-1)
+        if ord_val >= dtypes.int32(_ORDER_FIRST_REPLICA):
+            r_t = make_tensor(
+                make_pointer(
+                    dtypes.int32,
+                    rep_base + dtypes.uint64(p_actual * epn + i) * dtypes.uint64(4),
+                    MemLoc.GM,
+                ),
+                make_layout((1,)),
+            )
+            j = dtypes.int64(cbd.scalar.load_bypass(r_t.ptr(0)))
+        return j
 
     @jit
     def _det_build_peer_row(
         self,
-        inv_base,
+        order_base,
+        rep_base,
         i,
         my_rank,
         rank_size,
@@ -793,7 +1078,9 @@ class _UrmaReduceAccKernel:
             dtypes.int64(0), dtypes.int64(rank_size), dtypes.int64(1)
         ):
             if p_actual != my_rank:
-                j = self._det_read_j(inv_base, i, p_actual, rank_size)
+                j = self._det_read_j(
+                    order_base, rep_base, i, p_actual, my_rank, rank_size
+                )
                 if j >= dtypes.int64(0):
                     if p_actual < my_rank:
                         ub_peer_compact[dtypes.int64(count)] = dtypes.int32(p_actual)
@@ -815,8 +1102,8 @@ class _UrmaReduceAccKernel:
             dtypes.int64(0), dtypes.int64(rank_size), dtypes.int64(1)
         ):
             if p != my_rank:
-                spin_u32_ge(
-                    ctx,
+                spin_u32_ge_ws(
+                    ctx_field_u64(ctx, _CTX_LOCAL_WS),
                     dtypes.uint64(HEAP_BASE + BAR_FLAGS_OFF)
                     + dtypes.uint64(p) * dtypes.uint64(4),
                     epoch,
@@ -837,7 +1124,7 @@ class _UrmaReduceAccKernel:
         一致（原回绕安全论证组内完整恢复）。
         """
         ring_base = (
-            dtypes.uint64(ctx.localWsAddr)
+            ctx_field_u64(ctx, _CTX_LOCAL_WS)
             + dtypes.uint64(HEAP_BASE)
             + dtypes.uint64(self._ring_off)
         )
@@ -871,28 +1158,39 @@ class _UrmaReduceAccKernel:
         s_issue0,
         s_issue1,
         s_issue2,
+        i,
+        mesh_pack_table,
+        ub_pair_q,
+        ub_pair_head,
+        ub_plane,
+        win_seq,
+        ub_mesh_covered,
+        ub_mesh_batch,
     ):
         """发射领先窗的 tile 发射侧：INNER 直读落计数环槽 + NOP 盖帽不等待。
 
         ``t < n_valid`` 且 ``j ≥ 0`` 才发射、t 升序、SQE 编码同批口径；
         收口时机：NOP 盖帽后单次 flush 发布即返回——CQE 等待（drain）
-        后置到该 tile 的消费边界（``ub_covered`` 账本记盖帽后 head，主循环
-        消费侧取用）。环槽数按贡献计数分配（``s_issue`` 单调推进，消费侧
-        ``s_consume`` 同序重放对齐；等宽组为块内全局计数、变宽组为本组计数
-        ——计数入参/返回按组三槽携带，g 槽位读写）。``urma_ensure_space``
-        不调用——滑窗形态的 SQ 在飞上界为 W 个 tile 的 WQE（W ×
-        (n_valid+1)/K，上限 W=128 时 1024 笔），远低于回收阈值。无贡献
-        tile（n_valid=0）不发射不盖帽不产 CQE。返回携带后的发射游标与计数。
+        后置到该 tile 的消费
+        边界（``ub_covered`` 账本记盖帽后 head，主循环消费侧取用）。
+        环槽数按贡献计数分配（``s_issue`` 单调推进，消费侧 ``s_consume``
+        同序重放对齐；等宽组为块内全局计数、变宽组为本组计数——计数
+        入参/返回按组三槽携带，g 槽位读写）。``urma_ensure_space`` 不调
+        用——滑窗形态的 SQ 在飞上界为 W 个 tile 的 WQE（W × (n_valid+1)/K，
+        上限 W=128 时 1024 笔），远低于回收阈值。无贡献 tile（n_valid=0）
+        不发射不盖帽不产 CQE。返回携带后的发射游标与计数。
 
-        WQE 合并（``wqe_merge_k = K ≥ 2``）：组首 tile（块内 tile 序对齐到
-        K——host 侧块界上取整保证组不跨块）把本组 K 个 tile 的同 peer 贡献
-        并单笔 URMA 读：远端行段天然连续（同 peer 行内 c..c+K−1 tile 相邻），
-        落点为 K 连续槽（槽距 = 组 chunk 字节宽，组内槽布局为 t×K+j）；组内
-        非首 tile 不发射不盖帽不推进——其贡献已由组首 WQE 携带、到达证明由
-        组首 NOP 的 CQE 覆盖（发射先于盖帽）。组分配按组对齐回绕（组槽
-        span = n_valid×K ≤ S_ring，不跨环尾）。WQE 笔数与 NOP 数随 K 缩减
-        （RTT 主导区按笔数计费）。返回携带后的发射游标与计数。
+        WQE 合并（``wqe_merge_k = K ≥ 2``）：组首 tile（块内 tile 序对
+        齐到 K——host 侧块界上取整保证组不跨块）把本组 K 个 tile 的同
+        peer 贡献并单笔 URMA 读：远端行段天然连续（同 peer 行内
+        c..c+K−1 tile 相邻），落点为 K 连续槽（槽距 = 组 chunk 字节宽，
+        组内槽布局为 t×K+j）；组内非首 tile 不发射不盖帽不推进——其贡
+        献已由组首 WQE 携带、到达证明由组首 NOP 的 CQE 覆盖（发射先于
+        盖帽）。组分配按组对齐回绕（组槽 span = n_valid×K ≤ S_ring，
+        不跨环尾）。WQE 笔数与 NOP 数随 K 缩减（RTT 主导区按笔数计
+        费）。返回携带后的发射游标与计数。
         """
+
         if const_expr(bool(self._var_ring)):
             if const_expr(g == 0):
                 s_issue = s_issue0
@@ -910,11 +1208,56 @@ class _UrmaReduceAccKernel:
                 span = dtypes.int64(n_valid) * dtypes.int64(merge_k)
                 if s_issue + span > s_ring:
                     s_issue = dtypes.int64(0)
+                # —— per-contributor 双平面分流（候选法则放宽）：
+                # 组头内逐贡献者 t 独立判定平面位——段位 seg_t =
+                # grp×n_valid + t 的 Bresenham 段级交错（host 配比表
+                # (i, g) 行 s 序 = segs_g×n_valid：每 (组, 贡献者) 胞一
+                # 段，段体积 = 组 chunk×K 字节，每段唯一源 peer）。
+                # mesh 命中且 peer 有 mesh 连接 → per-t K 合并 WQE 走该
+                # peer 的 per-pair 连接（落点环槽与共享形态同式
+                # s_issue+t×K——两平面写同一槽布局，消费侧折叠序与平面
+                # 选择无关＝加法序不变）；否则共享面 per-t 批。covered
+                # 账本 per-(window, peer)：发射按 (tile 序 mod (W+1))×R
+                # + peer 记目标盖帽序，消费同键逐 peer drain 至本 peer
+                # 目标序（不跨 peer 等待——无互等死锁）。
+                any_shared = dtypes.int64(0)
+                plane_m = dtypes.int64(0)
+                plane_s = dtypes.int64(1)
+                if const_expr(self._dualplane):
+                    plane_off = dtypes.int64((i * 3 + g) * 2)
+                    plane_m = dtypes.int64(ub_plane[plane_off])
+                    plane_s = dtypes.int64(ub_plane[plane_off + dtypes.int64(1)])
                 for t in cannbotdsl.range(
                     dtypes.int64(0), dtypes.int64(n_valid), dtypes.int64(1)
                 ):
                     j_i = dtypes.int64(ub_peer_j[t])
-                    if j_i >= dtypes.int64(0):
+                    go_mesh_t = False
+                    if const_expr(self._dualplane):
+                        if plane_m > dtypes.int64(0) and j_i >= dtypes.int64(0):
+                            seg_t = (c // dtypes.int64(merge_k)) * dtypes.int64(
+                                n_valid
+                            ) + dtypes.int64(t)
+                            hi = ((seg_t + dtypes.int64(1)) * plane_m) // plane_s
+                            lo = (seg_t * plane_m) // plane_s
+                            if hi > lo:
+                                go_mesh_t = True
+                                # 无 mesh 连接的贡献者段强制共享面
+                                # （host 模型与 kernel 双侧一致）——表行
+                                # 序为原始 rank（pack_state 契约），compact
+                                # 段序先换算
+                                peer_chk = dtypes.int64(ub_peer_compact[t])
+                                if peer_chk >= my_rank:
+                                    peer_chk = peer_chk + dtypes.int64(1)
+                                if dtypes.uint64(
+                                    ub_pair_q[peer_chk, 1]
+                                ) == dtypes.uint64(0):
+                                    go_mesh_t = False
+                    if go_mesh_t:
+                        # mesh 面（第二平面）：per-t K 合并 WQE（INNER
+                        # 批内笔——盖帽按 (peer) 攒批：批内计数满
+                        # DOORBELL_EVERY 组盖帽 + 全管栅栏 + doorbell 一
+                        # 次；covered 记目标盖帽序，消费边界截止冲刷兜
+                        # 底悬置批——批龄无发射侧守卫，消费即 deadline）
                         chunk = int(self._chunks[g])
                         elem = 2 if (self._grad_bf16 or self._grad_fp16) else 4
                         slot_addr = self._det_ring_slot_addr_w(
@@ -928,27 +1271,90 @@ class _UrmaReduceAccKernel:
                         peer_rank = peer_compact
                         if peer_rank >= my_rank:
                             peer_rank = peer_rank + dtypes.int64(1)
+                        head_m = dtypes.uint64(ub_pair_head[peer_rank])
+                        sq_depth = dtypes.uint64(ub_pair_q[peer_rank, 1])
                         wqe = wqe_rb.next_write()
-                        next_head = urma_read_fill(
+                        # slot_head_m = 本笔 WQE 的 SQ 槽位（submit 按笔
+                        # 槽寻址；fill 返回推进后的 head——两变量约定）
+                        slot_head_m = head_m
+                        head_m = urma_pair_read_fill(
                             wqe,
-                            pack_table,
+                            mesh_pack_table,
                             peer_rank,
                             remote_addr,
                             slot_addr,
                             chunk * elem * merge_k,
-                            head,
-                            jq,
+                            slot_head_m,
+                            sq_depth,
                             URMA_FLAG_INNER,
                             True,
                         )
-                        urma_submit(jq, wqe, head)
-                        head = next_head
-                        batched = batched + dtypes.int64(1)
-                        if batched == dtypes.int64(DOORBELL_EVERY):
-                            urma_flush(jq[4], head)
-                            batched = dtypes.int64(0)
-                head = urma_cover_nop(jq, wqe_rb.next_write(), head)
-                urma_flush(jq[4], head)
+                        urma_pair_submit(ub_pair_q, peer_rank, wqe, slot_head_m)
+                        window_mod_m = dtypes.int64(int(self._cqe_window) + 1)
+                        idx_m = win_seq - (win_seq // window_mod_m) * window_mod_m
+                        ub_pair_head[peer_rank] = head_m
+                        b4 = peer_rank * dtypes.int64(4)
+                        cnt_m = dtypes.int64(ub_mesh_batch[b4]) + dtypes.int64(1)
+                        if cnt_m == dtypes.int64(DOORBELL_EVERY):
+                            head_m = urma_pair_cover_nop(
+                                ub_pair_q, peer_rank, wqe_rb.next_write(), head_m
+                            )
+                            cbd.vec_pipe_barrier(cbd.PIPE.ALL)
+                            cbd.scalar.data_barrier()
+                            urma_pair_doorbell(ub_pair_q, peer_rank, head_m)
+                            ub_pair_head[peer_rank] = head_m
+                            ub_mesh_batch[b4] = dtypes.int64(0)
+                            ub_mesh_batch[b4 + dtypes.int64(2)] = dtypes.int64(
+                                ub_mesh_batch[b4 + dtypes.int64(2)]
+                            ) + dtypes.int64(1)
+                        else:
+                            ub_mesh_batch[b4] = cnt_m
+                        target_m = dtypes.int64(ub_mesh_batch[b4 + dtypes.int64(2)])
+                        if dtypes.int64(ub_mesh_batch[b4]) > dtypes.int64(0):
+                            target_m = target_m + dtypes.int64(1)
+                        ub_mesh_covered[idx_m * int(self._rank_size) + peer_rank] = (
+                            dtypes.uint64(target_m)
+                        )
+                    else:
+                        if j_i >= dtypes.int64(0):
+                            any_shared = dtypes.int64(1)
+                            chunk = int(self._chunks[g])
+                            elem = 2 if (self._grad_bf16 or self._grad_fp16) else 4
+                            slot_addr = self._det_ring_slot_addr_w(
+                                ctx, g, s_issue + t * merge_k
+                            )
+                            peer_compact = dtypes.int64(ub_peer_compact[t])
+                            base = self._peer_base(ctx, peer_compact, g)
+                            remote_addr = base + dtypes.uint64(
+                                j_i * int(self._row_bytes[g]) + c * chunk * elem
+                            )
+                            peer_rank = peer_compact
+                            if peer_rank >= my_rank:
+                                peer_rank = peer_rank + dtypes.int64(1)
+                            wqe = wqe_rb.next_write()
+                            next_head = urma_read_fill(
+                                wqe,
+                                pack_table,
+                                peer_rank,
+                                remote_addr,
+                                slot_addr,
+                                chunk * elem * merge_k,
+                                head,
+                                jq,
+                                URMA_FLAG_INNER,
+                                True,
+                            )
+                            urma_submit(jq, wqe, head)
+                            head = next_head
+                            batched = batched + dtypes.int64(1)
+                            if batched == dtypes.int64(DOORBELL_EVERY):
+                                urma_flush(jq[_JQ_JETTY], head)
+                                batched = dtypes.int64(0)
+                if any_shared == dtypes.int64(1):
+                    # 共享面贡献者存在才组尾盖帽（全 mesh 组无 NOP——
+                    # CQE 产消平衡：消费侧 any_shared 同式复算跳过 drain）
+                    head = urma_cover_nop(jq, wqe_rb.next_write(), head)
+                    urma_flush(jq[_JQ_JETTY], head)
                 s_issue = s_issue + dtypes.int64(n_valid) * dtypes.int64(merge_k)
         elif n_valid > dtypes.int32(0):
             for t in cannbotdsl.range(
@@ -985,10 +1391,10 @@ class _UrmaReduceAccKernel:
                     s_issue = s_issue + dtypes.int64(1)
                     batched = batched + dtypes.int64(1)
                     if batched == dtypes.int64(DOORBELL_EVERY):
-                        urma_flush(jq[4], head)
+                        urma_flush(jq[_JQ_JETTY], head)
                         batched = dtypes.int64(0)
             head = urma_cover_nop(jq, wqe_rb.next_write(), head)
-            urma_flush(jq[4], head)
+            urma_flush(jq[_JQ_JETTY], head)
         if const_expr(bool(self._var_ring)):
             if const_expr(g == 0):
                 s_issue0 = s_issue
@@ -1283,6 +1689,16 @@ class _UrmaReduceAccKernel:
         s_grp0,
         s_grp1,
         s_grp2,
+        my_rank,
+        ub_peer_compact,
+        ub_pair_q,
+        ub_pair_head,
+        ub_pair_cq_tail,
+        ub_pair_sq_tail,
+        ub_plane,
+        ub_mesh_covered,
+        ub_mesh_batch,
+        wqe_rb,
     ):
         """发射领先窗的 tile 消费侧（折叠形态）：drain → 拉贡献批 →
         寄存器驻留单遍累加 → 单次写回。
@@ -1313,6 +1729,7 @@ class _UrmaReduceAccKernel:
         执行（组内非首 tile 无 NOP——CQE 产消平衡）。返回携带后的队列
         游标与消费计数。
         """
+
         if const_expr(bool(self._var_ring)):
             if const_expr(g == 0):
                 s_consume = s_consume0
@@ -1326,6 +1743,7 @@ class _UrmaReduceAccKernel:
         else:
             s_consume = s_consume0
             s_grp = s_grp0
+        # 携带量与取点基准均函数顶初始化）
         window_mod = dtypes.int64(int(self._cqe_window) + 1)
         idx = seq - (seq // window_mod) * window_mod
         # WQE 合并形态：组内非首 tile 无 NOP（盖帽由组首承担）——CQE 产
@@ -1337,8 +1755,106 @@ class _UrmaReduceAccKernel:
             j_grp_drain = c - (c // mk_drain) * mk_drain
             drain_ok = j_grp_drain == dtypes.int64(0)
         if n_valid > dtypes.int32(0) and drain_ok:
-            covered = ub_covered[idx]
-            cq_tail, sq_tail = urma_drain_cover(jq, covered, cq_tail, sq_tail)
+            # —— per-contributor drain（候选法则放宽，发射侧同式复算）：
+            # 逐贡献者 t 独立判定平面位（段位 grp×n_valid + t 的
+            # Bresenham + mesh 连接校验——与发射侧逐字同式，两侧决策
+            # 同表同序恒一致）；mesh 段逐 peer drain 至本 peer 目标盖帽
+            # 序（per-(window, peer) covered 账本同键读），共享段组尾
+            # drain_cover。全 mesh 组无共享 WQE——跳过共享 drain（CQE
+            # 产消平衡）。
+            any_shared = dtypes.int64(0)
+            plane_m = dtypes.int64(0)
+            plane_s = dtypes.int64(1)
+            mk_dp = int(self._wqe_merge_k)
+            # 组相对 c（与发射侧同式——Bresenham 段序在组内；消费入参 c
+            # 已为组相对（调用点按组区间传 tile_in_row−start_g），直用不
+            # 再减组起点——双减会使 g≥1 组段位落入负值区间，与发射侧
+            # 同计数不同位置（平面判定错位：mesh 段 CQE 漏 drain 的在飞
+            # 堆积 / 错段冲刷两链均指向 SQ/CQ 编址违规）
+            c_grp = c
+            if const_expr(self._dualplane):
+                plane_off = dtypes.int64((i * 3 + g) * 2)
+                plane_m = dtypes.int64(ub_plane[plane_off])
+                plane_s = dtypes.int64(ub_plane[plane_off + dtypes.int64(1)])
+            for t in cannbotdsl.range(
+                dtypes.int64(0), dtypes.int64(n_valid), dtypes.int64(1)
+            ):
+                j_i = dtypes.int64(ub_peer_j[t])
+                go_mesh_t = False
+                # K≥2 同扇门：发射侧 mesh 分流在 wqe_merge_k >= 2 门内，
+                # 消费侧判定同扇（K=1 双平面恒共享面——两侧一致，见
+                # __init__ _dualplane_merge 注释）
+                if const_expr(self._dualplane_merge):
+                    if plane_m > dtypes.int64(0) and j_i >= dtypes.int64(0):
+                        seg_dp_t = (c_grp // dtypes.int64(mk_dp)) * dtypes.int64(
+                            n_valid
+                        ) + dtypes.int64(t)
+                        hi_dp = ((seg_dp_t + dtypes.int64(1)) * plane_m) // plane_s
+                        lo_dp = (seg_dp_t * plane_m) // plane_s
+                        if hi_dp > lo_dp:
+                            go_mesh_t = True
+                            # 无 mesh 连接的贡献者段强制共享面——表行序
+                            # 为原始 rank（pack_state 契约），compact 段
+                            # 序先换算
+                            peer_chk = dtypes.int64(ub_peer_compact[t])
+                            if peer_chk >= my_rank:
+                                peer_chk = peer_chk + dtypes.int64(1)
+                            if dtypes.uint64(ub_pair_q[peer_chk, 1]) == dtypes.uint64(
+                                0
+                            ):
+                                go_mesh_t = False
+                if go_mesh_t:
+                    if const_expr(self._dualplane):
+                        # mesh 段消费侧：到达证明 = 本段所在批的盖帽 CQE
+                        # （covered per-(window, peer) 同键读目标盖帽序）；
+                        # 批悬置未盖帽时消费边界截止冲刷（发射/消费同块
+                        # UB 状态，零发射路径开销；消费即 deadline 无死
+                        # 锁）。const 门隔离共享形态构建（go_mesh 运行期
+                        # 分支在 while 体下不可折叠——占位 ub_pair_q 的
+                        # 2-D 访问不得进共享形态编译）。
+                        peer_compact = dtypes.int64(ub_peer_compact[t])
+                        peer_rank = peer_compact
+                        if peer_rank >= my_rank:
+                            peer_rank = peer_rank + dtypes.int64(1)
+                        target_m = dtypes.int64(
+                            ub_mesh_covered[idx * int(self._rank_size) + peer_rank]
+                        )
+                        b4c = peer_rank * dtypes.int64(4)
+                        if target_m > dtypes.int64(
+                            ub_mesh_batch[b4c + dtypes.int64(2)]
+                        ):
+                            # 批悬置未盖帽——截止冲刷（NOP 盖帽 + 全管栅
+                            # 栏 + doorbell + 盖帽计数入账；批悬置计数归零）
+                            head_c = dtypes.uint64(ub_pair_head[peer_rank])
+                            head_c = urma_pair_cover_nop(
+                                ub_pair_q, peer_rank, wqe_rb.next_write(), head_c
+                            )
+                            cbd.vec_pipe_barrier(cbd.PIPE.ALL)
+                            cbd.scalar.data_barrier()
+                            urma_pair_doorbell(ub_pair_q, peer_rank, head_c)
+                            ub_pair_head[peer_rank] = head_c
+                            ub_mesh_batch[b4c] = dtypes.int64(0)
+                            ub_mesh_batch[b4c + dtypes.int64(2)] = target_m
+                        cq_p = dtypes.uint64(ub_pair_cq_tail[peer_rank])
+                        sq_p = dtypes.uint64(ub_pair_sq_tail[peer_rank])
+                        while (
+                            dtypes.int64(ub_mesh_batch[b4c + dtypes.int64(3)])
+                            < target_m
+                        ):
+                            cq_p, sq_p = urma_pair_drain_one(
+                                ub_pair_q, peer_rank, cq_p, sq_p
+                            )
+                            ub_mesh_batch[b4c + dtypes.int64(3)] = dtypes.int64(
+                                ub_mesh_batch[b4c + dtypes.int64(3)]
+                            ) + dtypes.int64(1)
+                        ub_pair_cq_tail[peer_rank] = cq_p
+                        ub_pair_sq_tail[peer_rank] = sq_p
+                else:
+                    if j_i >= dtypes.int64(0):
+                        any_shared = dtypes.int64(1)
+            if any_shared == dtypes.int64(1):
+                covered = ub_covered[idx]
+                cq_tail, sq_tail = urma_drain_cover(jq, covered, cq_tail, sq_tail)
         chunk = int(self._chunks[g])
         n_c = int(self._sizes[g]) // chunk
         tile_idx = i * dtypes.int64(n_c) + c
@@ -1483,13 +1999,40 @@ class _UrmaReduceAccKernel:
         return (cq_tail, sq_tail, s_consume0, s_consume1, s_consume2)
 
     @jit
+    def _mesh_flush_pending(self, ub_pair_q, ub_pair_head, ub_mesh_batch, wqe_rb):
+        """双平面 mesh 面残批盖帽（发射前沿耗尽/kernel 尾的批尾冲刷）。
+
+        per-peer 批内计数非零即补一笔 NOP 盖帽 + 全管栅栏 + doorbell +
+        盖帽计数入账——消费侧目标盖帽序（批悬置中的 tile 目标 = 盖帽
+        计数+1）的到达保证。幂等：计数归零后本函数为 no-op。
+        """
+        rank_size = int(self._rank_size)
+        for pi in cannbotdsl.range(
+            dtypes.int64(0), dtypes.int64(rank_size), dtypes.int64(1)
+        ):
+            b4 = pi * dtypes.int64(4)
+            cnt_m = dtypes.int64(ub_mesh_batch[b4])
+            if cnt_m > dtypes.int64(0):
+                head_m = dtypes.uint64(ub_pair_head[pi])
+                head_m = urma_pair_cover_nop(ub_pair_q, pi, wqe_rb.next_write(), head_m)
+                cbd.vec_pipe_barrier(cbd.PIPE.ALL)
+                cbd.scalar.data_barrier()
+                urma_pair_doorbell(ub_pair_q, pi, head_m)
+                ub_pair_head[pi] = head_m
+                ub_mesh_batch[b4] = dtypes.int64(0)
+                ub_mesh_batch[b4 + dtypes.int64(2)] = dtypes.int64(
+                    ub_mesh_batch[b4 + dtypes.int64(2)]
+                ) + dtypes.int64(1)
+
+    @jit
     def _det_merge_tiles_wdp(
         self,
         reals,
         ctx,
         my_rank,
         epoch,
-        inv_base,
+        order_base,
+        rep_base,
         tile_begin,
         tile_end,
         ub_acc,
@@ -1505,22 +2048,31 @@ class _UrmaReduceAccKernel:
         head,
         cq_tail,
         sq_tail,
+        mesh_pack_table,
+        ub_pair_q,
+        ub_pair_head,
+        ub_pair_cq_tail,
+        ub_pair_sq_tail,
+        ub_plane,
+        ub_mesh_covered,
+        ub_mesh_batch,
     ):
         """发射领先窗滑窗主循环（W 深）：prologue 发 W → 稳态消费 1 发 1
         → epilogue 排空。
 
         确定性归并序（头部屏障 → 批口径表拉取 → seed → peer 升序折叠
         → 单次写回 → kernel 尾收口）；相位拆分：发射侧跨 tile 领先 W
-        连续推进（tile 边界 NOP 盖帽只记 head 进 ``ub_covered`` 环形账
-        本，``W+1`` 项按 tile 序号取槽——issue 序号 k 的写恒晚于
-        k−(W+1) 的 drain 一个迭代），消费侧每迭代 drain 本 tile CQE →
-        seed → 逐拍消费 → 写回，之后发射下一 tile（引擎在飞恒 ≤ W 个
-        tile——环槽复用只落在已消费 tile 上）。稳态吞吐 = max(通信,
-        消费+发射)。tile 序跨行时 compact peer 表按发射/消费各自行号
-        重建（表内容仅依赖 etc_inv 行与 my_rank）。队列游标
-        ``(head, cq_tail, sq_tail)`` 跨 tile 循环携带（本 block 独占
-        jetty）。kernel 尾收口同基线（NOP 盖帽 + 单次发布 + 批覆盖回收
-        + head 写回）。
+        连续推进（tile 边界 NOP 盖
+        帽只记 head 进 ``ub_covered`` 环形账本，``W+1`` 项按 tile 序号取
+        槽——issue 序号 k 的写恒晚于 k−(W+1) 的 drain 一个迭代），消费侧
+        每迭代 drain 本 tile CQE → seed → 逐拍消费 → 写回，之后发射下
+        一 tile（引擎在飞恒 ≤ W 个 tile——环槽复用只落在已消费 tile 上）。
+        稳态吞吐 = max(通信, 消费+发射)。tile 序跨行时 compact peer 表按
+        发射/消费各自行号重建（表内容仅依赖 etc_inv 行与 my_rank）。队列
+        游标 ``(head, cq_tail, sq_tail)`` 跨 tile 循环携带（本 block 独占
+        jetty）。
+        kernel 尾收口同基线（NOP 盖帽 + 单次发布 + 批覆盖回收 + head
+        写回）。
         """
         rank_size = int(self._rank_size)
         window = int(self._cqe_window)
@@ -1565,7 +2117,13 @@ class _UrmaReduceAccKernel:
             if i != row_in_buf:
                 row_in_buf = i
                 n_valid_buf = self._det_build_peer_row(
-                    inv_base, i, my_rank, rank_size, ub_peer_compact, ub_peer_j
+                    order_base,
+                    rep_base,
+                    i,
+                    my_rank,
+                    rank_size,
+                    ub_peer_compact,
+                    ub_peer_j,
                 )
             if tile_in_row < start1:
                 head, batched, s_issue0, s_issue1, s_issue2 = self._det_tile_issue_wdp(
@@ -1584,6 +2142,14 @@ class _UrmaReduceAccKernel:
                     s_issue0,
                     s_issue1,
                     s_issue2,
+                    i,
+                    mesh_pack_table,
+                    ub_pair_q,
+                    ub_pair_head,
+                    ub_plane,
+                    k,
+                    ub_mesh_covered,
+                    ub_mesh_batch,
                 )
             if tile_in_row >= start1 and tile_in_row < start2:
                 head, batched, s_issue0, s_issue1, s_issue2 = self._det_tile_issue_wdp(
@@ -1602,6 +2168,14 @@ class _UrmaReduceAccKernel:
                     s_issue0,
                     s_issue1,
                     s_issue2,
+                    i,
+                    mesh_pack_table,
+                    ub_pair_q,
+                    ub_pair_head,
+                    ub_plane,
+                    k,
+                    ub_mesh_covered,
+                    ub_mesh_batch,
                 )
             if tile_in_row >= start2:
                 head, batched, s_issue0, s_issue1, s_issue2 = self._det_tile_issue_wdp(
@@ -1620,6 +2194,14 @@ class _UrmaReduceAccKernel:
                     s_issue0,
                     s_issue1,
                     s_issue2,
+                    i,
+                    mesh_pack_table,
+                    ub_pair_q,
+                    ub_pair_head,
+                    ub_plane,
+                    k,
+                    ub_mesh_covered,
+                    ub_mesh_batch,
                 )
             if n_valid_buf > dtypes.int32(0):
                 idx = k - (k // window_mod) * window_mod
@@ -1634,7 +2216,13 @@ class _UrmaReduceAccKernel:
             if i != row_in_buf:
                 row_in_buf = i
                 n_valid_buf = self._det_build_peer_row(
-                    inv_base, i, my_rank, rank_size, ub_peer_compact, ub_peer_j
+                    order_base,
+                    rep_base,
+                    i,
+                    my_rank,
+                    rank_size,
+                    ub_peer_compact,
+                    ub_peer_j,
                 )
             # 折叠消费：drain 并入折叠体（CQE 等待后批拉贡献）；空 tile
             # 全跳（home 值即终值，逐位等价）
@@ -1671,85 +2259,127 @@ class _UrmaReduceAccKernel:
                         s_consume0 = s_consume0 + span_c
             if n_valid_buf > dtypes.int32(0):
                 if tile_in_row < start1:
-                    cq_tail, sq_tail, s_consume0, s_consume1, s_consume2 = (
-                        self._det_tile_consume_fold(
-                            reals,
-                            ctx,
-                            i,
-                            0,
-                            tile_in_row,
-                            seq,
-                            n_valid_buf,
-                            ub_s0,
-                            ub_acc,
-                            ub_seed,
-                            ub_out,
-                            ub_peer_j,
-                            ub_covered,
-                            jq,
-                            cq_tail,
-                            sq_tail,
-                            s_consume0,
-                            s_consume1,
-                            s_consume2,
-                            s_grp0,
-                            s_grp1,
-                            s_grp2,
-                        )
+                    (
+                        cq_tail,
+                        sq_tail,
+                        s_consume0,
+                        s_consume1,
+                        s_consume2,
+                    ) = self._det_tile_consume_fold(
+                        reals,
+                        ctx,
+                        i,
+                        0,
+                        tile_in_row,
+                        seq,
+                        n_valid_buf,
+                        ub_s0,
+                        ub_acc,
+                        ub_seed,
+                        ub_out,
+                        ub_peer_j,
+                        ub_covered,
+                        jq,
+                        cq_tail,
+                        sq_tail,
+                        s_consume0,
+                        s_consume1,
+                        s_consume2,
+                        s_grp0,
+                        s_grp1,
+                        s_grp2,
+                        my_rank,
+                        ub_peer_compact,
+                        ub_pair_q,
+                        ub_pair_head,
+                        ub_pair_cq_tail,
+                        ub_pair_sq_tail,
+                        ub_plane,
+                        ub_mesh_covered,
+                        ub_mesh_batch,
+                        wqe_rb,
                     )
                 if tile_in_row >= start1 and tile_in_row < start2:
-                    cq_tail, sq_tail, s_consume0, s_consume1, s_consume2 = (
-                        self._det_tile_consume_fold(
-                            reals,
-                            ctx,
-                            i,
-                            1,
-                            tile_in_row - start1,
-                            seq,
-                            n_valid_buf,
-                            ub_s0,
-                            ub_acc,
-                            ub_seed,
-                            ub_out,
-                            ub_peer_j,
-                            ub_covered,
-                            jq,
-                            cq_tail,
-                            sq_tail,
-                            s_consume0,
-                            s_consume1,
-                            s_consume2,
-                            s_grp0,
-                            s_grp1,
-                            s_grp2,
-                        )
+                    (
+                        cq_tail,
+                        sq_tail,
+                        s_consume0,
+                        s_consume1,
+                        s_consume2,
+                    ) = self._det_tile_consume_fold(
+                        reals,
+                        ctx,
+                        i,
+                        1,
+                        tile_in_row - start1,
+                        seq,
+                        n_valid_buf,
+                        ub_s0,
+                        ub_acc,
+                        ub_seed,
+                        ub_out,
+                        ub_peer_j,
+                        ub_covered,
+                        jq,
+                        cq_tail,
+                        sq_tail,
+                        s_consume0,
+                        s_consume1,
+                        s_consume2,
+                        s_grp0,
+                        s_grp1,
+                        s_grp2,
+                        my_rank,
+                        ub_peer_compact,
+                        ub_pair_q,
+                        ub_pair_head,
+                        ub_pair_cq_tail,
+                        ub_pair_sq_tail,
+                        ub_plane,
+                        ub_mesh_covered,
+                        ub_mesh_batch,
+                        wqe_rb,
                     )
                 if tile_in_row >= start2:
-                    cq_tail, sq_tail, s_consume0, s_consume1, s_consume2 = (
-                        self._det_tile_consume_fold(
-                            reals,
-                            ctx,
-                            i,
-                            2,
-                            tile_in_row - start2,
-                            seq,
-                            n_valid_buf,
-                            ub_s0,
-                            ub_acc,
-                            ub_seed,
-                            ub_out,
-                            ub_peer_j,
-                            ub_covered,
-                            jq,
-                            cq_tail,
-                            sq_tail,
-                            s_consume0,
-                            s_consume1,
-                            s_consume2,
-                            s_grp0,
-                            s_grp1,
-                            s_grp2,
-                        )
+                    (
+                        cq_tail,
+                        sq_tail,
+                        s_consume0,
+                        s_consume1,
+                        s_consume2,
+                    ) = self._det_tile_consume_fold(
+                        reals,
+                        ctx,
+                        i,
+                        2,
+                        tile_in_row - start2,
+                        seq,
+                        n_valid_buf,
+                        ub_s0,
+                        ub_acc,
+                        ub_seed,
+                        ub_out,
+                        ub_peer_j,
+                        ub_covered,
+                        jq,
+                        cq_tail,
+                        sq_tail,
+                        s_consume0,
+                        s_consume1,
+                        s_consume2,
+                        s_grp0,
+                        s_grp1,
+                        s_grp2,
+                        my_rank,
+                        ub_peer_compact,
+                        ub_pair_q,
+                        ub_pair_head,
+                        ub_pair_cq_tail,
+                        ub_pair_sq_tail,
+                        ub_plane,
+                        ub_mesh_covered,
+                        ub_mesh_batch,
+                        wqe_rb,
                     )
             nxt = seq + dtypes.int64(window)
             if nxt < total:
@@ -1759,7 +2389,8 @@ class _UrmaReduceAccKernel:
                 if i_n != row_in_buf:
                     row_in_buf = i_n
                     n_valid_buf = self._det_build_peer_row(
-                        inv_base,
+                        order_base,
+                        rep_base,
                         i_n,
                         my_rank,
                         rank_size,
@@ -1784,6 +2415,14 @@ class _UrmaReduceAccKernel:
                             s_issue0,
                             s_issue1,
                             s_issue2,
+                            i_n,
+                            mesh_pack_table,
+                            ub_pair_q,
+                            ub_pair_head,
+                            ub_plane,
+                            nxt,
+                            ub_mesh_covered,
+                            ub_mesh_batch,
                         )
                     )
                 if tir_n >= start1 and tir_n < start2:
@@ -1804,6 +2443,14 @@ class _UrmaReduceAccKernel:
                             s_issue0,
                             s_issue1,
                             s_issue2,
+                            i_n,
+                            mesh_pack_table,
+                            ub_pair_q,
+                            ub_pair_head,
+                            ub_plane,
+                            nxt,
+                            ub_mesh_covered,
+                            ub_mesh_batch,
                         )
                     )
                 if tir_n >= start2:
@@ -1824,16 +2471,188 @@ class _UrmaReduceAccKernel:
                             s_issue0,
                             s_issue1,
                             s_issue2,
+                            i_n,
+                            mesh_pack_table,
+                            ub_pair_q,
+                            ub_pair_head,
+                            ub_plane,
+                            nxt,
+                            ub_mesh_covered,
+                            ub_mesh_batch,
                         )
                     )
                 if n_valid_buf > dtypes.int32(0):
                     idx_n = nxt - (nxt // window_mod) * window_mod
                     ub_covered[idx_n] = head
+            else:
+                # 发射前沿耗尽：mesh 残批冲刷（批龄守卫的前沿外补充——
+                # 消费侧尾段 tile 的批盖帽保证；幂等——计数归零后 no-op；
+                # const 门隔离共享形态构建——占位 ub_pair_q 不得进 2-D
+                # pair 原语编译）
+                if const_expr(self._dualplane):
+                    self._mesh_flush_pending(
+                        ub_pair_q, ub_pair_head, ub_mesh_batch, wqe_rb
+                    )
         # ④ kernel 尾收口：NOP 盖帽后单次发布 + 批覆盖回收 + head 写回
         head = urma_cover_nop(jq, wqe_rb.next_write(), head)
-        urma_flush(jq[4], head)
+        urma_flush(jq[_JQ_JETTY], head)
         cq_tail, sq_tail = urma_drain_cover(jq, head, cq_tail, sq_tail)
-        cbd.scalar.vec_store_bypass(jq[3].ptr(0), head)
+        cbd.scalar.vec_store_bypass(jq[_JQ_HEAD_T].ptr(0), head)
+        if const_expr(self._dualplane):
+            # ⑤ 双平面 mesh 面尾收口：残批冲刷（前沿耗尽冲刷的防御重复
+            # ——幂等）+ per-peer SQ tail 尾跳（批内 INNER 槽随批末 head
+            # 一次回收——跨 kernel SQ 在飞不累积）+ per-peer head 写回 GM
+            # （下次 launch 的 urma_pair_pack_state_addr 读回续用）。CQ 侧残余
+            # 无存——消费侧按目标盖帽序逐笔 drain 全量对齐（末段 tile
+            # 的目标即末批盖帽序）。
+            self._mesh_flush_pending(ub_pair_q, ub_pair_head, ub_mesh_batch, wqe_rb)
+            # per-peer SQ tail 尾跳（writeback 同款结构——jetty API 取
+            # 尾槽指针，1-D UB 表访问全先例模式）。无连接行（sq_depth
+            # 零值）跳过：零地址连接不解引用，零行无在飞 SQ 无 tail
+            # 可跳——守卫键与发射/回收侧无连接判定同款
+            for p in range_constexpr(MAX_R):
+                if p < rank_size and dtypes.int64(p) != my_rank:
+                    if dtypes.uint64(ub_pair_q[p, 1]) != dtypes.uint64(0):
+                        jq_m, _h, _cq, _sq = urma_mesh_open_addr(
+                            ctx_field_u64(ctx, _CTX_MESH_TABLE), dtypes.int64(p)
+                        )
+                        sq_tail_tensor = make_tensor(
+                            jq_m[_JQ_JETTY].get_sq_tail_ptr(), make_layout((1,))
+                        )
+                        cbd.scalar.vec_store_bypass(
+                            sq_tail_tensor.ptr(0),
+                            dtypes.uint32(ub_pair_head[p]),
+                        )
+                        ub_pair_sq_tail[p] = dtypes.uint64(ub_pair_head[p])
+            urma_pair_head_writeback_addr(
+                ctx_field_u64(ctx, _CTX_MESH_TABLE),
+                my_rank,
+                ub_pair_q,
+                ub_pair_head,
+                rank_size,
+            )
+        # ⑥ 尾屏障折入（共享/双平面形态）：块完成会合 + 会合块写尾
+        # flag/自旋——kernel 完成即全组完成（跨轮覆写保护等价）
+        if const_expr(not self._pair_form):
+            self._det_tail_barrier_fold(
+                ctx,
+                epoch,
+                my_rank,
+                rank_size,
+                pack_table,
+                wqe_rb,
+                jq,
+                head,
+                cq_tail,
+                sq_tail,
+            )
+
+    @jit
+    def _det_tail_barrier_fold(
+        self,
+        ctx,
+        epoch,
+        my_rank,
+        rank_size,
+        pack_table,
+        wqe_rb,
+        jq,
+        head,
+        cq_tail,
+        sq_tail,
+    ):
+        """尾屏障折入（共享连接形态）：块完成会合 + 会合块写尾 flag/自旋。
+
+        跨轮覆写保护（独立 barrier kernel 的等价内联）：本 kernel 完成
+        ⟺ 全组本轮 pull 完成。机制——每读块尾把 ``epoch+1`` 写入本 rank
+        的块完成槽（``REDUCE_BLK_DONE_OFF`` 起 per-block 4B 槽，epoch 单调
+        值——陈旧轮值天然不满足会合判据，免逐轮初始化）；会合块（块 0，
+        只读轮询全部读块槽）收齐后经共享连接以 INNER WQE 把尾屏障
+        ``epoch+1`` 直推全 peer 的 flag 槽（值源 = 槽 0——块 0 序首已写
+        e+1）+ 单次 doorbell 发布 + head 再写回（含 flag WQE），随后
+        自旋收齐全 peer 尾 flag（``≥ epoch+1``——头屏障写 e 恒不满足，
+        跨轮间隙由计数推进 2 保证：tail_n = e+1 < head_{n+1} = e+2）。
+        全部读块槽收齐 ⟹ 本 rank 全部拉取 WQE 已 drain（块尾收口先于
+        槽写）；peer 尾 flag 落地 ⟹ peer 的全部拉取完成。无原子（槽单
+        写者 + 会合者只读轮询）、无 kernel 内 grid 同步（仅 GM 槽轮询）。
+        尾 flag 不落地则对端自旋空转——doorbell 后 flush 保证引擎可见。
+        """
+        ws = ctx_field_u64(ctx, _CTX_LOCAL_WS)
+        my_rank_u64 = dtypes.uint64(my_rank)
+        blk = dtypes.int64(get_block_idx())
+        n_read = int(self._n_read)
+        tail_epoch = epoch + dtypes.uint32(1)
+        done_base = ws + dtypes.uint64(HEAP_BASE + REDUCE_BLK_DONE_OFF)
+        # ① 块完成槽（bypass 写——多块同 cache line 不同 4B 槽，行回写
+        #    互覆须 bypass；load_bypass 读者直取 L2）
+        done_self = make_tensor(
+            make_pointer(
+                dtypes.uint32,
+                dtypes.int64(done_base + dtypes.uint64(blk) * dtypes.uint64(4)),
+                MemLoc.GM,
+            ),
+            make_layout((1,)),
+        )
+        cbd.scalar.vec_store_bypass(done_self.ptr(0), tail_epoch)
+        if blk == dtypes.int64(0):
+            # ② 会合：逐读块收齐（顺序自旋——迟到者主导，早到者即时通过）
+            for j in cannbotdsl.range(
+                dtypes.int64(1), dtypes.int64(n_read), dtypes.int64(1)
+            ):
+                slot_j = make_tensor(
+                    make_pointer(
+                        dtypes.uint32,
+                        dtypes.int64(done_base + dtypes.uint64(j) * dtypes.uint64(4)),
+                        MemLoc.GM,
+                    ),
+                    make_layout((1,)),
+                )
+                v = dtypes.uint32(cbd.scalar.load_bypass(slot_j.ptr(0)))
+                while dtypes.int32(v - tail_epoch) < 0:
+                    cbd.vec_busy_wait(slot_j[0], v, cmp=cbd.CmpOp.EQ)
+                    v = dtypes.uint32(cbd.scalar.load_bypass(slot_j.ptr(0)))
+            # ③ 尾 flag INNER 批写全 peer（值源 = 槽 0 的设备地址——已写
+            #    e+1；4B 读由引擎执行，bypass 落 L2 后可见）
+            flag_off = dtypes.uint64(HEAP_BASE + BAR_FLAGS_OFF) + my_rank_u64 * (
+                dtypes.uint64(4)
+            )
+            epoch_src = dtypes.int64(done_base)
+            head_start_fold = head
+            for p in cannbotdsl.range(
+                dtypes.int64(0), dtypes.int64(rank_size), dtypes.int64(1)
+            ):
+                if dtypes.uint64(p) != my_rank_u64:
+                    head, cq_tail, sq_tail = urma_ensure_space(
+                        jq, wqe_rb, head, cq_tail, sq_tail
+                    )
+                    wqe = wqe_rb.next_write()
+                    slot_head = head
+                    head = urma_fill_write(
+                        wqe,
+                        pack_table,
+                        p,
+                        flag_off,
+                        epoch_src,
+                        _EPOCH_FLAG_BYTES,
+                        head,
+                        jq,
+                        URMA_FLAG_INNER,
+                    )
+                    urma_submit(jq, wqe, slot_head)
+            if head != head_start_fold:
+                urma_flush(jq[_JQ_JETTY], head)
+                cbd.scalar.vec_store_bypass(jq[_JQ_HEAD_T].ptr(0), head)
+            # ④ 自旋收齐全 peer 尾 flag（spin 复用——阈值 epoch+1）
+            for p in cannbotdsl.range(
+                dtypes.int64(0), dtypes.int64(rank_size), dtypes.int64(1)
+            ):
+                if dtypes.uint64(p) != my_rank_u64:
+                    spin_u32_ge_ws(
+                        ws,
+                        dtypes.uint64(HEAP_BASE + BAR_FLAGS_OFF)
+                        + dtypes.uint64(p) * dtypes.uint64(4),
+                        tail_epoch,
+                    )
 
     # ------------------------------------------------------------------
     # 队列面（per-pair 连接族形态，pair_form=True 经 __call__ 分流）——
@@ -1856,22 +2675,31 @@ class _UrmaReduceAccKernel:
         """per-pair 表拉取：全部 peer「先发后等」（逐 peer FINAL 读 + 批发布）。
 
         每 peer 一笔 32B Read（FINAL——单笔即批、CQE 自含）落各自
-        landing 槽（落点互异 ``copy_off + 32*(compact+1)``）；发射侧一
-        轮逐 peer fill+submit（head 经 UB 表按 peer 携带）后一次全管栅
-        栏 + 逐 peer doorbell——全部读并发在飞；回收侧逐 peer
+        landing 槽（落点互异 ``copy_off + 32*(_TABLE_RING + compact + 1)``）；
+        读源为对端第 ``epoch % _TABLE_RING`` 环槽（与共享形态同式）；
+        发射侧一轮逐 peer fill+submit（head 经 UB 表按 peer 携带）后一次
+        全管栅栏 + 逐 peer doorbell——全部读并发在飞；回收侧逐 peer
         urma_pair_drain_one 等各自 CQE。SQE 不变字查 mesh pack 表
         （peer 原始 rank 行——紧凑序在本函数换算）。轮次标记门随后逐
-        peer 轮询（word0 == 本轮 epoch 方为本轮表——单 32B 读同一
-        cache line 的行原子性假设）。发射侧为动态循环（不随 peer 数编
-        译期展开——与共享形态同款防 kernel 体积失控）。
+        peer 轮询（word0 == 本轮 epoch 方为本轮表——环槽化后精确等值
+        门恒可终止；发布侧基址先写、轮次字末写，word0 命中即整行同轮
+        落地）。发射侧为动态循环（不随 peer 数编译期展开——与共享形
+        态同款防 kernel 体积失控）。
         """
         n_peer = int(self._rank_size - 1)
+        ring_slot = epoch - (epoch // dtypes.uint32(_TABLE_RING)) * dtypes.uint32(
+            _TABLE_RING
+        )
         ws_base = (
-            dtypes.uint64(ctx.localWsAddr)
+            ctx_field_u64(ctx, _CTX_LOCAL_WS)
             + dtypes.uint64(HEAP_BASE)
             + dtypes.uint64(self._copy_off)
         )
-        table_off = dtypes.uint64(HEAP_BASE) + dtypes.uint64(self._copy_off)
+        table_off = (
+            dtypes.uint64(HEAP_BASE)
+            + dtypes.uint64(self._copy_off)
+            + dtypes.uint64(_TABLE_STRIDE) * dtypes.uint64(ring_slot)
+        )
         for t in cannbotdsl.range(
             dtypes.int64(0), dtypes.int64(n_peer), dtypes.int64(1)
         ):
@@ -1879,7 +2707,7 @@ class _UrmaReduceAccKernel:
             if peer_rank >= my_rank:
                 peer_rank = peer_rank + dtypes.int64(1)
             landing = ws_base + dtypes.uint64(_TABLE_STRIDE) * dtypes.uint64(
-                t + dtypes.int64(1)
+                t + dtypes.int64(1 + _TABLE_RING)
             )
             head = dtypes.uint64(ub_pair_head[peer_rank])
             sq_depth = dtypes.uint64(ub_pair_q[peer_rank, 1])
@@ -1927,7 +2755,7 @@ class _UrmaReduceAccKernel:
             dtypes.int64(0), dtypes.int64(n_peer), dtypes.int64(1)
         ):
             landing = ws_base + dtypes.uint64(_TABLE_STRIDE) * dtypes.uint64(
-                t + dtypes.int64(1)
+                t + dtypes.int64(1 + _TABLE_RING)
             )
             marker = make_tensor(
                 make_pointer(dtypes.uint32, dtypes.int64(landing), MemLoc.GM),
@@ -1952,23 +2780,30 @@ class _UrmaReduceAccKernel:
         wqe_rb,
         ub_pair_q,
         ub_pair_head,
+        ub_mesh_covered,
+        ub_mesh_batch,
+        win_seq,
         s_issue0,
         s_issue1,
         s_issue2,
     ):
-        """发射领先窗的 tile 发射侧（per-pair）：每 (组, peer) 一笔 FINAL
-        合并读 + 组尾批发布。
+        """发射领先窗的 tile 发射侧（per-pair，INNER 批化）：每 (组, peer)
+        一笔 K 合并 INNER 读，per-peer 攒批 DOORBELL_EVERY 盖帽发布。
 
         ``t < n_valid`` 且 ``j ≥ 0`` 才发射、t 升序；SQE 编码与共享形态
         逐字同式（K 合并段宽 / 环槽布局 s_issue + t*K / 组对齐回绕——
         加法序与环复用安全不受连接形态影响；等宽组为块内全局计数、变
-        宽组为本组计数——计数入参/返回按组三槽携带，g 槽位读写）。每笔
-        读即 FINAL（Strong+compOrder+fence+CQE）——单 WQE 单 CQE，无 NOP
-        盖帽、无 covered 账本（回收侧 urma_pair_drain_one 按 +SQE_BB 步进
-        即跳盖）。发射后组尾一次全管栅栏 + 逐 peer doorbell 批发布（组内
-        各 peer 的读并发在飞——SQ 深度 32768 对窗内 W 上界远裕）。head
+        宽组为本组计数——计数入参/返回按组三槽携带，g 槽位读写）。批化
+        协议（与双平面 mesh 面同款）：读全 INNER（零 CQE），per-peer 批
+        内计数满 DOORBELL_EVERY 才 NOP 盖帽（单 CQE 覆盖批内前序 Relax
+        WQE）+ 全管栅栏 + doorbell；盖帽计数入账，本 tile 目标盖帽序记
+        per-(window, peer) covered 账本（``ub_mesh_covered``）——批悬置
+        时目标 = 盖帽计数 + 1。批龄无发射侧守卫：低密度悬置批由消费边
+        界截止冲刷兜底（``_det_tile_consume_fold_pair``），发射前沿耗尽
+        与 kernel 尾另有幂等冲刷。SQ 深度 32768 对窗内 W 上界远裕。head
         游标经 UB 表按 peer 携带。返回推进后的发射计数。
         """
+
         if const_expr(bool(self._var_ring)):
             if const_expr(g == 0):
                 s_issue = s_issue0
@@ -1978,6 +2813,8 @@ class _UrmaReduceAccKernel:
                 s_issue = s_issue2
         else:
             s_issue = s_issue0
+        window_mod_m = dtypes.int64(int(self._cqe_window) + 1)
+        idx_m = win_seq - (win_seq // window_mod_m) * window_mod_m
         if const_expr(int(self._wqe_merge_k) >= 2):
             merge_k = int(self._wqe_merge_k)
             j_grp = c - (c // merge_k) * merge_k
@@ -2016,24 +2853,36 @@ class _UrmaReduceAccKernel:
                             chunk * elem * merge_k,
                             head,
                             sq_depth,
-                            URMA_FLAG_FINAL,
+                            URMA_FLAG_INNER,
                             True,
                         )
                         urma_pair_submit(ub_pair_q, peer_rank, wqe, head)
                         ub_pair_head[peer_rank] = next_head
-                # 组尾批发布：全部 WQE 落 GM 后一次全管栅栏 + 逐 peer
-                # doorbell（共享形态逐笔 DOORBELL_EVERY 攒批 + NOP 后
-                # flush 的等价批口径）
-                cbd.vec_pipe_barrier(cbd.PIPE.ALL)
-                cbd.scalar.data_barrier()
-                for t in cannbotdsl.range(
-                    dtypes.int64(0), dtypes.int64(n_valid), dtypes.int64(1)
-                ):
-                    peer_compact = dtypes.int64(ub_peer_compact[t])
-                    peer_rank = peer_compact
-                    if peer_rank >= my_rank:
-                        peer_rank = peer_rank + dtypes.int64(1)
-                    urma_pair_doorbell(ub_pair_q, peer_rank, ub_pair_head[peer_rank])
+                        b4 = peer_rank * dtypes.int64(4)
+                        cnt_m = dtypes.int64(ub_mesh_batch[b4]) + dtypes.int64(1)
+                        if cnt_m == dtypes.int64(DOORBELL_EVERY):
+                            head_m = urma_pair_cover_nop(
+                                ub_pair_q,
+                                peer_rank,
+                                wqe_rb.next_write(),
+                                next_head,
+                            )
+                            cbd.vec_pipe_barrier(cbd.PIPE.ALL)
+                            cbd.scalar.data_barrier()
+                            urma_pair_doorbell(ub_pair_q, peer_rank, head_m)
+                            ub_pair_head[peer_rank] = head_m
+                            ub_mesh_batch[b4] = dtypes.int64(0)
+                            ub_mesh_batch[b4 + dtypes.int64(2)] = dtypes.int64(
+                                ub_mesh_batch[b4 + dtypes.int64(2)]
+                            ) + dtypes.int64(1)
+                        else:
+                            ub_mesh_batch[b4] = cnt_m
+                        target_m = dtypes.int64(ub_mesh_batch[b4 + dtypes.int64(2)])
+                        if dtypes.int64(ub_mesh_batch[b4]) > dtypes.int64(0):
+                            target_m = target_m + dtypes.int64(1)
+                        ub_mesh_covered[idx_m * int(self._rank_size) + peer_rank] = (
+                            dtypes.uint64(target_m)
+                        )
                 s_issue = s_issue + dtypes.int64(n_valid) * dtypes.int64(merge_k)
         elif n_valid > dtypes.int32(0):
             for t in cannbotdsl.range(
@@ -2064,22 +2913,37 @@ class _UrmaReduceAccKernel:
                         chunk * elem,
                         head,
                         sq_depth,
-                        URMA_FLAG_FINAL,
+                        URMA_FLAG_INNER,
                         True,
                     )
                     urma_pair_submit(ub_pair_q, peer_rank, wqe, head)
                     ub_pair_head[peer_rank] = next_head
+                    b4 = peer_rank * dtypes.int64(4)
+                    cnt_m = dtypes.int64(ub_mesh_batch[b4]) + dtypes.int64(1)
+                    if cnt_m == dtypes.int64(DOORBELL_EVERY):
+                        head_m = urma_pair_cover_nop(
+                            ub_pair_q,
+                            peer_rank,
+                            wqe_rb.next_write(),
+                            next_head,
+                        )
+                        cbd.vec_pipe_barrier(cbd.PIPE.ALL)
+                        cbd.scalar.data_barrier()
+                        urma_pair_doorbell(ub_pair_q, peer_rank, head_m)
+                        ub_pair_head[peer_rank] = head_m
+                        ub_mesh_batch[b4] = dtypes.int64(0)
+                        ub_mesh_batch[b4 + dtypes.int64(2)] = dtypes.int64(
+                            ub_mesh_batch[b4 + dtypes.int64(2)]
+                        ) + dtypes.int64(1)
+                    else:
+                        ub_mesh_batch[b4] = cnt_m
+                    target_m = dtypes.int64(ub_mesh_batch[b4 + dtypes.int64(2)])
+                    if dtypes.int64(ub_mesh_batch[b4]) > dtypes.int64(0):
+                        target_m = target_m + dtypes.int64(1)
+                    ub_mesh_covered[idx_m * int(self._rank_size) + peer_rank] = (
+                        dtypes.uint64(target_m)
+                    )
                     s_issue = s_issue + dtypes.int64(1)
-            cbd.vec_pipe_barrier(cbd.PIPE.ALL)
-            cbd.scalar.data_barrier()
-            for t in cannbotdsl.range(
-                dtypes.int64(0), dtypes.int64(n_valid), dtypes.int64(1)
-            ):
-                peer_compact = dtypes.int64(ub_peer_compact[t])
-                peer_rank = peer_compact
-                if peer_rank >= my_rank:
-                    peer_rank = peer_rank + dtypes.int64(1)
-                urma_pair_doorbell(ub_pair_q, peer_rank, ub_pair_head[peer_rank])
         if const_expr(bool(self._var_ring)):
             if const_expr(g == 0):
                 s_issue0 = s_issue
@@ -2109,8 +2973,12 @@ class _UrmaReduceAccKernel:
         ub_peer_j,
         ub_peer_compact,
         ub_pair_q,
+        ub_pair_head,
         ub_pair_cq_tail,
         ub_pair_sq_tail,
+        ub_mesh_covered,
+        ub_mesh_batch,
+        wqe_rb,
         s_consume0,
         s_consume1,
         s_consume2,
@@ -2119,7 +2987,7 @@ class _UrmaReduceAccKernel:
         s_grp2,
     ):
         """发射领先窗的 tile 消费侧（折叠形态）：drain → 拉贡献批 →
-        寄存器驻留单遍累加 → 单次写回。
+        寄存器驻留单遍累加 → 单次写回（per-pair，批化回收）。
 
         ``n_valid > 0`` 才 drain；贡献按 t 升序 = peer 升序入暂存槽，折
         叠遍按槽序累加；``s_consume`` 仅有效 t 推进——与发射侧逐 tile
@@ -2145,9 +3013,12 @@ class _UrmaReduceAccKernel:
         栅栏位点：拉拷贝落定先于 vf 读；前一 tile 的 MTE3 写回读毕先于
         本 tile vf 对 ``ub_out`` 的写。WQE 合并形态下 drain 仅组首 tile
         执行（组内非首 tile 无发射——CQE 产消平衡；每 (组, peer) 一笔
-        FINAL 读自含一 CQE）。per-pair 形态 drain 逐贡献 peer 轮询该连
-        接 CQ（urma_pair_drain_one——每连接独立 CQ，+SQE_BB 步进跳
-        盖）。返回推进后的消费计数。
+        INNER 读由所在批的 NOP 盖帽覆盖）。批化回收（与双平面 mesh 面
+        同款）：逐贡献 peer 读本 tile 目标盖帽序（per-(window, peer)
+        covered 账本同键），批悬置未盖帽时消费边界截止冲刷（发射/消费
+        同块 UB 状态——消费即 deadline 无死锁），再逐笔 ``urma_pair_
+        drain_one`` 对齐到目标序（每连接独立 CQ，drain 至本 peer 目标
+        ——不跨 peer 等待）。返回推进后的消费计数。
         """
         # WQE 合并形态：组内非首 tile 无发射（读由组首携带）——CQE 产
         # 消平衡要求 drain 仅组首执行（非首 tile 的数据到达已由组首
@@ -2171,6 +3042,8 @@ class _UrmaReduceAccKernel:
             j_grp_drain = c - (c // mk_drain) * mk_drain
             drain_ok = j_grp_drain == dtypes.int64(0)
         if n_valid > dtypes.int32(0) and drain_ok:
+            window_mod = dtypes.int64(int(self._cqe_window) + 1)
+            idx = seq - (seq // window_mod) * window_mod
             for t in cannbotdsl.range(
                 dtypes.int64(0), dtypes.int64(n_valid), dtypes.int64(1)
             ):
@@ -2178,13 +3051,32 @@ class _UrmaReduceAccKernel:
                 peer_rank = peer_compact
                 if peer_rank >= my_rank:
                     peer_rank = peer_rank + dtypes.int64(1)
-                cq_tail_p = dtypes.uint64(ub_pair_cq_tail[peer_rank])
-                sq_tail_p = dtypes.uint64(ub_pair_sq_tail[peer_rank])
-                cq_tail_p, sq_tail_p = urma_pair_drain_one(
-                    ub_pair_q, peer_rank, cq_tail_p, sq_tail_p
+                target_m = dtypes.int64(
+                    ub_mesh_covered[idx * int(self._rank_size) + peer_rank]
                 )
-                ub_pair_cq_tail[peer_rank] = cq_tail_p
-                ub_pair_sq_tail[peer_rank] = sq_tail_p
+                b4c = peer_rank * dtypes.int64(4)
+                if target_m > dtypes.int64(ub_mesh_batch[b4c + dtypes.int64(2)]):
+                    # 批悬置未盖帽——截止冲刷（NOP 盖帽 + 全管栅栏 +
+                    # doorbell + 盖帽计数入账；批悬置计数归零）
+                    head_c = dtypes.uint64(ub_pair_head[peer_rank])
+                    head_c = urma_pair_cover_nop(
+                        ub_pair_q, peer_rank, wqe_rb.next_write(), head_c
+                    )
+                    cbd.vec_pipe_barrier(cbd.PIPE.ALL)
+                    cbd.scalar.data_barrier()
+                    urma_pair_doorbell(ub_pair_q, peer_rank, head_c)
+                    ub_pair_head[peer_rank] = head_c
+                    ub_mesh_batch[b4c] = dtypes.int64(0)
+                    ub_mesh_batch[b4c + dtypes.int64(2)] = target_m
+                cq_p = dtypes.uint64(ub_pair_cq_tail[peer_rank])
+                sq_p = dtypes.uint64(ub_pair_sq_tail[peer_rank])
+                while dtypes.int64(ub_mesh_batch[b4c + dtypes.int64(3)]) < target_m:
+                    cq_p, sq_p = urma_pair_drain_one(ub_pair_q, peer_rank, cq_p, sq_p)
+                    ub_mesh_batch[b4c + dtypes.int64(3)] = dtypes.int64(
+                        ub_mesh_batch[b4c + dtypes.int64(3)]
+                    ) + dtypes.int64(1)
+                ub_pair_cq_tail[peer_rank] = cq_p
+                ub_pair_sq_tail[peer_rank] = sq_p
         chunk = int(self._chunks[g])
         n_c = int(self._sizes[g]) // chunk
         tile_idx = i * dtypes.int64(n_c) + c
@@ -2335,7 +3227,8 @@ class _UrmaReduceAccKernel:
         ctx,
         my_rank,
         epoch,
-        inv_base,
+        order_base,
+        rep_base,
         tile_begin,
         tile_end,
         ub_acc,
@@ -2350,19 +3243,25 @@ class _UrmaReduceAccKernel:
         ub_pair_head,
         ub_pair_cq_tail,
         ub_pair_sq_tail,
+        ub_mesh_covered,
+        ub_mesh_batch,
     ):
-        """发射领先窗滑窗主循环（W 深，per-pair）：prologue 发 W → 稳态
-        消费 1 发 1 → epilogue 排空。
+        """发射领先窗滑窗主循环（W 深，per-pair，INNER 批化）：prologue 发
+        W → 稳态消费 1 发 1 → epilogue 排空。
 
         确定性归并序与共享形态同构（头部屏障 → 批口径表拉取 → seed →
         peer 升序折叠 → 单次写回 → kernel 尾收口）；相位拆分同式：发射
         侧跨 tile 领先 W 连续推进，消费侧每迭代逐 peer drain 本 tile 的
-        CQE → seed → 逐拍消费 → 写回，之后发射下一 tile（引擎在飞恒
-        ≤ W 个 tile——环槽复用只落在已消费 tile 上）。差异仅在队列面
-        状态的携带方式：head/cq_tail/sq_tail 游标经 UB 表按 peer 持有
-        （每 SQ 一连接），无共享形态的单 jq 跨 tile 循环携带。tile 序
-        跨行时 compact peer 表按发射/消费各自行号重建。kernel 尾收口：
-        残留 CQE 防御排空（稳态产消平衡下恒空）+ 逐 peer head 写回 GM。
+        目标盖帽序（per-(window, peer) covered 账本）→ seed → 逐拍消费
+        → 写回，之后发射下一 tile（引擎在飞恒 ≤ W 个 tile——环槽复用
+        只落在已消费 tile 上）。差异仅在队列面状态的携带方式：head/
+        cq_tail/sq_tail 游标经 UB 表按 peer 持有（每 SQ 一连接），批化
+        发射状态（批内计数/盖帽计数/已 drain 序）与 covered 账本随主循
+        环携带——与双平面 mesh 面同款批化协议（读全 INNER + DOORBELL_
+        EVERY 盖帽 + 消费边界截止冲刷）。tile 序跨行时 compact peer 表
+        按发射/消费各自行号重建。kernel 尾收口：残批冲刷（幂等）+
+        per-peer SQ tail 尾跳（批内 INNER 槽随批末 head 一次回收）+
+        逐 peer head 写回 GM。
         """
         rank_size = int(self._rank_size)
         window = int(self._cqe_window)
@@ -2402,8 +3301,8 @@ class _UrmaReduceAccKernel:
         s_grp0 = dtypes.int64(0)
         s_grp1 = dtypes.int64(0)
         s_grp2 = dtypes.int64(0)
-        # —— prologue：先发 min(W, total) 个 tile（FINAL 读即批、组尾
-        #    批发布——无盖帽记账）——
+        # —— prologue：先发 min(W, total) 个 tile（INNER 攒批、满
+        #    DOORBELL_EVERY 盖帽——低密度悬置批由消费边界冲刷兜底）——
         prologue_n = dtypes.int64(window)
         if total < prologue_n:
             prologue_n = total
@@ -2414,7 +3313,13 @@ class _UrmaReduceAccKernel:
             if i != row_in_buf:
                 row_in_buf = i
                 n_valid_buf = self._det_build_peer_row(
-                    inv_base, i, my_rank, rank_size, ub_peer_compact, ub_peer_j
+                    order_base,
+                    rep_base,
+                    i,
+                    my_rank,
+                    rank_size,
+                    ub_peer_compact,
+                    ub_peer_j,
                 )
             if tile_in_row < start1:
                 s_issue0, s_issue1, s_issue2 = self._det_tile_issue_pair(
@@ -2429,6 +3334,9 @@ class _UrmaReduceAccKernel:
                     wqe_rb,
                     ub_pair_q,
                     ub_pair_head,
+                    ub_mesh_covered,
+                    ub_mesh_batch,
+                    k,
                     s_issue0,
                     s_issue1,
                     s_issue2,
@@ -2446,6 +3354,9 @@ class _UrmaReduceAccKernel:
                     wqe_rb,
                     ub_pair_q,
                     ub_pair_head,
+                    ub_mesh_covered,
+                    ub_mesh_batch,
+                    k,
                     s_issue0,
                     s_issue1,
                     s_issue2,
@@ -2463,6 +3374,9 @@ class _UrmaReduceAccKernel:
                     wqe_rb,
                     ub_pair_q,
                     ub_pair_head,
+                    ub_mesh_covered,
+                    ub_mesh_batch,
+                    k,
                     s_issue0,
                     s_issue1,
                     s_issue2,
@@ -2477,7 +3391,13 @@ class _UrmaReduceAccKernel:
             if i != row_in_buf:
                 row_in_buf = i
                 n_valid_buf = self._det_build_peer_row(
-                    inv_base, i, my_rank, rank_size, ub_peer_compact, ub_peer_j
+                    order_base,
+                    rep_base,
+                    i,
+                    my_rank,
+                    rank_size,
+                    ub_peer_compact,
+                    ub_peer_j,
                 )
             # 折叠消费：drain 并入折叠体（CQE 等待后批拉贡献）；空 tile
             # 全跳（home 值即终值，逐位等价）
@@ -2531,8 +3451,12 @@ class _UrmaReduceAccKernel:
                             ub_peer_j,
                             ub_peer_compact,
                             ub_pair_q,
+                            ub_pair_head,
                             ub_pair_cq_tail,
                             ub_pair_sq_tail,
+                            ub_mesh_covered,
+                            ub_mesh_batch,
+                            wqe_rb,
                             s_consume0,
                             s_consume1,
                             s_consume2,
@@ -2559,8 +3483,12 @@ class _UrmaReduceAccKernel:
                             ub_peer_j,
                             ub_peer_compact,
                             ub_pair_q,
+                            ub_pair_head,
                             ub_pair_cq_tail,
                             ub_pair_sq_tail,
+                            ub_mesh_covered,
+                            ub_mesh_batch,
+                            wqe_rb,
                             s_consume0,
                             s_consume1,
                             s_consume2,
@@ -2587,8 +3515,12 @@ class _UrmaReduceAccKernel:
                             ub_peer_j,
                             ub_peer_compact,
                             ub_pair_q,
+                            ub_pair_head,
                             ub_pair_cq_tail,
                             ub_pair_sq_tail,
+                            ub_mesh_covered,
+                            ub_mesh_batch,
+                            wqe_rb,
                             s_consume0,
                             s_consume1,
                             s_consume2,
@@ -2605,7 +3537,8 @@ class _UrmaReduceAccKernel:
                 if i_n != row_in_buf:
                     row_in_buf = i_n
                     n_valid_buf = self._det_build_peer_row(
-                        inv_base,
+                        order_base,
+                        rep_base,
                         i_n,
                         my_rank,
                         rank_size,
@@ -2625,6 +3558,9 @@ class _UrmaReduceAccKernel:
                         wqe_rb,
                         ub_pair_q,
                         ub_pair_head,
+                        ub_mesh_covered,
+                        ub_mesh_batch,
+                        nxt,
                         s_issue0,
                         s_issue1,
                         s_issue2,
@@ -2642,6 +3578,9 @@ class _UrmaReduceAccKernel:
                         wqe_rb,
                         ub_pair_q,
                         ub_pair_head,
+                        ub_mesh_covered,
+                        ub_mesh_batch,
+                        nxt,
                         s_issue0,
                         s_issue1,
                         s_issue2,
@@ -2659,25 +3598,49 @@ class _UrmaReduceAccKernel:
                         wqe_rb,
                         ub_pair_q,
                         ub_pair_head,
+                        ub_mesh_covered,
+                        ub_mesh_batch,
+                        nxt,
                         s_issue0,
                         s_issue1,
                         s_issue2,
                     )
-        # ④ kernel 尾收口：残留 CQE 防御排空（每笔 FINAL 自含一 CQE——
-        #    稳态产消平衡下残留恒空）+ 逐 peer head 写回 GM（软件游标，
-        #    下次 kernel 开头 urma_pair_pack_state 读回）
-        for p in cannbotdsl.range(
-            dtypes.int64(0), dtypes.int64(rank_size), dtypes.int64(1)
-        ):
-            if p != my_rank:
-                head_p = dtypes.uint64(ub_pair_head[p])
-                sq_p = dtypes.uint64(ub_pair_sq_tail[p])
-                cq_p = dtypes.uint64(ub_pair_cq_tail[p])
-                while sq_p < head_p:
-                    cq_p, sq_p = urma_pair_drain_one(ub_pair_q, p, cq_p, sq_p)
-                ub_pair_cq_tail[p] = cq_p
-                ub_pair_sq_tail[p] = sq_p
-        urma_pair_head_writeback(ctx, ub_pair_head, rank_size)
+            else:
+                # 发射前沿耗尽：残批冲刷（消费边界截止冲刷的前沿外补
+                # 充——尾段 tile 的批盖帽保证；幂等——计数归零后 no-op）
+                self._mesh_flush_pending(ub_pair_q, ub_pair_head, ub_mesh_batch, wqe_rb)
+        # ④ kernel 尾收口：残批冲刷（幂等——消费边界冲刷已覆盖全部
+        #    已发射 tile，稳态产消平衡下悬置恒空）+ per-peer SQ tail 尾
+        #    跳（批内 INNER 槽随批末 head 一次回收——跨 kernel SQ 在飞
+        #    不累积）+ 逐 peer head 写回 GM（软件游标，下次 kernel 开头
+        #    urma_pair_pack_state_addr 读回续用）。CQ 侧残余无存——消费侧
+        #    按目标盖帽序逐笔 drain 全量对齐（末段 tile 的目标即末批
+        #    盖帽序）
+        self._mesh_flush_pending(ub_pair_q, ub_pair_head, ub_mesh_batch, wqe_rb)
+        # per-peer SQ tail 尾跳——无连接行（sq_depth 零值）跳过：零地址
+        # 连接不解引用，零行无在飞 SQ 无 tail 可跳（守卫键与发射/回收侧
+        # 无连接判定同款；全连接形态守卫恒真零行为变化）
+        for p in range_constexpr(MAX_R):
+            if p < rank_size and dtypes.int64(p) != my_rank:
+                if dtypes.uint64(ub_pair_q[p, 1]) != dtypes.uint64(0):
+                    jq_m, _h, _cq, _sq = urma_mesh_open_addr(
+                        ctx_field_u64(ctx, _CTX_MESH_TABLE), dtypes.int64(p)
+                    )
+                    sq_tail_tensor = make_tensor(
+                        jq_m[_JQ_JETTY].get_sq_tail_ptr(), make_layout((1,))
+                    )
+                    cbd.scalar.vec_store_bypass(
+                        sq_tail_tensor.ptr(0),
+                        dtypes.uint32(ub_pair_head[p]),
+                    )
+                    ub_pair_sq_tail[p] = dtypes.uint64(ub_pair_head[p])
+        urma_pair_head_writeback_addr(
+            ctx_field_u64(ctx, _CTX_MESH_TABLE),
+            my_rank,
+            ub_pair_q,
+            ub_pair_head,
+            rank_size,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -2685,8 +3648,6 @@ class _UrmaReduceAccKernel:
 # ---------------------------------------------------------------------------
 _URMA_PROGRAMS = {}
 _UR_LOCK = threading.Lock()  # program 缓存写入互斥锁
-# 运行期 Dim epn 上界：最坏 E=MAX_E、R=2 → MAX_E/2（与 prefetch push program 同款推导）。
-_MAX_EPN = MAX_E // 2
 # ★ 编译烘焙走模块级全局（get_urma_program 锁内赋值）：
 #   声明行 + 赋值行成对改，漏 global 声明则局部遮蔽、按缺省值 trace
 _UR_R = 4
@@ -2699,11 +3660,12 @@ _UR_CHUNKS = (1,)
 _UR_BF16 = True
 _UR_FP16 = False  # fp16 梯度（16 位路径同 bf16——dtype 三选一）
 _UR_BLOCKS = 1  # 归并块数（block i 独占共享连接 jetty i）
-_UR_DEPTH = 1  # 落点环发射-消费滞后窗编译键残留字段（运行期经 _acc_depth 取 16；kernel 体不读取）
+_UR_DEPTH = 1  # 落点环发射-消费滞后窗（= min(rank_size, 16)）
 _UR_RING_OFF = 0  # 落点环基址（副本区内偏移）
-_UR_CQE_WINDOW = 0  # 发射领先窗 W（自适应：按 R 经 _adaptive_cqe_window 取 32/16/8）
+_UR_CQE_WINDOW = 0  # 发射领先窗 W（URMA 形态恒 32）
 _UR_FOLD_STAGING_SLOTS = 0  # 折叠暂存槽数（= 3 按 rank 收缩）
-_UR_PAIR_FORM = False  # 连接形态烘焙位（URMA_PAIR = per-pair 连接族形态）
+_UR_PAIR_FORM = False  # 连接形态烘焙位（FULLMESH_ONLY = per-pair 连接族形态）
+_UR_DUALPLANE = False  # 双平面烘焙位（共享主平面 + mesh 第二平面并存）
 
 
 @host
@@ -2711,16 +3673,18 @@ def _reduce_urma_host(
     k0,
     k1,
     k2,
-    gm_etc_inv,
-    gm_block_bounds,
+    gm_order,
+    gm_rep_slot,
     gm_epoch,
     gm_params,
-    ctx: StructRef[MoonepCommCtx],
+    ctx,
+    gm_bounds,
 ):
-    """reduce host 入口（URMA / URMA_PAIR）：单 kernel——行单写者确定性
+    """reduce host entry（CLOS_ONLY / FULLMESH_ONLY）：单 kernel——行单写者确定性
     归并（固定 peer 升序 URMA 直读 + UB fp32 累加 + 单次写回；连接形态
-    经 pair_form 烘焙位分流）。epn 为运行期 Dim；gm_params 携带依赖 epn 的
-    [copy_off, ring_off]，单一 program 服务所有 epn。"""
+    经 pair_form 烘焙位分流）。gm_bounds 为 host 预计算加权 tile 分区界
+    表（(blocks+1,) int64）；epn/copy_off/ring_off 运行期化（经
+    gm_rep_slot.shape[1] 与 gm_params int64[2]）——三者不进程序缓存键。"""
     _UrmaReduceAccKernel(
         _UR_R,
         _UR_EPN,
@@ -2737,13 +3701,65 @@ def _reduce_urma_host(
         cqe_window=_UR_CQE_WINDOW,
         fold_staging_slots=_UR_FOLD_STAGING_SLOTS,
         pair_form=_UR_PAIR_FORM,
-    )[_UR_BLOCKS](k0, k1, k2, gm_etc_inv, gm_block_bounds, gm_epoch, gm_params, ctx)
+    )[_UR_BLOCKS](
+        k0, k1, k2, gm_order, gm_rep_slot, gm_epoch, gm_params, ctx, gm_epoch, gm_bounds
+    )
+
+
+@host
+def _reduce_urma_host_dual(
+    k0,
+    k1,
+    k2,
+    gm_order,
+    gm_rep_slot,
+    gm_epoch,
+    gm_params,
+    ctx,
+    gm_plane,
+    gm_bounds,
+):
+    """reduce host entry（CLOS_FULLMESH_DUALPLANE）：共享主平面 + mesh 第二平面。
+
+    与 ``_reduce_urma_host`` 同一 kernel 类——组级平面位由 ``gm_plane``
+    （(epn, 3, 2) int32 配比表）承载：单源行的 (m, s) 段交错把部分组分
+    流到 per-pair mesh 面（E1 实证两平面带宽可叠加）；多源行/无源行与
+    m=0 的组恒走共享面。确定性归并序（peer 升序 + 块内 tile 线性序）与
+    单平面形态逐位同构。gm_bounds 为 host 预计算加权 tile 分区界表
+    ((blocks+1,) int64)；epn/copy_off/ring_off 运行期化（经
+    gm_rep_slot.shape[1] 与 gm_params int64[2]）——三者不进程序缓存键。"""
+    _UrmaReduceAccKernel(
+        _UR_R,
+        _UR_EPN,
+        _UR_SIZES,
+        _UR_ELEM,
+        _UR_NGROUPS,
+        _UR_COPY_OFF,
+        _UR_CHUNKS,
+        _UR_BLOCKS,
+        _UR_BF16,
+        _UR_FP16,
+        depth=_UR_DEPTH,
+        ring_off=_UR_RING_OFF,
+        cqe_window=_UR_CQE_WINDOW,
+        fold_staging_slots=_UR_FOLD_STAGING_SLOTS,
+        pair_form=False,
+        dualplane_split=_UR_DUALPLANE,
+    )[_UR_BLOCKS](
+        k0, k1, k2, gm_order, gm_rep_slot, gm_epoch, gm_params, ctx, gm_plane, gm_bounds
+    )
 
 
 def get_urma_program(spec):
-    """URMA / URMA_PAIR 直累 program 缓存（_ReduceSpec 键控——锁内原子
-    烘焙；spec.transport 已含形态键，缓存天然分形态）。"""
-    transport = str(getattr(spec, "transport", "URMA")).strip().upper()
+    """URMA / FULLMESH_ONLY / CLOS_FULLMESH_DUALPLANE 直累 program 缓存（键控——锁内
+    原子烘焙；spec.transport 已含形态键，缓存天然分形态）。
+
+    epn/copy_off/ring_off 三字段运行期化（kernel 经 ``gm_rep_slot.shape[1]``
+    与 ``gm_params`` int64[2] 读运行期值）——缓存键经 ``_replace`` 置零
+    折叠：同 shape/rank/blocks 不同 epn 共享同一 program（编译产物跨
+    epn 命中，新 epn 形态免冷编译）。
+    """
+    transport = str(getattr(spec, "transport", "CLOS_ONLY")).strip().upper()
     # 批路径：block i 独占 jetty i（共享连接或各 per-pair 连接——一
     # jetty 一 SQ 一驱动者）
     check_urma_block_limit(int(spec.blocks), f"reduce_grad {transport} 归并")
@@ -2757,13 +3773,14 @@ def get_urma_program(spec):
     fold_staging_slots = int(getattr(spec, "fold_staging_slots", 0))
     if fold_staging_slots > int(spec.rank_size) - 1:
         raise ValueError(
-            f"{transport} fold staging slot count fold_staging_slots={fold_staging_slots} "
-            f"must be <= rank_size-1={int(spec.rank_size) - 1}"
+            f"{transport} fold staging slots fold_staging_slots="
+            f"{fold_staging_slots} must be <= rank_size-1="
+            f"{int(spec.rank_size) - 1}"
         )
+    # epn/copy_off/ring_off 为运行期值（gm_rep_slot.shape[1] / gm_params），
+    # 三字段折叠置零后做键——仅 epn 维度差异的 spec 命中同一 program
+    key = spec._replace(epn=0, copy_off=0, ring_off=0)
     with _UR_LOCK:
-        # epn/copy_off/ring_off 均为运行期（gm_params）；三者从缓存键中
-        # 剔除，仅 epn 不同的配置共享同一 program。
-        key = spec._replace(epn=0, copy_off=0, ring_off=0)
         prog = _URMA_PROGRAMS.get(key)
         if prog is not None:
             return prog
@@ -2772,7 +3789,7 @@ def get_urma_program(spec):
         global _UR_BF16, _UR_BLOCKS, _UR_FP16
         global _UR_DEPTH, _UR_RING_OFF
         global _UR_CQE_WINDOW, _UR_FOLD_STAGING_SLOTS
-        global _UR_PAIR_FORM
+        global _UR_PAIR_FORM, _UR_DUALPLANE
         _UR_R = spec.rank_size
         _UR_EPN = spec.epn
         _UR_SIZES = spec.sizes
@@ -2787,7 +3804,8 @@ def get_urma_program(spec):
         _UR_RING_OFF = int(getattr(spec, "ring_off", 0))
         _UR_CQE_WINDOW = int(getattr(spec, "cqe_window", 0))
         _UR_FOLD_STAGING_SLOTS = fold_staging_slots
-        _UR_PAIR_FORM = transport == "URMA_PAIR"
+        _UR_PAIR_FORM = transport == "FULLMESH_ONLY"
+        _UR_DUALPLANE = transport == "CLOS_FULLMESH_DUALPLANE"
         i32 = dtypes.int32
         i64 = dtypes.int64
         dt = (
@@ -2795,15 +3813,29 @@ def get_urma_program(spec):
             if spec.grad_fp16
             else (dtypes.bfloat16 if spec.grad_bf16 else dtypes.float32)
         )
+        # epn 运行期 Dim（1.._MAX_EPN）：梯度 3 槽第 0 维（2×epn×W）、
+        # order（[epn×R, R]）、rep_slot（[R, epn]）与双平面配比表
+        # （[epn, 3, 2]）共享同一 Dim
         epn = cannbotdsl.Dim("MOONEP_REDUCE_EPN", min=1, max=_MAX_EPN)
-        # grads 展平为 2*epn*Wg（Dim * int 是合法的 TensorSpec 槽）；
-        # etc_inv 为 [epn, R]
         specs = [TensorSpec((2 * epn * s,), dt) for s in spec.sizes]
-        specs.append(TensorSpec((epn, spec.rank_size), i32))
-        specs.append(TensorSpec((spec.blocks + 1,), i32))  # tile 分区 bounds
+        specs.append(TensorSpec((epn * spec.rank_size, spec.rank_size), i32))  # order
+        specs.append(TensorSpec((spec.rank_size, epn), i32))  # rep_slot
         specs.append(TensorSpec((1,), i32))  # epoch
-        specs.append(TensorSpec((2,), i64))  # [copy_off, ring_off] 依赖 epn 的基址
-        specs.append(StructRef[MoonepCommCtx])
-        prog = cannbotdsl.compile(_reduce_urma_host, *specs)
+        specs.append(TensorSpec((2,), i64))  # [copy_off, ring_off] 运行期基址
+        specs.append(TensorSpec((CTX_BYTES,), dtypes.uint8))  # ctx u8 视图
+        if _UR_DUALPLANE:
+            specs.append(TensorSpec((epn, 3, 2), i32))  # 双平面配比表
+            specs.append(
+                TensorSpec((int(spec.blocks) + 1,), dtypes.int64)
+            )  # 加权 tile 分区界表（host 预计算直读）
+            prog = cannbotdsl.compile(_reduce_urma_host_dual, *specs)
+        else:
+            # 普通形态的 host 入参 8 个（kernel 的 gm_plane 死参由 host
+            # 以 gm_epoch 占位喂入——spec 列表只描述 host 入参，不含
+            # kernel 内部实参）
+            specs.append(
+                TensorSpec((int(spec.blocks) + 1,), dtypes.int64)
+            )  # 加权 tile 分区界表（host 预计算直读）
+            prog = cannbotdsl.compile(_reduce_urma_host, *specs)
         _URMA_PROGRAMS[key] = prog
         return prog

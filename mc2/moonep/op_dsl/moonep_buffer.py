@@ -10,10 +10,10 @@
 reduce_grad）；plan 在 dispatch 内部完成，不单独对外。
 
 一个 ``Buffer`` 同时持有 MoonEP 通信上下文与 ElasticBuffer：构造时按形状
-精算 workspace、按 ``comm_model`` 建立传输连接（URMA 连接）、定型窗口与
-dtype；``dispatch`` 前向内部生成 plan，后续 ``prefetch_weight`` /
-``combine`` / ``reduce_grad`` 复用同一 plan，反向 ``dispatch`` 直接传
-``plan=`` 免重规划。
+精算 workspace、按 ``comm_alg`` 端口策略建立传输连接（URMA 连接——
+``auto`` 双平面 / ``clos_only`` 共享单平面）、定型窗口与 dtype；``dispatch`` 前向
+内部生成 plan，后续 ``prefetch_weight`` / ``combine`` / ``reduce_grad``
+复用同一 plan，反向 ``dispatch`` 直接传 ``plan=`` 免重规划。
 
 用法：
 
@@ -59,7 +59,12 @@ import moonep_prefetch_weight as prefetch_weight
 import moonep_reduce_grad as reduce_grad
 import torch
 import torch.distributed as dist
-from moonep_comm import URMA_MAX_ROW_SLICES, URMA_MAX_WRITE_BYTES
+from moonep_comm import (
+    URMA_MAX_ROW_SLICES,
+    URMA_MAX_WRITE_BYTES,
+    launch_urma_pack_tables,
+)
+from moonep_layout import PACK_TABLE_MAX_RANKS
 from moonep_context import (
     HEAP_BASE,
     LAYOUT_TAIL_BYTES,
@@ -85,12 +90,22 @@ _W_ALIGN = 512
 _UE8M0_BLOCK = 32  # mxfp8 block scale 粒度（每 32 权重元素 1 个 ue8m0 字节）
 # UB 分块 fail-fast 试算界（fp32 更严口径——bf16 更宽，取严者构造期报错）
 _CHUNK_TRIAL_UB = 16384
-# 公开构造接受的通信模型值（仅 URMA 为受支持的公开形态；
-# per-pair 形态经连接层 fallback 到达）
-_VALID_COMM_MODELS = ("URMA",)
+# 公开构造接受的通信端口策略值（comm_alg 枚举）：``"auto"`` = 组网中
+# FullMesh 端口和 Clos 端口都会使用（共享主平面 + per-pair mesh 第二平面，
+# 即双平面形态）；``"clos_only"`` = 只使用 Clos 端口、不使用 FullMesh
+# 端口（不建 mesh 第二平面）。
+_VALID_COMM_ALGS = ("auto", "clos_only")
 
 
-def _workspace_need(epn, w, gdtype, wdtype, rank_size, comm_model=None):
+def _normalize_comm_alg(comm_alg):
+    """归一化通信端口策略为 ``"auto"`` / ``"clos_only"``。"""
+    value = str(comm_alg).strip()
+    if value not in _VALID_COMM_ALGS:
+        raise ValueError(f"comm_alg supports only {_VALID_COMM_ALGS}, got {comm_alg!r}")
+    return value
+
+
+def _workspace_need(epn, w, gdtype, wdtype, rank_size):
     """moonep workspace（通信 buffer）实际容量的唯一真源（URMA 形态）。
 
     ``HEAP_BASE + reduce_urma_region_end(...) + LAYOUT_TAIL_BYTES``——
@@ -276,17 +291,17 @@ class Buffer:
         *,
         weight_dtype: str | torch.dtype = "bf16",
         grad_dtype: str | torch.dtype = "bf16",
-        comm_model: str = "URMA",
+        comm_alg: str = "auto",
     ) -> None:
         """构造（集体调用）。
 
         Args:
             S: 每 rank token 数。
-            H: hidden size（EB token 维，亦为专家 FFN 输入维）。
+            H: hidden size（EB token 维，同时是专家 FFN 输入维）。
             Hp: 专家 FFN 中间维；权重行宽上界 ``W = H × Hp``。
-            K: 每 token 的 top-k。
-            E: EP 组内专家总数（``E % R == 0``）。
-            num_ep_ranks: EP rank 数，取值 2–128，须等于 ``group`` world
+            K: 每 token top-k。
+            E: EP 组专家总数（``E % R == 0``）。
+            num_ep_ranks: EP rank 数，取值 2–128，须等于 ``group`` 的 world
                 size。
             group: 通信组（必选）。同一个组同时用于 MoonEP ctx 与
                 ElasticBuffer。
@@ -295,14 +310,18 @@ class Buffer:
             token_padding: 预留参数（当前不生效）。
             weight_dtype: 权重 dtype（bf16/fp16/e4m3fn/e5m2）。
             grad_dtype: 梯度 dtype（bf16/fp16/fp32）。
-            comm_model: 通信模型（不区分大小写）。``"URMA"``（缺省）——
-                网络语义形态：共享单连接批路径 + 免拷贝直读，workspace
-                容量按 URMA 形态公式（副本发布区不预留，替换为直读控制
-                面 + 落点环预算）。传输选择的唯一真源——构造期绑定（连接
-                注册内存不可变），全 rank 须一致（调用方保证）。共享连接
-                建立失败（仅 fullmesh 拓扑等）时，连接层自动回退到 per-pair
-                mesh 形态（经 ``effective_comm_model`` 对算子可见，对调用方
-                透明）。
+            comm_alg: 通信端口策略（仅支持 ``"auto"``/``"clos_only"``，
+                缺省 ``"auto"``）。``"auto"`` 表示组网中的 FullMesh 端口和
+                Clos 端口都会使用——共享（Clos）主平面 + per-pair mesh
+                （FullMesh）第二平面，发射侧按等完成时间预算把部分流量分
+                流到 mesh 面（双平面形态）；共享建连失败（fullmesh-only
+                拓扑等）自动回退 per-pair mesh 形态（经
+                ``effective_comm_model`` 对算子可见，调用方无感）。
+                ``"clos_only"`` 表示只使用 Clos 端口、不使用 FullMesh
+                端口——不建 mesh 第二平面；共享建连失败不回退 per-pair
+                而是直接报错。
+                端口策略为构造期绑定（连接注册内存不可变），全 rank 须
+                一致（调用方保证）。
         """
         rank_size = _validate_group(group, num_ep_ranks)
         if num_sms is not None:
@@ -322,56 +341,97 @@ class Buffer:
         wdtype = _normalize_weight_dtype(weight_dtype)
         pick_weight_chunk(w, _CHUNK_TRIAL_UB)
         epn = E // rank_size
-        comm_model = str(comm_model).strip().upper()
-        if comm_model not in _VALID_COMM_MODELS:
+        comm_alg = _normalize_comm_alg(comm_alg)
+        # 单笔写上限防御位：组行宽超 URMA 单笔写上限由行内切片路径
+        # （urma_fill_write_row 编译期展开）；切片数超展开上限时
+        # 构造期报错——超限行静默发射超限 WQE 属引擎未定义行为。
+        # 构造期按等宽三组最宽行（W）校验；W13 交织（2W 行）在
+        # prefetch 按实际组形态校验（用户可能不用 W13，不得按 2W
+        # 提前拒绝）
+        row_bytes = w * wdtype.itemsize
+        slices = (row_bytes + URMA_MAX_WRITE_BYTES - 1) // URMA_MAX_WRITE_BYTES
+        if slices > URMA_MAX_ROW_SLICES:
             raise ValueError(
-                f"comm_model supports only 'URMA' (case-insensitive), got {comm_model!r}"
+                f"URMA weight row width {row_bytes} B needs {slices} in-row slice(s), "
+                f"exceeding the compile-time expansion cap of {URMA_MAX_ROW_SLICES} slices "
+                f"(single-write upper bound {URMA_MAX_WRITE_BYTES} B) — "
+                "please reduce H/Hp"
             )
-        if comm_model == "URMA":
-            # 单笔写上限防御位：组行宽超 URMA 单笔写上限由行内切片路径
-            # （urma_fill_write_row 编译期展开）；切片数超展开上限时
-            # 构造期报错——超限行静默发射超限 WQE 属引擎未定义行为。
-            # 构造期按等宽三组最宽行（W）校验；W13 交织（2W 行）在
-            # prefetch 按实际组形态校验（用户可能不用 W13，不得按 2W
-            # 提前拒绝）
-            row_bytes = w * wdtype.itemsize
-            slices = (row_bytes + URMA_MAX_WRITE_BYTES - 1) // URMA_MAX_WRITE_BYTES
-            if slices > URMA_MAX_ROW_SLICES:
-                raise ValueError(
-                    f"URMA weight row width {row_bytes} B needs {slices} in-row slice(s), "
-                    f"exceeding the compile-time expansion cap of {URMA_MAX_ROW_SLICES} slices "
-                    f"(single-write upper bound {URMA_MAX_WRITE_BYTES} B) — "
-                    "please reduce H/Hp"
-                )
-            # 构造期预校验（URMA 形态 reduce 落点环契约——urma_reduce_
-            # ring_plan 单一真源）：两种标准形态（等宽 3 组 / W13 交织，
-            # 含变宽组的逐组环子区布局）的单块环需求，对照构造期预留
-            # 预算复验（预算按最坏形态预留、必过，防御位——源公式漂移
-            # 即报错）。W13 形态行宽无法分块（窄奇数行）时该形态不可用，
-            # 跳过预校验（首次 reduce 按实际形状报错）。
-            grad_16bit = gdtype in (torch.bfloat16, torch.float16)
-            grad_elem = 2 if grad_16bit else 4
-            ring_budget = urma_ring_budget(rank_size, grad_elem, w_elems=w)
+        # 构造期预校验（URMA 形态 reduce 落点环契约——urma_reduce_
+        # ring_plan 单一真源）：两种标准形态（等宽 3 组 / W13 交织，
+        # 含变宽组的逐组环子区布局）的单块环需求，对照构造期预留
+        # 预算复验（预算按最坏形态预留、必过，防御位——源公式漂移
+        # 即报错）。W13 形态行宽无法分块（窄奇数行）时该形态不可用，
+        # 跳过预校验（首次 reduce 按实际形状报错）。
+        grad_16bit = gdtype in (torch.bfloat16, torch.float16)
+        grad_elem = 2 if grad_16bit else 4
+        ring_budget = urma_ring_budget(rank_size, grad_elem, w_elems=w)
+        urma_reduce_ring_plan(
+            (w, w, w), rank_size, grad_16bit, budget_bytes=ring_budget
+        )
+        try:
             urma_reduce_ring_plan(
-                (w, w, w), rank_size, grad_16bit, budget_bytes=ring_budget
+                (2 * w, w), rank_size, grad_16bit, budget_bytes=ring_budget
             )
-            try:
-                urma_reduce_ring_plan(
-                    (2 * w, w), rank_size, grad_16bit, budget_bytes=ring_budget
-                )
-            except ValueError:
-                pass
-        heap_need = _workspace_need(epn, w, gdtype, wdtype, rank_size, comm_model)
+        except ValueError:
+            pass
+        heap_need = _workspace_need(epn, w, gdtype, wdtype, rank_size)
 
         self._group = group
         self._ctx = create_moonep_context(
-            group=self._group, workspace_bytes=heap_need, comm_model=comm_model
+            group=self._group,
+            workspace_bytes=heap_need,
+            comm_alg=comm_alg,
         )
         self._ctx.weight_dtype = wdtype
         self._ctx.grad_dtype = gdtype
         check_heap_capacity(self._ctx, heap_need, "Buffer construction")
-        self._eb = None  # 惰性构造（首次 dispatch/combine 调用时）
-        self._eb_lock = threading.Lock()  # 首次调用并发守卫（EB 构造不可重入）
+        # URMA 族形态：构造期一次写 SQE 不变字打包表（连接不变字——
+        # push/pull kernel 头 MTE2 整表装载为唯一装载形态）。R 超
+        # PACK_TABLE_MAX_RANKS 或分组兜底形态不建表（pack_tables_valid
+        # = False）——此类上下文的 prefetch/reduce 调用在算子入口显式
+        # 报错（无 kernel 内逐 peer 打包回退路径）。
+        self._ctx.pack_tables_valid = False
+        if (
+            str(self._ctx.effective_comm_model)
+            in ("CLOS_ONLY", "FULLMESH_ONLY", "CLOS_FULLMESH_DUALPLANE")
+            and 2 <= int(self._ctx.rank_size) <= PACK_TABLE_MAX_RANKS
+            and (
+                str(self._ctx.effective_comm_model) != "CLOS_ONLY"
+                or (
+                    self._ctx.connection_table is None
+                    and len(self._ctx.urma_connections or ()) == 1
+                )
+            )
+        ):
+            try:
+                launch_urma_pack_tables(self._ctx.ctx_tensor, self._ctx.rank_size)
+            except Exception:
+                # 构造失败路径显式断连：已建连接不留进程级活连接表（调用
+                # 方拿不到对象、无法执行 destroy——atexit 兜底之外的即时
+                # 清理；重复构造不累积泄漏）
+                self._ctx.close()
+                raise
+            self._ctx.pack_tables_valid = True
+        if not self._ctx.pack_tables_valid:
+            # 构造期显式告警：不支持形态的失败面从「首次调 prefetch/reduce
+            # 才报错」前移到构造点（plan 与 EB 委托路径不受影响，故不硬拒）
+            if not 2 <= int(self._ctx.rank_size) <= PACK_TABLE_MAX_RANKS:
+                why = (
+                    f"rank_size={int(self._ctx.rank_size)} outside the "
+                    f"pack-table range [2, {PACK_TABLE_MAX_RANKS}]"
+                )
+            else:
+                why = "group-fallback or multi-connection Clos connection form"
+            warnings.warn(
+                "URMA pack tables were not built at construction ("
+                + why
+                + "); prefetch_weight/reduce_grad will raise on call — "
+                "plan and the ElasticBuffer delegate paths remain available",
+                stacklevel=2,
+            )
+        self._eb = None  # 懒构造（首调 dispatch/combine）
+        self._eb_lock = threading.Lock()  # 首调并发守卫（EB 构造不可重入）
         self._nmtr = int(S)
         self._S, self._K, self._E = int(S), int(K), int(E)
         self._H = int(H)
@@ -379,6 +439,7 @@ class Buffer:
         self._Hp = int(Hp)
         self._weight_dtype = wdtype
         self._grad_dtype = gdtype
+        self._comm_alg = comm_alg
         self._heap_need = heap_need
         self._heap_bytes = self._ctx.workspace_bytes
         self._rank = self._ctx.rank
@@ -415,11 +476,18 @@ class Buffer:
                     "dispatch/combine requires cann_ops_transformer (ElasticBuffer). "
                     "Install: pip install <cann_ops_transformer whl>"
                 ) from exc
+            eb_kwargs = {}
+            if self._comm_alg is not None:
+                # 端口策略传导到 dispatch/combine 载体（EB 的 comm_alg 同
+                # 枚举同语义——同一实例全部通信走同一端口策略）；未指定
+                # （含旧 URMA 别名）保持 EB 缺省
+                eb_kwargs["comm_alg"] = self._comm_alg
             self._eb = ElasticBuffer(
                 self._group,
                 num_max_tokens_per_rank=self._nmtr,
                 hidden=self._H,
                 num_topk=self._K,
+                **eb_kwargs,
             )
 
     # ------------------------------------------------------------------
@@ -985,6 +1053,12 @@ class Buffer:
     def grad_dtype(self) -> torch.dtype:
         """固定梯度 dtype 值。"""
         return self._grad_dtype
+
+    @property
+    def comm_alg(self) -> str | None:
+        """通信端口策略定型值（auto/clos_only；None=未指定——仅共享
+        单平面，不建 mesh 第二平面）。"""
+        return self._comm_alg
 
     @property
     def H(self) -> int:

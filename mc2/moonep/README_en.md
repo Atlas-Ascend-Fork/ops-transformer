@@ -94,7 +94,7 @@ The `Buffer` constructor defines the input size, communication domain, and weigh
 | `token_padding` | Input | Reserved and currently has no effect | `int` | - |
 | `weight_dtype` | Input | Weight data type: `bf16`, `fp16`, `e4m3fn`, or `e5m2` | `str` or `torch.dtype` | - |
 | `grad_dtype` | Input | Gradient data type: `bf16`, `fp16`, or `fp32` | `str` or `torch.dtype` | - |
-| `comm_model` | Input | Communication model. Use `URMA` (default) | `str` | - |
+| `comm_alg` | Input | Communication port strategy. Only `"auto"` / `"clos_only"` are supported, defaulting to `"auto"`. `"auto"` uses both the FullMesh and Clos ports in the network; `"clos_only"` uses only the Clos port and never the FullMesh port | `str` | - |
 
 ## Execution Flow
 
@@ -111,11 +111,12 @@ The `Buffer` constructor defines the input size, communication domain, and weigh
 2. `combine` gathers expert input gradients into `(S, H)`.
 3. `reduce_grad` merges replica gradients into home gradients according to `plan.experts_to_copy`.
 
-## Communication Model
+## Communication Port Strategy
 
-`Buffer` selects the communication model through `comm_model` at construction time:
+`Buffer` selects the communication port strategy through `comm_alg` at construction time (bound at construction, registered memory is immutable, and all EP ranks must use the same value):
 
-- `URMA` (default): network-semantic form. Shared connections use multiple jettys for batched reads/writes to remote ranks, and remote `reduce_grad` gradients are read directly without copies.
+- `auto` (default): both the FullMesh and Clos ports in the network are used — a shared (Clos) main plane plus a per-pair mesh (FullMesh) second plane; the dispatch side splits part of the traffic onto the mesh plane according to an equal-completion-time budget (dual-plane form). Internally this is the URMA network-semantic batch path: a single jetty serves multiple peers for batched reads/writes to remote ranks, and remote `reduce_grad` gradients are read directly without copies. If shared connection setup fails (fullmesh-only topologies), it automatically falls back to the per-pair mesh form, transparent to the caller.
+- `clos_only`: only the Clos port is used and the FullMesh port is never used — no per-pair mesh second plane is built; if shared connection setup fails, no per-pair fallback happens and an error is raised directly.
 
 ## API Overview
 
@@ -132,6 +133,7 @@ The `Buffer` constructor defines the input size, communication domain, and weigh
 ## Constraints
 
 - Call `dist.init_process_group(backend="hccl")` before construction. Use one process per card and bind the device with `torch.npu.set_device(local_rank)`.
+- `comm_alg` only supports `"auto"` / `"clos_only"` (default `"auto"`) and is bound at construction. All ranks in the same EP communication group must use the same value, and the same instance's `dispatch`, `prefetch_weight`, `combine`, and `reduce_grad` use one port strategy.
 - `2 <= num_ep_ranks <= 128`, and it must equal the communication group world size; `E <= 1024`, `E % R == 0`, and all ranks must use the same `S`.
 - `S >= 1`, `Hp >= 1`, `1 <= K <= 32`, `K <= E`, and `1 <= H <= 8192`; `W = H × Hp` must be a multiple of 512.
 - Weights and gradients support the three-group form or the W13-interleaved form, with total width at most `3W`. The two forms are mutually exclusive; W13 does not accept separate gate/up parameters.

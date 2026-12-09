@@ -56,7 +56,7 @@ class Buffer:
         *,
         weight_dtype: Union[str, torch.dtype] = "bf16",
         grad_dtype: Union[str, torch.dtype] = "bf16",
-        comm_model: str = "URMA",
+        comm_alg: str = "auto",
     ) -> None
 
     def dispatch(
@@ -131,7 +131,7 @@ class Buffer:
 Buffer(
     S, H, Hp, K, E, num_ep_ranks, group,
     num_sms=None, token_padding=128,
-    *, weight_dtype="bf16", grad_dtype="bf16", comm_model="URMA",
+    *, weight_dtype="bf16", grad_dtype="bf16", comm_alg="auto",
 )
 ```
 
@@ -150,9 +150,9 @@ Buffer(
 | `token_padding` | `int` | 可选 | 预留参数，当前不生效；须为正整数，默认`128`。 | `int` | - |
 | `weight_dtype` | `Union[str, torch.dtype]` | 可选 | 权重数据类型，决定权重dtype及是否需要FP8 scales；支持`bf16`、`fp16`、`e4m3fn`（对应`FLOAT8_E4M3FN`）、`e5m2`，默认`bf16`。权重scale固定为`torch.float8_e8m0fnu`。 | `str`或`torch.dtype` | - |
 | `grad_dtype` | `Union[str, torch.dtype]` | 可选 | 梯度数据类型，决定`reduce_grad`输入及归并结果的数据类型；支持`bf16`、`fp16`、`fp32`，默认`bf16`。输入梯度dtype须与此处一致。 | `str`或`torch.dtype` | - |
-| `comm_model` | `str` | 可选 | 通信模型，使用`URMA`（默认）。 | `str` | - |
+| `comm_alg` | `str` | 可选 | 通信端口策略，仅支持`"auto"` / `"clos_only"`，默认值为`"auto"`。`"auto"`表示组网中的FullMesh端口和Clos端口都会使用（共享Clos主平面 + per-pair mesh第二平面，双平面形态）；`"clos_only"`表示只使用Clos端口、不使用FullMesh端口。全EP rank须取相同值。 | `str` | - |
 
-**输出说明**：无返回值，构造`Buffer`实例。构造内含workspace注册，并按`comm_model`建立URMA连接。ElasticBuffer在首次`dispatch`/`combine`时懒构造。
+**输出说明**：无返回值，构造`Buffer`实例。构造内含workspace注册，并按`comm_alg`端口策略建立URMA连接。ElasticBuffer在首次`dispatch`/`combine`时懒构造。
 
 后续接口中，`Wg`表示对应权重或梯度组的展平行宽，`Sg`表示对应mxfp8 scale组的展平行宽；等宽3组形态下`Wg=W`，W13的gate_up组宽为`2W`。
 
