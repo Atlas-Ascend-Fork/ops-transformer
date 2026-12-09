@@ -59,6 +59,24 @@ aclnnStatus aclnnNsaCompressGradGetWorkspaceSize(
   aclOpExecutor    **executor)
 ```
 
+实际序列长度以一维INT64张量传入时，使用下列第一阶段接口。张量中的序列长度与数组入参遵循相同规则，由actSeqLenType指定解释方式。其余参数含义与aclnnNsaCompressGradGetWorkspaceSize相同，第二阶段仍调用aclnnNsaCompressGrad。
+
+```c++
+aclnnStatus aclnnNsaCompressGradTensorGetWorkspaceSize(
+  const aclTensor   *outputGrad,
+  const aclTensor   *input,
+  const aclTensor   *weight,
+  const aclTensor   *actSeqLenOptionalOptional,
+  int64_t            compressBlockSize,
+  int64_t            compressStride,
+  int64_t            actSeqLenType,
+  char              *layoutOptionalOptional,
+  const aclTensor   *inputGradOut,
+  const aclTensor   *weightGradOut,
+  uint64_t          *workspaceSize,
+  aclOpExecutor    **executor)
+```
+
 ```c++
 aclnnStatus aclnnNsaCompressGrad(
   void          *workspace,

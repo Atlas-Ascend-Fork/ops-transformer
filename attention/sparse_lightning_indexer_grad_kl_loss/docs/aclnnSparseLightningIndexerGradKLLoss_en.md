@@ -84,14 +84,14 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossGetWorkspaceSize(
     const aclTensor     *key,
     const aclTensor     *queryIndex,
     const aclTensor     *keyIndex,
-    const aclTensor     *weights,
+    const aclTensor     *weight,
     const aclTensor     *sparseIndices,
     const aclTensor     *softmaxMax,
     const aclTensor     *softmaxSum,
-    const aclTensor     *queryRope,
-    const aclTensor     *keyRope,
-    const aclIntArray   *actualSeqLengthsQuery,
-    const aclIntArray   *actualSeqLengthsKey,
+    const aclTensor     *queryRopeOptional,
+    const aclTensor     *keyRopeOptional,
+    const aclIntArray   *actualSeqLengthsQueryOptional,
+    const aclIntArray   *actualSeqLengthsKeyOptional,
     double               scaleValue,
     char                *layout,
     int64_t              sparseMode,
@@ -100,7 +100,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossGetWorkspaceSize(
     bool                 deterministic,
     const aclTensor     *dQueryIndex,
     const aclTensor     *dKeyIndex,
-    const aclTensor     *dWeights,
+    const aclTensor     *dWeight,
     const aclTensor     *loss,
     uint64_t            *workspaceSize,
     aclOpExecutor       **executor)
@@ -111,7 +111,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
     void             *workspace,
     uint64_t          workspaceSize,
     aclOpExecutor    *executor,
-    aclrtStream       stream)
+    const aclrtStream stream)
 ```
 
 ## aclnnSparseLightningIndexerGradKLLossGetWorkspaceSize
@@ -198,7 +198,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
             <td>√</td>
         </tr>
         <tr>
-            <td>weights</td>
+            <td>weight</td>
             <td>Input</td>
             <td>Weights.</td>
             <td>Empty tensors are not supported.</td>
@@ -238,7 +238,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
             <td>√</td>
         </tr>
         <tr>
-            <td>queryRope</td>
+            <td>queryRopeOptional</td>
             <td>Input</td>
             <td>MLA rope part: output of the Query position encoding.</td>
             <td>            <ul>
@@ -252,7 +252,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
             <td>√</td>
         </tr>
         <tr>
-            <td>keyRope</td>
+            <td>keyRopeOptional</td>
             <td>Input</td>
             <td>MLA rope part: Output of Key position encoding.</td>
             <td>            <ul>
@@ -266,7 +266,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
             <td>√</td>
         </tr>
         <tr>
-            <td>actualSeqLengthsQuery</td>
+            <td>actualSeqLengthsQueryOptional</td>
             <td>Input</td>
             <td>Number of valid Query tokens in each batch.</td>
             <td>            <ul>
@@ -282,7 +282,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
             <td>√</td>
         </tr>
         <tr>
-            <td>actualSeqLengthsKey</td>
+            <td>actualSeqLengthsKeyOptional</td>
             <td>Input</td>
             <td>Number of valid Key tokens in each batch.</td>
             <td>            <ul>
@@ -385,7 +385,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
             <td>x</td>
         </tr>
         <tr>
-            <td>dWeights</td>
+            <td>dWeight</td>
             <td>Output</td>
             <td>Gradient of Weights.</td>
             <td>-</td>
@@ -429,7 +429,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
 
 <!-- npu="A3,910b" id7 -->
 - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
-  - T1 must be greater than or equal to the accumulated sum of actualSeqLengthsQuery, and T2 must be greater than or equal to the accumulated sum of actualSeqLengthsKey.
+  - T1 must be greater than or equal to the accumulated sum of actualSeqLengthsQueryOptional, and T2 must be greater than or equal to the accumulated sum of actualSeqLengthsKeyOptional.
 
 <!-- end id7 -->
 - **Return value**
@@ -457,7 +457,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
             <tr>
                 <td>ACLNN_ERR_PARAM_INVALID</td>
                 <td>161002</td>
-                <td>The data types and data formats of input variables such as query, key, queryIndex, keyIndex, weights, sparseIndices, and softmaxMax are out of the supported range.</td>
+                <td>The data types and data formats of input variables such as query, key, queryIndex, keyIndex, weight, sparseIndices, and softmaxMax are out of the supported range.</td>
             </tr>
             <tr>
                 <td>ACLNN_ERR_RUNTIME_ERROR</td>
@@ -516,7 +516,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
   - aclnnSparseLightningIndexerGradKLLoss defaults to a non-deterministic implementation. To enable the deterministic computation, use aclrtSetSysParamOpt.
 - General Constraints
     - The data types of query, key, queryIndex, and keyIndex must be the same.
-    - If weights is not float32, the data types of query, key, queryIndex, keyIndex, and weights must be the same.
+    - If weight is not float32, the data types of query, key, queryIndex, keyIndex, and weight must be the same.
     - Handling of empty input parameters:
         - query is an empty tensor: return directly.
         - The scenario where the input is empty in the common constraints is consistent with FAG.

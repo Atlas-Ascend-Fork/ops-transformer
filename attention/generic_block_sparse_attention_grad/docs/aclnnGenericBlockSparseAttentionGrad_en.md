@@ -73,14 +73,16 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradGetWorkspaceSize(
     const aclTensor *sequsedQOptional,
     const aclTensor *sequsedKvOptional,
     const aclIntArray *blockShape,
-    int64_t isPackedGQA,
     char *layoutQ,
     char *layoutKv,
+    int64_t layoutSparsePattern,
     double scaleValue,
     int64_t maskType,
     int64_t softmaxPrecision,
     int64_t winLeft,
     int64_t winRight,
+    int64_t residualBlockMode,
+    bool isConsistentTopk,
     aclTensor *dQuery,
     aclTensor *dKey,
     aclTensor *dValue,
@@ -213,7 +215,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
                   <td>Input</td>
                   <td>Array of sparse block indices, specifying the Q block/token index selected for each KV block.</td>
                   <td>                      <ul>
-                          <li>The Q sparse pattern corresponding to each KVHead in the same group is consistent (isPackedGQA=1).</li>
+                          <li>The Q sparse pattern corresponding to each KVHead in the same group is consistent.</li>
                           <li>The maxS1 of the 4th dimension should be ≥ the maximum value of all elements in sparseBlockCount.</li>
                           <li>Empty tensors are not supported.</li>
                       </ul>
@@ -314,16 +316,6 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
                   <td>-</td>
               </tr>
               <tr>
-                  <td>isPackedGQA</td>
-                  <td>Input</td>
-                  <td>Whether qHeads in the same group share the same sparse pattern.</td>
-                  <td>Currently Only Supports 1. Not shared across batches.</td>
-                  <td>INT64</td>
-                  <td>-</td>
-                  <td>-</td>
-                  <td>-</td>
-              </tr>
-              <tr>
                   <td>layoutQ</td>
                   <td>Input</td>
                   <td>Data layout format of the input query.</td>
@@ -339,6 +331,16 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
                   <td>Data layout format of the input key and value.</td>
                   <td>Currently Supports "TND", "BNSD", "BSND". Must be consistent with layoutQ.</td>
                   <td>STRING</td>
+                  <td>-</td>
+                  <td>-</td>
+                  <td>-</td>
+              </tr>
+              <tr>
+                  <td>layoutSparsePattern</td>
+                  <td>Input</td>
+                  <td>Layout of sparseBlockIdx and sparseBlockCount.</td>
+                  <td>0 selects KV blocks by Q token. 1 selects Q blocks or tokens by KV block.</td>
+                  <td>INT64</td>
                   <td>-</td>
                   <td>-</td>
                   <td>-</td>
@@ -393,6 +395,26 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
                   <td>Number of tokens that the sliding window needs to contain backward in sliding window attention use cases.</td>
                   <td>Must be -1 when disabled, used together with maskType and mask.</td>
                   <td>INT64</td>
+                  <td>-</td>
+                  <td>-</td>
+                  <td>-</td>
+              </tr>
+              <tr>
+                  <td>residualBlockMode</td>
+                  <td>Input</td>
+                  <td>Controls participation of the trailing incomplete KV block.</td>
+                  <td>Use 0 for layoutSparsePattern=1 and 1 for layoutSparsePattern=0.</td>
+                  <td>INT64</td>
+                  <td>-</td>
+                  <td>-</td>
+                  <td>-</td>
+              </tr>
+              <tr>
+                  <td>isConsistentTopk</td>
+                  <td>Input</td>
+                  <td>Indicates whether the maximum number of selected KV blocks is consistent across Q blocks within the same batch and head.</td>
+                  <td>Both false and true are supported.</td>
+                  <td>BOOL</td>
                   <td>-</td>
                   <td>-</td>
                   <td>-</td>
@@ -491,7 +513,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
           <td>The data type, data format, or value of inputs, outputs, or attributes is out of the supported range; layoutQ is inconsistent with layoutKv.</td>
         </tr>
         <tr>
-          <td>isPackedGQA!=1; winLeft/Right!=-1; blockShape does not meet the constraints; cuSeqLengthsQ/KvOptional is not provided when layout is "TND"; scaleValue is not finite in float32.</td>
+          <td>layoutSparsePattern is invalid; winLeft/Right!=-1; blockShape does not meet the constraints; cuSeqLengthsQ/KvOptional is not provided when layout is "TND"; scaleValue is not finite in float32.</td>
         </tr>
         <tr>
           <td>ACLNN_ERR_RUNTIME_ERROR</td>
@@ -553,7 +575,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
 - cuSeqLengthsQOptional is required when layoutQ is TND; cuSeqLengthsKvOptional is required when layoutKv is TND.
 - sequsedQOptional/sequsedKvOptional takes effect only when TND is used; for BNSD/BSND, nullptr must be passed, and the actual sequence length is obtained from the S dimension of Q/K.
 - HeadDim is fixed to 128; the value range of N1/N2 is [1, 128], with N1 > N2 and N1 % N2 == 0.
-- blockShape: blockShapeX supports only 1; blockShapeY must be ≥128 and a multiple of 64 (Cube splits S2 of each sparse block with baseN=128); isPackedGQA currently only supports 1; maskType currently only supports 1; softmaxPrecision currently only supports 0.
+- blockShape: blockShapeX supports only 1; blockShapeY must be ≥128 and a multiple of 64 (Cube splits S2 of each sparse block with baseN=128); maskType currently only supports 1; softmaxPrecision currently only supports 0.
 - winLeft and winRight must be -1 when disabled; attenMaskOptional should currently be set to nullptr.
 - For layoutSparsePattern=1 (GBSAG), Softmax LSE: TND is `(T1,N1,1)`, BNSD is `(B,N1,S1,1)`; for BSND, Ascend 950 (A5) requires `(B,N1,S1,1)`, and A2/A3 use `(B,S1,N1,1)`.
 - For layoutSparsePattern=0 (QSAG), LSE follows the forward output: `(T1,N1)` or `(T1,N1,1)` for TND, and `(B,N1,S1)` or `(B,N1,S1,1)` for both BNSD and BSND.
@@ -738,8 +760,8 @@ int main()
     uint64_t metaWsSize = 0;
     aclOpExecutor *metaExecutor = nullptr;
     ret = aclnnGenericBlockSparseAttentionGradMetadataGetWorkspaceSize(
-        idx, cnt, nullptr, nullptr, nullptr, nullptr, S1, S2, N1, N2, D, blockShape, 1, qLayout, kvLayout, maskType, 0,
-        -1, -1, metadata, &metaWsSize, &metaExecutor);
+        idx, cnt, nullptr, nullptr, nullptr, nullptr, S1, S2, N1, N2, D, blockShape, qLayout, kvLayout, 1, maskType, 0,
+        -1, -1, 0, false, metadata, &metaWsSize, &metaExecutor);
     CHECK_RET(ret == ACL_SUCCESS,
               LOG_PRINT("aclnnGenericBlockSparseAttentionGradMetadataGetWorkspaceSize failed. ERROR: %d\n", ret);
               return ret);
@@ -755,8 +777,8 @@ int main()
     uint64_t workspaceSize = 0;
     aclOpExecutor *executor = nullptr;
     ret = aclnnGenericBlockSparseAttentionGradGetWorkspaceSize(
-        q, k, v, dout, out, lse, idx, cnt, metadata, nullptr, nullptr, nullptr, nullptr, nullptr, blockShape, 1,
-        qLayout, kvLayout, scaleValue, maskType, 0, -1, -1, dq, dk, dv, &workspaceSize, &executor);
+        q, k, v, dout, out, lse, idx, cnt, metadata, nullptr, nullptr, nullptr, nullptr, nullptr, blockShape,
+        qLayout, kvLayout, 1, scaleValue, maskType, 0, -1, -1, 0, false, dq, dk, dv, &workspaceSize, &executor);
     CHECK_RET(ret == ACL_SUCCESS,
               LOG_PRINT("aclnnGenericBlockSparseAttentionGradGetWorkspaceSize failed. ERROR: %d\n", ret);
               return ret);

@@ -407,7 +407,6 @@ __aicore__ inline void FlashAttentionScoreGradUngs1s2Bb<
     workspaceGm.SetGlobalBuffer((__gm__ T2*)workspace);
     syncGlobal.SetGlobalBuffer((__gm__ int32_t*)workspace, 100 * 8);
     dropoutWorkspaceGm.SetGlobalBuffer((__gm__ uint8_t*)workspace + 3200);
-    InitOutput<int32_t>(syncGlobal[GetBlockIdx() * 8], 8, 0);
 
     ordTilingData_ = ordTilingData;
     pipe = pipe_in;
