@@ -24,6 +24,7 @@
 #include "../../../common/op_kernel/arch35/infer_flash_attention_comm_arch35.h"
 #include "../../../common/op_kernel/arch35/flash_attention_score_common_regbase_arch35.h"
 #include "kernel_operator_list_tensor_intf.h"
+#include "quant_flash_attn_common_def.h"
 using namespace AscendC;
 using namespace AscendC::Impl::Detail;
 using namespace regbaseutil;
@@ -406,8 +407,8 @@ public:
             LocalTensor<T> l0CTensor = l0CBuffers_[l0cBufId_ * L0C_BUF_BYTES].template ReinterpretCast<T>();
             MMParam param =
                 MakeMMParam((uint32_t)s2CalcSize, (uint32_t)runInfo.actMSize, (uint32_t)constInfo_.dSize, false, true);
-            MatmulFull<Q_T, KV_T, T, 256, 128, dBaseSize, ABLayout::MK, ABLayout::KN, L0AType, L0BType>(
-                kL1Tensor, qL1Tensor, mmL0ABuffers_, mmL0BBuffers_, l0CTensor, param);
+            MatmulFull<Q_T, KV_T, T, MATMUL_BASE_M_256, MATMUL_BASE_N_128, dBaseSize, ABLayout::MK, ABLayout::KN,
+                       L0AType, L0BType>(kL1Tensor, qL1Tensor, mmL0ABuffers_, mmL0BBuffers_, l0CTensor, param);
             // Matmul 已读完 L1 中的 K/V, 先归还给 MTE2, 使下一轮 GM->L1 预取可与 Fixpipe 重叠。
             Mutex::Unlock<PIPE_MTE1>(KV_L1_BUFFER_ID0 + kvL1BufId_);
             kvL1BufId_ = (kvL1BufId_ + 1) % L1_KV_BUFCNT;
@@ -483,8 +484,9 @@ public:
             LocalTensor<T> l0CTensor = l0CBuffers_[l0cBufId_ * L0C_BUF_BYTES].template ReinterpretCast<T>();
             MMParam param =
                 MakeMMParam((uint32_t)mBaseSize, (uint32_t)constInfo_.dSizeV, realK, USE_DN, false, true, true);
-            MatmulFull<INPUT_T, KV_T, T, 128, 128, 256, ABLayout::MK, ABLayout::KN, L0AType, L0BType>(
-                pL1Tensor, vL1Tensor, mmL0ABuffers_, mmL0BBuffers_, l0CTensor, param);
+            MatmulFull<INPUT_T, KV_T, T, MATMUL_BASE_M_128, MATMUL_BASE_N_128, MATMUL_BASE_K_256, ABLayout::MK,
+                       ABLayout::KN, L0AType, L0BType>(pL1Tensor, vL1Tensor, mmL0ABuffers_, mmL0BBuffers_, l0CTensor,
+                                                       param);
             // Matmul 已读完 L1 中的 V, 先归还给 MTE2, 使下一轮预取可与 Fixpipe 重叠。
             Mutex::Unlock<PIPE_MTE1>(KV_L1_BUFFER_ID0 + kvL1BufId_);
             kvL1BufId_ = (kvL1BufId_ + 1) % L1_KV_BUFCNT;

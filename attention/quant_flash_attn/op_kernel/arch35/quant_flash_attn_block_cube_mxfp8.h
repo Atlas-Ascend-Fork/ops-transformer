@@ -22,6 +22,7 @@
 #include "../../../common/op_kernel/arch35/util_regbase.h"
 #include "kernel_operator_list_tensor_intf.h"
 #include "memory_copy_arch35_quant_flash_attn.h"
+#include "quant_flash_attn_common_def.h"
 using namespace AscendC;
 using namespace AscendC::Impl::Detail;
 using namespace regbaseutil;
@@ -735,14 +736,14 @@ public:
         LocalTensor<T> mm1ResL0C = l0CBuffers_[l0cBufId * L0C_BUF_BYTES].template ReinterpretCast<T>();
         MMParam param = MakeMMParam((uint32_t)runInfo.actMSize, (uint32_t)s2CurSize, dBaseSize, false, true);
         if constexpr (dBaseSize == 192) {
-            MatmulKMX<Q_T, KV_T, T, 128, (s2BaseSize >> 1), dBaseK, ABLayout::MK, ABLayout::KN, L0AType, L0BType,
-                      SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
+            MatmulKMX<Q_T, KV_T, T, MATMUL_BASE_M_128, (s2BaseSize >> 1), dBaseK, ABLayout::MK, ABLayout::KN, L0AType,
+                      L0BType, SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
                 mm1A.ReinterpretCast<INPUT_T>(), mm1B.ReinterpretCast<INPUT_T>(), mmL0ABuffers_, mmL0BBuffers_,
                 mm1ResL0C, param, mm1A.ReinterpretCast<SCALE_T>()[qScaleOffset],
                 mm1B.ReinterpretCast<SCALE_T>()[kScaleOffset]);
         } else {
-            MatmulFullMX<Q_T, KV_T, T, 128, (s2BaseSize >> 1), dBaseSize, ABLayout::MK, ABLayout::KN, L0AType, L0BType,
-                         SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
+            MatmulFullMX<Q_T, KV_T, T, MATMUL_BASE_M_128, (s2BaseSize >> 1), dBaseSize, ABLayout::MK, ABLayout::KN,
+                         L0AType, L0BType, SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
                 mm1A.ReinterpretCast<INPUT_T>(), mm1B.ReinterpretCast<INPUT_T>(), mmL0ABuffers_, mmL0BBuffers_,
                 mm1ResL0C, param, mm1A.ReinterpretCast<SCALE_T>()[qScaleOffset],
                 mm1B.ReinterpretCast<SCALE_T>()[kScaleOffset]);
@@ -902,14 +903,14 @@ public:
         LocalTensor<T> mm1ResL0C = l0CBuffers_[l0cBufId * L0C_BUF_BYTES].template ReinterpretCast<T>();
         MMParam param = MakeMMParam((uint32_t)s2CalcSize, (uint32_t)runInfo.actMSize, dBaseSize, false, true);
         if constexpr (dBaseSize == 192) {
-            MatmulKMX<Q_T, KV_T, T, (s2BaseSize >> 1), 128, dBaseK, ABLayout::MK, ABLayout::KN, L0AType, L0BType,
-                      SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
+            MatmulKMX<Q_T, KV_T, T, (s2BaseSize >> 1), MATMUL_BASE_N_128, dBaseK, ABLayout::MK, ABLayout::KN, L0AType,
+                      L0BType, SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
                 mm1A.ReinterpretCast<INPUT_T>(), mm1B.ReinterpretCast<INPUT_T>(), mmL0ABuffers_, mmL0BBuffers_,
                 mm1ResL0C, param, mm1A.ReinterpretCast<SCALE_T>()[kScaleOffset],
                 mm1B.ReinterpretCast<SCALE_T>()[qScaleOffset]);
         } else {
-            MatmulFullMX<Q_T, KV_T, T, (s2BaseSize >> 1), 128, dBaseSize, ABLayout::MK, ABLayout::KN, L0AType, L0BType,
-                         SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
+            MatmulFullMX<Q_T, KV_T, T, (s2BaseSize >> 1), MATMUL_BASE_N_128, dBaseSize, ABLayout::MK, ABLayout::KN,
+                         L0AType, L0BType, SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
                 mm1A.ReinterpretCast<INPUT_T>(), mm1B.ReinterpretCast<INPUT_T>(), mmL0ABuffers_, mmL0BBuffers_,
                 mm1ResL0C, param, mm1A.ReinterpretCast<SCALE_T>()[kScaleOffset],
                 mm1B.ReinterpretCast<SCALE_T>()[qScaleOffset]);
@@ -988,14 +989,14 @@ public:
         LocalTensor<T> mm1ResL0C = l0CBuffers_[l0cBufId * L0C_BUF_BYTES].template ReinterpretCast<T>();
         MMParam param = MakeMMParam((uint32_t)s2CalcSize, (uint32_t)runInfo.actMSize, dBaseSize, false, true);
         if constexpr (dBaseSize == 192) {
-            MatmulKMX<Q_T, KV_T, T, (s2BaseSize >> 1), 128, dBaseK, ABLayout::MK, ABLayout::KN, L0AType, L0BType,
-                      SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
+            MatmulKMX<Q_T, KV_T, T, (s2BaseSize >> 1), MATMUL_BASE_N_128, dBaseK, ABLayout::MK, ABLayout::KN, L0AType,
+                      L0BType, SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
                 mm1A.ReinterpretCast<INPUT_T>(), mm1B.ReinterpretCast<INPUT_T>(), mmL0ABuffers_, mmL0BBuffers_,
                 mm1ResL0C, param, mm1A.ReinterpretCast<SCALE_T>()[kScaleOffset],
                 mm1B.ReinterpretCast<SCALE_T>()[qScaleOffset]);
         } else {
-            MatmulFullMX<Q_T, KV_T, T, (s2BaseSize >> 1), 128, dBaseSize, ABLayout::MK, ABLayout::KN, L0AType, L0BType,
-                         SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
+            MatmulFullMX<Q_T, KV_T, T, (s2BaseSize >> 1), MATMUL_BASE_N_128, dBaseSize, ABLayout::MK, ABLayout::KN,
+                         L0AType, L0BType, SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
                 mm1A.ReinterpretCast<INPUT_T>(), mm1B.ReinterpretCast<INPUT_T>(), mmL0ABuffers_, mmL0BBuffers_,
                 mm1ResL0C, param, mm1A.ReinterpretCast<SCALE_T>()[kScaleOffset],
                 mm1B.ReinterpretCast<SCALE_T>()[qScaleOffset]);
@@ -1074,14 +1075,14 @@ public:
         LocalTensor<T> mm1ResL0C = l0CBuffers_[l0cBufId * L0C_BUF_BYTES].template ReinterpretCast<T>();
         MMParam param = MakeMMParam((uint32_t)runInfo.actMSize, (uint32_t)s2CurSize, dBaseSize, false, true);
         if constexpr (dBaseSize == 192) {
-            MatmulKMX<Q_T, KV_T, T, 128, (s2BaseSize >> 1), dBaseK, ABLayout::MK, ABLayout::KN, L0AType, L0BType,
-                      SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
+            MatmulKMX<Q_T, KV_T, T, MATMUL_BASE_M_128, (s2BaseSize >> 1), dBaseK, ABLayout::MK, ABLayout::KN, L0AType,
+                      L0BType, SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
                 mm1A.ReinterpretCast<INPUT_T>(), mm1B.ReinterpretCast<INPUT_T>(), mmL0ABuffers_, mmL0BBuffers_,
                 mm1ResL0C, param, mm1A.ReinterpretCast<SCALE_T>()[qScaleOffset],
                 mm1B.ReinterpretCast<SCALE_T>()[kScaleOffset]);
         } else {
-            MatmulFullMX<Q_T, KV_T, T, 128, (s2BaseSize >> 1), dBaseSize, ABLayout::MK, ABLayout::KN, L0AType, L0BType,
-                         SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
+            MatmulFullMX<Q_T, KV_T, T, MATMUL_BASE_M_128, (s2BaseSize >> 1), dBaseSize, ABLayout::MK, ABLayout::KN,
+                         L0AType, L0BType, SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
                 mm1A.ReinterpretCast<INPUT_T>(), mm1B.ReinterpretCast<INPUT_T>(), mmL0ABuffers_, mmL0BBuffers_,
                 mm1ResL0C, param, mm1A.ReinterpretCast<SCALE_T>()[qScaleOffset],
                 mm1B.ReinterpretCast<SCALE_T>()[kScaleOffset]);
@@ -1190,8 +1191,8 @@ public:
             if constexpr (!USE_DN) {
                 param.realM = (uint32_t)runInfo.actMSize;
             }
-            MatmulFullMX<INPUT_T, KV_T, T, 128, dVBaseSize, baseK, ABLayout::MK, ABLayout::KN, L0AType, L0BType,
-                         SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
+            MatmulFullMX<INPUT_T, KV_T, T, MATMUL_BASE_M_128, dVBaseSize, baseK, ABLayout::MK, ABLayout::KN, L0AType,
+                         L0BType, SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
                 mm2A.ReinterpretCast<INPUT_T>()[kIdx * l1BaseKOffset], mm2BTensor, mmL0ABuffers_, mmL0BBuffers_,
                 mm2ResL0C, param, mm2AScaleFakeTensor[kIdx * l1ScaleOffset], mm2BScaleTensor);
             SetFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + kvL1BufId);
@@ -1258,10 +1259,10 @@ public:
             // MTE1 must wait for both the GM copy and the padding clear.
             SetFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + kvL1BufId);
             WaitFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + kvL1BufId);
-            MatmulFull<bfloat16_t, bfloat16_t, T, 128, dVBaseSize, MXFP_DIVISOR_SIZE, ABLayout::MK, ABLayout::KN,
-                       L0AType, L0BType>(mm2A.ReinterpretCast<bfloat16_t>()[pTailOffset],
-                                         mm2BTail.ReinterpretCast<bfloat16_t>(), mmL0ABuffers_, mmL0BBuffers_,
-                                         mm2ResL0C, tailParam);
+            MatmulFull<bfloat16_t, bfloat16_t, T, MATMUL_BASE_M_128, dVBaseSize, MXFP_DIVISOR_SIZE, ABLayout::MK,
+                       ABLayout::KN, L0AType, L0BType>(mm2A.ReinterpretCast<bfloat16_t>()[pTailOffset],
+                                                       mm2BTail.ReinterpretCast<bfloat16_t>(), mmL0ABuffers_,
+                                                       mmL0BBuffers_, mm2ResL0C, tailParam);
             SetFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + kvL1BufId); // 释放KV slot
         }
 
@@ -1327,10 +1328,10 @@ public:
             // MTE1 must wait for both the GM copy and the padding clear.
             SetFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + kvL1BufId);
             WaitFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + kvL1BufId);
-            MatmulFull<bfloat16_t, bfloat16_t, T, 128, dVBaseSize, MXFP_DIVISOR_SIZE, ABLayout::MK, ABLayout::KN,
-                       L0AType, L0BType>(mm2A.ReinterpretCast<bfloat16_t>()[pTailOffset],
-                                         mm2BTail.ReinterpretCast<bfloat16_t>(), mmL0ABuffers_, mmL0BBuffers_,
-                                         mm2ResL0C, tailParam);
+            MatmulFull<bfloat16_t, bfloat16_t, T, MATMUL_BASE_M_128, dVBaseSize, MXFP_DIVISOR_SIZE, ABLayout::MK,
+                       ABLayout::KN, L0AType, L0BType>(mm2A.ReinterpretCast<bfloat16_t>()[pTailOffset],
+                                                       mm2BTail.ReinterpretCast<bfloat16_t>(), mmL0ABuffers_,
+                                                       mmL0BBuffers_, mm2ResL0C, tailParam);
             SetFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + kvL1BufId); // 释放KV slot
         }
 
@@ -1434,8 +1435,8 @@ public:
             MMParam param =
                 MakeMMParam((uint32_t)mBaseSize, dVBaseSize, (realK + 63) / MXFP_DIVISOR_SIZE * MXFP_DIVISOR_SIZE,
                             USE_DN, false, k == 0, k == 0);
-            MatmulFullMX<INPUT_T, KV_T, T, 128, dVBaseSize, baseK, ABLayout::MK, ABLayout::KN, L0AType, L0BType,
-                         SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
+            MatmulFullMX<INPUT_T, KV_T, T, MATMUL_BASE_M_128, dVBaseSize, baseK, ABLayout::MK, ABLayout::KN, L0AType,
+                         L0BType, SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
                 mm2A.ReinterpretCast<INPUT_T>()[k * l1BaseKOffset], mm2BTensor, mmL0ABuffers_, mmL0BBuffers_, mm2ResL0C,
                 param, mm2AScaleFakeTensor[k * l1ScaleOffset], mm2BScaleTensor);
             SetFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + kvL1BufId);

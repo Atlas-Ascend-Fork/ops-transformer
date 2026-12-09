@@ -22,6 +22,7 @@
 #include "../../../common/op_kernel/arch35/util_regbase.h"
 #include "kernel_operator_list_tensor_intf.h"
 #include "memory_copy_arch35_quant_flash_attn.h"
+#include "quant_flash_attn_common_def.h"
 using namespace AscendC;
 using namespace AscendC::Impl::Detail;
 using namespace regbaseutil;
@@ -127,6 +128,8 @@ public:
                                           mBaseSize * dVBaseSize * FLOAT_BYTES <= (L0C_SIZE * KB_TO_BYTES) / NUM_4);
     static constexpr uint32_t L0C_BUFCNT = L0C_IS_4BUFF ? 4U : 2U;
     static constexpr uint32_t L0C_BUF_BYTES = (L0C_SIZE / L0C_BUFCNT) * KB_TO_BYTES;
+    static constexpr uint32_t L0A_MM_BUF_BYTES = 32U * KB_TO_BYTES;
+    static constexpr uint32_t L0B_MM_BUF_BYTES = 32U * KB_TO_BYTES;
 
     // 核内同步使用 HardEvent(EXTERNAL eventId), 事件 ID 按 HardEvent 方向分别编号:
     // L1  MTE2->MTE1 / MTE1->MTE2: Q 0-1, KV 2-5
@@ -309,11 +312,11 @@ public:
     __aicore__ inline void AllocEventID()
     {
         // L0A/L0B 的 BuffersPolicy 使用 EXTERNAL eventId, 由其 Init 预置 C2P 信用
-        mmL0ABuffers_.Init(l0aBufferManager_, 32 * 1024, L0A_BUFFER_ID0, L0A_BUFFER_ID1);
+        mmL0ABuffers_.Init(l0aBufferManager_, L0A_MM_BUF_BYTES, L0A_BUFFER_ID0, L0A_BUFFER_ID1);
         if constexpr (s2BaseSize == 256 && dBaseSize > 128) {
-            mmL0BBuffers_.Init(l0bBufferManager_, 32 * 1024, L0B_BUFFER_ID0);
+            mmL0BBuffers_.Init(l0bBufferManager_, L0B_MM_BUF_BYTES, L0B_BUFFER_ID0);
         } else {
-            mmL0BBuffers_.Init(l0bBufferManager_, 32 * 1024, L0B_BUFFER_ID0, L0B_BUFFER_ID1);
+            mmL0BBuffers_.Init(l0bBufferManager_, L0B_MM_BUF_BYTES, L0B_BUFFER_ID0, L0B_BUFFER_ID1);
         }
         // L1 Q/KV: 预置消费端(MTE1)归还给生产端(MTE2)的信用
         SetFlag<HardEvent::MTE1_MTE2>(Q_L1_BUFFER_ID0);
@@ -483,8 +486,9 @@ public:
             MMParam param =
                 MakeMMParam((uint32_t)s2CalcSize, (uint32_t)runInfo.actMSize, (uint32_t)constInfo_.dSize, false, true);
             param.unitFlag = UseUnitFlag(runInfo) ? UNIT_FLAG_FINAL_ACCUMULATION : 0;
-            MatmulFullMX<Q_T, KV_T, T, 256, 128, dBaseSize, ABLayout::MK, ABLayout::KN, L0AType, L0BType, float, float,
-                         INPUT_T, INPUT_T>(kL1Tensor, qL1Tensor, mmL0ABuffers_, mmL0BBuffers_, l0CTensor, param);
+            MatmulFullMX<Q_T, KV_T, T, MATMUL_BASE_M_256, MATMUL_BASE_N_128, dBaseSize, ABLayout::MK, ABLayout::KN,
+                         L0AType, L0BType, float, float, INPUT_T, INPUT_T>(kL1Tensor, qL1Tensor, mmL0ABuffers_,
+                                                                           mmL0BBuffers_, l0CTensor, param);
             // Matmul 已读完 L1 中的 K, 先归还给 MTE2, 使下一轮 GM->L1 预取可与 Fixpipe 重叠。
             SetFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + kvL1BufId_);
             kvL1BufId_ = (kvL1BufId_ + 1) % L1_KV_BUFCNT;
@@ -573,9 +577,10 @@ public:
             param.unitFlag = UseUnitFlag(runInfo) ?
                                  (k + 1 == kLoops ? UNIT_FLAG_FINAL_ACCUMULATION : UNIT_FLAG_NON_FINAL_ACCUMULATION) :
                                  0;
-            MatmulFullMX<INPUT_T, KV_T, T, 128, dVBaseSize, baseK, ABLayout::MK, ABLayout::KN, L0AType, L0BType, float,
-                         float, INPUT_T, INPUT_T>(pL1Tensor[k * l1BaseKOffset], vL1Tensor, mmL0ABuffers_, mmL0BBuffers_,
-                                                  l0CTensor, param, dummyScale_, dummyScale_);
+            MatmulFullMX<INPUT_T, KV_T, T, MATMUL_BASE_M_128, dVBaseSize, baseK, ABLayout::MK, ABLayout::KN, L0AType,
+                         L0BType, float, float, INPUT_T, INPUT_T>(pL1Tensor[k * l1BaseKOffset], vL1Tensor,
+                                                                  mmL0ABuffers_, mmL0BBuffers_, l0CTensor, param,
+                                                                  dummyScale_, dummyScale_);
             // Matmul 已读完 L1 中的 V, 先归还给 MTE2, 使下一轮预取可与 Fixpipe 重叠。
             SetFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + kvL1BufId_);
             kvL1BufId_ = (kvL1BufId_ + 1) % L1_KV_BUFCNT;

@@ -36,6 +36,11 @@ static constexpr uint32_t QFA_HEAD_NEED_INIT_OUTPUT_INDEX = 15U;
 // V尾块(高精窗口)边界: 与 v_descale 的 64 粒度保持一致, kernel与量化cache写入侧共享的单一事实来源
 static constexpr uint32_t MXFP8_V_TAIL_BOUNDARY = 64U;
 
+// Matmul 模板实参的 tile 尺寸，按 baseM / baseN / baseK 位置区分
+static constexpr uint32_t MATMUL_BASE_M_128 = 128U;
+static constexpr uint32_t MATMUL_BASE_N_128 = 128U;
+static constexpr uint32_t MATMUL_BASE_M_256 = 256U;
+static constexpr uint32_t MATMUL_BASE_K_256 = 256U;
 #define ASCENDC_TPL_5_BW 5
 #define ASCENDC_TPL_10_BW 10
 #define ASCENDC_TPL_3_BW 3
