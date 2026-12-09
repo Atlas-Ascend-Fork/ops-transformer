@@ -384,7 +384,7 @@
 - 通信引擎约束：
   - Ascend 950DT系列产品：支持CCU通信和AI_CPU通信，CCU仅支持单机UB域内互联，AI_CPU可支持跨机UB域内互联。
 - CCU通信数据量约束（Ascend 950DT系列产品）：
-  - 使用CCU通信引擎时，算子内部按专家数尽量均分、固定最多8轮通信（每批专家数为CeilDiv(e, 8)的均分份额，尾批吸收余数）。单卡每轮AlltoAllv通信的发送数据量和接收数据量均不能超过256MB，超过时算子报错。单卡AlltoAllv(y)通信数据总量计算方式为：max(A, BSK) \* N1 \* sizeof(y_dtype)，不能超过8 \* 256MB。由于token在各专家间分布不均，实际支持的总通信量可能小于8 \* 256MB。
+  - 使用CCU通信引擎时，算子内部按专家数尽量均分、固定最多8轮通信（每批专家数为CeilDiv(e, 8)的均分份额，尾批吸收余数）。每轮AlltoAllv通信中，本卡与对端卡之间通信的发送数据量和接收数据量均不能超过256MB，超过时算子报错。单卡AlltoAllv(y)通信数据总量计算方式为：max(A, BSK) \* N1 \* sizeof(y_dtype)，不能超过 通信轮数 \* epWorldSize \* 256MB（通信轮数最多8轮）。由于token在各专家间分布不均，实际支持的总通信量可能小于该上限。
 - e * epWorldSize最大支持256，e表示单卡上的专家数量，最大支持到32，epWorldSize支持2/4/8/16/32/64/128/256;
 - gmmX的shape(A, H1)，A为sendCounts之和，H1取值范围(0, 65536);
 - gmmWeight的shape(e, H1, N1)，N1取值范围(0, 65536);

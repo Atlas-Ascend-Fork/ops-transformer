@@ -124,7 +124,7 @@ protected:
     // 未经过入口缓存的路径（如MTE的SetTilingCommonInfo）由IsCcuCommEngine容忍解析
     ge::graphStatus ResolveCommMode(uint8_t& commMode) const;
     bool IsCcuCommEngine() const; // 是否CCU引擎：优先用入口缓存，否则容忍解析（失败视为非CCU）
-    // CCU引擎下逐轮校验单卡AlltoAllv发送量与接收量均不超过256MB，超限报错拦截；
+    // CCU引擎下逐轮逐peer校验本卡与对端卡AlltoAllv发送量与接收量均不超过256MB，超限报错拦截；
     // 切分为rank无关的固定均分（见SetTilingCommonInfo），非CCU引擎直接放行
     ge::graphStatus CheckCcuCommSizeLimit();
     virtual uint32_t GetCommModeIndex() const;

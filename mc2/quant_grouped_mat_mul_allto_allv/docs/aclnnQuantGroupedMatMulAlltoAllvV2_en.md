@@ -541,7 +541,7 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
 - CCU communication volume constraints:
 
   <!-- npu="950" id10 -->
-  - When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication (each batch holds an even share of CeilDiv(e, 8) experts, with the tail batch absorbing the remainder). The send and recv volumes of a single AllToAllv round on each rank must not exceed 256MB; otherwise an error is reported. The total per-rank AllToAllv(y) volume is calculated as max(A, BSK) \* N1 \* sizeof(y_dtype) and must not exceed 8 \* 256MB. Due to uneven token distribution across experts, the actually supported total volume may be less than 8 \* 256MB.
+  - When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication (each batch holds an even share of CeilDiv(e, 8) experts, with the tail batch absorbing the remainder). In each AlltoAllv round, the send and recv volumes between the current card and each peer card must not exceed 256MB; otherwise an error is reported. The total per-rank AllToAllv(y) volume is calculated as max(A, BSK) \* N1 \* sizeof(y_dtype) and must not exceed the number of communication rounds \* epWorldSize \* 256MB, where the number of communication rounds is at most 8. Due to uneven token distribution across experts, the actually supported total volume may be less than this limit.
   <!-- end id10 -->
 
 - The maximum product of e * epWorldSize is 256, where e (the number of experts per card) supports a maximum of 32, and epWorldSize supports 2/4/8/16/32/64/128/256;

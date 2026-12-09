@@ -789,7 +789,7 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::SetTilingCommonInfo()
     if (expertNum_ == 0U) {
         expertNum_ = 1U;
     }
-    // CCU引擎下校验每轮AlltoAllv通信量：单卡发送量与接收量均不能超过256MB，超限直接报错
+    // CCU引擎下校验每轮AlltoAllv通信量：本卡与对端卡之间发送量与接收量均不能超过256MB，超限直接报错
     auto ccuCommStatus = CheckCcuCommSizeLimit();
     OP_TILING_CHECK(ccuCommStatus != ge::GRAPH_SUCCESS,
                     OP_LOGE_LIBOPAPI_REPORT(opName_, "CheckCcuCommSizeLimit failed."), return ge::GRAPH_FAILED);
@@ -834,33 +834,36 @@ bool QuantGroupedMatmulAllToAllvTilingCommon::IsCcuCommEngine() const
 }
 
 namespace {
-// 按expertNum将本地ep个专家分批，逐轮计算AlltoAllv通信字节数并取最大值：
-// 单轮发送量／接收量 = yRowBytes × 该批[start, end)专家的发送／接收token行数；
-// sendRowPrefix／recvRowPrefix为按专家序号累加的token行数前缀和（长度ep+1，首元素为0）
-struct RoundCommBytes {
+// 按expertNum将本地ep个专家分批，逐轮逐peer计算AlltoAllv通信字节数并取最大值：
+// 单次(卡对卡)发送量／接收量 = yRowBytes × 该批[start, end)专家对单个peer的发送／接收token行数；
+// sendRowPrefix／recvRowPrefix为按peer维护、按专家序号累加的token行数前缀和（每个peer长度ep+1，首元素为0）
+struct PeerCommBytes {
     uint64_t maxSendBytes = 0;
     uint64_t maxRecvBytes = 0;
 };
 
-RoundCommBytes CalcMaxRoundCommBytes(uint64_t ep, uint32_t expertNum, uint64_t yRowBytes,
-                                     const std::vector<uint64_t>& sendRowPrefix,
-                                     const std::vector<uint64_t>& recvRowPrefix)
+PeerCommBytes CalcMaxPeerCommBytes(uint64_t ep, uint64_t epWorldSize, uint32_t expertNum, uint64_t yRowBytes,
+                                   const std::vector<std::vector<uint64_t>>& sendRowPrefix,
+                                   const std::vector<std::vector<uint64_t>>& recvRowPrefix)
 {
-    RoundCommBytes roundBytes;
+    PeerCommBytes peerBytes;
     for (uint64_t start = 0; start < ep; start += expertNum) {
         const uint64_t end = std::min(start + expertNum, ep);
-        const uint64_t sendBytes = (sendRowPrefix[end] - sendRowPrefix[start]) * yRowBytes;
-        const uint64_t recvBytes = (recvRowPrefix[end] - recvRowPrefix[start]) * yRowBytes;
-        roundBytes.maxSendBytes = std::max(roundBytes.maxSendBytes, sendBytes);
-        roundBytes.maxRecvBytes = std::max(roundBytes.maxRecvBytes, recvBytes);
+        for (uint64_t peerIdx = 0; peerIdx < epWorldSize; peerIdx++) {
+            const uint64_t sendBytes = (sendRowPrefix[peerIdx][end] - sendRowPrefix[peerIdx][start]) * yRowBytes;
+            const uint64_t recvBytes = (recvRowPrefix[peerIdx][end] - recvRowPrefix[peerIdx][start]) * yRowBytes;
+            peerBytes.maxSendBytes = std::max(peerBytes.maxSendBytes, sendBytes);
+            peerBytes.maxRecvBytes = std::max(peerBytes.maxRecvBytes, recvBytes);
+        }
     }
-    return roundBytes;
+    return peerBytes;
 }
 } // namespace
 
 // CCU引擎通信量拦截策略：切分为rank无关的固定均分（见SetTilingCommonInfo），此处只校验不调整。
-// 逐轮校验本卡AlltoAllv的发送量与接收量，任一轮超过256MB即报错拦截（无自适应放宽），
-// 单轮发送量／接收量 = N1 × sizeof(y_dtype) × 该批专家的发送／接收token行数
+// 逐轮逐peer校验本卡与对端卡的发送量与接收量，任一轮任一peer超过256MB即报错拦截（无自适应放宽），
+// 单次(卡对卡)发送量／接收量 = N1 × sizeof(y_dtype) × 该批专家对该peer的发送／接收token行数；
+// 单卡全程收发总量上界（通信轮数 × epWorldSize × 256MB）由逐peer校验自然保证，不单独拦截
 ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CheckCcuCommSizeLimit()
 {
     if (!IsCcuCommEngine()) {
@@ -869,35 +872,36 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CheckCcuCommSizeLimit()
     const uint64_t ep = localParams_.ep;
     const uint64_t epWorldSize = localParams_.epWorldSize;
     const uint64_t yRowBytes = localParams_.N1 * mc2tiling::GetDataTypeSize(opName_, localParams_.gmmYDtype);
-    // 按专家聚合send／recv行数前缀和，供按批切片快速计算各轮通信量
-    std::vector<uint64_t> sendRowPrefix(ep + 1, 0);
-    std::vector<uint64_t> recvRowPrefix(ep + 1, 0);
-    for (uint64_t expertIdx = 0; expertIdx < ep; expertIdx++) {
-        uint64_t sendRows = 0;
-        uint64_t recvRows = 0;
-        for (uint64_t rankIdx = 0; rankIdx < epWorldSize; rankIdx++) {
-            sendRows += static_cast<uint64_t>(localTilingData_.taskTilingInfo.sendCnt[rankIdx * ep + expertIdx]);
-            recvRows += static_cast<uint64_t>(localTilingData_.taskTilingInfo.recvCnt[rankIdx * ep + expertIdx]);
+    // 逐peer（目标卡）维护按专家序号累加的行数前缀和，供按批切片计算每个peer的单次通信量
+    std::vector<std::vector<uint64_t>> sendRowPrefix(epWorldSize, std::vector<uint64_t>(ep + 1, 0));
+    std::vector<std::vector<uint64_t>> recvRowPrefix(epWorldSize, std::vector<uint64_t>(ep + 1, 0));
+    for (uint64_t peerIdx = 0; peerIdx < epWorldSize; peerIdx++) {
+        for (uint64_t expertIdx = 0; expertIdx < ep; expertIdx++) {
+            sendRowPrefix[peerIdx][expertIdx + 1] =
+                sendRowPrefix[peerIdx][expertIdx] +
+                static_cast<uint64_t>(localTilingData_.taskTilingInfo.sendCnt[peerIdx * ep + expertIdx]);
+            recvRowPrefix[peerIdx][expertIdx + 1] =
+                recvRowPrefix[peerIdx][expertIdx] +
+                static_cast<uint64_t>(localTilingData_.taskTilingInfo.recvCnt[peerIdx * ep + expertIdx]);
         }
-        sendRowPrefix[expertIdx + 1] = sendRowPrefix[expertIdx] + sendRows;
-        recvRowPrefix[expertIdx + 1] = recvRowPrefix[expertIdx] + recvRows;
     }
-    const RoundCommBytes maxRoundBytes = CalcMaxRoundCommBytes(ep, expertNum_, yRowBytes, sendRowPrefix, recvRowPrefix);
-    if (maxRoundBytes.maxSendBytes <= GMM_A2AV_CCU_SINGLE_COMM_BYTES_LIMIT &&
-        maxRoundBytes.maxRecvBytes <= GMM_A2AV_CCU_SINGLE_COMM_BYTES_LIMIT) {
-        return ge::GRAPH_SUCCESS;
+    // 单次(卡对卡)通信量校验：逐轮、逐peer取最大值，任一个peer超过256MB即拦截（覆盖不均分场景）
+    const PeerCommBytes maxPeerBytes = CalcMaxPeerCommBytes(ep, epWorldSize, static_cast<uint32_t>(expertNum_),
+                                                            yRowBytes, sendRowPrefix, recvRowPrefix);
+    if (maxPeerBytes.maxSendBytes > GMM_A2AV_CCU_SINGLE_COMM_BYTES_LIMIT ||
+        maxPeerBytes.maxRecvBytes > GMM_A2AV_CCU_SINGLE_COMM_BYTES_LIMIT) {
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+            opName_, "send_counts, recv_counts",
+            "maxPeerSendBytes=" + std::to_string(maxPeerBytes.maxSendBytes) +
+                ", maxPeerRecvBytes=" + std::to_string(maxPeerBytes.maxRecvBytes) + " (limit " +
+                std::to_string(GMM_A2AV_CCU_SINGLE_COMM_BYTES_LIMIT) +
+                " bytes = " + std::to_string(GMM_A2AV_CCU_SINGLE_COMM_BYTES_LIMIT / (1024UL * 1024UL)) +
+                "MB), N1=" + std::to_string(localParams_.N1),
+            "under the CCU engine the per-peer send or recv volume of a single round exceeds 256MB. "
+            "Reduce the token counts or N1, or use the ai_cpu comm mode.");
+        return ge::GRAPH_FAILED;
     }
-    // 固定均分切分下仍有单轮超限：报错拦截
-    OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-        opName_, "send_counts, recv_counts",
-        "maxRoundSendBytes=" + std::to_string(maxRoundBytes.maxSendBytes) +
-            ", maxRoundRecvBytes=" + std::to_string(maxRoundBytes.maxRecvBytes) +
-            " (limit 268435456 bytes = 256MB), N1=" + std::to_string(localParams_.N1),
-        "under the CCU engine the operator splits experts evenly into at most " +
-            std::to_string(GMM_A2AV_CCU_TARGET_COMM_ROUNDS) +
-            " rounds and the send or recv volume of a single round exceeds 256MB. Reduce the token counts or N1, "
-            "or use the ai_cpu comm mode.");
-    return ge::GRAPH_FAILED;
+    return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::SetGmmA2avWorkspaceInfo()
