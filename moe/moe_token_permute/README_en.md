@@ -28,7 +28,7 @@ English | [简体中文](./README.md)
     $$
 
     $$
-    permuteTokens[sortedIndicesFirst[i]]=tokens[i//topK]
+    permuteTokensOut[sortedIndicesOut[i]]=tokens[i//topK]
     $$
 
   - When paddedMode is `true`
@@ -101,19 +101,30 @@ English | [简体中文](./README.md)
 
 ## Constraints
 
-- indices requires that the number of elements be less than `16777215` and the values be greater than or equal to `0` and less than `16777215` (only the maximum or minimum value of int32 or int64 is supported as a single point; other values outside the range produce incorrect sorting results). When `aclnnMoeTokenPermute` is called on Ascend 950 and the data type of tokens is INT8, indices indicates the expert ID, and the value range is `[0, 10240)`.
+- indices requires that the number of elements be less than `16777215` and the values be greater than or equal to `0` and less than `16777215`. When `aclnnMoeTokenPermute` is called on Ascend 950 and the data type of tokens is INT8, indices indicates the expert ID, and the value range is `[0, 10240)`.
 - When `aclnnMoeTokenPermute` is called, tokens must be 2D, and indices must be 1D or 2D.
 - When `aclnnMoeTokenPermuteV2` is called, tokens must be 2D, and indices must be 1D or 2D.
 - paddedMode `true` is not supported.
 - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: topK must be less than or equal to 512.
 - <term>Ascend 950PR&950DT products</term>:
-  When this API is called, the framework internally calls the [aclnnMoeInitRoutingV2](../moe_init_routing_v2/docs/aclnnMoeInitRoutingV2_en.md) API instead. If a parameter error message is displayed, refer to the following parameter mapping:
-  - The token input is equivalent to the x input of the aclnnMoeInitRoutingV2 API.
-  - The indices input is equivalent to the expertIdx input of the aclnnMoeInitRoutingV2 API.
-  - The numOutTokens input is equivalent to the activeNum input of the aclnnMoeInitRoutingV2 API.
-  - The paddedMode input is equivalent to the dropPadMode input of the aclnnMoeInitRoutingV2 API.
-  - The permuteTokensOut output is equivalent to the expandedXOut output of the aclnnMoeInitRoutingV2 API.
-  - The sortedIndicesOut output is equivalent to the expandedRowIdxOut output of the aclnnMoeInitRoutingV2 API.
+  - **Non-INT8 path**: When this API is called, the framework internally calls the [aclnnMoeInitRoutingV2](../moe_init_routing_v2/docs/aclnnMoeInitRoutingV2_en.md) API instead. If a parameter error message is displayed, refer to the following parameter mapping:
+    - The tokens input is equivalent to the x input of the aclnnMoeInitRoutingV2 API.
+    - The indices input is equivalent to the expertIdx input of the aclnnMoeInitRoutingV2 API.
+    - numOutTokens is converted into the effective row count as defined in the API document and then passed as the activeNum input of the aclnnMoeInitRoutingV2 API. When the converted row count is 0, aclnnMoeInitRoutingV2 is called with all rows and permuteTokensOut is not written back.
+    - The paddedMode input is equivalent to the dropPadMode input of the aclnnMoeInitRoutingV2 API.
+    - The permuteTokensOut output is equivalent to the expandedXOut output of the aclnnMoeInitRoutingV2 API.
+    - The sortedIndicesOut output is equivalent to the expandedRowIdxOut output of the aclnnMoeInitRoutingV2 API.
+  - **INT8 path**: When the data type of tokens is INT8, the framework internally calls the [aclnnMoeInitRoutingV3](../moe_init_routing_v3/docs/aclnnMoeInitRoutingV3_en.md) API instead (non-quantized mode). The parameter mapping is as follows:
+    - The tokens input is equivalent to the x input of the aclnnMoeInitRoutingV3 API.
+    - The indices input is equivalent to the expertIdx input of the aclnnMoeInitRoutingV3 API (internally cast to INT32).
+    - The activeNum input of the aclnnMoeInitRoutingV3 API is the number of elements in indices; numOutTokens is not passed to aclnnMoeInitRoutingV3.
+    - The permuteTokensOut output is taken from the expandedXOut output of the aclnnMoeInitRoutingV3 API and sliced to the row count converted from numOutTokens before being written back.
+    - The sortedIndicesOut output is taken from the expandedRowIdxOut output of the aclnnMoeInitRoutingV3 API (full length: number of rows of tokens * topK).
+    - The expandedScale and expertTokensCount produced internally by aclnnMoeInitRoutingV3 are intermediate results and are not exposed to the caller.
+  - **V2 quantization path**: When the [aclnnMoeTokenPermuteV2](docs/aclnnMoeTokenPermuteV2_en.md) API is called, the framework also internally calls the aclnnMoeInitRoutingV3 API. The parameter mapping is as follows:
+    - The quantMode input is equivalent to the quantMode input of the aclnnMoeInitRoutingV3 API.
+    - The permuteTokensOut and sortedIndicesOut outputs are taken from the expandedX and expandedRowIdx outputs of the aclnnMoeInitRoutingV3 API and sliced to the user-declared shapes before being written back.
+    - The expandedScaleOut output is taken from the expandedScale output of the aclnnMoeInitRoutingV3 API, and its shape is determined by quantMode: [M, AlignUp(CeilDiv(H, 32), 2)] when quantMode is 2 or 3 (MXFP8), and [M, CeilDiv(H, 64), 2] when quantMode is 9 (MXFP4), where M is the number of rows of permuteTokensOut and H is the hidden size. In non-quantized mode (quantMode is -1), expandedScaleOut is not written back; pass an empty Tensor with shape [0].
 
 ## Invocation
 

@@ -26,7 +26,7 @@
     $$
 
     $$
-    permuteTokens[sortedIndicesFirst[i]]=tokens[i//topK]
+    permuteTokensOut[sortedIndicesOut[i]]=tokens[i//topK]
     $$
 
   - paddedMode为`true`时
@@ -99,19 +99,30 @@
 
 ## 约束说明
 
-- indices要求元素个数小于`16777215`，值大于等于`0`小于`16777215`(单点支持int32或int64的最大或最小值，其余值不在范围内排序结果不正确)。在Ascend 950上调用`aclnnMoeTokenPermute`且tokens数据类型为INT8时，indices表示expert ID，取值范围为`[0, 10240)`。
+- indices要求元素个数小于`16777215`，值大于等于`0`且小于`16777215`。在Ascend 950上调用`aclnnMoeTokenPermute`且tokens数据类型为INT8时，indices表示expert ID，取值范围为`[0, 10240)`。
 - 调用`aclnnMoeTokenPermute`时，tokens必须为2D，indices必须为1D或2D。
 - 调用`aclnnMoeTokenPermuteV2`时，tokens必须为2D，indices必须为1D或2D。
 - 不支持paddedMode为`true`。
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：topK小于等于512。
 - <term>Ascend 950PR&950DT系列产品</term>：
-  在调用本接口时，框架内部会转调用[aclnnMoeInitRoutingV2](../moe_init_routing_v2/docs/aclnnMoeInitRoutingV2.md)接口，如果出现参数错误提示，请参考以下参数映射关系：
-  - token输入等同于aclnnMoeInitRoutingV2接口的x输入。
-  - indices输入等同于aclnnMoeInitRoutingV2接口的expertIdx输入。
-  - numOutTokens输入等同于aclnnMoeInitRoutingV2接口的activeNum输入。
-  - paddedMode输入等同于aclnnMoeInitRoutingV2接口的dropPadMode输入。
-  - permuteTokensOut输出等同于aclnnMoeInitRoutingV2接口的expandedXOut输出。
-  - sortedIndicesOut输出等同于aclnnMoeInitRoutingV2接口的expandedRowIdxOut输出。
+  - **非INT8路径**：在调用本接口时，框架内部会转调用[aclnnMoeInitRoutingV2](../moe_init_routing_v2/docs/aclnnMoeInitRoutingV2.md)接口，如果出现参数错误提示，请参考以下参数映射关系：
+    - tokens输入等同于aclnnMoeInitRoutingV2接口的x输入。
+    - indices输入等同于aclnnMoeInitRoutingV2接口的expertIdx输入。
+    - numOutTokens按文档语义折算为有效行数后，作为aclnnMoeInitRoutingV2接口的activeNum输入；折算后行数为0时按全部行数调用，且不回写permuteTokensOut。
+    - paddedMode输入等同于aclnnMoeInitRoutingV2接口的dropPadMode输入。
+    - permuteTokensOut输出等同于aclnnMoeInitRoutingV2接口的expandedXOut输出。
+    - sortedIndicesOut输出等同于aclnnMoeInitRoutingV2接口的expandedRowIdxOut输出。
+  - **INT8路径**：当tokens数据类型为INT8时，框架内部会转调用[aclnnMoeInitRoutingV3](../moe_init_routing_v3/docs/aclnnMoeInitRoutingV3.md)接口（非量化模式），参数映射关系：
+    - tokens输入等同于aclnnMoeInitRoutingV3接口的x输入。
+    - indices输入等同于aclnnMoeInitRoutingV3接口的expertIdx输入（内部会转换为INT32）。
+    - aclnnMoeInitRoutingV3接口的activeNum输入为indices的元素个数，numOutTokens不直接传递给aclnnMoeInitRoutingV3。
+    - permuteTokensOut输出取自aclnnMoeInitRoutingV3接口的expandedXOut输出，按numOutTokens折算出的行数切片后回写。
+    - sortedIndicesOut输出取自aclnnMoeInitRoutingV3接口的expandedRowIdxOut输出（完整长度为tokens的行数 * topK）。
+    - aclnnMoeInitRoutingV3内部产生的expandedScale和expertTokensCount为中间结果，不暴露给调用方。
+  - **V2量化路径**：调用[aclnnMoeTokenPermuteV2](docs/aclnnMoeTokenPermuteV2.md)接口时，框架内部同样转调用aclnnMoeInitRoutingV3接口，参数映射关系：
+    - quantMode输入等同于aclnnMoeInitRoutingV3接口的quantMode输入。
+    - permuteTokensOut、sortedIndicesOut分别取自aclnnMoeInitRoutingV3接口的expandedX、expandedRowIdx输出，按用户声明的shape切片后回写。
+    - expandedScaleOut输出取自aclnnMoeInitRoutingV3接口的expandedScale输出，shape由quantMode决定：quantMode为2或3（MXFP8）时为[M, AlignUp(CeilDiv(H, 32), 2)]，quantMode为9（MXFP4）时为[M, CeilDiv(H, 64), 2]，其中M为permuteTokensOut的行数，H为隐藏维大小。非量化模式（quantMode为-1）下不回写expandedScaleOut，传入shape为[0]的空Tensor即可。
 
 ## 调用说明
 

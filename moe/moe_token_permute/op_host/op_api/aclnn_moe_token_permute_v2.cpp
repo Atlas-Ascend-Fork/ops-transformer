@@ -44,6 +44,12 @@ static constexpr int64_t QUANT_MODE_NONE = -1;
 static constexpr int64_t QUANT_MODE_MXFP8_E5M2 = 2;
 static constexpr int64_t QUANT_MODE_MXFP8_E4M3FN = 3;
 static constexpr int64_t QUANT_MODE_MXFP4_E2M1 = 9;
+static constexpr int64_t MXFP8_SCALE_BLOCK = 32;
+static constexpr int64_t MXFP4_SCALE_BLOCK = 64;
+static constexpr int64_t MXFP8_SCALE_RANK = 2;
+static constexpr int64_t MXFP4_SCALE_RANK = 3;
+static constexpr int64_t MXFP_SCALE_ALIGN = 2;
+static constexpr int64_t MXFP4_SCALE_PACK_NUM = 2;
 static constexpr int64_t EXPERT_NUM = 10240;
 static constexpr int64_t EXPERT_TOKENS_NUM_TYPE_COUNT = 1;
 static constexpr int64_t ROW_IDX_TYPE_GATHER = 0;
@@ -174,6 +180,46 @@ static inline bool CheckDtypeValidV2Regbase(const aclTensor* tokens, const aclTe
     OP_CHECK_DTYPE_NOT_MATCH(expandedScaleOut, DataType::DT_FLOAT8_E8M0, return false);
     return true;
 }
+
+// 量化模式下 expandedScaleOut 的 shape 须符合文档约定，M 为 permuteTokensOut 首维，H 为 tokens 的隐藏维：
+// quantMode 2/3（MXFP8）为 [M, AlignUp(CeilDiv(H, 32), 2)]，quantMode 9（MXFP4）为 [M, CeilDiv(H, 64), 2]。
+// 内部按用户 shape 分配中间结果并回写，错误的 shape 会被静默接受并在回写时截断
+static bool CheckExpandedScaleShapeValid(int64_t quantMode, const aclTensor* tokens, const aclTensor* permuteTokensOut,
+                                         const aclTensor* expandedScaleOut)
+{
+    const int64_t hiddenSize = tokens->GetViewShape().GetDim(1);
+    const int64_t outputRows = permuteTokensOut->GetViewShape().GetDim(0);
+    const bool isMxfp8 = quantMode == QUANT_MODE_MXFP8_E5M2 || quantMode == QUANT_MODE_MXFP8_E4M3FN;
+    const int64_t expectedRank = isMxfp8 ? MXFP8_SCALE_RANK : MXFP4_SCALE_RANK;
+    const int64_t mxfp8ScaleBlocks = (hiddenSize + MXFP8_SCALE_BLOCK - 1) / MXFP8_SCALE_BLOCK;
+    const int64_t expectedDim1 = isMxfp8 ?
+                                     ((mxfp8ScaleBlocks + MXFP_SCALE_ALIGN - 1) / MXFP_SCALE_ALIGN) * MXFP_SCALE_ALIGN :
+                                     (hiddenSize + MXFP4_SCALE_BLOCK - 1) / MXFP4_SCALE_BLOCK;
+    const auto& scaleShape = expandedScaleOut->GetViewShape();
+    constexpr const char* opName = "MoeTokenPermute";
+    constexpr const char* paramName = "expandedScaleOut";
+    OP_CHECK(scaleShape.GetDimNum() == static_cast<size_t>(expectedRank),
+             OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(opName, paramName, std::to_string(scaleShape.GetDimNum()),
+                                                      "The rank should be " + std::to_string(expectedRank) + "."),
+             return false);
+    OP_CHECK(scaleShape.GetDim(0) == outputRows,
+             OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(opName, paramName, std::to_string(scaleShape.GetDim(0)),
+                                                      "The dim 0 should be " + std::to_string(outputRows) + "."),
+             return false);
+    OP_CHECK(scaleShape.GetDim(1) == expectedDim1,
+             OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(opName, paramName, std::to_string(scaleShape.GetDim(1)),
+                                                      "The dim 1 should be " + std::to_string(expectedDim1) + "."),
+             return false);
+    if (!isMxfp8) {
+        OP_CHECK(scaleShape.GetDim(2) == MXFP4_SCALE_PACK_NUM,
+                 OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                     opName, paramName, std::to_string(scaleShape.GetDim(2)),
+                     "The dim 2 should be " + std::to_string(MXFP4_SCALE_PACK_NUM) + "."),
+                 return false);
+    }
+    return true;
+}
+
 static aclnnStatus CheckParamsV2Regbase(const aclTensor* tokens, const aclTensor* indices, int64_t quantMode,
                                         const aclTensor* permuteTokensOut, const aclTensor* sortedIndicesOut,
                                         const aclTensor* expandedScaleOut)
@@ -183,6 +229,10 @@ static aclnnStatus CheckParamsV2Regbase(const aclTensor* tokens, const aclTensor
     CHECK_RET(
         CheckDtypeValidV2Regbase(tokens, indices, quantMode, permuteTokensOut, sortedIndicesOut, expandedScaleOut),
         ACLNN_ERR_PARAM_INVALID);
+    if (quantMode != QUANT_MODE_NONE) {
+        CHECK_RET(CheckExpandedScaleShapeValid(quantMode, tokens, permuteTokensOut, expandedScaleOut),
+                  ACLNN_ERR_PARAM_INVALID);
+    }
     return ACLNN_SUCCESS;
 }
 

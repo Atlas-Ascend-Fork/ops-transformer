@@ -269,14 +269,18 @@ static aclnnStatus BuildMoeInitRoutingV3Executor(const aclTensor* tokens, const 
     auto expandedRowIdxOut = std::get<1>(result);
     CHECK_RET(expandedXOut != nullptr && expandedRowIdxOut != nullptr, ACLNN_ERR_INNER_NULLPTR);
 
-    FVector<int64_t> expandedXOffsets(permuteTokensOut->GetViewShape().GetDimNum(), 0);
-    auto expandedXSize = ToShapeVector(permuteTokensOut->GetViewShape());
-    auto expandedXSlice =
-        l0op::Slice(expandedXOut, uniqueExecutor->AllocIntArray(expandedXOffsets.data(), expandedXOffsets.size()),
-                    uniqueExecutor->AllocIntArray(expandedXSize.data(), expandedXSize.size()), uniqueExecutor.get());
-    CHECK_RET(expandedXSlice != nullptr, ACLNN_ERR_INNER_NULLPTR);
-    CHECK_RET(l0op::ViewCopy(expandedXSlice, permuteTokensOut, uniqueExecutor.get()) != nullptr,
-              ACLNN_ERR_INNER_NULLPTR);
+    // 折算后行数为0时输出为空Tensor，跳过 expandedX 的切片与回写，避免依赖 Slice 对0大小的支持；
+    // sortedIndicesOut 仍回写完整结果，与 A2/A3 行为一致
+    if (permuteTokensOut->GetViewShape().GetShapeSize() != 0) {
+        FVector<int64_t> expandedXOffsets(permuteTokensOut->GetViewShape().GetDimNum(), 0);
+        auto expandedXSize = ToShapeVector(permuteTokensOut->GetViewShape());
+        auto expandedXSlice = l0op::Slice(
+            expandedXOut, uniqueExecutor->AllocIntArray(expandedXOffsets.data(), expandedXOffsets.size()),
+            uniqueExecutor->AllocIntArray(expandedXSize.data(), expandedXSize.size()), uniqueExecutor.get());
+        CHECK_RET(expandedXSlice != nullptr, ACLNN_ERR_INNER_NULLPTR);
+        CHECK_RET(l0op::ViewCopy(expandedXSlice, permuteTokensOut, uniqueExecutor.get()) != nullptr,
+                  ACLNN_ERR_INNER_NULLPTR);
+    }
 
     FVector<int64_t> expandedRowIdxOffsets(sortedIndicesOut->GetViewShape().GetDimNum(), 0);
     auto expandedRowIdxSize = ToShapeVector(sortedIndicesOut->GetViewShape());
@@ -321,15 +325,24 @@ static aclnnStatus BuildMoeInitRoutingV2Executor(const aclTensor* tokens, const 
     }
 
     // 构造2D输出描述符，MoeInitRoutingV2内部按该描述符的shape/dtype分配实际输出
+    // numOutTokens<=0 时按文档语义折算为有效行数（max(totalLength+numOutTokens, 0)），V2 的 active_num
+    // 要求非负，直接下发原始负值会被 ValidateAttrsParams 拒绝
+    const int64_t permutedTokenNum = MoeTokenPermuteCheck::CalcPermutedTokenNum(indicesContiguous, numOutTokens);
+    // 折算后行数为0时，V2 会把 active_num=0 解释为保留全部行，与[0, cols]的输出描述符冲突而报错。
+    // 此时按全部行调用 V2（与 numOutTokens=0 的调用方式一致），并跳过 permuteTokensOut 的回写，
+    // 使 950 与 A2/A3 行为一致：输出 0 行 permuteTokensOut，sortedIndicesOut 仍为完整结果
+    const bool isEmptyOutput = permutedTokenNum == 0;
+    const int64_t activeNum =
+        isEmptyOutput ? MoeTokenPermuteCheck::CalcIndicesTotalLength(indicesContiguous) : permutedTokenNum;
     op::Shape permuteTokens2DShape;
-    permuteTokens2DShape.AppendDim(MoeTokenPermuteCheck::CalcPermutedTokenNum(indicesContiguous, numOutTokens));
+    permuteTokens2DShape.AppendDim(activeNum);
     permuteTokens2DShape.AppendDim(MoeTokenPermuteCheck::CalcTrailingDimsProduct(tokensContiguous));
     auto permuteTokens2D =
         uniqueExecutor->AllocTensor(permuteTokens2DShape, permuteTokensOut->GetDataType(), Format::FORMAT_ND);
     CHECK_RET(permuteTokens2D != nullptr, ACLNN_ERR_INNER_NULLPTR);
 
-    // 调用l0接口进行计算
-    auto result = l0op::MoeInitRoutingV2(tokens2D, indicesContiguous, numOutTokens, 0, 0, 0, 0, false, permuteTokens2D,
+    // 调用l0接口进行计算，active_num 使用折算后的非负值
+    auto result = l0op::MoeInitRoutingV2(tokens2D, indicesContiguous, activeNum, 0, 0, 0, 0, false, permuteTokens2D,
                                          sortedIndicesOut, nullptr, nullptr, uniqueExecutor.get());
 
     auto expandedXOut = std::get<0>(result);
@@ -338,10 +351,12 @@ static aclnnStatus BuildMoeInitRoutingV2Executor(const aclTensor* tokens, const 
 
     // 将2D计算结果恢复为用户输出的shape，copyout结果，如果出参是非连续Tensor，
     // 需要把计算完的连续Tensor转非连续
-    auto expandedXOutRestored = uniqueExecutor->CreateView(expandedXOut, permuteTokensOut->GetViewShape(), 0);
-    CHECK_RET(expandedXOutRestored != nullptr, ACLNN_ERR_INNER_NULLPTR);
-    CHECK_RET(l0op::ViewCopy(expandedXOutRestored, permuteTokensOut, uniqueExecutor.get()) != nullptr,
-              ACLNN_ERR_INNER_NULLPTR);
+    if (!isEmptyOutput) {
+        auto expandedXOutRestored = uniqueExecutor->CreateView(expandedXOut, permuteTokensOut->GetViewShape(), 0);
+        CHECK_RET(expandedXOutRestored != nullptr, ACLNN_ERR_INNER_NULLPTR);
+        CHECK_RET(l0op::ViewCopy(expandedXOutRestored, permuteTokensOut, uniqueExecutor.get()) != nullptr,
+                  ACLNN_ERR_INNER_NULLPTR);
+    }
     CHECK_RET(l0op::ViewCopy(expandedRowIdxOut, sortedIndicesOut, uniqueExecutor.get()) != nullptr,
               ACLNN_ERR_INNER_NULLPTR);
 
@@ -382,6 +397,11 @@ aclnnStatus aclnnMoeTokenPermuteGetWorkspaceSize(const aclTensor* tokens, const 
     if (useMoeInitRoutingV3) {
         CHECK_RET(MoeTokenPermuteCheck::CheckDtypeValidInt8Regbase(tokens, indices, permuteTokensOut, sortedIndicesOut),
                   ACLNN_ERR_PARAM_INVALID);
+        // INT8 路径同样需要 shape 校验：V3 分支此前跳过 CheckShapeValid，
+        // 用户输出 shape 错误会被静默接受并按用户 shape 切片
+        CHECK_RET(
+            MoeTokenPermuteCheck::CheckShapeValid(tokens, indices, numOutTokens, permuteTokensOut, sortedIndicesOut),
+            ACLNN_ERR_PARAM_INVALID);
         return BuildMoeInitRoutingV3Executor(tokens, indices, permuteTokensOut, sortedIndicesOut, workspaceSize,
                                              executor);
     }

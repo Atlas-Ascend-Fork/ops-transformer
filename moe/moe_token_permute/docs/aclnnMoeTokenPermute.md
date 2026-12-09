@@ -148,7 +148,7 @@ aclnnStatus aclnnMoeTokenPermute(
       <td>FLOAT16、BFLOAT16、FLOAT32、INT8</td>
       <td>ND</td>
       <td>≥2</td>
-      <td>×</td>
+      <td>不同设备型号支持情况不同，参见<a href="#约束说明">约束说明</a>。</td>
     </tr>
     <tr>
       <td>sortedIndicesOut</td>
@@ -158,7 +158,7 @@ aclnnStatus aclnnMoeTokenPermute(
       <td>INT32</td>
       <td>ND</td>
       <td>1</td>
-      <td>×</td>
+      <td>不同设备型号支持情况不同，参见<a href="#约束说明">约束说明</a>。</td>
     </tr>
     <tr>
       <td>workspaceSize</td>
@@ -273,6 +273,9 @@ aclnnStatus aclnnMoeTokenPermute(
 ## 约束说明
 
 - 调用本接口时，`indices`必须为1D或2D；不满足时接口直接返回参数错误。
+<!-- npu="950" id11 -->
+- <term>Ascend 950PR&950DT系列产品</term>：`tokens`的shape维度小于2、`indices`的shape不为1D或2D或首维与`tokens`不匹配、`paddedMode`为true时，接口返回ACLNN_ERR_PARAM_INVALID（161002）。
+<!-- end id11 -->
 - 确定性计算：
   - aclnnMoeTokenPermute默认确定性实现。
 <!-- npu="950" id7 -->
@@ -281,6 +284,13 @@ aclnnStatus aclnnMoeTokenPermute(
 <!-- npu="950" id8 -->
 - <term>Ascend 950PR&950DT系列产品</term>：当`tokens`数据类型为INT8时，`indices`表示expert ID，取值范围为`[0, 10240)`，最大值为`10239`，不支持`10240`。
 <!-- end id8 -->
+- 非连续Tensor的支持度根据不同设备型号有不同的限制：
+<!-- npu="A3,910b" id9 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：输入支持非连续Tensor，输出permuteTokensOut和sortedIndicesOut不支持非连续Tensor。
+<!-- end id9 -->
+<!-- npu="950" id10 -->
+- <term>Ascend 950PR&950DT系列产品</term>：输入和输出均支持非连续Tensor。
+<!-- end id10 -->
 
 ## 调用示例
 

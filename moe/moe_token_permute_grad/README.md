@@ -80,6 +80,7 @@
 
 ## 约束说明
 
+- permutedOutputGrad和out的数据类型需相同。
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：numTopk <= 512。
 - <term>Ascend 950PR&950DT系列产品</term>：
   在调用本接口时，框架内部会转调用[aclnnMoeInitRoutingV2Grad](../moe_init_routing_v2_grad/docs/aclnnMoeInitRoutingV2Grad.md)接口，如果出现参数错误提示，请参考以下参数映射关系：

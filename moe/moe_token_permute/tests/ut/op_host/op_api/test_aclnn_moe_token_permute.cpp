@@ -467,8 +467,78 @@ TEST_F(l2_moe_token_permute_regbase_test, Ascend950_moe_token_permute_int8_int64
     auto tokens = TensorDesc({6, 5}, ACL_INT8, ACL_FORMAT_ND).ValueRange(-10, 10);
     auto indices = TensorDesc({6}, ACL_INT64, ACL_FORMAT_ND).ValueRange(0, 8);
     auto permuteTokensOut = TensorDesc({4, 5}, ACL_INT8, ACL_FORMAT_ND);
+    auto sortedIndicesOut = TensorDesc({6}, ACL_INT32, ACL_FORMAT_ND);
+    int64_t numOutTokens = 4;
+    bool paddedMode = false;
+
+    auto ut = OP_API_UT(aclnnMoeTokenPermute, INPUT(tokens, indices, numOutTokens, paddedMode),
+                        OUTPUT(permuteTokensOut, sortedIndicesOut));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_SUCCESS);
+}
+
+TEST_F(l2_moe_token_permute_regbase_test, Ascend950_moe_token_permute_int8_int64_1d_sliced_sorted_indices_invalid)
+{
+    auto tokens = TensorDesc({6, 5}, ACL_INT8, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto indices = TensorDesc({6}, ACL_INT64, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto permuteTokensOut = TensorDesc({4, 5}, ACL_INT8, ACL_FORMAT_ND);
     auto sortedIndicesOut = TensorDesc({4}, ACL_INT32, ACL_FORMAT_ND);
     int64_t numOutTokens = 4;
+    bool paddedMode = false;
+
+    auto ut = OP_API_UT(aclnnMoeTokenPermute, INPUT(tokens, indices, numOutTokens, paddedMode),
+                        OUTPUT(permuteTokensOut, sortedIndicesOut));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}
+
+// numOutTokens 折算后行数为0：输出0行 permuteTokensOut，sortedIndicesOut 仍为完整结果
+TEST_F(l2_moe_token_permute_regbase_test, Ascend950_moe_token_permute_empty_output_num_out_tokens_equal_negative_total)
+{
+    auto tokens = TensorDesc({3, 32}, ACL_FLOAT16, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto indices = TensorDesc({3, 2}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto permuteTokensOut = TensorDesc({0, 32}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto sortedIndicesOut = TensorDesc({6}, ACL_INT32, ACL_FORMAT_ND);
+    int64_t numOutTokens = -6;
+    bool paddedMode = false;
+
+    auto ut = OP_API_UT(aclnnMoeTokenPermute, INPUT(tokens, indices, numOutTokens, paddedMode),
+                        OUTPUT(permuteTokensOut, sortedIndicesOut));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_SUCCESS);
+}
+
+TEST_F(l2_moe_token_permute_regbase_test,
+       Ascend950_moe_token_permute_empty_output_num_out_tokens_less_than_negative_total)
+{
+    auto tokens = TensorDesc({3, 32}, ACL_FLOAT16, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto indices = TensorDesc({3, 2}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto permuteTokensOut = TensorDesc({0, 32}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto sortedIndicesOut = TensorDesc({6}, ACL_INT32, ACL_FORMAT_ND);
+    int64_t numOutTokens = -7;
+    bool paddedMode = false;
+
+    auto ut = OP_API_UT(aclnnMoeTokenPermute, INPUT(tokens, indices, numOutTokens, paddedMode),
+                        OUTPUT(permuteTokensOut, sortedIndicesOut));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_SUCCESS);
+}
+
+TEST_F(l2_moe_token_permute_regbase_test, Ascend950_moe_token_permute_int8_empty_output_negative_num_out_tokens)
+{
+    auto tokens = TensorDesc({3, 32}, ACL_INT8, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto indices = TensorDesc({3, 2}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto permuteTokensOut = TensorDesc({0, 32}, ACL_INT8, ACL_FORMAT_ND);
+    auto sortedIndicesOut = TensorDesc({6}, ACL_INT32, ACL_FORMAT_ND);
+    int64_t numOutTokens = -6;
     bool paddedMode = false;
 
     auto ut = OP_API_UT(aclnnMoeTokenPermute, INPUT(tokens, indices, numOutTokens, paddedMode),
@@ -652,6 +722,38 @@ TEST_F(l2_moe_token_permute_regbase_test, Ascend950_moe_token_permute_v2_mxfp4_e
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
     EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_SUCCESS);
+}
+
+TEST_F(l2_moe_token_permute_regbase_test, Ascend950_moe_token_permute_v2_mxfp8_scale_dim_invalid)
+{
+    auto tokens = TensorDesc({2, 64}, ACL_FLOAT16, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto indices = TensorDesc({2, 3}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto permuteTokensOut = TensorDesc({6, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto sortedIndicesOut = TensorDesc({6}, ACL_INT32, ACL_FORMAT_ND);
+    // MXFP8 的 scale shape 应为 [M, AlignUp(CeilDiv(H, 32), 2)]，与 permuteTokensOut 尾维相同属于非法 shape
+    auto expandedScaleOut = TensorDesc({6, 64}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND);
+
+    auto ut = OP_API_UT(aclnnMoeTokenPermuteV2, INPUT(tokens, indices, 6, false, 2),
+                        OUTPUT(permuteTokensOut, sortedIndicesOut, expandedScaleOut));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(l2_moe_token_permute_regbase_test, Ascend950_moe_token_permute_v2_mxfp4_scale_rank_invalid)
+{
+    auto tokens = TensorDesc({2, 64}, ACL_FLOAT16, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto indices = TensorDesc({2, 3}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto permuteTokensOut = TensorDesc({6, 64}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
+    auto sortedIndicesOut = TensorDesc({6}, ACL_INT32, ACL_FORMAT_ND);
+    // MXFP4 的 scale shape 应为 [M, CeilDiv(H, 64), 2]，缺少最后一维属于非法 shape
+    auto expandedScaleOut = TensorDesc({6, 1}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND);
+
+    auto ut = OP_API_UT(aclnnMoeTokenPermuteV2, INPUT(tokens, indices, 6, false, 9),
+                        OUTPUT(permuteTokensOut, sortedIndicesOut, expandedScaleOut));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
 }
 
 TEST_F(l2_moe_token_permute_regbase_test, Ascend950_moe_token_permute_v2_mxfp4_cols_invalid)
