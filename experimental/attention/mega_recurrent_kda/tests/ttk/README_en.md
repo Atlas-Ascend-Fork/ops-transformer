@@ -4,17 +4,17 @@ The canonical CSVs use `mega_recurrent_kda` as `api_name`. Before running TTK, e
 
 [简体中文](README.md)
 
-TTK uses the CSV catalogues for each architecture. The default [arch35](arch35/) catalogue contains 1,241 distinct Mega cases.
+TTK uses the CSV catalogues for each architecture. The default [arch35](arch35/) catalogue contains 1,238 distinct Mega cases.
 
 | Suite | Cases |
 |---|---:|
-| Interception | 126 |
+| Interception | 123 |
 | Redline | 7 |
 | Generalization | 960 |
 | STC | 46 |
 | Performance shapes | 102 |
 
-The cases cover BSH and TH, S4/S8 and variable-length routing, paged storage and strides, stream quotas, invalid-input atomicity and graph capture. Performance shapes use BSH and 32 AIC for TP4, TP8 and TP16 and model batches 1 through 16 and 32.
+The cases cover BSH and TH, S4/S8 and variable-length routing, paged storage and strides, stream quotas, invalid-input atomicity and graph capture. Performance shapes use BSH and 32 AIC for TP4, TP8 and TP16 and model batches 1 through 16 and 32. arch35 uses its fixed-length schedules for their existing core counts and the general path elsewhere.
 
 Each row uses standard TTK tensor declarations for view shape, dtype, input range, backing
 storage shape and view stride. Tensor slots follow the signature of `kda_ttk_ops.verify_csv`.
@@ -29,13 +29,13 @@ The `tensor_formats` column declares ND or FRACTAL_NZ. TTK casts the declared we
 
 ### arch92 catalogue
 
-Set `KDA_ARCH=arch92` to select the [arch92](arch92/) Mega-only cases. The catalogue includes 7 redline, 126 interception, 65 STC, 1,163 generalization and 102 performance shapes. arch92 uses one AIV per AIC, supports 8/16/24/32/64 AIC and routes S4 and S8 through the general path.
+Set `KDA_ARCH=arch92` to select the [arch92](arch92/) Mega-only cases. The catalogue includes 7 redline, 123 interception, 65 STC, 1,163 generalization and 102 performance shapes. arch92 uses one AIV per AIC, uses the current stream quota to choose the launch size, and routes S4 and S8 through the general path.
 
 Build and install the custom operator package first, then build and install the Torch extension wheel.
 Set `MKDA_TORCH_PACKAGE` to the installed package (for example `cann_ops_transformer_custom` for vendor custom), source the custom package's `bin/set_env.bash`, and require `CANNBOTDSL_NATIVE_BINARY_MODE=require`.
 The test adapter uses the installed Torch dispatcher without a checkout-source fallback.
 
-TTK selects the implementation using `KDA_ARCH` and defaults to `arch35`. Validate the selected catalogue and plugin with:
+TTK selects the implementation using `KDA_ARCH` and defaults to `arch35`. In the CSV, `cores=0` uses the current stream's maximum available quota. TTK reports a resource error when an explicit quota exceeds that limit. Validate the selected catalogue and plugin with:
 
 ```bash
 export PYTHONPATH="$PWD/experimental/attention/mega_recurrent_kda/tests:${PYTHONPATH:-}"

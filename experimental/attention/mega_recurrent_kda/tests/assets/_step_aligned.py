@@ -19,6 +19,10 @@ import math
 import torch
 
 
+# Core counts for the arch35 fixed-length schedules used by the reference.
+_ARCH35_FIXED_LENGTH_CORES = (8, 16, 24, 28, 32)
+
+
 def schedule(c, architecture="arch35"):
     if architecture == "arch92":
         # The arch92 public entry always uses SequenceProjectionStage.
@@ -34,8 +38,10 @@ def schedule(c, architecture="arch35"):
         raise ValueError(f"Unsupported reference architecture: {architecture}")
     total = sum(c["lengths"])
     tp = 96 // c["N"]
+    cores = c.get("cores", 0)
     optimized = (
-        c["B"] % tp == 0
+        (cores == 0 or cores in _ARCH35_FIXED_LENGTH_CORES)
+        and c["B"] % tp == 0
         and 1 <= c["B"] // tp <= 32
         and len(set(c["lengths"])) == 1
         and c["lengths"][0] in (4, 8)
@@ -354,11 +360,13 @@ def run_aligned(
     *,
     device_kind,
     architecture="arch35",
+    reference_cores=0,
 ):
     """Compute independent five-output references; never accept DUT captures."""
     a = locals().copy()
     a.pop("device_kind")
     a.pop("architecture")
+    a.pop("reference_cores")
     # TTK Promote can widen floating inputs; recover their declared ABI dtypes.
     bf16 = (
         "hidden_states",
@@ -392,6 +400,7 @@ def run_aligned(
         B=len(lengths),
         N=beta_projection_weight.shape[0],
         lengths=lengths,
+        cores=reference_cores,
         scale=scale,
         lower_bound=lower_bound,
         rms_norm_eps=rms_norm_eps,

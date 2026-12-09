@@ -58,6 +58,8 @@ def run(
     lower_bound=-5.0,
     rms_norm_eps=1e-5,
     cu_seqlens=None,
+    *,
+    reference_cores=0,
 ):
     """Return five NPU outputs, preserving caller inputs and unselected PA rows."""
     if os.environ.get("KDA_ARCH", "arch35") in ("arch35", "arch92"):

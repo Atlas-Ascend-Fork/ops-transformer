@@ -8,13 +8,13 @@ TTK 使用各架构的 CSV 清单。下表列出默认 [arch35](arch35/) 的五�
 
 | 清单 | 条数 |
 |---|---:|
-| ttk_cases_interception.csv | 126 |
+| ttk_cases_interception.csv | 123 |
 | ttk_cases_redline.csv | 7 |
 | ttk_cases_generalization.csv | 960 |
 | ttk_cases_stc.csv | 46 |
 | ttk_cases_performance.csv | 102 |
 
-设计配置保留 S ≤ 8 且排除 28 AIC。拦截仍覆盖非法 AIC 配额。
+设计配置保留 S ≤ 8。arch35 的固定长度专用调度保留其现有核数配置，其他配额使用通用路径。
 泛化清单沿用原「其他」清单的范围。性能清单固定 BSH、32 AIC，覆盖 S4/S8、TP4/8/16、
 模型 batch 1～16 和 32，算子实际 B 为 TP × 模型 batch。
 性能采集需单独配置 profiling，清单校验与精度执行均不代表性能结果。
@@ -46,7 +46,7 @@ REJECT_ATOMIC 要求异常匹配且状态和记录保持不变。执行结果以
 
 ### arch92 清单
 
-`KDA_ARCH=arch92` 选择 [arch92](arch92/) 的 Mega-only 清单。共有 7 条红线、126 条拦截、65 条 STC、1,163 条泛化和 102 条性能形状。arch92 使用 AIC:AIV 1:1，支持 8、16、24、32、64 AIC，等长 S4/S8 也走通用路径。
+`KDA_ARCH=arch92` 选择 [arch92](arch92/) 的 Mega-only 清单。共有 7 条红线、123 条拦截、65 条 STC、1,163 条泛化和 102 条性能形状。arch92 使用 AIC:AIV 1:1，根据当前流的 AIC/AIV 配额计算启动核数，等长 S4/S8 也走通用路径。
 
 ## 执行
 
@@ -54,7 +54,7 @@ REJECT_ATOMIC 要求异常匹配且状态和记录保持不变。执行结果以
 测试入口只加载已安装的扩展，通过 `MKDA_TORCH_PACKAGE` 指定实际包名（例如单算子 vendor 为 custom 时使用 `cann_ops_transformer_custom`），不回退到工作区 DSL。
 运行前设置 `CANNBOTDSL_NATIVE_BINARY_MODE=require`，并加载本次 custom 包的 `bin/set_env.bash`；Native 未命中时直接报错。
 
-五份 arch35 TTK 清单合计 1235 条。可用核数不足时单独记录未执行。
+五份 arch35 TTK 清单合计 1238 条。CSV 中 `cores=0` 取当前流的最大可用配额。显式配额超过当前流上限时，TTK 报告资源不足，避免把其他核数的运行结果记到该用例。
 
 TTK 使用框架标准 e2e 入口、`kda_ttk_ops.py` 插件和所选 CSV：
 
