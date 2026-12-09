@@ -16,6 +16,8 @@
 #ifndef FLASH_ATTENTION_SCORE_GRAD_TILING_REGBASE_H__ARCH35
 #define FLASH_ATTENTION_SCORE_GRAD_TILING_REGBASE_H__ARCH35
 
+#include <cstdint>
+
 namespace optiling {
 class FlashAttentionScoreEmptyInputTilingDataRegbase {
 public:
