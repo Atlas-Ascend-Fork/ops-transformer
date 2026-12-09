@@ -129,7 +129,7 @@ struct BlockV0 {
         const uint32_t end = disableSubSplit ? rows : (begin + per < rows ? begin + per : rows);
         if (begin >= end)
             return;
-        const bool doubleRows = hidden == 2560u;
+        const bool doubleRows = hidden == 2048u || hidden == 2560u;
         const uint32_t rowBytes = d * sizeof(E);
         const uint32_t gammaOffset = doubleRows ? 4u * rowBytes : rowBytes;
         const uint32_t invOffset = gammaOffset + d * sizeof(float);

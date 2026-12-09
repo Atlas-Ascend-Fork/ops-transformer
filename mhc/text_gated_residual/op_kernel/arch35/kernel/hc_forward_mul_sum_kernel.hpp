@@ -359,7 +359,7 @@ struct HcForwardMulSumKernel {
                     GM_ADDR injTask =
                         params.ptrInject + static_cast<int64_t>(row) * channels * static_cast<int64_t>(sizeof(Element));
                     if constexpr (std::is_same_v<Element, half> || std::is_same_v<Element, bfloat16_t>) {
-                        if (channels == 4u && r == 320u && (hidden == 2560u || hidden == 8192u) &&
+                        if (channels == 4u && r == 320u && (hidden == 2048u || hidden == 2560u || hidden == 8192u) &&
                             d == channels * hidden) {
                             Epilogue::LargeV0OneVf::BlockV0<Element> regV0;
                             regV0(resource, xTask, xnTask, params.ptrGamma, actualM, d, channels, hidden, eps, hasGamma,

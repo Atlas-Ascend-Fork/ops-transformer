@@ -26,7 +26,6 @@ namespace {
 constexpr int64_t HC_ACTIVATION_RANK = 3;
 constexpr int64_t HC_WEIGHT_RANK = 2;
 constexpr int64_t HC_FEATURE_DIM = 2;
-constexpr int64_t SMALL_M_LIMIT = 896;
 constexpr int64_t HC_INPUT_ELEMENT_BYTES = sizeof(uint16_t);
 constexpr int64_t HC_ACCUMULATOR_BYTES = sizeof(float);
 } // namespace
@@ -70,6 +69,12 @@ aclnnStatus CheckParams(const aclTensor* x, const aclTensor* wDown, const aclTen
                    channels <= INT64_MAX / (d * HC_INPUT_ELEMENT_BYTES),
                ACLNN_ERR_PARAM_INVALID, "tensor byte offsets exceed signed 64-bit representation.");
     CHECK_COND(d % channels == 0, ACLNN_ERR_PARAM_INVALID, "D must be divisible by channels.");
+    const int64_t h = d / channels;
+    CHECK_COND(channels >= 2 && channels <= 10, ACLNN_ERR_PARAM_INVALID, "channels must be in [2, 10].");
+    CHECK_COND(h >= 256 && h <= 4096 && h % 256 == 0, ACLNN_ERR_PARAM_INVALID,
+               "H must be in [256, 4096] and divisible by 256.");
+    CHECK_COND(r >= 64 && r <= 896 && r % 64 == 0, ACLNN_ERR_PARAM_INVALID,
+               "R must be in [64, 896] and divisible by 64.");
     CHECK_COND(mixed->GetViewShape().GetDimNum() == HC_ACTIVATION_RANK && mixed->GetViewShape().GetDim(0) == b &&
                    mixed->GetViewShape().GetDim(1) == s && mixed->GetViewShape().GetDim(HC_FEATURE_DIM) == d / channels,
                ACLNN_ERR_PARAM_INVALID, "mixed must have shape [B,S,H].");
@@ -185,19 +190,6 @@ aclnnStatus aclnnTextGatedResidualGetWorkspaceSize(const aclTensor* x, const acl
         return ACLNN_SUCCESS;
     }
     CHECK_COND(mixed != nullptr, ACLNN_ERR_PARAM_NULLPTR, "mixed must not be nullptr.");
-
-    const auto& xShape = x->GetViewShape();
-    const int64_t m = xShape.GetDim(0) * xShape.GetDim(1);
-    if (m < SMALL_M_LIMIT) {
-        const int64_t h = xShape.GetDim(HC_FEATURE_DIM) / channels;
-        const int64_t r = wDown->GetViewShape().GetDim(0);
-        CHECK_COND(channels >= 2 && channels <= 10, ACLNN_ERR_PARAM_INVALID,
-                   "channels must be in [2, 10] for 0 < M < 896.");
-        CHECK_COND(h >= 256 && h <= 4096 && h % 256 == 0, ACLNN_ERR_PARAM_INVALID,
-                   "H must be in [256, 4096] and divisible by 256 for 0 < M < 896.");
-        CHECK_COND(r >= 64 && r <= 896 && r % 64 == 0, ACLNN_ERR_PARAM_INVALID,
-                   "R must be in [64, 896] and divisible by 64 for 0 < M < 896.");
-    }
 
     auto uniqueExecutor = CREATE_EXECUTOR();
     CHECK_RET(uniqueExecutor.get() != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
