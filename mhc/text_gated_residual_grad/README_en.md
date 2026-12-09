@@ -50,6 +50,18 @@ dwGate=\frac{\partial L}{\partial wGate},\quad
 dgamma=\frac{\partial L}{\partial\gamma}.
 $$
 
+For a fixed $(b,s,c)$, let $r=\mathrm{invRms}_{b,s,c}$, $\hat{x}_j=r x_{b,s,c,j}$, and
+$g_j=(1+\gamma_{c,j})\,\frac{\partial L}{\partial \mathrm{xNorm}_{b,s,c,j}}$.
+The input gradient is
+
+$$
+dx_{b,s,c,j}=r\left(g_j-\hat{x}_j\frac{1}{H}\sum_{k=0}^{H-1}\hat{x}_k g_k\right).
+$$
+
+The interface receives the saved forward value of `invRms`. The full input gradient includes
+$\frac{\partial r}{\partial x_{b,s,c,j}}=-r^3x_{b,s,c,j}/H$.
+The sum runs only over the $H$ features at the same $(b,s,c)$.
+
 When `wGate` is omitted, the injection branch and its gradients are excluded. When `gamma` is omitted, the normalization scale is 1 and `dgamma` is not produced. `invRms`, `inject`, `downPreAct`, and `up` must come from the same forward pass and correspond to the supplied input and weights.
 
 ## Parameters

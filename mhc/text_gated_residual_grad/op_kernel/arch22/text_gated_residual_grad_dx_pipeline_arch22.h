@@ -11,26 +11,28 @@
 #ifndef TEXT_GATED_RESIDUAL_GRAD_DX_PIPELINE_ARCH22_H
 #define TEXT_GATED_RESIDUAL_GRAD_DX_PIPELINE_ARCH22_H
 
+#include "text_gated_residual_grad_l1_copy_arch22.h"
+
 namespace TextGatedResidualGrad {
 
-template <typename T>
+template <typename T, class LayoutA = Catlass::layout::RowMajor>
 class HcGradDxPipeline {
     using Arch = Catlass::Arch::AtlasA2;
     using RowMajor = Catlass::layout::RowMajor;
     using L1 = Catlass::layout::zN;
     using L0C = Catlass::layout::zN;
-    using Operand = Catlass::Gemm::GemmType<T, RowMajor>;
+    using Left = Catlass::Gemm::GemmType<T, LayoutA>;
+    using Right = Catlass::Gemm::GemmType<T, RowMajor>;
     using Result = Catlass::Gemm::GemmType<float, RowMajor>;
-    using Copy = Catlass::Gemm::Tile::TileCopy<Arch, Operand, Operand, Result>;
+    using Copy = Catlass::Gemm::Tile::TileCopy<Arch, Left, Right, Result>;
+    using L0A = typename Copy::CopyL1ToL0A::LayoutDst;
+    using L0B = typename Copy::CopyL1ToL0B::LayoutDst;
     using HardEvent = AscendC::HardEvent;
     static constexpr uint32_t M = 128;
     static constexpr uint32_t N = 128;
     static constexpr uint32_t BASE_K = 64;
     static constexpr uint32_t K_PAD = 336;
     static constexpr uint32_t SLOTS = 2;
-    static constexpr uint32_t LOAD_3D_M_EXTENSION_SHIFT = 16U;
-    static constexpr uint32_t LOAD_3D_K_START_SHIFT = 32U;
-    static constexpr uint32_t LOAD_3D_M_START_SHIFT = 48U;
     static constexpr uint32_t L1A_BYTES = M * K_PAD * sizeof(T);
     static constexpr uint32_t L1B_BYTES = SLOTS * N * K_PAD * sizeof(T);
     static constexpr uint32_t L0_BYTES = M * BASE_K * sizeof(T);
@@ -68,7 +70,7 @@ public:
         }
     }
 
-    __aicore__ void operator()(const AscendC::GlobalTensor<T>& a, const RowMajor& layoutA,
+    __aicore__ void operator()(const AscendC::GlobalTensor<T>& a, const LayoutA& layoutA,
                                const AscendC::GlobalTensor<T>& b, const RowMajor& layoutB,
                                const AscendC::GlobalTensor<float>& c, const RowMajor& layoutC,
                                const Catlass::GemmCoord& shape)
@@ -77,14 +79,19 @@ public:
         const auto slot = l1Slot_;
         WaitFlag<HardEvent::MTE1_MTE2>(slot);
         const auto aAddress = a.GetPhyAddr();
+        const auto l1LayoutB = L1::template MakeLayout<T>(shape.k(), shape.n());
         if (aAddress != cachedAAddress_[slot] || cachedARows_[slot] != shape.m()) {
+            // All tiles in this GEMM have the same K. Later dense copies only
+            // replace valid rows, so the B slot needs its tail cleared once.
+            if (cachedAAddress_[slot] == nullptr) {
+                ClearL1FractalTail(l1B_[slot], shape.k(), SLOTS * N, l1LayoutB.stride(L1_ZN_COLUMN_PANEL_STRIDE_INDEX));
+            }
             copyA_(l1A_[slot], a, L1::template MakeLayout<T>(shape.m(), shape.k()),
                    layoutA.GetTileLayout({shape.m(), shape.k()}));
             cachedAAddress_[slot] = aAddress;
             cachedARows_[slot] = shape.m();
         }
-        copyB_(l1B_[slot], b, L1::template MakeLayout<T>(shape.k(), shape.n()),
-               layoutB.GetTileLayout({shape.k(), shape.n()}));
+        copyB_(l1B_[slot], b, l1LayoutB, layoutB.GetTileLayout({shape.k(), shape.n()}));
         SetFlag<HardEvent::MTE2_MTE1>(slot);
         if (pending_) {
             Compute(slot ^ 1U);
@@ -102,46 +109,27 @@ private:
     __aicore__ void Compute(uint32_t l1Slot)
     {
         using namespace AscendC;
-        // Load3D the same ND-to-NZ representation used by the A2 NN scheduler.
-        // The B source is shared by both N subtiles, and A is loaded from GM once.
-        constexpr uint8_t padding[4] = {0, 0, 0, 0};
-        const uint32_t kAligned = (k_ + 15U) & ~15U;
-        SetFmatrix(1, m_, padding, FmatrixMode::FMATRIX_LEFT);
-        SetFmatrix(1, kAligned, padding, FmatrixMode::FMATRIX_RIGHT);
+        const auto aPanel = L1::template MakeLayout<T>(m_, k_);
+        const auto bPanel = L1::template MakeLayout<T>(k_, n_);
         WaitFlag<HardEvent::MTE2_MTE1>(l1Slot);
         for (uint32_t col = 0; col < n_; col += N) {
             const uint32_t cols = n_ - col < N ? n_ - col : N;
             const uint32_t sumSlot = l0CSlot_;
             for (uint32_t k = 0; k < k_; k += BASE_K) {
                 const uint32_t depth = k_ - k < BASE_K ? k_ - k : BASE_K;
-                const uint32_t depthAligned = (depth + 15U) & ~15U;
                 const uint32_t slot = l0Slot_;
                 WaitFlag<HardEvent::M_MTE1>(slot);
-
-                LoadData3DParamsV2Pro loadA;
-                loadA.channelSize = kAligned;
-                loadA.extConfig = (static_cast<uint64_t>(k) << LOAD_3D_K_START_SHIFT) |
-                                  (static_cast<uint64_t>(m_) << LOAD_3D_M_EXTENSION_SHIFT) | depthAligned;
-                LoadData<T>(l0A_[slot], l1A_[l1Slot], loadA);
-
-                LoadData3DParamsV2Pro loadB;
-                loadB.channelSize = n_;
-                loadB.extConfig = (static_cast<uint64_t>(k) << LOAD_3D_M_START_SHIFT) |
-                                  (static_cast<uint64_t>(col) << LOAD_3D_K_START_SHIFT) |
-                                  (static_cast<uint64_t>(depthAligned) << LOAD_3D_M_EXTENSION_SHIFT) | cols;
-                loadB.fMatrixCtrl = true;
-                LoadData<T>(l0B_[slot], l1B_[l1Slot], loadB);
+                loadA_(l0A_[slot], l1A_[l1Slot][aPanel.GetOffset({0, k})], L0A::template MakeLayout<T>(m_, depth),
+                       aPanel);
+                loadB_(l0B_[slot], l1B_[l1Slot][bPanel.GetOffset({k, col})], L0B::template MakeLayout<T>(depth, cols),
+                       bPanel);
                 SetFlag<HardEvent::MTE1_M>(slot);
                 if (k == 0) {
                     WaitFlag<HardEvent::FIX_M>(sumSlot);
                 }
                 WaitFlag<HardEvent::MTE1_M>(slot);
-                MmadParams params;
-                params.m = m_;
-                params.n = cols;
-                params.k = depth;
-                params.cmatrixInitVal = k == 0;
-                Mmad(l0C_[sumSlot], l0A_[slot], l0B_[slot], params);
+                Catlass::Gemm::Tile::TileMmad<Arch, Left, Right, void>{}(l0C_[sumSlot], l0A_[slot], l0B_[slot], m_,
+                                                                         cols, depth, k == 0);
                 SetFlag<HardEvent::M_MTE1>(slot);
                 l0Slot_ ^= 1U;
             }
@@ -173,6 +161,8 @@ private:
     bool pending_{false};
     typename Copy::CopyGmToL1A copyA_;
     typename Copy::CopyGmToL1B copyB_;
+    typename Copy::CopyL1ToL0A loadA_;
+    typename Copy::CopyL1ToL0B loadB_;
     typename Copy::CopyL0CToGm store_;
 };
 

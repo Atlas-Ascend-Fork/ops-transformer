@@ -18,6 +18,7 @@
 #include "../text_gated_residual_grad_constants.h"
 
 #include "kernel_operator.h"
+#include "catlass/arch/cross_core_sync.hpp"
 #include "text_gated_residual_grad_pipeline_arch35.h"
 
 namespace TextGatedResidualGrad {
@@ -84,10 +85,10 @@ public:
     HC_GRAD_HOST_DEVICE void PublishChunkInput(uint16_t flag)
     {
         // A Cube tile can consume entries from multiple Vector producers.
-        constexpr uint16_t AIV_AGGREGATE_FLAG = 6U;
+        Catlass::Arch::CrossCoreFlag aggregate{6U};
         AscendC::DataSyncBarrier<AscendC::MemDsbT::DDR>();
-        AscendC::CrossCoreSetFlag<SAME_KIND_MODE, PIPE_MTE3>(AIV_AGGREGATE_FLAG);
-        AscendC::CrossCoreWaitFlag<SAME_KIND_MODE, PIPE_MTE3>(AIV_AGGREGATE_FLAG);
+        Catlass::Arch::CrossCoreSetFlag<SAME_KIND_MODE, PIPE_MTE3>(aggregate);
+        AscendC::CrossCoreWaitFlag<SAME_KIND_MODE, PIPE_MTE3>(aggregate.id);
         Send(flag);
     }
 
@@ -97,10 +98,10 @@ public:
         static_assert(READY == CHUNK_C1A_READY || READY == CHUNK_DX_READY || READY == CHUNK_DW_READY);
         // Use distinct aggregate counters because C1b and G56 can follow DX
         // before every Vector core has begun consuming the DX publication.
-        constexpr uint16_t AIC_AGGREGATE_FLAG = READY == CHUNK_C1A_READY ? 3U : (READY == CHUNK_DX_READY ? 4U : 7U);
+        Catlass::Arch::CrossCoreFlag aggregate{READY == CHUNK_C1A_READY ? 3U : (READY == CHUNK_DX_READY ? 4U : 7U)};
         AscendC::DataSyncBarrier<AscendC::MemDsbT::DDR>();
-        AscendC::CrossCoreSetFlag<SAME_KIND_MODE, PIPE_FIX>(AIC_AGGREGATE_FLAG);
-        AscendC::CrossCoreWaitFlag<SAME_KIND_MODE, PIPE_FIX>(AIC_AGGREGATE_FLAG);
+        Catlass::Arch::CrossCoreSetFlag<SAME_KIND_MODE, PIPE_FIX>(aggregate);
+        AscendC::CrossCoreWaitFlag<SAME_KIND_MODE, PIPE_FIX>(aggregate.id);
         Send(READY);
     }
 
@@ -111,16 +112,18 @@ public:
 
     HC_GRAD_HOST_DEVICE void JoinAivWritesForReads()
     {
-        constexpr uint16_t AIV_AGGREGATE_FLAG = 8U;
+        Catlass::Arch::CrossCoreFlag aggregate{8U};
         AscendC::DataSyncBarrier<AscendC::MemDsbT::DDR>();
-        AscendC::CrossCoreSetFlag<SAME_KIND_MODE, PIPE_MTE3>(AIV_AGGREGATE_FLAG);
+        Catlass::Arch::CrossCoreSetFlag<SAME_KIND_MODE, PIPE_MTE3>(aggregate);
         // Peer producers write on MTE3 and consumers read on MTE2.
-        AscendC::CrossCoreWaitFlag<SAME_KIND_MODE, PIPE_MTE2>(AIV_AGGREGATE_FLAG);
+        AscendC::CrossCoreWaitFlag<SAME_KIND_MODE, PIPE_MTE2>(aggregate.id);
     }
 #endif
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
     // The retained-chunk scheduler owns these edges separately from the task ring.
     static constexpr uint16_t A2_C1A_INPUT_READY = EDGE_V1_C1;
+    // The two row groups have distinct credits while both are in flight.
+    static constexpr uint16_t A2_C1A_SUFFIX_READY = EDGE_WD_C1;
     static constexpr uint16_t A2_C1A_OUTPUT_READY = EDGE_C1_RD;
     static constexpr uint16_t A2_DX_INPUT_READY = EDGE_V3_DX;
     static constexpr uint16_t A2_DX_OUTPUT_READY = EDGE_DX_V6;
@@ -141,11 +144,6 @@ public:
         WaitEdge(edge);
     }
 
-    static constexpr uint16_t C1A_SLAB_READY = EDGE_V1_C1;
-    HC_GRAD_HOST_DEVICE void MarkC1aSlabReady()
-    {
-        Send(C1A_SLAB_READY);
-    }
 #endif
 
     HC_GRAD_HOST_DEVICE void Init(GM_ADDR, uint64_t, uint32_t taskCount, uint32_t workspaceSlots, uint32_t, uint32_t)
@@ -156,19 +154,20 @@ public:
 
     HC_GRAD_HOST_DEVICE void SameKindBarrier()
     {
+        Catlass::Arch::CrossCoreFlag peers{HC_GRAD_KIND_SYNC_FLAG};
         if ASCEND_IS_AIC {
-            AscendC::CrossCoreSetFlag<SAME_KIND_MODE, PIPE_FIX>(HC_GRAD_KIND_SYNC_FLAG);
+            Catlass::Arch::CrossCoreSetFlag<SAME_KIND_MODE, PIPE_FIX>(peers);
             if constexpr (HC_GRAD_EDGE_MODE == A2_EDGE_MODE) {
-                AscendC::CrossCoreWaitFlag<SAME_KIND_MODE>(HC_GRAD_KIND_SYNC_FLAG);
+                Catlass::Arch::CrossCoreWaitFlag(peers);
             } else {
-                AscendC::CrossCoreWaitFlag<SAME_KIND_MODE, PIPE_FIX>(HC_GRAD_KIND_SYNC_FLAG);
+                AscendC::CrossCoreWaitFlag<SAME_KIND_MODE, PIPE_FIX>(peers.id);
             }
         } else {
-            AscendC::CrossCoreSetFlag<SAME_KIND_MODE, PIPE_MTE3>(HC_GRAD_KIND_SYNC_FLAG);
+            Catlass::Arch::CrossCoreSetFlag<SAME_KIND_MODE, PIPE_MTE3>(peers);
             if constexpr (HC_GRAD_EDGE_MODE == A2_EDGE_MODE) {
-                AscendC::CrossCoreWaitFlag<SAME_KIND_MODE>(HC_GRAD_KIND_SYNC_FLAG);
+                Catlass::Arch::CrossCoreWaitFlag(peers);
             } else {
-                AscendC::CrossCoreWaitFlag<SAME_KIND_MODE, PIPE_MTE3>(HC_GRAD_KIND_SYNC_FLAG);
+                AscendC::CrossCoreWaitFlag<SAME_KIND_MODE, PIPE_MTE3>(peers.id);
             }
         }
     }
@@ -317,33 +316,27 @@ public:
 private:
     HC_GRAD_HOST_DEVICE void WaitEdge(uint16_t flag)
     {
-        if ASCEND_IS_AIC {
-            if constexpr (HC_GRAD_EDGE_MODE == A2_EDGE_MODE) {
-                AscendC::CrossCoreWaitFlag<A2_EDGE_MODE>(flag);
-            } else {
-                // NN prefetches GM inputs on MTE2. Waiting only on MTE1 permits
-                // two L1 stages to read a producer's not-yet-ready GM buffer.
-                AscendC::CrossCoreWaitFlag<HC_GRAD_EDGE_MODE, PIPE_MTE2>(flag);
-            }
+        if constexpr (HC_GRAD_EDGE_MODE == A2_EDGE_MODE) {
+            AscendC::CrossCoreWaitFlag<A2_EDGE_MODE>(flag);
         } else {
-            if constexpr (HC_GRAD_EDGE_MODE == A2_EDGE_MODE) {
-                AscendC::CrossCoreWaitFlag<A2_EDGE_MODE>(flag);
-            } else {
-                AscendC::CrossCoreWaitFlag<HC_GRAD_EDGE_MODE, PIPE_MTE2>(flag);
-            }
+            // Both consumers prefetch from GM on MTE2. The CATLASS v1.5.0
+            // wait uses the scalar pipe and cannot order these reads.
+            AscendC::CrossCoreWaitFlag<HC_GRAD_EDGE_MODE, PIPE_MTE2>(flag);
         }
     }
 
-    HC_GRAD_HOST_DEVICE void Send(uint16_t flag)
+    HC_GRAD_HOST_DEVICE void Send(uint16_t id)
     {
+        Catlass::Arch::CrossCoreFlag flag{id};
         if ASCEND_IS_AIC {
-            AscendC::CrossCoreSetFlag<HC_GRAD_EDGE_MODE, PIPE_FIX>(flag);
+            Catlass::Arch::CrossCoreSetFlag<HC_GRAD_EDGE_MODE, PIPE_FIX>(flag);
             if constexpr (HC_GRAD_EDGE_MODE == A5_EDGE_MODE) {
-                AscendC::CrossCoreSetFlag<HC_GRAD_EDGE_MODE, PIPE_FIX>(flag + AIV_SUBBLOCK_FLAG_OFFSET);
+                flag.id += AIV_SUBBLOCK_FLAG_OFFSET;
+                Catlass::Arch::CrossCoreSetFlag<HC_GRAD_EDGE_MODE, PIPE_FIX>(flag);
             }
         } else if ((HC_GRAD_EDGE_MODE == A2_EDGE_MODE) || ((GetBlockIdx() & 1U) == 0U)) {
             // An A2/A3 AIC Wait needs two AIV Sets; A5 sends once after aggregating peers at the barrier.
-            AscendC::CrossCoreSetFlag<HC_GRAD_EDGE_MODE, PIPE_MTE3>(flag);
+            Catlass::Arch::CrossCoreSetFlag<HC_GRAD_EDGE_MODE, PIPE_MTE3>(flag);
         }
     }
 

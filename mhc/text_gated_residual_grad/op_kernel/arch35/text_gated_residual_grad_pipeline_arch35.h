@@ -28,17 +28,16 @@ namespace TextGatedResidualGrad {
 constexpr uint32_t HC_GRAD_FULL_BATCH_SCHEDULE = 2U;
 constexpr uint32_t HC_GRAD_A5_FULL_K_SCHEDULE = 3U;
 // The A2 tiler reports the usable UB after the 256-byte platform reserve.
-constexpr uint32_t HC_GRAD_A2_NN_UB_BYTES = 192U * 1024U - 256U;
+constexpr uint32_t HC_GRAD_CHUNK_MIN_UB_BYTES = 192U * 1024U - 256U;
 constexpr uint32_t HC_GRAD_C1A_UB_TILE_M = 192U;
 constexpr uint32_t HC_GRAD_C1A_UB_TILE_N = 320U;
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
 // The sole Vector TBuf begins at hardware UB address zero. Keep the
 // incoming C1a tile above the V3 pipelined down/gate staging and dgamma.
 constexpr uint32_t HC_GRAD_C1A_UB_OFFSET = 96U * 1024U;
-constexpr uint32_t HC_GRAD_C1A_UB_CORES = 27U;
 constexpr uint32_t HC_GRAD_C1A_UB_LIMIT =
     HC_GRAD_C1A_UB_OFFSET + HC_GRAD_C1A_UB_TILE_M / 2U * HC_GRAD_C1A_UB_TILE_N * sizeof(float);
-// These are the native Blaze FixpipeOpti mode-4 flags. The token-ring
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+// These mode-4 flags connect Fixpipe to the paired Vector cores. The token-ring
 // users of these IDs are disjoint from the retained chunk schedule.
 constexpr uint16_t HC_GRAD_C1A_UB_FREE = 4U;
 constexpr uint16_t HC_GRAD_C1A_UB_READY = 6U;
@@ -117,6 +116,25 @@ HC_GRAD_HOST_DEVICE constexpr uint32_t HcGradAlign16(uint32_t v)
 HC_GRAD_HOST_DEVICE uint64_t HcGradAlign(uint64_t bytes)
 {
     return (bytes + HC_GRAD_WS_ALIGN - 1U) / HC_GRAD_WS_ALIGN * HC_GRAD_WS_ALIGN;
+}
+
+struct HcGradA2WeightNzLayout {
+    uint64_t wUp;
+    uint64_t act;
+    uint64_t packed;
+    uint64_t end;
+};
+
+// V may produce Act and packed G56 inputs before Cube completes its DX read.
+HC_GRAD_HOST_DEVICE HcGradA2WeightNzLayout BuildHcGradA2WeightNzLayout(uint64_t offset, uint32_t rows, uint32_t c,
+                                                                       uint32_t r, uint32_t d)
+{
+    const uint64_t alignedRows = HcGradAlign16(rows);
+    const uint64_t alignedR = HcGradAlign16(r);
+    const uint64_t packedRows = HcGradAlign16(r + HcGradAlign16(c));
+    const uint64_t act = offset + HcGradAlign(alignedR * HcGradAlign16(d) * sizeof(uint16_t));
+    const uint64_t packed = act + HcGradAlign(alignedR * alignedRows * sizeof(uint16_t));
+    return {offset, act, packed, packed + HcGradAlign(packedRows * alignedRows * sizeof(uint16_t))};
 }
 
 struct HcGradWorkspaceLayout {

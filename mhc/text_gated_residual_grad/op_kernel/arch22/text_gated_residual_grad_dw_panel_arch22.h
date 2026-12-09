@@ -16,15 +16,15 @@
 
 namespace TextGatedResidualGrad {
 
-// Keep the NN tile footprint in L1. Its two output subtiles share B along M or A along N.
+// Keep the two adjacent output tiles in L1. Its two output subtiles share B along M or A along N.
 // Each subtile keeps its own FP32 accumulator and consumes every K slice in order.
-template <typename T, uint32_t GroupM, uint32_t GroupN>
+template <typename T, uint32_t GroupM, uint32_t GroupN, class LayoutA = Catlass::layout::ColumnMajor,
+          class LayoutB = Catlass::layout::RowMajor>
 class HcGradDwPanel {
     using Arch = Catlass::Arch::AtlasA2;
     using RowMajor = Catlass::layout::RowMajor;
-    using ColumnMajor = Catlass::layout::ColumnMajor;
-    using AType = Catlass::Gemm::GemmType<T, ColumnMajor>;
-    using BType = Catlass::Gemm::GemmType<T, RowMajor>;
+    using AType = Catlass::Gemm::GemmType<T, LayoutA>;
+    using BType = Catlass::Gemm::GemmType<T, LayoutB>;
     using CType = Catlass::Gemm::GemmType<float, RowMajor>;
     using Copy = Catlass::Gemm::Tile::TileCopy<Arch, AType, BType, CType>;
     using L1A = typename Copy::CopyL1ToL0A::LayoutSrc;
@@ -84,8 +84,8 @@ public:
         }
     }
 
-    __aicore__ void operator()(const AscendC::GlobalTensor<T>& a, const ColumnMajor& layoutA,
-                               const AscendC::GlobalTensor<T>& b, const RowMajor& layoutB,
+    __aicore__ void operator()(const AscendC::GlobalTensor<T>& a, const LayoutA& layoutA,
+                               const AscendC::GlobalTensor<T>& b, const LayoutB& layoutB,
                                const AscendC::GlobalTensor<float>& c, const RowMajor& layoutC,
                                const Catlass::GemmCoord& shape)
     {

@@ -6,9 +6,10 @@
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
- * TextGatedResidualGrad aclnn example: read binary inputs from a directory and write binary outputs.
+ * TextGatedResidualGrad ACLNN example with built-in inputs or binary fixtures.
  *
- * Usage: test_aclnn_text_gated_residual_grad [data_dir] [deviceId] (defaults: ./data, device 0).
+ * Usage: test_aclnn_text_gated_residual_grad [data_dir [deviceId]]
+ * With no arguments, the example runs a built-in case on device 0.
  * Data directory files:
  *   meta.txt: dtype(bf16|fp16) n c h r has_gamma [has_gate] (n=B*S; tensors use B=1, S=n;
  *             has_gate defaults to 1; n=0 empty token input is supported).
@@ -40,6 +41,12 @@
 namespace {
 constexpr size_t HALF_BYTES = sizeof(uint16_t);
 constexpr int64_t DATA_BATCH_SIZE = 1;
+constexpr int64_t EXAMPLE_TOKENS = 17;
+constexpr int64_t EXAMPLE_CHANNELS = 2;
+constexpr int64_t EXAMPLE_HIDDEN = 128;
+constexpr int64_t EXAMPLE_PROJECTION = 16;
+constexpr float EXAMPLE_UP_SIGMOID_AT_ZERO = 0.5F;
+constexpr float EXAMPLE_GRAD_MIXED = static_cast<float>(EXAMPLE_CHANNELS) / EXAMPLE_UP_SIGMOID_AT_ZERO;
 constexpr char TENSOR_FILE_EXTENSION[] = ".bin";
 constexpr int DATA_DIR_ARG = 1;
 constexpr int DEVICE_ARG = 2;
@@ -177,57 +184,23 @@ bool WriteBin(const std::string& path, const std::string& data)
     return ofs.good();
 }
 
-int CreateTensorFromBin(const std::string& path, const std::vector<int64_t>& shape, aclDataType dtype, size_t elemSize,
-                        aclTensor** tensor, void** deviceAddr, std::string& hostBuf)
+int CreateTensor(const TensorSpec& spec, size_t size, const void* hostData, aclTensor** tensor, void** deviceAddr)
 {
-    if (!ReadBin(path, hostBuf)) {
-        return -1;
-    }
-    size_t size = 0;
-    if (!GetByteSize(shape, elemSize, size)) {
-        return -1;
-    }
-    if (hostBuf.size() != size) {
-        LOG_PRINT("size mismatch %s: file %zu expect %zu\n", path.c_str(), hostBuf.size(), size);
-        return -1;
-    }
     auto ret = aclrtMalloc(deviceAddr, std::max<size_t>(size, 1), ACL_MEM_MALLOC_HUGE_FIRST);
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
         return -1;
     }
-    if (size != 0) {
-        ret = aclrtMemcpy(*deviceAddr, size, hostBuf.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
-        if (!CHECK_RET(ret == ACL_SUCCESS)) {
-            return -1;
-        }
+    if (hostData != nullptr && size != 0 &&
+        aclrtMemcpy(*deviceAddr, size, hostData, size, ACL_MEMCPY_HOST_TO_DEVICE) != ACL_SUCCESS) {
+        return -1;
     }
+    const auto& shape = spec.shape;
     std::vector<int64_t> strides(shape.size(), 1);
     for (size_t i = shape.size(); i > 1; --i) {
         const size_t last = i - 1;
         strides[last - 1] = shape[last] * strides[last];
     }
-    *tensor = aclCreateTensor(shape.data(), shape.size(), dtype, strides.data(), 0, aclFormat::ACL_FORMAT_ND,
-                              shape.data(), shape.size(), *deviceAddr);
-    return *tensor != nullptr ? 0 : -1;
-}
-
-int CreateOutTensor(const std::vector<int64_t>& shape, aclDataType dtype, size_t elemSize, aclTensor** tensor,
-                    void** deviceAddr)
-{
-    size_t size = 0;
-    if (!GetByteSize(shape, elemSize, size)) {
-        return -1;
-    }
-    auto ret = aclrtMalloc(deviceAddr, std::max<size_t>(size, 1), ACL_MEM_MALLOC_HUGE_FIRST);
-    if (!CHECK_RET(ret == ACL_SUCCESS)) {
-        return -1;
-    }
-    std::vector<int64_t> strides(shape.size(), 1);
-    for (size_t i = shape.size(); i > 1; --i) {
-        const size_t last = i - 1;
-        strides[last - 1] = shape[last] * strides[last];
-    }
-    *tensor = aclCreateTensor(shape.data(), shape.size(), dtype, strides.data(), 0, aclFormat::ACL_FORMAT_ND,
+    *tensor = aclCreateTensor(shape.data(), shape.size(), spec.dtype, strides.data(), 0, aclFormat::ACL_FORMAT_ND,
                               shape.data(), shape.size(), *deviceAddr);
     return *tensor != nullptr ? 0 : -1;
 }
@@ -313,20 +286,58 @@ std::string TensorFilePath(const std::string& dir, const TensorSpec& spec)
     return dir + "/" + spec.name + TENSOR_FILE_EXTENSION;
 }
 
-int CreateTensors(const std::string& dir, const std::array<TensorSpec, TENSOR_COUNT>& specs, Resources& resources)
+float ExampleInputValue(size_t index)
+{
+    // With x = inv_rms = 1, gamma = -1 and zero weights, each token contributes 1 to dgamma.
+    switch (index) {
+        case GRAD_MIXED:
+            return EXAMPLE_GRAD_MIXED;
+        case X:
+        case INV_RMS:
+        case INJECT:
+            return 1.0F;
+        case GAMMA:
+            return -1.0F;
+        default:
+            return 0.0F;
+    }
+}
+
+int CreateTensors(const char* dir, const std::array<TensorSpec, TENSOR_COUNT>& specs, Resources& resources)
 {
     std::string hostBuf;
+    std::vector<aclFloat16> halfBuf;
+    std::vector<float> floatBuf;
     for (size_t i = 0; i < specs.size(); ++i) {
         const auto& spec = specs[i];
         if (!spec.enabled) {
             continue;
         }
-        auto* tensor = &resources.tensors[i];
-        auto* address = &resources.addresses[i];
-        const auto status = i < DX ? CreateTensorFromBin(TensorFilePath(dir, spec), spec.shape, spec.dtype,
-                                                         spec.elemBytes, tensor, address, hostBuf) :
-                                     CreateOutTensor(spec.shape, spec.dtype, spec.elemBytes, tensor, address);
-        if (status != 0) {
+        size_t size = 0;
+        if (!GetByteSize(spec.shape, spec.elemBytes, size)) {
+            return -1;
+        }
+        const void* hostData = nullptr;
+        if (i < DX) {
+            if (dir != nullptr) {
+                const auto path = TensorFilePath(dir, spec);
+                if (!ReadBin(path, hostBuf)) {
+                    return -1;
+                }
+                if (hostBuf.size() != size) {
+                    LOG_PRINT("size mismatch %s: file %zu expect %zu\n", path.c_str(), hostBuf.size(), size);
+                    return -1;
+                }
+                hostData = hostBuf.data();
+            } else if (spec.dtype == ACL_FLOAT) {
+                floatBuf.assign(size / sizeof(float), ExampleInputValue(i));
+                hostData = floatBuf.data();
+            } else {
+                halfBuf.assign(size / HALF_BYTES, aclFloatToFloat16(ExampleInputValue(i)));
+                hostData = halfBuf.data();
+            }
+        }
+        if (CreateTensor(spec, size, hostData, &resources.tensors[i], &resources.addresses[i]) != 0) {
             return -1;
         }
     }
@@ -368,13 +379,34 @@ int DumpOutputs(const std::string& dir, const std::array<TensorSpec, TENSOR_COUN
     }
     return 0;
 }
+int CheckExampleOutput(const Resources& resources)
+{
+    float dgamma = 0.0F;
+    auto ret =
+        aclrtMemcpy(&dgamma, sizeof(dgamma), resources.addresses[DGAMMA], sizeof(dgamma), ACL_MEMCPY_DEVICE_TO_HOST);
+    if (ret != ACL_SUCCESS) {
+        LOG_PRINT("copy dgamma failed. ERROR: %d\n", ret);
+        return -1;
+    }
+    const auto expected = static_cast<float>(EXAMPLE_TOKENS);
+    if (dgamma != expected) {
+        LOG_PRINT("unexpected dgamma[0]: got %g, expected %g\n", dgamma, expected);
+        return -1;
+    }
+    LOG_PRINT("run success, dgamma[0] = %g\n", dgamma);
+    return 0;
+}
 } // namespace
 
 int main(int argc, char** argv)
 {
-    const std::string dir = argc > DATA_DIR_ARG ? argv[DATA_DIR_ARG] : "./data";
+    const char* dir = argc > DATA_DIR_ARG ? argv[DATA_DIR_ARG] : nullptr;
     Metadata metadata;
-    if (!ReadMetadata(dir, metadata)) {
+    if (dir == nullptr) {
+        metadata = {"fp16",         EXAMPLE_TOKENS,     EXAMPLE_CHANNELS,
+                    EXAMPLE_HIDDEN, EXAMPLE_PROJECTION, EXAMPLE_CHANNELS * EXAMPLE_HIDDEN,
+                    /*hasGamma=*/1, /*hasGate=*/1};
+    } else if (!ReadMetadata(dir, metadata)) {
         return -1;
     }
     LOG_PRINT("meta: dtype=%s n=%ld c=%ld h=%ld r=%ld hasGamma=%d\n", metadata.dtype.c_str(), metadata.n, metadata.c,
@@ -382,10 +414,15 @@ int main(int argc, char** argv)
     Resources resources;
     resources.device = argc > DEVICE_ARG ? atoi(argv[DEVICE_ARG]) : 0;
     const auto specs = MakeTensorSpecs(metadata);
-    if (Init(resources) != 0 || CreateTensors(dir, specs, resources) != 0 || RunOperator(resources, metadata.c) != 0 ||
-        DumpOutputs(dir, specs, resources) != 0) {
+    if (Init(resources) != 0 || CreateTensors(dir, specs, resources) != 0 || RunOperator(resources, metadata.c) != 0) {
         return -1;
     }
-    LOG_PRINT("run success, outputs dumped to %s\n", dir.c_str());
+    if (dir == nullptr) {
+        return CheckExampleOutput(resources);
+    }
+    if (DumpOutputs(dir, specs, resources) != 0) {
+        return -1;
+    }
+    LOG_PRINT("run success, outputs dumped to %s\n", dir);
     return 0;
 }

@@ -13,7 +13,7 @@
 
 namespace TextGatedResidualGrad {
 
-// Keep the NN mapping of output tiles to cores. Within each tile, accumulate four
+// Within each output tile, accumulate four
 // row strips over the same K panels, sharing B without rereading it from GM.
 template <typename T>
 class HcGradC1aPipeline {
