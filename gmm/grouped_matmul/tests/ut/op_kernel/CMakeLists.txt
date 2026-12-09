@@ -8,6 +8,34 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
+# Host-only tests of the production adapters; stubs are private to this target.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    cmake_minimum_required(VERSION 3.16)
+    project(grouped_matmul_mx_adapter_ut LANGUAGES CXX)
+    enable_testing()
+    find_package(GTest REQUIRED)
+endif()
+if(UT_TEST_ALL OR OP_KERNEL_UT OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    find_package(Threads REQUIRED)
+    # The test supplies these dependencies before including the real adapter headers.
+    # Keep empty include placeholders in the build tree instead of source stub files.
+    foreach(header IN ITEMS
+        blaze/gemm/block/block_mmad_qgmm_mx.h
+        blaze/gemm/kernel/kernel_qgmm_mx.h
+        kernel_tiling/kernel_tiling.h
+        weight_quant_tool.h)
+        get_filename_component(header_dir "${CMAKE_CURRENT_BINARY_DIR}/stubs/${header}" DIRECTORY)
+        file(MAKE_DIRECTORY "${header_dir}")
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/stubs/${header}" "// Dependencies supplied by test_mx_adapter.cpp\n")
+    endforeach()
+    add_executable(grouped_matmul_mx_adapter_ut test_mx_adapter.cpp)
+    target_compile_features(grouped_matmul_mx_adapter_ut PRIVATE cxx_std_17)
+    target_compile_definitions(grouped_matmul_mx_adapter_ut PRIVATE __NPU_ARCH__=9201)
+    target_include_directories(grouped_matmul_mx_adapter_ut PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/stubs")
+    target_link_libraries(grouped_matmul_mx_adapter_ut PRIVATE GTest::gtest_main GTest::gtest Threads::Threads)
+    add_test(NAME grouped_matmul_mx_adapter_ut COMMAND grouped_matmul_mx_adapter_ut)
+endif()
+
 if (UT_TEST_ALL OR OP_KERNEL_UT)
     # 算子自己的tiling文件路径
     set(grouped_matmul_tiling_files

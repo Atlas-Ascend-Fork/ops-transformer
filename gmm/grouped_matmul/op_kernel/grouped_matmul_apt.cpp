@@ -42,7 +42,7 @@ using GMMS8S4BasicApiTilingData = GroupedMatmulTilingData::GMMS8S4BasicApiTiling
 #include "arch35/quant_adaptive_sliding_window_templates/gqmm_cgmct_mx_kernel.h"
 #endif
 #if defined(V9201_GMM_QUANT_HIFP4)
-#include "arch35/quant_adaptive_sliding_window_templates/gqmm_cgmct_mx_kernel.h"
+#include "arch35/quant_adaptive_sliding_window_templates/gqmm_tensor_api_mx_kernel.h"
 #endif
 #if defined(V310_GMM_QUANT_S4S4) && IS_BLAZE
 #include "arch35/quant_adaptive_sliding_window_templates/qgmm_s4s4_kernel.h"
@@ -60,9 +60,7 @@ using GMMS8S4BasicApiTilingData = GroupedMatmulTilingData::GMMS8S4BasicApiTiling
 #include "arch35/weight_quant_asw/weight_quant_grouped_matmul_asw_cube.h"
 #include "arch35/weight_quant_asw/weight_quant_asw_tiling_key.h"
 #include "arch35/weight_quant_asw/grouped_matmul_weight_antiquant_tensor_api.h"
-#if IS_BLAZE
 #include "arch35/weight_quant_asw/gmm_tensor_api_mx_a8w4_kernel.h"
-#endif
 #elif defined(V310_GMM_ANTI_QUANT)
 #include "arch35/weight_quant_basic_block/basic_block_config.h"
 #include "arch35/weight_quant_basic_block/grouped_matmul_weight_quant_basic_controller.h"
@@ -254,8 +252,7 @@ using biasType = MatmulType<AscendC::TPosition::GM, CubeFormat::ND, DTYPE_BIAS>;
                                                         &gmmQuantParams_, &mmTilingData_); \
     } while (0)
 
-#if IS_BLAZE
-#define GMM_QUANT_MX_IMPL_CLASS(cgmctXLayout, cgmctWLayout, cgmctYLayout, xLayout, wLayout, yLayout) \
+#define GMM_QUANT_MX_TENSOR_API_IMPL_CLASS(xLayout, wLayout, yLayout) \
     do { \
         GET_TILING_DATA_MEMBER(GMMQuantBasicApiTilingData, gmmQuantParams, gmmQuantParams_, tiling); \
         GET_TILING_DATA_MEMBER(GMMQuantBasicApiTilingData, mmTilingData, mmTilingData_, tiling); \
@@ -265,6 +262,10 @@ using biasType = MatmulType<AscendC::TPosition::GM, CubeFormat::ND, DTYPE_BIAS>;
                              wLayoutWithScale, yLayout, DTYPE_L0C_LOCAL>( \
             x, weight, bias, scale, groupList, perTokenScale, y, user1, &gmmQuantParams_, &mmTilingData_); \
     } while (0)
+
+#if IS_BLAZE
+#define GMM_QUANT_MX_IMPL_CLASS(cgmctXLayout, cgmctWLayout, cgmctYLayout, xLayout, wLayout, yLayout) \
+    GMM_QUANT_MX_TENSOR_API_IMPL_CLASS(xLayout, wLayout, yLayout)
 #else
 #define GMM_QUANT_MX_IMPL_CLASS(cgmctXLayout, cgmctWLayout, cgmctYLayout, xLayout, wLayout, yLayout) \
     do { \
@@ -275,15 +276,6 @@ using biasType = MatmulType<AscendC::TPosition::GM, CubeFormat::ND, DTYPE_BIAS>;
                                                         &gmmQuantParams_, &mmTilingData_); \
     } while (0)
 #endif
-
-#define GMM_QUANT_HIF4_BASIC_API_IMPL_CLASS(xLayout, wLayout, yLayout) \
-    do { \
-        GET_TILING_DATA_MEMBER(GMMQuantBasicApiTilingData, gmmQuantParams, gmmQuantParams_, tiling); \
-        GET_TILING_DATA_MEMBER(GMMQuantBasicApiTilingData, mmTilingData, mmTilingData_, tiling); \
-        GmmCgmctMxKernel<DTYPE_X, DTYPE_WEIGHT, DTYPE_BIAS, DTYPE_SCALE, float, DTYPE_Y, xLayout, wLayout, yLayout, \
-                         DTYPE_L0C_LOCAL>(x, weight, bias, scale, groupList, perTokenScale, y, user1, \
-                                          &gmmQuantParams_, &mmTilingData_); \
-    } while (0)
 
 #if defined(V310_GMM_QUANT_S4S4) && IS_BLAZE
 #define GMM_S4S4_IMPL_CLASS(xLayout, wLayout, yLayout) \
@@ -393,13 +385,13 @@ __global__ __aicore__ void grouped_matmul(GM_ADDR x, GM_ADDR weight, GM_ADDR bia
 #if defined(V9201_GMM_QUANT_HIFP4) // hif4
     if constexpr (QUANT_B_TRANS == GMM_NO_TRANS && QUANT_A_TRANS == GMM_NO_TRANS && KERNEL_TYPE == GMM_DEQUANT_FIXP) {
         GET_TILING_DATA_WITH_STRUCT(GMMQuantBasicApiTilingData, tilingData, tiling);
-        GMM_QUANT_HIF4_BASIC_API_IMPL_CLASS(Cgmct::Gemm::layout::RowMajor, Cgmct::Gemm::layout::RowMajor,
-                                            Cgmct::Gemm::layout::RowMajor);
+        GMM_QUANT_MX_TENSOR_API_IMPL_CLASS(asc::te::nd_ext_layout_ptn, asc::te::nd_ext_layout_ptn,
+                                           asc::te::nd_ext_layout_ptn);
     } else if constexpr (QUANT_B_TRANS == GMM_TRANS && QUANT_A_TRANS == GMM_NO_TRANS &&
                          KERNEL_TYPE == GMM_DEQUANT_FIXP) {
         GET_TILING_DATA_WITH_STRUCT(GMMQuantBasicApiTilingData, tilingData, tiling);
-        GMM_QUANT_HIF4_BASIC_API_IMPL_CLASS(Cgmct::Gemm::layout::RowMajor, Cgmct::Gemm::layout::ColumnMajor,
-                                            Cgmct::Gemm::layout::RowMajor);
+        GMM_QUANT_MX_TENSOR_API_IMPL_CLASS(asc::te::nd_ext_layout_ptn, asc::te::dn_ext_layout_ptn,
+                                           asc::te::nd_ext_layout_ptn);
     } else if constexpr (QUANT_B_TRANS == GMM_NO_TRANS && QUANT_A_TRANS == GMM_TRANS &&
                          KERNEL_TYPE == GMM_DEQUANT_FIXP) {
         if ASCEND_IS_AIV {
@@ -407,8 +399,8 @@ __global__ __aicore__ void grouped_matmul(GM_ADDR x, GM_ADDR weight, GM_ADDR bia
         }
         if ASCEND_IS_AIC {
             GET_TILING_DATA_WITH_STRUCT(GMMQuantBasicApiTilingData, tilingData, tiling);
-            GMM_QUANT_HIF4_BASIC_API_IMPL_CLASS(Cgmct::Gemm::layout::ColumnMajor, Cgmct::Gemm::layout::RowMajor,
-                                                Cgmct::Gemm::layout::RowMajor);
+            GMM_QUANT_MX_TENSOR_API_IMPL_CLASS(asc::te::dn_ext_layout_ptn, asc::te::nd_ext_layout_ptn,
+                                               asc::te::nd_ext_layout_ptn);
         }
     }
 #endif
@@ -547,22 +539,14 @@ __global__ __aicore__ void grouped_matmul(GM_ADDR x, GM_ADDR weight, GM_ADDR bia
                          WQ_A_TRANS == WQGMM_NO_TRANS && TEMPLATE_CUSTOM_SC == WQGMM_NONE &&
                          ALGORITHM_SUB_CATEGORY == WQGMM_ASW && ALGORITHM_CATEGORY == WQGMM_CUBE_ANTIQUANT) {
         if constexpr (WeightQuantTools::IsMxA8W4<DTYPE_X, DTYPE_WEIGHT, DTYPE_ANTIQUANT_SCALE>() ||
-                      WeightQuantTools::IsMxA8HiF4<DTYPE_X, DTYPE_WEIGHT, DTYPE_ANTIQUANT_SCALE>() ||
-                      WeightQuantTools::IsA16MxFp4<DTYPE_X, DTYPE_WEIGHT, DTYPE_ANTIQUANT_SCALE>() ||
-                      WeightQuantTools::IsA16MxHiF4<DTYPE_X, DTYPE_WEIGHT, DTYPE_ANTIQUANT_SCALE>()) {
-#if IS_BLAZE
-            if constexpr (AscendC::IsSameType<DTYPE_X, fp8_e4m3fn_t>::value &&
-                          AscendC::IsSameType<DTYPE_WEIGHT, fp4x2_e2m1_t>::value &&
-                          AscendC::IsSameType<DTYPE_ANTIQUANT_SCALE, fp8_e8m0_t>::value) {
-                GET_TILING_DATA_MEMBER(GMMWeightQuantAswTilingData, gmmWeightQuantAswParams, gmmBaseParams_, tiling);
-                GET_TILING_DATA_MEMBER(GMMWeightQuantAswTilingData, mmTilingData, mmTilingData_, tiling);
-                GROUPED_MATMUL::GmmTensorApiMxA8W4Kernel<DTYPE_X, DTYPE_WEIGHT, DTYPE_BIAS, DTYPE_Y>(
-                    x, weight, bias, antiquantScale, groupList, perTokenScale, y, &gmmBaseParams_, &mmTilingData_);
-            } else
-#endif
-            {
-                INVOKE_GMM_WEIGHT_QUANT_MXA8W4_ASW_OP_IMPL(WeightQuantASWMxKernel, CubeFormat::NZ, false, true);
-            }
+                      WeightQuantTools::IsMxA8HiF4<DTYPE_X, DTYPE_WEIGHT, DTYPE_ANTIQUANT_SCALE>()) {
+            GET_TILING_DATA_MEMBER(GMMWeightQuantAswTilingData, gmmWeightQuantAswParams, gmmBaseParams_, tiling);
+            GET_TILING_DATA_MEMBER(GMMWeightQuantAswTilingData, mmTilingData, mmTilingData_, tiling);
+            GROUPED_MATMUL::GmmTensorApiMxA8W4Kernel<DTYPE_X, DTYPE_WEIGHT, DTYPE_BIAS, DTYPE_Y>(
+                x, weight, bias, antiquantScale, groupList, perTokenScale, y, &gmmBaseParams_, &mmTilingData_);
+        } else if constexpr (WeightQuantTools::IsA16MxFp4<DTYPE_X, DTYPE_WEIGHT, DTYPE_ANTIQUANT_SCALE>() ||
+                             WeightQuantTools::IsA16MxHiF4<DTYPE_X, DTYPE_WEIGHT, DTYPE_ANTIQUANT_SCALE>()) {
+            INVOKE_GMM_WEIGHT_QUANT_MXA8W4_ASW_OP_IMPL(WeightQuantASWMxKernel, CubeFormat::NZ, false, true);
         }
     }
 #elif defined(V310_GMM_ANTI_QUANT)

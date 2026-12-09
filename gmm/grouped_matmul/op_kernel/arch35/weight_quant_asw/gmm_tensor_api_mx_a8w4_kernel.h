@@ -16,6 +16,7 @@
 
 #include "blaze/gemm/block/block_mmad_qgmm_mx.h"
 #include "blaze/gemm/kernel/kernel_qgmm_mx.h"
+#include "grouped_matmul_asw_basic_block_config.h"
 #include "../../grouped_matmul_utils.h"
 #include "../grouped_matmul_tiling_data_apt.h"
 
@@ -41,6 +42,8 @@ __aicore__ inline void GmmTensorApiMxA8W4Kernel(GM_ADDR x, GM_ADDR weight, GM_AD
         Blaze::Gemm::Kernel::GemmUniversal<ProblemShape, BlockMmad, Blaze::Epilogue::Block::BlockEpilogueEmpty,
                                            Blaze::Gemm::Block::BlockSchedulerGmmSwatWithTailSplit>;
 
+    using ScaleAType = Blaze::Gemm::MxScaleType<AType>;
+    using ScaleBType = Blaze::Gemm::MxScaleType<BType>;
     typename Kernel::Params params{};
     params.problemShape = {mmParams->M, mmParams->N, mmParams->Ka, 1};
     params.mmadParams.aGmAddr = reinterpret_cast<GM_ADDR>(GetTensorAddr<AType>(0, x));
@@ -49,10 +52,11 @@ __aicore__ inline void GmmTensorApiMxA8W4Kernel(GM_ADDR x, GM_ADDR weight, GM_AD
     params.mmadParams.biasGmAddr =
         mmParams->isBias ? reinterpret_cast<GM_ADDR>(GetTensorAddr<BiasType>(0, bias)) : nullptr;
     params.mmadParams.scaleAGmAddr = perTokenScale;
-    params.mmadParams.scaleBGmAddr = reinterpret_cast<GM_ADDR>(GetTensorAddr<fp8_e8m0_t>(0, antiquantScale));
+    params.mmadParams.scaleBGmAddr = reinterpret_cast<GM_ADDR>(GetTensorAddr<ScaleBType>(0, antiquantScale));
     params.groupListGmAddr = groupList;
 
-    constexpr uint32_t SCALE_K_L1_WINDOW = 4096U;
+    constexpr auto bufferConfig =
+        WeightQuantGroupedMatmul::Arch35::GetBufferConfig<AType, BType, ScaleBType, ScaleAType, BiasType>();
     constexpr uint64_t BYTES_PER_KIB = 1024UL;
     constexpr uint8_t SINGLE_BUFFER_COUNT = 1U;
     auto& tiling = params.gmmParams;
@@ -66,7 +70,7 @@ __aicore__ inline void GmmTensorApiMxA8W4Kernel(GM_ADDR x, GM_ADDR weight, GM_AD
     tiling.kAL1 = mmParams->stepKa * mmParams->baseK;
     tiling.kBL1 = mmParams->stepKb * mmParams->baseK;
     // Preserve the ASW scale window and double-buffer tiling contract.
-    tiling.scaleKAL1 = SCALE_K_L1_WINDOW;
+    tiling.scaleKAL1 = bufferConfig.scaleKL1Size;
     tiling.scaleKBL1 = tiling.scaleKAL1;
     tiling.isBias = mmParams->isBias;
     const uint64_t l0cTileBytes = Blaze::Gemm::CeilAlign<uint64_t>(tiling.baseM, Blaze::Gemm::C0_SIZE_L0C) *
