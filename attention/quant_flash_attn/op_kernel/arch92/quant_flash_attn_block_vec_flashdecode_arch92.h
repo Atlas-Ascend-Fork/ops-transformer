@@ -443,7 +443,8 @@ protected:
         WaitFlag<HardEvent::MTE3_V>(SYNC_FDOUTPUT_BUF_FLAG);
         // 输出为二维的行×D 描述，形状只使用真实 D。
         uint32_t shapeArray[] = {dealRowCount, (uint32_t)constInfo_.dSizeV};
-        tmpBmm2ResCastTensor.SetShapeInfo(ShapeInfo(2, shapeArray, DataFormat::ND));
+        constexpr uint32_t shapeDimNum = sizeof(shapeArray) / sizeof(shapeArray[0]);
+        tmpBmm2ResCastTensor.SetShapeInfo(ShapeInfo(shapeDimNum, shapeArray, DataFormat::ND));
         if constexpr (IsSameType<OUTPUT_T, bfloat16_t>::value) {
             Cast(tmpBmm2ResCastTensor, accumOutLocal, AscendC::RoundMode::CAST_RINT,
                  dealRowCount * this->dSizeV_Align_);

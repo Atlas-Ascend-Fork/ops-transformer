@@ -371,6 +371,9 @@ public:
     static constexpr uint32_t UB_COMMON_TMP_BUF_BYTES = 512U;
     static constexpr uint32_t UB_VSELR_INDEXES_BUFCNT = 4U;
     static constexpr uint32_t UB_VSELR_INDEXES_BUF_BYTES = 128U;
+    // vselr 索引表长度：按 originN 区间分两张，与 VselrIndexEnum 对应
+    static constexpr uint32_t VSELR_LEN_GT64_LTE128 = 128U; // 64 < originN <= 128：2 路交织
+    static constexpr uint32_t VSELR_LEN_GT0_LTE64 = 64U;    // 0 < originN <= 64：4 路交织
     static constexpr uint32_t UB_LSE_OUT_BUFCNT = 1U;
     static constexpr uint32_t UB_LSE_OUT_BUF_BYTES = (mBaseSize / CV_RATIO) * sizeof(float) * 8U;
     static constexpr uint32_t UB_BRDCST_BUF_BYTES = (mBaseSize / CV_RATIO) * 8U * sizeof(float);
@@ -583,12 +586,13 @@ public:
         LocalTensor<uint8_t> vselrIndexesTensor =
             vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::GT_64_AND_LTE_128_INDEX) * UB_VSELR_INDEXES_BUF_BYTES];
         vselrIndexesTensor.SetValue(0, 0x7f);
-        for (int i = 0; i < 128; i++) {
+        for (uint32_t i = 0; i < VSELR_LEN_GT64_LTE128; i++) {
             vselrIndexesTensor.SetValue(i, i << 1);
         }
         vselrIndexesTensor =
             vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::GT_0_AND_LTE_64_INDEX) * UB_VSELR_INDEXES_BUF_BYTES];
-        for (int i = 0; i < 64; i++) {
+        for (uint32_t i = 0; i < VSELR_LEN_GT0_LTE64; i++) {
+            // 2: 左移 2 位即索引步长 4，originN<=64 时 4 路交织，dst[i] 取 src[4i]
             vselrIndexesTensor.SetValue(i, i << 2);
         }
     }
@@ -708,23 +712,6 @@ public:
             tSize = qSeqParserPtr_->GetTSize();
         }
         int64_t totalOutputSize = tSize * constInfo_.realN2Size * constInfo_.realGSize * constInfo_.dSizeV;
-        // int64_t singleCoreSize = (totalOutputSize + (2 * constInfo_.coreNum) - 1) / (2 * constInfo_.coreNum);
-        // int64_t tailSize = totalOutputSize - constInfo_.aivIdx * singleCoreSize;
-        // int64_t singleInitOutputSize = tailSize < singleCoreSize ? tailSize : singleCoreSize;
-        // printf("zxlalalal=======,tSize=%d, constInfo_.realN2Size = %d,constInfo_.realGSize = %d， constInfo_.dSizeV=
-        // %d, totalOutputSize= %d,singleCoreSize =
-        // %d\n",tSize,constInfo_.realN2Size,constInfo_.realGSize,constInfo_.dSizeV,totalOutputSize,singleCoreSize);
-
-        // if (singleInitOutputSize > 0) {
-        //     // WaitFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
-        //     printf("zx======================zx,constInfo_.aivIdx=%d, singleCoreSize = %d,singleInitOutputSize =
-        //     %d",constInfo_.aivIdx,singleCoreSize,singleInitOutputSize);
-
-        //     matmul::InitOutput<OUTPUT_T>(attentionOutGm_[constInfo_.aivIdx * singleCoreSize], singleInitOutputSize,
-        //     0);
-        //     // SetFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
-        // }
-        // int64_t totalOutputSize = tSize * constInfo_.realN2Size * constInfo_.realGSize;
         if constexpr (POST_QUANT) {
             totalOutputSize /= 2;
         }
@@ -743,16 +730,6 @@ public:
             tSize = qSeqParserPtr_->GetTSize();
         }
         int64_t totalOutputSize = tSize * constInfo_.realN2Size * constInfo_.realGSize;
-        // int64_t singleCoreSize = (totalOutputSize + (2 * constInfo_.coreNum) - 1) / (2 * constInfo_.coreNum);
-        // int64_t tailSize = totalOutputSize - constInfo_.aivIdx * singleCoreSize;
-        // int64_t singleInitOutputSize = tailSize < singleCoreSize ? tailSize : singleCoreSize;
-
-        // if (singleInitOutputSize > 0) {
-        //     // WaitFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
-        //     matmul::InitOutput<float>(softmaxLseGm_[constInfo_.aivIdx * singleCoreSize], singleInitOutputSize,
-        //     3e+99);
-        //     // SetFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
-        // }
         static constexpr float LSE_INIT_VAL = 3e+99;
         static constexpr uint32_t LSE_POP_BUF_START_ADDR = BUFFER_SIZE_BYTE_32K;
         static constexpr uint32_t LSE_POP_BUF_ELE_SIZE = BUFFER_SIZE_BYTE_32K / sizeof(float);

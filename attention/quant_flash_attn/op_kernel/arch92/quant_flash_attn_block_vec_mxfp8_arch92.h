@@ -92,6 +92,8 @@ public:
                                   IsSameType<INPUT_T, hifloat8_t>::value;
     static constexpr uint32_t DB = 2;
     static constexpr uint32_t PRELOAD_N = 2; // C1 C1 C2
+    // 一个 S2 tile 固定拆成 S2_SUB_LOOP_NUM 个 sub-loop
+    static constexpr uint32_t S2_SUB_LOOP_NUM = 2U;
     static constexpr uint32_t s2SplitSize =
         (dTemplateAlign64 == static_cast<uint32_t>(DTemplateType::Aligned256)) ? 128U : 256U;
     static constexpr uint32_t MXFP_GROUP_SIZE = 32U;
@@ -166,8 +168,8 @@ public:
 
     // ub
     TBuf<> commonTBuf_; // common的复用空间
-    TQue<QuePosition::VECOUT, 1> stage1OutQue_[2];
-    TBuf<> pairedPScale_[2];
+    TQue<QuePosition::VECOUT, 1> stage1OutQue_[S2_SUB_LOOP_NUM];
+    TBuf<> pairedPScale_[S2_SUB_LOOP_NUM];
     TQue<QuePosition::VECIN, 1> attenMaskInQue_[2];
     TBuf<> stage2OutBuf_;
     TEventID mte3ToVId_[2]; // 存放MTE3_V的eventId, 2份表示可能存在pingpong
@@ -193,6 +195,10 @@ public:
 
     // 128 行调度单位拆成两个 64 行计算 tile，每个 tile 的 softmax 状态各占 mBaseSize 个 float。
     static constexpr uint32_t mScheduleSize = 128U;
+    // 每个 softmax 状态槽：mScheduleSize 行 FP32（两个 64 行 tile 各 256B）；sum/max/exp 及跨子循环临时槽共用。
+    static constexpr uint32_t SOFTMAX_STATE_SLOT_BYTES = mScheduleSize * sizeof(float);
+    // FD 广播槽：mScheduleSize 行，每行广播为 QFA_FD_BROADCAST_ELEMENTS 个 FP32（一个 32B block）。
+    static constexpr uint32_t FD_BROADCAST_BUF_BYTES = mScheduleSize * QFA_FD_BROADCAST_ELEMENTS * sizeof(float);
     static __aicore__ inline uint32_t stateOffset(const RunInfoX& info)
     {
         return info.mTileIdx * mBaseSize;
@@ -265,7 +271,7 @@ public:
         bmm1ResBuf.WaitCrossCore();
         if (unlikely(runInfo.actVecMSize == 0)) {
             bmm1ResBuf.SetCrossCore();
-            if (((runInfo.actSingleLoopS2Size > s2SplitSize) && (subLoop % 2 == 1)) ||
+            if (((runInfo.actSingleLoopS2Size > s2SplitSize) && (subLoop % S2_SUB_LOOP_NUM == 1)) ||
                 (runInfo.actSingleLoopS2Size <= s2SplitSize)) {
                 if (runInfo.isLastMTile) {
                     outputBuf.SetCrossCore();
@@ -310,7 +316,7 @@ public:
         }
         int64_t totalOutputSize = tSize * constInfo_.realN2Size * constInfo_.realGSize * constInfo_.dSizeV;
         if constexpr (POST_QUANT) {
-            totalOutputSize /= 2;
+            totalOutputSize /= 2; // 2 : post-quant output is 1 byte, init as half (2 bytes)
         }
         int64_t singleCoreSize = (totalOutputSize + constInfo_.coreNum - 1) / constInfo_.coreNum;
         int64_t tailSize = totalOutputSize - constInfo_.aivIdx * singleCoreSize;
@@ -382,41 +388,39 @@ public:
         if (runInfo.actSingleLoopS2Size > s2SplitSize) {
             s2CalcSize = subLoop == 0 ? s2BaseSizeCur : runInfo.actSingleLoopS2Size - s2BaseSizeCur;
         }
+        // 63/6: 向上对齐到 64（63 为掩码，6 为 log2(64)），与 64 元素寄存器的 LoadAlign/StoreAlign 粒度匹配
+        const uint32_t mAlign64ForVf = (runInfo.actMSizeAlign32 + 63) >> 6 << 6;
         if (unlikely(runInfo.isFirstS2Loop)) {
             if (unlikely(!isSkipMask_)) {
                 FaVectorApi::ProcessVec1VfDnMxfp8<T, INPUT_T, false, hasAtten, s2BaseSizeCur>(
                     stage1CastTensor, sumUb, maxUb, mmRes, expUb,
                     this->vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)].template Get<uint8_t>(),
-                    pScaleSubLoop0Tensor, (runInfo.actMSizeAlign32 + 63) >> 6 << 6,
-                    runInfo.actSingleLoopS2SizeAlign / 2, s2CalcSize, static_cast<T>(constInfo_.scaleValue), descaleQK,
-                    pScaleValue_, negativeFloatScalar_, 0.0F, preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop,
-                    maskLine);
+                    pScaleSubLoop0Tensor, mAlign64ForVf, runInfo.actSingleLoopS2SizeAlign / S2_SUB_LOOP_NUM, s2CalcSize,
+                    static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_, negativeFloatScalar_, 0.0F,
+                    preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop, maskLine);
             } else {
                 FaVectorApi::ProcessVec1VfDnMxfp8<T, INPUT_T, false, false, s2BaseSizeCur>(
                     stage1CastTensor, sumUb, maxUb, mmRes, expUb,
                     this->vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)].template Get<uint8_t>(),
-                    pScaleSubLoop0Tensor, (runInfo.actMSizeAlign32 + 63) >> 6 << 6,
-                    runInfo.actSingleLoopS2SizeAlign / 2, s2CalcSize, static_cast<T>(constInfo_.scaleValue), descaleQK,
-                    pScaleValue_, negativeFloatScalar_, 0.0F, preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop,
-                    maskLine);
+                    pScaleSubLoop0Tensor, mAlign64ForVf, runInfo.actSingleLoopS2SizeAlign / S2_SUB_LOOP_NUM, s2CalcSize,
+                    static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_, negativeFloatScalar_, 0.0F,
+                    preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop, maskLine);
             }
         } else {
             if (unlikely(!isSkipMask_)) {
                 FaVectorApi::ProcessVec1VfDnMxfp8<T, INPUT_T, true, hasAtten, s2BaseSizeCur>(
                     stage1CastTensor, sumUb, maxUb, mmRes, expUb,
                     this->vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)].template Get<uint8_t>(),
-                    pScaleSubLoop0Tensor, (runInfo.actMSizeAlign32 + 63) >> 6 << 6,
-                    runInfo.actSingleLoopS2SizeAlign / 2, s2CalcSize, static_cast<T>(constInfo_.scaleValue), descaleQK,
-                    pScaleValue_, negativeFloatScalar_, 0.0F, preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop,
-                    maskLine);
+                    pScaleSubLoop0Tensor, mAlign64ForVf, runInfo.actSingleLoopS2SizeAlign / S2_SUB_LOOP_NUM, s2CalcSize,
+                    static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_, negativeFloatScalar_, 0.0F,
+                    preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop, maskLine);
             } else {
                 FaVectorApi::ProcessVec1VfDnMxfp8<T, INPUT_T, true, false, s2BaseSizeCur>(
                     stage1CastTensor, sumUb, maxUb, mmRes, expUb,
                     this->vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)].template Get<uint8_t>(),
-                    pScaleSubLoop0Tensor, (runInfo.actMSizeAlign32 + 63) >> 6 << 6,
-                    runInfo.actSingleLoopS2SizeAlign / 2, s2CalcSize, static_cast<T>(constInfo_.scaleValue), descaleQK,
-                    pScaleValue_, negativeFloatScalar_, 0.0F, preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop,
-                    maskLine);
+                    pScaleSubLoop0Tensor, mAlign64ForVf, runInfo.actSingleLoopS2SizeAlign / S2_SUB_LOOP_NUM, s2CalcSize,
+                    static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_, negativeFloatScalar_, 0.0F,
+                    preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop, maskLine);
             }
         }
         bmm1ResBuf.SetCrossCore();
@@ -433,8 +437,9 @@ public:
         constexpr uint16_t pScaleDstStride = s2BaseSizeCur / MXFP_GROUP_SIZE / 2 - 1;
         constexpr uint16_t copyTimes = s2BaseSizeCur / MXFP_GROUP_SIZE / 2;
         uint64_t vecOffset = constInfo_.subBlockIdx * pScaleDataLen;
-        if ((runInfo.actSingleLoopS2Size > s2SplitSize) && (subLoop % 2 == 1)) {
+        if ((runInfo.actSingleLoopS2Size > s2SplitSize) && (subLoop % S2_SUB_LOOP_NUM == 1)) {
             for (uint16_t i = 0; i < copyTimes; i++) {
+                // 32: 目的地址偏移步长，BYTE_BLOCK（32B） / sizeof(fp8_e8m0_t) = 32
                 DataCopy(mm2AScaleL1Tensor[vecOffset + i * 32], pScaleSubLoop0Tensor, {4, 1, 0, pScaleDstStride});
             }
         }
@@ -457,7 +462,7 @@ public:
         //-----------------------------------------------------------------
         this->stage1OutQue_[stage1Offset].template FreeTensor(stage1CastTensor);
 
-        if (((runInfo.actSingleLoopS2Size > s2SplitSize) && (subLoop % 2 == 1)) ||
+        if (((runInfo.actSingleLoopS2Size > s2SplitSize) && (subLoop % S2_SUB_LOOP_NUM == 1)) ||
             (runInfo.actSingleLoopS2Size <= s2SplitSize)) {
             if (runInfo.isLastMTile) {
                 outputBuf.SetCrossCore();
@@ -928,27 +933,25 @@ public:
 
     __aicore__ inline void SoftmaxInitBuffer()
     {
-        // 每槽 512 字节：两个 64 行 tile 各占 256 字节 FP32 状态；sum/max/exp 各三轮，再加三个跨子循环临时槽。
-        tPipe_->InitBuffer(softmaxSumBuf_[0], 512);
-        tPipe_->InitBuffer(softmaxSumBuf_[1], 512);
-        tPipe_->InitBuffer(softmaxSumBuf_[2], 512);
+        // 每槽 SOFTMAX_STATE_SLOT_BYTES 字节：sum/max/exp 各 PRELOAD_N+1 轮，再加三个跨子循环临时槽。
+        for (uint32_t i = 0; i < PRELOAD_N + 1U; ++i) {
+            tPipe_->InitBuffer(softmaxSumBuf_[i], SOFTMAX_STATE_SLOT_BYTES);
+        }
+        for (uint32_t i = 0; i < PRELOAD_N + 1U; ++i) {
+            tPipe_->InitBuffer(softmaxMaxBuf_[i], SOFTMAX_STATE_SLOT_BYTES);
+        }
+        for (uint32_t i = 0; i < PRELOAD_N + 1U; ++i) {
+            tPipe_->InitBuffer(softmaxExpBuf_[i], SOFTMAX_STATE_SLOT_BYTES);
+        }
 
-        tPipe_->InitBuffer(softmaxMaxBuf_[0], 512);
-        tPipe_->InitBuffer(softmaxMaxBuf_[1], 512);
-        tPipe_->InitBuffer(softmaxMaxBuf_[2], 512);
-
-        tPipe_->InitBuffer(softmaxExpBuf_[0], 512);
-        tPipe_->InitBuffer(softmaxExpBuf_[1], 512);
-        tPipe_->InitBuffer(softmaxExpBuf_[2], 512);
-
-        tPipe_->InitBuffer(preLoopMaxBuf_, 512);
-        tPipe_->InitBuffer(preLoopSumBuf_, 512);
-        tPipe_->InitBuffer(firstLoopSumBuf_, 512);
+        tPipe_->InitBuffer(preLoopMaxBuf_, SOFTMAX_STATE_SLOT_BYTES);
+        tPipe_->InitBuffer(preLoopSumBuf_, SOFTMAX_STATE_SLOT_BYTES);
+        tPipe_->InitBuffer(firstLoopSumBuf_, SOFTMAX_STATE_SLOT_BYTES);
 
         if constexpr (FLASH_DECODE) {
             // 每行广播为 8 个 FP32，共 128×8×4=4096 字节；队列深度保持 1。
-            tPipe_->InitBuffer(maxBrdcst_, 1, 4096);
-            tPipe_->InitBuffer(sumBrdcst_, 1, 4096);
+            tPipe_->InitBuffer(maxBrdcst_, 1, FD_BROADCAST_BUF_BYTES);
+            tPipe_->InitBuffer(sumBrdcst_, 1, FD_BROADCAST_BUF_BYTES);
         }
     }
 
@@ -958,13 +961,13 @@ public:
         // stage2 保持原来的 128 行 FP32 累计输出，后续各缓冲的申请顺序不变。
         tPipe_->InitBuffer(stage2OutBuf_, mScheduleSize * dTemplateAlign64 * sizeof(T));
         // 每个子循环一个 stage1 / pScale 槽，两个 M tile 复用同一组槽。
-        for (uint32_t i = 0; i < 2; ++i) {
+        for (uint32_t i = 0; i < S2_SUB_LOOP_NUM; ++i) {
             tPipe_->InitBuffer(stage1OutQue_[i], 1, FIRST_STAGE1_BYTES);
         }
-        for (uint32_t i = 0; i < 2; ++i) {
+        for (uint32_t i = 0; i < S2_SUB_LOOP_NUM; ++i) {
             tPipe_->InitBuffer(pairedPScale_[i], 512U);
         }
-        tPipe_->InitBuffer(commonTBuf_, 1024); // 原有 1 KiB 临时计算槽，包含 DN 无效行判值。
+        tPipe_->InitBuffer(commonTBuf_, 1024); // 1024：原有 1 KiB 临时计算槽，包含 DN 无效行判值。
         if constexpr (HAS_MASK && HAS_V_TAIL) {
             tPipe_->InitBuffer(attenMaskInQue_[0], 1, mBaseSize * QFA_VTAIL_SIZE); // V-tail 掩码槽
         }
@@ -978,9 +981,9 @@ public:
             tPipe_->InitBuffer(vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)], 256);
             LocalTensor<uint8_t> vselrIndexesTensor =
                 vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)].template Get<uint8_t>();
-            for (int i = 0; i < 4; i++) {
-                for (int j = 0; j < (256 >> 2); j++) {
-                    vselrIndexesTensor.SetValue(i * (256 >> 2) + j, i + (j << 2));
+            for (int i = 0; i < 4; i++) {              // 4: 256 字节索引分为四路
+                for (int j = 0; j < (256 >> 2); j++) { // 256: 索引表的条目数，一次 Gather的索引向量长度
+                    vselrIndexesTensor.SetValue(i * (256 >> 2) + j, i + (j << 2)); // 256：含义同上
                 }
             }
             UpdateMinCheckValue();
@@ -990,7 +993,7 @@ public:
     __aicore__ inline void ReleaseQueueEventsForFd()
     {
         // 每个 section 的队列均已出队并归还 Tensor；只释放事件，不重置 UB 地址。
-        for (uint32_t i = 0; i < 2U; ++i) {
+        for (uint32_t i = 0; i < S2_SUB_LOOP_NUM; ++i) {
             stage1OutQue_[i].FreeAllEvent();
         }
         if (constInfo_.isSoftmaxLseEnable) {

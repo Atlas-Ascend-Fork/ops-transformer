@@ -64,10 +64,18 @@ public:
     static constexpr bool isFp8 = IsSameType<INPUT_T, fp8_e5m2_t>::value || IsSameType<INPUT_T, fp8_e4m3fn_t>::value ||
                                   IsSameType<INPUT_T, hifloat8_t>::value;
     static constexpr uint32_t DB = 2;
+    // 一个 S2 tile 固定拆成 S2_SUB_LOOP_NUM 个 sub-loop
+    static constexpr uint32_t S2_SUB_LOOP_NUM = 2U;
     static constexpr uint32_t PRELOAD_N = 2; // C1 C1 C2
 
     static constexpr uint32_t s2SplitSize = s2BaseSize >> 1;
     static constexpr uint32_t MXFP_GROUP_SIZE = 32U;
+    // softmax/LSE/广播槽的行容量：128 行调度单位（2 个 64 行计算 tile）。
+    static constexpr uint32_t SOFTMAX_STATE_ROWS = 128U;
+    // ND 路径两张 vselr 索引表：128 条（偶数位索引）+ 64 条（四倍步长索引）。
+    static constexpr uint32_t VSELR_ND_128_ENTRIES = 128U;
+    static constexpr uint32_t VSELR_ND_64_ENTRIES = 64U;
+    static constexpr uint32_t VSELR_ND_INDEX_BYTES = VSELR_ND_128_ENTRIES + VSELR_ND_64_ENTRIES;
     static constexpr bool HAS_MASK = hasAtten;
     static constexpr bool FLASH_DECODE = isFd;
     static constexpr uint32_t initOutputEventId = 0U; // attenOut和lse，刷无效行会用到剩余ub，需要加同步
@@ -136,6 +144,8 @@ public:
 
     // ub
     static constexpr uint32_t mm1ResultSize = mBaseSize * s2SplitSize;
+    // 每个 sub-loop 的 P scale 槽：S 每 MXFP_GROUP_SIZE 列一个 scale
+    static constexpr uint32_t P_SCALE_SLOT_ELEMS = mm1ResultSize / MXFP_GROUP_SIZE;
     static constexpr uint32_t mm2ResultSize = mBaseSize * dTemplateAlign64;
     static constexpr uint32_t stage1OutSize = (mBaseSize + 1) * s2SplitSize;
     static constexpr uint32_t stage2OutSize = (mBaseSize + 1) * dTemplateAlign64;
@@ -279,6 +289,7 @@ public:
         }
         int64_t totalOutputSize = tSize * constInfo_.realN2Size * constInfo_.realGSize * constInfo_.dSizeV;
         if constexpr (POST_QUANT) {
+            // 2: post-quant 输出为 1 字节，初始化按 2 字节（half）粒度计，元素数折半
             totalOutputSize /= 2;
         }
 
@@ -534,7 +545,7 @@ public:
                 static_cast<T>(constInfo_.scaleValue), descaleQK, negativeFloatScalar_, 0.0F, queryScaleUb,
                 deSCaleKValue, pScaleValue_);
         }
-        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CROSS_CORE_SYNC_V1_C1[subLoop % 2]);
+        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CROSS_CORE_SYNC_V1_C1[subLoop % S2_SUB_LOOP_NUM]);
         if constexpr (HAS_MASK) {
             SetFlag<HardEvent::V_MTE2>(V_MTE2_EVENT0); // attenMaskUb FreeTensor
         }
@@ -549,24 +560,25 @@ public:
         uint16_t copyCount = actVecMSizeAlign / 16;
         uint64_t vecOffset = constInfo_.subBlockIdx * pScaleDataLen;
         constexpr uint32_t copyTimes = s2SplitSize / MXFP_GROUP_SIZE / 2;
+        constexpr uint32_t pScaleBlockElems = AttentionCommon::BYTE_BLOCK / sizeof(fp8_e8m0_t); // 32B = 32 个 e8m0
         uint32_t subLoopCnt = (runInfo.actSingleLoopS2Size + s2SplitSize - 1) / s2SplitSize;
         if (unlikely(runInfo.actSingleLoopS2Size <= s2SplitSize)) {
             for (uint16_t i = 0; i < copyTimes;
                  i++) { // PScale在s2方向的block块大小为32，L1上需满足16x2分形，故重复拷贝 copyTimes 次
-                DataCopy(mm2AScaleL1Tensor[vecOffset + i * 32], pScaleSubLoop0Tensor,
+                DataCopy(mm2AScaleL1Tensor[vecOffset + i * pScaleBlockElems], pScaleSubLoop0Tensor,
                          {copyCount, 1, 0, pScaleDstStride});
             }
-        } else if (unlikely(subLoop % 2 == 1)) {
+        } else if (unlikely(subLoop % S2_SUB_LOOP_NUM == 1)) {
             for (uint16_t i = 0; i < copyTimes; i++) {
-                DataCopy(mm2AScaleL1Tensor[(subLoop - 1) * pScaleDataLen + vecOffset + i * 32], pScaleSubLoop0Tensor,
-                         {copyCount, 1, 0, pScaleDstStride});
-                DataCopy(mm2AScaleL1Tensor[subLoop * pScaleDataLen + vecOffset + i * 32], pScaleSubLoop0Tensor[128],
-                         {copyCount, 1, 0, pScaleDstStride});
+                DataCopy(mm2AScaleL1Tensor[(subLoop - 1) * pScaleDataLen + vecOffset + i * pScaleBlockElems],
+                         pScaleSubLoop0Tensor, {copyCount, 1, 0, pScaleDstStride});
+                DataCopy(mm2AScaleL1Tensor[subLoop * pScaleDataLen + vecOffset + i * pScaleBlockElems],
+                         pScaleSubLoop0Tensor[128], {copyCount, 1, 0, pScaleDstStride});
             }
         } else if (unlikely(subLoop == subLoopCnt - 1)) {
             for (uint16_t i = 0; i < copyTimes; i++) {
-                DataCopy(mm2AScaleL1Tensor[subLoop * pScaleDataLen + vecOffset + i * 32], pScaleSubLoop0Tensor[128],
-                         {copyCount, 1, 0, pScaleDstStride});
+                DataCopy(mm2AScaleL1Tensor[subLoop * pScaleDataLen + vecOffset + i * pScaleBlockElems],
+                         pScaleSubLoop0Tensor[128], {copyCount, 1, 0, pScaleDstStride});
             }
         }
 
@@ -888,63 +900,69 @@ public:
     {
         // 保持原地址顺序；stage1 双槽、softmax、临时槽、stage2、P 系数、索引、掩码和可选 LSE 依次排列。
         // softmax 使用 128 行、三轮状态；P 系数 512 字节、临时槽 1024 字节、索引 128+64 字节。
-        uint32_t addrUBStart = (mm1ResultSize * 2 + mm2ResultSize) * sizeof(float);
-        stage1OutQue = LocalTensor<fp8_e4m3fn_t>(TPosition::VECCALC, addrUBStart, stage1OutSize * 2);
+        constexpr uint32_t softmaxStateFloats = SOFTMAX_STATE_ROWS * (PRELOAD_N + 1U); // sum/max/exp 各三轮状态
+        // 每行补齐到一个 32B block（8 个 FP32）
+        constexpr uint32_t paddedRowFloats = SOFTMAX_STATE_ROWS * AttentionCommon::FP32_BLOCK_ELEMENT_NUM;
+        uint32_t addrUBStart = (mm1ResultSize * DB + mm2ResultSize) * sizeof(float);
+        stage1OutQue = LocalTensor<fp8_e4m3fn_t>(TPosition::VECCALC, addrUBStart, stage1OutSize * DB);
 
-        addrUBStart += stage1OutSize * 2 * sizeof(fp8_e4m3fn_t);
-        softmaxSumUB = LocalTensor<float>(TPosition::VECCALC, addrUBStart, 128 * 3);
+        addrUBStart += stage1OutSize * DB * sizeof(fp8_e4m3fn_t);
+        softmaxSumUB = LocalTensor<float>(TPosition::VECCALC, addrUBStart, softmaxStateFloats);
 
-        addrUBStart += 128 * 3 * sizeof(float);
-        softmaxMaxUB = LocalTensor<float>(TPosition::VECCALC, addrUBStart, 128 * 3);
+        addrUBStart += softmaxStateFloats * sizeof(float);
+        softmaxMaxUB = LocalTensor<float>(TPosition::VECCALC, addrUBStart, softmaxStateFloats);
 
-        addrUBStart += 128 * 3 * sizeof(float);
-        softmaxExpUB = LocalTensor<float>(TPosition::VECCALC, addrUBStart, 128 * 3);
+        addrUBStart += softmaxStateFloats * sizeof(float);
+        softmaxExpUB = LocalTensor<float>(TPosition::VECCALC, addrUBStart, softmaxStateFloats);
 
-        addrUBStart += 128 * 3 * sizeof(float);
-        preLoopMaxUB = LocalTensor<float>(TPosition::VECCALC, addrUBStart, 128);
+        addrUBStart += softmaxStateFloats * sizeof(float);
+        preLoopMaxUB = LocalTensor<float>(TPosition::VECCALC, addrUBStart, SOFTMAX_STATE_ROWS);
 
-        addrUBStart += 128 * sizeof(float);
-        preLoopSumUB = LocalTensor<float>(TPosition::VECCALC, addrUBStart, 128);
+        addrUBStart += SOFTMAX_STATE_ROWS * sizeof(float);
+        preLoopSumUB = LocalTensor<float>(TPosition::VECCALC, addrUBStart, SOFTMAX_STATE_ROWS);
 
-        addrUBStart += 128 * sizeof(float);
-        firstLoopSumUB = LocalTensor<float>(TPosition::VECCALC, addrUBStart, 128);
+        addrUBStart += SOFTMAX_STATE_ROWS * sizeof(float);
+        firstLoopSumUB = LocalTensor<float>(TPosition::VECCALC, addrUBStart, SOFTMAX_STATE_ROWS);
 
-        addrUBStart += 128 * sizeof(float);
-        commonUB = LocalTensor<uint8_t>(TPosition::VECCALC, addrUBStart, 1024);
+        addrUBStart += SOFTMAX_STATE_ROWS * sizeof(float);
+        // VF/API 临时计算槽：1 KiB（含 DN 无效行判值）
+        commonUB = LocalTensor<uint8_t>(TPosition::VECCALC, addrUBStart, BUFFER_SIZE_BYTE_1K);
 
-        addrUBStart += 1024 * sizeof(uint8_t);
+        addrUBStart += BUFFER_SIZE_BYTE_1K * sizeof(uint8_t);
         stage2OutBuf = LocalTensor<float>(TPosition::VECCALC, addrUBStart, stage2OutSize);
 
         addrUBStart += stage2OutSize * sizeof(float);
-        pScaleSubLoop0Que = LocalTensor<fp8_e8m0_t>(TPosition::VECCALC, addrUBStart, 512);
+        pScaleSubLoop0Que = LocalTensor<fp8_e8m0_t>(TPosition::VECCALC, addrUBStart, P_SCALE_SLOT_ELEMS);
 
-        addrUBStart += 512 * sizeof(fp8_e8m0_t);
-        vselrIndexesUB = LocalTensor<uint8_t>(TPosition::VECCALC, addrUBStart, 192);
+        addrUBStart += P_SCALE_SLOT_ELEMS * sizeof(fp8_e8m0_t);
+        vselrIndexesUB = LocalTensor<uint8_t>(TPosition::VECCALC, addrUBStart, VSELR_ND_INDEX_BYTES);
 
-        addrUBStart += 192 * sizeof(uint8_t);
+        addrUBStart += VSELR_ND_INDEX_BYTES * sizeof(uint8_t);
         if constexpr (HAS_MASK) {
             attenMaskUB = LocalTensor<uint8_t>(TPosition::VECCALC, addrUBStart, maskSize);
             addrUBStart += maskSize * sizeof(uint8_t);
         }
 
         if (constInfo_.isSoftmaxLseEnable) {
-            softmaxLseUB = LocalTensor<float>(TPosition::VECCALC, addrUBStart, 128 * 8); // 8个重复lse元素（32B对齐）
-            addrUBStart += 128 * 8 * sizeof(float);
+            softmaxLseUB = LocalTensor<float>(TPosition::VECCALC, addrUBStart,
+                                              paddedRowFloats); // 8个重复lse元素（32B对齐）
+            addrUBStart += paddedRowFloats * sizeof(float);
         }
 
         // 前 128 个索引选偶数位置，后 64 个选四倍位置；FD 结束后无需重建。
-        for (int i = 0; i < 128; i++) {
+        for (uint32_t i = 0; i < VSELR_ND_128_ENTRIES; i++) {
+            // 2: vselr 字节步长，fp8 Cast(RegLayout::ZERO/TWO) 的结果落在 32bit 字的第 0/2 字节，隔一取一
             vselrIndexesUB.SetValue(i, i * 2);
         }
 
-        for (int i = 0; i < 64; i++) {
-            vselrIndexesUB[128].SetValue(i, i * 4);
+        for (uint32_t i = 0; i < VSELR_ND_64_ENTRIES; i++) {
+            vselrIndexesUB[VSELR_ND_128_ENTRIES].SetValue(i, i * 4);
         }
 
         if constexpr (FLASH_DECODE) {
-            maxBrdcstUB = LocalTensor<float>(TPosition::VECCALC, addrUBStart, 128 * 8);
-            addrUBStart += 128 * 8 * sizeof(float);
-            sumBrdcstUB = LocalTensor<float>(TPosition::VECCALC, addrUBStart, 128 * 8);
+            maxBrdcstUB = LocalTensor<float>(TPosition::VECCALC, addrUBStart, paddedRowFloats);
+            addrUBStart += paddedRowFloats * sizeof(float);
+            sumBrdcstUB = LocalTensor<float>(TPosition::VECCALC, addrUBStart, paddedRowFloats);
         }
     }
 
@@ -1061,6 +1079,7 @@ public:
         maskInfo.batchIdx = (constInfo_.attenMaskBatch == 1) ? 0 : runInfo.bIdx;
         maskInfo.attenMaskBatchStride = constInfo_.attenMaskS1Size * constInfo_.attenMaskS2Size;
         maskInfo.attenMaskS1Stride = constInfo_.attenMaskS2Size;
+        // 32: 一个 32B block（mask 为 uint8，元素数=字节数），DataCopyPad 的 dstStride 以 block 计
         maskInfo.attenMaskDstStride = (s2SplitSize - AttentionCommon::Align(maskInfo.s2dealNum, 32U)) / 32;
         maskInfo.maskValue = negativeIntScalar_;
         maskInfo.s1LeftPaddingSize = runInfo.qPaddingBeginOffset;

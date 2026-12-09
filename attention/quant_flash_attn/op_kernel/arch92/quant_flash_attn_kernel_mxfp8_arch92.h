@@ -56,6 +56,8 @@ public:
     static constexpr bool USE_DN = CubeBlockType::USE_DN;
     static constexpr bool HAS_MASK = VecFaBlockType::HAS_MASK;
 
+    // 一个 S2 tile 固定拆成 2 个 sub-loop
+    static constexpr uint32_t S2_SUB_LOOP_NUM = 2U;
     static constexpr uint32_t PRELOAD_N = 2; // C1 C1 C1 C2
     static constexpr uint32_t PRELOAD_TASK_CACHE_SIZE = PRELOAD_N + 1;
 
@@ -719,7 +721,7 @@ public:
 
     __aicore__ inline void ComputeVec1(RunInfoX& runInfo, uint32_t subLoop)
     {
-        if (runInfo.mTileIdx == 0 && subLoop % 2 == 0) {
+        if (runInfo.mTileIdx == 0 && subLoop % S2_SUB_LOOP_NUM == 0) {
             vecFaBlock_.ProcessVec1(this->l1PBuffers_.Get(), this->bmm1Buffers_.Get(), runInfo, subLoop);
         } else {
             vecFaBlock_.ProcessVec1(this->l1PBuffers_.GetPre(), this->bmm1Buffers_.Get(), runInfo, subLoop);
@@ -804,10 +806,12 @@ public:
         }
 
         if constexpr (USE_DN) {
+            // 31/5: 向上对齐到 32（31 为掩码，5 为 log2(32)）
             info.actMSizeAlign32 = (info.actMSize + 31) >> 5 << 5;
             info.actVecMSize = info.actMSize;
         } else {
-            info.actMSizeAlign16 = (info.actMSize + 15) >> 4 << 4; // S1方向需要对齐到16的倍数，满足最小分形
+            // 15/4: 向上对齐到 16（15 为掩码，4 为 log2(16)）；S1方向需要对齐到16的倍数，满足最小分形
+            info.actMSizeAlign16 = (info.actMSize + 15) >> 4 << 4;
             info.actVecMSize = info.actMSize;
         }
         info.vecMbaseIdx = 0;

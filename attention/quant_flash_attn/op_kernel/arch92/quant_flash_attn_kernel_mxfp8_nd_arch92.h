@@ -680,7 +680,7 @@ public:
 
     __aicore__ inline void ComputeMm1(RunInfoX& runInfo, uint32_t subLoop)
     {
-        cubeBlock_.IterateBmm1(mm1ResTensor[(bmm1_id % 2) * UB_MM1_SIZE], runInfo, subLoop);
+        cubeBlock_.IterateBmm1(mm1ResTensor[(bmm1_id % UB_MM1_BUFCNT) * UB_MM1_SIZE], runInfo, subLoop);
     }
 
     __aicore__ inline void ComputeMm2(RunInfoX& runInfo, uint64_t loop)
@@ -706,7 +706,7 @@ public:
             }
         }
         vecFaBlock_.ProcessVec1(pL1Tensor[dataOffset], pScaleL1Tensor[slot * L1Layout::P_SCALE_STRIDE],
-                                mm1ResTensor[(bmm1_id % 2) * UB_MM1_SIZE], runInfo, subLoop);
+                                mm1ResTensor[(bmm1_id % UB_MM1_BUFCNT) * UB_MM1_SIZE], runInfo, subLoop);
     }
 
     __aicore__ inline void ComputeVec2(RunInfoX& runInfo)
@@ -787,10 +787,12 @@ public:
         }
 
         if constexpr (USE_DN) {
+            // 31/5: 向上对齐到 32（31 为掩码，5 为 log2(32)）
             info.actMSizeAlign32 = (info.actMSize + 31) >> 5 << 5;
             info.actVecMSize = info.actMSize;
         } else {
-            info.actMSizeAlign16 = (info.actMSize + 15) >> 4 << 4; // S1方向需要对齐到16的倍数，满足最小分形
+            // 15/4: 向上对齐到 16（15 为掩码，4 为 log2(16)）；S1方向需要对齐到16的倍数，满足最小分形
+            info.actMSizeAlign16 = (info.actMSize + 15) >> 4 << 4;
             info.actVecMSize = info.actMSize;
         }
         info.vecMbaseIdx = 0;

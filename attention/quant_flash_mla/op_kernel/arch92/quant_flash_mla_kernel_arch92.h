@@ -536,10 +536,6 @@ public:
         // MLA不合轴: vec视角M减半（V0/V1两核分担）
         info.actVecMSize = info.actMSize;
         info.vecMbaseIdx = 0;
-        // if (constInfo_.subBlockIdx == 1) {
-        //     info.vecMbaseIdx = info.actVecMSize;
-        //     info.actVecMSize = info.actMSize - info.actVecMSize;
-        // }
 
         if ((bN2Start_ == bN2End_ && gS1OStart_ == gS1OEnd_)) {
             info.isS2SplitCore = true;
@@ -589,7 +585,7 @@ public:
         // FD buffers为绝对偏移LocalTensor纯标量构造（不触碰TPipe），SyncAll前调用无副作用，
         // 与flash_attn FD保持一致；FD内部用Mutex轮转双buffer，不占用EventID池
         vecFdBlock_.InitBuffers();
-        AscendC::ICachePreLoad(2);
+        AscendC::ICachePreLoad(2); // 2: PreLoad number
         // FA→FD切换前排空本核全部在途流水线：FA最后tile的workspace GM写（MTE3）与
         // brdcst源buffer读（UB区域与FD工作区重叠）必须全部落地，FD的MTE2/V才能安全覆写；
         // PipeBarrier<PIPE_ALL>等待所有流水线（MTE1/2/3/SCALAR/VECTOR/FIX）在途操作完成，
