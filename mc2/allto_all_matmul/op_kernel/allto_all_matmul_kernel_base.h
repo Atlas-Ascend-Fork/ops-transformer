@@ -42,8 +42,8 @@ private:
     GM_ADDR transOutGM_;
 
 private:
-    __aicore__ inline void ProcessTile(uint32_t taskCnt);
-    __aicore__ inline void ProcessTail(uint32_t taskCnt);
+    __aicore__ inline bool ProcessTile(uint32_t taskCnt);
+    __aicore__ inline void ProcessTail(uint32_t taskCnt, uint32_t commIndexOffset);
 };
 
 template <typename SchedulerType, typename SchedulerContextType, typename AlltoAllMatmulTilingDataType, bool SEP_BIAS>
@@ -84,13 +84,14 @@ AlltoAllMatmulKernelBase<SchedulerType, SchedulerContextType, AlltoAllMatmulTili
 {
     auto&& mc2Tiling_ = tilingData_->alltoAllMatmulTilingInfo;
     // 启动主块流水
+    bool tailPrepared = false;
     if (mc2Tiling_.tileCnt > 0) {
-        ProcessTile(mc2Tiling_.tileCnt);
+        tailPrepared = ProcessTile(mc2Tiling_.tileCnt);
     }
 
     // 启动尾块流水
     if (mc2Tiling_.tailCnt > 0) {
-        ProcessTail(mc2Tiling_.tailCnt);
+        ProcessTail(mc2Tiling_.tailCnt, tailPrepared ? mc2Tiling_.tileCnt : 0);
     }
 
     // 结束流水线
@@ -98,7 +99,7 @@ AlltoAllMatmulKernelBase<SchedulerType, SchedulerContextType, AlltoAllMatmulTili
 }
 
 template <typename SchedulerType, typename SchedulerContextType, typename AlltoAllMatmulTilingDataType, bool SEP_BIAS>
-__aicore__ inline void AlltoAllMatmulKernelBase<SchedulerType, SchedulerContextType, AlltoAllMatmulTilingDataType,
+__aicore__ inline bool AlltoAllMatmulKernelBase<SchedulerType, SchedulerContextType, AlltoAllMatmulTilingDataType,
                                                 SEP_BIAS>::ProcessTile(uint32_t taskCnt)
 {
     auto&& mc2Tiling_ = tilingData_->alltoAllMatmulTilingInfo;
@@ -150,12 +151,26 @@ __aicore__ inline void AlltoAllMatmulKernelBase<SchedulerType, SchedulerContextT
     pipeLineContext_.communicationContext->strideCount = pipeLineContext_.transposeContext->nextSrcBlockOffset;
     pipeLineContext_.communicationContext->hcclDataType = mc2Tiling_.hcclDataType;
 
+    if constexpr (SEP_BIAS) {
+        if (mc2Tiling_.tailCnt > 0) {
+            auto tailComm = *pipeLineContext_.communicationContext;
+            const uint64_t tailOffset = static_cast<uint64_t>(taskCnt) * tailComm.sendOffset;
+            tailComm.taskCnt = mc2Tiling_.tailCnt;
+            tailComm.sendBuffer += tailOffset;
+            tailComm.recvBuffer += tailOffset;
+            tailComm.sendCount = static_cast<uint64_t>(mc2Tiling_.tailM) * mc2Tiling_.rankK;
+            tailComm.sendOffset = tailComm.sendCount * sizeof(DTYPE_X1);
+            tailComm.recvOffset = tailComm.sendOffset;
+            return pipeLine_->Process(taskCnt, &tailComm);
+        }
+    }
     pipeLine_->Process(taskCnt);
+    return false;
 }
 
 template <typename SchedulerType, typename SchedulerContextType, typename AlltoAllMatmulTilingDataType, bool SEP_BIAS>
 __aicore__ inline void AlltoAllMatmulKernelBase<SchedulerType, SchedulerContextType, AlltoAllMatmulTilingDataType,
-                                                SEP_BIAS>::ProcessTail(uint32_t taskCnt)
+                                                SEP_BIAS>::ProcessTail(uint32_t taskCnt, uint32_t commIndexOffset)
 {
     auto&& mc2Tiling_ = tilingData_->alltoAllMatmulTilingInfo;
     // 复用的变量
@@ -200,7 +215,11 @@ __aicore__ inline void AlltoAllMatmulKernelBase<SchedulerType, SchedulerContextT
     pipeLineContext_.communicationContext->recvOffset = pipeLineContext_.communicationContext->sendOffset;
     pipeLineContext_.communicationContext->sendCount = tailMMultiRankK;
 
-    pipeLine_->Process(taskCnt);
+    if constexpr (SEP_BIAS) {
+        pipeLine_->Process(taskCnt, nullptr, commIndexOffset);
+    } else {
+        pipeLine_->Process(taskCnt);
+    }
 }
 }; // namespace Mc2Kernel
 #endif
