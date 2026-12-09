@@ -1222,6 +1222,11 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckPertokenWeightNzShape(const gert:
 
 bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeInputsPertoken()
 {
+    // Valid group prefixes and the sum of group lengths are bounded by M (TCubeTiling::M).
+    OP_CHECK_IF(inputParams_.mSize > INT32_MAX,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opType, "M", std::to_string(inputParams_.mSize),
+                                                      "per-token M must fit in int32"),
+                return false);
     auto wStorageShape = context_->GetDynamicInputShape(WEIGHT_INDEX, 0);
     OP_CHECK_IF(wStorageShape == nullptr,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opType, "weight", "nullptr",
