@@ -46,8 +46,8 @@
 |[all_to_all_quant_matmul](../../mc2/allto_all_matmul_v2/docs/torchapi_all_to_all_quant_matmul.md)|完成All-to-All通信与MX量化矩阵乘法的融合计算。|-|默认支持确定性计算|-|
 |[causal_conv1d_fn](../../mamba/causal_conv1d/docs/torchapi_causal_conv1d_fn.md)| 因果一维卷积前向计算（prefill/chunk-prefill），封装aclnnCausalConv1dFn。| - | 默认支持确定性计算 |-|
 |[causal_conv1d_update](../../mamba/causal_conv1d/docs/torchapi_causal_conv1d_update.md)| 因果一维卷积状态更新（decode/update），封装aclnnCausalConv1dUpdate。 | - | 默认支持确定性计算 |-|
-|[compressor](../../attention/compressor/docs/torchapi_compressor.md)| 将每cmp_ratio个token的KV cache压缩成一个，然后每个token与这些压缩的KV cache进行DSA计算。| 默认支持确定性计算 | 默认支持确定性计算  |-|
-|[compressor_v2](../../attention/compressor/docs/torchapi_compressor_v2.md)| 将每cmp_ratio个token的KV cache压缩成一个，然后每个token与这些压缩的KV cache进行DSA计算，支持不传ape。| 默认支持确定性计算 | 默认支持确定性计算  |-|
+|[compressor](../../attention/compressor/docs/torchapi_compressor.md)| 将每cmp_ratio个token的KV cache压缩成一个，然后每个token与这些压缩的KV cache进行DSA计算。| 默认支持确定性计算 | 默认支持确定性计算  | 默认支持确定性计算 |
+|[compressor_v2](../../attention/compressor/docs/torchapi_compressor_v2.md)| 将每cmp_ratio个token的KV cache压缩成一个，然后每个token与这些压缩的KV cache进行DSA计算，支持不传ape。| 默认支持确定性计算 | 默认支持确定性计算  | 默认支持确定性计算  |
 |[engram_fused_weight](../../engram/engram_fused_weight/docs/torchapi_engram_fused_weight.md)| 实现 Engram 门控的权重融合。 | - | 默认支持确定性计算 |-|
 |[engram_gate](../../engram/engram_gate/docs/torchapi_engram_gate.md)| 执行 Engram 残差门控前向计算。 | - | 默认支持确定性计算 |-|
 |[engram_hash](../../engram/engram_hash/docs/torchapi_engram_hash.md)| 实现 Engram 门控的 n-gram 哈希索引计算 | - | 默认支持确定性计算 |-|
@@ -99,7 +99,7 @@
 |[pool_key_indexer](../../attention/pool_key_indexer/docs/torchapi_pool_key_indexer.md)|将多个连续token打包成一个pool（池），以pool为单位计算注意力相关性分数并选取top-k位置，从而在保持稀疏注意力优势的同时减少索引开销。|默认支持确定性计算|默认支持确定性计算|-|
 |[qkv_rms_norm_rope_cache_with_k_scale](../../posembedding/qkv_rms_norm_rope_cache_with_k_scale/docs/torchapi_qkv_rms_norm_rope_cache_with_k_scale.md)|融合Q/K/V拆分、Q/K RMSNorm、RoPE/M-RoPE、量化和KV Cache更新，支持原地与函数式接口及M-RoPE MX场景。|-|默认支持确定性计算|-|
 |[quant_all_reduce](../../mc2/quant_all_reduce/docs/torchapi_quant_all_reduce.md)|实现低比特数据的AllReduce通信，在通信的过程中对数据进行反量化，并输出通信结果。|-|-|-|
-|[quant_compressor](../../attention/quant_compressor/docs/torchapi_quant_compressor.md)|Compressor的量化版本，将每4或128个token的KV cache压缩成一个，然后每个token与这些压缩的KV cache进行DSA计算。|-|默认支持确定性计算|-|
+|[quant_compressor](../../attention/quant_compressor/docs/torchapi_quant_compressor.md)|Compressor的量化版本，将每4或128个token的KV cache压缩成一个，然后每个token与这些压缩的KV cache进行DSA计算。|-|默认支持确定性计算|默认支持确定性计算|
 |[quant_flash_attn](../../attention/quant_flash_attn/docs/torchapi_quant_flash_attn.md)| 调用`QuantFlashAttn`算子完成MxFP8/HiF8/MxFP4量化场景下的全量化注意力计算，训练推理归一化。|-|默认支持确定性计算|-|
 |[quant_flash_attn_grad](../../attention/quant_flash_attn_grad/docs/torchapi_quant_flash_attn_grad.md)| 调用`QuantFlashAttnGrad`算子完成HiF8量化场景下的全量化注意力计算，训练推理归一化。|-|默认支持确定性计算|-|
 |[quant_flash_mla](../../attention/quant_flash_mla/docs/torchapi_quant_flash_mla.md)| 调用`QuantFlashMla`算子完成MLA全量化KV-cache的Paged Attention注意力计算，须与`quant_flash_mla_metadata`配套使用。|-|默认支持确定性计算|-|
