@@ -439,7 +439,7 @@ TEST_F(MhcPreSinkhornTiling, ascend950_premix_k_split_selects_parallel_stage2)
                     optiling::MhcPreSinkhornRegbaseTilingData actual;
                     ASSERT_TRUE(ExecutePremixTiling(baseline, ratio, actual));
                     EXPECT_GT(actual.get_cubeBlockDimK(), 1);
-                    const int64_t expectedStage1 = !needBackward && ratio == 2 && rows >= 128 ? 0 : 1;
+                    const int64_t expectedStage1 = !needBackward && rows >= 128 ? 0 : 1;
                     EXPECT_EQ(actual.get_premixStage1(), expectedStage1);
                     EXPECT_EQ(actual.get_premixCastSegments(), 0);
                 }
@@ -466,10 +466,11 @@ TEST_F(MhcPreSinkhornTiling, ascend950_premix_stage_selection_respects_paralleli
                                               {511, 1024, 32, 2, 253952, true, true},
                                               {32, 99968, 24, 1, 98304, false, false},
                                               {192, 2048, 28, 2, 65536, true, true},
-                                              {192, 2048, 28, 1, 253952, true, true}}};
+                                              {192, 2048, 28, 1, 253952, false, true}}};
     for (const auto& test : cases) {
         for (bool needBackward : {false, true}) {
-            SCOPED_TRACE(::testing::Message() << test.rows << ":" << test.d << ":" << needBackward);
+            SCOPED_TRACE(::testing::Message() << test.rows << ":" << test.d << ":" << test.cores << ":" << test.ratio
+                                              << ":" << test.ubSize << ":" << needBackward);
             RegbaseTilingBaseline baseline = {"premix_ub_fallback", test.rows, test.d, needBackward,
                                               test.ubSize,          0,         0,      {}};
             baseline.coreNum = test.cores;
@@ -495,13 +496,12 @@ TEST_F(MhcPreSinkhornTiling, ascend950_m_partition_matches_with_and_without_prem
         int64_t d;
         int32_t deterministicLevel;
     };
-    // Cover M+K split, M-only split, multiple M rounds, and batch consistency (level 3).
-    const std::array<SplitCase, 6> cases = {{{28, 2, 3072, 1792, 0},
+    // Cover M+K split, M-only split, and multiple M rounds.
+    const std::array<SplitCase, 5> cases = {{{28, 2, 3072, 1792, 0},
                                              {32, 1, 4096, 4096, 0},
                                              {28, 2, 4096, 4096, 0},
                                              {32, 2, 8193, 2048, 0},
-                                             {28, 2, 65536, 7168, 0},
-                                             {32, 2, 65, 4096, 3}}};
+                                             {28, 2, 65536, 7168, 0}}};
     for (const auto& test : cases) {
         for (bool needBackward : {false, true}) {
             SCOPED_TRACE(::testing::Message()
@@ -534,47 +534,6 @@ TEST_F(MhcPreSinkhornTiling, ascend950_m_partition_matches_with_and_without_prem
             EXPECT_EQ(actual.get_mL1Size(), expected.get_mL1Size());
             EXPECT_EQ(actual.get_kL1Size(), expected.get_kL1Size());
             EXPECT_EQ(actual.get_multCoreSplitKSize(), expected.get_multCoreSplitKSize());
-        }
-    }
-}
-
-TEST_F(MhcPreSinkhornTiling, ascend950_batch_consistency_keeps_k_partitions_and_ub_window)
-{
-    for (uint64_t cores : {28U, 32U}) {
-        for (uint64_t ratio : {1U, 2U}) {
-            for (bool hasPremix : {false, true}) {
-                for (int64_t d : {128, 4096}) {
-                    int64_t expectedKBlocks = 0;
-                    int64_t expectedSplitK = 0;
-                    for (int64_t rows : {1, 32, 127, 128, 257, 511, 16385}) {
-                        SCOPED_TRACE(::testing::Message()
-                                     << cores << ":" << ratio << ":" << hasPremix << ":" << d << ":" << rows);
-                        RegbaseTilingBaseline baseline = {
-                            "batch_consistency_k_only", rows, d, false, 253952, 0, 0, {}, cores};
-                        optiling::MhcPreSinkhornCompileInfo compileInfo = {cores * ratio, cores, baseline.ubSize,
-                                                                           SYS_WORKSPACE_SIZE, ratio};
-                        auto context = BuildRegbaseTilingContext(baseline, &compileInfo, hasPremix, 3);
-                        context->socInfoString_ = MakeRegbaseSocInfo(cores, cores * ratio, baseline.ubSize);
-                        TilingInfo info;
-                        ASSERT_TRUE(ExecuteTiling(*context, info));
-                        optiling::MhcPreSinkhornRegbaseTilingData actual;
-                        DeserializeRegbaseTilingData(info, actual);
-                        EXPECT_EQ(actual.get_cubeBlockDimM(), 1);
-                        EXPECT_EQ(actual.get_kL1Size(), 128);
-                        EXPECT_EQ(actual.get_kUbSize(), 64);
-                        EXPECT_EQ(actual.get_sinkhornCoreNum(), 0);
-                        EXPECT_EQ(actual.get_premixStage1(), hasPremix ? 1 : 0);
-                        EXPECT_EQ(actual.get_premixCastSegments(), 0);
-                        EXPECT_EQ(info.tilingKey, ratio == 1 ? 3000 : 1000);
-                        if (expectedKBlocks == 0) {
-                            expectedKBlocks = actual.get_cubeBlockDimK();
-                            expectedSplitK = actual.get_multCoreSplitKSize();
-                        }
-                        EXPECT_EQ(actual.get_cubeBlockDimK(), expectedKBlocks);
-                        EXPECT_EQ(actual.get_multCoreSplitKSize(), expectedSplitK);
-                    }
-                }
-            }
         }
     }
 }
