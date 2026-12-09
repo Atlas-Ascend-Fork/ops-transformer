@@ -184,7 +184,7 @@ def checked_result(outputs, dtype, source):
     return outputs[0].to(dtype), outputs[1]
 
 
-def golden_from_inputs(q, *, promote, **inputs):
+def golden_from_inputs(q, *, promote, short_soc_version=None, **inputs):
     """Pass the finalized CPU tensors to the existing pytest Golden."""
     op_input = {
         name: cpu_tensor(value)
@@ -194,7 +194,9 @@ def golden_from_inputs(q, *, promote, **inputs):
     }
     op_input["q"] = cpu_tensor(q)
     native = load_pytest_golden()
-    return native.generate_cpu_golden({"input": op_input}, promote=promote)
+    return native.generate_cpu_golden(
+        {"input": op_input}, promote=promote, soc_hint=short_soc_version
+    )
 
 
 def reference_from_inputs(q, *, promote, **inputs):

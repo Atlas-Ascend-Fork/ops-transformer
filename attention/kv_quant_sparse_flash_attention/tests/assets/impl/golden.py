@@ -578,7 +578,11 @@ def reference_from_inputs(
             key_quant_mode,
             value_quant_mode,
         )
-    arch35_softmax = not promote and key_quant_mode == 2 and uses_arch35_softmax()
+    arch35_softmax = (
+        not promote
+        and key_quant_mode == 2
+        and uses_arch35_softmax(kwargs.get("short_soc_version"))
+    )
     for q, k, v, sink, out_index, _ in rows(mixed=not promote):
         if not k.shape[0]:
             continue

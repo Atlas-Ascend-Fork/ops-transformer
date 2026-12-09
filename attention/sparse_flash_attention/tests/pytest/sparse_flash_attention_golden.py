@@ -14,6 +14,10 @@ import math
 import os
 import torch
 import copy
+import re
+import subprocess
+from functools import lru_cache
+from pathlib import Path
 
 if __package__:
     from . import generate_tensor_data
@@ -25,12 +29,111 @@ SFA_CUBE_K_GROUP = 16
 SFA_S2_TAIL_MIN_ORIGIN = 64
 
 
+def _read_soc_tool(*command):
+    try:
+        return subprocess.check_output(
+            command, stderr=subprocess.DEVNULL, text=True, errors="replace", timeout=3
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+@lru_cache(maxsize=8)
+def _soc_from_device(visible_devices):
+    device_ids = visible_devices.split(",") if visible_devices is not None else []
+    if any(not device_id.isdecimal() for device_id in device_ids):
+        return ""
+
+    model = r"(?:ascend[ \t]*)?((?:310|350|910|950|960)[a-z0-9_]*)\b"
+    # Use the chip logic ID from info -m and allow columns after the chip name.
+    rows = re.findall(
+        r"^[ \t]*\d+[ \t]+\d+[ \t]+(\d+)(?:[ \t]+(?:\d+|-))*?[ \t]+" + model,
+        _read_soc_tool("npu-smi", "info", "-m"),
+        re.IGNORECASE | re.MULTILINE,
+    )
+    chips = {
+        name.lower()
+        for device_id, name in rows
+        if not device_ids or device_id in device_ids
+    }
+    if len(chips) > 1:
+        return ""
+    chip = next(iter(chips), "")
+    if chip and chip not in ("910", "950", "960"):
+        return "ascend" + chip
+
+    if len(device_ids) <= 1:
+        # asys reports one device. Query the selected device when the process has one.
+        cann = os.environ.get("ASCEND_HOME_PATH") or os.environ.get(
+            "ASCEND_TOOLKIT_HOME"
+        )
+        asys = Path(cann) / "tools/ascend_system_advisor/asys/asys" if cann else None
+        command = str(asys) if asys and asys.is_file() else "asys"
+        device_id = device_ids[0] if device_ids else "0"
+        match = re.search(
+            r"^[ \t|]*Chip Name[ \t]*[|:][ \t]*" + model,
+            _read_soc_tool(command, "info", "-r=status", f"-d={device_id}"),
+            re.IGNORECASE | re.MULTILINE,
+        )
+        if match and match[1].lower() not in ("910", "960"):
+            return "ascend" + match[1].lower()
+    return "ascend950" if chip == "950" else ""
+
+
+def _soc_from_cann():
+    opp_path = os.environ.get("ASCEND_OPP_PATH")
+    if not opp_path:
+        return ""
+    opp = Path(opp_path).resolve()
+    install_info = (
+        opp.parent / f"{os.uname().machine}-linux" / "ascend_ops_install.info"
+    )
+    try:
+        package_fields = install_info.read_text(
+            encoding="utf-8", errors="replace"
+        ).splitlines()
+    except OSError:
+        package_fields = ()
+    package = next(
+        (
+            line.partition("=")[2].strip().lower()
+            for line in package_fields
+            if line.partition("=")[0].strip() == "package_name"
+        ),
+        "",
+    )
+    for marker, soc in (
+        ("cann-950", "ascend950"),
+        ("cann-960pr", "ascend960pr"),
+        ("cann-960dt", "ascend960dt"),
+        ("cann-910b", "ascend910b"),
+        ("cann-a3", "ascend910_93"),
+        ("cann-910_93", "ascend910_93"),
+    ):
+        if marker in package:
+            return soc
+    if os.environ.get("ASCEND_CUSTOM_OPP_PATH"):
+        return ""
+    config = opp / "built-in/op_impl/ai_core/tbe/kernel/config"
+    manifests = config.glob("*/ops_transformer/sparse_flash_attention.json")
+    socs = {manifest.parents[1].name for manifest in manifests if manifest.is_file()}
+    return next(iter(socs)) if len(socs) == 1 else ""
+
+
+def _reference_soc(soc_hint=None):
+    soc = (
+        _soc_from_device(os.environ.get("ASCEND_RT_VISIBLE_DEVICES"))
+        or _soc_from_cann()
+        or os.environ.get("SOC_VERSION")
+    )
+    soc = (soc or soc_hint or "").strip().lower()
+    if soc.startswith(("310", "910", "950", "960")):
+        return "ascend" + soc
+    return "" if soc == "cpu" else soc
+
+
 def uses_arch35_reference(soc_hint=None):
-    soc = os.environ.get("SOC_VERSION") or soc_hint
-    if not soc:
-        npu = getattr(torch, "npu", None)
-        soc = npu.get_device_name() if npu is not None and npu.is_available() else ""
-    soc = soc.lower()
+    soc = _reference_soc(soc_hint)
     return soc in ("a5", "arch35") or soc.startswith("ascend950")
 
 
@@ -832,13 +935,12 @@ def compute_golden_row(
     result, maximum, total = _attention_from_scores(
         scores, v, sink, q_dtype, promote, quantize_exp
     )
-    if not promote and preserve_overflow:
-        # Match A5 ordinary-precision overflow for TTK special-value comparison.
-        return result, maximum, total
     overflow = ~scores.isfinite().all(dim=-1) | ~result.isfinite().all(dim=-1)
     if overflow.any():
-        # Keep the QK scale, max shift, softmax and PV wide before narrowing outputs.
         wide_scores = (q[overflow].double() @ k.double().T) * scale
+        if not promote and preserve_overflow:
+            # Recover the dot product sign, then apply ordinary FP32 softmax.
+            wide_scores = wide_scores.float()
         wide_sink = None if sink is None else sink[overflow]
         recovered, wide_max, wide_sum = _attention_from_scores(
             wide_scores, v, wide_sink, q_dtype, promote, quantize_exp
