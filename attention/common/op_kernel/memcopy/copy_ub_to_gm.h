@@ -29,7 +29,10 @@ __aicore__ inline void SafeStrideCopy(GlobalTensor<OUT_T> gmTensor, const LocalT
     // B*S过大时，跳写参数dataCopyParams.dstStride(uint32_t)计算结果将溢出，使用for循环拷贝代替
     if (unlikely(dstStride > UINT32_MAX)) {
         uint64_t gmSingleStride = (dstStride + blockLen) / sizeof(OUT_T);
-        uint64_t ubSingleStride = (srcStride * AttentionCommon::BYTE_BLOCK + blockLen) / sizeof(OUT_T);
+        // DataCopyPad consumes a whole number of UB blocks even for a single FP32 value.
+        const uint64_t blockBytes = AttentionCommon::BYTE_BLOCK;
+        const uint64_t payloadBlocks = (blockLen + blockBytes - 1) / blockBytes;
+        const uint64_t ubSingleStride = (srcStride + payloadBlocks) * blockBytes / sizeof(OUT_T);
         dataCopyParams.blockCount = 1;
         dataCopyParams.blockLen = blockLen;
         dataCopyParams.srcStride = 0;
@@ -220,37 +223,50 @@ public:
             return;
         }
         auto& offsetCalculator = dstTensor.offsetCalculator;
-        uint32_t gSize = (uint32_t)offsetCalculator.GetDimG();
-        uint32_t s1IdxStart = gmCoord.gS1Idx / gSize;
-        uint32_t gIdxStart = gmCoord.gS1Idx % gSize;
-        // 末行索引(含), 避免 deal 恰好结束在 S1 边界时多写一个 S1
-        uint32_t lastIdx = gmCoord.gS1Idx + gmCoord.gS1DealSize - 1;
-        uint32_t s1IdxEnd = lastIdx / gSize;
-        uint32_t gIdxEnd = lastIdx % gSize;
-        uint32_t blockLen = sizeof(T);
-        // LSE_TN2G: G 维连续(dstStride=0); LSE_N2GT: 相邻 G 间隔 T; LSE_BN2GS1: 相邻 G 间隔 S1
-        uint64_t dstStride = (offsetCalculator.GetStrideG() - 1) * sizeof(T); // 单位为Byte
-        uint64_t ubOffset = 0;
-
+        const uint32_t gSize = offsetCalculator.GetDimG();
+        const uint32_t s1IdxStart = gmCoord.gS1Idx / gSize;
+        const uint32_t gIdxStart = gmCoord.gS1Idx % gSize;
+        const uint32_t rows = gmCoord.gS1DealSize;
+        const uint64_t dstStride = (offsetCalculator.GetStrideS1() - 1) * sizeof(T);
+        const uint64_t firstGmOffset = offsetCalculator.GetOffset(gmCoord.bIdx, gmCoord.n2Idx, gIdxStart, s1IdxStart);
         // gSize==1(如 MHA, Nq==Nkv)时一行即一个 S1, 相邻行在 GM 上等距, 整段一次跳写
         if (unlikely(gSize == 1)) {
-            uint64_t gmOffset = offsetCalculator.GetOffset(gmCoord.bIdx, gmCoord.n2Idx, 0, s1IdxStart);
-            uint64_t rowStride = offsetCalculator.GetStrideS1();
-            SafeStrideCopy<T>(dstTensor.gmTensor[gmOffset], lseSrc, gmCoord.gS1DealSize, blockLen, 0,
-                              (rowStride - 1) * sizeof(T));
+            SafeStrideCopy<T>(dstTensor.gmTensor[firstGmOffset], lseSrc, rows, sizeof(T), 0, dstStride);
             return;
         }
 
-        // 单循环: 首个 S1 从 gIdxStart 起写, 中间写满 gSize 行, 末个 S1 写至 gIdxEnd
-        uint32_t startG = gIdxStart;
-        uint64_t gmOffset = offsetCalculator.GetOffset(gmCoord.bIdx, gmCoord.n2Idx, startG, s1IdxStart);
-        for (uint32_t s1Idx = s1IdxStart; s1Idx <= s1IdxEnd; s1Idx++) {
-            uint32_t blockCount = (s1Idx != s1IdxEnd) ? (gSize - startG) : (gIdxEnd + 1 - startG);
-            SafeStrideCopy<T>(dstTensor.gmTensor[gmOffset], lseSrc[ubOffset], blockCount, blockLen, 0, dstStride);
-            // 下一 S1 的起始位置(gIdx=0): 跨过一个 S1 间距, 回退本段已消费的 startG 行
-            gmOffset += offsetCalculator.GetStrideS1() - startG * offsetCalculator.GetStrideG();
-            startG = 0;
-            ubOffset += blockCount * AttentionCommon::FP32_BLOCK_ELEMENT_NUM;
+        // 选择搬运方向: 每个触及的 S1 行发一次 DataCopyPad(按 S1 搬), 或同一头相邻 S1 在 GM 上连续时每头发一次(按头搬)
+        const uint32_t s1Copies = 1 + (gIdxStart + rows - 1) / gSize;
+        constexpr uint32_t contiguousCopyWeight = 3;
+        if (rows <= gSize || dstStride != 0 || gSize > contiguousCopyWeight * s1Copies) {
+            const uint64_t strideG = offsetCalculator.GetStrideG();
+            const uint64_t headStride = (strideG - 1) * sizeof(T);
+            uint64_t gmOffset = firstGmOffset;
+            uint32_t startG = gIdxStart;
+            uint32_t copied = 0;
+            while (copied < rows) {
+                const uint32_t remaining = rows - copied;
+                const uint32_t blockCount = remaining < gSize - startG ? remaining : gSize - startG;
+                SafeStrideCopy<T>(dstTensor.gmTensor[gmOffset],
+                                  lseSrc[copied * AttentionCommon::FP32_BLOCK_ELEMENT_NUM], blockCount, sizeof(T), 0,
+                                  headStride);
+                copied += blockCount;
+                gmOffset = gmOffset - startG * strideG + offsetCalculator.GetStrideS1();
+                startG = 0;
+            }
+            return;
+        }
+
+        const uint32_t rowsPerHead = rows / gSize;
+        const uint32_t extraRows = rows % gSize;
+        // S1G 排布下同一头的相邻 S1 在 UB 上间隔 gSize 个块
+        for (uint32_t i = 0; i < gSize; ++i) {
+            const uint32_t gIdx = gIdxStart + i;
+            const bool wrapped = gIdx >= gSize;
+            const uint64_t gmOffset = offsetCalculator.GetOffset(gmCoord.bIdx, gmCoord.n2Idx,
+                                                                 wrapped ? gIdx - gSize : gIdx, s1IdxStart + wrapped);
+            SafeStrideCopy<T>(dstTensor.gmTensor[gmOffset], lseSrc[i * AttentionCommon::FP32_BLOCK_ELEMENT_NUM],
+                              rowsPerHead + (i < extraRows), sizeof(T), gSize - 1, dstStride);
         }
     }
 };
@@ -276,13 +292,13 @@ public:
         if (s1Size == 0) {
             return;
         }
-        uint32_t gIdxStart = gmCoord.gS1Idx / s1Size;
-        uint32_t s1IdxStart = gmCoord.gS1Idx % s1Size;
+        const uint32_t gIdxStart = gmCoord.gS1Idx / s1Size;
+        const uint32_t s1IdxStart = gmCoord.gS1Idx % s1Size;
         // 末行索引(含), 避免 deal 恰好结束在 G 边界时多写一个 G
-        uint32_t lastIdx = gmCoord.gS1Idx + gmCoord.gS1DealSize - 1;
-        uint32_t gIdxEnd = lastIdx / s1Size;
-        uint32_t s1IdxEnd = lastIdx % s1Size;
-        uint32_t blockLen = sizeof(T);
+        const uint32_t lastIdx = gmCoord.gS1Idx + gmCoord.gS1DealSize - 1;
+        const uint32_t gIdxEnd = lastIdx / s1Size;
+        const uint32_t s1IdxEnd = lastIdx % s1Size;
+        const uint32_t blockLen = sizeof(T);
         // LSE_BN2GS1: S1 维连续(dstStride=0); LSE_N2GT: T 维连续(dstStride=0); LSE_TN2G: 相邻 T 间隔 N2*G
         uint64_t dstStride = 0;
         if constexpr (GM_FORMAT == GmFormat::LSE_TN2G) {
@@ -294,7 +310,7 @@ public:
         uint32_t startS = s1IdxStart;
         uint64_t gmOffset = offsetCalculator.GetOffset(gmCoord.bIdx, gmCoord.n2Idx, gIdxStart, startS);
         for (uint32_t gIdx = gIdxStart; gIdx <= gIdxEnd; gIdx++) {
-            uint32_t blockCount = (gIdx != gIdxEnd) ? (s1Size - startS) : (s1IdxEnd + 1 - startS);
+            const uint32_t blockCount = (gIdx != gIdxEnd) ? (s1Size - startS) : (s1IdxEnd + 1 - startS);
             SafeStrideCopy<T>(dstTensor.gmTensor[gmOffset], lseSrc[ubOffset], blockCount, blockLen, 0, dstStride);
             // 下一 G 的起始位置(s1Idx=0): 跨过一个 G 间距, 回退本段已消费的 startS 行
             gmOffset += offsetCalculator.GetStrideG() - startS * offsetCalculator.GetStrideS1();
@@ -315,7 +331,7 @@ public:
         if (gmCoord.s1DealSize == 0) {
             return;
         }
-        uint64_t gmOffset =
+        const uint64_t gmOffset =
             dstTensor.offsetCalculator.GetOffset(gmCoord.bIdx, gmCoord.n2Idx, gmCoord.gIdx, gmCoord.s1Idx);
         SafeStrideCopy<T>(dstTensor.gmTensor[gmOffset], lseSrc, gmCoord.s1DealSize, sizeof(T), 0, 0);
     }
