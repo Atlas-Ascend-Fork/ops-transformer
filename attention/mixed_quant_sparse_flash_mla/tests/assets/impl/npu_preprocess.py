@@ -281,7 +281,7 @@ def run_metadata(arguments, metadata):
 
 
 def run_qm4_metadata(q, ori_kv, cmp_kv, metadata, kwargs):
-    """quant_mode=4 shares the quant_mode=1 scheduler ABI, not its dispatch."""
+    """Generate metadata for the mode-4 MQSMLA DSL path."""
     if metadata is not None:
         return None
     dtypes = kwargs.get("tensor_dtypes") or ()
@@ -343,7 +343,7 @@ def run_qm4_metadata(q, ori_kv, cmp_kv, metadata, kwargs):
         if layout_kv == "BSND":
             arguments["max_seqlen_" + side + "_kv"] = kv.shape[1]
     generated = torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla_metadata(
-        q.shape[-2], 1, q.shape[-1], 1, **arguments
+        q.shape[-2], 1, q.shape[-1], quant_mode=4, **arguments
     )
 
     if (

@@ -306,7 +306,7 @@ def _pa_tensor(pa, row_bytes, *, axis0_noncontiguous=False):
 
 
 def _library_metadata(kwargs, api=OPS):
-    """Use the existing metadata operator without changing its mode contract."""
+    """Generate library metadata with the same quantization mode as attention."""
     has_ori = kwargs.get("ori_kv") is not None
     has_cmp = kwargs.get("cmp_kv") is not None
     names = (
@@ -339,13 +339,11 @@ def _library_metadata(kwargs, api=OPS):
         metadata_args[f"{side}_topk_length"] = lengths
         if kwargs["layout_kv"] == "BSND":
             metadata_args[f"max_seqlen_{side}_kv"] = kwargs[f"{side}_kv"].shape[1]
-    # The library metadata API supports modes 1/2/3. Mode 1 supplies the
-    # shared FA/FD scheduling format; only attention dispatch uses mode 4.
     return api.mixed_quant_sparse_flash_mla_metadata(
         kwargs["q"].shape[-2],
         1,
         D,
-        1,
+        quant_mode=kwargs["quant_mode"],
         has_ori_kv=has_ori,
         has_cmp_kv=has_cmp,
         **metadata_args,
@@ -1389,7 +1387,14 @@ def test_dsl_metadata_fake_tensor():
     with FakeTensorMode():
         cu = torch.empty((3,), dtype=torch.int32, device="npu")
         metadata = OPS.mixed_quant_sparse_flash_mla_metadata(
-            17, 1, D, 1, cu_seqlens_q=cu, layout_q="TND", has_cmp_kv=False, ori_topk=128
+            17,
+            1,
+            D,
+            quant_mode=4,
+            cu_seqlens_q=cu,
+            layout_q="TND",
+            has_cmp_kv=False,
+            ori_topk=128,
         )
         assert (
             metadata.shape == (_mixed_mla._get_smla_metadata_size(None),)
@@ -1509,7 +1514,7 @@ def test_dsl_bsnd_library_metadata():
         64,
         1,
         D,
-        1,
+        quant_mode=4,
         batch_size=2,
         max_seqlen_q=1,
         max_seqlen_ori_kv=128,

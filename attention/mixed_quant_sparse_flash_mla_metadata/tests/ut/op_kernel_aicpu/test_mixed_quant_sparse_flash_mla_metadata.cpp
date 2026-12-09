@@ -30,7 +30,7 @@ TEST(MixedQuantSparseFlashMlaMetadata, UsesTurboQuantS2BaseSizeOnAscend910)
 
 TEST(MixedQuantSparseFlashMlaMetadata, PreservesA5S2BaseSize)
 {
-    for (int32_t quantMode : {1, 2}) {
+    for (int32_t quantMode : {1, 2, 4}) {
         MixedQuantSparseFlashMlaMetadataCpuKernel kernel;
         kernel.numHeadsQ_ = 128;
         kernel.numHeadsKv_ = 1;
