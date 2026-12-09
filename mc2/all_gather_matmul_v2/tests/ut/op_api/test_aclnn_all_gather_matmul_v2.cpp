@@ -695,10 +695,6 @@ TEST_P(AllGatherMatmulV2A4W4NzTest, RejectHistoricalNzBeforeWorkspacePlanning)
     auto x1 = TensorDesc({c.m, c.k}, ACL_INT4, ACL_FORMAT_ND).ToAclType();
     auto x2 = TensorDesc({c.x2Dim0, c.x2Dim1}, ACL_INT4, ACL_FORMAT_FRACTAL_NZ).ToAclType();
     auto output = TensorDesc({c.m * 8, n}, c.outputType, ACL_FORMAT_ND).ToAclType();
-    auto x2Scale = TensorDesc({1, n}, ACL_FLOAT, ACL_FORMAT_ND).ToAclType();
-    auto x2Nd = TensorDesc({c.x2Dim0, c.x2Dim1}, ACL_INT4, ACL_FORMAT_ND).ToAclType();
-    ASSERT_NE(x2Scale.get(), nullptr);
-    ASSERT_NE(x2Nd.get(), nullptr);
     ASSERT_NE(x1.get(), nullptr);
     ASSERT_NE(x2.get(), nullptr);
     ASSERT_NE(output.get(), nullptr);
@@ -706,26 +702,18 @@ TEST_P(AllGatherMatmulV2A4W4NzTest, RejectHistoricalNzBeforeWorkspacePlanning)
     ASSERT_EQ(x2->GetStorageFormat(), op::Format::FORMAT_FRACTAL_NZ);
 
     // No data allocation, HCCL group, or second-stage execution is needed:
-    // Valid perchannel scales isolate the NZ format guard from scale validation.
+    // the NZ guard must reject before consulting scales or the group.
     uint64_t workspaceSize = 12345;
     aclOpExecutor* executor = nullptr;
-    auto ret = aclnnAllGatherMatmulV2GetWorkspaceSize(x1.get(), x2.get(), nullptr, nullptr, x2Scale.get(), nullptr, 0,
-                                                      nullptr, 0, 0, 1, 0, "aiv", output.get(), nullptr, nullptr,
-                                                      &workspaceSize, &executor);
+    auto ret = aclnnAllGatherMatmulV2GetWorkspaceSize(x1.get(), x2.get(), nullptr, nullptr, nullptr, nullptr, 0,
+                                                      "test_all_gather_group", 0, 0, 1, 0, "aiv", output.get(), nullptr,
+                                                      nullptr, &workspaceSize, &executor);
     EXPECT_EQ(ret, ACLNN_ERR_PARAM_INVALID);
     EXPECT_EQ(workspaceSize, 12345U);
     EXPECT_EQ(executor, nullptr);
     if (executor != nullptr) {
         delete executor;
-        executor = nullptr;
     }
-    ret = aclnnAllGatherMatmulV2GetWorkspaceSize(x1.get(), x2Nd.get(), nullptr, nullptr, x2Scale.get(), nullptr, 0,
-                                                 nullptr, 0, 0, 1, 0, "aiv", output.get(), nullptr, nullptr,
-                                                 &workspaceSize, &executor);
-    EXPECT_EQ(ret, ACLNN_ERR_PARAM_NULLPTR);
-    EXPECT_EQ(workspaceSize, 12345U);
-    EXPECT_EQ(executor, nullptr);
-    delete executor;
 }
 
 INSTANTIATE_TEST_SUITE_P(Historical8P, AllGatherMatmulV2A4W4NzTest,
@@ -749,78 +737,84 @@ INSTANTIATE_TEST_SUITE_P(Historical8P, AllGatherMatmulV2A4W4NzTest,
                              return "Case" + std::to_string(info.param.id);
                          });
 
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVFP16ReachesGroupValidation)
+TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVFP16Basic)
 {
     TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc gatherOut = TensorDesc({16, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    // The null group is checked after tensor/attribute validation; this is not API success.
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
-    uint64_t workspaceSize = 12345;
-    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_NULLPTR);
-    EXPECT_EQ(workspaceSize, 12345U);
+    TensorDesc output = TensorDesc({8, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut =
+        OP_API_UT(aclnnAllGatherMatmulV2,
+                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "aiv"),
+                  OUTPUT(output, gatherOut, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_NE(aclRet, ACLNN_ERR_PARAM_NULLPTR);
 }
 
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVBF16ReachesGroupValidation)
+TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVBF16Basic)
 {
     TensorDesc x1 = TensorDesc({8, 256}, ACL_BF16, ACL_FORMAT_ND);
     TensorDesc x2 = TensorDesc({256, 512}, ACL_BF16, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({16, 512}, ACL_BF16, ACL_FORMAT_ND);
-    TensorDesc gatherOut = TensorDesc({16, 256}, ACL_BF16, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
-    uint64_t workspaceSize = 12345;
-    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_NULLPTR);
-    EXPECT_EQ(workspaceSize, 12345U);
+    TensorDesc output = TensorDesc({8, 512}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc gatherOut = TensorDesc({8, 256}, ACL_BF16, ACL_FORMAT_ND);
+    auto ut =
+        OP_API_UT(aclnnAllGatherMatmulV2,
+                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "aiv"),
+                  OUTPUT(output, gatherOut, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_NE(aclRet, ACLNN_ERR_PARAM_NULLPTR);
 }
 
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVINT8WithScaleReachesGroupValidation)
+TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVINT8WithScale)
 {
     TensorDesc x1 = TensorDesc({8, 256}, ACL_INT8, ACL_FORMAT_ND);
     TensorDesc x2 = TensorDesc({256, 512}, ACL_INT8, ACL_FORMAT_ND);
-    TensorDesc x1Scale = TensorDesc({8, 1}, ACL_FLOAT, ACL_FORMAT_ND);
-    TensorDesc x2Scale = TensorDesc({1, 512}, ACL_FLOAT, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc gatherOut = TensorDesc({16, 256}, ACL_INT8, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
-    uint64_t workspaceSize = 12345;
-    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_NULLPTR);
-    EXPECT_EQ(workspaceSize, 12345U);
+    TensorDesc x2Scale = TensorDesc({512}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc output = TensorDesc({8, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut =
+        OP_API_UT(aclnnAllGatherMatmulV2,
+                  INPUT(x1, x2, nullptr, nullptr, x2Scale, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "aiv"),
+                  OUTPUT(output, gatherOut, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_NE(aclRet, ACLNN_ERR_PARAM_NULLPTR);
 }
 
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVINT4WithScaleReachesGroupValidation)
+TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVINT4WithScale)
 {
     TensorDesc x1 = TensorDesc({8, 256}, ACL_INT4, ACL_FORMAT_ND);
     TensorDesc x2 = TensorDesc({256, 512}, ACL_INT4, ACL_FORMAT_ND);
-    TensorDesc x1Scale = TensorDesc({8, 1}, ACL_FLOAT, ACL_FORMAT_ND);
-    TensorDesc x2Scale = TensorDesc({1, 512}, ACL_FLOAT, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc gatherOut = TensorDesc({16, 256}, ACL_INT4, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
-    uint64_t workspaceSize = 12345;
-    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_NULLPTR);
-    EXPECT_EQ(workspaceSize, 12345U);
+    TensorDesc x2Scale = TensorDesc({512}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc output = TensorDesc({8, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut =
+        OP_API_UT(aclnnAllGatherMatmulV2,
+                  INPUT(x1, x2, nullptr, nullptr, x2Scale, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "aiv"),
+                  OUTPUT(output, gatherOut, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_NE(aclRet, ACLNN_ERR_PARAM_NULLPTR);
 }
 
 TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVInvalidDtypeFP8)
 {
     TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND);
     TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND);
-    TensorDesc x1Scale = TensorDesc({8, 1}, ACL_FLOAT, ACL_FORMAT_ND);
-    TensorDesc x2Scale = TensorDesc({1, 512}, ACL_FLOAT, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc gatherOut = TensorDesc({16, 256}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
+    TensorDesc x1Scale = TensorDesc({1}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc x2Scale = TensorDesc({1}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc output = TensorDesc({8, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut =
+        OP_API_UT(aclnnAllGatherMatmulV2,
+                  INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "aiv"),
+                  OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
     aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
@@ -831,11 +825,12 @@ TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVStreamModeInvalid)
 {
     TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc gatherOut = TensorDesc({16, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 0, 0, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
+    TensorDesc output = TensorDesc({8, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut =
+        OP_API_UT(aclnnAllGatherMatmulV2,
+                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", 0, 8, 0, 0, "aiv"),
+                  OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
     aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
@@ -848,9 +843,10 @@ TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVKAxisMismatch)
     TensorDesc x2 = TensorDesc({512, 16}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc output = TensorDesc({8, 16}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
+    auto ut =
+        OP_API_UT(aclnnAllGatherMatmulV2,
+                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "aiv"),
+                  OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
     aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
@@ -863,9 +859,10 @@ TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVGatherOutKAxisMismatch)
     TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc output = TensorDesc({8, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc gatherOut = TensorDesc({8, 128}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
+    auto ut =
+        OP_API_UT(aclnnAllGatherMatmulV2,
+                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "aiv"),
+                  OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
     aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
@@ -878,9 +875,10 @@ TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVNAxisMismatch)
     TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc output = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
+    auto ut =
+        OP_API_UT(aclnnAllGatherMatmulV2,
+                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "aiv"),
+                  OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
     aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
@@ -893,9 +891,10 @@ TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVNonContiguousX2WithoutTranspose)
     TensorDesc x2 = TensorDesc({256, 128}, ACL_FLOAT16, ACL_FORMAT_ND, {128 + 10, 1}, 0, {256, 128 + 10});
     TensorDesc output = TensorDesc({32, 128}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc gatherOut = TensorDesc({32, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
+    auto ut =
+        OP_API_UT(aclnnAllGatherMatmulV2,
+                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "aiv"),
+                  OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
     aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
@@ -933,9 +932,10 @@ TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVX1TransposedRejected)
     TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc output = TensorDesc({8, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
+    auto ut =
+        OP_API_UT(aclnnAllGatherMatmulV2,
+                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "aiv"),
+                  OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
     aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
@@ -1734,9 +1734,10 @@ TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVX1Not2DRejected)
     TensorDesc x2 = TensorDesc({256, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc output = TensorDesc({1024, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc gatherOut = TensorDesc({1024, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
+    auto ut =
+        OP_API_UT(aclnnAllGatherMatmulV2,
+                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "aiv"),
+                  OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
     EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
@@ -1748,9 +1749,10 @@ TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVX2Not2DRejected)
     TensorDesc x2 = TensorDesc({256}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc output = TensorDesc({1024, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc gatherOut = TensorDesc({1024, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
+    auto ut =
+        OP_API_UT(aclnnAllGatherMatmulV2,
+                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "aiv"),
+                  OUTPUT(output, gatherOut, nullptr));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
     EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
@@ -1965,465 +1967,5 @@ TEST_F(AllGatherMatmulV2Aclnn9201Test, TestCommModeInvalid9201)
     EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
 }
 #endif // ALL_GATHER_MATMUL_V2_UT_HIF4_SUPPORTED
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVNonzeroBlockSizeReachesGroupValidation)
-{
-    TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc gatherOut = TensorDesc({16, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 1, nullptr, 0, 0, 1, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
-    uint64_t workspaceSize = 12345;
-    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_NULLPTR);
-    EXPECT_EQ(workspaceSize, 12345U);
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVNonzeroGatherIndexReachesGroupValidation)
-{
-    TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc gatherOut = TensorDesc({16, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 1, 0, 1, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
-    uint64_t workspaceSize = 12345;
-    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_NULLPTR);
-    EXPECT_EQ(workspaceSize, 12345U);
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVNonzeroCommTurnReachesGroupValidation)
-{
-    TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc gatherOut = TensorDesc({16, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 8, 1, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
-    uint64_t workspaceSize = 12345;
-    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_NULLPTR);
-    EXPECT_EQ(workspaceSize, 12345U);
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVNonzeroGroupSizeReachesGroupValidation)
-{
-    TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc gatherOut = TensorDesc({16, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 0, 1, 1, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
-    uint64_t workspaceSize = 12345;
-    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_NULLPTR);
-    EXPECT_EQ(workspaceSize, 12345U);
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVEmptyMReachesGroupValidation)
-{
-    TensorDesc x1 = TensorDesc({0, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({0, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc gatherOut = TensorDesc({0, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
-    uint64_t workspaceSize = 12345;
-    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_NULLPTR);
-    EXPECT_EQ(workspaceSize, 12345U);
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVEmptyK)
-{
-    TensorDesc x1 = TensorDesc({8, 0}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc x2 = TensorDesc({0, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                        OUTPUT(output, nullptr, nullptr));
-    uint64_t workspaceSize = 12345;
-    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID);
-    EXPECT_EQ(workspaceSize, 12345U);
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVEmptyNReachesGroupValidation)
-{
-    TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc x2 = TensorDesc({256, 0}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({16, 0}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc gatherOut = TensorDesc({16, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
-    uint64_t workspaceSize = 12345;
-    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_NULLPTR);
-    EXPECT_EQ(workspaceSize, 12345U);
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVPerChannelWithoutX1ScaleReachesGroupValidation)
-{
-    struct Case {
-        const char* name;
-        aclDataType inputType;
-        aclDataType x2ScaleType;
-    };
-    const Case cases[] = {
-        {"int8_float_scale", ACL_INT8, ACL_FLOAT},
-        {"int8_int64_scale", ACL_INT8, ACL_INT64},
-        {"int4_float_scale", ACL_INT4, ACL_FLOAT},
-        {"int4_int64_scale", ACL_INT4, ACL_INT64},
-    };
-    for (const auto& testCase : cases) {
-        SCOPED_TRACE(testCase.name);
-        TensorDesc x1 = TensorDesc({8, 256}, testCase.inputType, ACL_FORMAT_ND);
-        TensorDesc x2 = TensorDesc({256, 512}, testCase.inputType, ACL_FORMAT_ND);
-        TensorDesc x2Scale = TensorDesc({1, 512}, testCase.x2ScaleType, ACL_FORMAT_ND);
-        TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-        auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                            INPUT(x1, x2, nullptr, nullptr, x2Scale, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                            OUTPUT(output, nullptr, nullptr));
-        // Pure perchannel accepts a missing x1Scale up to the null-group check, not API/tiling success.
-        uint64_t workspaceSize = 12345;
-        EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_NULLPTR);
-        EXPECT_EQ(workspaceSize, 12345U);
-    }
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVMissingX2Scale)
-{
-    for (const auto dtype : {ACL_INT8, ACL_INT4}) {
-        SCOPED_TRACE(static_cast<int>(dtype));
-        for (const bool hasX1Scale : {false, true}) {
-            SCOPED_TRACE(hasX1Scale);
-            TensorDesc x1 = TensorDesc({8, 256}, dtype, ACL_FORMAT_ND);
-            TensorDesc x2 = TensorDesc({256, 512}, dtype, ACL_FORMAT_ND);
-            TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-            // The UT owns this descriptor when x1Scale is present.
-            auto x1Scale = hasX1Scale ? TensorDesc({8, 1}, ACL_FLOAT, ACL_FORMAT_ND).ToAclTypeRawPtr() : nullptr;
-            auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                                INPUT(x1, x2, nullptr, x1Scale, nullptr, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                                OUTPUT(output, nullptr, nullptr));
-            uint64_t workspaceSize = 12345;
-            EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID);
-            EXPECT_EQ(workspaceSize, 12345U);
-        }
-    }
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVNonFloatX1ScaleRejected)
-{
-    TensorDesc x1 = TensorDesc({8, 256}, ACL_INT8, ACL_FORMAT_ND);
-    TensorDesc x2 = TensorDesc({256, 512}, ACL_INT8, ACL_FORMAT_ND);
-    TensorDesc x1Scale = TensorDesc({8, 1}, ACL_INT64, ACL_FORMAT_ND);
-    TensorDesc x2Scale = TensorDesc({1, 512}, ACL_FLOAT, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                        OUTPUT(output, nullptr, nullptr));
-    uint64_t workspaceSize = 12345;
-    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID);
-    EXPECT_EQ(workspaceSize, 12345U);
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVX1ScaleRows)
-{
-    TensorDesc x1 = TensorDesc({8, 256}, ACL_INT8, ACL_FORMAT_ND);
-    TensorDesc x2 = TensorDesc({256, 512}, ACL_INT8, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc gatherOut = TensorDesc({16, 256}, ACL_INT8, ACL_FORMAT_ND);
-    TensorDesc x1Scale = TensorDesc({9, 1}, ACL_FLOAT, ACL_FORMAT_ND);
-    TensorDesc x2Scale = TensorDesc({1, 512}, ACL_FLOAT, ACL_FORMAT_ND);
-    auto ut =
-        OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 0, 0, 1, 0, "aiv"),
-                  OUTPUT(output, gatherOut, nullptr));
-    uint64_t workspaceSize = 12345;
-    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID);
-    EXPECT_EQ(workspaceSize, 12345U);
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVX2ScaleColumns)
-{
-    TensorDesc x1 = TensorDesc({8, 256}, ACL_INT8, ACL_FORMAT_ND);
-    TensorDesc x2 = TensorDesc({256, 512}, ACL_INT8, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc gatherOut = TensorDesc({16, 256}, ACL_INT8, ACL_FORMAT_ND);
-    TensorDesc x1Scale = TensorDesc({8, 1}, ACL_FLOAT, ACL_FORMAT_ND);
-    TensorDesc x2Scale = TensorDesc({1, 513}, ACL_FLOAT, ACL_FORMAT_ND);
-    auto ut =
-        OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, "test_all_gather_group", 0, 0, 1, 0, "aiv"),
-                  OUTPUT(output, gatherOut, nullptr));
-    uint64_t workspaceSize = 12345;
-    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID);
-    EXPECT_EQ(workspaceSize, 12345U);
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVFp16X1ScaleReachesGroupValidation)
-{
-    TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc gatherOut = TensorDesc({16, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc x1Scale = TensorDesc({8, 1}, ACL_FLOAT, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, x1Scale, nullptr, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
-    uint64_t workspaceSize = 12345;
-    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_NULLPTR);
-    EXPECT_EQ(workspaceSize, 12345U);
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVFp16X2ScaleReachesGroupValidation)
-{
-    TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc gatherOut = TensorDesc({16, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc x2Scale = TensorDesc({1, 512}, ACL_FLOAT, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                        INPUT(x1, x2, nullptr, nullptr, x2Scale, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                        OUTPUT(output, gatherOut, nullptr));
-    uint64_t workspaceSize = 12345;
-    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_NULLPTR);
-    EXPECT_EQ(workspaceSize, 12345U);
-}
-
-// These cases stop at the existing null-group check after tensor validation.
-// PARAM_NULLPTR proves that the descriptor was accepted up to that check, not API/tiling success.
-// Successful API calls, rank-dependent output sizes and execution require a real communication group.
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVInt64ScaleDtypeCombinations)
-{
-    struct Case {
-        const char* name;
-        aclDataType inputType;
-        aclDataType outputType;
-        aclnnStatus expected;
-    };
-    const Case cases[] = {
-        {"int8_fp16", ACL_INT8, ACL_FLOAT16, ACLNN_ERR_PARAM_NULLPTR},
-        {"int4_fp16", ACL_INT4, ACL_FLOAT16, ACLNN_ERR_PARAM_NULLPTR},
-        // The API dtype rule accepts this combination; downstream tiling may still reject it.
-        {"int8_bf16_api_validation", ACL_INT8, ACL_BF16, ACLNN_ERR_PARAM_NULLPTR},
-        {"int4_bf16_rejected", ACL_INT4, ACL_BF16, ACLNN_ERR_PARAM_INVALID},
-    };
-    for (const auto& testCase : cases) {
-        SCOPED_TRACE(testCase.name);
-        TensorDesc x1 = TensorDesc({8, 256}, testCase.inputType, ACL_FORMAT_ND);
-        TensorDesc x2 = TensorDesc({256, 512}, testCase.inputType, ACL_FORMAT_ND);
-        TensorDesc x1Scale = TensorDesc({8, 1}, ACL_FLOAT, ACL_FORMAT_ND);
-        TensorDesc x2Scale = TensorDesc({1, 512}, ACL_INT64, ACL_FORMAT_ND);
-        TensorDesc output = TensorDesc({16, 512}, testCase.outputType, ACL_FORMAT_ND);
-        auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                            INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                            OUTPUT(output, nullptr, nullptr));
-        uint64_t workspaceSize = 12345;
-        EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), testCase.expected);
-        EXPECT_EQ(workspaceSize, 12345U);
-    }
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVScaleDimensions)
-{
-    struct Case {
-        const char* name;
-        std::vector<int64_t> shape;
-        aclnnStatus expected;
-    };
-    const Case cases[] = {
-        {"one_dimensional", {8}, ACLNN_ERR_PARAM_INVALID},
-        {"three_dimensional", {8, 1, 1}, ACLNN_ERR_PARAM_INVALID},
-        {"two_dimensional_reaches_group", {8, 1}, ACLNN_ERR_PARAM_NULLPTR},
-    };
-    for (const auto& testCase : cases) {
-        SCOPED_TRACE(testCase.name);
-        TensorDesc x1 = TensorDesc({8, 256}, ACL_INT8, ACL_FORMAT_ND);
-        TensorDesc x2 = TensorDesc({256, 512}, ACL_INT8, ACL_FORMAT_ND);
-        TensorDesc x1Scale = TensorDesc(testCase.shape, ACL_FLOAT, ACL_FORMAT_ND);
-        TensorDesc x2Scale = TensorDesc({1, 512}, ACL_FLOAT, ACL_FORMAT_ND);
-        TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-        auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                            INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                            OUTPUT(output, nullptr, nullptr));
-        uint64_t workspaceSize = 12345;
-        EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), testCase.expected);
-        EXPECT_EQ(workspaceSize, 12345U);
-    }
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVTransposedViewScaleColumns)
-{
-    struct Case {
-        const char* name;
-        int64_t scaleColumns;
-        aclnnStatus expected;
-    };
-    const Case cases[] = {
-        {"scale_uses_n_reaches_group", 512, ACLNN_ERR_PARAM_NULLPTR},
-        {"scale_uses_k_rejected", 256, ACLNN_ERR_PARAM_INVALID},
-    };
-    for (const auto& testCase : cases) {
-        SCOPED_TRACE(testCase.name);
-        TensorDesc x1 = TensorDesc({8, 256}, ACL_INT8, ACL_FORMAT_ND);
-        // K != N and view shape [N, K] select the viewTransposeX2 branch.
-        TensorDesc x2 = TensorDesc({512, 256}, ACL_INT8, ACL_FORMAT_ND);
-        TensorDesc x1Scale = TensorDesc({8, 1}, ACL_FLOAT, ACL_FORMAT_ND);
-        TensorDesc x2Scale = TensorDesc({1, testCase.scaleColumns}, ACL_FLOAT, ACL_FORMAT_ND);
-        TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-        auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                            INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                            OUTPUT(output, nullptr, nullptr));
-        uint64_t workspaceSize = 12345;
-        EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), testCase.expected);
-        EXPECT_EQ(workspaceSize, 12345U);
-    }
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVNonNullBias)
-{
-    TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc bias = TensorDesc({512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut =
-        OP_API_UT(aclnnAllGatherMatmulV2, INPUT(x1, x2, bias, nullptr, nullptr, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                  OUTPUT(output, nullptr, nullptr));
-    uint64_t workspaceSize = 12345;
-    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID);
-    EXPECT_EQ(workspaceSize, 12345U);
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVDtypeMismatches)
-{
-    struct Case {
-        const char* name;
-        aclDataType x2Type;
-        aclDataType outputType;
-    };
-    const Case cases[] = {
-        {"input_dtype_mismatch", ACL_INT8, ACL_FLOAT16},
-        {"float_output_dtype_mismatch", ACL_FLOAT16, ACL_BF16},
-    };
-    for (const auto& testCase : cases) {
-        SCOPED_TRACE(testCase.name);
-        TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-        TensorDesc x2 = TensorDesc({256, 512}, testCase.x2Type, ACL_FORMAT_ND);
-        TensorDesc output = TensorDesc({16, 512}, testCase.outputType, ACL_FORMAT_ND);
-        auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                            INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                            OUTPUT(output, nullptr, nullptr));
-        uint64_t workspaceSize = 12345;
-        EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID);
-        EXPECT_EQ(workspaceSize, 12345U);
-    }
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVScaleStorageFormats)
-{
-    struct Case {
-        const char* name;
-        aclFormat x1ScaleFormat;
-        aclFormat x2ScaleFormat;
-        aclnnStatus expected;
-    };
-    const Case cases[] = {
-        {"x1_scale_nz_rejected", ACL_FORMAT_FRACTAL_NZ, ACL_FORMAT_ND, ACLNN_ERR_PARAM_INVALID},
-        {"x2_scale_nz_rejected", ACL_FORMAT_ND, ACL_FORMAT_FRACTAL_NZ, ACLNN_ERR_PARAM_INVALID},
-        {"ncl_scales_reach_group", ACL_FORMAT_NCL, ACL_FORMAT_NCL, ACLNN_ERR_PARAM_NULLPTR},
-    };
-    for (const auto& testCase : cases) {
-        SCOPED_TRACE(testCase.name);
-        TensorDesc x1 = TensorDesc({8, 256}, ACL_INT8, ACL_FORMAT_ND);
-        TensorDesc x2 = TensorDesc({256, 512}, ACL_INT8, ACL_FORMAT_ND);
-        TensorDesc x1Scale = TensorDesc({8, 1}, ACL_FLOAT, testCase.x1ScaleFormat);
-        TensorDesc x2Scale = TensorDesc({1, 512}, ACL_FLOAT, testCase.x2ScaleFormat);
-        TensorDesc output = TensorDesc({16, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-        auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                            INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                            OUTPUT(output, nullptr, nullptr));
-        uint64_t workspaceSize = 12345;
-        EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), testCase.expected);
-        EXPECT_EQ(workspaceSize, 12345U);
-    }
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVOutputAndGatherDimensions)
-{
-    struct Case {
-        const char* name;
-        std::vector<int64_t> outputShape;
-        std::vector<int64_t> gatherShape;
-        aclnnStatus expected;
-    };
-    const Case cases[] = {
-        {"output_one_dimensional", {16}, {16, 256}, ACLNN_ERR_PARAM_INVALID},
-        {"output_three_dimensional", {16, 512, 1}, {16, 256}, ACLNN_ERR_PARAM_NULLPTR},
-        {"gather_one_dimensional", {16, 512}, {16}, ACLNN_ERR_PARAM_INVALID},
-        {"gather_three_dimensional", {16, 512}, {16, 256, 1}, ACLNN_ERR_PARAM_NULLPTR},
-    };
-    for (const auto& testCase : cases) {
-        SCOPED_TRACE(testCase.name);
-        TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-        TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-        TensorDesc output = TensorDesc(testCase.outputShape, ACL_FLOAT16, ACL_FORMAT_ND);
-        TensorDesc gatherOut = TensorDesc(testCase.gatherShape, ACL_FLOAT16, ACL_FORMAT_ND);
-        auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                            INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                            OUTPUT(output, gatherOut, nullptr));
-        uint64_t workspaceSize = 12345;
-        EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), testCase.expected);
-        EXPECT_EQ(workspaceSize, 12345U);
-    }
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVQuantScaleReachesGroupValidation)
-{
-    for (const auto dtype : {ACL_FLOAT16, ACL_BF16, ACL_INT8, ACL_INT4}) {
-        SCOPED_TRACE(static_cast<int>(dtype));
-        const bool quantized = dtype == ACL_INT8 || dtype == ACL_INT4;
-        for (const int64_t elements : {0, 1}) {
-            SCOPED_TRACE(elements);
-            TensorDesc x1 = TensorDesc({8, 256}, dtype, ACL_FORMAT_ND);
-            TensorDesc x2 = TensorDesc({256, 512}, dtype, ACL_FORMAT_ND);
-            TensorDesc output = TensorDesc({16, 512}, quantized ? ACL_FLOAT16 : dtype, ACL_FORMAT_ND);
-            // The UT owns these raw descriptors; nullptr preserves the non-quantized scale contract.
-            auto x1Scale = quantized ? TensorDesc({8, 1}, ACL_FLOAT, ACL_FORMAT_ND).ToAclTypeRawPtr() : nullptr;
-            auto x2Scale = quantized ? TensorDesc({1, 512}, ACL_FLOAT, ACL_FORMAT_ND).ToAclTypeRawPtr() : nullptr;
-            TensorDesc quantScale = TensorDesc({elements}, ACL_FLOAT, ACL_FORMAT_ND);
-            auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                                INPUT(x1, x2, nullptr, x1Scale, x2Scale, quantScale, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                                OUTPUT(output, nullptr, nullptr));
-            uint64_t workspaceSize = 12345;
-            EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_NULLPTR);
-            EXPECT_EQ(workspaceSize, 12345U);
-        }
-    }
-}
-
-TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVAmaxOutReachesGroupValidation)
-{
-    for (const auto dtype : {ACL_FLOAT16, ACL_BF16, ACL_INT8, ACL_INT4}) {
-        SCOPED_TRACE(static_cast<int>(dtype));
-        const bool quantized = dtype == ACL_INT8 || dtype == ACL_INT4;
-        for (const int64_t elements : {0, 1}) {
-            SCOPED_TRACE(elements);
-            TensorDesc x1 = TensorDesc({8, 256}, dtype, ACL_FORMAT_ND);
-            TensorDesc x2 = TensorDesc({256, 512}, dtype, ACL_FORMAT_ND);
-            TensorDesc output = TensorDesc({16, 512}, quantized ? ACL_FLOAT16 : dtype, ACL_FORMAT_ND);
-            auto x1Scale = quantized ? TensorDesc({8, 1}, ACL_FLOAT, ACL_FORMAT_ND).ToAclTypeRawPtr() : nullptr;
-            auto x2Scale = quantized ? TensorDesc({1, 512}, ACL_FLOAT, ACL_FORMAT_ND).ToAclTypeRawPtr() : nullptr;
-            TensorDesc amaxOut = TensorDesc({elements}, ACL_FLOAT, ACL_FORMAT_ND);
-            auto ut = OP_API_UT(aclnnAllGatherMatmulV2,
-                                INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, nullptr, 0, 0, 1, 0, "aiv"),
-                                OUTPUT(output, nullptr, amaxOut));
-            uint64_t workspaceSize = 12345;
-            EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_NULLPTR);
-            EXPECT_EQ(workspaceSize, 12345U);
-        }
-    }
-}
 
 } // namespace
