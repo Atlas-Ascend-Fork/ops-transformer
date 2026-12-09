@@ -90,7 +90,8 @@ int64_t GetKeyBatchSizeSmlaL1Norm(int64_t batchSize, const aclTensor* cuSeqLensK
 
 aclnnStatus CheckSingleParamSmlaL1Norm(int64_t batchSize, int64_t maxSeqLenQ, int64_t maxSeqLenK, int64_t numHeadsQ,
                                        int64_t numHeadsK, int64_t headDim, int64_t topk, int64_t maskMode,
-                                       int64_t cmpRatio, const char* layoutQ, const char* layoutK, int64_t aicCoreNum)
+                                       int64_t cmpRatio, const char* layoutQ, const char* layoutK, int64_t aicCoreNum,
+                                       bool useDetailedErrors)
 {
     // batch_size 非负校验
     if (batchSize < 0) {
@@ -159,11 +160,19 @@ aclnnStatus CheckSingleParamSmlaL1Norm(int64_t batchSize, int64_t maxSeqLenQ, in
     }
     // layout_q 校验
     if (layoutQ == nullptr) {
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(SMLA_ACLNN_OP_NAME, "layout_q", "layout_q cannot be empty");
+        if (useDetailedErrors) {
+            OP_LOGE_WITH_INVALID_INPUT(SMLA_ACLNN_OP_NAME, "layout_q");
+        } else {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(SMLA_ACLNN_OP_NAME, "layout_q", "layout_q cannot be empty");
+        }
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (strcmp(layoutQ, "TND") != 0 && strcmp(layoutQ, "BSND") != 0) {
-        OP_LOGE_FOR_INVALID_VALUE(SMLA_ACLNN_OP_NAME, "layout_q", layoutQ, "TND or BSND");
+        if (useDetailedErrors) {
+            OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(SMLA_ACLNN_OP_NAME, "layout_q", layoutQ, "Expected BSND or TND");
+        } else {
+            OP_LOGE_FOR_INVALID_VALUE(SMLA_ACLNN_OP_NAME, "layout_q", layoutQ, "TND or BSND");
+        }
         return ACLNN_ERR_PARAM_INVALID;
     }
     // 校验 layout_q 为 BSND 时，max_seqlen_q 必须大于 0
@@ -175,11 +184,19 @@ aclnnStatus CheckSingleParamSmlaL1Norm(int64_t batchSize, int64_t maxSeqLenQ, in
     }
     // layout_k 校验
     if (layoutK == nullptr) {
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(SMLA_ACLNN_OP_NAME, "layout_k", "layout_k cannot be empty");
+        if (useDetailedErrors) {
+            OP_LOGE_WITH_INVALID_INPUT(SMLA_ACLNN_OP_NAME, "layout_k");
+        } else {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(SMLA_ACLNN_OP_NAME, "layout_k", "layout_k cannot be empty");
+        }
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (strcmp(layoutK, "TND") != 0 && strcmp(layoutK, "BSND") != 0) {
-        OP_LOGE_FOR_INVALID_VALUE(SMLA_ACLNN_OP_NAME, "layout_k", layoutK, "TND or BSND");
+        if (useDetailedErrors) {
+            OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(SMLA_ACLNN_OP_NAME, "layout_k", layoutK, "Expected BSND or TND");
+        } else {
+            OP_LOGE_FOR_INVALID_VALUE(SMLA_ACLNN_OP_NAME, "layout_k", layoutK, "TND or BSND");
+        }
         return ACLNN_ERR_PARAM_INVALID;
     }
     // aic_core_num 校验
@@ -194,7 +211,7 @@ aclnnStatus CheckSingleParamSmlaL1Norm(int64_t batchSize, int64_t maxSeqLenQ, in
 aclnnStatus CheckExistenceSmlaL1Norm(const aclTensor* cuSeqLensQOptional, const aclTensor* cuSeqLensKOptional,
                                      const aclTensor* topkLengthOptional, const aclTensor* cmpResidualKOptional,
                                      int64_t topk, int64_t maskMode, int64_t cmpRatio, const char* layoutQ,
-                                     const char* layoutK, const aclTensor* metadata)
+                                     const char* layoutK, const aclTensor* metadata, bool useDetailedErrors)
 {
     // layout_q 为 TND 时，cu_seq_lens_q 必传
     if (strcmp(layoutQ, "TND") == 0) {
@@ -231,7 +248,11 @@ aclnnStatus CheckExistenceSmlaL1Norm(const aclTensor* cuSeqLensQOptional, const 
         }
     }
     // metadata 必传
-    if (!IsTensorExistSmlaL1Norm(metadata)) {
+    if (useDetailedErrors && metadata == nullptr) {
+        OP_LOGE_WITH_INVALID_INPUT(SMLA_ACLNN_OP_NAME, "metadata");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (!useDetailedErrors && !IsTensorExistSmlaL1Norm(metadata)) {
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(SMLA_ACLNN_OP_NAME, "metadata", "metadata cannot be empty");
         return ACLNN_ERR_PARAM_INVALID;
     }
@@ -242,7 +263,7 @@ aclnnStatus CheckConsistencySmlaL1Norm(int64_t batchSize, const aclTensor* cuSeq
                                        const aclTensor* cuSeqLensKOptional, const aclTensor* seqUsedQOptional,
                                        const aclTensor* seqUsedKOptional, const aclTensor* cmpResidualKOptional,
                                        const aclTensor* topkLengthOptional, const char* layoutQ, const char* layoutK,
-                                       const aclTensor* metadata)
+                                       const aclTensor* metadata, bool useDetailedErrors)
 {
     int64_t dimNum = -1;
     aclDataType dataType = aclDataType::ACL_DT_UNDEFINED;
@@ -339,32 +360,40 @@ aclnnStatus CheckConsistencySmlaL1Norm(int64_t batchSize, const aclTensor* cuSeq
         }
     }
     // 校验 metadata
-    if (IsTensorExistSmlaL1Norm(metadata)) {
-        dimNum = GetDimNumSmlaL1Norm(metadata);
-        if (dimNum != 1) {
-            OP_LOGE_FOR_INVALID_SHAPEDIM(SMLA_ACLNN_OP_NAME, "metadata", std::to_string(dimNum), "1");
-            return ACLNN_ERR_PARAM_INVALID;
-        }
-        dataType = GetDataTypeSmlaL1Norm(metadata);
-        if (dataType != aclDataType::ACL_INT32) {
-            OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(SMLA_ACLNN_OP_NAME, "metadata", ToString(dataType).GetString(),
-                                                  "The dtype of metadata must be int32");
-            return ACLNN_ERR_PARAM_INVALID;
-        }
-        // 校验 metadata 元素数
-        if (metadata->GetViewShape().GetDim(0) != SMLA_METADATA_SIZE) {
-            OP_LOGE_FOR_INVALID_SHAPESIZE(SMLA_ACLNN_OP_NAME, "metadata",
-                                          std::to_string(metadata->GetViewShape().GetDim(0)),
-                                          std::to_string(SMLA_METADATA_SIZE));
-            return ACLNN_ERR_PARAM_INVALID;
-        }
+    dimNum = GetDimNumSmlaL1Norm(metadata);
+    if (dimNum != 1) {
+        OP_LOGE_FOR_INVALID_SHAPEDIM(SMLA_ACLNN_OP_NAME, "metadata", std::to_string(dimNum), "1");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    dataType = GetDataTypeSmlaL1Norm(metadata);
+    if (dataType != aclDataType::ACL_INT32) {
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(SMLA_ACLNN_OP_NAME, "metadata", ToString(dataType).GetString(),
+                                              "The dtype of metadata must be int32");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    // 校验 metadata 元素数
+    if (metadata->GetViewShape().GetDim(0) != SMLA_METADATA_SIZE) {
+        OP_LOGE_FOR_INVALID_SHAPESIZE(SMLA_ACLNN_OP_NAME, "metadata",
+                                      std::to_string(metadata->GetViewShape().GetDim(0)),
+                                      std::to_string(SMLA_METADATA_SIZE));
+        return ACLNN_ERR_PARAM_INVALID;
     }
     // 有效 batch 大小校验
-    int64_t queryBatchSize = GetQueryBatchSizeSmlaL1Norm(batchSize, cuSeqLensQOptional, seqUsedQOptional, layoutQ);
-    int64_t keyBatchSize = GetKeyBatchSizeSmlaL1Norm(batchSize, cuSeqLensKOptional, seqUsedKOptional, layoutK);
+    int64_t queryBatchSize = batchSize;
+    int64_t keyBatchSize = batchSize;
+    if (useDetailedErrors) {
+        if (batchSize == 0 && strcmp(layoutQ, "TND") == 0) {
+            queryBatchSize = cuSeqLensQOptional->GetViewShape().GetDim(0) - 1;
+            keyBatchSize = queryBatchSize;
+        }
+    } else {
+        queryBatchSize = GetQueryBatchSizeSmlaL1Norm(batchSize, cuSeqLensQOptional, seqUsedQOptional, layoutQ);
+        keyBatchSize = GetKeyBatchSizeSmlaL1Norm(batchSize, cuSeqLensKOptional, seqUsedKOptional, layoutK);
+    }
     if (queryBatchSize <= 0) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(SMLA_ACLNN_OP_NAME, "batch_size", std::to_string(queryBatchSize),
-                                              "The valid batch size must be greater than 0");
+        const char* reason = useDetailedErrors ? "Expected a positive batch size after applying the layout rules" :
+                                                 "The valid batch size must be greater than 0";
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(SMLA_ACLNN_OP_NAME, "batch_size", std::to_string(queryBatchSize), reason);
         return ACLNN_ERR_PARAM_INVALID;
     }
     // query 与 key 侧有效 batch 一致性校验
@@ -378,18 +407,18 @@ aclnnStatus CheckConsistencySmlaL1Norm(int64_t batchSize, const aclTensor* cuSeq
     // 校验 cu_seq_lens_q 长度
     if (IsTensorExistSmlaL1Norm(cuSeqLensQOptional)) {
         int64_t cuSeqLensQLen = cuSeqLensQOptional->GetViewShape().GetDim(0);
-        if (cuSeqLensQLen != queryBatchSize + 1) {
+        if (cuSeqLensQLen - 1 != queryBatchSize) {
             OP_LOGE_FOR_INVALID_SHAPESIZE(SMLA_ACLNN_OP_NAME, "cu_seq_lens_q", std::to_string(cuSeqLensQLen),
-                                          std::to_string(queryBatchSize + 1));
+                                          std::to_string(static_cast<uint64_t>(queryBatchSize) + 1));
             return ACLNN_ERR_PARAM_INVALID;
         }
     }
     // 校验 cu_seq_lens_k 长度
     if (IsTensorExistSmlaL1Norm(cuSeqLensKOptional)) {
         int64_t cuSeqLensKLen = cuSeqLensKOptional->GetViewShape().GetDim(0);
-        if (cuSeqLensKLen != keyBatchSize + 1) {
+        if (cuSeqLensKLen - 1 != keyBatchSize) {
             OP_LOGE_FOR_INVALID_SHAPESIZE(SMLA_ACLNN_OP_NAME, "cu_seq_lens_k", std::to_string(cuSeqLensKLen),
-                                          std::to_string(keyBatchSize + 1));
+                                          std::to_string(static_cast<uint64_t>(keyBatchSize) + 1));
             return ACLNN_ERR_PARAM_INVALID;
         }
     }
@@ -428,19 +457,20 @@ aclnnStatus ParamsCheckSmlaL1Norm(const aclTensor* cuSeqLensQOptional, const acl
                                   const aclTensor* cmpResidualKOptional, const aclTensor* topkLengthOptional,
                                   int64_t batchSize, int64_t maxSeqLenQ, int64_t maxSeqLenK, int64_t numHeadsQ,
                                   int64_t numHeadsK, int64_t headDim, int64_t topk, int64_t maskMode, int64_t cmpRatio,
-                                  char* layoutQ, char* layoutK, const aclTensor* metadata, int64_t aicCoreNum)
+                                  char* layoutQ, char* layoutK, const aclTensor* metadata, int64_t aicCoreNum,
+                                  bool useDetailedErrors)
 {
     auto ret = CheckSingleParamSmlaL1Norm(batchSize, maxSeqLenQ, maxSeqLenK, numHeadsQ, numHeadsK, headDim, topk,
-                                          maskMode, cmpRatio, layoutQ, layoutK, aicCoreNum);
+                                          maskMode, cmpRatio, layoutQ, layoutK, aicCoreNum, useDetailedErrors);
     CHECK_RET(ret == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
 
     ret = CheckExistenceSmlaL1Norm(cuSeqLensQOptional, cuSeqLensKOptional, topkLengthOptional, cmpResidualKOptional,
-                                   topk, maskMode, cmpRatio, layoutQ, layoutK, metadata);
+                                   topk, maskMode, cmpRatio, layoutQ, layoutK, metadata, useDetailedErrors);
     CHECK_RET(ret == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
 
     ret = CheckConsistencySmlaL1Norm(batchSize, cuSeqLensQOptional, cuSeqLensKOptional, seqUsedQOptional,
                                      seqUsedKOptional, cmpResidualKOptional, topkLengthOptional, layoutQ, layoutK,
-                                     metadata);
+                                     metadata, useDetailedErrors);
     CHECK_RET(ret == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
 
     return ACLNN_SUCCESS;

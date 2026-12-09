@@ -36,12 +36,23 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1NormMetadataGetWorkspaceSize(
     int64_t topk, int64_t cmpRatio, int64_t maskMode, char* layoutQ, char* layoutK, const aclTensor* metadata,
     uint64_t* workspaceSize, aclOpExecutor** executor)
 {
+    const op::PlatformInfo& npuInfo = op::GetCurrentPlatformInfo();
+    const auto arch = npuInfo.GetCurNpuArch();
+    const bool useDetailedErrors = arch == NpuArch::DAV_3510 || arch == NpuArch::DAV_9201 || arch == NpuArch::DAV_9202;
     if (workspaceSize == nullptr) {
-        OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "workspaceSize is nullptr");
+        if (useDetailedErrors) {
+            OP_LOGE_WITH_INVALID_INPUT(SMLA_ACLNN_OP_NAME, "workspaceSize");
+        } else {
+            OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "workspaceSize is nullptr");
+        }
         return ACLNN_ERR_INNER_NULLPTR;
     }
     if (executor == nullptr) {
-        OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "executor is nullptr");
+        if (useDetailedErrors) {
+            OP_LOGE_WITH_INVALID_INPUT(SMLA_ACLNN_OP_NAME, "executor");
+        } else {
+            OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "executor is nullptr");
+        }
         return ACLNN_ERR_INNER_NULLPTR;
     }
     L2_DFX_PHASE_1(aclnnSparseFlashMlaSoftmaxL1NormMetadata,
@@ -53,15 +64,14 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1NormMetadataGetWorkspaceSize(
     auto uniqueExecutor = CREATE_EXECUTOR();
     CHECK_RET(uniqueExecutor.get() != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
 
-    const op::PlatformInfo& npuInfo = op::GetCurrentPlatformInfo();
     int64_t aicCoreNum = static_cast<int64_t>(npuInfo.GetCubeCoreNum());
     std::string socVersionStr = npuInfo.GetSocLongVersion();
     const char* socVersion = socVersionStr.c_str();
 
-    auto ret =
-        ParamsCheckSmlaL1Norm(cuSeqLensQOptional, cuSeqLensKOptional, seqUsedQOptional, seqUsedKOptional,
-                              cmpResidualKOptional, topkLengthOptional, batchSize, maxSeqLenQ, maxSeqLenK, numHeadsQ,
-                              numHeadsK, headDim, topk, maskMode, cmpRatio, layoutQ, layoutK, metadata, aicCoreNum);
+    auto ret = ParamsCheckSmlaL1Norm(cuSeqLensQOptional, cuSeqLensKOptional, seqUsedQOptional, seqUsedKOptional,
+                                     cmpResidualKOptional, topkLengthOptional, batchSize, maxSeqLenQ, maxSeqLenK,
+                                     numHeadsQ, numHeadsK, headDim, topk, maskMode, cmpRatio, layoutQ, layoutK,
+                                     metadata, aicCoreNum, useDetailedErrors);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
 
     const aclTensor* cuSeqLensQContiguous = nullptr;
