@@ -126,8 +126,8 @@ __simd_vf__ void Add512VFImpl(__ubuf__ T* inputAddr, __ubuf__ T* apeAddr, uint32
 {
     AddRegList<T> regList[VF_REG_GROUP_8];
     for (uint16_t idx = 0; idx < static_cast<uint16_t>(row); idx++) {
-        uint64_t offset0 = idx * actualCol0;
         uint64_t offset1 = idx * actualCol1;
+        uint64_t offset0 = idx * actualCol0;
         AddVFImpl(inputAddr, apeAddr, regList[0], VF_FLOAT_REP_SIZE, offset0, offset1);
         AddVFImpl(inputAddr, apeAddr, regList[1], VF_FLOAT_REP_SIZE, offset0 + VF_FLOAT_REP_SIZE,
                   offset1 + VF_FLOAT_REP_SIZE);
@@ -263,8 +263,8 @@ __simd_vf__ void MultiAdd512VFImpl(__ubuf__ T* outputAddr, __ubuf__ T* inputAddr
                                    uint32_t repeatNum, uint64_t repeatOffset)
 {
     AddRegList<T> regList[VF_REG_GROUP_8];
-    uint32_t loopTimes = row;
     uint32_t initialRepeatIdx = IS_FIRST ? 1 : 0;
+    uint32_t loopTimes = row;
     __ubuf__ T* initialAddr = IS_FIRST ? inputAddr : outputAddr;
     Reg::MaskReg mask = Reg::CreateMask<T, Reg::MaskPattern::ALL>();
     for (uint16_t idx = 0; idx < static_cast<uint16_t>(loopTimes); idx++) {

@@ -80,10 +80,10 @@ ge::graphStatus GetAttr(const gert::RuntimeAttrs* attrs, size_t index, const std
 std::string LayoutTypeToStr(LayoutType layout)
 {
     switch (layout) {
-        case LayoutType::LAYOUT_BSH:
-            return "BSH";
         case LayoutType::LAYOUT_TH:
             return "TH";
+        case LayoutType::LAYOUT_BSH:
+            return "BSH";
         default:
             return "UNKNOWN_LAYOUT";
     }
@@ -200,8 +200,8 @@ ge::graphStatus CompressorTiling::GetNpuInfo()
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context_->platformInfo);
     libapiSize_ = ascendcPlatform.GetLibApiWorkSpaceSize();
 
-    aivNum_ = ascendcPlatform.GetCoreNumAiv();
     aicNum_ = ascendcPlatform.GetCoreNumAic();
+    aivNum_ = ascendcPlatform.GetCoreNumAiv();
     OP_CHECK_IF(
         aicNum_ == 0 || aivNum_ == 0,
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->opName, "aicNum/aivNum", "num of core obtained is 0"),

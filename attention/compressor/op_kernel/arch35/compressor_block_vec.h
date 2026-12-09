@@ -944,10 +944,10 @@ __aicore__ inline void CompressorBlockVector<COMP>::CopyOutVec1ResToOutput(const
     outputQue2.EnQue(outputUb);
     outputQue2.DeQue<X_T>();
     if constexpr (COMP::xLayout == X_LAYOUT::BSH) {
+        uint64_t ubOffset = 0;
         uint32_t bOutputScLen = CeilDivT(GetSeqLength(sliceInfo.bIdx), cmpRatio_);
         uint32_t bIdx = sliceInfo.bIdx;
         uint32_t sIdx = sliceInfo.sIdx;
-        uint64_t ubOffset = 0;
         while (compressTcSize > 0) {
             uint32_t bStartPos = GetStartPos(bIdx);
             uint32_t preScSize = (sIdx + bStartPos) / cmpRatio_;
