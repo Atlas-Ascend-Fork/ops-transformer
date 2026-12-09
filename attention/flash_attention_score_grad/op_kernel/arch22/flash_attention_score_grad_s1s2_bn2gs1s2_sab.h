@@ -3788,9 +3788,11 @@ __aicore__ inline void FlashAttentionScoreGradS1s2Bn2gs1s2SameAB<FAGT>::SubGrapA
         auto tmpTensor = unifiedBuffer.GetWithOffset<T2>(TMP_UB_SIZE / sizeof(T2), TMP_UB_OFFSET);
         uint32_t nzBlockCount = s2ExtendAlign / C0_SIZE;
         uint32_t nzDataSize = s1ExtendSubGraph * s2ExtendAlign + (nzBlockCount - 1) * cal_block_num;
+        AscendC::PipeBarrier<PIPE_V>();
         DataCopy(tmpTensor, vecClc2Buffer, nzDataSize);
         AscendC::PipeBarrier<PIPE_V>();
         NZ2ND(vecClc2Buffer, tmpTensor, s1ExtendSubGraph, s2ExtendAlign);
+        AscendC::PipeBarrier<PIPE_V>();
     }
 
     ///////////////////////////////////////////////////////////////
@@ -4018,6 +4020,7 @@ __aicore__ inline void FlashAttentionScoreGradS1s2Bn2gs1s2SameAB<FAGT>::SubGrapB
         auto tmpTensor = unifiedBuffer.GetWithOffset<T2>(TMP_UB_SIZE / sizeof(T2), TMP_UB_OFFSET);
         uint32_t nzBlockCount = s2ExtendAlign / C0_SIZE;
         uint32_t nzDataSize = s1ExtendSubGraph * s2ExtendAlign + (nzBlockCount - 1) * cal_block_num;
+        AscendC::PipeBarrier<PIPE_V>();
         DataCopy(tmpTensor, vecClc1Buffer, nzDataSize);
         AscendC::PipeBarrier<PIPE_V>();
         NZ2ND(vecClc1Buffer, tmpTensor, s1ExtendSubGraph, s2ExtendAlign);
@@ -4033,6 +4036,9 @@ __aicore__ inline void FlashAttentionScoreGradS1s2Bn2gs1s2SameAB<FAGT>::SubGrapB
         // for compute dropout mask
         dropMaskInfo.lstAxis = s2ExtendAlign;
         dropMaskInfo.maskLstAxis = s2ExtendAlign;
+        if constexpr (MM_OUT_FORMAT == CubeFormat::NZ || !IsSameType<T1, float>::value) {
+            AscendC::PipeBarrier<PIPE_V>();
+        }
         ComputeDropMask<T2, true>(vecClc1Buffer, vecClc1Buffer, vecInDropBuffer, tmpDropBuffer, this->dropMaskInfo);
     }
     AscendC::PipeBarrier<PIPE_V>();
