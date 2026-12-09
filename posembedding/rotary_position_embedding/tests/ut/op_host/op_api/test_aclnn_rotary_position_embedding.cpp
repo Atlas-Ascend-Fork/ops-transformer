@@ -152,3 +152,50 @@ TEST_F(l2_rotary_position_embedding_test, Ascend910B2_rotary_position_embedding_
     aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
     EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_NULLPTR);
 }
+
+// format 首段校验门控在 regbase 平台：NCHW 接受/NZ 拒绝用例须切 ASCEND950 才经过 CheckFormat
+class l2_rotary_position_embedding_regbase_test : public testing::Test {
+protected:
+    void SetUp() override
+    {
+        originalSocVersion_ = op::GetCurrentPlatformInfo().GetSocVersion();
+        op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
+    }
+
+    void TearDown() override
+    {
+        op::SetPlatformSocVersion(originalSocVersion_);
+    }
+
+private:
+    op::SocVersion originalSocVersion_ = op::SocVersion::ASCEND910B;
+};
+
+TEST_F(l2_rotary_position_embedding_regbase_test, Ascend950_rotary_position_embedding_nchw_accept)
+{
+    // torch_npu 4D 张量默认存储格式即 NCHW，ND 家族连续格式必须接受（issue: 训练侧 EZ0017 误拒）
+    auto x = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_NCHW).ValueRange(-10, 10);
+    auto cos = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_NCHW).ValueRange(0, 8);
+    auto sin = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_NCHW).ValueRange(0, 8);
+    int64_t mode = 0;
+    auto out = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_NCHW);
+    auto ut = OP_API_UT(aclnnRotaryPositionEmbedding, INPUT(x, cos, sin, mode), OUTPUT(out));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_SUCCESS);
+}
+
+TEST_F(l2_rotary_position_embedding_regbase_test, Ascend950_rotary_position_embedding_nz_reject)
+{
+    auto x = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_FRACTAL_NZ).ValueRange(-10, 10);
+    auto cos = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto sin = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    int64_t mode = 0;
+    auto out = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnRotaryPositionEmbedding, INPUT(x, cos, sin, mode), OUTPUT(out));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}

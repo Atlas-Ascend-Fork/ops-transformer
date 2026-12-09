@@ -12,7 +12,8 @@ message(STATUS "=== Debug: start ops.posembedding.interleave_rope.op_host.CMakeL
 
 if (BUILD_OPEN_PROJECT)
     message(STATUS "=== Debug: BUILD is BUILD_OPEN_PROJECT")
-    set(interleave_rope_depends posembedding/rotary_position_embedding CACHE INTERNAL "Dependencies for rotary_position_embedding")
+    # rotary 的 arch35 内核头又依赖 apply_rotary_pos_emb 公共头，链式依赖必须一并装入
+    set(interleave_rope_depends posembedding/rotary_position_embedding posembedding/apply_rotary_pos_emb CACHE INTERNAL "Dependencies for interleave_rope")
     target_sources(op_host_aclnnInner PRIVATE
         interleave_rope_def.cpp
     )

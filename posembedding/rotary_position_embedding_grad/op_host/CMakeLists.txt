@@ -9,16 +9,19 @@
 # -----------------------------------------------------------------------------------------------------------
 
 if (BUILD_OPEN_PROJECT)
-    target_sources(op_host_aclnn PRIVATE
+    target_sources(op_host_aclnnExc PRIVATE
         rotary_position_embedding_grad_def.cpp
     )
-    add_modules_sources(OPTYPE rotary_position_embedding_grad ACLNNTYPE aclnn)
+    add_modules_sources(OPTYPE rotary_position_embedding_grad ACLNNTYPE aclnn_exclude)
 endif()
 
 foreach(_soc IN LISTS ASCEND_COMPUTE_UNIT)
     get_npu_arch_by_soc_version("${_soc}" _arch)
     if(_arch MATCHES "^dav_(3510|9201|9202)$")
         set(rotary_position_embedding_grad_apt_depends posembedding/apply_rotary_pos_emb CACHE INTERNAL "Dependencies for rotary_position_embedding_grad")
+        # arch35 内核头相对路径引用 apply_rotary_pos_emb 公共头，_apt_depends 只聚合 common 目录不安装内核，
+        # 必须用 _depends 把依赖算子的 op_kernel 装进交付包
+        set(rotary_position_embedding_grad_depends posembedding/apply_rotary_pos_emb CACHE INTERNAL "op_kernel install dependencies for rotary_position_embedding_grad")
     endif()
 endforeach()
 
@@ -30,5 +33,5 @@ if (BUILD_OPS_RTY_KERNEL)
                     -Werror
     )
 else()
-    add_modules_sources(OPTYPE rotary_position_embedding_grad ACLNNTYPE aclnn)
+    add_modules_sources(OPTYPE rotary_position_embedding_grad ACLNNTYPE aclnn_exclude)
 endif()

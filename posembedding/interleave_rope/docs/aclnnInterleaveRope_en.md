@@ -134,7 +134,7 @@ aclnnStatus aclnnInterleaveRope(
       <td>Consistent with x</td>
       <td>ND</td>
       <td>4</td>
-      <td>x</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>workspaceSize</td>
@@ -246,7 +246,9 @@ aclnnStatus aclnnInterleaveRope(
 - This API supports use in inference scenarios.
 - x, cos, sin, and out must be 4D tensors with the shape (B, N, S, D).
 - The S dimension of cos and sin can be 1 or the same as the S dimension of x, and the N dimension must be equal to 1.
-- The D dimension of the input x, cos, and sin must be equal to 64.
+- The last dimension of x, cos, and sin must not exceed 1024 and must be a multiple of 2.
+- The valid value domain of cos and sin is [-1, 1] (cosine/sine of the rotation angle). Results are not guaranteed for inputs outside this domain.
+- x, cos, and sin do not support empty tensors.
 
 ## Example
 

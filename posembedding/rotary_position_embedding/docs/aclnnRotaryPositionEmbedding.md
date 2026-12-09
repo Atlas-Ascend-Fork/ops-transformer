@@ -213,7 +213,7 @@ aclnnStatus aclnnRotaryPositionEmbedding(
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>3或4</td>
-      <td>×</td>
+      <td>√（结果按 stride 正确写回）</td>
     </tr>
     <tr>
       <td>workspaceSize</td>
@@ -237,6 +237,8 @@ aclnnStatus aclnnRotaryPositionEmbedding(
     </tr>
   </tbody>
   </table>
+
+  - x、cos、sin不支持空Tensor。
 
   <!-- npu="310p" id8 -->
   - <term>Atlas推理系列产品</term>：不支持BFLOAT16数据类型
@@ -338,6 +340,8 @@ aclnnStatus aclnnRotaryPositionEmbedding(
 
 ## 约束说明
 
+- cos、sin 的取值域为 [-1, 1]，超出该域的输入计算结果不作保证。
+
 - 确定性计算：
   - aclnnRotaryPositionEmbedding默认确定性实现。
 
@@ -347,7 +351,7 @@ aclnnStatus aclnnRotaryPositionEmbedding(
   输入张量x支持BNSD、BSND、SBND、TND排布。各参数的shape约束可以描述如下：
   - 输入张量x、cos、sin及输出张量y的最后一维大小必须相同，且小于等于1024。对于half、interleave和interleave-half模式，最后一维必须能被2整除，对于quarter模式，最后一维必须能被4整除。
   - 输入张量x和输出张量y的shape必须完全相同。
-  - 输入张量cos和sin的shape必须完全相同，cos和sin的shape需要与x满足[broadcast关系](../../../docs/zh/context/broadcast_relationship.md)，且广播后的shape必须等于x的shape。
+  - 输入张量cos和sin的shape必须完全相同，维度数与x相同，且除最后一维外各维大小为1或与x对应维相同。
   - 当x为TND时，cos、sin支持T1D、TND。
 <!-- end id12 -->
 <!-- npu="A3,910b" id13 -->

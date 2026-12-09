@@ -89,7 +89,20 @@ ge::graphStatus RopeGradRegBaseTilingClassAAndB::ComputeUbFactor()
     // 111d：2 * (2b + 1) * dAlign
     // b1sd：2 * 4 * b * dAlign
     int64_t dSize = Ops::Base::CeilAlign(d_ * GetSizeByDataType(dtype_) / dSplitCoef_, this->blockSize_) * dSplitCoef_;
-    int64_t numOfDAvailable = Ops::Base::FloorDiv(static_cast<int64_t>(aicoreParams_.ubSize), DOUBLE_BUFFER * dSize);
+    int64_t numOfDAvailable;
+    if (Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_)) {
+        // A5：扣输入队列尾部容量余量（见 RopeGradInputQueueOverheadBytes）；实例数 = gradIn(2) + cos/sin 各 COS_DB
+        int64_t typeSize = GetSizeByDataType(dtype_);
+        int64_t cosDbNum = (layout_ == RopeLayout::NO_BROADCAST) ? DOUBLE_BUFFER : 1;
+        int64_t overheadBytes = RopeGradInputQueueOverheadBytes(d_, dSize / typeSize, typeSize, blockSize_ / typeSize,
+                                                                vLength_ / static_cast<int64_t>(sizeof(float))) *
+                                (DOUBLE_BUFFER + 2 * cosDbNum);
+        numOfDAvailable =
+            Ops::Base::FloorDiv(static_cast<int64_t>(aicoreParams_.ubSize) - overheadBytes, DOUBLE_BUFFER * dSize);
+    } else {
+        // 非 A5：master 算式
+        numOfDAvailable = Ops::Base::FloorDiv(static_cast<int64_t>(aicoreParams_.ubSize), DOUBLE_BUFFER * dSize);
+    }
     OP_CHECK_IF(numOfDAvailable < UB_FACTOR,
                 OP_LOGE(context_, "D is too big to load in ub, ubSize is %ld bytes, loading requires %ld bytes.",
                         static_cast<int64_t>(aicoreParams_.ubSize), UB_FACTOR * dSize * (ubFactorB_ + 1)),

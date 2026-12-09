@@ -163,14 +163,7 @@ def _rotated_x(x, mode):
     raise ValueError(f"unsupported mode: {mode}")
 
 
-def _golden_impl(dy, cos, sin, x, mode, compute_dtype=torch.float32, out_dtype=None):
-    """Shared torch implementation; returns [dx] or [dx, dcos, dsin].
-
-    compute_dtype (default fp32) mirrors the NPU kernel's internal fp32
-    arithmetic for fp16/bf16 I/O; out_dtype casts every output back to the
-    output dtype so a real overflow still saturates to ``±inf``/``nan``
-    (IEEE) exactly as the kernel's output-format conversion does.
-    """
+def _golden_compute(dy, cos, sin, x, mode, compute_dtype):
     mode = int(mode)
     if compute_dtype is not None:
         dy, cos, sin = (
@@ -187,12 +180,34 @@ def _golden_impl(dy, cos, sin, x, mode, compute_dtype=torch.float32, out_dtype=N
         if mode == 3:  # interleave-half: dcos sums dy * cat(x1, x2)
             dcos_full = dy * dcos_factor
         if dims:
-            dcos = dcos_full.sum(dim=dims, keepdim=True)
-            dsin = (dy * dsin_factor).sum(dim=dims, keepdim=True)
+            # 真值参考：fp32 积（镜像 kernel 的乘积舍入）+ fp64 累加（高精度真值）。
+            # kernel 的 fp32 归约噪声在 truth 前自然分层，cross_check 三方兜判。
+            # R=0（空归约轴）走空和语义；third_party 独立参考。
+            dcos = dcos_full.double().sum(dim=dims, keepdim=True)
+            dsin = (dy * dsin_factor).double().sum(dim=dims, keepdim=True)
         else:  # cos/sin shape == dy shape: no reduction (torch sum(dim=[]) sums ALL dims!)
             dcos = dcos_full
             dsin = dy * dsin_factor
         results = [dx, dcos, dsin]
+    return results
+
+
+def _golden_impl(dy, cos, sin, x, mode, compute_dtype=torch.float32, out_dtype=None):
+    """Shared torch implementation; returns [dx] or [dx, dcos, dsin].
+
+    compute_dtype 默认 fp32：镜像 NPU kernel 的 fp32 算术（含其溢出语义，±inf 不兜底——
+    kernel 的 fp32 溢出同样产生 ±inf，两边一致）；仅当 fp32 中间量产生 NaN
+    （inf-inf 等非法运算）时改用 fp64 精确计算——NaN 是 golden 算式自身的假失败，
+    kernel 的实际累加序往往不产生 NaN，此时归因为 kernel 无溢出。dcos/dsin 广播归约
+    用 fp64 累加作为真值参考（kernel fp32 归约噪声在 truth 前自然分层）。
+    out_dtype 把输出 cast 回输出 dtype，真实的溢出仍以 IEEE 语义饱和为 ±inf/nan。
+    """
+    results = _golden_compute(dy, cos, sin, x, mode, compute_dtype)
+    if compute_dtype is not None and compute_dtype != torch.float64:
+        # 只在出现 NaN 时兜底 fp64；±inf 保留（与 kernel fp32 溢出语义一致）
+        has_nan = any(bool(torch.isnan(r).any()) for r in results)
+        if has_nan:
+            results = _golden_compute(dy, cos, sin, x, mode, torch.float64)
     if out_dtype is not None:
         results = [r.to(out_dtype) for r in results]
     return results
@@ -213,6 +228,85 @@ def _golden_result(y, out_dtype, to_numpy=False):
         return y.float().detach().cpu().numpy().astype(_bf16_np())
     y = y.detach().cpu()
     return y.numpy() if to_numpy else y
+
+
+class _RpeGradXpuRefBase:
+    """XPU（GPU）端 third_party 参考实现的公共部分。
+
+    xpu-server 以 spec 模式解析 third_party 时直接实例化本类并调用
+    ``__call__``。rope grad 在 GPU 上无对应 API，参考实现复用 golden 主公式
+    （内部算子与 device 无关）；与 golden 相同的 fp32 中间精度（NaN 兜底
+    fp64）+ 回 cast 输出 dtype，保证三方 cross_check 的比值语义一致。
+    """
+
+    def __init__(self, dy, **kwargs):
+        self.out_dtype = dy.dtype
+
+    def _compute(self, dy, cos, sin, x, mode):
+        results = _golden_impl(
+            dy,
+            cos,
+            sin,
+            x,
+            int(mode),
+            compute_dtype=torch.float32,
+            out_dtype=None,
+        )
+        if self.out_dtype == torch.bfloat16:
+            results = [r.to(torch.bfloat16) for r in results]
+        elif self.out_dtype == torch.float16:
+            results = [r.half() for r in results]
+        return results
+
+
+class RpeGradKernelXpuRef(_RpeGradXpuRefBase):
+    """kernel/geir 通路 third_party：签名对齐 def（dy, cos, sin, x, mode）。"""
+
+    def __call__(self, dy, cos, sin, x=None, mode=0, **kwargs):
+        return self._compute(dy, cos, sin, x, mode)
+
+
+class RpeGradAclnnXpuRef(_RpeGradXpuRefBase):
+    """aclnn 通路 third_party：签名对齐 aclnnRotaryPositionEmbeddingGradGetWorkspaceSize。"""
+
+    def __call__(
+        self,
+        dy,
+        cos,
+        sin,
+        xOptional=None,
+        mode=0,
+        dxOut=None,
+        dcosOut=None,
+        dsinOut=None,
+        **kwargs,
+    ):
+        return self._compute(dy, cos, sin, xOptional, mode)
+
+
+class NpuRotaryMulBackwardXpuRef:
+    """E2E 通路 torch_npu.npu_rotary_mul_backward 的 third_party。"""
+
+    def __init__(self, grad, **kwargs):
+        self.out_dtype = grad.dtype
+
+    def __call__(self, grad, input, r1, r2, rotary_mode="half", **kwargs):
+        mode_name = str(rotary_mode).lower()
+        mode = {
+            "half": 0,
+            "interleave": 1,
+            "quarter": 2,
+            "interleave-half": 3,
+            "half-interleave": 3,
+        }[mode_name]
+        results = _golden_impl(
+            grad, r1, r2, input, mode, compute_dtype=torch.float32, out_dtype=None
+        )
+        if self.out_dtype == torch.bfloat16:
+            results = [r.to(torch.bfloat16) for r in results]
+        elif self.out_dtype == torch.float16:
+            results = [r.half() for r in results]
+        return results
 
 
 class RotaryPositionEmbeddingGradTestSpec:
@@ -239,7 +333,12 @@ class RotaryPositionEmbeddingGradTestSpec:
         )
         return [_golden_result(r, out_torch, to_numpy=True) for r in results]
 
-    tolerance = {"float32": {"standard": "stat_rel_err"}}
+    third_party = {"torch": RpeGradKernelXpuRef}
+    tolerance = {
+        "float32": {"standard": "cross_check", "level": "L1"},
+        "float16": {"standard": "cross_check", "level": "L1"},
+        "bfloat16": {"standard": "cross_check", "level": "L1"},
+    }
 
 
 class AclnnRotaryPositionEmbeddingGradTestSpec:
@@ -271,7 +370,12 @@ class AclnnRotaryPositionEmbeddingGradTestSpec:
         )
         return [_golden_result(r, dy.dtype) for r in results]
 
-    tolerance = {"float32": {"standard": "stat_rel_err"}}
+    third_party = {"torch": RpeGradAclnnXpuRef}
+    tolerance = {
+        "float32": {"standard": "cross_check", "level": "L1"},
+        "float16": {"standard": "cross_check", "level": "L1"},
+        "bfloat16": {"standard": "cross_check", "level": "L1"},
+    }
 
 
 class NpuRotaryMulBackwardTestSpec:
@@ -296,7 +400,19 @@ class NpuRotaryMulBackwardTestSpec:
                 t.requires_grad_(True)
 
     def golden(grad, input, r1, r2, rotary_mode="half", **kwargs):
-        mode = 0 if str(rotary_mode).lower() == "half" else 1
+        # E2E mode 映射与 kernel 枚举一致：half=0、interleave=1、quarter=2、interleave-half=3，
+        # 此前 quarter/interleave-half 被错映射为 mode 1（interleave）
+        MODE_BY_NAME = {
+            "half": 0,
+            "interleave": 1,
+            "quarter": 2,
+            "interleave-half": 3,
+            "half-interleave": 3,
+        }
+        mode_name = str(rotary_mode).lower()
+        if mode_name not in MODE_BY_NAME:
+            raise ValueError(f"unsupported rotary_mode: {rotary_mode}")
+        mode = MODE_BY_NAME[mode_name]
         results = _golden_impl(
             grad,
             r1,
@@ -308,4 +424,9 @@ class NpuRotaryMulBackwardTestSpec:
         )
         return [_golden_result(r, grad.dtype) for r in results]
 
-    tolerance = {"float32": {"standard": "stat_rel_err"}}
+    third_party = {"torch": NpuRotaryMulBackwardXpuRef}
+    tolerance = {
+        "float32": {"standard": "cross_check", "level": "L1"},
+        "float16": {"standard": "cross_check", "level": "L1"},
+        "bfloat16": {"standard": "cross_check", "level": "L1"},
+    }

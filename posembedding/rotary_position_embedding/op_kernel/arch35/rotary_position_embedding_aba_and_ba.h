@@ -196,8 +196,8 @@ __aicore__ inline void RotaryPositionEmbeddingABAAndBA<T, IsBBoardcast>::Process
                                   ubLoopIdx != ubLoopCount - 1 ? ubFactorB_ : bBlockLength_ - ubLoopIdx * ubFactorB_,
                                   cosUb, sinUb);
         }
-        this->sinInQueue_.FreeTensor(cosUb);
-        this->cosInQueue_.FreeTensor(sinUb);
+        this->cosInQueue_.FreeTensor(cosUb);
+        this->sinInQueue_.FreeTensor(sinUb);
     } else {
         // sin和cos无需在B轴广播的情况
         for (int64_t ubLoopIdx = 0; ubLoopIdx < ubLoopCount; ubLoopIdx++) {

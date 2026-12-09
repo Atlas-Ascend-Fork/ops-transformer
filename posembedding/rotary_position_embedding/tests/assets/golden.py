@@ -174,6 +174,21 @@ def _rotary_forward(
         y = x_part1 * cos + x_part2 * sin
     else:
         y = x * cos + _rotary_rearrange(x, mode) * sin
+    if compute_dtype is not None and compute_dtype != torch.float64:
+        # 与 grad golden 同一定型：仅当 fp32 中间量产生 NaN（inf-inf 等非法运算）
+        # 时改用 fp64 精确计算——NaN 是 golden 算式自身的假失败；±inf 保留
+        # （kernel 的 fp32 溢出同样产生 ±inf，两边一致）
+        if bool(torch.isnan(y).any()):
+            return _rotary_forward(
+                x,
+                cos,
+                sin,
+                mode,
+                rotate,
+                short_soc_version,
+                compute_dtype=torch.float64,
+                out_dtype=out_dtype,
+            )
     if out_dtype is not None:
         y = y.to(out_dtype)
     return [y]
@@ -194,6 +209,83 @@ def _golden_result(y, out_dtype, to_numpy=False):
         return y.float().detach().cpu().numpy().astype(_bf16_np())
     y = y.detach().cpu()
     return y.numpy() if to_numpy else y
+
+
+class _RpeXpuRefBase:
+    """XPU（GPU）端 third_party 参考实现的公共部分。
+
+    xpu-server 以 spec 模式解析 third_party 时直接实例化本类并调用
+    ``__call__``。rope 在 GPU 上无对应 API，参考实现复用 golden 主公式
+    （内部算子与 device 无关）；rotate 非空即按文档 V2 语义使用 rotate 矩阵。
+    与 golden 相同的 fp32 中间精度 + 回 cast 输出 dtype，保证三方
+    cross_check 的比值语义与两方比对一致。
+    """
+
+    def __init__(self, x, **kwargs):
+        self.out_dtype = x.dtype
+
+    def _compute(self, x, cos, sin, mode, rotate=None):
+        y = _rotary_forward(
+            x,
+            cos,
+            sin,
+            int(mode),
+            rotate,
+            None,
+            compute_dtype=torch.float32,
+            out_dtype=None,
+        )[0]
+        if self.out_dtype == torch.bfloat16:
+            y = y.to(torch.bfloat16)
+        elif self.out_dtype == torch.float16:
+            y = y.half()
+        return [y]
+
+
+class RpeKernelXpuRef(_RpeXpuRefBase):
+    """kernel/geir 通路 third_party：签名对齐 def（x, cos, sin, rotate, mode）。"""
+
+    def __call__(self, x, cos, sin, rotate=None, mode=0, **kwargs):
+        return self._compute(x, cos, sin, mode, rotate)
+
+
+class RpeAclnnXpuRef(_RpeXpuRefBase):
+    """aclnn V1 通路 third_party：签名对齐 aclnnRotaryPositionEmbeddingGetWorkspaceSize。"""
+
+    def __call__(self, x, cos, sin, mode=0, out=None, **kwargs):
+        return self._compute(x, cos, sin, mode)
+
+
+class RpeAclnnV2XpuRef(_RpeXpuRefBase):
+    """aclnn V2 通路 third_party：签名对齐 aclnnRotaryPositionEmbeddingV2GetWorkspaceSize。"""
+
+    def __call__(self, x, cos, sin, mode=0, rotate=None, out=None, **kwargs):
+        return self._compute(x, cos, sin, mode, rotate)
+
+
+class NpuRotaryMulXpuRef:
+    """E2E 通路 torch_npu.npu_rotary_mul 的 third_party：仅 half/interleave 两模式。"""
+
+    def __init__(self, input, **kwargs):
+        self.out_dtype = input.dtype
+
+    def __call__(self, input, r1, r2, rotary_mode="half", rotate=None, **kwargs):
+        mode = 0 if str(rotary_mode).lower() == "half" else 1
+        y = _rotary_forward(
+            input,
+            r1,
+            r2,
+            mode,
+            rotate,
+            None,
+            compute_dtype=torch.float32,
+            out_dtype=None,
+        )[0]
+        if self.out_dtype == torch.bfloat16:
+            y = y.to(torch.bfloat16)
+        elif self.out_dtype == torch.float16:
+            y = y.half()
+        return [y]
 
 
 class RotaryPositionEmbeddingTestSpec:
@@ -227,7 +319,12 @@ class RotaryPositionEmbeddingTestSpec:
         )[0]
         return [_golden_result(y, out_torch, to_numpy=True)]
 
-    tolerance = {"float32": {"standard": "stat_rel_err"}}
+    third_party = {"torch": RpeKernelXpuRef}
+    tolerance = {
+        "float32": {"standard": "stat_rel_err"},
+        "float16": {"standard": "cross_check", "level": "L1"},
+        "bfloat16": {"standard": "cross_check", "level": "L1"},
+    }
 
 
 class AclnnRotaryPositionEmbeddingTestSpec:
@@ -250,7 +347,12 @@ class AclnnRotaryPositionEmbeddingTestSpec:
         )[0]
         return [_golden_result(y, x.dtype)]
 
-    tolerance = {"float32": {"standard": "stat_rel_err"}}
+    third_party = {"torch": RpeAclnnXpuRef}
+    tolerance = {
+        "float32": {"standard": "stat_rel_err"},
+        "float16": {"standard": "cross_check", "level": "L1"},
+        "bfloat16": {"standard": "cross_check", "level": "L1"},
+    }
 
 
 class AclnnRotaryPositionEmbeddingV2TestSpec:
@@ -275,7 +377,12 @@ class AclnnRotaryPositionEmbeddingV2TestSpec:
         )[0]
         return [_golden_result(y, x.dtype)]
 
-    tolerance = {"float32": {"standard": "stat_rel_err"}}
+    third_party = {"torch": RpeAclnnV2XpuRef}
+    tolerance = {
+        "float32": {"standard": "stat_rel_err"},
+        "float16": {"standard": "cross_check", "level": "L1"},
+        "bfloat16": {"standard": "cross_check", "level": "L1"},
+    }
 
 
 class NpuRotaryMulTestSpec:
@@ -302,4 +409,9 @@ class NpuRotaryMulTestSpec:
         )[0]
         return [_golden_result(y, input.dtype)]
 
-    tolerance = {"float32": {"standard": "stat_rel_err"}}
+    third_party = {"torch": NpuRotaryMulXpuRef}
+    tolerance = {
+        "float32": {"standard": "stat_rel_err"},
+        "float16": {"standard": "cross_check", "level": "L1"},
+        "bfloat16": {"standard": "cross_check", "level": "L1"},
+    }

@@ -72,6 +72,16 @@ ge::graphStatus RopeRegBaseTilingClass::CheckNullptr()
         auto shape = context_->GetInputShape(i);
         OP_CHECK_IF(shape == nullptr, OP_LOGE(context_, "input %ld shape is nullptr.", i), return ge::GRAPH_FAILED);
     }
+    // rotate 在 950(regbase) 不消费，GE/GEIR 传入会被静默忽略产生错误语义，显式拒绝（与 aclnn V2 一致）；
+    // 仅 regbase（950/960）生效，其余平台保持 master 行为
+    constexpr int64_t ROTATE_INDEX = 3;
+    OP_CHECK_IF(Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_) &&
+                    (context_->GetOptionalInputDesc(ROTATE_INDEX) != nullptr ||
+                     context_->GetOptionalInputShape(ROTATE_INDEX) != nullptr),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "rotate", "connected",
+                                                      "rotate input is not supported on this platform, please do "
+                                                      "not connect rotate."),
+                return ge::GRAPH_FAILED);
     auto yDesc = context_->GetOutputDesc(Y_INDEX);
     OP_CHECK_IF(yDesc == nullptr, OP_LOGE(context_, "output desc is nullptr."), return ge::GRAPH_FAILED);
     auto yShape = context_->GetOutputShape(Y_INDEX);
@@ -220,6 +230,15 @@ ge::graphStatus RopeRegBaseTilingClass::CheckShape()
         std::string shapeMsg = ToString(cosShape) + " and " + ToString(sinShape);
         OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "cos and sin", shapeMsg.c_str(),
                                                "The shapes of input cos and sin should be the same");
+        return ge::GRAPH_FAILED;
+    }
+    // rank 一致性：4D x 配 3D cos/sin 的文档广播未实现，按 x 秩取 cos 下标会越维读取，拒绝对齐；
+    // 仅 regbase（950/960）生效，其余平台保持 master 行为
+    if (Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_) &&
+        (cosShape.GetDimNum() != xShape.GetDimNum() || sinShape.GetDimNum() != xShape.GetDimNum())) {
+        std::string shapeMsg = ToString(cosShape) + " and " + ToString(xShape);
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "x and cos/sin", shapeMsg.c_str(),
+                                               "The rank of input cos and sin should equal the rank of input x");
         return ge::GRAPH_FAILED;
     }
     if (xShape != yShape) {

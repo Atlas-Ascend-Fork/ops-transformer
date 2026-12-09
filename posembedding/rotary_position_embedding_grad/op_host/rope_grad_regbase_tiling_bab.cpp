@@ -130,7 +130,14 @@ ge::graphStatus RopeGradRegBaseTilingClassBAB::SplitUb()
     uint32_t typeSize = ge::GetSizeByDataType(dtype_);
     int64_t dAlign = Ops::Base::CeilAlign(d_ * typeSize / dSplitCoef_, blockSize_) * dSplitCoef_;
     // interleave模式需要补pad, D对齐
-    int64_t canLoadDNum = Ops::Base::FloorDiv(ubSize_, dAlign);
+    // A5：扣输入队列尾部容量余量（整宽加载终点超行部分，见 RopeGradInputQueueOverheadBytes）；
+    // 非 A5 保持 master 算式（不扣）
+    int64_t overheadBytes = Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_) ?
+                                RopeGradInputQueueOverheadBytes(d_, dAlign / typeSize, typeSize, blockSize_ / typeSize,
+                                                                vLength_ / static_cast<int64_t>(sizeof(float))) *
+                                    6 :
+                                0;
+    int64_t canLoadDNum = Ops::Base::FloorDiv(ubSize_ - overheadBytes, dAlign);
     if (canLoadDNum < MIN_UB_LOAD_D_NUM + MIN_UB_LOAD_D_NUM) {
         OP_LOGE(context_->GetNodeName(), "ubSize_ can't load 10 d_, d_ = %ld.", d_);
         return ge::GRAPH_FAILED;

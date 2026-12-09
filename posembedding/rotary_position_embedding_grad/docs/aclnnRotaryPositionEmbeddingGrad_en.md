@@ -31,7 +31,7 @@
     Taking the list of broadcast axes in the forward computation of rotary position embedding as `dims`, the formula can be expressed as follows:
 
     <!-- npu="A3,910b" id7 -->
-    - x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
+    - <term>Atlas A3 series products</term> and <term>Atlas A2 series products</term>:
 
     <!-- end id7 -->
 
@@ -311,6 +311,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingGrad(
   </tbody>
   </table>
 
+  - dy supports empty tensors; cos and sin do not support empty tensors.
   - Constraints on the mode parameter:
 
     <!-- npu="A3,910b" id8 -->
@@ -348,15 +349,15 @@ aclnnStatus aclnnRotaryPositionEmbeddingGrad(
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td>The data types and formats of the inputs dy, cos, sin, and xOptional, and the outputs dxOut, dcosOut, and dsinOut are not in the supported range.</td>
+      <td>The data types or formats of the inputs dy, cos, sin, and xOptional, and the outputs dxOut, dcosOut, and dsinOut are not in the supported range, or the shape does not meet the conditions in the Constraints section; and other invalid parameters.</td>
     </tr>
     <tr>
       <td rowspan="2">ACLNN_ERR_INNER_TILING_ERROR</td>
       <td rowspan="2">561002</td>
-      <td>The shape of the input parameter does not meet the conditions in the Constraints section.</td>
+      <td>The input mode parameter is out of the range 0, 1, 2, 3.</td>
     </tr>
     <tr>
-      <td>The input mode parameter is out of the range 0, 1, 2, 3. </td>
+      <td>The data types and formats of the inputs dy, cos, sin, and xOptional, and the outputs dxOut, dcosOut, and dsinOut are not in the supported range.</td>
     </tr>
   </tbody>
   </table>
@@ -406,18 +407,21 @@ aclnnStatus aclnnRotaryPositionEmbeddingGrad(
 
 ## Constraints
 
+- The valid value domain of cos and sin is [-1, 1]. Results are not guaranteed for inputs outside this domain.
 - Non-contiguous output is not supported by this API.
 - Deterministic computation:
   - aclnnRotaryPositionEmbeddingGrad defaults to a deterministic implementation.
 
-    The input tensor dy supports BNSD, BSND, SBND, and TND layouts. The shape constraints of the parameters are described as follows:
+  <!-- npu="950" id11 -->
+  - <term>Ascend 950PR&950DT products</term> specific constraints (the input tensor dy supports BNSD, BSND, SBND, and TND layouts; the shape constraints of the parameters are described as follows):
     - The last dimension size of input tensors dy, cos, and sin and output tensor dx must be the same and less than or equal to 1024. For the half, interleave, and interleave-half modes, the last dimension must be divisible by 2; for the quarter mode, the last dimension must be divisible by 4.
     - The shapes of input tensor dy and output tensor dx must be exactly the same.
     - The shapes of input tensors cos and sin must be exactly the same. The shapes of cos and sin must satisfy the [broadcast relationship](../../../docs/en/context/broadcast_relationship.md) with dy, and the shape after broadcasting must be equal to the shape of dy.
     - When dy is TND, cos and sin support T1D and TND.
+  <!-- end id11 -->
 
   <!-- npu="A3,910b" id10 -->
-  - x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
+  - <term>Atlas A3 series products</term> and <term>Atlas A2 series products</term>:
 
     - Input tensor dy supports BNSD, BSND, SBND, and TND layouts.
     - The D dimension size of input tensors dy, cos, sin, xOptional and output tensors dxOut, dcosOut, dsinOut must be the same, satisfying D < 896, and must be a multiple of 2.

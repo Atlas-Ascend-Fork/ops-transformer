@@ -4,7 +4,7 @@
 
 |产品             |  是否支持  |
 |:-------------------------|:----------:|
-|  <term>Ascend 950PR&950DT系列产品</term>   |     ×    |
+|  <term>Ascend 950PR&950DT系列产品</term>   |     √    |
 |  <term>Atlas A3系列产品</term>   |     √    |
 |  <term>Atlas A2系列产品</term>     |     √    |
 |  <term>Kirin X90处理器系列产品</term> | √ |
@@ -88,9 +88,11 @@
   * 该接口支持推理场景下使用。
   * x，y要求为4 维张量，shape为（B，N，S，D）。
   * cos，sin要求为4 维张量，shape为（B，N，S，D），S可以为1 或与x的S相同，数据类型、数据格式与x一致。
-  * 输入x、cos、sin的D维度必须等于64。
+  * <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>、<term>Kirin X90处理器系列产品</term>、<term>Kirin 9030处理器系列产品</term>：D 必须等于 64，不支持非连续 Tensor。
+  * <term>Ascend 950PR&950DT系列产品</term>：D 不超过 1024 且为 2 的倍数，支持非连续 Tensor。
   * cos、sin的N维度必须等于1。
-  * x、cos、sin、y都不支持非连续的Tensor。
+  * cos、sin 的取值域为 [-1, 1]，超出该域的输入计算结果不作保证。
+  * x、cos、sin 不支持空 Tensor。
 
 ## 调用说明
 

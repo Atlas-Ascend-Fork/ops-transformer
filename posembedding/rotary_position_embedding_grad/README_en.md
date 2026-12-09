@@ -190,8 +190,8 @@ English | [简体中文](./README.md)
   </tr>
   <tr>
     <td>mode</td>
-    <td>Input</td>
-    <td>Rotation mode in the formula.</td>
+    <td>Optional attribute</td>
+    <td>Rotation mode in the formula: 0=half, 1=interleave, 2=quarter, 3=interleave-half; defaults to 0.</td>
     <td>INT64</td>
     <td>-</td>
   </tr>
@@ -247,8 +247,13 @@ English | [简体中文](./README.md)
       - When dy is SBND, cos and sin support S11D
       - When dy is TND, cos and sin support T1D
 
+  - The valid value domain of cos and sin is [-1, 1]. Results are not guaranteed for inputs outside this domain.
+  - dy supports empty tensors; cos and sin do not support empty tensors.
+  - Dynamic dim markers: -1 means an unknown dim and -2 means an unknown rank; they are only for graph-mode dynamic shape declaration.
+
 ## Calling Instructions
 
 | Calling Method  | Calling Sample                                                                          | Description                                                                                         |
 |----------------|-----------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------|
 | aclnn call | [test_aclnn_rotary_position_embedding_grad](./examples/test_aclnn_rotary_position_embedding_grad.cpp) | Calls the RotaryPositionEmbeddingGrad operator through the [aclnnRotaryPositionEmbeddingGrad](docs/aclnnRotaryPositionEmbeddingGrad_en.md) API. |
+| Graph mode | - | Invokes the RotaryPositionEmbeddingGrad operator in graph mode through the [operator IR](./op_graph/rotary_position_embedding_grad_proto.h). |

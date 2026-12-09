@@ -240,6 +240,8 @@ aclnnStatus aclnnRotaryPositionEmbedding(
   </tbody>
   </table>
 
+  - x, cos, and sin do not support empty tensors.
+
   <!-- npu="310p" id8 -->
   - <term>Atlas inference products</term>: The BFLOAT16 data type is not supported.
 
@@ -288,8 +290,8 @@ aclnnStatus aclnnRotaryPositionEmbedding(
       <td>The data types and formats of the input x, cos, sin, and out are not within the supported range.</td>
     </tr>
     <tr>
-      <td rowspan="2">ACLNN_ERR_INNER_TILING_ERROR</td>
-      <td rowspan="2">561002</td>
+      <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+      <td>561002</td>
       <td>The shapes of the input x, cos, sin, and out do not match.</td>
     </tr>
     <tr>
@@ -343,6 +345,7 @@ aclnnStatus aclnnRotaryPositionEmbedding(
 
 ## Constraints
 
+- The valid value domain of cos and sin is [-1, 1]. Results are not guaranteed for inputs outside this domain.
 - Deterministic computation:
   - aclnnRotaryPositionEmbedding defaults to a deterministic implementation.
 
@@ -352,7 +355,7 @@ aclnnStatus aclnnRotaryPositionEmbedding(
   The input tensor x supports the BNSD, BSND, SBND, and TND layouts. The shape constraints of each parameter are described as follows:
   - The last dimension of input tensors x, cos, sin, and output tensor y must be the same size and less than or equal to 1024. For half, interleave, and interleave-half modes, the last dimension must be divisible by 2. For quarter mode, the last dimension must be divisible by 4.
   - The shapes of input tensor x and output tensor y must be completely identical.
-  - The shapes of input tensors cos and sin must be exactly the same. The shapes of cos and sin must satisfy the [broadcast relationship](../../../docs/en/context/broadcast_relationship.md) with x, and the broadcast shape must be equal to the shape of x.
+  - The shapes of input tensors cos and sin must be exactly the same, with the same rank as x; the size of each dimension except the last must be 1 or equal to the corresponding dimension of x.
   - When x is TND, cos and sin support T1D and TND.
 <!-- end id12 -->
 <!-- npu="A3,910b" id13 -->

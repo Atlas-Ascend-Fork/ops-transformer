@@ -132,7 +132,7 @@ aclnnStatus aclnnInterleaveRope(
       <td>与x一致</td>
       <td>ND</td>
       <td>4</td>
-      <td>×</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>workspaceSize</td>
@@ -244,7 +244,9 @@ aclnnStatus aclnnInterleaveRope(
 - 该接口支持在推理场景下使用。
 - x、cos、sin、out要求为4维张量，shape为（B，N，S，D）。
 - cos、sin的S维度可以为1或与x的S维度相同，N维度必须等于1。
-- 输入x、cos、sin的D维度必须等于64。
+- 输入x、cos、sin的末维不超过1024，且必须为2的倍数。
+- cos、sin的取值域为[-1, 1]（旋转角的余弦/正弦值），超出该域的输入计算结果不作保证。
+- x、cos、sin不支持空Tensor。
 
 ## 调用示例
 

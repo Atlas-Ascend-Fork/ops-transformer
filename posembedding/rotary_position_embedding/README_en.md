@@ -139,10 +139,17 @@ English | [简体中文](./README.md)
   </tr>
   <tr>
     <td>mode</td>
-    <td>Input</td>
-    <td>The rotation mode in the formulas.</td>
+    <td>Attribute (optional, default 0)</td>
+    <td>The rotation mode in the formulas: 0=half, 1=interleave, 2=quarter, 3=interleave-half.</td>
     <td>INT64</td>
     <td>-</td>
+  </tr>
+  <tr>
+    <td>rotate</td>
+    <td>Input (optional)</td>
+    <td>The rotation matrix. The data type is the same as that of x, and the shape is 2D [D, D].</td>
+    <td>BFLOAT16, FLOAT16, FLOAT32</td>
+    <td>ND</td>
   </tr>
   <tr>
     <td>out</td>
@@ -155,14 +162,19 @@ English | [简体中文](./README.md)
 </table>
 
 - <term>Kirin X90 processor products</term> and <term>Kirin 9030 processor products</term>: BFLOAT16 is not supported.
+- `mode` values: <term>Ascend 950PR&950DT products</term>: 0~3.
+- `mode` values: <term>Atlas A3 products</term>, <term>Atlas A2 products</term>, <term>Kirin X90 processor products</term> and <term>Kirin 9030 processor products</term>: 0 and 1; when 2 or 3 is passed, the operator prints a warning and computes with half semantics.
+- `rotate`: supported only on <term>Atlas A3 products</term>, <term>Atlas A2 products</term>.
 
 ## Constraints
 
+  - The valid value domain of cos and sin is [-1, 1]. Results are not guaranteed for inputs outside this domain.
+  - x, cos, and sin do not support empty tensors. Dynamic dim markers: -1 means an unknown dim and -2 means an unknown rank, only for graph-mode dynamic shape declaration.
   - <term>Ascend 950PR&950DT products</term>:
     The input tensor x supports the BNSD, BSND, SBND, and TND layouts. The shape constraints of the parameters are described as follows:
     - The last-dimension size of the input tensors x, cos, and sin and the output tensor y must be identical and less than or equal to 1024. In the half, interleave, and interleave-half modes, the last dimension must be divisible by 2. In the quarter mode, the last dimension must be divisible by 4.
     - The shapes of the input tensor x and the output tensor y must be exactly identical.
-    - The shapes of the input tensors cos and sin must be exactly identical. The shapes of cos and sin must satisfy the [broadcast relationship](../../docs/en/context/broadcast_relationship.md) with x, and the broadcast shape must equal the shape of x.
+    - The shapes of input tensors cos and sin must be exactly the same, with the same rank as x; the size of each dimension except the last must be 1 or equal to the corresponding dimension of x.
     - When x is TND, cos and sin support T1D and TND.
 
   - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>:
@@ -190,3 +202,4 @@ English | [简体中文](./README.md)
 | Calling Method | Calling Sample | Description |
 |---|---|---|
 | aclnn invocation | [test_aclnn_rotary_position_embedding](./examples/test_aclnn_rotary_position_embedding.cpp) | Invokes the RotaryPositionEmbedding operator through the [aclnnRotaryPositionEmbedding](docs/aclnnRotaryPositionEmbedding_en.md) API. |
+| Graph mode | - | Invokes the RotaryPositionEmbedding operator in graph mode through the [operator IR](./op_graph/rotary_position_embedding_proto.h). |

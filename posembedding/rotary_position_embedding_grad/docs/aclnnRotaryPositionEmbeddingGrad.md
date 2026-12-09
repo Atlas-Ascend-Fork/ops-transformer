@@ -309,6 +309,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingGrad(
   </tbody>
   </table>
 
+  - dy支持空Tensor，cos、sin不支持空Tensor。
   - 参数mode约束：
 
     <!-- npu="A3,910b" id8 -->
@@ -346,15 +347,15 @@ aclnnStatus aclnnRotaryPositionEmbeddingGrad(
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td>传入的输入dy、cos、sin、xOptional和输出dxOut、dcosOut、dsinOut的数据类型和格式不在支持的范围内。</td>
+      <td>传入的dy、cos、sin、xOptional和输出dxOut、dcosOut、dsinOut的数据类型或格式不在支持的范围内，或shape不满足约束说明章节中的条件；以及其他非法入参。</td>
     </tr>
     <tr>
       <td rowspan="2">ACLNN_ERR_INNER_TILING_ERROR</td>
       <td rowspan="2">561002</td>
-      <td>传入的参数shape不满足约束说明章节中的条件。</td>
+      <td>传入的mode参数不在0、1、2、3范围内。</td>
     </tr>
     <tr>
-      <td>传入的mode参数不在0、1、2、3范围内。</td>
+      <td>传入的输入dy、cos、sin、xOptional和输出dxOut、dcosOut、dsinOut的数据类型和格式不在支持的范围内。</td>
     </tr>
   </tbody>
   </table>
@@ -404,15 +405,19 @@ aclnnStatus aclnnRotaryPositionEmbeddingGrad(
 
 ## 约束说明
 
+- cos、sin 的取值域为 [-1, 1]，超出该域的输入计算结果不作保证。
+
 - 本接口不支持非连续输出。
 - 确定性计算：
   - aclnnRotaryPositionEmbeddingGrad默认确定性实现。
 
-- 各参数的shape约束如下（输入张量dy支持BNSD、BSND、SBND、TND排布）：
+  <!-- npu="950" id11 -->
+  - <term>Ascend 950PR&950DT系列产品</term>专属约束（各参数的shape约束如下，输入张量dy支持BNSD、BSND、SBND、TND排布）：
     - 输入张量dy、cos、sin及输出张量dxOut的最后一维大小必须相同，且小于等于1024。对于half、interleave和interleave-half模式，最后一维必须能被2整除，对于quarter模式，最后一维必须能被4整除。
     - 输入张量dy和输出张量dxOut的shape必须完全相同。
     - 输入张量cos和sin的shape必须完全相同，cos和sin的shape需要与dy满足[broadcast关系](../../../docs/zh/context/broadcast_relationship.md)，且广播后的shape必须等于dy的shape。
     - 当dy为TND时，cos、sin支持T1D、TND。
+  <!-- end id11 -->
 
   <!-- npu="A3,910b" id10 -->
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：

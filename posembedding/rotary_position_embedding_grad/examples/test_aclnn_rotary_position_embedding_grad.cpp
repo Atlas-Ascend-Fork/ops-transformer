@@ -91,6 +91,7 @@ int main()
     void* cosDeviceAddr = nullptr;
     void* sinDeviceAddr = nullptr;
     void* dxOutDeviceAddr = nullptr;
+    void* workspaceAddr = nullptr;
     aclTensor* dy = nullptr;
     aclTensor* cos = nullptr;
     aclTensor* sin = nullptr;
@@ -123,16 +124,16 @@ int main()
 
     // 创建dy aclTensor
     ret = CreateAclTensor(dyHostData, dyShape, &dyDeviceAddr, aclDataType::ACL_FLOAT, &dy);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, goto cleanup);
     // 创建cos aclTensor
     ret = CreateAclTensor(cosHostData, cosShape, &cosDeviceAddr, aclDataType::ACL_FLOAT, &cos);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, goto cleanup);
     // 创建sin aclTensor
     ret = CreateAclTensor(sinHostData, sinShape, &sinDeviceAddr, aclDataType::ACL_FLOAT, &sin);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, goto cleanup);
     // 创建dxOut aclTensor
     ret = CreateAclTensor(dxOutHostData, dxOutShape, &dxOutDeviceAddr, aclDataType::ACL_FLOAT, &dxOut);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, goto cleanup);
     // 创建dsinOut和dcosOut
     std::vector<int64_t> emptyTensorOutShape = {1, 1, 1, 0};
     std::vector<int64_t> emptyTensorStride(emptyTensorOutShape.size(), 0);
@@ -150,47 +151,59 @@ int main()
                                                            &workspaceSize, &executor);
     CHECK_RET(ret == ACL_SUCCESS,
               LOG_PRINT("aclnnRotaryPositionEmbeddingGradGetWorkspaceSize failed. ERROR: %d\n", ret);
-              return ret);
+              goto cleanup);
     // 根据第一段接口计算出的workspaceSize申请device内存
-    void* workspaceAddr = nullptr;
     if (workspaceSize > 0) {
         ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret); return ret;);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret); goto cleanup;);
     }
     // 调用aclnnRotaryPositionEmbeddingGrad第二段接口
     ret = aclnnRotaryPositionEmbeddingGrad(workspaceAddr, workspaceSize, executor, stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnRotaryPositionEmbeddingGrad failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnRotaryPositionEmbeddingGrad failed. ERROR: %d\n", ret); goto cleanup);
     // 4. 固定写法，同步等待任务执行结束
     ret = aclrtSynchronizeStream(stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); goto cleanup);
     // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧，需要根据具体API的接口定义修改
     auto size = GetShapeSize(dxOutShape);
     std::vector<float> resultData(size, 0);
     ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), dxOutDeviceAddr,
                       size * sizeof(float), ACL_MEMCPY_DEVICE_TO_HOST);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); goto cleanup);
 
     for (int64_t i = 0; i < size; i++) {
         LOG_PRINT("result[%ld] is: %f\n", i, resultData[i]);
     }
 
-    // 6. 释放aclTensor和aclScalar，需要根据具体API的接口定义修改
-    aclDestroyTensor(dy);
-    aclDestroyTensor(cos);
-    aclDestroyTensor(sin);
-    aclDestroyTensor(dxOut);
+cleanup:
+    // 6. 释放aclTensor和aclScalar，需要根据具体API的接口定义修改（失败路径同样走这里）
+    if (dy != nullptr)
+        aclDestroyTensor(dy);
+    if (cos != nullptr)
+        aclDestroyTensor(cos);
+    if (sin != nullptr)
+        aclDestroyTensor(sin);
+    if (dxOut != nullptr)
+        aclDestroyTensor(dxOut);
+    if (dcosOut != nullptr)
+        aclDestroyTensor(dcosOut);
+    if (dsinOut != nullptr)
+        aclDestroyTensor(dsinOut);
 
     // 7. 释放device 资源
-    aclrtFree(dyDeviceAddr);
-    aclrtFree(cosDeviceAddr);
-    aclrtFree(sinDeviceAddr);
-    aclrtFree(dxOutDeviceAddr);
-    if (workspaceSize > 0) {
+    if (dyDeviceAddr != nullptr)
+        aclrtFree(dyDeviceAddr);
+    if (cosDeviceAddr != nullptr)
+        aclrtFree(cosDeviceAddr);
+    if (sinDeviceAddr != nullptr)
+        aclrtFree(sinDeviceAddr);
+    if (dxOutDeviceAddr != nullptr)
+        aclrtFree(dxOutDeviceAddr);
+    if (workspaceAddr != nullptr) {
         aclrtFree(workspaceAddr);
     }
     aclrtDestroyStream(stream);
     aclrtResetDevice(deviceId);
     aclFinalize();
 
-    return 0;
+    return ret;
 }

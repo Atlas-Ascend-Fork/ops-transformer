@@ -16,6 +16,7 @@
 #include <cmath>
 #include <graph/utils/type_utils.h>
 #include "tiling/tiling_api.h"
+#include "atvoss/reduce/reduce_tiling.h"
 #include "posembedding/rotary_position_embedding_grad/op_kernel/arch35/rotary_position_embedding_grad_dag.h"
 #include "posembedding/rotary_position_embedding_grad/op_kernel/arch35/rotary_position_embedding_grad_tiling_key.h"
 #include "rotary_position_embedding_grad_tiling.h"
@@ -88,10 +89,20 @@ ge::graphStatus RopeGradRegBaseTilingClass::CheckNullptr()
     }
 
     for (int64_t i = 0; i <= checkOutputIndexRange; i++) {
-        auto desc = context_->GetInputDesc(i);
-        OP_CHECK_IF(desc == nullptr, OP_LOGE(context_, "output %ld desc is nullptr.", i), return ge::GRAPH_FAILED);
-        auto shape = context_->GetInputShape(i);
-        OP_CHECK_IF(shape == nullptr, OP_LOGE(context_, "output %ld shape is nullptr.", i), return ge::GRAPH_FAILED);
+        if (Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_)) {
+            // A5：输出循环必须取输出描述符（2657/2661——误用 GetInputDesc/GetInputShape 会让 dx/dcos/dsin 从未被校验）
+            auto desc = context_->GetOutputDesc(i);
+            OP_CHECK_IF(desc == nullptr, OP_LOGE(context_, "output %ld desc is nullptr.", i), return ge::GRAPH_FAILED);
+            auto shape = context_->GetOutputShape(i);
+            OP_CHECK_IF(shape == nullptr, OP_LOGE(context_, "output %ld shape is nullptr.", i),
+                        return ge::GRAPH_FAILED);
+        } else {
+            // 非 A5：master 行为
+            auto desc = context_->GetInputDesc(i);
+            OP_CHECK_IF(desc == nullptr, OP_LOGE(context_, "input %ld desc is nullptr.", i), return ge::GRAPH_FAILED);
+            auto shape = context_->GetInputShape(i);
+            OP_CHECK_IF(shape == nullptr, OP_LOGE(context_, "input %ld shape is nullptr.", i), return ge::GRAPH_FAILED);
+        }
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -262,6 +273,15 @@ ge::graphStatus RopeGradRegBaseTilingClass::CheckShapeDim() const
         OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "dx", dimNumStr.c_str(), "3D or 4D");
         return ge::GRAPH_FAILED;
     }
+    // rank 一致性：dy 与 cos/sin 秩必须相同，否则后续按 dy 布局取 cos/sin 维度会读到越界槽位；
+    // 仅 regbase（950/960）生效，其余平台保持 master 行为
+    if (Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_) &&
+        (cosShape.GetDimNum() != dyShape.GetDimNum() || sinShape.GetDimNum() != dyShape.GetDimNum())) {
+        std::string shapeMsg = ToString(dyShape) + " and " + ToString(cosShape);
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "dy and cos/sin", shapeMsg.c_str(),
+                                               "The rank of input cos and sin should equal the rank of input dy");
+        return ge::GRAPH_FAILED;
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -317,6 +337,50 @@ ge::graphStatus RopeGradRegBaseTilingClass::CheckOptionalInput() const
         OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "sin and dsin", shapeMsg.c_str(),
                                                "The shapes of input sin and output dsin should be the same");
         return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+// A5 补充校验（原 infershape 校验迁移至此——平台相关校验属于 tiling）：rank 一致、
+// cos/sin 同形、非末维 broadcast、cos/sin/x dtype 与 dy 一致；仅 regbase（950/960）生效，其余平台保持 master 行为
+ge::graphStatus RopeGradRegBaseTilingClass::CheckShapeRelationA5() const
+{
+    auto& dyShape = context_->GetInputShape(DY_INDEX)->GetStorageShape();
+    auto& cosShape = context_->GetInputShape(COS_INDEX)->GetStorageShape();
+    auto& sinShape = context_->GetInputShape(SIN_INDEX)->GetStorageShape();
+    size_t dyRank = dyShape.GetDimNum();
+    if (cosShape.GetDimNum() != dyRank || sinShape.GetDimNum() != dyRank) {
+        std::string shapeMsg = ToString(cosShape) + " and " + ToString(dyShape);
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "cos/sin and dy", shapeMsg.c_str(),
+                                               "The rank of input cos and sin should equal the rank of input dy");
+        return ge::GRAPH_FAILED;
+    }
+    if (cosShape != sinShape) {
+        std::string shapeMsg = ToString(cosShape) + " and " + ToString(sinShape);
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "cos and sin", shapeMsg.c_str(),
+                                               "The shapes of input cos and sin should be the same");
+        return ge::GRAPH_FAILED;
+    }
+    for (size_t i = 0; i + 1 < dyRank; i++) {
+        if (cosShape.GetDim(i) != 1 && cosShape.GetDim(i) != dyShape.GetDim(i)) {
+            std::string shapeMsg = ToString(cosShape) + " and " + ToString(dyShape);
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "cos", shapeMsg.c_str(),
+                                                   "Each dim of cos/sin except the last must be 1 or equal the "
+                                                   "same dim of input dy");
+            return ge::GRAPH_FAILED;
+        }
+    }
+    auto dyDtype = context_->GetInputDesc(DY_INDEX)->GetDataType();
+    const char* names[] = {"cos", "sin", "x"};
+    for (int64_t idx = COS_INDEX; idx <= X_INDEX; idx++) {
+        auto desc = context_->GetInputDesc(idx);
+        if (desc == nullptr) {
+            continue; // x 可选缺省
+        }
+        OP_CHECK_IF(desc->GetDataType() != dyDtype,
+                    OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), names[idx - COS_INDEX],
+                                              ToString(desc->GetDataType()).c_str(), "the same dtype as input dy"),
+                    return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -398,6 +462,10 @@ ge::graphStatus RopeGradRegBaseTilingClass::CheckParam()
                 OP_LOGE_WITHOUT_REPORT(context_, "check dtype and attr fail."), return ge::GRAPH_FAILED);
     OP_CHECK_IF(CheckShape() != ge::GRAPH_SUCCESS, OP_LOGE_WITHOUT_REPORT(context_, "check shape fail."),
                 return ge::GRAPH_FAILED);
+    if (Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_)) {
+        OP_CHECK_IF(CheckShapeRelationA5() != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(context_, "check shape relation fail."), return ge::GRAPH_FAILED);
+    }
     OP_CHECK_IF(
         CheckShapeAllPositive() != ge::GRAPH_SUCCESS,
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "dy, cos, sin, dx",
@@ -542,6 +610,11 @@ ge::graphStatus RopeGradRegBaseTilingClass::GetInputParam(Ops::Base::ReduceOpInp
     for (size_t i = 0; i < shapeSize; i++) {
         opInput.shape[i] = dyInputShape.GetDim(i);
     }
+    // set opInput dimStrides：atvoss EliminateOne 无条件读 dimStrides，空 vector 越界
+    // 读导致 aclnn 通路 SIGSEGV（预存崩溃根因）
+    OP_CHECK_IF((Ops::Base::GetInputStride(context_, inputIdx, opInput.dimStrides) != ge::GRAPH_SUCCESS),
+                OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "ReduceOp get dy input stride failed"),
+                return ge::GRAPH_FAILED);
     // set opInput axes
     inputDesc = context_->GetInputDesc(axesIdx);
     OP_CHECK_NULL_WITH_CONTEXT(context_, inputDesc);
@@ -558,6 +631,15 @@ ge::graphStatus RopeGradRegBaseTilingClass::GetInputParam(Ops::Base::ReduceOpInp
         // axes 仍按真实 shape 计算，保证 key 与非空等价配置一致
         for (size_t i = 0; i < shapeSize; i++) {
             opInput.shape[i] = (opInput.shape[i] <= 0) ? 1 : opInput.shape[i];
+        }
+        // stride 按归一后 shape 重算为连续 stride；保留含 0 维的真实 stride 会让
+        // atvoss 判 isContiguous=false，生成的 tilingKey 不在预编译集合内（kernel 找不到）
+        {
+            int64_t stride = 1;
+            for (int64_t i = static_cast<int64_t>(opInput.shape.size()) - 1; i >= 0; i--) {
+                opInput.dimStrides[i] = stride;
+                stride *= opInput.shape[i];
+            }
         }
     }
     return ge::GRAPH_SUCCESS;

@@ -24,11 +24,11 @@ extern "C" {
  *
  * @param [in] x: npu
  * device侧的aclTensor, 数据类型支持FLOAT32,FLOAT16,BFLOAT16,支持非连续的Tensor,数据格式支持ND。
- * @param [in] sin: npu
+ * @param [in] cos: npu
  * device侧的aclTensor, 数据类型支持FLOAT32,FLOAT16,BFLOAT16,数据类型与x一致,shape与x满足broadcast关系
  * 支持非连续的Tensor,数据格式支持ND。
- * @param [in] cos: npu
- * device侧的aclTensor, 数据类型支持FLOAT32,FLOAT16,BFLOAT16,数据类型与x一致,shape与sin一致
+ * @param [in] sin: npu
+ * device侧的aclTensor, 数据类型支持FLOAT32,FLOAT16,BFLOAT16,数据类型与x一致,shape与cos一致
  * 支持非连续的Tensor,数据格式支持ND。
  * @param [in] out: npu
  * device侧的aclTensor, 数据类型支持FLOAT32,FLOAT16,BFLOAT16,且数据类型与x一致,
@@ -43,7 +43,7 @@ ACLNN_API aclnnStatus aclnnInterleaveRopeGetWorkspaceSize(const aclTensor* x, co
 
 /* @brief aclnnInterleaveRope的第二段接口，用于执行计算.
  * @param [in] workspace: 在npu device侧申请的workspace内存起址
- * @param [in] workspace_size: 在npu device侧申请的workspace大小，由第一段接口aclnnBitwiseNotGetWorkspaceSize获取.
+ * @param [in] workspace_size: 在npu device侧申请的workspace大小，由第一段接口aclnnInterleaveRopeGetWorkspaceSize获取.
  * @param [in] executor: op执行器，包含了算子计算流程.
  * @param [in] stream: acl stream流.
  * @return aclnnStatus: 返回状态码。

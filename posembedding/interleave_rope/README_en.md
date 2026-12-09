@@ -6,7 +6,7 @@ English | [简体中文](./README.md)
 
 |Product             |  Supported  |
 |:-------------------------|:----------:|
-|  <term>Ascend 950PR&950DT products</term>   |     ×    |
+|  <term>Ascend 950PR&950DT products</term>   |     √    |
 |  <term>Atlas A3 products</term>   |     √    |
 |  <term>Atlas A2 products</term>     |     √    |
 |  <term>Kirin X90 processor products</term> | √ |
@@ -90,9 +90,11 @@ English | [简体中文](./README.md)
   * This API is supported for use in inference scenarios.
   * x and y must be 4-dimensional tensors with the shape (B, N, S, D).
   * cos and sin must be 4-dimensional tensors with the shape (B, N, S, D). S can be 1 or the same as the S of x, and the data type and data format must be the same as x.
-  * The D dimension of the input x, cos, and sin must be 64.
+  * <term>Atlas A3 products</term>, <term>Atlas A2 products</term>, <term>Kirin X90 processor products</term>, <term>Kirin 9030 processor products</term>: D must be 64, and non-contiguous tensors are not supported.
+  * <term>Ascend 950PR&950DT products</term>: D must not exceed 1024 and must be a multiple of 2; non-contiguous tensors are supported.
   * The N dimension of cos and sin must be 1.
-  * x, cos, sin, and y do not support non-contiguous tensors.
+  * The valid value domain of cos and sin is [-1, 1]. Results are not guaranteed for inputs outside this domain.
+  * x, cos, and sin do not support empty tensors.
 
 ## Calling Instructions
 

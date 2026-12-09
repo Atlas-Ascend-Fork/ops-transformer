@@ -101,6 +101,36 @@ TILING_DATA_FIELD_DEF_STRUCT(RopeInterleavedGradParams, ropeInterleavedGradParam
 END_TILING_DATA_DEF;
 REGISTER_TILING_DATA_CLASS(RotaryPositionEmbeddingGrad, RotaryPositionEmbeddingGradTilingData)
 
+// 与 kernel 侧 RowMaxLoadEndElems 同式（见 op_kernel/arch35/rotary_position_embedding_grad_common.h）：
+// 整宽加载行内最大加载终点（T 元素数），容量按访问范围推导
+inline int64_t RopeGradMaxLoadEndElems(int64_t dLen, int64_t dAlignElems, int64_t blockElems, int64_t vlElems)
+{
+    auto rowEnd = [&](int64_t coef, bool batchVariant) {
+        int64_t segD = dLen / coef;
+        int64_t segAlign = batchVariant ? (dAlignElems / coef) : Ops::Base::CeilAlign(segD, blockElems);
+        int64_t rt = Ops::Base::CeilDiv(segD, vlElems);
+        return (rt - 1) * vlElems + (coef - 1) * segAlign + vlElems;
+    };
+    int64_t e = rowEnd(2, false);
+    int64_t e2 = rowEnd(4, false);
+    if (e2 > e)
+        e = e2;
+    e2 = rowEnd(2, true);
+    if (e2 > e)
+        e = e2;
+    e2 = rowEnd(4, true);
+    return e2 > e ? e2 : e;
+}
+
+// 输入队列容量余量（字节）：整宽加载行最大终点超出 dAlign 的部分（无超出为 0），
+// 与 kernel 侧 InputQueueElems 同式；ubSize 反解行数前须扣掉该余量（乘输入队列实例数）
+inline int64_t RopeGradInputQueueOverheadBytes(int64_t dLen, int64_t dAlignElems, int64_t elemBytes, int64_t blockElems,
+                                               int64_t vlElems)
+{
+    int64_t ext = RopeGradMaxLoadEndElems(dLen, dAlignElems, blockElems, vlElems);
+    return (ext > dAlignElems ? ext - dAlignElems : 0) * elemBytes;
+}
+
 struct RotaryPositionEmbeddingGradCompileInfo {
     int64_t numBlocks;
     uint64_t ubSize;
@@ -200,6 +230,7 @@ private:
     bool IsRotaryPosEmbeddingMode(const int64_t mode) const;
     ge::graphStatus CheckNullptr();
     ge::graphStatus CheckShape();
+    ge::graphStatus CheckShapeRelationA5() const;
     ge::graphStatus CheckDtypeAndAttr();
     ge::graphStatus CheckParam();
     ge::graphStatus CheckShapeLimit();
