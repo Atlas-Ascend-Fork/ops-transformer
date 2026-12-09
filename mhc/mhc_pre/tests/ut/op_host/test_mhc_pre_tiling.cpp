@@ -63,11 +63,14 @@ static string MakeAscend950SocInfo(uint32_t cubeCoreCnt)
 }
 
 // A2 (Ascend910B, NpuArch=2201)：非regbase，走membase tiling路径
+// 硬件参数对齐真实Ascend910B（参照FA arch22 UT compileInfo）：UB 192KiB、L2 192MiB、
+// fix_pipe_l0c2out=true（membase stage1的mm1为DT_FLOAT矩阵乘，依赖FP32写出能力，
+// 照抄950模板的false会导致MatmulApiTiling::GetTiling失败→tiling整体失败）
 static string MakeAscend910BSocInfo(uint32_t cubeCoreCnt, uint32_t vectorCoreCnt)
 {
-    return R"({"hardware_info": {"BT_SIZE": 0, "load3d_constraints": "1", "Intrinsic_fix_pipe_l0c2out": false,)"
+    return R"({"hardware_info": {"BT_SIZE": 0, "load3d_constraints": "1", "Intrinsic_fix_pipe_l0c2out": true,)"
            R"( "Intrinsic_data_move_l12ub": true, "Intrinsic_data_move_l0c2ub": true,)"
-           R"( "Intrinsic_data_move_out2l1_nd2nz": false, "UB_SIZE": 262144, "L2_SIZE": 33554432,)"
+           R"( "Intrinsic_data_move_out2l1_nd2nz": false, "UB_SIZE": 196608, "L2_SIZE": 201326592,)"
            R"( "L1_SIZE": 524288, "L0A_SIZE": 65536, "L0B_SIZE": 65536, "L0C_SIZE": 131072,)"
            R"( "CORE_NUM": )" +
            std::to_string(cubeCoreCnt) + R"(, "cube_core_cnt": )" + std::to_string(cubeCoreCnt) +
@@ -1510,7 +1513,8 @@ TEST_F(MhcPreTiling, Ut_Check_Membase_Workspace_MinShape)
         &compileInfo, "Ascend910B", cubeCoreCnt, 262144, 4096, MakeAscend910BSocInfo(cubeCoreCnt, vectorCoreCnt));
 
     TilingInfo tilingInfo;
-    ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
+    ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo))
+        << "membase tiling failed: check Ascend910B mock socInfoString and arch routing";
     ASSERT_FALSE(tilingInfo.workspaceSizes.empty());
 
     // 与mhc_pre_membase_tiling.cpp CalcStage1Tiling的公式保持一致
@@ -1569,9 +1573,9 @@ TEST_F(MhcPreTiling, Ut_Check_Membase_Workspace_NeedGrad)
         &compileInfo, "Ascend910B", cubeCoreCnt, 262144, 4096, MakeAscend910BSocInfo(cubeCoreCnt, vectorCoreCnt));
 
     TilingInfo tilingInfo;
-    ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
+    ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo))
+        << "membase tiling failed: check Ascend910B mock socInfoString and arch routing";
     ASSERT_FALSE(tilingInfo.workspaceSizes.empty());
-
     constexpr size_t membaseSystemWorkspaceSize = 20U * 1024U * 1024U;
     int64_t ncSize = static_cast<int64_t>(n) * d;
     int64_t xCastWsSize = 32 * static_cast<int64_t>(vectorCoreCnt) * 2 * ncSize * static_cast<int64_t>(sizeof(float));
