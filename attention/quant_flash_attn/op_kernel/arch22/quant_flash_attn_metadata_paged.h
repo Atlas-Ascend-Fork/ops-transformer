@@ -52,7 +52,8 @@ struct QfaPagedMetaHeaderV6 {
     uint32_t planIndex[QFA_PAGED_PLAN_COUNT];
     uint32_t actualMaxQ;
     uint32_t actualMaxKv;
-    uint32_t reserved[15];
+    uint32_t needInitOutput;
+    uint32_t reserved[14];
 };
 
 struct QfaPagedMetaPlan {

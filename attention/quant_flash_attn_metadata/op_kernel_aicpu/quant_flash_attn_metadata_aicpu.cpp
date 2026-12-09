@@ -205,6 +205,7 @@ bool QuantFlashAttnMetadataCpuKernel::GenPagedInt8MetaData()
     actualBase.actualSeqS1Size.reserve(batchSize_);
     actualBase.actualSeqS2Size.reserve(batchSize_);
     uint32_t actualMaxQ = 0U, actualMaxKv = 0U;
+    bool needInitOutput = false;
     for (int32_t b = 0; b < batchSize_; ++b) {
         int64_t q = cuQ[static_cast<size_t>(b) + 1U] - cuQ[static_cast<size_t>(b)];
         if (!usedQ.empty())
@@ -212,11 +213,13 @@ bool QuantFlashAttnMetadataCpuKernel::GenPagedInt8MetaData()
         const int64_t kv = usedKv[static_cast<size_t>(b)];
         if (cuQ[b] < 0 || cuQ[b + 1U] < cuQ[b] || q < 0 || (maxQ > 0 && q > maxQ) ||
             static_cast<uint64_t>(q) * staticBase.gSize > std::numeric_limits<uint32_t>::max() || kv < 0 ||
-            (maxKv > 0 && kv > maxKv) || (q > 0 && kv == 0)) {
+            (maxKv > 0 && kv > maxKv)) {
             KERNEL_LOG_ERROR("Paged metadata invalid actual length at batch %d: q %ld kv %ld maxQ %ld maxKv %ld", b, q,
                              kv, maxQ, maxKv);
             return false;
         }
+        const int64_t allocQ = cuQ[static_cast<size_t>(b) + 1U] - cuQ[b];
+        needInitOutput = needInitOutput || QfaPagedNeedInitOutput(q, allocQ, kv, maskMode_);
         actualMaxQ = std::max(actualMaxQ, static_cast<uint32_t>(q));
         actualMaxKv = std::max(actualMaxKv, static_cast<uint32_t>(kv));
         actualBase.actualSeqS1Size.push_back(q);
@@ -242,6 +245,7 @@ bool QuantFlashAttnMetadataCpuKernel::GenPagedInt8MetaData()
 
     header.actualMaxQ = actualMaxQ;
     header.actualMaxKv = actualMaxKv;
+    header.needInitOutput = needInitOutput ? 1U : 0U;
     const uint32_t d = header.headDim;
     const uint32_t aicNum = static_cast<uint32_t>(aicCoreNum_);
     const auto build = [&](uint32_t slot, uint32_t heads) {

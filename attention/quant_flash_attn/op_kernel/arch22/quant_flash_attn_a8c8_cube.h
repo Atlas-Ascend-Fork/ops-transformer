@@ -3044,13 +3044,41 @@ class QuantFlashAttnA8C8FiaVecAiv {
 public:
     __gm__ uint8_t* reservedContext0_ = nullptr;
     __gm__ uint8_t* reservedContext1_ = nullptr;
+    __aicore__ inline void InitAttentionOut(FiaVecType& vec, uint32_t coreNum)
+    {
+        using OutT = typename FiaVecType::OUT_T;
+        auto fill = vec.QfaState().qfaAccBuf.template Get<OutT>();
+        uint32_t chunk = static_cast<uint32_t>(fill.GetSize());
+        constexpr uint32_t maxChunk = 4096U;
+        if (chunk == 0U) {
+            return;
+        }
+        if (chunk > maxChunk) {
+            chunk = maxChunk;
+        }
+        Duplicate(fill, static_cast<OutT>(0), chunk);
+        SetFlag<HardEvent::V_MTE3>(EVENT_ID0);
+        WaitFlag<HardEvent::V_MTE3>(EVENT_ID0);
+        const uint64_t total = static_cast<uint64_t>(tiling_->totalTokens) * tiling_->qHeadNum * tiling_->headDim;
+        const uint64_t stride = static_cast<uint64_t>(2U * coreNum) * chunk;
+        for (uint64_t offset = static_cast<uint64_t>(GetBlockIdx()) * chunk; offset < total; offset += stride) {
+            const uint64_t remaining = total - offset;
+            const uint32_t count = remaining < chunk ? static_cast<uint32_t>(remaining) : chunk;
+            DataCopyExtParams params(1U, count * sizeof(OutT), 0U, 0U, 0U);
+            DataCopyPad(vec.attentionOutGm[offset], fill, params);
+        }
+        SetFlag<HardEvent::MTE3_V>(EVENT_ID0);
+        WaitFlag<HardEvent::MTE3_V>(EVENT_ID0);
+    }
+
     __aicore__ inline void Run(__gm__ uint8_t* qDescale, __gm__ uint8_t* kDescale, __gm__ uint8_t* vDescale,
                                __gm__ uint8_t* blockTable, __gm__ uint8_t* pScale, __gm__ uint8_t* cuSeqLensQ,
                                __gm__ uint8_t* seqUsedQ, __gm__ uint8_t* seqUsedKv, __gm__ uint8_t* out,
                                __gm__ uint8_t* lse, __gm__ uint8_t* workspace, uint32_t coreIdx, uint32_t coreNum,
                                const QuantFlashAttnA8C8TilingData* tiling, AscendC::TPipe* pipe,
                                __gm__ const optiling::QfaHostPlanData* hostPlan,
-                               __gm__ const optiling::QfaLaunchConfig* hpPlan, uint32_t returnSoftmaxLse)
+                               __gm__ const optiling::QfaLaunchConfig* hpPlan, uint32_t returnSoftmaxLse,
+                               uint32_t needInitOutput)
     {
 #ifdef __DAV_C220_VEC__
         cuSeqQGm_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(cuSeqLensQ));
@@ -3162,6 +3190,10 @@ public:
                 SetFlag<HardEvent::MTE3_V>(EVENT_ID1);
                 WaitFlag<HardEvent::MTE3_V>(EVENT_ID1);
             }
+        }
+        if (needInitOutput != 0U) {
+            InitAttentionOut(vec, coreNum);
+            AscendC::SyncAll();
         }
         QfaExecuteHostPlan<false>(vec, hostPlan, tiling_, coreIdx, reinterpret_cast<__gm__ int32_t*>(cuSeqLensQ),
                                   reinterpret_cast<__gm__ int32_t*>(seqUsedQ),
@@ -3330,7 +3362,7 @@ __aicore__ inline void QfaRunHostPlan(__gm__ uint8_t* q, __gm__ uint8_t* k, __gm
             QfaHighPrecisionVec<FIAT, OPTIMIZED_VECTOR_SERVICE, ROW_BATCH, WIDE_ROW_SCALE, HEAD_PAIR, COMPACT_D256>;
         QuantFlashAttnA8C8FiaVecAiv<Vec, int32_t, int8_t, int32_t> actor;
         actor.Run(qd, kd, vd, bt, ps, cu, uq, uk, out, lse, ws, core, tiling->coreNum, tiling, pipe, plan, staticPlan,
-                  returnSoftmaxLse);
+                  returnSoftmaxLse, meta->header.needInitOutput);
     }
 }
 
