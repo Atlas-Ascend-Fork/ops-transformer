@@ -57,8 +57,22 @@ public:
         uint64_t m{0};
         uint64_t n{0};
         uint64_t ubBaseOffset{0}; // fixpipe FP32 槽基址，DualDst 固定写入 offset 0
+        uint64_t ubSlotMaxBytes{0}; // 控制ub接收L0C单次搬出的最大bytes, 确保轮次间不因数据量不同导致踩踏
         GM_ADDR ubmemContext{nullptr};
     };
+
+    // 根据tiling 的最大tile size推导
+    __aicore__ inline static uint64_t CalcUbSlotMaxBytes(const uint64_t baseM, const uint64_t mTailTile,
+                                                         const uint64_t mTailMain, const uint64_t baseN,
+                                                         const uint64_t nTailTile, const uint64_t nTailMain)
+    {
+        const uint64_t maxTileM = Max(Max(baseM, mTailTile), mTailMain);
+        const uint64_t maxTileN = Max(Max(baseN, nTailTile), nTailMain);
+        const uint64_t subNum = static_cast<uint64_t>(AIV_SUB_BLOCK_NUM); // DualDst SplitM 子核数
+        const uint64_t nAlign = static_cast<uint64_t>(N_ELEM_ALIGN);      // fp32 槽行宽对齐
+        const uint64_t evenRows = (maxTileM + subNum - 1UL) / subNum * subNum;
+        return (evenRows / subNum) * ((maxTileN + nAlign - 1UL) / nAlign * nAlign) * sizeof(float);
+    }
 
     __aicore__ inline BlockEpilogueAlltoAll()
     {
@@ -81,6 +95,7 @@ public:
         m_ = params.m;
         n_ = params.n;
         ubBaseOffset_ = params.ubBaseOffset;
+        ubSlotMaxBytes_ = params.ubSlotMaxBytes;
 
         winContext_ = (__gm__ Apace::AivComm::CommUbmemContext*)params.ubmemContext;
         rankId_ = winContext_->rankId;
@@ -118,6 +133,7 @@ private:
     uint64_t tpSizeM_{0};
     uint32_t rankId_{0};
     uint64_t ubBaseOffset_{0};
+    uint64_t ubSlotMaxBytes_{0};
 
     __gm__ Apace::AivComm::CommUbmemContext* winContext_{nullptr};
 
@@ -151,7 +167,9 @@ __aicore__ inline void BlockEpilogueAlltoAll<TypeC_, LayoutC_>::CommProcess(int6
     const uint64_t rowPaddedBytes =
         Blaze::Gemm::CeilDiv(static_cast<uint64_t>(singleN) * sizeof(TypeC), UB_ALIGN_BYTES) * UB_ALIGN_BYTES;
     const uint64_t padN = rowPaddedBytes / sizeof(TypeC); // bf16 缓冲行宽（元素）
-    const uint64_t bf16BufOffset = fp32SlotBytes;         // alignNF32*4 为 128B 倍数，天然 32B 对齐
+    // bf16 发送缓冲基址取全部 tile 的最大 fp32 slot（DualDst 流水布局契约），
+    // 未指定时退化为当前 tile 尺寸；alignNF32*4 为 128B 倍数，天然 32B 对齐。
+    const uint64_t bf16BufOffset = (ubSlotMaxBytes_ > fp32SlotBytes) ? ubSlotMaxBytes_ : fp32SlotBytes;
 
     // 等 bf16 缓冲空闲（上一 tile 的 MTE3 发送完成）
     AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(BF16_BUF_EVENT_FLAG);

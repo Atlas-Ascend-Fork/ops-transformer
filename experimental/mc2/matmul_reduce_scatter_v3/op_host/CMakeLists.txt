@@ -10,21 +10,21 @@
 
 if (BUILD_OPEN_PROJECT)  # custom
     target_sources(op_host_aclnnInner PRIVATE
-        quant_matmul_reduce_scatter_def.cpp
+        matmul_reduce_scatter_v3_def.cpp
     )
     add_modules_sources(
         OP_API_INDEPENDENT ON
         OP_API_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../op_api
         OP_MC2_ENABLE ON
-        OPTYPE quant_matmul_reduce_scatter quant_matmul_reduce_scatter ACLNNTYPE aclnn aclnn_inner)
+        OPTYPE matmul_reduce_scatter_v3 matmul_reduce_scatter_v3 ACLNNTYPE aclnn aclnn_inner)
     set(SUB_MC2_COMPILE TRUE PARENT_SCOPE)
     set(MC2_OPT ON PARENT_SCOPE)
-    set(quant_matmul_reduce_scatter_depends mc2/common PARENT_SCOPE)
+    set(matmul_reduce_scatter_v3_depends mc2/common PARENT_SCOPE)
 
     set(CONDITION_UNIT ${ASCEND_COMPUTE_UNIT})
     if("${CONDITION_UNIT}" STREQUAL "ascend950")
         add_ops_compile_options(
-            OP_NAME QuantMatmulReduceScatter
+            OP_NAME MatmulReduceScatterV3
             COMPUTE_UNIT Ascend950PR_9599
             OPTIONS --cce-auto-sync=off
                     -mllvm

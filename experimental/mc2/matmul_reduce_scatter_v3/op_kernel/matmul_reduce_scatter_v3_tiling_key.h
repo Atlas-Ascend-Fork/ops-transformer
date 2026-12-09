@@ -9,19 +9,18 @@
  */
 
 /*!
- * \file quant_matmul_reduce_scatter_tiling_key.h
+ * \file matmul_reduce_scatter_v3_tiling_key.h
  * \brief TilingKey 模板实参（TPL）声明：TRANSB 决定 x2(B矩阵) 布局 → kernel LayoutB
  */
 
-#ifndef QUANT_MATMUL_REDUCE_SCATTER_TILING_KEY_H
-#define QUANT_MATMUL_REDUCE_SCATTER_TILING_KEY_H
+#ifndef MATMUL_REDUCE_SCATTER_V3_TILING_KEY_H
+#define MATMUL_REDUCE_SCATTER_V3_TILING_KEY_H
 
 #include "ascendc/host_api/tiling/template_argument.h"
 
-// TRANSB: x2 是否转置存储（attr transpose_x2）。true=[N,K]（转置 B），false=[K,N]（非转置 B）
-// x2 format（ND/NZ）不进 tiling key：kernel 侧由 opc 注入的 FORMAT_X2 宏编译期判断
-// TRANSB 决定 B 布局，format（ND/NZ）由 FORMAT_X2 宏区分
-ASCENDC_TPL_ARGS_DECL(QuantMatmulReduceScatter, // 算子OpType
+// TRANSB: x2 是否转置存储（attr is_trans_b）。true=[N,K]（转置 B），false=[K,N]（非转置 B）
+// x2 固定为 FRACTAL_NZ 格式，不进 tiling key；TRANSB 决定 B 布局（ZN / NZ）
+ASCENDC_TPL_ARGS_DECL(MatmulReduceScatterV3, // 算子OpType
                       ASCENDC_TPL_BOOL_DECL(TRANSB, 0, 1), );
 
 // 模板参数组合
@@ -29,4 +28,4 @@ ASCENDC_TPL_ARGS_DECL(QuantMatmulReduceScatter, // 算子OpType
 // 两种转置语义均为真实运行路径：SEL 展开为两份 kernel 二进制（tiling key 0/1）
 ASCENDC_TPL_SEL(ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_BOOL_SEL(TRANSB, 0, 1)));
 
-#endif // QUANT_MATMUL_REDUCE_SCATTER_TILING_KEY_H
+#endif // MATMUL_REDUCE_SCATTER_V3_TILING_KEY_H

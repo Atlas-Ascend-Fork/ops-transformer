@@ -10,3 +10,7 @@
 __all__ = ["quant_matmul_reduce_scatter"]
 
 from .quant_matmul_reduce_scatter import quant_matmul_reduce_scatter
+
+# torch 对外接口名为 quant_matmul_reduce_scatter（与算子目录名不同）；
+# 此别名供 whl entry_points 按算子目录名解析。
+matmul_reduce_scatter_v3 = quant_matmul_reduce_scatter

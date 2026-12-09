@@ -6,7 +6,7 @@
 # THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
-"""QuantMatmulReduceScatter（ubmem）独立测试：精度模式 + 性能模式。
+"""MatmulReduceScatterV3（ubmem）独立测试：精度模式 + 性能模式。
 
 需要已安装该分支的算子包及 cann_ops_transformer(_custom) Python 扩展。
 
@@ -16,30 +16,29 @@
   M 是每卡输出行数（perRankM），R 是 world-size；输入 A 的行数为 R*M。
   A：ND；--x1-dtype/--x2-dtype 选择 e4m3、e5m2、fp4（E2M1）。
   --y-dtype 选择 bf16/fp16；--x2-format 选择 nd/nz；--x2-orient 选择 trans/non-trans。
-  默认 e4m3×e4m3→bf16、ND/trans；显式选择 NZ 时默认 non-trans。
+  默认 e4m3×e4m3→bf16、NZ/non-trans；显式选择 ND 时默认 trans。
   FP4 仅支持两输入同为 FP4、ND；打包轴须为偶数。
-  这些是脚本能力；实际执行还要求安装的算子和扩展支持所选组合。
-  trans：B 物理存 [N,K] 后传 .t() 视图；non-trans：B 物理存 [K,N]。
-  NZ 在转置视图之前执行 format_cast(29)；scale 由方向决定，与 ND/NZ 独立。
-  根据 B 的布局推断方向；--x2-orient 仍用于构造 B 和 scale。
+  这些是脚本能力：脚本可以构造上述全部组合的输入；算子接口当前只接受 x2 为 NZ + e4m3
+  的 fp8 场景，其余组合（fp4、x2=e5m2、x2 ND 等）会在接口层被拦截，可据此验证拦截行为。
+  trans：B 物理存 [N,K] 后传 .t() 视图（ND 与 NZ 一致：NZ 为 format_cast(29) 后 .t()）；
+  non-trans：B 物理存 [K,N]。scale 由方向决定，与 ND/NZ 独立。
+  方向由 aclnn 入口按 x2 逻辑 view 的 stride 判定（方阵无歧义）；
+  --x2-orient 用于构造 B 和 scale。
   两路 MX scale：uint8 保存的 E8M0，调用时显式传 293。
 
 用法（也可通过同目录 bash run_test.sh 传递相同参数）：
   # 四卡精度：默认 perRankM=4/20/36/48，K=2048、N=3584，每组连续测三轮
-  python3 quant_matmul_reduce_scatter_test.py --mode precision --world-size 4
+  python3 matmul_reduce_scatter_v3_test.py --mode precision --world-size 4
   # 指定内置用例 / 自定义 shape，--m 表示每卡输出 M
-  python3 quant_matmul_reduce_scatter_test.py --mode precision --cases b4_mtp4,b20_mtp4
-  python3 quant_matmul_reduce_scatter_test.py --mode precision --m 64 --k 2048 --n 3584
+  python3 matmul_reduce_scatter_v3_test.py --mode precision --cases b4_mtp4,b20_mtp4
+  python3 matmul_reduce_scatter_v3_test.py --mode precision --m 64 --k 2048 --n 3584
   # 普通性能：原 profile 的 50 轮、1 轮 warmup，保留 Max/Exp 干扰负载
-  python3 quant_matmul_reduce_scatter_test.py --mode perf --world-size 4
-  # ND 精度/性能：
-  python3 quant_matmul_reduce_scatter_test.py --mode precision --x2-format nd --m 8 --k 2048 --n 3584
-  python3 quant_matmul_reduce_scatter_test.py --mode perf --x2-format nd --with-baseline
-  python3 quant_matmul_reduce_scatter_test.py --x1-dtype e5m2 --x2-dtype e4m3 --y-dtype fp16 --x2-format nd --x2-orient trans
-  python3 quant_matmul_reduce_scatter_test.py --x1-dtype fp4 --x2-dtype fp4 --x2-format nd --x2-orient non-trans
+  python3 matmul_reduce_scatter_v3_test.py --mode perf --world-size 4
+  # x1=e5m2 / y=fp16（x2 固定 e4m3 + NZ）：
+  python3 matmul_reduce_scatter_v3_test.py --x1-dtype e5m2 --x2-dtype e4m3 --y-dtype fp16 --x2-orient trans
   # 可选小算子级联对照：QuantMatmul + HCCL ReduceScatter，额外报告掩盖率
-  python3 quant_matmul_reduce_scatter_test.py --mode perf --world-size 4 --with-baseline
-  python3 quant_matmul_reduce_scatter_test.py --list-cases
+  python3 matmul_reduce_scatter_v3_test.py --mode perf --world-size 4 --with-baseline
+  python3 matmul_reduce_scatter_v3_test.py --list-cases
 
 环境准备：
   激活安装了 torch/torch_npu/本分支扩展的 Python 环境；source CANN set_env.sh
@@ -77,6 +76,7 @@ from itertools import product
 # 必须在 HCCL 初始化前设置
 os.environ.setdefault("HCCL_BUFFSIZE", "1000")
 os.environ.setdefault("HCCL_OP_EXPANSION_MODE", "CCU_SCHED")
+# os.environ.setdefault("HCCL_OP_EXPANSION_MODE", "AI_CPU")
 
 import numpy as np
 from ml_dtypes import float4_e2m1fn
@@ -85,14 +85,20 @@ import torch_npu
 import torch.distributed as dist
 import torch.multiprocessing as mp
 
+_candidate_modules = []
 for package in ("cann_ops_transformer_custom", "cann_ops_transformer"):
-    module_name = package + ".ops.mc2.quant_matmul_reduce_scatter"
+    # whl 模块路径按算子目录名组织；torch 对外接口名为 quant_matmul_reduce_scatter。
+    _candidate_modules += [
+        package + ".ops.mc2.matmul_reduce_scatter_v3",
+        package + ".ops.mc2.matmul_reduce_scatter_v3.quant_matmul_reduce_scatter",
+    ]
+for module_name in _candidate_modules:
     try:
         module = import_module(module_name)
         break
     except ModuleNotFoundError as exc:
         # 扩展内部缺少依赖时保留原始错误，不误当成扩展包未安装。
-        if exc.name != package and not module_name.startswith(exc.name + "."):
+        if exc.name != module_name and not module_name.startswith(exc.name + "."):
             raise
 else:
     raise ModuleNotFoundError(
@@ -115,6 +121,42 @@ DEFAULT_CASES = [
     # 额外精度验证形状：
     ("extra_m64", 64, 2048, 3584),
     ("extra_m128", 128, 2048, 3584),
+    # 性能调优用例
+    ("testcase1", 4, 2048, 3584),
+    ("testcase2", 20, 2048, 3584),
+    ("testcase3", 36, 2048, 3584),
+    ("testcase4", 48, 2048, 3584),
+    ("testcase5", 56, 2048, 3584),
+    ("testcase6", 64, 2048, 3584),
+    ("testcase7", 72, 2048, 3584),
+    ("testcase8", 96, 2048, 3584),
+    ("testcase9", 100, 2048, 3584),
+    ("testcase10", 128, 2048, 3584),
+    ("testcase11", 186, 2048, 3584),
+    ("testcase12", 256, 2048, 3584),
+    ("trycase1", 56, 4096, 6144),
+    ("trycase2", 64, 4096, 6144),
+    ("trycase3", 72, 4096, 6144),
+    ("trycase4", 84, 4096, 6144),
+    ("trycase5", 96, 4096, 6144),
+    ("trycase6", 128, 4096, 6144),
+    ("boundcase1", 20, 8192, 8192),
+    ("boundcase2", 40, 8192, 8192),
+    ("boundcase3", 64, 8192, 8192),
+    ("boundcase4", 80, 8192, 8192),
+    ("boundcase5", 90, 8192, 8192),
+    ("boundcase6", 100, 8192, 8192),
+    ("boundcase7", 128, 8192, 8192),
+    # 客户 NST*BS 场景摸底（k/n 同 trycase，m_per_rank = NST*BS，
+    # NST in {5, 6}，BS in [16, 24]；8 case 去重覆盖 m 80~144）
+    ("nst5b16", 80, 4096, 6144),
+    ("nst5b18", 90, 4096, 6144),
+    ("nst5b20", 100, 4096, 6144),
+    ("nst5b24", 120, 4096, 6144),
+    ("nst6b16", 96, 4096, 6144),
+    ("nst6b18", 108, 4096, 6144),
+    ("nst6b22", 132, 4096, 6144),
+    ("nst6b24", 144, 4096, 6144),
 ]
 MX_GROUP_SIZE = 32
 QUANT_DTYPES = {
@@ -142,8 +184,8 @@ def parse_args(argv=None):
     parser.add_argument(
         "--x2-format",
         choices=("nd", "nz"),
-        default="nd",
-        help="B layout: ND (default) or FRACTAL_NZ",
+        default="nz",
+        help="B layout: FRACTAL_NZ (default) or ND",
     )
     parser.add_argument("--x1-dtype", choices=QUANT_DTYPES, default="e4m3")
     parser.add_argument("--x2-dtype", choices=QUANT_DTYPES, default="e4m3")
@@ -185,7 +227,7 @@ def parse_args(argv=None):
     if (args.x1_dtype == "fp4") != (args.x2_dtype == "fp4"):
         parser.error("FP4 requires both inputs to be fp4")
     if args.x2_dtype == "fp4" and args.x2_format == "nz":
-        parser.error("FP4 NZ is not supported in reference PR 15052")
+        parser.error("FP4 NZ is not supported")
     if args.list_cases:
         return args
     if args.m is not None and args.cases is not None:
@@ -255,7 +297,7 @@ def quantize_cpu(data, kind):
 
 
 def to_npu_quant(data, kind, nz=False, transpose=False):
-    """参照 PR 15052：FP4 两元素/字节，低 nibble 在前；NZ 使用字节存储。"""
+    """FP4 两元素/字节，低 nibble 在前；NZ 使用字节存储。"""
     if kind == "fp4":
         if data.shape[-1] % 2:
             raise ValueError("FP4 packed axis must be even")
@@ -272,11 +314,14 @@ def to_npu_quant(data, kind, nz=False, transpose=False):
 
 
 def build_b(data, args):
+    # 转置 B 统一以 .t() 视图表达（ND 与 NZ 一致）——
+    # ND 为 [N,K] 物理存储的 .t()；NZ 为 format_cast([N,K]) 后 .t()（2D 逻辑 view [K,N]
+    # + 转置 stride），aclnn 入口按 view stride 判定方向。non-trans：B 物理存 [K,N]。
     return to_npu_quant(
         data,
         args.x2_dtype,
         args.x2_format == "nz",
-        args.x2_format == "nd" and args.x2_orient == "trans",
+        args.x2_orient == "trans",
     )
 
 
@@ -367,7 +412,11 @@ def prepare_precision_case(case, world_size, args):
 
 
 def fused(inputs, group, args):
-    kwargs = dict(comm_mode="ubmem", x1_scale_dtype=293, x2_scale_dtype=293)
+    # 显式传 [1,1,32]（与 baseline() 对称）：跳过 tiling 的自动推导——auto 推导用整除
+    # 语义（隐含 K 为 64 整倍数），K 尾 case（如 k4095/k2049）必须走显式路径透传。
+    kwargs = dict(
+        comm_mode="aiv", x1_scale_dtype=293, x2_scale_dtype=293, group_sizes=[1, 1, 32]
+    )
     for index, kind in enumerate((args.x1_dtype, args.x2_dtype)):
         if kind != "e4m3" or inputs[index].dtype == torch.uint8:
             kwargs[f"x{index + 1}_dtype"] = {"e4m3": 292, "e5m2": 291, "fp4": 296}[kind]
@@ -377,7 +426,10 @@ def fused(inputs, group, args):
         raise RuntimeError(
             "Installed extension lacks y_dtype; FP16 requires updated operator/extension"
         )
-    return quant_matmul_reduce_scatter(*inputs, group, **kwargs)
+    x1, x2, x1_scale, x2_scale = inputs
+    return quant_matmul_reduce_scatter(
+        x1, x2, group, x1_scale=x1_scale, x2_scale=x2_scale, **kwargs
+    )
 
 
 def baseline_config(args):
@@ -500,7 +552,7 @@ def parse_summary(path, phase, *, expected_samples=49, warmup_samples=1):
                 category = None
                 if (
                     phase == "mc2"
-                    and "quantmatmulreducescatter" in op
+                    and "matmulreducescatterv3" in op
                     and task != "AI_CPU"
                 ):
                     category = "fused"
@@ -664,9 +716,6 @@ def worker(rank, args, cases, precision_inputs=None):
                                 quantize_cpu(b_cpu, base_args.x2_dtype), base_args
                             )
                         )
-                        if args.x2_format == "nz" and args.x2_orient == "trans":
-                            # The standalone matmul infers transpose from the B view.
-                            baseline_weights[k, n] = baseline_weights[k, n].t()
                         baseline_scales[k, n] = prepare_baseline_inputs(
                             (None, b, None, sb), args
                         )[3]
@@ -688,12 +737,26 @@ def worker(rank, args, cases, precision_inputs=None):
                 a, b, sa, sb = precision_inputs[rank]
                 a_npu = to_npu_quant(a.clone(), args.x1_dtype)
                 b_npu = build_b(b.clone(), args)
-                inputs = (a_npu, b_npu, sa.clone().npu(), sb.clone().npu())
+                # 转置 B 时 x2 与 x2_scale 均以转置视图传入
+                # （x2 为 .t()；scale 为 [N,kd,2].transpose(0,1) = [kd,N,2] view over [N,kd,2]），
+                # 由 aclnn 的 IsNeedScaleTrans 检测后翻回；non-trans 传连续 [kd,N,2]。
+                sb_npu = sb.clone().npu()
+                if args.x2_orient == "trans":
+                    sb_npu = sb_npu.transpose(0, 1)
+                inputs = (a_npu, b_npu, sa.clone().npu(), sb_npu)
                 current_phase = "precision"
                 for iteration in range(args.iters):
-                    output = fused(inputs, group, args)
+                    output, amax_out = fused(inputs, group, args)
                 torch.npu.synchronize()
                 dist.barrier(group=group)
+                # amax_out 是空占位，校验 shape/dtype/device 契约
+                if (
+                    not torch.is_tensor(amax_out)
+                    or amax_out.shape != (0,)
+                    or amax_out.dtype != torch.float32
+                    or amax_out.device != output.device
+                ):
+                    raise AssertionError(f"unexpected amax_out: {amax_out}")
                 # 原 acc：子进程只执行并返回输出，父进程负责精度比对。
                 result_dir = case_detail_dir(args, name)
                 result_dir.mkdir(parents=True, exist_ok=True)
@@ -713,6 +776,10 @@ def worker(rank, args, cases, precision_inputs=None):
             else:
                 # 每组只生成 A 和 A scale；性能模式不需要重新生成 B 或 CPU golden。
                 b, sb = perf_weights[k, n]
+                # 融合路径转置 B 时 scale 亦传转置视图（aclnn 的
+                # IsNeedScaleTrans 检测翻回）；baseline 仍由 prepare_baseline_inputs 自行
+                # 转置（npu_quant_matmul 强制 x2/scale 方向一致）。
+                sb_fused = sb.transpose(0, 1) if args.x2_orient == "trans" else sb
                 a_cpu = torch.randn(m * args.world_size, k)
                 inputs = (
                     to_npu_quant(
@@ -725,7 +792,7 @@ def worker(rank, args, cases, precision_inputs=None):
                         127,
                         dtype=torch.uint8,
                     ).npu(),
-                    sb,
+                    sb_fused,
                 )
                 path = case_detail_dir(args, name) / f"rank{rank}"
                 current_phase = "fused"

@@ -128,7 +128,13 @@ __global__ __aicore__ void QuantMatmulReduceScatterUbmemKernel(GM_ADDR context, 
                                                                            tilingData->baseK,
                                                                            0,
                                                                            tilingData->dbL0c};
-    params.matmulKernelParams.epilogueParams = typename BlockEpilogue::Params{M, N, 0, context};
+    // epilogue bf16 发送缓冲基址 = 全部 tile 的最大 fp32 slot 尺寸（DualDst 流水布局契约）。
+    // 与 op 入口同接口：BlockEpilogueAlltoAll::CalcUbSlotMaxBytes。
+    const uint64_t ubSlotMaxBytes = BlockEpilogue::CalcUbSlotMaxBytes(
+        static_cast<uint64_t>(tilingData->baseM), static_cast<uint64_t>(tilingData->mTailTile),
+        static_cast<uint64_t>(tilingData->mTailMain), static_cast<uint64_t>(tilingData->baseN),
+        static_cast<uint64_t>(tilingData->nTailTile), static_cast<uint64_t>(tilingData->nTailMain));
+    params.matmulKernelParams.epilogueParams = typename BlockEpilogue::Params{M, N, 0, ubSlotMaxBytes, context};
     params.yGM = y;
     params.ubmemContext = context;
 

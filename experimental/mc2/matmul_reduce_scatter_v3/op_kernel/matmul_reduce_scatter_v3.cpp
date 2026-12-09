@@ -3,7 +3,7 @@
  */
 
 /*!
- * \file quant_matmul_reduce_scatter.cpp
+ * \file matmul_reduce_scatter_v3.cpp
  * \brief Kernel entry: QuantMatmul + ReduceScatter fusion
  *
  * Flow (INTRA per-sub-block sync, apace/utils/sync.h; flags: fwd=0, ack=1, vec1 domain = id+16):
@@ -13,18 +13,16 @@
  *        cast FP32->BF16 (VF) -> Sync::NotifyCube(1 ack) -> AllToAll to peer windows
  *   AIV: SyncAll -> status flag barrier -> ReduceAdd (unchanged)
  *
- * TILING_KEY (TPL 模板实参 TRANSB，见 quant_matmul_reduce_scatter_tiling_key.h):
+ * TILING_KEY (TPL 模板实参 TRANSB，见 matmul_reduce_scatter_v3_tiling_key.h):
  *   false: x2 非转置 [K,N]（transB=false）
  *   true : x2 转置   [N,K]（transB=true）
- *   x2 format（ND/NZ）不进 tiling key：由 opc 按 def 的 Format 组合逐份编译注入 FORMAT_X2 宏，
- *   kernel 侧编译期 FORMAT_X2 == FORMAT_FRACTAL_NZ 判断
+ *   x2 固定为 FRACTAL_NZ 格式，不进 tiling key
  *
- * DTYPE (dtype 泛化):
+ * DTYPE:
  *   TypeA/TypeB/TypeC 取框架按 def 的 DataType 组合逐份编译时注入的
  *   DTYPE_X1/DTYPE_X2/DTYPE_Y 宏（opc 机制，非 TPL）：
- *     DT_FLOAT8_E4M3FN -> fp8_e4m3fn_t, DT_FLOAT8_E5M2 -> fp8_e5m2_t,
- *     DT_FLOAT4_E2M1   -> fp4x2_e2m1_t (2 元素/字节打包), DT_BF16 -> bfloat16_t
- *   def 中 fp8 配对均可配 x2 ND/NZ，fp4+fp4 仅配 ND；y 固定 DT_BF16。
+ *     DT_FLOAT8_E4M3FN -> fp8_e4m3fn_t, DT_FLOAT8_E5M2 -> fp8_e5m2_t, DT_BF16 -> bfloat16_t
+ *   x1 为 e4m3/e5m2，x2 为 e4m3，y 为 bf16/fp16
  */
 
 #include "basic_api/kernel_basic_intf.h"
@@ -37,14 +35,14 @@
 #include "apace/block/epilogue/block_epilogue_all_to_all.h"
 #include "apace/kernel/fusions/matmul_reduce_scatter/quant_matmul_reduce_scatter_ubmem_impl.h"
 #include "apace/tiling/matmul_tiling/quant_matmul_tiling_data.h"
-#include "quant_matmul_reduce_scatter_tiling_key.h"
+#include "matmul_reduce_scatter_v3_tiling_key.h"
 
 using namespace AscendC;
 using namespace Blaze::Gemm;
 
 template <bool TRANSB>
-__aicore__ inline void QuantMatmulReduceScatterKernel(GM_ADDR context, GM_ADDR x1, GM_ADDR x2, GM_ADDR x1Scale,
-                                                      GM_ADDR x2Scale, GM_ADDR y, GM_ADDR workspaceGM, GM_ADDR tilingGM)
+__aicore__ inline void MatmulReduceScatterV3Kernel(GM_ADDR context, GM_ADDR x1, GM_ADDR x2, GM_ADDR x1Scale,
+                                                   GM_ADDR x2Scale, GM_ADDR y, GM_ADDR workspaceGM, GM_ADDR tilingGM)
 {
     using TypeA = DTYPE_X1;
     using TypeB = DTYPE_X2;
@@ -53,11 +51,8 @@ __aicore__ inline void QuantMatmulReduceScatterKernel(GM_ADDR context, GM_ADDR x
     using BiasType = float;
 
     using LayoutA = AscendC::Te::NDExtLayoutPtn;
-    // 右矩阵布局: ND/NZ x 转置([N,K])/非转置([K,N]) 四种组合
-    constexpr bool isX2Nz = (FORMAT_X2 == FORMAT_FRACTAL_NZ);
-    using LayoutB = AscendC::Std::conditional_t<
-        isX2Nz, AscendC::Std::conditional_t<TRANSB, AscendC::Te::ZNLayoutPtn, AscendC::Te::NZLayoutPtn>,
-        AscendC::Std::conditional_t<TRANSB, AscendC::Te::DNExtLayoutPtn, AscendC::Te::NDExtLayoutPtn>>;
+    // 右矩阵为 FRACTAL_NZ 格式：转置 [N,K] 用 ZN 布局，非转置 [K,N] 用 NZ 布局
+    using LayoutB = AscendC::Std::conditional_t<TRANSB, AscendC::Te::ZNLayoutPtn, AscendC::Te::NZLayoutPtn>;
     using LayoutC = AscendC::Te::NDExtLayoutPtn;
 
     // L0C2UB_MODE_DUAL_DST_SPLIT_M: L0C 结果经 fixpipe 直写两个 AIV 子核的 UB（M 对半）
@@ -114,7 +109,13 @@ __aicore__ inline void QuantMatmulReduceScatterKernel(GM_ADDR context, GM_ADDR x
                                                                            tilingData->baseK,
                                                                            0,
                                                                            tilingData->dbL0c};
-    params.matmulKernelParams.epilogueParams = typename BlockEpilogue::Params{M, N, 0, context};
+    // epilogue bf16 发送缓冲基址 = 全部 tile 的最大 fp32 slot 尺寸（DualDst 流水布局契约）。
+    // 计算接口与布局常量同源，见 BlockEpilogueAlltoAll::CalcUbSlotMaxBytes。
+    const uint64_t ubSlotMaxBytes = BlockEpilogue::CalcUbSlotMaxBytes(
+        static_cast<uint64_t>(tilingData->baseM), static_cast<uint64_t>(tilingData->mTailTile),
+        static_cast<uint64_t>(tilingData->mTailMain), static_cast<uint64_t>(tilingData->baseN),
+        static_cast<uint64_t>(tilingData->nTailTile), static_cast<uint64_t>(tilingData->nTailMain));
+    params.matmulKernelParams.epilogueParams = typename BlockEpilogue::Params{M, N, 0, ubSlotMaxBytes, context};
 
     params.yGM = y;
     params.ubmemContext = context;
@@ -124,14 +125,15 @@ __aicore__ inline void QuantMatmulReduceScatterKernel(GM_ADDR context, GM_ADDR x
 }
 
 template <bool TRANSB>
-__global__ __aicore__ void quant_matmul_reduce_scatter(GM_ADDR context, GM_ADDR x1, GM_ADDR x2, GM_ADDR x1Scale,
-                                                       GM_ADDR x2Scale, GM_ADDR y, GM_ADDR workspaceGM,
-                                                       GM_ADDR tilingGM)
+__global__ __aicore__ void matmul_reduce_scatter_v3(GM_ADDR context, GM_ADDR x1, GM_ADDR x2, GM_ADDR bias,
+                                                    GM_ADDR x1Scale, GM_ADDR x2Scale, GM_ADDR y, GM_ADDR amaxOut,
+                                                    GM_ADDR workspaceGM, GM_ADDR tilingGM)
 {
     REGISTER_TILING_DEFAULT(QuantMatmulTilingData);
     GET_TILING_DATA_WITH_STRUCT(QuantMatmulTilingData, tilingData, tilingGM);
 
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
 
-    QuantMatmulReduceScatterKernel<TRANSB>(context, x1, x2, x1Scale, x2Scale, y, workspaceGM, tilingGM);
+    // bias / amaxOut 为接口占位参数（不支持 bias、不产出 amax），kernel 不消费
+    MatmulReduceScatterV3Kernel<TRANSB>(context, x1, x2, x1Scale, x2Scale, y, workspaceGM, tilingGM);
 }

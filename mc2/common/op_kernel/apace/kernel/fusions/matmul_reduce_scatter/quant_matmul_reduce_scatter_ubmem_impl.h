@@ -29,6 +29,7 @@ using namespace Blaze::Gemm;
 constexpr static uint64_t UB_ALIGN_BYTES = 32UL;
 constexpr uint32_t FLOAT_UB_ALIGN_NUM = 8U;
 constexpr int32_t FLAG_ID_NUM_ONE = 1;
+constexpr uint32_t DOUBLE_BUFFER_NUM_TWO = 2;
 constexpr float STATUS_FLAG_VAL = -1.0f;
 constexpr float STATUS_FLAG_THREDSHOLD = 0.5f;
 
@@ -137,6 +138,9 @@ QuantMatmulReduceScatterImpl<ProblemShape, BlockMmad, BlockEpilogue, BlockSchedu
     uint32_t endRowId = 0;
     uint32_t rowNum = 0;
     uint32_t tokenIndex = 0;
+    if (tpWorldSize_ == 0) {
+        return;
+    }
     uint64_t tpRankM = tpWorldSize_ == 0 ? m_ : (m_ / tpWorldSize_);
     SplitToCore(tpRankM, GetBlockNum() * 2, coreVid_, startRowId, endRowId, rowNum);
 
@@ -152,54 +156,130 @@ QuantMatmulReduceScatterImpl<ProblemShape, BlockMmad, BlockEpilogue, BlockSchedu
         Blaze::Gemm::CeilDiv(static_cast<uint64_t>(n_ * sizeof(CType)), UB_ALIGN_BYTES) * UB_ALIGN_BYTES;
     uint64_t paddingN = rowPaddedBytes / sizeof(CType);
 
-    uint64_t localbf16Offset = paddingN * sizeof(float);
-    uint64_t localfp32Offset = localbf16Offset + paddingN * sizeof(CType);
-    uint64_t sumbf16Offset = localfp32Offset + paddingN * sizeof(float);
-
+    const uint64_t sumFp32Offset = 0;
+    const uint64_t inputBaseOffset = paddingN * sizeof(float);
     auto vectorLayout = asc::te::make_layout(asc::te::make_shape(paddingN));
-    auto sumfp32UbVecTensor =
-        asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, float>(0), vectorLayout);
-    for (uint32_t tileIdx = 0; tileIdx < rowNum; ++tileIdx) {
-        float zeroNum = 0.0f;
-        compute_fill(sumfp32UbVecTensor, zeroNum, paddingN);
-        tokenIndex = startRowId + tileIdx;
-        for (int tpIndex = 0; tpIndex < tpWorldSize_; ++tpIndex) {
-            uint32_t mPos = tokenIndex + tpIndex * (tpRankM);
-            uint32_t nPos = 0;
 
-            auto layoutPaddingUB = MakeLayoutUB{}(1, paddingN);
-            auto ubTensor = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, CType>(localbf16Offset),
-                                                 layoutPaddingUB);
-            auto ubVecTensor = asc::te::make_tensor(
-                asc::te::make_mem_ptr<asc::te::location::ub, CType>(localbf16Offset), vectorLayout);
-            auto gmTensor = gmC.slice(asc::te::make_coord(mPos, nPos), asc::te::make_shape(1, n_));
-            asc::te::copy(copyGM2UB_, ubTensor, gmTensor);
+    if (tpWorldSize_ <= 4) {
+        // 全量预取：一次性搬入ranksize份单行数据，MTE2流水不断
+        const uint64_t scratchFp32Offset = inputBaseOffset + tpWorldSize_ * paddingN * sizeof(CType);
+        const uint64_t sumBf16Offset = scratchFp32Offset + paddingN * sizeof(float);
+        auto sumFp32UbVecTensor =
+            asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, float>(sumFp32Offset), vectorLayout);
+        auto scratchFp32UbVecTensor =
+            asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, float>(scratchFp32Offset), vectorLayout);
+        auto sumBf16UbTensor = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, CType>(sumBf16Offset),
+                                                    MakeLayoutUB{}(1, paddingN));
+        auto sumBf16UbVecTensor =
+            asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, CType>(sumBf16Offset), vectorLayout);
 
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(FLAG_ID_NUM_ONE);
+        for (uint32_t tileIdx = 0; tileIdx < rowNum; ++tileIdx) {
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(FLAG_ID_NUM_ONE);
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(FLAG_ID_NUM_ONE);
+            tokenIndex = startRowId + tileIdx;
+
+            for (uint32_t tpIndex = 0; tpIndex < tpWorldSize_; ++tpIndex) {
+                uint32_t mPos = tokenIndex + tpIndex * tpRankM;
+                const uint64_t inputOffset = inputBaseOffset + tpIndex * paddingN * sizeof(CType);
+                auto ubTensor = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, CType>(inputOffset),
+                                                     MakeLayoutUB{}(1, paddingN));
+                auto gmTensor = gmC.slice(asc::te::make_coord(mPos, 0), asc::te::make_shape(1, n_));
+                asc::te::copy(copyGM2UB_, ubTensor, gmTensor);
+            }
             AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(FLAG_ID_NUM_ONE);
             AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(FLAG_ID_NUM_ONE);
 
-            auto fp32UbVecTensor = asc::te::make_tensor(
-                asc::te::make_mem_ptr<asc::te::location::ub, float>(localfp32Offset), vectorLayout);
-
-            cast_reg_loop(ubVecTensor, fp32UbVecTensor, paddingN); // src, dst
-            AscendC::PipeBarrier<PIPE_V>();
-            compute_add(sumfp32UbVecTensor, fp32UbVecTensor, sumfp32UbVecTensor, paddingN);
-
+            for (uint32_t tpIndex = 0; tpIndex < tpWorldSize_; ++tpIndex) {
+                const uint64_t inputOffset = inputBaseOffset + tpIndex * paddingN * sizeof(CType);
+                auto ubVecTensor = asc::te::make_tensor(
+                    asc::te::make_mem_ptr<asc::te::location::ub, CType>(inputOffset), vectorLayout);
+                if (tpIndex == 0) { // 第一份数据直接覆盖sum，其余做add
+                    cast_reg_loop(ubVecTensor, sumFp32UbVecTensor, paddingN); // src, dst
+                } else {
+                    cast_reg_loop(ubVecTensor, scratchFp32UbVecTensor, paddingN); // src, dst
+                    AscendC::PipeBarrier<PIPE_V>();
+                    compute_add(sumFp32UbVecTensor, scratchFp32UbVecTensor, sumFp32UbVecTensor, paddingN);
+                }
+            }
             AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(FLAG_ID_NUM_ONE);
             AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(FLAG_ID_NUM_ONE);
+
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(FLAG_ID_NUM_ONE);
+            auto gmOutTensor = gmY.slice(asc::te::make_coord(tokenIndex, 0), asc::te::make_shape(1, n_));
+            AscendC::PipeBarrier<PIPE_V>();
+            cast_reg_loop(sumFp32UbVecTensor, sumBf16UbVecTensor, paddingN); // src, dst
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(FLAG_ID_NUM_ONE);
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(FLAG_ID_NUM_ONE);
+            asc::te::copy(copyUB2GM_, gmOutTensor, sumBf16UbTensor);
+            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(FLAG_ID_NUM_ONE);
         }
-        auto sumbf16UbTensor = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, CType>(sumbf16Offset),
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(FLAG_ID_NUM_ONE);
+    } else {
+        // ranksize >= 4时double buffer：每两份数据搬入就做一次计算，然后循环
+        const uint64_t scratchFp32Offset = inputBaseOffset + DOUBLE_BUFFER_NUM_TWO * paddingN * sizeof(CType);
+        const uint64_t sumBf16Offset = scratchFp32Offset + paddingN * sizeof(float);
+        auto sumFp32UbVecTensor =
+            asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, float>(sumFp32Offset), vectorLayout);
+        auto scratchFp32UbVecTensor =
+            asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, float>(scratchFp32Offset), vectorLayout);
+        auto sumBf16UbTensor = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, CType>(sumBf16Offset),
                                                     MakeLayoutUB{}(1, paddingN));
-        auto sumbf16UbVecTensor =
-            asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, CType>(sumbf16Offset), vectorLayout);
-        auto gmOutTensor = gmY.slice(asc::te::make_coord(tokenIndex, 0), asc::te::make_shape(1, n_));
+        auto sumBf16UbVecTensor =
+            asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, CType>(sumBf16Offset), vectorLayout);
 
-        AscendC::PipeBarrier<PIPE_V>();
-        cast_reg_loop(sumfp32UbVecTensor, sumbf16UbVecTensor, paddingN); // src, dst
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(FLAG_ID_NUM_ONE);
+        for (uint32_t tileIdx = 0; tileIdx < rowNum; ++tileIdx) {
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(FLAG_ID_NUM_ONE);
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(FLAG_ID_NUM_ONE);
+            tokenIndex = startRowId + tileIdx;
 
-        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(FLAG_ID_NUM_ONE);
-        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(FLAG_ID_NUM_ONE);
-        asc::te::copy(copyUB2GM_, gmOutTensor, sumbf16UbTensor);
+            for (uint32_t groupStart = 0; groupStart < tpWorldSize_; groupStart += DOUBLE_BUFFER_NUM_TWO) {
+                for (uint32_t offsetIdx = 0; offsetIdx < DOUBLE_BUFFER_NUM_TWO; ++offsetIdx) {
+                    uint32_t tpIndex = groupStart + offsetIdx;
+                    if (tpIndex >= tpWorldSize_) {
+                        break;
+                    }
+                    uint32_t mPos = tokenIndex + tpIndex * tpRankM;
+                    const uint64_t inputOffset = inputBaseOffset + offsetIdx * paddingN * sizeof(CType);
+                    auto ubTensor = asc::te::make_tensor(
+                        asc::te::make_mem_ptr<asc::te::location::ub, CType>(inputOffset), MakeLayoutUB{}(1, paddingN));
+                    auto gmTensor = gmC.slice(asc::te::make_coord(mPos, 0), asc::te::make_shape(1, n_));
+                    asc::te::copy(copyGM2UB_, ubTensor, gmTensor);
+                }
+                AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(FLAG_ID_NUM_ONE);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(FLAG_ID_NUM_ONE);
+
+                for (uint32_t offsetIdx = 0; offsetIdx < DOUBLE_BUFFER_NUM_TWO; ++offsetIdx) {
+                    uint32_t tpIndex = groupStart + offsetIdx;
+                    if (tpIndex >= tpWorldSize_) {
+                        break;
+                    }
+                    const uint64_t inputOffset = inputBaseOffset + offsetIdx * paddingN * sizeof(CType);
+                    auto ubVecTensor = asc::te::make_tensor(
+                        asc::te::make_mem_ptr<asc::te::location::ub, CType>(inputOffset), vectorLayout);
+                    if (tpIndex == 0) {
+                        cast_reg_loop(ubVecTensor, sumFp32UbVecTensor, paddingN); // src, dst
+                    } else {
+                        cast_reg_loop(ubVecTensor, scratchFp32UbVecTensor, paddingN); // src, dst
+                        AscendC::PipeBarrier<PIPE_V>();
+                        compute_add(sumFp32UbVecTensor, scratchFp32UbVecTensor, sumFp32UbVecTensor, paddingN);
+                    }
+                }
+                AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(FLAG_ID_NUM_ONE);
+                AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(FLAG_ID_NUM_ONE);
+            }
+
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(FLAG_ID_NUM_ONE);
+            auto gmOutTensor = gmY.slice(asc::te::make_coord(tokenIndex, 0), asc::te::make_shape(1, n_));
+            AscendC::PipeBarrier<PIPE_V>();
+            cast_reg_loop(sumFp32UbVecTensor, sumBf16UbVecTensor, paddingN); // src, dst
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(FLAG_ID_NUM_ONE);
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(FLAG_ID_NUM_ONE);
+            asc::te::copy(copyUB2GM_, gmOutTensor, sumBf16UbTensor);
+            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(FLAG_ID_NUM_ONE);
+        }
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(FLAG_ID_NUM_ONE);
     }
 }
 

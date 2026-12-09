@@ -7,7 +7,7 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
-# quant_matmul_reduce_scatter (ubmem) 精度/性能测试入口。
+# matmul_reduce_scatter_v3 (ubmem) 精度/性能测试入口。
 #
 # 前置（调用前自行完成）：
 #   1) conda activate <已安装 torch、torch_npu 和算子 torch_extension wheel 的环境>
@@ -88,7 +88,7 @@ echo "[ENV] ASCEND_CUSTOM_OPP_PATH=${ASCEND_CUSTOM_OPP_PATH:-}"
 echo "[ENV] ASCEND_RT_VISIBLE_DEVICES=${ASCEND_RT_VISIBLE_DEVICES:-未指定}"
 # 临时捕获父/子进程输出；结束后与本次汇总保存在同一结果目录。
 log_file=$(mktemp) || exit 1
-python3 -u quant_matmul_reduce_scatter_test.py "$@" 2>&1 | tee "$log_file"
+python3 -u matmul_reduce_scatter_v3_test.py "$@" 2>&1 | tee "$log_file"
 rc=${PIPESTATUS[0]}
 output_dir=$(sed -n 's/^\[INFO\].* output=//p' "$log_file" | head -n 1)
 if [ -z "$output_dir" ] || [ ! -d "$output_dir" ]; then
