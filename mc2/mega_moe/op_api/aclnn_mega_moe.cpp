@@ -8,6 +8,9 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+// The op_api UT builds a second copy of this file with renamed ACLNN entry points.
+// Keep helpers and variables used only in this file at internal linkage.
+
 #include <string>
 #include <vector>
 #include "common/utils/op_mc2.h"
