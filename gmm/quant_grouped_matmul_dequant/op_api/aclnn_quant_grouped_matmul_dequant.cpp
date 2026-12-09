@@ -79,7 +79,8 @@ static aclnnStatus CheckParamsNullOrNot(const aclTensor* x, const aclTensor* wei
     OP_CHECK_NULL(out, return ACLNN_ERR_PARAM_NULLPTR);
 
     if (biasOptional != nullptr || xOffsetOptional != nullptr) {
-        OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "not support biasOptional and xOffsetOptional for now, should be nullptr");
+        OP_LOGE(ACLNN_ERR_PARAM_NULLPTR,
+                "biasOptional and xOffsetOptional are not supported for now, they should be nullptr");
         return ACLNN_ERR_PARAM_NULLPTR;
     }
 
@@ -142,7 +143,8 @@ static aclnnStatus ConvertWeightNdToNz(const aclTensor*& weight, aclOpExecutor* 
 {
     if (weight->GetViewShape().GetDim(N_IDX) % FRACTAL_N_INT8 != 0 ||
         weight->GetViewShape().GetDim(K_IDX) % FRACTAL_N_INT8 != 0) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "weight shape (N, K) must both align to 16, please check");
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "weight shape (N, K) must both align to 16, but N=%lu, K=%lu, please check",
+                weight->GetViewShape().GetDim(N_IDX), weight->GetViewShape().GetDim(K_IDX));
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (weight->GetViewShape().GetDim(K_IDX) % FRACTAL_K_INT8 != 0) {
@@ -171,7 +173,9 @@ static aclnnStatus PrepareWeightFormat(const aclTensor*& weight, aclOpExecutor* 
         (weight->GetStorageFormat() == op::Format::FORMAT_ND || weight->GetStorageFormat() == op::Format::FORMAT_NCL)) {
         return ConvertWeightNdToNz(weight, exec);
     } else if (weightStorageDimNum != NZ_DIMNUM || weight->GetStorageFormat() != op::Format::FORMAT_FRACTAL_NZ) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "weight is not in 5-dim (G, K//32, N//16, 16, 32), please check");
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "weight is not in 5-dim (G, K//32, N//16, 16, 32), but actual storage shape is %s, please check",
+                op::ToString(weight->GetStorageShape()).GetString());
         return ACLNN_ERR_PARAM_INVALID;
     }
     return ACLNN_SUCCESS;
@@ -213,7 +217,9 @@ static aclnnStatus aclnnQuantGroupedMatmulDequantGetWorkspaceSizeCommon(
         smoothScaleContiguous = l0op::Contiguous(smoothScaleOptional, uniqueExecutor.get());
     }
     if (!IsContiguous(weight) || !IsContiguous(out)) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "weight and out must be contiguous, please check");
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "weight and out must be contiguous, but weight stride is %s, out stride is %s, please check",
+                op::ToString(weight->GetViewStrides()).GetString(), op::ToString(out->GetViewStrides()).GetString());
         return ACLNN_ERR_PARAM_INVALID;
     }
 
@@ -266,7 +272,7 @@ aclnnStatus aclnnQuantGroupedMatmulDequantWeightNZGetWorkspaceSize(
     aclTensor* weightNZ = const_cast<aclTensor*>(weight);
     CHECK_COND((storageShape.GetDimNum() == NZ_DIMNUM), ACLNN_ERR_PARAM_INVALID,
                "aclnnQuantGroupedMatmulDequantWeightNZ, The dimnum of storageShape for second input (weight)"
-               "must be 5. \n But StorageShape got %s , and dimNum is %lu.",
+               " must be 5. But StorageShape got %s, and dimNum is %lu.",
                op::ToString(storageShape).GetString(), storageShape.GetDimNum());
     weightNZ->SetStorageFormat(op::Format::FORMAT_FRACTAL_NZ);
     if (viewShape.GetDimNum() == NZ_DIMNUM) {
