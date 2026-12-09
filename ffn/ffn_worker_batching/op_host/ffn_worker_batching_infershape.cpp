@@ -24,6 +24,10 @@ namespace ops {
 static constexpr int64_t EXPERT_NUM_ATTR = 0;
 static constexpr int64_t MAX_OUT_SHAPE_ATTR = 1;
 static constexpr int64_t TOKEN_DTYPE_ATTR = 2;
+static constexpr int64_t NEED_SCHEDULE_ATTR = 3;
+static constexpr int64_t LAYER_NUM_ATTR = 4;
+
+static constexpr int64_t SCHEDULE_CONTEXT_INPUT = 0;
 
 static constexpr int64_t Y_OUT = 0;
 static constexpr int64_t GROUP_LIST_OUT = 1;
@@ -50,16 +54,38 @@ static constexpr int64_t TOKEN_DTYPE_E4M3 = 4;
 static constexpr int64_t TOKEN_DTYPE_E2M1 = 5;
 static constexpr int64_t MXFP_SCALE_GROUP = 32;
 
+// 取值域与 tiling 侧保持一致（tiling 的 EXPERT_IDX_MAX/MAX_SESSION_NUM/MAX_K_NUM/CONTEXT_BYTES）。
+static constexpr int64_t EXPERT_NUM_MAX = 8192;
+static constexpr int64_t MAX_A_NUM = 1024;
+static constexpr int64_t MAX_K_NUM = 64;
+static constexpr int64_t SCHEDULE_CONTEXT_BYTES = 1024;
+
 static graphStatus InferShape4FfnWorkerBatching(gert::InferShapeContext* context)
 {
     auto attrs = context->GetAttrs();
     OP_CHECK_NULL_WITH_CONTEXT(context, attrs);
 
+    // 与 tiling 同一非法输入在 Host 推理门即拒绝：动态维（-1/-2）按 def 声明放行，其余形状必须合法。
+    auto contextShape = context->GetInputShape(SCHEDULE_CONTEXT_INPUT);
+    OP_CHECK_NULL_WITH_CONTEXT(context, contextShape);
+    if (contextShape->GetDimNum() != 1) {
+        OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "schedule_context",
+                                     std::to_string(contextShape->GetDimNum()), "1");
+        return ge::GRAPH_FAILED;
+    }
+    const int64_t contextDim = contextShape->GetDim(0);
+    if (contextDim != ge::UNKNOWN_DIM && contextDim != ge::UNKNOWN_DIM_NUM && contextDim < SCHEDULE_CONTEXT_BYTES) {
+        OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "schedule_context dim[0]", std::to_string(contextDim),
+                                  "at least " + std::to_string(SCHEDULE_CONTEXT_BYTES));
+        return ge::GRAPH_FAILED;
+    }
+
     const int64_t* expertNumPtr = attrs->GetAttrPointer<int64_t>(EXPERT_NUM_ATTR);
     OP_CHECK_NULL_WITH_CONTEXT(context, expertNumPtr);
     auto expertNum = *expertNumPtr;
-    if (expertNum <= 0) {
-        OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "expert_num", std::to_string(expertNum), "greater than 0");
+    if (expertNum <= 0 || expertNum > EXPERT_NUM_MAX) {
+        OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "expert_num", std::to_string(expertNum),
+                                  "in (0, " + std::to_string(EXPERT_NUM_MAX) + "]");
         return ge::GRAPH_FAILED;
     }
     auto maxOutShapePtr = attrs->GetAttrPointer<gert::TypedContinuousVector<int64_t>>(MAX_OUT_SHAPE_ATTR);
@@ -82,6 +108,14 @@ static graphStatus InferShape4FfnWorkerBatching(gert::InferShapeContext* context
                                   "all elements greater than 0");
         return ge::GRAPH_FAILED;
     }
+    OP_CHECK_IF(A > MAX_A_NUM,
+                OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "max_out_shape[0]", std::to_string(A),
+                                          "in (0, " + std::to_string(MAX_A_NUM) + "]"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(K > MAX_K_NUM,
+                OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "max_out_shape[2]", std::to_string(K),
+                                          "in (0, " + std::to_string(MAX_K_NUM) + "]"),
+                return ge::GRAPH_FAILED);
     // The runtime context stores H as uint32. Reject unsupported values during
     // inference, before deriving output shapes or reaching the later tiling checks.
     OP_CHECK_IF(H > std::numeric_limits<uint32_t>::max(),
@@ -134,6 +168,20 @@ static graphStatus InferShape4FfnWorkerBatching(gert::InferShapeContext* context
     *expertOffsets = {Y};
     const int64_t* tokenDtypePtr = attrs->GetAttrPointer<int64_t>(TOKEN_DTYPE_ATTR);
     const int64_t tokenDtype = tokenDtypePtr == nullptr ? TOKEN_KIND_ZERO : *tokenDtypePtr;
+    OP_CHECK_IF(tokenDtype < TOKEN_KIND_ZERO || tokenDtype > TOKEN_DTYPE_E2M1,
+                OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "token_dtype", std::to_string(tokenDtype),
+                                          "one of [0, 1, 2, 3, 4, 5]"),
+                return ge::GRAPH_FAILED);
+    const int64_t* needSchedulePtr = attrs->GetAttrPointer<int64_t>(NEED_SCHEDULE_ATTR);
+    OP_CHECK_IF(needSchedulePtr != nullptr && (*needSchedulePtr < 0 || *needSchedulePtr > 1),
+                OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "need_schedule", std::to_string(*needSchedulePtr),
+                                          "one of [0, 1]"),
+                return ge::GRAPH_FAILED);
+    const int64_t* layerNumPtr = attrs->GetAttrPointer<int64_t>(LAYER_NUM_ATTR);
+    OP_CHECK_IF(layerNumPtr != nullptr && (*layerNumPtr < 0 || *layerNumPtr > expertNum),
+                OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "layer_num", std::to_string(*layerNumPtr),
+                                          "in [0, " + std::to_string(expertNum) + "]"),
+                return ge::GRAPH_FAILED);
     if (tokenDtype == TOKEN_DTYPE_E2M1 && H % EVEN_ALIGN != 0) {
         OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "max_out_shape[3]", std::to_string(H),
                                   "even when token_dtype is 5 (float4_e2m1)");
@@ -153,11 +201,21 @@ static graphStatus InferDataType4FfnWorkerBatching(gert::InferDataTypeContext* c
 {
     auto attrs = context->GetAttrs();
     OP_CHECK_NULL_WITH_CONTEXT(context, attrs);
+    const ge::DataType contextDtype = context->GetInputDataType(SCHEDULE_CONTEXT_INPUT);
+    OP_CHECK_IF(contextDtype != ge::DT_INT8,
+                OP_LOGE_FOR_INVALID_DTYPE(context->GetNodeName(), "schedule_context", Ops::Base::ToString(contextDtype),
+                                          "int8"),
+                return ge::GRAPH_FAILED);
     const int64_t* tokenDtypePtr = attrs->GetAttrPointer<int64_t>(TOKEN_DTYPE_ATTR);
     int64_t tokenDtype = TOKEN_KIND_ZERO;
     if (tokenDtypePtr != nullptr) {
         tokenDtype = *tokenDtypePtr;
     }
+    // 取值域外的 token_dtype 在 Host 门即拒绝，不再静默映射为 INT8。
+    OP_CHECK_IF(tokenDtype < TOKEN_KIND_ZERO || tokenDtype > TOKEN_DTYPE_E2M1,
+                OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "token_dtype", std::to_string(tokenDtype),
+                                          "one of [0, 1, 2, 3, 4, 5]"),
+                return ge::GRAPH_FAILED);
 
     if (tokenDtype == TOKEN_KIND_ZERO) {
         context->SetOutputDataType(Y_OUT, ge::DT_FLOAT16);

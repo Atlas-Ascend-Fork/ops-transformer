@@ -9,6 +9,7 @@
  */
 
 #include "aclnn_ffn_worker_batching.h"
+#include "aclnn_ffn_worker_batching_check.h"
 #include "aclnnInner_ffn_worker_batching.h"
 
 extern "C" {
@@ -18,6 +19,12 @@ ACLNN_API aclnnStatus aclnnFfnWorkerBatchingGetWorkspaceSize(
     const aclTensor* microBatchIds, const aclTensor* tokenIds, const aclTensor* expertOffsets,
     const aclTensor* dynamicScale, const aclTensor* actualTokenNum, uint64_t* workspaceSize, aclOpExecutor** executor)
 {
+    aclnnStatus shapeRet =
+        FfnWorkerBatchingCheck::CheckOutputShapes(expertNum, maxOutShape, tokenDtype, y, groupList, sessionIds,
+                                                  microBatchIds, tokenIds, expertOffsets, dynamicScale, actualTokenNum);
+    if (shapeRet != ACLNN_SUCCESS) {
+        return shapeRet;
+    }
     // 公共V1符号必须保留旧参数布局。不能将syncFlag插入该签名，否则旧二进制的
     // y指针会被解释为属性，后续输出参数全部错位。仅在转发到内部接口时补默认值。
     constexpr bool SYNC_FLAG_WAIT_ALL = false;

@@ -215,11 +215,26 @@ int CreateOppInGraph(std::vector<ge::Tensor>& input, std::vector<Operator>& inpu
     }
     std::vector<int32_t> session_ids(session_num, 0);
     std::vector<int32_t> micro_batch_ids(session_num, 0);
+    std::vector<int32_t> layer_ids(session_num, 0);
+    // FfnArea 六个二级指针必须全部落真：need_schedule=1 时 kernel 会解引用 token_info_buf，
+    // 留 0 址会推迟到设备侧 MTE 越界才暴露。每条记录为 [flag, layer_id, expert_ids...]。
+    constexpr int64_t token_info_words_per_record = 2 + micro_batch_size * selected_expert_num;
+    std::vector<int32_t> token_info(session_num * micro_batch_num * token_info_words_per_record, 0);
+    for (int64_t record = 0; record < session_num * micro_batch_num; ++record) {
+        int32_t* desc = token_info.data() + record * token_info_words_per_record;
+        desc[0] = 1; // flag: 数据就绪
+        desc[1] = 0; // layer_id
+        for (int64_t i = 0; i < micro_batch_size * selected_expert_num; ++i) {
+            desc[2 + i] = static_cast<int32_t>(i % expert_num);
+        }
+    }
 
     void* token_data_device = nullptr;
     void* expert_ids_device = nullptr;
     void* session_ids_device = nullptr;
     void* micro_batch_ids_device = nullptr;
+    void* layer_ids_device = nullptr;
+    void* token_info_device = nullptr;
     if (CopyToDevice(token_data.data(), token_data.size() * sizeof(uint16_t), &token_data_device, resources) !=
             SUCCESS ||
         CopyToDevice(expert_ids.data(), expert_ids.size() * sizeof(int32_t), &expert_ids_device, resources) !=
@@ -227,7 +242,10 @@ int CreateOppInGraph(std::vector<ge::Tensor>& input, std::vector<Operator>& inpu
         CopyToDevice(session_ids.data(), session_ids.size() * sizeof(int32_t), &session_ids_device, resources) !=
             SUCCESS ||
         CopyToDevice(micro_batch_ids.data(), micro_batch_ids.size() * sizeof(int32_t), &micro_batch_ids_device,
-                     resources) != SUCCESS) {
+                     resources) != SUCCESS ||
+        CopyToDevice(layer_ids.data(), layer_ids.size() * sizeof(int32_t), &layer_ids_device, resources) != SUCCESS ||
+        CopyToDevice(token_info.data(), token_info.size() * sizeof(int32_t), &token_info_device, resources) !=
+            SUCCESS) {
         ReleaseDeviceBuffers(resources);
         return FAILED;
     }
@@ -250,6 +268,10 @@ int CreateOppInGraph(std::vector<ge::Tensor>& input, std::vector<Operator>& inpu
     schedule_context.ffn.micro_batch_ids_buf_size = micro_batch_ids.size() * sizeof(int32_t);
     schedule_context.ffn.expert_ids_buf = reinterpret_cast<uint64_t>(expert_ids_device);
     schedule_context.ffn.expert_ids_buf_size = expert_ids.size() * sizeof(int32_t);
+    schedule_context.ffn.layer_ids_buf = reinterpret_cast<uint64_t>(layer_ids_device);
+    schedule_context.ffn.layer_ids_buf_size = layer_ids.size() * sizeof(int32_t);
+    schedule_context.ffn.token_info_buf = reinterpret_cast<uint64_t>(token_info_device);
+    schedule_context.ffn.token_info_buf_size = token_info.size() * sizeof(int32_t);
     schedule_context.ffn.out_num = session_num;
     std::memcpy(resources.schedule_context.data(), &schedule_context, sizeof(schedule_context));
 

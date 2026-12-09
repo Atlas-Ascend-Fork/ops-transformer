@@ -9,6 +9,7 @@
  */
 
 #include "aclnn_ffn_worker_batching_v2.h"
+#include "aclnn_ffn_worker_batching_check.h"
 #include "aclnnInner_ffn_worker_batching.h"
 
 extern "C" {
@@ -19,6 +20,12 @@ ACLNN_API aclnnStatus aclnnFfnWorkerBatchingV2GetWorkspaceSize(
     const aclTensor* expertOffsets, const aclTensor* dynamicScale, const aclTensor* actualTokenNum,
     uint64_t* workspaceSize, aclOpExecutor** executor)
 {
+    aclnnStatus shapeRet =
+        FfnWorkerBatchingCheck::CheckOutputShapes(expertNum, maxOutShape, tokenDtype, y, groupList, sessionIds,
+                                                  microBatchIds, tokenIds, expertOffsets, dynamicScale, actualTokenNum);
+    if (shapeRet != ACLNN_SUCCESS) {
+        return shapeRet;
+    }
     // 只有V2公共接口接收syncFlag。内部接口随OpDef生成，集中处理参数校验、
     // workspace和执行器，不复制scheduleContext，保留内核对调度状态的原地更新。
     return aclnnInnerFfnWorkerBatchingGetWorkspaceSize(
