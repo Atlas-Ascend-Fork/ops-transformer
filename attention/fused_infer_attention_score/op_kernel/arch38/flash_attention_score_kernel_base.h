@@ -343,22 +343,8 @@ __aicore__ inline void FlashAttentionScoreKernelBase<ChildClass, CubeBlockType, 
         constInfo.attentionOutStride = 0;
     }
 
+    static_assert(pseMode == PseTypeEnum::PSE_NONE_TYPE);
     auto& inputParamsRegbase = this->tilingData->inputParamsRegbase;
-    if constexpr (pseMode != PseTypeEnum::PSE_NONE_TYPE) {
-        pseInfo.pseLayoutType = inputParamsRegbase.pseShapeType;
-        pseInfo.pseType = inputParamsRegbase.pseType;
-        pseInfo.pseBSize = inputParamsRegbase.pseBSize;
-        pseInfo.pseS1Size = inputParamsRegbase.pseS1Size;
-        pseInfo.pseS2Size = inputParamsRegbase.pseS2Size;
-        pseInfo.pseEncodeType = (uint32_t)inputParamsRegbase.pseEncodeType;
-        pseInfo.pseStride = pseInfo.pseLayoutType == pse1S2 ? 0 : s2BaseSize;
-        pseInfo.qStartIdx = inputParamsRegbase.qStartIdx;
-        pseInfo.kvStartIdx = inputParamsRegbase.kvStartIdx;
-        if (inputParamsRegbase.pseShapeType == pse1S2) {
-            constInfo.gS2 = constInfo.gSize * constInfo.s2Size;
-        }
-    }
-
     if constexpr (hasAtten) {
         attenMaskInfo.preTokens = sharedParams.preTokens;
         attenMaskInfo.nextTokens = sharedParams.nextTokens;

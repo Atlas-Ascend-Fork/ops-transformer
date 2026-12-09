@@ -17,13 +17,9 @@ namespace optiling {
 
 namespace arch38 {
 
-void FiaArch38PromptTiling::SetMultiCoreParamsRegbase(int64_t totalSize, int64_t actualUsedCoreNum)
+void FiaArch38PromptTiling::SetMultiCoreParamsRegbase(int64_t actualUsedCoreNum)
 {
     faTilingAdapter.multiCoreParamsRegbase.set_coreNum(static_cast<int32_t>(actualUsedCoreNum));
-    faTilingAdapter.multiCoreParamsRegbase.set_totalSize(totalSize);
-    faTilingAdapter.multiCoreParamsRegbase.set_splitFactorSize(CeilDivision(totalSize, actualUsedCoreNum));
-    faTilingAdapter.multiCoreParamsRegbase.set_splitFactorTailSize(
-        CalcTailSize(totalSize, faTilingAdapter.multiCoreParamsRegbase.get_splitFactorSize()));
 }
 
 bool FiaArch38PromptTiling::CheckArch38PlatformSupported(const FiaArch38ContextParams& contextKeyParams,
@@ -243,36 +239,6 @@ bool FiaArch38PromptTiling::CheckArch38MaskConstraints(const FiaArch38ContextPar
     return true;
 }
 
-bool FiaArch38PromptTiling::IsFlashDecode() const
-{
-    return false;
-}
-
-ge::graphStatus FiaArch38PromptTiling::SplitBNS(FiaArch38FlashAttentionTilingData& tilingData, uint64_t bng)
-{
-    uint64_t batchSize = tilingData.fiaArch38AttentionBaseParams.get_batchSize();
-    uint64_t headNumSize = tilingData.fiaArch38AttentionBaseParams.get_headNumSize() * gSize;
-    uint64_t headDimAlign = AlignUp(tilingData.fiaArch38AttentionBaseParams.get_vHeadSize(), BYTE_BLOCK);
-    uint32_t kvSplitLimit = 256U; // 256: 经验值
-    int64_t kvSplitPart = 0;
-    if (bng != 0) {
-        kvSplitPart = aicNum / bng;
-    }
-    if (kvSplitPart < 1) {
-        kvSplitPart = 1; // kvSplitPart 至少为 1，避免后续按份切分时除零
-    }
-    while (((maxActualseqKV / kvSplitPart) < kvSplitLimit) && (kvSplitPart > 1)) {
-        kvSplitPart--;
-    }
-
-    faTilingAdapter.inputParamsRegbase.set_kvSplitPart(kvSplitPart);
-    faTilingAdapter.inputParamsRegbase.set_accumOutSize(batchSize * headNumSize * kvSplitPart * headDimAlign);
-    faTilingAdapter.inputParamsRegbase.set_logSumExpSize(batchSize * headNumSize * kvSplitPart *
-                                                         (BYTE_BLOCK / sizeof(float)));
-
-    return ge::GRAPH_SUCCESS;
-}
-
 void FiaArch38PromptTiling::SetAttenMaskCompressMode()
 {
     static std::map<uint32_t, uint8_t> sparseToCompressModeMap = {
@@ -307,9 +273,6 @@ void FiaArch38PromptTiling::SetLayoutType()
 
 ge::graphStatus FiaArch38PromptTiling::SetQKVStartIdx(FiaArch38ContextParams& contextKeyParams)
 {
-    auto& inputParams = faTilingAdapter.inputParamsRegbase;
-    inputParams.set_qStartIdx(0);
-    inputParams.set_kvStartIdx(0);
     if (!enableAlibiPse) {
         return ge::GRAPH_SUCCESS;
     }
@@ -326,7 +289,6 @@ ge::graphStatus FiaArch38PromptTiling::SetQKVStartIdx(FiaArch38ContextParams& co
                                                                   std::to_string(qStartIdx).c_str(),
                                                                   "qStartIdx must be in range [INT32_MIN, INT32_MAX]"),
                             return ge::GRAPH_FAILED);
-                inputParams.set_qStartIdx(qStartIdx);
             }
         }
     }
@@ -342,7 +304,6 @@ ge::graphStatus FiaArch38PromptTiling::SetQKVStartIdx(FiaArch38ContextParams& co
                                                                   std::to_string(kvStartIdx).c_str(),
                                                                   "kvStartIdx must be in range [INT32_MIN, INT32_MAX]"),
                             return ge::GRAPH_FAILED);
-                inputParams.set_kvStartIdx(kvStartIdx);
             }
         }
     }
@@ -382,74 +343,43 @@ void FiaArch38PromptTiling::SetInputParamsShape(FiaArch38FlashAttentionTilingDat
         inputParams.set_s1Size(tilingData.fiaArch38AttentionBaseParams.get_seqSize());
     }
     inputParams.set_s2Size(tilingData.fiaArch38AttentionBaseParams.get_seqInnerSize());
-    inputParams.set_alignedS2(0); // 默认值
     inputParams.set_dSize(tilingData.fiaArch38AttentionBaseParams.get_headSize());
     inputParams.set_dSizeV(tilingData.fiaArch38AttentionBaseParams.get_vHeadSize());
-    inputParams.set_dSizeRope(ROPE_DIMENSION_SIZE_TILING_V2);
     inputParams.set_scaleValue(tilingData.fiaArch38AttentionBaseParams.get_scaleValue());
     inputParams.set_preTokens(tilingData.fiaArch38AttentionBaseParams.get_preTokens());
     inputParams.set_nextTokens(tilingData.fiaArch38AttentionBaseParams.get_nextTokens());
-    inputParams.set_pseS1Size(tilingData.fiaArch38AttentionBaseParams.get_pseShiftS1Size());
-    inputParams.set_pseS2Size(tilingData.fiaArch38AttentionBaseParams.get_pseShiftS2Size());
 }
 
 void FiaArch38PromptTiling::SetInputParamsPseAndMask(FiaArch38FlashAttentionTilingData& tilingData)
 {
     auto& inputParams = faTilingAdapter.inputParamsRegbase;
-    if (!enableAlibiPse) {
-        inputParams.set_pseBSize(tilingData.fiaArch38AttentionSingleCoreParams.get_pseShiftBatch());
-        inputParams.set_pseShapeType(0); // 对应训练 PSE_B_N2_G_S1_S2
-        inputParams.set_pseType(0);      // 对应训练 PSE_OUTER_MUL_ADD_TYPE
-    }
-    inputParams.set_bandIndex(0);      // 训练代码中在TND场景生效，用于计算s2方向循环的起始位置
-    inputParams.set_pseEncodeType(0);  // 默认值
-    inputParams.set_pseAlibiBaseS1(0); // 默认值
-    inputParams.set_pseAlibiBaseS2(0); // 默认值
+    inputParams.set_bandIndex(0); // 训练代码中在TND场景生效，用于计算s2方向循环的起始位置
     inputParams.set_attenMaskShapeType(attenMaskShapeType);
-    inputParams.set_attenMaskDataType(1); // 默认值
     SetAttenMaskCompressMode();
     inputParams.set_implMode(static_cast<uint8_t>(HIGH_PRECISION));
     inputParams.set_sparseType(sparseType);
-    inputParams.set_needDropMaskOp(0); // 默认值
-    inputParams.set_keepProb(0);       // 默认值
-    inputParams.set_keepProbUint8(0);  // 默认值
-    inputParams.set_dropMaskOuter(0);  // 默认值
-    inputParams.set_remain(0);         // 默认值
     inputParams.set_attenMaskS2Size(tilingData.fiaArch38AttentionBaseParams.get_maskKVsSize());
-    inputParams.set_rsv1(0);              // 默认值
     inputParams.set_s1SparseValidSize(0); // 临时默认值
     inputParams.set_s2SparseValidSize(0); // 临时默认值
-    inputParams.set_seed(0);              // 默认值
-    inputParams.set_offset(0);            // 默认值
 }
 
 void FiaArch38PromptTiling::SetInputParamsPA(FiaArch38FlashAttentionTilingData& tilingData)
 {
     auto& inputParams = faTilingAdapter.inputParamsRegbase;
     // PFA
-    inputParams.set_blockSize(tilingData.fiaArch38AttentionBaseParams.get_blockSize());
-    inputParams.set_blockTableDim2(tilingData.fiaArch38AttentionBaseParams.get_blockTableDim2());
-    inputParams.set_paBlockNumSum(tilingData.fiaArch38AttentionBaseParams.get_PABlockNumSum());
-    inputParams.set_prefixSeqInnerSize(tilingData.fiaArch38AttentionBaseParams.get_prefixSeqInnerSize());
-    inputParams.set_paLayoutType(tilingData.fiaArch38AttentionBaseParams.get_PAlayoutType());
     inputParams.set_attenMaskS1Size(tilingData.fiaArch38AttentionBaseParams.get_maskQsSize());
     inputParams.set_isActualSeqLengthsNull(tilingData.fiaArch38AttentionBaseParams.get_isActualSeqLengthsNull());
     inputParams.set_isActualSeqLengthsKVNull(tilingData.fiaArch38AttentionBaseParams.get_isActualSeqLengthsKVNull());
     inputParams.set_actualSeqLengthsSize(tilingData.fiaArch38AttentionBaseParams.get_actualSeqLengthsSize());
     inputParams.set_actualSeqLengthsKVSize(tilingData.fiaArch38AttentionBaseParams.get_actualSeqLengthsKVSize());
-    inputParams.set_deqScaleFlag(tilingData.fiaArch38AttentionBaseParams.get_deqScaleFlag());
-    inputParams.set_deqScale2Flag(tilingData.fiaArch38AttentionBaseParams.get_deqScale2Flag());
     inputParams.set_isKvContinuous(tilingData.fiaArch38AttentionBaseParams.get_isKvContinuous());
     inputParams.set_fromFused(tilingData.fiaArch38AttentionBaseParams.get_fromFused());
     inputParams.set_isBSNDOut(tilingData.fiaArch38AttentionBaseParams.get_isBSNDOut());
     // 平台校验已拒绝 MLA，输出沿用统一的 GS1 合轴判断。
     inputParams.set_isGqa(IsGS1Merged());
     inputParams.set_isSoftMaxLseEnable(tilingData.fiaArch38AttentionBaseParams.get_isSoftMaxLseEnable());
-    inputParams.set_isActualSharedPrefixLenNull(
-        tilingData.fiaArch38AttentionBaseParams.get_isActualSharedPrefixLenNull());
     inputParams.set_isQHasLeftPadding(tilingData.fiaArch38AttentionBaseParams.get_isQHasLeftPadding());
     inputParams.set_isKVHasLeftPadding(tilingData.fiaArch38AttentionBaseParams.get_isKVHasLeftPadding());
-    inputParams.set_ropeHeadSize(tilingData.fiaArch38AttentionBaseParams.get_ropeHeadSize());
     inputParams.set_isRowInvalid(static_cast<uint8_t>(tilingData.fiaArch38AttentionBaseParams.get_isRowInvalid()));
     inputParams.set_headNumRatio(tilingData.fiaArch38AttentionBaseParams.get_headNumRatio());
 }
@@ -463,13 +393,6 @@ void FiaArch38PromptTiling::SetInitOutputParams(FiaArch38FlashAttentionTilingDat
         tilingData.fiaArch38AttentionInitOutputParams.get_totalSoftMaxLseOutputSize());
     initOutputParams.set_needInit(static_cast<uint8_t>(tilingData.fiaArch38AttentionInitOutputParams.get_needInit()));
     initOutputParams.set_isOneN(static_cast<uint8_t>(tilingData.fiaArch38AttentionInitOutputParams.get_isOneN()));
-
-    auto& inputParams = faTilingAdapter.inputParamsRegbase;
-    inputParams.set_isPostQuantPerChnl(tilingData.fiaArch38AttentionBaseParams.get_isQuant2Perchannel());
-    inputParams.set_isPostQuantBF16(tilingData.fiaArch38AttentionBaseParams.get_isQuant2BF16());
-    inputParams.set_antiquantPerTensorFlag(0);
-    inputParams.set_antiquantPerHeadFlag(0);
-    inputParams.set_antiquantParaSeqSize(1);
 }
 
 } // namespace arch38

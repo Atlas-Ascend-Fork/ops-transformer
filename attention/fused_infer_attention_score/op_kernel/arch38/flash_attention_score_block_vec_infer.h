@@ -156,6 +156,7 @@ TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::InitCubeVecSharedParams(
     CVSharedParams<isInfer, isPa>& sharedParams, int32_t aicIdx, uint8_t subBlockIdx)
 {
+    static_assert(!hasRope && !isFd && !isPa);
     auto& inputParamsRegbase = this->tilingData->inputParamsRegbase;
     sharedParams.bSize = inputParamsRegbase.bSize;
     sharedParams.n2Size = inputParamsRegbase.n2Size;
@@ -164,11 +165,7 @@ __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::InitCubeVecSharedParams(
     sharedParams.s2Size = inputParamsRegbase.s2Size;
     sharedParams.dSize = inputParamsRegbase.dSize;
     sharedParams.dSizeV = inputParamsRegbase.dSizeV;
-    if constexpr (hasRope) {
-        sharedParams.dSizeRope = inputParamsRegbase.dSizeRope;
-    } else {
-        sharedParams.dSizeRope = 0;
-    }
+    sharedParams.dSizeRope = 0;
     sharedParams.preTokens = inputParamsRegbase.preTokens;
     sharedParams.nextTokens = inputParamsRegbase.nextTokens;
     sharedParams.s1SparseValidSize = inputParamsRegbase.s1SparseValidSize;
@@ -180,10 +177,6 @@ __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::InitCubeVecSharedParams(
     sharedParams.compressMode = inputParamsRegbase.attenMaskCompressMode;
     sharedParams.attenMaskS1Size = inputParamsRegbase.attenMaskS1Size;
     sharedParams.attenMaskS2Size = inputParamsRegbase.attenMaskS2Size;
-
-    if constexpr (isFd) {
-        sharedParams.splitKVNum = inputParamsRegbase.kvSplitPart;
-    }
     sharedParams.isBSNDOut = inputParamsRegbase.isBSNDOut;
     sharedParams.fromFused = inputParamsRegbase.fromFused;
     sharedParams.isRowInvalid = inputParamsRegbase.isRowInvalid;
@@ -196,14 +189,6 @@ __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::InitCubeVecSharedParams(
     sharedParams.isActualSeqLengthsKVNull = inputParamsRegbase.isActualSeqLengthsKVNull;
     sharedParams.isQHasLeftPadding = inputParamsRegbase.isQHasLeftPadding;
     sharedParams.isKVHasLeftPadding = inputParamsRegbase.isKVHasLeftPadding;
-    // pageAttention
-    if constexpr (isPa) {
-        sharedParams.blockTableDim2 = inputParamsRegbase.blockTableDim2;
-        sharedParams.blockSize = inputParamsRegbase.blockSize;
-        sharedParams.paLayoutType = inputParamsRegbase.paLayoutType;
-        sharedParams.paBlockNumSum = inputParamsRegbase.paBlockNumSum;
-    }
-
     auto& multiCoreParamsRegbase = this->tilingData->multiCoreParamsRegbase;
     sharedParams.s1OuterSize = multiCoreParamsRegbase.s1OuterSize;
     sharedParams.coreNum = multiCoreParamsRegbase.coreNum;
@@ -247,21 +232,6 @@ __aicore__ inline void FABlockVecInfer<TEMPLATE_ARGS>::InitGlobalBuffer(
 {
     BaseClass::InitCommonGlobalBuffer(pse, deqScaleQ, deqScaleK, deqScaleV, quantScaleP, prefix, attenMask, workspace,
                                       constInfo);
-    if constexpr (isFd) {
-        workspace -= singleCoreOffset * preloadTimes * aicIdx; // 让当前的workspace地址回到基地址
-        auto& inputParamsRegbase = this->tilingData->inputParamsRegbase;
-        int32_t actualCoreNums = inputParamsRegbase.bSize * constInfo.n2Size * constInfo.splitKVNum;
-        workspace += actualCoreNums * singleCoreOffset * preloadTimes; // 针对所有核跳过其前面的所有workspace
-
-        uint64_t accumOutSize = this->tilingData->inputParamsRegbase.accumOutSize;
-        uint64_t logSumExpSize = this->tilingData->inputParamsRegbase.logSumExpSize;
-        accumOutGm.SetGlobalBuffer((__gm__ T*)(workspace));
-        workspace += accumOutSize * sizeof(float);
-        softmaxFDMaxGm.SetGlobalBuffer((__gm__ float*)(workspace));
-        workspace += logSumExpSize * sizeof(float);
-        softmaxFDSumGm.SetGlobalBuffer((__gm__ float*)(workspace));
-        workspace += logSumExpSize * sizeof(float);
-    }
     if constexpr (POST_QUANT) {
         this->InitPostQuant(constInfo, postQuantScale, postQuantOffset);
     }

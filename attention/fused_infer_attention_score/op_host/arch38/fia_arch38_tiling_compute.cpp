@@ -970,9 +970,7 @@ void FiaArch38PromptTiling::FiaArch38SplitNBSeq(FiaArch38FlashAttentionTilingDat
 
     uint32_t actualCoreNums = (splitCoreMode == SplitCoreMode::SPLIT_NBS_CUBE) ? (curIndx + 1) * cvRatio : curIndx + 1;
     singleCoreParams->set_actualCoreNums(actualCoreNums);
-    int64_t sinnerBlocknum = (baseParams->get_seqInnerSize() + sInnerSize - 1) / sInnerSize;
-    SetMultiCoreParamsRegbase((totalBlockNumsOneHead / sinnerBlocknum) * baseParams->get_headNumSize(),
-                              static_cast<int64_t>((curIndx + 1)));
+    SetMultiCoreParamsRegbase(static_cast<int64_t>(curIndx + 1));
 }
 
 void FiaArch38PromptTiling::FiaArch38InitSoftmaxLseOutputSplit(int64_t totalSize,
@@ -1067,10 +1065,6 @@ void FiaArch38PromptTiling::AddTilingKeyFeatureFlag(uint64_t& tilingKey) const
     if (isKVHasPrefix) {
         tilingKey += static_cast<uint64_t>(1e8); // 1e8: the situation of prefix
     }
-
-    if (enableFlashDecode) {
-        tilingKey += static_cast<uint64_t>(1e10); // 1e10: the situation of FD
-    }
 }
 
 size_t FiaArch38PromptTiling::GetPFAWorkSpaceSize(FiaArch38FlashAttentionTilingData& tilingData)
@@ -1083,13 +1077,6 @@ size_t FiaArch38PromptTiling::GetPFAWorkSpaceSize(FiaArch38FlashAttentionTilingD
     size_t curWorkspaceSize = 0;
     const uint64_t defaultSysWorkspaceSize910B = 16U * 1024U * 1024U;
     sysWorkspaceSize = defaultSysWorkspaceSize910B; // sys workspace size default value
-
-    uint32_t kvSplitPart = faTilingAdapter.inputParamsRegbase.get_kvSplitPart();
-    auto batchSize = tilingData.fiaArch38AttentionBaseParams.get_batchSize();
-    auto headNumSize = tilingData.fiaArch38AttentionBaseParams.get_headNumSize();
-    auto vHeadSize = tilingData.fiaArch38AttentionBaseParams.get_vHeadSize();
-    size_t accumOutSize = batchSize * gSize * headNumSize * kvSplitPart * vHeadSize * sizeof(float);
-    size_t logSumExpSize = batchSize * gSize * headNumSize * kvSplitPart * BYTE_BLOCK * 2;
 
     int64_t bmm2Bytes = 0;
     int64_t vec2Bytes = 0;
@@ -1114,8 +1101,7 @@ size_t FiaArch38PromptTiling::GetPFAWorkSpaceSize(FiaArch38FlashAttentionTilingD
     }
     bmm2Bytes = AlignUp(bmm2Bytes, GM_ALIGN);
     vec2Bytes = AlignUp(vec2Bytes, GM_ALIGN);
-    curWorkspaceSize = static_cast<size_t>((bmm2Bytes + vec2Bytes) * WORKSPACE_BMM_FACTOR * coreNum) +
-                       sysWorkspaceSize + accumOutSize + logSumExpSize;
+    curWorkspaceSize = static_cast<size_t>((bmm2Bytes + vec2Bytes) * WORKSPACE_BMM_FACTOR * coreNum) + sysWorkspaceSize;
     if (enablePA) {
         curWorkspaceSize += static_cast<uint64_t>(coreNum) * PA_WORKSPACE_ALIGN_FACTOR;
     }

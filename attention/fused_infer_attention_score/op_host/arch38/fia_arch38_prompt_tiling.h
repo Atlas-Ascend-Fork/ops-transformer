@@ -353,9 +353,7 @@ protected:
     void SetInputParamsPseAndMask(FiaArch38FlashAttentionTilingData& tilingData);
     void SetInputParamsPA(FiaArch38FlashAttentionTilingData& tilingData);
     void SetInitOutputParams(FiaArch38FlashAttentionTilingData& tilingData);
-    void SetMultiCoreParamsRegbase(int64_t totalSize, int64_t actualUsedCoreNum);
-    bool IsFlashDecode() const;
-    ge::graphStatus SplitBNS(FiaArch38FlashAttentionTilingData& tilingData, uint64_t bng);
+    void SetMultiCoreParamsRegbase(int64_t actualUsedCoreNum);
     bool CheckAlibiPseShiftTypeAndShape(FiaArch38ContextParams& contextKeyParams, uint32_t n);
     ge::graphStatus SetQKVStartIdx(FiaArch38ContextParams& contextKeyParams);
     bool CheckAlibiPseCrossover(FiaArch38ContextParams& contextKeyParams);
@@ -374,7 +372,6 @@ protected:
     gert::TilingContext* context_ = nullptr;
     FiaArch38ContextParams* contextKeyParamsPtr = nullptr;
     int64_t ubSizeRemain = 1;
-    bool enableFlashDecode = false;
     bool isSOuterNoTail = true;
     bool isSInnerNoTail = true;
     bool isDNoTail = true;

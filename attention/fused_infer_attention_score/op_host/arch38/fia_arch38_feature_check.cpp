@@ -967,7 +967,6 @@ bool FiaArch38PromptTiling::CheckAlibiPseShiftTypeAndShape(FiaArch38ContextParam
     if (!CheckNonEmptyShapeExceptions(contextKeyParams, pseShape, "pseShift")) {
         return false;
     }
-    auto& inputParams = faTilingAdapter.inputParamsRegbase;
 
     pseShiftElemType = contextKeyParams.pseShiftDataType;
 
@@ -977,12 +976,9 @@ bool FiaArch38PromptTiling::CheckAlibiPseShiftTypeAndShape(FiaArch38ContextParam
                                                       "when pseType is 2/3, pse shift type must be float"),
                 return false);
 
-    // 0: (B,N2,G,S1,S2), 1: (B,N2,G,1,S2)
-    PfaPseShapeType pseShapeType = PfaPseShapeType::PSE_B_N2_G_1_S2;
     if (pseShape != nullptr && pseShape->GetStorageShape().GetDimNum() != 0) {
         auto& pseShapeDims = pseShape->GetStorageShape();
         int64_t pseDimNum = pseShapeDims.GetDimNum();
-        int64_t pseBSize = 0;
         if (pseType == static_cast<int64_t>(PfaPseType::PSE_INNER_MUL_ADD_TYPE) ||
             pseType == static_cast<int64_t>(PfaPseType::PSE_INNER_MUL_ADD_SQRT_TYPE)) {
             OP_CHECK_IF(pseDimNum != SLOPE_N_DIM_NUM,
@@ -996,15 +992,9 @@ bool FiaArch38PromptTiling::CheckAlibiPseShiftTypeAndShape(FiaArch38ContextParam
                             contextKeyParams.opName, "pse_shift", std::to_string(pseShiftN).c_str(),
                             "when pseType is 2/3, the length of pseShift must be equal to query head number"),
                         return false);
-            if (pseDimNum == 1) {
-                pseShapeType = PfaPseShapeType::PSE_1_N2_G_SLOPE;
-                pseBSize = 1;
-            }
         }
-        inputParams.set_pseBSize(static_cast<uint32_t>(pseBSize));
     }
 
-    inputParams.set_pseShapeType(static_cast<uint8_t>(pseShapeType));
     return true;
 }
 

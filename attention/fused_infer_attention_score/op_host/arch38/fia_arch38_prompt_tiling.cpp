@@ -220,7 +220,6 @@ ge::graphStatus FiaArch38PromptTiling::SetPseAndMaskInfo(FiaArch38ContextParams&
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(contextKeyParams.opName, "pse_type", std::to_string(pseType).c_str(),
                                                   "pse_type is not supported, must be 0, 2 or 3"),
             return ge::GRAPH_FAILED);
-        faTilingAdapter.inputParamsRegbase.set_pseType(pseType);
     }
     if (pseType == PSE_TYPE_2_TILING_V2 || pseType == PSE_TYPE_3_TILING_V2) {
         enableAlibiPse = true;
@@ -488,17 +487,6 @@ ge::graphStatus FiaArch38PromptTiling::ComputeTilingData(FiaArch38ContextParams&
                                            tilingData);
     }
 
-    if (enableIFA && !enablePFAMerge) {
-        FiaArch38AttentionSingleCoreParams* singleCoreParams = &tilingData.fiaArch38AttentionSingleCoreParams;
-        uint32_t sOuterSize = singleCoreParams->get_singleProcessSOuterSize();
-        uint64_t batchSize = tilingData.fiaArch38AttentionBaseParams.get_batchSize();
-        uint64_t headNumKVSize = tilingData.fiaArch38AttentionBaseParams.get_headNumSize(); // IFA kv N
-        uint64_t bng = batchSize * headNumKVSize * (gSize + sOuterSize - 1) / sOuterSize;
-        if (IsFlashDecode()) {
-            enableFlashDecode = true;
-            return SplitBNS(tilingData, bng);
-        }
-    }
     return ge::GRAPH_SUCCESS;
 }
 

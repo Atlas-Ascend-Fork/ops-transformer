@@ -15,7 +15,32 @@
 
 namespace FusedInferAttentionScoreUT {
 
-class FusedInferAttentionScoreArch38TilingTest : public testing::TestWithParam<FusedInferAttentionTilingUtParam> {
+namespace {
+struct Arch38TilingUtParam : public FusedInferAttentionTilingUtParam {
+    std::vector<int64_t> expectedWorkspaceSizes;
+
+    explicit Arch38TilingUtParam(const csv_map& csvMap, const std::vector<int64_t>& workspaceSizes = {})
+        : FusedInferAttentionTilingUtParam(csvMap),
+          expectedWorkspaceSizes(workspaceSizes)
+    {}
+};
+
+void ExecuteArch38TestCase(const gert::TilingContextPara& tilingContextPara, const Arch38TilingUtParam& param)
+{
+    if (param.expectedWorkspaceSizes.empty()) {
+        ExecuteTestCase(tilingContextPara, param.expectResult, param.expectTilingKey, param.expectTilingDataHash, {}, 0,
+                        true);
+        return;
+    }
+
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
+    EXPECT_EQ(tilingInfo.tilingKey, param.expectTilingKey);
+    EXPECT_EQ(tilingInfo.workspaceSizes, param.expectedWorkspaceSizes);
+}
+} // namespace
+
+class FusedInferAttentionScoreArch38TilingTest : public testing::TestWithParam<Arch38TilingUtParam> {
 protected:
     static void SetUpTestCase() {}
 
@@ -105,8 +130,7 @@ TEST_P(FusedInferAttentionScoreArch38TilingTest, param)
                                                    param.kv_start_idx},
                                                   {param.attention_out, param.softmax_lse}, attrs, &compileInfo, "5102",
                                                   16, 253952, 16384, Arch38SocInfo);
-        ExecuteTestCase(tilingContextPara, param.expectResult, param.expectTilingKey, param.expectTilingDataHash, {}, 0,
-                        true);
+        ExecuteArch38TestCase(tilingContextPara, param);
         return;
     }
 
@@ -167,12 +191,45 @@ TEST_P(FusedInferAttentionScoreArch38TilingTest, param)
     gert::TilingContextPara tilingContextPara(
         "FusedInferAttentionScore", inputTensors, {param.attention_out, param.softmax_lse}, attrs, inputInstanceNum,
         outputInstanceNum, &compileInfo, "5102", 16, 253952, 16384, Arch38SocInfo);
-    ExecuteTestCase(tilingContextPara, param.expectResult, param.expectTilingKey, param.expectTilingDataHash, {}, 0,
-                    true);
+    ExecuteArch38TestCase(tilingContextPara, param);
 }
-INSTANTIATE_TEST_SUITE_P(
-    FusedInferAttentionScoreArch38, FusedInferAttentionScoreArch38TilingTest,
-    testing::ValuesIn(GetCasesFromCsv<FusedInferAttentionTilingUtParam>(ReplaceFileExtension2Csv(__FILE__))),
-    PrintCaseInfoString<FusedInferAttentionTilingUtParam>);
+INSTANTIATE_TEST_SUITE_P(FusedInferAttentionScoreArch38, FusedInferAttentionScoreArch38TilingTest,
+                         testing::ValuesIn(GetCasesFromCsv<Arch38TilingUtParam>(ReplaceFileExtension2Csv(__FILE__))),
+                         PrintCaseInfoString<Arch38TilingUtParam>);
+
+INSTANTIATE_TEST_SUITE_P(FusedInferAttentionScoreArch38Workspace, FusedInferAttentionScoreArch38TilingTest,
+                         testing::Values(Arch38TilingUtParam({{"case_name", "LongKvDecodeUsesBaseWorkspace"},
+                                                              {"expectResult", "SUCCESS"},
+                                                              {"query_shape", "1 8 1 128"},
+                                                              {"query_dtype", "FLOAT16"},
+                                                              {"query_format", "ND"},
+                                                              {"key_shape", "1 2 4101 128"},
+                                                              {"key_dtype", "FLOAT16"},
+                                                              {"key_format", "ND"},
+                                                              {"value_shape", "1 2 4101 128"},
+                                                              {"value_dtype", "FLOAT16"},
+                                                              {"value_format", "ND"},
+                                                              {"attention_out_shape", "1 8 1 128"},
+                                                              {"attention_out_dtype", "FLOAT16"},
+                                                              {"attention_out_format", "ND"},
+                                                              {"num_heads", "8"},
+                                                              {"scale", "0.08838835"},
+                                                              {"pre_tokens", "2147483647"},
+                                                              {"next_tokens", "2147483647"},
+                                                              {"input_layout", "BNSD"},
+                                                              {"num_key_value_heads", "2"},
+                                                              {"sparse_mode", "0"},
+                                                              {"inner_precise", "0"},
+                                                              {"block_size", "0"},
+                                                              {"antiquant_mode", "0"},
+                                                              {"softmax_lse_flag", "0"},
+                                                              {"key_antiquant_mode", "0"},
+                                                              {"value_antiquant_mode", "0"},
+                                                              {"query_quant_mode", "0"},
+                                                              {"pse_type", "0"},
+                                                              {"out_dtype", "0"},
+                                                              {"expectTilingKey", "1002312000040001012"}},
+                                                             {16 * 1024 * 1024})),
+                         PrintCaseInfoString<Arch38TilingUtParam>);
 
 } // namespace FusedInferAttentionScoreUT
