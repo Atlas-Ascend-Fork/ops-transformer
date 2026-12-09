@@ -34,8 +34,6 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::GetShapeAttrsInfo()
     /*
     Get all shape info and attr
     */
-    OP_CHECK_IF(context_ == nullptr, OPS_REPORT_VECTOR_INNER_ERR("SparseFlashAttentionGrad", "context is nullptr."),
-                return ge::GRAPH_FAILED);
     opName = context_->GetNodeName();
     OP_CHECK_IF(context_->GetAttrs() == nullptr, OPS_REPORT_VECTOR_INNER_ERR(opName, "GetAttrs is nullptr."),
                 return ge::GRAPH_FAILED);
@@ -364,39 +362,6 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::DoCastTiling()
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus SparseFlashAttentionGradBs1Regbase::CheckOutShapeInfo(const gert::Shape& inputshape,
-                                                                      const char* inputName,
-                                                                      const gert::Shape& outputshape,
-                                                                      const char* inputLayout)
-{
-    if (strcmp(inputLayout, TND_STR) == 0) {
-        if (inputshape.GetDim(DIM_0) != outputshape.GetDim(DIM_0) ||
-            inputshape.GetDim(DIM_1) != outputshape.GetDim(DIM_1) ||
-            inputshape.GetDim(DIM_2) != outputshape.GetDim(DIM_2)) {
-            OP_LOGE(context_,
-                    "SparseFlashAttentionGrad Input %s [%ld, %ld, %ld] is not equal to Output d_%s [%ld, %ld, %ld]",
-                    inputName, inputshape.GetDim(DIM_0), inputshape.GetDim(DIM_1), inputshape.GetDim(DIM_2), inputName,
-                    outputshape.GetDim(DIM_0), outputshape.GetDim(DIM_1), outputshape.GetDim(DIM_2));
-            return ge::GRAPH_FAILED;
-        }
-    } else {
-        if (inputshape.GetDim(DIM_0) != outputshape.GetDim(DIM_0) ||
-            inputshape.GetDim(DIM_1) != outputshape.GetDim(DIM_1) ||
-            inputshape.GetDim(DIM_2) != outputshape.GetDim(DIM_2) ||
-            inputshape.GetDim(DIM_3) != outputshape.GetDim(DIM_3)) {
-            OP_LOGE(context_,
-                    "SparseFlashAttentionGrad Input %s [%ld, %ld, %ld, %ld] is not equal to Output d_%s [%ld, %ld, "
-                    "%ld, %ld]",
-                    inputName, inputshape.GetDim(DIM_0), inputshape.GetDim(DIM_1), inputshape.GetDim(DIM_2),
-                    inputshape.GetDim(DIM_3), inputName, outputshape.GetDim(DIM_0), outputshape.GetDim(DIM_1),
-                    outputshape.GetDim(DIM_2), outputshape.GetDim(DIM_3));
-            return ge::GRAPH_FAILED;
-        }
-    }
-
-    return ge::GRAPH_SUCCESS;
-}
-
 namespace {
 constexpr int64_t DROPE_SIZE = 64;
 
@@ -489,8 +454,8 @@ ge::graphStatus CheckActualSeqLength(gert::TilingContext* context, const gert::T
         return ge::GRAPH_SUCCESS;
     }
     OP_CHECK_IF(seq->GetDataType() != ge::DT_INT32,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), name,
-                                                         "Sequence lengths must have INT32 dtype."),
+                OP_LOGE_FOR_INVALID_DTYPE(context->GetNodeName(), name, Ops::Base::ToString(seq->GetDataType()).c_str(),
+                                          "INT32"),
                 return ge::GRAPH_FAILED);
     const auto& shape = seq->GetStorageShape();
     if (shape.GetDimNum() != 1 || shape.GetDim(DIM_0) <= 0 ||
@@ -524,21 +489,6 @@ ge::graphStatus CheckActualSeqLengths(gert::TilingContext* context, bool isTnd, 
     return CheckActualSeqLength(context, kvSeq, "actual_seq_lengths_kv", batchSize);
 }
 
-ge::graphStatus CheckValueDtype(gert::TilingContext* context)
-{
-    auto valueDesc = context->GetOptionalInputDesc(static_cast<size_t>(InputIndex::VALUE));
-    auto queryDesc = context->GetInputDesc(static_cast<size_t>(InputIndex::QUERY));
-    OP_CHECK_IF(valueDesc == nullptr || queryDesc == nullptr,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "query, value",
-                                                         "Missing query or value descriptor."),
-                return ge::GRAPH_FAILED);
-    auto valueType = valueDesc->GetDataType();
-    OP_CHECK_IF((valueType != ge::DT_FLOAT16 && valueType != ge::DT_BF16) || valueType != queryDesc->GetDataType(),
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "value",
-                                                         "value must have the same FP16 or BF16 dtype as query."),
-                return ge::GRAPH_FAILED);
-    return ge::GRAPH_SUCCESS;
-}
 } // namespace
 
 ge::graphStatus SparseFlashAttentionGradBs1Regbase::GetBaseShapeInfo()
@@ -572,12 +522,23 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::GetBaseShapeInfo()
     auto dvOutputShape = context_->GetOutputShape(static_cast<size_t>(OutputIndex::DV));
     tmpData.deterministic = (context_->GetDeterministic() == 1);
     uint32_t dimSize = queryShape.GetDimNum();
+    // attrs
+    const char* inputLayout = context_->GetAttrs()->GetAttrPointer<char>(static_cast<size_t>(AttrIndex::INPUT_LAYOUT));
+    if (strcmp(inputLayout, TND_STR) != 0 && strcmp(inputLayout, BSND_STR) != 0) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "layout", inputLayout, "Supported layouts are TND and BSND");
+        return ge::GRAPH_FAILED;
+    }
+    const size_t expectedRank = strlen(inputLayout);
+    if (!MatchesLayoutRank(opName, "query", queryShape, expectedRank) ||
+        !MatchesLayoutRank(opName, "key", keyShape, expectedRank) ||
+        !MatchesLayoutRank(opName, "sparse_indices", indicesShape, expectedRank) ||
+        (!tmpData.kvMerge && !MatchesLayoutRank(opName, "value", valueShape, expectedRank))) {
+        return ge::GRAPH_FAILED;
+    }
     int64_t dimDq = queryShape.GetDim(dimSize - 1);
     int64_t dimDk = keyShape.GetDim(dimSize - 1);
     int64_t dimDv = valueShape.GetDim(dimSize - 1);
 
-    // attrs
-    const char* inputLayout = context_->GetAttrs()->GetAttrPointer<char>(static_cast<size_t>(AttrIndex::INPUT_LAYOUT));
     auto selected_block_count = indicesShape.GetDim(dimSize - 1);
     if (selected_block_count % 1024 != 0 || selected_block_count < 1024 || selected_block_count > 8192) {
         const auto reason = "The selected block count must be a multiple of 1024 in [1024, 8192], but got " +
@@ -616,23 +577,12 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::GetBaseShapeInfo()
                                                "The head_dim of value must not exceed the head_dim of query");
         return ge::GRAPH_FAILED;
     }
-    if (strcmp(inputLayout, TND_STR) != 0 && strcmp(inputLayout, BSND_STR) != 0) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "layout", inputLayout, "Supported layouts are TND and BSND");
-        return ge::GRAPH_FAILED;
-    }
-    if (static_cast<size_t>(dimSize) != strlen(inputLayout)) {
-        const auto rank = std::to_string(dimSize) + "D";
-        const auto reason =
-            std::string("Layout ") + inputLayout + " requires a " + std::to_string(strlen(inputLayout)) + "D query";
-        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(opName, "query", rank.c_str(), reason.c_str());
-        return ge::GRAPH_FAILED;
-    }
     // 对输入shape进行校验
-    auto status = CheckOutShapeInfo(queryShape, "query", dqShape, inputLayout);
+    auto status = CheckGradOutputShape(opName, queryShape, "query", dqShape);
     if (status == ge::GRAPH_FAILED) {
         return ge::GRAPH_FAILED;
     }
-    status = CheckOutShapeInfo(keyShape, "key", dkShape, inputLayout);
+    status = CheckGradOutputShape(opName, keyShape, "key", dkShape);
     if (status == ge::GRAPH_FAILED) {
         return ge::GRAPH_FAILED;
     }
@@ -640,10 +590,10 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::GetBaseShapeInfo()
         if (CheckValueDtype(context_) != ge::GRAPH_SUCCESS) {
             return ge::GRAPH_FAILED;
         }
-        OP_CHECK_IF(dvOutputShape == nullptr, OPS_REPORT_VECTOR_INNER_ERR(opName, "OutputShape of dv is nullptr."),
+        OP_CHECK_IF(dvOutputShape == nullptr, ReportTilingError(opName, "OutputShape of dv is nullptr."),
                     return ge::GRAPH_FAILED);
         const gert::Shape& dvShape = dvOutputShape->GetStorageShape();
-        status = CheckOutShapeInfo(valueShape, "value", dvShape, inputLayout);
+        status = CheckGradOutputShape(opName, valueShape, "value", dvShape);
         if (status == ge::GRAPH_FAILED) {
             return ge::GRAPH_FAILED;
         }
@@ -758,17 +708,11 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::GetBaseShapeInfo()
 
     auto ret = CheckDtypeValid(context_);
     if (ret != ge::GRAPH_SUCCESS) {
-        return ge::GRAPH_FAILED;
+        return ret;
     }
-
     if (tmpData.layout == static_cast<uint32_t>(InputLayout::TND)) {
-        ret = CheckTndShapeValid(context_, tmpData.t1, tmpData.n2 * tmpData.g, tmpData.d, tmpData.d1, tmpData.n2);
+        return CheckTndShapeValid(context_, tmpData.t1, tmpData.n2 * tmpData.g, tmpData.d, tmpData.d1, tmpData.n2);
     }
-
-    if (ret != ge::GRAPH_SUCCESS) {
-        return ge::GRAPH_FAILED;
-    }
-
     return ge::GRAPH_SUCCESS;
 }
 

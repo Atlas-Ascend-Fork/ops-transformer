@@ -83,19 +83,19 @@ ge::graphStatus InferShape4SparseFlashAttentionGrad(gert::InferShapeContext* con
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(context).c_str(), "attributes",
                                                          "required shape, descriptor or attribute is missing"),
                 return ge::GRAPH_FAILED);
-    auto scaleValue = attrs->GetInt(static_cast<size_t>(AttrIndex::SCALE_VALUE));
+    auto scaleValue = attrs->GetFloat(static_cast<size_t>(AttrIndex::SCALE_VALUE));
     OP_CHECK_IF(scaleValue == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(context).c_str(), "scale_value",
                                                          "required shape, descriptor or attribute is missing"),
                 return ge::GRAPH_FAILED);
     auto selectedBlockSize = attrs->GetInt(static_cast<size_t>(AttrIndex::SELECTED_BLOCK_SIZE));
     OP_CHECK_IF(selectedBlockSize == nullptr,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(context).c_str(), "selected_block_size",
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(context).c_str(), "sparse_block_size",
                                                          "required shape, descriptor or attribute is missing"),
                 return ge::GRAPH_FAILED);
     const char* inputLayout = attrs->GetAttrPointer<char>(static_cast<size_t>(AttrIndex::INPUT_LAYOUT));
     OP_CHECK_IF(inputLayout == nullptr,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(context).c_str(), "input_layout",
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(context).c_str(), "layout",
                                                          "required shape, descriptor or attribute is missing"),
                 return ge::GRAPH_FAILED);
 
@@ -104,12 +104,8 @@ ge::graphStatus InferShape4SparseFlashAttentionGrad(gert::InferShapeContext* con
         c = toupper(c);
     }
     if (inputLayoutSfag != "BSND" && inputLayoutSfag != "TND") {
-        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-            Ops::Base::GetOpInfo(context).c_str(), "attributes",
-            (std::string() + std::string(inputLayoutSfag.c_str())).c_str(),
-            (std::string() + "The SparseFlashAttentionGrad inputLayout should be BSND/TND, but got " +
-             std::string(inputLayoutSfag.c_str()) + ".")
-                .c_str());
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(Ops::Base::GetOpInfo(context).c_str(), "layout", inputLayout,
+                                              "Supported layouts are BSND and TND");
         return GRAPH_FAILED;
     }
 

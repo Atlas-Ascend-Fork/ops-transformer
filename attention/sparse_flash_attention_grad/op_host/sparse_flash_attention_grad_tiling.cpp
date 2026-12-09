@@ -29,6 +29,8 @@ namespace sfag {
 
 ASCENDC_EXTERN_C ge::graphStatus TilingSparseFlashAttentionGrad(gert::TilingContext* context)
 {
+    OP_CHECK_IF(context == nullptr, ReportTilingError("SparseFlashAttentionGrad", "Tiling context is null"),
+                return ge::GRAPH_FAILED);
     auto platform = context->GetPlatformInfo();
     auto sfagPlatform = platform_ascendc::PlatformAscendC(platform);
     if (sfagPlatform.GetCurNpuArch() == Ops::Base::DAV_3510) {

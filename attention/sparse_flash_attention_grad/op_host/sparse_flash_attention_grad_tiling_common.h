@@ -16,6 +16,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 #include <register/tilingdata_base.h>
 #include <register/op_impl_registry.h>
@@ -124,8 +125,11 @@ inline uint32_t CalcTschBlockDim(uint32_t sliceNum, uint32_t aicCoreNum, uint32_
     return (sliceNum + (ration - 1)) / ration;
 }
 
-ge::graphStatus CheckTndSoftmaxMaxShape(gert::TilingContext* context, int64_t t1, int64_t n2, int64_t g);
-ge::graphStatus CheckTndSoftmaxSumShape(gert::TilingContext* context, int64_t t1, int64_t n2, int64_t g);
+void ReportTilingError(const char* opName, const std::string& reason);
+ge::graphStatus CheckGradOutputShape(const char* opName, const gert::Shape& inputShape, const char* inputName,
+                                     const gert::Shape& outputShape);
+bool MatchesLayoutRank(const char* opName, const char* name, const gert::Shape& shape, size_t expectedRank);
+ge::graphStatus CheckValueDtype(gert::TilingContext* context);
 ge::graphStatus CheckAttentionInShape(gert::TilingContext* context);
 ge::graphStatus CheckSoftmaxDtype(gert::TilingContext* context);
 ge::graphStatus CheckAttentionInDtype(gert::TilingContext* context);
