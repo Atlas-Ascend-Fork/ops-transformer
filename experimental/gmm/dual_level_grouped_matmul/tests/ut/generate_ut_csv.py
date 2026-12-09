@@ -363,12 +363,27 @@ def build_tiling_rows():
             short_tiling_buffer="true",
         )
     )
+    for e, expect in ((1024, "SUCCESS"), (1025, "FAILED")):
+        rows.append(
+            tiling_case(
+                f"tiling_expert_count_{e}",
+                1,
+                4,
+                e,
+                2,
+                False,
+                "FLOAT16",
+                0,
+                False,
+                expect=expect,
+            )
+        )
     rows.append(
         tiling_case(
             "tiling_reject_address_overflow",
             33,
             2000000000,
-            2000000000,
+            1024,
             2000000000,
             False,
             "FLOAT16",
@@ -925,6 +940,21 @@ def build_opapi_rows():
             n=16,
         )
     )
+    for e, expect in ((1024, "ACLNN_SUCCESS"), (1025, "ACLNN_ERR_PARAM_INVALID")):
+        rows.append(
+            opapi_case(
+                f"checker_expert_count_{e}",
+                False,
+                "FLOAT16",
+                0,
+                False,
+                m=1,
+                k=4,
+                e=e,
+                n=2,
+                expect=expect,
+            )
+        )
     # NZ padding increases the weight storage count to 2**63 while the view still fits in int64.
     rows.append(
         opapi_case(
@@ -934,9 +964,9 @@ def build_opapi_rows():
             0,
             False,
             m=1,
-            k=4,
-            e=2**30,
-            n=2**29,
+            k=2**30 - 2,
+            e=1024,
+            n=2**23,
             expect="ACLNN_ERR_PARAM_INVALID",
         )
     )

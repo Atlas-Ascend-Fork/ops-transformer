@@ -11,6 +11,7 @@
 #define DLGMM_BF16_TRANSPOSE_TILING_KEY 3
 
 namespace DualLevelGroupedMatmul {
+inline constexpr int64_t MAX_EXPERT_COUNT = 1024;
 inline constexpr int64_t DEFAULT_LEVEL0_GROUP_SIZE = 512;
 inline constexpr int64_t DEFAULT_LEVEL1_GROUP_SIZE = 32;
 inline constexpr uint32_t LEVEL1_SCALE_L1_WINDOW_K = 4096;
