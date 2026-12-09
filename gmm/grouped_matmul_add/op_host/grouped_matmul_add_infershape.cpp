@@ -56,7 +56,10 @@ static graphStatus InferDataTypeGroupedMatmulAdd(gert::InferDataTypeContext* con
                 return GRAPH_FAILED);
 
     OP_CHECK_IF(yDtype != ge::DataType::DT_FLOAT && yDtype != xDtype,
-                OP_LOGE(context->GetNodeName(), "y dtype must be float32 or match x dtype"), return GRAPH_FAILED);
+                OP_LOGE(context->GetNodeName(), "y dtype must be float32 or match x dtype, got y dtype %s, x dtype %s",
+                        Ops::Base::ToString(static_cast<ge::DataType>(yDtype)).c_str(),
+                        Ops::Base::ToString(static_cast<ge::DataType>(xDtype)).c_str()),
+                return GRAPH_FAILED);
     context->SetOutputDataType(INDEX_OUT_Y, yDtype);
 
     return GRAPH_SUCCESS;

@@ -417,7 +417,8 @@ bool GetTransposePerm(const GNodePtr& transposeNode, std::vector<int64_t>& perm)
                 perm.emplace_back(val64);
             }
         } else {
-            OP_LOGW(kPassName, "Transpose perm dtype must be int32 or int64.");
+            OP_LOGW(kPassName, "Transpose perm dtype must be int32 or int64, but the actual dtype is %s.",
+                    TypeUtils::DataTypeToSerialString(permDtype).c_str());
             return false;
         }
         return true;
@@ -478,11 +479,22 @@ bool CheckTransposePara(const GNodePtr& transposeNode, int32_t index,
     }
     auto inputPerm = GetExpectedPerm(index, reshapePattern, isMxQuantMode);
     if (perm != inputPerm) {
-        OP_LOGW(kPassName, "Transpose perm is invalid for input index %d.", index);
+        std::string permStr;
+        std::string inputPermStr;
+        for (const auto& val : perm) {
+            permStr += std::to_string(val) + ", ";
+        }
+        for (const auto& val : inputPerm) {
+            inputPermStr += std::to_string(val) + ", ";
+        }
+        OP_LOGW(kPassName, "Transpose perm [%s] is invalid for input index %d, expected perm [%s].", permStr.c_str(),
+                index, inputPermStr.c_str());
         return false;
     }
-    if (GetOutputConsumerNum(transposeNode) != 1) {
-        OP_LOGW(kPassName, "Transpose output must be used by only one node.");
+    const auto consumerNum = GetOutputConsumerNum(transposeNode);
+    if (consumerNum != 1) {
+        OP_LOGW(kPassName, "Transpose output must be used by only one node, but the actual consumer num is %zu.",
+                consumerNum);
         return false;
     }
     return true;

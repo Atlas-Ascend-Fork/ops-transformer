@@ -525,11 +525,11 @@ static ge::graphStatus CheckNonQuant(gert::InferShapeContext* context)
 {
     OP_CHECK_IF(IsGmmQuantEmpty(context) != GRAPH_SUCCESS,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "input",
-                                                         "Detected nonquant, but quant inputs is not empty"),
+                                                         "Detected nonquant, but quant inputs are not empty"),
                 return GRAPH_FAILED);
     OP_CHECK_IF(IsGmmAntiQuantEmpty(context) != GRAPH_SUCCESS,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "input",
-                                                         "Detected nonquant, but antiquant inputs is not empty"),
+                                                         "Detected nonquant, but antiquant inputs are not empty"),
                 return GRAPH_FAILED);
     return GRAPH_SUCCESS;
 }
@@ -789,7 +789,7 @@ static ge::graphStatus CheckGroupedMatmulQuant(gert::InferShapeContext* context,
     }
     OP_CHECK_IF(IsGmmAntiQuantEmpty(context) != GRAPH_SUCCESS,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "input",
-                                                         "Detected quant, but antiquant inputs is not empty"),
+                                                         "Detected quant, but antiquant inputs are not empty"),
                 return GRAPH_FAILED);
     return GRAPH_SUCCESS;
 }
@@ -843,7 +843,7 @@ static ge::graphStatus CheckA8W4AsymQuantParams(gert::InferShapeContext* context
     int64_t n = weightShape->GetDim(weightAxis.n);
     OP_CHECK_IF(
         IsGmmAntiQuantEmpty(context) != GRAPH_SUCCESS,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "input", "antiquant inputs is not empty"),
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "input", "antiquant inputs are not empty"),
         return GRAPH_FAILED);
     OP_CHECK_IF(biasDimNum != GMM_A8W4_BIAS_DIM_NUM || biasShape->GetDim(0) != e || biasShape->GetDim(1) != n,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
@@ -977,7 +977,7 @@ static ge::graphStatus CheckGroupedMatmulAntiQuantForShape(gert::InferShapeConte
     }
     OP_CHECK_IF(IsGmmQuantEmpty(context) != GRAPH_SUCCESS,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "input",
-                                                         "Detected antiquant, but quant inputs is not empty"),
+                                                         "Detected antiquant, but quant inputs are not empty"),
                 return GRAPH_FAILED);
     return GRAPH_SUCCESS;
 }
@@ -1133,7 +1133,8 @@ static ge::graphStatus CheckDimNum(gert::InferShapeContext* context, uint64_t te
 }
 
 static ge::graphStatus CheckWeightShapeInnerAxisEven(const gert::InferShapeContext* context, const size_t weightSize,
-                                                     const int64_t innerAxisDimId)
+                                                     const int64_t innerAxisDimId, size_t& failedIdx,
+                                                     int64_t& failedVal)
 {
     auto w0Desc = context->GetDynamicInputDesc(GMM_INDEX_IN_WEIGHT, 0);
     OP_CHECK_NULL_WITH_CONTEXT(context, w0Desc);
@@ -1143,6 +1144,10 @@ static ge::graphStatus CheckWeightShapeInnerAxisEven(const gert::InferShapeConte
             auto wShape = context->GetDynamicInputShape(GMM_INDEX_IN_WEIGHT, i);
             OP_CHECK_NULL_WITH_CONTEXT(context, wShape);
             int64_t n = wShape->GetDim(innerAxisDimId);
+            if (n % 2 != 0) {
+                failedIdx = i;
+                failedVal = n;
+            }
             OP_CHECK_IF(n % 2 != 0,
                         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                             context->GetNodeName(), "weight N", std::to_string(n),
@@ -1167,7 +1172,7 @@ static ge::graphStatus IsxSizeEqualWithWeightKAxis(const gert::InferShapeContext
                         context->GetNodeName(), "weight",
                         Ops::Transformer::Gmm::FormatString(
                             "When x and y are separated, and weight is not separated, size of x "
-                            "%zu should equal to the first dim of weight tensor %ld",
+                            "%zu should be equal to the first dim of weight tensor %ld",
                             paramsInfo.numX, wShape->GetDim(0))
                             .c_str()),
                     return GRAPH_FAILED);
@@ -1451,21 +1456,32 @@ static ge::graphStatus SplitMSingleXSingleWeightSingleY(gert::InferShapeContext*
     size_t kAxisOfWeight = weightAxis.k;
     OP_CHECK_IF(CheckShapeSameLengthTensorList(context, {1, kAxisOfWeight}, innerAxisDimId, tenorXAndWeight,
                                                paramsInfo.numX) != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "weight",
-                                                         "k dim value of x and weight is not matched"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context->GetNodeName(), "weight",
+                    Ops::Transformer::Gmm::FormatString(
+                        "k dim value of x %ld does not match k dim value of weight %ld",
+                        context->GetDynamicInputShape(GMM_INDEX_IN_X, 0)->GetDim(innerAxisDimId),
+                        weightShape->GetDim(kAxisOfWeight))
+                        .c_str()),
                 return GRAPH_FAILED);
     innerAxisDimId = !transposeWeight ? 2 : -1; // 2 is N in [B, K, N]. Skip the limit if transposed.
-    OP_CHECK_IF(
-        CheckInnerAxisOfTensorList(context, GMM_INDEX_IN_WEIGHT, innerAxisDimId, paramsInfo.numWeight, "weight") !=
-            GRAPH_SUCCESS,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-            context->GetNodeName(), "weight",
-            Ops::Transformer::Gmm::FormatString("inner axis size of weight is larger than %ld", GMM_MAX_INNER_AXIS)
-                .c_str()),
-        return GRAPH_FAILED);
-    OP_CHECK_IF(CheckWeightShapeInnerAxisEven(context, paramsInfo.numWeight, 2) != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "weight",
-                                                         "weight's N axis size should be even when it is int4 dtype"),
+    OP_CHECK_IF(CheckInnerAxisOfTensorList(context, GMM_INDEX_IN_WEIGHT, innerAxisDimId, paramsInfo.numWeight,
+                                           "weight") != GRAPH_SUCCESS,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context->GetNodeName(), "weight",
+                    Ops::Transformer::Gmm::FormatString("inner axis size %ld of weight is larger than limit %ld",
+                                                        weightShape->GetDim(innerAxisDimId),
+                                                        static_cast<int64_t>(GMM_MAX_INNER_AXIS))
+                        .c_str()),
+                return GRAPH_FAILED);
+    size_t failedIdx = 0;
+    int64_t failedVal = 0;
+    OP_CHECK_IF(CheckWeightShapeInnerAxisEven(context, paramsInfo.numWeight, 2, failedIdx, failedVal) != GRAPH_SUCCESS,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context->GetNodeName(), "weight",
+                    Ops::Transformer::Gmm::FormatString(
+                        "weight[%zu] N axis size %ld should be even when it is int4 dtype", failedIdx, failedVal)
+                        .c_str()),
                 return GRAPH_FAILED);
     // check groupList
     OP_CHECK_IF(CheckGroupListCommonTensor(
@@ -1493,21 +1509,33 @@ static ge::graphStatus SplitMSingleXSeparatedWeightSingleY(gert::InferShapeConte
     size_t kAxisOfWeight = transposeWeight ? 1UL : 0UL;
     OP_CHECK_IF(CheckShapeDiffLengthTensorList(context, {kAxisOfWeight, 1}, innerAxisDimId, tenorWeightAndX,
                                                paramsInfo.numWeight) != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "weight",
-                                                         "k dim value of x and weight is not matched"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context->GetNodeName(), "weight",
+                    Ops::Transformer::Gmm::FormatString(
+                        "k dim value of x %ld does not match k dim value of weight %ld",
+                        context->GetDynamicInputShape(GMM_INDEX_IN_X, 0)->GetDim(innerAxisDimId),
+                        context->GetDynamicInputShape(GMM_INDEX_IN_WEIGHT, 0)->GetDim(kAxisOfWeight))
+                        .c_str()),
                 return GRAPH_FAILED);
     innerAxisDimId =
         !transposeWeight ? 1 : -1; // if w is not transposed, check N asix; otherwise, check k axis, which can be skiped
-    OP_CHECK_IF(
-        CheckInnerAxisOfTensorList(context, GMM_INDEX_IN_WEIGHT, innerAxisDimId, 1, "weight") != GRAPH_SUCCESS,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-            context->GetNodeName(), "weight",
-            Ops::Transformer::Gmm::FormatString("inner axis size of weight is larger than %ld", GMM_MAX_INNER_AXIS)
-                .c_str()),
-        return GRAPH_FAILED);
-    OP_CHECK_IF(CheckWeightShapeInnerAxisEven(context, paramsInfo.numWeight, 1) != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "weight",
-                                                         "weight's N axis size should be even when it is int4 dtype"),
+    OP_CHECK_IF(CheckInnerAxisOfTensorList(context, GMM_INDEX_IN_WEIGHT, innerAxisDimId, 1, "weight") != GRAPH_SUCCESS,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context->GetNodeName(), "weight",
+                    Ops::Transformer::Gmm::FormatString(
+                        "inner axis size %ld of weight is larger than limit %ld",
+                        context->GetDynamicInputShape(GMM_INDEX_IN_WEIGHT, 0)->GetDim(innerAxisDimId),
+                        static_cast<int64_t>(GMM_MAX_INNER_AXIS))
+                        .c_str()),
+                return GRAPH_FAILED);
+    size_t failedIdx = 0;
+    int64_t failedVal = 0;
+    OP_CHECK_IF(CheckWeightShapeInnerAxisEven(context, paramsInfo.numWeight, 1, failedIdx, failedVal) != GRAPH_SUCCESS,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context->GetNodeName(), "weight",
+                    Ops::Transformer::Gmm::FormatString(
+                        "weight[%zu] N axis size %ld should be even when it is int4 dtype", failedIdx, failedVal)
+                        .c_str()),
                 return GRAPH_FAILED);
     // check groupList
     OP_CHECK_IF(CheckGroupListCommonTensor(context, true, paramsInfo.numWeight) != GRAPH_SUCCESS,
@@ -1522,14 +1550,14 @@ static ge::graphStatus SplitMSeparatedXSeparatedWeightSingleY(gert::InferShapeCo
     const size_t& xSize = paramsInfo.numX;
     const size_t& weightSize = paramsInfo.numWeight;
     std::vector<std::string> tenorWeightAndX{"weight", "x", "true"};
-    OP_CHECK_IF(
-        xSize != weightSize,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-            context->GetNodeName(), "weight",
-            Ops::Transformer::Gmm::FormatString(
-                "When x and weight are separated, size of x %lu should equal to size of weight %lu", xSize, weightSize)
-                .c_str()),
-        return GRAPH_FAILED);
+    OP_CHECK_IF(xSize != weightSize,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context->GetNodeName(), "weight",
+                    Ops::Transformer::Gmm::FormatString(
+                        "When x and weight are separated, size of x %lu should be equal to size of weight %lu", xSize,
+                        weightSize)
+                        .c_str()),
+                return GRAPH_FAILED);
     // check dimension
     OP_CHECK_IF(CheckDimNum(context, xSize, GMM_MIN_FM_DIM, "x") != GRAPH_SUCCESS,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "x",
@@ -1544,20 +1572,33 @@ static ge::graphStatus SplitMSeparatedXSeparatedWeightSingleY(gert::InferShapeCo
     size_t kAxisOfWeight = transposeWeight ? 1UL : 0UL;
     OP_CHECK_IF(CheckShapeSameLengthTensorList(context, {kAxisOfWeight, 1}, innerAxisDimId, tenorWeightAndX,
                                                weightSize) != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "weight",
-                                                         "k dim value of x and weight is not matched"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context->GetNodeName(), "weight",
+                    Ops::Transformer::Gmm::FormatString(
+                        "k dim value of x %ld does not match k dim value of weight %ld",
+                        context->GetDynamicInputShape(GMM_INDEX_IN_X, 0)->GetDim(innerAxisDimId),
+                        context->GetDynamicInputShape(GMM_INDEX_IN_WEIGHT, 0)->GetDim(kAxisOfWeight))
+                        .c_str()),
                 return GRAPH_FAILED);
     innerAxisDimId = !transposeWeight ? 1 : -1; // if w is not transposed, N asix has been checked, need to check x's
                                                 // inner axis(K, when x is always not transposed)
-    OP_CHECK_IF(
-        CheckInnerAxisOfTensorList(context, GMM_INDEX_IN_X, innerAxisDimId, 1, "x") != GRAPH_SUCCESS,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-            context->GetNodeName(), "x",
-            Ops::Transformer::Gmm::FormatString("inner axis size of x is larger than %ld", GMM_MAX_INNER_AXIS).c_str()),
-        return GRAPH_FAILED);
-    OP_CHECK_IF(CheckWeightShapeInnerAxisEven(context, weightSize, 1) != GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "weight",
-                                                         "weight's N axis size should be even when it is int4 dtype"),
+    OP_CHECK_IF(CheckInnerAxisOfTensorList(context, GMM_INDEX_IN_X, innerAxisDimId, 1, "x") != GRAPH_SUCCESS,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context->GetNodeName(), "x",
+                    Ops::Transformer::Gmm::FormatString(
+                        "inner axis size %ld of x is larger than limit %ld",
+                        context->GetDynamicInputShape(GMM_INDEX_IN_X, 0)->GetDim(innerAxisDimId),
+                        static_cast<int64_t>(GMM_MAX_INNER_AXIS))
+                        .c_str()),
+                return GRAPH_FAILED);
+    size_t failedIdx = 0;
+    int64_t failedVal = 0;
+    OP_CHECK_IF(CheckWeightShapeInnerAxisEven(context, weightSize, 1, failedIdx, failedVal) != GRAPH_SUCCESS,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context->GetNodeName(), "weight",
+                    Ops::Transformer::Gmm::FormatString(
+                        "weight[%zu] N axis size %ld should be even when it is int4 dtype", failedIdx, failedVal)
+                        .c_str()),
                 return GRAPH_FAILED);
     // check groupList
     OP_CHECK_IF(CheckGroupListCommonTensor(context, false, xSize) != GRAPH_SUCCESS,
@@ -1609,8 +1650,8 @@ static ge::graphStatus CheckCaseSplitM(gert::InferShapeContext* context, bool tr
         OP_CHECK_IF(weightSize != paramsInfo.groupNum,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                         context->GetNodeName(), "weight",
-                        Ops::Transformer::Gmm::FormatString("weight Size [%zu] does not equal with groupNum %zu",
-                                                            weightSize, paramsInfo.groupNum)
+                        Ops::Transformer::Gmm::FormatString("weight Size [%zu] does not equal groupNum %zu", weightSize,
+                                                            paramsInfo.groupNum)
                             .c_str()),
                     return GRAPH_FAILED);
         OP_CHECK_IF(SplitMSingleXSeparatedWeightSingleY(context, transposeWeight, paramsInfo) != GRAPH_SUCCESS,
@@ -1625,7 +1666,7 @@ static ge::graphStatus CheckCaseSplitM(gert::InferShapeContext* context, bool tr
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "groupList",
                                                              "Failed to obtain necessary data from groupListTensor. "
                                                              "When grouplist is an invalid tensor, split m, single x, "
-                                                             "separated weight, separated y cases do not support"),
+                                                             "separated weight, separated y cases are not supported"),
                     return GRAPH_FAILED);
         return GRAPH_SUCCESS; // skip the check
     }
@@ -1633,8 +1674,8 @@ static ge::graphStatus CheckCaseSplitM(gert::InferShapeContext* context, bool tr
         OP_CHECK_IF(weightSize != paramsInfo.groupNum,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                         context->GetNodeName(), "weight",
-                        Ops::Transformer::Gmm::FormatString("weight Size [%zu] does not equal with groupNum %zu",
-                                                            weightSize, paramsInfo.groupNum)
+                        Ops::Transformer::Gmm::FormatString("weight Size [%zu] does not equal groupNum %zu", weightSize,
+                                                            paramsInfo.groupNum)
                             .c_str()),
                     return GRAPH_FAILED);
         OP_CHECK_IF(
@@ -1671,23 +1712,41 @@ static ge::graphStatus CheckCaseSplitK(gert::InferShapeContext* context, bool tr
                         "When groupType is 2 and x is not separated, tensor in x should be transposed"),
                     return GRAPH_FAILED);
         // check dimension
+        auto xShapeForDimCheck = context->GetDynamicInputShape(GMM_INDEX_IN_X, 0);
+        const size_t currentXDimNum = (xShapeForDimCheck != nullptr) ? xShapeForDimCheck->GetDimNum() : 0;
         OP_CHECK_IF(CheckDimNum(context, xSize, GMM_MIN_FM_DIM, "x") != GRAPH_SUCCESS,
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "x",
-                                                             "Dim num or format of tensor in tensor list x is invalid"),
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        context->GetNodeName(), "x",
+                        Ops::Transformer::Gmm::FormatString(
+                            "The dim num of tensor in tensor list x is invalid, current dim num is %zu, minimum is %zu",
+                            currentXDimNum, GMM_MIN_FM_DIM)
+                            .c_str()),
                     return GRAPH_FAILED);
-        OP_CHECK_IF(
-            CheckDimNum(context, weightSize, GMM_SPLIT_K_SINGLE_WEIGHT_DIM, "weight") != GRAPH_SUCCESS,
-            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "weight",
-                                                     "Dim num or format of tensor in tensor list weight is invalid"),
-            return GRAPH_FAILED);
+        auto weightShapeForDimCheck = context->GetDynamicInputShape(GMM_INDEX_IN_WEIGHT, 0);
+        const size_t currentWeightDimNum =
+            (weightShapeForDimCheck != nullptr) ? weightShapeForDimCheck->GetDimNum() : 0;
+        OP_CHECK_IF(CheckDimNum(context, weightSize, GMM_SPLIT_K_SINGLE_WEIGHT_DIM, "weight") != GRAPH_SUCCESS,
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        context->GetNodeName(), "weight",
+                        Ops::Transformer::Gmm::FormatString(
+                            "The dim num of tensor in tensor list weight is invalid, current dim num is %zu, "
+                            "expected dim num is %zu",
+                            currentWeightDimNum, GMM_SPLIT_K_SINGLE_WEIGHT_DIM)
+                            .c_str()),
+                    return GRAPH_FAILED);
         // check shape, x(m,k), weight(k,n), y(b,m,n)
         int64_t innerAxisDimId = 1; // x always is transposed, and the inner axis is always the last axis, M axis.
         size_t kAxisOfWeight = transposeWeight ? 1UL : 0UL;
         if ((weightSize == 1UL) && (ySize == 1UL)) {
             OP_CHECK_IF(CheckShapeSameLengthTensorList(context, {0, kAxisOfWeight}, innerAxisDimId, tenorXAndWeight,
                                                        xSize) != GRAPH_SUCCESS,
-                        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "weight",
-                                                                 "k dim value of x and weight is not matched"),
+                        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                            context->GetNodeName(), "weight",
+                            Ops::Transformer::Gmm::FormatString(
+                                "k dim value of x(%ld) and weight(%ld) is not matched",
+                                context->GetDynamicInputShape(GMM_INDEX_IN_X, 0)->GetDim(0),
+                                context->GetDynamicInputShape(GMM_INDEX_IN_WEIGHT, 0)->GetDim(kAxisOfWeight))
+                                .c_str()),
                         return GRAPH_FAILED);
             innerAxisDimId = 1; // w always is not transposed, and the inner axis is always the last axis, N axis.
             // check groupList
@@ -2024,9 +2083,15 @@ static ge::graphStatus ParseAttrsAndCountInputs(gert::InferShapeContext* context
     numWeight = 0;
     lenGroupList = 0;
     if (GetNumOfInputs(context, numX, numWeight, lenGroupList) != GRAPH_SUCCESS) {
+        auto xShapeForDimCheck = context->GetDynamicInputShape(GMM_INDEX_IN_X, 0);
+        const size_t currentXDimNum = (xShapeForDimCheck != nullptr) ? xShapeForDimCheck->GetDimNum() : 0;
         OP_CHECK_IF(CheckDimNum(context, numX, GMM_MIN_FM_DIM, "x") != GRAPH_SUCCESS,
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "x",
-                                                             "Dim num of tensor in tensorList x is invalid"),
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        context->GetNodeName(), "x",
+                        Ops::Transformer::Gmm::FormatString(
+                            "Dim num of tensor in tensorList x is invalid, current is %zu, minimum is %zu",
+                            currentXDimNum, GMM_MIN_FM_DIM)
+                            .c_str()),
                     return GRAPH_FAILED);
         return GRAPH_SUCCESS;
     }

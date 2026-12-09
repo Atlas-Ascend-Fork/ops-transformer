@@ -218,16 +218,18 @@ bool GroupedMatmulSwigluQuantV2Tiling950::ValidateAttrsCommon()
                                                       "dequantModePtr cannot be nullptr"),
                 return false);
     OP_CHECK_IF(*dequantModePtr != MXQuantMode,
-                OP_LOGE_FOR_INVALID_VALUE(inputParams_.opType, "dequant_mode", std::to_string(*dequantModePtr), "2"),
+                OP_LOGE_FOR_INVALID_VALUE(inputParams_.opType, "dequant_mode", std::to_string(*dequantModePtr),
+                                          "MXQuantMode(2)"),
                 return false);
     const int64_t* quantModePtr = attrs->GetAttrPointer<int64_t>(ATTR_INDEX_QUANT_MODE);
     OP_CHECK_IF(quantModePtr == nullptr,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opType, "quant_mode", "nullptr",
                                                       "quantModePtr cannot be nullptr"),
                 return false);
-    OP_CHECK_IF(*quantModePtr != MXQuantMode,
-                OP_LOGE_FOR_INVALID_VALUE(inputParams_.opType, "quant_mode", std::to_string(*quantModePtr), "2"),
-                return false);
+    OP_CHECK_IF(
+        *quantModePtr != MXQuantMode,
+        OP_LOGE_FOR_INVALID_VALUE(inputParams_.opType, "quant_mode", std::to_string(*quantModePtr), "MXQuantMode(2)"),
+        return false);
     const int64_t* dequantDtypePtr = attrs->GetAttrPointer<int64_t>(ATTR_INDEX_DEQUANT_DTYPE);
     OP_CHECK_IF(dequantDtypePtr == nullptr,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opType, "dequant_dtype", "nullptr",
@@ -236,7 +238,8 @@ bool GroupedMatmulSwigluQuantV2Tiling950::ValidateAttrsCommon()
     // Check the full-width V3 attribute before converting to the enum. An
     // out-of-range int64 value must not truncate to DT_FLOAT.
     OP_CHECK_IF(IsSplitSwigluMode() && *dequantDtypePtr != static_cast<int64_t>(ge::DT_FLOAT),
-                OP_LOGE(context_->GetNodeName(), "V3 dequant_dtype must be DT_FLOAT"), return false);
+                OP_LOGE(context_->GetNodeName(), "V3 dequant_dtype must be DT_FLOAT, but got %ld.", *dequantDtypePtr),
+                return false);
     ge::DataType dequantDtype = static_cast<ge::DataType>(*dequantDtypePtr);
     OP_CHECK_IF(dequantDtype != ge::DT_FLOAT,
                 OP_LOGE_FOR_INVALID_VALUE(inputParams_.opType, "dequant_dtype",
@@ -815,7 +818,10 @@ ge::graphStatus GroupedMatmulSwigluQuantV2Tiling950::DoOpTiling()
         return ge::GRAPH_SUCCESS;
     }
     OP_CHECK_IF(context_->GetRawTilingData()->GetCapacity() < tilingData_.GetDataSize(),
-                OP_LOGE(context_->GetNodeName(), "Tiling data buffer is too small"), return ge::GRAPH_FAILED);
+                OP_LOGE(context_->GetNodeName(),
+                        "Tiling data buffer is too small, capacity[%zu] is less than required data size[%zu]",
+                        context_->GetRawTilingData()->GetCapacity(), tilingData_.GetDataSize()),
+                return ge::GRAPH_FAILED);
     SetGMMSwigluQuantSwigluParams(tilingData_.swigluParams, swigluParams_);
     tilingData_.gmmSwigluQuantParams.set_groupNum(inputParams_.groupNum);
     tilingData_.gmmSwigluQuantParams.set_groupListType(static_cast<uint8_t>(inputParams_.groupListType));
@@ -926,8 +932,8 @@ ge::graphStatus GroupedMatmulSwigluQuantV2Tiling950::CalWeightNzL1Depth(uint64_t
     CalcAlignedMxBaseScaleSize(baseScaleASize, baseScaleBSize);
     uint64_t baseL1Size = baseASize + baseBSize + baseScaleASize + baseScaleBSize;
     OP_CHECK_IF(leftL1Size < baseL1Size,
-                OP_LOGE(context_->GetNodeName(), "L1 space overflow. Free L1Size : %lu, used space: %lu", leftL1Size,
-                        baseL1Size),
+                OP_LOGE(context_->GetNodeName(), "L1 space overflow. Free L1Size : %lu Bytes, used space: %lu Bytes",
+                        leftL1Size, baseL1Size),
                 return ge::GRAPH_FAILED);
 
     uint64_t depthInit = GetDepthA1B1(leftL1Size, baseL1Size, 1UL);
@@ -1255,11 +1261,13 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeInputsPertoken()
                 OP_LOGE_FOR_INVALID_SHAPEDIM(inputParams_.opType, "x_scale", std::to_string(xScaleDimNum), "1"),
                 return false);
     OP_CHECK_IF(!SetGroupNum(GROUPLIST_INDEX), OP_LOGE(inputParams_.opName, "SetGroupNum failed."), return false);
-    OP_CHECK_IF(wShape.GetDimNum() != PERTOKEN_WEIGHT_ORIGIN_DIM ||
-                    static_cast<uint64_t>(wShape.GetDim(0)) != inputParams_.groupNum,
-                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(inputParams_.opType, "weight", ShapeToString(wShape),
-                                                      "weight first dimension must equal groupList length"),
-                return false);
+    OP_CHECK_IF(
+        wShape.GetDimNum() != PERTOKEN_WEIGHT_ORIGIN_DIM ||
+            static_cast<uint64_t>(wShape.GetDim(0)) != inputParams_.groupNum,
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            inputParams_.opType, "weight", ShapeToString(wShape),
+            ("weight first dimension must equal groupList length " + std::to_string(inputParams_.groupNum)).c_str()),
+        return false);
     OP_CHECK_IF(static_cast<uint64_t>(wScaleShape.GetDim(0)) != inputParams_.groupNum ||
                     static_cast<uint64_t>(wScaleShape.GetDim(BATCHED_MATRIX_ROW_DIM)) != inputParams_.nSize,
                 OP_LOGE_FOR_INVALID_SHAPE(inputParams_.opType, "weight_scale", ShapeToString(wScaleShape),
@@ -1378,11 +1386,19 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeActivationAttrs()
     OP_CHECK_IF(dequantMode != static_cast<int64_t>(MXQuantMode) || dequantDtype != 0 || actType == nullptr ||
                     std::string(actType) != "swiglu" || (swigluMode != 0 && swigluMode != V3_SWIGLU_MODE) ||
                     (groupListType != 0 && groupListType != 1),
-                OP_LOGE(context_->GetNodeName(), "unsupported activation attributes"), return false);
+                OP_LOGE(context_->GetNodeName(),
+                        "unsupported activation attributes: dequant_mode=%ld, dequant_dtype=%ld, act_type=%s, "
+                        "swiglu_mode=%ld, group_list_type=%ld",
+                        dequantMode, dequantDtype, actType == nullptr ? "nullptr" : actType, swigluMode, groupListType),
+                return false);
     OP_CHECK_IF(swigluMode == V3_SWIGLU_MODE &&
                     (!std::isfinite(swigluParams_.clampLimit) || swigluParams_.clampLimit <= 0 ||
                      !std::isfinite(swigluParams_.gluAlpha) || !std::isfinite(swigluParams_.gluBias)),
-                OP_LOGE(context_->GetNodeName(), "invalid SwiGLU floating attributes"), return false);
+                OP_LOGE(context_->GetNodeName(),
+                        "invalid SwiGLU floating attributes: clamp_limit=%f, glu_alpha=%f, glu_bias=%f, all must be "
+                        "finite and clamp_limit must be positive",
+                        swigluParams_.clampLimit, swigluParams_.gluAlpha, swigluParams_.gluBias),
+                return false);
     const auto* tuning = attrs->GetListInt(Activation::ATTR_INDEX_TUNING_CONFIG);
     OP_CHECK_IF(tuning != nullptr && tuning->GetSize() != 0,
                 OP_LOGE(context_->GetNodeName(), "tuning_config must be empty"), return false);
@@ -1500,7 +1516,8 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3ShapeAndScale(const gert::Shape
     const int64_t kScale = GroupedMatmul::CeilDiv(k, V3_MX_GROUP_SIZE);
     OP_CHECK_IF(m <= 0 || k <= 0, OP_LOGE(context_->GetNodeName(), "x must be non-empty"), return false);
     OP_CHECK_IF(e <= 0 || e > V3_MAX_GROUP_NUM,
-                OP_LOGE(context_->GetNodeName(), "group_list length must be in [1, 1024]"), return false);
+                OP_LOGE(context_->GetNodeName(), "group_list length must be in [1, 1024], but got %ld", e),
+                return false);
     OP_CHECK_IF(
         weightShape.GetDim(0) != e || weightK != k || n <= 0,
         OP_LOGE(context_->GetNodeName(), "weight view must be (E, K, N) or transposed (E, N, K), with positive N"),

@@ -66,7 +66,7 @@ static bool SetShapeAndStrideForLastTwoDimForGMMSwigluQuantV2(std::vector<int64_
 {
     OP_CHECK_IF(viewShape.size() < DIM_TWO,
                 OP_LOGE("GroupedMatmulSwigluQuantV2 aclnnfallback",
-                        "The dim num should be greater than 2, but the actual is %zu.", viewShape.size()),
+                        "The dim num should be greater than or equal to 2, but the actual is %zu.", viewShape.size()),
                 return false);
     // when tensor is transposed, last two dims in strides and viewShape should swap
     auto dimM = viewShape.size() - 2;
@@ -118,7 +118,7 @@ static inline aclTensorList* ConvertType(aclTensorList* geTensorList)
 static inline aclTensor* GeTensor2AclTensor(const gert::Tensor* geTensor, bool enableTranspose, size_t index,
                                             bool enableNZ = false)
 {
-    OP_CHECK_IF(geTensor == nullptr, OP_LOGE("GroupedMatmulSwigluQuantV2 aclnnfallback", "The geTensor nullptr"),
+    OP_CHECK_IF(geTensor == nullptr, OP_LOGE("GroupedMatmulSwigluQuantV2 aclnnfallback", "The geTensor is nullptr"),
                 return nullptr);
     auto storageShape = geTensor->GetStorageShape();
     if (storageShape.GetDimNum() <= 1) {
@@ -131,7 +131,7 @@ static inline aclTensor* GeTensor2AclTensor(const gert::Tensor* geTensor, bool e
 
     static const auto aclCreateTensor = GET_OP_API_FUNC(aclCreateTensor);
     OP_CHECK_IF(aclCreateTensor == nullptr,
-                OP_LOGE("GroupedMatmulSwigluQuantV2 aclnnfallback", "The aclCreateTensor nullptr"), return nullptr);
+                OP_LOGE("GroupedMatmulSwigluQuantV2 aclnnfallback", "The aclCreateTensor is nullptr"), return nullptr);
 
     void* deviceAddr = const_cast<void*>(geTensor->GetAddr());
     // convert data type
@@ -168,9 +168,10 @@ static inline aclTensor* GeTensor2AclTensor(const gert::Tensor* geTensor, bool e
     }
     aclTensor* out = aclCreateTensor(viewShape.data(), viewShape.size(), dataType, strides.data(), 0, aclFormat,
                                      storageShapeVec.data(), storageShapeVec.size(), deviceAddr);
-    OP_CHECK_IF(out == nullptr,
-                OP_LOGE("GroupedMatmulSwigluQuantV2 aclnnfallback", "The GeTensor2AclTensor out nullptr"),
-                return nullptr);
+    OP_CHECK_IF(
+        out == nullptr,
+        OP_LOGE("GroupedMatmulSwigluQuantV2 aclnnfallback", "The output tensor of GeTensor2AclTensor is nullptr"),
+        return nullptr);
     return out;
 }
 

@@ -1256,12 +1256,12 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckGroupedMatmulHif4() const
                "CheckGroupedMatmulHif4Dtype failed");
     if (gmmParams_.groupType == SPLIT_M) {
         CHECK_COND(!gmmParams_.transposeX, ACLNN_ERR_PARAM_INVALID,
-                   "When groupType is 0 (split m), the transposition of X only support false, but actual \
-tranposition is %s in hifloat4 case.",
+                   "When groupType is 0 (split m), the transposition of X only supports false, but actual \
+transposition is %s in hifloat4 case.",
                    gmmParams_.transposeX ? "true" : "false");
     } else if (gmmParams_.groupType == SPLIT_K) {
         CHECK_COND(!gmmParams_.transposeWeight && gmmParams_.transposeX, ACLNN_ERR_PARAM_INVALID,
-                   "When groupType is 2 (split K), the transposition of %s/%s only support true/false, but actual \
+                   "When groupType is 2 (split K), the transposition of %s/%s only supports true/false, but actual \
 transpositions are %s/%s in hifloat4 case.",
                    xName_.c_str(), weightName_.c_str(), gmmParams_.transposeX ? "true" : "false",
                    gmmParams_.transposeWeight ? "true" : "false");
@@ -2093,8 +2093,10 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckQuantParamsByDtype(DataTyp
     } else {
         std::string quantDtypes =
             std::string("x=") + op::ToString(xDtype).GetString() + ", weight=" + op::ToString(weightDtype).GetString();
-        OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(GetAclnnOpName(), "x and weight", quantDtypes.c_str(),
-                                               "the dtypes of x and weight must be within supported quant dtype pairs");
+        OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+            GetAclnnOpName(), "x and weight", quantDtypes.c_str(),
+            "the dtypes of x and weight must be one of the supported quant dtype pairs: INT8-INT8, "
+            "HIFLOAT8-HIFLOAT8, FLOAT8-FLOAT8, FLOAT4-FLOAT4, HIFLOAT4-HIFLOAT4, INT4-INT4");
         return ACLNN_ERR_PARAM_INVALID;
     }
     return ACLNN_SUCCESS;

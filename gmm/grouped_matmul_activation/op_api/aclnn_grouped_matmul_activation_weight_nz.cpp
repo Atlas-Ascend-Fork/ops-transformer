@@ -117,8 +117,9 @@ aclnnStatus aclnnGroupedMatmulActivationWeightNzGetWorkspaceSize(
         return status;
     }
 
-    GMMAWN_CHECK(swigluMode == SPLIT_SWIGLU_MODE, ACLNN_ERR_PARAM_INVALID,
-                 OP_LOGE(ACLNN_ERR_PARAM_INVALID, "only swigluMode=2 is supported"));
+    GMMAWN_CHECK(
+        swigluMode == SPLIT_SWIGLU_MODE, ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "only swigluMode=2 is supported, but got swigluMode=%ld", swigluMode));
     L2_DFX_PHASE_1(aclnnGroupedMatmulActivationWeightNz,
                    DFX_IN(x, xScale, groupList, weight, weightScale, bias, dequantMode, dequantDtype, actType,
                           groupListType, tuningConfig, swigluMode, clampLimit, gluAlpha, gluBias),

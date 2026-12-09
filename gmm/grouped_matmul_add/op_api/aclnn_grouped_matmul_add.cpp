@@ -68,18 +68,20 @@ static aclnnStatus CheckNotNull(gmm_add_advanced::GroupedMatmulAddParams params,
 static aclnnStatus CheckFormat(gmm_add_advanced::GroupedMatmulAddParams params, const char* opName)
 {
     CHECK_COND(params.x->GetStorageFormat() == Format::FORMAT_ND, ACLNN_ERR_PARAM_INVALID,
-               "In op [%s], when non-quant, the format of [%s] is not supported, got [%s].", opName, "x",
-               op::ToString(params.x->GetStorageFormat()).GetString());
+               "In op [%s], when non-quant, the format of [%s] is not supported, got [%s], expected [FORMAT_ND].",
+               opName, "x", op::ToString(params.x->GetStorageFormat()).GetString());
     CHECK_COND(params.weight->GetStorageFormat() == Format::FORMAT_ND, ACLNN_ERR_PARAM_INVALID,
-               "In op [%s], when non-quant, the format of [%s] is not supported, got [%s].", opName, "weight",
-               op::ToString(params.weight->GetStorageFormat()).GetString());
+               "In op [%s], when non-quant, the format of [%s] is not supported, got [%s], expected [FORMAT_ND].",
+               opName, "weight", op::ToString(params.weight->GetStorageFormat()).GetString());
     CHECK_COND(params.groupList->GetStorageFormat() == Format::FORMAT_ND, ACLNN_ERR_PARAM_INVALID,
-               "In op [%s], when non-quant, the format of [%s] is not supported, got [%s].", opName, "groupList",
-               op::ToString(params.groupList->GetStorageFormat()).GetString());
+               "In op [%s], when non-quant, the format of [%s] is not supported, got [%s], expected [FORMAT_ND].",
+               opName, "groupList", op::ToString(params.groupList->GetStorageFormat()).GetString());
     CHECK_COND(
         params.yRef->GetStorageFormat() == Format::FORMAT_ND || params.yRef->GetStorageFormat() == Format::FORMAT_NCL,
-        ACLNN_ERR_PARAM_INVALID, "In op [%s], when non-quant, the format of [%s] is not supported, got [%s].", opName,
-        "yRef", op::ToString(params.yRef->GetStorageFormat()).GetString());
+        ACLNN_ERR_PARAM_INVALID,
+        "In op [%s], when non-quant, the format of [%s] is not supported, got [%s], expected [FORMAT_ND] or "
+        "[FORMAT_NCL].",
+        opName, "yRef", op::ToString(params.yRef->GetStorageFormat()).GetString());
     return ACLNN_SUCCESS;
 }
 
@@ -158,7 +160,7 @@ static aclnnStatus CheckShape(gmm_add_advanced::GroupedMatmulAddParams params, c
     // group_matmul_add support the y shape is 3D actually. other is historical issue.
     constexpr size_t Dim3 = 3;
     if (yRefDimNum != Dim3) {
-        OP_LOGW("Expected shape of y is 3 Dim.");
+        OP_LOGW("Expected shape dim of y is %zu, but got %zu.", Dim3, yRefDimNum);
     }
     // only check total size for avoiding error interception. the y shape Dim is not interceped before.
     auto expectedYSize = aMDim * bNDim * groupListDim;
@@ -247,7 +249,7 @@ static aclnnStatus CheckDtype(gmm_add_advanced::GroupedMatmulAddParams params, c
                    "In op [%s], 16-bit yRef view offset must be a nonnegative multiple of 16 elements.", opName);
     }
     CHECK_COND(params.groupList->GetDataType() == DataType::DT_INT64, ACLNN_ERR_PARAM_INVALID,
-               "In op [%s], when non-quant, the data type of [%s] is not supported, got [%s].", opName, "groupList",
+               "In op [%s], when non-quant, the data type of [%s] must be [INT64], but got [%s].", opName, "groupList",
                op::ToString(params.groupList->GetDataType()).GetString());
     if ((xDtype != DataType::DT_FLOAT16 && xDtype != DataType::DT_BF16) || (xDtype != weightDtype)) {
         OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
@@ -265,7 +267,7 @@ static aclnnStatus CheckDtype(gmm_add_advanced::GroupedMatmulAddParams params, c
 static aclnnStatus CheckAttrs(gmm_add_advanced::GroupedMatmulAddParams params, const char* opName)
 {
     CHECK_COND(params.groupListType == 0 || params.groupListType == 1, ACLNN_ERR_PARAM_INVALID,
-               "In op [%s], when non-quant, [%s] only supported 0/1, but got [%ld].", opName, "groupListType",
+               "In op [%s], when non-quant, [%s] only supports 0/1, but got [%ld].", opName, "groupListType",
                params.groupListType);
     CHECK_COND(params.groupType == 2, ACLNN_ERR_PARAM_INVALID,
                "In op [%s], when non-quant, [%s] must be 2, but got [%ld].", opName, "groupType", params.groupType);

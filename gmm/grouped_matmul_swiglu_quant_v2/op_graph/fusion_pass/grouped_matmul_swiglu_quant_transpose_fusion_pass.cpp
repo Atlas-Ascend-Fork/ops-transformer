@@ -544,7 +544,8 @@ bool UpdateSpecialFp4Desc(GNode& nodeGmmSwiglu, const TransposeChain& chain, int
     }
     auto dims = sourceDesc.GetShape().GetDims();
     if (dims.size() <= INDEX_THREE) {
-        OP_LOGW(PASS_NAME, "Special FP4 path source shape dims are too small.");
+        OP_LOGW(PASS_NAME, "Special FP4 path source shape dim num is %zu, which should be greater than 3.",
+                dims.size());
         return false;
     }
 

@@ -43,7 +43,7 @@ static bool BuildViewShapeAndStrides(const gert::Tensor* geTensor, std::vector<i
     // Compute the strides of contiguous tensor
     OP_CHECK_IF(viewShape.size() < DIM_TWO,
                 OP_LOGE("QuantGroupedMatmulInplaceAdd aclnnfallback",
-                        "The dim num of viewshape should be greater than or equal to 2, but the actual is %zu.",
+                        "The dim num of view shape should be greater than or equal to 2, but the actual is %zu.",
                         viewShape.size()),
                 return false);
     // -2：从倒数第二维开始倒序计算stride，最后一维stride已为1
@@ -59,7 +59,9 @@ static bool ApplyTranspose(size_t index, bool enableTranspose, ge::DataType data
     if (index == INDEX_INPUT_SCALE1 && dataType_ge == ge::DataType::DT_FLOAT8_E8M0 && enableTranspose) {
         OP_CHECK_IF(viewShape.size() < 3,
                     OP_LOGE("aclnnfallback",
-                            "Mx type: wrong perTokenScale size, dim num should be greater than or equal to 3."),
+                            "Mx type: wrong perTokenScale size, dim num should be greater than or equal to 3, but the "
+                            "actual is %zu.",
+                            viewShape.size()),
                     return false);
         auto swap = viewShape[0];
         viewShape[0] = viewShape[1];

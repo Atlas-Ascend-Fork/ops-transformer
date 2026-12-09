@@ -105,9 +105,11 @@ static bool SetShapeAndStrideForMXFPTypeMForGMM(std::vector<int64_t>& viewShape,
 
 static bool SetShapeAndStrideForHif4TypeKForGMM(std::vector<int64_t>& viewShape, std::vector<int64_t>& strides)
 {
-    OP_CHECK_IF(viewShape.size() < MXFP_TPYEK_PER_TOKEN_SCALE_DIM_NUM,
-                OP_LOGE("GroupedMatmul aclnnfallback", "HiF4 split-K scale requires at least 3 dimensions."),
-                return false);
+    OP_CHECK_IF(
+        viewShape.size() < MXFP_TPYEK_PER_TOKEN_SCALE_DIM_NUM,
+        OP_LOGE("GroupedMatmul aclnnfallback",
+                "HiF4 split-K scale requires at least 3 dimensions, but the actual dim num is %zu.", viewShape.size()),
+        return false);
     std::swap(viewShape[0], viewShape[1]);
     strides[0] = 1;
     strides[1] = viewShape[0];
@@ -117,9 +119,11 @@ static bool SetShapeAndStrideForHif4TypeKForGMM(std::vector<int64_t>& viewShape,
 
 static bool SetShapeAndStrideForHif4TypeMForGMM(std::vector<int64_t>& viewShape, std::vector<int64_t>& strides)
 {
-    OP_CHECK_IF(viewShape.size() < MXFP_TPYEM_SCALE_DIM_NUM,
-                OP_LOGE("GroupedMatmul aclnnfallback", "HiF4 split-M scale requires at least 4 dimensions."),
-                return false);
+    OP_CHECK_IF(
+        viewShape.size() < MXFP_TPYEM_SCALE_DIM_NUM,
+        OP_LOGE("GroupedMatmul aclnnfallback",
+                "HiF4 split-M scale requires at least 4 dimensions, but the actual dim num is %zu.", viewShape.size()),
+        return false);
     std::swap(viewShape[TYPEM_SCALE_K_DIM_INDEX], viewShape[TYPEM_SCALE_N_DIM_INDEX]);
     strides[TYPEM_SCALE_K_DIM_INDEX] = 1;
     strides[TYPEM_SCALE_N_DIM_INDEX] = viewShape[TYPEM_SCALE_K_DIM_INDEX];

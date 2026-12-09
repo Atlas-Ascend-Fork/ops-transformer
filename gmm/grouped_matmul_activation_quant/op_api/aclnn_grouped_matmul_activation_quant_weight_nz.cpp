@@ -421,14 +421,16 @@ aclnnStatus CheckMxQuantShape(const aclTensor* x, const aclTensor* groupList, co
     const auto& weightShape = weight->GetStorageShape();
     const auto& weightViewShape = weight->GetViewShape();
     const auto& weightScaleShape = weightScale->GetViewShape();
-    GMMAQ_CHECK_WITH_LOG(
-        weightShape.GetDim(gmaq::DIM_0) == e, ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(OP_NAME, "weight dim 0", std::to_string(weightShape.GetDim(gmaq::DIM_0)),
-                                              "weight dim 0 must be equal to groupList dim 0"));
+    GMMAQ_CHECK_WITH_LOG(weightShape.GetDim(gmaq::DIM_0) == e, ACLNN_ERR_PARAM_INVALID,
+                         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                             OP_NAME, "weight dim 0", std::to_string(weightShape.GetDim(gmaq::DIM_0)),
+                             FormatString("weight dim 0 must be equal to groupList dim 0, expect %ld", e)));
     GMMAQ_CHECK_WITH_LOG(weightScaleShape.GetDim(gmaq::DIM_0) == e, ACLNN_ERR_PARAM_INVALID,
                          OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(OP_NAME, "weightScale dim 0",
                                                                std::to_string(weightScaleShape.GetDim(gmaq::DIM_0)),
-                                                               "weightScale dim 0 must be equal to groupList dim 0"));
+                                                               FormatString("weightScale dim 0 must be equal to "
+                                                                            "groupList dim 0, expect %ld",
+                                                                            e)));
 
     op::Shape xScaleExpectShape = {m, Ops::Base::CeilDiv(k, gmaq::MX_GROUP_SIZE), gmaq::MX_SCALE_PAIR};
     op::Shape yExpectShape = {m, n};

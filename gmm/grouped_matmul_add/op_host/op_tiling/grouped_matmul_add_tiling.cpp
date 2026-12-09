@@ -20,6 +20,7 @@
 #include "tiling/tiling_api.h"
 #include "tiling/platform/platform_ascendc.h"
 #include "register/op_def_registry.h"
+#include "graph/utils/type_utils.h"
 #include "log/log.h"
 #include <vector>
 
@@ -185,8 +186,12 @@ static ge::graphStatus CalMmTiling(gert::TilingContext* context, GroupedMatmulAd
     auto yType = context->GetInputDesc(INDEX_IN_YREF)->GetDataType();
     if ((xType != ge::DataType::DT_FLOAT16 && xType != ge::DataType::DT_BF16) ||
         (yType != ge::DataType::DT_FLOAT && yType != xType)) {
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "x, y",
-                                                 "GroupedMatmulAdd: unsupported input/output type combination");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            context->GetNodeName(), "x, y",
+            "GroupedMatmulAdd: unsupported input/output type combination: x dtype is " +
+                ge::TypeUtils::DataTypeToSerialString(xType) + ", y dtype is " +
+                ge::TypeUtils::DataTypeToSerialString(yType) +
+                ", expected x dtype DT_FLOAT16/DT_BF16 and y dtype DT_FLOAT or same as x");
         return ge::GRAPH_FAILED;
     }
     const bool transposeX = GetTransposeX(context);
@@ -267,20 +272,22 @@ static ge::graphStatus TilingCheck4GroupedMatmulAdd(const gert::TilingContext* c
     size_t yRefDimNum = yRefShape->GetOriginShape().GetDimNum();
     // 检查输入dim是否符合预期
     OP_CHECK_IF(DIMNUM_2D != xDimNum,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "x",
-                                                         "xShape error xShape.GetDimNum():" + std::to_string(xDimNum)),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context->GetNodeName(), "x",
+                    "xShape error: xShape.GetDimNum() is " + std::to_string(xDimNum) + ", expected 2"),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(DIMNUM_2D != wDimNum,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "weight",
-                                                         "wShape error wShape.GetDimNum():" + std::to_string(wDimNum)),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context->GetNodeName(), "weight",
+                    "wShape error: wShape.GetDimNum() is " + std::to_string(wDimNum) + ", expected 2"),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(DIMNUM_1D != groupListDimNum,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                    context->GetNodeName(), "group_list",
-                    "groupListShape error groupListShape.GetDimNum():" + std::to_string(groupListDimNum)),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "group_list",
+                                                         "groupListShape error: groupListShape.GetDimNum() is " +
+                                                             std::to_string(groupListDimNum) + ", expected 1"),
                 return ge::GRAPH_FAILED);
     if (DIMNUM_3D != yRefDimNum) {
-        OP_LOGW(context->GetNodeName(), "yRefShape error yRefShape.GetDimNum():%lu", yRefDimNum);
+        OP_LOGW(context->GetNodeName(), "yRefShape error: yRefShape.GetDimNum() is %lu, expected 3", yRefDimNum);
     }
 
     // 检查shape是否可以对应
@@ -305,28 +312,37 @@ static ge::graphStatus TilingCheck4GroupedMatmulAdd(const gert::TilingContext* c
         constexpr int64_t INT32_LIMIT = std::numeric_limits<int32_t>::max();
         OP_CHECK_IF(m < 0 || m > INT32_LIMIT || xk < 0 || xk > INT32_LIMIT || n < 0 || n > INT32_LIMIT || groups < 0 ||
                         groups > INT32_LIMIT || xOrgShape.GetDim(DIM1) >= DIM_LIMIT || n >= DIM_LIMIT,
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "x, weight, group_list",
-                                                             "Expanded path dimensions exceed supported limits"),
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        context->GetNodeName(), "x, weight, group_list",
+                        "Expanded path dimensions exceed supported limits: m = " + std::to_string(m) +
+                            ", xk = " + std::to_string(xk) + ", n = " + std::to_string(n) +
+                            ", groups = " + std::to_string(groups) + ", limits: int32 max " +
+                            std::to_string(INT32_LIMIT) + ", dim limit " + std::to_string(DIM_LIMIT)),
                     return ge::GRAPH_FAILED);
         const auto maxSize = std::numeric_limits<int64_t>::max();
-        OP_CHECK_IF(
-            m != 0 && n > maxSize / m,
-            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "y", "Output element count exceeds int64"),
-            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(m != 0 && n > maxSize / m,
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        context->GetNodeName(), "y",
+                        "Output element count exceeds int64: m = " + std::to_string(m) + ", n = " + std::to_string(n)),
+                    return ge::GRAPH_FAILED);
         const int64_t matrixSize = m * n;
-        OP_CHECK_IF(
-            matrixSize != 0 && groups > maxSize / matrixSize,
-            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "y", "Output element count exceeds int64"),
-            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(matrixSize != 0 && groups > maxSize / matrixSize,
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        context->GetNodeName(), "y",
+                        "Output element count exceeds int64: matrixSize(M * N) = " + std::to_string(matrixSize) +
+                            ", groups = " + std::to_string(groups)),
+                    return ge::GRAPH_FAILED);
         int64_t actualSize = 1;
         const auto yShape = yRefShape->GetOriginShape();
         for (size_t i = 0; i < yRefDimNum; ++i) {
             const auto dim = yShape.GetDim(i);
-            OP_CHECK_IF(
-                dim < 0 || (actualSize != 0 && dim > maxSize / actualSize),
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                    context->GetNodeName(), "y", "Output dimensions are negative or element count exceeds int64"),
-                return ge::GRAPH_FAILED);
+            OP_CHECK_IF(dim < 0 || (actualSize != 0 && dim > maxSize / actualSize),
+                        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                            context->GetNodeName(), "y",
+                            "Output dimensions are negative or element count exceeds int64: dim[" + std::to_string(i) +
+                                "] = " + std::to_string(dim) + ", accumulated size = " + std::to_string(actualSize) +
+                                ", max int64 = " + std::to_string(maxSize)),
+                        return ge::GRAPH_FAILED);
             actualSize *= dim;
         }
         // In ACLNN a contiguous y view can have a larger backing origin shape
@@ -335,7 +351,9 @@ static ge::graphStatus TilingCheck4GroupedMatmulAdd(const gert::TilingContext* c
         // small; ACLNN separately checks the exact logical view size.
         OP_CHECK_IF(actualSize < matrixSize * groups,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                        context->GetNodeName(), "y", "Output storage has fewer elements than M * N * group count"),
+                        context->GetNodeName(), "y",
+                        "Output storage has fewer elements than M * N * group count: actual size = " +
+                            std::to_string(actualSize) + ", required = " + std::to_string(matrixSize * groups)),
                     return ge::GRAPH_FAILED);
     }
     constexpr int64_t ELEMENTS_PER_32B_16BIT = 16;
@@ -402,8 +420,10 @@ static ge::graphStatus Tiling4GroupedMatmulAdd(gert::TilingContext* context)
         const uint64_t baseM = tiling.mmTilingData.get_baseM();
         const uint64_t baseN = tiling.mmTilingData.get_baseN();
         OP_CHECK_IF(baseM == 0 || baseN == 0 || aicNum <= 0,
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "tiling",
-                                                             "Invalid block size or core count"),
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        context->GetNodeName(), "tiling",
+                        "Invalid block size or core count: baseM = " + std::to_string(baseM) +
+                            ", baseN = " + std::to_string(baseN) + ", aicNum = " + std::to_string(aicNum)),
                     return ge::GRAPH_FAILED);
         const uint64_t dimM = (static_cast<uint64_t>(m) + baseM - 1) / baseM;
         const uint64_t dimN = (static_cast<uint64_t>(n) + baseN - 1) / baseN;

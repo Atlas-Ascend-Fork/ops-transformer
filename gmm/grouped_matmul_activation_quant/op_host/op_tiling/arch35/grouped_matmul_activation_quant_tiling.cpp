@@ -469,9 +469,12 @@ ge::graphStatus GroupedMatmulActivationQuantTiling950::DoLibApiTiling()
     const uint64_t maxBaseMByUb =
         (MX_EPILOGUE_AIV_COUNT * MX_EPILOGUE_MAX_ELEMENTS_PER_AIV / basicTiling_.baseN / GmmConstant::CUBE_BLOCK) *
         GmmConstant::CUBE_BLOCK;
-    OP_CHECK_IF(maxBaseMByUb == 0,
-                OP_LOGE(context_->GetNodeName(), "baseN=%lu exceeds the MX epilogue UB capacity.", basicTiling_.baseN),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        maxBaseMByUb == 0,
+        OP_LOGE(context_->GetNodeName(),
+                "baseN=%lu exceeds the MX epilogue UB capacity, baseN should be no more than %lu.", basicTiling_.baseN,
+                MX_EPILOGUE_AIV_COUNT * MX_EPILOGUE_MAX_ELEMENTS_PER_AIV / GmmConstant::CUBE_BLOCK),
+        return ge::GRAPH_FAILED);
     basicTiling_.baseM = std::min(alignedBaseM, maxBaseMByUb);
     AdjustBasicBlockForEpilogueDoubleBuffer();
     OP_CHECK_IF(GroupedQmmBasicApiTiling::CalL1Tiling() != ge::GRAPH_SUCCESS,
