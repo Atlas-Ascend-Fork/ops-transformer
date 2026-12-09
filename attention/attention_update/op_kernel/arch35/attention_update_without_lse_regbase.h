@@ -188,8 +188,7 @@ __aicore__ inline void AttentionUpdateWithoutLse<goType, RowStrided>::ComputeLse
         AscendC::Reg::RegTensor<float> vregExpRes;
         AscendC::Reg::RegTensor<float> vregSum; // 累加 reduce sum
         AscendC::Reg::RegTensor<float> vregLogRes;
-        AscendC::Reg::RegTensor<float> vregLseM; // 可选输出 lse_max
-        AscendC::Reg::RegTensor<float> vregSubLseMRes;
+        AscendC::Reg::RegTensor<float> vregWeightExponent;
         AscendC::Reg::RegTensor<float> vregLseExpFinal;
         AscendC::Reg::RegTensor<float> vregNegInf;      // 待替换的-INF
         AscendC::Reg::RegTensor<float> vregOriginalMax; // 搬入的初始Max
@@ -224,14 +223,15 @@ __aicore__ inline void AttentionUpdateWithoutLse<goType, RowStrided>::ComputeLse
                 AscendC::Reg::Add<float, AscendC::Reg::MaskMergeMode::ZEROING>(vregSum, vregExpRes, vregSum, preg1);
             }
             AscendC::Reg::Log<float, AscendC::Reg::MaskMergeMode::ZEROING>(vregLogRes, vregSum, preg1);
-            AscendC::Reg::Add<float, AscendC::Reg::MaskMergeMode::ZEROING>(vregLseM, vregLogRes, vregMax, preg1);
             for (uint16_t j = 0; j < spSize; j++) {
                 AscendC::Reg::LoadAlign<float>(vregOriginalLse, lseUbAddr + i * VL + j * blockStride);
                 Reg::Compares<float, CMPMODE::EQ>(pregCompare, vregOriginalLse, POS_INF, pregAll);
                 Reg::Select<float>(vregLse, vregNegInf, vregOriginalLse, pregCompare);
-                AscendC::Reg::Sub<float, AscendC::Reg::MaskMergeMode::ZEROING>(vregSubLseMRes, vregLse, vregLseM,
+                AscendC::Reg::Sub<float, AscendC::Reg::MaskMergeMode::ZEROING>(vregWeightExponent, vregLse, vregMax,
                                                                                preg1);
-                AscendC::Reg::Exp<float, &mode>(vregLseExpFinal, vregSubLseMRes, preg1);
+                AscendC::Reg::Sub<float, AscendC::Reg::MaskMergeMode::ZEROING>(vregWeightExponent, vregWeightExponent,
+                                                                               vregLogRes, preg1);
+                AscendC::Reg::Exp<float, &mode>(vregLseExpFinal, vregWeightExponent, preg1);
                 AscendC::Reg::StoreAlign<float>(expUbAddr + i * VL + j * blockStride, vregLseExpFinal, preg1);
             }
         }
