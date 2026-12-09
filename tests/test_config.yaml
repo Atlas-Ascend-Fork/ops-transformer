@@ -430,6 +430,7 @@ attention:
       - attention/sparse_lightning_indexer_kl_loss_grad/op_graph
       - attention/sparse_lightning_indexer_kl_loss_grad/op_kernel
       - attention/sparse_lightning_indexer_kl_loss_grad/tests
+      - attention/sparse_lightning_indexer_kl_loss_grad/op_host/arch92
     options:
       - sparse_lightning_indexer_kl_loss_grad
 
