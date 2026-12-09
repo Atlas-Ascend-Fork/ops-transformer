@@ -184,7 +184,7 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>routedScalingFactor（double）</td>
       <td>输入</td>
       <td>表示前向算子使用的routed_scaling_factor系数，对应公式中的routedScalingFactor。</td>
-      <td><ul><li>建议值为1.0。可为任意有限浮点值（含0与负值，梯度随之恒零/反号，属退化用法）。</li><li>须与前向计算实际使用的routed_scaling_factor保持一致，否则梯度语义不匹配。</li><li>需保证rsf×gradY的缩放结果不超过输出数据类型上限（FP16为65504），否则输出Inf/NaN。</li></ul></td>
+      <td><ul><li>建议值为1.0。可为任意有限浮点值（含0与负值，梯度随之恒零/反号，属退化用法）。</li><li>须与前向计算实际使用的routed_scaling_factor保持一致，否则梯度语义不匹配。</li><li>需保证rsf×gradY的缩放结果不超过输出数据类型上限（FP16为65504），否则输出Inf/NaN。</li><li>接口入参类型为double，算子内部按FLOAT32精度计算。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -194,7 +194,7 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>eps（double）</td>
       <td>输入</td>
       <td>表示前向计算使用的防止除零常数，对应公式中的eps。</td>
-      <td><ul><li>建议值为1e-20。仅在归一化路径作为分母保护项参与D=Σw'+eps的计算（normType=1恒归一化，或normType=0/3且renorm≠0）；normType=0/3且renorm=0时该参数不参与计算。</li><li>建议取远小于D典型量级（sigmoid下D∈(0,K)，softmax下D∈(0,1]）的正数；eps≤0且Σw'为0时存在除零风险（结果为非有限值）。</li></ul></td>
+      <td><ul><li>建议值为1e-20。仅在归一化路径作为分母保护项参与D=Σw'+eps的计算（normType=1恒归一化，或normType=0/3且renorm≠0）；normType=0/3且renorm=0时该参数不参与计算。</li><li>建议取远小于D典型量级（sigmoid下D∈(0,K)，softmax下D∈(0,1]）的正数；eps≤0且Σw'为0时存在除零风险（结果为非有限值）。</li><li>接口入参类型为double，算子内部按FLOAT32精度计算。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
