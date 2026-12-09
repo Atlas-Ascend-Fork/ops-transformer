@@ -95,6 +95,7 @@ struct QfaInt8Policy {
         float qfaVScaleCache_ = 0.0F;
         bool qfaPScaleLoaded_ = false;
         bool qfaQdCached_ = false;
+        event_t qfaQdWar_;
         event_t qfaScoreFree_[2];
         event_t qfaScoreReady_[2];
         event_t qfaPReady_[2];
@@ -1466,6 +1467,8 @@ public:
             auto qd = QfaState().qfaPreloadBuf.template Get<float>()[QFA_BT_CACHE_ELEMS];
             QfaState().qfaQdCached_ = gs * QfaState().qfaTaskQdStride_ <= QFA_QD_CACHE_ELEMS;
             if (QfaState().qfaQdCached_) {
+                SetFlag<HardEvent::S_MTE2>(QfaState().qfaQdWar_);
+                WaitFlag<HardEvent::S_MTE2>(QfaState().qfaQdWar_);
                 if constexpr (OPTIMIZED_VECTOR_SERVICE) {
                     const uint64_t headStride = QfaState().qfaQDescaleStrideToken;
                     if (gs <= 65535U && headStride >= tokens && headStride - tokens <= 0x3FFFFFFFULL) {
@@ -2129,6 +2132,7 @@ public:
             st.qfaPFree_[j] = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::MTE3_V>());
         }
         st.qfaJointKReady_ = st.hpKReady[0]; // FD reuses the drained scale event.
+        st.qfaQdWar_ = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::S_MTE2>());
         st.qfaJointOutDone_ = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::MTE3_V>());
     }
 
@@ -2149,6 +2153,7 @@ public:
             GetTPipePtr()->ReleaseEventID<HardEvent::V_MTE3>(st.qfaPReady_[j]);
             GetTPipePtr()->ReleaseEventID<HardEvent::MTE3_V>(st.qfaPFree_[j]);
         }
+        GetTPipePtr()->ReleaseEventID<HardEvent::S_MTE2>(st.qfaQdWar_);
         GetTPipePtr()->ReleaseEventID<HardEvent::MTE3_V>(st.qfaJointOutDone_);
     }
 
