@@ -9,13 +9,13 @@
  */
 
 #include <gtest/gtest.h>
-#include <cstring>
 #include <string>
 #include <vector>
 
 #include "../../../op_host/op_tiling/text_gated_residual_grad_tiling.h"
 #include "../../../op_kernel/arch35/text_gated_residual_grad_pipeline_arch35.h"
 #include "../../../op_kernel/arch35/text_gated_residual_grad_tiling_data_arch35.h"
+#include "securec.h"
 #include "tiling_case_executor.h"
 
 namespace {
@@ -82,7 +82,10 @@ testing::AssertionResult GetTiling(int64_t tokens, bool a5, ge::DataType dtype,
         return testing::AssertionFailure() << "Unexpected tiling data size " << info.tilingDataSize
                                            << " or workspace count " << info.workspaceSizes.size();
     }
-    std::memcpy(&data, info.tilingData.get(), sizeof(data));
+    if (memcpy_s(&data, sizeof(data), info.tilingData.get(), info.tilingDataSize) != EOK) {
+        return testing::AssertionFailure()
+               << "Failed to copy tiling data for " << soc << " with " << tokens << " tokens";
+    }
     EXPECT_EQ(info.blockNum, cubeCores);
     EXPECT_EQ(data.aicNum, cubeCores);
     EXPECT_EQ(data.aivNum, vectorCores);
