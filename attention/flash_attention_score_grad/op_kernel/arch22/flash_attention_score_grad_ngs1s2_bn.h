@@ -883,6 +883,8 @@ __aicore__ inline void FlashAttentionScoreGradUngs1s2Bbn<
     dTemplateType>::HandleSoftMaxGradSplitD(const int64_t& batchSqLoopOffset, LocalTensor<T2>& softmaxGradOutUb)
 {
     int64_t softmaxGradInputNum = 0;
+    // Wait for Cast to finish reading vecClc2 before clearing it for the next tile.
+    AscendC::PipeBarrier<PIPE_V>();
     // 清空softmaxGradOutUb
     Duplicate<T2>(softmaxGradOutUb, 0, softmaxGradOutUb.GetSize());
     AscendC::PipeBarrier<PIPE_V>();

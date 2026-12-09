@@ -169,6 +169,13 @@ public:
         const uint32_t realM, const uint32_t realN, const uint32_t pingpong_left, const uint32_t pingpong_right,
         const bool reuse_left, const bool reuse_right)
     {
+        if constexpr (CUBE_TYPE == QK) {
+            if (!reuse_left) {
+                // Wait for DK query reads on MTE1 before MTE2 reloads the L1 buffer.
+                SET_FLAG(MTE1, MTE2, EVENT_ID0);
+                WAIT_FLAG(MTE1, MTE2, EVENT_ID0);
+            }
+        }
         int32_t mLoop = CeilDiv(realM, SIZE_128);
         int32_t nLoop = CeilDiv(realN, SIZE_128);
         int32_t mTail = (realM % SIZE_128) == 0 ? SIZE_128 : (realM % SIZE_128);
