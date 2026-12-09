@@ -900,9 +900,9 @@ int ExecuteBlitzSparseAttention(TensorResources& resources, aclrtStream stream,
     aclOpExecutor* executor;
     int ret = aclnnBlitzSparseAttentionGetWorkspaceSize(
         resources.queryTensor, resources.keyTensor, resources.valueTensor,
-        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+        nullptr, nullptr, nullptr, resources.actualSeqLengths, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
         numHeads, scaleValue, preTokens, nextTokens, layerOut, numKeyValueHeads,
-        sparseMode, innerPrecise, resources.outTensor, workspaceSize, &executor);
+        sparseMode, innerPrecise, false, nullptr, resources.outTensor, nullptr, workspaceSize, &executor);
 
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
         LOG_PRINT("aclnnBlitzSparseAttentionGetWorkspaceSize failed. ERROR: %d\n", ret);
