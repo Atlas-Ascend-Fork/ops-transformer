@@ -11,6 +11,9 @@
 #include <algorithm>
 #include <cstring>
 #include <iostream>
+#include <map>
+#include "base/registry/op_impl_space_registry_v2.h"
+#include "platform/platform_infos_def.h"
 #include <gtest/gtest.h>
 #include "../../../op_host/op_tiling/arch35/mhc_pre_tiling.h"
 #include "../../../op_host/op_tiling/arch35/mhc_pre_mk_wave_policy.h"
@@ -32,6 +35,30 @@ protected:
         std::cout << "MhcPreTiling TearDown" << std::endl;
     }
 };
+
+template <typename Setter>
+static uint32_t ReadMhcPreField(const TilingInfo& info, Setter setter)
+{
+    constexpr uint32_t sentinel = 0x5A5AA55AU;
+    optiling::MhcPreTilingData schema;
+    std::vector<uint8_t> buffer(schema.GetDataSize(), 0U);
+    setter(schema, sentinel);
+    schema.SaveToBuffer(buffer.data(), buffer.size());
+    for (size_t offset = 0; offset + sizeof(uint32_t) <= buffer.size(); ++offset) {
+        uint32_t value = 0U;
+        std::memcpy(&value, buffer.data() + offset, sizeof(value));
+        if (value == sentinel) {
+            if (info.tilingData == nullptr || offset + sizeof(value) > info.tilingDataSize) {
+                ADD_FAILURE() << "Tiling field exceeds serialized data: " << offset;
+                return 0U;
+            }
+            std::memcpy(&value, info.tilingData.get() + offset, sizeof(value));
+            return value;
+        }
+    }
+    ADD_FAILURE() << "Tiling field missing from schema";
+    return 0U;
+}
 
 template <typename T>
 static string TilingData2Str(void* buf, size_t size)
@@ -246,7 +273,7 @@ TEST_F(MhcPreTiling, Ut_Check_Case04_B2_S4096_n4_d1536_BF16)
          {"hc_eps", Ops::Transformer::AnyValue::CreateFrom<float>(hcEps)}},
         &compileInfo, "Ascend950", 32, 262144, 4096, MakeAscend950SocInfo(32));
 
-    int64_t expectTilingKey = 2;
+    int64_t expectTilingKey = 3;
     string expectTilingDataStr = "";
     std::vector<size_t> expectWorkspaces = {};
 
@@ -528,7 +555,7 @@ TEST_F(MhcPreTiling, Ut_Check_Case10_B32_S256_n4_d512_BF16)
          {"hc_eps", Ops::Transformer::AnyValue::CreateFrom<float>(hcEps)}},
         &compileInfo, "Ascend950", 32, 262144, 4096, MakeAscend950SocInfo(32));
 
-    int64_t expectTilingKey = 2;
+    int64_t expectTilingKey = 3;
     string expectTilingDataStr = "";
     std::vector<size_t> expectWorkspaces = {};
 
@@ -669,7 +696,7 @@ TEST_F(MhcPreTiling, Ut_Check_Case13_B4_S2048_n4_d3072_FP16)
          {"hc_eps", Ops::Transformer::AnyValue::CreateFrom<float>(hcEps)}},
         &compileInfo, "Ascend950", 32, 262144, 4096, MakeAscend950SocInfo(32));
 
-    int64_t expectTilingKey = 2;
+    int64_t expectTilingKey = 3;
     string expectTilingDataStr = "";
     std::vector<size_t> expectWorkspaces = {};
 
@@ -810,7 +837,7 @@ TEST_F(MhcPreTiling, Ut_Check_Case16_B2_S32768_n4_d512_BF16)
          {"hc_eps", Ops::Transformer::AnyValue::CreateFrom<float>(hcEps)}},
         &compileInfo, "Ascend950", 32, 262144, 4096, MakeAscend950SocInfo(32));
 
-    int64_t expectTilingKey = 0;
+    int64_t expectTilingKey = 3;
     string expectTilingDataStr = "";
     std::vector<size_t> expectWorkspaces = {};
 
@@ -951,7 +978,7 @@ TEST_F(MhcPreTiling, Ut_Check_Case19_B1_S1_n4_d128_FP16)
          {"hc_eps", Ops::Transformer::AnyValue::CreateFrom<float>(hcEps)}},
         &compileInfo, "Ascend950", 32, 262144, 4096, MakeAscend950SocInfo(32));
 
-    int64_t expectTilingKey = 2;
+    int64_t expectTilingKey = 3;
     string expectTilingDataStr = "";
     std::vector<size_t> expectWorkspaces = {};
 
@@ -1143,7 +1170,7 @@ TEST_F(MhcPreTiling, Ut_Check_Case23_OutFlag1_SplitBS_BSND_BF16)
          {"hc_eps", Ops::Transformer::AnyValue::CreateFrom<float>(hcEps)}},
         &compileInfo, "Ascend950", 32, 262144, 4096, MakeAscend950SocInfo(32));
 
-    int64_t expectTilingKey = 2;
+    int64_t expectTilingKey = 3;
     string expectTilingDataStr = "";
     std::vector<size_t> expectWorkspaces = {};
 
@@ -1237,7 +1264,7 @@ TEST_F(MhcPreTiling, Ut_Check_Case25_OutFlag1_SplitBS_TND_BF16)
          {"hc_eps", Ops::Transformer::AnyValue::CreateFrom<float>(hcEps)}},
         &compileInfo, "Ascend950", 32, 262144, 4096, MakeAscend950SocInfo(32));
 
-    int64_t expectTilingKey = 2;
+    int64_t expectTilingKey = 3;
     string expectTilingDataStr = "";
     std::vector<size_t> expectWorkspaces = {};
 
@@ -1339,10 +1366,10 @@ TEST_F(MhcPreTiling, Ut_Check_Case27_OutFlag1_LongSeq_BSND_BF16)
                     TilingData2Str<int32_t>);
 }
 /*
- * Low-api fast path: N=4, SPLIT_BS, hasResi, gamma present.
- * totalLength=12288 is outside the validated M-K range and keeps the BS fallback covered.
+ * N=4 with residual and gamma: M=12288 now uses weight reuse.
+ * The M8/K4 grid writes four N24 projection groups and 24 RMS groups.
  */
-TEST_F(MhcPreTiling, Ut_Check_BasicApi_N4_SplitBS_HasResi_Gamma)
+TEST_F(MhcPreTiling, Ut_Check_BasicApi_N4_WeightReuse_HasResi_Gamma)
 {
     uint32_t B = 3;
     uint32_t S = 4096;
@@ -1375,7 +1402,7 @@ TEST_F(MhcPreTiling, Ut_Check_BasicApi_N4_SplitBS_HasResi_Gamma)
          {"hc_eps", Ops::Transformer::AnyValue::CreateFrom<float>(hcEps)}},
         &compileInfo, "Ascend950", 32, 262144, 4096, MakeAscend950SocInfo(32));
 
-    int64_t expectTilingKey = 0;
+    int64_t expectTilingKey = 3;
     string expectTilingDataStr = "";
     std::vector<size_t> expectWorkspaces = {};
 
@@ -1385,7 +1412,9 @@ TEST_F(MhcPreTiling, Ut_Check_BasicApi_N4_SplitBS_HasResi_Gamma)
     TilingInfo tilingInfo;
     ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
     ASSERT_FALSE(tilingInfo.workspaceSizes.empty());
-    EXPECT_EQ(tilingInfo.workspaceSizes[0], 20U * 1024U * 1024U);
+    const size_t projectionBytes = 4U * B * S * phi_dim0 * sizeof(float);
+    const size_t rmsBytes = (phi_dim1 / 256U) * B * S * sizeof(float);
+    EXPECT_EQ(tilingInfo.workspaceSizes[0], 20U * 1024U * 1024U + projectionBytes + rmsBytes);
 }
 
 /*
@@ -1500,7 +1529,7 @@ TEST_F(MhcPreTiling, Ut_Check_Membase_Workspace_MinShape)
          {{{phi_dim0, phi_dim1}, {phi_dim0, phi_dim1}}, ge::DT_FLOAT, ge::FORMAT_ND},
          {{{3}, {3}}, ge::DT_FLOAT, ge::FORMAT_ND},
          {{{bias_dim}, {bias_dim}}, ge::DT_FLOAT, ge::FORMAT_ND},
-         {{{phi_dim1}, {phi_dim1}}, ge::DT_FLOAT, ge::FORMAT_ND}},
+         {{{n, d}, {n, d}}, ge::DT_FLOAT, ge::FORMAT_ND}},
         {{{{B, S, d}, {B, S, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
          {{{B, S, n}, {B, S, n}}, ge::DT_FLOAT, ge::FORMAT_ND},
          {{{B, S, n, n}, {B, S, n, n}}, ge::DT_FLOAT, ge::FORMAT_ND},
@@ -1560,7 +1589,7 @@ TEST_F(MhcPreTiling, Ut_Check_Membase_Workspace_NeedGrad)
          {{{phi_dim0, phi_dim1}, {phi_dim0, phi_dim1}}, ge::DT_FLOAT, ge::FORMAT_ND},
          {{{3}, {3}}, ge::DT_FLOAT, ge::FORMAT_ND},
          {{{bias_dim}, {bias_dim}}, ge::DT_FLOAT, ge::FORMAT_ND},
-         {{{phi_dim1}, {phi_dim1}}, ge::DT_FLOAT, ge::FORMAT_ND}},
+         {{{n, d}, {n, d}}, ge::DT_FLOAT, ge::FORMAT_ND}},
         {{{{B, S, d}, {B, S, d}}, ge::DT_FLOAT16, ge::FORMAT_ND},
          {{{B, S, n}, {B, S, n}}, ge::DT_FLOAT, ge::FORMAT_ND},
          {{{B, S, n, n}, {B, S, n, n}}, ge::DT_FLOAT, ge::FORMAT_ND},
@@ -1585,7 +1614,7 @@ TEST_F(MhcPreTiling, Ut_Check_Membase_Workspace_NeedGrad)
 
 /*
  * M-K performance template probe: totalLength=1024, N=4, D=5120.
- * The compile-time probe selector should route this exact shape to MHC_PRE_SPLIT_M_K.
+ * The Ascend950 selector routes this shape to M128/K256 weight reuse with wave postprocessing.
  */
 TEST_F(MhcPreTiling, Ut_Check_MK_N4_M1024_D5120_HasResi)
 {
@@ -1620,7 +1649,7 @@ TEST_F(MhcPreTiling, Ut_Check_MK_N4_M1024_D5120_HasResi)
          {"hc_eps", Ops::Transformer::AnyValue::CreateFrom<float>(hcEps)}},
         &compileInfo, "Ascend950", 32, 262144, 4096, MakeAscend950SocInfo(32));
 
-    int64_t expectTilingKey = 2;
+    int64_t expectTilingKey = 3;
     string expectTilingDataStr = "";
     std::vector<size_t> expectWorkspaces = {};
 
@@ -1629,67 +1658,42 @@ TEST_F(MhcPreTiling, Ut_Check_MK_N4_M1024_D5120_HasResi)
 
     TilingInfo tilingInfo;
     ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
-    constexpr uint32_t sentinel = 0x5A5AA55AU;
-    auto fieldOffset = [&](auto setter) -> size_t {
-        optiling::MhcPreTilingData schema;
-        std::vector<uint8_t> schemaBuffer(schema.GetDataSize(), 0U);
-        setter(schema, sentinel);
-        schema.SaveToBuffer(schemaBuffer.data(), schemaBuffer.size());
-        for (size_t offset = 0; offset + sizeof(uint32_t) <= schemaBuffer.size(); ++offset) {
-            uint32_t value = 0;
-            std::memcpy(&value, schemaBuffer.data() + offset, sizeof(value));
-            if (value == sentinel) {
-                return offset;
-            }
-        }
-        return schemaBuffer.size();
-    };
-    auto readField = [&](size_t offset) -> uint32_t {
-        EXPECT_LT(offset, tilingInfo.tilingDataSize);
-        uint32_t value = 0;
-        std::memcpy(&value, tilingInfo.tilingData.get() + offset, sizeof(value));
-        return value;
-    };
-
-    uint32_t mDim = readField(fieldOffset([](auto& data, uint32_t value) { data.set_cubeBlockDimM(value); }));
-    uint32_t kDim = readField(fieldOffset([](auto& data, uint32_t value) { data.set_cubeBlockDimK(value); }));
-    uint32_t splitK = readField(fieldOffset([](auto& data, uint32_t value) { data.set_multCoreSplitKSize(value); }));
-    uint32_t mL1Size = readField(fieldOffset([](auto& data, uint32_t value) { data.set_mL1Size(value); }));
-    uint32_t kL1Size = readField(fieldOffset([](auto& data, uint32_t value) { data.set_kL1Size(value); }));
-    uint32_t kUbSize = readField(fieldOffset([](auto& data, uint32_t value) { data.set_kUbSize(value); }));
-    uint32_t mmOffset = readField(fieldOffset([](auto& data, uint32_t value) { data.set_mkWorkspaceMmOffset(value); }));
-    uint32_t finalOffset =
-        readField(fieldOffset([](auto& data, uint32_t value) { data.set_mkWorkspaceFinalOffset(value); }));
-    uint32_t mkUseGmStage = readField(fieldOffset([](auto& data, uint32_t value) { data.set_mkUseGmStage(value); }));
-    uint32_t stage2UsedAivNum =
-        readField(fieldOffset([](auto& data, uint32_t value) { data.set_stage2UsedAivNum(value); }));
-    uint32_t stage2RowsPerCore =
-        readField(fieldOffset([](auto& data, uint32_t value) { data.set_stage2RowsPerCore(value); }));
+    auto readField = [&](auto setter) { return ReadMhcPreField(tilingInfo, setter); };
+    uint32_t mDim = readField([](auto& data, uint32_t value) { data.set_cubeBlockDimM(value); });
+    uint32_t kDim = readField([](auto& data, uint32_t value) { data.set_cubeBlockDimK(value); });
+    uint32_t splitK = readField([](auto& data, uint32_t value) { data.set_multCoreSplitKSize(value); });
+    uint32_t mL1Size = readField([](auto& data, uint32_t value) { data.set_mL1Size(value); });
+    uint32_t kL1Size = readField([](auto& data, uint32_t value) { data.set_kL1Size(value); });
+    uint32_t kUbSize = readField([](auto& data, uint32_t value) { data.set_kUbSize(value); });
+    uint32_t mmOffset = readField([](auto& data, uint32_t value) { data.set_mkWorkspaceMmOffset(value); });
+    uint32_t finalOffset = readField([](auto& data, uint32_t value) { data.set_mkWorkspaceFinalOffset(value); });
+    uint32_t mkUseGmStage = readField([](auto& data, uint32_t value) { data.set_mkUseGmStage(value); });
+    uint32_t stage2UsedAivNum = readField([](auto& data, uint32_t value) { data.set_stage2UsedAivNum(value); });
+    uint32_t stage2RowsPerCore = readField([](auto& data, uint32_t value) { data.set_stage2RowsPerCore(value); });
 
     auto ceilDiv = [](uint32_t value, uint32_t divisor) -> uint32_t { return (value + divisor - 1U) / divisor; };
     auto roundUp = [&ceilDiv](uint32_t value, uint32_t align) -> uint32_t { return ceilDiv(value, align) * align; };
-    constexpr uint32_t expectedMDim = 4U;
-    constexpr uint32_t sequentialPartialK = 1024U;
-    uint32_t expectedKDim = tilingInfo.blockNum / expectedMDim;
-    uint32_t expectedWorkspaceGroupK = ceilDiv(phi_dim1, sequentialPartialK);
-    uint32_t expectedSplitK = ceilDiv(expectedWorkspaceGroupK, expectedKDim) * sequentialPartialK;
-    uint32_t expectedActualKBlocks = ceilDiv(phi_dim1, expectedSplitK);
-    uint32_t expectedStage2UsedAivNum = std::min<uint32_t>(B * S, static_cast<uint32_t>(tilingInfo.blockNum) * 2U);
-    uint32_t expectedStage2RowsPerCore = ceilDiv(B * S, expectedStage2UsedAivNum);
-
+    constexpr uint32_t expectedMDim = 2U;
+    constexpr uint32_t expectedKDim = 16U;
+    constexpr uint32_t partialK = 256U;
+    constexpr uint32_t expectedSplitK = 1280U;
+    const uint32_t expectedGroups = expectedKDim * ceilDiv(expectedSplitK, partialK);
+    const uint32_t projectionBytes = expectedGroups * B * S * 32U * sizeof(float);
+    EXPECT_EQ(tilingInfo.blockNum, expectedMDim * expectedKDim);
     EXPECT_EQ(mDim, expectedMDim);
-    EXPECT_EQ(kDim, expectedActualKBlocks);
+    EXPECT_EQ(kDim, expectedKDim);
     EXPECT_EQ(splitK, expectedSplitK);
-    EXPECT_EQ(mL1Size, 256U);
-    EXPECT_EQ(kL1Size, 128U);
-    EXPECT_EQ(kUbSize, kL1Size);
+    EXPECT_EQ(mL1Size, 128U);
+    EXPECT_EQ(kL1Size, 256U);
+    EXPECT_EQ(kUbSize, 256U);
     EXPECT_EQ(mmOffset, 0U);
-    EXPECT_EQ(finalOffset, roundUp(expectedWorkspaceGroupK * B * S * phi_dim0 * sizeof(float), 512U));
-    EXPECT_EQ(mkUseGmStage, 0U);
-    EXPECT_EQ(stage2UsedAivNum, expectedStage2UsedAivNum);
-    EXPECT_EQ(stage2RowsPerCore, expectedStage2RowsPerCore);
-    ASSERT_FALSE(tilingInfo.workspaceSizes.empty());
-    EXPECT_GT(tilingInfo.workspaceSizes[0], static_cast<int64_t>(finalOffset));
+    EXPECT_EQ(finalOffset, roundUp(projectionBytes, 512U));
+    EXPECT_EQ(mkUseGmStage, 4U);
+    EXPECT_EQ(stage2UsedAivNum, 64U);
+    EXPECT_EQ(stage2RowsPerCore, 16U);
+    ASSERT_EQ(tilingInfo.workspaceSizes.size(), 1U);
+    const size_t rmsBytes = (phi_dim1 / 256U) * B * S * sizeof(float);
+    EXPECT_EQ(tilingInfo.workspaceSizes[0], 20U * 1024U * 1024U + projectionBytes + rmsBytes);
 }
 
 TEST_F(MhcPreTiling, Ut_Check_InvalidAlphaRank)
@@ -1808,11 +1812,96 @@ TEST_F(MhcPreTiling, Ut_Check_InvalidHMixShape)
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
 }
 
+static bool ExecuteMhcPreRoutingTiling(const gert::TilingContextPara& param, int32_t level, int64_t outFlag,
+                                       int64_t implMode, TilingInfo& info)
+{
+    if (level == 0) {
+        return ExecuteTiling(param, info);
+    }
+
+    std::vector<std::unique_ptr<gert::Tensor>> tensorStorage;
+    auto makeTensors = [&](const std::vector<gert::TilingContextPara::TensorDescription>& descs) {
+        std::vector<gert::Tensor*> tensors;
+        for (const auto& desc : descs) {
+            auto tensor = std::make_unique<gert::Tensor>(
+                desc.shape_, gert::StorageFormat(desc.format_, desc.format_, gert::ExpandDimsType()),
+                gert::TensorPlacement::kOnHost, desc.dtype_, nullptr);
+            tensors.push_back(tensor.get());
+            tensorStorage.push_back(std::move(tensor));
+        }
+        return tensors;
+    };
+    const auto inputs = makeTensors(param.inputTensorDesc_);
+    const auto outputs = makeTensors(param.outputTensorDesc_);
+
+    fe::PlatFormInfos platform;
+    platform.Init();
+    const std::string cubeCores = std::to_string(param.coreNum_);
+    std::map<std::string, std::string> socInfo = {{"core_type_list", "CubeCore,VectorCore"},
+                                                  {"ai_core_cnt", cubeCores},
+                                                  {"cube_core_cnt", cubeCores},
+                                                  {"vector_core_cnt", std::to_string(param.coreNum_ * 2U)}};
+    std::map<std::string, std::string> coreSpec = {{"ub_size", std::to_string(param.ubSize_)}};
+    std::map<std::string, std::string> version = {{"NpuArch", "3510"}, {"Short_SoC_version", param.socVersion_}};
+    platform.SetPlatformRes("SoCInfo", socInfo);
+    platform.SetPlatformRes("AICoreSpec", coreSpec);
+    platform.SetCoreNumByCoreType("AICore");
+    platform.SetPlatformRes("version", version);
+
+    auto tilingData = gert::TilingData::CreateCap(param.tilingDataSize_);
+    auto workspaces = gert::ContinuousVector::Create<size_t>(1U);
+    gert::TilingContextFaker faker;
+    faker.SetOpType(param.opName_)
+        .NodeIoNum(inputs.size(), outputs.size())
+        .InputTensors(inputs)
+        .OutputTensors(outputs)
+        .Attr("out_flag", outFlag)
+        .Attr("norm_eps", 1e-6f)
+        .Attr("hc_eps", 1e-6f)
+        .Attr("op_impl_mode", implMode)
+        .CompileInfo(param.compileInfo_)
+        .PlatformInfo(&platform)
+        .TilingData(tilingData.get())
+        .Workspace(reinterpret_cast<gert::ContinuousVector*>(workspaces.get()));
+    faker.DeterministicLevel(level);
+    auto holder = faker.Build();
+    auto* context = holder.GetContext();
+    if (context == nullptr) {
+        return false;
+    }
+    const int32_t actualLevel = context->GetDeterministicLevel();
+    if (actualLevel != level) {
+        ADD_FAILURE() << "TilingContext deterministic level: expected " << level << ", got " << actualLevel;
+        return false;
+    }
+
+    const auto registry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    const auto* opImpl = registry == nullptr ? nullptr : registry->GetOpImpl(param.opName_.c_str());
+    if (opImpl == nullptr || opImpl->tiling == nullptr || opImpl->tiling(context) != ge::GRAPH_SUCCESS) {
+        return false;
+    }
+
+    info.tilingKey = context->GetTilingKey();
+    info.blockNum = context->GetBlockDim();
+    const size_t workspaceCount = context->GetWorkspaceNum();
+    if (workspaceCount > 0U) {
+        const auto* workspaceSizes = context->GetWorkspaceSizes(workspaceCount);
+        info.workspaceSizes.assign(workspaceSizes, workspaceSizes + workspaceCount);
+    }
+    const auto* rawTilingData = context->GetRawTilingData();
+    info.tilingDataSize = rawTilingData->GetDataSize();
+    info.tilingData = std::make_unique<uint8_t[]>(info.tilingDataSize);
+    std::copy_n(static_cast<const uint8_t*>(rawTilingData->GetData()), info.tilingDataSize, info.tilingData.get());
+    return true;
+}
+
 static void CheckMkGeneralizedTiling(uint32_t totalLength, uint32_t n, uint32_t d, int64_t expectedTilingKey,
                                      int32_t deterministicLevel = 0, bool hasResi = true, int64_t implMode = 0,
                                      uint32_t expectedSequentialPartialK = 0U, uint32_t expectedMDim = 0U,
                                      uint32_t expectedKDim = 0U)
 {
+    SCOPED_TRACE(::testing::Message() << "M=" << totalLength << ", N=" << n << ", D=" << d << ", mode=" << implMode
+                                      << ", residual=" << hasResi << ", deterministic=" << deterministicLevel);
     uint32_t phiDim0 = hasResi ? n * n + 2U * n : 2U * n;
     uint32_t alphaDim0 = hasResi ? 3U : 2U;
     uint32_t phiDim1 = n * d;
@@ -1836,47 +1925,23 @@ static void CheckMkGeneralizedTiling(uint32_t totalLength, uint32_t n, uint32_t 
          {"hc_eps", Ops::Transformer::AnyValue::CreateFrom<float>(0.000001f)},
          {"op_impl_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(implMode)}},
         &compileInfo, "Ascend950", 32, 262144, 4096, MakeAscend950SocInfo(32));
-    tilingContextPara.deterministicInfo_ = deterministicLevel;
-
-    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectedTilingKey, "", {}, 0, TilingData2Str<int32_t>);
-    if (expectedTilingKey != 2 && expectedTilingKey != 6) {
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteMhcPreRoutingTiling(tilingContextPara, deterministicLevel, 0, implMode, tilingInfo));
+    ASSERT_EQ(tilingInfo.tilingKey, expectedTilingKey);
+    if (expectedTilingKey == 0 || expectedTilingKey == 4) {
         return;
     }
-
-    TilingInfo tilingInfo;
-    ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
-    constexpr uint32_t sentinel = 0x5A5AA55AU;
-    auto fieldOffset = [&](auto setter) -> size_t {
-        optiling::MhcPreTilingData schema;
-        std::vector<uint8_t> schemaBuffer(schema.GetDataSize(), 0U);
-        setter(schema, sentinel);
-        schema.SaveToBuffer(schemaBuffer.data(), schemaBuffer.size());
-        for (size_t offset = 0; offset + sizeof(uint32_t) <= schemaBuffer.size(); ++offset) {
-            uint32_t value = 0;
-            std::memcpy(&value, schemaBuffer.data() + offset, sizeof(value));
-            if (value == sentinel) {
-                return offset;
-            }
-        }
-        return schemaBuffer.size();
-    };
-    auto readField = [&](size_t offset) -> uint32_t {
-        EXPECT_LT(offset, tilingInfo.tilingDataSize);
-        uint32_t value = 0;
-        std::memcpy(&value, tilingInfo.tilingData.get() + offset, sizeof(value));
-        return value;
-    };
-    uint32_t kL1Size = readField(fieldOffset([](auto& data, uint32_t value) { data.set_kL1Size(value); }));
-    uint32_t mDim = readField(fieldOffset([](auto& data, uint32_t value) { data.set_cubeBlockDimM(value); }));
-    uint32_t kDim = readField(fieldOffset([](auto& data, uint32_t value) { data.set_cubeBlockDimK(value); }));
-    uint32_t splitK = readField(fieldOffset([](auto& data, uint32_t value) { data.set_multCoreSplitKSize(value); }));
-    uint32_t fusionAlign = readField(fieldOffset([](auto& data, uint32_t value) { data.set_fusionAlign(value); }));
-    uint32_t stage2UsedAivNum =
-        readField(fieldOffset([](auto& data, uint32_t value) { data.set_stage2UsedAivNum(value); }));
-    uint32_t stage2RowsPerCore =
-        readField(fieldOffset([](auto& data, uint32_t value) { data.set_stage2RowsPerCore(value); }));
-    uint32_t actualImplMode = readField(fieldOffset([](auto& data, uint32_t value) { data.set_implMode(value); }));
-    uint32_t mkUseGmStage = readField(fieldOffset([](auto& data, uint32_t value) { data.set_mkUseGmStage(value); }));
+    auto readField = [&](auto setter) { return ReadMhcPreField(tilingInfo, setter); };
+    uint32_t mL1Size = readField([](auto& data, uint32_t value) { data.set_mL1Size(value); });
+    uint32_t kL1Size = readField([](auto& data, uint32_t value) { data.set_kL1Size(value); });
+    uint32_t mDim = readField([](auto& data, uint32_t value) { data.set_cubeBlockDimM(value); });
+    uint32_t kDim = readField([](auto& data, uint32_t value) { data.set_cubeBlockDimK(value); });
+    uint32_t splitK = readField([](auto& data, uint32_t value) { data.set_multCoreSplitKSize(value); });
+    uint32_t fusionAlign = readField([](auto& data, uint32_t value) { data.set_fusionAlign(value); });
+    uint32_t stage2UsedAivNum = readField([](auto& data, uint32_t value) { data.set_stage2UsedAivNum(value); });
+    uint32_t stage2RowsPerCore = readField([](auto& data, uint32_t value) { data.set_stage2RowsPerCore(value); });
+    uint32_t actualImplMode = readField([](auto& data, uint32_t value) { data.set_implMode(value); });
+    uint32_t mkUseGmStage = readField([](auto& data, uint32_t value) { data.set_mkUseGmStage(value); });
     EXPECT_EQ(actualImplMode, static_cast<uint32_t>(implMode));
     bool shortK = totalLength <= 256U && phiDim1 < 512U;
     const bool originalL1Stage = (implMode == 0 && totalLength >= 512U) || (n == 8U && totalLength < 1536U);
@@ -1892,7 +1957,31 @@ static void CheckMkGeneralizedTiling(uint32_t totalLength, uint32_t n, uint32_t 
         ASSERT_FALSE(tilingInfo.workspaceSizes.empty());
         EXPECT_EQ(tilingInfo.workspaceSizes[0], 20U * 1024U * 1024U + xOffset + xBytes + totalLength * sizeof(float));
     }
-    EXPECT_EQ(mkUseGmStage, expectedStage);
+    const bool weightReuse = expectedTilingKey == 3 || expectedTilingKey == 7;
+    if (weightReuse) {
+        ASSERT_GT(kDim, 0U);
+        EXPECT_EQ(mL1Size, 128U);
+        EXPECT_EQ(kL1Size, 256U);
+        EXPECT_EQ(splitK * kDim, phiDim1);
+        EXPECT_EQ(mDim * kDim, tilingInfo.blockNum);
+        const bool wave = hasResi && implMode == 0 && d >= 2048U && d <= 8192U && tilingInfo.blockNum == 32U &&
+                          totalLength <= 49152U && totalLength % (mDim * 128U) == 0U && splitK >= 512U &&
+                          splitK % 256U == 0U;
+        EXPECT_EQ(mkUseGmStage, wave ? 4U : 2U);
+        const uint32_t partialK =
+            hasResi && totalLength <= 4096U ?
+                (implMode == 0 ? 256U : 512U) :
+                (implMode == 0 && totalLength <= 8192U ? 512U : (splitK >= 2048U ? 1024U : splitK));
+        const size_t groups = kDim * ((splitK + partialK - 1U) / partialK);
+        const size_t projectionBytes = groups * totalLength * (wave ? 32U : phiDim0) * sizeof(float);
+        const size_t finalOffset = (projectionBytes + 511U) / 512U * 512U;
+        EXPECT_EQ(readField([](auto& data, uint32_t value) { data.set_mkWorkspaceFinalOffset(value); }), finalOffset);
+        ASSERT_EQ(tilingInfo.workspaceSizes.size(), 1U);
+        const size_t rmsBytes = (phiDim1 / 256U) * totalLength * sizeof(float);
+        EXPECT_EQ(tilingInfo.workspaceSizes[0], 20U * 1024U * 1024U + finalOffset + rmsBytes);
+    } else {
+        EXPECT_EQ(mkUseGmStage, expectedStage);
+    }
     EXPECT_EQ(kL1Size % 128U, 0U);
     EXPECT_EQ(fusionAlign % 8U, 0U);
     EXPECT_LE(static_cast<uint64_t>(kL1Size) * fusionAlign, 128U * 256U);
@@ -1917,35 +2006,35 @@ static void CheckMkGeneralizedTiling(uint32_t totalLength, uint32_t n, uint32_t 
 
 TEST_F(MhcPreTiling, Ut_Check_MK_Generalized_N4_SmallM)
 {
-    CheckMkGeneralizedTiling(1U, 4U, 2560U, 2);
-    CheckMkGeneralizedTiling(64U, 4U, 2560U, 2);
-    CheckMkGeneralizedTiling(179U, 4U, 6144U, 2);
-    CheckMkGeneralizedTiling(180U, 4U, 6144U, 2);
+    CheckMkGeneralizedTiling(1U, 4U, 2560U, 3);
+    CheckMkGeneralizedTiling(64U, 4U, 2560U, 3);
+    CheckMkGeneralizedTiling(179U, 4U, 6144U, 3);
+    CheckMkGeneralizedTiling(180U, 4U, 6144U, 3);
 }
 
 TEST_F(MhcPreTiling, Ut_Check_MK_ImplMode_HF32)
 {
-    CheckMkGeneralizedTiling(64U, 4U, 2560U, 2, 0, true, 1);
+    CheckMkGeneralizedTiling(64U, 4U, 2560U, 3, 0, true, 1);
     CheckMkGeneralizedTiling(1024U, 8U, 6144U, 2, 0, true, 1);
     CheckMkGeneralizedTiling(1536U, 8U, 6144U, 2, 0, true, 1);
 }
 
-TEST_F(MhcPreTiling, Ut_Check_MK_FillIdleAicWithoutReducingKDim)
+TEST_F(MhcPreTiling, Ut_Check_MK_WeightReuse_ResiAndNoResiGrid)
 {
-    CheckMkGeneralizedTiling(3072U, 4U, 5120U, 2, 0, true, 1, 1024U, 16U, 2U);
-    CheckMkGeneralizedTiling(2561U, 4U, 6144U, 6, 0, false, 0, 1024U, 15U, 2U);
+    CheckMkGeneralizedTiling(3072U, 4U, 5120U, 3, 0, true, 1, 0U, 2U, 16U);
+    CheckMkGeneralizedTiling(2561U, 4U, 6144U, 7, 0, false, 0, 512U, 2U, 16U);
 }
 
 TEST_F(MhcPreTiling, Ut_Check_MK_Generalized_N4_Boundary)
 {
-    CheckMkGeneralizedTiling(511U, 4U, 6144U, 2);
-    CheckMkGeneralizedTiling(512U, 4U, 6144U, 2);
-    CheckMkGeneralizedTiling(1536U, 4U, 6144U, 2);
-    CheckMkGeneralizedTiling(2048U, 4U, 5120U, 2);
-    CheckMkGeneralizedTiling(8192U, 4U, 5120U, 2);
-    CheckMkGeneralizedTiling(8193U, 4U, 5120U, 0);
-    CheckMkGeneralizedTiling(10240U, 4U, 5120U, 0);
-    CheckMkGeneralizedTiling(10241U, 4U, 5120U, 0);
+    CheckMkGeneralizedTiling(511U, 4U, 6144U, 3);
+    CheckMkGeneralizedTiling(512U, 4U, 6144U, 3);
+    CheckMkGeneralizedTiling(1536U, 4U, 6144U, 3);
+    CheckMkGeneralizedTiling(2048U, 4U, 5120U, 3);
+    CheckMkGeneralizedTiling(8192U, 4U, 5120U, 3);
+    CheckMkGeneralizedTiling(8193U, 4U, 5120U, 3);
+    CheckMkGeneralizedTiling(10240U, 4U, 5120U, 3);
+    CheckMkGeneralizedTiling(10241U, 4U, 5120U, 3);
 }
 
 TEST_F(MhcPreTiling, Ut_Check_MK_Generalized_N6_KTail)
@@ -1982,23 +2071,23 @@ TEST_F(MhcPreTiling, Ut_Check_MK_ShortK)
     CheckMkGeneralizedTiling(255U, 6U, 16U, 2, 0, true, 1);
     CheckMkGeneralizedTiling(256U, 8U, 16U, 2);
     CheckMkGeneralizedTiling(257U, 4U, 16U, 0);
-    CheckMkGeneralizedTiling(256U, 4U, 128U, 2);
-    CheckMkGeneralizedTiling(32U, 4U, 2560U, 2);
+    CheckMkGeneralizedTiling(256U, 4U, 128U, 3);
+    CheckMkGeneralizedTiling(32U, 4U, 2560U, 3);
 }
 
 TEST_F(MhcPreTiling, Ut_Check_MK_DeterministicLevels)
 {
-    // Levels represented by the legacy UT context keep the fixed-order M-K reduction.
-    CheckMkGeneralizedTiling(256U, 4U, 5120U, 2, 1);
-    CheckMkGeneralizedTiling(1024U, 4U, 5120U, 2, 1);
-    CheckMkGeneralizedTiling(256U, 4U, 5120U, 2, 2);
-    CheckMkGeneralizedTiling(1024U, 4U, 5120U, 2, 2);
+    // Levels 1 and 2 select weight reuse; level 3 is checked separately for the BS route.
+    CheckMkGeneralizedTiling(256U, 4U, 5120U, 3, 1);
+    CheckMkGeneralizedTiling(1024U, 4U, 5120U, 3, 1);
+    CheckMkGeneralizedTiling(256U, 4U, 5120U, 3, 2);
+    CheckMkGeneralizedTiling(1024U, 4U, 5120U, 3, 2);
 }
 
 TEST_F(MhcPreTiling, Ut_Check_BatchConsistency_ForceSplitBs)
 {
     // Batch consistency level 3 must use the BS accumulation order instead of the M-K template.
-    CheckMkGeneralizedTiling(256U, 4U, 5120U, 2, 3);
+    CheckMkGeneralizedTiling(256U, 4U, 5120U, 0, 3);
 }
 
 /*
@@ -2118,24 +2207,7 @@ TEST_F(MhcPreTiling, Ut_Check_MK_Full_3072_4_5120)
                                      &compileInfo, "Ascend950", 32, 262144, 4096, MakeAscend950SocInfo(32));
         TilingInfo info;
         ASSERT_TRUE(ExecuteTiling(para, info));
-        constexpr uint32_t sentinel = 0x5A5AA55AU;
-        auto readField = [&](auto setter) -> uint32_t {
-            optiling::MhcPreTilingData schema;
-            std::vector<uint8_t> buffer(schema.GetDataSize(), 0U);
-            setter(schema, sentinel);
-            schema.SaveToBuffer(buffer.data(), buffer.size());
-            for (size_t offset = 0; offset + sizeof(uint32_t) <= buffer.size(); ++offset) {
-                uint32_t value = 0;
-                std::memcpy(&value, buffer.data() + offset, sizeof(value));
-                if (value == sentinel) {
-                    EXPECT_LE(offset + sizeof(value), info.tilingDataSize);
-                    std::memcpy(&value, info.tilingData.get() + offset, sizeof(value));
-                    return value;
-                }
-            }
-            ADD_FAILURE() << "Tiling field missing";
-            return 0U;
-        };
+        auto readField = [&](auto setter) { return ReadMhcPreField(info, setter); };
         constexpr uint32_t expectedKDim = 16U;
         EXPECT_EQ(info.tilingKey, 3U);
         EXPECT_EQ(readField([](auto& t, uint32_t v) { t.set_implMode(v); }), static_cast<uint32_t>(implMode));
@@ -2146,7 +2218,8 @@ TEST_F(MhcPreTiling, Ut_Check_MK_Full_3072_4_5120)
         EXPECT_EQ(readField([](auto& t, uint32_t v) { t.set_mL1Size(v); }), 128U);
         EXPECT_EQ(readField([](auto& t, uint32_t v) { t.set_kL1Size(v); }), 256U);
         EXPECT_EQ(readField([](auto& t, uint32_t v) { t.set_multCoreSplitKSize(v); }), 1280U);
-        const uint32_t projectionGroups = wave ? 48U : 16U;
+        // FP32 saves K256 partials; HF32 saves K512 partials for M <= 4096.
+        const uint32_t projectionGroups = wave ? 80U : 48U;
         const uint32_t projectionWidth = wave ? 32U : 24U;
         const size_t projectionBytes = projectionGroups * 3072U * projectionWidth * sizeof(float);
         EXPECT_EQ(readField([](auto& t, uint32_t v) { t.set_mkWorkspaceFinalOffset(v); }), projectionBytes);
@@ -2168,14 +2241,14 @@ TEST_F(MhcPreTiling, Ut_Check_MK_Wave_AdaptivePartition)
         uint32_t kDim;
     };
     const Case cases[] = {
-        {2048U, 6144U, 0, 1, 32U, 2U, 16U}, // Candidate: same 32 AICs, fewer K partials.
+        {2048U, 6144U, 0, 1, 32U, 1U, 32U}, // K256 partials tie; retain the original K32 grid.
         {2048U, 6144U, 1, 1, 32U, 1U, 32U}, // HF32 keeps the original policy.
-        {2048U, 6144U, 0, 0, 32U, 2U, 16U}, // Wave also supports disabled optional outputs.
-        {1024U, 6144U, 0, 1, 32U, 2U, 16U}, // The policy also handles other M scales.
-        {512U, 6144U, 0, 1, 32U, 2U, 16U},  // Minimum two-wave candidate.
+        {2048U, 6144U, 0, 0, 32U, 1U, 32U}, // Wave also supports disabled optional outputs.
+        {1024U, 6144U, 0, 1, 32U, 1U, 32U}, // The policy also handles other M scales.
+        {512U, 6144U, 0, 1, 32U, 1U, 32U},  // Fine partials retain K32 even with multiple waves.
         {256U, 6144U, 0, 1, 32U, 1U, 32U},  // Keep the inter-wave overlap opportunity.
         {384U, 6144U, 0, 1, 32U, 1U, 32U},  // An incomplete M256 wave is not eligible.
-        {768U, 4096U, 0, 1, 32U, 1U, 32U},  // K512 partials tie, so keep the original grid.
+        {768U, 4096U, 0, 1, 32U, 1U, 32U},  // K256 partials tie, so keep the original grid.
         {2048U, 8192U, 0, 1, 32U, 1U, 32U}, // Sequential partials remove the group-count benefit.
         {4096U, 2560U, 0, 1, 32U, 4U, 8U},  // Reducing K would increase MM groups.
         {3072U, 2560U, 0, 1, 32U, 4U, 8U},  {4096U, 6144U, 0, 1, 32U, 2U, 16U}, {2048U, 5120U, 0, 1, 32U, 2U, 16U},
@@ -2207,27 +2280,7 @@ TEST_F(MhcPreTiling, Ut_Check_MK_Wave_AdaptivePartition)
                                      &compileInfo, "Ascend950", c.aicNum, 262144, 4096, MakeAscend950SocInfo(c.aicNum));
         TilingInfo info;
         ASSERT_TRUE(ExecuteTiling(para, info));
-        constexpr uint32_t sentinel = 0x5A5AA55AU;
-        auto readField = [&](auto setter) -> uint32_t {
-            optiling::MhcPreTilingData schema;
-            std::vector<uint8_t> buffer(schema.GetDataSize(), 0U);
-            setter(schema, sentinel);
-            schema.SaveToBuffer(buffer.data(), buffer.size());
-            for (size_t offset = 0; offset + sizeof(uint32_t) <= buffer.size(); ++offset) {
-                uint32_t value = 0U;
-                std::memcpy(&value, buffer.data() + offset, sizeof(value));
-                if (value == sentinel) {
-                    EXPECT_LE(offset + sizeof(value), info.tilingDataSize);
-                    if (offset + sizeof(value) > info.tilingDataSize) {
-                        return 0U;
-                    }
-                    std::memcpy(&value, info.tilingData.get() + offset, sizeof(value));
-                    return value;
-                }
-            }
-            ADD_FAILURE() << "Tiling field missing";
-            return 0U;
-        };
+        auto readField = [&](auto setter) { return ReadMhcPreField(info, setter); };
         EXPECT_EQ(info.tilingKey, 3);
         EXPECT_EQ(info.blockNum, c.aicNum);
         EXPECT_EQ(readField([](auto& t, uint32_t v) { t.set_cubeBlockDimM(v); }), c.mDim);
@@ -2238,8 +2291,8 @@ TEST_F(MhcPreTiling, Ut_Check_MK_Wave_AdaptivePartition)
         const uint32_t coreK = hidden / c.kDim;
         const bool wave = c.implMode == 0 && c.aicNum == 32U && c.totalLength % (c.mDim * 128U) == 0U && coreK >= 512U;
         EXPECT_EQ(readField([](auto& t, uint32_t v) { t.set_mkUseGmStage(v); }), wave ? 4U : 2U);
-        // All FP32 entries here are in the small-projection-precision range.
-        const uint32_t partialK = c.implMode == 0 ? 512U : (coreK >= 2048U ? 1024U : coreK);
+        // Every case here has residuals and M <= 4096.
+        const uint32_t partialK = c.implMode == 0 ? 256U : 512U;
         const uint32_t groups = c.kDim * ((coreK + partialK - 1U) / partialK);
         EXPECT_EQ(readField([](auto& t, uint32_t v) { t.set_mkWorkspaceFinalOffset(v); }),
                   groups * c.totalLength * (wave ? 32U : 24U) * sizeof(float));
@@ -2287,9 +2340,8 @@ TEST_F(MhcPreTiling, Ut_Check_MK_WeightReuse_RoutingBoundaries)
                                           {"hc_eps", Ops::Transformer::AnyValue::CreateFrom<float>(1e-6f)},
                                           {"op_impl_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(implMode)}},
                                          &compileInfo, "Ascend950", 32, 262144, 4096, MakeAscend950SocInfo(32));
-            para.deterministicInfo_ = c.deterministicLevel;
             TilingInfo info;
-            ASSERT_TRUE(ExecuteTiling(para, info));
+            ASSERT_TRUE(ExecuteMhcPreRoutingTiling(para, c.deterministicLevel, 1, implMode, info));
             EXPECT_EQ(info.tilingKey, implMode == 0 ? c.fp32Key : c.hf32Key);
         }
     }
@@ -2307,14 +2359,25 @@ TEST_F(MhcPreTiling, Ut_Check_MK_Wave_AdaptivePolicyGuards)
         uint64_t expectedKDim;
     };
     const Case cases[] = {
-        {2048U, 24576U, 6144U, 32U, 32U, 16U}, {768U, 16384U, 4096U, 32U, 32U, 32U},
-        {256U, 24576U, 6144U, 32U, 32U, 32U},  {384U, 24576U, 6144U, 32U, 32U, 32U},
-        {2048U, 32768U, 8192U, 32U, 32U, 32U}, {2048U, 20480U, 5120U, 32U, 16U, 16U},
-        {2048U, 28672U, 7168U, 32U, 16U, 16U}, {2048U, 24576U, 6144U, 16U, 16U, 16U},
-        {0U, 24576U, 6144U, 32U, 32U, 32U},    {2048U, 24576U, 6144U, 32U, 0U, 0U},
-        {2048U, 24576U, 6144U, 32U, 24U, 24U}, {2048U, 24576U, 6144U, 32U, 64U, 64U},
-        {2048U, 24575U, 6144U, 32U, 32U, 32U}, {2048U, 24580U, 6145U, 32U, 32U, 32U},
-        {2048U, 4096U, 1024U, 32U, 32U, 32U},  {2048U, 65536U, 16384U, 32U, 32U, 32U},
+        {2048U, 24576U, 6144U, 32U, 32U, 32U},
+        {768U, 16384U, 4096U, 32U, 32U, 32U},
+        {256U, 24576U, 6144U, 32U, 32U, 32U},
+        {384U, 24576U, 6144U, 32U, 32U, 32U},
+        {2048U, 32768U, 8192U, 32U, 32U, 32U},
+        {2048U, 20480U, 5120U, 32U, 16U, 16U},
+        {2048U, 28672U, 7168U, 32U, 16U, 16U},
+        {2048U, 24576U, 6144U, 16U, 16U, 16U},
+        {4096U, 24576U, 6144U, 32U, 32U, 32U},
+        {4352U, 24576U, 6144U, 32U, 32U, 16U}, // K512 partials: 64 groups become 48.
+        {8192U, 24576U, 6144U, 32U, 32U, 16U},
+        {0U, 24576U, 6144U, 32U, 32U, 32U},
+        {2048U, 24576U, 6144U, 32U, 0U, 0U},
+        {2048U, 24576U, 6144U, 32U, 24U, 24U},
+        {2048U, 24576U, 6144U, 32U, 64U, 64U},
+        {2048U, 24575U, 6144U, 32U, 32U, 32U},
+        {2048U, 24580U, 6145U, 32U, 32U, 32U},
+        {2048U, 4096U, 1024U, 32U, 32U, 32U},
+        {2048U, 65536U, 16384U, 32U, 32U, 32U},
     };
     for (const auto& c : cases) {
         SCOPED_TRACE(::testing::Message() << "T=" << c.totalLength << ", D=" << c.d << ", AIC=" << c.activeCores
