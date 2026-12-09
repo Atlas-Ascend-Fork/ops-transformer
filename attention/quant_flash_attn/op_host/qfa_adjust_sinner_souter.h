@@ -63,7 +63,9 @@ inline void AdjustSinnerAndSouter(uint32_t vHeadDim, int64_t maxSeqQ, int64_t ma
     if (vHeadDim == DSIZE_256) {
         sOuterFactor = SOUTER_64;
         sInnerFactor = SINNER_256;
-    } else if (quantMode == 0 || quantMode == 6) { // QFA_HIF8_FP32 or GQA_FP8
+    } else if (quantMode == 0 || quantMode == 6) {
+        // 0: A8C8_QKV_HIF8_P_PER_TENSOR_SOFTMAX_FP32
+        // 6: A8C8_QK_FP8_E4M3_PER_TOKEN_HEAD_V_FP8_E4M3_PER_HEAD_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32
         sOuterFactor = SOUTER_64;
         sInnerFactor = SINNER_256;
     } else {
@@ -109,7 +111,7 @@ inline void AdjustSinnerAndSouterArch92(uint32_t vHeadDim, int64_t maxSeqQ, int6
         // prefill，dim=256：128x256
         sOuterFactor = SOUTER_128;
         sInnerFactor = SINNER_256;
-    } else if (quantMode == 10) {
+    } else if (quantMode == 10) { // 10: A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16
         sOuterFactor = SOUTER_128;
         sInnerFactor = SINNER_1024;
     } else if (quantMode == 7) { // 7: A4C4_QKV_HIF4_P_HIF4_LEVEL1_SOFTMAX_FP16
