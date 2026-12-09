@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：完成MoE（Mixture of Experts）门控Top-K选择的反向梯度计算。该算子是aclnnMoeGatingTopK的反向算子，根据前向算子输出的归一化得分（xNorm）、上游梯度（gradY）和专家索引（expertIdx），计算输入得分矩阵的梯度（gradX）。支持softmax模式（normType=0）、sigmoid模式（normType=1，恒归一化）和sigmoid模式（normType=3，是否归一化由renorm属性决定）。
+- 接口功能：完成MoE（Mixture of Experts）门控Top-K选择的反向梯度计算。该算子是aclnnMoeGatingTopK的反向算子，根据前向算子输出的归一化得分（xNorm）、上游梯度（gradY）和专家索引（expertIdx），计算输入得分矩阵的梯度（gradX），支持softmax模式（normType=0）、sigmoid模式（normType=1，恒归一化）和sigmoid模式（normType=3，是否归一化由renorm属性决定）。
 - 计算公式：
 
   1. 缩放梯度
@@ -134,7 +134,7 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>xNorm（aclTensor*）</td>
       <td>输入</td>
       <td>待计算的输入，对应公式中的xNorm。</td>
-      <td><ul><li>不支持空Tensor。</li><li>要求是一个2D的Tensor，维度为[M,N]。</li><li>最后一维（专家数N）要求大于等于1，并小于等于2048。</li></ul></td>
+      <td><ul><li>支持空Tensor，空Tensor行为详见约束说明。</li><li>非空场景下：要求是一个2D的Tensor，维度为[M,N]，最后一维（专家数N）要求大于等于1，并小于等于2048。</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>2</td>
@@ -144,7 +144,7 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>gradY（aclTensor*）</td>
       <td>输入</td>
       <td>表示前向算子输出yOut的上游梯度，对应公式中的gradY。</td>
-      <td><ul><li>不支持空Tensor。</li><li>要求是一个2D的Tensor，维度为[M,K]，K的范围要求大于等于1，并小于等于N。</li></ul></td>
+      <td><ul><li>支持空Tensor，空Tensor行为详见约束说明。</li><li>非空场景下：要求是一个2D的Tensor，维度为[M,K]，K的范围要求大于等于1，并小于等于N。</li></ul></td>
       <td>FLOAT16、BFLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>2</td>
@@ -154,17 +154,17 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>expertIdx（aclTensor*）</td>
       <td>输入</td>
       <td>表示前向算子输出的top-k专家索引，对应公式中的expertIdx。</td>
-      <td><ul><li>不支持空Tensor。</li><li>shape要求与gradY一致，维度为[M,K]。</li></ul></td>
+      <td><ul><li>支持空Tensor，空Tensor行为详见约束说明。</li><li>非空场景下：shape要求与gradY一致，维度为[M,K]。</li><li>同一行内的取值须互不相同且在[0, N)范围内（N为xNorm最后一维的专家数）；若存在重复或越界取值，行为未定义，由调用方保证。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>2</td>
-      <td>×</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>renorm（int64_t）</td>
       <td>输入</td>
       <td>表示前向算子的renorm标记。</td>
-      <td>0：不做renorm；1：需要做renorm。在normType=0（softmax）与normType=3（sigmoid）模式下生效；normType=1（sigmoid）时恒按renorm处理（忽略该属性）。</td>
+      <td><ul><li>0：不做renorm；1：需要做renorm。</li><li>在normType=0（softmax）与normType=3（sigmoid）模式下生效；normType=1（sigmoid）时恒按renorm处理（忽略该属性）。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -174,7 +174,7 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>normType（int64_t）</td>
       <td>输入</td>
       <td>表示norm函数类型。</td>
-      <td>0表示Softmax函数；1表示Sigmoid函数（恒归一化）；3表示Sigmoid函数（是否归一化由renorm属性决定）。</td>
+      <td><ul><li>0：Softmax函数。</li><li>1：Sigmoid函数（恒归一化）。</li><li>3：Sigmoid函数（是否归一化由renorm属性决定）。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -184,7 +184,7 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>routedScalingFactor（double）</td>
       <td>输入</td>
       <td>表示前向算子使用的routed_scaling_factor系数，对应公式中的routedScalingFactor。</td>
-      <td></td>
+      <td><ul><li>建议值为1.0。可为任意有限浮点值（含0与负值，梯度随之恒零/反号，属退化用法）。</li><li>须与前向计算实际使用的routed_scaling_factor保持一致，否则梯度语义不匹配。</li><li>需保证rsf×gradY的缩放结果不超过输出数据类型上限（FP16为65504），否则输出Inf/NaN。</li><li>接口入参类型为double，算子内部按FLOAT32精度计算。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -194,7 +194,7 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>eps（double）</td>
       <td>输入</td>
       <td>表示前向计算使用的防止除零常数，对应公式中的eps。</td>
-      <td></td>
+      <td><ul><li>建议值为1e-20。仅在归一化路径作为分母保护项参与D=Σw'+eps的计算（normType=1恒归一化，或normType=0/3且renorm≠0）；normType=0/3且renorm=0时该参数不参与计算。</li><li>建议取远小于D典型量级（sigmoid下D∈(0,K)，softmax下D∈(0,1]）的正数；eps≤0且Σw'为0时存在除零风险（结果为非有限值）。</li><li>接口入参类型为double，算子内部按FLOAT32精度计算。</li></ul></td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -204,7 +204,7 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>out（aclTensor*）</td>
       <td>输出</td>
       <td>表示前向算子输入参数x的梯度，对应公式中的gradX。</td>
-      <td><ul><li>不支持空Tensor。</li><li>数据类型与gradY需要保持一致。</li><li>shape与xNorm需要一致，维度为[M,N]。</li></ul></td>
+      <td><ul><li>支持空Tensor，空Tensor行为详见约束说明。</li><li>非空场景下：数据类型与gradY需要保持一致，shape与xNorm需要一致，维度为[M,N]。</li></ul></td>
       <td>FLOAT16、BFLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>2</td>
@@ -262,8 +262,8 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>输入和输出的数据类型和数据格式不在支持的范围之内。</td>
     </tr>
     <tr>
-      <td rowspan="4"> ACLNN_ERR_INNER_TILING_ERROR </td>
-      <td rowspan="4"> 561002 </td>
+      <td rowspan="5"> ACLNN_ERR_INNER_TILING_ERROR </td>
+      <td rowspan="5"> 561002 </td>
       <td>xNorm、gradY或expertIdx的shape维度不在支持的范围之内。</td>
     </tr>
     <tr>
@@ -274,6 +274,9 @@ aclnnStatus aclnnMoeGatingTopKBackward(
     </tr>
     <tr>
       <td>out与xNorm的shape不一致。</td>
+    </tr>
+    <tr>
+      <td>out为非连续Tensor（携带非连续视图描述或stride维度数与shape不一致），算子拒绝执行。</td>
     </tr>
   </tbody></table>
 
@@ -328,6 +331,11 @@ aclnnStatus aclnnMoeGatingTopKBackward(
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - normType仅支持取值1（sigmoid模式）。
 <!-- end id7 -->
+<!-- npu="950" id8 -->
+- <term>Ascend 950PR&950DT系列产品</term>：
+  - normType支持取值0（softmax模式）、1（sigmoid模式，恒归一化）与3（sigmoid模式，是否归一化由renorm属性决定）。
+<!-- end id8 -->
+- 空Tensor：M=0或N=0时（判定以输入xNorm的维度M、N为准，此时xNorm与out为空Tensor），aclnn两段式接口的workspace查询与执行均直接返回成功，不执行算子与tiling校验，输出out保持为空Tensor。该场景下参数表的常规约束不再校验（如N∈[1,2048]、K∈[1,N]）；gradY与expertIdx可为空或非空Tensor，均不影响早退行为。
 
 ## 调用示例
 

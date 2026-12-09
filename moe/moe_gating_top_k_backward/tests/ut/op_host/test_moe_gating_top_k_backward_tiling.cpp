@@ -17,6 +17,8 @@
 #include <gtest/gtest.h>
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
+#include "base/registry/op_impl_space_registry_v2.h"
+#include "platform/platform_infos_def.h"
 #include "../../../op_host/moe_gating_top_k_backward_tiling.h"
 
 using namespace std;
@@ -976,4 +978,121 @@ TEST_F(MoeGatingTopKBackwardTiling, moe_gating_top_k_backward_tiling_a5_fail_mem
         },
         &compileInfo, "Ascend950", 64, 262144, 8);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 10000, "", {});
+}
+
+// ============================================
+// 非连续出参守卫反例: 本算子的aclnn适配层为自动生成, 不会对出参做
+// Contiguous/ViewCopy, 非连续 grad_x 视图会被按连续布局写入(实测数据错位,
+// 仅约47%元素正确)。tiling 必须直接拒绝(经 GRAPH_PARAM_INVALID 传导为
+// 整体 tiling 失败), 而不是静默写错。
+// ============================================
+static void InitNonContigGuardPlatformInfo(fe::PlatFormInfos& platformInfo, const char* npuArch, const char* socVersion)
+{
+    platformInfo.Init();
+    std::map<std::string, std::string> socInfos;
+    std::map<std::string, std::string> aicoreSpec;
+    std::map<std::string, std::string> vectorSpec;
+    socInfos["ai_core_cnt"] = "40";
+    socInfos["ai_vector_core_cnt"] = "40";
+    socInfos["l2_size"] = "33554432";
+    socInfos["core_type_list"] = "AICore,VectorCore";
+    aicoreSpec["ub_size"] = "196608";
+    aicoreSpec["l1_size"] = "524288";
+    vectorSpec["ub_size"] = "196608";
+    vectorSpec["l1_size"] = "524288";
+    std::map<std::string, std::string> versions = {{"NpuArch", npuArch}, {"Short_SoC_version", socVersion}};
+    platformInfo.SetPlatformRes("SoCInfo", socInfos);
+    platformInfo.SetPlatformRes("AICoreSpec", aicoreSpec);
+    platformInfo.SetPlatformRes("VectorCoreSpec", vectorSpec);
+    platformInfo.SetCoreNumByCoreType("AICore");
+    platformInfo.SetCoreNumByCoreType("VectorCore");
+    platformInfo.SetPlatformRes("version", versions);
+}
+
+static void RunOutNonContiguousGuardCase(const char* npuArch, const char* socVersion, const int64_t m, const int64_t n,
+                                         const int64_t k, ge::DataType gradDtype,
+                                         const std::initializer_list<int64_t>& outStrides, ge::graphStatus expected)
+{
+    optiling::MoeGatingTopKBackwardCompileInfo compileInfo = {};
+    fe::PlatFormInfos platformInfo;
+    InitNonContigGuardPlatformInfo(platformInfo, npuArch, socVersion);
+
+    std::vector<std::unique_ptr<gert::Tensor>> tensorKeepAlive;
+    std::vector<gert::Tensor*> inputs;
+    auto addInput = [&](ge::DataType dtype, const int64_t rows, const int64_t cols) {
+        auto tensor =
+            std::make_unique<gert::Tensor>(gert::StorageShape({rows, cols}, {rows, cols}),
+                                           gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
+                                           gert::TensorPlacement::kOnHost, dtype, nullptr);
+        inputs.push_back(tensor.get());
+        tensorKeepAlive.push_back(std::move(tensor));
+    };
+    addInput(ge::DT_FLOAT, m, n);
+    addInput(gradDtype, m, k);
+    addInput(ge::DT_INT32, m, k);
+
+    // grad_x 携带视图 stride 描述: 由用例指定(非连续/连续/维度数不一致), 覆盖守卫各判定分支。
+    auto gradXOut = std::make_unique<gert::TensorV2>(
+        gert::StorageShape({m, n}, {m, n}), gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
+        gert::TensorPlacement::kOnHost, gradDtype, nullptr);
+    gradXOut->MutableStride() = gert::Stride(outStrides);
+    std::vector<gert::Tensor*> outputs = {reinterpret_cast<gert::Tensor*>(gradXOut.get())};
+
+    auto tilingData = gert::TilingData::CreateCap(4096);
+    auto workspaceHolder = gert::ContinuousVector::Create<size_t>(4096);
+    auto* workspace = reinterpret_cast<gert::ContinuousVector*>(workspaceHolder.get());
+    auto contextHolder = gert::TilingContextFaker()
+                             .SetOpType("MoeGatingTopKBackward")
+                             .IrInstanceNum({1, 1, 1}, {1})
+                             .InputTensors(inputs)
+                             .OutputTensors(outputs)
+                             .Attr("renorm", static_cast<int64_t>(0))
+                             .Attr("norm_type", static_cast<int64_t>(1))
+                             .Attr("routed_scaling_factor", static_cast<float>(1.0f))
+                             .Attr("eps", static_cast<float>(1e-20f))
+                             .CompileInfo(&compileInfo)
+                             .PlatformInfo(reinterpret_cast<char*>(&platformInfo))
+                             .TilingData(tilingData.get())
+                             .Workspace(workspace)
+                             .Build();
+    auto* context = contextHolder.GetContext();
+    ASSERT_NE(context, nullptr);
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto opImpl = spaceRegistry->GetOpImpl("MoeGatingTopKBackward");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->tiling, nullptr);
+    EXPECT_EQ(opImpl->tiling(context), expected);
+}
+
+TEST_F(MoeGatingTopKBackwardTiling, moe_gating_top_k_backward_tiling_fail_out_non_contiguous_01)
+{
+    RunOutNonContiguousGuardCase("2201", "Ascend910B", 2048, 256, 8, ge::DT_FLOAT, {512, 1}, ge::GRAPH_FAILED);
+}
+
+TEST_F(MoeGatingTopKBackwardTiling, moe_gating_top_k_backward_tiling_regbase_fail_out_non_contiguous_01)
+{
+    RunOutNonContiguousGuardCase("3510", "Ascend950", 2048, 192, 10, ge::DT_BF16, {384, 1}, ge::GRAPH_FAILED);
+}
+
+// stride 维度数与 shape 维度数不一致: 连续性无法判定, 拒绝执行。
+TEST_F(MoeGatingTopKBackwardTiling, moe_gating_top_k_backward_tiling_fail_out_stride_dimnum_mismatch_01)
+{
+    RunOutNonContiguousGuardCase("2201", "Ascend910B", 2048, 256, 8, ge::DT_FLOAT, {512, 256, 1}, ge::GRAPH_FAILED);
+}
+
+TEST_F(MoeGatingTopKBackwardTiling, moe_gating_top_k_backward_tiling_regbase_fail_out_stride_dimnum_mismatch_01)
+{
+    RunOutNonContiguousGuardCase("3510", "Ascend950", 2048, 192, 10, ge::DT_BF16, {384, 192, 1}, ge::GRAPH_FAILED);
+}
+
+// 携带视图描述但 stride 与行主序连续布局一致(如大张量的整块切片): 守卫放行, tiling 正常成功。
+TEST_F(MoeGatingTopKBackwardTiling, moe_gating_top_k_backward_tiling_succ_out_contiguous_view_01)
+{
+    RunOutNonContiguousGuardCase("2201", "Ascend910B", 2048, 256, 8, ge::DT_FLOAT, {256, 1}, ge::GRAPH_SUCCESS);
+}
+
+TEST_F(MoeGatingTopKBackwardTiling, moe_gating_top_k_backward_tiling_regbase_succ_out_contiguous_view_01)
+{
+    RunOutNonContiguousGuardCase("3510", "Ascend950", 2048, 192, 10, ge::DT_BF16, {192, 1}, ge::GRAPH_SUCCESS);
 }

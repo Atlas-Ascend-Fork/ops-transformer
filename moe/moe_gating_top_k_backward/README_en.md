@@ -105,7 +105,7 @@ English | [简体中文](./README.md)
   <tr>
     <td>expert_idx</td>
     <td>Input</td>
-    <td>Top-k expert indices output by the forward operator, corresponding to expertIdx in the formula. The shape must be the same as that of grad_y, with dimensions [M,K].</td>
+    <td>Top-k expert indices output by the forward operator, corresponding to expertIdx in the formula. The shape must be the same as that of grad_y, with dimensions [M,K]. Values must be within [0, N) (N is the expert count, i.e., the last dimension of x_norm) and distinct within each row; duplicated or out-of-range values result in undefined behavior, which the caller must guarantee against.</td>
     <td>INT32</td>
     <td>ND</td>
   </tr>
@@ -150,6 +150,11 @@ English | [简体中文](./README.md)
 
 - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>:
   - norm_type supports only the value 1 (sigmoid mode).
+- <term>Ascend 950PR&950DT products</term>:
+  - norm_type supports the values 0 (softmax mode), 1 (sigmoid mode, always renormalized), and 3 (sigmoid mode, renormalization controlled by the renorm attribute).
+- Empty tensor: When M=0 or N=0 (determined by dimensions M and N of the input x_norm; in this case x_norm and grad_x are empty tensors), the two-phase aclnn API returns success directly without executing the operator or tiling validation, and grad_x remains an empty tensor.
+- Non-contiguous tensor: x_norm, grad_y, and expert_idx support non-contiguous inputs; grad_x supports contiguous tensors only. When a non-contiguous view descriptor is carried, the operator reports an error and rejects execution (see error code 561002 in the aclnn API document).
+- Graph mode: this operator does not currently support graph mode (InferShape/InferDataType are not registered); only single-operator direct invocation (aclnn/kernel APIs) is supported.
 
 ## Calling Instructions
 
