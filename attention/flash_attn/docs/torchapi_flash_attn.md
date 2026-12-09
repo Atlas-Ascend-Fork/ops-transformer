@@ -306,7 +306,8 @@ cann_ops_transformer.flash_attn(
 
 - 入参为空的场景处理：
   - 空Tensor指必选输入和输出的shape size为0，即有任意轴为0。
-  - 触发空tensor的用例将全部拦截报错。
+  - 当推导出的所有输出Tensor均为空，直接返回空tensor。
+  - 其他场景下，触发空tensor的用例将全部拦截报错。
 
 - q、k、v、attn_out校验：
 

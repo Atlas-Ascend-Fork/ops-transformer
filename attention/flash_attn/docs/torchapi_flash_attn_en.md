@@ -304,7 +304,8 @@ In the documentation constraints, the meanings of common fields are as follows:
 
 - Handling of empty input parameters:
   - An empty Tensor indicates required input or output with a shape size of 0, that is, any axis is 0.
-  - Use cases triggering an empty tensor are all intercepted with an error.
+  - If all inferred output tensors are empty, the API returns empty tensors directly.
+  - In all other cases, any use case that triggers an empty tensor is rejected with an error.
 
 - Validation of q, k, v, and attn_out:
 
