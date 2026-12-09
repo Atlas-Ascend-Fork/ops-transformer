@@ -949,8 +949,10 @@ protected:
         }
         // Positive excess comparisons avoid overflowing a cross multiplication or reference + allowance.
         // Modes 2/3 retain 5% / 5%; mode 1 retains its 15% fallback budget and adds a 10% lower-bound budget.
-        const int64_t oldAllowance = columnMode ? (oldRounds / 20) * 3 + ((oldRounds % 20) * 3) / 20 : oldRounds / 20;
-        const int64_t lowerAllowance = lowerBound / (columnMode ? 10 : 20);
+        const int64_t oldAllowance =
+            columnMode ? (oldRounds / NUM_TWENTY) * NUM_THREE + ((oldRounds % NUM_TWENTY) * NUM_THREE) / NUM_TWENTY :
+                         oldRounds / NUM_TWENTY;
+        const int64_t lowerAllowance = lowerBound / (columnMode ? NUM_TEN : NUM_TWENTY);
         if (reason == nullptr && maxRounds > oldRounds && maxRounds - oldRounds > oldAllowance) {
             reason = "rounds exceed fallback budget";
         }
@@ -1004,8 +1006,9 @@ protected:
             return false;
         }
         int64_t roundCap = MinExclusiveLimit(runs, totalRounds, totalArea, true);
-        if (FAG_GATE114_VARIANT == 1 && totalRounds <= kMax / 11) {
-            const int64_t candidateCap = 11 * totalRounds / (10 * static_cast<int64_t>(fBaseParams.aicNum));
+        if (FAG_GATE114_VARIANT == 1 && totalRounds <= kMax / NUM_ELEVEN) {
+            const int64_t candidateCap =
+                NUM_ELEVEN * totalRounds / (NUM_TEN * static_cast<int64_t>(fBaseParams.aicNum));
             if (ExclusiveFits(runs, candidateCap, totalArea)) {
                 roundCap = candidateCap;
             }
@@ -1031,7 +1034,7 @@ protected:
     bool TryApplyTndGqaCausalMirrorColumnExclusive()
     {
         constexpr int64_t kCubeSize = 128;
-        constexpr int64_t kHeadPairGroup = FAG_GATE114_VARIANT == 2 ? 2 : 1;
+        constexpr int64_t kHeadPairGroup = FAG_GATE114_VARIANT == NUM_TWO ? NUM_TWO : 1;
         // A token-window NO_MASK input may also be classified DETER_CAUSAL,
         // but its skipped blocks invalidate the full-triangle load proof.
         if (fBaseParams.sparseMode != static_cast<uint32_t>(SparseMode::LEFT_UP_CAUSAL) &&
@@ -1253,7 +1256,7 @@ protected:
         if (!fBaseParams.isDeterministic || fBaseParams.layoutType != INPUT_FORMAT_TND ||
             fBaseParams.splitAxis != SplitAxisEnum::BN2GS1S2 || !fBaseParams.tndGqaColumnOwnerAllowed ||
             fBaseParams.deterSparseType != static_cast<uint32_t>(DeterSparseType::DETER_CAUSAL) ||
-            fBaseParams.coreDivide || fBaseParams.g <= 1 || fBaseParams.b <= 0 || fBaseParams.n2 < 2 ||
+            fBaseParams.coreDivide || fBaseParams.g <= 1 || fBaseParams.b <= 0 || fBaseParams.n2 < NUM_TWO ||
             fBaseParams.n2 % NUM_TWO != 0 || N11 != fBaseParams.n2 / NUM_TWO || fBaseParams.aicNum == 0 ||
             fBaseParams.aicNum > CORE_LIST_NUM || fBaseParams.deterMaxRound <= 0 || fBaseParams.s1Inner <= 0 ||
             fBaseParams.s2Inner <= 0 || fBaseParams.s1CvRatio <= 0 || fBaseParams.s2CvRatio <= 0 ||
@@ -1267,9 +1270,12 @@ protected:
         if (cubeM != cubeN) {
             return false;
         }
-        if (headGroup != 0 && ((headGroup != 2 && headGroup != 4 && headGroup != 8) || fBaseParams.g % headGroup != 0 ||
-                               cubeM != 128 || fBaseParams.inputDtype != DtypeEnum::BFLOAT16 ||
-                               fBaseParams.d != fBaseParams.d1 || (fBaseParams.d != 128 && fBaseParams.d != 256))) {
+        if (headGroup != 0 &&
+            ((headGroup != NUM_TWO && headGroup != NUM_FOUR && headGroup != NUM_EIGHT) ||
+             fBaseParams.g % headGroup != 0 || cubeM != static_cast<int>(ConstAxisTemplateNum::NUM128) ||
+             fBaseParams.inputDtype != DtypeEnum::BFLOAT16 || fBaseParams.d != fBaseParams.d1 ||
+             (fBaseParams.d != static_cast<int>(ConstAxisTemplateNum::NUM128) &&
+              fBaseParams.d != static_cast<int>(ConstAxisTemplateNum::NUM256)))) {
             return false;
         }
         for (int64_t batch = 0; batch < fBaseParams.b; ++batch) {
@@ -1288,18 +1294,20 @@ protected:
         // Called only after the complete C4 admission. Adjacent owners of one
         // KV-head pair have phases stride apart. C*stride <= M makes their
         // stride-row circular windows disjoint for every global token group.
-        if ((stride != 2 && stride != 4) || fBaseParams.g % 8 != 0 || candidate.maxRounds % (8 * stride) != 0) {
+        if ((stride != NUM_TWO && stride != NUM_FOUR) || fBaseParams.g % NUM_EIGHT != 0 ||
+            candidate.maxRounds % (NUM_EIGHT * stride) != 0) {
             return false;
         }
         constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
-        const int64_t pairs = fBaseParams.n2 / 2;
+        const int64_t pairs = fBaseParams.n2 / NUM_TWO;
         const int64_t g = fBaseParams.g;
         if (pairs <= 0 || g <= 0 || candidate.cuts.size() != static_cast<size_t>(fBaseParams.aicNum) + 1) {
             return false;
         }
         int64_t start = 0;
         for (int64_t batch = 0; batch < fBaseParams.b; ++batch) {
-            const int64_t m = ExclusiveCeilDivide(fBaseParams.actualSeqQlen[batch], int64_t(128));
+            const int64_t m =
+                ExclusiveCeilDivide(fBaseParams.actualSeqQlen[batch], int64_t(ConstAxisTemplateNum::NUM128));
             if (m <= 0 || m == kMax) {
                 return false;
             }
@@ -1325,7 +1333,7 @@ protected:
                     continue;
                 }
                 const int64_t pair = (cut - start) / pairTasks;
-                owners = pair == lastPair ? owners + 1 : 2;
+                owners = pair == lastPair ? owners + 1 : NUM_TWO;
                 lastPair = pair;
                 if (owners > height / stride) {
                     return false;
@@ -1347,9 +1355,10 @@ protected:
         }
         // Candidate 8 extends only the C4 domain: G=4 stays H=4 and G=6
         // still falls back. In particular, do not introduce an H=2 subcase.
-        const int64_t kHeadGroup = FAG_CAUSAL38_VARIANT >= 16 ? 4 :
-                                   FAG_CAUSAL38_VARIANT == 8  ? (fBaseParams.g % 8 == 0 ? 8 : 4) :
-                                                                (FAG_CAUSAL38_VARIANT == 1 ? 0 : FAG_CAUSAL38_VARIANT);
+        const int64_t kHeadGroup =
+            FAG_CAUSAL38_VARIANT >= static_cast<int>(ConstAxisTemplateNum::NUM16) ? NUM_FOUR :
+            FAG_CAUSAL38_VARIANT == NUM_EIGHT ? (fBaseParams.g % NUM_EIGHT == 0 ? NUM_EIGHT : NUM_FOUR) :
+                                                (FAG_CAUSAL38_VARIANT == 1 ? 0 : FAG_CAUSAL38_VARIANT);
         if (!CanApplyTndGqaColumnExclusive(N11, kHeadGroup) || prefix0Area <= 0) {
             OP_LOGD("TryApplyTndGqaColumnExclusive", "candidate %d rejected: entry or H prerequisites.",
                     FAG_CAUSAL38_VARIANT);
@@ -1407,11 +1416,13 @@ protected:
             }
         }
         int64_t scheduleGroup = kHeadGroup;
-        if ((FAG_CAUSAL38_VARIANT == 16 || FAG_CAUSAL38_VARIANT == 32) &&
-            CanUseCausalRowWindow(candidate, FAG_CAUSAL38_VARIANT / 8)) {
+        if ((FAG_CAUSAL38_VARIANT == static_cast<int>(ConstAxisTemplateNum::NUM16) ||
+             FAG_CAUSAL38_VARIANT == static_cast<int>(ConstAxisTemplateNum::NUM32)) &&
+            CanUseCausalRowWindow(candidate, FAG_CAUSAL38_VARIANT / NUM_EIGHT)) {
             scheduleGroup = FAG_CAUSAL38_VARIANT;
         }
-        if (FAG_CAUSAL38_VARIANT == 64 || FAG_CAUSAL38_VARIANT == 128) {
+        if (FAG_CAUSAL38_VARIANT == static_cast<int>(ConstAxisTemplateNum::NUM64) ||
+            FAG_CAUSAL38_VARIANT == static_cast<int>(ConstAxisTemplateNum::NUM128)) {
             // T4 changes traversal; F4 only simplifies the C4 decoder. Both
             // retain the C4 domain, cuts and four-round dQ synchronization.
             scheduleGroup = FAG_CAUSAL38_VARIANT;
@@ -2410,7 +2421,7 @@ protected:
         s2SparseLeft = AlignTo(s2SparseLeft, ALIGN64);
         int64_t s2SparseRight = AlignTo(
             std::min(fBaseParams.s1Inner * S1CV_RATIO_DEFAULT * (s1oDimIdx + 1), fBaseParams.s1) + actualCalcS2Token,
-            static_cast<int64_t>(64));
+            static_cast<int64_t>(ALIGN64));
         s2SparseRight = std::min(s2SparseRight, actualS2Len);
         bool isValid = s2IdxLeft < s2SparseRight && s2IdxRight > s2SparseLeft;
         return isValid;

@@ -30,17 +30,17 @@ ge::graphStatus CheckSoftmaxMaxShape(const gert::TilingContext* context, int64_t
         return ge::GRAPH_SUCCESS;
     }
     auto softmaxMaxShapeDim = softmaxMaxShape->GetStorageShape().GetDimNum();
-    if (softmaxMaxShapeDim != 4) { // softmaxMax only support 4 dimensions
+    if (softmaxMaxShapeDim != NUM_FOUR) { // softmaxMax only support 4 dimensions
         OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("FlashAttentionScoreGrad", "softmaxMaxOptional",
                                                  std::to_string(softmaxMaxShapeDim).c_str(),
                                                  "The shape dim of softmaxMaxOptional must be 4");
         return ge::GRAPH_FAILED;
     }
-    auto dim0 = softmaxMaxShape->GetStorageShape().GetDim(0); // 0:b
-    auto dim1 = softmaxMaxShape->GetStorageShape().GetDim(1); // 1:n1
-    auto dim2 = softmaxMaxShape->GetStorageShape().GetDim(2); // 2:s1
-    auto dim3 = softmaxMaxShape->GetStorageShape().GetDim(3); // 3:8
-    int64_t validDim3 = isQuant ? 1 : 8;
+    auto dim0 = softmaxMaxShape->GetStorageShape().GetDim(0);     // 0:b
+    auto dim1 = softmaxMaxShape->GetStorageShape().GetDim(1);     // 1:n1
+    auto dim2 = softmaxMaxShape->GetStorageShape().GetDim(DIM_2); // 2:s1
+    auto dim3 = softmaxMaxShape->GetStorageShape().GetDim(DIM_3); // 3:8
+    int64_t validDim3 = isQuant ? 1 : NUM_EIGHT;
     std::string reasonMsg = "The shape of softmaxMaxOptional must be [" + std::to_string(b) + ", " +
                             std::to_string(n1) + ", " + std::to_string(s1) + ", " + std::to_string(validDim3) + "]";
     OP_CHECK_IF((dim0 != b || dim1 != n1 || dim2 != s1 || dim3 != validDim3),
@@ -59,17 +59,17 @@ ge::graphStatus CheckSoftmaxSumShape(const gert::TilingContext* context, int64_t
         return ge::GRAPH_SUCCESS;
     }
     auto softmaxSumShapeDim = softmaxSumShape->GetStorageShape().GetDimNum();
-    if (softmaxSumShapeDim != 4) { // softmaxSum only support 4 dimensions
+    if (softmaxSumShapeDim != NUM_FOUR) { // softmaxSum only support 4 dimensions
         OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("FlashAttentionScoreGrad", "softmaxSumOptional",
                                                  std::to_string(softmaxSumShapeDim).c_str(),
                                                  "The shape dim of softmaxSumOptional must be 4");
         return ge::GRAPH_FAILED;
     }
-    auto dim0 = softmaxSumShape->GetStorageShape().GetDim(0); // 0:b
-    auto dim1 = softmaxSumShape->GetStorageShape().GetDim(1); // 1:n1
-    auto dim2 = softmaxSumShape->GetStorageShape().GetDim(2); // 2:s1
-    auto dim3 = softmaxSumShape->GetStorageShape().GetDim(3); // 3:8
-    int64_t validDim3 = isQuant ? 1 : 8;
+    auto dim0 = softmaxSumShape->GetStorageShape().GetDim(0);     // 0:b
+    auto dim1 = softmaxSumShape->GetStorageShape().GetDim(1);     // 1:n1
+    auto dim2 = softmaxSumShape->GetStorageShape().GetDim(DIM_2); // 2:s1
+    auto dim3 = softmaxSumShape->GetStorageShape().GetDim(DIM_3); // 3:8
+    int64_t validDim3 = isQuant ? 1 : NUM_EIGHT;
     std::string reasonMsg = "The shape of softmaxSumOptional must be [" + std::to_string(b) + ", " +
                             std::to_string(n1) + ", " + std::to_string(s1) + ", " + std::to_string(validDim3) + "]";
     OP_CHECK_IF((dim0 != b || dim1 != n1 || dim2 != s1 || dim3 != validDim3),
@@ -918,10 +918,10 @@ static int64_t GqaBandLegacyKvRunExact(int64_t k, int64_t m, int64_t n, int64_t 
     if (p + q > m) {
         n = q + GqaBandMin(m - 1, n - q);
     } else {
-        const int64_t middle = GqaBandMin(n - q + 1, m + 2 - p - q);
-        const int64_t last = GqaBandMax(0, GqaBandMin(p + n - m - 1, p + q - 2));
+        const int64_t middle = GqaBandMin(n - q + 1, m + NUM_TWO - p - q);
+        const int64_t last = GqaBandMax(0, GqaBandMin(p + n - m - 1, p + q - NUM_TWO));
         if (last == 0) {
-            rowExtent = p + q + middle - 2;
+            rowExtent = p + q + middle - NUM_TWO;
         }
         n = q - 1 + middle + last;
     }
@@ -935,7 +935,7 @@ static int64_t GqaBandLegacyKvRunExact(int64_t k, int64_t m, int64_t n, int64_t 
     int64_t denseRows;
     bool noTune = false;
     if (p + q > m) {
-        const bool symmetricPair = 2 * tail == k && m - p == n - q && m > 1 && m - p > 0;
+        const bool symmetricPair = NUM_TWO * tail == k && m - p == n - q && m > 1 && m - p > 0;
         if (p + q <= n || symmetricPair) {
             return -1;
         }
@@ -1216,7 +1216,7 @@ static void SelectGqaBandOverlapSchedule(FuzzyBaseInfoParamsRegbase& params, int
                                          int64_t& bestRounds, int64_t& bestGroups)
 {
     const int64_t cubeBase = static_cast<int64_t>(ConstAxisTemplateNum::NUM128);
-    if (m < 2) {
+    if (m < NUM_TWO) {
         return;
     }
     const bool completePhysicalTiles = params.s1 % cubeBase == 0 && params.s2 % cubeBase == 0;
@@ -1232,7 +1232,7 @@ static void SelectGqaBandOverlapSchedule(FuzzyBaseInfoParamsRegbase& params, int
                                       -1;
         currentKvLower = exactRuns >= 0 ? exactRuns : b * validColumns;
     }
-    for (const int64_t groups : GqaBandGroupRange(b, k / (m / 2 + 1), false)) {
+    for (const int64_t groups : GqaBandGroupRange(b, k / (m / NUM_TWO + 1), false)) {
         GqaBandPlan candidate;
         if (!BuildGqaBandOverlapCandidate(k, m, n, p, q, b, params.g, groups, candidate)) {
             continue;
@@ -1528,8 +1528,8 @@ void AddCausalSingleRemainderWork(int64_t k, int64_t m, int64_t mapperN, int64_t
             if (j % NUM_TWO != 0) {
                 const int64_t split = m - j + 1;
                 AddCausalColumnWork(core, 1, std::min(rounds, split), j, 1, j - 1, m, validN, work, intervals);
-                AddCausalColumnWork(core, split + 1, rounds, pairedColumn, -1, NUM_TWO * m + 2 - j, m, validN, work,
-                                    intervals);
+                AddCausalColumnWork(core, split + 1, rounds, pairedColumn, -1, NUM_TWO * m + NUM_TWO - j, m, validN,
+                                    work, intervals);
             } else {
                 const int64_t split = m - NUM_TWO * k + 1 + j;
                 AddCausalColumnWork(core, split, rounds, j, -1, j + NUM_TWO * m - NUM_TWO * k + 1, m, validN, work,
@@ -1543,8 +1543,8 @@ void AddCausalSingleRemainderWork(int64_t k, int64_t m, int64_t mapperN, int64_t
             if (j % NUM_TWO != 0) {
                 const int64_t split = m + 1 - j;
                 AddCausalColumnWork(core, 1, std::min(rounds, split), j, 1, j - 1, m, validN, work, intervals);
-                AddCausalColumnWork(core, split + 1, rounds, pairedColumn, -1, NUM_TWO * m + 2 - j, m, validN, work,
-                                    intervals);
+                AddCausalColumnWork(core, split + 1, rounds, pairedColumn, -1, NUM_TWO * m + NUM_TWO - j, m, validN,
+                                    work, intervals);
             } else {
                 const int64_t split = j - 1 + parity;
                 AddCausalColumnWork(core, split, rounds, j, -1, m + j - 1 + parity, m, validN, work, intervals);
@@ -1602,7 +1602,7 @@ CausalWork CalcCausalDeterWork(int64_t k, int64_t m, int64_t n, int64_t b, int64
         const int64_t period = pairHeight + NUM_TWO * delta;
         const int64_t fullWindows = bTail * pairCount / k;
         const int64_t residual = bTail * pairCount % k;
-        const int64_t windows = fullWindows + (residual != 0);
+        const int64_t windows = fullWindows + static_cast<int>(residual != 0);
         for (int64_t window = 0; window < windows; ++window) {
             std::vector<CausalRoundInterval> intervals;
             intervals.reserve(NUM_TWO * k);
@@ -1630,7 +1630,7 @@ CausalWork CalcCausalDeterWork(int64_t k, int64_t m, int64_t n, int64_t b, int64
                         AddCausalColumnWork(core, 1, std::min(period, split), pair, 1, pair - 1, ell + delta, ell, work,
                                             intervals);
                         AddCausalColumnWork(core, split + 1, period, pairedColumn, -1,
-                                            NUM_TWO * ell + NUM_TWO * delta + 2 - pair, ell + delta, ell, work,
+                                            NUM_TWO * ell + NUM_TWO * delta + NUM_TWO - pair, ell + delta, ell, work,
                                             intervals);
                     } else {
                         const int64_t split = pair + 1 + delta - parity;
@@ -1703,7 +1703,7 @@ CausalGroupCost EstimateCausalGroupCost(int64_t b, int64_t groups, int64_t round
             maxCoreTasks,
             rounds,
             SaturatingCausalAdd(SaturatingCausalMultiply(fullGroups, fullSpill), tailSpill),
-            fullGroups + (tailGroups != 0),
+            fullGroups + static_cast<int>(tailGroups != 0),
             fullBytes};
 }
 

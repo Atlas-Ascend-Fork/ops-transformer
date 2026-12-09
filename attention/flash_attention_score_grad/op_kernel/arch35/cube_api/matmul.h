@@ -19,6 +19,9 @@
 #include "mutex_buffers_policy.h"
 
 namespace fa_base_matmul {
+constexpr int MM_TILE_SHIFT_32 = 5;
+constexpr int MM_TILE_MASK_16 = 15;
+constexpr int MM_TILE_MASK_32 = 31;
 
 // Mutex override of MatmulFull for L0A/L0B ping-pong buffers.
 template <typename A, typename B, typename C, uint32_t baseM, uint32_t baseN, uint32_t baseK, ABLayout AL, ABLayout BL,
@@ -71,7 +74,7 @@ __aicore__ inline void MatmulFullMutex(const LocalTensor<A>& aL1Tensor, const Lo
     mmadParams.cmatrixSource = false;
     mmadParams.unitFlag = param.unitFlag;
     if (mmadParams.m == 1) {
-        mmadParams.m = 16;
+        mmadParams.m = FP16_ONE_FRACTAL_ELEMENT;
     }
 
     Mmad(cL0Tensor, L0ATensor, L0BTensor, mmadParams);
@@ -94,17 +97,21 @@ __aicore__ inline void MatmulKMutex(const LocalTensor<A>& aL1Tensor, const Local
     uint32_t kLoops = (param.singleK + baseK - 1) / baseK;
     uint32_t tailSize = param.singleK % baseK;
     uint32_t tailK = tailSize ? tailSize : baseK;
-    uint64_t L1Aoffset = param.isLeftTranspose ? baseK << 4 : ((param.singleM + 15) >> 4 << 4) * baseK;
-    uint64_t L1Boffset = param.isRightTranspose ? ((param.singleN + 15) >> 4 << 4) * baseK : baseK << 4;
+    uint64_t L1Aoffset =
+        param.isLeftTranspose ? baseK << NUM_4 : ((param.singleM + MM_TILE_MASK_16) >> NUM_4 << NUM_4) * baseK;
+    uint64_t L1Boffset =
+        param.isRightTranspose ? ((param.singleN + MM_TILE_MASK_16) >> NUM_4 << NUM_4) * baseK : baseK << NUM_4;
 #if (__CCE_AICORE__ == 310) || (defined __DAV_310R6__)
     if constexpr (IsSameType<A, fp8_e5m2_t>::value || IsSameType<A, fp8_e4m3fn_t>::value ||
                   IsSameType<A, hifloat8_t>::value || IsSameType<A, int8_t>::value) {
-        L1Aoffset = ((param.singleM + 31) >> 5 << 5) * baseK;
-        L1Boffset = ((param.singleN + 31) >> 5 << 5) * baseK;
+        L1Aoffset = ((param.singleM + MM_TILE_MASK_32) >> MM_TILE_SHIFT_32 << MM_TILE_SHIFT_32) * baseK;
+        L1Boffset = ((param.singleN + MM_TILE_MASK_32) >> MM_TILE_SHIFT_32 << MM_TILE_SHIFT_32) * baseK;
     }
     if constexpr (IsSameType<A, float>::value) {
-        L1Aoffset = param.isLeftTranspose ? baseK << 3 : ((param.singleM + 15) >> 4 << 4) * baseK;
-        L1Boffset = param.isRightTranspose ? ((param.singleN + 15) >> 4 << 4) * baseK : baseK << 3;
+        L1Aoffset =
+            param.isLeftTranspose ? baseK << NUM_3 : ((param.singleM + MM_TILE_MASK_16) >> NUM_4 << NUM_4) * baseK;
+        L1Boffset =
+            param.isRightTranspose ? ((param.singleN + MM_TILE_MASK_16) >> NUM_4 << NUM_4) * baseK : baseK << NUM_3;
     }
 #endif
 
@@ -150,7 +157,7 @@ __aicore__ inline void MatmulKMutex(const LocalTensor<A>& aL1Tensor, const Local
         mmadParams.n = param.singleN;
         mmadParams.k = tileK;
         if (mmadParams.m == 1) {
-            mmadParams.m = 16;
+            mmadParams.m = FP16_ONE_FRACTAL_ELEMENT;
         }
         mmadParams.cmatrixInitVal = param.isOutKFisrt && (k == 0);
         mmadParams.cmatrixSource = false;
@@ -180,16 +187,17 @@ __aicore__ inline void MatmulNMutex(const LocalTensor<A>& aL1Tensor, const Local
     uint32_t nLoops = (param.singleN + baseN - 1) / baseN;
     uint32_t tailSize = param.singleN % baseN;
     uint32_t tailN = tailSize ? tailSize : baseN;
-    uint64_t L1Boffset = param.isRightTranspose ? (baseN << 4) : ((param.singleK + 15) >> 4 << 4) * baseN;
+    uint64_t L1Boffset =
+        param.isRightTranspose ? (baseN << NUM_4) : ((param.singleK + MM_TILE_MASK_16) >> NUM_4 << NUM_4) * baseN;
 #if (__CCE_AICORE__ == 310) || (defined __DAV_310R6__)
     if constexpr (IsSameType<A, fp8_e5m2_t>::value || IsSameType<A, fp8_e4m3fn_t>::value ||
                   IsSameType<A, hifloat8_t>::value || IsSameType<A, int8_t>::value) {
-        L1Boffset = ((param.singleK + 31) >> 5 << 5) * baseN;
+        L1Boffset = ((param.singleK + MM_TILE_MASK_32) >> MM_TILE_SHIFT_32 << MM_TILE_SHIFT_32) * baseN;
     }
 #endif
-    uint64_t L0Coffset = ((param.singleM + 15) >> 4 << 4) * baseN;
+    uint64_t L0Coffset = ((param.singleM + MM_TILE_MASK_16) >> NUM_4 << NUM_4) * baseN;
     if (param.realM != 0) {
-        L0Coffset = ((param.realM + 15) >> 4 << 4) * baseN;
+        L0Coffset = ((param.realM + MM_TILE_MASK_16) >> NUM_4 << NUM_4) * baseN;
     }
 
     auto& l0aBuffer = aL0BuffsDb.Get();

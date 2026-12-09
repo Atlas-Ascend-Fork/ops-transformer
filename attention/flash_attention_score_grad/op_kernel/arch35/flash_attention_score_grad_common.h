@@ -136,6 +136,7 @@ constexpr uint8_t DETER_DENSE = 2;
 constexpr uint8_t DETER_CAUSAL = 3;
 constexpr uint8_t DETER_BAND = 4;
 
+constexpr uint16_t ALIGN_OFFSET_8 = 7;
 constexpr uint16_t ALIGN_OFFSET_16 = 15;
 constexpr uint16_t ALIGN_OFFSET_32 = 31;
 constexpr uint16_t ALIGN_OFFSET_64 = 63;
@@ -167,6 +168,11 @@ constexpr uint32_t NUM_THREE = 3;
 constexpr uint32_t NUM_FOUR = 4;
 constexpr uint32_t NUM_FIVE = 5;
 constexpr uint32_t NUM_EIGHT = 8;
+constexpr int NUM16 = 16;
+constexpr int NUM32 = 32;
+constexpr int NUM64 = 64;
+constexpr int NUM96 = 96;
+constexpr int NUM128 = 128;
 
 constexpr static bool end = true;
 
