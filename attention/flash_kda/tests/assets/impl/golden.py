@@ -243,6 +243,12 @@ def resolve_golden_device(device_mode=None, *, backend=None, tensor=None):
             return torch.device("cuda" if mode == "gpu" else mode)
         if mode == "npu" or mode.startswith("npu:"):
             npu = getattr(torch, "npu", None)
+            if npu is None:
+                try:
+                    import torch_npu  # noqa: F401
+                except ImportError:
+                    pass
+                npu = getattr(torch, "npu", None)
             if npu is None or not npu.is_available():
                 raise RuntimeError(
                     f"FlashKDA golden requested device {raw!r}, but torch.npu is unavailable"
@@ -538,8 +544,123 @@ def _routed_persistent(c, inputs) -> bool:
     return int(template_id) == PERSISTENT_TEMPLATE_ID
 
 
+PUBLIC_BATCH_CHUNK = 1024
+
+
+def _run_reference_chain(args, c, f, kind, *, persistent, direct_u):
+    if kind == "cpu_chunk":
+        return _chain_cpu(args)
+    # 按真实模板分支选择参考点；FP32 数学参考保持原计算路径。
+    bounded_gate = f["use_gate_in_kernel"] and f["lower_bound"] is not None
+    shared_references = (
+        bounded_gate
+        and f["lower_bound"] >= -5.0
+        and -0.125 <= args.scale_value <= 0.125
+        and not f["allow_neg_eigval"]
+    )
+    if persistent:
+        # persistent 仅在原融合推理契约下启用共享参考，训练不启用。
+        shared_references = (
+            shared_references
+            and c["inference"]
+            and f["output_final_state"]
+            and not f["return_intermediate_states"]
+            and f["use_qk_l2norm_in_kernel"]
+            and f["use_beta_sigmoid_in_kernel"]
+            and c["dt_bias_mode"] != "none"
+        )
+    return _chain_npu(
+        # persistent 推理与 staged 均在状态乘积相加前将 U_pre 舍入 BF16。
+        args,
+        safe_diagonal=not bounded_gate,
+        direct_u=direct_u and not c["inference"],
+        shared_references=shared_references,
+    )
+
+
+def _reference_equal_length_public(
+    q, k, v, g, beta, state, a, bias, c, f, kind, *, persistent, direct_u
+):
+    """Equal-length non-TND fast path for public outputs: chunked across batch."""
+    n = c["valid_lengths"][0]
+    total_b = len(c["valid_lengths"])
+    pad = (-n) % 64
+    result = [[] for _ in range(16)]
+    expect_chunks = (c["inference"] and f["return_intermediate_states"]) or (
+        not c["inference"] and f["disable_recompute"]
+    )
+    for b0 in range(0, total_b, PUBLIC_BATCH_CHUNK):
+        b1 = min(b0 + PUBLIC_BATCH_CHUNK, total_b)
+        if c["layout"] == "BSND":
+            qi = q[b0:b1].transpose(1, 2).float()
+            ki = k[b0:b1].transpose(1, 2).float()
+            vi = v[b0:b1].transpose(1, 2).float()
+        else:
+            qi = q[b0:b1].float()
+            ki = k[b0:b1].float()
+            vi = v[b0:b1].float()
+        gi = g[b0:b1].transpose(1, 2).float()
+        bi = beta[b0:b1].transpose(1, 2).float()
+        if f["use_qk_l2norm_in_kernel"]:
+            qr = (qi.square().sum(-1) + 1e-6).rsqrt()
+            kr = (ki.square().sum(-1) + 1e-6).rsqrt()
+            qi = qi * qr.unsqueeze(-1)
+            ki = ki * kr.unsqueeze(-1)
+        if kind == "npu_chunk":
+            gi = gi.bfloat16().float()
+        if f["use_gate_in_kernel"]:
+            gb = bias if c["dt_bias_mode"] != "none" else torch.zeros_like(bias)
+            logits = gi + gb[None, :, None, :]
+            alpha = a.exp()[None, :, None, None]
+            bound = f["lower_bound"]
+            gi = (
+                -alpha * F.softplus(logits)
+                if bound is None
+                else bound * torch.sigmoid(alpha * logits)
+            )
+        if f["use_beta_sigmoid_in_kernel"]:
+            bi = bi.sigmoid() * (2 if f["allow_neg_eigval"] else 1)
+        h0 = (
+            state[b0:b1].transpose(-1, -2)
+            if c["initial_state_mode"] == "random"
+            else torch.zeros_like(state[b0:b1])
+        )
+        args = KdaInputs(
+            K=F.pad(ki, (0, 0, 0, pad)),
+            V=F.pad(vi, (0, 0, 0, pad)),
+            Q=F.pad(qi, (0, 0, 0, pad)),
+            beta_brc=F.pad(bi.unsqueeze(-1), (0, 0, 0, pad)),
+            g=F.pad(gi, (0, 0, 0, pad)),
+            initial_state=h0,
+            scale_value=qi.size(-1) ** -0.5 if f["scale"] is None else f["scale"],
+            A_log=a,
+            dt_bias=bias,
+        )
+        chain = _run_reference_chain(
+            args, c, f, kind, persistent=persistent, direct_u=direct_u
+        )
+        result[0].append(chain.stage3.output[:, :, :n].contiguous().flatten())
+        if f["output_final_state"]:
+            result[1].append(chain.stage2.S.transpose(-1, -2).contiguous().flatten())
+        if expect_chunks:
+            chunk_h = chain.stage2.H.permute(0, 2, 1, 4, 3)
+            if kind == "npu_chunk":
+                # 公开 chunk 状态在 FP32 递推完成后转存为 BF16；cpu_chunk 保留 FP32 真值。
+                chunk_h = chunk_h.bfloat16().float()
+            result[2].append(chunk_h.contiguous().flatten())
+    outputs = [
+        torch.cat(parts).detach().cpu() if parts else empty() for parts in result
+    ]
+    if kind == "npu_chunk":
+        for slot, dtype in enumerate(output_contract.PUBLIC_OUTPUT_DTYPES):
+            outputs[slot] = outputs[slot].to(dtype=dtype)
+    return outputs
+
+
 @torch.no_grad()
-def reference(inputs, c, kind, *, arch=None, device_mode=None, backend=None):
+def reference(
+    inputs, c, kind, *, arch=None, device_mode=None, backend=None, public_only=False
+):
     raw_metadata = inputs[5] if len(inputs) > 5 else None
     selected_arch = arch or architecture(metadata=raw_metadata)
     if raw_metadata is not None:
@@ -566,6 +687,29 @@ def reference(inputs, c, kind, *, arch=None, device_mode=None, backend=None):
     # 一维与二维偏置具有相同的头、通道顺序。
     bias = bias.reshape(c["nheads_v"], q.shape[-1])
     # Raw input values/dtypes are preserved. Only npu_chunk models device casts.
+    valid_lengths = c["valid_lengths"]
+    if (
+        public_only
+        and len(valid_lengths) > 1
+        and len(set(valid_lengths)) == 1
+        and c["layout"] != "TND"
+        and valid_lengths[0] == c["seqlens"]
+    ):
+        return _reference_equal_length_public(
+            q,
+            k,
+            v,
+            g,
+            beta,
+            state,
+            a,
+            bias,
+            c,
+            f,
+            kind,
+            persistent=persistent,
+            direct_u=direct_u,
+        )
     gate_c = dict(c, layout="TND" if c["layout"] == "TND" else "BSND")
     lists = [list(sequences(x, c)) for x in (q, k, v)] + [
         list(sequences(x, gate_c)) for x in (g, beta)
@@ -617,35 +761,9 @@ def reference(inputs, c, kind, *, arch=None, device_mode=None, backend=None):
             A_log=a,
             dt_bias=bias,
         )
-        if kind == "cpu_chunk":
-            chain = _chain_cpu(args)
-        else:
-            # 按真实模板分支选择参考点；FP32 数学参考保持原计算路径。
-            bounded_gate = f["use_gate_in_kernel"] and f["lower_bound"] is not None
-            shared_references = (
-                bounded_gate
-                and f["lower_bound"] >= -5.0
-                and -0.125 <= args.scale_value <= 0.125
-                and not f["allow_neg_eigval"]
-            )
-            if persistent:
-                # persistent 仅在原融合推理契约下启用共享参考，训练不启用。
-                shared_references = (
-                    shared_references
-                    and c["inference"]
-                    and f["output_final_state"]
-                    and not f["return_intermediate_states"]
-                    and f["use_qk_l2norm_in_kernel"]
-                    and f["use_beta_sigmoid_in_kernel"]
-                    and c["dt_bias_mode"] != "none"
-                )
-            chain = _chain_npu(
-                # persistent 推理与 staged 均在状态乘积相加前将 U_pre 舍入 BF16。
-                args,
-                safe_diagonal=not bounded_gate,
-                direct_u=direct_u and not c["inference"],
-                shared_references=shared_references,
-            )
+        chain = _run_reference_chain(
+            args, c, f, kind, persistent=persistent, direct_u=direct_u
+        )
         result[0].append(chain.stage3.output[:, :, :n].flatten())
         if f["output_final_state"]:
             result[1].append(chain.stage2.S.transpose(-1, -2).flatten())
@@ -740,17 +858,28 @@ def materialize_public_outputs(flat_outputs, config, *, promote_low_precision=Fa
             pos += n
             offset += numel
     else:
-        out = torch.zeros((b, s, nv, 128), dtype=low_dtype, device=device)
-        offset = 0
-        for bi, n in enumerate(config["valid_lengths"]):
-            numel = nv * n * 128
-            seq_val = (
-                flat_outputs[0][offset : offset + numel]
-                .reshape(nv, n, 128)
-                .transpose(0, 1)
+        if len(config["valid_lengths"]) == b and all(
+            n == s for n in config["valid_lengths"]
+        ):
+            out = (
+                flat_outputs[0]
+                .reshape(b, nv, s, 128)
+                .transpose(1, 2)
+                .to(dtype=low_dtype, device=device)
+                .contiguous()
             )
-            out[bi, :n] = seq_val.to(dtype=low_dtype, device=device)
-            offset += numel
+        else:
+            out = torch.zeros((b, s, nv, 128), dtype=low_dtype, device=device)
+            offset = 0
+            for bi, n in enumerate(config["valid_lengths"]):
+                numel = nv * n * 128
+                seq_val = (
+                    flat_outputs[0][offset : offset + numel]
+                    .reshape(nv, n, 128)
+                    .transpose(0, 1)
+                )
+                out[bi, :n] = seq_val.to(dtype=low_dtype, device=device)
+                offset += numel
 
     final_state = (
         flat_outputs[1]
@@ -768,24 +897,36 @@ def materialize_public_outputs(flat_outputs, config, *, promote_low_precision=Fa
     if expect_chunks:
         j = (s + 63) // 64 + (b if packed else 0)
         cshape = (j, nv, 128, 128) if packed else (b, j, nv, 128, 128)
-        chunk_states = torch.zeros(cshape, dtype=low_dtype, device=device)
-        start = 0
-        offset = 0
-        for bi, n in enumerate(config["valid_lengths"]):
-            count = (n + 63) // 64
-            numel = count * nv * 128 * 128
-            val = (
-                flat_outputs[2][offset : offset + numel]
-                .reshape(count, nv, 128, 128)
+        if (
+            not packed
+            and len(config["valid_lengths"]) == b
+            and all(n == s for n in config["valid_lengths"])
+        ):
+            chunk_states = (
+                flat_outputs[2]
+                .reshape(b, j, nv, 128, 128)
                 .to(dtype=low_dtype, device=device)
+                .contiguous()
             )
-            if packed:
-                base = start // 64 + bi
-                chunk_states[base : base + count] = val
-            else:
-                chunk_states[bi, :count] = val
-            start += n
-            offset += numel
+        else:
+            chunk_states = torch.zeros(cshape, dtype=low_dtype, device=device)
+            start = 0
+            offset = 0
+            for bi, n in enumerate(config["valid_lengths"]):
+                count = (n + 63) // 64
+                numel = count * nv * 128 * 128
+                val = (
+                    flat_outputs[2][offset : offset + numel]
+                    .reshape(count, nv, 128, 128)
+                    .to(dtype=low_dtype, device=device)
+                )
+                if packed:
+                    base = start // 64 + bi
+                    chunk_states[base : base + count] = val
+                else:
+                    chunk_states[bi, :count] = val
+                start += n
+                offset += numel
 
     return (out, final_state, chunk_states)
 
@@ -976,6 +1117,7 @@ def op_golden(
         arch=arch,
         device_mode=kwargs.get("device_mode"),
         backend=kwargs.get("backend"),
+        public_only=True,
     )
     return materialize_public_outputs(flat_ref, config, promote_low_precision=True)
 
@@ -1066,6 +1208,7 @@ def op_third_party(
         arch=arch,
         device_mode=kwargs.get("device_mode"),
         backend=kwargs.get("backend"),
+        public_only=True,
     )
     return materialize_public_outputs(flat_ref, config)
 

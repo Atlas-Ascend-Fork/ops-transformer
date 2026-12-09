@@ -54,6 +54,11 @@ def set_active_case(arch, config):
     _ACTIVE_CASE = (arch, config)
 
 
+def clear_active_case():
+    global _ACTIVE_CASE
+    _ACTIVE_CASE = None
+
+
 def get_active_case():
     return _ACTIVE_CASE
 
@@ -67,6 +72,128 @@ def _metadata_slot_declared(tensor_dtypes):
     ):
         raise ValueError("tensor_dtypes must declare the FlashKDA metadata slot")
     return tensor_dtypes[METADATA_INDEX] is not None
+
+
+def _expect_error_metadata_declared(tensor_dtypes):
+    if tensor_dtypes is None:
+        return True
+    if (
+        not isinstance(tensor_dtypes, (tuple, list))
+        or len(tensor_dtypes) <= METADATA_INDEX
+    ):
+        return False
+    return tensor_dtypes[METADATA_INDEX] is not None
+
+
+def _safe_dim(tensor, axis):
+    if (
+        not isinstance(tensor, torch.Tensor)
+        or axis is None
+        or not -tensor.ndim <= axis < tensor.ndim
+    ):
+        return None
+    return int(tensor.shape[axis])
+
+
+def _resolve_expect_error_device(tensors):
+    for tensor in tensors:
+        if isinstance(tensor, torch.Tensor):
+            return tensor.device
+    return torch.device("npu")
+
+
+def _build_expect_error_metadata(
+    *,
+    q,
+    k,
+    v,
+    g,
+    beta,
+    initial_state,
+    cu_seqlens,
+    seqused,
+    layout,
+    kwargs,
+):
+    """Build dynamic metadata for expect_error cases without running inputs.py."""
+    inference = bool(kwargs.get("inference", False))
+    raw_enable_grad = kwargs.get("enable_grad")
+    enable_grad = (not inference) if raw_enable_grad is None else raw_enable_grad
+
+    packed = layout == "TND"
+    head_axis = 1 if layout in ("BNSD", "TND") else 2
+
+    if kwargs.get("batch_size") is not None:
+        batch_size = kwargs["batch_size"]
+    elif packed:
+        if isinstance(initial_state, torch.Tensor) and initial_state.ndim >= 1:
+            batch_size = int(initial_state.shape[0])
+        elif isinstance(cu_seqlens, torch.Tensor) and cu_seqlens.ndim >= 1:
+            batch_size = int(cu_seqlens.shape[0]) - 1
+        else:
+            batch_size = None
+    else:
+        batch_size = _safe_dim(q, 0)
+
+    if kwargs.get("seqlens") is not None:
+        seqlens = kwargs["seqlens"]
+    elif packed:
+        seqlens = _safe_dim(q, 0)
+    elif layout == "BNSD":
+        seqlens = _safe_dim(q, 2)
+    else:
+        seqlens = _safe_dim(q, 1)
+
+    nheads_qk = (
+        kwargs["nheads_qk"]
+        if kwargs.get("nheads_qk") is not None
+        else _safe_dim(q, head_axis)
+    )
+    nheads_v = (
+        kwargs["nheads_v"]
+        if kwargs.get("nheads_v") is not None
+        else _safe_dim(v, head_axis)
+    )
+    headdim_qk = (
+        kwargs["headdim_qk"]
+        if kwargs.get("headdim_qk") is not None
+        else _safe_dim(q, -1)
+    )
+    headdim_v = (
+        kwargs["headdim_v"] if kwargs.get("headdim_v") is not None else _safe_dim(v, -1)
+    )
+
+    target_device = _resolve_expect_error_device(
+        (q, k, v, g, beta, initial_state, cu_seqlens, seqused)
+    )
+    dims = (batch_size, nheads_qk, nheads_v, seqlens, headdim_qk, headdim_v)
+    if any(dim is None for dim in dims):
+        # Missing/malformed tensors without explicit dim attrs: pass an empty
+        # placeholder so TTK invokes the main op and lets it reject the inputs.
+        return {"metadata": torch.empty(0, dtype=torch.int32, device=target_device)}
+
+    generated = kda_ttk_ops.runtime.public_api().flash_kda_metadata(
+        cu_seqlens=cu_seqlens,
+        seqused=seqused,
+        batch_size=batch_size,
+        nheads_qk=nheads_qk,
+        nheads_v=nheads_v,
+        seqlens=seqlens,
+        headdim_qk=headdim_qk,
+        headdim_v=headdim_v,
+        enable_grad=enable_grad,
+        layout=layout,
+    )
+    if generated.dtype != torch.int32 or generated.device != target_device:
+        generated = generated.to(dtype=torch.int32, device=target_device)
+    logging.info(
+        "[%s] prepared dynamic FlashKDA expect_error metadata: shape=%s inference=%s enable_grad=%s",
+        kwargs.get("testcase_name", ""),
+        tuple(generated.shape),
+        inference,
+        enable_grad,
+    )
+    return {"metadata": generated}
 
 
 def build_hook_attributes(
@@ -102,11 +229,11 @@ def build_hook_attributes(
 
 
 def run(
-    q,
-    k,
-    v,
-    g,
-    beta,
+    q=None,
+    k=None,
+    v=None,
+    g=None,
+    beta=None,
     metadata=None,
     initial_state=None,
     A_log=None,
@@ -133,6 +260,34 @@ def run(
     updates it in-place and returns ``None``.
     """
     reset_mode()
+    if inputs_mod.expect_error(kwargs):
+        clear_active_case()
+        enter_mode(
+            {
+                "inference": bool(kwargs.get("inference", False)),
+                "no_grad": bool(kwargs.get("no_grad", False)),
+            }
+        )
+        if metadata is not None or not _expect_error_metadata_declared(
+            kwargs.get("tensor_dtypes")
+        ):
+            return None
+        try:
+            return _build_expect_error_metadata(
+                q=q,
+                k=k,
+                v=v,
+                g=g,
+                beta=beta,
+                initial_state=initial_state,
+                cu_seqlens=cu_seqlens,
+                seqused=seqused,
+                layout=layout,
+                kwargs=kwargs,
+            )
+        except Exception:
+            reset_mode()
+            raise
     arch = architecture(metadata=metadata)
     inputs = [
         q,
@@ -209,11 +364,11 @@ def run(
 
 
 def run_adapter(
-    q,
-    k,
-    v,
-    g,
-    beta,
+    q=None,
+    k=None,
+    v=None,
+    g=None,
+    beta=None,
     metadata=None,
     initial_state=None,
     A_log=None,
@@ -231,6 +386,31 @@ def run_adapter(
     if cu_seqlens_cpu is not None:
         kwargs = dict(kwargs, cu_seqlens_cpu=cu_seqlens_cpu)
     reset_mode()
+    if inputs_mod.expect_error(kwargs):
+        clear_active_case()
+        if metadata is not None or not _expect_error_metadata_declared(
+            kwargs.get("tensor_dtypes")
+        ):
+            return None
+        layout = kwargs.get("layout", "TND")
+        with kda_ttk_ops.mode(
+            {
+                "inference": bool(kwargs.get("inference", False)),
+                "no_grad": bool(kwargs.get("no_grad", False)),
+            }
+        ):
+            return _build_expect_error_metadata(
+                q=q,
+                k=k,
+                v=v,
+                g=g,
+                beta=beta,
+                initial_state=initial_state,
+                cu_seqlens=cu_seqlens,
+                seqused=seqused,
+                layout=layout,
+                kwargs=kwargs,
+            )
     if metadata is not None:
         return None
     if not _metadata_slot_declared(kwargs.get("tensor_dtypes")):

@@ -703,7 +703,7 @@ def _flash_kda_fwd_impl(
             dt_bias = dt_bias.view(n_v, dim)
     else:
         # 固定内核 ABI 即使不执行 gate 分支也需要张量占位。
-        # 不检查或转换未使用的公开条件输入。
+        # 校验阶段已确保未启用 gate 时的公开条件输入均为 None。
         kernel_lower_bound = -5.0
         state_flat = initial_state.view(-1)
         A_log = state_flat[:n_v]

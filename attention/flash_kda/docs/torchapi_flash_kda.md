@@ -128,12 +128,12 @@ cann_ops_transformer.flash_kda(
 | q | Tensor | 必选 | 查询张量，对应$q_t$。 | bfloat16 | ND | 见输入布局表。 |
 | k | Tensor | 必选 | 键张量，对应$k_t$，形状与`q`相同。 | bfloat16 | ND | 与`q`相同。 |
 | v | Tensor | 必选 | 值张量，对应$v_t$。 | bfloat16 | ND | 见输入布局表。 |
-| g | Tensor | 必选 | 使能`use_gate_in_kernel`（即`use_gate_in_kernel=True`）时为激活前输入，支持bfloat16、float32；未使能`use_gate_in_kernel`（即`use_gate_in_kernel=False`）时为单步log gate $\ell_t$，仅支持float32。训练场景参考[FlashKDAGrad约束说明](../../flash_kda_grad/docs/torchapi_flash_kda_grad.md#约束说明)。 | bfloat16、float32 | ND | 见输入布局表。 |
-| beta | Tensor | 必选 | 使能`use_beta_sigmoid_in_kernel`（即`use_beta_sigmoid_in_kernel=True`）时为激活前输入，支持bfloat16、float32；未使能`use_beta_sigmoid_in_kernel`（即`use_beta_sigmoid_in_kernel=False`）时为更新系数$b_t$，仅支持float32。训练场景参考[FlashKDAGrad约束说明](../../flash_kda_grad/docs/torchapi_flash_kda_grad.md#约束说明)。 | bfloat16、float32 | ND | 见输入布局表。 |
+| g | Tensor | 必选 | 启用`use_gate_in_kernel`（即`use_gate_in_kernel=True`）时为激活前输入，支持bfloat16、float32；未启用`use_gate_in_kernel`（即`use_gate_in_kernel=False`）时为单步log gate $\ell_t$，仅支持float32。训练场景参考[FlashKDAGrad约束说明](../../flash_kda_grad/docs/torchapi_flash_kda_grad.md#约束说明)。 | bfloat16、float32 | ND | 见输入布局表。 |
+| beta | Tensor | 必选 | 启用`use_beta_sigmoid_in_kernel`（即`use_beta_sigmoid_in_kernel=True`）时为激活前输入，支持bfloat16、float32；未启用`use_beta_sigmoid_in_kernel`（即`use_beta_sigmoid_in_kernel=False`）时为更新系数$b_t$，仅支持float32。训练场景参考[FlashKDAGrad约束说明](../../flash_kda_grad/docs/torchapi_flash_kda_grad.md#约束说明)。 | bfloat16、float32 | ND | 见输入布局表。 |
 | metadata | Tensor | 必选 | `flash_kda_metadata`返回的调度信息，执行时不得为`None`。 | int32 | ND | 一维，长度由接口生成。 |
 | initial_state | Tensor | 可选 | 初始状态$H_0$，默认`None`，按零状态计算。 | float32 | ND | `(B,Nv,128,128)` |
-| A_log | Tensor | 可选 | 每个value head的gate参数，默认`None`；`use_gate_in_kernel=True`时必传。 | float32 | ND | `(Nv,)` |
-| dt_bias | Tensor | 可选 | gate偏置，默认`None`，按零偏置处理。 | float32 | ND | `(Nv,128)`或`(Nv*128,)` |
+| A_log | Tensor | 可选 | 每个value head的gate参数，默认`None`；`use_gate_in_kernel=True`时必传，`use_gate_in_kernel=False`时不支持传入（传入非`None`值会被校验拦截）。 | float32 | ND | `(Nv,)` |
+| dt_bias | Tensor | 可选 | gate偏置，默认`None`；`use_gate_in_kernel=True`时未传按零偏置处理，`use_gate_in_kernel=False`时不支持传入（传入非`None`值会被校验拦截）。 | float32 | ND | `(Nv,128)`或`(Nv*128,)` |
 | cu_seqlens | Tensor | 可选 | 序列长度累积和，默认`None`。TND布局必传，首项为0、严格递增且末项等于总token数`T`；BNSD/BSND布局必须为`None`。与metadata生成时保持一致。 | int32 | ND | `(B+1,)` |
 | cu_seqlens_cpu | List[int] | 可选 | 保留参数，当前仅支持默认值`None`。 | - | - | - |
 | seqused | Tensor | 可选 | 每条序列的有效长度，默认`None`。BNSD/BSND布局可省略或传`None`，表示各序列使用完整存储长度`S`（`seqlens`）；提供时须满足`0 < seqused[i] <= S`。TND布局必须为`None`，不能与`cu_seqlens`同时传入。 | int32 | ND | `(B,)` |
@@ -145,7 +145,7 @@ cann_ops_transformer.flash_kda(
 | use_beta_sigmoid_in_kernel | bool | 可选 | 是否融合beta sigmoid，默认`True`。 | - | - | - |
 | allow_neg_eigval | bool | 可选 | 是否将融合后的sigmoid结果乘2，默认`False`；取`True`时要求`use_beta_sigmoid_in_kernel=True`。 | - | - | - |
 | disable_recompute | bool | 可选 | 训练时是否保存反向缓存以避免重计算，默认`False`。 | - | - | - |
-| lower_bound | float | 可选 | gate激活下界，默认`None`；融合gate时支持`[-5,0)`内有限数值。 | - | - | - |
+| lower_bound | float | 可选 | gate激活下界，默认`None`；`use_gate_in_kernel=True`时支持`[-5,0)`内有限数值，`use_gate_in_kernel=False`时不支持传入（传入非`None`值会被校验拦截）。 | - | - | - |
 | layout | str | 可选 | Q/K/V的逻辑布局，默认`"TND"`，支持`"BNSD"`、`"BSND"`和`"TND"`。 | - | - | - |
 
 输入布局表如下。`g`和`beta`在定长场景始终按序列维在head维之前的顺序存储。
@@ -187,7 +187,7 @@ cann_ops_transformer.flash_kda(
 - metadata必须与本次调用的布局、存储维度、head数、有效长度、运行模式和设备一致。上述条件变化后重新生成；不得跨设备或跨实现版本复用。定长布局的`seqlens`始终传`S`，TND始终传`T`。
 - 前向输出及缓存的训练/推理协议由`torch.is_inference_mode_enabled()`决定。推理应使用`torch.inference_mode()`并设置`enable_grad=False`；`torch.no_grad()`不会切换为推理协议。训练使用`enable_grad=True`，`disable_recompute=False`保存必要缓存并在反向时重计算，取`True`时保存额外缓存。
 - 自动求导使用`flash_kda`：开启梯度记录且至少一个输入需要梯度时，其内部保存反向缓存并调用FlashKDAGrad；不支持二阶梯度。训练场景的反向相关约束请参考[FlashKDAGrad约束说明](../../flash_kda_grad/docs/torchapi_flash_kda_grad.md#约束说明)。
-- 未使能`use_gate_in_kernel`（即`use_gate_in_kernel=False`）时，`g`必须为`float32`且直接表示单步log gate，`A_log`、`dt_bias`和`lower_bound`不参与计算。未使能`use_beta_sigmoid_in_kernel`（即`use_beta_sigmoid_in_kernel=False`）时，`beta`必须为`float32`且直接表示更新系数，此时`allow_neg_eigval`必须为`False`。
+- 未启用`use_gate_in_kernel`（即`use_gate_in_kernel=False`）时，`g`必须为`float32`且直接表示单步log gate，不支持传入`A_log`、`dt_bias`或`lower_bound`（传入非`None`值会被校验拦截报错）。未启用`use_beta_sigmoid_in_kernel`（即`use_beta_sigmoid_in_kernel=False`）时，`beta`必须为`float32`且直接表示更新系数，此时`allow_neg_eigval`必须为`False`。
 - 输出存储可能包含分块对齐空间；不保证返回张量连续，后续接口如要求连续输入，应显式调用`.contiguous()`。仅消费有效token及有效分块对应的结果，未使用的存储区域无有效值保证。
 
 ## 确定性/Batch一致性
