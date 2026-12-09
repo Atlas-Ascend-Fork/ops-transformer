@@ -788,7 +788,6 @@ if __name__ == "__main__":
         data_type = torch.bfloat16
     else:
         raise ValueError("Error: data_type only support bfloat16 and float16")
-        sys.exit(1)
 
     run_recurrent_gated_delta_rule_eager(
         args.B,

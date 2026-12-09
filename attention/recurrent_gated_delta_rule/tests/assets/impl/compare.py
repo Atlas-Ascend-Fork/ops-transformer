@@ -160,14 +160,16 @@ def numerical_compare(npu_out, golden_out):
 
     Print format and pass/fail criteria mirror pytest check_result().
     """
-    npu = as_numpy(npu_out).reshape(-1).astype(np.float32, copy=False)
-    golden = as_numpy(golden_out).reshape(-1).astype(np.float32, copy=False)
+    npu = as_numpy(npu_out).astype(np.float32, copy=False)
+    golden = as_numpy(golden_out).astype(np.float32, copy=False)
     if npu.shape != golden.shape:
         return {
             "pass": False,
             "precision": "shape_mismatch",
             "error_info": f"shape mismatch: npu={npu.shape}, golden={golden.shape}",
         }
+    npu = npu.reshape(-1)
+    golden = golden.reshape(-1)
     total = npu.size
     if total == 0 and golden.size == 0:
         _print_log(
@@ -266,7 +268,10 @@ def numerical_compare(npu_out, golden_out):
             )
 
     pct_thd = (1 - _DIFF_THD) * 100.0
+    nonfinite_mismatch = (~close) & (~np.isfinite(npu) | ~np.isfinite(golden))
     result = "Pass" if (fulfill_percent >= pct_thd) else "Failed"
+    if np.any(nonfinite_mismatch):
+        result = "Failed"
     max_error = 0.0
     if len(err_diff) > 0:
         max_error = max(err_diff[0:_MAX_ERROR_IDX])

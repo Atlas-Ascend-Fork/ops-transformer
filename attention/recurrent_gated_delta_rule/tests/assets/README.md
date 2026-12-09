@@ -21,7 +21,7 @@
 ### 精度标准
 
 - tolerance声明社区标准`stat_rel_err`（bfloat16）。
-- compare判定条件（`impl/compare.py`）：`np.isclose(rtol=0.0078125, atol=0.0001)`，通过率 ≥ 99.5%且最大相对误差 < 10.0方为Pass。
+- compare判定条件（`impl/compare.py`）：`np.isclose(rtol=0.0078125, atol=0.0001)`，通过率 ≥ 99.5%且最大相对误差 < 10.0方为Pass。任一位置不满足 isclose 且任一侧是 NaN 或 Inf 时，直接判定失败。
 
 ### 环境配置
 
