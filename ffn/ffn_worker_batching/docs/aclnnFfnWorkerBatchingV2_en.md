@@ -69,7 +69,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
     void*          workspace,
     uint64_t       workspaceSize,
     aclOpExecutor* executor,
-    const aclrtStream stream)
+    aclrtStream    stream)
 ```
 
 ## aclnnFfnWorkerBatchingV2GetWorkspaceSize
@@ -298,6 +298,11 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
                 <td>161002</td>
                 <td>The input data type is not in the supported range.</td>
             </tr>
+            <tr>
+                <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+                <td>561002</td>
+                <td>Invalid parameters detected at the tiling stage: attribute values out of range (for example, maxOutShape component out of range or length not 4, needSchedule not in [0, 1], layerNum not dividing expertNum), or output shapes inconsistent with the derived values on <term>Ascend 950PR&950DT products</term> (for example, y is not (Y, H), groupList is not (expertNum, 2), actualTokenNum is not (1)).</td>
+            </tr>
         </tbody>
     </table>
 
@@ -351,7 +356,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
 - Parameter A (number of Attention workers): ≤ 1024.
 - Parameter M (number of micro batches): ≤ 64.
 - Parameter K+1 (topK plus the number of shared experts): ≤ 64.
-- Parameters BS (micro batch size) and Y support generalization with no hard upper limit (limited by memory).
+- Parameter BS (micro batch size) supports generalization with no independent hard upper limit (limited by memory).
 - Only the first `actualTokenNum` rows of `y`, the index outputs, and the valid `dynamicScale` are guaranteed to be valid. The operator only moves the original bit pattern and does not perform quantization or dequantization.
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT products</term> have the following constraints:
@@ -360,6 +365,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
   - Additionally supports `syncFlag=true`.
   - Let `S=ceil(H/32)`. When tokenDtype=3, 4, or 5, `dynamicScale` is FLOAT8_E8M0 with shape `(Y,S)`. All scales immediately follow the entire row of token data, in bytes, and may include row-end padding.
   - In the asynchronous receive (`need_schedule=1, sync_flag=true`) use case, it requires `layer_num>0` and divisible by `expert_num`. It generates cross-layer expert IDs as `layer_id * (expert_num / layer_num) + expert_id` for sorting, token reordering, and `group_list` statistics. Synchronous receive and NORM still use the original expert ID.
+  - Enforced at the tiling stage: Y = A × BS × (topK+1) ≤ 2147483647; receiving mode (needSchedule=1) additionally enforces A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647.
 <!-- end id7 -->
 
 - Deterministic computation:

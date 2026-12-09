@@ -58,7 +58,7 @@
     <tr>
       <td>max_out_shape</td>
       <td>属性</td>
-      <td>输出shape上限，格式为 {A, BS, topK+1, H}。用于推导y输出的shape上限Y = A × BS × (topK+1)，以及H值。长度必须为4。其中A（Attention worker数量）≤ 1024；第3维topK+1（topK加共享专家数）≤ 64；BS（micro batch size）> 0 且无硬上限（受内存限制）；H（hidden size）> 0，支持泛化。</td>
+      <td>输出shape上限，格式为 {A, BS, topK+1, H}。用于推导y输出的shape上限Y = A × BS × (topK+1)，以及H值。长度必须为4。其中A（Attention worker数量）≤ 1024；第3维topK+1（topK加共享专家数）≤ 64；BS（micro batch size）> 0且无独立硬上限（受内存限制；<term>Ascend 950PR&950DT系列产品</term>上输出token总数Y ≤ 2147483647，见「约束说明」）；H（hidden size）> 0，支持泛化。</td>
       <td>LIST_INT</td>
       <td>-</td>
     </tr>
@@ -155,7 +155,9 @@
 
 - 该接口支持图模式（GEIR）和单算子模式（aclnn）。
 - 参数M（micro batch数量，取自schedule_context.common.micro_batch_num）支持 ≤ 64。
-- 输出token数上限 Y = A × BS × (topK+1)，其中 A、BS、topK+1 分别为 max_out_shape 的第 1、2、3 维；Y 支持泛化，无硬上限（受内存限制）。
+- 输出token数上限Y = A × BS × (topK+1)，其中A、BS、topK+1分别为max_out_shape的第1、2、3维；BS无独立硬上限（受内存限制）。
+- <term>Ascend 950PR&950DT系列产品</term>的索引与计数使用int32，在tiling阶段强制：Y = A × BS × (topK+1) ≤ 2147483647；接收模式（`need_schedule=1`）另强制A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647。
+- <term>Ascend 950PR&950DT系列产品</term>：各出参shape须与「参数说明」表声明的shape一致，不一致时算子在tiling阶段拒绝执行。其他产品以对应实现为准。
 - 精度口径为二进制一致（非计算类算子：整数索引排序 + 原样字节搬运，无浮点运算）。
 - `y`、索引输出及有效的`dynamic_scale`仅保证前`actual_token_num`行有效，剩余容量不参与结果比较。
 - <term>Ascend 950PR&950DT系列产品</term>上的`token_dtype=3、4、5`均支持`need_schedule=0、1`。每32个逻辑hidden state元素对应一个E8M0 scale，尾部不足32个元素时仍占一个scale；全部scale紧跟整行token数据。

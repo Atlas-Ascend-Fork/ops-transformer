@@ -428,7 +428,10 @@ private:
             DataCopyPad(local, tokenDataBufGm_[srcOffset + offset], params, padding);
             inQueueX_.EnQue(local);
             local = inQueueX_.DeQue<int8_t>();
+            // 与 CopyXOut 同一队列、同为 MTE3 消费:补搬入→搬出与搬出→复用两个依赖。
+            SetWaitFlag<HardEvent::MTE2_MTE3>(HardEvent::MTE2_MTE3);
             DataCopyPad(mxScaleOutGm_[dstOffset + offset], local, params);
+            SetWaitFlag<HardEvent::MTE3_MTE2>(HardEvent::MTE3_MTE2);
             inQueueX_.FreeTensor(local);
         }
     }
@@ -436,10 +439,13 @@ private:
     __aicore__ inline void CopyXOut(int64_t xDstOffset, int64_t curLoopCols)
     {
         LocalTensor<int8_t> xLocal = inQueueX_.DeQue<int8_t>();
-
+        // VECIN 队列声明不携带实际消费方信息:本队列的消费者是 MTE3(DataCopyPad 搬出),
+        // 搬入→搬出需 MTE2→MTE3;FreeTensor 后缓冲可被下一轮 MTE2 重新分配写入,
+        // 搬出→复用需 MTE3→MTE2。
+        SetWaitFlag<HardEvent::MTE2_MTE3>(HardEvent::MTE2_MTE3);
         DataCopyExtParams copyParams2{1, static_cast<uint32_t>(curLoopCols), 0, 0, 0};
         DataCopyPad(yOutGm_[xDstOffset], xLocal, copyParams2);
-
+        SetWaitFlag<HardEvent::MTE3_MTE2>(HardEvent::MTE3_MTE2);
         inQueueX_.FreeTensor(xLocal);
     }
 

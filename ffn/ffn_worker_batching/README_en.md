@@ -60,7 +60,7 @@ English | [简体中文](./README.md)
     <tr>
       <td>max_out_shape</td>
       <td>Attribute</td>
-      <td>Upper limit of the output shape, in the format {A, BS, topK+1, H}. Used to derive the shape upper limit of output y, Y = A × BS × (topK+1), and the value of H. The length must be 4. A (number of Attention workers) ≤ 1024; the third dimension topK+1 (topK plus the number of shared experts) ≤ 64; BS (micro batch size) > 0 and has no hard upper limit (limited by memory); H (hidden size) > 0 and supports generalization.</td>
+      <td>Upper limit of the output shape, in the format {A, BS, topK+1, H}. Used to derive the shape upper limit of output y, Y = A × BS × (topK+1), and the value of H. The length must be 4. A (number of Attention workers) ≤ 1024; the third dimension topK+1 (topK plus the number of shared experts) ≤ 64; BS (micro batch size) > 0 and has no independent hard upper limit (limited by memory; on <term>Ascend 950PR&950DT products</term> the total number of output tokens Y ≤ 2147483647, see "Constraints"); H (hidden size) > 0 and supports generalization.</td>
       <td>LIST_INT</td>
       <td>-</td>
     </tr>
@@ -157,7 +157,9 @@ English | [简体中文](./README.md)
 
 - This API supports graph mode (GEIR) and single-operator mode (aclnn).
 - The value of parameter M (number of micro batches, taken from schedule_context.common.micro_batch_num) must be ≤ 64.
-- The upper limit of the number of output tokens is Y = A × BS × (topK+1), where A, BS, and topK+1 are the first, second, and third dimensions of max_out_shape respectively. Y supports generalization and has no hard upper limit (limited by memory).
+- The upper limit of the number of output tokens is Y = A × BS × (topK+1), where A, BS, and topK+1 are the first, second, and third dimensions of max_out_shape respectively. BS has no independent hard upper limit (limited by memory).
+- On <term>Ascend 950PR&950DT products</term>, indices and counts use int32, enforced at the tiling stage: Y = A × BS × (topK+1) ≤ 2147483647; receiving mode (`need_schedule=1`) additionally enforces A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647.
+- On <term>Ascend 950PR&950DT products</term>, output shapes must match the shapes declared in the "Parameter Description" table; mismatches are rejected at the tiling stage. For other products, refer to the corresponding implementations.
 - The precision standard is binary consistency (a non-computation operator: integer index sorting plus byte-for-byte data movement, with no floating-point operations).
 - Only the first `actual_token_num` rows of `y`, the index outputs, and the valid `dynamic_scale` are guaranteed to be valid. The remaining capacity does not participate in result comparison.
 - On <term>Ascend 950PR&950DT products</term>, `token_dtype=3, 4, 5` all support `need_schedule=0, 1`. Every 32 logical hidden state elements correspond to one E8M0 scale, and a tail with fewer than 32 elements still occupies one scale. All scales immediately follow the entire row of token data.
