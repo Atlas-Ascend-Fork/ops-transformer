@@ -45,8 +45,8 @@
 | beta | 输入 | 融合sigmoid时为激活前输入，否则为更新系数$b_t$。 | BFLOAT16、FLOAT32 | ND |
 | metadata | 输入 | 由`flash_kda_metadata`生成的一维调度张量，执行时必传。 | INT32 | ND |
 | initial_state | 可选输入 | 初始状态$H_0$，形状为`(B,Nv,128,128)`；默认`None`，按零状态计算。 | FLOAT32 | ND |
-| A_log | 可选输入 | gate的每head参数，形状为`(Nv,)`；默认`None`，`use_gate_in_kernel=True`时必传。 | FLOAT32 | ND |
-| dt_bias | 可选输入 | gate偏置，形状为`(Nv,128)`或`(Nv*128,)`；默认`None`，按零偏置处理。 | FLOAT32 | ND |
+| A_log | 可选输入 | gate的每head参数，形状为`(Nv,)`；默认`None`，`use_gate_in_kernel=True`时必传，`use_gate_in_kernel=False`时不支持传入（传入非`None`值会被校验拦截）。 | FLOAT32 | ND |
+| dt_bias | 可选输入 | gate偏置，形状为`(Nv,128)`或`(Nv*128,)`；默认`None`，`use_gate_in_kernel=True`时未传按零偏置处理，`use_gate_in_kernel=False`时不支持传入（传入非`None`值会被校验拦截）。 | FLOAT32 | ND |
 | cu_seqlens | 可选输入 | 序列长度的累积和，形状为`(B+1,)`；默认`None`，TND布局下必传，BNSD/BSND布局下必须为`None`。 | INT32 | ND |
 | cu_seqlens_cpu | 可选输入 | 保留参数，当前仅支持默认值`None`。 | INT列表 | - |
 | seqused | 可选输入 | 每条序列参与计算的有效长度，形状为`(B,)`；默认`None`，BNSD/BSND布局下可为`None`，此时每条序列使用完整存储长度`S`；TND布局下必须为`None`。 | INT32 | ND |
@@ -58,7 +58,7 @@
 | use_beta_sigmoid_in_kernel | 可选属性 | 是否融合beta sigmoid，取`True`或`False`，默认`True`。 | BOOL | - |
 | allow_neg_eigval | 可选属性 | 是否将融合后的sigmoid结果乘2，取`True`或`False`，默认`False`。取`True`时要求启用beta sigmoid融合。 | BOOL | - |
 | disable_recompute | 可选属性 | 训练时是否保存chunk入口状态及反向缓存，取`True`或`False`，默认`False`。 | BOOL | - |
-| lower_bound | 可选属性 | gate激活下界，默认`None`；融合gate时支持`[-5,0)`内有限数值。 | FLOAT | - |
+| lower_bound | 可选属性 | gate激活下界，默认`None`；`use_gate_in_kernel=True`时支持`[-5,0)`内有限数值，`use_gate_in_kernel=False`时不支持传入（传入非`None`值会被校验拦截）。 | FLOAT | - |
 | layout | 可选属性 | Q/K/V逻辑布局，取`BNSD`、`BSND`或`TND`，默认`TND`。 | STRING | - |
 | out | 输出 | 前向结果$o_t$。定长布局均输出`(B,S,Nv,128)`，TND输出`(T,Nv,128)`。 | BFLOAT16 | ND |
 | final_state | 可选输出 | 最终状态，形状为`(B,Nv,128,128)`；未请求时为`None`。 | FLOAT32 | ND |
@@ -80,7 +80,7 @@
 - BNSD/BSND布局下`cu_seqlens`必须为`None`；`seqused`可省略或传`None`，表示每条序列使用完整存储长度`S`。提供`seqused`时，每个有效长度须满足`0 < seqused[i] <= S`。
 - metadata必须与本次调用的布局、存储维度、head数及有效长度一致；输入规格或长度改变后需要重新生成。
 - 训练或推理由`torch.is_inference_mode_enabled()`决定。使用`torch.inference_mode()`进入推理；`torch.no_grad()`仍采用训练输出协议。`flash_kda`的返回条件见[PyTorch接口说明](docs/torchapi_flash_kda.md)。
-- 未融合gate时，`g`直接表示单步log gate，`A_log`、`dt_bias`和`lower_bound`不参与计算。未融合beta sigmoid时，`beta`直接表示更新系数。
+- 未融合gate（`use_gate_in_kernel=False`）时，`g`必须为`float32`且直接表示单步log gate，不支持传入`A_log`、`dt_bias`或`lower_bound`（传入非`None`值会被校验拦截报错）。未融合beta sigmoid（`use_beta_sigmoid_in_kernel=False`）时，`beta`必须为`float32`且直接表示更新系数。
 
 ## 调用说明
 

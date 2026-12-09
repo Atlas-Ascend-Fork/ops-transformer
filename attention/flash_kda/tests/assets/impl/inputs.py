@@ -9,6 +9,7 @@
 """Unified KDA input generation and invalid-input fixtures for arch35/arch92."""
 
 import json
+import math
 import re
 
 import torch
@@ -17,6 +18,71 @@ from .arch_config import arch_profile, architecture, get_ttk_switches
 
 INPUT_DISTRIBUTIONS = ("uniform", "normal")
 BACKWARD_METADATA_WORDS = 1760
+
+
+def expect_error(kwargs):
+    """Return True when the CSV marks the testcase as an expected-error case."""
+    value = kwargs.get("expect_error", False)
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def _expect_error_bounds(input_ranges, slot_index):
+    if not isinstance(input_ranges, (tuple, list)) or len(input_ranges) <= slot_index:
+        return None
+    bounds = input_ranges[slot_index]
+    if not isinstance(bounds, (tuple, list)) or len(bounds) != 2:
+        return None
+    low, high = bounds
+    if low is None and high is None:
+        return None
+    if low is not None and high is not None and low > high:
+        low, high = high, low
+    return low, high
+
+
+def _values_within_bounds(values, bounds):
+    if bounds is None:
+        return True
+    low, high = bounds
+    for item in values:
+        if not isinstance(item, (int, float)) or isinstance(item, bool):
+            return False
+        if low is not None and item < low:
+            return False
+        if high is not None and item > high:
+            return False
+    return True
+
+
+def _apply_expect_error_length_values(cu_seqlens, seqused, kwargs):
+    """Apply explicit CSV length values to matching 1D length tensors for expect_error cases.
+
+    Preserves malformed shapes, ranks, dtypes, non-contiguity, None slots, and
+    range-injected length errors (when ``input_ranges`` excludes ``*_value``).
+    """
+    input_ranges = kwargs.get("input_ranges")
+    for slot_index, tensor, key in (
+        (9, cu_seqlens, "cu_seqlens_value"),
+        (10, seqused, "seqused_value"),
+    ):
+        values = kwargs.get(key)
+        if not isinstance(values, (tuple, list)) or not isinstance(
+            tensor, torch.Tensor
+        ):
+            continue
+        if tensor.ndim != 1 or tensor.numel() != len(values):
+            continue
+        bounds = _expect_error_bounds(input_ranges, slot_index)
+        if not _values_within_bounds(values, bounds):
+            continue
+        filled = torch.tensor(values, dtype=tensor.dtype, device=tensor.device)
+        if tensor.is_inference() and not torch.is_inference_mode_enabled():
+            with torch.inference_mode(True):
+                tensor.copy_(filled)
+        else:
+            tensor.copy_(filled)
 
 
 def _resolve_seed(attributes):
@@ -353,12 +419,30 @@ def make(c, input_ranges=(), *, include_metadata=True, arch=None):
             f"FlashKDA: unsupported input_dist {input_dist!r}; expected one of {INPUT_DISTRIBUTIONS}"
         )
 
+    def _has_nonfinite_range(name):
+        bounds = ranges.get(name)
+        if bounds is None or None in bounds:
+            return False
+        return any(not math.isfinite(float(v)) for v in bounds)
+
+    def _draw_special_or_const(shape, low, high):
+        low_f, high_f = float(low), float(high)
+        if math.isnan(low_f) or math.isnan(high_f):
+            return torch.full(shape, float("nan"), dtype=torch.float32)
+        if not math.isfinite(low_f) or not math.isfinite(high_f):
+            val = low_f if not math.isfinite(low_f) else high_f
+            return torch.full(shape, val, dtype=torch.float32)
+        if low_f == high_f:
+            return torch.full(shape, low_f, dtype=torch.float32)
+        return None
+
     def _draw_normal(shape, low, high):
+        special = _draw_special_or_const(shape, low, high)
+        if special is not None:
+            return special
         low_f, high_f = float(low), float(high)
         if low_f > high_f:
             low_f, high_f = high_f, low_f
-        if low_f == high_f:
-            return torch.full(shape, low_f, dtype=torch.float32)
         mean = (low_f + high_f) / 2.0
         sigma = (high_f - mean) / 3.0
         return (
@@ -370,10 +454,16 @@ def make(c, input_ranges=(), *, include_metadata=True, arch=None):
     def sample(name, shape, default):
         bounds = ranges.get(name)
         if bounds is not None and None not in bounds:
+            special = _draw_special_or_const(shape, *bounds)
+            if special is not None:
+                return special
             if input_dist == "normal":
                 return _draw_normal(shape, *bounds)
+            low_f, high_f = float(bounds[0]), float(bounds[1])
+            if low_f > high_f:
+                low_f, high_f = high_f, low_f
             return torch.empty(shape, dtype=torch.float32).uniform_(
-                *bounds, generator=gen
+                low_f, high_f, generator=gen
             )
         return default(shape)
 
@@ -415,13 +505,15 @@ def make(c, input_ranges=(), *, include_metadata=True, arch=None):
     if "raw_g" in c:
         g.fill_(c["raw_g"])
     if not f["use_qk_l2norm_in_kernel"]:
-        q = (
-            q.float() / torch.sqrt(q.float().square().sum(-1, keepdim=True) + 1e-6)
-        ).bfloat16()
-        k = (
-            k.float() / torch.sqrt(k.float().square().sum(-1, keepdim=True) + 1e-6)
-        ).bfloat16()
-    if not f["use_gate_in_kernel"]:
+        if not _has_nonfinite_range("q"):
+            q = (
+                q.float() / torch.sqrt(q.float().square().sum(-1, keepdim=True) + 1e-6)
+            ).bfloat16()
+        if not _has_nonfinite_range("k"):
+            k = (
+                k.float() / torch.sqrt(k.float().square().sum(-1, keepdim=True) + 1e-6)
+            ).bfloat16()
+    if not f["use_gate_in_kernel"] and not _has_nonfinite_range("g"):
         logits = g.float() + bias[None, :, None, :]
         decay = a.exp()[None, :, None, None]
         bound = f["lower_bound"]
@@ -431,7 +523,7 @@ def make(c, input_ranges=(), *, include_metadata=True, arch=None):
             else bound * torch.sigmoid(decay * logits)
         )
         g = gate.to(g.dtype)
-    if not f["use_beta_sigmoid_in_kernel"]:
+    if not f["use_beta_sigmoid_in_kernel"] and not _has_nonfinite_range("beta"):
         beta = beta.float().sigmoid().to(beta.dtype)
     if "tail" in c:
         value = float(c["tail"])
@@ -485,12 +577,12 @@ def _copy_generated_inputs(inputs, values):
 
 
 def customize_inputs(
-    q,
-    k,
-    v,
-    g,
-    beta,
-    metadata,
+    q=None,
+    k=None,
+    v=None,
+    g=None,
+    beta=None,
+    metadata=None,
     initial_state=None,
     A_log=None,
     dt_bias=None,
@@ -499,6 +591,9 @@ def customize_inputs(
     seqused=None,
     **kwargs,
 ):
+    if expect_error(kwargs):
+        _apply_expect_error_length_values(cu_seqlens, seqused, kwargs)
+        return None
     if cu_seqlens_cpu is not None:
         kwargs = dict(kwargs, cu_seqlens_cpu=cu_seqlens_cpu)
     inputs = [
@@ -587,11 +682,11 @@ def extract_op_inputs_and_config(
 
 
 def customize_op_inputs(
-    q,
-    k,
-    v,
-    g,
-    beta,
+    q=None,
+    k=None,
+    v=None,
+    g=None,
+    beta=None,
     metadata=None,
     initial_state=None,
     A_log=None,
@@ -616,6 +711,9 @@ def customize_op_inputs(
     from .npu_preprocess import reset_mode
 
     reset_mode()
+    if expect_error(kwargs):
+        _apply_expect_error_length_values(cu_seqlens, seqused, kwargs)
+        return None
     _, attrs, inputs, config = extract_op_inputs_and_config(
         q,
         k,

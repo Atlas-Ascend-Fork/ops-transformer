@@ -40,11 +40,30 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def tensor_spec(name, value, *, rank, dtypes, shape=None):
+def _format_ndim(ndim):
+    if isinstance(ndim, int):
+        unit = "dimension" if ndim == 1 else "dimensions"
+        return f"{ndim} {unit}"
+    joined = " or ".join(str(item) for item in ndim)
+    return f"{joined} dimensions"
+
+
+def tensor_spec(
+    name, value, *, ndim, dtypes, shape=None, context=None, dtype_context=None
+):
     require(value is not None, f"{name} is required")
     require(isinstance(value, torch.Tensor), f"{name} must be Tensor")
-    require(value.dim() == rank, f"{name} rank expected {rank}, got {value.dim()}")
-    require(value.dtype in dtypes, f"{name} dtype expected {dtypes}, got {value.dtype}")
+    allowed_ndim = (ndim,) if isinstance(ndim, int) else tuple(ndim)
+    suffix = f" for {context}" if context else ""
+    require(
+        value.dim() in allowed_ndim,
+        f"{name} expected {_format_ndim(ndim)}{suffix}, got {value.dim()} (shape={tuple(value.shape)})",
+    )
+    dtype_suffix = f" for {dtype_context}" if dtype_context else ""
+    require(
+        value.dtype in dtypes,
+        f"{name} dtype expected {dtypes}{dtype_suffix}, got {value.dtype}",
+    )
     if shape is not None:
         require(
             value.shape == shape,
@@ -94,7 +113,7 @@ def validate_length_specs(cu_seqlens, seqused, spec):
         ("seqused", seqused, spec.batch),
     ):
         if value is not None:
-            tensor_spec(name, value, rank=1, dtypes=(torch.int32,), shape=(size,))
+            tensor_spec(name, value, ndim=1, dtypes=(torch.int32,), shape=(size,))
             validate_contiguous(name, value)
 
 
@@ -148,14 +167,17 @@ def validate_inputs(
     )
     if scale is not None:
         require(math.isfinite(scale), f"scale must be finite, got {scale}")
-    rank = 3 if layout == "TND" else 4
+    ndim = 3 if layout == "TND" else 4
+    layout_ctx = f"layout={layout!r}"
     inputs = dict(q=q, k=k, v=v, g=g, beta=beta, metadata=metadata)
     # 使用对象属性前，先检查所有必需对象。
     for name, value in inputs.items():
         require(value is not None, f"{name} is required")
         require(isinstance(value, torch.Tensor), f"{name} must be Tensor")
     for name, value in (("q", q), ("k", k), ("v", v)):
-        tensor_spec(name, value, rank=rank, dtypes=(torch.bfloat16,))
+        tensor_spec(
+            name, value, ndim=ndim, dtypes=(torch.bfloat16,), context=layout_ctx
+        )
     # 普通执行与 Meta 共用类型校验：融合开启时接受 BF16/FP32，关闭时仅接受 FP32。
     gate_dtypes = (
         (torch.bfloat16, torch.float32) if use_gate_in_kernel else (torch.float32,)
@@ -165,19 +187,25 @@ def validate_inputs(
         if use_beta_sigmoid_in_kernel
         else (torch.float32,)
     )
-    require(
-        g.dtype in gate_dtypes,
-        f"g must have dtype in {gate_dtypes} for use_gate_in_kernel={use_gate_in_kernel}",
+    tensor_spec(
+        "g",
+        g,
+        ndim=ndim,
+        dtypes=gate_dtypes,
+        context=layout_ctx,
+        dtype_context=f"use_gate_in_kernel={use_gate_in_kernel}",
     )
-    require(
-        beta.dtype in beta_dtypes,
-        f"beta must have dtype in {beta_dtypes} for use_beta_sigmoid_in_kernel={use_beta_sigmoid_in_kernel}",
+    tensor_spec(
+        "beta",
+        beta,
+        ndim=ndim - 1,
+        dtypes=beta_dtypes,
+        context=layout_ctx,
+        dtype_context=f"use_beta_sigmoid_in_kernel={use_beta_sigmoid_in_kernel}",
     )
-    tensor_spec("g", g, rank=rank, dtypes=gate_dtypes)
-    tensor_spec("beta", beta, rank=rank - 1, dtypes=beta_dtypes)
     if layout == "TND":
         require(cu_seqlens is not None, "cu_seqlens is required for TND")
-        tensor_spec("cu_seqlens", cu_seqlens, rank=1, dtypes=(torch.int32,))
+        tensor_spec("cu_seqlens", cu_seqlens, ndim=1, dtypes=(torch.int32,))
         batch, length, n_qk, n_v = (
             cu_seqlens.shape[0] - 1,
             q.shape[0],
@@ -220,7 +248,7 @@ def validate_inputs(
         tensor_spec(
             "initial_state",
             initial_state,
-            rank=4,
+            ndim=4,
             dtypes=(torch.float32,),
             shape=(batch, n_v, SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
         )
@@ -231,7 +259,7 @@ def validate_inputs(
     )
     if use_gate_in_kernel:
         require(A_log is not None, "A_log is required when use_gate_in_kernel=True")
-        tensor_spec("A_log", A_log, rank=1, dtypes=(torch.float32,), shape=(n_v,))
+        tensor_spec("A_log", A_log, ndim=1, dtypes=(torch.float32,), shape=(n_v,))
         inputs["A_log"] = A_log
         if dt_bias is not None:
             # 支持按头展开的一维偏置和二维偏置，严格校验各维长度。
@@ -239,7 +267,7 @@ def validate_inputs(
             tensor_spec(
                 "dt_bias",
                 dt_bias,
-                rank=1 if flat_bias else 2,
+                ndim=(1, 2),
                 dtypes=(torch.float32,),
                 shape=(n_v * SUPPORTED_HEAD_DIM,)
                 if flat_bias
@@ -256,7 +284,20 @@ def validate_inputs(
                 math.isfinite(lower_bound) and MIN_GATE_BOUND <= lower_bound < 0,
                 f"lower_bound must be finite and in [-5,0), got {lower_bound}",
             )
-    tensor_spec("metadata", metadata, rank=1, dtypes=(torch.int32,))
+    else:
+        require(
+            A_log is None,
+            "A_log is not supported when use_gate_in_kernel=False",
+        )
+        require(
+            dt_bias is None,
+            "dt_bias is not supported when use_gate_in_kernel=False",
+        )
+        require(
+            lower_bound is None,
+            "lower_bound is not supported when use_gate_in_kernel=False",
+        )
+    tensor_spec("metadata", metadata, ndim=1, dtypes=(torch.int32,))
     require(
         metadata.numel() >= HEADER_WORDS,
         f"metadata shorter than ABI4 header: expected >=11, got {metadata.numel()}",
@@ -298,7 +339,7 @@ def read_lengths(cu_seqlens, seqused, spec):
         for index, size in enumerate(used):
             require(
                 0 < size <= spec.length,
-                f"seqused[{index}] length out of bounds: {size}",
+                f"seqused[{index}] must be in [1, {spec.length}], got {size}",
             )
             if lengths is not None:
                 require(
@@ -425,7 +466,7 @@ def validate_storage(name, value):
 
 
 def validate_buffer(name, value, shape, dtype, *, contiguous=True):
-    tensor_spec(name, value, rank=len(shape), dtypes=(dtype,), shape=shape)
+    tensor_spec(name, value, ndim=len(shape), dtypes=(dtype,), shape=shape)
     if contiguous:
         validate_contiguous(name, value)
     validate_storage(name, value)

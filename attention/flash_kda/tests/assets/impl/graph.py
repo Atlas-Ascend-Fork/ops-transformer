@@ -44,10 +44,6 @@ class FlashKdaAclGraph(torch.nn.Module):
         layout="TND",
     ):
         super().__init__()
-        if metadata is None or metadata.numel() == 0:
-            raise ValueError(
-                "FlashKDA graph requires metadata prepared by npu_preprocess"
-            )
         self.metadata = metadata
         self.cu_seqlens = cu_seqlens
         self.cu_seqlens_cpu = cu_seqlens_cpu

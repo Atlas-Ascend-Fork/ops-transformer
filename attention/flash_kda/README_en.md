@@ -47,8 +47,8 @@ The PyTorch parameters are listed in the order defined in `torch_extension/flash
 | beta | Input | Input before sigmoid when sigmoid is fused. Otherwise, this is the update coefficient $b_t$. | BFLOAT16, FLOAT32 | ND |
 | metadata | Input | Required one-dimensional schedule tensor produced by `flash_kda_metadata`. | INT32 | ND |
 | initial_state | Optional input | Initial state $H_0$ of shape `(B,Nv,128,128)`. Defaults to `None`, which uses a zero state. | FLOAT32 | ND |
-| A_log | Optional input | Per-head gate parameter of shape `(Nv,)`. Defaults to `None`. Required with `use_gate_in_kernel=True`. | FLOAT32 | ND |
-| dt_bias | Optional input | Gate bias of shape `(Nv,128)` or `(Nv*128,)`. Defaults to `None`, which uses zero bias. | FLOAT32 | ND |
+| A_log | Optional input | Per-head gate parameter of shape `(Nv,)`. Defaults to `None`. Required when `use_gate_in_kernel=True`; unsupported when `use_gate_in_kernel=False` (passing a non-`None` value is rejected by validation). | FLOAT32 | ND |
+| dt_bias | Optional input | Gate bias of shape `(Nv,128)` or `(Nv*128,)`. Defaults to `None`, which uses zero bias when `use_gate_in_kernel=True`; unsupported when `use_gate_in_kernel=False` (passing a non-`None` value is rejected by validation). | FLOAT32 | ND |
 | cu_seqlens | Optional input | Cumulative sequence lengths of shape `(B+1,)`. Defaults to `None`. Required for TND; must be `None` for BNSD/BSND. | INT32 | ND |
 | cu_seqlens_cpu | Optional input | Reserved parameter. Only the default value `None` is supported. | INT list | - |
 | seqused | Optional input | Effective length of each sequence, of shape `(B,)`. Defaults to `None`. Optional for BNSD/BSND: `None` means each sequence uses the full storage length `S`. Must be `None` for TND. | INT32 | ND |
@@ -60,7 +60,7 @@ The PyTorch parameters are listed in the order defined in `torch_extension/flash
 | use_beta_sigmoid_in_kernel | Optional attribute | Whether to fuse beta sigmoid. Accepts `True` or `False`, and defaults to `True`. | BOOL | - |
 | allow_neg_eigval | Optional attribute | Whether to double the fused sigmoid result. Accepts `True` or `False`, and defaults to `False`. `True` requires fused beta sigmoid. | BOOL | - |
 | disable_recompute | Optional attribute | Whether to save chunk entry states and backward caches during training. Accepts `True` or `False`, and defaults to `False`. | BOOL | - |
-| lower_bound | Optional attribute | Lower bound for fused gate activation. Defaults to `None`. Accepts a finite value in `[-5,0)` when gate activation is fused. | FLOAT | - |
+| lower_bound | Optional attribute | Lower bound for fused gate activation. Defaults to `None`. Accepts a finite value in `[-5,0)` when `use_gate_in_kernel=True`; unsupported when `use_gate_in_kernel=False` (passing a non-`None` value is rejected by validation). | FLOAT | - |
 | layout | Optional attribute | Logical layout of Q/K/V. Accepts `BNSD`, `BSND`, or `TND`, and defaults to `TND`. | STRING | - |
 | out | Output | Forward result $o_t$, of shape `(B,S,Nv,128)` for fixed-length layouts and `(T,Nv,128)` for TND. | BFLOAT16 | ND |
 | final_state | Optional output | Final state of shape `(B,Nv,128,128)`. Returns `None` unless requested. | FLOAT32 | ND |
@@ -82,7 +82,7 @@ For fixed-length layouts, the sequence dimension of `g` and `beta` precedes the 
 - For BNSD/BSND, `cu_seqlens` must be `None`. Omitting `seqused` or passing `None` means every sequence uses the full storage length `S`. When supplied, each entry must satisfy `0 < seqused[i] <= S`.
 - Metadata must match the layout, storage dimensions, head counts, and effective lengths of the current call. Regenerate metadata when these change.
 - `torch.is_inference_mode_enabled()` determines training or inference behavior. Use `torch.inference_mode()` for inference. `torch.no_grad()` still uses the training output contract. See the [PyTorch API reference](docs/torchapi_flash_kda_en.md) for the return conditions of `flash_kda`.
-- With gate fusion disabled, `g` provides the per-token log gate and the operator ignores `A_log`, `dt_bias`, and `lower_bound`. With beta sigmoid fusion disabled, `beta` provides the update coefficient directly.
+- With gate fusion disabled (`use_gate_in_kernel=False`), `g` must be `float32` and provides the per-token log gate, and `A_log`, `dt_bias`, and `lower_bound` are unsupported (passing non-`None` values is rejected by validation). With beta sigmoid fusion disabled (`use_beta_sigmoid_in_kernel=False`), `beta` must be `float32` and provides the update coefficient directly.
 
 ## Invocation
 
