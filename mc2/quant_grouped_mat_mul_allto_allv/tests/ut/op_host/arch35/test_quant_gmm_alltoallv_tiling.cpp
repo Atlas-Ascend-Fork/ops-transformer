@@ -250,8 +250,8 @@ TEST_P(QuantGmmAlltoAllvTilingTest, test_grouped_quant_mat_mul_allto_allv_tiling
     Mc2Hcom::MockValues hcomTopologyMockValues = BuildHcomTopologyMockValues(param);
 
     Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, param.expectResult, param.expectTilingKey);
-    // CCU 256MB超限拦截: 按与tiling同式计算期望的各轮最大发送/接收字节数, 断言EZ0027根因与
-    // param_names/incorrect_values逐字段一致, 防止因其它形状校验失败而"伪通过"
+    // CCU 256MB超限拦截: 按与tiling同式计算期望的逐轮逐peer最大发送/接收字节数,
+    // 断言EZ0027根因与param_names/incorrect_values逐字段一致, 防止因其它形状校验失败而"伪通过"
     if (param.expectResult == ge::GRAPH_FAILED && param.commMode == "ccu" &&
         param.case_name.find("ccu_256mb") != std::string::npos) {
         const uint64_t localExpertNum = static_cast<uint64_t>(param.gmmWeightShape[0]);
@@ -259,28 +259,38 @@ TEST_P(QuantGmmAlltoAllvTilingTest, test_grouped_quant_mat_mul_allto_allv_tiling
         const uint64_t yRowBytes =
             static_cast<uint64_t>(param.gmmYShape[1]) * ge::GetSizeByDataType(param.gmmYDataType);
         const uint32_t expertsPerRound = static_cast<uint32_t>((localExpertNum + 7UL) / 8UL);
-        std::vector<uint64_t> sendPrefix(localExpertNum + 1, 0);
-        std::vector<uint64_t> recvPrefix(localExpertNum + 1, 0);
-        for (uint64_t expertIdx = 0; expertIdx < localExpertNum; expertIdx++) {
-            uint64_t sendRows = 0;
-            uint64_t recvRows = 0;
-            for (uint64_t rankIdx = 0; rankIdx < rankDim; rankIdx++) {
-                sendRows += static_cast<uint64_t>(param.sendCounts[rankIdx * localExpertNum + expertIdx]);
-                recvRows += static_cast<uint64_t>(param.recvCounts[rankIdx * localExpertNum + expertIdx]);
+        // 逐peer(目标卡)维护按专家序号累加的行数前缀和, 供按批切片计算每个peer的单次通信量
+        std::vector<std::vector<uint64_t>> sendPrefix(rankDim, std::vector<uint64_t>(localExpertNum + 1, 0));
+        std::vector<std::vector<uint64_t>> recvPrefix(rankDim, std::vector<uint64_t>(localExpertNum + 1, 0));
+        for (uint64_t rankIdx = 0; rankIdx < rankDim; rankIdx++) {
+            for (uint64_t expertIdx = 0; expertIdx < localExpertNum; expertIdx++) {
+                sendPrefix[rankIdx][expertIdx + 1] =
+                    sendPrefix[rankIdx][expertIdx] +
+                    static_cast<uint64_t>(param.sendCounts[rankIdx * localExpertNum + expertIdx]);
+                recvPrefix[rankIdx][expertIdx + 1] =
+                    recvPrefix[rankIdx][expertIdx] +
+                    static_cast<uint64_t>(param.recvCounts[rankIdx * localExpertNum + expertIdx]);
             }
-            sendPrefix[expertIdx + 1] = sendPrefix[expertIdx] + sendRows;
-            recvPrefix[expertIdx + 1] = recvPrefix[expertIdx] + recvRows;
         }
-        uint64_t maxSendBytes = 0;
-        uint64_t maxRecvBytes = 0;
+        uint64_t maxPeerSendBytes = 0;
+        uint64_t maxPeerRecvBytes = 0;
         for (uint64_t start = 0; start < localExpertNum; start += expertsPerRound) {
             const uint64_t end = std::min(start + expertsPerRound, localExpertNum);
-            maxSendBytes = std::max(maxSendBytes, (sendPrefix[end] - sendPrefix[start]) * yRowBytes);
-            maxRecvBytes = std::max(maxRecvBytes, (recvPrefix[end] - recvPrefix[start]) * yRowBytes);
+            for (uint64_t rankIdx = 0; rankIdx < rankDim; rankIdx++) {
+                maxPeerSendBytes =
+                    std::max(maxPeerSendBytes, (sendPrefix[rankIdx][end] - sendPrefix[rankIdx][start]) * yRowBytes);
+                maxPeerRecvBytes =
+                    std::max(maxPeerRecvBytes, (recvPrefix[rankIdx][end] - recvPrefix[rankIdx][start]) * yRowBytes);
+            }
         }
-        const std::string expectValues = "maxRoundSendBytes=" + std::to_string(maxSendBytes) +
-                                         ", maxRoundRecvBytes=" + std::to_string(maxRecvBytes) +
-                                         " (limit 268435456 bytes = 256MB), N1=" + std::to_string(param.gmmYShape[1]);
+        // 仅逐peer守卫: 失败必源于单次(卡对卡)通信量超限, 总量上界由逐peer校验自然保证;
+        // 期望值与tiling侧同用 GMM_A2AV_CCU_SINGLE_COMM_BYTES_LIMIT 拼接, 保证两侧文案同源
+        const uint64_t singleCommBytesLimit = Mc2Tiling::GMM_A2AV_CCU_SINGLE_COMM_BYTES_LIMIT;
+        const std::string expectValues = "maxPeerSendBytes=" + std::to_string(maxPeerSendBytes) +
+                                         ", maxPeerRecvBytes=" + std::to_string(maxPeerRecvBytes) + " (limit " +
+                                         std::to_string(singleCommBytesLimit) +
+                                         " bytes = " + std::to_string(singleCommBytesLimit / (1024UL * 1024UL)) +
+                                         "MB), N1=" + std::to_string(param.gmmYShape[1]);
         Mc2ErrorCodeUT::ExpectExcelFormalError("EZ0027", "send_counts, recv_counts", expectValues.c_str());
     }
 

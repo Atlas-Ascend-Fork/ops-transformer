@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 #include <iostream>
+#include <string>
 #include <gtest/gtest.h>
 #include "mc2/common/tests/ut/internal_fallback_assertions.h"
 #include "../../../../op_host/op_tiling/grouped_mat_mul_allto_allv_tiling.h"
@@ -222,10 +223,15 @@ TEST_P(GroupedMatMulAlltoAllvArch22TilingTest, ShapeSize)
                                                {{"correct_value", "[2, 8]"}, {"op_name", "GroupedMatMulAlltoAllv"}});
     }
     if (testParam.testName == "Test_a5_ccu_256mb_blocked") {
-        // e=4, N1=4096: 单专家批 65536行 * 8192B = 536870912B, 超过256MB
-        Mc2ErrorCodeUT::ExpectExcelFormalError(
-            "EZ0027", "send_counts, recv_counts",
-            "maxRoundSendBytes=536870912, maxRoundRecvBytes=536870912 (limit 268435456 bytes = 256MB), N1=4096");
+        // e=4, N1=4096: 单专家批单peer 32769行 * 8192B = 268443648B, 超过256MB(逐peer拦截);
+        // 期望值与tiling侧同用 GMM_A2AV_CCU_SINGLE_COMM_BYTES_LIMIT 拼接, 保证两侧文案同源
+        const uint64_t peerBytes = 32769UL * 8192UL; // 单peer单轮发送/接收字节数
+        const uint64_t singleCommBytesLimit = Mc2Tiling::GMM_A2AV_CCU_SINGLE_COMM_BYTES_LIMIT;
+        const std::string expectValues =
+            "maxPeerSendBytes=" + std::to_string(peerBytes) + ", maxPeerRecvBytes=" + std::to_string(peerBytes) +
+            " (limit " + std::to_string(singleCommBytesLimit) +
+            " bytes = " + std::to_string(singleCommBytesLimit / (1024UL * 1024UL)) + "MB), N1=4096";
+        Mc2ErrorCodeUT::ExpectExcelFormalError("EZ0027", "send_counts, recv_counts", expectValues.c_str());
     }
     if (testParam.testName == "Test_a5_ccu_8round_split" || testParam.testName == "Test_a5_ccu_256mb_boundary_exact") {
         // CCU: CeilDiv(32, 8) = 4专家/批共8轮; 二次执行解析tilingData锁定分批, 防撤掉切分逻辑后伪通过
@@ -286,7 +292,7 @@ static TestParam g_testParams[] = {
      "Ascend950"},
     // A5 CCU: 白名单对非960dt零干预, 默认算法配置, key=1(有共享专家/无转置/CCU)
     {"Test_a5_ccu", {}, {}, {}, ge::GRAPH_SUCCESS, false, "Ascend950", "ccu", "default", 1UL},
-    // A5 CCU 256MB拦截: e=32按CeilDiv(32,8)均分为4专家/批共8轮, 每轮160MB放行
+    // A5 CCU 256MB拦截: e=32按CeilDiv(32,8)均分为4专家/批共8轮, 每轮单peer 80MB、总量1.25GB放行
     {"Test_a5_ccu_8round_split",
      {{"A", "163840"}, {"BSK", "163840"}, {"BS", "81920"}, {"e", "32"}, {"epWorldSize", "2"}},
      {{"sendCounts", std::vector<int64_t>(64, 2560)}, {"recvCounts", std::vector<int64_t>(64, 2560)}},
@@ -297,9 +303,15 @@ static TestParam g_testParams[] = {
      "ccu",
      "default",
      1UL},
-    // A5 CCU 256MB边界: e=32按4专家/批, 单轮恰为268435456B(32768行*8192B), <=闭区间放行
+    // A5 CCU 256MB边界: e=32按4专家/批, 单peer单轮恰为268435456B(4专家×4096行×16384B), <=闭区间放行
     {"Test_a5_ccu_256mb_boundary_exact",
-     {{"A", "262144"}, {"BSK", "262144"}, {"BS", "131072"}, {"e", "32"}, {"epWorldSize", "2"}},
+     {{"A", "262144"},
+      {"BSK", "262144"},
+      {"BS", "131072"},
+      {"e", "32"},
+      {"epWorldSize", "2"},
+      {"N1", "8192"},
+      {"yDim1", "8192"}},
      {{"sendCounts", std::vector<int64_t>(64, 4096)}, {"recvCounts", std::vector<int64_t>(64, 4096)}},
      {},
      ge::GRAPH_SUCCESS,
@@ -308,10 +320,10 @@ static TestParam g_testParams[] = {
      "ccu",
      "default",
      1UL},
-    // A5 CCU 256MB拦截: e=4按CeilDiv(4,8)切单专家/批共4轮, 每轮512MB报错拦截
+    // A5 CCU 256MB拦截: e=4按CeilDiv(4,8)切单专家/批共4轮, 单peer单轮32769行*8192B=268443648B超256MB, 逐peer报错拦截
     {"Test_a5_ccu_256mb_blocked",
-     {{"A", "262144"}, {"BSK", "262144"}, {"BS", "131072"}, {"epWorldSize", "8"}},
-     {{"sendCounts", std::vector<int64_t>(32, 8192)}, {"recvCounts", std::vector<int64_t>(32, 8192)}},
+     {{"A", "1048608"}, {"BSK", "1048608"}, {"BS", "524304"}, {"epWorldSize", "8"}},
+     {{"sendCounts", std::vector<int64_t>(32, 32769)}, {"recvCounts", std::vector<int64_t>(32, 32769)}},
      {},
      ge::GRAPH_FAILED,
      false,
