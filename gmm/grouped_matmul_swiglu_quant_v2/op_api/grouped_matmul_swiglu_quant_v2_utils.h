@@ -91,11 +91,20 @@ inline std::string SupportListToString(const std::vector<DataType>& supportList)
         } \
     } while (0)
 
+inline bool IsOutOfRangeFormat(op::Format format)
+{
+    return format < op::Format::FORMAT_NCHW || format >= op::Format::FORMAT_END;
+}
+
+inline std::string FormatToLogString(op::Format format)
+{
+    return IsOutOfRangeFormat(format) ? std::to_string(static_cast<int32_t>(format)) :
+                                        std::string(op::ToString(format).GetString());
+}
+
 #define GMM_SWIGLU_CHECK_FORMAT(tensor, paramName, correctFormat, retExpr) \
     do { \
-        if (op::IsPrivateFormat((tensor)->GetStorageFormat())) { \
-            OP_LOGE_FOR_INVALID_FORMAT(apiName_.c_str(), paramName, \
-                                       op::ToString((tensor)->GetStorageFormat()).GetString(), correctFormat); \
+        if (!CheckTensorFormat((tensor), paramName, correctFormat)) { \
             retExpr; \
         } \
     } while (0)
@@ -1555,26 +1564,41 @@ protected:
         return CheckQuantModeDtype(xDtype, weightDtype, x, xScale, groupList, output, outputScale);
     }
 
+    bool CheckTensorFormat(const aclTensor* tensor, const char* paramName, const char* correctFormat,
+                           bool allowWeightNz = false) const
+    {
+        const auto storageFormat = tensor->GetStorageFormat();
+        const bool isAllowedPrivateWeight = allowWeightNz && (storageFormat == op::Format::FORMAT_FRACTAL_NZ ||
+                                                              storageFormat == op::Format::FORMAT_FRACTAL_NZ_C0_32);
+        if (IsOutOfRangeFormat(storageFormat) || (op::IsPrivateFormat(storageFormat) && !isAllowedPrivateWeight)) {
+            OP_LOGE_FOR_INVALID_FORMAT(apiName_.c_str(), paramName, FormatToLogString(storageFormat), correctFormat);
+            return false;
+        }
+        return true;
+    }
+
     bool CheckFormat() override
     {
+        const auto npuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
         size_t wLength = gmmDsqParams_.weight->Size();
         for (size_t i = 0; i < wLength; i++) {
             const aclTensor* weightScale = (*gmmDsqParams_.weightScale)[i];
             const aclTensor* weight = (*gmmDsqParams_.weight)[i];
-            if ((op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9201 ||
-                 op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9202) &&
-                gmmDsqParams_.quantMode == QUNAT_MODE_PERTOKEN && op::IsPrivateFormat(weight->GetStorageFormat())) {
-                OP_LOGE_FOR_INVALID_FORMAT(apiName_.c_str(), "weight",
-                                           op::ToString(weight->GetStorageFormat()).GetString(), "ND");
+            if (!CheckTensorFormat(weight, "weight", "a supported format", /*allowWeightNz=*/true)) {
+                return false;
+            }
+            const auto weightFormat = weight->GetStorageFormat();
+            if ((npuArch == NpuArch::DAV_9201 || npuArch == NpuArch::DAV_9202) &&
+                gmmDsqParams_.quantMode == QUNAT_MODE_PERTOKEN && op::IsPrivateFormat(weightFormat)) {
+                OP_LOGE_FOR_INVALID_FORMAT(apiName_.c_str(), "weight", FormatToLogString(weightFormat), "ND");
                 return false;
             }
             if (gmmDsqParams_.isMxA8W4 || gmmDsqParams_.isMxA8Hif4) {
-                const bool supportsNzC032 =
-                    !gmmDsqParams_.isMxA8Hif4 && op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510;
-                if (weight->GetStorageFormat() != op::Format::FORMAT_FRACTAL_NZ &&
-                    (!supportsNzC032 || weight->GetStorageFormat() != op::Format::FORMAT_FRACTAL_NZ_C0_32)) {
+                const bool supportsNzC032 = !gmmDsqParams_.isMxA8Hif4 && npuArch == NpuArch::DAV_3510;
+                if (weightFormat != op::Format::FORMAT_FRACTAL_NZ &&
+                    (!supportsNzC032 || weightFormat != op::Format::FORMAT_FRACTAL_NZ_C0_32)) {
                     OP_LOGE_FOR_INVALID_FORMAT(
-                        apiName_.c_str(), "weight", op::ToString(weight->GetStorageFormat()).GetString(),
+                        apiName_.c_str(), "weight", FormatToLogString(weightFormat),
                         supportsNzC032 ? "{FORMAT_FRACTAL_NZ, FORMAT_FRACTAL_NZ_C0_32}" : "FORMAT_FRACTAL_NZ");
                     return false;
                 }
