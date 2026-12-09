@@ -70,13 +70,13 @@ ASCENDC_TPL_ARGS_DECL(FlashAttn,
                       ASCENDC_TPL_UINT_DECL(Config, ASCENDC_TPL_4_BW, ASCENDC_TPL_UI_RANGE, 1, 0, 15), );
 
 ASCENDC_TPL_SEL(
-    // ND: D=64/128/256; BAND with D=256 uses config=5.
+    // ND: D=64/128/256, D=192(DV=128, config=6); BAND with D=256 uses config=5.
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_BSND,
                                               InOutLayoutType_BNSD, InOutLayoutType_TND, InOutLayoutType_BNSD_BSND),
                          ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, 0, 1, 2, 3),
                          ASCENDC_TPL_BOOL_SEL(HasAttenMask, false, true), ASCENDC_TPL_BOOL_SEL(HasDrop, false),
                          ASCENDC_TPL_UINT_SEL(TemplateId, ASCENDC_TPL_UI_LIST, 0),
-                         ASCENDC_TPL_UINT_SEL(Config, ASCENDC_TPL_UI_LIST, 1, 2, 4, 5),
+                         ASCENDC_TPL_UINT_SEL(Config, ASCENDC_TPL_UI_LIST, 1, 2, 4, 5, 6),
                          ASCENDC_TPL_TILING_STRUCT_SEL(FlashAttnTilingData)),
     // Unmerged DN: D=64/128.
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_BSND,

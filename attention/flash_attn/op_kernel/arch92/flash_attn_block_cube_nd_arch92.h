@@ -354,12 +354,13 @@ public:
 
     // Full tile: two K slices x two N slices. Each N slice retains its own L0C
     // accumulator until both K slices complete; VEC receives one whole-tile notification.
+    // baseK 在函数内按 D 推导：D=192 时切 96/96 均分，其余 128。
     __aicore__ inline void IterateBmmKnSplit(LocalTensor<MM_T>& dstUb, const LocalTensor<Q_T>& aL1,
                                              const LocalTensor<KV_T>& bL1, const MMParam& param, uint32_t firstL0C,
                                              RunInfo& runInfo)
     {
-        // K、N 各切 128：每块 L0B 为 128x128，占 32 KiB，可乒乓复用。
-        constexpr uint32_t baseK = 128;
+        constexpr uint32_t baseK = (dBaseSize == 192U) ? 96U : 128U;
+        // K、N 各切块：每块 L0A/L0B ≤ 32 KiB，可乒乓复用。
         constexpr uint32_t baseN = 128;
         const uint32_t kLoops = (param.singleK + baseK - 1) / baseK;
         const uint32_t nLoops = (param.singleN + baseN - 1) / baseN;

@@ -31,8 +31,8 @@ inline void SetMBaseSize(uint32_t vHeadDim, FAMaskMode maskMode, uint32_t& mBase
     }
 }
 
-inline void SetKernelTemplateId(uint32_t vHeadDim, int32_t maxSeqQ, uint32_t mBaseSize, FAMaskMode maskMode,
-                                uint32_t& templateId)
+inline void SetKernelTemplateId(uint32_t qkHeadDim, uint32_t vHeadDim, int32_t maxSeqQ, uint32_t mBaseSize,
+                                FAMaskMode maskMode, uint32_t& templateId)
 {
     if (maxSeqQ == -1) { // 默认走ND模板，GS1合轴
         templateId = FA_Template_ND;
@@ -40,6 +40,11 @@ inline void SetKernelTemplateId(uint32_t vHeadDim, int32_t maxSeqQ, uint32_t mBa
     }
 
     if (vHeadDim == V_HEAD_DIM_128) {
+        if (qkHeadDim == 192U) {
+            // 192/128 暂时统一走 ND 模板（待 DN 方案确定后删除本分支）
+            templateId = FA_Template_ND;
+            return;
+        }
         if (maxSeqQ < mBaseSize) { // maxSeqQ < mBaseSize时，走ND模板，GS1合轴打满mBase，达成cube bound
             templateId = FA_Template_ND;
         } else if (maskMode == FAMaskMode::BAND) { // BAND: DN模板S2切256，band模式ub不足，走ND模板
@@ -71,6 +76,7 @@ inline void SetS2BaseSize(uint32_t templateId, uint32_t vHeadDim, uint32_t& s2Ba
 /**
  * @brief 根据算子参数决定模板类型及切块大小，纯函数，不依赖任何类。
  *
+ * @param qkHeadDim   Q/K 的 head dim
  * @param vHeadDim    V 的 head dim
  * @param maskMode    mask 模式（0/3/4）
  * @param maxSeqQ     Q 的最大序列长度，-1 表示默认值
@@ -78,12 +84,12 @@ inline void SetS2BaseSize(uint32_t templateId, uint32_t vHeadDim, uint32_t& s2Ba
  * @param mBaseSize   [out] mBase 切块大小
  * @param s2BaseSize  [out] s2 切块大小
  */
-inline void GetConfigInfo(uint32_t vHeadDim, int32_t maskMode, int32_t maxSeqQ, uint32_t& templateId,
-                          uint32_t& mBaseSize, uint32_t& s2BaseSize)
+inline void GetConfigInfo(uint32_t qkHeadDim, uint32_t vHeadDim, int32_t maskMode, int32_t maxSeqQ,
+                          uint32_t& templateId, uint32_t& mBaseSize, uint32_t& s2BaseSize)
 {
     const FAMaskMode mask = static_cast<FAMaskMode>(maskMode);
     SetMBaseSize(vHeadDim, mask, mBaseSize);
-    SetKernelTemplateId(vHeadDim, maxSeqQ, mBaseSize, mask, templateId);
+    SetKernelTemplateId(qkHeadDim, vHeadDim, maxSeqQ, mBaseSize, mask, templateId);
     SetS2BaseSize(templateId, vHeadDim, s2BaseSize);
 }
 

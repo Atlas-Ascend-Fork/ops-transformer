@@ -35,6 +35,9 @@ static constexpr ConfigParams ConfigValue[] = {
      inferDTemplateType::Aligned256, inferDTemplateType::Aligned256, 1, 1, 1, 1, 3, 2, 2}, // config=4
     {inferS1TemplateType::Aligned64, inferS2TemplateType::Aligned256, inferDTemplateType::Aligned256,
      inferDTemplateType::Aligned256, inferDTemplateType::Aligned256, 2, 1, 2, 2, 3, 2, 2}, // config=5
+    {inferS1TemplateType::Aligned128, inferS2TemplateType::Aligned128, inferDTemplateType::Aligned192,
+     inferDTemplateType::Aligned128, inferDTemplateType::Aligned128, 2, 1, 2, 2, 3, 2,
+     4}, // config=6: ND (M=128, S2=128, D=192, DV=128)
 };
 
 #endif // FLASH_ATTN_CONFIG_DEF_ARCH92_H_

@@ -528,7 +528,8 @@ void FlashAttnMetadataCpuKernel::InitLoadBalanceParams()
     bool dnUnmergedRouted = false;
     if (socVersion_.find("Ascend960") != std::string::npos) {
         uint32_t templateId = 0;
-        optiling::flash_attn::fa_tiling_util::GetConfigInfo(static_cast<uint32_t>(headDimV_), maskMode_, maxSeqlenQ_,
+        optiling::flash_attn::fa_tiling_util::GetConfigInfo(static_cast<uint32_t>(headDim_),
+                                                            static_cast<uint32_t>(headDimV_), maskMode_, maxSeqlenQ_,
                                                             templateId, mBaseSize_, s2BaseSize_);
         maxUsedAicCores_ = optiling::flash_attn::fa_tiling_util::GetMaxUsedAicCores(
             aicCoreNum_, baseInfo.batchSize, numHeadsKv_, gSize, maxSeqlenQ_, maxSeqlenKv_, mBaseSize_ * cvRatio,

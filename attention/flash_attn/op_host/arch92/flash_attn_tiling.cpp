@@ -40,8 +40,9 @@ void FlashAttnTilingImplArch92::SplitPolicy()
         winLeft = MASK_MODE_INT_MAX;
         winRight = MASK_MODE_INT_MAX;
     }
-    fa_tiling_util::GetConfigInfo(static_cast<uint32_t>(faInfo_->vHeadDim), static_cast<int32_t>(faInfo_->maskMode),
-                                  faInfo_->maxSeqQ, templateId_, sOuterFactor_, sInnerFactor_);
+    fa_tiling_util::GetConfigInfo(static_cast<uint32_t>(faInfo_->qkHeadDim), static_cast<uint32_t>(faInfo_->vHeadDim),
+                                  static_cast<int32_t>(faInfo_->maskMode), faInfo_->maxSeqQ, templateId_, sOuterFactor_,
+                                  sInnerFactor_);
 
     OP_LOGI(faInfo_->opName, "vHeadDim:%d, maskMode:%d, maxSeqQ:%d, templateId_:%d, sOuterFactor_:%d, sInnerFactor_:%d",
             faInfo_->vHeadDim, faInfo_->maskMode, faInfo_->maxSeqQ, templateId_, sOuterFactor_, sInnerFactor_);
@@ -57,25 +58,26 @@ void FlashAttnTilingImplArch92::UpdateTilingKeyConfig()
             tilingKeyInfo_.config = 1; // (M=64, S2=256, D=64)
         } else if (faInfo_->qkHeadDim == 128) {
             tilingKeyInfo_.config = 2; // (M=128, S2=128, D=128)
+        } else if (faInfo_->qkHeadDim == 192 && faInfo_->vHeadDim == 128) {
+            // MLA 非吸收场景：模板 D=192、DV=128、originalDV=128（对齐 arch35 config6）
+            tilingKeyInfo_.config = 6; // (M=128, S2=128, D=192, DV=128)
         } else if (faInfo_->qkHeadDim == 256) {
             // mask_mode=4(BAND) 使用基线 M=64 档(config=5)，其余走 M=96 新方案(config=4)
             tilingKeyInfo_.config = (faInfo_->maskMode == static_cast<int64_t>(MaskMode::BAND)) ? 5 : 4;
         } else {
-            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(faInfo_->opName, "qkHeadDim(Head num of Q/K)",
-                                                   std::to_string(faInfo_->qkHeadDim).c_str(),
-                                                   "The value of qkHeadDim(Head num of Q/K) can only be 64/128/256");
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                faInfo_->opName, "qkHeadDim(head_dim of Q/K)", std::to_string(faInfo_->qkHeadDim).c_str(),
+                "The value of qkHeadDim(head_dim of Q/K) can only be 64/128/192/256");
         }
     } else { // FA_Template_DN
         if (faInfo_->qkHeadDim == 64) {
             tilingKeyInfo_.config = 1; // (M=64, S2=256, D=64)
         } else if (faInfo_->qkHeadDim == 128) {
             tilingKeyInfo_.config = 3; // (M=128, S2=256, D=128)
-        } else if (faInfo_->qkHeadDim == 256) {
-            tilingKeyInfo_.config = 4; // (M=64, S2=256, D=256)
         } else {
-            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(faInfo_->opName, "qkHeadDim(Head num of Q/K)",
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(faInfo_->opName, "qkHeadDim(head_dim of Q/K)",
                                                    std::to_string(faInfo_->qkHeadDim).c_str(),
-                                                   "The value of qkHeadDim(Head num of Q/K) can only be 64/128/256");
+                                                   "The value of qkHeadDim(head_dim of Q/K) can only be 64/128");
         }
     }
 }
