@@ -23,7 +23,7 @@ namespace optiling {
 // 合法输入下 Tiling 失败时，按 EZ1008 正式错误码首报（Arglist: op_name, reason），并输出 PLOG 上下文
 inline void ReportTilingFailure(const char* opName, const char* reason)
 {
-    OP_LOGE_WITHOUT_REPORT(opName, "%s\n", reason);
+    OP_LOGE_WITHOUT_REPORT(opName, "%s", reason);
     const std::vector<const char*> msgKey = {"opName", "reason"};
     const std::vector<const char*> msgvalue = {opName, reason};
     REPORT_PREDEFINED_ERR_MSG("EZ1008", msgKey, msgvalue);
@@ -122,7 +122,9 @@ ge::graphStatus NormRopeConcatTiling::CheckInput(const InputTensorInfo& x)
                 OP_CHECK_IF(shape.GetDim(ROPE_SEQ_DIM) > maxSeq_,
                             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                                 context_.opName, FORWARD_INPUT_NAME[x.index], ShapeToString(shape).c_str(),
-                                "the seq dim of this input must not exceed the max sequence length"),
+                                ("the seq dim of this input must not exceed the max sequence length (" +
+                                 std::to_string(maxSeq_) + ")")
+                                    .c_str()),
                             return ge::GRAPH_FAILED);
                 OP_CHECK_IF(shape.GetDim(ROPE_DIM_DIM) != headDim_,
                             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
@@ -170,24 +172,28 @@ ge::graphStatus NormRopeConcatTiling::CheckInput()
     int64_t normType = *context_.normType;
     OP_CHECK_IF(!IsNormTypeValid(normType),
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_.opName, "norm_type", std::to_string(normType).c_str(),
-                                                      "the value of norm_type is out of the supported range"),
+                                                      "the value of norm_type is out of the supported range [0, 4] "
+                                                      "(NONE to RMS_NORM_AFFINE)"),
                 return ge::GRAPH_FAILED);
     int64_t normAddedType = *context_.normAddedType;
     OP_CHECK_IF(
         !IsNormTypeValid(normAddedType),
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_.opName, "norm_added_type", std::to_string(normAddedType).c_str(),
-                                              "the value of norm_added_type is out of the supported range"),
+                                              "the value of norm_added_type is out of the supported range [0, 4] "
+                                              "(NONE to RMS_NORM_AFFINE)"),
         return ge::GRAPH_FAILED);
     int64_t ropeType = *context_.ropeType;
     OP_CHECK_IF(!IsRopeTypeValid(ropeType),
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_.opName, "rope_type", std::to_string(ropeType).c_str(),
-                                                      "the value of rope_type is out of the supported range"),
+                                                      "the value of rope_type is out of the supported range [0, 2] "
+                                                      "(NONE, INTERLEAVE, HALF)"),
                 return ge::GRAPH_FAILED);
     int64_t concatOrder = *context_.concatOrder;
     OP_CHECK_IF(
         !IsConcatOrderValid(concatOrder),
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_.opName, "concat_order", std::to_string(concatOrder).c_str(),
-                                              "the value of concat_order is out of the supported range"),
+                                              "the value of concat_order is out of the supported range [0, 1] "
+                                              "(BEFORE_ENCODER, AFTER_ENCODER)"),
         return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
@@ -466,11 +472,13 @@ ge::graphStatus NormRopeConcatTiling::ComputeUBTilingStrategy()
     avgHeads_ = (compileInfo_.ubSize - ropeCoef * ropeUsedUbSize - normCoef * normUsedUbSize) / oneHeadUbSize;
     avgHeads_ = std::min(avgHeads_, static_cast<int64_t>(AVGHEAD_MAX_NUM));
     avgHeads_ = std::min(avgHeads_, headNum_);
-    OP_CHECK_IF(
-        avgHeads_ == 0,
-        ReportTilingFailure(context_.opName,
-                            ("the input dim is too large to be tiled, headDim=" + std::to_string(headDim_)).c_str()),
-        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(avgHeads_ == 0,
+                ReportTilingFailure(context_.opName,
+                                    ("the input dim is too large to be tiled, avgHeads=" + std::to_string(avgHeads_) +
+                                     ", headNum=" + std::to_string(headNum_) + ", headDim=" + std::to_string(headDim_) +
+                                     ", the valid range of avgHeads is [1, " + std::to_string(AVGHEAD_MAX_NUM) + "]")
+                                        .c_str()),
+                return ge::GRAPH_FAILED);
     splitHeadNum_ = CeilDiv(headNum_, avgHeads_);
     tailHeads_ = headNum_ - (splitHeadNum_ - 1) * avgHeads_;
     return ge::GRAPH_SUCCESS;

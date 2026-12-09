@@ -384,5 +384,7 @@ TEST_F(NormRopeConcatTiling, norm_rope_concat_tiling_ub_failure_reports_ez1008)
         args.emplace(reports[0].args_key[i].get(), reports[0].args_value[i].get());
     }
     EXPECT_EQ(args["opName"], "NormRopeConcat");
-    EXPECT_EQ(args["reason"], "the input dim is too large to be tiled, headDim=64");
+    EXPECT_EQ(args["reason"],
+              "the input dim is too large to be tiled, avgHeads=0, headNum=8, headDim=64, the valid range of "
+              "avgHeads is [1, 4096]");
 }

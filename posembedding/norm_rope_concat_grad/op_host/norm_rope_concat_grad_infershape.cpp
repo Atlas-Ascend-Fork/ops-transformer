@@ -36,7 +36,9 @@ static ge::graphStatus CheckShape(gert::InferShapeContext* context, const gert::
             ("batch=" + std::to_string(shape->GetDim(BATCH_DIM)) + ",head=" + std::to_string(shape->GetDim(HEAD_DIM)) +
              ",dim=" + std::to_string(shape->GetDim(DIM_DIM)))
                 .c_str(),
-            "the batch, head and dim of this input must be the same as query");
+            ("the batch, head and dim of this input must be the same as query (batch=" + std::to_string(batch) +
+             ", head=" + std::to_string(head) + ", dim=" + std::to_string(dim) + ")")
+                .c_str());
         return ge::GRAPH_FAILED;
     }
     seq = shape->GetDim(SEQ_DIM);
@@ -59,7 +61,9 @@ static ge::graphStatus CheckTransposeShape(gert::InferShapeContext* context, con
             ("batch=" + std::to_string(shape->GetDim(BATCH_DIM)) +
              ",head=" + std::to_string(shape->GetDim(T_HEAD_DIM)) + ",dim=" + std::to_string(shape->GetDim(DIM_DIM)))
                 .c_str(),
-            "the batch, head and dim of this input must be the same as query");
+            ("the batch, head and dim of this input must be the same as query (batch=" + std::to_string(batch) +
+             ", head=" + std::to_string(head) + ", dim=" + std::to_string(dim) + ")")
+                .c_str());
         return ge::GRAPH_FAILED;
     }
     seq = shape->GetDim(T_SEQ_DIM);

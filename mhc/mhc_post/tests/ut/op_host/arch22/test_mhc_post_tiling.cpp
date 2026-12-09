@@ -13,6 +13,7 @@
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
 #include "op_common/op_host/util/op_const_def.h"
+#include "experiment/metadef/common/util/error_manager/error_manager.h"
 
 using namespace std;
 using namespace optiling;
@@ -136,4 +137,84 @@ TEST_F(MhcPostTilingArch22, test_mhc_post_invalid_d)
                                               },
                                               &compileInfo, kSocVersion910B);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// The outer wrapper GetShapeAttrsInfo->CheckParam of the arch22 copy used to be a formal macro as well, so a
+// failure path through CheckParam produced a double first report ("inner check EZ0009 + outer EZ0009"). After
+// switching to OP_LOGE_WITHOUT_REPORT only the single first error of CheckInputShapePositive remains. CheckParam
+// of arch22 runs CheckShapeAllPositive first; all shapes are consistent with each other (d_=0), so the
+// non-positive dimension check is reached directly.
+TEST_F(MhcPostTilingArch22, test_mhc_post_non_positive_dim_reports_single_ez0009)
+{
+    MhcPostCompileInfo compileInfo = {64, 64, platform_ascendc::SocVersion::ASCEND910B, Ops::Base::DAV_3002};
+    gert::TilingContextPara tilingContextPara("MhcPost",
+                                              {
+                                                  // input info: x, h_res, h_out, h_post
+                                                  {{{1, 128, 8, 0}, {1, 128, 8, 0}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{1, 128, 8, 8}, {1, 128, 8, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{1, 128, 0}, {1, 128, 0}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{1, 128, 8}, {1, 128, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  // output info
+                                                  {{{1, 128, 8, 0}, {1, 128, 8, 0}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  // attr
+                                              },
+                                              &compileInfo, kSocVersion910B);
+    auto& errors = ErrorManager::GetInstance();
+    ASSERT_EQ(errors.Init(), 0);
+    errors.GetRawErrorMessages();
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+    const auto reports = errors.GetRawErrorMessages();
+    ASSERT_EQ(reports.size(), 1U);
+    EXPECT_EQ(reports[0].error_id, "EZ0009");
+    ASSERT_EQ(reports[0].args_map.at("param_name"), "input");
+    ASSERT_EQ(reports[0].args_map.at("op_name"), "MhcPost");
+    ASSERT_EQ(reports[0].args_map.at("incorrect_shape"), "0");
+    ASSERT_EQ(reports[0].args_map.at("reason"), "shape dimension value must be positive");
+}
+
+// When the core num or UB size is 0, the tiling calculation would divide by zero or loop forever. After reading
+// them, GetPlatformInfo must report EZ1008 formally (opName/reason), and this must be the only first error on the
+// whole failure path. The inputs reuse the 4D success case; only the core num / UB size of the platform are
+// replaced.
+static void ExpectZeroPlatformValueReportsSingleEz1008(uint64_t coreNum, uint64_t ubSize)
+{
+    MhcPostCompileInfo compileInfo = {64, 64, platform_ascendc::SocVersion::ASCEND910B, Ops::Base::DAV_3002};
+    gert::TilingContextPara tilingContextPara(
+        "MhcPost",
+        {
+            // input info: x, h_res, h_out, h_post
+            {{{1, 1024, 4, 5120}, {1, 1024, 4, 5120}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{1, 1024, 4, 4}, {1, 1024, 4, 4}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{1, 1024, 5120}, {1, 1024, 5120}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{1, 1024, 4}, {1, 1024, 4}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            // output info
+            {{{1, 1024, 4, 5120}, {1, 1024, 4, 5120}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            // attr
+        },
+        &compileInfo, kSocVersion910B, coreNum, ubSize);
+    auto& errors = ErrorManager::GetInstance();
+    ASSERT_EQ(errors.Init(), 0);
+    errors.GetRawErrorMessages();
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+    const auto reports = errors.GetRawErrorMessages();
+    ASSERT_EQ(reports.size(), 1U);
+    EXPECT_EQ(reports[0].error_id, "EZ1008");
+    ASSERT_EQ(reports[0].args_map.at("opName"), "MhcPost");
+    ASSERT_EQ(reports[0].args_map.at("reason"), "num of core or ub size obtained from platform info is 0.");
+}
+
+TEST_F(MhcPostTilingArch22, test_mhc_post_zero_platform_value_reports_single_ez1008)
+{
+    ExpectZeroPlatformValueReportsSingleEz1008(0U, 262144U);
+    // The platform library subtracts 256 bytes from the configured UB size, so 256 is injected to make the source
+    // read 0 (injecting 0 would underflow).
+    ExpectZeroPlatformValueReportsSingleEz1008(64U, 256U);
 }

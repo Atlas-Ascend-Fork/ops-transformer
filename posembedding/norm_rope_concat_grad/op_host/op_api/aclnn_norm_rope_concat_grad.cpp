@@ -72,85 +72,133 @@ static bool CheckDtypeValid(const aclTensor* gradQueryOutput, const aclTensor* g
     OP_CHECK_DTYPE_NOT_SUPPORT(gradQueryOutput, DTYPE_SUPPORT_LIST, return false);
 
     DataType mainDtype = gradQueryOutput->GetDataType();
-    OP_CHECK(gradKeyOutput->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input gradKeyOutput dtype should be same with gradQueryOutput."),
-             return false);
-    OP_CHECK(gradValueOutput->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input gradValueOutput dtype should be same with gradQueryOutput."),
-             return false);
+    OP_CHECK(
+        gradKeyOutput->GetDataType() == mainDtype,
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input gradKeyOutput dtype %s should be same with gradQueryOutput dtype %s.",
+                op::ToString(gradKeyOutput->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
+        return false);
+    OP_CHECK(
+        gradValueOutput->GetDataType() == mainDtype,
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input gradValueOutput dtype %s should be same with gradQueryOutput dtype %s.",
+                op::ToString(gradValueOutput->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
+        return false);
     OP_CHECK(query->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input query dtype should be same with gradQueryOutput."), return false);
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input query dtype %s should be same with gradQueryOutput dtype %s.",
+                     op::ToString(query->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
+             return false);
     OP_CHECK(key->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input key dtype should be same with gradQueryOutput."), return false);
-    OP_CHECK(encoderQuery == nullptr || encoderQuery->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input encoderQuery dtype should be same with gradQueryOutput."),
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input key dtype %s should be same with gradQueryOutput dtype %s.",
+                     op::ToString(key->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
              return false);
+    OP_CHECK(
+        encoderQuery == nullptr || encoderQuery->GetDataType() == mainDtype,
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input encoderQuery dtype %s should be same with gradQueryOutput dtype %s.",
+                op::ToString(encoderQuery->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
+        return false);
     OP_CHECK(encoderKey == nullptr || encoderKey->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input encoderKey dtype should be same with gradQueryOutput."),
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input encoderKey dtype %s should be same with gradQueryOutput dtype %s.",
+                     op::ToString(encoderKey->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
              return false);
-    OP_CHECK(normQueryWeight == nullptr || normQueryWeight->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normQueryWeight dtype should be same with gradQueryOutput."),
-             return false);
-    OP_CHECK(normKeyWeight == nullptr || normKeyWeight->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normKeyWeight dtype should be same with gradQueryOutput."),
-             return false);
-    OP_CHECK(normAddedQueryWeight == nullptr || normAddedQueryWeight->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normAddedQueryWeight dtype should be same with gradQueryOutput."),
-             return false);
+    OP_CHECK(
+        normQueryWeight == nullptr || normQueryWeight->GetDataType() == mainDtype,
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normQueryWeight dtype %s should be same with gradQueryOutput dtype %s.",
+                op::ToString(normQueryWeight->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
+        return false);
+    OP_CHECK(
+        normKeyWeight == nullptr || normKeyWeight->GetDataType() == mainDtype,
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normKeyWeight dtype %s should be same with gradQueryOutput dtype %s.",
+                op::ToString(normKeyWeight->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
+        return false);
+    OP_CHECK(
+        normAddedQueryWeight == nullptr || normAddedQueryWeight->GetDataType() == mainDtype,
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "Input normAddedQueryWeight dtype %s should be same with gradQueryOutput dtype %s.",
+                op::ToString(normAddedQueryWeight->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
+        return false);
     OP_CHECK(normAddedKeyWeight == nullptr || normAddedKeyWeight->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normAddedKeyWeight dtype should be same with gradQueryOutput."),
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                     "Input normAddedKeyWeight dtype %s should be same with gradQueryOutput dtype %s.",
+                     op::ToString(normAddedKeyWeight->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
              return false);
     OP_CHECK(ropeSin == nullptr || ropeSin->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input ropeSin dtype should be same with gradQueryOutput."),
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input ropeSin dtype %s should be same with gradQueryOutput dtype %s.",
+                     op::ToString(ropeSin->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
              return false);
     OP_CHECK(ropeCos == nullptr || ropeCos->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input ropeCos dtype should be same with gradQueryOutput."),
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input ropeCos dtype %s should be same with gradQueryOutput dtype %s.",
+                     op::ToString(ropeCos->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
              return false);
     OP_CHECK(gradQuery == nullptr || gradQuery->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Output gradQuery dtype should be same with gradQueryOutput."),
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Output gradQuery dtype %s should be same with gradQueryOutput dtype %s.",
+                     op::ToString(gradQuery->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
              return false);
     OP_CHECK(gradKey == nullptr || gradKey->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Output gradKey dtype should be same with gradQueryOutput."),
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Output gradKey dtype %s should be same with gradQueryOutput dtype %s.",
+                     op::ToString(gradKey->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
              return false);
     OP_CHECK(gradValue == nullptr || gradValue->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Output gradValue dtype should be same with gradQueryOutput."),
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Output gradValue dtype %s should be same with gradQueryOutput dtype %s.",
+                     op::ToString(gradValue->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
              return false);
     OP_CHECK(gradEncoderQuery == nullptr || gradEncoderQuery->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Output gradEncoderQuery dtype should be same with gradQueryOutput."),
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                     "Output gradEncoderQuery dtype %s should be same with gradQueryOutput dtype %s.",
+                     op::ToString(gradEncoderQuery->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
              return false);
-    OP_CHECK(gradEncoderKey == nullptr || gradEncoderKey->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Output gradEncoderKey dtype should be same with gradQueryOutput."),
-             return false);
+    OP_CHECK(
+        gradEncoderKey == nullptr || gradEncoderKey->GetDataType() == mainDtype,
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Output gradEncoderKey dtype %s should be same with gradQueryOutput dtype %s.",
+                op::ToString(gradEncoderKey->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
+        return false);
     OP_CHECK(gradEncoderValue == nullptr || gradEncoderValue->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Output gradEncoderValue dtype should be same with gradQueryOutput."),
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                     "Output gradEncoderValue dtype %s should be same with gradQueryOutput dtype %s.",
+                     op::ToString(gradEncoderValue->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
              return false);
     OP_CHECK(gradNormQueryWeight == nullptr || gradNormQueryWeight->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Output gradNormQueryWeight dtype should be same with gradQueryOutput."),
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                     "Output gradNormQueryWeight dtype %s should be same with gradQueryOutput dtype %s.",
+                     op::ToString(gradNormQueryWeight->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
              return false);
     OP_CHECK(gradNormQueryBias == nullptr || gradNormQueryBias->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Output gradNormQueryBias dtype should be same with gradQueryOutput."),
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                     "Output gradNormQueryBias dtype %s should be same with gradQueryOutput dtype %s.",
+                     op::ToString(gradNormQueryBias->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
              return false);
     OP_CHECK(gradNormKeyWeight == nullptr || gradNormKeyWeight->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Output gradNormKeyWeight dtype should be same with gradQueryOutput."),
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                     "Output gradNormKeyWeight dtype %s should be same with gradQueryOutput dtype %s.",
+                     op::ToString(gradNormKeyWeight->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
              return false);
     OP_CHECK(gradNormKeyBias == nullptr || gradNormKeyBias->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Output gradNormKeyBias dtype should be same with gradQueryOutput."),
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                     "Output gradNormKeyBias dtype %s should be same with gradQueryOutput dtype %s.",
+                     op::ToString(gradNormKeyBias->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
              return false);
     OP_CHECK(
         gradNormAddedQueryWeight == nullptr || gradNormAddedQueryWeight->GetDataType() == mainDtype,
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Output gradNormAddedQueryWeight dtype should be same with gradQueryOutput."),
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "Output gradNormAddedQueryWeight dtype %s should be same with gradQueryOutput dtype %s.",
+                op::ToString(gradNormAddedQueryWeight->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
         return false);
     OP_CHECK(
         gradNormAddedQueryBias == nullptr || gradNormAddedQueryBias->GetDataType() == mainDtype,
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Output gradNormAddedQueryBias dtype should be same with gradQueryOutput."),
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "Output gradNormAddedQueryBias dtype %s should be same with gradQueryOutput dtype %s.",
+                op::ToString(gradNormAddedQueryBias->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
         return false);
     OP_CHECK(
         gradNormAddedKeyWeight == nullptr || gradNormAddedKeyWeight->GetDataType() == mainDtype,
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Output gradNormAddedKeyWeight dtype should be same with gradQueryOutput."),
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "Output gradNormAddedKeyWeight dtype %s should be same with gradQueryOutput dtype %s.",
+                op::ToString(gradNormAddedKeyWeight->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
         return false);
-    OP_CHECK(gradNormAddedKeyBias == nullptr || gradNormAddedKeyBias->GetDataType() == mainDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Output gradNormAddedKeyBias dtype should be same with gradQueryOutput."),
-             return false);
+    OP_CHECK(
+        gradNormAddedKeyBias == nullptr || gradNormAddedKeyBias->GetDataType() == mainDtype,
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "Output gradNormAddedKeyBias dtype %s should be same with gradQueryOutput dtype %s.",
+                op::ToString(gradNormAddedKeyBias->GetDataType()).GetString(), op::ToString(mainDtype).GetString()),
+        return false);
     return true;
 }
 
@@ -160,21 +208,37 @@ static bool CheckNormDtypeValid(const aclTensor* normQueryMean, const aclTensor*
                                 const aclTensor* normAddedKeyMean, const aclTensor* normAddedKeyRstd)
 {
     OP_CHECK(normQueryMean == nullptr || normQueryMean->GetDataType() == DataType::DT_FLOAT,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normQueryMean dtype should be DT_FLOAT."), return false);
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normQueryMean dtype %s should be DT_FLOAT.",
+                     op::ToString(normQueryMean->GetDataType()).GetString()),
+             return false);
     OP_CHECK(normQueryRstd == nullptr || normQueryRstd->GetDataType() == DataType::DT_FLOAT,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normQueryRstd dtype should be DT_FLOAT."), return false);
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normQueryRstd dtype %s should be DT_FLOAT.",
+                     op::ToString(normQueryRstd->GetDataType()).GetString()),
+             return false);
     OP_CHECK(normKeyMean == nullptr || normKeyMean->GetDataType() == DataType::DT_FLOAT,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normKeyMean dtype should be DT_FLOAT."), return false);
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normKeyMean dtype %s should be DT_FLOAT.",
+                     op::ToString(normKeyMean->GetDataType()).GetString()),
+             return false);
     OP_CHECK(normKeyRstd == nullptr || normKeyRstd->GetDataType() == DataType::DT_FLOAT,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normKeyRstd dtype should be DT_FLOAT."), return false);
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normKeyRstd dtype %s should be DT_FLOAT.",
+                     op::ToString(normKeyRstd->GetDataType()).GetString()),
+             return false);
     OP_CHECK(normAddedQueryMean == nullptr || normAddedQueryMean->GetDataType() == DataType::DT_FLOAT,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normAddedQueryMean dtype should be DT_FLOAT."), return false);
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normAddedQueryMean dtype %s should be DT_FLOAT.",
+                     op::ToString(normAddedQueryMean->GetDataType()).GetString()),
+             return false);
     OP_CHECK(normAddedQueryRstd == nullptr || normAddedQueryRstd->GetDataType() == DataType::DT_FLOAT,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normAddedQueryRstd dtype should be DT_FLOAT."), return false);
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normAddedQueryRstd dtype %s should be DT_FLOAT.",
+                     op::ToString(normAddedQueryRstd->GetDataType()).GetString()),
+             return false);
     OP_CHECK(normAddedKeyMean == nullptr || normAddedKeyMean->GetDataType() == DataType::DT_FLOAT,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normAddedKeyMean dtype should be DT_FLOAT."), return false);
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normAddedKeyMean dtype %s should be DT_FLOAT.",
+                     op::ToString(normAddedKeyMean->GetDataType()).GetString()),
+             return false);
     OP_CHECK(normAddedKeyRstd == nullptr || normAddedKeyRstd->GetDataType() == DataType::DT_FLOAT,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normAddedKeyRstd dtype should be DT_FLOAT."), return false);
+             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Input normAddedKeyRstd dtype %s should be DT_FLOAT.",
+                     op::ToString(normAddedKeyRstd->GetDataType()).GetString()),
+             return false);
     return true;
 }
 
