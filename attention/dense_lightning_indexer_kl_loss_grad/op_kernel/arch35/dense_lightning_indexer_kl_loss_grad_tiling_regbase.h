@@ -192,7 +192,7 @@ public:
     {
         return mm3ResWorkSpaceOffset;
     }
-    void set_mm3ResWorkSpaceOffset(uint32_t mm3ResWorkSpaceOffset)
+    void set_mm3ResWorkSpaceOffset(int64_t mm3ResWorkSpaceOffset)
     {
         this->mm3ResWorkSpaceOffset = mm3ResWorkSpaceOffset;
     }

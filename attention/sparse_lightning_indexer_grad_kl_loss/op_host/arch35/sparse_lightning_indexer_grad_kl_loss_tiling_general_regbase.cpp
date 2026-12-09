@@ -16,6 +16,12 @@
 #include "sparse_lightning_indexer_grad_kl_loss_tiling_general_regbase.h"
 #include "op_host/tiling_templates_registry.h"
 #include <tiling/tiling_api.h>
+#include <cmath>
+#include <cstdio>
+#include <cstdarg>
+#include <limits>
+#include <stdexcept>
+#include <string>
 
 using namespace ge;
 using namespace AscendC;
@@ -111,62 +117,76 @@ static auto CalcTailSize(T num1, T num2) -> T
     return mod != 0 ? mod : num2;
 }
 
+namespace {
+std::string InputErrorReason(const char* format, ...) FORMAT_PRINTF(1, 2);
+
+std::string InputErrorReason(const char* format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    va_list copiedArgs;
+    va_copy(copiedArgs, args);
+    const int length = std::vsnprintf(nullptr, 0, format, copiedArgs);
+    va_end(copiedArgs);
+    if (length < 0) {
+        va_end(args);
+        return format;
+    }
+    std::vector<char> message(static_cast<size_t>(length) + 1);
+    std::vsnprintf(message.data(), message.size(), format, args);
+    va_end(args);
+    return std::string(message.data(), static_cast<size_t>(length));
+}
+
+bool CheckInputRanks(gert::TilingContext* context, const char* layout)
+{
+    const size_t rank = std::string(layout) == "TND" ? 3 : 4;
+    const char* names[] = {"query",          "key",         "query_index", "key_index",  "weight",
+                           "sparse_indices", "softmax_max", "softmax_sum", "query_rope", "key_rope"};
+    for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); ++index) {
+        const auto* storageShape = context->GetOptionalInputShape(index);
+        OP_CHECK_IF(storageShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), names[index]),
+                    return false);
+        const auto& shape = storageShape->GetStorageShape();
+        const size_t expectedRank = index == WEIGHT_INPUT_INDEX ? rank - 1 : rank;
+        OP_CHECK_IF(shape.GetDimNum() != expectedRank,
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), names[index],
+                                                 std::to_string(shape.GetDimNum()).c_str(),
+                                                 std::to_string(expectedRank).c_str()),
+                    return false);
+        for (size_t dim = 0; dim < shape.GetDimNum(); ++dim) {
+            OP_CHECK_IF(shape.GetDim(dim) <= 0,
+                        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context->GetNodeName(), names[index],
+                                                              Ops::Base::ToString(shape).c_str(),
+                                                              "All dimensions must be positive"),
+                        return false);
+        }
+    }
+    return true;
+}
+} // namespace
+
 // 比较维度数值与输入是否能够对应
 ge::graphStatus SparseLightningIndexerGradKLLossTilingBaseRegbase::CheckOutPut()
 {
-    auto queryIndexShape = context_->GetInputShape(QUERY_INDEX_INPUT_INDEX)->GetStorageShape();
-    auto keyIndexShape = context_->GetInputShape(KEY_INDEX_INPUT_INDEX)->GetStorageShape();
-    auto weightsShape = context_->GetInputShape(WEIGHT_INPUT_INDEX)->GetStorageShape();
-    auto dQueryIndexShape = context_->GetOutputShape(D_QUERY_INDEX_OUTPUT_INDEX)->GetStorageShape();
-    auto dkeyIndexShape = context_->GetOutputShape(D_KEY_INDEX_OUTPUT_INDEX)->GetStorageShape();
-    auto dWeightsShape = context_->GetOutputShape(D_WEIGHTS_OUTPUT_INDEX)->GetStorageShape();
-
-    {
-        auto qIdxDimNum = queryIndexShape.GetDimNum();
-        if (qIdxDimNum != dQueryIndexShape.GetDimNum() ||
-            queryIndexShape.GetDim(DIM_NUM_0) != dQueryIndexShape.GetDim(DIM_NUM_0) ||
-            queryIndexShape.GetDim(DIM_NUM_1) != dQueryIndexShape.GetDim(DIM_NUM_1) ||
-            (qIdxDimNum > DIM_NUM_2 && queryIndexShape.GetDim(DIM_NUM_2) != dQueryIndexShape.GetDim(DIM_NUM_2)) ||
-            (qIdxDimNum > DIM_NUM_3 && queryIndexShape.GetDim(DIM_NUM_3) != dQueryIndexShape.GetDim(DIM_NUM_3))) {
-            OP_LOGE(context_,
-                    "SparseLightningIndexerGradKLLoss Input query_index %s is not equal to Output d_query_index %s",
-                    Ops::Base::ToString(queryIndexShape).c_str(), Ops::Base::ToString(dQueryIndexShape).c_str());
-            return ge::GRAPH_FAILED;
-        }
+    const uint32_t inputs[] = {QUERY_INDEX_INPUT_INDEX, KEY_INDEX_INPUT_INDEX, WEIGHT_INPUT_INDEX};
+    const uint32_t outputs[] = {D_QUERY_INDEX_OUTPUT_INDEX, D_KEY_INDEX_OUTPUT_INDEX, D_WEIGHTS_OUTPUT_INDEX};
+    const char* names[] = {"d_query_index", "d_key_index", "d_weight"};
+    for (size_t index = 0; index < 3; ++index) {
+        const auto& input = context_->GetInputShape(inputs[index])->GetStorageShape();
+        const auto& output = context_->GetOutputShape(outputs[index])->GetStorageShape();
+        OP_CHECK_IF(input != output,
+                    OP_LOGE_FOR_INVALID_SHAPE(opName, names[index], Ops::Base::ToString(output).c_str(),
+                                              Ops::Base::ToString(input).c_str()),
+                    return ge::GRAPH_FAILED);
     }
-
-    {
-        auto kIdxDimNum = keyIndexShape.GetDimNum();
-        if (kIdxDimNum != dkeyIndexShape.GetDimNum() ||
-            keyIndexShape.GetDim(DIM_NUM_0) != dkeyIndexShape.GetDim(DIM_NUM_0) ||
-            keyIndexShape.GetDim(DIM_NUM_1) != dkeyIndexShape.GetDim(DIM_NUM_1) ||
-            (kIdxDimNum > DIM_NUM_2 && keyIndexShape.GetDim(DIM_NUM_2) != dkeyIndexShape.GetDim(DIM_NUM_2)) ||
-            (kIdxDimNum > DIM_NUM_3 && keyIndexShape.GetDim(DIM_NUM_3) != dkeyIndexShape.GetDim(DIM_NUM_3))) {
-            OP_LOGE(context_,
-                    "SparseLightningIndexerGradKLLoss Input key_index %s is not equal to Output d_key_index %s",
-                    Ops::Base::ToString(keyIndexShape).c_str(), Ops::Base::ToString(dkeyIndexShape).c_str());
-            return ge::GRAPH_FAILED;
-        }
-    }
-
-    {
-        auto wDimNum = weightsShape.GetDimNum();
-        if (wDimNum != dWeightsShape.GetDimNum() || weightsShape.GetDim(DIM_NUM_0) != dWeightsShape.GetDim(DIM_NUM_0) ||
-            weightsShape.GetDim(DIM_NUM_1) != dWeightsShape.GetDim(DIM_NUM_1) ||
-            (wDimNum > DIM_NUM_2 && weightsShape.GetDim(DIM_NUM_2) != dWeightsShape.GetDim(DIM_NUM_2))) {
-            OP_LOGE(context_, "SparseLightningIndexerGradKLLoss Input weights %s is not equal to Output d_weights %s",
-                    Ops::Base::ToString(weightsShape).c_str(), Ops::Base::ToString(dWeightsShape).c_str());
-            return ge::GRAPH_FAILED;
-        }
-    }
-
     return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus SparseLightningIndexerGradKLLossTilingBaseRegbase::CheckContext()
 {
     auto attrs = context_->GetAttrs();
-    OP_CHECK_NULL_WITH_CONTEXT(context_, attrs);
+    OP_CHECK_IF(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "attributes"), return ge::GRAPH_FAILED);
     size_t idx = 0;
     // 输入属性参数验证
     auto scaleValuePtr = attrs->GetAttrPointer<float>(idx++);
@@ -177,9 +197,9 @@ ge::graphStatus SparseLightningIndexerGradKLLossTilingBaseRegbase::CheckContext(
     idx++;
     size_t* workspaces = context_->GetWorkspaceSizes(1);
 
-    OP_CHECK_NULL_WITH_CONTEXT(context_, scaleValuePtr);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, inputLayoutPtr);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, sparseModePtr);
+    OP_CHECK_IF(scaleValuePtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "scale_value"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(inputLayoutPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "layout"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(sparseModePtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "sparse_mode"), return ge::GRAPH_FAILED);
     OP_CHECK_NULL_WITH_CONTEXT(context_, workspaces);
 
     // 输入shape验证
@@ -197,30 +217,27 @@ ge::graphStatus SparseLightningIndexerGradKLLossTilingBaseRegbase::CheckContext(
     auto dWeightsShape = context_->GetOutputShape(D_WEIGHTS_OUTPUT_INDEX);
     auto lossShape = context_->GetOutputShape(LOSS_OUTPUT_INDEX);
 
-    OP_CHECK_NULL_WITH_CONTEXT(context_, queryShape);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, keyShape);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, queryIndexShape);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, keyIndexShape);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, weightsShape);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, sparseIndicesShape);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, softmaxMaxShape);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, softmaxSumShape);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, dQueryIndexShape);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, dkeyIndexShape);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, dWeightsShape);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, lossShape);
+    OP_CHECK_IF(queryShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "query"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(keyShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "key"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(queryIndexShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "query_index"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(keyIndexShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "key_index"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(weightsShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "weight"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(sparseIndicesShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "sparse_indices"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(softmaxMaxShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "softmax_max"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(softmaxSumShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "softmax_sum"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(dQueryIndexShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "d_query_index"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(dkeyIndexShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "d_key_index"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(dWeightsShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "d_weight"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(lossShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "loss"), return ge::GRAPH_FAILED);
     OP_CHECK_NULL_WITH_CONTEXT(context_, context_->GetRawTilingData());
     OP_CHECK_NULL_WITH_CONTEXT(context_, context_->GetRawTilingData()->GetData());
 
-    if (lossShape->GetStorageShape().GetShapeSize() != SIZE_1) {
-        OP_LOGE(context_, "The Shape Len of Loss should be 1, but got %ld.",
-                lossShape->GetStorageShape().GetShapeSize());
-        return GRAPH_FAILED;
-    } else if (lossShape->GetStorageShape().GetDim(DIM_NUM_0) != SIZE_1) {
-        OP_LOGE(context_, "The Shape data of Loss should be 1, but got %ld.",
-                lossShape->GetStorageShape().GetDim(DIM_NUM_0));
-        return GRAPH_FAILED;
-    }
+    OP_CHECK_IF(
+        lossShape->GetStorageShape().GetDimNum() != 1 || lossShape->GetStorageShape().GetDim(0) != 1,
+        OP_LOGE_FOR_INVALID_SHAPE(opName, "loss", Ops::Base::ToString(lossShape->GetStorageShape()).c_str(), "[1]"),
+        return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -240,56 +257,74 @@ bool SparseLightningIndexerGradKLLossTilingBaseRegbase::AnalyzeAttrs()
     const int64_t sparseModeValue = *sparseModePtr;
     deterministic = (context_->GetDeterministic() == 1);
 
-    OP_CHECK_IF(
-        sparseModeValue != SPARSE_MODE_SIZE_3,
-        OP_LOGE(opName, " The value of sparse_mode is [%ld], but currently only supports mode [3].", sparseModeValue),
-        return false);
+    OP_CHECK_IF(sparseModeValue != SPARSE_MODE_SIZE_3,
+                OP_LOGE_FOR_INVALID_VALUE(opName, "sparse_mode", std::to_string(sparseModeValue).c_str(), "3"),
+                return false);
     sparseMode = sparseModeValue;
-    OP_CHECK_IF(strcmp(inputLayout, "TND") != 0 && strcmp(inputLayout, "BSND") != 0,
-                OP_LOGE(opName, "Layout only support TND or BSND, now layout is %s.", inputLayout), return false);
+    OP_CHECK_IF(
+        strcmp(inputLayout, "TND") != 0 && strcmp(inputLayout, "BSND") != 0,
+        OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(opName, "layout", inputLayout, "Supported layouts are TND and BSND"),
+        return false);
     OP_LOGD(context_, "attrs: scaleValue[%f] input_layout[%s] sparse_mode[%d].", scaleValue, inputLayout, sparseMode);
 
-    if (CheckOutPut() == ge::GRAPH_FAILED) {
+    OP_CHECK_IF(!std::isfinite(scaleValue),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "scale_value", std::to_string(scaleValue).c_str(),
+                                                      "scale_value must be finite"),
+                return false);
+    if (!CheckInputRanks(context_, inputLayout) || CheckOutPut() == ge::GRAPH_FAILED) {
         return false;
     }
     return true;
 }
 
-void SparseLightningIndexerGradKLLossTilingBaseRegbase::GetActualSeqLenData(int64_t inputIdx, std::vector<int64_t>& res,
+bool SparseLightningIndexerGradKLLossTilingBaseRegbase::GetActualSeqLenData(int64_t inputIdx, std::vector<int64_t>& res,
                                                                             int64_t& actualLen) const
 {
-    auto actualSeqLenTensor = context_->GetOptionalInputTensor(inputIdx);
-    if (actualSeqLenTensor == nullptr) {
-        OP_LOGW(context_, "[%s]actualSeqLenTensor is null pointer", templateName);
-        return;
-    }
-    auto& actualSeqLenShape = actualSeqLenTensor->GetShape().GetStorageShape();
-    if (actualSeqLenShape.GetDimNum() != 1) {
-        OP_LOGW(context_, "[%s]actualSeqLenShape is invalid %lu %ld", templateName, actualSeqLenShape.GetDimNum(),
-                actualSeqLenShape.GetDim(0));
-        return;
-    }
-    /* Get Data from tensor. */
-    const int64_t* value = actualSeqLenTensor->GetData<int64_t>();
-    if (value == nullptr) {
-        OP_LOGW(context_, "[%s]actualSeqLenTensor data is null pointer", templateName);
-        return;
-    }
-    int64_t seqLen = actualSeqLenShape.GetDim(0);
+    const char* name =
+        inputIdx == ACTUAL_SEQ_LENGTHS_QUERY_INPUT_INDEX ? "actual_seq_lengths_query" : "actual_seq_lengths_key";
+    const auto* tensor = context_->GetOptionalInputTensor(inputIdx);
+    OP_CHECK_IF(tensor == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, name), return false);
+    const auto& shape = tensor->GetShape().GetStorageShape();
+    OP_CHECK_IF(shape.GetDimNum() != 1,
+                OP_LOGE_FOR_INVALID_SHAPEDIM(opName, name, std::to_string(shape.GetDimNum()).c_str(), "1"),
+                return false);
+    const int64_t seqLen = shape.GetDim(0);
+    OP_CHECK_IF(seqLen <= 0 || seqLen > std::numeric_limits<int32_t>::max(),
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                    opName, name, Ops::Base::ToString(shape).c_str(),
+                    "Sequence lengths must be a non-empty vector; batch count must fit INT32"),
+                return false);
+    const auto* desc = context_->GetOptionalInputDesc(inputIdx);
+    OP_CHECK_IF(desc == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, name), return false);
+    OP_CHECK_IF(desc->GetDataType() != ge::DT_INT64,
+                OP_LOGE_FOR_INVALID_DTYPE(opName, name,
+                                          ge::TypeUtils::DataTypeToSerialString(desc->GetDataType()).c_str(), "INT64"),
+                return false);
+    const auto* values = tensor->GetData<int64_t>();
+    OP_CHECK_IF(values == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, name), return false);
     try {
-        res.reserve(seqLen);
-    } catch (...) {
-        OPS_REPORT_VECTOR_INNER_ERR(opName, "Init actual_seq_len failed, array is too long.");
-        return;
+        res.reserve(static_cast<size_t>(seqLen));
+    } catch (const std::bad_alloc&) {
+        const auto reason = InputErrorReason("Cannot allocate host storage for %ld sequence lengths in tiling", seqLen);
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName, reason.c_str()}));
+        return false;
     }
-    res.emplace_back(value[0]);
-    actualLen++;
-    for (int64_t i = 1; i < seqLen; ++i) {
-        auto qLen = value[i] - value[i - 1]; // value[i]代表偏移位置的索引
-        qLen = qLen < 0 ? 0 : qLen;
-        res.emplace_back(qLen);
-        actualLen++;
+    int64_t previous = 0;
+    for (int64_t index = 0; index < seqLen; ++index) {
+        OP_CHECK_IF(values[index] < previous || values[index] - previous > std::numeric_limits<int32_t>::max(),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        opName, name, std::to_string(values[index]).c_str(),
+                        InputErrorReason("Cumulative lengths must be nonnegative and nondecreasing; sequence length "
+                                         "must fit INT32 (index=%ld, previous=%ld)",
+                                         index, previous)
+                            .c_str()),
+                    return false);
+        res.emplace_back(values[index] - previous);
+        previous = values[index];
     }
+    actualLen = seqLen;
+    return true;
 }
 
 bool SparseLightningIndexerGradKLLossTilingBaseRegbase::AnalyzeDimLayout(
@@ -305,31 +340,45 @@ bool SparseLightningIndexerGradKLLossTilingBaseRegbase::AnalyzeDimLayout(
             int64_t t2Size = keyShape.GetDim(0);
             this->t1Size = t1Size;
             this->t2Size = t2Size;
-            std::fill(actualSeqLenData.begin(), actualSeqLenData.end(), 0);
-            std::fill(actualSeqLenKData.begin(), actualSeqLenKData.end(), 0);
-            GetActualSeqLenData(ACTUAL_SEQ_LENGTHS_QUERY_INPUT_INDEX, actualSeqLenData, actualSeqQLen);
-            GetActualSeqLenData(ACTUAL_SEQ_LENGTHS_KEY_INPUT_INDEX, actualSeqLenKData, actualSeqKLen);
+            actualSeqLenData.clear();
+            actualSeqLenKData.clear();
+            if (!GetActualSeqLenData(ACTUAL_SEQ_LENGTHS_QUERY_INPUT_INDEX, actualSeqLenData, actualSeqQLen) ||
+                !GetActualSeqLenData(ACTUAL_SEQ_LENGTHS_KEY_INPUT_INDEX, actualSeqLenKData, actualSeqKLen)) {
+                return false;
+            }
             OP_CHECK_IF(actualSeqQLen != actualSeqKLen,
-                        OP_LOGE(opName, "VarLen scene, q[%ld] is not equal k[%ld].", actualSeqQLen, actualSeqKLen),
+                        OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+                            opName, "actual_seq_lengths_query, actual_seq_lengths_key",
+                            (std::to_string(actualSeqQLen) + ", " + std::to_string(actualSeqKLen)).c_str(),
+                            "Query and key sequence length vectors must have the same number of elements"),
                         return false);
             // 校验actualQ 对应每一个元素是否大于 actualK ，大于则拦截
             for (int i = 0; i < actualSeqQLen; i++) {
                 OP_CHECK_IF(
                     actualSeqLenData[i] > actualSeqLenKData[i],
-                    OP_LOGE(opName,
-                            "Every element of actualSeqLenData must be less than every element of actualSeqLenKData,\
-                        but actualSeqLenData[%d]:[%d] is larger than actualSeqLenKData[%d]:[%d].",
-                            i, actualSeqLenData[i], i, actualSeqLenKData[i]),
+                    OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                        opName, "actual_seq_lengths_query, actual_seq_lengths_key",
+                        (std::to_string(actualSeqLenData[i]) + ", " + std::to_string(actualSeqLenKData[i])).c_str(),
+                        "For each batch, query sequence length must not exceed key sequence length"),
                     return false);
             }
             bSize = actualSeqQLen;
             accumS1 = std::accumulate(actualSeqLenData.begin(), actualSeqLenData.begin() + actualSeqQLen, 0LL);
             accumS2 = std::accumulate(actualSeqLenKData.begin(), actualSeqLenKData.begin() + actualSeqKLen, 0LL);
-            OP_CHECK_IF(t1Size < accumS1 || t2Size < accumS2,
-                        OP_LOGE(opName,
-                                "Query Tsize(%ld) and key Tsize(%ld) must be larger than sum of "
-                                "seqQLen(%ld) and seqkLen(%ld), respectively.",
-                                t1Size, t2Size, accumS1, accumS2),
+            OP_CHECK_IF(
+                t1Size < accumS1 || t2Size < accumS2,
+                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                    opName, "actual_seq_lengths_query, actual_seq_lengths_key",
+                    (std::to_string(accumS1) + ", " + std::to_string(accumS2)).c_str(),
+                    InputErrorReason("Cumulative query/key sequence lengths must not exceed tensor T1=%ld and T2=%ld",
+                                     t1Size, t2Size)
+                        .c_str()),
+                return false);
+            OP_CHECK_IF(accumS1 <= 0 || accumS2 <= 0,
+                        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                            opName, "actual_seq_lengths_query, actual_seq_lengths_key",
+                            (std::to_string(accumS1) + ", " + std::to_string(accumS2)).c_str(),
+                            "The total number of active query and key tokens must be positive"),
                         return false);
             realT1Size = accumS1;
             maxS1Val = *std::max_element(actualSeqLenData.begin(), actualSeqLenData.end());
@@ -338,29 +387,30 @@ bool SparseLightningIndexerGradKLLossTilingBaseRegbase::AnalyzeDimLayout(
             s2Size = maxS2Val;
             OP_CHECK_IF(
                 s1Size > s2Size || t1Size > t2Size || accumS1 > accumS2,
-                OP_LOGE(opName,
-                        "Query s1Size(%ld), t1Size(%ld) and the sum of seqQLen(%ld) must not be greater than Key "
-                        "s2Size(%ld), t2Size(%ld) and seqkLen(%ld), respectively.",
-                        s1Size, t1Size, accumS1, s2Size, t2Size, accumS2),
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                    opName, "query, key",
+                    (Ops::Base::ToString(queryShape) + "; " + Ops::Base::ToString(keyShape)).c_str(),
+                    "Query sequence length and total token count must not exceed the corresponding key lengths"),
                 return false);
             n2Size = keyShape.GetDim(1);
-            OP_CHECK_IF(n2Size == 0, OPS_REPORT_VECTOR_INNER_ERR(opName, "N2 is zero."), return false);
             gSizeQuery = queryShape.GetDim(1) / n2Size;
             gSizeQueryIndex = queryIndexShape.GetDim(1) / n2Size;
             dSizeQuery = queryShape.GetDim(2);
             dSizeQueryIndex = queryIndexShape.GetDim(2);
             kSize = topKShape.GetDim(2);
             OP_CHECK_IF(
-                kSize > BUFFER_SIZE_BYTE_8K || kSize % BUFFER_SIZE_BYTE_1K > 0,
-                OP_LOGE(opName, "topK(%d) must be less than or equal to 8192 and an integer multiple of 1024.", kSize),
+                topKShape.GetDim(layoutLen - 1) <= 0 || topKShape.GetDim(layoutLen - 1) > BUFFER_SIZE_BYTE_8K ||
+                    topKShape.GetDim(layoutLen - 1) % BUFFER_SIZE_BYTE_1K != 0,
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "sparse_indices", Ops::Base::ToString(topKShape).c_str(),
+                                                      "topK must be a positive multiple of 1024 and at most 8192"),
                 return false);
             topKRange = (kSize <= BUFFER_SIZE_BYTE_2K) ? TopKRangeRegbase::RANGE_0_2K : TopKRangeRegbase::RANGE_2K_8K;
             OP_CHECK_IF((gSizeQuery == NQUERY_SIZE_48 && gSizeQueryIndex != NQUERYINDEX_SIZE_24) ||
                             (gSizeQueryIndex == NQUERYINDEX_SIZE_24 && gSizeQuery != NQUERY_SIZE_48),
-                        OP_LOGE(opName,
-                                "Invalid parameter combination: gSizeQuery=%d and gSizeQueryIndex=%d. "
-                                "Expected only pair(48, 24).",
-                                gSizeQueryIndex, gSizeQueryIndex),
+                        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                            opName, "query, query_index",
+                            (Ops::Base::ToString(queryShape) + "; " + Ops::Base::ToString(queryIndexShape)).c_str(),
+                            "48 query heads and 24 query_index heads must be used together"),
                         return false);
             if (hasRope) {
                 dQueryRopeSize = queryRopeShape.GetDim(2);
@@ -375,30 +425,43 @@ bool SparseLightningIndexerGradKLLossTilingBaseRegbase::AnalyzeDimLayout(
         }
     } else if (layoutLen == 4UL) {
         if (inputLayout[0] == 'B' && inputLayout[1] == 'S' && inputLayout[2] == 'N' && inputLayout[3] == 'D') {
+            OP_CHECK_IF(queryShape.GetDim(0) > std::numeric_limits<int32_t>::max() ||
+                            queryShape.GetDim(1) > std::numeric_limits<int32_t>::max() ||
+                            keyShape.GetDim(1) > std::numeric_limits<int32_t>::max(),
+                        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                            opName, "query, key",
+                            (Ops::Base::ToString(queryShape) + "; " + Ops::Base::ToString(keyShape)).c_str(),
+                            "BSND batch and sequence dimensions must fit INT32"),
+                        return false);
             bSize = queryShape.GetDim(0);
             s1Size = queryShape.GetDim(1);
             s2Size = keyShape.GetDim(1);
             n2Size = keyShape.GetDim(2);
-            OP_CHECK_IF(s1Size > s2Size,
-                        OP_LOGE(opName, "Query s1Size(%ld) must not be greater than Key s2Size(%ld).", s1Size, s2Size),
-                        return false);
-            OP_CHECK_IF(n2Size == 0, OPS_REPORT_VECTOR_INNER_ERR(opName, "N2 is zero."), return false);
+            OP_CHECK_IF(
+                s1Size > s2Size,
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                    opName, "query, key",
+                    (Ops::Base::ToString(queryShape) + "; " + Ops::Base::ToString(keyShape)).c_str(),
+                    "Query sequence length and total token count must not exceed the corresponding key lengths"),
+                return false);
             gSizeQuery = queryShape.GetDim(2) / n2Size;
             gSizeQueryIndex = queryIndexShape.GetDim(2) / n2Size;
             dSizeQuery = queryShape.GetDim(3);
             dSizeQueryIndex = queryIndexShape.GetDim(3);
             kSize = topKShape.GetDim(3);
             OP_CHECK_IF(
-                kSize > BUFFER_SIZE_BYTE_8K || kSize % BUFFER_SIZE_BYTE_1K > 0,
-                OP_LOGE(opName, "topK(%d) must be less than or equal to 8192 and an integer multiple of 1024.", kSize),
+                topKShape.GetDim(layoutLen - 1) <= 0 || topKShape.GetDim(layoutLen - 1) > BUFFER_SIZE_BYTE_8K ||
+                    topKShape.GetDim(layoutLen - 1) % BUFFER_SIZE_BYTE_1K != 0,
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "sparse_indices", Ops::Base::ToString(topKShape).c_str(),
+                                                      "topK must be a positive multiple of 1024 and at most 8192"),
                 return false);
             topKRange = (kSize <= BUFFER_SIZE_BYTE_2K) ? TopKRangeRegbase::RANGE_0_2K : TopKRangeRegbase::RANGE_2K_8K;
             OP_CHECK_IF((gSizeQuery == NQUERY_SIZE_48 && gSizeQueryIndex != NQUERYINDEX_SIZE_24) ||
                             (gSizeQueryIndex == NQUERYINDEX_SIZE_24 && gSizeQuery != NQUERY_SIZE_48),
-                        OP_LOGE(opName,
-                                "Invalid parameter combination: gSizeQuery=%d and gSizeQueryIndex=%d. "
-                                "Expected only pair(48, 24).",
-                                gSizeQueryIndex, gSizeQueryIndex),
+                        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                            opName, "query, query_index",
+                            (Ops::Base::ToString(queryShape) + "; " + Ops::Base::ToString(queryIndexShape)).c_str(),
+                            "48 query heads and 24 query_index heads must be used together"),
                         return false);
             if (hasRope) {
                 dQueryRopeSize = queryRopeShape.GetDim(3);
@@ -417,81 +480,66 @@ bool SparseLightningIndexerGradKLLossTilingBaseRegbase::AnalyzeDimLayout(
 // 对每一个输入参数的变量类型进行对比校验
 bool SparseLightningIndexerGradKLLossTilingBaseRegbase::AnalyzeDtype()
 {
-    // 对8个必须输入的参数进行参数类型判断
-    // 输入空指针校验
-    auto queryDesc = context_->GetInputDesc(QUERY_INPUT_INDEX);
-    auto keyDesc = context_->GetInputDesc(KEY_INPUT_INDEX);
-    auto queryIndexDesc = context_->GetInputDesc(QUERY_INDEX_INPUT_INDEX);
-    auto keyIndexDesc = context_->GetInputDesc(KEY_INDEX_INPUT_INDEX);
-    auto weightsDesc = context_->GetInputDesc(WEIGHT_INPUT_INDEX);
-    auto sparseIndicesDesc = context_->GetInputDesc(SPARSE_INDICES_INPUT_INDEX);
-    auto softmaxMaxDesc = context_->GetInputDesc(SOFTMAX_MAX_INPUT_INDEX);
-    auto softmaxSumDesc = context_->GetInputDesc(SOFTMAX_SUM_INPUT_INDEX);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, queryDesc);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, keyDesc);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, queryIndexDesc);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, keyIndexDesc);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, weightsDesc);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, sparseIndicesDesc);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, softmaxMaxDesc);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, softmaxSumDesc);
-
-    // 以下5个为16类型保持一致
-    auto queryDtype = queryDesc->GetDataType();
-    auto keyDtype = keyDesc->GetDataType();
-    auto queryIndexDtype = queryIndexDesc->GetDataType();
-    auto keyIndexDtype = keyIndexDesc->GetDataType();
-    auto weightsDtype = weightsDesc->GetDataType();
-
-    // 以下3个为32类型
-    auto sparseIndicesDtype = sparseIndicesDesc->GetDataType();
-    auto softmaxMaxDtype = softmaxMaxDesc->GetDataType();
-    auto softmaxSumDtype = softmaxSumDesc->GetDataType();
-
-    bool same16 = false; // 判断输入为fp16或者部分16的是否一致
-    bool same32 = false; // 判断输入为int32或者fp32的类型是否正确
-    if (queryDtype == ge::DT_FLOAT16 && keyDtype == ge::DT_FLOAT16 && queryIndexDtype == ge::DT_FLOAT16 &&
-        keyIndexDtype == ge::DT_FLOAT16 && (weightsDtype == ge::DT_FLOAT16 || weightsDtype == ge::DT_FLOAT)) {
-        same16 = true;
-    } else if (queryDtype == ge::DT_BF16 && keyDtype == ge::DT_BF16 && queryIndexDtype == ge::DT_BF16 &&
-               keyIndexDtype == ge::DT_BF16 && (weightsDtype == ge::DT_BF16 || weightsDtype == ge::DT_FLOAT)) {
-        same16 = true;
-    } else {
-        OP_LOGW(context_, "InputDtype is not same.: queryDtype[%s], keyDtype[%s], queryIndexDtype[%s], \
-                keyIndexDtype[%s], weightsDtype[%s]",
-                ge::TypeUtils::DataTypeToSerialString(queryDtype).c_str(),
-                ge::TypeUtils::DataTypeToSerialString(keyDtype).c_str(),
-                ge::TypeUtils::DataTypeToSerialString(queryIndexDtype).c_str(),
-                ge::TypeUtils::DataTypeToSerialString(keyIndexDtype).c_str(),
-                ge::TypeUtils::DataTypeToSerialString(weightsDtype).c_str());
-        same16 = false;
+    const char* names[] = {"query",          "key",         "query_index", "key_index",  "weight",
+                           "sparse_indices", "softmax_max", "softmax_sum", "query_rope", "key_rope"};
+    for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); ++index) {
+        const auto* desc = context_->GetOptionalInputDesc(index);
+        OP_CHECK_IF(desc == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, names[index]), return false);
+        const auto dtype = desc->GetDataType();
+        const bool valid = index == SPARSE_INDICES_INPUT_INDEX ?
+                               dtype == ge::DT_INT32 :
+                               ((index == SOFTMAX_MAX_INPUT_INDEX || index == SOFTMAX_SUM_INPUT_INDEX) ?
+                                    dtype == ge::DT_FLOAT :
+                                    (dtype == ge::DT_FLOAT16 || dtype == ge::DT_BF16 ||
+                                     (index == WEIGHT_INPUT_INDEX && dtype == ge::DT_FLOAT)));
+        const char* supported =
+            index == SPARSE_INDICES_INPUT_INDEX ?
+                "INT32" :
+                ((index == SOFTMAX_MAX_INPUT_INDEX || index == SOFTMAX_SUM_INPUT_INDEX) ?
+                     "FLOAT32" :
+                     (index == WEIGHT_INPUT_INDEX ? "FLOAT16, BF16 or FLOAT32" : "FLOAT16 or BF16"));
+        OP_CHECK_IF(!valid,
+                    OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                        opName, names[index], ge::TypeUtils::DataTypeToSerialString(dtype).c_str(), supported),
+                    return false);
     }
-    if (sparseIndicesDtype == ge::DT_INT32 && softmaxMaxDtype == ge::DT_FLOAT && softmaxSumDtype == ge::DT_FLOAT) {
-        same32 = true;
-    } else {
-        OP_LOGW(context_,
-                "Input dtype is invalid: sparseIndicesDtype must be int32, but got [%s]; "
-                "softmaxMaxDtype must be float32, but got [%s]; softmaxSumDtype must be float32, but got [%s].",
-                ge::TypeUtils::DataTypeToSerialString(sparseIndicesDtype).c_str(),
-                ge::TypeUtils::DataTypeToSerialString(softmaxMaxDtype).c_str(),
-                ge::TypeUtils::DataTypeToSerialString(softmaxSumDtype).c_str());
-        same32 = false;
+    const auto queryDtype = context_->GetInputDesc(QUERY_INPUT_INDEX)->GetDataType();
+    const auto keyDtype = context_->GetInputDesc(KEY_INPUT_INDEX)->GetDataType();
+    const auto queryIndexDtype = context_->GetInputDesc(QUERY_INDEX_INPUT_INDEX)->GetDataType();
+    const auto keyIndexDtype = context_->GetInputDesc(KEY_INDEX_INPUT_INDEX)->GetDataType();
+    const auto weightsDtype = context_->GetInputDesc(WEIGHT_INPUT_INDEX)->GetDataType();
+    OP_CHECK_IF(queryDtype != keyDtype || queryDtype != queryIndexDtype || queryDtype != keyIndexDtype ||
+                    (weightsDtype != queryDtype && weightsDtype != ge::DT_FLOAT),
+                OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+                    opName, "query, key, query_index, key_index, weight",
+                    (ge::TypeUtils::DataTypeToSerialString(queryDtype) + ", " +
+                     ge::TypeUtils::DataTypeToSerialString(keyDtype) + ", " +
+                     ge::TypeUtils::DataTypeToSerialString(queryIndexDtype) + ", " +
+                     ge::TypeUtils::DataTypeToSerialString(keyIndexDtype) + ", " +
+                     ge::TypeUtils::DataTypeToSerialString(weightsDtype))
+                        .c_str(),
+                    "query, key and both index tensors must have the same dtype; weight must match or be FLOAT32"),
+                return false);
+    const auto* sinksShape = context_->GetOptionalInputShape(SINKS_INPUT_INDEX);
+    if (sinksShape != nullptr && sinksShape->GetStorageShape().GetDimNum() != 0) {
+        const auto* desc = context_->GetOptionalInputDesc(SINKS_INPUT_INDEX);
+        OP_CHECK_IF(desc == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "sinks"), return false);
+        OP_CHECK_IF(desc->GetDataType() != ge::DT_FLOAT,
+                    OP_LOGE_FOR_INVALID_DTYPE(
+                        opName, "sinks", ge::TypeUtils::DataTypeToSerialString(desc->GetDataType()).c_str(), "FLOAT32"),
+                    return false);
     }
-    // 所有类型不满足返回false
-    if (same16 == false || same32 == false) {
-        return false;
+    const ge::DataType expected[] = {queryDtype, queryDtype, weightsDtype, ge::DT_FLOAT};
+    const char* outputNames[] = {"d_query_index", "d_key_index", "d_weight", "loss"};
+    for (size_t index = 0; index < 4; ++index) {
+        const auto* desc = context_->GetOutputDesc(index);
+        OP_CHECK_IF(desc == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, outputNames[index]), return false);
+        OP_CHECK_IF(desc->GetDataType() != expected[index],
+                    OP_LOGE_FOR_INVALID_DTYPE(opName, outputNames[index],
+                                              ge::TypeUtils::DataTypeToSerialString(desc->GetDataType()).c_str(),
+                                              ge::TypeUtils::DataTypeToSerialString(expected[index]).c_str()),
+                    return false);
     }
-    OP_LOGW(context_, "InputDtype: queryDtype[%s], keyDtype[%s], queryIndexDtype[%s], keyIndexDtype[%s], \
-            weightsDtype[%s].",
-            ge::TypeUtils::DataTypeToSerialString(queryDtype).c_str(),
-            ge::TypeUtils::DataTypeToSerialString(keyDtype).c_str(),
-            ge::TypeUtils::DataTypeToSerialString(queryIndexDtype).c_str(),
-            ge::TypeUtils::DataTypeToSerialString(keyIndexDtype).c_str(),
-            ge::TypeUtils::DataTypeToSerialString(weightsDtype).c_str());
-    OP_LOGW(context_, "sparseIndicesDtype[%s], softmaxMaxDtype[%s], softmaxSumDtype[%s].",
-            ge::TypeUtils::DataTypeToSerialString(sparseIndicesDtype).c_str(),
-            ge::TypeUtils::DataTypeToSerialString(softmaxMaxDtype).c_str(),
-            ge::TypeUtils::DataTypeToSerialString(softmaxSumDtype).c_str());
     return true;
 }
 
@@ -507,6 +555,32 @@ bool SparseLightningIndexerGradKLLossTilingBaseRegbase::CrossShapeVerify(const g
     auto sparseIndicesShape = context_->GetInputShape(SPARSE_INDICES_INPUT_INDEX)->GetStorageShape();
     auto softmaxMaxShape = context_->GetInputShape(SOFTMAX_MAX_INPUT_INDEX)->GetStorageShape();
     auto softmaxSumShape = context_->GetInputShape(SOFTMAX_SUM_INPUT_INDEX)->GetStorageShape();
+    if (std::string(inputLayout) == "TND") {
+        OP_CHECK_IF(sparseIndicesShape.GetDim(0) != queryShape.GetDim(0) ||
+                        sparseIndicesShape.GetDim(1) != keyIndexShape.GetDim(1),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "sparse_indices",
+                                                          Ops::Base::ToString(sparseIndicesShape).c_str(),
+                                                          "For TND, shape must be [query T1, key_index Nidx2, topK]"),
+                    return false);
+    } else {
+        OP_CHECK_IF(sparseIndicesShape.GetDim(0) != queryShape.GetDim(0) ||
+                        sparseIndicesShape.GetDim(1) != queryShape.GetDim(1) ||
+                        sparseIndicesShape.GetDim(2) != keyIndexShape.GetDim(2),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        opName, "sparse_indices", Ops::Base::ToString(sparseIndicesShape).c_str(),
+                        "For BSND, shape must be [query B, query S1, key_index Nidx2, topK]"),
+                    return false);
+    }
+    const size_t rank = queryShape.GetDimNum();
+    const int64_t queryHeads = queryShape.GetDim(rank - 2);
+    OP_CHECK_IF(softmaxMaxShape.GetDim(rank - 1) != queryHeads || softmaxSumShape.GetDim(rank - 1) != queryHeads,
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                    opName, "query, softmax_max, softmax_sum",
+                    (Ops::Base::ToString(queryShape) + "; " + Ops::Base::ToString(softmaxMaxShape) + "; " +
+                     Ops::Base::ToString(softmaxSumShape))
+                        .c_str(),
+                    "With one key head, the last softmax dimension must equal the query head count"),
+                return false);
     // 校验sinks：若存在，须为1维且dim[0]=N1（query的N维度）
     auto sinksShape = context_->GetOptionalInputShape(SINKS_INPUT_INDEX);
     if (sinksShape != nullptr && sinksShape->GetStorageShape().GetDimNum() != 0) {
@@ -515,9 +589,11 @@ bool SparseLightningIndexerGradKLLossTilingBaseRegbase::CrossShapeVerify(const g
                             queryShape.GetDim(DIM_NUM_1) :
                             queryShape.GetDim(DIM_NUM_2);
         OP_CHECK_IF(sinksStorageShape.GetDimNum() != DIM_NUM_1 || sinksStorageShape.GetDim(DIM_NUM_0) != n1Len,
-                    OPS_REPORT_VECTOR_INNER_ERR(
-                        opName, "sinks dim[0] must equal N1(%ld), but got shape with dimNum(%lu) dim[0](%ld).", n1Len,
-                        sinksStorageShape.GetDimNum(), sinksStorageShape.GetDim(DIM_NUM_0)),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        opName, "sinks", Ops::Base::ToString(sinksStorageShape).c_str(),
+                        InputErrorReason("sinks dim[0] must equal N1(%ld), but got shape with dimNum(%lu) dim[0](%ld).",
+                                         n1Len, sinksStorageShape.GetDimNum(), sinksStorageShape.GetDim(DIM_NUM_0))
+                            .c_str()),
                     return false);
     }
     // 下面数字对应shape输入位置
@@ -531,170 +607,223 @@ bool SparseLightningIndexerGradKLLossTilingBaseRegbase::CrossShapeVerify(const g
         OP_CHECK_IF(
             queryIndexShape[0] != t1Len || weightsShape[0] != t1Len || softmaxMaxShape[1] != t1Len ||
                 softmaxSumShape[1] != t1Len,
-            OPS_REPORT_VECTOR_INNER_ERR(
-                opName,
-                "CrossShapeVerify T1 is failed, the value of query[0], query_index[0], weights[0], softmax_max[1] \
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                opName, "query, query_index, weight, softmax_max, softmax_sum",
+                (Ops::Base::ToString(queryShape) + "; " + Ops::Base::ToString(queryIndexShape) + "; " +
+                 Ops::Base::ToString(weightsShape) + "; " + Ops::Base::ToString(softmaxMaxShape) + "; " +
+                 Ops::Base::ToString(softmaxSumShape))
+                    .c_str(),
+                InputErrorReason(
+                    "CrossShapeVerify T1 is failed, the value of query[0], query_index[0], weights[0], softmax_max[1] \
                 and softmax_sum[1] are respectively (%ld), (%ld), (%ld), (%ld), (%ld). Their values should be equal.",
-                queryShape[0], queryIndexShape[0], weightsShape[0], softmaxMaxShape[1], softmaxSumShape[1]),
+                    queryShape[0], queryIndexShape[0], weightsShape[0], softmaxMaxShape[1], softmaxSumShape[1])
+                    .c_str()),
             return false);
         // 验证N Query数字是否正确
-        OP_CHECK_IF(queryShape[1] != NQUERY_SIZE_32 && queryShape[1] != NQUERY_SIZE_48 &&
-                        queryShape[1] != NQUERY_SIZE_64 && queryShape[1] != NQUERY_SIZE_128,
-                    OPS_REPORT_VECTOR_INNER_ERR(
-                        opName,
-                        "CrossShapeVerify failed, shape N of query must be one of the {32, 48, 64, 128}, "
-                        "but the value of query[1] is (%ld)",
-                        queryShape[1]),
-                    return false);
+        OP_CHECK_IF(
+            queryShape[1] != NQUERY_SIZE_32 && queryShape[1] != NQUERY_SIZE_48 && queryShape[1] != NQUERY_SIZE_64 &&
+                queryShape[1] != NQUERY_SIZE_128,
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                opName, "query", Ops::Base::ToString(queryShape).c_str(),
+                InputErrorReason("CrossShapeVerify failed, shape N of query must be one of the {32, 48, 64, 128}, "
+                                 "but the value of query[1] is (%ld)",
+                                 queryShape[1])
+                    .c_str()),
+            return false);
         // 验证N Index数字是否正确
         OP_CHECK_IF(queryIndexShape[1] != NQUERYINDEX_SIZE_8 && queryIndexShape[1] != NQUERYINDEX_SIZE_16 &&
                         queryIndexShape[1] != NQUERYINDEX_SIZE_24 && queryIndexShape[1] != NQUERYINDEX_SIZE_32 &&
                         queryIndexShape[1] != NQUERYINDEX_SIZE_64,
-                    OPS_REPORT_VECTOR_INNER_ERR(
-                        opName,
-                        "CrossShapeVerify failed, shape N of query_index must be one of the {8, 16, 24, 32, 64}, "
-                        "but the value of query_index[1] is (%ld).",
-                        queryIndexShape[1]),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        opName, "query_index", Ops::Base::ToString(queryIndexShape).c_str(),
+                        InputErrorReason(
+                            "CrossShapeVerify failed, shape N of query_index must be one of the {8, 16, 24, 32, 64}, "
+                            "but the value of query_index[1] is (%ld).",
+                            queryIndexShape[1])
+                            .c_str()),
                     return false);
-        OP_CHECK_IF(weightsShape[1] != NQUERYINDEX_SIZE_8 && weightsShape[1] != NQUERYINDEX_SIZE_16 &&
-                        weightsShape[1] != NQUERYINDEX_SIZE_24 && weightsShape[1] != NQUERYINDEX_SIZE_32 &&
-                        weightsShape[1] != NQUERYINDEX_SIZE_64,
-                    OPS_REPORT_VECTOR_INNER_ERR(
-                        opName,
-                        "CrossShapeVerify failed, shape N of weights must be one of the {8, 16, 24, 32, 64}, "
-                        "but the value of weights[1] is (%ld).",
-                        weightsShape[1]),
-                    return false);
-        // 验证N Index
         OP_CHECK_IF(
-            queryIndexShape[1] != weightsShape[1],
-            OPS_REPORT_VECTOR_INNER_ERR(opName,
-                                        "CrossShapeVerify N index is failed, the value of query_index[1] and "
-                                        "weights[1] are respectively (%ld), (%ld). Their values should be equal.",
-                                        queryIndexShape[1], weightsShape[1]),
+            weightsShape[1] != NQUERYINDEX_SIZE_8 && weightsShape[1] != NQUERYINDEX_SIZE_16 &&
+                weightsShape[1] != NQUERYINDEX_SIZE_24 && weightsShape[1] != NQUERYINDEX_SIZE_32 &&
+                weightsShape[1] != NQUERYINDEX_SIZE_64,
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                opName, "weight", Ops::Base::ToString(weightsShape).c_str(),
+                InputErrorReason("CrossShapeVerify failed, shape N of weights must be one of the {8, 16, 24, 32, 64}, "
+                                 "but the value of weights[1] is (%ld).",
+                                 weightsShape[1])
+                    .c_str()),
             return false);
+        // 验证N Index
+        OP_CHECK_IF(queryIndexShape[1] != weightsShape[1],
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        opName, "query_index, weight",
+                        (Ops::Base::ToString(queryIndexShape) + "; " + Ops::Base::ToString(weightsShape)).c_str(),
+                        InputErrorReason("CrossShapeVerify N index is failed, the value of query_index[1] and "
+                                         "weights[1] are respectively (%ld), (%ld). Their values should be equal.",
+                                         queryIndexShape[1], weightsShape[1])
+                            .c_str()),
+                    return false);
         // 验证T2
         OP_CHECK_IF(keyIndexShape[0] != keyShape[0],
-                    OPS_REPORT_VECTOR_INNER_ERR(opName,
-                                                "CrossShapeVerify T2 is failed, the value of key[0] and key_index[0] "
-                                                "are respectively (%ld), (%ld). Their values should be equal.",
-                                                keyShape[0], keyIndexShape[0]),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        opName, "key, key_index",
+                        (Ops::Base::ToString(keyShape) + "; " + Ops::Base::ToString(keyIndexShape)).c_str(),
+                        InputErrorReason("CrossShapeVerify T2 is failed, the value of key[0] and key_index[0] "
+                                         "are respectively (%ld), (%ld). Their values should be equal.",
+                                         keyShape[0], keyIndexShape[0])
+                            .c_str()),
                     return false);
         // 验证N2 数字是否正确
+        OP_CHECK_IF(keyShape[1] != N2_SIZE_1,
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        opName, "key", Ops::Base::ToString(keyShape).c_str(),
+                        InputErrorReason("CrossShapeVerify failed, N2 must be 1, but the value of key[1] is (%ld).",
+                                         keyShape[1])
+                            .c_str()),
+                    return false);
         OP_CHECK_IF(
-            keyShape[1] != N2_SIZE_1,
-            OPS_REPORT_VECTOR_INNER_ERR(
-                opName, "CrossShapeVerify failed, N2 must be 1, but the value of key[1] is (%ld).", keyShape[1]),
+            keyIndexShape[1] != N2_SIZE_1,
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                opName, "key_index", Ops::Base::ToString(keyIndexShape).c_str(),
+                InputErrorReason("CrossShapeVerify failed, N2 must be 1, but the value of key_index[1] is (%ld).",
+                                 keyIndexShape[1])
+                    .c_str()),
             return false);
-        OP_CHECK_IF(keyIndexShape[1] != N2_SIZE_1,
-                    OPS_REPORT_VECTOR_INNER_ERR(
-                        opName, "CrossShapeVerify failed, N2 must be 1, but the value of key_index[1] is (%ld).",
-                        keyIndexShape[1]),
-                    return false);
-        OP_CHECK_IF(softmaxMaxShape[0] != N2_SIZE_1,
-                    OPS_REPORT_VECTOR_INNER_ERR(
-                        opName, "CrossShapeVerify failed, N2 must be 1, but the value of softmax_max[0] is (%ld).",
-                        softmaxMaxShape[0]),
-                    return false);
-        OP_CHECK_IF(softmaxSumShape[0] != N2_SIZE_1,
-                    OPS_REPORT_VECTOR_INNER_ERR(
-                        opName, "CrossShapeVerify failed, N2 must be 1, but the value of softmax_sum[0] is (%ld).",
-                        softmaxSumShape[0]),
-                    return false);
+        OP_CHECK_IF(
+            softmaxMaxShape[0] != N2_SIZE_1,
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                opName, "softmax_max", Ops::Base::ToString(softmaxMaxShape).c_str(),
+                InputErrorReason("CrossShapeVerify failed, N2 must be 1, but the value of softmax_max[0] is (%ld).",
+                                 softmaxMaxShape[0])
+                    .c_str()),
+            return false);
+        OP_CHECK_IF(
+            softmaxSumShape[0] != N2_SIZE_1,
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                opName, "softmax_sum", Ops::Base::ToString(softmaxSumShape).c_str(),
+                InputErrorReason("CrossShapeVerify failed, N2 must be 1, but the value of softmax_sum[0] is (%ld).",
+                                 softmaxSumShape[0])
+                    .c_str()),
+            return false);
         // 验证N2
         OP_CHECK_IF(
             keyIndexShape[1] != keyShape[1] || softmaxMaxShape[0] != keyShape[1] || softmaxSumShape[0] != keyShape[1],
-            OPS_REPORT_VECTOR_INNER_ERR(
-                opName,
-                "CrossShapeVerify N2 is failed, the value of key[1], key_index[1], softmax_max[0] and softmax_sum[0] "
-                "are respectively (%ld), (%ld), (%ld), (%ld). Their values should be equal.",
-                keyShape[1], keyIndexShape[1], softmaxMaxShape[0], softmaxSumShape[0]),
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                opName, "key, key_index, softmax_max, softmax_sum",
+                (Ops::Base::ToString(keyShape) + "; " + Ops::Base::ToString(keyIndexShape) + "; " +
+                 Ops::Base::ToString(softmaxMaxShape) + "; " + Ops::Base::ToString(softmaxSumShape))
+                    .c_str(),
+                InputErrorReason("CrossShapeVerify N2 is failed, the value of key[1], key_index[1], softmax_max[0] and "
+                                 "softmax_sum[0] "
+                                 "are respectively (%ld), (%ld), (%ld), (%ld). Their values should be equal.",
+                                 keyShape[1], keyIndexShape[1], softmaxMaxShape[0], softmaxSumShape[0])
+                    .c_str()),
             return false);
         // 验证D 数字是否正确
-        OP_CHECK_IF(
-            queryShape[2] != D_SIZE_512,
-            OPS_REPORT_VECTOR_INNER_ERR(
-                opName, "CrossShapeVerify failed, shape D of query must be 512, but the value of query[2] is (%ld)",
-                queryShape[2]),
-            return false);
+        OP_CHECK_IF(queryShape[2] != D_SIZE_512,
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        opName, "query", Ops::Base::ToString(queryShape).c_str(),
+                        InputErrorReason(
+                            "CrossShapeVerify failed, shape D of query must be 512, but the value of query[2] is (%ld)",
+                            queryShape[2])
+                            .c_str()),
+                    return false);
         OP_CHECK_IF(keyShape[2] != D_SIZE_512,
-                    OPS_REPORT_VECTOR_INNER_ERR(
-                        opName, "CrossShapeVerify failed, shape D of key must be 512, but the value of key[2] is (%ld)",
-                        keyShape[2]),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        opName, "key", Ops::Base::ToString(keyShape).c_str(),
+                        InputErrorReason(
+                            "CrossShapeVerify failed, shape D of key must be 512, but the value of key[2] is (%ld)",
+                            keyShape[2])
+                            .c_str()),
+                    return false);
+        OP_CHECK_IF(queryIndexShape[2] != DINDEX_SIZE_128,
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        opName, "query_index", Ops::Base::ToString(queryIndexShape).c_str(),
+                        InputErrorReason("CrossShapeVerify failed, shape D of query_index must be 128, but the value "
+                                         "of query_index[2] is (%ld)",
+                                         queryIndexShape[2])
+                            .c_str()),
                     return false);
         OP_CHECK_IF(
-            queryIndexShape[2] != DINDEX_SIZE_128,
-            OPS_REPORT_VECTOR_INNER_ERR(
-                opName,
-                "CrossShapeVerify failed, shape D of query_index must be 128, but the value of query_index[2] is (%ld)",
-                queryIndexShape[2]),
-            return false);
-        OP_CHECK_IF(
             keyIndexShape[2] != DINDEX_SIZE_128,
-            OPS_REPORT_VECTOR_INNER_ERR(
-                opName,
-                "CrossShapeVerify failed, shape D of key_index must be 128, but the value of key_index[2] is (%ld)",
-                keyIndexShape[2]),
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                opName, "key_index", Ops::Base::ToString(keyIndexShape).c_str(),
+                InputErrorReason(
+                    "CrossShapeVerify failed, shape D of key_index must be 128, but the value of key_index[2] is (%ld)",
+                    keyIndexShape[2])
+                    .c_str()),
             return false);
         // 验证D
         OP_CHECK_IF(
             keyShape[2] != queryShape[2],
-            OPS_REPORT_VECTOR_INNER_ERR(opName,
-                                        "CrossShapeVerify query-key shape D is failed, the value of query[2] and "
-                                        "key[2] are respectively (%ld), (%ld). Their values should be equal.",
-                                        queryShape[2], keyShape[2]),
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                opName, "query, key", (Ops::Base::ToString(queryShape) + "; " + Ops::Base::ToString(keyShape)).c_str(),
+                InputErrorReason("CrossShapeVerify query-key shape D is failed, the value of query[2] and "
+                                 "key[2] are respectively (%ld), (%ld). Their values should be equal.",
+                                 queryShape[2], keyShape[2])
+                    .c_str()),
             return false);
-        OP_CHECK_IF(queryIndexShape[2] != keyIndexShape[2],
-                    OPS_REPORT_VECTOR_INNER_ERR(
-                        opName,
-                        "CrossShapeVerify query-key_index shape D is failed, the value of query_index[2] and "
-                        "key_index[2] are respectively (%ld), (%ld). Their values should be equal.",
-                        queryIndexShape[2], keyIndexShape[2]),
-                    return false);
-        // 验证ROPE是否使能
         OP_CHECK_IF(
-            hasRope == 0,
-            OPS_REPORT_VECTOR_INNER_ERR(opName, "CrossShapeVerify query or key rope is failed, rope can't be null"),
+            queryIndexShape[2] != keyIndexShape[2],
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                opName, "query_index, key_index",
+                (Ops::Base::ToString(queryIndexShape) + "; " + Ops::Base::ToString(keyIndexShape)).c_str(),
+                InputErrorReason("CrossShapeVerify query-key_index shape D is failed, the value of query_index[2] and "
+                                 "key_index[2] are respectively (%ld), (%ld). Their values should be equal.",
+                                 queryIndexShape[2], keyIndexShape[2])
+                    .c_str()),
             return false);
+        // 验证ROPE是否使能
+        OP_CHECK_IF(hasRope == 0, OP_LOGE_WITH_INVALID_INPUT(opName, "query_rope and key_rope"), return false);
         if (hasRope) {
             // 验证queryrope
             OP_CHECK_IF(
                 queryRopeShape[0] != t1Len || queryRopeShape[1] != n1Len,
-                OPS_REPORT_VECTOR_INNER_ERR(
-                    opName,
-                    "CrossShapeVerify query_rope is failed, the value of query_rope[0] is (%ld), it should be equal to tlSize(%ld). \
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                    opName, "query_rope", Ops::Base::ToString(queryRopeShape).c_str(),
+                    InputErrorReason(
+                        "CrossShapeVerify query_rope is failed, the value of query_rope[0] is (%ld), it should be equal to tlSize(%ld). \
                     the value of query_rope[1] is (%ld), it should be equal to nQuerySize(%ld).",
-                    queryRopeShape[0], t1Len, queryRopeShape[1], n1Len),
+                        queryRopeShape[0], t1Len, queryRopeShape[1], n1Len)
+                        .c_str()),
                 return false);
             // 验证keyrope
             OP_CHECK_IF(
                 keyRopeShape[0] != t2Len || keyRopeShape[1] != n2Len,
-                OPS_REPORT_VECTOR_INNER_ERR(
-                    opName,
-                    "CrossShapeVerify key_rope is failed, the value of key_rope[0] is (%ld), it should be equal to t2Size(%ld). \
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                    opName, "key_rope", Ops::Base::ToString(keyRopeShape).c_str(),
+                    InputErrorReason(
+                        "CrossShapeVerify key_rope is failed, the value of key_rope[0] is (%ld), it should be equal to t2Size(%ld). \
                     the value of key_rope[1] is (%ld), it should be equal to n2Size(%ld)",
-                    keyRopeShape[0], t2Len, keyRopeShape[1], n2Len),
+                        keyRopeShape[0], t2Len, keyRopeShape[1], n2Len)
+                        .c_str()),
                 return false);
             // 验证rope D 数字是否正确
             OP_CHECK_IF(queryRopeShape[2] != DROPE_SIZE_64,
-                        OPS_REPORT_VECTOR_INNER_ERR(opName,
-                                                    "CrossShapeVerify failed, shape D of query_rope must be 64, but "
-                                                    "the value of query_rope[2] is (%ld).",
-                                                    queryRopeShape[2]),
+                        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                            opName, "query_rope", Ops::Base::ToString(queryRopeShape).c_str(),
+                            InputErrorReason("CrossShapeVerify failed, shape D of query_rope must be 64, but "
+                                             "the value of query_rope[2] is (%ld).",
+                                             queryRopeShape[2])
+                                .c_str()),
                         return false);
-            OP_CHECK_IF(
-                keyRopeShape[2] != DROPE_SIZE_64,
-                OPS_REPORT_VECTOR_INNER_ERR(
-                    opName,
-                    "CrossShapeVerify failed, shape D of key_rope must be 64, but the value of key_rope[2] is (%ld).",
-                    keyRopeShape[2]),
-                return false);
+            OP_CHECK_IF(keyRopeShape[2] != DROPE_SIZE_64,
+                        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                            opName, "key_rope", Ops::Base::ToString(keyRopeShape).c_str(),
+                            InputErrorReason("CrossShapeVerify failed, shape D of key_rope must be 64, but the value "
+                                             "of key_rope[2] is (%ld).",
+                                             keyRopeShape[2])
+                                .c_str()),
+                        return false);
             // 验证rope D
             OP_CHECK_IF(queryRopeShape[2] != keyRopeShape[2],
-                        OPS_REPORT_VECTOR_INNER_ERR(opName,
-                                                    "CrossShapeVerify query_rope D is not equal to key_rope D, the "
-                                                    "value of query_rope[2] and key_rope[2] is (%ld), (%ld).",
-                                                    queryRopeShape[2], keyRopeShape[2]),
+                        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                            opName, "query_rope, key_rope",
+                            (Ops::Base::ToString(queryRopeShape) + "; " + Ops::Base::ToString(keyRopeShape)).c_str(),
+                            InputErrorReason("CrossShapeVerify query_rope D is not equal to key_rope D, the "
+                                             "value of query_rope[2] and key_rope[2] is (%ld), (%ld).",
+                                             queryRopeShape[2], keyRopeShape[2])
+                                .c_str()),
                         return false);
         }
     } else if (inputLayout[0] == 'B' && inputLayout[1] == 'S' && inputLayout[2] == 'N' && inputLayout[3] == 'D') {
@@ -710,181 +839,241 @@ bool SparseLightningIndexerGradKLLossTilingBaseRegbase::CrossShapeVerify(const g
             queryIndexShape[0] != bLen || weightsShape[0] != bLen || softmaxMaxShape[0] != bLen ||
                 softmaxSumShape[0] != bLen || keyShape[0] != bLen || keyIndexShape[0] != bLen ||
                 sparseIndicesShape[0] != bLen,
-            OPS_REPORT_VECTOR_INNER_ERR(
-                opName,
-                "CrossShapeVerify shape B is failed, the value of query[0], key[0], query_index[0], key_index[0], weights[0], softmax_max[0], softmax_sum[0] and sparse_indices[0] are respectively (%ld), (%ld), (%ld), (%ld), (%ld), (%ld), (%ld), (%ld).\
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                opName, "query, key, query_index, key_index, weight, softmax_max, softmax_sum, sparse_indices",
+                (Ops::Base::ToString(queryShape) + "; " + Ops::Base::ToString(keyShape) + "; " +
+                 Ops::Base::ToString(queryIndexShape) + "; " + Ops::Base::ToString(keyIndexShape) + "; " +
+                 Ops::Base::ToString(weightsShape) + "; " + Ops::Base::ToString(softmaxMaxShape) + "; " +
+                 Ops::Base::ToString(softmaxSumShape) + "; " + Ops::Base::ToString(sparseIndicesShape))
+                    .c_str(),
+                InputErrorReason(
+                    "CrossShapeVerify shape B is failed, the value of query[0], key[0], query_index[0], key_index[0], weights[0], softmax_max[0], softmax_sum[0] and sparse_indices[0] are respectively (%ld), (%ld), (%ld), (%ld), (%ld), (%ld), (%ld), (%ld).\
                  Their values should be equal.",
-                queryShape[0], keyShape[0], queryIndexShape[0], keyIndexShape[0], weightsShape[0], softmaxMaxShape[0],
-                softmaxSumShape[0], sparseIndicesShape[0]),
+                    queryShape[0], keyShape[0], queryIndexShape[0], keyIndexShape[0], weightsShape[0],
+                    softmaxMaxShape[0], softmaxSumShape[0], sparseIndicesShape[0])
+                    .c_str()),
             return false);
         // 验证s1
         OP_CHECK_IF(
             queryIndexShape[1] != s1Len || weightsShape[1] != s1Len || softmaxMaxShape[2] != s1Len ||
                 softmaxSumShape[2] != s1Len,
-            OPS_REPORT_VECTOR_INNER_ERR(
-                opName,
-                "CrossShapeVerify S1 is failed, the value of query[1], query_index[1], weights[1], softmax_max[2] \
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                opName, "query, query_index, weight, softmax_max, softmax_sum",
+                (Ops::Base::ToString(queryShape) + "; " + Ops::Base::ToString(queryIndexShape) + "; " +
+                 Ops::Base::ToString(weightsShape) + "; " + Ops::Base::ToString(softmaxMaxShape) + "; " +
+                 Ops::Base::ToString(softmaxSumShape))
+                    .c_str(),
+                InputErrorReason(
+                    "CrossShapeVerify S1 is failed, the value of query[1], query_index[1], weights[1], softmax_max[2] \
                  and softmax_sum[2] are respectively (%ld), (%ld), (%ld), (%ld), (%ld). Their values should be equal.",
-                queryShape[1], queryIndexShape[1], weightsShape[1], softmaxMaxShape[2], softmaxSumShape[2]),
+                    queryShape[1], queryIndexShape[1], weightsShape[1], softmaxMaxShape[2], softmaxSumShape[2])
+                    .c_str()),
             return false);
         // 验证s2
         OP_CHECK_IF(
             keyIndexShape[1] != s2Len,
-            OPS_REPORT_VECTOR_INNER_ERR(opName,
-                                        "CrossShapeVerify shape S2 is failed, the value of key[1] and key_index[1] are "
-                                        "respectively (%ld), (%ld). Their values should be equal.",
-                                        keyShape[1], keyIndexShape[1]),
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                opName, "key, key_index",
+                (Ops::Base::ToString(keyShape) + "; " + Ops::Base::ToString(keyIndexShape)).c_str(),
+                InputErrorReason("CrossShapeVerify shape S2 is failed, the value of key[1] and key_index[1] are "
+                                 "respectively (%ld), (%ld). Their values should be equal.",
+                                 keyShape[1], keyIndexShape[1])
+                    .c_str()),
             return false);
         // 验证N Query数字是否正确
-        OP_CHECK_IF(queryShape[2] != NQUERY_SIZE_32 && queryShape[2] != NQUERY_SIZE_48 &&
-                        queryShape[2] != NQUERY_SIZE_64 && queryShape[2] != NQUERY_SIZE_128,
-                    OPS_REPORT_VECTOR_INNER_ERR(
-                        opName,
-                        "CrossShapeVerify failed, shape N of query must be one of the {32, 48, 64, 128}, "
-                        "but the value of query[2] is (%ld)",
-                        queryShape[2]),
-                    return false);
+        OP_CHECK_IF(
+            queryShape[2] != NQUERY_SIZE_32 && queryShape[2] != NQUERY_SIZE_48 && queryShape[2] != NQUERY_SIZE_64 &&
+                queryShape[2] != NQUERY_SIZE_128,
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                opName, "query", Ops::Base::ToString(queryShape).c_str(),
+                InputErrorReason("CrossShapeVerify failed, shape N of query must be one of the {32, 48, 64, 128}, "
+                                 "but the value of query[2] is (%ld)",
+                                 queryShape[2])
+                    .c_str()),
+            return false);
         // 验证N Index数字是否正确
         OP_CHECK_IF(queryIndexShape[2] != NQUERYINDEX_SIZE_8 && queryIndexShape[2] != NQUERYINDEX_SIZE_16 &&
                         queryIndexShape[2] != NQUERYINDEX_SIZE_24 && queryIndexShape[2] != NQUERYINDEX_SIZE_32 &&
                         queryIndexShape[2] != NQUERYINDEX_SIZE_64,
-                    OPS_REPORT_VECTOR_INNER_ERR(
-                        opName,
-                        "CrossShapeVerify failed, shape N of query_index must be one of the {8, 16, 24, 32, 64}, "
-                        "but the value of query_index[2] is (%ld).",
-                        queryIndexShape[2]),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        opName, "query_index", Ops::Base::ToString(queryIndexShape).c_str(),
+                        InputErrorReason(
+                            "CrossShapeVerify failed, shape N of query_index must be one of the {8, 16, 24, 32, 64}, "
+                            "but the value of query_index[2] is (%ld).",
+                            queryIndexShape[2])
+                            .c_str()),
                     return false);
-        OP_CHECK_IF(weightsShape[2] != NQUERYINDEX_SIZE_8 && weightsShape[2] != NQUERYINDEX_SIZE_16 &&
-                        weightsShape[2] != NQUERYINDEX_SIZE_24 && weightsShape[2] != NQUERYINDEX_SIZE_32 &&
-                        weightsShape[2] != NQUERYINDEX_SIZE_64,
-                    OPS_REPORT_VECTOR_INNER_ERR(
-                        opName,
-                        "CrossShapeVerify failed, shape N of weights must be one of the {8, 16, 24, 32, 64}, "
-                        "but the value of weights[2] is (%ld).",
-                        weightsShape[2]),
-                    return false);
+        OP_CHECK_IF(
+            weightsShape[2] != NQUERYINDEX_SIZE_8 && weightsShape[2] != NQUERYINDEX_SIZE_16 &&
+                weightsShape[2] != NQUERYINDEX_SIZE_24 && weightsShape[2] != NQUERYINDEX_SIZE_32 &&
+                weightsShape[2] != NQUERYINDEX_SIZE_64,
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                opName, "weight", Ops::Base::ToString(weightsShape).c_str(),
+                InputErrorReason("CrossShapeVerify failed, shape N of weights must be one of the {8, 16, 24, 32, 64}, "
+                                 "but the value of weights[2] is (%ld).",
+                                 weightsShape[2])
+                    .c_str()),
+            return false);
         // 验证N Index
-        OP_CHECK_IF(
-            queryIndexShape[2] != weightsShape[2],
-            OPS_REPORT_VECTOR_INNER_ERR(opName,
-                                        "CrossShapeVerify N index is failed, the value of query_index[2] and "
-                                        "weights[2] are respectively (%ld), (%ld). Their values should be equal.",
-                                        queryIndexShape[2], weightsShape[2]),
-            return false);
+        OP_CHECK_IF(queryIndexShape[2] != weightsShape[2],
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        opName, "query_index, weight",
+                        (Ops::Base::ToString(queryIndexShape) + "; " + Ops::Base::ToString(weightsShape)).c_str(),
+                        InputErrorReason("CrossShapeVerify N index is failed, the value of query_index[2] and "
+                                         "weights[2] are respectively (%ld), (%ld). Their values should be equal.",
+                                         queryIndexShape[2], weightsShape[2])
+                            .c_str()),
+                    return false);
         // 验证N2 数字是否正确
+        OP_CHECK_IF(keyShape[2] != N2_SIZE_1,
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        opName, "key", Ops::Base::ToString(keyShape).c_str(),
+                        InputErrorReason("CrossShapeVerify failed, N2 must be 1, but the value of key[2] is (%ld).",
+                                         keyShape[2])
+                            .c_str()),
+                    return false);
         OP_CHECK_IF(
-            keyShape[2] != N2_SIZE_1,
-            OPS_REPORT_VECTOR_INNER_ERR(
-                opName, "CrossShapeVerify failed, N2 must be 1, but the value of key[2] is (%ld).", keyShape[2]),
+            keyIndexShape[2] != N2_SIZE_1,
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                opName, "key_index", Ops::Base::ToString(keyIndexShape).c_str(),
+                InputErrorReason("CrossShapeVerify failed, N2 must be 1, but the value of key_index[2] is (%ld).",
+                                 keyIndexShape[2])
+                    .c_str()),
             return false);
-        OP_CHECK_IF(keyIndexShape[2] != N2_SIZE_1,
-                    OPS_REPORT_VECTOR_INNER_ERR(
-                        opName, "CrossShapeVerify failed, N2 must be 1, but the value of key_index[2] is (%ld).",
-                        keyIndexShape[2]),
-                    return false);
-        OP_CHECK_IF(softmaxMaxShape[1] != N2_SIZE_1,
-                    OPS_REPORT_VECTOR_INNER_ERR(
-                        opName, "CrossShapeVerify failed, N2 must be 1, but the value of softmax_max[1] is (%ld).",
-                        softmaxMaxShape[1]),
-                    return false);
-        OP_CHECK_IF(softmaxSumShape[1] != N2_SIZE_1,
-                    OPS_REPORT_VECTOR_INNER_ERR(
-                        opName, "CrossShapeVerify failed, N2 must be 1, but the value of softmax_sum[1] is (%ld).",
-                        softmaxSumShape[1]),
-                    return false);
+        OP_CHECK_IF(
+            softmaxMaxShape[1] != N2_SIZE_1,
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                opName, "softmax_max", Ops::Base::ToString(softmaxMaxShape).c_str(),
+                InputErrorReason("CrossShapeVerify failed, N2 must be 1, but the value of softmax_max[1] is (%ld).",
+                                 softmaxMaxShape[1])
+                    .c_str()),
+            return false);
+        OP_CHECK_IF(
+            softmaxSumShape[1] != N2_SIZE_1,
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                opName, "softmax_sum", Ops::Base::ToString(softmaxSumShape).c_str(),
+                InputErrorReason("CrossShapeVerify failed, N2 must be 1, but the value of softmax_sum[1] is (%ld).",
+                                 softmaxSumShape[1])
+                    .c_str()),
+            return false);
         // 验证N2
         OP_CHECK_IF(keyIndexShape[2] != n2Len || softmaxMaxShape[1] != n2Len || softmaxSumShape[1] != n2Len,
-                    OPS_REPORT_VECTOR_INNER_ERR(
-                        opName,
-                        "CrossShapeVerify N2 is failed, the value of key[2], key_index[2], softmax_max[1] and "
-                        "softmax_sum[1] are respectively (%ld), (%ld), (%ld), (%ld). Their values should be equal.",
-                        keyShape[2], keyIndexShape[2], softmaxMaxShape[1], softmaxSumShape[1]),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        opName, "key, key_index, softmax_max, softmax_sum",
+                        (Ops::Base::ToString(keyShape) + "; " + Ops::Base::ToString(keyIndexShape) + "; " +
+                         Ops::Base::ToString(softmaxMaxShape) + "; " + Ops::Base::ToString(softmaxSumShape))
+                            .c_str(),
+                        InputErrorReason(
+                            "CrossShapeVerify N2 is failed, the value of key[2], key_index[2], softmax_max[1] and "
+                            "softmax_sum[1] are respectively (%ld), (%ld), (%ld), (%ld). Their values should be equal.",
+                            keyShape[2], keyIndexShape[2], softmaxMaxShape[1], softmaxSumShape[1])
+                            .c_str()),
                     return false);
         // 验证D 数字是否正确
-        OP_CHECK_IF(
-            queryShape[3] != D_SIZE_512,
-            OPS_REPORT_VECTOR_INNER_ERR(
-                opName, "CrossShapeVerify failed, shape D of query must be 512, but the value of query[3] is (%ld)",
-                queryShape[3]),
-            return false);
+        OP_CHECK_IF(queryShape[3] != D_SIZE_512,
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        opName, "query", Ops::Base::ToString(queryShape).c_str(),
+                        InputErrorReason(
+                            "CrossShapeVerify failed, shape D of query must be 512, but the value of query[3] is (%ld)",
+                            queryShape[3])
+                            .c_str()),
+                    return false);
         OP_CHECK_IF(keyShape[3] != D_SIZE_512,
-                    OPS_REPORT_VECTOR_INNER_ERR(
-                        opName, "CrossShapeVerify failed, shape D of key must be 512, but the value of key[3] is (%ld)",
-                        keyShape[3]),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        opName, "key", Ops::Base::ToString(keyShape).c_str(),
+                        InputErrorReason(
+                            "CrossShapeVerify failed, shape D of key must be 512, but the value of key[3] is (%ld)",
+                            keyShape[3])
+                            .c_str()),
+                    return false);
+        OP_CHECK_IF(queryIndexShape[3] != DINDEX_SIZE_128,
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        opName, "query_index", Ops::Base::ToString(queryIndexShape).c_str(),
+                        InputErrorReason("CrossShapeVerify failed, shape D of query_index must be 128, but the value "
+                                         "of query_index[3] is (%ld)",
+                                         queryIndexShape[3])
+                            .c_str()),
                     return false);
         OP_CHECK_IF(
-            queryIndexShape[3] != DINDEX_SIZE_128,
-            OPS_REPORT_VECTOR_INNER_ERR(
-                opName,
-                "CrossShapeVerify failed, shape D of query_index must be 128, but the value of query_index[3] is (%ld)",
-                queryIndexShape[3]),
-            return false);
-        OP_CHECK_IF(
             keyIndexShape[3] != DINDEX_SIZE_128,
-            OPS_REPORT_VECTOR_INNER_ERR(
-                opName,
-                "CrossShapeVerify failed, shape D of key_index must be 128, but the value of key_index[3] is (%ld)",
-                keyIndexShape[3]),
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                opName, "key_index", Ops::Base::ToString(keyIndexShape).c_str(),
+                InputErrorReason(
+                    "CrossShapeVerify failed, shape D of key_index must be 128, but the value of key_index[3] is (%ld)",
+                    keyIndexShape[3])
+                    .c_str()),
             return false);
         // 验证D
         OP_CHECK_IF(
             keyShape[3] != queryShape[3],
-            OPS_REPORT_VECTOR_INNER_ERR(opName,
-                                        "CrossShapeVerify query-key shape D is failed, the value of query[3] and "
-                                        "key[3] are respectively (%ld), (%ld). Their values should be equal.",
-                                        queryShape[3], keyShape[3]),
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                opName, "query, key", (Ops::Base::ToString(queryShape) + "; " + Ops::Base::ToString(keyShape)).c_str(),
+                InputErrorReason("CrossShapeVerify query-key shape D is failed, the value of query[3] and "
+                                 "key[3] are respectively (%ld), (%ld). Their values should be equal.",
+                                 queryShape[3], keyShape[3])
+                    .c_str()),
             return false);
-        OP_CHECK_IF(queryIndexShape[3] != keyIndexShape[3],
-                    OPS_REPORT_VECTOR_INNER_ERR(
-                        opName,
-                        "CrossShapeVerify query-key_index shape D is Failed, the value of query_index[3] and "
-                        "key_index[3] are respectively (%ld), (%ld). Their values should be equal.",
-                        queryIndexShape[3], keyIndexShape[3]),
-                    return false);
-        // 验证ROPE是否使能
         OP_CHECK_IF(
-            hasRope == 0,
-            OPS_REPORT_VECTOR_INNER_ERR(opName, "CrossShapeVerify query or key rope is failed, rope can't be null"),
+            queryIndexShape[3] != keyIndexShape[3],
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                opName, "query_index, key_index",
+                (Ops::Base::ToString(queryIndexShape) + "; " + Ops::Base::ToString(keyIndexShape)).c_str(),
+                InputErrorReason("CrossShapeVerify query-key_index shape D is Failed, the value of query_index[3] and "
+                                 "key_index[3] are respectively (%ld), (%ld). Their values should be equal.",
+                                 queryIndexShape[3], keyIndexShape[3])
+                    .c_str()),
             return false);
+        // 验证ROPE是否使能
+        OP_CHECK_IF(hasRope == 0, OP_LOGE_WITH_INVALID_INPUT(opName, "query_rope and key_rope"), return false);
         if (hasRope) {
             // 验证queryrope
             OP_CHECK_IF(
                 queryRopeShape[0] != bLen || queryRopeShape[1] != s1Len || queryRopeShape[2] != n1Len,
-                OPS_REPORT_VECTOR_INNER_ERR(
-                    opName,
-                    "CrossShapeVerify query_rope is failed, the value of query_rope[0] is (%ld), it should be equal to bSize(%ld). \
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                    opName, "query_rope", Ops::Base::ToString(queryRopeShape).c_str(),
+                    InputErrorReason(
+                        "CrossShapeVerify query_rope is failed, the value of query_rope[0] is (%ld), it should be equal to bSize(%ld). \
                     the value of query_rope[1] is (%ld), it should be equal to s1Size(%ld), the value of query_rope[2] is (%ld), it should be equal to nQuerySize(%ld).",
-                    queryRopeShape[0], bLen, queryRopeShape[1], s1Len, queryRopeShape[2], n1Len),
+                        queryRopeShape[0], bLen, queryRopeShape[1], s1Len, queryRopeShape[2], n1Len)
+                        .c_str()),
                 return false);
             // 验证keyrope
             OP_CHECK_IF(
                 keyRopeShape[0] != bLen || keyRopeShape[1] != s2Len || keyRopeShape[2] != n2Len,
-                OPS_REPORT_VECTOR_INNER_ERR(
-                    opName,
-                    "CrossShapeVerify key_rope is failed, the value of key_rope[0] is (%ld), it should be equal to bSize(%ld), the value of key_rope[1] is (%ld), it should be equal to s2Size(%ld). \
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                    opName, "key_rope", Ops::Base::ToString(keyRopeShape).c_str(),
+                    InputErrorReason(
+                        "CrossShapeVerify key_rope is failed, the value of key_rope[0] is (%ld), it should be equal to bSize(%ld), the value of key_rope[1] is (%ld), it should be equal to s2Size(%ld). \
                     the value of key_rope[2] is (%ld), it should be equal to n2Size(%ld)",
-                    keyRopeShape[0], bLen, keyRopeShape[1], s2Len, keyRopeShape[2], n2Len),
+                        keyRopeShape[0], bLen, keyRopeShape[1], s2Len, keyRopeShape[2], n2Len)
+                        .c_str()),
                 return false);
             // 验证rope D 数字是否正确
             OP_CHECK_IF(queryRopeShape[3] != DROPE_SIZE_64,
-                        OPS_REPORT_VECTOR_INNER_ERR(opName,
-                                                    "CrossShapeVerify failed, shape D of query_rope  must be 64, but "
-                                                    "the value of query_rope[3] is (%ld).",
-                                                    queryRopeShape[3]),
+                        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                            opName, "query_rope", Ops::Base::ToString(queryRopeShape).c_str(),
+                            InputErrorReason("CrossShapeVerify failed, shape D of query_rope  must be 64, but "
+                                             "the value of query_rope[3] is (%ld).",
+                                             queryRopeShape[3])
+                                .c_str()),
                         return false);
-            OP_CHECK_IF(
-                keyRopeShape[3] != DROPE_SIZE_64,
-                OPS_REPORT_VECTOR_INNER_ERR(
-                    opName,
-                    "CrossShapeVerify failed, shape D of key_rope must be 64, but the value of key_rope[3] is (%ld).",
-                    keyRopeShape[3]),
-                return false);
+            OP_CHECK_IF(keyRopeShape[3] != DROPE_SIZE_64,
+                        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                            opName, "key_rope", Ops::Base::ToString(keyRopeShape).c_str(),
+                            InputErrorReason("CrossShapeVerify failed, shape D of key_rope must be 64, but the value "
+                                             "of key_rope[3] is (%ld).",
+                                             keyRopeShape[3])
+                                .c_str()),
+                        return false);
             // 验证rope D
             OP_CHECK_IF(queryRopeShape[3] != keyRopeShape[3],
-                        OPS_REPORT_VECTOR_INNER_ERR(opName,
-                                                    "CrossShapeVerify query_rope D is not equal to key_rope D, the "
-                                                    "value of queryRope[3] and keyRope[3] is (%ld), (%ld).",
-                                                    queryRopeShape[3], keyRopeShape[3]),
+                        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                            opName, "query_rope, key_rope",
+                            (Ops::Base::ToString(queryRopeShape) + "; " + Ops::Base::ToString(keyRopeShape)).c_str(),
+                            InputErrorReason("CrossShapeVerify query_rope D is not equal to key_rope D, the "
+                                             "value of queryRope[3] and keyRope[3] is (%ld), (%ld).",
+                                             queryRopeShape[3], keyRopeShape[3])
+                                .c_str()),
                         return false);
         }
     }
@@ -899,34 +1088,15 @@ bool SparseLightningIndexerGradKLLossTilingBaseRegbase::AnalyzeLayout()
     auto& keyIndexShape = context_->GetInputShape(KEY_INDEX_INPUT_INDEX)->GetStorageShape();
     auto& topKShape = context_->GetInputShape(SPARSE_INDICES_INPUT_INDEX)->GetStorageShape();
 
-    auto queryRope = context_->GetOptionalInputShape(QUERY_ROPE_INPUT_INDEX);
-    bool hasQueryRope = queryRope != nullptr && queryRope->GetStorageShape().GetDimNum() != 0;
-    auto keyRope = context_->GetOptionalInputShape(KEY_ROPE_INPUT_INDEX);
-    bool hasKeyRope = keyRope != nullptr && keyRope->GetStorageShape().GetDimNum() != 0;
-    if (hasQueryRope ^ hasKeyRope) {
-        OP_LOGE(opName, "query_rope and key_rope should be present or absent at the same time, check this.");
-        return false;
-    }
-    // TND和BSND的dim位置不同来赋值
-    hasRope = hasQueryRope && hasKeyRope;
-    auto& queryRopeShape = queryRope->GetStorageShape();
-    auto& keyRopeShape = keyRope->GetStorageShape();
-
-    size_t layoutLen = strlen(inputLayout);
-    OP_CHECK_IF(queryShape.GetDimNum() != layoutLen || keyShape.GetDimNum() != layoutLen ||
-                    queryIndexShape.GetDimNum() != layoutLen || keyIndexShape.GetDimNum() != layoutLen,
-                OP_LOGE(opName, "Invalid data, inputdata shapelen [%d] is not equal to inputLayout [%s] len[%d].",
-                        queryShape.GetDimNum(), inputLayout, layoutLen),
-                return false);
+    const auto& queryRopeShape = context_->GetOptionalInputShape(QUERY_ROPE_INPUT_INDEX)->GetStorageShape();
+    const auto& keyRopeShape = context_->GetOptionalInputShape(KEY_ROPE_INPUT_INDEX)->GetStorageShape();
+    hasRope = true;
+    const size_t layoutLen = strlen(inputLayout);
     OP_CHECK_IF(!CrossShapeVerify(queryRopeShape, keyRopeShape),
-                OPS_REPORT_VECTOR_INNER_ERR(opName, "CrossShapeVerify Failed"), return false);
+                OP_LOGE_WITHOUT_REPORT(opName, "CrossShapeVerify Failed"), return false);
     OP_CHECK_IF(
         !AnalyzeDimLayout(queryShape, keyShape, queryIndexShape, topKShape, layoutLen, queryRopeShape, keyRopeShape),
-        OP_LOGE(opName, "Layout %s data analyze failed.", inputLayout), return false);
-    OP_CHECK_IF(gSizeQuery == 0, OPS_REPORT_VECTOR_INNER_ERR(opName, "gSizeQuery is zero"), return false);
-    OP_CHECK_IF(n2Size == 0, OPS_REPORT_VECTOR_INNER_ERR(opName, "n2Size is zero"), return false);
-    OP_CHECK_IF(dSizeQuery <= 0, OPS_REPORT_VECTOR_INNER_ERR(opName, "dSizeQuery must be greater than 0"),
-                return false);
+        OP_LOGE_WITHOUT_REPORT(opName, "Layout %s data analyze failed.", inputLayout), return false);
 
     auto sinksShape = context_->GetOptionalInputShape(SINKS_INPUT_INDEX);
     hasSink = (sinksShape != nullptr && sinksShape->GetStorageShape().GetDimNum() != 0);
@@ -966,10 +1136,11 @@ ge::graphStatus SparseLightningIndexerGradKLLossTilingBaseRegbase::GetShapeAttrs
     opName = context_->GetNodeName();
     OP_LOGD(opName, "TilingContext: %s.", GetTilingContextDebugStr().c_str());
 
-    OP_CHECK_IF(CheckContext() != ge::GRAPH_SUCCESS, OP_LOGE(opName, "invalid context."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(CheckContext() != ge::GRAPH_SUCCESS, OP_LOGE_WITHOUT_REPORT(opName, "invalid context."),
+                return ge::GRAPH_FAILED);
 
     OP_CHECK_IF(!AnalyzeAttrs() || !AnalyzeDtype() || !AnalyzeLayout(),
-                OP_LOGE(opName, "fail to analyze context info."), return ge::GRAPH_FAILED);
+                OP_LOGE_WITHOUT_REPORT(opName, "fail to analyze context info."), return ge::GRAPH_FAILED);
     // 将基本输入参数传给tilingdata
     sliGradkllossBaseParams_->set_bSize(bSize);
     sliGradkllossBaseParams_->set_n2Size(n2Size);
@@ -1216,11 +1387,25 @@ bool SparseLightningIndexerGradKLLossTilingBaseRegbase::SetSparseStartIdx(const 
     return true;
 }
 
-void SparseLightningIndexerGradKLLossTilingBaseRegbase::SetSparseParamsRegbase(int64_t maxCoreNum)
+bool SparseLightningIndexerGradKLLossTilingBaseRegbase::SetSparseParamsRegbase(int64_t maxCoreNum)
 {
-    std::vector<int64_t> sparseValidArray(sliGradkllossMultiCoreParams_->get_totalSize(), 0);
-    InitSparseValidArray(sparseValidArray);
-    SetSparseStartIdx(sparseValidArray, maxCoreNum);
+    const int64_t totalSize = sliGradkllossMultiCoreParams_->get_totalSize();
+    try {
+        std::vector<int64_t> sparseValidArray(totalSize, 0);
+        return InitSparseValidArray(sparseValidArray) && SetSparseStartIdx(sparseValidArray, maxCoreNum);
+    } catch (const std::length_error&) {
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            opName, "query", Ops::Base::ToString(context_->GetInputShape(QUERY_INPUT_INDEX)->GetStorageShape()).c_str(),
+            InputErrorReason("The %ld active query tokens exceed the host scheduling container capacity", totalSize)
+                .c_str());
+    } catch (const std::bad_alloc&) {
+        const auto reason = InputErrorReason(
+            "Cannot allocate host scheduling storage for %ld active query tokens; reduce the query sequence size",
+            totalSize);
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName, reason.c_str()}));
+    }
+    return false;
 }
 
 // 计算S1的总个数
@@ -1229,7 +1414,7 @@ int64_t SparseLightningIndexerGradKLLossTilingBaseRegbase::CalcTotalSize()
     if (tilingKeyLayout == LayoutTypeRegbase::LAYOUT_TND) {
         return realT1Size;
     } else if (tilingKeyLayout == LayoutTypeRegbase::LAYOUT_BSND) {
-        return bSize * s1Size;
+        return static_cast<int64_t>(bSize) * s1Size;
     }
     return 0; // 什么也不走就返回0
 }
@@ -1246,24 +1431,33 @@ void SparseLightningIndexerGradKLLossTilingBaseRegbase::SetMultiCoreParamsRegbas
     sliGradkllossMultiCoreParams_->set_pKTotalSize(pKTotalSize);
 }
 
-void SparseLightningIndexerGradKLLossTilingBaseRegbase::InitOutputSplit()
+bool SparseLightningIndexerGradKLLossTilingBaseRegbase::InitOutputSplit()
 {
     SLIGradKLLossInitOutputParamsRegbase* initoutput = &tilingData->initOutputParams;
     auto& dKeyIndexShape = context_->GetOutputShape(1)->GetStorageShape();
-    int64_t totalsize = 0;
-    uint32_t singlecoresize = 0;
+    int64_t totalKeyTokens = 0;
     if (tilingKeyLayout == LayoutTypeRegbase::LAYOUT_TND) {
-        int64_t dsizeDkeyindex = dKeyIndexShape.GetDim(2); // TND场景下D为第二个维度
-        int64_t totalT2Size = dKeyIndexShape.GetDim(0);    // T为第一个维度
-        totalsize = totalT2Size * static_cast<int64_t>(dsizeDkeyindex);
+        totalKeyTokens = dKeyIndexShape.GetDim(0);
     } else if (tilingKeyLayout == LayoutTypeRegbase::LAYOUT_BSND) {
-        int64_t dsizeDkeyindex = dKeyIndexShape.GetDim(3); // BSND场景下D为第三个维度
-        int64_t totals2Size = dKeyIndexShape.GetDim(1);    // s为第二个维度
-        totalsize = static_cast<int64_t>(bSize) * totals2Size * dsizeDkeyindex;
+        totalKeyTokens = static_cast<int64_t>(bSize) * dKeyIndexShape.GetDim(1);
     }
+    OP_CHECK_IF(
+        totalKeyTokens > std::numeric_limits<int64_t>::max() / dSizeQueryIndex,
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "d_key_index", Ops::Base::ToString(dKeyIndexShape).c_str(),
+                                              "The total output element count must fit INT64"),
+        return false);
+    const int64_t totalsize = totalKeyTokens * dSizeQueryIndex;
     // 单个核均分元素数量
-    singlecoresize = static_cast<uint32_t>(
-        CeilDivision(totalsize, static_cast<int64_t>(aivNum))); // 输出k-index总大小TD或者BSD 除以 总的aiv核数 向上取整
+    const int64_t perCoreSize = CeilDiv(totalsize, static_cast<int64_t>(aivNum));
+    OP_CHECK_IF(
+        perCoreSize > std::numeric_limits<uint32_t>::max(),
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            opName, "d_key_index", Ops::Base::ToString(dKeyIndexShape).c_str(),
+            InputErrorReason("Output initialization requires %ld elements per vector core; the limit is UINT32_MAX",
+                             perCoreSize)
+                .c_str()),
+        return false);
+    const uint32_t singlecoresize = static_cast<uint32_t>(perCoreSize);
     // 实际使用的AIV核数 = 实际使用的AIC核数 * 单个AIC配对的AIV核数（由平台核数比推导，适配950/950PR等不同型号）
     int32_t perAicAivNum = aicNum > 0 ? static_cast<int32_t>(aivNum / aicNum) : 1;
     int32_t actualAivNum = static_cast<int32_t>(sliGradkllossMultiCoreParams_->get_coreNum()) * perAicAivNum;
@@ -1271,6 +1465,7 @@ void SparseLightningIndexerGradKLLossTilingBaseRegbase::InitOutputSplit()
     OP_LOGD(context_, "init output split: aiv[%u] outputSize[%ld] perCore[%u]", aivNum, totalsize, singlecoresize);
     initoutput->set_singleCoreSize(singlecoresize);
     initoutput->set_totalOutputSize(totalsize);
+    return true;
 }
 
 ge::graphStatus SparseLightningIndexerGradKLLossTilingBaseRegbase::DoOpTiling()
@@ -1283,6 +1478,9 @@ ge::graphStatus SparseLightningIndexerGradKLLossTilingBaseRegbase::DoOpTiling()
     SetMultiCoreParamsRegbase(totalSize, static_cast<int64_t>(aicNum), syKTotalSize, pKTotalSize);
     context_->SetBlockDim(sliGradkllossMultiCoreParams_->get_coreNum()); // 使用的核数确定
     context_->SetScheduleMode(1);
+    if (!InitOutputSplit()) { // Validate the output size before allocating the host scheduling arrays.
+        return ge::GRAPH_FAILED;
+    }
 
     std::vector<int64_t> shapeVec = {1, kSize};
     ge::Shape srcShape(shapeVec);
@@ -1292,8 +1490,9 @@ ge::graphStatus SparseLightningIndexerGradKLLossTilingBaseRegbase::DoOpTiling()
     }
     SoftMaxTilingFunc(srcShape, 4, softmaxTmpBufferSize, tilingData->vectorParams.softmaxYTilingData);
 
-    SetSparseParamsRegbase(static_cast<int64_t>(aicNum));
-    InitOutputSplit(); // output分核
+    if (!SetSparseParamsRegbase(static_cast<int64_t>(aicNum))) {
+        return ge::GRAPH_FAILED;
+    }
     OP_LOGD(context_, "ending template[%s]", templateName);
     return ge::GRAPH_SUCCESS;
 }
@@ -1326,7 +1525,7 @@ ge::graphStatus SparseLightningIndexerGradKLLossTilingBaseRegbase::GetWorkspaceS
     if (tilingKeyLayout == LayoutTypeRegbase::LAYOUT_TND) {
         scatterAddOutSize = accumS2 * dSizeQueryIndex * sizeof(float); // batch
     } else {
-        scatterAddOutSize = bSize * s2Size * dSizeQueryIndex * sizeof(float); // batch
+        scatterAddOutSize = static_cast<int64_t>(bSize) * s2Size * dSizeQueryIndex * sizeof(float); // batch
     }
     int64_t lossSize = sizeof(float) * SIZE_128;                                  // 为了512Byte对齐
     int64_t bmm3Size = kSize * dSizeQueryIndex * sizeof(float) * PING_PONG_VALUE; // 确定性计算场景开pingpong

@@ -23,6 +23,8 @@
 #include "opdev/op_executor.h"
 #include "opdev/op_log.h"
 #include "opdev/platform.h"
+#include "base/err_msg.h"
+#include "log/log.h"
 #include "../dense_lightning_indexer_kl_loss_grad_metadata_check.h"
 
 #ifdef __cplusplus
@@ -37,11 +39,13 @@ aclnnStatus aclnnDenseLightningIndexerKLLossGradMetadataGetWorkspaceSize(
     aclOpExecutor** executor)
 {
     if (workspaceSize == nullptr) {
-        OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "workspaceSize is nullptr");
+        REPORT_PREDEFINED_ERR_MSG("EZ1011", (std::vector<const char*>{"functionName", "paraName"}),
+                                  (std::vector<const char*>{__func__, "workspaceSize"}));
         return ACLNN_ERR_INNER_NULLPTR;
     }
     if (executor == nullptr) {
-        OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "executor is nullptr");
+        REPORT_PREDEFINED_ERR_MSG("EZ1011", (std::vector<const char*>{"functionName", "paraName"}),
+                                  (std::vector<const char*>{__func__, "executor"}));
         return ACLNN_ERR_INNER_NULLPTR;
     }
     L2_DFX_PHASE_1(aclnnDenseLightningIndexerKLLossGradMetadata,
@@ -68,7 +72,7 @@ aclnnStatus aclnnDenseLightningIndexerKLLossGradMetadataGetWorkspaceSize(
     if (cuSeqlensQOptional != nullptr) {
         cuSeqlensQOptionalContiguous = l0op::Contiguous(cuSeqlensQOptional, uniqueExecutor.get());
         if (cuSeqlensQOptionalContiguous == nullptr) {
-            OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "cu_seqlens_q contiguous is null");
+            OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "cu_seqlens_q contiguous is null");
             return ACLNN_ERR_INNER_NULLPTR;
         }
     }
@@ -76,7 +80,7 @@ aclnnStatus aclnnDenseLightningIndexerKLLossGradMetadataGetWorkspaceSize(
     if (cuSeqlensKOptional != nullptr) {
         cuSeqlensKOptionalContiguous = l0op::Contiguous(cuSeqlensKOptional, uniqueExecutor.get());
         if (cuSeqlensKOptionalContiguous == nullptr) {
-            OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "cu_seqlens_k contiguous is null");
+            OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "cu_seqlens_k contiguous is null");
             return ACLNN_ERR_INNER_NULLPTR;
         }
     }
@@ -84,7 +88,7 @@ aclnnStatus aclnnDenseLightningIndexerKLLossGradMetadataGetWorkspaceSize(
     if (sequsedQOptional != nullptr) {
         sequsedQOptionalContiguous = l0op::Contiguous(sequsedQOptional, uniqueExecutor.get());
         if (sequsedQOptionalContiguous == nullptr) {
-            OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "seqused_q contiguous is null");
+            OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "seqused_q contiguous is null");
             return ACLNN_ERR_INNER_NULLPTR;
         }
     }
@@ -92,7 +96,7 @@ aclnnStatus aclnnDenseLightningIndexerKLLossGradMetadataGetWorkspaceSize(
     if (sequsedKOptional != nullptr) {
         sequsedKOptionalContiguous = l0op::Contiguous(sequsedKOptional, uniqueExecutor.get());
         if (sequsedKOptionalContiguous == nullptr) {
-            OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "seqused_k contiguous is null");
+            OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "seqused_k contiguous is null");
             return ACLNN_ERR_INNER_NULLPTR;
         }
     }
@@ -100,7 +104,7 @@ aclnnStatus aclnnDenseLightningIndexerKLLossGradMetadataGetWorkspaceSize(
     if (cmpResidualKOptional != nullptr) {
         cmpResidualLKOptionalContiguous = l0op::Contiguous(cmpResidualKOptional, uniqueExecutor.get());
         if (cmpResidualLKOptionalContiguous == nullptr) {
-            OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "cmp_residual_k contiguous is null");
+            OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "cmp_residual_k contiguous is null");
             return ACLNN_ERR_INNER_NULLPTR;
         }
     }

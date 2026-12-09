@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 #include <gtest/gtest.h>
+#include "experiment/metadef/common/util/error_manager/error_manager.h"
 #include "infer_shape_context_faker.h"
 #include "infer_datatype_context_faker.h"
 #include "infer_shape_case_executor.h"
@@ -187,4 +188,17 @@ TEST_F(QuantFlashAttnGradProto, quant_flash_attn_grad_inferdtype_hifloat8)
     EXPECT_EQ(context->GetOutputDataType(1), ge::DT_BF16);
     EXPECT_EQ(context->GetOutputDataType(2), ge::DT_BF16);
     EXPECT_EQ(context->GetOutputDataType(3), ge::DT_FLOAT);
+}
+
+TEST_F(QuantFlashAttnGradProto, invalid_layout_reports_one_external_error)
+{
+    auto context = MakeInferShapeContext("INVALID");
+    (void)ErrorManager::GetInstance().GetRawErrorMessages();
+    ExecuteTestCase(context, ge::GRAPH_FAILED, {});
+    const auto errors = ErrorManager::GetInstance().GetRawErrorMessages();
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors.front().error_id, "EZ0027");
+    EXPECT_NE(errors.front().error_message.find("layout_q"), std::string::npos);
+    EXPECT_NE(errors.front().error_message.find("INVALID"), std::string::npos);
+    EXPECT_NE(errors.front().error_message.find("BSND"), std::string::npos);
 }

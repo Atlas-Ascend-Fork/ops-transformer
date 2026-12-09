@@ -347,8 +347,9 @@ __aicore__ inline void DlikgBlockVec<TEMPLATE_ARGS>::ProcessSoftmaxReduceSum(DLI
         dataCopyParams.srcStride = 0;
         dataCopyParams.dstStride = 0;
         WaitFlag<HardEvent::V_MTE2>(eventIdVToMte2);
-        DataCopyPad(softmaxTensor, attnSoftmaxL1Gm[runInfo.t1Index * constInfo.maxSeqlenK + s2Offset], dataCopyParams,
-                    padParams);
+        DataCopyPad(softmaxTensor,
+                    attnSoftmaxL1Gm[runInfo.t1Index * static_cast<int64_t>(constInfo.maxSeqlenK) + s2Offset],
+                    dataCopyParams, padParams);
         SetFlag<HardEvent::MTE2_V>(eventIdMte2ToV);
         WaitFlag<HardEvent::MTE2_V>(eventIdMte2ToV);
         ReduceSumVf(softmaxReduceSumTensor, softmaxTensor, tmpProcessSize);
@@ -392,7 +393,9 @@ __aicore__ inline void DlikgBlockVec<TEMPLATE_ARGS>::ProcessVector2(
     dataCopyParams.blockLen = runInfo.kProcessSize * sizeof(T);
     dataCopyParams.srcStride = 0;
     dataCopyParams.dstStride = 0;
-    DataCopyPad(softmaxTensor, attnSoftmaxL1Gm[runInfo.t1Index * constInfo.maxSeqlenK + runInfo.s2Offset],
+    DataCopyPad(softmaxTensor,
+                attnSoftmaxL1Gm[runInfo.t1Index * static_cast<int64_t>(constInfo.maxSeqlenK) +
+                                static_cast<int64_t>(runInfo.s2Offset)],
                 dataCopyParams, padParams);
     SetFlag<HardEvent::MTE2_V>(eventIdMte2ToV);
     WaitFlag<HardEvent::MTE2_V>(eventIdMte2ToV);
@@ -408,7 +411,8 @@ __aicore__ inline void DlikgBlockVec<TEMPLATE_ARGS>::ProcessVector2(
 
     this->reduceSumOtherOutQue[runInfo.taskIdMod3].template EnQue(reduceOtherSumTensor);
     this->reduceSumOtherOutQue[runInfo.taskIdMod3].template DeQue<T>();
-    uint64_t softmaxOutOffset = runInfo.t1Index * constInfo.maxSeqlenK + runInfo.s2Offset;
+    uint64_t softmaxOutOffset =
+        static_cast<uint64_t>(runInfo.t1Index) * static_cast<uint64_t>(constInfo.maxSeqlenK) + runInfo.s2Offset;
     dataCopyParams.blockCount = 1;
     dataCopyParams.blockLen = runInfo.kProcessSize * sizeof(T);
     dataCopyParams.srcStride = 1;

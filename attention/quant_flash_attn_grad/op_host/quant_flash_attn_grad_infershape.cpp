@@ -39,9 +39,11 @@ ge::graphStatus InferShapeQuantFlashAttnGrad(gert::InferShapeContext* context)
     auto attrs = context->GetAttrs();
     OP_CHECK_NULL_WITH_CONTEXT(context, attrs);
     const char* qInputLayout = attrs->GetAttrPointer<char>(LAYOUT_Q);
-    OP_CHECK_NULL_WITH_CONTEXT(context, qInputLayout);
+    OP_CHECK_IF(qInputLayout == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "layout_q"),
+                return ge::GRAPH_FAILED);
     const char* kvInputLayout = attrs->GetAttrPointer<char>(LAYOUT_KV);
-    OP_CHECK_NULL_WITH_CONTEXT(context, kvInputLayout);
+    OP_CHECK_IF(kvInputLayout == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "layout_kv"),
+                return ge::GRAPH_FAILED);
     std::string qInputLayoutStr = std::string(qInputLayout) == "" ? "empty" : std::string(qInputLayout);
     for (auto& c : qInputLayoutStr) {
         c = toupper(c);
@@ -53,15 +55,19 @@ ge::graphStatus InferShapeQuantFlashAttnGrad(gert::InferShapeContext* context)
     if ((qInputLayoutStr != "BSND" && qInputLayoutStr != "BNSD" && qInputLayoutStr != "TND") ||
         (kvInputLayoutStr != "BSND" && kvInputLayoutStr != "BNSD" && kvInputLayoutStr != "TND") ||
         kvInputLayoutStr != qInputLayoutStr) {
-        OP_LOGI(context, "QuantFlashAttnGrad inputLayout error.");
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(context->GetNodeName(), "layout_q, layout_kv",
+                                               (qInputLayoutStr + ", " + kvInputLayoutStr).c_str(),
+                                               "Layouts must match and be BSND, BNSD or TND");
         return GRAPH_FAILED;
     }
     const gert::Shape* queryShape = context->GetInputShape(OUTPUT_IDX_DQ);
-    OP_CHECK_NULL_WITH_CONTEXT(context, queryShape);
+    OP_CHECK_IF(queryShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "q"),
+                return ge::GRAPH_FAILED);
     const gert::Shape* keyShape = context->GetInputShape(OUTPUT_IDX_DK);
-    OP_CHECK_NULL_WITH_CONTEXT(context, keyShape);
+    OP_CHECK_IF(keyShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "k"), return ge::GRAPH_FAILED);
     const gert::Shape* valueShape = context->GetInputShape(OUTPUT_IDX_DV);
-    OP_CHECK_NULL_WITH_CONTEXT(context, valueShape);
+    OP_CHECK_IF(valueShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "v"),
+                return ge::GRAPH_FAILED);
     gert::Shape* dqShape = context->GetOutputShape(OUTPUT_IDX_DQ);
     OP_CHECK_NULL_WITH_CONTEXT(context, dqShape);
     *dqShape = *queryShape;

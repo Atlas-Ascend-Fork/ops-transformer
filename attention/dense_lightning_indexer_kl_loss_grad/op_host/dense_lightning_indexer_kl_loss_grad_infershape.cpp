@@ -43,15 +43,17 @@ ge::graphStatus InferShapeDenseLightningIndexerKLLossGrad(gert::InferShapeContex
     }
 
     const gert::Shape* qShape = context->GetInputShape(qEnum);
-    OP_CHECK_NULL_WITH_CONTEXT(context, qShape);
+    OP_CHECK_IF(qShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "q"), return ge::GRAPH_FAILED);
     const gert::Shape* kShape = context->GetInputShape(kEnum);
-    OP_CHECK_NULL_WITH_CONTEXT(context, kShape);
+    OP_CHECK_IF(kShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "k"), return ge::GRAPH_FAILED);
     const gert::Shape* wShape = context->GetInputShape(wEnum);
-    OP_CHECK_NULL_WITH_CONTEXT(context, wShape);
+    OP_CHECK_IF(wShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "w"), return ge::GRAPH_FAILED);
     const gert::Shape* softmaxShape = context->GetInputShape(attnSoftmaxL1NormEnum);
-    OP_CHECK_NULL_WITH_CONTEXT(context, softmaxShape);
+    OP_CHECK_IF(softmaxShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "attn_softmax_l1_norm"),
+                return ge::GRAPH_FAILED);
     const gert::Shape* softmaxLseShape = context->GetInputShape(softmaxLse);
-    OP_CHECK_NULL_WITH_CONTEXT(context, softmaxLseShape);
+    OP_CHECK_IF(softmaxLseShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "softmax_lse"),
+                return ge::GRAPH_FAILED);
 
     gert::Shape* dqShape = context->GetOutputShape(dqEnum);
     OP_CHECK_NULL_WITH_CONTEXT(context, dqShape);

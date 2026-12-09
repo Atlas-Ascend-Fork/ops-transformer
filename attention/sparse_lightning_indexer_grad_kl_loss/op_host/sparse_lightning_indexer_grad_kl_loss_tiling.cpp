@@ -36,6 +36,29 @@ constexpr uint32_t PRE_LOAD_NUM = 2;
 constexpr uint32_t BLOCK_TABLE_ELEM_BYTE = 4;
 constexpr int32_t SPARSE_MODE_BAND = 4;
 
+// The legacy architectures retain their validation path. Validate A5 inputs before
+// the shared checks dereference required attributes and tensor descriptors.
+static ge::graphStatus CheckArch35RequiredInputs(gert::TilingContext* context)
+{
+    const auto* attrs = context->GetAttrs();
+    OP_CHECK_IF(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "attributes"),
+                return ge::GRAPH_FAILED);
+    const auto* layout = attrs->GetAttrPointer<char>(LAYOUT_ATTR_INDEX);
+    OP_CHECK_IF(layout == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "layout"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(std::string(layout) != "TND" && std::string(layout) != "BSND",
+                OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(context->GetNodeName(), "layout", layout,
+                                                       "Supported layouts are TND and BSND"),
+                return ge::GRAPH_FAILED);
+    const char* names[] = {"query",          "key",         "query_index", "key_index",  "weight",
+                           "sparse_indices", "softmax_max", "softmax_sum", "query_rope", "key_rope"};
+    for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); ++index) {
+        OP_CHECK_IF(context->GetOptionalInputShape(index) == nullptr || context->GetOptionalInputDesc(index) == nullptr,
+                    OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), names[index]), return ge::GRAPH_FAILED);
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
 static ge::graphStatus CheckRopeDtypesAndSoftmaxRanks(gert::TilingContext* context)
 {
     const uint32_t ropeIndices[] = {QUERY_ROPE_INPUT_INDEX, KEY_ROPE_INPUT_INDEX};
@@ -76,11 +99,14 @@ static ge::graphStatus CheckRopeDtypesAndSoftmaxRanks(gert::TilingContext* conte
 
 ge::graphStatus TilingSparseLightningIndexerGradKLLoss(gert::TilingContext* context)
 {
-    OP_CHECK_IF(CheckRopeDtypesAndSoftmaxRanks(context) != ge::GRAPH_SUCCESS,
-                OP_LOGE_WITHOUT_REPORT(context, "Invalid RoPE dtype or softmax rank."), return ge::GRAPH_FAILED);
     auto platformInfoPtr = context->GetPlatformInfo();
     auto sligPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
     auto npuArch = sligPlatform.GetCurNpuArch();
+    if (npuArch == Ops::Base::DAV_3510 && CheckArch35RequiredInputs(context) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    OP_CHECK_IF(CheckRopeDtypesAndSoftmaxRanks(context) != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(context, "Invalid RoPE dtype or softmax rank."), return ge::GRAPH_FAILED);
     if (sligPlatform.GetCurNpuArch() == Ops::Base::DAV_3510) {
         OP_LOGW(context, "Current npu arch is dav-3510.");
     } else if (npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202) {

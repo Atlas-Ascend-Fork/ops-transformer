@@ -38,10 +38,10 @@ public:
     GlobalTensor<OUT_T> dkGm;
     GlobalTensor<float> dkWorkspace;
     uint32_t vBlockIdx;
-    uint32_t blockSize;
-    uint32_t kPostBlockFactor;
-    uint32_t kPostBlockTotal;
-    uint32_t kPostBlockTail;
+    uint64_t blockSize;
+    uint64_t kPostBlockFactor;
+    uint64_t kPostBlockTotal;
+    uint64_t kPostBlockTail;
 };
 TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void DenseLightningIndexerKLLossGradPost<TEMPLATE_ARGS>::Init(
@@ -57,7 +57,8 @@ __aicore__ inline void DenseLightningIndexerKLLossGradPost<TEMPLATE_ARGS>::Init(
     kPostBlockFactor = tilingData->multiCoreParams.kPostBlockFactor;
     kPostBlockTotal = tilingData->multiCoreParams.kPostBlockTotal;
     kPostBlockTail = tilingData->multiCoreParams.kPostBlockTail;
-    blockSize = (vBlockIdx == kPostBlockTotal - 1 ? kPostBlockTail : kPostBlockFactor) * VALUE_DIM;
+    blockSize =
+        (vBlockIdx == kPostBlockTotal - 1 ? kPostBlockTail : kPostBlockFactor) * static_cast<uint64_t>(VALUE_DIM);
 
     dkWorkspace.SetGlobalBuffer((__gm__ float*)workspace + tilingData->baseParams.mm3ResWorkSpaceOffset / sizeof(T));
 
@@ -73,8 +74,8 @@ __aicore__ inline void DenseLightningIndexerKLLossGradPost<TEMPLATE_ARGS>::Proce
     if (g_coreType != AIV || vBlockIdx >= kPostBlockTotal) {
         return;
     }
-    int64_t beginIdx = vBlockIdx * kPostBlockFactor * VALUE_DIM;
-    int64_t endIdx = beginIdx + blockSize;
+    uint64_t beginIdx = static_cast<uint64_t>(vBlockIdx) * kPostBlockFactor * static_cast<uint64_t>(VALUE_DIM);
+    uint64_t endIdx = beginIdx + blockSize;
     for (uint64_t pingIdx = beginIdx; pingIdx < endIdx; pingIdx = pingIdx + (REGBASE_POST_BASE << 1)) {
         LocalTensor<float> vecInPing = inQueuePing.AllocTensor<float>();
         uint64_t pongIdx = pingIdx + REGBASE_POST_BASE;

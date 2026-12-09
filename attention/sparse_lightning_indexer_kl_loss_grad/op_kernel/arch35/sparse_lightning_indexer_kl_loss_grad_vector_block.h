@@ -2147,8 +2147,8 @@ TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ProcessVector8()
 {
     int64_t avgCost = CeilDiv(constInfo.totalCost, GetBlockNum() * GetTaskRation());
-    int32_t t2Start = Min(constInfo.aivIdx * avgCost, constInfo.totalCost);
-    int32_t t2End = Min(t2Start + avgCost, constInfo.totalCost);
+    int64_t t2Start = Min(static_cast<int64_t>(constInfo.aivIdx) * avgCost, constInfo.totalCost);
+    int64_t t2End = Min(t2Start + avgCost, constInfo.totalCost);
 
     int32_t t2ProcessSize = UB_ROW_SIZE;
     int32_t t2TailSize = ((t2End - t2Start) % UB_ROW_SIZE == 0) ? UB_ROW_SIZE : ((t2End - t2Start) % UB_ROW_SIZE);
@@ -2157,16 +2157,16 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ProcessVector8()
     LocalTensor<T> copyInUb;
     LocalTensor<T> copyInUbPong;
     LocalTensor<OUT_T> copyOutUb;
-    for (int32_t t2Idx = t2Start; t2Idx < t2End; t2Idx += UB_ROW_SIZE) {
+    for (int64_t t2Idx = t2Start; t2Idx < t2End; t2Idx += UB_ROW_SIZE) {
         if (t2Idx + UB_ROW_SIZE >= t2End) {
             t2ProcessSize = t2TailSize;
         }
         if constexpr (Deterministic) {
             copyInUb = this->scatterAddInQue[pingPongIdx].template AllocTensor<T>();
             copyInUbPong = this->scatterAddInQue2[pingPongIdx].template AllocTensor<T>();
-            DataCopy(copyInUb, scatterAddResGm[t2Idx * constInfo.dSizeQueryIndex],
+            DataCopy(copyInUb, scatterAddResGm[t2Idx * static_cast<int64_t>(constInfo.dSizeQueryIndex)],
                      t2ProcessSize * constInfo.dSizeQueryIndex);
-            DataCopy(copyInUbPong, scatterAddResGmPong[t2Idx * constInfo.dSizeQueryIndex],
+            DataCopy(copyInUbPong, scatterAddResGmPong[t2Idx * static_cast<int64_t>(constInfo.dSizeQueryIndex)],
                      t2ProcessSize * constInfo.dSizeQueryIndex);
             this->scatterAddInQue[pingPongIdx].template EnQue(copyInUb);
             this->scatterAddInQue[pingPongIdx].template DeQue<T>();
@@ -2176,7 +2176,7 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ProcessVector8()
             this->scatterAddInQue2[pingPongIdx].template FreeTensor(copyInUbPong);
         } else {
             copyInUb = this->scatterAddInQue[pingPongIdx].template AllocTensor<T>();
-            DataCopy(copyInUb, scatterAddResGm[t2Idx * constInfo.dSizeQueryIndex],
+            DataCopy(copyInUb, scatterAddResGm[t2Idx * static_cast<int64_t>(constInfo.dSizeQueryIndex)],
                      t2ProcessSize * constInfo.dSizeQueryIndex);
             this->scatterAddInQue[pingPongIdx].template EnQue(copyInUb);
             this->scatterAddInQue[pingPongIdx].template DeQue<T>();
@@ -2185,7 +2185,8 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ProcessVector8()
         Cast(copyOutUb, copyInUb, RoundMode::CAST_ROUND, t2ProcessSize * constInfo.dSizeQueryIndex);
         this->dKeyOutQue[pingPongIdx].template EnQue(copyOutUb);
         this->dKeyOutQue[pingPongIdx].template DeQue<OUT_T>();
-        DataCopy(dKeyIndexGm[t2Idx * constInfo.dSizeQueryIndex], copyOutUb, t2ProcessSize * constInfo.dSizeQueryIndex);
+        DataCopy(dKeyIndexGm[t2Idx * static_cast<int64_t>(constInfo.dSizeQueryIndex)], copyOutUb,
+                 t2ProcessSize * constInfo.dSizeQueryIndex);
         this->scatterAddInQue[pingPongIdx].template FreeTensor(copyInUb);
         this->dKeyOutQue[pingPongIdx].template FreeTensor(copyOutUb);
         pingPongIdx = 1 - pingPongIdx;

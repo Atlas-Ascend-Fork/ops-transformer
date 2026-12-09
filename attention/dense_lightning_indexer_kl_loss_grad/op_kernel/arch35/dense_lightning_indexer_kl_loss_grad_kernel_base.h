@@ -101,27 +101,42 @@ public:
     int64_t maxSeqKV = 0;
     int64_t s2BlockOffset;
 
-    uint32_t qPreBlockFactor;
-    uint32_t qPreBlockTotal;
-    uint32_t qPreBlockTail;
-    uint32_t kPreBlockFactor;
-    uint32_t kPreBlockTotal;
-    uint32_t kPreBlockTail;
-    uint32_t weightPreBlockFactor;
-    uint32_t weightPreBlockTotal;
-    uint32_t weightPreBlockTail;
-    uint32_t softmaxOutPreBlockFactor;
-    uint32_t softmaxOutPreBlockTotal;
-    uint32_t softmaxOutPreBlockTail;
-    uint32_t initdqSize;
-    uint32_t initdkSize;
+    uint64_t qPreBlockFactor;
+    uint64_t qPreBlockTotal;
+    uint64_t qPreBlockTail;
+    uint64_t kPreBlockFactor;
+    uint64_t kPreBlockTotal;
+    uint64_t kPreBlockTail;
+    uint64_t weightPreBlockFactor;
+    uint64_t weightPreBlockTotal;
+    uint64_t weightPreBlockTail;
+    uint64_t softmaxOutPreBlockFactor;
+    uint64_t softmaxOutPreBlockTotal;
+    uint64_t softmaxOutPreBlockTail;
+    uint64_t initdqSize;
+    uint64_t initdkSize;
     uint64_t dqOffset;
     uint64_t dkOffset;
-    uint32_t initdweightSize;
+    uint64_t initdweightSize;
     uint64_t dweightOffset;
-    uint32_t initsoftMaxSize;
+    uint64_t initsoftMaxSize;
     uint64_t softMaxOffset;
     uint64_t s2Offset;
+
+    template <typename ElemT>
+    __aicore__ inline void InitOutput64(GlobalTensor<ElemT>& gm, uint64_t offset, uint64_t totalCount)
+    {
+        constexpr uint64_t kMaxInitChunk = 0x7fffff00ULL;
+        uint64_t remain = totalCount;
+        uint64_t curOffset = offset;
+        while (remain > 0) {
+            uint32_t chunk =
+                remain > kMaxInitChunk ? static_cast<uint32_t>(kMaxInitChunk) : static_cast<uint32_t>(remain);
+            InitOutput<ElemT>(gm[curOffset], chunk, 0);
+            curOffset += chunk;
+            remain -= chunk;
+        }
+    }
 };
 
 template <typename CubeBlockType, typename VecBlockType>
@@ -561,16 +576,18 @@ __aicore__ inline void DenseLightningIndexerKLLossGradKernelBase<CubeBlockType, 
                                  (s2Offset - s2BlockOffset) * constInfo.dSizeQueryIndex;
     }
     runInfo.keyIndexTensorOffset =
-        runInfo.t2Index * constInfo.n2Size * constInfo.dSizeQueryIndex + runInfo.s2Offset * constInfo.dSizeQueryIndex;
-    runInfo.queryIndexTensorOffset = runInfo.t1Index * constInfo.gSizeQueryIndex * constInfo.dSizeQueryIndex;
+        runInfo.t2Index * static_cast<int64_t>(constInfo.n2Size) * static_cast<int64_t>(constInfo.dSizeQueryIndex) +
+        static_cast<int64_t>(runInfo.s2Offset) * static_cast<int64_t>(constInfo.dSizeQueryIndex);
+    runInfo.queryIndexTensorOffset = runInfo.t1Index * static_cast<int64_t>(constInfo.gSizeQueryIndex) *
+                                     static_cast<int64_t>(constInfo.dSizeQueryIndex);
     runInfo.firstNIndexSize = AlignTo(constInfo.gSizeQueryIndex, ALIGN_NUM_2) / 2;
     if (constInfo.subBlockIdx == 0) {
         runInfo.nIndexSize = runInfo.firstNIndexSize;
     } else {
         runInfo.nIndexSize = constInfo.gSizeQueryIndex - runInfo.firstNIndexSize;
     }
-    runInfo.weightOffset =
-        runInfo.t1Index * constInfo.gSizeQueryIndex + runInfo.firstNIndexSize * constInfo.subBlockIdx;
+    runInfo.weightOffset = runInfo.t1Index * static_cast<int64_t>(constInfo.gSizeQueryIndex) +
+                           static_cast<int64_t>(runInfo.firstNIndexSize) * static_cast<int64_t>(constInfo.subBlockIdx);
 }
 
 template <typename CubeBlockType, typename VecBlockType>
@@ -690,7 +707,7 @@ __aicore__ inline void DenseLightningIndexerKLLossGradKernelBase<CubeBlockType, 
     if constexpr (Layout_Q == DLILayout::TND) {
         constInfo.totalCost = ((__gm__ int32_t*)actualSeqKvlenAddr)[constInfo.bSize];
     } else if constexpr (Layout_Q == DLILayout::BSND) {
-        constInfo.totalCost = constInfo.bSize * constInfo.s2Size;
+        constInfo.totalCost = static_cast<int64_t>(constInfo.bSize) * static_cast<int64_t>(constInfo.s2Size);
     }
     reduceSumRes.SetGlobalBuffer((__gm__ T*)(workspace + offset + coreTotalOffset));
     offset += reduceSumOffset;
@@ -717,24 +734,24 @@ __aicore__ inline void DenseLightningIndexerKLLossGradKernelBase<CubeBlockType, 
         if (vBlockIdx < softmaxOutPreBlockTotal) {
             initsoftMaxSize =
                 vBlockIdx == softmaxOutPreBlockTotal - 1 ? softmaxOutPreBlockTail : softmaxOutPreBlockFactor;
-            softMaxOffset = (uint64_t)vBlockIdx * softmaxOutPreBlockFactor;
-            InitOutput<float>(softmaxOutGm[softMaxOffset], initsoftMaxSize, 0);
+            softMaxOffset = static_cast<uint64_t>(vBlockIdx) * softmaxOutPreBlockFactor;
+            InitOutput64<float>(softmaxOutGm, softMaxOffset, initsoftMaxSize);
         }
         if (vBlockIdx < weightPreBlockTotal) {
             initdweightSize = vBlockIdx == weightPreBlockTotal - 1 ? weightPreBlockTail : weightPreBlockFactor;
-            dweightOffset = (uint64_t)vBlockIdx * weightPreBlockFactor;
-            InitOutput<float>(dWeightGm[dweightOffset], initdweightSize, 0);
+            dweightOffset = static_cast<uint64_t>(vBlockIdx) * weightPreBlockFactor;
+            InitOutput64<float>(dWeightGm, dweightOffset, initdweightSize);
         }
         if (vBlockIdx < qPreBlockTotal) {
             initdqSize = vBlockIdx == qPreBlockTotal - 1 ? qPreBlockTail : qPreBlockFactor;
-            dqOffset = (uint64_t)vBlockIdx * qPreBlockFactor;
-            InitOutput<OUT_T>(dqGm[dqOffset], initdqSize, 0);
+            dqOffset = static_cast<uint64_t>(vBlockIdx) * qPreBlockFactor;
+            InitOutput64<OUT_T>(dqGm, dqOffset, initdqSize);
         }
         if (vBlockIdx < kPreBlockTotal) {
             initdkSize = vBlockIdx == kPreBlockTotal - 1 ? kPreBlockTail : kPreBlockFactor;
-            dkOffset = (uint64_t)vBlockIdx * kPreBlockFactor;
-            InitOutput<OUT_T>(dkGm[dkOffset], initdkSize, 0);
-            InitOutput<T>(bmm3Res[dkOffset], initdkSize, 0);
+            dkOffset = static_cast<uint64_t>(vBlockIdx) * kPreBlockFactor;
+            InitOutput64<OUT_T>(dkGm, dkOffset, initdkSize);
+            InitOutput64<T>(bmm3Res, dkOffset, initdkSize);
         }
     }
     SyncAll<false>();

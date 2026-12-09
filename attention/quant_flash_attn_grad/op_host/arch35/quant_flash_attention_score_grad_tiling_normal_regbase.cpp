@@ -17,6 +17,7 @@
 #include "op_host/tiling_type.h"
 #include "err/ops_err.h"
 #include "../quant_flash_attn_grad_tiling.h"
+#include <limits>
 
 using namespace Ops::Transformer::OpTiling;
 
@@ -25,6 +26,18 @@ namespace optiling {
 namespace QuantFag {
 
 namespace {
+using WideSize = unsigned __int128;
+
+ge::graphStatus ReportArithmeticShapeError(gert::TilingContext* context, const char* reason)
+{
+    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context->GetNodeName(), "q, k",
+                                           (Ops::Base::ToString(context->GetInputShape(0)->GetStorageShape()) + ", " +
+                                            Ops::Base::ToString(context->GetInputShape(1)->GetStorageShape()))
+                                               .c_str(),
+                                           reason);
+    return ge::GRAPH_FAILED;
+}
+
 uint32_t GetKernelSparseType(uint32_t deterSparseType)
 {
     if (deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_CAUSAL)) {
@@ -49,7 +62,11 @@ ge::graphStatus QuantFlashAttentionScoreGradTilingNormalRegbase::GetShapeAttrsIn
     if (inputLayoutQ == nullptr && inputLayoutKV == nullptr) {
         inputLayoutQ = "BSND";
     } else if (inputLayoutQ == nullptr || inputLayoutKV == nullptr || strcmp(inputLayoutQ, inputLayoutKV) != 0) {
-        OP_LOGE(context_, "inputLayoutQ and inputLayoutKV must be same.");
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(context_->GetNodeName(), "layout_q, layout_kv",
+                                               (std::string(inputLayoutQ == nullptr ? "null" : inputLayoutQ) + ", " +
+                                                (inputLayoutKV == nullptr ? "null" : inputLayoutKV))
+                                                   .c_str(),
+                                               "Layouts must be present and identical");
         return ge::GRAPH_FAILED;
     }
     int64_t headNum = 0;
@@ -63,7 +80,8 @@ ge::graphStatus QuantFlashAttentionScoreGradTilingNormalRegbase::GetShapeAttrsIn
         // packed q shape = [T, N, D]; N is dim 1
         headNum = queryShape->GetStorageShape().GetDim(1);
     } else {
-        OP_LOGE(context_, "Invalid layout_q: %s, only BSND/BNSD/TND supported", inputLayoutQ);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "layout_q", inputLayoutQ,
+                                              "Supported layouts are BSND, BNSD and TND");
         return ge::GRAPH_FAILED;
     }
 
@@ -74,7 +92,11 @@ ge::graphStatus QuantFlashAttentionScoreGradTilingNormalRegbase::GetShapeAttrsIn
         auto cuSeqlensQ = context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::ACTUAL_SEQ_Q_LEN));
         OP_CHECK_IF(cuSeqlensQ == nullptr || cuSeqlensQ->GetStorageShape().GetDimNum() != 1 ||
                         cuSeqlensQ->GetStorageShape().GetDim(0) < 2,
-                    OP_LOGE(context_, "TND requires int32 cu_seqlens_q with shape [B+1]."), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        context_->GetNodeName(), "cu_seqlens_q",
+                        cuSeqlensQ == nullptr ? "null" : Ops::Base::ToString(cuSeqlensQ->GetStorageShape()).c_str(),
+                        "TND requires cumulative sequence lengths with shape [B+1], B >= 1"),
+                    return ge::GRAPH_FAILED);
         fBaseParams.b = cuSeqlensQ->GetStorageShape().GetDim(0) - 1;
         fBaseParams.n2 = headNum;
         fBaseParams.g = 1;
@@ -236,19 +258,26 @@ ge::graphStatus QuantFlashAttentionScoreGradTilingNormalRegbase::DoSparse()
         const int64_t n1 = std::max(static_cast<int64_t>(1), fBaseParams.n1);
         const int64_t s1Outer = fBaseParams.s1Outer;
         const int64_t s2Outer = fBaseParams.s2Outer;
+        const auto ceilWide = [](WideSize value, WideSize divisor) { return value / divisor + (value % divisor != 0); };
+        WideSize maxRound = 0;
         if (fBaseParams.layoutType == INPUT_FORMAT_TND ||
             fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL) ||
             fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::BAND)) {
-            fBaseParams.deterMaxRound =
-                bSize * (s1Outer + 2) * (CeilDivideBy((s2Outer + s1Outer + 4) * n1, kNum) + s1Outer);
+            maxRound = static_cast<WideSize>(bSize) * (static_cast<WideSize>(s1Outer) + 2) *
+                       (ceilWide((static_cast<WideSize>(s2Outer) + s1Outer + 4) * n1, kNum) + s1Outer);
         } else {
             const int64_t mTiles = CeilDivideBy(fBaseParams.s1, static_cast<int64_t>(QUANT_BLOCK_S1_SIZE));
             const int64_t nTiles = CeilDivideBy(fBaseParams.s2, static_cast<int64_t>(QUANT_BLOCK_S2_SIZE));
-            fBaseParams.deterMaxRound = bSize * CeilDivideBy(nTiles * n1, kNum) * mTiles;
+            maxRound = static_cast<WideSize>(bSize) * ceilWide(static_cast<WideSize>(nTiles) * n1, kNum) * mTiles;
         }
         const int64_t swizzleRows = std::max(s1Outer, std::min(kNum, s2Outer));
-        const int64_t swizzleMaxRound = bSize * CeilDivideBy(s2Outer * n1, kNum) * swizzleRows;
-        fBaseParams.deterMaxRound = std::max(fBaseParams.deterMaxRound, swizzleMaxRound);
+        const WideSize swizzleMaxRound =
+            static_cast<WideSize>(bSize) * ceilWide(static_cast<WideSize>(s2Outer) * n1, kNum) * swizzleRows;
+        maxRound = std::max(maxRound, swizzleMaxRound);
+        if (maxRound > static_cast<WideSize>(std::numeric_limits<int64_t>::max())) {
+            return ReportArithmeticShapeError(context_, "The variable-length scheduling round count must fit INT64");
+        }
+        fBaseParams.deterMaxRound = static_cast<int64_t>(maxRound);
         if (fBaseParams.deterMaxRound < 1) {
             fBaseParams.deterMaxRound = 1;
         }
@@ -681,69 +710,86 @@ ge::graphStatus QuantFlashAttentionScoreGradTilingNormalRegbase::DoLibApiTiling(
 ge::graphStatus QuantFlashAttentionScoreGradTilingNormalRegbase::GetWorkspaceSize()
 {
     size_t* workspaces = context_->GetWorkspaceSizes(1);
-    size_t workspaceSize = 0;
-    workspaceSize = RESERVED_WORKSPACE_SIZE;
-    int64_t qSize =
-        ((fBaseParams.b * fBaseParams.n1 - 1) * fBaseParams.s1 + AlignTo(fBaseParams.s1, ALIGN128)) * fBaseParams.d;
-    int64_t kSize =
-        ((fBaseParams.b * fBaseParams.n2 - 1) * fBaseParams.s2 + AlignTo(fBaseParams.s2, ALIGN128)) * fBaseParams.d;
-    int64_t vSize =
-        ((fBaseParams.b * fBaseParams.n2 - 1) * fBaseParams.s2 + AlignTo(fBaseParams.s2, ALIGN128)) * fBaseParams.d1;
-    if (fBaseParams.layoutType == INPUT_FORMAT_TND) {
-        qSize = fBaseParams.qSize;
-        kSize = fBaseParams.kSize;
-        vSize = fBaseParams.vSize;
-    }
+    size_t workspaceSize = RESERVED_WORKSPACE_SIZE;
+    const auto paddedElements = [](WideSize batch, WideSize heads, WideSize sequence, WideSize dimension) {
+        return ((batch * heads - 1) * sequence + (sequence + ALIGN128 - 1) / ALIGN128 * ALIGN128) * dimension;
+    };
+    const bool isTnd = fBaseParams.layoutType == INPUT_FORMAT_TND;
+    const WideSize qSize = isTnd ? static_cast<WideSize>(fBaseParams.qSize) :
+                                   paddedElements(fBaseParams.b, fBaseParams.n1, fBaseParams.s1, fBaseParams.d);
+    const WideSize kSize = isTnd ? static_cast<WideSize>(fBaseParams.kSize) :
+                                   paddedElements(fBaseParams.b, fBaseParams.n2, fBaseParams.s2, fBaseParams.d);
+    const WideSize vSize = isTnd ? static_cast<WideSize>(fBaseParams.vSize) :
+                                   paddedElements(fBaseParams.b, fBaseParams.n2, fBaseParams.s2, fBaseParams.d1);
+    const auto appendAligned = [&workspaceSize](WideSize bytes) {
+        // Preserve the existing padding rule while checking the sum before narrowing it.
+        const WideSize next = (static_cast<WideSize>(workspaceSize) + bytes + GM_ALIGN) / GM_ALIGN * GM_ALIGN;
+        if (next > std::numeric_limits<size_t>::max()) {
+            return false;
+        }
+        workspaceSize = static_cast<size_t>(next);
+        return true;
+    };
+    const auto invalidWorkspace = [this]() {
+        return ReportArithmeticShapeError(context_,
+                                          "The total workspace byte size, including padding, must fit SIZE_MAX");
+    };
     if (fBaseParams.queryType != ge::DT_FLOAT) {
         quantFagTilingData_->dq_work_space_offset = workspaceSize;
-        // matmal3 q
-        workspaceSize = (workspaceSize + static_cast<size_t>(qSize) * FP32_BYTES + GM_ALIGN) / GM_ALIGN * GM_ALIGN;
+        if (!appendAligned(qSize * FP32_BYTES)) {
+            return invalidWorkspace();
+        }
         quantFagTilingData_->dk_work_space_offset = workspaceSize;
-        // matmal3 k
-        workspaceSize = (workspaceSize + static_cast<size_t>(kSize) * FP32_BYTES + GM_ALIGN) / GM_ALIGN * GM_ALIGN;
+        if (!appendAligned(kSize * FP32_BYTES)) {
+            return invalidWorkspace();
+        }
         quantFagTilingData_->dv_work_space_offset = workspaceSize;
-        // matmal3 v
-        workspaceSize = (workspaceSize + static_cast<size_t>(vSize) * FP32_BYTES + GM_ALIGN) / GM_ALIGN * GM_ALIGN;
+        if (!appendAligned(vSize * FP32_BYTES)) {
+            return invalidWorkspace();
+        }
     }
-    // fp8 vScaleDs
     if (fBaseParams.queryType == ge::DT_FLOAT8_E5M2 || fBaseParams.queryType == ge::DT_FLOAT8_E4M3FN ||
         fBaseParams.queryType == ge::DT_HIFLOAT8) {
-        workspaceSize = (workspaceSize + fBaseParams.coreNum * ALIGN128 * FP32_BYTES + GM_ALIGN) / GM_ALIGN * GM_ALIGN;
-    }
-
-    // mask bool workspace size
-    if (fBaseParams.dropoutIsDivisibleBy8 == 0) {
-        workspaceSize =
-            (workspaceSize + static_cast<size_t>(fBaseParams.dropMaskSize) + GM_ALIGN) / GM_ALIGN * GM_ALIGN;
-    }
-
-    if (fBaseParams.enablePreSfmg) {
-        // softmax grad workspace size
-        quantFagTilingData_->sfmg_work_space_offset = workspaceSize;
-        uint64_t sfmgSize = ((fBaseParams.b * fBaseParams.n2 * fBaseParams.g - 1) * fBaseParams.s1 +
-                             AlignTo(fBaseParams.s1, ALIGN128)) *
-                            BIT_NUMS;
-        if (fBaseParams.layoutType == INPUT_FORMAT_TND) {
-            sfmgSize = fBaseParams.t1 * fBaseParams.n1 * BIT_NUMS;
+        if (!appendAligned(static_cast<WideSize>(fBaseParams.coreNum) * ALIGN128 * FP32_BYTES)) {
+            return invalidWorkspace();
         }
-        workspaceSize = (workspaceSize + static_cast<size_t>(sfmgSize) * FP32_BYTES + GM_ALIGN) / GM_ALIGN * GM_ALIGN;
     }
-
-    GetWorkspaceSize4Deter(workspaceSize);
-
-    workspaceSize += WORKSPACE_BUFFER;
-    workspaces[0] = workspaceSize;
+    if (fBaseParams.dropoutIsDivisibleBy8 == 0 && !appendAligned(fBaseParams.dropMaskSize)) {
+        return invalidWorkspace();
+    }
+    if (fBaseParams.enablePreSfmg) {
+        quantFagTilingData_->sfmg_work_space_offset = workspaceSize;
+        const WideSize sfmgSize =
+            isTnd ? static_cast<WideSize>(fBaseParams.t1) * fBaseParams.n1 * BIT_NUMS :
+                    paddedElements(fBaseParams.b, static_cast<WideSize>(fBaseParams.n2) * fBaseParams.g, fBaseParams.s1,
+                                   BIT_NUMS);
+        if (!appendAligned(sfmgSize * FP32_BYTES)) {
+            return invalidWorkspace();
+        }
+    }
+    if (!GetWorkspaceSize4Deter(workspaceSize) ||
+        workspaceSize > std::numeric_limits<size_t>::max() - WORKSPACE_BUFFER) {
+        return invalidWorkspace();
+    }
+    workspaces[0] = workspaceSize + WORKSPACE_BUFFER;
     return ge::GRAPH_SUCCESS;
 }
 
-void QuantFlashAttentionScoreGradTilingNormalRegbase::GetWorkspaceSize4Deter(size_t& workspaceSize)
+bool QuantFlashAttentionScoreGradTilingNormalRegbase::GetWorkspaceSize4Deter(size_t& workspaceSize)
 {
     if (fBaseParams.deterSparseType == static_cast<uint32_t>(DeterSparseType::DETER_OLD)) {
-        workspaceSize += (fBaseParams.s1Inner * S1CV_RATIO_DEFAULT + NUM_TWO * fBaseParams.s2Inner) *
+        WideSize extra = (static_cast<WideSize>(fBaseParams.s1Inner) * S1CV_RATIO_DEFAULT +
+                          static_cast<WideSize>(NUM_TWO) * fBaseParams.s2Inner) *
                          fBaseParams.sfmgdInner * fBaseParams.aicNum * FP32_BYTES * NUM_TWO;
-        // NUM_THREE: querGmOffset, keyGmOffset and valueGmOffset
-        workspaceSize += fBaseParams.maxValidBBLen * fBaseParams.aicNum * INT64_BLOCK_NUM * NUM_THREE * INT64_BYTES;
+        // NUM_THREE: query, key and value GM offsets.
+        extra += static_cast<WideSize>(fBaseParams.maxValidBBLen) * fBaseParams.aicNum * INT64_BLOCK_NUM * NUM_THREE *
+                 INT64_BYTES;
+        if (extra > std::numeric_limits<size_t>::max() - workspaceSize) {
+            return false;
+        }
+        workspaceSize += static_cast<size_t>(extra);
     }
+    return true;
 }
 
 uint64_t QuantFlashAttentionScoreGradTilingNormalRegbase::GetTilingKey() const

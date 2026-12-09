@@ -14,9 +14,11 @@
  */
 
 #include "log/log.h"
+#include <limits>
 #include "opdev/format_utils.h"
 #include "opdev/data_type_utils.h"
 #include "opdev/tensor_view_utils.h"
+#include "opdev/shape_utils.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -467,6 +469,52 @@ aclnnStatus ParamsCheckSliA5(const aclTensor* cuSeqlensQOptional, const aclTenso
     ret = CheckConsistencySli(batchSize, cuSeqlensQOptional, cuSeqlensKOptional, sequsedQOptional, sequsedKOptional,
                               cmpResidualKOptional, layoutQOptional, layoutKOptional, metadata);
     CHECK_RET(ret == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
+
+    const bool isArch35 =
+        socVersion.find("Ascend950") != std::string::npos || socVersion.find("Ascend350") != std::string::npos;
+    if (!isArch35) {
+        return ACLNN_SUCCESS;
+    }
+
+    // AICPU stores batch/query lengths in int32; validate before any attribute or shape narrowing.
+    const int64_t values[] = {batchSize, maxSeqlenQ, maxSeqlenK};
+    const int64_t limits[] = {std::numeric_limits<int32_t>::max(), std::numeric_limits<int32_t>::max(),
+                              std::numeric_limits<uint32_t>::max()};
+    const char* names[] = {"batch_size", "max_seqlen_q", "max_seqlen_k"};
+    for (size_t i = 0; i < 3; ++i) {
+        OP_CHECK(values[i] <= limits[i],
+                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                     "aclnnSparseLightningIndexerKLLossGradMetadata", names[i], std::to_string(values[i]).c_str(),
+                     ("The AICPU field must be representable; maximum is " + std::to_string(limits[i])).c_str()),
+                 return ACLNN_ERR_PARAM_INVALID);
+    }
+    const aclTensor* lengths[] = {cuSeqlensQOptional, cuSeqlensKOptional, sequsedQOptional, sequsedKOptional,
+                                  cmpResidualKOptional};
+    const char* lengthNames[] = {"cu_seqlens_q", "cu_seqlens_k", "seqused_q", "seqused_k", "cmp_residual_k"};
+    for (size_t i = 0; i < 5; ++i) {
+        if (!IsTensorExistSli(lengths[i])) {
+            continue;
+        }
+        OP_CHECK(lengths[i]->GetViewShape().GetDim(0) <= std::numeric_limits<int32_t>::max(),
+                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                     "aclnnSparseLightningIndexerKLLossGradMetadata", lengthNames[i],
+                     op::ToString(lengths[i]->GetViewShape()).GetString(),
+                     "The sequence length and inferred batch must fit the AICPU int32 loop bounds"),
+                 return ACLNN_ERR_PARAM_INVALID);
+    }
+    if (strcmp(layoutQOptional, "BSND") == 0 && !IsTensorExistSli(sequsedQOptional)) {
+        const uint64_t totalQuery = static_cast<uint64_t>(batchSize) * static_cast<uint64_t>(maxSeqlenQ);
+        // GenMetadata rounds totalNum up by aicCoreNum-1 in uint32 arithmetic.
+        const uint64_t maximumTotal = std::numeric_limits<uint32_t>::max() - (aicCoreNum - 1U);
+        OP_CHECK(totalQuery <= maximumTotal,
+                 OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                     "aclnnSparseLightningIndexerKLLossGradMetadata", "batch_size, max_seqlen_q",
+                     (std::to_string(batchSize) + ", " + std::to_string(maxSeqlenQ)).c_str(),
+                     ("The total query length must fit uint32 after core rounding; maximum is " +
+                      std::to_string(maximumTotal))
+                         .c_str()),
+                 return ACLNN_ERR_PARAM_INVALID);
+    }
 
     return ACLNN_SUCCESS;
 }
