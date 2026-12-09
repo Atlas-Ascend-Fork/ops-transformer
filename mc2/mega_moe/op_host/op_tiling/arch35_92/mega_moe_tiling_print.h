@@ -156,21 +156,21 @@ void PrintPeermemInfo(const MegaMoeTilingData* tilingData, const char* nodeName)
 {
     OP_LOGD(nodeName, "========== PeermemInfo ==========");
     int64_t exceptionDumpRegionSize = tilingData->compute.topoType == TOPO_TYPE_MTE ? EXCEPTION_DUMP_REGION_SIZE : 0;
-    OP_LOGD(nodeName, "exceptionDumpRegionSize: {%ld}\n", exceptionDumpRegionSize);
+    OP_LOGD(nodeName, "exceptionDumpRegionSize: {%ld}", exceptionDumpRegionSize);
     const PeermemInfo info(tilingData->comm);
     const int64_t dataOffset =
         tilingData->compute.topoType == TOPO_TYPE_MTE ? info.expertCountRecv.offsetBytes : info.maskRecv.offsetBytes;
-    OP_LOGD(nodeName, "peermemDataOffset: {%ld}\n", dataOffset);
-    OP_LOGD(nodeName, "maskRecvSize: {%ld}\n", info.maskRecv.sizeBytes);
-    OP_LOGD(nodeName, "expertCountRecvSize: {%ld}\n", info.expertCountRecv.sizeBytes);
-    OP_LOGD(nodeName, "dispatchRecordAreaSize: {%ld}\n",
+    OP_LOGD(nodeName, "peermemDataOffset: {%ld}", dataOffset);
+    OP_LOGD(nodeName, "maskRecvSize: {%ld}", info.maskRecv.sizeBytes);
+    OP_LOGD(nodeName, "expertCountRecvSize: {%ld}", info.expertCountRecv.sizeBytes);
+    OP_LOGD(nodeName, "dispatchRecordAreaSize: {%ld}",
             info.quantTokenScale.sizeBytes + info.dispatchReceive.sizeBytes + info.dispatchFlag.sizeBytes);
-    OP_LOGD(nodeName, "combineSendSize: {%ld}\n", info.combineSend.sizeBytes);
-    OP_LOGD(nodeName, "sourceReadySize: {%ld}\n", info.sourceReady.sizeBytes);
-    OP_LOGD(nodeName, "contributionSize: {%ld}\n", info.contribution.sizeBytes);
-    OP_LOGD(nodeName, "contributionReadySize: {%ld}\n", info.contributionReady.sizeBytes);
-    OP_LOGD(nodeName, "combineReceiveSize: {%ld}\n", info.combineReceive.sizeBytes);
-    OP_LOGD(nodeName, "total PeermemInfo Size: {%ld}\n", exceptionDumpRegionSize + info.totalSize);
+    OP_LOGD(nodeName, "combineSendSize: {%ld}", info.combineSend.sizeBytes);
+    OP_LOGD(nodeName, "sourceReadySize: {%ld}", info.sourceReady.sizeBytes);
+    OP_LOGD(nodeName, "contributionSize: {%ld}", info.contribution.sizeBytes);
+    OP_LOGD(nodeName, "contributionReadySize: {%ld}", info.contributionReady.sizeBytes);
+    OP_LOGD(nodeName, "combineReceiveSize: {%ld}", info.combineReceive.sizeBytes);
+    OP_LOGD(nodeName, "total PeermemInfo Size: {%ld}", exceptionDumpRegionSize + info.totalSize);
 }
 
 } // namespace

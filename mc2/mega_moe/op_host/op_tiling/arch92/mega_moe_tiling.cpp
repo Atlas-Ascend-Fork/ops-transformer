@@ -16,41 +16,6 @@ namespace optiling {
 namespace {
 
 /*
- * 建立 weight/scale 布局派生信息，并校验 tensor 的 dtype、format、自身 shape 及跨 tensor shape 关系。
- */
-static ge::graphStatus CheckAndSetTensorMetadata(const gert::TilingContext* context, const MegaMoeConfig& config,
-                                                 MegaMoeExpertParams& expertParams, MegaMoeTilingData* tilingData,
-                                                 const char* nodeName)
-{
-    OP_TILING_CHECK(
-        CheckAndSetWeightAndScaleLayout(context, expertParams, tilingData, nodeName) != ge::GRAPH_SUCCESS,
-        OP_LOGE_WITHOUT_REPORT(nodeName, "The layout, dtype, or format of expert weight or scale tensors is invalid."),
-        return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckNonWeightInputDataTypes(context, config, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(nodeName, "The dtype of a non-weight input is invalid."),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckNonWeightTensorFormats(context, config, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(nodeName, "The format of a non-weight tensor is invalid."),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckOutputDataTypes(context, config, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(nodeName, "The dtype of an output tensor is invalid."),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckWeightScaleDataTypesAndFormats(context, expertParams, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(nodeName, "The dtype or format of a weight or scale tensor is invalid."),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckDispatchInputShapes(context, config, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(nodeName, "The shape of a dispatch input tensor is invalid."),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckWeightAndScaleShapeRelations(context, config, expertParams, tilingData->actMode, nodeName) !=
-                        ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(nodeName, "The shape relation between weight and scale tensors is invalid."),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckYShape(context, config, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(nodeName, "The shape of y is invalid."), return ge::GRAPH_FAILED);
-    return ge::GRAPH_SUCCESS;
-}
-
-/*
  * 校验并记录不依赖权重元数据或问题规模的算子属性；dispatch_quant_mode 区分内部 MX 量化与预量化直通。
  * 直接属性：topo_type、ep_world_size、comm_alg、dispatch_quant_mode、combine_quant_mode、
  * activation、activation_params 和 topk_weights_type。
@@ -534,8 +499,8 @@ static ge::graphStatus CalcMegaMoeL1Layout(uint64_t maxGmmK, uint64_t l1Bytes, M
 
     OP_TILING_CHECK(l1Bytes < MIN_L1_BYTES,
                     ReportPlatformTilingFailure(nodeName, "platform L1 size " + std::to_string(l1Bytes) +
-                                                              " is smaller than the minimum required size " +
-                                                              std::to_string(MIN_L1_BYTES)),
+                                                              " bytes is smaller than the minimum required size " +
+                                                              std::to_string(MIN_L1_BYTES) + " bytes"),
                     return ge::GRAPH_FAILED);
 
     // 第 1 步：scale 硬件按 K64 成对存储，每行对应两个 scale 字节。
@@ -610,7 +575,8 @@ static ge::graphStatus CommitTilingResult(gert::TilingContext* context, const Me
     if (tilingData->compute.topoType == TOPO_TYPE_URMA) {
         const auto requiredWindowBytes = MemoryLayoutDetail::CeilAlign(
             CalcCclComputeOffset(tilingData->comm) + workspaceLayout.workspaceSize, MemoryLayoutDetail::ALIGN_512);
-        OP_LOGI(nodeName, "Arch92 URMA Wave/ACK: AIC=%ld AIV=%u servers=%ld workspace=%ld requiredWindow=%ld",
+        OP_LOGI(nodeName,
+                "Arch92 URMA Wave/ACK: AIC=%ld AIV=%u servers=%ld workspace=%ld bytes requiredWindow=%ld bytes",
                 tilingData->compute.aicNum, tilingData->blockAivNum, tilingData->compute.serverNum,
                 workspaceLayout.workspaceSize, requiredWindowBytes);
     }
