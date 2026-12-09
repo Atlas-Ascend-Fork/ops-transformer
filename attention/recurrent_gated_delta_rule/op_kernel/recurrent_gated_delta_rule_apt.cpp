@@ -12,34 +12,41 @@
  * \file recurrent_gated_delta_rule_apt.cpp
  * \brief
  */
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
+#define RGDR_ARCH92
+#include "arch92/recurrent_gated_delta_rule_arch92.h"
+#else
 #include "arch35/recurrent_gated_delta_rule_arch35.h"
+#endif
 #include "recurrent_gated_delta_rule_tiling_data.h"
-#include "recurrent_gated_delta_rule_tiling_key.h"
+#include "recurrent_gated_delta_rule_apt_tiling_key.h"
 
 using namespace AscendC;
 using namespace matmul;
 using namespace RecurrentGatedDeltaRule;
 
-extern "C" __global__ __aicore__ void recurrent_gated_delta_rule(GM_ADDR query, GM_ADDR key, GM_ADDR value,
-                                                                 GM_ADDR beta, GM_ADDR state, GM_ADDR cuSeqlens,
-                                                                 GM_ADDR ssmStateIndices, GM_ADDR g, GM_ADDR gk,
-                                                                 GM_ADDR numAcceptedTokens, GM_ADDR out,
-                                                                 GM_ADDR stateOut, GM_ADDR workspaceGM,
-                                                                 GM_ADDR tilingGM)
+template <bool STATE_IS_FP32>
+__global__ __aicore__ void recurrent_gated_delta_rule(GM_ADDR query, GM_ADDR key, GM_ADDR value, GM_ADDR beta,
+                                                      GM_ADDR state, GM_ADDR cuSeqlens, GM_ADDR ssmStateIndices,
+                                                      GM_ADDR g, GM_ADDR gk, GM_ADDR numAcceptedTokens, GM_ADDR out,
+                                                      GM_ADDR stateOut, GM_ADDR workspaceGM, GM_ADDR tilingGM)
 {
+#ifdef RGDR_ARCH92
+    AscendC::InitSocState();
+#else
+    TPipe pipe;
+#endif
     REGISTER_TILING_DEFAULT(RecurrentGatedDeltaRuleTilingData);
     GET_TILING_DATA(tilingData, tilingGM);
-    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
-    TPipe pipe;
-    RGDRInitParams initParams{query, key,     value, g, gk, beta, state, cuSeqlens, ssmStateIndices, numAcceptedTokens,
-                              out,   stateOut};
-    if (TILING_KEY_IS(TILING_KEY_RGDR_FP32_STATE)) {
-        RGDR<bfloat16_t, bfloat16_t, float> op(&tilingData);
-        op.Init(initParams, &pipe);
-        op.Process();
-    } else if (TILING_KEY_IS(TILING_KEY_RGDR_BF16_STATE)) {
-        RGDR<bfloat16_t, bfloat16_t, bfloat16_t> op(&tilingData);
-        op.Init(initParams, &pipe);
-        op.Process();
-    }
+    const RGDRInitParams initParams{
+        query, key, value, g, gk, beta, state, cuSeqlens, ssmStateIndices, numAcceptedTokens, out, stateOut};
+    using StateType = typename AscendC::Conditional<STATE_IS_FP32, float, bfloat16_t>::type;
+#ifdef RGDR_ARCH92
+    RecurrentGatedDeltaRuleKernel<bfloat16_t, bfloat16_t, StateType> op(&tilingData);
+    op.Init(initParams);
+#else
+    RGDR<bfloat16_t, bfloat16_t, StateType> op(&tilingData);
+    op.Init(initParams, &pipe);
+#endif
+    op.Process();
 }
