@@ -90,7 +90,7 @@ protected:
     /**
      * @brief 构造TND模式(3D)的TilingContext
      */
-    static gert::TilingContextPara BuildTilingContextTND(uint32_t T, uint32_t n, uint32_t D, ge::DataType dtype,
+    static gert::TilingContextPara BuildTilingContextTND(int64_t T, int64_t n, int64_t D, ge::DataType dtype,
                                                          const std::string& socVersion)
     {
         static optiling::MhcPostBackwardCompileInfo compileInfo = {48, 48};
@@ -114,7 +114,7 @@ protected:
     /**
      * @brief 构造BSND模式(4D)的TilingContext
      */
-    static gert::TilingContextPara BuildTilingContextBSND(uint32_t B, uint32_t S, uint32_t n, uint32_t D,
+    static gert::TilingContextPara BuildTilingContextBSND(int64_t B, int64_t S, int64_t n, int64_t D,
                                                           ge::DataType dtype, const std::string& socVersion)
     {
         static optiling::MhcPostBackwardCompileInfo compileInfo = {48, 48};
@@ -138,8 +138,8 @@ protected:
     /**
      * @brief 根据错误类型修改TilingContext
      */
-    static void ApplyErrorModifications(gert::TilingContextPara& context, ErrorType errorType, bool isTshape,
-                                        uint32_t n, uint32_t D, uint32_t T, uint32_t B, uint32_t S)
+    static void ApplyErrorModifications(gert::TilingContextPara& context, ErrorType errorType, bool isTshape, int64_t n,
+                                        int64_t D, int64_t T, int64_t B, int64_t S)
     {
         switch (errorType) {
             case ErrorType::NONE:
@@ -292,7 +292,7 @@ protected:
     /**
      * @brief TNN模式测试夹具
      */
-    static void TestMhcPostBackwardTND(const string& caseName, uint32_t T, uint32_t n, uint32_t D, ge::DataType dtype,
+    static void TestMhcPostBackwardTND(const string& caseName, int64_t T, int64_t n, int64_t D, ge::DataType dtype,
                                        const std::string& socVersion, ErrorType errorType = ErrorType::NONE,
                                        int64_t expectTilingKey = 4)
     {
@@ -315,7 +315,7 @@ protected:
     /**
      * @brief BSNN模式测试夹具
      */
-    static void TestMhcPostBackwardBSND(const string& caseName, uint32_t B, uint32_t S, uint32_t n, uint32_t D,
+    static void TestMhcPostBackwardBSND(const string& caseName, int64_t B, int64_t S, int64_t n, int64_t D,
                                         ge::DataType dtype, const std::string& socVersion,
                                         ErrorType errorType = ErrorType::NONE, int64_t expectTilingKey = 4)
     {

@@ -33,12 +33,12 @@ inline int64_t CeilDiv(int64_t a, int64_t b)
     return (b == 0) ? 0 : (a + b - 1) / b;
 }
 
-inline uint32_t AlignUp(uint32_t value, uint32_t align)
+inline int64_t AlignUp(int64_t value, int64_t align)
 {
     return ((value + align - 1) / align) * align;
 }
 
-inline uint32_t AlignDown(uint32_t value, uint32_t align)
+inline int64_t AlignDown(int64_t value, int64_t align)
 {
     return (value / align) * align;
 }
@@ -117,19 +117,19 @@ private:
 
     const gert::Shape* gradYShape_ = nullptr;
 
-    uint32_t B_ = 0;
-    uint32_t S_ = 0;
-    uint32_t n_ = 0;
-    uint32_t D_ = 0;
-    uint32_t totalItems_ = 0;
-    uint32_t usedAic_ = 0;
-    uint32_t usedCores_ = 0;
-    uint32_t itemsPerCore_ = 0;
-    uint32_t remainderItems_ = 0;
-    uint32_t tileD_ = 0;
-    uint32_t nTilesD_ = 0;
-    uint32_t itemsPerAic_ = 0;
-    uint32_t remainderItemsAic_ = 0;
+    int64_t B_ = 0;
+    int64_t S_ = 0;
+    int64_t n_ = 0;
+    int64_t D_ = 0;
+    int64_t totalItems_ = 0;
+    int64_t usedAic_ = 0;
+    int64_t usedCores_ = 0;
+    int64_t itemsPerCore_ = 0;
+    int64_t remainderItems_ = 0;
+    int64_t tileD_ = 0;
+    int64_t nTilesD_ = 0;
+    int64_t itemsPerAic_ = 0;
+    int64_t remainderItemsAic_ = 0;
     uint32_t isNAligned_ = 0;
     uint32_t isNNAligned_ = 0;
     uint32_t isDAligned_ = 0;
@@ -368,12 +368,17 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::CheckShapeConsistency()
         int64_t n_int = gradYShape_->GetDim(2);
         int64_t D_int = gradYShape_->GetDim(3);
 
-        B_ = static_cast<uint32_t>(B_int);
-        S_ = static_cast<uint32_t>(S_int);
-        n_ = static_cast<uint32_t>(n_int);
-        D_ = static_cast<uint32_t>(D_int);
+        B_ = B_int;
+        S_ = S_int;
+        n_ = n_int;
+        D_ = D_int;
+        if (B_int > 0 && S_int > INT64_MAX / B_int) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "B * S", "overflows int64",
+                                                  "B and S product must not exceed INT64_MAX");
+            return ge::GRAPH_FAILED;
+        }
         totalItems_ = B_ * S_;
-        OP_LOGI(context_, "BSND format: B=%u, S=%u, n=%u, D=%u, totalItems=%u", B_, S_, n_, D_, totalItems_);
+        OP_LOGI(context_, "BSND format: B=%ld, S=%ld, n=%ld, D=%ld, totalItems=%ld", B_, S_, n_, D_, totalItems_);
     } else if (dimNum == 3) {
         int64_t T_int = gradYShape_->GetDim(0);
         int64_t n_int = gradYShape_->GetDim(1);
@@ -381,10 +386,10 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::CheckShapeConsistency()
 
         B_ = 1;
         S_ = 1;
-        totalItems_ = static_cast<uint32_t>(T_int);
-        n_ = static_cast<uint32_t>(n_int);
-        D_ = static_cast<uint32_t>(D_int);
-        OP_LOGI(context_, "TND format: T=%u, n=%u, D=%u", totalItems_, n_, D_);
+        totalItems_ = T_int;
+        n_ = n_int;
+        D_ = D_int;
+        OP_LOGI(context_, "TND format: T=%ld, n=%ld, D=%ld", totalItems_, n_, D_);
     } else {
         OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "Dimension count of grad_y",
                                      std::to_string(dimNum).c_str(), "3(TND) or 4(BSND)");
@@ -743,17 +748,17 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::ComputeTiling()
 
     const uint32_t UB_SIZE = static_cast<uint32_t>(aicoreParams_.ubSize);
 
-    uint32_t alignedN = AlignUp(n_, FLOAT32_ALIGN_SIZE);
-    uint32_t alignedNN = AlignUp(n_ * n_, FLOAT32_ALIGN_SIZE);
+    int64_t alignedN = AlignUp(n_, FLOAT32_ALIGN_SIZE);
+    int64_t alignedNN = AlignUp(n_ * n_, FLOAT32_ALIGN_SIZE);
 
-    uint32_t bytesPerTileD = (2 * n_ + 2) * 2 + (n_ + 3) * 4;
-    uint32_t smallBufferBytes = (3 * alignedN + 2 * alignedNN) * 4;
+    int64_t bytesPerTileD = (2 * n_ + 2) * 2 + (n_ + 3) * 4;
+    int64_t smallBufferBytes = (3 * alignedN + 2 * alignedNN) * 4;
 
-    uint32_t availableUB = UB_SIZE - smallBufferBytes;
-    uint32_t maxTileD = availableUB / bytesPerTileD;
+    int64_t availableUB = UB_SIZE - smallBufferBytes;
+    int64_t maxTileD = availableUB / bytesPerTileD;
     maxTileD = AlignDown(maxTileD, BF16_FP16_ALIGN_SIZE);
 
-    uint32_t alignedD = AlignUp(D_, BF16_FP16_ALIGN_SIZE);
+    int64_t alignedD = AlignUp(D_, BF16_FP16_ALIGN_SIZE);
     if (alignedD <= maxTileD) {
         tileD_ = alignedD;
         nTilesD_ = 1;
@@ -762,7 +767,7 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::ComputeTiling()
         nTilesD_ = CeilDiv(alignedD, tileD_);
     }
 
-    uint32_t lastTileD = alignedD - (nTilesD_ - 1) * tileD_;
+    int64_t lastTileD = alignedD - (nTilesD_ - 1) * tileD_;
 
     isNAligned_ = (n_ == 8) ? 1 : 0;
     isNNAligned_ = ((n_ * n_) % FLOAT32_ALIGN_SIZE == 0) ? 1 : 0;
@@ -803,12 +808,12 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::ComputeTiling()
         return ge::GRAPH_FAILED;
     }
     tilingData_->matmulTiling.usedCoreNum = usedAic_;
-    OP_LOGI(context_, "Tiling: n=%u, D=%u, alignedD=%u, tileD=%u, lastTileD=%u, nTilesD=%u", n_, D_, alignedD, tileD_,
-            lastTileD, nTilesD_);
-    OP_LOGI(context_, "Tiling: alignedN=%u, alignedNN=%u, isNAligned=%u, isNNAligned=%u, isDAligned=%u", alignedN,
+    OP_LOGI(context_, "Tiling: n=%ld, D=%ld, alignedD=%ld, tileD=%ld, lastTileD=%ld, nTilesD=%ld", n_, D_, alignedD,
+            tileD_, lastTileD, nTilesD_);
+    OP_LOGI(context_, "Tiling: alignedN=%ld, alignedNN=%ld, isNAligned=%u, isNNAligned=%u, isDAligned=%u", alignedN,
             alignedNN, isNAligned_, isNNAligned_, isDAligned_);
-    OP_LOGI(context_, "Tiling: usedCores=%u, itemsPerCore=%u, remainderItems=%u, UB=%u, bytesPerTileD=%u", usedCores_,
-            itemsPerCore_, remainderItems_, UB_SIZE, bytesPerTileD);
+    OP_LOGI(context_, "Tiling: usedCores=%ld, itemsPerCore=%ld, remainderItems=%ld, UB=%u, bytesPerTileD=%ld",
+            usedCores_, itemsPerCore_, remainderItems_, UB_SIZE, bytesPerTileD);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -833,8 +838,8 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::ComputeOptimizedTiling()
     constexpr uint64_t FLOAT_BLOCK_ELEMENTS = 32 / sizeof(float);
     constexpr uint64_t GRAD_H_POST_ACCUMULATOR_ELEMENTS = 128;
     const bool increaseParallelism = totalItems_ <= cores / 2 && (totalItems_ > 1 || D_ >= 4096);
-    const uint32_t group = increaseParallelism ? 2 : 16 / n_ / 2 * 2;
-    const uint32_t batchPerAiv = group / aivPerGroup;
+    const int64_t group = increaseParallelism ? 2 : 16 / n_ / 2 * 2;
+    const uint64_t batchPerAiv = static_cast<uint64_t>(group) / aivPerGroup;
     const uint64_t weights = align(n_ * n_, FLOAT_BLOCK_ELEMENTS) + align(n_, FLOAT_BLOCK_ELEMENTS);
     // Preserve the previous AIC K chunk as the initial control value.
     const uint64_t previousFixedUb = (2 * weights + 2 * n_ * 128) * sizeof(float);
@@ -867,10 +872,10 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::ComputeOptimizedTiling()
     const bool precisionPartition =
         totalItems_ <= cores / 2 && align(D_, 256) >= std::max<uint64_t>(8192, cores * 256) / sizeof(uint16_t);
     // Accumulate the complete K in L0C unless small-BS precision requires partitions.
-    uint32_t maxAccumK = D_;
+    int64_t maxAccumK = D_;
     if (precisionPartition) {
-        const uint32_t parallelK = (D_ + cores / totalItems_ - 1) / (cores / totalItems_);
-        const uint32_t precisionK = std::max<uint32_t>(64, std::min<uint32_t>(2048, parallelK / 64 * 64));
+        const int64_t parallelK = (D_ + cores / totalItems_ - 1) / (cores / totalItems_);
+        const int64_t precisionK = std::max<int64_t>(64, std::min<int64_t>(2048, parallelK / 64 * 64));
         maxAccumK = std::min(maxAccumK, precisionK);
     }
 
@@ -879,12 +884,12 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::ComputeOptimizedTiling()
         tile = std::min<uint64_t>(tile, (aicoreParams_.ubSize - fixedUb - n_ * 32) / bytesPerK / 64 * 64);
         if (precisionPartition) {
             tile = tile / 64 * 64;
-            const uint32_t partitionCount = (D_ + maxAccumK - 1) / maxAccumK;
-            if (tile >= maxAccumK && partitionCount >= cores) {
-                tile = tile / maxAccumK * maxAccumK;
+            const int64_t partitionCount = (D_ + maxAccumK - 1) / maxAccumK;
+            if (tile >= static_cast<uint64_t>(maxAccumK) && partitionCount >= cores) {
+                tile = tile / static_cast<uint64_t>(maxAccumK) * static_cast<uint64_t>(maxAccumK);
             } else {
-                tile = std::min<uint64_t>(tile, maxAccumK);
-                while (maxAccumK % tile != 0) {
+                tile = std::min<uint64_t>(tile, static_cast<uint64_t>(maxAccumK));
+                while (static_cast<uint64_t>(maxAccumK) % tile != 0) {
                     tile -= 64;
                 }
             }
@@ -939,29 +944,29 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::ComputeOptimizedTiling()
     }
     const uint32_t kL1 = static_cast<uint32_t>(tile);
     // Only small-BS precision candidates use K-partitioned result writes.
-    const uint32_t kPartitionSize = precisionPartition ? maxAccumK : static_cast<uint32_t>(align(maxAccumK, kL1));
-    uint32_t kPartitionCount = (D_ + kPartitionSize - 1) / kPartitionSize;
-    const uint32_t tailK = D_ % kPartitionSize;
+    const int64_t kPartitionSize = precisionPartition ? maxAccumK : static_cast<int64_t>(align(maxAccumK, kL1));
+    int64_t kPartitionCount = (D_ + kPartitionSize - 1) / kPartitionSize;
+    const int64_t tailK = D_ % kPartitionSize;
     if (kPartitionCount > 1 && tailK != 0 && tailK < 64) {
         --kPartitionCount;
     }
-    const uint32_t groups = (totalItems_ + group - 1) / group;
-    usedAic_ = std::min(cores, groups);
+    const int64_t groups = (totalItems_ + group - 1) / group;
+    usedAic_ = std::min<int64_t>(cores, groups);
 
     auto* t = context_->GetTilingData<MhcPostBackwardOptimizedTilingDataArch35>();
     t->totalItems = totalItems_;
     t->usedAic = usedAic_;
     t->n = n_;
     t->D = D_;
-    t->tileD = static_cast<uint32_t>(tile);
+    t->tileD = static_cast<int64_t>(tile);
     t->cubeBatchGroup = group;
     t->cubeL1K = kL1;
     t->cubeBaseK = baseK;
     t->cubeKPartitionCount = kPartitionCount;
     t->cubeKPartitionSize = kPartitionSize;
 
-    OP_LOGI(context_, "CV tiling: items=%u, n=%u, D=%u, cores=%u, group=%u, tileD=%u, kL1=%u, baseK=%u", totalItems_,
-            n_, D_, usedAic_, group, t->tileD, kL1, baseK);
+    OP_LOGI(context_, "CV tiling: items=%ld, n=%ld, D=%ld, cores=%ld, group=%ld, tileD=%ld, kL1=%u, baseK=%u",
+            totalItems_, n_, D_, usedAic_, group, t->tileD, kL1, baseK);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -990,8 +995,8 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::DoOpTiling()
         D_ == 2560 || D_ == 3584 || D_ == 4096 || D_ == 5120 || D_ == 6144 || D_ == 7168;
     useOptimized_ = totalItems_ >= mergeBatchLowerInclusive && totalItems_ <= mergeBatchUpperInclusive &&
                     n_ == mergeBatchHeadCount && mergeBatchDimSupported && isHResActive_;
-    OP_LOGI(context_, "Template dispatch: BS=%u, n=%u, D=%u, hRes=%u, optimized=%u", totalItems_, n_, D_, isHResActive_,
-            useOptimized_);
+    OP_LOGI(context_, "Template dispatch: BS=%ld, n=%ld, D=%ld, hRes=%u, optimized=%u", totalItems_, n_, D_,
+            isHResActive_, useOptimized_);
     return useOptimized_ ? ComputeOptimizedTiling() : ComputeTiling();
 }
 

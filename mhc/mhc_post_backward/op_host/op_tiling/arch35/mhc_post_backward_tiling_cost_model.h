@@ -76,11 +76,11 @@ constexpr uint32_t kMaxCandidates = 8;   // dedup cap (task MODEL: ~6)
 constexpr int64_t kNsPerCycleNum = 1000; // ns = cycles * 1000 / MHz
 
 struct AdaptiveShapeInput {
-    uint32_t totalItems;         // T tokens
-    uint32_t n;                  // heads (selector domain: 4)
-    uint32_t d;                  // hidden size D
+    int64_t totalItems;          // T tokens
+    int64_t n;                   // heads (selector domain: 4)
+    int64_t d;                   // hidden size D
     uint32_t aicCores;           // platform AIC count (platform API truth)
-    uint32_t group;              // cube batch group per AIC task (V1 formula)
+    int64_t group;               // cube batch group per AIC task (V1 formula)
     uint32_t baseK;              // cubeBaseK (V1 formula, unchanged)
     uint64_t ubSize;             // platform UB bytes
     uint64_t l1Size;             // platform L1 bytes
@@ -123,12 +123,12 @@ struct TileDecision {
 
 namespace detail {
 
-inline uint32_t CeilDivU(uint32_t a, uint32_t b)
+inline int64_t CeilDivU(int64_t a, int64_t b)
 {
     return (b == 0) ? 0 : (a + b - 1) / b;
 }
 
-inline uint32_t AlignUpU(uint32_t v, uint32_t a)
+inline int64_t AlignUpU(int64_t v, int64_t a)
 {
     return (v + a - 1) / a * a;
 }
@@ -194,7 +194,7 @@ inline uint32_t GenerateCandidates(const AdaptiveShapeInput& in, uint32_t capaci
     push(static_cast<uint32_t>(in.v1Tile), 0);
     // F2 baseK multiples
     for (uint32_t k = in.baseK; k <= capacity && count <= maxOut + 8; k *= 2) {
-        push(AlignUpU(k, 64), 1);
+        push(static_cast<uint32_t>(AlignUpU(k, 64)), 1);
     }
     // F3 powers of two (V1 uses this family capped at 2048)
     for (uint64_t p = 64; p <= capacity && p <= 2048; p *= 2) {
@@ -202,7 +202,7 @@ inline uint32_t GenerateCandidates(const AdaptiveShapeInput& in, uint32_t capaci
     }
     // F4 near-even splits align64(ceil(D/q)), q in {2,3,4}
     for (uint32_t q = 2; q <= 4; ++q) {
-        push(AlignUpU(CeilDivU(in.d, q), 64), 3);
+        push(static_cast<uint32_t>(AlignUpU(CeilDivU(in.d, q), 64)), 3);
     }
     // F5 capacity-adjacent legal values
     push(capacity, 4);
@@ -221,8 +221,8 @@ inline uint32_t GenerateCandidates(const AdaptiveShapeInput& in, uint32_t capaci
 inline StageBreakdownNs StageTimes(const AdaptiveShapeInput& in, uint32_t tile, uint32_t ki, uint32_t& mmadsOut)
 {
     StageBreakdownNs s;
-    const uint32_t heads = in.n;
-    const uint32_t batchPerAiv = in.group / 2;
+    const int64_t heads = in.n;
+    const int64_t batchPerAiv = in.group / 2;
     // AIV MTE2 in: gradY (batchPerAiv*heads*ki*2B) + hOut (batchPerAiv*ki*2B)
     const double aivInBytes = static_cast<double>(batchPerAiv) * (heads + 1) * 2.0 * ki;
     // AIV MTE3 out: gradX + gradHOut (same bytes) to GM, plus packedGradY
@@ -234,9 +234,9 @@ inline StageBreakdownNs StageTimes(const AdaptiveShapeInput& in, uint32_t tile, 
     // AIC MTE1: A + B L1->L0, 16 rows x ki x 2B each.
     const double l0Bytes = 64.0 * ki;
 
-    const uint32_t blocks = detail::CeilDivU(ki, 64);
+    const uint32_t blocks = static_cast<uint32_t>(detail::CeilDivU(ki, 64));
     const double vfCycles = static_cast<double>(blocks) * batchPerAiv * kCvfCyclesPerBlockToken;
-    const uint32_t mmads = detail::CeilDivU(ki, in.baseK);
+    const uint32_t mmads = static_cast<uint32_t>(detail::CeilDivU(ki, in.baseK));
     const double mmadCycles = static_cast<double>(ki) / kMmadKPerCycle;
 
     // Per-core nominal GM share: active streams = 2 AIV sub-blocks' MTE2/MTE3 +
@@ -260,18 +260,18 @@ inline StageBreakdownNs StageTimes(const AdaptiveShapeInput& in, uint32_t tile, 
 inline int64_t EvaluateCandidate(const AdaptiveShapeInput& in, uint32_t tile, StageBreakdownNs* steadyOut,
                                  uint32_t* tilesOut, uint32_t* mmadsOut)
 {
-    const uint32_t tiles = detail::CeilDivU(in.d, tile);
-    const uint32_t batchGroupCount = detail::CeilDivU(in.totalItems, in.group);
-    const uint32_t usedAic =
-        std::min<uint32_t>(std::max<uint32_t>(in.aicCores, 1), std::max<uint32_t>(batchGroupCount, 1));
-    const uint32_t groupsPerCore = detail::CeilDivU(batchGroupCount, usedAic);
+    const uint32_t tiles = static_cast<uint32_t>(detail::CeilDivU(in.d, tile));
+    const int64_t batchGroupCount = detail::CeilDivU(in.totalItems, in.group);
+    const uint32_t usedAic = std::min<uint32_t>(std::max<uint32_t>(in.aicCores, 1),
+                                                static_cast<uint32_t>(std::max<int64_t>(batchGroupCount, 1)));
+    const uint32_t groupsPerCore = static_cast<uint32_t>(detail::CeilDivU(batchGroupCount, usedAic));
 
     int64_t coupled = 0;
     int64_t firstFill = 0;
     uint32_t totalMmads = 0;
     StageBreakdownNs steady{};
     for (uint32_t i = 0; i < tiles; ++i) {
-        const uint32_t ki = std::min(tile, in.d - i * tile);
+        const uint32_t ki = std::min(tile, static_cast<uint32_t>(in.d - i * tile));
         uint32_t mmads = 0;
         StageBreakdownNs s = StageTimes(in, tile, ki, mmads);
         totalMmads += mmads;

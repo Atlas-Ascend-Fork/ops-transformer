@@ -39,8 +39,14 @@ public:
                                 const MhcPostBackwardOptimizedTilingDataArch35* tiling, TPipe* pipe)
     {
         tilingData_ = tiling;
-        cubeParams_ = {tiling->n, tiling->D, tiling->cubeBatchGroup, tiling->cubeL1K, tiling->cubeBaseK};
-        cubeParams_.kPartitionSize = tiling->cubeKPartitionSize;
+        // Merge-batch dispatch bounds totalItems to <= 49152, n to {4,6,8}, and
+        // tiles by UB/L1 capacity; all values provably fit uint32 here.
+        totalItemsU32_ = static_cast<uint32_t>(tiling->totalItems);
+        tileDU32_ = static_cast<uint32_t>(tiling->tileD);
+        cubeParams_ = {static_cast<uint32_t>(tiling->n), static_cast<uint32_t>(tiling->D),
+                       static_cast<uint32_t>(tiling->cubeBatchGroup), static_cast<uint32_t>(tiling->cubeL1K),
+                       static_cast<uint32_t>(tiling->cubeBaseK)};
+        cubeParams_.kPartitionSize = static_cast<uint32_t>(tiling->cubeKPartitionSize);
 
         const uint32_t l1TileElements = 16 * cubeParams_.l1TileK;
         const uint32_t l1Elements = TOTAL_L1_SIZE / sizeof(T);
@@ -52,14 +58,15 @@ public:
         cubeParams_.gradYL1Offsets[0] = 0;
         cubeParams_.gradYL1Offsets[1] = l1Elements - gradYL1Elements;
 
-        batchGroupCount_ = DivUp(tilingData_->totalItems, cubeParams_.mergeBatch);
+        batchGroupCount_ = DivUp(totalItemsU32_, cubeParams_.mergeBatch);
         coreIndex_ = GetBlockIdx();
 
         if ASCEND_IS_AIV {
             coreIndex_ /= MHC_POST_BACKWARD_AIV_PER_AIC;
         }
-        const uint32_t groupsPerCore = batchGroupCount_ / tilingData_->usedAic;
-        const uint32_t remainingGroups = batchGroupCount_ % tilingData_->usedAic;
+        const uint32_t usedAic = static_cast<uint32_t>(tilingData_->usedAic);
+        const uint32_t groupsPerCore = batchGroupCount_ / usedAic;
+        const uint32_t remainingGroups = batchGroupCount_ % usedAic;
         taskCount_ = groupsPerCore + (coreIndex_ < remainingGroups ? 1 : 0);
         firstGroup_ = coreIndex_ * groupsPerCore + Min(coreIndex_, remainingGroups);
         xGlobal_.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(x));
@@ -134,10 +141,10 @@ private:
     {
         for (uint32_t task = 0; task < taskCount_; ++task) {
             const uint32_t first = (firstGroup_ + task) * cubeParams_.mergeBatch;
-            const uint32_t count = Min(cubeParams_.mergeBatch, tilingData_->totalItems - first);
+            const uint32_t count = Min(cubeParams_.mergeBatch, totalItemsU32_ - first);
             const uint32_t nextFirst = first + cubeParams_.mergeBatch;
             const uint32_t nextCount =
-                task + 1 < taskCount_ ? Min(cubeParams_.mergeBatch, tilingData_->totalItems - nextFirst) : 0;
+                task + 1 < taskCount_ ? Min(cubeParams_.mergeBatch, totalItemsU32_ - nextFirst) : 0;
             cube_.template operator()<IS_SEGMENTED, USE_RESULT_WORKSPACE>(xGlobal_, gradHResGlobal_, first, count,
                                                                           nextFirst, nextCount, partialResultsGlobal_);
         }
@@ -178,8 +185,8 @@ private:
         vecStartToken_ = firstGroup_ * cubeParams_.mergeBatch + subBlockIndex_ * batchPerAiv_;
 
         gradYL1_ = LocalTensor<T>{TPosition::A1, 0, TOTAL_L1_SIZE / sizeof(T)};
-        const uint32_t gradYBytes = batchPerAiv_ * cubeParams_.headCount * tilingData_->tileD * sizeof(T);
-        const uint32_t hOutBytes = batchPerAiv_ * tilingData_->tileD * sizeof(T);
+        const uint32_t gradYBytes = batchPerAiv_ * cubeParams_.headCount * tileDU32_ * sizeof(T);
+        const uint32_t hOutBytes = batchPerAiv_ * tileDU32_ * sizeof(T);
         pipe_->InitBuffer(gradYQueue_, 2, gradYBytes);
         pipe_->InitBuffer(hOutQueue_, 2, hOutBytes);
         if constexpr (IS_HRES) {
@@ -229,14 +236,14 @@ private:
     {
         auto gradY = gradYQueue_.template AllocTensor<T>();
         auto hOut = hOutQueue_.template AllocTensor<T>();
-        uint32_t size = Min(tilingData_->tileD, cubeParams_.hiddenSize - start);
+        uint32_t size = Min(tileDU32_, cubeParams_.hiddenSize - start);
         constexpr uint32_t INPUT_BLOCK_ELEMENTS = 32 / sizeof(T);
         const uint64_t gradYOffset = static_cast<uint64_t>(token) * cubeParams_.headCount * cubeParams_.hiddenSize;
         const uint64_t hOutOffset = static_cast<uint64_t>(token) * cubeParams_.hiddenSize;
         DataCopyExtParams copy{static_cast<uint16_t>(count * cubeParams_.headCount),
                                static_cast<uint32_t>(size * sizeof(T)),
                                static_cast<uint32_t>((cubeParams_.hiddenSize - size) * sizeof(T)),
-                               (tilingData_->tileD - Align(size, INPUT_BLOCK_ELEMENTS)) / INPUT_BLOCK_ELEMENTS, 0};
+                               (tileDU32_ - Align(size, INPUT_BLOCK_ELEMENTS)) / INPUT_BLOCK_ELEMENTS, 0};
         DataCopyPadExtParams<T> pad{true, 0, static_cast<uint8_t>(Align(size, INPUT_BLOCK_ELEMENTS) - size), 0};
         DataCopyPad(gradY, gradYGlobal_[gradYOffset + start], copy, pad);
         copy.blockCount = count;
@@ -252,7 +259,7 @@ private:
         const uint64_t offset = static_cast<uint64_t>(token) * cubeParams_.headCount * cubeParams_.hiddenSize;
         DataCopyExtParams copy{static_cast<uint16_t>(count * cubeParams_.headCount),
                                static_cast<uint32_t>(size * sizeof(T)),
-                               (tilingData_->tileD - Align(size, INPUT_BLOCK_ELEMENTS)) / INPUT_BLOCK_ELEMENTS,
+                               (tileDU32_ - Align(size, INPUT_BLOCK_ELEMENTS)) / INPUT_BLOCK_ELEMENTS,
                                static_cast<uint32_t>((cubeParams_.hiddenSize - size) * sizeof(T)), 0};
         DataCopyPad(gradXGlobal_[offset + start], source, copy);
     }
@@ -266,7 +273,7 @@ private:
             DataCopyGradXToGM(gradX, token, start, size, count);
         }
         DataCopyExtParams copy{static_cast<uint16_t>(count), static_cast<uint32_t>(size * sizeof(T)),
-                               (tilingData_->tileD - Align(size, INPUT_BLOCK_ELEMENTS)) / INPUT_BLOCK_ELEMENTS,
+                               (tileDU32_ - Align(size, INPUT_BLOCK_ELEMENTS)) / INPUT_BLOCK_ELEMENTS,
                                static_cast<uint32_t>((cubeParams_.hiddenSize - size) * sizeof(T)), 0};
         DataCopyPad(gradHOutGlobal_[gradHOutOffset + start], gradHOut, copy);
     }
@@ -276,14 +283,14 @@ private:
     {
         uint32_t token = vecStartToken_;
         uint32_t transferIndex = 0;
-        uint32_t count = token < tilingData_->totalItems ? Min(batchPerAiv_, tilingData_->totalItems - token) : 0;
+        uint32_t count = token < totalItemsU32_ ? Min(batchPerAiv_, totalItemsU32_ - token) : 0;
         if (count > 0) {
             DataCopyIn(token, 0, count);
             DataCopyInWeights(token, count);
         }
 
         for (uint32_t task = 0; task < taskCount_; ++task, token += cubeParams_.mergeBatch) {
-            count = token < tilingData_->totalItems ? Min(batchPerAiv_, tilingData_->totalItems - token) : 0;
+            count = token < totalItemsU32_ ? Min(batchPerAiv_, totalItemsU32_ - token) : 0;
             LocalTensor<float> hResWeights, hPostWeights;
             auto accumulators = gradHPostAccumulatorBuffer_.template Get<float>();
             if (count > 0) {
@@ -294,9 +301,9 @@ private:
                 Duplicate(accumulators, 0.0f, batchPerAiv_ * HEADS * GRAD_H_POST_ACCUMULATOR_ELEMENTS);
             }
 
-            uint32_t kStep = tilingData_->tileD;
+            uint32_t kStep = tileDU32_;
             for (uint32_t start = 0; start < cubeParams_.hiddenSize; start += kStep, ++transferIndex) {
-                uint32_t size = Min(tilingData_->tileD, cubeParams_.hiddenSize - start);
+                uint32_t size = Min(tileDU32_, cubeParams_.hiddenSize - start);
                 const uint32_t gradYPingPongIndex = transferIndex % 2;
                 LocalTensor<T> gradY, hOut, gradX, gradHOut;
                 if (count > 0) {
@@ -316,8 +323,8 @@ private:
                         DataCopyIn(token, start + size, count);
                     } else {
                         const uint32_t nextToken = token + cubeParams_.mergeBatch;
-                        if (task + 1 < taskCount_ && nextToken < tilingData_->totalItems) {
-                            const uint32_t nextCount = Min(batchPerAiv_, tilingData_->totalItems - nextToken);
+                        if (task + 1 < taskCount_ && nextToken < totalItemsU32_) {
+                            const uint32_t nextCount = Min(batchPerAiv_, totalItemsU32_ - nextToken);
                             DataCopyIn(nextToken, 0, nextCount);
                             DataCopyInWeights(nextToken, nextCount);
                         }
@@ -334,9 +341,9 @@ private:
                     if constexpr (IS_HRES) {
                         hResBatch = hResWeights[batch * Align(HEADS * HEADS, FLOAT_BLOCK_ELEMENTS)];
                     }
-                    ComputeVec<HEADS>(gradY[batch * HEADS * tilingData_->tileD], hOut[batch * tilingData_->tileD],
-                                      hResBatch, hPostWeights[batch * Align(HEADS, FLOAT_BLOCK_ELEMENTS)],
-                                      gradX[batch * HEADS * tilingData_->tileD], gradHOut[batch * tilingData_->tileD],
+                    ComputeVec<HEADS>(gradY[batch * HEADS * tileDU32_], hOut[batch * tileDU32_], hResBatch,
+                                      hPostWeights[batch * Align(HEADS, FLOAT_BLOCK_ELEMENTS)],
+                                      gradX[batch * HEADS * tileDU32_], gradHOut[batch * tileDU32_],
                                       accumulators[batch * HEADS * GRAD_H_POST_ACCUMULATOR_ELEMENTS], packedGradY,
                                       size);
                     DataCopyPendingOutput();
@@ -401,7 +408,7 @@ private:
         const auto eventIdMte3ToMte2 = pipe_->FetchEventID<HardEvent::MTE3_MTE2>();
         const uint32_t heads = cubeParams_.headCount;
         const uint32_t groupFirst = token - subBlockIndex_ * batchPerAiv_;
-        const uint32_t groupCount = Min(cubeParams_.mergeBatch, tilingData_->totalItems - groupFirst);
+        const uint32_t groupCount = Min(cubeParams_.mergeBatch, totalItemsU32_ - groupFirst);
         const uint32_t copyCount = groupCount > 1 ? count : 0;
         for (uint32_t batch = 0; batch < copyCount; ++batch) {
             const uint32_t diagonal = (subBlockIndex_ * batchPerAiv_ + batch) * heads;
@@ -496,6 +503,7 @@ private:
                                                 uint16_t blockCount);
 
     const MhcPostBackwardOptimizedTilingDataArch35* tilingData_{nullptr};
+    uint32_t totalItemsU32_{0}, tileDU32_{0};
     MhcPostBackwardCubeParams cubeParams_{};
     uint32_t batchGroupCount_{0}, coreIndex_{0}, taskCount_{0}, firstGroup_{0};
     TPipe* pipe_{nullptr};
@@ -539,7 +547,7 @@ __aicore__ inline void MhcPostBackwardKernelOptimized<T, IS_HRES, IS_SEGMENTED, 
     }
     auto accumulatorAddress = (__ubuf__ float*)gradHPostAccumulators.GetPhyAddr();
     auto packedGradYAddress = (__ubuf__ uint16_t*)packedGradY.GetPhyAddr();
-    const uint32_t stride = tilingData_->tileD;
+    const uint32_t stride = tileDU32_;
 
     PipeBarrier<PIPE_V>();
 

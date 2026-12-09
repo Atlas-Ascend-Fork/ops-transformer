@@ -128,7 +128,18 @@ class AclnnMhcPostBackwardTestSpec:
     gradX, gradHRes, gradHOut, gradHPost (outputs).
     """
 
-    def golden(gradOutput, x, hRes, hOut, hPost, **kwargs):
+    def golden(
+        gradOutput,
+        x,
+        hRes,
+        hOut,
+        hPost,
+        gradX=None,
+        gradHRes=None,
+        gradHOut=None,
+        gradHPost=None,
+        **kwargs,
+    ):
         grad_x, grad_h_res, grad_h_out, grad_h_post = _mhc_post_backward_compute(
             gradOutput.float(),
             x.float(),

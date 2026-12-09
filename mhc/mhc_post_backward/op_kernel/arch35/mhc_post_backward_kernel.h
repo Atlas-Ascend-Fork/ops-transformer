@@ -120,8 +120,8 @@ private:
     uint32_t singleCoreK_;
 
     uint32_t blockIdx_;
-    uint32_t myItemCount_;
-    uint32_t itemStart_;
+    int64_t myItemCount_;
+    int64_t itemStart_;
 };
 
 template <typename T, bool IS_HRES>
@@ -356,7 +356,7 @@ __aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::ComputeTile(int64_t ti
 
     for (uint32_t i = 0; i < n_; i++) {
         Mul(tempLocal, gradOutF32[i * actualTileD], hOutF32, actualTileD);
-        float sumHPost = HierarchicalReduceSum(tempLocal, workLocal, actualTileD);
+        float sumHPost = HierarchicalReduceSum(tempLocal, workLocal, static_cast<uint32_t>(actualTileD));
         event_t eventVtoS = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_S));
         SetFlag<HardEvent::V_S>(eventVtoS);
         WaitFlag<HardEvent::V_S>(eventVtoS);
@@ -365,12 +365,12 @@ __aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::ComputeTile(int64_t ti
     Add(gradHPostLocal, gradHPostLocal, gradHPostTileSums, alignedN_);
     gradHPostQueue_.EnQue(gradHPostLocal);
 
-    ComputeGradHOutTile(gradOutF32, hPostLocal, gradHOutTile, actualTileD);
+    ComputeGradHOutTile(gradOutF32, hPostLocal, gradHOutTile, static_cast<uint32_t>(actualTileD));
     gradHOutTileQueue_.EnQue(gradHOutTile);
 
     if constexpr (IS_HRES) {
         LocalTensor<float> hResLocal = hResQueue_.DeQue<float>();
-        ComputeGradXTile(gradOutF32, hResLocal, gradXTile, actualTileD);
+        ComputeGradXTile(gradOutF32, hResLocal, gradXTile, static_cast<uint32_t>(actualTileD));
         hResQueue_.EnQue(hResLocal);
     } else {
         DataCopy(gradXTile, gradOutTile, n_ * actualTileD);
@@ -549,7 +549,8 @@ __aicore__ inline void MhcPostBackwardKernel<T, IS_HRES>::ComputeGradXTile(Local
     auto hResLocalAddr = (__ubuf__ float*)hResLocalUB.GetPhyAddr();
     auto gradXTileAddr = (__ubuf__ T*)gradXTileUB.GetPhyAddr();
 
-    ComputeGradXTileVf<T, IS_HRES>(actualTileD, n_, gradOutTileAddr, hResLocalAddr, gradXTileAddr);
+    ComputeGradXTileVf<T, IS_HRES>(actualTileD, static_cast<uint32_t>(n_), gradOutTileAddr, hResLocalAddr,
+                                   gradXTileAddr);
 }
 
 template <typename T, bool IS_HRES>
