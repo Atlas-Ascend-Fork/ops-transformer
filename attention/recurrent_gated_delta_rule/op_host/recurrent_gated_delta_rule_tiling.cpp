@@ -67,7 +67,7 @@ void RecurrentGatedDeltaRuleTiling::InitCompileInfo()
     compileInfo_.aivNum = ascendcPlatform.GetCoreNumAiv();
 
     if (compileInfo_.aivNum <= 0) {
-        OP_LOGE(context_->GetNodeName(), "aivNum <= 0");
+        OP_LOGE(context_->GetNodeName(), "aivNum must be positive, but got %lu.", compileInfo_.aivNum);
         return;
     }
     tilingData_.vectorCoreNum = compileInfo_.aivNum;

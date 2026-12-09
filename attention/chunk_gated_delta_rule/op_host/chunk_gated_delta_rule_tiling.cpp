@@ -76,7 +76,8 @@ void ChunkGatedDeltaRuleTiling::InitCompileInfo()
     npuArch_ = ascendcPlatform.GetCurNpuArch();
 
     if (compileInfo_.aivNum <= 0 || compileInfo_.aicNum <= 0) {
-        OP_LOGE(context_->GetNodeName(), "aivNum <= 0 or aicNum <= 0");
+        OP_LOGE(context_->GetNodeName(), "aivNum and aicNum must both be positive, but got aivNum=%lu, aicNum=%lu.",
+                compileInfo_.aivNum, compileInfo_.aicNum);
         return;
     }
     tilingData_.aiCoreNum = compileInfo_.aicNum;

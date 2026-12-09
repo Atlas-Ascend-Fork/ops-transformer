@@ -151,8 +151,8 @@ static bool CheckTensorShape(const aclTensor* tensor, const char* tensorName,
     for (const auto expectedDim : expectedShape) {
         const auto actualDim = shape.GetDim(dimIndex);
         if (actualDim != expectedDim) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "The %zuth dimension of %s should be %ld, but got %ld.", dimIndex,
-                    tensorName, expectedDim, actualDim);
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Dimension %zu of %s should be %ld, but got %ld.", dimIndex, tensorName,
+                    expectedDim, actualDim);
             return false;
         }
         ++dimIndex;

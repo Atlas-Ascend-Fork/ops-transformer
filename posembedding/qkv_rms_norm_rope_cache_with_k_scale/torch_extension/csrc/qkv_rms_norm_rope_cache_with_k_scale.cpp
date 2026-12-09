@@ -146,7 +146,8 @@ QkvKScaleParams ResolveOutputParams(const at::Tensor& qkv, at::IntArrayRef head_
     const at::ScalarType expected_q_out_dtype =
         q_scale_kind == QScaleOutputKind::NONE ? at::kBFloat16 : at::kFloat8_e4m3fn;
     TORCH_CHECK(q_out_dtype == expected_q_out_dtype,
-                "qkv_rms_norm_rope_cache_with_k_scale: q_out_dtype does not match the resolved scene.");
+                "qkv_rms_norm_rope_cache_with_k_scale: q_out_dtype does not match the resolved scene; expected ",
+                expected_q_out_dtype, ", got ", q_out_dtype, ".");
 
     const int64_t token_num = is_tnd ? qkv.size(DIM_0) : qkv.size(DIM_1);
     const int64_t head_size = qkv.size(DIM_2);
