@@ -79,7 +79,12 @@ public:
     static constexpr bool BLOCK16_FP32_MAX = IS_BLOCK16 && !IS_QUANT;
     // S workspace 元素：非量化 fp16（fixpipe F322F16 直接写，写读流量减半），int8 fp32
     // （S 幅值大、1e-3 容差下 fp16 精度余量不足 15%，保持 fp32 反量化）。
-    using ElementS = std::conditional_t<IS_QUANT || BLOCK16_FP32_MAX, float, half>;
+    // V1 FP8 can have finite block maxima outside the FP16 range. Preserve FP32
+    // through the score stage so neither an overflow nor a rounded tie reaches TopK.
+    static constexpr bool FP8_FP32_PAGE =
+        USE_C2UB_IN && !IS_QUANT && !IS_MXFP4 && !IS_BLOCK16 &&
+        (std::is_same_v<ElementQ, fp8_e4m3fn_t> || std::is_same_v<ElementQ, fp8_e5m2_t>);
+    using ElementS = std::conditional_t<IS_QUANT || BLOCK16_FP32_MAX || FP8_FP32_PAGE, float, half>;
     using SType = Catlass::Gemm::GemmType<ElementS, LayoutS>;
 
     // 950 非量化 FP8 block128：score 与融合 TopK 都在 PA 上短 M 一次吃四页，放不下再退回两页。
@@ -102,16 +107,17 @@ public:
     static constexpr uint32_t STILE_WIDTH = MSA_BLOCKS_PER_STILE * MSA_BLOCK_SIZE;
     static constexpr bool IS_QUANT_V = IS_QUANT;
     static constexpr bool USE_C2UB = USE_C2UB_IN;
-    using Epilogue =
-        MsaSegRowMaxEpilogue<IS_QUANT_V, IS_BLOCK16, BLOCK16_FP32_MAX, ENABLE_TOPK, IS_MXFP4, MX_FUSED_STAGE>;
+    using Epilogue = MsaSegRowMaxEpilogue<IS_QUANT_V, IS_BLOCK16, BLOCK16_FP32_MAX, ENABLE_TOPK, IS_MXFP4,
+                                          MX_FUSED_STAGE, FP8_FP32_PAGE>;
     static constexpr uint32_t K_SCRATCH_ELEMS = USE_C2UB ? MSA_A5_K_SCRATCH_ELEM_NUM : MSA_K_SCRATCH_ELEM_NUM;
     // C_to_UB：cast 必须在 epilogue stage 之后。放在 ping 64KB 处会盖住 T64/deq/stage，
     // 下一页 gather 会把尚未 Flush 的 score 清掉（TND/int8 多 page：1e29→0、fill 变 0）。
     static constexpr uint32_t UB_OFF_CAST_I8 =
         USE_C2UB ? (((Epilogue::UB_TOTAL + MSA_UB_ALIGN_BYTES - 1U) / MSA_UB_ALIGN_BYTES) * MSA_UB_ALIGN_BYTES) : 0;
     static constexpr uint32_t UB_SIZE_CAST_I8 = MSA_BLOCK_SIZE * MSA_K_TILE * sizeof(int8_t);
-    static constexpr uint32_t UB_OFF_CAST_FP = UB_OFF_CAST_I8 + UB_SIZE_CAST_I8;
-    static constexpr uint32_t UB_SIZE_CAST_FP = MSA_BLOCK_SIZE * MSA_K_TILE * sizeof(half);
+    static constexpr uint32_t UB_OFF_CAST_FP = UB_OFF_CAST_I8 + (FP8_FP32_PAGE ? 0U : UB_SIZE_CAST_I8);
+    static constexpr uint32_t UB_SIZE_CAST_FP =
+        MSA_BLOCK_SIZE * MSA_K_TILE * (FP8_FP32_PAGE ? sizeof(ElementQ) : sizeof(half));
     // block16 nWin=4 的 epilogue 占满 S ping 之后，cast 区放不下。块长 16 不跑 int8 cast。
     // 收 Q/K 发生在 Cube 写 S 之前，复用两级 S ping：数据在 ping0，MX scale 在 ping1。
     static constexpr uint32_t UB_OFF_B16_GATHER = 0U;
@@ -646,7 +652,7 @@ private:
                         const uint32_t ping = pageSeq % MSA_A5_S_STAGES;
                         MmadGroupedToL0C(blockMmad, task, needLoadQ, nPages);
                         needLoadQ = false;
-                        auto ubS = resource.ubBuf.template GetBufferByByte<float>(ping * MSA_A5_S_PING_BYTES);
+                        auto ubS = resource.ubBuf.template GetBufferByByte<float>(ping * Epilogue::S_PING_BYTES);
                         blockMmad.FlushStoreToUb(ubS, ping, false, static_cast<int32_t>(ping));
                         AscendC::CrossCoreSetFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_CV + ping);
                         AscendC::CrossCoreSetFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_CV + ping +
@@ -663,7 +669,7 @@ private:
                                                                                     MSA_A5_AIV_FLAG_OFFSET);
                             AscendC::PipeBarrier<PIPE_ALL>();
                         }
-                        auto ubS = resource.ubBuf.template GetBufferByByte<float>(ping * MSA_A5_S_PING_BYTES);
+                        auto ubS = resource.ubBuf.template GetBufferByByte<float>(ping * Epilogue::S_PING_BYTES);
                         ComputePageToUb(blockMmad, task, blk, ubS, coreKScratch, needLoadQ, static_cast<int32_t>(ping));
                         needLoadQ = false;
                         AscendC::CrossCoreSetFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_CV + ping);
@@ -725,8 +731,8 @@ private:
             if (pages > room || pages > remain) {
                 continue;
             }
-            const uint64_t bytes = static_cast<uint64_t>(rows) * pages * MSA_BLOCK_SIZE * sizeof(half);
-            if (bytes <= MSA_A5_S_PING_BYTES) {
+            const uint64_t bytes = static_cast<uint64_t>(rows) * pages * MSA_BLOCK_SIZE * sizeof(ElementS);
+            if (bytes <= Epilogue::S_PING_BYTES) {
                 return pages;
             }
         }
@@ -2458,7 +2464,9 @@ private:
                         const uint32_t nPages = Fp8PageGroup(task, blk);
                         const uint32_t ping = pageSeq % MSA_A5_S_STAGES;
                         AscendC::CrossCoreWaitFlag<MSA_A5_SYNC_MODE4, PIPE_V>(MSA_A5_FLAG_CV + ping);
-                        if (nPages > 1U) {
+                        if constexpr (FP8_FP32_PAGE) {
+                            epilogue.ProcessFp32PageGroupUb(ping, task, blk, nPages);
+                        } else if (nPages > 1U) {
                             epilogue.ProcessPageGroupUb(ping, task, blk, nPages);
                         } else {
                             epilogue.ProcessPageUb(ping, task, blk);
@@ -2478,7 +2486,11 @@ private:
                             AscendC::CrossCoreSetFlag<MSA_A5_SYNC_MODE4, PIPE_MTE3>(MSA_A5_FLAG_K);
                         }
                         AscendC::CrossCoreWaitFlag<MSA_A5_SYNC_MODE4, PIPE_V>(MSA_A5_FLAG_CV + ping);
-                        epilogue.ProcessPageUb(ping, task, blk);
+                        if constexpr (FP8_FP32_PAGE) {
+                            epilogue.ProcessFp32PageGroupUb(ping, task, blk, 1U);
+                        } else {
+                            epilogue.ProcessPageUb(ping, task, blk);
+                        }
                         AscendC::CrossCoreSetFlag<MSA_A5_SYNC_MODE4, PIPE_V>(MSA_A5_FLAG_VC + ping);
                         ++pageSeq;
                     }
