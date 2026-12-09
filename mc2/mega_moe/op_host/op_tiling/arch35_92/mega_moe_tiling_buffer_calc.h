@@ -254,11 +254,11 @@ static void RegisterMegaMoeException()
     int32_t metadefVersionNum = 0;
 
     if (aclsysGetVersionNum("runtime", &runtimeVersionNum) != ACL_SUCCESS) {
-        OP_LOGW("MegaMoe", "Get runtime version failed when register exception func.");
+        OP_LOGW("MegaMoe", "Failed to get the runtime version when registering the exception function.");
         return;
     }
     if (aclsysGetVersionNum("metadef", &metadefVersionNum) != ACL_SUCCESS) {
-        OP_LOGW("MegaMoe", "Get metadef version failed when register exception func.");
+        OP_LOGW("MegaMoe", "Failed to get the metadef version when registering the exception function.");
         return;
     }
 

@@ -249,10 +249,10 @@ static ge::graphStatus CheckDedupRequestAttrs(const gert::TilingContext* context
     auto attrs = context->GetAttrs();
     auto ccmPtr = attrs->GetAttrPointer<int64_t>(static_cast<int>(config.attrCombineCommModeIndex));
     int64_t combineCommMode = ccmPtr == nullptr ? COMBINE_COMM_MODE_NO_DEDUP : *ccmPtr;
-    OP_TILING_CHECK(
-        combineCommMode != COMBINE_COMM_MODE_NO_DEDUP && combineCommMode != COMBINE_COMM_MODE_RANK_DEDUP,
-        OP_LOGE_FOR_INVALID_VALUE(nodeName, "combine_comm_mode", std::to_string(combineCommMode).c_str(), "0 or 1"),
-        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(combineCommMode != COMBINE_COMM_MODE_NO_DEDUP && combineCommMode != COMBINE_COMM_MODE_RANK_DEDUP,
+                    OP_LOGE_FOR_INVALID_VALUE(nodeName, "combine_comm_mode", std::to_string(combineCommMode).c_str(),
+                                              "0 (no combine dedup) or 1 (rank-level combine dedup)"),
+                    return ge::GRAPH_FAILED);
     // ccm 的取值已在上一条拦截，故 GetDedupMode 在此不可能返回无效值。
     int64_t dedupMode = GetDedupMode(context, config);
     int64_t topoType = *attrs->GetAttrPointer<int64_t>(config.attrTopoTypeIndex);
@@ -378,45 +378,104 @@ static ge::graphStatus CheckAndResolveDispatchDtype(const gert::TilingContext* c
 }
 
 /*
+ * 权重 format 槽位：W4_NZ 的实际 format 随架构不同（arch35 Prologue 用 NZ_C0_32，arch92 原生 FP4 用普通
+ * NZ 的 C0=64），故规则表存槽位、由 ResolveWeightFormatSlot 在运行期解析为实际 format。
+ */
+enum class WeightFormatSlot : uint8_t {
+    ND,
+    NZ,
+    W4_NZ
+};
+
+struct ExpertGmmModeRule {
+    ge::DataType quantOutDtype;
+    ge::DataType weightDtype;
+    WeightFormatSlot weightOneFormat;
+    WeightFormatSlot weightTwoFormat;
+    uint8_t gmmMode;
+};
+
+/*
+ * GMM 实现路径的唯一真源：ResolveExpertGmmMode 的匹配与报错文案的合法范围都遍历本表，
+ * 不得另写一份清单（两处清单会漂移）。表项条件互斥，字段序与报错里的实际配置一致。
+ */
+constexpr ExpertGmmModeRule EXPERT_GMM_MODE_RULES[] = {
+    {ge::DT_BF16, ge::DT_BF16, WeightFormatSlot::ND, WeightFormatSlot::ND, GMM_MODE_A16W16_ND},
+    {ge::DT_BF16, ge::DT_BF16, WeightFormatSlot::NZ, WeightFormatSlot::NZ, GMM_MODE_A16W16_NZ},
+    {ge::DT_FLOAT8_E5M2, ge::DT_FLOAT8_E5M2, WeightFormatSlot::ND, WeightFormatSlot::ND, GMM_MODE_A8W8_ND},
+    {ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT8_E4M3FN, WeightFormatSlot::ND, WeightFormatSlot::ND, GMM_MODE_A8W8_ND},
+    {ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT8_E4M3FN, WeightFormatSlot::NZ, WeightFormatSlot::NZ, GMM_MODE_A8W8_NZ},
+    {ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT4_E2M1, WeightFormatSlot::W4_NZ, WeightFormatSlot::W4_NZ, GMM_MODE_A8W4_NZ},
+    {ge::DT_FLOAT4_E2M1, ge::DT_FLOAT4_E2M1, WeightFormatSlot::ND, WeightFormatSlot::W4_NZ, GMM_MODE_A4W4_ND},
+    {ge::DT_FLOAT4_E2M1, ge::DT_FLOAT4_E2M1, WeightFormatSlot::NZ, WeightFormatSlot::W4_NZ, GMM_MODE_A4W4_NZ},
+};
+
+// 槽位解析：W4_NZ 在 arch92 原生 FP4 下为普通 NZ，在 arch35 Prologue 下为 NZ_C0_32。
+static ge::Format ResolveWeightFormatSlot(WeightFormatSlot slot, bool nativeW4)
+{
+    if (slot == WeightFormatSlot::ND) {
+        return ge::FORMAT_ND;
+    }
+    if (slot == WeightFormatSlot::NZ) {
+        return ge::FORMAT_FRACTAL_NZ;
+    }
+    return nativeW4 ? ge::FORMAT_FRACTAL_NZ : ge::FORMAT_FRACTAL_NZ_C0_32;
+}
+
+/*
  * 由单个专家组的量化输出类型、权重类型和两个权重的 format 确定 GMM 实现路径。
- * arch35 的 W4 使用 Prologue NZ_C0_32；arch92 的原生 W4 使用普通 NZ（FP4 C0=64）。
+ * 未命中任何表项返回 uint8_t 最大值，由调用方报错。
  */
 static uint8_t ResolveExpertGmmMode(ge::DataType quantOutDtype, ge::DataType weightDtype, ge::Format weightOneFormat,
                                     ge::Format weightTwoFormat, bool nativeW4 = false)
 {
-    bool isNdFormat = weightOneFormat == ge::FORMAT_ND && weightTwoFormat == ge::FORMAT_ND;
-    bool isNzFormat = weightOneFormat == ge::FORMAT_FRACTAL_NZ && weightTwoFormat == ge::FORMAT_FRACTAL_NZ;
-    // arch35 的 Prologue 使用 C0=32；arch92 Cube 直接读取 FP4，使用普通 NZ 的 C0=64。
-    const ge::Format w4Format = nativeW4 ? ge::FORMAT_FRACTAL_NZ : ge::FORMAT_FRACTAL_NZ_C0_32;
-    bool isW4NzFormat = weightOneFormat == w4Format && weightTwoFormat == w4Format;
-    bool isNdAndW4NzFormat = weightOneFormat == ge::FORMAT_ND && weightTwoFormat == w4Format;
-    bool isNzAndW4NzFormat = weightOneFormat == ge::FORMAT_FRACTAL_NZ && weightTwoFormat == w4Format;
-
-    if (quantOutDtype == ge::DT_BF16 && weightDtype == ge::DT_BF16 && isNdFormat) {
-        return GMM_MODE_A16W16_ND;
-    }
-    if (quantOutDtype == ge::DT_BF16 && weightDtype == ge::DT_BF16 && isNzFormat) {
-        return GMM_MODE_A16W16_NZ;
-    }
-    if (quantOutDtype == ge::DT_FLOAT8_E5M2 && weightDtype == ge::DT_FLOAT8_E5M2 && isNdFormat) {
-        return GMM_MODE_A8W8_ND;
-    }
-    if (quantOutDtype == ge::DT_FLOAT8_E4M3FN && weightDtype == ge::DT_FLOAT8_E4M3FN && isNdFormat) {
-        return GMM_MODE_A8W8_ND;
-    }
-    if (quantOutDtype == ge::DT_FLOAT8_E4M3FN && weightDtype == ge::DT_FLOAT8_E4M3FN && isNzFormat) {
-        return GMM_MODE_A8W8_NZ;
-    }
-    if (quantOutDtype == ge::DT_FLOAT8_E4M3FN && weightDtype == ge::DT_FLOAT4_E2M1 && isW4NzFormat) {
-        return GMM_MODE_A8W4_NZ;
-    }
-    if (quantOutDtype == ge::DT_FLOAT4_E2M1 && weightDtype == ge::DT_FLOAT4_E2M1 && isNdAndW4NzFormat) {
-        return GMM_MODE_A4W4_ND;
-    }
-    if (quantOutDtype == ge::DT_FLOAT4_E2M1 && weightDtype == ge::DT_FLOAT4_E2M1 && isNzAndW4NzFormat) {
-        return GMM_MODE_A4W4_NZ;
+    for (const auto& rule : EXPERT_GMM_MODE_RULES) {
+        if (quantOutDtype == rule.quantOutDtype && weightDtype == rule.weightDtype &&
+            weightOneFormat == ResolveWeightFormatSlot(rule.weightOneFormat, nativeW4) &&
+            weightTwoFormat == ResolveWeightFormatSlot(rule.weightTwoFormat, nativeW4)) {
+            return rule.gmmMode;
+        }
     }
     return std::numeric_limits<uint8_t>::max();
+}
+
+/*
+ * 生成报错用的合法范围提示，与 EXPERT_GMM_MODE_RULES 同源。
+ * dtype 对命中时只列该对支持的 format 组合（定位更准，且单条日志不越 1024 字节上限）；
+ * dtype 对本身不受支持时列出受支持的 dtype 对。去重比对的是带方括号的完整串，不会误吞前缀同名项。
+ */
+static std::string BuildSupportedExpertGmmModeHint(ge::DataType quantOutDtype, ge::DataType weightDtype,
+                                                   const std::string& weightOneName, const std::string& weightTwoName,
+                                                   bool nativeW4)
+{
+    std::string formats;
+    for (const auto& rule : EXPERT_GMM_MODE_RULES) {
+        if (rule.quantOutDtype != quantOutDtype || rule.weightDtype != weightDtype) {
+            continue;
+        }
+        if (!formats.empty()) {
+            formats += " or ";
+        }
+        formats += "[" + Ops::Base::ToString(ResolveWeightFormatSlot(rule.weightOneFormat, nativeW4)) + ", " +
+                   Ops::Base::ToString(ResolveWeightFormatSlot(rule.weightTwoFormat, nativeW4)) + "]";
+    }
+    if (!formats.empty()) {
+        return "for this dtype pair the supported [" + weightOneName + " format, " + weightTwoName + " format] is " +
+               formats;
+    }
+    std::string pairs;
+    for (const auto& rule : EXPERT_GMM_MODE_RULES) {
+        const std::string pair =
+            "[" + Ops::Base::ToString(rule.quantOutDtype) + ", " + Ops::Base::ToString(rule.weightDtype) + "]";
+        if (pairs.find(pair) != std::string::npos) {
+            continue;
+        }
+        if (!pairs.empty()) {
+            pairs += ", ";
+        }
+        pairs += pair;
+    }
+    return "the supported [quant output dtype, weight dtype] pairs are " + pairs;
 }
 
 /*
@@ -563,7 +622,9 @@ static ge::graphStatus CheckAndSetExpertGmmMode(const gert::TilingContext* conte
         expertParams.gmmMode == std::numeric_limits<uint8_t>::max(),
         OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
             nodeName, weightNames.c_str(), actualConfig.c_str(),
-            (std::string("this combination is not a supported GMM mode for the ") + expertParams.expertTypeName)
+            (std::string("this combination is not a supported GMM mode for the ") + expertParams.expertTypeName + "; " +
+             BuildSupportedExpertGmmModeHint(expertParams.quantOutDtype, weightOneDtype, weightOneName, weightTwoName,
+                                             nativeW4))
                 .c_str()),
         return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
@@ -1908,7 +1969,7 @@ static ge::graphStatus CheckAndSetPlatformParams(gert::TilingContext* context, M
     tilingData->compute.aicNum = aicNum;
     tilingData->blockAivNum = aivNum;
     tilingData->blockNumPerEP = std::max(1U, aicNum / static_cast<uint32_t>(tilingData->compute.epWorldSize));
-    OP_LOGI(nodeName, "TilingData Init: aivNum: %u, aicNum: %u, ubSize:%lu \n", aivNum, aicNum, ubSize);
+    OP_LOGI(nodeName, "TilingData Init: aivNum: %u, aicNum: %u, ubSize: %lu bytes", aivNum, aicNum, ubSize);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -2070,6 +2131,42 @@ static ge::graphStatus ApplyDedupCombineCapacityGate(MegaMoeTilingData* tilingDa
                          "; set combine_comm_mode=0 for this shape")
                             .c_str()),
                     return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
+/*
+ * 建立 weight/scale 布局派生信息，并校验 tensor 的 dtype、format、自身 shape 及跨 tensor shape 关系。
+ * arch35 与 arch92 共用同一套校验与失败日志：两份同形实现会打出无法区分来源的相同日志，故只留此一处。
+ */
+static ge::graphStatus CheckAndSetTensorMetadata(const gert::TilingContext* context, const MegaMoeConfig& config,
+                                                 MegaMoeExpertParams& expertParams, MegaMoeTilingData* tilingData,
+                                                 const char* nodeName)
+{
+    OP_TILING_CHECK(
+        CheckAndSetWeightAndScaleLayout(context, expertParams, tilingData, nodeName) != ge::GRAPH_SUCCESS,
+        OP_LOGE_WITHOUT_REPORT(nodeName, "The layout, dtype, or format of expert weight or scale tensors is invalid."),
+        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckNonWeightInputDataTypes(context, config, nodeName) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "The dtype of a non-weight input is invalid."),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckNonWeightTensorFormats(context, config, nodeName) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "The format of a non-weight tensor is invalid."),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckOutputDataTypes(context, config, nodeName) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "The dtype of an output tensor is invalid."),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckWeightScaleDataTypesAndFormats(context, expertParams, nodeName) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "The dtype or format of a weight or scale tensor is invalid."),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckDispatchInputShapes(context, config, nodeName) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "The shape of a dispatch input tensor is invalid."),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckWeightAndScaleShapeRelations(context, config, expertParams, tilingData->actMode, nodeName) !=
+                        ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "The shape relation between weight and scale tensors is invalid."),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckYShape(context, config, nodeName) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "The shape of y is invalid."), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 

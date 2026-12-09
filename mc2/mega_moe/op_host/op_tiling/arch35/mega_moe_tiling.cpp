@@ -15,41 +15,6 @@
 namespace optiling {
 namespace {
 
-/*
- * 建立 weight/scale 布局派生信息，并校验 tensor 的 dtype、format、自身 shape 及跨 tensor shape 关系。
- */
-static ge::graphStatus CheckAndSetTensorMetadata(const gert::TilingContext* context, const MegaMoeConfig& config,
-                                                 MegaMoeExpertParams& expertParams, MegaMoeTilingData* tilingData,
-                                                 const char* nodeName)
-{
-    OP_TILING_CHECK(
-        CheckAndSetWeightAndScaleLayout(context, expertParams, tilingData, nodeName) != ge::GRAPH_SUCCESS,
-        OP_LOGE_WITHOUT_REPORT(nodeName, "The layout, dtype, or format of expert weight or scale tensors is invalid."),
-        return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckNonWeightInputDataTypes(context, config, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(nodeName, "The dtype of a non-weight input is invalid."),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckNonWeightTensorFormats(context, config, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(nodeName, "The format of a non-weight tensor is invalid."),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckOutputDataTypes(context, config, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(nodeName, "The dtype of an output tensor is invalid."),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckWeightScaleDataTypesAndFormats(context, expertParams, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(nodeName, "The dtype or format of a weight or scale tensor is invalid."),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckDispatchInputShapes(context, config, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(nodeName, "The shape of a dispatch input tensor is invalid."),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckWeightAndScaleShapeRelations(context, config, expertParams, tilingData->actMode, nodeName) !=
-                        ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(nodeName, "The shape relation between weight and scale tensors is invalid."),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckYShape(context, config, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(nodeName, "The shape of y is invalid."), return ge::GRAPH_FAILED);
-    return ge::GRAPH_SUCCESS;
-}
-
 // 校验 URMA 的 Combine 通信模式并设置 dedupMode。
 static ge::graphStatus CheckAndSetUrmaDedupMode(int64_t combineCommMode, MegaMoeTilingData* tilingData,
                                                 const char* nodeName)
