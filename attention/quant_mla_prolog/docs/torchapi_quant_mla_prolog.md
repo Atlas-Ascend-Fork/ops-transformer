@@ -295,7 +295,3 @@ q, descale_q, qr, descale_qr = compiled(**inputs, **attrs)  # 图回放
 torch.npu.synchronize()
 print(q.shape, q.dtype)
 ```
-
-## 异常说明
-
-[CANNBot DSL 官方 DFX 错误码与模板](https://gitcode.com/cann/cannbot-dsl/blob/master/docs/zh/api/diag/error_message.md)

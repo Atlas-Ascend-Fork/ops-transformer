@@ -292,10 +292,3 @@ q, descale_q, qr, descale_qr = compiled(**inputs, **attrs)  # Graph replay.
 torch.npu.synchronize()
 print(q.shape, q.dtype)
 ```
-
-## Exceptions
-
-| Exception | Cause |
-| --- | --- |
-| `cannbotdsl.CANNBotError` | The parameter type, shape, dtype, continuity, weight ND/NZ layout, mode value or combination, or scalar value does not meet the requirements, or the Tensor required by the current mode is missing. |
-| `NotImplementedError` | The not-yet-implemented `WQrQuantMode.A4W4_HIFLOAT4` (3) is used. |

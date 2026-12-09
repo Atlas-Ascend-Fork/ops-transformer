@@ -140,8 +140,6 @@ Cache为单一合并Buffer，Q-NoPE和Q-RoPE拼为一个q输出。
 
 通过`cann_ops_transformer.quant_mla_prolog`调用，显式指定`w_qr_quant_mode`和`qkv_quant_mode`。输入与Cache须位于同一NPU，`kv_cache`原地更新。 两种调用入口均可传给 `torch.compile` 的 `npugraph_ex` 后端，包括 `cann_ops_transformer.ops.quant_mla_prolog`。
 
-算子参数校验见[异常说明](docs/torchapi_quant_mla_prolog.md#异常说明)。
-
 ## 参考资源
 
 - [PyTorch API](docs/torchapi_quant_mla_prolog.md)
