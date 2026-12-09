@@ -227,10 +227,26 @@ ge::graphStatus MatmulReduceScatterTilingBase::CheckHCCLSize()
 ge::graphStatus MatmulReduceScatterTilingBase::AdjustHCCLLimit(Mc2Tiling::RCSTiling& rcsCfg,
                                                                mc2tiling::Mc2QuantMode quantMmMode)
 {
+    // 单个 M 行的通信字节数（n * dtypeSize），与 CheckHCCLSize 的 sizeOfSingleM 同口径，函数内复用。
+    const uint64_t sizeOfSingleM = args_.nValue * ge::GetSizeByDataType(args_.geCType);
+    // perblock 串行路径（tileMValue_ == 0，含切分结果未 128 对齐回退与 orgM 不满足切分前置条件两种入口）
+    // 不做 M 切分，单轮 RS 的片长为整块 perRankM，必须按同一口径校验 256MB 上限。
+    // 两条串行入口下 args_.mValue 状态不一致（未切分入口仍为 orgMValue），因此显式使用 orgMValue/rankDim。
+    if (quantMmMode == mc2tiling::Mc2QuantMode::PERBLOCK_MODE && tileMValue_ == 0U) {
+        const uint64_t serialSliceM = args_.orgMValue / args_.rankDim;
+        const uint64_t serialCommSize = serialSliceM * sizeOfSingleM;
+        OP_TILING_CHECK(serialCommSize > mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT,
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                            opName_, "serialCommSliceSize", std::to_string(serialCommSize).c_str(),
+                            "The value of serialCommSliceSize must not exceed 256MB in perblock serial mode;"
+                            " to enable pipelined splitting, orgM should be a multiple of 128 * rankDim"),
+                        return ge::GRAPH_FAILED);
+        return ge::GRAPH_SUCCESS;
+    }
     const bool useAicpuCapacityCorrection = npuArch_ == Ops::Base::DAV_9201 && commMode_ == TPL_AICPU_COMM_MODE;
     const uint64_t maxSliceM =
         useAicpuCapacityCorrection && rcsCfg.tailCnt > 0 ? std::max(tileMValue_, tailMValue_) : tileMValue_;
-    if (maxSliceM * args_.nValue * ge::GetSizeByDataType(args_.geCType) <= mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT) {
+    if (maxSliceM * sizeOfSingleM <= mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT) {
         return ge::GRAPH_SUCCESS;
     }
     OPS_LOG_I(opName_,
@@ -245,12 +261,10 @@ ge::graphStatus MatmulReduceScatterTilingBase::AdjustHCCLLimit(Mc2Tiling::RCSTil
             "The value of quantMmMode must not be PERBLOCK_MODE when size exceeds 256MB after formulaic splitting"),
         return ge::GRAPH_FAILED);
 
-    uint64_t minSplitPart = Ops::Base::CeilDiv(args_.mValue * args_.nValue * ge::GetSizeByDataType(args_.geCType),
-                                               mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT);
+    uint64_t minSplitPart = Ops::Base::CeilDiv(args_.mValue * sizeOfSingleM, mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT);
     tileMValue_ = Ops::Base::CeilDiv(args_.mValue, minSplitPart);
     if (useAicpuCapacityCorrection) {
-        const uint64_t maxTileM =
-            mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT / (args_.nValue * ge::GetSizeByDataType(args_.geCType));
+        const uint64_t maxTileM = mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT / sizeOfSingleM;
         OP_TILING_CHECK(maxTileM == 0, OP_LOGE(opName_, "communication row exceeds 256 MiB"), return ge::GRAPH_FAILED);
         // 均分后的行数向上取整，仍可能超过单片容量。
         tileMValue_ = std::min(tileMValue_, maxTileM);

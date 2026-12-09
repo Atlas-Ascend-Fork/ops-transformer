@@ -831,42 +831,22 @@ bool QuantBmmReduceScatterTiling::CheckPerblockM()
 ge::graphStatus QuantBmmReduceScatterTiling::AlignPerblockMTileToGroup()
 {
     auto& rcsCfg = MutableRCSTilingDataA5();
-    const uint64_t perRankM = args_.mValue;
-    // perblock 的 x1Scale 以 128 行为一组，kernel 按 floor(tileM / 128) 逐 tile 推进 scale 指针。
-    // 若 tileM/tailM 不是 128 的整数倍，多 tile 的累计指针偏移与实际行偏移不一致，会读到错误的
-    // scale 分组且不报错，最终表现为静默精度问题，因此这里强制对齐到 128 行分组。
+    // 对切分后的tileM/tailM进行额外128对齐检查
+    // 避免kernel读取scale指针时，tileM/tailM不满足128对齐导致的多tile累计指针偏移精度问题
+    // 不满足条件时直接回退到不切分的通算串行场景
     if ((tileMValue_ % PERBLOCK_SIZE == 0U) && (tailMValue_ % PERBLOCK_SIZE == 0U)) {
         return ge::GRAPH_SUCCESS;
     }
-
-    const uint64_t maxTile = std::max(tileMValue_, tailMValue_);
-    const uint64_t alignedTile = maxTile / PERBLOCK_SIZE * PERBLOCK_SIZE;
-    const uint64_t alignedTileCnt = alignedTile == 0U ? 0U : perRankM / alignedTile;
-    const uint64_t alignedTailCnt = (alignedTile != 0U && (perRankM % alignedTile) != 0U) ? 1U : 0U;
-    if ((alignedTile == 0U) || (alignedTileCnt == 0U) ||
-        (alignedTileCnt + alignedTailCnt > REDUCE_SCATTER_V2_HCCL_NUM_LIMIT)) {
-        // 无法在通信轮次约束内完成 128 对齐时回退到计算通信串行：tileMValue_ 置 0 后，
-        // 后续按整块 rankM 生成 matmul tiling，kernel 通过 tiling.M == cfg.rankM 识别串行路径。
-        OP_LOGI(opName_, "perblock split cannot be aligned to %lu, fallback to serial: tileM=%lu, tailM=%lu",
-                PERBLOCK_SIZE, tileMValue_, tailMValue_);
-        tileMValue_ = 0U;
-        tailMValue_ = 0U;
-        longTileLen_ = 0U;
-        rcsCfg.tileCnt = 1U;
-        rcsCfg.tailM = 0U;
-        rcsCfg.tailCnt = 0U;
-        return ge::GRAPH_SUCCESS;
-    }
-
-    const uint64_t alignedTail = perRankM - alignedTileCnt * alignedTile;
-    OP_LOGI(opName_, "align perblock M tile to %lu: tileM %lu x %lu, tailM %lu x %lu (before tileM %lu, tailM %lu)",
-            PERBLOCK_SIZE, alignedTile, alignedTileCnt, alignedTail, alignedTailCnt, tileMValue_, tailMValue_);
-    tileMValue_ = alignedTile;
-    tailMValue_ = alignedTail;
-    longTileLen_ = alignedTile;
-    rcsCfg.tileCnt = alignedTileCnt;
-    rcsCfg.tailM = alignedTail;
-    rcsCfg.tailCnt = alignedTailCnt;
+    OP_LOGI(opName_,
+            "perblock M tile not aligned to %lu after formulatic tiling, fallback to serial. "
+            "Current tiling info: tileM=%lu, tailM=%lu.",
+            PERBLOCK_SIZE, tileMValue_, tailMValue_);
+    tileMValue_ = 0U; // 在DoAdaptSlidWindowTiling中映射0→rankM
+    tailMValue_ = 0U;
+    longTileLen_ = 0U;
+    rcsCfg.tileCnt = 1U;
+    rcsCfg.tailM = 0U;
+    rcsCfg.tailCnt = 0U;
     return ge::GRAPH_SUCCESS;
 }
 
