@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 #include <gtest/gtest.h>
+#include "error_manager/error_manager.h"
 #include "op_host/util/op_const_def.h"
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
@@ -99,6 +100,21 @@ gert::TilingContextPara MakeTilingContext(const std::string& layout = "BSND", ge
         context.outputTensorDesc_[3].shape_ = context.inputTensorDesc_[3].shape_;
     }
     return context;
+}
+
+void ExpectInputError(const gert::TilingContextPara& context, const char* expectedCode,
+                      const std::vector<std::string>& details)
+{
+    auto& errors = ErrorManager::GetInstance();
+    errors.GenWorkStreamIdDefault();
+    (void)errors.GetRawErrorMessages();
+    ExecuteTestCase(context, ge::GRAPH_FAILED);
+    const auto reported = errors.GetRawErrorMessages();
+    ASSERT_EQ(reported.size(), 1U) << "Each invalid input must have one semantic first error";
+    EXPECT_EQ(reported[0].error_id, expectedCode);
+    for (const auto& detail : details) {
+        EXPECT_NE(reported[0].error_message.find(detail), std::string::npos) << reported[0].error_message;
+    }
 }
 
 void CheckTiling(const gert::TilingContextPara& context, uint8_t layout, uint64_t expectTilingKey, int32_t maskMode = 0,
@@ -361,4 +377,111 @@ TEST_F(DenseLightningIndexerKLLossGradTiling, dense_lightning_indexer_kl_loss_gr
     auto context = MakeTilingContext();
     context.inputTensorDesc_[4].shape_ = {{2, 1, 127}, {2, 1, 127}};
     ExecuteTestCase(context, ge::GRAPH_FAILED);
+}
+
+TEST_F(DenseLightningIndexerKLLossGradTiling, user_input_error_codes_and_single_first_report)
+{
+    auto context = MakeTilingContext();
+    context.inputTensorDesc_[0].shape_ = {{2, 128, 64}, {2, 128, 64}};
+    ExpectInputError(context, "EZ0011", {"q", "3", "4"});
+
+    context = MakeTilingContext();
+    context.inputTensorDesc_[0].shape_ = {{2, 128, 8, 64}, {2, 128, 8, 64}};
+    context.outputTensorDesc_[0].shape_ = context.inputTensorDesc_[0].shape_;
+    ExpectInputError(context, "EZ0009", {"q", "64", "128"});
+
+    context = MakeTilingContext();
+    context.inputTensorDesc_[2].shape_ = {{2, 128, 7}, {2, 128, 7}};
+    context.outputTensorDesc_[2].shape_ = context.inputTensorDesc_[2].shape_;
+    ExpectInputError(context, "EZ0010", {"q", "w", "7", "head count"});
+
+    context = MakeTilingContext();
+    context.inputTensorDesc_[0].dtype_ = ge::DT_INT64;
+    ExpectInputError(context, "EZ0019", {"q", "INT64", "FLOAT16"});
+
+    context = MakeTilingContext();
+    context.inputTensorDesc_[1].dtype_ = ge::DT_BF16;
+    ExpectInputError(context, "EZ0021", {"q, k", "same dtype"});
+
+    context = MakeTilingContext();
+    context.attrs_[0].attr_ = Ops::Transformer::AnyValue::CreateFrom<std::string>("BNSD");
+    ExpectInputError(context, "EZ0017", {"layout_q", "BNSD", "BSND"});
+
+    context = MakeTilingContext();
+    context.attrs_[2].attr_ = Ops::Transformer::AnyValue::CreateFrom<int64_t>(1);
+    ExpectInputError(context, "EZ0024", {"mask_mode", "1", "0 or 3"});
+
+    context = MakeTilingContext();
+    context.attrs_[3].attr_ = Ops::Transformer::AnyValue::CreateFrom<int64_t>(129);
+    ExpectInputError(context, "EZ0026", {"cmp_ratio", "129", "[1, 128]"});
+
+    context = MakeTilingContext();
+    context.inputTensorDesc_[10].shape_ = {{}, {}};
+    ExpectInputError(context, "EZ0004", {"metadata", "required"});
+
+    context = MakeTilingContext("TND");
+    context.inputTensorDesc_[5].shape_ = {{}, {}};
+    ExpectInputError(context, "EZ0004", {"cu_seqlens_q", "required"});
+
+    context = MakeTilingContext();
+    context.inputTensorDesc_[10].dtype_ = ge::DT_INT64;
+    ExpectInputError(context, "EZ0019", {"metadata", "INT64", "INT32"});
+
+    context = MakeTilingContext();
+    context.outputTensorDesc_[0].shape_ = {{2, 128}, {2, 128}};
+    ExpectInputError(context, "EZ0008", {"dq", "128"});
+}
+
+TEST_F(DenseLightningIndexerKLLossGradTiling, causal_compression_requires_cmp_residual_k)
+{
+    auto context = MakeTilingContext();
+    context.attrs_[2].attr_ = Ops::Transformer::AnyValue::CreateFrom<int64_t>(3);
+    context.attrs_[3].attr_ = Ops::Transformer::AnyValue::CreateFrom<int64_t>(2);
+    ExpectInputError(context, "EZ0004", {"cmp_residual_k", "required"});
+}
+
+TEST_F(DenseLightningIndexerKLLossGradTiling, invalid_tnd_cumulative_sequence_shape_has_external_error)
+{
+    auto context = MakeTilingContext("TND");
+    context.inputTensorDesc_[5].shape_ = {{1, 3}, {1, 3}};
+    ExpectInputError(context, "EZ0011", {"cu_seqlens_q", "2", "1"});
+
+    context = MakeTilingContext("TND");
+    context.inputTensorDesc_[5].shape_ = {{1}, {1}};
+    ExpectInputError(context, "EZ0009", {"cu_seqlens_q", "B > 0"});
+
+    context = MakeTilingContext("TND");
+    context.inputTensorDesc_[0].shape_ = {{0, 8, 128}, {0, 8, 128}};
+    ExpectInputError(context, "EZ0009", {"q", "0"});
+}
+
+TEST_F(DenseLightningIndexerKLLossGradTiling, large_shape_uses_64bit_tiling_counters)
+{
+    auto context = MakeTilingContext("BSND", ge::DT_FLOAT16);
+    constexpr int64_t b = 64;
+    constexpr int64_t s1 = 65536;
+    constexpr int64_t s2 = 65536;
+    constexpr int64_t n1 = 128;
+    constexpr int64_t d = 128;
+    context.inputTensorDesc_[0].shape_ = {{b, s1, n1, d}, {b, s1, n1, d}};
+    context.inputTensorDesc_[1].shape_ = {{b, s2, 1, d}, {b, s2, 1, d}};
+    context.inputTensorDesc_[2].shape_ = {{b, s1, n1}, {b, s1, n1}};
+    context.inputTensorDesc_[3].shape_ = {{b, s1, 1, s2}, {b, s1, 1, s2}};
+    context.inputTensorDesc_[4].shape_ = {{b, 1, s1}, {b, 1, s1}};
+    for (size_t index = 0; index < 4; ++index) {
+        context.outputTensorDesc_[index].shape_ = context.inputTensorDesc_[index].shape_;
+    }
+
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(context, tilingInfo));
+    ASSERT_EQ(tilingInfo.tilingDataSize, sizeof(optiling::DenseLightningIndexerGradRegBaseTilingData));
+    optiling::DenseLightningIndexerGradRegBaseTilingData tilingData{};
+    std::memcpy(&tilingData, tilingInfo.tilingData.get(), sizeof(tilingData));
+    EXPECT_EQ(tilingData.multiCoreParams.get_totalSize(), b * s1);
+    EXPECT_EQ(tilingData.multiCoreParams.get_qPreBlockFactor(), (b * s1 * n1 * d) / 64);
+    EXPECT_EQ(tilingData.multiCoreParams.get_kPreBlockFactor(), (b * s2 * d) / 64);
+    EXPECT_EQ(tilingData.multiCoreParams.get_weightPreBlockFactor(), (b * s1 * n1) / 64);
+    EXPECT_EQ(tilingData.multiCoreParams.get_softmaxOutPreBlockFactor(), (b * s1 * s2) / 64);
+    ASSERT_EQ(tilingInfo.workspaceSizes.size(), 1U);
+    EXPECT_GT(tilingInfo.workspaceSizes[0], static_cast<size_t>(b * s2 * d * sizeof(float)));
 }

@@ -118,21 +118,36 @@ public:
     int64_t t1Index = 0;
     int64_t t2Index = 0;
 
-    uint32_t qPreBlockFactor;
-    uint32_t qPreBlockTotal;
-    uint32_t qPreBlockTail;
-    uint32_t weightPreBlockFactor;
-    uint32_t weightPreBlockTotal;
-    uint32_t weightPreBlockTail;
-    uint32_t softmaxOutPreBlockFactor;
-    uint32_t softmaxOutPreBlockTotal;
-    uint32_t softmaxOutPreBlockTail;
-    uint32_t initdqSize;
+    uint64_t qPreBlockFactor;
+    uint64_t qPreBlockTotal;
+    uint64_t qPreBlockTail;
+    uint64_t weightPreBlockFactor;
+    uint64_t weightPreBlockTotal;
+    uint64_t weightPreBlockTail;
+    uint64_t softmaxOutPreBlockFactor;
+    uint64_t softmaxOutPreBlockTotal;
+    uint64_t softmaxOutPreBlockTail;
+    uint64_t initdqSize;
     uint64_t dqOffset;
-    uint32_t initdweightSize;
+    uint64_t initdweightSize;
     uint64_t dweightOffset;
-    uint32_t initsoftMaxSize;
+    uint64_t initsoftMaxSize;
     uint64_t softMaxOffset;
+
+    template <typename ElemT>
+    __aicore__ inline void InitOutput64(GlobalTensor<ElemT>& gm, uint64_t offset, uint64_t totalCount)
+    {
+        constexpr uint64_t kMaxInitChunk = 0x7fffff00ULL;
+        uint64_t remain = totalCount;
+        uint64_t curOffset = offset;
+        while (remain > 0) {
+            uint32_t chunk =
+                remain > kMaxInitChunk ? static_cast<uint32_t>(kMaxInitChunk) : static_cast<uint32_t>(remain);
+            InitOutput<ElemT>(gm[curOffset], chunk, 0);
+            curOffset += chunk;
+            remain -= chunk;
+        }
+    }
 };
 
 template <typename CubeBlockType, typename VecBlockType>
@@ -601,7 +616,8 @@ __aicore__ inline void SparseLightningIndexerKLLossGradKernelBase<CubeBlockType,
     runInfo.kTailSize =
         (runInfo.kRealSize % runInfo.kBaseSize == 0) ? runInfo.kBaseSize : (runInfo.kRealSize % runInfo.kBaseSize);
 
-    runInfo.queryIndexTensorOffset = runInfo.t1Index * Shape::GSize(constInfo) * Shape::DIndexSize(constInfo);
+    runInfo.queryIndexTensorOffset = runInfo.t1Index * static_cast<int64_t>(Shape::GSize(constInfo)) *
+                                     static_cast<int64_t>(Shape::DIndexSize(constInfo));
     runInfo.firstNIndexSize = AlignTo(Shape::GSize(constInfo), ALIGN_NUM_2) / 2;
     if (constInfo.subBlockIdx == 0) {
         runInfo.nIndexSize = Shape::FirstNIndexSize(runInfo);
@@ -611,11 +627,13 @@ __aicore__ inline void SparseLightningIndexerKLLossGradKernelBase<CubeBlockType,
         runInfo.nVecSize = constInfo.gSizeQuery - AlignTo(constInfo.gSizeQuery, ALIGN_NUM_2) / 2;
     }
 
-    runInfo.topkGmBaseOffset = runInfo.t1Index * constInfo.kSize;
+    runInfo.topkGmBaseOffset = runInfo.t1Index * static_cast<int64_t>(constInfo.kSize);
     runInfo.weightOffset =
-        runInfo.t1Index * Shape::GSize(constInfo) + Shape::FirstNIndexSize(runInfo) * constInfo.subBlockIdx;
-    runInfo.softmaxInputOffset =
-        runInfo.t1Index * constInfo.gSizeQuery + AlignTo(constInfo.gSizeQuery, ALIGN_NUM_2) * constInfo.subBlockIdx / 2;
+        runInfo.t1Index * static_cast<int64_t>(Shape::GSize(constInfo)) +
+        static_cast<int64_t>(Shape::FirstNIndexSize(runInfo)) * static_cast<int64_t>(constInfo.subBlockIdx);
+    runInfo.softmaxInputOffset = runInfo.t1Index * static_cast<int64_t>(constInfo.gSizeQuery) +
+                                 static_cast<int64_t>(AlignTo(constInfo.gSizeQuery, ALIGN_NUM_2)) *
+                                     static_cast<int64_t>(constInfo.subBlockIdx) / 2;
 }
 
 template <typename CubeBlockType, typename VecBlockType>
@@ -852,7 +870,7 @@ __aicore__ inline void SparseLightningIndexerKLLossGradKernelBase<CubeBlockType,
     if constexpr (Layout_Q == SLILayout::TND) {
         constInfo.totalCost = ((__gm__ int32_t*)actualSeqKvlenAddr)[constInfo.bSize];
     } else if constexpr (Layout_Q == SLILayout::BSND) {
-        constInfo.totalCost = constInfo.bSize * constInfo.s2Size;
+        constInfo.totalCost = static_cast<int64_t>(constInfo.bSize) * static_cast<int64_t>(constInfo.s2Size);
     }
     int64_t scatterAddResOffset = constInfo.totalCost * constInfo.dSizeQueryIndex * sizeof(float);
 
@@ -876,13 +894,16 @@ __aicore__ inline void SparseLightningIndexerKLLossGradKernelBase<CubeBlockType,
         int64_t coreNum_ = GetBlockNum();
         int64_t taskRation = GetTaskRation();
         int64_t avgCost = CeilDiv(totalCost, totalCoreNum);
-        int32_t t2Start = Min(constInfo.aivIdx * avgCost, totalCost);
-        int32_t t2End = Min(t2Start + avgCost, totalCost);
-        GlobalTensor<T> sccatterAddTensor = scatterAddResGm[t2Start * constInfo.dSizeQueryIndex];
-        AscendC::Fill(sccatterAddTensor, constInfo.dSizeQueryIndex * (t2End - t2Start), static_cast<T>(0));
+        int64_t t2Start = Min(static_cast<int64_t>(constInfo.aivIdx) * avgCost, totalCost);
+        int64_t t2End = Min(t2Start + avgCost, totalCost);
+        GlobalTensor<T> sccatterAddTensor = scatterAddResGm[t2Start * static_cast<int64_t>(constInfo.dSizeQueryIndex)];
+        AscendC::Fill(sccatterAddTensor, static_cast<int64_t>(constInfo.dSizeQueryIndex) * (t2End - t2Start),
+                      static_cast<T>(0));
         if constexpr (Deterministic) {
-            GlobalTensor<T> sccatterAddTensorPong = scatterAddResPong[t2Start * constInfo.dSizeQueryIndex];
-            AscendC::Fill(sccatterAddTensorPong, constInfo.dSizeQueryIndex * (t2End - t2Start), static_cast<T>(0));
+            GlobalTensor<T> sccatterAddTensorPong =
+                scatterAddResPong[t2Start * static_cast<int64_t>(constInfo.dSizeQueryIndex)];
+            AscendC::Fill(sccatterAddTensorPong, static_cast<int64_t>(constInfo.dSizeQueryIndex) * (t2End - t2Start),
+                          static_cast<T>(0));
         }
 
         qPreBlockFactor = tilingData->multiCoreParams.qPreBlockFactor;
@@ -896,19 +917,19 @@ __aicore__ inline void SparseLightningIndexerKLLossGradKernelBase<CubeBlockType,
         softmaxOutPreBlockTail = tilingData->multiCoreParams.softmaxOutPreBlockTail;
 
         initdqSize = vBlockIdx == qPreBlockTotal - 1 ? qPreBlockTail : qPreBlockFactor;
-        dqOffset = (uint64_t)vBlockIdx * qPreBlockFactor;
+        dqOffset = static_cast<uint64_t>(vBlockIdx) * qPreBlockFactor;
         initdweightSize = vBlockIdx == weightPreBlockTotal - 1 ? weightPreBlockTail : weightPreBlockFactor;
-        dweightOffset = (uint64_t)vBlockIdx * weightPreBlockFactor;
+        dweightOffset = static_cast<uint64_t>(vBlockIdx) * weightPreBlockFactor;
         initsoftMaxSize = vBlockIdx == softmaxOutPreBlockTotal - 1 ? softmaxOutPreBlockTail : softmaxOutPreBlockFactor;
-        softMaxOffset = (uint64_t)vBlockIdx * softmaxOutPreBlockFactor;
+        softMaxOffset = static_cast<uint64_t>(vBlockIdx) * softmaxOutPreBlockFactor;
         if (vBlockIdx < softmaxOutPreBlockTotal) {
-            InitOutput<float>(softmaxOutGm[softMaxOffset], initsoftMaxSize, 0);
+            InitOutput64<float>(softmaxOutGm, softMaxOffset, initsoftMaxSize);
         }
         if (vBlockIdx < weightPreBlockTotal) {
-            InitOutput<float>(dWeightGm[dweightOffset], initdweightSize, 0);
+            InitOutput64<float>(dWeightGm, dweightOffset, initdweightSize);
         }
         if (vBlockIdx < qPreBlockTotal) {
-            InitOutput<OUT_T>(dqGm[dqOffset], initdqSize, 0);
+            InitOutput64<OUT_T>(dqGm, dqOffset, initdqSize);
         }
     }
     SyncAll<false>();

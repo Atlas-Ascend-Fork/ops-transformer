@@ -81,7 +81,8 @@ static ge::graphStatus CheckSeqUsedShapes(gert::TilingContext* context)
     }
 
     const auto* queryShape = context->GetInputShape(QUERY_INPUT_INDEX);
-    OP_CHECK_NULL_WITH_CONTEXT(context, queryShape);
+    OP_CHECK_IF(queryShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "q"),
+                return ge::GRAPH_FAILED);
     const auto& qShape = queryShape->GetStorageShape();
     const auto queryRank = qShape.GetDimNum();
     OP_CHECK_IF(queryRank != DIM_NUM_THREE && queryRank != DIM_NUM_FOUR,
@@ -92,7 +93,8 @@ static ge::graphStatus CheckSeqUsedShapes(gert::TilingContext* context)
     int64_t batchSize = qShape.GetDim(0);
     if (queryRank == DIM_NUM_THREE) {
         const auto* cuSeqShape = context->GetOptionalInputShape(CU_SEQLENS_QUERY_INPUT_INDEX);
-        OP_CHECK_NULL_WITH_CONTEXT(context, cuSeqShape);
+        OP_CHECK_IF(cuSeqShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "cu_seqlens_q"),
+                    return ge::GRAPH_FAILED);
         const auto& cuShape = cuSeqShape->GetStorageShape();
         OP_CHECK_IF(cuShape.GetDimNum() != 1 || cuShape.GetDim(0) <= 1,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(

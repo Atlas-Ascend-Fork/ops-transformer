@@ -91,7 +91,7 @@ struct DLIKGradConstInfo {
 
     /* * \brief TilingData中的信息 */
     uint32_t bSize;
-    uint32_t totalSize;
+    int64_t totalSize;
     uint32_t n2Size;              // 现阶段n2Size默认等于1
     uint32_t gSizeQuery;          // 128或者64
     uint32_t gSizeQueryIndex;     // 64或者32
@@ -133,8 +133,8 @@ struct DLIKGradRunInfo {
     uint32_t deterTaskIdMod3;
     uint32_t bIdx;
     uint32_t s1Idx;
-    uint32_t t1Index;
-    uint32_t t2Index;
+    int64_t t1Index;
+    int64_t t2Index;
     uint32_t kIdx;
     int64_t accumS1Idx;    // 当前循环累加的T1
     int64_t accumS2Idx;    // 当前循环累加的T2
@@ -167,7 +167,7 @@ struct DLIKGradRunInfo {
     int32_t s2CurSize;
     int32_t nIndexSize;
     int32_t firstNIndexSize;
-    int32_t weightOffset;
+    int64_t weightOffset;
     int32_t reduceSumOffset;
 
     // 根据bIdx、s1Idx算出的偏移

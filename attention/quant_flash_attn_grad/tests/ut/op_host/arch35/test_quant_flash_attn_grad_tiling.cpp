@@ -11,9 +11,11 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 #include <gtest/gtest.h>
+#include "experiment/metadef/common/util/error_manager/error_manager.h"
 #include "op_host/util/op_const_def.h"
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
@@ -136,10 +138,28 @@ void SetMaskMode(gert::TilingContextPara& context, int64_t mode)
     }
 }
 
+void ExpectInputError(const gert::TilingContextPara& context, const std::string& code = "",
+                      const std::string& field = "")
+{
+    (void)ErrorManager::GetInstance().GetRawErrorMessages();
+    ExecuteTestCase(context, ge::GRAPH_FAILED);
+    const auto errors = ErrorManager::GetInstance().GetRawErrorMessages();
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_NE(errors.front().error_id.substr(errors.front().error_id.size() - 4), "9999");
+    if (!code.empty()) {
+        EXPECT_EQ(errors.front().error_id, code);
+    }
+    if (!field.empty()) {
+        EXPECT_NE(errors.front().error_message.find(field), std::string::npos) << errors.front().error_message;
+    }
+}
+
 void CheckTiling(const gert::TilingContextPara& context, const TilingExpect& expect = {})
 {
+    (void)ErrorManager::GetInstance().GetRawErrorMessages();
     TilingInfo tilingInfo;
     ASSERT_TRUE(ExecuteTiling(context, tilingInfo));
+    EXPECT_TRUE(ErrorManager::GetInstance().GetRawErrorMessages().empty());
     EXPECT_EQ(tilingInfo.blockNum, 32U);
     // Fixed template sizes and independently specified dispatch choices.
     const uint64_t expectTilingKey = GET_TPL_TILING_KEY(
@@ -320,7 +340,7 @@ TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_invalid_quant_
         SCOPED_TRACE(mode);
         auto context = MakeTilingContext();
         context.attrs_[0].attr_ = Ops::Transformer::AnyValue::CreateFrom<int64_t>(mode);
-        ExecuteTestCase(context, ge::GRAPH_FAILED);
+        ExpectInputError(context);
     }
 }
 
@@ -330,7 +350,7 @@ TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_invalid_mask_m
         SCOPED_TRACE(mode);
         auto context = MakeTilingContext();
         context.attrs_[2].attr_ = Ops::Transformer::AnyValue::CreateFrom<int64_t>(mode);
-        ExecuteTestCase(context, ge::GRAPH_FAILED);
+        ExpectInputError(context);
     }
 }
 
@@ -340,11 +360,11 @@ TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_invalid_window
         SCOPED_TRACE(index);
         auto denseContext = MakeTilingContext();
         denseContext.attrs_[index].attr_ = Ops::Transformer::AnyValue::CreateFrom<int64_t>(0);
-        ExecuteTestCase(denseContext, ge::GRAPH_FAILED);
+        ExpectInputError(denseContext);
         auto bandContext = MakeTilingContext();
         SetMaskMode(bandContext, 4);
         bandContext.attrs_[index].attr_ = Ops::Transformer::AnyValue::CreateFrom<int64_t>(-2);
-        ExecuteTestCase(bandContext, ge::GRAPH_FAILED);
+        ExpectInputError(bandContext);
     }
 }
 
@@ -354,12 +374,12 @@ TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_invalid_max_se
         SCOPED_TRACE(index);
         auto context = MakeTilingContext();
         context.attrs_[index].attr_ = Ops::Transformer::AnyValue::CreateFrom<int64_t>(512);
-        ExecuteTestCase(context, ge::GRAPH_FAILED);
+        ExpectInputError(context);
         for (int64_t length : {0, -2}) {
             SCOPED_TRACE(length);
             auto tndContext = MakeTilingContext("TND");
             tndContext.attrs_[index].attr_ = Ops::Transformer::AnyValue::CreateFrom<int64_t>(length);
-            ExecuteTestCase(tndContext, ge::GRAPH_FAILED);
+            ExpectInputError(tndContext);
         }
     }
 }
@@ -371,7 +391,7 @@ TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_invalid_layout
             SCOPED_TRACE(testing::Message() << "attr=" << index << ", layout=" << layout);
             auto context = MakeTilingContext();
             context.attrs_[index].attr_ = Ops::Transformer::AnyValue::CreateFrom<std::string>(layout);
-            ExecuteTestCase(context, ge::GRAPH_FAILED);
+            ExpectInputError(context);
         }
     }
 }
@@ -382,7 +402,7 @@ TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_invalid_input_
         SCOPED_TRACE(index);
         auto context = MakeTilingContext();
         context.inputTensorDesc_[index].dtype_ = ge::DT_FLOAT16;
-        ExecuteTestCase(context, ge::GRAPH_FAILED);
+        ExpectInputError(context);
     }
 }
 
@@ -392,7 +412,7 @@ TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_invalid_output
         SCOPED_TRACE(index);
         auto context = MakeTilingContext();
         context.outputTensorDesc_[index].dtype_ = ge::DT_FLOAT;
-        ExecuteTestCase(context, ge::GRAPH_FAILED);
+        ExpectInputError(context);
     }
 }
 
@@ -403,7 +423,7 @@ TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_invalid_scale_
         for (const gert::StorageShape& shape : {gert::StorageShape({{2}, {2}}), gert::StorageShape({{1, 1}, {1, 1}})}) {
             auto context = MakeTilingContext();
             context.inputTensorDesc_[index].shape_ = shape;
-            ExecuteTestCase(context, ge::GRAPH_FAILED);
+            ExpectInputError(context);
         }
     }
 }
@@ -412,14 +432,14 @@ TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_invalid_head_d
 {
     auto context = MakeTilingContext();
     context.inputTensorDesc_[0].shape_ = {{2, 512, 4, 64}, {2, 512, 4, 64}};
-    ExecuteTestCase(context, ge::GRAPH_FAILED);
+    ExpectInputError(context);
 }
 
 TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_head_count_mismatch)
 {
     auto context = MakeTilingContext();
     context.inputTensorDesc_[1].shape_ = {{2, 1024, 2, 128}, {2, 1024, 2, 128}};
-    ExecuteTestCase(context, ge::GRAPH_FAILED);
+    ExpectInputError(context);
 }
 
 TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_empty_main_input)
@@ -430,7 +450,7 @@ TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_empty_main_inp
         auto& shape = context.inputTensorDesc_[index].shape_;
         shape.MutableOriginShape().SetDim(1, 0);
         shape.MutableStorageShape().SetDim(1, 0);
-        ExecuteTestCase(context, ge::GRAPH_FAILED);
+        ExpectInputError(context);
     }
 }
 
@@ -438,36 +458,36 @@ TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_dout_sequence_
 {
     auto context = MakeTilingContext();
     context.inputTensorDesc_[3].shape_ = {{2, 511, 4, 128}, {2, 511, 4, 128}};
-    ExecuteTestCase(context, ge::GRAPH_FAILED);
+    ExpectInputError(context);
 }
 
 TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_lse_shape_mismatch)
 {
     auto context = MakeTilingContext();
     context.inputTensorDesc_[11].shape_ = {{2, 4, 511}, {2, 4, 511}};
-    ExecuteTestCase(context, ge::GRAPH_FAILED);
+    ExpectInputError(context);
     auto tndContext = MakeTilingContext("TND");
     tndContext.inputTensorDesc_[11].shape_ = {{1024, 4}, {1024, 4}};
-    ExecuteTestCase(tndContext, ge::GRAPH_FAILED);
+    ExpectInputError(tndContext);
 }
 
 TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_missing_metadata)
 {
     auto context = MakeTilingContext();
     context.inputTensorDesc_[18].shape_ = {{}, {}};
-    ExecuteTestCase(context, ge::GRAPH_FAILED);
+    ExpectInputError(context);
 }
 
 TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_invalid_metadata)
 {
     auto context = MakeTilingContext();
     context.inputTensorDesc_[18].dtype_ = ge::DT_INT64;
-    ExecuteTestCase(context, ge::GRAPH_FAILED);
+    ExpectInputError(context);
     for (const gert::StorageShape& shape : {gert::StorageShape({{32}, {32}}), gert::StorageShape({{1, 16}, {1, 16}}),
                                             gert::StorageShape({{2, 15}, {2, 15}})}) {
         auto invalidContext = MakeTilingContext();
         invalidContext.inputTensorDesc_[18].shape_ = shape;
-        ExecuteTestCase(invalidContext, ge::GRAPH_FAILED);
+        ExpectInputError(invalidContext);
     }
 }
 
@@ -475,16 +495,16 @@ TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_short_varlen_m
 {
     auto tndContext = MakeTilingContext("TND");
     tndContext.inputTensorDesc_[18].shape_ = {{2, 36}, {2, 36}};
-    ExecuteTestCase(tndContext, ge::GRAPH_FAILED);
+    ExpectInputError(tndContext);
     auto denseContext = MakeTilingContext();
     denseContext.inputTensorDesc_[14].shape_ = {{2}, {2}};
     denseContext.inputTensorDesc_[18].shape_ = {{2, 22}, {2, 22}};
-    ExecuteTestCase(denseContext, ge::GRAPH_FAILED);
+    ExpectInputError(denseContext);
     auto causalContext = MakeTilingContext();
     SetMaskMode(causalContext, 3);
     causalContext.inputTensorDesc_[15].shape_ = {{2}, {2}};
     causalContext.inputTensorDesc_[18].shape_ = {{2, 36}, {2, 36}};
-    ExecuteTestCase(causalContext, ge::GRAPH_FAILED);
+    ExpectInputError(causalContext);
 }
 
 TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_invalid_cu_seqlens)
@@ -493,16 +513,16 @@ TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_invalid_cu_seq
         SCOPED_TRACE(index);
         auto missingContext = MakeTilingContext("TND");
         missingContext.inputTensorDesc_[index].shape_ = {{}, {}};
-        ExecuteTestCase(missingContext, ge::GRAPH_FAILED);
+        ExpectInputError(missingContext);
         auto dtypeContext = MakeTilingContext("TND");
         dtypeContext.inputTensorDesc_[index].dtype_ = ge::DT_INT64;
-        ExecuteTestCase(dtypeContext, ge::GRAPH_FAILED);
+        ExpectInputError(dtypeContext);
         auto lengthContext = MakeTilingContext("TND");
         lengthContext.inputTensorDesc_[index].shape_ = {{4}, {4}};
-        ExecuteTestCase(lengthContext, ge::GRAPH_FAILED);
+        ExpectInputError(lengthContext);
         auto paddedContext = MakeTilingContext();
         paddedContext.inputTensorDesc_[index].shape_ = {{3}, {3}};
-        ExecuteTestCase(paddedContext, ge::GRAPH_FAILED);
+        ExpectInputError(paddedContext);
     }
 }
 
@@ -514,11 +534,11 @@ TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_invalid_sequse
         dtypeContext.inputTensorDesc_[index].shape_ = {{2}, {2}};
         dtypeContext.inputTensorDesc_[index].dtype_ = ge::DT_INT64;
         dtypeContext.inputTensorDesc_[18].shape_ = {{2, 23}, {2, 23}};
-        ExecuteTestCase(dtypeContext, ge::GRAPH_FAILED);
+        ExpectInputError(dtypeContext);
         for (const gert::StorageShape& shape : {gert::StorageShape({{3}, {3}}), gert::StorageShape({{1, 2}, {1, 2}})}) {
             auto context = MakeTilingContext("TND");
             context.inputTensorDesc_[index].shape_ = shape;
-            ExecuteTestCase(context, ge::GRAPH_FAILED);
+            ExpectInputError(context);
         }
     }
 }
@@ -527,19 +547,19 @@ TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_unsupported_si
 {
     auto context = MakeTilingContext();
     context.inputTensorDesc_[16].shape_ = {{4}, {4}};
-    ExecuteTestCase(context, ge::GRAPH_FAILED);
+    ExpectInputError(context);
 }
 
 TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_mask_presence)
 {
     auto denseContext = MakeTilingContext();
     denseContext.inputTensorDesc_[17].shape_ = {{2048, 2048}, {2048, 2048}};
-    ExecuteTestCase(denseContext, ge::GRAPH_FAILED);
+    ExpectInputError(denseContext);
     for (int64_t mode : {3, 4}) {
         SCOPED_TRACE(mode);
         auto context = MakeTilingContext();
         context.attrs_[2].attr_ = Ops::Transformer::AnyValue::CreateFrom<int64_t>(mode);
-        ExecuteTestCase(context, ge::GRAPH_FAILED);
+        ExpectInputError(context);
     }
 }
 
@@ -548,7 +568,7 @@ TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_invalid_mask_d
     auto context = MakeTilingContext();
     SetMaskMode(context, 3);
     context.inputTensorDesc_[17].dtype_ = ge::DT_BOOL;
-    ExecuteTestCase(context, ge::GRAPH_FAILED);
+    ExpectInputError(context);
 }
 
 TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_invalid_mask_shape)
@@ -556,5 +576,97 @@ TEST_F(QuantFlashAttnGradTilingTest, quant_flash_attn_grad_tiling_invalid_mask_s
     auto context = MakeTilingContext();
     SetMaskMode(context, 3);
     context.inputTensorDesc_[17].shape_ = {{1024, 2048}, {1024, 2048}};
-    ExecuteTestCase(context, ge::GRAPH_FAILED);
+    ExpectInputError(context);
+}
+
+TEST_F(QuantFlashAttnGradTilingTest, invalid_input_error_codes_and_diagnostics)
+{
+    auto shape = MakeTilingContext();
+    shape.inputTensorDesc_[0].shape_ = {{2, 512, 4, 64}, {2, 512, 4, 64}};
+    ExpectInputError(shape, "EZ0009", "D=128");
+
+    auto rank = MakeTilingContext();
+    rank.inputTensorDesc_[0].shape_ = {{2, 512, 512}, {2, 512, 512}};
+    ExpectInputError(rank, "EZ0011", "q");
+
+    auto dtype = MakeTilingContext();
+    dtype.inputTensorDesc_[0].dtype_ = ge::DT_FLOAT16;
+    ExpectInputError(dtype, "EZ0020", "HIFLOAT8");
+
+    auto value = MakeTilingContext();
+    value.attrs_[0].attr_ = Ops::Transformer::AnyValue::CreateFrom<int64_t>(1);
+    ExpectInputError(value, "EZ0024", "quant_mode");
+
+    auto missing = MakeTilingContext();
+    missing.inputTensorDesc_[18].shape_ = {{}, {}};
+    ExpectInputError(missing, "EZ0004", "metadata");
+
+    auto crossShape = MakeTilingContext();
+    crossShape.inputTensorDesc_[3].shape_ = {{2, 511, 4, 128}, {2, 511, 4, 128}};
+    ExpectInputError(crossShape, "EZ0010", "dout");
+
+    auto scale = MakeTilingContext();
+    scale.inputTensorDesc_[5].shape_ = {{2}, {2}};
+    ExpectInputError(scale, "EZ0008", "q_descale");
+
+    auto tndLengths = MakeTilingContext("TND");
+    tndLengths.inputTensorDesc_[12].dtype_ = ge::DT_INT64;
+    ExpectInputError(tndLengths, "EZ0019", "cu_seqlens_q");
+}
+
+TEST_F(QuantFlashAttnGradTilingTest, tensor_element_count_overflow_has_shape_error)
+{
+    for (const auto& layout : {"BSND", "BNSD", "TND"}) {
+        SCOPED_TRACE(layout);
+        auto context = MakeTilingContext(layout);
+        // Every axis is positive and representable; only the product exceeds INT64.
+        constexpr int64_t extent = std::numeric_limits<int64_t>::max() / 128 + 1;
+        const size_t axis = std::string(layout) == "BSND" ? 1 : (std::string(layout) == "BNSD" ? 2 : 0);
+        context.inputTensorDesc_[0].shape_.MutableOriginShape().SetDim(axis, extent);
+        context.inputTensorDesc_[0].shape_.MutableStorageShape().SetDim(axis, extent);
+        ExpectInputError(context, "EZ0009", "INT64");
+    }
+}
+
+TEST_F(QuantFlashAttnGradTilingTest, attention_element_count_overflow_has_shape_error)
+{
+    auto context = MakeTilingContext();
+    constexpr int64_t sequence = 1LL << 32;
+    for (size_t index = 0; index < 5; ++index) {
+        context.inputTensorDesc_[index].shape_ = {{2, sequence, 4, 128}, {2, sequence, 4, 128}};
+    }
+    for (size_t index = 0; index < 3; ++index) {
+        context.outputTensorDesc_[index].shape_ = context.inputTensorDesc_[index].shape_;
+    }
+    context.inputTensorDesc_[11].shape_ = {{2, 4, sequence}, {2, 4, sequence}};
+    // Each input tensor fits INT64; the cross-input attention count does not fit UINT64.
+    ExpectInputError(context, "EZ0010", "attention element count");
+}
+
+TEST_F(QuantFlashAttnGradTilingTest, varlen_round_count_overflow_has_shape_error)
+{
+    auto context = MakeTilingContext("TND");
+    constexpr int64_t queryTokens = 1LL << 44;
+    for (const auto index : {0U, 3U, 4U}) {
+        context.inputTensorDesc_[index].shape_ = {{queryTokens, 4, 128}, {queryTokens, 4, 128}};
+    }
+    context.outputTensorDesc_[0].shape_ = context.inputTensorDesc_[0].shape_;
+    context.inputTensorDesc_[11].shape_ = {{4, queryTokens}, {4, queryTokens}};
+    // The attention count still fits UINT64, but the conservative scheduling bound exceeds INT64.
+    ExpectInputError(context, "EZ0010", "scheduling round count");
+}
+
+TEST_F(QuantFlashAttnGradTilingTest, padded_workspace_byte_count_overflow_has_shape_error)
+{
+    auto context = MakeTilingContext();
+    constexpr int64_t batch = 1LL << 53;
+    for (size_t index = 0; index < 5; ++index) {
+        context.inputTensorDesc_[index].shape_ = {{batch, 1, 4, 128}, {batch, 1, 4, 128}};
+    }
+    for (size_t index = 0; index < 3; ++index) {
+        context.outputTensorDesc_[index].shape_ = context.inputTensorDesc_[index].shape_;
+    }
+    context.inputTensorDesc_[11].shape_ = {{batch, 4, 1}, {batch, 4, 1}};
+    // Shape descriptors only: no huge tensor is allocated by this Host UT.
+    ExpectInputError(context, "EZ0010", "workspace byte size");
 }

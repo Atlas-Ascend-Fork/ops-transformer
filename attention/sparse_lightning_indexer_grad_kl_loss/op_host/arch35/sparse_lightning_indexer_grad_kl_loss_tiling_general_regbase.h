@@ -94,7 +94,7 @@ protected:
     // 6、计算Workspace 大小
     ge::graphStatus GetWorkspaceSize() override;
     // 7、保存Tiling数据
-    void GetActualSeqLenData(int64_t inputIdx, std::vector<int64_t>& res, int64_t& actualLen) const;
+    bool GetActualSeqLenData(int64_t inputIdx, std::vector<int64_t>& res, int64_t& actualLen) const;
     ge::graphStatus CheckOutShape(gert::Shape& inputshape, const char* inputName, gert::Shape& outputshape);
     ge::graphStatus CheckOutPut();
     ge::graphStatus CheckContext();
@@ -114,10 +114,10 @@ protected:
     bool Balance4DLoad(std::vector<int64_t>& tmpSparseValue, const std::vector<int64_t> sparseValidArray,
                        const int64_t balanceNum);
     bool SetSparseStartIdx(const std::vector<int64_t>& sparseValidArray, int64_t maxCoreNum);
-    void SetSparseParamsRegbase(int64_t maxCoreNum);
+    bool SetSparseParamsRegbase(int64_t maxCoreNum);
     int64_t CalcTotalSize();
     void SetMultiCoreParamsRegbase(int64_t totalSize, int64_t coreNum, uint32_t syKTotalSize, uint32_t pkTotalSize);
-    void InitOutputSplit();
+    bool InitOutputSplit();
 
     // 基础输入参数
     int32_t bSize;

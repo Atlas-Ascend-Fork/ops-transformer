@@ -50,7 +50,7 @@ protected:
     uint8_t GetSparseType();
     void CalcleDeterParam();
 
-    void GetWorkspaceSize4Deter(size_t& workspaceSize);
+    bool GetWorkspaceSize4Deter(size_t& workspaceSize);
     void GetIsDeterArr();
     bool IsValid(int64_t blockIdx);
     std::tuple<uint32_t, uint32_t, uint32_t> FuzzyForBestSplit();

@@ -16,6 +16,7 @@
 #include "quant_flash_attention_score_grad_tiling_common_regbase.h"
 #include "log/log.h"
 #include "err/ops_err.h"
+#include <limits>
 
 namespace optiling {
 namespace QuantFag {
@@ -35,7 +36,7 @@ ge::graphStatus CheckSoftmaxLseShape(gert::TilingContext* context, int64_t b, in
 {
     auto softmaxLseShape = context->GetInputShape(static_cast<size_t>(InputIndex::SOFTMAX_LSE));
     if (softmaxLseShape == nullptr) {
-        OP_LOGE(context, "CheckSoftmaxLseShape softmaxLse is nullptr");
+        OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "softmax_lse");
         return ge::GRAPH_FAILED;
     }
     auto layout = context->GetAttrs()->GetAttrPointer<char>(7);
@@ -44,12 +45,15 @@ ge::graphStatus CheckSoftmaxLseShape(gert::TilingContext* context, int64_t b, in
         auto query = context->GetInputShape(static_cast<size_t>(InputIndex::QUERY));
         OP_CHECK_IF(query == nullptr || shape.GetDimNum() != 2 || shape.GetDim(0) != n1 ||
                         shape.GetDim(1) != query->GetStorageShape().GetDim(0),
-                    OP_LOGE(context, "TND softmaxLse must have shape [N,Tq]"), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context->GetNodeName(), "softmax_lse",
+                                                          Ops::Base::ToString(shape).c_str(),
+                                                          "TND requires [N, Tq] matching query heads and tokens"),
+                    return ge::GRAPH_FAILED);
         return ge::GRAPH_SUCCESS;
     }
     auto softmaxLseShapeDim = softmaxLseShape->GetStorageShape().GetDimNum();
     if (softmaxLseShapeDim != 3) {
-        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("QuantFlashAttentionScoreGrad", "softmaxLse",
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("QuantFlashAttnGrad", "softmax_lse",
                                                  std::to_string(softmaxLseShapeDim).c_str(),
                                                  "The shape dim of softmaxLse must be 3");
         return ge::GRAPH_FAILED;
@@ -60,7 +64,7 @@ ge::graphStatus CheckSoftmaxLseShape(gert::TilingContext* context, int64_t b, in
     std::string reasonMsg = "The shape of softmaxLse must be [" + std::to_string(b) + "," + std::to_string(n1) + "," +
                             std::to_string(s1) + "]";
     OP_CHECK_IF((dim0 != b || dim1 != n1 || dim2 != s1),
-                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("QuantFlashAttentionScoreGrad", "softmaxLse",
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("QuantFlashAttnGrad", "softmax_lse",
                                                        Ops::Base::ToString(softmaxLseShape->GetStorageShape()).c_str(),
                                                        reasonMsg.c_str()),
                 return ge::GRAPH_FAILED);
@@ -71,7 +75,7 @@ ge::graphStatus CheckAttentionInShape(gert::TilingContext* context)
 {
     auto attentionInShape = context->GetInputShape(static_cast<size_t>(InputIndex::ATTN_OUT));
     if (attentionInShape == nullptr) {
-        OP_LOGE(context, "CheckAttentionInShape attn_out is nullptr");
+        OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "attn_out");
         return ge::GRAPH_FAILED;
     }
     auto queryShape = context->GetInputShape(static_cast<size_t>(InputIndex::QUERY));
@@ -79,8 +83,7 @@ ge::graphStatus CheckAttentionInShape(gert::TilingContext* context)
     auto queryShapeDim = queryShape->GetStorageShape().GetDimNum();
     if (attentionInShapeDim != queryShapeDim) {
         std::string shapeDimMsg = std::to_string(queryShapeDim) + ", " + std::to_string(attentionInShapeDim);
-        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("QuantFlashAttentionScoreGrad", "query, attentionInOptional",
-                                                 shapeDimMsg.c_str(),
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("QuantFlashAttnGrad", "q, attn_out", shapeDimMsg.c_str(),
                                                  "The shape dims of query and attentionInOptional must be same");
         return ge::GRAPH_FAILED;
     }
@@ -93,7 +96,7 @@ ge::graphStatus CheckShapeValid(gert::TilingContext* context, int64_t b, int64_t
     std::string shapeMsg =
         std::to_string(b) + "," + std::to_string(n1) + "," + std::to_string(s1) + "," + std::to_string(d);
     OP_CHECK_IF(isShapeInValid,
-                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("QuantFlashAttentionScoreGrad", "query", shapeMsg.c_str(),
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("QuantFlashAttnGrad", "q", shapeMsg.c_str(),
                                                       "All axes of query must be postitive numbers"),
                 return ge::GRAPH_FAILED);
 
@@ -101,12 +104,12 @@ ge::graphStatus CheckShapeValid(gert::TilingContext* context, int64_t b, int64_t
     bool isQuant = queryType == ge::DT_HIFLOAT8;
     auto ret = CheckSoftmaxLseShape(context, b, n1, s1, isQuant);
     if (ret != ge::GRAPH_SUCCESS) {
-        OP_LOGE(context, "CheckShapeValid CheckSoftmaxLseShape error");
+        OP_LOGE_WITHOUT_REPORT(context, "CheckShapeValid CheckSoftmaxLseShape error");
         return ret;
     }
     ret = CheckAttentionInShape(context);
     if (ret != ge::GRAPH_SUCCESS) {
-        OP_LOGE(context, "CheckShapeValid CheckAttentionInShape error");
+        OP_LOGE_WITHOUT_REPORT(context, "CheckShapeValid CheckAttentionInShape error");
         return ret;
     }
     return ge::GRAPH_SUCCESS;
@@ -124,7 +127,7 @@ ge::graphStatus CheckAttenMaskShape(FuzzyBaseInfoParamsRegbase& fBaseParams)
             std::string shapeMsg =
                 std::to_string(fBaseParams.attenMaskS1Size) + ", " + std::to_string(fBaseParams.attenMaskS2Size);
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                "QuantFlashAttentionScoreGrad", "attenMaskOptional", shapeMsg.c_str(),
+                "QuantFlashAttnGrad", "attn_mask", shapeMsg.c_str(),
                 "When sparseMode is 6, the shape of attenMaskOptional must be [3072, 2048]");
             return ge::GRAPH_FAILED;
         }
@@ -134,7 +137,7 @@ ge::graphStatus CheckAttenMaskShape(FuzzyBaseInfoParamsRegbase& fBaseParams)
     if (fBaseParams.attenMaskS1Size != fBaseParams.attenMaskS2Size) {
         std::string shapeMsg =
             std::to_string(fBaseParams.attenMaskS1Size) + ", " + std::to_string(fBaseParams.attenMaskS2Size);
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("QuantFlashAttentionScoreGrad", "attenMaskOptional", shapeMsg.c_str(),
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("QuantFlashAttnGrad", "attn_mask", shapeMsg.c_str(),
                                               "Sq of attenMaskOptional must be equal to Skv of attenMaskOptional");
         return ge::GRAPH_FAILED;
     }
@@ -142,7 +145,7 @@ ge::graphStatus CheckAttenMaskShape(FuzzyBaseInfoParamsRegbase& fBaseParams)
     if (fBaseParams.attenMaskS2Size != ATTEN_MASK_COMPRESS_LIMIT) {
         std::string shapeMsg =
             std::to_string(fBaseParams.attenMaskS1Size) + ", " + std::to_string(fBaseParams.attenMaskS2Size);
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("QuantFlashAttentionScoreGrad", "attenMaskOptional", shapeMsg.c_str(),
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("QuantFlashAttnGrad", "attn_mask", shapeMsg.c_str(),
                                               "Skv of attenMaskOptional must be equal to 2048");
         return ge::GRAPH_FAILED;
     }
@@ -154,12 +157,12 @@ ge::graphStatus QuantScaleShapeValidCheck(gert::TilingContext* context_)
 {
     for (const auto& scale : QUANT_SCALE_INPUTS) {
         const auto* inputShape = context_->GetInputShape(static_cast<size_t>(scale.index));
-        OP_CHECK_IF(inputShape == nullptr, OP_LOGE(context_, "%s requires a shape.", scale.name),
+        OP_CHECK_IF(inputShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), scale.name),
                     return ge::GRAPH_FAILED);
         const auto& shape = inputShape->GetStorageShape();
         OP_CHECK_IF(
             shape.GetDimNum() != 1 || shape.GetDim(0) != 1,
-            OP_LOGE(context_, "%s must have shape [1], got %s.", scale.name, Ops::Base::ToString(shape).c_str()),
+            OP_LOGE_FOR_INVALID_SHAPE(context_->GetNodeName(), scale.name, Ops::Base::ToString(shape).c_str(), "[1]"),
             return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
@@ -286,7 +289,7 @@ void PrintShapeInfo(gert::TilingContext* context_, FuzzyBaseInfoParamsRegbase& f
 bool CheckSparseModeValue(FuzzyBaseInfoParamsRegbase& fBaseParams)
 {
     if (fBaseParams.sparseMode > static_cast<uint32_t>(SparseMode::PREFIX_COMPRESS)) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("QuantFlashAttentionScoreGrad", "sparseMode",
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("QuantFlashAttnGrad", "mask_mode",
                                               std::to_string(fBaseParams.sparseMode).c_str(),
                                               "the value of sparseMode cannot be greater than 6");
         return false;
@@ -564,8 +567,18 @@ ge::graphStatus ProcessOptionalInput(gert::TilingContext* context_, FuzzyBaseInf
         fBaseParams.kSize = fBaseParams.t2 * fBaseParams.n2 * fBaseParams.d;
         fBaseParams.vSize = fBaseParams.t2 * fBaseParams.n2 * fBaseParams.d1;
     }
-    fBaseParams.dropMaskSize =
-        static_cast<uint64_t>(fBaseParams.b) * fBaseParams.n2 * fBaseParams.g * fBaseParams.s2 * fBaseParams.s1;
+    fBaseParams.dropMaskSize = 1;
+    for (const auto dim : {fBaseParams.b, fBaseParams.n2, fBaseParams.g, fBaseParams.s2, fBaseParams.s1}) {
+        OP_CHECK_IF(fBaseParams.dropMaskSize > std::numeric_limits<uint64_t>::max() / static_cast<uint64_t>(dim),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        context_->GetNodeName(), "q, k",
+                        (Ops::Base::ToString(context_->GetInputShape(0)->GetStorageShape()) + ", " +
+                         Ops::Base::ToString(context_->GetInputShape(1)->GetStorageShape()))
+                            .c_str(),
+                        "The attention element count B * N * S1 * S2 must fit UINT64"),
+                    return ge::GRAPH_FAILED);
+        fBaseParams.dropMaskSize *= static_cast<uint64_t>(dim);
+    }
 
     // mBaseParams is used for matmal tiling module
     auto queryType = context_->GetInputDesc(0)->GetDataType();
@@ -597,7 +610,7 @@ ge::graphStatus ProcessOptionalInput(gert::TilingContext* context_, FuzzyBaseInf
     PrintShapeInfo(context_, fBaseParams);
     auto ret = ProcessQuantInfo(context_, fBaseParams);
     if (ret != ge::GRAPH_SUCCESS) {
-        OP_LOGE(context_, "ProcessOptionalInput ProcessQuantInfo error");
+        OP_LOGE_WITHOUT_REPORT(context_, "ProcessOptionalInput ProcessQuantInfo error");
         return ret;
     }
 
@@ -607,12 +620,12 @@ ge::graphStatus ProcessOptionalInput(gert::TilingContext* context_, FuzzyBaseInf
 
     ret = ProcessSparseModeInfo(context_, fBaseParams);
     if (ret != ge::GRAPH_SUCCESS) {
-        OP_LOGE(context_, "ProcessOptionalInput ProcessSparseModeInfo error");
+        OP_LOGE_WITHOUT_REPORT(context_, "ProcessOptionalInput ProcessSparseModeInfo error");
         return ret;
     }
     ret = ProcessTokensInfo(fBaseParams);
     if (ret != ge::GRAPH_SUCCESS) {
-        OP_LOGE(context_, "ProcessOptionalInput ProcessTokensInfo error");
+        OP_LOGE_WITHOUT_REPORT(context_, "ProcessOptionalInput ProcessTokensInfo error");
         return ret;
     }
 
@@ -620,7 +633,9 @@ ge::graphStatus ProcessOptionalInput(gert::TilingContext* context_, FuzzyBaseInf
     OP_LOGD("Sparse FLAG", "FAG Us1s2Bbn2gs1s2 sparse mode = %u, sparse %s.", fBaseParams.sparseMode,
             fBaseParams.isSparse ? "enable" : "disable");
     if (fBaseParams.isSparse == false && fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::PREFIX_COMPRESS)) {
-        OP_LOGE(context_, "Sparse capability must be supported under prefix compress mode, pls check input params");
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "mask_mode",
+                                              std::to_string(fBaseParams.sparseMode).c_str(),
+                                              "Prefix compression requires valid sparse attention parameters");
         return ge::GRAPH_FAILED;
     }
     if (fBaseParams.isSparse == false && fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::PREFIX)) {
@@ -630,7 +645,7 @@ ge::graphStatus ProcessOptionalInput(gert::TilingContext* context_, FuzzyBaseInf
     }
 
     if (CheckAttenMaskShape(fBaseParams) != ge::GRAPH_SUCCESS) {
-        OP_LOGE(context_, "ProcessOptionalInput CheckAttenMaskShape error");
+        OP_LOGE_WITHOUT_REPORT(context_, "ProcessOptionalInput CheckAttenMaskShape error");
         return ge::GRAPH_FAILED;
     }
 
@@ -641,9 +656,13 @@ ge::graphStatus QuantScaleDtypeValidCheck(gert::TilingContext* context_)
 {
     for (const auto& scale : QUANT_SCALE_INPUTS) {
         const auto* desc = context_->GetInputDesc(static_cast<size_t>(scale.index));
-        OP_CHECK_IF(desc == nullptr, OP_LOGE(context_, "%s must be provided.", scale.name), return ge::GRAPH_FAILED);
-        OP_CHECK_IF(desc->GetDataType() != ge::DT_FLOAT, OP_LOGE(context_, "%s must have FLOAT32 dtype.", scale.name),
+        OP_CHECK_IF(desc == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), scale.name),
                     return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            desc->GetDataType() != ge::DT_FLOAT,
+            OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), scale.name,
+                                      ge::TypeUtils::DataTypeToSerialString(desc->GetDataType()).c_str(), "FLOAT32"),
+            return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -658,7 +677,7 @@ ge::graphStatus QuantShapeValidCheck(gert::TilingContext* context_, const FuzzyB
         auto attentionInShape = context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::ATTN_OUT));
         if (queryShape == nullptr || keyShape == nullptr || valueShape == nullptr || dyShape == nullptr ||
             attentionInShape == nullptr) {
-            OP_LOGE_WITH_INVALID_INPUT("QuantFlashAttentionScoreGrad", "query, keyIn, value, dy, attentionIn");
+            OP_LOGE_WITH_INVALID_INPUT("QuantFlashAttnGrad", "q, k, v, dout, attn_out");
             return ge::GRAPH_FAILED;
         }
         // Packed TND inputs have rank 3; padded layouts have rank 4.
@@ -674,8 +693,7 @@ ge::graphStatus QuantShapeValidCheck(gert::TilingContext* context_, const FuzzyB
             std::string dimMsg = "{" + std::to_string(attentionInShapeDim) + ", " + std::to_string(queryShapeDim) +
                                  ", " + std::to_string(dyShapeDim) + ", " + std::to_string(keyShapeDim) + ", " +
                                  std::to_string(valueShapeDim) + "}";
-            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("QuantFlashAttentionScoreGrad",
-                                                     "query, keyIn, value, dy, attentionIn", dimMsg.c_str(),
+            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("QuantFlashAttnGrad", "q, k, v, dout, attn_out", dimMsg.c_str(),
                                                      "The shape dim of query, keyIn, value, dy, attentionIn "
                                                      "must match the layout rank (TND: 3, padded: 4)");
             return ge::GRAPH_FAILED;
@@ -686,8 +704,7 @@ ge::graphStatus QuantShapeValidCheck(gert::TilingContext* context_, const FuzzyB
                 std::string shapesMsg = "{" + Ops::Base::ToString(queryShape->GetStorageShape()) + ", " +
                                         Ops::Base::ToString(dyShape->GetStorageShape()) + ", " +
                                         Ops::Base::ToString(attentionInShape->GetStorageShape()) + "}";
-                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("QuantFlashAttentionScoreGrad", "query, dy, attentionIn",
-                                                       shapesMsg.c_str(),
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("QuantFlashAttnGrad", "q, dout, attn_out", shapesMsg.c_str(),
                                                        "When the dtype of query is HIFLOAT8, "
                                                        "all axes of query, dy, attentionIn must be same");
                 return ge::GRAPH_FAILED;
@@ -696,7 +713,7 @@ ge::graphStatus QuantShapeValidCheck(gert::TilingContext* context_, const FuzzyB
                 std::string shapesMsg = "{" + Ops::Base::ToString(keyShape->GetStorageShape()) + ", " +
                                         Ops::Base::ToString(valueShape->GetStorageShape()) + "}";
                 OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                    "QuantFlashAttentionScoreGrad", "keyIn, value", shapesMsg.c_str(),
+                    "QuantFlashAttnGrad", "k, v", shapesMsg.c_str(),
                     "When the dtype of query is HIFLOAT8, all axes of keyIn and value must be same");
                 return ge::GRAPH_FAILED;
             }
@@ -708,7 +725,7 @@ ge::graphStatus QuantShapeValidCheck(gert::TilingContext* context_, const FuzzyB
             std::string shapesMsg = "{" + Ops::Base::ToString(keyShape->GetStorageShape()) + ", " +
                                     Ops::Base::ToString(queryShape->GetStorageShape()) + "}";
             OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                "QuantFlashAttentionScoreGrad", "keyIn, query", shapesMsg.c_str(),
+                "QuantFlashAttnGrad", "k, q", shapesMsg.c_str(),
                 "HIFLOAT8 query/key must share head dimension and batch (padded) or heads (TND)");
             return ge::GRAPH_FAILED;
         }
@@ -723,7 +740,7 @@ ge::graphStatus ProcessQuantInfo(gert::TilingContext* context_, FuzzyBaseInfoPar
         fBaseParams.queryType == ge::DT_UINT8 || fBaseParams.queryType == ge::DT_INT8 ||
         fBaseParams.queryType == ge::DT_QINT8) {
         auto queryDType = context_->GetInputDesc(0)->GetDataType();
-        OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON("QuantFlashAttentionScoreGrad", "query",
+        OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON("QuantFlashAttnGrad", "q",
                                                ge::TypeUtils::DataTypeToSerialString(queryDType).c_str(),
                                                "The dtype of query must be HIFLOAT8");
         return ge::GRAPH_FAILED;
@@ -755,15 +772,18 @@ ge::graphStatus ProcessSparseModeInfo(const gert::TilingContext* context_, Fuzzy
     auto attnMaskShape = context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::ATTN_MASK));
     if (attnMaskShape != nullptr) {
         const auto* attnMaskDesc = context_->GetOptionalInputDesc(static_cast<size_t>(InputIndex::ATTN_MASK));
-        OP_CHECK_IF(attnMaskDesc == nullptr, OP_LOGE(context_, "attn_mask requires a descriptor."),
+        OP_CHECK_IF(attnMaskDesc == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "attn_mask"),
                     return ge::GRAPH_FAILED);
-        OP_CHECK_IF(attnMaskDesc->GetDataType() != ge::DT_INT8, OP_LOGE(context_, "attn_mask must have INT8 dtype."),
+        OP_CHECK_IF(attnMaskDesc->GetDataType() != ge::DT_INT8,
+                    OP_LOGE_FOR_INVALID_DTYPE(
+                        context_->GetNodeName(), "attn_mask",
+                        ge::TypeUtils::DataTypeToSerialString(attnMaskDesc->GetDataType()).c_str(), "INT8"),
                     return ge::GRAPH_FAILED);
         fBaseParams.hasAttnMask = true;
         // 校验attnMask的shape必须为[2048, 2048]
         auto attnMaskShapeDim = attnMaskShape->GetStorageShape().GetDimNum();
         if (attnMaskShapeDim != ATTEN_MASK_DIM_LENGTH_2) {
-            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("QuantFlashAttentionScoreGrad", "attnMask",
+            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("QuantFlashAttnGrad", "attn_mask",
                                                      std::to_string(attnMaskShapeDim).c_str(),
                                                      "The shape dim of attnMask must be 2");
             return ge::GRAPH_FAILED;
@@ -775,14 +795,14 @@ ge::graphStatus ProcessSparseModeInfo(const gert::TilingContext* context_, Fuzzy
                                         ", " + std::to_string(ATTEN_MASK_COMPRESS_LIMIT) + "]";
         OP_CHECK_IF((attnMaskDim0 != static_cast<int64_t>(ATTEN_MASK_COMPRESS_LIMIT) ||
                      attnMaskDim1 != static_cast<int64_t>(ATTEN_MASK_COMPRESS_LIMIT)),
-                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("QuantFlashAttentionScoreGrad", "attnMask",
-                                                           attnMaskShapeMsg.c_str(), attnMaskReasonMsg.c_str()),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("QuantFlashAttnGrad", "attn_mask", attnMaskShapeMsg.c_str(),
+                                                           attnMaskReasonMsg.c_str()),
                     return ge::GRAPH_FAILED);
     }
     // 校验sparseMode与attnMask的匹配关系
     // sparseMode为0(NO_MASK)时，attnMask必须为空
     if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::NO_MASK) && attnMaskShape != nullptr) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("QuantFlashAttentionScoreGrad", "sparseMode",
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("QuantFlashAttnGrad", "mask_mode",
                                               std::to_string(fBaseParams.sparseMode).c_str(),
                                               "when sparseMode is 0(NO_MASK), attnMask must be empty");
         return ge::GRAPH_FAILED;
@@ -791,14 +811,14 @@ ge::graphStatus ProcessSparseModeInfo(const gert::TilingContext* context_, Fuzzy
     if ((fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL) ||
          fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::BAND)) &&
         attnMaskShape == nullptr) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("QuantFlashAttentionScoreGrad", "sparseMode",
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("QuantFlashAttnGrad", "mask_mode",
                                               std::to_string(fBaseParams.sparseMode).c_str(),
                                               "when sparseMode is 3(RIGHT_DOWN_CAUSAL) or 4(BAND), "
                                               "attnMask must not be empty");
         return ge::GRAPH_FAILED;
     }
     if (!CheckSparseModeValue(fBaseParams)) {
-        OP_LOGE(context_, "ProcessSparseModeInfo CheckSparseModeValue error");
+        OP_LOGE_WITHOUT_REPORT(context_, "ProcessSparseModeInfo CheckSparseModeValue error");
         return ge::GRAPH_FAILED;
     }
     fBaseParams.attenMaskCompressMode = 0;
@@ -870,7 +890,7 @@ ge::graphStatus ProcessTokensInfo(FuzzyBaseInfoParamsRegbase& fBaseParams)
                                 "nextTokens + preTokens cannot be less than {" +
                                 std::to_string(int64_t(-fBaseParams.s2)) + ", " +
                                 std::to_string(int64_t(-fBaseParams.s1)) + ", 0}";
-        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON("QuantFlashAttentionScoreGrad", "nextTokens, preTokens, nextToKens",
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON("QuantFlashAttnGrad", "nextTokens, preTokens, nextToKens",
                                                valueMsg.c_str(), reasonMsg.c_str());
         return ge::GRAPH_FAILED;
     }
