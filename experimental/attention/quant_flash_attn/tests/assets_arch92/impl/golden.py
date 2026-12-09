@@ -148,6 +148,38 @@ def _restore_to_bnsd(
         table = _to_torch_int32(block_table)
         if table is None:
             raise ValueError("[GOLDEN-arch92] PA 用例缺少 block_table")
+        pa_layout = geo["kv_cache_layout"]
+        if pa_layout == "PA_BBND":
+            k = k.transpose(1, 2).contiguous()
+            v = v.transpose(1, 2).contiguous()
+            k_descale = k_descale.transpose(1, 2).contiguous()
+            v_descale = v_descale.transpose(1, 2).contiguous()
+        elif pa_layout == "PA_NZ":
+
+            def _nz_data_to_bnbd(x):
+                bn, n, d1, bs, d0 = x.shape
+                return x.permute(0, 1, 3, 2, 4).reshape(bn, n, bs, d1 * d0).contiguous()
+
+            def _nz_kscale_to_bnbd(x):
+                bn, n, bs1, g, bs0, pair = x.shape
+                return (
+                    x.permute(0, 1, 2, 4, 3, 5)
+                    .reshape(bn, n, bs1 * bs0, g, pair)
+                    .contiguous()
+                )
+
+            def _nz_vscale_to_bnbd(x):
+                bn, n, d1, g, d0, pair = x.shape
+                return (
+                    x.permute(0, 1, 3, 2, 4, 5)
+                    .reshape(bn, n, g, d1 * d0, pair)
+                    .contiguous()
+                )
+
+            k = _nz_data_to_bnbd(k)
+            v = _nz_data_to_bnbd(v)
+            k_descale = _nz_kscale_to_bnbd(k_descale)
+            v_descale = _nz_vscale_to_bnbd(v_descale)
         k_b = common.pa_restore(k, block_size, seq_kv, table, seq_out=s2)
         # v_descale 按 seqused 每组 64 行，V 主体只需还原到 max(seqused)
         v_b = common.pa_restore(v, block_size, seq_kv, table, seq_out=max(seq_kv))
@@ -158,6 +190,9 @@ def _restore_to_bnsd(
         if geo["layout"] == "TND":
             q_b = common.tnd_to_bnsd(q, slot_q, seq_out=s1)
             qd_b = common.tnd_to_bnsd(q_descale, slot_q, seq_out=s1)
+        elif geo["layout"] == "BSND":
+            q_b = q.transpose(1, 2).contiguous()
+            qd_b = q_descale.transpose(1, 2).contiguous()
         else:
             q_b, qd_b = q, q_descale
         return q_b, k_b, v_b, qd_b, kd_b, vd_b
@@ -170,6 +205,17 @@ def _restore_to_bnsd(
             common.tnd_to_bnsd(q_descale, slot_q, seq_out=s1),
             common.tnd_to_bnsd(k_descale, slot_kv, seq_out=s2),
             common.tnd_vscale_to_bnsd(v_descale, seq_kv, group=layout.GROUP_SIZE),
+        )
+
+    if geo["layout"] == "BSND":
+        # BSND -> BNSD: 数据 4D 交换 N/S; 三份 descale 5D 交换第 1/2 轴
+        return (
+            q.transpose(1, 2).contiguous(),
+            k.transpose(1, 2).contiguous(),
+            v.transpose(1, 2).contiguous(),
+            q_descale.transpose(1, 2).contiguous(),
+            k_descale.transpose(1, 2).contiguous(),
+            v_descale.transpose(1, 2).contiguous(),
         )
 
     return q, k, v, q_descale, k_descale, v_descale
@@ -314,6 +360,13 @@ def cpu_qfa_arch92(
             lse_tnd, seq_q, cu_q, _lse_pad_fill(sinks_t)
         )
         lse_out = lse_tnd.permute(1, 0).contiguous()  # (N, T)
+    elif geo["layout"] == "BSND":
+        # attn_out 输出 BSND [B,S,N,D]（序列维按 slot S 补齐）; LSE 固定 [B,N,S] 不变
+        s_table = int(q.shape[1])
+        attn_out = _pad_seq_dim_to(
+            out_bnsd.transpose(1, 2).contiguous(), s_table, 1, 0.0
+        )
+        lse_out = _pad_seq_dim_to(lse_bnsd, s_table, 2, _lse_pad_fill(sinks_t))
     else:
         s_table = int(q.shape[2])
         attn_out = _pad_seq_dim_to(out_bnsd, s_table, 2, 0.0)

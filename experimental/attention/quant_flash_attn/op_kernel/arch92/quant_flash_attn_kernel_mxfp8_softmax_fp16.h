@@ -11,7 +11,8 @@
 /*!
  * \file quant_flash_attn_kernel_mxfp8_softmax_fp16.h
  * \brief quant_mode=3 (QFA_MXFP8_SOFTMAX_FP16): MXFP8 量化 + softmax FP16 低精度方案 kernel 编排层
- *        仅支持 prefill / BNSD layout / mask_mode=0 或 3(CAUSAL, maskLine 方式) / LSE, 不支持 FlashDecode
+ *        支持 prefill / BSND(BSH)、BNSD、TND layout / mask_mode=0 或 3(CAUSAL, maskLine 方式) / LSE,
+ *        不支持 FlashDecode
  */
 
 #ifndef QUANT_FLASH_ATTN_KERNEL_MXFP8_SOFTMAX_FP16_H_
@@ -86,6 +87,9 @@ public:
     uint32_t cachedRealN2Idx_ = 0U;
     uint64_t cachedQTBase_ = 0U;
     uint64_t cachedKvTBase_ = 0U;
+    // TND: V scale 的 64-token 组数基址；GetMxVscaleTBase 是 O(bIdx) 的 GM 标量读，必须按 bIdx 缓存
+    uint64_t cachedVScaleTBase_ = 0U;
+    uint32_t vScaleLayoutBIdx_ = 0xFFFFFFFFU;
     uint32_t curS2Start_ = 0;
     uint32_t curS2End_ = 0;
     uint32_t prevBIdx_ = 0;
@@ -337,6 +341,20 @@ public:
         return s2Cur < s2OEnd_;
     }
 
+    // V scale 的 64-token 组数按批长度累计（seqused 存在时以 seqused 为准，与 V-scale 排布一致）。
+    // 内部实现是 O(bIdx) 的 GM 标量读，必须按 bIdx 缓存：否则每次 MM2 的 V-scale 拷贝都会重扫，
+    // TND 大 batch 下退化成 O(B^2) 标量开销（12-04 起 TND 非PA 大 batch 回归的根因）。
+    __aicore__ inline uint64_t GetVScaleLayoutBase(uint32_t bIdx)
+    {
+        if constexpr (CubeBlockType::KV_NEEDS_WZH) {
+            if (bIdx != vScaleLayoutBIdx_) {
+                cachedVScaleTBase_ = kvSeqUsedParser_.GetMxVscaleTBase(bIdx);
+                vScaleLayoutBIdx_ = bIdx;
+            }
+        }
+        return cachedVScaleTBase_;
+    }
+
     // bN2 变化时才解析 bIdx/n2Idx/realN2Idx 与本批基址, 其余任务直接复用
     __aicore__ inline void UpdateBN2Cache(uint32_t bN2Cur)
     {
@@ -354,6 +372,7 @@ public:
         }
         if constexpr (CubeBlockType::KV_NEEDS_WZH) {
             cachedKvTBase_ = kvSeqUsedParser_.GetTBase(cachedBIdx_);
+            cachedVScaleTBase_ = GetVScaleLayoutBase(cachedBIdx_);
         } else {
             cachedKvTBase_ = static_cast<uint64_t>(cachedBIdx_) * constInfo_.s2Size;
         }
@@ -561,6 +580,7 @@ public:
         // 本批 GM 基址已由 UpdateBN2Cache 解析(按 bN2 缓存)
         info.qTBase = cachedQTBase_;
         info.kvTBase = cachedKvTBase_;
+        info.vScaleTBase = cachedVScaleTBase_;
 
         info.actMSize = mBaseSize;
         uint64_t gS1Size = info.actS1Size * constInfo_.realGSize;

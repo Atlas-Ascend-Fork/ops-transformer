@@ -15,16 +15,17 @@
  * 设计要点:
  * 1. 基本块 128*512, m=128 一次处理完整的 128 行 S1, 一行 S1(128 个 FP16=256B)占一个寄存器;
  * 2. 流水为 C1V1C1V1C2V2, 保留 subLoop, 每次 VF 调用处理一个 subloop 的 ubN=256 列;
- * 3. softmax 全程 FP16(T=half): S 输入/行 max/exp 均在 FP16 域计算;
- * 4. 在线累积 row_sum: 全程 FP16 域累加/合并/存储, 跨 subloop/跨 S2 块按 max 差因子(2 的幂)重缩放,
- *    终值按 mloop 对应 slot 存放(softmaxSumBuf_), 供 V2 末块除法与 LSE 使用;
+ * 3. softmax 计算全程 FP16(T=half): S 输入/行 max/exp 均在 FP16 域计算;
+ * 4. 在线累积 row_sum: 循环内四路 FP16 累加(每路 ≤ (ubN/4)*p_scale, 不饱和), 循环外两两合并后在
+ *    寄存器域展宽为 FP32, 与历史累积和按 max 差因子(= 2 的幂)重缩放合并; 终值按 mloop 对应 slot 以
+ *    FP32 存放(softmaxSumBuf_), 供 V2 末块除法与 LSE 使用; 跨 subloop/跨 S2 块不落 FP16;
  * 5. 不乘 softmaxscale(含 Q/K descale): 由 C1 阶段 FIXPIPE 随路完成。
  *
  * 调用侧契约:
  * - m 必须为 128(寄存器一次放下一行 S1), 输入 S 为 FP16, DN 列主序: 第 c 列起始地址为 input + c*m;
  * - softmaxMax/softmaxExp/preLoopMax 状态 tensor 为 FP16, 每个 m=128 个元素;
- * - rowSum 状态 tensor 为 FP16, 每个 m=128 个元素, 与 softmaxMax 同一 slot(mloop%(PRELOAD_N+1));
- *   另需 preLoopSum/firstLoopSum 两个 FP16 临时 slot(m=128), 用于 subloop0→subloop1 重缩放;
+ * - rowSum 状态 tensor 为 FP32, 每个 m=128 个元素, 与 softmaxMax 同一 slot(mloop%(PRELOAD_N+1));
+ *   Update 变体额外读写 preLoopSum/firstLoopSum(FP32), 用于 subloop1 与历史的两级重缩放合并;
  * - P 输出 FP8 按 2-way 打包(2 列 x 128B): 每个 pack 寄存器 = [列A|列B] 各 128B,
  *   由两个 RintZero cast(各列落偶字节)加一条 DeInterleave 拼成, 不使用 Gather 索引表;
  * - P store 的 blockStride/repeatStride 取 (ubN>>2|1, 2), pack 间指针间隔 +32B
@@ -49,6 +50,15 @@ static constexpr Reg::CastTrait castTraitU8Zero = {Reg::RegLayout::ZERO, Reg::Sa
 static constexpr Reg::CastTrait castTraitU8One = {Reg::RegLayout::ONE, Reg::SatMode::SAT, Reg::MaskMergeMode::ZEROING,
                                                   RoundMode::CAST_RINT};
 
+// half -> float(偶/奇): 宽度展宽后由 Interleave 重组为顺序 fp32[128]
+static constexpr Reg::CastTrait castTraitH2FZero = {Reg::RegLayout::ZERO, Reg::SatMode::UNKNOWN,
+                                                    Reg::MaskMergeMode::ZEROING, RoundMode::CAST_ROUND};
+static constexpr Reg::CastTrait castTraitH2FOne = {Reg::RegLayout::ONE, Reg::SatMode::UNKNOWN,
+                                                   Reg::MaskMergeMode::ZEROING, RoundMode::CAST_ROUND};
+
+// 一条 FP32 向量寄存器承载 64 个元素: 128 行按 lo/hi 两半各 64 行, 高半地址 = 低半地址 + kFp32VregLanes
+static constexpr int32_t kFp32VregLanes = 64;
+
 /*
  * NoUpdate: 首个mLoop(isFirstS2Loop), 无历史全局max状态, 仅维护new_global_max。
  * subloop0: 计算本块行max(ln2对齐)后存new_global_max, 以对齐max为基数量化P;
@@ -56,7 +66,7 @@ static constexpr Reg::CastTrait castTraitU8One = {Reg::RegLayout::ONE, Reg::SatM
  */
 template <typename T, typename T2, uint16_t ubN = 256, bool NEED_MASK = false>
 __simd_vf__ inline void ProcessVec1DnNoUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubuf__ T* input_x_local_UB,
-                                                       __ubuf__ T* new_global_max, __ubuf__ T* new_global_sum,
+                                                       __ubuf__ T* new_global_max, __ubuf__ float* sum_acc,
                                                        __ubuf__ uint8_t* indexesUb, __ubuf__ fp8_e8m0_t* pScaleSubLoop0,
                                                        const uint32_t m, const uint32_t originN, const float pScale,
                                                        const T minValue, const uint32_t blockStride,
@@ -86,9 +96,8 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubu
     MaskReg preg_135 = CreateMask<T, MaskPattern::ALL>();
     MaskReg preg_f = CreateMask<float, MaskPattern::ALL>();
 
-    // row_sum: 全部在 fp16 域累加/合并，直接以 fp16 存 buffer
-    RegTensor<T> sum_h;  // fp16 全累加器: 整段 subloop 累加
-    RegTensor<T> sum_h2; // fp16 合并临时: 本 subloop 和 / 之前 mloop 累积和
+    // row_sum: 循环内四路 fp16 累加(每路 ≤ (ubN/4)*p_scale, 不饱和), 循环外两两合并后以 fp16 写出;
+    // 跨 subloop/跨 S2 块的累加由调用侧在 fp32 域完成
     // 四路独立累加器: 打破循环内 4 个 Add 的串行依赖, 循环外再合并
     RegTensor<T> sum_a, sum_b, sum_c, sum_d;
 
@@ -103,7 +112,6 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubu
     Duplicate(local_max, minValue);
     Duplicate(vreg_min, minValue);
     Duplicate(vreg_clamp_floor, static_cast<T>(-46000.0f));
-    Duplicate(sum_h, (T)0);
     Duplicate(sum_a, (T)0);
     Duplicate(sum_b, (T)0);
     Duplicate(sum_c, (T)0);
@@ -246,7 +254,7 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubu
         DeInterleave<T2, Reg::HighLowPart::LOWEST>(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, vreg_x_exp_fp8_1);
         StoreAlign<T2, Reg::DataCopyMode::DATA_BLOCK_COPY, Reg::PostLiteral::POST_MODE_UPDATE>(
             ((__ubuf__ T2*&)x_exp), vreg_x_exp_f8_pack_0, blockStride, repeatStride, preg_134);
-        // row_sum: 全 fp16 累加(上限≈列数×pScale, 需防溢出)
+        // row_sum: 四路 fp16 累加(每路 ≤ (ubN/4)×p_scale, ubN=256 时约 28k, 不饱和); 跨 subloop 由调用侧在 fp32 域累加
         Add(sum_a, sum_a, vreg_x_exp_0, preg_135); // 四路独立累加器
         Add(sum_b, sum_b, vreg_x_exp_1, preg_135);
 
@@ -260,21 +268,46 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubu
         Add(sum_d, sum_d, vreg_x_exp_3, preg_135);
     }
 
-    // 四路累加器合并(循环外): (sum_a+sum_b) + (sum_c+sum_d) -> sum_h
     Add(sum_a, sum_a, sum_b, preg_135);
     Add(sum_c, sum_c, sum_d, preg_135);
-    Add(sum_h, sum_a, sum_c, preg_135);
 
-    // row_sum 最终存储: 直接 fp16 存储/合并(corr 是 2 的幂, fp16 无损)
+    // 分母在寄存器域合并: 两路两半和(half[128])展宽为顺序 fp32[128],
+    // 本 subloop 的和再与历史累加合并(重缩放因子为 2 的幂, 合并精确)
+    RegTensor<float> fsum_lo;
+    RegTensor<float> fsum_hi;
+    RegTensor<float> ftmp_lo;
+    RegTensor<float> ftmp_hi;
+    RegTensor<float> facc_lo;
+    RegTensor<float> facc_hi;
+    RegTensor<float> fcorr_lo;
+    RegTensor<float> fcorr_hi;
+    Cast<float, T, castTraitH2FZero>(fsum_lo, sum_a, preg_135);
+    Cast<float, T, castTraitH2FOne>(fsum_hi, sum_a, preg_135);
+    Interleave((RegTensor<int32_t>&)fsum_lo, (RegTensor<int32_t>&)fsum_hi, (RegTensor<int32_t>&)fsum_lo,
+               (RegTensor<int32_t>&)fsum_hi);
+    Cast<float, T, castTraitH2FZero>(ftmp_lo, sum_c, preg_135);
+    Cast<float, T, castTraitH2FOne>(ftmp_hi, sum_c, preg_135);
+    Interleave((RegTensor<int32_t>&)ftmp_lo, (RegTensor<int32_t>&)ftmp_hi, (RegTensor<int32_t>&)ftmp_lo,
+               (RegTensor<int32_t>&)ftmp_hi);
+    Add(fsum_lo, fsum_lo, ftmp_lo, preg_f);
+    Add(fsum_hi, fsum_hi, ftmp_hi, preg_f);
     if (subLoop == 0) {
-        // 首个 S2 loop 的 subloop0：本 subloop 和即当前累积和
-        StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>(new_global_sum, sum_h, preg_135);
+        StoreAlign(sum_acc, fsum_lo, preg_f);
+        StoreAlign(sum_acc + kFp32VregLanes, fsum_hi, preg_f);
     } else {
-        // subloop1：subloop0 的和按 exp(subloop0 max - 新 max) 缩放后与本 subloop 和合并
-        LoadAlign(sum_h2, new_global_sum);
-        Mul(sum_h2, sum_h2, vreg_x_max_b, preg_135);
-        Add(sum_h, sum_h, sum_h2, preg_135);
-        StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>(new_global_sum, sum_h, preg_135);
+        // corr = exp(本块 subloop0 max - 新 max): 历史和在 fp32 域先重缩放再累加
+        Cast<float, T, castTraitH2FZero>(fcorr_lo, vreg_x_max_b, preg_135);
+        Cast<float, T, castTraitH2FOne>(fcorr_hi, vreg_x_max_b, preg_135);
+        Interleave((RegTensor<int32_t>&)fcorr_lo, (RegTensor<int32_t>&)fcorr_hi, (RegTensor<int32_t>&)fcorr_lo,
+                   (RegTensor<int32_t>&)fcorr_hi);
+        LoadAlign(facc_lo, sum_acc);
+        LoadAlign(facc_hi, sum_acc + kFp32VregLanes);
+        Mul(facc_lo, facc_lo, fcorr_lo, preg_f);
+        Mul(facc_hi, facc_hi, fcorr_hi, preg_f);
+        Add(facc_lo, facc_lo, fsum_lo, preg_f);
+        Add(facc_hi, facc_hi, fsum_hi, preg_f);
+        StoreAlign(sum_acc, facc_lo, preg_f);
+        StoreAlign(sum_acc + kFp32VregLanes, facc_hi, preg_f);
     }
 
     if (subLoop == 1) {
@@ -290,18 +323,16 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubu
 }
 
 template <typename T, typename T2, uint16_t ubN = 256, bool NEED_MASK = false>
-__aicore__ inline void ProcessVec1DnNoUpdateMxfp8V2(const LocalTensor<T2>& dstTensor, const LocalTensor<T>& maxTensor,
-                                                    const LocalTensor<T>& sumTensor, const LocalTensor<T>& srcTensor,
-                                                    const LocalTensor<uint8_t>& vselrIndexesBuf, const uint32_t m,
-                                                    const uint32_t originN, const float pScale, const T minValue,
-                                                    int32_t subLoop,
-                                                    const LocalTensor<fp8_e8m0_t>& pScaleSubLoop0Tensor,
-                                                    int64_t maskLine)
+__aicore__ inline void ProcessVec1DnNoUpdateMxfp8V2(
+    const LocalTensor<T2>& dstTensor, const LocalTensor<T>& maxTensor, const LocalTensor<float>& sumAccTensor,
+    const LocalTensor<T>& srcTensor, const LocalTensor<uint8_t>& vselrIndexesBuf, const uint32_t m,
+    const uint32_t originN, const float pScale, const T minValue, int32_t subLoop,
+    const LocalTensor<fp8_e8m0_t>& pScaleSubLoop0Tensor, int64_t maskLine)
 {
     __ubuf__ T2* x_exp = (__ubuf__ T2*)dstTensor.GetPhyAddr();
     __ubuf__ T* input_x_local_UB = (__ubuf__ T*)srcTensor.GetPhyAddr();
     __ubuf__ T* new_global_max = (__ubuf__ T*)maxTensor.GetPhyAddr();
-    __ubuf__ T* new_global_sum = (__ubuf__ T*)sumTensor.GetPhyAddr();
+    __ubuf__ float* sum_acc = (__ubuf__ float*)sumAccTensor.GetPhyAddr();
     __ubuf__ fp8_e8m0_t* pScaleSubLoop0Ub = (__ubuf__ fp8_e8m0_t*)pScaleSubLoop0Tensor.GetPhyAddr();
     __ubuf__ uint8_t* indexesUb = (__ubuf__ uint8_t*)vselrIndexesBuf.GetPhyAddr();
     // DN FP8 store: block b 落在 ptr + b*blockStride*32B, 步进 repeatStride*32B
@@ -309,9 +340,9 @@ __aicore__ inline void ProcessVec1DnNoUpdateMxfp8V2(const LocalTensor<T2>& dstTe
     const uint32_t blockStride = ubN >> 1 | 0x1;
     const uint32_t repeatStride = 2;
 
-    ProcessVec1DnNoUpdateMxfp8V2VF<T, T2, ubN, NEED_MASK>(x_exp, input_x_local_UB, new_global_max, new_global_sum,
-                                                          indexesUb, pScaleSubLoop0Ub, m, originN, pScale, minValue,
-                                                          blockStride, repeatStride, subLoop, maskLine);
+    ProcessVec1DnNoUpdateMxfp8V2VF<T, T2, ubN, NEED_MASK>(x_exp, input_x_local_UB, new_global_max, sum_acc, indexesUb,
+                                                          pScaleSubLoop0Ub, m, originN, pScale, minValue, blockStride,
+                                                          repeatStride, subLoop, maskLine);
 }
 
 /*
@@ -325,8 +356,8 @@ __aicore__ inline void ProcessVec1DnNoUpdateMxfp8V2(const LocalTensor<T2>& dstTe
 template <typename T, typename T2, uint16_t ubN = 256, bool NEED_MASK = false>
 __simd_vf__ inline void ProcessVec1DnUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubuf__ T* input_x_local_UB,
                                                      __ubuf__ T* exp_max, __ubuf__ T* new_global_max,
-                                                     __ubuf__ T* new_global_sum, __ubuf__ T* pre_loop_sum,
-                                                     __ubuf__ T* first_loop_sum, __ubuf__ uint8_t* indexesUb,
+                                                     __ubuf__ float* sum_acc, __ubuf__ float* pre_loop_sum,
+                                                     __ubuf__ float* first_loop_sum, __ubuf__ uint8_t* indexesUb,
                                                      __ubuf__ fp8_e8m0_t* pScaleSubLoop0, const uint32_t m,
                                                      const uint32_t originN, const float pScale, const T minValue,
                                                      const uint32_t blockStride, const uint32_t repeatStride,
@@ -358,9 +389,8 @@ __simd_vf__ inline void ProcessVec1DnUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubuf_
     MaskReg preg_135 = CreateMask<T, MaskPattern::ALL>();
     MaskReg preg_f = CreateMask<float, MaskPattern::ALL>();
 
-    // row_sum: 全部在 fp16 域累加/合并，直接以 fp16 存 buffer
-    RegTensor<T> sum_h;  // fp16 全累加器: 整段 subloop 累加
-    RegTensor<T> sum_h2; // fp16 合并临时: 本 subloop 和 / 之前 mloop 累积和
+    // row_sum: 循环内四路 fp16 累加(每路 ≤ (ubN/4)*p_scale, 不饱和), 循环外两两合并后以 fp16 写出;
+    // 跨 subloop/跨 S2 块的累加由调用侧在 fp32 域完成
     // 四路独立累加器: 打破循环内 4 个 Add 的串行依赖, 循环外再合并
     RegTensor<T> sum_a, sum_b, sum_c, sum_d;
 
@@ -375,7 +405,6 @@ __simd_vf__ inline void ProcessVec1DnUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubuf_
     Duplicate(local_max, minValue);
     Duplicate(vreg_min, minValue);
     Duplicate(vreg_clamp_floor, static_cast<T>(-46000.0f));
-    Duplicate(sum_h, (T)0);
     Duplicate(sum_a, (T)0);
     Duplicate(sum_b, (T)0);
     Duplicate(sum_c, (T)0);
@@ -526,7 +555,7 @@ __simd_vf__ inline void ProcessVec1DnUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubuf_
         DeInterleave<T2, Reg::HighLowPart::LOWEST>(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, vreg_x_exp_fp8_1);
         StoreAlign<T2, Reg::DataCopyMode::DATA_BLOCK_COPY, Reg::PostLiteral::POST_MODE_UPDATE>(
             ((__ubuf__ T2*&)x_exp), vreg_x_exp_f8_pack_0, blockStride, repeatStride, preg_134);
-        // row_sum: 全 fp16 累加(上限≈列数×pScale, 需防溢出)
+        // row_sum: 四路 fp16 累加(每路 ≤ (ubN/4)×p_scale, ubN=256 时约 28k, 不饱和); 跨 subloop 由调用侧在 fp32 域累加
         Add(sum_a, sum_a, vreg_x_exp_0, preg_135); // 四路独立累加器
         Add(sum_b, sum_b, vreg_x_exp_1, preg_135);
 
@@ -540,30 +569,73 @@ __simd_vf__ inline void ProcessVec1DnUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubuf_
         Add(sum_d, sum_d, vreg_x_exp_3, preg_135);
     }
 
-    // 四路累加器合并(循环外): (sum_a+sum_b) + (sum_c+sum_d) -> sum_h
     Add(sum_a, sum_a, sum_b, preg_135);
     Add(sum_c, sum_c, sum_d, preg_135);
-    Add(sum_h, sum_a, sum_c, preg_135);
 
-    // row_sum 最终存储: 直接 fp16 存储/合并(corr/factor 均为 2 的幂, 无损)
+    // 分母在寄存器域合并: 两路两半和(half[128])展宽为顺序 fp32[128]; corr/corr2 为 2 的幂,
+    // 历史累积和在 fp32 域重缩放后与本 subloop 的和相加
+    RegTensor<float> fsum_lo;
+    RegTensor<float> fsum_hi;
+    RegTensor<float> ftmp_lo;
+    RegTensor<float> ftmp_hi;
+    RegTensor<float> facc_lo;
+    RegTensor<float> facc_hi;
+    RegTensor<float> fpre_lo;
+    RegTensor<float> fpre_hi;
+    RegTensor<float> ffirst_lo;
+    RegTensor<float> ffirst_hi;
+    RegTensor<float> fcorr_lo;
+    RegTensor<float> fcorr_hi;
+    RegTensor<float> fcorr2_lo;
+    RegTensor<float> fcorr2_hi;
+    Cast<float, T, castTraitH2FZero>(fsum_lo, sum_a, preg_135);
+    Cast<float, T, castTraitH2FOne>(fsum_hi, sum_a, preg_135);
+    Interleave((RegTensor<int32_t>&)fsum_lo, (RegTensor<int32_t>&)fsum_hi, (RegTensor<int32_t>&)fsum_lo,
+               (RegTensor<int32_t>&)fsum_hi);
+    Cast<float, T, castTraitH2FZero>(ftmp_lo, sum_c, preg_135);
+    Cast<float, T, castTraitH2FOne>(ftmp_hi, sum_c, preg_135);
+    Interleave((RegTensor<int32_t>&)ftmp_lo, (RegTensor<int32_t>&)ftmp_hi, (RegTensor<int32_t>&)ftmp_lo,
+               (RegTensor<int32_t>&)ftmp_hi);
+    Add(fsum_lo, fsum_lo, ftmp_lo, preg_f);
+    Add(fsum_hi, fsum_hi, ftmp_hi, preg_f);
+    // corr = exp(历史max - 新max): 历史累积和的重缩放因子
+    Cast<float, T, castTraitH2FZero>(fcorr_lo, vreg_x_max_b, preg_135);
+    Cast<float, T, castTraitH2FOne>(fcorr_hi, vreg_x_max_b, preg_135);
+    Interleave((RegTensor<int32_t>&)fcorr_lo, (RegTensor<int32_t>&)fcorr_hi, (RegTensor<int32_t>&)fcorr_lo,
+               (RegTensor<int32_t>&)fcorr_hi);
     if (subLoop == 0) {
-        // subloop0: 存本 subloop 和、之前 mloop 累积和, subloop1 重缩放要用
-        LoadAlign(sum_h2, new_global_sum);
-        StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>(pre_loop_sum, sum_h2, preg_135);
-        StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>(first_loop_sum, sum_h, preg_135);
-        Mul(sum_h2, sum_h2, vreg_x_max_b, preg_135);
-        Add(sum_h, sum_h, sum_h2, preg_135);
-        StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>(new_global_sum, sum_h, preg_135);
+        // 本 mLoop 首个 subloop: 保存本块之前的累积和(供下个 subloop 重缩放)与本块和
+        LoadAlign(facc_lo, sum_acc);
+        LoadAlign(facc_hi, sum_acc + kFp32VregLanes);
+        StoreAlign(pre_loop_sum, facc_lo, preg_f);
+        StoreAlign(pre_loop_sum + kFp32VregLanes, facc_hi, preg_f);
+        StoreAlign(first_loop_sum, fsum_lo, preg_f);
+        StoreAlign(first_loop_sum + kFp32VregLanes, fsum_hi, preg_f);
+        Mul(facc_lo, facc_lo, fcorr_lo, preg_f);
+        Mul(facc_hi, facc_hi, fcorr_hi, preg_f);
+        Add(facc_lo, facc_lo, fsum_lo, preg_f);
+        Add(facc_hi, facc_hi, fsum_hi, preg_f);
     } else {
-        // subloop1: 本 subloop 和 + subloop0 和 x corr + 之前 mloop 累积和 x factor
-        LoadAlign(sum_h2, first_loop_sum);
-        Mul(sum_h2, sum_h2, vreg_subloop_update, preg_135);
-        Add(sum_h, sum_h, sum_h2, preg_135);
-        LoadAlign(sum_h2, pre_loop_sum);
-        Mul(sum_h2, sum_h2, vreg_x_max_b, preg_135);
-        Add(sum_h, sum_h, sum_h2, preg_135);
-        StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>(new_global_sum, sum_h, preg_135);
+        // 第二个 subloop: corr2 作用到本 mLoop 首个 subloop 的和, corr 作用到更早的累积和
+        Cast<float, T, castTraitH2FZero>(fcorr2_lo, vreg_subloop_update, preg_135);
+        Cast<float, T, castTraitH2FOne>(fcorr2_hi, vreg_subloop_update, preg_135);
+        Interleave((RegTensor<int32_t>&)fcorr2_lo, (RegTensor<int32_t>&)fcorr2_hi, (RegTensor<int32_t>&)fcorr2_lo,
+                   (RegTensor<int32_t>&)fcorr2_hi);
+        LoadAlign(fpre_lo, pre_loop_sum);
+        LoadAlign(fpre_hi, pre_loop_sum + kFp32VregLanes);
+        LoadAlign(ffirst_lo, first_loop_sum);
+        LoadAlign(ffirst_hi, first_loop_sum + kFp32VregLanes);
+        Mul(ftmp_lo, ffirst_lo, fcorr2_lo, preg_f);
+        Mul(ftmp_hi, ffirst_hi, fcorr2_hi, preg_f);
+        Add(facc_lo, fsum_lo, ftmp_lo, preg_f);
+        Add(facc_hi, fsum_hi, ftmp_hi, preg_f);
+        Mul(ftmp_lo, fpre_lo, fcorr_lo, preg_f);
+        Mul(ftmp_hi, fpre_hi, fcorr_hi, preg_f);
+        Add(facc_lo, facc_lo, ftmp_lo, preg_f);
+        Add(facc_hi, facc_hi, ftmp_hi, preg_f);
     }
+    StoreAlign(sum_acc, facc_lo, preg_f);
+    StoreAlign(sum_acc + kFp32VregLanes, facc_hi, preg_f);
 
     if (subLoop == 1) {
         // P0 的 scale 修正因子: 字节 = 127 + Δk 由整数域直接算出, 每行一个共 m=128 个值,
@@ -579,22 +651,22 @@ __simd_vf__ inline void ProcessVec1DnUpdateMxfp8V2VF(__ubuf__ T2* x_exp, __ubuf_
 
 template <typename T, typename T2, uint16_t ubN = 256, bool NEED_MASK = false>
 __aicore__ inline void ProcessVec1DnUpdateMxfp8V2(const LocalTensor<T2>& dstTensor, const LocalTensor<T>& maxTensor,
-                                                  const LocalTensor<T>& sumTensor, const LocalTensor<T>& srcTensor,
-                                                  const LocalTensor<T>& expMaxTensor,
+                                                  const LocalTensor<float>& sumAccTensor,
+                                                  const LocalTensor<float>& preLoopSumTensor,
+                                                  const LocalTensor<float>& firstLoopSumTensor,
+                                                  const LocalTensor<T>& srcTensor, const LocalTensor<T>& expMaxTensor,
                                                   const LocalTensor<uint8_t>& vselrIndexesBuf, const uint32_t m,
                                                   const uint32_t originN, const float pScale, const T minValue,
-                                                  const LocalTensor<T>& preLoopMaxTensor,
-                                                  const LocalTensor<T>& preLoopSumTensor,
-                                                  const LocalTensor<T>& firstLoopSumTensor, int32_t subLoop,
+                                                  const LocalTensor<T>& preLoopMaxTensor, int32_t subLoop,
                                                   const LocalTensor<fp8_e8m0_t>& pScaleSubLoop0Tensor, int64_t maskLine)
 {
     __ubuf__ T2* x_exp = (__ubuf__ T2*)dstTensor.GetPhyAddr();
     __ubuf__ T* input_x_local_UB = (__ubuf__ T*)srcTensor.GetPhyAddr();
     __ubuf__ T* exp_max = (__ubuf__ T*)expMaxTensor.GetPhyAddr();
     __ubuf__ T* new_global_max = (__ubuf__ T*)maxTensor.GetPhyAddr();
-    __ubuf__ T* new_global_sum = (__ubuf__ T*)sumTensor.GetPhyAddr();
-    __ubuf__ T* pre_loop_sum = (__ubuf__ T*)preLoopSumTensor.GetPhyAddr();
-    __ubuf__ T* first_loop_sum = (__ubuf__ T*)firstLoopSumTensor.GetPhyAddr();
+    __ubuf__ float* sum_acc = (__ubuf__ float*)sumAccTensor.GetPhyAddr();
+    __ubuf__ float* pre_loop_sum = (__ubuf__ float*)preLoopSumTensor.GetPhyAddr();
+    __ubuf__ float* first_loop_sum = (__ubuf__ float*)firstLoopSumTensor.GetPhyAddr();
     __ubuf__ T* pre_loop_max = (__ubuf__ T*)preLoopMaxTensor.GetPhyAddr();
     __ubuf__ fp8_e8m0_t* pScaleSubLoop0Ub = (__ubuf__ fp8_e8m0_t*)pScaleSubLoop0Tensor.GetPhyAddr();
     __ubuf__ uint8_t* indexesUb = (__ubuf__ uint8_t*)vselrIndexesBuf.GetPhyAddr();
@@ -604,7 +676,7 @@ __aicore__ inline void ProcessVec1DnUpdateMxfp8V2(const LocalTensor<T2>& dstTens
     const uint32_t repeatStride = 2;
 
     ProcessVec1DnUpdateMxfp8V2VF<T, T2, ubN, NEED_MASK>(
-        x_exp, input_x_local_UB, exp_max, new_global_max, new_global_sum, pre_loop_sum, first_loop_sum, indexesUb,
+        x_exp, input_x_local_UB, exp_max, new_global_max, sum_acc, pre_loop_sum, first_loop_sum, indexesUb,
         pScaleSubLoop0Ub, m, originN, pScale, minValue, blockStride, repeatStride, pre_loop_max, subLoop, maskLine);
 }
 
@@ -613,6 +685,9 @@ __aicore__ inline void ProcessVec1DnUpdateMxfp8V2(const LocalTensor<T2>& dstTens
  * @brief MXFP8场景DN布局softmax VF入口: S(FP16) -> P(FP8) + max状态 + E8M0 scale
  * @param [out] dstTensor, P输出LocalTensor(FP8, L1)
  * @param [out] maxTensor, new_global_max(本 subloop 合并后的ln2对齐行max)
+ * @param [out] sumAccTensor, 分母累积和(FP32, 每行 m 个值); 本 subloop 的和在寄存器域展宽后与历史合并
+ * @param [out] preLoopSumTensor, 本 mLoop 首个 subloop 之前的累积和(FP32), 仅 Update 使用
+ * @param [out] firstLoopSumTensor, 本 mLoop 首个 subloop 的和(FP32), 仅 Update 使用
  * @param [in] srcTensor, 输入S LocalTensor(FP16, DN列主序, 第c列起始地址为 + c*m)
  * @param [out] expMaxTensor, O重缩放因子exp(历史max - 新max), 仅Update使用
  * @param [in] vselrIndexesBuf, 预留参数, 当前未使用
@@ -625,24 +700,24 @@ __aicore__ inline void ProcessVec1DnUpdateMxfp8V2(const LocalTensor<T2>& dstTens
  */
 template <typename T, typename T2, bool isUpdate = false, uint16_t ubN = 256, bool NEED_MASK = false>
 __aicore__ inline void ProcessVec1VfDnMxfp8V2(
-    const LocalTensor<T2>& dstTensor, const LocalTensor<T>& maxTensor, const LocalTensor<T>& sumTensor,
+    const LocalTensor<T2>& dstTensor, const LocalTensor<T>& maxTensor, const LocalTensor<float>& sumAccTensor,
+    const LocalTensor<float>& preLoopSumTensor, const LocalTensor<float>& firstLoopSumTensor,
     const LocalTensor<T>& srcTensor, const LocalTensor<T>& expMaxTensor, TBuf<>* vselrIndexesBuf,
     const LocalTensor<fp8_e8m0_t>& pScaleSubLoop0Tensor, const uint32_t m, const uint32_t originN, const float pScale,
-    const T minValue, const LocalTensor<T>& preLoopMaxTensor, const LocalTensor<T>& preLoopSumTensor,
-    const LocalTensor<T>& firstLoopSumTensor, int32_t subLoop, int64_t maskLine = 0)
+    const T minValue, const LocalTensor<T>& preLoopMaxTensor, int32_t subLoop, int64_t maskLine = 0)
 {
     static_assert(IsSameType<T, half>::value, "ProcessVec1VfDnMxfp8V2, T must be half(FP16 softmax)");
     static_assert(IsSameType<T2, fp8_e4m3fn_t>::value, "ProcessVec1VfDnMxfp8V2, T2 must be fp8_e4m3fn(MXFP8)");
     LocalTensor<uint8_t> indexesTensor;
     indexesTensor = vselrIndexesBuf[static_cast<int>(VselrIndexEnum::DN_INDEX)].template Get<uint8_t>();
     if constexpr (!isUpdate) {
-        ProcessVec1DnNoUpdateMxfp8V2<T, T2, ubN, NEED_MASK>(dstTensor, maxTensor, sumTensor, srcTensor, indexesTensor,
-                                                            m, originN, pScale, minValue, subLoop, pScaleSubLoop0Tensor,
-                                                            maskLine);
+        ProcessVec1DnNoUpdateMxfp8V2<T, T2, ubN, NEED_MASK>(dstTensor, maxTensor, sumAccTensor, srcTensor,
+                                                            indexesTensor, m, originN, pScale, minValue, subLoop,
+                                                            pScaleSubLoop0Tensor, maskLine);
     } else {
         ProcessVec1DnUpdateMxfp8V2<T, T2, ubN, NEED_MASK>(
-            dstTensor, maxTensor, sumTensor, srcTensor, expMaxTensor, indexesTensor, m, originN, pScale, minValue,
-            preLoopMaxTensor, preLoopSumTensor, firstLoopSumTensor, subLoop, pScaleSubLoop0Tensor, maskLine);
+            dstTensor, maxTensor, sumAccTensor, preLoopSumTensor, firstLoopSumTensor, srcTensor, expMaxTensor,
+            indexesTensor, m, originN, pScale, minValue, preLoopMaxTensor, subLoop, pScaleSubLoop0Tensor, maskLine);
     }
 }
 } // namespace FaVectorApi

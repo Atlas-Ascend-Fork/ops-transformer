@@ -69,11 +69,12 @@ def _pa_block_table(blocks, shuffle=False, seed=None):
     return table
 
 
-def _pa_reorder(t, block_size, seq_lens, block_table):
-    """连续布局 -> PA_BNBD: [B, N, S, ...] -> [total_blocks, N, block_size, ...]。
+def _pa_reorder(t, block_size, seq_lens, block_table, layout="PA_BNBD", kind="kv"):
+    """连续布局 -> 分页 KV；支持 PA_BNBD/PA_BBND/PA_NZ。
 
     按块表把每个块的内容摆到对应块号位置; 块内尾部(不足整块)重复最后一个有效值,
     该填充区不会被读取(访问长度由 seqused 限制), 未分配的块保持 0。
+    kind: kv / kscale / vscale，用于 PA_NZ 的不同分形。
     """
     shape = list(t.shape)
     b, n = shape[0], shape[1]
@@ -90,7 +91,33 @@ def _pa_reorder(t, block_size, seq_lens, block_table):
             out[dst, :, :valid] = t[i, :, lo:hi]
             if valid < block_size:
                 out[dst, :, valid:] = t[i, :, hi - 1 : hi]
-    return out.contiguous()
+    if layout == "PA_BNBD":
+        return out.contiguous()
+    if layout == "PA_BBND":
+        return out.transpose(1, 2).contiguous()
+    if layout == "PA_NZ":
+        bn = out.shape[0]
+        if kind == "kv":
+            d = out.shape[3]
+            return (
+                out.reshape(bn, n, block_size, d // 32, 32)
+                .permute(0, 1, 3, 2, 4)
+                .contiguous()
+            )
+        if kind == "kscale":
+            g = out.shape[3]
+            return (
+                out.reshape(bn, n, block_size // 16, 16, g, 2)
+                .permute(0, 1, 2, 4, 3, 5)
+                .contiguous()
+            )
+        d = out.shape[3]
+        return (
+            out.reshape(bn, n, block_size, d // 16, 16, 2)
+            .permute(0, 1, 3, 2, 4, 5)
+            .contiguous()
+        )
+    raise ValueError(f"Unsupported kv_cache_layout: {layout}")
 
 
 def _ensure_npu_imports():
@@ -110,25 +137,25 @@ def _ensure_npu_imports():
     return _HAS_NPU
 
 
-# fp16 exp 表: assets/exp16_patch.txt = 正确舍入参考 + 差异条目(idx:bits, 4170 条),
-# 重建出 int16[32768]; index = bits & 0x7FFF。缺表直接报错, 不回退到通用 exp。
+# fp16 exp 表: common/exp16_patch.txt = 正确舍入参考 + ±1ulp 掩码,
+# 重建出 int16[65536]; index = half 的 16 位 bit pattern。缺表直接报错, 不回退到通用 exp。
 _EXP16_LUT_BITS = None
 
 
-def _exp16_assets():
+def _exp16_dir():
     from pathlib import Path
 
-    return Path(__file__).resolve().parent.parent / "assets"
+    return Path(__file__).resolve().parent
 
 
 def _exp16_ref_bits(n):
-    """正确舍入的 fp16 exp 参考: 前 n 个非正 half(bit pattern 0x8000 起)的 exp, 舍入到 half."""
+    """正确舍入的 fp16 exp 参考: 16 位 bit pattern 0..n-1 的 exp, 舍入到 half."""
     import math
     import struct
 
     out = []
     for i in range(n):
-        x = struct.unpack("<e", struct.pack("<H", 0x8000 + i))[0]
+        x = struct.unpack("<e", struct.pack("<H", i))[0]
         try:
             out.append(struct.unpack("<H", struct.pack("<e", math.exp(x)))[0])
         except OverflowError:
@@ -137,11 +164,11 @@ def _exp16_ref_bits(n):
 
 
 def _load_exp16_patch():
-    """从 assets/exp16_patch.txt 重建整张表.
+    """从 common/exp16_patch.txt 重建整张表(65536 项, index = half 的 16 位 bit pattern).
 
-    格式: N <n> / SPARSE / <idx>:<bits> ...  (当前为 4170 条稀疏差异)
+    格式: N 65536 / (MINUS1|PLUS1) <base64 位图> / 可选 <idx>:<bits> 覆盖行
     """
-    path = _exp16_assets() / "exp16_patch.txt"
+    path = _exp16_dir() / "exp16_patch.txt"
     if not path.exists():
         return False
     try:
@@ -155,51 +182,42 @@ def _load_exp16_patch():
         ]
         n = int(lines[0].split()[1])  # 头部注释已过滤, lines[0] = "N <n>"
         bits = _exp16_ref_bits(n)
-        if lines[1].split()[0] == "DELTA":
-            delta = int(lines[1].split()[1])
-            mask = base64.b64decode(lines[2].split()[1])
-            for i in range(n):
-                if (mask[i >> 3] >> (i & 7)) & 1:
-                    bits[i] = (bits[i] + delta) & 0xFFFF
-        else:  # SPARSE
-            for ln in lines[2:]:
+        for ln in lines[1:]:
+            tag = ln.split()[0]
+            if tag in ("MINUS1", "PLUS1"):
+                delta = -1 if tag == "MINUS1" else 1
+                mask = base64.b64decode(ln.split()[1])
+                for i in range(n):
+                    if (mask[i >> 3] >> (i & 7)) & 1:
+                        bits[i] = (bits[i] + delta) & 0xFFFF
+            else:  # 稀疏覆盖: <idx>:<bits>
                 idx, hw = ln.split(":")
                 bits[int(idx)] = int(hw, 16)
-        # NaN 区(31745..32767)永远不会被 golden 查到, 填规范 NaN 占位
-        bits.extend([0x7E00] * (32768 - n))
-        raw = struct.pack("<32768H", *bits)
+        raw = struct.pack(f"<{n}H", *bits)
         return torch.frombuffer(bytearray(raw), dtype=torch.int16)
     except Exception:  # 补丁损坏时退回 exp 算子, 不让用例挂死
         return False
 
 
 def _load_exp16_lut():
-    """从 assets/exp16_patch.txt 重建整张 fp16 exp 表(int16 位模式, 32768 项)."""
+    """从 common/exp16_patch.txt 重建整张 fp16 exp 表(int16 位模式, 65536 项)."""
     global _EXP16_LUT_BITS
     if _EXP16_LUT_BITS is None:
         _EXP16_LUT_BITS = _load_exp16_patch()
     return _EXP16_LUT_BITS
 
 
-# ---- fp16 exp: 只查表 --------------------------------------------------------
-# 硬件 fp16 Exp 不是正确舍入函数(实测 4170/31745 个输入差 1 ulp, 双向), 与 CPU/NPU/aclnn
-# 的任何通用 exp 都不同源; 因此 golden 侧必须按 bit pattern 查硬件 dump 表才能位级对齐.
+# ---- fp16 exp: 查硬件 dump 全表(index = half 的 16 位 bit pattern) ----------
 def _exp16(x_half):
-    """fp16 exp(位级对齐 kernel 的硬件 Exp): 按 bit pattern 查表."""
+    """fp16 exp: 查硬件 exp 全表."""
     lut = _load_exp16_lut()
     if lut is False:
         raise RuntimeError(
-            "exp16 查表资产缺失或损坏: 需要 assets/exp16_patch.txt. "
-            "硬件 fp16 Exp 与通用 exp 差 4170/31745, 不能用 torch.exp 替代; "
+            "exp16 查表资产缺失或损坏: 需要 common/exp16_patch.txt. "
+            "硬件 fp16 Exp 与正确舍入参考差 ±1 ulp, 不能用 torch.exp 替代; "
             "重建方式见文件头注释。"
         )
-    bits = x_half.view(torch.int16)
-    if bool((bits > 0).any()):  # 正 half 的 bit pattern 也 <= 0x7FFF, 会与负数共用索引
-        raise RuntimeError(
-            "exp16 查表只覆盖 x <= 0: 出现正数 x(通常是 p_scale > 1 时基值 max - ln(pScale) 抬高所致)。"
-            "p_scale > 1 需要扩展正数区间的表, 或改用 p_scale <= 1 的用例。"
-        )
-    idx = bits.to(torch.int64) & 0x7FFF
+    idx = x_half.view(torch.int16).to(torch.int64) & 0xFFFF
     return lut[idx].view(torch.float16)
 
 
@@ -288,8 +306,12 @@ def load_metadata(case_name):
 
 
 def _effective_q_scale_layout():
-    """Q descale 的描述符只由输入布局决定: TND -> TND(4D), 其余 -> BNSD(5D)。"""
-    return "TND" if INPUT_LAYOUT == "TND" else "BNSD"
+    """Q descale 的描述符与 query 同排布: TND -> TND(4D), BSND -> BSND(5D), 其余 -> BNSD(5D)。"""
+    if INPUT_LAYOUT == "TND":
+        return "TND"
+    if INPUT_LAYOUT == "BSND":
+        return "BSND"
+    return "BNSD"
 
 
 def _tnd_effective_cu_seqlens(cu_seqlens, seqused):
@@ -305,10 +327,8 @@ def _tnd_effective_cu_seqlens(cu_seqlens, seqused):
 
 
 def _tnd_effective_max_seqlen(seqused, cu_seqlens, fallback):
-    """TND 下 max_seqlen 必须为正: 优先 seqused, 其次 cu_seqlens 差分, 最后回退原值。"""
+    """TND 下 max_seqlen 必须为正: 优先 cu_seqlens 差分(可含 padding 行), 其次 seqused, 最后回退原值。"""
     try:
-        if seqused is not None:
-            return int(max(int(x) for x in seqused))
         if cu_seqlens is not None:
             return int(
                 max(
@@ -316,9 +336,20 @@ def _tnd_effective_max_seqlen(seqused, cu_seqlens, fallback):
                     for i in range(len(cu_seqlens) - 1)
                 )
             )
+        if seqused is not None:
+            return int(max(int(x) for x in seqused))
     except (TypeError, ValueError):
         pass
     return fallback
+
+
+def _tnd_slot_lens(seq_lens, cu_seqlens=None):
+    """TND 槽位长度: 显式 cu_seqlens 时按差分(可长于 seqused, 多出的行是 padding), 否则等于 seq_lens。"""
+    if cu_seqlens is None:
+        return list(seq_lens)
+    return [
+        int(cu_seqlens[i + 1]) - int(cu_seqlens[i]) for i in range(len(cu_seqlens) - 1)
+    ]
 
 
 def _metadata_args(seqused_q_t, seqused_kv_t):
@@ -698,9 +729,8 @@ def cpu_mxfp8_golden(
         math.log(pScale_val), dtype=F16
     )  # half 域(LSE 与 Sub 用)
     # 参数合法性: 用例表/框架传错参数时必须立刻失败, 否则 golden 会静默算出错结果
-    assert 0.0 < pScale_val <= 1.0, f"p_scale={pScale_val} 超出 kernel 支持范围 (0,1]"
     assert SPARSE_MODE in (0, 3), f"mask_mode={SPARSE_MODE} 非法(仅支持 0/3)"
-    assert INPUT_LAYOUT in ("BNSD", "TND"), f"input_layout={INPUT_LAYOUT} 非法"
+    assert INPUT_LAYOUT in ("BNSD", "TND", "BSND"), f"input_layout={INPUT_LAYOUT} 非法"
     assert len(SEQUSED_Q) == len(SEQUSED_KV) == int(q_t.shape[0]), (
         "seqused 长度与 B 不一致"
     )
@@ -926,26 +956,54 @@ def npu_mxfp8_fa(
         _blocks = [(int(L) + _bs - 1) // _bs for L in _seq_kv]
         _v_lens = [(int(L) + 63) // 64 for L in _seq_kv]
         block_table_torch = _pa_block_table(_blocks, shuffle=PA_SHUFFLE_BLOCKS)
-        k_fp8 = _pa_reorder(k_fp8, _bs, _seq_kv, block_table_torch)
-        v_fp8 = _pa_reorder(v_fp8, _bs, _seq_kv, block_table_torch)
-        dequant_scale_k = _pa_reorder(dequant_scale_k, _bs, _seq_kv, block_table_torch)
+        _pa_layout = _eff_kv_layout()
+        k_fp8 = _pa_reorder(k_fp8, _bs, _seq_kv, block_table_torch, _pa_layout, "kv")
+        v_fp8 = _pa_reorder(v_fp8, _bs, _seq_kv, block_table_torch, _pa_layout, "kv")
+        dequant_scale_k = _pa_reorder(
+            dequant_scale_k, _bs, _seq_kv, block_table_torch, _pa_layout, "kscale"
+        )
         if v_descale.dim() == 5:  # [B, N, S/64, D, 2]
-            v_descale = _pa_reorder(v_descale, _bs // 64, _v_lens, block_table_torch)
+            v_descale = _pa_reorder(
+                v_descale, _bs // 64, _v_lens, block_table_torch, _pa_layout, "vscale"
+            )
         else:
-            v_descale = _pa_reorder(v_descale, _bs, _seq_kv, block_table_torch)
+            v_descale = _pa_reorder(
+                v_descale, _bs, _seq_kv, block_table_torch, _pa_layout, "vscale"
+            )
         layout_kv_out = _eff_kv_layout()
         if INPUT_LAYOUT == "TND":
-            q_fp8 = _bnsd_to_tnd(q_fp8, _seq_q)
-            dequant_scale_q = _bnsd_to_tnd(dequant_scale_q, _seq_q)
+            _lens_q = _tnd_slot_lens(_seq_q, cu_seqlens_q)
+            q_fp8 = _bnsd_to_tnd(q_fp8, _lens_q)
+            dequant_scale_q = _bnsd_to_tnd(dequant_scale_q, _lens_q)
+        elif INPUT_LAYOUT == "BSND":
+            # PA 只改 KV 的物理寻址: Q/Q descale 仍跟随 input_layout 换成 BSND
+            q_fp8 = _bnsd_to_bsnd(q_fp8)
+            dequant_scale_q = _bnsd_to_bsnd(dequant_scale_q)
     elif INPUT_LAYOUT == "TND":
-        q_fp8 = _bnsd_to_tnd(q_fp8, _seq_q)
-        k_fp8 = _bnsd_to_tnd(k_fp8, _seq_kv)
-        v_fp8 = _bnsd_to_tnd(v_fp8, _seq_kv)
-        dequant_scale_q = _bnsd_to_tnd(dequant_scale_q, _seq_q)
-        dequant_scale_k = _bnsd_to_tnd(dequant_scale_k, _seq_kv)
-        v_descale = _bnsd_to_tnd_vscale(v_descale, _seq_kv)
+        _lens_q = _tnd_slot_lens(_seq_q, cu_seqlens_q)
+        _lens_kv = _tnd_slot_lens(_seq_kv, cu_seqlens_kv)
+        q_fp8 = _bnsd_to_tnd(q_fp8, _lens_q)
+        k_fp8 = _bnsd_to_tnd(k_fp8, _lens_kv)
+        v_fp8 = _bnsd_to_tnd(v_fp8, _lens_kv)
+        dequant_scale_q = _bnsd_to_tnd(dequant_scale_q, _lens_q)
+        dequant_scale_k = _bnsd_to_tnd(dequant_scale_k, _lens_kv)
+        v_descale = _bnsd_to_tnd_vscale(v_descale, _lens_kv)
         logger.info(
             "[NPU] TND: q=%s q_descale=%s v_descale=%s",
+            tuple(q_fp8.shape),
+            tuple(dequant_scale_q.shape),
+            tuple(v_descale.shape),
+        )
+    elif INPUT_LAYOUT == "BSND":
+        # Q/K/V 与三份 descale 全部换成 BNSD 的 N/S 换序排布
+        q_fp8 = _bnsd_to_bsnd(q_fp8)
+        k_fp8 = _bnsd_to_bsnd(k_fp8)
+        v_fp8 = _bnsd_to_bsnd(v_fp8)
+        dequant_scale_q = _bnsd_to_bsnd(dequant_scale_q)
+        dequant_scale_k = _bnsd_to_bsnd(dequant_scale_k)
+        v_descale = _bnsd_to_bsnd(v_descale)
+        logger.info(
+            "[NPU] BSND: q=%s q_descale=%s v_descale=%s",
             tuple(q_fp8.shape),
             tuple(dequant_scale_q.shape),
             tuple(v_descale.shape),
@@ -1050,6 +1108,13 @@ def _bnsd_to_tnd(tensor, seq_lens):
     return torch.cat([p.transpose(0, 1) for p in parts], dim=0).contiguous()
 
 
+def _bnsd_to_bsnd(tensor):
+    """[B, N, S, ...] -> [B, S, N, ...]（BSND 相对 BNSD 只交换 N/S 两轴）"""
+    if tensor is None:
+        return None
+    return tensor.transpose(1, 2).contiguous()
+
+
 def _bnsd_to_tnd_vscale(tensor, seq_lens=None):
     """[B, N, G_max, D, 2] -> [sum(ceil(L_b/64)), N, D, 2]
 
@@ -1073,7 +1138,12 @@ def convert_q_bnsd_to_layout(tensor_bnsd, seq_lens, layout, cu_seqlens=None):
     if layout == "BNSD":
         return tensor_bnsd
     if layout == "TND":
-        return _bnsd_to_tnd(tensor_bnsd, seq_lens)
+        return _bnsd_to_tnd(tensor_bnsd, _tnd_slot_lens(seq_lens, cu_seqlens))
+    if layout == "BSND":
+        # attn_out [B,N,S,D] -> [B,S,N,D]; LSE 固定为 [B,N,S]（与 infershape 一致），不换序
+        if tensor_bnsd.dim() == 4:
+            return _bnsd_to_bsnd(tensor_bnsd)
+        return tensor_bnsd
     raise ValueError(f"Unsupported layout: {layout}")
 
 

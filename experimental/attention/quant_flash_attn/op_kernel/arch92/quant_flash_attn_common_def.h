@@ -219,6 +219,8 @@ struct RunInfoX {
     // 本批 GM 基址：TND 取 cu_seqlens 前缀，BNSD 为 b * 序列长度
     uint64_t qTBase = 0;
     uint64_t kvTBase = 0;
+    // TND 下 V scale 的 64-token 组数基址（按 bIdx 预算并缓存）
+    uint64_t vScaleTBase = 0;
 };
 
 struct StridesConstInfo {

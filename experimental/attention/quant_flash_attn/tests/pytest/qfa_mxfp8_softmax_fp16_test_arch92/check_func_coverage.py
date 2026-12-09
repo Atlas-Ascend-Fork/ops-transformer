@@ -84,7 +84,11 @@ SINGLE = {
     else ("b16..32" if c["B"] <= 32 else "b48+"),
     "varlen": lambda c: f"varlen{int(varlen(c))}",
     "zero": lambda c: f"zero{int(has_zero(c))}",
-    "pscale": lambda c: "ps1" if abs(float(c["p_scale"]) - 1.0) < 1e-9 else "ps<1",
+    "pscale": lambda c: (
+        "ps1"
+        if abs(float(c["p_scale"]) - 1.0) < 1e-9
+        else ("ps>1" if float(c["p_scale"]) > 1.0 else "ps<1")
+    ),
     "nkv": lambda c: f"nkv{c['N_kv']}",
 }
 

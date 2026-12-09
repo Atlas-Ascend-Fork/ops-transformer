@@ -73,6 +73,9 @@ public:
     static constexpr LayOutTypeEnum LAYOUT = layout;
     // Q 按 S1_ONLY 布局(G 并入 M 维), gIdx 恒为 0
     static constexpr InnerMLayout Q_M_LAYOUT = InnerMLayout::S1_ONLY_LAYOUT;
+    // q_scale: BNSD 的 [B,N2,G,S1,Dg] 仍需 G/S1 合并寻址; BSND/TND 的 [B,S,N,G,Dg] 按 S1 行连续搬
+    static constexpr InnerMLayout Q_SCALE_M_LAYOUT =
+        (LAYOUT == LayOutTypeEnum::LAYOUT_BNSD) ? InnerMLayout::GS1_MERGE_LAYOUT : InnerMLayout::S1_ONLY_LAYOUT;
 
     static constexpr FixpipeConfig BMM2_FIXPIPE_CONFIG = {CO2Layout::ROW_MAJOR, true};
     static constexpr GmFormat Q_FORMAT = GetQueryGmFormat<layout>();
@@ -101,8 +104,24 @@ public:
     using L0BType = typename L0BBuffSel<s2BaseSize, dBaseSize>::Type;
     using L0CType = typename L0CBuffSel<mBaseSize, s2BaseSize, dVBaseSize>::Type;
 
-    using KeyScaleGmToL1Type = CopyKeyScaleGmToL1<SCALE_T, K_SCALE_FORMAT, L1Format::NZ, ScaleTrans::DN2NZ>;
-    using ValueScaleGmToL1Type = CopyValueScaleGmToL1<SCALE_T, V_SCALE_FORMAT, L1Format::NZ, ScaleTrans::ND2NZ>;
+    /* ============确定 K/V scale 的搬运方式（PA_NZ 已是 NZ 排布） ============ */
+    template <uint8_t kvLayoutType>
+    struct KeyScaleGmToL1Sel {
+        using Type = std::conditional_t<(kvLayoutType == 3),
+                                        CopyKeyScaleGmToL1<SCALE_T, K_SCALE_FORMAT, L1Format::NZ, ScaleTrans::NO_TRANS>,
+                                        CopyKeyScaleGmToL1<SCALE_T, K_SCALE_FORMAT, L1Format::NZ, ScaleTrans::DN2NZ>>;
+    };
+
+    template <uint8_t kvLayoutType>
+    struct ValueScaleGmToL1Sel {
+        using Type =
+            std::conditional_t<(kvLayoutType == 3),
+                               CopyValueScaleGmToL1<SCALE_T, V_SCALE_FORMAT, L1Format::NZ, ScaleTrans::NO_TRANS>,
+                               CopyValueScaleGmToL1<SCALE_T, V_SCALE_FORMAT, L1Format::NZ, ScaleTrans::ND2NZ>>;
+    };
+
+    using KeyScaleGmToL1Type = typename KeyScaleGmToL1Sel<KvLayoutType>::Type;
+    using ValueScaleGmToL1Type = typename ValueScaleGmToL1Sel<KvLayoutType>::Type;
 
     static constexpr ActualSeqLensMode Q_PARSER_MODE = GetQActSeqMode<LAYOUT>();
     static constexpr ActualSeqLensMode KV_PARSER_MODE = GetKvActSeqMode<LAYOUT, PAGE_ATTENTION>();
@@ -139,7 +158,7 @@ public:
     CopyQueryGmToL1<Q_T, Q_FORMAT, L1Format::NZ, Q_M_LAYOUT> copyQueryGmToL1_;
     CopyKvGmToL1<KV_T, KV_FORMAT> copyKvGmToL1_;
     GlobalTensor<int32_t> blockTableGm_; // 分页 KV(PA_BNBD) 的块表
-    CopyQueryScaleGmToL1<SCALE_T, Q_SCALE_FORMAT> copyQueryScaleGmToL1_;
+    CopyQueryScaleGmToL1<SCALE_T, Q_SCALE_FORMAT, L1Format::NZ, Q_SCALE_M_LAYOUT> copyQueryScaleGmToL1_;
     KeyScaleGmToL1Type copyKeyScaleGmToL1_;
     ValueScaleGmToL1Type copyValueScaleGmToL1_;
 
@@ -257,6 +276,11 @@ public:
         if constexpr (GmLayoutParams<KV_FORMAT>::CATEGORY == FormatCategory::GM_KV_PA_BNBD) {
             kvGmTensor.offsetCalculator.Init(n2Size, kvCacheBlockSize, headDim, blockTableGm_,
                                              constInfo_.maxBlockNumPerBatch, bnStride, n2Stride);
+        } else if constexpr (GmLayoutParams<KV_FORMAT>::CATEGORY == FormatCategory::GM_KV_PA_NZ) {
+            uint32_t d0 = 32 / sizeof(KV_T);
+            uint32_t d1 = headDim / d0;
+            kvGmTensor.offsetCalculator.Init(n2Size, kvCacheBlockSize, d1, d0, blockTableGm_,
+                                             constInfo_.maxBlockNumPerBatch, bnStride, n2Stride);
         } else if constexpr (KV_NEEDS_WZH) {
             kvGmTensor.offsetCalculator.Init(n2Size, headDim, *this->kvSeqParserPtr_);
         } else {
@@ -273,6 +297,13 @@ public:
             kScaleGmTensor.offsetCalculator.Init(n2Size, kvCacheBlockSize, headDim, blockTableGm_,
                                                  constInfo_.maxBlockNumPerBatch, constInfo_.kDescaleStrides.bnStride,
                                                  constInfo_.kDescaleStrides.n2Stride);
+        } else if constexpr (GmLayoutParams<K_SCALE_FORMAT>::CATEGORY == FormatCategory::GM_K_SCALE_PA_NZ) {
+            uint32_t bs0 = 32 / sizeof(KV_T);
+            uint32_t kvCacheBlockSize1 = kvCacheBlockSize / bs0 * MXFP_MULTI_BASE_SIZE;
+            kScaleGmTensor.offsetCalculator.Init(n2Size, kvCacheBlockSize1, headDim / MXFP_MULTI_BASE_SIZE, bs0,
+                                                 blockTableGm_, constInfo_.maxBlockNumPerBatch,
+                                                 constInfo_.kDescaleStrides.bnStride,
+                                                 constInfo_.kDescaleStrides.n2Stride);
         } else if constexpr (KV_NEEDS_WZH) {
             kScaleGmTensor.offsetCalculator.Init(n2Size, headDim, *this->kvSeqParserPtr_);
         } else {
@@ -287,6 +318,12 @@ public:
         vScaleGmTensor.gmTensor.SetGlobalBuffer((__gm__ SCALE_T*)gm);
         if constexpr (GmLayoutParams<V_SCALE_FORMAT>::CATEGORY == FormatCategory::GM_KV_PA_BNBD) {
             vScaleGmTensor.offsetCalculator.Init(n2Size, kvCacheBlockSize, headDim, blockTableGm_,
+                                                 constInfo_.maxBlockNumPerBatch, constInfo_.vDescaleStrides.bnStride,
+                                                 constInfo_.vDescaleStrides.n2Stride);
+        } else if constexpr (GmLayoutParams<V_SCALE_FORMAT>::CATEGORY == FormatCategory::GM_KV_PA_NZ) {
+            uint32_t d0 = 32 / sizeof(KV_T);
+            uint32_t d1 = headDim / d0;
+            vScaleGmTensor.offsetCalculator.Init(n2Size, kvCacheBlockSize, d1, d0, blockTableGm_,
                                                  constInfo_.maxBlockNumPerBatch, constInfo_.vDescaleStrides.bnStride,
                                                  constInfo_.vDescaleStrides.n2Stride);
         } else if constexpr (KV_NEEDS_WZH) {
@@ -330,13 +367,24 @@ public:
     {
         uint32_t dstStride = (runInfo.actMSize + 31) >> 5 << 5;
         FaL1Tensor<SCALE_T, L1Format::NZ> l1Tensor{.tensor = dstTensor, .rowCount = dstStride};
-        GmCoordGs1Merge gmCoord{.bIdx = Q_NEEDS_WZH ? 0U : runInfo.bIdx,
-                                .n2Idx = runInfo.realN2Idx,
-                                .gS1Idx = runInfo.gS1Idx,
-                                .dIdx = 0,
-                                .gS1DealSize = runInfo.actMSize,
-                                .dDealSize = dBaseSize / MXFP_GROUP_SIZE};
-        copyQueryScaleGmToL1_(l1Tensor, queryScaleGm_, gmCoord);
+        if constexpr (Q_SCALE_M_LAYOUT == InnerMLayout::S1_ONLY_LAYOUT) {
+            GmCoordS1Only gmCoord{.bIdx = Q_NEEDS_WZH ? 0U : runInfo.bIdx,
+                                  .n2Idx = runInfo.realN2Idx,
+                                  .gIdx = 0,
+                                  .s1Idx = runInfo.gS1Idx,
+                                  .dIdx = 0,
+                                  .s1DealSize = runInfo.actMSize,
+                                  .dDealSize = dBaseSize / MXFP_GROUP_SIZE};
+            copyQueryScaleGmToL1_(l1Tensor, queryScaleGm_, gmCoord);
+        } else {
+            GmCoordGs1Merge gmCoord{.bIdx = Q_NEEDS_WZH ? 0U : runInfo.bIdx,
+                                    .n2Idx = runInfo.realN2Idx,
+                                    .gS1Idx = runInfo.gS1Idx,
+                                    .dIdx = 0,
+                                    .gS1DealSize = runInfo.actMSize,
+                                    .dDealSize = dBaseSize / MXFP_GROUP_SIZE};
+            copyQueryScaleGmToL1_(l1Tensor, queryScaleGm_, gmCoord);
+        }
     }
 
     __aicore__ inline void CopyKeyTile(const LocalTensor<KV_T>& dstTensor, RunInfoX& runInfo, uint32_t s2RealSize,
@@ -392,12 +440,13 @@ public:
     {
         uint32_t rowCount = mm2BaseK / MXFP_DIVISOR_SIZE;
         FaL1Tensor<SCALE_T, L1Format::NZ> l1Tensor{.tensor = dstTensor, .rowCount = rowCount};
-        GmKvCoord gmCoord{.bIdx = runInfo.bIdx,
-                          .n2Idx = runInfo.n2Idx,
-                          .s2Idx = s2Offset,
-                          .dIdx = 0,
-                          .s2DealSize = s2ScaleUnits,
-                          .dDealSize = constInfo_.dSizeV * MXFP_MULTI_BASE_SIZE};
+        GmKvCoord gmCoord{
+            .bIdx = (GmLayoutParams<V_SCALE_FORMAT>::CATEGORY == FormatCategory::GM_V_SCALE_TND) ? 0U : runInfo.bIdx,
+            .n2Idx = runInfo.n2Idx,
+            .s2Idx = s2Offset,
+            .dIdx = 0,
+            .s2DealSize = s2ScaleUnits,
+            .dDealSize = constInfo_.dSizeV * MXFP_MULTI_BASE_SIZE};
         copyValueScaleGmToL1_(l1Tensor, valueScaleGm_, gmCoord);
     }
 
@@ -433,6 +482,12 @@ public:
             valueGm_.gmTensor.SetGlobalBuffer((__gm__ KV_T*)(vGmOrigin_ + runInfo.kvTBase * vStrideT * sizeof(KV_T)));
             keyScaleGm_.gmTensor.SetGlobalBuffer(
                 (__gm__ SCALE_T*)(kScaleGmOrigin_ + runInfo.kvTBase * ksStrideT * sizeof(SCALE_T)));
+            // V scale 仅 TND 非PA 需要按批偏移；PA 格式由 offsetCalculator 内部按 bIdx 处理
+            if constexpr (GmLayoutParams<V_SCALE_FORMAT>::CATEGORY == FormatCategory::GM_V_SCALE_TND) {
+                const uint64_t vsStrideT = valueScaleGm_.offsetCalculator.GetStrideT();
+                valueScaleGm_.gmTensor.SetGlobalBuffer(
+                    (__gm__ SCALE_T*)(vScaleGmOrigin_ + runInfo.vScaleTBase * vsStrideT * sizeof(SCALE_T)));
+            }
         }
     }
 

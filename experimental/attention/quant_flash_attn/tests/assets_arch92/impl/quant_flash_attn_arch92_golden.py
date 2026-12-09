@@ -110,8 +110,8 @@ def _ensure_npu_imports():
     return _HAS_NPU
 
 
-# fp16 exp 表: exp16_patch.txt（与本文件同目录） = 正确舍入参考 + 差异条目(idx:bits, 4170 条),
-# 重建出 int16[32768]; index = bits & 0x7FFF。缺表直接报错, 不回退到通用 exp。
+# fp16 exp 表: exp16_patch.txt（与本文件同目录） = 正确舍入参考 + ±1ulp 掩码,
+# 重建出 int16[65536]; index = half 的 16 位 bit pattern。缺表直接报错, 不回退到通用 exp。
 _EXP16_LUT_BITS = None
 
 
@@ -122,13 +122,13 @@ def _exp16_assets():
 
 
 def _exp16_ref_bits(n):
-    """正确舍入的 fp16 exp 参考: 前 n 个非正 half(bit pattern 0x8000 起)的 exp, 舍入到 half."""
+    """正确舍入的 fp16 exp 参考: 16 位 bit pattern 0..n-1 的 exp, 舍入到 half."""
     import math
     import struct
 
     out = []
     for i in range(n):
-        x = struct.unpack("<e", struct.pack("<H", 0x8000 + i))[0]
+        x = struct.unpack("<e", struct.pack("<H", i))[0]
         try:
             out.append(struct.unpack("<H", struct.pack("<e", math.exp(x)))[0])
         except OverflowError:
@@ -137,9 +137,9 @@ def _exp16_ref_bits(n):
 
 
 def _load_exp16_patch():
-    """从 assets/exp16_patch.txt 重建整张表.
+    """从 assets/exp16_patch.txt 重建整张表(65536 项, index = half 的 16 位 bit pattern).
 
-    格式: N <n> / SPARSE / <idx>:<bits> ...  (当前为 4170 条稀疏差异)
+    格式: N 65536 / (MINUS1|PLUS1) <base64 位图> / 可选 <idx>:<bits> 覆盖行
     """
     path = _exp16_assets() / "exp16_patch.txt"
     if not path.exists():
@@ -155,51 +155,42 @@ def _load_exp16_patch():
         ]
         n = int(lines[0].split()[1])  # 头部注释已过滤, lines[0] = "N <n>"
         bits = _exp16_ref_bits(n)
-        if lines[1].split()[0] == "DELTA":
-            delta = int(lines[1].split()[1])
-            mask = base64.b64decode(lines[2].split()[1])
-            for i in range(n):
-                if (mask[i >> 3] >> (i & 7)) & 1:
-                    bits[i] = (bits[i] + delta) & 0xFFFF
-        else:  # SPARSE
-            for ln in lines[2:]:
+        for ln in lines[1:]:
+            tag = ln.split()[0]
+            if tag in ("MINUS1", "PLUS1"):
+                delta = -1 if tag == "MINUS1" else 1
+                mask = base64.b64decode(ln.split()[1])
+                for i in range(n):
+                    if (mask[i >> 3] >> (i & 7)) & 1:
+                        bits[i] = (bits[i] + delta) & 0xFFFF
+            else:  # 稀疏覆盖: <idx>:<bits>
                 idx, hw = ln.split(":")
                 bits[int(idx)] = int(hw, 16)
-        # NaN 区(31745..32767)永远不会被 golden 查到, 填规范 NaN 占位
-        bits.extend([0x7E00] * (32768 - n))
-        raw = struct.pack("<32768H", *bits)
+        raw = struct.pack(f"<{n}H", *bits)
         return torch.frombuffer(bytearray(raw), dtype=torch.int16)
     except Exception:  # 补丁损坏时退回 exp 算子, 不让用例挂死
         return False
 
 
 def _load_exp16_lut():
-    """从 assets/exp16_patch.txt 重建整张 fp16 exp 表(int16 位模式, 32768 项)."""
+    """从 assets/exp16_patch.txt 重建整张 fp16 exp 表(int16 位模式, 65536 项)."""
     global _EXP16_LUT_BITS
     if _EXP16_LUT_BITS is None:
         _EXP16_LUT_BITS = _load_exp16_patch()
     return _EXP16_LUT_BITS
 
 
-# ---- fp16 exp: 只查表 --------------------------------------------------------
-# 硬件 fp16 Exp 不是正确舍入函数(实测 4170/31745 个输入差 1 ulp, 双向), 与 CPU/NPU/aclnn
-# 的任何通用 exp 都不同源; 因此 golden 侧必须按 bit pattern 查硬件 dump 表才能位级对齐.
+# ---- fp16 exp: 查硬件 dump 全表(index = half 的 16 位 bit pattern) ----------
 def _exp16(x_half):
-    """fp16 exp(位级对齐 kernel 的硬件 Exp): 按 bit pattern 查表."""
+    """fp16 exp: 查硬件 exp 全表."""
     lut = _load_exp16_lut()
     if lut is False:
         raise RuntimeError(
             "exp16 查表资产缺失或损坏: 需要 assets/exp16_patch.txt. "
-            "硬件 fp16 Exp 与通用 exp 差 4170/31745, 不能用 torch.exp 替代; "
+            "硬件 fp16 Exp 与正确舍入参考差 ±1 ulp, 不能用 torch.exp 替代; "
             "重建方式见文件头注释。"
         )
-    bits = x_half.view(torch.int16)
-    if bool((bits > 0).any()):  # 正 half 的 bit pattern 也 <= 0x7FFF, 会与负数共用索引
-        raise RuntimeError(
-            "exp16 查表只覆盖 x <= 0: 出现正数 x(通常是 p_scale > 1 时基值 max - ln(pScale) 抬高所致)。"
-            "p_scale > 1 需要扩展正数区间的表, 或改用 p_scale <= 1 的用例。"
-        )
-    idx = bits.to(torch.int64) & 0x7FFF
+    idx = x_half.view(torch.int16).to(torch.int64) & 0xFFFF
     return lut[idx].view(torch.float16)
 
 
@@ -697,8 +688,7 @@ def cpu_mxfp8_golden(
     ln_p_scale_f16 = torch.tensor(
         math.log(pScale_val), dtype=F16
     )  # half 域(LSE 与 Sub 用)
-    # 参数合法性: 用例表/框架传错参数时必须立刻失败, 否则 golden 会静默算出错结果
-    assert 0.0 < pScale_val <= 1.0, f"p_scale={pScale_val} 超出 kernel 支持范围 (0,1]"
+    # 参数合法性: 用例表/框架传错参数时必须立刻失败, 否则 golden 会静默算出错误结果
     assert SPARSE_MODE in (0, 3), f"mask_mode={SPARSE_MODE} 非法(仅支持 0/3)"
     assert INPUT_LAYOUT in ("BNSD", "TND"), f"input_layout={INPUT_LAYOUT} 非法"
     assert len(SEQUSED_Q) == len(SEQUSED_KV) == int(q_t.shape[0]), (

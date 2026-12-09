@@ -67,7 +67,8 @@ def _num_heads_q(q_shape, layout_q):
 
 
 def _num_heads_kv(k_shape, layout_kv):
-    if layout_kv == "PA_BBND":
+    # PA_BBND 与 BSND 的 N 都在 dim[2]（[Bn,Bs,N,D] / [B,S,N,D]），其余在 dim[1]
+    if layout_kv in ("PA_BBND", "BSND", "BSH"):
         return int(k_shape[2])
     return int(k_shape[1])
 

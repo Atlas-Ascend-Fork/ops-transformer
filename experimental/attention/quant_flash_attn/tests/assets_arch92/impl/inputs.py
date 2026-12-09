@@ -100,6 +100,25 @@ def _pad_seq_dim_to_slot(src, slot, layout):
     return torch.cat([src, zeros], dim=dim)
 
 
+def _pad_blocks_to_slot(src, slot):
+    """PA 分页 KV 的首维是页数：表多预分配的页在尾部补零（不会被访问）。
+
+    仅首维不同、其余维一致时生效；页数以 CSV slot 为准。
+    """
+    if src is None or slot is None or len(src.shape) != len(slot.shape):
+        return src
+    if tuple(src.shape) == tuple(slot.shape):
+        return src
+    if any(int(src.shape[i]) != int(slot.shape[i]) for i in range(1, len(src.shape))):
+        return src
+    if int(src.shape[0]) >= int(slot.shape[0]):
+        return src
+    pad_shape = list(src.shape)
+    pad_shape[0] = int(slot.shape[0]) - int(src.shape[0])
+    zeros = torch.zeros(pad_shape, dtype=src.dtype)
+    return torch.cat([src, zeros], dim=0)
+
+
 def _inplace_write(slot, source, slot_name):
     """把 source 原位写进 slot；形状不一致直接报错（补零在调用前完成）。"""
     if slot is None:
@@ -111,7 +130,7 @@ def _inplace_write(slot, source, slot_name):
     if tuple(slot.shape) != tuple(source.shape):
         raise ValueError(
             f"[INPUTS-arch92] {slot_name} 形状不一致: CSV slot {tuple(slot.shape)} "
-            f"!= 计算值 {tuple(source.shape)}；表序列维只允许 >= max(seqused)"
+            f"!= 计算值 {tuple(source.shape)}；表序列维/PA 页数只允许 >= 表格推导值"
         )
     if isinstance(slot, torch.Tensor):
         if slot.dtype == source.dtype:
@@ -336,9 +355,13 @@ def generate_qfa_arch92_inputs(
             f"[INPUTS-arch92] layout_q/layout_out={layout_q}/{layout_out} 与表格 "
             f"{geo['layout']} 不一致"
         )
-    if geo["enable_pa"] and str(layout_kv).upper() != "PA_BNBD":
+    if geo["enable_pa"] and str(layout_kv).upper() not in (
+        "PA_BNBD",
+        "PA_BBND",
+        "PA_NZ",
+    ):
         raise ValueError(
-            f"[INPUTS-arch92] PA 用例的 layout_kv 必须是 PA_BNBD, 收到 {layout_kv}"
+            f"[INPUTS-arch92] PA 用例的 layout_kv 必须是 PA_BNBD/PA_BBND/PA_NZ, 收到 {layout_kv}"
         )
     _check_slots(
         geo,
@@ -385,7 +408,7 @@ def generate_qfa_arch92_inputs(
                 geo["block_size"],
                 table,
                 is_scale=False,
-                kv_layout="PA_BNBD",
+                kv_layout=geo["kv_cache_layout"],
                 total_blocks=total_blocks,
             )
         k_packed = arch92_golden_mod.e8m0_to_fp32(data["k_descale"])
@@ -400,7 +423,7 @@ def generate_qfa_arch92_inputs(
                 table,
                 is_scale=True,
                 is_vscale=False,
-                kv_layout="PA_BNBD",
+                kv_layout=geo["kv_cache_layout"],
                 total_blocks=total_blocks,
             )
         )
@@ -417,11 +440,16 @@ def generate_qfa_arch92_inputs(
                 table,
                 is_scale=True,
                 is_vscale=True,
-                kv_layout="PA_BNBD",
+                kv_layout=geo["kv_cache_layout"],
                 total_blocks=total_blocks,
                 group_size=32,
             )
         )
+        # 表多预分配的页：按 CSV slot 首维补零，页数由表决定（与算子按首维取 totalBlockNum 一致）
+        final["k"] = _pad_blocks_to_slot(final["k"], k)
+        final["v"] = _pad_blocks_to_slot(final["v"], v)
+        final["k_descale"] = _pad_blocks_to_slot(final["k_descale"], dequant_scale_k)
+        final["v_descale"] = _pad_blocks_to_slot(final["v_descale"], dequant_scale_v)
         if geo["layout"] == "TND":
             cu_q = _cu_prefix(geo["slot_q"])
             final["q"] = qfa_layout_mod.convert_q_bnsd_to_layout(
@@ -434,6 +462,10 @@ def generate_qfa_arch92_inputs(
                 "TND",
                 cu_seqlens=cu_q,
             )
+        elif geo["layout"] == "BSND":
+            # Q/Out 为 BSND, KV 仍是分页布局: 只换 Q 与 Q scale 的 N/S 两轴
+            final["q"] = data["q"].permute(0, 2, 1, 3).contiguous()
+            final["q_descale"] = data["q_descale"].permute(0, 2, 1, 3, 4).contiguous()
         block_table_values = table
     elif geo["layout"] == "TND":
         cu_q = _cu_prefix(geo["slot_q"])
@@ -466,6 +498,13 @@ def generate_qfa_arch92_inputs(
         final["v_descale"] = common.bnsd_to_tnd_vscale(
             data["v_descale"], seq_kv, pad_odd_group=True
         )
+    elif geo["layout"] == "BSND":
+        # BSND 与 BNSD 只差 N/S 换序: 数据 4D, 三份 descale 5D 统一交换第 1/2 轴
+        final["q"] = data["q"].permute(0, 2, 1, 3).contiguous()
+        final["k"] = data["k"].permute(0, 2, 1, 3).contiguous()
+        final["v"] = data["v"].permute(0, 2, 1, 3).contiguous()
+        for _name in ("q_descale", "k_descale", "v_descale"):
+            final[_name] = data[_name].permute(0, 2, 1, 3, 4).contiguous()
 
     # 布局搬运后按表序列维补零，再原位写 slot
     slots = {

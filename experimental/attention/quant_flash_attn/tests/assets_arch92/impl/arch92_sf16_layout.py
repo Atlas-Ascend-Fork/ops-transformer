@@ -92,21 +92,26 @@ def ceil_div(a, b):
 
 
 def _slot_lens(case, key, seqused):
-    """cu_seqlens 覆盖的每 batch slot 长度（padding 行）。缺省即 seqused。"""
+    """每 batch slot 长度（含 padding 行）。seqused 缺省时只按 cu_seqlens 差分。"""
     raw = case.get(key)
     if raw is None:
-        return list(seqused)
+        return None if seqused is None else list(seqused)
     values = [int(x) for x in raw]
-    if len(values) != len(seqused) + 1 or values[0] != 0:
+    if len(values) < 2 or values[0] != 0:
         raise ValueError(
             f"{case.get('name')}: {key}={values} 必须是长度 B+1 且首项为 0"
         )
-    slots = [values[i + 1] - values[i] for i in range(len(seqused))]
-    for index, (slot, used) in enumerate(zip(slots, seqused)):
-        if slot < used:
+    slots = [values[i + 1] - values[i] for i in range(len(values) - 1)]
+    if seqused is not None:
+        if len(slots) != len(seqused):
             raise ValueError(
-                f"{case.get('name')}: {key} 第 {index} 段 slot={slot} < seqused={used}"
+                f"{case.get('name')}: {key} 段数 {len(slots)} 与 seqused 长度 {len(seqused)} 不一致"
             )
+        for index, (slot, used) in enumerate(zip(slots, seqused)):
+            if slot < used:
+                raise ValueError(
+                    f"{case.get('name')}: {key} 第 {index} 段 slot={slot} < seqused={used}"
+                )
     return slots
 
 
@@ -115,36 +120,13 @@ def normalize_case(case):
     B = int(case["B"])
     max_seqlen_q = int(case.get("max_seqlen_q") or 0)
     max_seqlen_kv = int(case.get("max_seqlen_kv") or 0)
-    seqused_absent_q = case.get("seqused_q") is None
-    seqused_absent_kv = case.get("seqused_kv") is None
-    if seqused_absent_q != seqused_absent_kv:
-        raise ValueError(f"{case.get('name')}: seqused_q/kv 必须同时给出或同时缺省")
-    if seqused_absent_q:
-        name_layout = str(case.get("input_layout") or "BNSD").upper()
-        if name_layout != "BNSD" or bool(case.get("enable_pa", False)):
-            raise ValueError(
-                f"{case.get('name')}: 只支持非 varlen 的 BNSD decode（seqused 缺省）"
-            )
-        if max_seqlen_q <= 0 or max_seqlen_kv <= 0:
-            raise ValueError(
-                f"{case.get('name')}: seqused 缺省时必须给 max_seqlen_q/kv"
-            )
-        seq_q = [max_seqlen_q] * B
-        seq_kv = [max_seqlen_kv] * B
-    else:
-        seq_q = [int(x) for x in case["seqused_q"]]
-        seq_kv = [int(x) for x in case["seqused_kv"]]
-        if len(seq_q) != B or len(seq_kv) != B:
-            raise ValueError(
-                f"{case.get('name')}: seqused 长度 {len(seq_q)}/{len(seq_kv)} 与 B={B} 不一致"
-            )
 
     D = int(case["D"])
     if D % GROUP_SIZE != 0:
         raise ValueError(f"{case.get('name')}: D={D} 不是 {GROUP_SIZE} 的整数倍")
 
     layout = str(case.get("input_layout") or "BNSD").upper()
-    if layout not in ("BNSD", "TND"):
+    if layout not in ("BNSD", "BSND", "TND"):
         raise ValueError(f"{case.get('name')}: 不支持的 input_layout={layout}")
 
     mask_mode = int(case.get("mask_mode") or 0)
@@ -152,32 +134,80 @@ def normalize_case(case):
         raise ValueError(f"{case.get('name')}: 不支持的 mask_mode={mask_mode}")
 
     enable_pa = bool(case.get("enable_pa", False))
-    kv_layout = case.get("kv_cache_layout")
+    kv_layout = str(case.get("kv_cache_layout") or "").upper()
     block_size = int(case.get("block_size") or 0)
     if enable_pa:
-        if str(kv_layout or "").upper() != "PA_BNBD":
-            raise ValueError(f"{case.get('name')}: PA 只支持 PA_BNBD, 得到 {kv_layout}")
-        if block_size <= 0 or block_size % GROUP_SIZE != 0:
+        if kv_layout not in ("PA_BNBD", "PA_BBND", "PA_NZ"):
             raise ValueError(
-                f"{case.get('name')}: PA block_size={block_size} 必须是 {GROUP_SIZE} 的整数倍"
+                f"{case.get('name')}: PA 只支持 PA_BNBD/PA_BBND/PA_NZ, 得到 {kv_layout}"
             )
+        if block_size < 64 or block_size % 64 != 0:
+            raise ValueError(
+                f"{case.get('name')}: PA block_size={block_size} 必须是 >=64 且为 64 的整数倍"
+            )
+
+    layout_kv = kv_layout if enable_pa else layout
+    seqused_absent_q = case.get("seqused_q") is None
+    seqused_absent_kv = case.get("seqused_kv") is None
+
+    def _used_lens(side, seqused, max_len, side_layout):
+        """seqused 缺省时的每 batch 有效长度，与 host seq_len_checker 规则一致。"""
+        if seqused is not None:
+            values = [int(x) for x in seqused]
+            if len(values) != B:
+                raise ValueError(
+                    f"{case.get('name')}: {side} 长度 {len(values)} 与 B={B} 不一致"
+                )
+            return values
+        if side_layout == "TND":
+            # TND 下 seqused 可选: kernel 回退到 cu_seqlens 差分
+            return None
+        if max_len > 0:
+            return [max_len] * B
+        raise ValueError(
+            f"{case.get('name')}: layout={side_layout} 下 seqused 缺省时必须给 max_seqlen"
+        )
+
+    if enable_pa and seqused_absent_kv:
+        raise ValueError(f"{case.get('name')}: PA 场景 seqused_kv 必传")
+
+    seq_q = _used_lens("seqused_q", case.get("seqused_q"), max_seqlen_q, layout)
+    seq_kv = _used_lens("seqused_kv", case.get("seqused_kv"), max_seqlen_kv, layout_kv)
+    slot_q = _slot_lens(case, "cu_seqlens_q", seq_q)
+    slot_kv = _slot_lens(case, "cu_seqlens_kv", seq_kv)
+    if layout == "TND":
+        if slot_q is None:
+            raise ValueError(f"{case.get('name')}: TND 必须给 cu_seqlens_q")
+        if seq_q is None:
+            seq_q = slot_q
+    elif slot_q is None:
+        slot_q = seq_q
+    if layout_kv == "TND":
+        if slot_kv is None:
+            raise ValueError(f"{case.get('name')}: layout_kv=TND 必须给 cu_seqlens_kv")
+        if seq_kv is None:
+            seq_kv = slot_kv
+    elif slot_kv is None:
+        slot_kv = seq_kv
+    if len(slot_q) != B or len(slot_kv) != B:
+        raise ValueError(
+            f"{case.get('name')}: slot 长度 {len(slot_q)}/{len(slot_kv)} 与 B={B} 不一致"
+        )
 
     softmax_scale = case.get("softmax_scale")
     softmax_scale = (
         1.0 / math.sqrt(D) if softmax_scale is None else float(softmax_scale)
     )
 
-    slot_q = _slot_lens(case, "cu_seqlens_q", seq_q)
-    slot_kv = _slot_lens(case, "cu_seqlens_kv", seq_kv)
     if layout != "TND" and (slot_q != seq_q or slot_kv != seq_kv):
         raise ValueError(
-            f"{case.get('name')}: BNSD 不支持 cu_seqlens 覆盖，请用 S1_table/S2_table"
+            f"{case.get('name')}: 非 TND 布局不支持 cu_seqlens 覆盖，请用 S1_table/S2_table"
         )
     S1_table = int(case.get("S1_table") or max(seq_q))
     S2_table = int(case.get("S2_table") or max(seq_kv))
     if layout != "TND" and (S1_table > max(seq_q) or S2_table > max(seq_kv)):
         raise ValueError(
-            f"{case.get('name')}: BNSD/PA_BNBD 的表 S 必须等于 max(seqused)；"
+            f"{case.get('name')}: BNSD/BSND/PA 的表 S 必须等于 max(seqused)；"
             "需要输出 padding 行请用 TND cu_seqlens"
         )
     max_seqlen_q = max_seqlen_q if max_seqlen_q > 0 else max(seq_q)
@@ -219,7 +249,7 @@ def normalize_case(case):
         "Tkv_slot": sum(slot_kv),
         "layout": layout,
         "enable_pa": enable_pa,
-        "kv_cache_layout": "PA_BNBD" if enable_pa else None,
+        "kv_cache_layout": kv_layout if enable_pa else None,
         "block_size": block_size,
         "pa_shuffle_blocks": bool(case.get("pa_shuffle_blocks", False))
         if enable_pa
@@ -249,12 +279,16 @@ def slot_shapes(geo):
     )
     S1, S2 = geo["S1"], geo["S2"]
     tnd = geo["layout"] == "TND"
+    bsnd = geo["layout"] == "BSND"
     pair = (VSCALE_PACK,)
 
     # q / q_descale：Q 跟随 input_layout（TND 用 slot 长度，含 padding 行）
     if tnd:
         q_shape = (geo["Tq_slot"], N_q, D)
         q_descale_shape = (geo["Tq_slot"], N_q, G) + pair
+    elif bsnd:
+        q_shape = (B, geo["S1_table"], N_q, D)
+        q_descale_shape = (B, geo["S1_table"], N_q, G) + pair
     else:
         q_shape = (B, N_q, geo["S1_table"], D)
         q_descale_shape = (B, N_q, geo["S1_table"], G) + pair
@@ -262,9 +296,25 @@ def slot_shapes(geo):
     if geo["enable_pa"]:
         _, nblocks, max_blocks = pa_block_counts(geo)
         bs = geo["block_size"]
-        kv_shape = (nblocks, N_kv, bs, D)
-        k_descale_shape = (nblocks, N_kv, bs, G) + pair
-        v_descale_shape = (nblocks, N_kv, bs // GROUP_SIZE, D) + pair
+        pa_layout = geo["kv_cache_layout"]
+        if pa_layout == "PA_BBND":
+            kv_shape = (nblocks, bs, N_kv, D)
+            k_descale_shape = (nblocks, bs, N_kv, G) + pair
+            v_descale_shape = (nblocks, bs // GROUP_SIZE, N_kv, D) + pair
+        elif pa_layout == "PA_NZ":
+            kv_shape = (nblocks, N_kv, D // 32, bs, 32)
+            k_descale_shape = (nblocks, N_kv, bs // 16, G, 16) + pair
+            v_descale_shape = (
+                nblocks,
+                N_kv,
+                D // 16,
+                bs // GROUP_SIZE,
+                16,
+            ) + pair
+        else:
+            kv_shape = (nblocks, N_kv, bs, D)
+            k_descale_shape = (nblocks, N_kv, bs, G) + pair
+            v_descale_shape = (nblocks, N_kv, bs // GROUP_SIZE, D) + pair
         block_table_shape = (B, max_blocks)
         # PA 的 KV 走块表寻址, 不读 cu_seqlens_kv; q 仍是 TND 时算子要求 cu_seqlens_q
         cu_q = (B + 1,) if tnd else None
@@ -276,6 +326,16 @@ def slot_shapes(geo):
             v_descale_shape = (geo["Tv"], N_kv, D) + pair
             cu_q = (B + 1,)
             cu_kv = (B + 1,)
+        elif bsnd:
+            kv_shape = (B, geo["S2_table"], N_kv, D)
+            k_descale_shape = (B, geo["S2_table"], N_kv, G) + pair
+            v_descale_shape = (
+                B,
+                ceil_div(geo["S2_table"], GROUP_SIZE),
+                N_kv,
+                D,
+            ) + pair
+            cu_q = cu_kv = None
         else:
             kv_shape = (B, N_kv, geo["S2_table"], D)
             k_descale_shape = (B, N_kv, geo["S2_table"], G) + pair
@@ -390,20 +450,26 @@ def check_slots(geo, shapes, where="csv", skip_dynamic=True):
                 int(exp[i]) == int(act_t[i]) for i in range(len(exp)) if i != dim
             ):
                 if int(act_t[dim]) >= int(exp[dim]):
-                    continue  # 表序列维更长：合法，数据补零到 slot
+                    continue  # 表声明更长：合法，数据补零到 slot
         raise ValueError(
             f"{geo['name']}: {where} slot {name} 形状 {act_t} 与表格 {exp} 不一致；"
-            "表序列维只允许 >= max(seqused)，其余维必须相等（不允许按块对齐/改 D）"
+            "表序列维/PA 页数只允许 >= 表格推导值，其余维必须相等（不允许按块对齐/改 D）"
         )
     return True
 
 
 def pad_seq_dims(geo):
-    """各 slot 的「序列维」下标；该维允许比 max(seqused) 更长（表 S 是唯一真值）。"""
+    """各 slot 的「可松弛维」下标；该维允许比表格推导值更长（表是唯一真值）。
+
+    非 PA：q/k/v/descale 的序列维允许比 max(seqused) 长（decode padding）。
+    PA：k/v/descale 的首维是页数，允许比 Σceil(seqused/bs) 多预分配，多出的页不参与计算。
+    """
     tnd = geo["layout"] == "TND"
-    qk_dim = 0 if tnd else 2
+    qk_dim = 0 if tnd else (1 if geo["layout"] == "BSND" else 2)
     dims = {0: qk_dim, 3: qk_dim}  # q / q_descale 跟随 q 布局
-    if not geo["enable_pa"]:
+    if geo["enable_pa"]:
+        dims.update({1: 0, 2: 0, 4: 0, 5: 0})
+    else:
         dims.update({1: qk_dim, 2: qk_dim, 4: qk_dim, 5: qk_dim})
     return dims
 
@@ -449,18 +515,29 @@ def attrs_from_call(
     attrs.setdefault("layout_out", layout_out)
     attrs.setdefault("max_seqlen_q", max_seqlen_q)
     attrs.setdefault("max_seqlen_kv", max_seqlen_kv)
-    attrs.setdefault("enable_pa", str(layout_kv).upper() == "PA_BNBD")
+    attrs.setdefault("enable_pa", str(layout_kv).upper().startswith("PA_"))
     return attrs
 
 
 def geo_from_attrs(attrs, where="CSV attributes"):
     """按属性表还原用例几何；缺关键属性直接报错（不做猜测）。"""
     optional_in_decode = {"seqused_q_values", "seqused_kv_values"}
+    layout = str(attrs.get("layout_q") or "").upper()
+    kv_layout = str(attrs.get("kv_cache_layout") or "").upper()
+    enable_pa = kv_layout.startswith("PA_")
+    cu_q = attrs.get("cu_seqlens_q_values")
+    cu_kv = attrs.get("cu_seqlens_kv_values")
+    tnd_optional = set()
+    if layout == "TND" and cu_q:
+        tnd_optional.add("seqused_q_values")
+    if (kv_layout if enable_pa else layout) == "TND" and cu_kv:
+        tnd_optional.add("seqused_kv_values")
     missing = [
         key
         for key in REQUIRED_ATTRS
         if attrs.get(key) is None
         and not (key in optional_in_decode and (attrs.get("max_seqlen_q") or 0) > 0)
+        and key not in tnd_optional
     ]
     if missing:
         raise ValueError(
@@ -468,11 +545,11 @@ def geo_from_attrs(attrs, where="CSV attributes"):
             "（B/N_q/N_kv/D/seqused/layout/PA/mask）唯一确定，请用 "
             "paramset_to_csv_arch92.py 生成用例。"
         )
-    seq_q = list(attrs["seqused_q_values"] or [])
-    seq_kv = list(attrs["seqused_kv_values"] or [])
+    seq_q = list(attrs.get("seqused_q_values") or [])
+    seq_kv = list(attrs.get("seqused_kv_values") or [])
     case = {
         "name": attrs.get("testcase_name"),
-        "B": int(attrs.get("batch_size") or len(seq_q)),
+        "B": int(attrs.get("batch_size") or (len(cu_q) - 1 if cu_q else len(seq_q))),
         "N_q": attrs["N_q"],
         "N_kv": attrs["N_kv"],
         "D": attrs["D"],

@@ -56,6 +56,9 @@ public:
 
     static constexpr bool FLASH_DECODE = isFd;
     static constexpr bool HAS_MASK = hasAtten;
+    // BNSD 走 [B, N, S, D](BNGSD); BSND 走 [B, S, N, D](BSNGD); TND 在下方单独分支
+    static constexpr GmFormat OUT_GM_FORMAT =
+        (outLayout == LayOutTypeEnum::LAYOUT_BSH) ? GmFormat::BSNGD : GmFormat::BNGSD;
 
     static constexpr ActualSeqLensMode Q_MODE = GetQActSeqMode<layout>();
 
@@ -90,11 +93,12 @@ public:
     TEventID vToMte3Id_[2]; // V_MTE3事件: [0]=VfDivAndCast写outputT完→MTE3搬GM, [1]预留
     TBuf<> softmaxMaxBuf_[PRELOAD_N + 1];
     TBuf<> softmaxExpBuf_[PRELOAD_N + 1];
-    TBuf<> softmaxSumBuf_[PRELOAD_N + 1]; // V1 在线 row_sum 终值(每 mloop 一份, fp16 x128)
-    TBuf<> sumF32Buf_;                    // 消费侧 fp16 -> fp32 转换暂存(除法/LSE)
+    // row_sum 状态为 FP32(每 mloop 一份): VF 内完成本 subloop 两半和的 FP32 归并与历史重缩放,
+    // 避免 p_scale>1 时 fp16 饱和
+    TBuf<> softmaxSumBuf_[PRELOAD_N + 1];
+    TBuf<> preLoopSumF32Buf_;   // Update subloop0 保存的历史累积和(FP32)
+    TBuf<> firstLoopSumF32Buf_; // Update subloop0 保存的 subloop0 和(FP32)
     TBuf<> preLoopMaxBuf_;
-    TBuf<> preLoopSumBuf_;
-    TBuf<> firstLoopSumBuf_;
     TBuf<> vselrIndexesBuf_[4];
     TBuf<> expF32Buf_;
     TBuf<> lseTmpBuf_;                             // LSE 的 max(half->float) 暂存
@@ -249,12 +253,12 @@ public:
         uint32_t expBufIdx = runInfo.loop % (PRELOAD_N + 1);
         int64_t stage1Offset = subLoop % DB;
 
-        // softmax 状态(half, 每行 m=128); row_sum 在 V1 全 fp16 累积
+        // softmax 状态: max 为 half(每行 m=128); row_sum 状态与累加在 fp32 域
         LocalTensor<half> maxUb = this->softmaxMaxBuf_[softmaxBufIdx].template Get<half>();
-        LocalTensor<half> sumUb = this->softmaxSumBuf_[softmaxBufIdx].template Get<half>();
+        LocalTensor<float> sumAccUb = this->softmaxSumBuf_[softmaxBufIdx].template Get<float>();
+        LocalTensor<float> preLoopSumF32Ub = this->preLoopSumF32Buf_.template Get<float>();
+        LocalTensor<float> firstLoopSumF32Ub = this->firstLoopSumF32Buf_.template Get<float>();
         LocalTensor<half> preLoopMaxUb = this->preLoopMaxBuf_.template Get<half>();
-        LocalTensor<half> preLoopSumUb = this->preLoopSumBuf_.template Get<half>();
-        LocalTensor<half> firstLoopSumUb = this->firstLoopSumBuf_.template Get<half>();
         LocalTensor<half> expUb = this->softmaxExpBuf_[expBufIdx].template Get<half>();
 
         // C1 FIXPIPE随路cast FP16: bmm1结果直接为half, softmaxscale已随路乘完
@@ -291,29 +295,30 @@ public:
             // NoUpdate: 首个S2 loop无历史max
             if (unlikely(needMask)) {
                 FaVectorApi::ProcessVec1VfDnMxfp8V2<half, INPUT_T, false, s2BaseSizeCur, true>(
-                    stage1CastTensor, maxUb, sumUb, mmRes, expUb, this->vselrIndexesBuf_, pScaleSubLoop0Tensor, vfM,
-                    s2CalcSize, pScaleValue_, negativeHalfScalar_, preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop,
-                    maskLine);
+                    stage1CastTensor, maxUb, sumAccUb, preLoopSumF32Ub, firstLoopSumF32Ub, mmRes, expUb,
+                    this->vselrIndexesBuf_, pScaleSubLoop0Tensor, vfM, s2CalcSize, pScaleValue_, negativeHalfScalar_,
+                    preLoopMaxUb, subLoop, maskLine);
             } else {
                 FaVectorApi::ProcessVec1VfDnMxfp8V2<half, INPUT_T, false, s2BaseSizeCur, false>(
-                    stage1CastTensor, maxUb, sumUb, mmRes, expUb, this->vselrIndexesBuf_, pScaleSubLoop0Tensor, vfM,
-                    originNVf, pScaleValue_, negativeHalfScalar_, preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop,
-                    0);
+                    stage1CastTensor, maxUb, sumAccUb, preLoopSumF32Ub, firstLoopSumF32Ub, mmRes, expUb,
+                    this->vselrIndexesBuf_, pScaleSubLoop0Tensor, vfM, originNVf, pScaleValue_, negativeHalfScalar_,
+                    preLoopMaxUb, subLoop, 0);
             }
         } else {
             // Update: 与历史 max 合并; expUb 输出 O 的重缩放因子(half)
             if (unlikely(needMask)) {
                 FaVectorApi::ProcessVec1VfDnMxfp8V2<half, INPUT_T, true, s2BaseSizeCur, true>(
-                    stage1CastTensor, maxUb, sumUb, mmRes, expUb, this->vselrIndexesBuf_, pScaleSubLoop0Tensor, vfM,
-                    s2CalcSize, pScaleValue_, negativeHalfScalar_, preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop,
-                    maskLine);
+                    stage1CastTensor, maxUb, sumAccUb, preLoopSumF32Ub, firstLoopSumF32Ub, mmRes, expUb,
+                    this->vselrIndexesBuf_, pScaleSubLoop0Tensor, vfM, s2CalcSize, pScaleValue_, negativeHalfScalar_,
+                    preLoopMaxUb, subLoop, maskLine);
             } else {
                 FaVectorApi::ProcessVec1VfDnMxfp8V2<half, INPUT_T, true, s2BaseSizeCur, false>(
-                    stage1CastTensor, maxUb, sumUb, mmRes, expUb, this->vselrIndexesBuf_, pScaleSubLoop0Tensor, vfM,
-                    originNVf, pScaleValue_, negativeHalfScalar_, preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop,
-                    0);
+                    stage1CastTensor, maxUb, sumAccUb, preLoopSumF32Ub, firstLoopSumF32Ub, mmRes, expUb,
+                    this->vselrIndexesBuf_, pScaleSubLoop0Tensor, vfM, originNVf, pScaleValue_, negativeHalfScalar_,
+                    preLoopMaxUb, subLoop, 0);
             }
         }
+
         bmm1ResBuf.SetCrossCore();
 
         this->stage1OutQue_[stage1Offset].template EnQue(stage1CastTensor);
@@ -393,9 +398,7 @@ public:
         LocalTensor<float> maxF32Ub = this->lseTmpBuf_.template Get<float>();
         LocalTensor<half> maxUb = this->softmaxMaxBuf_[runInfo.mloop % (PRELOAD_N + 1)].template Get<half>();
         Cast(maxF32Ub, maxUb, RoundMode::CAST_NONE, mBaseSize); // half->float无损
-        LocalTensor<half> sumH = this->softmaxSumBuf_[runInfo.mloop % (PRELOAD_N + 1)].template Get<half>();
-        LocalTensor<float> sumUb = this->sumF32Buf_.template Get<float>();
-        Cast(sumUb, sumH, RoundMode::CAST_NONE, mBaseSize);        // fp16 存量 -> fp32 供 LSE
+        LocalTensor<float> sumUb = this->softmaxSumBuf_[runInfo.mloop % (PRELOAD_N + 1)].template Get<float>();
         float pScaleRec = 1.0f / pScaleValue_;                     // pScale默认1.0, lse = max + ln(rs/pScale)
         float minValueF = static_cast<float>(negativeHalfScalar_); // 无效行 max(float 域)
         // LSE 结果走 VECOUT 队列, 由 EnQue/DeQue/FreeTensor 管理同步
@@ -461,8 +464,8 @@ public:
         uint32_t vecMSize = runInfo.actVecMSize;
         LocalTensor<float> mmRes = bmm2ResBuf.template GetTensor<float>(); // d x 128 float(仅 O)
         LocalTensor<float> stage2OutUb = this->stage2OutBuf_.template Get<float>();
-        // row_sum 由 V1 在线累积(mloop 维度, fp16 存储)
-        LocalTensor<half> sumH = this->softmaxSumBuf_[runInfo.mloop % (PRELOAD_N + 1)].template Get<half>();
+        // row_sum 由 V1 在线累积(mloop 维度, fp32 存储)
+        LocalTensor<float> sumH = this->softmaxSumBuf_[runInfo.mloop % (PRELOAD_N + 1)].template Get<float>();
         LocalTensor<float> expF32Ub = this->expF32Buf_.template Get<float>();
         WaitFlag<HardEvent::MTE3_V>(mte3ToVId_[0]);
         // 跨S2分块累积: 首块纯拷贝起步(无需exp), 后续乘加
@@ -477,9 +480,7 @@ public:
         if (unlikely(runInfo.isLastS2Loop)) {
             PipeBarrier<PIPE_V>();
             LocalTensor<bfloat16_t> outputT = mmRes.template ReinterpretCast<bfloat16_t>();
-            LocalTensor<float> sumUb = this->sumF32Buf_.template Get<float>();
-            Cast(sumUb, sumH, RoundMode::CAST_NONE, mBaseSize); // fp16 存量 -> fp32 供除法
-            FaVectorApi::VfDivAndCast(outputT, stage2OutUb, sumUb);
+            FaVectorApi::VfDivAndCast(outputT, stage2OutUb, sumH);
             if constexpr (HAS_MASK) {
                 ZeroInvalidRows(outputT, runInfo, vecMSize);
             }
@@ -505,7 +506,7 @@ public:
                 CopyAttenOutUbToGm<OUTPUT_T, OUT_FORMAT, UbFormat::S1_ONLY> copyAttenOutUbToGm;
                 copyAttenOutUbToGm(outGmTensor, ubTensor, gmCoord);
             } else {
-                constexpr GmFormat OUT_FORMAT = GmFormat::BNGSD;
+                constexpr GmFormat OUT_FORMAT = OUT_GM_FORMAT;
                 FaGmTensor<OUTPUT_T, OUT_FORMAT, int32_t> outGmTensor;
                 outGmTensor.gmTensor = attentionOutGm_;
                 outGmTensor.offsetCalculator.Init(constInfo_.bSize, constInfo_.realN2Size, constInfo_.realGSize,
@@ -519,7 +520,7 @@ public:
                 // 复用 outputT 前必须等第一组的 MTE3 拷贝读完
                 SetFlag<HardEvent::MTE3_V>(vToMte3Id_[0]);
                 WaitFlag<HardEvent::MTE3_V>(vToMte3Id_[0]);
-                FaVectorApi::VfDivAndCast(outputT, stage2OutUb[outGroupD * mBaseSize], sumUb);
+                FaVectorApi::VfDivAndCast(outputT, stage2OutUb[outGroupD * mBaseSize], sumH);
                 if constexpr (HAS_MASK) {
                     ZeroInvalidRows(outputT, runInfo, vecMSize);
                 }
@@ -534,7 +535,7 @@ public:
                     CopyAttenOutUbToGm<OUTPUT_T, OUT_FORMAT, UbFormat::S1_ONLY> copyG2;
                     copyG2(outGmTensor2, ubTensor, gmCoord);
                 } else {
-                    constexpr GmFormat OUT_FORMAT = GmFormat::BNGSD;
+                    constexpr GmFormat OUT_FORMAT = OUT_GM_FORMAT;
                     FaGmTensor<OUTPUT_T, OUT_FORMAT, int32_t> outGmTensor2;
                     outGmTensor2.gmTensor = attentionOutGm_[outGroupD];
                     outGmTensor2.offsetCalculator.Init(constInfo_.bSize, constInfo_.realN2Size, constInfo_.realGSize,
@@ -578,13 +579,12 @@ public:
         constexpr uint32_t stage1BufSize = (s2SplitSize == 128U) ? (16640U + 256U) : (2U * 16640U + 256U);
         tPipe_->InitBuffer(stage1OutQue_[0], 1, stage1BufSize);
         tPipe_->InitBuffer(stage1OutQue_[1], 1, stage1BufSize);
-        // V1 在线 row_sum: 每 mloop 一份 fp16 终值
-        tPipe_->InitBuffer(softmaxSumBuf_[0], mBaseSize * sizeof(half));
-        tPipe_->InitBuffer(softmaxSumBuf_[1], mBaseSize * sizeof(half));
-        tPipe_->InitBuffer(softmaxSumBuf_[2], mBaseSize * sizeof(half));
-        tPipe_->InitBuffer(preLoopSumBuf_, mBaseSize * sizeof(half));
-        tPipe_->InitBuffer(firstLoopSumBuf_, mBaseSize * sizeof(half));
-        tPipe_->InitBuffer(sumF32Buf_, mBaseSize * sizeof(float));
+        // V1 在线 row_sum: 每 mloop 一份 fp32 终值; 本 subloop 两半和的 FP32 归并在 VF 内完成
+        tPipe_->InitBuffer(softmaxSumBuf_[0], mBaseSize * sizeof(float));
+        tPipe_->InitBuffer(softmaxSumBuf_[1], mBaseSize * sizeof(float));
+        tPipe_->InitBuffer(softmaxSumBuf_[2], mBaseSize * sizeof(float));
+        tPipe_->InitBuffer(preLoopSumF32Buf_, mBaseSize * sizeof(float));
+        tPipe_->InitBuffer(firstLoopSumF32Buf_, mBaseSize * sizeof(float));
         tPipe_->InitBuffer(expF32Buf_, mBaseSize * sizeof(float));
         tPipe_->InitBuffer(lseTmpBuf_, mBaseSize * sizeof(float));
         // LSE 输出 buffer: 2*mBaseSize 个 float(结果 + WriteLseInf 的 FLOAT_INF 填充块)
