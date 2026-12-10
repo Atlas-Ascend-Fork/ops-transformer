@@ -159,7 +159,7 @@ English | [简体中文](./README.md)
     <tr>
       <td>eps</td>
       <td>Optional attribute</td>
-      <td>Stability term ε for residual scoring. The value must be finite and positive. The default is <code>1e-6</code>.</td>
+      <td>Stability term ε for residual scoring. The value must be in <code>[FLT_MIN, FLT_MAX]</code>. The default is <code>1e-6</code>.</td>
       <td>FLOAT32</td>
       <td>-</td>
     </tr>
@@ -175,12 +175,11 @@ English | [简体中文](./README.md)
 
 ## Constraints
 
-- When output RMSNorm is enabled, `output_norm_eps` must be in `[FLT_MIN, FLT_MAX]`, where `FLT_MIN = 2^-126 ≈ 1.1754943508222875e-38` and `FLT_MAX ≈ 3.4028234663852886e38`. Subnormal epsilon values are unsupported because the default Sqrt FTZ mode flushes them to zero.
+- When output RMSNorm is enabled, `output_norm_eps` must be in `[FLT_MIN, FLT_MAX]`, where `FLT_MIN = 2^-126 ≈ 1.1754943508222875e-38` and `FLT_MAX ≈ 3.4028234663852886e38`.
 - For non-empty workloads, `T` and `D` must be known positive integers, with `1 <= D <= 8192`. Empty tensor behavior is described in [aclnnBlockAttnResUpdate](docs/aclnnBlockAttnResUpdate_en.md#constraints), [aclnnBlockAttnResUpdateV2](docs/aclnnBlockAttnResUpdateV2_en.md#constraints), and the [PyTorch API](docs/torchapi_block_attn_res_update_en.md#constraints).
 - `partial_block`, `delta`, `numerator`, the output `partial_block`, and `h` have shape `[T, D]`. `pseudo_query` and a supplied `output_norm_weight` have shape `[D]`. `logit_max` and `exp_sum` have shape `[T]`.
 - For each token in a non-empty workload, the historical state must represent a non-empty history. `numerator` and `logit_max` must contain finite values, and `exp_sum` must contain finite, strictly positive values. All three tensors must describe the same online Softmax state. Host validation does not read these element values.
 - `T * D` must fit in `int64_t`, and the token count assigned to a core must fit in `uint32_t`.
-- The full hidden dimension, optional normalization weight, and double buffers must fit within the Unified Buffer (UB) budget.
 - Output RMSNorm acts on the BFLOAT16 attention mixture. `partial_block` stores the FLOAT32 residual sum in place. Input zeros, extreme values, NaN, and Inf receive no additional handling.
 
 ## Invocation

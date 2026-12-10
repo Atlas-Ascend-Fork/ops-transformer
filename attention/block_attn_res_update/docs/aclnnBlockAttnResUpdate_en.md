@@ -213,7 +213,7 @@ aclnnStatus aclnnBlockAttnResUpdate(
         <td>eps (double)</td>
         <td>Input</td>
         <td>The numerical stability term for the RMS score of the current residual; ε in the formulas.</td>
-        <td>Must be finite and positive. For non-empty workloads, the value after conversion to FLOAT32 must also be finite and greater than 0.</td>
+        <td>The value must be in <code>[FLT_MIN, FLT_MAX]</code>.</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -291,7 +291,7 @@ aclnnStatus aclnnBlockAttnResUpdate(
             <li><code>T &lt; 0</code>, or <code>D</code> is not in the range <code>[0, 8192]</code>.</li>
             <li>In non-empty cases, <code>T * D</code> exceeds the range representable by <code>int64_t</code>.</li>
             <li>Any input or output Tensor is a non-contiguous Tensor.</li>
-            <li><code>eps</code> is not a finite positive number.</li>
+            <li><code>eps</code> is outside <code>[FLT_MIN, FLT_MAX]</code>.</li>
           </ul>
         </td>
       </tr>
@@ -361,7 +361,7 @@ aclnnStatus aclnnBlockAttnResUpdate(
 ## Constraints
 
 - Empty tensors must satisfy the shape relationships in the parameter table. Required tensors must be supplied as tensor objects.
-- For non-empty workloads, `T * D` must fit in `int64_t`, and the FLOAT32 conversion of `eps` must be finite and positive. The per-core token count must fit in `uint32_t`, and the data for the full hidden dimension must fit in the unified buffer (UB).
+- For non-empty workloads, `T * D` must fit in `int64_t`. The per-core token count must fit in `uint32_t`.
 - For each token in a non-empty workload, `numerator` and `logitMax` must contain finite values, and `expSum` must contain finite, strictly positive values. All three inputs must describe the same non-empty historical online Softmax state. Host validation does not read their elements.
 - Deterministic computation
 

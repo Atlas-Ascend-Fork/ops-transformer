@@ -328,9 +328,10 @@ static bool CheckContiguous(const char* apiName, const BlockAttnResUpdateParams&
 
 static bool CheckEps(const char* apiName, double eps)
 {
-    OP_CHECK(std::isfinite(eps) && eps > 0.0,
-             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(apiName, "eps", std::to_string(eps),
-                                                   "The value of eps must be finite and greater than 0"),
+    OP_CHECK(eps >= std::numeric_limits<float>::min() && eps <= std::numeric_limits<float>::max(),
+             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                 apiName, "eps", std::to_string(eps),
+                 "The value of eps must be in [FLT_MIN, FLT_MAX] before conversion to FLOAT"),
              return false);
     return true;
 }

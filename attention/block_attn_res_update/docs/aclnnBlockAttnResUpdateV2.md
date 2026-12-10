@@ -244,7 +244,7 @@ aclnnStatus aclnnBlockAttnResUpdateV2(
         <td style="white-space: nowrap;">eps（double）</td>
         <td>输入</td>
         <td>当前残差RMS score计算的数值稳定项，对应公式中的ε。</td>
-        <td>必须为有限正数。非空计算时，转换为FLOAT32后的值也必须有限且大于0。</td>
+        <td>取值范围为<code>[FLT_MIN, FLT_MAX]</code>。</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -254,7 +254,7 @@ aclnnStatus aclnnBlockAttnResUpdateV2(
         <td style="white-space: nowrap;">outputNormEps（double）</td>
         <td>输入</td>
         <td>输出RMSNorm的独立数值稳定项，对应公式中的ε_out。</td>
-        <td>outputNormWeightOptional非空时，转换为FLOAT32前的值必须在<code>[FLT_MIN, FLT_MAX]</code>范围内；outputNormWeightOptional为nullptr时忽略本参数，不校验其取值。</td>
+        <td>outputNormWeightOptional非空时，取值范围为<code>[FLT_MIN, FLT_MAX]</code>；outputNormWeightOptional为nullptr时忽略本参数。</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -332,8 +332,8 @@ aclnnStatus aclnnBlockAttnResUpdateV2(
             <li>Tensor维度数或各参数之间的shape关系不符合参数说明，包括非空outputNormWeightOptional必须为[D]。</li>
             <li>T小于0、D不在[0, 8192]内，或非空场景T * D超出int64_t可表示范围。</li>
             <li>必选Tensor或非空outputNormWeightOptional为非连续Tensor。</li>
-            <li>eps不是有限正数。</li>
-            <li>outputNormWeightOptional非空时，outputNormEps转换为FLOAT32前的值不在<code>[FLT_MIN, FLT_MAX]</code>范围内。</li>
+            <li>eps不在<code>[FLT_MIN, FLT_MAX]</code>范围内。</li>
+            <li>outputNormWeightOptional非空时，outputNormEps不在<code>[FLT_MIN, FLT_MAX]</code>范围内。</li>
           </ul>
         </td>
       </tr>
@@ -404,9 +404,9 @@ aclnnStatus aclnnBlockAttnResUpdateV2(
 
 - **组合约束**：`partialBlockRef`、`delta`、`numerator`、`h`的shape均为`[T, D]`；`pseudoQuery`和非空`outputNormWeightOptional`为`[D]`；`logitMax`、`expSum`为`[T]`。
 - **空Tensor**：`T == 0`或`D == 0`时，完成第一段接口的参数校验后返回对应shape的空输出，不启动计算Kernel。必选Tensor不能用`nullptr`代替；传入权重时仍需满足`[D]`、dtype、ND格式和连续性约束，`outputNormEps`仍会校验。
-- **非空计算范围**：`T > 0`，`1 <= D <= 8192`，`T * D`不能超出`int64_t`可表示范围；按核切分后的T大小须能由`uint32_t`表示。完整D维数据及可选权重必须满足统一缓冲区（Unified Buffer，UB）预算，否则Tiling失败。
+- **非空计算范围**：`T > 0`，`1 <= D <= 8192`，`T * D`不能超出`int64_t`可表示范围；按核切分后的T大小须能由`uint32_t`表示。
 - **历史状态**：非空计算时，调用者须保证每个token的历史集合非空，`numerator`和`logitMax`中的元素有限，`expSum`中的元素有限且严格大于0，并且三者来自同一份历史在线Softmax状态。本接口不更新这三个输入，也不读取其元素值进行Host校验；不支持以`logitMax=-inf`、`expSum=0`和零`numerator`表示的空历史状态。
-- **输出归一化epsilon**：启用输出RMSNorm时，在转换为FLOAT32前校验`outputNormEps`位于`[FLT_MIN, FLT_MAX]`范围内；`FLT_MIN = 2^-126 ≈ 1.1754943508222875e-38`，`FLT_MAX ≈ 3.4028234663852886e38`。默认Sqrt采用FTZ模式，不能使用次正规epsilon保证全零混合结果的分母非零。
+- **输出归一化epsilon**：启用输出RMSNorm时，`outputNormEps`的取值范围为`[FLT_MIN, FLT_MAX]`；`FLT_MIN = 2^-126 ≈ 1.1754943508222875e-38`，`FLT_MAX ≈ 3.4028234663852886e38`。
 - **精度与数值**：`eps`和启用时的`outputNormEps`转换为FLOAT32后参与计算，二者用途独立。输出RMSNorm使用已经舍入为BFLOAT16的混合结果，不省略该舍入过程。输入元素中的零值、极值、NaN或Inf不做额外处理，平方、乘法或累加溢出时可能产生非有限结果。
 - **确定性计算**：
 

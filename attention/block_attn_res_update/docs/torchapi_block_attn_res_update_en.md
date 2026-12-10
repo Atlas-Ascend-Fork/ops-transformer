@@ -100,7 +100,7 @@ cann_ops_transformer.block_attn_res_update(
 | `numerator` | Tensor | Required | Read-only weighted numerator $O$ of the historical online Softmax state. | torch.float32 | [T, D] |
 | `logit_max` | Tensor | Required | Read-only maximum historical logit $M$ for each token. | torch.float32 | [T] |
 | `exp_sum` | Tensor | Required | Read-only historical exponential sum $L$ for each token. | torch.float32 | [T] |
-| `eps` | float | Optional | Stability term $\epsilon$ for residual scoring. Must be finite and positive. Defaults to `1e-6`. | float64 | - |
+| `eps` | float | Optional | Stability term $\epsilon$ for residual scoring. Defaults to `1e-6`. Must be in `[FLT_MIN, FLT_MAX]`. | float64 | - |
 | `output_norm_weight` | Optional[Tensor] | Optional | Output RMSNorm scale $W$. Defaults to `None`, which disables output RMSNorm. | torch.bfloat16, torch.float32 | [D] |
 | `output_norm_eps` | float | Optional | Stability term $\epsilon_{\mathrm{out}}$ for output RMSNorm. Defaults to `1e-6`. Must be in `[FLT_MIN, FLT_MAX]` when a weight is supplied and is ignored otherwise. | float64 | - |
 
@@ -117,8 +117,8 @@ cann_ops_transformer.block_attn_res_update(
 - All input and output tensors must be contiguous and on the same device.
 - `T >= 0` and `0 <= D <= 8192`. `partial_block`, `delta`, `numerator`, and `h` have shape `[T, D]`. `pseudo_query` and a supplied `output_norm_weight` have shape `[D]`. `logit_max` and `exp_sum` have shape `[T]`.
 - When `T == 0` or `D == 0`, parameter validation still applies and an empty output of the corresponding shape is returned. A supplied weight must still satisfy its dtype, shape, layout, and epsilon requirements.
-- `eps` is passed to ACLNN as a double and converted to float32 for computation. It must be finite and positive. For non-empty workloads, the converted value must also be finite and positive.
-- When `output_norm_weight` is supplied, `output_norm_eps` must be in `[FLT_MIN, FLT_MAX]` before float32 conversion. With `None`, output RMSNorm is disabled and `output_norm_eps` is ignored. Here, `FLT_MIN = 2^-126 ≈ 1.1754943508222875e-38` and `FLT_MAX ≈ 3.4028234663852886e38`. Subnormal epsilon values are unsupported because the default Sqrt FTZ mode flushes them to zero.
+- `eps` is passed to ACLNN as a double and converted to float32 for computation. It must be in `[FLT_MIN, FLT_MAX]` before conversion.
+- When `output_norm_weight` is supplied, `output_norm_eps` must be in `[FLT_MIN, FLT_MAX]` before float32 conversion. With `None`, output RMSNorm is disabled and `output_norm_eps` is ignored. Here, `FLT_MIN = 2^-126 ≈ 1.1754943508222875e-38` and `FLT_MAX ≈ 3.4028234663852886e38`.
 - For each token in a non-empty workload, `numerator` and `logit_max` must contain finite values, and `exp_sum` must contain finite, strictly positive values. All three inputs must describe the same non-empty historical online Softmax state and are read-only.
 - Further underlying constraints are described in [aclnnBlockAttnResUpdateV2](aclnnBlockAttnResUpdateV2_en.md).
 
