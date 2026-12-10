@@ -9,7 +9,9 @@
 """Recurrent-state backward and its shared Cube/Vector implementations."""
 
 from __future__ import annotations
+
 from cannbotdsl import (
+    PIPE,
     Buffer,
     Constexpr,
     MemLoc,
@@ -50,6 +52,7 @@ from cannbotdsl.ops.reg import (
     vstore_strided,
     vsub,
 )
+from cannbotdsl.ops.sync import vec_sync_all, vec_sync_block_arrive, vec_sync_block_wait
 from cannbotdsl.ring_buffer import RingBuffer
 from cannbotdsl.tensor import tile_slice
 
@@ -2183,6 +2186,12 @@ def _finish_track_chunk(
                     (block_idx, 0),
                 ),
             )
+            if const_expr(staged):
+                # The 32-row copy and 16-row cast assign rows to different AIVs.
+                # Publish both GM writes before either AIV reads the scratch.
+                vec_sync_all()
+                vec_sync_block_arrive(PIPE.MTE3, 3, mode=1)
+                vec_sync_block_wait(PIPE.S, 3, mode=1)
             d_v_new_cast.run(
                 tile_slice(
                     gm_d_v_new_scratch,

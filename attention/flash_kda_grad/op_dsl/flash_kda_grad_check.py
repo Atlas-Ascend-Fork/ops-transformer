@@ -372,9 +372,11 @@ def _validate_saved_cache_contract(inputs, shape, host_info):
             read_tensors += ("q_rstd", "k_rstd")
         if inputs.use_beta_sigmoid_in_kernel:
             read_tensors += ("beta_sigmoid",)
+    scalar_caches = ("q_rstd", "k_rstd", "beta_sigmoid")
     for name in read_tensors:
-        stride = getattr(inputs, name).stride(-1)
-        if stride != 1:
+        tensor = getattr(inputs, name)
+        stride = tensor.stride(-1)
+        if stride != 1 and (name not in scalar_caches or tensor.shape[-1] != 1):
             raise ValueError(f"{name} must have last-dimension stride 1, got {stride}")
     return batch
 

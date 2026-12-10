@@ -2599,7 +2599,12 @@ def flash_kda_grad_npu(
             ("k_rstd", k_rstd, use_qk_l2norm_in_kernel),
             ("beta_sigmoid", beta_sigmoid, use_beta_sigmoid_in_kernel),
         ):
-            if enabled and tensor is not None and tensor.stride(-1) != 1:
+            if (
+                enabled
+                and tensor is not None
+                and tensor.shape[-1] != 1
+                and tensor.stride(-1) != 1
+            ):
                 raise ValueError(
                     f"{name} must have last-dimension stride 1, got {tensor.stride(-1)}"
                 )

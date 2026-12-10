@@ -95,7 +95,6 @@ Gradients retain the logical layouts of their corresponding inputs. See [input l
 | Interface | Example | Description |
 | --- | --- | --- |
 | PyTorch API | [Autograd, saved-cache, and recompute examples](docs/torchapi_flash_kda_grad_en.md#examples) | Generate backward metadata with `cann_ops_transformer.flash_kda_grad_metadata`, then call [flash_kda_grad](docs/torchapi_flash_kda_grad_en.md). For regular training, [FlashKDA autograd](../flash_kda/docs/torchapi_flash_kda_en.md) manages caches and backward calls. |
-| Direct DSL call | - | Call `flash_kda_grad_npu` or `flash_kda_grad_from_forward` in the [DSL implementation](op_dsl/flash_kda_grad.py). |
 
 See the [PyTorch extension guide](../../torch_extension/README_en.md) for build and installation instructions. Compatible CANN, torch_npu, and CANNBot DSL environments are required.
 
