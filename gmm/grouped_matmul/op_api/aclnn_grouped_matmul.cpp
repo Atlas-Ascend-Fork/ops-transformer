@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <dlfcn.h>
+#include <limits>
 #include <new>
 
 #include "aclnn_kernels/transdata.h"
@@ -3134,6 +3135,82 @@ static aclnnStatus SetStorageShape(gmm::GroupedMatmulParams& params, const std::
     return ACLNN_SUCCESS;
 }
 
+static bool NeedsA6A16W4HighRankView(const gmm::GroupedMatmulParams& params)
+{
+    const auto npuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
+    if ((npuArch != NpuArch::DAV_9201 && npuArch != NpuArch::DAV_9202) || params.groupType != gmm::NO_SPLIT ||
+        (params.apiVersion != gmm::GMMApiVersion::V4 && params.apiVersion != gmm::GMMApiVersion::V5) ||
+        (params.xDtype != DataType::DT_FLOAT16 && params.xDtype != DataType::DT_BF16) || params.weight == nullptr ||
+        params.weight->Size() == 0 || (*params.weight)[0] == nullptr ||
+        (*params.weight)[0]->GetDataType() != DataType::DT_INT4 ||
+        (*params.weight)[0]->GetStorageFormat() != op::Format::FORMAT_ND) {
+        return false;
+    }
+    for (size_t i = 0; i < params.x->Size(); ++i) {
+        if ((*params.x)[i]->GetViewShape().GetDimNum() > MULTI_WEIGHT_DIM) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static aclTensor* CreateGroupedMatmulNdView(const aclTensor* tensor, const op::Shape& shape, aclOpExecutor* executor)
+{
+    auto* view = executor->CreateView(tensor, shape, tensor->GetViewOffset());
+    if (view != nullptr) {
+        view->SetViewFormat(op::Format::FORMAT_ND);
+        view->SetOriginalFormat(op::Format::FORMAT_ND);
+        view->SetStorageFormat(op::Format::FORMAT_ND);
+        view->SetStorageShape(shape);
+        view->SetOriginalShape(shape);
+    }
+    return view;
+}
+
+// ACLNN V4/V5 flatten high-rank inputs before L0. Direct GE graph calls bypass this step and require 2D inputs.
+static aclnnStatus FlattenA16W4Inputs(gmm::GroupedMatmulParams& params, aclOpExecutor* executor)
+{
+    std::vector<const aclTensor*> inputs;
+    inputs.reserve(params.x->Size());
+    for (size_t i = 0; i < params.x->Size(); ++i) {
+        const auto* x = (*params.x)[i];
+        const auto& xShape = x->GetViewShape();
+        const auto& yShape = (*params.y)[i]->GetViewShape();
+        const auto rank = xShape.GetDimNum();
+        CHECK_COND(rank == yShape.GetDimNum(), ACLNN_ERR_PARAM_INVALID,
+                   "DAV_9201/DAV_9202 A16W4 x and y must have the same rank at group %zu.", i);
+        // Like DAV_3510 perchannel, all leading x axes form M; weight remains rank 2.
+        int64_t rows = 1;
+        for (size_t j = 0; j + 1 < rank; ++j) {
+            const int64_t dim = xShape.GetDim(j);
+            CHECK_COND(dim >= 0 && dim == yShape.GetDim(j), ACLNN_ERR_PARAM_INVALID,
+                       "DAV_9201/DAV_9202 A16W4 x and y leading dimensions differ at group %zu, axis %zu.", i, j);
+            CHECK_COND(dim == 0 || rows <= std::numeric_limits<int64_t>::max() / dim, ACLNN_ERR_PARAM_INVALID,
+                       "DAV_9201/DAV_9202 A16W4 flattened row count overflows at group %zu.", i);
+            rows *= dim;
+        }
+        if (rank == MULTI_WEIGHT_DIM) {
+            inputs.push_back(x);
+            continue;
+        }
+
+        // ParamsDataContiguous has materialized strided inputs. ND and NCL are
+        // unblocked layouts, so the contiguous logical elements can share a 2D ND view.
+        const auto format = x->GetStorageFormat();
+        CHECK_COND((format == op::Format::FORMAT_ND || format == op::Format::FORMAT_NCL) &&
+                       (x->IsEmpty() || op::IsContiguous(x)),
+                   ACLNN_ERR_PARAM_INVALID,
+                   "DAV_9201/DAV_9202 A16W4 cannot flatten non-contiguous or blocked x at group %zu.", i);
+        const op::Shape shape{rows, xShape.GetDim(rank - 1)};
+        auto* view = CreateGroupedMatmulNdView(x, shape, executor);
+        CHECK_RET(view != nullptr, ACLNN_ERR_INNER_NULLPTR);
+        inputs.push_back(view);
+    }
+    params.x = executor->AllocTensorList(inputs.data(), inputs.size());
+    CHECK_RET(params.x != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    return ACLNN_SUCCESS;
+}
+
 static aclnnStatus PrepareParamsForL0(gmm::GroupedMatmulParams& params, aclOpExecutor* executorPtr)
 {
     if (params.xDtype != DataType::DT_INT4) { // A4W4 has no bias
@@ -3175,7 +3252,7 @@ static aclnnStatus PrepareWeightNz(gmm::GroupedMatmulParams& params, const char*
 }
 
 static aclnnStatus ExecuteL0GroupedMatmul(gmm::GroupedMatmulParams& params, aclOpExecutor* executorPtr,
-                                          const char* opName)
+                                          const char* opName, bool restoreHighRank)
 {
     CHECK_COND(params.perTokenScaleOptional != nullptr && params.perTokenScaleOptional->Size() > 0 &&
                    (*params.perTokenScaleOptional)[0] != nullptr,
@@ -3190,6 +3267,28 @@ static aclnnStatus ExecuteL0GroupedMatmul(gmm::GroupedMatmulParams& params, aclO
                             params.transposeWeight, params.transposeX, params.groupType, params.groupListType,
                             params.activeType, params.tuningConfigOptional, params.y->Size(), executorPtr);
     CHECK_RET(result != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    if (restoreHighRank) {
+        CHECK_COND(result->Size() == params.y->Size(), ACLNN_ERR_PARAM_INVALID,
+                   "DAV_9201/DAV_9202 A16W4 inferred output count does not match y.");
+        std::vector<const aclTensor*> outputs;
+        outputs.reserve(result->Size());
+        for (size_t i = 0; i < result->Size(); ++i) {
+            const auto* tensor = (*result)[i];
+            const auto& shape = (*params.y)[i]->GetViewShape();
+            if (shape.GetDimNum() <= MULTI_WEIGHT_DIM) {
+                outputs.push_back(tensor);
+                continue;
+            }
+            const op::Shape expected{(*params.x)[i]->GetViewShape().GetDim(0), shape.GetDim(shape.GetDimNum() - 1)};
+            CHECK_COND(tensor->GetViewShape() == expected, ACLNN_ERR_PARAM_INVALID,
+                       "DAV_9201/DAV_9202 A16W4 inferred 2D output has incorrect shape at group %zu.", i);
+            auto* view = CreateGroupedMatmulNdView(tensor, shape, executorPtr);
+            CHECK_RET(view != nullptr, ACLNN_ERR_INNER_NULLPTR);
+            outputs.push_back(view);
+        }
+        result = executorPtr->AllocTensorList(outputs.data(), outputs.size());
+        CHECK_RET(result != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    }
     CHECK_COND(CheckOutputShape(result, params.y, opName) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID,
                "In op [%s], output shape check failed.", opName);
     // If the output tensor is non-contiguous, convert the calculated contiguous tensor to non-contiguous.
@@ -3206,8 +3305,12 @@ static aclnnStatus GetGMMResultByL0Api(gmm::GroupedMatmulParams& params, uint64_
     auto uniqueExecutor = CREATE_EXECUTOR(); // fixed writen style, create OpExecutor
     aclOpExecutor* executorPtr = uniqueExecutor.get();
     CHECK_RET(executorPtr != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
+    const bool restoreHighRank = NeedsA6A16W4HighRankView(params);
     aclnnStatus ret = PrepareParamsForL0(params, executorPtr);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
+    if (restoreHighRank) {
+        CHECK_RET_CODE(FlattenA16W4Inputs(params, executorPtr), "Flatten DAV_9201/DAV_9202 A16W4 inputs failed.");
+    }
     if (params.groupType == gmm::SPLIT_K) {
         if (CheckZeroShapeSplitK(params, workspaceSize, opName) != ACLNN_SUCCESS) {
             uniqueExecutor.ReleaseTo(executor);
@@ -3227,7 +3330,7 @@ static aclnnStatus GetGMMResultByL0Api(gmm::GroupedMatmulParams& params, uint64_
             uniqueExecutor->ConvertToTensor(params.groupListOptional, op::ToOpDataType(ACL_INT64));
         CHECK_RET(params.groupTensorOptional != nullptr, ACLNN_ERR_INNER_NULLPTR);
     }
-    ret = ExecuteL0GroupedMatmul(params, executorPtr, opName);
+    ret = ExecuteL0GroupedMatmul(params, executorPtr, opName, restoreHighRank);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
     // Standard syntax, get the size of workspace needed during computation.
     *workspaceSize = uniqueExecutor->GetWorkspaceSize();

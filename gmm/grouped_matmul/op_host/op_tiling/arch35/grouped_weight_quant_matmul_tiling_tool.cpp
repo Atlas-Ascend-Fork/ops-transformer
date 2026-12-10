@@ -57,6 +57,19 @@ bool AnalyzeInputs(const gert::TilingContext* context, GMMWeightQuantInputInfo& 
             inputParams.weightQuantMode = AntiQuantMode::PERCHANNEL_MODE;
         }
     }
+    if (inputParams.isDav920x && inputParams.weightDtype == ge::DT_INT4 &&
+        inputParams.groupType == GmmConstants::NO_SPLIT && inputNum.numWeight > 0 &&
+        inputNum.numAntiquantScale == inputNum.numWeight) {
+        bool perChannel = true;
+        for (size_t i = 0; i < inputNum.numWeight; ++i) {
+            const auto* scale = context->GetDynamicInputShape(GmmConstants::ANTIQUANT_SCALE_INDEX, i);
+            perChannel =
+                perChannel && scale != nullptr && scale->GetStorageShape().GetDimNum() == GmmConstants::DIM_NUM_1;
+        }
+        if (perChannel) {
+            inputParams.weightQuantMode = AntiQuantMode::PERCHANNEL_MODE;
+        }
+    }
     return true;
 }
 
@@ -178,6 +191,9 @@ bool AnalyzeGroupList(const gert::TilingContext* context, GMMWeightQuantInputInf
                     GmmConstants::DIM_NUM_1, groupListShape.GetDimNum()),
             return false);
         inputParams.groupNum = groupListShape.GetDim(0);
+    } else if (inputParams.isDav920x && inputParams.weightDtype == ge::DT_INT4 &&
+               inputParams.groupType == GmmConstants::NO_SPLIT) {
+        inputParams.groupNum = GetTensorListSize(context, GmmConstants::WEIGHT_INDEX);
     }
     return true;
 }

@@ -13,6 +13,13 @@
 
 #include "opdev/make_op_executor.h"
 #include "common/include/op_host/op_const_def_transformer.h"
+#include <vector>
+
+std::vector<op::Shape>& GroupedMatmulInputShapesForUt()
+{
+    static thread_local std::vector<op::Shape> shapes;
+    return shapes;
+}
 
 bool& GroupedMatmulInferShapeStubEnabled()
 {
@@ -64,6 +71,28 @@ inline aclnnStatus InferGroupedMatmulShapeForUt(const aclTensorList* x, const ac
         output->SetViewShape(shape);
         output->SetStorageShape(shape);
         output->SetOriginalShape(shape);
+        return ACLNN_SUCCESS;
+    }
+    if (GroupedMatmulInferShapeStubEnabled() && groupType == -1 && x != nullptr && weight != nullptr &&
+        out != nullptr && weight->Size() > 0 && (*weight)[0]->GetDataType() == op::DataType::DT_INT4) {
+        auto& shapes = GroupedMatmulInputShapesForUt();
+        shapes.clear();
+        if (x->Size() != weight->Size() || x->Size() != out->Size()) {
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        for (size_t i = 0; i < x->Size(); ++i) {
+            const auto& input = (*x)[i]->GetViewShape();
+            const auto& w = (*weight)[i]->GetViewShape();
+            shapes.push_back(input);
+            if (input.GetDimNum() != 2 || w.GetDimNum() != 2) {
+                return ACLNN_ERR_PARAM_INVALID;
+            }
+            const op::Shape shape{input.GetDim(0), w.GetDim(transposeWeight ? 0 : 1)};
+            auto* output = const_cast<aclTensor*>((*out)[i]);
+            output->SetViewShape(shape);
+            output->SetStorageShape(shape);
+            output->SetOriginalShape(shape);
+        }
         return ACLNN_SUCCESS;
     }
     if (!GroupedMatmulInferShapeStubEnabled() || groupType != 0 || x == nullptr || weight == nullptr ||

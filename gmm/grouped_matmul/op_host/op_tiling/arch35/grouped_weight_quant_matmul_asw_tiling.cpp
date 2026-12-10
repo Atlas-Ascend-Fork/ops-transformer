@@ -24,6 +24,7 @@ using GmmTilingTool::AntiQuantMode;
 using GmmTilingTool::GetShapeWithDataType;
 using GmmTilingTool::IsA16MxFp4;
 using GmmTilingTool::IsA16W8;
+using GmmTilingTool::IsA16W4;
 using GmmTilingTool::IsA16MxHiF4;
 using GmmTilingTool::IsMxA8HiF4;
 using GmmTilingTool::IsMxA8W4;
@@ -53,11 +54,15 @@ bool GroupedWeightQuantMatmulAswTiling::GetPlatformInfo()
         auto compileInfoPtr = context_->GetCompileInfo<GMMCompileInfo>();
         OP_CHECK_IF(compileInfoPtr == nullptr, OP_LOGE(inputParams_.opName, "CompileInfoPtr is null."), return false);
 
+        inputParams_.isDav920x =
+            compileInfoPtr->npuArch == NpuArch::DAV_9201 || compileInfoPtr->npuArch == NpuArch::DAV_9202;
         inputParams_.enableMxShapeGeneralization = compileInfoPtr->npuArch == NpuArch::DAV_9201;
         aicoreParams_.aicNum = compileInfoPtr->aicNum;
         aicoreParams_.l0cSize = compileInfoPtr->l0CSize;
     } else {
         auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
+        inputParams_.isDav920x = ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_9201 ||
+                                 ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_9202;
         inputParams_.enableMxShapeGeneralization = ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_9201;
         aicoreParams_.aicNum = ascendcPlatform.GetCoreNumAic();
         ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_C, aicoreParams_.l0cSize);
@@ -103,6 +108,22 @@ bool GroupedWeightQuantMatmulAswTiling::SetMKN()
                                                xShape.GetDim(xDimNum - GmmConstants::LAST_FIRST_DIM_INDEX);
     inputParams_.nSize = inputParams_.transWeight ? wShape.GetDim(wDimNum - GmmConstants::LAST_SECOND_DIM_INDEX) :
                                                     wShape.GetDim(wDimNum - GmmConstants::LAST_FIRST_DIM_INDEX);
+    if (IsA16W4(inputParams_) && inputParams_.groupType == GmmConstants::NO_SPLIT) {
+        // Allocate common tiles for the largest group. The kernel reads each group's logical shape.
+        for (size_t i = 1; i < inputNum_.numX; ++i) {
+            const auto& x = context_->GetDynamicInputShape(GmmConstants::X_INDEX, i)->GetOriginShape();
+            const auto& w = context_->GetDynamicInputShape(GmmConstants::WEIGHT_INDEX, i)->GetOriginShape();
+            inputParams_.mSize =
+                std::max(inputParams_.mSize,
+                         static_cast<uint64_t>(x.GetDim(x.GetDimNum() - GmmConstants::LAST_SECOND_DIM_INDEX)));
+            inputParams_.kSize =
+                std::max(inputParams_.kSize,
+                         static_cast<uint64_t>(x.GetDim(x.GetDimNum() - GmmConstants::LAST_FIRST_DIM_INDEX)));
+            const size_t nIndex = w.GetDimNum() - (inputParams_.transWeight ? GmmConstants::LAST_SECOND_DIM_INDEX :
+                                                                              GmmConstants::LAST_FIRST_DIM_INDEX);
+            inputParams_.nSize = std::max(inputParams_.nSize, static_cast<uint64_t>(w.GetDim(nIndex)));
+        }
+    }
     constexpr uint64_t maxDim = std::numeric_limits<int32_t>::max();
     OP_CHECK_IF(inputParams_.mSize > maxDim || inputParams_.nSize > maxDim || inputParams_.kSize > maxDim,
                 OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(inputParams_.opName, "M, N, K",
@@ -156,7 +177,7 @@ void GroupedWeightQuantMatmulAswTiling::CalBasicBlock()
 {
     // K_L0=64 keeps two 32 KiB slots in each L0A/L0B at M=N=256.
     // K_L1=64*4 fills 512 KiB L1; M=240 reserves space for both bias slots.
-    if (IsA16W8(inputParams_)) {
+    if (IsA16W8(inputParams_) || IsA16W4(inputParams_)) {
         basicTiling_.baseM =
             inputParams_.hasBias ? GmmConstants::BASIC_BLOCK_SIZE_240 : GmmConstants::BASIC_BLOCK_SIZE_256;
         basicTiling_.baseN =
@@ -217,7 +238,8 @@ bool GroupedWeightQuantMatmulAswTiling::PostTiling()
 
 bool GroupedWeightQuantMatmulAswTiling::SetTilingKey()
 {
-    tilingKeyConfig_.algorithmCategory = IsA16W8(inputParams_) ? WQGMM_VECTOR_ANTIQUANT : WQGMM_CUBE_ANTIQUANT;
+    tilingKeyConfig_.algorithmCategory =
+        (IsA16W8(inputParams_) || IsA16W4(inputParams_)) ? WQGMM_VECTOR_ANTIQUANT : WQGMM_CUBE_ANTIQUANT;
     tilingKeyConfig_.algorithmSubCategory = 1;
     tilingKeyConfig_.templateCustom = 0;
     tilingKeyConfig_.transA = static_cast<uint8_t>(inputParams_.transX);

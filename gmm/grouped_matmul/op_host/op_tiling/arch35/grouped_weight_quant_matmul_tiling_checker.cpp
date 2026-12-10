@@ -20,6 +20,7 @@ namespace GmmConstants = optiling::GMMWeightQuantConstants;
 namespace GmmTilingTool = optiling::GMMWeightQuantTilingTool;
 using GmmTilingTool::IsA16MxFp4;
 using GmmTilingTool::IsA16W8;
+using GmmTilingTool::IsA16W4;
 using GmmTilingTool::IsA16MxHiF4;
 using GmmTilingTool::IsMxA8HiF4;
 using GmmTilingTool::IsMxA8W4;
@@ -48,16 +49,23 @@ bool GMMWeightQuantTilingChecker::CheckGroupedMatmulWeightQuant()
 
 bool GMMWeightQuantTilingChecker::CheckUnsupportedDataFlow() const
 {
-    if (IsA16W8(inputParams_)) {
+    if (IsA16W4(inputParams_)) {
+        OP_CHECK_IF(!inputParams_.isDav920x || inputParams_.isWeightNz ||
+                        inputParams_.weightQuantMode != GmmTilingTool::AntiQuantMode::PERCHANNEL_MODE,
+                    OP_LOGE(inputParams_.opName, "A16W4 ASW supports DAV_9201/DAV_9202 perchannel ND only."),
+                    return false);
+    }
+    if (IsA16W8(inputParams_) || IsA16W4(inputParams_)) {
         OP_CHECK_IF(inputParams_.weightFormat != ge::FORMAT_ND && inputParams_.weightFormat != ge::FORMAT_NCL,
                     OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(
                         inputParams_.opName, "weight", ge::TypeUtils::FormatToSerialString(inputParams_.weightFormat),
-                        "weight must use ND or NCL storage for A16W8"),
+                        "weight must use ND or NCL storage for A16 Vector antiquant"),
                     return false);
-        OP_CHECK_IF(inputParams_.hasAntiquantOffset && inputParams_.weightDtype != ge::DT_INT8,
+        OP_CHECK_IF(inputParams_.hasAntiquantOffset && inputParams_.weightDtype != ge::DT_INT8 &&
+                        inputParams_.weightDtype != ge::DT_INT4,
                     OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
                         inputParams_.opName, "weight", ge::TypeUtils::DataTypeToSerialString(inputParams_.weightDtype),
-                        "weight must be INT8 when antiquant_offset is present"),
+                        "weight must be INT8 or INT4 when antiquant_offset is present"),
                     return false);
         for (const size_t index : {GmmConstants::SCALE_INDEX, GmmConstants::OFFSET_INDEX}) {
             const auto* shape = context_->GetDynamicInputShape(index, 0);
@@ -65,15 +73,15 @@ bool GMMWeightQuantTilingChecker::CheckUnsupportedDataFlow() const
                         OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
                             inputParams_.opName, index == GmmConstants::SCALE_INDEX ? "scale" : "offset",
                             std::to_string(shape->GetStorageShape().GetShapeSize()),
-                            "quant scale and offset must be absent or empty for A16W8"),
+                            "quant scale and offset must be absent or empty for A16 Vector antiquant"),
                         return false);
         }
         const auto* perToken = context_->GetOptionalInputShape(GmmConstants::PER_TOKEN_SCALE_INDEX);
         OP_CHECK_IF(
             perToken != nullptr && perToken->GetStorageShape().GetShapeSize() != 0,
-            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(inputParams_.opName, "per_token_scale",
-                                                      std::to_string(perToken->GetStorageShape().GetShapeSize()),
-                                                      "per_token_scale must be absent or empty for A16W8"),
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                inputParams_.opName, "per_token_scale", std::to_string(perToken->GetStorageShape().GetShapeSize()),
+                "per_token_scale must be absent or empty for A16 Vector antiquant"),
             return false);
         return true;
     }
@@ -118,6 +126,24 @@ bool GMMWeightQuantTilingChecker::CheckGroupScenario() const
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opName, "act_type", std::to_string(*act),
                                                           "act_type must be 0 for A16W8"),
                     return false);
+    }
+    if (IsA16W4(inputParams_)) {
+        OP_CHECK_IF(inputParams_.groupType != GmmConstants::NO_SPLIT && inputParams_.groupType != GmmConstants::SPLIT_M,
+                    OP_LOGE(inputParams_.opName, "DAV_9201/DAV_9202 A16W4 supports group_type -1 or 0 only."),
+                    return false);
+        const auto* group = context_->GetOptionalInputShape(GmmConstants::GROUPLIST_INDEX);
+        const auto* desc = context_->GetOptionalInputDesc(GmmConstants::GROUPLIST_INDEX);
+        if (inputParams_.groupType == GmmConstants::SPLIT_M) {
+            OP_CHECK_IF(desc == nullptr || desc->GetDataType() != ge::DT_INT64 || inputParams_.groupNum == 0,
+                        OP_LOGE(inputParams_.opName, "Split-M requires a nonempty INT64 group_list."), return false);
+        } else {
+            OP_CHECK_IF(group != nullptr && group->GetStorageShape().GetShapeSize() != 0,
+                        OP_LOGE(inputParams_.opName, "Multi-tensor A16W4 requires an absent or empty group_list."),
+                        return false);
+        }
+        const auto* act = context_->GetAttrs()->GetAttrPointer<int64_t>(GmmConstants::ATTR_INDEX_ACT_TYPE);
+        OP_CHECK_IF(act != nullptr && *act != 0,
+                    OP_LOGE(inputParams_.opName, "DAV_9201/DAV_9202 A16W4 requires act_type 0."), return false);
     }
     if (IsMxA8W4(inputParams_) || IsMxA8HiF4(inputParams_) || IsA16MxFp4(inputParams_) || IsA16MxHiF4(inputParams_)) {
         OP_CHECK_IF(inputParams_.groupType != GmmConstants::SPLIT_M,
@@ -192,6 +218,15 @@ bool GMMWeightQuantTilingChecker::CheckTensorListSize() const
             return false);
     }
 
+    if (IsA16W4(inputParams_)) {
+        size_t outputCount = 0;
+        while (context_->GetOutputDesc(outputCount) != nullptr) {
+            ++outputCount;
+        }
+        OP_CHECK_IF(outputCount != inputNum_.numX || inputNum_.numX == 0,
+                    OP_LOGE(inputParams_.opName, "A16W4 x and y tensor counts must match and be nonzero."),
+                    return false);
+    }
     return true;
 }
 
@@ -229,9 +264,9 @@ bool GMMWeightQuantTilingChecker::CheckEmptyTensor() const
                     return false);
         int64_t n = inputParams_.transWeight ? wShape.GetDim(wDimNum - GmmConstants::LAST_SECOND_DIM_INDEX) :
                                                wShape.GetDim(wDimNum - GmmConstants::LAST_FIRST_DIM_INDEX);
-        OP_CHECK_IF(IsA16W8(inputParams_) && n <= 0,
+        OP_CHECK_IF((IsA16W8(inputParams_) || IsA16W4(inputParams_)) && n <= 0,
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opName, "weight N", std::to_string(n),
-                                                          "N must be greater than 0 for A16W8"),
+                                                          "N must be greater than 0 for A16 Vector antiquant"),
                     return false);
         zeroN = zeroN && (n == 0);
     }
@@ -244,7 +279,7 @@ bool GMMWeightQuantTilingChecker::CheckEmptyTensor() const
 
 bool GMMWeightQuantTilingChecker::CheckInputDtype() const
 {
-    if (IsA16W8(inputParams_)) {
+    if (IsA16W8(inputParams_) || IsA16W4(inputParams_)) {
         OP_CHECK_IF(inputParams_.yDtype != inputParams_.xDtype ||
                         inputParams_.antiquantScaleDtype != inputParams_.xDtype ||
                         (inputParams_.hasAntiquantOffset && inputParams_.antiquantOffsetDtype != inputParams_.xDtype),
@@ -361,10 +396,12 @@ bool GMMWeightQuantTilingChecker::CheckTensorDtype(size_t inputIdx, size_t tenso
     auto tmpDtype = tmpDesc->GetDataType();
     const auto format = tmpDesc->GetStorageFormat();
     const bool isWeight = inputIdx == GmmConstants::WEIGHT_INDEX;
-    OP_CHECK_IF(IsA16W8(inputParams_) && format != ge::FORMAT_ND && !(isWeight && format == ge::FORMAT_NCL),
+    OP_CHECK_IF((IsA16W8(inputParams_) || IsA16W4(inputParams_)) && format != ge::FORMAT_ND &&
+                    !(isWeight && format == ge::FORMAT_NCL),
                 OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(
                     inputParams_.opName, tensorType, ge::TypeUtils::FormatToSerialString(format),
-                    isWeight ? "weight must use ND or NCL storage for A16W8" : "tensor must use ND storage for A16W8"),
+                    isWeight ? "weight must use ND or NCL storage for A16 Vector antiquant" :
+                               "tensor must use ND storage for A16 Vector antiquant"),
                 return false);
     OP_CHECK_IF(tmpDtype != expectedDtype,
                 OP_LOGE(inputParams_.opName,
@@ -387,13 +424,16 @@ bool GMMWeightQuantTilingChecker::CheckEveryTensorShape(size_t tensorIdx)
     OP_CHECK_IF(!CheckXAndWeightShape(tensorIdx), OP_LOGE(inputParams_.opName, "CheckXAndWeightShape failed."),
                 return false);
 
-    if (IsA16W8(inputParams_)) {
-        const auto* yDesc = context_->GetOutputDesc(GmmConstants::Y_INDEX);
-        const auto* yShape = context_->GetOutputShape(GmmConstants::Y_INDEX);
+    if (IsA16W8(inputParams_) || IsA16W4(inputParams_)) {
+        const size_t yIndex = inputParams_.isSingleY ? GmmConstants::Y_INDEX : tensorIdx;
+        const auto* yDesc = context_->GetOutputDesc(yIndex);
+        const auto* yShape = context_->GetOutputShape(yIndex);
+        OP_CHECK_IF(yDesc->GetDataType() != inputParams_.xDtype,
+                    OP_LOGE(inputParams_.opName, "Every output must have the same dtype as x."), return false);
         OP_CHECK_IF(yDesc->GetStorageFormat() != ge::FORMAT_ND,
                     OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(
                         inputParams_.opName, "y", ge::TypeUtils::FormatToSerialString(yDesc->GetStorageFormat()),
-                        "y must use ND storage for A16W8"),
+                        "y must use ND storage for A16 Vector antiquant"),
                     return false);
         OP_CHECK_IF(yShape == nullptr,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(inputParams_.opName, "y", "y shape can not be null"),
@@ -401,7 +441,7 @@ bool GMMWeightQuantTilingChecker::CheckEveryTensorShape(size_t tensorIdx)
         OP_CHECK_IF(yShape->GetStorageShape().GetDimNum() != GmmConstants::DIM_NUM_2,
                     OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
                         inputParams_.opName, "y", std::to_string(yShape->GetStorageShape().GetDimNum()) + "D",
-                        "y must be two-dimensional for A16W8"),
+                        "y must be two-dimensional for A16 Vector antiquant"),
                     return false);
         OP_CHECK_IF(yShape->GetStorageShape().GetDim(0) != dimInfo_.mDim ||
                         yShape->GetStorageShape().GetDim(1) != dimInfo_.nDim,
@@ -431,6 +471,21 @@ bool GMMWeightQuantTilingChecker::CheckEveryTensorShape(size_t tensorIdx)
 
 bool GMMWeightQuantTilingChecker::CheckEveryTensorDim(size_t tensorIdx) const
 {
+    if (IsA16W4(inputParams_) && inputParams_.groupType == GmmConstants::NO_SPLIT) {
+        for (const size_t index :
+             {GmmConstants::X_INDEX, GmmConstants::WEIGHT_INDEX, GmmConstants::ANTIQUANT_SCALE_INDEX,
+              GmmConstants::ANTIQUANT_OFFSET_INDEX, GmmConstants::BIAS_INDEX}) {
+            if ((index == GmmConstants::ANTIQUANT_OFFSET_INDEX && !inputParams_.hasAntiquantOffset) ||
+                (index == GmmConstants::BIAS_INDEX && !inputParams_.hasBias)) {
+                continue;
+            }
+            const size_t dims = (index == GmmConstants::X_INDEX || index == GmmConstants::WEIGHT_INDEX) ?
+                                    GmmConstants::DIM_NUM_2 :
+                                    GmmConstants::DIM_NUM_1;
+            OP_CHECK_IF(!CheckTensorDim(index, tensorIdx, dims, "A16W4 input"),
+                        OP_LOGE(inputParams_.opName, "Invalid multi-tensor A16W4 input rank."), return false);
+        }
+    }
     if (inputParams_.groupType == GmmConstants::SPLIT_M) {
         OP_CHECK_IF(!CheckTensorDimSingleXSingleWeightSingleY(tensorIdx),
                     OP_LOGE(inputParams_.opName, "CheckTensorDimSingleXSingleWeightSingleY failed."), return false);
@@ -449,17 +504,17 @@ bool GMMWeightQuantTilingChecker::CheckTensorDimSingleXSingleWeightSingleY(size_
     OP_CHECK_IF(!CheckTensorDim(GmmConstants::WEIGHT_INDEX, tensorIdx, targetWeightDim, GmmConstants::WEIGHT),
                 OP_LOGE(inputParams_.opName, "Invalid weight dimension."), return false);
 
-    if (IsA16W8(inputParams_)) {
+    if (IsA16W8(inputParams_) || IsA16W4(inputParams_)) {
         OP_CHECK_IF(!CheckTensorDim(GmmConstants::ANTIQUANT_SCALE_INDEX, tensorIdx, GmmConstants::DIM_NUM_2,
                                     GmmConstants::ANTIQUANT_SCALE),
-                    OP_LOGE(inputParams_.opName, "A16W8 scale must have shape [E,N]."), return false);
+                    OP_LOGE(inputParams_.opName, "A16 per-channel scale must have shape [E,N]."), return false);
         OP_CHECK_IF(
             inputParams_.hasAntiquantOffset && !CheckTensorDim(GmmConstants::ANTIQUANT_OFFSET_INDEX, tensorIdx,
                                                                GmmConstants::DIM_NUM_2, GmmConstants::ANTIQUANT_OFFSET),
-            OP_LOGE(inputParams_.opName, "A16W8 offset must have shape [E,N]."), return false);
+            OP_LOGE(inputParams_.opName, "A16 per-channel offset must have shape [E,N]."), return false);
         OP_CHECK_IF(inputParams_.hasBias && !CheckTensorDim(GmmConstants::BIAS_INDEX, tensorIdx,
                                                             GmmConstants::DIM_NUM_2, GmmConstants::BIAS),
-                    OP_LOGE(inputParams_.opName, "A16W8 bias must have shape [E,N]."), return false);
+                    OP_LOGE(inputParams_.opName, "A16 per-channel bias must have shape [E,N]."), return false);
         return true;
     }
     size_t targetAntiquantParamsDim = GmmConstants::DIM_NUM_4;
@@ -552,7 +607,16 @@ bool GMMWeightQuantTilingChecker::CheckXAndWeightShape(size_t tensorIdx) const
                 tensorIdx, tensorIdx, dimInfo_.xKDim, dimInfo_.weightKDim),
         return false);
 
-    if (inputParams_.enableMxShapeGeneralization && IsMxA8W4(inputParams_)) {
+    if (IsA16W4(inputParams_)) {
+        // Two INT4 elements share one byte: physical inner axis is K for NT, N for NN.
+        const int64_t physicalInnerDim = inputParams_.transWeight ? dimInfo_.weightKDim : dimInfo_.nDim;
+        OP_CHECK_IF(physicalInnerDim % GmmConstants::INT4_ELEMENTS_PER_BYTE != 0 || dimInfo_.weightKDim <= 0,
+                    OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                        inputParams_.opName, "K, physicalInnerDim",
+                        Ops::Transformer::Gmm::FormatString("%ld, %ld", dimInfo_.weightKDim, physicalInnerDim),
+                        "A16W4 requires positive K and an even physical inner dimension"),
+                    return false);
+    } else if (inputParams_.enableMxShapeGeneralization && IsMxA8W4(inputParams_)) {
         // Each byte packs 2 FP4 elements, so K=2 and N=1 make the transpose direction ambiguous.
         OP_CHECK_IF(dimInfo_.weightKDim % 2 != 0 || (dimInfo_.weightKDim == 2 && dimInfo_.nDim == 1),
                     OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
@@ -560,7 +624,7 @@ bool GMMWeightQuantTilingChecker::CheckXAndWeightShape(size_t tensorIdx) const
                         Ops::Transformer::Gmm::FormatString("%ld, %ld", dimInfo_.weightKDim, dimInfo_.nDim),
                         "the value of K must be even, and N can not be 1 when K is 2 for 960DT MxA8W4 WeightNZ"),
                     return false);
-    } else if (!IsA16W8(inputParams_)) {
+    } else if (!(IsA16W8(inputParams_) || IsA16W4(inputParams_))) {
         OP_CHECK_IF(
             dimInfo_.nDim % GmmConstants::N_K_ALIGN_VALUE_4BIT != 0 ||
                 dimInfo_.weightKDim % GmmConstants::N_K_ALIGN_VALUE_4BIT != 0,

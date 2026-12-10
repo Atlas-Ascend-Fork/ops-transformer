@@ -19,6 +19,7 @@
 
 namespace optiling {
 namespace GMMWeightQuantConstants {
+constexpr int64_t INT4_ELEMENTS_PER_BYTE = 2;
 constexpr size_t X_INDEX = 0;
 constexpr size_t WEIGHT_INDEX = 1;
 constexpr size_t BIAS_INDEX = 2;
@@ -126,6 +127,7 @@ struct GMMWeightQuantInputInfo {
 
     ge::Format weightFormat = ge::FORMAT_ND;
 
+    bool isDav920x = false;
     bool enableMxShapeGeneralization = false; // 960DT GroupedMatmul only
     bool transX = false;
     bool transWeight = false;
@@ -184,6 +186,12 @@ inline bool IsPerChannelAntiquantScale(const gert::Shape& scaleShape, const gert
 bool IsMxA8W4(const GMMWeightQuantInputInfo& inputParams);
 bool IsMxA8HiF4(const GMMWeightQuantInputInfo& inputParams);
 bool IsA16W8(const GMMWeightQuantInputInfo& inputParams);
+
+inline bool IsA16W4(const GMMWeightQuantInputInfo& inputParams)
+{
+    return (inputParams.xDtype == ge::DT_FLOAT16 || inputParams.xDtype == ge::DT_BF16) &&
+           inputParams.weightDtype == ge::DT_INT4;
+}
 
 bool IsA16MxFp4(const GMMWeightQuantInputInfo& inputParams);
 bool IsA16MxHiF4(const GMMWeightQuantInputInfo& inputParams);

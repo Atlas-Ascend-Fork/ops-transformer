@@ -524,11 +524,13 @@ __global__ __aicore__ void grouped_matmul(GM_ADDR x, GM_ADDR weight, GM_ADDR bia
         // Dtype guards keep the existing MX-only generated translation units independent.
         if constexpr ((AscendC::IsSameType<DTYPE_X, half>::value || AscendC::IsSameType<DTYPE_X, bfloat16_t>::value) &&
                       (AscendC::IsSameType<DTYPE_WEIGHT, int8_t>::value ||
+                       AscendC::IsSameType<DTYPE_WEIGHT, int4b_t>::value ||
                        AscendC::IsSameType<DTYPE_WEIGHT, float8_e4m3_t>::value ||
                        AscendC::IsSameType<DTYPE_WEIGHT, float8_e5m2_t>::value ||
                        AscendC::IsSameType<DTYPE_WEIGHT, hifloat8_t>::value) &&
                       (OFFSET_OR_BIAS_EXIT == WQGMM_ANTIQUANT_OFFSET_NOT_EXIST ||
-                       AscendC::IsSameType<DTYPE_WEIGHT, int8_t>::value)) {
+                       AscendC::IsSameType<DTYPE_WEIGHT, int8_t>::value ||
+                       AscendC::IsSameType<DTYPE_WEIGHT, int4b_t>::value)) {
             GROUPED_MATMUL::GroupedMatmulWeightAntiquantTensorApi<DTYPE_X, DTYPE_WEIGHT, DTYPE_BIAS,
                                                                   WQ_B_TRANS == WQGMM_TRANS,
                                                                   OFFSET_OR_BIAS_EXIT == WQGMM_ANTIQUANT_OFFSET_EXIST>(

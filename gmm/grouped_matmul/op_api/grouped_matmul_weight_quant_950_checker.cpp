@@ -342,6 +342,12 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::GetExpectedDimNum(
                                                      reason);
             return ACLNN_ERR_PARAM_INVALID;
         }
+        if ((checker.npuArch_ == NpuArch::DAV_9201 || checker.npuArch_ == NpuArch::DAV_9202) &&
+            tensorDimNum == pergroupDim) {
+            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(checker.GetAclnnName(), tensorType, std::to_string(tensorDimNum),
+                                                     "DAV_9201/DAV_9202 A16W4 supports perchannel scale/offset only");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
         expectedDimNum = tensorDimNum;
     }
     return ACLNN_SUCCESS;

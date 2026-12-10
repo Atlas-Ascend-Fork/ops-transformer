@@ -30,6 +30,7 @@ using TensorDesc = gert::TilingContextPara::TensorDescription;
 using Attr = gert::TilingContextPara::OpAttr;
 struct GroupedWeightAntiquantTilingTestParam {
     std::string socVersion;
+    NpuArch npuArch = NpuArch::DAV_9201;
     std::string caseName;
     bool enable = true;
     std::string prefix;
@@ -75,6 +76,8 @@ struct GroupedWeightAntiquantTilingTestParam {
     int64_t expectStepKb = 0;
     uint64_t expectL1UsedBytes = 0;
 
+    std::vector<std::vector<int64_t>> problems;
+    int64_t outputNDelta = 0;
     void Test() const;
 };
 
@@ -86,10 +89,10 @@ bool RunGroupedWeightAntiquantTiling(const GroupedWeightAntiquantTilingTestParam
 {
     // Route through the real architecture dispatcher, not just the ASW helper.
     constexpr uint64_t KIB = 1024;
-    optiling::GMMCompileInfo compileInfo = {c.coreNum,        c.coreNum, 376 * KIB,
-                                            512 * KIB,        196608,    256 * KIB,
-                                            64 * KIB,         64 * KIB,  platform_ascendc::SocVersion::ASCEND960DT,
-                                            NpuArch::DAV_9201};
+    optiling::GMMCompileInfo compileInfo = {c.coreNum, c.coreNum, 376 * KIB,
+                                            512 * KIB, 196608,    256 * KIB,
+                                            64 * KIB,  64 * KIB,  platform_ascendc::SocVersion::ASCEND960DT,
+                                            c.npuArch};
     std::vector<TensorDesc> inputs{Desc({c.m, c.k}, c.xDtype, c.xFormat),
                                    Desc(c.transposeWeight ? std::vector<int64_t>{c.groupNum, c.n, c.k} :
                                                             std::vector<int64_t>{c.groupNum, c.k, c.n},
@@ -119,10 +122,47 @@ bool RunGroupedWeightAntiquantTiling(const GroupedWeightAntiquantTilingTestParam
                             {"group_list_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(c.groupListType)},
                             {"act_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(c.actType)},
                             {"tuning_config", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({0})}};
-    gert::TilingContextPara context("GroupedMatmul", inputs, {Desc({c.m, c.yN}, c.yDtype)}, attrs,
-                                    {1U, 1U, c.hasBias ? 1U : 0U, c.hasQuantScale ? 1U : 0U, c.hasQuantOffset ? 1U : 0U,
-                                     1U, c.hasAntiquantOffset ? 1U : 0U, 1U, c.hasPerTokenScale ? 1U : 0U},
-                                    {1U}, &compileInfo, "9201", compileInfo.aicNum, compileInfo.ubSize);
+    std::vector<TensorDesc> outputs{Desc({c.m, c.yN}, c.yDtype)};
+    std::vector<uint32_t> inputCounts{1U,
+                                      1U,
+                                      c.hasBias ? 1U : 0U,
+                                      c.hasQuantScale ? 1U : 0U,
+                                      c.hasQuantOffset ? 1U : 0U,
+                                      1U,
+                                      c.hasAntiquantOffset ? 1U : 0U,
+                                      1U,
+                                      c.hasPerTokenScale ? 1U : 0U};
+    if (!c.problems.empty()) {
+        inputs.clear();
+        outputs.clear();
+        const auto count = static_cast<uint32_t>(c.problems.size());
+        inputCounts = {count, count, c.hasBias ? count : 0U, 0U, 0U, count, c.hasAntiquantOffset ? count : 0U, 0U, 0U};
+        for (const auto& problem : c.problems) {
+            inputs.push_back(Desc({problem[0], problem[1]}, c.xDtype));
+            outputs.push_back(Desc({problem[0], problem[2] + c.outputNDelta}, c.yDtype));
+        }
+        for (const auto& problem : c.problems) {
+            inputs.push_back(Desc(c.transposeWeight ? std::vector<int64_t>{problem[2], problem[1]} :
+                                                      std::vector<int64_t>{problem[1], problem[2]},
+                                  c.weightDtype));
+        }
+        if (c.hasBias) {
+            for (const auto& problem : c.problems) {
+                inputs.push_back(Desc({problem[2]}, c.biasDtype));
+            }
+        }
+        for (const auto& problem : c.problems) {
+            inputs.push_back(Desc({problem[2]}, c.antiquantScaleDtype));
+        }
+        if (c.hasAntiquantOffset) {
+            for (const auto& problem : c.problems) {
+                inputs.push_back(Desc({problem[2]}, c.antiquantOffsetDtype));
+            }
+        }
+    }
+    gert::TilingContextPara context("GroupedMatmul", inputs, outputs, attrs, inputCounts,
+                                    {static_cast<uint32_t>(outputs.size())}, &compileInfo, "9201", compileInfo.aicNum,
+                                    compileInfo.ubSize);
     // ExecuteTiling supplies a non-null PlatformInfo; keep its resources consistent with CompileInfo.
     context.socInfoString_ =
         std::string(R"({"hardware_info":{"CORE_NUM":)") + std::to_string(compileInfo.aicNum) + R"(,"cube_core_cnt":)" +
@@ -324,3 +364,77 @@ TEST_P(TestGroupedWeightAntiquantTiling, generalTest)
 INSTANTIATE_TEST_SUITE_P(GROUPED_WEIGHT_ANTIQUANT_960DT, TestGroupedWeightAntiquantTiling,
                          testing::ValuesIn(GetAscend960DTParams()), MakeParamName);
 } // namespace GroupedWeightAntiquantTilingUT
+
+TEST(GroupedWeightAntiquantA6W4, MultiTensorVariableShapes)
+{
+    for (auto dtype : {ge::DT_FLOAT16, ge::DT_BF16}) {
+        for (bool trans : {false, true}) {
+            for (bool offset : {false, true}) {
+                for (bool bias : {false, true}) {
+                    SCOPED_TRACE(testing::Message()
+                                 << dtype << ", trans=" << trans << ", offset=" << offset << ", bias=" << bias);
+                    GroupedWeightAntiquantTilingTestParam c;
+                    c.xDtype = c.yDtype = c.antiquantScaleDtype = c.antiquantOffsetDtype = c.biasDtype = dtype;
+                    c.weightDtype = ge::DT_INT4;
+                    c.groupType = -1;
+                    c.splitItem = 0;
+                    c.transposeWeight = trans;
+                    c.hasAntiquantOffset = offset;
+                    c.hasBias = bias;
+                    c.problems = {{0, 18, 20}, {3, 530, 530}, {2, 34, 18}};
+                    TilingInfo info;
+                    ASSERT_TRUE(RunGroupedWeightAntiquantTiling(c, info));
+                    using Tiling = GroupedMatmulTilingData::GMMWeightQuantAswTilingData;
+                    ASSERT_EQ(info.tilingDataSize, sizeof(Tiling));
+                    const auto* data = reinterpret_cast<const Tiling*>(info.tilingData.get());
+                    EXPECT_EQ(data->gmmWeightQuantAswParams.groupNum, 3);
+                    EXPECT_EQ(data->gmmWeightQuantAswParams.singleX, 0);
+                    EXPECT_EQ(data->gmmWeightQuantAswParams.singleW, 0);
+                    EXPECT_EQ(data->gmmWeightQuantAswParams.singleY, 0);
+                    EXPECT_EQ(data->mmTilingData.M, 3);
+                    EXPECT_EQ(data->mmTilingData.Ka, 530);
+                    EXPECT_EQ(data->mmTilingData.N, 530);
+                    EXPECT_EQ(data->mmTilingData.baseM, bias ? 240 : 256);
+                    EXPECT_EQ(data->mmTilingData.baseK, 64);
+                    EXPECT_EQ(data->mmTilingData.baseN, 256);
+                    // W8/W4 share the base key; bit 16 selects transB, bit 4 selects offset.
+                    EXPECT_EQ(info.tilingKey, 33562624 + (trans ? 65536 : 0) + (offset ? 16 : 0));
+                    auto dav9202 = c;
+                    dav9202.npuArch = NpuArch::DAV_9202;
+                    TilingInfo dav9202Info;
+                    ASSERT_TRUE(RunGroupedWeightAntiquantTiling(dav9202, dav9202Info));
+                    EXPECT_EQ(dav9202Info.tilingKey, info.tilingKey);
+                    c.outputNDelta = 1;
+                    EXPECT_FALSE(RunGroupedWeightAntiquantTiling(c, info));
+                    c.outputNDelta = 0;
+                    c.problems[2] = trans ? std::vector<int64_t>{2, 33, 18} : std::vector<int64_t>{2, 34, 19};
+                    EXPECT_FALSE(RunGroupedWeightAntiquantTiling(c, info));
+                }
+            }
+        }
+    }
+}
+
+TEST(GroupedWeightAntiquantA6W4, DtypeRecognitionIndependentOfScenario)
+{
+    using namespace optiling::GMMWeightQuantTilingTool;
+    GMMWeightQuantInputInfo input;
+    input.xDtype = ge::DT_FLOAT16;
+    input.weightDtype = ge::DT_INT4;
+    input.weightQuantMode = AntiQuantMode::PERCHANNEL_MODE;
+    // Dtype recognition is independent of architecture, layout and quantization mode.
+    EXPECT_TRUE(IsA16W4(input));
+    input.isDav920x = true;
+    EXPECT_TRUE(IsA16W4(input));
+    input.weightQuantMode = AntiQuantMode::PERGROUP_MODE;
+    EXPECT_TRUE(IsA16W4(input));
+    input.weightQuantMode = AntiQuantMode::PERCHANNEL_MODE;
+    input.isWeightNz = true;
+    input.weightFormat = ge::FORMAT_FRACTAL_NZ;
+    EXPECT_TRUE(IsA16W4(input));
+    input.weightDtype = ge::DT_INT8;
+    EXPECT_FALSE(IsA16W4(input));
+    input.weightDtype = ge::DT_INT4;
+    input.xDtype = ge::DT_INT8;
+    EXPECT_FALSE(IsA16W4(input));
+}

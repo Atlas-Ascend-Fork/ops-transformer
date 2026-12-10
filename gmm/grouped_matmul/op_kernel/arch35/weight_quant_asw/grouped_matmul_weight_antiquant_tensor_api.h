@@ -55,6 +55,7 @@ __aicore__ inline void GroupedMatmulWeightAntiquantTensorApi(GM_ADDR x, GM_ADDR 
     params.y = y;
     params.groupNum = gp.groupNum;
     params.groupListType = gp.groupListType;
+    params.singleTensor = gp.singleX && gp.singleW && gp.singleY;
     Kernel{}(params);
 }
 } // namespace GROUPED_MATMUL
