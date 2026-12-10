@@ -246,7 +246,8 @@ void QuantFlashMlaTilingInt8Impl::PrintAllTilingData()
     OP_LOGD(qfmlaInfo_->opName, "MLA int8 singleProcessSInnerSize:%u usedCoreNum:%u groupSplitSize:%u s1SplitSize:%u",
             singleCoreParams.get_singleProcessSInnerSize(), singleCoreParams.get_usedCoreNum(),
             singleCoreParams.get_groupSplitSize(), singleCoreParams.get_s1SplitSize());
-    OP_LOGD(qfmlaInfo_->opName, "MLA int8 分核数组不由host计算（metadata AICPU 运行期下发）");
+    OP_LOGD(qfmlaInfo_->opName,
+            "MLA int8 core partition array is not computed by host (issued by metadata AICPU at runtime)");
 }
 
 ge::graphStatus QuantFlashMlaTilingInt8Impl::DoOpTiling()
