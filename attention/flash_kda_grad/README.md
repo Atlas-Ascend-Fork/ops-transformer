@@ -95,7 +95,6 @@ $$
 | 调用方式 | 样例代码 | 说明 |
 | --- | --- | --- |
 | PyTorch API | [自动求导、保存缓存与重算示例](docs/torchapi_flash_kda_grad.md#调用示例) | 使用`cann_ops_transformer.flash_kda_grad_metadata`生成反向metadata，再调用[flash_kda_grad](docs/torchapi_flash_kda_grad.md)；常规训练可通过[FlashKDA自动求导](../flash_kda/docs/torchapi_flash_kda.md)管理缓存和反向调用。 |
-| DSL直接调用 | - | 通过[A5 arch35](op_dsl/arch35/flash_kda_grad.py) / [A6 arch92](op_dsl/arch92/flash_kda_grad.py)中的`flash_kda_grad_npu`或`flash_kda_grad_from_forward`调用。 |
 
 构建与安装方式参见[PyTorch扩展说明](../../torch_extension/README.md)。运行需要匹配的CANN、torch_npu和CANNBot DSL环境。
 
