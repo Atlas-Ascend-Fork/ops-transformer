@@ -10,6 +10,8 @@
 
 #include "aclnn_kda_input_proj.h"
 
+#include <vector>
+
 #include "aclnn_kernels/common/op_error_check.h"
 #include "opdev/common_types.h"
 #include "opdev/format_utils.h"
@@ -71,21 +73,58 @@ bool IsTransposeLastTwoDims(const aclTensor* tensor)
     return false;
 }
 
-void NormalizeTransposedWeight(aclTensor* weight)
+// MatMulV3 WeightNz: the inner expects a [N, K] view for transposed weights.
+// Build a private copy with the swapped view shape and the original strides so
+// the caller's aclTensor is never mutated (issue #9271: weight handles must stay
+// reusable across repeated GetWorkspaceSize calls). The inner may further
+// normalize strides in place; that must only affect this private copy.
+aclTensor* CopyWeightWithSwappedView(const aclTensor* weight)
 {
-    // MatMulV3 WeightNz: only swap view shape; keep original strides (column-major of [N,K]).
-    weight->SetViewShape(SwapLastTwoDimValue(weight->GetViewShape()));
+    const op::Shape& origView = weight->GetViewShape();
+    const op::Shape& storageShape = weight->GetStorageShape();
+    const auto& viewStrides = weight->GetViewStrides();
+    const size_t viewDimNum = origView.GetDimNum();
+    const size_t storageDimNum = storageShape.GetDimNum();
+    std::vector<int64_t> viewDims(viewDimNum);
+    for (size_t i = 0; i < viewDimNum; ++i) {
+        viewDims[i] = origView.GetDim(i);
+    }
+    std::vector<int64_t> storageDims(storageDimNum);
+    for (size_t i = 0; i < storageDimNum; ++i) {
+        storageDims[i] = storageShape.GetDim(i);
+    }
+    std::vector<int64_t> strides(viewStrides.size());
+    for (size_t i = 0; i < viewStrides.size(); ++i) {
+        strides[i] = viewStrides[i];
+    }
+    aclDataType dataType = aclDataType::ACL_DT_UNDEFINED;
+    aclGetDataType(weight, &dataType);
+    void* addr = (weight->GetTensor() != nullptr) ? weight->GetTensor()->GetAddr() : nullptr;
+    // Create the copy with the caller's original view so GetOriginalShape() stays
+    // [K, N]; then swap only the view shape on the private copy. This reproduces
+    // exactly the descriptor the inner saw on the first call in the legacy flow.
+    aclTensor* copy =
+        aclCreateTensor(viewDims.data(), viewDimNum, dataType, strides.data(), weight->GetViewOffset(),
+                        static_cast<aclFormat>(weight->GetStorageFormat()), storageDims.data(), storageDimNum, addr);
+    if (copy != nullptr) {
+        copy->SetViewShape(SwapLastTwoDimValue(origView));
+    }
+    return copy;
 }
 
-const aclTensor* PrepareWeightForInner(const aclTensor* weight, bool& trans)
+const aclTensor* PrepareWeightForInner(const aclTensor* weight, bool& trans, aclTensor** tempCopy)
 {
     trans = IsTransposeLastTwoDims(weight);
+    *tempCopy = nullptr;
     if (!trans) {
         return weight;
     }
-    aclTensor* mut = const_cast<aclTensor*>(weight);
-    NormalizeTransposedWeight(mut);
-    return mut;
+    *tempCopy = CopyWeightWithSwappedView(weight);
+    if (*tempCopy == nullptr) {
+        OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "KdaInputProj failed to create private copy of transposed weight.");
+        return nullptr;
+    }
+    return *tempCopy;
 }
 
 inline static bool CheckNotNull(const aclTensor* x, const aclTensor* weightQkv, const aclTensor* weightBeta,
@@ -238,17 +277,42 @@ extern "C" aclnnStatus aclnnKdaInputProjGetWorkspaceSize(const aclTensor* x, con
     bool transBeta = false;
     bool transGate = false;
     bool transG = false;
-    const aclTensor* innerQkv = PrepareWeightForInner(weightQkv, transQkv);
-    const aclTensor* innerBeta = PrepareWeightForInner(weightBeta, transBeta);
-    const aclTensor* innerGate = PrepareWeightForInner(weightGate, transGate);
-    const aclTensor* innerG = PrepareWeightForInner(weightG, transG);
+    aclTensor* tempQkv = nullptr;
+    aclTensor* tempBeta = nullptr;
+    aclTensor* tempGate = nullptr;
+    aclTensor* tempG = nullptr;
+    const aclTensor* innerQkv = PrepareWeightForInner(weightQkv, transQkv, &tempQkv);
+    const aclTensor* innerBeta = PrepareWeightForInner(weightBeta, transBeta, &tempBeta);
+    const aclTensor* innerGate = PrepareWeightForInner(weightGate, transGate, &tempGate);
+    const aclTensor* innerG = PrepareWeightForInner(weightG, transG, &tempG);
+    auto destroyTempCopies = [&tempQkv, &tempBeta, &tempGate, &tempG]() {
+        if (tempQkv != nullptr) {
+            aclDestroyTensor(tempQkv);
+        }
+        if (tempBeta != nullptr) {
+            aclDestroyTensor(tempBeta);
+        }
+        if (tempGate != nullptr) {
+            aclDestroyTensor(tempGate);
+        }
+        if (tempG != nullptr) {
+            aclDestroyTensor(tempG);
+        }
+    };
+    if (innerQkv == nullptr || innerBeta == nullptr || innerGate == nullptr || innerG == nullptr) {
+        destroyTempCopies();
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
 
     OP_LOGI("KdaInputProj infer trans from stride: qkv=%d beta=%d gate=%d g=%d.", static_cast<int32_t>(transQkv),
             static_cast<int32_t>(transBeta), static_cast<int32_t>(transGate), static_cast<int32_t>(transG));
 
-    return aclnnInnerKdaInputProjGetWorkspaceSize(x, innerQkv, innerBeta, innerGate, innerG, weightQkvScale, transQkv,
-                                                  transBeta, transGate, transG, qkvOut, betaOut, gateOut, gOut,
-                                                  workspaceSize, executor);
+    ret = aclnnInnerKdaInputProjGetWorkspaceSize(x, innerQkv, innerBeta, innerGate, innerG, weightQkvScale, transQkv,
+                                                 transBeta, transGate, transG, qkvOut, betaOut, gateOut, gOut,
+                                                 workspaceSize, executor);
+    // The executor snapshots inputs during GetWorkspaceSize; release the private copies afterwards.
+    destroyTempCopies();
+    return ret;
 }
 
 extern "C" aclnnStatus aclnnKdaInputProj(void* workspace, uint64_t workspaceSize, aclOpExecutor* executor,
