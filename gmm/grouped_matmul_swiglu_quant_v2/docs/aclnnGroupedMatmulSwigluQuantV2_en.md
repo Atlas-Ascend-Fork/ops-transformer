@@ -919,6 +919,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
         - In the MXFP4 scenario, K must be an even number.
 
     - The Pertoken quantization scenario must satisfy the following constraints:
+        - For ND weights, when computation is required, the device unified buffer (UB) must accommodate post-processing for one output row. Tiling fails if N is too large for one row to fit.
         - The data types must meet the requirements in the following table:
           <table style="undefined;table-layout: fixed; width: 1134px"><colgroup>
           <col style="width: 250px">

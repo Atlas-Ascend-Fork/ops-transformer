@@ -273,7 +273,7 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
     <td>groupListOptional（aclTensor *）</td>
     <td>可选输入</td>
     <td>代表输入和输出分组轴方向的matmul大小分布。</td>
-    <td>根据groupListType输入不同格式数据。注意：当输出TensorList长度为1时，最后一个值约束了输出的有效部分。</td>
+    <td>根据groupListType输入不同格式数据。groupListOptional中的值限定了输出数据的有效范围，调用方应仅使用该范围内的数据。</td>
     <td>INT64</td>
     <td>ND</td>
     <td>-</td>

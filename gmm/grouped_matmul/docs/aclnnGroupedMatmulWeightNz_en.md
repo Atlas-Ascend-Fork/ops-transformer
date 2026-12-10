@@ -275,7 +275,7 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
     <td>groupListOptional (aclTensor *)</td>
     <td>Optional input</td>
     <td>Represents the matmul size distribution of the input and output along the grouping axis.</td>
-    <td>Input data in different formats based on groupListType. Note: When the output TensorList length is 1, the last value constrains the valid part of the output.</td>
+    <td>The input format depends on groupListType. The values in groupListOptional determine the valid portion of the output. Use only that portion.</td>
     <td>INT64</td>
     <td>ND</td>
     <td>-</td>

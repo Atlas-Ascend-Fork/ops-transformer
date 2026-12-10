@@ -331,9 +331,11 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckQuantCasesFormat() const
             !op::IsPrivateFormat(xFormat),
             OP_LOGE_FOR_INVALID_FORMAT(GetAclnnOpName(), xName_.c_str(), op::ToString(xFormat).GetString(), "ND"));
         auto weightFormat = GetInputTensor(gmmParams_.weight, tensorIndex.weight)->GetStorageFormat();
-        GMM_CHECK_REPORT(!op::IsPrivateFormat(weightFormat) || weightFormat == op::Format::FORMAT_FRACTAL_NZ,
-                         OP_LOGE_FOR_INVALID_FORMAT(GetAclnnOpName(), weightName_.c_str(),
-                                                    op::ToString(weightFormat).GetString(), "ND or FRACTAL_NZ"));
+        const bool requireNz = gmmParams_.apiVersion == gmm::GMMApiVersion::WeightNz;
+        GMM_CHECK_REPORT(
+            (!requireNz && !op::IsPrivateFormat(weightFormat)) || weightFormat == op::Format::FORMAT_FRACTAL_NZ,
+            OP_LOGE_FOR_INVALID_FORMAT(GetAclnnOpName(), weightName_.c_str(), op::ToString(weightFormat).GetString(),
+                                       requireNz ? "FRACTAL_NZ" : "ND or FRACTAL_NZ"));
         auto yFormat = GetInputTensor(gmmParams_.y, tensorIndex.y)->GetStorageFormat();
         GMM_CHECK_REPORT(
             !op::IsPrivateFormat(yFormat),

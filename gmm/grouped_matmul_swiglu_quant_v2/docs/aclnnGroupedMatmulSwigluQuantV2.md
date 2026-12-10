@@ -918,6 +918,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
         - MXFP4场景需满足K为偶数。
 
     - Pertoken量化场景下需满足以下约束条件：
+        - 当weight为ND格式且需要实际计算时，设备统一缓冲区（UB）必须能容纳一行输出的后处理数据。若N过大导致一行无法放入UB，Tiling返回失败。
         - 数据类型需要满足下表：
           <table style="undefined;table-layout: fixed; width: 1134px"><colgroup>
           <col style="width: 250px">
