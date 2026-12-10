@@ -158,7 +158,7 @@ English | [简体中文](./README.md)
 - This API supports graph mode (GEIR) and single-operator mode (aclnn).
 - The value of parameter M (number of micro batches, taken from schedule_context.common.micro_batch_num) must be ≤ 64.
 - The upper limit of the number of output tokens is Y = A × BS × (topK+1), where A, BS, and topK+1 are the first, second, and third dimensions of max_out_shape respectively. BS has no independent hard upper limit (limited by memory).
-- On <term>Ascend 950PR&950DT products</term>, indices and counts use int32, enforced at the tiling stage: Y = A × BS × (topK+1) ≤ 2147483647; receiving mode (`need_schedule=1`) additionally enforces A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647 (Y meeting its limit does not guarantee this one). For other products, refer to the corresponding implementations.
+- On <term>Ascend 950PR&950DT products</term>, indices and counts use int32, enforced at the tiling stage: Y = A × BS × (topK+1) ≤ 2147483647; receiving mode (`need_schedule=1`) additionally enforces A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647.
 - On <term>Ascend 950PR&950DT products</term>, output shapes must match the shapes declared in the "Parameter Description" table; mismatches are rejected at the tiling stage. For other products, refer to the corresponding implementations.
 - The precision standard is binary consistency (a non-computation operator: integer index sorting plus byte-for-byte data movement, with no floating-point operations).
 - Only the first `actual_token_num` rows of `y`, the index outputs, and the valid `dynamic_scale` are guaranteed to be valid. The remaining capacity does not participate in result comparison.

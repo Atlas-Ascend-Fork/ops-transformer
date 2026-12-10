@@ -86,7 +86,7 @@ aclnnStatus aclnnFfnWorkerBatching(
     void*          workspace,
     uint64_t       workspaceSize,
     aclOpExecutor* executor,
-    const aclrtStream stream)
+    aclrtStream    stream)
 ```
 
 ## aclnnFfnWorkerBatchingGetWorkspaceSize
@@ -370,13 +370,13 @@ aclnnStatus aclnnFfnWorkerBatching(
 - micro_batch_num in the scheduling context (number of micro batches): ≤ 64.
 - Parameter K+1 (topK plus the number of shared experts): ≤ 64.
 - Parameter BS (micro batch size) supports generalization with no independent hard upper limit (limited by memory).
-- On <term>Ascend 950PR&950DT products</term>, indices and counts use int32, enforced at the tiling stage: Y = A × BS × (topK+1) ≤ 2147483647; receiving mode (needSchedule=1) additionally enforces A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647 (Y meeting its limit does not guarantee this one). For other products, refer to the corresponding implementations.
 - `y`, index outputs, and the valid `dynamicScale` only guarantee the first `actualTokenNum` rows are valid. The operator only performs raw bit-pattern copying and does not perform quantization or dequantization.
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT products</term> has the following constraints:
   - Parameter H (hidden size) must be greater than 0. When `tokenDtype=5`, H must be even.
   - Additionally supports `tokenDtype=3, 4, 5`.
   - Let `S=ceil(H/32)`. When tokenDtype is 3, 4, or 5, `dynamicScale` is FLOAT8_E8M0 with the shape `(Y,S)`. All scales immediately follow the entire row of token data in bytes and may include row-tail padding.
+  - Enforced at the tiling stage: Y = A × BS × (topK+1) ≤ 2147483647; receiving mode (needSchedule=1) additionally enforces A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647.
 <!-- end id7 -->
 
 - Deterministic computation:

@@ -156,7 +156,7 @@
 - 该接口支持图模式（GEIR）和单算子模式（aclnn）。
 - 参数M（micro batch数量，取自schedule_context.common.micro_batch_num）支持 ≤ 64。
 - 输出token数上限Y = A × BS × (topK+1)，其中A、BS、topK+1分别为max_out_shape的第1、2、3维；BS无独立硬上限（受内存限制）。
-- <term>Ascend 950PR&950DT系列产品</term>的索引与计数使用int32，在tiling阶段强制：Y = A × BS × (topK+1) ≤ 2147483647；接收模式（`need_schedule=1`）另强制A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647（Y达标不代表该项达标）。其他产品以对应实现为准。
+- <term>Ascend 950PR&950DT系列产品</term>的索引与计数使用int32，在tiling阶段强制：Y = A × BS × (topK+1) ≤ 2147483647；接收模式（`need_schedule=1`）另强制A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647。
 - <term>Ascend 950PR&950DT系列产品</term>：各出参shape须与「参数说明」表声明的shape一致，不一致时算子在tiling阶段拒绝执行。其他产品以对应实现为准。
 - 精度口径为二进制一致（非计算类算子：整数索引排序 + 原样字节搬运，无浮点运算）。
 - `y`、索引输出及有效的`dynamic_scale`仅保证前`actual_token_num`行有效，剩余容量不参与结果比较。

@@ -84,7 +84,7 @@ aclnnStatus aclnnFfnWorkerBatching(
     void*          workspace,
     uint64_t       workspaceSize,
     aclOpExecutor* executor,
-    const aclrtStream stream)
+    aclrtStream    stream)
 ```
 
 ## aclnnFfnWorkerBatchingGetWorkspaceSize
@@ -368,13 +368,13 @@ aclnnStatus aclnnFfnWorkerBatching(
 - 调度上下文中的micro_batch_num（micro batch数量）支持 ≤ 64。
 - 参数K+1（topK加共享专家数）支持 ≤ 64。
 - 参数BS（micro batch size）支持泛化，无独立硬上限（受内存限制）。
-- <term>Ascend 950PR&950DT系列产品</term>的索引与计数使用int32，在tiling阶段强制：Y = A × BS × (topK+1) ≤ 2147483647；接收模式（needSchedule=1）另强制A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647（Y达标不代表该项达标）。其他产品以对应实现为准。
 - `y`、索引输出及有效的`dynamicScale`仅保证前`actualTokenNum`行有效；算子只做原始位模式搬运，不进行量化或反量化。
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT系列产品</term>有如下约束：
   - 参数H（hidden size）大于0；`tokenDtype=5`时H须为偶数。
   - 额外支持`tokenDtype=3、4、5`。
   - 令`S=ceil(H/32)`，tokenDtype=3、4、5时的`dynamicScale`为FLOAT8_E8M0，shape为`(Y,S)`，所有scale紧跟整行token数据，以字节计，可包含行尾padding。
+  - 在tiling阶段强制：Y = A × BS × (topK+1) ≤ 2147483647；接收模式（needSchedule=1）另强制A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647。
 <!-- end id7 -->
 
 - 确定性计算：

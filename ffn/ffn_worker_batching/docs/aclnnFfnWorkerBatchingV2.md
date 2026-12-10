@@ -67,7 +67,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
     void*          workspace,
     uint64_t       workspaceSize,
     aclOpExecutor* executor,
-    const aclrtStream stream)
+    aclrtStream    stream)
 ```
 
 ## aclnnFfnWorkerBatchingV2GetWorkspaceSize
@@ -355,7 +355,6 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
 - 参数M（micro batch数量）支持 ≤ 64。
 - 参数K+1（topK加共享专家数）支持 ≤ 64。
 - 参数BS（micro batch size）支持泛化，无独立硬上限（受内存限制）。
-- <term>Ascend 950PR&950DT系列产品</term>的索引与计数使用int32，在tiling阶段强制：Y = A × BS × (topK+1) ≤ 2147483647；接收模式（needSchedule=1）另强制A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647（Y达标不代表该项达标）。其他产品以对应实现为准。
 - `y`、索引输出及有效的`dynamicScale`仅保证前`actualTokenNum`行有效；算子只做原始位模式搬运，不进行量化或反量化。
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT系列产品</term>有如下约束：
@@ -364,6 +363,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
   - 额外支持`syncFlag=true`。
   - 令`S=ceil(H/32)`，tokenDtype=3、4、5时的`dynamicScale`为FLOAT8_E8M0，shape为`(Y,S)`。所有scale紧跟整行token数据，以字节计，可包含行尾padding。
   - 异步接收（`need_schedule=1、sync_flag=true`）场景，要求`layer_num>0`且整除`expert_num`，按`layer_id * (expert_num / layer_num) + expert_id`生成跨层专家号进行排序、token重排和`group_list`统计。同步接收与NORM仍使用原专家号。
+  - 在tiling阶段强制：Y = A × BS × (topK+1) ≤ 2147483647；接收模式（needSchedule=1）另强制A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647。
 <!-- end id7 -->
 
 - 确定性计算：
