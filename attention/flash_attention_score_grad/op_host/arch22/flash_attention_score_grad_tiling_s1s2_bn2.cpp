@@ -1873,9 +1873,9 @@ ge::graphStatus FlashAttentionScoreGradTilingS1s2Bn2::SetBaseInfo(const gert::Sh
                         return ge::GRAPH_FAILED);
             int64_t tempN2 = keyShape.GetDim(DIM_1);
 
-            // EOD场景: 累加和尾部连续为0的batch为无效数据，需跳过
+            // EOD场景: 尾部batch只要q或kv任一为0，该batch即无注意力贡献，需跳过
             size_t realBSize = seqQShapeSize;
-            while (realBSize > 0 && qValue[realBSize - 1] == 0 && kvValue[realBSize - 1] == 0) {
+            while (realBSize > 0 && (qValue[realBSize - 1] == 0 || kvValue[realBSize - 1] == 0)) {
                 --realBSize;
             }
             td_->opInfo.set_B(realBSize);
