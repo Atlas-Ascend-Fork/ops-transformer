@@ -3833,9 +3833,7 @@ def _run_preload2_cube_gs_normal_bn2s2(
         left_read = make_wide_l0a_reader_bn2s2()
     if d_align <= 192:
         """
-           门控 d_align<=192：GS 原生 preload2 二进制只有 256/512/768 档、其 buf
-           无这些字段（分支剪枝后不解析属性访问）；BN2S2 回退二进制 d<=192 时
-           bundle 必带（fag_kernel.py make_tuple 的 dk_acc/dv_acc 段）。
+           BN2S2 回退到 GS 时，d_align <= 192 的 buffer 包含 dK 和 dV 累加区。
         """
         dk_acc0 = buf.dk_acc
         dk_acc1 = buf.dk_acc1

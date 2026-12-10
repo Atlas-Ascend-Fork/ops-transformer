@@ -16,12 +16,12 @@
 
 两个模板：
 
-* :func:`flash_attn_grad_preload3` —— ``Tmpl.BN2GS1S2`` 且 D≤192：
+* :func:`flash_attn_grad_preload3` —— ``Tmpl.BN2GS1S2``、``d_align <= 192`` 且关闭 dropout：
   cube 领先 vector 两个 task（``PRELOAD_TIMES=3``），自带 pre/post。
   192 档 dK 走 fp32 workspace（与 256 档同口径）、dV 仍常驻 L0C。
 * :func:`flash_attn_grad_preload2` —— 1-ahead。``Tmpl.BN2`` 走
-  :mod:`fag_kernel_norm` 的 BN2 循环；GS1S2 再按 ``deter`` 分到
-  normal / deterministic。
+  :mod:`fag_kernel_norm` 的 BN2 循环。其余 GS1S2（开启 dropout 或
+  ``d_align > 192``）按 ``deter`` 选择 normal 或 deterministic 循环。
 
 CV 通信全部使用手动 set/wait cross-core，且正反向成对：
 
@@ -1305,8 +1305,7 @@ def flash_attn_grad_preload2(
         # 交错 pre（同 preload3）：zt 32KB 避开 sp 的窗口，无 UB 冒险；
         # zero 与 sp 不同 mutex，框架不插 wait——清零写(MTE3)与 presfmg
         # 载入(MTE2)/VF 并行，且分块交替 issue（见 process_presfmg 的
-        # _zero_step）。本函数（preload2）的 GS1S2 租户是 256/768 档——sp
-        # 用半窗塞进空洞。
+        # _zero_step）。
         if nz_out == 1:
             with pl.section_vector():
                 pre_nz_gradients(

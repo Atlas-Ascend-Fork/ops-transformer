@@ -89,8 +89,8 @@ inline BlockScheduleResult SelectBlockSchedule(const FixedCandidateState& params
     if (enableGrouped && result.deterBandSchedule.mode == DeterBandScheduleMode::DISABLED &&
         params.sparseMode == static_cast<uint32_t>(SparseMode::BAND) && params.hasAttenMask && !params.hasDrop &&
         cubeBase == static_cast<int64_t>(ConstAxisTemplateNum::NUM128)) {
-        // PTO currently accepts FP16/BF16, without dropout, PSE or RoPE. Keep the
-        // upstream physical-window and complete-tail cost checks in the pure planner.
+        // Use the physical window and complete-tail cost to evaluate grouped BAND scheduling
+        // when dropout is disabled.
         const BandPhysicalWindow window{params.s1,         params.s2,      serializedS1Token,
                                         serializedS2Token, q < 0 ? -q : 0, p < 0 ? -p : 0};
         std::vector<int64_t> firstRows;
