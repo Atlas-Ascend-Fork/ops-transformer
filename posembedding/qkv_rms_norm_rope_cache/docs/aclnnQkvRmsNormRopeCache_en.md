@@ -30,7 +30,7 @@
 
   |Scenario Type|Overview|
   |:---|:---|
-  |<ul><li>cacheMode is PA_NZ</li><li>Q is non-quantized</li><li>K and V support non-quantized, symmetric quantization, and asymmetric quantization</li><li>qOutBeforeQuant/kOutBeforeQuant/vOutBeforeQuant are not output</li></ul>|The qkv shape is [$B_{qkv}$ *$S_{qkv}$, $N_{qkv}$* $D_{qkv}$]. q, k, and v have exactly the same D dimension. Main computation process and corresponding outputs:<br><ul><li>qkv through SplitVD->q, k, v</li><li>q through RmsNorm, RoPE->qOut</li><li>k through RmsNorm, RoPE, Quant(optional), Scatter->kCache</li><li>v through Quant(optional), Scatter->vCache</li></ul>|
+  |<ul><li>cacheMode is PA_NZ</li><li>Q is non-quantized</li><li>K and V support non-quantized, symmetric quantization, and asymmetric quantization</li><li>qOutBeforeQuant/kOutBeforeQuant/vOutBeforeQuant are optional outputs</li></ul>|The qkv shape is [$B_{qkv}$ *$S_{qkv}$, $N_{qkv}$* $D_{qkv}$]. q, k, and v have exactly the same D dimension. Main computation process and corresponding outputs:<br><ul><li>qkv through SplitVD->q, k, v</li><li>q through RmsNorm, RoPE->qOut</li><li>k through RmsNorm, RoPE, Quant(optional), Scatter->kCache</li><li>v through Quant(optional), Scatter->vCache</li></ul>|
 
 - Formula:
 
@@ -490,7 +490,7 @@ aclnnStatus aclnnQkvRmsNormRopeCache(
 
 - Input shape constraints:
     - B<sub>qkv</sub> is the batch_size of the input qkv, and S<sub>qkv</sub> is the sequence length of the input qkv, whose size is determined by qkvSize.
-    - N<sub>qkv</sub> is the head number of the input qkv. D<sub>qkv</sub> is the head dim of the input qkv, which currently supports only 128. D<sub>q</sub>, D<sub>k</sub>, and D<sub>v</sub> are the head dims of q, k, and v respectively, requiring D<sub>qkv</sub> = D<sub>q</sub> = D<sub>k</sub> = D<sub>v</sub>. D<sub>qkv</sub> must satisfy that (D<sub>qkv</sub> * byte size of the qkv data type) is divisible by 32.
+    - N<sub>qkv</sub> is the head number of the input qkv. D<sub>qkv</sub> is the head dim of the input qkv, which currently supports only 128. D<sub>q</sub>, D<sub>k</sub>, and D<sub>v</sub> are the head dims of q, k, and v respectively, requiring D<sub>qkv</sub> = D<sub>q</sub> = D<sub>k</sub> = D<sub>v</sub>. D<sub>qkv</sub> must satisfy that (D<sub>qkv</sub> * byte size of the qkv data type) is divisible by 32. N<sub>qkv</sub> is limited by the UB budget and is rejected when it is too large.
     - According to the rope rules, D<sub>k</sub> and D<sub>q</sub> must be even numbers. If cacheMode is PA_NZ, D<sub>k</sub> and D<sub>q</sub> must be 32-byte aligned; BlockSize must be 32-byte aligned.
     - For the 32B alignment cases described above, the alignment value is determined by the data type of the cache. Taking BlockSize as an example: if the cache data type is int8, BlockSize % 32 = 0 must be satisfied; if the cache data type is float16, BlockSize % 16 = 0 must be satisfied; if the dtypes of the kCache and vCache parameters are inconsistent, BlockSize must satisfy both BlockSize % 32 = 0 and BlockSize % 16 = 0.
     - BlockNum is the number of memory blocks written to the cache, and its size is determined by the user input scenario. It must satisfy BlockNum >= Ceil(S<sub>qkv</sub> / BlockSize) * B<sub>qkv</sub>.

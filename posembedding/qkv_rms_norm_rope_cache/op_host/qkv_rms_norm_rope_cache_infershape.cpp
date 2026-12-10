@@ -16,6 +16,7 @@
 #include "register/op_impl_registry.h"
 #include "log/log.h"
 #include "util/shape_util.h"
+#include "platform/platform_info.h"
 using namespace ge;
 namespace ops {
 // Tensor Indices
@@ -50,6 +51,24 @@ inline ge::graphStatus SetAllUnknownDim(const int64_t rank, gert::Shape* output_
         output_shape->SetDim(i, UNKNOWN_DIM_VALUE_);
     }
     return ge::GRAPH_SUCCESS;
+}
+
+// 仅 Ascend950 走 A5(regbase) 分支; 其余 SoC 保持原基线推导。
+bool IsRegBaseSoc()
+{
+    fe::PlatformInfo platformInfo;
+    fe::OptionalInfo optionalInfo;
+    return (fe::PlatformInfoManager::Instance().GetPlatformInfoWithOutSocVersion(platformInfo, optionalInfo) ==
+            ge::GRAPH_SUCCESS) &&
+           (platformInfo.str_info.short_soc_version == "Ascend950");
+}
+
+// A5 专用: before_quant 第 1 维 = cache 的 dim1 * dim3; 未知维不参与乘法, 保持未知(-1)。
+int64_t GetProtoDimOneForRegBase(const gert::Shape& cacheShape)
+{
+    const int64_t dimOne = cacheShape.GetDim(DIM_ONE);
+    const int64_t dimThree = cacheShape.GetDim(DIM_THREE);
+    return (dimOne < 0 || dimThree < 0) ? UNKNOWN_DIM_VALUE_ : dimOne * dimThree;
 }
 
 graphStatus InferShape4QkvRmsNormRopeCache(gert::InferShapeContext* context)
@@ -119,11 +138,34 @@ graphStatus InferShape4QkvRmsNormRopeCache(gert::InferShapeContext* context)
         }
     }
 
-    if (!Ops::Base::IsUnknownRank(*kCacheInputShape)) {
-        kCacheProtoShape->SetDim(DIM_ONE, kCacheInputShape->GetDim(DIM_ONE) * kCacheInputShape->GetDim(DIM_THREE));
-    }
-    if (!Ops::Base::IsUnknownRank(*vCacheInputShape)) {
-        vCacheProtoShape->SetDim(DIM_ONE, vCacheInputShape->GetDim(DIM_ONE) * vCacheInputShape->GetDim(DIM_THREE));
+    if (!IsRegBaseSoc()) {
+        // 非 A5(A2/A3 等): 保持原有推导, 不改行为
+        if (!Ops::Base::IsUnknownRank(*kCacheInputShape)) {
+            kCacheProtoShape->SetDim(DIM_ONE, kCacheInputShape->GetDim(DIM_ONE) * kCacheInputShape->GetDim(DIM_THREE));
+        }
+        if (!Ops::Base::IsUnknownRank(*vCacheInputShape)) {
+            vCacheProtoShape->SetDim(DIM_ONE, vCacheInputShape->GetDim(DIM_ONE) * vCacheInputShape->GetDim(DIM_THREE));
+        }
+    } else {
+        // A5 分支
+        if (!Ops::Base::IsUnknownRank(*kCacheInputShape)) {
+            // 1. 校验 cache 为 4 维, 否则直接报错(rank<4 时读 dim3 会越界到 shape 的残留槽位)
+            OP_CHECK_IF(kCacheInputShape->GetDimNum() != KV_EXPECT_DIM_NUM,
+                        OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "k_cache",
+                                                     std::to_string(kCacheInputShape->GetDimNum()).c_str(), "4D"),
+                        return ge::GRAPH_FAILED);
+            // 2. 推导并设置第 1 维
+            kCacheProtoShape->SetDim(DIM_ONE, GetProtoDimOneForRegBase(*kCacheInputShape));
+        }
+        if (!Ops::Base::IsUnknownRank(*vCacheInputShape)) {
+            // 1. 同 k_cache: 必须是 4 维
+            OP_CHECK_IF(vCacheInputShape->GetDimNum() != KV_EXPECT_DIM_NUM,
+                        OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "v_cache",
+                                                     std::to_string(vCacheInputShape->GetDimNum()).c_str(), "4D"),
+                        return ge::GRAPH_FAILED);
+            // 2. 推导并设置第 1 维
+            vCacheProtoShape->SetDim(DIM_ONE, GetProtoDimOneForRegBase(*vCacheInputShape));
+        }
     }
 
     OP_LOGD(context, "End to do InferShape4QkvRmsNormRopeCache.");

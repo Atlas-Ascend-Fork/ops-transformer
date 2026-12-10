@@ -51,6 +51,13 @@ END_TILING_DATA_DEF;
 
 REGISTER_TILING_DATA_CLASS(QkvRmsNormRopeCache_10000, QkvRmsNormRopeCacheRegbaseTilingData)
 
+// before-quant 三路纯输出的输出索引与名字(proto 输出序: q_out, k_cache, v_cache 之后)
+constexpr int64_t Q_OUT_BEFORE_QUANT_IDX = 3;
+constexpr int64_t K_OUT_BEFORE_QUANT_IDX = 4;
+constexpr int64_t V_OUT_BEFORE_QUANT_IDX = 5;
+static constexpr const char* BEFORE_QUANT_OUT_NAMES[] = {"q_out_before_quant", "k_out_before_quant",
+                                                         "v_out_before_quant"};
+
 // arch35 模板优先级必须高于 A2 模板:D2 模板的 IsCapable() 在 regbase SoC 上返回 false,
 // 两个模板并存,由优先级升序取第一个 capable 的模板。
 constexpr int32_t TEMPLATE_REGBASE_PRIORITY = 2000;
@@ -86,6 +93,8 @@ protected:
     ge::graphStatus CheckVScaleValid();
     ge::graphStatus CheckKOffsetValid();
     ge::graphStatus CheckVOffsetValid();
+    // A5 补: before-quant 三路纯输出的校验
+    ge::graphStatus CheckBeforeQuantOutValid();
 
 private:
     void CalBlockTiling();

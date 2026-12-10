@@ -176,7 +176,9 @@ aclnnStatus aclnnQkvRmsNormRopeCacheGetWorkspaceSize(
     CHECK_RET(ret, ACLNN_ERR_PARAM_NULLPTR);
 
     // arch35(A5)：dtype 非法在 GetWorkspaceSize 阶段直接返回 161002；A2/A3 维持原行为
-    if (op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510) {
+    const auto curNpuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
+    const bool isRegbase = curNpuArch == NpuArch::DAV_3510;
+    if (isRegbase) {
         const bool paramValid =
             qkv_rms_norm_rope_cache::CheckA5DtypeValid(qkv, qGamma, kGamma, cos, sin, index, qOut, kCache, vCache,
                                                        kScaleOptional, vScaleOptional, kOffsetOptional, vOffsetOptional,
@@ -256,6 +258,13 @@ aclnnStatus aclnnQkvRmsNormRopeCacheGetWorkspaceSize(
         vCache, kScaleContiguous, vScaleContiguous, kOffsetContiguous, vOffsetContiguous, qkvSize, headNums, epsilon,
         cacheModeOptional, isOutputQkv, uniqueExecutor.get());
     auto [qOutBeforeQuant_, kOutBeforeQuant_, vOutBeforeQuant_] = qkvRmsNormRopeCacheResult;
+    // L0 在"推理/下发失败"与"isOutputQkv=false 正常不输出"两种情况下都返回全空三元组，
+    // 单看返回值无法区分。本段已知道调用方期望(isOutputQkv)：期望输出却拿到全空,
+    // 只可能是 L0 失败,按文档承诺返回 161002,避免非法输入得到 ACLNN_SUCCESS。
+    if (isRegbase && isOutputQkv && (qOutBeforeQuant_ == nullptr)) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "QkvRmsNormRopeCache failed: before_quant outputs are empty.");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     bool checkBeforeQuantOut =
         ((qOutBeforeQuant_ != nullptr) && (kOutBeforeQuant_ != nullptr) && (vOutBeforeQuant_ != nullptr)) ||
         ((qOutBeforeQuant_ == nullptr) && (kOutBeforeQuant_ == nullptr) && (vOutBeforeQuant_ == nullptr));
