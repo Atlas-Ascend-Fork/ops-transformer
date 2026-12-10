@@ -160,7 +160,8 @@ bool AclnnGroupedMatmulWeightQuantDAV3510Checker::IsS8S4AsymmetricQuant() const
 aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckS8S4GroupListType() const
 {
     CHECK_COND(gmmParams_.groupListType == GROUP_LIST_COUNT, ACLNN_ERR_PARAM_INVALID,
-               "In op [%s], when S8S4, groupListType must be 1(count).", GetAclnnName());
+               "In op [%s], when S8S4, groupListType must be 1(count), but got %ld.", GetAclnnName(),
+               gmmParams_.groupListType);
     return ACLNN_SUCCESS;
 }
 
@@ -178,7 +179,9 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckS8S4ScaleShape() c
     CHECK_COND(xShape.GetDimNum() == S8S4_MATRIX_DIM_NUM && weightShape.GetDimNum() == S8S4_WEIGHT_DIM_NUM &&
                    outShape.GetDimNum() == S8S4_MATRIX_DIM_NUM,
                ACLNN_ERR_PARAM_INVALID,
-               "In op [%s], when S8S4, x, weight and out shapes must be [M,K], [E,K,N] and [M,N].", GetAclnnName());
+               "In op [%s], when S8S4, x, weight and out shapes must be [M,K], [E,K,N] and [M,N], got [x dim num "
+               "%zu, weight dim num %zu, out dim num %zu].",
+               GetAclnnName(), xShape.GetDimNum(), weightShape.GetDimNum(), outShape.GetDimNum());
 
     const bool specialWeightFormat = IsS8S4SpecialWeightFormat();
     CHECK_COND(!specialWeightFormat || gmmParams_.offsetOptional == nullptr, ACLNN_ERR_PARAM_INVALID,
@@ -198,10 +201,13 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckS8S4ScaleShape() c
     const op::Shape& scaleShape = scale->GetViewShape();
     const op::Shape& perTokenScaleShape = perTokenScale->GetViewShape();
     CHECK_COND(perTokenScaleShape.GetDimNum() == 1 && perTokenScaleShape.GetDim(0) == m, ACLNN_ERR_PARAM_INVALID,
-               "In op [%s], when S8S4, perTokenScale shape must be [M].", GetAclnnName());
+               "In op [%s], when S8S4, perTokenScale shape must be [M], got [dim num %zu, dim0 %ld], expected M %ld.",
+               GetAclnnName(), perTokenScaleShape.GetDimNum(), perTokenScaleShape.GetDim(0), m);
     CHECK_COND(scaleShape.GetDimNum() == S8S4_WEIGHT_DIM_NUM && scaleShape.GetDim(0) == e &&
                    scaleShape.GetDim(S8S4_WEIGHT_N_DIM) == n,
-               ACLNN_ERR_PARAM_INVALID, "In op [%s], when S8S4, scale shape must be [E,Q,N].", GetAclnnName());
+               ACLNN_ERR_PARAM_INVALID,
+               "In op [%s], when S8S4, scale shape must be [E,Q,N], got [dim num %zu, dim0 %ld, dim2 %ld].",
+               GetAclnnName(), scaleShape.GetDimNum(), scaleShape.GetDim(0), scaleShape.GetDim(S8S4_WEIGHT_N_DIM));
 
     if (specialWeightFormat) {
         CHECK_COND(scaleShape.GetDim(S8S4_WEIGHT_K_DIM) == 1, ACLNN_ERR_PARAM_INVALID,
@@ -220,10 +226,13 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckS8S4ScaleShape() c
                        offsetShape.GetDim(S8S4_WEIGHT_K_DIM) == 1 && offsetShape.GetDim(S8S4_WEIGHT_N_DIM) == n &&
                        scaleShape.GetDim(S8S4_WEIGHT_K_DIM) == 1,
                    ACLNN_ERR_PARAM_INVALID,
-                   "In op [%s], when asymmetric S8S4, offset and scale shapes must be [E,1,N].", GetAclnnName());
+                   "In op [%s], when asymmetric S8S4, offset and scale shapes must be [E,1,N], got [offset dim0 %ld, "
+                   "offset K dim %ld, offset N dim %ld, scale K dim %ld].",
+                   GetAclnnName(), offsetShape.GetDim(0), offsetShape.GetDim(S8S4_WEIGHT_K_DIM),
+                   offsetShape.GetDim(S8S4_WEIGHT_N_DIM), scaleShape.GetDim(S8S4_WEIGHT_K_DIM));
     } else {
         CHECK_COND(k <= S8S4_PER_GROUP_MAX_K, ACLNN_ERR_PARAM_INVALID,
-                   "In op [%s], when per-group S8S4, K must not exceed 18432.", GetAclnnName());
+                   "In op [%s], when per-group S8S4, K must not exceed 18432, but got %ld.", GetAclnnName(), k);
     }
     return ACLNN_SUCCESS;
 }
@@ -501,7 +510,10 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckInputFormat(size_t
     if (IsS8S4PseudoQuant()) {
         CHECK_COND(ge::GetPrimaryFormat((*gmmParams_.x)[xIdx]->GetStorageFormat()) == op::Format::FORMAT_ND &&
                        ge::GetPrimaryFormat((*gmmParams_.y)[yIdx]->GetStorageFormat()) == op::Format::FORMAT_ND,
-                   ACLNN_ERR_PARAM_INVALID, "In S8S4, x and y must be in ND format.");
+                   ACLNN_ERR_PARAM_INVALID,
+                   "In S8S4, x and y must be in ND format, but got x format %s and y format %s.",
+                   op::ToString((*gmmParams_.x)[xIdx]->GetStorageFormat()).GetString(),
+                   op::ToString((*gmmParams_.y)[yIdx]->GetStorageFormat()).GetString());
     }
     if (unlikely(op::IsPrivateFormat((*gmmParams_.x)[xIdx]->GetStorageFormat()))) {
         OP_LOGE_FOR_INVALID_FORMAT(GetAclnnName(), "x",
@@ -659,7 +671,7 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckTransposeStatus() 
         if (unlikely(gmmParams_.transposeWeight)) {
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                 GetAclnnName(), "transposeWeight", "true",
-                "In weight quant case fp16/bf16-fp4_e2m1 and int8-int4, weight must be not transposed");
+                "In weight quant case fp16/bf16-fp4_e2m1 and int8-int4, weight must not be transposed");
             return ACLNN_ERR_PARAM_INVALID;
         }
     }
@@ -1027,9 +1039,10 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckScaleAndPerTokenSc
         auto xShapeKDim = xShape.GetDim(1);
         auto xShapeMDim = xShape.GetDim(0);
         if (unlikely(xShapeMDim != perTokenScaleShapeMDim)) {
-            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(GetAclnnName(), "perTokenScale",
-                                                  std::to_string(perTokenScaleShapeMDim),
-                                                  "The first dim of perTokenScale must be equal to the first dim of x");
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                GetAclnnName(), "perTokenScale", std::to_string(perTokenScaleShapeMDim),
+                "The first dim of perTokenScale is " + std::to_string(perTokenScaleShapeMDim) +
+                    ", which must be equal to the first dim of x " + std::to_string(xShapeMDim));
             return ACLNN_ERR_PARAM_INVALID;
         }
         if (npuArch_ == NpuArch::DAV_9201 && IsMxA8W4NZ()) {
@@ -1079,8 +1092,10 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckS8S4NZScaleShape()
     auto xShapeMDim = xShape.GetDim(0);
     auto perTokenScaleShapeMDim = perTokenScaleShape.GetDim(0);
     if (unlikely(xShapeMDim != perTokenScaleShapeMDim)) {
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(GetAclnnName(), "perTokenScale", std::to_string(perTokenScaleShapeMDim),
-                                              "The first axis of pertokenscale must be equal to the first dim of x");
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            GetAclnnName(), "perTokenScale", std::to_string(perTokenScaleShapeMDim),
+            "The first dim of perTokenScale is " + std::to_string(perTokenScaleShapeMDim) +
+                ", which must be equal to the first dim of x " + std::to_string(xShapeMDim));
         return ACLNN_ERR_PARAM_INVALID;
     }
     auto scaleShape = (*gmmParams_.scaleOptional)[0]->GetViewShape();
@@ -1091,13 +1106,17 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckS8S4NZScaleShape()
     }
     if (unlikely(scaleShape.GetDim(0) != weightShape.GetDim(0))) {
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(GetAclnnName(), "scale", std::to_string(scaleShape.GetDim(0)),
-                                              "The dim0 of scale must be equal to g");
+                                              "The dim0 of scale is " + std::to_string(scaleShape.GetDim(0)) +
+                                                  ", which must be equal to g (weight dim0 " +
+                                                  std::to_string(weightShape.GetDim(0)) + ")");
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (unlikely(scaleShape.GetDim(1) !=
                  weightShape.GetDim(2))) { // 校验 S8S4 NZ 格式下 scale 第2维与 weight 第3维（N 维度）一致
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(GetAclnnName(), "scale", std::to_string(scaleShape.GetDim(1)),
-                                              "The dim1 of scale must be equal to n");
+                                              "The dim1 of scale is " + std::to_string(scaleShape.GetDim(1)) +
+                                                  ", which must be equal to n (weight dim2 " +
+                                                  std::to_string(weightShape.GetDim(2)) + ")");
         return ACLNN_ERR_PARAM_INVALID;
     }
     return ACLNN_SUCCESS;
@@ -1168,7 +1187,9 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckS8S4GroupSize(size
             return ACLNN_SUCCESS;
         }
         CHECK_COND(groupNum > 0 && kSize % groupNum == 0, ACLNN_ERR_PARAM_INVALID,
-                   "In op [%s], when per-group S8S4, K must be divisible by scale group number.", GetAclnnName());
+                   "In op [%s], when per-group S8S4, K must be divisible by scale group number, but got kSize [%ld] "
+                   "and groupNum [%ld].",
+                   GetAclnnName(), kSize, groupNum);
         const int64_t groupSize = kSize / groupNum;
         CHECK_COND(groupSize == S8S4_QUANT_GROUP_SIZE, ACLNN_ERR_PARAM_INVALID,
                    "In op [%s], when per-group S8S4, groupSize must be 256, but got %ld.", GetAclnnName(), groupSize);
@@ -1276,7 +1297,7 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckGroupTypeScenario(
         if (unlikely(!(gmmParams_.groupType == NO_SPLIT || gmmParams_.groupType == SPLIT_M))) {
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                 GetAclnnName(), "groupType", std::to_string(gmmParams_.groupType),
-                "GMM only support groupType 0 (split M) or groupType -1 (no split), " + GetDataFlowString());
+                "GMM only supports groupType 0 (split M) or groupType -1 (no split), " + GetDataFlowString());
             return ACLNN_ERR_PARAM_INVALID;
         }
     } else {

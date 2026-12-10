@@ -192,10 +192,10 @@ public:
     aclnnStatus CheckAttrs()
     {
         const std::string offsetNonnegativeReason = "sharedInputOffset must be greater than or equal to 0";
-        GMMFR_CHECK_REPORT(gmmParams_.groupListType == 0 || gmmParams_.groupListType == 1,
-                           return ACLNN_ERR_PARAM_INVALID,
-                           OP_LOGE_FOR_INVALID_VALUE(GMMFR_ACLNN_OP_NAME, "groupListType",
-                                                     std::to_string(gmmParams_.groupListType), "0 or 1"));
+        GMMFR_CHECK_REPORT(
+            gmmParams_.groupListType == 0 || gmmParams_.groupListType == 1, return ACLNN_ERR_PARAM_INVALID,
+            OP_LOGE_FOR_INVALID_VALUE(GMMFR_ACLNN_OP_NAME, "groupListType", std::to_string(gmmParams_.groupListType),
+                                      "0 (group list by sum) or 1 (group list by count)"));
         GMMFR_CHECK_REPORT(gmmParams_.shareInputOffset >= 0, return ACLNN_ERR_PARAM_INVALID,
                            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(GMMFR_ACLNN_OP_NAME, "sharedInputOffset",
                                                                  std::to_string(gmmParams_.shareInputOffset),
@@ -465,11 +465,12 @@ public:
     {
         DataType scaleDtype = gmmParams_.scale->GetDataType();
         if (gmmParams_.dtype != OUT_DTYPE_FLOAT32 && gmmParams_.dtype != OUT_DTYPE_BF16) {
-            OP_LOGE_FOR_INVALID_VALUE(GMMFR_ACLNN_OP_NAME, "dtype", std::to_string(gmmParams_.dtype), "0 or 2");
+            OP_LOGE_FOR_INVALID_VALUE(GMMFR_ACLNN_OP_NAME, "dtype", std::to_string(gmmParams_.dtype),
+                                      "0 (FLOAT32) or 2 (BF16)");
             return false;
         }
         if (quantMode_ != QuantMode::MX && gmmParams_.dtype != OUT_DTYPE_FLOAT32) {
-            OP_LOGE_FOR_INVALID_VALUE(GMMFR_ACLNN_OP_NAME, "dtype", std::to_string(gmmParams_.dtype), "0");
+            OP_LOGE_FOR_INVALID_VALUE(GMMFR_ACLNN_OP_NAME, "dtype", std::to_string(gmmParams_.dtype), "0 (FLOAT32)");
             return false;
         }
         if (quantMode_ == QuantMode::MX) {
@@ -515,7 +516,7 @@ public:
             GMMFR_CHECK_DTYPE(gmmParams_.logit, "logit", LOGIT_TYPE_SUPPORT_LIST_BF16_OUTPUT, return false);
             GMMFR_CHECK_REPORT(
                 gmmParams_.dtype == OUT_DTYPE_BF16, return false,
-                OP_LOGE_FOR_INVALID_VALUE(GMMFR_ACLNN_OP_NAME, "dtype", std::to_string(gmmParams_.dtype), "2"));
+                OP_LOGE_FOR_INVALID_VALUE(GMMFR_ACLNN_OP_NAME, "dtype", std::to_string(gmmParams_.dtype), "2 (BF16)"));
             GMMFR_CHECK_REPORT(gmmParams_.bias == nullptr, return false,
                                OP_LOGE_FOR_INVALID_VALUE(GMMFR_ACLNN_OP_NAME, "bias", "not nullptr",
                                                          "when dtype is 2 or y is BF16, bias must be nullptr"));
@@ -526,9 +527,9 @@ public:
         } else {
             GMMFR_CHECK_DTYPE(gmmParams_.rowIndex, "rowIndex", ROW_INDEX_TYPE_SUPPORT_LIST_MX, return false);
             GMMFR_CHECK_DTYPE(gmmParams_.logit, "logit", LOGIT_TYPE_SUPPORT_LIST, return false);
-            GMMFR_CHECK_REPORT(
-                gmmParams_.dtype == OUT_DTYPE_FLOAT32, return false,
-                OP_LOGE_FOR_INVALID_VALUE(GMMFR_ACLNN_OP_NAME, "dtype", std::to_string(gmmParams_.dtype), "0 or 2"));
+            GMMFR_CHECK_REPORT(gmmParams_.dtype == OUT_DTYPE_FLOAT32, return false,
+                               OP_LOGE_FOR_INVALID_VALUE(GMMFR_ACLNN_OP_NAME, "dtype", std::to_string(gmmParams_.dtype),
+                                                         "0 (FLOAT32) or 2 (BF16)"));
             GMMFR_CHECK_REPORT(gmmParams_.out->GetDataType() == DataType::DT_FLOAT, return false,
                                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
                                    GMMFR_ACLNN_OP_NAME, "y", op::ToString(gmmParams_.out->GetDataType()).GetString(),

@@ -130,7 +130,7 @@ bool GroupedWeightQuantBatchMatmulTiling::SetShapeList(const gert::TilingContext
                     OP_LOGE(context->GetNodeName(), "Unable to get shape list"), return false);
     } else if (!isSingleX_ && !isSingleWeight_ && !isSingleY_) {
         OP_CHECK_IF(!SetShapeListMultiXMultiWeightMultiY(context),
-                    OP_LOGE(context->GetNodeName(), "Unable to get MMM shape list"), return false);
+                    OP_LOGE(context->GetNodeName(), "Unable to get multi-multi-multi shape list"), return false);
     } else if (isSingleMultiSingle_) {
         OP_CHECK_IF(
             !SetShapeListSplitMSingleXMultiWeightSingleY(context),
@@ -969,7 +969,7 @@ bool GroupedWeightQuantBatchMatmulTiling::CalcMxA8W4BandwidthResplit(const gert:
 
     fe::PlatFormInfos* platformInfo = context->GetPlatformInfo();
     if (platformInfo == nullptr) {
-        OP_LOGI(context->GetNodeName(), "platformInfo is null");
+        OP_LOGE(context->GetNodeName(), "platformInfo is null, get platform info failed.");
         return false;
     }
     const double hbmBW = platformBandwidth_.hbm;
@@ -1024,10 +1024,11 @@ bool GroupedWeightQuantBatchMatmulTiling::CalcMxA8W4BandwidthResplit(const gert:
         if (selected) {
             OP_LOGI(context->GetNodeName(),
                     "Select MX A8W4 baseN[%lu], effectiveBaseM[%lu], taskNum[%lu], tailCoreNum[%lu], "
-                    "l2CacheHitRate[%f], estimatedBandwidth[%f], cubeBoundMinBandwidth[%f], "
-                    "l2BW[%f], hbmBW[%f], computeTflops[%f].",
-                    selectedNBlockSize, effectiveBaseM, taskNum, tailCoreNum, l2CacheHitRate, estimatedBandwidth,
-                    cubeBoundMinBandwidth, l2BW, hbmBW, computeTflops);
+                    "l2CacheHitRate[%f], estimatedBandwidth[%.2f GB/s], cubeBoundMinBandwidth[%.2f GB/s], "
+                    "l2BW[%.2f GB/s], hbmBW[%.2f GB/s], computeTflops[%f].",
+                    selectedNBlockSize, effectiveBaseM, taskNum, tailCoreNum, l2CacheHitRate,
+                    estimatedBandwidth * KB_SIZE, cubeBoundMinBandwidth * KB_SIZE, l2BW * KB_SIZE, hbmBW * KB_SIZE,
+                    computeTflops);
             return true;
         }
     }
@@ -2269,7 +2270,9 @@ bool GroupedS8S4BasicApiTiling::AnalyzeInputDtypes()
     const bool weightIsNdCompatible =
         weightFormat == ge::FORMAT_ND || weightFormat == ge::FORMAT_NCL || weightFormat == ge::FORMAT_NCHW;
     OP_CHECK_IF(!weightIsNdCompatible && weightFormat != ge::FORMAT_FRACTAL_NZ,
-                OP_LOGE(context_->GetNodeName(), "S8S4 BasicApi expects weight format ND, NCL, NCHW or FRACTAL_NZ."),
+                OP_LOGE(context_->GetNodeName(),
+                        "S8S4 BasicApi expects weight format ND, NCL, NCHW or FRACTAL_NZ, but got [%d].",
+                        static_cast<int>(weightFormat)),
                 return false);
     inputParams_.bFormat = weightFormat == ge::FORMAT_FRACTAL_NZ ? ge::FORMAT_FRACTAL_NZ : ge::FORMAT_ND;
     return true;
@@ -2279,7 +2282,11 @@ bool GroupedS8S4BasicApiTiling::CheckDtypeAndFormat()
 {
     OP_CHECK_IF(inputParams_.aDtype != ge::DT_INT8 ||
                     (inputParams_.bDtype != ge::DT_INT4 && inputParams_.bDtype != ge::DT_INT32),
-                OP_LOGE(context_->GetNodeName(), "S8S4 BasicApi expects x INT8 and weight INT4/packed INT32."),
+                OP_LOGE(context_->GetNodeName(),
+                        "S8S4 BasicApi expects x INT8 and weight INT4/packed INT32, but got x dtype [%s], "
+                        "weight dtype [%s].",
+                        ge::TypeUtils::DataTypeToSerialString(inputParams_.aDtype).c_str(),
+                        ge::TypeUtils::DataTypeToSerialString(inputParams_.bDtype).c_str()),
                 return false);
     weightPackedInt32_ = inputParams_.bDtype == ge::DT_INT32;
     OP_CHECK_IF(inputParams_.scaleDtype != ge::DT_UINT64,
@@ -2412,12 +2419,15 @@ bool GroupedS8S4BasicApiTiling::CheckCommonShapes(const gert::Shape& xShape, con
     OP_CHECK_IF(inputParams_.mSize == 0 || inputParams_.groupNum == 0,
                 OP_LOGE(context_->GetNodeName(), "M and groupNum must be positive."), return false);
     OP_CHECK_IF(static_cast<uint64_t>(wShape.GetDim(0)) != inputParams_.groupNum,
-                OP_LOGE(context_->GetNodeName(), "weight axis 0 must equal groupNum."), return false);
+                OP_LOGE(context_->GetNodeName(), "weight axis 0 must equal groupNum, actual axis0=%ld, groupNum=%lu.",
+                        wShape.GetDim(0), inputParams_.groupNum),
+                return false);
     OP_CHECK_IF(inputParams_.kSize == 0, OP_LOGE(context_->GetNodeName(), "K must be positive."), return false);
     if (dequantMode_ == DequantMode::SYMMETRIC_PER_GROUP) {
         OP_CHECK_IF(inputParams_.kSize > MAX_K_PER_GROUP || inputParams_.kSize % QUANT_GROUP_SIZE != 0,
                     OP_LOGE(context_->GetNodeName(),
-                            "Symmetric per-group K must not exceed 18432 and must be divisible by 256."),
+                            "Symmetric per-group K=%lu must not exceed 18432 and must be divisible by 256.",
+                            inputParams_.kSize),
                     return false);
     }
     OP_CHECK_IF(inputParams_.nSize == 0, OP_LOGE(context_->GetNodeName(), "N must be positive."), return false);
@@ -2438,7 +2448,9 @@ bool GroupedS8S4BasicApiTiling::SetLogicalMKN(const gert::Shape& xShape, const g
     inputParams_.kSize = static_cast<uint64_t>(xShape.GetDim(1));
     inputParams_.nSize = static_cast<uint64_t>(outShape.GetDim(1));
     OP_CHECK_IF(static_cast<uint64_t>(outShape.GetDim(0)) != inputParams_.mSize,
-                OP_LOGE(context_->GetNodeName(), "out axis 0 must equal M."), return false);
+                OP_LOGE(context_->GetNodeName(), "out axis 0 must equal M, actual axis0=%ld, M=%lu.",
+                        outShape.GetDim(0), inputParams_.mSize),
+                return false);
 
     // Logical shape is EKN for both layouts, including packed INT32 storage.
     // specialWeightFormat_ selects ENK-NZ physical blocks, not logical axes.

@@ -368,7 +368,7 @@ bool GMMWeightQuantTilingChecker::CheckTensorDtype(size_t inputIdx, size_t tenso
                 return false);
     OP_CHECK_IF(tmpDtype != expectedDtype,
                 OP_LOGE(inputParams_.opName,
-                        "The dtype of each tensor in %s tensor list must be consistent.%s[%zu]'s dtype [%s]"
+                        "The dtype of each tensor in %s tensor list must be consistent. %s[%zu]'s dtype [%s]"
                         "is different from the first tensor's dtype [%s].",
                         tensorType.c_str(), tensorType.c_str(), tensorIdx,
                         ge::TypeUtils::DataTypeToSerialString(tmpDtype).c_str(),
@@ -517,7 +517,7 @@ bool GMMWeightQuantTilingChecker::GetMKN(size_t tensorIdx)
     int64_t xKDimValue = xShape.GetDim(xDimNum - GmmConstants::LAST_FIRST_DIM_INDEX);
     OP_CHECK_IF(
         xKDimValue < 0,
-        OP_LOGE(inputParams_.opName, "The k dimension of x[%zu] should be not be negative, but actual value is [%ld].",
+        OP_LOGE(inputParams_.opName, "The k dimension of x[%zu] should not be negative, but actual value is [%ld].",
                 tensorIdx, xKDimValue),
         return false);
 
@@ -622,7 +622,7 @@ bool GMMWeightQuantTilingChecker::CheckTensorShape(size_t inputIdx, size_t tenso
         // 校验bias、antiquantScale和antiquantOffset的G轴
         int64_t tensorGDim = tensorShape.GetDim(0);
         OP_CHECK_IF(tensorGDim != dimInfo_.gDim,
-                    OP_LOGE(inputParams_.opName, "%s gDim [%ld] should be euqal to groupList length [%ld].",
+                    OP_LOGE(inputParams_.opName, "%s gDim [%ld] should be equal to groupList length [%ld].",
                             tensorType.c_str(), tensorGDim, dimInfo_.gDim),
                     return false);
     }

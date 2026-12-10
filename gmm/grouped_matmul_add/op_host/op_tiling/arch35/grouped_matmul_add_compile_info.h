@@ -44,13 +44,12 @@ inline ge::graphStatus InitCompileInfo(fe::PlatFormInfos* platformInfo, GMMCompi
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_B, compileInfoPtr->l0BSize);
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_C, compileInfoPtr->l0CSize);
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L2, compileInfoPtr->l2Size);
-    OP_LOGI(
-        "GroupedMatmulAdd",
-        "parse compile info success soc:%d, aicNum:%lu, aivNum:%lu, ubSize:%lu, l1Size:%lu, l2Size:%lu, l0ASize:%lu, "
-        "l0BSize:%lu, l0CSize:%lu",
-        static_cast<int>(compileInfoPtr->socVersion), compileInfoPtr->aicNum, compileInfoPtr->aivNum,
-        compileInfoPtr->ubSize, compileInfoPtr->l1Size, compileInfoPtr->l2Size, compileInfoPtr->l0ASize,
-        compileInfoPtr->l0BSize, compileInfoPtr->l0CSize);
+    OP_LOGI("GroupedMatmulAdd",
+            "parse compile info success soc:%d, aicNum:%lu, aivNum:%lu, ubSize:%lu Byte, l1Size:%lu Byte, "
+            "l2Size:%lu Byte, l0ASize:%lu Byte, l0BSize:%lu Byte, l0CSize:%lu Byte",
+            static_cast<int>(compileInfoPtr->socVersion), compileInfoPtr->aicNum, compileInfoPtr->aivNum,
+            compileInfoPtr->ubSize, compileInfoPtr->l1Size, compileInfoPtr->l2Size, compileInfoPtr->l0ASize,
+            compileInfoPtr->l0BSize, compileInfoPtr->l0CSize);
     return ge::GRAPH_SUCCESS;
 }
 

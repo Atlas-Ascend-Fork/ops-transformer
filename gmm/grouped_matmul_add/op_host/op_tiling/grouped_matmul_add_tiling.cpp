@@ -245,20 +245,22 @@ static ge::graphStatus TilingCheck4GroupedMatmulAdd(const gert::TilingContext* c
     size_t yRefDimNum = yRefShape->GetOriginShape().GetDimNum();
     // 检查输入dim是否符合预期
     OP_CHECK_IF(DIMNUM_2D != xDimNum,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "x",
-                                                         "xShape error xShape.GetDimNum():" + std::to_string(xDimNum)),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context->GetNodeName(), "x",
+                    "xShape error: xShape.GetDimNum() is " + std::to_string(xDimNum) + ", expected 2"),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(DIMNUM_2D != wDimNum,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "weight",
-                                                         "wShape error wShape.GetDimNum():" + std::to_string(wDimNum)),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context->GetNodeName(), "weight",
+                    "wShape error: wShape.GetDimNum() is " + std::to_string(wDimNum) + ", expected 2"),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(DIMNUM_1D != groupListDimNum,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                    context->GetNodeName(), "group_list",
-                    "groupListShape error groupListShape.GetDimNum():" + std::to_string(groupListDimNum)),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "group_list",
+                                                         "groupListShape error: groupListShape.GetDimNum() is " +
+                                                             std::to_string(groupListDimNum) + ", expected 1"),
                 return ge::GRAPH_FAILED);
     if (DIMNUM_3D != yRefDimNum) {
-        OP_LOGW(context->GetNodeName(), "yRefShape error yRefShape.GetDimNum():%lu", yRefDimNum);
+        OP_LOGW(context->GetNodeName(), "yRefShape error: yRefShape.GetDimNum() is %lu, expected 3", yRefDimNum);
     }
 
     // 检查shape是否可以对应

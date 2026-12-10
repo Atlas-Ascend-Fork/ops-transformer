@@ -184,7 +184,7 @@ aclnnStatus AclnnQuantGroupedMatmulInplaceAddDAV3510Checker<T>::CheckHif8QuantPa
             perTokenFirstDim == groupNum, return ACLNN_ERR_PARAM_INVALID,
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                 QGMM_INPLACE_ADD_ACLNN_OP_NAME, perTokenScaleName_, ViewShapeToString(perTokenScaleTensor),
-                "in T-T/T-C mode, first dim of perTokenScale must be equal to groupnum [" + std::to_string(groupNum) +
+                "in T-T/T-C mode, first dim of perTokenScale must be equal to group num [" + std::to_string(groupNum) +
                     "]"));
         if (perTokenDimNumber == DIM_NUM_2D) {
             auto perTokenLastDim = GetInputTensor(gmmParams_.perTokenScaleOptional, i)->GetViewShape().GetDim(1);
@@ -205,7 +205,7 @@ aclnnStatus AclnnQuantGroupedMatmulInplaceAddDAV3510Checker<T>::CheckHif8QuantPa
             scaleFirstDim == groupNum, return ACLNN_ERR_PARAM_INVALID,
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                 QGMM_INPLACE_ADD_ACLNN_OP_NAME, scaleName_, ViewShapeToString(scaleTensor),
-                "in T-T mode, first dim of scale must be equal to groupnum [" + std::to_string(groupNum) + "]"));
+                "in T-T mode, first dim of scale must be equal to group num [" + std::to_string(groupNum) + "]"));
         if (scaleDimNumber == DIM_NUM_2D) {
             auto n = GetInputTensor(gmmParams_.weight, i)->GetViewShape().GetDim(1);
             auto scaleLastDim = GetInputTensor(gmmParams_.scaleOptional, i)->GetViewShape().GetDim(1);

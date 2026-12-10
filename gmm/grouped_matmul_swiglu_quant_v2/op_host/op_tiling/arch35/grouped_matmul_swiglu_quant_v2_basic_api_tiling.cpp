@@ -19,6 +19,7 @@
 #include "log/log.h"
 #include "platform/platform_infos_def.h"
 #include "common/include/op_host/op_const_def_transformer.h"
+#include "graph/utils/type_utils.h"
 #include "../../../op_kernel/arch35/grouped_matmul_swiglu_quant_v2_tiling_key.h"
 #include "grouped_matmul_swiglu_quant_tensor_api_tiling_common.h"
 
@@ -83,7 +84,8 @@ ge::graphStatus GroupedMatmulSwigluQuantV2BasicApiTiling::GetPlatformInfo()
         platformMemoryReady_ = aicoreParams_.l1Size > 0 && aicoreParams_.l0cSize > 0;
     }
     OP_LOGD(context_->GetNodeName(),
-            "Tensor API platform info: aicNum=%lu, aivNum=%u, ub=%lu, l1=%lu, l0a=%lu, l0b=%lu, l0c=%lu.",
+            "Tensor API platform info: aicNum=%lu, aivNum=%u, ub=%lu bytes, l1=%lu bytes, l0a=%lu bytes, "
+            "l0b=%lu bytes, l0c=%lu bytes.",
             aicoreParams_.aicNum, aivNum_, aicoreParams_.ubSize, aicoreParams_.l1Size, aicoreParams_.l0aSize,
             aicoreParams_.l0bSize, aicoreParams_.l0cSize);
     return ge::GRAPH_SUCCESS;
@@ -155,13 +157,17 @@ bool GroupedMatmulSwigluQuantV2BasicApiTiling::AnalyzeAttrs()
                 OP_LOGE(context_->GetNodeName(), "Required quantization attrs are nullptr."), return false);
     const int64_t quantModeExpected = IsHif4Input() ? GroupedMatmulSwigluQuantParamsV2::Hif4QuantMode : MX_QUANT_MODE;
     OP_CHECK_IF(*dequantMode != quantModeExpected || *quantMode != quantModeExpected,
-                OP_LOGE(context_->GetNodeName(), "dequant_mode and quant_mode must match the input quantization type."),
+                OP_LOGE(context_->GetNodeName(), "dequant_mode=%ld and quant_mode=%ld must be %ld.", *dequantMode,
+                        *quantMode, quantModeExpected),
                 return false);
-    OP_CHECK_IF(static_cast<ge::DataType>(*dequantDtype) != ge::DT_FLOAT,
-                OP_LOGE(context_->GetNodeName(), "dequant_dtype must be DT_FLOAT for MX quant."), return false);
+    OP_CHECK_IF(
+        static_cast<ge::DataType>(*dequantDtype) != ge::DT_FLOAT,
+        OP_LOGE(context_->GetNodeName(), "dequant_dtype must be DT_FLOAT for MX quant, but got %ld.", *dequantDtype),
+        return false);
     quantDtype_ = static_cast<ge::DataType>(*quantDtype);
     OP_CHECK_IF(IsHif4Input() && quantDtype_ != Ops::Transformer::DT_HIFLOAT4,
-                OP_LOGE(context_->GetNodeName(), "HIF4 quant_dtype must be DT_HIFLOAT4."), return false);
+                OP_LOGE(context_->GetNodeName(), "HIF4 quant_dtype must be DT_HIFLOAT4, but got %ld.", *quantDtype),
+                return false);
     const bool* transposeWeight = attrs->GetAttrPointer<bool>(ATTR_INDEX_TRANSPOSE_WEIGHT);
     const int64_t* groupListType = attrs->GetAttrPointer<int64_t>(ATTR_INDEX_GROUPLIST_TYPE);
     inputParams_.transA = false;
@@ -170,7 +176,9 @@ bool GroupedMatmulSwigluQuantV2BasicApiTiling::AnalyzeAttrs()
                 OP_LOGE(context_->GetNodeName(), "HIF4 BasicAPI requires transpose_weight=true."), return false);
     inputParams_.groupListType = groupListType != nullptr ? static_cast<int8_t>(*groupListType) : 0;
     OP_CHECK_IF(inputParams_.groupListType != 0 && inputParams_.groupListType != 1,
-                OP_LOGE(context_->GetNodeName(), "group_list_type must be 0 or 1."), return false);
+                OP_LOGE(context_->GetNodeName(), "group_list_type must be 0 or 1, but got %d.",
+                        static_cast<int>(inputParams_.groupListType)),
+                return false);
     inputParams_.groupType = static_cast<int8_t>(GroupedMatmul::SPLIT_M);
     inputParams_.aQuantMode = IsHif4Input() ? QuantMode::HIF4_PERGROUP_MODE : QuantMode::MX_PERGROUP_MODE;
     inputParams_.bQuantMode = inputParams_.aQuantMode;
@@ -189,9 +197,15 @@ bool GroupedMatmulSwigluQuantV2BasicApiTiling::AnalyzeInputs()
     const auto& weightShape = weightStorageShape->GetOriginShape();
     const auto& groupListShape = groupListStorageShape->GetStorageShape();
     OP_CHECK_IF(xShape.GetDimNum() < SHAPE_DIM_TWO || weightShape.GetDimNum() < SHAPE_DIM_TWO,
-                OP_LOGE(context_->GetNodeName(), "x and weight must have at least two dimensions."), return false);
+                OP_LOGE(context_->GetNodeName(),
+                        "x and weight must have at least two dimensions, but got x rank %zu, "
+                        "weight rank %zu.",
+                        xShape.GetDimNum(), weightShape.GetDimNum()),
+                return false);
     OP_CHECK_IF(groupListShape.GetDimNum() != SHAPE_DIM_ONE,
-                OP_LOGE(context_->GetNodeName(), "group_list must be one-dimensional."), return false);
+                OP_LOGE(context_->GetNodeName(), "group_list must be one-dimensional, but got rank %zu.",
+                        groupListShape.GetDimNum()),
+                return false);
 
     const size_t xDimNum = xShape.GetDimNum();
     const size_t weightDimNum = weightShape.GetDimNum();
@@ -332,7 +346,7 @@ bool GroupedMatmulSwigluQuantV2BasicApiTiling::IsCapable()
         "averageMPerGroup=%lu, mPerGroupLowerLimit=%lu, transB=%d, N=%lu, "
         "cores=%lu:%u, "
         "checkTensorApiShapes=%d, checkKSize=%d, checkKSizeAlign=%d, "
-        "checkTensorApiScaleShapes=%d, checkMSizeGroupNumRatio=%d, checkBNoTransMLimlit=%d, capable=%d.",
+        "checkTensorApiScaleShapes=%d, checkMSizeGroupNumRatio=%d, checkBNoTransMLimit=%d, capable=%d.",
         dtypeSupported, quantDtypeSupported, formatSupported, inputParams_.groupNum, inputParams_.mSize,
         averageMPerGroup, mPerGroupLowerLimit, inputParams_.transB, inputParams_.nSize, aicoreParams_.aicNum, aivNum_,
         checkTensorApiShapes, inputParams_.kSize > GroupedMatmulSwigluQuantTensorApiTiling::K_LOWER_LIMIT,
@@ -422,7 +436,8 @@ ge::graphStatus GroupedMatmulSwigluQuantV2BasicApiTiling::PostTiling()
         context_->SetBlockDim(aicoreParams_.aicNum);
         context_->SetScheduleMode(1);
         OP_CHECK_IF(hif4TilingData_.GetDataSize() % sizeof(uint64_t) != 0,
-                    OP_LOGE(context_->GetNodeName(), "HIF4 tiling data must be aligned to 8 bytes."),
+                    OP_LOGE(context_->GetNodeName(), "HIF4 tiling data must be aligned to 8 bytes, but got size %zu.",
+                            hif4TilingData_.GetDataSize()),
                     return ge::GRAPH_FAILED);
         hif4TilingData_.SaveToBuffer(context_->GetRawTilingData()->GetData(),
                                      context_->GetRawTilingData()->GetCapacity());
@@ -447,7 +462,13 @@ bool GroupedMatmulSwigluQuantV2BasicApiTiling::CheckHif4Dtype() const
                     inputParams_.perTokenScaleDtype != Ops::Transformer::DT_HIFLOAT4_SCALE ||
                     inputParams_.outDataDtype != Ops::Transformer::DT_HIFLOAT4 ||
                     inputParams_.outScaleDtype != Ops::Transformer::DT_HIFLOAT4_SCALE,
-                OP_LOGE(inputParams_.opName, "HIF4 requires HIFLOAT4 output and HIFLOAT4_SCALE input/output scales."),
+                OP_LOGE(inputParams_.opName,
+                        "HIF4 requires HIFLOAT4 output and HIFLOAT4_SCALE scales, but got scale=%s, perTokenScale=%s, "
+                        "out=%s, outScale=%s.",
+                        ge::TypeUtils::DataTypeToSerialString(inputParams_.scaleDtype).c_str(),
+                        ge::TypeUtils::DataTypeToSerialString(inputParams_.perTokenScaleDtype).c_str(),
+                        ge::TypeUtils::DataTypeToSerialString(inputParams_.outDataDtype).c_str(),
+                        ge::TypeUtils::DataTypeToSerialString(inputParams_.outScaleDtype).c_str()),
                 return false);
     return true;
 }
@@ -456,9 +477,12 @@ bool GroupedMatmulSwigluQuantV2BasicApiTiling::CheckHif4Dims() const
 {
     OP_CHECK_IF(inputParams_.kSize <= GroupedMatmulSwigluQuantParamsV2::HIF4_K_MIN_VALUE ||
                     inputParams_.kSize % GroupedMatmulSwigluQuantParamsV2::B4_DATACOPY_MIN_NUM != 0,
-                OP_LOGE(inputParams_.opName, "HIF4 requires even K greater than 2."), return false);
-    OP_CHECK_IF(inputParams_.nSize == 0 || inputParams_.nSize % GmmConstant::BASIC_BLOCK_SIZE_128 != 0,
-                OP_LOGE(inputParams_.opName, "HIF4 requires positive N aligned to 128."), return false);
+                OP_LOGE(inputParams_.opName, "HIF4 requires even K greater than 2, but got K=%lu.", inputParams_.kSize),
+                return false);
+    OP_CHECK_IF(
+        inputParams_.nSize == 0 || inputParams_.nSize % GmmConstant::BASIC_BLOCK_SIZE_128 != 0,
+        OP_LOGE(inputParams_.opName, "HIF4 requires positive N aligned to 128, but got nSize %lu.", inputParams_.nSize),
+        return false);
     return true;
 }
 } // namespace optiling

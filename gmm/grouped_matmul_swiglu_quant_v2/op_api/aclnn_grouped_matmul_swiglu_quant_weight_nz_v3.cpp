@@ -609,9 +609,13 @@ aclnnStatus CreateEmptyWeightAssistTensorList(const aclTensorList*& weightAssist
     }
     std::vector<aclTensor*> tensors;
     tensors.emplace_back(executor->AllocTensor({0}, DataType::DT_FLOAT));
-    CHECK_RET(tensors[0] != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        tensors[0] != nullptr, ACLNN_ERR_INNER_NULLPTR,
+        OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "Create empty tensor for weightAssistMatrix failed in %s.", API_NAME));
     weightAssistMatrix = executor->AllocTensorList(tensors.data(), tensors.size());
-    CHECK_RET(weightAssistMatrix != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        weightAssistMatrix != nullptr, ACLNN_ERR_INNER_NULLPTR,
+        OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "Create empty weightAssistMatrix tensorList failed in %s.", API_NAME));
     return ACLNN_SUCCESS;
 }
 
@@ -642,7 +646,9 @@ aclnnStatus PrepareContiguousTensorList(const aclTensorList* tensorList, const a
         tensors.emplace_back(ndTensor);
     }
     newTensorList = executor->AllocTensorList(tensors.data(), tensors.size());
-    CHECK_RET(newTensorList != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        newTensorList != nullptr, ACLNN_ERR_INNER_NULLPTR,
+        OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "Allocate contiguous tensorList failed in %s.", API_NAME));
     return ACLNN_SUCCESS;
 }
 
@@ -656,7 +662,9 @@ aclnnStatus WrapWeightNzTensorList(const aclTensorList* weight, const aclTensorL
         const op::Shape storageShape = inputTensor->GetStorageShape();
         aclTensor* wrappedTensor =
             executor->CreateView(inputTensor, inputTensor->GetViewShape(), inputTensor->GetViewOffset());
-        CHECK_RET(wrappedTensor != nullptr, ACLNN_ERR_INNER_NULLPTR);
+        GMM_SWIGLU_V3_CHECK_WITH_LOG(
+            wrappedTensor != nullptr, ACLNN_ERR_INNER_NULLPTR,
+            OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "Create NZ view tensor at index %zu failed in %s.", index, API_NAME));
         wrappedTensor->SetStorageFormat(op::Format::FORMAT_FRACTAL_NZ);
         wrappedTensor->SetOriginalFormat(inputTensor->GetViewFormat());
         wrappedTensor->SetViewShape(inputTensor->GetViewShape());
@@ -664,7 +672,9 @@ aclnnStatus WrapWeightNzTensorList(const aclTensorList* weight, const aclTensorL
         tensors.emplace_back(wrappedTensor);
     }
     wrappedWeight = executor->AllocTensorList(tensors.data(), tensors.size());
-    CHECK_RET(wrappedWeight != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        wrappedWeight != nullptr, ACLNN_ERR_INNER_NULLPTR,
+        OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "Allocate wrapped weight tensorList failed in %s.", API_NAME));
     return ACLNN_SUCCESS;
 }
 aclnnStatus CheckWorkspaceStorage(const aclTensor* x, const aclTensorList* weight, const aclTensorList* weightScale,
@@ -847,7 +857,10 @@ aclnnStatus PrepareInputs(const aclTensor* x, const aclTensor* xScale, const acl
     inputs.x = l0op::Contiguous(x, executor);
     inputs.xScale = l0op::Contiguous(xScale, executor);
     inputs.groupList = l0op::Contiguous(groupList, executor);
-    CHECK_RET(inputs.x != nullptr && inputs.xScale != nullptr && inputs.groupList != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    GMM_SWIGLU_V3_CHECK_WITH_LOG(
+        inputs.x != nullptr && inputs.xScale != nullptr && inputs.groupList != nullptr, ACLNN_ERR_INNER_NULLPTR,
+        OP_LOGE(ACLNN_ERR_INNER_NULLPTR,
+                "Prepare contiguous x, xScale or groupList for GroupedMatmulActivation failed in %s.", API_NAME));
     CHECK_RET(PrepareContiguousTensorList(normalizedScale, inputs.weightScale, executor) == ACLNN_SUCCESS,
               ACLNN_ERR_INNER_NULLPTR);
     CHECK_RET(WrapWeightNzTensorList(normalizedWeight, inputs.weight, executor) == ACLNN_SUCCESS,

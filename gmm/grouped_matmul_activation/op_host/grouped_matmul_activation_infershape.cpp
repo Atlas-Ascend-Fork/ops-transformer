@@ -41,7 +41,8 @@ static ge::graphStatus InferShape4GroupedMatmulActivation(gert::InferShapeContex
     const auto* trans = attrs->GetBool(GroupedMatmulActivationParams::ATTR_INDEX_TRANSPOSE_WEIGHT);
     const int64_t n = scaleShape->GetDim(trans != nullptr && *trans ? 1 : WEIGHT_SCALE_N_DIM);
     OP_CHECK_IF(n != -1 && (n <= 0 || n % FEATURE_ALIGNMENT != 0),
-                OP_LOGE(context->GetNodeName(), "N must be positive and divisible by 128"), return ge::GRAPH_FAILED);
+                OP_LOGE(context->GetNodeName(), "N must be positive and divisible by 128, but got N=%ld", n),
+                return ge::GRAPH_FAILED);
     yShape->SetDimNum(MATRIX_DIM_NUM);
     yShape->SetDim(0, xShape->GetDim(0));
     yShape->SetDim(1, n == -1 ? -1 : n / SWIGLU_SPLIT_FACTOR);

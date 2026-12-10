@@ -176,12 +176,11 @@ static inline uint32_t FindBestSingleNA8W4(uint32_t baseM_, uint32_t baseN_, uin
 
 ge::graphStatus GMMTiling::CheckWeightNZShape(const gert::TilingContext* context, int64_t numInOneBlk) const
 {
-    OP_CHECK_IF(numInOneBlk <= 0,
-                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
-                                            "numInOneBlk, the "
-                                            "input of CheckWeightNZShape has an invalid value %ld",
-                                            numInOneBlk),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        numInOneBlk <= 0,
+        OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
+                                    "numInOneBlk must be greater than 0, but the actual value is %ld", numInOneBlk),
+        return ge::GRAPH_FAILED);
     size_t i = 0;
     while (true) {
         auto wTensor = context->GetDynamicInputTensor(WEIGHT_INDEX, i++);
@@ -216,10 +215,12 @@ ge::graphStatus GMMTiling::CheckMKN(const gert::TilingContext* context)
     OP_CHECK_IF(numInOneBlk == 0, OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "GMM numInOneBlk cannot be 0."),
                 return ge::GRAPH_FAILED);
     int64_t maxMKN = INT_MAX / numInOneBlk * numInOneBlk;
-    OP_CHECK_IF(
-        maxM_ > maxMKN || maxN_ > maxMKN || maxK_ > maxMKN,
-        OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "32B-aligned m, n or k axis is out of range int32!"),
-        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(maxM_ > maxMKN || maxN_ > maxMKN || maxK_ > maxMKN,
+                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
+                                            "32B-aligned m, n or k axis is out of range int32, current maxM_ is %ld, "
+                                            "maxN_ is %ld, maxK_ is %ld, int32 upper limit is %ld",
+                                            maxM_, maxN_, maxK_, maxMKN),
+                return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -249,7 +250,7 @@ bool GMMTiling::CheckTensorListLength(const gert::TilingContext* context)
     const uint32_t weightLimit = isA2A3 && isSingleMultiSingle ? 1024U : MAX_TENSOR_CONT;
     auto wTensor = context->GetDynamicInputTensor(WEIGHT_INDEX, weightLimit);
     OP_CHECK_IF(xTensor != nullptr || wTensor != nullptr,
-                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "GMM tensorList length should between [1, %d]",
+                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "GMM tensorList length should be between [1, %d]",
                                             MAX_TENSOR_CONT),
                 return false);
     return true;
@@ -322,8 +323,8 @@ ge::graphStatus GMMTiling::PrepareTilingData(const gert::TilingContext* context)
     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
         context->GetNodeName(), "groupType", std::to_string(groupType_),
         Ops::Transformer::Gmm::FormatString(
-            "GMM_tiling: not support the case with isSingleWeight_=%d, isSingleX_=%d, isSingleY_=%d", isSingleWeight_,
-            isSingleX_, isSingleY_)
+            "GMM_tiling: does not support the case with isSingleWeight_=%d, isSingleX_=%d, isSingleY_=%d",
+            isSingleWeight_, isSingleX_, isSingleY_)
             .c_str());
     return ge::GRAPH_FAILED;
 }
@@ -352,8 +353,8 @@ ge::graphStatus GMMTiling::GMMGetTensorShapeSplitM(const gert::TilingContext* co
     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
         context->GetNodeName(), "groupType", std::to_string(groupType_),
         Ops::Transformer::Gmm::FormatString(
-            "GMM_tiling: not support the case with isSingleWeight_=%d, isSingleX_=%d, isSingleY_=%d", isSingleWeight_,
-            isSingleX_, isSingleY_)
+            "GMM_tiling: does not support the case with isSingleWeight_=%d, isSingleX_=%d, isSingleY_=%d",
+            isSingleWeight_, isSingleX_, isSingleY_)
             .c_str());
     return ge::GRAPH_FAILED;
 }
@@ -373,8 +374,8 @@ ge::graphStatus GMMTiling::GMMGetTensorShapeSplitK(const gert::TilingContext* co
     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
         context->GetNodeName(), "groupType", std::to_string(groupType_),
         Ops::Transformer::Gmm::FormatString(
-            "GMM_tiling: not support the case with isSingleWeight_=%d, isSingleX_=%d, isSingleY_=%d", isSingleWeight_,
-            isSingleX_, isSingleY_)
+            "GMM_tiling: does not support the case with isSingleWeight_=%d, isSingleX_=%d, isSingleY_=%d",
+            isSingleWeight_, isSingleX_, isSingleY_)
             .c_str());
     return ge::GRAPH_FAILED;
 }
@@ -1076,8 +1077,10 @@ void GMMTiling::PrintTilingInfo(gert::TilingContext* context)
     OP_LOGD(context->GetNodeName(), "GMM_tiling_new: dbL0A is %d.", tilingData.mmTilingData.get_dbL0A());
     OP_LOGD(context->GetNodeName(), "GMM_tiling_new: dbL0B is %d.", tilingData.mmTilingData.get_dbL0B());
     OP_LOGD(context->GetNodeName(), "GMM_tiling_new: dbL0C is %d.", tilingData.mmTilingData.get_dbL0C());
-    OP_LOGD(context->GetNodeName(), "GMM_tiling_new: usedL1Size is %d.", tilingData.mmTilingData.get_shareL1Size());
-    OP_LOGD(context->GetNodeName(), "GMM_tiling_new: usedUBSize is %d.", tilingData.mmTilingData.get_shareUbSize());
+    OP_LOGD(context->GetNodeName(), "GMM_tiling_new: usedL1Size is %d bytes.",
+            tilingData.mmTilingData.get_shareL1Size());
+    OP_LOGD(context->GetNodeName(), "GMM_tiling_new: usedUBSize is %d bytes.",
+            tilingData.mmTilingData.get_shareUbSize());
     OP_LOGD(context->GetNodeName(), "GMM_tiling_new: isOutputDisableL2Cache is %d.",
             tilingData.gmmBaseParams.get_isOutputDisableL2Cache());
     auto buf = (uint32_t*)context->GetRawTilingData()->GetData();
@@ -1342,7 +1345,8 @@ ge::graphStatus GMMTiling::GMMGetAttrs(const gert::TilingContext* context)
     if (groupListType_ == GROUP_LIST_SPARSE_M) {
         OP_CHECK_IF((!(compileInfoPtr->socVersion == platform_ascendc::SocVersion::ASCEND910B ||
                        compileInfoPtr->socVersion == platform_ascendc::SocVersion::ASCEND910_93)),
-                    OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "This platform not support groupListType is 2"),
+                    OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
+                                                "This platform does not support groupListType 2 (GROUP_LIST_SPARSE_M)"),
                     return ge::GRAPH_FAILED);
     }
 
@@ -1532,7 +1536,8 @@ ge::graphStatus GMMTiling::CalcStepKaKb(const gert::TilingContext* context, cons
         availableL1Size = BEST_L1_PARTA + BEST_L1_PARTB;
     }
     OP_CHECK_IF(availableL1Size < L1_PARTA_SIZE,
-                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "availableL1Size is less than 256k"),
+                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "availableL1Size %llu is less than 256KB",
+                                            static_cast<unsigned long long>(availableL1Size)),
                 return ge::GRAPH_FAILED);
     // according to double buffer, recompute the params used for data movement from GM to L1
     uint64_t l1ASize = baseM_ > baseN_ ? L1_PARTA_SIZE : availableL1Size - L1_PARTA_SIZE;
@@ -1592,7 +1597,7 @@ ge::graphStatus GMMTiling::GMMSetMMTiling(const gert::TilingContext* context, co
     mm.SetBufferSpace(compileInfoPtr->l1Size, compileInfoPtr->l0CSize, ubSize_);
     if (groupType_ == SPLIT_K && maxK_ == 0) {
         // 切K场景K轴为0时不需要使用高阶API，无需tiling，kernel需要做清零处理，此处无需tiling
-        OP_LOGD("GMM SplitK,and K == 0, no need tiling");
+        OP_LOGD("GMM SplitK, and K == 0, no need tiling");
     } else {
         OP_CHECK_IF(mm.GetTiling(tilingData.mmTilingData) == -1,
                     OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "matmul getTiling failed."),
@@ -1825,7 +1830,7 @@ ge::graphStatus GMMTiling::CheckA16W4MsdEnable(uint64_t mSize, uint64_t antiquan
 {
     if (!isSingleWeight_ || !isSingleX_ || !isSingleY_) {
         OP_LOGD(context->GetNodeName(),
-                "A16W4 only support SingleWeight/SingleX/SingleY. current  isSingleWeight_: %d, isSingleX_: %d, "
+                "A16W4 only supports SingleWeight/SingleX/SingleY. current isSingleWeight_: %d, isSingleX_: %d, "
                 "isSingleY_: %d.",
                 isSingleWeight_, isSingleX_, isSingleY_);
         return GRAPH_PARAM_INVALID;
@@ -1851,8 +1856,9 @@ ge::graphStatus GMMTiling::CheckA16W4MsdEnable(uint64_t mSize, uint64_t antiquan
     uint64_t withOffset = GetWithOffset(context);
 
     OP_LOGD(context->GetNodeName(),
-            "A16W4 try to enable msd. antiquantGroupNum: %llu, whiteListFlag: %d, withOffset: %d avgM: %d. ",
-            antiquantGroupNum, isInA16W4MsdWhiteList, withOffset, avgMSize);
+            "A16W4 try to enable msd. antiquantGroupNum: %llu, whiteListFlag: %d, withOffset: %llu avgM: %llu. ",
+            antiquantGroupNum, isInA16W4MsdWhiteList, static_cast<unsigned long long>(withOffset),
+            static_cast<unsigned long long>(avgMSize));
     const auto transposeWeightPtr = attr->GetAttrPointer<bool>(ATTR_INDEX_TRANS_W);
     auto transposeWeight = transposeWeightPtr != nullptr ? *transposeWeightPtr : false;
     auto biasPtr = context->GetDynamicInputTensor(BIAS_INDEX, 0);
@@ -2168,7 +2174,7 @@ ge::graphStatus GMMTiling::A8W4Tiling(gert::TilingContext* context, const GMMCom
                                                 offsetDim1 == quantGroupNum && offsetDim2 == n;
                 if (isOffsetShapeValid && isQuantGroupSizeValid) {
                     withOffset = 1U;
-                    OP_LOGD(context->GetNodeName(), "GMM A8W4: offset is enable .");
+                    OP_LOGD(context->GetNodeName(), "GMM A8W4: offset is enabled.");
                 } else {
                     OP_LOGW(context->GetNodeName(),
                             "GMM A8W4: offset's shape is invalid, "
@@ -2186,7 +2192,7 @@ ge::graphStatus GMMTiling::A8W4Tiling(gert::TilingContext* context, const GMMCom
                 const bool isOffsetShapeValid = isPerGroupOffsetShapeValid || isPerChannelOffsetShapeValid;
                 if (isOffsetShapeValid && isQuantGroupSizeValid) {
                     withOffset = 1U;
-                    OP_LOGD(context->GetNodeName(), "GMM A8W4: offset is enable (multi-tensor) .");
+                    OP_LOGD(context->GetNodeName(), "GMM A8W4: offset is enabled (multi-tensor).");
                 }
             }
         }

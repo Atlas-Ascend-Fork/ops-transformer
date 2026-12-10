@@ -384,8 +384,8 @@ must be equal to the N value in weight [%ld] divided by 128.",
                             "When quantification mode is G-B quantification, and groupType is 0 (split "
                             "M), the K dim of per_token_scale [%ld] should equal the K dim of scale [%ld], and its "
                             "value should be equal to the K dim of weight [%ld] divided by 128, rounded up to the next "
-                            "integer.",
-                            perTokenKDim, scaleNDim, weightNDim_),
+                            "integer. Expected scale K dim is [%ld].",
+                            perTokenKDim, scaleKDim, weightKDim_, expectScaleKValue),
                     return ge::GRAPH_FAILED);
     } else {
         int64_t expectScaleKValue = (weightKDim_ / PERTILE_GROUP_SIZE) + groupNum_;

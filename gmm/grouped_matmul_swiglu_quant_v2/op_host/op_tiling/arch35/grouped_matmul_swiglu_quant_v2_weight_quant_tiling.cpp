@@ -377,7 +377,8 @@ bool GetInputs(GMMSQWeightQuantInputParams& params, const gert::TilingContext& c
     OP_CHECK_IF(!CheckDynamicInputShapeNotEmpty(context, WEIGHT_SCALE_INDEX, 0, "weightScale"),
                 OP_LOGE(OP_NAME, "Check dynamic input shape of weightScale failed."), return false);
     const auto* wShapePtr = context.GetDynamicInputShape(WEIGHT_INDEX, 0);
-    OP_CHECK_IF(xShapePtr == nullptr || wShapePtr == nullptr, OP_LOGE(OP_NAME, "Required input shape is nullptr."),
+    OP_CHECK_IF(xShapePtr == nullptr || wShapePtr == nullptr,
+                OP_LOGE(OP_NAME, "Input shape of x or weight is nullptr, please check the input shapes."),
                 return false);
 
     const gert::Shape& xShape = xShapePtr->GetOriginShape();
@@ -386,7 +387,7 @@ bool GetInputs(GMMSQWeightQuantInputParams& params, const gert::TilingContext& c
     auto wShapeLen = wShape.GetDimNum();
     OP_CHECK_IF(!CheckWeightAndScaleListSize(context, params),
                 OP_LOGE(OP_NAME, "Check weight and weightScale tensor list size failed."), return false);
-    OP_CHECK_IF(xShape.GetShapeSize() == 0, OP_LOGE(OP_NAME, "Not yet support empty tensor for x"), return false);
+    OP_CHECK_IF(xShape.GetShapeSize() == 0, OP_LOGE(OP_NAME, "Empty tensor for x is not yet supported."), return false);
     if (unlikely(xShapeLen != DIM_NUM_X)) {
         OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(OP_NAME, "x", std::to_string(xShapeLen),
                                                  "The shape dim of x must be " + std::to_string(DIM_NUM_X));
@@ -452,9 +453,17 @@ bool CheckInputFormats(const gert::TilingContext& context, const GMMSQWeightQuan
         const auto scaleFormat = static_cast<ge::Format>(ge::GetPrimaryFormat(weightScaleDesc->GetStorageFormat()));
         OP_CHECK_IF(weightFormat != ge::FORMAT_FRACTAL_NZ &&
                         !(npuArch == NpuArch::DAV_3510 && weightFormat == ge::FORMAT_FRACTAL_NZ_C0_32),
-                    OP_LOGE(OP_NAME, "Unsupported ASW weight storage format."), return false);
+                    OP_LOGE(OP_NAME,
+                            "Unsupported weight storage format for the A8W4 SwiGLU weight (ASW) scenario: %s, "
+                            "expected FRACTAL_NZ (or FRACTAL_NZ_C0_32 on DAV_3510).",
+                            ge::TypeUtils::FormatToSerialString(weightFormat).c_str()),
+                    return false);
         OP_CHECK_IF(scaleFormat != ge::FORMAT_ND && scaleFormat != ge::FORMAT_NCHW,
-                    OP_LOGE(OP_NAME, "Unsupported ASW weightScale storage format."), return false);
+                    OP_LOGE(OP_NAME,
+                            "Unsupported weightScale storage format for the A8W4 SwiGLU weight (ASW) scenario: %s, "
+                            "expected ND or NCHW.",
+                            ge::TypeUtils::FormatToSerialString(scaleFormat).c_str()),
+                    return false);
     }
 
     return true;
@@ -698,7 +707,8 @@ ge::graphStatus GroupedMatmulSwigluQuantV2WeightQuantTiling::GetPlatformInfo()
     const auto* compileInfoPtr = context_->GetCompileInfo<GMMSwigluV2CompileInfo>();
     OP_CHECK_IF(compileInfoPtr == nullptr, OP_LOGE(OP_NAME, "CompileInfo is null"), return ge::GRAPH_FAILED);
     compileInfoPtr_ = compileInfoPtr;
-    OP_LOGI(context_, "Compile info: aicNum(%u) aivNum(%u) ubSize(%llu) baseM(%u) baseN(%u) supportL12BtBf16(%s).",
+    OP_LOGI(context_,
+            "Compile info: aicNum(%u) aivNum(%u) ubSize(%llu bytes) baseM(%u) baseN(%u) supportL12BtBf16(%s).",
             compileInfoPtr_->aicNum_, compileInfoPtr_->aivNum_, compileInfoPtr_->ubSize_, compileInfoPtr_->baseM_,
             compileInfoPtr_->baseN_, compileInfoPtr_->supportL12BtBf16 ? "true" : "false");
 

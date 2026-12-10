@@ -75,7 +75,7 @@ static int64_t CalMaxRowInUb_A8W4(const gert::TilingContext* context, const uint
 
     if (maxRowEstimate < MIN_ROW_THRESHOLD) {
         const std::string errorReason = ("GMM_SWIGLU_QUANT TILING: No valid row found for n = " + std::to_string(n) +
-                                         ", ubSize = " + std::to_string(ubSize) + "\n");
+                                         ", ubSize = " + std::to_string(ubSize) + ".");
         OP_LOGE_LIBOPAPI_REPORT(context->GetNodeName(), "%s", errorReason.c_str());
         REPORT_PREDEFINED_ERR_MSG("EZ1008", std::vector<const char*>({"opName", "reason"}),
                                   std::vector<const char*>({context->GetNodeName(), errorReason.c_str()}));
@@ -105,7 +105,7 @@ static int64_t CalMaxRowInUb(const gert::TilingContext* context, const uint64_t 
         // when n > (ubSize - 72) / 19 = 10330, maxRowInUb < 1
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
             context->GetNodeName(), "weight_scale",
-            "GMM_SWIGLU_QUANT TILING: n should not be greater than 10240, now is " + std::to_string(n) + "\n");
+            "GMM_SWIGLU_QUANT TILING: n should not be greater than 10240, now is " + std::to_string(n) + ".");
     }
     return maxRowInUb;
 }

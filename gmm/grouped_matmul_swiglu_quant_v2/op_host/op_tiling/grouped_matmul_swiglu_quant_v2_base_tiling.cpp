@@ -69,7 +69,9 @@ int64_t GroupedMatmulSwigluQuantV2BaseTiling::CalMaxRowInUbA4W4(const uint64_t u
     auto alignUp8 = [](int64_t v) -> int64_t { return (v + 8 - 1) / 8 * 8; };
 
     if (n == 0 || ubSize <= CONSTANT_TERM + N_COEF * n) {
-        OP_LOGE(context_->GetNodeName(), "GMM_SWIGLU_QUANT TILING A4W4: invalid n or ubSize, n = %lu, ubSize = %lu\n",
+        OP_LOGE(context_->GetNodeName(),
+                "GMM_SWIGLU_QUANT TILING A4W4: n must be greater than 0 and ubSize must be greater than CONSTANT_TERM "
+                "+ N_COEF * n, n = %lu, ubSize = %lu bytes",
                 n, ubSize);
         return 0;
     }
@@ -89,8 +91,8 @@ int64_t GroupedMatmulSwigluQuantV2BaseTiling::CalMaxRowInUbA4W4(const uint64_t u
     }
 
     if (maxRowEstimate < MIN_ROW_THRESHOLD) {
-        OP_LOGE(context_->GetNodeName(), "GMM_SWIGLU_QUANT TILING A4W4: No valid row found for n = %lu, ubSize = %lu\n",
-                n, ubSize);
+        OP_LOGE(context_->GetNodeName(),
+                "GMM_SWIGLU_QUANT TILING A4W4: No valid row found for n = %lu, ubSize = %lu bytes", n, ubSize);
         return 0;
     }
     return maxRowEstimate;
@@ -109,8 +111,10 @@ int64_t GroupedMatmulSwigluQuantV2BaseTiling::CalMaxRowInUbA8W4(const uint64_t u
 
     // 忽略对齐项的初始估计
     if (n == 0 || ubSize <= CONSTANT_TERM + LINEAR_TERM_FACTOR * n) {
-        OP_LOGE(context_->GetNodeName(), "GMM_SWIGLU_QUANT TILING: invalid n or ubSize, n = %lu, ubSize = %lu\n", n,
-                ubSize);
+        OP_LOGE(context_->GetNodeName(),
+                "GMM_SWIGLU_QUANT TILING: n must be greater than 0 and ubSize must be greater than CONSTANT_TERM + "
+                "LINEAR_TERM_FACTOR * n, n = %lu, ubSize = %lu bytes",
+                n, ubSize);
         return 0;
     }
 
@@ -131,8 +135,8 @@ int64_t GroupedMatmulSwigluQuantV2BaseTiling::CalMaxRowInUbA8W4(const uint64_t u
     }
 
     if (maxRowEstimate < MIN_ROW_THRESHOLD) {
-        OP_LOGE(context_->GetNodeName(), "GMM_SWIGLU_QUANT TILING: No valid row found for n = %lu, ubSize = %lu\n", n,
-                ubSize);
+        OP_LOGE(context_->GetNodeName(), "GMM_SWIGLU_QUANT TILING: No valid row found for n = %lu, ubSize = %lu bytes",
+                n, ubSize);
         return 0;
     }
     return maxRowEstimate;
@@ -141,7 +145,7 @@ int64_t GroupedMatmulSwigluQuantV2BaseTiling::CalMaxRowInUbA8W4(const uint64_t u
 int64_t GroupedMatmulSwigluQuantV2BaseTiling::CalMaxRowInUb(const uint64_t ubSize, const uint64_t n) const
 {
     if (n == 0) {
-        OP_LOGE(context_->GetNodeName(), "GMM_SWIGLU_QUANT TILING: n should not be 0\n");
+        OP_LOGE(context_->GetNodeName(), "GMM_SWIGLU_QUANT TILING: n should not be 0");
         return 0;
     }
     uint64_t tmpBufSize = (n / SWIGLU_REDUCE_FACTOR) * FP32_DTYPE_SIZE;
@@ -294,7 +298,7 @@ ge::graphStatus GroupedMatmulSwigluQuantV2BaseTiling::ParseInputAndAttr()
     OP_CHECK_IF(maxProcessRowNum_ <= 0,
                 OP_LOGE(context_->GetNodeName(),
                         "GMM_SWIGLU_QUANT TILING: CalMaxRowInUb returned invalid maxProcessRowNum = %ld, "
-                        "ubSize = %lu, n = %ld, isA4W4 = %d, isA8W4MSD = %d\n",
+                        "ubSize = %lu, n = %ld, isA4W4 = %d, isA8W4MSD = %d",
                         maxProcessRowNum_, compileInfoPtr->ubSize_, n_, isA4W4_, isA8W4MSD_),
                 return ge::GRAPH_FAILED);
 

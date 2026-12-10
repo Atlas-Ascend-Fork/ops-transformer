@@ -271,7 +271,7 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckDimNumNoSplit(const gert::
         if (hasBias_) {
             auto biasShape = context->GetDynamicInputShape(GMM_INDEX_IN_BIAS, i);
             OP_CHECK_IF(CheckTensorDimEqualOne(context, biasShape, "bias", i) != ge::GRAPH_SUCCESS,
-                        OP_LOGE(context->GetNodeName(), "CheckTensorDimEqualOne is failed."), return ge::GRAPH_FAILED);
+                        OP_LOGE(context->GetNodeName(), "CheckTensorDimEqualOne failed."), return ge::GRAPH_FAILED);
         }
         if (hasAntiquantOffset_) {
             auto antiquantOffsetShape = context->GetDynamicInputShape(GMM_INDEX_IN_ANTIQUANT_OFFSET, i);
@@ -289,7 +289,7 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckDimNumNoSplit(const gert::
             } else {
                 OP_CHECK_IF(
                     CheckTensorDimEqualOne(context, antiquantOffsetShape, "antiquantOffset", i) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(context->GetNodeName(), "CheckTensorDimEqualOne is failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE(context->GetNodeName(), "CheckTensorDimEqualOne failed."), return ge::GRAPH_FAILED);
             }
         }
         auto antiquantScaleShape = context->GetDynamicInputShape(GMM_INDEX_IN_ANTIQUANT_SCALE, i);
@@ -305,7 +305,7 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckDimNumNoSplit(const gert::
                         return ge::GRAPH_FAILED);
         } else {
             OP_CHECK_IF(CheckTensorDimEqualOne(context, antiquantScaleShape, "antiquantScale", i) != ge::GRAPH_SUCCESS,
-                        OP_LOGE(context->GetNodeName(), "CheckTensorDimEqualOne is failed."), return ge::GRAPH_FAILED);
+                        OP_LOGE(context->GetNodeName(), "CheckTensorDimEqualOne failed."), return ge::GRAPH_FAILED);
         }
     }
     return ge::GRAPH_SUCCESS;
@@ -422,8 +422,7 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckPerTensorShapeMultiScenari
             return ge::GRAPH_FAILED);
         // 校验 antiquantScale bias antiquantOffset 每个tensor的中n轴的大小
         OP_CHECK_IF(CheckTensorNDimMultiScenario(context, wNDimIdx, weightNDimValue, i),
-                    OP_LOGE(context->GetNodeName(), "CheckTensorNDimMultiScenario is failed."),
-                    return ge::GRAPH_FAILED);
+                    OP_LOGE(context->GetNodeName(), "CheckTensorNDimMultiScenario failed."), return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -445,7 +444,10 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckA16W4PergroupMultiScenario
             OP_LOGE(context->GetNodeName(), "GroupNum must be greater than 0, but current value is %ld.", groupNum),
             return ge::GRAPH_FAILED);
         OP_CHECK_IF(kSize % groupNum != 0,
-                    OP_LOGE(context->GetNodeName(), "GroupNum must be multiple of the k axis of weight."),
+                    OP_LOGE(context->GetNodeName(),
+                            "The k size of weight must be a multiple of groupNum, but kSize is [%ld] and "
+                            "groupNum is [%ld].",
+                            kSize, groupNum),
                     return ge::GRAPH_FAILED);
         int64_t groupSize = kSize / groupNum;
         OP_CHECK_IF(
@@ -464,7 +466,8 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckCaseMultiScenario(const ge
     const size_t& xSize = paramsInputInfo.numX;
     // check group size
     OP_CHECK_IF(CheckXWeightYGroupSizeMultiScenario(context, paramsInputInfo) != ge::GRAPH_SUCCESS,
-                OP_LOGE(context->GetNodeName(), "The size of X, Y and weight are not equal."), return ge::GRAPH_FAILED);
+                OP_LOGE(context->GetNodeName(), "The sizes of X, Y and weight are not equal."),
+                return ge::GRAPH_FAILED);
     OP_CHECK_IF(CheckTensorListSizeMultiScenario(context, paramsInputInfo) != ge::GRAPH_SUCCESS,
                 OP_LOGE(context->GetNodeName(), "CheckTensorListSizeMultiScenario failed."), return ge::GRAPH_FAILED);
     // check dimension
@@ -734,10 +737,10 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckShapeForWeightQuantParam(c
     OP_CHECK_IF(
         !IsNonEmpty(perTokenScaleShape) && (IsMxA8W4NZ(xDtype_, weightDtype_) || IsS8S4NZ(xDtype_, weightDtype_)),
         OP_LOGE(context->GetNodeName(),
-                "When xDtype-weightDtype is fp8_e4m3-fp4_e2m1 or int8-int4, pertokenscale must be not empty."),
+                "When xDtype-weightDtype is fp8_e4m3-fp4_e2m1 or int8-int4, pertokenscale must not be empty."),
         return ge::GRAPH_FAILED);
     OP_CHECK_IF(!IsNonEmpty(antiquantScaleShape),
-                OP_LOGE(context->GetNodeName(), "In weight quant case, antiquantScale must be not empty."),
+                OP_LOGE(context->GetNodeName(), "In weight quant case, antiquantScale must not be empty."),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(
         CheckShapeForTensorList(context, GMM_INDEX_IN_ANTIQUANT_SCALE, "antiquantScale", gmmAttrs) != ge::GRAPH_SUCCESS,
@@ -809,7 +812,8 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckGroupSize(const gert::Infe
                 OP_LOGE(context->GetNodeName(), "GroupNum must be greater than 0, but current value is %ld.", groupNum),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(weightKDim_ % groupNum != 0,
-                OP_LOGE(context->GetNodeName(), "GroupNum must be multiple of the k axis of weight."),
+                OP_LOGE(context->GetNodeName(), "GroupNum [%ld] must be a divisor of the k axis of weight [%ld].",
+                        groupNum, weightKDim_),
                 return ge::GRAPH_FAILED);
     groupSize = weightKDim_ / groupNum;
 
@@ -874,24 +878,24 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckTensorListSizeMultiScenari
 {
     // 检测 bias antiquantScale antiquantOffset的 tensorListsize 需要等于 weightSize
     if (hasBias_) {
-        OP_CHECK_IF(
-            paramsInputInfo.numBias != paramsInputInfo.numWeight,
-            OP_LOGE(context->GetNodeName(), "Bias size should be equal to weight size, actual size are [%zu] and [%zu]",
-                    paramsInputInfo.numBias, paramsInputInfo.numWeight),
-            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(paramsInputInfo.numBias != paramsInputInfo.numWeight,
+                    OP_LOGE(context->GetNodeName(),
+                            "Bias size should be equal to weight size, actual sizes are [%zu] and [%zu]",
+                            paramsInputInfo.numBias, paramsInputInfo.numWeight),
+                    return ge::GRAPH_FAILED);
     }
 
     if (hasAntiquantOffset_) {
         OP_CHECK_IF(paramsInputInfo.numAntiquantOffset != paramsInputInfo.numWeight,
                     OP_LOGE(context->GetNodeName(),
-                            "AntiquantOffset size should be equal to weight size, actual size are [%zu] and [%zu]",
+                            "AntiquantOffset size should be equal to weight size, actual sizes are [%zu] and [%zu]",
                             paramsInputInfo.numAntiquantOffset, paramsInputInfo.numWeight),
                     return ge::GRAPH_FAILED);
     }
 
     OP_CHECK_IF(paramsInputInfo.numAntiquantScale != paramsInputInfo.numWeight,
                 OP_LOGE(context->GetNodeName(),
-                        "AntiquantScale size should be equal to weight size, actual size are [%zu] and [%zu]",
+                        "AntiquantScale size should be equal to weight size, actual sizes are [%zu] and [%zu]",
                         paramsInputInfo.numAntiquantScale, paramsInputInfo.numWeight),
                 return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
@@ -1229,7 +1233,7 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckDtype(const gert::InferDat
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(CheckMatmulDataType(context, xDtype, weightDtype, biasDtype, antiquantScaleDtype,
                                     antiquantOffsetDtype) != ge::GRAPH_SUCCESS,
-                OP_LOGE(context->GetNodeName(), "CheckMatmulDataType is failed!"), return ge::GRAPH_FAILED);
+                OP_LOGE(context->GetNodeName(), "CheckMatmulDataType failed."), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1242,8 +1246,8 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::InferOutDtype(gert::InferDataTy
     auto it = GMM_OUTPUT_DTYPE_MAP.find(*outputDtype);
     OP_CHECK_IF(it == GMM_OUTPUT_DTYPE_MAP.end(),
                 OP_LOGE(context->GetNodeName(),
-                        "The output dtype should be bfloat16 or float16 , but the actual output dtype is [%s].",
-                        ge::TypeUtils::DataTypeToAscendString(yDtype).GetString()),
+                        "The outputDtype attr [%ld] is invalid, expected a value mapping to bfloat16 or float16.",
+                        *outputDtype),
                 return ge::GRAPH_FAILED);
     yDtype = it->second;
     context->SetOutputDataType(GMM_INDEX_OUT_Y, yDtype);

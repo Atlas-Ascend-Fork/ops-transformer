@@ -97,7 +97,9 @@ ge::graphStatus GroupedQmmTiling::GetPlatformInfo()
         npuArch_ = ascendcPlatform.GetCurNpuArch();
     }
 
-    OP_LOGI(context_, "Platform info: aicNum(%lu) ubSize(%lu) l1Size(%lu) l0aSize(%lu) l0bSize(%lu) l0cSize(%lu).",
+    OP_LOGI(context_,
+            "Platform info: aicNum(%lu) ubSize(%lu Bytes) l1Size(%lu Bytes) l0aSize(%lu Bytes) "
+            "l0bSize(%lu Bytes) l0cSize(%lu Bytes).",
             aicoreParams_.aicNum, aicoreParams_.ubSize, aicoreParams_.l1Size, aicoreParams_.l0aSize,
             aicoreParams_.l0bSize, aicoreParams_.l0cSize);
     return ge::GRAPH_SUCCESS;
@@ -1117,18 +1119,20 @@ bool GroupedQmmTiling::CheckActiveModeDtype(const gert::StorageShape* xScaleStor
                             ge::TypeUtils::DataTypeToSerialString(inputParams_.perTokenScaleDtype).c_str()),
                     return false);
     } else if (inputParams_.cDtype == ge::DT_FLOAT16) {
-        OP_CHECK_IF(inputParams_.scaleDtype != ge::DT_FLOAT,
-                    OP_LOGE(inputParams_.opName,
-                            "When the activation function is enabled and the dtype of output is DT_BF16, the dtype of "
-                            "scale should be DT_FLOAT, actual is %s.",
-                            ge::TypeUtils::DataTypeToSerialString(inputParams_.scaleDtype).c_str()),
-                    return false);
-        OP_CHECK_IF(inputParams_.perTokenScaleDtype != ge::DT_FLOAT && xScaleStorageShape != nullptr,
-                    OP_LOGE(inputParams_.opName,
-                            "When the activation function is enabled and the dtype of output is DT_BF16, the dtype of "
-                            "perTokenScale should be DT_FLOAT, actual is %s.",
-                            ge::TypeUtils::DataTypeToSerialString(inputParams_.perTokenScaleDtype).c_str()),
-                    return false);
+        OP_CHECK_IF(
+            inputParams_.scaleDtype != ge::DT_FLOAT,
+            OP_LOGE(inputParams_.opName,
+                    "When the activation function is enabled and the dtype of output is DT_FLOAT16, the dtype of "
+                    "scale should be DT_FLOAT, actual is %s.",
+                    ge::TypeUtils::DataTypeToSerialString(inputParams_.scaleDtype).c_str()),
+            return false);
+        OP_CHECK_IF(
+            inputParams_.perTokenScaleDtype != ge::DT_FLOAT && xScaleStorageShape != nullptr,
+            OP_LOGE(inputParams_.opName,
+                    "When the activation function is enabled and the dtype of output is DT_FLOAT16, the dtype of "
+                    "perTokenScale should be DT_FLOAT, actual is %s.",
+                    ge::TypeUtils::DataTypeToSerialString(inputParams_.perTokenScaleDtype).c_str()),
+            return false);
     } else {
         OP_LOGE(inputParams_.opName,
                 "When the activation function is enabled, the dtype of output should be DT_BF16 or DT_FLOAT16, "
@@ -1753,10 +1757,10 @@ ge::graphStatus GroupedQmmTiling::CalcLeftL1Size(uint64_t& leftL1Size) const
                                        basicTiling_.baseN * scaleDtypeSize :
                                        0;
     uint64_t usedSize = singleCoreBiasSize + singleCoreScaleSize;
-    OP_CHECK_IF(
-        totalL1Size <= usedSize,
-        OP_LOGE(context_->GetNodeName(), "L1 space overflow. L1Size: %lu, used space: %lu", totalL1Size, usedSize),
-        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(totalL1Size <= usedSize,
+                OP_LOGE(context_->GetNodeName(), "L1 space overflow. L1Size: %lu Bytes, used space: %lu Bytes",
+                        totalL1Size, usedSize),
+                return ge::GRAPH_FAILED);
     leftL1Size = totalL1Size - usedSize;
     return ge::GRAPH_SUCCESS;
 }
@@ -1814,8 +1818,8 @@ ge::graphStatus GroupedQmmTiling::CalL1Depth(uint64_t leftL1Size)
     }
     uint64_t baseL1Size = baseASize + baseBSize + baseScaleASize + baseScaleBSize;
     OP_CHECK_IF(leftL1Size < baseL1Size,
-                OP_LOGE(context_->GetNodeName(), "L1 space overflow. Free L1Size : %lu, used space: %lu", leftL1Size,
-                        baseL1Size),
+                OP_LOGE(context_->GetNodeName(), "L1 space overflow. Free L1Size : %lu Bytes, used space: %lu Bytes",
+                        leftL1Size, baseL1Size),
                 return ge::GRAPH_FAILED);
     uint64_t depthInit = GetDepthA1B1(leftL1Size, baseL1Size, 1UL);
     uint64_t leftL1SizeByDepthInit = leftL1Size - depthInit * (baseL1Size);

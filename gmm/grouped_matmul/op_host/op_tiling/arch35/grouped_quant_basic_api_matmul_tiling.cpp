@@ -78,7 +78,10 @@ ge::graphStatus GroupedQmmBasicApiTiling::CalCubeL1Tiling()
     constexpr uint64_t maxDim = std::numeric_limits<uint32_t>::max();
     OP_CHECK_IF(inputParams_.mSize == 0 || inputParams_.nSize == 0 || inputParams_.kSize == 0 ||
                     inputParams_.mSize > maxDim || inputParams_.nSize > maxDim || inputParams_.kSize > maxDim,
-                OP_LOGE(inputParams_.opName, "Cube basic API requires positive uint32 dimensions."),
+                OP_LOGE(inputParams_.opName,
+                        "Cube basic API requires positive uint32 dimensions, current mSize is %lu, "
+                        "nSize is %lu, kSize is %lu.",
+                        inputParams_.mSize, inputParams_.nSize, inputParams_.kSize),
                 return ge::GRAPH_FAILED);
     CalBasicBlock();
     InitCommonL1TilingFields();
@@ -96,7 +99,9 @@ ge::graphStatus GroupedQmmBasicApiTiling::CalCubeL1Tiling()
     // BlockMmad alternates L0A/L0B at half-L0A offsets.
     const uint64_t halfL0 = aicoreParams_.l0aSize / DB_SIZE;
     OP_CHECK_IF(aicoreParams_.l0bSize < aicoreParams_.l0aSize,
-                OP_LOGE(inputParams_.opName, "Cube requires L0B to accommodate both L0A-sized stages."),
+                OP_LOGE(inputParams_.opName,
+                        "Cube requires L0B (%lu bytes) to accommodate both L0A-sized stages, but L0A is %lu bytes.",
+                        aicoreParams_.l0bSize, aicoreParams_.l0aSize),
                 return ge::GRAPH_FAILED);
     while ((aSize(basicTiling_.baseK) > halfL0 || bSize(basicTiling_.baseK) > halfL0) && basicTiling_.baseK > c0) {
         basicTiling_.baseK = CeilAlign(CeilDiv(basicTiling_.baseK, POWER_OF_TWO), c0);
@@ -104,7 +109,11 @@ ge::graphStatus GroupedQmmBasicApiTiling::CalCubeL1Tiling()
     const uint64_t cSize = basicTiling_.baseM * basicTiling_.baseN * DATA_SIZE_L0C;
     OP_CHECK_IF(
         aSize(basicTiling_.baseK) > halfL0 || bSize(basicTiling_.baseK) > halfL0 || cSize > aicoreParams_.l0cSize,
-        OP_LOGE(inputParams_.opName, "Cube basic block exceeds L0 capacity."), return ge::GRAPH_FAILED);
+        OP_LOGE(inputParams_.opName,
+                "Cube basic block exceeds L0 capacity: aSize is %lu, bSize is %lu (limit %lu), cSize is %lu "
+                "(l0cSize %lu).",
+                aSize(basicTiling_.baseK), bSize(basicTiling_.baseK), halfL0, cSize, aicoreParams_.l0cSize),
+        return ge::GRAPH_FAILED);
     // The grouped fixpipe block reserves scale and bias separately in EACH half of L1.
     const uint64_t scaleBytes =
         inputParams_.bQuantMode == QuantMode::PERCHANNEL_MODE || inputParams_.bQuantMode == QuantMode::PERGROUP_MODE ?
@@ -113,8 +122,11 @@ ge::graphStatus GroupedQmmBasicApiTiling::CalCubeL1Tiling()
     const uint64_t biasBytes =
         inputParams_.hasBias ? CeilAlign(basicTiling_.baseN * sizeof(uint32_t), L1_ALIGN_SIZE) : 0UL;
     const uint64_t halfL1 = aicoreParams_.l1Size / DB_SIZE;
-    OP_CHECK_IF(aSize(basicTiling_.baseK) + bSize(basicTiling_.baseK) + scaleBytes + biasBytes > halfL1,
-                OP_LOGE(inputParams_.opName, "Minimum Cube stage exceeds half of L1."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        aSize(basicTiling_.baseK) + bSize(basicTiling_.baseK) + scaleBytes + biasBytes > halfL1,
+        OP_LOGE(inputParams_.opName, "Minimum Cube stage exceeds half of L1, required=%lu bytes, limit=%lu bytes.",
+                aSize(basicTiling_.baseK) + bSize(basicTiling_.baseK) + scaleBytes + biasBytes, halfL1),
+        return ge::GRAPH_FAILED);
     basicTiling_.depthA1 = GetDepthWithHighBW(std::min(inputParams_.mSize, basicTiling_.baseM));
     basicTiling_.depthB1 = GetDepthWithHighBW(std::min(inputParams_.nSize, basicTiling_.baseN));
     while (true) {
@@ -132,7 +144,9 @@ ge::graphStatus GroupedQmmBasicApiTiling::CalCubeL1Tiling()
     }
     const uint64_t kAL1 = basicTiling_.stepKa * basicTiling_.baseK;
     const uint64_t kBL1 = basicTiling_.stepKb * basicTiling_.baseK;
-    OP_CHECK_IF(kAL1 > maxDim || kBL1 > maxDim, OP_LOGE(inputParams_.opName, "Cube L1 K exceeds uint32 tiling range."),
+    OP_CHECK_IF(kAL1 > maxDim || kBL1 > maxDim,
+                OP_LOGE(inputParams_.opName, "Cube L1 K exceeds uint32 tiling range, kAL1=%lu, kBL1=%lu, max=%lu.",
+                        kAL1, kBL1, maxDim),
                 return ge::GRAPH_FAILED);
     auto& mm = cubeTilingData_.mmTilingData;
     mm.m = static_cast<uint32_t>(inputParams_.mSize);
@@ -735,8 +749,10 @@ bool GroupedS4S4IntQuantTiling::SetMKNForS4S4(const gert::Shape& xShape, const g
 {
     uint32_t xDimNum = static_cast<uint32_t>(xShape.GetDimNum());
     uint32_t wDimNum = static_cast<uint32_t>(wShape.GetDimNum());
-    OP_CHECK_IF(xDimNum < MIN_ND_DIM || wDimNum < MIN_ND_DIM,
-                OP_LOGE(context_->GetNodeName(), "S4S4: x/weight dim must be >= 2."), return false);
+    OP_CHECK_IF(
+        xDimNum < MIN_ND_DIM || wDimNum < MIN_ND_DIM,
+        OP_LOGE(context_->GetNodeName(), "S4S4: x/weight dim must be >= 2, got xDim=%u wDim=%u.", xDimNum, wDimNum),
+        return false);
     OP_CHECK_IF(!GroupedQmmBasicApiTiling::SetMKN(xShape, wShape),
                 OPS_REPORT_VECTOR_INNER_ERR(context_->GetNodeName(), "S4S4 base SetMKN failed."), return false);
     s4s4Tiling_.m = inputParams_.mSize;
@@ -802,15 +818,22 @@ bool GroupedS4S4IntQuantTiling::AnalyzeS4S4()
 bool GroupedS4S4IntQuantTiling::CheckS4S4Params() const
 {
     OP_CHECK_IF(inputParams_.aDtype != ge::DT_INT4 || inputParams_.bDtype != ge::DT_INT4,
-                OP_LOGE(context_->GetNodeName(), "S4S4: x/weight must be INT4."), return false);
+                OP_LOGE(context_->GetNodeName(), "S4S4: x/weight must be INT4, got x=%s weight=%s.",
+                        ge::TypeUtils::DataTypeToSerialString(inputParams_.aDtype).c_str(),
+                        ge::TypeUtils::DataTypeToSerialString(inputParams_.bDtype).c_str()),
+                return false);
     OP_CHECK_IF(inputParams_.scaleDtype != ge::DT_UINT64,
                 OP_LOGE(context_->GetNodeName(), "S4S4: scale must be UINT64, got %s.",
                         ge::TypeUtils::DataTypeToSerialString(inputParams_.scaleDtype).c_str()),
                 return false);
     OP_CHECK_IF(inputParams_.aQuantMode == QuantMode::PERTOKEN_MODE && inputParams_.perTokenScaleDtype != ge::DT_FLOAT,
-                OP_LOGE(context_->GetNodeName(), "S4S4: perTokenScale must be FLOAT."), return false);
+                OP_LOGE(context_->GetNodeName(), "S4S4: perTokenScale must be FLOAT, got %s.",
+                        ge::TypeUtils::DataTypeToSerialString(inputParams_.perTokenScaleDtype).c_str()),
+                return false);
     OP_CHECK_IF(inputParams_.cDtype != ge::DT_FLOAT16 && inputParams_.cDtype != ge::DT_BF16,
-                OP_LOGE(context_->GetNodeName(), "S4S4: y must be FP16/BF16."), return false);
+                OP_LOGE(context_->GetNodeName(), "S4S4: y must be FP16/BF16, got %s.",
+                        ge::TypeUtils::DataTypeToSerialString(inputParams_.cDtype).c_str()),
+                return false);
     OP_CHECK_IF(inputParams_.nSize % S4S4_N_ALIGN != 0,
                 OP_LOGE(context_->GetNodeName(), "S4S4: n(%lu) must be multiple of 8.", inputParams_.nSize),
                 return false);

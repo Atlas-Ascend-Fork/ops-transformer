@@ -167,7 +167,8 @@ static ge::graphStatus GroupedMatmulSwigluQuantV2TilingFunc(gert::TilingContext*
                         OP_LOGE(context->GetNodeName(), "swiglu_mode only supports 0 or 2, but got %ld", *swigluMode),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(compileInfoPtr->npuArch_ != static_cast<int32_t>(NpuArch::DAV_3510),
-                        OP_LOGE(context->GetNodeName(), "swiglu_mode=2 only supports Ascend 950"),
+                        OP_LOGE(context->GetNodeName(), "swiglu_mode=2 only supports Ascend 950, but got npuArch %d",
+                                compileInfoPtr->npuArch_),
                         return ge::GRAPH_FAILED);
             OP_LOGD("GroupedMatmulSwigluQuantV2TilingFunc",
                     "Using the shared MXFP8 weight-NZ tiling with V3 attributes");

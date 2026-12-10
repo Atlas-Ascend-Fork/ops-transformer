@@ -228,7 +228,11 @@ bool GroupedNoQuantMatmulTiling::HandleGroupTypeDispatch(const gert::TilingConte
 bool GroupedNoQuantMatmulTiling::CheckWeightNZShape(const gert::TilingContext* context, int64_t numInOneBlk) const
 {
     OP_CHECK_IF(numInOneBlk <= 0,
-                OP_LOGE(context->GetNodeName(), "the value of numInOneBlk is invalid, %ld", numInOneBlk), return false);
+                OP_LOGE(context->GetNodeName(),
+                        "The value of numInOneBlk is invalid, current value is %ld, "
+                        "it must be a positive number.",
+                        numInOneBlk),
+                return false);
     uint32_t i = 0;
     while (true) {
         auto wTensor = context->GetDynamicInputTensor(INDEX_WEIGHT, i++);

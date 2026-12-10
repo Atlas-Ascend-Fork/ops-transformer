@@ -459,13 +459,13 @@ protected:
             dequantDtype != ge::DT_FLOAT) {
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(apiName_.c_str(), "dequantDtype",
                                                   std::to_string(gmmDsqParams_.dequantDtype),
-                                                  "when the quant mode is mx, dequantDtype must be 0");
+                                                  "when the quant mode is mx, dequantDtype must be 0 (DT_FLOAT)");
             return false;
         }
         if (gmmDsqParams_.quantMode == QUNAT_MODE_PERTOKEN && dequantDtype != ge::DT_FLOAT &&
             dequantDtype != ge::DT_BF16 && dequantDtype != ge::DT_FLOAT16) {
             OP_LOGE_FOR_INVALID_VALUE(apiName_.c_str(), "dequantDtype", std::to_string(gmmDsqParams_.dequantDtype),
-                                      "{0, 1, 27}");
+                                      "{0 (DT_FLOAT), 1 (DT_FLOAT16), 27 (DT_BF16)}");
             return false;
         }
 

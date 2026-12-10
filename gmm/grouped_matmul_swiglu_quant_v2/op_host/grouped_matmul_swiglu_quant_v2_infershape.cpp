@@ -172,9 +172,13 @@ static graphStatus InferDataType4GroupedMatmulSwigluQuantV2(gert::InferDataTypeC
             OP_LOGE_FOR_INVALID_VALUE(GROUPED_MATMUL_SWIGLU_QUANT_V2_OP_TYPE, "quant_mode", std::to_string(*quantMode),
                                       is9201 ? "0(Pertoken), 2(MX) or 3(HIF4)" : "0(Pertoken) or 2(MX)"),
             return GRAPH_FAILED);
-        OP_CHECK_IF(*quantMode == QUANT_MODE_HIF4_TYPE &&
-                        (xDtype != Ops::Transformer::DT_HIFLOAT4 || weightDtype != Ops::Transformer::DT_HIFLOAT4),
-                    OP_LOGE(context->GetNodeName(), "HIF4 mode requires HIFLOAT4 x and weight."), return GRAPH_FAILED);
+        OP_CHECK_IF(
+            *quantMode == QUANT_MODE_HIF4_TYPE &&
+                (xDtype != Ops::Transformer::DT_HIFLOAT4 || weightDtype != Ops::Transformer::DT_HIFLOAT4),
+            OP_LOGE(context->GetNodeName(), "HIF4 mode requires HIFLOAT4 x and weight, but got x=%s, weight=%s.",
+                    ge::TypeUtils::DataTypeToSerialString(xDtype).c_str(),
+                    ge::TypeUtils::DataTypeToSerialString(weightDtype).c_str()),
+            return GRAPH_FAILED);
     }
     auto weightScaleDtype = context->GetDynamicInputDataType(WEIGHTSCALE_INDEX, 0);
     if (*quantMode == QUANT_MODE_MX_TYPE) {
@@ -191,7 +195,8 @@ static graphStatus InferDataType4GroupedMatmulSwigluQuantV2(gert::InferDataTypeC
         }
     } else if (*quantMode == QUANT_MODE_HIF4_TYPE) {
         if (weightScaleDtype != Ops::Transformer::DT_HIFLOAT4_SCALE) {
-            OP_LOGE(context->GetNodeName(), "HIF4 mode requires HIFLOAT4_SCALE weightScale.");
+            OP_LOGE(context->GetNodeName(), "HIF4 mode requires HIFLOAT4_SCALE weightScale, but got %s.",
+                    ge::TypeUtils::DataTypeToSerialString(weightScaleDtype).c_str());
             return GRAPH_FAILED;
         }
         context->SetOutputDataType(1, Ops::Transformer::DT_HIFLOAT4_SCALE);

@@ -108,8 +108,8 @@ bool GroupedMatmulFinalizeRoutingQuantTiling::AnalyzeAttrs()
     const bool* transposeXPtr = attrs->GetAttrPointer<bool>(ATTR_INDEX_TRANSPOSE_X);
     const bool* transposeWeightPtr = attrs->GetAttrPointer<bool>(ATTR_INDEX_TRANSPOSE_W);
     OP_CHECK_IF(shareInputWeightPtr == nullptr,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opType, "residual_scale", "nullptr",
-                                                      "attr residualScale cannot be nullptr"),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opType, "shared_input_weight", "nullptr",
+                                                      "attr sharedInputWeight cannot be nullptr"),
                 return false);
     inputParams_.transA = transposeXPtr != nullptr ? *transposeXPtr : false;
     inputParams_.transB = transposeWeightPtr != nullptr ? *transposeWeightPtr : false;

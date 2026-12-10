@@ -111,7 +111,7 @@ static inline aclDataType ToAclDataTypeForGMMFinalizeRouting(ge::DataType dtype)
 static inline aclTensor* GeTensor2AclTensor(const gert::Tensor* geTensor, bool enableTranspose, size_t index,
                                             bool enableNZ = false)
 {
-    OP_CHECK_IF(geTensor == nullptr, OP_LOGE("GroupedMatmulFinalizeRouting aclnnfallback", "The geTensor nullptr"),
+    OP_CHECK_IF(geTensor == nullptr, OP_LOGE("GroupedMatmulFinalizeRouting aclnnfallback", "The geTensor is null."),
                 return nullptr);
     auto storageShape = geTensor->GetStorageShape();
     if (storageShape.GetDimNum() <= 1) {
@@ -124,7 +124,7 @@ static inline aclTensor* GeTensor2AclTensor(const gert::Tensor* geTensor, bool e
 
     static const auto aclCreateTensor = GET_OP_API_FUNC(aclCreateTensor);
     OP_CHECK_IF(aclCreateTensor == nullptr,
-                OP_LOGE("GroupedMatmulFinalizeRouting aclnnfallback", "The aclCreateTensor nullptr"), return nullptr);
+                OP_LOGE("GroupedMatmulFinalizeRouting aclnnfallback", "The aclCreateTensor is null."), return nullptr);
 
     void* deviceAddr = const_cast<void*>(geTensor->GetAddr());
     // convert data type
@@ -161,9 +161,10 @@ static inline aclTensor* GeTensor2AclTensor(const gert::Tensor* geTensor, bool e
     }
     aclTensor* out = aclCreateTensor(viewShape.data(), viewShape.size(), dataType, strides.data(), 0, aclFormat,
                                      storageShapeVec.data(), storageShapeVec.size(), deviceAddr);
-    OP_CHECK_IF(out == nullptr,
-                OP_LOGE("GroupedMatmulFinalizeRouting aclnnfallback", "The GeTensor2AclTensor out nullptr"),
-                return nullptr);
+    OP_CHECK_IF(
+        out == nullptr,
+        OP_LOGE("GroupedMatmulFinalizeRouting aclnnfallback", "The output tensor of GeTensor2AclTensor is null."),
+        return nullptr);
     return out;
 }
 

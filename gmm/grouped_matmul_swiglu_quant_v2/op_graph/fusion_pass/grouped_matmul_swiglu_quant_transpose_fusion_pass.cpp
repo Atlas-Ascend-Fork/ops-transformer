@@ -68,7 +68,7 @@ constexpr int64_t WEIGHT_INDEX = 3;
 constexpr int64_t WEIGHT_SCALE_INDEX = 4;
 constexpr int64_t MINI_SHAPE_LEN = 2;
 constexpr int64_t WEIGHT_MINI_SHAPE_LEN = 3;
-constexpr size_t INDEX_THREE = 2;
+constexpr size_t THIRD_DIM_INDEX = 2;
 constexpr int64_t DOUBLE_SHAPE = 2;
 constexpr int64_t PERM_INPUT_INDEX = 1;
 const std::vector<int64_t> PERM_WEIGHT = {0, 2, 1};
@@ -229,7 +229,7 @@ bool IsExpectedSwap(const std::vector<int64_t>& inputDims, const std::vector<int
             return false;
         }
         firstAxis = 1;
-        secondAxis = INDEX_THREE;
+        secondAxis = THIRD_DIM_INDEX;
     }
     if (requireUnitAxis && inputDims[firstAxis] != 1 && inputDims[secondAxis] != 1) {
         return false;
@@ -543,8 +543,9 @@ bool UpdateSpecialFp4Desc(GNode& nodeGmmSwiglu, const TransposeChain& chain, int
         return false;
     }
     auto dims = sourceDesc.GetShape().GetDims();
-    if (dims.size() <= INDEX_THREE) {
-        OP_LOGW(PASS_NAME, "Special FP4 path source shape dims are too small.");
+    if (dims.size() <= THIRD_DIM_INDEX) {
+        OP_LOGW(PASS_NAME, "Special FP4 path source shape dim num is %zu, which should be greater than 2.",
+                dims.size());
         return false;
     }
 
@@ -556,14 +557,14 @@ bool UpdateSpecialFp4Desc(GNode& nodeGmmSwiglu, const TransposeChain& chain, int
         }
         const bool unpackFp4 = tailInputDesc.GetDataType() == DT_FLOAT4_E2M1;
         const Shape bitcastShape =
-            unpackFp4 ? Shape({dims[0], dims[1], dims[INDEX_THREE], DOUBLE_SHAPE}) : sourceDesc.GetShape();
+            unpackFp4 ? Shape({dims[0], dims[1], dims[THIRD_DIM_INDEX], DOUBLE_SHAPE}) : sourceDesc.GetShape();
         tailInputDesc.SetShape(bitcastShape);
         tailInputDesc.SetOriginShape(bitcastShape);
         if (chain.bitcastNode->UpdateOutputDesc(0, tailInputDesc) != GRAPH_SUCCESS) {
             return false;
         }
-        if (unpackFp4 && !IsUnknownDim(dims[INDEX_THREE])) {
-            dims[INDEX_THREE] *= DOUBLE_SHAPE;
+        if (unpackFp4 && !IsUnknownDim(dims[THIRD_DIM_INDEX])) {
+            dims[THIRD_DIM_INDEX] *= DOUBLE_SHAPE;
         }
     }
     if (chain.tailReshapeNode->UpdateInputDesc(0, tailInputDesc) != GRAPH_SUCCESS) {
