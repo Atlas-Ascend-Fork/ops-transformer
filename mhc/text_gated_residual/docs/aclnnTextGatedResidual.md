@@ -327,7 +327,7 @@ aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/co
 <tr>
   <td>ACLNN_ERR_PARAM_INVALID</td>
   <td>161002</td>
-  <td>eps非有限、小于0或超出FLOAT可表示范围，或channels与 x/wDown/wUp/wGate shape不匹配。 当 0 &lt; M &lt; 896（M = B × S）时，C、H 或 R 不满足输入限制。</td>
+  <td>eps非有限、小于0或超出FLOAT可表示范围，channels与 x/wDown/wUp/wGate shape不匹配，或C、H、R不满足输入限制。</td>
 </tr>
 <tr>
   <td>ACLNN_ERR_INNER_CREATE_EXECUTOR</td>

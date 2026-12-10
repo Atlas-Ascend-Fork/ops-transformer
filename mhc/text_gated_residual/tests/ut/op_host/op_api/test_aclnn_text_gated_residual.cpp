@@ -9,6 +9,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <array>
 #include "../../../../op_host/op_api/aclnn_text_gated_residual.h"
 #include "op_api_ut_common/tensor_desc.h"
 #include "op_api_ut_common/op_api_ut.h"
@@ -69,6 +70,35 @@ TEST(TextGatedResidualApi, InjectValidationBeforeEmptyReturn)
                     EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspace, executor),
                               variant == 0 ? ACLNN_SUCCESS : ACLNN_ERR_PARAM_INVALID);
                 }
+            }
+        }
+    }
+}
+
+TEST(TextGatedResidualApi, RejectOutOfSpecDimensionsForAllRowCounts)
+{
+    const std::array<std::array<int64_t, 3>, 8> invalid = {{{1, 512, 64},
+                                                            {11, 512, 64},
+                                                            {4, 128, 64},
+                                                            {4, 8192, 64},
+                                                            {4, 384, 64},
+                                                            {4, 512, 32},
+                                                            {4, 512, 960},
+                                                            {4, 512, 96}}};
+    for (auto dtype : {ACL_FLOAT16, ACL_BF16}) {
+        for (int64_t m : {0, 895, 896, 1024}) {
+            for (const auto& dims : invalid) {
+                const int64_t c = dims[0], h = dims[1], r = dims[2], d = c * h;
+                SCOPED_TRACE(::testing::Message() << "M=" << m << " C=" << c << " H=" << h << " R=" << r);
+                auto x = TensorDesc({1, m, d}, dtype, ACL_FORMAT_ND);
+                auto down = TensorDesc({r, d}, dtype, ACL_FORMAT_ND);
+                auto up = TensorDesc({d, r}, dtype, ACL_FORMAT_ND);
+                auto mixed = TensorDesc({1, m, h}, dtype, ACL_FORMAT_ND);
+                auto ut = OP_API_UT(aclnnTextGatedResidual, INPUT(x, down, up, nullptr, nullptr, c, 1e-6, false),
+                                    OUTPUT(mixed, nullptr, nullptr, nullptr, nullptr));
+                uint64_t workspace = 0;
+                aclOpExecutor* executor = nullptr;
+                EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspace, executor), ACLNN_ERR_PARAM_INVALID);
             }
         }
     }
