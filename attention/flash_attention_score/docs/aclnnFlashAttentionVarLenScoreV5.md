@@ -53,47 +53,10 @@
 
 ## 函数原型
 
-每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)。普通执行路径必须先调用“aclnnFlashAttentionVarLenScoreV5GetWorkspaceSize”接口；对于TND且不使用Dropout的图模式（aclGraph）场景，可调用“aclnnFlashAttentionVarLenScoreV5GetMaxWorkspaceSize”接口获取最大workspace大小以及包含了算子计算流程的执行器。需要Dropout时，必须调用“aclnnFlashAttentionVarLenScoreV5GetWorkspaceSize”接口获取执行器。获取执行器后，再调用“aclnnFlashAttentionVarLenScoreV5”接口执行计算。
+每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnFlashAttentionVarLenScoreV5GetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnFlashAttentionVarLenScoreV5”接口执行计算。
 
 ```c++
 aclnnStatus aclnnFlashAttentionVarLenScoreV5GetWorkspaceSize(
-    const aclTensor   *query,
-    const aclTensor   *queryRope,
-    const aclTensor   *key,
-    const aclTensor   *keyRope,
-    const aclTensor   *value,
-    const aclTensor   *realShiftOptional,
-    const aclTensor   *dropMaskOptional,
-    const aclTensor   *paddingMaskOptional,
-    const aclTensor   *attenMaskOptional,
-    const aclTensor   *sinkOptional,
-    const aclIntArray *prefixOptional,
-    const aclIntArray *actualSeqQLenOptional,
-    const aclIntArray *actualSeqKvLenOptional,
-    const aclIntArray *qStartIdxOptional,
-    const aclIntArray *kvStartIdxOptional,
-    double             scaleValue,
-    double             keepProb,
-    int64_t            preTokens,
-    int64_t            nextTokens,
-    int64_t            headNum,
-    char              *inputLayout,
-    int64_t            innerPrecise,
-    int64_t            sparseMode,
-    int64_t            pseType,
-    char              *softmaxOutLayout,
-    const aclTensor   *softmaxMaxOut,
-    const aclTensor   *softmaxSumOut,
-    const aclTensor   *softmaxOutOut,
-    const aclTensor   *attentionOutOut,
-    uint64_t          *workspaceSize,
-    aclOpExecutor    **executor);
-```
-
-“aclnnFlashAttentionVarLenScoreV5GetMaxWorkspaceSize”用于TND且不使用Dropout的图模式（aclGraph）场景，在无法获取“actualSeqQLenOptional”和“actualSeqKvLenOptional”具体数值时，按保守策略计算不小于“aclnnFlashAttentionVarLenScoreV5GetWorkspaceSize”的workspace大小，其workspace大小不依赖这两个数组的具体值。除“dropMaskOptional”和“keepProb”外，其余参数含义和返回值与“aclnnFlashAttentionVarLenScoreV5GetWorkspaceSize”一致。该接口固定按不使用Dropout处理，调用方传入的“dropMaskOptional”和“keepProb”不参与计算，返回的executor执行时也固定禁用Dropout。需要Dropout时，应使用“aclnnFlashAttentionVarLenScoreV5GetWorkspaceSize”获取executor。
-
-```c++
-aclnnStatus aclnnFlashAttentionVarLenScoreV5GetMaxWorkspaceSize(
     const aclTensor   *query,
     const aclTensor   *queryRope,
     const aclTensor   *key,
@@ -537,7 +500,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
     <tr>
       <td>workspaceSize</td>
       <td>输入</td>
-      <td>在Device侧申请的workspace大小。普通执行由第一段接口aclnnFlashAttentionVarLenScoreV5GetWorkspaceSize获取；TND且不使用Dropout的图模式最大workspace场景由aclnnFlashAttentionVarLenScoreV5GetMaxWorkspaceSize获取。</td>
+      <td>在Device侧申请的workspace大小，由第一段接口aclnnFlashAttentionVarLenScoreV5GetWorkspaceSize获取。</td>
     </tr>
     <tr>
       <td>executor</td>

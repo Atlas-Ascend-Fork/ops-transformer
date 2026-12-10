@@ -55,47 +55,10 @@
 
 ## Function Prototype
 
-Each operator uses a [two-phase API](../../../docs/en/context/two_phase_api.md). For normal execution, call the "aclnnFlashAttentionVarLenScoreV5GetWorkspaceSize" API. For TND graph mode (aclGraph) without Dropout, call the "aclnnFlashAttentionVarLenScoreV5GetMaxWorkspaceSize" API to obtain the maximum workspace size and the executor that includes the computation flow of the operator. If Dropout is required, the executor must be obtained through the "aclnnFlashAttentionVarLenScoreV5GetWorkspaceSize" API. After obtaining the executor, call the "aclnnFlashAttentionVarLenScoreV5" API to perform the computation.
+Each operator uses a [two-phase API](../../../docs/en/context/two_phase_api.md). Call the "aclnnFlashAttentionVarLenScoreV5GetWorkspaceSize" API first to obtain the workspace size required for the computation and the executor that includes the computation flow of the operator, and then call the "aclnnFlashAttentionVarLenScoreV5" API to perform the computation.
 
 ```c++
 aclnnStatus aclnnFlashAttentionVarLenScoreV5GetWorkspaceSize(
-    const aclTensor   *query,
-    const aclTensor   *queryRope,
-    const aclTensor   *key,
-    const aclTensor   *keyRope,
-    const aclTensor   *value,
-    const aclTensor   *realShiftOptional,
-    const aclTensor   *dropMaskOptional,
-    const aclTensor   *paddingMaskOptional,
-    const aclTensor   *attenMaskOptional,
-    const aclTensor   *sinkOptional,
-    const aclIntArray *prefixOptional,
-    const aclIntArray *actualSeqQLenOptional,
-    const aclIntArray *actualSeqKvLenOptional,
-    const aclIntArray *qStartIdxOptional,
-    const aclIntArray *kvStartIdxOptional,
-    double             scaleValue,
-    double             keepProb,
-    int64_t            preTokens,
-    int64_t            nextTokens,
-    int64_t            headNum,
-    char              *inputLayout,
-    int64_t            innerPrecise,
-    int64_t            sparseMode,
-    int64_t            pseType,
-    char              *softmaxOutLayout,
-    const aclTensor   *softmaxMaxOut,
-    const aclTensor   *softmaxSumOut,
-    const aclTensor   *softmaxOutOut,
-    const aclTensor   *attentionOutOut,
-    uint64_t          *workspaceSize,
-    aclOpExecutor    **executor);
-```
-
-"aclnnFlashAttentionVarLenScoreV5GetMaxWorkspaceSize" is used for TND graph mode (aclGraph) without Dropout. When the actual values of "actualSeqQLenOptional" and "actualSeqKvLenOptional" are unavailable, it calculates a conservative maximum workspace size that is not smaller than that calculated by "aclnnFlashAttentionVarLenScoreV5GetWorkspaceSize"; the workspace size does not depend on the actual values of these two arrays. Except for "dropMaskOptional" and "keepProb", the parameters and return values have the same meaning as those of "aclnnFlashAttentionVarLenScoreV5GetWorkspaceSize". This API always computes with dropout disabled, so the "dropMaskOptional" and "keepProb" parameters passed by the caller are not used, and the returned executor also always disables Dropout. If Dropout is required, obtain the executor through "aclnnFlashAttentionVarLenScoreV5GetWorkspaceSize".
-
-```c++
-aclnnStatus aclnnFlashAttentionVarLenScoreV5GetMaxWorkspaceSize(
     const aclTensor   *query,
     const aclTensor   *queryRope,
     const aclTensor   *key,
@@ -539,7 +502,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
     <tr>
       <td>workspaceSize</td>
       <td>Input</td>
-      <td>Workspace size allocated on the device. For normal execution, obtain it through the first-phase API aclnnFlashAttentionVarLenScoreV5GetWorkspaceSize. For TND graph-mode maximum workspace without Dropout, obtain it through aclnnFlashAttentionVarLenScoreV5GetMaxWorkspaceSize.</td>
+      <td>Workspace size allocated on the device, obtained through the first-phase API aclnnFlashAttentionVarLenScoreV5GetWorkspaceSize.</td>
     </tr>
     <tr>
       <td>executor</td>
