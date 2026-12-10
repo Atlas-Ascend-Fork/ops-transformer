@@ -16,6 +16,7 @@
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
 #include "softmax_tiling_mocker.h"
+#include "tiling/softmax/softmax_tiling.h"
 
 using namespace std;
 
@@ -1013,4 +1014,68 @@ TEST_F(FlashAttentionScoreGradTiling, DeterministicRopeSkipsBasicDet)
     TilingInfo result;
     ASSERT_TRUE(ExecuteTiling(context, result));
     EXPECT_EQ(result.tilingKey, 13194273870900ULL);
+}
+
+namespace {
+gert::TilingContextPara MakeTndS1PingPongContext(int64_t headDim)
+{
+    using Ops::Transformer::AnyValue;
+    using Tensor = gert::TilingContextPara::TensorDescription;
+    constexpr int64_t queryTokens = 4096;
+    constexpr int64_t kvTokens = 127;
+    constexpr int64_t queryHeads = 12;
+    constexpr int64_t kvHeads = 3;
+    static int64_t actualSeqQ[] = {queryTokens};
+    static int64_t actualSeqKv[] = {kvTokens};
+    static Ops::Transformer::OpTiling::FlashAttentionScoreGradCompileInfo compileInfo = {
+        48, 24, 196608, 524288, 65536, 65536, 131072, 201326592, 24, platform_ascendc::SocVersion::ASCEND910B};
+    const Tensor query{
+        {{queryTokens, queryHeads, headDim}, {queryTokens, queryHeads, headDim}}, ge::DT_FLOAT16, ge::FORMAT_ND};
+    const Tensor kv{{{kvTokens, kvHeads, headDim}, {kvTokens, kvHeads, headDim}}, ge::DT_FLOAT16, ge::FORMAT_ND};
+    const Tensor softmax{{{queryTokens, queryHeads, 8}, {queryTokens, queryHeads, 8}}, ge::DT_FLOAT, ge::FORMAT_ND};
+    const Tensor absent{{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND};
+    std::vector<Tensor> inputs(25, absent);
+    inputs[0] = query;
+    inputs[1] = kv;
+    inputs[2] = kv;
+    inputs[3] = query;
+    inputs[8] = softmax;
+    inputs[9] = softmax;
+    inputs[11] = query;
+    inputs[13] = Tensor{{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND, true, actualSeqQ};
+    inputs[14] = Tensor{{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND, true, actualSeqKv};
+    return gert::TilingContextPara("FlashAttentionScoreGrad", inputs, {query, kv, kv, absent, absent, absent, absent},
+                                   {{"scale_value", AnyValue::CreateFrom<float>(0.125f)},
+                                    {"keep_prob", AnyValue::CreateFrom<float>(1.0f)},
+                                    {"pre_tockens", AnyValue::CreateFrom<int64_t>(65536)},
+                                    {"next_tockens", AnyValue::CreateFrom<int64_t>(65536)},
+                                    {"head_num", AnyValue::CreateFrom<int64_t>(queryHeads)},
+                                    {"input_layout", AnyValue::CreateFrom<std::string>("TND")},
+                                    {"inner_precise", AnyValue::CreateFrom<int64_t>(0)},
+                                    {"sparse_mode", AnyValue::CreateFrom<int64_t>(0)},
+                                    {"pse_type", AnyValue::CreateFrom<int64_t>(1)},
+                                    {"seed", AnyValue::CreateFrom<int64_t>(0)},
+                                    {"offset", AnyValue::CreateFrom<int64_t>(0)},
+                                    {"out_dtype", AnyValue::CreateFrom<int64_t>(0)},
+                                    {"softmax_in_layout", AnyValue::CreateFrom<std::string>("")}},
+                                   &compileInfo, "Ascend910B", 64, 262144, 8192);
+}
+} // namespace
+
+TEST_F(FlashAttentionScoreGradTiling, TndS1PingPongUses21KiBScratch)
+{
+    TilingInfo result;
+    ASSERT_TRUE(ExecuteTiling(MakeTndS1PingPongContext(96), result));
+    FlashAttentionScoreGradTilingDataS1s2Bn2gs1s2 data{};
+    ASSERT_EQ(result.tilingDataSize, sizeof(data));
+    std::memcpy(&data, result.tilingData.get(), sizeof(data));
+    EXPECT_GT(data.s1s2BNGS1S2SplitCoreParams.get_s1CvRatio(), 1U);
+    EXPECT_EQ(data.softmaxGradTilingData.srcM, 48U);
+    EXPECT_EQ(data.softmaxGradTilingData.srcK, 96U);
+    AscendC::tiling::SoftMaxTiling expected{};
+    AscendC::SoftMaxGradTilingFunc(ge::Shape({48, 96}), sizeof(float), 21 * 1024, expected, true);
+    EXPECT_EQ(data.softmaxGradTilingData.splitM, expected.splitM);
+    EXPECT_EQ(data.softmaxGradTilingData.splitK, expected.splitK);
+    EXPECT_EQ(data.softmaxGradTilingData.reduceM, expected.reduceM);
+    EXPECT_EQ(data.softmaxGradTilingData.reduceK, expected.reduceK);
 }
