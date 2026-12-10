@@ -17,6 +17,37 @@ namespace BaseApi {
 constexpr uint32_t QFA_INT8_DMA_BLOCK_BYTES = 32U;
 constexpr float QFA_FP16_MAX_FINITE = 65504.0f;
 
+template <typename T>
+__aicore__ inline void QfaFillEmptyTensor(GM_ADDR address, uint64_t elements, T value)
+{
+    if ASCEND_IS_AIV {
+        constexpr uint32_t blockElements = QFA_INT8_DMA_BLOCK_BYTES / sizeof(T);
+        const uint64_t cores = AscendC::GetBlockNum() * AscendC::GetSubBlockNum();
+        const uint64_t perCore = (elements + cores * blockElements - 1U) / (cores * blockElements) * blockElements;
+        const uint64_t begin = AscendC::GetBlockIdx() * perCore;
+        if (begin < elements) {
+            AscendC::GlobalTensor<T> output;
+            output.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(address));
+            AscendC::InitOutput<T>(output[begin], perCore < elements - begin ? perCore : elements - begin, value);
+        }
+    }
+}
+
+__aicore__ inline void QfaWriteEmptyOutput(GM_ADDR out, GM_ADDR lse, uint64_t rows, uint32_t dim, bool returnLse)
+{
+    if ASCEND_IS_AIV {
+        AscendC::TPipe pipe;
+        QfaFillEmptyTensor<bfloat16_t>(out, rows * dim, static_cast<bfloat16_t>(0.0f));
+        // InitOutput reuses its temporary UB; retire the output DMA before filling LSE.
+        AscendC::PipeBarrier<PIPE_ALL>();
+        if (returnLse) {
+            // Match the existing zero-effective-KV and unused-query convention.
+            QfaFillEmptyTensor<float>(lse, rows, __builtin_inff());
+            AscendC::PipeBarrier<PIPE_ALL>();
+        }
+    }
+}
+
 // Dispatch policies preserve the tuned GS1/S1G traversal and bounded scale cache.
 enum class Int8GqaPath {
     BNSD,
