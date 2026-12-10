@@ -511,6 +511,7 @@ private:
         for (uint32_t i = m; i < static_cast<uint32_t>(mRound); ++i) {
             StoreAlign(sUb + i * sPitch, minVreg, pregTailN);
         }
+        LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
         Max(max0Vreg, max0Vreg, max2Vreg, pregTailN);
         Max(max1Vreg, max1Vreg, max3Vreg, pregTailN);
         Max(max0Vreg, max0Vreg, max1Vreg, pregTailN);
@@ -635,7 +636,6 @@ private:
         if constexpr (IsFirstKvSTile) {
             StoreAlign(glUb, sum0Vreg, pregFull);
         } else {
-            LoadAlign(dmVreg, dmUb);
             LoadAlign(glVreg, glUb);
             Mul(glVreg, glVreg, dmVreg, pregFull);
             Add(glVreg, glVreg, sum0Vreg, pregFull);
