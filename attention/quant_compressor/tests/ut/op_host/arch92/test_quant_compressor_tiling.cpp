@@ -111,7 +111,7 @@ TEST_F(QuantCompressorTilingArch92, a6_dt_bsh_c4li)
             {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
-            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(65536)},
         },
         &compileInfo, "9201", QuantCompressor_tiling_A6SocInfo, 16384);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 1056);
@@ -147,7 +147,7 @@ TEST_F(QuantCompressorTilingArch92, a6_dt_bsh_c128a)
             {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(128)},
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
-            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
         },
         &compileInfo, "9201", QuantCompressor_tiling_A6SocInfo, 16384);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 1152);
@@ -183,15 +183,15 @@ TEST_F(QuantCompressorTilingArch92, a6_dt_bsh_full_load)
             {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
-            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(65536)},
         },
         &compileInfo, "9201", QuantCompressor_tiling_A6SocInfo8Core, 16384);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 2080);
 }
 
-// A6 PR keeps NORMAL template for the same small shape (FULL_LOAD is DAV_9201-only).
-// key = 1(coff)<<5 + 1(template)<<10 = 32 + 1024 = 1056
-TEST_F(QuantCompressorTilingArch92, a6_pr_bsh_small_normal_template)
+// A6 PR also selects FULL_LOAD for the same small shape (no runtime arch determination in arch92).
+// key = 1(coff)<<5 + 2(template)<<10 = 32 + 2048 = 2080
+TEST_F(QuantCompressorTilingArch92, a6_pr_bsh_full_load)
 {
     QuantCompressorUtCompileInfo compileInfo{};
     gert::TilingContextPara tilingContextPara(
@@ -219,10 +219,10 @@ TEST_F(QuantCompressorTilingArch92, a6_pr_bsh_small_normal_template)
             {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
-            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(65536)},
         },
         &compileInfo, "9202", QuantCompressor_tiling_A6SocInfo8Core, 16384);
-    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 1056);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 2080);
 }
 
 // A6 DT, TH layout C4Li: layout bit0 = 1 -> key = 1056 + 1 = 1057
@@ -254,7 +254,7 @@ TEST_F(QuantCompressorTilingArch92, a6_dt_th_c4li)
             {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
             {"coff", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
-            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(65536)},
         },
         &compileInfo, "9201", QuantCompressor_tiling_A6SocInfo, 16384);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 1057);

@@ -13,7 +13,7 @@
  * \brief
  */
 
-#if (__NPU_ARCH__ == 9201)
+#if (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
 #include "arch92/quant_compressor_kernel_arch92.h"
 #else
 #include "arch35/quant_compressor_kernel.h"
@@ -38,7 +38,7 @@ __global__ __aicore__ void quant_compressor(__gm__ uint8_t* x, __gm__ uint8_t* w
                                             __gm__ uint8_t* tiling)
 {
     REGISTER_TILING_DEFAULT(optiling::QuantCompressorTilingData);
-#if (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201))
+#if (defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)))
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
 #else
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
@@ -46,8 +46,8 @@ __global__ __aicore__ void quant_compressor(__gm__ uint8_t* x, __gm__ uint8_t* w
     if constexpr (static_cast<TEMPLATE_ID>(TemplateId) == TEMPLATE_ID::EMPTY_X) {
         return;
     }
-#if (defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 3510)))
-    // arch35(3510) / arch92(9201)：静态 shape 编译（含 static kernel）下 tiling 是编译期常量，
+#if (defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202) || (__NPU_ARCH__ == 3510)))
+    // arch35(3510) / arch92(9201/9202)：静态 shape 编译（含 static kernel）下 tiling 是编译期常量，
     // WITH_STRUCT 会展开成 static constexpr、保留常量折叠；动态 shape 用 PTR 零拷贝。
 #ifdef CONST_TILING
     GET_TILING_DATA_WITH_STRUCT(optiling::QuantCompressorTilingData, tilingDataIn, tiling);
