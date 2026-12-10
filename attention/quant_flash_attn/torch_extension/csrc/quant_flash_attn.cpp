@@ -79,7 +79,7 @@ at::Tensor quant_flash_attn_metadata(const c10::optional<at::Tensor>& cu_seqlens
     return output;
 }
 
-std::tuple<at::Tensor, at::Tensor> quant_flash_attn_impl(
+std::tuple<at::Tensor, at::Tensor> quant_flash_attn(
     const at::Tensor& q, const at::Tensor& k, const at::Tensor& v, const at::Tensor& q_descale,
     const at::Tensor& k_descale, const at::Tensor& v_descale, int64_t quant_mode,
     const c10::optional<at::Tensor>& block_table, const c10::optional<at::Tensor>& p_scale,
@@ -90,22 +90,11 @@ std::tuple<at::Tensor, at::Tensor> quant_flash_attn_impl(
     const c10::optional<at::Tensor>& block_table_tail, const c10::optional<at::Tensor>& seqused_v_tail,
     double softmax_scale, int64_t mask_mode, int64_t win_left, int64_t win_right, int64_t max_seqlen_q,
     int64_t max_seqlen_kv, std::string layout_q, std::string layout_q_descale, std::string layout_kv,
-    std::string layout_out, bool return_softmax_lse, int64_t output_dim)
+    std::string layout_out, bool return_softmax_lse)
 {
-    TORCH_CHECK(output_dim >= 0, "Internal output_dim must be nonnegative");
     const bool isInt8 =
         quant_mode == QUANT_MODE_A8C8_QK_INT8_PER_TOKEN_HEAD_V_INT8_PER_HEAD_P_INT8_PER_TENSOR_SOFTMAX_FP16;
     const bool pagedInt8 = isInt8 && (layout_kv == "PA_BNBD" || layout_kv == "PA_BBND" || layout_kv == "PA_NZ");
-    if (output_dim != 0) {
-        // Only the private alignment adapter requests a compact output. Q/K/V
-        // retain their physical aligned D; all internal math is unchanged.
-        TORCH_CHECK(isInt8 && layout_q == layout_kv && layout_q == layout_out &&
-                        (layout_q == "BNSD" || layout_q == "BSND" || layout_q == "TND"),
-                    "Compact INT8 output requires mode12 with matching dense/TND layouts");
-        constexpr int64_t MAX_COMPACT_OUTPUT_DIM = 256;
-        TORCH_CHECK(output_dim <= MAX_COMPACT_OUTPUT_DIM && output_dim <= q.size(-1),
-                    "Compact INT8 output_dim must not exceed the physical width or 256");
-    }
     TORCH_CHECK(quant_mode == 0 || quant_mode == 1 || quant_mode == 3 || quant_mode == 5 || quant_mode == 6 ||
                     quant_mode == 10 || quant_mode == QUANT_MODE_HIF4_P_HIF4_LEVEL1 ||
                     quant_mode == QUANT_MODE_A8C8_QK_INT8_PER_TOKEN_HEAD_V_INT8_PER_HEAD_P_INT8_PER_TENSOR_SOFTMAX_FP16,
@@ -150,9 +139,6 @@ std::tuple<at::Tensor, at::Tensor> quant_flash_attn_impl(
         softmaxOutSize = {0};
     }
     at::Tensor softmaxLse = at::empty(softmaxOutSize, q.options().dtype(at::kFloat));
-    if (output_dim != 0) {
-        dSize = output_dim;
-    }
     int64_t qDtypeRatio = GetQkvDtypeRatio(quant_mode);
     if (layout_out == "TND") {
         attentionOutSize = {tSize, nSize, qDtypeRatio * dSize};
@@ -212,35 +198,10 @@ std::tuple<at::Tensor, at::Tensor> quant_flash_attn_impl(
     return std::tuple<at::Tensor, at::Tensor>(attentionOutput, softmaxLse);
 }
 
-// Preserve the existing pybind signature. Public torch.library and GE shape
-// inference continue to return the untrimmed V dimension.
-std::tuple<at::Tensor, at::Tensor> quant_flash_attn(
-    const at::Tensor& q, const at::Tensor& k, const at::Tensor& v, const at::Tensor& q_descale,
-    const at::Tensor& k_descale, const at::Tensor& v_descale, int64_t quant_mode,
-    const c10::optional<at::Tensor>& block_table, const c10::optional<at::Tensor>& p_scale,
-    const c10::optional<at::Tensor>& cu_seqlens_q, const c10::optional<at::Tensor>& cu_seqlens_kv,
-    const c10::optional<at::Tensor>& seqused_q, const c10::optional<at::Tensor>& seqused_kv,
-    const c10::optional<at::Tensor>& sinks, const c10::optional<at::Tensor>& attn_mask,
-    const c10::optional<at::Tensor>& metadata, const c10::optional<at::Tensor>& v_tail,
-    const c10::optional<at::Tensor>& block_table_tail, const c10::optional<at::Tensor>& seqused_v_tail,
-    double softmax_scale, int64_t mask_mode, int64_t win_left, int64_t win_right, int64_t max_seqlen_q,
-    int64_t max_seqlen_kv, std::string layout_q, std::string layout_q_descale, std::string layout_kv,
-    std::string layout_out, bool return_softmax_lse)
-{
-    return quant_flash_attn_impl(q, k, v, q_descale, k_descale, v_descale, quant_mode, block_table, p_scale,
-                                 cu_seqlens_q, cu_seqlens_kv, seqused_q, seqused_kv, sinks, attn_mask, metadata, v_tail,
-                                 block_table_tail, seqused_v_tail, softmax_scale, mask_mode, win_left, win_right,
-                                 max_seqlen_q, max_seqlen_kv, layout_q, layout_q_descale, layout_kv, layout_out,
-                                 return_softmax_lse, 0);
-}
-
 // Bind the C++ function to Python module
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
 {
     m.def("quant_flash_attn_metadata", &quant_flash_attn_metadata, "quant_flash_attn_metadata");
     m.def("quant_flash_attn", &quant_flash_attn, "quant_flash_attn");
-    // Internal eager-only entry. The padding helper supplies every argument,
-    // including the trailing logical output dimension.
-    m.def("quant_flash_attn_padded_out", &quant_flash_attn_impl, "Internal aligned INT8 compact output");
 }
 } // namespace op_api

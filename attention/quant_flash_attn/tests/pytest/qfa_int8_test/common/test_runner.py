@@ -65,22 +65,14 @@ def prepare_npu(params, batches, vs):
 
 
 def prepare_attention(qfa, args, options):
-    """Generate matching metadata before timing, including the physical D72 padding call."""
+    """Generate metadata for the original inputs before timing."""
     module = importlib.import_module(qfa.__module__)
     options = dict(options)
     options.pop("metadata", None)
     layout = options["layout_q"]
     kv_layout = options["layout_kv"]
-    mask = options.get("mask_mode", 0)
-    left, right = options.get("win_left", -1), options.get("win_right", -1)
     head_axis = 2 if layout == "BSND" else 1
     q, k = args[:2]
-    # The compact-output padding helper does not forward seqused.
-    pad = all(
-        options.get(name) is None for name in ("seqused_q", "seqused_kv")
-    ) and module._int8_should_pad(
-        *args[:5], args[6], layout, kv_layout, options["layout_out"], mask, left, right
-    )
     names = (
         "layout_q",
         "layout_q_descale",
@@ -99,28 +91,12 @@ def prepare_attention(qfa, args, options):
     value = module.quant_flash_attn_metadata(
         q.size(head_axis),
         k.size(2 if kv_layout == "BSND" else 1),
-        96 if pad else q.size(-1),
+        q.size(-1),
         args[6],
         batch_size=None if layout == "TND" else q.size(0),
         **{name: options[name] for name in names if name in options},
     )
-    if not pad:
-        return lambda: qfa(*args, **options, metadata=value), [value]
-
-    def call():
-        return module._quant_flash_attn_aligned_padded(
-            *args[:6],
-            options.get("p_scale"),
-            options.get("softmax_scale", 1.0),
-            value,
-            mask_mode=mask,
-            layout=layout,
-            win_left=left,
-            win_right=right,
-            return_softmax_lse=options.get("return_softmax_lse", False),
-        )
-
-    return call, [value]
+    return lambda: qfa(*args, **options, metadata=value), [value]
 
 
 def reference(params, batches, vs):

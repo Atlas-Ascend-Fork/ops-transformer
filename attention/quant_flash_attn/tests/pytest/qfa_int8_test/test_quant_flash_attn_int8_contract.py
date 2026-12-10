@@ -82,7 +82,7 @@ def test_dense_prefill_contiguous_inputs(layout, mask):
 
 @pytest.mark.parametrize("layout", ["BNSD", "BSND"])
 @pytest.mark.parametrize("mask", [0, 3])
-def test_d72_automatic_padding(layout, mask):
+def test_d72_native_inputs(layout, mask):
     params, batches, vs, qfa, args, options = _case(
         layout,
         dim=72,
@@ -95,14 +95,12 @@ def test_d72_automatic_padding(layout, mask):
     )
     assert "fast_d72" not in inspect.signature(qfa).parameters
     module = importlib.import_module(qfa.__module__)
-    call, _ = runner.prepare_attention(qfa, args, options)
     with patch.object(
-        module,
-        "_quant_flash_attn_aligned_padded",
-        wraps=module._quant_flash_attn_aligned_padded,
-    ) as pad:
-        outputs = tuple(t.cpu() for t in call())
-        pad.assert_called_once()
+        module, "quant_flash_attn_metadata", wraps=module.quant_flash_attn_metadata
+    ) as prepare_metadata:
+        call, _ = runner.prepare_attention(qfa, args, options)
+        assert prepare_metadata.call_args.args[2] == args[0].size(-1) == 72
+    outputs = tuple(t.cpu() for t in call())
     runner.compare(params, runner.reference(params, batches, vs), outputs)
     for index in (1, 2):
         tensor = args[index]
@@ -116,10 +114,8 @@ def test_d72_automatic_padding(layout, mask):
         changed = list(args)
         changed[index] = strided
         call, _ = runner.prepare_attention(qfa, changed, options)
-        with patch.object(module, "_quant_flash_attn_aligned_padded") as pad:
-            with pytest.raises(RuntimeError, match="contiguous"):
-                call()
-            pad.assert_not_called()
+        with pytest.raises(RuntimeError, match="contiguous"):
+            call()
 
 
 @pytest.mark.parametrize(
@@ -434,11 +430,8 @@ def test_assets_round_trip(asset_spec, layout, numpy, used):
     else:
         actual = torch.ops.cann_ops_transformer.quant_flash_attn(*args, **options)
     if used:
-        module = importlib.import_module(qfa.__module__)
-        with patch.object(module, "_quant_flash_attn_aligned_padded") as pad:
-            call, _ = runner.prepare_attention(qfa, args, options)
-            prepared = call()
-            pad.assert_not_called()
+        call, _ = runner.prepare_attention(qfa, args, options)
+        prepared = call()
         assert all(torch.equal(a, b) for a, b in zip(actual, prepared))
     actual = [value.cpu() for value in actual if value is not None and value.numel()]
     if numpy:

@@ -589,7 +589,10 @@ protected:
     __aicore__ inline void MmadTile(uint32_t c, uint32_t a, uint32_t b, uint32_t m, uint32_t n, uint32_t k,
                                     bool initialize = true)
     {
-        MmadParams params(m, n, k, 0U, false, initialize);
+        // ND2NZ already zero-fills the D72 tail in L1. Consume complete INT8 C0 groups in L0.
+        const bool denseD72 = !D64_K_REUSE && PATH != Int8GqaPath::TND &&
+                              tiling_.headDim == Int8GqaTnd::QFA_HEAD_DIM_72 && tiling_.groupSize == 1U;
+        MmadParams params(m, denseD72 ? Align32(n) : n, denseD72 ? Align32(k) : k, 0U, false, initialize);
         Mmad(cL0_[c * L0_C_ELEMS], aL0_[a * L0_AB_ELEMS], bL0_[b * L0_AB_ELEMS], params);
     }
 
@@ -609,6 +612,25 @@ protected:
     {
         PadNzRows(dst, rows, cols, alignedRows);
         Nd2NzParams p(1U, rows, cols, 0U, srcStride, alignedRows, 1U, 0U);
+        if constexpr (!D64_K_REUSE && PATH != Int8GqaPath::TND) {
+            if (tiling_.headDim == Int8GqaTnd::QFA_HEAD_DIM_72 && tiling_.groupSize == 1U &&
+                cols == Int8GqaTnd::QFA_HEAD_DIM_72 && srcStride % INT8_C0 != 0U) {
+                // D72 strides are multiples of 8 bytes; two or four row phases align each ND row stride to C0.
+                const uint32_t rowPhases = srcStride % (INT8_C0 / 2U) == 0U ? 2U : 4U;
+                if (rows >= rowPhases * CUBE_MN_ALIGNMENT && rows % (rowPhases * CUBE_MN_ALIGNMENT) == 0U &&
+                    srcStride <= UINT16_MAX / rowPhases) {
+                    // NZ N/C0 strides count 32-byte blocks; matrix strides count INT8 elements.
+                    p.ndNum = rowPhases;
+                    p.nValue = rows / rowPhases;
+                    p.srcNdMatrixStride = srcStride;
+                    p.srcDValue = srcStride * rowPhases;
+                    p.dstNzNStride = rowPhases;
+                    p.dstNzMatrixStride = INT8_C0;
+                    DataCopy(dst, src[srcOffset], p);
+                    return;
+                }
+            }
+        }
         if constexpr (PATH == Int8GqaPath::BNSD) {
             DataCopy(dst, src[srcOffset], p);
         } else {
@@ -720,7 +742,10 @@ protected:
     __aicore__ inline void FixpipeHalf(GlobalTensor<half>& dst, uint32_t dstOffset, uint32_t dstStride, uint32_t mSize,
                                        uint32_t nSize, uint32_t cSlot, uint64_t deqBits)
     {
-        FixpipeParamsV220 p(nSize, mSize, Align16(mSize), dstStride, false);
+        // Match the complete C0 result width; the final writeback keeps the logical D72 output.
+        const bool denseD72 = !D64_K_REUSE && PATH != Int8GqaPath::TND &&
+                              tiling_.headDim == Int8GqaTnd::QFA_HEAD_DIM_72 && tiling_.groupSize == 1U;
+        FixpipeParamsV220 p(denseD72 ? Align32(nSize) : nSize, mSize, Align16(mSize), dstStride, false);
         p.ndNum = 1;
         p.quantPre = QuantMode_t::DEQF16;
         p.deqScalar = deqBits;
