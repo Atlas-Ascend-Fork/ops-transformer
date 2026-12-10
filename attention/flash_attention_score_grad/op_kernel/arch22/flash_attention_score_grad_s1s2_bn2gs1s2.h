@@ -694,9 +694,9 @@ FlashAttentionScoreGradS1s2Bn2gs1s2<T1, T2, IS_ATTEN_MASK, IS_PSE, IS_DROP, MM_O
         vecInBuffer = ubBuffer.GetWithOffset<T1>(9 * 1024 / sizeof(T1), pongOffset + 36 * 1024);
         vecInBuffer2 = ubBuffer.GetWithOffset<T1>(9 * 1024 / sizeof(T1), pongOffset + 45 * 1024);
     }
-    // sfmg的所需的临时空间18K
+    // Use the remaining 21 KiB in each ping-pong slot for SoftmaxGradFront scratch.
     LocalTensor<uint8_t> vecOutBuffer =
-        ubBuffer.GetWithOffset<uint8_t>(18 * 1024 / sizeof(uint8_t), pongOffset + 54 * 1024);
+        ubBuffer.GetWithOffset<uint8_t>(21 * 1024 / sizeof(uint8_t), pongOffset + 54 * 1024);
     int64_t softmaxGradFrontOffset = aTensorOffset;
     uint32_t dExtend = sfmgdTail;
     uint32_t dExtendAlign = sfmgdTailAlign;
@@ -1690,7 +1690,7 @@ FlashAttentionScoreGradS1s2Bn2gs1s2<T1, T2, IS_ATTEN_MASK, IS_PSE, IS_DROP, MM_O
     }
 
     LocalTensor<float> vecClc2Buffer =
-        ubBuffer.GetWithOffset<float>(32 * 1024 / sizeof(float), ubBufferOffset + T2Begin);
+        ubBuffer.GetWithOffset<float>(33 * 1024 / sizeof(float), ubBufferOffset + T2Begin);
     if constexpr (MM_OUT_FORMAT == CubeFormat::ND) {
         if (s2VecLoop == 1) {
             DataCopy(vecClc2Buffer, mm2WorkspaceGm[curS1Idx * s1VecSize * s2ExtendAlign],
@@ -1939,7 +1939,7 @@ FlashAttentionScoreGradS1s2Bn2gs1s2<T1, T2, IS_ATTEN_MASK, IS_PSE, IS_DROP, MM_O
         }
     }
 
-    LocalTensor<T2> vecClc1Buffer = ubBuffer.GetWithOffset<T2>(32 * 1024 / sizeof(T2), ubBufferOffset + T1Begin);
+    LocalTensor<T2> vecClc1Buffer = ubBuffer.GetWithOffset<T2>(33 * 1024 / sizeof(T2), ubBufferOffset + T1Begin);
     if constexpr (MM_OUT_FORMAT == CubeFormat::ND) {
         if (s2VecLoop == 1) {
             DataCopy(vecClc1Buffer, mm1WorkspaceGm[curS1Idx * s1VecSize * s2ExtendAlign],
@@ -2007,7 +2007,7 @@ FlashAttentionScoreGradS1s2Bn2gs1s2<T1, T2, IS_ATTEN_MASK, IS_PSE, IS_DROP, MM_O
     ///////////////////////////////////////////////////////////////
     AscendC::PipeBarrier<PIPE_V>();
     LocalTensor<float> vecClc2Buffer =
-        ubBuffer.GetWithOffset<float>(32 * 1024 / sizeof(float), ubBufferOffset + T2Begin);
+        ubBuffer.GetWithOffset<float>(33 * 1024 / sizeof(float), ubBufferOffset + T2Begin);
     Mul(vecClc1Buffer, vecClc1Buffer, vecClc2Buffer, s1ExtendSubGraph * s2ExtendAlign);
     LocalTensor<T1> vecOutBuffer;
     if constexpr (!IsSameType<T1, float>::value) {

@@ -101,6 +101,7 @@ constexpr uint32_t S1TAIL_IDX = 2;
 constexpr uint32_t S2TAIL_IDX = 3;
 // SFMG_DB_SIZE = 18 + 18 + 9+ 9 + 18 = 72K（GraphAB的DB是74K）, CLC1占用18K
 constexpr uint32_t SFMG_DB_CLC1_UBSIZE = 18 * 1024;
+constexpr uint32_t SFMG_DB_TMP_UBSIZE = 21 * 1024;
 constexpr int64_t S2_BALANCE_ALIGN = 128;
 constexpr int64_t S1_BALANCE_ALIGN = 64;
 constexpr int64_t TND_CV_MIN_S1_AVG_2K = 2048;
@@ -1600,7 +1601,7 @@ ge::graphStatus FlashAttentionScoreGradTilingS1s2Bn2gs1s2::DoLibApiTiling()
         s1VecSize1 = s1VecSize1 > 8 ? s1VecSize1 / 8 * 8 : s1VecSize1;
 
         auto softmaxShape1 = ge::Shape({s1VecSize1, dAlignTmp});
-        AscendC::SoftMaxGradTilingFunc(softmaxShape1, fBaseParams.calTypeSize, fBaseParams.tmpBufferSize,
+        AscendC::SoftMaxGradTilingFunc(softmaxShape1, fBaseParams.calTypeSize, SFMG_DB_TMP_UBSIZE,
                                        tilingData->softmaxGradTilingData, true);
     } else {
         AscendC::SoftMaxGradTilingFunc(softmaxShape, fBaseParams.calTypeSize, fBaseParams.tmpBufferSize,
