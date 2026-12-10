@@ -455,6 +455,7 @@ aclnnStatus aclnnBlockAttentionResidualsGradGetWorkspaceSize(
 aclnnStatus aclnnBlockAttentionResidualsGrad(void* workspace, uint64_t workspaceSize, aclOpExecutor* executor,
                                              aclrtStream stream)
 {
+    L2_DFX_PHASE_2(aclnnBlockAttentionResidualsGrad);
     auto ret = CommonOpExecutorRun(workspace, workspaceSize, executor, stream);
     if (ret != 0) {
         OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER, "BlockAttentionResidualsGrad launch failed, ret = %d.", ret);
