@@ -6,18 +6,14 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""从设备地址构造 NPU 张量视图（非拥有型，供 workspace 权重视图使用）。
+"""从设备地址构造非拥有型 NPU 张量视图（workspace 权重视图专用）。
 
-仅 prefetch_weight 的 workspace 权重/scale 视图路径使用：调用方需保证地址来自
-workspace（对称布局约定）且生命周期覆盖视图使用期。
+必须使用 torch_npu 的 ``at_npu::native::from_blob``：普通 ``at::from_blob``
+得到的存储不是 NPUStorageImpl，参与 NPU 算子会报错。调用方负责保证
+地址来自对称 workspace，且生命周期覆盖视图使用期。
 
-实现要点：必须走 at_npu::native::from_blob（见内嵌 _CPP_SOURCE）；普通
-at::from_blob 造出的张量底层不是 NPUStorageImpl，torch 侧进 NPU 算子会报
-"the tensor's storage is not an NPUStorageImpl"。
-
-C++ 源内嵌于本文件（_CPP_SOURCE 为唯一真源），运行时落到用户缓存目录
-~/.cache/moonep_npu_blob 再现场编译——打包目录只登记 .py（CI 侧 native
-构建器不识别目录内 .cpp 条目），源码树与 wheel 均不依赖任何外部 .cpp 文件。
+C++ 源码内嵌在 ``_CPP_SOURCE`` 中，运行时写入 ``~/.cache/moonep_npu_blob``
+再现场编译；源码树与 wheel 均不依赖外部 .cpp 文件。
 """
 
 import os
@@ -99,8 +95,7 @@ def _get_ext():
             name="moonep_npu_blob",
             sources=[src_path],
             extra_include_paths=[os.path.join(npu_root, "include")],
-            # at_npu::native::from_blob 在 libtorch_npu.so 中，必须显式链接；
-            # rpath 保证 dlopen 时能找到（进程里 torch_npu 已加载时也不会冲突）。
+            # NPU 视图构造依赖 libtorch_npu.so：必须显式链接并写 rpath，否则运行期 dlopen 失败。
             extra_ldflags=[f"-L{npu_lib}", "-ltorch_npu", f"-Wl,-rpath,{npu_lib}"],
             extra_cflags=["-O3", "-w"],
             verbose=False,
@@ -109,7 +104,5 @@ def _get_ext():
 
 
 def npu_from_blob(addr, sizes, dtype):
-    """addr(int) + sizes(list[int]) + dtype("bf16"/"fp16"/"fp32"/"uint8"/
-    "e4m3fn"/"e5m2"/"e8m0fnu"/"int32") -> NPU Tensor（mxfp8 数据面：
-    e4m3fn/e5m2 权重 + e8m0fnu scale——OCP MX 标准编码）。"""
+    """addr(int) + sizes(list[int]) + dtype("bf16"/"fp16"/"fp32"/"uint8"/"""
     return _get_ext().npu_from_blob(int(addr), list(sizes), str(dtype))
