@@ -228,7 +228,7 @@ English | [简体中文](./README.md)
     <tr>
       <td>is_trans_a</td>
       <td>Optional attribute</td>
-      <td><ul><li>Specifies whether to transpose x1 before the matrix multiplication.</li><li>The default value is false.</li></ul></td>
+      <td><ul><li>The operator does not support transposing x1.</li><li>The default and only supported value is false.</li></ul></td>
       <td>BOOL</td>
       <td>-</td>
     </tr>

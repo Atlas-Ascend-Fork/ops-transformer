@@ -31,10 +31,12 @@
 
     - K-C量化场景（仅A4W4，x1、x2均为预量化的INT4数据，x1Scale由调用方提供）：
 
+      `x2_mat`表示实际参与矩阵乘的右矩阵，shape为`(H * rankSize, N)`。`transposeX2`为`true`时，`x2_mat`为`x2`的转置。`transposeX2`为`false`时，`x2_mat`为`x2`。
+
       $$
       commOut = AlltoAll(x1.view(rankSize, BS/rankSize, H)) \\
       permutedOut = commOut.permute(1, 0, 2).view(BS/rankSize, rankSize*H) \\
-      output_{quant} = x1 @ x2 \\
+      output_{quant} = permutedOut @ x2_{\mathrm{mat}} \\
       output = output_{quant} \times x1_{scale} \times x2_{scale} \\
       output = output + bias
       $$
@@ -548,7 +550,7 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
     * 类型约束：
       * x1、alltoAllOutOptional的数据类型必须一致。
       * 若x1、x2、alltoAllOut输入INT32类型，则视作8个INT4打包，会被重新解释为INT4。
-      * A16W8和A16W4时，smoothQuant场景，x1ScaleOptional与x1的数据类型必须一致。
+      * A16W8和A16W4动态量化时（`x1QuantMode = 7`），可选传入`x1ScaleOptional`作为smoothScale，数据类型必须与`x1`一致。
       * A16W8时，x1、x2、biasOptional和output支持的数据类型组合有：
 
         | x1 | x2 | biasOptional | output |
@@ -567,7 +569,7 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
         | BFLOAT16 | INT4 | BFLOAT16 | BFLOAT16 |
         | BFLOAT16 | INT4 | FLOAT32 | BFLOAT16 |
 
-      * A4W4时，x1ScaleOptional仅支持FLOAT32。x1、x2、biasOptional和output支持的数据类型组合有：
+      * A4W4静态量化时（`x1QuantMode = 3`），必须传入`x1ScaleOptional`，数据类型为`FLOAT32`，shape为`(BS)`。x1、x2、biasOptional和output支持的数据类型组合有：
 
         | x1 | x2 | biasOptional | output |
         | :------: | :------: | :------: | :------: |
@@ -668,6 +670,8 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
 <!-- npu="910b" id22 -->
 - <term>Atlas A2系列产品</term>：
 
+    本示例使用2张卡，演示A16W8动态量化（`x1QuantMode = 7`，`x1ScaleOptional = nullptr`）。本例中`H = 64`、`N = 128`，`transposeX2`为`true`，传入的`x2` shape为`(N, H * rankSize)`，即`(128, 128)`。
+
     ```cpp
     #include <thread>
     #include <iostream>
@@ -741,7 +745,7 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
                 args.context);
 
         std::vector<int64_t> x1Shape = {32, 64};
-        std::vector<int64_t> x2Shape = {64 * ndev, 128}; // ndev = 2，x2Shape转置前后形状不变
+        std::vector<int64_t> x2Shape = {128, 64 * ndev};
         std::vector<int64_t> biasShape = {128};
         std::vector<int64_t> x2ScaleShape = {128};
         std::vector<int64_t> outShape = {32 / ndev, 128};
@@ -766,7 +770,7 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
         int64_t a2aAxes[2] = {-2, -1};
         aclIntArray* alltoAllAxesOptional = aclCreateIntArray(a2aAxes, static_cast<uint64_t>(2));
         uint64_t workspaceSize = 0;
-        int64_t x1QuantMode = 3;
+        int64_t x1QuantMode = 7;
         int64_t x2QuantMode = 2;
         int64_t commQuantMode = 0;
         int64_t commQuantDtype = -1;

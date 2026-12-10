@@ -33,10 +33,12 @@
 
     - K-C Quantization Scenario:
 
+      The right-hand matrix `x2_mat` used in the matrix multiplication has shape `(H * rankSize, N)`. When `transposeX2` is `true`, `x2_mat` is the transpose of `x2`. When `transposeX2` is `false`, `x2_mat` is `x2`.
+
       $$
       commOut = AlltoAll(x1.view(rankSize, BS/rankSize, H)) \\
       permutedOut = commOut.permute(1, 0, 2).view(BS/rankSize, rankSize*H) \\
-      output_{quant} = x1 @ x2 \\
+      output_{quant} = permutedOut @ x2_{\mathrm{mat}} \\
       output = output_{quant} \times x1_{scale} \times x2_{scale} \\
       output = output + bias
       $$
@@ -547,7 +549,7 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
     - Type constraints:
       - The data types of x1 and alltoAllOutOptional must be consistent.
       - If x1, x2, or alltoallout is of the int32 type, it is treated as eight packed int4 values and will be reinterpreted as int4.
-      - In A16W8 and A16W4 modes, for the smoothQuant scenario, the data types of x1ScaleOptional and x1 must be consistent.
+      - For A16W8 and A16W4 dynamic quantization (`x1QuantMode = 7`), you can pass `x1ScaleOptional` as smoothScale. Its data type must match that of `x1`.
       - For A16W8, the supported data type combinations of x1, x2, biasOptional, and output are:
 
         | x1 | x2 | biasOptional | output |
@@ -566,7 +568,7 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
         | BFLOAT16 | INT4 | BFLOAT16 | BFLOAT16 |
         | BFLOAT16 | INT4 | FLOAT32 | BFLOAT16 |
 
-      - For A4W4, x1ScaleOptional supports only FLOAT32. The supported data type combinations of x1, x2, biasOptional, and output are:
+      - For A4W4 static quantization (`x1QuantMode = 3`), you must pass `x1ScaleOptional` with data type `FLOAT32` and shape `(BS)`. The following table lists the supported data type combinations for x1, x2, biasOptional, and output.
 
         | x1 | x2 | biasOptional | output |
         | :------: | :------: | :------: | :------: |
@@ -667,6 +669,8 @@ NOTE: The sample code calls some APIs of the HCCL collective communication libra
 <!-- npu="910b" id22 -->
 - <term>Atlas A2 products</term>:
 
+    This sample uses 2 NPUs to demonstrate A16W8 dynamic quantization (`x1QuantMode = 7` and `x1ScaleOptional = nullptr`). The sample sets `H = 64` and `N = 128`. With `transposeX2` set to `true`, the input `x2` has shape `(N, H * rankSize)`, which is `(128, 128)`.
+
     ```cpp
     #include <thread>
     #include <iostream>
@@ -740,7 +744,7 @@ NOTE: The sample code calls some APIs of the HCCL collective communication libra
                 args.context);
 
         std::vector<int64_t> x1Shape = {32, 64};
-        std::vector<int64_t> x2Shape = {64 * ndev, 128}; // ndev = 2; the shape of x2Shape remains unchanged before and after transposition
+        std::vector<int64_t> x2Shape = {128, 64 * ndev};
         std::vector<int64_t> biasShape = {128};
         std::vector<int64_t> x2ScaleShape = {128};
         std::vector<int64_t> outShape = {32 / ndev, 128};
@@ -765,7 +769,7 @@ NOTE: The sample code calls some APIs of the HCCL collective communication libra
         int64_t a2aAxes[2] = {-2, -1};
         aclIntArray* alltoAllAxesOptional = aclCreateIntArray(a2aAxes, static_cast<uint64_t>(2));
         uint64_t workspaceSize = 0;
-        int64_t x1QuantMode = 3;
+        int64_t x1QuantMode = 7;
         int64_t x2QuantMode = 2;
         int64_t commQuantMode = 0;
         int64_t commQuantDtype = -1;

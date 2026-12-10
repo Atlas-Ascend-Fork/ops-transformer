@@ -36,7 +36,7 @@
       $$
       commOut = AlltoAll(x1.view(rankSize, BS/rankSize, H)) \\
       permutedOut = commOut.permute(1, 0, 2).view(BS/rankSize, rankSize*H) \\
-      output_{quant} = x1 @ x2 \\
+      output_{quant} = permutedOut @ x2 \\
       output = output_{quant} \times x1_{scale} \times x2_{scale} \\
       output = output + bias
       $$
@@ -284,8 +284,8 @@ aclnnStatus aclnnAlltoAllQuantMatmul(
     <tr>
     <td>x1QuantDtype</td>
     <td>Input</td>
-    <td>Quantization type of the left matrix of QuantMatmul.</td>
-    <td>After the AlltoAll communication and Permute operations, the result is quantized based on this parameter configuration and used as the left matrix input of the MatMul computation. Value restrictions vary by product model. For details, see <a href="#constraints">Constraints</a>.</td>
+    <td>Target data type for dynamic quantization of the left matrix in MatMul.</td>
+    <td>The conditions under which this parameter takes effect and its valid values depend on the device model and quantization scenario. For details, see <a href="#constraints">Constraints</a>.</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -520,7 +520,10 @@ aclnnStatus aclnnAlltoAllQuantMatmul(
   <!-- npu="910b" id14 -->
   - <term>Atlas A2 products</term>:
     - Quantization Mode:
-      - Currently supports per-token quantization and per-token dynamic quantization for the left matrix, with x1QuantMode=3 or 7; and per-channel quantization for the right matrix, with x2QuantMode=2.
+      - In A4W4, the left matrix uses per-token quantization with x1QuantMode=3.
+      - In A16W8 and A16W4, the left matrix uses per-token dynamic quantization with x1QuantMode=7.
+      - In these modes, the right matrix uses per-channel quantization with x2QuantMode=2.
+      - On Atlas A2 products, x1QuantDtype has no effect. The operator dynamically quantizes the left matrix to INT8 in A16W8 and to INT4 in A16W4. In A4W4, the operator uses the quantized INT4 input as the left matrix.
     - Type constraints:
       - The data types of x1 and alltoAllOutOptional must be consistent.
       - If x1, x2, or alltoallout is of the int32 type, it is treated as eight packed int4 values and will be reinterpreted as int4.
@@ -556,6 +559,8 @@ aclnnStatus aclnnAlltoAllQuantMatmul(
       - For A16W8, rankSize *H must be divisible by 16. Value range of rankSize* H: [1, 35000].
       - For A16W4, rankSize *H must be divisible by 16. N must be an even number. Value range of rankSize* H: [1, 35000].
       - For A4W4, H and N must be even numbers. Value range of rankSize * H: [1, 35000].
+      - For A4W4 dequantization, let M=BS/rankSize and let rankId be the rank of the current device in the communicator, starting at 0.
+        In the formula, x1_scale consists of M elements from x1ScaleOptional starting at rankId \* M. Each x1_scale element applies to one output row. Each x2Scale element applies to one output column.
   <!-- end id14 -->
   <!-- npu="950" id15 -->
   - <term>Ascend 950PR&950DT products</term>:
@@ -728,11 +733,11 @@ NOTE: The sample code calls some APIs of the HCCL collective communication libra
         int64_t a2aAxes[2] = {-2, -1};
         aclIntArray* alltoAllAxesOptional = aclCreateIntArray(a2aAxes, static_cast<uint64_t>(2));
         uint64_t workspaceSize = 0;
-        int64_t x1QuantMode = 3;
+        int64_t x1QuantMode = 7;
         int64_t x2QuantMode = 2;
         int64_t commQuantMode = 0;
         int64_t commQuantDtype = -1;
-        int64_t x1QuantDtype = 2;
+        int64_t x1QuantDtype = 2; // ACL_INT8. This parameter has no effect on Atlas A2 products.
         int64_t groupSize = 0;
         aclOpExecutor *executor;
         void *workspaceAddr = nullptr;

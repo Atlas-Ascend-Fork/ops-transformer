@@ -189,7 +189,7 @@ int launchOneThreadAlltoAllMatmul(Args& args)
 
 int main(int argc, char* argv[])
 {
-    // 本样例基于Atlas A2实现，必须在Atlas A2上运行
+    // 本样例适用于 Atlas A2 系列产品和 Atlas A3 系列产品的单机双卡场景。
     int ret = aclInit(nullptr);
     int32_t devices[ndev];
     for (int i = 0; i < ndev; i++) {
