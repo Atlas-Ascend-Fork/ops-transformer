@@ -249,7 +249,7 @@ private:
     }
 
     __aicore__ inline void FillRunInfo(MxRunInfo& runInfo, uint64_t loop, uint32_t mLoop, uint32_t bIdx, uint32_t n1Idx,
-                                       uint32_t n2Idx, uint32_t queryTokenBase, uint32_t actualS1Size,
+                                       uint32_t n2Idx, uint64_t queryTokenBase, uint32_t actualS1Size,
                                        uint32_t actualS2Size, uint32_t s1OuterIdx, uint32_t s2LoopIdx,
                                        uint32_t s2LoopEnd, uint32_t sparseBlockCount, uint64_t sparseBase,
                                        bool isFirstValidS2Loop)
@@ -406,7 +406,7 @@ private:
         // Metadata may contain multiple sections; each provides independent BN1/S1 boundaries for the current AIC.
         const uint32_t sectionNum = GetBsaSectionNum(metadataGm);
         uint32_t cachedBIdx = static_cast<uint32_t>(-1);
-        uint32_t queryTokenBase = 0U;
+        uint64_t queryTokenBase = 0U;
         uint32_t actualS1Size = 0U;
         uint32_t actualS2Size = 0U;
         for (uint32_t sectionIdx = 0U; sectionIdx < sectionNum; ++sectionIdx) {
@@ -433,13 +433,15 @@ private:
                 // Reuse sequence lengths across all N1 heads of the same batch to avoid repeated GM accesses.
                 if (unlikely(bIdx != cachedBIdx)) {
                     if constexpr (LAYOUT == QBSALayout::BSND || LAYOUT == QBSALayout::BNSD) {
-                        queryTokenBase = bIdx * constInfo.qSeqSize;
+                        queryTokenBase = static_cast<uint64_t>(bIdx) * constInfo.qSeqSize;
                         actualS1Size = constInfo.qSeqSize;
                     } else {
-                        queryTokenBase = static_cast<uint32_t>(cuSeqlensQGm.GetValue(bIdx));
-                        actualS1Size = static_cast<uint32_t>(cuSeqlensQGm.GetValue(bIdx + 1U)) - queryTokenBase;
+                        queryTokenBase = static_cast<uint64_t>(cuSeqlensQGm.GetValue(static_cast<uint64_t>(bIdx)));
+                        actualS1Size = static_cast<uint32_t>(
+                            static_cast<uint64_t>(cuSeqlensQGm.GetValue(static_cast<uint64_t>(bIdx) + 1U)) -
+                            queryTokenBase);
                     }
-                    actualS2Size = static_cast<uint32_t>(seqUsedKvGm.GetValue(bIdx));
+                    actualS2Size = static_cast<uint32_t>(seqUsedKvGm.GetValue(static_cast<uint64_t>(bIdx)));
                     cachedBIdx = bIdx;
                 }
                 const uint32_t s1LoopStart = GetS1LoopStart(bn1Idx, bn1StartIdx, s1StartIdx);

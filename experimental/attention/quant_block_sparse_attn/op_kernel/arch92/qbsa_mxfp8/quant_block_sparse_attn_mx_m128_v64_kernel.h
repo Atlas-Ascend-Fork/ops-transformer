@@ -304,7 +304,7 @@ private:
     }
 
     __aicore__ inline void FillRunInfo(MxRunInfo& runInfo, uint64_t loop, uint32_t mLoop, uint32_t bIdx, uint32_t n1Idx,
-                                       uint32_t n2Idx, uint32_t queryTokenBase, uint32_t actualS1Size, uint32_t mPart,
+                                       uint32_t n2Idx, uint64_t queryTokenBase, uint32_t actualS1Size, uint32_t mPart,
                                        uint32_t actualS2Size, uint32_t s1OuterIdx, uint32_t s2LoopIdx,
                                        uint32_t sparseBlockCount, uint64_t sparseBase, bool isFirstValidS2Loop,
                                        bool isLastValidS2Loop)
@@ -509,7 +509,7 @@ private:
         const uint32_t sectionNum = GetBsaSectionNum(metadataGm);
         const uint32_t layoutAicCoreNum = regbasemx::GetMxMetadataAicCoreNum(metadataGm);
         uint32_t cachedBIdx = static_cast<uint32_t>(-1);
-        uint32_t queryTokenBase = 0U;
+        uint64_t queryTokenBase = 0U;
         uint32_t actualS1Size = 0U;
         uint32_t actualS2Size = 0U;
         for (uint32_t sectionIdx = 0U; sectionIdx < sectionNum; ++sectionIdx) {
@@ -543,9 +543,11 @@ private:
                     // Reuse lengths across heads, slots and sections of a batch.
                     // This cache is local to ProcessMainLoop, never retained across launches.
                     if (unlikely(bIdx != cachedBIdx)) {
-                        queryTokenBase = static_cast<uint32_t>(cuSeqlensQGm.GetValue(bIdx));
-                        actualS1Size = static_cast<uint32_t>(cuSeqlensQGm.GetValue(bIdx + 1U)) - queryTokenBase;
-                        actualS2Size = static_cast<uint32_t>(seqUsedKvGm.GetValue(bIdx));
+                        queryTokenBase = static_cast<uint64_t>(cuSeqlensQGm.GetValue(static_cast<uint64_t>(bIdx)));
+                        actualS1Size = static_cast<uint32_t>(
+                            static_cast<uint64_t>(cuSeqlensQGm.GetValue(static_cast<uint64_t>(bIdx) + 1U)) -
+                            queryTokenBase);
+                        actualS2Size = static_cast<uint32_t>(seqUsedKvGm.GetValue(static_cast<uint64_t>(bIdx)));
                         cachedBIdx = bIdx;
                     }
                     const uint32_t s1LoopStart = GetS1LoopStart(bn1Idx, bn1StartIdx, s1StartIdx);

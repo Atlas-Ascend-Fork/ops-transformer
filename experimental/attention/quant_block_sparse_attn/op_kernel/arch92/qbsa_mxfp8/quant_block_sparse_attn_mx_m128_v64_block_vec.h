@@ -174,7 +174,7 @@ public:
         }
     }
 
-    __aicore__ inline void ClearEmptyQBlock(uint32_t n1Idx, uint32_t queryTokenBase, uint32_t actualS1Size,
+    __aicore__ inline void ClearEmptyQBlock(uint32_t n1Idx, uint64_t queryTokenBase, uint32_t actualS1Size,
                                             uint32_t s1OuterIdx, const MxConstInfo& constInfo)
     {
         if ASCEND_IS_AIV {

@@ -171,7 +171,7 @@ public:
         }
     }
 
-    __aicore__ inline void ClearEmptyQBlock(uint32_t n1Idx, uint32_t queryTokenBase, uint32_t actualS1Size,
+    __aicore__ inline void ClearEmptyQBlock(uint32_t n1Idx, uint64_t queryTokenBase, uint32_t actualS1Size,
                                             uint32_t s1OuterIdx, const MxConstInfo& constInfo)
     {
         if ASCEND_IS_AIV {
@@ -196,7 +196,7 @@ public:
             outCopyParams.blockCount = actVecMSize;
             outCopyParams.srcStride = 0U;
             outCopyParams.dstStride = constInfo.attentionOutStride;
-            const uint32_t querySequenceOffset = s1Idx + vecMbaseIdx;
+            const uint64_t querySequenceOffset = static_cast<uint64_t>(s1Idx) + vecMbaseIdx;
             // Empty rows use a cold path; reuse the V1 queue for a temporary zero block instead of reserving 16 KiB of
             // UB.
             constexpr uint32_t emptyRowsPerCopy = STAGE1_OUT_UB_SIZE / (DV_BASE * sizeof(OUTPUT_T));
@@ -596,9 +596,10 @@ private:
         dataCopyParams.blockCount = runInfo.actVecMSize;
         dataCopyParams.srcStride = (dTemplateAlign64 - constInfo.dSizeV) >> 4;
         dataCopyParams.dstStride = constInfo.attentionOutStride;
-        const uint64_t dstOffset = MxQuerySlot<LAYOUT>(runInfo.queryTokenBase, runInfo.s1Idx + runInfo.vecMbaseIdx,
-                                                       runInfo.realN2Idx, constInfo.realN2Size, constInfo.qSeqSize) *
-                                   constInfo.dSizeV;
+        const uint64_t dstOffset =
+            MxQuerySlot<LAYOUT>(runInfo.queryTokenBase, static_cast<uint64_t>(runInfo.s1Idx) + runInfo.vecMbaseIdx,
+                                runInfo.realN2Idx, constInfo.realN2Size, constInfo.qSeqSize) *
+            constInfo.dSizeV;
         DataCopyPad(attentionOutGm_[dstOffset], attenOut, dataCopyParams);
     }
 
@@ -614,8 +615,9 @@ private:
         dataCopyParams.blockCount = runInfo.actVecMSize;
         dataCopyParams.srcStride = 0;
         dataCopyParams.dstStride = constInfo.softmaxLseStride;
-        const uint64_t dstOffset = MxLseSlot<LAYOUT>(runInfo.queryTokenBase, runInfo.s1Idx + runInfo.vecMbaseIdx,
-                                                     runInfo.realN2Idx, constInfo.realN2Size, constInfo.qSeqSize);
+        const uint64_t dstOffset =
+            MxLseSlot<LAYOUT>(runInfo.queryTokenBase, static_cast<uint64_t>(runInfo.s1Idx) + runInfo.vecMbaseIdx,
+                              runInfo.realN2Idx, constInfo.realN2Size, constInfo.qSeqSize);
         DataCopyPad(softmaxLseGm_[dstOffset], lseUb, dataCopyParams);
         softmaxLseQueue_.template FreeTensor(lseUb);
     }

@@ -735,13 +735,14 @@ TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void QBSABlockVec<TEMPLATE_ARGS>::InitOutputSingleCore(QbsaConstInfo& constInfo)
 {
     auto& initParams = this->tilingData->fp8Params;
-    uint32_t tailSize = (this->tilingData->commonParams.outputParams.totalOutputSize -
-                         constInfo.aivIdx * initParams.singleCoreSize) > 0 ?
-                            (this->tilingData->commonParams.outputParams.totalOutputSize -
-                             constInfo.aivIdx * initParams.singleCoreSize) :
-                            0;
-    uint32_t singleInitOutputSize = tailSize < initParams.singleCoreSize ? tailSize : initParams.singleCoreSize;
-    InitOutput<OUTPUT_T>(this->attentionOutGm[constInfo.aivIdx * initParams.singleCoreSize], singleInitOutputSize, 0.0);
+    const int64_t outputOffset = static_cast<int64_t>(constInfo.aivIdx) * initParams.singleCoreSize;
+    if (outputOffset >= this->tilingData->commonParams.outputParams.totalOutputSize) {
+        return;
+    }
+    const int64_t tailSize = this->tilingData->commonParams.outputParams.totalOutputSize - outputOffset;
+    const uint32_t singleInitOutputSize =
+        tailSize < initParams.singleCoreSize ? static_cast<uint32_t>(tailSize) : initParams.singleCoreSize;
+    InitOutput<OUTPUT_T>(this->attentionOutGm[outputOffset], singleInitOutputSize, 0.0);
 }
 
 TEMPLATES_DEF_NO_DEFAULT

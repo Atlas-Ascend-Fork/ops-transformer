@@ -26,19 +26,19 @@
 using namespace matmul;
 
 TEMPLATE_INTF
-__aicore__ inline int64_t CalculateActualS1Size(QbsaRunParamStr&, const QbsaConstInfo&, int32_t bIdx,
+__aicore__ inline int64_t CalculateActualS1Size(QbsaRunParamStr&, const QbsaConstInfo&, int64_t bIdx,
                                                 __gm__ int32_t* cuSeqQlenAddr)
 {
     int64_t actualS1Size = 0;
     if constexpr (layout == QBSALayout::TND || layout == QBSALayout::NTD) {
-        actualS1Size = cuSeqQlenAddr[bIdx + 1] - cuSeqQlenAddr[bIdx];
+        actualS1Size = static_cast<int64_t>(cuSeqQlenAddr[bIdx + 1]) - cuSeqQlenAddr[bIdx];
     }
 
     return actualS1Size;
 }
 
 TEMPLATE_INTF
-__aicore__ inline int64_t CalculateActualS2Size(QbsaRunParamStr&, const QbsaConstInfo&, int32_t bIdx,
+__aicore__ inline int64_t CalculateActualS2Size(QbsaRunParamStr&, const QbsaConstInfo&, int64_t bIdx,
                                                 __gm__ int32_t* seqUsedKvlenAddr)
 {
     int64_t actualS2Size = 0;
@@ -100,7 +100,7 @@ TEMPLATE_INTF
 __aicore__ inline void ComputeSouterParam(QbsaRunParamStr& runParam, const QbsaConstInfo& constInfo,
                                           uint32_t sOuterLoopIdx)
 {
-    int64_t cubeSOuterOffset = sOuterLoopIdx * constInfo.s1BaseSize;
+    int64_t cubeSOuterOffset = static_cast<int64_t>(sOuterLoopIdx) * constInfo.s1BaseSize;
     if (runParam.actualS1Size == 0) {
         runParam.s1RealSize = 0;
     } else {
@@ -123,7 +123,7 @@ __aicore__ inline void ComputeSouterParam(QbsaRunParamStr& runParam, const QbsaC
 }
 
 TEMPLATE_INTF
-__aicore__ inline void LoopSOuterOffsetInit(QbsaRunParamStr& runParam, const QbsaConstInfo& constInfo, int32_t bIdx,
+__aicore__ inline void LoopSOuterOffsetInit(QbsaRunParamStr& runParam, const QbsaConstInfo& constInfo, int64_t bIdx,
                                             __gm__ int32_t* cuSeqQlenAddr)
 {
     int64_t seqOffset = cuSeqQlenAddr[bIdx];

@@ -25,21 +25,21 @@ struct GmCoordT;
 
 template <>
 struct GmCoordT<InnerMLayout::GS1_MERGE_LAYOUT> {
-    uint32_t bIdx;
-    uint32_t n2Idx;
-    uint32_t gS1Idx;
-    uint32_t dIdx;
+    uint64_t bIdx;
+    uint64_t n2Idx;
+    uint64_t gS1Idx;
+    uint64_t dIdx;
     uint32_t gS1DealSize;
     uint32_t dDealSize;
 };
 
 template <>
 struct GmCoordT<InnerMLayout::S1_ONLY_LAYOUT> {
-    uint32_t bIdx;
-    uint32_t n2Idx;
-    uint32_t gIdx;
-    uint32_t s1Idx;
-    uint32_t dIdx;
+    uint64_t bIdx;
+    uint64_t n2Idx;
+    uint64_t gIdx;
+    uint64_t s1Idx;
+    uint64_t dIdx;
     uint32_t s1DealSize;
     uint32_t dDealSize;
 };

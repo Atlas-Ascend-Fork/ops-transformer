@@ -43,20 +43,20 @@ public:
     // TBase(bIdx) = (bIdx == 0) ? 0 : actualSeqLengthsGm[bIdx - 1]
     // ActualSeqLength(bIdx) = actualSeqLengthsGm[bIdx] - ((bIdx == 0) ? 0 : actualSeqLengthsGm[bIdx - 1])
     // TSize = actualSeqLengthsGm[actualLenDims - 1]
-    __aicore__ inline void Init(GlobalTensor<ACTLEN_T> actualSeqLengthsGm, uint32_t actualLenDims,
+    __aicore__ inline void Init(GlobalTensor<ACTLEN_T> actualSeqLengthsGm, uint64_t actualLenDims,
                                 uint64_t defaultVal = 0)
     {
         this->actualSeqLengthsGm = actualSeqLengthsGm;
         this->actualLenDims = actualLenDims;
     }
 
-    __aicore__ inline void Init(__gm__ uint8_t* gmAddr, uint32_t actualLenDims)
+    __aicore__ inline void Init(__gm__ uint8_t* gmAddr, uint64_t actualLenDims)
     {
         this->actualSeqLengthsGm.SetGlobalBuffer((__gm__ ACTLEN_T*)gmAddr, actualLenDims);
         this->actualLenDims = actualLenDims;
     }
 
-    __aicore__ inline uint64_t GetTBase(uint32_t bIdx) const
+    __aicore__ inline uint64_t GetTBase(uint64_t bIdx) const
     {
         if (bIdx == 0) {
             return 0;
@@ -64,19 +64,19 @@ public:
         return actualSeqLengthsGm.GetValue(bIdx - 1);
     }
 
-    __aicore__ inline uint64_t GetMxVscaleTBase(uint32_t bIdx) const
+    __aicore__ inline uint64_t GetMxVscaleTBase(uint64_t bIdx) const
     {
         if (bIdx == 0) {
             return 0;
         }
         uint64_t vScaleTBaseOffset = 0;
-        for (uint32_t idx = 0; idx < bIdx; idx++) {
+        for (uint64_t idx = 0; idx < bIdx; idx++) {
             vScaleTBaseOffset += ((GetActualSeqLength(idx) + 63) >> 6);
         }
         return vScaleTBaseOffset;
     }
 
-    __aicore__ inline uint64_t GetActualSeqLength(uint32_t bIdx) const
+    __aicore__ inline uint64_t GetActualSeqLength(uint64_t bIdx) const
     {
         if (bIdx == 0) {
             return actualSeqLengthsGm.GetValue(0);
@@ -89,14 +89,14 @@ public:
         return actualSeqLengthsGm.GetValue(actualLenDims - 1);
     }
 
-    __aicore__ inline uint32_t GetActualLenDims() const
+    __aicore__ inline uint64_t GetActualLenDims() const
     {
         return actualLenDims;
     }
 
 private:
     GlobalTensor<ACTLEN_T> actualSeqLengthsGm;
-    uint32_t actualLenDims;
+    uint64_t actualLenDims;
 };
 
 template <typename ACTLEN_T>
@@ -109,15 +109,15 @@ public:
     // TBase(bIdx) = actualSeqLengthsGm[bIdx]
     // ActualSeqLength(bIdx) = actualSeqLengthsGm[bIdx + 1] - actualSeqLengthsGm[bIdx]
     // TSize = actualSeqLengthsGm[actualLenDims - 1]
-    __aicore__ inline void Init(GlobalTensor<ACTLEN_T> cuSeqLensGm, uint32_t actualLenDims, uint64_t defaultVal = 0)
+    __aicore__ inline void Init(GlobalTensor<ACTLEN_T> cuSeqLensGm, uint64_t actualLenDims, uint64_t defaultVal = 0)
     {
         this->cuSeqLensGm = cuSeqLensGm;
         this->actualLenDims = actualLenDims;
         this->seqUsedDims = 0;
     }
 
-    __aicore__ inline void Init(__gm__ uint8_t* cuSeqLensGmAddr, uint32_t actualLenDims,
-                                __gm__ uint8_t* seqUsedGmAddr = nullptr, uint32_t seqUsedDims = 0)
+    __aicore__ inline void Init(__gm__ uint8_t* cuSeqLensGmAddr, uint64_t actualLenDims,
+                                __gm__ uint8_t* seqUsedGmAddr = nullptr, uint64_t seqUsedDims = 0)
     {
         this->cuSeqLensGm.SetGlobalBuffer((__gm__ ACTLEN_T*)cuSeqLensGmAddr, actualLenDims);
         this->seqUsedGm.SetGlobalBuffer((__gm__ ACTLEN_T*)seqUsedGmAddr, seqUsedDims);
@@ -125,12 +125,12 @@ public:
         this->seqUsedDims = seqUsedDims;
     }
 
-    __aicore__ inline uint64_t GetTBase(uint32_t bIdx) const
+    __aicore__ inline uint64_t GetTBase(uint64_t bIdx) const
     {
         return cuSeqLensGm.GetValue(bIdx);
     }
 
-    __aicore__ inline uint64_t GetActualSeqLength(uint32_t bIdx) const
+    __aicore__ inline uint64_t GetActualSeqLength(uint64_t bIdx) const
     {
         if (seqUsedDims == 0) {
             return (cuSeqLensGm.GetValue(bIdx + 1) - cuSeqLensGm.GetValue(bIdx));
@@ -144,18 +144,18 @@ public:
         return cuSeqLensGm.GetValue(actualLenDims - 1);
     }
 
-    __aicore__ inline uint32_t GetActualLenDims() const
+    __aicore__ inline uint64_t GetActualLenDims() const
     {
         return actualLenDims;
     }
 
-    __aicore__ inline uint64_t GetMxVscaleTBase(uint32_t bIdx) const
+    __aicore__ inline uint64_t GetMxVscaleTBase(uint64_t bIdx) const
     {
         if (bIdx == 0) {
             return 0;
         }
         uint64_t vScaleTBaseOffset = 0;
-        for (uint32_t idx = 0; idx < bIdx; idx++) {
+        for (uint64_t idx = 0; idx < bIdx; idx++) {
             vScaleTBaseOffset += ((GetActualSeqLength(idx) + 63) >> 6);
         }
         return vScaleTBaseOffset;
@@ -164,8 +164,8 @@ public:
 private:
     GlobalTensor<ACTLEN_T> seqUsedGm;
     GlobalTensor<ACTLEN_T> cuSeqLensGm;
-    uint32_t actualLenDims;
-    uint32_t seqUsedDims;
+    uint64_t actualLenDims;
+    uint64_t seqUsedDims;
 };
 
 template <typename ACTLEN_T>
@@ -173,21 +173,21 @@ class ActualSeqLensParser<ActualSeqLensMode::BY_BATCH, ACTLEN_T, false> {
 public:
     __aicore__ inline ActualSeqLensParser() = default;
 
-    __aicore__ inline void Init(GlobalTensor<ACTLEN_T> actualSeqLengthsGm, uint32_t actualLenDims, uint64_t defaultVal)
+    __aicore__ inline void Init(GlobalTensor<ACTLEN_T> actualSeqLengthsGm, uint64_t actualLenDims, uint64_t defaultVal)
     {
         this->actualSeqLengthsGm = actualSeqLengthsGm;
         this->actualLenDims = actualLenDims;
         this->defaultVal = defaultVal;
     }
 
-    __aicore__ inline void Init(__gm__ uint8_t* gmAddr, uint32_t actualLenDims, uint64_t defaultVal)
+    __aicore__ inline void Init(__gm__ uint8_t* gmAddr, uint64_t actualLenDims, uint64_t defaultVal)
     {
         this->actualSeqLengthsGm.SetGlobalBuffer((__gm__ ACTLEN_T*)gmAddr, actualLenDims);
         this->actualLenDims = actualLenDims;
         this->defaultVal = defaultVal;
     }
 
-    __aicore__ inline uint64_t GetActualSeqLength(uint32_t bIdx) const
+    __aicore__ inline uint64_t GetActualSeqLength(uint64_t bIdx) const
     {
         if (actualLenDims == 0) {
             return defaultVal;
@@ -198,14 +198,14 @@ public:
         return actualSeqLengthsGm.GetValue(bIdx);
     }
 
-    __aicore__ inline uint32_t GetActualLenDims() const
+    __aicore__ inline uint64_t GetActualLenDims() const
     {
         return actualLenDims;
     }
 
 private:
     GlobalTensor<ACTLEN_T> actualSeqLengthsGm;
-    uint32_t actualLenDims = 0;
+    uint64_t actualLenDims = 0;
     uint64_t defaultVal = 0;
 };
 
@@ -214,26 +214,27 @@ class BlockTableParser {
 public:
     __aicore__ inline BlockTableParser() = default;
 
-    __aicore__ inline void Init(GlobalTensor<int32_t> blockTableGm, uint32_t maxblockNumPerBatch)
+    __aicore__ inline void Init(GlobalTensor<int32_t> blockTableGm, uint64_t maxblockNumPerBatch)
     {
         this->blockTableGm = blockTableGm;
         this->maxblockNumPerBatch = maxblockNumPerBatch;
     }
 
-    __aicore__ inline void Init(__gm__ uint8_t* blockTableGmAddr, uint32_t maxblockNumPerBatch)
+    __aicore__ inline void Init(__gm__ uint8_t* blockTableGmAddr, uint64_t maxblockNumPerBatch)
     {
         this->blockTableGm.SetGlobalBuffer((__gm__ int32_t*)blockTableGmAddr);
         this->maxblockNumPerBatch = maxblockNumPerBatch;
     }
 
-    __aicore__ inline int32_t GetBlockIdx(uint32_t bIdx, uint32_t blockIdxInBatch) const
+    __aicore__ inline int32_t GetBlockIdx(uint64_t bIdx, uint64_t blockIdxInBatch) const
     {
-        return blockTableGm.GetValue(bIdx * maxblockNumPerBatch + blockIdxInBatch);
+        const uint64_t blockTableOffset = bIdx * maxblockNumPerBatch + blockIdxInBatch;
+        return blockTableGm.GetValue(blockTableOffset);
     }
 
 private:
     GlobalTensor<int32_t> blockTableGm;
-    uint32_t maxblockNumPerBatch;
+    uint64_t maxblockNumPerBatch;
 };
 
 #endif

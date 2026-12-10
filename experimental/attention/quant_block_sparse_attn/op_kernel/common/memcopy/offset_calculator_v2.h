@@ -215,7 +215,7 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_Q_OUT_BNGSD, ACTLEN_T> {
         gmLayout.MakeLayout(b, n2, g, s1, d);
     }
 
-    __aicore__ inline uint64_t GetOffset(uint32_t bIdx, uint32_t n2Idx, uint32_t gIdx, uint32_t s1Idx, uint32_t dIdx)
+    __aicore__ inline uint64_t GetOffset(uint64_t bIdx, uint64_t n2Idx, uint64_t gIdx, uint64_t s1Idx, uint64_t dIdx)
     {
         if (isQPaddingFlag) {
             s1Idx += GetDimS1() - qPaddingSize - actualSeqLensQParser.GetActualSeqLength(bIdx);
@@ -299,7 +299,7 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_Q_OUT_TND, ACTLEN_T, WITH
         gmLayout.MakeLayout(actualSeqLensQParser.GetTSize(), n2, g, d);
     }
 
-    __aicore__ inline uint64_t GetOffset(uint32_t bIdx, uint32_t n2Idx, uint32_t gIdx, uint32_t s1Idx, uint32_t dIdx)
+    __aicore__ inline uint64_t GetOffset(uint64_t bIdx, uint64_t n2Idx, uint64_t gIdx, uint64_t s1Idx, uint64_t dIdx)
     {
         uint64_t tIdx = actualSeqLensQParser.GetTBase(bIdx) + s1Idx;
         uint64_t offset = tIdx * GetStrideT() + n2Idx * GetStrideN2() + gIdx * GetStrideG() + dIdx * GetStrideD();
@@ -387,7 +387,7 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_KV_BNSD, ACTLEN_T> {
         gmLayout.MakeLayout(b, n2, s2, d);
     }
 
-    __aicore__ inline uint64_t GetOffset(uint32_t bIdx, uint32_t n2Idx, uint32_t s2Idx, uint32_t dIdx)
+    __aicore__ inline uint64_t GetOffset(uint64_t bIdx, uint64_t n2Idx, uint64_t s2Idx, uint64_t dIdx)
     {
         if (isKvPaddingFlag) {
             s2Idx += GetDimS2() - kvPaddingSize - actualSeqLensKVParser.GetActualSeqLength(bIdx);
@@ -461,7 +461,7 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_KV_TND, ACTLEN_T, WITH_ZE
         gmLayout.MakeLayout(actualSeqLensKVParser.GetTSize(), n2, d);
     }
 
-    __aicore__ inline uint64_t GetOffset(uint32_t bIdx, uint32_t n2Idx, uint32_t s2Idx, uint32_t dIdx)
+    __aicore__ inline uint64_t GetOffset(uint64_t bIdx, uint64_t n2Idx, uint64_t s2Idx, uint64_t dIdx)
     {
         uint64_t tIdx = actualSeqLensKVParser.GetTBase(bIdx) + s2Idx;
         uint64_t offset = tIdx * GetStrideT() + n2Idx * GetStrideN2() + dIdx * GetStrideD();
@@ -527,7 +527,7 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_V_SCALE_TND, ACTLEN_T, WI
         gmLayout.MakeLayout(actualSeqLensKVParser.GetTSize(), n2, d);
     }
 
-    __aicore__ inline uint64_t GetOffset(uint32_t bIdx, uint32_t n2Idx, uint32_t s2Idx, uint32_t dIdx)
+    __aicore__ inline uint64_t GetOffset(uint64_t bIdx, uint64_t n2Idx, uint64_t s2Idx, uint64_t dIdx)
     {
         uint64_t tIdx = actualSeqLensKVParser.GetMxVscaleTBase(bIdx) + s2Idx;
         uint64_t offset = tIdx * GetStrideT() + n2Idx * GetStrideN2() + dIdx * GetStrideD();
@@ -586,7 +586,7 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_KV_PA_BNBD, ACTLEN_T> {
         gmLayout.MakeLayout(n2, blockSize, d, bn2Stride, n2Stride);
     }
 
-    __aicore__ inline uint64_t GetOffset(uint32_t bIdx, uint32_t n2Idx, uint32_t s2Idx, uint32_t dIdx)
+    __aicore__ inline uint64_t GetOffset(uint64_t bIdx, uint64_t n2Idx, uint64_t s2Idx, uint64_t dIdx)
     {
         uint64_t blockIdxInBatch = s2Idx / GetBlockSize(); // Get the block table index.
         uint64_t bsIdx = s2Idx % GetBlockSize();           // Get the number of rows exceeding the current block.
@@ -650,14 +650,14 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_KV_PA_NZ, ACTLEN_T> {
         gmLayout.MakeLayout(n2, blockSize, d1, d0, bn2Stride, n2Stride);
     }
 
-    __aicore__ inline uint64_t GetOffset(uint32_t bIdx, uint32_t n2Idx, uint32_t s2Idx, uint32_t dIdx)
+    __aicore__ inline uint64_t GetOffset(uint64_t bIdx, uint64_t n2Idx, uint64_t s2Idx, uint64_t dIdx)
     {
         uint64_t blockIdxInBatch = s2Idx / GetBlockSize(); // Get the block table index.
         uint64_t bsIdx = s2Idx % GetBlockSize();           // Get the number of rows exceeding the current block.
         int32_t blockIdx = blockTableParser.GetBlockIdx(bIdx, blockIdxInBatch);
 
-        uint32_t d1Idx = dIdx / GetD0();
-        uint32_t d0Idx = dIdx % GetD0();
+        uint64_t d1Idx = dIdx / GetD0();
+        uint64_t d0Idx = dIdx % GetD0();
         uint64_t offset = blockIdx * GetStrideBlockNum() + n2Idx * GetStrideN2() + d1Idx * GetStrideD1() +
                           bsIdx * GetStrideBlockSize() + d0Idx * GetStrideD0();
         return offset;
@@ -730,15 +730,15 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_K_SCALE_PA_NZ, ACTLEN_T> 
 #endif
     }
 
-    __aicore__ inline uint64_t GetOffset(uint32_t bIdx, uint32_t n2Idx, uint32_t s2Idx, uint32_t dIdx)
+    __aicore__ inline uint64_t GetOffset(uint64_t bIdx, uint64_t n2Idx, uint64_t s2Idx, uint64_t dIdx)
     {
         uint64_t blockIdxInBatch = s2Idx / GetBlockSize(); // Get the block table index.
         uint64_t bsIdx = s2Idx % GetBlockSize();           // Get the number of rows exceeding the current block.
         int32_t blockIdx = blockTableParser.GetBlockIdx(bIdx, blockIdxInBatch);
 
         constexpr uint32_t bs0 = 16;
-        uint32_t bs1Idx = bsIdx / bs0;
-        uint32_t bs0Idx = bsIdx % bs0;
+        uint64_t bs1Idx = bsIdx / bs0;
+        uint64_t bs0Idx = bsIdx % bs0;
 
         uint64_t offset = blockIdx * GetStrideBlockNum() + n2Idx * GetStrideN2() + bs1Idx * GetStrideBlockSize1() +
                           dIdx * GetStrideD() + bs0Idx * GetStrideBlockSize0();
@@ -810,7 +810,7 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_POST_QUANT_NGD, ACTLEN_T>
         gmLayout.MakeLayout(n2, g, d);
     }
 
-    __aicore__ inline uint64_t GetOffset(uint32_t n2Idx, uint32_t gIdx, uint32_t dIdx)
+    __aicore__ inline uint64_t GetOffset(uint64_t n2Idx, uint64_t gIdx, uint64_t dIdx)
     {
         uint64_t offset = n2Idx * GetStrideN2() + gIdx * GetStrideG() + dIdx * GetStrideD();
         return offset;
@@ -861,7 +861,7 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_ANTIQ_ND, ACTLEN_T> {
         gmLayout.MakeLayout(n2, d);
     }
 
-    __aicore__ inline uint64_t GetOffset(uint32_t bIdx, uint32_t n2Idx, uint32_t s2Idx, uint32_t dIdx)
+    __aicore__ inline uint64_t GetOffset(uint64_t bIdx, uint64_t n2Idx, uint64_t s2Idx, uint64_t dIdx)
     {
         uint64_t offset = n2Idx * GetStrideN2() + dIdx * GetStrideD();
         return offset;
@@ -901,7 +901,7 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_ANTIQ_BS, ACTLEN_T> {
         gmLayout.MakeLayout(b, s2);
     }
 
-    __aicore__ inline uint64_t GetOffset(uint32_t bIdx, uint32_t n2Idx, uint32_t s2Idx, uint32_t dIdx)
+    __aicore__ inline uint64_t GetOffset(uint64_t bIdx, uint64_t n2Idx, uint64_t s2Idx, uint64_t dIdx)
     {
         uint64_t offset = bIdx * GetStrideB() + s2Idx * GetStrideS2();
         return offset;
@@ -941,7 +941,7 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_ANTIQ_BNS, ACTLEN_T> {
         gmLayout.MakeLayout(b, n2, s2);
     }
 
-    __aicore__ inline uint64_t GetOffset(uint32_t bIdx, uint32_t n2Idx, uint32_t s2Idx, uint32_t dIdx)
+    __aicore__ inline uint64_t GetOffset(uint64_t bIdx, uint64_t n2Idx, uint64_t s2Idx, uint64_t dIdx)
     {
         uint64_t offset = bIdx * GetStrideB() + n2Idx * GetStrideN2() + s2Idx * GetStrideS2();
         return offset;
@@ -993,7 +993,7 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_ANTIQ_BnBs, ACTLEN_T> {
         gmLayout.MakeLayout(blockSize);
     }
 
-    __aicore__ inline uint64_t GetOffset(uint32_t bIdx, uint32_t nIdx, uint32_t sIdx)
+    __aicore__ inline uint64_t GetOffset(uint64_t bIdx, uint64_t nIdx, uint64_t sIdx)
     {
         uint64_t blockIdxInBatch = sIdx / GetStrideBlockSize(); // Get the block table index.
         uint64_t bsIdx = sIdx % GetStrideBlockSize();           // Get the number of rows exceeding the current block.
@@ -1036,7 +1036,7 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_ANTIQ_BnNBs, ACTLEN_T> {
         gmLayout.MakeLayout(n, blockSize, bn2Stride, n2Stride);
     }
 
-    __aicore__ inline uint64_t GetOffset(uint32_t bIdx, uint32_t nIdx, uint32_t sIdx)
+    __aicore__ inline uint64_t GetOffset(uint64_t bIdx, uint64_t nIdx, uint64_t sIdx)
     {
         uint64_t blockIdxInBatch = sIdx / GetDimBlockSize(); // Get the block table index.
         uint64_t bsIdx = sIdx % GetDimBlockSize();           // Get the number of rows exceeding the current block.
@@ -1096,7 +1096,7 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_ANTIQ_NT, ACTLEN_T, WITH_
         gmLayout.MakeLayout(actualSeqLensQParser.GetTSize(), n2, g);
     }
 
-    __aicore__ inline uint64_t GetOffset(uint32_t bIdx, uint32_t n2Idx, uint32_t gIdx, uint32_t s1Idx)
+    __aicore__ inline uint64_t GetOffset(uint64_t bIdx, uint64_t n2Idx, uint64_t gIdx, uint64_t s1Idx)
     {
         uint64_t tIdx = actualSeqLensQParser.GetTBase(bIdx) + s1Idx;
         uint64_t offset = tIdx * GetStrideT() + n2Idx * GetStrideN2() + gIdx * GetStrideG();
@@ -1162,7 +1162,7 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_ANTIQ_TN, ACTLEN_T, WITH_
         gmLayout.MakeLayout(actualSeqLensQParser.GetTSize(), n2, g);
     }
 
-    __aicore__ inline uint64_t GetOffset(uint32_t bIdx, uint32_t n2Idx, uint32_t gIdx, uint32_t s1Idx)
+    __aicore__ inline uint64_t GetOffset(uint64_t bIdx, uint64_t n2Idx, uint64_t gIdx, uint64_t s1Idx)
     {
         uint64_t tIdx = actualSeqLensQParser.GetTBase(bIdx) + s1Idx;
         uint64_t offset = tIdx * GetStrideT() + n2Idx * GetStrideN2() + gIdx * GetStrideG();
@@ -1236,7 +1236,7 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_PSE_BN2GS1S2, ACTLEN_T> {
         gmLayout.MakeLayout(b, n2, g, s1, s2);
     }
 
-    __aicore__ inline uint64_t GetOffset(uint32_t bIdx, uint32_t n2Idx, uint32_t gIdx, uint32_t s1Idx, uint32_t s2Idx)
+    __aicore__ inline uint64_t GetOffset(uint64_t bIdx, uint64_t n2Idx, uint64_t gIdx, uint64_t s1Idx, uint64_t s2Idx)
     {
         if (isQPaddingFlag) {
             s1Idx += GetDimS1() - qPaddingSize - actualSeqLensQParser.GetActualSeqLength(bIdx);
