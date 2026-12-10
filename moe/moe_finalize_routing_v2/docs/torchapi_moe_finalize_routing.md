@@ -22,8 +22,29 @@
 输入为FLOAT16、BFLOAT16、FLOAT32时：
 
 $$
-\begin{aligned} &\mathrm{expertId} = \mathrm{expertIdx}[i,k] \\ &\text{if } \mathrm{expertId} \in \mathrm{zero\_expert\_range}:\\&\quad \text{skip}; \\&\text{elif } \mathrm{expertId} \in \mathrm{copy\_expert\_range}: \\ &\quad x = x[i] \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=1}^{K}\mathrm{scales}_{i,k} \cdot \left(x + \mathrm{bias}_{\mathrm{expertId},j}\right) \\ &\text{elif } \mathrm{expertId} \in \mathrm{constant\_expert\_range}: \\&\quad x = \alpha_1 \cdot x[i] + \alpha_2 \cdot v \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=1}^{K}\mathrm{scales}_{i,k} \cdot \left(x + \mathrm{bias}_{\mathrm{expertId},j}\right) \\ &\text{else}: \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=0}^{K-1}\mathrm{scales}_{i,k} \cdot\big(\mathrm{expandedX}_{\mathrm{expandedRowIdx}_{i\cdot K+k},j} + \mathrm{bias}_{\mathrm{expertId}_{i\cdot K+k},j}\big) \end{aligned}
+\begin{aligned}
+t_{ik} &=
+\begin{cases}
+i+k\cdot\mathrm{NUM\_ROWS} & \text{drop\_pad\_mode }0,1,\\
+i\cdot K+k & \text{drop\_pad\_mode }2,3,
+\end{cases}\\
+r_{ik} &= \mathrm{expanded\_row\_idx}[t_{ik}],\qquad
+e_{ik}=\mathrm{expert\_idx}[i,k],\qquad
+q=e_{ik}-\mathrm{constant\_expert\_start},\\
+c_{ikj} &=
+\begin{cases}
+0 & \text{丢弃的路由或零计算专家},\\
+\mathrm{scales}_{i,k}(x_{i,j}+\mathrm{bias}_{e_{ik},j}) & \text{拷贝专家},\\
+\mathrm{scales}_{i,k}(\alpha_{1,q,j}x_{i,j}+\alpha_{2,q,j}v_{q,j}+\mathrm{bias}_{e_{ik},j})
+  & \text{常量专家},\\
+\mathrm{scales}_{i,k}(\mathrm{expanded\_x}_{r_{ik},j}+\mathrm{bias}_{e_{ik},j})
+  & \text{普通专家},
+\end{cases}\\
+\mathrm{out}_{i,j} &= x1_{i,j}+x2_{i,j}+\sum_{k=0}^{K-1} c_{ikj}.
+\end{aligned}
 $$
+
+drop pad模式下，将专家维和容量维展平后按物理行号取值。未传入的共享专家输出和bias按0计算，未传入的路由权重按1计算。
 
 ## 函数原型
 
@@ -60,11 +81,11 @@ cann_ops_transformer.ops.moe_finalize_routing(
 | `x2` | Tensor | 可选 | 第二个共享专家输出，即公式中的x2，shape与输出一致。x1未传入时，x2也不能传入。 | 与expanded_x一致；输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16 | `(NUM_ROWS, H)` |
 | `bias` | Tensor | 可选 | 偏置量。bias存在时，expert_idx必须同时存在。 | 与expanded_x一致；输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时为BFLOAT16 | `(E, H)` |
 | `scales` | Tensor | 可选 | 路由权重。当 `expanded_x` 为MXFP4或FLOAT8_E4M3FN/FLOAT8_E5M2时，仅支持FLOAT32。 | FLOAT16、BFLOAT16、FLOAT32 | `(NUM_ROWS,K)` |
-| `expert_idx` | Tensor | 可选 | 专家索引，即公式中的expertIdx，bias存在时必须同时传入。值域为`[0, E-1]`。 | INT32 | `(NUM_ROWS, K)` |
+| `expert_idx` | Tensor | 可选 | 专家索引，即公式中的`expert_idx`，bias存在时必须同时传入。值域为`[0, E-1]`。 | INT32 | `(NUM_ROWS, K)` |
 | `x` | Tensor | 可选 | copy expert和constant expert场景的输入。MXFP4和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须为 `None`。 | 非量化输入时与 `expanded_x` 一致 | `(NUM_ROWS, H)` |
-| `alpha1` | Tensor | 可选 | constant expert的第一缩放系数。MXFP4和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须为 `None`。 | 非量化输入时与 `expanded_x` 一致 | `(constant_expert_range_num, H)` |
-| `alpha2` | Tensor | 可选 | constant expert的第二缩放系数。MXFP4和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须为 `None`。 | 非量化输入时与 `expanded_x` 一致 | `(constant_expert_range_num, H)` |
-| `v` | Tensor | 可选 | constant expert的偏移向量。MXFP4和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须为 `None`。 | 非量化输入时与 `expanded_x` 一致 | `(constant_expert_range_num, H)` |
+| `alpha1` | Tensor | 可选 | constant expert的第一缩放系数。MXFP4和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须为`None`。与`constant_expert_range`的配合要求见下方约束说明。 | 非量化输入时与`expanded_x`一致 | `(constant_expert_range_num, H)` |
+| `alpha2` | Tensor | 可选 | constant expert的第二缩放系数。MXFP4和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须为`None`。与`constant_expert_range`的配合要求见下方约束说明。 | 非量化输入时与`expanded_x`一致 | `(constant_expert_range_num, H)` |
+| `v` | Tensor | 可选 | constant expert的偏移向量。MXFP4和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须为`None`。与`constant_expert_range`的配合要求见下方约束说明。 | 非量化输入时与`expanded_x`一致 | `(constant_expert_range_num, H)` |
 | `drop_pad_mode` | int | 可选 | 丢弃/填充模式及expandedRowIdx的排列方式。`0`：drop less，按列排列；`1`：drop pad，按列排列；`2`：drop less，按行排列；`3`：drop pad，按行排列。默认值为0。 | int64 | - |
 | `zero_expert_range` | list[int] | 可选 | zero expert的范围`[start, end)`，左闭右开。该范围内的专家输出被跳过。MXFP4和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须为 `None` 或空列表。 | list[int64] | 非量化输入传入区间时长度为2 |
 | `copy_expert_range` | list[int] | 可选 | copy expert的范围`[start, end)`，左闭右开。该范围内使用`x[i]`替代expandedX。MXFP4和FLOAT8_E4M3FN/FLOAT8_E5M2输入时必须为 `None` 或空列表。 | list[int64] | 非量化输入传入区间时长度为2 |
@@ -78,6 +99,8 @@ cann_ops_transformer.ops.moe_finalize_routing(
 
 ## 约束说明
 
+- 非量化输入时，直接执行遇到`NUM_ROWS`或`H`为0，会返回形状为`(NUM_ROWS, H)`的空张量。图模式可处理静态推导得到的空输出。若图执行进入算子Tiling，则两维均须大于0。
+
 - `expanded_x`必须是2D或3D Tensor。
 - `expanded_row_idx`必须是1D Tensor，若显式传入`k`，则元素个数必须能被`k`整除。
 - `drop_pad_mode`取值范围为`[0, 3]`。
@@ -86,6 +109,8 @@ cann_ops_transformer.ops.moe_finalize_routing(
 - `expanded_x` 为非量化类型且 `scales`不为空时，若显式传入`k`，则`k`必须与`scales`的第二维一致。
 - `scales`为空时，则必须传入`k`。
 - `zero_expert_range`、`copy_expert_range`、`constant_expert_range`三个范围不能重叠。
+- 三个专家区间均为左闭右开的`[start, end)`，要求`0 <= start < end`。当E可确定时，还要求`end <= E`。传入bias时，E取其第0维。drop pad模式下，E取`expanded_x`的第0维，与bias的第0维一致（若传入bias）。
+- 启用常量专家计算时，传入`constant_expert_range`、`expert_idx`、`x`、`alpha1`、`alpha2`和`v`。后三项的第0维均为区间长度`end - start`。未设置该区间时，省略这三个张量，或在非量化输入场景下传入形状为`(0, H)`的空张量。
 - **自动反向（autograd）**：输入为FLOAT16、BFLOAT16、FLOAT32时，当`expanded_x`、`scales`等可微输入的`requires_grad`为True时支持自动反向，反向算子为[moe\_finalize\_routing\_grad](../../moe_finalize_routing_v2_grad/docs/torchapi_moe_finalize_routing_grad.md)（封装`aclnnMoeFinalizeRoutingV2Grad`）。自动反向约束如下：
   - 仅在正向退化为aclnnMoeFinalizeRoutingV2场景时支持，即不传入特殊专家相关输入`x`、`alpha1`、`alpha2`、`v`，且`zero_expert_range`、`copy_expert_range`、`constant_expert_range`均为None或无效（如`[-1, -1]`）。当使用了上述特殊专家相关特性时，调用自动反向会抛出`NotImplementedError`。
   - `drop_pad_mode`仅支持0或1（列排列模式），不支持2或3（行排列模式）。

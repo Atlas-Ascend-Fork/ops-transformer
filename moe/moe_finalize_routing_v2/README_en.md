@@ -23,12 +23,29 @@ English | [简体中文](./README.md)
   For FLOAT16, BFLOAT16, and FLOAT32 inputs:
 
   $$
-  expertid=expertIdx[i,k]
+  \begin{aligned}
+  t_{ik} &=
+  \begin{cases}
+  i+k\cdot\mathrm{NUM\_ROWS} & \text{dropPadMode }0,1,\\
+  i\cdot K+k & \text{dropPadMode }2,3,
+  \end{cases}\\
+  r_{ik} &= \mathrm{expandedRowIdx}[t_{ik}],\qquad
+  e_{ik}=\mathrm{expertIdx}[i,k],\qquad
+  q=e_{ik}-\mathrm{constantExpertStart},\\
+  c_{ikj} &=
+  \begin{cases}
+  0 & \text{dropped route or zero expert},\\
+  \mathrm{scales}_{i,k}(x_{i,j}+\mathrm{bias}_{e_{ik},j}) & \text{copy expert},\\
+  \mathrm{scales}_{i,k}(\alpha_{1,q,j}x_{i,j}+\alpha_{2,q,j}v_{q,j}+\mathrm{bias}_{e_{ik},j})
+    & \text{constant expert},\\
+  \mathrm{scales}_{i,k}(\mathrm{expandedX}_{r_{ik},j}+\mathrm{bias}_{e_{ik},j})
+    & \text{ordinary expert},
+  \end{cases}\\
+  \mathrm{out}_{i,j} &= x1_{i,j}+x2_{i,j}+\sum_{k=0}^{K-1} c_{ikj}.
+  \end{aligned}
   $$
 
-  $$
-  out(i,j)=x1_{i,j}+x2Optional_{i,j}+\sum_{k=0}^{K}(scales_{i,k}*(expandedX_{expandedRowIdx_{i+k*num_rows},j}+bias_{expertid,j}))
-  $$
+  For drop-pad inputs, index the physical row after flattening the expert and capacity dimensions. Omitted shared expert outputs and bias contribute zero, and omitted routing weights default to one.
 
 For `FLOAT4_E2M1` inputs, the following formula dequantizes regular expert inputs. Here r is the physical row, j is the logical column, and E2M1 and E8M0 decode the corresponding formats.
 
@@ -39,7 +56,7 @@ For `FLOAT4_E2M1` inputs, the following formula dequantizes regular expert input
 
 For `FLOAT4_E2M1` inputs, ACLNN V5 uses `expandedXScaleOptional` to dequantize `expandedX`. When `scalesOptional` is supplied, each route is multiplied by its routing weight after adding any bias. The operator accumulates in FLOAT32 and returns BFLOAT16.
 
-For `FLOAT8_E4M3FN` or `FLOAT8_E5M2` inputs, the following formula dequantizes regular expert inputs. Here t is the logical route index (t = i*K+k), r = expandedRowIdx[t] is the physical row, j is the logical column, and E4M3FN/E5M2 and E8M0 decode the corresponding formats. Data and dequantization scales share the same physical row.
+For `FLOAT8_E4M3FN` or `FLOAT8_E5M2` inputs, the following formula dequantizes regular expert inputs. Here t is the logical route index (t = i*K+k), r is the physical row obtained using the indexing rule above, j is the logical column, and E4M3FN/E5M2 and E8M0 decode the corresponding formats. Data and dequantization scales share the same physical row.
 
   $$
   \mathrm{dequant}(t,j)=\mathrm{E4M3orE5M2}(\mathrm{expandedX}[r,j])\cdot
@@ -71,7 +88,7 @@ For `FLOAT8_E4M3FN` or `FLOAT8_E5M2` inputs, ACLNN V5 uses `expandedXScaleOption
       <tr>
         <td>expandedRowIdx</td>
         <td>Input</td>
-        <td>`expandedRowIdx` in the formula.</td>
+        <td>`expandedRowIdx` in the formula. For non-quantized inputs, the value range is <code>[0, NUM_ROWS * K - 1]</code> in modes 0 and 2 and <code>[-1, E * C - 1]</code> in modes 1 and 3. A value of <code>-1</code> marks a dropped route.</td>
         <td>INT32</td>
         <td>ND</td>
       </tr>
@@ -85,7 +102,7 @@ For `FLOAT8_E4M3FN` or `FLOAT8_E5M2` inputs, ACLNN V5 uses `expandedXScaleOption
       <tr>
         <td>x2Optional</td>
         <td>Input</td>
-        <td>`x2Optional` in the formula.</td>
+        <td>`x2` in the formula.</td>
         <td>FLOAT16, BFLOAT16, FLOAT32; BFLOAT16 only for quantized inputs (FLOAT4_E2M1, FLOAT8_E4M3FN, FLOAT8_E5M2)</td>
         <td>ND</td>
       </tr>
@@ -111,6 +128,34 @@ For `FLOAT8_E4M3FN` or `FLOAT8_E5M2` inputs, ACLNN V5 uses `expandedXScaleOption
         <td>ND</td>
       </tr>
       <tr>
+        <td>x</td>
+        <td>Input</td>
+        <td>Optional token input used by copy and constant experts. Shape <code>(NUM_ROWS, H)</code>.</td>
+        <td>Same as expandedX</td>
+        <td>ND</td>
+      </tr>
+      <tr>
+        <td>alpha1</td>
+        <td>Input</td>
+        <td>Optional scale for the token input in the constant expert formula. Shape <code>(end - start, H)</code> for constant expert range <code>[start, end)</code>.</td>
+        <td>Same as expandedX</td>
+        <td>ND</td>
+      </tr>
+      <tr>
+        <td>alpha2</td>
+        <td>Input</td>
+        <td>Optional scale for the offset vector in the constant expert formula. Shape <code>(end - start, H)</code> for constant expert range <code>[start, end)</code>.</td>
+        <td>Same as expandedX</td>
+        <td>ND</td>
+      </tr>
+      <tr>
+        <td>v</td>
+        <td>Input</td>
+        <td>Optional offset vector for constant experts. Shape <code>(end - start, H)</code> for constant expert range <code>[start, end)</code>.</td>
+        <td>Same as expandedX</td>
+        <td>ND</td>
+      </tr>
+      <tr>
         <td>expandedXScaleOptional</td>
         <td>Input</td>
         <td>Block dequantization scales for expandedX. Required for FLOAT4_E2M1, FLOAT8_E4M3FN or FLOAT8_E5M2 inputs. For FLOAT4_E2M1, the shape is `[R,ceil(H/64),2]`; for FLOAT8_E4M3FN/FLOAT8_E5M2, the shape is `[R,CeilAlign(CeilDiv(H,32),2)]` (R is the physical row count of expandedX), sharing physical rows with expandedX.</td>
@@ -122,6 +167,27 @@ For `FLOAT8_E4M3FN` or `FLOAT8_E5M2` inputs, ACLNN V5 uses `expandedXScaleOption
         <td>Attribute</td>
         <td>Indicates whether the drop mode is supported and describes the arrangement of expandedRowIdx.</td>
         <td>INT64</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>zero_expert_range</td>
+        <td>Attribute</td>
+        <td>Optional half-open interval <code>[start, end)</code> for zero experts.</td>
+        <td>List[INT64]</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>copy_expert_range</td>
+        <td>Attribute</td>
+        <td>Optional half-open interval <code>[start, end)</code> for copy experts.</td>
+        <td>List[INT64]</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>constant_expert_range</td>
+        <td>Attribute</td>
+        <td>Optional half-open interval <code>[start, end)</code> for constant experts.</td>
+        <td>List[INT64]</td>
         <td>-</td>
       </tr>
       <tr>
@@ -145,6 +211,9 @@ For `FLOAT8_E4M3FN` or `FLOAT8_E5M2` inputs, ACLNN V5 uses `expandedXScaleOption
 
 ## Constraints
 
+- On <term>Ascend 950PR&950DT products</term>, non-quantized inputs support zero, copy, and constant experts.
+- Each special expert range is a non-overlapping half-open interval `[start, end)` with `0 <= start < end`. When E can be determined, `end <= E`. If bias is supplied, E is its first dimension. In drop-pad mode, E is the first dimension of expandedX, which must match the first dimension of bias if supplied.
+- To enable constant expert computation, supply `constant_expert_range`, `expert_idx`, `x`, `alpha1`, `alpha2`, and `v`. The first dimension of each of the last three tensors is the interval length `end - start`. When the range is absent, omit those three tensors or pass empty tensors of shape `(0, H)` for non-quantized inputs.
 - Among ACLNN versions, only V5 supports `FLOAT4_E2M1`, `FLOAT8_E4M3FN`, and `FLOAT8_E5M2` inputs.
 - For quantized inputs (`FLOAT4_E2M1`, `FLOAT8_E4M3FN`, `FLOAT8_E5M2`): expandedRowIdx has shape `[NUM_ROWS*K]`; k is a required attribute and must be positive, and the index length must be divisible by k. NUM_ROWS is the index length divided by k; k is independent of the scale shape. x1/x2/bias must be BFLOAT16; x2 requires x1, and bias requires expertIdx. Invalid routes are skipped entirely, including bias. Output requantization is unsupported.
 - Quantized inputs do not support zero, copy, or constant experts. Pass no x, alpha1, alpha2, or v tensors and leave all three special expert ranges empty.
