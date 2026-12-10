@@ -130,6 +130,7 @@ class GroupedQuantCubeonlyArch35TilingTestParam {
 public:
     void Prepare(optiling::GMMCompileInfo& compileInfo) const
     {
+        const bool isAscend960DT = socVersion == "Ascend960DT";
         compileInfo = {
             static_cast<uint32_t>(coreNum > 0 ? coreNum : 32),     // aicNum
             static_cast<uint32_t>(coreNum > 0 ? coreNum * 2 : 64), // aivNum
@@ -139,8 +140,8 @@ public:
             l0CBytes,                                              // l0CSize
             l0ABytes,                                              // l0ASize
             l0BBytes,                                              // l0BSize
-            platform_ascendc::SocVersion::ASCEND950,               // socVersion
-            NpuArch::DAV_3510,
+            isAscend960DT ? platform_ascendc::SocVersion::ASCEND960DT : platform_ascendc::SocVersion::ASCEND950,
+            isAscend960DT ? NpuArch::DAV_9201 : NpuArch::DAV_3510,
         };
     }
 
@@ -200,7 +201,7 @@ public:
                 {perTokenScaleShape, perTokenScaleDtype, ge::FORMAT_ND}, // perTokenScale
             },
             {{ops::ut::MakeGertStorageShape({m}, {n}), yDtype, ge::FORMAT_ND}},
-            GetGroupedQmmAttrs(transposeX, transposeWeight, groupType), &compileInfo, "3510", compileInfo.aicNum,
+            GetGroupedQmmAttrs(transposeX, transposeWeight, groupType), &compileInfo, socVersion, compileInfo.aicNum,
             compileInfo.ubSize);
 
         // Tiling prefers PlatformInfo over CompileInfo; keep the simulated capacities consistent.
@@ -211,7 +212,7 @@ public:
                 << R"("UB_SIZE":)" << compileInfo.ubSize << R"(,"L2_SIZE":33554432,"L1_SIZE":)" << compileInfo.l1Size
                 << R"(,"L0A_SIZE":)" << compileInfo.l0ASize << R"(,"L0B_SIZE":)" << compileInfo.l0BSize
                 << R"(,"L0C_SIZE":)" << compileInfo.l0CSize << R"(,"CORE_NUM":)" << compileInfo.aicNum
-                << R"(,"socVersion":"3510"}})";
+                << R"(,"socVersion":")" << static_cast<uint32_t>(compileInfo.npuArch) << R"("}})";
         tilingContextPara.socInfoString_ = socInfo.str();
 
         TilingInfo tilingInfo;
@@ -301,7 +302,7 @@ public:
     uint64_t l0CBytes = 262144;
     uint32_t expectedKAL1 = 0;
     uint32_t expectedKBL1 = 0;
-    string socVersion;
+    string socVersion = "Ascend950";
     string caseName;
     bool enable = true;
     string prefix;
@@ -408,12 +409,6 @@ string MakeParamName(const testing::TestParamInfo<GroupedQuantCubeonlyArch35Tili
 } // namespace
 
 namespace GroupedQuantCubeonlyArch35TilingUT {
-
-const vector<GroupedQuantCubeonlyArch35TilingTestParam>& GetAscend950Params()
-{
-    static const vector<GroupedQuantCubeonlyArch35TilingTestParam> params = GetParams("Ascend950");
-    return params;
-}
 
 GroupedQuantCubeonlyArch35TilingTestParam MakeCubeCase()
 {
@@ -604,16 +599,25 @@ protected:
 
 TEST_P(TestGroupedQuantCubeonlyArch35Tiling, generalTest)
 {
-    GetParam().Test();
-    auto oldDevkit = GetParam();
-    oldDevkit.devkitVersion = 90000000;
+    const auto& param = GetParam();
+    param.Test();
+    if (param.socVersion != "Ascend950") {
+        return;
+    }
+
+    constexpr int32_t legacyDevkitVersion = 90000000;
+    constexpr uint64_t legacyL0CBytes = 128 * 1024;
+    auto oldDevkit = param;
+    oldDevkit.devkitVersion = legacyDevkitVersion;
     oldDevkit.expectCubeBasicApi = false;
     // Preserve the 128 KiB L0C capacity used to generate the legacy CSV expectations.
-    oldDevkit.l0CBytes = 128 * 1024;
+    oldDevkit.l0CBytes = legacyL0CBytes;
     oldDevkit.Test();
 }
 
 INSTANTIATE_TEST_SUITE_P(GROUPED_QMM_CUBEONLY_950, TestGroupedQuantCubeonlyArch35Tiling,
-                         testing::ValuesIn(GetAscend950Params()), MakeParamName);
+                         testing::ValuesIn(GetParams("Ascend950")), MakeParamName);
+INSTANTIATE_TEST_SUITE_P(GROUPED_QMM_CUBEONLY_960DT, TestGroupedQuantCubeonlyArch35Tiling,
+                         testing::ValuesIn(GetParams("Ascend960DT")), MakeParamName);
 
 } // namespace GroupedQuantCubeonlyArch35TilingUT
