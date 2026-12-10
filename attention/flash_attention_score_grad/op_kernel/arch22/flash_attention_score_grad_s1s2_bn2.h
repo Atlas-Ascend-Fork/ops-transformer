@@ -1471,7 +1471,7 @@ FlashAttentionScoreGradS1s2Bn2<T1, T2, MM_CFG, MM_OUT_FORMAT, PSE_CFG, ATTEN_MAS
     maskDataType: 0 means: dtype as same as T1
     maskDataType: 1 means: uint8
     */
-    attenMaskTensor.SetSize(insn.s1Inner * insn.s2InnerAlign);
+    attenMaskTensor.SetSize(insn.s1Inner * ((insn.s2Inner + BLOCK - 1) / BLOCK * BLOCK));
     DataCopyParams params(insn.s1Inner, insn.s2Inner, (attenMaskDimS2 - insn.s2Inner), 0);
     DataCopyPad(attenMaskTensor, attenMaskU8Gm[attenMaskOffset], params, {false, 0, 0, 0});
 }
@@ -2268,7 +2268,9 @@ FlashAttentionScoreGradS1s2Bn2<T1, T2, MM_CFG, MM_OUT_FORMAT, PSE_CFG, ATTEN_MAS
     2. UB->UB，将NZ分形数据转换为ND，[N, C1，C0] -> [C1，C0, N]
     3. 限制：rp.vS1Inner <= 255, 代码没有写repeat>255的分支
     */
-    DataCopy(nzTensor, ndTensor, insn.s2InnerAlign * insn.s1Inner + insn.s2InnerAlign / C0_SIZE * B32_BLOCK_NUM);
+    uint32_t nzSize = insn.s2InnerAlign * insn.s1Inner + insn.s2InnerAlign / C0_SIZE * B32_BLOCK_NUM;
+    nzTensor.SetSize(nzSize);
+    DataCopy(nzTensor, ndTensor, nzSize);
     AscendC::PipeBarrier<PIPE_V>();
 
     CopyRepeatParams nz2ndParams;
@@ -2310,6 +2312,8 @@ FlashAttentionScoreGradS1s2Bn2<T1, T2, MM_CFG, MM_OUT_FORMAT, PSE_CFG, ATTEN_MAS
     2. UB->UB，将ND分形数据转换为NZ，[C1，C0, N]->[N, C1，C0]
     3. 限制：rp.vS1Inner <= 255, 代码没有写repeat>255的分支
     */
+    // Restore the NZ view after PSE processing has reduced its logical size.
+    nzTensor.SetSize(insn.s2InnerAlign / C0_SIZE * (insn.s1Inner * C0_SIZE + dataCopyBlockNum));
     CopyRepeatParams nd2nzParams;
     nd2nzParams.dstStride = insn.s1Inner * C0_SIZE / dataCopyBlockNum + 1;
     nd2nzParams.srcStride = C0_SIZE / dataCopyBlockNum;
@@ -2331,6 +2335,8 @@ FlashAttentionScoreGradS1s2Bn2<T1, T2, MM_CFG, MM_OUT_FORMAT, PSE_CFG, ATTEN_MAS
         Copy(nzTensorTmp[c1_repeat * 8 * (insn.s1Inner + 1) * C0_SIZE], ndTensorTmp[c1_repeat * 128],
              dataCopyBlockNum * c1_remain, insn.s1Inner, nd2nzParams);
     }
+    // Complete reads from the shared UB scratch before NZ2ND can reuse it.
+    AscendC::PipeBarrier<PIPE_V>();
 }
 
 template <typename T1, typename T2, const MatmulConfig& MM_CFG, const CubeFormat MM_OUT_FORMAT, const uint64_t PSE_CFG,
@@ -3579,7 +3585,14 @@ FlashAttentionScoreGradS1s2Bn2<T1, T2, MM_CFG, MM_OUT_FORMAT, PSE_CFG, ATTEN_MAS
                                                                               GlobalTensor<T1>& outGm,
                                                                               const int64_t& type)
 {
-    uint64_t S = type == TYPE_Q ? dimS1 : dimS2;
+    const uint64_t fullS = type == TYPE_Q ? dimS1 : dimS2;
+    uint64_t localS = fullS;
+    uint64_t sStart = 0;
+    if constexpr (L1CUSTOM) {
+        const uint64_t halfS = fullS / 2;
+        sStart = subBlockIdx == 0 ? 0 : halfS;
+        localS = subBlockIdx == 0 ? halfS : fullS - halfS;
+    }
     uint64_t G = type == TYPE_Q ? dimG : 1;
     uint64_t gIdx = type == TYPE_Q ? calIndices.gIndex : 0;
 
@@ -3589,21 +3602,22 @@ FlashAttentionScoreGradS1s2Bn2<T1, T2, MM_CFG, MM_OUT_FORMAT, PSE_CFG, ATTEN_MAS
     uint64_t gmOffset = 0;
 
     uint16_t procS = postUbBaseSize / dimDAlign;
-    uint64_t remainS = (S % procS == 0) ? procS : (S % procS);
-    uint64_t loop = (S + procS - 1) / procS;
+    uint64_t remainS = (localS % procS == 0) ? procS : (localS % procS);
+    uint64_t loop = (localS + procS - 1) / procS;
     uint64_t loopOffset = 0;
 
     if constexpr (LAYOUT == BSNGD) {
-        gmOffset = calBIndex * S * dimN2 * G * dimD + calN2Index * G * dimD + gIdx * dimD;
+        gmOffset = calBIndex * fullS * dimN2 * G * dimD + calN2Index * G * dimD + gIdx * dimD;
         loopOffset = procS * dimN2 * G * dimD;
     } else if constexpr (LAYOUT == SBNGD) {
         gmOffset = calBIndex * dimN2 * G * dimD + calN2Index * G * dimD + gIdx * dimD;
         loopOffset = procS * dimB * dimN2 * G * dimD;
     } else if constexpr (LAYOUT == BNGSD) {
-        gmOffset = calBIndex * dimN2 * G * S * dimD + calN2Index * G * S * dimD + gIdx * S * dimD;
+        gmOffset = calBIndex * dimN2 * G * fullS * dimD + calN2Index * G * fullS * dimD + gIdx * fullS * dimD;
         loopOffset = procS * dimD;
     }
 
+    gmOffset += sStart * (loopOffset / procS);
     for (uint64_t i = 0; i < loop; ++i) {
         if (i == loop - 1) {
             procS = remainS;

@@ -475,10 +475,11 @@ public:
                                                          nProcess, realN_align16, mProcessAlign, nProcessAlign,
                                                          needCopyInAMatrix);
                 }
-                SET_FLAG(MTE1, MTE2, inner_event_id);
 
                 load_data_gm_2_l0<false, false>(l0_b_tensor, l1_b_tensor, rightGm[right_query_gm_offset], mProcess,
                                                 dimD, qSrcDvalue, mProcessAlign, dimDAlign, needCopyInBMatrix);
+                // Finish both L1 reads before permitting the next MTE2 overwrite.
+                SET_FLAG(MTE1, MTE2, inner_event_id);
 
                 SET_FLAG(MTE1, M, EVENT_ID0);
                 WAIT_FLAG(MTE1, M, EVENT_ID0);
