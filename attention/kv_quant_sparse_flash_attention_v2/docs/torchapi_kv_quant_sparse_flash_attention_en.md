@@ -102,8 +102,8 @@ cann_ops_transformer.kv_quant_sparse_flash_attention(
 | scale_value | float | Required | Reciprocal of the square root of $d_k$ in the formula. Represents the scaling factor, used as the scalar value of Muls after the matrix multiplication of query and key. | float32 | - | - |
 | key_quant_mode | int64 | Required | Represents the quantization mode of key. Supports 2 (per_tile quantization mode) or 3 (TQ4 quantization mode). | int64 | - | - |
 | value_quant_mode | int64 | Required | Represents the quantization mode of value. Supports 2 (per_tile quantization mode) or 3 (TQ4 quantization mode). | int64 | - | - |
-| key_dequant_scale | Tensor | Optional | Reserved parameter. | - | - | - |
-| value_dequant_scale | Tensor | Optional | Reserved parameter. | - | - | - |
+| key_dequant_scale | Tensor | Optional | Reserved parameter. The default is None and only None is supported. | - | - | - |
+| value_dequant_scale | Tensor | Optional | Reserved parameter. The default is None and only None is supported. | - | - | - |
 | block_table | Tensor | Optional | Represents the block mapping table used for kvCache storage in PageAttention. The shape is `(B, ceil(KV_S_max/block_size))`, where the first dimension is B, and the second dimension is no less than the number of blocks corresponding to the maximum KV_S across all batches, that is, the rounded-up value of KV_S_max/block_size. | int32 | ND | (B, ceil(KV_S_max/block_size)) |
 | actual_seq_lengths_query | Tensor | Optional | Represents the number of valid tokens of query in different batches. If not passed (None), the value is the same as Q_S of query. The shape is `(B,)`. The number of valid tokens in each batch must not exceed Q_S of query and must not be less than 0. When `layout_query` is `TND`, this parameter must be passed, and B is determined by the number of elements in this parameter. Each element represents the total number of tokens (prefix sum) of the current batch and all preceding batches, and each element must be greater than or equal to the previous one. | int32 | ND | (B,) |
 | actual_seq_lengths_kv | Tensor | Optional | Represents the number of valid tokens of key and value in different batches. If not passed (None), the value is the same as KV_S. The shape is `(B,)`. The number of valid tokens in each batch must not exceed KV_S of key/value and must not be less than 0. This parameter must be passed when `layout_kv` is `TND` or `PA_BSND`. When `layout_kv` is `TND`, each element represents the total number of tokens (prefix sum) of the current batch and all preceding batches, and each element must be greater than or equal to the previous one. | int32 | ND | (B,) |
@@ -114,7 +114,7 @@ cann_ops_transformer.kv_quant_sparse_flash_attention(
 | sparse_mode | int64 | Optional | Represents the sparse mode. When sparse_mode is 0, full computation is performed. When sparse_mode is 3, the mask is in rightDownCausal mode, corresponding to the lower-triangular use case with the dividing line extending from the bottom-right vertex to the top-left. The default value is 3. | int64 | - | - |
 | pre_tokens | int64 | Optional | Used for sparse computation. Represents the number of preceding tokens for attention computation. Only $2^{63}-1$ is supported. The default value is $2^{63}-1$. | int64 | - | - |
 | next_tokens | int64 | Optional | Used for sparse computation. Represents the number of succeeding tokens for attention computation. Only $2^{63}-1$ is supported. The default value is $2^{63}-1$. | int64 | - | - |
-| attention_mode | int64 | Optional | Represents the attention mode. Only 2 is supported, indicating the MLA-absorb mode, where D of QK contains both rope and nope, and KV shares the same copy. | int64 | - | - |
+| attention_mode | int64 | Optional | Represents the attention mode. Only 2 is supported, indicating the MLA-absorb mode, where D of QK contains both rope and nope, and KV shares the same copy. Explicitly pass attention_mode=2 when calling this interface. | int64 | - | - |
 | quant_scale_repo_mode | int64 | Optional | Represents the storage mode of quantization parameters. Only 1 is supported, indicating the combine mode, where quantization parameters are stored together with data. The default value is 1. | int64 | - | - |
 | tile_size | int64 | Optional | Represents the data block size of each parameter in per_tile mode. Valid only in per_tile mode. Only 128 is supported. The default value is 128. | int64 | - | - |
 | rope_head_dim | int64 | Optional | Represents the rope_head_dim size in the MLA architecture. Valid only when attention_mode is 2. Only 64 is supported. The default value is 64. | int64 | - | - |
@@ -183,21 +183,21 @@ KV_S = 8192
 KV_S_act = 4096            # Actual KV length involved in computation
 Q_N = 128
 KV_N = 1
-Q_D = 512                  # q_nope length
+D_nope = 512  # q_nope length
 D_rope = 64
 tile_size = 128
 block_size = 256
 sparse_size = 2048
-scale_value = 1.0 / math.sqrt(Q_D)
+scale_value = 1.0 / math.sqrt(D_nope)
 
 # query: q_nope(512, bf16) + q_rope(64, bf16) concatenated along the D dimension
-query = torch.randn(B, Q_S, Q_N, Q_D + D_rope, dtype=query_dtype).npu()
+query = torch.randn(B, Q_S, Q_N, D_nope + D_rope, dtype=query_dtype).npu()
 
 # key: k_nope(512, int8) + k_rope(64, bf16) + dequant_scale(512/128, fp32) concatenated by byte along the D dimension
 block_num = B * (KV_S // block_size)
-k_nope = torch.randint(-128, 127, (block_num, block_size, KV_N, Q_D), dtype=kv_dtype).npu()
+k_nope = torch.randint(-128, 127, (block_num, block_size, KV_N, D_nope), dtype=kv_dtype).npu()
 k_rope = torch.randn(block_num, block_size, KV_N, D_rope, dtype=query_dtype).npu()
-dequant_scale = torch.rand(block_num, block_size, KV_N, Q_D // tile_size, dtype=torch.float32).npu()
+dequant_scale = torch.rand(block_num, block_size, KV_N, D_nope // tile_size, dtype=torch.float32).npu()
 key = torch.cat((k_nope, k_rope.view(torch.int8), dequant_scale.view(torch.int8)), dim=-1)
 value = key.clone()
 
@@ -255,24 +255,28 @@ Q_S = 16
 KV_S = 128
 Q_N = 8
 KV_N = 1
-Q_D = 512
+D_nope = 512
 D_rope = 64
 tile_size = 128
 sparse_size = 128
-scale_value = 1.0 / math.sqrt(Q_D)
+scale_value = 1.0 / math.sqrt(D_nope)
 
-query = torch.randn(B, Q_S, Q_N, Q_D + D_rope, dtype=query_dtype).npu()
+# Pack q_nope (512) and q_rope (64) into Q_D=576.
+query = torch.randn(B, Q_S, Q_N, D_nope + D_rope, dtype=query_dtype).npu()
 
-k_nope = torch.randint(-128, 127, (B, KV_S, KV_N, Q_D), dtype=kv_dtype).npu()
+# Pack INT8 data, FP16 RoPE bytes, and four FP32 dequantization scales into KV_D=656.
+k_nope = torch.randint(-128, 127, (B, KV_S, KV_N, D_nope), dtype=kv_dtype).npu()
 k_rope = torch.randn(B, KV_S, KV_N, D_rope, dtype=query_dtype).npu()
-dequant_scale = torch.rand(B, KV_S, KV_N, Q_D // tile_size, dtype=torch.float32).npu()
+dequant_scale = torch.rand(B, KV_S, KV_N, D_nope // tile_size, dtype=torch.float32).npu()
 key = torch.cat((k_nope, k_rope.view(torch.int8), dequant_scale.view(torch.int8)), dim=-1)
 value = key.clone()
 
+# Select all 128 KV tokens for each query; sparse_mode=0 disables causal masking.
 sparse_indices = torch.full((B, Q_S, KV_N, sparse_size), -1, dtype=torch.int32).npu()
 for s in range(Q_S):
-    sparse_indices[0, s, 0, :sparse_size] = torch.arange(sparse_size, dtype=torch.int32)
+    sparse_indices[0, s, 0, :sparse_size] = torch.arange(sparse_size, dtype=torch.int32, device=query.device)
 
+# Return attention output and valid softmax statistics with return_softmax_lse=True.
 attention_out, softmax_max, softmax_sum = torch.ops.cann_ops_transformer.kv_quant_sparse_flash_attention(
     query,
     key,
@@ -292,4 +296,5 @@ attention_out, softmax_max, softmax_sum = torch.ops.cann_ops_transformer.kv_quan
     return_softmax_lse=True)
 
 torch.npu.synchronize()
+# Expected shapes: attention_out=(1, 16, 8, 512), softmax_max/softmax_sum=(1, 1, 16, 8).
 ```

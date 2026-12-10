@@ -100,8 +100,8 @@ cann_ops_transformer.kv_quant_sparse_flash_attention(
 | scale_value | float | 必选 | 公式中$d_k$开根号的倒数，代表缩放系数，作为query和key矩阵乘后Muls的scalar值。 | float32 | - | - |
 | key_quant_mode | int64 | 必选 | 代表key的量化模式，支持传入2（per_tile量化模式）或3（TQ4量化模式）。 | int64 | - | - |
 | value_quant_mode | int64 | 必选 | 代表value的量化模式，支持传入2（per_tile量化模式）或3（TQ4量化模式）。 | int64 | - | - |
-| key_dequant_scale | Tensor | 可选 | 预留参数。 | - | - | - |
-| value_dequant_scale | Tensor | 可选 | 预留参数。 | - | - | - |
+| key_dequant_scale | Tensor | 可选 | 预留参数，默认值为None，当前仅支持传入None。 | - | - | - |
+| value_dequant_scale | Tensor | 可选 | 预留参数，默认值为None，当前仅支持传入None。 | - | - | - |
 | block_table | Tensor | 可选 | 表示PageAttention中kvCache存储使用的block映射表。shape为`(B, ceil(KV_S_max/block_size))`，其中第一维长度为B，第二维长度不小于所有batch中最大的KV_S对应的block数量，即KV_S_max/block_size向上取整。 | int32 | ND | (B, ceil(KV_S_max/block_size)) |
 | actual_seq_lengths_query | Tensor | 可选 | 表示不同Batch中query的有效token数。不传（None）时表示与query的Q_S长度相同。shape为`(B,)`，每个Batch的有效token数不超过query中的Q_S大小且不小于0。当`layout_query`为`TND`时，该入参必须传入，并以该入参元素的数量作为B值；该入参每个元素的值表示当前batch与之前所有batch的token数总和（前缀和），后一个元素的值必须大于等于前一个元素的值。 | int32 | ND | (B,) |
 | actual_seq_lengths_kv | Tensor | 可选 | 表示不同Batch中key和value的有效token数。不传（None）时表示与KV_S长度相同。shape为`(B,)`，每个Batch的有效token数不超过key/value中的KV_S大小且不小于0。当`layout_kv`为`TND`或`PA_BSND`时，该入参必须传入；`layout_kv`为`TND`时，该参数每个元素的值表示当前batch与之前所有batch的token数总和（前缀和），后一个元素的值必须大于等于前一个元素的值。 | int32 | ND | (B,) |
@@ -112,7 +112,7 @@ cann_ops_transformer.kv_quant_sparse_flash_attention(
 | sparse_mode | int64 | 可选 | 表示sparse的模式。sparse_mode为0时，代表全部计算；sparse_mode为3时，代表rightDownCausal模式的mask，对应以右下顶点往左上为划分线的下三角场景。默认值为3。 | int64 | - | - |
 | pre_tokens | int64 | 可选 | 用于稀疏计算，表示attention需要和前几个Token计算关联，仅支持$2^{63}-1$。默认值为$2^{63}-1$。 | int64 | - | - |
 | next_tokens | int64 | 可选 | 用于稀疏计算，表示attention需要和后几个Token计算关联，仅支持$2^{63}-1$。默认值为$2^{63}-1$。 | int64 | - | - |
-| attention_mode | int64 | 可选 | 表示attention的模式，仅支持传入2，表示MLA-absorb模式，即QK的D包含rope和nope两部分，且KV是同一份。 | int64 | - | - |
+| attention_mode | int64 | 可选 | 表示attention的模式，仅支持传入2，表示MLA-absorb模式，即QK的D包含rope和nope两部分，且KV是同一份。调用时必须显式传入attention_mode=2。 | int64 | - | - |
 | quant_scale_repo_mode | int64 | 可选 | 表示量化参数的存放模式，仅支持传入1，表示combine模式，即量化参数和数据混合存放。默认值为1。 | int64 | - | - |
 | tile_size | int64 | 可选 | 表示per_tile时每个参数对应的数据块大小，仅在per_tile时有效，仅支持128。默认值为128。 | int64 | - | - |
 | rope_head_dim | int64 | 可选 | 表示MLA架构下的rope_head_dim大小，仅在attention_mode为2时有效，仅支持64。默认值为64。 | int64 | - | - |
@@ -181,21 +181,21 @@ KV_S = 8192
 KV_S_act = 4096            # 实际参与计算的KV长度
 Q_N = 128
 KV_N = 1
-Q_D = 512                  # q_nope长度
+D_nope = 512  # q_nope长度
 D_rope = 64
 tile_size = 128
 block_size = 256
 sparse_size = 2048
-scale_value = 1.0 / math.sqrt(Q_D)
+scale_value = 1.0 / math.sqrt(D_nope)
 
 # query：q_nope(512, bf16) + q_rope(64, bf16) 按D维拼接
-query = torch.randn(B, Q_S, Q_N, Q_D + D_rope, dtype=query_dtype).npu()
+query = torch.randn(B, Q_S, Q_N, D_nope + D_rope, dtype=query_dtype).npu()
 
 # key：k_nope(512, int8) + k_rope(64, bf16) + dequant_scale(512/128, fp32) 按D维按字节拼接
 block_num = B * (KV_S // block_size)
-k_nope = torch.randint(-128, 127, (block_num, block_size, KV_N, Q_D), dtype=kv_dtype).npu()
+k_nope = torch.randint(-128, 127, (block_num, block_size, KV_N, D_nope), dtype=kv_dtype).npu()
 k_rope = torch.randn(block_num, block_size, KV_N, D_rope, dtype=query_dtype).npu()
-dequant_scale = torch.rand(block_num, block_size, KV_N, Q_D // tile_size, dtype=torch.float32).npu()
+dequant_scale = torch.rand(block_num, block_size, KV_N, D_nope // tile_size, dtype=torch.float32).npu()
 key = torch.cat((k_nope, k_rope.view(torch.int8), dequant_scale.view(torch.int8)), dim=-1)
 value = key.clone()
 
@@ -253,24 +253,28 @@ Q_S = 16
 KV_S = 128
 Q_N = 8
 KV_N = 1
-Q_D = 512
+D_nope = 512
 D_rope = 64
 tile_size = 128
 sparse_size = 128
-scale_value = 1.0 / math.sqrt(Q_D)
+scale_value = 1.0 / math.sqrt(D_nope)
 
-query = torch.randn(B, Q_S, Q_N, Q_D + D_rope, dtype=query_dtype).npu()
+# query由q_nope(512)和q_rope(64)拼接，完整Q_D为576。
+query = torch.randn(B, Q_S, Q_N, D_nope + D_rope, dtype=query_dtype).npu()
 
-k_nope = torch.randint(-128, 127, (B, KV_S, KV_N, Q_D), dtype=kv_dtype).npu()
+# 按字节拼接INT8数据、FP16 RoPE和4个FP32反量化参数，得到KV_D=656。
+k_nope = torch.randint(-128, 127, (B, KV_S, KV_N, D_nope), dtype=kv_dtype).npu()
 k_rope = torch.randn(B, KV_S, KV_N, D_rope, dtype=query_dtype).npu()
-dequant_scale = torch.rand(B, KV_S, KV_N, Q_D // tile_size, dtype=torch.float32).npu()
+dequant_scale = torch.rand(B, KV_S, KV_N, D_nope // tile_size, dtype=torch.float32).npu()
 key = torch.cat((k_nope, k_rope.view(torch.int8), dequant_scale.view(torch.int8)), dim=-1)
 value = key.clone()
 
+# 每个query选取全部128个KV token；sparse_mode=0表示不使用因果mask。
 sparse_indices = torch.full((B, Q_S, KV_N, sparse_size), -1, dtype=torch.int32).npu()
 for s in range(Q_S):
-    sparse_indices[0, s, 0, :sparse_size] = torch.arange(sparse_size, dtype=torch.int32)
+    sparse_indices[0, s, 0, :sparse_size] = torch.arange(sparse_size, dtype=torch.int32, device=query.device)
 
+# 开启return_softmax_lse，返回注意力结果及有效的softmax统计量。
 attention_out, softmax_max, softmax_sum = torch.ops.cann_ops_transformer.kv_quant_sparse_flash_attention(
     query,
     key,
@@ -290,4 +294,5 @@ attention_out, softmax_max, softmax_sum = torch.ops.cann_ops_transformer.kv_quan
     return_softmax_lse=True)
 
 torch.npu.synchronize()
+# 预期shape：attention_out为(1, 16, 8, 512)，softmax_max/softmax_sum为(1, 1, 16, 8)。
 ```
