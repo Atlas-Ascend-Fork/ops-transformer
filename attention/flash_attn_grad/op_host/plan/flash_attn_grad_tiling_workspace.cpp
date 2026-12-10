@@ -16,9 +16,28 @@
 namespace optiling {
 namespace {
 constexpr size_t FP32_SIZE = 4;
+constexpr size_t F16_SIZE = 2;
 constexpr size_t FAG_WS_ALIGN_ROWS = 128;
 // Kernel pointers and scalar offsets use signed int64 arithmetic.
 constexpr size_t MAX_WORKSPACE_SIZE = static_cast<size_t>(std::numeric_limits<int64_t>::max());
+
+// arch92 workspace与ascendc保持一致
+constexpr size_t FAG_WS_ALIGN_BYTES = 256;
+constexpr size_t FAG_KV_PAD_ALIGN = 8;
+constexpr size_t ALIGN128 = 128;
+constexpr size_t ALIGN256 = 256;
+constexpr size_t GM_ALIGN = 512;
+constexpr size_t BIT_NUMS = 8;
+constexpr size_t WORKSPACE_BUFFER = 20 * 1024 * 1024;
+
+size_t AlignUp(size_t value, size_t align)
+{
+    if (align == 0) {
+        return value;
+    }
+    const size_t rem = value % align;
+    return rem == 0 ? value : value + (align - rem);
+}
 
 bool CheckedAdd(size_t a, size_t b, size_t& result)
 {
@@ -68,6 +87,143 @@ bool AppendSegment(size_t rows, size_t heads, size_t width, size_t& cursor, FagW
     return CheckedMul(rows, heads, elems) && CheckedMul(elems, width, elems) &&
            CheckedMul(elems, FP32_SIZE, segment.size) && CheckedAdd(cursor, segment.size, cursor);
 }
+
+// last batch aligned (bn - 1) * seq + AlignUp(seq, align)
+bool EnvelopeRows(size_t bn, size_t seq, size_t align, size_t& rows)
+{
+    if (bn == 0) {
+        rows = 0;
+        return true;
+    }
+    size_t head = 0;
+    if (!CheckedMul(bn - 1, seq, head)) {
+        return false;
+    }
+    return CheckedAdd(head, AlignUp(seq, align), rows);
+}
+
+// arch92 workspace 分区，必须与fag_kernel.py的make_ptr切分对齐
+// [libapi] dq(B*S1*N1*D) dk(B*S2*N2*D) dv(B*S2*N2*Dv) sfmg kpad vpad
+bool BuildArch92WorkspacePlan(const FagParsedInfo& info, FagWorkspacePlan& plan)
+{
+    plan.libapiSize = info.libapiWorkspaceSize;
+    const size_t b = static_cast<size_t>(info.b);
+    const size_t s1 = static_cast<size_t>(info.s1);
+    const size_t s2 = static_cast<size_t>(info.s2);
+    const size_t n1 = static_cast<size_t>(info.n1);
+    const size_t n2 = static_cast<size_t>(info.n2);
+    const size_t d = static_cast<size_t>(info.d);
+    const size_t dv = static_cast<size_t>(info.dv);
+
+    size_t bn1 = 0;
+    size_t bn2 = 0;
+    if (!CheckedMul(b, n1, bn1) || !CheckedMul(b, n2, bn2)) {
+        return false;
+    }
+
+    // dq/dk/dv 的行数包络，TND直接把物理token数T*N向上对齐
+    size_t dqRows = 0;
+    size_t dkRows = 0;
+    if (info.isTnd) {
+        if (!CheckedMul(b, n1, dqRows) || !CheckedMul(dqRows, s1, dqRows) || !CheckedMul(b, n2, dkRows) ||
+            !CheckedMul(dkRows, s2, dkRows)) {
+            return false;
+        }
+        dqRows = AlignUp(dqRows, ALIGN256);
+        dkRows = AlignUp(dkRows, ALIGN128);
+    } else {
+        if (!EnvelopeRows(bn1, s1, ALIGN256, dqRows) || !EnvelopeRows(bn2, s2, ALIGN128, dkRows)) {
+            return false;
+        }
+    }
+    const size_t dvRows = dkRows;
+
+    size_t dqElems = 0;
+    size_t dkElems = 0;
+    size_t dvElems = 0;
+    if (!CheckedMul(dqRows, d, dqElems) || !CheckedMul(dkRows, d, dkElems) || !CheckedMul(dvRows, dv, dvElems)) {
+        return false;
+    }
+
+    size_t cursor = plan.libapiSize;
+    plan.dq.offset = cursor;
+    if (!CheckedMul(dqElems, FP32_SIZE, plan.dq.size) || !CheckedAdd(cursor, plan.dq.size, cursor)) {
+        return false;
+    }
+    cursor = AlignUp(cursor, GM_ALIGN);
+
+    plan.dk.offset = cursor;
+    if (!CheckedMul(dkElems, FP32_SIZE, plan.dk.size) || !CheckedAdd(cursor, plan.dk.size, cursor)) {
+        return false;
+    }
+    cursor = AlignUp(cursor, GM_ALIGN);
+
+    plan.dv.offset = cursor;
+    if (!CheckedMul(dvElems, FP32_SIZE, plan.dv.size) || !CheckedAdd(cursor, plan.dv.size, cursor)) {
+        return false;
+    }
+    cursor = AlignUp(cursor, GM_ALIGN);
+
+    // dsink
+    size_t dsinkElems = 0;
+    if (!CheckedMul(static_cast<size_t>(info.aivNum), static_cast<size_t>(info.n1), dsinkElems) ||
+        !CheckedMul(dsinkElems, FP32_SIZE, plan.dsink.size) || !CheckedAdd(cursor, plan.dsink.size, cursor)) {
+        return false;
+    }
+    plan.dsink.offset = cursor - plan.dsink.size;
+    cursor = AlignUp(cursor, GM_ALIGN);
+
+    // SFMG
+    size_t sfmgRows = 0;
+    if (!EnvelopeRows(bn1, s1, ALIGN128, sfmgRows)) {
+        return false;
+    }
+    size_t sfmgElems = 0;
+    if (!CheckedMul(sfmgRows, BIT_NUMS, sfmgElems)) {
+        return false;
+    }
+    plan.sfmg.offset = cursor;
+    if (!CheckedMul(sfmgElems, FP32_SIZE, plan.sfmg.size) || !CheckedAdd(cursor, plan.sfmg.size, cursor)) {
+        return false;
+    }
+    cursor = AlignUp(cursor, GM_ALIGN);
+
+    // K/V padded
+    const size_t s2pad = AlignUp(s2, FAG_KV_PAD_ALIGN);
+    const bool needKvPad = info.isTnd || (s2 % FAG_KV_PAD_ALIGN) != 0;
+    if (needKvPad) {
+        cursor = AlignUp(cursor, FAG_WS_ALIGN_BYTES);
+        plan.kpad.offset = cursor;
+        size_t kpadElems = 0;
+        if (!CheckedMul(b, s2pad, kpadElems) || !CheckedMul(kpadElems, n2, kpadElems) ||
+            !CheckedMul(kpadElems, d, kpadElems) || !CheckedMul(kpadElems, F16_SIZE, plan.kpad.size) ||
+            !CheckedAdd(cursor, plan.kpad.size, cursor)) {
+            return false;
+        }
+
+        plan.vpad.offset = cursor;
+        size_t vpadElems = 0;
+        if (!CheckedMul(b, s2pad, vpadElems) || !CheckedMul(vpadElems, n2, vpadElems) ||
+            !CheckedMul(vpadElems, dv, vpadElems) || !CheckedMul(vpadElems, F16_SIZE, plan.vpad.size) ||
+            !CheckedAdd(cursor, plan.vpad.size, cursor)) {
+            return false;
+        }
+    } else {
+        plan.kpad.offset = cursor;
+        plan.kpad.size = 0;
+        plan.vpad.offset = cursor;
+        plan.vpad.size = 0;
+    }
+
+    // 尾部128行保护垫
+    size_t alignRowElems = 0;
+    if (!CheckedMul(FAG_WS_ALIGN_ROWS, std::max(d, dv), alignRowElems) ||
+        !CheckedMul(alignRowElems, FP32_SIZE, alignRowElems) || !CheckedAdd(cursor, alignRowElems, cursor)) {
+        return false;
+    }
+
+    return CheckedAdd(cursor, WORKSPACE_BUFFER, plan.totalSize);
+}
 } // namespace
 
 // ND: physical T*N*D fp32. NZ: each (batch, head, S128 tile) is independently
@@ -88,6 +244,10 @@ bool BuildWorkspacePlan(const FagParsedInfo& info, const FagKernelPlan& kernel, 
     if (info.b < 0 || info.s1 < 0 || info.s2 < 0 || info.t1 < 0 || info.t2 < 0 || info.n1 < 0 || info.n2 < 0 ||
         info.d < 0 || info.dv < 0) {
         return false;
+    }
+    // arch92 workspace 布局
+    if (info.isArch92) {
+        return BuildArch92WorkspacePlan(info, plan);
     }
     size_t qRows = static_cast<size_t>(info.t1);
     size_t kvRows = static_cast<size_t>(info.t2);

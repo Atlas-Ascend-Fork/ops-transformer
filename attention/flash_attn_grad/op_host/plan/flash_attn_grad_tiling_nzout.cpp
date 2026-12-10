@@ -38,6 +38,11 @@ bool PreferNzOut(const FagParsedInfo& info)
 void DecideNzOut(const FagParsedInfo& info, FagKernelPlan& kernel, FagRouteTrace& trace)
 {
     kernel.nzOut = 0;
+    // arch92 kernel侧is_valid没有nz_out字段
+    if (info.isArch92) {
+        trace.nzOutReject = "arch92-no-nzout";
+        return;
+    }
     if (!NzOutFeasible(info, kernel)) {
         trace.nzOutReject = "capability";
         return;
@@ -47,7 +52,7 @@ void DecideNzOut(const FagParsedInfo& info, FagKernelPlan& kernel, FagRouteTrace
     if (info.isDeterministic && !info.isTnd) {
         int64_t s1Outer = 0;
         int64_t s2Outer = 0;
-        FagS1S2Outer(info.s1, info.s2, s1Outer, s2Outer);
+        FagS1S2Outer(info.isArch92, info.s1, info.s2, s1Outer, s2Outer);
         const auto footprint = fag_pto_fixed::CountFixedFootprint(info, s1Outer, s2Outer);
         if (!fag_pto_fixed::EnableFixedSwizzle(info, footprint)) {
             trace.nzOutReject = "fixed-deterministic-swizzle-admission";

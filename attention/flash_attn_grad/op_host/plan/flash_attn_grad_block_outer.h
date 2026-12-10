@@ -23,6 +23,10 @@ constexpr int64_t FAG_S2_INNER = 128;
 constexpr int64_t FAG_HOST_S1CV_RATIO_DEFAULT = 2;
 constexpr int64_t FAG_HOST_S2CV_RATIO_DEFAULT = 1;
 constexpr uint32_t FAG_AICV_RATIO_DEFAULT = 2;
+// arch92
+constexpr int64_t FAG_S1_INNER_ARCH92 = 256;
+constexpr int64_t FAG_S2_INNER_ARCH92 = 128;
+constexpr int64_t FAG_CV_RATIO_DEFAULT_ARCH92 = 1;
 
 inline int64_t FagCeilDiv(int64_t a, int64_t b)
 {
@@ -37,10 +41,35 @@ inline int64_t FagCvInner(int64_t seq, int64_t inner, int64_t ratio)
     return (inner * ratio > seq) ? seq : inner * ratio;
 }
 
-inline void FagS1S2Outer(int64_t s1, int64_t s2, int64_t& s1Outer, int64_t& s2Outer)
+inline int64_t FagS1Inner(bool isArch92)
 {
-    int64_t s1CvInner = FagCvInner(s1, FAG_S1_INNER, FAG_HOST_S1CV_RATIO_DEFAULT);
-    int64_t s2CvInner = FagCvInner(s2, FAG_S2_INNER, FAG_HOST_S2CV_RATIO_DEFAULT);
+    return isArch92 ? FAG_S1_INNER_ARCH92 : FAG_S1_INNER;
+}
+
+inline int64_t FagS2Inner(bool isArch92)
+{
+    return isArch92 ? FAG_S2_INNER_ARCH92 : FAG_S2_INNER;
+}
+
+inline int64_t FagS1CvRatio(bool isArch92)
+{
+    return isArch92 ? FAG_CV_RATIO_DEFAULT_ARCH92 : FAG_HOST_S1CV_RATIO_DEFAULT;
+}
+
+inline int64_t FagS2CvRatio(bool isArch92)
+{
+    return isArch92 ? FAG_CV_RATIO_DEFAULT_ARCH92 : FAG_HOST_S2CV_RATIO_DEFAULT;
+}
+
+inline uint32_t FagAicvRatio(bool isArch92)
+{
+    return isArch92 ? FAG_CV_RATIO_DEFAULT_ARCH92 : FAG_AICV_RATIO_DEFAULT;
+}
+
+inline void FagS1S2Outer(bool isArch92, int64_t s1, int64_t s2, int64_t& s1Outer, int64_t& s2Outer)
+{
+    int64_t s1CvInner = FagCvInner(s1, FagS1Inner(isArch92), FagS1CvRatio(isArch92));
+    int64_t s2CvInner = FagCvInner(s2, FagS2Inner(isArch92), FagS2CvRatio(isArch92));
     s1Outer = (s1 == 0) ? 0 : FagCeilDiv(s1, s1CvInner);
     s2Outer = (s2 == 0) ? 0 : FagCeilDiv(s2, s2CvInner);
 }

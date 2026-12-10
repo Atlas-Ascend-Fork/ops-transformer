@@ -61,11 +61,11 @@ inline int64_t FagDecideSparseType(int64_t maskMode, int64_t s1, int64_t s2, int
 
 // 空 s2 列或从未被覆盖的 s1 行。
 // Host ORs the two; kernel pre zeros all three out tensors.
-inline bool FagBn2HasInvalidOuter(int64_t s1, int64_t s2, int64_t s1Token, int64_t s2Token)
+inline bool FagBn2HasInvalidOuter(int64_t s1, int64_t s2, int64_t s1Token, int64_t s2Token, bool isArch92)
 {
     int64_t s1Outer = 0;
     int64_t s2Outer = 0;
-    FagS1S2Outer(s1, s2, s1Outer, s2Outer);
+    FagS1S2Outer(isArch92, s1, s2, s1Outer, s2Outer);
     if (s1Outer <= 0 || s2Outer <= 0) {
         return false;
     }
@@ -73,8 +73,8 @@ inline bool FagBn2HasInvalidOuter(int64_t s1, int64_t s2, int64_t s1Token, int64
     if (s1Outer > kMaxOuter || s2Outer > kMaxOuter) {
         return true;
     }
-    int64_t s1CvInner = FagCvInner(s1, FAG_S1_INNER, FAG_HOST_S1CV_RATIO_DEFAULT);
-    int64_t cvS2Inner = FagCvInner(s2, FAG_S2_INNER, FAG_HOST_S2CV_RATIO_DEFAULT);
+    int64_t s1CvInner = FagCvInner(s1, FagS1Inner(isArch92), FagS1CvRatio(isArch92));
+    int64_t cvS2Inner = FagCvInner(s2, FagS2Inner(isArch92), FagS2CvRatio(isArch92));
     int64_t s2CvTail = s2 - (s2Outer - 1) * cvS2Inner;
     if (s2CvTail <= 0) {
         s2CvTail = cvS2Inner;
@@ -151,7 +151,7 @@ inline void FagFillSparseInfo(FagParsedInfo& info)
     info.sparseType = FagDecideSparseType(info.maskMode, info.s1, info.s2, info.s1Token, info.s2Token);
     int64_t s1Outer = 0;
     int64_t s2Outer = 0;
-    FagS1S2Outer(info.s1, info.s2, s1Outer, s2Outer);
+    FagS1S2Outer(info.isArch92, info.s1, info.s2, s1Outer, s2Outer);
     info.totalPerBatchNum = FagGetTotalPerBatchNum(info.s1, info.s2, s1Outer, s2Outer, info.sparseType, info.maskMode,
                                                    info.s1Token, info.s2Token);
     if (info.totalPerBatchNum <= 0) {

@@ -68,6 +68,7 @@ ge::graphStatus TilingParseForFlashAttnGrad(gert::TilingParseContext* context)
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     compileInfo->aivNum = ascendcPlatform.GetCoreNumAiv();
     compileInfo->aicNum = ascendcPlatform.GetCoreNumAic();
+    compileInfo->isArch92 = (ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_9201);
     compileInfo->libapiWorkspaceSize = ascendcPlatform.GetLibApiWorkSpaceSize();
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L2, compileInfo->l2CacheSize);
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, compileInfo->ubSize);

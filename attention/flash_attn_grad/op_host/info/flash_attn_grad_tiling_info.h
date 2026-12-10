@@ -97,6 +97,7 @@ struct FagParsedInfo {
     // 平台
     uint32_t aicNum = 0;
     uint32_t aivNum = 0;
+    bool isArch92 = false;
     size_t libapiWorkspaceSize = 0;
     // swizzle 判据的分母。各 ascend950 变体从 16MB(950PR_950z) 到 128MB(9599)
     // 不等，必须来自平台而非硬编码；取不到时为 0，此时 swizzle 一律不开。
@@ -232,6 +233,9 @@ struct FagWorkspacePlan {
     // enablePreSfmg=1 时 pre 阶段一次算全 rowsum(dO*O)，主循环 V1 只读不算；
     // =0 时主循环内联重算，该段不读不写，仅按最坏情况预留（大小是 dq 段的 1/D）。
     FagWorkspaceSegment sfmg;
+    // arch92要求S2上的matmul/load需要8字节对齐，kpad和vpad是8字节对齐带padding的workspace
+    FagWorkspaceSegment kpad;
+    FagWorkspaceSegment vpad;
     size_t totalSize = 0;
 };
 

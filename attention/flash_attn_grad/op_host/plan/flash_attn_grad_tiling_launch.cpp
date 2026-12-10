@@ -27,7 +27,7 @@ ge::graphStatus BuildSchedulePlan(gert::TilingContext* context, const FagParsedI
     // DoFagBn2s2DenseSplit 保持一致（共用 flash_attn_grad_block_outer.h）。
     // sparse / TND / seqused 实际用的核可能比 dense 公式少，这些场景一律保持
     // 全片启动，确保永不少发。
-    FagS1S2Outer(info.s1, info.s2, schedule.s1Outer, schedule.s2Outer);
+    FagS1S2Outer(info.isArch92, info.s1, info.s2, schedule.s1Outer, schedule.s2Outer);
     // BN2 是"一个核独占整 head"的自持调度：AICPU 的 DoFagBn2DenseSplit /
     // DoFagSparseBlockInfo 产出的 dense blockOuter 与 FagUsedCubeCores(TMPL_BN2)
     // 同一口径，所以 mask!=0 与 TND 也应按实际 head 数限核。此前一律满片启动，
@@ -40,8 +40,12 @@ ge::graphStatus BuildSchedulePlan(gert::TilingContext* context, const FagParsedI
     // 执行，对应 head 的 out 保持未初始化（实测 dq/dk/dv 出 inf）。因此变长
     // TND 一律满片启动，空 batch 的行由 kernel pre 按 cu_seqlens 补零。
     const bool bn2VarlenTnd = bn2SelfScheduled && info.isTnd && !info.tndAllSame;
-    schedule.useActualCores =
-        !info.hasSeqused && !bn2VarlenTnd && (bn2SelfScheduled || (!info.isTnd && info.maskMode == MASK_MODE_NO_MASK));
+    if (info.isArch92) {
+        schedule.useActualCores = !info.hasSeqused && !bn2VarlenTnd && bn2SelfScheduled;
+    } else {
+        schedule.useActualCores = !info.hasSeqused && !bn2VarlenTnd &&
+                                  (bn2SelfScheduled || (!info.isTnd && info.maskMode == MASK_MODE_NO_MASK));
+    }
     schedule.usedCube = info.aicNum;
     if (info.isDeterministic && (kernel.tmpl == TMPL_BN2GS1S2 || kernel.tmpl == TMPL_BN2S2)) {
         // 确定性按满片 aicNum 启动，核上闭式用 get_block_num() 当 k。
@@ -60,7 +64,7 @@ ge::graphStatus BuildSchedulePlan(gert::TilingContext* context, const FagParsedI
     }
 
     schedule.blockDim =
-        ascendcPlatform.CalcTschBlockDim(schedule.usedCube * FAG_AICV_RATIO_DEFAULT, info.aicNum, info.aivNum);
+        ascendcPlatform.CalcTschBlockDim(schedule.usedCube * FagAicvRatio(info.isArch92), info.aicNum, info.aivNum);
     OP_CHECK_IF(schedule.blockDim == 0,
                 OP_LOGE(context->GetNodeName(), "CalcTschBlockDim returned 0, usedCube=%u, aicNum=%u, aivNum=%u.",
                         schedule.usedCube, info.aicNum, info.aivNum),

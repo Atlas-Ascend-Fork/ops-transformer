@@ -8,9 +8,9 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-# Only Ascend 950 has a PyPTO kernel implementation for this operator.
-if(NOT "ascend950" IN_LIST ASCEND_COMPUTE_UNIT AND NOT "ascend350" IN_LIST ASCEND_COMPUTE_UNIT)
-    message(STATUS "[flash_attn_grad] Skipped: PyPTO kernel only supports ascend950 (soc=${ASCEND_COMPUTE_UNIT})")
+# Only Ascend 950/960dt has a PyPTO kernel implementation for this operator.
+if(NOT "ascend950" IN_LIST ASCEND_COMPUTE_UNIT AND NOT "ascend350" IN_LIST ASCEND_COMPUTE_UNIT AND NOT "ascend960dt" IN_LIST ASCEND_COMPUTE_UNIT)
+    message(STATUS "[flash_attn_grad] Skipped: PyPTO kernel only supports ascend950/ascend960dt (soc=${ASCEND_COMPUTE_UNIT})")
     return()
 endif()
 

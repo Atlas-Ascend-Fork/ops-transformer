@@ -194,6 +194,7 @@ REGISTER_TILING_DATA_CLASS(FlashAttnGrad, FlashAttnGradTilingDataTmp)
 struct FlashAttnGradCompileInfo {
     uint32_t aivNum = 0;
     uint32_t aicNum = 0;
+    bool isArch92 = false;
     uint64_t l2CacheSize = 0;
     uint64_t ubSize = 0;
     uint64_t libapiWorkspaceSize = 0;

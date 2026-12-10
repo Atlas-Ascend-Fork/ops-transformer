@@ -203,6 +203,7 @@ ge::graphStatus ParsePlatform(gert::TilingContext* context, FagParsedInfo& info)
                     return ge::GRAPH_PARAM_INVALID);
         info.aivNum = compileInfo->aivNum;
         info.aicNum = compileInfo->aicNum;
+        info.isArch92 = compileInfo->isArch92;
         info.libapiWorkspaceSize = static_cast<size_t>(compileInfo->libapiWorkspaceSize);
         info.l2CacheSize = compileInfo->l2CacheSize;
         info.ubSize = compileInfo->ubSize;
@@ -219,6 +220,7 @@ ge::graphStatus ParsePlatform(gert::TilingContext* context, FagParsedInfo& info)
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     info.aivNum = ascendcPlatform.GetCoreNumAiv();
     info.aicNum = ascendcPlatform.GetCoreNumAic();
+    info.isArch92 = (ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_9201);
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L2, info.l2CacheSize);
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, info.ubSize);
     OP_CHECK_IF(
@@ -269,6 +271,10 @@ namespace optiling {
 ge::graphStatus ConfigureDeterMetadata(gert::TilingContext* context, FagParsedInfo& info)
 {
     namespace fd = fag_deter;
+    // arch92确定性走核上闭式
+    if (info.isArch92) {
+        return ge::GRAPH_SUCCESS;
+    }
     if (info.isTnd) {
         // Base416, fixed WJF extension and independent TND v3 payload. Actual
         // section offsets are validated by AICPU and the device descriptors.

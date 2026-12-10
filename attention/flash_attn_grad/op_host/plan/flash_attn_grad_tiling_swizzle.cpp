@@ -127,6 +127,11 @@ void DecideSwizzle(const FagParsedInfo& info, const FagKernelPlan& kernel, FagSc
         }
         return;
     }
+    // arch92 kernel暂时不支持swizzle
+    if (info.isArch92) {
+        trace.swizzleReject = "arch92-no-swizzle";
+        return;
+    }
     if (kernel.tmpl == TMPL_BN2S2 && info.isTnd) {
         // Runtime metadata knows the final split, actual lengths and load. A
         // swizzle-capable key still checks every ASC admission predicate there.

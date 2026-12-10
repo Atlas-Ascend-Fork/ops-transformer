@@ -55,6 +55,10 @@ bool TndVarlenBn2SingleFeasible(const FagParsedInfo& p)
 // keeps the existing single-block route; D/Dv is checked per path.
 bool Bn2FamilyFeasible(const FagParsedInfo& p)
 {
+    // arch92 kernel暂时只编译BN2GS1S2
+    if (p.isArch92) {
+        return false;
+    }
     // 等长 TND（tndAllSame，parser 用 shape 算术判定）的 GM 排布与 BSND
     // 四维视图逐元素重合，可走 BN2（layout=1 二进制，lse 走 TND 2D 视图）；
     // 变长 TND 仅在 max_seqlen 可给出单块上界时放开。0930 bisect-sink 定案移植。
@@ -89,6 +93,10 @@ bool Feasible_Bn2MultiBlk(const FagParsedInfo& p)
 // The ordinary path below integrates the non-deterministic master routing only.
 bool Feasible_Bn2S2(const FagParsedInfo& p)
 {
+    // arch92无BN2S2
+    if (p.isArch92) {
+        return false;
+    }
     if (p.keepProb < 1.0F && p.d > 128) {
         return false;
     }
@@ -105,7 +113,7 @@ bool Feasible_Bn2S2(const FagParsedInfo& p)
     if (p.layout == LAYOUT_TND) {
         int64_t s1Outer = 0;
         int64_t s2Outer = 0;
-        FagS1S2Outer(p.s1, p.s2, s1Outer, s2Outer);
+        FagS1S2Outer(p.isArch92, p.s1, p.s2, s1Outer, s2Outer);
         return p.b * p.n2 * p.g * s2Outer >= static_cast<int64_t>(p.aicNum);
     }
 
@@ -138,7 +146,7 @@ bool Feasible_Bn2S2(const FagParsedInfo& p)
     */
     int64_t s1Outer = 0;
     int64_t s2Outer = 0;
-    FagS1S2Outer(p.s1, p.s2, s1Outer, s2Outer);
+    FagS1S2Outer(p.isArch92, p.s1, p.s2, s1Outer, s2Outer);
     uint32_t usedCube = static_cast<uint32_t>(
         FagUsedCubeCores(TMPL_BN2S2, p.b, p.n2, p.g, s1Outer, s2Outer, static_cast<int64_t>(p.aicNum)));
     return usedCube >= p.aicNum;
@@ -209,7 +217,7 @@ ge::graphStatus SelectDBucket(gert::TilingContext* context, const FagParsedInfo&
         plan.dAlign = 192;
     } else if (p.d <= 256) {
         plan.dAlign = 256;
-    } else if (!p.isDeterministic && p.d <= 512) {
+    } else if (!p.isDeterministic && p.d <= 512 && !p.isArch92) {
         // The ordinary 512 bucket must not change the validated deterministic
         // 768 physical layout, including deterministic GS fallbacks.
         plan.dAlign = 512;
@@ -268,7 +276,7 @@ ge::graphStatus SelectKernelPlan(gert::TilingContext* context, const FagParsedIn
         return ge::GRAPH_FAILED);
 
     if (plan.isBn2MultiBlk == 1 && (info.maskMode == MASK_MODE_CAUSAL || info.maskMode == MASK_MODE_WINDOW) &&
-        FagBn2HasInvalidOuter(info.s1, info.s2, info.s1Token, info.s2Token)) {
+        FagBn2HasInvalidOuter(info.s1, info.s2, info.s1Token, info.s2Token, info.isArch92)) {
         plan.bn2NeedZero = 1;
     }
 
