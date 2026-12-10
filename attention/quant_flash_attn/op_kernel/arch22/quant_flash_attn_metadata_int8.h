@@ -23,6 +23,8 @@ constexpr uint32_t QFA_METADATA_HEADER = 32U;
 constexpr uint32_t QFA_METADATA_MAGIC = 0x51464133U; // ASCII QFA3
 constexpr uint32_t QFA_METADATA_VERSION = 7U;
 constexpr uint32_t QFA_METADATA_MAX_CORES = 128U;
+// An empty schedule performs output initialization without reading Q/K/V/scales.
+constexpr uint32_t QFA_METADATA_EMPTY_CORES = 0U;
 constexpr uint32_t QFA_METADATA_Q_START = 0U;
 constexpr uint32_t QFA_METADATA_K_START = 1U;
 constexpr uint32_t QFA_METADATA_Q_LENGTH = 2U;

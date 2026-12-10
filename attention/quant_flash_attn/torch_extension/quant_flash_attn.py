@@ -372,7 +372,8 @@ def _check_int8_contract(
         and hq % hk == 0
         and all(x > 0 for x in q.shape)
         and all(x > 0 for x in k.shape),
-        "Full INT8 GQA requires matching K/V, divisible heads and D in [1,256]",
+        "Full INT8 requires matching K/V shapes, equal Q/K D in [1, 256], "
+        "positive Hq and Hkv with Hq divisible by Hkv, and positive Q/K dimensions.",
     )
     if packed:
         check(

@@ -91,6 +91,19 @@ public:
         GlobalTensor<uint32_t> metadataGm;
         metadataGm.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t*>(metadata));
         cfg.usedCoreNum = metadataGm.GetValue(QFA_METADATA_USED_CORES);
+        if (cfg.usedCoreNum == QFA_METADATA_EMPTY_CORES) {
+            constexpr uint32_t magicWord = 0U;
+            constexpr uint32_t versionWord = 1U;
+            // Use the producer's header to identify a valid empty schedule.
+            if (metadataGm.GetValue(magicWord) != QFA_METADATA_MAGIC ||
+                metadataGm.GetValue(versionWord) != QFA_METADATA_VERSION) {
+                return;
+            }
+            const uint64_t rows =
+                static_cast<uint64_t>(cfg.totalTokensQ) * cfg.numHeadsQ * (PACKED ? 1U : cfg.batchSize);
+            QfaWriteEmptyOutput(attnOut, softmaxLse, rows, cfg.outputHeadDim, RETURN_LSE);
+            return;
+        }
         cfg.sequsedFlags = metadataGm.GetValue(QFA_METADATA_SEQUENCE_FLAGS);
 
         const bool dynamicSequences = PACKED || cfg.sequsedFlags != 0U;

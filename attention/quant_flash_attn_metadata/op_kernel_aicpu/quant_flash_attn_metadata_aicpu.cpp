@@ -640,8 +640,8 @@ bool QuantFlashAttnMetadataCpuKernel::GenInt8MetaData()
         cq = static_cast<const int32_t*>(cuSeqlensQ_->GetData());
         ck = static_cast<const int32_t*>(cuSeqlensKv_->GetData());
         KERNEL_CHECK_FALSE(
-            cq[0] == 0 && ck[0] == 0 && cq[batch] > 0 && ck[batch] > 0, false,
-            "INT8 cumulative lengths must start at zero and have positive totals: Q=%d..%d KV=%d..%d B=%ld", cq[0],
+            cq[0] == 0 && ck[0] == 0 && cq[batch] >= 0 && ck[batch] >= 0, false,
+            "INT8 cumulative lengths must start at zero and have nonnegative totals: Q=%d..%d KV=%d..%d B=%ld", cq[0],
             cq[batch], ck[0], ck[batch], batch);
     } else if ((cuSeqlensQ_ != nullptr && cuSeqlensQ_->GetDataSize() != 0) ||
                (cuSeqlensKv_ != nullptr && cuSeqlensKv_->GetDataSize() != 0)) {
@@ -674,17 +674,19 @@ bool QuantFlashAttnMetadataCpuKernel::GenInt8MetaData()
     KERNEL_CHECK_FALSE(packed || ((usedQ != nullptr || maxSeqlenQ_ > 0) && (usedK != nullptr || maxSeqlenKv_ > 0)),
                        false, "INT8 dense metadata requires max_seqlen or seqused on each side");
     std::vector<QfaSequenceDescriptor> sequences(batch);
+    bool hasWork = false;
+    bool hasEmptyKv = false;
     for (uint32_t b = 0U; b < batch; ++b) {
         const int64_t physicalQ = packed ? static_cast<int64_t>(cq[b + 1U]) - cq[b] : 0;
         const int64_t physicalK = packed ? static_cast<int64_t>(ck[b + 1U]) - ck[b] : 0;
         const int64_t sq = usedQ != nullptr ? usedQ[b] : packed ? physicalQ : maxSeqlenQ_;
         const int64_t sk = usedK != nullptr ? usedK[b] : packed ? physicalK : maxSeqlenKv_;
         KERNEL_CHECK_FALSE(
-            sq >= 0 && sk >= 0 &&
-                (!packed || (physicalQ >= 0 && physicalK >= 0 && sq <= physicalQ && sk <= physicalK)) &&
-                (usedFlags != 0U || sq == 0 || sk > 0),
+            sq >= 0 && sk >= 0 && (!packed || (physicalQ >= 0 && physicalK >= 0 && sq <= physicalQ && sk <= physicalK)),
             false, "INT8 metadata invalid effective lengths at batch=%u: Q=%ld KV=%ld packed=%d physical=%ld/%ld", b,
             sq, sk, packed, physicalQ, physicalK);
+        hasWork = hasWork || (sq > 0 && sk > 0);
+        hasEmptyKv = hasEmptyKv || (sq > 0 && sk == 0);
         sequences[b] = {packed ? static_cast<uint32_t>(cq[b]) : 0U,
                         packed ? static_cast<uint32_t>(ck[b]) : 0U,
                         static_cast<uint32_t>(sq),
@@ -694,6 +696,18 @@ bool QuantFlashAttnMetadataCpuKernel::GenInt8MetaData()
                         static_cast<uint32_t>(physicalQ),
                         static_cast<uint32_t>(physicalK)};
     }
+    if (!hasWork) {
+        // Zero active cores is a complete empty schedule. The consumer only initializes outputs.
+        auto* output = static_cast<uint32_t*>(metaData_->GetData());
+        std::fill_n(output, metadataRowSize_, 0U);
+        output[0] = QFA_METADATA_MAGIC;
+        output[1] = QFA_METADATA_VERSION;
+        output[QFA_METADATA_CORE_CAPACITY] = QFA_METADATA_MAX_CORES;
+        output[QFA_METADATA_USED_CORES] = QFA_METADATA_EMPTY_CORES;
+        return true;
+    }
+    KERNEL_CHECK_FALSE(usedFlags != 0U || !hasEmptyKv, false,
+                       "INT8 mixed nonempty Q/empty KV sequences require seqused");
     QfaInt8ScheduleInput input{batchSize_,
                                numHeadsQ_,
                                numHeadsKv_,
