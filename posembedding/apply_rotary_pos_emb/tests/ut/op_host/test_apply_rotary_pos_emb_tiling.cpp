@@ -1969,3 +1969,422 @@ TEST_F(ApplyRotaryPosEmbTiling, arpe_fp16_cos_lastdim_degenerate_fail)
                                               &compileInfo, "Ascend950", 40, 196608);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
 }
+
+TEST_F(ApplyRotaryPosEmbTiling, arpe_neg_d_not_div2)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 1, 11, 125}, {24, 1, 11, 125}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 125}, {24, 1, 1, 125}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 125}, {24, 1, 1, 125}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 125}, {24, 1, 1, 125}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 1, 11, 125}, {24, 1, 11, 125}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 125}, {24, 1, 1, 125}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+TEST_F(ApplyRotaryPosEmbTiling, arpe_neg_cos_n_not1)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 2, 128}, {24, 1, 2, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 2, 128}, {24, 1, 2, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+TEST_F(ApplyRotaryPosEmbTiling, arpe_neg_cos_d_gt_query_d)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 1, 11, 64}, {24, 1, 11, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 64}, {24, 1, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 1, 11, 64}, {24, 1, 11, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 64}, {24, 1, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+TEST_F(ApplyRotaryPosEmbTiling, arpe_neg_s_mismatch)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 11, 1, 128}, {24, 11, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 11, 1, 128}, {24, 11, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 2, 1, 128}, {24, 2, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 2, 1, 128}, {24, 2, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 11, 1, 128}, {24, 11, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 11, 1, 128}, {24, 11, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+TEST_F(ApplyRotaryPosEmbTiling, arpe_neg_key_b_mismatch)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{8, 1, 1, 128}, {8, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{8, 1, 1, 128}, {8, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+TEST_F(ApplyRotaryPosEmbTiling, arpe_neg_bnsd_cos_b_mismatch)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 11, 3, 128}, {24, 11, 3, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 11, 3, 128}, {24, 11, 3, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{8, 1, 3, 128}, {8, 1, 3, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{8, 1, 3, 128}, {8, 1, 3, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 11, 3, 128}, {24, 11, 3, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 11, 3, 128}, {24, 11, 3, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// AB 模板：UB 太小导致 D 轴一行都装不下
+TEST_F(ApplyRotaryPosEmbTiling, arpe_neg_ab_ub_overflow)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 512);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// ABA/BA 模板：UB 太小
+TEST_F(ApplyRotaryPosEmbTiling, arpe_neg_aba_ub_overflow)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 11, 3, 128}, {24, 11, 3, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 11, 3, 128}, {24, 11, 3, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{1, 1, 3, 128}, {1, 1, 3, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{1, 1, 3, 128}, {1, 1, 3, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 11, 3, 128}, {24, 11, 3, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 11, 3, 128}, {24, 11, 3, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 512);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// BAB 模板：cos B=1 广播，UB 太小
+TEST_F(ApplyRotaryPosEmbTiling, arpe_neg_bab_ub_overflow)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{1, 1, 1, 128}, {1, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{1, 1, 1, 128}, {1, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 512);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// BAB 正向：cos B=1 广播（layout BSND），tiling key 20020
+TEST_F(ApplyRotaryPosEmbTiling, arpe_fp16_bab_broadcast_right)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{1, 1, 1, 128}, {1, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{1, 1, 1, 128}, {1, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 196608);
+    uint64_t expectTilingKey = 20020;
+    string expectTilingData = "24 0 1 128 11 1 24 1 1 1 0 1 0 0 1 0 1 11 11 1 1 1 1 128 0 ";
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, {});
+}
+
+// 0 维输入触发全维为正校验
+TEST_F(ApplyRotaryPosEmbTiling, arpe_neg_zero_dim)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 0, 11, 128}, {24, 0, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 0, 1, 128}, {24, 0, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 0, 1, 128}, {24, 0, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 0, 1, 128}, {24, 0, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 0, 11, 128}, {24, 0, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 0, 1, 128}, {24, 0, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// layout 非法
+TEST_F(ApplyRotaryPosEmbTiling, arpe_neg_layout_invalid)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(9)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// D 超过上限
+TEST_F(ApplyRotaryPosEmbTiling, arpe_neg_d_gt_limit)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "ApplyRotaryPosEmb",
+        {
+            {{{24, 1, 11, 2048}, {24, 1, 11, 2048}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 1, 2048}, {24, 1, 1, 2048}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 1, 2048}, {24, 1, 1, 2048}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 1, 2048}, {24, 1, 1, 2048}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{{24, 1, 11, 2048}, {24, 1, 11, 2048}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 1, 2048}, {24, 1, 1, 2048}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+        &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// quarter 模式 D 不整除 4
+TEST_F(ApplyRotaryPosEmbTiling, arpe_neg_quarter_d_not_div4)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "ApplyRotaryPosEmb",
+        {
+            {{{24, 1, 11, 126}, {24, 1, 11, 126}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 1, 126}, {24, 1, 1, 126}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 1, 126}, {24, 1, 1, 126}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 1, 126}, {24, 1, 1, 126}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{{24, 1, 11, 126}, {24, 1, 11, 126}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 1, 126}, {24, 1, 1, 126}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("quarter")}},
+        &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// cos 与 sin shape 不同
+TEST_F(ApplyRotaryPosEmbTiling, arpe_neg_cos_ne_sin)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 64}, {24, 1, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// 输出 query shape 与输入不一致
+TEST_F(ApplyRotaryPosEmbTiling, arpe_neg_qout_ne_qin)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 1, 5, 128}, {24, 1, 5, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// 输出 key shape 与输入不一致
+TEST_F(ApplyRotaryPosEmbTiling, arpe_neg_kout_ne_kin)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 64}, {24, 1, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// 5 维输入（rank 不合法）
+TEST_F(ApplyRotaryPosEmbTiling, arpe_neg_rank5)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "ApplyRotaryPosEmb",
+        {
+            {{{24, 1, 1, 11, 128}, {24, 1, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 1, 1, 128}, {24, 1, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 1, 1, 128}, {24, 1, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 1, 1, 128}, {24, 1, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{{24, 1, 1, 11, 128}, {24, 1, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{24, 1, 1, 1, 128}, {24, 1, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+        &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// key dtype 与 query 不一致
+TEST_F(ApplyRotaryPosEmbTiling, arpe_neg_dtype_mismatch)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 1, 11, 128}, {24, 1, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 1, 128}, {24, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// TND 正向（layout=4，3D）
+TEST_F(ApplyRotaryPosEmbTiling, arpe_fp16_tnd_right)
+{
+    optiling::ApplyRotaryPosEmbCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara("ApplyRotaryPosEmb",
+                                              {
+                                                  {{{24, 11, 128}, {24, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 11, 128}, {24, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 128}, {24, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 1, 128}, {24, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{24, 11, 128}, {24, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{24, 11, 128}, {24, 11, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {{"layout", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+                                               {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<string>("half")}},
+                                              &compileInfo, "Ascend950", 40, 196608);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, UINT64_MAX);
+}

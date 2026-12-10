@@ -22,6 +22,7 @@ constexpr int64_t MIN_UB_LOAD_D_NUM = 4; // q/k, qout/kout 或sin, cos开doubleb
 constexpr uint32_t DOUBLE_BUFFER = 2;
 constexpr int64_t MIN_COPY_BLOCK_COUNT = 4095;
 constexpr int64_t TILING_KEY_BAB = 20020;
+constexpr int64_t COS_INDEX = 2;
 
 class ApplyRotaryPosEmbTilingBAB : public ApplyRotaryPosEmbRegbaseTilingBaseClass {
 public:
@@ -89,13 +90,15 @@ ge::graphStatus ApplyRotaryPosEmbTilingBAB::DoOpTiling()
     coreNum_ = aicoreParams_.numBlocks;
     ge::graphStatus status = SplitUb();
     if (status != ge::GRAPH_SUCCESS) {
-        OP_LOGE(context_->GetNodeName(), "SplitUb Failed.");
+        // The detail has already been reported by SplitUb, so this log must not report the error again.
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "SplitUb failed.");
         return ge::GRAPH_FAILED;
     }
     SplitCore();
     if (blockNumB_ * blockNumS_ > coreNum_) {
-        OP_LOGE(context_->GetNodeName(), "split coreNum [%ld] larger than coreNum [%ld]", blockNumB_ * blockNumS_,
-                coreNum_);
+        OP_LOGE(context_->GetNodeName(),
+                "The core num %ld after split is larger than the platform core num %ld, which should not exceed it.",
+                blockNumB_ * blockNumS_, coreNum_);
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -107,7 +110,10 @@ void ApplyRotaryPosEmbTilingBAB::SplitCore()
     auto blockFactorB1 = Ops::Base::CeilDiv(b_, coreNum_);
     auto blockNumB1 = Ops::Base::CeilDiv(b_, blockFactorB1);
     if (blockNumB1 == 0) {
-        OP_LOGE(context_->GetNodeName(), "blockNumB1 can't be 0.");
+        OP_LOGE(
+            context_->GetNodeName(),
+            "The block num %ld of the B axis is invalid, which should be greater than 0. B is %ld, core num is %ld.",
+            blockNumB1, b_, coreNum_);
         return;
     }
     auto blockNumS1 = std::min(coreNum_ / blockNumB1, s_);
@@ -118,7 +124,10 @@ void ApplyRotaryPosEmbTilingBAB::SplitCore()
     auto blockFactorS2 = Ops::Base::CeilDiv(s_, coreNum_);
     auto blockNumS2 = Ops::Base::CeilDiv(s_, blockFactorS2);
     if (blockNumS2 == 0) {
-        OP_LOGE(context_->GetNodeName(), "blockNumS2 can't be 0.");
+        OP_LOGE(
+            context_->GetNodeName(),
+            "The block num %ld of the S axis is invalid, which should be greater than 0. S is %ld, core num is %ld.",
+            blockNumS2, s_, coreNum_);
         return;
     }
     auto blockNumB2 = std::min(coreNum_ / blockNumS2, b_);
@@ -144,7 +153,6 @@ void ApplyRotaryPosEmbTilingBAB::SplitCore()
         usedCoreNum_ = usedCoreNum2;
         ubFactorS_ = ubFactorS2;
     }
-    return;
 }
 
 ge::graphStatus ApplyRotaryPosEmbTilingBAB::SplitUb()
@@ -154,7 +162,12 @@ ge::graphStatus ApplyRotaryPosEmbTilingBAB::SplitUb()
     // interleave模式需要补pad, D对齐
     int64_t canLoadDNum = Ops::Base::FloorDiv(ubSize_, dAlign);
     if (canLoadDNum < MIN_UB_LOAD_D_NUM + MIN_UB_LOAD_D_NUM) {
-        OP_LOGE(context_->GetNodeName(), "ubSize_ can't load 10 d_, d_ = %ld.", d_);
+        std::string reasonMsg = "The D axis of input cos is too large to load in UB: one D row occupies " +
+                                std::to_string(dAlign) + " bytes, and at least " +
+                                std::to_string(MIN_UB_LOAD_D_NUM + MIN_UB_LOAD_D_NUM) +
+                                " rows should fit in the UB size " + std::to_string(ubSize_) + " bytes";
+        std::string cosShapeStr = Ops::Base::ToString(context_->GetInputShape(COS_INDEX)->GetStorageShape());
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "cos", cosShapeStr.c_str(), reasonMsg.c_str());
         return ge::GRAPH_FAILED;
     }
     canLoadDNum = canLoadDNum / MIN_UB_LOAD_D_NUM; // 3输入1输出开doubleBuffer
@@ -162,14 +175,18 @@ ge::graphStatus ApplyRotaryPosEmbTilingBAB::SplitUb()
     ubFactorQN_ = std::min(Ops::Base::CeilDiv(qn_, ubLoopNum), MIN_COPY_BLOCK_COUNT / dSplitCoef_);
     ubLoopNumQN_ = Ops::Base::CeilDiv(qn_, ubFactorQN_);
     if (ubFactorQN_ == 0) {
-        OP_LOGE(context_->GetNodeName(), "ubFactorQN_ can't be 0.");
+        OP_LOGE(context_->GetNodeName(),
+                "The UB factor %ld of the N axis of input query is invalid, which should be greater than 0. QN is %ld.",
+                ubFactorQN_, qn_);
         return ge::GRAPH_FAILED;
     }
     ubTailFactorQN_ = (qn_ % ubFactorQN_ == 0) ? ubFactorQN_ : qn_ % ubFactorQN_;
     ubLoopNum = Ops::Base::CeilDiv(kn_, (canLoadDNum - 1));
     ubFactorKN_ = std::min(Ops::Base::CeilDiv(kn_, ubLoopNum), MIN_COPY_BLOCK_COUNT / dSplitCoef_);
     if (ubFactorKN_ == 0) {
-        OP_LOGE(context_->GetNodeName(), "ubFactorKN_ can't be 0.");
+        OP_LOGE(context_->GetNodeName(),
+                "The UB factor %ld of the N axis of input key is invalid, which should be greater than 0. KN is %ld.",
+                ubFactorKN_, kn_);
         return ge::GRAPH_FAILED;
     }
     ubLoopNumKN_ = Ops::Base::CeilDiv(kn_, ubFactorKN_);
@@ -181,7 +198,7 @@ ge::graphStatus ApplyRotaryPosEmbTilingBAB::SplitUb()
 
 void ApplyRotaryPosEmbTilingBAB::PrintTilingData()
 {
-    OP_LOGI(context_->GetNodeName(),
+    OP_LOGD(context_->GetNodeName(),
             "ApplyRotaryPosEmbTilingBAB tilingData: useCoreNum is %ld,"
             "B is %ld, S is %ld, D is %ld, QN is %ld, KN is %ld, blockNumB %ld,"
             "blockFactorB_ is %ld, blockNumS %ld, blockFactorS is %ld, ubLoopNumS is %ld,"

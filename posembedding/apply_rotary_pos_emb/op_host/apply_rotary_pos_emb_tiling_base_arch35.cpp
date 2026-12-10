@@ -37,6 +37,13 @@ constexpr int64_t D_LIMIT = 1024;
 constexpr int64_t BLOCK_SIZE = 32;
 constexpr int64_t V_REG_SIZE = 256;
 const std::vector<ge::DataType> SUPPORT_DTYPE = {ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT16};
+
+// Describe a 0-based dim index in ordinal form, e.g. 0 -> "0th dim", 3 -> "3rd dim".
+static std::string DimOrdinal(const int64_t idx)
+{
+    static const std::string ordinals[] = {"0th", "1st", "2nd", "3rd"};
+    return ordinals[static_cast<size_t>(idx)] + " dim";
+}
 } // namespace
 
 namespace optiling {
@@ -116,8 +123,7 @@ ge::graphStatus ApplyRotaryPosEmbRegbaseTilingBaseClass::CheckShapeAllPositive(c
     for (size_t i = 0; i < shape.GetDimNum(); i++) {
         if (shape.GetDim(i) <= 0) {
             if (report) {
-                std::string reasonMsg =
-                    "The shape of input " + inputNames[idx] + " can not be an invalid tensor with a negative dimension";
+                std::string reasonMsg = "All dimensions of input " + inputNames[idx] + " must be positive";
                 std::string shapeStr = ToString(shape);
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), inputNames[idx].c_str(),
                                                       shapeStr.c_str(), reasonMsg.c_str());
@@ -171,7 +177,7 @@ ge::graphStatus ApplyRotaryPosEmbRegbaseTilingBaseClass::CheckRotaryModeShapeRel
         if (d % HALF_INTERLEAVE_MODE_COEF != 0) {
             std::string reason =
                 "The D axis of input query should be divisible by " + std::to_string(HALF_INTERLEAVE_MODE_COEF) +
-                " when the attr rotary_mode is half and interleave, where D axis refers to the last dim";
+                " when the attr rotary_mode is half or interleave, where D axis refers to the last dim";
             std::string qShapeStr = ToString(qShape_);
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "query", qShapeStr.c_str(), reason.c_str());
             return ge::GRAPH_FAILED;
@@ -233,7 +239,7 @@ ge::graphStatus ApplyRotaryPosEmbRegbaseTilingBaseClass::CheckShapeRelation()
     if (cosShape_.GetDim(nIdx) != 1) {
         std::string reasonMsg = "The N axis of input cos should be 1, "
                                 "where N refers to the " +
-                                std::to_string(nIdx) + "th dim when the attr layout is " + layoutMap.at(layout_);
+                                DimOrdinal(nIdx) + " when the attr layout is " + layoutMap.at(layout_);
         std::string cosShapeStr = ToString(cosShape_);
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "cos", cosShapeStr.c_str(), reasonMsg.c_str());
         return ge::GRAPH_FAILED;
@@ -242,7 +248,7 @@ ge::graphStatus ApplyRotaryPosEmbRegbaseTilingBaseClass::CheckShapeRelation()
         std::string shapeMsg = ToString(cosShape_) + ", " + ToString(kShape_) + " and " + ToString(qShape_);
         std::string reason = "The S axes of input query, cos and key should be the same, "
                              "where S refers to the " +
-                             std::to_string(sIdx) + "th dim when the attr layout is " + layoutMap.at(layout_);
+                             DimOrdinal(sIdx) + " when the attr layout is " + layoutMap.at(layout_);
         OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "cos, key and query", shapeMsg.c_str(),
                                                reason.c_str());
         return ge::GRAPH_FAILED;
@@ -251,7 +257,7 @@ ge::graphStatus ApplyRotaryPosEmbRegbaseTilingBaseClass::CheckShapeRelation()
         std::string shapeMsg = ToString(cosShape_) + " and " + ToString(qShape_);
         std::string reasonMsg = "The D axis of input cos can not be greater than the D axis of input query, "
                                 "where D refers to the " +
-                                std::to_string(dIdx) + "th dim when the attr layout is " + layoutMap.at(layout_);
+                                DimOrdinal(dIdx) + " when the attr layout is " + layoutMap.at(layout_);
         OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "cos and query", shapeMsg.c_str(),
                                                reasonMsg.c_str());
         return ge::GRAPH_FAILED;
@@ -260,7 +266,7 @@ ge::graphStatus ApplyRotaryPosEmbRegbaseTilingBaseClass::CheckShapeRelation()
         std::string shapeMsg = ToString(kShape_) + " and " + ToString(qShape_);
         std::string reasonMsg = "The D axis of input key should be equal to the D axis of input query, "
                                 "where D refers to the " +
-                                std::to_string(dIdx) + "th dim when the attr layout is " + layoutMap.at(layout_);
+                                DimOrdinal(dIdx) + " when the attr layout is " + layoutMap.at(layout_);
         OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "key and query", shapeMsg.c_str(),
                                                reasonMsg.c_str());
         return ge::GRAPH_FAILED;
@@ -270,7 +276,7 @@ ge::graphStatus ApplyRotaryPosEmbRegbaseTilingBaseClass::CheckShapeRelation()
             std::string shapeMsg = ToString(kShape_) + " and " + ToString(qShape_);
             std::string reasonMsg = "The B axes of input query and key should be the same, "
                                     "where B refers to the " +
-                                    std::to_string(bIdx) + "th dim when the attr layout is " + layoutMap.at(layout_);
+                                    DimOrdinal(bIdx) + " when the attr layout is " + layoutMap.at(layout_);
             OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "key and query", shapeMsg.c_str(),
                                                    reasonMsg.c_str());
             return ge::GRAPH_FAILED;
@@ -279,7 +285,7 @@ ge::graphStatus ApplyRotaryPosEmbRegbaseTilingBaseClass::CheckShapeRelation()
             std::string shapeMsg = ToString(cosShape_) + " and " + ToString(qShape_);
             std::string reasonMsg = "The B axis of input cos should be 1 or equal to the B axis of input query, "
                                     "where B refers to the " +
-                                    std::to_string(bIdx) + "th dim when the attr layout is " + layoutMap.at(layout_);
+                                    DimOrdinal(bIdx) + " when the attr layout is " + layoutMap.at(layout_);
             OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "cos and query", shapeMsg.c_str(),
                                                    reasonMsg.c_str());
             return ge::GRAPH_FAILED;
