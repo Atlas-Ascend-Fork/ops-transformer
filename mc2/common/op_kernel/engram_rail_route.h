@@ -83,9 +83,9 @@ constexpr uint64_t SORT_TMP_GROUP_TILES = 32U;
 constexpr uint64_t SORT_BYTES_PER_ELEM = 21U;
 constexpr uint32_t SOFT_BARRIER_MAX_GENS = 16U; // 软 barrier 代数上限（host 预算与 kernel 环形代数同源）
 // train 流式生产 producerBuf 布局：[bank(ent/token/dst) × cap × cats | fill(cats) | emitCnt(cats) | 游标(aiv)]
-constexpr uint32_t PRODUCER_BANK_ARRAYS = 3U; // 每 bank 的数组数（ent / token / dst）
-constexpr uint32_t PRODUCER_DST_BANK = 2U;    // dst 数组在三个 bank 中的序号（ent=0 / token=1 / dst=2）
-constexpr uint32_t PRODUCER_CTL_ARRAYS = 2U;  // fill / emitCnt 两个 cats 长度段
+constexpr uint32_t PRODUCER_BANK_ARRAYS = 3U;
+constexpr uint32_t PRODUCER_DST_BANK = 2U;   // dst 数组在三个 bank 中的序号（ent=0 / token=1 / dst=2）
+constexpr uint32_t PRODUCER_CTL_ARRAYS = 2U; // fill / emitCnt 两个 cats 长度段
 // train 流式生产控制段布局：[collLive(aiv) | collDone(aiv) | fin(P×cats) | done(P) | earlyDone(P)]
 constexpr uint32_t STREAM_CTL_PER_CORE_ARRAYS = 2U;    // collLive / collDone
 constexpr uint32_t STREAM_CTL_PER_PRODUCER_TAILS = 2U; // done / earlyDone（fin 为 P×cats，另算）
@@ -267,6 +267,7 @@ constexpr uint32_t RAIL_ROWHEAD_SRC_OFF = 4U;    // 拼行 32B 头 src 字段偏
 constexpr uint32_t RAIL_ROWHEAD_ENTRY_OFF = 8U;  // 拼行 32B 头 entry 字段偏移
 constexpr uint32_t RAIL_ROWHEAD_TOKEN_OFF = 12U; // 拼行 32B 头 token 字段偏移（train REQ/RESP 回带）
 constexpr uint32_t RAIL_ROWHEAD_SRC_IDX = RAIL_ROWHEAD_SRC_OFF / RAIL_I32_BYTES;     // 行头 src 的 int32 字序
+constexpr uint32_t RAIL_ROWHEAD_DST_IDX = RAIL_ROWHEAD_DST_OFF / RAIL_I32_BYTES;     // 行头 dst 的 int32 字序
 constexpr uint32_t RAIL_ROWHEAD_ENTRY_IDX = RAIL_ROWHEAD_ENTRY_OFF / RAIL_I32_BYTES; // 行头 entry 的 int32 字序
 // 反向（grad）行头复用 entry 字段位携带「该行在 (src→dst) 流内的序号」：接收侧按序号落位，
 // 与多核并行消费的到达顺序解耦
