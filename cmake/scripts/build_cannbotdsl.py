@@ -27,6 +27,7 @@ from pathlib import Path
 
 
 _NATIVE_ARCHIVE_INDEX = "host/config/archive_info_config.json"
+_EMPTY_SHARD_KIND = "empty_dsl_shard"
 
 
 def kernel_shard(value):
@@ -434,9 +435,31 @@ def dsl_timing(soc, op, shard, phase, started, elapsed, size=0):
     )
 
 
-def prepare_ir(source, output, target, soc, inputs, jobs, shard, timing_dir=None):
+def build_device_shard(*, group, **options):
+    """Retry OpKit with the actual variant count when it rejects the requested count."""
     import opkit
 
+    try:
+        return opkit.build(group=group, **options)
+    except ValueError as error:
+        # OpKit 0.8 exposes this count through a ValueError rather than a count API.
+        overflow = re.fullmatch(
+            r"task .+ has ([1-9][0-9]*) Device calls for ([1-9][0-9]*) groups",
+            str(error),
+        )
+        if group is None or overflow is None:
+            raise
+        variants, requested = map(int, overflow.groups())
+        count, index = group
+        if requested != count or variants >= count:
+            raise
+        if index >= variants:
+            return None
+        # With count > variants, each nonempty shard owns exactly the key at index.
+        return opkit.build(group=(variants, index), **options)
+
+
+def prepare_ir(source, output, target, soc, inputs, jobs, shard, timing_dir=None):
     inputs = dict(inputs)
     # Lowering does not invoke the Host C++ compiler or archiver.
     if "environment" in inputs:
@@ -451,7 +474,7 @@ def prepare_ir(source, output, target, soc, inputs, jobs, shard, timing_dir=None
         cached = json.loads(state.read_text()) if state.is_file() else {}
         timing_path = phase_timing_path(timing_dir, source.stem, "prepare", shard)
         if (
-            (output / "ir.json").is_file()
+            (output / "manifest.json").is_file()
             and cached.get("record") == record
             and cached.get("files") == package_files(output)
         ):
@@ -464,7 +487,7 @@ def prepare_ir(source, output, target, soc, inputs, jobs, shard, timing_dir=None
         )
         with publication(output) as stage:
             started, clock = time.time(), time.monotonic()
-            package = opkit.build(
+            package = build_device_shard(
                 collectors=source.parent,
                 pattern=collector_pattern(source, None),
                 target=target,
@@ -476,7 +499,10 @@ def prepare_ir(source, output, target, soc, inputs, jobs, shard, timing_dir=None
                 group=shard,
             )
             elapsed = time.monotonic() - clock
-            Path(package).rename(stage)
+            if package is None:
+                write_json(stage / "manifest.json", {"kind": _EMPTY_SHARD_KIND})
+            else:
+                Path(package).rename(stage)
         write_json(state, dict(record=record, files=package_files(output)))
         write_timing(
             timing_path,
@@ -528,11 +554,9 @@ def select_prepared_ir(full, output, source, shard):
             "Shared Prepare requires one ordered binding per Device variant"
         )
     count, index = shard
-    if count > len(bindings):
-        raise ValueError(
-            f"{source.stem}: {len(bindings)} Device variants cannot fill {count} groups"
-        )
     selected = bindings[index::count]
+    if not selected:
+        return False
     keys = {binding["binary_key"] for binding in selected}
     task.update(keys=sorted(keys), requests=len(selected), factory_bindings=selected)
     if "mla_dispatch" in task:
@@ -562,6 +586,7 @@ def select_prepared_ir(full, output, source, shard):
     write_json(
         output / "manifest.json", dict(schema=1, kind="opkit_native_ir", files=files)
     )
+    return True
 
 
 def build(
@@ -590,6 +615,7 @@ def build(
     )
     prepared_ir = None
     shared_prepare = False
+    empty_shard = False
     if aclnn_type is None and mode != "prepare":
         ir = Path(output).absolute().parent / "prepared_lowering_ir"
         if shard is not None and inputs is not None:
@@ -599,6 +625,11 @@ def build(
                 shared_prepare = True
         if (ir / "ir.json").is_file():
             prepared_ir = ir
+        elif shard is not None and (ir / "manifest.json").is_file():
+            manifest = json.loads((ir / "manifest.json").read_text())
+            empty_shard = manifest.get("kind") == _EMPTY_SHARD_KIND
+    if empty_shard:
+        record["empty_shard"] = True
     if shard is not None:
         record["kernel_shard"] = list(shard)
     if mode == "prepare":
@@ -634,20 +665,27 @@ def build(
                 )
             )
             if prepared_ir is not None:
-                # Keep OpKit's default layout inside the temporary publication.
+                # A cold Prepare may have retried with fewer groups. Use the
+                # saved selection for OpKit, while retaining the CI task identity.
+                effective_group = shard
+                if shard is not None and not shared_prepare:
+                    ir = json.loads((prepared_ir / "ir.json").read_text())
+                    group = ir["selection"]["group"]
+                    effective_group = tuple(group) if group is not None else None
                 workspace = stage.parent / "opkit"
-                ir_root = (
-                    workspace
-                    if shard is None
-                    else workspace / "shards" / f"{shard[0]}-{shard[1]}"
-                )
+                ir_root = workspace
+                if effective_group is not None:
+                    count, index = effective_group
+                    ir_root = workspace / "shards" / f"{count}-{index}"
                 ir_root.mkdir(parents=True)
                 ir_view = ir_root / prepared_ir.name
                 if shared_prepare:
-                    select_prepared_ir(prepared_ir, ir_view, source, shard)
+                    empty_shard = not select_prepared_ir(
+                        prepared_ir, ir_view, source, shard
+                    )
                 else:
                     ir_view.symlink_to(prepared_ir, target_is_directory=True)
-                options.update(soc=soc, group=shard, out_dir=workspace)
+                options.update(soc=soc, group=effective_group, out_dir=workspace)
             else:
                 options["output"] = stage
                 if shard is not None:
@@ -655,19 +693,33 @@ def build(
             if mode == "kernel" or timing_dir:
                 start_time = time.time()
                 start_clock = time.monotonic()
-            package = opkit.build(
-                collectors=source.parent,
-                # Only ACLNN Host publication collects the L2 declaration.
-                pattern=collector_pattern(source, aclnn_type),
-                target=target,
-                mode=mode,
-                jobs=jobs,
-                **options,
-            )
+            if not empty_shard:
+                publish = (
+                    build_device_shard
+                    if shard is not None and prepared_ir is None
+                    else opkit.build
+                )
+                package = publish(
+                    collectors=source.parent,
+                    # Only ACLNN Host publication collects the L2 declaration.
+                    pattern=collector_pattern(source, aclnn_type),
+                    target=target,
+                    mode=mode,
+                    jobs=jobs,
+                    **options,
+                )
+                empty_shard = package is None
+                if prepared_ir is not None and not empty_shard:
+                    Path(package).rename(stage)
+            if empty_shard:
+                # CMake copies this directory even when a task has no binaries.
+                (stage / "kernel" / soc).mkdir(parents=True)
+                print(
+                    f"[cannbotdsl] {source.stem}: no Device variants for shard {shard}",
+                    file=sys.stderr,
+                )
             if mode == "kernel" or timing_dir:
                 duration = time.monotonic() - start_clock
-            if prepared_ir is not None:
-                Path(package).rename(stage)
             if mode == "kernel" or timing_dir:
                 size = 0
                 if mode == "kernel":

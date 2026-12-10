@@ -606,7 +606,9 @@ def grouped_def(repository_path, soc, group_size):
 
                 if soc in ai_core_configs:
                     init_oplist.append(op_name)
-    init_oplist.extend(get_dsl_ops(repository_path, soc).difference(init_oplist))
+    dsl_only_ops = get_dsl_ops(repository_path, soc).difference(init_oplist)
+    init_oplist.extend(dsl_only_ops)
+    dsl_groups = dsl_group_op_dict.get(soc, {})
     init_oplist.sort()
     special_task = ""
     special_task_moe_distribute = ""
@@ -625,8 +627,11 @@ def grouped_def(repository_path, soc, group_size):
         if op_name in op_level_list_barrier:
             special_task_barrier = special_task_barrier + str(op_name) + ","
             continue
-        if op_name in group_op_dict[soc]:
-            op_group_size = group_op_dict[soc][op_name]
+        op_group_size = group_op_dict[soc].get(op_name)
+        if op_name in dsl_only_ops:
+            # A pure DSL shard can use the same standalone task format as ASC.
+            op_group_size = dsl_groups.get(op_name, op_group_size)
+        if op_group_size is not None:
             if group_size > 1 and op_group_size > group_size:
                 op_group_size = group_size
             for i in range(op_group_size):
