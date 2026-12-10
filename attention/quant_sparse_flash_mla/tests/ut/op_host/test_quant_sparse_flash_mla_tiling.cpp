@@ -542,3 +542,36 @@ TEST_F(QuantSparseFlashMlaTiling, test_tiling_null_context_failed)
     ASSERT_NE(opImpl->tiling, nullptr);
     EXPECT_EQ(opImpl->tiling(nullptr), ge::GRAPH_FAILED);
 }
+
+// Attribute values exceeding int32 range must be rejected instead of silently truncated.
+// ori_mask_mode: low 32 bits are 4 (valid Band mode) so the pre-fix uint32 parse would pass.
+TEST_F(QuantSparseFlashMlaTiling, test_tiling_ori_mask_mode_over_int32_failed)
+{
+    QSmlaCase c;
+    c.oriMaskMode = 0x100000004LL;
+    RunQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// cmp_mask_mode: low 32 bits are 0 (valid), the pre-fix uint32 parse would pass.
+TEST_F(QuantSparseFlashMlaTiling, test_tiling_cmp_mask_mode_over_int32_failed)
+{
+    QSmlaCase c;
+    c.cmpMaskMode = 0x100000000LL;
+    RunQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// ori_win_left: low 32 bits are 127 (valid Band mode), upper bound (> int32) must be rejected.
+TEST_F(QuantSparseFlashMlaTiling, test_tiling_ori_win_left_over_int32_failed)
+{
+    QSmlaCase c;
+    c.oriWinLeft = 0x10000007FLL;
+    RunQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// ori_win_right: low 32 bits are 0 (valid Band mode), upper bound (> int32) must be rejected.
+TEST_F(QuantSparseFlashMlaTiling, test_tiling_ori_win_right_over_int32_failed)
+{
+    QSmlaCase c;
+    c.oriWinRight = 0x100000000LL;
+    RunQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}

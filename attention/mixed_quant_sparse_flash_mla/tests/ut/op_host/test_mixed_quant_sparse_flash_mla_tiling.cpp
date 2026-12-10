@@ -701,3 +701,36 @@ TEST_F(MixedQuantSparseFlashMlaTiling, MixedQuantSparseFlashMla_tiling_data_clas
     EXPECT_NE(factory.CreateTilingDataInstance("MixedQuantSparseFlashMla"), nullptr);
     EXPECT_NE(factory.CreateTilingDataInstance("MixedQuantSparseFlashMlaBaseParamsOp"), nullptr);
 }
+
+// Attribute values exceeding int32 range must be rejected instead of silently truncated.
+// ori_mask_mode: low 32 bits are 4 (valid Band mode) so the pre-fix uint32 parse would pass.
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_ori_mask_mode_over_int32_failed)
+{
+    MQSmlaCase c;
+    c.oriMaskMode = 0x100000004LL;
+    RunMQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// cmp_mask_mode: low 32 bits are 0 (valid), the pre-fix uint32 parse would pass.
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_cmp_mask_mode_over_int32_failed)
+{
+    MQSmlaCase c;
+    c.cmpMaskMode = 0x100000000LL;
+    RunMQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// ori_win_left: low 32 bits are 127 (valid Band mode), upper bound (> int32) must be rejected.
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_ori_win_left_over_int32_failed)
+{
+    MQSmlaCase c;
+    c.oriWinLeft = 0x10000007FLL;
+    RunMQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// ori_win_right: low 32 bits are 0 (valid Band mode), upper bound (> int32) must be rejected.
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_ori_win_right_over_int32_failed)
+{
+    MQSmlaCase c;
+    c.oriWinRight = 0x100000000LL;
+    RunMQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}

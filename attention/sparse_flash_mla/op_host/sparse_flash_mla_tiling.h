@@ -150,14 +150,14 @@ struct SMLAParaInfo {
     SMLATilingRequiredParaInfo softmaxLse = {nullptr, nullptr};
 
     const float* softmaxScale = nullptr;
-    const uint32_t* cmpRatio = nullptr;
-    const uint32_t* oriMaskMode = nullptr;
-    const uint32_t* cmpMaskMode = nullptr;
-    const int32_t* oriWinLeft = nullptr;
-    const int32_t* oriWinRight = nullptr;
+    const int64_t* cmpRatio = nullptr;
+    const int64_t* oriMaskMode = nullptr;
+    const int64_t* cmpMaskMode = nullptr;
+    const int64_t* oriWinLeft = nullptr;
+    const int64_t* oriWinRight = nullptr;
     const char* layoutQ = nullptr;
     const char* layoutKv = nullptr;
-    const uint32_t* topkValueMode = nullptr;
+    const int64_t* topkValueMode = nullptr;
     const bool* returnSoftmaxLse = nullptr;
 };
 

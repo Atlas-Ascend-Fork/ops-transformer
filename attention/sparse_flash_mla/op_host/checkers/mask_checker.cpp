@@ -11,6 +11,8 @@
 #include "mask_checker_sparse_flash_mla.h"
 #include "log/log.h"
 
+#include <cstdint>
+
 namespace optiling {
 namespace sparse_mla_checker {
 namespace {
@@ -31,11 +33,12 @@ ge::graphStatus MaskChecker::CheckSinglePara(const CheckContext& context) const
         context.cmpMaskMode != 0 && context.cmpMaskMode != 3, // 3: RightDownCausal模式
         OP_LOGE_FOR_INVALID_VALUE(Op(context), "cmp_mask_mode", std::to_string(context.cmpMaskMode).c_str(), "0 or 3"),
         return ge::GRAPH_FAILED);
-    OP_CHECK_IF(context.oriWinLeft < -1 || context.oriWinRight < -1,
+    OP_CHECK_IF(context.oriWinLeft < -1 || context.oriWinRight < -1 || context.oriWinLeft > INT32_MAX ||
+                    context.oriWinRight > INT32_MAX,
                 OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
                     Op(context), "ori_win_left and ori_win_right",
                     (std::to_string(context.oriWinLeft) + ", " + std::to_string(context.oriWinRight)).c_str(),
-                    "Both values must be -1 or non-negative"),
+                    "Both values must be -1 or in range [0, INT32_MAX]"),
                 return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
