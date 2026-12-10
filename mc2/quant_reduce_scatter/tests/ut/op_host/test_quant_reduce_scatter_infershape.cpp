@@ -162,6 +162,28 @@ TEST_F(QuantReduceScatterInferShapeTest, Dynamic3D)
     Mc2ExecuteTestCase(infershapeContextPara, hcomTopologyMockValues, ge::GRAPH_SUCCESS, expectOutputShape);
 }
 
+TEST_F(QuantReduceScatterInferShapeTest, Dynamic3D_SequenceAxis)
+{
+    gert::StorageShape contextStorageShape = {{1}, {}};
+    gert::StorageShape xStorageShape = {{2, -1, 5120}, {}};
+    gert::StorageShape scalesStorageShape = {{2, -1, 40}, {}};
+
+    gert::InfershapeContextPara infershapeContextPara(
+        "QuantReduceScatter",
+        {{contextStorageShape, ge::DT_INT32, ge::FORMAT_ND},
+         {xStorageShape, ge::DT_INT8, ge::FORMAT_ND},
+         {scalesStorageShape, ge::DT_FLOAT, ge::FORMAT_ND}},
+        {{{}, ge::DT_FLOAT16, ge::FORMAT_ND}},
+        {{"hccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(314572800)},
+         {"reduce_op", Ops::Transformer::AnyValue::CreateFrom<std::string>("sum")},
+         {"output_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_FLOAT16))},
+         {"world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)}});
+    Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}};
+
+    std::vector<std::vector<int64_t>> expectOutputShape = {{-1, 5120}};
+    Mc2ExecuteTestCase(infershapeContextPara, hcomTopologyMockValues, ge::GRAPH_SUCCESS, expectOutputShape);
+}
+
 TEST_F(QuantReduceScatterInferShapeTest, Dynamic2D)
 {
     gert::StorageShape contextStorageShape = {{1}, {}};

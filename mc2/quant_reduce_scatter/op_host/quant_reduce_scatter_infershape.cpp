@@ -129,7 +129,7 @@ static ge::graphStatus InferShapeQuantReduceScatter(gert::InferShapeContext* con
     // output始终是2维
     output_shape->SetDimNum(OUTPUT_INFER_SHAPE);
     if (shapeInfo.x_dim == DIM_THREE) {
-        if (shapeInfo.b == DYNAMIC_SHAPE_VALUE) {
+        if (shapeInfo.b == DYNAMIC_SHAPE_VALUE || shapeInfo.s == DYNAMIC_SHAPE_VALUE) {
             // dynamic graph
             output_shape->SetDim(0, DYNAMIC_SHAPE_VALUE);
             output_shape->SetDim(1, shapeInfo.hidden_size);
