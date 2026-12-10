@@ -43,24 +43,24 @@ TEST_F(SparseFlashAttentionGradTiling, SparseFlashAttentionGrad_910b_tiling_A1_b
     gert::TilingContextPara tilingContextPara(
         "SparseFlashAttentionGrad",
         {
-            {{{1, 64, 8, 128}, {1, 64, 8, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},   // query            input0
-            {{{1, 128, 1, 128}, {1, 128, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND}, // key              input1
+            {{{1, 64, 8, 512}, {1, 64, 8, 512}}, ge::DT_FLOAT16, ge::FORMAT_ND},   // query            input0
+            {{{1, 128, 1, 512}, {1, 128, 1, 512}}, ge::DT_FLOAT16, ge::FORMAT_ND}, // key              input1
             {{{1, 64, 1, 4}, {1, 64, 1, 4}}, ge::DT_INT32, ge::FORMAT_ND},         // sparse_indices   input2
-            {{{1, 64, 8, 128}, {1, 64, 8, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},   // d_out            input3
-            {{{1, 64, 8, 128}, {1, 64, 8, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},   // out              input4
+            {{{1, 64, 8, 512}, {1, 64, 8, 512}}, ge::DT_FLOAT16, ge::FORMAT_ND},   // d_out            input3
+            {{{1, 64, 8, 512}, {1, 64, 8, 512}}, ge::DT_FLOAT16, ge::FORMAT_ND},   // out              input4
             {{{1, 8, 64}, {1, 8, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},               // softmax_max      input5
             {{{1, 8, 64}, {1, 8, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},               // softmax_sum      input6
             {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},                               // sinks            input7 OPTIONAL
-            {{{1, 128, 1, 128}, {1, 128, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND}, // value            input8
+            {{{1, 128, 1, 512}, {1, 128, 1, 512}}, ge::DT_FLOAT16, ge::FORMAT_ND}, // value            input8
             {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                               // actual_seq_q     input9
             {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                               // actual_seq_kv    input10
             {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},                             // query_rope       input11
             {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},                             // key_rope         input12
         },
         {
-            {{{1, 64, 8, 128}, {1, 64, 8, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},   // d_query
-            {{{1, 128, 1, 128}, {1, 128, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND}, // d_key
-            {{{1, 128, 1, 128}, {1, 128, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND}, // d_value
+            {{{1, 64, 8, 512}, {1, 64, 8, 512}}, ge::DT_FLOAT16, ge::FORMAT_ND},   // d_query
+            {{{1, 128, 1, 512}, {1, 128, 1, 512}}, ge::DT_FLOAT16, ge::FORMAT_ND}, // d_key
+            {{{1, 128, 1, 512}, {1, 128, 1, 512}}, ge::DT_FLOAT16, ge::FORMAT_ND}, // d_value
             {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},                             // d_query_rope
             {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND}                              // d_key_rope
         },
@@ -83,23 +83,23 @@ TEST_F(SparseFlashAttentionGradTiling, SparseFlashAttentionGrad_910b_tiling_A2_b
     gert::TilingContextPara tilingContextPara(
         "SparseFlashAttentionGrad",
         {
-            {{{2, 32, 16, 128}, {2, 32, 16, 128}}, ge::DT_BF16, ge::FORMAT_ND}, // query            input0
-            {{{2, 64, 1, 128}, {2, 64, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},   // key              input1
+            {{{2, 32, 16, 512}, {2, 32, 16, 512}}, ge::DT_BF16, ge::FORMAT_ND}, // query            input0
+            {{{2, 64, 1, 512}, {2, 64, 1, 512}}, ge::DT_BF16, ge::FORMAT_ND},   // key              input1
             {{{2, 32, 1, 8}, {2, 32, 1, 8}}, ge::DT_INT32, ge::FORMAT_ND},      // sparse_indices   input2
-            {{{2, 32, 16, 128}, {2, 32, 16, 128}}, ge::DT_BF16, ge::FORMAT_ND}, // d_out            input3
-            {{{2, 32, 16, 128}, {2, 32, 16, 128}}, ge::DT_BF16, ge::FORMAT_ND}, // out              input4
+            {{{2, 32, 16, 512}, {2, 32, 16, 512}}, ge::DT_BF16, ge::FORMAT_ND}, // d_out            input3
+            {{{2, 32, 16, 512}, {2, 32, 16, 512}}, ge::DT_BF16, ge::FORMAT_ND}, // out              input4
             {{{2, 16, 32}, {2, 16, 32}}, ge::DT_FLOAT, ge::FORMAT_ND},          // softmax_max      input5
             {{{2, 16, 32}, {2, 16, 32}}, ge::DT_FLOAT, ge::FORMAT_ND},          // softmax_sum      input6
             {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},                            // sinks            input7 OPTIONAL
-            {{{2, 64, 1, 128}, {2, 64, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},   // value            input8
+            {{{2, 64, 1, 512}, {2, 64, 1, 512}}, ge::DT_BF16, ge::FORMAT_ND},   // value            input8
             {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // actual_seq_q     input9
             {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // actual_seq_kv    input10
             {{{}, {}}, ge::DT_BF16, ge::FORMAT_ND},                             // query_rope       input11
             {{{}, {}}, ge::DT_BF16, ge::FORMAT_ND},                             // key_rope         input12
         },
-        {{{{2, 32, 16, 128}, {2, 32, 16, 128}}, ge::DT_BF16, ge::FORMAT_ND},
-         {{{2, 64, 1, 128}, {2, 64, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},
-         {{{2, 64, 1, 128}, {2, 64, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},
+        {{{{2, 32, 16, 512}, {2, 32, 16, 512}}, ge::DT_BF16, ge::FORMAT_ND},
+         {{{2, 64, 1, 512}, {2, 64, 1, 512}}, ge::DT_BF16, ge::FORMAT_ND},
+         {{{2, 64, 1, 512}, {2, 64, 1, 512}}, ge::DT_BF16, ge::FORMAT_ND},
          {{{}, {}}, ge::DT_BF16, ge::FORMAT_ND},
          {{{}, {}}, ge::DT_BF16, ge::FORMAT_ND}},
         {{"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.0883883476f)},
@@ -121,23 +121,23 @@ TEST_F(SparseFlashAttentionGradTiling, SparseFlashAttentionGrad_910b_tiling_A3_b
     gert::TilingContextPara tilingContextPara(
         "SparseFlashAttentionGrad",
         {
-            {{{1, 64, 8, 128}, {1, 64, 8, 128}}, ge::DT_BF16, ge::FORMAT_ND},   // query            input0
-            {{{1, 128, 1, 128}, {1, 128, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND}, // key              input1
+            {{{1, 64, 8, 512}, {1, 64, 8, 512}}, ge::DT_BF16, ge::FORMAT_ND},   // query            input0
+            {{{1, 128, 1, 512}, {1, 128, 1, 512}}, ge::DT_BF16, ge::FORMAT_ND}, // key              input1
             {{{1, 64, 1, 4}, {1, 64, 1, 4}}, ge::DT_INT32, ge::FORMAT_ND},      // sparse_indices   input2
-            {{{1, 64, 8, 128}, {1, 64, 8, 128}}, ge::DT_BF16, ge::FORMAT_ND},   // d_out            input3
-            {{{1, 64, 8, 128}, {1, 64, 8, 128}}, ge::DT_BF16, ge::FORMAT_ND},   // out              input4
+            {{{1, 64, 8, 512}, {1, 64, 8, 512}}, ge::DT_BF16, ge::FORMAT_ND},   // d_out            input3
+            {{{1, 64, 8, 512}, {1, 64, 8, 512}}, ge::DT_BF16, ge::FORMAT_ND},   // out              input4
             {{{1, 8, 64}, {1, 8, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},            // softmax_max      input5
             {{{1, 8, 64}, {1, 8, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},            // softmax_sum      input6
             {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},                            // sinks            input7 OPTIONAL
-            {{{1, 128, 1, 128}, {1, 128, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND}, // value            input8
+            {{{1, 128, 1, 512}, {1, 128, 1, 512}}, ge::DT_BF16, ge::FORMAT_ND}, // value            input8
             {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // actual_seq_q     input9
             {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // actual_seq_kv    input10
             {{{1, 64, 8, 64}, {1, 64, 8, 64}}, ge::DT_BF16, ge::FORMAT_ND},     // query_rope       input11
             {{{1, 128, 1, 64}, {1, 128, 1, 64}}, ge::DT_BF16, ge::FORMAT_ND},   // key_rope         input12
         },
-        {{{{1, 64, 8, 128}, {1, 64, 8, 128}}, ge::DT_BF16, ge::FORMAT_ND},
-         {{{1, 128, 1, 128}, {1, 128, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},
-         {{{1, 128, 1, 128}, {1, 128, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},
+        {{{{1, 64, 8, 512}, {1, 64, 8, 512}}, ge::DT_BF16, ge::FORMAT_ND},
+         {{{1, 128, 1, 512}, {1, 128, 1, 512}}, ge::DT_BF16, ge::FORMAT_ND},
+         {{{1, 128, 1, 512}, {1, 128, 1, 512}}, ge::DT_BF16, ge::FORMAT_ND},
          {{{1, 64, 8, 64}, {1, 64, 8, 64}}, ge::DT_BF16, ge::FORMAT_ND},
          {{{1, 128, 1, 64}, {1, 128, 1, 64}}, ge::DT_BF16, ge::FORMAT_ND}},
         {{"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.0883883476f)},
@@ -162,23 +162,23 @@ TEST_F(SparseFlashAttentionGradTiling, SparseFlashAttentionGrad_910b_tiling_A4_t
     gert::TilingContextPara tilingContextPara(
         "SparseFlashAttentionGrad",
         {
-            {{{64, 8, 128}, {64, 8, 128}}, ge::DT_BF16, ge::FORMAT_ND},       // query            input0
-            {{{128, 1, 128}, {128, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},     // key              input1
+            {{{64, 8, 512}, {64, 8, 512}}, ge::DT_BF16, ge::FORMAT_ND},       // query            input0
+            {{{128, 1, 512}, {128, 1, 512}}, ge::DT_BF16, ge::FORMAT_ND},     // key              input1
             {{{64, 1, 4}, {64, 1, 4}}, ge::DT_INT32, ge::FORMAT_ND},          // sparse_indices   input2
-            {{{64, 8, 128}, {64, 8, 128}}, ge::DT_BF16, ge::FORMAT_ND},       // d_out            input3
-            {{{64, 8, 128}, {64, 8, 128}}, ge::DT_BF16, ge::FORMAT_ND},       // out              input4
+            {{{64, 8, 512}, {64, 8, 512}}, ge::DT_BF16, ge::FORMAT_ND},       // d_out            input3
+            {{{64, 8, 512}, {64, 8, 512}}, ge::DT_BF16, ge::FORMAT_ND},       // out              input4
             {{{1, 64, 8}, {1, 64, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},          // softmax_max      input5
             {{{1, 64, 8}, {1, 64, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},          // softmax_sum      input6
             {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},                          // sinks            input7 OPTIONAL
-            {{{128, 1, 128}, {128, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},     // value            input8
+            {{{128, 1, 512}, {128, 1, 512}}, ge::DT_BF16, ge::FORMAT_ND},     // value            input8
             {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND, true, actualSeqQList},  // actual_seq_q     input9
             {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND, true, actualSeqKvList}, // actual_seq_kv    input10
             {{{}, {}}, ge::DT_BF16, ge::FORMAT_ND},                           // query_rope       input11
             {{{}, {}}, ge::DT_BF16, ge::FORMAT_ND},                           // key_rope         input12
         },
-        {{{{64, 8, 128}, {64, 8, 128}}, ge::DT_BF16, ge::FORMAT_ND},
-         {{{128, 1, 128}, {128, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},
-         {{{128, 1, 128}, {128, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},
+        {{{{64, 8, 512}, {64, 8, 512}}, ge::DT_BF16, ge::FORMAT_ND},
+         {{{128, 1, 512}, {128, 1, 512}}, ge::DT_BF16, ge::FORMAT_ND},
+         {{{128, 1, 512}, {128, 1, 512}}, ge::DT_BF16, ge::FORMAT_ND},
          {{{}, {}}, ge::DT_BF16, ge::FORMAT_ND},
          {{{}, {}}, ge::DT_BF16, ge::FORMAT_ND}},
         {{"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.0883883476f)},

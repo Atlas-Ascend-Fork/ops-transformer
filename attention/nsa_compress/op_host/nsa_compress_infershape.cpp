@@ -42,14 +42,18 @@ static ge::graphStatus InferShapeNsaCompress(gert::InferShapeContext* context)
     uint32_t batchSize = actSeqLenShape->GetDim(0);
 
     const gert::Tensor* actSeqLenTensor = context->GetOptionalInputTensor(ACTSEQLEN_INPUT_INDEX);
+    OP_CHECK_NULL_WITH_CONTEXT(context, actSeqLenTensor);
     const int64_t* actualSeqLen = actSeqLenTensor->GetData<int64_t>();
     OP_CHECK_NULL_WITH_CONTEXT(context, actualSeqLen);
 
     const gert::RuntimeAttrs* attrs = context->GetAttrs();
+    OP_CHECK_NULL_WITH_CONTEXT(context, attrs);
     auto compressBlockSizePtr = attrs->GetAttrPointer<int64_t>(COMPRESSBLOCKSIZE_ATTRS_INDEX);
+    OP_CHECK_NULL_WITH_CONTEXT(context, compressBlockSizePtr);
     uint32_t compressBlockSize = *compressBlockSizePtr;
 
     auto compressStridePtr = attrs->GetAttrPointer<int64_t>(COMPRESSSTRIDE_ATTRS_INDEX);
+    OP_CHECK_NULL_WITH_CONTEXT(context, compressStridePtr);
     uint32_t compressStride = *compressStridePtr;
     if (compressStride == 0) {
         OP_LOGE(context, "compressStride should not be zero.");
@@ -68,6 +72,7 @@ static ge::graphStatus InferShapeNsaCompress(gert::InferShapeContext* context)
     gert::Shape out = gert::Shape({compressKvNum, headNums, headDims});
 
     gert::Shape* yShape = context->GetOutputShape(OUTPUT_INDEX);
+    OP_CHECK_NULL_WITH_CONTEXT(context, yShape);
     *yShape = out;
     return ge::GRAPH_SUCCESS;
 }

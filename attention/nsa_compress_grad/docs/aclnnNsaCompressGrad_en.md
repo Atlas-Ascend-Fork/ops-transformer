@@ -61,6 +61,24 @@ aclnnStatus aclnnNsaCompressGradGetWorkspaceSize(
   aclOpExecutor    **executor)
 ```
 
+If the actual sequence lengths are supplied as a one-dimensional INT64 tensor, call the first-phase API below. The sequence-length values follow the same rules as the array input and are interpreted according to actSeqLenType. The other parameters have the same meanings as in aclnnNsaCompressGradGetWorkspaceSize. Use aclnnNsaCompressGrad for the second phase.
+
+```c++
+aclnnStatus aclnnNsaCompressGradTensorGetWorkspaceSize(
+  const aclTensor   *outputGrad,
+  const aclTensor   *input,
+  const aclTensor   *weight,
+  const aclTensor   *actSeqLenOptionalOptional,
+  int64_t            compressBlockSize,
+  int64_t            compressStride,
+  int64_t            actSeqLenType,
+  char              *layoutOptionalOptional,
+  const aclTensor   *inputGradOut,
+  const aclTensor   *weightGradOut,
+  uint64_t          *workspaceSize,
+  aclOpExecutor    **executor)
+```
+
 ```c++
 aclnnStatus aclnnNsaCompressGrad(
   void          *workspace,

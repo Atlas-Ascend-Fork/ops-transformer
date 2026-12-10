@@ -775,7 +775,7 @@ ge::graphStatus FlashAttentionScoreGradTilingS1s2Bn2gs1s2SameAb::GetBaseShapeInf
     const gert::StorageShape* valueShape = context_->GetInputShape(VALUE);
     const gert::StorageShape* dyShape = context_->GetInputShape(DY);
 
-    int64_t headNum = *context_->GetAttrs()->GetAttrPointer<int>(HEAD_NUM);
+    int64_t headNum = *context_->GetAttrs()->GetAttrPointer<int64_t>(HEAD_NUM);
     const char* inputLayout = context_->GetAttrs()->GetAttrPointer<char>(INPUT_LAYOUT);
 
     OP_CHECK_IF(

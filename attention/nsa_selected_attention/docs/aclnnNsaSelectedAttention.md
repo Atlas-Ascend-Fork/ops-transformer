@@ -596,9 +596,10 @@ int main()
     aclIntArray *actualSeqQLenOptional = aclCreateIntArray(actualSeqQLenVec.data(), actualSeqQLenVec.size());
     aclIntArray *actualSeqKvLenOptional = aclCreateIntArray(actualSeqKvLenVec.data(), actualSeqKvLenVec.size());
 
-    std::vector<aclFloat16> qHostData(GetShapeSize(qShape), 1);
-    std::vector<aclFloat16> kHostData(GetShapeSize(kShape), 1);
-    std::vector<aclFloat16> vHostData(GetShapeSize(vShape), 1);
+    const aclFloat16 fp16One = aclFloatToFloat16(1.0f);
+    std::vector<aclFloat16> qHostData(GetShapeSize(qShape), fp16One);
+    std::vector<aclFloat16> kHostData(GetShapeSize(kShape), fp16One);
+    std::vector<aclFloat16> vHostData(GetShapeSize(vShape), fp16One);
     std::vector<int32_t> topkIndicesHostData(GetShapeSize(topKIndicesShape), 2);
     std::vector<float> attentionOutHostData(GetShapeSize(attentionOutShape), 0.0);
     std::vector<float> softmaxMaxHostData(GetShapeSize(softmaxMaxShape), 0.0);

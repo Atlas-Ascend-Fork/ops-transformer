@@ -95,7 +95,7 @@ ge::graphStatus FlashAttentionScoreGraTilingBasicDet::SetAttrsInfo()
                 return ge::GRAPH_FAILED);
 
     if (context_->GetAttrs()->GetAttrNum() > static_cast<size_t>(PSETYPE)) {
-        auto pseTypePtr = context_->GetAttrs()->GetAttrPointer<int>(PSETYPE);
+        auto pseTypePtr = context_->GetAttrs()->GetAttrPointer<int64_t>(PSETYPE);
         OP_CHECK_IF(pseTypePtr == nullptr,
                     OP_LOGE(context_, "FlashAttentionScoreGradBasicDet pse_type attribute is null."),
                     return ge::GRAPH_FAILED);
@@ -110,7 +110,7 @@ ge::graphStatus FlashAttentionScoreGraTilingBasicDet::SetBaseInfo()
     OP_CHECK_IF(context_->GetInputDesc(QUERY) == nullptr,
                 OP_LOGE(context_, "FlashAttentionScoreGradBasicDet query input desc is null."),
                 return ge::GRAPH_FAILED);
-    int64_t headNum = *context_->GetAttrs()->GetAttrPointer<int>(HEAD_NUM);
+    int64_t headNum = *context_->GetAttrs()->GetAttrPointer<int64_t>(HEAD_NUM);
     const gert::StorageShape* queryShape = context_->GetInputShape(0);
     const gert::StorageShape* keyShape = context_->GetInputShape(1);
     const gert::StorageShape* valueShape = context_->GetInputShape(2);

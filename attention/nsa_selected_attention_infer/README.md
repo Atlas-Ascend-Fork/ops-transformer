@@ -1,6 +1,6 @@
 # NsaSelectedAttentionInfer
 
-# 产品支持情况
+## 产品支持情况
 
 |产品      | 是否支持 |
 |:----------------------------|:-----------:|
@@ -13,7 +13,7 @@
 |<term>Kirin X90处理器系列产品</term> | √ |
 |<term>Kirin 9030处理器系列产品</term> | √ |
 
-# 功能说明
+## 功能说明
 
 - 算子功能：Native Sparse Attention推理过程中，Selected Attention的计算。
 - 计算公式：
@@ -28,7 +28,7 @@
 
   其中$query$和$key_{topk}^T$乘积代表输入$x$的注意力，为避免该值变得过大，通常除以$d$的开根号进行缩放，并对每行进行softmax归一化，与$value_{topk}$相乘后得到一个$n*d$的矩阵。
 
-# 参数说明
+## 参数说明
 
 <div style="overflow-x: auto;">
   <table style="table-layout: fixed; width: 902px; border-collapse: collapse; border: 1px solid #ccc;">
@@ -176,7 +176,7 @@
 
 - <term>Kirin X90处理器系列产品</term>、<term>Kirin 9030处理器系列产品</term>: 不支持BFLOAT16。
 
-# 约束说明
+## 约束说明
 
 - 参数query中的N和numHeads值相等，key、value的N和numKeyValueHeads值相等，并且numHeads是numKeyValueHeads的倍数。
 - 参数query中的D和key的D(H/numKeyValueHeads)值相等，value的D(H/numKeyValueHeads)和output的D值相等。
@@ -194,7 +194,7 @@
   - 仅支持selectBlockSize取值为16的整数倍，最大支持到128。
   - selectBlockCount上限满足selectBlockCount * selectBlockSize <= MaxKvSeqlen，MaxKvSeqlen = Max(actualSelKvSeqLenOptional)。
 
-# 调用说明
+## 调用说明
 
 | 调用方式  | 样例代码                                                                | 说明                                                                                          |
 | ----------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |

@@ -2,7 +2,7 @@
 
 English | [简体中文](./README.md)
 
-# Product Support
+## Product Support
 
 |Product      | Supported |
 |:----------------------------|:-----------:|
@@ -15,7 +15,7 @@ English | [简体中文](./README.md)
 |<term>Kirin X90 processor products</term> | √ |
 |<term>Kirin 9030 processor products</term> | √ |
 
-# Function Description
+## Function Description
 
 - Operator function: Computes Selected Attention during Native Sparse Attention inference.
 - Calculation formula:
@@ -30,7 +30,7 @@ English | [简体中文](./README.md)
 
   The product of $query$ and $key_{topk}^T$ represents the attention of the input $x$. To prevent this value from becoming too large, it is usually scaled by dividing by the square root of $d$, then normalized row by row with softmax, and multiplied by $value_{topk}$ to obtain a matrix of the dimension $n*d$.
 
-# Parameter Description
+## Parameter Description
 
 <div style="overflow-x: auto;">
   <table style="table-layout: fixed; width: 902px; border-collapse: collapse; border: 1px solid #ccc;">
@@ -178,7 +178,7 @@ English | [简体中文](./README.md)
 
 - <term>Kirin X90 processor products</term> and <term>Kirin 9030 processor products</term>: BFLOAT16 is not supported.
 
-# Constraints
+## Constraints
 
 - The N of query equals numHeads, the N of key and value equals numKeyValueHeads, and numHeads is a multiple of numKeyValueHeads.
 - The D of query equals the D (H/numKeyValueHeads) of key, and the D (H/numKeyValueHeads) of value equals the D of output.
@@ -196,7 +196,7 @@ English | [简体中文](./README.md)
   - Only a selectBlockSize that is a multiple of 16 is supported, with a maximum of 128.
   - The upper limit of selectBlockCount satisfies selectBlockCount * selectBlockSize <= MaxKvSeqlen, where MaxKvSeqlen = Max(actualSelKvSeqLenOptional).
 
-# Calling Description
+## Calling Description
 
 | Calling Method  | Sample Code                                                                | Description                                                                                          |
 | ----------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |

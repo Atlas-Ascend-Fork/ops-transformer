@@ -27,7 +27,7 @@
 
 - Description: The SparselightningIndexerGradKlLoss operator is the backward operator of LightningIndexer, with an additional fused loss computation function. The LightningIndexer operator selects the TopK highest intrinsic connections between QueryToken and KeyToken and stores them in SparseIndices, thereby reducing the computation workload of Attention in long-sequence scenarios and accelerating the inference and training performance of long-sequence networks.
 
-- aclnnSparseLightningIndexerGradKLLossV2 adds the sinks parameter to aclnnSparseLightningIndexerGradKLLoss. The sinks parameter is used to correct the normalization factor of the target distribution (p). Supported only on Ascend 950PR&950DT products.
+- aclnnSparseLightningIndexerGradKLLossV2 adds the sinksOptional parameter to aclnnSparseLightningIndexerGradKLLoss. The sinksOptional parameter is used to correct the normalization factor of the target distribution (p). Supported only on Ascend 950PR&950DT products.
 
 - Formula:
    The formula for computing the value used to obtain Top-k can be expressed as:
@@ -86,15 +86,15 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2GetWorkspaceSize(
     const aclTensor     *key,
     const aclTensor     *queryIndex,
     const aclTensor     *keyIndex,
-    const aclTensor     *weights,
+    const aclTensor     *weight,
     const aclTensor     *sparseIndices,
     const aclTensor     *softmaxMax,
     const aclTensor     *softmaxSum,
-    const aclTensor     *queryRope,
-    const aclTensor     *keyRope,
-    const aclIntArray   *actualSeqLengthsQuery,
-    const aclIntArray   *actualSeqLengthsKey,
-    const aclTensor     *sinks,
+    const aclTensor     *queryRopeOptional,
+    const aclTensor     *keyRopeOptional,
+    const aclIntArray   *actualSeqLengthsQueryOptional,
+    const aclIntArray   *actualSeqLengthsKeyOptional,
+    const aclTensor     *sinksOptional,
     double               scaleValue,
     char                *layout,
     int64_t              sparseMode,
@@ -103,7 +103,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2GetWorkspaceSize(
     bool                 deterministic,
     const aclTensor     *dQueryIndex,
     const aclTensor     *dKeyIndex,
-    const aclTensor     *dWeights,
+    const aclTensor     *dWeight,
     const aclTensor     *loss,
     uint64_t            *workspaceSize,
     aclOpExecutor       **executor)
@@ -114,7 +114,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
     void             *workspace,
     uint64_t          workspaceSize,
     aclOpExecutor    *executor,
-    aclrtStream       stream)
+    const aclrtStream stream)
 ```
 
 ## aclnnSparseLightningIndexerGradKLLossV2GetWorkspaceSize
@@ -201,7 +201,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
             <td>√</td>
         </tr>
         <tr>
-            <td>weights</td>
+            <td>weight</td>
             <td>Input</td>
             <td>Weight.</td>
             <td>Empty tensors are not supported.</td>
@@ -241,7 +241,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
             <td>√</td>
         </tr>
         <tr>
-            <td>queryRope</td>
+            <td>queryRopeOptional</td>
             <td>Input</td>
             <td>MLA rope part: output of Query position encoding.</td>
             <td>            <ul>
@@ -255,7 +255,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
             <td>√</td>
         </tr>
         <tr>
-            <td>keyRope</td>
+            <td>keyRopeOptional</td>
             <td>Input</td>
             <td>Rope part of MLA: output of Key positional encoding.</td>
             <td>            <ul>
@@ -269,7 +269,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
             <td>√</td>
         </tr>
         <tr>
-            <td>actualSeqLengthsQuery</td>
+            <td>actualSeqLengthsQueryOptional</td>
             <td>Input</td>
             <td>Number of valid Query tokens in each batch.</td>
             <td>            <ul>
@@ -285,7 +285,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
             <td>√</td>
         </tr>
         <tr>
-            <td>actualSeqLengthsKey</td>
+            <td>actualSeqLengthsKeyOptional</td>
             <td>Input</td>
             <td>Number of valid Key tokens in each batch.</td>
             <td>            <ul>
@@ -358,7 +358,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
             <td>-</td>
         </tr>
         <tr>
-        <td>sinks</td>
+        <td>sinksOptional</td>
         <td>Input</td>
         <td>Additional softmax term used to correct the normalization factor of the target distribution (p).</td>
         <td>              <ul>
@@ -404,7 +404,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
             <td>x</td>
         </tr>
         <tr>
-            <td>dWeights</td>
+            <td>dWeight</td>
             <td>Output</td>
             <td>The gradient of Weights.</td>
             <td>-</td>
@@ -471,7 +471,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
             <tr>
                 <td>ACLNN_ERR_PARAM_INVALID</td>
                 <td>161002</td>
-                <td>The data type and data format of input variables such as query, key, queryIndex, keyIndex, weights, sparseIndices, and softmaxMax are not within the supported range.</td>
+                <td>The data type and data format of input variables such as query, key, queryIndex, keyIndex, weight, sparseIndices, and softmaxMax are not within the supported range.</td>
             </tr>
             <tr>
                 <td>ACLNN_ERR_RUNTIME_ERROR</td>
@@ -530,7 +530,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
   - aclnnSparseLightningIndexerGradKLLossV2 defaults to a non-deterministic implementation. Deterministic computation can be enabled through aclrtSetSysParamOpt.
 - General Constraints
     - The data types of query, key, queryIndex, and keyIndex must be the same.
-    - If weights is not float32, the data types of query, key, queryIndex, keyIndex, and weights must be the same.
+    - If weight is not float32, the data types of query, key, queryIndex, keyIndex, and weight must be the same.
     - Handling of empty input parameters:
         - query is an empty tensor: return directly.
         - The scenario where the input is empty in the common constraints is consistent with FAG.

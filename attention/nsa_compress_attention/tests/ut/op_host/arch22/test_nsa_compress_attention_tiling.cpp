@@ -72,6 +72,8 @@ TEST_F(NsaCompressAttentionTiling, A1_TND_fp16_with_masks)
     int64_t actSeqQ[] = {kT1};
     int64_t actCmpSeqKv[] = {kT2};
     int64_t actSelSeqKv[] = {kT1 / kSelectedBlockSize};
+    constexpr int64_t kCompressedBlocksPerSelectedBlock = kSelectedBlockSize / kCompressStride;
+    constexpr int64_t kMaxSelSkv = (kS2 + kCompressedBlocksPerSelectedBlock - 1) / kCompressedBlocksPerSelectedBlock;
     auto compileInfo = MakeCompileInfo();
     gert::TilingContextPara para(
         "NsaCompressAttention",
@@ -90,8 +92,8 @@ TEST_F(NsaCompressAttentionTiling, A1_TND_fp16_with_masks)
             {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND, true, actCmpSeqKv},
             // actual_sel_seq_kvlen
             {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND, true, actSelSeqKv},
-            // topk_mask (S1, S2)
-            {{{kS1, kS2}, {kS1, kS2}}, ge::DT_BOOL, ge::FORMAT_ND},
+            // topk_mask (max(Sq), max(SelSkv))
+            {{{kS1, kMaxSelSkv}, {kS1, kMaxSelSkv}}, ge::DT_BOOL, ge::FORMAT_ND},
         },
         {
             // softmax_max     (T1, N2*G, 8)

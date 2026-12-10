@@ -101,7 +101,7 @@ ge::graphStatus FlashAttentionScoreGraTilingMla::SetAttrsInfo()
 
     fBaseParams.dropMskEnable = (dropMask != nullptr || fBaseParams.keepProb < 1.0f);
     if (context_->GetAttrs()->GetAttrNum() > static_cast<size_t>(PSETYPE)) {
-        auto pseTypePtr = context_->GetAttrs()->GetAttrPointer<int>(PSETYPE);
+        auto pseTypePtr = context_->GetAttrs()->GetAttrPointer<int64_t>(PSETYPE);
         OP_CHECK_IF(pseTypePtr == nullptr, OP_LOGE(context_, "FlashAttentionScoreGradMla pse_type attribute is null."),
                     return ge::GRAPH_FAILED);
         fBaseParams.pseEnable = (pseShape != nullptr || *pseTypePtr != 1);
