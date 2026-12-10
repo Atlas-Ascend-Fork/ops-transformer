@@ -552,6 +552,7 @@ private:
     void GenFagMetadata(uint32_t sectionNum);
     bool GenFagDeterMetadata();
     bool GenFagTndMetadata();
+    bool GenFagMetadataArch92(uint32_t sectionNum);
 
     // FAG(BN2GS1S2) split implementations (defined in flash_attn_grad_metadata_split.h)
     void SetFagSplitAxis();

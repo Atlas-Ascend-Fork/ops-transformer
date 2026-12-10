@@ -27,8 +27,8 @@
 #ifndef FLASH_ATTN_GRAD_METADATA_SPLIT_H
 #define FLASH_ATTN_GRAD_METADATA_SPLIT_H
 
-#include "flash_attn_metadata_aicpu.h"
-#include "flash_attn_grad_tnd_plan.h"
+#include "../flash_attn_metadata_aicpu.h"
+#include "../flash_attn_grad_tnd_plan.h"
 #include <algorithm>
 #include <cmath>
 #include <climits>

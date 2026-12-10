@@ -1,0 +1,379 @@
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+# -----------------------------------------------------------------------------------------------------------
+"""Old arch92 main-memory slots, with a 4KiB PyPTO UB prefix.
+
+Main UB: three interleaved MM1/MM2 pairs, then three dS/stats/P groups.
+SFMG is computed in the pre phase; pre/main/post share UB across barriers.
+"""
+
+from fag_common import (
+    CUBE_BASEM,
+    CUBE_BASEN,
+    D_CHUNK_MAXW,
+    D_NCHUNKS,
+    D_PHYS_W,
+    HEAD_DIM_ALIGN,
+    NZP_ROWS,
+    VECTOR_BASEM,
+    VECTOR_BASEN,
+)
+
+# 768 是「按窗重装」档：D_PHYS_W[768] 仍是 256，所以下面每一张图的几何与 256 档
+# 完全相同，L1 刚好铺满 512KB；差别只在 cube 侧每个 256 列窗都要从 GM 重装一次。
+_TIERS = (64, 128, 192, 256, 768)
+_L1_BYTES = 512 * 1024
+_L0AB_BYTES = 64 * 1024
+_L0C_BYTES = 256 * 1024
+_UB_BYTES = 384 * 1024
+_CV_SLOTS = {"mm1_res": 3, "mm2_res": 3, "ds": 1, "p": 1, "ds_t": 1, "p_t": 1}
+
+
+def _build_cv_mutex():
+    table, nxt = ({}, 0)
+    for name, n in _CV_SLOTS.items():
+        table[name] = list(range(nxt, nxt + n))
+        nxt += n
+    return (table, nxt)
+
+
+_CV_MTX, _CV_RESERVED = _build_cv_mutex()
+
+
+class _MutexPool:
+    """一侧核的 buffer-id 顺序发号器。
+
+    一律顺序发号、绝不复用：id 只要单射就正确，而「同一地址挂了不同号」才是
+    真正的 bug（互斥直接消失，且不会当场报错）。别名视图不在这里申请号，它们
+    直接引用被别名那块 buffer 的记录，同号是结构保证而非人为约定。
+    """
+
+    LIMIT = 32
+
+    def __init__(self, side, tag):
+        self._side, self._tag = (side, tag)
+        self._next = _CV_RESERVED
+        self.owners = {i: f"{n}(CV)" for n, ids in _CV_MTX.items() for i in ids}
+
+    def take(self, label, count):
+        if self._next + count > self.LIMIT:
+            raise AssertionError(
+                f"{self._side}({self._tag}) mutex overflow: need {self._next + count} ids, LIMIT={self.LIMIT}"
+            )
+        ids = list(range(self._next, self._next + count))
+        self._next += count
+        for i in ids:
+            self.owners[i] = label
+        return ids
+
+    def report(self):
+        free = sorted(set(range(self.LIMIT)) - set(self.owners))
+        lines = [
+            f"{self._side}({self._tag}): 用了 {len(self.owners)}/{self.LIMIT}，空闲 {len(free)} 个 -> {free}"
+        ]
+        for i in sorted(self.owners):
+            lines.append(f"   {i:>2}  {self.owners[i]}")
+        return "\n".join(lines)
+
+
+class _Arena:
+    """一块片上内存的顺序铺排。
+
+    只在 import 期执行，绝不进 trace：导出的永远是 int / list[int] 的平表，
+    因为 tile 的 ``addrs=`` / ``mutex_ids=`` 只接受 trace 期常量。
+
+    ``capacity`` 是**绝对上限**（含 ``base`` 之前的保留区），越界即断言失败。
+    """
+
+    def __init__(self, name, capacity, pool, base=0):
+        self._name = name
+        self._cap = capacity
+        self._pool = pool
+        self._cur = base
+        self.map = []
+
+    def buf(self, label, nbytes, slots=1, align=1, cv=None):
+        ids = list(_CV_MTX[cv]) if cv else self._pool.take(label, slots)
+        return {"addrs": self._place(label, nbytes, len(ids), align, ids), "mutex": ids}
+
+    def _place(self, label, nbytes, count, align, ids):
+        addrs = []
+        for i in range(count):
+            self._cur = self._cur + align - 1 & ~(align - 1)
+            addrs.append(self._cur)
+            self.map.append(
+                (f"{label}[{i}]" if count > 1 else label, self._cur, nbytes, ids[i])
+            )
+            self._cur += nbytes
+        if self._cur > self._cap:
+            raise AssertionError(
+                f"{self._name}: used 0x{self._cur:X} > cap 0x{self._cap:X}"
+            )
+        return addrs
+
+    def describe(self):
+        def size(n):
+            return f"{n // 1024}KB" if n >= 1024 else f"{n}B"
+
+        lines = [
+            f"{self._name}: 用到 0x{self._cur:06X}（{size(self._cur)} / {size(self._cap)}，余 {size(self._cap - self._cur)}）"
+        ]
+        for label, addr, nbytes, mid in self.map:
+            lock = f"mutex {mid}" if mid is not None else ""
+            lines.append(f"  0x{addr:06X}  {size(nbytes):>5}  {label:<12}{lock}")
+        return "\n".join(lines)
+
+
+def _addrs(table, field):
+    return {w: table[w][field]["addrs"] for w in table}
+
+
+def _addr(table, field):
+    return {w: table[w][field]["addrs"][0] for w in table}
+
+
+def _mutex(table, field):
+    return {w: table[w][field]["mutex"] for w in table}
+
+
+def _flat(table, field):
+    return list(table[HEAD_DIM_ALIGN][field]["mutex"])
+
+
+def _build_l1(width, pool):
+    """Old arch92 allocation order: dS/P, Q/dO pool, K/V pool."""
+    physical_width = D_PHYS_W[width]
+    ar = _Arena(f"L1 d_align={width}", _L1_BYTES, pool)
+    ds = ar.buf("ds", 256 * 128 * 2, cv="ds")
+    p = ar.buf("p", 256 * 128 * 2, cv="p")
+    do = ar.buf("do", 256 * physical_width * 2, slots=2 if width <= 128 else 1)
+    q = ar.buf("q", 256 * physical_width * 2, slots=2 if width <= 128 else 1)
+    if width <= 192:
+        k = ar.buf("k", 128 * physical_width * 2, slots=2)
+        # Old kBuffIdx starts at 0 and toggles before the first MM12 load.
+        k = {key: list(reversed(value)) for key, value in k.items()}
+        v = ar.buf("v", 128 * physical_width * 2)
+    else:
+        v = ar.buf("v", 128 * physical_width * 2)
+        k = ar.buf("k", 128 * physical_width * 2)
+    # NZ [S2,D] and ZN [D,S2] are byte-identical transpose views.
+    return {
+        "q": q,
+        "do": do,
+        "k": k,
+        "k_nd": k,
+        "v": v,
+        "ds": ds,
+        "p": p,
+        "_arenas": [ar],
+    }
+
+
+ACC_COLS = {w: max(CUBE_BASEN, D_CHUNK_MAXW[w]) for w in _TIERS}
+
+
+def _build_l0ab(width, pool):
+    """128x128 microtiles, two 32KiB slots in each 64KiB operand memory."""
+    a = _Arena(f"L0A d_align={width}", _L0AB_BYTES, pool)
+    b = _Arena(f"L0B d_align={width}", _L0AB_BYTES, pool)
+    return {
+        "l0a": a.buf("l0a", 128 * 128 * 2, slots=2),
+        "l0b": b.buf("l0b", 128 * 128 * 2, slots=2),
+        "_arenas": [a, b],
+    }
+
+
+def _build_l0c(width, pool):
+    """Four 64KiB slots; D<=128 reserves slots 2/3 for resident dK/dV."""
+    ar = _Arena(f"L0C d_align={width}", _L0C_BYTES, pool)
+    all_acc = ar.buf("acc", 128 * 128 * 4, slots=4)
+    count = 2 if width <= 128 else 4
+    acc = {key: value[:count] for key, value in all_acc.items()}
+    dk = {key: value[2:3] for key, value in all_acc.items()}
+    dv = {key: value[3:4] for key, value in all_acc.items()}
+    return {"acc": acc, "dk": dk, "dv": dv, "_arenas": [ar]}
+
+
+UB_HEAD_RESERVE = 4096
+_UB_ROW_SLOT = 512
+PRE_ELEMS = {64: 63488, 128: 63488, 192: 63360, 256: 63360, 768: 63360}
+POST_ELEMS = {w: 128 * 224 for w in _TIERS}
+# Old host DoPreSfmgTiling: four FP16 inputs and two 8-float outputs per row.
+# FRONT_ROWS = {w: (_UB_BYTES - 8 * 1024) // (w * 2 * 4 + 2 * 8 * 4) for w in _TIERS}
+FRONT_ROWS = {w: VECTOR_BASEM for w in _TIERS}
+
+
+def _build_ub(width, pool):
+    shared = _Arena("UB mm1/mm2", _UB_BYTES, pool, base=UB_HEAD_RESERVE)
+    mm1 = {"addrs": [], "mutex": list(_CV_MTX["mm1_res"])}
+    mm2 = {"addrs": [], "mutex": list(_CV_MTX["mm2_res"])}
+    for slot in range(3):
+        for name, record in (("mm1", mm1), ("mm2", mm2)):
+            record["addrs"].extend(
+                shared._place(name, 32768, 1, 1, [record["mutex"][slot]])
+            )
+    main = _Arena("UB main", _UB_BYTES, pool, base=shared._cur)
+    ds = {"addrs": [], "mutex": pool.take("ds_out", 3)}
+    stats = {"addrs": [], "mutex": pool.take("max_sum_sfmg", 3)}
+    p = {"addrs": [], "mutex": pool.take("p_out", 3)}
+    for slot in range(3):
+        for name, rec, size in (
+            ("ds_out", ds, 16640),
+            ("max_sum_sfmg", stats, 4352),
+            ("p_out", p, 16640),
+        ):
+            rec["addrs"].extend(main._place(name, size, 1, 1, [rec["mutex"][slot]]))
+    lse = {"addrs": [a + 2048 for a in stats["addrs"]], "mutex": stats["mutex"]}
+    sfmg = {"addrs": [a + 4096 for a in stats["addrs"]], "mutex": stats["mutex"]}
+    pre = _Arena(f"UB pre d_align={width}", _UB_BYTES, pool, base=UB_HEAD_RESERVE)
+    zero = pre.buf("pre_zero", PRE_ELEMS[width] * 4)
+    # # Pre-V1 follows the zero phase behind a barrier and finishes before main.
+    # front = _Arena('UB pre SFMG', _UB_BYTES, pool, base=UB_HEAD_RESERVE)
+    # No inter-phase barrier is needed:pending zero stores cannot read front
+    # zeros is selected by d_align, front by dv_align: reserve the largest
+    # zero extent so D != Dv cannot overlap arcoss two differnet tier tables
+    front = _Arena(
+        "UB pre SFMG",
+        _UB_BYTES,
+        pool,
+        base=UB_HEAD_RESERVE + max(PRE_ELEMS.values()) * 4,
+    )
+    y = front.buf("y", FRONT_ROWS[width] * min(width, 128) * 2, slots=2)
+    dy = front.buf("dy", FRONT_ROWS[width] * min(width, 128) * 2, slots=2)
+    front_sfmg = front.buf("front_sfmg", FRONT_ROWS[width] * 8 * 4, slots=2)
+    post = _Arena(f"UB post d_align={width}", _UB_BYTES, pool, base=UB_HEAD_RESERVE)
+    n = POST_ELEMS[width]
+    f32 = {"addrs": [], "mutex": pool.take("post_f32", 2)}
+    f16 = {"addrs": [], "mutex": pool.take("post_f16", 2)}
+    for slot in range(2):
+        f32["addrs"].extend(post._place("post_f32", n * 4, 1, 1, [f32["mutex"][slot]]))
+        f16["addrs"].extend(post._place("post_f16", n * 2, 1, 1, [f16["mutex"][slot]]))
+    # dsink partial staging: own 3 slots in the free UB tail (post arena ends
+    # exactly at 0x55000, cap 0x60000) - no P-ring address alias. Mutex ids
+    # reuse post-f32 round-robin: only 2 free vector ids remain in budget,
+    # and different addresses sharing an id is over-serialization, safe.
+    sink = _Arena("UB sink_part", _UB_BYTES, pool, base=0x055000)
+    sink_part = {
+        "addrs": [],
+        "mutex": [f32["mutex"][0], f32["mutex"][1], f16["mutex"][0]],
+    }
+    for slot in range(3):
+        sink_part["addrs"].extend(
+            sink._place("sink_part", 512, 1, 1, [sink_part["mutex"][slot]])
+        )
+    # dsink per-AIV private fp32 accumulator row [1, 512] (n1Size<=512):
+    # deterministic in-order accumulation, flushed once at loop end.
+    # Mutex id reuses post-f16 slot 1 (same over-serialization-safety note).
+    sink_acc = {
+        "addrs": sink._place("sink_acc", 2048, 1, 4, [f16["mutex"][1]]),
+        "mutex": [f16["mutex"][1]],
+    }
+    assert main._cur - UB_HEAD_RESERVE == 309504
+    return {
+        "y": y,
+        "dy": dy,
+        "ds_out": ds,
+        "p_out": p,
+        "stats": stats,
+        "sfmg": sfmg,
+        "lse": lse,
+        "front_sfmg": front_sfmg,
+        "mm1": mm1,
+        "mm2": mm2,
+        "zero": zero,
+        "f32": f32,
+        "f16": f16,
+        "sink_part": sink_part,
+        "sink_acc": sink_acc,
+        "_arenas": [main, shared, pre, front, post, sink],
+    }
+
+
+_CUBE_POOL = {w: _MutexPool("cube", f"d_align={w}") for w in _TIERS}
+_VEC_POOL = {w: _MutexPool("vector", f"d_align={w}") for w in _TIERS}
+_L1 = {w: _build_l1(w, _CUBE_POOL[w]) for w in _TIERS}
+_L0AB = {w: _build_l0ab(w, _CUBE_POOL[w]) for w in _TIERS}
+_L0C = {w: _build_l0c(w, _CUBE_POOL[w]) for w in _TIERS}
+_UB = {w: _build_ub(w, _VEC_POOL[w]) for w in _TIERS}
+L1_Q_ADDRS = _addrs(_L1, "q")
+L1_Q_MUTEX = _mutex(_L1, "q")
+L1_DO_ADDRS = _addrs(_L1, "do")
+L1_DO_MUTEX = _mutex(_L1, "do")
+L1_K_ADDRS = _addrs(_L1, "k")
+MTX_L1_K = _mutex(_L1, "k")
+L1_KND_ADDRS = _addrs(_L1, "k_nd")
+MTX_L1_K_ND = _mutex(_L1, "k_nd")
+L1_V_ADDR = _addr(_L1, "v")
+MTX_L1_V = _mutex(_L1, "v")
+L1_DS_ADDR = _addr(_L1, "ds")
+L1_P_ADDR = _addr(_L1, "p")
+MTX_L1_DS = list(_CV_MTX["ds"])
+MTX_L1_P = list(_CV_MTX["p"])
+MTX_L1_DS_T = list(_CV_MTX["ds_t"])
+MTX_L1_P_T = list(_CV_MTX["p_t"])
+L0AB_ADDRS = _addrs(_L0AB, "l0a")
+MTX_L0A = _mutex(_L0AB, "l0a")
+MTX_L0B = _mutex(_L0AB, "l0b")
+L0C_ACC_ADDRS = _addrs(_L0C, "acc")
+L0C_DXV_ADDRS = {w: [a + 32768 for a in addrs] for w, addrs in L0C_ACC_ADDRS.items()}
+L0C_ACC_MUTEX = _mutex(_L0C, "acc")
+UB_MM1_0, UB_MM1_1, UB_MM1_2 = _UB[HEAD_DIM_ALIGN]["mm1"]["addrs"]
+UB_MM2_0, UB_MM2_1, UB_MM2_2 = _UB[HEAD_DIM_ALIGN]["mm2"]["addrs"]
+MTX_MM1_RES = list(_CV_MTX["mm1_res"])
+MTX_MM2_RES = list(_CV_MTX["mm2_res"])
+UB_Y_ADDRS = _addrs(_UB, "y")
+UB_DY_ADDRS = _addrs(_UB, "dy")
+UB_DS_ADDRS = _addrs(_UB, "ds_out")
+UB_P_ADDRS = _addrs(_UB, "p_out")
+UB_SFMG_ADDRS = _addrs(_UB, "sfmg")
+UB_LSE_ADDRS = _addrs(_UB, "lse")
+UB_FRONT_SFMG = _addrs(_UB, "front_sfmg")
+MTX_UB_DS = _flat(_UB, "ds_out")
+MTX_UB_P = _flat(_UB, "p_out")
+MTX_UB_Y = _flat(_UB, "y")
+MTX_UB_DY = _flat(_UB, "dy")
+MTX_UB_SFMG = _flat(_UB, "sfmg")
+MTX_UB_LSE = _flat(_UB, "lse")
+MTX_UB_FRONT_SFMG = _flat(_UB, "front_sfmg")
+L0C_DK_ADDRS = _addrs(_L0C, "dk")
+L0C_DV_ADDRS = _addrs(_L0C, "dv")
+L0C_DK_MUTEX = _mutex(_L0C, "dk")
+L0C_DV_MUTEX = _mutex(_L0C, "dv")
+
+UB_PRE_ZERO = _UB[HEAD_DIM_ALIGN]["zero"]["addrs"][0]
+MTX_UB_ZERO = _flat(_UB, "zero")
+POST_F32_ADDRS = _addrs(_UB, "f32")
+POST_F16_ADDRS = _addrs(_UB, "f16")
+MTX_UB_POST_F32 = _flat(_UB, "f32")
+MTX_UB_POST_F16 = _flat(_UB, "f16")
+# Sink partial staging uses its own 3 slots in the free UB tail (0x055000),
+# no longer aliasing the P ring (that alias let V's 512B partial write race
+# MTE3's in-flight p_copy read on the shared slot). Post reduce still reuses
+# the fp32/fp16 post ping-pong buffers after dq/dk/dv have been written.
+SINK_PART_ADDRS = _addrs(_UB, "sink_part")
+MTX_UB_SINK_PART = _flat(_UB, "sink_part")
+SINK_ACC_ADDRS = _addrs(_UB, "sink_acc")
+MTX_UB_SINK_ACC = _flat(_UB, "sink_acc")
+# sink_acc placement is tier-independent (fixed base + fixed placement order),
+# so one module-level address serves every d_align tier (pypto-safe, like UB_PRE_ZERO).
+UB_SINK_ACC_ADDR = _UB[_TIERS[0]]["sink_acc"]["addrs"][0]
+SINK_ROW_POST_ADDRS = POST_F16_ADDRS
+MTX_UB_SINK_ROW_POST = MTX_UB_POST_F16
+SINK_RED_POST_ADDRS = POST_F32_ADDRS
+MTX_UB_SINK_RED_POST = MTX_UB_POST_F32
+
+
+def describe_layout(tier=HEAD_DIM_ALIGN):
+    arenas = []
+    for group in (_L1, _L0AB, _L0C, _UB):
+        arenas.extend(group[tier]["_arenas"])
+    return "\n\n".join((a.describe() for a in arenas))
+
+
+def audit_mutex(tier=HEAD_DIM_ALIGN):
+    return _CUBE_POOL[tier].report() + "\n\n" + _VEC_POOL[tier].report()

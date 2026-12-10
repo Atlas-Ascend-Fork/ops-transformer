@@ -20,7 +20,8 @@
 #include <algorithm>
 #include "log.h"
 #include "status.h"
-#include "flash_attn_grad_metadata_split.h"
+#include "arch35/flash_attn_grad_metadata_split.h"
+#include "arch92/flash_attn_grad_metadata_split_arch92.h"
 #include "../../common/op_kernel/aicpu_common.h"
 #include "../../flash_attn/op_host/arch35/flash_attn_kernel_config_arch35.h"
 #include "../../flash_attn/op_host/arch92/fa_adjust_sinner_souter_arch92.h"
@@ -155,17 +156,105 @@ uint32_t FlashAttnMetadataCpuKernel::Compute(CpuKernelContext& ctx)
 
     // FAG (Flash Attn Grad) metadata: only executed when is_grad_enabled=true.
     if (fagIsGradEnabled_) {
-        InitFagParams();
-        DoFagSparse();
-        GenFagMetadata(splitRes.sectionNum);
-        KERNEL_CHECK_FALSE(GenFagDeterMetadata(), FA_KERNEL_STATUS_PARAM_INVALID,
-                           "Generate FAG deterministic metadata failed!");
-        KERNEL_CHECK_FALSE(GenFagTndMetadata(), FA_KERNEL_STATUS_PARAM_INVALID, "Generate FAG TND metadata failed!");
+        if (socVersion_.find("Ascend960") != std::string::npos) {
+            KERNEL_CHECK_FALSE(GenFagMetadataArch92(splitRes.sectionNum), FA_KERNEL_STATUS_PARAM_INVALID,
+                               "Generate arch92 FAG metadata failed!");
+        } else {
+            InitFagParams();
+            DoFagSparse();
+            GenFagMetadata(splitRes.sectionNum);
+            KERNEL_CHECK_FALSE(GenFagDeterMetadata(), FA_KERNEL_STATUS_PARAM_INVALID,
+                               "Generate FAG deterministic metadata failed!");
+            KERNEL_CHECK_FALSE(GenFagTndMetadata(), FA_KERNEL_STATUS_PARAM_INVALID,
+                               "Generate FAG TND metadata failed!");
+        }
     }
     // ===== FAG metadata end =====
 
     KERNEL_LOG_INFO("FlashAttnMetadata Compute success.");
     return FA_KERNEL_STATUS_OK;
+}
+
+bool FlashAttnMetadataCpuKernel::GenFagMetadataArch92(uint32_t sectionNum)
+{
+    KERNEL_CHECK_FALSE(aicCoreNum_ > 0 && aicCoreNum_ <= fag_arch92::MAX_CORES && aivCoreNum_ == aicCoreNum_, false,
+                       "arch92 FAG requires 1..80 core pairs and AIC:AIV=1:1");
+    const bool isTnd = (layoutQ_ == "TND");
+    KERNEL_CHECK_FALSE(
+        (isTnd || layoutQ_ == "BSND" || layoutQ_ == "BNSD") && layoutKv_ == layoutQ_ && layoutOut_ == layoutQ_, false,
+        "arch92 FAG requires matching BSND/BNSD/TND layouts");
+    KERNEL_CHECK_FALSE(numHeadsQ_ > 0 && numHeadsKv_ > 0 && numHeadsQ_ % numHeadsKv_ == 0, false,
+                       "arch92 FAG requires positive N1/N2 and N1 divisible by N2");
+    // D/Dv 口径与 flash_attn_grad 的 IsSupportedHeadDimPair 一致：一般 Dv==D，
+    // 唯一例外是 rope 组合 D=192/Dv=128。FAG 的分核 metadata 本身与 D 无关。
+    const bool fagHeadDimOk =
+        headDim_ > 0 && headDim_ <= 768 && (headDimV_ == headDim_ || (headDim_ == 192 && headDimV_ == 128));
+    KERNEL_CHECK_FALSE(fagHeadDimOk, false, "arch92 FAG requires 0<D=Dv<=768, or the pair D=192/Dv=128");
+    auto hasData = [](Tensor* tensor) { return tensor != nullptr && tensor->NumElements() > 0; };
+    KERNEL_CHECK_FALSE(isTnd == (hasData(cuSeqlensQ_) && hasData(cuSeqlensKv_)), false,
+                       "arch92 FAG cu_seqlens must be present exactly for TND");
+    if (isTnd) {
+        KERNEL_CHECK_FALSE(batchSize_ > 0, false, "arch92 TND requires B > 0");
+        const auto cuQ = GetTensorDataAsInt64(cuSeqlensQ_);
+        const auto cuK = GetTensorDataAsInt64(cuSeqlensKv_);
+        KERNEL_CHECK_FALSE(
+            cuQ.size() == static_cast<size_t>(batchSize_) + 1 && cuK.size() == static_cast<size_t>(batchSize_) + 1,
+            false, "arch92 TND cu_seqlens size mismatch");
+        int64_t maxS1 = 0;
+        int64_t maxS2 = 0;
+        for (int64_t i = 0; i < batchSize_; ++i) {
+            const int64_t sq = static_cast<int64_t>(cuQ[i + 1]) - static_cast<int64_t>(cuQ[i]);
+            const int64_t sk = static_cast<int64_t>(cuK[i + 1]) - static_cast<int64_t>(cuK[i]);
+            KERNEL_CHECK_FALSE(sq >= 0 && sk >= 0, false, "arch92 TND cu_seqlens must be nondecreasing");
+            maxS1 = std::max(maxS1, sq);
+            maxS2 = std::max(maxS2, sk);
+        }
+        KERNEL_CHECK_FALSE(maxS1 > 0 && maxS2 > 0, false, "arch92 TND requires non-empty sequences");
+        // arch92 TND uses the dense B*N1*maxS1Outer*maxS2Outer task grid, like
+        // BSND. Per-batch real lengths only prune invalid blocks in the kernel.
+        const int64_t offset =
+            static_cast<int64_t>(METADATA_STRIDE) +
+            static_cast<int64_t>(sectionNum) * (static_cast<int64_t>(aicCoreNum_) + aivCoreNum_) * METADATA_STRIDE;
+        KERNEL_CHECK_FALSE(metadata_ != nullptr && metadata_->GetData() != nullptr && offset <= fag_arch92::MAX_I32 &&
+                               metadata_->NumElements() >= offset + fag_arch92::ELEMENTS,
+                           false, "arch92 FAG output needs an additional 576 int32 elements after FA/FD");
+        auto* base = static_cast<FA_METADATA_T*>(metadata_->GetData());
+        const fag_arch92::Params params{batchSize_,  numHeadsQ_, numHeadsKv_, maxS1,    maxS2,
+                                        aicCoreNum_, maskMode_,  winLeft_,    winRight_};
+        fag_arch92::Split split{};
+        // Balance valid blocks across cores for variable TND; the deterministic
+        // kernel ignores these intervals (closed-form on-device schedule).
+        const bool hasSeqused = hasData(sequsedQ_) || hasData(sequsedKv_);
+        KERNEL_CHECK_FALSE(fag_arch92::BuildTnd(params, cuQ, cuK, hasSeqused, split), false,
+                           "Invalid arch92 TND split parameters");
+        fag_arch92::Write(params, split, FAG_INPUT_FORMAT_TND, base + offset);
+        auto* dst = base + offset;
+        for (fag_arch92::Index c = split.used; c < fag_arch92::MAX_CORES; ++c) {
+            dst[fag_arch92::STARTS + c] = 0;
+            dst[fag_arch92::ENDS + c] = 0;
+            dst[fag_arch92::TND_STARTS + c] = 0;
+        }
+        base[HEAD_FAG_START_OFFSET_INDEX] = static_cast<FA_METADATA_T>(offset);
+        return true;
+    }
+    const int64_t s1 = static_cast<int64_t>(maxSeqlenQ_);
+    const int64_t s2 = static_cast<int64_t>(maxSeqlenKv_);
+    // Keep the FA/FD prefix and its dynamic core/section strides unchanged.
+    const int64_t offset =
+        static_cast<int64_t>(METADATA_STRIDE) +
+        static_cast<int64_t>(sectionNum) * (static_cast<int64_t>(aicCoreNum_) + aivCoreNum_) * METADATA_STRIDE;
+    KERNEL_CHECK_FALSE(metadata_ != nullptr && metadata_->GetData() != nullptr && offset <= fag_arch92::MAX_I32 &&
+                           metadata_->NumElements() >= offset + fag_arch92::ELEMENTS,
+                       false, "arch92 FAG output needs an additional 576 int32 elements after FA/FD");
+    const fag_arch92::Params params{batchSize_,  numHeadsQ_, numHeadsKv_, s1,       s2,
+                                    aicCoreNum_, maskMode_,  winLeft_,    winRight_};
+    fag_arch92::Split split{};
+    KERNEL_CHECK_FALSE(fag_arch92::Build(params, split), false, "Invalid arch92 FAG split parameters");
+    auto* base = static_cast<FA_METADATA_T*>(metadata_->GetData());
+    fag_arch92::Write(params, split, layoutQ_ == "BNSD" ? FAG_INPUT_FORMAT_BN2GS2D : FAG_INPUT_FORMAT_BS2N2GD,
+                      base + offset);
+    base[HEAD_FAG_START_OFFSET_INDEX] = static_cast<FA_METADATA_T>(offset);
+    return true;
 }
 
 bool FlashAttnMetadataCpuKernel::Prepare(CpuKernelContext& ctx)
