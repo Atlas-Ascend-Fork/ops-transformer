@@ -135,6 +135,8 @@ def process_reduce_max_vf(
 
     vreg_sum_lo = vf.full(0, dtype=pl.DT_FP32)
     vreg_sum_hi = vf.full(0, dtype=pl.DT_FP32)
+    vreg_sum_lo1 = vf.full(0, dtype=pl.DT_FP32)
+    vreg_sum_hi1 = vf.full(0, dtype=pl.DT_FP32)
 
     unroll = 4
     n1_main = n1_dim // unroll * unroll
@@ -145,58 +147,49 @@ def process_reduce_max_vf(
         )
         vreg_x0 = vf.load_align(qk_tile, (row_heads + m + 0) * TKV)
         vreg_relu0 = vf.relu(vreg_x0, preg_lo)
-        vreg_mul0 = vf.mul(vreg_relu0, vreg_w0, preg_lo)
+        vreg_sum_lo = vf.mul_add_dst_acc(vreg_sum_lo, vreg_relu0, vreg_w0, preg_lo)
         vreg_x0h = vf.load_align(qk_tile, (row_heads + m + 0) * TKV + 64)
         vreg_relu0h = vf.relu(vreg_x0h, preg_hi)
-        vreg_mul0h = vf.mul(vreg_relu0h, vreg_w0, preg_hi)
+        vreg_sum_hi = vf.mul_add_dst_acc(vreg_sum_hi, vreg_relu0h, vreg_w0, preg_hi)
         vreg_w1 = vf.load_align(
             weight_tile, row_heads + m + 1, dist=pl.LoadDist.BRC_B32
         )
         vreg_x1 = vf.load_align(qk_tile, (row_heads + m + 1) * TKV)
         vreg_relu1 = vf.relu(vreg_x1, preg_lo)
-        vreg_mul1 = vf.mul(vreg_relu1, vreg_w1, preg_lo)
+        vreg_sum_lo1 = vf.mul_add_dst_acc(vreg_sum_lo1, vreg_relu1, vreg_w1, preg_lo)
         vreg_x1h = vf.load_align(qk_tile, (row_heads + m + 1) * TKV + 64)
         vreg_relu1h = vf.relu(vreg_x1h, preg_hi)
-        vreg_mul1h = vf.mul(vreg_relu1h, vreg_w1, preg_hi)
+        vreg_sum_hi1 = vf.mul_add_dst_acc(vreg_sum_hi1, vreg_relu1h, vreg_w1, preg_hi)
         vreg_w2 = vf.load_align(
             weight_tile, row_heads + m + 2, dist=pl.LoadDist.BRC_B32
         )
         vreg_x2 = vf.load_align(qk_tile, (row_heads + m + 2) * TKV)
         vreg_relu2 = vf.relu(vreg_x2, preg_lo)
-        vreg_mul2 = vf.mul(vreg_relu2, vreg_w2, preg_lo)
+        vreg_sum_lo = vf.mul_add_dst_acc(vreg_sum_lo, vreg_relu2, vreg_w2, preg_lo)
         vreg_x2h = vf.load_align(qk_tile, (row_heads + m + 2) * TKV + 64)
         vreg_relu2h = vf.relu(vreg_x2h, preg_hi)
-        vreg_mul2h = vf.mul(vreg_relu2h, vreg_w2, preg_hi)
+        vreg_sum_hi = vf.mul_add_dst_acc(vreg_sum_hi, vreg_relu2h, vreg_w2, preg_hi)
         vreg_w3 = vf.load_align(
             weight_tile, row_heads + m + 3, dist=pl.LoadDist.BRC_B32
         )
         vreg_x3 = vf.load_align(qk_tile, (row_heads + m + 3) * TKV)
         vreg_relu3 = vf.relu(vreg_x3, preg_lo)
-        vreg_mul3 = vf.mul(vreg_relu3, vreg_w3, preg_lo)
+        vreg_sum_lo1 = vf.mul_add_dst_acc(vreg_sum_lo1, vreg_relu3, vreg_w3, preg_lo)
         vreg_x3h = vf.load_align(qk_tile, (row_heads + m + 3) * TKV + 64)
         vreg_relu3h = vf.relu(vreg_x3h, preg_hi)
-        vreg_mul3h = vf.mul(vreg_relu3h, vreg_w3, preg_hi)
-
-        vreg_l03 = vf.add(vreg_mul0, vreg_mul3, preg_lo)
-        vreg_l12 = vf.add(vreg_mul1, vreg_mul2, preg_lo)
-        vreg_ltmp = vf.add(vreg_l03, vreg_l12, preg_lo)
-        vreg_sum_lo = vf.add(vreg_sum_lo, vreg_ltmp, preg_lo)
-
-        vreg_h03 = vf.add(vreg_mul0h, vreg_mul3h, preg_hi)
-        vreg_h12 = vf.add(vreg_mul1h, vreg_mul2h, preg_hi)
-        vreg_htmp = vf.add(vreg_h03, vreg_h12, preg_hi)
-        vreg_sum_hi = vf.add(vreg_sum_hi, vreg_htmp, preg_hi)
+        vreg_sum_hi1 = vf.mul_add_dst_acc(vreg_sum_hi1, vreg_relu3h, vreg_w3, preg_hi)
 
     for m in pl.range(n1_main, n1_dim):
         vreg_w = vf.load_align(weight_tile, row_heads + m, dist=pl.LoadDist.BRC_B32)
         vreg_x = vf.load_align(qk_tile, (row_heads + m) * TKV)
         vreg_relu = vf.relu(vreg_x, preg_lo)
-        vreg_mul = vf.mul(vreg_relu, vreg_w, preg_lo)
-        vreg_sum_lo = vf.add(vreg_sum_lo, vreg_mul, preg_lo)
+        vreg_sum_lo = vf.mul_add_dst_acc(vreg_sum_lo, vreg_relu, vreg_w, preg_lo)
         vreg_xh = vf.load_align(qk_tile, (row_heads + m) * TKV + 64)
         vreg_reluh = vf.relu(vreg_xh, preg_hi)
-        vreg_mulh = vf.mul(vreg_reluh, vreg_w, preg_hi)
-        vreg_sum_hi = vf.add(vreg_sum_hi, vreg_mulh, preg_hi)
+        vreg_sum_hi = vf.mul_add_dst_acc(vreg_sum_hi, vreg_reluh, vreg_w, preg_hi)
+
+    vreg_sum_lo = vf.add(vreg_sum_lo, vreg_sum_lo1, preg_lo)
+    vreg_sum_hi = vf.add(vreg_sum_hi, vreg_sum_hi1, preg_hi)
 
     preg_max = vf.update_mask(1, dtype=pl.DT_FP32)
     vreg_reduce_max = vf.reduce_max(
@@ -740,11 +733,13 @@ def dense_lightning_indexer_softmax_lse_v2_inner(
         prev_q_offset = 0
         prev_rows = 1
         prev_vk_param = 0
+        prev_zero_blk = 0
         s2_tiles = 0
         s2_tail_size = 0
         valid_k_size = 0
         rows = 1
         vk_param = 0
+        zero_blk = 0
         pl.system.set_cross_core(pipe=pl.PipeType.V, event_id=QK_FREE_IDS[0])
         pl.system.set_cross_core(pipe=pl.PipeType.V, event_id=QK_FREE_IDS[1])
 
@@ -779,6 +774,7 @@ def dense_lightning_indexer_softmax_lse_v2_inner(
                     rows = 0 + pl.getval(metadata, item_idx + 2)
                     valid_k_size = 0 + pl.getval(metadata, item_idx + 3)
                     vk_param = 0 + pl.getval(metadata, item_idx + 4)
+                    zero_blk = 0 + pl.getval(metadata, item_idx + 6)
                     is_s1_valid = True
                 else:
                     if has_seq_used_q == 1:
@@ -896,7 +892,7 @@ def dense_lightning_indexer_softmax_lse_v2_inner(
                     else:
                         vk_r = prev_valid_k_size
                     tiles_r = (vk_r + TKV - 1) // TKV
-                    if tiles_r > 0:
+                    if prev_zero_blk == 0 and tiles_r > 0:
                         tail_r = TKV + vk_r - tiles_r * TKV
                         tmp_s2_max = pl.getval(max_tile, r * 8)
                         lse_slice = lse_vec_tile[0:1, 0:]
@@ -932,12 +928,28 @@ def dense_lightning_indexer_softmax_lse_v2_inner(
                         pl.set_validshape(lse_slice, [1, 1])
                         pl.store(lse_out, lse_slice, [prev_q_offset + r, 0])
                         pl.system.bar_all()
+                    else:
+                        lse_slice = lse_vec_tile[0:1, 0:]
+                        write_scalar_vf(lse_slice, 0)
+                        pl.set_validshape(lse_slice, [1, 1])
+                        pl.store(lse_out, lse_slice, [prev_q_offset + r, 0])
+                        pl.system.bar_all()
+
+            elif j > 0 and use_sched_table != 1:
+                lse_vec_tile = lse_vec.next()
+                lse_slice = lse_vec_tile[0:1, 0:]
+                write_scalar_vf(lse_slice, 0)
+                pl.set_validshape(lse_slice, [1, 1])
+                pl.store(lse_out, lse_slice, [prev_q_offset, 0])
+                pl.system.bar_all()
 
             prev_s2_tiles = s2_tiles
             prev_is_s1_valid = is_s1_valid
             prev_q_offset = q_offset
             prev_rows = rows
             prev_vk_param = vk_param
+            prev_zero_blk = zero_blk
+            zero_blk = 0
             if is_s1_valid:
                 prev_valid_k_size = valid_k_size
                 prev_s2_tail_size = s2_tail_size

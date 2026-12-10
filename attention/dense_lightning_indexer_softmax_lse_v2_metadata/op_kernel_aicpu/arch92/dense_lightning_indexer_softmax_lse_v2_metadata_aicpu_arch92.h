@@ -121,6 +121,7 @@ inline bool DenseLightningIndexerSoftmaxLseV2MetadataCpuKernel::BuildMetadataArc
         int32_t vkMax;
         int32_t vkParam;
         int32_t qHeadOffset;
+        int32_t zeroFlag;
         int64_t cost;
     };
     // Constraints mirrored from the arch92 kernel / tiling:
@@ -173,9 +174,6 @@ inline bool DenseLightningIndexerSoftmaxLseV2MetadataCpuKernel::BuildMetadataArc
             }
             return kUsed;
         };
-        if (maskMode_ != 3 && kUsed <= 0) {
-            continue; // no k work at all for this batch
-        }
         int64_t validStart = 0;
         if (maskMode_ == 3) {
             // first s1 with vk >= 1: s1 + 1 - qkResidual >= cmpRatio
@@ -183,44 +181,68 @@ inline bool DenseLightningIndexerSoftmaxLseV2MetadataCpuKernel::BuildMetadataArc
             if (validStart < 0) {
                 validStart = 0;
             }
+        } else if (kUsed <= 0) {
+            validStart = qUsed;
+        }
+        if (validStart > qUsed) {
+            validStart = qUsed;
         }
         const int64_t validRows = qUsed - validStart;
-        if (validRows <= 0) {
-            continue;
-        }
-        int64_t r = rUbCap;
-        if (r > rHeadCap) {
-            r = rHeadCap;
-        }
-        const int64_t tilesLast = (vkOf(qUsed - 1) + kS2TileElems - 1) / kS2TileElems;
-        if (tilesLast > 0) {
-            const int64_t rTilesCap = kMaxUbS2Tiles / tilesLast;
-            if (r > rTilesCap) {
-                r = rTilesCap;
+        if (validRows > 0) {
+            int64_t r = rUbCap;
+            if (r > rHeadCap) {
+                r = rHeadCap;
+            }
+            const int64_t tilesLast = (vkOf(qUsed - 1) + kS2TileElems - 1) / kS2TileElems;
+            if (tilesLast > 0) {
+                const int64_t rTilesCap = kMaxUbS2Tiles / tilesLast;
+                if (r > rTilesCap) {
+                    r = rTilesCap;
+                }
+            }
+            if (r < 1) {
+                r = 1;
+            }
+            for (int64_t start = validStart; start < qUsed; start += r) {
+                int64_t rows = qUsed - start;
+                if (rows > r) {
+                    rows = r;
+                }
+                const int64_t vkMax = vkOf(start + rows - 1);
+                const int64_t vkParam = (maskMode_ == 3) ? (start + 1 - qkResidual) : kUsed;
+                int64_t cost = 0;
+                for (int64_t rr = 0; rr < rows; ++rr) {
+                    cost += vkOf(start + rr);
+                }
+                blocks.push_back({static_cast<int32_t>(qBase + start), static_cast<int32_t>(kBase),
+                                  static_cast<int32_t>(rows), static_cast<int32_t>(vkMax),
+                                  static_cast<int32_t>(vkParam), static_cast<int32_t>((qBase + start) * numHeadsQ_), 0,
+                                  cost});
             }
         }
-        if (r < 1) {
-            r = 1;
-        }
-        for (int64_t start = validStart; start < qUsed; start += r) {
-            int64_t rows = qUsed - start;
-            if (rows > r) {
-                rows = r;
+        const int64_t rowEnd = (layoutType_ == DliLayout::TND) ? qUsed : s1Size_;
+        const int64_t zeroCap = rHeadCap > 0 ? rHeadCap : 1;
+        auto pushZeroBlocks = [&](int64_t startRow, int64_t endRow) {
+            for (int64_t start = startRow; start < endRow; start += zeroCap) {
+                int64_t rows = endRow - start;
+                if (rows > zeroCap) {
+                    rows = zeroCap;
+                }
+                blocks.push_back({static_cast<int32_t>(qBase + start), static_cast<int32_t>(kBase),
+                                  static_cast<int32_t>(rows), 0, 0, static_cast<int32_t>((qBase + start) * numHeadsQ_),
+                                  1, 0});
             }
-            const int64_t vkMax = vkOf(start + rows - 1);
-            const int64_t vkParam = (maskMode_ == 3) ? (start + 1 - qkResidual) : kUsed;
-            int64_t cost = 0;
-            for (int64_t rr = 0; rr < rows; ++rr) {
-                cost += vkOf(start + rr);
-            }
-            blocks.push_back({static_cast<int32_t>(qBase + start), static_cast<int32_t>(kBase),
-                              static_cast<int32_t>(rows), static_cast<int32_t>(vkMax), static_cast<int32_t>(vkParam),
-                              static_cast<int32_t>((qBase + start) * numHeadsQ_), cost});
-        }
+        };
+        pushZeroBlocks(0, validStart);
+        pushZeroBlocks(qUsed, rowEnd);
     }
 
     if (blocks.empty()) {
         return true; // nothing valid to schedule; keep the legacy flag unset
+    }
+
+    if (static_cast<int64_t>(blocks.size()) > tableSlots) {
+        return true;
     }
 
     // LPT (longest processing time first): sort by cost desc, assign to the
@@ -253,7 +275,7 @@ inline bool DenseLightningIndexerSoftmaxLseV2MetadataCpuKernel::BuildMetadataArc
             metadataData[entry + 3] = blk.vkMax;
             metadataData[entry + 4] = blk.vkParam;
             metadataData[entry + 5] = blk.qHeadOffset;
-            metadataData[entry + 6] = 0;
+            metadataData[entry + 6] = blk.zeroFlag;
             metadataData[entry + 7] = 0;
             ++offset;
         }
