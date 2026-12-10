@@ -71,7 +71,8 @@ __simd_vf__ void Add64VFImpl(__ubuf__ T* inputAddr, __ubuf__ T* apeAddr, uint32_
         AddVFImpl(inputAddr, apeAddr, regList[3], col, offset0 + 3 * actualCol0, offset1 + 3 * actualCol1);
     }
 
-    for (uint16_t rowIdx = static_cast<uint16_t>(loopTimes * 4); rowIdx < static_cast<uint16_t>(row); rowIdx++) {
+    for (uint16_t tailIdx = 0; tailIdx < static_cast<uint16_t>(row % 4); tailIdx++) {
+        const uint32_t rowIdx = loopTimes * 4 + tailIdx;
         AddVFImpl(inputAddr, apeAddr, regList[0], col, rowIdx * actualCol0, rowIdx * actualCol1);
     }
 }
@@ -93,7 +94,8 @@ __simd_vf__ void Add128VFImpl(__ubuf__ T* inputAddr, __ubuf__ T* apeAddr, uint32
                   offset1 + actualCol1 + VF_FLOAT_REP_SIZE);
     }
 
-    for (uint16_t rowIdx = static_cast<uint16_t>(loopTimes * 2); rowIdx < static_cast<uint16_t>(row); rowIdx++) {
+    for (uint16_t tailIdx = 0; tailIdx < static_cast<uint16_t>(row % 2); tailIdx++) {
+        const uint32_t rowIdx = loopTimes * 2 + tailIdx;
         uint64_t offset0 = rowIdx * actualCol0;
         uint64_t offset1 = rowIdx * actualCol1;
         AddVFImpl(inputAddr, apeAddr, regList[0], VF_FLOAT_REP_SIZE, offset0, offset1);
@@ -179,7 +181,8 @@ __simd_vf__ void MultiAdd64VFImpl(__ubuf__ T* outputAddr, __ubuf__ T* inputAddr,
         Reg::StoreAlign(outputAddr + offset + 3 * actualCol, regList[3].vreg, mask);
     }
 
-    for (uint16_t rowIdx = static_cast<uint16_t>(loopTimes * 4); rowIdx < static_cast<uint16_t>(row); rowIdx++) {
+    for (uint16_t tailIdx = 0; tailIdx < static_cast<uint16_t>(row % 4); tailIdx++) {
+        const uint32_t rowIdx = loopTimes * 4 + tailIdx;
         MultiAddVFImpl<IS_FIRST, T>(outputAddr, inputAddr, regList[0], col, rowIdx * actualCol, repeatNum,
                                     repeatOffset);
     }
@@ -217,7 +220,8 @@ __simd_vf__ void MultiAdd128VFImpl(__ubuf__ T* outputAddr, __ubuf__ T* inputAddr
         Reg::StoreAlign(outputAddr + offset + actualCol + VF_FLOAT_REP_SIZE, regList[3].vreg, mask);
     }
 
-    for (uint16_t rowIdx = static_cast<uint16_t>(loopTimes * 2); rowIdx < static_cast<uint16_t>(row); rowIdx++) {
+    for (uint16_t tailIdx = 0; tailIdx < static_cast<uint16_t>(row % 2); tailIdx++) {
+        const uint32_t rowIdx = loopTimes * 2 + tailIdx;
         uint64_t offset = rowIdx * actualCol;
         MultiAddVFImpl<IS_FIRST, T>(outputAddr, inputAddr, regList[0], col, offset, repeatNum, repeatOffset);
         MultiAddVFImpl<IS_FIRST, T>(outputAddr, inputAddr, regList[1], col, offset + VF_FLOAT_REP_SIZE, repeatNum,
