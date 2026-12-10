@@ -28,6 +28,7 @@ static void ReportTilingFailure(const char* opName, const char* reason)
 
 constexpr int64_t DEFAULT_WORKSPACE_SIZE = 32;
 constexpr uint32_t BATCH_MODE = 1;
+constexpr int32_t SCHEDULE_CONTEXT_INDEX = 0;
 
 ge::graphStatus AttentionWorkerCombineTilingBase::GetPlatformInfo()
 {
@@ -122,6 +123,7 @@ ge::graphStatus TilingPrepare4AttentionWorkerCombine(gert::TilingParseContext* c
 
 IMPL_OP_OPTILING(AttentionWorkerCombine)
     .Tiling(Tiling4AttentionWorkerCombine)
+    .TilingInputsDataDependency({SCHEDULE_CONTEXT_INDEX}) // tiling reads selected_expert_num from schedule_context
     .TilingParse<AttentionWorkerCombineCompileInfo>(TilingPrepare4AttentionWorkerCombine);
 
 } // namespace optiling

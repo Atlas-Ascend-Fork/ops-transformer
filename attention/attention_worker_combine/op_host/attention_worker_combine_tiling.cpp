@@ -62,6 +62,10 @@ constexpr int64_t NEED_SCHEDULE_INDEX = 2;
 constexpr int64_t DIM_SIZE = 2;
 constexpr int64_t H_ALIGN_SIZE = 512;
 constexpr int64_t K_UPPER_BOUND = 64;
+constexpr int64_t SCHEDULE_CONTEXT_INDEX = 0;
+constexpr int64_t LAYER_ID_INDEX = 2;
+// Byte offset of ScheduleContext::CommonArea::selected_expert_num within the 1KB opaque schedule_context buffer.
+constexpr int64_t SELECTED_EXPERT_NUM_BYTE_OFFSET = 12;
 
 constexpr int64_t TILING_KEY_DIVIDE_BS_FP16 = 10000;
 constexpr int64_t TILING_KEY_DIVIDE_BS_BF16 = 10001;
@@ -112,6 +116,29 @@ ge::graphStatus AttentionWorkerCombineTiling::DoGetShapeAttrsInfo()
                                                       (std::to_string(batchSize) + "," + std::to_string(k)).c_str(),
                                                       "BS must be positive and K must be in [1,64]."),
                 return ge::GRAPH_FAILED);
+
+    // expert_scales is [BS, K] where K is the number of routed experts (topK). The shared expert is the extra
+    // token row, so schedule_context.selected_expert_num must equal K + 1; otherwise the kernel would drive its
+    // stride and copy row count with a wrong K and silently produce wrong results.
+    const gert::Tensor* scheduleCtxTensor = context_->GetInputTensor(SCHEDULE_CONTEXT_INDEX);
+    OP_CHECK_IF(scheduleCtxTensor == nullptr,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "schedule_context", "nullptr",
+                                                      "schedule_context tensor should not be null."),
+                return ge::GRAPH_FAILED);
+    const uint8_t* scheduleCtxData = scheduleCtxTensor->GetData<uint8_t>();
+    OP_CHECK_IF(scheduleCtxData == nullptr,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "schedule_context", "nullptr",
+                                                      "schedule_context data should not be null."),
+                return ge::GRAPH_FAILED);
+    const uint32_t selectedExpertNum =
+        *reinterpret_cast<const uint32_t*>(scheduleCtxData + SELECTED_EXPERT_NUM_BYTE_OFFSET);
+    OP_CHECK_IF(selectedExpertNum == 0 || static_cast<int64_t>(selectedExpertNum) - 1 != k,
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                    context_->GetNodeName(), "expert_scales",
+                    ("K=" + std::to_string(k) + ", selected_expert_num=" + std::to_string(selectedExpertNum)).c_str(),
+                    "expert_scales.K must equal schedule_context.selected_expert_num - 1."),
+                return ge::GRAPH_FAILED);
+
     const auto* scaleDesc = context_->GetInputDesc(EXPERT_SCALES_INDEX);
     OP_CHECK_IF(scaleDesc == nullptr,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "expert_scales desc", "nullptr",
@@ -146,6 +173,18 @@ ge::graphStatus AttentionWorkerCombineTiling::DoGetShapeAttrsInfo()
     auto needSchedule = attrs->GetInt(NEED_SCHEDULE_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context_, needSchedule);
     tilingData_.set_needSchedule(*needSchedule);
+
+    const gert::StorageShape* layerIdShapePtr = context_->GetInputShape(LAYER_ID_INDEX);
+    OP_CHECK_IF(layerIdShapePtr == nullptr,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "layer_id", "nullptr",
+                                                      "Input shape should not be null."),
+                return ge::GRAPH_FAILED);
+    const auto& layerIdShape = layerIdShapePtr->GetStorageShape();
+    OP_CHECK_IF(layerIdShape.GetDimNum() != 1 || layerIdShape.GetDim(0) != 1,
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "layer_id",
+                                                         std::to_string(layerIdShape.GetDimNum()).c_str(),
+                                                         "layer_id must be a 1-D tensor with shape [1]."),
+                return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
