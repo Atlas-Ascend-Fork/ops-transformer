@@ -74,31 +74,31 @@ aclnnStatus aclnnPoolKeyIndexerGetWorkspaceSize(
 {
     if (query == nullptr) {
         OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "query pointer is null, cannot get data type!");
-        return ge::GRAPH_FAILED;
+        return ACLNN_ERR_PARAM_NULLPTR;
     }
     if (poolKey == nullptr) {
         OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "poolKey pointer is null, cannot get data type!");
-        return ge::GRAPH_FAILED;
+        return ACLNN_ERR_PARAM_NULLPTR;
     }
     if (weights == nullptr) {
         OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "weights pointer is null, cannot get data type!");
-        return ge::GRAPH_FAILED;
+        return ACLNN_ERR_PARAM_NULLPTR;
     }
     if (poolTailK == nullptr) {
         OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "poolTailK pointer is null, cannot get data type!");
-        return ge::GRAPH_FAILED;
+        return ACLNN_ERR_PARAM_NULLPTR;
     }
     if (sparseIndicesOut == nullptr) {
         OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "sparseIndicesOut cannot be nullptr.");
-        return ge::GRAPH_FAILED;
+        return ACLNN_ERR_PARAM_NULLPTR;
     }
     if (sparseValuesOut == nullptr) {
         OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "sparseValuesOut cannot be nullptr.");
-        return ge::GRAPH_FAILED;
+        return ACLNN_ERR_PARAM_NULLPTR;
     }
     if (workspaceSize == nullptr || executor == nullptr) {
         OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "workspaceSize or executor cannot be nullptr.");
-        return ge::GRAPH_FAILED;
+        return ACLNN_ERR_PARAM_NULLPTR;
     }
 
     // V1 兼容接口固定 legacy 布局：转发语义与已发布版本一致
@@ -119,31 +119,31 @@ aclnnStatus aclnnPoolKeyIndexerTensorGetWorkspaceSize(
 {
     if (query == nullptr) {
         OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "query pointer is null, cannot get data type!");
-        return ge::GRAPH_FAILED;
+        return ACLNN_ERR_PARAM_NULLPTR;
     }
     if (poolKey == nullptr) {
         OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "poolKey pointer is null, cannot get data type!");
-        return ge::GRAPH_FAILED;
+        return ACLNN_ERR_PARAM_NULLPTR;
     }
     if (weights == nullptr) {
         OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "weights pointer is null, cannot get data type!");
-        return ge::GRAPH_FAILED;
+        return ACLNN_ERR_PARAM_NULLPTR;
     }
     if (poolTailK == nullptr) {
         OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "poolTailK pointer is null, cannot get data type!");
-        return ge::GRAPH_FAILED;
+        return ACLNN_ERR_PARAM_NULLPTR;
     }
     if (sparseIndicesOut == nullptr) {
         OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "sparseIndicesOut cannot be nullptr.");
-        return ge::GRAPH_FAILED;
+        return ACLNN_ERR_PARAM_NULLPTR;
     }
     if (sparseValuesOut == nullptr) {
         OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "sparseValuesOut cannot be nullptr.");
-        return ge::GRAPH_FAILED;
+        return ACLNN_ERR_PARAM_NULLPTR;
     }
     if (workspaceSize == nullptr || executor == nullptr) {
         OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "workspaceSize or executor cannot be nullptr.");
-        return ge::GRAPH_FAILED;
+        return ACLNN_ERR_PARAM_NULLPTR;
     }
 
     // V1 兼容接口固定 legacy 布局：转发语义与已发布版本一致
