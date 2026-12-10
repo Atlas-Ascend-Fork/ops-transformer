@@ -953,12 +953,17 @@ def _fp8_fullquant_mla_golden_sectioned(
     seqused_q,
     cache_seqlens,
     section_info,
+    *,
+    matmul=None,
+    exp=None,
 ):
     """分段 golden: 按 kernel 分段调度模拟 online softmax 与 P 量化
 
     每个 (bn, m-block) 的各 s2 分段独立维护 running max, P 以 P*fp8max 量化,
     分段结果按 FD 语义 (max 重标定) 合并, 与 NPU isMlaFullQuant 路径一致。
     """
+    matmul = torch.matmul if matmul is None else matmul
+    exp = torch.exp if exp is None else exp
     softmax_scale = get_softmax_scale(SCALE_VALUE, D)
     m_base, s2_base, segments = section_info
     batch, heads, q_seq, _ = q_tensor.shape
@@ -1003,7 +1008,8 @@ def _fp8_fullquant_mla_golden_sectioned(
                 head_idx = n2 * group + g_idx
                 q_sel = q_tensor[b, head_idx, s1_idx, :]
                 dq_sel = deq_q[b, head_idx, s1_idx, 0]
-                dq_scaled = (dq_sel * softmax_scale)[:, None]
+                # Match the kernel: combine FP32 scales before multiplying QK.
+                dq_scaled = ((dq_sel * softmax_scale) * deq_k_scalar)[:, None]
 
                 o_g = _reference_zeros(
                     (r1 - r0, v_dim), dtype=torch.float32, device=q_tensor.device
@@ -1024,8 +1030,8 @@ def _fp8_fullquant_mla_golden_sectioned(
                         kj = k_bn[lo : lo + s2_base]
                         vj = v_bn[lo : lo + s2_base]
                         n_col = kj.shape[0]
-                        sij = torch.matmul(q_sel, kj.transpose(0, 1))
-                        sij = sij * dq_scaled * deq_k_scalar
+                        sij = matmul(q_sel, kj.transpose(0, 1))
+                        sij = sij * dq_scaled
                         cols = torch.arange(lo, lo + n_col, device=q_tensor.device)
                         col_mask = cols >= kv_len
                         if MASK_MODE == 3:
@@ -1036,11 +1042,11 @@ def _fp8_fullquant_mla_golden_sectioned(
                         m_block, _ = torch.max(sij, dim=-1, keepdims=True)
                         mx_old = mx.clone()
                         mx_new = torch.maximum(m_block, mx)
-                        upd = torch.exp(mx_old - mx_new)
+                        upd = exp(mx_old - mx_new)
                         upd = torch.where(
                             mx_old <= minValue, torch.zeros_like(upd), upd
                         )
-                        pij = torch.exp(sij - mx_new)
+                        pij = exp(sij - mx_new)
                         pij = torch.where(
                             sij == float("-inf"), torch.zeros_like(pij), pij
                         )
@@ -1053,15 +1059,15 @@ def _fp8_fullquant_mla_golden_sectioned(
                             pij_scaled = (
                                 (pij * fp8_e4m3_max).to(FP8_DTYPE).to(torch.float32)
                             )
-                        bmm2_res = torch.matmul(pij_scaled, vj)
+                        bmm2_res = matmul(pij_scaled, vj)
                         o = o * upd + bmm2_res
                         s = s * upd + s_blk
                         mx = mx_new
                     # 分段合并 (FD 语义: max 重标定累加)
                     mg_new = torch.maximum(m_g, mx)
-                    sc_g = torch.exp(m_g - mg_new)
+                    sc_g = exp(m_g - mg_new)
                     sc_g = torch.where(m_g <= minValue, torch.zeros_like(sc_g), sc_g)
-                    sc_s = torch.exp(mx - mg_new)
+                    sc_s = exp(mx - mg_new)
                     sc_s = torch.where(mx <= minValue, torch.zeros_like(sc_s), sc_s)
                     o_g = o_g * sc_g + o * sc_s
                     s_g = s_g * sc_g + s * sc_s
@@ -1231,8 +1237,9 @@ def fp8_fullquant_mla_golden(
 
             # bmm1: D 维 (nope+rope 合并) 的 Q@K^T, 整体乘 deq_q * deq_k * scalar
             sij = torch.matmul(qi, kj_T)
-            deq_qi_scaled = deq_qi * softmax_scale
-            sij = sij * deq_qi_scaled * deq_k_scalar
+            # Match the kernel's FP32 scale multiplication order.
+            deq_qi_scaled = (deq_qi * softmax_scale) * deq_k_scalar
+            sij = sij * deq_qi_scaled
 
             causal_mask = mask_blocks[i][j].contiguous()
             sij = sij.masked_fill(causal_mask, float("-inf"))

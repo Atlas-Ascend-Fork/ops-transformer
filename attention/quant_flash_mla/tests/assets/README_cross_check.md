@@ -1,8 +1,6 @@
 # QuantFlashMla：三方 cross_check 比对
 
-FP8 全量化下，CPU golden 与 kernel 的 P 量化路径不同（kernel 按分核出的
-s2 分段独立取 running max 并量化 P）。直接用"NPU 对 golden"的两方判据，会把
-golden 自身的量化噪声当成误差，产生假失败。
+FP8 / HiFP8 全量化主算子会在 softmax 与 PV 之间量化 P，高精度 CPU bench 不模拟这些量化舍入。三方对比同时评估主算子和量化参考相对 bench 的误差，避免仅凭与高精度真值的差异判断量化实现。
 
 三方比对以一份高精度 CPU golden 为共同基准，判据是"NPU 相对基准的误差 /
 XPU 参考相对基准的误差"，即 NPU 的误差不超过 XPU 参考噪声的若干倍。
@@ -23,7 +21,7 @@ customize_inputs → inputs.generate_qfmla_inputs()   固定种子生成算子�
 golden  → impl/golden.cpu_qfmla()     → CPU 参考，按 TTK golden_mode 决定是否升档
         │
 xpu     → spec._xpu_reference()       → 远端 xpu_server 调用分段量化 golden
-        │                             （固定 256 列分块，原生精度不升档）
+        │                             （CPU 固定块或 NPU metadata 分段，原生精度不升档）
         │
 compare → spec.compare()
              ├─ --compare cross_check：返回 None，由框架原生 CrossCheckComparison 三方比对
@@ -34,10 +32,59 @@ compare → spec.compare()
 懒加载 `impl/golden.py`，避免主进程提前拉起 torch_npu）；远端执行时 spec 文件
 与 `impl/` 目录由 TTK 同步到 xpu_server。
 
-third_party 必须是**分段量化**参考（`fp8_fullquant_mla_sectioned_golden`，固定
-256 列分块 running max + P 量化），不能复用全局精确 golden：cross_check 的分母
-是 `|b-g|`，全局参考与升档 golden 同源时该值趋零，比值恒爆。只有带同等 P 量化
-噪声的分段参考才能提供有效的噪声地板。
+third_party 使用量化参考，为三方误差比值提供独立于高精度 bench 的量化误差基准。它可以选择 CPU 固定块或 NPU 小算子实现；升档 bench 不随该后端配置改变。
+
+## XPU 参考后端
+
+默认使用 CPU 固定 256 列量化参考；可选择 NPU 小算子参考。两种后端均用于 third-party，CPU 升档 bench 仍独立计算，普通两方不因该配置切换为三方。
+
+支持 `quant_mode=0`（HiFP8）和 `quant_mode=1`（FP8 E4M3FN）。小算子参考使用实际 TTK 输入，在 XPU server 可访问的 NPU 上生成 metadata，读取 m_base、s2_base 和分段边界。QK、PV 使用 `torch_npu.npu_quant_matmul`，Exp 在 NPU 执行；其余 online softmax 和 FD 合并复用 CPU 分段数值代码。它是混合参考，不保证与融合 kernel 逐位一致。
+
+### 在 CSV 中选择
+
+在 CSV 的 `attributes` 中设置：
+
+```python
+'xpu_reference_backend': 'npu_smallop'
+```
+
+设置为 `'cpu'` 可显式使用 CPU 固定块参考。
+
+### 通过环境变量选择
+
+可在 XPU server 所在终端设置：
+
+```bash
+export QFMLA_XPU_REFERENCE_BACKEND=npu_smallop
+python3 -m ttk.remote.server.xpu_server --port 9100
+```
+
+这样 CSV 无需增加后端属性。优先级为 CSV attributes 显式 `xpu_reference_backend` > XPU server 的 `QFMLA_XPU_REFERENCE_BACKEND` > 默认 `cpu`。允许值为 `cpu`、`npu_smallop`，忽略字符串首尾空格及大小写；空环境变量视为未配置，其他非法值明确报错。
+
+仅在 XPU 第三方参考入口解析该配置。CPU 升档 bench、普通两方不读取该环境变量，不会因为设置它而改变计算方式。CSV 显式设为 `cpu` 时，可以覆盖环境变量中的 `npu_smallop`。
+
+日志示例：
+
+```text
+[XPU_REFERENCE] backend=npu_smallop source=environment
+```
+
+修改环境变量后需重启 XPU server；客户端上的环境变量不会自动传给另一台服务器。要恢复默认，在服务器终端 `unset QFMLA_XPU_REFERENCE_BACKEND` 并重启，同时移除 CSV 的显式后端配置。离线回放已保存的 XPU 输出时，此开关不会重新计算或替换已有文件，切换参考实现应重新生成对应产物。
+
+### 数值计算与设备要求
+
+- Q/K/V 都来自真实输入恢复后的 FP8 数值。
+- FP8 小算子使用 group32 的单位 E8M0 scale，字节 127 表示 1，取得未反量化的 FP32 乘积。
+- HiFP8 输入按原有 codec 解码进入共享分段引擎，矩阵乘法前将已可表示的 HiFP8 数值编码为 uint8，通过 `x1_dtype/x2_dtype=torch_npu.hifloat8` 和单位 FP32 scale 计算。不会把 HiFP8 转成 E4M3。HiFP8 的 P 仍按原有 `hif8_cast_p` 量化，不乘/除 448。
+- Q 的 per-token-head descale、K/V 共享 per-tensor descale 不重复缩放；按主算子顺序先以 FP32 计算 `(q_descale * softmax_scale) * k_descale`，再乘 QK。CPU 固定块量化参考也采用相同顺序，FP64 bench 保持高精度计算。
+- 分母使用 P 量化前的指数和，PV 使用 `P * 448` 转 FP8 的结果；输出保留原有 `/448` 和 V descale。
+- 临时矩阵将 M/K 向 64、N 向 32 补零，仅为了小算子操作数对齐，返回前裁掉补齐部分；不会改写 CSV tensor 或有效序列长度。
+- 小算子路径的 Exp 在 NPU 执行，避免 CPU Exp 的微小舍入差异在 P 转 FP8/HiFP8 时跨过量化边界；CPU 参考缺省仍使用 CPU Exp。其余 softmax、mask、LSE、FD 合并复用现有分段数值代码。零 KV 和无有效行遵循原有初始化语义。
+- 小算子结果与 CPU matmul 存在实际累加差异，不保证与融合 kernel 逐位一致，也没有修改比较阈值来保证通过。
+
+metadata 由 XPU server 所在设备生成，主算子的 metadata 由执行主算子的目标设备生成。二者可以在同一机器运行；若分开运行，应核对设备能力、有效核数、输入参数和分段。核数及分段变化可能改变 P 的量化误差，不承诺已保存 reference 在不同设备上逐位相同。
+
+选择 NPU 小算子时，XPU server 必须安装匹配的 torch_npu 和算子包并能访问 NPU。纯 CPU 环境只能使用 CPU 后端。环境变量须在启动 server 前设置，修改后重启；回放已保存的 XPU 文件不会因配置变化而重新计算。
 
 ## 生成与回放
 
@@ -77,8 +124,7 @@ python3 -m ttk.remote.server.xpu_server --port 9100
 ss -lntp | grep 9100      # 应看到 LISTEN 127.0.0.1:9100
 ```
 
-说明：xpu 不是另一块加速卡，而是本机 CPU 上跑分段量化参考（`spec._xpu_reference` →
-`cpu_qfmla(_force_global_reference=True, _sectioned_reference=True)`），TTK 通过该端口取数。
+说明：XPU 是 TTK 的第三方参考执行端。默认在 CPU 运行固定块参考；选择 `npu_smallop` 时会访问该服务所在环境的 NPU。使用该后端时，在上述启动命令之前执行 `export QFMLA_XPU_REFERENCE_BACKEND=npu_smallop`，或在 CSV 中显式指定。
 
 ### 3. 配置文件
 
@@ -91,7 +137,7 @@ remote:
       port: 9100
 ```
 
-不要只传 ttk 包内的 `default.yaml`：其中的 `endpoints` 是注释状态，只传它不会连三方。
+若使用 TTK 包内的 `default.yaml`，需要确认 `remote.endpoints` 已启用且端口与 server 一致；默认注释的端点不会建立三方连接。
 `--config` 会与 `default.yaml` 做深合并，所以这份最小 yaml 等价于「默认配置 + 三方端点」。
 
 ### 4. 生成用例 CSV
@@ -102,14 +148,11 @@ python3 pytest_paramset_to_csv.py --paramset qfmla_paramset_func_rdv \
   --output "$RUN/qfmla_func_rdv_dyn.csv"
 ```
 
-注意两个前提（转换器已保证，改脚本时别破坏）：
+输入配置需与算子接口一致：
 
-- metadata 槽位写 `(-1, -1)`：动态槽位，由 `npu_preprocess` 在主算子调用前生成并回填。
-  写死 `(2, N)` 会被当成普通输入随机填充，kernel 读到非法调度表。
-- TND 用例的 `cu_seqlens_q` 必须是 `seqused_q` 的 packed 前缀和（`cu[-1] == sum(seqused_q)`），
-  按 padded 步长生成会让 golden 直接拒算。
-- 稠密用例（BSND/BNSD）反过来：q 行数必须是 `B * max_seqlen_q`（padded），cu 也用 padded 步长。
-  若这里按 packed 行数生成，q 与 cu 末端对不上，golden 会报 `Golden generation failure`。
+- 动态 metadata 可用 `(-1, -1)` 占位，由插件在主算子调用前生成；使用显式 metadata 时，应确认内容有效并选择相应预处理策略，不能仅分配 shape 后使用随机内容。
+- TND 的实际 `cu_seqlens_q` 表示物理偏移，`seqused_q` 表示有效长度；二者需满足接口约束。参考从真实输入恢复数据，不要求用有效长度前缀和替代合法的物理 padding。
+- BSND/BNSD 使用对应四维 Q 物理布局；有效长度与可选长度输入按接口文档配置。
 
 ### 5. 终端 B：生成阶段（input + 升档 golden + XPU 一次产出）
 
@@ -118,15 +161,14 @@ cd "$RUN"
 ttk e2e -i qfmla_func_rdv_dyn.csv -o fp8_xpu_gen.csv \
   --plugin "$ASSETS" \
   --config "$RUN/ttk_remote_demo.yaml" \
-  --no-prof --golden-mode Promote --dump in,golden,xpu \
+  --compare cross_check --no-prof --golden-mode Promote \
+  --dump in,golden,xpu --dump-format bin \
   --manual-data-dirs "$RUN/manual_fp8"
 ```
 
-想拆开跑也行：
+`--no-prof` 下，`--manual-data-dirs` 是生成数据的保存目录；回放时去掉 `--no-prof`，该参数改为读取目录。建议一次保存 in、golden、xpu，避免分轮随机生成导致输入不一致。切换后端应使用新的产物目录。
 
-- 只要 CPU 升档真值：`--golden-mode Promote --dump in,golden`
-- 只要 XPU 分段参考（原生精度，不升档）：`--dump in,xpu`
-- 只跑某个用例：加 `--ti=0`（0-based 用例索引，不是设备号）
+只跑某个用例可加 `-t "用例名"`，或 `--ti=0`（从 0 开始的用例索引，不是设备号）。
 
 成功后每个 case 目录下的文件：
 
@@ -149,8 +191,7 @@ ttk e2e -i qfmla_func_rdv_dyn.csv -o fp8_cross.csv \
   --compare cross_check
 ```
 
-注意：**回放不能带 `--no-prof`**，与 `--manual-data-dirs` 冲突，会报
-`--no-prof manual-data output requires --dump in`。
+注意：**回放时去掉 `--no-prof`**。该开关会把流程切换为生成保存方向；它本身可以与 `--manual-data-dirs` 组合，但不会执行本节需要的主算子比较。
 
 ### 7. 看结果
 

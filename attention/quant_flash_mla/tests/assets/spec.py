@@ -49,6 +49,8 @@ def _xpu_reference(**kwargs):
     """XPU 三方参考: 固定 256 列分块的分段量化 golden (原生精度, 不升档).
 
     由远端 xpu_server 调用, 产出三方比对用的 third_party 数据.
+    默认保持 CPU 固定块参考；CSV attributes 显式设置
+    xpu_reference_backend="npu_smallop" 时使用 NPU metadata 和 FP8/HiFP8 小算子。
     必须与 NPU 实现处在同一误差量级: 全局精确参考与本算子有确定的量化误差差,
     会让 cross_check 的 |b-g| 分母趋零, 比值恒定爆掉; 分段参考复现 P 量化噪声,
     分母才是有效的噪声地板.

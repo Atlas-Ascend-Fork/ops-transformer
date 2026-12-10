@@ -58,6 +58,27 @@ def _load_local(stem):
     return module
 
 
+def _resolve_xpu_reference_backend(kwargs):
+    """Resolve only the XPU reference: attributes > environment > CPU."""
+    if "xpu_reference_backend" in kwargs:
+        value = kwargs["xpu_reference_backend"]
+        source = "attributes"
+    else:
+        value = os.environ.get("QFMLA_XPU_REFERENCE_BACKEND", "").strip()
+        source = "environment" if value else "default"
+        value = value or "cpu"
+    if not isinstance(value, str) or value.strip().lower() not in (
+        "cpu",
+        "npu_smallop",
+    ):
+        raise ValueError(
+            f"Unsupported XPU reference backend from {source}: {value!r}; expected cpu or npu_smallop"
+        )
+    backend = value.strip().lower()
+    logger.info("[XPU_REFERENCE] backend=%s source=%s", backend, source)
+    return backend
+
+
 def _promote_golden():
     """当前是否在生成升档 golden: 显式 --golden-mode promote 或三方 cross_check。"""
     try:
@@ -266,7 +287,12 @@ def cpu_qfmla(
     )
     q_data, k_data, v_data, deq_q, deq_k, deq_v = tensors
     sectioned = bool(kwargs.get("_sectioned_reference"))
-    if sectioned:
+    reference_backend = _resolve_xpu_reference_backend(kwargs) if sectioned else "cpu"
+    if sectioned and reference_backend == "npu_smallop":
+        result_bnsd, lse_bnsd = _load_local("qfmla_golden_npu").run(
+            golden_mod, tensors, cfg, kwargs.get("device_id", 0)
+        )
+    elif sectioned:
         result_bnsd, lse_bnsd = golden_mod.fp8_fullquant_mla_sectioned_golden(
             q_data,
             k_data,
