@@ -253,7 +253,8 @@ static aclnnStatus CheckShape(const MhcPostParams& params)
                    "hPost dim num should be 3 for 4D format, but got %zu", hPostDimNum);
         CHECK_COND(outDimNum == DIM_NUM_4, ACLNN_ERR_PARAM_INVALID,
                    "out dim num should be 4 for 4D format, but got %zu", outDimNum);
-        CHECK_COND(CheckShape4D(params) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID, "invalid shape for 4D format");
+        CHECK_COND(CheckShape4D(params) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID,
+                   "CheckShape4D failed; the offending tensor is reported in the first error");
     }
 
     return ACLNN_SUCCESS;
@@ -264,20 +265,23 @@ static aclnnStatus CheckFormat(const MhcPostParams& params)
     op::Format xFormat = params.x->GetStorageFormat();
     op::Format outFormat = params.out->GetStorageFormat();
 
-    CHECK_COND(!op::IsPrivateFormat(xFormat), ACLNN_ERR_PARAM_INVALID, "format of x %s is invalid.",
-               op::ToString(xFormat).GetString());
+    CHECK_COND(!op::IsPrivateFormat(xFormat), ACLNN_ERR_PARAM_INVALID,
+               "format of x %s is invalid. It should not be a private format.", op::ToString(xFormat).GetString());
 
-    CHECK_COND(!op::IsPrivateFormat(outFormat), ACLNN_ERR_PARAM_INVALID, "format of out %s is invalid.",
-               op::ToString(outFormat).GetString());
+    CHECK_COND(!op::IsPrivateFormat(outFormat), ACLNN_ERR_PARAM_INVALID,
+               "format of out %s is invalid. It should not be a private format.", op::ToString(outFormat).GetString());
 
     return ACLNN_SUCCESS;
 }
 
 static aclnnStatus CheckParam(const MhcPostParams& params)
 {
-    CHECK_COND(CheckFormat(params) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID, "invalid format.");
-    CHECK_COND(CheckDtype(params) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID, "invalid dtype.");
-    CHECK_COND(CheckShape(params) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID, "invalid shape.");
+    CHECK_COND(CheckFormat(params) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID,
+               "CheckFormat failed; the offending tensor is reported in the first error");
+    CHECK_COND(CheckDtype(params) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID,
+               "CheckDtype failed; the offending tensor is reported in the first error");
+    CHECK_COND(CheckShape(params) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID,
+               "CheckShape failed; the offending tensor is reported in the first error");
 
     return ACLNN_SUCCESS;
 }
@@ -289,7 +293,7 @@ aclnnStatus aclnnMhcPostGetWorkspaceSize(const aclTensor* x, const aclTensor* hR
     L2_DFX_PHASE_1(aclnnMhcPost, DFX_IN(x, hRes, hOut, hPost), DFX_OUT(out));
 
     CHECK_COND(CheckNotNull(x, hRes, hOut, hPost, out) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_NULLPTR,
-               "one of required inputs for aclnnMhcPostGetWorkspaceSize is nullptr.");
+               "CheckNotNull failed; the null input is reported in the first error");
     CHECK_COND(workspaceSize != nullptr, ACLNN_ERR_PARAM_NULLPTR, "workspaceSize must not be nullptr.");
     CHECK_COND(executor != nullptr, ACLNN_ERR_PARAM_NULLPTR, "executor must not be nullptr.");
 
@@ -327,6 +331,8 @@ aclnnStatus aclnnMhcPostGetWorkspaceSize(const aclTensor* x, const aclTensor* hR
     //          nohres:  x_{l+1} = x_l + h_{l}^{out} * H_{t}^{post}
     const aclTensor* mhcPostResult =
         l0op::MhcPost(reformatedX, reformatedHRes, reformatedHOut, reformatedHPost, uniqueExecutor.get());
+    // The failure exits of l0op::MhcPost have already reported EZ1009 formally, so only pass the return value
+    // through here to avoid entering ErrorManager twice.
     CHECK_RET(mhcPostResult != nullptr, ACLNN_ERR_INNER_NULLPTR);
 
     // Convert output tensor to contiguous tensor and copy to output

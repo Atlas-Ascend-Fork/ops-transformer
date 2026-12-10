@@ -23,7 +23,7 @@ namespace optiling {
 // 合法输入下 Tiling 失败时，按 EZ1008 正式错误码首报（Arglist: op_name, reason），并输出 PLOG 上下文
 inline void ReportTilingFailure(const char* opName, const char* reason)
 {
-    OP_LOGE_WITHOUT_REPORT(opName, "%s\n", reason);
+    OP_LOGE_WITHOUT_REPORT(opName, "%s", reason);
     const std::vector<const char*> msgKey = {"opName", "reason"};
     const std::vector<const char*> msgvalue = {opName, reason};
     REPORT_PREDEFINED_ERR_MSG("EZ1008", msgKey, msgvalue);
@@ -42,8 +42,10 @@ static std::string ShapeToString(const gert::Shape& shape)
 ge::graphStatus NormRopeConcatGradTiling::CheckInput(const InputTensorInfo& x)
 {
     if (x.isRequired) {
+        // The desc/shape of a required input is delivered by the framework. A null one means the framework contract
+        // is broken, so report EZ1008 formally here (no lower layer reports it first).
         OP_CHECK_IF((x.desc == nullptr) || (x.shape == nullptr),
-                    OP_LOGE(context_.opName, "dec or tensor or shape of required tensor should not be nullptr!"),
+                    ReportTilingFailure(context_.opName, "desc or shape of required tensor should not be nullptr!"),
                     return ge::GRAPH_FAILED);
     }
     if (x.desc != nullptr) {
@@ -260,7 +262,8 @@ ge::graphStatus NormRopeConcatGradTiling::ComputeTilingKey()
     int64_t normType = *context_.normType;
     OP_CHECK_IF(!IsNormTypeValid(normType),
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_.opName, "norm_type", std::to_string(normType).c_str(),
-                                                      "the value of norm_type is out of the supported range"),
+                                                      "the value of norm_type is out of the supported range [0, 2] "
+                                                      "(NONE to LAYER_NORM_AFFINE)"),
                 return ge::GRAPH_FAILED);
     tilingKey_ += normType * NORM_TYPE_TILING_KEY;
     OP_CHECK_IF(context_.normAddedType == nullptr, OP_LOGE(context_.opName, "normAddedType is nullptr"),
@@ -269,14 +272,16 @@ ge::graphStatus NormRopeConcatGradTiling::ComputeTilingKey()
     OP_CHECK_IF(
         !IsNormTypeValid(normAddedType),
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_.opName, "norm_added_type", std::to_string(normAddedType).c_str(),
-                                              "the value of norm_added_type is out of the supported range"),
+                                              "the value of norm_added_type is out of the supported range [0, 2] "
+                                              "(NONE to LAYER_NORM_AFFINE)"),
         return ge::GRAPH_FAILED);
     tilingKey_ += normAddedType * NORM_ADDED_TYPE_TILING_KEY;
     OP_CHECK_IF(context_.ropeType == nullptr, OP_LOGE(context_.opName, "ropeType is nullptr"), return ge::GRAPH_FAILED);
     int64_t ropeType = *context_.ropeType;
     OP_CHECK_IF(!IsRopeTypeValid(ropeType),
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_.opName, "rope_type", std::to_string(ropeType).c_str(),
-                                                      "the value of rope_type is out of the supported range"),
+                                                      "the value of rope_type is out of the supported range [0, 2] "
+                                                      "(NONE, INTERLEAVE, HALF)"),
                 return ge::GRAPH_FAILED);
 
     tilingKey_ += ropeType * ROPE_TYPE_TILING_KEY;
@@ -286,7 +291,8 @@ ge::graphStatus NormRopeConcatGradTiling::ComputeTilingKey()
     OP_CHECK_IF(
         !IsConcatOrderValid(concatOrder),
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_.opName, "concat_order", std::to_string(concatOrder).c_str(),
-                                              "the value of concat_order is out of the supported range"),
+                                              "the value of concat_order is out of the supported range [0, 1] "
+                                              "(BEFORE_ENCODER, AFTER_ENCODER)"),
         return ge::GRAPH_FAILED);
     tilingKey_ += concatOrder * CONCAT_ORDER_TILING_KEY;
     return ge::GRAPH_SUCCESS;
@@ -422,10 +428,19 @@ ge::graphStatus NormRopeConcatGradTiling::ComputeUBTilingStrategy()
         (compileInfo_.ubSize - ropeCoef * ropeUsedUbSize - normCoef * normUsedUbSize - RES_UB_BUFFER) / oneHeadUbSize;
     avgHeads_ = std::min(avgHeads_, static_cast<uint64_t>(AVGHEAD_MAX_NUM));
     OP_CHECK_IF(avgHeads_ < 2,
-                ReportTilingFailure(context_.opName, "the input dim is too large to be tiled, avgHeads should be >= 2"),
+                ReportTilingFailure(context_.opName,
+                                    ("the input dim is too large to be tiled, avgHeads=" + std::to_string(avgHeads_) +
+                                     ", headNum=" + std::to_string(headNum_) + ", headDim=" + std::to_string(headDim_) +
+                                     ", avgHeads should be >= 2")
+                                        .c_str()),
                 return ge::GRAPH_FAILED);
     avgHeads_ = std::min(avgHeads_, headNum_);
-    OP_CHECK_IF(avgHeads_ == 0, ReportTilingFailure(context_.opName, "the input dim is too large to be tiled"),
+    OP_CHECK_IF(avgHeads_ == 0,
+                ReportTilingFailure(context_.opName,
+                                    ("the input dim is too large to be tiled, avgHeads=" + std::to_string(avgHeads_) +
+                                     ", headNum=" + std::to_string(headNum_) + ", headDim=" + std::to_string(headDim_) +
+                                     ", avgHeads must be greater than 0")
+                                        .c_str()),
                 return ge::GRAPH_FAILED);
     splitHeadNum_ = CeilDiv(headNum_, avgHeads_);
     tailHeads_ = headNum_ - (splitHeadNum_ - 1) * avgHeads_;
@@ -435,15 +450,24 @@ ge::graphStatus NormRopeConcatGradTiling::ComputeUBTilingStrategy()
 ge::graphStatus NormRopeConcatGradTiling::DoTiling(gert::TilingContext* ctx)
 {
     auto platformInfoPtr = ctx->GetPlatformInfo();
-    OP_CHECK_IF(platformInfoPtr == nullptr, OP_LOGE("NormRopeConcatGradTiling", "platformInfoPtr is null"),
+    // A null platform info is an internal framework error. Report EZ1008 formally here, aligned with mhc_post.
+    OP_CHECK_IF(platformInfoPtr == nullptr,
+                ReportTilingFailure(ctx->GetNodeName(), "Failed to obtain platform info from GE context."),
                 return ge::GRAPH_FAILED);
 
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
     compileInfo_.aivNum = ascendcPlatform.GetCoreNumAiv();
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, compileInfo_.ubSize);
     compileInfo_.sysWorkspace = ascendcPlatform.GetLibApiWorkSpaceSize();
+    // A core num or UB size of 0 from platform info is an internal error; report EZ1008 before tiling to avoid
+    // division by zero or an endless loop (no lower layer reports it first).
+    OP_CHECK_IF(compileInfo_.aivNum == 0 || compileInfo_.ubSize == 0,
+                ReportTilingFailure(ctx->GetNodeName(), "num of core or ub size obtained from platform info is 0."),
+                return ge::GRAPH_FAILED);
 
-    OP_CHECK_IF(ctx->GetAttrs() == nullptr, OP_LOGE_WITHOUT_REPORT(ctx->GetNodeName(), "attrs got from GE is nullptr"),
+    // attrs is delivered by the framework, so a null one is an internal framework error. Report EZ1008 formally
+    // here (no lower layer reports it first).
+    OP_CHECK_IF(ctx->GetAttrs() == nullptr, ReportTilingFailure(ctx->GetNodeName(), "attrs got from GE are nullptr"),
                 return ge::GRAPH_FAILED);
 
     // attrs 非空已在上方校验，此处不再重复判断
@@ -528,7 +552,9 @@ ge::graphStatus TilingNormRopeConcatGrad(gert::TilingContext* ctx)
 ge::graphStatus TilingPrepareForNormRopeConcatGrad(gert::TilingParseContext* context)
 {
     auto platformInfoPtr = context->GetPlatformInfo();
-    OP_CHECK_IF(platformInfoPtr == nullptr, OP_LOGE("TilingPrepareForNormRopeConcatGrad", "platformInfoPtr is null"),
+    // A null platform info is an internal framework error. Report EZ1008 formally here, aligned with mhc_post.
+    OP_CHECK_IF(platformInfoPtr == nullptr,
+                ReportTilingFailure(context->GetNodeName(), "Failed to obtain platform info from GE context."),
                 return ge::GRAPH_FAILED);
 
     auto compileInfoPtr = context->GetCompiledInfo<NormRopeConcatGradCompileInfo>();

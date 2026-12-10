@@ -159,7 +159,10 @@ ge::graphStatus MhcPostTilingRegBaseArch35::GetPlatformInfo()
 {
     auto platformInfo = context_->GetPlatformInfo();
     if (platformInfo == nullptr) {
-        OP_LOGE(context_, "fail to get platform info");
+        const std::string errorReason = "Failed to obtain platform info from GE context.";
+        OP_LOGE_LIBOPAPI_REPORT(context_->GetNodeName(), "%s", errorReason.c_str());
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", std::vector<const char*>({"opName", "reason"}),
+                                  std::vector<const char*>({context_->GetNodeName(), errorReason.c_str()}));
         return ge::GRAPH_FAILED;
     }
 
@@ -168,6 +171,15 @@ ge::graphStatus MhcPostTilingRegBaseArch35::GetPlatformInfo()
     uint64_t ubSizePlatForm;
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSizePlatForm);
     aicoreParams_.ubSize = ubSizePlatForm;
+    // A core num or UB size of 0 from platform info is an internal error; report EZ1008 before tiling to avoid
+    // division by zero or an endless loop (no lower layer reports it first).
+    if (aicoreParams_.numBlocks == 0 || aicoreParams_.ubSize == 0) {
+        const std::string errorReason = "num of core or ub size obtained from platform info is 0.";
+        OP_LOGE_LIBOPAPI_REPORT(context_->GetNodeName(), "%s", errorReason.c_str());
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", std::vector<const char*>({"opName", "reason"}),
+                                  std::vector<const char*>({context_->GetNodeName(), errorReason.c_str()}));
+        return ge::GRAPH_FAILED;
+    }
 
     return ge::GRAPH_SUCCESS;
 }
@@ -243,8 +255,7 @@ ge::graphStatus MhcPostTilingRegBaseArch35::CheckShapeAllPositive()
     // Check all inputs
     for (int64_t i = X_INPUT_INDEX; i <= H_POST_INPUT_INDEX; i++) {
         OP_CHECK_IF(CheckInputShapePositive(i) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "input", "0",
-                                                          "shape dimension value must be positive"),
+                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "CheckInputShapePositive failed for input %ld", i),
                     return ge::GRAPH_FAILED);
     }
 
@@ -311,11 +322,11 @@ ge::graphStatus MhcPostTilingRegBaseArch35::CheckShape3D()
     // Validate h_res: (T, n, n)
     auto hResShapePtr = context_->GetInputShape(H_RES_INPUT_INDEX);
     const gert::Shape* hResShape = &hResShapePtr->GetStorageShape();
-    OP_CHECK_IF(hResShape->GetDimNum() != dimNum,
-                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "h_res",
-                                                         std::to_string(hResShape->GetDimNum()).c_str(),
-                                                         "dimNum must match x's dimNum"),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        hResShape->GetDimNum() != dimNum,
+        OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "h_res", std::to_string(hResShape->GetDimNum()).c_str(),
+                                     std::to_string(dimNum).c_str()),
+        return ge::GRAPH_FAILED);
     OP_CHECK_IF(
         hResShape->GetDim(DIM_0) != T || hResShape->GetDim(DIM_1) != n_ || hResShape->GetDim(DIM_2) != n_,
         OP_LOGE_FOR_INVALID_SHAPE(
@@ -362,11 +373,11 @@ ge::graphStatus MhcPostTilingRegBaseArch35::CheckShape3D()
     // Validate output: (T, n, D)
     auto outputShapePtr = context_->GetOutputShape(OUTPUT_INDEX);
     const gert::Shape* outputShape = &outputShapePtr->GetStorageShape();
-    OP_CHECK_IF(outputShape->GetDimNum() != dimNum,
-                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "output",
-                                                         std::to_string(outputShape->GetDimNum()).c_str(),
-                                                         "dimNum must match x's dimNum"),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        outputShape->GetDimNum() != dimNum,
+        OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "output",
+                                     std::to_string(outputShape->GetDimNum()).c_str(), std::to_string(dimNum).c_str()),
+        return ge::GRAPH_FAILED);
     OP_CHECK_IF(
         outputShape->GetDim(DIM_0) != T || outputShape->GetDim(DIM_1) != n_ || outputShape->GetDim(DIM_2) != d_,
         OP_LOGE_FOR_INVALID_SHAPE(
@@ -388,11 +399,11 @@ ge::graphStatus MhcPostTilingRegBaseArch35::CheckShape4D()
     // Validate h_res: (B, S, n, n)
     auto hResShapePtr = context_->GetInputShape(H_RES_INPUT_INDEX);
     const gert::Shape* hResShape = &hResShapePtr->GetStorageShape();
-    OP_CHECK_IF(hResShape->GetDimNum() != dimNum,
-                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "h_res",
-                                                         std::to_string(hResShape->GetDimNum()).c_str(),
-                                                         "dimNum must match x's dimNum"),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        hResShape->GetDimNum() != dimNum,
+        OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "h_res", std::to_string(hResShape->GetDimNum()).c_str(),
+                                     std::to_string(dimNum).c_str()),
+        return ge::GRAPH_FAILED);
     OP_CHECK_IF(hResShape->GetDim(DIM_0) != b_ || hResShape->GetDim(DIM_1) != s_ || hResShape->GetDim(DIM_2) != n_ ||
                     hResShape->GetDim(DIM_3) != n_,
                 OP_LOGE_FOR_INVALID_SHAPE(
@@ -445,11 +456,11 @@ ge::graphStatus MhcPostTilingRegBaseArch35::CheckShape4D()
     // Validate output: (B, S, n, D)
     auto outputShapePtr = context_->GetOutputShape(OUTPUT_INDEX);
     const gert::Shape* outputShape = &outputShapePtr->GetStorageShape();
-    OP_CHECK_IF(outputShape->GetDimNum() != dimNum,
-                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "output",
-                                                         std::to_string(outputShape->GetDimNum()).c_str(),
-                                                         "dimNum must match x's dimNum"),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        outputShape->GetDimNum() != dimNum,
+        OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "output",
+                                     std::to_string(outputShape->GetDimNum()).c_str(), std::to_string(dimNum).c_str()),
+        return ge::GRAPH_FAILED);
     OP_CHECK_IF(outputShape->GetDim(DIM_0) != b_ || outputShape->GetDim(DIM_1) != s_ ||
                     outputShape->GetDim(DIM_2) != n_ || outputShape->GetDim(DIM_3) != d_,
                 OP_LOGE_FOR_INVALID_SHAPE(
@@ -480,10 +491,9 @@ ge::graphStatus MhcPostTilingRegBaseArch35::CheckShapeConsistency()
         d_ = xShape_->GetDim(DIM_3);
         totalItems_ = b_ * s_;
         OP_LOGI(context_, "BSND format: B=%ld, S=%ld, n=%ld, D=%ld, totalItems=%ld", b_, s_, n_, d_, totalItems_);
-        OP_CHECK_IF(
-            CheckShape4D() != ge::GRAPH_SUCCESS,
-            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "x", "invalid", "CheckShape4D failed"),
-            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(CheckShape4D() != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "CheckShape4D failed; preserve inner first error"),
+                    return ge::GRAPH_FAILED);
     } else if (dimNum == DIM_NUM_3) {
         // TND format: (T, n, D)
         b_ = 1; // Not used in TND format
@@ -508,11 +518,11 @@ ge::graphStatus MhcPostTilingRegBaseArch35::CheckShapeConsistency()
 ge::graphStatus MhcPostTilingRegBaseArch35::CheckParam()
 {
     OP_CHECK_IF(CheckNullptr() != ge::GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "x", "null", "CheckNullptr failed"),
+                OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "CheckNullptr failed; preserve inner first error"),
                 return ge::GRAPH_FAILED);
 
     OP_CHECK_IF(CheckDataType() != ge::GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context_->GetNodeName(), "x", "invalid", "CheckDataType failed"),
+                OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "CheckDataType failed; preserve inner first error"),
                 return ge::GRAPH_FAILED);
 
     OP_CHECK_IF(
@@ -520,10 +530,10 @@ ge::graphStatus MhcPostTilingRegBaseArch35::CheckParam()
         OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "CheckShapeConsistency failed; preserve inner first error"),
         return ge::GRAPH_FAILED);
 
-    OP_CHECK_IF(CheckShapeAllPositive() != ge::GRAPH_SUCCESS,
-                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "x", "non-positive",
-                                                      "CheckShapeAllPositive failed"),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        CheckShapeAllPositive() != ge::GRAPH_SUCCESS,
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "CheckShapeAllPositive failed; preserve inner first error"),
+        return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -589,7 +599,10 @@ ge::graphStatus MhcPostTilingRegBaseArch35::GetWorkspaceSize()
 {
     auto platformInfo = context_->GetPlatformInfo();
     if (platformInfo == nullptr) {
-        OP_LOGE(context_, "fail to get platform info");
+        const std::string errorReason = "Failed to obtain platform info from GE context.";
+        OP_LOGE_LIBOPAPI_REPORT(context_->GetNodeName(), "%s", errorReason.c_str());
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", std::vector<const char*>({"opName", "reason"}),
+                                  std::vector<const char*>({context_->GetNodeName(), errorReason.c_str()}));
         return ge::GRAPH_FAILED;
     }
 

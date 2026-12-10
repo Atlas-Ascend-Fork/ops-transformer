@@ -95,8 +95,13 @@ inline static bool CheckCacheContinuous(const aclTensor* shape)
 {
     auto strideBuf = shape->GetViewStrides();
     auto strideSize = strideBuf.size();
+    if (strideSize == 0) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "The rank of the cache tensor must be at least 1, but got 0.");
+        return false;
+    }
     if (strideBuf[strideSize - 1] != 1) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "The stride of dimension -1 of A must be 1!");
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "The stride of the last dimension must be 1, but got %ld.",
+                strideBuf[strideSize - 1]);
         return false;
     }
 
@@ -151,8 +156,13 @@ inline static bool CheckShape(const aclTensor* kCache, const aclTensor* vCache, 
         if ((kCacheShape.GetDim(SHAPE_DIM_0) != kScaleCacheOptionalShape.GetDim(SHAPE_DIM_0)) ||
             (kCacheShape.GetDim(SHAPE_DIM_1) != kScaleCacheOptionalShape.GetDim(SHAPE_DIM_1)) ||
             (kCacheShape.GetDim(SHAPE_DIM_2) != kScaleCacheOptionalShape.GetDim(SHAPE_DIM_2))) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "In the DT_FLOAT8_E4M3FN scenario, the first three dimensions of kCache "
-                                             "and kScaleCacheOptional must be the same.");
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                    "In the DT_FLOAT8_E4M3FN scenario, the first three dimensions of kCache "
+                    "and kScaleCacheOptional must be the same, but got kCache dims "
+                    "%ld/%ld/%ld and kScaleCache dims %ld/%ld/%ld.",
+                    kCacheShape.GetDim(SHAPE_DIM_0), kCacheShape.GetDim(SHAPE_DIM_1), kCacheShape.GetDim(SHAPE_DIM_2),
+                    kScaleCacheOptionalShape.GetDim(SHAPE_DIM_0), kScaleCacheOptionalShape.GetDim(SHAPE_DIM_1),
+                    kScaleCacheOptionalShape.GetDim(SHAPE_DIM_2));
             return false;
         }
         if (!CheckCacheContinuous(kScaleCacheOptional)) {
@@ -164,7 +174,12 @@ inline static bool CheckShape(const aclTensor* kCache, const aclTensor* vCache, 
         (kCacheShape.GetDim(SHAPE_DIM_1) != vCacheShape.GetDim(SHAPE_DIM_1)) ||
         (kCacheShape.GetDim(SHAPE_DIM_2) != vCacheShape.GetDim(SHAPE_DIM_2)) ||
         (kCacheShape.GetDim(SHAPE_DIM_3) != vCacheShape.GetDim(SHAPE_DIM_3))) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "The dimensions of kCache and vCache must be the same.");
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "The dimensions of kCache and vCache must be the same, but got kCache dims %ld/%ld/%ld/%ld and "
+                "vCache dims %ld/%ld/%ld/%ld.",
+                kCacheShape.GetDim(SHAPE_DIM_0), kCacheShape.GetDim(SHAPE_DIM_1), kCacheShape.GetDim(SHAPE_DIM_2),
+                kCacheShape.GetDim(SHAPE_DIM_3), vCacheShape.GetDim(SHAPE_DIM_0), vCacheShape.GetDim(SHAPE_DIM_1),
+                vCacheShape.GetDim(SHAPE_DIM_2), vCacheShape.GetDim(SHAPE_DIM_3));
         return false;
     }
 
@@ -187,20 +202,21 @@ inline static bool CheckShape(const aclTensor* kCache, const aclTensor* vCache, 
     int64_t batch = kvIndicesShape.GetDim(SHAPE_DIM_0);
 
     if (batch != kvSeqLens->Size()) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "kvIndicesShape[0] and kvSeqLensShape[0] are not equal.");
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "kvIndicesShape[0] and kvSeqLens size are not equal, got %ld vs %ld.", batch,
+                static_cast<int64_t>(kvSeqLens->Size()));
         return false;
     }
 
     if ((hkv > HKVMAX) || (batch > BATCHMAX)) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                "requires hkv less than 8 and batch less than 16"
+                "requires hkv less than 8 and batch less than 16, "
                 "got hkv=%ld, batch=%ld.",
                 hkv, batch);
         return false;
     }
 
     if ((kvBlockSize != KVBLOCKSIZEONE) && (kvBlockSize != KVBLOCKSIZETWO)) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "kvBlockSize must be 64 or 128.");
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "kvBlockSize must be 64 or 128, but got %ld.", kvBlockSize);
         return false;
     }
 

@@ -69,7 +69,7 @@ const std::array<const aclTensor*, 14> NormRopeConcatGrad(
                   gradNormAddedQueryBias, gradNormAddedKeyWeight, gradNormAddedKeyBias),
         OP_ATTR(normType, normAddedType, ropeType, concatOrder));
     if (ret != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "NormRopeConcatGrad InferShape failed.");
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "NormRopeConcatGrad INFER_SHAPE failed, ret is %d.", ret);
         return {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                 nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
     }
@@ -85,7 +85,7 @@ const std::array<const aclTensor*, 14> NormRopeConcatGrad(
                   gradNormAddedQueryBias, gradNormAddedKeyWeight, gradNormAddedKeyBias),
         OP_ATTR(normType, normAddedType, ropeType, concatOrder));
     if (ret != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "NormRopeConcatGrad launch kernel failed.");
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "NormRopeConcatGrad ADD_TO_LAUNCHER_LIST_AICORE failed, ret is %d.", ret);
         return {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                 nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
     }

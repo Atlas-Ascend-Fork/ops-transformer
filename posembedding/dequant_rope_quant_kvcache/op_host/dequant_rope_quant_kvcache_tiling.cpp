@@ -254,11 +254,14 @@ static ge::graphStatus CheckIndicesShape(const gert::StorageShape* inShape, int6
     OP_CHECK_IF(inShape == nullptr, OP_LOGE(nodeName, "indices input shape metadata is unavailable"),
                 return ge::GRAPH_FAILED);
     const size_t rank = inShape->GetStorageShape().GetDimNum();
-    OP_CHECK_IF(rank != 1 && rank != 2, OP_LOGE(nodeName, "indices's rank [%zu] is invalid, it should be 1 or 2", rank),
+    OP_CHECK_IF(rank != 1 && rank != 2,
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(nodeName, "indices", std::to_string(rank).c_str(),
+                                                         "the rank of indices must be 1 or 2"),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(inShape->GetStorageShape().GetShapeSize() != batch,
-                OP_LOGE(nodeName, "indices's shape size [%ld] should be [%ld]",
-                        inShape->GetStorageShape().GetShapeSize(), batch),
+                OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                    nodeName, "indices", std::to_string(inShape->GetStorageShape().GetShapeSize()).c_str(),
+                    ("the shape size of indices must be equal to batch(" + std::to_string(batch) + ")").c_str()),
                 return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
@@ -534,27 +537,37 @@ static ge::graphStatus getDRQKShapeInfo(gert::TilingContext* context, TilingInfo
     OP_CHECK_IF(sinShape == nullptr,
                 REPORT_PREDEFINED_ERR_MSG(
                     "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                    (std::vector<const char*>{nodeName, "sin input shape metadata is unavailable during Tiling"})),
+                    (std::vector<const char*>{
+                        nodeName, "sin input shape is unavailable; check that sin is correctly connected to "
+                                  "DequantRopeQuantKvcache"})),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(vCacheShape == nullptr,
                 REPORT_PREDEFINED_ERR_MSG(
                     "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                    (std::vector<const char*>{nodeName, "v_cache input shape metadata is unavailable during Tiling"})),
+                    (std::vector<const char*>{
+                        nodeName, "v_cache input shape is unavailable; check that v_cache is correctly connected to "
+                                  "DequantRopeQuantKvcache"})),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(indicesShape == nullptr,
                 REPORT_PREDEFINED_ERR_MSG(
                     "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                    (std::vector<const char*>{nodeName, "indices input shape metadata is unavailable during Tiling"})),
+                    (std::vector<const char*>{
+                        nodeName, "indices input shape is unavailable; check that indices is correctly connected to "
+                                  "DequantRopeQuantKvcache"})),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(kScaleShape == nullptr,
                 REPORT_PREDEFINED_ERR_MSG(
                     "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                    (std::vector<const char*>{nodeName, "scale_k input shape metadata is unavailable during Tiling"})),
+                    (std::vector<const char*>{
+                        nodeName, "scale_k input shape is unavailable; check that scale_k is correctly connected to "
+                                  "DequantRopeQuantKvcache"})),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(vScaleShape == nullptr,
                 REPORT_PREDEFINED_ERR_MSG(
                     "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                    (std::vector<const char*>{nodeName, "scale_v input shape metadata is unavailable during Tiling"})),
+                    (std::vector<const char*>{
+                        nodeName, "scale_v input shape is unavailable; check that scale_v is correctly connected to "
+                                  "DequantRopeQuantKvcache"})),
                 return ge::GRAPH_FAILED);
 
     std::vector<int64_t> expSinCos = {tilingInfoDRQK.batch, tilingInfoDRQK.seqlen, 1, tilingInfoDRQK.hiddenSize};
@@ -604,7 +617,9 @@ static ge::graphStatus getDRQKShapeInfo(gert::TilingContext* context, TilingInfo
     OP_CHECK_IF(xDesc == nullptr,
                 REPORT_PREDEFINED_ERR_MSG(
                     "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                    (std::vector<const char*>{nodeName, "x input descriptor is unavailable during Tiling"})),
+                    (std::vector<const char*>{
+                        nodeName, "x input descriptor is unavailable; check that x is correctly connected to "
+                                  "DequantRopeQuantKvcache"})),
                 return ge::GRAPH_FAILED);
     tilingInfoDRQK.isDequant = xDesc->GetDataType() == ge::DT_INT32;
 

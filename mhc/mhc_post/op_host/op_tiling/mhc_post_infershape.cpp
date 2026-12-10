@@ -95,6 +95,7 @@ static ge::graphStatus InferShapeForMhcPost(gert::InferShapeContext* context)
 static ge::graphStatus InferDataTypeForMhcPost(gert::InferDataTypeContext* context)
 {
     if (context == nullptr) {
+        OP_LOGE("MhcPost", "InferDataTypeForMhcPost failed: context is nullptr");
         return GRAPH_FAILED;
     }
     OP_LOGD(context->GetNodeName(), "Begin to do MhcPostInferDataType.");

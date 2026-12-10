@@ -239,3 +239,66 @@ TEST_F(StemOamPrepPagedKvTilingArch35, layout1_stemstride16_maxKb2)
     auto attrs = MakeAttrs(0.3f, "BNBD", 128, 16);
     ExpectTilingResult(BuildTilingPara(inputBundle.descs, outputs, attrs), true);
 }
+
+namespace {
+void ExpectSingleTilingError(const gert::TilingContextPara& para, const std::string& expectedCode,
+                             const std::vector<std::pair<std::string, std::string>>& expectedArgs)
+{
+    auto& errors = ErrorManager::GetInstance();
+    ASSERT_EQ(errors.Init(), 0);
+    errors.GetRawErrorMessages();
+    TilingInfo tilingInfo;
+    EXPECT_FALSE(ExecuteTiling(para, tilingInfo));
+    const auto reports = errors.GetRawErrorMessages();
+    ASSERT_EQ(reports.size(), 1U);
+    ASSERT_EQ(reports[0].error_id, expectedCode);
+    for (const auto& expected : expectedArgs) {
+        const auto actual = reports[0].args_map.find(expected.first);
+        ASSERT_NE(actual, reports[0].args_map.end());
+        EXPECT_EQ(actual->second, expected.second);
+    }
+}
+} // namespace
+
+// kvBlockSize is derived from the kCache shape but is semantically an operator attribute value (valid values:
+// 64/128), so it must be reported as EZ0026 (incorrect_value) rather than as a shape error code.
+TEST_F(StemOamPrepPagedKvTilingArch35, kv_block_size_invalid_reports_ez0026)
+{
+    auto inputBundle = MakeInputs(8, 32, 4, 1, 2, "BBND", {128});
+    auto outputs = MakeOutputs(1, 4, 1, 16);
+    auto attrs = MakeAttrs(0.3f, "BBND", 128, 16);
+    ExpectSingleTilingError(BuildTilingPara(inputBundle.descs, outputs, attrs), "EZ0026",
+                            {{"param_name", "kvBlockSize"},
+                             {"op_name", "StemOamPrepPagedKv"},
+                             {"incorrect_value", "32"},
+                             {"reason", "kvBlockSize must be 64 or 128."}});
+}
+
+TEST_F(StemOamPrepPagedKvTilingArch35, zero_num_kv_heads_reports_single_first_error)
+{
+    // numKvHeads=0 makes kCache an empty tensor: the empty-tensor check in CheckParams produces the only first
+    // error EZ0015 first, and the batchSize/numKvHeads defensive checks of the downstream DoOpTiling are
+    // unreachable. This verifies that one fault has only one ErrorManager first error.
+    auto inputBundle = MakeInputs(8, 64, 0, 1, 2, "BBND", {128});
+    auto outputs = MakeOutputs(1, 0, 1, 16);
+    auto attrs = MakeAttrs(0.3f, "BBND", 128, 16);
+    ExpectSingleTilingError(BuildTilingPara(inputBundle.descs, outputs, attrs), "EZ0015",
+                            {{"param_name", "kCache"},
+                             {"op_name", "StemOamPrepPagedKv"},
+                             {"incorrect_size", "0"},
+                             {"reason", "does not support empty tensor."}});
+}
+
+TEST_F(StemOamPrepPagedKvTilingArch35, non_regbase_soc_reports_ez1009)
+{
+    auto inputBundle = MakeInputs(8, 64, 4, 1, 2, "BBND", {128});
+    auto outputs = MakeOutputs(1, 4, 1, 16);
+    auto attrs = MakeAttrs(0.3f, "BBND", 128, 16);
+    static StemOamPrepPagedKvCompileInfo compileInfo;
+    gert::TilingContextPara para("StemOamPrepPagedKv", inputBundle.descs, outputs, attrs, &compileInfo, "Ascend910B",
+                                 64, 262144, 4096);
+    ExpectSingleTilingError(para, "EZ1009",
+                            {{"opName", "StemOamPrepPagedKv"},
+                             {"reason", "StemOamPrepPagedKv only supports RegbaseSocVersion, current SoC is not "
+                                        "supported"}});
+}

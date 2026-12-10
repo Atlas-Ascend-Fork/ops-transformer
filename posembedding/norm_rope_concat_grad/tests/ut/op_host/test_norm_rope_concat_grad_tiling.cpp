@@ -375,5 +375,31 @@ TEST_F(NormRopeConcatGradTiling, NormRopeConcatGrad_ub_failure_reports_ez1008)
         args.emplace(reports[0].args_key[i].get(), reports[0].args_value[i].get());
     }
     EXPECT_EQ(args.at("opName"), "NormRopeConcatGrad");
-    EXPECT_EQ(args.at("reason"), "the input dim is too large to be tiled, avgHeads should be >= 2");
+    EXPECT_EQ(args.at("reason"),
+              "the input dim is too large to be tiled, avgHeads=1, headNum=32, headDim=64, avgHeads should be >= 2");
+}
+
+// A core num of 0 read from platform info is an internal error: DoTiling must report EZ1008 once (opName/reason) and
+// return GRAPH_FAILED. The core num is injected because a UB size of 0 does not reach the source as 0 on every SoC.
+TEST_F(NormRopeConcatGradTiling, NormRopeConcatGrad_zero_platform_value_reports_ez1008)
+{
+    auto tilingContextPara = MakeTilingPara(4, 8, 0, 0, false);
+    tilingContextPara.coreNum_ = 0;
+    ASSERT_EQ(error_message::ErrMgrInit(error_message::ErrorMessageMode::INTERNAL_MODE), 0);
+    error_message::GetErrMgrRawErrorMessages();
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+    auto reports = error_message::GetErrMgrRawErrorMessages();
+    ASSERT_EQ(reports.size(), 1U);
+    ASSERT_NE(reports[0].error_id.get(), nullptr);
+    EXPECT_STREQ(reports[0].error_id.get(), "EZ1008");
+    ASSERT_EQ(reports[0].args_key.size(), 2U);
+    ASSERT_EQ(reports[0].args_value.size(), 2U);
+    std::map<std::string, std::string> args;
+    for (size_t i = 0; i < reports[0].args_key.size(); ++i) {
+        ASSERT_NE(reports[0].args_key[i].get(), nullptr);
+        ASSERT_NE(reports[0].args_value[i].get(), nullptr);
+        args.emplace(reports[0].args_key[i].get(), reports[0].args_value[i].get());
+    }
+    EXPECT_EQ(args.at("opName"), "NormRopeConcatGrad");
+    EXPECT_EQ(args.at("reason"), "num of core or ub size obtained from platform info is 0.");
 }

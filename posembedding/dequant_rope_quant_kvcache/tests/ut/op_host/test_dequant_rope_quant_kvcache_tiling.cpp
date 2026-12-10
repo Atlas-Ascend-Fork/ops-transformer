@@ -274,6 +274,36 @@ TEST_F(DequantRopeQuantKvcacheTiling, DequantRopeQuantKvcachetiling_missing_weig
     drqk_test::ExpectSingleError("EZ0004", {{"param_name", "weight_scale"}, {"op_name", "DequantRopeQuantKvcache"}});
 }
 
+TEST_F(DequantRopeQuantKvcacheTiling, DequantRopeQuantKvcachetiling_invalid_indices_rank)
+{
+    DequantRopeQuantKvcacheCompileInfo compileInfo = {};
+    auto para = MakeValidTilingContext(&compileInfo);
+    para.inputTensorDesc_[5] =
+        gert::TilingContextPara::TensorDescription({{{1, 2, 3}, {1, 2, 3}}, ge::DT_INT32, ge::FORMAT_ND});
+    para.attrs_[4].attr_ = Ops::Transformer::AnyValue::CreateFrom<std::string>("Page");
+    drqk_test::ClearErrorMessages();
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+    drqk_test::ExpectSingleError("EZ0012", {{"param_name", "indices"},
+                                            {"op_name", "DequantRopeQuantKvcache"},
+                                            {"incorrect_dim", "3"},
+                                            {"reason", "the rank of indices must be 1 or 2"}});
+}
+
+TEST_F(DequantRopeQuantKvcacheTiling, DequantRopeQuantKvcachetiling_invalid_indices_shape_size)
+{
+    DequantRopeQuantKvcacheCompileInfo compileInfo = {};
+    auto para = MakeValidTilingContext(&compileInfo);
+    para.inputTensorDesc_[5] =
+        gert::TilingContextPara::TensorDescription({{{100}, {100}}, ge::DT_INT32, ge::FORMAT_ND});
+    para.attrs_[4].attr_ = Ops::Transformer::AnyValue::CreateFrom<std::string>("Page");
+    drqk_test::ClearErrorMessages();
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+    drqk_test::ExpectSingleError("EZ0015", {{"param_name", "indices"},
+                                            {"op_name", "DequantRopeQuantKvcache"},
+                                            {"incorrect_size", "100"},
+                                            {"reason", "the shape size of indices must be equal to batch(320)"}});
+}
+
 TEST_F(DequantRopeQuantKvcacheTiling, DequantRopeQuantKvcachetiling_02)
 {
     DequantRopeQuantKvcacheCompileInfo compileInfo = {};

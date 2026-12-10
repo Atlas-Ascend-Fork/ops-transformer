@@ -33,7 +33,12 @@ static ge::graphStatus Tiling4StemOamPrepPagedKv(gert::TilingContext* context)
         return Ops::Transformer::OpTiling::TilingRegistry::GetInstance().DoTilingImpl(context);
     }
 
-    OP_LOGD(context->GetNodeName(), "StemOamPrepPagedKv Only Support RegbaseSocVersion.");
+    // No implementation exists for the current SoC/kernel: report EZ1009 as the first formal error (Arglist: opName,
+    // reason) and print the PLOG context.
+    const auto reason = "StemOamPrepPagedKv only supports RegbaseSocVersion, current SoC is not supported";
+    REPORT_PREDEFINED_ERR_MSG("EZ1009", (std::vector<const char*>{"opName", "reason"}),
+                              (std::vector<const char*>{context->GetNodeName(), reason}));
+    OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s.", reason);
     return ge::GRAPH_FAILED;
 }
 

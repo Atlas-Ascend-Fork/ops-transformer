@@ -14,6 +14,7 @@
  */
 #include "stem_oam_prep_paged_kv_tiling_simd.h"
 #include <string>
+#include <vector>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -195,14 +196,16 @@ ge::graphStatus StemOamPrepPagedKvTilingSimd::CheckParams()
     }
 
     if (batchSize_ != kvIndicesShape.GetDim(DIM_0)) {
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "kvIndicesAndvkvSeqLens", "dim0 not same",
-                                              "kvIndicesShape[0] and kvSeqLensShape[0] are not equal.");
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            context_->GetNodeName(), "kvIndices",
+            (std::to_string(kvIndicesShape.GetDim(DIM_0)) + " (batchSize " + std::to_string(batchSize_) + ")").c_str(),
+            "kvIndices dim[0] must be equal to the size of kvSeqLens (batchSize)");
         return ge::GRAPH_FAILED;
     }
 
     if (kvBlockSize_ != KVBLOCKSIZEONE && kvBlockSize_ != KVBLOCKSIZETWO) {
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "kvBlockSize_", "64 or 128",
-                                              "kvBlockSize must be 64 or 128.");
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "kvBlockSize",
+                                              std::to_string(kvBlockSize_).c_str(), "kvBlockSize must be 64 or 128.");
         return ge::GRAPH_FAILED;
     }
 
@@ -255,15 +258,29 @@ ge::graphStatus StemOamPrepPagedKvTilingSimd::GetTensorInfo(gert::Shape& shape, 
 
 ge::graphStatus StemOamPrepPagedKvTilingSimd::GetPlatformInfo()
 {
-    OP_LOGD("StemOamPrepPagedKv", "StemOamPrepPagedKvTilingSimd GetPlatformInfo");
+    OP_LOGD(context_->GetNodeName(), "StemOamPrepPagedKvTilingSimd GetPlatformInfo");
     auto platformInfo = context_->GetPlatformInfo();
-    OP_CHECK_IF(platformInfo == nullptr, OP_LOGE("StemOamPrepPagedKv", "fail to get platform info"),
-                return ge::GRAPH_FAILED);
+    if (platformInfo == nullptr) {
+        // A null framework object is an internal error. Report EZ1008 formally here, aligned with mhc_post in this
+        // repository (no lower layer reports it, so this layer must).
+        const std::string errorReason = "Failed to obtain platform info from GE context.";
+        OP_LOGE_LIBOPAPI_REPORT(context_->GetNodeName(), "%s", errorReason.c_str());
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", std::vector<const char*>({"opName", "reason"}),
+                                  std::vector<const char*>({context_->GetNodeName(), errorReason.c_str()}));
+        return ge::GRAPH_FAILED;
+    }
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     auto coreNumAiv = ascendcPlatform.GetCoreNumAiv();
-    OP_CHECK_IF((coreNumAiv <= 0),
-                OP_LOGE("StemOamPrepPagedKv", "StemOamPrepPagedKvSimdTiling fail to get coreNumAiv."),
-                return ge::GRAPH_FAILED);
+    // The core num is read from platform info rather than user params, so 0 is an internal error. Report EZ1008
+    // formally here, aligned with sparse_flash_attention in this repository.
+    if (coreNumAiv <= 0) {
+        const std::string errorReason =
+            "coreNumAiv read from platform info must be greater than 0, but got " + std::to_string(coreNumAiv) + ".";
+        OP_LOGE_LIBOPAPI_REPORT(context_->GetNodeName(), "%s", errorReason.c_str());
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", std::vector<const char*>({"opName", "reason"}),
+                                  std::vector<const char*>({context_->GetNodeName(), errorReason.c_str()}));
+        return ge::GRAPH_FAILED;
+    }
     totalCoreNum_ = coreNumAiv;
     return ge::GRAPH_SUCCESS;
 }
@@ -367,7 +384,11 @@ ge::graphStatus StemOamPrepPagedKvTilingSimd::GetShapeAttrsInfo()
 ge::graphStatus StemOamPrepPagedKvTilingSimd::DoOpTiling()
 {
     if (batchSize_ == 0 || numKvHeads_ == 0) {
-        OP_LOGE(context_->GetNodeName(), "batchSize or numKvHeads is 0!");
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+            context_->GetNodeName(), "batchSize, numKvHeads",
+            (std::to_string(batchSize_) + ", " + std::to_string(numKvHeads_)).c_str(),
+            "batchSize and numKvHeads are derived from the shapes of kvSeqLens and kCache, both must be greater than "
+            "0");
         return ge::GRAPH_FAILED;
     }
 
@@ -433,27 +454,27 @@ ge::graphStatus StemOamPrepPagedKvTilingSimd::PostTiling()
 void StemOamPrepPagedKvTilingSimd::DumpTilingInfo()
 {
     std::ostringstream info;
-    info << "kvLayout: " << kvLayout_ << std::endl;
-    info << "kvBlockSize: " << kvBlockSize_ << std::endl;
-    info << "numKvHeads: " << numKvHeads_ << std::endl;
-    info << "maxKvBlocks: " << maxKvBlocks_ << std::endl;
-    info << "dimQk: " << dimQk_ << std::endl;
-    info << "dimV: " << dimQk_ << std::endl;
-    info << "maxKb: " << maxKb_ << std::endl;
-    info << "kflatDim: " << kflatDim_ << std::endl;
-    info << "batchSize: " << batchSize_ << std::endl;
-    info << "stemBlockSize: " << stemBlocks_ << std::endl;
-    info << "stemStride: " << stemStride_ << std::endl;
-    info << "lambdaMag: " << lambdaMag_ << std::endl;
-    info << "rVal: " << rVal_ << std::endl;
+    info << "kvLayout: " << kvLayout_ << "; ";
+    info << "kvBlockSize: " << kvBlockSize_ << "; ";
+    info << "numKvHeads: " << numKvHeads_ << "; ";
+    info << "maxKvBlocks: " << maxKvBlocks_ << "; ";
+    info << "dimQk: " << dimQk_ << "; ";
+    info << "dimV: " << dimQk_ << "; ";
+    info << "maxKb: " << maxKb_ << "; ";
+    info << "kflatDim: " << kflatDim_ << "; ";
+    info << "batchSize: " << batchSize_ << "; ";
+    info << "stemBlockSize: " << stemBlocks_ << "; ";
+    info << "stemStride: " << stemStride_ << "; ";
+    info << "lambdaMag: " << lambdaMag_ << "; ";
+    info << "rVal: " << rVal_ << "; ";
     info << "kCacheStride: " << kCacheStride_[0] << " " << kCacheStride_[1] << " " << kCacheStride_[2] << " "
-         << kCacheStride_[3] << std::endl;
+         << kCacheStride_[3] << "; ";
     info << "vCacheStride: " << vCacheStride_[0] << " " << vCacheStride_[1] << " " << vCacheStride_[2] << " "
-         << vCacheStride_[3] << std::endl;
+         << vCacheStride_[3] << "; ";
     info << "kScaleCacheStride: " << kScaleCacheStride_[0] << " " << kScaleCacheStride_[1] << " "
-         << kScaleCacheStride_[2] << " " << kScaleCacheStride_[3] << std::endl;
+         << kScaleCacheStride_[2] << " " << kScaleCacheStride_[3] << "; ";
 
-    OP_LOGI("StemOamPrepPagedKv", "Tiling info is: %s", info.str().c_str());
+    OP_LOGI(context_->GetNodeName(), "Tiling info is: %s", info.str().c_str());
 }
 
 REGISTER_OPS_TILING_TEMPLATE(StemOamPrepPagedKv, StemOamPrepPagedKvTilingSimd, 0);
