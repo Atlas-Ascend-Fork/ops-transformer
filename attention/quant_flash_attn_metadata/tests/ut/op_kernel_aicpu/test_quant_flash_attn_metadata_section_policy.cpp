@@ -182,5 +182,31 @@ TEST(QfaSectionPolicy, UnderfilledUpperBoundary)
     EXPECT_FALSE(kept.forceSingle);
 }
 
+TEST(QfaPagedNeedInitOutput, HealthyPagedBatchNeedsNoInit)
+{
+    EXPECT_FALSE(QfaPagedNeedInitOutput(4, 4, 256, 3));
+}
+
+TEST(QfaPagedNeedInitOutput, EmptyKvBatchNeedsInit)
+{
+    EXPECT_TRUE(QfaPagedNeedInitOutput(4, 4, 0, 3));
+}
+
+TEST(QfaPagedNeedInitOutput, ZeroOrPaddedQBatchNeedsInit)
+{
+    EXPECT_TRUE(QfaPagedNeedInitOutput(0, 4, 256, 3));
+    EXPECT_TRUE(QfaPagedNeedInitOutput(2, 4, 256, 3));
+}
+
+TEST(QfaPagedNeedInitOutput, CausalShortKvNeedsInit)
+{
+    EXPECT_TRUE(QfaPagedNeedInitOutput(4, 4, 3, 3));
+}
+
+TEST(QfaPagedNeedInitOutput, NonCausalShortKvNeedsNoInit)
+{
+    EXPECT_FALSE(QfaPagedNeedInitOutput(4, 4, 3, 0));
+}
+
 } // namespace
 } // namespace optiling

@@ -218,6 +218,11 @@ struct QfaSectionPolicy {
     const char* reason{"default"};
 };
 
+inline bool QfaPagedNeedInitOutput(int64_t qUsed, int64_t qAlloc, int64_t kvUsed, int64_t maskMode)
+{
+    return kvUsed == 0 || qUsed == 0 || qUsed < qAlloc || (maskMode == 3 && qUsed > kvUsed);
+}
+
 inline QfaSectionPolicy DecideQfaSectionPolicy(const QfaSectionShape& shape, int64_t aicCoreNum, int64_t mBaseSize,
                                                int64_t l2Bytes, bool defaultFdOn)
 {
