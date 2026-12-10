@@ -218,6 +218,7 @@ aclnnStatus aclnnGroupedMatmulV5(
   <!-- npu="950" id8 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
     - weight格式仅支持ND格式，不支持FRACTAL_NZ格式
+    - `out` TensorList中的每个Tensor均须连续。
   <!-- end id8 -->
   <!-- npu="A3,910b" id11 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：

@@ -83,3 +83,10 @@ bad_group_list,gmm_v5,group_list,3:2,1:3,1,2:3,FLOAT16,ND,false
 null_x,gmm_v5,x_null,3:2,1:3,1,2:3,FLOAT16,ND,false
 null_weight,gmm_v5,weight_null,3:2,1:3,1,2:3,FLOAT16,ND,false
 null_out,gmm_v5,out_null,3:2,1:3,1,2:3,FLOAT16,ND,false
+a2_a3_transposed_output,output_layout,2201,2:3,1:2,0,3:2,FLOAT,ND,true
+a5_contiguous_output,output_layout,3510,2:3,3:1,0,2:3,FLOAT,ND,true
+a5_transposed_output,output_layout,3510,2:3,1:2,0,3:2,FLOAT,ND,false
+a6_dt_contiguous_output,output_layout,9201,2:3,3:1,0,2:3,FLOAT,ND,true
+a6_dt_transposed_output,output_layout,9201,2:3,1:2,0,3:2,FLOAT,ND,false
+a6_pr_contiguous_output,output_layout,9202,2:3,3:1,0,2:3,FLOAT,ND,true
+a6_pr_transposed_output,output_layout,9202,2:3,1:2,0,3:2,FLOAT,ND,false

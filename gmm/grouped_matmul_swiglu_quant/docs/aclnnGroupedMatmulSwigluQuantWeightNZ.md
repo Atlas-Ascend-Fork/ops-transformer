@@ -344,6 +344,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNZ(
     - bias和offset必须为nullptr。
     - outputOffset为预留参数，不进行校验。
     - A8W8场景下，`weightScale`仅支持`FLOAT`、`FLOAT16`和`BFLOAT16`。
+    - `output`不支持非连续Tensor。
 
   <!-- end id8 -->
 
@@ -371,8 +372,8 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNZ(
       <td>传入的x、weight、weightScale、xScale、groupList、output、outputScale是空指针。</td>
     </tr>
     <tr>
-      <td rowspan="7">ACLNN_ERR_PARAM_INVALID</td>
-      <td rowspan="7">161002</td>
+      <td rowspan="8">ACLNN_ERR_PARAM_INVALID</td>
+      <td rowspan="8">161002</td>
       <td>传入的x、weight、weightScale、xScale、groupList、output、outputScale的数据维度不满足约束。</td>
     </tr>
     <tr>
@@ -392,6 +393,9 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNZ(
     </tr>
     <tr>
       <td>A8W4场景，x的尾轴长度大于等于20000。</td>
+    </tr>
+    <tr>
+      <td>output为非连续Tensor。</td>
     </tr>
   </tbody>
   </table>

@@ -219,6 +219,10 @@ aclnnStatus aclnnQuantGroupedMatmulInplaceAdd(
     </tr>
   </tbody></table>
 
+  <!-- npu="950" id7 -->
+  - <term>Ascend 950PR&950DT products</term>: `yRef` does not support non-contiguous tensors.
+  <!-- end id7 -->
+
 - **Return Value**
 
   aclnnStatus: return status code. For details, see [aclnn Return Codes](../../../docs/en/context/aclnn_return_code.md).

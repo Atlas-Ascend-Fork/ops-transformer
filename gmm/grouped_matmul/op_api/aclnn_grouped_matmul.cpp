@@ -3678,6 +3678,8 @@ aclnnStatus aclnnGroupedMatmulWeightNzGetWorkspaceSize(
     CHECK_RET(gmm::CheckTensorListStorageBounds(activationQuantOffsetOptional, opName, "activationQuantOffsetOptional"),
               ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorListStorageBounds(out, opName, "out"), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(gmm::CheckOutputListContiguous(out, "aclnnGroupedMatmulWeightNzGetWorkspaceSize", "out"),
+              ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorListStorageBounds(activationFeatureOutOptional, opName, "activationFeatureOutOptional"),
               ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorListStorageBounds(dynQuantScaleOutOptional, opName, "dynQuantScaleOutOptional"),
@@ -3754,6 +3756,8 @@ aclnnStatus aclnnGroupedMatmulV5GetWorkspaceSize(
     CHECK_RET(gmm::CheckTensorListStorageBounds(activationQuantOffsetOptional, opName, "activationQuantOffsetOptional"),
               ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorListStorageBounds(out, opName, "out"), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(gmm::CheckOutputListContiguous(out, "aclnnGroupedMatmulV5GetWorkspaceSize", "out"),
+              ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorListStorageBounds(activationFeatureOutOptional, opName, "activationFeatureOutOptional"),
               ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorListStorageBounds(dynQuantScaleOutOptional, opName, "dynQuantScaleOutOptional"),
@@ -3824,6 +3828,8 @@ aclnnStatus aclnnGroupedMatmulV4GetWorkspaceSize(
     CHECK_RET(gmm::CheckTensorListStorageBounds(activationQuantOffsetOptional, opName, "activationQuantOffsetOptional"),
               ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorListStorageBounds(out, opName, "out"), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(gmm::CheckOutputListContiguous(out, "aclnnGroupedMatmulV4GetWorkspaceSize", "out"),
+              ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorListStorageBounds(activationFeatureOutOptional, opName, "activationFeatureOutOptional"),
               ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorListStorageBounds(dynQuantScaleOutOptional, opName, "dynQuantScaleOutOptional"),
@@ -3882,6 +3888,7 @@ aclnnStatus aclnnGroupedMatmulV3GetWorkspaceSize(const aclTensorList* x, const a
               ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorStorageBounds(groupListOptional, opName, "groupListOptional"), ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorListStorageBounds(y, opName, "y"), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(gmm::CheckOutputListContiguous(y, "aclnnGroupedMatmulV3GetWorkspaceSize", "y"), ACLNN_ERR_PARAM_INVALID);
     // Standard syntax, Check parameters.
     L2_DFX_PHASE_1(aclnnGroupedMatmulV3,
                    DFX_IN(x, weight, biasOptional, scaleOptional, offsetOptional, antiquantScaleOptional,
@@ -3928,6 +3935,7 @@ aclnnStatus aclnnGroupedMatmulV2GetWorkspaceSize(const aclTensorList* x, const a
     CHECK_RET(gmm::CheckTensorListStorageBounds(antiquantOffsetOptional, opName, "antiquantOffsetOptional"),
               ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorListStorageBounds(y, opName, "y"), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(gmm::CheckOutputListContiguous(y, "aclnnGroupedMatmulV2GetWorkspaceSize", "y"), ACLNN_ERR_PARAM_INVALID);
     bool is310P = GetCurrentPlatformInfo().GetSocVersion() == SocVersion::ASCEND310P;
     CHECK_COND(!is310P, ACLNN_ERR_PARAM_INVALID, "In op [%s], [%s] is not supported, got [%s].", opName,
                "ASCEND310P platform", "aclnnGroupedMatmulV2GetWorkspaceSize");
@@ -3967,6 +3975,7 @@ aclnnStatus aclnnGroupedMatmulGetWorkspaceSize(const aclTensorList* x, const acl
     CHECK_RET(gmm::CheckTensorListStorageBounds(antiquantOffsetOptional, opName, "antiquantOffsetOptional"),
               ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorListStorageBounds(y, opName, "y"), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(gmm::CheckOutputListContiguous(y, "aclnnGroupedMatmulGetWorkspaceSize", "y"), ACLNN_ERR_PARAM_INVALID);
     bool is310P = GetCurrentPlatformInfo().GetSocVersion() == SocVersion::ASCEND310P;
     CHECK_COND(!is310P, ACLNN_ERR_PARAM_INVALID, "In op [%s], [%s] is not supported, got [%s].", opName,
                "ASCEND310P platform", "aclnnGroupedMatmulGetWorkspaceSize");

@@ -439,6 +439,7 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
       - `quantGroupSize` is supported. For comprehensive constraints, see <a href="#constraints">Constraints</a>.
       - `actType` supports 0, 1, 2, 4, and 5. For comprehensive constraints, see <a href="#constraints">Constraints</a>.
       - In non-quantized scenarios, input parameters `x` and `weight` and output parameter `out` support up to 1024 tensors; in pseudo-quantization scenarios, up to 128 tensors. In full quantization scenarios, input parameter `x` and output parameter `out` support up to 1 tensor. In dynamic quantization (mx quantization) scenarios, input parameter `weight` supports multiple tensors, up to 1024 tensors.
+      - The `out` TensorList does not support non-contiguous tensors.
     <!-- end id8 -->
 
     <!-- npu="A3,910b" id9 -->

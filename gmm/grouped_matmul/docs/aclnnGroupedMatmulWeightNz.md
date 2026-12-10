@@ -437,6 +437,7 @@ aclnnStatus aclnnGroupedMatmulWeightNz(
       - `quantGroupSize`支持，综合约束请参见<a href="#约束说明">约束说明</a>。
       - `actType`支持0、1、2、4、5。综合约束请参见<a href="#约束说明">约束说明</a>。
       - 输入参数`x`、`weight`，输出参数`out`在非量化场景支持最多1024个tensor，在伪量化场景支持最多128个tensor。在全量化场景下，输入参数`x`、输出参数`out`最多支持1个tensor；动态量化（mx量化）场景下，输入参数`weight`支持多tensor，最多支持1024个tensor。
+      - `out` TensorList中的每个Tensor均须连续。
     <!-- end id8 -->
 
     <!-- npu="A3,910b" id9 -->

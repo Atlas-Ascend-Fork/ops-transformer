@@ -346,6 +346,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNZ(
     - Both bias and offset must be nullptr.
     - The API reserves outputOffset and skips its validation.
     - In the A8W8 scenario, `weightScale` supports only `FLOAT`, `FLOAT16`, and `BFLOAT16`.
+    - `output` does not support non-contiguous tensors.
 
   <!-- end id8 -->
 
@@ -373,8 +374,8 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNZ(
       <td>The input x, weight, weightScale, xScale, groupList, output, or outputScale is a null pointer.</td>
     </tr>
     <tr>
-      <td rowspan="7">ACLNN_ERR_PARAM_INVALID</td>
-      <td rowspan="7">161002</td>
+      <td rowspan="8">ACLNN_ERR_PARAM_INVALID</td>
+      <td rowspan="8">161002</td>
       <td>The dimensions of the input x, weight, weightScale, xScale, groupList, output, or outputScale do not meet the constraints.</td>
     </tr>
     <tr>
@@ -394,6 +395,9 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNZ(
     </tr>
     <tr>
       <td>A8W4 use case, where the last axis length of x is greater than or equal to 20000.</td>
+    </tr>
+    <tr>
+      <td>output is a non-contiguous tensor.</td>
     </tr>
   </tbody>
   </table>

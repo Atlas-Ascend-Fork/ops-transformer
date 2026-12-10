@@ -574,6 +574,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
       - In the MXA8W4 scenario, weight and weightScale support the multi-Tensor scenario (the tensorlist length is greater than or equal to 1).
       - The MXFP4 scenario supports weight in NZ format. x and weight can be FLOAT4_E2M1 or FLOAT4_E1M2 (cross combinations are supported), and output can be FLOAT8_E4M3FN, FLOAT4_E1M2, or FLOAT4_E2M1.
       - In the A8W8 Pertoken quantization scenario, weight and weightScale support only the single-Tensor scenario, that is, the tensorlist length is 1.
+      - `output` does not support non-contiguous tensors.
 
     <!-- end id10 -->
 
@@ -600,8 +601,8 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
         <td>Parameters x, weight, weightScale, xScale, groupList, output, and outputScale are null pointers.</td>
       </tr>
       <tr>
-        <td rowspan="9">ACLNN_ERR_PARAM_INVALID</td>
-        <td rowspan="9">161002</td>
+        <td rowspan="10">ACLNN_ERR_PARAM_INVALID</td>
+        <td rowspan="10">161002</td>
         <td>The data dimensions of the input x, weight, weightScale, xScale, groupList, output, or outputScale do not satisfy the constraint.</td>
       </tr>
       <tr>
@@ -627,6 +628,9 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
       </tr>
       <tr>
         <td>The passed-in bias, weightAssistMatrix, smoothScale, or tuningConfigOptional does not satisfy the constraint.</td>
+      </tr>
+      <tr>
+        <td>output is a non-contiguous tensor.</td>
       </tr>
     </tbody>
     </table>

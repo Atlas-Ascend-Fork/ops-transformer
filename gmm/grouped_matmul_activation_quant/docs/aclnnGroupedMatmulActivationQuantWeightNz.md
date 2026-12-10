@@ -369,7 +369,7 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(
       <td>FLOAT8_E4M3FN、FLOAT8_E5M2、FLOAT4_E2M1、FLOAT4_E1M2</td>
       <td>ND</td>
       <td>2</td>
-      <td>-</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>yScale（aclTensor *）</td>
@@ -412,6 +412,7 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(
       - weight和weightScale作为必选输入，不支持空tensorlist，tensorlist中的元素不能为nullptr。
       - 支持M为0或N为0的空Tensor场景：x和xScaleOptional支持M为0，weight和weightScale支持N为0；该场景下允许K为0，第一段接口返回ACLNN_SUCCESS，workspaceSize为0；当M和N均不为0时，不支持K为0。
       - 支持groupList为空的空Tensor场景：当groupList为空，且输出y或yScale为空时，第一段接口返回ACLNN_SUCCESS，workspaceSize为0。
+    - `y`不支持非连续Tensor。
 
   <!-- end id7 -->
 
@@ -458,6 +459,9 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(
     </tr>
     <tr>
       <td>属性值不在支持范围内。</td>
+    </tr>
+    <tr>
+      <td>y为非连续Tensor。</td>
     </tr>
   </tbody>
   </table>

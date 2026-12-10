@@ -301,7 +301,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>FLOAT, BFLOAT16<sup>1</sup></td>
       <td>ND</td>
       <td>(batch, n)</td>
-      <td>✗</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>workspaceSize</td>
@@ -347,6 +347,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     - The first dimension batch of out must be in [0, m]. sharedInputOffset must be in [0, batch], including when the shared input is null.
     - When sharedInput is not empty, its first dimension is sharedInputLen. sharedInputOffset, sharedInputLen, and their sum must be less than or equal to the first dimension batch of out.
     - x1 supports M = 0 and x2 supports N = 0; other empty tensor use cases are not supported. When M or N is 0, all other input parameters must still satisfy the parameter, shape, and attribute constraints above; otherwise, the first-stage API returns ACLNN_ERR_PARAM_INVALID.
+    - `out` does not support non-contiguous tensors.
 
   <!-- end id10 -->
 
@@ -375,8 +376,8 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>The input parameter is a required input, output, or required attribute, and is a null pointer.</td>
     </tr>
     <tr>
-      <td rowspan="3">ACLNN_ERR_PARAM_INVALID</td>
-      <td rowspan="3">161002</td>
+      <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
+      <td rowspan="4">161002</td>
       <td>The data type or data format of x1, x2, scale, bias, offsetOptional, antiquantScaleOptional, antiquantOffsetOptional, pertokenScaleOptional, groupList, sharedInput, logit, rowIndex, sharedInputWeight, sharedInputOffset, transposeX1, transposeX2, or out is not in the supported range.</td>
     </tr>
     <tr>
@@ -384,6 +385,9 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     </tr>
     <tr>
       <td>Except when M of x1 is 0 or N of x2 is 0, other empty tensors are passed in.</td>
+    </tr>
+    <tr>
+      <td>out is a non-contiguous tensor.</td>
     </tr>
   </tbody></table>
 

@@ -585,6 +585,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
         - When M is greater than 0 and N is 0 (K can also be 0), output is an empty tensor, while outputScale is still a non-empty [M]. The API skips computation and does not write to outputScale, so its value cannot be relied on.
       - Only when K is 0 and both M and N are non-zero, a parameter error is returned. Empty tensors must still meet the rank, type, format, and shape constraints of the inputs and quantization parameters.
       - weight and weightScale currently support only a tensorlist length of 1.
+      - `output` does not support non-contiguous tensors.
     <!-- end id11 -->
 
   - **Return Value**
@@ -610,8 +611,8 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
         <td>x, weight, weightScale, xScale, groupList, output, or outputScale is a null pointer.</td>
       </tr>
       <tr>
-        <td rowspan="9">ACLNN_ERR_PARAM_INVALID</td>
-        <td rowspan="9">161002</td>
+        <td rowspan="10">ACLNN_ERR_PARAM_INVALID</td>
+        <td rowspan="10">161002</td>
         <td>The dimensions of the input x, weight, weightScale, xScale, groupList, output, or outputScale do not satisfy the constraint.</td>
       </tr>
       <tr>
@@ -637,6 +638,9 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
       </tr>
       <tr>
         <td>The input bias, weightAssistMatrix, smoothScale, or tuningConfigOptional does not satisfy the constraint.</td>
+      </tr>
+      <tr>
+        <td>output is a non-contiguous tensor.</td>
       </tr>
     </tbody>
     </table>

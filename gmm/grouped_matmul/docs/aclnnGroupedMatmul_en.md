@@ -280,6 +280,7 @@ aclnnStatus aclnnGroupedMatmul(
     - weight supports FLOAT16, BFLOAT16, FLOAT32, and INT8.
     - y supports FLOAT16, BFLOAT16, and FLOAT32.
     - scaleOptional and offsetOptional are not supported.
+    - The `y` TensorList does not support non-contiguous tensors.
 
   <!-- end id8 -->
 

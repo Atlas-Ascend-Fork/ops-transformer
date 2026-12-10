@@ -17,7 +17,9 @@
 #include "log/log.h"
 #include "opdev/common_types.h"
 #include "opdev/format_utils.h"
+#include "opdev/platform.h"
 #include "opdev/shape_utils.h"
+#include "opdev/tensor_view_utils.h"
 
 namespace gmm {
 inline bool ReportInvalidTensorStorage(const aclTensor* tensor, const char* opName, const char* name,
@@ -127,6 +129,44 @@ inline bool CheckTensorListStorageBounds(const aclTensorList* tensors, const cha
     for (size_t i = 0; i < tensors->Size(); ++i) {
         const std::string indexedName = std::string(name) + "[" + std::to_string(i) + "]";
         if (!CheckTensorStorageBounds((*tensors)[i], opName, indexedName.c_str())) {
+            return false;
+        }
+    }
+    return true;
+}
+
+inline bool RequiresContiguousGmmOutput()
+{
+    const auto arch = op::GetCurrentPlatformInfo().GetCurNpuArch();
+    return arch == NpuArch::DAV_3510 || arch == NpuArch::DAV_9201 || arch == NpuArch::DAV_9202;
+}
+
+// Required pointers are checked by the API. Empty outputs have no elements to lay out.
+inline bool IsGmmOutputContiguous(const aclTensor* tensor)
+{
+    return tensor == nullptr || tensor->IsEmpty() || op::IsContiguous(tensor);
+}
+
+inline bool CheckOutputContiguous(const aclTensor* tensor, const char* opName, const char* name)
+{
+    if (!RequiresContiguousGmmOutput() || IsGmmOutputContiguous(tensor)) {
+        return true;
+    }
+    OP_LOGE_FOR_INVALID_STRIDE(opName, name, op::ToString(tensor->GetViewStrides()).GetString(), "contiguous");
+    return false;
+}
+
+inline bool CheckOutputListContiguous(const aclTensorList* tensors, const char* opName, const char* name)
+{
+    if (!RequiresContiguousGmmOutput() || tensors == nullptr) {
+        return true;
+    }
+    for (size_t i = 0; i < tensors->Size(); ++i) {
+        const auto* tensor = (*tensors)[i];
+        if (!IsGmmOutputContiguous(tensor)) {
+            const std::string indexedName = std::string(name) + "[" + std::to_string(i) + "]";
+            OP_LOGE_FOR_INVALID_STRIDE(opName, indexedName.c_str(), op::ToString(tensor->GetViewStrides()).GetString(),
+                                       "contiguous");
             return false;
         }
     }

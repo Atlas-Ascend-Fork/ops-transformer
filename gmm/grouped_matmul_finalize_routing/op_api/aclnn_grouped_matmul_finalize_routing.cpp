@@ -1264,6 +1264,8 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2GetWorkspaceSize(
     CHECK_RET(gmm::CheckTensorStorageBounds(rowIndex, GMM_FINALIZE_ROUTING_OP_NAME, "rowIndex"),
               ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorStorageBounds(out, GMM_FINALIZE_ROUTING_OP_NAME, "out"), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(gmm::CheckOutputContiguous(out, "aclnnGroupedMatmulFinalizeRoutingWeightNzV2GetWorkspaceSize", "out"),
+              ACLNN_ERR_PARAM_INVALID);
     L2_DFX_PHASE_1(aclnnGroupedMatmulFinalizeRoutingWeightNzV2,
                    DFX_IN(x1, x2, scale, bias, offsetOptional, antiquantScaleOptional, antiquantOffsetOptional,
                           pertokenScaleOptional, groupList, sharedInput, logit, rowIndex, dtype, sharedInputWeight,
@@ -1740,6 +1742,8 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3GetWorkspaceSize(
     CHECK_RET(gmm::CheckTensorStorageBounds(rowIndexOptional, GMM_FINALIZE_ROUTING_OP_NAME, "rowIndexOptional"),
               ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorStorageBounds(out, GMM_FINALIZE_ROUTING_OP_NAME, "out"), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(gmm::CheckOutputContiguous(out, "aclnnGroupedMatmulFinalizeRoutingV3GetWorkspaceSize", "out"),
+              ACLNN_ERR_PARAM_INVALID);
     L2_DFX_PHASE_1(
         aclnnGroupedMatmulFinalizeRoutingV3,
         DFX_IN(x1, x2, scaleOptional, biasOptional, offsetOptional, antiquantScaleOptional, antiquantOffsetOptional,

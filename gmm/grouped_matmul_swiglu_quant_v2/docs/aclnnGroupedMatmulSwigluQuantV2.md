@@ -583,6 +583,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
         - M大于0且N为0时（K也可以为0），output为空Tensor，outputScale仍为非空的[M]。接口跳过计算，不写入outputScale，不能依赖其值。
       - 仅K为0且M、N均非0时，返回参数错误。空Tensor仍需满足输入和量化参数的秩、类型、格式及shape约束。
       - weight和weightScale目前仅支持tensorlist长度为1。
+      - `output`不支持非连续Tensor。
 
     <!-- end id11 -->
 
@@ -609,8 +610,8 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
         <td>参数x、weight、weightScale、xScale、groupList、output、outputScale是空指针。</td>
       </tr>
       <tr>
-        <td rowspan="9">ACLNN_ERR_PARAM_INVALID</td>
-        <td rowspan="9">161002</td>
+        <td rowspan="10">ACLNN_ERR_PARAM_INVALID</td>
+        <td rowspan="10">161002</td>
         <td>传入的x、weight、weightScale、xScale、groupList、output、outputScale的数据维度不满足约束。</td>
       </tr>
       <tr>
@@ -636,6 +637,9 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2(
       </tr>
       <tr>
         <td>传入的bias、weightAssistMatrix、smoothScale、tuningConfigOptional不满足约束条件。</td>
+      </tr>
+      <tr>
+        <td>output为非连续Tensor。</td>
       </tr>
     </tbody>
     </table>

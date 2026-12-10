@@ -402,6 +402,7 @@ aclnnStatus aclnnGroupedMatmulV4(
     - offsetOptional is not supported.
     - groupType supports m-axis grouping. Only non-quantization and quantization support k-axis grouping. Only non-quantization and pseudo-quantization support no grouping.
     - In the non-quantization scenario, the input parameters x and weight and the output parameter out support up to 1024 tensors; in the pseudo-quantization scenario, they support up to 128 tensors; in the full quantization scenario, only a single tensor is supported.
+    - The `out` TensorList does not support non-contiguous tensors.
 
   <!-- end id10 -->
 

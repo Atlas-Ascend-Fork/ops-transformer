@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 #include "log/log.h"
+#include "../../common/op_api/gmm_tensor_storage_check.h"
 #include <dlfcn.h>
 #include <vector>
 #include <new>
@@ -570,6 +571,8 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNZGetWorkspaceSize(const aclTenso
 {
     const char* opName = "grouped_matmul_swiglu_quant";
     OP_CHECK_COMM_INPUT(workspaceSize, executor);
+    CHECK_RET(gmm::CheckOutputContiguous(output, "aclnnGroupedMatmulSwigluQuantWeightNZGetWorkspaceSize", "output"),
+              ACLNN_ERR_PARAM_INVALID);
     L2_DFX_PHASE_1(aclnnGroupedMatmulSwigluQuantWeightNZ,
                    DFX_IN(x, weight, bias, offset, weightScale, xScale, groupList),
                    DFX_OUT(output, outputScale, outputOffset));

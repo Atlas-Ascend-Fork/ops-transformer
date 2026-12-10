@@ -132,6 +132,8 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantV2GetWorkspaceSize(
     CHECK_RET(gmm::CheckTensorStorageBounds(groupList, "GroupedMatmulSwigluQuant", "groupList"),
               ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorStorageBounds(output, "GroupedMatmulSwigluQuant", "output"), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(gmm::CheckOutputContiguous(output, ACLNN_GMM_SWIGLU_QUANT_V2_API_NAME, "output"),
+              ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorStorageBounds(outputScale, "GroupedMatmulSwigluQuant", "outputScale"),
               ACLNN_ERR_PARAM_INVALID);
     L2_DFX_PHASE_1(aclnnGroupedMatmulSwigluQuantV2,
@@ -238,6 +240,8 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2GetWorkspaceSize(
     CHECK_RET(gmm::CheckTensorStorageBounds(groupList, "GroupedMatmulSwigluQuant", "groupList"),
               ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorStorageBounds(output, "GroupedMatmulSwigluQuant", "output"), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(gmm::CheckOutputContiguous(output, ACLNN_GMM_SWIGLU_QUANT_WEIGHT_NZ_V2_API_NAME, "output"),
+              ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorStorageBounds(outputScale, "GroupedMatmulSwigluQuant", "outputScale"),
               ACLNN_ERR_PARAM_INVALID);
     L2_DFX_PHASE_1(aclnnGroupedMatmulSwigluQuantWeightNzV2,

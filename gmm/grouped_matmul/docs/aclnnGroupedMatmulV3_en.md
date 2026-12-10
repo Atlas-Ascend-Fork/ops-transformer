@@ -288,6 +288,7 @@ aclnnStatus aclnnGroupedMatmulV3(
     - offsetOptional is not supported.
     - groupType supports grouping and non-grouping along the m-axis. Grouping along the k-axis is supported only in non-quantization scenarios.
     - The input parameters x and weight, and the output parameter y support a maximum of 1024 tensors in non-quantization scenarios, a maximum of 128 tensors in pseudo-quantization scenarios, and a maximum of 1 tensor in quantization scenarios.
+    - The `y` TensorList does not support non-contiguous tensors.
 
   <!-- end id10 -->
 

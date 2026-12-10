@@ -219,6 +219,7 @@ aclnnStatus aclnnGroupedMatmulV5(
   - <term>Ascend 950PR&950DT products</term>:
     - In the preceding table, <span title="Ascend 950PR&950DT products: Not supported"><sup>1</sup></span> indicates that the data type is not supported by the series.
     - The input parameters x and weight do not support the INT16 type.
+    - The `out` TensorList does not support non-contiguous tensors.
   <!-- end id8 -->
   <!-- npu="A3,910b" id11 -->
   - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>:

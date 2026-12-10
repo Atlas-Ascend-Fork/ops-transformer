@@ -20,7 +20,7 @@ struct PreparedInputs {
     const aclTensorList* weightScale = nullptr;
     bool transposeWeight = false;
 };
-aclnnStatus PrepareInputs(const aclTensor* x, const aclTensor* xScale, const aclTensor* groupList,
+aclnnStatus PrepareInputs(const char* opName, const aclTensor* x, const aclTensor* xScale, const aclTensor* groupList,
                           const aclTensorList* weight, const aclTensorList* weightScale, int64_t groupListType,
                           const aclIntArray* tuningConfig, int64_t swigluMode, double clampLimit, double gluAlpha,
                           double gluBias, aclTensor* y, aclOpExecutor* executor, PreparedInputs& inputs);

@@ -127,8 +127,9 @@ aclnnStatus aclnnGroupedMatmulActivationWeightNzGetWorkspaceSize(
     auto uniqueExecutor = CREATE_EXECUTOR();
     CHECK_RET(uniqueExecutor.get() != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
     gmm_activation::PreparedInputs inputs;
-    status = gmm_activation::PrepareInputs(x, xScale, groupList, weight, weightScale, groupListType, tuningConfig,
-                                           swigluMode, clampLimit, gluAlpha, gluBias, y, uniqueExecutor.get(), inputs);
+    status =
+        gmm_activation::PrepareInputs(API_NAME, x, xScale, groupList, weight, weightScale, groupListType, tuningConfig,
+                                      swigluMode, clampLimit, gluAlpha, gluBias, y, uniqueExecutor.get(), inputs);
     if (status != ACLNN_SUCCESS) {
         return status;
     }

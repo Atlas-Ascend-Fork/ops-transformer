@@ -147,10 +147,14 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV3(
   | roundMode（const char *） | 输入 | MX量化舍入模式。 | 传入nullptr或空字符串时按`"rint"`处理；当前仅支持`"rint"`。 | - | - | - | - |
   | scaleAlg（int64_t） | 输入 | MX量化scale算法。 | 当前接口支持0（OCP）和1（cuBLAS）；其他值会报错。 | - | - | - | - |
   | dstTypeMax（double） | 输入 | MX量化目标类型最大值。 | 当前MXFP8输出仅支持0.0。 | - | - | - | - |
-  | output（aclTensor *） | 输出 | 计算结果。 | A8W8/A8W4均为FP8量化结果。 | FLOAT8_E4M3FN | ND | 2维，(M, N / 2) | √ |
+  | output（aclTensor *） | 输出 | 计算结果。 | A8W8/A8W4均为FP8量化结果。 | FLOAT8_E4M3FN | ND | 2维，(M, N / 2) | × |
   | outputScale（aclTensor *） | 输出 | MXFP8输出scale。 | A8W8/A8W4均必须传入。 | FLOAT8_E8M0 | ND | 3维，(M, ceil((N / 2) / 64), 2) | √ |
   | workspaceSize（uint64_t *） | 输出 | Device侧workspace大小。 | 返回值。 | - | - | - | - |
   | executor（aclOpExecutor **） | 输出 | 算子执行器。 | 返回值，传给第二段接口。 | - | - | - | - |
+
+  <!-- npu="950" id10 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：`output`不支持非连续Tensor。
+  <!-- end id10 -->
 
 - **返回值：**
 
@@ -177,8 +181,8 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV3(
       <td>x、weight、weightScale、xScale、groupList、output、workspaceSize或executor为空指针；A8W8/A8W4的outputScale为空指针，或者weight或weightScale的TensorList中包含空Tensor。</td>
     </tr>
     <tr>
-      <td rowspan="7">ACLNN_ERR_PARAM_INVALID</td>
-      <td rowspan="7">161002</td>
+      <td rowspan="8">ACLNN_ERR_PARAM_INVALID</td>
+      <td rowspan="8">161002</td>
       <td>输入或输出的数据类型不在支持范围内；A8W8要求x、weight和output为FLOAT8_E4M3FN，A8W4的weight为FLOAT4_E2M1且output仍为FLOAT8_E4M3FN；两者的xScale、weightScale和outputScale均为FLOAT8_E8M0，groupList为INT64。</td>
     </tr>
     <tr>
@@ -198,6 +202,9 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV3(
     </tr>
     <tr>
       <td>roundMode、scaleAlg、dstTypeMax不满足MXFP8场景约束。</td>
+    </tr>
+    <tr>
+      <td>output为非连续Tensor。</td>
     </tr>
   </tbody>
   </table>

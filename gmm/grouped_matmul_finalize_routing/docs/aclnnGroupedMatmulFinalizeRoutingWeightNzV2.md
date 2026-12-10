@@ -299,7 +299,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>FLOAT、BFLOAT16<sup>1</sup></td>
       <td>ND</td>
       <td>(batch, n)</td>
-      <td>✗</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>workspaceSize（uint64_t *）</td>
@@ -345,6 +345,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     - out的第一维batch必须在[0, m]范围内。sharedInputOffset必须在[0, batch]范围内；共享输入为空时也须满足该约束。
     - 当sharedInput不为空时，其第一维长度为sharedInputLen。sharedInputOffset、sharedInputLen以及两者之和均需小于等于out的第一维batch。
     - x1支持M为0，x2支持N为0；其他空Tensor场景不支持。当M为0或N为0时，其余入参仍须满足上述参数、shape及属性约束，否则第一段接口返回ACLNN_ERR_PARAM_INVALID。
+    - `out`不支持非连续Tensor。
 
   <!-- end id10 -->
 
@@ -373,8 +374,8 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>必选输入或输出参数为空指针。各参数的必选条件请参见参数说明和约束说明。</td>
     </tr>
     <tr>
-      <td rowspan="3">ACLNN_ERR_PARAM_INVALID</td>
-      <td rowspan="3">161002</td>
+      <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
+      <td rowspan="4">161002</td>
       <td>x1、x2、scale、bias、offsetOptional、antiquantScaleOptional、antiquantOffsetOptional、pertokenScaleOptional、groupList、sharedInput、logit、rowIndex、sharedInputWeight、sharedInputOffset、transposeX1、transposeX2或out的数据类型或数据格式不在支持的范围内。</td>
     </tr>
     <tr>
@@ -382,6 +383,9 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     </tr>
     <tr>
       <td>除x1的M为0或x2的N为0外，传入了其他空Tensor。</td>
+    </tr>
+    <tr>
+      <td>out为非连续Tensor。</td>
     </tr>
   </tbody></table>
 

@@ -574,6 +574,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
       - MXA8W4场景下weight和weightScale支持多Tensor场景（tensorlist长度大于等于1）。
       - MXFP4场景支持weight NZ格式，x和weight为FLOAT4_E2M1或FLOAT4_E1M2（支持交叉），output支持FLOAT8_E4M3FN、FLOAT4_E1M2或FLOAT4_E2M1。
       - A8W8 Pertoken量化场景下，weight和weightScale仅支持单Tensor场景，即tensorlist长度为1。
+      - `output`不支持非连续Tensor。
 
     <!-- end id10 -->
 
@@ -600,8 +601,8 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
         <td>参数x、weight、weightScale、xScale、groupList、output、outputScale是空指针。</td>
       </tr>
       <tr>
-        <td rowspan="9">ACLNN_ERR_PARAM_INVALID</td>
-        <td rowspan="9">161002</td>
+        <td rowspan="10">ACLNN_ERR_PARAM_INVALID</td>
+        <td rowspan="10">161002</td>
         <td>传入的x、weight、weightScale、xScale、groupList、output、outputScale的数据维度不满足约束。</td>
       </tr>
       <tr>
@@ -627,6 +628,9 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
       </tr>
       <tr>
         <td>传入的bias、weightAssistMatrix、smoothScale、tuningConfigOptional不满足约束条件。</td>
+      </tr>
+      <tr>
+        <td>output为非连续Tensor。</td>
       </tr>
     </tbody>
     </table>

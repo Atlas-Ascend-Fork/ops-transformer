@@ -828,20 +828,19 @@ aclnnStatus ValidateQuantInputs(const aclTensor* x, const aclTensorList* weight,
 } // namespace
 
 namespace gmm_activation {
-aclnnStatus PrepareInputs(const aclTensor* x, const aclTensor* xScale, const aclTensor* groupList,
+aclnnStatus PrepareInputs(const char* opName, const aclTensor* x, const aclTensor* xScale, const aclTensor* groupList,
                           const aclTensorList* weight, const aclTensorList* weightScale, int64_t groupListType,
                           const aclIntArray* tuningConfig, int64_t swigluMode, double clampLimit, double gluAlpha,
                           double gluBias, aclTensor* y, aclOpExecutor* executor, PreparedInputs& inputs)
 {
     // Use the same storage, shape, scale and layout validation as WeightNzV3.
-    CHECK_RET(gmm::CheckTensorStorageBounds(x, "GroupedMatmulActivation", "x"), ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(gmm::CheckTensorStorageBounds(xScale, "GroupedMatmulActivation", "xScale"), ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(gmm::CheckTensorStorageBounds(groupList, "GroupedMatmulActivation", "groupList"),
-              ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(gmm::CheckTensorListStorageBounds(weight, "GroupedMatmulActivation", "weight"), ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(gmm::CheckTensorListStorageBounds(weightScale, "GroupedMatmulActivation", "weightScale"),
-              ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(gmm::CheckTensorStorageBounds(y, "GroupedMatmulActivation", "y"), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(gmm::CheckTensorStorageBounds(x, opName, "x"), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(gmm::CheckTensorStorageBounds(xScale, opName, "xScale"), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(gmm::CheckTensorStorageBounds(groupList, opName, "groupList"), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(gmm::CheckTensorListStorageBounds(weight, opName, "weight"), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(gmm::CheckTensorListStorageBounds(weightScale, opName, "weightScale"), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(gmm::CheckTensorStorageBounds(y, opName, "y"), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(gmm::CheckOutputContiguous(y, opName, "y"), ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(CheckTransposeConsistency(weight, weightScale, inputs.transposeWeight) == ACLNN_SUCCESS,
               ACLNN_ERR_PARAM_INVALID);
     const aclTensorList* normalizedWeight = nullptr;
@@ -889,6 +888,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV3GetWorkspaceSize(
     CHECK_RET(CheckWorkspaceStorage(x, weight, weightScale, weightAssistMatrix, bias, xScale, smoothScale, groupList,
                                     output, outputScale) == ACLNN_SUCCESS,
               ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(gmm::CheckOutputContiguous(output, API_NAME, "output"), ACLNN_ERR_PARAM_INVALID);
 
     // Initialize DFX before the executor captures the API name and profiling context.
     L2_DFX_PHASE_1(aclnnGroupedMatmulSwigluQuantWeightNzV3,

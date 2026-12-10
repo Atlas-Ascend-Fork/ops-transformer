@@ -104,9 +104,13 @@ aclnnStatus aclnnGroupedMatmulActivationWeightNz(
   | clampLimit（double） | 输入 | 激活和线性分支的裁剪上限。 | 须为不超过FLOAT32最大有限值的正有限数，转换为FLOAT32后须大于0。 | - | - | - | - |
   | gluAlpha（double） | 输入 | sigmoid输入缩放系数。 | 须为有限数且绝对值不超过FLOAT32最大有限值。 | - | - | - | - |
   | gluBias（double） | 输入 | 线性分支偏置。 | 须为有限数且绝对值不超过FLOAT32最大有限值。 | - | - | - | - |
-  | y（aclTensor*） | 输出 | SwiGLU计算结果。 | 不支持空Tensor。 | BFLOAT16 | ND | `(M,N/2)` | √ |
+  | y（aclTensor*） | 输出 | SwiGLU计算结果。 | 不支持空Tensor。 | BFLOAT16 | ND | `(M,N/2)` | × |
   | workspaceSize（uint64_t*） | 输出 | 计算所需的workspace大小，单位为字节。 | 不支持空指针。 | - | - | - | - |
   | executor（aclOpExecutor**） | 输出 | 包含算子计算流程的执行器。 | 不支持空指针，传给第二段接口。 | - | - | - | - |
+
+  <!-- npu="950" id8 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：`y`不支持非连续Tensor。
+  <!-- end id8 -->
 
 - **返回值**
 
@@ -125,6 +129,7 @@ aclnnStatus aclnnGroupedMatmulActivationWeightNz(
   | `ACLNN_ERR_PARAM_INVALID` | `161002` | clampLimit、gluAlpha、gluBias含非有限值或绝对值超出FLOAT32最大有限值，或clampLimit转换为FLOAT32后不大于0。 |
   | `ACLNN_ERR_PARAM_INVALID` | `161002` | bias为非空TensorList，或tuningConfig为非空数组。 |
   | `ACLNN_ERR_PARAM_INVALID` | `161002` | 当前设备架构不受支持。 |
+  | `ACLNN_ERR_PARAM_INVALID` | `161002` | y为非连续Tensor。 |
 
 ## aclnnGroupedMatmulActivationWeightNz
 

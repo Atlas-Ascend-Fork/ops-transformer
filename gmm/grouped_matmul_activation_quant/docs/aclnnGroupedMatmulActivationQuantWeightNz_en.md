@@ -371,7 +371,7 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(
       <td>FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1, FLOAT4_E1M2</td>
       <td>ND</td>
       <td>2</td>
-      <td>-</td>
+      <td>×</td>
     </tr>
     <tr>
       <td>yScale (aclTensor *)</td>
@@ -414,6 +414,7 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(
       - weight and weightScale are mandatory inputs. Empty tensorlist is not supported, and elements in the tensorlist cannot be nullptr.
       - Empty tensors with M of 0 or N of 0 are supported: x and xScaleOptional support M of 0, and weight and weightScale support N of 0. In this case, K of 0 is allowed. The first-phase API returns ACLNN_SUCCESS, and workspaceSize is 0. When both M and N are not 0, K of 0 is not supported.
       - Supports the empty tensor use case where groupList is empty: when groupList is empty and output y or yScale is empty, the first-phase API returns ACLNN_SUCCESS and workspaceSize is 0.
+    - `y` does not support non-contiguous tensors.
 
   <!-- end id7 -->
 
@@ -460,6 +461,9 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(
     </tr>
     <tr>
       <td>The attribute value is out of the supported range.</td>
+    </tr>
+    <tr>
+      <td>y is a non-contiguous tensor.</td>
     </tr>
   </tbody>
   </table>

@@ -138,6 +138,14 @@ TEST_P(GmmsqTensorStorageTest, RejectsShiftedFullStorageForEveryRequiredTensor)
     }
 }
 
+TEST_P(GmmsqTensorStorageTest, RejectsTransposedOutputWithinStorageBounds)
+{
+    StorageInputs inputs(GetParam());
+    inputs.output->SetViewStrides(op::Strides({ELEMENT_STRIDE, TEST_M}));
+    ASSERT_TRUE(gmm::CheckTensorStorageBounds(inputs.output.get(), "GroupedMatmulSwigluQuant", "output"));
+    ExpectWorkspaceStatus(GetParam(), inputs, ACLNN_ERR_PARAM_INVALID);
+}
+
 TEST_P(GmmsqTensorStorageTest, RejectsNegativeOffset)
 {
     StorageInputs inputs(GetParam());

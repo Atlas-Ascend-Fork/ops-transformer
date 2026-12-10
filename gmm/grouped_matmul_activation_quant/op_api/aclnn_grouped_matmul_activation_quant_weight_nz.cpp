@@ -785,6 +785,7 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNzGetWorkspaceSize(
     CHECK_RET(gmm::CheckTensorListStorageBounds(bias, OP_NAME, "bias"), ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorStorageBounds(xScaleOptional, OP_NAME, "xScaleOptional"), ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorStorageBounds(y, OP_NAME, "y"), ACLNN_ERR_PARAM_INVALID);
+    CHECK_RET(gmm::CheckOutputContiguous(y, OP_NAME, "y"), ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(gmm::CheckTensorStorageBounds(yScale, OP_NAME, "yScale"), ACLNN_ERR_PARAM_INVALID);
 
     // Validate required inputs before DFX, then initialize DFX before the executor captures its context.

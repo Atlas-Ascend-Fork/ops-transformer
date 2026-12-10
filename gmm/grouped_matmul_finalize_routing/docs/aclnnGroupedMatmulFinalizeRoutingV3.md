@@ -327,7 +327,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>FLOAT32</td>
       <td>ND</td>
       <td>(batch, n)</td>
-      <td>-</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>workspaceSize（uint64_t *）</td>
@@ -382,6 +382,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
     - out的第一维batch必须在[0, m]范围内。sharedInputOffset必须在[0, batch]范围内；共享输入为空时也须满足该约束。
     - 当sharedInputOptional不为空时，其第一维长度为sharedInputLen。sharedInputOffset、sharedInputLen以及两者之和均需小于等于out的第一维batch。
     - x1支持M为0，x2支持N为0；其他空Tensor场景不支持。当M为0或N为0时，其余入参仍须满足上述参数、shape及属性约束，否则第一段接口返回ACLNN_ERR_PARAM_INVALID。
+    - `out`不支持非连续Tensor。
 
   <!-- end id10 -->
 
@@ -410,8 +411,8 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>必选输入或输出参数为空指针。各参数的必选条件请参见参数说明和约束说明。</td>
     </tr>
     <tr>
-      <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
-      <td rowspan="4">161002</td>
+      <td rowspan="5">ACLNN_ERR_PARAM_INVALID</td>
+      <td rowspan="5">161002</td>
       <td>经校验的张量数据类型不满足对应场景约束；或校验到不支持的存储格式（例如部分平台的out非ND）。</td>
     </tr>
     <tr>
@@ -422,6 +423,9 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
     </tr>
     <tr>
       <td>除x1的M为0或x2的N为0外，传入了其他空Tensor。</td>
+    </tr>
+    <tr>
+      <td>out为非连续Tensor。</td>
     </tr>
   </tbody></table>
 

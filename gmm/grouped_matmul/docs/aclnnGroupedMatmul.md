@@ -288,6 +288,7 @@ aclnnStatus aclnnGroupedMatmul(
     - weight支持FLOAT16、BFLOAT16、FLOAT32、INT8
     - y支持FLOAT16、BFLOAT16、FLOAT32
     - 不支持scaleOptional、offsetOptional
+    - `y` TensorList中的每个Tensor均须连续。
 
   <!-- end id8 -->
 

@@ -332,7 +332,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>FLOAT32</td>
       <td>ND</td>
       <td>(batch, n)</td>
-      <td>-</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>workspaceSize</td>
@@ -387,6 +387,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
     - The first dimension batch of out must be in [0, m]. sharedInputOffset must be in [0, batch], including when the shared input is null.
     - When sharedInputOptional is not empty, the length of its first dimension is sharedInputLen. sharedInputOffset, sharedInputLen, and their sum must be less than or equal to batch, the first dimension of out.
     - x1 supports M being 0, and x2 supports N being 0. Other empty tensor use cases are not supported. When M or N is 0, all other input parameters must still satisfy the parameter, shape, and attribute constraints above; otherwise, the first-stage API returns ACLNN_ERR_PARAM_INVALID.
+    - `out` does not support non-contiguous tensors.
 
   <!-- end id10 -->
 
@@ -415,8 +416,8 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>The parameter passed in is a null pointer for a required input, output, or attribute.</td>
     </tr>
     <tr>
-      <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
-      <td rowspan="4">161002</td>
+      <td rowspan="5">ACLNN_ERR_PARAM_INVALID</td>
+      <td rowspan="5">161002</td>
       <td>The data type of a checked tensor does not meet the requirements for the applicable scenario, or an unsupported storage format is detected (for example, out is not ND on some platforms).</td>
     </tr>
     <tr>
@@ -427,6 +428,9 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
     </tr>
     <tr>
       <td>An empty tensor is passed in, except when M of x1 is 0 or N of x2 is 0.</td>
+    </tr>
+    <tr>
+      <td>out is a non-contiguous tensor.</td>
     </tr>
   </tbody></table>
 

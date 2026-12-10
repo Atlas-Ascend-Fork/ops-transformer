@@ -51,6 +51,19 @@ struct TensorStorageCase {
         return TensorDesc(shape, dtype, format, strides, offset, storageShape);
     }
 
+    void RunOutputLayoutCase() const
+    {
+        op::ScopedPlatformNpuArch platform(static_cast<NpuArch>(std::stoul(target)));
+        const TensorDesc output = MakeDesc();
+        auto tensor = output.ToAclType();
+        auto list = TensorListDesc({TensorDesc({2, 3}, ACL_FLOAT, ACL_FORMAT_ND), output}).ToAclType();
+        ASSERT_NE(tensor.get(), nullptr);
+        ASSERT_NE(list.get(), nullptr);
+        ASSERT_TRUE(gmm::CheckTensorListStorageBounds(list.get(), "grouped_matmul", "out"));
+        EXPECT_EQ(gmm::CheckOutputContiguous(tensor.get(), "grouped_matmul", "out"), expected);
+        EXPECT_EQ(gmm::CheckOutputListContiguous(list.get(), "grouped_matmul", "out"), expected);
+    }
+
     void RunHelperCase() const
     {
         if (target == "null_tensor") {
@@ -145,6 +158,10 @@ struct TensorStorageCase {
 
     void Run() const
     {
+        if (scope == "output_layout") {
+            RunOutputLayoutCase();
+            return;
+        }
         if (scope == "helper") {
             RunHelperCase();
             return;

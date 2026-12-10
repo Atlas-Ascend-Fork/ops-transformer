@@ -276,6 +276,7 @@ aclnnStatus aclnnGroupedMatmulV2(
     - 不支持scaleOptional、offsetOptional
     - groupType支持m轴分组和不分组，仅非量化支持k轴分组
     - 输入参数x、weight，输出参数y支持最多128个tensor
+    - `y` TensorList中的每个Tensor均须连续。
 
   <!-- end id10 -->
 

@@ -421,10 +421,7 @@ static aclnnStatus CheckParams(QGmmInPlaceAdd::QuantGroupedMatmulInplaceAddParam
     CHECK_RET(CheckNotNull(params) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_NULLPTR);
     CHECK_RET(CheckFormat(params) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(CheckShape(params) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
-    QGMM_INPLACE_ADD_CHECK_REPORT(
-        op::IsContiguous(params.yRef), return ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_STRIDE(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "yRef",
-                                   op::ToString(params.yRef->GetViewStrides()).GetString(), "contiguous"));
+    CHECK_RET(gmm::CheckOutputContiguous(params.yRef, QGMM_INPLACE_ADD_ACLNN_OP_NAME, "yRef"), ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(CheckDtype(params) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
     if (HasEmptyOutputAxes(params.yRef)) {
         return ACLNN_SUCCESS;
