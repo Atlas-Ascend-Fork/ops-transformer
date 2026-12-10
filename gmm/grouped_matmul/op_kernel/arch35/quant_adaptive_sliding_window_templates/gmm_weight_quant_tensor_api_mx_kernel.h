@@ -45,7 +45,6 @@ __aicore__ inline void GmmWeightQuantTensorApiMxKernel(
     using BType = WeightType;
     using ScaleAType = ScaleBType;
     using CType = YType;
-    using DispatchPolicy = Blaze::Gemm::GroupedMatmulWithWeightQuantMx;
     using LayoutA = asc::te::nd_ext_layout_ptn;
     using LayoutB = asc::te::zn_layout_ptn;
     using LayoutC = asc::te::nd_ext_layout_ptn;
@@ -56,13 +55,18 @@ __aicore__ inline void GmmWeightQuantTensorApiMxKernel(
     using ProblemShape = decltype(asc::te::make_shape(0UL, 0UL, 0UL, 0UL));
     using BlockScheduler =
         Blaze::Gemm::Kernel::BlockSchedulerWqgmmNResplit<decltype(asc::te::make_shape(0UL, 0UL, 0UL))>;
+#if defined(GMM_ENABLE_MX_C032_KERNEL)
+    using BlockPrologue = Blaze::Gemm::Kernel::GroupedWeightPrologueMx<AType, BType, BiasType, false, true>;
+#else
+    using BlockPrologue = Blaze::Gemm::Kernel::GroupedWeightPrologueMx<AType, BType, BiasType>;
+#endif
+    using DispatchPolicy = typename BlockPrologue::DispatchPolicy;
     using BlockMmad =
         Blaze::Gemm::Block::BlockMmad<DispatchPolicy, AscendC::Std::tuple<AType, ScaleAType>,
                                       AscendC::Std::tuple<LayoutA, LayoutScaleA>,
                                       AscendC::Std::tuple<BType, ScaleBType>,
                                       AscendC::Std::tuple<LayoutB, LayoutScaleB>, CType, LayoutC, BiasType, LayoutBias>;
     using BlockEpilogue = void;
-    using BlockPrologue = Blaze::Gemm::Kernel::GroupedWeightPrologueMx<AType, BType, BiasType>;
     using KernelImpl =
         Blaze::Gemm::Kernel::GmmWeightQuantMxKernel<ProblemShape, BlockMmad, BlockScheduler, BlockEpilogue,
                                                     BlockPrologue, IS_SINGLE_MULTI_SINGLE>;

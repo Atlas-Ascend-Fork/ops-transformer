@@ -16,6 +16,7 @@
 #include <iostream>
 #include <vector>
 #include <gtest/gtest.h>
+#include "../../../op_host/grouped_matmul_host_util.h"
 #include "../../../op_host/op_tiling/arch35/grouped_weight_quant_batch_matmul_tiling.h"
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
@@ -154,7 +155,7 @@ std::vector<int64_t> MakeDefaultPerTokenScaleShape(const MxA8W4SmsTilingParam& p
     return {static_cast<int64_t>(param.m), static_cast<int64_t>(param.k / 64), 2};
 }
 
-std::vector<TensorDescription> MakeMxA8W4SmsInputs(const MxA8W4SmsTilingParam& param)
+std::vector<TensorDescription> MakeMxA8W4SmsInputs(const MxA8W4SmsTilingParam& param, bool useLogicalWeightShape)
 {
     const size_t numX = GetConfiguredSize(param.numX, 1U);
     const size_t numWeight = GetNumWeight(param);
@@ -169,8 +170,11 @@ std::vector<TensorDescription> MakeMxA8W4SmsInputs(const MxA8W4SmsTilingParam& p
     }
 
     std::vector<int64_t> weightShape = MakeDefaultWeightShape(param);
+    const auto originShape = useLogicalWeightShape ?
+                                 std::vector<int64_t>{static_cast<int64_t>(param.n), static_cast<int64_t>(param.k)} :
+                                 weightShape;
     for (size_t i = 0; i < numWeight; ++i) {
-        inputs.emplace_back(MakeTensorDesc(weightShape, weightShape, param.weightDtype, param.weightFormat));
+        inputs.emplace_back(MakeTensorDesc(originShape, weightShape, param.weightDtype, param.weightFormat));
     }
 
     std::vector<int64_t> biasOriginShape =
@@ -220,7 +224,7 @@ std::vector<uint32_t> MakeMxA8W4SmsInputInstanceNums(const MxA8W4SmsTilingParam&
 gert::TilingContextPara MakeMxA8W4SmsContext(const MxA8W4SmsTilingParam& param, optiling::GMMCompileInfo* compileInfo)
 {
     return gert::TilingContextPara(
-        "GroupedMatmul", MakeMxA8W4SmsInputs(param),
+        "GroupedMatmul", MakeMxA8W4SmsInputs(param, compileInfo->npuArch == NpuArch::DAV_9201),
         {MakeTensorDesc({static_cast<int64_t>(param.m), static_cast<int64_t>(param.n)}, ge::DT_BF16, ge::FORMAT_ND)},
         MakeMxA8W4SmsAttrs(param), MakeMxA8W4SmsInputInstanceNums(param), {1U}, compileInfo);
 }
@@ -316,20 +320,21 @@ void ExpectMxA8W4SmsTilingFailure(const MxA8W4SmsTilingParam& param)
     EXPECT_FALSE(RunMxA8W4SmsTiling(param, tilingInfo));
 }
 
-gert::TilingContextPara MakeMxA8W4SssContext(optiling::GMMCompileInfo* compileInfo)
+gert::TilingContextPara MakeMxA8W4SssContext(optiling::GMMCompileInfo* compileInfo, bool useLogicalWeightShape = false,
+                                             int64_t n = 256)
 {
     constexpr size_t m = 64;
     constexpr size_t k = 128;
-    constexpr size_t n = 256;
     constexpr size_t groupNum = 2;
+    constexpr auto n0 = GroupedMatmul::MX_C032_NZ_N0;
+    constexpr auto k0 = GroupedMatmul::MX_C032_NZ_K0;
+    const std::vector<int64_t> nzShape = {groupNum, k / k0, n / n0, n0, k0};
+    const std::vector<int64_t> weightShape = useLogicalWeightShape ? std::vector<int64_t>{groupNum, n, k} : nzShape;
     return gert::TilingContextPara(
         "GroupedMatmul",
         {
             MakeTensorDesc({static_cast<int64_t>(m), static_cast<int64_t>(k)}, ge::DT_FLOAT8_E4M3FN, ge::FORMAT_ND),
-            MakeTensorDesc(
-                {static_cast<int64_t>(groupNum), static_cast<int64_t>(k / 32), static_cast<int64_t>(n / 16), 16, 32},
-                {static_cast<int64_t>(groupNum), static_cast<int64_t>(k / 32), static_cast<int64_t>(n / 16), 16, 32},
-                ge::DT_FLOAT4_E2M1, ge::FORMAT_FRACTAL_NZ),
+            MakeTensorDesc(weightShape, nzShape, ge::DT_FLOAT4_E2M1, ge::FORMAT_FRACTAL_NZ),
             MakeTensorDesc({static_cast<int64_t>(groupNum), static_cast<int64_t>(n), static_cast<int64_t>(k / 64), 2},
                            ge::DT_FLOAT8_E8M0, ge::FORMAT_ND),
             MakeTensorDesc({static_cast<int64_t>(groupNum)}, ge::DT_INT64, ge::FORMAT_ND),
@@ -440,6 +445,46 @@ TEST_F(GroupedWeightQuantBatchMatmulTilingTest, test_tiling_mxa8w4_sss_tiling_ke
         EXPECT_EQ(tilingData->gmmWeightQuantParam.singleY, 1);
         EXPECT_EQ(tilingData->gmmWeightQuantParam.groupSize, 32);
     }
+}
+
+TEST_F(GroupedWeightQuantBatchMatmulTilingTest, test_tiling_mxa8w4_c032_sss_uses_n_resplit)
+{
+    auto compileInfo = MakeArch35CompileInfo();
+    compileInfo.socVersion = platform_ascendc::SocVersion::ASCEND960DT;
+    compileInfo.npuArch = NpuArch::DAV_9201;
+    compileInfo.aivNum = compileInfo.aicNum;
+    constexpr int64_t n = 272;
+    auto tilingContextPara = MakeMxA8W4SssContext(&compileInfo, true, n);
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
+    constexpr uint64_t MX_C032_SSS_TILING_KEY = 68239361;
+    EXPECT_EQ(tilingInfo.tilingKey, MX_C032_SSS_TILING_KEY);
+    ASSERT_EQ(tilingInfo.tilingDataSize, sizeof(GMMWeightQuantTilingData));
+    const auto* data = GetGMMWeightQuantTilingData(tilingInfo);
+    ASSERT_NE(data, nullptr);
+    EXPECT_EQ(data->gmmWeightQuantParam.groupNum, 2);
+    EXPECT_EQ(data->gmmWeightQuantParam.groupSize, 32);
+    EXPECT_EQ(data->gmmWeightQuantParam.kSize, 128);
+    const auto& params = data->gmmWeightQuantParam;
+    EXPECT_EQ(params.nSize, n);
+    EXPECT_EQ(params.mainBlockCount * params.mainBlockSize + params.firstTailBlockCount * params.firstTailBlockSize +
+                  params.secondTailBlockCount * params.secondTailBlockSize,
+              n);
+}
+
+TEST_F(GroupedWeightQuantBatchMatmulTilingTest, test_tiling_mxa8w4_c032_sms)
+{
+    auto compileInfo = MakeArch35CompileInfo();
+    compileInfo.socVersion = platform_ascendc::SocVersion::ASCEND960DT;
+    compileInfo.npuArch = NpuArch::DAV_9201;
+    compileInfo.aivNum = compileInfo.aicNum;
+    MxA8W4SmsTilingParam param;
+    auto context = MakeMxA8W4SmsContext(param, &compileInfo);
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(context, tilingInfo));
+    constexpr uint64_t MX_C032_SMS_TILING_KEY = 85016577;
+    EXPECT_EQ(tilingInfo.tilingKey, MX_C032_SMS_TILING_KEY);
+    ExpectMxA8W4SmsTilingData(tilingInfo, param);
 }
 
 // MxA8W4 NZ场景 - 单多单模式, x必须是单tensor

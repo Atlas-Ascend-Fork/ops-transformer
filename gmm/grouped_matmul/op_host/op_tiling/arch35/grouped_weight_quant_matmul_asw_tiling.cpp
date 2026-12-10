@@ -278,6 +278,14 @@ void GroupedWeightQuantMatmulAswTiling::PrintTilingData()
     OP_LOGI(inputParams_.opName, "%s", oss.str().c_str());
 }
 
+uint64_t AswTilingKeyConfigure::GenMxC032Key(bool isSingleMultiSingle)
+{
+    return GET_TPL_TILING_KEY(WQGMM_FRACTAL_NZ, WQGMM_ANTIQUANT_OFFSET_NOT_EXIST, WQGMM_NONE, WQGMM_MX, WQGMM_TRANS,
+                              WQGMM_NO_TRANS, WQGMM_MTE2_INNER_SIZE_DYNAMIC_BUF_NUM_4,
+                              static_cast<uint64_t>(isSingleMultiSingle), WQGMM_N_FIRST_TAIL_RESPLIT,
+                              WQGMM_VECTOR_ANTIQUANT);
+}
+
 uint64_t AswTilingKeyConfigure::GenTilingKey() const
 {
     PrintTilingKeyLog();

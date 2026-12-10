@@ -70,6 +70,7 @@ public:
     }
 
     uint64_t GenTilingKey() const;
+    static uint64_t GenMxC032Key(bool isSingleMultiSingle);
 };
 
 class GroupedWeightQuantMatmulAswTiling {

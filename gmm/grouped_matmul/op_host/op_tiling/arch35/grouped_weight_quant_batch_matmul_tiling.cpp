@@ -18,6 +18,7 @@
 #include "op_host/util/op_const_def.h"
 #include "op_host/tiling_templates_registry.h"
 #include "../../../op_kernel/arch35/weight_quant_basic_block/weight_quant_tiling_key.h"
+#include "grouped_weight_quant_matmul_asw_tiling.h"
 #include "mx_a8w4_pipeline_policy.h"
 
 namespace {
@@ -97,17 +98,39 @@ bool GroupedWeightQuantBatchMatmulTiling::CheckCoreNum(const gert::TilingContext
         OP_LOGE(context->GetNodeName(), "Invalid aicNum[%u] or aivNum[%u], expect greater than 0", coreNum_, aivNum_),
         return false);
 
-    OP_CHECK_IF(coreNum_ * AIC_AIV_CORE_RATIO != aivNum_,
+    constexpr uint32_t SINGLE_AIV_CORE_RATIO = 1;
+    const uint32_t ratio = mxSingleAiv_ ? SINGLE_AIV_CORE_RATIO : AIC_AIV_CORE_RATIO;
+    OP_CHECK_IF(coreNum_ * ratio != aivNum_,
                 OP_LOGE(context->GetNodeName(),
                         "Invalid cube/vector core ratio. Expected cube:vector = 1:%u, "
                         "but got cube=%u, vector=%u",
-                        AIC_AIV_CORE_RATIO, coreNum_, aivNum_),
+                        ratio, coreNum_, aivNum_),
                 return false);
     return true;
 }
 
+bool GroupedWeightQuantBatchMatmulTiling::IsMxC032(const gert::TilingContext* context)
+{
+    const auto* compileInfo = context->GetCompileInfo<GMMCompileInfo>();
+    if (compileInfo == nullptr ||
+        (compileInfo->npuArch != NpuArch::DAV_9201 && compileInfo->npuArch != NpuArch::DAV_9202)) {
+        return false;
+    }
+    const auto* x = context->GetDynamicInputDesc(X_IDX, 0);
+    const auto* w = context->GetDynamicInputDesc(WEIGHT_IDX, 0);
+    const auto* wShape = context->GetDynamicInputShape(WEIGHT_IDX, 0);
+    if (x == nullptr || w == nullptr || wShape == nullptr) {
+        return false;
+    }
+    return x->GetDataType() == ge::DT_FLOAT8_E4M3FN &&
+           (w->GetDataType() == ge::DT_FLOAT4_E2M1 || w->GetDataType() == ge::DT_FLOAT4_E1M2) &&
+           ge::GetPrimaryFormat(w->GetStorageFormat()) == ge::FORMAT_FRACTAL_NZ &&
+           GroupedMatmul::HasMxC032NzBlockShape(wShape->GetStorageShape());
+}
+
 bool GroupedWeightQuantBatchMatmulTiling::SetTiling(gert::TilingContext* context)
 {
+    mxSingleAiv_ = IsMxC032(context);
     OP_CHECK_IF(!AnalyzeAttr(context), OP_LOGE(context->GetNodeName(), "Invalid attr param"), return false);
     platformBandwidth_ = IsMxA8W4() ? GetPlatformBandwidth(context->GetPlatformInfo()) : PlatformBandwidth{};
     OP_CHECK_IF(!CalcResplitTiling(context), OP_LOGE(context->GetNodeName(), "Unable to calculate resplit-tiling"),
@@ -118,7 +141,16 @@ bool GroupedWeightQuantBatchMatmulTiling::SetTiling(gert::TilingContext* context
         return false;
     }
     SetMatMulTiling();
-    SetTilingKey(context);
+    if (mxSingleAiv_) {
+        OP_CHECK_IF(transA_ || !transB_ || hasAntiquantOffset_ || !isSingleX_ || !isSingleY_,
+                    OP_LOGE(context->GetNodeName(), "MXA8W4 NZ C0=32 requires single X/Y, transposed W and no offset."),
+                    return false);
+        const auto key = AswTilingKeyConfigure::GenMxC032Key(isSingleMultiSingle_);
+        OP_CHECK_IF(context->SetTilingKey(key) != ge::GRAPH_SUCCESS,
+                    OP_LOGE(context->GetNodeName(), "Failed to set MXA8W4 NZ C0=32 tiling key."), return false);
+    } else {
+        SetTilingKey(context);
+    }
     OP_CHECK_IF(!SetCustomParam(context), OP_LOGE(context->GetNodeName(), "Unable to set custom param"), return false);
     PrintTilingResult(context);
     return true;
@@ -1050,6 +1082,10 @@ bool GroupedWeightQuantBatchMatmulTiling::CalcResplitTiling(const gert::TilingCo
     uint64_t c0Size = 0;
     OP_CHECK_IF(!GetC0Size(context, xDType_, c0Size), OP_LOGE(context->GetNodeName(), "Get C0 size failed"),
                 return false);
+    if (mxSingleAiv_ && nSize_ % c0Size != 0) {
+        // Transposed C0=32 weights have N0=16. Keep the last NZ column block in the resplit.
+        c0Size = GmmConstant::CUBE_BLOCK;
+    }
     OP_CHECK_IF(
         (weightNzFlag_ && !transB_ && nSize_ % c0Size > 0),
         OP_LOGE(context->GetNodeName(),

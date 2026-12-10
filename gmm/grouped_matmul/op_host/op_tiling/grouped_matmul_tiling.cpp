@@ -2443,7 +2443,27 @@ ge::graphStatus GMMTiling::A8W4Tiling(gert::TilingContext* context, const GMMCom
 
 ge::graphStatus GMMTiling::RegBaseWeightQuantTiling(gert::TilingContext* context, const GMMCompileInfo* compileInfoPtr)
 {
-    if (compileInfoPtr->npuArch == NpuArch::DAV_3510) {
+    const bool mxC032 = GroupedWeightQuantBatchMatmulTiling::IsMxC032(context);
+    if (mxC032) {
+        const auto* scale = context->GetDynamicInputDesc(ANTIQUANT_SCALE_INDEX, 0);
+        OP_CHECK_IF(scale == nullptr || scale->GetDataType() != ge::DT_FLOAT8_E8M0,
+                    OP_LOGE(context->GetNodeName(), "MXA8W4 NZ C0=32 requires E8M0 scales."), return ge::GRAPH_FAILED);
+        for (size_t i = 0; const auto* weightShape = context->GetDynamicInputShape(WEIGHT_INDEX, i); ++i) {
+            const auto& storage = weightShape->GetStorageShape();
+            const auto& origin = weightShape->GetOriginShape();
+            const size_t rank = storage.GetDimNum();
+            const size_t logicalRank = rank == MIN_NZ_DIM ? MIN_ND_DIM : ND_WEIGHT_DIM_LIMIT;
+            OP_CHECK_IF(
+                (rank != MIN_NZ_DIM && rank != NZ_WEIGHT_DIM_LIMIT) || origin.GetDimNum() != logicalRank ||
+                    !HasMxC032NzBlockShape(storage) ||
+                    storage.GetDim(rank - 4) != GroupedMatmul::CeilDiv(origin.GetDim(logicalRank - 1), MX_C032_NZ_K0) ||
+                    storage.GetDim(rank - 3) != GroupedMatmul::CeilDiv(origin.GetDim(logicalRank - 2), MX_C032_NZ_N0) ||
+                    (rank == NZ_WEIGHT_DIM_LIMIT && storage.GetDim(0) != origin.GetDim(0)),
+                OP_LOGE(context->GetNodeName(), "MXA8W4 requires a consistent NZ C0=32 weight list."),
+                return ge::GRAPH_FAILED);
+        }
+    }
+    if (compileInfoPtr->npuArch == NpuArch::DAV_3510 || mxC032) {
         GroupedWeightQuantBatchMatmulTiling groupedWeightQuantTiling;
         OP_CHECK_IF(!groupedWeightQuantTiling.SetTiling(context),
                     OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "SetTiling failed."), return ge::GRAPH_FAILED);

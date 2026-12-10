@@ -123,6 +123,16 @@ constexpr int64_t FULL_K_MAX_K_THRESHOLD = 384; // used for fullload k case, by 
 constexpr int64_t FULL_K_MIN_K_THRESHOLD = 320; // used for fullload k case, by experiment
 constexpr uint32_t MIN_NZ_DIM = 4;
 constexpr uint32_t MIN_ND_DIM = 2;
+constexpr int64_t MX_C032_NZ_N0 = 16;
+constexpr int64_t MX_C032_NZ_K0 = 32;
+
+template <typename Shape>
+inline bool HasMxC032NzBlockShape(const Shape& storage)
+{
+    const auto rank = storage.GetDimNum();
+    return rank >= MIN_NZ_DIM && storage.GetDim(rank - 2) == MX_C032_NZ_N0 && storage.GetDim(rank - 1) == MX_C032_NZ_K0;
+}
+
 constexpr uint32_t A3_AIC_NUM = 24;
 constexpr uint32_t OFFSET_DIM_A8W4 = 3;
 constexpr float INT4_DATA_TYPE_SIZE = 0.5;

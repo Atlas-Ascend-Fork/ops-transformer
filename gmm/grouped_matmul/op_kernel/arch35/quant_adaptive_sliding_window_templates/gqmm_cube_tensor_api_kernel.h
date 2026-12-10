@@ -16,7 +16,6 @@
 #ifndef GQMM_CUBE_TENSOR_API_KERNEL_H
 #define GQMM_CUBE_TENSOR_API_KERNEL_H
 
-#include "blaze/gemm/kernel/kernel_universal.h"
 #include "blaze/gemm/kernel/kernel_qgmm_cube.h"
 #include "blaze/gemm/block/block_mmad_a8w8_fixpipe_quant.h"
 #include "../../grouped_matmul_utils.h"

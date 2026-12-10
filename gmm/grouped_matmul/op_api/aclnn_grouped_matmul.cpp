@@ -2882,10 +2882,19 @@ static aclnnStatus SetTransposedScaleTensorListContiguous(gmm::GroupedMatmulPara
         const bool isFourDimMxScale =
             antiScale->GetViewShape().GetDimNum() == ANTIQUANT_SCALE_4D_DIMS &&
             (antiScaleDtype == DataType::DT_FLOAT8_E8M0 || antiScaleDtype == Ops::Transformer::DT_HIFLOAT4_SCALE);
-        // Preserve the existing A5 view handling. DAV_9201 A16 scales are 3D.
-        const bool keepA5MxScaleView = op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510 &&
-                                       antiScaleDtype == DataType::DT_FLOAT8_E8M0;
-        if (isFourDimMxScale || keepA5MxScaleView) {
+        bool useMxScaleView = isFourDimMxScale;
+        if (!useMxScaleView && antiScaleDtype == DataType::DT_FLOAT8_E8M0) {
+            if (op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510) {
+                useMxScaleView = true;
+            } else if ((*params.x)[0]->GetDataType() == DataType::DT_FLOAT8_E4M3FN) {
+                const auto* weight = (*params.weight)[0];
+                const auto dtype = weight->GetDataType();
+                // WeightNz receives prepacked storage. PrepareWeightNz sets NZ metadata and preserves this shape.
+                useMxScaleView = (dtype == DataType::DT_FLOAT4_E2M1 || dtype == DataType::DT_FLOAT4_E1M2) &&
+                                 GroupedMatmul::HasMxC032NzBlockShape(weight->GetStorageShape());
+            }
+        }
+        if (useMxScaleView) {
             CHECK_RET(gmm::CreateContiguousTensorListForMXTypeMScale(params.antiquantScaleOptional, antiSTensorList,
                                                                      executorPtr),
                       ACLNN_ERR_INNER_NULLPTR);

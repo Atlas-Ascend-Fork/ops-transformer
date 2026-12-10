@@ -315,6 +315,7 @@ private:
 
 class GroupedWeightQuantBatchMatmulTiling {
 public:
+    static bool IsMxC032(const gert::TilingContext* context);
     bool SetTiling(gert::TilingContext* context);
 
 protected:
@@ -434,6 +435,7 @@ private:
     int64_t groupListType_ = 0;
     uint32_t coreNum_ = 0;
     uint32_t aivNum_ = 0;
+    bool mxSingleAiv_ = false;
     uint32_t groupSize_ = 0;
     uint8_t cubeNumBlocksN_ = 0;
 
