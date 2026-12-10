@@ -12,6 +12,8 @@
 #include <filesystem>
 #include "../flash_mla_param.h"
 #include "tiling_case_executor.h"
+#include "../../../../op_kernel/utils/flash_mla_config.h"
+#include "../../../../op_host/flash_mla_kernel_config.h"
 
 namespace FlashMlaUT {
 
@@ -62,5 +64,27 @@ INSTANTIATE_TEST_SUITE_P(
     testing::ValuesIn(GetCasesFromCsv<FlashMlaTilingUtParam>(
         std::filesystem::path(__FILE__).replace_filename("test_flash_mla_tiling_stride.csv").string())),
     PrintCaseInfoString<FlashMlaTilingUtParam>);
+
+TEST(FlashMlaScheduleTest, Arch35UsesStaticBoundsAndAvailableCores)
+{
+    constexpr auto tile = FlashMlaConfig::ARCH35;
+    EXPECT_EQ(FlashMlaConfig::GetMaxUsedAicCores(28, 1, 1, 8, 12, 112, tile.m, tile.s2), 1U);
+    EXPECT_EQ(FlashMlaConfig::GetMaxUsedAicCores(28, 1, 1, 8, 13, 112, tile.m, tile.s2), 2U);
+    EXPECT_EQ(FlashMlaConfig::GetMaxUsedAicCores(28, 1, 1, 8, 12, 113, tile.m, tile.s2), 2U);
+    EXPECT_EQ(FlashMlaConfig::GetMaxUsedAicCores(28, 3, 1, 8, 13, 113, tile.m, tile.s2), 12U);
+    EXPECT_EQ(FlashMlaConfig::GetMaxUsedAicCores(28, 128, 1, 8, 100, 100, tile.m, tile.s2), 28U);
+    EXPECT_EQ(FlashMlaConfig::GetMaxUsedAicCores(28, 1, 1, 8, 12, -1, tile.m, tile.s2), 28U);
+}
+
+TEST(FlashMlaScheduleTest, Arch92UsesStaticBoundsAndAvailableCores)
+{
+    constexpr auto tile = FlashMlaConfig::ARCH92;
+    EXPECT_EQ(FlashMlaConfig::GetMaxUsedAicCores(65, 1, 1, 64, 1, 131072, tile.m, tile.s2), 65U);
+    EXPECT_EQ(FlashMlaConfig::GetMaxUsedAicCores(185, 1, 1, 64, 1, 131072, tile.m, tile.s2), 185U);
+    EXPECT_EQ(FlashMlaConfig::GetMaxUsedAicCores(128, 1, 1, 64, 1, 128, tile.m, tile.s2), 1U);
+    EXPECT_EQ(FlashMlaConfig::GetMaxUsedAicCores(128, 1, 1, 64, 1, 129, tile.m, tile.s2), 2U);
+    EXPECT_EQ(FlashMlaConfig::GetMaxUsedAicCores(96, 128, 1, 64, 100, 100, tile.m, tile.s2), 96U);
+    EXPECT_EQ(FlashMlaConfig::GetMaxUsedAicCores(128, 1, 1, 64, -1, 128, tile.m, tile.s2), 128U);
+}
 
 } // namespace FlashMlaUT

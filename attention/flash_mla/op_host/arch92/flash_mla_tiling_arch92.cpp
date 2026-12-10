@@ -9,12 +9,13 @@
  */
 
 /*!
- * \file flash_mla_tiling.cpp
+ * \file flash_mla_tiling_arch92.cpp
  * \brief FlashMla arch92 tiling implementation.
  */
 
 #include "flash_mla_tiling_arch92.h"
 #include "../flash_mla_tiling.h"
+#include "../flash_mla_kernel_config.h"
 #include "../../op_kernel/utils/flash_mla_config.h"
 #include <securec.h>
 #include <vector>
@@ -78,7 +79,7 @@ ge::graphStatus FlashMlaTilingImplArch92::SetPlatMemoryInfo()
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
     platformInfo_.aivNum = ascendcPlatform.GetCoreNumAiv();
     platformInfo_.aicNum = ascendcPlatform.GetCoreNumAic();
-    OP_CHECK_IF(platformInfo_.aicNum == 0 || platformInfo_.aicNum > 64U || platformInfo_.aivNum != platformInfo_.aicNum,
+    OP_CHECK_IF(platformInfo_.aicNum == 0 || platformInfo_.aivNum != platformInfo_.aicNum,
                 OP_LOGE(faInfo_->opName, "arch92 FlashMla requires positive AIC/AIV counts with CV 1:1"),
                 return ge::GRAPH_FAILED);
     platformInfo_.cvRatio = FlashMlaConfig::ARCH92.cvRatio;
@@ -117,7 +118,9 @@ void FlashMlaTilingImplArch92::SplitPolicy()
     // MLA uses M64/S2=128; one AIV handles all 64 rows. The metadata producer
     // owns task partitioning, and the kernel executes its FA/FD sections.
     sOuterFactor_ = FlashMlaConfig::ARCH92.m;
-    CalcNumBlocks(platformInfo_.aicNum);
+    CalcNumBlocks(FlashMlaConfig::GetMaxUsedAicCores(platformInfo_.aicNum, faInfo_->bSize, faInfo_->n2Size,
+                                                     faInfo_->gSize, faInfo_->maxSeqQ, faInfo_->maxSeqKv, sOuterFactor_,
+                                                     FlashMlaConfig::ARCH92.s2));
 }
 
 void FlashMlaTilingImplArch92::UpdateTilingKeyConfig()

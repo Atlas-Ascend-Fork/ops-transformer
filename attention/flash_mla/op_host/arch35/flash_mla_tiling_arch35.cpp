@@ -15,6 +15,8 @@
 
 #include "flash_mla_tiling_arch35.h"
 #include "../flash_mla_tiling.h"
+#include "../flash_mla_kernel_config.h"
+#include "../../op_kernel/utils/flash_mla_config.h"
 #include <securec.h>
 #include <vector>
 #include <graph/utils/type_utils.h>
@@ -107,8 +109,11 @@ void FlashMlaTilingImpl::InitImplParam()
 
 void FlashMlaTilingImpl::SplitPolicy()
 {
-    sOuterFactor_ = 48;
-    CalcNumBlocks(platformInfo_.aicNum);
+    constexpr auto tile = FlashMlaConfig::ARCH35;
+    sOuterFactor_ = tile.m / tile.cvRatio;
+    CalcNumBlocks(FlashMlaConfig::GetMaxUsedAicCores(platformInfo_.aicNum, faInfo_->bSize, faInfo_->n2Size,
+                                                     faInfo_->gSize, faInfo_->maxSeqQ, faInfo_->maxSeqKv, tile.m,
+                                                     tile.s2));
 }
 
 void FlashMlaTilingImpl::UpdateTilingKeyConfig()

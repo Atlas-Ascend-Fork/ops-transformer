@@ -22,6 +22,7 @@
 #include "status.h"
 #include "../../common/op_kernel/aicpu_common.h"
 #include "flash_mla_metadata.h"
+#include "../../flash_mla/op_host/flash_mla_kernel_config.h"
 #include "../../flash_mla/op_kernel/utils/flash_mla_config.h"
 
 constexpr uint32_t FA_KERNEL_STATUS_OK = 0;
@@ -77,9 +78,9 @@ bool FlashMlaMetadataCpuKernel::Prepare(CpuKernelContext& ctx)
 
 bool FlashMlaMetadataCpuKernel::ParamsInit()
 {
-    InitDeviceInfo();
     InitBaseInfo();
     InitLoadBalanceParams();
+    InitDeviceInfo();
     return true;
 }
 
@@ -116,9 +117,8 @@ bool FlashMlaMetadataCpuKernel::CheckAttrs()
     KERNEL_CHECK_FALSE(aicCoreNum_ > 0, false, "aicCoreNum must be positive, but got %d", aicCoreNum_);
     KERNEL_CHECK_FALSE(aivCoreNum_ > 0, false, "aivCoreNum must be positive, but got %d", aivCoreNum_);
     if (socVersion_.find("Ascend960") != std::string::npos) {
-        KERNEL_CHECK_FALSE(aicCoreNum_ <= 64 && aivCoreNum_ == aicCoreNum_, false,
-                           "arch92 MLA requires at most 64 AICs and CV 1:1, but got AIC=%d AIV=%d", aicCoreNum_,
-                           aivCoreNum_);
+        KERNEL_CHECK_FALSE(aivCoreNum_ == aicCoreNum_, false, "arch92 MLA requires CV 1:1, but got AIC=%d AIV=%d",
+                           aicCoreNum_, aivCoreNum_);
     }
     return true;
 }
@@ -229,10 +229,13 @@ bool FlashMlaMetadataCpuKernel::CheckActualKvSeq()
 
 void FlashMlaMetadataCpuKernel::InitDeviceInfo()
 {
-    deviceInfo.aicCoreMaxNum = aicCoreNum_;
-    deviceInfo.aivCoreMaxNum = aivCoreNum_;
-    deviceInfo.aicCoreMinNum = aicCoreNum_;
-    deviceInfo.aivCoreMinNum = aivCoreNum_;
+    // Keep physical counts for metadata strides and use the same launch bounds as host tiling.
+    const uint32_t cores =
+        FlashMlaConfig::GetMaxUsedAicCores(aicCoreNum_, baseInfo.batchSize, numHeadsKv_, numHeadsQ_ / numHeadsKv_,
+                                           maxSeqlenQ_, maxSeqlenKv_, mBaseSize_, s2BaseSize_);
+    const uint32_t vecCores = cores * (aivCoreNum_ / aicCoreNum_);
+    deviceInfo.aicCoreMinNum = deviceInfo.aicCoreMaxNum = cores;
+    deviceInfo.aivCoreMinNum = deviceInfo.aivCoreMaxNum = vecCores;
 }
 
 void FlashMlaMetadataCpuKernel::InitLoadBalanceParams()
