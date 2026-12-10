@@ -601,7 +601,8 @@ def generate_qfa_mxfp8_inputs(
         if k_cache_empty or v_cache_empty:
             logger.warning(
                 "[INPUTS] PA cache slot dim0: k=%d v=%d (k slot=%s, v slot=%s) — "
-                "空 cache 直接透传, 合法性由算子侧校验; 本脚本跳过对应 scatter",
+                "empty cache passed through directly, validity checked by the operator; "
+                "this script skips the corresponding scatter",
                 total_blocks_k,
                 total_blocks_v,
                 tuple(k.shape) if k is not None else None,

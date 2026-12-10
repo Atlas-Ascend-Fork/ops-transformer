@@ -503,7 +503,7 @@ def cpu_hif8_golden(
     v_tensor = hif8_per_tensor_dequant(v_fp8)
 
     if N_q != N_kv:
-        logger.info("[INFO] GQA 广播")
+        logger.info("[INFO] GQA broadcast")
         k_tensor = broadcast_kv(N_q, N_kv, k_tensor)
         v_tensor = broadcast_kv(N_q, N_kv, v_tensor)
         if kr_bf16 is not None:
@@ -1170,7 +1170,7 @@ def npu_hif8_fa(
     )
 
     logger.info(
-        "[NPU] 调用 HIF8 %s 模式 (GRAPH_PATH=%d)...",
+        "[NPU] calling HIF8 %s mode (GRAPH_PATH=%d)...",
         INPUT_LAYOUT,
         GRAPH_PATH,
     )
@@ -1219,7 +1219,7 @@ def hif8_fa_torch_npu(
     if sinks is not None and GRAPH_PATH != 0:
         raise NotImplementedError("sinks 仅支持 GRAPH_PATH == 0 (单算子模式)")
     if GRAPH_PATH == 0:
-        logger.info("[NPU] 调用 QFA 单算子模式...")
+        logger.info("[NPU] calling QFA single-op mode...")
         return _call_npu_fa_op(
             q,
             k,
@@ -1307,7 +1307,7 @@ def hif8_fa_torch_npu(
             q.shape[0] if layout_q not in ("TND", "NTD") else None,
         )
 
-        logger.info("[NPU] 调用 aclgraph (npugraph_ex)...")
+        logger.info("[NPU] calling aclgraph (npugraph_ex)...")
         npu_backend = "npugraph_ex"
         npu_mode = torch.compile(
             npu_mode, fullgraph=False, backend=npu_backend, dynamic=False
@@ -1385,9 +1385,9 @@ if __name__ == "__main__":
 
     logger.info("=" * 60)
     logger.info("HIF8 Flash Attention Golden  [mode=%s, case=%s]", mode, case_name)
-    logger.info("输出: 逐元素表格 + 统计汇总 (PctRlt 通过率)")
+    logger.info("output: element-wise table + statistics summary (PctRlt pass rate)")
     logger.info("=" * 60)
-    logger.info("场景: %s", INPUT_LAYOUT)
+    logger.info("scenario: %s", INPUT_LAYOUT)
     logger.info("INPUT_LAYOUT=%s, Q_SCALE_LAYOUT=%s", INPUT_LAYOUT, Q_SCALE_LAYOUT)
     logger.info("B=%d, N_q=%d, N_kv=%d, D=%d", B, N_q, N_kv, D)
     logger.info(
@@ -1395,7 +1395,7 @@ if __name__ == "__main__":
     )
 
     if "gen" in mode:
-        logger.info("\n[Step 1] 数据生成")
+        logger.info("\n[Step 1] data generation")
         (
             q_fp8,
             k_fp8,
@@ -1425,7 +1425,7 @@ if __name__ == "__main__":
             cache_dir=cdir,
         )
     else:
-        logger.info("\n[Step 1] 加载已保存的输入数据")
+        logger.info("\n[Step 1] load saved input data")
         (
             q_fp8,
             k_fp8,
@@ -1440,7 +1440,7 @@ if __name__ == "__main__":
         ) = golden_cache.load_input(case_name, cache_dir=cdir)
 
     if "gen" in mode and not (mode & {"cpu", "npu", "compare"}):
-        logger.info("\n[Done] 数据已保存，退出")
+        logger.info("\n[Done] data saved, exiting")
         sys.exit(0)
 
     if "cpu" in mode:
@@ -1464,11 +1464,11 @@ if __name__ == "__main__":
         cpu_out, cpu_lse = golden_cache.load_cpu_output(case_name, cache_dir=cdir)
 
     if "cpu" in mode and not (mode & {"npu", "compare"}):
-        logger.info("\n[Done] CPU 输出已保存，退出")
+        logger.info("\n[Done] CPU output saved, exiting")
         sys.exit(0)
 
     if "npu" in mode:
-        logger.info("\n[Step 3] NPU 调用")
+        logger.info("\n[Step 3] NPU call")
         atten_out, lse_out = npu_hif8_fa(
             q_fp8,
             k_fp8,
@@ -1492,17 +1492,17 @@ if __name__ == "__main__":
         atten_out, lse_out = golden_cache.load_npu_output(case_name, cache_dir=cdir)
 
     if "npu" in mode and "compare" not in mode:
-        logger.info("\n[Done] NPU 输出已保存，退出")
+        logger.info("\n[Done] NPU output saved, exiting")
         sys.exit(0)
 
-    logger.info("\n[Step 4] Atten OUT 精度对比")
+    logger.info("\n[Step 4] Atten OUT precision comparison")
     cpu_tnd_torch = convert_q_bnsd_to_layout(
         cpu_out, _get_seqused_q(), "TND", cu_seqlens=CU_SEQLENS_Q
     )
     result_compare_method.check_result(cpu_tnd_torch, atten_out)
 
     if ENABLE_LSE:
-        logger.info("\n[Step 5] LSE 精度对比")
+        logger.info("\n[Step 5] LSE precision comparison")
         cpu_lse_tnd_torch = convert_q_bnsd_to_layout(
             cpu_lse, _get_seqused_q(), "TND", cu_seqlens=CU_SEQLENS_Q
         )

@@ -289,7 +289,7 @@ def cpu_hif8_golden(
     N_q, N_kv = q_tensor.shape[1], k_tensor.shape[1]
 
     if N_q != N_kv:
-        logger.info("[INFO] GQA 广播")
+        logger.info("[INFO] GQA broadcast")
         k_tensor = broadcast_kv(N_q, N_kv, k_tensor)
         v_tensor = broadcast_kv(N_q, N_kv, v_tensor)
         if kr_bf16 is not None:
@@ -621,7 +621,7 @@ def cpu_hif8_bench(
     N_q, N_kv = q_tensor.shape[1], k_tensor.shape[1]
 
     if N_q != N_kv:
-        logger.info("[INFO] GQA 广播 (bench)")
+        logger.info("[INFO] GQA broadcast (bench)")
         k_tensor = broadcast_kv(N_q, N_kv, k_tensor)
         v_tensor = broadcast_kv(N_q, N_kv, v_tensor)
 

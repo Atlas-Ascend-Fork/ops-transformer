@@ -927,7 +927,8 @@ def get_qfa_section_info(actual_seq_q, actual_seq_kv):
             info = _build_qfa_section_info(actual_seq_q, actual_seq_kv)
         except Exception as exc:  # pylint: disable=broad-except
             logger.warning(
-                "[Section] metadata 调用/解码失败(%s), golden 使用全局量化语义", exc
+                "[Section] metadata call/decode failed(%s), golden uses global quantization semantics",
+                exc,
             )
     _QFA_SECTION_CACHE[key] = info
     return info
@@ -1129,8 +1130,8 @@ def _decode_qfa_sections(meta_flat, seqused_q, seqused_kv):
 
     split_num = sum(1 for bn_segs in segments for segs in bn_segs if len(segs) > 1)
     logger.info(
-        "[Section] 解码成功: isFd=%d, sectionNum=%d, mBase=%d, s2Base=%d, "
-        "aicNum=%d, headNum=%d, schedGroup=%d, 跨核分段 (bn,m) 数=%d",
+        "[Section] decode succeeded: isFd=%d, sectionNum=%d, mBase=%d, s2Base=%d, "
+        "aicNum=%d, headNum=%d, schedGroup=%d, cross-core segment (bn,m) count=%d",
         is_fd,
         section_num,
         m_base,
@@ -1530,11 +1531,14 @@ def cpu_mxfp8_golden(
                 block_sizes=block_sizes,
             )
         except Exception as exc:  # pylint: disable=broad-except
-            logger.warning("[Section] 分段 golden 计算失败(%s), 回退全局量化语义", exc)
+            logger.warning(
+                "[Section] segmented golden computation failed(%s), fall back to global quantization semantics",
+                exc,
+            )
 
     # GQA: 广播 K/V 到与 Q 相同的 head 数
     if N_q != N_kv:
-        logger.info("[INFO] GQA 广播")
+        logger.info("[INFO] GQA broadcast")
         k_tensor = broadcast_kv(N_q, N_kv, k_tensor)
         v_tensor = broadcast_kv(N_q, N_kv, v_tensor)
         dequant_scale_k = broadcast_kv(N_q, N_kv, dequant_scale_k)
@@ -1634,7 +1638,10 @@ def cpu_mxfp8_golden(
         vtail_tail_start = torch.tensor(
             [actual_seq_kv[b_i] - tail_lens[b_i] for b_i in range(v_tensor.shape[0])]
         )
-        logger.info("[V_TAIL] CPU参考已注入尾段bf16原值, tail_lens=%s", tail_lens)
+        logger.info(
+            "[V_TAIL] CPU reference injected original bf16 values for tail segments, tail_lens=%s",
+            tail_lens,
+        )
 
     logger.info(
         "[CPU Golden] TILES_Q=%d, TILES_KV=%d, Sq=%d, Skv=%d",
@@ -1886,7 +1893,7 @@ def cpu_mxfp8_bench(
 
     # GQA: 广播 K/V 与 dequant scale 到与 Q 相同的 head 数
     if N_q != N_kv:
-        logger.info("[INFO] GQA 广播 (bench)")
+        logger.info("[INFO] GQA broadcast (bench)")
         k_tensor = broadcast_kv(N_q, N_kv, k_tensor)
         v_tensor = broadcast_kv(N_q, N_kv, v_tensor)
         dequant_scale_k = broadcast_kv(N_q, N_kv, dequant_scale_k)

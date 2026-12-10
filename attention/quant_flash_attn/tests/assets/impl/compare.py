@@ -414,7 +414,7 @@ def compare(*outputs, **kwargs):
         for o in non_none
     )
     if all_empty:
-        logger.info("[COMPARE] 所有输出都是空 tensor,视为 PASS")
+        logger.info("[COMPARE] all outputs are empty tensors, treat as PASS")
         return {
             "pass": True,
             "precision": "100.0%",

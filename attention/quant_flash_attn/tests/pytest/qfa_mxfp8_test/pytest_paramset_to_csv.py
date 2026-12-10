@@ -492,7 +492,8 @@ def main():
         for row in rows:
             writer.writerow(row)
         print(
-            f"\n生成 {written} 个 case (跳过 {skipped} 个) (dry-run)", file=sys.stderr
+            f"\ngenerated {written} cases (skipped {skipped}) (dry-run)",
+            file=sys.stderr,
         )
         return
 
@@ -502,7 +503,7 @@ def main():
         for row in rows:
             writer.writerow(row)
 
-    print(f"生成 {written} 个 case (跳过 {skipped} 个) → {out_path}")
+    print(f"generated {written} cases (skipped {skipped}) -> {out_path}")
 
 
 if __name__ == "__main__":

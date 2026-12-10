@@ -758,8 +758,8 @@ def cpu_qfa_mxfp8(
         k_cache_empty = k_pa.ndim < 4 or int(k_pa.shape[0]) == 0
         if k_cache_empty:
             logger.warning(
-                "[GOLDEN] PA K cache dim0=0 — 主体 K/scale 用占位, 合法性由算子侧"
-                "校验 (k slot=%s)",
+                "[GOLDEN] PA K cache dim0=0 — using placeholder for main K/scale, "
+                "validity checked by the operator (k slot=%s)",
                 tuple(k_pa.shape),
             )
             k_fp8_bnsd = torch.zeros((B, N_kv, max_skv, D), dtype=torch.float8_e4m3fn)
@@ -783,8 +783,8 @@ def cpu_qfa_mxfp8(
         v_cache_empty = v_pa.ndim < 4 or int(v_pa.shape[0]) == 0
         if v_cache_empty or k_cache_empty:
             logger.warning(
-                "[GOLDEN] PA V cache 用占位 (v_tail 主体段为 0 或 K cache 为空) — "
-                "真实值由 v_tail 注入 (v slot=%s, k_cache_empty=%s)",
+                "[GOLDEN] PA V cache uses placeholder (v_tail main segment is 0 or K cache is empty) — "
+                "real values are injected by v_tail (v slot=%s, k_cache_empty=%s)",
                 tuple(v_pa.shape),
                 k_cache_empty,
             )

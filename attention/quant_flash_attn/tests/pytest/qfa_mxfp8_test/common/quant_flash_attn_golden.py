@@ -1010,7 +1010,7 @@ def generate_data():
     v_descale = quant_scale_v
 
     v_sg = v_descale.shape[2]
-    logger.info("[INFO] V scale Sg=%d, 是否奇数=%s", v_sg, v_sg % 2 != 0)
+    logger.info("[INFO] V scale Sg=%d, is_odd=%s", v_sg, v_sg % 2 != 0)
 
     fp8_max = 448.0 if FP8_DTYPE == torch.float8_e4m3fn else 57344.0
     q_fp8 = (
@@ -1248,7 +1248,8 @@ def get_qfa_section_info(actual_seq_q, actual_seq_kv):
             info = _build_qfa_section_info(actual_seq_q, actual_seq_kv)
         except Exception as exc:  # pylint: disable=broad-except
             logger.warning(
-                "[Section] metadata 调用/解码失败(%s), golden 使用全局量化语义", exc
+                "[Section] metadata call/decode failed(%s), golden uses global quantization semantics",
+                exc,
             )
     _QFA_SECTION_CACHE[key] = info
     return info
@@ -1439,8 +1440,8 @@ def _decode_qfa_sections(meta_flat, seqused_q, seqused_kv):
 
     split_num = sum(1 for bn_segs in segments for segs in bn_segs if len(segs) > 1)
     logger.info(
-        "[Section] 解码成功: isFd=%d, sectionNum=%d, mBase=%d, s2Base=%d, "
-        "aicNum=%d, headNum=%d, schedGroup=%d, 跨核分段 (bn,m) 数=%d",
+        "[Section] decode succeeded: isFd=%d, sectionNum=%d, mBase=%d, s2Base=%d, "
+        "aicNum=%d, headNum=%d, schedGroup=%d, cross-core segment (bn,m) count=%d",
         is_fd,
         section_num,
         m_base,
@@ -1846,8 +1847,8 @@ def cpu_mxfp8_golden(
             )
         except Exception as exc:  # pylint: disable=broad-except
             logger.warning(
-                "[Section] 分段 golden 计算失败(%s); 回退全局 online softmax 语义, "
-                "该参考的 P 量化网格与算子不同, 结果仅供参考",
+                "[Section] segmented golden computation failed(%s); fall back to global online softmax semantics, "
+                "the reference P quantization grid differs from the operator, results are for reference only",
                 exc,
             )
 
@@ -1858,7 +1859,7 @@ def cpu_mxfp8_golden(
 
     # GQA: 广播 K/V 到与 Q 相同的 head 数
     if N_q != N_kv:
-        logger.info("[INFO] GQA 广播")
+        logger.info("[INFO] GQA broadcast")
         k_tensor = broadcast_kv(N_q, N_kv, k_tensor)
         v_tensor = broadcast_kv(N_q, N_kv, v_tensor)
         dequant_scale_k = broadcast_kv(N_q, N_kv, dequant_scale_k)
@@ -1951,7 +1952,10 @@ def cpu_mxfp8_golden(
                     tail_seg = tail_seg.repeat_interleave(factor, dim=0)
                 v_tensor[b_i, :, main_len:kv_len, :] = tail_seg
                 v_descale_expanded[b_i, :, main_len:kv_len, :] = 1.0
-        logger.info("[V_TAIL] CPU参考已注入尾段bf16原值, tail_lens=%s", tail_lens)
+        logger.info(
+            "[V_TAIL] CPU reference injected original bf16 values for tail segments, tail_lens=%s",
+            tail_lens,
+        )
         # 尾窗口起点(per batch): 尾列P直存bf16的判定边界, 与V注入窗口同语义
         vtail_tail_start = torch.tensor(
             [
@@ -2815,7 +2819,7 @@ def npu_mxfp8_fa(
     )
 
     logger.info(
-        "[NPU] 调用 %s 模式 (GRAPH_PATH=%d)...",
+        "[NPU] calling %s mode (GRAPH_PATH=%d)...",
         "PA" if ENABLE_PA else inputs["layout_q"],
         GRAPH_PATH,
     )
@@ -2868,7 +2872,7 @@ def mxfp8_fa_torch_npu(
 ):
     """NPU 调用入口, 支持 GRAPH_PATH=0 (单算子) 和 GRAPH_PATH=7 (aclgraph)"""
     if GRAPH_PATH == 0:
-        logger.info("[NPU] 调用 QFA 单算子模式...")
+        logger.info("[NPU] calling QFA single-op mode...")
         return _call_npu_fa_op(
             q,
             k,
@@ -2965,7 +2969,7 @@ def mxfp8_fa_torch_npu(
         )
 
         # aclgraph: 直接使用 npugraph_ex backend
-        logger.info("[NPU] 调用 aclgraph (npugraph_ex)...")
+        logger.info("[NPU] calling aclgraph (npugraph_ex)...")
         npu_backend = "npugraph_ex"
         npu_mode = torch.compile(
             npu_mode, fullgraph=False, backend=npu_backend, dynamic=False
@@ -3038,9 +3042,9 @@ if __name__ == "__main__":
 
     logger.info("=" * 60)
     logger.info("MXFP8 Flash Attention Golden  [mode=%s, case=%s]", mode, case_name)
-    logger.info("输出: 逐元素表格 + 统计汇总 (PctRlt 通过率)")
+    logger.info("output: element-wise table + statistics summary (PctRlt pass rate)")
     logger.info("=" * 60)
-    logger.info("场景: %s", "PA" if ENABLE_PA else "TND")
+    logger.info("scenario: %s", "PA" if ENABLE_PA else "TND")
     logger.info("INPUT_LAYOUT=%s, Q_SCALE_LAYOUT=%s", INPUT_LAYOUT, Q_SCALE_LAYOUT)
     logger.info("KV_CACHE_LAYOUT=%s", KV_CACHE_LAYOUT)
     logger.info("B=%d, N_q=%d, N_kv=%d, D=%d", B, N_q, N_kv, D)
@@ -3049,7 +3053,7 @@ if __name__ == "__main__":
     )
 
     if "gen" in mode:
-        logger.info("\n[Step 1] 数据生成")
+        logger.info("\n[Step 1] data generation")
         (
             q_fp8,
             k_fp8,
@@ -3079,7 +3083,7 @@ if __name__ == "__main__":
             cache_dir=cdir,
         )
     else:
-        logger.info("\n[Step 1] 加载已保存的输入数据")
+        logger.info("\n[Step 1] load saved input data")
         (
             q_fp8,
             k_fp8,
@@ -3094,7 +3098,7 @@ if __name__ == "__main__":
         ) = golden_cache.load_input(case_name, cache_dir=cdir)
 
     if "gen" in mode and not (mode & {"cpu", "npu", "compare"}):
-        logger.info("\n[Done] 数据已保存，退出")
+        logger.info("\n[Done] data saved, exiting")
         exit(0)
 
     if "cpu" in mode:
@@ -3118,11 +3122,11 @@ if __name__ == "__main__":
         cpu_out, cpu_lse = golden_cache.load_cpu_output(case_name, cache_dir=cdir)
 
     if "cpu" in mode and not (mode & {"npu", "compare"}):
-        logger.info("\n[Done] CPU 输出已保存，退出")
+        logger.info("\n[Done] CPU output saved, exiting")
         exit(0)
 
     if "npu" in mode:
-        logger.info("\n[Step 3] NPU 调用")
+        logger.info("\n[Step 3] NPU call")
         atten_out, lse_out = npu_mxfp8_fa(
             q_fp8,
             k_fp8,
@@ -3146,17 +3150,17 @@ if __name__ == "__main__":
         atten_out, lse_out = golden_cache.load_npu_output(case_name, cache_dir=cdir)
 
     if "npu" in mode and "compare" not in mode:
-        logger.info("\n[Done] NPU 输出已保存，退出")
+        logger.info("\n[Done] NPU output saved, exiting")
         exit(0)
 
-    logger.info("\n[Step 4] Atten OUT 精度对比")
+    logger.info("\n[Step 4] Atten OUT precision comparison")
     cpu_tnd_torch = convert_q_bnsd_to_layout(
         cpu_out, _get_seqused_q(), "TND", cu_seqlens=CU_SEQLENS_Q
     )
     result_compare_method.check_result(cpu_tnd_torch, atten_out)
 
     if ENABLE_LSE:
-        logger.info("\n[Step 5] LSE 精度对比")
+        logger.info("\n[Step 5] LSE precision comparison")
         cpu_lse_tnd_torch = convert_q_bnsd_to_layout(
             cpu_lse, _get_seqused_q(), "TND", cu_seqlens=CU_SEQLENS_Q
         )

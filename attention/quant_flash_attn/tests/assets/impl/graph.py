@@ -338,7 +338,7 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         _descale_fmt = "e8m0" if quant_mode not in (0, 6) else "fp32"
 
         logger.info(
-            "[GRAPH] 透传 fp8+%s (q=%s, k=%s, v=%s, dq=%s, dk=%s, dv=%s, enable_pa=%s)",
+            "[GRAPH] pass through fp8+%s (q=%s, k=%s, v=%s, dq=%s, dk=%s, dv=%s, enable_pa=%s)",
             _descale_fmt,
             tuple(q_fp8.shape),
             tuple(k_fp8.shape),
