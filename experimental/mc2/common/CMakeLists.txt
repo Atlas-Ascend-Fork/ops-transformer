@@ -30,7 +30,7 @@
  if(UT_TEST_ALL OR OP_HOST_UT)
    list(FILTER OPTILING_SRCS EXCLUDE REGEX "utils/mc2_hcom_topo_info\\.cpp")
    file(GLOB MC2_TILING_UT_STUB ${UT_COMMON_INC}/mc2_hcom_topology_mocker.cpp ${UT_COMMON_INC}/op_cache_tiling.cpp)
-   add_library(mc2_tiling_ut_stub SHARED ${MC2_TILING_UT_STUB})
+   add_library(mc2_tiling_ut_stub STATIC ${MC2_TILING_UT_STUB})
    target_include_directories(mc2_tiling_ut_stub PRIVATE
      ${OPS_TRANSFORMER_DIR}/mc2/common/utils
      ${OPS_TRANSFORMER_DIR}/mc2/common/op_host/op_tiling
@@ -40,9 +40,6 @@
   if(OPTILING_SRCS)
     add_tiling_modules()
     target_sources(${OPHOST_NAME}_tiling_obj PRIVATE ${OPTILING_SRCS})
-    if(UT_TEST_ALL OR OP_HOST_UT)
-     target_link_directories(${OPHOST_NAME}_tiling_obj PRIVATE mc2_tiling_ut_stub)
-    endif()
   endif()
   if(NOT ENABLE_TEST)
    file(GLOB OPPROTO_SRCS)
