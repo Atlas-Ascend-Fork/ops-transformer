@@ -22,6 +22,8 @@ namespace {
 
 constexpr int64_t DIM_2 = 2;
 constexpr int64_t DIM_3 = 3;
+constexpr int64_t DIM_4 = 4;
+constexpr int64_t KV_HEAD_AXIS_FROM_END = 2;
 constexpr int64_t MODE_1 = 1;
 constexpr int64_t MODE_2 = 2;
 constexpr int64_t MODE_3 = 3;
@@ -72,7 +74,7 @@ int64_t ResolveRopeDim(const at::Tensor& token_x, const c10::optional<at::Tensor
     if (!has_rope_sin) {
         const int64_t hckv_plus_dr =
             (weight_dkv_kr.dim() == 4) ? weight_dkv_kr.size(0) * weight_dkv_kr.size(3) : weight_dkv_kr.size(1);
-        return hckv_plus_dr - weight_uk.size(2);
+        return hckv_plus_dr - weight_uk.size(DIM_2);
     }
     const at::Tensor& rope_sin_tensor = rope_sin.value();
     const int64_t token_x_dim = token_x.dim();
@@ -80,7 +82,7 @@ int64_t ResolveRopeDim(const at::Tensor& token_x, const c10::optional<at::Tensor
     if (token_x_dim == DIM_3) {
         TORCH_CHECK(rope_sin_dim == DIM_3,
                     "when token_x dim num is 3, rope_sin dim num should be 3, but the actual value is ", rope_sin_dim);
-        return rope_sin_tensor.size(2);
+        return rope_sin_tensor.size(DIM_2);
     }
     TORCH_CHECK(rope_sin_dim == DIM_2,
                 "when token_x dim num is 2, rope_sin dim num should be 2, but the actual value is ", rope_sin_dim);
@@ -90,7 +92,7 @@ int64_t ResolveRopeDim(const at::Tensor& token_x, const c10::optional<at::Tensor
 // 返回权重张量的逻辑行列数：2 维（ND）直接取 (s0, s1)；4 维（FRACTAL_NZ）取 (s0*16, s1*16)。
 std::pair<int64_t, int64_t> ResolveLogicalDims(const at::Tensor& tensor)
 {
-    if (tensor.dim() == 4) {
+    if (tensor.dim() == DIM_4) {
         return {tensor.size(0) * 16, tensor.size(1) * 16};
     }
     return {tensor.size(0), tensor.size(1)};
@@ -162,8 +164,9 @@ void CheckKrCacheMergedRepo(const at::Tensor& kr_cache)
 
 void CheckKrCacheLayout(const at::Tensor& kr_cache, int64_t rope_dim)
 {
-    TORCH_CHECK(kr_cache.size(kr_cache.dim() - 2) == NKV, "kv head num Nkv (kr_cache dim -2) must be ", NKV,
-                ", but the actual value is ", kr_cache.size(kr_cache.dim() - 2));
+    TORCH_CHECK(kr_cache.size(kr_cache.dim() - KV_HEAD_AXIS_FROM_END) == NKV,
+                "kv head num Nkv (kr_cache dim -2) must be ", NKV, ", but the actual value is ",
+                kr_cache.size(kr_cache.dim() - KV_HEAD_AXIS_FROM_END));
     TORCH_CHECK(kr_cache.size(kr_cache.dim() - 1) == rope_dim, "kr_cache last dim must equal Dr=", rope_dim,
                 ", but the actual value is ", kr_cache.size(kr_cache.dim() - 1));
 }
@@ -187,8 +190,9 @@ void CheckCacheShapes(const at::Tensor& kv_cache, const at::Tensor& kr_cache, co
             TORCH_CHECK(kr_cache.dim() == DIM_3, "when cache_mode is TND, kr_cache must be 3D, but the actual dim is ",
                         kr_cache.dim());
         }
-        TORCH_CHECK(kv_cache.size(kv_cache.dim() - 2) == NKV, "kv head num Nkv (kv_cache dim -2) must be ", NKV,
-                    ", but the actual value is ", kv_cache.size(kv_cache.dim() - 2));
+        TORCH_CHECK(kv_cache.size(kv_cache.dim() - KV_HEAD_AXIS_FROM_END) == NKV,
+                    "kv head num Nkv (kv_cache dim -2) must be ", NKV, ", but the actual value is ",
+                    kv_cache.size(kv_cache.dim() - KV_HEAD_AXIS_FROM_END));
         if (!is_merged_repo) {
             CheckKrCacheLayout(kr_cache, rope_dim);
         }
@@ -196,10 +200,10 @@ void CheckCacheShapes(const at::Tensor& kv_cache, const at::Tensor& kr_cache, co
         return;
     }
 
-    TORCH_CHECK(kv_cache.dim() == 4, "when cache_mode is ", cache_mode, ", kv_cache must be 4D, but the actual dim is ",
-                kv_cache.dim());
+    TORCH_CHECK(kv_cache.dim() == DIM_4, "when cache_mode is ", cache_mode,
+                ", kv_cache must be 4D, but the actual dim is ", kv_cache.dim());
     if (!is_merged_repo) {
-        TORCH_CHECK(kr_cache.dim() == 4, "when cache_mode is ", cache_mode,
+        TORCH_CHECK(kr_cache.dim() == DIM_4, "when cache_mode is ", cache_mode,
                     ", kr_cache must be 4D, but the actual dim is ", kr_cache.dim());
     }
     TORCH_CHECK(kv_cache.size(kv_cache.dim() - 2) == NKV, "kv head num Nkv (kv_cache dim -2) must be ", NKV,
@@ -216,6 +220,7 @@ void CheckCacheShapes(const at::Tensor& kv_cache, const at::Tensor& kr_cache, co
                     ", cache_index must be provided "
                     "(PagedAttention cache modes require a non-empty cache_index)");
         const int64_t block_size = kv_cache.size(1);
+        // 16: BlockSize alignment in elements.
         TORCH_CHECK(block_size >= BLOCK_SIZE_MIN && block_size <= BLOCK_SIZE_MAX && block_size % 16 == 0,
                     "BlockSize (kv_cache dim 1) must be in [", BLOCK_SIZE_MIN, ", ", BLOCK_SIZE_MAX,
                     "] and a multiple of 16, but the actual value is ", block_size);
@@ -248,6 +253,7 @@ void CheckShapeConstraints(const at::Tensor& token_x, const at::Tensor& weight_d
     // B 约束：3 维时 B = size(0) 需在 [0, 65536] 内
     if (token_x_dim == DIM_3) {
         const int64_t b = token_x.size(0);
+        // 65536: maximum supported batch size.
         TORCH_CHECK(b >= 0 && b <= 65536, "batch B (token_x.size(0)) must be in [0, 65536], but the actual value is ",
                     b);
     }
@@ -576,6 +582,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tenso
         actual_seq_len, k_nope_clip_alpha, rmsnorm_epsilon_cq, rmsnorm_epsilon_ckv, cache_mode, query_norm_flag,
         weight_quant_mode, kv_cache_quant_mode, query_quant_mode, ckvkr_repo_mode, quant_scale_repo_mode, tile_size,
         qc_qr_scale, kc_scale, token_x_dtype, weight_dq_dtype, weight_uq_qr_dtype, weight_dkv_kr_dtype, kv_cache_dtype);
+    // 2: output tuple index for dequant_scale_q_nope.
     return std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor>(
         std::get<0>(outs), std::get<1>(outs), std::get<2>(outs), std::get<3>(outs), std::get<4>(outs), kv_cache_inplace,
         kr_cache_inplace);

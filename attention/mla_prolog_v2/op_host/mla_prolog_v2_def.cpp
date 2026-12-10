@@ -10,9 +10,6 @@
 
 #include "register/op_def_registry.h"
 
-
-
-
 namespace ops {
 class MlaPrologV2 : public OpDef {
 public:

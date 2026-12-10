@@ -140,13 +140,6 @@ Cache uses one combined buffer. Q-NoPE and Q-RoPE form one q output.
 
 Call `cann_ops_transformer.quant_mla_prolog` with explicit `w_qr_quant_mode` and `qkv_quant_mode` values. Inputs and Cache must be on the same NPU. `kv_cache` is updated in place. `torch.compile` with `npugraph_ex` supports both this entry point and `cann_ops_transformer.ops.quant_mla_prolog`.
 
-## Argument validation
-
-| Exception | Cause |
-| --- | --- |
-| `cannbotdsl.CANNBotError` | Invalid parameter type, shape, dtype, contiguity, ND/NZ weight layout, mode value or combination, or scalar value. Also raised when a tensor required by the selected mode is missing. |
-| `NotImplementedError` | `WQrQuantMode.A4W4_HIFLOAT4` (3) is selected. |
-
 ## References
 
 - [PyTorch API](docs/torchapi_quant_mla_prolog.md)
