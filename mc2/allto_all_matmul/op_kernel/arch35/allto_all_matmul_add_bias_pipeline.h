@@ -54,7 +54,8 @@ public:
 
     __aicore__ inline void GetContext(ContextType* context);
 
-    __aicore__ inline void Process(uint32_t taskCnt);
+    __aicore__ inline bool Process(uint32_t taskCnt, MC2KernelTemplate::MC2AlltoAllContext* tailComm = nullptr,
+                                   uint32_t commIndexOffset = 0);
 
     __aicore__ inline void End();
 
@@ -87,14 +88,18 @@ __aicore__ inline void AlltoAllMatmulAddBiasPipeLine<CommunicationType, Transpos
 
 template <typename CommunicationType, typename TransposeType, typename ComputationType, typename AddBiasType,
           typename ContextType>
-__aicore__ inline void AlltoAllMatmulAddBiasPipeLine<CommunicationType, TransposeType, ComputationType, AddBiasType,
-                                                     ContextType>::Process(uint32_t taskCnt)
+__aicore__ inline bool
+AlltoAllMatmulAddBiasPipeLine<CommunicationType, TransposeType, ComputationType, AddBiasType, ContextType>::Process(
+    uint32_t taskCnt, MC2KernelTemplate::MC2AlltoAllContext* tailComm, uint32_t commIndexOffset)
 {
-    commStage_->PrepareAll(taskCnt);
+    const bool tailPrepared = tailComm != nullptr && commStage_->PrepareAll(taskCnt, tailComm, tailComm->taskCnt);
+    if (!tailPrepared && commIndexOffset == 0) {
+        commStage_->PrepareAll(taskCnt);
+    }
     for (uint32_t index = 0; index < taskCnt; index++) {
         // 阶段1/2: AIV 通信 + 转置
         if ASCEND_IS_AIV {
-            commStage_->Process(index);
+            commStage_->Process(commIndexOffset + index);
             AscendC::SyncAll<true>();
             transStage_->Process(index);
             AscendC::SyncAll<true>();
@@ -119,6 +124,7 @@ __aicore__ inline void AlltoAllMatmulAddBiasPipeLine<CommunicationType, Transpos
         addBiasStage_->Process(taskCnt - 1);
         AscendC::SyncAll<true>();
     }
+    return tailPrepared;
 }
 
 template <typename CommunicationType, typename TransposeType, typename ComputationType, typename AddBiasType,

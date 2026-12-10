@@ -25,6 +25,8 @@ namespace MC2Tiling {
 
 // AICPU通信场景下，受限于通信展开开销，需要限制切分上限
 constexpr uint64_t AICPU_MAX_TILE_CNT = 8U;
+// AICPU 公式化 tiling 兜底场景下，进一步限制切分上限
+constexpr uint64_t AICPU_MAX_TILE_CNT_OTHER = 6U;
 
 class MatmulAlltoAllFitBalanceTiling : public Mc2FitBasedBalanceTiling {
 public:
@@ -77,8 +79,8 @@ inline CutResult GetArch35TilingResult(const mc2tiling::TilingArgs& args, Kernel
     OP_LOGD("Arch35TilingResult", "Falling back to formulaic tiling");
     AlltoAllMM formulaicTiling(args, args.rankDim, kernelType, Ops::Base::DAV_3510, false);
     if (commMode == Mc2Comm::COMM_MODE_AICPU) {
-        OP_LOGD("Arch35TilingResult", "AICPU mode, limit maxTileCnt to %lu", AICPU_MAX_TILE_CNT);
-        formulaicTiling.tilingM_.SetMaxTileCnt(AICPU_MAX_TILE_CNT);
+        OP_LOGD("Arch35TilingResult", "AICPU mode, limit maxTileCnt to %lu", AICPU_MAX_TILE_CNT_OTHER);
+        formulaicTiling.tilingM_.SetMaxTileCnt(AICPU_MAX_TILE_CNT_OTHER);
     }
     formulaicTiling.GetTiling();
     return formulaicTiling.tilingM_.cutRes;

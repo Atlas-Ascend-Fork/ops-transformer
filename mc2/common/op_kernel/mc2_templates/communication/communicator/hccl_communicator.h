@@ -42,7 +42,7 @@ public:
     // 获取上下文指针
     __aicore__ inline ContextType* GetContextPtr();
     // 提前准备通信任务，与Process方法配套使用，一次PrepareAll多次Process
-    __aicore__ inline void PrepareAll(uint32_t taskCnt);
+    __aicore__ inline bool PrepareAll(uint32_t taskCnt, ContextType* tailContext = nullptr, uint32_t tailCnt = 0);
     // 执行一次通信任务，与PrepareAll方法配套使用
     __aicore__ inline void Process(uint32_t taskIndex);
     // 执行一次通信任务，与AddIndex方法配套使用
@@ -118,17 +118,26 @@ HcclCommunicator<AICSync, ServerType, ContextType, TilingDataType, Primitive, Se
 
 template <bool AICSync, AscendC::HcclServerType ServerType, typename ContextType, typename TilingDataType,
           template <typename> class Primitive, uint32_t SendCnt, uint32_t RecvCnt>
-__aicore__ inline void HcclCommunicator<AICSync, ServerType, ContextType, TilingDataType, Primitive, SendCnt,
-                                        RecvCnt>::PrepareAll(uint32_t taskCnt)
+__aicore__ inline bool HcclCommunicator<AICSync, ServerType, ContextType, TilingDataType, Primitive, SendCnt,
+                                        RecvCnt>::PrepareAll(uint32_t taskCnt, ContextType* tailContext,
+                                                             uint32_t tailCnt)
 {
+    // AICPU 先通后算路径在第一次等待前提交主尾两组，所有核使用相同的队列布局。
+    if (tailCnt != 0 && ServerType != AscendC::HcclServerType::HCCL_SERVER_TYPE_AICPU) {
+        return false;
+    }
     // 只有通信核参与通信
     if (!notifyFlag_) {
-        return;
+        return true;
     }
     for (uint32_t i = 0; i < taskCnt; i++) {
         hTasks_[endIndex_ + i] = primitive_.Prepare(&hccl_, &context_, i);
     }
-    // task队列索引更新
+    for (uint32_t i = 0; i < tailCnt; i++) {
+        hTasks_[endIndex_ + taskCnt + i] = primitive_.Prepare(&hccl_, tailContext, i);
+    }
+    taskCnt += tailCnt;
+    // 主尾两组使用同一个等待基准。
     AddIndex(taskCnt);
     // 如果是先通后算就全量启动通信
     if (communicationType_ == Communicationtype::COMMUNICATION_WAIT_ONE) {
@@ -139,6 +148,7 @@ __aicore__ inline void HcclCommunicator<AICSync, ServerType, ContextType, Tiling
                                 static_cast<uint8_t>(Utils::RT_PHASE_COMM_COMMIT));
         }
     }
+    return true;
 }
 
 template <bool AICSync, AscendC::HcclServerType ServerType, typename ContextType, typename TilingDataType,
