@@ -129,5 +129,5 @@ TEST_F(NsaCompressWithCacheTiling, NsaCompressWithCache_910b_tiling_A1_fp16)
                                  },
                                  kInputIrInstance, kOutputIrInstance, &compileInfo, "Ascend910B", kUtCoreNum, kUbSize,
                                  kTilingDataSize);
-    ExecuteTestCase(para, ge::GRAPH_SUCCESS);
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS, 1);
 }
