@@ -16,7 +16,9 @@ import torch
 __spec__ = {
     "moe_finalize_routing_v2": "MoeFinalizeRoutingV2TestSpec",
     "aclnnMoeFinalizeRoutingV2": "AclnnMoeFinalizeRoutingV2TestSpec",
+    "aclnnMoeFinalizeRoutingV4": "AclnnMoeFinalizeRoutingV4TestSpec",
     "aclnnMoeFinalizeRoutingV5": "AclnnMoeFinalizeRoutingV5TestSpec",
+    "cann_ops_transformer.moe_finalize_routing": "TorchMoeFinalizeRoutingTestSpec",
     "torch.ops.cann_ops_transformer.moe_finalize_routing": "TorchMoeFinalizeRoutingTestSpec",
 }
 
@@ -141,7 +143,15 @@ class _MoeFinalizeRoutingV2TorchImpl:
         copy_expert_range = copy_expert_range or []
         constant_expert_range = constant_expert_range or []
         _ex_dtype = str(expanded_x.dtype).replace("torch.", "")
-        if _ex_dtype == "float4_e2m1":
+        # The XPU service can forward logical FP4 as raw bytes when its NumPy
+        # environment cannot restore the custom dtype. MXFP4 has 3-D block scales.
+        raw_fp4 = (
+            isinstance(expanded_x, numpy.ndarray)
+            and expanded_x.dtype == numpy.uint8
+            and expanded_x_scale is not None
+            and expanded_x_scale.ndim == 3
+        )
+        if _ex_dtype == "float4_e2m1" or raw_fp4:
             return self._mxfp4(
                 expanded_x,
                 expanded_row_idx,
@@ -186,6 +196,11 @@ class _MoeFinalizeRoutingV2TorchImpl:
         expanded_x_2d = expanded_x.reshape(-1, hidden_size)
         topk = scales.shape[1] if scales is not None else int(k)
         num_rows = bsk // topk
+        routes = (
+            expanded_row_idx.reshape(topk, num_rows).T
+            if drop_pad_mode in (0, 1)
+            else expanded_row_idx.reshape(num_rows, topk)
+        )
         out = torch.zeros(
             (num_rows, hidden_size), dtype=compute_dtype, device=expanded_x.device
         )
@@ -194,52 +209,48 @@ class _MoeFinalizeRoutingV2TorchImpl:
         if x2 is not None:
             out += x2.to(compute_dtype)
 
-        for row in range(num_rows):
-            for topk_idx in range(topk):
-                if drop_pad_mode in (0, 1):
-                    route_pos = topk_idx * num_rows + row
-                else:
-                    route_pos = row * topk + topk_idx
-                expanded_idx = int(expanded_row_idx[route_pos].item())
-                if drop_pad_mode in (1, 3):
-                    if expanded_idx == -1:
-                        continue
-                elif expanded_idx >= expanded_x_2d.shape[0]:
-                    continue
+        num_physical_rows = expanded_x_2d.shape[0]
+        if num_physical_rows == 0:
+            return [out.to(output_dtype)]
 
-                if x is not None and expert_idx is not None:
-                    zero_start, zero_end = zero_expert_range
-                    copy_start, copy_end = copy_expert_range
-                    const_start, const_end = constant_expert_range
-                    expert_id = int(expert_idx[row, topk_idx].item())
-                    if zero_start <= expert_id < zero_end:
-                        continue
-                    if copy_start <= expert_id < copy_end:
-                        dst_row = x[row].to(compute_dtype)
-                    elif (
-                        v is not None
-                        and alpha1 is not None
-                        and alpha2 is not None
-                        and const_start <= expert_id < const_end
-                    ):
-                        const_row = expert_id - const_start
-                        dst_row = (
-                            alpha1[const_row] * x[row]
-                            + alpha2[const_row] * v[const_row]
-                        ).to(compute_dtype)
-                    else:
-                        dst_row = expanded_x_2d[expanded_idx].to(compute_dtype)
-                else:
-                    dst_row = expanded_x_2d[expanded_idx].to(compute_dtype)
-
-                if bias is not None and expert_idx is not None:
-                    expert_id = int(expert_idx[row, topk_idx].item())
-                    if expert_id < 0 or expert_id >= bias.shape[0]:
-                        continue
-                    dst_row = dst_row + bias[expert_id].to(compute_dtype)
-                if scales is not None:
-                    dst_row = dst_row * scales[row, topk_idx].to(compute_dtype)
-                out[row] += dst_row
+        has_constants = (
+            constant_expert_range
+            and constant_expert_range[0] < constant_expert_range[1]
+            and all(t is not None for t in (alpha1, alpha2, v))
+        )
+        # Preserve the top-k accumulation order while gathering all tokens on-device.
+        for topk_idx in range(topk):
+            physical = routes[:, topk_idx].long()
+            valid = (physical >= 0) & (physical < num_physical_rows)
+            value = expanded_x_2d[physical.clamp(0, num_physical_rows - 1)].to(
+                compute_dtype
+            )
+            if expert_idx is not None:
+                expert = expert_idx[:, topk_idx].long()
+                if x is not None:
+                    if zero_expert_range:
+                        start, end = zero_expert_range
+                        valid = valid & ~((expert >= start) & (expert < end))
+                    if has_constants:
+                        start, end = constant_expert_range
+                        constant = (expert >= start) & (expert < end)
+                        ids = (expert - start).clamp(0, alpha1.shape[0] - 1)
+                        constant_value = (alpha1[ids] * x + alpha2[ids] * v[ids]).to(
+                            compute_dtype
+                        )
+                        value = torch.where(constant[:, None], constant_value, value)
+                    if copy_expert_range:
+                        start, end = copy_expert_range
+                        copy = (expert >= start) & (expert < end)
+                        value = torch.where(copy[:, None], x.to(compute_dtype), value)
+                if bias is not None:
+                    valid = valid & (expert >= 0) & (expert < bias.shape[0])
+                    value = value + bias[expert.clamp(0, bias.shape[0] - 1)].to(
+                        compute_dtype
+                    )
+            if scales is not None:
+                value = value * scales[:, topk_idx, None].to(compute_dtype)
+            out += torch.where(valid[:, None], value, 0)
 
         return [out.to(output_dtype)]
 
@@ -440,7 +451,15 @@ class _AclnnMoeFinalizeRoutingV2TorchImpl(_MoeFinalizeRoutingV2TorchImpl):
         expertIdxOptional=None,
         out=None,
         *,
+        xOptional=None,
+        alpha1Optional=None,
+        alpha2Optional=None,
+        vOptional=None,
+        expandedXScaleOptional=None,
         dropPadMode=0,
+        zeroExpertRange=None,
+        copyExpertRange=None,
+        constantExpertRange=None,
         k=1,
         **kwargs,
     ):
@@ -452,7 +471,15 @@ class _AclnnMoeFinalizeRoutingV2TorchImpl(_MoeFinalizeRoutingV2TorchImpl):
             biasOptional,
             scalesOptional,
             expertIdxOptional,
+            xOptional,
+            alpha1Optional,
+            alpha2Optional,
+            vOptional,
+            expandedXScaleOptional,
             drop_pad_mode=dropPadMode,
+            zero_expert_range=zeroExpertRange,
+            copy_expert_range=copyExpertRange,
+            constant_expert_range=constantExpertRange,
             k=k,
         )
 
@@ -1051,8 +1078,14 @@ class AclnnMoeFinalizeRoutingV2TestSpec:
         )
 
 
+class AclnnMoeFinalizeRoutingV4TestSpec:
+    third_party = {"torch": _AclnnMoeFinalizeRoutingV2TorchImpl}
+
+
 class AclnnMoeFinalizeRoutingV5TestSpec:
     """Bind the V5 header parameters to the shared operator reference."""
+
+    third_party = {"torch": _AclnnMoeFinalizeRoutingV2TorchImpl}
 
     @staticmethod
     def customize_inputs(
