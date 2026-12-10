@@ -20,7 +20,7 @@ English | [简体中文](./README.md)
 
   |         Scenario Type           |            Overview            |
   |:----------------------|:-----------------------------|
-  |<ul><li>cache_mode is PA_NZ</li><li>q is not quantized</li><li>k and v support non-quantization, symmetric quantization, and asymmetric quantization</li><li>q_out_before_quant/k_out_before_quant/v_out_before_quant are not output</li></ul>|The qkv shape is [$B_{qkv}$ * $S_{qkv}$, $N_{qkv}$ * $D_{qkv}$], and q, k, and v have exactly the same D dimension. The main computation process and output mapping: <br><ul><li>qkv goes through SplitVD->q, k, v</li><li>q goes through RmsNorm, RoPE->q_out</li><li>k goes through RmsNorm, RoPE, Quant (optional), Scatter->k_cache</li><li>v goes through Quant (optional), Scatter->v_cache</li></ul>|
+  |<ul><li>cache_mode is PA_NZ</li><li>q is not quantized</li><li>k and v support non-quantization, symmetric quantization, and asymmetric quantization</li><li>q_out_before_quant/k_out_before_quant/v_out_before_quant are optional outputs</li></ul>|The qkv shape is [$B_{qkv}$ * $S_{qkv}$, $N_{qkv}$ * $D_{qkv}$], and q, k, and v have exactly the same D dimension. The main computation process and output mapping: <br><ul><li>qkv goes through SplitVD->q, k, v</li><li>q goes through RmsNorm, RoPE->q_out</li><li>k goes through RmsNorm, RoPE, Quant (optional), Scatter->k_cache</li><li>v goes through Quant (optional), Scatter->v_cache</li></ul>|
 
 - Computation formula:
 
@@ -219,21 +219,21 @@ English | [简体中文](./README.md)
     <tr>
       <td>q_out_before_quant</td>
       <td>Optional output</td>
-      <td>Data to be written to q_out.</td>
+      <td>Data to be written to q_out, with shape [B<sub>qkv</sub> * S<sub>qkv</sub>, N<sub>q</sub> * D<sub>qkv</sub>].</td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
     </tr>
     <tr>
       <td>k_out_before_quant</td>
       <td>Optional output</td>
-      <td>Data to be written to k_cache, that is, the intermediate computation result before quantization and Scatter.</td>
+      <td>Data to be written to k_cache, that is, the intermediate computation result before quantization and Scatter, with shape [B<sub>qkv</sub> * S<sub>qkv</sub>, N<sub>k</sub> * D<sub>qkv</sub>].</td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
     </tr>
     <tr>
       <td>v_out_before_quant</td>
       <td>Optional output</td>
-      <td>Data to be written to v_cache, that is, the intermediate computation result before quantization and Scatter.</td>
+      <td>Data to be written to v_cache, that is, the intermediate computation result before quantization and Scatter, with shape [B<sub>qkv</sub> * S<sub>qkv</sub>, N<sub>v</sub> * D<sub>qkv</sub>].</td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
     </tr>
@@ -288,11 +288,12 @@ English | [简体中文](./README.md)
 
 * Input shape restrictions:
     * B<sub>qkv</sub> is the batch_size of the input qkv, and S<sub>qkv</sub> is the sequence length of the input qkv. The sizes are determined by qkvSize.
-    * N<sub>qkv</sub> is the head number of the input qkv, and D<sub>qkv</sub> is the head dim of the input qkv. Currently only 128 is supported. D<sub>q</sub>, D<sub>k</sub>, and D<sub>v</sub> are the head dims of q, k, and v respectively. D<sub>qkv</sub> = D<sub>q</sub> = D<sub>k</sub> = D<sub>v</sub> is required, and D<sub>qkv</sub> must satisfy that (D<sub>qkv</sub> * the number of bytes occupied by the qkv data type) is divisible by 32.
+    * N<sub>qkv</sub> is the head number of the input qkv, and D<sub>qkv</sub> is the head dim of the input qkv. Currently only 128 is supported. D<sub>q</sub>, D<sub>k</sub>, and D<sub>v</sub> are the head dims of q, k, and v respectively. D<sub>qkv</sub> = D<sub>q</sub> = D<sub>k</sub> = D<sub>v</sub> is required, and D<sub>qkv</sub> must satisfy that (D<sub>qkv</sub> * the number of bytes occupied by the qkv data type) is divisible by 32. N<sub>qkv</sub> is limited by the UB budget and is rejected when it is too large.
     * According to the rope rules, D<sub>k</sub> and D<sub>q</sub> must be even numbers. In the scenario where cache_mode is PA_NZ, D<sub>k</sub> and D<sub>q</sub> must be aligned to 32B, and BlockSize must be aligned to 32B.
     * For the preceding 32B alignment cases, the alignment value is determined by the data type of the cache. Taking BlockSize as an example, if the data type of the cache is int8, BlockSize % 32 = 0 must be satisfied; if the data type of the cache is float16, BlockSize % 16 = 0 must be satisfied; if the dtypes of the k_cache and v_cache parameters are inconsistent, BlockSize must satisfy both BlockSize % 32 = 0 and BlockSize % 16 = 0.
     * BlockNum is the number of memory blocks written to the cache. The size is determined by the user input scenario, and BlockNum >= Ceil(S<sub>qkv</sub> / BlockSize) * B<sub>qkv</sub> is required.
     * requireMemory denotes the space required to store data and must satisfy: requireMemory >= (B<sub>qkv</sub> * S<sub>qkv</sub> * N<sub>qkv</sub> * D<sub>qkv</sub> + 2 * D<sub>qkv</sub> + 2 * B<sub>qkv</sub> * S<sub>qkv</sub> * D<sub>qkv</sub> + B<sub>qkv</sub> * S<sub>qkv</sub> * N<sub>q</sub> * D<sub>qkv</sub> + BlockNum * BlockSize * N<sub>v</sub> * D<sub>qkv</sub> + BlockNum * BlockSize * N<sub>k</sub> * D<sub>qkv</sub>) * sizeof(FLOAT16) + B<sub>qkv</sub> * S<sub>qkv</sub> * sizeof(INT64) + (2 * N<sub>k</sub> * D<sub>qkv</sub> + 2 * N<sub>v</sub>) * sizeof(FLOAT). If the computed requireMemory size exceeds the total GM space size of the current AI processor, this operator is not supported.
+* The operator supports dynamic Shape and dynamic Rank.
 * Other restrictions:
     * For index, the value range of index is [-1, BlockNum * BlockSize). Values cannot be duplicated. When index is -1, the update is skipped.
     * k_scale and v_scale denote the scaling factors of symmetric quantization. Therefore, if they are passed in, their values cannot be 0.

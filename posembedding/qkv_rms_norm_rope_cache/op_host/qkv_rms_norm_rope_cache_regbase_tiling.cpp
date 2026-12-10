@@ -412,6 +412,35 @@ ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::CheckVOffsetValid()
     return ge::GRAPH_SUCCESS;
 }
 
+ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::CheckBeforeQuantOutValid()
+{
+    if (isOutputQkv_ == 0) {
+        return ge::GRAPH_SUCCESS;
+    }
+    const int64_t expectDimOnes[] = {numHeadQ_ * qkvDim_, numHeadK_ * qkvDim_, numHeadV_ * qkvDim_};
+    const int64_t expectDimZero = batchSize_ * seqLength_;
+    const int64_t outIdxs[] = {Q_OUT_BEFORE_QUANT_IDX, K_OUT_BEFORE_QUANT_IDX, V_OUT_BEFORE_QUANT_IDX};
+    for (size_t i = 0U; i < sizeof(outIdxs) / sizeof(outIdxs[0]); ++i) {
+        const gert::StorageShape* outShape = context_->GetOutputShape(outIdxs[i]);
+        if (outShape == nullptr || outShape->GetStorageShape().GetDimNum() == 0U) {
+            continue;
+        }
+        const gert::Shape& shape = outShape->GetStorageShape();
+        OP_CHECK_IF(shape.GetDimNum() != NUM_TWO,
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), BEFORE_QUANT_OUT_NAMES[i],
+                                                 std::to_string(shape.GetDimNum()).c_str(), "2D"),
+                    return ge::GRAPH_FAILED);
+        const int64_t dimZero = shape.GetDim(0);
+        const int64_t dimOne = shape.GetDim(1);
+        OP_CHECK_IF((dimZero >= 0 && dimZero != expectDimZero) || (dimOne >= 0 && dimOne != expectDimOnes[i]),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), BEFORE_QUANT_OUT_NAMES[i],
+                                                          Ops::Base::ToString(shape),
+                                                          "the before_quant output must be [Bqkv * Sqkv, N * Dqkv]"),
+                    return ge::GRAPH_FAILED);
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::GetShapeAttrsInfoInner()
 {
     OP_CHECK_IF(context_ == nullptr, OP_LOGE("QkvRmsNormRopeCache", "context_ can not be nullptr."),
@@ -517,6 +546,9 @@ ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::GetShapeAttrsInfoInner()
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(CheckVOffsetValid() == ge::GRAPH_FAILED, OP_LOGE(context_->GetNodeName(), "v_offset is invalid."),
                 return ge::GRAPH_FAILED);
+    // before-quant 三路是纯输出, 校验其形状与属性推出的一致
+    OP_CHECK_IF(CheckBeforeQuantOutValid() == ge::GRAPH_FAILED,
+                OP_LOGE(context_->GetNodeName(), "before_quant outputs is invalid."), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
