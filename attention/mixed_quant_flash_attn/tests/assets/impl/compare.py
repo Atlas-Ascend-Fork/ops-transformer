@@ -23,6 +23,7 @@
 
 import sys
 import numpy as np
+import torch
 
 DIFF_THD = 0.005
 MAX_DIFF_HD = 10.0
@@ -33,7 +34,10 @@ def _to_numpy(x):
     if x is None:
         return None
     if hasattr(x, "detach"):
-        return x.detach().cpu().numpy()
+        x = x.detach().cpu()
+        if x.dtype == torch.bfloat16:
+            x = x.float()
+        return x.numpy()
     return np.asarray(x)
 
 
