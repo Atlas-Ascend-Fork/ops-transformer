@@ -18,6 +18,9 @@
 #include "moe_sort_one_core_with_ep.h"
 #include "moe_index_copy_with_ep.h"
 #include "moe_index_copy_spilt_d_with_ep.h"
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#include "moe_index_copy_simt_with_ep.h"
+#endif
 #if !defined(DTYPE_TOKENS)
 #define DTYPE_TOKENS bfloat16_t
 #endif
@@ -66,6 +69,24 @@ extern "C" __global__ __aicore__ void moe_token_permute_with_ep(GM_ADDR tokens, 
 
     auto t = &tilingData;
     TPipe sortPipe;
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+    const int64_t totalRows = t->n * t->topK;
+    if (t->cols <= SIMT_COPY_MAX_COLS && totalRows >= SIMT_COPY_MIN_ROWS && t->vbsComputeParamsOp.needCoreNum > 1) {
+        MoeSortMultiCore<DTYPE_INDICES> op;
+        op.Init(indices, sortedIndices, userWS, t, &sortPipe);
+        op.SetInverseOutput();
+        op.Process();
+        sortPipe.Destroy();
+        if (t->indexCopyComputeParamsOp.numOutTokens == totalRows) {
+            CopyNarrowRowsSimt<DTYPE_TOKENS, DTYPE_PROBS, false>(tokens, probs, sortedIndices, permuteTokens,
+                                                                 permuteProbs, t);
+        } else {
+            CopyNarrowRowsSimt<DTYPE_TOKENS, DTYPE_PROBS, true>(tokens, probs, sortedIndices, permuteTokens,
+                                                                permuteProbs, t);
+        }
+        return;
+    }
+#endif
     if (TILING_KEY_IS(1)) {
         GENERAL_OP_IMPL(MoeSortOneCore, MoeSortOneCore, MoeindexCopyOp, DTYPE_TOKENS, DTYPE_PROBS, false);
     } else if (TILING_KEY_IS(3)) {
