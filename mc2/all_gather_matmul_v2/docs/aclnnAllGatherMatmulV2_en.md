@@ -60,6 +60,8 @@
     output=(x1Scale*x2Scale)*(AllGather(x1)@x2 + bias)
     $$
 
+    For Atlas A2/A3 products in aiv mode, x1Scale can be nullptr when INT8/INT4 inputs use perchannel quantization. In this case, x1Scale scaling is not applied, and only x2Scale is used for dequantization.
+
     $$
     gatherOut=AllGather(x1)
     $$
@@ -329,8 +331,8 @@ aclnnStatus aclnnAllGatherMatmulV2(
     - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
         - x1, x2: Supports FLOAT16, BFLOAT16, INT8, and INT4 data types.
         - bias: When commMode is aiv, the current version only supports passing in nullptr.
-        - x1Scale: The data type supports FLOAT. When the data types of x1 and x2 are FLOAT16/BFLOAT16, only nullptr is supported as input. In the pertoken scenario, the shape is (m, 1).
-        - x2Scale: supports the FLOAT and INT64 data types. The INT64 data type is supported only when x1 and x2 are of the INT8 data type or output is of the FLOAT16 data type. When x1 and x2 are of the FLOAT16/BFLOAT16 data type, only nullptr can be input. In the perchannel use case, the shape is (1, n).
+        - x1Scale: Supports the FLOAT data type. When x1 and x2 are of the FLOAT16/BFLOAT16 data type, only nullptr is supported. When x1 and x2 are of the INT8/INT4 data type, passing nullptr selects perchannel quantization; passing a tensor selects pertoken quantization, and its shape must be (m, 1).
+        - x2Scale: supports the FLOAT and INT64 data types. The INT64 data type is supported only when output is of the FLOAT16 data type. When x1 and x2 are of the FLOAT16/BFLOAT16 data type, only nullptr can be input. When x1 and x2 are of the INT8/INT4 data type, x2Scale must not be a null pointer, and its shape must be (1, n).
         - groupSize: The current version only supports an input of 0.
         - commMode: Currently only supports aiv mode. In aiv mode, AI VECTOR cores are used to complete communication tasks. The current version only supports passing in "aiv".
         - output: supports the FLOAT16 and BFLOAT16 data types. If x1 is of the FLOAT16 or BFLOAT16 data type, the data type of output is the same as that of x1.
@@ -376,23 +378,26 @@ aclnnStatus aclnnAllGatherMatmulV2(
     <tr>
         <td>ACLNN_ERR_PARAM_NULLPTR</td>
         <td>161001</td>
-        <td>The input x1, x2, or output is a null pointer.</td>
+        <td>The input x1, x2, or output is a null pointer, or group is a null pointer in aiv mode.</td>
     </tr>
     <tr>
-        <td rowspan="3">ACLNN_ERR_PARAM_INVALID</td>
-        <td rowspan="3">161002</td>
+        <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
+        <td rowspan="4">161002</td>
         <td>The data types and shapes (dimensions/sizes) of the input x1, x2, x1Scale, x2Scale, bias, quantScale, output, gatherOut, or amaxOut are out of the supported range.</td>
     </tr>
     <tr>
         <td>streamMode or commMode is not in the valid range.</td>
     </tr>
     <tr>
-        <td>The format of the input x1, x2, output, bias, gatherOut, or amaxOut is not ND, the format of x1Scale or x2Scale is not ND/NCL (the FRACTAL_NZ format is not supported when x2 is INT4), or x1Scale and x2Scale are null pointers in quantization scenarios, or amaxOut is not a null pointer in fp16/bf16 scenarios.</td>
+        <td>The format of the input x1, x2, output, bias, gatherOut, or amaxOut is not ND, the format of x1Scale or x2Scale is not ND/NCL (the FRACTAL_NZ format is not supported when x2 is INT4), or x1Scale or x2Scale is a null pointer in non-aiv quantization scenarios, or x2Scale is a null pointer for INT8/INT4 inputs in aiv mode, or amaxOut is not a null pointer in non-aiv fp16/bf16 scenarios.</td>
+    </tr>
+    <tr>
+        <td>For Atlas A2/A3 series products in aiv mode, the API returns 161002 when bias is not a null pointer; m or n is negative, or k is not positive; output or an enabled gatherOut has fewer than two dimensions; the first dimension of output or an enabled gatherOut is less than m * rankSize; or m * rankSize exceeds INT64_MAX. rankSize is queried from the actual communication group.</td>
     </tr>
     <tr>
         <td>ACLNN_ERR_INNER_TILING_ERROR</td>
         <td>561002</td>
-        <td>Tiling check fails, for example: gatherIndex or commTurn is invalid (only 0 is supported in the current version), blockSize does not match the quantization scenario, the m axis is not a multiple of 128 in the perblock quantization scenario, groupSize is not 4295032864 ([1, 1, 32]) in the mx quantization scenario, or the shapes of output or gatherOut do not match the input shapes.</td>
+        <td>Tiling validation fails. Examples in non-aiv modes include: gatherIndex or commTurn is invalid (only 0 is supported in the current version), blockSize does not match the quantization scenario, the m axis is not a multiple of 128 in the perblock quantization scenario, groupSize is not 4295032864 ([1, 1, 32]) in the mx quantization scenario, or the shapes of output or gatherOut do not match the input shapes.</td>
     </tr>
     </tbody></table>
 
