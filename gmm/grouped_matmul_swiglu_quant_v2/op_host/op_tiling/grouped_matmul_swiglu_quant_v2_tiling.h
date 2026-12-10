@@ -184,6 +184,8 @@ struct GMMSwigluV2CompileInfo {
     uint64_t l1Size_ = 0;
     uint64_t l0CSize_ = 0;
     int32_t npuArch_ = 0;
+    uint64_t l0ASize_ = 0;
+    uint64_t l0BSize_ = 0;
 };
 
 namespace GroupedMatmulSwigluQuantV2Tiling {

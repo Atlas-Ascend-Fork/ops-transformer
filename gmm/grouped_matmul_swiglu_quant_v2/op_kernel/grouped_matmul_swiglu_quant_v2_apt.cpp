@@ -57,6 +57,14 @@ using GMMSQWeightQuantAswTilingData = GMMSQArch35Tiling::GMMSQWeightQuantAswTili
 #include "arch35/grouped_matmul_swiglu_quant_v2_tiling_data.h"
 #include "arch35/grouped_matmul_swiglu_quant_v2_tensor_api_tiling_data.h"
 #include "arch35/grouped_matmul_swiglu_quant_v2_pertoken_quant.h"
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510) && ORIG_DTYPE_X == DT_INT8 && ORIG_DTYPE_WEIGHT == DT_INT4 && \
+    ORIG_DTYPE_WEIGHT_SCALE == DT_UINT64 && ORIG_DTYPE_Y == DT_INT8 && ORIG_DTYPE_Y_SCALE == DT_FLOAT && \
+    defined(FORMAT_WEIGHT) && FORMAT_WEIGHT == FORMAT_FRACTAL_NZ
+#define GMM_SWIGLU_QUANT_A8W4_ENABLED 1
+#include "arch35/grouped_matmul_tensor_api_swiglu_quant_v2_a8w4_kernel.h"
+#else
+#define GMM_SWIGLU_QUANT_A8W4_ENABLED 0
+#endif
 #include "arch35/grouped_matmul_swiglu_quant_v2_tiling_key.h"
 #elif defined(DT_HIFLOAT4_SCALE) && ORIG_DTYPE_X_SCALE == DT_HIFLOAT4_SCALE
 #include "arch35/grouped_matmul_swiglu_quant_v2_hif4quant.h"
@@ -169,6 +177,9 @@ __global__ __aicore__ void grouped_matmul_swiglu_quant_v2(GM_ADDR x, GM_ADDR xSc
 #if ORIG_DTYPE_X_SCALE == DT_FLOAT8_E8M0 && GMM_SWIGLU_QUANT_TENSOR_API_ENABLED
     REGISTER_TILING_FOR_TILINGKEY("(TILING_KEY_VAR == 16) || (TILING_KEY_VAR == 17)",
                                   GroupedMatmulSwigluQuantV2TensorApi::GMMSwigluQuantV2TensorApiTilingData);
+#elif ORIG_DTYPE_X_SCALE == DT_FLOAT && GMM_SWIGLU_QUANT_A8W4_ENABLED
+    REGISTER_TILING_FOR_TILINGKEY("(TILING_KEY_VAR == 16)",
+                                  GroupedMatmulSwigluQuantV2KGroup::GroupedMatmulSwigluQuantV2KGroupTilingData);
 #endif
     GM_ADDR userWorkspace = GetUserWorkspace(workspace);
     int64_t oriOverflowMode = AscendC::GetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>();
@@ -239,6 +250,14 @@ __global__ __aicore__ void grouped_matmul_swiglu_quant_v2(GM_ADDR x, GM_ADDR xSc
         }
     }
 #elif ORIG_DTYPE_X_SCALE == DT_FLOAT
+#if GMM_SWIGLU_QUANT_A8W4_ENABLED
+    if constexpr (KERNEL_TYPE == GMM_SWIGLU_QUANT_TENSOR_LEVEL_KERNEL_TYPE) {
+        if constexpr (QUANT_B_TRANS == GMM_SWIGLU_QUANT_NO_TRANS && QUANT_A_TRANS == GMM_SWIGLU_QUANT_NO_TRANS) {
+            GmmTensorApiSwigluQuantA8W4Kernel(x, weight, weightScale, xScale, groupList, y, yScale, workspace, tiling,
+                                              &tPipe);
+        }
+    }
+#else
     if constexpr (weightFormat == CubeFormat::NZ) {
         if (QUANT_B_TRANS == GMM_SWIGLU_QUANT_NO_TRANS && QUANT_A_TRANS == GMM_SWIGLU_QUANT_NO_TRANS) {
             GmmSwigluAswtPertoken<Cgmct::Gemm::layout::RowMajor, Cgmct::Gemm::layout::Nz>(
@@ -260,6 +279,7 @@ __global__ __aicore__ void grouped_matmul_swiglu_quant_v2(GM_ADDR x, GM_ADDR xSc
                 tiling, &tPipe);
         }
     }
+#endif
 #elif defined(DT_HIFLOAT4_SCALE) && ORIG_DTYPE_X_SCALE == DT_HIFLOAT4_SCALE
     if (QUANT_B_TRANS == GMM_SWIGLU_QUANT_TRANS && QUANT_A_TRANS == GMM_SWIGLU_QUANT_NO_TRANS &&
         KERNEL_TYPE == GMM_SWIGLU_HIF4_QUANT_KERNEL_TYPE) {

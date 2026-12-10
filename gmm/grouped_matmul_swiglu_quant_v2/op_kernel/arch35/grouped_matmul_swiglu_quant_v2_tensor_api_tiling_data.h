@@ -16,7 +16,7 @@
 #ifndef GROUPED_MATMUL_SWIGLU_QUANT_V2_TENSOR_API_TILING_DATA_H
 #define GROUPED_MATMUL_SWIGLU_QUANT_V2_TENSOR_API_TILING_DATA_H
 
-#ifndef __CCE_AICORE__
+#ifndef __NPU_ARCH__
 #include <cstdint>
 #endif
 
@@ -66,5 +66,44 @@ struct GMMSwigluQuantV2TensorApiTilingData {
 };
 #pragma pack(pop)
 } // namespace GroupedMatmulSwigluQuantV2TensorApi
+
+namespace GroupedMatmulSwigluQuantV2KGroup {
+constexpr uint64_t KGROUP_WORKSPACE_ALIGN = 512ULL;
+
+#if defined(__NPU_ARCH__)
+#define GMMSQ_KGROUP_HOST_DEVICE __aicore__ inline
+#else
+#define GMMSQ_KGROUP_HOST_DEVICE inline
+#endif
+
+GMMSQ_KGROUP_HOST_DEVICE constexpr uint64_t CalcSwigluWorkspaceOffset(uint32_t groupNum, uint32_t k, uint32_t n)
+{
+    const uint64_t weightBytes = static_cast<uint64_t>(groupNum) * static_cast<uint64_t>(k) * static_cast<uint64_t>(n);
+    const uint64_t paddedBytes = weightBytes + KGROUP_WORKSPACE_ALIGN;
+    return ((paddedBytes - 1ULL) / KGROUP_WORKSPACE_ALIGN + 1ULL) * KGROUP_WORKSPACE_ALIGN;
+}
+#undef GMMSQ_KGROUP_HOST_DEVICE
+
+#pragma pack(push, 8)
+struct GroupedMatmulSwigluQuantV2KGroupTilingData {
+    uint64_t m = 0;
+    uint32_t n = 0;
+    uint32_t k = 0;
+    uint32_t groupNum = 0;
+    uint32_t quantGroupNum = 0;
+    uint32_t baseM = 0;
+    uint32_t baseH = 0;
+    uint32_t baseK = 0;
+    uint32_t kAL1 = 0;
+    uint32_t kBL1 = 0;
+    uint32_t groupListType = 0;
+    uint32_t singleWeight = 0;
+    uint32_t quantRowsPerPass = 0;
+};
+#pragma pack(pop)
+
+static_assert(sizeof(GroupedMatmulSwigluQuantV2KGroupTilingData) == 56U,
+              "GroupedMatmulSwigluQuantV2KGroup::GroupedMatmulSwigluQuantV2KGroupTilingData must occupy 56 bytes");
+} // namespace GroupedMatmulSwigluQuantV2KGroup
 
 #endif // GROUPED_MATMUL_SWIGLU_QUANT_V2_TENSOR_API_TILING_DATA_H

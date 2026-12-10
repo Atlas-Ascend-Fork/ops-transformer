@@ -992,6 +992,159 @@ TEST_F(grouped_matmul_swiglu_quant_v2_opapi_csv_test, ascend910B2_test_opapi_w8a
     EXPECT_EQ(aclRet, 161002);
 }
 
+TEST_F(grouped_matmul_swiglu_quant_v2_opapi_csv_test, ascend950_a8w4_weight_nz_int32_uint64_valid_case)
+{
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
+    constexpr int64_t m = 64;
+    constexpr int64_t k = 128;
+    constexpr int64_t n = 128;
+    constexpr int64_t e = 4;
+
+    TensorDesc x_desc = TensorDesc({m, k}, ACL_INT8, ACL_FORMAT_ND).ValueRange(-1, 1);
+    TensorDesc weight = TensorDesc({e, n / 64, k / 16, 16, 8}, ACL_INT32, ACL_FORMAT_FRACTAL_NZ).ValueRange(-1, 1);
+    TensorListDesc weight_desc = TensorListDesc({weight});
+    TensorDesc weight_scale = TensorDesc({e, n}, ACL_UINT64, ACL_FORMAT_ND).ValueRange(0, 3);
+    TensorListDesc weight_scale_desc = TensorListDesc({weight_scale});
+    TensorDesc xScale_desc = TensorDesc({m}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 3);
+    TensorDesc groupList_desc = TensorDesc({e}, ACL_INT64, ACL_FORMAT_ND).ValueRange(0, 64);
+    TensorDesc out1_desc = TensorDesc({m, n / 2}, ACL_INT8, ACL_FORMAT_ND).ValueRange(-1, 1);
+    TensorDesc out2_desc = TensorDesc({m}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-1, 1);
+
+    auto ut = OP_API_UT(aclnnGroupedMatmulSwigluQuantWeightNzV2,
+                        INPUT(x_desc, weight_desc, weight_scale_desc, nullptr, nullptr, xScale_desc, nullptr,
+                              groupList_desc, 0, 0, 0, 0, nullptr),
+                        OUTPUT(out1_desc, out2_desc));
+    uint64_t workspace_size = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspace_size);
+    EXPECT_EQ(aclRet, ACLNN_SUCCESS);
+}
+
+TEST_F(grouped_matmul_swiglu_quant_v2_opapi_csv_test, ascend950_a8w4_weight_nz_multi_tensor_nd_view_valid_case)
+{
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
+    constexpr int64_t m = 32;
+    constexpr int64_t k = 64;
+    constexpr int64_t n = 128;
+    constexpr int64_t g = 2;
+
+    TensorDesc x_desc = TensorDesc({m, k}, ACL_INT8, ACL_FORMAT_ND).ValueRange(-1, 1);
+    TensorDesc weight0 =
+        TensorDesc({k, n / 8}, ACL_INT32, ACL_FORMAT_ND, {}, 0, {n / 64, k / 16, 16, 8}).ValueRange(-1, 1);
+    TensorDesc weight1 =
+        TensorDesc({k, n / 8}, ACL_INT32, ACL_FORMAT_ND, {}, 0, {n / 64, k / 16, 16, 8}).ValueRange(-1, 1);
+    TensorListDesc weight_desc = TensorListDesc({weight0, weight1});
+    TensorDesc ws0 = TensorDesc({g, n}, ACL_INT64, ACL_FORMAT_ND).ValueRange(0, 3);
+    TensorDesc ws1 = TensorDesc({g, n}, ACL_INT64, ACL_FORMAT_ND).ValueRange(0, 3);
+    TensorListDesc weight_scale_desc = TensorListDesc({ws0, ws1});
+    TensorDesc xScale_desc = TensorDesc({m}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 3);
+    TensorDesc groupList_desc = TensorDesc({2}, ACL_INT64, ACL_FORMAT_ND).ValueRange(0, 32);
+    TensorDesc out1_desc = TensorDesc({m, n / 2}, ACL_INT8, ACL_FORMAT_ND).ValueRange(-1, 1);
+    TensorDesc out2_desc = TensorDesc({m}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-1, 1);
+
+    auto ut = OP_API_UT(aclnnGroupedMatmulSwigluQuantWeightNzV2,
+                        INPUT(x_desc, weight_desc, weight_scale_desc, nullptr, nullptr, xScale_desc, nullptr,
+                              groupList_desc, 1, 0, 0, 1, nullptr),
+                        OUTPUT(out1_desc, out2_desc));
+    uint64_t workspace_size = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspace_size);
+    EXPECT_EQ(aclRet, ACLNN_SUCCESS);
+}
+
+TEST_F(grouped_matmul_swiglu_quant_v2_opapi_csv_test, ascend950_a8w4_weight_nz_single_nd_view_and_strided_out_case)
+{
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
+    constexpr int64_t m = 16;
+    constexpr int64_t k = 16;
+    constexpr int64_t n = 64;
+    constexpr int64_t e = 4;
+    constexpr int64_t t = 2; // Active groups T < E is valid.
+
+    TensorDesc x_desc = TensorDesc({m, k}, ACL_INT8, ACL_FORMAT_ND).ValueRange(-1, 1);
+    TensorDesc weight =
+        TensorDesc({e, k, n}, ACL_INT4, ACL_FORMAT_ND, {}, 0, {e, n / 64, k / 16, 16, 64}).ValueRange(-1, 1);
+    TensorListDesc weight_desc = TensorListDesc({weight});
+    TensorDesc weight_scale = TensorDesc({e, n}, ACL_UINT64, ACL_FORMAT_ND).ValueRange(0, 3);
+    TensorListDesc weight_scale_desc = TensorListDesc({weight_scale});
+    TensorDesc xScale_desc = TensorDesc({m}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 3);
+    TensorDesc groupList_desc = TensorDesc({t}, ACL_INT64, ACL_FORMAT_ND).ValueRange(0, 16);
+    TensorDesc out1_desc = TensorDesc({m, n / 2}, ACL_INT8, ACL_FORMAT_ND, {n, 1}, 0, {m, n}).ValueRange(-1, 1);
+    TensorDesc out2_desc = TensorDesc({m}, ACL_FLOAT, ACL_FORMAT_ND, {2}, 0, {m * 2}).ValueRange(-1, 1);
+
+    auto ut = OP_API_UT(aclnnGroupedMatmulSwigluQuantWeightNzV2,
+                        INPUT(x_desc, weight_desc, weight_scale_desc, nullptr, nullptr, xScale_desc, nullptr,
+                              groupList_desc, 0, 0, 0, 0, nullptr),
+                        OUTPUT(out1_desc, out2_desc));
+    uint64_t workspace_size = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspace_size);
+    EXPECT_EQ(aclRet, ACLNN_SUCCESS);
+}
+
+TEST_F(grouped_matmul_swiglu_quant_v2_opapi_csv_test, ascend950_a8w4_weight_nz_bias_does_not_affect_workspace)
+{
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
+    constexpr int64_t m = 64;
+    constexpr int64_t k = 128;
+    constexpr int64_t n = 128;
+    constexpr int64_t e = 4;
+    constexpr int64_t g = 2;
+
+    for (int64_t dequantMode : {0, 1}) {
+        SCOPED_TRACE(dequantMode);
+        TensorDesc x({m, k}, ACL_INT8, ACL_FORMAT_ND);
+        TensorDesc weight({e, n / 64, k / 16, 16, 8}, ACL_INT32, ACL_FORMAT_FRACTAL_NZ);
+        TensorListDesc weights({weight});
+        vector<int64_t> weightScaleShape = dequantMode == 0 ? vector<int64_t>{e, n} : vector<int64_t>{e, g, n};
+        TensorDesc weightScale(weightScaleShape, ACL_UINT64, ACL_FORMAT_ND);
+        TensorListDesc weightScales({weightScale});
+        TensorDesc bias({e, n}, ACL_FLOAT, ACL_FORMAT_ND);
+        TensorDesc xScale({m}, ACL_FLOAT, ACL_FORMAT_ND);
+        TensorDesc groupList({e}, ACL_INT64, ACL_FORMAT_ND);
+        TensorDesc output({m, n / 2}, ACL_INT8, ACL_FORMAT_ND);
+        TensorDesc outputScale({m}, ACL_FLOAT, ACL_FORMAT_ND);
+
+        auto withoutBias = OP_API_UT(aclnnGroupedMatmulSwigluQuantWeightNzV2,
+                                     INPUT(x, weights, weightScales, nullptr, nullptr, xScale, nullptr, groupList,
+                                           dequantMode, 0, 0, 0, nullptr),
+                                     OUTPUT(output, outputScale));
+        uint64_t workspaceWithoutBias = 0;
+        ASSERT_EQ(withoutBias.TestGetWorkspaceSize(&workspaceWithoutBias), ACLNN_SUCCESS);
+
+        auto withBias = OP_API_UT(
+            aclnnGroupedMatmulSwigluQuantWeightNzV2,
+            INPUT(x, weights, weightScales, nullptr, bias, xScale, nullptr, groupList, dequantMode, 0, 0, 0, nullptr),
+            OUTPUT(output, outputScale));
+        uint64_t workspaceWithBias = 0;
+        ASSERT_EQ(withBias.TestGetWorkspaceSize(&workspaceWithBias), ACLNN_SUCCESS);
+        EXPECT_EQ(workspaceWithBias, workspaceWithoutBias);
+    }
+}
+
+TEST_F(grouped_matmul_swiglu_quant_v2_opapi_csv_test, ascend950_a8w4_requires_weight_nz_v2_entry)
+{
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
+    constexpr int64_t m = 16;
+    constexpr int64_t k = 64;
+    constexpr int64_t n = 64;
+    constexpr int64_t e = 2;
+
+    TensorDesc x({m, k}, ACL_INT8, ACL_FORMAT_ND);
+    TensorDesc weight({e, n / 64, k / 16, 16, 64}, ACL_INT4, ACL_FORMAT_FRACTAL_NZ);
+    TensorListDesc weights({weight});
+    TensorDesc weightScale({e, n}, ACL_UINT64, ACL_FORMAT_ND);
+    TensorListDesc weightScales({weightScale});
+    TensorDesc xScale({m}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc groupList({e}, ACL_INT64, ACL_FORMAT_ND);
+    TensorDesc output({m, n / 2}, ACL_INT8, ACL_FORMAT_ND);
+    TensorDesc outputScale({m}, ACL_FLOAT, ACL_FORMAT_ND);
+
+    auto ut =
+        OP_API_UT(aclnnGroupedMatmulSwigluQuantV2,
+                  INPUT(x, weights, weightScales, nullptr, nullptr, xScale, nullptr, groupList, 0, 0, 0, 0, nullptr),
+                  OUTPUT(output, outputScale));
+    uint64_t workspaceSize = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID);
+}
+
 TEST_P(grouped_matmul_swiglu_quant_v2_opapi_csv_test, run_case)
 {
     GetParam().Run();

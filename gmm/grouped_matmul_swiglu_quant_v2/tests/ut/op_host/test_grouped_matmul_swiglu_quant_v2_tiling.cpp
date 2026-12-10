@@ -19,6 +19,7 @@
 #include <array>
 #include <cctype>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -27,11 +28,14 @@
 #include <vector>
 
 #include "../../../../common/cgmct/epilogue/cgmct_block_epilogue_swiglu_mx_quant.h"
+#include "../../../op_host/op_tiling/arch35/grouped_matmul_swiglu_quant_v2_kgroup_tiling.h"
 #include "../../../op_host/op_tiling/grouped_matmul_swiglu_quant_v2_base_tiling.h"
 #include "../../../op_host/op_tiling/grouped_matmul_swiglu_quant_v2_fusion_tiling.h"
 #include "../../../op_host/op_tiling/grouped_matmul_swiglu_quant_v2_tiling.h"
+#include "../../../op_kernel/arch35/grouped_matmul_swiglu_quant_v2_tensor_api_tiling_data.h"
 #include "../../../op_kernel/arch35/weight_quant_basic_block/grouped_matmul_swiglu_quant_v2_weight_quant_tiling_data.h"
 #include "../../../op_kernel/arch35/weight_quant_basic_block/grouped_matmul_swiglu_quant_v2_weight_quant_tiling_key.h"
+#include "securec.h"
 #include "tiling_case_executor.h"
 #include "gmm_csv_ge_parse_utils.h"
 #include "op_tiling_parse_context_builder.h"
@@ -463,6 +467,8 @@ TEST_F(TestTilingParseForGroupedMatmulSwigluQuantV2, TilingPrepareSuccess)
 
     auto ret = opImpl->tiling_parse(reinterpret_cast<gert::KernelContext*>(parseContext));
     EXPECT_EQ(ret, ge::GRAPH_SUCCESS);
+    EXPECT_EQ(compileInfo.l0ASize_, 65536ULL);
+    EXPECT_EQ(compileInfo.l0BSize_, 65536ULL);
 }
 
 TEST_F(TestTilingParseForGroupedMatmulSwigluQuantV2, TilingDataFieldCoverage)
@@ -601,3 +607,158 @@ TEST(GroupedMatmulSwigluQuantMxScalePadding, PoisonedRowsAllTails)
 }
 
 } // namespace GroupedMatmulSwigluQuantV2UT
+
+namespace {
+
+constexpr uint64_t KGROUP_TILING_KEY = 16ULL;
+
+GroupedMatmulSwigluQuantV2TilingCase MakeA8W4TilingCase(int64_t m, int64_t k, int64_t n, int64_t e, int64_t t,
+                                                        int64_t groups, bool singleWeight = true)
+{
+    GroupedMatmulSwigluQuantV2TilingCase tc;
+    tc.socVersion = "Ascend950";
+    tc.compileInfo.ubSize_ = 248 * 1024;
+    tc.compileInfo.aicNum_ = 32;
+    tc.compileInfo.aivNum_ = 64;
+    tc.compileInfo.l1Size_ = 512 * 1024;
+    tc.compileInfo.l0ASize_ = 64 * 1024;
+    tc.compileInfo.l0BSize_ = 64 * 1024;
+    tc.compileInfo.l0CSize_ = 128 * 1024;
+    tc.compileInfo.npuArch_ = 3510;
+    tc.dequantMode = groups == 1 ? 0 : 1;
+    tc.dequantDtype = static_cast<int64_t>(ge::DT_FLOAT);
+    tc.quantDtype = static_cast<int64_t>(ge::DT_INT8);
+    tc.inputs[0] = {{{m, k}, {m, k}, ge::DT_INT8, ge::FORMAT_ND}};
+    tc.inputs[1] = {{{m}, {m}, ge::DT_FLOAT, ge::FORMAT_ND}};
+    tc.inputs[2] = {{{t}, {t}, ge::DT_INT64, ge::FORMAT_ND}};
+    vector<int64_t> weightShape = {n / 64, k / 16, 16, 64};
+    vector<int64_t> scaleShape = groups == 1 ? vector<int64_t>{n} : vector<int64_t>{groups, n};
+    if (singleWeight) {
+        weightShape.insert(weightShape.begin(), e);
+        scaleShape.insert(scaleShape.begin(), e);
+    }
+    for (int64_t i = 0; i < (singleWeight ? 1 : e); ++i) {
+        tc.inputs[3].push_back({weightShape, weightShape, ge::DT_INT4, ge::FORMAT_FRACTAL_NZ});
+        tc.inputs[4].push_back({scaleShape, scaleShape, ge::DT_UINT64, ge::FORMAT_ND});
+    }
+    tc.outputs[0] = {{{m, n / 2}, {m, n / 2}, ge::DT_INT8, ge::FORMAT_ND}};
+    tc.outputs[1] = {{{m}, {m}, ge::DT_FLOAT, ge::FORMAT_ND}};
+    return tc;
+}
+
+gert::TilingContextPara BuildA8W4Context(const GroupedMatmulSwigluQuantV2TilingCase& tc,
+                                         optiling::GMMSwigluV2CompileInfo& info)
+{
+    auto context = tc.BuildContext(&info);
+    // Exercise the real platform-query path, with explicit 1C2V core counts and all capacities.
+    context.socInfoString_ = "{\"hardware_info\":{\"CORE_NUM\":" + to_string(info.aicNum_) +
+                             ",\"cube_core_cnt\":" + to_string(info.aicNum_) +
+                             ",\"vector_core_cnt\":" + to_string(info.aivNum_) +
+                             ",\"UB_SIZE\":" + to_string(info.ubSize_) + ",\"L1_SIZE\":" + to_string(info.l1Size_) +
+                             ",\"L0A_SIZE\":" + to_string(info.l0ASize_) + ",\"L0B_SIZE\":" + to_string(info.l0BSize_) +
+                             ",\"L0C_SIZE\":" + to_string(info.l0CSize_) + "}}";
+    return context;
+}
+
+} // namespace
+
+TEST(GroupedMatmulSwigluQuantV2KGroupTilingTest, AlignedGroupsAndWorkspace)
+{
+    struct TestCase {
+        int64_t groupK;
+        int64_t scaleGroups;
+        bool singleWeight;
+        uint32_t expectedL1K;
+        uint64_t expectedSwigluOffset;
+        uint64_t expectedWorkspaceSize;
+    };
+    const TestCase cases[] = {
+        {1024, 1, true, 1024U, 983552ULL, 17802752ULL},
+        {48, 3, false, 64U, 138752ULL, 16957952ULL},
+    };
+    for (const auto& test : cases) {
+        SCOPED_TRACE(testing::Message() << "groupK=" << test.groupK << ", scaleGroups=" << test.scaleGroups);
+        auto tc =
+            MakeA8W4TilingCase(65, test.groupK * test.scaleGroups, 320, 4, 3, test.scaleGroups, test.singleWeight);
+        tc.groupListType = test.singleWeight ? 0 : 1;
+
+        optiling::GMMSwigluV2CompileInfo info;
+        TilingInfo result;
+        ASSERT_TRUE(ExecuteTiling(BuildA8W4Context(tc, info), result));
+        GroupedMatmulSwigluQuantV2KGroup::GroupedMatmulSwigluQuantV2KGroupTilingData data;
+        ASSERT_GE(result.tilingDataSize, sizeof(data));
+        ASSERT_EQ(result.tilingDataSize, sizeof(data));
+        ASSERT_EQ(memcpy_s(&data, sizeof(data), result.tilingData.get(), sizeof(data)), EOK);
+
+        EXPECT_EQ(static_cast<uint64_t>(result.tilingKey), KGROUP_TILING_KEY);
+        EXPECT_EQ(result.blockNum, 32U);
+        EXPECT_EQ(data.m, 65U);
+        EXPECT_EQ(data.n, 320U);
+        EXPECT_EQ(data.k, static_cast<uint32_t>(test.groupK * test.scaleGroups));
+        EXPECT_EQ(data.groupNum, 3U);
+        ASSERT_GT(data.quantGroupNum, 0U);
+        ASSERT_EQ(data.k % data.quantGroupNum, 0U);
+        EXPECT_EQ(data.k / data.quantGroupNum, static_cast<uint32_t>(test.groupK));
+        EXPECT_EQ(data.quantGroupNum, static_cast<uint32_t>(test.scaleGroups));
+        EXPECT_EQ(data.singleWeight, test.singleWeight ? 1U : 0U);
+        EXPECT_EQ(data.groupListType, static_cast<uint32_t>(tc.groupListType));
+        EXPECT_EQ(data.baseM, 128U);
+        EXPECT_EQ(data.baseH, 128U);
+        EXPECT_EQ(data.baseK, 256U);
+        EXPECT_EQ(data.kAL1, test.expectedL1K);
+        EXPECT_EQ(data.kBL1, test.expectedL1K);
+        EXPECT_EQ(GroupedMatmulSwigluQuantV2KGroup::CalcSwigluWorkspaceOffset(data.groupNum, data.k, data.n),
+                  test.expectedSwigluOffset);
+        ASSERT_EQ(result.workspaceSizes.size(), 1U);
+        EXPECT_EQ(result.workspaceSizes[0], test.expectedWorkspaceSize);
+    }
+}
+
+TEST(GroupedMatmulSwigluQuantV2KGroupTilingTest, UbCapacityAndQuantRowsPerPass)
+{
+    constexpr uint64_t stage1UbBytes = 199936;
+    auto tc = MakeA8W4TilingCase(6400, 128, 10240, 1, 1, 1);
+    tc.compileInfo.ubSize_ = stage1UbBytes;
+    optiling::GMMSwigluV2CompileInfo info;
+    TilingInfo result;
+    ASSERT_TRUE(ExecuteTiling(BuildA8W4Context(tc, info), result));
+    GroupedMatmulSwigluQuantV2KGroup::GroupedMatmulSwigluQuantV2KGroupTilingData data;
+    ASSERT_GE(result.tilingDataSize, sizeof(data));
+    ASSERT_EQ(result.tilingDataSize, sizeof(data));
+    ASSERT_EQ(memcpy_s(&data, sizeof(data), result.tilingData.get(), sizeof(data)), EOK);
+    EXPECT_EQ(data.quantRowsPerPass, 3U);
+
+    tc.compileInfo.ubSize_ = stage1UbBytes - 1;
+    ExecuteTestCase(BuildA8W4Context(tc, info), ge::GRAPH_FAILED);
+}
+
+TEST(GroupedMatmulSwigluQuantV2KGroupTilingTest, L1KGroupBoundaries)
+{
+    struct TestCase {
+        int64_t groupK;
+        int64_t quantGroups;
+        uint64_t l1Size;
+        uint32_t expectedL1K;
+    };
+    const TestCase cases[] = {{96, 2, 524288, 96U},     {112, 2, 524288, 128U},  {128, 2, 524288, 128U},
+                              {144, 2, 524288, 128U},   {224, 2, 524288, 128U},  {240, 2, 524288, 256U},
+                              {256, 2, 524288, 256U},   {272, 2, 524288, 256U},  {480, 2, 524288, 256U},
+                              {496, 2, 524288, 512U},   {512, 2, 524288, 512U},  {528, 2, 524288, 512U},
+                              {1024, 1, 524288, 1024U}, {1024, 1, 524287, 512U}, {1024, 2, 524288, 512U}};
+    for (const auto& test : cases) {
+        SCOPED_TRACE(testing::Message() << "groupK=" << test.groupK << ", groups=" << test.quantGroups
+                                        << ", L1=" << test.l1Size);
+        auto tc = MakeA8W4TilingCase(65, test.groupK * test.quantGroups, 320, 1, 1, test.quantGroups);
+        tc.compileInfo.l1Size_ = test.l1Size;
+        optiling::GMMSwigluV2CompileInfo info;
+        TilingInfo result;
+        ASSERT_TRUE(ExecuteTiling(BuildA8W4Context(tc, info), result));
+        GroupedMatmulSwigluQuantV2KGroup::GroupedMatmulSwigluQuantV2KGroupTilingData data;
+        ASSERT_GE(result.tilingDataSize, sizeof(data));
+        ASSERT_EQ(result.tilingDataSize, sizeof(data));
+        ASSERT_EQ(memcpy_s(&data, sizeof(data), result.tilingData.get(), sizeof(data)), EOK);
+        EXPECT_EQ(static_cast<uint64_t>(result.tilingKey), KGROUP_TILING_KEY);
+        EXPECT_EQ(data.kAL1, test.expectedL1K);
+        EXPECT_EQ(data.kBL1, test.expectedL1K);
+    }
+}

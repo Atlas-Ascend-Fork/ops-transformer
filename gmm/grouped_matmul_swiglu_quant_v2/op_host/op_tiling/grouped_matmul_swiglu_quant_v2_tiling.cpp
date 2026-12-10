@@ -30,6 +30,7 @@
 #include "arch35/grouped_matmul_swiglu_quant_v2_basic_api_tiling.h"
 #include "arch35/grouped_matmul_swiglu_quant_v2_weight_quant_tiling.h"
 #include "arch35/grouped_matmul_swiglu_quant_v2_weight_quant_asw_tiling.h"
+#include "arch35/grouped_matmul_swiglu_quant_v2_kgroup_tiling.h"
 #include "platform/platform_infos_def.h"
 
 using namespace ge;
@@ -65,6 +66,10 @@ REGISTER_OPS_TILING_TEMPLATE(GroupedMatmulSwigluQuantV2, GroupedMatmulSwigluQuan
 constexpr int64_t GMMSQ_TENSOR_API_TILING_TEMPLATE = 4;
 REGISTER_OPS_TILING_TEMPLATE(GroupedMatmulSwigluQuantV2, GroupedMatmulSwigluQuantV2BasicApiTiling,
                              GMMSQ_TENSOR_API_TILING_TEMPLATE);
+
+constexpr int64_t GMMSQ_KGROUP_TILING_TEMPLATE = 6;
+REGISTER_OPS_TILING_TEMPLATE(GroupedMatmulSwigluQuantV2, GroupedMatmulSwigluQuantV2KGroupTiling,
+                             GMMSQ_KGROUP_TILING_TEMPLATE);
 
 constexpr int64_t SWIGLU_MODE_V3 = 2;
 
@@ -158,6 +163,15 @@ static ge::graphStatus GroupedMatmulSwigluQuantV2TilingFunc(gert::TilingContext*
     OP_CHECK_IF(compileInfoPtr == nullptr,
                 OPS_REPORT_CUBE_INNER_ERR("GroupedMatmulSwigluQuantV2TilingFunc", "compileInfo is null"),
                 return ge::GRAPH_FAILED);
+    const auto* xDesc = context->GetInputDesc(X_INDEX);
+    const auto* weightDesc = context->GetDynamicInputDesc(WEIGHT_INDEX, 0);
+    const auto* scaleDesc = context->GetDynamicInputDesc(WEIGHT_SCALE_INDEX, 0);
+    if (compileInfoPtr->npuArch_ == static_cast<int32_t>(NpuArch::DAV_3510) && xDesc != nullptr &&
+        weightDesc != nullptr && scaleDesc != nullptr && xDesc->GetDataType() == ge::DT_INT8 &&
+        weightDesc->GetDataType() == ge::DT_INT4 && scaleDesc->GetDataType() == ge::DT_UINT64 &&
+        ge::GetPrimaryFormat(weightDesc->GetFormat().GetStorageFormat()) == ge::FORMAT_FRACTAL_NZ) {
+        return TilingRegistry::GetInstance().DoTilingImpl(context, {GMMSQ_KGROUP_TILING_TEMPLATE});
+    }
     if (compileInfoPtr->npuArch_ != static_cast<int32_t>(NpuArch::DAV_9201) &&
         compileInfoPtr->npuArch_ != static_cast<int32_t>(NpuArch::DAV_9202)) {
         const auto* attrs = context->GetAttrs();
@@ -242,6 +256,8 @@ ASCENDC_EXTERN_C graphStatus TilingPrepareForGMMSwigluQuantV2(gert::TilingParseC
     compileInfoPtr->supportL12BtBf16 = (platformRes.find("bf16") != std::string::npos);
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, compileInfoPtr->ubSize_);
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L1, compileInfoPtr->l1Size_);
+    ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_A, compileInfoPtr->l0ASize_);
+    ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_B, compileInfoPtr->l0BSize_);
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_C, compileInfoPtr->l0CSize_);
     OP_LOGD(context->GetNodeName(), "ubSize is %lu, aicNum is %u.", compileInfoPtr->ubSize_, compileInfoPtr->aicNum_);
     return GRAPH_SUCCESS;

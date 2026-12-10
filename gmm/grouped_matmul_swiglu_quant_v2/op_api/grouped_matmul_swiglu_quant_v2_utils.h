@@ -16,6 +16,7 @@
 #include "log/log.h"
 #include "common/include/op_host/op_const_def_transformer.h"
 
+#include <limits>
 #include <sstream>
 #include <vector>
 
@@ -154,6 +155,28 @@ constexpr int64_t MXA8W4_K_MIN = 32LL;
 constexpr int64_t MXA8W4_N_ALIGN = 128LL;
 constexpr int64_t MXA8W4_N_MIN = 128LL;
 constexpr int64_t MXA8W4_SCALE_BLOCK = 128LL;
+constexpr int64_t A8W4_MAX_EXPERT_NUM = 1024L;
+constexpr int64_t A8W4_K_MIN = 16L;
+constexpr int64_t A8W4_K_MAX = 20000L;
+constexpr int64_t A8W4_K_ALIGN = 16L;
+constexpr int64_t A8W4_N_MIN = 64L;
+constexpr int64_t A8W4_N_MAX = 10240L;
+constexpr int64_t A8W4_N_ALIGN = 64L;
+constexpr int64_t A8W4_NZ_C0_SIZE = 64L;
+constexpr int64_t A8W4_INT4_PER_INT32 = 8L;
+constexpr size_t A8W4_X_DIM = 2UL;
+constexpr size_t A8W4_X_SCALE_DIM = 1UL;
+constexpr size_t A8W4_GROUP_LIST_DIM = 1UL;
+constexpr size_t A8W4_OUTPUT_DIM = 2UL;
+constexpr size_t A8W4_OUTPUT_SCALE_DIM = 1UL;
+constexpr size_t A8W4_SINGLE_WEIGHT_ND_DIM = 3UL;
+constexpr size_t A8W4_SINGLE_WEIGHT_NZ_DIM = 5UL;
+constexpr size_t A8W4_MULTI_WEIGHT_ND_DIM = 2UL;
+constexpr size_t A8W4_MULTI_WEIGHT_NZ_DIM = 4UL;
+constexpr size_t A8W4_SINGLE_WEIGHT_SCALE_PERCHANNEL_DIM = 2UL;
+constexpr size_t A8W4_SINGLE_WEIGHT_SCALE_PERGROUP_DIM = 3UL;
+constexpr size_t A8W4_MULTI_WEIGHT_SCALE_PERCHANNEL_DIM = 1UL;
+constexpr size_t A8W4_MULTI_WEIGHT_SCALE_PERGROUP_DIM = 2UL;
 const std::vector<DataType> X_DTYPE_SUPPORT_LIST = {DataType::DT_FLOAT8_E4M3FN, DataType::DT_FLOAT8_E5M2};
 const std::vector<DataType> X_DTYPE_SUPPORT_LIST_MXFP4_ND = {DataType::DT_FLOAT4_E2M1};
 const std::vector<DataType> X_DTYPE_SUPPORT_LIST_MXFP4_NZ = {DataType::DT_FLOAT4_E2M1, DataType::DT_FLOAT4_E1M2};
@@ -184,6 +207,10 @@ const std::vector<DataType> WEIGHT_DTYPE_SUPPORT_LIST_MXA8W4 = {DataType::DT_FLO
 const std::vector<DataType> WEIGHT_DTYPE_SUPPORT_LIST_HIF4 = {Ops::Transformer::DT_HIFLOAT4};
 const std::vector<DataType> HIF4_SCALE_DTYPE_SUPPORT_LIST = {Ops::Transformer::DT_HIFLOAT4_SCALE};
 const std::vector<DataType> HIF4_OUTPUT_DTYPE_SUPPORT_LIST = {Ops::Transformer::DT_HIFLOAT4};
+const std::vector<DataType> X_DTYPE_SUPPORT_LIST_A8W4 = {DataType::DT_INT8};
+const std::vector<DataType> WEIGHT_DTYPE_SUPPORT_LIST_A8W4 = {DataType::DT_INT4};
+const std::vector<DataType> WEIGHT_SCALE_DTYPE_SUPPORT_LIST_A8W4 = {DataType::DT_UINT64};
+const std::vector<DataType> OUTPUT_DTYPE_SUPPORT_LIST_A8W4 = {DataType::DT_INT8};
 
 inline bool IsFp8Dtype(DataType dtype)
 {
@@ -226,6 +253,9 @@ inline const char* GetGroupedMatmulSwigluQuantV2ScenarioName(const GroupedMatmul
     if (params.x == nullptr || params.weight == nullptr || params.weight->Size() == 0 ||
         (*params.weight)[0] == nullptr) {
         return "unknown";
+    }
+    if (params.isA8W4) {
+        return "A8W4";
     }
     DataType xDtype = params.x->GetDataType();
     DataType weightDtype = (*params.weight)[0]->GetDataType();
@@ -1229,14 +1259,308 @@ protected:
         return true;
     }
 
+    bool IsA8W4Scenario() const
+    {
+        return gmmDsqParams_.isA8W4;
+    }
+
+    bool IsA8W4SinglePackedWeight() const
+    {
+        const size_t wSize = gmmDsqParams_.weight->Size();
+        const size_t w0DimNum = (*gmmDsqParams_.weight)[0]->GetViewShape().GetDimNum();
+        return wSize == SINGLE_TENSOR_SIZE &&
+               (w0DimNum == A8W4_SINGLE_WEIGHT_ND_DIM || w0DimNum == A8W4_SINGLE_WEIGHT_NZ_DIM);
+    }
+
+    bool CheckAttrsForA8W4()
+    {
+        if (op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_3510) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                apiName_.c_str(), "npuArch",
+                std::to_string(static_cast<int32_t>(op::GetCurrentPlatformInfo().GetCurNpuArch())),
+                "A8W4 WeightNZ is only supported on Ascend950");
+            return false;
+        }
+        constexpr char WEIGHT_NZ_V2_API_NAME[] = "aclnnGroupedMatmulSwigluQuantWeightNzV2GetWorkspaceSize";
+        if (apiName_ != WEIGHT_NZ_V2_API_NAME) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                apiName_.c_str(), "api", apiName_,
+                "A8W4 on Ascend950 only supports aclnnGroupedMatmulSwigluQuantWeightNzV2");
+            return false;
+        }
+        if (gmmDsqParams_.dequantMode != 0 && gmmDsqParams_.dequantMode != 1) {
+            OP_LOGE_FOR_INVALID_VALUE(apiName_.c_str(), "dequantMode", std::to_string(gmmDsqParams_.dequantMode),
+                                      "{0, 1}");
+            return false;
+        }
+        if (gmmDsqParams_.groupListType != 0 && gmmDsqParams_.groupListType != 1) {
+            OP_LOGE_FOR_INVALID_VALUE(apiName_.c_str(), "groupListType", std::to_string(gmmDsqParams_.groupListType),
+                                      "{0, 1}");
+            return false;
+        }
+        if (gmmDsqParams_.smoothScale != nullptr) {
+            OP_LOGE_FOR_INVALID_VALUE(apiName_.c_str(), "smoothScale", "nonnull", "nullptr");
+            return false;
+        }
+        if (gmmDsqParams_.transposeWeight) {
+            OP_LOGE_FOR_INVALID_VALUE(apiName_.c_str(), "transposeWeight", "true", "false");
+            return false;
+        }
+        // A5 A8W4 does not consume weightAssistMatrix and normalizes quantMode for InferShape/l0op.
+        gmmDsqParams_.weightAssistMatrix = nullptr;
+        gmmDsqParams_.quantMode = QUNAT_MODE_PERTOKEN;
+        return true;
+    }
+
+    bool UnpackInt32ToInt4ForA8W4(const aclTensor* weight) const
+    {
+        auto* weightS4 = const_cast<aclTensor*>(weight);
+        op::Shape viewShape = weightS4->GetViewShape();
+        const size_t viewLastIdx = viewShape.GetDimNum() - 1;
+        if (viewShape.GetDim(viewLastIdx) > std::numeric_limits<int64_t>::max() / A8W4_INT4_PER_INT32) {
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(apiName_.c_str(), "weight", ViewShapeToString(weight),
+                                                  "packed INT32 weight dimension overflows int64 on unpack");
+            return false;
+        }
+        viewShape[viewLastIdx] = viewShape.GetDim(viewLastIdx) * A8W4_INT4_PER_INT32;
+        weightS4->SetViewShape(viewShape);
+        weightS4->SetDataType(DataType::DT_INT4);
+
+        op::Strides newStride = weightS4->GetViewStrides();
+        for (size_t idx = 0; idx + 1 < newStride.size(); ++idx) {
+            if (newStride[idx] > std::numeric_limits<int64_t>::max() / A8W4_INT4_PER_INT32) {
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(apiName_.c_str(), "weight", ViewShapeToString(weight),
+                                                      "packed INT32 weight stride overflows int64 on unpack");
+                return false;
+            }
+            newStride[idx] *= A8W4_INT4_PER_INT32;
+        }
+        weightS4->SetViewStrides(newStride);
+
+        if (weightS4->GetStorageFormat() == op::Format::FORMAT_FRACTAL_NZ) {
+            auto storageShape = weightS4->GetStorageShape();
+            const size_t storageDim = storageShape.GetDimNum();
+            if (storageDim > 0) {
+                if (storageShape.GetDim(storageDim - 1) > std::numeric_limits<int64_t>::max() / A8W4_INT4_PER_INT32) {
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(apiName_.c_str(), "weight", ViewShapeToString(weight),
+                                                          "packed INT32 weight storage dimension overflows int64");
+                    return false;
+                }
+                storageShape[storageDim - 1] *= A8W4_INT4_PER_INT32;
+                weightS4->SetStorageShape(storageShape);
+            }
+        }
+        return true;
+    }
+
+    bool CheckInputOutDimsForA8W4()
+    {
+        GMM_SWIGLU_CHECK_DIM(gmmDsqParams_.x->GetViewShape().GetDimNum(), A8W4_X_DIM, "x", return false);
+        GMM_SWIGLU_CHECK_DIM(gmmDsqParams_.xScale->GetViewShape().GetDimNum(), A8W4_X_SCALE_DIM, "xScale",
+                             return false);
+        GMM_SWIGLU_CHECK_DIM(gmmDsqParams_.groupList->GetViewShape().GetDimNum(), A8W4_GROUP_LIST_DIM, "groupList",
+                             return false);
+        GMM_SWIGLU_CHECK_DIM(gmmDsqParams_.output->GetViewShape().GetDimNum(), A8W4_OUTPUT_DIM, "output", return false);
+        GMM_SWIGLU_CHECK_DIM(gmmDsqParams_.outputScale->GetViewShape().GetDimNum(), A8W4_OUTPUT_SCALE_DIM,
+                             "outputScale", return false);
+
+        const size_t wSize = gmmDsqParams_.weight->Size();
+        const size_t wsSize = gmmDsqParams_.weightScale->Size();
+        if (wSize == 0 || wSize != wsSize) {
+            OP_LOGE_FOR_INVALID_TENSORNUMS_WITH_REASON(
+                apiName_.c_str(), "weight and weightScale",
+                "weight=" + std::to_string(wSize) + ", weightScale=" + std::to_string(wsSize),
+                "weight and weightScale must have the same non-zero number of tensors");
+            return false;
+        }
+
+        const bool isSinglePacked = IsA8W4SinglePackedWeight();
+        const size_t expectedScaleDim = isSinglePacked ?
+                                            (gmmDsqParams_.dequantMode == 0 ? A8W4_SINGLE_WEIGHT_SCALE_PERCHANNEL_DIM :
+                                                                              A8W4_SINGLE_WEIGHT_SCALE_PERGROUP_DIM) :
+                                            (gmmDsqParams_.dequantMode == 0 ? A8W4_MULTI_WEIGHT_SCALE_PERCHANNEL_DIM :
+                                                                              A8W4_MULTI_WEIGHT_SCALE_PERGROUP_DIM);
+        const DataType firstWeightDtype = (*gmmDsqParams_.weight)[0]->GetDataType();
+        const DataType firstWeightScaleDtype = (*gmmDsqParams_.weightScale)[0]->GetDataType();
+
+        for (size_t i = 0; i < wSize; ++i) {
+            const aclTensor* w = (*gmmDsqParams_.weight)[i];
+            const aclTensor* wScale = (*gmmDsqParams_.weightScale)[i];
+            const size_t wViewDim = w->GetViewShape().GetDimNum();
+            const size_t wStorageDim = w->GetStorageShape().GetDimNum();
+            if (isSinglePacked) {
+                GMM_SWIGLU_CHECK_DIM(wStorageDim, A8W4_SINGLE_WEIGHT_NZ_DIM, "weight storage shape", return false);
+            } else {
+                if (wViewDim != A8W4_MULTI_WEIGHT_ND_DIM && wViewDim != A8W4_MULTI_WEIGHT_NZ_DIM) {
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(apiName_.c_str(), "weight", std::to_string(wViewDim), "{2, 4}");
+                    return false;
+                }
+                GMM_SWIGLU_CHECK_DIM(wStorageDim, A8W4_MULTI_WEIGHT_NZ_DIM, "weight storage shape", return false);
+            }
+            GMM_SWIGLU_CHECK_DIM(wScale->GetViewShape().GetDimNum(), expectedScaleDim, "weightScale", return false);
+
+            if (IsTransposeLastTwoDims(w)) {
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(apiName_.c_str(), "weight", ViewShapeToString(w),
+                                                      "A8W4 weight must not be transposed");
+                return false;
+            }
+            if (w->GetDataType() != firstWeightDtype) {
+                OP_LOGE_FOR_INVALID_DTYPE(apiName_.c_str(), "weight", op::ToString(w->GetDataType()).GetString(),
+                                          op::ToString(firstWeightDtype).GetString());
+                return false;
+            }
+            if (wScale->GetDataType() != firstWeightScaleDtype) {
+                OP_LOGE_FOR_INVALID_DTYPE(apiName_.c_str(), "weightScale",
+                                          op::ToString(wScale->GetDataType()).GetString(),
+                                          op::ToString(firstWeightScaleDtype).GetString());
+                return false;
+            }
+        }
+
+        for (size_t i = 0; i < wSize; ++i) {
+            const aclTensor* w = (*gmmDsqParams_.weight)[i];
+            if (w->GetDataType() == DataType::DT_INT32 && !UnpackInt32ToInt4ForA8W4(w)) {
+                return false;
+            }
+            const aclTensor* wScale = (*gmmDsqParams_.weightScale)[i];
+            if (wScale->GetDataType() == DataType::DT_INT64) {
+                const_cast<aclTensor*>(wScale)->SetDataType(DataType::DT_UINT64);
+            }
+        }
+        return true;
+    }
+
+    bool CheckInputOutShapeForA8W4()
+    {
+        const int64_t m = gmmDsqParams_.x->GetViewShape().GetDim(0);
+        const int64_t k = gmmDsqParams_.x->GetViewShape().GetDim(1);
+        const size_t wSize = gmmDsqParams_.weight->Size();
+        const bool isSinglePacked = IsA8W4SinglePackedWeight();
+        const op::Shape& ws0Shape = (*gmmDsqParams_.weightScale)[0]->GetViewShape();
+
+        const int64_t e =
+            isSinglePacked ? (*gmmDsqParams_.weight)[0]->GetViewShape().GetDim(0) : static_cast<int64_t>(wSize);
+        const int64_t g = isSinglePacked ? (gmmDsqParams_.dequantMode == 1 ? ws0Shape.GetDim(1) : 1L) :
+                                           (gmmDsqParams_.dequantMode == 1 ? ws0Shape.GetDim(0) : 1L);
+        const int64_t n = isSinglePacked ? (gmmDsqParams_.dequantMode == 1 ? ws0Shape.GetDim(2) : ws0Shape.GetDim(1)) :
+                                           (gmmDsqParams_.dequantMode == 1 ? ws0Shape.GetDim(1) : ws0Shape.GetDim(0));
+
+        // Bound the weight expert count E separately; groupList may contain fewer entries.
+        if (e < 1 || e > A8W4_MAX_EXPERT_NUM) {
+            OP_LOGE_FOR_INVALID_VALUE(apiName_.c_str(), "E", std::to_string(e), "[1, 1024]");
+            return false;
+        }
+        if (k < A8W4_K_MIN || k >= A8W4_K_MAX || k % A8W4_K_ALIGN != 0) {
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(apiName_.c_str(), "x", ViewShapeToString(gmmDsqParams_.x),
+                                                  "A8W4 requires 16 <= K < 20000 and K % 16 == 0");
+            return false;
+        }
+        if (n < A8W4_N_MIN || n > A8W4_N_MAX || n % A8W4_N_ALIGN != 0) {
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(apiName_.c_str(), "weightScale",
+                                                  ViewShapeToString((*gmmDsqParams_.weightScale)[0]),
+                                                  "A8W4 requires 64 <= N <= 10240 and N % 64 == 0");
+            return false;
+        }
+        if (g < 1 || k % g != 0) {
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(apiName_.c_str(), "weightScale",
+                                                  ViewShapeToString((*gmmDsqParams_.weightScale)[0]),
+                                                  "A8W4 requires G >= 1 and K % G == 0");
+            return false;
+        }
+
+        GMM_SWIGLU_CHECK_SHAPE(gmmDsqParams_.xScale, "xScale", (op::Shape{m}), return false);
+        GMM_SWIGLU_CHECK_SHAPE(gmmDsqParams_.output, "output", (op::Shape{m, n / SWIGLU_SPLIT_FACTOR}), return false);
+        GMM_SWIGLU_CHECK_SHAPE(gmmDsqParams_.outputScale, "outputScale", (op::Shape{m}), return false);
+
+        const int64_t groupListLen = gmmDsqParams_.groupList->GetViewShape().GetDim(0);
+        if (groupListLen < 0 || groupListLen > e) {
+            OP_LOGE_FOR_INVALID_LISTSIZE(apiName_.c_str(), "groupList", std::to_string(groupListLen),
+                                         "[0, " + std::to_string(e) + "]");
+            return false;
+        }
+
+        const op::Shape expectedWsShape = isSinglePacked ?
+                                              (gmmDsqParams_.dequantMode == 0 ? op::Shape{e, n} : op::Shape{e, g, n}) :
+                                              (gmmDsqParams_.dequantMode == 0 ? op::Shape{n} : op::Shape{g, n});
+        const op::Shape expectedNdViewShape = isSinglePacked ? op::Shape{e, k, n} : op::Shape{k, n};
+        // Use the NZ block size to derive the storage shape; A8W4_K_ALIGN only constrains logical K.
+        const op::Shape expectedNzShape =
+            isSinglePacked ? op::Shape{e, n / A8W4_NZ_C0_SIZE, k / NZ_INNER_SIZE, NZ_INNER_SIZE, A8W4_NZ_C0_SIZE} :
+                             op::Shape{n / A8W4_NZ_C0_SIZE, k / NZ_INNER_SIZE, NZ_INNER_SIZE, A8W4_NZ_C0_SIZE};
+        const size_t nzViewDim = isSinglePacked ? A8W4_SINGLE_WEIGHT_NZ_DIM : A8W4_MULTI_WEIGHT_NZ_DIM;
+
+        for (size_t i = 0; i < wSize; ++i) {
+            const aclTensor* w = (*gmmDsqParams_.weight)[i];
+            const aclTensor* wScale = (*gmmDsqParams_.weightScale)[i];
+            GMM_SWIGLU_CHECK_SHAPE(wScale, "weightScale", expectedWsShape, return false);
+            if (w->GetStorageShape() != expectedNzShape) {
+                OP_LOGE_FOR_INVALID_SHAPE(apiName_.c_str(), "weight storage shape",
+                                          op::ToString(w->GetStorageShape()).GetString(),
+                                          op::ToString(expectedNzShape).GetString());
+                return false;
+            }
+            if (w->GetViewShape().GetDimNum() == nzViewDim) {
+                GMM_SWIGLU_CHECK_SHAPE(w, "weight", expectedNzShape, return false);
+            } else {
+                GMM_SWIGLU_CHECK_SHAPE(w, "weight", expectedNdViewShape, return false);
+            }
+        }
+        return true;
+    }
+
+    bool CheckA8W4DtypeValid(const aclTensor* x, const aclTensor* xScale, const aclTensor* groupList,
+                             const aclTensor* output, const aclTensor* outputScale)
+    {
+        GMM_SWIGLU_CHECK_DTYPE(x, "x", X_DTYPE_SUPPORT_LIST_A8W4, return false);
+        GMM_SWIGLU_CHECK_DTYPE(xScale, "xScale", X_SCALE_DTYPE_SUPPORT_LIST_PERTOKEN, return false);
+        GMM_SWIGLU_CHECK_DTYPE(groupList, "groupList", GROUP_LIST_DTYPE_SUPPORT_LIST, return false);
+        GMM_SWIGLU_CHECK_DTYPE(output, "output", OUTPUT_DTYPE_SUPPORT_LIST_A8W4, return false);
+        GMM_SWIGLU_CHECK_DTYPE(outputScale, "outputScale", QUANTSCALEOUT_DTYPE_SUPPORT_LIST_PERTOKEN, return false);
+        for (size_t i = 0; i < gmmDsqParams_.weight->Size(); ++i) {
+            GMM_SWIGLU_CHECK_DTYPE((*gmmDsqParams_.weight)[i], "weight", WEIGHT_DTYPE_SUPPORT_LIST_A8W4, return false);
+            GMM_SWIGLU_CHECK_DTYPE((*gmmDsqParams_.weightScale)[i], "weightScale", WEIGHT_SCALE_DTYPE_SUPPORT_LIST_A8W4,
+                                   return false);
+        }
+        return true;
+    }
+
+    bool CheckFormatForA8W4()
+    {
+        for (size_t i = 0; i < gmmDsqParams_.weight->Size(); ++i) {
+            const aclTensor* weight = (*gmmDsqParams_.weight)[i];
+            if (weight->GetStorageFormat() != op::Format::FORMAT_FRACTAL_NZ) {
+                OP_LOGE_FOR_INVALID_FORMAT(apiName_.c_str(), "weight",
+                                           op::ToString(weight->GetStorageFormat()).GetString(), "FORMAT_FRACTAL_NZ");
+                return false;
+            }
+            GMM_SWIGLU_CHECK_FORMAT((*gmmDsqParams_.weightScale)[i], "weightScale", "ND", return false);
+        }
+        GMM_SWIGLU_CHECK_FORMAT(gmmDsqParams_.x, "x", "ND", return false);
+        GMM_SWIGLU_CHECK_FORMAT(gmmDsqParams_.xScale, "xScale", "ND", return false);
+        GMM_SWIGLU_CHECK_FORMAT(gmmDsqParams_.groupList, "groupList", "ND", return false);
+        GMM_SWIGLU_CHECK_FORMAT(gmmDsqParams_.output, "output", "ND", return false);
+        GMM_SWIGLU_CHECK_FORMAT(gmmDsqParams_.outputScale, "outputScale", "ND", return false);
+        return true;
+    }
+
     bool CheckEmptyTensor() override
     {
+        if (IsA8W4Scenario()) {
+            return GroupedMatmulSwigluQuantHandler::CheckEmptyTensor();
+        }
         // Empty tensors remain subject to the logical shape checks below.
         return true;
     }
 
     bool CheckInputOutDims() override
     {
+        if (IsA8W4Scenario()) {
+            if (!CheckAttrsForA8W4()) {
+                OP_LOGE(ACLNN_ERR_PARAM_INVALID, "In op [%s], when A8W4, CheckAttrsForA8W4 failed.", opName_.c_str());
+                return false;
+            }
+            return CheckInputOutDimsForA8W4();
+        }
         if (!CheckAttrs()) {
             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "In op [%s], when %s, CheckAttrs failed.", opName_.c_str(),
                     GetGroupedMatmulSwigluQuantV2ScenarioName(gmmDsqParams_));
@@ -1324,6 +1648,9 @@ protected:
 
     bool CheckInputOutShape() override
     {
+        if (IsA8W4Scenario()) {
+            return CheckInputOutShapeForA8W4();
+        }
         int64_t groupListLen = gmmDsqParams_.groupList->GetViewShape().GetDim(0);
         if (groupListLen > MAX_GROUP_LIST_SIZE) {
             std::string gotStr = BuildLogValue("length", groupListLen);
@@ -1473,9 +1800,13 @@ protected:
     {
         const auto& xDtypeSupportListMxfp4 = GetXSupportListMxfp4(weight);
         const auto& weightDtypeSupportListMxfp4 = GetWeightSupportListMxfp4(weight);
-        const char* dtypeSupportList = IsMxfp4WeightNzFormat(weight) ?
+        bool a8w4WeightInt4Supported = op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510 &&
+                                       weight->GetStorageFormat() == op::Format::FORMAT_FRACTAL_NZ;
+        const char* dtypeSupportList =
+            a8w4WeightInt4Supported ? "{INT8, INT4, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1, FLOAT4_E1M2}" :
+                                      (IsMxfp4WeightNzFormat(weight) ?
                                            "{INT8, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1, FLOAT4_E1M2}" :
-                                           "{INT8, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1}";
+                                           "{INT8, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1}");
         bool xDtypeNotSupported =
             std::find(X_DTYPE_SUPPORT_LIST.begin(), X_DTYPE_SUPPORT_LIST.end(), xDtype) == X_DTYPE_SUPPORT_LIST.end();
         bool xDtypeNotSupportedMxfp4 = std::find(xDtypeSupportListMxfp4.begin(), xDtypeSupportListMxfp4.end(),
@@ -1499,7 +1830,8 @@ protected:
             std::find(XW_DTYPE_SUPPORT_LIST_PERTOKEN.begin(), XW_DTYPE_SUPPORT_LIST_PERTOKEN.end(), weightDtype) ==
             XW_DTYPE_SUPPORT_LIST_PERTOKEN.end();
         if (weightDtypeNotSupported && weightDtypeNotSupportedMxfp4 && weightDtypeNotSupportedPertoken &&
-            !(hif4Supported && weightDtype == Ops::Transformer::DT_HIFLOAT4)) {
+            !(hif4Supported && weightDtype == Ops::Transformer::DT_HIFLOAT4) &&
+            !(a8w4WeightInt4Supported && weightDtype == DataType::DT_INT4)) {
             OP_LOGE_FOR_INVALID_DTYPE(apiName_.c_str(), "weight", op::ToString(weightDtype).GetString(),
                                       dtypeSupportList);
             return false;
@@ -1510,6 +1842,9 @@ protected:
     bool CheckQuantModeDtype(DataType xDtype, DataType weightDtype, const aclTensor* x, const aclTensor* xScale,
                              const aclTensor* groupList, const aclTensor* output, const aclTensor* outputScale)
     {
+        if (IsA8W4Scenario()) {
+            return CheckA8W4DtypeValid(x, xScale, groupList, output, outputScale);
+        }
         if (gmmDsqParams_.quantMode == QUNAT_MODE_MX &&
             (xDtype == DataType::DT_FLOAT8_E4M3FN || xDtype == DataType::DT_FLOAT8_E5M2) &&
             (weightDtype == DataType::DT_FLOAT8_E4M3FN || weightDtype == DataType::DT_FLOAT8_E5M2)) {
@@ -1580,6 +1915,9 @@ protected:
     bool CheckFormat() override
     {
         const auto npuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
+        if (IsA8W4Scenario()) {
+            return CheckFormatForA8W4();
+        }
         size_t wLength = gmmDsqParams_.weight->Size();
         for (size_t i = 0; i < wLength; i++) {
             const aclTensor* weightScale = (*gmmDsqParams_.weightScale)[i];
