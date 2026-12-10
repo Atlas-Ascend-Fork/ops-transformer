@@ -39,10 +39,10 @@
   当前支持以下量化场景：
 
   - **非量化场景**（`quant_mode=NO_QUANT`，0，默认）：Q/K/V 均为 float16 或 bfloat16；
-  - **FP8场景**（`quant_mode=FP8_QUANT`，1）：Q/K/V 均为 float8_e4m3fn，携带 FP32 反量化缩放因子，输出反量化为 float16 或 bfloat16；
+  - **FP8场景**（`quant_mode=FP8_QUANT`，1）：Q/K/V 均为 float8_e4m3fn，携带 FLOAT32 反量化缩放因子，输出反量化为 float16 或 bfloat16；
   - **MXFP4场景**（`quant_mode=MXFP4_OCP_QUANT`/`MXFP4_CX_QUANT`，2/3）：Q/K/V 为 float4_e2m1fn_x2（以 uint8 传入），携带 float8_e8m0fnu descale 张量，输出反量化为 float16 或 bfloat16；
   - **MXFP8场景**（`quant_mode=MXFP8_OCP_QUANT`，4）：Q/K/V 为 float8_e4m3fn，携带 float8_e8m0fnu descale 张量，输出反量化为 float16 或 bfloat16；
-  - **HIF8场景**（`quant_mode=HIF8_QKVP_PERTENSOR_QUANT`，5）：Q/K/V 以 uint8 传入并按 HIFLOAT8 解释，分别提供 FP32 per-tensor 反量化缩放因子；softmax 结果 P 的量化缩放因子可选，输出为 float16 或 bfloat16。
+  - **HIF8场景**（`quant_mode=HIF8_QKVP_PERTENSOR_QUANT`，5）：Q/K/V 以 uint8 传入并按 HIFLOAT8 解释，分别提供 FLOAT32 per-tensor 反量化缩放因子；softmax 结果 P 的量化缩放因子可选，输出为 float16 或 bfloat16。
   - **QK8/PV4场景**（`quant_mode=QK_MXFP8_PV_MXFP4_OCP_QUANT`/`QK_MXFP8_PV_MXFP4_CX_QUANT`，6/7）：Q/K 为 float8_e4m3fn，V 为打包成 uint8 的 float4_e2m1fn_x2。Q/K/V 均使用 E8M0 反量化缩放因子，输出为 float16 或 bfloat16。
 
 - **计算公式**：
@@ -108,11 +108,11 @@ cann_ops_transformer.block_sparse_attention(
 | 枚举名 | 值 | 含义 |
 | :--- | :---: | :--- |
 | `NO_QUANT` | 0 | 非量化（默认值）。Q/K/V 为 float16 或 bfloat16 |
-| `FP8_QUANT` | 1 | FP8 量化。Q/K/V 为 float8_e4m3fn，携带 FP32 反量化缩放因子 |
+| `FP8_QUANT` | 1 | FP8 量化。Q/K/V 为 float8_e4m3fn，携带 FLOAT32 反量化缩放因子 |
 | `MXFP4_OCP_QUANT` | 2 | MXFP4 OCP 量化，量化 scale 向下截断。Q/K/V 以 uint8 传入（float4_e2m1fn_x2） |
 | `MXFP4_CX_QUANT` | 3 | MXFP4 CX 量化，自定义量化量程，量化 scale 向上截断 |
 | `MXFP8_OCP_QUANT` | 4 | MXFP8 OCP 量化。Q/K/V 为 float8_e4m3fn，scale 为 float8_e8m0fnu |
-| `HIF8_QKVP_PERTENSOR_QUANT` | 5 | HIF8 per-tensor 量化。Q/K/V 以 uint8 传入并按 HIFLOAT8 解释，q/k/v 反量化 scale 为 float32、shape 为 [1] |
+| `HIF8_QKVP_PERTENSOR_QUANT` | 5 | HIF8 per-tensor 量化。Q/K/V 以 uint8 传入并按 HIFLOAT8 解释，q/k/v 反量化 scale 为 FLOAT32、shape 为 [1] |
 | `QK_MXFP8_PV_MXFP4_OCP_QUANT` | 6 | QK8/PV4 OCP 量化 |
 | `QK_MXFP8_PV_MXFP4_CX_QUANT` | 7 | QK8/PV4 CX 量化，可通过 `dst_type_max` 指定量程 |
 
@@ -145,10 +145,10 @@ cann_ops_transformer.block_sparse_attention(
 | dst_type_max | float | 可选 | MXFP4 CX或QK8/PV4 CX量化时传入的自定义量化量程，默认0.0 | double | - | - | - |
 | atten_mask | Tensor | 可选 | 公式中的atten_mask，当前不支持，必须为None | int8 | ND | 2 | × |
 | block_table | Tensor | 可选 | Block表，用于PagedAttention，当前不支持，必须为None | int32 | ND | 2 | × |
-| q_dequant_scale | Tensor | 可选 | query的反量化缩放因子 | float32/float8_e8m0fnu | ND | 见「约束说明」 | × |
-| k_dequant_scale | Tensor | 可选 | key的反量化缩放因子 | float32/float8_e8m0fnu | ND | 见「约束说明」 | × |
-| v_dequant_scale | Tensor | 可选 | value的反量化缩放因子 | float32/float8_e8m0fnu | ND | 见「约束说明」 | × |
-| p_quant_scale | Tensor | 可选 | softmax结果P的量化缩放因子。仅`quant_mode=HIF8_QKVP_PERTENSOR_QUANT`（5）支持，可传入float32、shape为[1]的Tensor；传入None时默认使用16.0。其他模式必须为None | float32 | ND | 见「约束说明」 | × |
+| q_dequant_scale | Tensor | 可选 | query的反量化缩放因子 | FLOAT32/float8_e8m0fnu | ND | 见「约束说明」 | × |
+| k_dequant_scale | Tensor | 可选 | key的反量化缩放因子 | FLOAT32/float8_e8m0fnu | ND | 见「约束说明」 | × |
+| v_dequant_scale | Tensor | 可选 | value的反量化缩放因子 | FLOAT32/float8_e8m0fnu | ND | 见「约束说明」 | × |
+| p_quant_scale | Tensor | 可选 | softmax结果P的量化缩放因子。仅`quant_mode=HIF8_QKVP_PERTENSOR_QUANT`（5）支持，可传入FLOAT32、shape为[1]的Tensor；传入None时默认使用16.0。其他模式必须为None | FLOAT32 | ND | 见「约束说明」 | × |
 | attention_out_dtype | ScalarType | 可选 | attentionOut的数据类型，默认None。`quant_mode=NO_QUANT`（0）时默认与query一致；其余量化模式必选，仅支持float16/bfloat16 | - | - | - | - |
 
 ## 返回值说明
@@ -156,7 +156,7 @@ cann_ops_transformer.block_sparse_attention(
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度 | 非连续Tensor |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | attention_out | Tensor | 必选 | 公式中的attentionOut | float16/bfloat16 | ND | 与query一致（MXFP4量化时，query以uint8伪装传入且存储维为D/2，attentionOut为反量化后的浮点输出，最后一维为逻辑headDim，即2*(D/2)=D） | × |
-| softmax_lse | Tensor | 可选 | Softmax计算的log-sum-exp中间结果，`return_softmax_lse`为True时输出，否则输出空Tensor {0} | float32 | ND | <ul><li>TND: [Tq, Nq, 1]</li><li>BNSD: [B, Nq, Sq, 1]</li><li>BSND: [B, Sq, Nq, 1]</li></ul> | × |
+| softmax_lse | Tensor | 可选 | Softmax计算的log-sum-exp中间结果，`return_softmax_lse`为True时输出，否则输出空Tensor {0} | FLOAT32 | ND | <ul><li>TND: [Tq, Nq, 1]</li><li>BNSD: [B, Nq, Sq, 1]</li><li>BSND: [B, Sq, Nq, 1]</li></ul> | × |
 
 ## 约束说明
 
@@ -175,9 +175,9 @@ cann_ops_transformer.block_sparse_attention(
 - actual_seq_lengths在q_input_layout为"TND"时必选；actual_seq_lengths_kv在kv_input_layout为"TND"时必选；两者必须同时配置或同时不配置，仅配置其中之一将被拦截。
 - qSeqlen和kvSeqlen不需要被block_shape整除，支持非对齐场景，实际分块数通过向上取整计算。
 - inner_precise仅支持配置0、1或4：
-  - 0：online softmax和rescale全部采取fp32数据类型；
-  - 1：仅支持query、key、value均为fp16时配置，全部采取fp16数据类型，性能更好但精度较低；
-  - 4：混合精度运算，online softmax采取fp16/bf16，rescale采取fp32。
+  - 0：online softmax和rescale全部采取FLOAT32数据类型；
+  - 1：仅支持query、key、value均为FLOAT16时配置，全部采取FLOAT16数据类型，性能更好但精度较低；
+  - 4：混合精度运算，online softmax采取FLOAT16/BFLOAT16，rescale采取FLOAT32。
   <!-- npu="950,A3,910b" id9 -->
   - <term>Ascend 950PR&950DT系列产品</term>上，float16/bfloat16输入支持配置为0或4，FP8/MXFP4/MXFP8量化（`quant_mode=FP8_QUANT`/`MXFP4_OCP_QUANT`/`MXFP4_CX_QUANT`/`MXFP8_OCP_QUANT`，1/2/3/4）以及 QK8/PV4（6/7）仅支持4，HIF8量化（`quant_mode=HIF8_QKVP_PERTENSOR_QUANT`，5）仅支持0；<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>仅支持配置为0或1。
   <!-- end id9 -->
@@ -192,7 +192,7 @@ cann_ops_transformer.block_sparse_attention(
 
 - 仅<term>Ascend 950PR&950DT系列产品</term>支持。
 - query、key、value必须同时为float8_e4m3fn，且必须同时提供q_dequant_scale、k_dequant_scale、v_dequant_scale三个反量化缩放因子。
-- 反量化缩放因子的数据类型必须为float32：
+- 反量化缩放因子的数据类型必须为FLOAT32：
   - q_dequant_scale：shape为[Batch, HeadNum, ceilDiv(maxQSeqLength, 128), 1]，在QK矩阵乘法时对query进行反量化；
   - k_dequant_scale：shape为[Batch, KVHeadNum, ceilDiv(maxKVSeqLength, 256), 1]或[Batch, KVHeadNum, ceilDiv(maxKVSeqLength, 512), 1]，在QK矩阵乘法时对key进行反量化；
   - v_dequant_scale：shape与k_dequant_scale一致，在PV矩阵乘法时对value进行反量化。
@@ -249,13 +249,13 @@ cann_ops_transformer.block_sparse_attention(
 
 - 仅<term>Ascend 950PR&950DT系列产品</term>支持。query、key、value必须同时为uint8，并按HIFLOAT8编码解释；HIFLOAT8输入必须使用`quant_mode=HIF8_QKVP_PERTENSOR_QUANT`（5）。
 - q_input_layout与kv_input_layout必须一致，仅支持"TND"、"BNSD"、"BSND"；query、key、value的D轴仅支持64或128。
-- q_dequant_scale、k_dequant_scale、v_dequant_scale必须同时传入，均为float32、shape为[1]，分别作为整个query、key、value张量共用的反量化缩放因子；不支持per-token或per-channel缩放因子。
-- p_quant_scale可选。传入时必须为float32、shape为[1]，且为有限正数，用于softmax结果P的量化；传入None时默认使用16.0。其他量化模式必须为None。
+- q_dequant_scale、k_dequant_scale、v_dequant_scale必须同时传入，均为FLOAT32、shape为[1]，分别作为整个query、key、value张量共用的反量化缩放因子；不支持per-token或per-channel缩放因子。
+- p_quant_scale可选。传入时必须为FLOAT32、shape为[1]，且为有限正数，用于softmax结果P的量化；传入None时默认使用16.0。其他量化模式必须为None。
 - q_dequant_scale、k_dequant_scale、v_dequant_scale及scale_value必须为有限数；有效缩放因子q_dequant_scale × k_dequant_scale × scale_value必须为有限非负数。上述数值约束由调用者保证，接口仅在算子侧校验缩放因子的类型和shape。
-- inner_precise必须为0，online softmax和rescale均采用float32计算。
+- inner_precise必须为0，online softmax和rescale均采用FLOAT32计算。
 - block_sparse_mask必须传入；block_x和block_y均须为正数且为16的倍数。Q/KV序列长度无需被稀疏块大小整除。
 - mask_type必须为0，atten_mask和block_table必须为None，block_size必须为0，pre_tokens和next_tokens必须为2147483647。
-- attention_out_dtype必须为float16或bfloat16；输出shape与query一致。`return_softmax_lse=True`时可返回float32类型的softmax_lse。
+- attention_out_dtype必须为float16或bfloat16；输出shape与query一致。`return_softmax_lse=True`时可返回FLOAT32类型的softmax_lse。
 - dst_type_max在此模式下不参与计算，建议传入0.0。
 
 ### quant_mode=6/7（QK8/PV4 混合量化）相关约束

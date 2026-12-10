@@ -707,7 +707,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
             <li>注意排布格式带下划线时，下划线左边表示输入query的layout，下划线右边表示输出output的格式。</li>
             <li>query、key、value数据排布格式支持从多种维度解读，其中B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、H（Hidden-Size）表示隐藏层的大小、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸，且满足D=H/N、T表示所有Batch输入样本序列长度的累加和。</li>
             <li>inputLayout=BSH_BNSD、BSND_BNSD、NTD、NTD_TND仅支持Q_D=K_D=V_D都等于64或128，或Q_D=K_D等于192，V_D等于128。</li>
-            <li>inputLayout=BNSD_BSND仅支持Q_D=K_D=V_D都16对齐(output dtype为int8时为32对齐)，或Q_D=K_D等于192，V_D等于128<br></li>
+            <li>inputLayout=BNSD_BSND仅支持Q_D=K_D=V_D都16对齐(output dtype为INT8时为32对齐)，或Q_D=K_D等于192，V_D等于128<br></li>
         </ul>
         </td>
         <td>STRING</td>
@@ -1089,7 +1089,7 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
   <tr>
     <td>numHeads</td>
     <td>ATTR</td>
-    <td>int64</td>
+    <td>INT64</td>
   </tr>
   <tr>
     <td>scaleValue</td>
@@ -1104,12 +1104,12 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
   <tr>
     <td>numKeyValueHeads</td>
     <td>ATTR(OPTIONAL)</td>
-    <td>int64</td>
+    <td>INT64</td>
   </tr>
   <tr>
     <td>innerPrecise</td>
     <td>ATTR(OPTIONAL)</td>
-    <td>int64</td>
+    <td>INT64</td>
   </tr>
   <tr>
     <td>attentionOut</td>
@@ -1135,7 +1135,7 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
   <tr>
     <td>pseType</td>
     <td>ATTR(OPTIONAL)</td>
-    <td>int64</td>
+    <td>INT64</td>
   </tr>
   <tr>
     <td rowspan="4">Mask参数组</td>
@@ -1146,17 +1146,17 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
   <tr>
     <td>preTokens</td>
     <td>ATTR(OPTIONAL)</td>
-    <td>int64</td>
+    <td>INT64</td>
   </tr>
   <tr>
     <td>nextTokens</td>
     <td>ATTR(OPTIONAL)</td>
-    <td>int64</td>
+    <td>INT64</td>
   </tr>
   <tr>
     <td>sparseMode</td>
     <td>ATTR(OPTIONAL)</td>
-    <td>int64</td>
+    <td>INT64</td>
   </tr>
   <tr>
     <td rowspan="2">ActualSeqLen参数组</td>
@@ -1223,22 +1223,22 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
   <tr>
     <td>antiquantMode</td>
     <td>ATTR(OPTIONAL)</td>
-    <td>int64</td>
+    <td>INT64</td>
   </tr>
   <tr>
     <td>keyAntiquantMode</td>
     <td>ATTR(OPTIONAL)</td>
-    <td>int64</td>
+    <td>INT64</td>
   </tr>
   <tr>
     <td>valueAntiquantMode</td>
     <td>ATTR(OPTIONAL)</td>
-    <td>int64</td>
+    <td>INT64</td>
   </tr>
   <tr>
     <td>queryQuantMode</td>
     <td>ATTR(OPTIONAL)</td>
-    <td>int64</td>
+    <td>INT64</td>
   </tr>
   <tr>
     <td rowspan="2">PostQuant参数组</td>
@@ -1260,7 +1260,7 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
   <tr>
     <td>blockSize</td>
     <td>ATTR(OPTIONAL)</td>
-    <td>int64</td>
+    <td>INT64</td>
   </tr>
   <tr>
     <td rowspan="2">LeftPadding参数组</td>
@@ -1805,7 +1805,7 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
       - inputLayout仅支持NTD_TND
       - 仅支持PagedAttention场景，kv cache排布仅支持BnNBsD（blocknum, KV_N, blocksize, D）
       - D仅支持128
-      - Q_S支持[1, 64k]，KV_S支持[0, 256k]
+      - Q_S支持[1, 64K]，KV_S支持[0, 256K]
       - 不支持公共前缀场景、不支持pse场景、不支持alibi场景、不支持左padding场景、不支持tensorlist场景、不支持rope场景、不支持后量化场景
 
 #### <a id="PostQuantChecker"></a>后量化参数组（PostQuantChecker）
@@ -1827,19 +1827,19 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
     - PostQuant场景下，当quantOffset2存在时，quantOffset2应与quantScale2保持相同shape及数据类型
 - 特性交叉约束
   - 公共
-    - PostQuant场景下，当query输入类型不为BF16时，quantScale2仅支持FP32类型
+    - PostQuant场景下，当query输入类型不为BFLOAT16时，quantScale2仅支持FLOAT32类型
   - 非量化
     - PostQuant场景下，当存在prefix时，仅支持输出attentionOut的数据类型为INT8
   - 伪量化
     - PostQuant场景下，输出attentionOut的数据类型仅支持与输入Key、Value数据类型相同。
-    - 当keyAntiquantMode和valueAntiquantMode为per-token或per-token使用page attention管理scale/offset，query数据类型为FP16/BF16且key/value数据类型为FLOAT8_E4M3FN时，不支持叠加后量化
+    - 当keyAntiquantMode和valueAntiquantMode为per-token或per-token使用page attention管理scale/offset，query数据类型为FLOAT16/BFLOAT16且key/value数据类型为FLOAT8_E4M3FN时，不支持叠加后量化
 
 #### Paged Attention参数组
 
 - 单参数约束
   - 公共
     - 入参blockTable需要满足以下条件：
-      - tensor dtype为int32类型
+      - tensor dtype为INT32类型
       - tensor shape为2维，每一维dim value取值均不能为0，第一维长度需等于Batch size，第二维长度不能小于maxBlockNumPerSeq（maxBlockNumPerSeq为每个batch中最大actualSeqLengthsKv对应的block数量）
     - 入参blockSize需要满足以下条件：
       - blockSize需要大于0
@@ -1992,7 +1992,7 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
 
 - 单参数约束
   - 公共
-    - 输出softmaxLse仅支持数据类型FP32
+    - 输出softmaxLse仅支持数据类型FLOAT32
 - 存在性约束
   - 公共
     - softmaxLse场景下，输出softmaxLse不应为空

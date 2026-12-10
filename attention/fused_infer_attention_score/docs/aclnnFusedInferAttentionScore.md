@@ -824,7 +824,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
     - page attention不支持伪量化场景，不支持tensorlist场景，不支持左padding场景。
     - page attention场景下，必须传入actualSeqLengthsKv。
     - page attention场景下，blockTable必须为二维，第一维长度需等于B，第二维长度不能小于maxBlockNumPerSeq（maxBlockNumPerSeq为不同batch中最大actualSeqLengthsKv对应的block数量）。
-    - page attention场景下，不支持query为int8。
+    - page attention场景下，不支持query为INT8。
     - page attention的开启场景下，以下场景输入KV_S需要大于等于maxBlockNumPerSeq * blockSize。
       - 传入attenMask时，如mask shape为(B, 1, Q_S, KV_S)
       - 传入pseShift时，如pseShift shape为(B, N, Q_S, KV_S)
@@ -870,7 +870,7 @@ aclnnStatus aclnnFusedInferAttentionScore(
     - blockSize是用户自定义的参数，该参数的取值会影响page attention的性能，在开启page attention场景下，blockSize需要传入非0值，且blockSize最大不超过512。通常情况下，page attention可以提高吞吐量，但会带来性能上的下降。
     - page attention场景下，当query的inputLayout为BNSD时，KV Cache排布支持（blocknum, blocksize, H）和（blocknum, KV_N, blocksize, D）两种格式，当query的inputLayout为BSH、BSND时，KV Cache排布只支持（blocknum, blocksize, H）一种格式。blocknum不能小于根据actualSeqLengthsKv和blockSize计算的每个batch的block数量之和，且key和value的shape需保证一致。
     - page attention场景下，KV Cache排布为（blocknum, KV_N, blocksize, D）时性能通常优于KV Cache排布为（blocknum, blocksize, H）时的性能，建议优先选择（blocknum, KV_N, blocksize, D）格式。
-    - page attention场景下，当输入KV Cache排布格式为（blocknum, blocksize, H），且KV_N * D超过64k时，受硬件指令约束，会被拦截报错。可通过开启GQA（减小KV_N）或调整KV Cache排布格式为（blocknum, KV_N, blocksize, D）解决。
+    - page attention场景下，当输入KV Cache排布格式为（blocknum, blocksize, H），且KV_N * D超过64K时，受硬件指令约束，会被拦截报错。可通过开启GQA（减小KV_N）或调整KV Cache排布格式为（blocknum, KV_N, blocksize, D）解决。
     - page attention不支持tensorlist场景，不支持左padding场景。
     - page attention场景下，必须传入actualSeqLengthsKv。
     - page attention场景下，blockTable必须为二维，第一维长度需等于B，第二维长度不能小于maxBlockNumPerSeq（maxBlockNumPerSeq为每个batch中最大actualSeqLengthsKv对应的block数量）。

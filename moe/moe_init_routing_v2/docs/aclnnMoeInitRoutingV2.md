@@ -130,7 +130,7 @@ aclnnStatus aclnnMoeInitRoutingV2(
       <td>expertIdx</td>
       <td>输入</td>
       <td>为每个Token对应的k个处理专家的序号。</td>
-      <td><ul><li>支持空Tensor。</li><li>在Drop/Pad场景下或者非Drop/Pad场景下且需要输出expertTokensCountOrCumsumOut时，要求值域范围是[0, expertNum - 1]，其他场景要求expertIdx大于等于0且小于2^24（16777216）。</li><li>排序时expertIdx以FP32参与比较，INT32和INT64均受此限制，超出该范围的不同整数会合并为同一个值，导致排序结果错误。</li></ul></td>
+      <td><ul><li>支持空Tensor。</li><li>在Drop/Pad场景下或者非Drop/Pad场景下且需要输出expertTokensCountOrCumsumOut时，要求值域范围是[0, expertNum - 1]，其他场景要求expertIdx大于等于0且小于2^24（16777216）。</li><li>排序时expertIdx以FLOAT32参与比较，INT32和INT64均受此限制，超出该范围的不同整数会合并为同一个值，导致排序结果错误。</li></ul></td>
       <td>INT32、INT64</td>
       <td>ND</td>
       <td>1或2</td>

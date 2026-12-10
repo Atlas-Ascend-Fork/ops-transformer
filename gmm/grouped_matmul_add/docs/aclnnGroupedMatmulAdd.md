@@ -284,7 +284,7 @@ aclnnStatus aclnnGroupedMatmulAdd(
 ### Atlas A3系列产品、Atlas A2系列产品
 
 - x和weight的最后一维须小于65536。x的最后一维在transposeX为true时为M，为false时为K。weight的最后一维为N。
-- 当transposeX为false或yRef为16位时，M、K、N及分组数均须在int32的非负范围内，输出元素数（M × N × 分组数）须在int64范围内。
+- 当transposeX为false或yRef为16位时，M、K、N及分组数均须在INT32的非负范围内，输出元素数（M × N × 分组数）须在INT64范围内。
 <!-- end id10 -->
 
 ## 调用示例

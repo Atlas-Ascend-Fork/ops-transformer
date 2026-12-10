@@ -61,7 +61,7 @@
     2. 按`sparse_mode`叠加$atten\_mask$：`sparse_mode=0`不做因果截断，`sparse_mode=3`按rightDownCausal屏蔽不可见位置。
     3. 在每个长度为$block\_size$的sparse block上做Maxpool，得到逐block的重要性分数。
     4. 用`start_loc`、`init_blocks`、`local_blocks`生成$local\_mask$，对强制保留的block写入高分，得到输出`score`。
-    5. `returnChoice`为1或2时继续做TopK。入选按分数从高到低，分数相同则列号更小者优先。写出时前缀列号从小到大，尾块列号放在该行有效结果的最后。尾块是有效列数按1024对齐后的余数。不足k的索引为-1。同一轮写出`sparseCount`，值为该行非`-1`块号的个数。`pool_block_size=128`时支持输出TopK：Ascend 950PR&950DT系列产品支持FP16、BF16、FP8与MXFP4；Atlas A2/A3系列产品只支持FP16和BF16。
+    5. `returnChoice`为1或2时继续做TopK。入选按分数从高到低，分数相同则列号更小者优先。写出时前缀列号从小到大，尾块列号放在该行有效结果的最后。尾块是有效列数按1024对齐后的余数。不足k的索引为-1。同一轮写出`sparseCount`，值为该行非`-1`块号的个数。`pool_block_size=128`时支持输出TopK：Ascend 950PR&950DT系列产品支持FLOAT16、BFLOAT16、FP8与MXFP4；Atlas A2/A3系列产品只支持FLOAT16和BFLOAT16。
 
 - **参数介绍**：
 
@@ -338,7 +338,7 @@ aclnnStatus aclnnMsaIndexScore(
   - <term>Ascend 950PR&950DT系列产品</term>：
       - query、key：数据类型除BFLOAT16、FLOAT16外，还支持FLOAT8_E5M2、FLOAT8_E4M3FN，以及配套双侧E8M0系数的FLOAT4_E2M1。
   <!-- end id7 -->
-  - 原型另预留、当前实现会拒绝的组合：A2/A3的FLOAT16 `score`/`sparseValues`、INT8 query+INT8 key；Ascend 950的BF16/FP16的FLOAT16输出，以及FLOAT8_E4M3FN query配FLOAT4_E2M1 key。已实现路径的score与sparse values仍为FLOAT。
+  - 原型另预留、当前实现会拒绝的组合：A2/A3的FLOAT16 `score`/`sparseValues`、INT8 query+INT8 key；Ascend 950的BFLOAT16/FLOAT16的FLOAT16输出，以及FLOAT8_E4M3FN query配FLOAT4_E2M1 key。已实现路径的score与sparse values仍为FLOAT。
 
 - **返回值：**
 
@@ -464,7 +464,7 @@ aclnnStatus aclnnMsaIndexScore(
 - `initBlocks`、`localBlocks`必须$\ge 0$且不超过逻辑block数（PA为`blockTableOptional`第二维；TND为score末维对齐宽度）。两者均为0时跳过$local\_mask$。
 - `q_len` / `kv_len`允许为0。空KV的score填$-inf$。
 - `returnChoice`默认0，与原先只输出score一致。为1时写`sparseIndicesOptional`和`sparseCountOptional`，为2时再写`sparseValuesOptional`。`topk`默认16，范围是1到128，只在非0时生效。
-- `pool_block_size=128`时支持输出TopK。Ascend 950PR&950DT系列产品支持FP16、BF16、FP8与MXFP4。Atlas A2/A3系列产品只支持FP16和BF16，score经GM workspace。索引是逻辑block列号，从0开始。不足k为-1。尾块列号位于该行其它入选列号之后。
+- `pool_block_size=128`时支持输出TopK。Ascend 950PR&950DT系列产品支持FLOAT16、BFLOAT16、FP8与MXFP4。Atlas A2/A3系列产品只支持FLOAT16和BFLOAT16，score经GM workspace。索引是逻辑block列号，从0开始。不足k为-1。尾块列号位于该行其它入选列号之后。
 - 确定性计算：相同输入下输出确定。
 
 ## 调用示例

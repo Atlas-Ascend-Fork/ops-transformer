@@ -347,7 +347,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEp(
 
 - tokens要求为2D，shape为(num_tokens, hidden_size)，且第0维num_tokens与indices的第0维相同；indices要求为1D或2D。
 - 支持边界：
-  - indices元素个数（num_tokens * topK_num）小于16777215（不超过16777214），元素值在[0, 16777214]范围内，单个int32/int64最大值或最小值可作无效位置标记。
+  - indices元素个数（num_tokens * topK_num）小于16777215（不超过16777214），元素值在[0, 16777214]范围内，单个INT32/INT64最大值或最小值可作无效位置标记。
   - topK_num取值范围为[1, 512]。
   - rangeOptional非空时size为2，两个元素start、end均在[0, num_tokens*topK_num]内；rangeOptional为空时numOutTokens取值范围为[0, num_tokens*topK_num]，0表示不删除任何token。
   - 输入tokens、indices不支持空Tensor：num_tokens与hidden_size均需大于0，num_tokens为0的调用不在支持范围内；probsOptional为可选输入，可不传入，传入时其shape与indices相同且不得为空Tensor。

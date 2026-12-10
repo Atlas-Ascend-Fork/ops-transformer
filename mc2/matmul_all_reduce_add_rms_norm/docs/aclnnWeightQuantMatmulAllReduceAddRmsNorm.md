@@ -363,7 +363,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceAddRmsNorm(
 - 输入residual必须是三维，其shape为(b, s, n)，当x1为二维时，residual的(b*s)等于x1的s。输入gamma必须是一维，其shape为(n)。
 - antiquantScale满足pertensor场景shape为(1)，PerChannel场景shape为(1,n)/(n)，pergroup场景shape为(ceil(k,antiquantGroupSize),n)。antiquantOffset若非空，shape与antiquantScale一致。
 - 输出y和normOut的维度和数据类型同residual。bias若非空，shape大小与normOut最后一维相等。
-- x2的数据类型需为int8或者int4，x1、bias、residual、gamma、y、normOut计算输入的数据类型要一致。
+- x2的数据类型需为INT8或者INT4，x1、bias、residual、gamma、y、normOut计算输入的数据类型要一致。
 - 只支持x2矩阵转置/不转置，x1矩阵支持不转置场景。
 - antiquantGroupSize取值满足取值范围[32, min(k-1, INT_MAX)]且为32倍数。
 - 支持1、2、4、8卡，并且仅支持HCCS链路all mesh组网。

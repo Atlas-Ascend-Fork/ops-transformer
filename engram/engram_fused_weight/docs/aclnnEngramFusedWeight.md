@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：Engram门控的权重融合，将两个BF16/FP16权重逐元素相乘并升精度输出FP32：`weight_fused = fp32(weight_hidden) * fp32(weight_embed)`。
+- 接口功能：Engram门控的权重融合，将两个BF16/FLOAT16权重逐元素相乘并升精度输出FP32：`weight_fused = fp32(weight_hidden) * fp32(weight_embed)`。
 
 - 计算公式（对展平后的每个元素i）：
 
@@ -128,7 +128,7 @@ aclnnStatus aclnnEngramFusedWeight(
 
 - 确定性计算：aclnnEngramFusedWeight为确定性实现。
 - 两个输入必须均为二维 `[hcMult, hiddenSize]` 且shape和数据类型必须相同。
-- 输入dtype仅支持BF16、FP16，输出固定为FP32。
+- 输入dtype仅支持BF16、FLOAT16，输出固定为FP32。
 - 总元素数（hcMult × hiddenSize）必须能被256整除。
 
 ## 调用示例

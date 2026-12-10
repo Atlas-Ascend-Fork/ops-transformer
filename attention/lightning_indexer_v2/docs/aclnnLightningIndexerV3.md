@@ -197,7 +197,7 @@ aclnnStatus aclnnLightningIndexerV3(
     <td>输入</td>
     <td>表示topK结果输出索引所需要加上的偏移，支持的shape为：
         <ul><li>layoutQ为"BSND"时shape为[B, S1, N2]。</li><li>layoutQ为"TND"时shape为[T1, N2]。</li></ul></td>
-    <td><ul><li>值必须大于等于0。</li><li>加上偏移后，topK index不能超过int32最大值。</li><li>candidate模式下偏移不叠加到candidateBlockIndices。</li></ul></td>
+    <td><ul><li>值必须大于等于0。</li><li>加上偏移后，topK index不能超过INT32最大值。</li><li>candidate模式下偏移不叠加到candidateBlockIndices。</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
     <td>2-3</td>

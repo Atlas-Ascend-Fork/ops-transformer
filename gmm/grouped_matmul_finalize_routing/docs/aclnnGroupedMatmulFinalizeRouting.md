@@ -150,7 +150,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRouting(
       <td>输入</td>
       <td>MoE计算中共享专家的输出，需要与MoE专家的输出进行combine操作。</td>
       <td>可选参数，支持空指针；为空时不融合共享专家输出。</td>
-      <td>BF16</td>
+      <td>BFLOAT16</td>
       <td>ND</td>
       <td>shape支持二维，维度为(bsdp,n)，bsdp必须小于等于batchSize/e，n和w的n一致。</td>
       <td>-</td>

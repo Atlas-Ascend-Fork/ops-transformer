@@ -453,7 +453,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
   <!-- npu="910b" id7 -->
   - <term>Atlas A2系列产品</term>：
 
-    - 支持B轴小于等于65536（64k），输入类型包含INT8时D轴非32对齐或输入类型为FLOAT16或BFLOAT16时D轴非16对齐时，B轴仅支持到128。
+    - 支持B轴小于等于65536（64K），输入类型包含INT8时D轴非32对齐或输入类型为FLOAT16或BFLOAT16时D轴非16对齐时，B轴仅支持到128。
 
     - 支持N轴小于等于256。
 
@@ -524,7 +524,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
 
   <!-- end id8 -->
   - <term>Atlas推理系列产品</term>：
-      - 在inputLayout为BSH时，支持B轴小于等于300，其余情况B轴小于等于128；支持N轴小于等于256；支持S轴小于等于65535（64k），Q_S或KV_S非128对齐，Q_S和KV_S不等长的场景不支持配置attenMask；支持D轴小于等于512。
+      - 在inputLayout为BSH时，支持B轴小于等于300，其余情况B轴小于等于128；支持N轴小于等于256；支持S轴小于等于65535（64K），Q_S或KV_S非128对齐，Q_S和KV_S不等长的场景不支持配置attenMask；支持D轴小于等于512。
 
   <!-- npu="910b" id9 -->
   - <term>Atlas A2系列产品</term>：数据类型支持FLOAT16、BFLOAT16、INT8。
@@ -681,7 +681,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：支持0、1、2、3；不支持4（近似计算APPROXIMATE_COMPUTATION）。传入负值或大于3的值（例如4、5）返回161002，不按低位解释为合法配置。
     <!-- end id13 -->
     <!-- npu="310p" id24 -->
-    - <term>Atlas推理系列产品</term>：支持0、1、2、3，额外支持4（近似计算，softmax累加采用FP16）；base-api场景下仅支持1（高性能），其余取值会校验报错。负值或大于4的值返回161002。
+    - <term>Atlas推理系列产品</term>：支持0、1、2、3，额外支持4（近似计算，softmax累加采用FLOAT16）；base-api场景下仅支持1（高性能），其余取值会校验报错。负值或大于4的值返回161002。
     <!-- end id24 -->
 
 - attentionOut输出，功能使用限制如下：
@@ -695,7 +695,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
 
 - INT8量化相关入参数量与输入、输出数据格式的综合限制：
 
-  > 说明：输出后量化使用AscendQuant，将attention计算结果乘以quantScale2，再加上quantOffset2（未传入时为0），最后转换为INT8。per-tensor/per-channel路径包含中间精度转换，不保证与在接口外直接用FP32乘加并调用round()的结果逐位一致。接口不提供可配置的取整模式。
+  > 说明：输出后量化使用AscendQuant，将attention计算结果乘以quantScale2，再加上quantOffset2（未传入时为0），最后转换为INT8。per-tensor/per-channel路径包含中间精度转换，不保证与在接口外直接用FLOAT32乘加并调用round()的结果逐位一致。接口不提供可配置的取整模式。
 
   - 输入为INT8，输出为INT8的场景：入参deqScale1、quantScale1、deqScale2、quantScale2需要同时存在，quantOffset2可选，不传时默认为0。
   - 输入为INT8，输出为FLOAT16的场景：入参deqScale1、quantScale1、deqScale2需要同时存在，若存在入参quantOffset2或quantScale2（即不为nullptr），则报错并返回。

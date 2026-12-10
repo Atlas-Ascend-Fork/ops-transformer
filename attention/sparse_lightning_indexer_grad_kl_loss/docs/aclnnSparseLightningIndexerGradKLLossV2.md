@@ -544,7 +544,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
   - aclnnSparseLightningIndexerGradKLLossV2默认非确定性实现，支持通过aclrtSetSysParamOpt开启确定性。
 - 公共约束
     - 参数query、key、queryIndex、keyIndex的数据类型应保持一致。
-    - 参数weight不为float32时，参数query、key、queryIndex、keyIndex、weight的数据类型应保持一致。
+    - 参数weight不为FLOAT32时，参数query、key、queryIndex、keyIndex、weight的数据类型应保持一致。
     - 入参为空的场景处理：
         - query为空Tensor：直接返回。
         - 公共约束里入参为空的场景和FAG保持一致。
@@ -631,7 +631,7 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
         </tr>
         <tr>
             <td>S1、S2</td>
-            <td>S1支持1~32k，S2支持1~1M</td>
+            <td>S1支持1~32K，S2支持1~1M</td>
             <td>S1、S2支持不等长；S1必须小于等于S2</td>
         </tr>
         <tr>

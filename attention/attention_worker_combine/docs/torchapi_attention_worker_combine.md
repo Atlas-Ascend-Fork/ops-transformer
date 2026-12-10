@@ -41,14 +41,14 @@ cann_ops_transformer.attention_worker_combine(schedule_context, expert_scales, l
 | expert_scales | Tensor | 必选 | 非量化场景为专家权重。MXFP 反量化场景为 E8M0 缩放因子，隐藏维度每 32 个元素共享一个缩放因子。uint8 用于承载 E8M0 原始编码。 | 非量化：float32；MXFP反量化：uint8、float8_e8m0fnu | 非量化场景为 `(R, K)`。MXFP 反量化场景为 `(R, K + 1, S)`，专家维的最后一项对应共享专家，`S` 为 `ceil(H / 32)` 向上对齐到偶数后的值。 |
 | layer_id | Tensor | 必选 | 当前层ID。 | int32 | (1,) |
 | hidden_size | int | 必选 | 隐藏维度大小 `H`。 | int | - |
-| token_dtype | int | 可选 | 默认值为0。0表示FP16，1表示BF16，2表示MXFP8_E5M2，3表示MXFP8_E4M3FN，4表示MXFP4_E2M1。 | int | - |
+| token_dtype | int | 可选 | 默认值为0。0表示FLOAT16，1表示BF16，2表示MXFP8_E5M2，3表示MXFP8_E4M3FN，4表示MXFP4_E2M1。 | int | - |
 | need_schedule | int | 可选 | 默认值为0。取值为0或1，0表示不等待token数据就绪，1表示等待token数据就绪。 | int | - |
 
 ## 返回值说明
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 | --- | --- | --- | --- | --- | --- |
-| y | Tensor | 必选 | 融合结果。token_dtype为0时为float16，其余为bfloat16。 | float16、bfloat16 | (R, H) |
+| y | Tensor | 必选 | 融合结果。token_dtype为0时为FLOAT16，其余为BFLOAT16。 | FLOAT16、BFLOAT16 | (R, H) |
 | next_layer_id | Tensor | 必选 | 下一层ID，值为layer_id+1。 | int32 | (1,) |
 
 ## 约束说明

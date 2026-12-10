@@ -68,7 +68,7 @@
       probsGradOut = probsGradOut.reshape(numTokens, numTopk)
       $$
 
-  - 精度说明：BFLOAT16/FLOAT16输入的tokenGradOut在float32中间精度下累加，并舍入回输入dtype；probsGradOut保持输入dtype不变。
+  - 精度说明：BFLOAT16/FLOAT16输入的tokenGradOut在FLOAT32中间精度下累加，并舍入回输入dtype；probsGradOut保持输入dtype不变。
 
 ## 函数原型
 

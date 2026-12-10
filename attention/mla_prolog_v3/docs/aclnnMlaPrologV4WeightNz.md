@@ -530,7 +530,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
         <td>kNopeClipAlphaOptional</td>
         <td>输入</td>
         <td>表示对kvCache做clip操作时的缩放因子。</td>
-        <td>在部分量化pertoken-pergroup场景和int8全量化pertoken-pergroup场景下shape为1，其余场景不支持，不支持空Tensor</td>
+        <td>在部分量化pertoken-pergroup场景和INT8全量化pertoken-pergroup场景下shape为1，其余场景不支持，不支持空Tensor</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>(1)</td>
@@ -600,7 +600,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
         <ul>
             <li>0表示非量化</li>
             <li>1表示weightUqQr量化</li>
-            <li>2表示weightDq、weightUqQr、weightDkvKr int8量化</li>
+            <li>2表示weightDq、weightUqQr、weightDkvKr INT8量化</li>
             <li>3表示weightDq、weightUqQr、weightDkvKr mxfp8量化</li>
             <li>4表示weightDq、weightUqQr、weightDkvKr fp8量化</li>
             <li>5表示weightDq、weightUqQr、weightDkvKr hif8量化</li>
@@ -729,7 +729,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
         <td>dequantScaleQNopeOutOptional</td>
         <td>输出</td>
         <td>公式中Query输出的反量化参数。</td>
-        <td>int8/mxfp8/fp8/hif8全量化且kvCache pertensor量化（kvCacheQuantMode=1）时输出，其他场景为nullptr</td>
+        <td>INT8/mxfp8/fp8/hif8全量化且kvCache pertensor量化（kvCacheQuantMode=1）时输出，其他场景为nullptr</td>
         <td>FLOAT</td>
         <td>ND</td>
         <td>
@@ -1015,18 +1015,18 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
     - 当cacheMode为PA_BSND或PA_NZ时，cacheIndex的shape为(T)
     - 当cacheMode为PA_BLK_BSND或PA_BLK_NZ时，cacheIndex的shape为(Sum(⌈<i>S<sub>i</sub></i>/BlockSize⌉))，S_i为每个Batch中的S的长度
     - 当cacheMode为PA_BLK_BSND或PA_BLK_NZ时，actualSeqLenOptional需要传入，维度为(B)
-    - int8/fp8/hif8全量化场景下，dequantScaleXOptional的shape为(T, 1)；mxfp8全量化场景下，dequantScaleXOptional的shape为(T, He/32)
+    - INT8/fp8/hif8全量化场景下，dequantScaleXOptional的shape为(T, 1)；mxfp8全量化场景下，dequantScaleXOptional的shape为(T, He/32)
     - queryOut的shape为(T, N, Hckv)
     - queryRopeOut的shape为(T, N, Dr)
-    - int8/mxfp8/fp8/hif8全量化且kvCache pertensor量化场景下，dequantScaleQNopeOutOptional的shape为(T, N, 1)，其他场景下为nullptr
+    - INT8/mxfp8/fp8/hif8全量化且kvCache pertensor量化场景下，dequantScaleQNopeOutOptional的shape为(T, N, 1)，其他场景下为nullptr
   - 若tokenX的维度不采用BS合轴，即(B, S, He)
       - doRope=true时，ropeSin和ropeCos的shape为(B, S, Dr)；doRope=false时，ropeSin和ropeCos必须同时为空
       - 当cacheMode为PA_BSND或PA_NZ时，cacheIndex的shape为(B, S)
       - 当cacheMode为PA_BLK_BSND或PA_BLK_NZ时，cacheIndex的shape为(B, ⌈S/BlockSize⌉)
-      - int8/fp8/hif8全量化场景下，dequantScaleXOptional的shape为(B\*S, 1)；mxfp8全量化场景下，dequantScaleXOptional的shape为(B*S, He/32)
+      - INT8/fp8/hif8全量化场景下，dequantScaleXOptional的shape为(B\*S, 1)；mxfp8全量化场景下，dequantScaleXOptional的shape为(B*S, He/32)
       - queryOut的shape为(B, S, N, Hckv)
       - queryRopeOut的shape为(B, S, N, Dr)
-      - int8/mxfp8/fp8/hif8全量化且kvCache pertensor量化场景下，dequantScaleQNopeOutOptional的shape为(B*S, N, 1)，其他场景下为nullptr
+      - INT8/mxfp8/fp8/hif8全量化且kvCache pertensor量化场景下，dequantScaleQNopeOutOptional的shape为(B*S, N, 1)，其他场景下为nullptr
   - B、S、T、Skv值允许一个或多个取0，即Shape与B、S、T、Skv值相关的入参允许传入空Tensor，其余入参不支持传入空Tensor。
       - 如果B、S、T取值为0，则queryOut、queryRopeOut输出空Tensor，kvCacheRef、krCacheRef不做更新。
       - 如果Skv取值为0，则queryOut、queryRopeOut、dequantScaleQNopeOutOptional正常计算，kvCacheRef、krCacheRef不做更新，即输出空Tensor。
@@ -1099,7 +1099,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
       </td>
     </tr>
     <tr>
-      <td rowspan="3">int8/fp8/hif8全量化</td>
+      <td rowspan="3">INT8/fp8/hif8全量化</td>
       <td> kvCache非量化</td>
       <td>
           weightQuantMode=2/4/5,kvCacheQuantMode=0,queryQuantMode=0<br>
@@ -1160,7 +1160,7 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
       <th rowspan="3">参数名</th>
       <th rowspan="2" colspan="1">非量化场景</th>
       <th colspan="3">部分量化场景</th>
-      <th colspan="3">int8全量化场景</th>
+      <th colspan="3">INT8全量化场景</th>
       <th colspan="3">mxfp8全量化场景</th>
       <th colspan="3">fp8全量化场景</th>
       <th colspan="3">hif8全量化场景</th>

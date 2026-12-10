@@ -124,9 +124,9 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     <tr>
       <td>scale（aclTensor *）</td>
       <td>输入</td>
-      <td>量化参数中的缩放因子，per-channel或Mx量化参数。</td>
+      <td>量化参数中的缩放因子，per-channel或MX量化参数。</td>
       <td>-</td>
-      <td>FLOAT、BF16、INT64<sup>2</sup>、FLOAT8_E8M0<sup>1</sup></td>
+      <td>FLOAT、BFLOAT16、INT64<sup>2</sup>、FLOAT8_E8M0<sup>1</sup></td>
       <td>ND</td>
       <td>shape支持3-4维</td>
       <td>✗</td>
@@ -136,7 +136,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>输入</td>
       <td>矩阵的偏移。</td>
       <td>-</td>
-      <td>BF16、FLOAT<sup>2</sup></td>
+      <td>BFLOAT16、FLOAT<sup>2</sup></td>
       <td>ND</td>
       <td>shape支持二维，维度为(e, n)，e、n和x2的e、n一致</td>
       <td>✗</td>
@@ -196,7 +196,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>输入</td>
       <td>MoE计算中共享专家的输出，需要与MoE专家的输出进行combine操作。</td>
       <td>可选参数，支持空指针；为空时不融合共享专家输出。</td>
-      <td>BF16</td>
+      <td>BFLOAT16</td>
       <td>ND</td>
       <td>支持二维，维度为(bsdp, n)，bsdp必须小于等于batchSize/e，n和x2的n一致。</td>
       <td>✗</td>
@@ -330,7 +330,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     - x1仅支持INT8。维度m的取值范围为[1,16\*1024\*8]，k支持2048。
     - x2支持INT8、INT4以及INT32。当输入为INT32时维度为(e, k, n / 8)，输入转为INT4时维度为(e, k, n)，e取值范围[1,256]，k支持2048，n支持7168。只支持转置属性为false。
     - offsetOptional的shape支持三维，维度为(e, 1, n)，e、n和weight的e、n一致。
-    - scale支持INT64、FLOAT、BF16。
+    - scale支持INT64、FLOAT、BFLOAT16。
     - rowIndex支持INT64、INT32。
     - x1、x2、scale、groupList、logit、rowIndex是必选参数，bias、sharedInput是可选参数。x2为INT4或INT32时，pertokenScaleOptional是必选参数；x2为INT8时，pertokenScaleOptional是可选参数。
   <!-- end id9 -->

@@ -424,7 +424,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>公式中的Indices输出对应的value值。</td>
       <td>
           <ul>
-                <li>returnValue为1时输出有效值，无效部分填bf16负无穷；returnValue为0时输出shape为(0,)的空Tensor。</li>
+                <li>returnValue为1时输出有效值，无效部分填BFLOAT16负无穷；returnValue为0时输出shape为(0,)的空Tensor。</li>
           </ul>
       </td>
       <td>BFLOAT16</td>
@@ -471,14 +471,14 @@ aclnnStatus aclnnQuantLightningIndexerV2(
 <!-- npu="A3,910b" id11 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - `layoutKOptional`支持PA_BBND、TND：q N1为64时仅支持PA_BBND（必须传入sequsedKOptional）；N1为24/32时支持PA_BBND（必须传入sequsedKOptional）或TND（必须传入cuSeqlensKOptional，不支持传入sequsedKOptional）。
-  - `quantMode`支持2（Per-Token-Head INT8量化）和7（Per-Token-Head INT4量化，W4A4全量化；torch侧以pack后的uint8上送，由quantMode=7确认是int4载体；aclnn C++侧支持真实int4 Tensor直传）。
+  - `quantMode`支持2（Per-Token-Head INT8量化）和7（Per-Token-Head INT4量化，W4A4全量化；torch侧以pack后的uint8上送，由quantMode=7确认是INT4载体；aclnn C++侧支持真实INT4 Tensor直传）。
   - `cmpRatio`仅支持2的幂次方且范围为[1, 128]，即1/2/4/8/16/32/64/128；N1为24/32时仅支持1。
   - 不支持`outputIdxOffsetOptional`。
   - 不支持`returnValue`。
   - q和k：`quantMode`为2时支持INT8，`quantMode`为7时支持INT4；不支持FLOAT8_e4m3fn、HIFLOAT8和FLOAT4_e2m1。
   - qDescale和kDescale：支持FLOAT16，不支持FLOAT32和FLOAT8_e8m0。
   - w：支持FLOAT16，不支持FLOAT32。
-  - `quantMode`为7时：q N1仅支持64，k N2仅支持1；q/k为INT4打包存储（每字节承载2个signed int4元素，低半字节为偶数下标元素，补码表示-8..7，zero_point=0），shape的D轴仍按逻辑值128填写；qDescale/kDescale的shape与`quantMode`为2时一致（per-token scale）。
+  - `quantMode`为7时：q N1仅支持64，k N2仅支持1；q/k为INT4打包存储（每字节承载2个signed INT4元素，低半字节为偶数下标元素，补码表示-8..7，zero_point=0），shape的D轴仍按逻辑值128填写；qDescale/kDescale的shape与`quantMode`为2时一致（per-token scale）。
   - q N1支持64、32、24：N1为24/32时，要求`layoutQOptional`为TND、`maskMode`为3、`cmpRatio`为1、不传`returnValue`，不满足时接口报错（N1为24/32仅`quantMode`为2时支持）。
   - topk仅支持[1, 2048]。
   - N1为24/32暂不支持TND Padding功能：`layoutQOptional`为TND时不支持传入sequsedQOptional，传入时接口报错。
@@ -567,7 +567,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
 - headdim支持128（`quantMode`为7时为INT4打包存储，shape的D轴仍按逻辑值128填写）。
 - block_size取值为16的倍数，最大支持1024。
 - `quantMode`为7（Atlas A3/A2系列，W4A4 INT4全量化）时：
-  - q、k的数据类型为INT4（打包存储，每字节承载2个signed int4元素，低半字节为偶数下标元素，补码表示-8..7，zero_point=0），shape的D轴仍按逻辑值128填写。
+  - q、k的数据类型为INT4（打包存储，每字节承载2个signed INT4元素，低半字节为偶数下标元素，补码表示-8..7，zero_point=0），shape的D轴仍按逻辑值128填写。
   - q N1仅支持64，k N2仅支持1。
   - qDescale和kDescale为FLOAT16，shape与`quantMode`为2时一致（per-token-head粒度）。
   - `layoutKOptional`为PA_BBND时，k的stride0（D轴步长，按逻辑元素计）需为偶数（2元素对齐）。

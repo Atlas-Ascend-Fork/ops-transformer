@@ -38,10 +38,10 @@ cann_ops_transformer.ffn_worker_batching(
 
 | 参数名 | 类型 | 必选/可选 | 描述 |
 | --- | --- | --- | --- |
-| schedule_context | Tensor | 必选 | 连续一维 NPU int8 张量，至少1千字节（1KB），按`ScheduleContext`布局保存维度及有效Device地址。 |
+| schedule_context | Tensor | 必选 | 连续一维 NPU INT8 张量，至少1千字节（1KB），按`ScheduleContext`布局保存维度及有效Device地址。 |
 | expert_num | int | 必选 | 专家数，范围[1,8192]。异步混层模式表示本卡所有参与层的专家总数。 |
 | max_out_shape | List[int] | 必选 | `[A, BS, K, H]`，分别为session容量、micro batch大小、每token的专家选择数、逻辑hidden维度。 |
-| token_dtype | int | 可选 | 0：FP16；1：BF16；2：INT8；3：FLOAT8_E5M2；4：FLOAT8_E4M3FN；5：FLOAT4_E2M1。示例使用0。输出dtype与shape随token_dtype变化，全面信息见[返回值说明](#返回值说明)。 |
+| token_dtype | int | 可选 | 0：FLOAT16；1：BFLOAT16；2：INT8；3：FLOAT8_E5M2；4：FLOAT8_E4M3FN；5：FLOAT4_E2M1。示例使用0。输出dtype与shape随token_dtype变化，全面信息见[返回值说明](#返回值说明)。 |
 | need_schedule | int | 可选 | 0：NORM；1：RECV。示例使用1，直接消费接收描述符。 |
 | layer_num | int | 可选 | 参与层数。异步RECV必须大于0且整除`expert_num`；示例使用2。 |
 | sync_flag | bool | 可选 | False：同步接收，等待全部session；True：异步接收，处理ready快照选中的session。仅RECV解析该属性。 |
@@ -53,7 +53,7 @@ cann_ops_transformer.ffn_worker_batching(
 
 | 返回值 | dtype | shape | 描述 |
 | --- | --- | --- | --- |
-| y | token_dtype为0时类型为float16；为1时为bfloat16；为2时为int8；为3时为float8_e5m2；为4时为float8_e4m3fn；为5且`mx_output_uint8=False`时为float4_e2m1fn_x2（H须为偶数）；为5且`mx_output_uint8=True`时为uint8（实际存放float4_e2m1fn_x2类型的数据，H须为偶数） | token_dtype为0~4时为`[Y,H]`；为5时为`[Y,H/2]` | 按跨层专家号排序后的token。 |
+| y | token_dtype为0时类型为FLOAT16；为1时为BFLOAT16；为2时为INT8；为3时为float8_e5m2；为4时为float8_e4m3fn；为5且`mx_output_uint8=False`时为float4_e2m1fn_x2（H须为偶数）；为5且`mx_output_uint8=True`时为uint8（实际存放float4_e2m1fn_x2类型的数据，H须为偶数） | token_dtype为0~4时为`[Y,H]`；为5时为`[Y,H/2]` | 按跨层专家号排序后的token。 |
 | group_list | int64 | `[expert_num,2]` | 每个非空专家占一行，内容为`[跨层专家号, token数]`，其余行补零。 |
 | session_ids | int32 | `[Y]` | 原始session编号。 |
 | micro_batch_ids | int32 | `[Y]` | 原始micro batch编号。 |

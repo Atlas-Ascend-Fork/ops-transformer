@@ -25,7 +25,7 @@
 
 ## 功能说明
 
-- 接口功能：全量推理场景的FlashAttention算子，相较于[aclnnPromptFlashAttention](aclnnPromptFlashAttention.md)接口，此接口新增了支持sparse优化、支持actualSeqLengthsKv优化、支持int8量化功能。
+- 接口功能：全量推理场景的FlashAttention算子，相较于[aclnnPromptFlashAttention](aclnnPromptFlashAttention.md)接口，此接口新增了支持sparse优化、支持actualSeqLengthsKv优化、支持INT8量化功能。
 - 计算公式：
 
     self-attention（自注意力）利用输入样本自身的关系构建了一种注意力模型。其原理是假设有一个长度为$n$的输入样本序列$x$，$x$的每个元素都是一个$d$维向量，可以将每个$d$维向量看作一个token embedding，将这样一条序列经过3个权重矩阵变换得到3个维度为$n*d$的矩阵。
@@ -435,7 +435,7 @@ aclnnStatus aclnnPromptFlashAttentionV2(
   <!-- npu="910b" id6 -->
   - <term>Atlas A2系列产品</term>：
 
-    - 支持B轴小于等于65536（64k），输入类型包含INT8时D轴非32对齐或输入类型为FLOAT16或BFLOAT16时D轴非16对齐时，B轴仅支持到128。
+    - 支持B轴小于等于65536（64K），输入类型包含INT8时D轴非32对齐或输入类型为FLOAT16或BFLOAT16时D轴非16对齐时，B轴仅支持到128。
 
     - 支持N轴小于等于256。
 
@@ -498,7 +498,7 @@ aclnnStatus aclnnPromptFlashAttentionV2(
   - <term>Atlas推理系列产品</term>：
       - 在inputLayout为BSH时，支持B轴小于等于300，其余情况B轴小于等于128。
       - 支持N轴小于等于256。
-      - 支持S轴小于等于65535（64k），Q_S或KV_S非128对齐，Q_S和KV_S不等长的场景不支持配置attenMask。
+      - 支持S轴小于等于65535（64K），Q_S或KV_S非128对齐，Q_S和KV_S不等长的场景不支持配置attenMask。
       - 支持D轴小于等于512。
   <!-- end id31 -->
 
@@ -652,13 +652,13 @@ aclnnStatus aclnnPromptFlashAttentionV2(
     <!-- end id30 -->
 
 - 其他约束：
-  - int8量化相关入参数量与输入、输出数据格式的综合限制：
+  - INT8量化相关入参数量与输入、输出数据格式的综合限制：
     - 输入为INT8，输出为INT8的场景：入参deqScale1、quantScale1、deqScale2、quantScale2需要同时存在，quantOffset2可选，不传时默认为0。
     - 输入为INT8，输出为FLOAT16的场景：入参deqScale1、quantScale1、deqScale2需要同时存在，若存在入参quantOffset2或quantScale2（即不为nullptr），则报错并返回。
     - 输入为FLOAT16或BFLOAT16，输出为INT8的场景：入参quantScale2需存在，quantOffset2可选，不传时默认为0，若存在入参deqScale1或quantScale1或deqScale2（即不为nullptr），则报错并返回。
     - 入参quantScale2和quantOffset2支持per-tensor/per-channel两种格式和FLOAT32/BFLOAT16两种数据类型。若传入quantOffset2，需保证其类型和shape信息与quantScale2一致。当输入为BFLOAT16时，同时支持FLOAT32和BFLOAT16，否则仅支持FLOAT32。per-channel格式，当输出layout为BSH时，要求quantScale2所有维度的乘积等于H；其他layout要求乘积等于N*D。（建议输出layout为BSH时，quantScale2 shape传入[1,1,H]或[H]；输出为BNSD时，建议传入[1,N,1,D]或[N,D]；输出为BSND时，建议传入[1,1,N,D]或[N,D]）。
-    - 输出为int8，quantScale2和quantOffset2为per-channel时，暂不支持左padding、Ring Attention或者D非32Byte对齐的场景。
-    - 输出为int8时，暂不支持sparse为band且preTokens/nextTokens为负数。
+    - 输出为INT8，quantScale2和quantOffset2为per-channel时，暂不支持左padding、Ring Attention或者D非32Byte对齐的场景。
+    - 输出为INT8时，暂不支持sparse为band且preTokens/nextTokens为负数。
   - 当输出为INT8，入参quantOffset2传入非空指针和非空Tensor值，并且sparseMode、preTokens和nextTokens满足以下条件，矩阵会存在某几行不参与计算的情况，导致计算结果误差，该场景会拦截（解决方案：如果希望该场景不被拦截，需要在PFA接口外部做后量化操作，不在PFA接口内部开启）：
     - sparseMode = 0，attenMask如果非空指针，每个batch actualSeqLengths - actualSeqLengthsKv - preTokens > 0或nextTokens < 0时，满足拦截条件。
     - sparseMode = 1或2，不会出现满足拦截条件的情况。

@@ -595,7 +595,7 @@ aclnnStatus aclnnGroupedMatmulV4(
     - groupListOptional：当输出中TensorList的长度为1时，groupListOptional约束了输出数据的有效部分，groupListOptional中未指定的部分将不会参与更新。
     - groupListType为0时要求groupListOptional中数值为非负单调非递减数列，表示分组轴大小的cumsum结果（累积和），groupListType为1时要求groupListOptional中数值为非负数列，表示分组轴上每组大小，groupListType为2时要求groupListOptional中数值为非负数列，shape为[E, 2]，E表示Group大小，数据排布为[[groupIdx0, groupSize0], [groupIdx1, groupSize1]...]，其中groupSize为分组轴上每组大小，详见[groupListOptional配置示例](#grouplistoptional配置示例)。
     - groupType代表需要分组的轴，如矩阵乘为C[m,n]=A[m,k]xB[k,n]，则groupType取值-1：不分组，0：m轴分组，2：k轴分组。详细参考<a href="#groupType-constraints">groupType支持场景</a>约束。
-    - actType（int64\_t，计算输入）：整数型参数，代表激活函数类型，取值范围为0-5。
+    - actType（INT64\_t，计算输入）：整数型参数，代表激活函数类型，取值范围为0-5。
 
     <a id="a8w8场景约束"></a>
 
@@ -684,7 +684,7 @@ aclnnStatus aclnnGroupedMatmulV4(
 
     - **约束说明**
 
-      除[公共约束](#公共约束)外，a16w4场景其余约束如下：
+      除[公共约束](#公共约束)外，A16W4场景其余约束如下：
       - x不支持转置
       - 仅支持groupType=-1、0，actType=0，groupListType=0/1
       - weight中每一组tensor的最后一维大小都应是偶数，最后一维指weight不转置时$weight_i$的N轴或当weight转置时$weight_i$的K轴。
@@ -717,7 +717,7 @@ aclnnStatus aclnnGroupedMatmulV4(
 
     - **约束说明**
 
-      除[公共约束](#公共约束)外，a16w8场景其余约束如下：
+      除[公共约束](#公共约束)外，A16W8场景其余约束如下：
       - x不支持转置
       - 仅支持groupType=-1、0，actType=0，groupListType=0/1
       - 仅支持perchannel量化模式。
@@ -779,7 +779,7 @@ aclnnStatus aclnnGroupedMatmulV4(
     <details>
     <summary>groupType支持场景</summary>
 
-    - a16w8、a16w4场景仅支持groupType为-1和0场景。
+    - A16W8、A16W4场景仅支持groupType为-1和0场景。
     - A8W8、A8W4、A4W4场景仅支持groupType为0场景中x tensor数为单。
     - x、weight、y的输入类型为aclTensorList，表示一个aclTensor类型的数组对象。下面表格支持场景用“单”表示由一个aclTensor组成的aclTensorList，“多”表示由多个aclTensor组成的aclTensorList。例如“单多单”，分别表示x为单tensor、weight为多tensor、y为单tensor。
 
@@ -831,7 +831,7 @@ aclnnStatus aclnnGroupedMatmulV4(
       - 当groupListType为0时，groupListOptional必须为非负单调非递减数列。
       - 当groupListType为1时，groupListOptional必须为非负数列。
       - 全量化和非量化且groupType为0场景下支持groupListType为2，此时要求groupListOptional中数值为非负数列，shape为[E, 2]，E表示Group大小，数据排布为[[groupIdx0, groupSize0], [groupIdx1, groupSize1]...]，其中groupSize为分组轴上每组大小，此时groupSize为零的组置于groupList末尾，非零组被前置，详见[groupListOptional配置示例](#grouplistoptional配置示例)。
-    - actType（int64\_t，计算输入）：整数型参数，代表激活函数类型，取值范围为0-5。
+    - actType（INT64\_t，计算输入）：整数型参数，代表激活函数类型，取值范围为0-5。
       - 在伪量化和非量化场景下，actType仅支持0。
       - 在全量化场景下，当x和weight为INT8，量化模式为静态T-C量化或动态K-C量化，scale数据类型为FLOAT32或BFLOAT16时，actType支持传入0、1、2、4、5。其余全量化场景actType仅支持0。
     <a id="静态量化场景约束"></a>

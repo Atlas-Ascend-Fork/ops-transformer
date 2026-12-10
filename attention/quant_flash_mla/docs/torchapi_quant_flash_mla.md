@@ -34,14 +34,14 @@
   - **Q_rope / K_rope**：数据类型支持 fp8_e4m3/hifloat8；
   - **输出 attn_out**：数据类型为 bfloat16。
 
-  其中Q的量化参数`q_descale`数据类型为FP32，shape取决于`layout_q`；K的量化参数`k_descale`为per-tensor静态量化，shape为(1,)，数据类型为FP32。
+  其中Q的量化参数`q_descale`数据类型为FLOAT32，shape取决于`layout_q`；K的量化参数`k_descale`为per-tensor静态量化，shape为(1,)，数据类型为FLOAT32。
 
-  Atlas A2系列产品/Atlas A3系列产品仅支持 **int8全量化** 场景，量化形式与A5不同：
+  Atlas A2系列产品/Atlas A3系列产品仅支持 **INT8全量化** 场景，量化形式与A5不同：
 
-  - **Q**：per-token-head 动态量化，数据类型为 int8（nope 维度 D=512）；
-  - **K（KV cache）/V**：per-tensor 静态量化，数据类型为 int8（nope 维度 D=512），K/V 共用 cache；
+  - **Q**：per-token-head 动态量化，数据类型为 INT8（nope 维度 D=512）；
+  - **K（KV cache）/V**：per-tensor 静态量化，数据类型为 INT8（nope 维度 D=512），K/V 共用 cache；
   - **Q_rope / K_rope**：rope与nope分离输入（`q_rope`/`k_rope` 必传），数据类型为 bfloat16，D=64；
-  - **KV descale**：由 `k_descale` 承载（K/V 反量化 scale 统一），per-tensor 静态量化，shape 为 (1,)，数据类型为 FP32；
+  - **KV descale**：由 `k_descale` 承载（K/V 反量化 scale 统一），per-tensor 静态量化，shape 为 (1,)，数据类型为 FLOAT32；
   - **输出 attn_out**：数据类型为 bfloat16。
 
   `quant_flash_mla_metadata`是`quant_flash_mla`的元数据生成接口，用于在主算子执行前生成metadata。metadata记录AICore/AIVCore的任务切分结果，主算子传入该metadata以优化调度。典型调用流程如下：
@@ -154,7 +154,7 @@ cann_ops_transformer.quant_flash_mla(
 > [!NOTE]
 >
 > `quant_mode=0` 时为 HIF8 场景，`quant_mode=1` 时为 FP8_E4M3 场景，对应 q/k_cache 的数据类型分别为 hifloat8 与 float8_e4m3fn。
-> `quant_mode=2` 时为 INT8 全量化场景，q/k_cache 数据类型为 int8，rope 通过 `q_rope`/`k_rope` 分离传入（bfloat16），K/V 的反量化 scale 统一由 `k_descale` 传入（FP32、shape (1,)）。
+> `quant_mode=2` 时为 INT8 全量化场景，q/k_cache 数据类型为 INT8，rope 通过 `q_rope`/`k_rope` 分离传入（bfloat16），K/V 的反量化 scale 统一由 `k_descale` 传入（FLOAT32、shape (1,)）。
 
 ### mask_mode 枚举
 
@@ -195,7 +195,7 @@ cann_ops_transformer.quant_flash_mla(
 | seqused_q | Tensor | 可选 | 指定每batch中实际使用的序列长度，截断冗余运算 | int32 | ND | (batch_size,) | × |
 | max_seqlen_q | int | 可选 | 指定查询q序列的长度上限 | int32 | - | - | - |
 | max_seqlen_kv | int | 可选 | 指定键k和值v序列的长度上限 | int32 | - | - | - |
-| head_dim_qk | int | 可选 | q/k的每个注意力头维度，默认值为576，当前仅支持576；int8模式（quant_mode=2）下为512（nope，rope分离） | int32 | - | - | - |
+| head_dim_qk | int | 可选 | q/k的每个注意力头维度，默认值为576，当前仅支持576；INT8模式（quant_mode=2）下为512（nope，rope分离） | int32 | - | - | - |
 | head_dim_v | int | 可选 | v的每个注意力头维度，默认值为512，当前仅支持512 | int32 | - | - | - |
 | mask_mode | int/MaskMode | 可选 | 掩码模式，支持传入枚举或对应 int 值，枚举定义见「mask_mode 枚举」 | int32 | - | - | - |
 | layout_q | string | 可选 | 定义输入q张量的布局格式 | string | - | - | - |
@@ -204,21 +204,21 @@ cann_ops_transformer.quant_flash_mla(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度 | 非连续Tensor |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| q | Tensor | 必选 | 公式中的Q | float8_e4m3fn/hifloat8/int8 | ND | <ul><li>(B, Q_S, Q_N, D)</li><li>(B, Q_N, Q_S, D)</li><li>(Q_T, Q_N, D)</li><li>(B, Q_S, Q_N * 512)</li><li>(Q_T, Q_N * 512)</li></ul> | × |
-| k_cache | Tensor | 必选 | 公式中的K（KV cache）。仅PA场景支持非连续tensor，详细约束见<a href="#Paged Attention参数组">Paged Attention参数组</a>特性交叉校验 | float8_e4m3fn/hifloat8/int8 | ND | <ul><li>(Bn, Bs, KV_N, D)</li><li>(Bn, KV_N, Bs, D)</li><li>(Bn, KV_N, D/32, Bs, 32)</li><li>(Bn, 1, D/32, Bs, 32)</li></ul> | √ |
-| q_descale | Tensor | 必选 | q的反量化scale，per-token-head动态量化 | float32 | ND | <ul><li>(B, Q_S, Q_N)</li><li>(B, Q_N, Q_S)</li><li>(Q_T, Q_N)</li></ul> | × |
-| k_descale | Tensor | 必选 | k/v的反量化scale（K/V统一），per-tensor静态量化 | float32 | ND | (1,) | × |
+| q | Tensor | 必选 | 公式中的Q | float8_e4m3fn/hifloat8/INT8 | ND | <ul><li>(B, Q_S, Q_N, D)</li><li>(B, Q_N, Q_S, D)</li><li>(Q_T, Q_N, D)</li><li>(B, Q_S, Q_N * 512)</li><li>(Q_T, Q_N * 512)</li></ul> | × |
+| k_cache | Tensor | 必选 | 公式中的K（KV cache）。仅PA场景支持非连续tensor，详细约束见<a href="#Paged Attention参数组">Paged Attention参数组</a>特性交叉校验 | float8_e4m3fn/hifloat8/INT8 | ND | <ul><li>(Bn, Bs, KV_N, D)</li><li>(Bn, KV_N, Bs, D)</li><li>(Bn, KV_N, D/32, Bs, 32)</li><li>(Bn, 1, D/32, Bs, 32)</li></ul> | √ |
+| q_descale | Tensor | 必选 | q的反量化scale，per-token-head动态量化 | FLOAT32 | ND | <ul><li>(B, Q_S, Q_N)</li><li>(B, Q_N, Q_S)</li><li>(Q_T, Q_N)</li></ul> | × |
+| k_descale | Tensor | 必选 | k/v的反量化scale（K/V统一），per-tensor静态量化 | FLOAT32 | ND | (1,) | × |
 | block_table | Tensor | 必选 | 用于分块注意力计算中的块索引映射 | int32 | ND | (B, Bn) | × |
 | cache_seqlens | Tensor | 必选 | 每个batch的KV序列长度 | int32 | ND | (batch_size,) | × |
 | cu_seqlens_q | Tensor | 可选 | Q的累积序列长度，用于处理变长序列，第一个元素必须为0 | int32 | ND | (batch_size+1,) | × |
 | seqused_q | Tensor | 可选 | 指定每batch中实际使用的序列长度，截断冗余运算 | int32 | ND | (batch_size,) | × |
-| attn_mask | Tensor | 可选 | 掩码矩阵，仅在mask_mode为3（CAUSAL）时需要 | int8 | ND | (2048, 2048) | × |
+| attn_mask | Tensor | 可选 | 掩码矩阵，仅在mask_mode为3（CAUSAL）时需要 | INT8 | ND | (2048, 2048) | × |
 | metadata | Tensor | 可选 | `quant_flash_mla_metadata`生成的任务切分结果，传入后可优化调度 | int32 | ND | (2, max_schedule_size) | × |
 | q_rope | Tensor | 可选 | q的rope输入（rope/nope分离场景）；quant_mode=2时必传 | bfloat16 | ND | <ul><li>BSH: (B, Q_S, Q_N * 64)</li><li>TND: (Q_T, Q_N, 64)</li></ul> | × |
 | k_rope | Tensor | 可选 | k_cache的rope输入（rope/nope分离场景）；quant_mode=2时必传 | bfloat16 | ND | <ul><li>PA_NZ: (Bn, 1, 4, Bs, 16)</li></ul> | √ |
 | quant_mode | int | 必选 | 量化模式，支持传入枚举或对应 int 值 | int32 | - | - | - |
 | head_dim_v | int | 可选 | v的每个注意力头维度，默认值为512，当前仅支持512 | int32 | - | - | - |
-| softmax_scale | float | 可选 | 可显式设置缩放因子。不传入时默认取 1/sqrt(head_dim_qk) | float32 | - | - | - |
+| softmax_scale | float | 可选 | 可显式设置缩放因子。不传入时默认取 1/sqrt(head_dim_qk) | FLOAT32 | - | - | - |
 | mask_mode | int/MaskMode | 可选 | 掩码模式，支持传入枚举或对应 int 值，枚举定义见「mask_mode 枚举」 | int32 | - | - | - |
 | max_seqlen_q | int | 可选 | 指定查询q序列的长度上限 | int32 | - | - | - |
 | max_seqlen_kv | int | 可选 | 指定键k和值v序列的长度上限 | int32 | - | - | - |
@@ -240,7 +240,7 @@ cann_ops_transformer.quant_flash_mla(
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度 | 非连续Tensor |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | attn_out | Tensor | 必选 | quant_flash_mla的计算输出 | bfloat16 | ND | <ul><li>(B, Q_S, Q_N, D)</li><li>(B, Q_N, Q_S, D)</li><li>(Q_T, Q_N, D)</li><li>(Q_N, Q_T, D)</li></ul> | × |
-| softmax_lse | Tensor | 可选 | softmax的LSE结果。`return_softmax_lse`为True时输出；`return_softmax_lse`为False时输出空Tensor | float32 | ND | <ul><li>(B, Q_N, Q_S)</li><li>(Q_N, Q_T)</li></ul> | × |
+| softmax_lse | Tensor | 可选 | softmax的LSE结果。`return_softmax_lse`为True时输出；`return_softmax_lse`为False时输出空Tensor | FLOAT32 | ND | <ul><li>(B, Q_N, Q_S)</li><li>(Q_N, Q_T)</li></ul> | × |
 
 ## 约束说明
 
@@ -249,7 +249,7 @@ cann_ops_transformer.quant_flash_mla(
 - 该接口仅支持Paged Attention（PA）场景，不传入block_table将被拦截。
 - 当 layout_q 不为 TND 且未传入 seqused_q 时，max_seqlen_q 必须等于 q 张量 shape 中 S 维的长度。
 - （Atlas A2系列产品/Atlas A3系列产品）约束：
-  - q/k_cache 数据类型必须为 int8，q_rope/k_rope 必传且为 bfloat16，q_descale/k_descale 为 float32（KV descale 统一由 k_descale 承载）；
+  - q/k_cache 数据类型必须为 INT8，q_rope/k_rope 必传且为 bfloat16，q_descale/k_descale 为 FLOAT32（KV descale 统一由 k_descale 承载）；
   - layout_q 仅支持 BSH/TND，layout_kv 仅支持 PA_NZ，layout_out 仅支持 BSH/TND；
   - q/k_cache 的 head_dim 为 512（nope），rope 维度为 64，通过 q_rope/k_rope 分离传入；
   - quant_mode 仅支持 2；
@@ -445,7 +445,7 @@ cann_ops_transformer.quant_flash_mla(
             <td>q_descale</td>
             <td>
                 <ul>
-                    <li>tensor_type仅支持float32</li>
+                    <li>tensor_type仅支持FLOAT32</li>
                     <li>per-token-head动态量化，shape与layout_q匹配</li>
                 </ul>
             </td>
@@ -455,7 +455,7 @@ cann_ops_transformer.quant_flash_mla(
             <td>k_descale</td>
             <td>
                 <ul>
-                    <li>tensor_type仅支持float32</li>
+                    <li>tensor_type仅支持FLOAT32</li>
                     <li>per-tensor静态量化，shape为(1,)</li>
                 </ul>
             </td>
@@ -575,7 +575,7 @@ mask_mode参数解释
             <td>attn_mask</td>
             <td>
                 <ul>
-                    <li>tensor_type支持int8</li>
+                    <li>tensor_type支持INT8</li>
                     <li>tensor_shape为(2048, 2048)</li>
                 </ul>
             </td>
@@ -647,7 +647,7 @@ mask_mode参数解释
                 <ul>
                     <li>data_type支持int32</li>
                     <li>值需为-1，或[0,16]范围内的整数（传入时上限16对所有layout生效）</li>
-                    <li>Atlas A2系列产品/Atlas A3系列产品下（int8全量化）：layout_q为BSH时必须为[1,32]的整数，不允许-1；layout_q为TND时忽略该参数</li>
+                    <li>Atlas A2系列产品/Atlas A3系列产品下（INT8全量化）：layout_q为BSH时必须为[1,32]的整数，不允许-1；layout_q为TND时忽略该参数</li>
                     <li>默认值为-1</li>
                 </ul>
             </td>
@@ -802,7 +802,7 @@ mask_mode参数解释
             <td>softmax_lse</td>
             <td>
                 <ul>
-                    <li>data_type仅支持float32</li>
+                    <li>data_type仅支持FLOAT32</li>
                 </ul>
             </td>
             <td>无</td>

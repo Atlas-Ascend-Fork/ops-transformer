@@ -356,7 +356,7 @@ aclnnStatus aclnnMlaPreprocess(
       <td>输入格式随cacheMode变化：<ul>
         <li>cacheMode为0：shape为[blockNum,blockSize,1,576]，dtype与input保持一致，<a href="../../../docs/zh/context/data_format.md">数据格式</a>为ND。</li>
         <li>cacheMode为1：shape为[blockNum,blockSize,1,512]，tensor的shape为拆分情况，dtype与input保持一致，<a href="../../../docs/zh/context/data_format.md">数据格式</a>为ND。</li>
-        <li>cacheMode为2：shape为[blockNum,16,blockSize,32]，dtype为int8，<a href="../../../docs/zh/context/data_format.md">数据格式</a>为NZ。</li>
+        <li>cacheMode为2：shape为[blockNum,16,blockSize,32]，dtype为INT8，<a href="../../../docs/zh/context/data_format.md">数据格式</a>为NZ。</li>
         <li>cacheMode为3：shape为[blockNum,32,blockSize,16]，dtype与input保持一致，<a href="../../../docs/zh/context/data_format.md">数据格式</a>为NZ。</li>
         <li>仅支持首轴非连续</li></ul>
       </td>
@@ -507,7 +507,7 @@ aclnnStatus aclnnMlaPreprocess(
       <td><ul>
         <li>0：kcache和q均经过拼接后输出。</li>
         <li>1：输出的kvCacheOut拆分为kvCacheOut和krCacheOut，qOut拆分为qOut和qRopeOut。</li>
-        <li>2：kRoPE和ctkv转为NZ格式输出，ctkv和qnope经过per_head静态对称量化为int8类型。</li>
+        <li>2：kRoPE和ctkv转为NZ格式输出，ctkv和qnope经过per_head静态对称量化为INT8类型。</li>
         <li>3：kRoPE和ctkv转为NZ格式输出。</li></ul>
       </td>
       <td>int64_t</td>

@@ -36,7 +36,7 @@
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
       - 非量化场景，支持weight转置（转置指若shape为[M,K]时，则stride为[1,M],数据排布为[K,M]的场景）。
       - 支持m轴和k轴分组，由groupType表示。
-      - x、weight、y都为单tensor，非量化场景下，支持x、weight输入都为float32类型。
+      - x、weight、y都为单tensor，非量化场景下，支持x、weight输入都为FLOAT32类型。
       - 量化、伪量化场景，支持weight转置，支持weight为单tensor。
       - 对于[aclnnGroupedMatmul](aclnnGroupedMatmul.md)接口支持的特性，该接口不支持x为单tensor，weight/y为多tensor场景。
     <!-- end id7 -->
@@ -384,7 +384,7 @@ aclnnStatus aclnnGroupedMatmulV3(
 - 确定性计算：
   - aclnnGroupedMatmulV3默认确定性实现。
 - 如果传入groupListOptional，groupListOptional必须为非负单调非递减数列。
-- x和weight中每一组tensor的每一维大小在32字节对齐后都应小于int32的最大值2147483647。
+- x和weight中每一组tensor的每一维大小在32字节对齐后都应小于INT32的最大值2147483647。
 
 <!-- npu="A3,910b" id11 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
@@ -399,7 +399,7 @@ aclnnStatus aclnnGroupedMatmulV3(
     - x为FLOAT16、weight为INT8、biasOptional为FLOAT16、scaleOptional为空，offsetOptional为空，antiquantScaleOptional为FLOAT16、antiquantOffsetOptional为FLOAT16、y为FLOAT16。
     - x为BFLOAT16、weight为INT8、biasOptional为FLOAT32、scaleOptional为空，offsetOptional为空，antiquantScaleOptional为BFLOAT16、antiquantOffsetOptional为BFLOAT16、y为BFLOAT16。
   - 不同groupType支持场景：
-    - a16w8、a16w4场景仅支持groupType为-1和0。
+    - A16W8、A16W4场景仅支持groupType为-1和0。
     - A8W8、A8W4、A4W4场景仅支持groupType为0且x tensor数为单的场景。
     - x、weight、y的输入类型为aclTensorList，表示一个aclTensor类型的数组对象。下面表格支持场景用“单”表示由一个aclTensor组成的aclTensorList，“多”表示由多个aclTensor组成的aclTensorList。例如“单多单”，分别表示x为单tensor、weight为多tensor、y为单tensor。
 

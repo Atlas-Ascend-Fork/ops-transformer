@@ -440,9 +440,9 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>
         控制online softmax阶段以及rescale阶段运算使用的数据类型。当前只支持传0或1或4，HIF8量化模式（quantMode=5）仅支持传0，各产品支持的取值详见<a href="#constraint_rule">约束说明</a>。
         <ul>
-          <li>0：表示online softmax和rescale全部采取fp32数据类型，适合追求计算精度的场景使用。</li>
-          <li>1：仅支持输入的query、key、value均为fp16数据类型时配置，表示online softmax和rescale全部采取fp16数据类型，性能更好，但精度较低，且可能发生计算时的数值溢出，使用者需根据值域范围自行判断是否使用。</li>
-          <li>4：表示混合精度运算，在性能与精度上取得一个折中。非量化时，online softmax使用输入的fp16/bf16数据类型，rescale使用fp32，在online softmax阶段可能发生数值溢出。MXFP4量化模式（quantMode=2/3）与MXFP8量化模式（quantMode=4）下，online softmax仅支持fp16数据类型。</li>
+          <li>0：表示online softmax和rescale全部采取FLOAT32数据类型，适合追求计算精度的场景使用。</li>
+          <li>1：仅支持输入的query、key、value均为FLOAT16数据类型时配置，表示online softmax和rescale全部采取FLOAT16数据类型，性能更好，但精度较低，且可能发生计算时的数值溢出，使用者需根据值域范围自行判断是否使用。</li>
+          <li>4：表示混合精度运算，在性能与精度上取得一个折中。非量化时，online softmax使用输入的FLOAT16/BFLOAT16数据类型，rescale使用FLOAT32，在online softmax阶段可能发生数值溢出。MXFP4量化模式（quantMode=2/3）与MXFP8量化模式（quantMode=4）下，online softmax仅支持FLOAT16数据类型。</li>
         </ul>
       </td>
       <td>INT64</td>

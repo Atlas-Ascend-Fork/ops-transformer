@@ -57,7 +57,7 @@
     <details>
     <summary> 非量化场景（quantMode=0）</summary>
 
-    在非量化场景下，token数据以原始精度（FP16/BF16）直接传输。对于每个token $\text{token}_i$ 及其选中的第 $k$ 个专家，将token数据 $\mathbf{x}_i$ 写入目标FFN卡 $\text{toRankId}_{i,k}$ 的CCL窗口中对应的token数据区域，同时将元信息（sessionId、microBatchId、tokenId、expertOffset等）写入该FFN卡的信息表区域。
+    在非量化场景下，token数据以原始精度（FLOAT16/BFLOAT16）直接传输。对于每个token $\text{token}_i$ 及其选中的第 $k$ 个专家，将token数据 $\mathbf{x}_i$ 写入目标FFN卡 $\text{toRankId}_{i,k}$ 的CCL窗口中对应的token数据区域，同时将元信息（sessionId、microBatchId、tokenId、expertOffset等）写入该FFN卡的信息表区域。
 
     $$\text{sendData}_{i,k} = \mathbf{x}_i \quad \in \mathbb{R}^{1 \times \text{H}}$$
 
@@ -248,7 +248,7 @@ attention_to_ffn(buffer, x, session_id, micro_batch_id, layer_id, expert_ids, ex
         <td>Tensor</td>
         <td>必选</td>
         <td>本卡发送的token数据。</td>
-        <td>float16、bfloat16</td>
+        <td>FLOAT16、BFLOAT16</td>
         <td>ND</td>
         <td>(X, BS, H)</td>
     </tr>
@@ -362,7 +362,7 @@ attention_to_ffn(buffer, x, session_id, micro_batch_id, layer_id, expert_ids, ex
 
 - 调用算子过程中使用的`group`、`world_size`、`ffn_token_info_table_shape`、`ffn_token_data_shape`、`attn_token_info_table_shape`参数及`ccl_buffer_size`取值所有卡需保持一致，网络中不同层中也需保持一致。其中`group`、`world_size`、`ffn_token_info_table_shape`、`ffn_token_data_shape`、`quant_mode`及`ccl_buffer_size`由`get_buffer_for_attention_to_ffn`创建的buffer封装，调用`attention_to_ffn`时无需单独传入。
 
-- `ccl_buffer_size`为HBM上分配的CCL通信缓冲区**总大小**（Bytes），由`get_buffer_for_attention_to_ffn`内部自动计算，需满足：
+- `ccl_buffer_size`为HBM上分配的CCL通信缓冲区**总大小**（字节），由`get_buffer_for_attention_to_ffn`内部自动计算，需满足：
 
 $$ccl\_buffer\_size \ge \mathrm{CeilAlign}(\mathrm{CeilAlign}(\mathrm{tokenInfoSize},\ 512) + \mathrm{CeilAlign}(\mathrm{tokenDataSize},\ 512),\ 2\,\mathrm{MB})$$
 
@@ -370,15 +370,15 @@ $$ccl\_buffer\_size \ge \mathrm{CeilAlign}(\mathrm{CeilAlign}(\mathrm{tokenInfoS
 
   - `tokenInfoSize = attnWorkerNum × microBatchNum × infoTableLastDim × 4B`
   - `tokenDataSize = attnWorkerNum × microBatchNum × BS × (K+shared) × HS × bytesPerElem`
-  - `infoTableLastDim`：FFN侧token信息表最后一维长度，即`ffn_token_info_table_shape`的最后一维，等于`2 + BS × expertNumPerToken`（`expertNumPerToken = K + sharedExpertNum`；前2个int32为保留表项，其余为每个token按专家存放的信息表项，每项4 Byte）。
+  - `infoTableLastDim`：FFN侧token信息表最后一维长度，即`ffn_token_info_table_shape`的最后一维，等于`2 + BS × expertNumPerToken`（`expertNumPerToken = K + sharedExpertNum`；前2个int32为保留表项，其余为每个token按专家存放的信息表项，每项4字节）。
   - 计算`infoTableLastDim`所用的`BS`、`K`、`sharedExpertNum`须与`ffn_token_data_shape`中的对应维度一致。
-  - `bytesPerElem`：token数据每个元素的传输字节数，由`quant_mode`决定：非量化模式（quantMode=0）为2 Byte（FP16/BF16按原始精度传输）；量化模式（quantMode=2~7，含INT8/FP8/FP4）为1 Byte，其中FP4模式下2个元素打包为1 Byte，`HS`为按打包折算后的字节数。
+  - `bytesPerElem`：token数据每个元素的传输字节数，由`quant_mode`决定：非量化模式（quantMode=0）为2字节（FLOAT16/BFLOAT16按原始精度传输）；量化模式（quantMode=2~7，含INT8/FP8/FP4）为1字节，其中FP4模式下2个元素打包为1字节，`HS`为按打包折算后的字节数。
 
 该大小由`get_buffer_for_attention_to_ffn`内部自动计算，用户无需自行计算或设置`ccl_buffer_size`。`ccl_buffer_size`描述对端FFN卡通信窗口大小；本卡（attention侧）通信窗口大小由`window_size`指定。窗口内仅保留token信息表与token数据区。
 
 - 通信槽位的对齐与容量约束：令`b = bytesPerElem`，每槽字节数`HS × b`须同时满足以下两个独立条件：为32的倍数（创建buffer时检查），且不小于下表的完整payload字节数（URMA tiling检查）。
 
-| 模式 | b（Byte） | 最小payload字节数 |
+| 模式 | b（字节） | 最小payload字节数 |
 | :--- | :---: | :--- |
 | 非量化（quantMode=0） | 2 | `2 × H` |
 | PERTOKEN INT8（quantMode=2） | 1 | `H + 128` |
@@ -395,7 +395,7 @@ $$ccl\_buffer\_size \ge \mathrm{CeilAlign}(\mathrm{CeilAlign}(\mathrm{tokenInfoS
 - 与`ffn_to_attention`共用窗口的交叉约束：`ffn_to_attention`回传数据（单会话、2 Byte元素）落在本卡窗口头部（token数据区内）。非量化模式下N会话数据区恒可覆盖回传区；量化模式下需满足`attnWorkerNum × 1B ≥ 2B`（即`attnWorkerNum ≥ 2`），否则tiling将拒绝该配置（单会话量化下发时数据区无法容纳回传数据区）。
 
 - 自定义通信窗口约束（`window_addr`/`window_size`）：
-  - 两个参数必须成对传入，且`window_addr > 0`、`window_size > 0`，`window_size`为本卡窗口内存的实际大小（Bytes）。
+  - 两个参数必须成对传入，且`window_addr > 0`、`window_size > 0`，`window_size`为本卡窗口内存的实际大小（字节）。
   - attention卡上传入的为attention侧内存大小，需不小于attention侧接收`ffn_to_attention`回传数据所需的窗口大小；FFN侧内存大小（FFN卡需注册的窗口大小）由本接口内部计算，可通过返回buffer的`ccl_buffer_size`属性获取。
   - 回传窗口的信息区大小为`microBatchNum × BS × expertNumPerToken × 4B`，数据区大小为`microBatchNum × BS × expertNumPerToken × HS × 2B`；两区分别按512字节向上对齐，相加后再按2MB向上对齐。
   - 窗口内存由调用方管理，需在`buffer.destroy()`之前保持有效；框架仅负责清零一次，不负责分配与释放。
@@ -405,7 +405,7 @@ $$ccl\_buffer\_size \ge \mathrm{CeilAlign}(\mathrm{CeilAlign}(\mathrm{tokenInfoS
 
 | quantMode | 算法 | 输出类型 | 说明 |
 | :--------: | :--: | :------: | :---: |
-| 0 | 非量化 | 跟随输入 | FP16/BF16直接传输 |
+| 0 | 非量化 | 跟随输入 | FLOAT16/BFLOAT16直接传输 |
 | 2 | PERTOKEN | INT8 | 每个token动态计算scale并量化为INT8 |
 | 3 | MX | FP8_E5M2 | 每32个元素为一组计算MX scale（E8M0格式），输出FP8_E5M2 |
 | 4 | MX | FP8_E4M3 | 每32个元素为一组计算MX scale（E8M0格式），输出FP8_E4M3 |

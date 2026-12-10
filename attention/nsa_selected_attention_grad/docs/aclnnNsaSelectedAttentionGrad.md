@@ -435,10 +435,10 @@ aclnnStatus aclnnNsaSelectedAttentionGrad(
   - N1：取值范围为1\~128，表示query的headNum。N1必须为N2的整数倍。
   - N2：取值范围为1\~128，表示key、value的headNum。
   - G：取值范围为1\~32。G = N1 / N2。
-  - S：取值范围为1\~128k。对于key、value的S必须大于等于selectedBlockSize * selectedBlockCount，且必须为selectedBlockSize的整数倍。
+  - S：取值范围为1\~128K。对于key、value的S必须大于等于selectedBlockSize * selectedBlockCount，且必须为selectedBlockSize的整数倍。
   - D：取值范围为192或128，支持K和V的D（HeadDim）不相等。
   - selectedBlockSize支持<=128且为16的整数倍。
-  - selectedBlockCount：支持[1~128]。总计选择的大小`selectedBlockCount * selectedBlockSize` < 128*64(8k)
+  - selectedBlockCount：支持[1~128]。总计选择的大小`selectedBlockCount * selectedBlockSize` < 128*64(8K)
   - Layout为TND时，每个Batch的S2都要大于总计选择的大小`selectedBlockCount * selectedBlockSize`。
   - 当sparseMode=2（left-up causal）且 `s1Index + 1 < selectedBlockCount * selectedBlockSize`（即 `S1` 不超过选中块总长度）时，反向算子按物理前缀 `key[0..s1Index]` 做稠密causal注意力，不按 `topkIndices` 选块（此时dq与 `topkIndices` 无关，dk/dv仍按 `topkIndices` 写回物理块）；因此该模式下 `topkIndices` 必须按块号顺序填写为 `[0,1,2,...,selectedBlockCount-1]`，即第i项等于i（`topkIndices[t][n][i] == i`），不能重复、逆序或跳块；`sparseMode=0` 时无此限制。
 - 关于softmaxMax与softmaxSum参数shape的约束：\[T1, N1, 8\]。

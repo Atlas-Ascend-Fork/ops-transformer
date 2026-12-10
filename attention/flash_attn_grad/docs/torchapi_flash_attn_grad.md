@@ -55,7 +55,7 @@
   P_{ij}=\exp(S_{ij}-softmax\_lse_i)
   $$
 
-  $M$ 是 0/1 保留掩码。内部生成重放 PTO 正向的 Philox 序列。在每个 KV 头内，BSND/TND 按 Q 行再按组内头编号，BNSD 按组内头再按 Q 行。下式的保留概率等于 FP32 的 $1-\mathrm{dropout\_p}$。关闭 dropout 时，$R=1$。
+  $M$ 是 0/1 保留掩码。内部生成重放 PTO 正向的 Philox 序列。在每个 KV 头内，BSND/TND 按 Q 行再按组内头编号，BNSD 按组内头再按 Q 行。下式的保留概率等于 FLOAT32 的 $1-\mathrm{dropout\_p}$。关闭 dropout 时，$R=1$。
 
   $$
   R=M/\mathrm{keep\_prob},\quad Y=(P\odot R)V
@@ -173,15 +173,15 @@ attn_mask = torch.triu(
 | v | Tensor | 必选 | 公式中的V | bfloat16/float16 | ND | <ul><li>BSND：(B, S2, N2, Dv)</li><li>BNSD：(B, N2, S2, Dv)</li><li>TND：(T2, N2, Dv)</li></ul> |
 | dout | Tensor | 必选 | 公式中的dY，前向输出的上游梯度 | bfloat16/float16 | ND | <ul><li>BSND：(B, S1, N1, Dv)</li><li>BNSD：(B, N1, S1, Dv)</li><li>TND：(T1, N1, Dv)</li></ul> |
 | attn_out | Tensor | 必选 | 公式中的Y，即前向接口返回的注意力输出 | bfloat16/float16 | ND | shape与`dout`相同 |
-| softmax_lse | Tensor | 必选 | 前向接口在`return_softmax_lse=True`时返回的log-sum-exp结果 | float32 | ND | <ul><li>BSND/BNSD：(B, N1, S1)</li><li>TND：(N1, T1)</li></ul> |
+| softmax_lse | Tensor | 必选 | 前向接口在`return_softmax_lse=True`时返回的log-sum-exp结果 | FLOAT32 | ND | <ul><li>BSND/BNSD：(B, N1, S1)</li><li>TND：(N1, T1)</li></ul> |
 | cu_seqlens_q | Tensor | 可选 | TND布局下Q的非递减累积序列长度，第一个元素必须为0，最后一个元素等于T1；相邻元素相等表示空序列。`layout_q`为TND时必须传入，非TND时不支持传入。默认值为None | int32 | ND | (B+1,) |
 | cu_seqlens_kv | Tensor | 可选 | TND布局下KV的非递减累积序列长度，第一个元素必须为0，最后一个元素等于T2；相邻元素相等表示空序列。`layout_kv`为TND时必须传入，非TND时不支持传入。默认值为None | int32 | ND | (B+1,) |
 | seqused_q | Tensor | 可选 | 各布局每个batch实际使用的Q前缀长度；不改变物理存储跨度。默认值为None | int32 | ND | (B,) |
 | seqused_kv | Tensor | 可选 | 各布局每个batch实际使用的KV前缀长度；不改变物理存储跨度。默认值为None | int32 | ND | (B,) |
-| sinks | Tensor | 可选 | Sink参数，用于改善自注意力计算的数值稳定性，shape为(N1,)。默认值为None，此时`dsink`内容未定义（不应读取） | float32 | ND | (N1,) |
+| sinks | Tensor | 可选 | Sink参数，用于改善自注意力计算的数值稳定性，shape为(N1,)。默认值为None，此时`dsink`内容未定义（不应读取） | FLOAT32 | ND | (N1,) |
 | attn_mask | Tensor | 可选 | 压缩掩码模板，默认值为None。`mask_mode=3`和`mask_mode=4`时必须提供（`mask_mode=4`两侧窗口均为-1时窗口不做限制，但`attn_mask`仍必须传入）；`mask_mode=0`时不支持传入。模板类型与shape见「掩码模式」 | int8 | ND | (2048, 2048) |
 | metadata | Tensor | 实际必选 | 必须传入`flash_attn_metadata(..., is_grad_enabled=True)`的返回值；不能省略或传None | int32 | ND | 一维Tensor，长度由配套接口确定 |
-| softmax_scale | float | 可选 | Softmax缩放系数。默认值为0.0，表示使用$1/\sqrt{D}$ | float32 | - | - |
+| softmax_scale | float | 可选 | Softmax缩放系数。默认值为0.0，表示使用$1/\sqrt{D}$ | FLOAT32 | - | - |
 | mask_mode | int | 可选 | 掩码模式，支持0、3、4，具体规则见「掩码模式」。默认值为0 | int32 | - | - |
 | win_left | int | 可选 | Window mask左窗口，值需大于等于-1，-1表示正无穷。默认值为-1 | int32 | - | - |
 | win_right | int | 可选 | Window mask右窗口，值需大于等于-1，-1表示正无穷。默认值为-1 | int32 | - | - |
@@ -205,7 +205,7 @@ attn_mask = torch.triu(
 | dq | Tensor | 必选 | 公式中的dQ，Query的梯度 | bfloat16/float16 | ND | shape与`q`相同 |
 | dk | Tensor | 必选 | 公式中的dK，Key的梯度 | bfloat16/float16 | ND | shape与`k`相同 |
 | dv | Tensor | 必选 | 公式中的dV，Value的梯度 | bfloat16/float16 | ND | shape与`v`相同 |
-| dsink | Tensor | 必选 | 公式中的dSink，sink参数的梯度；仅在传入`sinks`时有定义 | float32 | ND | (N1,)；`sinks`为None时内容未定义 |
+| dsink | Tensor | 必选 | 公式中的dSink，sink参数的梯度；仅在传入`sinks`时有定义 | FLOAT32 | ND | (N1,)；`sinks`为None时内容未定义 |
 
 ## 约束说明
 
@@ -220,7 +220,7 @@ attn_mask = torch.triu(
 - N1必须能被N2整除，支持MHA（N1=N2）和GQA（N1>N2）。
 - Query和Key的head dim均为D；Value、`dout`和`attn_out`的head dim均为Dv。各布局均支持`1 <= D <= 768`，且要求`Dv == D`或特殊组合`D=192, Dv=128`。
 - 与当前仓库中的`flash_attn`联合调用时，前向接口支持的(D, Dv)为(64,64)、(72,72)、(128,128)、(256,256)、(192,128)；本接口覆盖上述组合。
-- `softmax_lse`必须为float32，shape为(B, N1, S1)（BSND/BNSD场景）或(N1, T1)（TND场景）。
+- `softmax_lse`必须为FLOAT32，shape为(B, N1, S1)（BSND/BNSD场景）或(N1, T1)（TND场景）。
 - 所有输入的数据格式均为ND，本接口支持非连续Tensor输入。与`flash_attn`联合调用时，还需满足前向接口的输入约束；通过`expand()`等方式得到的零stride K/V输入，请先调用`.contiguous()`再传入前向接口。
 - BSND、BNSD和TND均支持可选的`seqused_q`和`seqused_kv`（可以只传其中一侧），类型为int32、shape为(B,)。BSND/BNSD每侧满足`0 <= seqused[b] <= S`，未传的一侧使用完整物理S；TND每侧满足`0 <= seqused[b] <= cu_seqlens[b+1] - cu_seqlens[b] <= max_seqlen`，未传的一侧使用cu差分。
 - 生成FAG metadata时须明确传入正数`batch_size`。`max_seqlen_q/max_seqlen_kv`按布局区分：TND布局下可省略（默认-1），由cu_seqlens末位（物理packed总量）推导；BSND/BNSD布局下，每侧满足“提供该侧seqused”或“传入非负`max_seqlen`”至少其一——未提供seqused的侧必须传入，且该值必须等于输入shape中的物理S1/S2，不能只取seqused的最大值。反向接口的非TND最大长度可保持-1由shape推导；如显式指定正数，应与物理S一致。
@@ -228,8 +228,8 @@ attn_mask = torch.triu(
 - `metadata`必须由`flash_attn_metadata`生成，并设置`is_grad_enabled=True`。生成metadata和调用本接口时，N1、N2、D、Dv、B、S1、S2、layout、cu_seqlens、seqused及mask相关参数必须一致，否则行为未定义。特别是`D=192, Dv=128`时，生成metadata必须显式传入`head_dim_v=128`。
 - 在配置一致的条件下，前向`flash_attn`和反向`flash_attn_grad`可使用同一份`is_grad_enabled=True`生成的metadata，无需分别生成。直接使用接口返回值，不要自行构造或修改metadata。
 - `softmax_lse`、`attn_out`必须来自与本次反向计算配置一致的前向调用，尤其是`softmax_scale`和layout必须一致。
-- `sinks`为float32、shape为(N1,)，N1为Query head数；提供时必须与前向`flash_attn`所用sinks一致。
-- `dsink`为float32、shape为(N1,)，仅在传入`sinks`时有定义；未传入时不得读取其数值。重复调用的可复现性设置见「确定性计算」。
+- `sinks`为FLOAT32、shape为(N1,)，N1为Query head数；提供时必须与前向`flash_attn`所用sinks一致。
+- `dsink`为FLOAT32、shape为(N1,)，仅在传入`sinks`时有定义；未传入时不得读取其数值。重复调用的可复现性设置见「确定性计算」。
 - 当前仅支持单算子模式。
 
 ### 旧接口迁移限制
@@ -239,7 +239,7 @@ attn_mask = torch.triu(
 - **Dropout**：无 `keepProb`、`dropMaskOptional` 或用于重建 dropout 掩码的 `seed`、`offset`。仅支持不使用 dropout 的反向计算（等效于 `keepProb=1.0`）。
 - **PSE 和独立 RoPE 输入**：无 `pseShiftOptional`、`pseType`、`queryRopeOptional` 或 `keyRopeOptional`，也不返回对应的 PSE 或独立 RoPE 梯度。
 - **掩码和位置偏移**：无 `prefixOptional`、`qStartIdxOptional` 或 `kvStartIdxOptional`。新接口只接受 `mask_mode=0/3/4`，不支持旧 `sparseMode` 的 1、2、5、6、7、8，也不接受任意自定义注意力掩码。压缩掩码的格式见「掩码模式」。
-- **布局和数据类型**：不接受 BSH、SBH 布局或 float32 的 Q/K/V、上游梯度及前向注意力输出。不支持旧接口的反量化缩放参数 `dScaleQOptional`、`dScaleKOptional`、`dScaleVOptional`、`dScaleDyOptional`、`dScaleOOptional` 或输出类型选择参数 `outDtype`。
+- **布局和数据类型**：不接受 BSH、SBH 布局或 FLOAT32 的 Q/K/V、上游梯度及前向注意力输出。不支持旧接口的反量化缩放参数 `dScaleQOptional`、`dScaleKOptional`、`dScaleVOptional`、`dScaleDyOptional`、`dScaleOOptional` 或输出类型选择参数 `outDtype`。
 - **前向 Softmax 中间量**：请传入前向返回的 `softmax_lse`。新接口不接受旧接口分开传入的 `softmaxMaxOptional`、`softmaxSumOptional` 或布局参数 `softmaxInLayout`。
 
 ## 配套接口说明

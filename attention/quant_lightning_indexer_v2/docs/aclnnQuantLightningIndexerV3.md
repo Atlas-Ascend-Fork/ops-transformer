@@ -51,7 +51,7 @@
   visible = \min\left(L,\ \left\lfloor \frac{u}{P \times S} \right\rfloor S + \mathrm{clamp}\left(u \bmod (P \times S) - rS,\ 0,\ S\right)\right)
   $$
 
-  其中 `u = C - Q_len + i + 1`（Q_len为当前请求本次query数，i为请求内行号），P/r/S分别对应cpWorld/cpRank/cpKvCacheInterleaveSize，L为本地有效key长度。DCP场景下`maskMode`为3（rightDownCausal模式）；DCP与candidate互斥：启用DCP时candidateTopkBlocks、candidateBlockSize必须均为-1，两个候选输出传nullptr或空Tensor。DCP场景returnValue必须为1，sparseValuesOut为BF16（与arch35对齐），供跨rank合并；无效槽indices=-1、values=-inf。
+  其中 `u = C - Q_len + i + 1`（Q_len为当前请求本次query数，i为请求内行号），P/r/S分别对应cpWorld/cpRank/cpKvCacheInterleaveSize，L为本地有效key长度。DCP场景下`maskMode`为3（rightDownCausal模式）；DCP与candidate互斥：启用DCP时candidateTopkBlocks、candidateBlockSize必须均为-1，两个候选输出传nullptr或空Tensor。DCP场景returnValue必须为1，sparseValuesOut为BFLOAT16（与arch35对齐），供跨rank合并；无效槽indices=-1、values=-inf。
 
 - 与V2的关系：candidateTopkBlocks、candidateBlockSize均为-1时，关闭候选选择。在本接口支持的规格范围内，位置级计算与V2一致，两个候选输出均为空Tensor，shape为(0,)；也可传入nullptr，由接口内部创建空Tensor。关闭候选选择后，metadata仍必须由配套的aclnnQuantLightningIndexerV3Metadata生成。无需候选输出时，可直接使用V2接口。DCP参数仅在V3提供：V2接口没有causalSeqlensKvGlobalOptional与dcpParams，DCP场景必须使用V3（candidate关闭态）。
 
@@ -616,7 +616,7 @@ aclnnStatus aclnnQuantLightningIndexerV3(
 
 ## 调用示例
 
-Q使用TND布局，K使用PA_BBND布局，quantMode=2，candidateTopkBlocks=2048，candidateBlockSize=8。先生成metadata，再在同一Stream中执行QLI V3；returnValue=0，非DCP场景（cpWorld=1，causal传nullptr）。DCP场景的差异见上方功能说明：candidateTopkBlocks/candidateBlockSize改为-1、causal传实际张量、cpWorld>1、returnValue=1、sparseValues使用BF16。
+Q使用TND布局，K使用PA_BBND布局，quantMode=2，candidateTopkBlocks=2048，candidateBlockSize=8。先生成metadata，再在同一Stream中执行QLI V3；returnValue=0，非DCP场景（cpWorld=1，causal传nullptr）。DCP场景的差异见上方功能说明：candidateTopkBlocks/candidateBlockSize改为-1、causal传实际张量、cpWorld>1、returnValue=1、sparseValues使用BFLOAT16。
 
 ```cpp
 #include <algorithm>

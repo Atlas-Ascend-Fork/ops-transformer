@@ -38,7 +38,7 @@ $S_h$ 是第 $h$ 个 query head 的块内最大分数。常规浮点输入直接
 
   1. 按 `sparse_mode` 确定可见范围。取 0 时不做因果截断，取 3 时按右下对齐的因果掩码屏蔽不可见位置。
   2. 在每个逻辑块内对可见 key 行取最大值。key 由调用方压缩。每个逻辑块覆盖 `pool_block_size` 个原始 token，对应 `pool_block_size / compress_factor` 行 key。例如块长 16、压缩倍数 4 时，每块最多归约 4 行。因果模式按每行覆盖的第一个 token 判断该行是否可见。
-  3. 块长 128 按 head 输出分数，并对前缀块和局部块写入高分。块长 16 继续做跨 head 最大值归约，输出 $D^{-1/2}\log_2(e)\cdot\max_h S_h$，转换为 float16，前缀块和局部块保留真实分数。
+  3. 块长 128 按 head 输出分数，并对前缀块和局部块写入高分。块长 16 继续做跨 head 最大值归约，输出 $D^{-1/2}\log_2(e)\cdot\max_h S_h$，转换为 FLOAT16，前缀块和局部块保留真实分数。
   4. `return_choice` 为 1 或 2 时，对可见块做 TopK，同分优先选块号较小的块。块长 128 按 head 选取，按块号升序写出。块长 16 在跨 head 归约后选取，可见块不超过 128 时按块号升序全部写出，否则优先保留可见前缀和局部块，并将最大入选块号移至最后一个有效槽。
 
 ## 函数原型
@@ -73,7 +73,7 @@ cann_ops_transformer.msa_index_score_v2(
 
 | 参数名 | 参数类型 | 描述 | dtype | shape |
 | --- | --- | --- | --- | --- |
-| query | 必选 | $Q_{idx}$。布局由 `layout_query` 指定，须连续。 | fp16 / bf16，Atlas A2/A3 支持 int8，950 的扩展类型见下文 | TND `[T1, N1, D]`；BSND `[B, S1, N1, D]`；BNSD `[B, N1, S1, D]` |
+| query | 必选 | $Q_{idx}$。布局由 `layout_query` 指定，须连续。 | FLOAT16 / bf16，Atlas A2/A3 支持 int8，950 的扩展类型见下文 | TND `[T1, N1, D]`；BSND `[B, S1, N1, D]`；BNSD `[B, N1, S1, D]` |
 | key | 必选 | $K_{idx}$。布局由 `layout_key` 指定。分页允许物理页轴非连续，其余长度大于 1 的轴须为紧凑步长。非分页须连续。 | 与 query 同型 | TND `[T2, N2, D]`；BSND `[B, S2, N2, D]`；BNSD `[B, N2, S2, D]`；BBND `[NP, P, N2, D]`；BNBD `[NP, N2, P, D]` |
 | start_loc | 必选 | 每条请求当前 query 所在的逻辑打分块号。token 位置129、块长128时传入1。块长 128 用它定位局部窗口。 | int32 | `[B]` |
 | block_table | 分页必选 | 逻辑页到物理页的映射，值为 key 第 0 维的下标。非分页传 `None`。 | int32 | `[B, MB]` |
@@ -96,7 +96,7 @@ cann_ops_transformer.msa_index_score_v2(
 
 <!-- npu="A3,910b" id8 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
-    - query 和 key 支持 fp16 / bf16，以及同型 int8 的 A8C8。query 仅支持 TND，逻辑块长与物理页长均只支持 128，`return_choice` 支持 0、1、2。A8C8 TopK 在打分阶段结束并同步后执行，按 head 选出逻辑块。
+    - query 和 key 支持 FLOAT16 / bf16，以及同型 int8 的 A8C8。query 仅支持 TND，逻辑块长与物理页长均只支持 128，`return_choice` 支持 0、1、2。A8C8 TopK 在打分阶段结束并同步后执行，按 head 选出逻辑块。
 <!-- end id8 -->
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
@@ -108,7 +108,7 @@ cann_ops_transformer.msa_index_score_v2(
 
 | 返回值 | dtype | shape |
 | --- | --- | --- |
-| score（`return_choice=0`） | 块长 128 为 float32，块长 16 为 float16 | `[H, T1, RoundUp(M, 16)]` |
+| score（`return_choice=0`） | 块长 128 为 float32，块长 16 为 FLOAT16 | `[H, T1, RoundUp(M, 16)]` |
 | sparse_indices（`return_choice=1` 或 2） | int32 | `[H, T1, topk]` |
 | sparse_values（`return_choice=2`） | float32 | `[H, T1, topk]` |
 | sparse_count（`return_choice=1`或`2`） | int32 | 块长128为`[N1, T1]`，块长16为`[1, T1]` |

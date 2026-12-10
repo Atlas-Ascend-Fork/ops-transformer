@@ -244,7 +244,7 @@ aclnnStatus aclnnCompressorGrad(
         - 部分长序列场景下，如果计算量过大可能会导致出现超过NPU内存的报错，注：这里计算量会受x输入shape的影响，值越大计算量越大。
 - 输入属性限制：
     - 支持D为128/512。
-    - 支持H为1k~10k，512对齐。
+    - 支持H为1K~10K，512对齐。
     - 支持coff为1/2。
     - 支持cmp\_ratio为2~128。
 - enableApe说明：

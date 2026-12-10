@@ -41,7 +41,7 @@
     out = \operatorname{BF16}\left(\operatorname{MXMatmul}\left(Q_{32}\left(\operatorname{concat}_{g}(Y_g)\right), W_{oB}^{T}\right)\right)
     $$
 
-    inverse RoPE 仅处理每个 head 的最后 64 维，前 448 维保持原值；尾部按相邻元素配对，在 FP32 中计算 `even' = even * cos + odd * sin`、`odd' = odd * cos - even * sin`，再舍入为 BF16。sin/cos 表按 `[s0,s0,s1,s1,...]` 重复。
+    inverse RoPE 仅处理每个 head 的最后 64 维，前 448 维保持原值；尾部按相邻元素配对，在 FLOAT32 中计算 `even' = even * cos + odd * sin`、`odd' = odd * cos - even * sin`，再舍入为 BF16。sin/cos 表按 `[s0,s0,s1,s1,...]` 重复。
 
 - **分组说明**：NG 表示本算子处理的本地分组数，每组含 8 个 head，固定 `F=4096`、`O_LORA=1024`、`DIM=5120`。
 
@@ -73,19 +73,19 @@ cann_ops_transformer.attn_epilogue(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| x | Tensor | 必选 | 待投影的 attention 输出激活。inverse RoPE 仅作用于每个 head 的后 64 维。数据格式为 ND。 | bfloat16 | (T, NG*8, 512) |
+| x | Tensor | 必选 | 待投影的 attention 输出激活。inverse RoPE 仅作用于每个 head 的后 64 维。数据格式为 ND。 | BFLOAT16 | (T, NG*8, 512) |
 | woa | Tensor | 必选 | 第一级 WoA 权重。ND 权重对应 shape 为 (NG, 1024, 4096)，私有 NZ 权重对应逻辑 shape 为 (NG, 4096, 1024)。 | float8_e4m3fn | 见描述 |
 | wob | Tensor | 必选 | 第二级 WoB 权重。ND 权重对应 shape 为 (5120, NG*1024)，私有 NZ 权重对应逻辑 shape 为 (NG*1024, 5120)。 | float8_e4m3fn | 见描述 |
 | descale_woa | Tensor | 必选 | 第一级权重MX scale，始终为ND。ND权重时为(NG, 1024, 64, 2)，NZ权重时为(NG, 64, 1024, 2)。轴序必须与对应权重的布局一致，详见[约束说明](#约束说明)。 | float8_e8m0fnu | 见描述 |
 | descale_wob | Tensor | 必选 | 第二级权重MX scale，始终为ND。ND权重时为(5120, NG*16, 2)，NZ权重时为(NG*16, 5120, 2)。轴序必须与对应权重的布局一致，详见[约束说明](#约束说明)。 | float8_e8m0fnu | 见描述 |
-| rope_sin | Tensor | 必选 | inverse RoPE 的 sin 表，按 `[s0,s0,s1,s1,...]` 重复。数据格式为 ND。 | float32 | (T, 64) |
-| rope_cos | Tensor | 必选 | inverse RoPE 的 cos 表，按 `[c0,c0,c1,c1,...]` 重复。数据格式为 ND。 | float32 | (T, 64) |
+| rope_sin | Tensor | 必选 | inverse RoPE 的 sin 表，按 `[s0,s0,s1,s1,...]` 重复。数据格式为 ND。 | FLOAT32 | (T, 64) |
+| rope_cos | Tensor | 必选 | inverse RoPE 的 cos 表，按 `[c0,c0,c1,c1,...]` 重复。数据格式为 ND。 | FLOAT32 | (T, 64) |
 
 ## 返回值说明
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| out | Tensor | 必选 | 输出投影结果，数据格式为ND。返回值是内部输出缓冲`out[:T]`的切片：底层按完整Cube tile对齐分配`ceil(T/base_m)*base_m`行，不是独立的T行存储。需要跨回放保留结果时，先执行`out.clone()`。 | bfloat16 | (T, 5120) |
+| out | Tensor | 必选 | 输出投影结果，数据格式为ND。返回值是内部输出缓冲`out[:T]`的切片：底层按完整Cube tile对齐分配`ceil(T/base_m)*base_m`行，不是独立的T行存储。需要跨回放保留结果时，先执行`out.clone()`。 | BFLOAT16 | (T, 5120) |
 
 ## 约束说明
 

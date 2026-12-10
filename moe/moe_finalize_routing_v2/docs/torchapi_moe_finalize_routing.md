@@ -95,7 +95,7 @@ cann_ops_transformer.ops.moe_finalize_routing(
 
 ## 返回值说明
 
-返回Tensor，shape为 `(NUM_ROWS,H)`。数据类型与expanded_x一致；输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时固定为 `torch.bfloat16`，NUM_ROWS由索引长度除以k得到。直接执行和Meta/FakeTensor推导使用相同的输出形状与类型规则。输入为FLOAT4_E2M1时，TorchAir转换器使用E2M1/E8M0类型声明，图执行支持原生量化类型或uint8编码输入；输入为FLOAT8_E4M3FN/FLOAT8_E5M2时，图执行支持原生FLOAT8_E4M3FN/FLOAT8_E5M2类型。
+返回Tensor，shape为 `(NUM_ROWS,H)`。数据类型与expanded_x一致；输入为FLOAT4_E2M1、FLOAT8_E4M3FN或FLOAT8_E5M2时固定为 `torch.bfloat16`，NUM_ROWS由索引长度除以k得到。直接执行和Meta/FakeTensor推导使用相同的输出形状与类型规则。输入为FLOAT4_E2M1时，TorchAir转换器使用E2M1/E8M0类型声明，图执行支持原生量化类型或UINT8编码输入；输入为FLOAT8_E4M3FN/FLOAT8_E5M2时，图执行支持原生FLOAT8_E4M3FN/FLOAT8_E5M2类型。
 
 ## 约束说明
 
@@ -119,7 +119,7 @@ cann_ops_transformer.ops.moe_finalize_routing(
   - **产品支持差异**：`aclnnMoeFinalizeRoutingV2Grad`在<term>Atlas推理系列产品</term>上不支持，尽管正向`moe_finalize_routing`在该产品上支持。因此在<term>Atlas推理系列产品</term>上，`moe_finalize_routing`不支持自动反向。
 
 - 普通浮点输入调用 `aclnnMoeFinalizeRoutingV4`，FLOAT4_E2M1和FLOAT8_E4M3FN/FLOAT8_E5M2输入调用 `aclnnMoeFinalizeRoutingV5`。
-- 输入为 `FLOAT4_E2M1` 时，expanded_x使用 `torch.float4_e2m1fn_x2` 或存储E2M1编码的 `torch.uint8`，每个Torch元素存两个E2M1值，最后一维为打包宽度H/2；H为逻辑输出宽度，必须为正偶数。expanded_x_scale使用 `torch.float8_e8m0fnu` 或存储E8M0编码的 `torch.uint8`。uint8输入沿用FLOAT4_E2M1的形状、输出及可选输入约束；已有量化张量可使用 `.view(torch.uint8)` 保留编码，不能使用 `.to(torch.uint8)` 进行数值转换。所有张量使用ND；expanded_x和expanded_x_scale必须连续。
+- 输入为 `FLOAT4_E2M1` 时，expanded_x使用 `torch.float4_e2m1fn_x2` 或存储E2M1编码的 `torch.uint8`，每个Torch元素存两个E2M1值，最后一维为打包宽度H/2；H为逻辑输出宽度，必须为正偶数。expanded_x_scale使用 `torch.float8_e8m0fnu` 或存储E8M0编码的 `torch.uint8`。UINT8输入沿用FLOAT4_E2M1的形状、输出及可选输入约束；已有量化张量可使用 `.view(torch.uint8)` 保留编码，不能使用 `.to(torch.uint8)` 进行数值转换。所有张量使用ND；expanded_x和expanded_x_scale必须连续。
 - 输入为 `FLOAT4_E2M1` 时，R为实际物理行数，裁剪后可小于NUM_ROWS*K；每字节低4 bit对应偶数列。expanded_x_scale为 `(R,ceil(H/64),2)`，每个系数对应32个元素，行尾无对应数据的预留scale不参与计算。该布局与moe_init_routing_v3的MXFP4输出一致，该算子当前的FLOAT4_E2M1路径不提供Drop/Pad输入。
 - 量化输入（`FLOAT4_E2M1` 及其UINT8编码、`torch.float8_e4m3fn`、`torch.float8_e5m2`）时，k为必填项且必须大于0，索引长度必须能被k整除，NUM_ROWS由索引长度除以k得到，k不从expanded_x_scale形状推导。drop_pad_mode为0/1时按 `expanded_row_idx[i+t*NUM_ROWS]` 取索引，为2/3时按 `expanded_row_idx[i*K+t]` 取索引；数据和scale使用同一个物理行r，超出物理行范围的路由整路跳过，包括bias。x1/x2为 `(NUM_ROWS,H)`，bias为 `(E,H)`，均使用BFLOAT16。bias依赖INT32的expert_idx `(NUM_ROWS,K)`，有效专家索引在 `[0,E)`。
 - 量化输入不支持零计算专家、拷贝专家和常量专家。`x`、`alpha1`、`alpha2`、`v` 必须为 `None`，三个专家区间 `zero_expert_range`、`copy_expert_range`、`constant_expert_range` 必须为 `None` 或空列表。传入scales时在加bias后进行路由加权，已融合的bias不应再次传入。反量化数据、可选bias及x1/x2使用FLOAT32累加，最后一次转换为BFLOAT16。不提供out_dtype参数，不支持自动反向，包括辅助输入的梯度计算。

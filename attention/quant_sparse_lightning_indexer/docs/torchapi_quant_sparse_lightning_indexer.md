@@ -88,11 +88,11 @@ b表示batch数量，q_s、k_s分别表示Query和Key的序列长度，q_t、k_t
 |--------|----------|-----------|------|----------|-------------|
 | query | Tensor | 必选 | 公式中的量化输入$Q_{index}^{Quant}$。不支持空tensor。数据格式为ND。 | int8、float4_e2m1 | layout_q为BSND时shape为(b,q_s,q_n,d_q)；layout_q为TND时shape为(q_t,q_n,d_q) |
 | key | Tensor | 必选 | 公式中的量化输入$K_{index}^{Quant}$。不支持空tensor。数据格式为ND，非连续及分页存储规格见约束说明。 | int8、float4_e2m1 | layout_k为BSND时shape为(b,k_s,k_n,d_k)；layout_k为TND时shape为(k_t,k_n,d_k)；PA_BBND布局的存储shape见约束说明 |
-| weights | Tensor | 必选 | 公式中的权重系数$W$。不支持空tensor。数据格式为ND。 | float16、float32 | layout_q为BSND时shape为(b,q_s,q_n)；layout_q为TND时shape为(q_t,q_n) |
-| query_dequant_scale | Tensor | 必选 | 公式中的$Scale_Q$，表示Index query的反量化系数。不支持空tensor。数据格式为ND。 | float16、float8_e8m0 | quant_mode为5时，layout_q为BSND时shape为(b,q_s,q_n,d/64,2)，layout_q为TND时shape为(q_t,q_n,d/64,2)；quant_mode为2时shape与weights保持一致 |
-| key_dequant_scale | Tensor | 必选 | 公式中的$Scale_K$，表示Index key的反量化系数。quant_mode为5且layout_k为PA_BBND时传入空Tensor，其他场景不支持空tensor。数据格式为ND，非连续规格见约束说明。 | float16、float8_e8m0 | quant_mode为5时，layout_k为BSND时shape为(b,k_s,k_n,d/64,2)，layout_k为TND时shape为(k_t,k_n,d/64,2)，layout_k为PA_BBND时为(0,)；quant_mode为2时shape为(block_num,block_size,k_n) |
+| weights | Tensor | 必选 | 公式中的权重系数$W$。不支持空tensor。数据格式为ND。 | FLOAT16、float32 | layout_q为BSND时shape为(b,q_s,q_n)；layout_q为TND时shape为(q_t,q_n) |
+| query_dequant_scale | Tensor | 必选 | 公式中的$Scale_Q$，表示Index query的反量化系数。不支持空tensor。数据格式为ND。 | FLOAT16、float8_e8m0 | quant_mode为5时，layout_q为BSND时shape为(b,q_s,q_n,d/64,2)，layout_q为TND时shape为(q_t,q_n,d/64,2)；quant_mode为2时shape与weights保持一致 |
+| key_dequant_scale | Tensor | 必选 | 公式中的$Scale_K$，表示Index key的反量化系数。quant_mode为5且layout_k为PA_BBND时传入空Tensor，其他场景不支持空tensor。数据格式为ND，非连续规格见约束说明。 | FLOAT16、float8_e8m0 | quant_mode为5时，layout_k为BSND时shape为(b,k_s,k_n,d/64,2)，layout_k为TND时shape为(k_t,k_n,d/64,2)，layout_k为PA_BBND时为(0,)；quant_mode为2时shape为(block_num,block_size,k_n) |
 | topk | int | 必选 | 表示topK阶段需要保留的key token索引数量，当前支持[1, 8192]。 | int64 | - |
-| quant_mode | int | 必选 | 表示量化模式，当前支持2/5。2表示qk: int8 per-token-head, scale: fp16, weights: fp16；5表示qk: mxfp4(e2m1), scale: fp8(e8m0)。 | int64 | - |
+| quant_mode | int | 必选 | 表示量化模式，当前支持2/5。2表示qk: int8 per-token-head, scale: FLOAT16, weights: FLOAT16；5表示qk: mxfp4(e2m1), scale: fp8(e8m0)。 | int64 | - |
 | candidate_block_indices | Tensor | 可选 | 第一级算子输出的候选逻辑块索引。默认值为None，实际调用时必须传入，须与candidate_block_size对应。数据格式为ND，有效性要求见约束说明。 | int32 | BSND为(b,q_s,k_n,2048)，TND为(q_t,k_n,2048) |
 | candidate_block_length | Tensor | 可选 | 每行实际有效候选块数，取值范围为[0,2048]。默认值为None。数据格式为ND，传入规则见约束说明。 | int32 | BSND为(b,q_s,k_n)，TND为(q_t,k_n)，或空Tensor |
 | cu_seqlens_q | Tensor | 可选 | 当前batch及前序batch中query的有效token数的累加和，后一个元素的值必须大于等于前一个元素的值。仅layout_q为TND场景下必传，第一个值固定为0。数据格式为ND。layout_q为BSND时不传入。 | int32 | (b+1,) |
@@ -118,7 +118,7 @@ b表示batch数量，q_s、k_s分别表示Query和Key的序列长度，q_t、k_t
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 |--------|----------|-----------|------|----------|-------------|
 | sparse_indices | Tensor | 必选 | 候选范围内的token索引输出，无效部分填-1。数据格式为ND。 | int32 | layout_q为BSND时为(b,q_s,k_n,topk)；layout_q为TND时为(q_t,k_n,topk) |
-| sparse_values | Tensor | 可选 | sparse_indices对应的分数。return_value为1时输出对应分数，无效部分填-inf；为0时返回空Tensor。数据格式为ND。 | bfloat16 | return_value为1时与sparse_indices相同；为0时为(0,) |
+| sparse_values | Tensor | 可选 | sparse_indices对应的分数。return_value为1时输出对应分数，无效部分填-inf；为0时返回空Tensor。数据格式为ND。 | BFLOAT16 | return_value为1时与sparse_indices相同；为0时为(0,) |
 
 ## 约束说明
 
@@ -146,7 +146,7 @@ b表示batch数量，q_s、k_s分别表示Query和Key的序列长度，q_t、k_t
 
 <!-- npu="A3,910b" id8 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
-  - `quant_mode`仅支持2；`query`、`key`仅支持int8，物理末维大小为128；`weights`、`query_dequant_scale`和`key_dequant_scale`仅支持float16。
+  - `quant_mode`仅支持2；`query`、`key`仅支持int8，物理末维大小为128；`weights`、`query_dequant_scale`和`key_dequant_scale`仅支持FLOAT16。
   - Query的head数仅支持32、64；`topk`仅支持[1,2048]。
   - `layout_k`仅支持PA_BBND，`key`的shape为(block_num,block_size,1,128)，`block_size`为16的整数倍。`block_table`和`seqused_k`必须传入。
   - `key`和`key_dequant_scale`支持第0轴带padding的非连续Tensor，其余轴必须连续。
@@ -209,7 +209,7 @@ b表示batch数量，q_s、k_s分别表示Query和Key的序列长度，q_t、k_t
 <!-- npu="950" id10 -->
 ### Ascend 950PR&950DT系列产品
 
-本示例使用MXFP4（quant_mode=5），Q采用TND布局，K采用PA_BBND布局。`return_value=1`时返回与索引逐项对应的BF16分值。实际业务中，使用第一级算子输出的候选索引和实际有效候选数生成本级metadata，再调用计算接口。
+本示例使用MXFP4（quant_mode=5），Q采用TND布局，K采用PA_BBND布局。`return_value=1`时返回与索引逐项对应的BFLOAT16分值。实际业务中，使用第一级算子输出的候选索引和实际有效候选数生成本级metadata，再调用计算接口。
 
 ```python
 import torch

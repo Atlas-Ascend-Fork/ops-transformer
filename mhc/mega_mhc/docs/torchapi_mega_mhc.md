@@ -221,7 +221,7 @@ $N=hc\_mult$，当前为4；$Q=N(N+2)=24$，$K=N\cdot D$。
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 | --- | --- | --- | --- | --- | --- |
-| x | Tensor | 必选 | Attention/MLP输出，对应公式中的x。 | float16、bfloat16 | `[B,S,D]`或`[T,D]` |
+| x | Tensor | 必选 | Attention/MLP输出，对应公式中的x。 | FLOAT16、BFLOAT16 | `[B,S,D]`或`[T,D]` |
 | residual | Tensor | 必选 | MhcPost算子的残差映射阶段的输入，对应公式中的residual。 | 与x相同 | `[B,S,N,D]`或`[T,N,D]` |
 | post_mix | Tensor | 必选 | MhcPost算子的输出融合阶段的输入系数，对应公式中的post_mix。 | float32 | `[B,S,N,1]`或`[T,N,1]` |
 | fn | Tensor | 必选 | MhcPre算子的投影阶段权重，对应公式中的fn；转置后参与矩阵乘，分量顺序为Pre、Post、Res。 | float32 | `[Q,K]` |

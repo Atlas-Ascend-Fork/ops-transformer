@@ -22,7 +22,7 @@
 |    ACL_STRING     |          STRING          |
 |   ACL_COMPLEX64   |        COMPLEX64         |
 |  ACL_COMPLEX128   |        COMPLEX128        |
-|     ACL_BF16      |      BF16或BFLOAT16      |
+|     ACL_BF16      |      BFLOAT16或BFLOAT16      |
 |     ACL_INT4      |           INT4           |
 |     ACL_UINT1     |          UINT1           |
 |   ACL_COMPLEX32   |        COMPLEX32         |

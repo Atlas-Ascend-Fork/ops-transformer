@@ -109,7 +109,7 @@
   </tr>
   <tr>
     <td>Cube MMAD不再支持INT4矩阵计算（int4b_t及打包类型int4x2_t仍为合法内置类型，可用于Vector计算与权重存储）</td>
-    <td>依赖Cube MMAD计算INT4的算子需要切换到支持的数据类型（如int8），并更新量化解算逻辑</td>
+    <td>依赖Cube MMAD计算INT4的算子需要切换到支持的数据类型（如INT8），并更新量化解算逻辑</td>
   </tr>
   <tr>
     <td>不支持4:2稀疏矩阵计算</td>

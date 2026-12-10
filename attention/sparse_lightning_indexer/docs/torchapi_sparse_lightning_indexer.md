@@ -106,29 +106,29 @@ cann_ops_transformer.sparse_lightning_indexer(
 |  k  |  Tensor |  必选  |  公式中的输入K（与`lightning_indexer`相同）。不支持空tensor。layout_k为BSND时shape为(b,k_s,k_n,d)；layout_k为TND时shape为(k_t,k_n,d)；layout_k为PA_BBND时shape为(block_num,block_size,k_n,d)，仅PA_BBND下0轴支持非连续。  |   bfloat16、float16   |  3-4  |
 |  w  |  Tensor |  必选  |  公式中的输入W（与`lightning_indexer`相同）。不支持空tensor。layout_q为BSND时shape为(b,q_s,q_n)；layout_q为TND时shape为(q_t,q_n)。  |   float   |  2-3  |
 |  topk  |  int  |  必选  |  TopK的k值，取值(0, 2048]。  |   int64   |  -  |
-|  candidate_block_indices  |  Tensor  |  必选  |  候选块索引，source算子`lightning_indexer`第3个输出直连。不支持空tensor。layout_q为BSND时shape为(b,q_s,k_n,candBlocks)；layout_q为TND时shape为(q_t,k_n,candBlocks)。  |   int32   |  3-4  |
-|  cu_seqlens_q  |  Tensor  |  可选  |  q有效长度前缀和，第一个元素固定为0。layout_q为TND时必传。shape为(b+1,)。  |   int32   |  1  |
-|  cu_seqlens_k  |  Tensor  |  可选  |  k有效长度前缀和，第一个元素固定为0。layout_k为TND时必传、BSND时传入报错、PA_BBND时不传。shape为(b+1,)。  |   int32   |  1  |
-|  seqused_q  |  Tensor  |  可选  |  接口对齐保留位，本算子（arch22）不支持传入，非None即被host侧校验拒绝，保持None即可。  |   int32   |  -  |
-|  seqused_k  |  Tensor  |  可选  |  k每batch实际（压缩后）长度。layout_k为PA_BBND时必传；BSND/TND可选传入，传入则参与k有效长度计算（actS2Orig = seqused_k×cmp_ratio + cmp_residual_k）。shape为(b,)。  |   int32   |  1  |
-|  cmp_residual_k  |  Tensor  |  可选  |  k压缩前token数量除以cmp_ratio的余数。host侧不校验shape/dtype（跨算子约束）。shape为(b,)。  |   int32   |  1  |
-|  block_table  |  Tensor  |  可选  |  PageAttention中KV存储使用的block映射表。layout_k为PA_BBND时必传（dim0必须等于b），非PA时传入报错。shape为(b, max_block_num_per_seq)。  |   int32   |  2  |
-|  output_idx_offset  |  Tensor  |  可选  |  接口对齐保留位，本算子（arch22）不支持传入，非None即被host侧校验拒绝（输出索引不加偏移），保持None即可。  |   int32   |  -  |
-|  metadata  |  Tensor  |  可选  |  接口对齐保留位，本算子（arch22）不消费metadata（arch22使用运行时分核），传入非空tensor会被host侧校验拒绝，保持None即可。  |   int32   |  -  |
+|  candidate_block_indices  |  Tensor  |  必选  |  候选块索引，source算子`lightning_indexer`第3个输出直连。不支持空tensor。layout_q为BSND时shape为(b,q_s,k_n,candBlocks)；layout_q为TND时shape为(q_t,k_n,candBlocks)。  |   INT32   |  3-4  |
+|  cu_seqlens_q  |  Tensor  |  可选  |  q有效长度前缀和，第一个元素固定为0。layout_q为TND时必传。shape为(b+1,)。  |   INT32   |  1  |
+|  cu_seqlens_k  |  Tensor  |  可选  |  k有效长度前缀和，第一个元素固定为0。layout_k为TND时必传、BSND时传入报错、PA_BBND时不传。shape为(b+1,)。  |   INT32   |  1  |
+|  seqused_q  |  Tensor  |  可选  |  接口对齐保留位，本算子（arch22）不支持传入，非None即被host侧校验拒绝，保持None即可。  |   INT32   |  -  |
+|  seqused_k  |  Tensor  |  可选  |  k每batch实际（压缩后）长度。layout_k为PA_BBND时必传；BSND/TND可选传入，传入则参与k有效长度计算（actS2Orig = seqused_k×cmp_ratio + cmp_residual_k）。shape为(b,)。  |   INT32   |  1  |
+|  cmp_residual_k  |  Tensor  |  可选  |  k压缩前token数量除以cmp_ratio的余数。host侧不校验shape/dtype（跨算子约束）。shape为(b,)。  |   INT32   |  1  |
+|  block_table  |  Tensor  |  可选  |  PageAttention中KV存储使用的block映射表。layout_k为PA_BBND时必传（dim0必须等于b），非PA时传入报错。shape为(b, max_block_num_per_seq)。  |   INT32   |  2  |
+|  output_idx_offset  |  Tensor  |  可选  |  接口对齐保留位，本算子（arch22）不支持传入，非None即被host侧校验拒绝（输出索引不加偏移），保持None即可。  |   INT32   |  -  |
+|  metadata  |  Tensor  |  可选  |  接口对齐保留位，本算子（arch22）不消费metadata（arch22使用运行时分核），传入非空tensor会被host侧校验拒绝，保持None即可。  |   INT32   |  -  |
 |  max_seqlen_q  |  int  |  可选  |  q的最大序列长度。仅支持-1（缺省），非-1即被host侧校验拒绝（arch22 kernel不消费）。  |   int64   |  -  |
 |  layout_q  |  str  |  可选  |  q的数据排布格式，支持BSND、TND，默认值为BSND。  |   string   |  -  |
 |  layout_k  |  str  |  可选  |  k的数据排布格式，支持BSND、TND、PA_BBND，默认值为BSND；非PA_BBND时需与layout_q一致。  |   string   |  -  |
 |  mask_mode  |  int  |  可选  |  mask模式，0表示无mask，3表示rightDownCausal（因果）mask，默认值为0。  |   int64   |  -  |
 |  cmp_ratio  |  int  |  可选  |  k的压缩倍数，取值(0, 128]且必须为2的幂，默认值为1；需与source侧配置保持一致。  |   int64   |  -  |
 |  return_value  |  int  |  可选  |  是否输出TopK分数，取值∈{0,1}，默认值为0；1=sparse_values输出入选位置真实TopK分数（与sparse_indices同shape，-1槽对应位为0），其它值报错拒绝。  |   int64   |  -  |
-|  candidate_block_length  |  Tensor  |  可选  |  预留接口，仅None或numel==0的空tensor（非空报错）。shape为(0,)。  |   int32   |  1  |
+|  candidate_block_length  |  Tensor  |  可选  |  预留接口，仅None或numel==0的空tensor（非空报错）。shape为(0,)。  |   INT32   |  1  |
 |  candidate_block_size  |  int  |  可选  |  候选块粒度，即压缩后K空间中每个候选块包含的位置数。[2,64]内的2的幂（2/4/8/16/32/64），默认值为8；与source侧必须一致。  |   int64   |  -  |
 
 ## 返回值说明
 
 |  参数名   | 参数类型|  可选/必选 |    描述    |     数据类型    |   维度(shape)   |
 |---------|------------|----------|---------------|---------------|------------|
-|  sparse_indices  |  Tensor  |  必选  |  topk索引输出（无 leak TopK）。有效槽为候选内可达位置按分数降序排列；所有无效槽（不可达/可达但非候选）一律填-1，候选内有效数不足topk时剩余槽位全-1（不输出任何候选外索引），全无效行输出全-1。layout_q为BSND时shape为(b,q_s,k_n,topk)；layout_q为TND时shape为(q_t,k_n,topk)。  |   int32   |  3-4  |
+|  sparse_indices  |  Tensor  |  必选  |  topk索引输出（无 leak TopK）。有效槽为候选内可达位置按分数降序排列；所有无效槽（不可达/可达但非候选）一律填-1，候选内有效数不足topk时剩余槽位全-1（不输出任何候选外索引），全无效行输出全-1。layout_q为BSND时shape为(b,q_s,k_n,topk)；layout_q为TND时shape为(q_t,k_n,topk)。  |   INT32   |  3-4  |
 |  sparse_values  |  Tensor  |  必选  |  <li>return_value=0（或缺省）时恒为空tensor (0,)；return_value=1时与sparse_indices同shape，有效槽为入选位置真实TopK分数（fp32打分域直出），-1槽对应位填0。</li><li>shape为1（return_value=0）或3-4（return_value=1）</li>  |   float   |  1或3-4  |
 
 ## 约束说明

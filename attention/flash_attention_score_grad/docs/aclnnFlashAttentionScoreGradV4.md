@@ -740,7 +740,7 @@ aclnnStatus aclnnFlashAttentionScoreGradV4(
 - 支持输入query/dy的N和key/value的N不相等，但必须成比例关系，即Nq/Nkv必须是非0整数，Nq取值范围1~256。
 - 关于数据shape的约束，以inputLayout的TND为例，其中：
 
-    - B：取值范围为1\~2k。带prefixOptional的时候B最大支持1k。
+    - B：取值范围为1\~2K。带prefixOptional的时候B最大支持1K。
     - N：取值范围为1\~256。
     - S：取值范围为1\~1M。
     - D：取值范围为1\~768。
@@ -774,7 +774,7 @@ aclnnStatus aclnnFlashAttentionScoreGradV4(
 <!-- end id8 -->
 - TND格式下，支持尾部部分Batch不参与计算，此时actual_seq_q_len和actual_seq_kv_len尾部传入对应个数的0即可。假设真实S长度为[2, 3, 4, 5, 6]，若希望最后两个Batch不参与计算，则传入的actual_seq_q_len为[2, 3, 4, 0, 0]。此时若需要传入prefixOptional，其尾部也需要传入同等数量的0，例如[1, 1, 1, 0, 0]。
 - TND场景下，每个batch段内部仍按[N, Sq_i, Skv_i]生成，但存储与传参时统一flatten。若第i个batch段的真实query长度为Sq_i、真实key/value长度为Skv_i，则该段PSE元素个数为N *Sq_i* Skv_i，整段PSE总长度pseTotalLen为sum_i(N *Sq_i* Skv_i)。
-- sinkInOptional不为None时，query与key等输入tensor仅支持float16和bfloat16两种类型，sinkInOptional维度为1，长度需要与query的headNum相同。
+- sinkInOptional不为None时，query与key等输入tensor仅支持FLOAT16和BFLOAT16两种类型，sinkInOptional维度为1，长度需要与query的headNum相同。
 
 ## 调用示例
 

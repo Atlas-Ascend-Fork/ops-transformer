@@ -81,7 +81,7 @@
     <td>✗</td>
     <td>✗</td>
     <td>AI Core</td>
-    <td>WeLMv4 QKV投影全融合算子，融合QKV投影、K RMSNorm、Q/K RoPE、BF16转换与KV cache散写，支持N=2048/2560。</td>
+    <td>WeLMv4 QKV投影全融合算子，融合QKV投影、K RMSNorm、Q/K RoPE、BFLOAT16转换与KV cache散写，支持N=2048/2560。</td>
   </tr>
   <tr>
     <td>attention</td>
@@ -391,7 +391,7 @@
     <td>✓</td>
     <td>✓</td>
     <td>AI Core</td>
-    <td>在KV Cache的Epilog阶段对缓存进行原地逐组动态量化压缩更新，将bfloat16激活值压缩为FP8格式并按slotMapping散写。</td>
+    <td>在KV Cache的Epilog阶段对缓存进行原地逐组动态量化压缩更新，将BFLOAT16激活值压缩为FP8格式并按slotMapping散写。</td>
   </tr>
   <tr>
     <td>attention</td>
@@ -1061,7 +1061,7 @@
     <td>✓</td>
     <td>✗</td>
     <td>AI Core</td>
-    <td>完成Swin Transformer场景的Attention计算，支持int8量化。</td>
+    <td>完成Swin Transformer场景的Attention计算，支持INT8量化。</td>
   </tr>
   <tr>
     <td>engram</td>
@@ -1181,7 +1181,7 @@
     <td>✓</td>
     <td>✗</td>
     <td>AI Core</td>
-    <td>融合A4W4 WeightNZ分组矩阵乘与前后分半SwiGLU，直接输出BF16结果。</td>
+    <td>融合A4W4 WeightNZ分组矩阵乘与前后分半SwiGLU，直接输出BFLOAT16结果。</td>
   </tr>
   <tr>
     <td>gmm</td>

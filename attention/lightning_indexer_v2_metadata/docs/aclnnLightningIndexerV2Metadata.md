@@ -255,7 +255,7 @@ aclnnStatus aclnnLightningIndexerV2Metadata(
       <td>metadata（aclTensor*）</td>
       <td>输出</td>
       <td>表示负载均衡结果输出。</td>
-      <td>shape为(length,)，length为将8 * (aic_num + aiv_num)向上对齐至1024的整数倍所得的元素数，核数取自当前设备。AIC记录在前，AIV记录紧随其后，每条记录包含8个int32元素。</td>
+      <td>shape为(length,)，length为将8 * (aic_num + aiv_num)向上对齐至1024的整数倍所得的元素数，核数取自当前设备。AIC记录在前，AIV记录紧随其后，每条记录包含8个INT32元素。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>1维</td>
@@ -286,7 +286,7 @@ aclnnStatus aclnnLightningIndexerV2Metadata(
 
 - **metadata输出布局说明：**
 
-  metadata为一维INT32张量，由AIC记录与AIV记录顺序拼接组成，AIC记录在前、AIV记录紧随其后，每条记录固定占用8个int32元素，含义如下：
+  metadata为一维INT32张量，由AIC记录与AIV记录顺序拼接组成，AIC记录在前、AIV记录紧随其后，每条记录固定占用8个INT32元素，含义如下：
 
   - AIC记录（每核一条，共aic_num条，记录Cube核处理的BN2/M/S2方向起止范围）：
     - 索引0：核使能标志（Core Enable）。

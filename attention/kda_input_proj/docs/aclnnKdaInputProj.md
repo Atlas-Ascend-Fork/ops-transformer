@@ -24,7 +24,7 @@
 ## 功能说明
 
 - **接口功能**：推理场景下Recurrent KDA的前处理计算，对输入 $x$ 分别投影得到 `qkv`、`beta`、`gate`、`g`：
-    - Stage1：AIC并行计算 `X @ W_beta`、`X @ W_gate`、`X @ W_g`（BF16 Cube，FP32累加）；AIV并行执行DynamicMxQuant。
+    - Stage1：AIC并行计算 `X @ W_beta`、`X @ W_gate`、`X @ W_g`（BFLOAT16 Cube，FP32累加）；AIV并行执行DynamicMxQuant。
     - Stage2：AIV对 `beta` 做逐元素Sigmoid并写回FP32；AIC执行QuantMatmul(`qkv`)。
 - **计算公式**：
 
@@ -42,7 +42,7 @@
     \mathbf{qkv} = \mathrm{QuantMatmul}\bigl(\mathrm{DynamicMxQuant}(X),\; W_{qkv},\; \mathrm{weight\_qkv\_scale}\bigr)
     $$
 
-    其中 $X$ 为 $[T,K]$ BF16；`gate`/`g` 为BF16；`beta` 保持FP32后做Sigmoid。
+    其中 $X$ 为 $[T,K]$ BFLOAT16；`gate`/`g` 为BFLOAT16；`beta` 保持FP32后做Sigmoid。
 
 ## 函数原型
 
@@ -312,7 +312,7 @@ aclnnStatus aclnnKdaInputProj(
     - K：隐藏层大小，取值范围大于0。
     - N_qkv / N_beta / N_gate / N_g：各路投影输出特征数，取值范围大于0。
 - 数据类型约束
-    - x、weightBeta、weightGate、weightG、gateOut、gOut、qkvOut：BF16。
+    - x、weightBeta、weightGate、weightG、gateOut、gOut、qkvOut：BFLOAT16。
     - weightQkv：FLOAT8_E4M3FN。
     - weightQkvScale：FLOAT8_E8M0。
     - betaOut：FLOAT。

@@ -27,7 +27,7 @@
 
 - 计算公式：
 
-  以下公式按照RmsNorm、MhcPost、MhcPre及可选MXFP8量化的计算顺序，分阶段说明算子功能。$B$为批大小，$S$为序列长度，$T=B\times S$为展平后的token数，$N$为残差head数，$D$为每个head的隐藏维度。使用BS布局时按下式计算；T布局等价于将$B$、$S$折叠为$T$。$\operatorname{FP32}$表示转换为float32，$\operatorname{Cast}_{dtype(x)}$表示转换为输入x的数据类型。
+  以下公式按照RmsNorm、MhcPost、MhcPre及可选MXFP8量化的计算顺序，分阶段说明算子功能。$B$为批大小，$S$为序列长度，$T=B\times S$为展平后的token数，$N$为残差head数，$D$为每个head的隐藏维度。使用BS布局时按下式计算；T布局等价于将$B$、$S$折叠为$T$。$\operatorname{FP32}$表示转换为FLOAT32，$\operatorname{Cast}_{dtype(x)}$表示转换为输入x的数据类型。
 
   系数下标`[b,s,n,0]`中的最后一维对应单个混合系数，公式中的nullptr表示未传入对应可选Tensor。
 

@@ -41,7 +41,7 @@ $$
 y = \operatorname{Cast}_{BF16}\left(\frac{u}{1+\exp(-glu\_alpha\times u)}\times v\right)
 $$
 
-`M`为输入token总数，`K`为输入特征维度，`N`为矩阵乘输出维度，`E`为专家个数。矩阵乘和SwiGLU采用FP32中间结果，最终转换为BF16，不产生输出scale。
+`M`为输入token总数，`K`为输入特征维度，`N`为矩阵乘输出维度，`E`为专家个数。矩阵乘和SwiGLU采用FLOAT32中间结果，最终转换为BF16，不产生输出scale。
 
 ## 函数原型
 

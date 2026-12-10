@@ -358,7 +358,7 @@ aclnnStatus aclnnFFNToAttention(
 - 示例代码如下，仅供参考
 - 16个rank组成一个HCCL通信域（`WORLD_SIZE=16`）。rank 0～7是Attention Worker（`ATTN_NUM=8`），rank 8～15是FFN Worker。各rank调用两段式接口，将FFN计算得到的token写入目标Attention Worker的通信窗口。
 
-    本例每个FFN Worker最多发送8个token（`Y=8`），每个Attention Worker的微批次有8个token槽位（`Bs=8`）。每个token包含7168个BF16元素（`H=7168`），接收端按相同宽度存放结果，取`HS=H`。7个路由专家（`K=7`）和1个共享专家（`sharedExpertNum=1`）对应8个专家槽位，本例的8个FFN Worker各写一个专家槽位。
+    本例每个FFN Worker最多发送8个token（`Y=8`），每个Attention Worker的微批次有8个token槽位（`Bs=8`）。每个token包含7168个BFLOAT16元素（`H=7168`），接收端按相同宽度存放结果，取`HS=H`。7个路由专家（`K=7`）和1个共享专家（`sharedExpertNum=1`）对应8个专家槽位，本例的8个FFN Worker各写一个专家槽位。
 
     FFN Worker的流同步成功后，各自打印`[INFO] device_<rank> FFNToAttention execute successfully.`。Attention Worker等待10秒后打印角色信息。
 

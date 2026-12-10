@@ -697,7 +697,7 @@ aclnnStatus aclnnFusedCausalConv1d(
   - cacheIndices的取值范围为[0, convStates.dim[0]-1]，且值均不能相等（除非等于padSlotId）。
   - maxQueryLen = batch中的最大seqLen。
   - Pangu V2模式（convMode = 1）下，numComputedTokens不能为None。
-  - 算子入参与中间计算结果，在对应数据类型（float16/bfloat16）下，数值均不会超出该类型值域范围。
+  - 算子入参与中间计算结果，在对应数据类型（FLOAT16/BFLOAT16）下，数值均不会超出该类型值域范围。
   - 算子输入不支持有±inf和NaN的情况。
 
 ## 调用示例

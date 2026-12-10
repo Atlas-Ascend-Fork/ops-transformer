@@ -32,13 +32,13 @@
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
     - 支持不同分组轴，由groupType表示。
     - 非量化场景，支持x，weight转置（转置指若shape为[M,K]时，则stride为[1, M]，数据排布为[K,M]的场景）。
-    - 非量化场景支持x，weight输入都为float32类型。
+    - 非量化场景支持x，weight输入都为FLOAT32类型。
     - 量化、伪量化场景，支持weight转置，支持weight为单tensor。
   <!-- end id7 -->
   <!-- npu="950" id8 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
     - 支持不同分组轴，由groupType表示。
-    - 非量化场景支持x，weight输入都为float32类型。
+    - 非量化场景支持x，weight输入都为FLOAT32类型。
     - 伪量化场景，支持weight转置，支持x，weight，y均为单tensor。
   <!-- end id8 -->
 
@@ -401,7 +401,7 @@ aclnnStatus aclnnGroupedMatmulV2(
       | 2 | 单单单 |1）仅支持splitItem为2/3<br>2）x，weight中tensor需为2维，y中tensor需为3维<br>3）必须传groupListOptional，且最后一个值与x中tensor的第二维相等|
 
   - x和weight中每一组tensor的最后一维大小都应小于65536。$x_i$的最后一维指当属性transpose_x为false时$x_i$的K轴或当transpose_x为true时$x_i$的M轴。$weight_i$的最后一维指当属性transpose_weight为false时$weight_i$的N轴或当transpose_weight为true时$weight_i$的K轴。
-  - x和weight中每一组tensor的每一维大小在32字节对齐后都应小于int32的最大值2147483647。
+  - x和weight中每一组tensor的每一维大小在32字节对齐后都应小于INT32的最大值2147483647。
 
 <!-- end id11 -->
 <!-- npu="950" id12 -->

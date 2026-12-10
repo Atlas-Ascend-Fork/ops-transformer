@@ -378,7 +378,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
                   <td>
                       <ul>
                           <li>当前仅支持0。</li>
-                          <li>0：online softmax和rescale均使用FP32。</li>
+                          <li>0：online softmax和rescale均使用FLOAT32。</li>
                       </ul>
                   </td>
                   <td>INT64</td>
@@ -485,7 +485,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
   <!-- end id10 -->
 
   <!-- npu="950" id9 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：metadataOptional长度≥80+B×N1×J×4（int32元素个数）。
+  - <term>Ascend 950PR&950DT系列产品</term>：metadataOptional长度≥80+B×N1×J×4（INT32元素个数）。
   <!-- end id9 -->
 
 - **返回值**
@@ -520,7 +520,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
           <td>输入、输出、属性的数据类型、数据格式或取值不在支持范围内；layoutQ与layoutKv不一致。</td>
         </tr>
         <tr>
-          <td>layoutSparsePattern、residualBlockMode、isConsistentTopk、winLeft/Right、blockShape不满足约束；layout为"TND"时未提供cuSeqLengthsQ/KvOptional；scaleValue非float32可表示有限值。</td>
+          <td>layoutSparsePattern、residualBlockMode、isConsistentTopk、winLeft/Right、blockShape不满足约束；layout为"TND"时未提供cuSeqLengthsQ/KvOptional；scaleValue非FLOAT32可表示有限值。</td>
         </tr>
         <tr>
           <td>ACLNN_ERR_RUNTIME_ERROR</td>
@@ -576,7 +576,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
 - 参数query、key、value、dout、out、dQuery、dKey、dValue的数据类型应保持一致，支持FLOAT16和BFLOAT16；lse为FLOAT32，sparseBlockIdx、sparseBlockCount为INT32，cuSeqLengthsQOptional/cuSeqLengthsKvOptional为INT64，sequsedQOptional/sequsedKvOptional为INT32。
 - layoutQ和layoutKv须相同，支持TND、BNSD、BSND。TND布局须传入对应的INT64 `(B+1,)` cuSeqLengths；BNSD/BSND布局下seqused须传nullptr。
 - softmaxPrecision仅支持0；winLeft和winRight不使能时必须为-1；attenMaskOptional当前应传nullptr。
-- scaleValue须为float32可表示的有限值（非NaN/Inf，且转float后仍有限），对`layoutSparsePattern=0`与`layoutSparsePattern=1`均生效。
+- scaleValue须为FLOAT32可表示的有限值（非NaN/Inf，且转float后仍有限），对`layoutSparsePattern=0`与`layoutSparsePattern=1`均生效。
 
 **`layoutSparsePattern=1`：**
 

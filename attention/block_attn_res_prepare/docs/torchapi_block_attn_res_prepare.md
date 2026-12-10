@@ -81,10 +81,10 @@ cann_ops_transformer.block_attn_res_prepare(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 | --- | --- | --- | --- | --- | --- |
-| block_res | Tensor | 必选 | 历史残差块，对应公式中的 $V$。数据格式为ND。bfloat16输入转换为float32进行计算。 | torch.bfloat16、torch.float32 | [T, N, D] |
+| block_res | Tensor | 必选 | 历史残差块，对应公式中的 $V$。数据格式为ND。bfloat16输入转换为FLOAT32进行计算。 | torch.bfloat16、torch.float32 | [T, N, D] |
 | valid_blocks | Tensor | 必选 | ND格式的历史残差块计数。0表示空历史，公式中的 $N_v$ 取该计数与 $N$ 的较小值。 | torch.uint64 | [1] |
 | pseudo_query | Tensor | 必选 | 伪Query，对应公式中的 $Q$；每个目标slot对应一个Query向量。数据格式为ND。 | torch.float32 | [S, D] |
-| eps | float | 可选 | RMS归一化的数值稳定项，对应公式中的 $\epsilon$，经校验后作为FLOAT32属性参与计算。必须为有限值，且位于float32正规正数范围`[FLT_MIN, FLT_MAX]`（约`[1.1754943508222875e-38, 3.4028234663852886e+38]`），不支持次正规数。默认值为`1.0e-6`。 | float64 | - |
+| eps | float | 可选 | RMS归一化的数值稳定项，对应公式中的 $\epsilon$，经校验后作为FLOAT32属性参与计算。必须为有限值，且位于FLOAT32正规正数范围`[FLT_MIN, FLT_MAX]`（约`[1.1754943508222875e-38, 3.4028234663852886e+38]`），不支持次正规数。默认值为`1.0e-6`。 | float64 | - |
 
 ## 返回值说明
 

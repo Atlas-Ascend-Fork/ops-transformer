@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 算子功能：完成Swin Transformer场景的Attention计算，相较于SwinAttentionScore算子，支持int8量化功能
+- 算子功能：完成Swin Transformer场景的Attention计算，相较于SwinAttentionScore算子，支持INT8量化功能
 - 计算公式：
 
 $$

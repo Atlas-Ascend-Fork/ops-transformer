@@ -164,7 +164,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>输入</td>
       <td>矩阵的偏移。</td>
       <td>可选性取决于产品，具体请参见约束说明。</td>
-      <td>FLOAT32，BF16</td>
+      <td>FLOAT32，BFLOAT16</td>
       <td>ND</td>
       <td>支持二维，维度为(e, n)</td>
       <td>√</td>
@@ -224,7 +224,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
       <td>输入</td>
       <td>MoE计算中共享专家的输出，需要与MoE专家的输出进行combine操作。</td>
       <td>可选参数，支持空指针；为空时不融合共享专家输出。</td>
-      <td>BF16</td>
+      <td>BFLOAT16</td>
       <td>ND</td>
       <td>-</td>
       <td>√</td>
@@ -373,7 +373,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
     - x1不支持INT8。
     - x2不支持INT4。维度为(e,k,n)，转置情况下维度为(e,n,k)，e取值范围[1,1024]。
     - scaleOptional支持FLOAT8_E8M0。shape支持四维。x2非转置时维度为(e,Ceil(k/64),n,2)，x2转置时维度为(e,n,Ceil(k/64),2)。数据类型只支持FLOAT8_E8M0，转置属性必须和x2保持一致。
-    - biasOptional支持BF16。
+    - biasOptional支持BFLOAT16。
     - sharedInputOptional支持二维，维度为(bsdp,n)，bsdp代表batchSize / dataParallelSize，必须小于等于out的第一维batch。
     - pertokenScaleOptional支持FLOAT8_E8M0。shape支持三维，维度为(m,Ceil(k/64),2)。
     - rowIndexOptional仅支持INT64。

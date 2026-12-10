@@ -37,7 +37,7 @@
      其中`W_i`表示逻辑上的`[K,N]`权重，$s_i^X$、$s_i^W$是解码后的逻辑缩放因子，按MX block规则在K方向每32个元素一组广播，每64个元素存储两个E8M0 scale。缩放发生在K方向求和之前，不能将随K变化的scale移到矩阵乘法结果之后相乘。
 
   3. 沿最后一维前后分半，对前半部分执行带clamp和alpha的SiLU，对后半部分执行带clamp和bias的线性分支，再逐元素相乘，得到`swigluOut_i`。
-  4. MX A8W4传入`smoothScale`时，先在FP32精度将`swigluOut_i[m,j]`乘以`smoothScale[i,j]`；未传入时跳过该乘法。随后按既有BF16最近偶数舍入及MXFP8动态量化规则，输出`output`和E8M0格式的`outputScale`：
+  4. MX A8W4传入`smoothScale`时，先在FLOAT32精度将`swigluOut_i[m,j]`乘以`smoothScale[i,j]`；未传入时跳过该乘法。随后按既有BF16最近偶数舍入及MXFP8动态量化规则，输出`output`和E8M0格式的`outputScale`：
 
      $$V_i = \operatorname{BF16}_{\mathrm{rint}}(swigluOut_i \cdot smoothScale[i,:]),\qquad output, outputScale = DynamicMxQuant(V_i)$$
 
@@ -133,7 +133,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV3(
   | weightAssistMatrix（const aclTensorList *） | 输入 | 权重辅助矩阵。 | 当前不支持有效数据；可传nullptr、长度为0的TensorList，或长度为1且唯一元素为nullptr/shape (0)的TensorList。 | - | - | - | - |
   | bias（const aclTensor *） | 输入 | 矩阵乘偏置。 | 当前不支持，必须传nullptr。 | - | - | - | - |
   | xScale（const aclTensor *） | 输入 | 激活量化因子。 | 按K方向每64个元素对应两个E8M0 scale。 | FLOAT8_E8M0 | ND | 3维，(M, ceil(K / 64), 2) | √ |
-  | smoothScale（const aclTensor *） | 输入 | 按expert的平滑量化因子。 | 仅MX A8W4可选，其他场景必须传nullptr。FP32 SwiGLU结果乘smooth后再进行BF16舍入和MX量化。 | FLOAT | ND | 2维，(E, N / 2) | √，入口连续化 |
+  | smoothScale（const aclTensor *） | 输入 | 按expert的平滑量化因子。 | 仅MX A8W4可选，其他场景必须传nullptr。FLOAT32 SwiGLU结果乘smooth后再进行BF16舍入和MX量化。 | FLOAT | ND | 2维，(E, N / 2) | √，入口连续化 |
   | groupList（const aclTensor *） | 输入 | 分组信息。 | 长度必须为E；其语义由groupListType决定。 | INT64 | ND | 1维，(E) | √ |
   | dequantMode（int64_t） | 输入 | 反量化模式。 | 当前仅支持2，表示MX反量化。 | - | - | - | - |
   | dequantDtype（int64_t） | 输入 | GroupedMatmul中间结果类型。 | 当前仅支持ACL_FLOAT（枚举值为0）。 | - | - | - | - |
@@ -198,7 +198,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV3(
       <td>weightAssistMatrix、bias、smoothScale或tuningConfigOptional传入了当前场景不支持的内容。</td>
     </tr>
     <tr>
-      <td>swigluMode不等于2，或clampLimit、gluAlpha、gluBias不满足有限性及float32可表示性约束，其中clampLimit转换为float32后还必须大于0。</td>
+      <td>swigluMode不等于2，或clampLimit、gluAlpha、gluBias不满足有限性及FLOAT32可表示性约束，其中clampLimit转换为FLOAT32后还必须大于0。</td>
     </tr>
     <tr>
       <td>roundMode、scaleAlg、dstTypeMax不满足MXFP8场景约束。</td>

@@ -403,7 +403,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
         <td>outDtype</td>
         <td>输入</td>
         <td>Host侧的int64_t。</td>
-        <td>只在量化场景下生效，0表示attentionOut输出是FP16格式，1表示输出是bf16格式。</td>
+        <td>只在量化场景下生效，0表示attentionOut输出是FLOAT16格式，1表示输出是BFLOAT16格式。</td>
         <td>INT64</td>
         <td>-</td>
         <td>-</td>
@@ -606,7 +606,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
 - MLA concat场景：仅支持dSize=128，dSizeRope=64。
 - 关于数据shape的约束，以inputLayout的TND、BSND、BNSD为例（BSH、SBH下H=N\*D），其中：
     - T(B*S)：取值范围为1\~1M；TND格式下actualSeqQLenOptional支持的最大长度为20000。
-    - B：取值范围为1\~2M。带prefixOptional的时候B最大支持2k。
+    - B：取值范围为1\~2M。带prefixOptional的时候B最大支持2K。
     - N：取值范围为1\~256。
     - S：取值范围为1\~1M。
     - D：取值范围为1\~768。

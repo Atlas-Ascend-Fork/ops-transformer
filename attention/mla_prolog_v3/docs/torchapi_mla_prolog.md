@@ -216,12 +216,12 @@ cann_ops_transformer.mla_prolog(
 | quant_scale_ckr | Tensor | 可选 | 用于对 kr_cache 输出数据做量化操作的参数，不支持非连续，数据格式支持 ND。`kv_cache_quant_mode=2`时 shape 为`[1, Dr]`；`kv_cache_quant_mode=1/3`时无需赋值。默认值为`None`。 | torch.float32 | `[1, Dr]` |
 | smooth_scales_cq | Tensor | 可选 | 用于对 RMSNorm_cq 输出做动态量化操作的参数，不支持非连续，数据格式支持 ND。`weight_quant_mode=1/2/4/5`时 shape 为`[1, Hcq]`。默认值为`None`。 | torch.float32 | `[1, Hcq]` |
 | actual_seq_len | Tensor | 可选 | 表示每个 batch 中的序列长度，以前缀和的形式储存，不支持非连续，数据格式支持 ND，仅 BS 合轴且`cache_mode`为"PA_BLK_BSND"/"PA_BLK_NZ"时需要传入。默认值为`None`。 | torch.int32 | `[B]` |
-| k_nope_clip_alpha | Tensor | 可选 | 表示 kv_cache 做 clip 操作时的缩放因子，在部分量化 pertoken-pergroup 场景和 int8 全量化 pertoken-pergroup 场景下使用，其他场景无需赋值，不支持非连续，数据格式支持 ND。默认值为`None`。 | torch.float32 | `[1]` |
+| k_nope_clip_alpha | Tensor | 可选 | 表示 kv_cache 做 clip 操作时的缩放因子，在部分量化 pertoken-pergroup 场景和 INT8 全量化 pertoken-pergroup 场景下使用，其他场景无需赋值，不支持非连续，数据格式支持 ND。默认值为`None`。 | torch.float32 | `[1]` |
 | rmsnorm_epsilon_cq | float | 可选 | 计算 $c^{Q}$ 的 RMSNorm 公式中的 $\epsilon$ 参数，默认值为`1e-5`。 | float | - |
 | rmsnorm_epsilon_ckv | float | 可选 | 计算 $c^{KV}$ 的 RMSNorm 公式中的 $\epsilon$ 参数，默认值为`1e-5`。 | float | - |
 | cache_mode | str | 可选 | kv_cache 的模式，可选值为"PA_BSND"、"PA_NZ"、"PA_BLK_BSND"、"PA_BLK_NZ"（对应 PagedAttention）、"TND"（对应 BS 合轴）和"BSND"（对应 BS 非合轴），默认为"PA_BSND"。 | str | - |
 | query_norm_flag | bool | 可选 | 是否输出 query_norm。False 表示不输出，True 表示输出（量化场景下伴随输出 dequant_scale_q_norm），默认值为 False。 | bool | - |
-| weight_quant_mode | int | 可选 | weight_dq、weight_uq_qr、weight_uk、weight_dkv_kr 的量化模式。0：非量化；1：weight_uq_qr 量化（半量化）；2：weight_dq、weight_uq_qr、weight_dkv_kr int8 全量化；3：mxfp8 全量化；4：fp8 全量化；5：hifloat8 全量化。默认值为 0。 | int | - |
+| weight_quant_mode | int | 可选 | weight_dq、weight_uq_qr、weight_uk、weight_dkv_kr 的量化模式。0：非量化；1：weight_uq_qr 量化（半量化）；2：weight_dq、weight_uq_qr、weight_dkv_kr INT8 全量化；3：mxfp8 全量化；4：fp8 全量化；5：hifloat8 全量化。默认值为 0。 | int | - |
 | kv_cache_quant_mode | int | 可选 | kv_cache 的量化模式。0：非量化；1：per-tensor 量化；2：per-channel 量化；3：per-token-per-group 量化。默认值为 0。 | int | - |
 | query_quant_mode | int | 可选 | query 的量化模式。0：非量化；1：per-token-head 量化。默认值为 0。 | int | - |
 | ckvkr_repo_mode | int | 可选 | kv_cache 和 kr_cache 的存储模式。0：分别存储；1：合并存储。默认值为 0。值为 1 时`kr_cache`必须为空 Tensor，支持 shape 为`(0)`。 | int | - |
@@ -241,7 +241,7 @@ cann_ops_transformer.mla_prolog(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 |---|---|---|---|---|---|
-| query | Tensor | 必选 | Q 侧输出。全量化 KV 场景（`weight_quant_mode∈{2,3,4,5}`且`kv_cache_quant_mode=1`）dtype 与`token_x`一致，其余场景为 bfloat16。 | torch.float16/torch.bfloat16；hifloat8 场景为 torch.uint8 | `[T, N, Hckv]`或`[B, S, N, Hckv]` |
+| query | Tensor | 必选 | Q 侧输出。全量化 KV 场景（`weight_quant_mode∈{2,3,4,5}`且`kv_cache_quant_mode=1`）dtype 与`token_x`一致，其余场景为 BFLOAT16。 | torch.float16/torch.bfloat16；hifloat8 场景为 torch.uint8 | `[T, N, Hckv]`或`[B, S, N, Hckv]` |
 | query_rope | Tensor | 必选 | RoPE 输出，`rope_sin`/`rope_cos`均为空（或`None`）时不做RoPE计算直接输出。 | torch.bfloat16 | `[T, N, Dr]`或`[B, S, N, Dr]` |
 | dequant_scale_q_nope | Tensor | 必选 | Q 的 nope 部分反量化 scale，仅在`weight_quant_mode∈{2,3,4,5}`且`kv_cache_quant_mode=1`（全量化 KV per-tensor 场景）时有效，否则为空 Tensor。 | torch.float32 | `[T, N, 1]`或`[B*S, N, 1]`；否则为空 Tensor |
 | query_norm | Tensor | 必选 | Query 归一化输出，`query_norm_flag=True`时有效，否则为空 Tensor。 | 与`weight_uq_qr`一致 | `[T, Hcq]`或`[B, S, Hcq]`；否则为空 Tensor |

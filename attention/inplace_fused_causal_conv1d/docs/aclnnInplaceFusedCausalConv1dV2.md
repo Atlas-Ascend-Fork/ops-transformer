@@ -698,7 +698,7 @@ aclnnStatus aclnnInplaceFusedCausalConv1dV2(
   - maxQueryLen = batch中的最大seqLen。
   - maxDraftTokens的取值范围为[0, 16]。
   - Pangu V2模式（convMode = 1）下，numComputedTokens不能为None。
-  - 算子入参与中间计算结果，在对应数据类型（float16/bfloat16）下，数值均不会超出该类型值域范围。
+  - 算子入参与中间计算结果，在对应数据类型（FLOAT16/BFLOAT16）下，数值均不会超出该类型值域范围。
   - 算子输入不支持±inf和NaN的情况。
 
 ## 调用示例

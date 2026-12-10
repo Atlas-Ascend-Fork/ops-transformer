@@ -843,7 +843,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
 ## 约束说明
 
 - 参数query、key、queryIndex、keyIndex的数据类型应保持一致。
-- 参数weight不为float32时，参数query、key、queryIndex、keyIndex、weight的数据类型应保持一致。
+- 参数weight不为FLOAT32时，参数query、key、queryIndex、keyIndex、weight的数据类型应保持一致。
 - 输出dQueryIndexOut、dKeyIndexOut、dWeightOut仅支持连续Tensor。如需非连续视图，应先使用连续出参，再将结果拷贝到目标视图。
 - TND布局下，当T1/T2大于actualSeqLengthsQuery/actualSeqLengthsKey的累计和时，无有效Token对应的padding行输出为0。
 
@@ -997,7 +997,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
       </tr>
       <tr>
        <td>queryIndex</td>
-       <td>Nidx1=64/32/16/8; D=128; S1=64k/128k</td>
+       <td>Nidx1=64/32/16/8; D=128; S1=64K/128K</td>
       </tr>
       <tr>
        <td>keyIndex</td>

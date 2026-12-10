@@ -33,7 +33,7 @@
   <!-- npu="A3,910b" id10 -->
   <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：支持TurboQuant TQ4，通过原有量化模式参数`quant_mode=3`启用，仅支持CSA路径。DeepSeek V4框架当前仅对C4压缩KV启用此能力。
 
-  <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>新增支持INT8 CSA场景，详见[INT8 CSA使用说明](#int8-csa使用说明)。原有`quant_mode=1/2`的FP8记录说明适用于<term>Ascend 950PR&950DT系列产品</term>，新增INT8场景的类型组合和存储协议以该小节为准。
+  <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>新增支持INT8 CSA场景，详见[INT8 CSA使用说明](#INT8-csa使用说明)。原有`quant_mode=1/2`的FP8记录说明适用于<term>Ascend 950PR&950DT系列产品</term>，新增INT8场景的类型组合和存储协议以该小节为准。
   <!-- end id10 -->
 
   <!-- npu="950" id11 -->
@@ -167,31 +167,31 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| num_heads_q | int | 必选 | 表示q头数 | int32 | - | - |
-| num_heads_kv | int | 必选 | 表示ori_kv/cmp_kv头数 | int32 | - | - |
-| head_dim | int | 必选 | 表示每个注意力头的维度 | int32 | - | - |
-| quant_mode | int | 必选 | 量化模式。支持1、2、3，模式3表示融合TQ4反量化的TurboQuant路径。具体产品支持的量化模式见约束说明。 | int32 | - | - |
-| cu_seqlens_q | tensor | 可选 | 表示输入q处理的变长序列的累积序列长度 | int32 | ND | <ul><li>(b+1,)</li></ul> |
-| cu_seqlens_ori_kv | tensor | 可选 | 表示输入ori_kv处理变长序列的累积序列长度 | int32 | ND | <ul><li>(b+1,)</li></ul> |
-| cu_seqlens_cmp_kv | tensor | 可选 | 表示输入cmp_kv处理变长序列的累积序列长度 | int32 | ND | <ul><li>(b+1,)</li></ul> |
-| seqused_q | tensor | 可选 | 表示输入q每batch中实际参与运算的序列长度 | int32 | ND | <ul><li>(b,)</li></ul> |
-| seqused_ori_kv | tensor | 可选 | 表示输入ori_kv每batch中实际参与运算的序列长度 | int32 | ND | <ul><li>(b,)</li></ul> |
-| seqused_cmp_kv | tensor | 可选 | 表示输入cmp_kv每batch中实际参与运算的序列长度 | int32 | ND | <ul><li>(b,)</li></ul> |
-| cmp_residual_kv | tensor | 可选 | 表示每batch中cmp_kv压缩后序列长度的余数 | int32 | ND | <ul><li>(b,)</li></ul> |
-| ori_topk_length | tensor | 可选 | 表示ori_sparse_indices实际参与计算的长度 | int32 | ND | <ul><li>(b, q_s, kv_n)</li><li>(q_t, kv_n)</li></ul> |
-| cmp_topk_length | tensor | 可选 | 表示cmp_sparse_indices实际参与计算的长度 | int32 | ND | <ul><li>(b, q_s, kv_n)</li><li>(q_t, kv_n)</li></ul> |
-| batch_size | int | 可选 | 表示batch大小 | int32 | - | - |
-| max_seqlen_q | int | 可选 | 表示查询q序列的长度上限 | int32 | - | - |
-| max_seqlen_ori_kv | int | 可选 | 表示ori_kv序列的长度上限 | int32 | - | - |
-| max_seqlen_cmp_kv | int | 可选 | 表示cmp_kv序列的长度上限 | int32 | - | - |
-| ori_topk | int | 可选 | 表示ori_kv中筛选出的关键稀疏token的个数。0表示非稀疏场景。默认值为None | int32 | - | - |
-| cmp_topk | int | 可选 | 表示cmp_kv中筛选出的关键稀疏token的个数。0表示非稀疏场景。默认值为None | int32 | - | - |
-| rope_head_dim | int | 可选 | 表示rope头的维度。默认值为None | int32 | - | - |
-| cmp_ratio | int | 可选 | 表示对cmp_kv的压缩倍率。默认值为None | int32 | - | - |
-| ori_mask_mode | int | 可选 | 表示q和ori_kv计算的mask模式。0：No mask；3：rightDownCausal模式；4：sliding window模式。默认值为None | int32 | - | - |
-| cmp_mask_mode | int | 可选 | 表示q和cmp_kv计算的mask模式。0：No mask；3：rightDownCausal模式。默认值为None | int32 | - | - |
-| ori_win_left | int | 可选 | 表示q和ori_kv计算中q对历史token计算的数量，-1表示无穷大，即全部参与运算。默认值为None | int32 | - | - |
-| ori_win_right | int | 可选 | 表示q和ori_kv计算中q对未来token计算的数量，-1表示无穷大，即全部参与运算。默认值为None | int32 | - | - |
+| num_heads_q | int | 必选 | 表示q头数 | INT32 | - | - |
+| num_heads_kv | int | 必选 | 表示ori_kv/cmp_kv头数 | INT32 | - | - |
+| head_dim | int | 必选 | 表示每个注意力头的维度 | INT32 | - | - |
+| quant_mode | int | 必选 | 量化模式。支持1、2、3，模式3表示融合TQ4反量化的TurboQuant路径。具体产品支持的量化模式见约束说明。 | INT32 | - | - |
+| cu_seqlens_q | tensor | 可选 | 表示输入q处理的变长序列的累积序列长度 | INT32 | ND | <ul><li>(b+1,)</li></ul> |
+| cu_seqlens_ori_kv | tensor | 可选 | 表示输入ori_kv处理变长序列的累积序列长度 | INT32 | ND | <ul><li>(b+1,)</li></ul> |
+| cu_seqlens_cmp_kv | tensor | 可选 | 表示输入cmp_kv处理变长序列的累积序列长度 | INT32 | ND | <ul><li>(b+1,)</li></ul> |
+| seqused_q | tensor | 可选 | 表示输入q每batch中实际参与运算的序列长度 | INT32 | ND | <ul><li>(b,)</li></ul> |
+| seqused_ori_kv | tensor | 可选 | 表示输入ori_kv每batch中实际参与运算的序列长度 | INT32 | ND | <ul><li>(b,)</li></ul> |
+| seqused_cmp_kv | tensor | 可选 | 表示输入cmp_kv每batch中实际参与运算的序列长度 | INT32 | ND | <ul><li>(b,)</li></ul> |
+| cmp_residual_kv | tensor | 可选 | 表示每batch中cmp_kv压缩后序列长度的余数 | INT32 | ND | <ul><li>(b,)</li></ul> |
+| ori_topk_length | tensor | 可选 | 表示ori_sparse_indices实际参与计算的长度 | INT32 | ND | <ul><li>(b, q_s, kv_n)</li><li>(q_t, kv_n)</li></ul> |
+| cmp_topk_length | tensor | 可选 | 表示cmp_sparse_indices实际参与计算的长度 | INT32 | ND | <ul><li>(b, q_s, kv_n)</li><li>(q_t, kv_n)</li></ul> |
+| batch_size | int | 可选 | 表示batch大小 | INT32 | - | - |
+| max_seqlen_q | int | 可选 | 表示查询q序列的长度上限 | INT32 | - | - |
+| max_seqlen_ori_kv | int | 可选 | 表示ori_kv序列的长度上限 | INT32 | - | - |
+| max_seqlen_cmp_kv | int | 可选 | 表示cmp_kv序列的长度上限 | INT32 | - | - |
+| ori_topk | int | 可选 | 表示ori_kv中筛选出的关键稀疏token的个数。0表示非稀疏场景。默认值为None | INT32 | - | - |
+| cmp_topk | int | 可选 | 表示cmp_kv中筛选出的关键稀疏token的个数。0表示非稀疏场景。默认值为None | INT32 | - | - |
+| rope_head_dim | int | 可选 | 表示rope头的维度。默认值为None | INT32 | - | - |
+| cmp_ratio | int | 可选 | 表示对cmp_kv的压缩倍率。默认值为None | INT32 | - | - |
+| ori_mask_mode | int | 可选 | 表示q和ori_kv计算的mask模式。0：No mask；3：rightDownCausal模式；4：sliding window模式。默认值为None | INT32 | - | - |
+| cmp_mask_mode | int | 可选 | 表示q和cmp_kv计算的mask模式。0：No mask；3：rightDownCausal模式。默认值为None | INT32 | - | - |
+| ori_win_left | int | 可选 | 表示q和ori_kv计算中q对历史token计算的数量，-1表示无穷大，即全部参与运算。默认值为None | INT32 | - | - |
+| ori_win_right | int | 可选 | 表示q和ori_kv计算中q对未来token计算的数量，-1表示无穷大，即全部参与运算。默认值为None | INT32 | - | - |
 | layout_q | string | 可选 | 表示输入q的布局格式。支持"BSND"、"TND"，默认值为None | string | - | - |
 | layout_kv | string | 可选 | 表示输入ori_kv/cmp_kv的布局格式。支持"BSND"、"TND"、"PA_BBND"，默认值为None | string | - | - |
 | has_ori_kv | bool | 可选 | 表示是否含有ori_kv。默认值为None | bool | - | - |
@@ -201,35 +201,35 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| q | tensor | 必选 | 表示公式中的q | float16、bfloat16 | ND | <ul><li>(b, q_s, q_n, q_d)</li><li>(q_t, q_n, q_d)</li></ul> |
-| quant_mode | int | 必选 | 量化模式。支持1、2、3，Q不量化。<ul><li>quant_mode=1：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token依次由rope（64个BFLOAT16）、nope（448个FLOAT8_E4M3FN）、scale（7个BFLOAT16）、pad（18字节）拼接，kv_d=608。</li><li>quant_mode=2：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token包含nope（448个FLOAT8_E4M3FN）、rope（64个BFLOAT16）、scale（7个FLOAT8_E8M0）、pad（1字节），kv_d=584；仅支持layout_kv为PA_BBND，块内按block_size*(nope+rope)+block_size*(scale+pad)组织。</li><li>quant_mode=1或quant_mode=2时，ori_kv和cmp_kv支持使用UINT8或FLOAT8_E4M3FN作为单字节存储视图，底层字节内容保持不变；各字段的实际类型如上所述。</li><li>quant_mode=3：表示融合TQ4反量化的TurboQuant路径，仅支持CSA场景。q使用FLOAT16或BFLOAT16；ori_kv保持非量化，数据类型与q一致，kv_d=512；cmp_kv使用UINT8存储TQ4数据，每个token的512维数据编码为256字节的4比特（bit）码本索引，再拼接2字节FLOAT16逐token scale，共258字节，kv_d=258。两路KV均使用PA_BBND布局，shape分别为(block_num, block_size, 1, 512)和(block_num, block_size, 1, 258)。码本与TurboQuant量化端约定一致，不新增外部码本或scale参数。</li></ul> | int32 | - | - |
-| ori_kv | tensor | 可选 | 原始KV。quant_mode=1/2时使用fp8_e4m3；quant_mode=3时必须传入且dtype与q一致、kv_d=512。 | fp8_e4m3、float16、bfloat16、int8 | ND | <ul><li>(b, ori_kv_s, kv_n, kv_d)</li><li>(ori_kv_t, kv_n, kv_d)</li><li>(ori_kv_block_nums, ori_kv_block_size, kv_n, kv_d)</li></ul> |
-| cmp_kv | tensor | 可选 | 压缩KV。quant_mode=1/2时使用fp8_e4m3；quant_mode=3时必须传入uint8 TQ4数据、kv_d=258。 | fp8_e4m3、uint8、int8 | ND | <ul><li>(b, cmp_kv_s, kv_n, kv_d)</li><li>(cmp_kv_t, kv_n, kv_d)</li><li>(cmp_kv_block_nums, cmp_kv_block_size, kv_n, kv_d)</li></ul> |
-| ori_sparse_indices | tensor | 可选 | 表示原始KV topK索引，无效位置填-1 | int32 | ND | <ul><li>(q_t, kv_n, ori_kv_k)</li><li>(b, q_s, kv_n, ori_kv_k)</li></ul> |
-| cmp_sparse_indices | tensor | 可选 | 表示压缩KV topK索引，无效位置填-1；quant_mode=3时必须传入且cmp_kv_k仅支持512或1024。 | int32 | ND | <ul><li>(q_t, kv_n, cmp_kv_k)</li><li>(b, q_s, kv_n, cmp_kv_k)</li></ul> |
-| ori_block_table | tensor | 可选 | 表示PagedAttention场景下ori_kv使用的block映射表 | int32 | ND | <ul><li>(b, ceil(ori_kv_s_max/ori_kv_block_size))</li></ul> |
-| cmp_block_table | tensor | 可选 | 表示PagedAttention场景下cmp_kv使用的block映射表 | int32 | ND | <ul><li>(b, ceil(cmp_kv_s_max/cmp_kv_block_size))</li></ul> |
-| cu_seqlens_q | tensor | 可选 | 表示处理输入q变长序列的累积序列长度 | int32 | ND | <ul><li>(b+1,)</li></ul> |
-| cu_seqlens_ori_kv | tensor | 可选 | 表示处理输入ori_kv变长序列的累积序列长度 | int32 | ND | <ul><li>(b+1,)</li></ul> |
-| cu_seqlens_cmp_kv | tensor | 可选 | 表示处理输入cmp_kv变长序列的累积序列长度 | int32 | ND | <ul><li>(b+1,)</li></ul> |
-| seqused_q | tensor | 可选 | 表示输入q每batch中实际参与运算的序列长度 | int32 | ND | <ul><li>(b,)</li></ul> |
-| seqused_ori_kv | tensor | 可选 | 表示输入ori_kv每batch中实际参与运算的序列长度 | int32 | ND | <ul><li>(b,)</li></ul> |
-| seqused_cmp_kv | tensor | 可选 | 表示输入cmp_kv每batch中实际参与运算的序列长度 | int32 | ND | <ul><li>(b,)</li></ul> |
-| cmp_residual_kv | tensor | 可选 | 表示每batch中cmp_kv压缩后序列长度的余数。quant_mode=1/2时，当cmp_mask_mode=3且cmp_ratio!=1时必传；当cmp_mask_mode=0或cmp_ratio=1时不允许传入。quant_mode=3时不支持传入。 | int32 | ND | <ul><li>(b,)</li></ul> |
-| ori_topk_length | tensor | 可选 | 表示ori_sparse_indices实际参与计算的长度 | int32 | ND | <ul><li>(b, q_s, kv_n)</li><li>(q_t, kv_n)</li></ul> |
-| cmp_topk_length | tensor | 可选 | 表示cmp_sparse_indices实际参与计算的长度 | int32 | ND | <ul><li>(b, q_s, kv_n)</li><li>(q_t, kv_n)</li></ul> |
+| q | tensor | 必选 | 表示公式中的q | FLOAT16、BFLOAT16 | ND | <ul><li>(b, q_s, q_n, q_d)</li><li>(q_t, q_n, q_d)</li></ul> |
+| quant_mode | int | 必选 | 量化模式。支持1、2、3，Q不量化。<ul><li>quant_mode=1：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token依次由rope（64个BFLOAT16）、nope（448个FLOAT8_E4M3FN）、scale（7个BFLOAT16）、pad（18字节）拼接，kv_d=608。</li><li>quant_mode=2：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token包含nope（448个FLOAT8_E4M3FN）、rope（64个BFLOAT16）、scale（7个FLOAT8_E8M0）、pad（1字节），kv_d=584；仅支持layout_kv为PA_BBND，块内按block_size*(nope+rope)+block_size*(scale+pad)组织。</li><li>quant_mode=1或quant_mode=2时，ori_kv和cmp_kv支持使用UINT8或FLOAT8_E4M3FN作为单字节存储视图，底层字节内容保持不变；各字段的实际类型如上所述。</li><li>quant_mode=3：表示融合TQ4反量化的TurboQuant路径，仅支持CSA场景。q使用FLOAT16或BFLOAT16；ori_kv保持非量化，数据类型与q一致，kv_d=512；cmp_kv使用UINT8存储TQ4数据，每个token的512维数据编码为256字节的4比特（bit）码本索引，再拼接2字节FLOAT16逐token scale，共258字节，kv_d=258。两路KV均使用PA_BBND布局，shape分别为(block_num, block_size, 1, 512)和(block_num, block_size, 1, 258)。码本与TurboQuant量化端约定一致，不新增外部码本或scale参数。</li></ul> | INT32 | - | - |
+| ori_kv | tensor | 可选 | 原始KV。quant_mode=1/2时使用fp8_e4m3；quant_mode=3时必须传入且dtype与q一致、kv_d=512。 | fp8_e4m3、FLOAT16、BFLOAT16、INT8 | ND | <ul><li>(b, ori_kv_s, kv_n, kv_d)</li><li>(ori_kv_t, kv_n, kv_d)</li><li>(ori_kv_block_nums, ori_kv_block_size, kv_n, kv_d)</li></ul> |
+| cmp_kv | tensor | 可选 | 压缩KV。quant_mode=1/2时使用fp8_e4m3；quant_mode=3时必须传入UINT8 TQ4数据、kv_d=258。 | fp8_e4m3、UINT8、INT8 | ND | <ul><li>(b, cmp_kv_s, kv_n, kv_d)</li><li>(cmp_kv_t, kv_n, kv_d)</li><li>(cmp_kv_block_nums, cmp_kv_block_size, kv_n, kv_d)</li></ul> |
+| ori_sparse_indices | tensor | 可选 | 表示原始KV topK索引，无效位置填-1 | INT32 | ND | <ul><li>(q_t, kv_n, ori_kv_k)</li><li>(b, q_s, kv_n, ori_kv_k)</li></ul> |
+| cmp_sparse_indices | tensor | 可选 | 表示压缩KV topK索引，无效位置填-1；quant_mode=3时必须传入且cmp_kv_k仅支持512或1024。 | INT32 | ND | <ul><li>(q_t, kv_n, cmp_kv_k)</li><li>(b, q_s, kv_n, cmp_kv_k)</li></ul> |
+| ori_block_table | tensor | 可选 | 表示PagedAttention场景下ori_kv使用的block映射表 | INT32 | ND | <ul><li>(b, ceil(ori_kv_s_max/ori_kv_block_size))</li></ul> |
+| cmp_block_table | tensor | 可选 | 表示PagedAttention场景下cmp_kv使用的block映射表 | INT32 | ND | <ul><li>(b, ceil(cmp_kv_s_max/cmp_kv_block_size))</li></ul> |
+| cu_seqlens_q | tensor | 可选 | 表示处理输入q变长序列的累积序列长度 | INT32 | ND | <ul><li>(b+1,)</li></ul> |
+| cu_seqlens_ori_kv | tensor | 可选 | 表示处理输入ori_kv变长序列的累积序列长度 | INT32 | ND | <ul><li>(b+1,)</li></ul> |
+| cu_seqlens_cmp_kv | tensor | 可选 | 表示处理输入cmp_kv变长序列的累积序列长度 | INT32 | ND | <ul><li>(b+1,)</li></ul> |
+| seqused_q | tensor | 可选 | 表示输入q每batch中实际参与运算的序列长度 | INT32 | ND | <ul><li>(b,)</li></ul> |
+| seqused_ori_kv | tensor | 可选 | 表示输入ori_kv每batch中实际参与运算的序列长度 | INT32 | ND | <ul><li>(b,)</li></ul> |
+| seqused_cmp_kv | tensor | 可选 | 表示输入cmp_kv每batch中实际参与运算的序列长度 | INT32 | ND | <ul><li>(b,)</li></ul> |
+| cmp_residual_kv | tensor | 可选 | 表示每batch中cmp_kv压缩后序列长度的余数。quant_mode=1/2时，当cmp_mask_mode=3且cmp_ratio!=1时必传；当cmp_mask_mode=0或cmp_ratio=1时不允许传入。quant_mode=3时不支持传入。 | INT32 | ND | <ul><li>(b,)</li></ul> |
+| ori_topk_length | tensor | 可选 | 表示ori_sparse_indices实际参与计算的长度 | INT32 | ND | <ul><li>(b, q_s, kv_n)</li><li>(q_t, kv_n)</li></ul> |
+| cmp_topk_length | tensor | 可选 | 表示cmp_sparse_indices实际参与计算的长度 | INT32 | ND | <ul><li>(b, q_s, kv_n)</li><li>(q_t, kv_n)</li></ul> |
 | sinks | tensor | 必选 | 表示各注意力头设置独立可学习虚拟偏移项，用于维持长文本推理时的稳定性。当前版本必传 | float32 | ND | <ul><li>(q_n,)</li></ul> |
-| metadata | tensor | 必选 | 表示mixed_quant_sparse_flash_mla_metadata生成的分核信息。当前版本必传，需使用相同输入属性的mixed_quant_sparse_flash_mla_metadata接口生成 | int32 | ND | <ul><li>(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)</li></ul> |
-| rope_head_dim | int | 可选 | 表示rope头的维度。默认值为None | int32 | - | - |
+| metadata | tensor | 必选 | 表示mixed_quant_sparse_flash_mla_metadata生成的分核信息。当前版本必传，需使用相同输入属性的mixed_quant_sparse_flash_mla_metadata接口生成 | INT32 | ND | <ul><li>(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)</li></ul> |
+| rope_head_dim | int | 可选 | 表示rope头的维度。默认值为None | INT32 | - | - |
 | softmax_scale | float | 可选 | 表示可显式设置缩放因子。默认值为None | float32 | - | - |
-| cmp_ratio | int | 可选 | 表示cmp_kv相对于压缩前KV长度的压缩倍率，可恢复cmp侧mask使用的压缩前KV长度。默认值为1，取值范围1-128。| int32 | - | - |
-| ori_mask_mode | int | 可选 | 表示q和ori_kv计算的mask模式。0：No mask。3：rightDownCausal模式。4：sliding window模式。默认值为0 | int32 | - | - |
-| cmp_mask_mode | int | 可选 | 表示q和cmp_kv计算的mask模式。0：No mask。3：rightDownCausal模式。默认值为0 | int32 | - | - |
-| ori_win_left | int | 可选 | 表示q和ori_kv计算中q对历史token计算的数量，-1表示无穷大，即全部参与运算。默认值为-1 | int32 | - | - |
-| ori_win_right | int | 可选 | 表示q和ori_kv计算中q对未来token计算的数量，-1表示无穷大，即全部参与运算。默认值为-1 | int32 | - | - |
+| cmp_ratio | int | 可选 | 表示cmp_kv相对于压缩前KV长度的压缩倍率，可恢复cmp侧mask使用的压缩前KV长度。默认值为1，取值范围1-128。| INT32 | - | - |
+| ori_mask_mode | int | 可选 | 表示q和ori_kv计算的mask模式。0：No mask。3：rightDownCausal模式。4：sliding window模式。默认值为0 | INT32 | - | - |
+| cmp_mask_mode | int | 可选 | 表示q和cmp_kv计算的mask模式。0：No mask。3：rightDownCausal模式。默认值为0 | INT32 | - | - |
+| ori_win_left | int | 可选 | 表示q和ori_kv计算中q对历史token计算的数量，-1表示无穷大，即全部参与运算。默认值为-1 | INT32 | - | - |
+| ori_win_right | int | 可选 | 表示q和ori_kv计算中q对未来token计算的数量，-1表示无穷大，即全部参与运算。默认值为-1 | INT32 | - | - |
 | layout_q | string | 可选 | 表示输入q的布局格式。支持"BSND"、"TND"，默认值为BSND | string | - | - |
 | layout_kv | string | 可选 | 表示输入ori_kv/cmp_kv的布局格式。支持"BSND"、"TND"、"PA_BBND"，默认值为BSND | string | - | - |
-| topk_value_mode | int | 可选 | 表示topK索引取值模式，默认值为1 | int32 | - | - |
+| topk_value_mode | int | 可选 | 表示topK索引取值模式，默认值为1 | INT32 | - | - |
 | return_softmax_lse | bool | 可选 | 表示是否返回softmax的lse结果。默认值为False | bool | - | - |
 | key_dtype | int | 可选 | 兼容参数，默认值为None。当前KV数据类型由quant_mode确定。 | int64 | - | - |
 | value_dtype | int | 可选 | 兼容参数，默认值为None。当前KV数据类型由quant_mode确定。 | int64 | - | - |
@@ -240,13 +240,13 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| metadata | tensor | 必选 | mixed_quant_sparse_flash_mla的分核信息 | int32 | ND | <ul><li>(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)</li></ul> |
+| metadata | tensor | 必选 | mixed_quant_sparse_flash_mla的分核信息 | INT32 | ND | <ul><li>(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)</li></ul> |
 
 ### mixed_quant_sparse_flash_mla
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| attention_out | tensor | 必选 | mixed_quant_sparse_flash_mla的计算输出，dtype与q一致 | float16、bfloat16 | ND | <ul><li>(b, q_s, q_n, q_d)</li><li>(q_t, q_n, q_d)</li></ul> |
+| attention_out | tensor | 必选 | mixed_quant_sparse_flash_mla的计算输出，dtype与q一致 | FLOAT16、BFLOAT16 | ND | <ul><li>(b, q_s, q_n, q_d)</li><li>(q_t, q_n, q_d)</li></ul> |
 | softmax_lse | tensor | 可选 | 对query乘key的结果先取max得到softmax_max，query乘key的结果减去softmax_max后取exp再取sum得到softmax_sum，最后对softmax_sum取log再加上softmax_max得到的结果。 | float32 | ND | <ul><li>(b, kv_n, q_s, q_n/kv_n)</li><li>(kv_n, q_t, q_n/kv_n)</li></ul> |
 
 ## 约束说明
@@ -257,7 +257,7 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla(
   - quant_mode=1/2且对应的ori_mask_mode或cmp_mask_mode为0的稀疏计算场景，ori_topk_length、cmp_topk_length分别表示ori_sparse_indices、cmp_sparse_indices实际参与计算的长度。有效q位置的长度值须非负；实际计算长度取该值与对应索引Tensor最后一维大小的较小值，超出索引宽度的部分不参与计算。quant_mode=3不支持这两个长度输入。
   - 调用mixed_quant_sparse_flash_mla_metadata时，若主算子传入ori_sparse_indices或cmp_sparse_indices，对应的ori_topk或cmp_topk须等于该索引Tensor的最后一维大小，保证分核与主算子使用相同的索引宽度。
   - quant_mode=1/2时，cmp_residual_kv配合cmp_ratio使用，可恢复压缩前KV长度。且每个batch的值需要小于cmp_ratio，即cmp_residual_kv[i] < cmp_ratio。仅当cmp_mask_mode=3且cmp_ratio!=1时允许传入；当cmp_mask_mode=0或cmp_ratio=1时不允许传入。
-  - attention_out：tensor类型，公式中的输出。数据类型支持float16、bfloat16，数据格式支持ND，shape和dtype与q一致。
+  - attention_out：tensor类型，公式中的输出。数据类型支持FLOAT16、BFLOAT16，数据格式支持ND，shape和dtype与q一致。
   - return_softmax_lse=False时返回shape为[0]的空tensor；return_softmax_lse=True时返回float32的log-sum-exp结果。
   - cu_seqlens_q、cu_seqlens_ori_kv、cu_seqlens_cmp_kv须满足首元素为0，且序列整体呈非递减排列，即任一元素不小于其前一个元素。
   - 当layout_kv为PA_BBND时，ori_kv和cmp_kv支持0轴非连续。
@@ -267,7 +267,7 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla(
 
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
-  - 仅支持`quant_mode=1/2`。q、attention_out的数据类型为bfloat16，ori_kv、cmp_kv的数据类型为fp8_e4m3。
+  - 仅支持`quant_mode=1/2`。q、attention_out的数据类型为BFLOAT16，ori_kv、cmp_kv的数据类型为fp8_e4m3。
   - 下文参数组约束适用于`quant_mode=1/2`场景。
   - topk_value_mode默认值为1，支持1和2。
 <!-- end id7 -->
@@ -276,8 +276,8 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla(
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
   - 新增支持INT8 CSA场景，约束见下文“INT8 CSA使用说明”；以下各项为原有TurboQuant路径的约束。
   - 支持`quant_mode=3`的TurboQuant路径。
-  - q、attention_out：`layout_q`为TND；数据类型为float16或bfloat16且保持一致；q_n为4到128的4的倍数，q_d为512，q_t允许为0。
-  - ori_kv、cmp_kv：均必须传入，`layout_kv`为PA_BBND。ori_kv的数据类型与q一致且kv_d为512；cmp_kv的数据类型为uint8且kv_d为258。两者block_size均为16到1024的16的倍数。
+  - q、attention_out：`layout_q`为TND；数据类型为FLOAT16或BFLOAT16且保持一致；q_n为4到128的4的倍数，q_d为512，q_t允许为0。
+  - ori_kv、cmp_kv：均必须传入，`layout_kv`为PA_BBND。ori_kv的数据类型与q一致且kv_d为512；cmp_kv的数据类型为UINT8且kv_d为258。两者block_size均为16到1024的16的倍数。
   - 稀疏与PA参数：cmp_sparse_indices、ori_block_table、cmp_block_table必须传入；cmp_sparse_indices的shape为(q_t, 1, 512)或(q_t, 1, 1024)。ori_sparse_indices、ori_topk_length、cmp_topk_length不支持传入。
   - 序列参数：cu_seqlens_q、seqused_ori_kv必须传入；cu_seqlens_ori_kv、cu_seqlens_cmp_kv、seqused_q、seqused_cmp_kv不支持传入。
   - Mask与压缩参数：`ori_mask_mode=4`、`cmp_mask_mode=3`、`ori_win_left>=0`、`ori_win_right=0`，`cmp_ratio`仅支持4或128；cmp_residual_kv不支持传入。
@@ -335,7 +335,7 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla(
         <td>q</td>
         <td>
             <ul>
-                <li>dtype支持float16、bfloat16，其中quant_mode=1/2仅支持bfloat16</li>
+                <li>dtype支持FLOAT16、BFLOAT16，其中quant_mode=1/2仅支持BFLOAT16</li>
                 <li>layout_q为BSND时，q的shape为(b, q_s, q_n, q_d)</li>
                 <li>layout_q为TND时，q的shape为(q_t, q_n, q_d)</li>
             </ul>
@@ -346,7 +346,7 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla(
         <td rowspan="4">
             <ul>
                 <li>q、attention_out的dtype、shape需相同</li>
-                <li>quant_mode=1/2时，若cmp_kv传入，ori_kv与cmp_kv的dtype需一致；quant_mode=3时，q、ori_kv、attention_out的dtype需一致，cmp_kv为uint8</li>
+                <li>quant_mode=1/2时，若cmp_kv传入，ori_kv与cmp_kv的dtype需一致；quant_mode=3时，q、ori_kv、attention_out的dtype需一致，cmp_kv为UINT8</li>
                 <li>layout_kv不为PA_BBND时，layout_q和layout_kv需保持一致</li>
                 <li>layout_kv为PA_BBND时，layout_q可为BSND或TND</li>
             </ul>
@@ -375,7 +375,7 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla(
         <td>ori_kv</td>
         <td>
             <ul>
-                <li>dtype支持fp8_e4m3、float16、bfloat16；quant_mode=3时支持float16、bfloat16且与q一致</li>
+                <li>dtype支持fp8_e4m3、FLOAT16、BFLOAT16；quant_mode=3时支持FLOAT16、BFLOAT16且与q一致</li>
                 <li>layout_kv为BSND时，ori_kv的shape为(b, ori_kv_s, kv_n, kv_d)</li>
                 <li>layout_kv为TND时，ori_kv的shape为(ori_kv_t, kv_n, kv_d)</li>
                 <li>layout_kv为PA_BBND时，ori_kv的shape为(ori_kv_block_nums, ori_kv_block_size, kv_n, kv_d)</li>
@@ -389,7 +389,7 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla(
         <td>attention_out</td>
         <td>
             <ul>
-                <li>dtype支持float16、bfloat16；quant_mode=3时需与q一致</li>
+                <li>dtype支持FLOAT16、BFLOAT16；quant_mode=3时需与q一致</li>
                 <li>layout_q为BSND时，attention_out的shape为(b, q_s, q_n, q_d)</li>
                 <li>layout_q为TND时，attention_out的shape为(q_t, q_n, q_d)</li>
             </ul>
@@ -402,7 +402,7 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla(
         <td>cmp_kv</td>
         <td>
             <ul>
-                <li>dtype支持fp8_e4m3、uint8；quant_mode=3时固定为uint8</li>
+                <li>dtype支持fp8_e4m3、UINT8；quant_mode=3时固定为UINT8</li>
                 <li>layout_kv为BSND时，cmp_kv的shape为(b, cmp_kv_s, kv_n, kv_d)</li>
                 <li>layout_kv为TND时，cmp_kv的shape为(cmp_kv_t, kv_n, kv_d)</li>
                 <li>layout_kv为PA_BBND时，cmp_kv的shape为(cmp_kv_block_nums, cmp_kv_block_size, kv_n, kv_d)</li>
@@ -471,7 +471,7 @@ metadata校验：
             <td>metadata</td>
             <td>
                 <ul>
-                    <li>dtype仅支持int32</li>
+                    <li>dtype仅支持INT32</li>
                     <li>shape由mixed_quant_sparse_flash_mla_metadata动态计算</li>
                 </ul>
             </td>
@@ -512,7 +512,7 @@ metadata校验：
             <td>ori_mask_mode</td>
             <td>
                 <ul>
-                    <li>dtype支持int32</li>
+                    <li>dtype支持INT32</li>
                     <li>支持输入范围仅为0、3、4，默认值为0</li>
                 </ul>
             </td>
@@ -534,7 +534,7 @@ metadata校验：
              <td>cmp_mask_mode</td>
              <td>
                  <ul>
-                     <li>dtype支持int32</li>
+                     <li>dtype支持INT32</li>
                      <li>支持输入范围仅为0、3，默认值为0</li>
                  </ul>
              </td>
@@ -556,7 +556,7 @@ metadata校验：
             <td>ori_win_left/ori_win_right</td>
             <td>
                 <ul>
-                    <li>dtype支持int32</li>
+                    <li>dtype支持INT32</li>
                     <li>支持输入范围仅为-1或非负整数</li>
                 </ul>
             </td>
@@ -601,7 +601,7 @@ metadata校验：
             <td>seqused_q</td>
             <td >
                 <ul>
-                    <li>dtype支持int32</li>
+                    <li>dtype支持INT32</li>
                     <li>shape为(b,)</li>
                     <li>取值仅支持非负整数</li>
                     <li>seqused_q中的值需小于等于q_s</li>
@@ -615,7 +615,7 @@ metadata校验：
             <td>seqused_ori_kv</td>
             <td >
                 <ul>
-                    <li>dtype支持int32</li>
+                    <li>dtype支持INT32</li>
                     <li>shape为(b,)</li>
                     <li>取值仅支持非负整数</li>
                     <li>seqused_ori_kv中的值需小于等于ori_kv_s</li>
@@ -635,7 +635,7 @@ metadata校验：
             <td>seqused_cmp_kv</td>
             <td >
                 <ul>
-                    <li>dtype支持int32</li>
+                    <li>dtype支持INT32</li>
                     <li>shape为(b,)</li>
                     <li>取值仅支持非负整数</li>
                     <li>seqused_cmp_kv中的值需小于等于cmp_kv_s</li>
@@ -655,7 +655,7 @@ metadata校验：
             <td>cu_seqlens_q</td>
             <td>
                 <ul>
-                    <li>dtype支持int32</li>
+                    <li>dtype支持INT32</li>
                     <li>shape为(b+1,)</li>
                     <li>取值仅支持非负整数</li>
                     <li>其值应非递减（大于等于前一个值）排列，第一个元素为0且最后一个元素等于q_t</li>
@@ -674,7 +674,7 @@ metadata校验：
             <td>cu_seqlens_ori_kv</td>
             <td>
                 <ul>
-                    <li>dtype支持int32</li>
+                    <li>dtype支持INT32</li>
                     <li>shape为(b+1,)</li>
                     <li>取值仅支持非负整数</li>
                     <li>其值应非递减（大于等于前一个值）排列，第一个元素为0且最后一个元素等于ori_kv_t</li>
@@ -693,7 +693,7 @@ metadata校验：
             <td>cu_seqlens_cmp_kv</td>
             <td>
                 <ul>
-                    <li>dtype支持int32</li>
+                    <li>dtype支持INT32</li>
                     <li>shape为(b+1,)</li>
                     <li>取值仅支持非负整数</li>
                     <li>其值应非递减（大于等于前一个值）排列，第一个元素为0且最后一个元素等于cmp_kv_t</li>
@@ -735,7 +735,7 @@ metadata校验：
             <td>cmp_ratio</td>
             <td>
                 <ul>
-                    <li>dtype支持int32</li>
+                    <li>dtype支持INT32</li>
                     <li>表示cmp_kv相对于压缩前KV长度的压缩倍率，需大于0</li>
                     <li>默认值为1</li>
                 </ul>
@@ -756,7 +756,7 @@ metadata校验：
             <td>cmp_residual_kv</td>
             <td>
                 <ul>
-                    <li>dtype支持int32</li>
+                    <li>dtype支持INT32</li>
                     <li>shape为(b,)</li>
                     <li>取值仅支持非负整数</li>
                 </ul>
@@ -776,7 +776,7 @@ metadata校验：
             <td>ori_sparse_indices</td>
             <td>
                 <ul>
-                    <li>dtype支持int32</li>
+                    <li>dtype支持INT32</li>
                     <li>shape为(q_t, kv_n, ori_kv_k)或(b, q_s, kv_n, ori_kv_k)</li>
                     <li>无效位置填-1，其余为非负整数</li>
                 </ul>
@@ -798,7 +798,7 @@ metadata校验：
             <td>cmp_sparse_indices</td>
             <td>
                 <ul>
-                    <li>dtype支持int32</li>
+                    <li>dtype支持INT32</li>
                     <li>shape为(q_t, kv_n, cmp_kv_k)或(b, q_s, kv_n, cmp_kv_k)</li>
                     <li>无效位置填-1，其余为非负整数</li>
                     <li>quant_mode=3时仅支持(q_t, 1, 512)或(q_t, 1, 1024)</li>
@@ -822,7 +822,7 @@ metadata校验：
             <td>ori_topk_length</td>
             <td>
                 <ul>
-                    <li>dtype支持int32</li>
+                    <li>dtype支持INT32</li>
                     <li>shape为(b, q_s, kv_n)或(q_t, kv_n)</li>
                 </ul>
             </td>
@@ -848,7 +848,7 @@ metadata校验：
             <td>cmp_topk_length</td>
             <td>
                 <ul>
-                    <li>dtype支持int32</li>
+                    <li>dtype支持INT32</li>
                     <li>shape为(b, q_s, kv_n)或(q_t, kv_n)</li>
                 </ul>
             </td>
@@ -871,7 +871,7 @@ metadata校验：
             <td>topk_value_mode</td>
             <td>
                 <ul>
-                    <li>dtype支持int32</li>
+                    <li>dtype支持INT32</li>
                     <li>topK索引取值模式</li>
                 </ul>
             </td>
@@ -907,7 +907,7 @@ metadata校验：
             <td>ori_block_table</td>
             <td>
                 <ul>
-                    <li>dtype仅支持int32</li>
+                    <li>dtype仅支持INT32</li>
                     <li>shape为(b, ceil(ori_kv_s_max/ori_kv_block_size))</li>
                     <li>值只能为正整数</li>
                 </ul>
@@ -925,7 +925,7 @@ metadata校验：
             <td>cmp_block_table</td>
             <td>
                 <ul>
-                    <li>dtype仅支持int32</li>
+                    <li>dtype仅支持INT32</li>
                     <li>shape为(b, ceil(cmp_kv_s_max/cmp_kv_block_size))</li>
                     <li>值只能为正整数</li>
                 </ul>
@@ -1035,16 +1035,16 @@ metadata校验：
 <!-- npu="A3,910b" id14 -->
 #### INT8 CSA使用说明
 
-<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：通过`quant_mode=1`启用INT8 CSA路径，两路KV均须为INT8；使用下述参考A5 mode 1的608字节排布，INT8输入不支持`quant_mode=2/3`。q和attention_out均为float16或bfloat16且类型、shape一致；Q头维512、头数1到128，KV头数为1。ori_kv、cmp_kv均必传torch.int8混合记录、尾维608；cmp_sparse_indices必传，ori_sparse_indices不传，`topk_value_mode=1`。
+<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：通过`quant_mode=1`启用INT8 CSA路径，两路KV均须为INT8；使用下述参考A5 mode 1的608字节排布，INT8输入不支持`quant_mode=2/3`。q和attention_out均为FLOAT16或BFLOAT16且类型、shape一致；Q头维512、头数1到128，KV头数为1。ori_kv、cmp_kv均必传torch.int8混合记录、尾维608；cmp_sparse_indices必传，ori_sparse_indices不传，`topk_value_mode=1`。
 
 - 支持layout_q/layout_kv为BSND/BSND、TND/TND、BSND/PA_BBND、TND/PA_BBND四种组合。
-- 每token依次存储64个BFLOAT16 RoPE、448个signed INT8 nope、7个BFLOAT16 scale和18字节padding，共608B；每64维nope共用一个scale。scale在KV记录内部，无需新增scale Tensor；q为float16时，记录中的scale和RoPE仍为BFLOAT16。量化端需按相同字节协议对接。
-- PA_BBND下两路block_table和seqused均必传；记录内部连续，0轴stride须覆盖完整物理块并按32字节对齐；TND下需传对应cu_seqlens。metadata必传、类型int32、shape为(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)，需由属性一致的真实Metadata接口生成。
+- 每token依次存储64个BFLOAT16 RoPE、448个signed INT8 nope、7个BFLOAT16 scale和18字节padding，共608B；每64维nope共用一个scale。scale在KV记录内部，无需新增scale Tensor；q为FLOAT16时，记录中的scale和RoPE仍为BFLOAT16。量化端需按相同字节协议对接。
+- PA_BBND下两路block_table和seqused均必传；记录内部连续，0轴stride须覆盖完整物理块并按32字节对齐；TND下需传对应cu_seqlens。metadata必传、类型INT32、shape为(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)，需由属性一致的真实Metadata接口生成。
 - cmp_mask_mode=3且cmp_ratio!=1时必须传cmp_residual_kv；cmp_mask_mode=0或cmp_ratio=1时不传；cmp_mask_mode=0时需传cmp_topk_length。
 - `sinks`沿用可选参数位置，但当前版本Host要求必传float32、shape为`(q_n,)`，不能省略。
 - 本路径不支持batch一致性。空有效KV时attention_out和有效Softmax LSE均为0；padding query也输出0。物理Tensor仍需满足非空shape约束。
 
-完整参数及记录协议见[README中的INT8 CSA参数约束](../README.md#int8-csa参数约束)。
+完整参数及记录协议见[README中的INT8 CSA参数约束](../README.md#INT8-csa参数约束)。
 <!-- end id14 -->
 
 <!-- npu="A3,910b" id13 -->

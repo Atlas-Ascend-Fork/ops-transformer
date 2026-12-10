@@ -132,7 +132,7 @@ def mhc_pre_sinkhorn(
         <td>Tensor</td>
         <td>必选</td>
         <td><ul><li>MHC的参数矩阵。对应公式中<span style="font-family: 'Cambria Math', 'Times New Roman', serif;">φ</span><sup>pre</sup>、<span style="font-family: 'Cambria Math', 'Times New Roman', serif;">φ</span><sup>post</sup>、<span style="font-family: 'Cambria Math', 'Times New Roman', serif;">φ</span><sup>res</sup>。使用时沿第0维（输出行）进行拆分，分别是(N, N*C), (N, N*C), (N*N, N*C)。</li><li>shape支持(N*N+2*N, N*C)。</li></ul></td>
-        <td>float32</td>
+        <td>FLOAT32</td>
         <td>2</td>
     </tr>
     <tr>
@@ -140,7 +140,7 @@ def mhc_pre_sinkhorn(
         <td>Tensor</td>
         <td>必选</td>
         <td><ul><li>MHC的缩放参数，包含3个元素分别对应H<sup>pre</sup>、H<sup>post</sup>、H<sup>res</sup>的缩放系数。对应公式中α<sup>pre</sup>、α<sup>post</sup>、α<sup>res</sup></li><li>shape支持(3)。</li></ul></td>
-        <td>float32</td>
+        <td>FLOAT32</td>
         <td>1</td>
     </tr>
     <tr>
@@ -148,7 +148,7 @@ def mhc_pre_sinkhorn(
         <td>Tensor</td>
         <td>必选</td>
         <td><ul><li>MHC的bias参数，包含2N+N²个元素。对应公式中β<sup>pre</sup>、β<sup>post</sup>、β<sup>res</sup>，分别对应N, N, N*N</li><li>shape支持(2N+N²)。</li></ul></td>
-        <td>float32</td>
+        <td>FLOAT32</td>
         <td>1</td>
     </tr>
     <tr>
@@ -188,7 +188,7 @@ def mhc_pre_sinkhorn(
         <td>Tensor</td>
         <td>可选</td>
         <td><ul><li>premix加权系数（通常填上一个折叠点输出的hPre）。传入时hin的y折叠加权使用pre_mix而非内部计算的hPre；不传时行为与原接口完全一致；</li><li>Shape须与 `x.shape[:-1]` 匹配，默认值为None。</li></ul></td>
-        <td>float32</td>
+        <td>FLOAT32</td>
         <td>2-3</td>
     </tr>
 </tbody>
@@ -233,7 +233,7 @@ def mhc_pre_sinkhorn(
         <td>Tensor</td>
         <td>必选</td>
         <td>输出的MHC的h_post变换矩阵。对应公式中H<sup>post</sup>。</td>
-        <td>float32</td>
+        <td>FLOAT32</td>
         <td>
             <ul>
                 <li>(B, S, N)</li>
@@ -246,7 +246,7 @@ def mhc_pre_sinkhorn(
         <td>Tensor</td>
         <td>必选</td>
         <td>输出的MHC的h_res变换矩阵（Sinkhorn归一化后的双随机矩阵）。对应公式中H<sup>res</sup>。</td>
-        <td>float32</td>
+        <td>FLOAT32</td>
         <td>
             <ul>
                 <li>(B, S, N*N)</li>
@@ -259,7 +259,7 @@ def mhc_pre_sinkhorn(
         <td>Tensor</td>
         <td>条件输出</td>
         <td>经过sigmoid并加上hc_eps的H<sup>pre</sup>。仅在传入pre_mix且任一输入需要梯度时，作为第四个返回值输出。</td>
-        <td>float32</td>
+        <td>FLOAT32</td>
         <td>(B, S, N)<br>(T, N)</td>
     </tr>
 </tbody>

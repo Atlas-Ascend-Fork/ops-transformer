@@ -759,7 +759,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
         </tr>
         <tr>
             <td>S1、S2</td>
-            <td>1~128k</td>
+            <td>1~128K</td>
             <td>S1、S2支持不等长</td>
         </tr>
         <tr>
@@ -788,7 +788,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
         <tr>
             <td>K</td>
             <td>1024、2048、3072、4096、5120、6144、7168、8192</td>
-            <td>不建议K * sparseBlockSize超过100k，由于内部算法硬件限制可能会导致OOM</td>
+            <td>不建议K * sparseBlockSize超过100K，由于内部算法硬件限制可能会导致OOM</td>
         </tr>
         <tr>
             <td>layout</td>

@@ -93,11 +93,11 @@ cann_ops_transformer.kv_quant_sparse_flash_attention(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| query | Tensor | 必选 | attention结构的Q输入，不支持非连续。由相同数据类型的`q_nope`和`q_rope`按D维度拼接得到。`layout_query`为`BSND`时shape为`(B, Q_S, Q_N, Q_D)`；`layout_query`为`TND`时shape为`(Q_T, Q_N, Q_D)`。其中Q_D值仅支持576，即q_nope+q_rope=512+64；Q_N支持1-128。 | float16、bfloat16 | ND | `BSND`：(B, Q_S, Q_N, Q_D)<br>`TND`：(Q_T, Q_N, Q_D) |
-| key | Tensor | 必选 | attention结构的K输入。由`k_nope`、与query相同数据类型的`k_rope`和float32的量化参数按D维度拼接得到。`layout_kv`为`BSND`时shape为`(B, KV_S, KV_N, KV_D)`；`layout_kv`为`TND`时shape为`(KV_T, KV_N, KV_D)`；`layout_kv`为`PA_BSND`（PageAttention）时shape为`(block_num, block_size, KV_N, KV_D)`，其中block_size取值为16的整数倍，最大支持到1024。KV_N仅支持1；KV_D值仅支持656（per_tile量化）或386（TQ4量化），即656=nope+rope*2+dequant_scale*4=512+64*2+4*4。 | float8_e4m3、int8、hifloat8 | ND | `BSND`：(B, KV_S, KV_N, KV_D)<br>`TND`：(KV_T, KV_N, KV_D)<br>`PA_BSND`：(block_num, block_size, KV_N, KV_D) |
+| query | Tensor | 必选 | attention结构的Q输入，不支持非连续。由相同数据类型的`q_nope`和`q_rope`按D维度拼接得到。`layout_query`为`BSND`时shape为`(B, Q_S, Q_N, Q_D)`；`layout_query`为`TND`时shape为`(Q_T, Q_N, Q_D)`。其中Q_D值仅支持576，即q_nope+q_rope=512+64；Q_N支持1-128。 | FLOAT16、BFLOAT16 | ND | `BSND`：(B, Q_S, Q_N, Q_D)<br>`TND`：(Q_T, Q_N, Q_D) |
+| key | Tensor | 必选 | attention结构的K输入。由`k_nope`、与query相同数据类型的`k_rope`和FLOAT32的量化参数按D维度拼接得到。`layout_kv`为`BSND`时shape为`(B, KV_S, KV_N, KV_D)`；`layout_kv`为`TND`时shape为`(KV_T, KV_N, KV_D)`；`layout_kv`为`PA_BSND`（PageAttention）时shape为`(block_num, block_size, KV_N, KV_D)`，其中block_size取值为16的整数倍，最大支持到1024。KV_N仅支持1；KV_D值仅支持656（per_tile量化）或386（TQ4量化），即656=nope+rope*2+dequant_scale*4=512+64*2+4*4。 | float8_e4m3、int8、hifloat8 | ND | `BSND`：(B, KV_S, KV_N, KV_D)<br>`TND`：(KV_T, KV_N, KV_D)<br>`PA_BSND`：(block_num, block_size, KV_N, KV_D) |
 | value | Tensor | 必选 | attention结构的V输入。数据类型与key相同。 | float8_e4m3、int8、hifloat8 | ND | 与key保持一致 |
 | sparse_indices | Tensor | 必选 | 代表离散取kvCache的索引，不支持非连续。`layout_query`为`BSND`时shape为`(B, Q_S, KV_N, sparse_size)`；`layout_query`为`TND`时shape为`(Q_T, KV_N, sparse_size)`。每行有效值均在前半部分，无效值（-1）均在后半部分，且sparse_size需大于0。当key和value的数据类型为hifloat8时，sparse_size仅支持2048。 | int32 | ND | `BSND`：(B, Q_S, KV_N, sparse_size)<br>`TND`：(Q_T, KV_N, sparse_size) |
-| scale_value | float | 必选 | 公式中$d_k$开根号的倒数，代表缩放系数，作为query和key矩阵乘后Muls的scalar值。 | float32 | - | - |
+| scale_value | float | 必选 | 公式中$d_k$开根号的倒数，代表缩放系数，作为query和key矩阵乘后Muls的scalar值。 | FLOAT32 | - | - |
 | key_quant_mode | int64 | 必选 | 代表key的量化模式，支持传入2（per_tile量化模式）或3（TQ4量化模式）。 | int64 | - | - |
 | value_quant_mode | int64 | 必选 | 代表value的量化模式，支持传入2（per_tile量化模式）或3（TQ4量化模式）。 | int64 | - | - |
 | key_dequant_scale | Tensor | 可选 | 预留参数，默认值为None，当前仅支持传入None。 | - | - | - |
@@ -105,7 +105,7 @@ cann_ops_transformer.kv_quant_sparse_flash_attention(
 | block_table | Tensor | 可选 | 表示PageAttention中kvCache存储使用的block映射表。shape为`(B, ceil(KV_S_max/block_size))`，其中第一维长度为B，第二维长度不小于所有batch中最大的KV_S对应的block数量，即KV_S_max/block_size向上取整。 | int32 | ND | (B, ceil(KV_S_max/block_size)) |
 | actual_seq_lengths_query | Tensor | 可选 | 表示不同Batch中query的有效token数。不传（None）时表示与query的Q_S长度相同。shape为`(B,)`，每个Batch的有效token数不超过query中的Q_S大小且不小于0。当`layout_query`为`TND`时，该入参必须传入，并以该入参元素的数量作为B值；该入参每个元素的值表示当前batch与之前所有batch的token数总和（前缀和），后一个元素的值必须大于等于前一个元素的值。 | int32 | ND | (B,) |
 | actual_seq_lengths_kv | Tensor | 可选 | 表示不同Batch中key和value的有效token数。不传（None）时表示与KV_S长度相同。shape为`(B,)`，每个Batch的有效token数不超过key/value中的KV_S大小且不小于0。当`layout_kv`为`TND`或`PA_BSND`时，该入参必须传入；`layout_kv`为`TND`时，该参数每个元素的值表示当前batch与之前所有batch的token数总和（前缀和），后一个元素的值必须大于等于前一个元素的值。 | int32 | ND | (B,) |
-| sinks | Tensor | 可选 | 表示attention结构中可学习的sinks信息，用于维持长文本推理时的稳定性。不支持非连续，shape为`(Q_N,)`。 | float32 | ND | (Q_N,) |
+| sinks | Tensor | 可选 | 表示attention结构中可学习的sinks信息，用于维持长文本推理时的稳定性。不支持非连续，shape为`(Q_N,)`。 | FLOAT32 | ND | (Q_N,) |
 | sparse_block_size | int64 | 可选 | 代表sparse阶段的block大小。仅支持sparse_block_size为1的Token-wise稀疏化场景，默认值为1。 | int64 | - | - |
 | layout_query | string | 可选 | 用于标识输入query的数据排布格式，支持传入`BSND`和`TND`。默认值为`BSND`。 | string | - | - |
 | layout_kv | string | 可选 | 用于标识输入key的数据排布格式，支持传入`BSND`、`TND`和`PA_BSND`，`PA_BSND`在开启PageAttention时使用。默认值为`BSND`。 | string | - | - |
@@ -126,15 +126,15 @@ cann_ops_transformer.kv_quant_sparse_flash_attention(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| attention_out | Tensor | 必选 | 代表公式中的输出Attention。输出shape与入参query的shape保持一致，`layout_query`为`BSND`时shape为`(B, Q_S, Q_N, Q_out_D)`，`layout_query`为`TND`时shape为`(Q_T, Q_N, Q_out_D)`，其中Q_out_D=Q_D-rope_head_dim。 | float16、bfloat16 | ND | `BSND`：(B, Q_S, Q_N, Q_D-rope_head_dim)<br>`TND`：(Q_T, Q_N, Q_D-rope_head_dim) |
-| softmax_max | Tensor | 可选 | 表示softmax计算过程中每个Query位置的最大值（softmax分子$x-\max(x)$中的$\max(x)$）。`return_softmax_lse=True`时返回有效结果。 | float32 | ND | `BSND`：(B, KV_N, Q_S, Q_N/KV_N)<br>`TND`：(KV_N, Q_T, Q_N/KV_N) |
-| softmax_sum | Tensor | 可选 | 表示softmax计算过程中每个Query位置的求和值（softmax分母$\sum\exp(x-\max(x))$）。`return_softmax_lse=True`时返回有效结果。 | float32 | ND | `BSND`：(B, KV_N, Q_S, Q_N/KV_N)<br>`TND`：(KV_N, Q_T, Q_N/KV_N) |
+| attention_out | Tensor | 必选 | 代表公式中的输出Attention。输出shape与入参query的shape保持一致，`layout_query`为`BSND`时shape为`(B, Q_S, Q_N, Q_out_D)`，`layout_query`为`TND`时shape为`(Q_T, Q_N, Q_out_D)`，其中Q_out_D=Q_D-rope_head_dim。 | FLOAT16、BFLOAT16 | ND | `BSND`：(B, Q_S, Q_N, Q_D-rope_head_dim)<br>`TND`：(Q_T, Q_N, Q_D-rope_head_dim) |
+| softmax_max | Tensor | 可选 | 表示softmax计算过程中每个Query位置的最大值（softmax分子$x-\max(x)$中的$\max(x)$）。`return_softmax_lse=True`时返回有效结果。 | FLOAT32 | ND | `BSND`：(B, KV_N, Q_S, Q_N/KV_N)<br>`TND`：(KV_N, Q_T, Q_N/KV_N) |
+| softmax_sum | Tensor | 可选 | 表示softmax计算过程中每个Query位置的求和值（softmax分母$\sum\exp(x-\max(x))$）。`return_softmax_lse=True`时返回有效结果。 | FLOAT32 | ND | `BSND`：(B, KV_N, Q_S, Q_N/KV_N)<br>`TND`：(KV_N, Q_T, Q_N/KV_N) |
 
 ## 约束说明
 
 - 该接口支持单算子模式调用。
 - 非PageAttention场景`layout_query`和`layout_kv`取值需要保持一致。
-- `return_softmax_lse=False`时返回空shape为`[0]`的float32占位Tensor；`return_softmax_lse=True`时返回float32的softmax_max与softmax_sum结果。
+- `return_softmax_lse=False`时返回空shape为`[0]`的FLOAT32占位Tensor；`return_softmax_lse=True`时返回FLOAT32的softmax_max与softmax_sum结果。
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
   - 参数key、value数据类型仅支持float8_e4m3、int8、hifloat8数据类型。
@@ -151,7 +151,7 @@ cann_ops_transformer.kv_quant_sparse_flash_attention(
   - 参数`sparse_block_size`仅支持1。
   - query的Q_N支持1-128。
   - 参数key、value数据类型仅支持int8数据类型。
-  - TQ4 INT4 模式（key\_quant\_mode=value\_quant\_mode=3）支持，key/value的KV_D为386，两个量化模式必须同时为3；TQ4槽位由512个int4值、64个BF16 RoPE值和1个FP16 scale组成。
+  - TQ4 INT4 模式（key\_quant\_mode=value\_quant\_mode=3）支持，key/value的KV_D为386，两个量化模式必须同时为3；TQ4槽位由512个INT4值、64个BFLOAT16 RoPE值和1个FLOAT16 scale组成。
   - 当rope\_head\_dim为0时，仅支持key\_quant\_mode=value\_quant\_mode=2、quant\_scale\_repo\_mode=1、tile\_size=128；query的Q_D为512，key/value的KV_D为528，每个槽位由512个INT8值和4个FLOAT32 scale组成。
 <!-- end id8 -->
 

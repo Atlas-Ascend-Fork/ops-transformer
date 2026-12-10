@@ -142,7 +142,7 @@ cann_ops_transformer.flash_mla(
 | cu_seqlens_q | Tensor | 可选 | TND时必传、非TND时不能传；累积Query长度，首项0，末项Q_T | int32 | ND | (B+1,) |
 | seqused_q | Tensor | 可选 | 各batch实际使用的Query长度 | int32 | ND | (B,) |
 | sinks | Tensor | 可选 | 每个 Q head 的 softmax sink logit；None 或形状(0,)表示关闭 | float32 | ND | (num_heads_q,) |
-| attn_mask | Tensor | 可选 | mask_mode=3或4时必传；mask_mode=0时不传 | int8 | ND | (2048, 2048) |
+| attn_mask | Tensor | 可选 | mask_mode=3或4时必传；mask_mode=0时不传 | INT8 | ND | (2048, 2048) |
 | metadata | Tensor | 可选 | 配套metadata接口生成的调度数据，默认None | int32 | ND | (max_schedule_size,) |
 | head_dim_v | int | 可选 | Value头维，固定512，默认512 | int32 | - | - |
 | softmax_scale | float | 可选 | 注意力分数缩放系数，默认1.0 | float32 | - | - |
@@ -253,7 +253,7 @@ layout匹配关系表：
 | 参数 | 单参数校验 | 存在性校验 | 一致性校验 | 特性交叉校验 |
 | :--- | :--- | :--- | :--- | :--- |
 | mask_mode | 仅0、3、4 | 可省略，默认0 | 与metadata生成时相同 | 0无掩码；3右对齐因果掩码；4右对齐滑动窗口 |
-| attn_mask | int8、ND、(2048, 2048) | mode=0不传；mode=3或4必传 | 对角线及其下方为0，上方为1 | mode=3/4共用上三角压缩模板 |
+| attn_mask | INT8、ND、(2048, 2048) | mode=0不传；mode=3或4必传 | 对角线及其下方为0，上方为1 | mode=3/4共用上三角压缩模板 |
 
 #### BAND 滑动窗口（mask_mode=4）
 

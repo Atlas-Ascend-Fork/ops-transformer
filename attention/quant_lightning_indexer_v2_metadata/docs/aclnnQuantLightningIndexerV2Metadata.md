@@ -267,7 +267,7 @@ aclnnStatus aclnnQuantLightningIndexerV2Metadata(
       <td>metadata（aclTensor*）</td>
       <td>输出</td>
       <td>表示负载均衡结果输出。</td>
-      <td>shape为(ceil(8 * (aic_num + aiv_num) / 1024) * 1024,)，aic_num和aiv_num从当前设备获取。AIC记录从偏移0开始，其后为AIV记录，每条记录包含8个int32元素。</td>
+      <td>shape为(ceil(8 * (aic_num + aiv_num) / 1024) * 1024,)，aic_num和aiv_num从当前设备获取。AIC记录从偏移0开始，其后为AIV记录，每条记录包含8个INT32元素。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>1维</td>

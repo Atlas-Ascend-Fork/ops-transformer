@@ -67,7 +67,7 @@
 
       - 1.根据groupList[i]确定当前分组的token范围，$i \in [0, Len(groupList))$。
 
-      - 2.根据分组确定的入参进行GroupedMatmul和反量化计算，中间GroupedMatmul结果默认为FP32类型：
+      - 2.根据分组确定的入参进行GroupedMatmul和反量化计算，中间GroupedMatmul结果默认为FLOAT32类型：
 
         $C_i = (X_i \cdot weight_i) \odot xScale_{i\ Broadcast} \odot weightScale_{i\ Broadcast}$
 
@@ -112,7 +112,7 @@
           Amax(D_{fp32}^b)=max(\{|d_j|\}_{j=1}^{k})
           $$
 
-          将FP32映射到目标数据类型可表示的范围内，其中$Amax(DType)$是目标精度能表示的最大值：
+          将FLOAT32映射到目标数据类型可表示的范围内，其中$Amax(DType)$是目标精度能表示的最大值：
 
           $$
           S_{fp32}^b = \frac{Amax(D_{fp32}^b)}{Amax(DType)}
@@ -325,7 +325,7 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(
       <td>quantMode（const char *）</td>
       <td>输入</td>
       <td>表示量化模式。</td>
-      <td>支持传入nullptr或空字符串。当前仅支持"mx"；传入nullptr或空字符串时，若x的数据类型为支持的FLOAT8或FLOAT4类型且xScaleOptional的数据类型为FLOAT8_E8M0，则推导为"mx"。若显式传入非"mx"，则报错。</td>
+      <td>支持传入nullptr或空字符串。当前仅支持"mx"；传入nullptr或空字符串时，若x的数据类型为支持的FP8或FLOAT4类型且xScaleOptional的数据类型为FLOAT8_E8M0，则推导为"mx"。若显式传入非"mx"，则报错。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -345,7 +345,7 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(
       <td>scaleAlg（int64_t）</td>
       <td>输入</td>
       <td>表示量化因子计算算法。</td>
-      <td>支持0、1和2：0表示OCP实现；1表示cuBLAS实现且仅支持FLOAT8输出；2表示FLOAT4动态范围实现且仅支持FLOAT4_E2M1输出。FLOAT4_E1M2输出仅支持0。</td>
+      <td>支持0、1和2：0表示OCP实现；1表示cuBLAS实现且仅支持FP8输出；2表示FLOAT4动态范围实现且仅支持FLOAT4_E2M1输出。FLOAT4_E1M2输出仅支持0。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>

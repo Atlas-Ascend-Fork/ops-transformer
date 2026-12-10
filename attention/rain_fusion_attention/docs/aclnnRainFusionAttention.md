@@ -298,7 +298,7 @@ aclnnStatus aclnnRainFusionAttention(
       <td>innerPrecise</td>
       <td>输入</td>
       <td>Softmax精度控制。</td>
-      <td>0表示float32 softmax，1表示fp16 softmax。</td>
+      <td>0表示float32 softmax，1表示FLOAT16 softmax。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -453,7 +453,7 @@ aclnnStatus aclnnRainFusionAttention(
 - 输入query的D（embeddingSize）当前仅支持64或128。
 - selectIdx的shape必须为[QBlockNum, headNum, maxKvBlockNum]，其中QBlockNum为所有batch中Q方向切块的总数。
 - selectNumIdx的shape必须为[QBlockNum, headNum]。
-- innerPrecise必须为0（float32 softmax）或1（fp16 softmax）。当query输入为BFLOAT16时，当前实现仅支持innerPrecise=0；若传入非0值，算子会将其自动归一化为0，并使用float32 softmax计算。
+- innerPrecise必须为0（float32 softmax）或1（FLOAT16 softmax）。当query输入为BFLOAT16时，当前实现仅支持innerPrecise=0；若传入非0值，算子会将其自动归一化为0，并使用float32 softmax计算。
 - qSeqlen和kvSeqlen不需要被blockShape整除，支持非对齐场景，实际分块数通过向上取整计算。
 - qInputLayout为TND时必须传入actualSeqLengthsOptional，kvInputLayout为TND时必须传入actualSeqLengthsKvOptional。对应布局为BNSD时，序列长度参数可传入nullptr。
 - 稀疏块索引必须在有效范围内，无效位置用-1填充。

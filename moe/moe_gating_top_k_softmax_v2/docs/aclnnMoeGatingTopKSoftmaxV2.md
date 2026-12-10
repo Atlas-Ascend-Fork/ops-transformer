@@ -102,7 +102,7 @@ aclnnStatus aclnnMoeGatingTopKSoftmaxV2(
     <td>x</td>
     <td>输入</td>
     <td>公式中的x，待计算的输入。</td>
-    <td>要求是一个2D/3D的Tensor，每一维大小应不大于int32的最大值2147483647。</td>
+    <td>要求是一个2D/3D的Tensor，每一维大小应不大于INT32的最大值2147483647。</td>
     <td>FLOAT16、BFLOAT16、FLOAT32</td>
     <td>ND</td>
     <td>2-3</td>

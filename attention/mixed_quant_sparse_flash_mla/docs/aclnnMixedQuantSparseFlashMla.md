@@ -33,7 +33,7 @@
   <!-- npu="A3,910b" id10 -->
   <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：支持TurboQuant TQ4，通过原有量化模式参数`quantMode=3`启用，仅支持CSA路径。DeepSeek V4框架当前仅对C4压缩KV启用此能力。
 
-  <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>新增支持INT8 CSA场景，详见[INT8 CSA使用说明](#int8-csa使用说明)。原有`quantMode=1/2`的FP8记录说明适用于<term>Ascend 950PR&950DT系列产品</term>，新增INT8场景的类型组合和存储协议以该小节为准。
+  <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>新增支持INT8 CSA场景，详见[INT8 CSA使用说明](#INT8-csa使用说明)。原有`quantMode=1/2`的FP8记录说明适用于<term>Ascend 950PR&950DT系列产品</term>，新增INT8场景的类型组合和存储协议以该小节为准。
   <!-- end id10 -->
 
   <!-- npu="950" id11 -->
@@ -207,7 +207,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
       <td>oriKvOptional（aclTensor*）</td>
       <td>输入</td>
       <td>原始KV输入张量，Key与Value共享同一份数据。</td>
-      <td>必须传入。quantMode=1/2保持原量化KV布局：模式1依次拼接rope（64，BFLOAT16）、nope（448，FLOAT8_E4M3FN）、scale（7，BFLOAT16）、pad（18字节）；模式2依次拼接nope（448，FLOAT8_E4M3FN）、rope（64，bfloat16）、scale（7，FLOAT8_E8M0）、pad（1字节）。quantMode=3使用与q相同的FLOAT16或BFLOAT16原始KV，kvD=512。</td>
+      <td>必须传入。quantMode=1/2保持原量化KV布局：模式1依次拼接rope（64，BFLOAT16）、nope（448，FLOAT8_E4M3FN）、scale（7，BFLOAT16）、pad（18字节）；模式2依次拼接nope（448，FLOAT8_E4M3FN）、rope（64，BFLOAT16）、scale（7，FLOAT8_E8M0）、pad（1字节）。quantMode=3使用与q相同的FLOAT16或BFLOAT16原始KV，kvD=512。</td>
       <td>FLOAT8_E4M3FN、FLOAT16、BFLOAT16、INT8</td>
       <td>ND</td>
       <td>
@@ -1478,7 +1478,7 @@ metadataOptional校验：
 - `oriKvOptional`、`oriMaskMode`及窗口约束与INT8 CSA一致。
 - 纯SWA场景下`cmpKvOptional`记录协议与CSA完全相同（608字节），压缩KV相关的metadata计算自动跳过；空有效KV时输出语义与CSA一致。
 
-完整参数及记录协议见[README中的INT8 CSA参数约束](../README.md#int8-csa参数约束)。
+完整参数及记录协议见[README中的INT8 CSA参数约束](../README.md#INT8-csa参数约束)。
 
 <!-- end id14 -->
 

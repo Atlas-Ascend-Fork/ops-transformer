@@ -665,7 +665,7 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLse(
     <tbody>
     <tr>
       <td>queryIndex</td>
-      <td>Nidx1 = 64/32; D = 128; S1 = 64k/128k</td>
+      <td>Nidx1 = 64/32; D = 128; S1 = 64K/128K</td>
     </tr>
     <tr>
       <td>keyIndex</td>

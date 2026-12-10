@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：面向多模态大模型推理的QKV主干融合前处理算子。接口把理解阶段（undecoded）与生成阶段（generated）两段QKV输入按`catIndicesOptional`间接寻址拼成一条输出序列，逐token沿头维度拆分出Q/K/V，对Q和K逐头执行RMSNorm归一化与MRoPE（多模态旋转位置编码），V不参与归一化与旋转；Q作为独立输出返回，K和V按`slotMapping`写入分页KV Cache（`kCacheRef`/`vCacheRef`原地更新）。RMSNorm权重按源token落在理解段还是生成段在两套权重间选择。Q/K以float32计算，输出与KV Cache均为BF16，V直接写入。
+- 接口功能：面向多模态大模型推理的QKV主干融合前处理算子。接口把理解阶段（undecoded）与生成阶段（generated）两段QKV输入按`catIndicesOptional`间接寻址拼成一条输出序列，逐token沿头维度拆分出Q/K/V，对Q和K逐头执行RMSNorm归一化与MRoPE（多模态旋转位置编码），V不参与归一化与旋转；Q作为独立输出返回，K和V按`slotMapping`写入分页KV Cache（`kCacheRef`/`vCacheRef`原地更新）。RMSNorm权重按源token落在理解段还是生成段在两套权重间选择。Q/K以float32计算，输出与KV Cache均为BFLOAT16，V直接写入。
 
 - 计算公式：
 
@@ -57,7 +57,7 @@
 
   说明：`cosSinCache`的前D/2列为cos、后D/2列为sin。每个低半位置l由轴映射函数α(l)决定从`positions`的哪一轴取位置值，再以该位置值作为行号查`cosSinCache`。`mropeSection`为空时所有位置映射到时间轴，退化为标准RoPE。同一token的所有Q头和K头共用同一份cos/sin。V不参与此步骤。
 
-  第四步，将旋转后的Q和K转换为BF16后写出，V直接透传写入KV Cache。令s<sub>t</sub> = s[t]：
+  第四步，将旋转后的Q和K转换为BFLOAT16后写出，V直接透传写入KV Cache。令s<sub>t</sub> = s[t]：
 
   $$
   Q_{\text{out}}[t] = \mathrm{Cast}_{\text{bf16}}(\tilde{q}_t), \quad K_{\text{cache}}\left[\left\lfloor s_t / B_s \right\rfloor,\ s_t \bmod B_s\right] = \mathrm{Cast}_{\text{bf16}}(\tilde{k}_t), \quad V_{\text{cache}}\left[\left\lfloor s_t / B_s \right\rfloor,\ s_t \bmod B_s\right] = v_t
@@ -83,7 +83,7 @@
   - x̃<sub>lo</sub>、x̃<sub>hi</sub>：MRoPE旋转后的低半和高半结果，非接口参数。
   - q̃<sub>t</sub>、k̃<sub>t</sub>：第t个token的Q、K旋转结果，非接口参数。
   - v<sub>t</sub>：第t个token的V数据，直接透传不做任何转换，非接口参数。
-  - Cast<sub>bf16</sub>：将float32中间结果转换为BF16的数据类型转换操作，非接口参数。
+  - Cast<sub>bf16</sub>：将float32中间结果转换为BFLOAT16的数据类型转换操作，非接口参数。
 
 ## 函数原型
 
@@ -452,12 +452,12 @@ aclnnStatus aclnnUndGenQkvRmsNormRopeCache(
   - **公共约束**
     <a id="公共约束"></a>
     - 图编译时，未知维度用`-1`表示，未知Rank用`[-2]`表示。InferShape跳过未知Rank输入的固定Rank检查；执行时须提供符合参数表的具体shape。
-    - Q/K使用float32计算，KV Cache以BF16存储，不支持FP8/INT8量化。
+    - Q/K使用float32计算，KV Cache以BFLOAT16存储，不支持FP8/INT8量化。
     - headDim固定为128。
     - `(numHeadsQ, numHeadsK, numHeadsV)`仅支持`(8,1,1)`和`(16,2,2)`两种组合。
     - numHeadsQ + numHeadsK + numHeadsV必须等于`undQkv`的第二维N。
     - und_len必须为正数；T = und_len + gen_len必须为正数。
-    - T不设人为上限，真实上限由KV Cache容量决定，需满足blockNum × blockSize ≥ T。上板已验证到T = 64k。
+    - T不设人为上限，真实上限由KV Cache容量决定，需满足blockNum × blockSize ≥ T。上板已验证到T = 64K。
     - blockSize不设限：cache强制为连续BNBD，K/V Cache形状分别为`[Bn, Bs, Hk, D]`和`[Bn, Bs, Hv, D]`，槽位号直接作为扁平行号使用，Bs不参与地址计算，也不参与多核与UB切分。上板已验证Bs ∈ {16, 64, 100, 128, 256, 512}，含非2的幂。
     - `vCacheRef`的Bn、Bs必须与`kCacheRef`一致。
     - `kCacheRef`第三维必须等于numHeadsK，第四维必须等于headDim（128）。

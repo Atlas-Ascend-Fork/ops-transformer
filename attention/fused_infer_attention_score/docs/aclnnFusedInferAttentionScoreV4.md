@@ -276,7 +276,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
         <li>支持per-tensor。</li></ul></td>
         <td>UINT64、FLOAT32</td>
         <td>ND</td>
-        <td>见<a href="#INT8">int8量化场景</a></td>
+        <td>见<a href="#INT8">INT8量化场景</a></td>
         <td>×</td>
     </tr>
     <tr>
@@ -287,7 +287,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
         <li>支持per-tensor。</li></ul></td>
         <td>FLOAT32</td>
         <td>ND</td>
-        <td>见<a href="#INT8">int8量化场景</a></td>
+        <td>见<a href="#INT8">INT8量化场景</a></td>
         <td>×</td>
     </tr>
     <tr>
@@ -298,7 +298,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
         <li>支持per-tensor。</li></ul></td>
         <td>UINT64、FLOAT32</td>
         <td>ND</td>
-        <td>见<a href="#INT8">int8量化场景</a></td>
+        <td>见<a href="#INT8">INT8量化场景</a></td>
         <td>×</td>
     </tr>
     <tr>
@@ -309,7 +309,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
         <li>支持per-tensor、per-channel。</li></ul></td>
         <td>FLOAT32、BFLOAT16</td>
         <td>ND</td>
-        <td>见<a href="#INT8">int8量化场景</a></td>
+        <td>见<a href="#INT8">INT8量化场景</a></td>
         <td>×</td>
     </tr>
     <tr>
@@ -386,7 +386,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
             <li>kv左padding场景key和value的搬运起点计算公式为：KV_S - kvPaddingSize - actualSeqLengthsKv。key和value的搬运终点计算公式为：KV_S - kvPaddingSize。其中key和value的搬运起点不能小于0，终点不能大于KV_S，否则结果将不符合预期。</li>
             <li>kv左padding场景kvPaddingSize小于0时将被置为0。</li>
             <li>kv左padding场景需要与actualSeqLengthsKv参数一起开启，否则默认为kv右padding场景。</li>
-            <li>不支持Q为BF16/FP16、KV为INT4(INT32)的场景。</li>
+            <li>不支持Q为BFLOAT16/FLOAT16、KV为INT4(INT32)的场景。</li>
         </ul>
         </td>
         <td>INT64</td>
@@ -1198,7 +1198,7 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
 
 <details>
 
-<summary><a id="INT8"></a>int8量化场景：</summary>
+<summary><a id="INT8"></a>INT8量化场景：</summary>
 
 <!-- npu="910b" id8 -->
 - <term>Atlas A2系列产品</term>：
@@ -1339,8 +1339,8 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
                 <td>sparseMode</td>
                 <td>
                     <ul>
-                    <li>输出为int8时，暂不支持sparse为band且preTokens/nextTokens为负数。</li>
-                    <li>输出为int8时，入参quantOffset2传入非空指针和非空tensor值，并且sparseMode、preTokens和nextTokens满足以下条件，矩阵会存在某几行不参与计算的情况，导致计算结果误差，该场景会拦截（解决方案：如果希望该场景不被拦截，需要在FIA接口外部做后量化操作，不在FIA接口内部开启）：</li>
+                    <li>输出为INT8时，暂不支持sparse为band且preTokens/nextTokens为负数。</li>
+                    <li>输出为INT8时，入参quantOffset2传入非空指针和非空tensor值，并且sparseMode、preTokens和nextTokens满足以下条件，矩阵会存在某几行不参与计算的情况，导致计算结果误差，该场景会拦截（解决方案：如果希望该场景不被拦截，需要在FIA接口外部做后量化操作，不在FIA接口内部开启）：</li>
                         <ul>
                         <li>sparseMode = 0，attenMaskOptional如果非空指针，每个batch actualSeqLengths — actualSeqLengthsKv - actualSharedPrefixLen - preTokens > 0或nextTokens < 0时，满足拦截条件</li>
                         <li>sparseMode = 1或2，不会出现满足拦截条件的情况</li>
@@ -1425,7 +1425,7 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
                     </ul>
                 </td>
                 <td>
-                per-channel模式下要求两个参数的shape为(N, D)，(N, 1, D)或(H)，数据类型固定为BF16。
+                per-channel模式下要求两个参数的shape为(N, D)，(N, 1, D)或(H)，数据类型固定为BFLOAT16。
                 </td>
                 <td rowspan="2">
                     <ul>
@@ -1865,7 +1865,7 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
     </tr>
     <tr>
         <td rowspan="9">伪量化</td>
-        <td colspan="4">仅支持KV分离；仅支持高性能模式；仅支持q为BF16，kv为INT8的伪量化；不支持配置queryRope和keyRope；不支持非对称量化(antiquantOffset、keyAntiquantOffset、valueAntiquantOffset)；inputLayout为TND时，仅支持per-channel量化模式</td>
+        <td colspan="4">仅支持KV分离；仅支持高性能模式；仅支持q为BFLOAT16，kv为INT8的伪量化；不支持配置queryRope和keyRope；不支持非对称量化(antiquantOffset、keyAntiquantOffset、valueAntiquantOffset)；inputLayout为TND时，仅支持per-channel量化模式</td>
     </tr>
     <tr>
         <td rowspan="4">per-channel</td>
@@ -1995,7 +1995,7 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
             <tr>
                 <td colspan="2">
                 <ul>
-                <li>不支持输入query、key、value全部为int8的情况</li>
+                <li>不支持输入query、key、value全部为INT8的情况</li>
                 <li>不支持PagedAttention场景、不支持左padding场景、不支持tensorlist场景。</li>
                 </ul>
                 </td>
@@ -2042,7 +2042,7 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
                 <td rowspan="2">query左padding场景：</td>
                 <td>query、key、value</td>
                 <td>
-                    query左padding场景不支持Q为BF16/FP16、KV为INT4的场景。
+                    query左padding场景不支持Q为BFLOAT16/FLOAT16、KV为INT4的场景。
                 </td>
             </tr>
             <tr>
@@ -2057,7 +2057,7 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
                 <td>quantScale2和quantOffset2</td>
                 <td>kvCache反量化的合成参数场景仅支持query为FLOAT16时，将INT8类型的key和value反量化到FLOAT16。入参key/value的datarange与入参antiquantScale的datarange乘积在（-1，1）范围内，高性能模式可以保证精度，否则需要开启高精度模式来保证精度。
                     <ul>
-                    <li>输出为int8时，quantScale2和quantOffset2为per-channel时，暂不支持左padding、RingAttention或者D非32字节对齐的场景。</li>
+                    <li>输出为INT8时，quantScale2和quantOffset2为per-channel时，暂不支持左padding、RingAttention或者D非32字节对齐的场景。</li>
                     </ul>
                 </td>
             </tr>
@@ -2133,7 +2133,7 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
             </tr>
             <tr>
                 <td>query、key、value</td>
-                <td>不支持Q为BF16/FP16、KV为INT4(INT32)的场景。</td>
+                <td>不支持Q为BFLOAT16/FLOAT16、KV为INT4(INT32)的场景。</td>
             </tr>
             <tr>
                 <td>blockTable</td>
@@ -2170,7 +2170,7 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
                 <td>仅支持innerPrecise为0和1。</td>
             </tr>
             <tr>
-                <td rowspan="1">int8量化场景</td>
+                <td rowspan="1">INT8量化场景</td>
                 <td colspan="2">query、key、value输入类型均为INT8的场景暂不支持。</td>
             </tr>
         </tbody>

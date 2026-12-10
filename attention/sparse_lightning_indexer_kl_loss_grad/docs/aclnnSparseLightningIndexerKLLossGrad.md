@@ -590,7 +590,7 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGrad(
   - 参数S1、S2的支持情况：
 
     <!-- npu="A3,910b" id12 -->
-    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：S1支持1~8k，S2支持1~512k。
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：S1支持1~8K，S2支持1~512K。
     <!-- end id12 -->
     <!-- npu="950" id13 -->
     - <term>Ascend 950PR&950DT系列产品</term>：S1>0，S2>0。

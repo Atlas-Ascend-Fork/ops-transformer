@@ -543,7 +543,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
     - zeroExpertNum当commAlg="fullmesh"时，取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的零专家的ID的值是[<code>moeExpertNum</code>, <code>moeExpertNum + zeroExpertNum</code>)。
     - copyExpertNum当commAlg="fullmesh"时，取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的拷贝专家的ID的值是[<code>moeExpertNum + zeroExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum</code>)。
     - constExpertNum当前版本不支持，传0即可。
-    - performanceInfoOptional可选择传入有效数据或空指针，传入空指针时表示不开启记录通信耗时功能；当传入有效数据时，要求是一个1D的Tensor，shape为(epWorldSize,)，数据类型支持int64；数据格式要求为ND。
+    - performanceInfoOptional可选择传入有效数据或空指针，传入空指针时表示不开启记录通信耗时功能；当传入有效数据时，要求是一个1D的Tensor，shape为(epWorldSize,)，数据类型支持INT64；数据格式要求为ND。
     </details>
     <!-- end id7 -->
 
@@ -574,7 +574,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
     - zeroExpertNum取值范围:[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的零专家的ID的值是[<code>moeExpertNum</code>, <code>moeExpertNum + zeroExpertNum</code>)。
     - copyExpertNum取值范围:[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的拷贝专家的ID的值是[<code>moeExpertNum + zeroExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum</code>)。
     - constExpertNum取值范围:[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的常量专家的ID的值是[<code>moeExpertNum + zeroExpertNum + copyExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>)。
-    - performanceInfoOptional可选择传入有效数据或空指针，传入空指针时表示不开启记录通信耗时功能；当传入有效数据时，要求是一个1D的Tensor，shape为(epWorldSize,)，数据类型支持int64；数据格式要求为ND。
+    - performanceInfoOptional可选择传入有效数据或空指针，传入空指针时表示不开启记录通信耗时功能；当传入有效数据时，要求是一个1D的Tensor，shape为(epWorldSize,)，数据类型支持INT64；数据格式要求为ND。
     </details>
     <!-- end id8 -->
 
@@ -604,8 +604,8 @@ aclnnStatus aclnnMoeDistributeCombineV4(
     - zeroExpertNum取值范围:[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的零专家的ID的值是[<code>moeExpertNum</code>, <code>moeExpertNum + zeroExpertNum</code>)。
     - copyExpertNum取值范围:[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的拷贝专家的ID的值是[<code>moeExpertNum + zeroExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum</code>)。
     - constExpertNum取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1，合法的常量专家的ID的值是[<code>moeExpertNum + zeroExpertNum + copyExpertNum</code>, <code>moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum</code>)。
-    - performanceInfoOptional可选择传入有效数据或空指针，传入空指针时表示不开启记录通信耗时功能；当传入有效数据时，要求是一个1D的Tensor，shape为(epWorldSize,)，数据类型支持int64；数据格式要求为ND。
-    - RoCE预聚合使用专家权重时，expandScalesOptional必须传入Dispatch输出的FP32 ND一维expandScalesOut，长度至少为A；默认UB Memory模式仍不支持该参数。
+    - performanceInfoOptional可选择传入有效数据或空指针，传入空指针时表示不开启记录通信耗时功能；当传入有效数据时，要求是一个1D的Tensor，shape为(epWorldSize,)，数据类型支持INT64；数据格式要求为ND。
+    - RoCE预聚合使用专家权重时，expandScalesOptional必须传入Dispatch输出的FLOAT32 ND一维expandScalesOut，长度至少为A；默认UB Memory模式仍不支持该参数。
 
     **RoCE约束（commAlg="hierarchy"）**：
 
@@ -712,7 +712,7 @@ aclnnStatus aclnnMoeDistributeCombineV4(
 - **接口配套约束**：
 
   - `aclnnMoeDistributeDispatchV4`与`aclnnMoeDistributeCombineV4`必须配套使用，前者输出的`assistInfoForCombineOut`、`epRecvCountsOut`、`tpRecvCountsOut`需直接传入后者对应参数，业务逻辑不可依赖这些Tensor的具体值。
-  - 前者输出的`expandScalesOut`为有条件传入：仅RoCE预聚合使用专家权重时，需将Dispatch输出的FP32 ND一维`expandScalesOut`（长度至少为A）传给后者的`expandScalesOptional`；默认UB Memory模式不支持该参数，传空指针即可。
+  - 前者输出的`expandScalesOut`为有条件传入：仅RoCE预聚合使用专家权重时，需将Dispatch输出的FLOAT32 ND一维`expandScalesOut`（长度至少为A）传给后者的`expandScalesOptional`；默认UB Memory模式不支持该参数，传空指针即可。
 
 - **参数一致性约束**：
 

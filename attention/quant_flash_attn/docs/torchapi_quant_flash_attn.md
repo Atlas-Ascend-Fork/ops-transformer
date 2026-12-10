@@ -48,12 +48,12 @@
   <term>Ascend 950PR&950DT系列产品</term>当前支持三类量化场景：
 
   - HIF8场景：Q/K/V 均采用 HIFLOAT8 per-tensor 量化。
-  - MxFP8场景：Q/K/V 均采用 MXFP8 量化。支持在Paged Attention的decode/prefill场景下，将最后不足64个token的V保留为BF16高精尾块，通过三个新增尾块参数传入。
+  - MxFP8场景：Q/K/V 均采用 MXFP8 量化。支持在Paged Attention的decode/prefill场景下，将最后不足64个token的V保留为BFLOAT16高精尾块，通过三个新增尾块参数传入。
   - FP8场景：Q/K 采用 FP8_E4M3 per-token-head 量化，V 采用 FP8_E4M3 per-head 量化。
   <!-- end id7 -->
 
   <!-- npu="A3,910b" id8 -->
-  <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>支持 INT8 全量化 MHA/GQA，输入 Q/K/V 为 INT8，输出为 BF16，KV 支持 BNSD、BSND、TND 和分页布局。
+  <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>支持 INT8 全量化 MHA/GQA，输入 Q/K/V 为 INT8，输出为 BFLOAT16，KV 支持 BNSD、BSND、TND 和分页布局。
   <!-- end id8 -->
 
   `quant_flash_attn_metadata`是`quant_flash_attn`的元数据生成接口，用于在主算子执行前生成metadata。metadata记录AI Core/AIV Core的任务切分结果，使用metadata时的典型调用流程如下：
@@ -217,21 +217,21 @@ cann_ops_transformer.ops.quant_flash_attn(
 
 | 参数名                | 参数类型          | 可选/必选 | 描述                                                                                | 数据类型   | 数据格式 | 维度     | 非连续Tensor |
 | :----------------- | :------------ | :---- | :-------------------------------------------------------------------------------- | :----- | :--- | :----- | :-------- |
-| num_heads_q      | int           | 必选    | Query head数                                                                       | int32  | -    | -      | -         |
-| num_heads_kv     | int           | 必选    | Key/Value head数                                                                   | int32  | -    | -      | -         |
-| head_dim          | int           | 必选    | 每个注意力头的维度                                                                         | int32  | -    | -      | -         |
-| quant_mode        | int/QuantMode | 必选    | 量化模式，支持传入枚举或对应 int 值，枚举定义见「quant_mode 枚举」                                        | int32  | -    | -      | -         |
-| cu_seqlens_q     | Tensor        | 可选    | Q的累积序列长度，用于处理变长序列，第一个元素必须为0                                                       | int32  | ND   | (B+1,) | ×         |
-| cu_seqlens_kv    | Tensor        | 可选    | KV的累积序列长度，用于处理变长序列，第一个元素必须为0                                                      | int32  | ND   | (B+1,) | ×         |
-| seqused_q         | Tensor        | 可选    | 指定q中每batch实际使用的序列长度，截断冗余运算                                                          | int32  | ND   | (B,)   | ×         |
-| seqused_kv        | Tensor        | 可选    | 指定kv中每batch实际使用的序列长度，截断冗余运算                                                         | int32  | ND   | (B,)   | ×         |
-| batch_size        | int           | 可选    | batch大小。若未传入，则从cu_seqlens_q或seqused_q推导。默认值为None                               | int32  | -    | -      | -         |
-| max_seqlen_q     | int           | 可选    | 指定查询q序列的长度上限                                                                      | int32  | -    | -      | -         |
-| max_seqlen_kv    | int           | 可选    | 指定键k和值v序列的长度上限                                                                    | int32  | -    | -      | -         |
-| head_dim_v       | int           | 可选    | v的每个注意力头维度，默认值为None（等价于head_dim）。当前仅支持传None、与head_dim相等的值，或当head_dim=192时传128（即D=192、D_v=128的非对称组合）；其余值会拦截                    | int32  | -    | -      | -         |
-| mask_mode         | int/MaskMode  | 可选    | 掩码模式，支持传入枚举或对应 int 值，枚举定义见「mask_mode 枚举」。当前版本仅支持0/3                              | int32  | -    | -      | -         |
-| win_left          | int           | 可选    | window左界限                                                                         | int32  | -    | -      | -         |
-| win_right         | int           | 可选    | window右界限                                                                         | int32  | -    | -      | -         |
+| num_heads_q      | int           | 必选    | Query head数                                                                       | INT32  | -    | -      | -         |
+| num_heads_kv     | int           | 必选    | Key/Value head数                                                                   | INT32  | -    | -      | -         |
+| head_dim          | int           | 必选    | 每个注意力头的维度                                                                         | INT32  | -    | -      | -         |
+| quant_mode        | int/QuantMode | 必选    | 量化模式，支持传入枚举或对应 int 值，枚举定义见「quant_mode 枚举」                                        | INT32  | -    | -      | -         |
+| cu_seqlens_q     | Tensor        | 可选    | Q的累积序列长度，用于处理变长序列，第一个元素必须为0                                                       | INT32  | ND   | (B+1,) | ×         |
+| cu_seqlens_kv    | Tensor        | 可选    | KV的累积序列长度，用于处理变长序列，第一个元素必须为0                                                      | INT32  | ND   | (B+1,) | ×         |
+| seqused_q         | Tensor        | 可选    | 指定q中每batch实际使用的序列长度，截断冗余运算                                                          | INT32  | ND   | (B,)   | ×         |
+| seqused_kv        | Tensor        | 可选    | 指定kv中每batch实际使用的序列长度，截断冗余运算                                                         | INT32  | ND   | (B,)   | ×         |
+| batch_size        | int           | 可选    | batch大小。若未传入，则从cu_seqlens_q或seqused_q推导。默认值为None                               | INT32  | -    | -      | -         |
+| max_seqlen_q     | int           | 可选    | 指定查询q序列的长度上限                                                                      | INT32  | -    | -      | -         |
+| max_seqlen_kv    | int           | 可选    | 指定键k和值v序列的长度上限                                                                    | INT32  | -    | -      | -         |
+| head_dim_v       | int           | 可选    | v的每个注意力头维度，默认值为None（等价于head_dim）。当前仅支持传None、与head_dim相等的值，或当head_dim=192时传128（即D=192、D_v=128的非对称组合）；其余值会拦截                    | INT32  | -    | -      | -         |
+| mask_mode         | int/MaskMode  | 可选    | 掩码模式，支持传入枚举或对应 int 值，枚举定义见「mask_mode 枚举」。当前版本仅支持0/3                              | INT32  | -    | -      | -         |
+| win_left          | int           | 可选    | window左界限                                                                         | INT32  | -    | -      | -         |
+| win_right         | int           | 可选    | window右界限                                                                         | INT32  | -    | -      | -         |
 | layout_q          | string        | 可选    | 定义输入q张量的布局格式                                                                      | string | -    | -      | -         |
 | layout_q_descale | string        | 可选    | 定义输入q_descale张量的布局格式                                                             | string | -    | -      | -         |
 | layout_kv         | string        | 可选    | 定义输入k和v张量的布局格式                                                                    | string | -    | -      | -         |
@@ -242,31 +242,31 @@ cann_ops_transformer.ops.quant_flash_attn(
 
 | 参数名                  | 参数类型          | 可选/必选 | 描述                                                   | 数据类型                    | 数据格式 | 维度                                                                                                                 | 非连续Tensor |
 | :------------------- | :------------ | :---- | :--------------------------------------------------- | :---------------------- | :--- | :----------------------------------------------------------------------------------------------------------------- | :-------- |
-| q                    | Tensor        | 必选    | 公式中的Q                                                | int8/float8_e4m3fn/hifloat8 | ND   | <ul><li>(Q_T, Q_N, D)</li><li>(B, Q_N, Q_S, D)</li><li>(B, Q_S, Q_N, D)</li><li>(Q_N, Q_T, D)</li></ul> | ×         |
-| k                    | Tensor        | 必选    | 公式中的K                                                | int8/float8_e4m3fn/hifloat8 | ND   | <ul><li>(KV_T, KV_N, D)</li><li>(B, KV_N, KV_S, D)</li><li>(B, KV_S, KV_N, D)</li><li>(Bn, KV_N, Bs, D)</li><li>(Bn, KV_N, D/32, Bs, 32)</li><li>(Bn, Bs, KV_N, D)</li></ul> | √         |
-| v                    | Tensor        | 必选    | 公式中的V                                                | int8/float8_e4m3fn/hifloat8 | ND   | <ul><li>(KV_T, KV_N, D_v)</li><li>(B, KV_N, KV_S, D_v)</li><li>(B, KV_S, KV_N, D_v)</li><li>(Bn, KV_N, Bs, D_v)</li><li>(Bn, KV_N, D_v/32, Bs, 32)</li><li>(Bn, Bs, KV_N, D_v)</li></ul> | √         |
-| q_descale           | Tensor        | 必选    | q的反量化scale                                           | float8_e8m0/float32    | ND   | <ul><li>(Q_T, Q_N, ⌈D/64⌉, 2)</li><li>(KV_N, Q_T, G, ⌈D/64⌉, 2)</li><li>(B, Q_N, Q_S, ⌈D/64⌉, 2)</li><li>(B, Q_S, Q_N, ⌈D/64⌉, 2)</li><li>(B, KV_N, Q_S, G, ⌈D/64⌉, 2)</li><li>(Q_N, Q_T)</li><li>(1,)</li><li>(Q_T, Q_N)</li><li>(B, Q_N, Q_S)</li><li>(B, Q_S, Q_N)</li></ul> | ×         |
-| k_descale           | Tensor        | 必选    | k的反量化scale                                           | float8_e8m0/float32    | ND   | <ul><li>(KV_T, KV_N, ⌈D/64⌉, 2)</li><li>(B, KV_N, KV_S, ⌈D/64⌉, 2)</li><li>(B, KV_S, KV_N, ⌈D/64⌉, 2)</li><li>(Bn, KV_N, Bs, ⌈D/64⌉, 2)</li><li>(Bn, KV_N, Bs/16, ⌈D/64⌉, 16, 2)</li><li>(Bn, KV_N, Bs)</li><li>(1,)</li><li>(KV_T, KV_N)</li><li>(B, KV_N, KV_S)</li><li>(B, KV_S, KV_N)</li><li>(Bn, Bs, KV_N, ⌈D/64⌉, 2)</li></ul> | √         |
-| v_descale           | Tensor        | 必选    | v的反量化scale                                           | float8_e8m0/float32    | ND   | <ul><li>(KV_T/64, KV_N, D_v, 2)</li><li>(B, KV_N, KV_S/64, D_v, 2)</li><li>(B, KV_S/64, KV_N, D_v, 2)</li><li>(Bn, KV_N, Bs/64, D_v, 2)</li><li>(Bn, KV_N, D_v/16, Bs/64, 16, 2)</li><li>(KV_N,)</li><li>(1,)</li><li>(Bn, Bs/64, KV_N, D_v, 2)</li></ul> | √         |
-| quant_mode          | int/QuantMode | 必选    | 量化模式，取值为 0、1、6 或 12 | int32                   | -    | -                                                                                                                  | -         |
-| block_table         | Tensor        | 可选    | 用于分块注意力计算中的块索引映射                                     | int32                   | ND   | (B, Bn)                                                                                                            | ×         |
-| cu_seqlens_q       | Tensor        | 可选    | Q的累积序列长度，用于处理变长序列，第一个元素必须为0                          | int32                   | ND   | (B+1,)                                                                                                             | ×         |
-| cu_seqlens_kv      | Tensor        | 可选    | KV的累积序列长度，用于处理变长序列，第一个元素必须为0                         | int32                   | ND   | (B+1,)                                                                                                             | ×         |
-| seqused_q           | Tensor        | 可选    | 指定每batch中实际使用的序列长度，截断冗余运算                            | int32                   | ND   | (B,)                                                                                                               | ×         |
-| seqused_kv          | Tensor        | 可选    | 指定每batch中实际使用的序列长度，截断冗余运算                            | int32                   | ND   | (B,)                                                                                                               | ×         |
-| p_scale             | Tensor        | 可选    | P的量化参数                                               | float32                 | ND   | (1,)                                                                                                               | ×         |
-| sinks                | Tensor        | 可选    | sink场景下的可学习输入tensor。仅DAV_3510且quant_mode为MXFP8/GQA FP8/HIF8时支持；传None表示不启用sink | float32                 | ND   | (Q_N,)                                                                                                            | ×         |
-| attn_mask           | Tensor        | 可选    | 掩码矩阵                                                 | int8                    | ND   | (2048, 2048)                                                                                                       | ×         |
-| metadata             | Tensor        | 可选    | `quant_flash_attn_metadata`生成的任务切分结果，传入后可优化调度        | int32                   | ND   | (2, max_schedule_size)                                                                                             | ×         |
-| v_tail               | Tensor        | 可选    | BF16高精V尾块；默认None，启用时与另外两个尾块参数一起传入                    | bfloat16                | ND   | 见「V高精尾块参数组」                                                                                                        | 见下文       |
-| block_table_tail     | Tensor        | 可选    | 高精尾块独立块表，索引v_tail的第0维；默认None                         | int32                   | ND   | (B, Bt)                                                                                                            | ×         |
-| seqused_v_tail       | Tensor        | 可选    | 每个batch的有效V尾块长度；默认None                               | int32                   | ND   | (B,)                                                                                                               | ×         |
-| softmax_scale       | float         | 可选    | 可显式设置缩放因子，覆盖默认计算                                     | float32                 | -    | -                                                                                                                  | -         |
-| mask_mode           | int/MaskMode  | 可选    | 掩码模式，支持传入枚举或对应 int 值，枚举定义见「mask_mode 枚举」。当前版本仅支持0/3 | int32                   | -    | -                                                                                                                  | -         |
-| win_left            | int           | 可选    | window左界限                                            | int32                   | -    | -                                                                                                                  | -         |
-| win_right           | int           | 可选    | window右界限                                            | int32                   | -    | -                                                                                                                  | -         |
-| max_seqlen_q       | int           | 可选    | 指定查询q序列的长度上限，传入时必须大于等于0，-1表示未传入                  | int32                   | -    | -                                                                                                                  | -         |
-| max_seqlen_kv      | int           | 可选    | 指定键k和值v序列的长度上限，传入时必须大于等于0，-1表示未传入                  | int32                   | -    | -                                                                                                                  | -         |
+| q                    | Tensor        | 必选    | 公式中的Q                                                | INT8/float8_e4m3fn/hifloat8 | ND   | <ul><li>(Q_T, Q_N, D)</li><li>(B, Q_N, Q_S, D)</li><li>(B, Q_S, Q_N, D)</li><li>(Q_N, Q_T, D)</li></ul> | ×         |
+| k                    | Tensor        | 必选    | 公式中的K                                                | INT8/float8_e4m3fn/hifloat8 | ND   | <ul><li>(KV_T, KV_N, D)</li><li>(B, KV_N, KV_S, D)</li><li>(B, KV_S, KV_N, D)</li><li>(Bn, KV_N, Bs, D)</li><li>(Bn, KV_N, D/32, Bs, 32)</li><li>(Bn, Bs, KV_N, D)</li></ul> | √         |
+| v                    | Tensor        | 必选    | 公式中的V                                                | INT8/float8_e4m3fn/hifloat8 | ND   | <ul><li>(KV_T, KV_N, D_v)</li><li>(B, KV_N, KV_S, D_v)</li><li>(B, KV_S, KV_N, D_v)</li><li>(Bn, KV_N, Bs, D_v)</li><li>(Bn, KV_N, D_v/32, Bs, 32)</li><li>(Bn, Bs, KV_N, D_v)</li></ul> | √         |
+| q_descale           | Tensor        | 必选    | q的反量化scale                                           | float8_e8m0/FLOAT32    | ND   | <ul><li>(Q_T, Q_N, ⌈D/64⌉, 2)</li><li>(KV_N, Q_T, G, ⌈D/64⌉, 2)</li><li>(B, Q_N, Q_S, ⌈D/64⌉, 2)</li><li>(B, Q_S, Q_N, ⌈D/64⌉, 2)</li><li>(B, KV_N, Q_S, G, ⌈D/64⌉, 2)</li><li>(Q_N, Q_T)</li><li>(1,)</li><li>(Q_T, Q_N)</li><li>(B, Q_N, Q_S)</li><li>(B, Q_S, Q_N)</li></ul> | ×         |
+| k_descale           | Tensor        | 必选    | k的反量化scale                                           | float8_e8m0/FLOAT32    | ND   | <ul><li>(KV_T, KV_N, ⌈D/64⌉, 2)</li><li>(B, KV_N, KV_S, ⌈D/64⌉, 2)</li><li>(B, KV_S, KV_N, ⌈D/64⌉, 2)</li><li>(Bn, KV_N, Bs, ⌈D/64⌉, 2)</li><li>(Bn, KV_N, Bs/16, ⌈D/64⌉, 16, 2)</li><li>(Bn, KV_N, Bs)</li><li>(1,)</li><li>(KV_T, KV_N)</li><li>(B, KV_N, KV_S)</li><li>(B, KV_S, KV_N)</li><li>(Bn, Bs, KV_N, ⌈D/64⌉, 2)</li></ul> | √         |
+| v_descale           | Tensor        | 必选    | v的反量化scale                                           | float8_e8m0/FLOAT32    | ND   | <ul><li>(KV_T/64, KV_N, D_v, 2)</li><li>(B, KV_N, KV_S/64, D_v, 2)</li><li>(B, KV_S/64, KV_N, D_v, 2)</li><li>(Bn, KV_N, Bs/64, D_v, 2)</li><li>(Bn, KV_N, D_v/16, Bs/64, 16, 2)</li><li>(KV_N,)</li><li>(1,)</li><li>(Bn, Bs/64, KV_N, D_v, 2)</li></ul> | √         |
+| quant_mode          | int/QuantMode | 必选    | 量化模式，取值为 0、1、6 或 12 | INT32                   | -    | -                                                                                                                  | -         |
+| block_table         | Tensor        | 可选    | 用于分块注意力计算中的块索引映射                                     | INT32                   | ND   | (B, Bn)                                                                                                            | ×         |
+| cu_seqlens_q       | Tensor        | 可选    | Q的累积序列长度，用于处理变长序列，第一个元素必须为0                          | INT32                   | ND   | (B+1,)                                                                                                             | ×         |
+| cu_seqlens_kv      | Tensor        | 可选    | KV的累积序列长度，用于处理变长序列，第一个元素必须为0                         | INT32                   | ND   | (B+1,)                                                                                                             | ×         |
+| seqused_q           | Tensor        | 可选    | 指定每batch中实际使用的序列长度，截断冗余运算                            | INT32                   | ND   | (B,)                                                                                                               | ×         |
+| seqused_kv          | Tensor        | 可选    | 指定每batch中实际使用的序列长度，截断冗余运算                            | INT32                   | ND   | (B,)                                                                                                               | ×         |
+| p_scale             | Tensor        | 可选    | P的量化参数                                               | FLOAT32                 | ND   | (1,)                                                                                                               | ×         |
+| sinks                | Tensor        | 可选    | sink场景下的可学习输入tensor。仅DAV_3510且quant_mode为MXFP8/GQA FP8/HIF8时支持；传None表示不启用sink | FLOAT32                 | ND   | (Q_N,)                                                                                                            | ×         |
+| attn_mask           | Tensor        | 可选    | 掩码矩阵                                                 | INT8                    | ND   | (2048, 2048)                                                                                                       | ×         |
+| metadata             | Tensor        | 可选    | `quant_flash_attn_metadata`生成的任务切分结果，传入后可优化调度        | INT32                   | ND   | (2, max_schedule_size)                                                                                             | ×         |
+| v_tail               | Tensor        | 可选    | BFLOAT16高精V尾块；默认None，启用时与另外两个尾块参数一起传入                    | BFLOAT16                | ND   | 见「V高精尾块参数组」                                                                                                        | 见下文       |
+| block_table_tail     | Tensor        | 可选    | 高精尾块独立块表，索引v_tail的第0维；默认None                         | INT32                   | ND   | (B, Bt)                                                                                                            | ×         |
+| seqused_v_tail       | Tensor        | 可选    | 每个batch的有效V尾块长度；默认None                               | INT32                   | ND   | (B,)                                                                                                               | ×         |
+| softmax_scale       | float         | 可选    | 可显式设置缩放因子，覆盖默认计算                                     | FLOAT32                 | -    | -                                                                                                                  | -         |
+| mask_mode           | int/MaskMode  | 可选    | 掩码模式，支持传入枚举或对应 int 值，枚举定义见「mask_mode 枚举」。当前版本仅支持0/3 | INT32                   | -    | -                                                                                                                  | -         |
+| win_left            | int           | 可选    | window左界限                                            | INT32                   | -    | -                                                                                                                  | -         |
+| win_right           | int           | 可选    | window右界限                                            | INT32                   | -    | -                                                                                                                  | -         |
+| max_seqlen_q       | int           | 可选    | 指定查询q序列的长度上限，传入时必须大于等于0，-1表示未传入                  | INT32                   | -    | -                                                                                                                  | -         |
+| max_seqlen_kv      | int           | 可选    | 指定键k和值v序列的长度上限，传入时必须大于等于0，-1表示未传入                  | INT32                   | -    | -                                                                                                                  | -         |
 | layout_q            | string        | 可选    | 定义输入q张量的布局格式                                         | string                  | -    | -                                                                                                                  | -         |
 | layout_q_descale   | string        | 可选    | 定义输入q_descale张量的布局格式                                | string                  | -    | -                                                                                                                  | -         |
 | layout_kv           | string        | 可选    | 定义输入k和v张量的布局格式                                       | string                  | -    | -                                                                                                                  | -         |
@@ -279,14 +279,14 @@ cann_ops_transformer.ops.quant_flash_attn(
 
 | 参数名      | 参数类型   | 可选/必选 | 描述                        | 数据类型  | 数据格式 | 维度                       | 非连续Tensor |
 | :------- | :----- | :---- | :------------------------ | :---- | :--- | :----------------------- | :-------- |
-| metadata | Tensor | 必选    | quant_flash_attn的任务切分数据 | int32 | ND   | (2, max_schedule_size) | ×         |
+| metadata | Tensor | 必选    | quant_flash_attn的任务切分数据 | INT32 | ND   | (2, max_schedule_size) | ×         |
 
 ### quant_flash_attn
 
 | 参数名          | 参数类型   | 可选/必选 | 描述                                                                                                           | 数据类型     | 数据格式 | 维度              | 非连续Tensor |
 | :----------- | :----- | :---- | :----------------------------------------------------------------------------------------------------------- | :------- | :--- | :-------------- | :-------- |
-| attn_out    | Tensor | 必选    | quant_flash_attn的计算输出                                                                                     | bfloat16 | ND   | <ul><li>(Q_T, Q_N, D_v)（TND）</li><li>(B, Q_S, Q_N, D_v)（BSND）</li><li>(B, Q_N, Q_S, D_v)（BNSD）</li></ul> | ×         |
-| softmax_lse | Tensor | 可选    | softmax的LSE结果。`return_softmax_lse`为True时，输出shape随layout_q变化的Tensor；`return_softmax_lse`为False时，则输出空Tensor | float32  | ND   | <ul><li>(Q_N, Q_T)（TND/NTD）</li><li>(B, Q_N, Q_S)（BSND）</li><li>(B, Q_N, Q_S)（BNSD）</li></ul> | ×         |
+| attn_out    | Tensor | 必选    | quant_flash_attn的计算输出                                                                                     | BFLOAT16 | ND   | <ul><li>(Q_T, Q_N, D_v)（TND）</li><li>(B, Q_S, Q_N, D_v)（BSND）</li><li>(B, Q_N, Q_S, D_v)（BNSD）</li></ul> | ×         |
+| softmax_lse | Tensor | 可选    | softmax的LSE结果。`return_softmax_lse`为True时，输出shape随layout_q变化的Tensor；`return_softmax_lse`为False时，则输出空Tensor | FLOAT32  | ND   | <ul><li>(Q_N, Q_T)（TND/NTD）</li><li>(B, Q_N, Q_S)（BSND）</li><li>(B, Q_N, Q_S)（BNSD）</li></ul> | ×         |
 
 ## 约束说明
 
@@ -438,7 +438,7 @@ aclnnQuantFlashAttnGetWorkspaceSize(..., attn_mask, metadata, v_tail, block_tabl
         <td>attn_out</td>
         <td>
             <ul>
-                <li>data_type仅支持bfloat16</li>
+                <li>data_type仅支持BFLOAT16</li>
                 <li>shape dim支持3、4</li>
             </ul>
         </td>
@@ -490,7 +490,7 @@ aclnnQuantFlashAttnGetWorkspaceSize(..., attn_mask, metadata, v_tail, block_tabl
         <td>metadata</td>
         <td>
             <ul>
-                <li>tensor_type仅支持int32</li>
+                <li>tensor_type仅支持INT32</li>
                 <li>shape由quant_flash_attn_metadata动态计算</li>
                 <li>当前不支持不传入，未传入将发出拦截报警</li>
             </ul>
@@ -534,7 +534,7 @@ quant_mode参数解释：
             <td>quant_mode</td>
             <td>
                 <ul>
-                    <li>data_type支持int32</li>
+                    <li>data_type支持INT32</li>
                     <li>支持输入范围为0、1、6</li>
                 </ul>
             </td>
@@ -551,7 +551,7 @@ quant_mode参数解释：
             <td>q_descale</td>
             <td>
                 <ul>
-                    <li>tensor_type支持float8_e8m0、float32</li>
+                    <li>tensor_type支持float8_e8m0、FLOAT32</li>
                     <li>shape dim：MxFP8场景支持4、5、6；FP8场景支持2；HIF8场景支持1</li>
                 </ul>
             </td>
@@ -567,7 +567,7 @@ quant_mode参数解释：
             <td>k_descale</td>
             <td>
                 <ul>
-                    <li>tensor_type支持float8_e8m0、float32</li>
+                    <li>tensor_type支持float8_e8m0、FLOAT32</li>
                     <li>shape dim：MxFP8场景支持4、5、6；FP8场景支持3；HIF8场景支持1</li>
                 </ul>
             </td>
@@ -576,7 +576,7 @@ quant_mode参数解释：
             <td>v_descale</td>
             <td>
                 <ul>
-                    <li>tensor_type支持float8_e8m0、float32</li>
+                    <li>tensor_type支持float8_e8m0、FLOAT32</li>
                     <li>shape dim：MxFP8场景支持4、5、6；FP8场景支持1；HIF8场景支持1</li>
                 </ul>
             </td>
@@ -585,7 +585,7 @@ quant_mode参数解释：
             <td>p_scale</td>
             <td>
                 <ul>
-                    <li>tensor_type仅支持float32</li>
+                    <li>tensor_type仅支持FLOAT32</li>
                     <li>shape仅支持(1,)</li>
                     <li>须为有限正数</li>
                 </ul>
@@ -696,15 +696,15 @@ q/k/v descale dtype匹配关系表：<a name="descale_dtype匹配关系表"></a>
         <tr>
             <td rowspan="3">0</td>
             <td>q_descale</td>
-            <td>float32</td>
+            <td>FLOAT32</td>
         </tr>
         <tr>
             <td>k_descale</td>
-            <td>float32</td>
+            <td>FLOAT32</td>
         </tr>
         <tr>
             <td>v_descale</td>
-            <td>float32</td>
+            <td>FLOAT32</td>
         </tr>
         <tr>
             <td rowspan="3">1</td>
@@ -722,15 +722,15 @@ q/k/v descale dtype匹配关系表：<a name="descale_dtype匹配关系表"></a>
         <tr>
             <td rowspan="3">6</td>
             <td>q_descale</td>
-            <td>float32</td>
+            <td>FLOAT32</td>
         </tr>
         <tr>
             <td>k_descale</td>
-            <td>float32</td>
+            <td>FLOAT32</td>
         </tr>
         <tr>
             <td>v_descale</td>
-            <td>float32</td>
+            <td>FLOAT32</td>
         </tr>
     </tbody>
 </table>
@@ -1048,7 +1048,7 @@ mask_mode参数解释：
             <td>mask_mode</td>
             <td>
                 <ul>
-                    <li>data_type支持int32</li>
+                    <li>data_type支持INT32</li>
                     <li>支持输入为0/3</li>
                 </ul>
             </td>
@@ -1068,7 +1068,7 @@ mask_mode参数解释：
             <td>attn_mask</td>
             <td>
                 <ul>
-                    <li>tensor_type仅支持int8</li>
+                    <li>tensor_type仅支持INT8</li>
                     <li>tensor_shape为(2048, 2048)</li>
                 </ul>
             </td>
@@ -1080,7 +1080,7 @@ mask_mode参数解释：
             <td>win_left<br>win_right</td>
             <td>
                 <ul>
-                    <li>data_type支持int32</li>
+                    <li>data_type支持INT32</li>
                     <li>值需要 ≥ -1</li>
                 </ul>
             </td>
@@ -1117,7 +1117,7 @@ mask_mode参数解释：
             <td>seqused_q</td>
             <td rowspan="2">
                 <ul>
-                    <li>tensor_type支持int32</li>
+                    <li>tensor_type支持INT32</li>
                     <li>tensor_shape为(B,)</li>
                     <li>值仅支持非负整数</li>
                     <li>seqused_q中的值需小于等于Q_S</li>
@@ -1148,7 +1148,7 @@ mask_mode参数解释：
             <td>cu_seqlens_q</td>
             <td>
                 <ul>
-                    <li>tensor_type支持int32</li>
+                    <li>tensor_type支持INT32</li>
                     <li>tensor_shape为(B+1,)</li>
                     <li>值仅支持非负整数</li>
                     <li>其值应非递减（大于等于前一个值）排列，第一个元素为0且最后一个元素等于Q_T</li>
@@ -1165,7 +1165,7 @@ mask_mode参数解释：
             <td>cu_seqlens_kv</td>
             <td>
                 <ul>
-                    <li>tensor_type支持int32</li>
+                    <li>tensor_type支持INT32</li>
                     <li>tensor_shape为(B+1,)</li>
                     <li>值仅支持非负整数</li>
                     <li>其值应非递减（大于等于前一个值）排列，第一个元素为0且最后一个元素等于KV_T</li>
@@ -1182,7 +1182,7 @@ mask_mode参数解释：
             <td>max_seqlen_q</td>
             <td>
                 <ul>
-                    <li>data_type支持int32</li>
+                    <li>data_type支持INT32</li>
                     <li>默认值为-1</li>
                 </ul>
             </td>
@@ -1197,7 +1197,7 @@ mask_mode参数解释：
             <td>max_seqlen_kv</td>
             <td>
                 <ul>
-                    <li>data_type支持int32</li>
+                    <li>data_type支持INT32</li>
                     <li>默认值为-1</li>
                 </ul>
             </td>
@@ -1254,7 +1254,7 @@ mask_mode参数解释：
             <td>block_table</td>
             <td>
                 <ul>
-                    <li>tensor_type仅支持int32</li>
+                    <li>tensor_type仅支持INT32</li>
                     <li>tensor_shape为(B, Bn)</li>
                     <li>值仅支持非负整数</li>
                 </ul>
@@ -1301,7 +1301,7 @@ mask_mode参数解释：
             <td>v_tail</td>
             <td>
                 <ul>
-                    <li>tensor_type仅支持bfloat16</li>
+                    <li>tensor_type仅支持BFLOAT16</li>
                     <li>tensor_shape见下方布局匹配表</li>
                     <li>PA_BNBD/PA_NZ支持0轴或0轴1轴非连续；PA_BBND仅支持0轴非连续。每一维stride必须大于0。非连续Tensor需要支持TensorV2的opbase。</li>
                 </ul>
@@ -1330,7 +1330,7 @@ mask_mode参数解释：
             <td>block_table_tail</td>
             <td>
                 <ul>
-                    <li>tensor_type仅支持int32</li>
+                    <li>tensor_type仅支持INT32</li>
                     <li>tensor_shape为(B, Bt)，Bt &gt;= ceil(64 / Bs)</li>
                     <li>有效块号满足0 &lt;= block_id &lt; Bn_tail</li>
                     <li>须为连续Tensor</li>
@@ -1341,7 +1341,7 @@ mask_mode参数解释：
             <td>seqused_v_tail</td>
             <td>
                 <ul>
-                    <li>tensor_type仅支持int32</li>
+                    <li>tensor_type仅支持INT32</li>
                     <li>tensor_shape为(B,)</li>
                     <li>每个batch的值等于seqused_kv[b] % 64，范围为[0, 64)</li>
                     <li>须为连续Tensor</li>
@@ -1351,9 +1351,9 @@ mask_mode参数解释：
     </tbody>
 </table>
 
-设第b个batch的总KV长度为`L = seqused_kv[b]`，尾块长度必须为`T = seqused_v_tail[b] = L % 64`，满足`0 <= T < 64`。主`block_table`、`v`、`v_descale`仍按覆盖全长`L`的主KV cache准备（K需要使用尾段的token）；其中前`L - T`个token的V走主cache的量化路径并按`v_descale`反量化，最后`T`个token的V改由`v_tail`以BF16提供、不使用`v_descale`，主cache尾段的V不参与计算。例如`L=1555`时，`L - T`为1536，尾块为19；`L`为64的倍数时尾块长度为0。当前不支持任意长度或任意位置的高精窗口。
+设第b个batch的总KV长度为`L = seqused_kv[b]`，尾块长度必须为`T = seqused_v_tail[b] = L % 64`，满足`0 <= T < 64`。主`block_table`、`v`、`v_descale`仍按覆盖全长`L`的主KV cache准备（K需要使用尾段的token）；其中前`L - T`个token的V走主cache的量化路径并按`v_descale`反量化，最后`T`个token的V改由`v_tail`以BFLOAT16提供、不使用`v_descale`，主cache尾段的V不参与计算。例如`L=1555`时，`L - T`为1536，尾块为19；`L`为64的倍数时尾块长度为0。当前不支持任意长度或任意位置的高精窗口。
 
-`v_tail`的块大小`Bs`、KV头数`KV_N`、head dimension `D`与主V cache一致。设尾块池物理块数为`Bn_tail`，其shape如下：BF16的NZ内维为16，不能直接使用量化V的D/32、32布局。
+`v_tail`的块大小`Bs`、KV头数`KV_N`、head dimension `D`与主V cache一致。设尾块池物理块数为`Bn_tail`，其shape如下：BFLOAT16的NZ内维为16，不能直接使用量化V的D/32、32布局。
 
 <table style="undefined;table-layout: fixed; width:1625px">
     <colgroup>
@@ -1412,7 +1412,7 @@ mask_mode参数解释：
             <td>sinks</td>
             <td>
                 <ul>
-                    <li>dtype仅支持float32</li>
+                    <li>dtype仅支持FLOAT32</li>
                     <li>格式仅支持ND</li>
                     <li>shape仅支持1D，且长度须等于Q_N</li>
                 </ul>
@@ -1472,7 +1472,7 @@ mask_mode参数解释：
             <td>softmax_lse</td>
             <td>
                 <ul>
-                    <li>data_type仅支持float32</li>
+                    <li>data_type仅支持FLOAT32</li>
                 </ul>
             </td>
             <td>无</td>
@@ -1493,7 +1493,7 @@ mask_mode参数解释：
 | q、k、v | 数据类型均为 INT8；Q、K、V 位于同一 NPU，K、V 形状相同。 |
 | D、head_dim、head_dim_v | Q、K、V 的逻辑 D 相同，取值为 1～256；`head_dim_v` 省略或与 `head_dim` 相同。 |
 | Q_N、KV_N | 均为正整数，`Q_N` 必须能被 `KV_N` 整除。 |
-| q_descale、k_descale、v_descale、p_scale | 均必传，为与 Q 位于同一 NPU 的 FP32 Tensor。反量化系数须为有限值；`p_scale` 须为有限正数。 |
+| q_descale、k_descale、v_descale、p_scale | 均必传，为与 Q 位于同一 NPU 的 FLOAT32 Tensor。反量化系数须为有限值；`p_scale` 须为有限正数。 |
 | v_descale | 形状为 `(KV_N,)`，按 KV head 提供，各 batch 共用。 |
 | p_scale | 形状为 `(1,)`。 |
 | softmax_scale | 须为有限正数。 |
@@ -1529,7 +1529,7 @@ mask_mode参数解释：
 | max_seqlen_q、max_seqlen_kv | 用于静态选块，正值须覆盖有效长度，正确性由调用方保证。 | 正的长度上界须覆盖实际有效 Q/KV 长度，正确性由用户保证；主调用不比较设备端 `seqused` 的值。 |
 | batch_size、max_seqlen_q、max_seqlen_kv（metadata 接口） | BNSD/BSND 传正的 batch，每侧提供 `seqused` 或正 `max_seqlen`；物理 S 由主算子读取 shape。TND 省略 `batch_size`。 | 从 `cu_seqlens_q` 推导 batch，`batch_size` 省略；正的长度上界须覆盖实际有效 Q/KV 长度。 |
 | win_left、win_right | `-1` 表示无界，或传不超过 `INT32_MAX` 的非负窗口距离；窗口与 mask 的可见范围取交集。 | 均传 `-1`。 |
-| 连续性 | Q、K、V 及上述 FP32 参数均连续。 | Q、`q_descale` 和 `p_scale` 连续；K/V 在 PA_BBND 时仅支持第 0 轴非连续，在 PA_BNBD/PA_NZ 时支持第 0 轴或第 0、1 轴非连续；`k_descale` 最内侧连续，`v_descale` 支持非连续 Tensor。Tensor 各轴 stride 不为 0。 |
+| 连续性 | Q、K、V 及上述 FLOAT32 参数均连续。 | Q、`q_descale` 和 `p_scale` 连续；K/V 在 PA_BBND 时仅支持第 0 轴非连续，在 PA_BNBD/PA_NZ 时支持第 0 轴或第 0、1 轴非连续；`k_descale` 最内侧连续，`v_descale` 支持非连续 Tensor。Tensor 各轴 stride 不为 0。 |
 | 其他范围 | Q、KV 的 batch 相同。 | `0 < B <= 256`，块大小 `Bs` 为正整数。 |
 
 `cu_seqlens_q`、`cu_seqlens_kv` 为同设备、连续 INT32 `(B+1,)` Tensor，从 0 开始、非递减，末值等于对应总 token 数；TND 的相邻差描述物理存储长度。`seqused_q`、`seqused_kv` 为同设备、连续 INT32 `(B,)` Tensor，指定实际参与计算的前缀。
@@ -1712,7 +1712,7 @@ mask_mode参数解释：
 
 - MxFP8高精V尾块调用示例（接续上面的`PA_BNBD`示例）
 
-  保持上例的Q/K/V、descale、主块表、总KV长度和metadata。这里为每个batch分配一个BF16尾块，示例使用随机高精V数据；业务调用应填入对应最后`tail_len`个token的原始BF16 V值。
+  保持上例的Q/K/V、descale、主块表、总KV长度和metadata。这里为每个batch分配一个BFLOAT16尾块，示例使用随机高精V数据；业务调用应填入对应最后`tail_len`个token的原始BFLOAT16 V值。
 
   ```python
   tail_len = KV_S % 64

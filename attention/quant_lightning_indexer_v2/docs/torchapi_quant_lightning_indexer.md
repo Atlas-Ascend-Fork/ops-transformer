@@ -39,7 +39,7 @@
 
   DCP（Decode Context Parallel，解码上下文并行）由 `cp_world > 1` 启用，提供 `.dcp` 重载；
   须传 `causal_seqlens_kv_global`（INT32，shape `(B,)`），只支持 TND/PA_BBND、mask_mode=3、
-  cmp_ratio=1、return_value=1、quant_mode=2，且 candidate 关闭。`sparse_values` 为 BF16，
+  cmp_ratio=1、return_value=1、quant_mode=2，且 candidate 关闭。`sparse_values` 为 BFLOAT16，
   无效槽 `indices=-1`、`values=-inf`。统一入口在 `cp_world > 1` 时自动路由，非 DCP 时
   DCP 参数只能取默认值。
 
@@ -133,12 +133,12 @@ cann_ops_transformer.quant_lightning_indexer(
 | num_heads_k | int | 必选 | 表示key的head个数，当前仅支持1。 | int64 | - |
 | head_dim | int | 必选 | 表示注意力头的维度，当前仅支持128。 | int64 | - |
 | topk | int | 必选 | 表示topK阶段需要保留的key token索引数量，当前仅支持[1, 8192]。 | int64 | - |
-| quant_mode | int | 必选 | 表示量化模式，当前支持1/2/3/4/5。1表示qk: fp8(e4m3fn) per-token-head、scale: fp32；2表示qk: int8 per-token-head, scale: fp16, weights: fp16；3表示qk: mxfp8(e4m3fn)、scale: fp8(e8m0)；4表示qk: hifloat8 per-tensor, scale: fp32；5表示qk: mxfp4(e2m1), scale: fp8(e8m0)。 | int64 | - |
-| cu_seqlens_q | Tensor | 可选 | 表示不同batch中query的有效Sequence Length的累加前缀和，仅layout_q为TND场景下必传，第一个值固定为0。数据格式为ND，支持非连续的Tensor。 | int32 | (b+1, ) |
-| cu_seqlens_k | Tensor | 可选 | 表示不同batch中key的有效Sequence Length的累加前缀和，仅layout_k为TND场景下必传，第一个值固定为0。数据格式为ND，支持非连续的Tensor。 | int32 | (b+1, ) |
-| seqused_q | Tensor | 可选 | 表示不同batch中query实际参与运算的Sequence Length。数据格式为ND，支持非连续的Tensor。 | int32 | (b, ) |
-| seqused_k | Tensor | 可选 | 表示不同batch中key实际参与运算的Sequence Length。当layout_k为PA_BBND时，必须传入。数据格式为ND。 | int32 | (b, ) |
-| cmp_residual_k | Tensor | 可选 | 表示不同batch中key压缩前Sequence Length除以cmp_ratio的余数，配合cmp_ratio实现key部分的mask和负载计算。cmp_ratio不为1且mask_mode为3场景下必传。需满足0 \<= cmp_residual_k\[i\] \< cmp_ratio。数据格式为ND，支持非连续的Tensor。 | int32 | (b, ) |
+| quant_mode | int | 必选 | 表示量化模式，当前支持1/2/3/4/5。1表示qk: fp8(e4m3fn) per-token-head、scale: FLOAT32；2表示qk: INT8 per-token-head, scale: FLOAT16, weights: FLOAT16；3表示qk: mxfp8(e4m3fn)、scale: fp8(e8m0)；4表示qk: hifloat8 per-tensor, scale: FLOAT32；5表示qk: mxfp4(e2m1), scale: fp8(e8m0)。 | int64 | - |
+| cu_seqlens_q | Tensor | 可选 | 表示不同batch中query的有效Sequence Length的累加前缀和，仅layout_q为TND场景下必传，第一个值固定为0。数据格式为ND，支持非连续的Tensor。 | INT32 | (b+1, ) |
+| cu_seqlens_k | Tensor | 可选 | 表示不同batch中key的有效Sequence Length的累加前缀和，仅layout_k为TND场景下必传，第一个值固定为0。数据格式为ND，支持非连续的Tensor。 | INT32 | (b+1, ) |
+| seqused_q | Tensor | 可选 | 表示不同batch中query实际参与运算的Sequence Length。数据格式为ND，支持非连续的Tensor。 | INT32 | (b, ) |
+| seqused_k | Tensor | 可选 | 表示不同batch中key实际参与运算的Sequence Length。当layout_k为PA_BBND时，必须传入。数据格式为ND。 | INT32 | (b, ) |
+| cmp_residual_k | Tensor | 可选 | 表示不同batch中key压缩前Sequence Length除以cmp_ratio的余数，配合cmp_ratio实现key部分的mask和负载计算。cmp_ratio不为1且mask_mode为3场景下必传。需满足0 \<= cmp_residual_k\[i\] \< cmp_ratio。数据格式为ND，支持非连续的Tensor。 | INT32 | (b, ) |
 | batch_size | int | 可选 | 表示batch数量，默认值为None。 | int64 | - |
 | max_seqlen_q | int | 可选 | 表示query的最长Sequence Length，-1表示任意可能长度，默认值为None。 | int64 | - |
 | max_seqlen_k | int | 可选 | 表示key的最长Sequence Length，-1表示任意可能长度，默认值为None。 | int64 | - |
@@ -148,7 +148,7 @@ cann_ops_transformer.quant_lightning_indexer(
 | cmp_ratio | int | 可选 | 表示key的压缩率，取值范围[1, 128]，1表示无压缩，默认值为None。 | int64 | - |
 | candidate_topk_blocks | int | 可选 | 候选块数量。与candidate_block_size同时按关键字提供；两项均为-1时关闭候选选择，开启时仅支持2048。 | int64 | - |
 | candidate_block_size | int | 可选 | 每个候选块包含的逻辑Key位置数。candidate_topk_blocks为-1时必须为-1，为2048时必须为8；与后续quant_sparse_lightning_indexer使用相同配置。 | int64 | - |
-| causal_seqlens_kv_global | Tensor | 可选 | DCP（Decode Context Parallel，解码上下文并行）每个请求的全局exclusive因果上界C。cp_world>1时必传，非DCP时必须为空。数据格式为ND。 | int32 | (b,) |
+| causal_seqlens_kv_global | Tensor | 可选 | DCP（Decode Context Parallel，解码上下文并行）每个请求的全局exclusive因果上界C。cp_world>1时必传，非DCP时必须为空。数据格式为ND。 | INT32 | (b,) |
 | cp_world | int | 可选 | DCP的CP组大小，>1时启用DCP。默认值为None，表示非DCP。 | int64 | - |
 | cp_rank | int | 可选 | DCP当前rank，需满足0 \<= cp_rank \< cp_world。cp_world>1时必须显式传入，不能为None。 | int64 | - |
 | cp_kv_cache_interleave_size | int | 可选 | DCP KV cache的交错粒度，需满足>=1。cp_world>1时必须显式传入，不能为None。 | int64 | - |
@@ -159,21 +159,21 @@ cann_ops_transformer.quant_lightning_indexer(
 
 | 参数名 | 参数类型 | <span style="display: inline-block; min-width: 80px; white-space: nowrap;">可选/必选</span> | 描述 | 数据类型 | 维度(shape) |
 |--------|----------|-----------|------|----------|-------------|
-| query | Tensor | 必选 | 公式中的量化输入$Q_{index}^{Quant}$。不支持空tensor。数据格式为ND。 | int8、float8_e4m3fn、HIfloat8、float4_e2m1 | layout_q为BSND时shape为(b,q_s,q_n,d)；layout_q为TND时shape为(q_t,q_n,d) |
-| key | Tensor | 必选 | 公式中的量化输入$K_{index}^{Quant}$。不支持空tensor。数据格式为ND，仅PA_BBND场景下0轴支持非连续。PA_BBND场景下block_size取值为16的倍数，最大支持1024。 | int8、float8_e4m3fn、HIfloat8、float4_e2m1 | layout_k为BSND时shape为(b,k_s,k_n,d)；layout_k为TND时shape为(k_t,k_n,d)；layout_k为PA_BBND时shape为(block_num,block_size,k_n,d) |
-| weights | Tensor | 必选 | 公式中的权重系数$W$。不支持空tensor。数据格式为ND。 | float16、float32 | layout_q为BSND时shape为(b,q_s,q_n)；layout_q为TND时shape为(q_t,q_n) |
-| query_dequant_scale | Tensor | 必选 | 公式中的$Scale_Q$，表示Index query的反量化系数。不支持空tensor。数据格式为ND。 | float16、float32、float8_e8m0 | quant_mode为3/5时，layout_q为BSND时shape为(b,q_s,q_n,d/64,2)，layout_q为TND时shape为(q_t,q_n,d/64,2)；quant_mode为4时shape必须为(1,)；其他场景shape与weights保持一致 |
-| key_dequant_scale | Tensor | 必选 | 公式中的$Scale_K$，表示Index key的反量化系数。不支持空tensor。数据格式为ND，仅PA_BBND场景下0轴支持非连续。 | float16、float32、float8_e8m0 | quant_mode为3/5时，layout_k为PA_BBND时shape为(block_num,block_size,k_n,d/64,2)，layout_k为BSND时shape为(b,k_s,k_n,d/64,2)，layout_k为TND时shape为(k_t,k_n,d/64,2)；quant_mode为4时shape必须为(1,)；其他场景分别为(block_num,block_size,k_n)、(b,k_s,k_n)或(k_t,k_n) |
+| query | Tensor | 必选 | 公式中的量化输入$Q_{index}^{Quant}$。不支持空tensor。数据格式为ND。 | INT8、float8_e4m3fn、HIfloat8、float4_e2m1 | layout_q为BSND时shape为(b,q_s,q_n,d)；layout_q为TND时shape为(q_t,q_n,d) |
+| key | Tensor | 必选 | 公式中的量化输入$K_{index}^{Quant}$。不支持空tensor。数据格式为ND，仅PA_BBND场景下0轴支持非连续。PA_BBND场景下block_size取值为16的倍数，最大支持1024。 | INT8、float8_e4m3fn、HIfloat8、float4_e2m1 | layout_k为BSND时shape为(b,k_s,k_n,d)；layout_k为TND时shape为(k_t,k_n,d)；layout_k为PA_BBND时shape为(block_num,block_size,k_n,d) |
+| weights | Tensor | 必选 | 公式中的权重系数$W$。不支持空tensor。数据格式为ND。 | FLOAT16、FLOAT32 | layout_q为BSND时shape为(b,q_s,q_n)；layout_q为TND时shape为(q_t,q_n) |
+| query_dequant_scale | Tensor | 必选 | 公式中的$Scale_Q$，表示Index query的反量化系数。不支持空tensor。数据格式为ND。 | FLOAT16、FLOAT32、float8_e8m0 | quant_mode为3/5时，layout_q为BSND时shape为(b,q_s,q_n,d/64,2)，layout_q为TND时shape为(q_t,q_n,d/64,2)；quant_mode为4时shape必须为(1,)；其他场景shape与weights保持一致 |
+| key_dequant_scale | Tensor | 必选 | 公式中的$Scale_K$，表示Index key的反量化系数。不支持空tensor。数据格式为ND，仅PA_BBND场景下0轴支持非连续。 | FLOAT16、FLOAT32、float8_e8m0 | quant_mode为3/5时，layout_k为PA_BBND时shape为(block_num,block_size,k_n,d/64,2)，layout_k为BSND时shape为(b,k_s,k_n,d/64,2)，layout_k为TND时shape为(k_t,k_n,d/64,2)；quant_mode为4时shape必须为(1,)；其他场景分别为(block_num,block_size,k_n)、(b,k_s,k_n)或(k_t,k_n) |
 | topk | int | 必选 | 表示topK阶段需要保留的key token索引数量，当前支持[1, 8192]。 | int64 | - |
-| quant_mode | int | 必选 | 表示量化模式，当前支持1/2/3/4/5。1表示qk: fp8(e4m3fn) per-token-head、scale: fp32；2表示qk: int8 per-token-head, scale: fp16, weights: fp16；3表示qk: mxfp8(e4m3fn)、scale: fp8(e8m0)；4表示qk: hifloat8 per-tensor, scale: fp32；5表示qk: mxfp4(e2m1), scale: fp8(e8m0)。 | int64 | - |
-| cu_seqlens_q | Tensor | 可选 | 当前batch及前序batch中query的有效token数的累加和，后一个元素的值必须大于等于前一个元素的值。仅layout_q为TND场景下必传，第一个值固定为0。数据格式为ND。 | int32 | (b+1,) |
-| cu_seqlens_k | Tensor | 可选 | 当前batch及前序batch中key的有效token数的累加和，后一个元素的值必须大于等于前一个元素的值。仅layout_k为TND场景下必传，第一个值固定为0。数据格式为ND。 | int32 | (b+1,) |
-| seqused_q | Tensor | 可选 | 不同batch中query的真实使用长度，每个batch的有效token数不超过query中的维度S大小且不小于0。数据格式为ND。 | int32 | (b,) |
-| seqused_k | Tensor | 可选 | 不同batch中key的真实使用长度，每个batch的有效token数不超过key中的维度S大小且不小于0。数据格式为ND。layout_k为PA_BBND时必须传入。 | int32 | (b,) |
-| cmp_residual_k | Tensor | 可选 | 表示key压缩前token数量除以cmp_ratio的余数，需满足0 \<= cmp_residual_k\[i\] \< cmp_ratio。需要在mask_mode等于3、cmp_ratio不等于1的场景下使用。数据格式为ND。 | int32 | (b,) |
-| block_table | Tensor | 可选 | 表示PageAttention中KV存储使用的block映射表。不支持空tensor。layout_k为PA_BBND时必须传入。数据格式为ND。 | int32 | (b, k_s_max/block_size) |
-| output_idx_offset | Tensor | 可选 | 表示topK结果输出索引所需要加上的偏移。值必须大于等于0，加上偏移后topk index不能超过int32最大值。数据格式为ND。 | int32 | layout_q为BSND时shape为(b,q_s,k_n)；layout_q为TND时shape为(q_t,k_n) |
-| metadata | Tensor | 可选 | 配套quant_lightning_indexer_metadata生成的分核信息，包含使用核数、分块大小以及每个核的任务起止位置。不支持空tensor。数据格式为ND。 | int32 | 基础接口及候选参数均为-1时为(8 * (1 + aic_num + aiv_num) + 256,)；开启候选选择时为(1024,) |
+| quant_mode | int | 必选 | 表示量化模式，当前支持1/2/3/4/5。1表示qk: fp8(e4m3fn) per-token-head、scale: FLOAT32；2表示qk: INT8 per-token-head, scale: FLOAT16, weights: FLOAT16；3表示qk: mxfp8(e4m3fn)、scale: fp8(e8m0)；4表示qk: hifloat8 per-tensor, scale: FLOAT32；5表示qk: mxfp4(e2m1), scale: fp8(e8m0)。 | int64 | - |
+| cu_seqlens_q | Tensor | 可选 | 当前batch及前序batch中query的有效token数的累加和，后一个元素的值必须大于等于前一个元素的值。仅layout_q为TND场景下必传，第一个值固定为0。数据格式为ND。 | INT32 | (b+1,) |
+| cu_seqlens_k | Tensor | 可选 | 当前batch及前序batch中key的有效token数的累加和，后一个元素的值必须大于等于前一个元素的值。仅layout_k为TND场景下必传，第一个值固定为0。数据格式为ND。 | INT32 | (b+1,) |
+| seqused_q | Tensor | 可选 | 不同batch中query的真实使用长度，每个batch的有效token数不超过query中的维度S大小且不小于0。数据格式为ND。 | INT32 | (b,) |
+| seqused_k | Tensor | 可选 | 不同batch中key的真实使用长度，每个batch的有效token数不超过key中的维度S大小且不小于0。数据格式为ND。layout_k为PA_BBND时必须传入。 | INT32 | (b,) |
+| cmp_residual_k | Tensor | 可选 | 表示key压缩前token数量除以cmp_ratio的余数，需满足0 \<= cmp_residual_k\[i\] \< cmp_ratio。需要在mask_mode等于3、cmp_ratio不等于1的场景下使用。数据格式为ND。 | INT32 | (b,) |
+| block_table | Tensor | 可选 | 表示PageAttention中KV存储使用的block映射表。不支持空tensor。layout_k为PA_BBND时必须传入。数据格式为ND。 | INT32 | (b, k_s_max/block_size) |
+| output_idx_offset | Tensor | 可选 | 表示topK结果输出索引所需要加上的偏移。值必须大于等于0，加上偏移后topk index不能超过INT32最大值。数据格式为ND。 | INT32 | layout_q为BSND时shape为(b,q_s,k_n)；layout_q为TND时shape为(q_t,k_n) |
+| metadata | Tensor | 可选 | 配套quant_lightning_indexer_metadata生成的分核信息，包含使用核数、分块大小以及每个核的任务起止位置。不支持空tensor。数据格式为ND。 | INT32 | 基础接口及候选参数均为-1时为(8 * (1 + aic_num + aiv_num) + 256,)；开启候选选择时为(1024,) |
 | max_seqlen_q | int | 可选 | query的最大序列长度。-1表示任意可能长度，默认值为-1。 | int64 | - |
 | layout_q | str | 可选 | 用于标识输入query的数据排布格式，支持BSND、TND，默认值为BSND。 | string | - |
 | layout_k | str | 可选 | 用于标识输入key的数据排布格式，支持BSND、TND、PA_BBND，默认值为BSND。 | string | - |
@@ -182,7 +182,7 @@ cann_ops_transformer.quant_lightning_indexer(
 | return_value | int | 可选 | 代表是否需要返回sparse_indices对应的sparse_values值。0代表不返回，1代表返回值，默认值为0。 | int64 | - |
 | candidate_topk_blocks | int | 可选 | 候选块数量。与candidate_block_size同时按关键字提供；两项均为-1时关闭候选选择，开启时仅支持2048。 | int64 | - |
 | candidate_block_size | int | 可选 | 每个候选块包含的逻辑Key位置数。candidate_topk_blocks为-1时必须为-1，为2048时必须为8；与后续quant_sparse_lightning_indexer使用相同配置。 | int64 | - |
-| causal_seqlens_kv_global | Tensor | 可选 | DCP（Decode Context Parallel，解码上下文并行）每个请求的全局exclusive因果上界C。cp_world>1时必传，非DCP时必须为空。数据格式为ND。 | int32 | (b,) |
+| causal_seqlens_kv_global | Tensor | 可选 | DCP（Decode Context Parallel，解码上下文并行）每个请求的全局exclusive因果上界C。cp_world>1时必传，非DCP时必须为空。数据格式为ND。 | INT32 | (b,) |
 | cp_world | int | 可选 | DCP的CP组大小，>1时启用DCP。默认值为None，表示非DCP。 | int64 | - |
 | cp_rank | int | 可选 | DCP当前rank，需满足0 \<= cp_rank \< cp_world。cp_world>1时必须显式传入，不能为None。 | int64 | - |
 | cp_kv_cache_interleave_size | int | 可选 | DCP KV cache的交错粒度，需满足>=1。cp_world>1时必须显式传入，不能为None。 | int64 | - |
@@ -193,7 +193,7 @@ cann_ops_transformer.quant_lightning_indexer(
 
 | 参数名 | 参数类型 | <span style="display: inline-block; min-width: 80px; white-space: nowrap;">可选/必选</span> | 描述 | 数据类型 | 维度(shape) |
 |--------|----------|-----------|------|----------|-------------|
-| metadata | Tensor | 必选 | 每个AI Core计算任务的分核信息。数据格式为ND，使用连续存储。 | int32 | 基础接口及候选参数均为-1时为(8 * (1 + aic_num + aiv_num) + 256,)；开启候选选择时为(1024,) |
+| metadata | Tensor | 必选 | 每个AI Core计算任务的分核信息。数据格式为ND，使用连续存储。 | INT32 | 基础接口及候选参数均为-1时为(8 * (1 + aic_num + aiv_num) + 256,)；开启候选选择时为(1024,) |
 
 ### quant_lightning_indexer
 
@@ -201,17 +201,17 @@ cann_ops_transformer.quant_lightning_indexer(
 
 | 参数名 | 参数类型 | <span style="display: inline-block; min-width: 80px; white-space: nowrap;">可选/必选</span> | 描述 | 数据类型 | 维度(shape) |
 |--------|----------|-----------|------|----------|-------------|
-| sparse_indices | Tensor | 必选 | 位置级TopK的索引输出，无效部分填-1。数据格式为ND。 | int32 | layout_q为BSND时为(b,q_s,k_n,topk)；layout_q为TND时为(q_t,k_n,topk) |
-| sparse_values | Tensor | 可选 | sparse_indices对应的分数。return_value为1时输出对应分数，无效部分填-inf；为0时返回空Tensor。数据格式为ND。 | bfloat16 | return_value为1时与sparse_indices相同；为0时为(0,) |
+| sparse_indices | Tensor | 必选 | 位置级TopK的索引输出，无效部分填-1。数据格式为ND。 | INT32 | layout_q为BSND时为(b,q_s,k_n,topk)；layout_q为TND时为(q_t,k_n,topk) |
+| sparse_values | Tensor | 可选 | sparse_indices对应的分数。return_value为1时输出对应分数，无效部分填-inf；为0时返回空Tensor。数据格式为ND。 | BFLOAT16 | return_value为1时与sparse_indices相同；为0时为(0,) |
 
 同时提供两个候选参数时，返回四个Tensor：`(sparse_indices, sparse_values, candidate_block_indices, candidate_block_length)`。
 
 | 参数名 | 参数类型 | <span style="display: inline-block; min-width: 80px; white-space: nowrap;">可选/必选</span> | 描述 | 数据类型 | 维度(shape) |
 |--------|----------|-----------|------|----------|-------------|
-| sparse_indices | Tensor | 必选 | 位置级TopK的索引输出，候选选择不改变其定义，无效部分填-1。 | int32 | layout_q为BSND时为(b,q_s,k_n,topk)；layout_q为TND时为(q_t,k_n,topk) |
-| sparse_values | Tensor | 可选 | return_value为1时返回位置索引对应的分数，无效部分填-inf；为0时返回空Tensor。 | bfloat16 | return_value为1时与sparse_indices相同；为0时为(0,) |
-| candidate_block_indices | Tensor | 必选 | 候选逻辑块号。每行前candidate_block_length个槽位为有效候选，其余槽位填-1；关闭候选选择时返回空Tensor。 | int32 | 开启且layout_q为BSND时为(b,q_s,k_n,candidate_topk_blocks)，layout_q为TND时为(q_t,k_n,candidate_topk_blocks)；关闭时为(0,) |
-| candidate_block_length | Tensor | 必选 | 每行实际有效候选块数，范围为[0,candidate_topk_blocks]；关闭候选选择时返回空Tensor。 | int32 | 开启且layout_q为BSND时为(b,q_s,k_n)，layout_q为TND时为(q_t,k_n)；关闭时为(0,) |
+| sparse_indices | Tensor | 必选 | 位置级TopK的索引输出，候选选择不改变其定义，无效部分填-1。 | INT32 | layout_q为BSND时为(b,q_s,k_n,topk)；layout_q为TND时为(q_t,k_n,topk) |
+| sparse_values | Tensor | 可选 | return_value为1时返回位置索引对应的分数，无效部分填-inf；为0时返回空Tensor。 | BFLOAT16 | return_value为1时与sparse_indices相同；为0时为(0,) |
+| candidate_block_indices | Tensor | 必选 | 候选逻辑块号。每行前candidate_block_length个槽位为有效候选，其余槽位填-1；关闭候选选择时返回空Tensor。 | INT32 | 开启且layout_q为BSND时为(b,q_s,k_n,candidate_topk_blocks)，layout_q为TND时为(q_t,k_n,candidate_topk_blocks)；关闭时为(0,) |
+| candidate_block_length | Tensor | 必选 | 每行实际有效候选块数，范围为[0,candidate_topk_blocks]；关闭候选选择时返回空Tensor。 | INT32 | 开启且layout_q为BSND时为(b,q_s,k_n)，layout_q为TND时为(q_t,k_n)；关闭时为(0,) |
 
 ## 约束说明
 
@@ -229,9 +229,9 @@ cann_ops_transformer.quant_lightning_indexer(
   - 不支持output_idx_offset。
   - num_heads_q支持64、32、24：num_heads_q为24/32时，要求layout_q为TND、layout_k为TND或PA_BBND、mask_mode为3、cmp_ratio为1、return_value为0，不满足时接口报错。
   - 仅支持quant_mode = 2。
-  - query、key仅支持int8，不支持float8_e4m3fn、HIfloat8和float4_e2m1。
-  - query_dequant_scale和key_dequant_scale支持float16，不支持float32和float8_e8m0。
-  - weights支持float16，不支持float32。
+  - query、key仅支持INT8，不支持float8_e4m3fn、HIfloat8和float4_e2m1。
+  - query_dequant_scale和key_dequant_scale支持FLOAT16，不支持FLOAT32和float8_e8m0。
+  - weights支持FLOAT16，不支持FLOAT32。
   - layout_k支持PA_BBND、TND：num_heads_q为64时仅支持PA_BBND，必须传入seqused_k；num_heads_q为24/32时支持PA_BBND（必须传入seqused_k）或TND（必须传入cu_seqlens_k，不支持传入seqused_k）。
   - cmp_ratio仅支持2的幂次方值：1/2/4/8/16/32/64/128；num_heads_q为24/32时仅支持1。
   - 不支持return_value功能，不建议传入该参数。
@@ -246,9 +246,9 @@ cann_ops_transformer.quant_lightning_indexer(
   - 当传入output_idx_offset时，支持大于等于0的索引偏移值；且应满足约束：加上传入的索引偏移值后，得到的sparse_indices值不超过INT32的最大值。
   - 当layout_q为TND时，必须传入cu_seqlens_q，如果也传入seqused_q，应保证由seqused_q传入的各个batch的query长度不超过根据cu_seqlens_q计算出的各个batch的query序列长度。当某个batch由seqused_q传入的query序列长度seqlen1小于由cu_seqlens_q计算出的query长度seqlen2时，会启用TND Padding功能，将该batch的seqlen2与seqlen1的差值部分的query输出的sparse_indices和sparse_values全部置为无效值。部分长序列场景下，如果需要填充的无效数据过多，由于硬件限制可能会导致AI Core执行超时，可以通过(seqlen2 - seqlen1) * topk来计算需要填充的数据量，建议将这个数据量控制在4亿以内。
   - 参数metadata必须传入。未开启两级TopK候选源(source)模式时，shape为(8 * (1 + aic_num + aiv_num) + 256,)，核数从当前设备获取；开启时shape为(1024,)。
-  - query、key在quant_mode为1/3时支持float8_e4m3fn，quant_mode为4时支持HIfloat8，quant_mode为5时支持float4_e2m1，quant_mode为2时支持int8。
-  - query_dequant_scale和key_dequant_scale在quant_mode为3/5时支持float8_e8m0，quant_mode为1/4时支持float32，quant_mode为2时支持float16。
-  - weights在quant_mode为2时支持float16，quant_mode为1/3/4/5时支持float32。
+  - query、key在quant_mode为1/3时支持float8_e4m3fn，quant_mode为4时支持HIfloat8，quant_mode为5时支持float4_e2m1，quant_mode为2时支持INT8。
+  - query_dequant_scale和key_dequant_scale在quant_mode为3/5时支持float8_e8m0，quant_mode为1/4时支持FLOAT32，quant_mode为2时支持FLOAT16。
+  - weights在quant_mode为2时支持FLOAT16，quant_mode为1/3/4/5时支持FLOAT32。
   - 两级TopK候选源(source)模式在本系列产品上支持开启：`quant_lightning_indexer`同时传入`candidate_topk_blocks=2048`和`candidate_block_size=8`即开启（返回4元组）；开启时quant_mode必须为5，num_heads_q仅支持[1, 32]，topk支持[1, 8192]，return_value值域为{0,1}，为1时sparse_values输出位置级TopK真实分数；未传入候选参数时行为与既有版本完全一致（返回2元组）。
 <!-- end id5 -->
 

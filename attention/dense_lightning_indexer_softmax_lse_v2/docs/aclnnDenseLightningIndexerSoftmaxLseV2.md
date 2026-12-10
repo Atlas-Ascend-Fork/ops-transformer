@@ -401,7 +401,7 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2(
     </tr>
     <tr>
       <td>S1、S2</td>
-      <td>0~128k</td>
+      <td>0~128K</td>
       <td>S1、S2支持不等长。</td>
     </tr>
     <tr>

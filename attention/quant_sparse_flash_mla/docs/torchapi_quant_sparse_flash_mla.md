@@ -230,7 +230,7 @@ cann_ops_transformer.quant_sparse_flash_mla(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度|
 | :--- | :--- | :--- | :--- | :--- | :--- | :---|
-| attention_out | tensor | 必选 | quant_sparse_flash_mla的计算输出 | bfloat16 | ND | <ul><li>(b, q_s, q_n, q_d)</li><li>(q_t, q_n, q_d)</li></ul>|
+| attention_out | tensor | 必选 | quant_sparse_flash_mla的计算输出 | BFLOAT16 | ND | <ul><li>(b, q_s, q_n, q_d)</li><li>(q_t, q_n, q_d)</li></ul>|
 | softmax_lse | tensor | 必选 | 开启LSE时为softmax的log-sum-exp结果；关闭时为占位Tensor。 | float32 | ND | <ul><li>开启LSE且layout_q为BSND时：(b, kv_n, q_s, q_n/kv_n)</li><li>开启LSE且layout_q为TND时：(kv_n, q_t, q_n/kv_n)</li><li>直接调用且return_softmax_lse为False时：(0,)</li></ul>|
 
 ## 约束说明
@@ -241,7 +241,7 @@ cann_ops_transformer.quant_sparse_flash_mla(
   - ori_topk_length、cmp_topk_length分别表示ori_sparse_indices、cmp_sparse_indices实际参与计算的长度。在对应的ori_mask_mode或cmp_mask_mode为0的稀疏计算场景，有效q位置的长度值须非负；实际计算长度取该值与对应索引Tensor最后一维大小的较小值，超出索引宽度的部分不参与计算。
   - 调用quant_sparse_flash_mla_metadata时，若主算子传入ori_sparse_indices或cmp_sparse_indices，对应的ori_topk或cmp_topk须等于该索引Tensor的最后一维大小，保证分核与主算子使用相同的索引宽度。
   - cmp_residual_kv配合cmp_ratio使用，可恢复压缩前KV长度，且每个batch的值需要小于cmp_ratio。仅当cmp_mask_mode=3且cmp_ratio!=1时允许传入；当cmp_mask_mode=0或cmp_ratio=1时不允许传入。
-  - attention_out的dtype为bfloat16，数据格式为ND，shape与入参q一致。
+  - attention_out的dtype为BFLOAT16，数据格式为ND，shape与入参q一致。
   - 主算子始终返回`(attention_out, softmax_lse)`。return_softmax_lse=False时不计算LSE，直接调用的第二个返回值为float32空Tensor，shape为`(0,)`。Meta形状推导使用shape为`()`的标量占位，不作为图执行的输出形状约定。
   - cu_seqlens_q、cu_seqlens_ori_kv、cu_seqlens_cmp_kv须满足首元素为0，且序列整体呈非递减排列，即任一元素不小于其前一个元素。
   - 当layout_kv为PA_BBND时，ori_kv和cmp_kv支持0轴非连续。
@@ -360,7 +360,7 @@ cann_ops_transformer.quant_sparse_flash_mla(
         <td>attention_out</td>
         <td>
             <ul>
-                <li>dtype支持bfloat16</li>
+                <li>dtype支持BFLOAT16</li>
                 <li>layout_q为BSND时，attention_out的shape为(b, q_s, q_n, q_d)</li>
                 <li>layout_q为TND时，attention_out的shape为(q_t, q_n, q_d)</li>
             </ul>

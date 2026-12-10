@@ -49,7 +49,7 @@
   K_{pool} = \text{Dequant}(poolKey, k\_descale)
   $$
 
-  其中quantMode为0表示FP8 per-token-head量化模式，反量化系数为FLOAT类型；quantMode为1表示mxFP8量化模式，反量化系数为FLOAT8_E8M0类型；quantMode为2表示int8量化模式，query、poolKey为INT8类型，反量化系数为FLOAT16类型（q_descale为per-token-head粒度、k_descale为per-token粒度，均为对称量化scale）。
+  其中quantMode为0表示FP8 per-token-head量化模式，反量化系数为FLOAT类型；quantMode为1表示mxFP8量化模式，反量化系数为FLOAT8_E8M0类型；quantMode为2表示INT8量化模式，query、poolKey为INT8类型，反量化系数为FLOAT16类型（q_descale为per-token-head粒度、k_descale为per-token粒度，均为对称量化scale）。
 
   **分数计算与选择：**
 
@@ -266,7 +266,7 @@ aclnnStatus aclnnPoolKeyIndexerV2(
                 <li>不支持空Tensor。</li>
                 <li>layoutQueryOptional为BSND时，shape为(B,S1,N1)。</li>
                 <li>layoutQueryOptional为TND时，shape为(T1,N1)。</li>
-                <li>quantMode为2（int8量化）时，数据类型仅支持FLOAT16。</li>
+                <li>quantMode为2（INT8量化）时，数据类型仅支持FLOAT16。</li>
           </ul>
       </td>
       <td>FLOAT16、BFLOAT16</td>
@@ -356,7 +356,7 @@ aclnnStatus aclnnPoolKeyIndexerV2(
                 <li>量化场景下必传，数据类型由quantMode决定：quantMode为0时为FLOAT（FP8 per-token-head量化），quantMode为1时为FLOAT8_E8M0（mxFP8量化），quantMode为2时为FLOAT16。</li>
                 <li>quantMode为0时：layoutQueryOptional为BSND时shape为(B,S1,N1)；layoutQueryOptional为TND时shape为(T1,N1)。</li>
                 <li>quantMode为1时（mxFP8，每32个D维度元素共享一个E8M0 scale）：layoutQueryOptional为BSND时shape为(B,S1,N1,D/64,2)；layoutQueryOptional为TND时shape为(T1,N1,D/64,2)。</li>
-                <li>quantMode为2时（int8）：layoutQueryOptional为BSND时shape为(B,S1,N1)；layoutQueryOptional为TND时shape为(T1,N1)，各维度与query对应维度一致。</li>
+                <li>quantMode为2时（INT8）：layoutQueryOptional为BSND时shape为(B,S1,N1)；layoutQueryOptional为TND时shape为(T1,N1)，各维度与query对应维度一致。</li>
                 <li>quantMode为2时元素取值须为正数（对称量化scale）。</li>
           </ul>
       </td>
@@ -376,7 +376,7 @@ aclnnStatus aclnnPoolKeyIndexerV2(
                 <li>量化场景下必传，数据类型由quantMode决定：quantMode为0时为FLOAT（FP8 per-token-head量化），quantMode为1时为FLOAT8_E8M0（mxFP8量化），quantMode为2时为FLOAT16。</li>
                 <li>quantMode为0时：layoutKeyOptional为BSND时shape为(B,S2,N2)；layoutKeyOptional为TND时shape为(T2,N2)；layoutKeyOptional为PA_BBND时shape为(block_num, block_size, N2)。</li>
                 <li>quantMode为1时（mxFP8）：layoutKeyOptional为BSND时shape为(B,S2,N2,D/64,2)；layoutKeyOptional为TND时shape为(T2,N2,D/64,2)；layoutKeyOptional为PA_BBND时shape为(block_num, block_size, N2, D/64,2)。</li>
-                <li>quantMode为2时（int8）：shape为poolKey去掉D轴，即layoutKeyOptional为BSND时shape为(B,S2,N2)；layoutKeyOptional为TND时shape为(T2,N2)；layoutKeyOptional为PA_BBND时shape为(block_num, block_size, N2)，各维度与poolKey对应维度一致。</li>
+                <li>quantMode为2时（INT8）：shape为poolKey去掉D轴，即layoutKeyOptional为BSND时shape为(B,S2,N2)；layoutKeyOptional为TND时shape为(T2,N2)；layoutKeyOptional为PA_BBND时shape为(block_num, block_size, N2)，各维度与poolKey对应维度一致。</li>
                 <li>quantMode为2时元素取值须为正数（对称量化scale）。</li>
           </ul>
       </td>
@@ -464,7 +464,7 @@ aclnnStatus aclnnPoolKeyIndexerV2(
                 <li>quantMode为-1时，表示不量化。</li>
                 <li>quantMode为0时，表示FP8 per-token-head量化模式，反量化系数为FLOAT。</li>
                 <li>quantMode为1时，表示mxFP8量化模式，反量化系数为FLOAT8_E8M0。</li>
-                <li>quantMode为2时，表示int8量化模式，query、poolKey为INT8，反量化系数qDescaleOptional、kDescaleOptional为FLOAT16（q为per-token-head粒度，k为per-token粒度）。</li>
+                <li>quantMode为2时，表示INT8量化模式，query、poolKey为INT8，反量化系数qDescaleOptional、kDescaleOptional为FLOAT16（q为per-token-head粒度，k为per-token粒度）。</li>
           </ul>
       </td>
       <td>-</td>
@@ -1157,7 +1157,7 @@ aclnnStatus aclnnPoolKeyIndexerV2(
   - 当layoutKeyOptional为PA_BBND且kDescaleOptional为0轴非连续输入时（量化场景），kDescaleStride0应传入kDescaleOptional的实际stride(0)（元素单位，且不小于连续stride：quantMode为0时为block_size × N2，quantMode为1时为block_size × N2 × (D / 32)）；kDescaleStride0为-1时表示未指定，按连续输入推导；kDescaleStride0指定值与kDescaleOptional运行时实际stride冲突时报错。
 - 输入数据类型限制：
   - 参数query、poolKey的数据类型应保持一致。
-  - 非量化场景（quantMode为-1）下，参数weights的数据类型应与query、poolKey保持一致；量化场景（quantMode为0或1）下，参数weights为FLOAT16或BFLOAT16；int8量化场景（quantMode为2）下，参数weights仅支持FLOAT16。
+  - 非量化场景（quantMode为-1）下，参数weights的数据类型应与query、poolKey保持一致；量化场景（quantMode为0或1）下，参数weights为FLOAT16或BFLOAT16；INT8量化场景（quantMode为2）下，参数weights仅支持FLOAT16。
   <!-- npu="950" id8 -->
   - <term>Ascend 950PR&950DT系列产品</term>：支持FLOAT8_E4M3FN（query、poolKey）数据类型，并支持量化场景（quantMode为0时反量化系数为FLOAT，quantMode为1时反量化系数为FLOAT8_E8M0）；支持INT8量化场景（quantMode为2时query、poolKey为INT8，反量化系数为FLOAT16）。
   <!-- end id8 -->

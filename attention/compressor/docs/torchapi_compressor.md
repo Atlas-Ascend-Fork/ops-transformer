@@ -183,7 +183,7 @@ cann_ops_transformer.compressor(
   - cache_mode=1：本次调用的全部有效token按state_block_table的逻辑块写入。
   - cache_mode=2：刷新本次有效输入末尾min(seqused, block_size)个token（seqused未指定时取每个batch的序列长度）。
 - 支持D为128/512。
-- 支持H为1k~10k，512对齐。
+- 支持H为1K~10K，512对齐。
 - 支持block_size为1~1024；cache_mode=2时需满足block_size >= coff * cmp_ratio - 1。
 - 支持如下三种典型组合场景：
   - C4A: D=512, coff=2, cmp_ratio=4;

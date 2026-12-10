@@ -965,7 +965,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
           </table>
 
         - weightScale转置属性需要与weight保持一致。
-        - MX量化场景下，当输入为fp8数据类型时，需满足N为64对齐；当输入为fp4数据类型时，需满足N为128对齐。
+        - MX量化场景下，当输入为FP8数据类型时，需满足N为64对齐；当输入为fp4数据类型时，需满足N为128对齐。
         - MXFP4和MXFP8多Tensor场景，weight和weightScale的tensorlist长度需等于E。
         - MXFP4场景下，K需大于2。
         - MXFP4场景下，左右矩阵内轴均需为偶数。

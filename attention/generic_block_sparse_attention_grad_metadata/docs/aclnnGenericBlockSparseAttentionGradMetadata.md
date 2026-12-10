@@ -373,7 +373,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradMetadata(
   <!-- end id11 -->
 
   <!-- npu="950" id12 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：metadata长度≥80+B×N1×J×4（int32元素个数）。
+  - <term>Ascend 950PR&950DT系列产品</term>：metadata长度≥80+B×N1×J×4（INT32元素个数）。
   <!-- end id12 -->
 
 - **返回值**

@@ -133,7 +133,7 @@ cann_ops_transformer.block_sparse_attention_grad(
 | scale_value | float | 可选 | 公式中的scale，默认1.0，一般设置为D^-0.5 | double | - | - | - |
 | actual_seq_lengths | list[int] | TND时必选/其余可选 | 每个batch对应的query实际序列长度 | int64 | - | 长度为B | - |
 | actual_seq_lengths_kv | list[int] | TND时必选/其余可选 | 每个batch对应的key/value实际序列长度 | int64 | - | 长度为B | - |
-| atten_mask | Tensor | 条件必选 | mask_type=1 时传块内有效前缀长度，shape 为 [B, Nq, M, 2]，M 的取值见约束说明。mask_type=0 时必须为 None。 | int32 | ND | 4 | × |
+| atten_mask | Tensor | 条件必选 | mask_type=1 时传块内有效前缀长度，shape 为 [B, Nq, M, 2]，M 的取值见约束说明。mask_type=0 时必须为 None。 | INT32 | ND | 4 | × |
 | mask_type | int | 可选 | 注意力计算中的掩码类型，默认0。<ul><li>当mask_type=0，即为不加mask场景（默认值），atten_mask 必须为 None，按`block_sparse_mask`给定的块级稀疏模式计算；</li><li>当mask_type=1，即为块级变长掩码场景，按块级变长掩码计算，需配置`atten_mask`（INT32 counts）</li></ul> | int64 | - | - | - |
 
 ## 返回值说明
@@ -162,7 +162,7 @@ cann_ops_transformer.block_sparse_attention_grad(
 - TND布局下query、key、value、attention_out、d_out为3维；BNSD布局下为4维，且block_sparse_mask为4维。
 - mask_type仅支持0或1：
   - `mask_type=0`：不加mask场景，此时atten_mask必须为None。
-  - `mask_type=1`：PerBlockSizeMask场景，按块级变长掩码计算，此时atten_mask必选，且必须为int32、shape为[B, Nq, M, 2]：
+  - `mask_type=1`：PerBlockSizeMask场景，按块级变长掩码计算，此时atten_mask必选，且必须为INT32、shape为[B, Nq, M, 2]：
     - 第三维可预留容量，满足 $\max(\lceil Sq/block\_x\rceil,\lceil Skv/block\_y\rceil)\le M\le 2^{32}-1$。
     - 某一侧没有对应块时，该侧字段不参与计算，建议填 0。例：Q 有 2 块、KV 有 3 块，M=4，若各块有效长度均为 16，则一个样本的一个头可填 [[16,16], [16,16], [0,16], [0,0]]。
     - 第0维B必须与query的batch一致；当q_input_layout为"TND"时，B等于actual_seq_lengths的长度；

@@ -113,7 +113,7 @@ cann_ops_transformer.grouped_matmul_swiglu_quant(
 | `group_list_type` | int | 可选 | `group_list`的解释方式，默认值为0，0表示cumsum，1表示count。 | - | - |
 | `tuning_config` | List[int] | 可选 | 调优参数，默认值为`None`。当前场景不支持，仅支持`None`或空List。 | - | - |
 | `x_dtype` | torch.dtype/int | 可选 | `x`的逻辑数据类型，默认值为`None`。MXFP8场景无需传入；显式传入时仅支持`torch.float8_e4m3fn`。 | - | - |
-| `weight_dtype` | torch.dtype/int | 可选 | `weight`的逻辑数据类型，默认值为`None`。MXFP8场景无需传入；MX A8W4可用原生`torch.float4_e2m1fn_x2`，或int8/uint8 packed存储并显式指定`torch_npu.float4_e2m1fn_x2`。每字节承载两个FP4，桥接层不做数值转换或重排。 | - | - |
+| `weight_dtype` | torch.dtype/int | 可选 | `weight`的逻辑数据类型，默认值为`None`。MXFP8场景无需传入；MX A8W4可用原生`torch.float4_e2m1fn_x2`，或INT8/uint8 packed存储并显式指定`torch_npu.float4_e2m1fn_x2`。每字节承载两个FP4，桥接层不做数值转换或重排。 | - | - |
 | `weight_scale_dtype` | torch.dtype/int | 可选 | `weight_scale`的逻辑数据类型，默认值为`torch_npu.float8_e8m0fnu`，当前仅支持该类型。 | - | - |
 | `x_scale_dtype` | torch.dtype/int | 可选 | `x_scale`的逻辑数据类型，默认值为`torch_npu.float8_e8m0fnu`，当前仅支持该类型。 | - | - |
 | `swiglu_mode` | int | 可选 | SwiGLU计算模式，默认值为`None`。当前Torch Extension要求显式传入2：沿最后一维前后分半，前半为激活分支，后半为线性分支。 | - | - |

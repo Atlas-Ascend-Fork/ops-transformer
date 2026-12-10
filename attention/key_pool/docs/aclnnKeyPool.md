@@ -270,7 +270,7 @@ aclnnStatus aclnnKeyPool(
     <td>normEps（double）</td>
     <td>输入</td>
     <td>表示LayerNorm的epsilon。</td>
-    <td>默认值为1e-6，取值必须大于0。有效精度为float32，不能取小到在float32精度下表示为0的正数。</td>
+    <td>默认值为1e-6，取值必须大于0。有效精度为FLOAT32，不能取小到在FLOAT32精度下表示为0的正数。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -466,7 +466,7 @@ aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/co
     末元素为`T`，且单调不减。调用方必须在调用前保证这些约束，接口不校验Device侧前缀和的元素值。
     违反约束可能导致输出错误、越界访问或设备执行异常。两段接口均返回0时，仍需检查Stream同步结果。
     即使同步成功，非法输入对应的输出也无定义。
-- `normEps`必须大于0，且不能小到在float32精度下表示为0；
+- `normEps`必须大于0，且不能小到在FLOAT32精度下表示为0；
   `rotaryMode`仅支持`0/1`。
 - `normWeightOptional`和`normBiasOptional`必须同时提供或同时为空。
 - `cosOptional`和`sinOptional`必须同时为空，当前不支持RoPE；
@@ -476,15 +476,15 @@ aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/co
   仍须提供有效的aclTensor指针，不能传空指针。
   当BSH场景的`B=0`或`S=0`，或TH场景的`T=0`，且输出为空Tensor时，接口可直接返回成功，
   不会因`cosOptional`、`sinOptional`或`sequsedOptional`传入Tensor而返回`561002`。
-- `normEps`的默认值为`1e-6`，有效精度为float32。
+- `normEps`的默认值为`1e-6`，有效精度为FLOAT32。
 - `rotaryMode`的默认值为1，取值范围是`0/1`，当前不执行RoPE。
 
 ## 调用示例
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-下面给出一个可直接编译运行的BSH调用示例。示例使用BF16的
-`hiddenStates`、`wk`、`gateWeight`和`pooledKeyOut`，使用FP32的
+下面给出一个可直接编译运行的BSH调用示例。示例使用BFLOAT16的
+`hiddenStates`、`wk`、`gateWeight`和`pooledKeyOut`，使用FLOAT32的
 `ape`、`stateCacheRef`、LayerNorm权重和偏置，并通过空指针关闭当前尚未
 实现的RoPE。示例完整代码如下：
 

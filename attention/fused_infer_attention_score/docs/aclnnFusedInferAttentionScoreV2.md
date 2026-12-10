@@ -727,7 +727,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
 
 - actualSeqLengthsKvOptional：Host侧的aclIntArray，可传入nullptr，代表不同Batch中key/value的有效Sequence Length。数据类型支持INT64。如果不指定seqlen可以传入nullptr，表示和key/value的shape的S长度相同。限制：该入参中每个batch的有效Sequence Length应该不大于key/value中对应batch的Sequence Length。seqlenKv的传入长度为1时，每个Batch使用相同seqlenKv；传入长度大于等于Batch时取seqlenKv的前Batch个数。其他长度不支持。
 
-- int8量化相关入参数量与输入、输出数据格式的综合限制：
+- INT8量化相关入参数量与输入、输出数据格式的综合限制：
 
   - 输入为INT8，输出为INT8的场景：入参deqScale1、quantScale1、deqScale2、quantScale2需要同时存在，quantOffset2可选，不传时默认为0。
   - 输入为INT8，输出为FLOAT16的场景：入参deqScale1、quantScale1、deqScale2需要同时存在，若存在入参quantOffset2或quantScale2（即不为nullptr），则报错并返回。
@@ -737,7 +737,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
 
 - 伪量化参数antiquantScale和antiquantOffset约束：
 
-  - 仅支持kv_dtype为int8的伪量化场景。
+  - 仅支持kv_dtype为INT8的伪量化场景。
   - per-channel模式：两个参数的shape可支持\(2, N, 1, D\)，\(2, N, D\)，\(2, H\)，N为numKeyValueHeads。参数数据类型和query数据类型相同，antiquantMode置0。
   - per-tensor模式：两个参数的shape均为(2)，数据类型和query数据类型相同，antiquantMode置0。
   - per-token模式：两个参数的shape均为\(2, B, S\)，数据类型固定为FLOAT32，antiquantMode置1。
@@ -1091,7 +1091,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
     - 不支持PageAttention，不能与blockTable参数一起开启。
 
     <!-- npu="910b" id31 -->
-    - <term>Atlas A2系列产品</term>：不支持Q为BF16/FP16、KV为INT4的场景。
+    - <term>Atlas A2系列产品</term>：不支持Q为BFLOAT16/FLOAT16、KV为INT4的场景。
     <!-- end id31 -->
 
   - kv左padding场景：
@@ -1102,10 +1102,10 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
     - 不支持PageAttention，不能与blockTable参数一起开启。
 
     <!-- npu="910b" id32 -->
-    - <term>Atlas A2系列产品</term>：不支持Q为BF16/FP16、KV为INT4的场景。
+    - <term>Atlas A2系列产品</term>：不支持Q为BFLOAT16/FLOAT16、KV为INT4的场景。
     <!-- end id32 -->
 
-  - 输出为int8时，quantScale2和quantOffset2为per-channel时，暂不支持左padding、Ring Attention或者D非32字节对齐的场景。
+  - 输出为INT8时，quantScale2和quantOffset2为per-channel时，暂不支持左padding、Ring Attention或者D非32字节对齐的场景。
   - 输出为INT8时，暂不支持sparse为band且preTokens/nextTokens为负数。
   - 输出为INT8时，入参quantOffset2传入非空指针和非空tensor值，并且sparseMode、preTokens和nextTokens满足以下条件，矩阵会存在某几行不参与计算的情况，导致计算结果误差，该场景会拦截（解决方案：如果希望该场景不被拦截，需要在FIA接口外部做后量化操作，不在FIA接口内部开启）：
 
@@ -1130,7 +1130,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
     - 公共前缀的S加上key或value的S的结果，要满足原先key或value的S的限制。
     - prefix不支持PageAttention场景、不支持左padding场景、不支持tensorlist场景。
     - prefix场景，sparse为0或1时，如果传入attenMask，则S2需大于等于actualSharedPrefixLen与key的S长度之和
-    - prefix场景，不支持输入qkv全部为int8的情况。
+    - prefix场景，不支持输入qkv全部为INT8的情况。
   - kv伪量化参数分离：
 
     <!-- npu="910b" id34 -->
@@ -1138,7 +1138,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
       - keyAntiquantMode和valueAntiquantMode需要保持一致。
       - keyAntiquantScale和valueAntiquantScale要么都为空，要么都不为空；keyAntiquantOffset和valueAntiquantOffset要么都为空，要么都不为空。
       - keyAntiquantScale和valueAntiquantScale都不为空时，其shape需要保持一致；keyAntiquantOffset和valueAntiquantOffset都不为空时，其shape需要保持一致
-      - 仅支持per-token和per-channel模式，per-token模式下要求两个参数的shape均为\(B, S\)，数据类型固定为FLOAT32；per-channel模式下要求两个参数的shape为\(N, D\)，\(N, 1, D\)或\(H\)，数据类型固定为BF16。
+      - 仅支持per-token和per-channel模式，per-token模式下要求两个参数的shape均为\(B, S\)，数据类型固定为FLOAT32；per-channel模式下要求两个参数的shape为\(N, D\)，\(N, 1, D\)或\(H\)，数据类型固定为BFLOAT16。
       - 当伪量化参数和KV分离量化参数同时传入时，以KV分离量化参数为准。
       - keyAntiquantScale与valueAntiquantScale非空场景，要求query的s小于等于16。
       - keyAntiquantScale与valueAntiquantScale非空场景，要求query的dtype为BFLOAT16,key、value的dtype为INT8，输出的dtype为BFLOAT16。
@@ -1163,7 +1163,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
     - blockSize是用户自定义的参数，该参数的取值会影响page attention的性能，在开启page attention场景下，blockSize需要传入非0值，且blockSize最大不超过512。通常情况下，page attention可以提高吞吐量，但会带来性能上的下降。
     - page attention场景下，当query的inputLayout为BNSD时，kv cache排布支持BnBsH（blocknum, blocksize, H）和BnNBsD（blocknum, KV_N, blocksize, D）两种格式，当query的inputLayout为BSH、BSND时，kv cache排布只支持BnBsH一种格式。blocknum不能小于根据actualSeqLengthsKv和blockSize计算的每个batch的block数量之和。且key和value的shape需保证一致。
     - page attention场景下，kv cache排布为BnNBsD时性能通常优于kv cache排布为BnBsH时的性能，建议优先选择BnNBsD格式。
-    - page attention开启场景下，当输入kv cache排布格式为BnBsH，且numKeyValueHeads * headDim超过64k时，受硬件指令约束，会被拦截报错，可通过开启GQA（减小numKeyValueHeads）或调整kv cache排布格式为BnNBsD解决。
+    - page attention开启场景下，当输入kv cache排布格式为BnBsH，且numKeyValueHeads * headDim超过64K时，受硬件指令约束，会被拦截报错，可通过开启GQA（减小numKeyValueHeads）或调整kv cache排布格式为BnNBsD解决。
     - page attention不支持tensorlist场景，不支持左padding场景。
     - page attention场景下，必须传入actualSeqLengthsKv。
     - page attention场景下，blockTable必须为二维，第一维长度需等于B，第二维长度不能小于maxBlockNumPerSeq（maxBlockNumPerSeq为每个batch中最大actualSeqLengthsKv对应的block数量）。
@@ -1176,7 +1176,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
   - kv左padding场景：
 
     <!-- npu="910b" id38 -->
-    - <term>Atlas A2系列产品</term>：不支持Q为BF16/FP16、KV为INT4(INT32)的场景。
+    - <term>Atlas A2系列产品</term>：不支持Q为BFLOAT16/FLOAT16、KV为INT4(INT32)的场景。
     <!-- end id38 -->
     - kvCache的搬运起点计算公式为：KV_S - kvPaddingSize - actualSeqLengthsKv。kvCache的搬运终点计算公式为：KV_S - kvPaddingSize。其中kvCache的搬运起点或终点小于0时，返回数据结果为全0。
     - kvPaddingSize小于0时将被置为0。

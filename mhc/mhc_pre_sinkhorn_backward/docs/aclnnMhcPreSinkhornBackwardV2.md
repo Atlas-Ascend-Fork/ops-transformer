@@ -27,10 +27,10 @@
 
   - **Cube计算模式**：该接口在Cube中默认使用HF32计算模式（与premix能力合入前一致）。
     <!-- npu="A3,910b" id7 -->
-    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：可通过可选属性`enableHf32`（V2接口传入，默认true）控制，传入false时切换为FP32计算模式。
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：可通过可选属性`enableHf32`（V2接口传入，默认true）控制，传入false时切换为FLOAT32计算模式。
     <!-- end id7 -->
     <!-- npu="950" id8 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：支持通过可选属性`enableHf32`切换Cube计算模式，默认值为`true`，使用HF32计算。传入`false`时使用FP32计算模式。
+    - <term>Ascend 950PR&950DT系列产品</term>：支持通过可选属性`enableHf32`切换Cube计算模式，默认值为`true`，使用HF32计算。传入`false`时使用FLOAT32计算模式。
     <!-- end id8 -->
 
 - **计算公式**：
@@ -511,7 +511,7 @@ aclnnStatus aclnnMhcPreSinkhornBackwardV2(
     <td>enableHf32（bool）</td>
     <td>输入</td>
     <td>可选属性（仅V2接口），表示Cube是否启用HF32计算模式。</td>
-    <td>可为true（默认，与V1接口一致）。传入false切换为FP32。</td>
+    <td>可为true（默认，与V1接口一致）。传入false切换为FLOAT32。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>

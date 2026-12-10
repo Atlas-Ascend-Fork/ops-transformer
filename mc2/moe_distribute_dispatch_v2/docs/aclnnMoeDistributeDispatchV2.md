@@ -506,7 +506,7 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
         - RoCE（`commAlg="hierarchy"`）不支持共享专家，`sharedExpertRankNum > 0`直接报错；`sharedExpertRankNum=0`时，`sharedExpertNum=0`或默认值1均表示未启用共享专家。
         - RoCE不支持`low_latency_dispatch`和`low_latency_combine`接口，请使用ACLNN或torch_npu V2接口。
         - RoCE（`commAlg="hierarchy"`）仅支持`quantMode=0`（非量化）、`quantMode=4`（`MX_QUANT`）或`quantMode=5`（`MX_QUANT_CLIP`）；其他取值均直接报错。模式4和5的`scalesOptional`必须传空指针。
-        - 对于RoCE（`commAlg="hierarchy"`），`expertScalesOptional`必须传入形状为`(BS, K)`的有效FP32 ND Tensor，`elasticInfoOptional`和`performanceInfoOptional`必须传空指针。
+        - 对于RoCE（`commAlg="hierarchy"`），`expertScalesOptional`必须传入形状为`(BS, K)`的有效FLOAT32 ND Tensor，`elasticInfoOptional`和`performanceInfoOptional`必须传空指针。
         - `groupTp`当前版本不支持，传空字符串即可。
         - `tpWorldSize`当前版本不支持，传0即可。
         - `tpRankId`当前版本不支持，传0即可。
@@ -724,7 +724,7 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
           <!-- npu="910b" id16 -->
           - <term>Atlas A2系列产品</term>：
               - commAlg为""或nullptr：依HCCL环境变量选择"fullmesh"或"hierarchy"公式。
-              - commAlg为"fullmesh"：当`x`的数据类型为`INT32`时，设置大小要求(≥ 2 \* (BS \* epWorldSize \* min(localExpertNum, K) \* (H \* sizeof(int32) + 32Byte) + 2MB))；其他数据类型设置大小要求(≥ 2 \* (BS \* epWorldSize \* min(localExpertNum, K) \* H \* sizeof(uint16) + 2MB))。
+              - commAlg为"fullmesh"：当`x`的数据类型为`INT32`时，设置大小要求(≥ 2 \* (BS \* epWorldSize \* min(localExpertNum, K) \* (H \* sizeof(INT32) + 32Byte) + 2MB))；其他数据类型设置大小要求(≥ 2 \* (BS \* epWorldSize \* min(localExpertNum, K) \* H \* sizeof(uint16) + 2MB))。
               - commAlg为"hierarchy"：设置大小要求(≥ (`moeExpertNum` + `epWorldSize` / 4) \* Align512(`maxBS` \* (`H` \* 2 + 16 \* Align8(`K`))) \* 1Byte + 8MB，其中Align8(x) = ((x + 8 - 1) / 8) \* 8，Align512(x) = ((x + 512 - 1) / 512) \* 512)。
           <!-- end id16 -->
           <!-- npu="A3" id17 -->

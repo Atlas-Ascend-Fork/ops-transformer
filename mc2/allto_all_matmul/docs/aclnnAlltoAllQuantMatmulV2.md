@@ -39,7 +39,7 @@
       output = output + bias
       $$
 
-    - K-C动态量化场景（A16W8、A16W4，x1为FP16/BF16，量化系数由算子按token动态计算）：
+    - K-C动态量化场景（A16W8、A16W4，x1为FLOAT16/BFLOAT16，量化系数由算子按token动态计算）：
 
       $$
       commOut = AlltoAll(x1.view(rankSize, BS/rankSize, H)) \\

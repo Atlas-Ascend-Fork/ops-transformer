@@ -393,8 +393,8 @@ aclnnStatus aclnnLightningIndexerGrad(
   - B（Batch）：取值范围为1\~1024。
   - N（Head-Num）：取值为1\~64。
   - G（Group）：取值为N。
-  - S1（Seq-LengthQ）：取值范围为1\~128k。
-  - S2（Seq-LengthK）：取值范围为topK\~128k。
+  - S1（Seq-LengthQ）：取值范围为1\~128K。
+  - S2（Seq-LengthK）：取值范围为topK\~128K。
   - D（Head-Dim）：取值为128。
   - TopK：取值为2048。
 

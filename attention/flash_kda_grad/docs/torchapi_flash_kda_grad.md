@@ -68,7 +68,7 @@ $$
 
 反向对上述损失计算`(dq,dk,dv,dh0,dg,dbeta,dA,dBias)`，其中`dA`是对`A_log`的梯度。开启Q/K归一化反向时，`dq/dk`对应归一化前的输入。`dht=None`表示损失不包含最终状态项。
 
-实现固定按64个token分块，head维度为128。默认在反向kernel内重算七项缓存；设置`disable_recompute=True`后使用保存缓存。保存的`chunk_states`为bfloat16，重算状态缓冲和状态梯度为float32；主机自动选择persistent或staged流水，主反向只下发一个计算kernel。
+实现固定按64个token分块，head维度为128。默认在反向kernel内重算七项缓存；设置`disable_recompute=True`后使用保存缓存。保存的`chunk_states`为bfloat16，重算状态缓冲和状态梯度为FLOAT32；主机自动选择persistent或staged流水，主反向只下发一个计算kernel。
 
 ## 函数原型
 
@@ -155,26 +155,26 @@ cann_ops_transformer.flash_kda_grad(
 | q | Tensor | 必选 | 查询张量。开启Q/K归一化反向时，传前向保存的`q_norm`；关闭时传原始Q。 | bfloat16 | ND | 见[输入布局](#输入布局)。 |
 | k | Tensor | 必选 | 键张量，形状与q相同。开启Q/K归一化反向时传前向保存的`k_norm`。 | bfloat16 | ND | 与`q`相同。 |
 | v | Tensor | 必选 | 前向使用的原始Value张量。 | bfloat16 | ND | 见[输入布局](#输入布局)。 |
-| g | Tensor | 必选 | Gate输入。融合gate时为激活前输入，且必须为bfloat16；未融合时为已处理的单步log gate，且必须为float32。 | bfloat16、float32 | ND | 见[输入布局](#输入布局)。 |
-| beta | Tensor | 必选 | 更新系数输入。融合sigmoid时为激活前输入，且必须为bfloat16；未融合时为已激活的系数，且必须为float32。 | bfloat16、float32 | ND | 见[输入布局](#输入布局)。 |
+| g | Tensor | 必选 | Gate输入。融合gate时为激活前输入，且必须为bfloat16；未融合时为已处理的单步log gate，且必须为FLOAT32。 | bfloat16、FLOAT32 | ND | 见[输入布局](#输入布局)。 |
+| beta | Tensor | 必选 | 更新系数输入。融合sigmoid时为激活前输入，且必须为bfloat16；未融合时为已激活的系数，且必须为FLOAT32。 | bfloat16、FLOAT32 | ND | 见[输入布局](#输入布局)。 |
 | do | Tensor | 必选 | 前向输出的上游梯度。必须提供Tensor；仅对最终状态求导时，传形状匹配的零Tensor。 | bfloat16 | ND | 见[输入布局](#输入布局)。 |
-| dht | Tensor | 可选 | 最终状态的上游梯度，默认`None`，按零梯度处理。 | float32 | ND | `(B,Nv,128,128)` |
+| dht | Tensor | 可选 | 最终状态的上游梯度，默认`None`，按零梯度处理。 | FLOAT32 | ND | `(B,Nv,128,128)` |
 | Aqk | Tensor | 必选 | 前向因果QK矩阵缓存，包含scale。必传，无默认值，须通过关键字传入；两种重算模式均不重算该项。 | bfloat16 | ND | 见[前向缓存布局](#前向缓存布局)。 |
 | Akk | Tensor | 必选 | 前向WY变换的块内逆矩阵缓存。必传，无默认值，须通过关键字传入。 | bfloat16 | ND | 见[前向缓存布局](#前向缓存布局)。 |
 | metadata | Tensor | 可选 | 反向调度信息，默认`None`，但执行时必须提供`flash_kda_grad_metadata`的返回值。 | int32 | ND | `(1760,)` |
-| initial_state | Tensor | 可选 | 前向初始状态，默认`None`。重算时`None`表示零初态，非零初态必须显式传入；该参数是否为`None`还决定是否返回dh0。 | float32 | ND | `(B,Nv,128,128)` |
+| initial_state | Tensor | 可选 | 前向初始状态，默认`None`。重算时`None`表示零初态，非零初态必须显式传入；该参数是否为`None`还决定是否返回dh0。 | FLOAT32 | ND | `(B,Nv,128,128)` |
 | chunk_states | Tensor | 可选 | 各chunk入口状态，默认`None`。保存缓存模式必传。 | bfloat16 | ND | 见[前向缓存布局](#前向缓存布局)。 |
 | w | Tensor | 可选 | WY变换后的Key缓存，默认`None`。保存缓存模式必传。 | bfloat16 | ND | 见[前向缓存布局](#前向缓存布局)。 |
 | u | Tensor | 可选 | WY变换后的Value缓存，默认`None`。保存缓存模式须提供，保持前向缓存协议完整。 | bfloat16 | ND | 见[前向缓存布局](#前向缓存布局)。 |
 | v_new | Tensor | 可选 | 结合chunk入口状态修正后的Value缓存，默认`None`。保存缓存模式必传。 | bfloat16 | ND | 见[前向缓存布局](#前向缓存布局)。 |
 | qg | Tensor | 可选 | 结合累计gate的Q缓存，不包含scale，默认`None`。保存缓存模式必传。 | bfloat16 | ND | 见[前向缓存布局](#前向缓存布局)。 |
 | kg | Tensor | 可选 | 结合累计gate的K缓存，默认`None`。保存缓存模式必传。 | bfloat16 | ND | 见[前向缓存布局](#前向缓存布局)。 |
-| g_cumsum | Tensor | 可选 | chunk内累计log gate，默认`None`。保存缓存模式必传，不能用原始g替代。 | float32 | ND | 见[前向缓存布局](#前向缓存布局)。 |
-| q_rstd | Tensor | 可选 | 前向Q归一化的逆范数，默认`None`。开启Q/K归一化反向时必传。 | float32 | ND | 见[前向缓存布局](#前向缓存布局)。 |
-| k_rstd | Tensor | 可选 | 前向K归一化的逆范数，默认`None`。开启Q/K归一化反向时必传。 | float32 | ND | 见[前向缓存布局](#前向缓存布局)。 |
-| beta_sigmoid | Tensor | 可选 | 前向激活后的beta，默认`None`。融合beta sigmoid时必传；负特征值模式下已包含系数2。 | float32 | ND | 见[前向缓存布局](#前向缓存布局)。 |
-| A_log | Tensor | 可选 | 每个value head的gate参数，默认`None`。融合gate时必传。 | float32 | ND | `(Nv,)` |
-| dt_bias | Tensor | 可选 | Gate偏置，默认`None`，按零偏置处理。 | float32 | ND | `(Nv,128) / (Nv*128,)` |
+| g_cumsum | Tensor | 可选 | chunk内累计log gate，默认`None`。保存缓存模式必传，不能用原始g替代。 | FLOAT32 | ND | 见[前向缓存布局](#前向缓存布局)。 |
+| q_rstd | Tensor | 可选 | 前向Q归一化的逆范数，默认`None`。开启Q/K归一化反向时必传。 | FLOAT32 | ND | 见[前向缓存布局](#前向缓存布局)。 |
+| k_rstd | Tensor | 可选 | 前向K归一化的逆范数，默认`None`。开启Q/K归一化反向时必传。 | FLOAT32 | ND | 见[前向缓存布局](#前向缓存布局)。 |
+| beta_sigmoid | Tensor | 可选 | 前向激活后的beta，默认`None`。融合beta sigmoid时必传；负特征值模式下已包含系数2。 | FLOAT32 | ND | 见[前向缓存布局](#前向缓存布局)。 |
+| A_log | Tensor | 可选 | 每个value head的gate参数，默认`None`。融合gate时必传。 | FLOAT32 | ND | `(Nv,)` |
+| dt_bias | Tensor | 可选 | Gate偏置，默认`None`，按零偏置处理。 | FLOAT32 | ND | `(Nv,128) / (Nv*128,)` |
 | cu_seqlens | Tensor | 可选 | TND序列边界，默认`None`。主反向可省略；显式提供时须与metadata描述的边界一致。 | int32 | ND | `(B+1,)` |
 | cu_seqlens_cpu | List[int] | 可选 | 预留参数，默认`None`，当前仅允许`None`。 | - | - | - |
 | seqused | Tensor | 可选 | BNSD/BSND有效长度，默认`None`。主反向可省略；显式提供时须与metadata一致。 | int32 | ND | `(B,)` |
@@ -204,12 +204,12 @@ cann_ops_transformer.flash_kda_grad(
 
 | 缓存 | TND | BNSD / BSND | 数据类型 |
 | --- | --- | --- | --- |
-| q_rstd, k_rstd | `(Nqk,T)` | `(B,Nqk,S)` | float32 |
-| beta_sigmoid | `(Nv,T)` | `(B,Nv,S)` | float32 |
+| q_rstd, k_rstd | `(Nqk,T)` | `(B,Nqk,S)` | FLOAT32 |
+| beta_sigmoid | `(Nv,T)` | `(B,Nv,S)` | FLOAT32 |
 | Aqk, Akk | `(Nv,T,64)` | `(B,Nv,S,64)` | bfloat16 |
 | w, qg, kg | `(Nv,T,128)` | `(B,Nv,S,128)` | bfloat16 |
 | u, v_new | `(Nv,T,128)` | `(B,Nv,S,128)` | bfloat16 |
-| g_cumsum | `(Nv,T,128)` | `(B,Nv,S,128)` | float32 |
+| g_cumsum | `(Nv,T,128)` | `(B,Nv,S,128)` | FLOAT32 |
 | chunk_states | `(Nc,Nv,128,128)` | `(B,Cmax,Nv,128,128)` | bfloat16 |
 
 `Cmax=ceil(S/64)`，`Nc=ceil(T/64)+B`。TND的状态缓存包含预留槽位：序列b的第j个chunk使用`floor(cu_seqlens[b]/64)+b+j`，仅消费该序列的`ceil(length_b/64)`个有效位置。Aqk/Akk按token行寻址，最后64列表示块内列。尾块仅消费有效的`r×r`区域（`r`为该块有效token数），未写的尾列不参与计算，由算子在内部工作区补零；保存缓存与重算模式遵循相同约束。
@@ -241,11 +241,11 @@ cann_ops_transformer.flash_kda_grad(
 | dq | Tensor | 必选 | Q梯度。开启归一化时已包含L2归一化反向；GQA下已沿对应value heads求和。 | bfloat16 | ND | 与`q`相同。 |
 | dk | Tensor | 必选 | K梯度，归一化和GQA语义与dq一致。 | bfloat16 | ND | 与`k`相同。 |
 | dv | Tensor | 必选 | V梯度，形状和逻辑布局与v相同。 | bfloat16 | ND | 与`v`相同。 |
-| dh0 | Tensor | 可选 | 初始状态梯度。`initial_state=None`时返回`None`，否则返回float32 Tensor。 | float32 | ND | `(B,Nv,128,128)` |
+| dh0 | Tensor | 可选 | 初始状态梯度。`initial_state=None`时返回`None`，否则返回FLOAT32 Tensor。 | FLOAT32 | ND | `(B,Nv,128,128)` |
 | dg | Tensor | 必选 | Gate输入梯度，保持g的dtype和形状；未融合时为对单步log gate的梯度。 | g.dtype | ND | 与`g`相同。 |
 | dbeta | Tensor | 必选 | Beta输入梯度，形状与beta相同，dtype由dbeta_dtype决定；未融合时为对激活后系数的梯度。 | beta.dtype / bfloat16 | ND | 与`beta`相同。 |
-| dA | Tensor | 可选 | 对A_log的梯度。关闭gate融合时返回`None`。 | float32 | ND | `(Nv,)` |
-| dBias | Tensor | 可选 | 对dt_bias的梯度，形状与dt_bias相同。关闭gate融合或`dt_bias=None`时返回`None`。 | float32 | ND | 与`dt_bias`相同。 |
+| dA | Tensor | 可选 | 对A_log的梯度。关闭gate融合时返回`None`。 | FLOAT32 | ND | `(Nv,)` |
+| dBias | Tensor | 可选 | 对dt_bias的梯度，形状与dt_bias相同。关闭gate融合或`dt_bias=None`时返回`None`。 | FLOAT32 | ND | 与`dt_bias`相同。 |
 
 ## 约束说明
 
@@ -254,16 +254,16 @@ cann_ops_transformer.flash_kda_grad(
 - 该接口用于训练反向的单算子模式调用，实际计算仅在NPU上执行。Meta/FakeTensor用于输出规格推导，不能代替设备计算验证。
 - `B>=1`、`S>=0`、`T>=0`，`1<=Nqk<=Nv`且`Nv % Nqk == 0`，head维度固定为128。metadata 的整数维度须能用 int32 表示。ABI v2 的反向 metadata 固定为 `(1760,)`。与FlashKDA联合使用时，还需满足前向接口的规格。
 - 实际使用的输入、缓存和metadata位于同一NPU；调用前设置当前设备。长度和metadata张量必须连续。Q/K/V 及当前路径实际读取的缓存必须满足末维 `stride(-1) == 1`，外层 stride 可保留。保留前向返回的缓存视图，不能自行按输入布局转置所有缓存。do/dht的不满足传输要求的视图由主机按需整理。
-- `do`必须为bfloat16 Tensor；`dht`可以为`None`。提供`initial_state`时，kernel写出float32的dh0，Torch接口返回该Tensor。未提供时，kernel跳过最终dh0写回，Torch接口返回`None`。反向块间需要的状态梯度仍正常传递。
-- dA由主kernel直接写入连续的FP32向量。其他输出不保证连续存储，下游要求连续Tensor时调用`.contiguous()`。BNSD/BSND的padding梯度行写零；空序列在返回dh0时传递dht，缺省dht则传递零梯度。
+- `do`必须为bfloat16 Tensor；`dht`可以为`None`。提供`initial_state`时，kernel写出FLOAT32的dh0，Torch接口返回该Tensor。未提供时，kernel跳过最终dh0写回，Torch接口返回`None`。反向块间需要的状态梯度仍正常传递。
+- dA由主kernel直接写入连续的FLOAT32向量。其他输出不保证连续存储，下游要求连续Tensor时调用`.contiguous()`。BNSD/BSND的padding梯度行写零；空序列在返回dh0时传递dht，缺省dht则传递零梯度。
 
 ### 缓存与融合约束
 
-- 所有缓存来自同一次前向，布局、scale、初始状态和融合属性与前向一致。主接口不会重新归一化原始Q/K；开启归一化反向时，必须传入前向保存的q_norm/k_norm及float32逆范数。
-- 融合gate时g必须为bfloat16并提供float32的A_log；未融合时g必须为float32的单步log gate。融合beta sigmoid时beta必须为bfloat16并提供float32的beta_sigmoid；未融合时beta必须为float32的已激活系数。
+- 所有缓存来自同一次前向，布局、scale、初始状态和融合属性与前向一致。主接口不会重新归一化原始Q/K；开启归一化反向时，必须传入前向保存的q_norm/k_norm及FLOAT32逆范数。
+- 融合gate时g必须为bfloat16并提供FLOAT32的A_log；未融合时g必须为FLOAT32的单步log gate。融合beta sigmoid时beta必须为bfloat16并提供FLOAT32的beta_sigmoid；未融合时beta必须为FLOAT32的已激活系数。
 - `allow_neg_eigval=True`要求开启beta sigmoid融合，beta_sigmoid中已包含系数2。关闭gate融合时不返回dA/dBias；没有dt_bias时不返回dBias。
 - 重算可以省略的缓存仅限[缓存与重算模式](#缓存与重算模式)列出的七项，Aqk/Akk、所需的逆范数及激活缓存仍须保留。重算与保存缓存可能受不同的中间舍入影响，不要求两种模式逐位相等。
-- `dbeta_dtype`不会改变beta的输入要求；beta为float32时可显式请求bfloat16的dbeta，beta为bfloat16时不能据此请求float32输出。
+- `dbeta_dtype`不会改变beta的输入要求；beta为FLOAT32时可显式请求bfloat16的dbeta，beta为bfloat16时不能据此请求FLOAT32输出。
 
 ### 序列长度与metadata约束
 
