@@ -168,8 +168,8 @@ cann_ops_transformer.flash_attn(
 | seqused_q | Tensor | Optional | Specifies the actual sequence length used in each batch, to truncate redundant computation | int32 | ND | (B,)
 | seqused_kv | Tensor | Optional | Specifies the actual sequence length used in each batch, to truncate redundant computation | int32 | ND | (B,)
 | batch_size | int | Optional | Batch size. If not passed in, it is derived from cu_seqlens_q or seqused_q. Default value is None | int32 | - | - |
-| max_seqlen_q | int | Optional | Specifies the upper limit of the query q sequence length, and should be passed when seeking optimal performance. With a non-TND layout_q, if seqused_q is omitted, this value must be provided and must equal the physical Q sequence length. | int32 | - | - |
-| max_seqlen_kv | int | Optional | Specifies the upper limit of the key k and value v sequence lengths, and should be passed when seeking optimal performance. With a non-TND layout_kv, if seqused_kv is omitted, this value must be provided and must equal the physical KV sequence length. | int32 | - | - |
+| max_seqlen_q | int | Optional | Specifies the maximum effective sequence length of query q, and should be passed when seeking optimal performance | int32 | - | - |
+| max_seqlen_kv | int | Optional | Specifies the maximum effective sequence length of key k and value v, and should be passed when seeking optimal performance | int32 | - | - |
 | mask_mode | int | Optional | Mask mode | int32 | - | - |
 | win_left | int | Optional | Left boundary of window | int32 | - | - |
 | win_right | int | Optional | Right boundary of window | int32 | - | - |
@@ -204,8 +204,8 @@ cann_ops_transformer.flash_attn(
 | attn_mask | Tensor | Optional | Mask matrix. | int8 | ND | (2048, 2048)
 | win_left | int | Optional | Left boundary of the window. | int32 | - | - |
 | win_right | int | Optional | Right boundary of the window. | int32 | - | - |
-| max_seqlen_q | int | Optional | Specifies the upper limit of the q sequence length, and should be passed when seeking optimal performance. With a non-TND layout_q, if seqused_q is omitted, this value must be provided and must equal the physical Q sequence length. | int32 | - | - |
-| max_seqlen_kv | int | Optional | Specifies the upper limit of the k and v sequence lengths, and should be passed when seeking optimal performance. With a non-TND layout_kv, if seqused_kv is omitted, this value must be provided and must equal the physical KV sequence length. | int32 | - | - |
+| max_seqlen_q | int | Optional | Specifies the maximum effective sequence length of q, and should be passed when seeking optimal performance | int32 | - | - |
+| max_seqlen_kv | int | Optional | Specifies the maximum effective sequence length of k and v, and should be passed when seeking optimal performance | int32 | - | - |
 | layout_q | string | Optional | Defines input q tensor layout format. | string | - | - |
 | layout_kv | string | Optional | Defines input k and v tensor layout format. | string | - | - |
 | layout_out | string | Optional | Defines output tensor layout format. | string | - | - |
@@ -251,6 +251,11 @@ cann_ops_transformer.flash_attn(
 - The parameters cu_seqlens_q, cu_seqlens_kv, seqused_q, seqused_kv, block_table, and attn_mask are tensors. Since the operator cannot obtain the actual values of the tensors during the Tiling phase, the tiling side does not validate the values, and you must ensure their correctness. If invalid values are passed in for these parameters, undefined behavior occurs, such as precision issues or program crashes caused by invalid memory access.
 - The input parameters of flash_attn_metadata and flash_attn must be consistent when the APIs are called. Since the operator is called in two phases through two APIs, the operator cannot validate the consistency itself, and you must ensure correctness. If inconsistent parameters are passed in, undefined behavior occurs, such as precision issues or program crashes caused by invalid memory access.
 - **Optimal performance constraint**: For optimal performance, pass both `max_seqlen_q` and `max_seqlen_kv` to both `flash_attn_metadata` and `flash_attn`, as optimal performance cannot be guaranteed if either parameter is omitted.
+  When you pass these parameters, we recommend using the maximum effective sequence length in the current batch for each side.
+  - For `BSND`, `BNSD`, and `TND` layouts, if you pass `seqused_q`, use its maximum value for `max_seqlen_q`, and if you pass `seqused_kv`, use its maximum value for `max_seqlen_kv`.
+  - If you omit `seqused_q` or `seqused_kv` for a side, each sequence on that side uses its full physical length. Use the maximum physical sequence length for that side.
+    - For `BSND` and `BNSD` layouts, set `max_seqlen_q` and `max_seqlen_kv` to the lengths of the `S` dimensions of `q` and `k`, respectively.
+    - For `TND` layout, set `max_seqlen_q` and `max_seqlen_kv` to the largest difference between adjacent entries in `cu_seqlens_q` and `cu_seqlens_kv`, respectively.
 
 ### Feature Parameter Group
 
@@ -633,7 +638,7 @@ When block_table is not empty, Paged Attention is enabled.
             <td>None</td>
             <td>                <ul>
                     <li>When layout_q is TND, seqused_q is optional.</li>
-                    <li>When layout_q is not TND, pass one of the two: seqused_q or max_seqlen_q.</li>
+                    <li>When layout_q is not TND, pass at least one of seqused_q and max_seqlen_q.</li>
                 </ul>
             </td>
         </tr>
@@ -644,7 +649,7 @@ When block_table is not empty, Paged Attention is enabled.
             <td>                <ul>
                     <li>When layout_kv is TND, seqused_kv is optional.</li>
                     <li>When layout_kv is PA, seqused_kv must be passed in.</li>
-                    <li>When layout_kv is not TND and not PA, pass one of the two: seqused_kv or max_seqlen_kv.</li>
+                    <li>When layout_kv is not TND and not PA, pass at least one of seqused_kv and max_seqlen_kv.</li>
                 </ul>
             </td>
         </tr>
@@ -681,12 +686,12 @@ When block_table is not empty, Paged Attention is enabled.
             </td>
             <td rowspan="2">Optional parameter</td>
             <td rowspan="2">                <ul>
-                    <li>The value must be greater than or equal to -1; if passed in, it must be equal to the actual maximum sequence length; otherwise, the behavior is undefined.</li>
+                    <li>The value must be greater than or equal to -1. If provided, it should equal the maximum effective sequence length.</li>
                 </ul>
             </td>
             <td>                <ul>
                     <li>When layout_q is TND, max_seqlen_q is optional.</li>
-                    <li>When layout_q is not TND, pass one of the two: max_seqlen_q and seqused_q.</li>
+                    <li>When layout_q is not TND, pass at least one of max_seqlen_q and seqused_q. If seqused_q is omitted, max_seqlen_q must equal the length of the physical S dimension of q.</li>
                 </ul>
             </td>
         </tr>
@@ -694,21 +699,19 @@ When block_table is not empty, Paged Attention is enabled.
             <td>max_seqlen_kv</td>
             <td>                <ul>
                     <li>When layout_kv is TND or PA, max_seqlen_kv is optional.</li>
-                    <li>When layout_kv is not TND and not PA, pass one of the two: max_seqlen_kv and seqused_kv.</li>
+                    <li>When layout_kv is not TND and not PA, pass at least one of max_seqlen_kv and seqused_kv. If seqused_kv is omitted, max_seqlen_kv must equal the length of the physical S dimension of k.</li>
                 </ul>
             </td>
         </tr>
         </tbody>
 </table>
 
-Combination relationship between layout_q, layout_kv, and SeqLens parameters:
+**Sequence lengths in TND layout**
 
-- When layout_q is not TND, pass one of the two: seqused_q and max_seqlen_q; passing cu_seqlens_q is not supported. When layout_q is TND, cu_seqlens_q must be passed in, and both seqused_q and max_seqlen_q are optional parameters.
-- When layout_kv is neither TND nor PA, pass one of the two: seqused_kv or max_seqlen_kv. Passing cu_seqlens_kv is not supported. When layout_kv is PA, seqused_kv must be passed in and max_seqlen_kv is an optional parameter. When layout_kv is TND, cu_seqlens_kv must be passed in and both seqused_kv and max_seqlen_kv are optional parameters.
+When you pass `seqused`, each sequence's effective length must not exceed its physical length, which is the difference between the corresponding adjacent entries in `cu_seqlens`.
 
-- For Q or KV in TND layout, the difference between adjacent `cu_seqlens` entries gives the physical length of each batch. If the corresponding `seqused` is provided, it gives the effective length, which must not exceed the physical length for each batch b.
-  - For TND Q with `seqused_q`, `cu_seqlens_q[b+1] - cu_seqlens_q[b] >= seqused_q[b]`.
-  - For TND KV with `seqused_kv`, `cu_seqlens_kv[b+1] - cu_seqlens_kv[b] >= seqused_kv[b]`.
+- Q must satisfy `cu_seqlens_q[b+1] - cu_seqlens_q[b] >= seqused_q[b]`.
+- KV must satisfy `cu_seqlens_kv[b+1] - cu_seqlens_kv[b] >= seqused_kv[b]`.
 
 #### Sinks Parameter Group
 
