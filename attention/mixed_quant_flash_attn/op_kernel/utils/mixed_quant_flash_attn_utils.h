@@ -99,11 +99,6 @@ struct GmLayoutParams<GmFormat::BNDS> {
 };
 
 template <>
-struct GmLayoutParams<GmFormat::PA_NZ_V_SCALE> {
-    static constexpr FormatCategory CATEGORY = FormatCategory::GM_V_SCALE_PA_NZ;
-};
-
-template <>
 struct GmLayout<GmFormat::BNDS> {
     AscendC::Shape<uint32_t, uint32_t, uint32_t, uint32_t> shape;
     AscendC::Stride<uint64_t, uint64_t, uint64_t, uint64_t> stride;
@@ -117,31 +112,6 @@ struct GmLayout<GmFormat::BNDS> {
         uint64_t nStride = dStride * d;
         uint64_t bStride = nStride * n;
         stride = AscendC::MakeStride(bStride, nStride, dStride, sStride);
-    }
-};
-
-template <>
-struct GmLayout<GmFormat::PA_NZ_V_SCALE> {
-    AscendC::Shape<uint32_t, uint32_t, uint32_t, uint32_t> shape;
-    AscendC::Stride<uint64_t, uint64_t, uint64_t, uint64_t, uint64_t> stride;
-
-    __aicore__ inline GmLayout() = default;
-    __aicore__ inline void MakeLayout(uint32_t n, uint32_t blockSize, uint32_t d1, uint32_t d0, uint64_t bn2Stride = 0,
-                                      uint64_t n2Stride = 0)
-    {
-        shape = AscendC::MakeShape(n, d1, blockSize, d0);
-        uint64_t d0Stride = 1;
-        uint64_t bsStride = d0Stride * d0;
-        uint64_t d1Stride = bsStride * blockSize;
-        uint64_t nStride = d1Stride * d1;
-        uint64_t bnStride = nStride * n;
-        if (bn2Stride != 0) {
-            bnStride = bn2Stride;
-        }
-        if (n2Stride != 0) {
-            nStride = n2Stride;
-        }
-        stride = AscendC::MakeStride(bnStride, nStride, d1Stride, bsStride, d0Stride);
     }
 };
 
@@ -260,85 +230,6 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_ANTIQ_BNDS, ACTLEN_T> {
     __aicore__ inline uint32_t GetDimS2()
     {
         return AscendC::Std::get<LAYOUT_TUPLE_IDX_3>(gmLayout.shape);
-    }
-};
-
-template <GmFormat FORMAT, typename ACTLEN_T>
-struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_V_SCALE_PA_NZ, ACTLEN_T> {
-    GmLayout<FORMAT> gmLayout;
-    BlockTableParser blockTableParser;
-    static constexpr uint32_t d0 = 16;
-    __aicore__ inline OffsetCalculatorImpl() = default;
-
-    __aicore__ inline void Init(uint32_t n2, uint32_t blockSize, uint32_t d1, uint32_t d0s0,
-                                GlobalTensor<int32_t> blockTableGm, uint32_t maxblockNumPerBatch,
-                                uint64_t bn2Stride = 0, uint64_t n2Stride = 0)
-    {
-        blockTableParser.Init(blockTableGm, maxblockNumPerBatch);
-        gmLayout.MakeLayout(n2, blockSize, d1, d0s0, bn2Stride, n2Stride);
-    }
-
-    __aicore__ inline uint64_t GetOffset(uint32_t bIdx, uint32_t n2Idx, uint32_t s2Idx, uint32_t dIdx)
-    {
-        uint64_t blockIdxInBatch = s2Idx / GetBlockSize();
-        uint64_t bsIdx = s2Idx % GetBlockSize();
-        int32_t blockIdx = blockTableParser.GetBlockIdx(bIdx, blockIdxInBatch);
-        uint64_t bs1Idx = bsIdx / (GetD0BS0() / d0);
-        uint32_t d1Idx = dIdx / d0;
-        uint32_t d0Idx = dIdx % d0;
-        uint64_t offset = blockIdx * GetStrideBlockNum() + n2Idx * GetStrideN2() + d1Idx * GetStrideD1() +
-                          bs1Idx * GetStrideBS1() + d0Idx * GetStrideD0BS0() * (GetD0BS0() / d0);
-        return offset;
-    }
-
-    __aicore__ inline uint64_t GetStrideBlockNum()
-    {
-        return AscendC::Std::get<LAYOUT_TUPLE_IDX_0>(gmLayout.stride);
-    }
-
-    __aicore__ inline uint64_t GetStrideN2()
-    {
-        return AscendC::Std::get<LAYOUT_TUPLE_IDX_1>(gmLayout.stride);
-    }
-
-    __aicore__ inline uint64_t GetStrideD1()
-    {
-        return AscendC::Std::get<LAYOUT_TUPLE_IDX_2>(gmLayout.stride);
-    }
-
-    __aicore__ inline uint64_t GetStrideBS1()
-    {
-        return AscendC::Std::get<LAYOUT_TUPLE_IDX_3>(gmLayout.stride);
-    }
-
-    __aicore__ inline uint64_t GetStrideD0BS0()
-    {
-        return AscendC::Std::get<LAYOUT_TUPLE_IDX_4>(gmLayout.stride);
-    }
-
-    __aicore__ inline uint64_t GetN2()
-    {
-        return AscendC::Std::get<LAYOUT_TUPLE_IDX_0>(gmLayout.shape);
-    }
-
-    __aicore__ inline uint64_t GetD1()
-    {
-        return AscendC::Std::get<LAYOUT_TUPLE_IDX_1>(gmLayout.shape);
-    }
-
-    __aicore__ inline uint64_t GetBS1()
-    {
-        return AscendC::Std::get<LAYOUT_TUPLE_IDX_2>(gmLayout.shape);
-    }
-
-    __aicore__ inline uint64_t GetD0BS0()
-    {
-        return AscendC::Std::get<LAYOUT_TUPLE_IDX_3>(gmLayout.shape);
-    }
-
-    __aicore__ inline uint64_t GetBlockSize()
-    {
-        return GetBS1() * GetD0BS0() / d0;
     }
 };
 

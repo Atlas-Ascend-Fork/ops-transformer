@@ -45,10 +45,16 @@ __simd_vf__ inline void FlashUpdateBasicVF(__ubuf__ float* dstUb, __ubuf__ float
     MaskReg preg_all = CreateMask<float, MaskPattern::ALL>();
     MaskReg preg_all_b16 = CreateMask<half, MaskPattern::ALL>();
 
-    // dstTensor = preTensor * expMaxTensor + curTensor
+    LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
+
     for (uint16_t i = 0; i < m; ++i) {
         DataCopy<half, MicroAPI::LoadDist::DIST_BRC_B16>(vreg_exp_max_half, expMaxUb + i * reduceSize); // [m,8]
         Cast<float, half, castTraitFp16_32_update>(vreg_exp_max, vreg_exp_max_half, preg_all_b16);      // FP16 → FP32
+        DataCopy<float, MicroAPI::LoadDist::DIST_BRC_B32>(vreg_pre_exp_sum_0, preExpSumUb + i * reduceSize);
+        DataCopy<float, MicroAPI::LoadDist::DIST_BRC_B32>(vreg_exp_sum_0, expSumUb + i * reduceSize);
+        Mul(vreg_pre_exp_sum_0, vreg_pre_exp_sum_0, vreg_exp_max, preg_all);
+        Add(vreg_exp_sum_0, vreg_pre_exp_sum_0, vreg_exp_sum_0, preg_all);
+        Store((__ubuf__ float*&)preExpSumUb + i * reduceSize, vreg_exp_sum_0, 1);
         for (uint16_t j = 0; j < dLoops; ++j) {
             DataCopy(vreg_input_pre, preUb + i * d + j * floatRepSize);
             DataCopy(vreg_input_cur, curUb + i * d + j * floatRepSize);
@@ -59,21 +65,6 @@ __simd_vf__ inline void FlashUpdateBasicVF(__ubuf__ float* dstUb, __ubuf__ float
                                                                 vreg_add, preg_all);
         }
     }
-    // vreg_exp_max*sum sum更新
-    DataCopy<half, MicroAPI::LoadDist::DIST_NORM>(vreg_exp_max_half, expMaxUb);
-    Interleave(vreg_exp_max_half_0, vreg_exp_max_half_1, vreg_exp_max_half, vreg_exp_max_half);
-    Cast<float, half, castTraitFp16_32_update>(vreg_exp_max_0, vreg_exp_max_half_0, preg_all_b16); // FP16 → FP32
-    Cast<float, half, castTraitFp16_32_update>(vreg_exp_max_1, vreg_exp_max_half_1, preg_all_b16);
-    DataCopy<float, MicroAPI::LoadDist::DIST_NORM>(vreg_pre_exp_sum_0, preExpSumUb); // old
-    DataCopy<float, MicroAPI::LoadDist::DIST_NORM>(vreg_pre_exp_sum_1, preExpSumUb + 64);
-    DataCopy<float, MicroAPI::LoadDist::DIST_NORM>(vreg_exp_sum_0, expSumUb); // new
-    DataCopy<float, MicroAPI::LoadDist::DIST_NORM>(vreg_exp_sum_1, expSumUb + 64);
-    Mul(vreg_pre_exp_sum_0, vreg_pre_exp_sum_0, vreg_exp_max_0, preg_all); // old*exp +new
-    Mul(vreg_pre_exp_sum_1, vreg_pre_exp_sum_1, vreg_exp_max_1, preg_all); // old*exp +new
-    Add(vreg_exp_sum_0, vreg_pre_exp_sum_0, vreg_exp_sum_0, preg_all);
-    Add(vreg_exp_sum_1, vreg_pre_exp_sum_1, vreg_exp_sum_1, preg_all);
-    DataCopy<float, MicroAPI::StoreDist::DIST_NORM>((__ubuf__ float*&)preExpSumUb, vreg_exp_sum_0, preg_all);
-    DataCopy<float, MicroAPI::StoreDist::DIST_NORM>((__ubuf__ float*&)preExpSumUb + 64, vreg_exp_sum_1, preg_all);
 }
 
 template <typename T, typename INPUT_T, typename OUTPUT_T, uint16_t srcD, uint16_t reduceSize>
@@ -124,6 +115,8 @@ __simd_vf__ inline void FlashUpdateLastBasicVF(__ubuf__ float* dstUb, __ubuf__ f
 
     MaskReg preg_all = CreateMask<float, MaskPattern::ALL>();
     MaskReg preg_all_b16 = CreateMask<half, MaskPattern::ALL>();
+
+    LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
 
     for (uint16_t i = 0; i < m; ++i) {
         DataCopy<half, MicroAPI::LoadDist::DIST_BRC_B16>(vreg_exp_max_half, expMaxUb + i * reduceSize);

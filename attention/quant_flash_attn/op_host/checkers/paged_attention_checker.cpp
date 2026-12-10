@@ -139,12 +139,36 @@ ge::graphStatus PagedAttentionChecker::CheckBlockSizeGqaFp8(const QfaTilingInfo&
     return ge::GRAPH_SUCCESS;
 }
 
+ge::graphStatus PagedAttentionChecker::CheckBlockSizeHiF4(const QfaTilingInfo& qfaInfo) const
+{
+    if (qfaInfo.quantMode != QfaQuantMode::A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16) {
+        return ge::GRAPH_SUCCESS;
+    }
+    // HiF4 decode 场景: blockSize 仅支持 64、128、256、512或1024
+    OP_CHECK_IF(qfaInfo.blockSize != 64 && qfaInfo.blockSize != 128 && qfaInfo.blockSize != 256 &&
+                    qfaInfo.blockSize != 512 && qfaInfo.blockSize != 1024,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    qfaInfo.opName, "block_size", std::to_string(qfaInfo.blockSize).c_str(),
+                    "When quant_mode is HiF4 (decode), block_size must be in [64, 128, 256, 512, 1024]"),
+                return ge::GRAPH_FAILED);
+    // k_descale 的 Bs/16 维要求 Bs 为16的整数倍, v_descale 的 Bs/64 维要求 Bs 为64的整数倍
+    if (qfaInfo.kvLayout == QfaLayout::PA_NZ) {
+        OP_CHECK_IF(qfaInfo.blockSize % 16 != 0 || qfaInfo.blockSize % 64 != 0,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        qfaInfo.opName, "block_size", std::to_string(qfaInfo.blockSize).c_str(),
+                        "When quant_mode is HiF4 (decode) and layout_kv is PA_NZ, block_size must be a multiple of 16 "
+                        "for k_descale and a multiple of 64 for v_descale"),
+                    return ge::GRAPH_FAILED);
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus PagedAttentionChecker::CheckFeature(const QfaTilingInfo& qfaInfo)
 {
     // 约束(特性交叉校验列):
     //   - PagedAttention 开启情况下, block_table 必须不为空
     //   - PagedAttention 开启情况下, 必须传入 seqused_kv
-    //   - MxFP8 仅支持 Bs 为 64、128、256、512或1024
+    //   - MxFP8/HiF4 decode 仅支持 Bs 为 64、128、256、512或1024
     //   - 非连续 Tensor 支持校验
     const gert::Tensor* blockTableTensor = qfaInfo.opParamInfo.blockTable.tensor;
     if (IsPageAttention(qfaInfo)) {
@@ -164,7 +188,8 @@ ge::graphStatus PagedAttentionChecker::CheckFeature(const QfaTilingInfo& qfaInfo
             return ge::GRAPH_FAILED);
 
         // 场景: blockSize 校验
-        if (CheckBlockSizeMxFp8(qfaInfo) != ge::GRAPH_SUCCESS || CheckBlockSizeGqaFp8(qfaInfo) != ge::GRAPH_SUCCESS) {
+        if (CheckBlockSizeMxFp8(qfaInfo) != ge::GRAPH_SUCCESS || CheckBlockSizeGqaFp8(qfaInfo) != ge::GRAPH_SUCCESS ||
+            CheckBlockSizeHiF4(qfaInfo) != ge::GRAPH_SUCCESS) {
             return ge::GRAPH_FAILED;
         }
     } else {
@@ -186,10 +211,54 @@ ge::graphStatus PagedAttentionChecker::CheckFeature(const QfaTilingInfo& qfaInfo
 // Feature — 非连续 Tensor 支持校验 (文档"特性交叉校验"列)
 // 规则: 仅 PA 场景(layout_kv ∈ {PA_BNBD, PA_NZ})时，k/v/k_descale/v_descale
 //       仅支持 0 轴和 1 轴非连续，其余轴必须连续；非 PA 场景均不支持非连续。
+// 例外: HiF4 decode 场景(quant_mode=10, layout_kv 为 PA_NZ)
+//       下 k/v/k_descale/v_descale 仅支持连续 Tensor。
 // ============================================================================
 
 ge::graphStatus PagedAttentionChecker::CheckNonContiguousSupport(const QfaTilingInfo& qfaInfo) const
 {
+    // HiF4 decode 场景: k/v/k_descale/v_descale 仅支持连续 Tensor
+    if (qfaInfo.quantMode == QfaQuantMode::A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16 && IsPageAttention(qfaInfo)) {
+        int32_t dimIndex = 0;
+        OP_CHECK_IF(
+            (CheckTensorContiguous(qfaInfo.opParamInfo.key.shape->GetStorageShape().GetDimNum(),
+                                   qfaInfo.opParamInfo.key.shape->GetStorageShape(), qfaInfo.keyStrides,
+                                   dimIndex) != ge::GRAPH_SUCCESS),
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(qfaInfo.opName, "key",
+                                                     ("In HiF4 decode scenario, key must be contiguous, but dim " +
+                                                      std::to_string(dimIndex) + " is non-contiguous")
+                                                         .c_str()),
+            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            (CheckTensorContiguous(qfaInfo.opParamInfo.value.shape->GetStorageShape().GetDimNum(),
+                                   qfaInfo.opParamInfo.value.shape->GetStorageShape(), qfaInfo.valueStrides,
+                                   dimIndex) != ge::GRAPH_SUCCESS),
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(qfaInfo.opName, "value",
+                                                     ("In HiF4 decode scenario, value must be contiguous, but dim " +
+                                                      std::to_string(dimIndex) + " is non-contiguous")
+                                                         .c_str()),
+            return ge::GRAPH_FAILED);
+        OP_CHECK_IF((CheckTensorContiguous(qfaInfo.opParamInfo.kDescale.shape->GetStorageShape().GetDimNum(),
+                                           qfaInfo.opParamInfo.kDescale.shape->GetStorageShape(),
+                                           qfaInfo.kDescaleStrides, dimIndex) != ge::GRAPH_SUCCESS),
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        qfaInfo.opName, "k_descale",
+                        ("In HiF4 decode scenario, k_descale must be contiguous, but dim " + std::to_string(dimIndex) +
+                         " is non-contiguous")
+                            .c_str()),
+                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF((CheckTensorContiguous(qfaInfo.opParamInfo.vDescale.shape->GetStorageShape().GetDimNum(),
+                                           qfaInfo.opParamInfo.vDescale.shape->GetStorageShape(),
+                                           qfaInfo.vDescaleStrides, dimIndex) != ge::GRAPH_SUCCESS),
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        qfaInfo.opName, "v_descale",
+                        ("In HiF4 decode scenario, v_descale must be contiguous, but dim " + std::to_string(dimIndex) +
+                         " is non-contiguous")
+                            .c_str()),
+                    return ge::GRAPH_FAILED);
+        return ge::GRAPH_SUCCESS;
+    }
+
     if (!IsPageAttention(qfaInfo)) {
         // 非 PA 场景: k/v/k_descale/v_descale 均不支持非连续
         int32_t dimIndex = 0;

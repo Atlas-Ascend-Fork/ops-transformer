@@ -94,7 +94,7 @@ __aicore__ inline void CopyMultiMatrixNDToNZ(LocalTensor<T> l1Tensor, const Glob
 {
     constexpr uint32_t ND_MATRIX_STRIDE_LIMIT =
         65536; // Mutil ND2NZ搬运时，Nd2NzParams支持的srcNdMatrixStride的取值范围为[0, 65536]，单位为元素
-    if (unlikely(srcNdMatrixStride > ND_MATRIX_STRIDE_LIMIT)) {
+    if (unlikely(srcNdMatrixStride > ND_MATRIX_STRIDE_LIMIT) || IsHiFloat4x2Type<T>()) {
         uint64_t l1Offset = 0;
         uint64_t gmOffset = 0;
         for (uint32_t i = 0; i < srcNdMatrixNum; i++) {
@@ -183,6 +183,9 @@ private:
             // 处理中间块
             uint64_t gmOffset = queryGmbaseOffset + offsetCalculator.GetStrideS1();
             uint32_t blockElementCnt = 32 / sizeof(Q_T);
+            if (IsHiFloat4x2Type<Q_T>()) {
+                blockElementCnt = 64U;
+            }
             uint64_t l1Offset = headSize * blockElementCnt;
             if (s1IdxEnd - s1IdxStart > 1) {
                 CopyMultiMatrixNDToNZ(dstTensor.tensor[l1Offset], srcTensor.gmTensor[gmOffset],
@@ -256,6 +259,9 @@ private:
             // 处理中间块
             uint64_t gmOffset = queryGmbaseOffset + offsetCalculator.GetStrideG();
             uint32_t blockElementCnt = 32 / sizeof(Q_T);
+            if (IsHiFloat4x2Type<Q_T>()) {
+                blockElementCnt = 64U;
+            }
             uint64_t l1Offset = headSize * blockElementCnt;
 
             if (gIdxEnd - gIdxStart > 1) {
@@ -572,8 +578,16 @@ private:
             offsetCalculator.GetOffset(gmCoord.bIdx, gmCoord.n2Idx, 0, s1IdxStart, gmCoord.dIdx) +
             gIdxStart * offsetCalculator.GetDimD();
 
-        CopySingleMXScaleDNToNZ(dstTensor.tensor, srcTensor.gmTensor[queryScaleGmbaseOffset], gmCoord.dDealSize,
-                                gmCoord.gS1DealSize, gmCoord.dDealSize, gmCoord.dDealSize);
+#if (__NPU_ARCH__ == 9201)
+        if (std::is_same_v<Q_SCALE_T, hif4_scale>) {
+            CopySingleHIScaleDNToNZ(dstTensor.tensor, srcTensor.gmTensor[queryScaleGmbaseOffset], gmCoord.dDealSize,
+                                    gmCoord.gS1DealSize, gmCoord.dDealSize, gmCoord.dDealSize);
+        } else
+#endif
+        {
+            CopySingleMXScaleDNToNZ(dstTensor.tensor, srcTensor.gmTensor[queryScaleGmbaseOffset], gmCoord.dDealSize,
+                                    gmCoord.gS1DealSize, gmCoord.dDealSize, gmCoord.dDealSize);
+        }
     }
 
     template <typename FaGmTensorType>

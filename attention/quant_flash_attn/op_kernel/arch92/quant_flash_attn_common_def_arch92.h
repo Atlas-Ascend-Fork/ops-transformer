@@ -29,7 +29,7 @@ static constexpr uint32_t BUFFER_SIZE_BYTE_16K = 16384;
 static constexpr uint32_t BUFFER_SIZE_BYTE_32K = 32768;
 static constexpr float FLOAT_ZERO = 0;
 static constexpr float FLOAT_MAX = 3.402823466e+38F;
-static constexpr float FLOAT_INF = 3e+99;
+static constexpr float FLOAT_INF = static_cast<float>(3e+99); // 超过FP32有限范围, 为+inf哨兵
 
 static constexpr uint32_t QFA_HEAD_NEED_INIT_OUTPUT_INDEX = 15U;
 // metadata 头第 1 项与 AICPU 的 HEAD_IS_FD_INDEX 保持一致，表示本次调度实际采用 FD。
@@ -150,6 +150,8 @@ static constexpr ConfigParams ConfigValue[] = {{inferS1TemplateType::Aligned128,
                                                {inferS1TemplateType::Aligned128, inferS2TemplateType::Aligned1024,
                                                 inferDTemplateType::Aligned128, inferDTemplateType::Aligned128},
                                                {inferS1TemplateType::Aligned256, inferS2TemplateType::Aligned128,
+                                                inferDTemplateType::Aligned128, inferDTemplateType::Aligned128},
+                                               {inferS1TemplateType::Aligned64, inferS2TemplateType::Aligned1024,
                                                 inferDTemplateType::Aligned128, inferDTemplateType::Aligned128}};
 
 #define Config_S1Aligned128_S2Aligned512_DAligned64_DVAligned64 0
@@ -162,11 +164,13 @@ static constexpr ConfigParams ConfigValue[] = {{inferS1TemplateType::Aligned128,
 #define Config_S1Aligned64_S2Aligned512_DAligned256_DVAligned256 7
 #define Config_S1Aligned128_S2Aligned1024_DAligned128_DVAligned128 8
 #define Config_S1Aligned256_S2Aligned128_DAligned128_DVAligned128 9
+#define Config_S1Aligned64_S2Aligned1024_DAligned128_DVAligned128 10
 
 #define QFA_MXFP8_FP32_PREFILL 1
 #define QFA_MXFP8_FP32_DECODE 2
 #define QFA_HIF4_LEVEL1_FP16_PREFILL 7
 #define QFA_HIFP4_FP16_PREFILL 10
+#define QFA_HIFP4_FP16_DECODE 11
 
 #define false 0
 #define true 1

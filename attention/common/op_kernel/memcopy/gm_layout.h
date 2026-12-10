@@ -383,6 +383,33 @@ struct GmLayout<GmFormat::PA_NZ_K_SCALE> {
     }
 };
 
+template <>
+struct GmLayout<GmFormat::PA_NZ_V_SCALE> {
+    AscendC::Shape<uint32_t, uint32_t, uint32_t, uint32_t> shape;
+    AscendC::Stride<uint64_t, uint64_t, uint64_t, uint64_t, uint64_t> stride;
+
+    __aicore__ inline GmLayout() = default;
+    __aicore__ inline void MakeLayout(uint32_t n, uint32_t blockSize, uint32_t d1, uint32_t d0, uint64_t bn2Stride = 0,
+                                      uint64_t n2Stride = 0)
+    {
+        // 内存序 [n][d1][blockSize][d0]，每 scale 行连续 d0 个元素
+        shape = AscendC::MakeShape(n, d1, blockSize, d0);
+        uint64_t d0Stride = 1;
+        uint64_t bsStride = d0Stride * d0;
+        uint64_t d1Stride = bsStride * blockSize;
+        uint64_t nStride = d1Stride * d1;
+        uint64_t bnStride = nStride * n;
+        // 非连续 Tensor (0/1 轴) 的物理 stride 覆盖
+        if (bn2Stride != 0) {
+            bnStride = bn2Stride;
+        }
+        if (n2Stride != 0) {
+            nStride = n2Stride;
+        }
+        stride = AscendC::MakeStride(bnStride, nStride, d1Stride, bsStride, d0Stride);
+    }
+};
+
 // post_quant
 template <>
 struct GmLayout<GmFormat::NGD> {

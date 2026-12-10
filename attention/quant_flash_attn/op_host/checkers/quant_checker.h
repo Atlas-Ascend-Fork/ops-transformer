@@ -91,6 +91,8 @@ private:
     // --- Feature: layout 匹配关系校验 (文档: layout匹配关系表) ---
     // MxFP8: layout_q∈{TND,BSND,BNSD}, layout_kv∈{TND,BSND,BNSD,PA_BBND,PA_BNBD,PA_NZ},
     //        (BSND prefill 为 BSND, decode 为 BN2SGD; BNSD 仅 prefill 模板)
+    // HiF4:  prefill(layout_q_descale!=N2TGD)时 layout_q/layout_kv/layout_out/layout_q_descale 均为BNSD且不支持PA;
+    //        decode(layout_q_descale==N2TGD)时 layout_q/layout_out为TND、layout_kv为PA布局(强制Paged Attention)
     ge::graphStatus CheckLayoutConstraint(const QfaTilingInfo& qfaInfo) const;
 
     // --- Feature: q/k/v/attn_out shape 校验 (文档: q/k/v/attn_out shape匹配关系表) ---

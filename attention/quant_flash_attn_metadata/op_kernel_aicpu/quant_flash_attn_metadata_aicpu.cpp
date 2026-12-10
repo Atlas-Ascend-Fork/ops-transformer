@@ -965,13 +965,13 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
     uint32_t sInnerFactor = 0;
     // N2TGD(TND decode) / BN2SGD(BSND decode) 均对应 DECODE 模板;
     // BNSD 仅支持 prefill 模板(USE_DN=true), 不路由 DECODE
-    bool isMxfp8Decode = (layoutQDescale_ == "N2TGD" || layoutQDescale_ == "BN2SGD");
+    bool isDecode = (layoutQDescale_ == "N2TGD" || layoutQDescale_ == "BN2SGD");
     if (socVersion_.find("Ascend960") != std::string::npos) {
         // 基本块随 decode/prefill 与 vHeadDim 分级，按 vHeadDim 判档
         optiling::quant_flash_attn::qfa_tiling_util::AdjustSinnerAndSouterArch92(
             static_cast<uint32_t>(headDimV_), static_cast<int64_t>(maxSeqlenQ_), static_cast<int64_t>(maxSeqlenKv_),
             static_cast<int64_t>(winLeft_), static_cast<int64_t>(winRight_), static_cast<uint32_t>(quantMode_),
-            isMxfp8Decode, sOuterFactor, sInnerFactor);
+            isDecode, sOuterFactor, sInnerFactor);
     } else {
         // 保持原有逻辑与入参不变
         optiling::quant_flash_attn::qfa_tiling_util::AdjustSinnerAndSouter(
@@ -985,9 +985,10 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
     param.mBaseSize = mBaseSize_;
     param.s2BaseSize = s2BaseSize_;
     const bool isAscend960 = socVersion_.find("Ascend960") != std::string::npos;
-    // quant_mode 0 为 HIF8、1 为 MXFP8；是否真正沿 S2 切分仍由 SectionStreamK 成本模型决定。
-    // MXFP8 全平台开启 FD（arch92/Ascend960 的 L2 容量按 128MiB 计）；HIF8 仅非 Ascend960 平台支持 FD。
-    if (quantMode_ == 1 || (quantMode_ == 0 && !isAscend960)) {
+    // quant_mode 0 为 HIF8、1 为 MXFP8、10 为 HiF4 decode；是否真正沿 S2 切分仍由 SectionStreamK 成本模型决定。
+    // MXFP8 全平台开启 FD（arch92/Ascend960 的 L2 容量按 128MiB 计）；HIF8 仅非 Ascend960 平台支持 FD；
+    // HiF4 decode (N2TGD) 与 MXFP8 同走 BN2_S1G_S2 调度，同口径开启 FD。
+    if (quantMode_ == 1 || quantMode_ == 10 || (quantMode_ == 0 && !isAscend960)) { // 1: FP8量化模式; 10: HiF4量化模式
         // 调度成本模型使用的 L2 字节容量：arch92 为 128 MiB，其他既有平台保持 96 MiB。
         // 两次乘 1024 将 MiB 转为字节，不改变输入数据或 workspace 的计量单位。
         param.l2Byte = isAscend960 ? 128U * 1024U * 1024U : 96U * 1024U * 1024U;
@@ -1088,9 +1089,9 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
         param.fdTolerance = 300;
         param.fdOn = false;
     }
-    if (quantMode_ == 1) {
+    if (quantMode_ == 1 || quantMode_ == 10) { // 1: FP8量化模式; 10: HiF4量化模式
         param.kernelSplitMode =
-            isMxfp8Decode ? load_balance::KernelSplitMode::BN2_S1G_S2 : load_balance::KernelSplitMode::BN1_S1_S2;
+            isDecode ? load_balance::KernelSplitMode::BN2_S1G_S2 : load_balance::KernelSplitMode::BN1_S1_S2;
     } else {
         param.kernelSplitMode = load_balance::KernelSplitMode::BN1_S1_S2;
     }

@@ -18,7 +18,9 @@
 
 #include "quant_flash_attn_common_def_arch92.h"
 #include "quant_flash_attn_block_cube_hifp4.h"
+#include "quant_flash_attn_block_cube_hifp4_nd.h"
 #include "quant_flash_attn_block_vec_hifp4.h"
+#include "quant_flash_attn_block_vec_hifp4_nd.h"
 #include "memory_copy_arch92_quant_flash_attn.h"
 #include "quant_flash_attn_block_vec_flashdecode_arch92.h"
 
@@ -46,6 +48,7 @@ public:
 
     static constexpr bool USE_DN = CubeBlockType::USE_DN;
     static constexpr bool HAS_MASK = VecFaBlockType::HAS_MASK;
+    static constexpr uint32_t BASE_S2_C1_SIZE = USE_DN ? 128U : 256U;
 
     static constexpr uint32_t PRELOAD_N = 1; // C1 C1 C2
     static constexpr uint32_t PRELOAD_TASK_CACHE_SIZE = PRELOAD_N + 1;
@@ -68,7 +71,6 @@ public:
     GlobalTensor<int32_t> seqUsedGmKv;
     GlobalTensor<uint32_t> faMetaDataGm;
     GlobalTensor<uint32_t> fdMetaDataGm;
-    GlobalTensor<float> softmaxLseGm;
     __gm__ uint8_t* keyPtr = nullptr;
     __gm__ uint8_t* valuePtr = nullptr;
 
@@ -156,17 +158,24 @@ public:
         faMetaDataGm.SetGlobalBuffer((__gm__ uint32_t*)(metadata + METADATA_HEADER_OFFSET),
                                      metadataAicNum_ * 16U * sectionNum_);
 
+        // 所有核读取同一 metadata 开关，模板能力关闭时编译期禁止进入 FD。
+        constInfo.enableFlashDecode = FLASH_DECODE && (((__gm__ uint32_t*)metadata)[QFA_HEAD_IS_FD_INDEX] != 0U);
+
         InitQCuSeqLensParser(cuSeqLensQ, sequsedQ);
         InitKvCuSeqLensParser(cuSeqLensKv, sequsedKv);
 
         if ASCEND_IS_AIV { // 初始化Tbuf
-            if constexpr (LAYOUT_Q == LayOutTypeEnum::LAYOUT_TND) {
+            if constexpr (VecFaBlockType::SUPPORT_SOFTMAX_LSE) {
                 vecFaBlock.InitInput(sequsedQ, sequsedKv, pScale, attnMask, softmaxLse, attnOut, workspace);
+            } else {
+                vecFaBlock.InitInput(sequsedQ, sequsedKv, pScale, attnMask, attnOut, workspace);
+            }
+            if constexpr (LAYOUT_Q == LayOutTypeEnum::LAYOUT_TND) {
                 vecFaBlock.SetCuSeqLensParser(qCuSeqLensParser);
             } else {
-                vecFaBlock.InitInput(sequsedQ, sequsedKv, pScale, attnMask, softmaxLse, attnOut, workspace);
                 vecFaBlock.SetCuSeqLensParser(qSeqUsedParser);
             }
+            vecFaBlock.ClearOutput();
         }
 
         if ASCEND_IS_AIC {
@@ -180,21 +189,23 @@ public:
         }
         if constexpr (FLASH_DECODE) {
             if ASCEND_IS_AIV {
-                fdMetaDataGm.SetGlobalBuffer(
-                    (__gm__ uint32_t*)(metadata + METADATA_HEADER_OFFSET +
-                                       METADATA_STRIDE * metadataAicNum_ * sectionNum_ * sizeof(uint32_t)),
-                    metadataAivNum_ * 16U * sectionNum_);
-                vecFdBlock.InitParams();
-                vecFdBlock.InitGlobalTensor(this->vecFaBlock.softmaxFDMaxGm, this->vecFaBlock.softmaxFDSumGm,
-                                            this->vecFaBlock.accumOutGm, this->vecFaBlock.attentionOutGm, keyPtr);
-                if (constInfo.isSoftmaxLseEnable) {
-                    softmaxLseGm.SetGlobalBuffer((__gm__ float*)softmaxLse);
-                    vecFdBlock.InitSoftmaxLseGm(softmaxLseGm);
-                }
-                if constexpr (LAYOUT_Q == LayOutTypeEnum::LAYOUT_TND) {
-                    vecFdBlock.SetCuSeqLensParsers(qCuSeqLensParser, kvCuSeqLensParser);
-                } else {
-                    vecFdBlock.SetCuSeqLensParsers(qSeqUsedParser, kvSeqUsedParser);
+                if (constInfo.enableFlashDecode) {
+                    fdMetaDataGm.SetGlobalBuffer(
+                        (__gm__ uint32_t*)(metadata + METADATA_HEADER_OFFSET +
+                                           METADATA_STRIDE * metadataAicNum_ * sectionNum_ * sizeof(uint32_t)),
+                        metadataAivNum_ * 16U * sectionNum_);
+                    vecFdBlock.InitParams();
+                    vecFdBlock.InitGlobalTensor(this->vecFaBlock.softmaxFDMaxGm, this->vecFaBlock.softmaxFDSumGm,
+                                                this->vecFaBlock.accumOutGm, this->vecFaBlock.attentionOutGm, keyPtr);
+                    if constexpr (LAYOUT_Q == LayOutTypeEnum::LAYOUT_TND) {
+                        vecFdBlock.SetCuSeqLensParsers(qCuSeqLensParser, kvCuSeqLensParser);
+                    } else {
+                        vecFdBlock.SetCuSeqLensParsers(qSeqUsedParser, kvSeqUsedParser);
+                    }
+                    vecFdBlock.InitPScaleValue(vecFaBlock.GetPScaleValue());
+                    constexpr uint32_t fdBase = 256U * 1024U; // 256: v2Res 起始地址
+                    static_assert(VecFdBlockType::GetFdTotalUbSize() <= 64U * 1024U, "FD UB 超过 v2Res 可复用范围");
+                    vecFdBlock.template InitBuffers<fdBase>();
                 }
             }
         }
@@ -259,8 +270,7 @@ public:
             constInfo.blockSize = qfaPageAttentionParams.blockSize;
             constInfo.paLayoutType = qfaPageAttentionParams.paLayoutType;
         }
-        // LSE
-        constInfo.isSoftmaxLseEnable = qfaBaseParams.isSoftMaxLseEnable;
+        constInfo.isSoftmaxLseEnable = false;
 
         constInfo.dBasicBlock = Align64Func((uint16_t)constInfo.dSizeV);
     }
@@ -515,7 +525,7 @@ public:
         RunInfoX& runInfo0 = taskRunInfo[loop % PRELOAD_TASK_CACHE_SIZE];                  // 本轮任务
         RunInfoX& runInfoNegN = taskRunInfo[(loop - PRELOAD_N) % PRELOAD_TASK_CACHE_SIZE]; // 上PRELOAD_N轮任务
         if (runInfo0.isValid) {
-            uint32_t c1v1Loop = CeilDiv(runInfo0.actSingleLoopS2Size, 128);
+            uint32_t c1v1Loop = CeilDiv(runInfo0.actSingleLoopS2Size, BASE_S2_C1_SIZE);
             for (uint32_t subLoop = 0; subLoop < c1v1Loop; ++subLoop) {
                 if ASCEND_IS_AIC {
                     ComputeMm1(runInfo0, subLoop);
@@ -667,15 +677,21 @@ public:
 
     __aicore__ inline void FlashDecode(uint32_t sectionIdx)
     {
-        GetFDSectionInfo(sectionIdx);
-        if (!fdParams_.fdCoreEnable) {
+        if (!constInfo.enableFlashDecode) {
             return;
         }
-        AscendC::ICachePreLoad(2); // 2: PreLoad number
-        vecFdBlock.AllocEventID();
+        GetFDSectionInfo(sectionIdx);
+        if (constInfo.aicIdx < constInfo.coreNum) {
+            vecFaBlock.RetireEventsForFd();
+        }
+        AscendC::PipeBarrier<PIPE_ALL>();
         SyncAll();
         vecFdBlock.FlashDecode(fdParams_);
-        vecFdBlock.FreeEventID();
+        AscendC::PipeBarrier<PIPE_ALL>();
+        SyncAll();
+        if (constInfo.aicIdx < constInfo.coreNum) {
+            vecFaBlock.RestoreEventsForFd();
+        }
     }
 
     __aicore__ inline void GetFASectionInfo(uint32_t sectionIdx)
@@ -721,6 +737,11 @@ public:
         for (uint32_t sectionIdx = 0; sectionIdx < sectionNum_; sectionIdx++) {
             if (constInfo.aicIdx < constInfo.coreNum) {
                 FlashAttention(sectionIdx);
+            }
+            if constexpr (FLASH_DECODE) {
+                if ASCEND_IS_AIV {
+                    FlashDecode(sectionIdx);
+                }
             }
         }
 

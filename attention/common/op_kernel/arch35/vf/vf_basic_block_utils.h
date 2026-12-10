@@ -26,6 +26,8 @@ constexpr uint32_t floatRepSize = 64;
 constexpr uint32_t halfRepSize = 128;
 constexpr uint32_t blockBytesU8 = 32;
 constexpr uint32_t NUM_264 = 264;
+constexpr uint32_t BANK_STRIDE_B16 = 512;
+constexpr uint32_t BANK_STRIDE_B8 = 1024;
 constexpr float fp8e4m3MaxValue = 448.0f;
 constexpr float int8MaxValue = 127.0f;
 constexpr float hifp8MaxValue = 32768.0f;
@@ -106,6 +108,20 @@ constexpr static AscendC::Reg::CastTrait castTraitZeroMerge = {
     AscendC::Reg::SatMode::SAT,
     AscendC::Reg::MaskMergeMode::MERGING,
     AscendC::RoundMode::CAST_ROUND,
+};
+
+constexpr static AscendC::MicroAPI::CastTrait castTraitTruncZero = {
+    AscendC::MicroAPI::RegLayout::ZERO,
+    AscendC::MicroAPI::SatMode::SAT,
+    AscendC::MicroAPI::MaskMergeMode::ZEROING,
+    AscendC::RoundMode::CAST_TRUNC,
+};
+
+constexpr static AscendC::MicroAPI::CastTrait castTraitTruncOne = {
+    AscendC::MicroAPI::RegLayout::ONE,
+    AscendC::MicroAPI::SatMode::SAT,
+    AscendC::MicroAPI::MaskMergeMode::ZEROING,
+    AscendC::RoundMode::CAST_TRUNC,
 };
 
 #define USE_MLA_FULLQUANT_V1_P(vreg_exp, vreg_rowmax_p, MaskReg) \

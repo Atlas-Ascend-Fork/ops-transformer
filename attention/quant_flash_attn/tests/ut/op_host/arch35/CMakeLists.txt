@@ -16,6 +16,8 @@ if(UT_TEST_ALL OR OP_HOST_UT)
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../../op_host/checkers/quant_checker.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../../op_host/checkers/base_checker.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../../op_host/checkers/common_checker.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../../op_host/checkers/mask_checker.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../../op_host/checkers/paged_attention_checker.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../../op_host/qfa_tiling_info.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../../op_host/qfa_tiling_shape.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../common/op_host/fia_tiling_shape.cpp)

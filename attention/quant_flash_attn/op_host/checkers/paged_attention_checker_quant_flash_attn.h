@@ -35,12 +35,15 @@ private:
     // --- Feature: 非连续 Tensor 支持校验 ---
     // 仅 PA 场景(layout_kv 为 PA_BNBD 或 PA_NZ)时，k/v/k_descale/v_descale
     // 仅支持 0 轴和 1 轴非连续，其余轴必须连续；非 PA 场景均不支持非连续。
+    // HiF4 decode 场景(quant_mode=10, layout_kv 为 PA)例外: k/v/k_descale/v_descale 仅支持连续 Tensor。
     ge::graphStatus CheckNonContiguousSupport(const QfaTilingInfo& qfaInfo) const;
     // 仅通过 layout_kv 判断是否为 PA 场景 (PA_BBND/PA_BNBD/PA_NZ)
     bool IsPageAttention(const QfaTilingInfo& qfaInfo) const;
     // --- Feature: blockSize 场景化校验 ---
     ge::graphStatus CheckBlockSizeMxFp8(const QfaTilingInfo& qfaInfo) const;
     ge::graphStatus CheckBlockSizeGqaFp8(const QfaTilingInfo& qfaInfo) const;
+    // HiF4 decode 场景: blockSize 取值约束及 PA_NZ 布局下的整除约束
+    ge::graphStatus CheckBlockSizeHiF4(const QfaTilingInfo& qfaInfo) const;
 };
 
 } // namespace quant_flash_attn

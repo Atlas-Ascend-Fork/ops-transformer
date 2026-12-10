@@ -174,8 +174,9 @@ ge::graphStatus MaskChecker::CheckMultiPara(const QfaTilingInfo& qfaInfo)
 
 ge::graphStatus MaskChecker::CheckMaskModeQuantMode(const QfaTilingInfo& qfaInfo) const
 {
-    //  MxFP8/GQA_FP8_FULLQUANT/HIF8/HIF4 均仅支持 mask_mode 取 0 和 3 (不支持 SLIDING_WINDOW=4)
-    //  HiF4  (quant_mode=10): 只支持 mask_mode 取 0 (NO_MASK)
+    //  MxFP8/GQA_FP8_FULLQUANT/HIF8 均仅支持 mask_mode 取 0 和 3 (不支持 SLIDING_WINDOW=4)
+    //  HiF4  (quant_mode=10): prefill(layout_q_descale != N2TGD, BNSD非PA) 仅支持 mask_mode 0;
+    //                          decode(layout_q_descale == N2TGD, TND+PA) 支持 mask_mode 0 和 3
     if (qfaInfo.quantMode == QfaQuantMode::A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32 ||
         qfaInfo.quantMode ==
             QfaQuantMode::A8C8_QK_FP8_E4M3_PER_TOKEN_HEAD_V_FP8_E4M3_PER_HEAD_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32 ||
@@ -189,11 +190,23 @@ ge::graphStatus MaskChecker::CheckMaskModeQuantMode(const QfaTilingInfo& qfaInfo
                                                           "SLIDING_WINDOW(4) is not supported"),
                     return ge::GRAPH_FAILED);
     } else if (qfaInfo.quantMode == QfaQuantMode::A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16) {
-        OP_CHECK_IF(qfaInfo.maskMode != static_cast<int64_t>(MaskMode::NO_MASK),
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(qfaInfo.opName, MASK_MODE_NAME.c_str(),
-                                                          std::to_string(qfaInfo.maskMode).c_str(),
-                                                          "HiF4 only supports mask_mode 0 (NO_MASK)"),
-                    return ge::GRAPH_FAILED);
+        if (qfaInfo.layoutQDescale == QfaLayout::N2TGD) {
+            // decode模板: TND+PA, tiling key已注册 HasAttenMask=true 组合
+            OP_CHECK_IF(qfaInfo.maskMode != static_cast<int64_t>(MaskMode::NO_MASK) &&
+                            qfaInfo.maskMode != static_cast<int64_t>(MaskMode::CAUSAL),
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                            qfaInfo.opName, MASK_MODE_NAME.c_str(), std::to_string(qfaInfo.maskMode).c_str(),
+                            "HiF4 decode (layout_q_descale=N2TGD) only supports mask_mode 0 (NO_MASK) and "
+                            "3 (CAUSAL)"),
+                        return ge::GRAPH_FAILED);
+        } else {
+            // prefill模板: BNSD非PA, tiling key仅注册 HasAttenMask=false 组合
+            OP_CHECK_IF(qfaInfo.maskMode != static_cast<int64_t>(MaskMode::NO_MASK),
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(qfaInfo.opName, MASK_MODE_NAME.c_str(),
+                                                              std::to_string(qfaInfo.maskMode).c_str(),
+                                                              "HiF4 prefill only supports mask_mode 0 (NO_MASK)"),
+                        return ge::GRAPH_FAILED);
+        }
     }
     return ge::GRAPH_SUCCESS;
 }

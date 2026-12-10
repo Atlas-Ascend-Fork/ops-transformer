@@ -228,6 +228,14 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         enable_lse = return_softmax_lse
         batch_size = kwargs.get("batch_size")
         quant_mode = int(quant_mode) if quant_mode is not None else 1
+        if quant_mode == 10:
+            # HiFP4 (prefill BNSD / decode N2TGD+PA) 仅接入 eager 路径;
+            # graph 模式走 mxfp8 的 prepare_npu_inputs 会按 e8m0/fp8 语义处理
+            # hifloat4/fp32-scale slot, 产生难排查的 dtype/布局错误 — fail-fast。
+            raise NotImplementedError(
+                "[GRAPH] HiFP4 (quant_mode=10) 暂不支持 aclgraph 模式 "
+                "(prefill/decode 均未接入); eager 路径完整支持, graph_path 请置 0"
+            )
         if enable_pa:
             if layout_kv == "PA_NZ":
                 bs_idx = 3

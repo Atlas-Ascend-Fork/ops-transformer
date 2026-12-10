@@ -22,24 +22,6 @@
 namespace FaVectorApi {
 using namespace AscendC;
 using namespace MicroAPI;
-constexpr uint32_t BANK_STRIDE_B16 = 512;
-constexpr uint32_t BANK_STRIDE_B8 = 1024;
-
-constexpr static AscendC::MicroAPI::CastTrait castTraitTruncZero = {
-    AscendC::MicroAPI::RegLayout::ZERO,
-    AscendC::MicroAPI::SatMode::SAT,
-    AscendC::MicroAPI::MaskMergeMode::ZEROING,
-    AscendC::RoundMode::CAST_TRUNC,
-};
-
-constexpr static AscendC::MicroAPI::CastTrait castTraitTruncOne = {
-    AscendC::MicroAPI::RegLayout::ONE,
-    AscendC::MicroAPI::SatMode::SAT,
-    AscendC::MicroAPI::MaskMergeMode::ZEROING,
-    AscendC::RoundMode::CAST_TRUNC,
-};
-} // namespace FaVectorApi
-namespace FaVectorApi {
 using AscendC::LocalTensor;
 
 template <typename T, typename T2, bool hasAtten = false, uint16_t ubN = 128>

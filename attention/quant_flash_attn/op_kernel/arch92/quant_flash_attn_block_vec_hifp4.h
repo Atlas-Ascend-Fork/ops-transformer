@@ -53,6 +53,7 @@ public:
     static constexpr uint32_t BANK_STRIDE_B8 = 1024U;
     static constexpr bool HAS_MASK = hasAtten;
     static constexpr bool FLASH_DECODE = isFd;
+    static constexpr bool SUPPORT_SOFTMAX_LSE = true;
     float LN2 = static_cast<float>(0.6931471806f);
     float INV_LN2 = static_cast<float>(1.4426950409F);
 
@@ -258,8 +259,7 @@ public:
             tSize = qActSeqLensParser->GetTSize();
         }
         int64_t totalOutputSize = tSize * constInfo.realN2Size * constInfo.realGSize * constInfo.dSizeV;
-        int64_t singleCoreSize =
-            (totalOutputSize + (2 * constInfo.coreNum) - 1) / (2 * constInfo.coreNum); // 2 means c:v = 1:2
+        int64_t singleCoreSize = (totalOutputSize + constInfo.coreNum - 1) / constInfo.coreNum;
         int64_t tailSize = totalOutputSize - constInfo.aivIdx * singleCoreSize;
         int64_t singleInitOutputSize = tailSize < singleCoreSize ? tailSize : singleCoreSize;
 
@@ -284,8 +284,7 @@ public:
             tSize = qActSeqLensParser->GetTSize();
         }
         int64_t totalOutputSize = tSize * constInfo.realN2Size * constInfo.realGSize;
-        int64_t singleCoreSize =
-            (totalOutputSize + (2 * constInfo.coreNum) - 1) / (2 * constInfo.coreNum); // 2 means c:v = 1:2
+        int64_t singleCoreSize = (totalOutputSize + constInfo.coreNum - 1) / constInfo.coreNum;
         int64_t tailSize = totalOutputSize - constInfo.aivIdx * singleCoreSize;
         int64_t singleInitOutputSize = tailSize < singleCoreSize ? tailSize : singleCoreSize;
 

@@ -198,13 +198,14 @@ ge::graphStatus QuantChecker::CheckKDescaleDimHiF4(const QfaTilingInfo& qfaInfo)
     if (qfaInfo.quantMode != QfaQuantMode::A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16) {
         return ge::GRAPH_SUCCESS;
     }
+    // HiF4: prefill(BNSD)为4D; decode(PA_NZ)为5D
     const gert::StorageShape* shape = qfaInfo.opParamInfo.kDescale.shape;
     uint32_t dimNum = shape->GetStorageShape().GetDimNum();
-    const std::vector<uint32_t> supportedDims = {DIM_NUM_4};
+    const std::vector<uint32_t> supportedDims = {DIM_NUM_4, DIM_NUM_5};
     OP_CHECK_IF(std::find(supportedDims.begin(), supportedDims.end(), dimNum) == supportedDims.end(),
-                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(qfaInfo.opName, K_DESCALE_NAME.c_str(),
-                                                         (std::to_string(dimNum) + "D").c_str(),
-                                                         "In HiF4 scenario, the shape dim of k_descale must be 4D"),
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                    qfaInfo.opName, K_DESCALE_NAME.c_str(), (std::to_string(dimNum) + "D").c_str(),
+                    "In HiF4 scenario, the shape dim of k_descale must be 4D or 5D"),
                 return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
@@ -302,13 +303,14 @@ ge::graphStatus QuantChecker::CheckVDescaleDimHiF4(const QfaTilingInfo& qfaInfo)
     if (qfaInfo.quantMode != QfaQuantMode::A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16) {
         return ge::GRAPH_SUCCESS;
     }
+    // HiF4: prefill(BNSD)为4D、decode(PA_NZ)为5D
     const gert::StorageShape* shape = qfaInfo.opParamInfo.vDescale.shape;
     uint32_t dimNum = shape->GetStorageShape().GetDimNum();
-    const std::vector<uint32_t> supportedDims = {DIM_NUM_4};
+    const std::vector<uint32_t> supportedDims = {DIM_NUM_4, DIM_NUM_5};
     OP_CHECK_IF(std::find(supportedDims.begin(), supportedDims.end(), dimNum) == supportedDims.end(),
-                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(qfaInfo.opName, V_DESCALE_NAME.c_str(),
-                                                         (std::to_string(dimNum) + "D").c_str(),
-                                                         "In MxFP8 scenario, the shape dim of v_descale must be 4D"),
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                    qfaInfo.opName, V_DESCALE_NAME.c_str(), (std::to_string(dimNum) + "D").c_str(),
+                    "In HiF4 scenario, the shape dim of v_descale must be 4D or 5D"),
                 return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
@@ -519,19 +521,26 @@ ge::graphStatus QuantChecker::CheckQDescaleShapeHiF4(const QfaTilingInfo& qfaInf
     }
     // 文档(descale_shape匹配关系表):
     //   HiF4 (quant_mode=10):
-    //     4D: (B, Q_N, Q_S, D/64)              layout_q_descale=BNSD
+    //     4D: (B, Q_N, Q_S, D/64)              layout_q_descale=BNSD (prefill)
+    //     4D: (KV_N, Q_T, G, D/64)             layout_q_descale=N2TGD (decode), G = Q_N / KV_N
     const gert::StorageShape* shape = qfaInfo.opParamInfo.qDescale.shape;
     int64_t D = qfaInfo.qkHeadDim;
     int64_t dPerGroup = (D + 63) / 64; // HiF4 block size = 64
     uint32_t dimNum = shape->GetStorageShape().GetDimNum();
 
-    // HiF4: BNSD 4D shape (B, Q_N, Q_S, D/64)
-    std::vector<int64_t> expected = {qfaInfo.bSize, qfaInfo.n1Size, qfaInfo.s1Size, dPerGroup};
-    if (dimNum != DIM_NUM_4) {
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(qfaInfo.opName, Q_DESCALE_NAME.c_str(),
-                                              (std::to_string(dimNum) + "D").c_str(),
-                                              "HiF4 q_descale shape must be 4D (BNSD): (B, Q_N, Q_S, D/64)");
-        return ge::GRAPH_FAILED;
+    OP_CHECK_IF(dimNum != DIM_NUM_4,
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(qfaInfo.opName, Q_DESCALE_NAME.c_str(),
+                                                      (std::to_string(dimNum) + "D").c_str(),
+                                                      "In HiF4 scenario, the shape dim of q_descale must be 4D"),
+                return ge::GRAPH_FAILED);
+    // prefill(BNSD)与decode(N2TGD)均为4D, 按layout_q_descale区分排布
+    std::vector<int64_t> expected;
+    if (qfaInfo.layoutQDescale == QfaLayout::N2TGD) {
+        // HiF4 decode: N2TGD 4D shape (KV_N, Q_T, G, D/64)
+        expected = {qfaInfo.n2Size, qfaInfo.qTSize, qfaInfo.gSize, dPerGroup};
+    } else {
+        // HiF4 prefill: BNSD 4D shape (B, Q_N, Q_S, D/64)
+        expected = {qfaInfo.bSize, qfaInfo.n1Size, qfaInfo.s1Size, dPerGroup};
     }
     return CheckShapeEqual(*shape, expected, Q_DESCALE_NAME, qfaInfo.opName);
 }
@@ -679,20 +688,36 @@ ge::graphStatus QuantChecker::CheckKDescaleShapeHiF4(const QfaTilingInfo& qfaInf
     if (qfaInfo.quantMode != QfaQuantMode::A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16) {
         return ge::GRAPH_SUCCESS;
     }
-    // 文档(k_descale/v_descale shape匹配关系表):
-    //   HiF4 (quant_mode=10):
-    //     4D: (B, KV_N, KV_S, D/64)                    - layout_kv=BNSD
+    // 文档(k_descale/v_descale shape匹配关系表): HiF4
+    //   BNSD:     (B, KV_N, KV_S, D/64)             - 4D (prefill)
+    //   PA_NZ:    (Bn, KV_N, Bs/16, D/64, 16)       - 5D (decode), 末维16为token数(16 token × 2B构成32B分形)
     const gert::StorageShape* shape = qfaInfo.opParamInfo.kDescale.shape;
     int64_t D = qfaInfo.qkHeadDim;
     int64_t dPerGroup = (D + 63) / 64;
     uint32_t dimNum = shape->GetStorageShape().GetDimNum();
 
-    // HiF4: BNSD 4D shape (B, KV_N, KV_S, D/64)
-    std::vector<int64_t> expected = {qfaInfo.bSize, qfaInfo.n2Size, qfaInfo.s2Size, dPerGroup};
-    if (dimNum != DIM_NUM_4) {
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(qfaInfo.opName, K_DESCALE_NAME.c_str(),
-                                              (std::to_string(dimNum) + "D").c_str(),
-                                              "HiF4 k_descale shape must be 4D (BNSD): (B, KV_N, KV_S, D/64)");
+    // 维度预检(布局无关): prefill(BNSD)为4D/decode(PA_NZ)为5D, 先于布局分发报维度错误(EZ0009)
+    OP_CHECK_IF(dimNum != DIM_NUM_4 && dimNum != DIM_NUM_5,
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(qfaInfo.opName, K_DESCALE_NAME.c_str(),
+                                                      (std::to_string(dimNum) + "D").c_str(),
+                                                      "In HiF4 scenario, the shape dim of k_descale must be 4D or 5D"),
+                return ge::GRAPH_FAILED);
+
+    // 非PA布局(含BNSD prefill及其它未派发布局)按prefill的BNSD shape契约校验,
+    // 布局合法性由CheckLayoutConstraint约束表把关; PA_NZ decode为5D排布
+    std::vector<int64_t> expected;
+    if (qfaInfo.kvLayout == QfaLayout::PA_NZ) {
+        expected = {qfaInfo.totalBlockNum, qfaInfo.n2Size, qfaInfo.blockSize / 16, dPerGroup, 16};
+    } else {
+        expected = {qfaInfo.bSize, qfaInfo.n2Size, qfaInfo.s2Size, dPerGroup};
+    }
+
+    if (expected.size() != dimNum) {
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            qfaInfo.opName, K_DESCALE_NAME.c_str(), (std::to_string(dimNum) + "D").c_str(),
+            ("In HiF4 scenario, the shape dim of k_descale must be " + std::to_string(expected.size()) +
+             "D when layout_kv is " + QfaLayoutToSerialString(qfaInfo.kvLayout))
+                .c_str());
         return ge::GRAPH_FAILED;
     }
     return CheckShapeEqual(*shape, expected, K_DESCALE_NAME, qfaInfo.opName);
@@ -789,17 +814,36 @@ ge::graphStatus QuantChecker::CheckVDescaleShapeHiF4(const QfaTilingInfo& qfaInf
     if (qfaInfo.quantMode != QfaQuantMode::A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16) {
         return ge::GRAPH_SUCCESS;
     }
-    // 文档(k_descale/v_descale shape匹配关系表):
-    //   HiF4 (quant_mode=10):
-    //     4D: (B, KV_N, D, KV_S/64)                    - layout_kv=BNSD
+    // 文档(k_descale/v_descale shape匹配关系表): HiF4, V沿S维按64 token分组、每个D一个scale
+    //   BNSD:     (B, KV_N, D, ceil(KV_S/64))         - 4D (prefill)
+    //   PA_NZ:    (Bn, KV_N, D/16, Bs/64, 16)         - 5D (decode), 末维16为D维元素数(16元素 × 2B构成32B分形)
     const gert::StorageShape* shape = qfaInfo.opParamInfo.vDescale.shape;
+    const int64_t hif4GroupSize = 64; // HiF4 V的scale沿S维按64 token分组
     uint32_t dimNum = shape->GetStorageShape().GetDimNum();
-    // HiF4: BNSD 4D shape (B, KV_N, D, KV_S/64)
-    std::vector<int64_t> expected = {qfaInfo.bSize, qfaInfo.n2Size, qfaInfo.vHeadDim, (qfaInfo.s2Size + 63) / 64};
-    if (dimNum != DIM_NUM_4) {
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(qfaInfo.opName, V_DESCALE_NAME.c_str(),
-                                              (std::to_string(dimNum) + "D").c_str(),
-                                              "HiF4 v_descale shape must be 4D (BNSD): (B, KV_N, D, KV_S/64)");
+
+    // 维度预检(布局无关): prefill(BNSD)为4D/decode(PA_NZ)为5D, 先于布局分发报维度错误(EZ0009)
+    OP_CHECK_IF(dimNum != DIM_NUM_4 && dimNum != DIM_NUM_5,
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(qfaInfo.opName, V_DESCALE_NAME.c_str(),
+                                                      (std::to_string(dimNum) + "D").c_str(),
+                                                      "In HiF4 scenario, the shape dim of v_descale must be 4D or 5D"),
+                return ge::GRAPH_FAILED);
+
+    // 非PA布局(含BNSD prefill及其它未派发布局)按prefill的BNSD shape契约校验,
+    // 布局合法性由CheckLayoutConstraint约束表把关; PA_NZ decode为5D排布
+    std::vector<int64_t> expected;
+    if (qfaInfo.kvLayout == QfaLayout::PA_NZ) {
+        expected = {qfaInfo.totalBlockNum, qfaInfo.n2Size, qfaInfo.vHeadDim / 16,
+                    CeilDivision(qfaInfo.blockSize, hif4GroupSize), 16};
+    } else {
+        expected = {qfaInfo.bSize, qfaInfo.n2Size, qfaInfo.vHeadDim, (qfaInfo.s2Size + 63) / 64};
+    }
+
+    if (expected.size() != dimNum) {
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            qfaInfo.opName, V_DESCALE_NAME.c_str(), (std::to_string(dimNum) + "D").c_str(),
+            ("In HiF4 scenario, the shape dim of v_descale must be " + std::to_string(expected.size()) +
+             "D when layout_kv is " + QfaLayoutToSerialString(qfaInfo.kvLayout))
+                .c_str());
         return ge::GRAPH_FAILED;
     }
     return CheckShapeEqual(*shape, expected, V_DESCALE_NAME, qfaInfo.opName);
@@ -1009,7 +1053,11 @@ const std::map<QfaQuantMode, QfaLayoutConstraintConfig> QFA_LAYOUT_CONSTRAINT_TA
     {QfaQuantMode::A4C4_QKV_HIF4_P_HIF4_LEVEL1_SOFTMAX_FP16,
      {{QfaLayout::BNSD}, {QfaLayout::BNSD}, {QfaLayout::BNSD}, {QfaLayout::BNSD}, true}},
     {QfaQuantMode::A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16,
-     {{QfaLayout::BNSD}, {QfaLayout::BNSD}, {QfaLayout::BNSD}, {QfaLayout::BNSD}, true}},
+     {{QfaLayout::BNSD, QfaLayout::TND},
+      {QfaLayout::BNSD, QfaLayout::PA_NZ},
+      {QfaLayout::BNSD, QfaLayout::TND},
+      {QfaLayout::BNSD, QfaLayout::N2TGD},
+      false}},
 };
 
 // 按 quant_mode 的支持列表动态拼接报错文案, 避免硬编码误导 (如 HIF8 打印 mxfp8 的列表)
@@ -1140,6 +1188,41 @@ ge::graphStatus QuantChecker::CheckLayoutConstraint(const QfaTilingInfo& qfaInfo
                     return ge::GRAPH_FAILED);
     }
 
+    // HiF4: 通过 layout_q_descale 选择 prefill/decode 模板(与 tiling 侧 decodeS1GMerge_ 判定一致):
+    //   decode (layout_q_descale=N2TGD): layout_q/layout_out 为 TND, layout_kv 仅支持 PA_NZ(强制Paged
+    //                                    Attention, block_table与seqused_kv必选由PagedAttention参数组校验);
+    //   prefill (其余取值)             : layout_q/layout_kv/layout_q_descale 均为 BNSD 且不支持Paged Attention;
+    //   layout_out 始终须与 layout_q 一致
+    if (qfaInfo.quantMode == QfaQuantMode::A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16) {
+        OP_CHECK_IF(qfaInfo.outLayout != qfaInfo.qLayout,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        qfaInfo.opName, "layout_out", QfaLayoutToSerialString(qfaInfo.outLayout).c_str(),
+                        ("In HiF4 scenario, layout_out must be the same as layout_q(" + qLayoutStr + ")").c_str()),
+                    return ge::GRAPH_FAILED);
+        if (qfaInfo.layoutQDescale == QfaLayout::N2TGD) {
+            OP_CHECK_IF(qfaInfo.qLayout != QfaLayout::TND,
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                            qfaInfo.opName, "layout_q", qLayoutStr.c_str(),
+                            "In HiF4 decode scenario (layout_q_descale is N2TGD), layout_q must be TND"),
+                        return ge::GRAPH_FAILED);
+            OP_CHECK_IF(qfaInfo.kvLayout != QfaLayout::PA_NZ,
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                            qfaInfo.opName, "layout_kv", QfaLayoutToSerialString(qfaInfo.kvLayout).c_str(),
+                            "In HiF4 decode scenario (layout_q_descale is N2TGD), layout_kv must be PA_NZ"),
+                        return ge::GRAPH_FAILED);
+        } else {
+            OP_CHECK_IF(qfaInfo.qLayout != QfaLayout::BNSD || qfaInfo.kvLayout != QfaLayout::BNSD ||
+                            qfaInfo.layoutQDescale != QfaLayout::BNSD,
+                        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                            qfaInfo.opName, "layout_q, layout_kv and layout_q_descale",
+                            qLayoutStr + ", " + QfaLayoutToSerialString(qfaInfo.kvLayout) + ", " +
+                                QfaLayoutToSerialString(qfaInfo.layoutQDescale),
+                            "In HiF4 prefill scenario, layout_q, layout_kv and layout_q_descale must all be BNSD "
+                            "(Paged Attention is not supported)"),
+                        return ge::GRAPH_FAILED);
+        }
+    }
+
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1177,7 +1260,7 @@ ge::graphStatus QuantChecker::CheckQueryShape(const QfaTilingInfo& qfaInfo) cons
 ge::graphStatus QuantChecker::CheckKVShape(const QfaTilingInfo& qfaInfo) const
 {
     // k/v: TND -> (KV_T, KV_N, D)；PA_BBND -> (Bn, Bs, KV_N, D)；
-    //      PA_BNBD -> (Bn, KV_N, Bs, D)；PA_NZ -> (Bn, KV_N, D/32, Bs, 32)
+    //      PA_BNBD -> (Bn, KV_N, Bs, D)；PA_NZ -> (Bn, KV_N, D/D0, Bs, D0)
     QfaTilingShapeCompareParam shapeParams;
     shapeParams.N = qfaInfo.n2Size;
     shapeParams.D = qfaInfo.qkHeadDim;
@@ -1192,9 +1275,10 @@ ge::graphStatus QuantChecker::CheckKVShape(const QfaTilingInfo& qfaInfo) const
         shapeParams.B = qfaInfo.bSize;
         shapeParams.S = qfaInfo.s2Size;
     }
-    // PA_NZ k/v: D0=32, shape 为 (Bn, KV_N, D/32, Bs, 32)
+    // PA_NZ k/v 内维D0: MxFP8为32(fp8 1B × 32 = 32B分形), shape 为 (Bn, KV_N, D/32, Bs, 32);
+    //                   HiF4为64(hifloat4 0.5B × 64 = 32B分形), shape 为 (Bn, KV_N, D/64, Bs, 64)
     if (qfaInfo.kvLayout == QfaLayout::PA_NZ) {
-        shapeParams.D0 = 32;
+        shapeParams.D0 = (qfaInfo.quantMode == QfaQuantMode::A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16) ? 64 : 32;
     }
 
     if (keyShapeCmp_->CompareShape(shapeParams, __func__) != ge::GRAPH_SUCCESS) {
@@ -1265,6 +1349,19 @@ ge::graphStatus QuantChecker::CheckFeature(const QfaTilingInfo& qfaInfo)
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(qfaInfo.opName, "head_dim_v",
                                                           std::to_string(qfaInfo.vHeadDim).c_str(),
                                                           "HIF8 only supports head_dim_v = 128"),
+                    return ge::GRAPH_FAILED);
+    }
+    if (qfaInfo.quantMode == QfaQuantMode::A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16) {
+        constexpr int64_t HIF4_HEAD_DIM = 128;
+        OP_CHECK_IF(
+            qfaInfo.qkHeadDim != HIF4_HEAD_DIM,
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(qfaInfo.opName, "head_dim", std::to_string(qfaInfo.qkHeadDim).c_str(),
+                                                  "HiF4 only supports head_dim = 128"),
+            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(qfaInfo.vHeadDim != HIF4_HEAD_DIM,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(qfaInfo.opName, "head_dim_v",
+                                                          std::to_string(qfaInfo.vHeadDim).c_str(),
+                                                          "HiF4 only supports head_dim_v = 128"),
                     return ge::GRAPH_FAILED);
     }
     if (qfaInfo.quantMode ==
@@ -1669,6 +1766,7 @@ ge::graphStatus QuantChecker::CheckQkvDtype(const QfaTilingInfo& qfaInfo) const
 //   MxFP8:     q/attn_out 支持 TND(3D)/BNSD/BSND(4D)
 //   HIF8:      q/attn_out 支持 TND(3D)/BNSD/BSND(4D)
 //   GQA_FP8:   q/attn_out shape dim 仅 3D
+//   HiF4:      prefill(layout_q_descale != N2TGD, BNSD) 仅 4D; decode(N2TGD, TND) 仅 3D
 // ============================================================================
 
 ge::graphStatus QuantChecker::CheckQkvShapeDim(const QfaTilingInfo& qfaInfo) const
@@ -1682,8 +1780,15 @@ ge::graphStatus QuantChecker::CheckQkvShapeDim(const QfaTilingInfo& qfaInfo) con
         dimStr = "3D/4D";
     } else if (qfaInfo.quantMode == QfaQuantMode::A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16 ||
                qfaInfo.quantMode == QfaQuantMode::A4C4_QKV_HIF4_P_HIF4_LEVEL1_SOFTMAX_FP16) {
-        supportedDims = {DIM_NUM_4};
-        dimStr = "4D";
+        if (qfaInfo.layoutQDescale == QfaLayout::N2TGD) {
+            // decode 模板: layout_q=TND, q/attn_out 为 3D
+            supportedDims = {DIM_NUM_3};
+            dimStr = "3D (HiF4 decode)";
+        } else {
+            // prefill 模板: layout_q=BNSD, q/attn_out 为 4D
+            supportedDims = {DIM_NUM_4};
+            dimStr = "4D (HiF4 prefill)";
+        }
     } else {
         supportedDims = {DIM_NUM_3};
         dimStr = "3D";

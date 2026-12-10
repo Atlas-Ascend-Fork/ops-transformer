@@ -22,6 +22,7 @@
 #include "../quant_flash_attn_tiling_utils.h"
 #include "../../op_kernel/arch92/quant_flash_attn_template_tiling_key_arch92.h"
 #include "../../../common/op_host/fia_tiling_templates_registry.h"
+#include "../qfa_adjust_sinner_souter.h"
 #include "../quant_flash_attn_tiling_constants.h"
 
 using namespace ge;
@@ -120,15 +121,11 @@ void QuantFlashAttnHiFP4TilingImpl::InitImplParam()
 
 void QuantFlashAttnHiFP4TilingImpl::SplitPolicy()
 {
-    if (qfaInfo_->quantMode == QfaQuantMode::A4C4_QKV_HIF4_P_HIF4_LEVEL1_SOFTMAX_FP16) {
-        sOuterFactor_ = SOUTER_256;
-        sInnerFactor_ = SINNER_128;
-    } else if (qfaInfo_->quantMode == QfaQuantMode::A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16) {
-        sOuterFactor_ = SOUTER_128;
-        sInnerFactor_ = SINNER_1024;
-    }
+    qfa_tiling_util::AdjustSinnerAndSouterArch92(
+        qfaInfo_->vHeadDim, qfaInfo_->maxSeqQ, qfaInfo_->maxSeqKv, qfaInfo_->winLeft, qfaInfo_->winRight,
+        static_cast<uint32_t>(qfaInfo_->quantMode), decodeS1GMerge_, sOuterFactor_, sInnerFactor_);
     CalcNumBlocks(platformInfo_.aicNum);
-    flashDecodeFlag_ = false;
+    flashDecodeFlag_ = decodeS1GMerge_;
 }
 
 void QuantFlashAttnHiFP4TilingImpl::UpdateTilingKeyConfig()
@@ -164,6 +161,8 @@ void QuantFlashAttnHiFP4TilingImpl::UpdateTilingKeyConfig()
         tilingKeyInfo_.config = Config_S1Aligned256_S2Aligned128_DAligned128_DVAligned128;
     } else if (sOuter == SOUTER_128 && sInner == SINNER_1024 && dSize == DSIZE_128 && dVsize == DSIZE_128) {
         tilingKeyInfo_.config = Config_S1Aligned128_S2Aligned1024_DAligned128_DVAligned128;
+    } else {
+        tilingKeyInfo_.config = Config_S1Aligned64_S2Aligned1024_DAligned128_DVAligned128;
     }
 }
 
@@ -182,10 +181,6 @@ void QuantFlashAttnHiFP4TilingImpl::UpdateTilingKeyKvLayout()
 {
     if (!qfaInfo_->pageAttentionFlag) {
         tilingKeyInfo_.kvLayoutType = KvLayoutType_NO_PA;
-    } else if (qfaInfo_->kvLayout == QfaLayout::PA_BBND) {
-        tilingKeyInfo_.kvLayoutType = KvLayoutType_PA_BBND;
-    } else if (qfaInfo_->kvLayout == QfaLayout::PA_BNBD) {
-        tilingKeyInfo_.kvLayoutType = KvLayoutType_PA_BNBD;
     } else if (qfaInfo_->kvLayout == QfaLayout::PA_NZ) {
         tilingKeyInfo_.kvLayoutType = KvLayoutType_PA_NZ;
     }
@@ -206,7 +201,8 @@ void QuantFlashAttnHiFP4TilingImpl::UpdateTilingKeyQuantMode()
     if (qfaInfo_->quantMode == QfaQuantMode::A4C4_QKV_HIF4_P_HIF4_LEVEL1_SOFTMAX_FP16) {
         tilingKeyInfo_.quantMode = static_cast<uint64_t>(QFA_HIF4_LEVEL1_FP16_PREFILL);
     } else if (qfaInfo_->quantMode == QfaQuantMode::A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16) {
-        tilingKeyInfo_.quantMode = static_cast<uint64_t>(QFA_HIFP4_FP16_PREFILL);
+        tilingKeyInfo_.quantMode = decodeS1GMerge_ ? static_cast<uint64_t>(QFA_HIFP4_FP16_DECODE) :
+                                                     static_cast<uint64_t>(QFA_HIFP4_FP16_PREFILL);
     }
 }
 
@@ -237,7 +233,6 @@ void QuantFlashAttnHiFP4TilingImpl::CalcNumBlocks(uint32_t aicNum)
 void QuantFlashAttnHiFP4TilingImpl::CalcWorkspaceSize()
 {
     size_t sysWorkspaceSize = platformInfo_.defaultSysWorkspaceSize;
-    uint32_t mSize = sOuterFactor_ * platformInfo_.cvRatio;
     uint32_t dSize = qfaInfo_->vHeadDim;
     workspaceSize_ = sysWorkspaceSize;
 
@@ -247,10 +242,14 @@ void QuantFlashAttnHiFP4TilingImpl::CalcWorkspaceSize()
     }
 
     if (flashDecodeFlag_) {
-        uint32_t TWO = 2;
-        uint32_t faTmpAttenGmSize = numBlocks_ * TWO * mSize * dSize;
-        uint32_t fatmpResLseGmSize = numBlocks_ * TWO * mSize * 8;
-        workspaceSize_ += (faTmpAttenGmSize + TWO * fatmpResLseGmSize) * sizeof(float);
+        constexpr uint32_t partialsPerCore = 2U;
+        constexpr uint32_t fdBroadcastElements = 8U; // QFA_FD_BROADCAST_ELEMENTS
+        const uint64_t mSize64 = static_cast<uint64_t>(sOuterFactor_) * platformInfo_.cvRatio;
+        const uint64_t faTmpAttenGmSize =
+            static_cast<uint64_t>(platformInfo_.aicNum) * partialsPerCore * mSize64 * dSize;
+        const uint64_t fatmpResLseGmSize =
+            static_cast<uint64_t>(platformInfo_.aicNum) * partialsPerCore * mSize64 * fdBroadcastElements;
+        workspaceSize_ += (faTmpAttenGmSize + 2U * fatmpResLseGmSize) * sizeof(float);
         tilingData_.baseTiling.quantFlashAttnWorkspaceParams.accumOutSize = faTmpAttenGmSize;
         tilingData_.baseTiling.quantFlashAttnWorkspaceParams.logSumExpSize = fatmpResLseGmSize;
     }
@@ -278,11 +277,7 @@ void QuantFlashAttnHiFP4TilingImpl::ComputeTilingData()
     }
 
     if (qfaInfo_->pageAttentionFlag) {
-        if (qfaInfo_->kvLayout == QfaLayout::PA_BNBD) {
-            tilingData_.baseTiling.quantFlashAttnPageAttentionParams.paLayoutType = 0;
-        } else if (qfaInfo_->kvLayout == QfaLayout::PA_BBND) {
-            tilingData_.baseTiling.quantFlashAttnPageAttentionParams.paLayoutType = 1;
-        } else if (qfaInfo_->kvLayout == QfaLayout::PA_NZ) {
+        if (qfaInfo_->kvLayout == QfaLayout::PA_NZ) {
             tilingData_.baseTiling.quantFlashAttnPageAttentionParams.paLayoutType = 2; // 2: QfaLayout::PA_NZ
         }
     }

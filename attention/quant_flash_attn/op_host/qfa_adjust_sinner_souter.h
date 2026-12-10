@@ -103,24 +103,32 @@ inline void AdjustSinnerAndSouterArch92(uint32_t vHeadDim, int64_t maxSeqQ, int6
     if (winRight == -1) {
         winRight = MAX_SEQ_LEN_DEFAULT;
     }
-    if (isDecode) {
-        // decode：基本块恒为 64x512，不区分 dim
-        sOuterFactor = SOUTER_64;
-        sInnerFactor = SINNER_512;
-    } else if (vHeadDim == DSIZE_256) {
-        // prefill，dim=256：128x256
-        sOuterFactor = SOUTER_128;
-        sInnerFactor = SINNER_256;
-    } else if (quantMode == 10) { // 10: A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16
-        sOuterFactor = SOUTER_128;
-        sInnerFactor = SINNER_1024;
-    } else if (quantMode == 7) { // 7: A4C4_QKV_HIF4_P_HIF4_LEVEL1_SOFTMAX_FP16
-        sOuterFactor = SOUTER_256;
-        sInnerFactor = SINNER_128;
+
+    if (quantMode == 10 || quantMode == 11) { // 10: HiF4 prefill; 11: HiF4 decode
+        if (isDecode) {
+            sOuterFactor = SOUTER_64;
+            sInnerFactor = SINNER_1024;
+        } else {
+            sOuterFactor = SOUTER_128;
+            sInnerFactor = SINNER_1024;
+        }
     } else {
-        // prefill，其余 dim：128x512
-        sOuterFactor = SOUTER_128;
-        sInnerFactor = SINNER_512;
+        if (isDecode) {
+            // decode：基本块恒为 64x512，不区分 dim
+            sOuterFactor = SOUTER_64;
+            sInnerFactor = SINNER_512;
+        } else if (vHeadDim == DSIZE_256) {
+            // prefill，dim=256：128x256
+            sOuterFactor = SOUTER_128;
+            sInnerFactor = SINNER_256;
+        } else if (quantMode == 7) { // 7: A4C4_QKV_HIF4_P_HIF4_LEVEL1_SOFTMAX_FP16
+            sOuterFactor = SOUTER_256;
+            sInnerFactor = SINNER_128;
+        } else {
+            // prefill，其余 dim：128x512
+            sOuterFactor = SOUTER_128;
+            sInnerFactor = SINNER_512;
+        }
     }
 }
 

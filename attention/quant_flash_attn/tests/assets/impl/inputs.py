@@ -26,10 +26,16 @@ if _TESTS_DIR not in sys.path:
 import quant_flash_attn_golden as mxfp8_golden_mod
 import quant_flash_attn_fp8_golden as fp8_golden_mod
 import quant_flash_attn_hifp4_golden as hifp4_golden_mod
+import quant_flash_attn_hifp4_decode_golden as hifp4_decode_golden_mod
 
 logger = logging.getLogger(__name__)
 
 _SEED_MAP = {"q": 54, "k": 3, "v": 4}
+
+
+def _cu_diff(cu_seqlens):
+    """cu_seqlens → actual_seq (差分还原): [0, 3, 7] → [3, 4]。"""
+    return [cu_seqlens[i + 1] - cu_seqlens[i] for i in range(len(cu_seqlens) - 1)]
 
 
 def _empty_like_slot(slot, dtype):
@@ -1653,6 +1659,12 @@ def generate_qfa_hifp4_inputs(
     seqused_kv = kwargs.get("seqused_kv_values")
     input_layout = kwargs.get("input_layout", "BNSD")
 
+    if enable_pa or str(kv_cache_layout or "").upper().startswith("PA_"):
+        raise NotImplementedError(
+            "[HIFP4 INPUTS] HiFP4 prefill (BNSD descale) 不支持 PA KV cache; "
+            "PA 场景请使用 decode 路径 (layout_q=TND + layout_q_descale=N2TGD)"
+        )
+
     # HiFP4 仅支持 BNSD, 不感知 cu_seqlens_q/kv
     # B 推导优先级: cu_seqlens_q (len-1) → seqused_q (len) → batch_size attr → q.shape[0]
     cu_seqlens_q_list = list(cu_seqlens_q) if cu_seqlens_q is not None else None
@@ -1801,4 +1813,350 @@ def generate_qfa_hifp4_inputs(
         tuple(dequant_scale_q.shape),
         tuple(dequant_scale_k.shape),
         tuple(dequant_scale_v.shape),
+    )
+
+
+# ==============================================================================
+# HiFP4 decode 输入生成插件 (quant_mode=10 + layout_q_descale=N2TGD, TND varlen)
+# ==============================================================================
+
+
+def generate_qfa_hifp4_decode_inputs(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    dequant_scale_q: torch.Tensor,
+    dequant_scale_k: torch.Tensor,
+    dequant_scale_v: torch.Tensor,
+    quant_mode: int,
+    block_table: torch.Tensor,
+    p_scale: torch.Tensor,
+    cu_seqlens_q_t: torch.Tensor,
+    cu_seqlens_kv_t: torch.Tensor,
+    seqused_q_t: torch.Tensor,
+    seqused_kv_t: torch.Tensor,
+    sinks_t: torch.Tensor,
+    attn_mask_t: torch.Tensor,
+    metadata_t: torch.Tensor,
+    v_tail: torch.Tensor = None,
+    block_table_tail: torch.Tensor = None,
+    seqused_v_tail: torch.Tensor = None,
+    softmax_scale: float = 1.0,
+    mask_mode: int = 0,
+    win_left: int = -1,
+    win_right: int = -1,
+    max_seqlen_q: int = -1,
+    max_seqlen_kv: int = -1,
+    layout_q: str = "BSND",
+    layout_q_descale: str = "BSND",
+    layout_kv: str = "BSND",
+    layout_out: str = "BSND",
+    return_softmax_lse: bool = False,
+    **kwargs,
+):
+    """HiFP4 decode 输入生成插件 (quant_mode=10, layout_q=TND, N2TGD descale)。
+
+    与 generate_qfa_hifp4_inputs (prefill, BNSD) 同签名 (op-schema 直调),
+    decode 专用 (TND varlen q, 支持 batch 间不同序列长度):
+      - q: 三阶量化 (BNSD 中间) → TND (T, N_q, D/2 packed) → hifloat4 slot
+      - q_descale: BNSD (B, N_q, S, D/64) → N2TGD (N_kv, T, G, D/64)
+      - KV (enable_pa, layout_kv=PA_BNBD/PA_BBND/PA_NZ):
+          k/v: BNSD → PA cache (block_table 散布, seed=42 与 mxfp8 一致)
+          k_descale: → (Bn,N,Bs,D/64) / (Bn,Bs,N,D/64) / (Bn,N,Bs//16,D//64,16)
+          v_descale: → (Bn,N,ceil(Bs/64),D) / (Bn,ceil(Bs/64),N,D) / (Bn,N,D//16,ceil(Bs/64),16)
+          (PA_NZ 末维: K侧16为token数、V侧16为D维元素数; scale虽为4B, 搬运以2B为单位,
+           16个元素×2B构成32B最小分形, 与规格文档 k/v_descale PA_NZ 声明一致)
+      - KV (非 PA, layout_kv=TND):
+          k/v: → TND (T_kv, N_kv, D/2); k_descale → (T_kv, N_kv, D/64);
+          v_descale → TND varlen-packed (Tg, N_kv, D)
+    布局转换复用 quant_flash_attn_hifp4_decode_golden 模块 (单一契约来源)。
+    """
+    N_q = kwargs.get("N_q")
+    N_kv = kwargs.get("N_kv")
+    D = kwargs.get("D")
+    kv_cache_layout = str(kwargs.get("kv_cache_layout") or layout_kv or "").upper()
+    # enable_pa 探测: 显式属性优先, layout_kv 前缀兜底 (与 npu_preprocess 一致)
+    enable_pa = bool(kwargs.get("enable_pa", False)) or kv_cache_layout.startswith(
+        "PA_"
+    )
+    block_size = int(kwargs.get("block_size", 0) or 0)
+    cu_seqlens_q = kwargs.get("cu_seqlens_q_values")
+    cu_seqlens_kv = kwargs.get("cu_seqlens_kv_values")
+    seqused_q = kwargs.get("seqused_q_values")
+    seqused_kv = kwargs.get("seqused_kv_values")
+
+    if enable_pa:
+        if kv_cache_layout not in ("PA_BNBD", "PA_BBND", "PA_NZ"):
+            raise ValueError(
+                f"[HIFP4 DECODE INPUTS] enable_pa=True 但 kv_cache_layout={kv_cache_layout!r} "
+                "不在 PA_BNBD / PA_BBND / PA_NZ"
+            )
+        if block_size <= 0:
+            raise ValueError(
+                f"[HIFP4 DECODE INPUTS] enable_pa=True 需要 block_size>0, got {block_size}"
+            )
+        if block_size % _HIFP4_GROUP_SIZE != 0:
+            raise ValueError(
+                f"[HIFP4 DECODE INPUTS] block_size={block_size} 必须为 "
+                f"{_HIFP4_GROUP_SIZE} 的倍数 (V scale 沿 S 的 64 行分组与数据块对齐)"
+            )
+    if N_q is None or N_kv is None or D is None:
+        raise ValueError(
+            f"[HIFP4 DECODE INPUTS] N_q/N_kv/D attributes required, got "
+            f"N_q={N_q}, N_kv={N_kv}, D={D}"
+        )
+    N_q = int(N_q)
+    N_kv = int(N_kv)
+    D = int(D)
+    if D % _HIFP4_GROUP_SIZE != 0:
+        raise ValueError(
+            f"[HIFP4 DECODE INPUTS] D={D} must be multiple of group size "
+            f"{_HIFP4_GROUP_SIZE} (沿 D 三阶量化)"
+        )
+    if N_q % N_kv != 0:
+        raise ValueError(
+            f"[HIFP4 DECODE INPUTS] N_q={N_q} must be divisible by N_kv={N_kv} (N2TGD)"
+        )
+
+    cu_seqlens_q_list = list(cu_seqlens_q) if cu_seqlens_q is not None else None
+    cu_seqlens_kv_list = list(cu_seqlens_kv) if cu_seqlens_kv is not None else None
+    seqused_q_list = (
+        list(seqused_q) if (seqused_q is not None and len(seqused_q) > 0) else []
+    )
+    seqused_kv_list = (
+        list(seqused_kv) if (seqused_kv is not None and len(seqused_kv) > 0) else []
+    )
+
+    # actual_seq: seqused 优先 (实际有效长度), 否则 cu_seqlens 差分 (物理 TND 范围)
+    if len(seqused_q_list) > 0:
+        actual_seq_q = [int(x) for x in seqused_q_list]
+    elif cu_seqlens_q_list is not None and len(cu_seqlens_q_list) > 1:
+        actual_seq_q = _cu_diff(cu_seqlens_q_list)
+    else:
+        actual_seq_q = []
+    if len(seqused_kv_list) > 0:
+        actual_seq_kv = [int(x) for x in seqused_kv_list]
+    elif cu_seqlens_kv_list is not None and len(cu_seqlens_kv_list) > 1:
+        actual_seq_kv = _cu_diff(cu_seqlens_kv_list)
+    else:
+        actual_seq_kv = []
+
+    # B 推导: cu_seqlens_q (len-1) → seqused_q (len) → batch_size attr
+    if cu_seqlens_q_list is not None and len(cu_seqlens_q_list) >= 2:
+        B = len(cu_seqlens_q_list) - 1
+    elif len(seqused_q_list) > 0:
+        B = len(seqused_q_list)
+    else:
+        _bs_attr = kwargs.get("batch_size")
+        B = int(_bs_attr) if (_bs_attr is not None and int(_bs_attr) > 0) else 1
+
+    # 无 cu_seqlens/seqused 时回退 max_seqlen (单 batch)
+    if not actual_seq_q:
+        actual_seq_q = [int(max_seqlen_q)] * B if (max_seqlen_q or 0) > 0 else [0] * B
+    if not actual_seq_kv:
+        actual_seq_kv = (
+            [int(max_seqlen_kv)] * B if (max_seqlen_kv or 0) > 0 else [0] * B
+        )
+    if len(actual_seq_q) < B:
+        actual_seq_q = actual_seq_q + [0] * (B - len(actual_seq_q))
+    if len(actual_seq_kv) < B:
+        actual_seq_kv = actual_seq_kv + [0] * (B - len(actual_seq_kv))
+
+    max_sq = max(actual_seq_q) if actual_seq_q else D
+    max_skv = max(actual_seq_kv) if actual_seq_kv else D
+    if max_sq <= 0 or max_skv <= 0:
+        raise ValueError(
+            f"[HIFP4 DECODE INPUTS] empty sequence lengths: q={actual_seq_q}, kv={actual_seq_kv}"
+        )
+
+    # 注入 decode golden 模块全局变量 (布局转换 group size 等)
+    for gkey, gval in [
+        ("B", B),
+        ("N_q", N_q),
+        ("N_kv", N_kv),
+        ("D", D),
+        ("HIFP4_GROUP_SIZE", _HIFP4_GROUP_SIZE),
+        ("CU_SEQLENS_Q", cu_seqlens_q_list),
+        ("CU_SEQLENS_KV", cu_seqlens_kv_list),
+        ("SEQUSED_Q", seqused_q_list if seqused_q_list else None),
+        ("SEQUSED_KV", seqused_kv_list if seqused_kv_list else None),
+        ("SPARSE_MODE", mask_mode),
+        ("SOFTMAX_SCALE", softmax_scale),
+        ("INPUT_LAYOUT", "TND"),
+        ("Q_SCALE_LAYOUT", "N2TGD"),
+    ]:
+        setattr(hifp4_decode_golden_mod, gkey, gval)
+
+    G = _HIFP4_GROUP_SIZE
+
+    # csv input_data_ranges -> bf16 q/k/v 数据范围
+    input_ranges = kwargs.get("input_ranges")
+
+    def _range_of(idx, default=(-1.0, 1.0)):
+        if input_ranges is None or idx >= len(input_ranges):
+            return default
+        r = input_ranges[idx]
+        if r is None:
+            return default
+        return (float(r[0]), float(r[1]))
+
+    rq_min, rq_max = _range_of(0)
+    rk_min, rk_max = _range_of(1)
+    rv_min, rv_max = _range_of(2)
+
+    # ----- Step 1: 生成 bf16 BNSD random (S = max 实际长度) -----
+    torch.manual_seed(_HIFP4_SEED_MAP["q"])
+    q_bf16 = (
+        torch.rand(B, N_q, max_sq, D, dtype=torch.bfloat16) * (rq_max - rq_min) + rq_min
+    )
+    torch.manual_seed(_HIFP4_SEED_MAP["k"])
+    k_bf16 = (
+        torch.rand(B, N_kv, max_skv, D, dtype=torch.bfloat16) * (rk_max - rk_min)
+        + rk_min
+    )
+    torch.manual_seed(_HIFP4_SEED_MAP["v"])
+    v_bf16 = (
+        torch.rand(B, N_kv, max_skv, D, dtype=torch.bfloat16) * (rv_max - rv_min)
+        + rv_min
+    )
+
+    q_bf16_np = q_bf16.to(torch.float32).numpy()
+    k_bf16_np = k_bf16.to(torch.float32).numpy()
+    v_bf16_np = v_bf16.to(torch.float32).numpy()
+
+    # ----- Step 2: 三阶量化 bf16 -> fp4 e1m2 (packed) + uint32 scale (BNSD) -----
+    q_fp4_bnsd, dq_scale_bnsd = _hifp4_quant_along_d(q_bf16_np, G)
+    k_fp4_bnsd, dk_scale_bnsd = _hifp4_quant_along_d(k_bf16_np, G)
+    v_fp4_bnsd, dv_scale_bnsd = _hifp4_quant_v_along_s(v_bf16_np, G)
+
+    # ----- Step 3: BNSD -> final layout (q: TND/N2TGD; KV: PA 或 TND) -----
+    q_fp4_tnd = hifp4_decode_golden_mod.convert_bnsd_to_tnd(
+        q_fp4_bnsd, actual_seq_q, cu_seqlens=cu_seqlens_q_list
+    )
+    dq_n2tgd = hifp4_decode_golden_mod.convert_q_scale_bnsd_to_n2tgd(
+        dq_scale_bnsd, actual_seq_q, cu_seqlens=cu_seqlens_q_list, num_kv_heads=N_kv
+    )
+    if enable_pa:
+        # block_table: 确定性散布 (seed=42, 与 mxfp8 inputs 一致)
+        # CSV slot 第一维 (Bn) 决定物理块数; V scale 块数与数据块一致 (Bs 为 64 倍数)
+        total_blocks = min(
+            int(k.shape[0]),
+            int(v.shape[0]),
+            int(dequant_scale_k.shape[0]),
+            int(dequant_scale_v.shape[0]),
+        )
+        if block_table is None or block_table.ndim < 2 or block_table.shape[1] <= 0:
+            raise ValueError(
+                "[HIFP4 DECODE INPUTS] enable_pa=True but block_table CSV shape invalid"
+            )
+        max_blocks = int(block_table.shape[1])
+        if total_blocks <= 0:
+            raise ValueError(
+                f"[HIFP4 DECODE INPUTS] PA slot 第一维 (物理块数) 非法: {total_blocks}"
+            )
+        for b in range(B):
+            need = math.ceil(actual_seq_kv[b] / block_size)
+            if need > max_blocks:
+                raise ValueError(
+                    f"[HIFP4 DECODE INPUTS] batch {b} 需要 {need} 块 > block_table "
+                    f"列数 {max_blocks} — CSV block_table shape 与 seqused_kv/block_size 不一致"
+                )
+        torch.manual_seed(42)
+        blockid_pool = torch.randperm(total_blocks, dtype=torch.int32)
+        bt_real = torch.full((B, max_blocks), -1, dtype=torch.int32)
+        idx = 0
+        for b in range(B):
+            n_blocks = math.ceil(actual_seq_kv[b] / block_size)
+            for j in range(n_blocks):
+                bt_real[b, j] = blockid_pool[idx % total_blocks]
+                idx += 1
+        bt_np = bt_real.numpy()
+        k_fp4_final = hifp4_decode_golden_mod.convert_kv_bnsd_to_pa(
+            k_fp4_bnsd, actual_seq_kv, block_size, bt_np, kv_cache_layout
+        )
+        v_fp4_final = hifp4_decode_golden_mod.convert_kv_bnsd_to_pa(
+            v_fp4_bnsd, actual_seq_kv, block_size, bt_np, kv_cache_layout
+        )
+        dk_final = hifp4_decode_golden_mod.convert_k_scale_bnsd_to_pa(
+            dk_scale_bnsd, actual_seq_kv, block_size, bt_np, kv_cache_layout
+        )
+        dv_final = hifp4_decode_golden_mod.convert_v_scale_bnsd_to_pa(
+            dv_scale_bnsd, actual_seq_kv, block_size, bt_np, kv_cache_layout
+        )
+    else:
+        bt_real = None
+        k_fp4_final = hifp4_decode_golden_mod.convert_bnsd_to_tnd(
+            k_fp4_bnsd, actual_seq_kv, cu_seqlens=cu_seqlens_kv_list
+        )
+        v_fp4_final = hifp4_decode_golden_mod.convert_bnsd_to_tnd(
+            v_fp4_bnsd, actual_seq_kv, cu_seqlens=cu_seqlens_kv_list
+        )
+        dk_final = hifp4_decode_golden_mod.convert_bnsd_to_tnd(
+            dk_scale_bnsd, actual_seq_kv, cu_seqlens=cu_seqlens_kv_list
+        )
+        dv_final = hifp4_decode_golden_mod.convert_v_scale_bnsd_to_tnd(
+            dv_scale_bnsd, actual_seq_kv, group_size=G
+        )
+
+    # ----- Step 4: in-place 写入 CSV tensor slots -----
+    def _check_slot_shape(slot, expected, slot_name):
+        got = tuple(int(d) for d in slot.shape)
+        if got != tuple(int(d) for d in expected):
+            raise ValueError(
+                f"[HIFP4 DECODE INPUTS] {slot_name} shape mismatch: CSV slot {got} "
+                f"!= computed {tuple(int(d) for d in expected)}. "
+                f"Check Excel shape vs decode layout derivation."
+            )
+
+    # q/k/v: hifloat4 unpacked slot — 期望形状 = packed 形状末维 x2
+    _check_slot_shape(
+        q, tuple(q_fp4_tnd.shape[:-1]) + (q_fp4_tnd.shape[-1] * 2,), "q (slot 0)"
+    )
+    _check_slot_shape(
+        k, tuple(k_fp4_final.shape[:-1]) + (k_fp4_final.shape[-1] * 2,), "k (slot 1)"
+    )
+    _check_slot_shape(
+        v, tuple(v_fp4_final.shape[:-1]) + (v_fp4_final.shape[-1] * 2,), "v (slot 2)"
+    )
+    _hifp4_inplace_write(q, q_fp4_tnd, "q (slot 0)")
+    _hifp4_inplace_write(k, k_fp4_final, "k (slot 1)")
+    _hifp4_inplace_write(v, v_fp4_final, "v (slot 2)")
+    # descale: fp32 bitcast, 形状一致直接写
+    _check_slot_shape(dequant_scale_q, dq_n2tgd.shape, "descale_q (slot 3, N2TGD)")
+    _check_slot_shape(dequant_scale_k, dk_final.shape, "descale_k (slot 4)")
+    _check_slot_shape(dequant_scale_v, dv_final.shape, "descale_v (slot 5)")
+    _hifp4_inplace_write(dequant_scale_q, dq_n2tgd, "descale_q (slot 3)")
+    _hifp4_inplace_write(dequant_scale_k, dk_final, "descale_k (slot 4)")
+    _hifp4_inplace_write(dequant_scale_v, dv_final, "descale_v (slot 5)")
+
+    # p_scale
+    p_scale_value = kwargs.get("p_scale_value", 1.0)
+    if isinstance(p_scale_value, torch.Tensor):
+        p_scale_value = float(p_scale_value.item())
+    p_scale[...] = float(p_scale_value)
+
+    # block_table: PA 写确定性散布结果, 非 PA 全零
+    if enable_pa:
+        block_table[...] = bt_real
+    elif block_table is not None:
+        block_table[...] = 0
+
+    # cu_seqlens/seqused: 用 attributes 真实值覆盖 ttk 随机生成
+    _write_int32_list(cu_seqlens_q_t, cu_seqlens_q, "cu_seqlens_q (slot 8)")
+    _write_int32_list(cu_seqlens_kv_t, cu_seqlens_kv, "cu_seqlens_kv (slot 9)")
+    _write_int32_list(seqused_q_t, seqused_q, "seqused_q (slot 10)")
+    _write_int32_list(seqused_kv_t, seqused_kv, "seqused_kv (slot 11)")
+    _write_causal_mask(attn_mask_t, mask_mode, kwargs.get("attn_mask_shape"))
+
+    logger.info(
+        "[HIFP4 DECODE INPUTS] wrote fp4 q TND (q=%s), fp4 kv %s (k=%s), fp32 scale "
+        "(dq N2TGD=%s, dk=%s, dv=%s), seq_q=%s, seq_kv=%s",
+        tuple(q.shape),
+        kv_cache_layout if enable_pa else "TND",
+        tuple(k.shape),
+        tuple(dequant_scale_q.shape),
+        tuple(dequant_scale_k.shape),
+        tuple(dequant_scale_v.shape),
+        actual_seq_q,
+        actual_seq_kv,
     )

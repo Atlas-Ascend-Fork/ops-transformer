@@ -54,6 +54,8 @@ def load_impl_module(stem):
 # 不能在运行时按 case 的 quant_mode 切换。因此用 dispatcher 函数包装:
 #   - quant_mode=1 → MXFP8 路径 (cpu_qfa_mxfp8 / generate_qfa_mxfp8_inputs)
 #   - quant_mode=6 → GQA FP8 路径 (cpu_qfa_gqa_fp8 / generate_qfa_gqa_fp8_inputs)
+#   - quant_mode=0 → HIF8 路径 (cpu_qfa_hif8 / generate_qfa_hif8_inputs)
+#   - quant_mode=10 → HiFP4 路径 (prefill BNSD / decode N2TGD 按 descale 布局分流)
 # Spec 类的 golden/customize_inputs 绑定 dispatcher, 运行时按 kwargs 派发。
 # ==============================================================================
 
@@ -62,6 +64,24 @@ def _resolve_quant_mode(args, kwargs):
     """直调 op 后 quant_mode 是位置参数 (args[6])，不再出现在 kwargs。"""
     qm = args[6] if len(args) > 6 else kwargs.get("quant_mode", 1)
     return int(qm) if qm is not None else 1
+
+
+def _resolve_layout_q_descale(args, kwargs):
+    """layout_q_descale: 直调 op 位置参数 (args[26]) 优先, 否则 kwargs 属性
+    (layout_q_descale / q_scale_layout)。"""
+    value = args[26] if len(args) > 26 else None
+    if value is None:
+        value = kwargs.get("layout_q_descale") or kwargs.get("q_scale_layout")
+    return str(value or "").upper()
+
+
+def _is_hifp4_decode(args, kwargs):
+    """HiFP4 decode 判定: layout_q_descale=N2TGD (TND decode, S1G 合轴)。
+
+    prefill 为 BNSD descale; N2TGD 仅在 decode 场景出现 (与 kernel
+    decodeS1GMerge_ 判定一致), mxfp8 (quant_mode=1) 的 N2TGD 不受影响。
+    """
+    return _resolve_layout_q_descale(args, kwargs) == "N2TGD"
 
 
 def _golden_dispatch(*args, **kwargs):
@@ -76,6 +96,8 @@ def _golden_dispatch(*args, **kwargs):
     if qm == 0:
         return golden_module.cpu_qfa_hif8(*args, **kwargs)
     if qm == 10:
+        if _is_hifp4_decode(args, kwargs):
+            return golden_module.cpu_qfa_hifp4_decode(*args, **kwargs)
         return golden_module.cpu_qfa_hifp4(*args, **kwargs)
     return golden_module.cpu_qfa_mxfp8(*args, **kwargs)
 
@@ -90,6 +112,8 @@ def _inputs_dispatch(*args, **kwargs):
     if qm == 0:
         return inputs_module.generate_qfa_hif8_inputs(*args, **kwargs)
     if qm == 10:
+        if _is_hifp4_decode(args, kwargs):
+            return inputs_module.generate_qfa_hifp4_decode_inputs(*args, **kwargs)
         return inputs_module.generate_qfa_hifp4_inputs(*args, **kwargs)
     return inputs_module.generate_qfa_mxfp8_inputs(*args, **kwargs)
 
@@ -146,7 +170,8 @@ class QuantFlashAttnSpec:
     quant_mode=1: MXFP8 (Q/K per-token-group, V per-channel-group, descale=e8m0)
     quant_mode=6: GQA FP8 全量化 (Q/K per-token-head, V per-head, descale=FP32)
     quant_mode=0: HIF8 per-tensor 量化
-    quant_mode=12: GQA INT8 全量化 (Q/K per-token-head, V per-head, descale=FP32)
+    quant_mode=10: HiFP4 (prefill BNSD / decode N2TGD, 按 layout_q_descale 分流)
+    quant_mode=12: A2/A3 INT8 全量化，支持 BNSD/BSND/TND、SWA、LSE，metadata 为 None
 
     A5 模式的 metadata 由 npu_preprocess 在主算子调用前生成并回填,
     主算子直接由 ttk 调用 torch.ops.cann_ops_transformer.quant_flash_attn。

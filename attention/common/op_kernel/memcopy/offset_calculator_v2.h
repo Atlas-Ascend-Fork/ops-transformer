@@ -135,6 +135,11 @@ struct GmLayoutParams<GmFormat::PA_NZ_K_SCALE> {
 };
 
 template <>
+struct GmLayoutParams<GmFormat::PA_NZ_V_SCALE> {
+    static constexpr FormatCategory CATEGORY = FormatCategory::GM_V_SCALE_PA_NZ;
+};
+
+template <>
 struct GmLayoutParams<GmFormat::SBNGD> {
     static constexpr FormatCategory CATEGORY = FormatCategory::GM_Q_OUT_BNGSD;
 };
@@ -822,6 +827,85 @@ struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_K_SCALE_PA_NZ, ACTLEN_T> 
     __aicore__ inline uint64_t GetBlockSize()
     {
         return GetBlockSize1() * 16;
+    }
+};
+
+template <GmFormat FORMAT, typename ACTLEN_T>
+struct OffsetCalculatorImpl<FORMAT, FormatCategory::GM_V_SCALE_PA_NZ, ACTLEN_T> {
+    GmLayout<FORMAT> gmLayout;
+    BlockTableParser blockTableParser;
+    static constexpr uint32_t d0 = 16;
+    __aicore__ inline OffsetCalculatorImpl() = default;
+
+    __aicore__ inline void Init(uint32_t n2, uint32_t blockSize, uint32_t d1, uint32_t d0s0,
+                                GlobalTensor<int32_t> blockTableGm, uint32_t maxblockNumPerBatch,
+                                uint64_t bn2Stride = 0, uint64_t n2Stride = 0)
+    {
+        blockTableParser.Init(blockTableGm, maxblockNumPerBatch);
+        gmLayout.MakeLayout(n2, blockSize, d1, d0s0, bn2Stride, n2Stride);
+    }
+
+    __aicore__ inline uint64_t GetOffset(uint32_t bIdx, uint32_t n2Idx, uint32_t s2Idx, uint32_t dIdx)
+    {
+        uint64_t blockIdxInBatch = s2Idx / GetBlockSize(); // 压缩 scale 行号 → block table 上的索引
+        uint64_t bsIdx = s2Idx % GetBlockSize();           // 块内 scale 行号
+        int32_t blockIdx = blockTableParser.GetBlockIdx(bIdx, blockIdxInBatch);
+        uint64_t bs1Idx = bsIdx / (GetD0BS0() / d0); // HiF4 d0s0=16 时即块内行号
+        uint32_t d1Idx = dIdx / d0;                  // D/16 组号
+        uint32_t d0Idx = dIdx % d0;                  // 组内 D 维元素号 (16×2B=32B 最小分形内)
+        uint64_t offset = blockIdx * GetStrideBlockNum() + n2Idx * GetStrideN2() + d1Idx * GetStrideD1() +
+                          bs1Idx * GetStrideBS1() + d0Idx * GetStrideD0BS0() * (GetD0BS0() / d0);
+        return offset;
+    }
+
+    __aicore__ inline uint64_t GetStrideBlockNum()
+    {
+        return AscendC::Std::get<0>(gmLayout.stride);
+    }
+
+    __aicore__ inline uint64_t GetStrideN2()
+    {
+        return AscendC::Std::get<1>(gmLayout.stride);
+    }
+
+    __aicore__ inline uint64_t GetStrideD1()
+    {
+        return AscendC::Std::get<2>(gmLayout.stride);
+    }
+
+    __aicore__ inline uint64_t GetStrideBS1()
+    {
+        return AscendC::Std::get<3>(gmLayout.stride);
+    }
+
+    __aicore__ inline uint64_t GetStrideD0BS0()
+    {
+        return AscendC::Std::get<4>(gmLayout.stride);
+    }
+
+    __aicore__ inline uint64_t GetN2()
+    {
+        return AscendC::Std::get<0>(gmLayout.shape);
+    }
+
+    __aicore__ inline uint64_t GetD1()
+    {
+        return AscendC::Std::get<1>(gmLayout.shape);
+    }
+
+    __aicore__ inline uint64_t GetBS1()
+    {
+        return AscendC::Std::get<2>(gmLayout.shape);
+    }
+
+    __aicore__ inline uint64_t GetD0BS0()
+    {
+        return AscendC::Std::get<3>(gmLayout.shape);
+    }
+
+    __aicore__ inline uint64_t GetBlockSize()
+    {
+        return GetBS1() * GetD0BS0() / d0;
     }
 };
 
