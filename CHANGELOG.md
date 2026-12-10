@@ -2,6 +2,44 @@
 
 > 本文档记录各版本的重要变更，版本按时间倒序排列。
 
+## 9.3.0-beta.1
+
+[源码标签 v9.3.0-beta.1](https://gitcode.com/cann/ops-transformer/tags/v9.3.0-beta.1) · [CANN 版本说明与配套关系](https://gitcode.com/cann/release-management/blob/master/9.3.0-beta.1/release-notes.md)
+
+- 在 Atlas A2 和 Atlas A3 系列产品上，MsaIndexScore 优化了短序列解码时的多核任务分配，减少仅有少数核参与计算的情况。
+- 在 Atlas A2 和 Atlas A3 系列产品上，GenericBlockSparseAttention 的 KV 输入支持 `TND` 和 `PA_BBND` 两种布局，`headDim` 支持 1～256，`topK` 上限为 512。
+
+## 9.2.0
+
+[源码标签 v9.2.0](https://gitcode.com/cann/ops-transformer/tags/v9.2.0) · [CANN 版本说明与配套关系](https://gitcode.com/cann/release-management/blob/master/9.2.0/release-notes.md)
+
+- Atlas A2 和 Atlas A3 系列产品新增 GenericBlockSparseAttention、GenericBlockSparseAttentionGrad 及配套的元数据算子，正向和反向计算均可自定义稀疏块大小。
+- FusedInferAttentionScore 在非量化 MLA 解码场景下支持 1～128 的任意整数 `headNum`。
+- PyTorch 扩展支持按算子独立编译和定制子包，也支持在首次调用时编译所需算子。
+
+## 9.1.0
+
+[源码标签 v9.1.0](https://gitcode.com/cann/ops-transformer/tags/v9.1.0) · [CANN 版本说明与配套关系](https://gitcode.com/cann/release-management/blob/master/9.1.0/release-notes.md)
+
+- 新增 SparseFlashMla 和 LightningIndexerV2。SparseFlashMla 支持在稀疏注意力计算中合并 KV。
+- MoeInitRoutingV3 在非量化场景下支持 DropPad。
+- Atlas A2 和 Atlas A3 系列产品新增 MhcPreSinkhorn、MhcPost 及其反向算子 MhcPreSinkhornBackward、MhcPostBackward。
+
+## 9.0.0
+
+[源码标签 v9.0.0](https://gitcode.com/cann/ops-transformer/tags/v9.0.0) · [CANN 版本说明与配套关系](https://gitcode.com/cann/release-management/blob/master/9.0.0/release-notes.md)
+
+- SparseFlashAttentionGrad、LightningIndexerGrad 和 DenseLightningIndexerGradKLLoss 支持确定性计算。
+- 新增 MatmulAlltoAll 和 AlltoAllMatmul，将矩阵乘法与 All-to-All 通信融合，用于采用 Ulysses 并行的长序列训练。
+- `aclnnFusedInferAttentionScore`、`aclnnFusedInferAttentionScoreV2` 和 `aclnnFusedInferAttentionScoreV3` 自此版本起标记为废弃，建议迁移至 `aclnnFusedInferAttentionScoreV4`。
+
+## 8.5.0
+
+[源码标签 v8.5.0](https://gitcode.com/cann/ops-transformer/tags/v8.5.0) · [CANN 版本说明](https://gitcode.com/cann/release-management/blob/master/8.5.0/release-notes.md)
+
+- 在 Atlas A3 系列产品上，AlltoAllvGroupedMatMul 和 GroupedMatMulAlltoAllv 支持 128 卡专家并行通信域。
+- 扩展了 FlashAttention 正反向算子在 `TND` 布局下的接口支持，并优化了反向算子在 `TND` 布局和确定性计算场景下的性能。
+
 ## 8.5.0-beta.1
 
 发布日期：2025-12-30

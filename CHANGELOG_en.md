@@ -2,6 +2,44 @@
 
 > This document records the important changes of each version. Versions are listed in reverse chronological order.
 
+## 9.3.0-beta.1
+
+[Source tag v9.3.0-beta.1](https://gitcode.com/cann/ops-transformer/tags/v9.3.0-beta.1) · [CANN release notes and component compatibility (Chinese)](https://gitcode.com/cann/release-management/blob/master/9.3.0-beta.1/release-notes.md)
+
+- On Atlas A2 and Atlas A3 products, MsaIndexScore distributes short-sequence decoding tasks across more cores to improve utilization.
+- On Atlas A2 and Atlas A3 products, GenericBlockSparseAttention accepts KV inputs in `TND` and `PA_BBND` layouts, with `headDim` from 1 to 256 and `topK` up to 512.
+
+## 9.2.0
+
+[Source tag v9.2.0](https://gitcode.com/cann/ops-transformer/tags/v9.2.0) · [CANN release notes and component compatibility](https://gitcode.com/cann/release-management/blob/master/9.2.0/release-notes_en.md)
+
+- Atlas A2 and Atlas A3 products now support GenericBlockSparseAttention, GenericBlockSparseAttentionGrad, and their metadata operators. Both the forward and backward passes accept custom sparse block sizes.
+- FusedInferAttentionScore accepts any integer `headNum` from 1 to 128 for non-quantized MLA decoding.
+- The PyTorch extension can build operators individually, package a selected set of operators, or compile an operator on its first call.
+
+## 9.1.0
+
+[Source tag v9.1.0](https://gitcode.com/cann/ops-transformer/tags/v9.1.0) · [CANN release notes and component compatibility](https://gitcode.com/cann/release-management/blob/master/9.1.0/release-notes_en.md)
+
+- Added SparseFlashMla and LightningIndexerV2. SparseFlashMla supports KV merging in sparse attention.
+- MoeInitRoutingV3 now supports DropPad for non-quantized inputs.
+- Atlas A2 and Atlas A3 products now support MhcPreSinkhorn and MhcPost, along with their backward operators MhcPreSinkhornBackward and MhcPostBackward.
+
+## 9.0.0
+
+[Source tag v9.0.0](https://gitcode.com/cann/ops-transformer/tags/v9.0.0) · [CANN release notes and component compatibility](https://gitcode.com/cann/release-management/blob/master/9.0.0/release-notes_en.md)
+
+- SparseFlashAttentionGrad, LightningIndexerGrad, and DenseLightningIndexerGradKLLoss now support deterministic computation.
+- Added MatmulAlltoAll and AlltoAllMatmul to fuse matrix multiplication with all-to-all communication for long-sequence training with Ulysses parallelism.
+- CANN 9.0.0 deprecates `aclnnFusedInferAttentionScore`, `aclnnFusedInferAttentionScoreV2`, and `aclnnFusedInferAttentionScoreV3`. Migrate to `aclnnFusedInferAttentionScoreV4`.
+
+## 8.5.0
+
+[Source tag v8.5.0](https://gitcode.com/cann/ops-transformer/tags/v8.5.0) · [CANN release notes (Chinese)](https://gitcode.com/cann/release-management/blob/master/8.5.0/release-notes.md)
+
+- On Atlas A3 products, AlltoAllvGroupedMatMul and GroupedMatMulAlltoAllv support expert parallelism across 128 devices.
+- The FlashAttention forward and backward interfaces support more cases with the `TND` layout. The backward operator also improves performance for `TND` inputs and deterministic computation.
+
 ## 8.5.0-beta.1
 
 Release date: 2025-12-30
