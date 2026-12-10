@@ -231,7 +231,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceAddRmsNorm(
           <td>antiquantGroupSize</td>
           <td>Input</td>
           <td>groupSize input for dequantizing x2 in pseudo-quantization pergroup mode.</td>
-          <td>Pass 0 if pergroup is not supported. If supported, pass a multiple of 32 in the range [32, min(k-1,INT_MAX)]. The value range of k is consistent with that of the mm API.</td>
+          <td>Pass 0 for antiquantGroupSize in per-tensor or per-channel mode. In per-group mode, pass a multiple of 32 in the range [32, min(k-1, INT32_MAX)]. The value range of k is consistent with that of the mm API.</td>
           <td>INT64</td>
           <td>-</td>
           <td>-</td>
@@ -241,7 +241,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceAddRmsNorm(
           <td>y</td>
           <td>Output</td>
           <td>The result of mm + all_reduce + add, i.e., y in the formula.</td>
-          <td><ul><li>Empty tensors are not supported.</li><li>The data type is the same as that of the residual input.</li></ul></td>
+          <td><ul><li>For empty-tensor cases, pass an empty 3D tensor with the same shape as residual. See Constraints for details.</li><li>The data type is the same as that of the residual input.</li></ul></td>
           <td>FLOAT16, BFLOAT16</td>
           <td>ND</td>
           <td>3</td>
@@ -251,7 +251,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceAddRmsNorm(
           <td>normOut</td>
           <td>Output</td>
           <td>Result of mm + all_reduce + add + rms_norm, that is, normOut in the calculation formula.</td>
-          <td><ul><li>Empty tensors are not supported.</li><li>Data type is the same as that of the residual input.</li></ul></td>
+          <td><ul><li>For empty-tensor cases, pass an empty 3D tensor with the same shape as residual. See Constraints for details.</li><li>Data type is the same as that of the residual input.</li></ul></td>
           <td>FLOAT16, BFLOAT16</td>
           <td>ND</td>
           <td>3</td>
@@ -301,12 +301,12 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceAddRmsNorm(
     <tr>
         <td>ACLNN_ERR_PARAM_NULLPTR</td>
         <td>161001</td>
-        <td>x1, x2, residual, antiquantScale, or output is a null pointer.</td>
+        <td>One of x1, x2, residual, antiquantScale, or gamma is a null pointer.</td>
     </tr>
     <tr>
         <td rowspan="2">ACLNN_ERR_PARAM_INVALID</td>
         <td rowspan="2">161002</td>
-        <td>The shape of x1, x2, residual, or output does not meet the constraint requirements.</td>
+        <td>The shape of x1, x2, or residual fails an initial check in the first-stage API, or the MatMul reduction dimension k is 0.</td>
     </tr>
     <tr>
         <td>streamMode is out of the valid range.</td>
@@ -361,15 +361,15 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceAddRmsNorm(
   - aclnnWeightQuantMatmulAllReduceAddRmsNorm defaults to a non-deterministic implementation. You can enable deterministic computation by setting the `HCCL_DETERMINISTIC` environment variable to true.
 
 - The use scenarios are the same as those of the fused operator aclnnWeightQuantMatmulAllReduce: MC2 is disabled in incremental scenarios and enabled in full scenarios
-- The input x1 can be two-dimensional or three-dimensional, with its shape being (b, s, k) or (s, k). x2 must be two-dimensional, with its shape being (k, n). The axes must meet the input requirements of the mm operator, with the k axes being equal. The range of b\*s and s is [1, 2147483647], and the range of k and n is [1, 65535]. If bias is not null, bias is one-dimensional with its shape being (n).
+- The input x1 can be two-dimensional or three-dimensional, with shape (b, s, k) or (s, k). x2 must be two-dimensional with shape (k, n). The axes must meet the input requirements of the mm operator, and the k dimensions must match. For non-empty tensors, b\*s for 3D x1 or s for 2D x1 must be in [1, 2147483647]. Both k and n must be in [1, 65535]. If bias is not null, it must be one-dimensional with shape (n).
 - The input residual must be three-dimensional with shape (b, s, n). When x1 is two-dimensional, (b*s) of residual equals s of x1. The input gamma must be one-dimensional with shape (n).
 - antiquantScale has shape (1) in the per-tensor scenario, shape (1,n)/(n) in the per-channel scenario, and shape (ceil(k,antiquantGroupSize),n) in the per-group scenario. If antiquantOffset is not null, its shape is the same as that of antiquantScale.
 - The output y and normOut have the same dimension and data type as residual. If bias is not null, its shape size equals the size of the last dimension of normOut.
 - The data type of x2 must be int8 or int4. The data types of x1, bias, residual, gamma, y, and normOut as computation inputs must be consistent.
 - Only the transposed/non-transposed scenarios of the x2 matrix are supported. The x1 matrix supports the non-transposed scenario.
-- The antiquantGroupSize value falls within the range [32, min(k-1, INT_MAX)] and is a multiple of 32.
+- Pass 0 for antiquantGroupSize in per-tensor or per-channel mode. In per-group mode, pass a multiple of 32 in the range [32, min(k-1, INT32_MAX)].
 - Supports 1, 2, 4, or 8 cards, and only supports HCCS all-mesh networking.
-- Supports empty tensors where (b*s) and n are 0, but does not support empty tensors where k is 0.
+- The API supports empty tensors when b\*s is 0 for 3D x1, including when s is 0. It also supports empty tensors when s is 0 for 2D x1 or n is 0. k must be greater than 0. Pass empty 3D tensors for y and normOut with the same shape as residual. The first-stage API returns 0 for workspaceSize.
 
 <!-- npu="910b" id7 -->
 - <term>Atlas A2 products</term>: A communication-computation fused MC2 operator in a model only supports the same communication domain.
@@ -438,7 +438,7 @@ struct Args {
     aclrtContext context;
 };
 
-int launchOneThreadweightQuantmatmulAllReduceAddRmsNorm(Args &args) {
+int launchOneThreadWeightQuantMatmulAllReduceAddRmsNorm(Args &args) {
     int ret;
     ret = aclrtSetCurrentContext(args.context);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetCurrentContext failed. ERROR: %d\n", ret); return ret);
@@ -644,7 +644,7 @@ int main(int argc, char *argv[]) {
         args[rankId].stream = stream[rankId];
         args[rankId].context = context[rankId];
         threads[rankId].reset(
-                new(std::nothrow) std::thread(&launchOneThreadweightQuantmatmulAllReduceAddRmsNorm, std::ref(args[rankId])));
+                new(std::nothrow) std::thread(&launchOneThreadWeightQuantMatmulAllReduceAddRmsNorm, std::ref(args[rankId])));
     }
     for (uint32_t rankId = 0; rankId < ndev; rankId++) {
         threads[rankId]->join();

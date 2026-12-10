@@ -230,7 +230,7 @@ aclnnStatus aclnnQuantMatmulAllReduceAddRmsNorm(
           <td><ul><li>不支持空Tensor。</li><li>数据类型同residual输入。</li></ul></td>
           <td>FLOAT16、BFLOAT16</td>
           <td>ND</td>
-          <td>2</td>
+          <td>3</td>
           <td>√</td>
         </tr>
         <tr>
@@ -343,7 +343,7 @@ aclnnStatus aclnnQuantMatmulAllReduceAddRmsNorm(
 - m大小不超过2147483647，x1与x2的最后一维大小不超过65535，x1的最后一维指k，x2的最后一维指转置时的k或非转置时的n。
 - 输入residual必须是三维，其shape为(b, s, n)，当x1为二维时，residual的(b*s)等于x1的m。输入gamma其shape为(n)。
 - 输出y和normOut的维度和数据类型同residual，其shape为(b, s, n)。
-- 若输出residual类型为FLOAT16，dequantScale的类型为UINT64、INT64；若输出residual类型为BFLOAT16，dequantScale的类型为BFLOAT16。
+- 若输入residual的数据类型为FLOAT16，dequantScale的数据类型为UINT64或INT64。若输入residual的数据类型为BFLOAT16，dequantScale的数据类型为BFLOAT16。
 - x1、x2数据类型为INT8，bias数据类型为INT32、residual、gamma、y、normOut计算输入的数据类型要一致。
 - 只支持x2矩阵转置/不转置，x1矩阵支持不转置场景。
 - 支持1、2、4、8卡，并且仅支持HCCS链路all mesh组网。

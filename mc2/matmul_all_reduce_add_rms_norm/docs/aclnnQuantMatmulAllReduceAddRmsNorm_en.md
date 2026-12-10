@@ -138,7 +138,7 @@ aclnnStatus aclnnQuantMatmulAllReduceAddRmsNorm(
         <tr>
           <td>dequantScale (aclTensor)</td>
           <td>Input</td>
-          <td>Full quantization scale after the MatMul computation, that is, dequantScale in the formula.</td>
+          <td>Dequantization scale applied to the MatMul result, that is, dequantScale in the formula.</td>
           <td>shape is (1) in the pertensor case, and (n) or (1, n) in the perchannel case.</td>
           <td>UINT64, INT64, BFLOAT16</td>
           <td>ND</td>
@@ -232,7 +232,7 @@ aclnnStatus aclnnQuantMatmulAllReduceAddRmsNorm(
           <td><ul><li>Empty tensors are not supported.</li><li>The data type is the same as that of the residual input.</li></ul></td>
           <td>FLOAT16, BFLOAT16</td>
           <td>ND</td>
-          <td>2</td>
+          <td>3</td>
           <td>√</td>
         </tr>
         <tr>
@@ -345,7 +345,7 @@ aclnnStatus aclnnQuantMatmulAllReduceAddRmsNorm(
 - The size of m must not exceed 2147483647. The last dimension size of x1 and x2 must not exceed 65535. The last dimension of x1 refers to k, and the last dimension of x2 refers to k when transposed or n when not transposed.
 - The input residual must be three-dimensional with the shape (b, s, n). When x1 is two-dimensional, (b*s) of residual equals m of x1. The input gamma has the shape (n).
 - The output y and normOut have the same dimensions and data type as residual, with the shape (b, s, n).
-- If the output residual type is FLOAT16, the type of dequantScale is UINT64 or INT64. If the output residual type is BFLOAT16, the type of dequantScale is BFLOAT16.
+- If the residual input is FLOAT16, dequantScale must be UINT64 or INT64. If the residual input is BFLOAT16, dequantScale must be BFLOAT16.
 - The data type of x1 and x2 is INT8. The data type of bias is INT32. The data types of residual, gamma, y, and normOut as computation inputs must be consistent.
 - Only the transposed/non-transposed scenarios of the x2 matrix are supported. The x1 matrix supports the non-transposed scenario.
 - Supports 1, 2, 4, or 8 cards, and only supports HCCS all-mesh networking.
