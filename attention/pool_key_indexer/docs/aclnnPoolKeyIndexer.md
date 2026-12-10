@@ -124,15 +124,15 @@ aclnnStatus aclnnPoolKeyIndexerGetWorkspaceSize(
     const aclTensor   *poolKey,
     const aclTensor   *weights,
     const aclIntArray *poolTailK,
-    const aclIntArray *actualSeqLengthsQueryOptional,
-    const aclIntArray *actualSeqLengthsKeyOptional,
+    const aclIntArray *actualSeqQOptional,
+    const aclIntArray *actualSeqKOptional,
     const aclTensor   *blockTableOptional,
     const aclTensor   *qDescaleOptional,
     const aclTensor   *kDescaleOptional,
     int64_t            topk,
     int64_t            poolSize,
-    char              *layoutQueryOptional,
-    char              *layoutKeyOptional,
+    char              *layoutQOptional,
+    char              *layoutKOptional,
     int64_t            maskMode,
     int64_t            quantMode,
     bool               returnValue,
@@ -150,15 +150,15 @@ aclnnStatus aclnnPoolKeyIndexerTensorGetWorkspaceSize(
     const aclTensor   *poolKey,
     const aclTensor   *weights,
     const aclIntArray *poolTailK,
-    const aclIntArray *actualSeqLengthsQueryOptional,
-    const aclIntArray *actualSeqLengthsKeyOptional,
+    const aclIntArray *actualSeqQOptional,
+    const aclIntArray *actualSeqKOptional,
     const aclTensor   *blockTableOptional,
     const aclTensor   *qDescaleOptional,
     const aclTensor   *kDescaleOptional,
     int64_t            topk,
     int64_t            poolSize,
-    char              *layoutQueryOptional,
-    char              *layoutKeyOptional,
+    char              *layoutQOptional,
+    char              *layoutKOptional,
     int64_t            maskMode,
     int64_t            quantMode,
     bool               returnValue,
@@ -187,7 +187,7 @@ aclnnStatus aclnnPoolKeyIndexer(
   > - query、poolKey、weights参数维度含义：B（Batch Size）表示输入样本批量大小、S（Sequence Length）表示输入样本序列长度、N（Head Num）表示多头数、D（Head Dim）表示每个头的维度、T表示所有Batch输入样本序列长度的累加和。
   > - S1表示query shape中的S，S2表示poolKey shape中的S，T1表示query shape中的T，T2表示poolKey shape中的T，N1表示query shape中的N，N2表示poolKey shape中的N。
   > - block_num为PageAttention时block总数，block_size为一个block的pool数。
-  > - poolTailK、actualSeqLengthsQueryOptional、actualSeqLengthsKeyOptional为Host侧取值输入（ValueDepend），接口层以aclIntArray类型传入（元素类型INT64），非aclTensor。
+  > - poolTailK、actualSeqQOptional、actualSeqKOptional为Host侧取值输入（ValueDepend），接口层以aclIntArray类型传入（元素类型INT64），非aclTensor。
 
   <table style="undefined;table-layout: fixed; width: 1601px"><colgroup>
   <col style="width: 264px">
@@ -218,8 +218,8 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>
           <ul>
                 <li>不支持空Tensor。</li>
-                <li>layoutQueryOptional为BSND时，shape为(B,S1,N1,D)。</li>
-                <li>layoutQueryOptional为TND时，shape为(T1,N1,D)。</li>
+                <li>layoutQOptional为BSND时，shape为(B,S1,N1,D)。</li>
+                <li>layoutQOptional为TND时，shape为(T1,N1,D)。</li>
           </ul>
       </td>
       <td>FLOAT16、BFLOAT16、FLOAT8_E4M3FN、INT8</td>
@@ -236,10 +236,10 @@ aclnnStatus aclnnPoolKeyIndexer(
                 <li>支持“0池”空tensor（纯尾块模式：BSND S2=0、TND T2=0、PA block_num=0）；此时各batch有效key全部由poolTailK表达，尾token按因果可见性写入sparseIndices。</li>
                 <li>block_num为PageAttention时block总数，block_size为一个block的pool数（块内每行为一个pool的key，行距为headDim，不做token展开）。</li>
                 <li>数据类型需与query保持一致。</li>
-                <li>数据布局需与query保持一致，PageAttention场景（layoutKeyOptional为PA_BBND）除外。</li>
-                <li>layoutKeyOptional为PA_BBND时，shape为(block_num, block_size, N2, D)。</li>
-                <li>layoutKeyOptional为BSND时，shape为(B, S2, N2, D)。</li>
-                <li>layoutKeyOptional为TND时，shape为(T2, N2, D)。</li>
+                <li>数据布局需与query保持一致，PageAttention场景（layoutKOptional为PA_BBND）除外。</li>
+                <li>layoutKOptional为PA_BBND时，shape为(block_num, block_size, N2, D)。</li>
+                <li>layoutKOptional为BSND时，shape为(B, S2, N2, D)。</li>
+                <li>layoutKOptional为TND时，shape为(T2, N2, D)。</li>
           </ul>
       </td>
       <td>FLOAT16、BFLOAT16、FLOAT8_E4M3FN、INT8</td>
@@ -254,8 +254,8 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>
           <ul>
                 <li>不支持空Tensor。</li>
-                <li>layoutQueryOptional为BSND时，shape为(B,S1,N1)。</li>
-                <li>layoutQueryOptional为TND时，shape为(T1,N1)。</li>
+                <li>layoutQOptional为BSND时，shape为(B,S1,N1)。</li>
+                <li>layoutQOptional为TND时，shape为(T1,N1)。</li>
                 <li>quantMode为2（int8量化）时，数据类型仅支持FLOAT16。</li>
           </ul>
       </td>
@@ -283,15 +283,15 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>√</td>
     </tr>
     <tr>
-      <td>actualSeqLengthsQueryOptional（aclIntArray*）</td>
+      <td>actualSeqQOptional（aclIntArray*）</td>
       <td>输入</td>
       <td>每个Batch中，Query的有效token数。</td>
       <td>
           <ul>
-                <li>可选输入，不指定seqlen时可传入空指针，表示与query的shape的S长度相同；layoutQueryOptional为BSND时（含PageAttention场景layoutKeyOptional为PA_BBND且query按BSND组织），该入参必须传入空指针。</li>
+                <li>可选输入，不指定seqlen时可传入空指针，表示与query的shape的S长度相同；layoutQOptional为BSND时（含PageAttention场景layoutKOptional为PA_BBND且query按BSND组织），该入参必须传入空指针。</li>
                 <li>不支持空Tensor。</li>
                 <li>该入参中每个Batch的有效token数不超过query中的维度S大小且不小于0，支持长度为B的一维tensor。</li>
-                <li>当layoutQueryOptional为TND时，该入参必须传入，且以该入参元素的数量作为B值，该入参中每个元素的值表示当前batch与之前所有batch的token数总和，即前缀和，因此后一个元素的值必须大于等于前一个元素的值。</li>
+                <li>当layoutQOptional为TND时，该入参必须传入，且以该入参元素的数量作为B值，该入参中每个元素的值表示当前batch与之前所有batch的token数总和，即前缀和，因此后一个元素的值必须大于等于前一个元素的值。</li>
                 <li>shape为(B,)。</li>
           </ul>
       </td>
@@ -301,15 +301,15 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>√</td>
     </tr>
     <tr>
-      <td>actualSeqLengthsKeyOptional（aclIntArray*）</td>
+      <td>actualSeqKOptional（aclIntArray*）</td>
       <td>输入</td>
       <td>每个Batch中，Key的有效token数。</td>
       <td>
           <ul>
-                <li>可选输入，不指定seqlen时可传入空指针，表示与poolKey的shape的S长度相同；layoutKeyOptional为BSND时，该入参必须传入空指针。</li>
+                <li>可选输入，不指定seqlen时可传入空指针，表示与poolKey的shape的S长度相同；layoutKOptional为BSND时，该入参必须传入空指针。</li>
                 <li>不支持空Tensor。</li>
                 <li>该参数中每个Batch的有效pool数不超过poolKey的维度S（BSND/TND）或blockSize总池数（PA_BBND）大小且不小于0，支持长度为B的一维tensor。</li>
-                <li>当layoutKeyOptional为TND或PA_BBND时，该入参必须传入。layoutKeyOptional为TND时，该参数中每个元素的值表示当前batch与之前所有batch的token数总和，即前缀和，因此后一个元素的值必须大于等于前一个元素的值；layoutKeyOptional为PA_BBND时，该参数中每个元素的值表示当前batch的pool数（即该batch有效token数除以pool_size后向下取整的池数，非前缀和形式）。</li>
+                <li>当layoutKOptional为TND或PA_BBND时，该入参必须传入。layoutKOptional为TND时，该参数中每个元素的值表示当前batch与之前所有batch的token数总和，即前缀和，因此后一个元素的值必须大于等于前一个元素的值；layoutKOptional为PA_BBND时，该参数中每个元素的值表示当前batch的pool数（即该batch有效token数除以pool_size后向下取整的池数，非前缀和形式）。</li>
                 <li>shape为(B,)。</li>
           </ul>
       </td>
@@ -326,7 +326,7 @@ aclnnStatus aclnnPoolKeyIndexer(
           <ul>
                 <li>可选输入，非PageAttention场景可传入空指针。</li>
                 <li>不支持空Tensor。</li>
-                <li>PageAttention场景下，blockTableOptional必须为二维，第一维长度需要等于B，第二维长度不能小于maxBlockNumPerSeq（maxBlockNumPerSeq为每个batch中最大actualSeqLengthsKeyOptional对应的block数量）。</li>
+                <li>PageAttention场景下，blockTableOptional必须为二维，第一维长度需要等于B，第二维长度不能小于maxBlockNumPerSeq（maxBlockNumPerSeq为每个batch中最大actualSeqKOptional对应的block数量）。</li>
                 <li>shape为(B, maxBlockNumPerSeq)。</li>
           </ul>
       </td>
@@ -344,9 +344,9 @@ aclnnStatus aclnnPoolKeyIndexer(
                 <li>可选输入，非量化场景（quantMode为-1）可传入空指针。</li>
                 <li>不支持空Tensor。</li>
                 <li>量化场景下必传，数据类型由quantMode决定：quantMode为0时为FLOAT（FP8 per-token-head量化），quantMode为1时为FLOAT8_E8M0（mxFP8量化），quantMode为2时为FLOAT16。</li>
-                <li>quantMode为0时：layoutQueryOptional为BSND时shape为(B,S1,N1)；layoutQueryOptional为TND时shape为(T1,N1)。</li>
-                <li>quantMode为1时（mxFP8，每32个D维度元素共享一个E8M0 scale）：layoutQueryOptional为BSND时shape为(B,S1,N1,D/64,2)；layoutQueryOptional为TND时shape为(T1,N1,D/64,2)。</li>
-                <li>quantMode为2时（int8）：layoutQueryOptional为BSND时shape为(B,S1,N1)；layoutQueryOptional为TND时shape为(T1,N1)，各维度与query对应维度一致。</li>
+                <li>quantMode为0时：layoutQOptional为BSND时shape为(B,S1,N1)；layoutQOptional为TND时shape为(T1,N1)。</li>
+                <li>quantMode为1时（mxFP8，每32个D维度元素共享一个E8M0 scale）：layoutQOptional为BSND时shape为(B,S1,N1,D/64,2)；layoutQOptional为TND时shape为(T1,N1,D/64,2)。</li>
+                <li>quantMode为2时（int8）：layoutQOptional为BSND时shape为(B,S1,N1)；layoutQOptional为TND时shape为(T1,N1)，各维度与query对应维度一致。</li>
                 <li>quantMode为2时元素取值须为正数（对称量化scale）。</li>
           </ul>
       </td>
@@ -364,9 +364,9 @@ aclnnStatus aclnnPoolKeyIndexer(
                 <li>可选输入，非量化场景（quantMode为-1）可传入空指针。</li>
                 <li>不支持空Tensor。</li>
                 <li>量化场景下必传，数据类型由quantMode决定：quantMode为0时为FLOAT（FP8 per-token-head量化），quantMode为1时为FLOAT8_E8M0（mxFP8量化），quantMode为2时为FLOAT16。</li>
-                <li>quantMode为0时：layoutKeyOptional为BSND时shape为(B,S2,N2)；layoutKeyOptional为TND时shape为(T2,N2)；layoutKeyOptional为PA_BBND时shape为(block_num, block_size, N2)。</li>
-                <li>quantMode为1时（mxFP8）：layoutKeyOptional为BSND时shape为(B,S2,N2,D/64,2)；layoutKeyOptional为TND时shape为(T2,N2,D/64,2)；layoutKeyOptional为PA_BBND时shape为(block_num, block_size, N2, D/64,2)。</li>
-                <li>quantMode为2时（int8）：shape为poolKey去掉D轴，即layoutKeyOptional为BSND时shape为(B,S2,N2)；layoutKeyOptional为TND时shape为(T2,N2)；layoutKeyOptional为PA_BBND时shape为(block_num, block_size, N2)，各维度与poolKey对应维度一致。</li>
+                <li>quantMode为0时：layoutKOptional为BSND时shape为(B,S2,N2)；layoutKOptional为TND时shape为(T2,N2)；layoutKOptional为PA_BBND时shape为(block_num, block_size, N2)。</li>
+                <li>quantMode为1时（mxFP8）：layoutKOptional为BSND时shape为(B,S2,N2,D/64,2)；layoutKOptional为TND时shape为(T2,N2,D/64,2)；layoutKOptional为PA_BBND时shape为(block_num, block_size, N2, D/64,2)。</li>
+                <li>quantMode为2时（int8）：shape为poolKey去掉D轴，即layoutKOptional为BSND时shape为(B,S2,N2)；layoutKOptional为TND时shape为(T2,N2)；layoutKOptional为PA_BBND时shape为(block_num, block_size, N2)，各维度与poolKey对应维度一致。</li>
                 <li>quantMode为2时元素取值须为正数（对称量化scale）。</li>
           </ul>
       </td>
@@ -401,7 +401,7 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>-</td>
     </tr>
     <tr>
-      <td>layoutQueryOptional（char*）</td>
+      <td>layoutQOptional（char*）</td>
       <td>输入</td>
       <td>用于标识输入Query的数据排布格式。</td>
       <td>
@@ -416,7 +416,7 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>-</td>
     </tr>
     <tr>
-      <td>layoutKeyOptional（char*）</td>
+      <td>layoutKOptional（char*）</td>
       <td>输入</td>
       <td>用于标识输入Key的数据排布格式。</td>
       <td>
@@ -480,7 +480,7 @@ aclnnStatus aclnnPoolKeyIndexer(
     <tr>
       <td>keyStride0（int64_t）</td>
       <td>输入</td>
-      <td>poolKey第0轴的stride（元素单位），用于layoutKeyOptional为PA_BBND场景下0轴非连续poolKey的寻址。可选属性，建议值为-1。</td>
+      <td>poolKey第0轴的stride（元素单位），用于layoutKOptional为PA_BBND场景下0轴非连续poolKey的寻址。可选属性，建议值为-1。</td>
       <td>
           <ul>
                 <li>-1表示未指定，按连续输入由shape推导stride。</li>
@@ -496,7 +496,7 @@ aclnnStatus aclnnPoolKeyIndexer(
     <tr>
       <td>kDescaleStride0（int64_t）</td>
       <td>输入</td>
-      <td>kDescaleOptional第0轴的stride（元素单位），用于layoutKeyOptional为PA_BBND场景下0轴非连续kDescaleOptional的寻址。可选属性，建议值为-1。</td>
+      <td>kDescaleOptional第0轴的stride（元素单位），用于layoutKOptional为PA_BBND场景下0轴非连续kDescaleOptional的寻址。可选属性，建议值为-1。</td>
       <td>
           <ul>
                 <li>仅量化场景（quantMode为0、1或2）有效。</li>
@@ -517,10 +517,10 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>
           <ul>
                 <li>不支持空Tensor。</li>
-                <li>元素为原始KV token索引（batch内局部口径），合法域为[0, 完整pool数×pool_size+poolTailK)，其中完整pool数为poolKey的S2（BSND）/T2（TND）维大小或actualSeqLengthsKeyOptional对应元素（PA_BBND）；索引不指向poolKey内部，尾部poolTailK个token由下游从原始KV中按索引回取。</li>
+                <li>元素为原始KV token索引（batch内局部口径），合法域为[0, 完整pool数×pool_size+poolTailK)，其中完整pool数为poolKey的S2（BSND）/T2（TND）维大小或actualSeqKOptional对应元素（PA_BBND）；索引不指向poolKey内部，尾部poolTailK个token由下游从原始KV中按索引回取。</li>
                 <li>无尾token（poolTailK为0）或因果可见性不可见的尾token位置填充-1。</li>
-                <li>layoutQueryOptional为BSND时，输出shape为(B, S1, topk + pool_size - 1)。</li>
-                <li>layoutQueryOptional为TND时，输出shape为(T1, topk + pool_size - 1)。</li>
+                <li>layoutQOptional为BSND时，输出shape为(B, S1, topk + pool_size - 1)。</li>
+                <li>layoutQOptional为TND时，输出shape为(T1, topk + pool_size - 1)。</li>
           </ul>
       </td>
       <td>INT32</td>
@@ -536,8 +536,8 @@ aclnnStatus aclnnPoolKeyIndexer(
           <ul>
                 <li>当returnValue为true时，输出有效结果，不支持空Tensor。</li>
                 <li>当returnValue为false时，输出shape为(0,)的空tensor。</li>
-                <li>layoutQueryOptional为BSND时，输出shape为(B, S1, topk // pool_size)。</li>
-                <li>layoutQueryOptional为TND时，输出shape为(T1, topk // pool_size)。</li>
+                <li>layoutQOptional为BSND时，输出shape为(B, S1, topk // pool_size)。</li>
+                <li>layoutQOptional为TND时，输出shape为(T1, topk // pool_size)。</li>
           </ul>
       </td>
       <td>FLOAT</td>
@@ -618,7 +618,7 @@ aclnnStatus aclnnPoolKeyIndexer(
   > - query、poolKey、weights参数维度含义：B（Batch Size）表示输入样本批量大小、S（Sequence Length）表示输入样本序列长度、N（Head Num）表示多头数、D（Head Dim）表示每个头的维度、T表示所有Batch输入样本序列长度的累加和。
   > - S1表示query shape中的S，S2表示poolKey shape中的S，T1表示query shape中的T，T2表示poolKey shape中的T，N1表示query shape中的N，N2表示poolKey shape中的N。
   > - block_num为PageAttention时block总数，block_size为一个block的pool数。
-  > - poolTailK、actualSeqLengthsQueryOptional、actualSeqLengthsKeyOptional为Host侧取值输入（ValueDepend），接口层以aclTensor类型传入（元素类型INT64），非aclTensor。
+  > - poolTailK、actualSeqQOptional、actualSeqKOptional为Host侧取值输入（ValueDepend），接口层以aclTensor类型传入（元素类型INT64），非aclTensor。
 
   <table style="undefined;table-layout: fixed; width: 1601px"><colgroup>
   <col style="width: 264px">
@@ -649,8 +649,8 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>
           <ul>
                 <li>不支持空Tensor。</li>
-                <li>layoutQueryOptional为BSND时，shape为(B,S1,N1,D)。</li>
-                <li>layoutQueryOptional为TND时，shape为(T1,N1,D)。</li>
+                <li>layoutQOptional为BSND时，shape为(B,S1,N1,D)。</li>
+                <li>layoutQOptional为TND时，shape为(T1,N1,D)。</li>
           </ul>
       </td>
       <td>FLOAT16、BFLOAT16、FLOAT8_E4M3FN、INT8</td>
@@ -667,10 +667,10 @@ aclnnStatus aclnnPoolKeyIndexer(
                 <li>支持“0池”空tensor（纯尾块模式：BSND S2=0、TND T2=0、PA block_num=0）；此时各batch有效key全部由poolTailK表达，尾token按因果可见性写入sparseIndices。</li>
                 <li>block_num为PageAttention时block总数，block_size为一个block的pool数（块内每行为一个pool的key，行距为headDim，不做token展开）。</li>
                 <li>数据类型需与query保持一致。</li>
-                <li>数据布局需与query保持一致，PageAttention场景（layoutKeyOptional为PA_BBND）除外。</li>
-                <li>layoutKeyOptional为PA_BBND时，shape为(block_num, block_size, N2, D)。</li>
-                <li>layoutKeyOptional为BSND时，shape为(B, S2, N2, D)。</li>
-                <li>layoutKeyOptional为TND时，shape为(T2, N2, D)。</li>
+                <li>数据布局需与query保持一致，PageAttention场景（layoutKOptional为PA_BBND）除外。</li>
+                <li>layoutKOptional为PA_BBND时，shape为(block_num, block_size, N2, D)。</li>
+                <li>layoutKOptional为BSND时，shape为(B, S2, N2, D)。</li>
+                <li>layoutKOptional为TND时，shape为(T2, N2, D)。</li>
           </ul>
       </td>
       <td>FLOAT16、BFLOAT16、FLOAT8_E4M3FN、INT8</td>
@@ -685,8 +685,8 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>
           <ul>
                 <li>不支持空Tensor。</li>
-                <li>layoutQueryOptional为BSND时，shape为(B,S1,N1)。</li>
-                <li>layoutQueryOptional为TND时，shape为(T1,N1)。</li>
+                <li>layoutQOptional为BSND时，shape为(B,S1,N1)。</li>
+                <li>layoutQOptional为TND时，shape为(T1,N1)。</li>
                 <li>quantMode为2（int8量化）时，数据类型仅支持FLOAT16。</li>
           </ul>
       </td>
@@ -714,15 +714,15 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>√</td>
     </tr>
     <tr>
-      <td>actualSeqLengthsQueryOptional（aclTensor*）</td>
+      <td>actualSeqQOptional（aclTensor*）</td>
       <td>输入</td>
       <td>每个Batch中，Query的有效token数。</td>
       <td>
           <ul>
-                <li>可选输入，不指定seqlen时可传入空指针，表示与query的shape的S长度相同；layoutQueryOptional为BSND时（含PageAttention场景layoutKeyOptional为PA_BBND且query按BSND组织），该入参必须传入空指针。</li>
+                <li>可选输入，不指定seqlen时可传入空指针，表示与query的shape的S长度相同；layoutQOptional为BSND时（含PageAttention场景layoutKOptional为PA_BBND且query按BSND组织），该入参必须传入空指针。</li>
                 <li>不支持空Tensor。</li>
                 <li>该入参中每个Batch的有效token数不超过query中的维度S大小且不小于0，支持长度为B的一维tensor。</li>
-                <li>当layoutQueryOptional为TND时，该入参必须传入，且以该入参元素的数量作为B值，该入参中每个元素的值表示当前batch与之前所有batch的token数总和，即前缀和，因此后一个元素的值必须大于等于前一个元素的值。</li>
+                <li>当layoutQOptional为TND时，该入参必须传入，且以该入参元素的数量作为B值，该入参中每个元素的值表示当前batch与之前所有batch的token数总和，即前缀和，因此后一个元素的值必须大于等于前一个元素的值。</li>
                 <li>shape为(B,)。</li>
           </ul>
       </td>
@@ -732,15 +732,15 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>√</td>
     </tr>
     <tr>
-      <td>actualSeqLengthsKeyOptional（aclTensor*）</td>
+      <td>actualSeqKOptional（aclTensor*）</td>
       <td>输入</td>
       <td>每个Batch中，Key的有效token数。</td>
       <td>
           <ul>
-                <li>可选输入，不指定seqlen时可传入空指针，表示与poolKey的shape的S长度相同；layoutKeyOptional为BSND时，该入参必须传入空指针。</li>
+                <li>可选输入，不指定seqlen时可传入空指针，表示与poolKey的shape的S长度相同；layoutKOptional为BSND时，该入参必须传入空指针。</li>
                 <li>不支持空Tensor。</li>
                 <li>该参数中每个Batch的有效pool数不超过poolKey的维度S（BSND/TND）或blockSize总池数（PA_BBND）大小且不小于0，支持长度为B的一维tensor。</li>
-                <li>当layoutKeyOptional为TND或PA_BBND时，该入参必须传入。layoutKeyOptional为TND时，该参数中每个元素的值表示当前batch与之前所有batch的token数总和，即前缀和，因此后一个元素的值必须大于等于前一个元素的值；layoutKeyOptional为PA_BBND时，该参数中每个元素的值表示当前batch的pool数（即该batch有效token数除以pool_size后向下取整的池数，非前缀和形式）。</li>
+                <li>当layoutKOptional为TND或PA_BBND时，该入参必须传入。layoutKOptional为TND时，该参数中每个元素的值表示当前batch与之前所有batch的token数总和，即前缀和，因此后一个元素的值必须大于等于前一个元素的值；layoutKOptional为PA_BBND时，该参数中每个元素的值表示当前batch的pool数（即该batch有效token数除以pool_size后向下取整的池数，非前缀和形式）。</li>
                 <li>shape为(B,)。</li>
           </ul>
       </td>
@@ -757,7 +757,7 @@ aclnnStatus aclnnPoolKeyIndexer(
           <ul>
                 <li>可选输入，非PageAttention场景可传入空指针。</li>
                 <li>不支持空Tensor。</li>
-                <li>PageAttention场景下，blockTableOptional必须为二维，第一维长度需要等于B，第二维长度不能小于maxBlockNumPerSeq（maxBlockNumPerSeq为每个batch中最大actualSeqLengthsKeyOptional对应的block数量）。</li>
+                <li>PageAttention场景下，blockTableOptional必须为二维，第一维长度需要等于B，第二维长度不能小于maxBlockNumPerSeq（maxBlockNumPerSeq为每个batch中最大actualSeqKOptional对应的block数量）。</li>
                 <li>shape为(B, maxBlockNumPerSeq)。</li>
           </ul>
       </td>
@@ -775,9 +775,9 @@ aclnnStatus aclnnPoolKeyIndexer(
                 <li>可选输入，非量化场景（quantMode为-1）可传入空指针。</li>
                 <li>不支持空Tensor。</li>
                 <li>量化场景下必传，数据类型由quantMode决定：quantMode为0时为FLOAT（FP8 per-token-head量化），quantMode为1时为FLOAT8_E8M0（mxFP8量化），quantMode为2时为FLOAT16。</li>
-                <li>quantMode为0时：layoutQueryOptional为BSND时shape为(B,S1,N1)；layoutQueryOptional为TND时shape为(T1,N1)。</li>
-                <li>quantMode为1时（mxFP8，每32个D维度元素共享一个E8M0 scale）：layoutQueryOptional为BSND时shape为(B,S1,N1,D/64,2)；layoutQueryOptional为TND时shape为(T1,N1,D/64,2)。</li>
-                <li>quantMode为2时（int8）：layoutQueryOptional为BSND时shape为(B,S1,N1)；layoutQueryOptional为TND时shape为(T1,N1)，各维度与query对应维度一致。</li>
+                <li>quantMode为0时：layoutQOptional为BSND时shape为(B,S1,N1)；layoutQOptional为TND时shape为(T1,N1)。</li>
+                <li>quantMode为1时（mxFP8，每32个D维度元素共享一个E8M0 scale）：layoutQOptional为BSND时shape为(B,S1,N1,D/64,2)；layoutQOptional为TND时shape为(T1,N1,D/64,2)。</li>
+                <li>quantMode为2时（int8）：layoutQOptional为BSND时shape为(B,S1,N1)；layoutQOptional为TND时shape为(T1,N1)，各维度与query对应维度一致。</li>
                 <li>quantMode为2时元素取值须为正数（对称量化scale）。</li>
           </ul>
       </td>
@@ -795,9 +795,9 @@ aclnnStatus aclnnPoolKeyIndexer(
                 <li>可选输入，非量化场景（quantMode为-1）可传入空指针。</li>
                 <li>不支持空Tensor。</li>
                 <li>量化场景下必传，数据类型由quantMode决定：quantMode为0时为FLOAT（FP8 per-token-head量化），quantMode为1时为FLOAT8_E8M0（mxFP8量化），quantMode为2时为FLOAT16。</li>
-                <li>quantMode为0时：layoutKeyOptional为BSND时shape为(B,S2,N2)；layoutKeyOptional为TND时shape为(T2,N2)；layoutKeyOptional为PA_BBND时shape为(block_num, block_size, N2)。</li>
-                <li>quantMode为1时（mxFP8）：layoutKeyOptional为BSND时shape为(B,S2,N2,D/64,2)；layoutKeyOptional为TND时shape为(T2,N2,D/64,2)；layoutKeyOptional为PA_BBND时shape为(block_num, block_size, N2, D/64,2)。</li>
-                <li>quantMode为2时（int8）：shape为poolKey去掉D轴，即layoutKeyOptional为BSND时shape为(B,S2,N2)；layoutKeyOptional为TND时shape为(T2,N2)；layoutKeyOptional为PA_BBND时shape为(block_num, block_size, N2)，各维度与poolKey对应维度一致。</li>
+                <li>quantMode为0时：layoutKOptional为BSND时shape为(B,S2,N2)；layoutKOptional为TND时shape为(T2,N2)；layoutKOptional为PA_BBND时shape为(block_num, block_size, N2)。</li>
+                <li>quantMode为1时（mxFP8）：layoutKOptional为BSND时shape为(B,S2,N2,D/64,2)；layoutKOptional为TND时shape为(T2,N2,D/64,2)；layoutKOptional为PA_BBND时shape为(block_num, block_size, N2, D/64,2)。</li>
+                <li>quantMode为2时（int8）：shape为poolKey去掉D轴，即layoutKOptional为BSND时shape为(B,S2,N2)；layoutKOptional为TND时shape为(T2,N2)；layoutKOptional为PA_BBND时shape为(block_num, block_size, N2)，各维度与poolKey对应维度一致。</li>
                 <li>quantMode为2时元素取值须为正数（对称量化scale）。</li>
           </ul>
       </td>
@@ -832,7 +832,7 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>-</td>
     </tr>
     <tr>
-      <td>layoutQueryOptional（char*）</td>
+      <td>layoutQOptional（char*）</td>
       <td>输入</td>
       <td>用于标识输入Query的数据排布格式。</td>
       <td>
@@ -847,7 +847,7 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>-</td>
     </tr>
     <tr>
-      <td>layoutKeyOptional（char*）</td>
+      <td>layoutKOptional（char*）</td>
       <td>输入</td>
       <td>用于标识输入Key的数据排布格式。</td>
       <td>
@@ -911,7 +911,7 @@ aclnnStatus aclnnPoolKeyIndexer(
     <tr>
       <td>keyStride0（int64_t）</td>
       <td>输入</td>
-      <td>poolKey第0轴的stride（元素单位），用于layoutKeyOptional为PA_BBND场景下0轴非连续poolKey的寻址。可选属性，建议值为-1。</td>
+      <td>poolKey第0轴的stride（元素单位），用于layoutKOptional为PA_BBND场景下0轴非连续poolKey的寻址。可选属性，建议值为-1。</td>
       <td>
           <ul>
                 <li>-1表示未指定，按连续输入由shape推导stride。</li>
@@ -927,7 +927,7 @@ aclnnStatus aclnnPoolKeyIndexer(
     <tr>
       <td>kDescaleStride0（int64_t）</td>
       <td>输入</td>
-      <td>kDescaleOptional第0轴的stride（元素单位），用于layoutKeyOptional为PA_BBND场景下0轴非连续kDescaleOptional的寻址。可选属性，建议值为-1。</td>
+      <td>kDescaleOptional第0轴的stride（元素单位），用于layoutKOptional为PA_BBND场景下0轴非连续kDescaleOptional的寻址。可选属性，建议值为-1。</td>
       <td>
           <ul>
                 <li>仅量化场景（quantMode为0、1或2）有效。</li>
@@ -948,10 +948,10 @@ aclnnStatus aclnnPoolKeyIndexer(
       <td>
           <ul>
                 <li>不支持空Tensor。</li>
-                <li>元素为原始KV token索引（batch内局部口径），合法域为[0, 完整pool数×pool_size+poolTailK)，其中完整pool数为poolKey的S2（BSND）/T2（TND）维大小或actualSeqLengthsKeyOptional对应元素（PA_BBND）；索引不指向poolKey内部，尾部poolTailK个token由下游从原始KV中按索引回取。</li>
+                <li>元素为原始KV token索引（batch内局部口径），合法域为[0, 完整pool数×pool_size+poolTailK)，其中完整pool数为poolKey的S2（BSND）/T2（TND）维大小或actualSeqKOptional对应元素（PA_BBND）；索引不指向poolKey内部，尾部poolTailK个token由下游从原始KV中按索引回取。</li>
                 <li>无尾token（poolTailK为0）或因果可见性不可见的尾token位置填充-1。</li>
-                <li>layoutQueryOptional为BSND时，输出shape为(B, S1, topk + pool_size - 1)。</li>
-                <li>layoutQueryOptional为TND时，输出shape为(T1, topk + pool_size - 1)。</li>
+                <li>layoutQOptional为BSND时，输出shape为(B, S1, topk + pool_size - 1)。</li>
+                <li>layoutQOptional为TND时，输出shape为(T1, topk + pool_size - 1)。</li>
           </ul>
       </td>
       <td>INT32</td>
@@ -967,8 +967,8 @@ aclnnStatus aclnnPoolKeyIndexer(
           <ul>
                 <li>当returnValue为true时，输出有效结果，不支持空Tensor。</li>
                 <li>当returnValue为false时，输出shape为(0,)的空tensor。</li>
-                <li>layoutQueryOptional为BSND时，输出shape为(B, S1, topk // pool_size)。</li>
-                <li>layoutQueryOptional为TND时，输出shape为(T1, topk // pool_size)。</li>
+                <li>layoutQOptional为BSND时，输出shape为(B, S1, topk // pool_size)。</li>
+                <li>layoutQOptional为TND时，输出shape为(T1, topk // pool_size)。</li>
           </ul>
       </td>
       <td>FLOAT</td>
@@ -1091,16 +1091,16 @@ aclnnStatus aclnnPoolKeyIndexer(
   - 参数query的N1支持小于等于64，poolKey的N2必须为1，headDim支持128，且poolKey的D必须与query的headDim保持一致。
   - 不支持query、poolKey中对S1、S2 pad无效数据。
   - 输出sparseIndicesOut最后一维为topk + pool_size - 1，输出sparseValuesOut最后一维为topk // pool_size。
-  - 维度一致性约束：weights、qDescaleOptional的各维度（BSND时为B、S1、N1，TND时为T1、N1）必须与query对应维度一致；kDescaleOptional的各维度必须与poolKey对应维度一致（PA_BBND时blockNum、blockSize、N2需与poolKey一致）；poolTailK的元素数必须等于B；actualSeqLengthsKeyOptional的元素数必须等于B。
-  - actualSeqLengths空指针约束：layoutQueryOptional与layoutKeyOptional均为BSND时（非PageAttention场景），actualSeqLengthsQueryOptional与actualSeqLengthsKeyOptional必须传入空指针；PageAttention场景layoutKeyOptional为PA_BBND且query为BSND时，actualSeqLengthsQueryOptional必须传入空指针。
-  - 前缀和约束：当layoutQueryOptional为TND时，actualSeqLengthsQueryOptional的前缀和最后一个元素的值必须等于query的T1；当layoutKeyOptional为TND时，actualSeqLengthsKeyOptional的前缀和最后一个元素的值必须等于poolKey的T2。
+  - 维度一致性约束：weights、qDescaleOptional的各维度（BSND时为B、S1、N1，TND时为T1、N1）必须与query对应维度一致；kDescaleOptional的各维度必须与poolKey对应维度一致（PA_BBND时blockNum、blockSize、N2需与poolKey一致）；poolTailK的元素数必须等于B；actualSeqKOptional的元素数必须等于B。
+  - actualSeqLengths空指针约束：layoutQOptional与layoutKOptional均为BSND时（非PageAttention场景），actualSeqQOptional与actualSeqKOptional必须传入空指针；PageAttention场景layoutKOptional为PA_BBND且query为BSND时，actualSeqQOptional必须传入空指针。
+  - 前缀和约束：当layoutQOptional为TND时，actualSeqQOptional的前缀和最后一个元素的值必须等于query的T1；当layoutKOptional为TND时，actualSeqKOptional的前缀和最后一个元素的值必须等于poolKey的T2。
   - 索引合法域约束：sparseIndicesOut中有效索引为原始KV token索引（batch内局部口径），取值范围为[0, 完整pool数×pool_size+poolTailK)；poolKey仅包含完整pool，尾部不完整pool的poolTailK个token不在poolKey中，由下游按索引从原始KV回取，调用方需保证原始KV每Batch有效token数与该上界一致；无效位置填充-1。
   - 输出维度约束：sparseIndicesOut和sparseValuesOut的B、S1（或T1）维度必须与query对应维度一致。
 - 输入属性限制：
   - topk需满足topk % pool_size == 0，pool_size支持[1, 128]，topk支持[1, 2048]以及3072、4096、5120、6144、7168、8192。
   - block_size取值为16的倍数，最大支持2048。
-  - 当layoutKeyOptional为PA_BBND且poolKey为0轴非连续输入时，keyStride0应传入poolKey的实际stride(0)（元素单位，且不小于block_size × N2 × D）；keyStride0为-1时表示未指定，按连续输入推导；keyStride0指定值与poolKey运行时实际stride冲突时报错。
-  - 当layoutKeyOptional为PA_BBND且kDescaleOptional为0轴非连续输入时（量化场景），kDescaleStride0应传入kDescaleOptional的实际stride(0)（元素单位，且不小于连续stride：quantMode为0时为block_size × N2，quantMode为1时为block_size × N2 × (D / 32)）；kDescaleStride0为-1时表示未指定，按连续输入推导；kDescaleStride0指定值与kDescaleOptional运行时实际stride冲突时报错。
+  - 当layoutKOptional为PA_BBND且poolKey为0轴非连续输入时，keyStride0应传入poolKey的实际stride(0)（元素单位，且不小于block_size × N2 × D）；keyStride0为-1时表示未指定，按连续输入推导；keyStride0指定值与poolKey运行时实际stride冲突时报错。
+  - 当layoutKOptional为PA_BBND且kDescaleOptional为0轴非连续输入时（量化场景），kDescaleStride0应传入kDescaleOptional的实际stride(0)（元素单位，且不小于连续stride：quantMode为0时为block_size × N2，quantMode为1时为block_size × N2 × (D / 32)）；kDescaleStride0为-1时表示未指定，按连续输入推导；kDescaleStride0指定值与kDescaleOptional运行时实际stride冲突时报错。
 - 输入数据类型限制：
   - 参数query、poolKey的数据类型应保持一致。
   - 非量化场景（quantMode为-1）下，参数weights的数据类型应与query、poolKey保持一致；量化场景（quantMode为0或1）下，参数weights为FLOAT16或BFLOAT16；int8量化场景（quantMode为2）下，参数weights仅支持FLOAT16。
@@ -1111,7 +1111,7 @@ aclnnStatus aclnnPoolKeyIndexer(
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：不支持FLOAT8_E4M3FN与FLOAT8_E8M0数据类型，不支持FP8量化场景（quantMode为0或1）；支持INT8量化场景（quantMode为2时query、poolKey为INT8，weights、反量化系数为FLOAT16）。
   <!-- end id7 -->
 - 输入数据布局限制：
-  - 参数query、poolKey的数据布局（layoutQueryOptional与layoutKeyOptional）需保持一致，PageAttention场景（layoutKeyOptional为PA_BBND）除外。
+  - 参数query、poolKey的数据布局（layoutQOptional与layoutKOptional）需保持一致，PageAttention场景（layoutKOptional为PA_BBND）除外。
 - 其他限制：
   - poolKey支持0轴非连续（仅PA_BBND布局，需配合keyStride0属性；BSND/TND布局要求连续输入）。
   - kDescaleOptional支持0轴非连续（仅PA_BBND布局且量化场景，需配合kDescaleStride0属性；BSND/TND布局要求连续输入）。

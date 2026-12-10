@@ -71,7 +71,7 @@ aclnnStatus aclnnKeyPoolGetWorkspaceSize(
     const aclTensor *wk,
     const aclTensor *gateWeight,
     const aclTensor *ape,
-    aclTensor       *stateCacheRef,
+    const aclTensor *stateCache,
     const aclTensor *cacheBlockTable,
     const aclTensor *startPos,
     const aclTensor *normWeightOptional,
@@ -84,7 +84,7 @@ aclnnStatus aclnnKeyPoolGetWorkspaceSize(
     double           normEps,
     int64_t          rotaryMode,
     int64_t          stateCacheStrideDim0,
-    aclTensor       *pooledKeyOut,
+    aclTensor       *out,
     uint64_t        *workspaceSize,
     aclOpExecutor  **executor);
 ```
@@ -97,7 +97,7 @@ aclnnStatus aclnnKeyPool(
     aclrtStream     stream);
 ```
 
-`stateCacheRef`为原地更新输入，`pooledKeyOut`是唯一输出。
+`stateCache`为原地更新输入，`out`是唯一输出。
 
 ## aclnnKeyPoolGetWorkspaceSize
 
@@ -167,7 +167,7 @@ aclnnStatus aclnnKeyPool(
     <td>×</td>
   </tr>
   <tr>
-    <td>stateCacheRef（aclTensor*）</td>
+    <td>stateCache（aclTensor*）</td>
     <td>输入/输出</td>
     <td>表示K和Gate的历史状态，并由算子原地更新。</td>
     <td><ul><li>不支持空Tensor，要求block_num&gt;0。</li><li>前D列保存LayerNorm后且未执行RoPE的K，后D列保存原始Gate。</li><li>支持第0轴非连续，stateCacheStrideDim0由调用方提供实际stride。</li><li>shape为[block_num,block_size,2*D]。</li></ul></td>
@@ -297,7 +297,7 @@ aclnnStatus aclnnKeyPool(
     <td>-</td>
   </tr>
   <tr>
-    <td>pooledKeyOut（aclTensor*）</td>
+    <td>out（aclTensor*）</td>
     <td>输出</td>
     <td>表示按cmpRatio个token池化后的K。</td>
     <td><ul><li>支持B=0、S=0或T=0的空Tensor。</li><li>BSH输出shape为[B,Sr,D]，Sr=ceil(S/cmpRatio)。</li><li>TH输出shape为[Tr,D]，Tr=min(T,T/cmpRatio向下取整+B)。</li><li>仅有效压缩结果有定义，其余输出行未初始化。</li></ul></td>
@@ -346,7 +346,7 @@ aclnnStatus aclnnKeyPool(
 - BSH输出为`[B,Sr,D]`，`Sr=ceil(S/cmpRatio)`。
 - TH输出为`[Tr,D]`，`Tr=min(T,floor(T/cmpRatio)+B)`。
 - 每个Batch的有效行数为`n[b]=floor((startPos[b]+seqLen[b])/cmpRatio)-floor(startPos[b]/cmpRatio)`。
-  BSH将有效结果放在`pooledKeyOut[b,:n[b]]`；TH按Batch顺序将有效结果连续拼接，
+  BSH将有效结果放在`out[b,:n[b]]`；TH按Batch顺序将有效结果连续拼接，
   第b个Batch的起点为前面所有Batch的`n`之和。其余输出行未初始化。
 - `BSH`：Batch-Sequence-Hidden的输入布局，`hiddenStates`的shape为
   `[B,S,H]`。其中`B`表示batch size，`S`表示每个Batch当前输入的序列
@@ -358,7 +358,7 @@ aclnnStatus aclnnKeyPool(
   和`sin`对K的最后一维中的成对通道执行旋转。本算子当前仅保留RoPE
   参数入口，不执行RoPE，`cosOptional`和`sinOptional`必须传空指针。
 
-输入Tensor使用ND格式。`stateCacheRef`是原地输入，用于保存跨算子调用
+输入Tensor使用ND格式。`stateCache`是原地输入，用于保存跨算子调用
 的未完成压缩组状态。
 
 ### 返回值
@@ -388,7 +388,7 @@ aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/co
   <tr>
     <td>ACLNN_ERR_PARAM_INVALID</td>
     <td>161002</td>
-    <td>hiddenStates、wk、gateWeight和pooledKeyOut的数据类型不一致。</td>
+    <td>hiddenStates、wk、gateWeight和out的数据类型不一致。</td>
   </tr>
   <tr>
     <td rowspan="5">ACLNN_ERR_INNER_TILING_ERROR</td>
@@ -456,7 +456,7 @@ aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/co
 ## 约束说明
 
 - `D`仅支持`128/512`；`H`必须在`[1024,10240]`范围内且为`512`的整数倍。
-- `stateCacheRef`的`block_size`必须在`[1,1024]`范围内。
+- `stateCache`的`block_size`必须在`[1,1024]`范围内。
 - 对于二维`cacheBlockTable`对应的线性分页缓存路径，物理block 0为保留块，
   算子不会向该块写回状态。需要保存跨调用有效状态的逻辑block应映射到
   `[1,block_num-1]`；未使用的表项可保留0。
