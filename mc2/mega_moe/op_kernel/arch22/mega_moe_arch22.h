@@ -578,6 +578,11 @@ template <MegaMoeClass>
 template <class Types, class Params>
 __aicore__ inline void MegaMoe<MegaMoeFunc>::ConfigureSharedDispatch(Params& params)
 {
+    if constexpr (IS_A2_ && Types::isW4A8) {
+        // A2 W4A8 batched dispatch: forward the host-selected sender-side permute chunk
+        // (1024 / 4096 / 8192). The A2 W4A8 kernel falls back to its compile-time default when 0.
+        params.permuteChunkTokens = common_.permuteChunkTokens;
+    }
     if constexpr (!IS_A2_) {
         params.sharedExpertNum = sharedExpertNum_;
         params.ptrMaskBuffer = maskBufferGM_;

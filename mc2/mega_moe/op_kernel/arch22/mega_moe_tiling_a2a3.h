@@ -18,6 +18,9 @@
 
 #include "moe_permute_prologue/moe_permute_prologue_tiling.h"
 #include <cstdint>
+#ifndef __CCE__
+#include <cstdlib>
+#endif
 
 #ifdef __CCE__
 #define MEGA_MOE_POLICY_HOST_DEVICE __forceinline__[host, aicore]
@@ -27,6 +30,8 @@
 
 namespace MegaMoeConfig {
 constexpr int64_t DEFAULT_PERMUTE_CHUNK_TOKENS = 1024;
+// Middle sender-side chunk (tokens) that the Atlas A2 W4A8 batched dispatch may select.
+constexpr int64_t MID_PERMUTE_CHUNK_TOKENS = 4096;
 constexpr int64_t BATCHED_PERMUTE_CHUNK_TOKENS = 8192;
 
 enum class Platform : uint32_t {
@@ -47,8 +52,65 @@ MEGA_MOE_POLICY_HOST_DEVICE constexpr bool MatchesBatchedDispatchShape(Platform 
                            (epSize == 8 || (platform == Platform::A3 && epSize == 16)) ||
                        (platform == Platform::A3 && hiddenSize == 4096 && firstProjectionWidth == 2048 &&
                         expertCount == 512 && topK == 10 && epSize == 8);
-    return small || large;
+    // DeepSeek-V4.1-Flash W4A8 @ Atlas A2, single server: hidden 5120, gate/up 2 * 2304 = 4608,
+    // 384 routed experts, topK 6, EP8. The sender-side MSD preprocess sizes its UB by hidden, so
+    // this shape additionally relies on SelectMsdBatchRows (a2_a3_copy_helpers.hpp) to fit 192 KB UB.
+    const bool ds41W4A8A2 = platform == Platform::A2 && hiddenSize == 5120 && firstProjectionWidth == 4608 &&
+                            expertCount == 384 && topK == 6 && epSize == 8;
+    return small || large || ds41W4A8A2;
 }
+
+// Host-only switches of the Atlas A2 W4A8 batched dispatch path. Both are read on every tiling call and
+// only matter for A2 + W4A8 + batched dispatch:
+//   MEGA_MOE_DISABLE_BATCHED_DISPATCH=1 : fall back to the legacy (non-batched) dispatch on the same build.
+//   MEGA_MOE_PERMUTE_CHUNK=1024|4096|8192 : pin the sender-side permute chunk (tokens) of the batched path.
+#ifndef __CCE__
+inline bool BatchedDispatchDisabledByEnv()
+{
+    const char* env = std::getenv("MEGA_MOE_DISABLE_BATCHED_DISPATCH");
+    return env != nullptr && env[0] == '1' && env[1] == '\0';
+}
+
+// Sender-side chunk pinned by MEGA_MOE_PERMUTE_CHUNK; 0 when it is unset, empty, 0 or not one of the
+// three selectable chunks.
+inline int64_t PinnedA2W4A8PermuteChunk()
+{
+    const char* env = std::getenv("MEGA_MOE_PERMUTE_CHUNK");
+    if (env == nullptr) {
+        return 0;
+    }
+    const int64_t chunk = std::atoll(env);
+    const bool selectable = chunk == DEFAULT_PERMUTE_CHUNK_TOKENS || chunk == MID_PERMUTE_CHUNK_TOKENS ||
+                            chunk == BATCHED_PERMUTE_CHUNK_TOKENS;
+    return selectable ? chunk : 0;
+}
+
+// Sender-side permute chunk (tokens) of the Atlas A2 W4A8 batched path.
+// Every chunk holds min(tokensPerRank, chunk) * topK rows of the send window at once, so all chunks
+// >= tokensPerRank cost the same window memory and differ only in the chunk count. The default is
+// therefore the smallest chunk that covers the batch in one chunk. Measured on Atlas A2 (EP8,
+// DeepSeek-V4.1-Flash W4A8, uniform routing, time of one MoE layer call with all 8 ranks aligned):
+// 1024 and 4096 are within run-to-run noise at 1024 tokens per rank (3.59~3.77 ms vs 3.69~3.98 ms),
+// 4096 matches 8192 up to 4096 tokens per rank, and 8192 is about 3% faster at 8192 tokens per
+// rank (14.86 ms vs 15.31 ms). The batched path takes 2.9 / 4.5 / 8.1 / 14.7 ms at 1024 / 2048 /
+// 4096 / 8192 tokens per rank; the legacy dispatch, which always chunks by 1024 tokens, takes
+// 4.1 / 7.5 / 14.4 / 28.0 ms.
+// MEGA_MOE_PERMUTE_CHUNK overrides the choice (experiments / memory-constrained window sizes).
+inline int64_t ResolveA2W4A8PermuteChunk(int64_t tokensPerRank)
+{
+    const int64_t pinned = PinnedA2W4A8PermuteChunk();
+    if (pinned > 0) {
+        return pinned;
+    }
+    if (tokensPerRank <= DEFAULT_PERMUTE_CHUNK_TOKENS) {
+        return DEFAULT_PERMUTE_CHUNK_TOKENS;
+    }
+    if (tokensPerRank <= MID_PERMUTE_CHUNK_TOKENS) {
+        return MID_PERMUTE_CHUNK_TOKENS;
+    }
+    return BATCHED_PERMUTE_CHUNK_TOKENS;
+}
+#endif
 
 MEGA_MOE_POLICY_HOST_DEVICE constexpr bool SupportsBatchedDispatch(Platform platform, int64_t hiddenSize,
                                                                    int64_t firstProjectionWidth, int64_t expertCount,
@@ -198,6 +260,10 @@ struct MegaMoeA2A3TilingData {
     // Independent shared intermediate width (2 * I_s).
     uint32_t sharedN;
     uint32_t useBatchedDispatch; // Final host-selected execution policy.
+    // Sender-side permute chunk in tokens, selected by the host for the A2 W4A8 batched path
+    // (1024 / 4096 / 8192). 0 keeps the compile-time default GetPermuteChunk(useBatchedDispatch);
+    // every other platform / quant path ignores this field and keeps its compile-time chunk.
+    uint32_t permuteChunkTokens;
     MegaMoeConfig::A3CompactIndexWindowLayout compactIndexLayout;
 };
 

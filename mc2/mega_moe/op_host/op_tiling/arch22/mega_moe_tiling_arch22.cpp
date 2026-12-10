@@ -170,6 +170,27 @@ static bool CanUseBatchedDispatch(const gert::TilingContext* context, const Mega
         yDesc != nullptr && yDesc->GetDataType() == ge::DT_BF16);
 }
 
+// Sender-side permute chunk in tokens. Only the Atlas A2 W4A8 batched path takes a host-selected
+// chunk (1024 / 4096 / 8192, see MegaMoeConfig::ResolveA2W4A8PermuteChunk: the smallest chunk that
+// covers the batch, or MEGA_MOE_PERMUTE_CHUNK); every other platform or quant path keeps the
+// compile-time default of GetPermuteChunk().
+static int64_t SelectPermuteChunkTokens(bool useBatchedDispatch, bool isA3, bool isW4A8, int64_t tokensPerRank)
+{
+    if (!isA3 && isW4A8 && useBatchedDispatch) {
+        return MegaMoeConfig::ResolveA2W4A8PermuteChunk(tokensPerRank);
+    }
+    return MegaMoeConfig::GetPermuteChunk(useBatchedDispatch);
+}
+
+// Fallback for callers that build the workspace before the buffer check has stored the chunk.
+static int64_t GetStoredPermuteChunk(const MegaMoeA2A3TilingData& info)
+{
+    if (info.permuteChunkTokens > 0U) {
+        return static_cast<int64_t>(info.permuteChunkTokens);
+    }
+    return MegaMoeConfig::GetPermuteChunk(info.useBatchedDispatch != 0U);
+}
+
 // prologue 每核计数区的核数上限（与 kernel 侧 const_args.hpp PERMUTE_MAX_CORES=128 一致）
 constexpr int64_t PERMUTE_MAX_CORES = 128;
 
@@ -1796,8 +1817,17 @@ static ge::graphStatus MegaMoeA2A3CheckHcclBuffSize(const gert::TilingContext* c
 
     std::string socVersion = mc2tiling::GetSocVersion(context);
     bool isA3 = (socVersion == "Ascend910_93");
-    info.useBatchedDispatch = CanUseBatchedDispatch(context, info, isA3 ? SOC_ASCEND910_93 : SOC_ASCEND910B) ? 1U : 0U;
-    const int64_t permuteChunk = MegaMoeConfig::GetPermuteChunk(info.useBatchedDispatch != 0U);
+    bool useBatchedDispatch = CanUseBatchedDispatch(context, info, isA3 ? SOC_ASCEND910_93 : SOC_ASCEND910B);
+    // Rollback switch: MEGA_MOE_DISABLE_BATCHED_DISPATCH=1 keeps the legacy dispatch on this build (A2 W4A8 only).
+    if (useBatchedDispatch && !isA3 && isW4A8 && MegaMoeConfig::BatchedDispatchDisabledByEnv()) {
+        useBatchedDispatch = false;
+    }
+    info.useBatchedDispatch = useBatchedDispatch ? 1U : 0U;
+    info.permuteChunkTokens =
+        static_cast<uint32_t>(SelectPermuteChunkTokens(useBatchedDispatch, isA3, isW4A8, static_cast<int64_t>(info.M)));
+    const int64_t permuteChunk = static_cast<int64_t>(info.permuteChunkTokens);
+    OP_LOGD(nodeName, "useBatchedDispatch=%u permuteChunkTokens=%lu", info.useBatchedDispatch,
+            static_cast<unsigned long>(permuteChunk));
 
     int64_t leastCclBufferSize =
         CalcLeastCclBufferSize(maxRecvTokenNum, h, epWorldSize, expertPerRank, isQuantRouting, isW4A8, isA3,
@@ -2259,8 +2289,8 @@ static RoutedWorkspaceResult CalcRoutedWorkspace(const MegaMoeA2A3TilingData& in
         SetA3WorkspaceSize(info, n2, k2, megeMoeWorkspace,
                            MegaMoeConfig::GetPermuteChunk(info.useBatchedDispatch != 0U));
     } else if (archCode == SOC_ASCEND910B) {
-        SetA2WorkspaceSize(info, n2, k2, megeMoeWorkspace,
-                           MegaMoeConfig::GetPermuteChunk(info.useBatchedDispatch != 0U));
+        // Must match the chunk the A2 W4A8 kernel reads back from permuteChunkTokens.
+        SetA2WorkspaceSize(info, n2, k2, megeMoeWorkspace, GetStoredPermuteChunk(info));
     }
 
     // ===== CompactIndex 路由 =====

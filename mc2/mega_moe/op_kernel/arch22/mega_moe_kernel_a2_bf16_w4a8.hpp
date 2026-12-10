@@ -88,6 +88,9 @@ public:
     struct Params {
         uint32_t dispatchExpertBatch{DISPATCH_EXPERT_BATCH};
         bool decodeFastPath{false};
+        // Sender-side permute chunk in tokens for the batched path (host selected: 1024 / 4096 / 8192).
+        // 0 keeps the compile-time default, see PermuteChunk().
+        uint32_t permuteChunkTokens{0};
         // Data members
         GemmCoord problemShape;
         __gm__ ElementABefore* ptrA;
@@ -206,8 +209,18 @@ public:
     };
 
     // Batched dispatch preserves the arithmetic and row layout for each weight dtype.
+    // Chunk size: the batched path takes the host-selected sender-side chunk (1024 / 4096 / 8192,
+    // MegaMoeConfig::ResolveA2W4A8PermuteChunk). The batched prologue in RunChunkPrologue is
+    // instantiated with an 8192-token capacity, which covers every selectable chunk. Anything else
+    // (legacy dispatch, or 0 = not supplied) keeps the compile-time default.
     CATLASS_DEVICE static int64_t PermuteChunk(Params const& params)
     {
+        if constexpr (BatchedDispatch) {
+            if (params.permuteChunkTokens > 0 &&
+                params.permuteChunkTokens <= static_cast<uint32_t>(MegaMoeConfig::BATCHED_PERMUTE_CHUNK_TOKENS)) {
+                return static_cast<int64_t>(params.permuteChunkTokens);
+            }
+        }
         return MegaMoeConfig::GetPermuteChunk(BatchedDispatch);
     }
     CATLASS_DEVICE static uint32_t RoutingPadding(Params const& params)
@@ -345,6 +358,8 @@ private:
         uint32_t tpeCacheBytes = AlignUp(params.EP * expertPerRankAligned * sizeof(int32_t), BYTE_PER_BLK);
         uint32_t routeCacheUbOffset = ArchTag::UB_SIZE - kBaseRouteCacheCount * routeCacheBytes - tpeCacheBytes -
                                       (BatchedDispatch ? kRouteCacheCount * routeCacheBytes : 0);
+        // Everything below this offset is free for per-stage buffers (e.g. the sender-MSD preprocess).
+        routeCacheUbOffset_ = routeCacheUbOffset;
         ubTpeSendCache = resource.ubBuf.template GetBufferByByte<int32_t>(routeCacheUbOffset);
         ubTpeSendCache.SetSize(routeCacheNum);
         ubTpeRecvCache = resource.ubBuf.template GetBufferByByte<int32_t>(routeCacheUbOffset + routeCacheBytes);
@@ -967,7 +982,7 @@ private:
                 reinterpret_cast<__gm__ float*>(shmem(0, dstEpIdx) + peermemInfo.offsetPeerPerTokenScale));
             Detail::FetchAndPreprocessInt8ToInt4BatchedShared<ArchTag>(
                 resource, finalInput, gmOffsetA, finalScale[rowStart], src, rows, hiddenSize, params.gmmA1PreRowStride,
-                RoutingPadding(params));
+                RoutingPadding(params), routeCacheUbOffset_);
         } else {
             Detail::CopyDispatchRows<BatchedDispatch ? DISPATCH_BATCH_ROWS : 1>(dst, src, bufT, rows, copyInNum,
                                                                                 copyGmToUb, copyUbToGm);
@@ -1814,6 +1829,9 @@ private:
 
     uint32_t routingPadding_{ALIGN_512};
     AscendC::LocalTensor<int32_t> ubBatchSendBase, ubBatchRecvBase;
+    // Byte offset where the route-table cache region at the top of UB starts (set by InitRouteCache).
+    // UB below it is free for per-stage buffers and bounds the sender-MSD preprocess batch.
+    uint32_t routeCacheUbOffset_{ArchTag::UB_SIZE};
     static constexpr bool kRoutingIsQuant = true;
     // ExceptionDump引擎：记录执行阶段时间戳，并提供Dump接口由host侧dump指定GM地址内容。
     MC2MegaMoeAdump::ExceptionDumpEngine<kRoutingIsQuant, ArchTag> exceptionDump_;

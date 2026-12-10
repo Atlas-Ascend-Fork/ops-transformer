@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <cstdlib>
 #include <iostream>
 #include <map>
 #include <vector>
@@ -58,6 +59,38 @@ void CheckFormalReport(const Reports& reports, const std::string& errorId,
         EXPECT_NE(fields.at(item.first).find(item.second), std::string::npos) << item.first;
     }
 }
+
+// Sets an environment variable for the lifetime of the object and restores the previous value afterwards.
+class ScopedEnv {
+public:
+    ScopedEnv(const char* name, const char* value)
+        : name_(name)
+    {
+        const char* old = std::getenv(name);
+        hadValue_ = old != nullptr;
+        oldValue_ = hadValue_ ? old : "";
+        Set(value);
+    }
+    ~ScopedEnv()
+    {
+        Set(hadValue_ ? oldValue_.c_str() : nullptr);
+    }
+    ScopedEnv(const ScopedEnv&) = delete;
+    ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+private:
+    void Set(const char* value)
+    {
+        if (value != nullptr) {
+            (void)setenv(name_.c_str(), value, 1);
+        } else {
+            (void)unsetenv(name_.c_str());
+        }
+    }
+    std::string name_;
+    bool hadValue_{false};
+    std::string oldValue_;
+};
 
 } // namespace
 
@@ -1226,11 +1259,12 @@ static std::vector<gert::TilingContextPara::TensorDescription> BuildW4A8TilingIn
 
 static bool ExecuteW4A8Tiling(TilingInfo& info, const char* socVersion, int64_t hiddenSize, int64_t intermediateHidden,
                               uint32_t expertsPerRank, int64_t epWorldSize, int64_t topK, const std::string& activation,
-                              const std::vector<float>& activationParams, int64_t combineCommMode = 0)
+                              const std::vector<float>& activationParams, int64_t combineCommMode = 0,
+                              int64_t tokens = 8193)
 {
     struct MegaMoeCompileInfo {};
     MegaMoeCompileInfo compileInfo;
-    constexpr int64_t bs = 8193;
+    const int64_t bs = tokens;
     constexpr uint64_t coreNum = 32;
     constexpr uint64_t ubSize = 196608;
     constexpr int64_t kSufficientCclBuffer = 64LL * 1024 * 1024 * 1024;
@@ -1296,6 +1330,88 @@ TEST_F(MegaMoeArch22TilingTest, BatchedDispatch4096IsA3Only)
         EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(platform, 2048, 1024, 256, 8, 2, true));
         EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(platform, 2560, 1280, 512, 10, 8, true));
     }
+}
+
+// DeepSeek-V4.1-Flash W4A8 on Atlas A2: hidden 5120, gate/up 2 * 2304 = 4608, 384 experts, topK 6, EP8.
+TEST_F(MegaMoeArch22TilingTest, A2W4A8LargeHiddenBatchedDispatchChunk)
+{
+    using MegaMoeConfig::Platform;
+    EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 5120, 4608, 384, 6, 8, true));
+    // The BF16 output and the exact shape are both required.
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 5120, 4608, 384, 6, 8, false));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 5120, 4608, 384, 8, 8, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 5120, 4608, 384, 6, 4, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 4608, 384, 6, 8, true));
+
+    const std::vector<float> params{std::numeric_limits<float>::max()};
+    ScopedEnv clearPin("MEGA_MOE_PERMUTE_CHUNK", "0");
+    ScopedEnv clearSwitch("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "0");
+    // The sender-side chunk is the smallest of 1024 / 4096 / 8192 that covers the batch in one chunk.
+    const std::vector<std::pair<int64_t, uint32_t>> cases{{512, 1024},  {1024, 1024}, {1025, 4096},
+                                                          {2048, 4096}, {4096, 4096}, {8192, 8192}};
+    for (const auto& item : cases) {
+        SCOPED_TRACE(testing::Message() << "tokens=" << item.first);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteW4A8Tiling(info, "Ascend910B", 5120, 2304, 48, 8, 6, "swiglu", params, 0, item.first));
+        ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+        const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+        EXPECT_TRUE(data->useBatchedDispatch);
+        EXPECT_EQ(data->permuteChunkTokens, item.second);
+        ASSERT_EQ(info.workspaceSizes.size(), 1U);
+        EXPECT_GT(info.workspaceSizes[0], 0U);
+    }
+}
+
+TEST_F(MegaMoeArch22TilingTest, A2W4A8PermuteChunkSwitches)
+{
+    using namespace MegaMoeConfig;
+    ScopedEnv clearPin("MEGA_MOE_PERMUTE_CHUNK", "0");
+    ScopedEnv clearSwitch("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "0");
+    EXPECT_EQ(ResolveA2W4A8PermuteChunk(1), DEFAULT_PERMUTE_CHUNK_TOKENS);
+    EXPECT_EQ(ResolveA2W4A8PermuteChunk(1025), MID_PERMUTE_CHUNK_TOKENS);
+    EXPECT_EQ(ResolveA2W4A8PermuteChunk(8193), BATCHED_PERMUTE_CHUNK_TOKENS);
+    EXPECT_FALSE(BatchedDispatchDisabledByEnv());
+
+    const std::vector<float> params{std::numeric_limits<float>::max()};
+    {
+        // A pinned chunk replaces the automatic choice, even when it is larger than the batch.
+        ScopedEnv pin("MEGA_MOE_PERMUTE_CHUNK", "8192");
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteW4A8Tiling(info, "Ascend910B", 5120, 2304, 48, 8, 6, "swiglu", params, 0, 1024));
+        ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+        const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+        EXPECT_TRUE(data->useBatchedDispatch);
+        EXPECT_EQ(data->permuteChunkTokens, 8192U);
+    }
+    {
+        // A value outside 1024 / 4096 / 8192 is ignored.
+        ScopedEnv pin("MEGA_MOE_PERMUTE_CHUNK", "2048");
+        EXPECT_EQ(ResolveA2W4A8PermuteChunk(2048), MID_PERMUTE_CHUNK_TOKENS);
+    }
+    {
+        // The rollback switch keeps the legacy dispatch with its compile-time 1024-token chunk.
+        ScopedEnv disable("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "1");
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteW4A8Tiling(info, "Ascend910B", 5120, 2304, 48, 8, 6, "swiglu", params, 0, 8192));
+        ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+        const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+        EXPECT_FALSE(data->useBatchedDispatch);
+        EXPECT_EQ(data->permuteChunkTokens, static_cast<uint32_t>(DEFAULT_PERMUTE_CHUNK_TOKENS));
+    }
+}
+
+TEST_F(MegaMoeArch22TilingTest, PermuteChunkTokensIgnoresSwitchesOutsideA2W4A8)
+{
+    const std::vector<float> params{std::numeric_limits<float>::max()};
+    ScopedEnv pin("MEGA_MOE_PERMUTE_CHUNK", "1024");
+    ScopedEnv disable("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "1");
+    // The batched path of A3 keeps its compile-time 8192-token chunk and is not rolled back.
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteW4A8Tiling(info, "Ascend910_93", 2048, 512, 128, 2, 8, "swiglu", params));
+    ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+    const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+    EXPECT_TRUE(data->useBatchedDispatch);
+    EXPECT_EQ(data->permuteChunkTokens, static_cast<uint32_t>(MegaMoeConfig::BATCHED_PERMUTE_CHUNK_TOKENS));
 }
 
 TEST_F(MegaMoeArch22TilingTest, BatchedDispatchActivationSelection)
