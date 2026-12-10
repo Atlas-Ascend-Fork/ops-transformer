@@ -30,9 +30,12 @@ public:
 
 protected:
     __aicore__ inline void CalMultiOutToken(const int64_t out_offset, const int64_t out_tokens_number);
+    __aicore__ inline void CalMultiOutTokenChunked(const int64_t out_offset, const int64_t out_tokens_number);
     __aicore__ inline void CalSingleOutToken(const int64_t start_token, const int64_t out_token_idx);
     __aicore__ inline void CalPartOutToken(const int64_t start_token, const int64_t h_index, const int64_t h_length,
                                            const int64_t out_token_index);
+    __aicore__ inline void CalPartOutTokenChunked(const int64_t start_token, const int64_t h_index,
+                                                  const int64_t h_length, const int64_t out_token_index);
     __aicore__ inline void CopyTokenIn(const T2 in_token_index, const int64_t h_index, const int64_t h_length);
     __aicore__ inline void CalFirstToken(const float prob_value, const int64_t h_length);
     __aicore__ inline void CalToken(const float prob_value, const int64_t h_length);
@@ -90,6 +93,7 @@ protected:
     int64_t tokens_splited_length;
     int64_t tokens_splited_num;
     int64_t tokens_splited_remain;
+    int64_t topk_chunk_length;
 };
 
 template <typename T1, typename T2, typename T3, bool PROBS, bool ISTOKEN>
@@ -116,6 +120,7 @@ __aicore__ inline void KernelMoeTokenUnpermuteWithEp<T1, T2, T3, PROBS, ISTOKEN>
     this->tokens_splited_length = tiling_data->tokens_splited_length;
     this->tokens_splited_num = tiling_data->tokens_splited_num;
     this->tokens_splited_remain = tiling_data->tokens_splited_remain;
+    this->topk_chunk_length = tiling_data->topk_chunk_length;
 
     // 处理token_by_core尾块
     if (this->tokens_core_remain > 0 && GetBlockIdx() < this->tokens_core_remain) {
@@ -127,6 +132,8 @@ __aicore__ inline void KernelMoeTokenUnpermuteWithEp<T1, T2, T3, PROBS, ISTOKEN>
 
     int64_t block_length = this->tokens_core_length * this->top_k;
     int64_t block_splited_length = this->tokens_splited_length * this->top_k;
+    // topK分块场景：indices/probs在UB中只需容纳一个分块的元素个数
+    int64_t buffer_splited_length = (this->topk_chunk_length > 0) ? this->topk_chunk_length : block_splited_length;
 
     int64_t block_offset;
     if (this->tokens_core_remain > 0) {
@@ -168,7 +175,7 @@ __aicore__ inline void KernelMoeTokenUnpermuteWithEp<T1, T2, T3, PROBS, ISTOKEN>
     } else {
         this->pipe->InitBuffer(probs_inoutque, 1, hidden_splited_length_align512 * sizeof(T1));
     }
-    this->pipe->InitBuffer(indices_inque, 1, block_splited_length * (sizeof(T2)));
+    this->pipe->InitBuffer(indices_inque, 1, buffer_splited_length * (sizeof(T2)));
     this->pipe->InitBuffer(outque, 1, hidden_splited_length_align512 * sizeof(T1));
 
     if constexpr (!IsSameType<T1, float>::value) {
@@ -180,9 +187,9 @@ __aicore__ inline void KernelMoeTokenUnpermuteWithEp<T1, T2, T3, PROBS, ISTOKEN>
 
     if constexpr (PROBS) {
         this->probsGM.SetGlobalBuffer((__gm__ T3*)probs + block_offset, block_length);
-        this->pipe->InitBuffer(probs_inque, 1, block_splited_length * (sizeof(T3)));
+        this->pipe->InitBuffer(probs_inque, 1, buffer_splited_length * (sizeof(T3)));
         if constexpr (!IsSameType<T3, float>::value) {
-            this->pipe->InitBuffer(temp_buffer2, block_splited_length * sizeof(float));
+            this->pipe->InitBuffer(temp_buffer2, buffer_splited_length * sizeof(float));
             this->probs_tensor = this->temp_buffer2.template Get<float>();
         }
     }
@@ -213,6 +220,10 @@ template <typename T1, typename T2, typename T3, bool PROBS, bool ISTOKEN>
 __aicore__ inline void KernelMoeTokenUnpermuteWithEp<T1, T2, T3, PROBS, ISTOKEN>::CalMultiOutToken(
     const int64_t out_offset, const int64_t out_tokens_number)
 {
+    if (this->topk_chunk_length > 0 && ISTOKEN) {
+        CalMultiOutTokenChunked(out_offset, out_tokens_number);
+        return;
+    }
     this->indicesLocal = this->indices_inque.template AllocTensor<T2>();
     int64_t in_offset = out_offset * this->top_k;
     this->copyParams.blockLen = out_tokens_number * this->top_k * sizeof(T2);
@@ -244,6 +255,102 @@ __aicore__ inline void KernelMoeTokenUnpermuteWithEp<T1, T2, T3, PROBS, ISTOKEN>
     if constexpr (PROBS && IsSameType<T3, float>::value) {
         this->probs_inque.FreeTensor(this->probs_tensor);
     }
+}
+
+template <typename T1, typename T2, typename T3, bool PROBS, bool ISTOKEN>
+__aicore__ inline void KernelMoeTokenUnpermuteWithEp<T1, T2, T3, PROBS, ISTOKEN>::CalMultiOutTokenChunked(
+    const int64_t out_offset, const int64_t out_tokens_number)
+{
+    // topK过大无法整体搬入UB时，逐个输出token处理，token内部的topK再按chunk分块
+    for (int64_t out_token_idx = 0; out_token_idx < out_tokens_number; ++out_token_idx) {
+        int64_t start_token = (out_offset + out_token_idx) * this->top_k;
+        int64_t out_token_index = out_offset + out_token_idx;
+        if constexpr (ISTOKEN) {
+            for (int64_t h_index = 0; h_index < this->hidden_splited_num; ++h_index) {
+                CalPartOutTokenChunked(start_token, h_index, this->hidden_splited_length, out_token_index);
+            }
+            if (this->hidden_splited_remain > 0) {
+                CalPartOutTokenChunked(start_token, this->hidden_splited_num, this->hidden_splited_remain,
+                                       out_token_index);
+            }
+        } else {
+            CalPartOutProb(start_token, 0, this->permuted_probs_grad_length, out_token_index);
+        }
+    }
+}
+
+template <typename T1, typename T2, typename T3, bool PROBS, bool ISTOKEN>
+__aicore__ inline void KernelMoeTokenUnpermuteWithEp<T1, T2, T3, PROBS, ISTOKEN>::CalPartOutTokenChunked(
+    const int64_t start_token, const int64_t h_index, const int64_t h_length, const int64_t out_token_index)
+{
+    if constexpr (IsSameType<T1, float>::value) {
+        this->token_tensor0 = this->outque.template AllocTensor<T1>();
+    }
+    // 跨分块累加：先清零累加器，之后每个有效token都做加法
+    Duplicate(this->token_tensor0, static_cast<float>(0), h_length);
+    PipeBarrier<PIPE_V>();
+
+    int64_t chunk = this->topk_chunk_length;
+    int64_t num_chunks = (this->top_k + chunk - 1) / chunk;
+    for (int64_t c = 0; c < num_chunks; ++c) {
+        int64_t chunk_offset = c * chunk;
+        int64_t cur_len = this->top_k - chunk_offset;
+        if (cur_len > chunk) {
+            cur_len = chunk;
+        }
+        LocalTensor<T2> idx_chunk = this->indices_inque.template AllocTensor<T2>();
+        this->copyParams.blockLen = cur_len * sizeof(T2);
+        DataCopyPad(idx_chunk, this->indicesGM[start_token + chunk_offset], this->copyParams, this->extParams2);
+        this->indices_inque.template EnQue(idx_chunk);
+
+        if constexpr (PROBS) {
+            LocalTensor<T3> temp_probs_tensor = this->probs_inque.template AllocTensor<T3>();
+            this->copyParams.blockLen = cur_len * sizeof(T3);
+            DataCopyPad(temp_probs_tensor, this->probsGM[start_token + chunk_offset], this->copyParams,
+                        this->extParams3);
+            this->probs_inque.template EnQue(temp_probs_tensor);
+            temp_probs_tensor = this->probs_inque.template DeQue<T3>();
+            if constexpr (!IsSameType<T3, float>::value) {
+                Cast(this->probs_tensor, temp_probs_tensor, RoundMode::CAST_NONE, cur_len);
+                this->probs_inque.FreeTensor(temp_probs_tensor);
+                PipeBarrier<PIPE_V>();
+            } else {
+                this->probs_tensor = temp_probs_tensor;
+            }
+        }
+        idx_chunk = this->indices_inque.template DeQue<T2>();
+
+        for (int64_t j = 0; j < cur_len; ++j) {
+            SetFlag<HardEvent::MTE2_S>(probsMte2ToS);
+            WaitFlag<HardEvent::MTE2_S>(probsMte2ToS);
+            SetFlag<HardEvent::V_S>(probsVToS);
+            WaitFlag<HardEvent::V_S>(probsVToS);
+            T2 acl_token_idx = idx_chunk.GetValue(j);
+            SetFlag<HardEvent::S_MTE2>(probsSToMte2);
+            WaitFlag<HardEvent::S_MTE2>(probsSToMte2);
+            SetFlag<HardEvent::S_V>(probsSToV);
+            WaitFlag<HardEvent::S_V>(probsSToV);
+
+            float prob_value = 0;
+            bool needCopyIn;
+            if constexpr (PROBS) {
+                prob_value = this->probs_tensor.GetValue(j);
+                needCopyIn = acl_token_idx >= this->start && acl_token_idx < this->end && prob_value != 0;
+            } else {
+                needCopyIn = acl_token_idx >= this->start && acl_token_idx < this->end;
+            }
+            if (needCopyIn) {
+                CopyTokenIn(acl_token_idx, h_index, h_length);
+                PipeBarrier<PIPE_V>();
+                CalToken(prob_value, h_length);
+            }
+        }
+        this->indices_inque.FreeTensor(idx_chunk);
+        if constexpr (PROBS && IsSameType<T3, float>::value) {
+            this->probs_inque.FreeTensor(this->probs_tensor);
+        }
+    }
+    CopyOut(out_token_index, h_index, h_length);
 }
 
 template <typename T1, typename T2, typename T3, bool PROBS, bool ISTOKEN>

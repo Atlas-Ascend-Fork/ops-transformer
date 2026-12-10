@@ -103,7 +103,7 @@ TEST_F(MoeTokenUnpermuteWithEpTiling, test_tiling_prob_none_bf16)
          {"restore_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({})}},
         &compileInfo);
     uint64_t expectTilingKey = 3;
-    string expectTilingData = "5120 0 8 1 6144 49152 5120 1 0 96 0 96 1 0 4 ";
+    string expectTilingData = "5120 0 8 1 6144 49152 5120 1 0 96 0 96 1 0 4 0 ";
     std::vector<size_t> expectWorkspaces = {0};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
@@ -127,7 +127,7 @@ TEST_F(MoeTokenUnpermuteWithEpTiling, test_tiling_prob_none_bf16_2)
          {"restore_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({})}},
         &compileInfo);
     uint64_t expectTilingKey = 0;
-    string expectTilingData = "20480 1 8 1 6144 6143 17920 1 2560 12 0 12 1 0 2 ";
+    string expectTilingData = "20480 1 8 1 6144 6143 17920 1 2560 12 0 12 1 0 2 0 ";
     std::vector<size_t> expectWorkspaces = {0};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
@@ -151,7 +151,7 @@ TEST_F(MoeTokenUnpermuteWithEpTiling, test_tiling_prob_not_none_bf16)
          {"restore_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({})}},
         &compileInfo);
     uint64_t expectTilingKey = 3;
-    string expectTilingData = "5120 0 8 1 49151 49150 5120 1 0 96 0 96 1 0 4 ";
+    string expectTilingData = "5120 0 8 1 49151 49150 5120 1 0 96 0 96 1 0 4 0 ";
     std::vector<size_t> expectWorkspaces = {0};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
@@ -175,7 +175,7 @@ TEST_F(MoeTokenUnpermuteWithEpTiling, test_tiling_prob_none_fp16)
          {"restore_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({})}},
         &compileInfo);
     uint64_t expectTilingKey = 0;
-    string expectTilingData = "20480 1 8 1 6144 6143 17920 1 2560 12 0 12 1 0 2 ";
+    string expectTilingData = "20480 1 8 1 6144 6143 17920 1 2560 12 0 12 1 0 2 0 ";
     std::vector<size_t> expectWorkspaces = {0};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
@@ -199,7 +199,7 @@ TEST_F(MoeTokenUnpermuteWithEpTiling, test_tiling_prob_not_none_fp16)
          {"restore_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({})}},
         &compileInfo);
     uint64_t expectTilingKey = 2;
-    string expectTilingData = "5120 0 8 1 49151 49150 5120 1 0 96 0 96 1 0 4 ";
+    string expectTilingData = "5120 0 8 1 49151 49150 5120 1 0 96 0 96 1 0 4 0 ";
     std::vector<size_t> expectWorkspaces = {0};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
@@ -223,7 +223,7 @@ TEST_F(MoeTokenUnpermuteWithEpTiling, test_tiling_prob_none_fp32)
          {"restore_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({})}},
         &compileInfo);
     uint64_t expectTilingKey = 0;
-    string expectTilingData = "20480 1 8 1 49151 6143 20480 1 0 12 0 12 1 0 2 ";
+    string expectTilingData = "20480 1 8 1 49151 6143 20480 1 0 12 0 12 1 0 2 0 ";
     std::vector<size_t> expectWorkspaces = {0};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
@@ -247,7 +247,7 @@ TEST_F(MoeTokenUnpermuteWithEpTiling, test_tiling_prob_not_none_fp32)
          {"restore_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({})}},
         &compileInfo);
     uint64_t expectTilingKey = 1;
-    string expectTilingData = "5120 0 8 1 49151 49150 5120 1 0 96 0 96 1 0 4 ";
+    string expectTilingData = "5120 0 8 1 49151 49150 5120 1 0 96 0 96 1 0 4 0 ";
     std::vector<size_t> expectWorkspaces = {0};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
@@ -599,4 +599,27 @@ TEST_F(MoeTokenUnpermuteWithEpTiling, test_tiling_fail_out_stride_dimnum_mismatc
     ASSERT_NE(opImpl, nullptr);
     ASSERT_NE(opImpl->tiling, nullptr);
     EXPECT_EQ(opImpl->tiling(context), ge::GRAPH_FAILED);
+}
+
+TEST_F(MoeTokenUnpermuteWithEpTiling, test_tiling_prob_none_huge_topk_chunked)
+{
+    MoeTokenUnpermuteWithEpCompileInfo compileInfo;
+    gert::TilingContextPara tilingContextPara(
+        "MoeTokenUnpermuteWithEp",
+        {
+            {{{4096, 64}, {4096, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{91346}, {91346}}, ge::DT_INT32, ge::FORMAT_ND},
+        },
+        {
+            {{{1, 64}, {1, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {{"num_topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(91346)},
+         {"range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({0, 1})},
+         {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"restore_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({})}},
+        &compileInfo);
+    uint64_t expectTilingKey = 0;
+    string expectTilingData = "64 1 91346 0 1 4096 64 1 0 1 0 1 1 0 4 62848 ";
+    std::vector<size_t> expectWorkspaces = {0};
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
