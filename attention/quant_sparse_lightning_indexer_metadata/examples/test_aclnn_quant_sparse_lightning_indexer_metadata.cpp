@@ -148,13 +148,18 @@ void Finalize(int32_t deviceId, aclrtStream stream)
     aclFinalize();
 }
 
-aclnnStatus CreateTensor(aclDataType dataType, const std::vector<int64_t>& shape, Tensor& tensor)
+aclnnStatus CreateTensor(aclDataType dataType, const std::vector<int64_t>& shape, Tensor& tensor,
+                         const int32_t* values = nullptr)
 {
     auto size = GetShapeSize(shape) * aclDataTypeSize(dataType);
     // 调用aclrtMallocHost申请host侧内存
     auto ret = aclrtMallocHost(&(tensor.hostAddr), size);
     CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtMallocHost failed. ERROR: %d", ret);
-    memset(tensor.hostAddr, 0, size);
+    if (values == nullptr) {
+        memset(tensor.hostAddr, 0, size);
+    } else {
+        memcpy(tensor.hostAddr, values, size);
+    }
     // 调用aclrtMalloc申请device侧内存
     ret = aclrtMalloc(&(tensor.deviceAddr), size, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtMalloc failed. ERROR: %d", ret);
@@ -207,12 +212,16 @@ aclnnStatus CreateArgs(const ArgScenario& scenario, ArgContext& context)
 {
     ScopeGuard argsGuard([&] { DestroyArgs(context); });
     aclnnStatus ret;
-    int64_t batchSize = 4;
+    constexpr int64_t batchSize = 4;
+    constexpr int32_t sequenceLength = 256;
+    context.batchSize = batchSize;
+    context.maxSeqlenQ = sequenceLength;
+    context.maxSeqlenK = sequenceLength;
 
-    context.numHeadsQ = 1;
+    context.numHeadsQ = 64;
     context.numHeadsK = 1;
     context.headDim = 128;
-    context.topk = 0;
+    context.topk = 128;
     context.quantMode = 2; // 2: per-token-head / 3: group-scaling
     ret = CreateTensor(aclDataType::ACL_INT32, {QLI_V2_METADATA_TOTAL_SIZE}, context.metadata); // 1024: Fix size
     CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Create meta failed. Error: %d", ret);
@@ -222,7 +231,7 @@ aclnnStatus CreateArgs(const ArgScenario& scenario, ArgContext& context)
     context.layoutQOptional = (char*)malloc(sizeof(char) * 16);
     context.layoutKOptional = (char*)malloc(sizeof(char) * 16);
     strcpy(context.layoutQOptional, "BSND"); // BSND,TND
-    strcpy(context.layoutKOptional, "BSND"); // BSND,TND,PA_BBND
+    strcpy(context.layoutKOptional, "PA_BBND");
 
     if (!scenario.hasCuSeq && !scenario.hasSeqused) {
         context.batchSize = batchSize;
@@ -241,10 +250,11 @@ aclnnStatus CreateArgs(const ArgScenario& scenario, ArgContext& context)
     }
 
     if (scenario.hasSeqused) {
+        const std::vector<int32_t> lengths(batchSize, sequenceLength);
         // (B,)
-        ret = CreateTensor(aclDataType::ACL_INT32, {batchSize}, context.sequsedQOptional);
+        ret = CreateTensor(aclDataType::ACL_INT32, {batchSize}, context.sequsedQOptional, lengths.data());
         CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Create sequsedQOptional failed. Error: %d", ret);
-        ret = CreateTensor(aclDataType::ACL_INT32, {batchSize}, context.sequsedKOptional);
+        ret = CreateTensor(aclDataType::ACL_INT32, {batchSize}, context.sequsedKOptional, lengths.data());
         CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Create sequsedKOptional failed. Error: %d", ret);
     }
 
@@ -264,7 +274,6 @@ int main()
 
     // 2. 构造输入与输出，需要根据API的接口定义构造
     ArgScenario scenario{};
-    scenario.hasCuSeq = true;
     scenario.hasSeqused = true;
     ArgContext context{};
     ret = CreateArgs(scenario, context);
@@ -272,16 +281,17 @@ int main()
     ScopeGuard argsGuard([&] { DestroyArgs(context); });
 
     // 3. 调用CANN算子库API，需要修改为具体的API
-    // 调用aclnnLightningIndexerV2Metadata第一段接口
+    // 调用aclnnQuantSparseLightningIndexerMetadata第一段接口
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
     void* workspaceAddr = nullptr;
+    constexpr int64_t candidateBlockSize = 8;
     ret = aclnnQuantSparseLightningIndexerMetadataGetWorkspaceSize(
         context.cuSeqlensQOptional.data, context.cuSeqlensKOptional.data, context.sequsedQOptional.data,
-        context.sequsedKOptional.data, context.cmpResidualKOptional.data, context.numHeadsQ, context.numHeadsK,
+        context.sequsedKOptional.data, context.cmpResidualKOptional.data, nullptr, context.numHeadsQ, context.numHeadsK,
         context.headDim, context.topk, context.quantMode, context.batchSize, context.maxSeqlenQ, context.maxSeqlenK,
-        context.layoutQOptional, context.layoutKOptional, context.maskMode, context.cmpRatio, context.metadata.data,
-        &workspaceSize, &executor);
+        context.layoutQOptional, context.layoutKOptional, context.maskMode, context.cmpRatio, candidateBlockSize,
+        context.metadata.data, &workspaceSize, &executor);
     CHECK_LOG_RET(ret == ACL_SUCCESS, ret,
                   "aclnnQuantSparseLightningIndexerMetadataGetWorkspaceSize failed. ERROR: %d\n", ret);
 
