@@ -545,7 +545,7 @@ NOTE: This sample code calls some HCCL collective communication library APIs: Hc
 
     int main(int argc, char *argv[])
     {
-        // This sample is implemented based on Atlas A2 and must run on Atlas A2
+        // This sample uses two devices on a single server and supports both Atlas A2 products and Atlas A3 products.
         int ret = aclInit(nullptr);
         int32_t devices[ndev];
         for (int i = 0; i < ndev; i++) {

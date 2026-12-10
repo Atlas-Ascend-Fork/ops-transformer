@@ -34,7 +34,7 @@
       $$
       commOut = AlltoAll(x1.view(rankSize, BS/rankSize, H)) \\
       permutedOut = commOut.permute(1, 0, 2).view(BS/rankSize, rankSize*H) \\
-      output_{quant} = x1 @ x2 \\
+      output_{quant} = permutedOut @ x2 \\
       output = output_{quant} \times x1_{scale} \times x2_{scale} \\
       output = output + bias
       $$
@@ -282,8 +282,8 @@ aclnnStatus aclnnAlltoAllQuantMatmul(
     <tr>
     <td>x1QuantDtype</td>
     <td>输入</td>
-    <td>量化Matmul左矩阵的量化类型。</td>
-    <td>AlltoAll通信与Permute操作后结果，按照该参数配置量化后作为MatMul计算的左矩阵输入，根据设备型号对取值有不同限制，详细参见<a href="#约束说明">约束说明</a>。</td>
+    <td>MatMul左矩阵动态量化的目标数据类型。</td>
+    <td>该参数的生效条件和取值随设备型号和量化场景而异，详细参见<a href="#约束说明">约束说明</a>。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -518,7 +518,10 @@ aclnnStatus aclnnAlltoAllQuantMatmul(
   <!-- npu="910b" id14 -->
   - <term>Atlas A2系列产品</term>：
     * 量化模式：
-      * 目前支持左矩阵perToken量化和perToken动态量化，x1QuantMode=3或7；右矩阵perChannel量化，x2QuantMode=2。
+      * A4W4场景下，左矩阵采用perToken量化，x1QuantMode=3。
+      * A16W8和A16W4场景下，左矩阵采用perToken动态量化，x1QuantMode=7。
+      * 右矩阵均采用perChannel量化，x2QuantMode=2。
+      * x1QuantDtype在Atlas A2系列产品上不生效。A16W8和A16W4场景下，左矩阵分别动态量化为INT8和INT4。A4W4场景下，左矩阵直接使用已量化的INT4输入。
     * 类型约束：
       * x1、alltoAllOutOptional的数据类型必须一致。
       * 若x1、x2、alltoAllOutOptional输入INT32类型，则视作8个INT4打包，会被重新解释为INT4。
@@ -554,6 +557,8 @@ aclnnStatus aclnnAlltoAllQuantMatmul(
       * A16W8时，rankSize \* H必须被16整除；rankSize \* H取值范围：[1, 35000]。
       * A16W4时，rankSize \* H必须被16整除；N必须为偶数；rankSize \* H取值范围：[1, 35000]。
       * A4W4时，H与N必须为偶数；rankSize \* H取值范围：[1, 35000]。
+      * A4W4反量化时，设M=BS/rankSize，rankId为当前卡在通信域中的编号（从0开始）。
+        公式中的x1_scale从x1ScaleOptional的rankId \* M位置开始取M个元素，按输出行广播。x2Scale按输出列广播。
   <!-- end id14 -->
   <!-- npu="950" id15 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
@@ -726,11 +731,11 @@ aclnnStatus aclnnAlltoAllQuantMatmul(
         int64_t a2aAxes[2] = {-2, -1};
         aclIntArray* alltoAllAxesOptional = aclCreateIntArray(a2aAxes, static_cast<uint64_t>(2));
         uint64_t workspaceSize = 0;
-        int64_t x1QuantMode = 3;
+        int64_t x1QuantMode = 7;
         int64_t x2QuantMode = 2;
         int64_t commQuantMode = 0;
         int64_t commQuantDtype = -1;
-        int64_t x1QuantDtype = 2;
+        int64_t x1QuantDtype = 2; // ACL_INT8，Atlas A2系列产品上该参数不生效
         int64_t groupSize = 0;
         aclOpExecutor *executor;
         void *workspaceAddr = nullptr;

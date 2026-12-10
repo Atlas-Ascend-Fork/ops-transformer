@@ -396,17 +396,14 @@ NOTE: This sample code calls some APIs of the HCCL collective communication libr
         LOG_PRINT("[INFO] rank = %d, hcomName = %s, stream = %p\n", args.rankId, hcomName, args.stream);
         std::vector<int64_t> x1Shape = {128, 256};
         std::vector<int64_t> x2Shape = {256, 512};
-        std::vector<int64_t> biasShape = {512};
         std::vector<int64_t> outShape = {128 * DEV_NUM, 512};
         std::vector<int64_t> gatherOutShape = {128 * DEV_NUM, 256};
         void *x1DeviceAddr = nullptr;
         void *x2DeviceAddr = nullptr;
-        void *biasDeviceAddr = nullptr;
         void *outDeviceAddr = nullptr;
         void *gatherOutDeviceAddr = nullptr;
         aclTensor *x1 = nullptr;
         aclTensor *x2 = nullptr;
-        aclTensor *bias = nullptr;
         aclTensor *out = nullptr;
         aclTensor *gatherOut = nullptr;
 
@@ -419,13 +416,11 @@ NOTE: This sample code calls some APIs of the HCCL collective communication libr
 
         long long x1ShapeSize = GetShapeSize(x1Shape);
         long long x2ShapeSize = GetShapeSize(x2Shape);
-        long long biasShapeSize = GetShapeSize(biasShape);
         long long outShapeSize = GetShapeSize(outShape);
         long long gatherOutShapeSize = GetShapeSize(gatherOutShape);
 
         std::vector<op::fp16_t> x1HostData(x1ShapeSize, 0);
         std::vector<op::fp16_t> x2HostData(x2ShapeSize, 0);
-        std::vector<op::fp16_t> biasHostData(biasShapeSize, 0);
         std::vector<op::fp16_t> outHostData(outShapeSize, 0);
         std::vector<op::fp16_t> gatherOutHostData(gatherOutShapeSize, 0);
 
@@ -441,7 +436,7 @@ NOTE: This sample code calls some APIs of the HCCL collective communication libr
 
         // Call the first-phase API.
         ret = aclnnAllGatherMatmulGetWorkspaceSize(
-            x1, x2, bias, hcomName, gatherIndex, commTurn, streamMode, out, gatherOut, &workspaceSize, &executor);
+            x1, x2, nullptr, hcomName, gatherIndex, commTurn, streamMode, out, gatherOut, &workspaceSize, &executor);
         CHECK_RET(ret == ACL_SUCCESS,
             LOG_PRINT("[ERROR] aclnnAllGatherMatmulGetWorkspaceSize failed. ret = %d \n", ret); return ret);
         // Allocate device memory based on the workspaceSize calculated by the first-phase API.
@@ -464,9 +459,6 @@ NOTE: This sample code calls some APIs of the HCCL collective communication libr
         if (x2 != nullptr) {
             aclDestroyTensor(x2);
         }
-        if (bias != nullptr) {
-            aclDestroyTensor(bias);
-        }
         if (out != nullptr) {
             aclDestroyTensor(out);
         }
@@ -478,9 +470,6 @@ NOTE: This sample code calls some APIs of the HCCL collective communication libr
         }
         if (x2DeviceAddr != nullptr) {
             aclrtFree(x2DeviceAddr);
-        }
-        if (biasDeviceAddr != nullptr) {
-            aclrtFree(biasDeviceAddr);
         }
         if (outDeviceAddr != nullptr) {
             aclrtFree(outDeviceAddr);

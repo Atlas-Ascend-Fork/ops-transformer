@@ -226,7 +226,7 @@
     <tr>
       <td>is_trans_a</td>
       <td>可选属性</td>
-      <td><ul><li>决定x1是否执行矩阵乘前进行转置。</li><li>默认值为false。</li></ul></td>
+      <td><ul><li>x1 不支持转置。</li><li>默认值为 false，且仅支持 false。</li></ul></td>
       <td>BOOL</td>
       <td>-</td>
     </tr>

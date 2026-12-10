@@ -111,11 +111,11 @@ int launchOneThreadAlltoAllQuantMatmul(Args& args)
     int64_t a2aAxes[2] = {-2, -1};
     aclIntArray* alltoAllAxesOptional = aclCreateIntArray(a2aAxes, static_cast<uint64_t>(2));
     uint64_t workspaceSize = 0;
-    int64_t x1QuantMode = 3;
+    int64_t x1QuantMode = 7;
     int64_t x2QuantMode = 2;
     int64_t commQuantMode = 0;
     int64_t commQuantDtype = -1;
-    int64_t x1QuantDtype = 2;
+    int64_t x1QuantDtype = 2; // ACL_INT8，Atlas A2系列产品上该参数不生效
     int64_t groupSize = 0;
     aclOpExecutor* executor;
     void* workspaceAddr = nullptr;

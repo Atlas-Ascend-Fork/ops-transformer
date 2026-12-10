@@ -294,7 +294,7 @@ aclnnStatus aclnnMatmulAllReduceV3(
 - Communication Engine commMode support:
 
   <!-- npu="910b" id7 -->
-  - <term>Atlas A2 products</term>: Currently, specifying a Communication Engine is not supported. commMode allows only "ai_cpu" as the input, which uses the AICPU Communication Engine.
+  - <term>Atlas A2 products</term>: `commMode` accepts `nullptr` or `"ai_cpu"`. Both use the AICPU communication engine.
   <!-- end id7 -->
   <!-- npu="950" id8 -->
   - <term>Ascend 950PR&950DT products</term>: Currently, the supported Communication Engines are AICPU and CCU. commMode allows "ai_cpu" or "ccu" as the input. CCU supports only UB domain interconnection within a single node, and AICPU supports UB domain interconnection across nodes.
@@ -455,7 +455,7 @@ NOTE: This sample code calls some HCCL collective communication library APIs, in
         ret = CreateAclTensor(outHostData, outShape, &outDeviceAddr, aclDataType::ACL_FLOAT16, &out);
         CHECK_RET(ret == ACL_SUCCESS, return ret);
         // Call the first-phase API
-        ret = aclnnMatmulAllReduceV3GetWorkspaceSize(x1, x2, bias, x3, hcom_name, "sum", "", commTurn, streamMode, out, &workspaceSize, &executor);
+        ret = aclnnMatmulAllReduceV3GetWorkspaceSize(x1, x2, bias, x3, hcom_name, "sum", "ai_cpu", commTurn, streamMode, out, &workspaceSize, &executor);
 
         CHECK_RET(ret == ACL_SUCCESS,
                 LOG_PRINT("aclnnMatmulAllReduceV3GetWorkspaceSize failed. ERROR: %d\n", ret); return ret);

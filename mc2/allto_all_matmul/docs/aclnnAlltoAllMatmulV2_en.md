@@ -810,7 +810,7 @@ NOTE: The sample code calls some APIs of the HCCL collective communication libra
 
     int main(int argc, char *argv[])
     {
-        // This sample is implemented based on Atlas A2 and must run on Atlas A2.
+        // This sample is implemented for Atlas A3 and must run on Atlas A3.
         int ret = aclInit(nullptr);
         int32_t devices[ndev];
         for (int i = 0; i < ndev; i++) {

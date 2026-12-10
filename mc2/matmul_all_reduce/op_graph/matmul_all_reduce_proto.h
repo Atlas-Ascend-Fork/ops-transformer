@@ -45,8 +45,8 @@ namespace ge {
 *  participating in the op.
 * @li reduce_op: A required string identifying the reduction operation to
 *  perform. support "sum", "min", "max", "prod", currently only support "sum".
-* @li is_trans_a: A bool. If True, changes the shape of "x1" from [K, M] to
-*  [M, K] before multiplication. Default: false.
+* @li is_trans_a: A bool. The default and only supported value is false.
+*  The operator does not support transposing "x1".
 * @li is_trans_b: A bool. If True, changes the shape of "x2" from [N, K] to
 *  [K, N] before multiplication. Default: false.
 * @li comm_turn: An int. Number of communications with AICPU. Default: 0.
