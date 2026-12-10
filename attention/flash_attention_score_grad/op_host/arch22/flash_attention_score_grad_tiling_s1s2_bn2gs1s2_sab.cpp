@@ -906,9 +906,9 @@ ge::graphStatus FlashAttentionScoreGradTilingS1s2Bn2gs1s2SameAb::GetBaseShapeInf
                             "FlashAttentionScoreGrad", "actualSeqQLenOptional or actualSeqKvLenOptional",
                             "The data of actualSeqQLenOptional and actualSeqKvLenOptional must be available"),
                         return ge::GRAPH_FAILED);
-            // EOD场景: 累加和尾部连续为0的batch为无效数据，需跳过
+            // EOD场景: 尾部batch只要q或kv任一为0，该batch即无注意力贡献，需跳过
             size_t realBSize = seqQShapeSize;
-            while (realBSize > 0 && qValue[realBSize - 1] == 0 && kvValue[realBSize - 1] == 0) {
+            while (realBSize > 0 && (qValue[realBSize - 1] == 0 || kvValue[realBSize - 1] == 0)) {
                 --realBSize;
             }
             fBaseParams.b = realBSize;
