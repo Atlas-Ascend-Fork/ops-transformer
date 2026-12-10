@@ -549,7 +549,6 @@ public:
     __aicore__ inline void LoadPToL0A(const RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t k)
     {
         // P → L0A：A[M=S1=128][K=256]，第 k 轮取 S2 的 [k*256, k*256+256)
-        // L1 布局：pSlot + k*L1_P_ROUND_SIZE + cg*2048 + subBlockIdx*1024（见 CopyPUbToL1）
         const uint32_t remainK = (runInfo.actSingleLoopS2Size > k * S2_SUB_LOOP_NUM) ?
                                      (runInfo.actSingleLoopS2Size - k * S2_SUB_LOOP_NUM) :
                                      0U;
@@ -697,9 +696,7 @@ public:
         vScaleL1_ = LocalTensor<SCALE_T>(TPosition::A1, L1_VSCALE_BASE, L1_VSCALE_BUFCNT * L1_VSCALE_SLOT_SIZE);
         pL1_ = LocalTensor<QUANT_T>(TPosition::A1, L1_P_BASE, L1_P_BUFCNT * L1_P_SLOT_SIZE);
         pScaleL1_ = LocalTensor<SCALE_T>(TPosition::A1, L1_PSCALE_BASE, L1_PSCALE_BUFCNT * L1_PSCALE_SLOT_SIZE);
-        // pscale 网格恒为 E8M0 127（指数基准恒定：k_i == k_final），一次性填满 L1 的 3 个 pSlot，
-        // 此后 LoadPToL0A 只读。
-        // E8M0_ONE_PAIR 在 32B block 内重复 → 全部字节 0x7F = E8M0 的 127（=2^0=1.0）。
+        // pscale 恒为 E8M0 127（k_i == k_final），一次性填满 3 个 pSlot，此后 LoadPToL0A 只读
         InitConstValueParams<uint16_t> pScaleInitParams(
             1U, static_cast<uint16_t>(L1_PSCALE_BUFCNT * L1_PSCALE_SLOT_SIZE / FILL_UNIT_BYTES), 0U,
             static_cast<uint16_t>(E8M0_ONE_PAIR));

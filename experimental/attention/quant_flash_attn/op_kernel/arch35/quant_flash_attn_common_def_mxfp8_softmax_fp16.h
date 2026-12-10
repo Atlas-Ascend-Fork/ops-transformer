@@ -48,8 +48,7 @@ __aicore__ inline uint32_t AlignUp16(uint32_t x)
     return (x + 15U) & ~15U;
 }
 
-constexpr uint32_t PRELOAD_N = 3; // 预取三轮任务，C1/V1/C2/V2 四段流水
-// PRELOAD_TASK_CACHE_NUM = 4：RunInfo 缓存 / state 缓冲数（P 的 L1 缓冲数见 L1_P_BUFCNT = PRELOAD_N）
+constexpr uint32_t PRELOAD_N = 2; // 预取两轮任务，C1/V1/C2/V2 四段流水
 constexpr uint32_t PRELOAD_TASK_CACHE_NUM = PRELOAD_N + 1;
 
 // ===== C1 的 M 方向分块与 unitFlag 预留 =====
@@ -80,10 +79,10 @@ constexpr uint32_t L1_VSCALE_BUFCNT = 2U;
 constexpr uint32_t L1_P_BASE = L1_VSCALE_BASE + L1_VSCALE_BUFCNT * L1_VSCALE_SLOT_SIZE;
 constexpr uint32_t L1_P_SLOT_SIZE = 65536U;
 constexpr uint32_t L1_P_ROUND_SIZE = 32768U; // 每轮(S2 256 列)的 P：128 行 x 256 列 + 按 AIV 分半
-constexpr uint32_t L1_P_BUFCNT = PRELOAD_N;
+constexpr uint32_t L1_P_BUFCNT = 3U; // 比滞后多一份：槽 s 的读与下一轮写错开，写前不必等 AIC 读完
 constexpr uint32_t L1_PSCALE_BASE = L1_P_BASE + L1_P_BUFCNT * L1_P_SLOT_SIZE;
-constexpr uint32_t L1_PSCALE_SLOT_SIZE = 2560U;  // 2 subLoop x 1280B（每 AIV 640B）
-constexpr uint32_t L1_PSCALE_BUFCNT = PRELOAD_N; // 与 P 缓冲同深度（按 pSlot 寻址）
+constexpr uint32_t L1_PSCALE_SLOT_SIZE = 2560U;    // 2 subLoop x 1280B（每 AIV 640B）
+constexpr uint32_t L1_PSCALE_BUFCNT = L1_P_BUFCNT; // 与 P 缓冲同深度（按 pSlot 寻址）
 constexpr uint32_t L1_TOTAL_SIZE = L1_PSCALE_BASE + L1_PSCALE_BUFCNT * L1_PSCALE_SLOT_SIZE;
 
 // ===== L0（C1：L0A=Q / L0B=K^T；C2：L0A=P / L0B=V）=====
@@ -115,10 +114,10 @@ constexpr uint32_t UB_MM2RES_BUFCNT = 2U;
 constexpr uint32_t UB_ACC_BASE = UB_MM2RES_BASE + UB_MM2RES_SLOT_SIZE * UB_MM2RES_BUFCNT;
 constexpr uint32_t UB_ACC_SIZE = 32768U; // acc：[64,128] float
 
-// 行和：[64] float/行 x PRELOAD_TASK_CACHE_NUM 个 rowSlot，跨 subLoop 原地累加（带 2^Δk 重缩放）
+// 行和：[64] float/行 x PRELOAD_TASK_CACHE_NUM 个 rowSlot，跨 S2 分块原地累加（带 2^Δk 重缩放）
 constexpr uint32_t UB_ROWSUM_BASE = UB_ACC_BASE + UB_ACC_SIZE;
-constexpr uint32_t UB_ROWSUM_SLOT_SIZE = 256U;                // [64] float
-constexpr uint32_t UB_ROWSUM_BUFCNT = PRELOAD_TASK_CACHE_NUM; // PRELOAD_TASK_CACHE_NUM = 4
+constexpr uint32_t UB_ROWSUM_SLOT_SIZE = 256U; // [64] float
+constexpr uint32_t UB_ROWSUM_BUFCNT = PRELOAD_TASK_CACHE_NUM;
 
 // 行 max 暂存：一个行组 16 行 = 16 half = 32B（StoreUnAlign / StoreUnAlignPost 的输出）
 constexpr uint32_t UB_ROWMAX_BASE = UB_ROWSUM_BASE + UB_ROWSUM_BUFCNT * UB_ROWSUM_SLOT_SIZE;
@@ -127,21 +126,21 @@ constexpr uint32_t UB_ROWMAX_SIZE = 256U; // 分配 256B（内容 64 half = 4 �
 
 // 滚动 k（跨 S2 循环单调累积的整数最大值），每个 rowSlot 一份：[64] half
 constexpr uint32_t UB_ACCMAX_BASE = UB_ROWMAX_BASE + UB_ROWMAX_SIZE;
-constexpr uint32_t UB_ACCMAX_SLOT_SIZE = 256U;                // 分配 256B（内容 64 half）；同上，需 256B
-constexpr uint32_t UB_ACCMAX_BUFCNT = PRELOAD_TASK_CACHE_NUM; // PRELOAD_TASK_CACHE_NUM = 4
+constexpr uint32_t UB_ACCMAX_SLOT_SIZE = 256U; // 分配 256B（内容 64 half）；同上，需 256B
+constexpr uint32_t UB_ACCMAX_BUFCNT = PRELOAD_TASK_CACHE_NUM;
 
 // 跨块 rescale 因子 2^(K - K_prev)：[64] float x PRELOAD_TASK_CACHE_NUM 个 rowSlot
 constexpr uint32_t UB_RESCALE_BASE = UB_ACCMAX_BASE + UB_ACCMAX_BUFCNT * UB_ACCMAX_SLOT_SIZE;
-constexpr uint32_t UB_RESCALE_SLOT_SIZE = 256U;                // [64] float
-constexpr uint32_t UB_RESCALE_BUFCNT = PRELOAD_TASK_CACHE_NUM; // PRELOAD_TASK_CACHE_NUM = 4
+constexpr uint32_t UB_RESCALE_SLOT_SIZE = 256U; // [64] float
+constexpr uint32_t UB_RESCALE_BUFCNT = PRELOAD_TASK_CACHE_NUM;
 
-// 本 subLoop 的 k_i（两个 subLoop 各一份）：[64] half
+// 本 task 的 k_i（exp2 的参考指数，每个 task 覆盖写）：[64] half
 constexpr uint32_t UB_KUSED_BASE = UB_RESCALE_BASE + UB_RESCALE_BUFCNT * UB_RESCALE_SLOT_SIZE;
-constexpr uint32_t UB_KUSED_SLOT_SIZE = 256U; // 每个缓冲 256B（= 一个完整向量寄存器，避免半个缓冲写入）
-constexpr uint32_t UB_KUSED_BUFCNT = 2U;
+constexpr uint32_t UB_KUSED_SLOT_SIZE = 256U; // 256B = 一个完整向量寄存器（64 x half），避免半缓冲写入
+constexpr uint32_t UB_KUSED_SIZE = UB_KUSED_SLOT_SIZE;
 
 // P NZ 打包的 Gather 索引表
-constexpr uint32_t UB_PNZIDX_BASE = UB_KUSED_BASE + UB_KUSED_BUFCNT * UB_KUSED_SLOT_SIZE;
+constexpr uint32_t UB_PNZIDX_BASE = UB_KUSED_BASE + UB_KUSED_SIZE;
 constexpr uint32_t UB_PNZIDX_SIZE = 256U;
 
 // p_scale 标量暂存：DataCopyPad 读 4B 到 UB 后取标量
@@ -173,7 +172,7 @@ static_assert(UB_V2IDX_BASE + UB_V2IDX_SIZE <= UB_CAPACITY_SIZE, "UB v2 staging 
 // PRELOAD_TASK_CACHE_NUM（= 4）
 constexpr uint32_t UB_TASKFACTOR_BASE = UB_V2IDX_BASE + UB_V2IDX_SIZE;
 constexpr uint32_t UB_TASKFACTOR_SLOT_SIZE = 256U;                // [64] float
-constexpr uint32_t UB_TASKFACTOR_BUFCNT = PRELOAD_TASK_CACHE_NUM; // 4：V2 晚 PRELOAD_N 个 task 读
+constexpr uint32_t UB_TASKFACTOR_BUFCNT = PRELOAD_TASK_CACHE_NUM; // V2 晚 PRELOAD_N 个 task 读
 constexpr uint32_t UB_TASKFACTOR_SIZE = UB_TASKFACTOR_SLOT_SIZE * UB_TASKFACTOR_BUFCNT;
 static_assert(UB_TASKFACTOR_BASE + UB_TASKFACTOR_SIZE <= UB_CAPACITY_SIZE, "UB taskfactor exceeds capacity");
 
@@ -260,10 +259,10 @@ struct RunInfoMxfp8SoftmaxFp16 {
     bool isFirstS2Loop = false; // 该 [bN2, gS1] 行的首个 S2 分块
     bool isLastS2Loop = false;  // 该 [bN2, gS1] 行的最后一个 S2 分块
 
-    // V1 维护的 softmax 在线状态（跨 subLoop 与跨 S2 分块累积），rowSlot = mloop % PRELOAD_TASK_CACHE_NUM（共 4 份）
+    // V1 维护的 softmax 在线状态（跨 S2 分块累积），rowSlot = mloop % PRELOAD_TASK_CACHE_NUM
     uint32_t rowSlot = 0; // 行级状态缓冲 rowSumUB / accMaxUB 的编号
 
-    // P 的 L1 缓冲共 PRELOAD_N 份、按 loop 轮转复用；覆盖前需等 AIC 发 P_FREE
+    // P 的 L1 缓冲共 L1_P_BUFCNT 份、按 loop 轮转复用
     uint32_t pSlot = 0;
 };
 

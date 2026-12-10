@@ -274,7 +274,7 @@ public:
         info.isFirstS2Loop = (s2Cur == curS2Start_);
         info.isLastS2Loop = (s2Cur + 1U >= curS2End_);
         info.rowSlot = mloop_ % PRELOAD_TASK_CACHE_NUM;
-        info.pSlot = loop % PRELOAD_N; // P 的 L1 缓冲共 PRELOAD_N 份、按 loop 轮转复用；覆盖前需等 AIC 发 P_FREE
+        info.pSlot = loop % L1_P_BUFCNT; // P 的 L1 缓冲共 L1_P_BUFCNT 份、按 loop 轮转复用
     }
 
     // ===== block 层调用（kernel 层一行转发）=====
@@ -288,9 +288,9 @@ public:
         cubeBlock_.FixpipeMm1(runInfo, subLoopIdx, subBlockId);
     }
 
-    __aicore__ inline void ComputeVec1(RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t subLoopIdx)
+    __aicore__ inline void ComputeVec1(RunInfoMxfp8SoftmaxFp16& runInfo)
     {
-        vectorBlock_.ComputeVec1(runInfo, subLoopIdx);
+        vectorBlock_.ComputeVec1(runInfo);
     }
 
     __aicore__ inline void ComputeMm2(RunInfoMxfp8SoftmaxFp16& runInfo)
@@ -314,9 +314,7 @@ public:
     // 两个上界约束。
     __aicore__ inline void Process()
     {
-        // hasTask：aicIdx 同时受 TilingData 启动范围 coreNum 与 metadata 的 metaAicNum 两个上界约束；
-        // false 的核不参与计算，但 AIV 仍需执行同样次数的 SyncAll 并回收 InitTensorsVec 预置的事件；
-        // AIC 的 false 核直接返回。metadata 头非法（含 sectionNum == 0）时整核空跑，不会越界读。
+        // hasTask = aicIdx < min(coreNum, metaAicNum)；false 核不计算，但 AIV 仍需 SyncAll 并回收事件，AIC 直接返回
         const bool metadataValid =
             (constInfo_.sectionNum >= 1U) && (constInfo_.metaAicNum >= 1U) && (constInfo_.metaAivNum >= 1U);
         const bool hasTask =
@@ -379,10 +377,14 @@ public:
                     validTaskCount++;
                     UpdateAxisInfo(taskDealMode, bN2Cur, gS1Cur, s2Cur);
                 } else {
-                    // [LSE] 空 KV 批（seqused_kv == 0）：[0, actQ) 行 lse = -inf，padding 行保持 0
-                    //   （由 InitLseOutputSingleCore 预清零保证）。DEAL_ZERO 只在 (gS1Cur==0 && s2Cur==0)
-                    //   返回一次，即每个 (b,n) 只写一次；两个 AIV 只需一个写（值相同，省一半 DMA）。
+                    // [LSE] 空 KV 批：[0, actQ) 行写 -inf，padding 行保持预清零的 0；每个 (b,n) 只由一个 AIV 写一次
                     if ASCEND_IS_AIV {
+                        if (taskDealMode == TaskDealMode::DEAL_ZERO) {
+                            // 空 KV：该 (b,n) 的行块没有 task 写输出，补零保证输出确定（padding 行另有清零）
+                            vectorBlock_.ClearOutputForEmptyKv(bN2Cur / constInfo_.realN2Size,
+                                                               bN2Cur % constInfo_.realN2Size,
+                                                               static_cast<uint32_t>(actSeqLensQ_));
+                        }
                         if constexpr (K_LSE) {
                             if ((taskDealMode == TaskDealMode::DEAL_ZERO) && (constInfo_.subBlockIdx == 0U)) {
                                 vectorBlock_.WriteLseInf(bN2Cur / constInfo_.realN2Size, bN2Cur % constInfo_.realN2Size,
@@ -408,11 +410,6 @@ public:
     __aicore__ inline void ExecutePhase1(RunInfoMxfp8SoftmaxFp16& runInfo0)
     {
         if (likely(runInfo0.isValid)) {
-            if ASCEND_IS_AIV {
-                // 写 P 之前等 P 缓冲释放（P 缓冲数 = L1_P_BUFCNT = PRELOAD_N）
-                CrossCoreWaitFlag<SYNC_MODE_4, PIPE_MTE3>(static_cast<uint16_t>(
-                    CROSS_CORE_SYNC_P_FREE + (static_cast<uint32_t>(runInfo0.loop) % L1_P_BUFCNT)));
-            }
             const uint32_t c1v1Loop = CeilDiv(runInfo0.actSingleLoopS2Size, static_cast<uint32_t>(S2_SUB_LOOP_NUM));
             for (uint32_t subLoopIdx = 0U; subLoopIdx < c1v1Loop; subLoopIdx++) {
                 // 每个 UB 缓冲独立释放：Fixpipe 填另一缓冲时 Vector 可消费本缓冲，按 S 缓冲分 id
@@ -433,10 +430,10 @@ public:
                         }
                     } else {
                         if (subBlockId == constInfo_.subBlockIdx) {
-                            // subLoop0 不等不消费，最后一个 subLoop 等一次即消费全部 512 列
+                            // cube 侧每轮 Fixpipe 256 列（subLoop 只服务 AIC），AIV 末轮等一次即消费全部 512 列
                             if (subLoopIdx + 1U == c1v1Loop) {
                                 CrossCoreWaitFlag<SYNC_MODE_4, PIPE_V>(c1v1Flag);
-                                ComputeVec1(runInfo0, 0U);
+                                ComputeVec1(runInfo0);
                                 CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE3>(
                                     c1v1Flag); // 释放 S 缓冲前需等 P 的 UB->L1 拷贝完成
                             }
@@ -455,16 +452,10 @@ public:
     {
         if (likely(loop >= PRELOAD_N && runInfo2.isValid)) {
             if ASCEND_IS_AIC {
-                // 等两个 AIV 都把 P 写进 L1
+                // 等两个 AIV 把 P 写进 L1，再取 P 做 PV
                 CrossCoreWaitFlag<SYNC_MODE_4, PIPE_MTE1>(CROSS_CORE_SYNC_V1_P_READY);
                 CrossCoreWaitFlag<SYNC_MODE_4, PIPE_MTE1>(CROSS_CORE_SYNC_V1_P_READY + AIV_EVENT_ID_OFFSET);
                 ComputeMm2(runInfo2);
-                // P 已全部进 L0A，两个 AIV 的 P 缓冲可覆盖
-                CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE1>(static_cast<uint16_t>(
-                    CROSS_CORE_SYNC_P_FREE + (static_cast<uint32_t>(runInfo2.loop) % L1_P_BUFCNT)));
-                CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE1>(
-                    static_cast<uint16_t>(CROSS_CORE_SYNC_P_FREE +
-                                          (static_cast<uint32_t>(runInfo2.loop) % L1_P_BUFCNT) + AIV_EVENT_ID_OFFSET));
                 // 等两个 AIV 的 pv 缓冲空，再一次性 SplitM 双目标搬出
                 CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C2_V2);
                 CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C2_V2 + AIV_EVENT_ID_OFFSET);
@@ -484,7 +475,7 @@ public:
         const uint32_t loop32 = static_cast<uint32_t>(loop);
         auto& current = taskRunInfo[loop32 % PRELOAD_TASK_CACHE_NUM];
         auto& delayed = taskRunInfo[(loop32 - PRELOAD_N) % PRELOAD_TASK_CACHE_NUM];
-        // Phase1（当前）先、Phase2（滞后 2 轮）后：C1 的 mm1(id) 依赖 C2 的 mm2(id-2) 的结果。
+        // Phase1（当前）先、Phase2（滞后 PRELOAD_N 轮）后：C1 的 mm1(id) 依赖 C2 的 mm2(id-PRELOAD_N) 的结果。
         // C2 每轮装→算→释放，峰值只占 1 个 L0 缓冲，故 C1 与上一 task 的 C2 可部分重叠。
         ExecutePhase1(current);
         ExecutePhase2(loop, delayed);
@@ -493,12 +484,6 @@ public:
     __aicore__ inline void Prologue()
     {
         if ASCEND_IS_AIC {
-            // P 缓冲初始事件计数（每个 Vector 核一个）
-            for (uint16_t ps = 0U; ps < static_cast<uint16_t>(L1_P_BUFCNT); ++ps) {
-                CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE1>(static_cast<uint16_t>(CROSS_CORE_SYNC_P_FREE + ps));
-                CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE1>(
-                    static_cast<uint16_t>(CROSS_CORE_SYNC_P_FREE + ps + AIV_EVENT_ID_OFFSET));
-            }
         } else {
             // 初始释放两个 UB 缓冲（S 的两个 subLoop）与 pv 缓冲
             CrossCoreSetFlag<SYNC_MODE_4, PIPE_V>(CROSS_CORE_SYNC_C1_V1);
@@ -517,9 +502,6 @@ public:
             CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C1_V1_SECOND + AIV_EVENT_ID_OFFSET);
             CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C2_V2);
             CrossCoreWaitFlag<SYNC_MODE_4, PIPE_FIX>(CROSS_CORE_SYNC_C2_V2 + AIV_EVENT_ID_OFFSET);
-        } else {
-            // 收回 P 缓冲的初始事件计数
-            CrossCoreWaitFlag<SYNC_MODE_4, PIPE_MTE3>(CROSS_CORE_SYNC_P_FREE);
         }
     }
 

@@ -71,14 +71,14 @@ private:
     CopyAttenOutUbToGm<OUT_T, GmFormat::BNGSD, UbFormat::S1_ONLY> copyAttenOutUbToGm_;
     __gm__ OUT_T* attnOut_ = nullptr;
     // 行和 = softmax 分母：统一累加量化前 exp(x−k) 的 fp32 原值（ΣP16），对齐与尾块一致（尾块只把无效列 exp 置 0）。
-    //   V1 累加、V2 只读；下标 rowSlot = mloop % PRELOAD_TASK_CACHE_NUM（共 4 份）。
+    //   V1 累加、V2 只读；下标 rowSlot = mloop % PRELOAD_TASK_CACHE_NUM。
     LocalTensor<float> rowSumUB_;
     // 跨 S2 累加的行最大指数 k（half [64]），下标 rowSlot
     LocalTensor<half> accMaxUB_;
     LocalTensor<half> rowMaxUB_; // 行 max 暂存：[16] half = 32B
-    // 跨块因子 2^(k_prev − k_cur)，下标 loop % UB_TASKFACTOR_BUFCNT（共 4 份；V1 末 subLoop 写、V2 延后读）
+    // 跨块因子 2^(k_prev − k_cur)，下标 loop % UB_TASKFACTOR_BUFCNT（V1 写、V2 延后读）
     LocalTensor<float> taskRescaleUB_;
-    // 跨 S2 块因子（本 task 各 subLoop 因子的连乘），供 V2 用，下标 loop % UB_TASKFACTOR_BUFCNT（共 4 份）
+    // 跨 S2 块因子（本 task 的 2^(K_prev − K_cur)），供 V2 用，下标 loop % UB_TASKFACTOR_BUFCNT
     LocalTensor<float> taskFactorUB_;
     // [事件] arch35 事件号仅 0..7（QUE_MAX_EVENT=8）：0=P UB->L1 与 S1/LSE 出口、2/3=v2Out、4..7=P 四区；
     //   S1/LSE 出口在调用内自配对且与 P 不并发，故复用 0 号（1 号原为 pscale 搬运，已随 block 层 Fill 删除）。
@@ -93,8 +93,8 @@ private:
     LocalTensor<uint8_t> pnzIdx_;                      // NZ ↔ lane 重排索引表（uint8 256B）
     LocalTensor<uint8_t> gatherIdxUB_;
     LocalTensor<half> laneIdxVec_; // lane 0..15 x8，列尾掩码用
-    // 两个 subLoop 各自的 k_i
-    LocalTensor<half> subLoopUsedMax_;
+    // 本 task 的 k_i（每个 task 覆盖写）
+    LocalTensor<half> kUsedUB_;
     LocalTensor<float> dScratchF_; // d = K_old - k_used 的 float 暂存
     // ===== [LSE] 输出（仅 constInfo_.isSoftmaxLseEnable 时使用）；数据成员见基类 QfaLseStorage =====
 
@@ -138,62 +138,58 @@ public:
         }
     }
 
-    __aicore__ inline void ComputeVec1(const RunInfoMxfp8SoftmaxFp16& runInfo, uint32_t subLoopIdx)
+    __aicore__ inline void ComputeVec1(const RunInfoMxfp8SoftmaxFp16& runInfo)
     {
-        const uint32_t segBase = (runInfo.loop % UB_MM1RES_BUFCNT) * (UB_MM1RES_SLOT_SIZE / sizeof(half)) +
-                                 subLoopIdx * (S2_SUB_LOOP_NUM * S1_SUB_BLOCK_NUM);
+        const uint32_t segBase = (runInfo.loop % UB_MM1RES_BUFCNT) * (UB_MM1RES_SLOT_SIZE / sizeof(half));
 
         // 【S2 泛化】尾块先掩掉无效列（对齐路径零成本）
         if (unlikely(runInfo.actSingleLoopS2Size < S2_BASE_NUM)) {
             MaskInvalidS2Columns(runInfo, segBase);
         }
 
-        // 本 subLoop 的 k_i 段 与 本行块滚动 k 缓冲（rowSlot）
-        const uint32_t kSlotElem = subLoopIdx * (UB_KUSED_SLOT_SIZE / sizeof(half));
+        // 本行块滚动 k 缓冲（rowSlot）
         const uint32_t accSlotElem = static_cast<uint32_t>(runInfo.rowSlot) * (UB_ACCMAX_SLOT_SIZE / sizeof(half));
-        const bool isFirstSubLoop = runInfo.isFirstS2Loop && (subLoopIdx == 0U);
+        const bool isFirstTask = runInfo.isFirstS2Loop;
         // 【尾块】tail task：本 task 有效 S2 列数 < 512（该 batch 最后一个 S2 task），仅用于选择尾列掩码 VF 实例
         const bool isTail = (runInfo.actSingleLoopS2Size < S2_BASE_NUM);
 
-        // 跨块因子 2^(k_prev − k_cur) 按 task 编号取缓冲（loop % UB_RESCALE_BUFCNT）：V1 在 task 末个 subLoop 写，V2
+        // 跨块因子 2^(k_prev − k_cur) 按 task 编号取缓冲（loop % UB_RESCALE_BUFCNT）：V1 写，V2
         // 滞后两轮读。 不用 rowSlot：同一行块的多个 S2 task 共用行级缓冲，会互相覆盖。
         const uint32_t rescaleSlotElem =
             static_cast<uint32_t>(runInfo.loop % UB_RESCALE_BUFCNT) * (UB_RESCALE_SLOT_SIZE / sizeof(float));
         const uint32_t rowSumSlotElem = static_cast<uint32_t>(runInfo.rowSlot) * (UB_ROWSUM_SLOT_SIZE / sizeof(float));
-        // P 的 UB 区按 (task 缓冲, subLoop) 分 4 块，同区 2 个 task 后才复用，故只等同区上次拷贝
-        const uint32_t pL1Evt =
-            EVT_P_L1_BASE + static_cast<uint32_t>(runInfo.loop % UB_MM1RES_BUFCNT) * 2U + subLoopIdx;
+        // P 的 UB 区按 task 缓冲分块（每块含两个 32KB 半区），同区 2 个 task 后才复用，故只等同区上次拷贝
+        const uint32_t pL1Evt = EVT_P_L1_BASE + static_cast<uint32_t>(runInfo.loop % UB_MM1RES_BUFCNT);
         WaitFlag<HardEvent::MTE3_V>(pL1Evt);
-        // 行块第一个 subLoop 无历史 k/行和：accMax 填 -65504、因子 1、行和清零；后续从 accMax 算 2^d 缩放旧行和。
-        // 两条路径各写一次调用，让 isFirstSubLoop 成为编译期常量、VF 内 4 处 if 内联折叠。
-        if (unlikely(isFirstSubLoop)) {
-            QfaVectorApi::SoftmaxFp16ToFp8(mm1ResUB_, segBase, rowMaxUB_, subLoopUsedMax_[kSlotElem],
-                                           accMaxUB_[accSlotElem], taskRescaleUB_[rescaleSlotElem],
+        // 行块第一个 task 无历史 k/行和：accMax 填 -65504、因子 1、行和清零；后续从 accMax 算 2^d 缩放旧行和。
+        // 两条路径各写一次调用，让 isFirstTask 成为编译期常量、VF 内 4 处 if 内联折叠。
+        if (unlikely(isFirstTask)) {
+            QfaVectorApi::SoftmaxFp16ToFp8(mm1ResUB_, segBase, rowMaxUB_, kUsedUB_, accMaxUB_[accSlotElem],
+                                           taskRescaleUB_[rescaleSlotElem],
                                            LocalTensor<float>(TPosition::VECCALC, UB_RESCALE_SCRATCH_BASE,
                                                               UB_RESCALE_SCRATCH_SIZE / sizeof(float)),
                                            gatherIdxUB_, rowSumUB_[rowSumSlotElem],
                                            taskFactorUB_[static_cast<uint32_t>(runInfo.loop % UB_TASKFACTOR_BUFCNT) *
                                                          (UB_TASKFACTOR_SLOT_SIZE / sizeof(float))],
-                                           static_cast<uint16_t>(0U), true, isTail, pScaleValue_);
+                                           true, isTail, pScaleValue_);
         } else {
-            QfaVectorApi::SoftmaxFp16ToFp8(mm1ResUB_, segBase, rowMaxUB_, subLoopUsedMax_[kSlotElem],
-                                           accMaxUB_[accSlotElem], taskRescaleUB_[rescaleSlotElem],
+            QfaVectorApi::SoftmaxFp16ToFp8(mm1ResUB_, segBase, rowMaxUB_, kUsedUB_, accMaxUB_[accSlotElem],
+                                           taskRescaleUB_[rescaleSlotElem],
                                            LocalTensor<float>(TPosition::VECCALC, UB_RESCALE_SCRATCH_BASE,
                                                               UB_RESCALE_SCRATCH_SIZE / sizeof(float)),
                                            gatherIdxUB_, rowSumUB_[rowSumSlotElem],
                                            taskFactorUB_[static_cast<uint32_t>(runInfo.loop % UB_TASKFACTOR_BUFCNT) *
                                                          (UB_TASKFACTOR_SLOT_SIZE / sizeof(float))],
-                                           static_cast<uint16_t>(0U), false, isTail, pScaleValue_);
+                                           false, isTail, pScaleValue_);
         }
 
         // ===== 阶段 6：P 从 UB 搬到 L1（V1 -> C2）=====
-        //   P：每个列块一条连续搬运（[64 行 x 32 列] fp8 = 2048B），8 条拼成 [64,256]；
-        //      L1 偏移 = pSlot*65536 + subLoop*32768 + 列块*4096 + subBlockIdx*2048
+        //   P：UB 里是 8 段各 2048B（[64 行 x 32 列] fp8）连续排布，一条 strided DataCopy 铺到 L1（段间隔 2048B）；
+        //      L1 基址 = pSlot*65536 + subBlockIdx*2048，半区 1 在 +32768（由下面两条 DataCopy 分别搬）
         SetFlag<HardEvent::V_MTE3>(EVT_P_TO_L1);
         WaitFlag<HardEvent::V_MTE3>(EVT_P_TO_L1);
         {
-            const uint32_t pL1Elem = runInfo.pSlot * L1_P_SLOT_SIZE + subLoopIdx * L1_P_ROUND_SIZE +
-                                     constInfo_.subBlockIdx * (S1_SUB_BLOCK_NUM * 32U);
+            const uint32_t pL1Elem = runInfo.pSlot * L1_P_SLOT_SIZE + constInfo_.subBlockIdx * (S1_SUB_BLOCK_NUM * 32U);
             // 8 个列块合并成一条 strided 拷贝（单位 32B）：源 8 x 2048B 连续，目的块间隔 2048B
             // （L1 两个 AIV 交错）；P 在 UB 分两块：半区 0 在 +0、半区 1 在 +32768（各占 S 区前 16 KB）
             AscendC::DataCopyParams pCopyParams;
@@ -222,9 +218,7 @@ public:
         const uint32_t rowSumElem = static_cast<uint32_t>(runInfo.rowSlot) * (UB_ROWSUM_SLOT_SIZE / sizeof(float));
         const uint32_t taskFactorElem =
             static_cast<uint32_t>(runInfo.loop % UB_TASKFACTOR_BUFCNT) * (UB_TASKFACTOR_SLOT_SIZE / sizeof(float));
-        // 与 C2 的 Fixpipe 有序：AIC 以 PIPE_FIX 上报 C2_V2，本核 CrossCoreWaitFlag<4, PIPE_V> 等它，
-        //   AccVec2/OutVec2 为 V 管道操作，不会提前下发。
-        // 本行块的首个 S2 块：C2 的 Fixpipe 已把 pv 直接写进 acc，无需再搬一遍
+        // 等 C2_V2 后本核才动 acc（C2 的 Fixpipe 已把 pv 直接写进 acc，无需再搬一遍）
         if (likely(!runInfo.isFirstS2Loop)) {
             QfaVectorApi::AccVec2(accUB_, mm2ResUB_, taskFactorUB_, pvElem, taskFactorElem, dSize, S1_SUB_BLOCK_NUM);
         }
@@ -286,9 +280,6 @@ public:
     __aicore__ inline void ClearOutputIfPadded(
         const ActualSeqLensParser<ActualSeqLensMode::BY_BATCH, int32_t>& qSeqParser)
     {
-        if (constInfo_.bSize <= 1U) {
-            return;
-        }
         bool hasPadding = constInfo_.needInitOutput;
         for (uint32_t b = 0U; (b < constInfo_.bSize) && (!hasPadding); ++b) {
             if (static_cast<uint32_t>(qSeqParser.GetActualSeqLength(b)) < constInfo_.s1Size) {
@@ -325,6 +316,49 @@ public:
         }
         // 清零按平铺切片分配，V2 有效行写入不受切片约束 ⇒ 必须等所有 AIV 清零 DMA 完成再写
         SyncAll();
+    }
+
+    // [S1 泛化] 空 KV 批：[0, actS1) 行写 0（两个 AIV 各一半），每 (b,n) 只做一次，非空 KV 零开销
+    __aicore__ inline void ClearOutputForEmptyKv(uint32_t bIdx, uint32_t n2Idx, uint32_t actS1)
+    {
+        constexpr uint32_t kChunkRows = 16U; // 16 行 x dSizeV <= V2OUT 单槽（4 KB）
+        if (actS1 == 0U) {
+            return;
+        }
+        const uint32_t perAiv = (actS1 + 1U) / 2U;
+        const uint32_t begin = constInfo_.subBlockIdx * perAiv;
+        const uint32_t end = ((begin + perAiv) < actS1) ? (begin + perAiv) : actS1;
+        if (begin >= end) {
+            return;
+        }
+        LocalTensor<OUT_T> zeroUb = v2OutUB_.template ReinterpretCast<OUT_T>();
+        uint32_t chunkElems = kChunkRows * constInfo_.dSizeV;
+        const uint32_t slotElems = V2OUT_SLOT_SIZE / sizeof(OUT_T);
+        if (chunkElems > slotElems) {
+            chunkElems = slotElems;
+        }
+        Duplicate<OUT_T>(zeroUb, static_cast<OUT_T>(0), chunkElems);
+        SetFlag<HardEvent::V_MTE3>(EVT_INIT_OUT);
+        WaitFlag<HardEvent::V_MTE3>(EVT_INIT_OUT);
+        const uint32_t chunkRows = chunkElems / constInfo_.dSizeV;
+        for (uint32_t row = begin; row < end; row += chunkRows) {
+            uint32_t curRowNum = end - row;
+            if (curRowNum > chunkRows) {
+                curRowNum = chunkRows;
+            }
+            FaUbTensor<OUT_T> srcTensor{zeroUb, curRowNum, constInfo_.dSizeV};
+            GmCoordS1Only gmCoord{};
+            gmCoord.bIdx = bIdx;
+            gmCoord.n2Idx = n2Idx;
+            gmCoord.gIdx = 0U;
+            gmCoord.s1Idx = row;
+            gmCoord.dIdx = 0U;
+            gmCoord.s1DealSize = curRowNum;
+            gmCoord.dDealSize = constInfo_.dSizeV;
+            copyAttenOutUbToGm_(outGmTensor_, srcTensor, gmCoord);
+        }
+        SetFlag<HardEvent::MTE3_V>(EVT_INIT_OUT);
+        WaitFlag<HardEvent::MTE3_V>(EVT_INIT_OUT);
     }
 
     // ===== [LSE] softmax log-sum-exp 输出 =====
@@ -445,8 +479,7 @@ public:
                                             UB_RESCALE_BUFCNT * (UB_RESCALE_SLOT_SIZE / sizeof(float)));
         taskFactorUB_ = LocalTensor<float>(TPosition::VECCALC, UB_TASKFACTOR_BASE,
                                            UB_TASKFACTOR_BUFCNT * (UB_TASKFACTOR_SLOT_SIZE / sizeof(float)));
-        subLoopUsedMax_ =
-            LocalTensor<half>(TPosition::VECCALC, UB_KUSED_BASE, UB_KUSED_BUFCNT * (UB_KUSED_SLOT_SIZE / sizeof(half)));
+        kUsedUB_ = LocalTensor<half>(TPosition::VECCALC, UB_KUSED_BASE, UB_KUSED_SIZE / sizeof(half));
         dScratchF_ =
             LocalTensor<float>(TPosition::VECCALC, UB_RESCALE_SCRATCH_BASE, UB_RESCALE_SCRATCH_SIZE / sizeof(float));
         // [LSE] 行块 LSE 暂存（事件为每次调用内局部配对）；lseUb 在 helper 内按需构建
@@ -472,8 +505,8 @@ public:
         laneIdxVec_ = pnzIdx_.ReinterpretCast<half>();
         // 三张索引表由标量预写、VF 的 LoadAlign 读不到，Init 期用一次 PIPE_ALL 保证可见性
         PipeBarrier<PIPE_ALL>();
-        // 首轮预置：4 个 P 区初始为空，让 ComputeVec1 入口的 MTE3_V 等待第一次即可通过
-        for (uint32_t ev = 0U; ev < UB_MM1RES_BUFCNT * 2U; ++ev) {
+        // 首轮预置：每个 task 缓冲的 P 区初始为空，让 ComputeVec1 入口的 MTE3_V 等待第一次即可通过
+        for (uint32_t ev = 0U; ev < UB_MM1RES_BUFCNT; ++ev) {
             SetFlag<HardEvent::MTE3_V>(EVT_P_L1_BASE + ev);
         }
     }
@@ -505,13 +538,17 @@ public:
         pScaleValue_ = p;
     }
 
-    // 收尾：等待 InitTensorsVec() 预置的 4 个事件（2 个 task 缓冲 × 2 个 subLoop），保证 SetFlag/WaitFlag 配对。
-    //   每个 task 的 V 覆写 P 区前等一次、P 搬进 L1 后再置一次；结束时的剩余置位在这里等回。
+    // 收尾：与 InitTensorsVec() 预置的 P_L1 / V2OUT 事件配对，使set/wait 成对。
     //   UB Tensor 只是视图、无资源可释放；保留该接口是为了与 InitTensorsVec() 成对调用。
     __aicore__ inline void ReleaseTensorsVec()
     {
-        for (uint32_t ev = 0U; ev < UB_MM1RES_BUFCNT * 2U; ++ev) {
-            WaitFlag<HardEvent::MTE3_V>(EVT_P_L1_BASE + ev);
+        // P 区：每个 task 缓冲一个（共 UB_MM1RES_BUFCNT 个）
+        for (uint32_t pL1Slot = 0U; pL1Slot < UB_MM1RES_BUFCNT; ++pL1Slot) {
+            WaitFlag<HardEvent::MTE3_V>(EVT_P_L1_BASE + pL1Slot);
+        }
+        // V2 输出：双缓冲，每个槽一个
+        for (uint32_t v2OutSlot = 0U; v2OutSlot < 2U; ++v2OutSlot) {
+            WaitFlag<HardEvent::MTE3_V>(EVT_V2OUT + v2OutSlot);
         }
     }
 };

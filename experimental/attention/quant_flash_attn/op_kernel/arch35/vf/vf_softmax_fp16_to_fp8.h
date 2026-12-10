@@ -19,25 +19,12 @@ namespace QfaVectorApi {
 using namespace AscendC;
 using namespace AscendC::Reg;
 
-// clang-format off
-// V1 softmax 主体：S（FP16、NZ，已含 softmaxScale）→ P（e4m3、NZ）。
-// 处理链路：行 max（16 个列组逐元素 Max 后按行归约）→ 指数基准 k = ceil(max(S)·log2e)
-// → exp 量化 P（按 NZ 打包）→ 行和（累加未量化的 exp 值）。
-//
-// VF 主体：一个 subLoop 的 64x256 S 原地压缩为 P 并累加行和。
-// 每个 task 各自扫出行 max，与已有指数基准 k 取大作为新基准（滚动最大、单调不减）；
-// k 变大时用 rescaleBuf 里的 2^d 缩放已累积行和后再累加。行块首个 subLoop 无历史状态：
-// accMax 填哨兵、因子取 1、行和清零。行和统一累加量化前 fp32 exp（ΣP16）；尾块
-// （actSingleLoopS2Size < S2_BASE_NUM）靠掩码把无效列的 exp 置 0，分母同为 ΣP16。
-// kTail 仅用于选择尾列掩码实例，kPScale 仅用于 p_scale != 1。
-// clang-format on
-
 template <bool kTail, bool kPScale>
 __simd_vf__ inline void VfSoftmaxFp16ToFp8(__ubuf__ half* sData, __ubuf__ half* scratchBuf, __ubuf__ half* kOutBuf,
                                            __ubuf__ half* accMaxBuf, __ubuf__ float* rescaleBuf,
                                            __ubuf__ float* scratchF, __ubuf__ uint8_t* pnzIdxBuf,
-                                           __ubuf__ float* rowSumBuf, __ubuf__ float* taskFactorBuf,
-                                           uint16_t subLoopIdx, bool isFirstSubLoop, float pScale)
+                                           __ubuf__ float* rowSumBuf, __ubuf__ float* taskFactorBuf, bool isFirstTask,
+                                           float pScale)
 {
     constexpr uint16_t kRowGroupNum = 4U;
     constexpr uint16_t kColGroupNum = 16U;
@@ -45,9 +32,9 @@ __simd_vf__ inline void VfSoftmaxFp16ToFp8(__ubuf__ half* sData, __ubuf__ half* 
     constexpr uint32_t kRowGroupElem = 256U;
     constexpr uint32_t kColGroupElem = 1024U;
     constexpr uint32_t kUpperHalfElem = 128U;
-    // 一个 subLoop 的 S 占 16,384 half（64 行 x 256 列）；整个 task 的两半在 UB 里连续
+    // 一个半区的 S 占 16,384 half（64 行 x 256 列）；整个 task 的两半在 UB 里连续
     constexpr uint32_t kHalfColSpan = 16384U;
-    constexpr half kHalfSentinel = static_cast<half>(-65504.0f);
+    constexpr half kFp16Min = static_cast<half>(-65504.0f);
     constexpr float kInvLn2 = 1.4426950408889634f;
     constexpr half kInvLn2Half = static_cast<half>(1.4426950408889634f);
     // S/P8 的字节偏移（P8 在 S 段内原地压缩，块尺寸与 S 相同）
@@ -67,7 +54,6 @@ __simd_vf__ inline void VfSoftmaxFp16ToFp8(__ubuf__ half* sData, __ubuf__ half* 
     RegTensor<half> vregMaxLow;
     UnalignReg uregMax;
     MaskReg pregAllH = CreateMask<half, MaskPattern::ALL>();
-    // [RegBase-native] 全寄存器掩码（128 half = 256 B = 一个完整缓冲段），避免 64 元素掩码的单位歧义
     MaskReg pregRow64 = CreateMask<half, MaskPattern::ALL>();
     MaskReg pregAllF = CreateMask<float, MaskPattern::ALL>();
 
@@ -76,8 +62,8 @@ __simd_vf__ inline void VfSoftmaxFp16ToFp8(__ubuf__ half* sData, __ubuf__ half* 
 
     for (uint16_t i = 0U; i < kRowGroupNum; ++i) {
         const uint32_t rowBase = i * kRowGroupElem;
-        Duplicate(vregMaxUp, kHalfSentinel, pregAllH);
-        Duplicate(vregMaxLow, kHalfSentinel, pregAllH);
+        Duplicate(vregMaxUp, kFp16Min, pregAllH);
+        Duplicate(vregMaxLow, kFp16Min, pregAllH);
         // 两半各 16,384 half 一起扫描，行 max 覆盖全 512 列，故整个 task 采用单一 k
         for (uint16_t h = 0U; h < 2U; ++h) {
             const uint32_t halfBase = h * kHalfColSpan;
@@ -89,7 +75,6 @@ __simd_vf__ inline void VfSoftmaxFp16ToFp8(__ubuf__ half* sData, __ubuf__ half* 
                 Max(vregMaxLow, vregMaxLow, vregInLow, pregAllH);
             }
         }
-        // [RegBase-native] ReduceDataBlock：32B lane 组内按列归约（MAX），arch35 RegBase 原生指令
         ReduceDataBlock<ReduceType::MAX>(vregMaxUp, vregMaxUp, pregAllH);
         ReduceDataBlock<ReduceType::MAX>(vregMaxLow, vregMaxLow, pregAllH);
         __ubuf__ half* pDst = scratchBuf + i * 16U;
@@ -107,21 +92,21 @@ __simd_vf__ inline void VfSoftmaxFp16ToFp8(__ubuf__ half* sData, __ubuf__ half* 
     RegTensor<half> vregK;
     RegTensor<half> vregAcc;
     RegTensor<half> vregKUsed;
-    LoadAlign(vregRowMax, scratchBuf);                                  // 读 128 half（64 行有效）
-    Muls(vregRowMax, vregRowMax, kInvLn2Half, pregRow64);               // x 1/ln2 -> log2 域
-    Truncate<half, RoundMode::CAST_CEIL>(vregK, vregRowMax, pregRow64); // CEIL -> 整数
+    LoadAlign(vregRowMax, scratchBuf);
+    Muls(vregRowMax, vregRowMax, kInvLn2Half, pregRow64);
+    Truncate<half, RoundMode::CAST_CEIL>(vregK, vregRowMax, pregRow64);
 
-    // 行块的首个 subLoop 复位 accMax（-65504，保证 Max 后等于本子块 k）
-    if (isFirstSubLoop) {
-        Duplicate(vregAcc, kHalfSentinel, pregRow64);
+    // 行块首个 task：accMax = -65504（fp16 最小有限数），保证取 max 后等于本块自己的 k
+    if (isFirstTask) {
+        Duplicate(vregAcc, kFp16Min, pregRow64);
     } else {
         LoadAlign(vregAcc, accMaxBuf);
     }
-    Max(vregKUsed, vregK, vregAcc, pregRow64); // k_used = max(k, accMax)
+    Max(vregKUsed, vregK, vregAcc, pregRow64);
 
-    StoreAlign(accMaxBuf, vregKUsed, pregRow64);          // 滚动最大值写回
-    StoreAlign(kOutBuf, vregKUsed, pregRow64);            // 本 task 的 k_i（exp2 的参考指数）
-    LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>(); // kOutBuf 写 -> 读的 VEC 同步
+    StoreAlign(accMaxBuf, vregKUsed, pregRow64);
+    StoreAlign(kOutBuf, vregKUsed, pregRow64);
+    LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
 
     // ===== d = K_old - k_used（≤0）：bits(2^d) = ((d+127) << 23)，d ∈ [-126,0]（可表示为规格化指数） =====
     RegTensor<half> vregD;
@@ -130,43 +115,32 @@ __simd_vf__ inline void VfSoftmaxFp16ToFp8(__ubuf__ half* sData, __ubuf__ half* 
     RegTensor<int32_t> vregDInt;
     RegTensor<int32_t> vregShift;
     RegTensor<float> vregFactor;
-    RegTensor<float> vregTaskFactor; // 本 task 各 subLoop 因子的连乘
     // [RegBase-native] 引用型非类型模板参数要求 static 存储期
     static constexpr CastTrait kTraitIntFloor = {RegLayout::ZERO, SatMode::UNKNOWN, MaskMergeMode::ZEROING,
                                                  RoundMode::CAST_FLOOR};
     MaskReg pregAllI32 = CreateMask<int32_t, MaskPattern::ALL>();
-    if (isFirstSubLoop) {
+    if (isFirstTask) {
         Duplicate(vregFactor, 1.0f, pregAllF);
     } else {
         Sub(vregD, vregAcc, vregKUsed, pregRow64);
         Duplicate(vregZero, static_cast<half>(0.0f), pregRow64);
-        Interleave<half>(vregSpread, vregZero, vregD, vregZero);               // d[k] -> 偶 lane 2k
-        Cast<int32_t, half, kTraitIntFloor>(vregDInt, vregSpread, pregAllI32); // 偶 lane -> 64 个 int32
-        Maxs(vregDInt, vregDInt, kExpClampMin, pregAllI32);                    // 钳位到可精确表示的 2^d
+        Interleave<half>(vregSpread, vregZero, vregD, vregZero);
+        Cast<int32_t, half, kTraitIntFloor>(vregDInt, vregSpread, pregAllI32);
+        Maxs(vregDInt, vregDInt, kExpClampMin, pregAllI32);
         Adds(vregDInt, vregDInt, kE8M0Bias, pregAllI32);
         Duplicate(vregShift, kFloatExpShift, pregAllI32);
         ShiftLeft(vregDInt, vregDInt, vregShift, pregAllI32);
         vregFactor = reinterpret_cast<RegTensor<float>&>(vregDInt);
     }
     StoreAlign(rescaleBuf, vregFactor, pregAllF);
-    LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>(); // 因子写 -> 行和累加读：必须同步
+    LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
 
-    // 跨 S2 块因子（给 V2）：本 task 各 subLoop 因子的连乘 = 2^(K_prev_task − K_cur_task)
-    //   sub0: 直接写入 2^(K_prev − k_sub0)；sub1: 乘上 2^(k_sub0 − k_sub1) ⇒ 结果与 subLoop 数无关
-    if (subLoopIdx == 0U) {
-        StoreAlign(taskFactorBuf, vregFactor, pregAllF);
-    } else {
-        LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
-        LoadAlign(vregTaskFactor, taskFactorBuf);
-        Mul(vregTaskFactor, vregTaskFactor, vregFactor, pregAllF);
-        LocalMemBar<MemType::VEC_LOAD, MemType::VEC_STORE>();
-        StoreAlign(taskFactorBuf, vregTaskFactor, pregAllF);
-    }
+    // 跨 S2 块因子（给 V2）：本 task 的 2^(K_prev_task − K_cur_task)，一次写入
+    StoreAlign(taskFactorBuf, vregFactor, pregAllF);
 
-    constexpr half kLn2H = static_cast<half>(0.6931471805599453f); // ln2（half 域，与 k 同域相乘）
+    constexpr half kLn2H = static_cast<half>(0.6931471805599453f);
 
     // ===== exp + 量化 + 行和：4 个行组 ×（32 列块、up/low 两半）→ 2048 B row-major =====
-    // [RegBase-native] 一次 Cast 只取 RegLayout::ZERO/ONE/TWO/THREE 的一个 lane 偏移（arch35 原生语义）
     static constexpr CastTrait kT0 = {RegLayout::ZERO, SatMode::NO_SAT, MaskMergeMode::ZEROING, RoundMode::CAST_RINT};
     static constexpr CastTrait kT1 = {RegLayout::ONE, SatMode::NO_SAT, MaskMergeMode::ZEROING, RoundMode::CAST_RINT};
     static constexpr CastTrait kT2 = {RegLayout::TWO, SatMode::NO_SAT, MaskMergeMode::ZEROING, RoundMode::CAST_RINT};
@@ -182,7 +156,7 @@ __simd_vf__ inline void VfSoftmaxFp16ToFp8(__ubuf__ half* sData, __ubuf__ half* 
     RegTensor<half> vregSUp0;
     RegTensor<half> vregSUp1;
     RegTensor<half> vregSLow0;
-    RegTensor<half> vregSLow1; // 源：128 half = 8 行 x 16 列
+    RegTensor<half> vregSLow1;
     RegTensor<float> vregExpUp0;
     RegTensor<float> vregExpUp1;
     RegTensor<float> vregExpUp2;
@@ -208,20 +182,19 @@ __simd_vf__ inline void VfSoftmaxFp16ToFp8(__ubuf__ half* sData, __ubuf__ half* 
     UnalignReg uregRowSum;
     MaskReg pregAllU8 = CreateMask<uint8_t, MaskPattern::ALL>();
     MaskReg pregB8x128 = CreateMask<uint8_t, MaskPattern::VL128>();
-    // P 原地压缩：本 subLoop 的 P 就写在 sData 段首（16 KB）
+    // P 原地压缩：本半区的 P 就写在 sData 段首（16 KB）
     __ubuf__ uint8_t* pPOut = reinterpret_cast<__ubuf__ uint8_t*>(sData);
-    // 索引表与 i/j 无关，循环外一次载入复用
-    LoadAlign(vregIdx, pnzIdxBuf); // 整张 256 项索引表（一次载入，循环内复用）
+    LoadAlign(vregIdx, pnzIdxBuf);
 
-    // 行块首个 subLoop 把行和清零（全函数唯一的运行期分支）；其余恒乘 2^d 再加，d==0 时因子为 1.0，无需逐行判断
-    if (isFirstSubLoop) {
+    // 行块首个 task 清零行和（唯一的运行期分支）；其余恒乘 2^d 再加
+    if (isFirstTask) {
         Duplicate(vregRowSumUp, 0.0f, pregAllF);
         StoreAlign(rowSumBuf, vregRowSumUp, pregAllF);
         LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
     }
 
     for (uint16_t i = 0U; i < kRowGroupNum; ++i) {
-        // 本行组 16 行的参考量 k*ln2，上半 8 行 / 下半 8 行各一份（DIST_E2B_B16：每 16 lane 一份）
+        // 本行组 16 行的 k*ln2（DIST_E2B_B16：每 16 lane 共享一份）
         LoadAlign<half, LoadDist::DIST_E2B_B16>(vregRefUp, kOutBuf + i * 16U);
         LoadAlign<half, LoadDist::DIST_E2B_B16>(vregRefLow, kOutBuf + i * 16U + 8U);
         Muls(vregRefUp, vregRefUp, kLn2H, pregRow64);
@@ -229,8 +202,7 @@ __simd_vf__ inline void VfSoftmaxFp16ToFp8(__ubuf__ half* sData, __ubuf__ half* 
         Duplicate(vregRowSumUp, 0.0f, pregAllF);
         Duplicate(vregRowSumLow, 0.0f, pregAllF);
 
-        // 半区在外、j 在内，每个 j 处理一个半区的 2 行 x 256 列：x1 = 行 r Up(+0)、u1 = 行 r+4 Up(+1024)，
-        //   x2 = 行 r Low(+128)、u2 = 行 r+4 Low(+1024+128)；打包顺序 Up(+0) → Low(+256)
+        // 每个 j：4 条 Load 取 +0/+1024/+128/+1024+128 各 128 half；打包回 Up 组(+0)、Low 组(+256)
         for (uint16_t h = 0U; h < 2U; ++h) {
             __ubuf__ half* sHalf = sData + h * kHalfColSpan + i * kRowGroupElem;
             const uint32_t pBase = h * kPHalfSpanBytes + i * kPRowGroupBytes;
@@ -248,8 +220,7 @@ __simd_vf__ inline void VfSoftmaxFp16ToFp8(__ubuf__ half* sData, __ubuf__ half* 
                 ExpSub<float, half, RegLayout::ZERO>(vregExpLow1, vregSLow1, vregRefLow, pregRow64);
                 ExpSub<float, half, RegLayout::ONE>(vregExpLow3, vregSLow1, vregRefLow, pregRow64);
                 if constexpr (kPScale) {
-                    // [p_scale] P' = half(p) * exp(x*g - k*ln2)：exp 之后、行和累加与 fp8 Cast 之前乘 p，
-                    // 分子分母同乘不变，rowSum 自带 p 因子 => LSE 含 ln(p)
+                    // [p_scale] exp 后、行和与 fp8 Cast 前乘 p；P 与和同时缩放，softmax 不变，LSE 多 ln(p)
                     Muls(vregExpUp0, vregExpUp0, pScale, pregAllF);
                     Muls(vregExpUp1, vregExpUp1, pScale, pregAllF);
                     Muls(vregExpUp2, vregExpUp2, pScale, pregAllF);
@@ -258,12 +229,11 @@ __simd_vf__ inline void VfSoftmaxFp16ToFp8(__ubuf__ half* sData, __ubuf__ half* 
                     Muls(vregExpLow1, vregExpLow1, pScale, pregAllF);
                     Muls(vregExpLow2, vregExpLow2, pScale, pregAllF);
                     Muls(vregExpLow3, vregExpLow3, pScale, pregAllF);
-                    //   pScale <= 65504，P·p 不会在 fp16 链溢出，只可能在下面 fp8 Cast 处超上界 448 ；故该处按实例选用
-                    //   SAT 版 Cast。
+                    // p<=65504 时只在 fp8 Cast 处可能超 e4m3 上界 448，故用 SAT 版 Cast
                 } else {
                     (void)pScale; // p==1：基线实例，无任何额外指令
                 }
-                // 行和统一累加量化前 fp32 exp（ΣP16）：对齐与尾块同一路径（尾块无效列已由掩码置 0）
+                // 行和累加量化前的 fp32 exp（尾块无效列已由掩码置 0）
                 Add(vregRowSumUp, vregRowSumUp, vregExpUp0, pregAllF);
                 Add(vregRowSumLow, vregRowSumLow, vregExpLow0, pregAllF);
                 Add(vregRowSumUp, vregRowSumUp, vregExpUp2, pregAllF);
@@ -313,9 +283,8 @@ __simd_vf__ inline void VfSoftmaxFp16ToFp8(__ubuf__ half* sData, __ubuf__ half* 
         // [RegBase-native] ReduceDataBlock：32B lane 组内按列归约（SUM），arch35 RegBase 原生指令
         ReduceDataBlock<ReduceType::SUM>(vregRowSumUp, vregRowSumUp, pregAllF);
         ReduceDataBlock<ReduceType::SUM>(vregRowSumLow, vregRowSumLow, pregAllF);
-        // rowSum = 旧行和 × 2^d + 本 subLoop 的 P 之和（跨 subLoop 与跨 S2 块共用）；LoadAlign 读 256 B，
-        // 只用 lane 0..7（本行组 8 行）；行块首个 subLoop 从 0 起算且因子为 1.0，无需读旧值/乘因子
-        if (!isFirstSubLoop) {
+        // 行和 = 旧行和 x 2^d + 本半区 exp 之和（只用到前 8 个 lane = 本行组上下各 8 行）
+        if (!isFirstTask) {
             LoadAlign(vregRowSumPrev, rowSumBuf + i * 16U);
             LoadAlign(vregFactorSlice, rescaleBuf + i * 16U);
             Mul(vregRowSumPrev, vregRowSumPrev, vregFactorSlice, pregAllF);
@@ -337,7 +306,7 @@ __aicore__ inline void SoftmaxFp16ToFp8(const LocalTensor<half>& mm1ResUB, uint3
                                         const LocalTensor<half>& accMaxUB, const LocalTensor<float>& rescaleUB,
                                         const LocalTensor<float>& scratchFUB, const LocalTensor<uint8_t>& pnzIdxUB,
                                         const LocalTensor<float>& rowSumUB, const LocalTensor<float>& taskFactorUB,
-                                        uint16_t subLoopIdx, bool isFirstSubLoop, bool isTail, float pScale)
+                                        bool isFirstTask, bool isTail, float pScale)
 {
     __ubuf__ half* sData = reinterpret_cast<__ubuf__ half*>(mm1ResUB.GetPhyAddr()) + segBase;
     __ubuf__ half* scratch = reinterpret_cast<__ubuf__ half*>(scratchUB.GetPhyAddr());
@@ -348,22 +317,21 @@ __aicore__ inline void SoftmaxFp16ToFp8(const LocalTensor<half>& mm1ResUB, uint3
     __ubuf__ uint8_t* pnzIdx = reinterpret_cast<__ubuf__ uint8_t*>(pnzIdxUB.GetPhyAddr());
     __ubuf__ float* rowSum = reinterpret_cast<__ubuf__ float*>(rowSumUB.GetPhyAddr());
     __ubuf__ float* taskFactor = reinterpret_cast<__ubuf__ float*>(taskFactorUB.GetPhyAddr());
-    // 一次调用 = 本 subLoop 的全部 8 个列块（j 在内层，行和才能留在寄存器里跨 j 累加）
     if (isTail) {
         if (pScale == 1.0f) {
             VfSoftmaxFp16ToFp8<true, false>(sData, scratch, kOut, accMax, rescale, scratchF, pnzIdx, rowSum, taskFactor,
-                                            subLoopIdx, isFirstSubLoop, pScale);
+                                            isFirstTask, pScale);
         } else {
             VfSoftmaxFp16ToFp8<true, true>(sData, scratch, kOut, accMax, rescale, scratchF, pnzIdx, rowSum, taskFactor,
-                                           subLoopIdx, isFirstSubLoop, pScale);
+                                           isFirstTask, pScale);
         }
     } else {
         if (pScale == 1.0f) {
             VfSoftmaxFp16ToFp8<false, false>(sData, scratch, kOut, accMax, rescale, scratchF, pnzIdx, rowSum,
-                                             taskFactor, subLoopIdx, isFirstSubLoop, pScale);
+                                             taskFactor, isFirstTask, pScale);
         } else {
             VfSoftmaxFp16ToFp8<false, true>(sData, scratch, kOut, accMax, rescale, scratchF, pnzIdx, rowSum, taskFactor,
-                                            subLoopIdx, isFirstSubLoop, pScale);
+                                            isFirstTask, pScale);
         }
     }
 }
