@@ -166,8 +166,8 @@ cann_ops_transformer.flash_attn(
 | seqused_q | Tensor | 可选 | 指定每batch中实际使用的序列长度，截断冗余运算 | int32 | ND | (B,)|
 | seqused_kv | Tensor | 可选 | 指定每batch中实际使用的序列长度，截断冗余运算 | int32 | ND | (B,)|
 | batch_size | int | 可选 | batch大小。若未传入，则从cu_seqlens_q或seqused_q推导。默认值为None | int32 | - | - |
-| max_seqlen_q | int | 可选 | 指定查询q序列的长度上限，追求最优性能时需传入。当layout_q不为TND时，若未传seqused_q，此参数必须传入且等于Q的物理S维长度。 | int32 | - | - |
-| max_seqlen_kv | int | 可选 | 指定键k和值v序列的长度上限，追求最优性能时需传入。当layout_kv不为TND时，若未传seqused_kv，此参数必须传入且等于KV的物理S维长度。 | int32 | - | - |
+| max_seqlen_q | int | 可选 | 指定查询q序列的最大有效长度，追求最优性能时需传入 | int32 | - | - |
+| max_seqlen_kv | int | 可选 | 指定键k和值v序列的最大有效长度，追求最优性能时需传入 | int32 | - | - |
 | mask_mode | int | 可选 | 掩码模式 | int32 | - | - |
 | win_left | int | 可选 | window左界限 | int32 | - | - |
 | win_right | int | 可选 | window右界限 | int32 | - | - |
@@ -202,8 +202,8 @@ cann_ops_transformer.flash_attn(
 | attn_mask | Tensor | 可选 | 掩码矩阵 | int8 | ND | (2048, 2048)|
 | win_left | int | 可选 | window左界限 | int32 | - | - |
 | win_right | int | 可选 | window右界限 | int32 | - | - |
-| max_seqlen_q | int | 可选 | 指定查询q序列的长度上限，追求最优性能时需传入。当layout_q不为TND时，若未传seqused_q，此参数必须传入且等于Q的物理S维长度。 | int32 | - | - |
-| max_seqlen_kv | int | 可选 | 指定键k和值v序列的长度上限，追求最优性能时需传入。当layout_kv不为TND时，若未传seqused_kv，此参数必须传入且等于KV的物理S维长度。 | int32 | - | - |
+| max_seqlen_q | int | 可选 | 指定查询q序列的最大有效长度，追求最优性能时需传入 | int32 | - | - |
+| max_seqlen_kv | int | 可选 | 指定键k和值v序列的最大有效长度，追求最优性能时需传入 | int32 | - | - |
 | layout_q | string | 可选 | 定义输入q张量的布局格式 | string | - | - |
 | layout_kv | string | 可选 | 定义输入k和v张量的布局格式 | string | - | - |
 | layout_out | string | 可选 | 定义输出张量的布局格式 | string | - | - |
@@ -253,6 +253,11 @@ cann_ops_transformer.flash_attn(
 - 参数cu_seqlens_q、cu_seqlens_kv、seqused_q、seqused_kv、block_table及attn_mask属于tensor。由于算子在Tiling阶段无法获取tensor的具体数值，tiling侧不对值进行校验，正确性需要用户自行保证。若上述参数传入非法值，会触发未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
 - flash_attn_metadata和flash_attn的入参在调用时应该保持一致。由于算子分为两个接口分段调用，算子无法自行校验，正确性需要由客户自行保证。若接口传入参数不一致，会发生未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
 - **最佳性能约束**：为保证性能最优，调用`flash_attn_metadata`和`flash_attn`时均需同时传入`max_seqlen_q`和`max_seqlen_kv`，未同时传入这两个参数时，无法保证性能最优。
+  当传入这两个参数时，推荐分别取当前批次中Q侧和KV侧的最大有效长度。
+  - 对于`BSND`、`BNSD`和`TND`布局，传入`seqused_q`时用其最大值作为`max_seqlen_q`，传入`seqused_kv`时用其最大值作为`max_seqlen_kv`。
+  - 某一侧未传入对应的`seqused_q`或`seqused_kv`时，该侧每条序列的有效长度等于其物理长度，因此取最大物理长度。
+    - 对于`BSND`和`BNSD`布局，`max_seqlen_q`和`max_seqlen_kv`分别取`q`和`k`的`S`维长度。
+    - 对于`TND`布局，`max_seqlen_q`和`max_seqlen_kv`分别取`cu_seqlens_q`和`cu_seqlens_kv`中相邻元素差值的最大值。
 
 ### 特性参数组
 
@@ -656,7 +661,7 @@ mask_mode参数解释：
             <td>
                 <ul>
                     <li>当layout_q为TND时，seqused_q可选</li>
-                    <li>当layout_q不为TND时，seqused_q与max_seqlen_q二选一传入</li>
+                    <li>当layout_q不为TND时，seqused_q与max_seqlen_q至少传入一个</li>
                 </ul>
             </td>
         </tr>
@@ -668,7 +673,7 @@ mask_mode参数解释：
                 <ul>
                     <li>当layout_kv为TND时，seqused_kv可选</li>
                     <li>当layout_kv为PA时，seqused_kv必须传入</li>
-                    <li>当layout_kv不为TND且不为PA时，seqused_kv与max_seqlen_kv二选一传入</li>
+                    <li>当layout_kv不为TND且不为PA时，seqused_kv与max_seqlen_kv至少传入一个</li>
                 </ul>
             </td>
         </tr>
@@ -709,13 +714,13 @@ mask_mode参数解释：
             <td rowspan="2">可选参数</td>
             <td rowspan="2">
                 <ul>
-                    <li>值必须大于等于-1；传入时必须等于实际的最大序列长度，否则行为未定义</li>
+                    <li>值必须大于等于-1；传入时应该等于最大有效长度</li>
                 </ul>
             </td>
             <td>
                 <ul>
                     <li>当layout_q为TND时，max_seqlen_q可选</li>
-                    <li>当layout_q不为TND时，max_seqlen_q与seqused_q二选一传入</li>
+                    <li>当layout_q不为TND时，max_seqlen_q与seqused_q至少传入一个；仅传入max_seqlen_q时，其值必须等于q的物理S维长度</li>
                 </ul>
             </td>
         </tr>
@@ -724,21 +729,19 @@ mask_mode参数解释：
             <td>
                 <ul>
                     <li>当layout_kv为TND或PA时，max_seqlen_kv可选</li>
-                    <li>当layout_kv不为TND且不为PA时，max_seqlen_kv与seqused_kv二选一传入</li>
+                    <li>当layout_kv不为TND且不为PA时，max_seqlen_kv与seqused_kv至少传入一个；仅传入max_seqlen_kv时，其值必须等于k的物理S维长度</li>
                 </ul>
             </td>
         </tr>
         </tbody>
 </table>
 
-layout_q、layout_kv与SeqLens参数的组合关系：
+**TND布局下的序列长度**
 
-- 当layout_q不为TND时，seqused_q与max_seqlen_q二选一传入，不支持传入cu_seqlens_q；当layout_q为TND时，cu_seqlens_q必须传入，seqused_q与max_seqlen_q均为可选参数。
-- 当layout_kv不为TND且不为PA时，seqused_kv与max_seqlen_kv二选一传入，不支持传入cu_seqlens_kv；当layout_kv为PA时，seqused_kv必须传入，max_seqlen_kv为可选参数；当layout_kv为TND时，cu_seqlens_kv必须传入，seqused_kv与max_seqlen_kv均为可选参数。
+传入`seqused`时，每条序列的有效长度不得超过其物理长度，物理长度即`cu_seqlens`中对应的相邻元素之差。
 
-- 当Q或KV使用TND布局时，对应的`cu_seqlens`相邻差值是每个batch的物理长度，`seqused`的对应元素是有效长度。传入`seqused`时，每个batch b的有效长度不得超过物理长度。
-  - Q为TND且传入`seqused_q`时，`cu_seqlens_q[b+1] - cu_seqlens_q[b] >= seqused_q[b]`。
-  - KV为TND且传入`seqused_kv`时，`cu_seqlens_kv[b+1] - cu_seqlens_kv[b] >= seqused_kv[b]`。
+- Q侧满足`cu_seqlens_q[b+1] - cu_seqlens_q[b] >= seqused_q[b]`。
+- KV侧满足`cu_seqlens_kv[b+1] - cu_seqlens_kv[b] >= seqused_kv[b]`。
 
 #### Sinks参数组
 
