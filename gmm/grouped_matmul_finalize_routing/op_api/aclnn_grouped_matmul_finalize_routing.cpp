@@ -958,17 +958,6 @@ static aclnnStatus aclnnGroupedMatmulFinalizeRoutingGetWorkspaceSizeCommonProces
 {
     auto ret = PreMatmulCalcProcess(params, executor);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
-    if (op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510 ||
-        op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9201 ||
-        op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9202) {
-        auto x1MDim = params.x1->GetViewShape().GetDim(0);
-        auto x2NIndex = params.x2->GetViewShape().GetDimNum() - (params.transposeX2 ? PENULTIMATE_DIM : 1);
-        auto x2NDim = params.x2->GetViewShape().GetDim(x2NIndex);
-        if (x1MDim == 0 || x2NDim == 0) {
-            OP_LOGD("M/N dim is 0, m=%ld, n=%ld", x1MDim, x2NDim);
-            return ACLNN_SUCCESS;
-        }
-    }
     // shareInput格式转换
     if (params.shareInput != nullptr) {
         CHECK_RET(TensorContiguousProcess(params.shareInput, executor), ACLNN_ERR_INNER_NULLPTR);
@@ -1008,6 +997,18 @@ static aclnnStatus aclnnGroupedMatmulFinalizeRoutingGetWorkspaceSizeCommonProces
     params2.offset = reformatedOffset;
     ret = CheckParams(params2);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
+
+    if (op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510 ||
+        op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9201 ||
+        op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9202) {
+        auto x1MDim = params.x1->GetViewShape().GetDim(0);
+        auto x2NIndex = params.x2->GetViewShape().GetDimNum() - (params.transposeX2 ? PENULTIMATE_DIM : 1);
+        auto x2NDim = params.x2->GetViewShape().GetDim(x2NIndex);
+        if (x1MDim == 0 || x2NDim == 0) {
+            OP_LOGD("M/N dim is 0, m=%ld, n=%ld", x1MDim, x2NDim);
+            return ACLNN_SUCCESS;
+        }
+    }
 
     int64_t outDimNum = params.out->GetViewShape().GetDimNum();
     int64_t outputBS = params.out->GetViewShape().GetDim(outDimNum - PENULTIMATE_DIM);

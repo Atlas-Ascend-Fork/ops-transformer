@@ -381,7 +381,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingV3(
     - 当groupListType为0时，groupListOptional须为非负单调非递减数列（累积和），且最后一个值不大于x1中tensor的第一维；当groupListType为1时，groupListOptional须为非负数组（各组大小），且数值的总和不大于x1中tensor的第一维。
     - out的第一维batch必须在[0, m]范围内。sharedInputOffset必须在[0, batch]范围内；共享输入为空时也须满足该约束。
     - 当sharedInputOptional不为空时，其第一维长度为sharedInputLen。sharedInputOffset、sharedInputLen以及两者之和均需小于等于out的第一维batch。
-    - x1支持M为0，x2支持N为0；其他空Tensor场景不支持。
+    - x1支持M为0，x2支持N为0；其他空Tensor场景不支持。当M为0或N为0时，其余入参仍须满足上述参数、shape及属性约束，否则第一段接口返回ACLNN_ERR_PARAM_INVALID。
 
   <!-- end id10 -->
 

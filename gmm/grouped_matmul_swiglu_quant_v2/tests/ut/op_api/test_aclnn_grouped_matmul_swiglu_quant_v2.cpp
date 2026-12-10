@@ -53,6 +53,12 @@ aclDataType ParseDtype(const string& dtype)
 
 aclFormat ParseFormat(const string& format)
 {
+    if (format == "INVALID_9999") {
+        return static_cast<aclFormat>(9999);
+    }
+    if (format == "NC1HWC0") {
+        return ACL_FORMAT_NC1HWC0;
+    }
     return ops::ut::ParseAclFormat(format);
 }
 

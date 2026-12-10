@@ -346,7 +346,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     - When groupListType is 0, groupList must be a non-negative monotonically non-decreasing sequence (cumulative sum), and the last value must not be greater than the first dimension of the tensor in x1; when groupListType is 1, groupList must be a non-negative array (size of each group), and the sum of the values must not be greater than the first dimension of the tensor in x1.
     - The first dimension batch of out must be in [0, m]. sharedInputOffset must be in [0, batch], including when the shared input is null.
     - When sharedInput is not empty, its first dimension is sharedInputLen. sharedInputOffset, sharedInputLen, and their sum must be less than or equal to the first dimension batch of out.
-    - x1 supports M = 0 and x2 supports N = 0; other empty tensor use cases are not supported.
+    - x1 supports M = 0 and x2 supports N = 0; other empty tensor use cases are not supported. When M or N is 0, all other input parameters must still satisfy the parameter, shape, and attribute constraints above; otherwise, the first-stage API returns ACLNN_ERR_PARAM_INVALID.
 
   <!-- end id10 -->
 
@@ -470,7 +470,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     - groupList: When groupListType is 0, groupList must be a non-negative monotonically non-decreasing sequence; when groupListType is 1, groupList must be a non-negative sequence.
     - The value range of e of x2 is [1, 1024].
     - The n of sharedInput is consistent with the n of x2.
-    - x1 supports M being 0, and x2 supports N being 0; other empty tensor use cases are not supported.
+    - x1 supports M being 0, and x2 supports N being 0; other empty tensor use cases are not supported. When M or N is 0, all other input parameters must still satisfy the parameter, shape, and attribute constraints above; otherwise, the first-stage API returns ACLNN_ERR_PARAM_INVALID.
 
   - The supported data types in the full quantification use case are:
 
