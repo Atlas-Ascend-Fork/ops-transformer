@@ -917,6 +917,14 @@ MemoryBudgetParams BuildMemoryBudgetParams(int64_t epWorldSize, int64_t moeExper
     comm.topoType = params.topoType;
     comm.serverNum = serverNum;
     comm.dispatchStorage = params.dispatchInputStorage;
+    if (MegaMoeImpl::IsLayeredTopology(params.topoType)) {
+        // 建窗时未指定共享专家和权重模式，同时覆盖门控 A8W4 调优形状的放大 wave。
+        auto tuned = params;
+        tuned.sharedExpertNum = 1;
+        const int64_t tunedGroups =
+            MegaMoeImpl::CalcTilingMGroupsPerWave(tuned, MegaMoeImpl::GMM_MODE_A8W4_NZ, params.aicNum);
+        params.mGroupsPerWave = std::max(params.mGroupsPerWave, tunedGroups);
+    }
     params.ring = MegaMoeImpl::CalcCclStageRingConfig(params);
     return budget;
 }
@@ -930,7 +938,7 @@ int64_t CalcCclBufferSizeA5(int64_t epWorldSize, int64_t moeExpertNum, int64_t n
     const auto budget = BuildMemoryBudgetParams(epWorldSize, moeExpertNum, numMaxTokensPerRank, numTopk, hidden,
                                                 intermediateHidden, maxRecvTokenNum, topkWeightsType, serverNum,
                                                 combineQuantMode, combineCommMode, dispatchQuantOutDtype);
-    int64_t dataBytes = MegaMoeImpl::WorkspaceLayout(budget.compute).workspaceSize;
+    int64_t dataBytes = 0;
     if (budget.compute.topoType == MegaMoeImpl::TOPO_TYPE_MTE) {
         // Dispatch 由 tiling 自动选择，两种模式均需覆盖完整布局上界。
         for (int32_t dedupMode : {budget.compute.dedupMode, budget.compute.dedupMode | 2}) {
@@ -947,6 +955,9 @@ int64_t CalcCclBufferSizeA5(int64_t epWorldSize, int64_t moeExpertNum, int64_t n
                 }
             }
         }
+    } else {
+        const auto makeLayout = [](const auto& params) { return MegaMoeImpl::WorkspaceLayout(params); };
+        dataBytes = MegaMoeImpl::CalcLayeredWorkspaceBudget(budget.compute, makeLayout, combineCommMode == 0);
     }
     return MegaMoeImpl::CalcCclComputeOffset(budget.comm) + dataBytes;
 }
@@ -1101,9 +1112,12 @@ int64_t GetMegaMoeCclBufferSize(int64_t epWorldSize, int64_t moeExpertNum, int64
             const auto budget = BuildMemoryBudgetParams(
                 epWorldSize, moeExpertNum, numMaxTokensPerRank, numTopk, hidden, intermediateHidden, maxRecvTokenNum,
                 topkWeightsType, serverNum, combineQuantMode, combineCommMode, ACL_DT_UNDEFINED, ARCH92_MAX_AIC_NUM);
-            constexpr auto mode = MegaMoeImpl::GMM_MODE_A8W8_ND;
-            const auto layout = MegaMoeImpl::LayoutArch92::MakeWorkspaceLayout(budget.compute, mode, mode);
-            return CeilAlign(MegaMoeImpl::CalcCclComputeOffset(budget.comm) + layout.workspaceSize, ALIGN_512);
+            const auto makeLayout = [](const auto& params) {
+                constexpr auto mode = MegaMoeImpl::GMM_MODE_A8W8_ND;
+                return MegaMoeImpl::LayoutArch92::MakeWorkspaceLayout(params, mode, mode);
+            };
+            const int64_t bytes = MegaMoeImpl::CalcLayeredWorkspaceBudget(budget.compute, makeLayout);
+            return CeilAlign(MegaMoeImpl::CalcCclComputeOffset(budget.comm) + bytes, ALIGN_512);
         }
         // Arch92 沿用主线全量分配和 64 核容量上界，不接入 Arch35 的布局优化。
         const int64_t layoutTopkWeights = (topkWeightsType == 1 || combineCommMode == 1) ? 1 : 0;

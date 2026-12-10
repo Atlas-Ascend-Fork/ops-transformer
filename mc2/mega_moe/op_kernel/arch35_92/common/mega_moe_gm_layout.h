@@ -453,13 +453,47 @@ struct ServerCombineBuffers {
 };
 
 struct UrmaBuffers {
-    GmBuffer dispatchRecords{};    // Layered 的 GMM1 输入，沿用 relay 的交错行布局。
+    GmBuffer dispatchRecords{}; // 二级 Dispatch 目的区，行内布局与一级 relay 相同。
+    uint32_t dispatchRecordStrideBytes{0};
+    uint64_t waveRingRows{0}; // 二级 Dispatch、路由 GMM1 GM 输出和 Activation 各自按相同的 wave 行号寻址。
     GmBuffer dispatchReadEpochs{}; // 每个 M-group 的各本地中继独占一个完成槽。
+    GmBuffer combineReadEpochs{};  // 按逻辑 wave 和目的 rank 索引，每笔尾读独占一个缓存行。
     ServerCombineBuffers serverCombine;
     GmBuffer routeSend{};
-    GmBuffer relaySendQueue{};
+    GmBuffer relaySendCounts{}; // 每个目标 Server 的有效 token 数，普通模式用作 ready 通知源。
     GmBuffer remoteReadySnapshot{};
     UrmaSyncBuffers sync;
+
+    HOST_DEVICE constexpr uint64_t GetWavePhysicalRow(uint64_t packedRow, uint64_t paddedRow) const
+    {
+        return waveRingRows == 0 ? packedRow : paddedRow % waveRingRows;
+    }
+
+    template <typename BytePtr>
+    HOST_DEVICE BytePtr GetCombineReadEpochs(BytePtr workspaceBase, uint64_t wave, uint32_t peers) const
+    {
+        return combineReadEpochs.get_ptr(workspaceBase) + wave * peers * PEERMEM_SYNC_SLOT_SIZE;
+    }
+
+    template <typename BytePtr, typename WaitForPeer, typename Submit>
+    HOST_DEVICE void SubmitAfterCombineReads(BytePtr workspaceBase, uint32_t wave, uint32_t ringWaves, uint32_t peers,
+                                             WaitForPeer waitForPeer, Submit submit) const
+    {
+        if (ringWaves != 0U && wave >= ringWaves) {
+            auto* released = GetCombineReadEpochs(workspaceBase, wave - ringWaves, peers);
+            // 新的 Dispatch 可能覆盖发给任一目的卡的旧行，所有读者完成后才能提交。
+            for (uint32_t peer = 0; peer < peers; ++peer) {
+                waitForPeer(released + peer * PEERMEM_SYNC_SLOT_SIZE);
+            }
+        }
+        submit();
+    }
+
+    template <typename BytePtr>
+    HOST_DEVICE BytePtr GetDispatchRecord(BytePtr workspaceBase, uint64_t physicalRow) const
+    {
+        return dispatchRecords.get_ptr(workspaceBase) + physicalRow * dispatchRecordStrideBytes;
+    }
 };
 
 // 这些区间引用已有同步存储，复用原缓冲区。
@@ -664,24 +698,22 @@ HOST_DEVICE constexpr int64_t CalcDispatchRouteIndexAlignSize(const CclComputeLa
         MemoryLayoutDetail::ALIGN_32);
 }
 
-// wave 容量分档的实测 token 档（只认这三个值，不做区间匹配）。
+// wave 容量分档对应的 token 档位（只认这三个值，不做区间匹配）。
 constexpr int64_t WAVE_SCALE_X2_TOKENS = 2048;
 constexpr int64_t WAVE_SCALE_X3_TOKENS = 4096;
 constexpr int64_t WAVE_SCALE_X3_LARGE_TOKENS = 8192;
-// 最大档位倍数＝实测白名单里的最大档。
-// 容量放大的安全边界（必读）：建窗侧（torch_extension 的 BuildMemoryBudgetParams）恒按档位 1 调用本
+// 最大档位倍数＝档位白名单里的最大档。
+// MTE 容量放大的安全边界：建窗侧（torch_extension 的 BuildMemoryBudgetParams）按档位 1 调用本
 // 函数，且它的 hiddenDim 口径是 n（intermediateHidden），tiling 侧是 2n，故建窗侧算出的每波组数只在
 // 门控激活（activationOutputDivisor==2）下才比 tiling 侧大一倍——这一倍是放大的全部余量，GELU
 // （divisor==1）下余量为零。放大本身不改通信窗口大小，窗口是否够由 tiling 的 workspaceSize 与建窗
 // 的 cclBufferSize 比对决定（CheckCclBufferCapacity 会在不够时报错，不会静默踩内存）。
-// 因此档位放大只允许在 IsWaveTunedShape 认定的实测形状族上启用：该族已实测 workspaceSize 仍有余量。
+// 因此档位放大只允许在 IsWaveTunedShape 认定的调优形状族上启用：该族按 workspaceSize 预留余量。
 // 扩白名单或提高本上限前，必须对新形状重算 workspaceSize ≤ cclBufferSize，尤其 hiddenDim 偏小
 // （环行数与 hiddenDim 成反比）与非门控激活的组合。
 constexpr int64_t WAVE_SCALE_MAX = 3;
 
-// GMM1 每核至少覆盖四个逻辑 N tile，GMM2 每核至少覆盖一个。
-// waveScale 由调用方按形状族的实测档传入（两侧调用方的 hiddenDim 口径不同：tiling 侧为 weight1
-// 存储行维 2n，建窗侧为 n，故形状判定不放在本函数内；建窗侧恒传默认 1）。
+/* GMM1 每核至少覆盖四个逻辑 N tile，GMM2 每核至少覆盖一个。waveScale 取形状对应的调优档位。 */
 HOST_DEVICE constexpr int64_t CalcMemoryMGroupsPerWave(int64_t hiddenDim, int64_t h, int64_t aicNum,
                                                        int64_t waveScale = 1)
 {
@@ -744,8 +776,8 @@ struct WaveTuningConfig {
     bool active{false}; // 本形状是否命中调优档
 };
 
-// 实测形状族准入：wave 容量分档（host tiling）与波序调优（kernel）共用这一处判定，不存在第二份。
-// 条件逐条收紧到实测配置：无去重、非量化 combine、单共享专家、topK=6、8 卡 16 专家/卡、非 FP4、
+// 调优形状族准入：wave 容量分档（host tiling）与波序调优（kernel）共用这一处判定，不存在第二份。
+// 条件逐条收紧到目标配置：无去重、非量化 combine、单共享专家、topK=6、8 卡 16 专家/卡、非 FP4、
 // A8W4_NZ、hiddenDim=h=4096、门控激活。未命中的形状一律保持调优前行为（档位 1、波序默认）。
 // 其中 hiddenDim 与激活口径两条同时是容量放大的安全前提（见 WAVE_SCALE_MAX 说明），不可放宽。
 HOST_DEVICE bool IsWaveTunedShape(const CclComputeLayoutParams& params, uint8_t gmmMode)
@@ -756,14 +788,29 @@ HOST_DEVICE bool IsWaveTunedShape(const CclComputeLayoutParams& params, uint8_t 
            params.activationOutputDivisor == static_cast<uint32_t>(MemoryLayoutDetail::ACTIVATION_N_HALF);
 }
 
-// 波序调优准入：实测形状族且激活环已启用时给出实测最优波序，其余一切形状返回默认值。
+HOST_DEVICE int64_t CalcTilingMGroupsPerWave(const CclComputeLayoutParams& params, uint8_t gmmMode, int64_t aicNum)
+{
+    int64_t waveScale = 1;
+    if (IsWaveTunedShape(params, gmmMode)) {
+        if (params.numMaxTokensPerRank == WAVE_SCALE_X2_TOKENS) {
+            waveScale = 2;
+        } else if (params.numMaxTokensPerRank == WAVE_SCALE_X3_TOKENS ||
+                   params.numMaxTokensPerRank == WAVE_SCALE_X3_LARGE_TOKENS) {
+            waveScale = 3;
+        }
+    }
+    return CalcMemoryMGroupsPerWave(params.hiddenDim, params.h, aicNum, waveScale);
+}
+
+// 波序调优准入：调优形状族且激活环已启用时给出预置波序，其余一切形状返回默认值。
 HOST_DEVICE WaveTuningConfig SelectWaveTuning(const CclComputeLayoutParams& params, uint8_t gmmMode)
 {
     WaveTuningConfig config{};
     if (!IsWaveTunedShape(params, gmmMode) || params.maxOutputSize <= CalcMemoryRingRows(params.mGroupsPerWave)) {
         return config;
     }
-    // 三档实测最优波序：每卡 2048/8192 token 取容量 12＋末波拆半；4096 取首波直发＋末波拆半。
+    // 三档预置波序：每卡 2048/8192 token 取容量 12＋末波拆半；4096 取首波直发＋末波拆半。
+    // 字段序＝容量覆盖、末波拆半、首波直发、滞后方式、先拉方式、命中。
     if (params.numMaxTokensPerRank == 2048) {
         config = {12U, 2U, false, 1U, 1U, true};
     } else if (params.numMaxTokensPerRank == 4096) {
@@ -774,19 +821,139 @@ HOST_DEVICE WaveTuningConfig SelectWaveTuning(const CclComputeLayoutParams& para
     return config;
 }
 
+// 普通与量化 Combine 的逐波发送在 URMA、URMA/RoCE 和 URMA/UBoE 上共用逐对端释放槽。
+HOST_DEVICE constexpr bool SupportsLayeredGmm2Ring(const CclComputeLayoutParams& params)
+{
+    return params.dedupMode == 0 && IsLayeredTopology(params.topoType);
+}
+
+// topk-only 在大形状回落到三波环时，环内没有两波余量供滚动预投，继续滚动会把
+// 逐波 Dispatch 等待放大，因此关闭滚动投递，回到与三波环匹配的逐波 SUBMIT/COMPLETE 路径；
+// 量化 Combine（含 quant+topk）不受该门控约束。
+HOST_DEVICE constexpr bool LayeredTopkRingFallsBackToPipelineDepth(const CclComputeLayoutParams& params)
+{
+    return params.topkWeightsPrefetch && !params.combineQuant &&
+           static_cast<uint64_t>(params.ring.rows) <
+               16ULL * static_cast<uint64_t>(params.mGroupsPerWave) * MemoryLayoutDetail::L1_TILE_M_256;
+}
+
+/*
+ * 逐波滚动投递的运行期准入：Layered 共享环（Dispatch 与 GMM2 同址复用）成立时，
+ * AIV1 启动阶段预投「环深 - 2」波、此后每完成本核 Combine 补投一波。
+ * 环尾覆写由提交侧的旧代激活发布计数与逐目的卡 Combine 尾读 epoch 各自覆盖，与量化模式无关。
+ * 环深不足四波（含三波环）时，提交/确认错开一波的余量不够：启动预投只能提交首波，首波确认后
+ * 后续波在 GMM1 前等不到自己的 dispatchReady。因此回退到逐波 SUBMIT/COMPLETE（非滚动路径仍保留
+ * 一波预取），环深 16 波的主形状不受影响。
+ */
+HOST_DEVICE constexpr bool UseRollingDispatch(const CclComputeLayoutParams& params)
+{
+    const bool ringDeepEnough =
+        params.mGroupsPerWave > 0 && params.ring.rows >= static_cast<uint64_t>(MTE_RING_WAVE_COUNT + 1U) *
+                                                             static_cast<uint64_t>(params.mGroupsPerWave) *
+                                                             static_cast<uint64_t>(MemoryLayoutDetail::L1_TILE_M_256);
+    return SupportsLayeredGmm2Ring(params) && params.ring.dispatch && params.ring.gmm2 && ringDeepEnough &&
+           !LayeredTopkRingFallsBackToPipelineDepth(params);
+}
+
+/*
+ * 共享行区同时承载二级 Dispatch 记录、GMM2 BF16 输出和量化 Combine 的写回暂存，
+ * 三者共用同一物理行号（复用准入要求 GMM2 输出行宽 ≥ Dispatch 记录行宽且 512B 对齐）。
+ * 量化 Combine 在发给远端的结果写回时，会把「量化值 + MX scale」的打包记录原地写进
+ * GMM2 行；topk 权重前移的记录还要在行尾多带一段 FP32 路由权重。因此环深预算必须按
+ * 各阶段最宽的行折算，不能固定用 BF16 输出行宽。
+ */
+HOST_DEVICE constexpr int64_t CalcSharedRowBytes(const CclComputeLayoutParams& params)
+{
+    // GMM2 输出与普通 Combine 读取的 BF16 行。
+    int64_t rowBytes = params.h * SIZE_BF_16;
+    // 二级 Dispatch 记录：激活数据 + MX scale + 可选 FP32 topK 权重，整行按 512B 对齐。
+    const bool carryWeights =
+        params.topkWeightsPrefetch || IsCombineDedupOn(params.dedupMode) || IsServerCombineDedupOn(params.dedupMode);
+    const int64_t relayBytes = CalcRelayRecordStride(
+        CalcTokenScaleLayout(params.h, params.dispatchInputStorage, params.topK, carryWeights).tokenScaleBytes);
+    if (relayBytes > rowBytes) {
+        rowBytes = relayBytes;
+    }
+    // 量化 Combine 的打包记录与 GMM2 行同址暂存，记录长度不得超过物理行宽。
+    const int64_t combineBytes = CalcCombineTokenBytes(params.h, SIZE_BF_16, params.combineQuant);
+    if (combineBytes > rowBytes) {
+        rowBytes = combineBytes;
+    }
+    return rowBytes;
+}
+
 // 准入规则仅在此处维护；布局与核内寻址直接使用对应阶段的配置。
-HOST_DEVICE constexpr CclStageRingConfig CalcCclStageRingConfig(const CclComputeLayoutParams& params)
+HOST_DEVICE constexpr CclStageRingConfig CalcCclStageRingConfig(const CclComputeLayoutParams& params,
+                                                                bool arch35Layered = false)
 {
     CclStageRingConfig ring{};
     ring.rows = CalcMemoryRingRows(params.mGroupsPerWave);
-    const bool canReuse = params.topoType == TOPO_TYPE_MTE && !params.combineQuant && params.mGroupsPerWave > 0 &&
-                          params.maxOutputSize > static_cast<int64_t>(ring.rows);
+    // topk 权重前移单独启用 16 波环时，大形状的单波计算已能自然掩盖逐波 Dispatch 等待，
+    // 16 波环只剩滚动投递的逐波开销，且波数越多该开销越大；因此 topk-only 仅在总计算波数
+    // ≤64 时开放 16 波，量化 Combine（含 quant+topk）保持全形状开放。
+    const bool topkOnlyRing = params.topkWeightsPrefetch && !params.combineQuant;
+    const int64_t rankGroups =
+        params.epWorldSize > 0 ?
+            MemoryLayoutDetail::CeilDiv(params.maxOutputSize, params.epWorldSize * MemoryLayoutDetail::L1_TILE_M_256) :
+            params.maxOutputSize;
+    const int64_t totalWaves =
+        params.mGroupsPerWave > 0 ? MemoryLayoutDetail::CeilDiv(rankGroups, params.mGroupsPerWave) : 0;
+    const bool topkWaveGuard = !topkOnlyRing || (totalWaves > 0 && totalWaves <= 64);
+    if (arch35Layered && SupportsLayeredGmm2Ring(params) && params.h > 0 && params.mGroupsPerWave > 0 &&
+        topkWaveGuard) {
+        // URMA、URMA/RoCE 与 URMA/UBoE 的共享行区按各阶段最宽行限制物理深度：
+        // 最多 16 波且不超过 768 MiB，不足三波时保留原流水深度。
+        constexpr int64_t maxWaves = 16;
+        constexpr int64_t sharedRowBudget = 768LL << 20;
+        const int64_t waveRows = params.mGroupsPerWave * MemoryLayoutDetail::L1_TILE_M_256;
+        const int64_t waveBytes = CalcSharedRowBytes(params) * waveRows;
+        const int64_t budgetWaves = sharedRowBudget / waveBytes;
+        if (budgetWaves > MTE_RING_WAVE_COUNT) {
+            ring.rows = (budgetWaves < maxWaves ? budgetWaves : maxWaves) * waveRows;
+        }
+    }
+    const bool exceedsRing = params.mGroupsPerWave > 0 && params.maxOutputSize > static_cast<int64_t>(ring.rows);
+    if (IsLayeredTopology(params.topoType)) {
+        ring.dispatch = exceedsRing;
+        ring.gmm1 = exceedsRing;
+        ring.activation = exceedsRing;
+        ring.gmm2 = exceedsRing && arch35Layered && params.dedupMode == 0;
+        return ring;
+    }
+    const bool canReuse = params.topoType == TOPO_TYPE_MTE && exceedsRing && !params.combineQuant;
     // Combine 去重按完整专家消费，专家内缺少逐 tile 进度约束，Dispatch 输入也需全量保存。
     ring.dispatch = canReuse && !IsDispatchDedupOn(params.dedupMode) && !IsCombineDedupOn(params.dedupMode);
     ring.gmm1 = canReuse;
     ring.activation = canReuse;
     ring.gmm2 = canReuse && !IsCombineDedupOn(params.dedupMode);
     return ring;
+}
+
+// 建窗时 wave 大小是上界。全行布局可与 GMM2 共享，小一档的独立接收环反而可能占用更多空间。
+template <typename MakeLayout>
+HOST_DEVICE int64_t CalcLayeredWorkspaceBudget(CclComputeLayoutParams params, MakeLayout makeLayout,
+                                               bool arch35Layered = false)
+{
+    if (arch35Layered && params.dedupMode == 0 && params.mGroupsPerWave > 0) {
+        // 每波组数越多，数据环越大、尾读槽越少，取各合法波宽布局的最大值。
+        int64_t highWater = 0;
+        for (int64_t groups = params.mGroupsPerWave; groups > 0; --groups) {
+            params.mGroupsPerWave = groups;
+            params.ring = CalcCclStageRingConfig(params, true);
+            const int64_t bytes = makeLayout(params).workspaceSize;
+            highWater = bytes > highWater ? bytes : highWater;
+        }
+        return highWater;
+    }
+    const int64_t bytes = makeLayout(params).workspaceSize;
+    const int64_t largestRingWave = (params.maxOutputSize - 1) / CalcMemoryRingRows(1);
+    if (largestRingWave <= 0 || largestRingWave >= params.mGroupsPerWave) {
+        return bytes;
+    }
+    params.mGroupsPerWave = largestRingWave;
+    params.ring = CalcCclStageRingConfig(params);
+    const int64_t ringBytes = makeLayout(params).workspaceSize;
+    return bytes > ringBytes ? bytes : ringBytes;
 }
 
 HOST_DEVICE constexpr int64_t CalcSharedActivationFlagElementsPerExpert(int64_t tokenNum)
@@ -865,13 +1032,38 @@ private:
     {
         const bool carryWeights = params.topkWeightsPrefetch || IsServerCombineDedupOn(params.dedupMode);
         const auto record = CalcTokenScaleLayout(params.h, params.dispatchInputStorage, params.topK, carryWeights);
-        Allocate(urma.dispatchRecords, params.maxOutputSize * CalcRelayRecordStride(record.tokenScaleBytes));
+        const int64_t relayStride = CalcRelayRecordStride(record.tokenScaleBytes);
+        const int64_t outputStride = params.h * SIZE_BF_16;
+        /*
+         * GMM2 在当前 M 组激活完成、GMM1 读完输入后写同一物理行。
+         * Dispatch 再次使用该行前等待上一轮所有 Combine 读者完成。
+         * 量化 Combine 的打包记录长度不超过 Dispatch 记录行宽（同为数据位宽 + MX scale，
+         * 远端暂存时多出的 FP32 权重段也在该行内），故若输入行宽 ≥ 记录行宽即能原地暂存。
+         */
+        urma.waveRingRows = params.ring.dispatch ? params.ring.rows : 0;
+        const bool reuseOutputRows = params.ring.dispatch == params.ring.gmm2 && outputStride >= relayStride &&
+                                     outputStride % MemoryLayoutDetail::ALIGN_512 == 0;
+        urma.dispatchRecordStrideBytes = static_cast<uint32_t>(reuseOutputRows ? outputStride : relayStride);
+        if (!reuseOutputRows) {
+            const int64_t rows = params.ring.dispatch ? static_cast<int64_t>(urma.waveRingRows) : params.maxOutputSize;
+            Allocate(urma.dispatchRecords, rows * relayStride);
+        }
         // 每个非空专家的首组至少有一行，其余每增加一组至少再占 256 行。
         const int64_t firstGroups =
             params.maxOutputSize < params.moeExpertPerRank ? params.maxOutputSize : params.moeExpertPerRank;
         const int64_t groups = firstGroups + (params.maxOutputSize - firstGroups) / MemoryLayoutDetail::L1_TILE_M_256;
         const int64_t epochBytes = groups * (params.epWorldSize / serverNum) * PEERMEM_SYNC_SLOT_SIZE;
         Allocate(urma.dispatchReadEpochs, MemoryLayoutDetail::CeilAlign(epochBytes, MemoryLayoutDetail::ALIGN_512));
+        if (params.ring.gmm2) {
+            const int64_t waves = MemoryLayoutDetail::CeilDiv(groups, params.mGroupsPerWave);
+            const int64_t ringWaves =
+                static_cast<int64_t>(params.ring.rows) / (params.mGroupsPerWave * MemoryLayoutDetail::L1_TILE_M_256);
+            const int64_t reusedWaves = waves > ringWaves ? waves - ringWaves : 0;
+            // 最后一圈由出口 Drain 保护，只为后续会被覆盖的 wave 预留尾读槽。
+            Allocate(urma.combineReadEpochs,
+                     MemoryLayoutDetail::CeilAlign(reusedWaves * params.epWorldSize * PEERMEM_SYNC_SLOT_SIZE,
+                                                   MemoryLayoutDetail::ALIGN_512));
+        }
         const int64_t expertRecvTokenCountStride =
             MemoryLayoutDetail::CeilAlign(params.moeExpertPerRank, MemoryLayoutDetail::INT_CACHELINE);
         int64_t expertRecvTokenCountBytes = expertRecvTokenCountStride * SIZE_INT_32 * params.aicNum;
@@ -879,7 +1071,10 @@ private:
         InitializeRoutingMetadata(params, expertRecvTokenCountBytes);
         InitializeUrmaSyncFlags(params);
         // URMA 所有 GMM 模式均保留 dispatch 累积计数。
-        InitializeGmmIntermediateBuffers(params, true, false);
+        InitializeGmmIntermediateBuffers(params, true, reuseOutputRows);
+        if (reuseOutputRows) {
+            urma.dispatchRecords = routed.gmm2Output;
+        }
         InitializeDedupRowDesc(params);
         InitializeUrmaDispatchBuffers(params, serverNum);
         if (IsServerCombineDedupOn(params.dedupMode)) {
@@ -1071,7 +1266,6 @@ private:
                          params.aicNum);
         }
         if (params.reserveGmm1Output) {
-            // 支持复用的 MTE 路径按循环容量分配，其余路径保留全量 GMM1 结果。
             Allocate(routed.gmm1Output, SIZE_BF_16 * dataRows * params.hiddenDim);
         }
         // Combine 去重使用全量逻辑行，其余可复用路径使用循环物理行；结果始终只有一份。
@@ -1104,31 +1298,32 @@ private:
         const int64_t slotBytes = CalcLayeredRouteSlotBytes(params.numMaxTokensPerRank, params.topK);
         Allocate(urma.routeSend, CalcRouteIndexRecvSize(slotBytes, params.moeExpertPerRank, params.epWorldSize));
 
-        int64_t serverWorkspaceBytes = static_cast<int64_t>(MemoryLayoutDetail::ALIGN_32) +
-                                       static_cast<int64_t>(params.bs) * MemoryLayoutDetail::ALIGN_32;
-        Allocate(urma.relaySendQueue,
-                 MemoryLayoutDetail::CeilAlign(static_cast<int64_t>(serverNum) * serverWorkspaceBytes,
-                                               static_cast<int64_t>(MemoryLayoutDetail::ALIGN_512)));
-
-        // 每个逻辑核只缓存当前 256-token 窗口；稀疏 token 按命中的窗口分块读取。
-        int64_t flagSnapshotBytes = static_cast<int64_t>(MemoryLayoutDetail::L1_TILE_M_256) * sizeof(uint64_t);
-        int64_t relayFlagSnapshotBytesPerBlock =
-            MemoryLayoutDetail::CeilAlign(flagSnapshotBytes, static_cast<int64_t>(MemoryLayoutDetail::ALIGN_512));
-        Allocate(urma.remoteReadySnapshot, static_cast<int64_t>(params.aicNum) * relayFlagSnapshotBytesPerBlock);
+        Allocate(urma.relaySendCounts,
+                 MemoryLayoutDetail::CeilAlign(serverNum * PEERMEM_SYNC_SLOT_SIZE, MemoryLayoutDetail::ALIGN_512));
+        // 每核的远端 ready 读在 Drain 后才取值，同一槽可用于下一来源。
+        Allocate(urma.remoteReadySnapshot,
+                 MemoryLayoutDetail::CeilAlign(params.aicNum * PEERMEM_SYNC_SLOT_SIZE, MemoryLayoutDetail::ALIGN_512));
     }
 
     HOST_DEVICE constexpr void InitializeSharedExpertGmmOutputs(const CclComputeLayoutParams& params)
     {
-        // sharedExpertResult：共享专家 GMM2 输出 [sharedExpertNum × bs × h]。
-        Allocate(shared.gmm2Output,
-                 MemoryLayoutDetail::CeilAlign(SIZE_BF_16 * params.bs * params.sharedExpertNum * params.h,
-                                               MemoryLayoutDetail::ALIGN_512));
-        // sharedExpertGmm1Out：共享专家 GMM1 输出 [sharedExpertNum × bs × hiddenDim]。
-        // BF16 的共享 GMM1 直接写 UB，其余路径保留 GM 中间结果区。
-        if (params.sharedActivationStorage.elementBits != SIZE_BF_16 * MemoryLayoutDetail::BITS_PER_BYTE) {
-            Allocate(shared.gmm1Output,
-                     MemoryLayoutDetail::CeilAlign(SIZE_BF_16 * params.bs * params.sharedExpertNum * params.hiddenDim,
-                                                   MemoryLayoutDetail::ALIGN_512));
+        const int64_t rows = params.bs * params.sharedExpertNum;
+        const int64_t gmm2Bytes =
+            MemoryLayoutDetail::CeilAlign(SIZE_BF_16 * rows * params.h, MemoryLayoutDetail::ALIGN_512);
+        if (params.sharedActivationStorage.elementBits == MemoryLayoutDetail::BF16_BITS) {
+            Allocate(shared.gmm2Output, gmm2Bytes); // BF16 的共享 GMM1 直接写 UB。
+            return;
+        }
+        const int64_t gmm1Bytes =
+            MemoryLayoutDetail::CeilAlign(SIZE_BF_16 * rows * params.hiddenDim, MemoryLayoutDetail::ALIGN_512);
+        if (params.topoType == TOPO_TYPE_MTE) {
+            Allocate(shared.gmm2Output, gmm2Bytes);
+            Allocate(shared.gmm1Output, gmm1Bytes);
+        } else {
+            // 共享激活读完 GMM1 后所有 AIV 会合并发布 countsReady，共享 GMM2 随后可覆盖整块结果。
+            shared.gmm1Output = {workspaceSize, gmm1Bytes};
+            shared.gmm2Output = {workspaceSize, gmm2Bytes};
+            workspaceSize += gmm1Bytes > gmm2Bytes ? gmm1Bytes : gmm2Bytes;
         }
     }
 

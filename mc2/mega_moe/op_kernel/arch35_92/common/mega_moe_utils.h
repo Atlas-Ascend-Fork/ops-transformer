@@ -482,6 +482,11 @@ __aicore__ inline void WaitForMoeExpertTokenCountReady(GM_ADDR tokenCountReadyFl
     ExpertCountReadySync::Wait(ExpertCountReadySync::Address(tokenCountReadyFlagWorkspace, countWorkspace, expertIdx));
 }
 
+__aicore__ inline uint32_t GetActivationGroupTileCount(uint32_t rows, uint32_t tileM, uint32_t gmm1OutputDim)
+{
+    return Ops::Base::CeilDiv(rows, tileM) * Ops::Base::CeilDiv(gmm1OutputDim, L1_TILE_N);
+}
+
 // 从当前 block 的 [block][expert] workspace 行读取专家 token 数。
 __aicore__ inline uint32_t GetExpertTokenCountFromWorkspace(GM_ADDR expertTokenCountWorkspace,
                                                             const BlockWorkspaceContext& countWorkspace,

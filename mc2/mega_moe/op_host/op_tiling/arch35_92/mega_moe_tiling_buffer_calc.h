@@ -299,17 +299,7 @@ static void SetWaveParams(MegaMoeTilingData* tilingData, const uint32_t aicNum)
     shapeProbe.activationOutputDivisor = GetActivationOutputDivisor(tilingData->actMode);
     shapeProbe.combineQuant = tilingData->combineQuantMode != COMBINE_NO_QUANT;
     shapeProbe.dispatchFp4 = IsA4W4GmmMode(tilingData->moeGmmMode);
-    int64_t waveScale = 1;
-    if (IsWaveTunedShape(shapeProbe, tilingData->moeGmmMode)) {
-        const int64_t maxTokensPerRank = static_cast<int64_t>(tilingData->compute.numMaxTokensPerRank);
-        if (maxTokensPerRank == WAVE_SCALE_X2_TOKENS) {
-            waveScale = 2;
-        } else if (maxTokensPerRank == WAVE_SCALE_X3_TOKENS || maxTokensPerRank == WAVE_SCALE_X3_LARGE_TOKENS) {
-            waveScale = 3;
-        }
-    }
-    tilingData->compute.mGroupsPerWave = static_cast<uint32_t>(
-        CalcMemoryMGroupsPerWave(tilingData->compute.hiddenDim, tilingData->compute.h, aicNum, waveScale));
+    tilingData->compute.mGroupsPerWave = CalcTilingMGroupsPerWave(shapeProbe, tilingData->moeGmmMode, aicNum);
 }
 
 /*

@@ -130,7 +130,7 @@ static void ExpectDisjointBoundedRegionsForModes(bool quantized)
                                               w.urma.dispatchRecords,
                                               w.urma.dispatchReadEpochs,
                                               w.urma.routeSend,
-                                              w.urma.relaySendQueue,
+                                              w.urma.relaySendCounts,
                                               w.urma.remoteReadySnapshot,
                                               w.urma.sync.combineCounters,
                                               w.urma.sync.sharedGmm2Tiles,
@@ -139,10 +139,16 @@ static void ExpectDisjointBoundedRegionsForModes(bool quantized)
                                               w.urma.serverCombine.completedCounts,
                                               w.shared.gmm1Input.data,
                                               w.shared.gmm1Input.scale,
-                                              w.shared.gmm1Output,
                                               w.shared.gmm2Input.data,
                                               w.shared.gmm2Input.scale,
                                               w.shared.gmm2Output};
+                if (topo != TOPO_TYPE_MTE && quantized) {
+                    // 本用例的共享 GMM1 输出落在更大的 GMM2 区间内，按同一块物理存储检查。
+                    ASSERT_EQ(w.shared.gmm1Output.offsetBytes, w.shared.gmm2Output.offsetBytes);
+                    ASSERT_LE(w.shared.gmm1Output.sizeBytes, w.shared.gmm2Output.sizeBytes);
+                } else {
+                    regions.push_back(w.shared.gmm1Output);
+                }
                 std::sort(regions.begin(), regions.end(),
                           [](GmBuffer a, GmBuffer b) { return a.offsetBytes < b.offsetBytes; });
                 int64_t end = 0;
@@ -300,10 +306,11 @@ TEST(MegaMoeWorkspace, Arch92UrmaReservesGmm1OutputAndUsesFp8Activation)
     p.topoType = TOPO_TYPE_URMA;
     p.reserveGmm1Output = false;
     auto fp8 = LayoutArch92::MakeWorkspaceLayout(p, GMM_MODE_A8W8_ND, GMM_MODE_A8W8_ND);
-    EXPECT_EQ(fp8.routed.gmm1Output.sizeBytes, p.maxOutputSize * p.hiddenDim * SIZE_BF_16);
+    const int64_t rows = CalcMemoryRingRows(p.mGroupsPerWave);
+    EXPECT_EQ(fp8.routed.gmm1Output.sizeBytes, rows * p.hiddenDim * SIZE_BF_16);
     EXPECT_GT(fp8.routing.recvPrefixBackup.sizeBytes, 0);
     auto fp4 = LayoutArch92::MakeWorkspaceLayout(p, GMM_MODE_A4W4_ND, GMM_MODE_A8W8_ND);
-    EXPECT_EQ(fp4.routed.gmm2Input.data.sizeBytes, p.maxOutputSize * p.hiddenDim / 2);
+    EXPECT_EQ(fp4.routed.gmm2Input.data.sizeBytes, rows * p.hiddenDim / 2);
 }
 
 TEST(MegaMoeWorkspace, MteRingSlotEpochUsesPaddedRowsAndNTail)

@@ -144,6 +144,7 @@ private:
     __aicore__ inline void InitDispatchLayout(const MegaMoeTilingData* tilingData);
     __aicore__ inline void InitWorkspace(GM_ADDR workspaceGM, const MegaMoeTilingData* tilingData);
     __aicore__ inline uint32_t GetResetBatchElements() const;
+    __aicore__ inline bool HasCombineReadEpochs() const;
     __aicore__ inline void InitDispatchReceiveScratch(uint32_t copyBufferUbOffset, uint32_t copyBufferTotalBytes,
                                                       uint32_t expertCountBufferBytes);
     __aicore__ inline GM_ADDR GetSendRouteIndexSlot(uint32_t expertId) const;
@@ -162,7 +163,6 @@ private:
     __aicore__ inline uint32_t GetChannelOwnerBlock(uint32_t rank) const;
     __aicore__ inline bool IsChannelOwner(uint32_t rank) const;
     __aicore__ inline void ExportExpertTokenCountTable();
-    __aicore__ inline void PrepareExpertTokenCountTable();
     __aicore__ inline void EnsureDispatchSourceReady(uint32_t relayRank, uint32_t srcServer);
     __aicore__ inline void DispatchBuffInit();
     __aicore__ inline void DispatchPrepareBuffInit();
@@ -173,25 +173,37 @@ private:
     __aicore__ inline void SendExpertRouteIndices(const AivJobContext& job);
     __aicore__ inline __ubuf__ uint8_t* LoadDispatchGroupIndices(uint32_t expert, uint32_t srcRank, uint32_t start,
                                                                  uint32_t count);
-    __aicore__ inline void ReadRemoteDispatchSource(uint32_t expert, uint32_t srcRank, const WorkRange& rows,
+    __aicore__ inline void ReadRemoteDispatchSource(uint32_t expert, uint32_t srcRank, const LayeredDispatchRows& rows,
                                                     uint32_t indexStart, GM_ADDR relayRecords, BatchHandle& batch);
-    __aicore__ inline void CopyLocalDispatchGroup(uint32_t expert, const WorkRange& rows, uint32_t firstRank,
+    __aicore__ inline void CopyLocalDispatchGroup(uint32_t expert, const LayeredDispatchRows& rows, uint32_t firstRank,
                                                   uint32_t endRank);
-    __aicore__ inline void ReadRemoteDispatchGroup(uint32_t expert, const WorkRange& rows, const WorkRange& ranks,
-                                                   uint32_t firstRank, uint32_t relayRank, __gm__ uint32_t* flag);
-    __aicore__ inline void SubmitDispatchRecordGroup(uint32_t expert, const WorkRange& rows, const WorkRange& ranks,
-                                                     uint32_t relativeBlock, __gm__ uint32_t* flags);
+    __aicore__ inline void ReadRemoteDispatchGroup(uint32_t expert, const LayeredDispatchRows& rows,
+                                                   const WorkRange& ranks, uint32_t firstRank, uint32_t relayRank,
+                                                   __gm__ uint32_t* flag);
+    __aicore__ inline void SubmitDispatchRecordGroup(uint32_t expert, const LayeredDispatchRows& rows,
+                                                     const WorkRange& ranks, uint32_t relativeBlock,
+                                                     __gm__ uint32_t* flags);
     __aicore__ inline void SubmitDispatchWaveGroups(const WorkRange& experts, const WorkRange& waveRows,
                                                     uint32_t groupIndex, uint32_t relativeBlock,
                                                     __gm__ uint32_t* epochs);
+    __aicore__ inline void SubmitDispatchWaveWithWrapWait(const WorkRange& experts, const WorkRange& waveRows,
+                                                          uint32_t groupIndex, __gm__ uint32_t* epochs);
     __aicore__ inline void WaitForDispatchReadEpochs(__gm__ uint32_t* flags);
-    __aicore__ inline void CompleteDispatchRecordGroup(const WorkRange& rows, __gm__ uint32_t* flags,
+    __aicore__ inline void WaitForDispatchSlot(uint64_t paddedRow);
+    __aicore__ inline void WaitForActivationSlots(uint64_t paddedRow, uint32_t sliceRows);
+    __aicore__ inline void CompleteDispatchRecordGroup(const LayeredDispatchRows& rows, __gm__ uint32_t* flags,
                                                        __gm__ int32_t* ready);
     __aicore__ inline void CompleteDispatchWaveGroups(const WorkRange& experts, const WorkRange& waveRows,
-                                                      uint32_t groupIndex, const AivJobContext& job,
+                                                      uint32_t groupIndex, uint32_t nextGroup, uint32_t groupStep,
                                                       __gm__ uint32_t* epochs);
-    __aicore__ inline void UpdateRemoteDispatchWeights(const WorkRange& rows);
-    __aicore__ inline void ReceiveDispatchTokenRange(const ExpertTokenRange& range);
+    __aicore__ inline void UpdateRemoteDispatchWeights(const LayeredDispatchRows& rows);
+    template <DispatchWavePhase Phase>
+    __aicore__ inline void ProcessDispatchWave(const ExpertTokenRange& range);
+    __aicore__ inline bool IsDispatchSubmitter() const;
+    __aicore__ inline bool IsDispatchHelper() const;
+    __aicore__ inline bool HasDispatchWaveRows(const ExpertTokenRange& range) const;
+    __aicore__ inline uint32_t DispatchCompleteFirstGroup(const ExpertTokenRange& range) const;
+    __aicore__ inline bool HasDispatchCompleteGroups(const ExpertTokenRange& range) const;
     __aicore__ inline void UpdateGmm1GlobalBuffer(GMMAddrInfo& gmmAddrInfo, const ExpertLoopState& state,
                                                   uint32_t rowOffsetInExpert = 0U);
     __aicore__ inline void UpdateGmm2GlobalBuffer(GMMAddrInfo& gmmAddrInfo, const ExpertLoopState& state,
@@ -205,7 +217,7 @@ private:
                                                     const ExpertTokenRange& range);
     __aicore__ inline uint32_t AdvanceRankSyncRound();
     template <typename IndexType>
-    __aicore__ inline void CopyLocalDispatchTokens(int32_t dstRow, int32_t srcRank, int32_t tokenCount,
+    __aicore__ inline void CopyLocalDispatchTokens(const LayeredDispatchRows& rows, int32_t srcRank,
                                                    __ubuf__ IndexType* indices);
     __aicore__ inline void PublishLocalDispatchRelayCount();
     __aicore__ inline TransferRegion GetDispatchTokenTransfer(uint32_t relayRank);
@@ -215,26 +227,25 @@ private:
     __aicore__ inline void SendDispatchToRemoteServer(uint32_t targetServer, uint32_t relayRank);
     __aicore__ inline void StartInterServerDispatch();
     __aicore__ inline uint64_t DispatchBulkReadyFlagOffset(uint32_t sourceServer) const;
-    __aicore__ inline void EnqueueDispatchRelayCandidates(const LocalTensor<uint32_t>& masks,
-                                                          const WorkRange& tokenRange, const WorkRange& serverRange);
+    __aicore__ inline void CountDispatchRelayTokens(const LocalTensor<uint32_t>& masks, uint32_t tokenCount,
+                                                    const WorkRange& serverRange);
     __aicore__ inline uint32_t TransposeDispatchRelayBitmaps(const LocalTensor<uint32_t>& masks,
                                                              const LocalTensor<uint32_t>& transposedMasks,
                                                              uint32_t tokenCount);
     __aicore__ inline void PublishDispatchRelayBitmaps(const LocalTensor<uint32_t>& masks, const WorkRange& tokenRange,
                                                        const WorkRange& serverRange, uint32_t rowElements);
-    __aicore__ inline void PrepareDispatchRelayQueues(const AivJobContext& job);
+    __aicore__ inline void PrepareDispatchRelayBitmaps(const AivJobContext& job);
     __aicore__ inline void LoadDispatchTopkIds(const LocalTensor<int32_t>& topkIds, const WorkRange& batchRange);
-    __aicore__ inline void BuildDispatchRelayQueues(const LocalTensor<int32_t>& topkIds,
-                                                    const LocalTensor<uint32_t>& masks,
-                                                    const LocalTensor<uint32_t>& transposedMasks,
-                                                    const WorkRange& tokenRange, uint32_t batchTokens);
-    __aicore__ inline void EnqueueDispatchRelayToken(uint32_t targetServer, uint32_t tokenIdx);
-    __aicore__ inline void CopyTokensFromLocalRelay(int32_t rowDstOffsetInCore, uint32_t srcServer, int32_t copyNum,
+    __aicore__ inline void BuildDispatchRelayBitmaps(const LocalTensor<int32_t>& topkIds,
+                                                     const LocalTensor<uint32_t>& masks,
+                                                     const LocalTensor<uint32_t>& transposedMasks,
+                                                     const WorkRange& tokenRange, uint32_t batchTokens);
+    __aicore__ inline void CopyTokensFromLocalRelay(uint64_t recordStart, uint32_t srcServer, int32_t copyNum,
                                                     uint32_t copyBytes);
     __aicore__ inline void QuantizeTokenInUb(__ubuf__ bfloat16_t* input, __ubuf__ ActivationType* output,
                                              __ubuf__ uint16_t* scratch);
     __aicore__ inline void QuantizeLocalTokensToRelay();
-    __aicore__ inline uint64_t DispatchRelayQueueServerOffset(uint32_t targetServer) const;
+    __aicore__ inline GM_ADDR GetRelaySendCountAddr(uint32_t targetServer) const;
     __aicore__ inline uint64_t RelayTokenOffset(uint32_t sourceServer, uint32_t tokenId) const;
     __aicore__ inline uint64_t RelayFlagOffset(uint32_t sourceServer, uint32_t tokenId) const;
     __aicore__ inline void ProcessSharedExpertGmm1Loop(GMMAddrInfo& sharedGmm1AddrInfo,
@@ -269,6 +280,9 @@ private:
     template <bool CombineServerDedup>
     __aicore__ inline void ProcessCombineToTargetRank(ExpertLoopState waveBeginState, const ExpertTokenRange& range,
                                                       uint32_t targetRank);
+    template <bool CombineServerDedup>
+    __aicore__ inline void ReleaseCombineReadEpochs(const ExpertTokenRange& range, uint32_t targetRank,
+                                                    CombineBatchState& batchState);
     template <bool CombineServerDedup>
     __aicore__ inline void CombineTokensInRange(const GMMAddrInfo& gmmAddrInfo, const ExpertLoopState& gmm2State,
                                                 uint32_t expertIdx, const WorkRange& rowRange,
@@ -312,9 +326,14 @@ private:
     uint16_t gmm1PingPongIdx_ = 0;
     uint32_t startBlockIdx_ = 0;
     uint32_t mGroupsPerWave_ = 1U;
-    // 由本核 AIV1 在建表时计算，仅用于划分通信 wave。
-    uint64_t gmmWaveCount_ = 0U;
+    uint32_t gmm2RingWaves_ = 0U;
     int32_t dispatchFlagSlotsPerExpert_ = 0;
+    // 两级 Dispatch 的块角色只依赖拓扑，InitTopology 里算一次，避免每波重复取模。
+    uint32_t dispatchRelativeBlock_ = 0U;
+    uint32_t dispatchHelperCount_ = 0U;
+    uint32_t recycledCombineWaves_{0}; // 仅当后续波次会回绕复用本波的 GMM2 槽时，才需标记 Combine 已读完源行。
+    ExpertTokenPosition dispatchReleaseCursor_{};
+    ExpertTokenPosition activationReleaseCursor_{};
     int32_t maxWavesPerExpert_ = 0;
     // A5 混合核启动约定：GetBlockNum() 等于 AIC 数，每个逻辑核对应两个 AIV 子核。
     // 因此 Host 侧仍按 blockAivNum / 2 计算逻辑核数。
@@ -331,9 +350,9 @@ private:
     uint32_t ubBufferUsedAddr_ = 0;
     uint32_t routeIndexTypeBytes_ = 0; // 全卡容量决定 int16/int32，变长 BS 不改变布局。
     uint64_t routeIndexSlotBytes_ = 0; // 32B count 头 + 按最大 token 数预留的 index 列表。
-    uint32_t relayRecordBytes_ = 0;
-    uint64_t dispatchRelayQueueBytesPerServer_ = 0;
-    uint64_t dispatchRelayFlagSnapshotBytesPerBlock_ = 0;
+    // 一级 relay 记录的行跨度（按 512B 对齐）；二级 Dispatch 记录用 urma.dispatchRecordStrideBytes，
+    // 环复用 GMM2 输出行时该行会被加宽到完整输出行宽。
+    uint32_t relayRecordStrideBytes_ = 0;
     int64_t combineUbTensorSize_ = 0; // combineUbTensor 的大小（元素数）
     uint32_t topKWeightsTempAddr_ = 0;
     uint32_t sharedExpertNum_ = 0;
@@ -359,7 +378,6 @@ private:
     // AIV1 私有持久存储；Dispatch/Combine 临时缓冲的上界不得进入该区域。
     __ubuf__ uint32_t* dispatchSourceReadyBitsUb_ = nullptr;
     // 一级按协议长度限制连续分块；二级按最多 256 条 metadata 组织批次。
-    static constexpr uint32_t DISPATCH_RELAY_QUEUE_ENTRY_BYTES = ALIGN_32;
     static constexpr uint32_t DISPATCH_RECEIVE_BATCH_TOKEN_CAPACITY = L1_TILE_M_256;
     __ubuf__ int32_t* cumsumInfoTensor_ = nullptr;
     __ubuf__ uint8_t* copyBufferBase_ = nullptr; // 五个连续的复制槽分别使用 EVENT_ID1 到 EVENT_ID5。
@@ -400,6 +418,12 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::InitTopol
     moeExpertPerRank_ = static_cast<uint32_t>(tilingData->compute.moeExpertPerRank);
     mGroupsPerWave_ =
         tilingData->compute.mGroupsPerWave == 0 ? 1U : static_cast<uint32_t>(tilingData->compute.mGroupsPerWave);
+    // 环开关由 Host 按拓扑、去重模式、maxOutputSize 与 16 波行区预算共同决定（CalcCclStageRingConfig），
+    // 与 decode/prefill 无关；gmm2 只在 Layered 且未开去重时随环开启，这里据此换算环深。
+    if (tilingData->compute.ring.gmm2) {
+        gmm2RingWaves_ = static_cast<uint32_t>(tilingData->compute.ring.rows /
+                                               (static_cast<uint64_t>(mGroupsPerWave_) * L1_TILE_M_256));
+    }
     sharedExpertNum_ = static_cast<uint32_t>(tilingData->compute.sharedExpertNum);
     maxOutputSize_ = static_cast<uint64_t>(tilingData->compute.maxOutputSize);
     // 与 WorkspaceInfo 构造里 flagDispatchToGmm1Ptr 的分配公式保持一致。
@@ -416,6 +440,9 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::InitTopol
     serverNum_ = Ops::Base::CeilDiv(worldSize_, rankNumPerServer_);
     serverId_ = rankId_ / rankNumPerServer_;
     rankIdInServer_ = rankId_ % rankNumPerServer_;
+    const uint32_t dispatchFirstOwner = GetChannelOwnerBlock(serverId_ * rankNumPerServer_);
+    dispatchRelativeBlock_ = (blockIdx_ + blockNum_ - dispatchFirstOwner) % blockNum_;
+    dispatchHelperCount_ = blockNum_ - (blockNum_ > rankNumPerServer_ ? rankNumPerServer_ : 0U);
     for (int i = 0; i < worldSize_; i++) {
         g_winRankAddr_[i] = (GM_ADDR)mc2Context_->epHcclBuffer_[i];
     }
@@ -515,9 +542,21 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::RunGmm1Wi
 {
     const bool TopkWeightsPrefetch = IsShared ? false : params_.tilingData->isTopkWeightsPrefetch;
     // 共享专家使用 256 行 epilogue，不在激活量化阶段乘 topk 权重；调用方绑定 A8W4 GM 输出通知。
-    const uint32_t expertRowStart = static_cast<uint32_t>(state.globalTokenStartIndex) + rowOffsetInExpert;
+    // packedRow 是路由/去重视角的紧凑逻辑行；paddedRow 是补齐到 M 组后的逻辑行，
+    // GetWavePhysicalRow 再把补齐行映射到二级 Dispatch 环的物理行（波内连续、跨波回绕）。
+    const uint64_t packedRow = static_cast<uint64_t>(state.globalTokenStartIndex) + rowOffsetInExpert;
+    const uint32_t expertRowStart = static_cast<uint32_t>(packedRow);
     if constexpr (g_coreType == AIV) {
-        const uint64_t rows = static_cast<uint64_t>(state.globalTokenStartIndex) + rowOffsetInExpert;
+        uint64_t rows = packedRow;
+        if constexpr (!IsShared) {
+            const uint64_t paddedRow = state.paddedTokenStartIndex + rowOffsetInExpert;
+            rows = params_.workspace.layout.urma.GetWavePhysicalRow(packedRow, paddedRow);
+            // A8W4 的激活在 AIV1 执行，只有 AIV1 需要等激活槽；A8W8/A4W4 的激活在 AIV0。
+            constexpr uint32_t activationSubBlock = MoeQuantConfig::AXW_MODE == AxWMode::A8W4 ? 1U : 0U;
+            if (subBlockIdx_ == activationSubBlock) {
+                WaitForActivationSlots(paddedRow, static_cast<uint32_t>(Get<M_VALUE>(state.problemShape)));
+            }
+        }
         const uint64_t n = static_cast<uint64_t>(Get<N_VALUE>(state.problemShape));
         const uint64_t activationCols = n / activationOutputDivisor_;
         const uint64_t scaleN =
@@ -548,8 +587,12 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::GroupMatm
     uint32_t rowOffsetInExpert)
 {
     // 输入和 scale 的行跨度以各自的逻辑元素计，FP4 每字节有两个元素。
-    const StridedAConfig inputLayout{relayRecordBytes_ * A_ELEMS_PER_BYTE,
-                                     static_cast<uint32_t>(relayRecordBytes_ / sizeof(QuantScaleOutType))};
+    // 共享专家读一级 relay 记录（成员 stride），moe 专家读二级 Dispatch 记录；环复用 GMM2 输出行时
+    // dispatchRecordStrideBytes 会被加宽到完整输出行宽，因此两者不能共用同一个成员。
+    const uint32_t stride =
+        IsShared ? relayRecordStrideBytes_ : params_.workspace.layout.urma.dispatchRecordStrideBytes;
+    const StridedAConfig inputLayout{stride * A_ELEMS_PER_BYTE,
+                                     static_cast<uint32_t>(stride / sizeof(QuantScaleOutType))};
     if constexpr (IsShared) {
         RunGmm1WithEpilogue<IsShared>(sharedEpilogueOp_, gmmAddrInfo, state, expertIdx, vecSetSyncCom, 0U, inputLayout);
     } else {
@@ -719,10 +762,9 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::PrepareWi
         // 所有物理 AIV 在跨卡同步前完成各自 token 分片的量化。
         DispatchPrepareBuffInit();
         QuantizeLocalTokensToRelay();
-        // Server Combine 仍需位图和有效 token 数量；
-        // 普通整批发送路径不再构造或读取 token 队列。
+        // Server Combine 需要各目标 Server 的路由位图及有效 token 数量。
         if (IsCombineServerDedupEnabled()) {
-            PrepareDispatchRelayQueues(routeJob);
+            PrepareDispatchRelayBitmaps(routeJob);
         }
         AllVectorBarrier(); // 全部量化记录、索引和计数均已写回。
         if (subBlockIdx_ == 1U) {
@@ -779,7 +821,7 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::PrepareWi
         SendExpertRouteIndices(routeJob);
         PublishRoutesAndSendDispatchTokens();
         if (IsCombineServerDedupEnabled()) {
-            PrepareDispatchRelayQueues(routeJob);
+            PrepareDispatchRelayBitmaps(routeJob);
             if constexpr (MoeQuantConfig::AXW_MODE == AxWMode::A8W4) {
                 PipeFence<PIPE_MTE3, PIPE_MTE2, SYNC_EVENT_ID3>(); // 激活搬入覆盖 UB 前，等位图搬出读完。
             }

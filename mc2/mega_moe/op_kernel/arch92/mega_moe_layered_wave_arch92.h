@@ -53,7 +53,6 @@ private:
     using Base::LockOwnedRemoteChannels;
     using Base::PrepareExpertTokenCountTable;
     using Base::ProcessCombineTokenRange;
-    using Base::ReceiveDispatchTokenRange;
     using Base::StartInterServerDispatch;
     using Base::UpdateGmm1GlobalBuffer;
     using Base::UpdateGmm2GlobalBuffer;
@@ -158,77 +157,46 @@ __aicore__ inline void MegaMoeLayeredWave<TemplateMegaMoeLayeredWaveTypeFunc>::P
     }
 }
 
-// =================================================================================================
-// ProcessMoeExpertWaveLoop：按“计算 wave + 通信 wave”两层结构滚动执行 GMM1/GMM2/Combine。
-//   - 计算 wave（GMM wave）：一次 GMM1 + GMM2，消费一个 ExpertTokenRange；
-//   - 通信 wave：固定每个 comm wave 承载 gmmWavesPerCommunicationWave = ceil(gmmWaveCount /
-//     MAX_COMMUNICATION_WAVES) 个计算 wave；最后不足的部分作为尾块；
-//     每个 comm wave 执行一次 Dispatch 接收、gmmWavesPerCommunicationWave 个计算 wave、一次 Combine 提交；
-//   - currentWave：下一个待执行的计算 wave；communicationWave：当前通信 wave 已覆盖的范围；
-//   - combineWaveBeginState：通信 wave 起点处的 GMM2 游标；
-//   - gmmWavesPerCommunicationWave 只在 AIV 上计算，AIC 固定为 1；
-//   - AIV 负责通信、激活和 Combine；AIC 只执行计算 wave。
-// =================================================================================================
+// Dispatch 按计算 wave 预取。AIV 的 Combine 仍合并相邻计算 wave，在每个范围末尾提交尾批。
 template <TemplateMegaMoeLayeredWaveTypeClass>
 __aicore__ inline void MegaMoeLayeredWave<TemplateMegaMoeLayeredWaveTypeFunc>::ProcessMoeExpertWaveLoop(
     ExpertLoopState& gmm1State, ExpertLoopState& gmm2State, GMMAddrInfo& gmm1AddrInfo, GMMAddrInfo& gmm2AddrInfo,
     ExpertTokenRange currentWave)
 {
-    constexpr uint32_t MAX_COMMUNICATION_WAVES = 2U;
-    uint64_t gmmWavesPerCommunicationWave = 1U;
+    uint64_t gmmWavesPerCombine = 1U;
     if constexpr (g_coreType == AIV) {
-        // 固定每个 comm wave 承载 gmmWavesPerCommunicationWave = ceil(gmmWaveCount / MAX_COMMUNICATION_WAVES)，
-        // 最后不足的部分作为尾块。
-        gmmWavesPerCommunicationWave = gmmWaveCount_ == 0U ? 1U : (gmmWaveCount_ - 1U) / MAX_COMMUNICATION_WAVES + 1U;
+        constexpr uint32_t MAX_COMBINE_RANGES = 2U;
+        gmmWavesPerCombine = gmmWaveCount_ == 0U ? 1U : (gmmWaveCount_ - 1U) / MAX_COMBINE_RANGES + 1U;
+        if (this->IsDispatchSubmitter() && this->HasDispatchWaveRows(currentWave)) {
+            this->template ProcessDispatchWave<DispatchWavePhase::SUBMIT>(currentWave);
+        }
     }
-    // AIV 预取第二段 Dispatch，再执行当前段激活；保持 Arch35 A8W4 的原有顺序。
-    // dispatchRevData 按 maxOutputSize 整块分配，提前接收不增加内存占用。
-    bool dispatchPrefetched = false;
     while (currentWave.begin.expertIdx < moeExpertPerRank_) {
-        // 外层通信 wave：AIV 一次性接收 gmmWavesPerCommunicationWave 个计算 wave 范围；
-        // AIC 固定按 1 个计算 wave 处理。
-        ExpertTokenRange communicationWave = currentWave;
-        ExpertLoopState combineWaveBeginState = gmm2State;
-        if constexpr (g_coreType == AIV) {
-            // 整个 comm wave 的 M-group 预算 = gmmWavesPerCommunicationWave * mGroupsPerWave_；
-            // 该值受 maxOutputSize/256 约束，uint32 足够。
-            const uint64_t groupTarget64 = gmmWavesPerCommunicationWave * static_cast<uint64_t>(mGroupsPerWave_);
-            if (!dispatchPrefetched) {
-                ExpertTokenRange dispatchWave = PlanTokenWave(currentWave.begin, static_cast<uint32_t>(groupTarget64));
-                ReceiveDispatchTokenRange(dispatchWave);
-                // 预取下一通信 wave 的范围：从本段起点按计算 wave 推进 gmmWavesPerCommunicationWave 次。
-                ExpertTokenRange nextWaveBegin = currentWave;
-                for (uint64_t i = 0U; i < gmmWavesPerCommunicationWave; ++i) {
-                    nextWaveBegin = PlanTokenWave(nextWaveBegin.end, mGroupsPerWave_);
+        ExpertTokenRange combineRange = currentWave;
+        const ExpertLoopState combineWaveBeginState = gmm2State;
+        for (uint64_t waveIdx = 0U; waveIdx < gmmWavesPerCombine && currentWave.begin.expertIdx < moeExpertPerRank_;
+             ++waveIdx) {
+            const ExpertTokenRange nextWave = PlanTokenWave(currentWave.end, mGroupsPerWave_);
+            if constexpr (g_coreType == AIV) {
+                // 同一 wave 先 SUBMIT、后 COMPLETE；进入前按块角色、wave 有效性和 helper 轮转判定。
+                if (this->HasDispatchCompleteGroups(currentWave)) {
+                    this->template ProcessDispatchWave<DispatchWavePhase::COMPLETE>(currentWave);
                 }
-                if (nextWaveBegin.begin.expertIdx < moeExpertPerRank_) {
-                    ExpertTokenRange nextDispatch =
-                        PlanTokenWave(nextWaveBegin.begin, static_cast<uint32_t>(groupTarget64));
-                    ReceiveDispatchTokenRange(nextDispatch);
-                    dispatchPrefetched = true;
+                if (this->IsDispatchSubmitter() && this->HasDispatchWaveRows(nextWave)) {
+                    this->template ProcessDispatchWave<DispatchWavePhase::SUBMIT>(nextWave);
                 }
             }
-        }
-
-        // 内层计算 wave：满 comm wave 预算的 gmmWavesPerCommunicationWave 个走正常路径，
-        // 最后不足的部分作为尾块处理。
-        for (uint64_t gmmWaveIdx = 0U;
-             gmmWaveIdx < gmmWavesPerCommunicationWave && currentWave.begin.expertIdx < moeExpertPerRank_;
-             ++gmmWaveIdx) {
-            // 单个计算 wave：GMM1、GMM2 使用同一 token 区间；GMM1 结束后的 block 游标用于固定角色共振。
             const uint32_t waveStartBlockIdx = startBlockIdx_;
             ProcessGmmTokenRange<AddrUpdateMode::GMM1>(currentWave, gmm1State, gmm1AddrInfo);
             const uint32_t gmm1EndBlockIdx = startBlockIdx_;
             ProcessGmmTokenRange<AddrUpdateMode::GMM2>(currentWave, gmm2State, gmm2AddrInfo);
-            communicationWave.end = currentWave.end;
+            combineRange.end = currentWave.end;
             AdjustStartBlockIdxForNextWave(currentWave, waveStartBlockIdx, gmm1EndBlockIdx);
-            // 当前计算 wave 的 GMM 调用结束后，再推进下一计算 wave 的边界。
-            currentWave = PlanTokenWave(currentWave.end, mGroupsPerWave_);
+            currentWave = nextWave;
         }
 
-        // 通信 wave 尾：以当前通信 wave 范围执行 Combine；WQE 可跨计算 wave 累积，尾批在此提交。
         if constexpr (g_coreType == AIV) {
-            ProcessCombineTokenRange(combineWaveBeginState, communicationWave);
+            ProcessCombineTokenRange(combineWaveBeginState, combineRange);
         }
     }
 }

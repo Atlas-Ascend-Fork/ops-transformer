@@ -60,10 +60,15 @@ HOST_DEVICE constexpr void SetTensorStorage(CclComputeLayoutParams& params, uint
     params.sharedActivationStorage = {MemoryLayoutDetail::FP8_BITS};
 }
 
+HOST_DEVICE constexpr CclStageRingConfig GetStageRingConfig(const CclComputeLayoutParams& params)
+{
+    return params.topoType == TOPO_TYPE_MTE ? CclStageRingConfig{} : CalcCclStageRingConfig(params);
+}
+
 HOST_DEVICE constexpr WorkspaceLayout MakeWorkspaceLayout(CclComputeLayoutParams params, uint8_t moeGmmMode,
                                                           uint8_t sharedGmmMode, bool alignCombineRows = false)
 {
-    params.ring = {};
+    params.ring = GetStageRingConfig(params);
     params.reserveGmm1Output = true;
     params.reserveCumsum = false;
     SetTensorStorage(params, moeGmmMode, sharedGmmMode);

@@ -21,7 +21,7 @@ __aicore__ inline void UpdateCombineGlobalBuffer(GMMAddrInfo& gmmAddrInfo, const
                                                  const WorkspaceLayout& workspace, GM_ADDR workspaceBase,
                                                  uint32_t combineSyncSlotCountPerExpert)
 {
-    UpdateMoeExpertCombineGlobalBuffer(workspace, workspaceBase, gmmAddrInfo, state);
+    gmmAddrInfo.gmm2OutGlobal = workspace.routed.gmm2Output.get_ptr(workspaceBase);
     gmmAddrInfo.gmm2CombineSyncCounter =
         (__gm__ int32_t*)workspace.urma.sync.combineCounters.get_ptr(workspaceBase) +
         static_cast<uint64_t>(state.expertIdx) * combineSyncSlotCountPerExpert * static_cast<uint64_t>(INT_CACHELINE);
@@ -50,6 +50,47 @@ __aicore__ inline WorkRange GetCombineRankRange(uint32_t expertIdx, uint32_t ori
     const int32_t rankStart = originRank == 0U ? expertStart : rankCounts[rankCountsOffset + originRank - 1U];
     const int32_t rankEnd = rankCounts[rankCountsOffset + originRank];
     return {static_cast<uint32_t>(rankStart - expertStart), static_cast<uint32_t>(rankEnd - rankStart)};
+}
+
+// Activation 按 wave 顺序写入。回绕时，旧槽可能跨多个专家，按旧专家完整的行数定位 GMM2 完成计数。
+template <TemplateMegaMoeLayeredTypeClass>
+__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::WaitForActivationSlots(uint64_t paddedRow,
+                                                                                              uint32_t sliceRows)
+{
+    const auto& workspace = params_.workspace.layout;
+    if (workspace.urma.waveRingRows == 0U || paddedRow < workspace.urma.waveRingRows) {
+        return;
+    }
+    const auto buffer = params_.workspace.base;
+    const auto counts = workspace.routing.recvCounts.get_ptr(buffer);
+    auto* counters = workspace.urma.sync.combineCounters.template get_ptr<int32_t>(buffer);
+    const uint64_t expertStride = params_.tilingData->compute.combineSyncSlotCountPerExpert * INT_CACHELINE;
+    const int32_t readyTiles = static_cast<int32_t>(Ops::Base::CeilDiv(k_, L1_TILE_N));
+    const uint32_t groupTarget = GetMGroupCountForRows(sliceRows, GMM1_TILE_M);
+    uint32_t groupCount = 0U;
+    // 每个激活 AIV 依次经过所有非空 slice。首次回绕从旧第 0 组起，此后新旧两侧推进相同组数。
+    auto& old = activationReleaseCursor_;
+    while (groupCount < groupTarget) {
+        const uint32_t expertRows =
+            GetExpertTokenCountFromWorkspace(counts, {blockIdx_, aicNum_}, moeExpertPerRank_, old.expertIdx);
+        if (expertRows == 0U) {
+            ++old.expertIdx;
+            continue;
+        }
+        const auto layout = CalcGroupSyncSlotLayout(expertRows, blockNum_);
+        auto* expertCounters = counters + old.expertIdx * expertStride;
+        const uint32_t firstGroup = old.tokenIndexInExpert / GMM1_TILE_M;
+        const uint32_t previousCount = groupCount;
+        AdvanceExpertTokenPositionInWave<GMM1_TILE_M>(expertRows, groupTarget, groupCount, old);
+        for (uint32_t i = 0; i < groupCount - previousCount; ++i) {
+            uint32_t firstSlot = 0U;
+            uint32_t slotCount = 0U;
+            GetGroupSyncSlotRange(firstGroup + i, layout, firstSlot, slotCount);
+            // 每个副本都由 AIC 在旧组的每块 GMM2 输出写完后累加，各 AIV 分散读取。
+            WaitUntilGmFlagAtLeast(GetCombineSyncCounterAddress(expertCounters, firstSlot + blockIdx_ % slotCount),
+                                   readyTiles);
+        }
+    }
 }
 
 /* 处理当前专家的一段结果行，等待对应 GMM2 分组完成，再构造普通写或去重贡献请求。 */
@@ -98,14 +139,21 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CombineTo
         GM_ADDR metaInfoAddr =
             workspace.routing.receivedTokenMetadata.get_ptr(buffer) +
             static_cast<uint64_t>(gmm2State.globalTokenStartIndex + currentRow) * META_INFO_SIZE * sizeof(int32_t);
+        const uint64_t packedRow = static_cast<uint64_t>(gmm2State.globalTokenStartIndex) + currentRow;
+        // gmm2PhysicalRow 是该行 GMM2 输出在 urma 环行区中的物理行：环复用 GMM2 输出时按 wave 内
+        // 补齐行对 waveRingRows 取模，否则就是逻辑 packedRow。Combine 按物理行读取 GMM2 输出。
+        const uint64_t gmm2PhysicalRow =
+            params_.tilingData->compute.ring.gmm2 ?
+                workspace.urma.GetWavePhysicalRow(packedRow, gmm2State.paddedTokenStartIndex + currentRow) :
+                packedRow;
         if constexpr (CombineServerDedup) {
-            CombineImpl::CombineServerDedupTokenGroup(currentRow, batchCount, k_, expertIdx, rankId_,
-                                                      gmmAddrInfo.gmm2OutGlobal, metaInfoAddr, params_, comm_,
+            CombineImpl::CombineServerDedupTokenGroup(static_cast<uint32_t>(gmm2PhysicalRow), batchCount, k_, expertIdx,
+                                                      rankId_, gmmAddrInfo.gmm2OutGlobal, metaInfoAddr, params_, comm_,
                                                       batchState);
         } else {
-            CombineImpl::CombineTokenGroup(combineQuantMode, currentRow, batchCount, k_, rankId_,
-                                           gmmAddrInfo.gmm2OutGlobal, metaInfoAddr, combineUbTensorSize_, params_,
-                                           comm_, batchState);
+            CombineImpl::CombineTokenGroup(combineQuantMode, static_cast<uint32_t>(gmm2PhysicalRow), batchCount, k_,
+                                           rankId_, gmmAddrInfo.gmm2OutGlobal, metaInfoAddr, combineUbTensorSize_,
+                                           params_, comm_, batchState);
         }
         processedCount += batchCount;
     }
@@ -139,6 +187,7 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CombineTo
         const WorkRange originRankRows = GetCombineRankRange(expertIdx, originRank, rankCounts);
         const WorkRange rowsToSend = IntersectWorkRanges(originRankRows, waveExpertRows);
         if (rowsToSend.count != 0U) {
+            batchState.hasRows = true;
             CombineTokensInRange<CombineServerDedup>(gmmAddrInfo, gmm2State, expertIdx, rowsToSend, batchState);
         }
     };
@@ -202,7 +251,53 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::ProcessCo
         CombineTokensOfExpert<CombineServerDedup>(combineAddrInfo, combineState, expertIdx,
                                                   WorkRange{rowBegin, rowEnd - rowBegin}, batchState);
     }
-    if (targetRank != rankId_ && batchState.pendingTokenCount != 0U) {
+    // 本 wave 对当前目标卡的所有写已完成，统一在此释放 Combine 读 epoch 并补交尾批。
+    ReleaseCombineReadEpochs<CombineServerDedup>(range, targetRank, batchState);
+}
+
+/*
+ * 完成当前 wave 对当前目标卡的结尾工作：wave 会被后续回绕复用时，对非本地且有行的目标卡用同一
+ * 批次做强保序尾读再 BatchCommit，确保本 wave 的写读完源行后才更新 epoch；本地目标或无行时
+ * 直接写本地 epoch。未进入释放路径时补交剩余尾批。
+ * 尾读必须在本 wave 全部写之后、同一 batch/归属核/注册窗口/发送队列内入队，顺序不能调整。
+ */
+template <TemplateMegaMoeLayeredTypeClass>
+template <bool CombineServerDedup>
+__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::ReleaseCombineReadEpochs(
+    const ExpertTokenRange& range, uint32_t targetRank, CombineBatchState& batchState)
+{
+    bool epochReleased = false;
+#if defined(MEGA_MOE_ARCH35_DEVICE)
+    if constexpr (!CombineServerDedup) {
+        const uint32_t wave = static_cast<uint32_t>(range.begin.paddedTokenIndex / GMM1_TILE_M) / mGroupsPerWave_;
+        if (wave < recycledCombineWaves_) {
+            epochReleased = true;
+            GM_ADDR flags =
+                params_.workspace.layout.urma.GetCombineReadEpochs(params_.workspace.base, wave, worldSize_);
+            auto* released = reinterpret_cast<__gm__ uint32_t*>(flags + targetRank * PEERMEM_SYNC_SLOT_SIZE);
+            if (targetRank != rankId_ && batchState.hasRows) {
+                /*
+                 * 尾读与本 wave 的所有写共用归属核、注册窗口及发送队列。
+                 * 即使先前满批已经提交，强保序尾读也在这些写读完源行后才更新本地 epoch。
+                 * 量化 Combine 的打包记录先由 MTE3 原地写回 GMM2 行，再由同一队列的 WQE 读出；
+                 * 尾读在它们之后入队，因此 epoch 释放点已覆盖量化发送尾部。Dispatch 回绕
+                 * 提交等待的正是该 epoch（见 SubmitAfterCombineReads），而不是旧组的激活就绪。
+                 */
+                const auto offset = params_.communication.layout.rankSync.offsetBytes +
+                                    rankId_ * PEERMEM_SYNC_SLOT_SIZE + LAYERED_ROUTE_INDEX_EPOCH_OFFSET;
+                comm_.ReadStrongNbiWithCqe(batchState.batchHandle, reinterpret_cast<GM_ADDR>(released),
+                                           GetRankWinAddrWithOffset(targetRank, offset), sizeof(uint32_t));
+                comm_.BatchCommit(batchState.batchHandle);
+            } else {
+                if (batchState.hasRows) {
+                    PipeFence<PIPE_MTE2, PIPE_S, SYNC_EVENT_ID4>(); // 等待本卡搬运或量化读完源行。
+                }
+                GmWrite(released, roundEpoch_);
+            }
+        }
+    }
+#endif
+    if (!epochReleased && targetRank != rankId_ && batchState.pendingTokenCount != 0U) {
         comm_.BatchCommit(batchState.batchHandle);
         batchState.pendingTokenCount = 0U;
     }

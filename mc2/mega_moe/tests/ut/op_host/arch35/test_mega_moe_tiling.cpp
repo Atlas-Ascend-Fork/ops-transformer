@@ -1273,19 +1273,18 @@ TEST_F(MegaMoeArch35TilingTest, BS128_NumMaxTokens256_URMA_WorkspaceUsesCapacity
     FinalizeTestLayoutParams(tilingData);
     MegaMoeImpl::WorkspaceLayout workspaceLayout(tilingData.compute);
     const int64_t actualRouteWorkspaceBytes =
-        workspaceLayout.urma.relaySendQueue.offsetBytes - workspaceLayout.urma.routeSend.offsetBytes;
+        workspaceLayout.urma.relaySendCounts.offsetBytes - workspaceLayout.urma.routeSend.offsetBytes;
     const int64_t capacityRouteSlotBytes =
         MegaMoeImpl::CalcLayeredRouteSlotBytes(tilingData.compute.numMaxTokensPerRank, tilingData.compute.topK);
     const int64_t expectedRouteWorkspaceBytes =
         Ops::Base::CeilAlign(static_cast<int64_t>(tilingData.compute.moeExpertPerRank) *
                                  tilingData.compute.epWorldSize * capacityRouteSlotBytes,
                              static_cast<int64_t>(MegaMoeImpl::ALIGN_512));
-    const int64_t actualRelayQueueBytes =
-        workspaceLayout.urma.remoteReadySnapshot.offsetBytes - workspaceLayout.urma.relaySendQueue.offsetBytes;
+    const int64_t actualRelayCountBytes =
+        workspaceLayout.urma.remoteReadySnapshot.offsetBytes - workspaceLayout.urma.relaySendCounts.offsetBytes;
     const int64_t serverNum = Ops::Base::CeilDiv<int64_t>(tilingData.compute.epWorldSize, tilingData.rankNumPerServer);
-    const int64_t expectedRelayQueueBytes = Ops::Base::CeilAlign(
-        serverNum * (MegaMoeImpl::ALIGN_32 + static_cast<int64_t>(tilingData.compute.bs) * MegaMoeImpl::ALIGN_32),
-        static_cast<int64_t>(MegaMoeImpl::ALIGN_512));
+    const int64_t expectedRelayCountBytes = Ops::Base::CeilAlign(serverNum * MegaMoeImpl::PEERMEM_SYNC_SLOT_SIZE,
+                                                                 static_cast<int64_t>(MegaMoeImpl::ALIGN_512));
     const int64_t localBsRouteSlotBytes =
         MegaMoeImpl::CalcLayeredRouteSlotBytes(tilingData.compute.bs, tilingData.compute.topK);
     const int64_t localBsRouteWorkspaceBytes =
@@ -1294,7 +1293,7 @@ TEST_F(MegaMoeArch35TilingTest, BS128_NumMaxTokens256_URMA_WorkspaceUsesCapacity
                              static_cast<int64_t>(MegaMoeImpl::ALIGN_512));
 
     EXPECT_EQ(actualRouteWorkspaceBytes, expectedRouteWorkspaceBytes);
-    EXPECT_EQ(actualRelayQueueBytes, expectedRelayQueueBytes);
+    EXPECT_EQ(actualRelayCountBytes, expectedRelayCountBytes);
     EXPECT_NE(actualRouteWorkspaceBytes, localBsRouteWorkspaceBytes);
 }
 
@@ -1713,9 +1712,9 @@ TEST_F(MegaMoeArch35TilingTest, ServerCombineModeDoesNotEnableMteDedup)
     FinalizeTestLayoutParams(tiling);
     EXPECT_TRUE(tiling.comm.serverCombineReduce);
     EXPECT_TRUE(tiling.comm.topkWeightsPrefetch);
-    EXPECT_FALSE(tiling.compute.ring.dispatch);
-    EXPECT_FALSE(tiling.compute.ring.gmm1);
-    EXPECT_FALSE(tiling.compute.ring.activation);
+    EXPECT_TRUE(tiling.compute.ring.dispatch);
+    EXPECT_TRUE(tiling.compute.ring.gmm1);
+    EXPECT_TRUE(tiling.compute.ring.activation);
     EXPECT_FALSE(tiling.compute.ring.gmm2);
 }
 
@@ -2005,7 +2004,8 @@ static void ExpectMteDedupLayouts(MegaMoeTilingData tilingData)
     FinalizeTestLayoutParams(tilingData);
     const MegaMoeImpl::WorkspaceLayout layout(tilingData.compute);
     const bool ringEnabled = tilingData.compute.ring.activation;
-    const bool dispatchRingEnabled = ringEnabled && tilingData.compute.dedupMode == 0;
+    const bool dispatchRingEnabled = ringEnabled && (MegaMoeImpl::IsLayeredTopology(tilingData.compute.topoType) ||
+                                                     tilingData.compute.dedupMode == 0);
     const bool gmm2RingEnabled = ringEnabled && !MegaMoeImpl::IsCombineDedupOn(tilingData.compute.dedupMode);
     EXPECT_EQ(tilingData.compute.ring.dispatch, dispatchRingEnabled);
     EXPECT_EQ(tilingData.compute.ring.gmm2, gmm2RingEnabled);
@@ -2073,15 +2073,16 @@ TEST_F(MegaMoeArch35TilingTest, MteRingsDedupKeepPersistentStageInputsAndOtherFa
     urmaData.compute.topoType = MegaMoeImpl::TOPO_TYPE_URMA;
     urmaData.rankNumPerServer = 2;
     FinalizeTestLayoutParams(urmaData);
-    EXPECT_FALSE(urmaData.compute.ring.activation);
+    constexpr int64_t ringRows = 3LL * 14LL * 256LL;
+    EXPECT_TRUE(urmaData.compute.ring.activation);
     EXPECT_EQ((urmaData.compute.ring.activation ? static_cast<int64_t>(urmaData.compute.ring.rows) :
                                                   urmaData.compute.maxOutputSize),
-              32768LL);
+              ringRows);
     MegaMoeImpl::WorkspaceLayout urma(urmaData.compute);
     const auto record = MegaMoeImpl::CalcTokenScaleLayout(urmaData.compute.h, urmaData.compute.dispatchInputStorage,
                                                           urmaData.compute.topK, urmaData.isTopkWeightsPrefetch);
     EXPECT_EQ(urma.urma.dispatchRecords.sizeBytes,
-              32768LL * Ops::Base::CeilAlign<int64_t>(record.tokenScaleBytes, 512));
+              ringRows * Ops::Base::CeilAlign<int64_t>(record.tokenScaleBytes, 512));
     EXPECT_EQ(urma.routed.gmm1Input.data.offsetBytes, MegaMoeImpl::INVALID_WORKSPACE_OFFSET);
     EXPECT_EQ(urma.routed.gmm1Input.scale.offsetBytes, MegaMoeImpl::INVALID_WORKSPACE_OFFSET);
     urmaData.compute.dedupMode = 3;
@@ -2271,7 +2272,7 @@ TEST_F(MegaMoeArch35TilingTest, WaveTunedWhitelistAdmitsMeasuredTiersAndFallsBac
     const uint32_t aicNum = 36U;
     const int64_t baseline = MegaMoeImpl::CalcMemoryMGroupsPerWave(4096, 4096, aicNum, 1);
 
-    // ── 三个实测档位：白名单放行，且档位倍数为 2048→×2、4096 与 8192→×3 ──
+    // ── 三个调优档位：白名单放行，且档位倍数为 2048→×2、4096 与 8192→×3 ──
     struct Tier {
         int64_t tokens;
         int64_t scale;
@@ -2394,12 +2395,13 @@ static void ExpectPreparedLayoutParams(MegaMoeTilingData tilingData)
                                                        MegaMoeImpl::IsCombineDedupOn(params.dedupMode) ||
                                                        MegaMoeImpl::IsServerCombineDedupOn(params.dedupMode));
     EXPECT_EQ(tilingData.comm.serverCombineReduce, MegaMoeImpl::IsServerCombineDedupOn(params.dedupMode));
-    const bool ringEnabled = params.topoType == MegaMoeImpl::TOPO_TYPE_MTE && !params.combineQuant &&
-                             params.mGroupsPerWave > 0 && params.maxOutputSize > 3LL * params.mGroupsPerWave * 256LL;
-    EXPECT_EQ(params.ring.gmm1, ringEnabled);
-    EXPECT_EQ(params.ring.activation, ringEnabled);
-    EXPECT_EQ(params.ring.dispatch, ringEnabled && params.dedupMode == 0);
-    EXPECT_EQ(params.ring.gmm2, ringEnabled && !MegaMoeImpl::IsCombineDedupOn(params.dedupMode));
+    const bool exceedsRing = params.mGroupsPerWave > 0 && params.maxOutputSize > 3LL * params.mGroupsPerWave * 256LL;
+    const bool mteRing = params.topoType == MegaMoeImpl::TOPO_TYPE_MTE && !params.combineQuant && exceedsRing;
+    const bool layeredRing = MegaMoeImpl::IsLayeredTopology(params.topoType) && exceedsRing;
+    EXPECT_EQ(params.ring.gmm1, layeredRing || mteRing);
+    EXPECT_EQ(params.ring.activation, layeredRing || mteRing);
+    EXPECT_EQ(params.ring.dispatch, layeredRing || (mteRing && params.dedupMode == 0));
+    EXPECT_EQ(params.ring.gmm2, mteRing && !MegaMoeImpl::IsCombineDedupOn(params.dedupMode));
     EXPECT_EQ(params.ring.rows, static_cast<uint64_t>(3LL * params.mGroupsPerWave * 256LL));
     if (params.topoType == MegaMoeImpl::TOPO_TYPE_MTE && MegaMoeImpl::IsCombineDedupOn(params.dedupMode)) {
         ExpectMteDedupLayouts(tilingData);

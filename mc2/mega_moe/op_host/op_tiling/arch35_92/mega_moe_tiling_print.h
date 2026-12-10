@@ -139,8 +139,9 @@ void PrintWorkspaceLayout(const WorkspaceLayout* layout, const char* nodeName)
     printBuffer("mte.dedupRowDescriptors", layout->mte.dedupRowDescriptors);
     printBuffer("urma.dispatchRecords", layout->urma.dispatchRecords);
     printBuffer("urma.dispatchReadEpochs", layout->urma.dispatchReadEpochs);
+    printBuffer("urma.combineReadEpochs", layout->urma.combineReadEpochs);
     printBuffer("urma.routeSend", layout->urma.routeSend);
-    printBuffer("urma.relaySendQueue", layout->urma.relaySendQueue);
+    printBuffer("urma.relaySendCounts", layout->urma.relaySendCounts);
     printBuffer("urma.remoteReadySnapshot", layout->urma.remoteReadySnapshot);
     printBuffer("urma.serverCombine.tokenIds", layout->urma.serverCombine.tokenIds);
     printBuffer("urma.serverCombine.tokenBitmaps", layout->urma.serverCombine.tokenBitmaps);

@@ -23,21 +23,19 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::UpdateGmm
     const bool TopkWeightsPrefetch = params_.tilingData->isTopkWeightsPrefetch;
     const auto& workspace = params_.workspace.layout;
     const auto& buffer = params_.workspace.base;
-    // 地址 = 专家前累计行数 + 专家内偏移；行相关项随行数线性增长，权重/flag 只依赖专家序号。
-    const uint64_t rows = static_cast<uint64_t>(state.globalTokenStartIndex) + rowOffsetInExpert;
+    const uint64_t packedRow = static_cast<uint64_t>(state.globalTokenStartIndex) + rowOffsetInExpert;
+    const uint64_t physicalRow =
+        workspace.urma.GetWavePhysicalRow(packedRow, state.paddedTokenStartIndex + rowOffsetInExpert);
     const uint32_t expertIdx = state.expertIdx;
     const uint64_t n = static_cast<uint64_t>(Get<N_VALUE>(state.problemShape));
     const uint64_t k = static_cast<uint64_t>(Get<K_VALUE>(state.problemShape));
-    const uint64_t activationCols = n / activationOutputDivisor_;
     const uint64_t scaleK = Ops::Base::CeilDiv(k, static_cast<uint64_t>(MXFP_DIVISOR_SIZE)) * MXFP_MULTI_BASE_SIZE;
-    const uint64_t scaleN =
-        Ops::Base::CeilDiv(activationCols, static_cast<uint64_t>(MXFP_DIVISOR_SIZE)) * MXFP_MULTI_BASE_SIZE;
     // guard 与 WorkspaceInfo 分配条件一致，由量化配置和 tiling data 保证同步。
     if (MoeQuantConfig::AXW_MODE == AxWMode::A8W4 || TopkWeightsPrefetch) {
-        gmmAddrInfo.gmm1OutGlobal = workspace.routed.gmm1Output.get_ptr(buffer) + rows * n * sizeof(bfloat16_t);
+        gmmAddrInfo.gmm1OutGlobal = workspace.routed.gmm1Output.get_ptr(buffer) + physicalRow * n * sizeof(bfloat16_t);
     }
     gmmAddrInfo.metaInfoGlobal = workspace.routing.receivedTokenMetadata.get_ptr(buffer);
-    gmmAddrInfo.aGlobal = workspace.urma.dispatchRecords.get_ptr(buffer) + rows * relayRecordBytes_;
+    gmmAddrInfo.aGlobal = workspace.urma.GetDispatchRecord(buffer, physicalRow);
     gmmAddrInfo.aScaleGlobal = gmmAddrInfo.aGlobal + mxQuantTokenAlignBytes_;
     gmmAddrInfo.bGlobal =
         GetExpertWeightAddr<Weight1Type>(params_.bGmAddr, params_.tilingData->isPerExpertWeightTensor, expertIdx,
@@ -45,11 +43,6 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::UpdateGmm
     gmmAddrInfo.bScaleGlobal =
         GetExpertWeightAddr<QuantScaleOutType>(params_.bScaleGmAddr, params_.tilingData->isPerExpertWeightTensor,
                                                expertIdx, static_cast<uint64_t>(expertIdx) * (n * scaleK));
-    if constexpr (g_coreType == AIV) {
-        AscendC::Coord<int64_t, int64_t> vecBaseOffset{static_cast<int64_t>(rows * activationCols / C_ELEMS_PER_BYTE),
-                                                       static_cast<int64_t>(rows * scaleN)};
-        epilogueOp_.UpdateGlobalAddr(vecBaseOffset);
-    }
     gmmAddrInfo.activationToGmm2Flag = (__gm__ int32_t*)workspace.sync.activationReady.get_ptr(buffer) +
                                        static_cast<uint64_t>(expertIdx) * dispatchFlagSlotsPerExpert_ +
                                        static_cast<uint64_t>(rowOffsetInExpert / GMM1_TILE_M) * INT_CACHELINE;
@@ -68,20 +61,21 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::UpdateGmm
 {
     const auto& workspace = params_.workspace.layout;
     const auto& buffer = params_.workspace.base;
-    // 地址 = 专家前累计行数 + 专家内偏移；行相关项随行数线性增长，权重/flag 只依赖专家序号。
     const uint64_t rows = static_cast<uint64_t>(state.globalTokenStartIndex) + rowOffsetInExpert;
+    const uint64_t inputRow = workspace.urma.GetWavePhysicalRow(rows, state.paddedTokenStartIndex + rowOffsetInExpert);
     const uint32_t expertIdx = state.expertIdx;
     const uint64_t k = static_cast<uint64_t>(Get<K_VALUE>(state.problemShape));
     const uint64_t activationCols = static_cast<uint64_t>(Get<N_VALUE>(state.problemShape)) / activationOutputDivisor_;
     const uint64_t scaleN =
         Ops::Base::CeilDiv(activationCols, static_cast<uint64_t>(MXFP_DIVISOR_SIZE)) * MXFP_MULTI_BASE_SIZE;
-    gmmAddrInfo.gmm2OutGlobal = workspace.routed.gmm2Output.get_ptr(buffer) + rows * k * sizeof(bfloat16_t);
+    const uint64_t outputRow = params_.tilingData->compute.ring.gmm2 ? inputRow : rows;
+    gmmAddrInfo.gmm2OutGlobal = workspace.routed.gmm2Output.get_ptr(buffer) + outputRow * k * sizeof(bfloat16_t);
     gmmAddrInfo.metaInfoGlobal =
         workspace.routing.receivedTokenMetadata.get_ptr(buffer) + rows * META_INFO_SIZE * sizeof(int32_t);
     gmmAddrInfo.aGlobal = workspace.routed.gmm2Input.data.get_ptr(buffer) +
-                          rows * activationCols / C_ELEMS_PER_BYTE * sizeof(ActivationType);
+                          inputRow * activationCols / C_ELEMS_PER_BYTE * sizeof(ActivationType);
     gmmAddrInfo.aScaleGlobal =
-        workspace.routed.gmm2Input.scale.get_ptr(buffer) + rows * scaleN * sizeof(QuantScaleOutType);
+        workspace.routed.gmm2Input.scale.get_ptr(buffer) + inputRow * scaleN * sizeof(QuantScaleOutType);
     gmmAddrInfo.bGlobal =
         GetExpertWeightAddr<Weight1Type>(params_.b2GmAddr, params_.tilingData->isPerExpertWeightTensor, expertIdx,
                                          static_cast<uint64_t>(expertIdx) * (k * activationCols / B_ELEMS_PER_BYTE));

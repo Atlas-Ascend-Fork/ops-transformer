@@ -290,6 +290,20 @@ struct WorkRange {
     uint32_t count = 0;
 };
 
+// 一个 M 组内记录连续；metadata 始终使用紧凑逻辑行。
+struct LayeredDispatchRows {
+    // 紧凑逻辑行：按实际 token 排布，不含二级 Dispatch 环的回绕偏移，供 metadata/计数表使用。
+    WorkRange logical;
+    // 环形物理行：logical 对应记录在二级 Dispatch 环行区中的实际起始行；两者只差环回绕偏移，
+    // Slice() 按逻辑行内的增量同步平移物理起点。
+    uint64_t recordStart;
+
+    __aicore__ inline LayeredDispatchRows Slice(const WorkRange& rows) const
+    {
+        return {rows, recordStart + (rows.start - logical.start)};
+    }
+};
+
 struct AivJobContext {
     uint32_t jobIndex;
     uint32_t totalJobs;

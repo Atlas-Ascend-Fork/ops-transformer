@@ -335,8 +335,7 @@ static void SetCclLayoutParams(MegaMoeTilingData* tilingData)
     compute.reserveGmm1Output = true;
     compute.reserveCumsum = isUrma;
     LayoutArch92::SetTensorStorage(compute, tilingData->moeGmmMode, tilingData->sharedGmmMode);
-    // Arch92 keeps its existing full-row workspace and execution policy.
-    compute.ring = {};
+    compute.ring = LayoutArch92::GetStageRingConfig(compute);
 
     auto& comm = tilingData->comm;
     comm.numMaxTokensPerRank = compute.numMaxTokensPerRank;

@@ -63,9 +63,8 @@ TEST(MegaMoeArch92UrmaLayout, KeepsFullGmm1AndFp8ActivationForAllExpertModes)
                 params.sharedExpertNum = shared;
                 params.activationOutputDivisor = divisor;
                 const auto layout = LayoutArch92::MakeWorkspaceLayout(params, mode, mode);
-                const auto communication = CalcUrmaCclCommLayout(MakeUrmaCommParams(params, IsA4W4GmmMode(mode)));
-                const auto recordStride =
-                    communication.dispatchReceive.sizeBytes / (params.numMaxTokensPerRank * params.serverNum);
+                // 此形状的二级 Dispatch 复用完整的 BF16 GMM2 行。
+                const auto recordStride = params.h * SIZE_BF_16;
                 EXPECT_EQ(layout.urma.dispatchRecords.sizeBytes, params.maxOutputSize * recordStride);
                 EXPECT_EQ(layout.routed.gmm1Input.data.sizeBytes, 0);
                 EXPECT_EQ(layout.routed.gmm1Input.scale.sizeBytes, 0);

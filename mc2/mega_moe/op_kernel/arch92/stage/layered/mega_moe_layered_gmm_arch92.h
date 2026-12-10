@@ -22,15 +22,16 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::UpdateGmm
 {
     const auto& workspace = params_.workspace.layout;
     const auto& buffer = params_.workspace.base;
-    // 地址 = 专家前累计行数 + 专家内偏移；行相关项随行数线性增长，权重/flag 只依赖专家序号。
-    const uint64_t rows = static_cast<uint64_t>(state.globalTokenStartIndex) + rowOffsetInExpert;
+    const uint64_t packedRow = static_cast<uint64_t>(state.globalTokenStartIndex) + rowOffsetInExpert;
+    const uint64_t physicalRow =
+        workspace.urma.GetWavePhysicalRow(packedRow, state.paddedTokenStartIndex + rowOffsetInExpert);
     const uint32_t expertIdx = state.expertIdx;
     const uint64_t n = static_cast<uint64_t>(Get<N_VALUE>(state.problemShape));
     const uint64_t k = static_cast<uint64_t>(Get<K_VALUE>(state.problemShape));
     const uint64_t scaleK = Ops::Base::CeilDiv(k, static_cast<uint64_t>(MXFP_DIVISOR_SIZE)) * MXFP_MULTI_BASE_SIZE;
-    gmmAddrInfo.gmm1OutGlobal = workspace.routed.gmm1Output.get_ptr(buffer) + rows * n * sizeof(bfloat16_t);
+    gmmAddrInfo.gmm1OutGlobal = workspace.routed.gmm1Output.get_ptr(buffer) + physicalRow * n * sizeof(bfloat16_t);
     gmmAddrInfo.metaInfoGlobal = workspace.routing.receivedTokenMetadata.get_ptr(buffer);
-    gmmAddrInfo.aGlobal = workspace.urma.dispatchRecords.get_ptr(buffer) + rows * relayRecordBytes_;
+    gmmAddrInfo.aGlobal = workspace.urma.GetDispatchRecord(buffer, physicalRow);
     gmmAddrInfo.aScaleGlobal = gmmAddrInfo.aGlobal + mxQuantTokenAlignBytes_;
     gmmAddrInfo.bGlobal =
         GetExpertWeightAddr<Weight1Type>(params_.bGmAddr, params_.tilingData->isPerExpertWeightTensor, expertIdx,
@@ -56,8 +57,8 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::UpdateGmm
 {
     const auto& workspace = params_.workspace.layout;
     const auto& buffer = params_.workspace.base;
-    // 地址 = 专家前累计行数 + 专家内偏移；行相关项随行数线性增长，权重/flag 只依赖专家序号。
     const uint64_t rows = static_cast<uint64_t>(state.globalTokenStartIndex) + rowOffsetInExpert;
+    const uint64_t inputRow = workspace.urma.GetWavePhysicalRow(rows, state.paddedTokenStartIndex + rowOffsetInExpert);
     const uint32_t expertIdx = state.expertIdx;
     const uint64_t k = static_cast<uint64_t>(Get<K_VALUE>(state.problemShape));
     const uint64_t activationCols = static_cast<uint64_t>(Get<N_VALUE>(state.problemShape)) / activationOutputDivisor_;
@@ -67,9 +68,9 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::UpdateGmm
     gmmAddrInfo.metaInfoGlobal =
         workspace.routing.receivedTokenMetadata.get_ptr(buffer) + rows * META_INFO_SIZE * sizeof(int32_t);
     gmmAddrInfo.aGlobal = workspace.routed.gmm2Input.data.get_ptr(buffer) +
-                          rows * activationCols / C_ELEMS_PER_BYTE * sizeof(ActivationType);
+                          inputRow * activationCols / C_ELEMS_PER_BYTE * sizeof(ActivationType);
     gmmAddrInfo.aScaleGlobal =
-        workspace.routed.gmm2Input.scale.get_ptr(buffer) + rows * scaleN * sizeof(QuantScaleOutType);
+        workspace.routed.gmm2Input.scale.get_ptr(buffer) + inputRow * scaleN * sizeof(QuantScaleOutType);
     gmmAddrInfo.bGlobal =
         GetExpertWeightAddr<Weight1Type>(params_.b2GmAddr, params_.tilingData->isPerExpertWeightTensor, expertIdx,
                                          static_cast<uint64_t>(expertIdx) * (k * activationCols / B_ELEMS_PER_BYTE));

@@ -33,12 +33,7 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::InitDispa
     mxQuantScaleAlignBytes_ = static_cast<uint32_t>(record.weightOffsetBytes - record.dataBytes);
     weightAlignBytes_ = static_cast<uint32_t>(record.weightBytes);
     mxQuantTokenScaleAlignBytes_ = static_cast<uint32_t>(record.tokenScaleBytes);
-    relayRecordBytes_ = static_cast<uint32_t>(CalcRelayRecordStride(record.tokenScaleBytes));
-    dispatchRelayQueueBytesPerServer_ =
-        static_cast<uint64_t>(ALIGN_32) + static_cast<uint64_t>(m_) * DISPATCH_RELAY_QUEUE_ENTRY_BYTES;
-    // 保留 GM 快照原有行宽，来源级 ready 轮询只使用行首一个 uint64_t。
-    uint64_t flagSnapshotBytes = static_cast<uint64_t>(DISPATCH_RECEIVE_BATCH_TOKEN_CAPACITY) * sizeof(uint64_t);
-    dispatchRelayFlagSnapshotBytesPerBlock_ = Ops::Base::CeilAlign(flagSnapshotBytes, static_cast<uint64_t>(ALIGN_512));
+    relayRecordStrideBytes_ = static_cast<uint32_t>(CalcRelayRecordStride(record.tokenScaleBytes));
 }
 
 // 每个 AIV 推进自己的同步计数。通知与批末 flag 读使用同一轮次。
@@ -68,6 +63,7 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::InitDispa
     expertTokenNumsOutTensor_ = reinterpret_cast<__ubuf__ int32_t*>(expertCountUbOffset);
     // 后续 Dispatch 接收从该地址申请 metadata 临时区。
     ubBufferUsedAddr_ = expertCountUbOffset + expertCountBufferBytes;
+    metaInfoTensor_ = reinterpret_cast<__ubuf__ int32_t*>(ubBufferUsedAddr_);
 }
 
 template <TemplateMegaMoeLayeredTypeClass>
@@ -131,8 +127,16 @@ __aicore__ inline uint32_t MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::GetRe
     return Ops::Base::CeilAlign(elements, static_cast<uint32_t>(INT32_PER_256B));
 }
 
+// Combine 读 epoch 缓冲是否已分配：Host 仅在环复用 GMM2 输出、且存在会被后续 wave 覆盖的行区时
+// 预留该区，此时 Combine 的尾读释放路径生效；未分配表示没有需要释放的 epoch 槽。
+template <TemplateMegaMoeLayeredTypeClass>
+__aicore__ inline bool MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::HasCombineReadEpochs() const
+{
+    return params_.workspace.layout.urma.combineReadEpochs.sizeBytes != 0;
+}
+
 // ===============================================================================================
-// ResetState：准备零缓冲，清理本卡计算同步标志、通信队列及 ready 状态。
+// ResetState：准备零缓冲，清理本卡计算同步标志、通信计数及 ready 状态。
 // ===============================================================================================
 template <TemplateMegaMoeLayeredTypeClass>
 __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::ResetState()
@@ -152,6 +156,13 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::ResetStat
     const WorkRange slots = GetBalancedWorkRange(slotCount, job);
     ResetWorkspaceRegionWithStride(slots, workspace.urma.dispatchReadEpochs.get_ptr(buffer), PEERMEM_SYNC_SLOT_SIZE,
                                    zerosUb, resetElements);
+    // Combine 读 epoch 区只在环复用 GMM2 输出时由 Host 预留；未分配时没有尾读释放路径，跳过清零。
+    if (HasCombineReadEpochs()) {
+        const auto count = static_cast<uint32_t>(workspace.urma.combineReadEpochs.sizeBytes / PEERMEM_SYNC_SLOT_SIZE);
+        ResetWorkspaceRegionWithStride(GetBalancedWorkRange(count, job),
+                                       workspace.urma.combineReadEpochs.get_ptr(buffer), PEERMEM_SYNC_SLOT_SIZE,
+                                       zerosUb, resetElements);
+    }
     PipeFence<PIPE_MTE3, PIPE_V, SYNC_EVENT_ID2>();
     FillUbVF(zerosUb, int32_t{0}, resetElements);
     PipeFence<PIPE_V, PIPE_MTE3, SYNC_EVENT_ID2>();
@@ -165,10 +176,10 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::ResetStat
     ResetWorkspaceRegion(readyRange, peermem.dispatchFlag.get_ptr(commBuffer), resetElements, zerosUb);
     // Server Combine 的连续 token 状态区。
     if (IsCombineServerDedupEnabled()) {
-        // 仅清两组列表的行头。普通 Combine 发送通知前会完整写入队列头。
+        // 清本轮有效 token 数和回传列表的行头。
         const WorkRange servers = GetBalancedWorkRange(serverNum_, job);
-        ResetWorkspaceRegionWithStride(servers, workspace.urma.relaySendQueue.get_ptr(buffer),
-                                       dispatchRelayQueueBytesPerServer_, zerosUb, resetElements);
+        ResetWorkspaceRegionWithStride(servers, workspace.urma.relaySendCounts.get_ptr(buffer), PEERMEM_SYNC_SLOT_SIZE,
+                                       zerosUb, resetElements);
         ResetWorkspaceRegionWithStride(
             servers, workspace.urma.serverCombine.tokenIds.get_ptr(buffer),
             CalcServerCombineTokenListStrideBytes(params_.tilingData->compute.numMaxTokensPerRank), zerosUb,
@@ -205,10 +216,11 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::LoadTopkW
 }
 
 template <TemplateMegaMoeLayeredTypeClass>
-__aicore__ inline uint64_t MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::DispatchRelayQueueServerOffset(
+__aicore__ inline GM_ADDR MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::GetRelaySendCountAddr(
     uint32_t targetServer) const
 {
-    return static_cast<uint64_t>(targetServer) * dispatchRelayQueueBytesPerServer_;
+    return params_.workspace.layout.urma.relaySendCounts.get_ptr(params_.workspace.base) +
+           static_cast<uint64_t>(targetServer) * PEERMEM_SYNC_SLOT_SIZE;
 }
 
 template <TemplateMegaMoeLayeredTypeClass>
@@ -218,7 +230,7 @@ __aicore__ inline uint64_t MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::Relay
     return (static_cast<uint64_t>(sourceServer) *
                 static_cast<uint64_t>(params_.tilingData->compute.numMaxTokensPerRank) +
             tokenId) *
-           static_cast<uint64_t>(relayRecordBytes_);
+           static_cast<uint64_t>(relayRecordStrideBytes_);
 }
 
 template <TemplateMegaMoeLayeredTypeClass>
@@ -301,31 +313,18 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::QuantizeL
 }
 
 template <TemplateMegaMoeLayeredTypeClass>
-__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::EnqueueDispatchRelayToken(uint32_t targetServer,
-                                                                                                 uint32_t tokenIdx)
-{
-    const auto& workspace = params_.workspace.layout;
-    const auto& buffer = params_.workspace.base;
-    GM_ADDR queueBase = workspace.urma.relaySendQueue.get_ptr(buffer) + DispatchRelayQueueServerOffset(targetServer);
-    __gm__ int32_t* countPtr = reinterpret_cast<__gm__ int32_t*>(queueBase);
-    int32_t slotIdx = AtomicAdd(countPtr, int32_t(1));
-    uint64_t metaOffset = ALIGN_32 + static_cast<uint64_t>(slotIdx) * DISPATCH_RELAY_QUEUE_ENTRY_BYTES;
-    __gm__ int32_t* metaPtr = reinterpret_cast<__gm__ int32_t*>(queueBase + metaOffset);
-    GmWrite(metaPtr, static_cast<int32_t>(tokenIdx));
-}
-
-template <TemplateMegaMoeLayeredTypeClass>
-__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::EnqueueDispatchRelayCandidates(
-    const LocalTensor<uint32_t>& masks, const WorkRange& tokenRange, const WorkRange& serverRange)
+__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CountDispatchRelayTokens(
+    const LocalTensor<uint32_t>& masks, uint32_t tokenCount, const WorkRange& serverRange)
 {
     constexpr uint32_t ROW_ELEMENTS = AscendC::GetVecLen() / sizeof(int32_t);
-    for (uint32_t token = 0; token < tokenRange.count; ++token) {
+    for (uint32_t token = 0; token < tokenCount; ++token) {
         for (uint32_t index = 0; index < serverRange.count; ++index) {
             uint32_t bitmapValue = masks.GetValue(token * ROW_ELEMENTS + index);
             if (bitmapValue == 0U) {
                 continue;
             }
-            EnqueueDispatchRelayToken(serverRange.start + index, tokenRange.start + token);
+            auto* count = reinterpret_cast<__gm__ int32_t*>(GetRelaySendCountAddr(serverRange.start + index));
+            AtomicAdd(count, int32_t(1));
         }
     }
 }
@@ -378,7 +377,7 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::PublishDi
  * 将按 token 产生的位图转为按 Server 连续排列，再由 MTE3 批量搬出。
  */
 template <TemplateMegaMoeLayeredTypeClass>
-__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::PrepareDispatchRelayQueues(
+__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::PrepareDispatchRelayBitmaps(
     const AivJobContext& job)
 {
     constexpr uint32_t ROW_ELEMENTS = AscendC::GetVecLen() / sizeof(int32_t);
@@ -392,7 +391,7 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::PrepareDi
     LocalTensor<uint32_t> masks(TPosition::VECCALC, ALIGN_512 + BUFFER_BYTES, BATCH_TOKENS * ROW_ELEMENTS);
     LocalTensor<uint32_t> transposedMasks(TPosition::VECCALC, ALIGN_512 + 2U * BUFFER_BYTES,
                                           BATCH_TOKENS * ROW_ELEMENTS);
-    BuildDispatchRelayQueues(topkIds, masks, transposedMasks, GetBalancedWorkRange(m_, job), BATCH_TOKENS);
+    BuildDispatchRelayBitmaps(topkIds, masks, transposedMasks, GetBalancedWorkRange(m_, job), BATCH_TOKENS);
 }
 
 template <TemplateMegaMoeLayeredTypeClass>
@@ -410,7 +409,7 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::LoadDispa
 }
 
 template <TemplateMegaMoeLayeredTypeClass>
-__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::BuildDispatchRelayQueues(
+__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::BuildDispatchRelayBitmaps(
     const LocalTensor<int32_t>& topkIds, const LocalTensor<uint32_t>& masks,
     const LocalTensor<uint32_t>& transposedMasks, const WorkRange& tokenRange, uint32_t batchTokens)
 {
@@ -442,7 +441,7 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::BuildDisp
             PublishDispatchRelayBitmaps(transposedMasks, batchRange, serverRange, rowElements);
             PipeNotify<PIPE_MTE3, PIPE_V>(static_cast<event_t>(SYNC_EVENT_ID2));
             PipeWait<PIPE_V, PIPE_S>(static_cast<event_t>(SYNC_EVENT_ID2));
-            EnqueueDispatchRelayCandidates(masks, batchRange, serverRange);
+            CountDispatchRelayTokens(masks, batchRange.count, serverRange);
             PipeNotify<PIPE_S, PIPE_V>(static_cast<event_t>(SYNC_EVENT_ID2));
         }
         PipeNotify<PIPE_V, PIPE_MTE2>(static_cast<event_t>(SYNC_EVENT_ID2));
@@ -457,13 +456,10 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::BuildDisp
 template <TemplateMegaMoeLayeredTypeClass>
 __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::PublishLocalDispatchRelayCount()
 {
-    const auto& workspace = params_.workspace.layout;
-    const auto& buffer = params_.workspace.base;
     const auto& peermem = params_.communication.layout;
     const auto& commBuffer = params_.communication.base;
     const uint32_t capacity = static_cast<uint32_t>(params_.tilingData->compute.numMaxTokensPerRank);
-    auto countPtr = reinterpret_cast<__gm__ int32_t*>(workspace.urma.relaySendQueue.get_ptr(buffer) +
-                                                      DispatchRelayQueueServerOffset(serverId_));
+    auto* countPtr = reinterpret_cast<__gm__ int32_t*>(GetRelaySendCountAddr(serverId_));
     const uint64_t encodedCount = static_cast<uint64_t>(GmRead(countPtr)) + 1U;
     const uint64_t countOffset = RelayFlagOffset(serverId_, capacity);
     GmWrite(reinterpret_cast<__gm__ uint64_t*>(peermem.sourceReady.get_ptr(commBuffer) + countOffset), encodedCount);
@@ -487,23 +483,20 @@ template <TemplateMegaMoeLayeredTypeClass>
 __aicore__ inline GM_ADDR MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::PrepareDispatchReadySource(
     uint32_t targetServer)
 {
-    const auto& workspace = params_.workspace.layout;
-    const auto& buffer = params_.workspace.base;
     const auto& peermem = params_.communication.layout;
     const auto& commBuffer = params_.communication.base;
-    GM_ADDR queueHeader = workspace.urma.relaySendQueue.get_ptr(buffer) + DispatchRelayQueueServerOffset(targetServer);
-    GM_ADDR readySource = queueHeader;
+    GM_ADDR readySource = GetRelaySendCountAddr(targetServer);
     if (IsCombineServerDedupEnabled()) {
         // Combine 仍按有效路由 token 数建表，不能把全量 m_ 或布尔 1 作为尾部 count。
         const uint64_t encodedCount =
-            static_cast<uint64_t>(GmRead(reinterpret_cast<__gm__ int32_t*>(queueHeader))) + 1U;
+            static_cast<uint64_t>(GmRead(reinterpret_cast<__gm__ int32_t*>(readySource))) + 1U;
         readySource = peermem.sourceReady.get_ptr(commBuffer) + DispatchBulkReadyFlagOffset(targetServer);
         GmWrite(reinterpret_cast<__gm__ uint64_t*>(readySource), encodedCount);
     } else {
-        // 普通模式不再构造队列，复用每个目标独立的 32B header 保存稳定通知源。
+        // 普通模式直接用目标 Server 的槽保存稳定通知源。
         GmWrite(reinterpret_cast<__gm__ uint64_t*>(readySource), uint64_t(1));
     }
-    // 通知 DMA 直接读 GM；在途期间 sourceReady 尾槽和普通模式 header 都不再改写。
+    // 通知 DMA 直接读 GM，通知源在本轮内保持稳定。
     GmDataBarrier();
     return readySource;
 }
@@ -515,7 +508,7 @@ __aicore__ inline TransferRegion MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>:
     const auto& peermem = params_.communication.layout;
     const uint64_t offset = peermem.dispatchReceive.offsetBytes + RelayTokenOffset(serverId_, 0U);
     return {GetRankWinAddrWithOffset(relayRank, offset), GetRankWinAddrWithOffset(rankId_, offset),
-            static_cast<uint64_t>(m_) * relayRecordBytes_};
+            static_cast<uint64_t>(m_) * relayRecordStrideBytes_};
 }
 
 // 同一中继的 token 和可选去重位图共用数据批，尾批在发布 ready 前提交。
@@ -619,7 +612,7 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::EnsureDis
         const auto& workspace = params_.workspace.layout;
         const auto& buffer = params_.workspace.base;
         GM_ADDR snapshotAddr = workspace.urma.remoteReadySnapshot.get_ptr(buffer) +
-                               static_cast<uint64_t>(blockIdx_) * dispatchRelayFlagSnapshotBytesPerBlock_;
+                               static_cast<uint64_t>(blockIdx_) * PEERMEM_SYNC_SLOT_SIZE;
         Channel channel = comm_.GetChannel(relayRank);
         // 只使用独立 GM 快照，不覆盖尚待消费的 Gather 结果或批次 metadata。
         // Drain 确认本次 DMA 已完成；GmRead 绕过 Scalar DCache 读取最新标志。
@@ -684,13 +677,25 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::ExportExp
         reinterpret_cast<__gm__ int32_t*>(workspace.sync.countsReady.get_ptr(buffer)) +
         static_cast<uint64_t>(blockIdx_) * INT_CACHELINE;
     GmWrite(tokenCountReadyFlag, static_cast<int32_t>(1));
+#if defined(MEGA_MOE_ARCH35_DEVICE)
+    if (params_.tilingData->compute.ring.gmm2) {
+        uint64_t groups = 0;
+        for (uint32_t expert = 0; expert < moeExpertPerRank_; ++expert) {
+            groups += GetMGroupCountForRows(static_cast<uint32_t>(expertTokenNumsOutTensor_[expert]), GMM1_TILE_M);
+        }
+        const uint32_t waves =
+            static_cast<uint32_t>(Ops::Base::CeilDiv(groups, static_cast<uint64_t>(mGroupsPerWave_)));
+        recycledCombineWaves_ = waves > gmm2RingWaves_ ? waves - gmm2RingWaves_ : 0U;
+    }
+#endif
 }
 
+#if defined(MEGA_MOE_ARCH92_DEVICE)
 template <TemplateMegaMoeLayeredTypeClass>
 __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::PrepareExpertTokenCountTable()
 {
     ExportExpertTokenCountTable();
-    // 缓存仅由本核 AIV1 消费，先发布整表就绪，再用 VF 完成元数据统计，避免延后其他角色读取计数。
+    // Arch92 的 AIV 按总 wave 数合批 Combine，计数表发布后再做统计。
     // VF 复用 metadata 区前缀：result[0] 为 totalMGroups，result[8] 为最后非空专家下标。
     auto* waveMetaTensor = reinterpret_cast<__ubuf__ int32_t*>(ubBufferUsedAddr_);
     ComputeLayeredWaveMetaVF(expertTokenNumsOutTensor_, waveMetaTensor, moeExpertPerRank_);
@@ -705,6 +710,7 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::PrepareEx
         ++gmmWaveCount_;
     }
 }
+#endif
 
 template <TemplateMegaMoeLayeredTypeClass>
 __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::UpdateLocalRelayWeight(
@@ -746,8 +752,10 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::LoadLocal
 //   drain: 收尾不再发新 MTE2，只等待 MTE3 完成。
 // ============================================================================
 template <TemplateMegaMoeLayeredTypeClass>
-__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CopyTokensFromLocalRelay(
-    int32_t rowDstOffsetInCore, uint32_t srcServer, int32_t copyNum, uint32_t copyBytes)
+__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CopyTokensFromLocalRelay(uint64_t recordStart,
+                                                                                                uint32_t srcServer,
+                                                                                                int32_t copyNum,
+                                                                                                uint32_t copyBytes)
 {
     constexpr TEventID kBufEvents[DISPATCH_COPY_BUFFER_COUNT] = {EVENT_ID1, EVENT_ID2, EVENT_ID3, EVENT_ID4, EVENT_ID5};
     for (int32_t bufferIdx = 0; bufferIdx < DISPATCH_COPY_BUFFER_COUNT; ++bufferIdx) {
@@ -763,7 +771,9 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CopyToken
         LoadLocalRelayToken(srcServer, static_cast<uint32_t>(tokenIndex), copySlot, copyBytes, eventId);
     }
 
-    GM_ADDR records = params_.workspace.layout.urma.dispatchRecords.get_ptr(params_.workspace.base);
+    const auto& urma = params_.workspace.layout.urma;
+    GM_ADDR dst = urma.GetDispatchRecord(params_.workspace.base, recordStart);
+    const uint32_t dstStride = urma.dispatchRecordStrideBytes;
     for (int32_t copyIdx = 0; copyIdx < copyNum; ++copyIdx) {
         int32_t outIdx = copyIdx % DISPATCH_COPY_BUFFER_COUNT;
         TEventID eventId = kBufEvents[outIdx];
@@ -771,8 +781,8 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CopyToken
 
         __ubuf__ uint8_t* copySlot = copyBufferBase_ + outIdx * mxQuantTokenScaleAlignBytes_;
         UpdateLocalRelayWeight(copyIdx, copySlot, eventId);
-        const uint64_t row = static_cast<uint64_t>(rowDstOffsetInCore) + copyIdx;
-        CopyUbToGm(records + row * relayRecordBytes_, copySlot, copyBytes);
+        CopyUbToGm(dst, copySlot, copyBytes);
+        dst += dstStride;
         PipeNotify<PIPE_MTE3, PIPE_MTE2>(eventId);
 
         int32_t nextIdx = copyIdx + DISPATCH_COPY_BUFFER_COUNT;
@@ -792,20 +802,20 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CopyToken
 // TopK 权重预取开启时，按路由的 topK 槽将已读回的权重填入 metadata。
 template <TemplateMegaMoeLayeredTypeClass>
 __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::UpdateRemoteDispatchWeights(
-    const WorkRange& rows)
+    const LayeredDispatchRows& rows)
 {
     const auto& workspace = params_.workspace.layout;
     const auto& buffer = params_.workspace.base;
     GM_ADDR weightsBase =
-        workspace.urma.dispatchRecords.get_ptr(buffer) + mxQuantTokenAlignBytes_ + mxQuantScaleAlignBytes_;
-    for (uint32_t index = 0; index < rows.count; ++index) {
+        workspace.urma.GetDispatchRecord(buffer, rows.recordStart) + mxQuantTokenAlignBytes_ + mxQuantScaleAlignBytes_;
+    const uint32_t stride = workspace.urma.dispatchRecordStrideBytes;
+    for (uint32_t index = 0; index < rows.logical.count; ++index) {
         auto* record = metaInfoTensor_ + index * INT32_PER_256B;
         if (static_cast<uint32_t>(record[RANK_ID]) % rankNumPerServer_ == rankIdInServer_) {
             continue; // 本地中继搬出 metadata 前已回填权重。
         }
-        const uint64_t dstRow = static_cast<uint64_t>(rows.start) + index;
         uint32_t topkIndex = static_cast<uint32_t>(record[LAYERED_ROUTE_INDEX]) % topK_;
-        auto* weights = reinterpret_cast<__gm__ int32_t*>(weightsBase + dstRow * relayRecordBytes_);
+        auto* weights = reinterpret_cast<__gm__ int32_t*>(weightsBase + static_cast<uint64_t>(index) * stride);
         record[WEIGHT_INDEX] = GmRead(weights + topkIndex);
     }
 }
@@ -813,12 +823,10 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::UpdateRem
 template <TemplateMegaMoeLayeredTypeClass>
 template <typename IndexType>
 __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CopyLocalDispatchTokens(
-    int32_t dstRow, int32_t srcRank, int32_t tokenCount, __ubuf__ IndexType* indices)
+    const LayeredDispatchRows& rows, int32_t srcRank, __ubuf__ IndexType* indices)
 {
     const bool TopkWeightsPrefetch = params_.tilingData->isTopkWeightsPrefetch;
-    if (tokenCount <= 0) {
-        return;
-    }
+    const int32_t tokenCount = static_cast<int32_t>(rows.logical.count);
     uint32_t copyBytes = mxQuantTokenScaleAlignBytes_;
     if (!TopkWeightsPrefetch) {
         // mode4 一级记录仍保留中继归约所需权重，二级只搬 token 和 scale。
@@ -834,9 +842,9 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CopyLocal
         record[LAYERED_ROUTE_INDEX] = topkIndex;
     }
 
-    CopyTokensFromLocalRelay(dstRow, srcServer, tokenCount, copyBytes);
+    CopyTokensFromLocalRelay(rows.recordStart, srcServer, tokenCount, copyBytes);
     PipeFence<PIPE_S, PIPE_MTE3, SYNC_EVENT_ID3>();
-    CopyUbToGm((metadataGm_ + static_cast<uint64_t>(dstRow) * INT32_PER_256B), metaInfoTensor_,
+    CopyUbToGm(metadataGm_ + static_cast<uint64_t>(rows.logical.start) * INT32_PER_256B, metaInfoTensor_,
                (tokenCount * INT32_PER_256B) * sizeof(int32_t));
     PipeFence<PIPE_MTE3, PIPE_S, SYNC_EVENT_ID3>();
 }
@@ -858,41 +866,41 @@ __aicore__ inline __ubuf__ uint8_t* MegaMoeLayered<TemplateMegaMoeLayeredTypeFun
 // 每个来源的目标行连续。metadata 须先写回，完成核可能与提交核使用不同的 UB。
 template <TemplateMegaMoeLayeredTypeClass>
 __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::ReadRemoteDispatchSource(
-    uint32_t expert, uint32_t srcRank, const WorkRange& rows, uint32_t indexStart, GM_ADDR relayRecords,
+    uint32_t expert, uint32_t srcRank, const LayeredDispatchRows& rows, uint32_t indexStart, GM_ADDR relayRecords,
     BatchHandle& batch)
 {
-    const TopkIndexUbView route{LoadDispatchGroupIndices(expert, srcRank, indexStart, rows.count),
+    const TopkIndexUbView route{LoadDispatchGroupIndices(expert, srcRank, indexStart, rows.logical.count),
                                 routeIndexTypeBytes_};
-    GM_ADDR records = params_.workspace.layout.urma.dispatchRecords.get_ptr(params_.workspace.base) +
-                      static_cast<uint64_t>(rows.start) * relayRecordBytes_;
+    const auto& urma = params_.workspace.layout.urma;
+    GM_ADDR dst = urma.GetDispatchRecord(params_.workspace.base, rows.recordStart);
+    const uint32_t dstStride = urma.dispatchRecordStrideBytes;
     const uint32_t readBytes = mxQuantTokenAlignBytes_ + mxQuantScaleAlignBytes_ +
                                (params_.tilingData->isTopkWeightsPrefetch ? weightAlignBytes_ : 0U);
     const uint32_t server = srcRank / rankNumPerServer_;
-    for (uint32_t index = 0; index < rows.count; ++index) {
+    for (uint32_t index = 0; index < rows.logical.count; ++index) {
         const int32_t topkIndex = route.Read(index);
         __ubuf__ int32_t* record = metaInfoTensor_ + index * INT32_PER_256B;
         record[RANK_ID] = static_cast<int32_t>(srcRank);
         record[LAYERED_ROUTE_INDEX] = topkIndex;
         GM_ADDR source = relayRecords + RelayTokenOffset(server, static_cast<uint32_t>(topkIndex) / topK_);
-        comm_.ReadRelaxedNbi(batch, records + static_cast<uint64_t>(index) * relayRecordBytes_, source, readBytes);
+        comm_.ReadRelaxedNbi(batch, dst, source, readBytes);
+        dst += dstStride;
     }
     PipeFence<PIPE_S, PIPE_MTE3, SYNC_EVENT_ID3>();
-    CopyUbToGm(metadataGm_ + static_cast<uint64_t>(rows.start) * INT32_PER_256B, metaInfoTensor_,
-               rows.count * INT32_PER_256B * sizeof(int32_t));
+    CopyUbToGm(metadataGm_ + static_cast<uint64_t>(rows.logical.start) * INT32_PER_256B, metaInfoTensor_,
+               rows.logical.count * INT32_PER_256B * sizeof(int32_t));
     PipeFence<PIPE_MTE3, PIPE_S, SYNC_EVENT_ID3>();
 }
 
 template <TemplateMegaMoeLayeredTypeClass>
-__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CopyLocalDispatchGroup(uint32_t expert,
-                                                                                              const WorkRange& rows,
-                                                                                              uint32_t firstRank,
-                                                                                              uint32_t endRank)
+__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CopyLocalDispatchGroup(
+    uint32_t expert, const LayeredDispatchRows& rows, uint32_t firstRank, uint32_t endRank)
 {
     for (uint32_t rank = firstRank; rank < endRank; rank += rankNumPerServer_) {
         const uint32_t slot = expert * worldSize_ + rank;
         const uint32_t begin = slot == 0U ? 0U : static_cast<uint32_t>(cumsumInfoTensor_[slot - 1U]);
         const uint32_t end = static_cast<uint32_t>(cumsumInfoTensor_[slot]);
-        const WorkRange sourceRows = IntersectWorkRanges(rows, {begin, end - begin});
+        const WorkRange sourceRows = IntersectWorkRanges(rows.logical, {begin, end - begin});
         if (sourceRows.count == 0U) {
             continue;
         }
@@ -901,19 +909,18 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CopyLocal
             EnsureDispatchSourceReady(rankId_, server);
         }
         __ubuf__ uint8_t* indices = LoadDispatchGroupIndices(expert, rank, sourceRows.start - begin, sourceRows.count);
+        const auto dst = rows.Slice(sourceRows);
         if (routeIndexTypeBytes_ == sizeof(int16_t)) {
-            CopyLocalDispatchTokens(sourceRows.start, rank, sourceRows.count,
-                                    reinterpret_cast<__ubuf__ int16_t*>(indices));
+            CopyLocalDispatchTokens(dst, rank, reinterpret_cast<__ubuf__ int16_t*>(indices));
         } else {
-            CopyLocalDispatchTokens(sourceRows.start, rank, sourceRows.count,
-                                    reinterpret_cast<__ubuf__ int32_t*>(indices));
+            CopyLocalDispatchTokens(dst, rank, reinterpret_cast<__ubuf__ int32_t*>(indices));
         }
     }
 }
 
 template <TemplateMegaMoeLayeredTypeClass>
 __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::ReadRemoteDispatchGroup(
-    uint32_t expert, const WorkRange& rows, const WorkRange& ranks, uint32_t firstRank, uint32_t relayRank,
+    uint32_t expert, const LayeredDispatchRows& rows, const WorkRange& ranks, uint32_t firstRank, uint32_t relayRank,
     __gm__ uint32_t* flag)
 {
     const uint32_t endRank = ranks.start + ranks.count;
@@ -942,9 +949,10 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::ReadRemot
             const uint32_t slot = expert * worldSize_ + rank;
             const uint32_t begin = slot == 0U ? 0U : static_cast<uint32_t>(cumsumInfoTensor_[slot - 1U]);
             const uint32_t end = static_cast<uint32_t>(cumsumInfoTensor_[slot]);
-            const WorkRange sourceRows = IntersectWorkRanges(rows, {begin, end - begin});
+            const WorkRange sourceRows = IntersectWorkRanges(rows.logical, {begin, end - begin});
             if (sourceRows.count != 0U) {
-                ReadRemoteDispatchSource(expert, rank, sourceRows, sourceRows.start - begin, relayRecords, batch);
+                ReadRemoteDispatchSource(expert, rank, rows.Slice(sourceRows), sourceRows.start - begin, relayRecords,
+                                         batch);
             }
         }
         GM_ADDR epoch = relayWindow + peermem.rankSync.offsetBytes +
@@ -959,7 +967,8 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::ReadRemot
 
 template <TemplateMegaMoeLayeredTypeClass>
 __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::SubmitDispatchRecordGroup(
-    uint32_t expert, const WorkRange& rows, const WorkRange& ranks, uint32_t relativeBlock, __gm__ uint32_t* flags)
+    uint32_t expert, const LayeredDispatchRows& rows, const WorkRange& ranks, uint32_t relativeBlock,
+    __gm__ uint32_t* flags)
 {
     const uint32_t endRank = ranks.start + ranks.count;
     const uint32_t firstServerRank = ranks.start - ranks.start % rankNumPerServer_;
@@ -977,6 +986,33 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::SubmitDis
             ReadRemoteDispatchGroup(expert, rows, ranks, firstRank, relayRank, flag);
         }
     }
+}
+
+template <TemplateMegaMoeLayeredTypeClass>
+__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::WaitForDispatchSlot(uint64_t paddedRow)
+{
+    const auto& workspace = params_.workspace.layout;
+    const auto buffer = params_.workspace.base;
+    if (workspace.urma.waveRingRows == 0 || paddedRow < workspace.urma.waveRingRows) {
+        return;
+    }
+    // 各提交核按相同顺序遍历全部 M 组。首次回绕消费第 0 组，以后每复用一个槽推进一组。
+    uint32_t groupCount = 0;
+    const auto old =
+        PlanNextExpertTokenRangeInWave<GMM1_TILE_M>(workspace.routing.recvCounts.get_ptr(buffer), {blockIdx_, aicNum_},
+                                                    moeExpertPerRank_, 1U, groupCount, dispatchReleaseCursor_);
+    const uint32_t rows = static_cast<uint32_t>(old.end.globalTokenIndex - old.begin.globalTokenIndex);
+    // topk 权重前移的激活按 128 行子块执行；等待计数也按 128 行折算，使旧组每个子块
+    // 的激活发布（含权重消费与 reserveGmm1Output 的 GM 输出读取）都计入覆写前等待，
+    // 等价于 MTE 路径用 gmm1ConsumedEpoch 保护的 GMM1 输出槽复用。
+    const uint32_t tileM = params_.tilingData->isTopkWeightsPrefetch ? L1_TILE_M_128 : GMM1_TILE_M;
+    const uint32_t target = GetActivationGroupTileCount(rows, tileM, commonConfig_.gmm1OutputDim);
+    const uint64_t flagOffset = static_cast<uint64_t>(old.begin.expertIdx) * dispatchFlagSlotsPerExpert_ +
+                                static_cast<uint64_t>(old.begin.tokenIndexInExpert / GMM1_TILE_M) * INT_CACHELINE;
+    // 旧组的激活 tile 全部发布后，输入记录和 GMM1 GM 输出都已读完。新 GMM1 等待新组 Dispatch 就绪后才写。
+    WaitUntilGmFlagEquals(workspace.sync.activationReady.template get_ptr<int32_t>(buffer) + flagOffset,
+                          static_cast<int32_t>(target));
+    dispatchReleaseCursor_ = old.end;
 }
 
 template <TemplateMegaMoeLayeredTypeClass>
@@ -1004,7 +1040,10 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::SubmitDis
             while (rankEnd < group.start + group.count) {
                 rankEnd = static_cast<uint32_t>(ends[++rank]);
             }
-            SubmitDispatchRecordGroup(expert, group, {firstRank, rank - firstRank + 1U}, relativeBlock,
+            const uint64_t paddedRow = static_cast<uint64_t>(groupIndex) * L1_TILE_M_256;
+            WaitForDispatchSlot(paddedRow);
+            const auto recordRow = params_.workspace.layout.urma.GetWavePhysicalRow(group.start, paddedRow);
+            SubmitDispatchRecordGroup(expert, {group, recordRow}, {firstRank, rank - firstRank + 1U}, relativeBlock,
                                       epochs + groupIndex * groupStride);
         }
         expertBegin = expertEnd;
@@ -1013,12 +1052,12 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::SubmitDis
 
 template <TemplateMegaMoeLayeredTypeClass>
 __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CompleteDispatchRecordGroup(
-    const WorkRange& rows, __gm__ uint32_t* flags, __gm__ int32_t* ready)
+    const LayeredDispatchRows& rows, __gm__ uint32_t* flags, __gm__ int32_t* ready)
 {
     WaitForDispatchReadEpochs(flags);
     if (params_.tilingData->isTopkWeightsPrefetch) {
-        __gm__ int32_t* metadata = metadataGm_ + static_cast<uint64_t>(rows.start) * INT32_PER_256B;
-        const uint32_t bytes = rows.count * INT32_PER_256B * sizeof(int32_t);
+        __gm__ int32_t* metadata = metadataGm_ + static_cast<uint64_t>(rows.logical.start) * INT32_PER_256B;
+        const uint32_t bytes = rows.logical.count * INT32_PER_256B * sizeof(int32_t);
         CopyGmToUb(metaInfoTensor_, metadata, bytes, GmLoadCacheMode::NORMAL_FIRST_VICTIM, true);
         PipeFence<PIPE_MTE2, PIPE_S, SYNC_EVENT_ID3>();
         UpdateRemoteDispatchWeights(rows);
@@ -1026,12 +1065,12 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CompleteD
         CopyUbToGm(metadata, metaInfoTensor_, bytes);
         PipeFence<PIPE_MTE3, PIPE_S, SYNC_EVENT_ID3>();
     }
-    atomicAdd(ready, static_cast<int32_t>(rows.count));
+    atomicAdd(ready, static_cast<int32_t>(rows.logical.count));
 }
 
 template <TemplateMegaMoeLayeredTypeClass>
 __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CompleteDispatchWaveGroups(
-    const WorkRange& experts, const WorkRange& waveRows, uint32_t groupIndex, const AivJobContext& job,
+    const WorkRange& experts, const WorkRange& waveRows, uint32_t groupIndex, uint32_t nextGroup, uint32_t groupStep,
     __gm__ uint32_t* epochs)
 {
     const uint32_t firstSlot = experts.start * worldSize_;
@@ -1039,20 +1078,20 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CompleteD
     __gm__ int32_t* ready =
         params_.workspace.layout.sync.dispatchReady.template get_ptr<int32_t>(params_.workspace.base);
     const uint64_t groupStride = static_cast<uint64_t>(rankNumPerServer_) * INT_CACHELINE;
-    // 全局组号决定确认核，跨专家或跨 wave 时继续同一次轮转。
-    uint32_t nextGroup = groupIndex + (job.jobIndex + job.totalJobs - groupIndex % job.totalJobs) % job.totalJobs;
     for (uint32_t expert = experts.start; expert < experts.start + experts.count; ++expert) {
         const uint32_t expertEnd = static_cast<uint32_t>(cumsumInfoTensor_[(expert + 1U) * worldSize_ - 1U]);
         const WorkRange rows = IntersectWorkRanges(waveRows, {expertBegin, expertEnd - expertBegin});
         const uint32_t endGroup = groupIndex + Ops::Base::CeilDiv(rows.count, static_cast<uint32_t>(L1_TILE_M_256));
         const uint32_t expertGroup = (rows.start - expertBegin) / L1_TILE_M_256;
         __gm__ int32_t* expertReady = ready + static_cast<uint64_t>(expert) * dispatchFlagSlotsPerExpert_;
-        for (; nextGroup < endGroup; nextGroup += job.totalJobs) {
+        for (; nextGroup < endGroup; nextGroup += groupStep) {
             const uint32_t groupOffset = nextGroup - groupIndex;
             const uint32_t offset = groupOffset * L1_TILE_M_256;
             const uint32_t remaining = rows.count - offset;
             const WorkRange group{rows.start + offset, remaining < L1_TILE_M_256 ? remaining : L1_TILE_M_256};
-            CompleteDispatchRecordGroup(group, epochs + nextGroup * groupStride,
+            const uint64_t paddedRow = static_cast<uint64_t>(nextGroup) * L1_TILE_M_256;
+            const auto recordRow = params_.workspace.layout.urma.GetWavePhysicalRow(group.start, paddedRow);
+            CompleteDispatchRecordGroup({group, recordRow}, epochs + nextGroup * groupStride,
                                         expertReady + (expertGroup + groupOffset) * INT_CACHELINE);
         }
         groupIndex = endGroup;
@@ -1060,37 +1099,110 @@ __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::CompleteD
     }
 }
 
+// ===============================================================================================
+// 两级 Dispatch（SUBMIT/COMPLETE）的块角色助手：
+// - 提交核（dispatchRelativeBlock_ < rankNumPerServer_）把本 wave 的各组写到对应中继，含回绕前
+//   等待旧槽释放；确认核在 peer 读完该组后累加本地 ready 计数。
+// - 有额外 AIV 时由它们确认，否则提交核兼任确认核；确认按全局组号在 helper 核间轮转，小 wave 中
+//   没有分到组的核可直接进入激活。
+// - wave 有效性由 HasDispatchWaveRows 统一判断（空 wave 或起始行已越过输出容量时两级都无事可做）。
+// 约定：调用方先用这些判定确认角色和 wave 有效，再进入 ProcessDispatchWave；函数内部不再判返回。
+// ===============================================================================================
 template <TemplateMegaMoeLayeredTypeClass>
-__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::ReceiveDispatchTokenRange(
+__aicore__ inline bool MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::IsDispatchSubmitter() const
+{
+    return dispatchRelativeBlock_ < rankNumPerServer_;
+}
+
+template <TemplateMegaMoeLayeredTypeClass>
+__aicore__ inline bool MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::IsDispatchHelper() const
+{
+    // 有额外 AIV 时由它们确认；否则提交核兼任确认核。
+    return dispatchRelativeBlock_ >= blockNum_ - dispatchHelperCount_;
+}
+
+template <TemplateMegaMoeLayeredTypeClass>
+__aicore__ inline bool MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::HasDispatchWaveRows(
+    const ExpertTokenRange& range) const
+{
+    // 空 wave 或起始行已越过输出容量时两级 Dispatch 无事可做，不再进入 ProcessDispatchWave。
+    return range.begin.globalTokenIndex < range.end.globalTokenIndex && range.begin.globalTokenIndex < maxOutputSize_;
+}
+
+template <TemplateMegaMoeLayeredTypeClass>
+__aicore__ inline uint32_t MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::DispatchCompleteFirstGroup(
+    const ExpertTokenRange& range) const
+{
+    // 以全局组号轮转确认核。小 wave 中没有分到组的核可直接进入激活，调用方按返回值判断是否存在分组。
+    const uint32_t groupIndex = static_cast<uint32_t>(range.begin.paddedTokenIndex / L1_TILE_M_256);
+    const uint32_t firstHelper = blockNum_ - dispatchHelperCount_;
+    return groupIndex +
+           (dispatchRelativeBlock_ - firstHelper + dispatchHelperCount_ - groupIndex % dispatchHelperCount_) %
+               dispatchHelperCount_;
+}
+
+template <TemplateMegaMoeLayeredTypeClass>
+__aicore__ inline bool MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::HasDispatchCompleteGroups(
+    const ExpertTokenRange& range) const
+{
+    if (!IsDispatchHelper() || !HasDispatchWaveRows(range)) {
+        return false;
+    }
+    return DispatchCompleteFirstGroup(range) < range.end.paddedTokenIndex / L1_TILE_M_256;
+}
+
+// SUBMIT 阶段：device 构建下先由 SubmitAfterCombineReads 等待会被覆盖的旧 wave 的所有 peer 读完
+// （Combine 尾读释放的 epoch），再执行提交；非 device 构建直接提交。
+// submitWave 是 SubmitAfterCombineReads 的回调；回绕等待在写新行之前完成，顺序不变。
+template <TemplateMegaMoeLayeredTypeClass>
+__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::SubmitDispatchWaveWithWrapWait(
+    const WorkRange& experts, const WorkRange& waveRows, uint32_t groupIndex, __gm__ uint32_t* epochs)
+{
+    auto submitWave = [&]() __attribute__((cce_aicore))
+    {
+        SubmitDispatchWaveGroups(experts, waveRows, groupIndex, dispatchRelativeBlock_, epochs);
+    };
+#if defined(MEGA_MOE_ARCH35_DEVICE)
+    const uint32_t ringWaves = params_.tilingData->compute.ring.gmm2 ? gmm2RingWaves_ : 0U;
+    auto waitForPeer = [&](GM_ADDR slot) __attribute__((cce_aicore))
+    {
+        WaitUntilGmFlagEquals(reinterpret_cast<__gm__ uint32_t*>(slot), roundEpoch_);
+    };
+    params_.workspace.layout.urma.SubmitAfterCombineReads(params_.workspace.base, groupIndex / mGroupsPerWave_,
+                                                          ringWaves, worldSize_, waitForPeer, submitWave);
+#else
+    submitWave();
+#endif
+}
+
+template <TemplateMegaMoeLayeredTypeClass>
+template <DispatchWavePhase Phase>
+__aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::ProcessDispatchWave(
     const ExpertTokenRange& range)
 {
-    if (range.begin.globalTokenIndex >= range.end.globalTokenIndex || range.begin.globalTokenIndex >= maxOutputSize_) {
-        return;
-    }
-    CopyGmToUb(cumsumInfoTensor_, cumsumGm_, static_cast<uint32_t>(worldSize_ * moeExpertPerRank_ * sizeof(int32_t)),
-               GmLoadCacheMode::NORMAL_FIRST_VICTIM, true);
+    const uint32_t groupIndex = static_cast<uint32_t>(range.begin.paddedTokenIndex / L1_TILE_M_256);
+    const uint32_t endExpert = range.end.expertIdx + (range.end.tokenIndexInExpert != 0U ? 1U : 0U);
+    const WorkRange experts{range.begin.expertIdx, endExpert - range.begin.expertIdx};
+    // 激活及 Combine 共用这段 UB。仅恢复当前专家段和前一来源的累计值，UB 起点按 32B 对齐。
+    constexpr uint32_t COUNTS_PER_BLOCK = ALIGN_32 / sizeof(int32_t);
+    const uint32_t firstSlot = experts.start * worldSize_;
+    const uint32_t copyStart = firstSlot == 0U ? 0U : (firstSlot - 1U) / COUNTS_PER_BLOCK * COUNTS_PER_BLOCK;
+    const uint32_t copyBytes = (endExpert * worldSize_ - copyStart) * sizeof(int32_t);
+    PipeFence<PIPE_S, PIPE_MTE2, SYNC_EVENT_ID2>();
+    CopyGmToUb(cumsumInfoTensor_ + copyStart, cumsumGm_ + copyStart, copyBytes, GmLoadCacheMode::NORMAL_FIRST_VICTIM,
+               true);
     PipeFence<PIPE_MTE2, PIPE_S, SYNC_EVENT_ID2>();
-    metaInfoTensor_ = reinterpret_cast<__ubuf__ int32_t*>(ubBufferUsedAddr_);
-    const uint32_t firstOwner = GetChannelOwnerBlock(serverId_ * rankNumPerServer_);
-    const uint32_t relativeBlock = (blockIdx_ + blockNum_ - firstOwner) % blockNum_;
-    __gm__ uint32_t* epochs =
-        params_.workspace.layout.urma.dispatchReadEpochs.template get_ptr<uint32_t>(params_.workspace.base);
+
     const uint64_t endRow = range.end.globalTokenIndex < maxOutputSize_ ? range.end.globalTokenIndex : maxOutputSize_;
     const WorkRange waveRows{static_cast<uint32_t>(range.begin.globalTokenIndex),
                              static_cast<uint32_t>(endRow - range.begin.globalTokenIndex)};
-    const uint32_t endExpert = range.end.expertIdx + (range.end.tokenIndexInExpert != 0U ? 1U : 0U);
-    const WorkRange experts{range.begin.expertIdx, endExpert - range.begin.expertIdx};
-    const uint32_t groupIndex = static_cast<uint32_t>(range.begin.paddedTokenIndex / L1_TILE_M_256);
-    if (relativeBlock < rankNumPerServer_) {
-        SubmitDispatchWaveGroups(experts, waveRows, groupIndex, relativeBlock, epochs);
-    }
-    if (blockNum_ <= rankNumPerServer_) {
-        // 每核都有中继要提交，发完本 wave 后全部核分组确认。
-        CompleteDispatchWaveGroups(experts, waveRows, groupIndex, {relativeBlock, blockNum_}, epochs);
-    } else if (relativeBlock >= rankNumPerServer_) {
-        // 有多余通信核时，只由这些核分组确认，提交核可以继续发请求。
-        const AivJobContext helpers{relativeBlock - rankNumPerServer_, blockNum_ - rankNumPerServer_};
-        CompleteDispatchWaveGroups(experts, waveRows, groupIndex, helpers, epochs);
+    __gm__ uint32_t* epochs =
+        params_.workspace.layout.urma.dispatchReadEpochs.template get_ptr<uint32_t>(params_.workspace.base);
+    if constexpr (Phase == DispatchWavePhase::SUBMIT) {
+        SubmitDispatchWaveWithWrapWait(experts, waveRows, groupIndex, epochs);
+    } else {
+        CompleteDispatchWaveGroups(experts, waveRows, groupIndex, DispatchCompleteFirstGroup(range),
+                                   dispatchHelperCount_, epochs);
     }
 }
 

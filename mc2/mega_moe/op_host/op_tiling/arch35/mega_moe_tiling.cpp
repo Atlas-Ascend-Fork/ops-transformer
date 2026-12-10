@@ -356,7 +356,7 @@ static void SetCclLayoutParams(MegaMoeTilingData* tilingData)
         compute.sharedInputStorage = {MemoryLayoutDetail::BF16_BITS};
         compute.sharedActivationStorage = {MemoryLayoutDetail::BF16_BITS};
     }
-    compute.ring = CalcCclStageRingConfig(compute);
+    compute.ring = CalcCclStageRingConfig(compute, true);
 
     CclCommLayoutParams comm{};
     comm.numMaxTokensPerRank = compute.numMaxTokensPerRank;

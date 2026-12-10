@@ -23,6 +23,11 @@ namespace MegaMoeImpl {
 
 using namespace AscendC;
 
+enum class DispatchWavePhase {
+    SUBMIT,
+    COMPLETE
+};
+
 // 本实现的分块长度小于协议上限；中间分块预留 512B，使后续地址保持原有对齐。
 constexpr uint32_t LAYERED_URMA_WRITE_BYTES_LIMIT = 256U * 1024U * 1024U;
 #if defined(ENABLE_MEGA_MOE_LAYERED_ROCE_KERNEL)
@@ -163,6 +168,7 @@ struct LayeredCombineBatchState {
     uint32_t dstRankId = 0U;
     typename CommPolicy::BatchHandle batchHandle{};
     uint32_t pendingTokenCount = 0U;
+    bool hasRows = false; // 当前 peer 在本 wave 已有有效行，批次提交后仍保留。
 
     __aicore__ inline void CountTokenAndCommitIfFull(CommPolicy& comm)
     {
@@ -324,7 +330,6 @@ private:
 // The communication library owns SQ/CQ reclamation for consecutive commits.
 // Explicit completion waits follow the existing business dependencies.
 // The scheduling/peermem layout remains the real Layered path.
-// Calls forward native return codes, like LayeredUrmaComm.
 class LayeredUbxComm {
 public:
     struct Channel {
@@ -404,7 +409,7 @@ public:
     {
         return b.roce ? roce_.WriteNbi(b.native, dst, src, bytes) : urma_.WriteNbi(b.native, dst, src, bytes);
     }
-    // Server combine contributions target peers inside the local UB domain.
+    // 普通 Combine 直接写回输入卡，包括其他 UB 域中的卡。
     __aicore__ inline int32_t WriteNbiWithPeriodicCqe(uint32_t peer, BatchHandle& b, GM_ADDR dst, GM_ADDR src,
                                                       uint32_t bytes)
     {
