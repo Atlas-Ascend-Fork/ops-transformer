@@ -335,6 +335,9 @@ __aicore__ inline void CompressorBlockVectorNormal<COMP>::CalcGroupInfo(const Ve
     }
     // 结果输出到GM前必须转换成X_T，dBaseSize * sizeof(X_T)需32B对齐
     splitInfo.dBaseSize = max(splitInfo.dBaseSize, BlockElementNum<X_T>());
+    this->CalcTilingStrategy(splitInfo);
+    splitInfo.dBaseSize = max(splitInfo.dBaseSize, this->constInfo_.headDim / FloorPow2(aiCoreNum));
+    splitInfo.dLoopCount = splitInfo.dBaseSize / splitInfo.dSplitSize;
     splitInfo.vec1GroupSize = this->constInfo_.headDim / splitInfo.dBaseSize;
     splitInfo.vec1GroupNum = min(static_cast<uint32_t>(aiCoreNum / splitInfo.vec1GroupSize), splitRefNum);
 }
@@ -447,13 +450,6 @@ __aicore__ inline Vec1SplitInfo CompressorBlockVectorNormal<COMP>::SplitCoreV1(c
 
     // 3. 刷新迭代器并获取当前核的起始位置状态
     UpdateIteratorState(info, splitInfo);
-
-    if (splitInfo.dealTcSize == 0) {
-        return splitInfo;
-    }
-
-    // 4. 计算具体在内存中的切块（Tiling）逻辑
-    this->CalcTilingStrategy(splitInfo);
 
     return splitInfo;
 }

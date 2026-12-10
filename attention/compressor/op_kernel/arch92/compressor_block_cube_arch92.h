@@ -40,6 +40,7 @@ public:
     __aicore__ inline void AllocEventID(TPipe* pipe);
     __aicore__ inline void FreeEventID(TPipe* pipe);
     __aicore__ inline void ComputeMm1(const RunInfo& info);
+    __aicore__ inline void SetDIdx(uint32_t dIdx);
 
 private:
     using T = float;
@@ -113,6 +114,12 @@ private:
     uint32_t curBIdx_ = 0;
     uint32_t curSIdx_ = 0;
 };
+
+template <typename COMP, bool IS_FULL_LOAD>
+__aicore__ inline void CompressorBlockCube<COMP, IS_FULL_LOAD>::SetDIdx(uint32_t dIdx)
+{
+    constInfo_.dIdx = dIdx;
+}
 
 template <typename COMP, bool IS_FULL_LOAD>
 __aicore__ inline void CompressorBlockCube<COMP, IS_FULL_LOAD>::InitParams(const ConstInfo& constInfo,

@@ -376,7 +376,7 @@ ge::graphStatus CompressorTiling::SetNormalSplitInfo() const
     innerSplitParams_->mBaseSize = 256;         // 256:核间切分，M轴基本块大小
     innerSplitParams_->dBaseSize = 128 / coff_; // 128：核间切分，D轴基本块大小
     uint32_t dBaseNum = baseParams_->headDim / innerSplitParams_->dBaseSize;
-    baseParams_->coreGroupNum = baseParams_->usedCoreNum / dBaseNum;
+    baseParams_->coreGroupNum = std::max(1U, baseParams_->usedCoreNum / dBaseNum);
     uint32_t mBaseNum = Ops::Base::CeilDiv(baseParams_->tokenSize, innerSplitParams_->mBaseSize);
     const uint32_t coreGroups = baseParams_->coreGroupNum;
     baseParams_->mGroupNum = coreGroups;
@@ -410,7 +410,7 @@ ge::graphStatus CompressorTiling::CalcWorkSpace()
 {
     constexpr uint32_t MM1_RES_ELEM_SIZE = 4;          // 4: fp32
     constexpr uint32_t TEMP_STATE_CACHE_ELEM_SIZE = 4; // 4: fp32
-    uint32_t maxGroupNum = aicNum_ / (baseParams_->headDim / innerSplitParams_->dBaseSize);
+    uint32_t maxGroupNum = std::max(1U, aicNum_ / (baseParams_->headDim / innerSplitParams_->dBaseSize));
     workspaceSize_ = libapiSize_;
     workspaceSize_ += static_cast<uint64_t>(workspaceParams_->mm1KvResSize) * maxGroupNum * MM1_RES_ELEM_SIZE *
                       workspaceParams_->dbWorkspaceRatio;
@@ -1121,10 +1121,6 @@ ge::graphStatus CompressorTiling::CheckBlockDimConstrain() const
         uint32_t dBaseNum = baseParams_->headDim / innerSplitParams_->dBaseSize;
         minBlockNum = std::max(minBlockNum, dBaseNum * baseParams_->mGroupNum);
     }
-    OP_CHECK_IF(aicNum_ < minBlockNum,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->opName, "aicNum", std::to_string(aicNum_),
-                                                      "aicNum should not be less than " + std::to_string(minBlockNum)),
-                return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 

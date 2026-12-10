@@ -585,7 +585,7 @@ __aicore__ inline void CompressorKernel<COMP, IS_FULL_LOAD>::CalcSplitCoreInfo()
     // D方向的基本块数量
     constInfo.dBasicBlockNum = constInfo.headDim / constInfo.dBaseSize;
     // 核的组数
-    constInfo.coreGroupNum = constInfo.usedCoreNum / constInfo.dBasicBlockNum;
+    constInfo.coreGroupNum = max(1U, constInfo.usedCoreNum / constInfo.dBasicBlockNum);
     // 每个核处理的d方向的索引
     constInfo.dIdx = constInfo.aiCoreIdx % constInfo.dBasicBlockNum;
     // 当前组id
@@ -656,7 +656,14 @@ __aicore__ inline void CompressorKernel<COMP, IS_FULL_LOAD>::ComputeMm1(const Ru
 {
     CrossCoreWaitFlag<SYNC_MODE2, PIPE_FIX>(SYNC_V1_C1_FLAG + info.cubeDbIdx);
     if (isNeedExcute) {
-        blockCube_.ComputeMm1(info);
+        if (constInfo.usedCoreNum < constInfo.dBasicBlockNum) {
+            for (uint32_t dIdx = constInfo.aiCoreIdx; dIdx < constInfo.dBasicBlockNum; dIdx += constInfo.usedCoreNum) {
+                blockCube_.SetDIdx(dIdx);
+                blockCube_.ComputeMm1(info);
+            }
+        } else {
+            blockCube_.ComputeMm1(info);
+        }
     }
     CrossCoreSetFlag<SYNC_MODE0, PIPE_FIX>(SYNC_C1_FLAG);
     CrossCoreWaitFlag<SYNC_MODE0, PIPE_FIX>(SYNC_C1_FLAG);
