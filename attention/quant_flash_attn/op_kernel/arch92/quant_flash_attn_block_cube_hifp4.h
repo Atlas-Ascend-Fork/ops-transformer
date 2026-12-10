@@ -266,7 +266,7 @@ public:
         //   KTensor[0-3]:   0~32K      (8K * 4)
         //   VTensor[0]:     32K~96K    (64K)
         //   KscaleTensor[0-3]: 96K~100K (1K * 4)
-        //   VscaleTensor[0]:100K~104K  (4K)
+        //   VscaleTensor[0]:100K~108K  (8K)
         //   QTensor[0]:     108K~116K  (8K)
         //   QscaleTensor[0]:116K~117K  (1K)
         //   PTensor[0-7]:   117K~245K  (16K * 8)
@@ -282,97 +282,102 @@ public:
         //   PTensor[8-15]:  117K~245K
         //   PscaleTensor[1]:245K~245.5K
         // 使用 LocalTensor(TPosition, addr, size) 静态分配
+
+        // 各区域起始地址由尺寸常量逐段累加得到，不再手写绝对地址：
+        //   K(8K*4) -> V(64K) -> Kscale(1K*4) -> Vscale(8K) -> Q(8K) -> Qscale(1K)
+        //   -> P(16K*8) -> Pscale(512B*8) -> RowSum
+        // P 区按 C2 的 256-token chunk 组织：每块 32K = 两个 C1 tile(各 16K)，
+        // 奇数 tile 相对偶数 tile 偏移一个 4K burst 交错写入。
+        static constexpr uint32_t L1_BANK_BYTES = 256U * KB_UNIT;
+        static constexpr uint32_t K_BASE = 0U;
+        static constexpr uint32_t V_BASE = K_BASE + BUFFER_CNT4 * K_L1_BYTE_SIZE;
+        static constexpr uint32_t KSCALE_BASE = V_BASE + V_L1_BYTE_SIZE;
+        static constexpr uint32_t VSCALE_BASE = KSCALE_BASE + BUFFER_CNT4 * KSCALE_L1_BYTE_SIZE;
+        static constexpr uint32_t Q_BASE = VSCALE_BASE + VSCALE_L1_BYTE_SIZE;
+        static constexpr uint32_t QSCALE_BASE = Q_BASE + Q_L1_BYTE_SIZE;
+        static constexpr uint32_t P_BASE = QSCALE_BASE + QSCALE_L1_BYTE_SIZE;
+        static constexpr uint32_t P_CHUNK_BYTES = mBaseSize * BASE_K_BMM2;
+        static constexpr uint32_t P_INTERLEAVE_BYTES = P_L1_BYTE_SIZE / BUFFER_CNT4;
+        static constexpr uint32_t PSCALE_BASE = P_BASE + BUFFER_CNT8 * P_L1_BYTE_SIZE;
+        static constexpr uint32_t ROWSUM_BASE = PSCALE_BASE + BUFFER_CNT8 * PSCALE_L1_BYTE_SIZE;
         // bank0
-        KTensor[BUFFER_NUM0] = LocalTensor<uint8_t>(TPosition::A1, 0 * KB_UNIT, K_L1_BYTE_SIZE);  // K_L1_BYTE_SIZE:8k
-        KTensor[BUFFER_NUM1] = LocalTensor<uint8_t>(TPosition::A1, 8 * KB_UNIT, K_L1_BYTE_SIZE);  // 8: buffer address
-        KTensor[BUFFER_NUM2] = LocalTensor<uint8_t>(TPosition::A1, 16 * KB_UNIT, K_L1_BYTE_SIZE); // 16: buffer address
-        KTensor[BUFFER_NUM3] = LocalTensor<uint8_t>(TPosition::A1, 24 * KB_UNIT, K_L1_BYTE_SIZE); // 24: buffer address
-        VTensor[BUFFER_NUM0] =
-            LocalTensor<uint8_t>(TPosition::A1, 32 * KB_UNIT, V_L1_BYTE_SIZE); // 32: buffer address, V_L1_BYTE_SIZE:64k
-        KscaleTensor[BUFFER_NUM0] = LocalTensor<uint8_t>(
-            TPosition::A1, 96 * KB_UNIT, KSCALE_L1_BYTE_SIZE); // 96: buffer address, KSCALE_L1_BYTE_SIZE:1k
+        KTensor[BUFFER_NUM0] = LocalTensor<uint8_t>(TPosition::A1, K_BASE, K_L1_BYTE_SIZE); // K_L1_BYTE_SIZE:8k
+        KTensor[BUFFER_NUM1] = LocalTensor<uint8_t>(TPosition::A1, K_BASE + K_L1_BYTE_SIZE, K_L1_BYTE_SIZE);
+        KTensor[BUFFER_NUM2] = LocalTensor<uint8_t>(TPosition::A1, K_BASE + 2U * K_L1_BYTE_SIZE, K_L1_BYTE_SIZE);
+        KTensor[BUFFER_NUM3] = LocalTensor<uint8_t>(TPosition::A1, K_BASE + 3U * K_L1_BYTE_SIZE, K_L1_BYTE_SIZE);
+        VTensor[BUFFER_NUM0] = LocalTensor<uint8_t>(TPosition::A1, V_BASE, V_L1_BYTE_SIZE); // V_L1_BYTE_SIZE:64k
+        KscaleTensor[BUFFER_NUM0] =
+            LocalTensor<uint8_t>(TPosition::A1, KSCALE_BASE, KSCALE_L1_BYTE_SIZE); // KSCALE_L1_BYTE_SIZE:1k
         KscaleTensor[BUFFER_NUM1] =
-            LocalTensor<uint8_t>(TPosition::A1, 97 * KB_UNIT, KSCALE_L1_BYTE_SIZE); // 97: buffer address
+            LocalTensor<uint8_t>(TPosition::A1, KSCALE_BASE + KSCALE_L1_BYTE_SIZE, KSCALE_L1_BYTE_SIZE);
         KscaleTensor[BUFFER_NUM2] =
-            LocalTensor<uint8_t>(TPosition::A1, 98 * KB_UNIT, KSCALE_L1_BYTE_SIZE); // 98: buffer address
+            LocalTensor<uint8_t>(TPosition::A1, KSCALE_BASE + 2U * KSCALE_L1_BYTE_SIZE, KSCALE_L1_BYTE_SIZE);
         KscaleTensor[BUFFER_NUM3] =
-            LocalTensor<uint8_t>(TPosition::A1, 99 * KB_UNIT, KSCALE_L1_BYTE_SIZE); // 99: buffer address
-        VscaleTensor[BUFFER_NUM0] = LocalTensor<uint8_t>(
-            TPosition::A1, 100 * KB_UNIT, VSCALE_L1_BYTE_SIZE); // 100: buffer address, VSCALE_L1_BYTE_SIZE:8k
-        QTensor[BUFFER_NUM0] = LocalTensor<uint8_t>(TPosition::A1, 108 * KB_UNIT,
-                                                    Q_L1_BYTE_SIZE); // 108: buffer address, Q_L1_BYTE_SIZE:8k
-        QscaleTensor[BUFFER_NUM0] = LocalTensor<uint8_t>(
-            TPosition::A1, 116 * KB_UNIT, QSCALE_L1_BYTE_SIZE); // 116: buffer address, QSCALE_L1_BYTE_SIZE:1k
-        PTensor[BUFFER_NUM0] = LocalTensor<uint8_t>(TPosition::A1, 117 * KB_UNIT,
-                                                    P_L1_BYTE_SIZE); // 117: buffer address, P_L1_BYTE_SIZE:16k
-        PTensor[BUFFER_NUM1] =
-            LocalTensor<uint8_t>(TPosition::A1, 121 * KB_UNIT, P_L1_BYTE_SIZE); // 121: buffer address
-        PTensor[BUFFER_NUM2] =
-            LocalTensor<uint8_t>(TPosition::A1, 149 * KB_UNIT, P_L1_BYTE_SIZE); // 149: buffer address
+            LocalTensor<uint8_t>(TPosition::A1, KSCALE_BASE + 3U * KSCALE_L1_BYTE_SIZE, KSCALE_L1_BYTE_SIZE);
+        VscaleTensor[BUFFER_NUM0] =
+            LocalTensor<uint8_t>(TPosition::A1, VSCALE_BASE, VSCALE_L1_BYTE_SIZE);          // VSCALE_L1_BYTE_SIZE:8k
+        QTensor[BUFFER_NUM0] = LocalTensor<uint8_t>(TPosition::A1, Q_BASE, Q_L1_BYTE_SIZE); // Q_L1_BYTE_SIZE:8k
+        QscaleTensor[BUFFER_NUM0] =
+            LocalTensor<uint8_t>(TPosition::A1, QSCALE_BASE, QSCALE_L1_BYTE_SIZE);          // QSCALE_L1_BYTE_SIZE:1k
+        PTensor[BUFFER_NUM0] = LocalTensor<uint8_t>(TPosition::A1, P_BASE, P_L1_BYTE_SIZE); // P_L1_BYTE_SIZE:16k
+        PTensor[BUFFER_NUM1] = LocalTensor<uint8_t>(TPosition::A1, P_BASE + P_INTERLEAVE_BYTES, P_L1_BYTE_SIZE);
+        PTensor[BUFFER_NUM2] = LocalTensor<uint8_t>(TPosition::A1, P_BASE + P_CHUNK_BYTES, P_L1_BYTE_SIZE);
         PTensor[BUFFER_NUM3] =
-            LocalTensor<uint8_t>(TPosition::A1, 153 * KB_UNIT, P_L1_BYTE_SIZE); // 153: buffer address
-        PTensor[BUFFER_NUM4] =
-            LocalTensor<uint8_t>(TPosition::A1, 181 * KB_UNIT, P_L1_BYTE_SIZE); // 181: buffer address
+            LocalTensor<uint8_t>(TPosition::A1, P_BASE + P_CHUNK_BYTES + P_INTERLEAVE_BYTES, P_L1_BYTE_SIZE);
+        PTensor[BUFFER_NUM4] = LocalTensor<uint8_t>(TPosition::A1, P_BASE + 2U * P_CHUNK_BYTES, P_L1_BYTE_SIZE);
         PTensor[BUFFER_NUM5] =
-            LocalTensor<uint8_t>(TPosition::A1, 185 * KB_UNIT, P_L1_BYTE_SIZE); // 185: buffer address
-        PTensor[BUFFER_NUM6] =
-            LocalTensor<uint8_t>(TPosition::A1, 213 * KB_UNIT, P_L1_BYTE_SIZE); // 213: buffer address
+            LocalTensor<uint8_t>(TPosition::A1, P_BASE + 2U * P_CHUNK_BYTES + P_INTERLEAVE_BYTES, P_L1_BYTE_SIZE);
+        PTensor[BUFFER_NUM6] = LocalTensor<uint8_t>(TPosition::A1, P_BASE + 3U * P_CHUNK_BYTES, P_L1_BYTE_SIZE);
         PTensor[BUFFER_NUM7] =
-            LocalTensor<uint8_t>(TPosition::A1, 217 * KB_UNIT, P_L1_BYTE_SIZE); // 217: buffer address
-        PscaleTensor[BUFFER_NUM0] =
-            LocalTensor<uint8_t>(TPosition::A1, 245 * KB_UNIT,
-                                 PSCALE_L1_BYTE_SIZE * BUFFER_CNT8); // 245: buffer address, PSCALE_L1_BYTE_SIZE:512
+            LocalTensor<uint8_t>(TPosition::A1, P_BASE + 3U * P_CHUNK_BYTES + P_INTERLEAVE_BYTES, P_L1_BYTE_SIZE);
+        PscaleTensor[BUFFER_NUM0] = LocalTensor<uint8_t>(TPosition::A1, PSCALE_BASE,
+                                                         PSCALE_L1_BYTE_SIZE * BUFFER_CNT8); // PSCALE_L1_BYTE_SIZE:512
         static constexpr uint32_t RowSumFullOneVandScaleSize = 16 * 128 / 2 + 16 * 128 / 64 * sizeof(float);
-        RowSumFullOneVandScale =
-            LocalTensor<uint16_t>(TPosition::A1, 249 * KB_UNIT, RowSumFullOneVandScaleSize); // 249: buffer address
-        // bank1 (偏移256K,即bank1起始)
-        constexpr uint32_t BANK1_OFFSET = 256 * KB_UNIT;
+        RowSumFullOneVandScale = LocalTensor<uint16_t>(TPosition::A1, ROWSUM_BASE, RowSumFullOneVandScaleSize);
+        // bank1（与 bank0 同布局，整体偏移 L1_BANK_BYTES(256K)）
+        constexpr uint32_t BANK1_OFFSET = L1_BANK_BYTES;
         KTensor[BUFFER_NUM4] =
-            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 0 * KB_UNIT, K_L1_BYTE_SIZE); // K_L1_BYTE_SIZE:8k
+            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + K_BASE, K_L1_BYTE_SIZE); // K_L1_BYTE_SIZE:8k
         KTensor[BUFFER_NUM5] =
-            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 8 * KB_UNIT, K_L1_BYTE_SIZE); // 8: buffer address
+            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + K_BASE + K_L1_BYTE_SIZE, K_L1_BYTE_SIZE);
         KTensor[BUFFER_NUM6] =
-            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 16 * KB_UNIT, K_L1_BYTE_SIZE); // 16: buffer address
+            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + K_BASE + 2U * K_L1_BYTE_SIZE, K_L1_BYTE_SIZE);
         KTensor[BUFFER_NUM7] =
-            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 24 * KB_UNIT, K_L1_BYTE_SIZE); // 24: buffer address
-        VTensor[BUFFER_NUM1] = LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 32 * KB_UNIT,
-                                                    V_L1_BYTE_SIZE); // 32: buffer address, V_L1_BYTE_SIZE:64k
-        KscaleTensor[BUFFER_NUM4] =
-            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 96 * KB_UNIT,
-                                 KSCALE_L1_BYTE_SIZE); // 96: buffer address, KSCALE_L1_BYTE_SIZE:1k
+            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + K_BASE + 3U * K_L1_BYTE_SIZE, K_L1_BYTE_SIZE);
+        VTensor[BUFFER_NUM1] =
+            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + V_BASE, V_L1_BYTE_SIZE); // V_L1_BYTE_SIZE:64k
+        KscaleTensor[BUFFER_NUM4] = LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + KSCALE_BASE,
+                                                         KSCALE_L1_BYTE_SIZE); // KSCALE_L1_BYTE_SIZE:1k
         KscaleTensor[BUFFER_NUM5] =
-            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 97 * KB_UNIT, KSCALE_L1_BYTE_SIZE); // 97: buffer address
-        KscaleTensor[BUFFER_NUM6] =
-            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 98 * KB_UNIT, KSCALE_L1_BYTE_SIZE); // 98: buffer address
-        KscaleTensor[BUFFER_NUM7] =
-            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 99 * KB_UNIT, KSCALE_L1_BYTE_SIZE); // 99: buffer address
-        VscaleTensor[BUFFER_NUM1] =
-            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 100 * KB_UNIT,
-                                 VSCALE_L1_BYTE_SIZE); // 100: buffer address, VSCALE_L1_BYTE_SIZE:8k
-        QTensor[BUFFER_NUM1] = LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 108 * KB_UNIT,
-                                                    Q_L1_BYTE_SIZE); // 108: buffer address, Q_L1_BYTE_SIZE:8k
-        QscaleTensor[BUFFER_NUM1] =
-            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 116 * KB_UNIT,
-                                 QSCALE_L1_BYTE_SIZE); // 116: buffer address, QSCALE_L1_BYTE_SIZE:1k
-        PTensor[BUFFER_NUM8] = LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 117 * KB_UNIT,
-                                                    P_L1_BYTE_SIZE); // 117: buffer address, P_L1_BYTE_SIZE:16k
+            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + KSCALE_BASE + KSCALE_L1_BYTE_SIZE, KSCALE_L1_BYTE_SIZE);
+        KscaleTensor[BUFFER_NUM6] = LocalTensor<uint8_t>(
+            TPosition::A1, BANK1_OFFSET + KSCALE_BASE + 2U * KSCALE_L1_BYTE_SIZE, KSCALE_L1_BYTE_SIZE);
+        KscaleTensor[BUFFER_NUM7] = LocalTensor<uint8_t>(
+            TPosition::A1, BANK1_OFFSET + KSCALE_BASE + 3U * KSCALE_L1_BYTE_SIZE, KSCALE_L1_BYTE_SIZE);
+        VscaleTensor[BUFFER_NUM1] = LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + VSCALE_BASE,
+                                                         VSCALE_L1_BYTE_SIZE); // VSCALE_L1_BYTE_SIZE:8k
+        QTensor[BUFFER_NUM1] =
+            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + Q_BASE, Q_L1_BYTE_SIZE); // Q_L1_BYTE_SIZE:8k
+        QscaleTensor[BUFFER_NUM1] = LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + QSCALE_BASE,
+                                                         QSCALE_L1_BYTE_SIZE); // QSCALE_L1_BYTE_SIZE:1k
+        PTensor[BUFFER_NUM8] =
+            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + P_BASE, P_L1_BYTE_SIZE); // P_L1_BYTE_SIZE:16k
         PTensor[BUFFER_NUM9] =
-            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 121 * KB_UNIT, P_L1_BYTE_SIZE); // 121: buffer address
+            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + P_BASE + P_INTERLEAVE_BYTES, P_L1_BYTE_SIZE);
         PTensor[BUFFER_NUM10] =
-            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 149 * KB_UNIT, P_L1_BYTE_SIZE); // 149: buffer address
-        PTensor[BUFFER_NUM11] =
-            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 153 * KB_UNIT, P_L1_BYTE_SIZE); // 153: buffer address
+            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + P_BASE + P_CHUNK_BYTES, P_L1_BYTE_SIZE);
+        PTensor[BUFFER_NUM11] = LocalTensor<uint8_t>(
+            TPosition::A1, BANK1_OFFSET + P_BASE + P_CHUNK_BYTES + P_INTERLEAVE_BYTES, P_L1_BYTE_SIZE);
         PTensor[BUFFER_NUM12] =
-            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 181 * KB_UNIT, P_L1_BYTE_SIZE); // 181: buffer address
-        PTensor[BUFFER_NUM13] =
-            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 185 * KB_UNIT, P_L1_BYTE_SIZE); // 185: buffer address
+            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + P_BASE + 2U * P_CHUNK_BYTES, P_L1_BYTE_SIZE);
+        PTensor[BUFFER_NUM13] = LocalTensor<uint8_t>(
+            TPosition::A1, BANK1_OFFSET + P_BASE + 2U * P_CHUNK_BYTES + P_INTERLEAVE_BYTES, P_L1_BYTE_SIZE);
         PTensor[BUFFER_NUM14] =
-            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 213 * KB_UNIT, P_L1_BYTE_SIZE); // 213: buffer address
-        PTensor[BUFFER_NUM15] =
-            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 217 * KB_UNIT, P_L1_BYTE_SIZE); // 217: buffer address
-        PscaleTensor[BUFFER_NUM1] =
-            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + 245 * KB_UNIT,
-                                 PSCALE_L1_BYTE_SIZE * BUFFER_CNT8); // 245: buffer address, PSCALE_L1_BYTE_SIZE:512
+            LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + P_BASE + 3U * P_CHUNK_BYTES, P_L1_BYTE_SIZE);
+        PTensor[BUFFER_NUM15] = LocalTensor<uint8_t>(
+            TPosition::A1, BANK1_OFFSET + P_BASE + 3U * P_CHUNK_BYTES + P_INTERLEAVE_BYTES, P_L1_BYTE_SIZE);
+        PscaleTensor[BUFFER_NUM1] = LocalTensor<uint8_t>(TPosition::A1, BANK1_OFFSET + PSCALE_BASE,
+                                                         PSCALE_L1_BYTE_SIZE * BUFFER_CNT8); // PSCALE_L1_BYTE_SIZE:512
 
         // L0 静态分配 (替代TPipe->InitBuffer + TBuf->Get)
         // L0B: Q (8K), V (18K * 2)

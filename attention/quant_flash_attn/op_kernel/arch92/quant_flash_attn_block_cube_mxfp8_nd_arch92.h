@@ -158,6 +158,16 @@ public:
     static constexpr uint32_t PV_L0C_SIZE = 128 * 256;
     static constexpr uint32_t L0AB_BUFCNT = 2;
     static constexpr uint32_t L0C_BUFCNT = 2;
+    // Fixpipe NZ2ND 输出按 32B 对齐对应的元素数
+    static constexpr uint32_t FIXPIPE_ALIGN_ELEMENT_CNT = BLOCK_BYTE / sizeof(T);
+    // L0C 源 NZ 布局为 16 行分形，Fixpipe srcStride 必须按 16 行对齐
+    static constexpr uint32_t L0C_FRACTAL_H = 16;
+    // MX scale 分形：16 行 × 2 个 scale 组（32B）
+    static constexpr uint32_t MX_SCALE_FRACTAL_H = 16;
+    // Mmad 的 m=1 会默认进入不可关闭的 GEMV 模式，故 m 至少按 16（一个完整分形）走矩阵通路
+    static constexpr uint32_t MMAD_MATRIX_M = 16;
+    // 分形 W 方向对应的元素数（fp8 为 32，bf16 为 16）
+    static constexpr uint32_t ONE_FRACTAL_W_ELEMENT = ONE_FRACTAL_W_BYTE / sizeof(INPUT_T);
 
     static constexpr uint32_t UB_MM1_SIZE = mBaseSize / CV_RATIO * s2SplitSize;
 
@@ -186,15 +196,16 @@ public:
     static constexpr uint32_t QK_L0AB_EVENT0 = EVENT_ID3;
     static constexpr uint32_t QK_L0AB_EVENT1 = EVENT_ID4;
     int qkL0abBufId = 0;
-    // uint32_t qkL0abBufId = 0;
 
     // mmad <> fixpipe EventID
     static constexpr uint32_t QK_L0C_EVENT0 = EVENT_ID2;
     static constexpr uint32_t QK_L0C_EVENT1 = EVENT_ID3;
     int qkL0cBufId = 0;
 
-    static constexpr uint16_t CROSS_CORE_SYNC_V1_C1[2] = {7, 9};
-    static constexpr uint16_t CROSS_CORE_SYNC_C1_V1[2] = {6, 8};
+    // 跨核同步 flag 双缓冲个数
+    static constexpr uint32_t CROSS_CORE_SYNC_BUFCNT = 2;
+    static constexpr uint16_t CROSS_CORE_SYNC_V1_C1[CROSS_CORE_SYNC_BUFCNT] = {7, 9};
+    static constexpr uint16_t CROSS_CORE_SYNC_C1_V1[CROSS_CORE_SYNC_BUFCNT] = {6, 8};
     static constexpr uint16_t CROSS_CORE_SYNC_V2_C2 = 5;
     static constexpr uint16_t CROSS_CORE_SYNC_C2_V2 = 4;
     static constexpr uint16_t CROSS_CORE_SYNC_P_C2[4] = {1, 2, 3, 10};
@@ -274,15 +285,15 @@ public:
 
         // L0A
         uint32_t addrL0AStart = 0;
-        aL0Tensor = LocalTensor<INPUT_T>(TPosition::A2, addrL0AStart, 128 * 512);
+        aL0Tensor = LocalTensor<INPUT_T>(TPosition::A2, addrL0AStart, QK_L0A_SIZE * L0AB_BUFCNT);
 
         // L0B
         uint32_t addrL0BStart = 0;
-        bL0Tensor = LocalTensor<INPUT_T>(TPosition::B2, addrL0BStart, 128 * 512);
+        bL0Tensor = LocalTensor<INPUT_T>(TPosition::B2, addrL0BStart, QK_L0B_SIZE * L0AB_BUFCNT);
 
         // L0C
         uint32_t addrL0CStart = 0;
-        cL0Tensor = LocalTensor<float>(TPosition::CO1, addrL0CStart, 128 * 512);
+        cL0Tensor = LocalTensor<float>(TPosition::CO1, addrL0CStart, QK_L0C_SIZE * L0C_BUFCNT);
     }
 
     __aicore__ inline void ReleaseTensors()
@@ -632,19 +643,22 @@ public:
         loadData2DParamsA.mStartPosition = 0;
         loadData2DParamsA.kStartPosition = 0;
         loadData2DParamsA.ifTranspose = false;
-        loadData2DParamsA.mStep = ((runInfo.actMSize + 15) >> 4 << 4) >> 4;
+        loadData2DParamsA.mStep =
+            (runInfo.actMSize + ONE_FRACTAL_H_ELEMENT - 1) / ONE_FRACTAL_H_ELEMENT; // 按16向上取整
         // kStep 须按对齐档（reduce 轴 = dBaseSize，dim=72 时按 128 档搬运，pad 列已清零）
-        loadData2DParamsA.kStep = dBaseSize >> 5;
-        loadData2DParamsA.srcStride = ((runInfo.actMSize + 31) >> 5 << 5) >> 4;
+        loadData2DParamsA.kStep = (dBaseSize + ONE_FRACTAL_W_ELEMENT - 1) / ONE_FRACTAL_W_ELEMENT; // 按32向上取整
+        // 31: 对齐到 32 是因为 Q 在 L1 里的行数本身就是按 32 补齐的, 这里就必须用同样的 32 对齐档去算，否则 stride
+        // 与实际排布对不上
+        loadData2DParamsA.srcStride = ((runInfo.actMSize + 31) >> 5 << 5) / ONE_FRACTAL_H_ELEMENT; // 换算为分形行数
         loadData2DParamsA.dstStride = loadData2DParamsA.mStep;
 
         LoadData2DMxParams loadData2DMxParamsA;
         loadData2DMxParamsA.xStartPosition = 0;
         loadData2DMxParamsA.yStartPosition = 0;
-        loadData2DMxParamsA.xStep = ((runInfo.actMSize + 15) >> 4 << 4) >> 4;
+        loadData2DMxParamsA.xStep = (runInfo.actMSize + MX_SCALE_FRACTAL_H - 1) / MX_SCALE_FRACTAL_H; // 按16向上取整
         // yStep 同 kStep 基准：scale 沿 reduce 轴按对齐档全量加载（dim=72 时 yStep=2 与真实 dim
         // 恰同，取对齐档保持一致）
-        loadData2DMxParamsA.yStep = (dBaseSize + 63) >> 5 >> 1;
+        loadData2DMxParamsA.yStep = (dBaseSize + MXFP_DIVISOR_SIZE - 1) >> 5 >> 1;
         loadData2DMxParamsA.srcStride = loadData2DMxParamsA.yStep;
         loadData2DMxParamsA.dstStride = loadData2DMxParamsA.yStep;
 
@@ -662,17 +676,17 @@ public:
         loadData2DParamsB.mStartPosition = 0;
         loadData2DParamsB.kStartPosition = 0;
         loadData2DParamsB.ifTranspose = false;
-        loadData2DParamsB.mStep = ((s2SplitSize + 15) >> 4 << 4) >> 4;
+        loadData2DParamsB.mStep = (s2SplitSize + ONE_FRACTAL_H_ELEMENT - 1) / ONE_FRACTAL_H_ELEMENT; // 按16向上取整
         // kStep 须按对齐档（L0B 分形 n 轴 = dBaseSize，dim=72 时按 128 档搬运，pad 列已清零）
-        loadData2DParamsB.kStep = dBaseSize >> 5;
+        loadData2DParamsB.kStep = (dBaseSize + ONE_FRACTAL_W_ELEMENT - 1) / ONE_FRACTAL_W_ELEMENT; // 按32向上取整
         loadData2DParamsB.srcStride = ((s2SplitSize + 31) >> 5 << 5) >> 4;
         loadData2DParamsB.dstStride = loadData2DParamsB.mStep;
 
         LoadData2DMxParams loadData2DMxParamsB;
         loadData2DMxParamsB.xStartPosition = 0;
         loadData2DMxParamsB.yStartPosition = 0;
-        loadData2DMxParamsB.xStep = ((s2SplitSize + 15) >> 4 << 4) >> 4;
-        loadData2DMxParamsB.yStep = (dBaseSize + 63) >> 5 >> 1; // 与 A 侧一致，reduce 轴按对齐档基准
+        loadData2DMxParamsB.xStep = (s2SplitSize + MX_SCALE_FRACTAL_H - 1) / MX_SCALE_FRACTAL_H; // 按16向上取整
+        loadData2DMxParamsB.yStep = (dBaseSize + MXFP_DIVISOR_SIZE - 1) >> 5 >> 1; // 与 A 侧一致，reduce 轴按对齐档基准
         loadData2DMxParamsB.srcStride = loadData2DMxParamsB.yStep;
         loadData2DMxParamsB.dstStride = loadData2DMxParamsB.yStep;
 
@@ -696,7 +710,7 @@ public:
         mmadParams.unitFlag = 0;
 
         if (unlikely(mmadParams.m == 1)) {
-            mmadParams.m = 16;
+            mmadParams.m = MMAD_MATRIX_M;
         }
 
         uint32_t qkL0AOffset = qkL0abBufId * QK_L0A_SIZE;
@@ -769,11 +783,11 @@ public:
 
         SetFlag<HardEvent::M_FIX>(QK_L0C_EVENT0 + qkL0cBufId);
         WaitFlag<HardEvent::M_FIX>(QK_L0C_EVENT0 + qkL0cBufId);
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSS_CORE_SYNC_V1_C1[subLoop % 2]);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSS_CORE_SYNC_V1_C1[subLoop % CROSS_CORE_SYNC_BUFCNT]);
         FixpipeMm1(mm1ResUb, cL0Tensor[qkL0cBufId * QK_L0C_SIZE], runInfo, s2CalcSize);
         SetFlag<HardEvent::FIX_M>(QK_L0C_EVENT0 + qkL0cBufId);
         qkL0cBufId = (qkL0cBufId + 1) % L0C_BUFCNT;
-        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSS_CORE_SYNC_C1_V1[subLoop % 2]);
+        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSS_CORE_SYNC_C1_V1[subLoop % CROSS_CORE_SYNC_BUFCNT]);
     }
 
     __aicore__ inline void FixpipeMm1(const LocalTensor<T>& dstTensor, const LocalTensor<T>& l0C, RunInfoX& runInfo,
@@ -781,13 +795,14 @@ public:
     {
         FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
         // L0C上的bmm1结果矩阵N方向的size大小, 使能NZ2ND, nSize*sizeof(T) 必须是32B的倍数，所以这里nsize向8对齐
-        fixpipeParams.nSize = (s2SplitSize + 7) >> 3 << 3;
+        fixpipeParams.nSize =
+            (s2SplitSize + FIXPIPE_ALIGN_ELEMENT_CNT - 1) / FIXPIPE_ALIGN_ELEMENT_CNT * FIXPIPE_ALIGN_ELEMENT_CNT;
         // 有效数据不足16行，只需输出部分行即可;使能NZ2ND，mSize*sizeof(T)必须为32的倍数，所以这里mSize应该向8对齐
         // 为什么向16对齐，是因为保证在V1阶段，处理的S1方向要满足16行（scale需要满足16*2分形）
         fixpipeParams.mSize = (runInfo.actMSize + 15) >> 4 << 4;
         // L0C上matmul结果相邻连续数据片断间隔（前面一个数据块的头与后面数据块的头的间隔），单位为16 *sizeof(T)
         // 源NZ矩阵中相邻Z排布的起始地址偏移，单位是16*sizeof(T)
-        fixpipeParams.srcStride = (runInfo.actMSize + 15) >> 4 << 4;
+        fixpipeParams.srcStride = (runInfo.actMSize + L0C_FRACTAL_H - 1) / L0C_FRACTAL_H * L0C_FRACTAL_H;
         fixpipeParams.dstStride = s2SplitSize; // mmResUb上两行之间的间隔，单位：element
         fixpipeParams.dualDstCtl = 0;          // 单目标模式
         fixpipeParams.subBlockId = 0;          // 单目标模式。需要指定的目标UB的编号
@@ -817,16 +832,19 @@ public:
         loadData2DParamsA.mStartPosition = 0;
         loadData2DParamsA.kStartPosition = 0;
         loadData2DParamsA.ifTranspose = false;
-        loadData2DParamsA.mStep = ((runInfo.actMSize + 15) >> 4 << 4) >> 4;
-        loadData2DParamsA.kStep = ((s2SplitSize + 31) >> 5 << 5) >> 5;
+        loadData2DParamsA.mStep =
+            (runInfo.actMSize + ONE_FRACTAL_H_ELEMENT - 1) / ONE_FRACTAL_H_ELEMENT; // 按16向上取整
+        loadData2DParamsA.kStep = (s2SplitSize + ONE_FRACTAL_W_ELEMENT - 1) / ONE_FRACTAL_W_ELEMENT; // 按32向上取整
         loadData2DParamsA.srcStride = ((mBaseSize + 31) >> 5 << 5) >> 4;
-        loadData2DParamsA.dstStride = ((runInfo.actMSize + 15) >> 4 << 4) >> 4;
+        loadData2DParamsA.dstStride = loadData2DParamsA.mStep;
 
         LoadData2DMxParams loadData2DMxParamsA;
         loadData2DMxParamsA.xStartPosition = 0;
         loadData2DMxParamsA.yStartPosition = 0;
-        loadData2DMxParamsA.xStep = ((runInfo.actMSize + 15) >> 4 << 4) >> 4;
-        loadData2DMxParamsA.yStep = (s2SplitSize + 63) >> 5 >> 1;
+        loadData2DMxParamsA.xStep = (runInfo.actMSize + MX_SCALE_FRACTAL_H - 1) / MX_SCALE_FRACTAL_H; // 按16向上取整
+        // >> 5 即 /32 ：MXFP8 每 32 个元素共享一个 scale
+        // >> 1 即 /2 ：两个 32 组（共 64 个元素）拼成一个 scale 传输单元, 对应 MXFP_DIVISOR_SIZE = 64
+        loadData2DMxParamsA.yStep = (s2SplitSize + MXFP_DIVISOR_SIZE - 1) >> 5 >> 1;
         loadData2DMxParamsA.srcStride = loadData2DMxParamsA.yStep;
         loadData2DMxParamsA.dstStride = loadData2DMxParamsA.yStep;
 
@@ -841,19 +859,19 @@ public:
         loadData2DParamsB.mStartPosition = 0;
         loadData2DParamsB.kStartPosition = 0;
         loadData2DParamsB.ifTranspose = true;
-        loadData2DParamsB.mStep = ((s2SplitSize + 15) >> 4 << 4) >> 4;
+        loadData2DParamsB.mStep = (s2SplitSize + ONE_FRACTAL_H_ELEMENT - 1) / ONE_FRACTAL_H_ELEMENT; // 按16向上取整
         // kStep/dstStride/xStep 须按对齐档（L0B 分形 n 轴 = dVBaseSize，dim=72 时按 128 档搬运，pad 列已清零），与老
         // decode MatmulFullMX 一致
-        loadData2DParamsB.kStep = dVBaseSize >> 5;
+        loadData2DParamsB.kStep = (dVBaseSize + ONE_FRACTAL_W_ELEMENT - 1) / ONE_FRACTAL_W_ELEMENT; // 按32向上取整
         loadData2DParamsB.srcStride = ((s2SplitSize + 31) >> 5 << 5) >> 4;
-        loadData2DParamsB.dstStride = (dVBaseSize + 15) >> 4;
+        loadData2DParamsB.dstStride = (dVBaseSize + ONE_FRACTAL_H_ELEMENT - 1) / ONE_FRACTAL_H_ELEMENT; // 按16向上取整
 
         LoadData2DMxParams loadData2DMxParamsB;
         loadData2DMxParamsB.xStartPosition = 0;
         loadData2DMxParamsB.yStartPosition = 0;
-        loadData2DMxParamsB.xStep = ((dVBaseSize + 15) >> 4 << 4) >> 4;
+        loadData2DMxParamsB.xStep = (dVBaseSize + MX_SCALE_FRACTAL_H - 1) / MX_SCALE_FRACTAL_H; // 按16向上取整
         // yStep：V scale 沿 reduce 轴（S2 方向）的组数，(s2SplitSize+63)>>5>>1 与 mm1 侧 (dBaseSize+63)>>5>>1 同构
-        loadData2DMxParamsB.yStep = ((s2SplitSize + 63) >> 5 >> 1);
+        loadData2DMxParamsB.yStep = ((s2SplitSize + MXFP_DIVISOR_SIZE - 1) >> 5 >> 1);
 
         loadData2DMxParamsB.srcStride = loadData2DMxParamsB.yStep;
         loadData2DMxParamsB.dstStride = loadData2DMxParamsB.yStep;
@@ -877,7 +895,7 @@ public:
         mmadParams.cmatrixSource = false;
         mmadParams.unitFlag = 0;
         if (unlikely(mmadParams.m == 1)) {
-            mmadParams.m = 16;
+            mmadParams.m = MMAD_MATRIX_M;
         }
 
         uint32_t qkL0AOffset = qkL0abBufId * QK_L0A_SIZE;
@@ -949,7 +967,7 @@ public:
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSS_CORE_SYNC_V2_C2);
         FixpipeMm2(mm2ResUb, cL0Tensor[qkL0cBufId * QK_L0C_SIZE], runInfo);
         SetFlag<HardEvent::FIX_M>(QK_L0C_EVENT0 + qkL0cBufId);
-        qkL0cBufId = (qkL0cBufId + 1) % 2;
+        qkL0cBufId = (qkL0cBufId + 1) % L0C_BUFCNT;
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CROSS_CORE_SYNC_C2_V2);
     }
 
@@ -1017,7 +1035,7 @@ public:
         WaitFlag<HardEvent::MTE1_M>(QK_L0AB_EVENT0 + qkL0abBufId);
         // 沿用单行特例：真实 M=1 时将 MMAD 计算 M 设为 16，逻辑有效行数仍为 actMSize。
         MmadParams params;
-        params.m = runInfo.actMSize == 1 ? 16 : runInfo.actMSize;
+        params.m = runInfo.actMSize == 1 ? MMAD_MATRIX_M : runInfo.actMSize;
         params.n = dVBaseSize;
         params.k = QFA_VTAIL_SIZE;
         params.cmatrixInitVal = true;

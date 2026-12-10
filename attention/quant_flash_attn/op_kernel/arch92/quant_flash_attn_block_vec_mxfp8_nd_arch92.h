@@ -431,8 +431,7 @@ public:
         }
 
         uint32_t vecMSize = runInfo.actMSizeAlign16;
-        uint32_t gmDealRowCount;
-        gmDealRowCount = runInfo.actVecMSize;
+        uint32_t gmDealRowCount = runInfo.actVecMSize;
         if (gmDealRowCount == 0) {
             return;
         }

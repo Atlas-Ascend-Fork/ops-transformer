@@ -155,6 +155,11 @@ public:
     static constexpr uint32_t L0C_BUFCNT = 2U;
     static constexpr uint32_t L0C_BUF_BYTES = 128U * 1024U;
 
+    // Fixpipe NZ2ND 输出按 32B 对齐对应的元素数
+    static constexpr uint32_t FIXPIPE_ALIGN_ELEMENT_CNT = BLOCK_BYTE / sizeof(T);
+    // L0C 源 NZ 布局为 16 行分形，Fixpipe srcStride 必须按 16 行对齐
+    static constexpr uint32_t L0C_FRACTAL_H = 16;
+
     /* =====================GM变量(with layout)==================== */
     FaGmTensorQ queryGm_;
     FaGmTensorKV keyGm_;
@@ -663,9 +668,10 @@ public:
                                       uint32_t s2RealSize)
     {
         FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
-        fixpipeParams.nSize = (s2RealSize + 7) >> 3 << 3;
+        fixpipeParams.nSize =
+            (s2RealSize + FIXPIPE_ALIGN_ELEMENT_CNT - 1) / FIXPIPE_ALIGN_ELEMENT_CNT * FIXPIPE_ALIGN_ELEMENT_CNT;
         fixpipeParams.mSize = (runInfo.actMSize + 1) >> 1 << 1;
-        fixpipeParams.srcStride = (runInfo.actMSize + 15) >> 4 << 4;
+        fixpipeParams.srcStride = (runInfo.actMSize + L0C_FRACTAL_H - 1) / L0C_FRACTAL_H * L0C_FRACTAL_H;
         fixpipeParams.dstStride = s2BaseSize;
         fixpipeParams.dualDstCtl = 1;
         fixpipeParams.params.ndNum = 1;

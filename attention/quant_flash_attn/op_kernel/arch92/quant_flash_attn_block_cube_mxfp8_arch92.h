@@ -90,6 +90,10 @@ public:
     static constexpr uint32_t MXFP_GROUP_SIZE = 32U;
     static constexpr uint32_t MXFP_DIVISOR_SIZE = 64U;
     static constexpr uint32_t MXFP_MULTI_BASE_SIZE = 2U;
+    // Fixpipe NZ2ND 输出按 32B 对齐对应的元素数
+    static constexpr uint32_t FIXPIPE_ALIGN_ELEMENT_CNT = BLOCK_BYTE / sizeof(T);
+    // L0C 源 NZ 布局为 16 行分形，Fixpipe srcStride 必须按 16 行对齐
+    static constexpr uint32_t L0C_FRACTAL_H = 16;
     static constexpr LayOutTypeEnum LAYOUT = layout;
     static constexpr bool PAGE_ATTENTION = (KvLayoutType > 0);
     static constexpr bool USE_DN = useDn;
@@ -197,9 +201,11 @@ public:
     L1KvType l1KVBuffers_;
 
     // 128 行调度单位拆成两个 64 行计算 tile：Q/K/V 各留两份 L1 槽，tile1 复用 tile0 的数据。
-    Buffer<BufferType::L1> pairedQ_[2];
-    Buffer<BufferType::L1> pairedK_[2];
-    Buffer<BufferType::L1> pairedV_[2];
+    // PAIRED_SLOT_NUM: Q 对应两个 64 行计算 tile；K/V 对应 S2 基本块拆分后的两个半块，二者槽数一致。
+    static constexpr uint32_t PAIRED_SLOT_NUM = 2U;
+    Buffer<BufferType::L1> pairedQ_[PAIRED_SLOT_NUM];
+    Buffer<BufferType::L1> pairedK_[PAIRED_SLOT_NUM];
+    Buffer<BufferType::L1> pairedV_[PAIRED_SLOT_NUM];
 
     L0AType mmL0ABuffers_;
     L0BType mmL0BBuffers_;
@@ -237,7 +243,7 @@ public:
 
         constexpr uint32_t mxBytes = mmKVSize + mmKVScaleSize;
         constexpr uint32_t tailBytes = hasVTail ? QFA_VTAIL_SIZE * dVBaseSize * sizeof(bfloat16_t) : 0U;
-        for (uint32_t i = 0; i < 2; ++i) {
+        for (uint32_t i = 0; i < PAIRED_SLOT_NUM; ++i) {
             pairedQ_[i] =
                 l1BufferManagerPtr_->template AllocBuffer<SyncType::INNER_CORE_SYNC>(mm1QSize + mm1QScaleSize);
             pairedK_[i] =
@@ -250,13 +256,12 @@ public:
             pairedV_[i].Init();
         }
 
-        // L0A B C 当前写死，能否通过基础api获取
-        l0aBufferManager_.Init(tPipe_, 65536);  // 64 * 1024
-        l0bBufferManager_.Init(tPipe_, 65536);  // 64 * 1024
-        l0cBufferManager_.Init(tPipe_, 262144); // 256 * 1024
-        // L0A B C当前写死，要改成通过计算获取
-        mmL0ABuffers_.Init(l0aBufferManager_, 32 * 1024);
-        mmL0BBuffers_.Init(l0bBufferManager_, 32 * 1024);
+        // L0A/L0B/L0C 总容量取平台常量（单位 KB）；MM 使用乒乓双缓冲，每个槽位取总容量的一半。
+        l0aBufferManager_.Init(tPipe_, L0A_SIZE * KB_TO_BYTES);
+        l0bBufferManager_.Init(tPipe_, L0B_SIZE * KB_TO_BYTES);
+        l0cBufferManager_.Init(tPipe_, L0C_SIZE * KB_TO_BYTES);
+        mmL0ABuffers_.Init(l0aBufferManager_, (L0A_SIZE * KB_TO_BYTES) / NUM_2);
+        mmL0BBuffers_.Init(l0bBufferManager_, (L0B_SIZE * KB_TO_BYTES) / NUM_2);
 
         if constexpr (mBaseSize * s2BaseSize * FLOAT_BYTES <= (L0C_SIZE * KB_TO_BYTES) / NUM_4 &&
                       mBaseSize * dVBaseSize * FLOAT_BYTES <= (L0C_SIZE * KB_TO_BYTES) / NUM_4) {
@@ -416,7 +421,7 @@ public:
 
     __aicore__ inline void FreeEventID()
     {
-        for (uint32_t i = 0; i < 2; ++i) {
+        for (uint32_t i = 0; i < PAIRED_SLOT_NUM; ++i) {
             pairedQ_[i].UnInit();
             pairedK_[i].UnInit();
             pairedV_[i].UnInit();
@@ -606,12 +611,14 @@ public:
     {
         FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
         // L0C上的bmm1结果矩阵N方向的size大小, 使能NZ2ND, nSize*sizeof(T) 必须是32B的倍数
-        fixpipeParams.nSize = (s2RealSize + 7) >> 3 << 3;
+        fixpipeParams.nSize =
+            (s2RealSize + FIXPIPE_ALIGN_ELEMENT_CNT - 1) / FIXPIPE_ALIGN_ELEMENT_CNT * FIXPIPE_ALIGN_ELEMENT_CNT;
         // 有效数据不足16行，只需输出部分行即可;L0C上的bmm1结果矩阵M方向的size大小必须是偶数
+        // 15: 向16对齐，是因为保证在V1阶段，处理的S1方向要满足16行（scale需要满足16*2分形）
         fixpipeParams.mSize = (runInfo.actMSize + 15) >> 4 << 4;
         // L0C上matmul结果相邻连续数据片断间隔（前面一个数据块的头与后面数据块的头的间隔），单位为16 *sizeof(T)
         // 源NZ矩阵中相邻Z排布的起始地址偏移
-        fixpipeParams.srcStride = ((runInfo.actMSize + 15) / 16) * 16;
+        fixpipeParams.srcStride = (runInfo.actMSize + L0C_FRACTAL_H - 1) / L0C_FRACTAL_H * L0C_FRACTAL_H;
         fixpipeParams.dstStride = s2SplitSize; // mmResUb上两行之间的间隔，单位：element
         fixpipeParams.dualDstCtl = 0;          // 单目标模式
         fixpipeParams.subBlockId = 0;          // 单目标模式。需要指定的目标UB的编号
@@ -627,12 +634,15 @@ public:
     {
         FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
         // L0C上的bmm1结果矩阵N方向的size大小, 使能NZ2ND, nSize*sizeof(T) 必须是32B的倍数
+        // 31: 这里比32B下限（float为8元素）更粗地对齐到32，是因为DN路径S1按32补块：Q在L1的rowCount、
+        // Q scale偏移、V1读取mm1结果均使用Align32(actMSize)，此处写入宽度必须与之一致。
         fixpipeParams.nSize = (runInfo.actMSize + 31) >> 5 << 5;
         // 有效数据不足16行，只需输出部分行即可;L0C上的bmm1结果矩阵M方向的size大小必须是偶数
-        fixpipeParams.mSize = (s2RealSize + 7) >> 3 << 3;
+        fixpipeParams.mSize =
+            (s2RealSize + FIXPIPE_ALIGN_ELEMENT_CNT - 1) / FIXPIPE_ALIGN_ELEMENT_CNT * FIXPIPE_ALIGN_ELEMENT_CNT;
         // L0C上matmul结果相邻连续数据片断间隔（前面一个数据块的头与后面数据块的头的间隔），单位为16 *sizeof(T)
         // 源NZ矩阵中相邻Z排布的起始地址偏移
-        fixpipeParams.srcStride = ((fixpipeParams.mSize + 15) / 16) * 16;
+        fixpipeParams.srcStride = ((uint32_t)fixpipeParams.mSize + L0C_FRACTAL_H - 1) / L0C_FRACTAL_H * L0C_FRACTAL_H;
         fixpipeParams.dstStride = mBaseSize; // mmResUb上两行之间的间隔，单位：element
         fixpipeParams.dualDstCtl = 0;        // 单目标模式
         fixpipeParams.subBlockId = 0;        // 单目标模式。需要指定的目标UB的编号
@@ -695,12 +705,13 @@ public:
         Buffer<BufferType::L0C> mm1ResL0C = mmL0CBuffers_.Get();
         mm1ResL0C.Wait<HardEvent::FIX_M>();
         MMParam param = MakeMMParam((uint32_t)s2CalcSize, (uint32_t)runInfo.actMSize, dBaseSize, false, true);
-        MatmulFullMX<Q_T, KV_T, T, (s2BaseSize >> 1), 128, dBaseSize, ABLayout::MK, ABLayout::KN, L0AType, L0BType,
-                     SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
+        MatmulFullMX<Q_T, KV_T, T, (s2BaseSize >> 1), mBaseSize, dBaseSize, ABLayout::MK, ABLayout::KN, L0AType,
+                     L0BType, SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
             mm1A.GetTensor<INPUT_T>(), mm1B.GetTensor<INPUT_T>(), mmL0ABuffers_, mmL0BBuffers_,
             mm1ResL0C.GetTensor<T>(), param, mm1A.GetTensor<SCALE_T>(kScaleOffset),
             mm1B.GetTensor<SCALE_T>(qScaleOffset));
 
+        // 此处对 2 取模标识内部 S2 两半中的后一半（余数为 1）
         if (unlikely(IsLastDnTask(runInfo) && (((runInfo.actSingleLoopS2Size > s2SplitSize) && (subLoop % 2 == 1)) ||
                                                (runInfo.actSingleLoopS2Size <= s2SplitSize)))) {
             mm1B.Set<HardEvent::MTE1_MTE2>();
@@ -860,7 +871,8 @@ public:
             uint32_t vScaleOffset = (((realK) + 63) >> 6 << 6) * dVBaseSize; // VScale在mm1B的偏移量（单位：元素）
             LocalTensor<SCALE_T> mm2BScaleTensor = mm2B.GetTensor<SCALE_T>(vScaleOffset);
             CopyValueScaleSlice(mm2BScaleTensor, (runInfo.s2Idx + kIdx * baseK) / MXFP_DIVISOR_SIZE,
-                                (realK + 63) / MXFP_DIVISOR_SIZE, 0, constInfo_.dSizeV * MXFP_MULTI_BASE_SIZE, runInfo);
+                                (realK + MXFP_DIVISOR_SIZE - 1) / MXFP_DIVISOR_SIZE, 0, // 按64向上取整
+                                constInfo_.dSizeV * MXFP_MULTI_BASE_SIZE, runInfo);
             mm2B.Set<HardEvent::MTE2_MTE1>();
 
             mm2B.Wait<HardEvent::MTE2_MTE1>();
@@ -870,7 +882,7 @@ public:
             if constexpr (!USE_DN) {
                 param.realM = (uint32_t)runInfo.actMSize;
             }
-            MatmulFullMX<INPUT_T, KV_T, T, 128, dVBaseSize, baseK, ABLayout::MK, ABLayout::KN, L0AType, L0BType,
+            MatmulFullMX<INPUT_T, KV_T, T, mBaseSize, dVBaseSize, baseK, ABLayout::MK, ABLayout::KN, L0AType, L0BType,
                          SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
                 mm2A.GetTensor<INPUT_T>()[kIdx * l1BaseKOffset], mm2BTensor, mmL0ABuffers_, mmL0BBuffers_,
                 mm2ResL0C.GetTensor<T>(), param, mm2AScaleFakeTensor[kIdx * l1ScaleOffset], mm2BScaleTensor);
@@ -960,8 +972,8 @@ public:
                 }
                 CopyValueSlice(mm2BTensor, runInfo.s2Idx + k * baseK, realK, 0, constInfo_.dSizeV, runInfo);
                 CopyValueScaleSlice(mm2BScaleTensor, (runInfo.s2Idx + k * baseK) / MXFP_DIVISOR_SIZE,
-                                    (realK + 63) / MXFP_DIVISOR_SIZE, 0, constInfo_.dSizeV * MXFP_MULTI_BASE_SIZE,
-                                    runInfo);
+                                    (realK + MXFP_DIVISOR_SIZE - 1) / MXFP_DIVISOR_SIZE, 0, // 按64向上取整
+                                    constInfo_.dSizeV * MXFP_MULTI_BASE_SIZE, runInfo);
             }
             mm2B.Set<HardEvent::MTE2_MTE1>();
 
@@ -972,7 +984,7 @@ public:
             if constexpr (!USE_DN) {
                 param.realM = (uint32_t)runInfo.actMSize;
             }
-            MatmulFullMX<INPUT_T, KV_T, T, 128, dVBaseSize, baseK, ABLayout::MK, ABLayout::KN, L0AType, L0BType,
+            MatmulFullMX<INPUT_T, KV_T, T, mBaseSize, dVBaseSize, baseK, ABLayout::MK, ABLayout::KN, L0AType, L0BType,
                          SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
                 mm2A.GetTensor<INPUT_T>(pChildOffset / sizeof(INPUT_T))[k * l1BaseKOffset], mm2BTensor, mmL0ABuffers_,
                 mmL0BBuffers_, mm2ResL0C.GetTensor<T>(), param, mm2AScaleFakeTensor[k * l1ScaleOffset],
