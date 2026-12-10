@@ -21,10 +21,11 @@ namespace MegaMoeImpl {
 // count 整表检查失败后的重试间隔。
 constexpr int64_t COUNT_TABLE_POLL_BACKOFF_CYCLES = 500;
 
-// MTE GM count 表按 512B 槽存放；搬入后的 counts 为连续 UB 表。
+// MTE 在 GM 中为每个计数分配 512 字节的槽，搬入 UB 后计数紧密排列。
 // pending 为独立、32B 对齐的 UB 暂存区（至少一个 int32）。
 // 首次立即读取；失败后等待 500 cycle，再重读整表。成功快照直接交给后续 VF cumsum。
 // 调用方保证在 AIV 上执行，且 elementCount > 0。
+template <uint32_t EpochShift = MTE_COUNT_TAG_SHIFT>
 __aicore__ inline void WaitForCountTable(__gm__ int32_t* countGm, __ubuf__ int32_t* counts, __ubuf__ int32_t* pending,
                                          uint32_t elementCount, uint32_t expectedSyncRoundTag)
 {
@@ -37,8 +38,9 @@ __aicore__ inline void WaitForCountTable(__gm__ int32_t* countGm, __ubuf__ int32
             CopyRows{static_cast<uint16_t>(elementCount), sizeof(int32_t), MTE_COUNT_SLOT_BYTES, sizeof(int32_t)},
             GmLoadCacheMode::NORMAL_FIRST_VICTIM, true);
         PipeFence<PIPE_MTE2, PIPE_V, SYNC_EVENT_ID2>();
-        CheckCountRoundTagsVF(reinterpret_cast<__ubuf__ uint32_t*>(counts),
-                              reinterpret_cast<__ubuf__ uint32_t*>(pending), elementCount, expectedSyncRoundTag);
+        CheckCountRoundTagsVF<EpochShift>(reinterpret_cast<__ubuf__ uint32_t*>(counts),
+                                          reinterpret_cast<__ubuf__ uint32_t*>(pending), elementCount,
+                                          expectedSyncRoundTag);
         PipeFence<PIPE_V, PIPE_S, SYNC_EVENT_ID2>();
         if (pending[0U] == 0) {
             return;

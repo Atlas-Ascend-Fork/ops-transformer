@@ -652,6 +652,7 @@ ge::graphStatus MegaMoeTilingFuncImplArch92(gert::TilingContext* context, MegaMo
     OP_TILING_CHECK(CheckArchitectureCapability(context, config, tilingData, nodeName) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "architecture capability is invalid."), return ge::GRAPH_FAILED);
 
+    tilingData->dispatchRowOrder = SelectDispatchRowOrder(*tilingData);
     SetWaveParams(tilingData, aicNum);
     OP_TILING_CHECK(SetAdaptiveBufferConfigs(context, config, expertParams, tilingData, static_cast<uint32_t>(ubSize),
                                              nodeName) != ge::GRAPH_SUCCESS,

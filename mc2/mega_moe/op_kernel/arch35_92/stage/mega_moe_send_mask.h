@@ -203,19 +203,16 @@ __aicore__ inline void SendTopkIdsCountToRank(__ubuf__ int32_t* countTensorToSen
 // 仅由 AIV 调用，专家范围非空；紧接同一范围的下标发送调用，期间不能覆盖 scratch 中的累计数量。
 // 返回时搬出可能尚未完成；调用方在复用源 UB 前同步 MTE3 与后续读写流水。
 __aicore__ inline void SendTopkIdsCountForExperts(const WorkRange& ownedExpertRange, const MoeStageCommonConfig& common,
-                                                  int32_t syncCount, GM_ADDR* winRankAddr, const SendMaskConfig& config,
+                                                  uint32_t countTag, GM_ADDR* winRankAddr, const SendMaskConfig& config,
                                                   const SendMaskScratch& scratch)
 {
     int32_t ownedExpertBegin = static_cast<int32_t>(ownedExpertRange.start);
     int32_t ownedExpertNum = static_cast<int32_t>(ownedExpertRange.count);
-    // MoE 量化完成后已推进入口 sequence，直接使用本轮计数槽生成 epoch。
-    const uint32_t syncRoundTag = GetSyncRoundTag(syncCount);
     /*
      * 到达标记内嵌：调用方已在 MTE3 上等待全部 MoE 量化生产者，并收口本核 index 写回。
      * count 的本轮 epoch 承担远端输入就绪通知，零 count 也必须发布。
-     * 判据必须内嵌在数据自身的单次写内：高 8 位写 launch epoch(值域[0x80,0xFF]恒非零,
-     * 避开窗口零初值)，低 24 位为真实 count(上限 maxOutputSize 远小于 2^24)。
-     * 接收端逐槽校验 epoch 后取低 24 位(见 token_dispatch.h PrepareMoeExpertTokenCountTable)。
+     * 高字节包含非零轮次标签，在 Arch35 EP8 中还携带本源的尾块轮换候选位。
+     * 低 24 位为实际 count，接收端校验轮次后再做前缀和。
      */
     const int32_t expertPerRank = static_cast<int32_t>(common.moeExpertPerRank);
     const int32_t ownedExpertEnd = ownedExpertBegin + ownedExpertNum;
@@ -245,7 +242,7 @@ __aicore__ inline void SendTopkIdsCountForExperts(const WorkRange& ownedExpertRa
         }
         PrepareCountForSendVF(reinterpret_cast<__ubuf__ uint32_t*>(scratch.sendCntAccTensor),
                               reinterpret_cast<__ubuf__ uint32_t*>(countTensorToSend), countRangeInAccTensor.start,
-                              countRangeInAccTensor.count, syncRoundTag);
+                              countRangeInAccTensor.count, countTag);
         PipeFence<PIPE_V, PIPE_MTE3, SYNC_EVENT_ID3>();
         SendTopkIdsCountToRank(countTensorToSend, countRangeInAccTensor.count, sendExpertBegin - dstRankExpertBegin,
                                winRankAddr[dstRank], common, config);

@@ -101,7 +101,7 @@ static void ExpectDisjointBoundedRegionsForModes(bool quantized)
                     w.sync.activationReady.sizeBytes + w.sync.dispatchReady.sizeBytes + w.sync.countsReady.sizeBytes +
                     w.mte.sync.sharedActivationReady.sizeBytes + w.mte.sync.dedupReady.sizeBytes +
                     w.mte.sync.gmm2Ready.sizeBytes + w.mte.sync.sharedGmm2Tiles.sizeBytes +
-                    w.mte.sync.aiv1TopkReady.sizeBytes + w.mte.sync.gmm1ConsumedEpoch.sizeBytes +
+                    w.mte.sync.sharedGmm2TileProgressByCube.sizeBytes + w.mte.sync.gmm1ConsumedEpoch.sizeBytes +
                     w.mte.sync.gmm1ConsumedRowTiles.sizeBytes + w.mte.sync.gmm2ConsumedTileCountByMGroup.sizeBytes +
                     w.urma.sync.combineCounters.sizeBytes + w.urma.sync.sharedGmm2Tiles.sizeBytes;
                 EXPECT_EQ(w.reset.flags.sizeBytes, liveFlagBytes);
@@ -119,7 +119,7 @@ static void ExpectDisjointBoundedRegionsForModes(bool quantized)
                                               w.sync.dispatchReady,
                                               w.sync.countsReady,
                                               w.mte.sync.sharedActivationReady,
-                                              w.mte.sync.aiv1TopkReady,
+                                              w.mte.sync.sharedGmm2TileProgressByCube,
                                               w.mte.sync.gmm2Ready,
                                               w.mte.sync.gmm1ConsumedEpoch,
                                               w.mte.sync.gmm1ConsumedRowTiles,

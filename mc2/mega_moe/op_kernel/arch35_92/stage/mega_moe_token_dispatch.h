@@ -16,6 +16,7 @@
 #include "../common/mega_moe_utils.h"
 #include "../common/mega_moe_copy.h"
 #include "mega_moe_token_quant.h"
+#include "../mega_moe_vf/mega_moe_dispatch_phase_vf.h"
 #include "mega_moe_token_dedup.h"
 
 namespace MegaMoeImpl {
@@ -32,8 +33,8 @@ struct TokenDispatchConfig {
     uint32_t quantTokenAlignBytes;
     uint32_t quantScaleAlignBytes;
     uint32_t quantTokenScaleAlignBytes;
-    DedupConfig dedup;      // dedupMode==0 时所有去重字段为空，走基线路径
-    uint32_t rowInterleave; // 专家内源行交织开关；见 CalcRowInterleaveEnable
+    DedupConfig dedup; // dedupMode==0 时所有去重字段为空，走基线路径
+    DispatchRowOrder rowOrder;
 };
 
 template <typename ActivationType>
@@ -69,61 +70,6 @@ struct DispatchCopyTargets {
     __gm__ int32_t* revWeights = nullptr;
 };
 
-// 单个 source rank 在当前专家内的行数：cumsum 相邻差。
-template <typename ActivationType>
-__aicore__ inline int32_t GetDispatchRankRowCount(const TokenDispatchScratch<ActivationType>& scratch,
-                                                  uint32_t prefixBase, int32_t rankIdx)
-{
-    const uint32_t cumsumIdx = prefixBase + static_cast<uint32_t>(rankIdx);
-    const uint32_t rowEnd = static_cast<uint32_t>(scratch.cumsumInfoTensor[cumsumIdx]);
-    const uint32_t rowBegin = cumsumIdx == 0U ? 0U : static_cast<uint32_t>(scratch.cumsumInfoTensor[cumsumIdx - 1U]);
-    return static_cast<int32_t>(rowEnd - rowBegin);
-}
-
-// 负数按 0 处理的向上取整，用于把行区间边界换算成整步的 ordinal 边界。
-__aicore__ inline int32_t CeilDivNonNegative(int32_t value, int32_t divisor)
-{
-    return value > 0 ? (value + divisor - 1) / divisor : 0;
-}
-
-// 交织分支按源卡展开到栈上数组 ranksBefore[]，本常量是该数组的定长，
-// 即交织路径自身能展开的源卡数上界，不是算子支持的 EP 卡数上限
-// （算子本身支持更大卡数，超过本上界时交织关闭、走原连续布局，见 CalcRowInterleaveEnable）。
-// 取 64 是栈空间与覆盖面的折中：再大需改用动态分配或分段展开。
-constexpr int32_t MAX_DISPATCH_RANK_COUNT = 64;
-
-/* 专家内源行交织准入。
- * 开：全局专家 128 ∧ h 4096 ∧ 每卡 token ∈ {2048, 4096, ≥8192} ∧ 卡数 ≤ 上界 ∧ 去重关 ∧ 预取关。
- * 关的理由各不同：全局专家 192 的形状实测为负收益；其余档位未实测，一律走原连续布局以保证零劣化；
- * 去重与预取两种情形是正确性约束，见下方分支注释。
- * 判据只读静态 tiling 字段，同一窗口各次调用行为恒定。
- */
-__aicore__ inline uint32_t CalcRowInterleaveEnable(int64_t numMaxTokensPerRank, int64_t globalExpertCount, int64_t h,
-                                                   int64_t rankCount, uint32_t dedupMode, bool topkWeightsPrefetch)
-{
-    // 去重或 topk 权重预取开启时一律不启用交织：去重侧的权重段读端按稠密行号连续定位
-    // （LoadDedupMergeWeightBits 用 desc 的 lastRow × 对齐字节），与交织散布的写出行号不配对；
-    // 预取开启时权重段的写读条件本身也不配对。两种情形均退回上游连续布局（已实机验过精度全过）。
-    if (IsCombineDedupOn(dedupMode) || IsServerCombineDedupOn(dedupMode) || topkWeightsPrefetch) {
-        return 0U;
-    }
-    // 交织路径按源卡展开并用固定上界的栈上数组，卡数超上界时一律关闭、走原连续布局。
-    if (rankCount > MAX_DISPATCH_RANK_COUNT) {
-        return 0U;
-    }
-    constexpr int64_t ROW_INTERLEAVE_TOKENS_SMALL = 2048;
-    constexpr int64_t ROW_INTERLEAVE_TOKENS_MID = 4096;
-    constexpr int64_t ROW_INTERLEAVE_TOKENS_LARGE_MIN = 8192;
-    if (globalExpertCount != 128 || h != 4096) {
-        return 0U;
-    }
-    // 只开实测过的档位：每卡 2048 / 4096 / ≥8192；其余（含 1024 与 2048~8192 之间的非实测值）一律关闭。
-    return (numMaxTokensPerRank == ROW_INTERLEAVE_TOKENS_SMALL || numMaxTokensPerRank == ROW_INTERLEAVE_TOKENS_MID ||
-            numMaxTokensPerRank >= ROW_INTERLEAVE_TOKENS_LARGE_MIN) ?
-               1U :
-               0U;
-}
-
 // 由 tiling/peermem/quant 配置装配 Token Dispatch 阶段配置（普通与 wave 编排模板共用）。
 __aicore__ inline TokenDispatchConfig CreateTokenDispatchConfig(const Params& params,
                                                                 const QuantProcessConfig& quantProcessConfig)
@@ -138,11 +84,7 @@ __aicore__ inline TokenDispatchConfig CreateTokenDispatchConfig(const Params& pa
             .quantScaleAlignBytes = quantProcessConfig.quantScaleAlignBytes,
             .quantTokenScaleAlignBytes = quantProcessConfig.quantTokenScaleAlignBytes,
             .dedup = CreateDedupConfig(params),
-            .rowInterleave = CalcRowInterleaveEnable(
-                static_cast<int64_t>(params.tilingData->compute.numMaxTokensPerRank),
-                params.tilingData->compute.moeExpertPerRank * params.tilingData->compute.epWorldSize,
-                params.tilingData->compute.h, static_cast<int64_t>(params.tilingData->compute.epWorldSize),
-                params.tilingData->compute.dedupMode, params.tilingData->isTopkWeightsPrefetch)};
+            .rowOrder = params.tilingData->dispatchRowOrder};
 }
 
 template <typename ActivationType>
@@ -388,7 +330,7 @@ __aicore__ inline void WaitForDispatchRingRowsReuse(const Params& params, uint64
 }
 
 /*
- * 按单个 source rank 的 compact route-index ordinal 区间搬运 token 和 metadata。
+ * 按单张源卡紧凑路由索引中的连续序号区间，搬运 token 和元数据。
  * compact index 已按 [expert][source rank] 分槽保存，因此这里只需按 ordinal 分批顺序读取，无需再次筛选 mask。
  */
 template <typename ActivationType, typename QuantScaleType>
@@ -482,6 +424,89 @@ __aicore__ inline uint32_t FindDispatchSourceRank(const MoeStageCommonConfig& co
     return searchBegin - expertRankBegin;
 }
 
+// 仅对有行的专家调用。单源专家的完整前缀只含起点和终点，两者之间的值说明至少有两个源。
+template <typename ActivationType>
+__aicore__ inline uint32_t FindSingleDispatchSourceRank(const TokenDispatchScratch<ActivationType>& scratch,
+                                                        uint32_t prefixBase, uint32_t ranks, uint32_t expertBegin)
+{
+    uint32_t first = 0U;
+    uint32_t last = ranks - 1U;
+    const uint32_t expertEnd = static_cast<uint32_t>(scratch.cumsumInfoTensor[prefixBase + last]);
+    while (first < last) {
+        const uint32_t mid = first + (last - first) / 2U;
+        const uint32_t end = static_cast<uint32_t>(scratch.cumsumInfoTensor[prefixBase + mid]);
+        if (end == expertBegin) {
+            first = mid + 1U;
+        } else if (end == expertEnd) {
+            last = mid;
+        } else {
+            return ranks;
+        }
+    }
+    return first;
+}
+
+struct DispatchSourcePhase {
+    uint64_t sources;
+    uint32_t ordinalEnd;
+};
+
+struct DispatchSourceBatch {
+    uint32_t rank;
+    uint32_t dstRow;
+    uint32_t ordinal;
+    uint32_t rows;
+};
+
+// 在同一专家、同一就绪块、同一活跃源集合内，把领工序号按源排列；目标行仍按源轮流排列。
+__aicore__ inline DispatchSourceBatch GetDispatchSourceBatch(uint64_t sources, uint32_t ranks, uint32_t active,
+                                                             uint32_t phaseBegin, uint32_t ordinalBase,
+                                                             uint32_t windowBegin, uint32_t windowEnd, uint32_t workRow,
+                                                             uint32_t workEnd)
+{
+    const uint32_t width = windowEnd - windowBegin;
+    const uint32_t shortRows = width / active;
+    const uint32_t longLanes = width % active;
+    const uint32_t longRows = (shortRows + 1U) * longLanes;
+    const uint32_t offset = workRow - windowBegin;
+    const bool inLong = offset < longRows;
+    // 窗口短于源数时，全部有效工作都落在长段，分母仍为一。
+    const uint32_t laneRows = shortRows + static_cast<uint32_t>(inLong);
+    const uint32_t relative = inLong ? offset : offset - longRows;
+    const uint32_t lane = (inLong ? 0U : longLanes) + relative / laneRows;
+    const uint32_t inLane = relative % laneRows;
+    const uint32_t dstRow = windowBegin + lane + inLane * active;
+    const uint32_t phaseOffset = dstRow - phaseBegin;
+    uint32_t sourceSlot = phaseOffset % active;
+    uint32_t rank = sourceSlot;
+    if (active != ranks) {
+        for (; sourceSlot != 0U; --sourceSlot) {
+            sources &= sources - 1U;
+        }
+        rank = static_cast<uint32_t>(__builtin_ctzll(sources));
+    }
+    const uint32_t remaining = laneRows - inLane;
+    return {rank, dstRow, ordinalBase + phaseOffset / active,
+            remaining < workEnd - workRow ? remaining : workEnd - workRow};
+}
+
+template <typename ActivationType>
+__aicore__ inline DispatchSourcePhase GetDispatchSourcePhase(const TokenDispatchScratch<ActivationType>& scratch,
+                                                             uint32_t prefixBase, uint32_t ranks, uint32_t expertBegin,
+                                                             uint32_t ordinal)
+{
+    // 本批索引尚未搬入，暂借其对齐的 UB；标量取完结果后才允许下一批覆盖。
+    auto* out = reinterpret_cast<__ubuf__ DispatchPhaseUb*>(scratch.validTopkIndexTensor.data);
+    PipeFence<PIPE_S, PIPE_V, SYNC_EVENT_ID4>();
+    GetDispatchPhaseVF(reinterpret_cast<__ubuf__ uint32_t*>(scratch.cumsumInfoTensor + prefixBase), out, expertBegin,
+                       ranks, ordinal);
+    PipeFence<PIPE_V, PIPE_S, SYNC_EVENT_ID4>();
+    DispatchSourcePhase phase{(static_cast<uint64_t>(out->highSources) << 32U) | out->lowSources, out->ordinalEnd};
+
+    PipeFence<PIPE_S, PIPE_MTE2, SYNC_EVENT_ID4>();
+    return phase;
+}
+
 /*
  * 搬运当前物理 AIV1 在一个专家内负责的连续 row。
  * 该范围先按 source-rank prefix 拆段，再从 compact index 槽搬运 token/metadata；全部 rank 段完成后，
@@ -492,88 +517,69 @@ __aicore__ inline void DispatchOwnedExpertRows(bool topkWeightsPrefetch, uint32_
                                                const TokenDispatchConfig& context, const MoeStageCommonConfig& common,
                                                const MoeSyncWorkspaceLayout& syncLayout, const Params& params,
                                                GM_ADDR* winRankAddr, TokenDispatchScratch<ActivationType>& scratch,
-                                               uint32_t localExpertId, const ExpertDispatchCoreRange& coreRange)
+                                               uint32_t localExpertId, const ExpertDispatchCoreRange& coreRange,
+                                               const ExpertTokenRange& range)
 {
     constexpr int32_t gmm1TileRowCount = static_cast<int32_t>(PipelineTileM);
     uint32_t coreGlobalRowBegin = coreRange.expertGlobalRowBegin + coreRange.localExpertRowBegin;
     uint32_t coreGlobalRowEnd = coreRange.expertGlobalRowBegin + coreRange.localExpertRowEnd;
     int32_t dispatchedRowCount = 0;
-    if (context.rowInterleave != 0U) {
-        // 专家内源行交织：写出顺序改为同一 route ordinal 的各源依次相邻（j0:r0,r1,…，j1:r0,…），
-        // 让相邻行来自不同源卡，摊平单源读取的局部热点。本核的逻辑行区间 [a,b) 仍连续独占，
-        // 只有写出位置按 stride 散布；行集合、metadata 与就绪计数总和与交织关闭时逐行相同。
-        // 按"源耗尽"断点把 ordinal 轴切成若干 phase：phase 内活跃源数恒定，stride 即活跃源数。
-        const int32_t rowBeginInExpert = static_cast<int32_t>(coreRange.localExpertRowBegin);
-        const int32_t rowEndInExpert = static_cast<int32_t>(coreRange.localExpertRowEnd);
-        const uint32_t prefixBase = localExpertId * common.worldSize;
-        const int32_t rankCount = static_cast<int32_t>(common.worldSize);
-        int32_t ordinalBase = 0;   // 当前 phase 的 ordinal 下界
-        int32_t phaseRowBegin = 0; // 当前 phase 的首行（专家内）
-        while (phaseRowBegin < rowEndInExpert) {
-            int32_t activeRankCount = 0;
-            int32_t ordinalLimit = INT32_MAX; // 当前 phase 的 ordinal 上界＝最小剩余源计数
-            for (int32_t rankIdx = 0; rankIdx < rankCount; ++rankIdx) {
-                const int32_t rankRows = GetDispatchRankRowCount(scratch, prefixBase, rankIdx);
-                if (rankRows > ordinalBase) {
-                    ++activeRankCount;
-                    ordinalLimit = rankRows < ordinalLimit ? rankRows : ordinalLimit;
-                }
+    const uint32_t prefixBase = localExpertId * common.worldSize;
+    const bool interleaved = context.rowOrder == DispatchRowOrder::Interleaved;
+    // 按整个专家判定来源，接收截断或本核只领到一行时也不能把多源误判为单源。
+    uint32_t sourceRankIdx = interleaved ? FindSingleDispatchSourceRank(scratch, prefixBase, common.worldSize,
+                                                                        coreRange.expertGlobalRowBegin) :
+                                           FindDispatchSourceRank(common, scratch, localExpertId, coreGlobalRowBegin);
+    if (interleaved && sourceRankIdx == common.worldSize) {
+        const auto readPhase = [&](uint32_t ordinal) __attribute__((cce_aicore))
+        {
+            return GetDispatchSourcePhase(scratch, prefixBase, common.worldSize, coreRange.expertGlobalRowBegin,
+                                          ordinal);
+        };
+        DispatchSourcePhase phase = readPhase(0U);
+        const uint64_t clippedEnd =
+            range.end.globalTokenIndex < context.maxOutputSize ? range.end.globalTokenIndex : context.maxOutputSize;
+        const uint32_t sliceBegin =
+            range.begin.globalTokenIndex > coreRange.expertGlobalRowBegin ?
+                static_cast<uint32_t>(range.begin.globalTokenIndex - coreRange.expertGlobalRowBegin) :
+                0U;
+        const uint32_t sliceEnd = static_cast<uint32_t>(clippedEnd - coreRange.expertGlobalRowBegin);
+        uint32_t ordinalBase = 0U;
+        uint32_t phaseBegin = 0U;
+        while (phase.sources != 0U) {
+            const uint32_t active = static_cast<uint32_t>(__builtin_popcountll(phase.sources));
+            const uint32_t phaseEnd = phaseBegin + (phase.ordinalEnd - ordinalBase) * active;
+            const uint32_t begin = phaseBegin > sliceBegin ? phaseBegin : sliceBegin;
+            const uint32_t end = phaseEnd < sliceEnd ? phaseEnd : sliceEnd;
+            uint32_t workRow = coreRange.localExpertRowBegin > begin ? coreRange.localExpertRowBegin : begin;
+            const uint32_t workEnd = coreRange.localExpertRowEnd < end ? coreRange.localExpertRowEnd : end;
+            while (workRow < workEnd) {
+                const uint32_t tileBegin = workRow / PipelineTileM * PipelineTileM;
+                const uint32_t windowBegin = tileBegin > begin ? tileBegin : begin;
+                const uint32_t windowEnd = end - tileBegin < PipelineTileM ? end : tileBegin + PipelineTileM;
+                const auto batch = GetDispatchSourceBatch(phase.sources, common.worldSize, active, phaseBegin,
+                                                          ordinalBase, windowBegin, windowEnd, workRow, workEnd);
+                dispatchedRowCount += DispatchRankTokens<ActivationType, QuantScaleType>(
+                    topkWeightsPrefetch, indexBytes, context, common, params, winRankAddr, scratch, localExpertId,
+                    static_cast<int32_t>(coreRange.expertGlobalRowBegin), batch.rank, batch.dstRow, batch.ordinal,
+                    batch.ordinal + batch.rows, coreRange.paddedExpertRowBegin, active);
+                workRow += batch.rows;
             }
-            if (activeRankCount == 0) {
+            if (phaseEnd >= coreRange.localExpertRowEnd) {
                 break;
             }
-            const int32_t phaseRowEnd = phaseRowBegin + (ordinalLimit - ordinalBase) * activeRankCount;
-            const int32_t clipBegin = rowBeginInExpert > phaseRowBegin ? rowBeginInExpert : phaseRowBegin;
-            const int32_t clipEnd = rowEndInExpert < phaseRowEnd ? rowEndInExpert : phaseRowEnd;
-            if (clipBegin < clipEnd && rankCount <= MAX_DISPATCH_RANK_COUNT) {
-                // 读源错峰：各核服务源的先后顺序按核号轮转，位置仍按数值序表，写出位置不受影响。
-                const int32_t rotate = static_cast<int32_t>(MegaMoeHardwarePolicy::GetAivBlockIdx()) % rankCount;
-                int32_t ranksBefore[MAX_DISPATCH_RANK_COUNT];
-                int32_t activeBefore = 0;
-                for (int32_t rankIdx = 0; rankIdx < rankCount; ++rankIdx) {
-                    ranksBefore[rankIdx] = activeBefore;
-                    if (GetDispatchRankRowCount(scratch, prefixBase, rankIdx) > ordinalBase) {
-                        ++activeBefore;
-                    }
-                }
-                for (int32_t served = 0; served < rankCount; ++served) {
-                    const int32_t rankIdx = (served + rotate) % rankCount;
-                    const int32_t rankRows = GetDispatchRankRowCount(scratch, prefixBase, rankIdx);
-                    if (rankRows <= ordinalBase) {
-                        continue;
-                    }
-                    // 本源在本 phase 的首行，及与本核行区间相交的 ordinal 子区间（向上取整到整步）。
-                    const int32_t rankFirstRow = phaseRowBegin + ranksBefore[rankIdx];
-                    int32_t ordinalBeginInRank =
-                        ordinalBase + CeilDivNonNegative(clipBegin - rankFirstRow, activeRankCount);
-                    int32_t ordinalEndInRank =
-                        ordinalBase + CeilDivNonNegative(clipEnd - rankFirstRow, activeRankCount);
-                    ordinalBeginInRank = ordinalBeginInRank < ordinalLimit ? ordinalBeginInRank : ordinalLimit;
-                    ordinalEndInRank = ordinalEndInRank < ordinalLimit ? ordinalEndInRank : ordinalLimit;
-                    if (ordinalBeginInRank >= ordinalEndInRank) {
-                        continue;
-                    }
-                    const int32_t dstFirstRow = rankFirstRow + (ordinalBeginInRank - ordinalBase) * activeRankCount;
-                    dispatchedRowCount += DispatchRankTokens<ActivationType, QuantScaleType>(
-                        topkWeightsPrefetch, indexBytes, context, common, params, winRankAddr, scratch, localExpertId,
-                        static_cast<int32_t>(coreRange.expertGlobalRowBegin), static_cast<uint32_t>(rankIdx),
-                        dstFirstRow, ordinalBeginInRank, ordinalEndInRank, coreRange.paddedExpertRowBegin,
-                        activeRankCount);
-                }
-            }
-            phaseRowBegin = phaseRowEnd;
-            ordinalBase = ordinalLimit;
+            phaseBegin = phaseEnd;
+            ordinalBase = phase.ordinalEnd;
+            phase = readPhase(ordinalBase);
         }
+        // 重排限定在单个就绪块内，本核对每个块的贡献行数仍等于原领工区间的交集。
         PublishGmm1TileReady(syncLayout, params, localExpertId, gmm1TileRowCount,
                              static_cast<int32_t>(coreRange.localExpertRowBegin),
                              static_cast<int32_t>(coreRange.localExpertRowBegin) + dispatchedRowCount);
         return;
     }
-    // prefix 单调递增，二分找到与本核首行相交的第一个 source rank，避免从 rank 0 线性扫描。
-    uint32_t sourceRankIdx = FindDispatchSourceRank(common, scratch, localExpertId, coreGlobalRowBegin);
-
     while (sourceRankIdx < common.worldSize) {
-        uint32_t prefixIndex = localExpertId * common.worldSize + sourceRankIdx;
+        uint32_t prefixIndex = prefixBase + sourceRankIdx;
         uint32_t rankGlobalRowEnd = static_cast<uint32_t>(scratch.cumsumInfoTensor[prefixIndex]);
         uint32_t rankGlobalRowBegin =
             prefixIndex == 0U ? 0U : static_cast<uint32_t>(scratch.cumsumInfoTensor[prefixIndex - 1U]);
@@ -640,8 +646,9 @@ __aicore__ inline bool CalcDispatchCoreRowRange(const TokenDispatchConfig& conte
  * 在自己的 UB 里得到一份本地前缀表（发布仍由 AIV1 独担；count 槽只被读，无并发写）。
  */
 template <typename ActivationType>
-__aicore__ inline void LoadAndComputeExpertCountTable(const MoeStageCommonConfig& common, const Params& params,
-                                                      TokenDispatchScratch<ActivationType>& scratch)
+__aicore__ inline uint32_t LoadAndComputeExpertCountTable(const MoeStageCommonConfig& common, const Params& params,
+                                                          TokenDispatchScratch<ActivationType>& scratch,
+                                                          __ubuf__ TailCountStats* tailStats = nullptr)
 {
     const auto& peermem = params.communication.layout;
     const auto& commBuffer = params.communication.base;
@@ -659,13 +666,32 @@ __aicore__ inline void LoadAndComputeExpertCountTable(const MoeStageCommonConfig
     __gm__ int32_t* peerCountsGm = peermem.expertCountRecv.template get_ptr<int32_t>(commBuffer);
     // MoE 阶段入口已通过 MTE3_MTE2 完成这段 UB 的交接。
     // expertTokenNumsOutTensor 尚未保存输出，首项暂存整表检查结果，不增加 UB 分配。
-    WaitForCountTable(peerCountsGm, scratch.cumsumInfoTensor, scratch.expertTokenNumsOutTensor, rawCountElementCount,
-                      expectedSyncRoundTag);
-    ComputeExpertCountTablesVF(scratch.cumsumInfoTensor, scratch.expertTokenNumsOutTensor, common.moeExpertPerRank,
-                               common.worldSize, static_cast<uint32_t>(params.tilingData->compute.maxOutputSize));
+#ifdef MEGA_MOE_ARCH35_DEVICE
+    if (common.worldSize == MTE_TAIL_RANKS) {
+        WaitForCountTable<MTE_TAIL_EPOCH_SHIFT>(peerCountsGm, scratch.cumsumInfoTensor,
+                                                scratch.expertTokenNumsOutTensor, rawCountElementCount,
+                                                expectedSyncRoundTag);
+    } else
+#endif
+    {
+        WaitForCountTable(peerCountsGm, scratch.cumsumInfoTensor, scratch.expertTokenNumsOutTensor,
+                          rawCountElementCount, expectedSyncRoundTag);
+    }
+#ifdef MEGA_MOE_ARCH35_DEVICE
+    if (tailStats != nullptr) {
+        ComputeExpertCountTablesVF<0x00FFFFFF, false, true>(
+            scratch.cumsumInfoTensor, scratch.expertTokenNumsOutTensor, common.moeExpertPerRank, common.worldSize,
+            static_cast<uint32_t>(params.tilingData->compute.maxOutputSize), nullptr, tailStats);
+    } else
+#endif
+    {
+        ComputeExpertCountTablesVF(scratch.cumsumInfoTensor, scratch.expertTokenNumsOutTensor, common.moeExpertPerRank,
+                                   common.worldSize, static_cast<uint32_t>(params.tilingData->compute.maxOutputSize));
+    }
     // 后续只使用 UB 结果及 workspace 副本，不再读取 peermem 原始 count 表。
     SyncInterArrive<PIPE_V>(COUNT_TABLE_READ_DONE_FLAG);
     PipeFence<PIPE_V, PIPE_S, SYNC_EVENT_ID2>();
+    return static_cast<uint32_t>(syncCount);
 }
 
 } // namespace MegaMoeImpl

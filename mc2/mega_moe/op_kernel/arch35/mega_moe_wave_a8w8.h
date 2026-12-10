@@ -149,10 +149,10 @@ private:
      */
     __aicore__ inline CombineBufferConfig InitCombineBuffers();
     __aicore__ inline CombineBufferConfig InitMoeCombineBufferConfig(bool dedupCombineActive);
-    __aicore__ inline void PrepareMoeCountAndDedupTables();
+    __aicore__ inline void PrepareMoeCountAndDedupTables(TailBalanceDrainState& tailDrain);
     __aicore__ inline void SyncBeforeMoeExpertStages();
     __aicore__ inline void ProcessMoeExpertStages(Gmm1ActivationSync& gmm1ActivationSync,
-                                                  Gmm2CombineSync& gmm2CombineSync);
+                                                  Gmm2CombineSync& gmm2CombineSync, TailBalanceDrainState& tailDrain);
     __aicore__ inline bool IsSameExpertTokenPosition(const ExpertTokenPosition& currentPosition,
                                                      const ExpertTokenPosition& targetPosition) const;
     __aicore__ inline ExpertTokenPosition DispatchNextWave(ExpertTokenPosition& dispatchPosition);
@@ -699,9 +699,10 @@ MegaMoeA8W8Wave<TemplateMegaMoeA8W8WaveTypeFunc, FinalDerived>::InitMoeCombineBu
 
 // 准备完整 count 表；去重开启时随后完成 AIV0 本地前缀表与 rowDesc prepass 建表。
 template <TemplateMegaMoeA8W8WaveTypeClass, typename FinalDerived>
-__aicore__ inline void MegaMoeA8W8Wave<TemplateMegaMoeA8W8WaveTypeFunc, FinalDerived>::PrepareMoeCountAndDedupTables()
+__aicore__ inline void MegaMoeA8W8Wave<TemplateMegaMoeA8W8WaveTypeFunc, FinalDerived>::PrepareMoeCountAndDedupTables(
+    TailBalanceDrainState& tailDrain)
 {
-    PrepareMoeExpertTokenCountTable();
+    PrepareMoeExpertTokenCountTable(tailDrain);
     if (tokenDispatchConfig_.dedup.dedupMode != 0) {
         // 去重建表：route 槽到达保证与 count epoch 校验同源；函数尾部含 AIV1 间栅栏。
         PrepareDedupPrepassAiv0Local(tokenDispatchConfig_.dedup, commonConfig_, params_, tokenDispatchScratch_);
@@ -731,7 +732,7 @@ __aicore__ inline void MegaMoeA8W8Wave<TemplateMegaMoeA8W8WaveTypeFunc, FinalDer
  */
 template <TemplateMegaMoeA8W8WaveTypeClass, typename FinalDerived>
 __aicore__ inline void MegaMoeA8W8Wave<TemplateMegaMoeA8W8WaveTypeFunc, FinalDerived>::ProcessMoeExpertStages(
-    Gmm1ActivationSync& gmm1ActivationSync, Gmm2CombineSync& gmm2CombineSync)
+    Gmm1ActivationSync& gmm1ActivationSync, Gmm2CombineSync& gmm2CombineSync, TailBalanceDrainState& tailDrain)
 {
     const auto& workspace = params_.workspace.layout;
     const auto& buffer = params_.workspace.base;
@@ -747,7 +748,7 @@ __aicore__ inline void MegaMoeA8W8Wave<TemplateMegaMoeA8W8WaveTypeFunc, FinalDer
     const bool dedupCombineActive = params_.tilingData->combineQuantMode == COMBINE_NO_QUANT &&
                                     IsCombineDedupOn(params_.tilingData->compute.dedupMode);
     CombineBufferConfig combineBufferConfig = InitMoeCombineBufferConfig(dedupCombineActive);
-    PrepareMoeCountAndDedupTables();
+    PrepareMoeCountAndDedupTables(tailDrain);
 
     GMMAddrInfo gmm1AddrInfo{};
     ExpertLoopState gmm1ExpertState = CreateExpertLoopState(commonConfig_);
@@ -786,8 +787,14 @@ __aicore__ inline void MegaMoeA8W8Wave<TemplateMegaMoeA8W8WaveTypeFunc, FinalDer
     }
     gmm2State.allCoreCombineExpertIndex = FindAllCoreCombineExpert();
 
+    const bool considerTail = this->UseBalancedTailRotation();
+    Gmm1TailRotation::WaveHistory tailHistory{};
     while (waveBeginPosition.expertIdx < moeExpertPerRank_) {
         const uint32_t waveStartBlockIndex = startBlockIdx_;
+        const uint32_t shift =
+            considerTail ? this->Gmm1TailShift(tailHistory, waveBeginPosition, mGroupsPerWave_, gmm1TilesPerMGroup_) :
+                           0U;
+        startBlockIdx_ = Gmm1TailRotation::AdvanceCore(startBlockIdx_, shift, countWorkspace_.blockNum);
         ExpertTokenPosition waveEndPosition =
             ProcessGmm1Wave(gmm1Position, gmm1ExpertState, gmm1AddrInfo, gmm1RuntimeState);
         if constexpr (g_coreType == AIV) {
@@ -795,6 +802,8 @@ __aicore__ inline void MegaMoeA8W8Wave<TemplateMegaMoeA8W8WaveTypeFunc, FinalDer
                 waveEndPosition = PrepareDispatchWave(waveBeginPosition, dispatchState, gmm1Count == 0U);
             }
         }
+        // GMM2 前恢复原调度游标，AIV1 跳过 GMM1 的路径也需要恢复。
+        startBlockIdx_ = Gmm1TailRotation::RestoreCore(startBlockIdx_, shift, countWorkspace_.blockNum);
         UpdateGmmLoopCount(gmmLoopCount_, LoopCountIndex::GMM1, ++gmm1Count);
         const uint32_t gmm1EndBlockIndex = startBlockIdx_;
 

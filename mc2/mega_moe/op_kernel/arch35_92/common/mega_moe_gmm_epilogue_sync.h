@@ -14,6 +14,7 @@
 #include "kernel_operator.h"
 #include "mega_moe_arch_policy.h"
 #include "mega_moe_constants.h"
+#include "../mega_moe_tiling.h"
 
 namespace MegaMoeImpl {
 
@@ -25,7 +26,7 @@ constexpr uint16_t GMM_AIV_FLAG_OFFSET = 16U;
 // 每个 tile 的所有 GM 输出完成后通知消费者，消费者处理完所有子 tile 后通知 AIC。
 constexpr uint32_t GMM_MAX_PENDING_TILES = 15;
 
-// Mode 4 flag IDs: each pair holds a producer-ready and consumer-ACK event.
+// 模式 4 的每对事件分别用于生产者发布就绪和消费者应答。
 enum class GmmEventPair : uint16_t {
     MOE_GMM1 = 8,
     MOE_GMM2 = 10,
@@ -54,6 +55,223 @@ __aicore__ inline void WaitUntilGmFlagAtLeast(__gm__ int32_t* flagAddr, int32_t 
     }
 }
 
+__aicore__ inline __gm__ int32_t* GetCombineSyncCounterAddress(__gm__ int32_t* expertCounterBase,
+                                                               uint32_t localSyncSlotIndex)
+{
+    return expertCounterBase + static_cast<uint64_t>(localSyncSlotIndex) * INT_CACHELINE;
+}
+
+__aicore__ inline void BackoffBeforeGmPollRetry()
+{
+    const int64_t startCycle = GetDeviceCycle();
+    while (GetDeviceCycle() - startCycle < GM_FLAG_POLL_BACKOFF_CYCLES) {
+    }
+}
+
+// 返回首次观察到的非零值，供携带计数的 ready flag 直接使用。
+template <typename FlagType>
+__aicore__ inline FlagType WaitUntilGmFlagIsNonZero(__gm__ FlagType* flagAddr)
+{
+    FlagType value;
+    while ((value = GmRead(flagAddr)) == 0) {
+        BackoffBeforeGmPollRetry();
+    }
+    return value;
+}
+
+class ExpertCountReadySync {
+public:
+    template <typename BlockContext>
+    __aicore__ static inline __gm__ int32_t* Address(GM_ADDR base, const BlockContext& context, uint32_t expert)
+    {
+        return reinterpret_cast<__gm__ int32_t*>(base) +
+               (static_cast<uint64_t>(expert) * context.blockNum + context.blockIdx) * INT_CACHELINE;
+    }
+    __aicore__ static inline void Publish(__gm__ int32_t* flag)
+    {
+        GmWrite(flag, READY);
+    }
+    __aicore__ static inline void Wait(__gm__ int32_t* flag)
+    {
+        WaitUntilGmFlagIsNonZero(flag);
+    }
+
+private:
+    static constexpr int32_t READY = 1;
+};
+
+class Gmm1TailDecisionSync {
+public:
+    __aicore__ static inline void Publish(__gm__ int32_t* flag, bool eligible)
+    {
+        GmWrite(flag, eligible ? ENABLED : DISABLED);
+        GmDataBarrier();
+    }
+
+    __aicore__ static inline bool Wait(__gm__ int32_t* flag)
+    {
+        return WaitUntilGmFlagIsNonZero(flag) == ENABLED;
+    }
+
+private:
+    // 零为待发布状态，已发布的两种结果均可结束等待。
+    static constexpr int32_t DISABLED = 1;
+    static constexpr int32_t ENABLED = 2;
+};
+
+// 共享 GMM2 使用同一处 FIX 完成事件，向 Unpermute 发布逐块进度或行组计数。
+class SharedGmm2TileSync {
+public:
+    template <bool IsShared, bool IsLayered = false, typename P>
+    __aicore__ static inline SharedGmm2TileSync ForProducer(const P* p, __gm__ int32_t* rowCounters, uint32_t first,
+                                                            uint32_t tiles)
+    {
+        auto* progress = ProgressAddress<IsShared, IsLayered>(p);
+        if (first >= tiles) {
+            NotifyIdle(progress, tiles);
+        }
+        return {progress, rowCounters, IsShared && !IsLayered && p != nullptr};
+    }
+
+    template <bool IsShared, bool IsLayered = false, typename P>
+    __aicore__ static inline __gm__ int32_t* ProgressAddress(const P* p)
+    {
+#ifdef MEGA_MOE_ARCH35_DEVICE
+        if constexpr (IsShared && !IsLayered) {
+            if (p != nullptr && p->tilingData->pairedUnpermuteBatchRows != 0U) {
+                return p->workspace.layout.mte.sync.sharedGmm2TileProgressByCube.template get_ptr<int32_t>(
+                           p->workspace.base) +
+                       MegaMoeHardwarePolicy::GetAicBlockIdx() * INT_CACHELINE;
+            }
+        }
+#endif
+        return nullptr;
+    }
+
+    __aicore__ static inline void NotifyIdle(__gm__ int32_t* progress, uint32_t tiles)
+    {
+        if (progress != nullptr) {
+            Publish(progress, tiles);
+        }
+    }
+
+    __aicore__ static inline uint32_t WaitForTile(__gm__ int32_t* progress, uint32_t observed, uint32_t tile)
+    {
+        if (observed > tile) {
+            return observed;
+        }
+        while ((observed = GmRead(progress)) <= tile) {
+            BackoffBeforeGmPollRetry();
+        }
+        return observed;
+    }
+
+    __aicore__ static inline void WaitForRow(__gm__ int32_t* counter, uint32_t tiles)
+    {
+        WaitUntilGmFlagEquals(counter, static_cast<int32_t>(tiles));
+    }
+
+    __aicore__ inline void Submit(uint32_t row, uint32_t tile)
+    {
+        if (!delay_ && progress_ == nullptr) {
+            PipeFence<PIPE_FIX, PIPE_S, SYNC_EVENT_ID0>();
+            PublishRow(row);
+            return;
+        }
+        Retire();
+        PipeNotify<PIPE_FIX, PIPE_S>(event_);
+        pending_ = true;
+        pendingRow_ = row;
+        pendingTile_ = tile;
+        if (!delay_) {
+            Retire();
+        }
+    }
+
+    // 等待在途分块的 FIX 写回完成。逐块归并时，向配对 AIV 发布本 Cube 已写回的分块序号加一。
+    // 整行归并时，将该分块所属行组的完成块数加一。
+    __aicore__ inline void Retire()
+    {
+        if (pending_) {
+            PipeWait<PIPE_FIX, PIPE_S>(event_);
+            if (progress_ != nullptr) {
+                Publish(progress_, pendingTile_);
+            } else {
+                PublishRow(pendingRow_);
+            }
+            event_ = event_ == SYNC_EVENT_ID1 ? SYNC_EVENT_ID2 : SYNC_EVENT_ID1;
+            pending_ = false;
+        }
+    }
+
+private:
+    __aicore__ inline SharedGmm2TileSync(__gm__ int32_t* progress, __gm__ int32_t* rowCounters, bool delay)
+        : progress_(progress),
+          rowCounters_(rowCounters),
+          delay_(delay)
+    {}
+
+    __aicore__ static inline void Publish(__gm__ int32_t* progress, uint32_t tile)
+    {
+        // 清零表示尚未发布。错过较早通知的 AIV 仍可由绝对序号恢复首块。
+        GmWrite(progress, static_cast<int32_t>(tile + 1U));
+    }
+    __aicore__ inline void PublishRow(uint32_t row)
+    {
+        atomicAdd(GetCombineSyncCounterAddress(rowCounters_, row / COMBINE_TOKEN_GROUP_SIZE), int32_t(1));
+    }
+    __gm__ int32_t* progress_;
+    __gm__ int32_t* rowCounters_;
+    bool delay_;
+    bool pending_{false};
+    uint16_t event_{SYNC_EVENT_ID1};
+    uint32_t pendingRow_{0U};
+    uint32_t pendingTile_{0U};
+};
+
+#ifdef MEGA_MOE_ARCH35_DEVICE
+// 每个 UB 槽的归约输入和输出分开交接，允许同槽下批搬入与上批写回重叠。
+class PairedUnpermuteBufferSync {
+public:
+    static constexpr uint8_t BANKS = 2U;
+
+    __aicore__ explicit inline PairedUnpermuteBufferSync(uint8_t bank)
+        : input_(bank),
+          output_(BANKS + bank)
+    {}
+
+    __aicore__ inline void BeginInputLoad() const
+    {
+        asc_lock(PIPE_MTE2, input_);
+    }
+    __aicore__ inline void BeginReduction() const
+    {
+        asc_unlock(PIPE_MTE2, input_);
+        asc_lock(PIPE_V, input_);
+        asc_lock(PIPE_V, output_);
+    }
+    __aicore__ inline void BeginWriteback() const
+    {
+        asc_unlock(PIPE_V, output_);
+        asc_unlock(PIPE_V, input_);
+        asc_lock(PIPE_MTE3, output_);
+    }
+    __aicore__ inline void EndWriteback() const
+    {
+        asc_unlock(PIPE_MTE3, output_);
+    }
+    __aicore__ static inline void DrainWritebacks()
+    {
+        // 阶段退出前等待全部输出到达 GM，下一阶段即可复用整片 UB。
+        PipeFence<PIPE_MTE3, PIPE_S, SYNC_EVENT_ID3>();
+    }
+
+private:
+    uint8_t input_;
+    uint8_t output_;
+};
+#endif
+
 __aicore__ inline void NotifyCube(uint16_t value = 0)
 {
     SyncIntraArrive<PIPE_V>(AIV_SYNC_AIC_FLAG + value);
@@ -74,8 +292,7 @@ __aicore__ inline void WaitForCube(uint16_t value = 0)
     SyncIntraWait<PIPE_V>(AIC_SYNC_AIV_FLAG + value);
 }
 
-// Non-owning view of the caller's UB state. State advances at the same notify
-// sites as before and remains alive across expert/wave calls.
+// UB 状态由调用方持有，在通知点推进，跨专家、跨波次持续有效。
 class Gmm1UbActivationSync {
 public:
     __aicore__ explicit inline Gmm1UbActivationSync(uint16_t& pingpongIdx)
@@ -144,8 +361,7 @@ public:
     {}
 
     // AIC：提交前预留额度。累计第 16 个 tile 起，每次消费一个 ACK；已到达的 ACK 可直接通过。
-    // PIPE_S gates submission itself. PIPE_MTE2 would only stall loads and cannot
-    // enforce this bound for work that can advance without another MTE2 load.
+    // 在标量流水限制提交数量，使无需再次从 MTE2 加载的任务也遵守同一上限。
     __aicore__ inline void WaitForActivation()
     {
         if (pendingTiles_ == GMM_MAX_PENDING_TILES) {
@@ -226,8 +442,7 @@ public:
     Gmm2RowReadyRelay rowReadyRelay{};
 #endif
     // AIC：提交前预留额度。累计第 16 个 tile 起，每次消费一个 ACK；已到达的 ACK 可直接通过。
-    // PIPE_S gates submission itself. PIPE_MTE2 would only stall loads and cannot
-    // enforce this bound for work that can advance without another MTE2 load.
+    // 在标量流水限制提交数量，使无需再次从 MTE2 加载的任务也遵守同一上限。
     __aicore__ inline void WaitForCombine()
     {
         if (pendingTiles_ == GMM_MAX_PENDING_TILES) {

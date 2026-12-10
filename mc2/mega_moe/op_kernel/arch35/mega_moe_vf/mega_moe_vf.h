@@ -148,6 +148,59 @@ __simd_callee__ inline void ConvertBf16ToFp32(__ubuf__ float* destination, __ubu
     asc_storealign(destination + safeOffset, outputReg, active);
 }
 
+// 整批搬入回传结果，按原槽号和权重归约；无有效路由的行输出正零。
+__simd_vf__ inline void PairedTileReduce(__ubuf__ bfloat16_t* routed, __ubuf__ bfloat16_t* shared,
+                                         __ubuf__ bfloat16_t* out, __ubuf__ float* weights, __ubuf__ int32_t* ids,
+                                         uint16_t rows, uint16_t topK, uint16_t validCols)
+{
+    constexpr uint32_t FP32_PER_VECTOR = static_cast<uint32_t>(asc_get_vf_len()) / sizeof(float);
+    constexpr uint32_t ROW_STRIDE = PairedUnpermuteLayout::COLS;
+    static_assert(ROW_STRIDE % FP32_PER_VECTOR == 0U);
+    vector_bool full = asc_create_mask_b32(PAT_ALL);
+    vector_float zero;
+    asc_duplicate_scalar(zero, 0.0f, full);
+    for (uint16_t row = 0; row < rows; ++row) {
+        uint32_t remaining = validCols;
+        for (uint16_t col = 0; col < validCols; col += FP32_PER_VECTOR) {
+            vector_bool active = asc_update_mask_b32(remaining);
+            vector_float acc = zero;
+            vector_int32_t last;
+            asc_duplicate_scalar(last, INVALID_TOPK_EXPERT_ID, active);
+            for (uint16_t slot = 0; slot < topK; ++slot) {
+                uint32_t k = row * topK + slot;
+                vector_int32_t id = asc_loadalign_brc_elem(ids + k);
+                vector_float weight = asc_loadalign_brc_elem(weights + k);
+                vector_bool invalid;
+                vector_bool first;
+                asc_eq_scalar(invalid, id, INVALID_TOPK_EXPERT_ID, active);
+                asc_eq_scalar(first, last, INVALID_TOPK_EXPERT_ID, active);
+                vector_bfloat16_t packed;
+                vector_float value;
+                vector_float sum;
+                asc_loadalign_unpack(packed, routed + k * ROW_STRIDE + col);
+                asc_bfloat162float(value, packed, active, ASC_POSITION_EVEN);
+                asc_mul(value, value, weight, active);
+                asc_add(sum, acc, value, active);
+                asc_select(sum, value, sum, first);
+                asc_select(acc, acc, sum, invalid);
+                asc_max(last, last, id, active);
+            }
+            uint32_t offset = row * ROW_STRIDE + col;
+            vector_bfloat16_t packed;
+            vector_float value;
+            asc_loadalign_unpack(packed, shared + offset);
+            asc_bfloat162float(value, packed, active, ASC_POSITION_EVEN);
+            asc_add(acc, acc, value, active);
+            vector_bool empty;
+            asc_eq_scalar(empty, last, INVALID_TOPK_EXPERT_ID, active);
+            asc_select(acc, zero, acc, empty);
+            asc_float2bfloat16_rn_sat(packed, acc, active, ASC_POSITION_EVEN);
+            asc_storealign_pack(reinterpret_cast<__ubuf__ uint32_t*>(out + offset),
+                                reinterpret_cast<vector_uint32_t&>(packed), active);
+        }
+    }
+}
+
 __simd_vf__ inline void CastBf16ToFp32VF(__ubuf__ float* destination, __ubuf__ bfloat16_t* source,
                                          uint32_t elementCount)
 {
@@ -258,7 +311,7 @@ __simd_callee__ inline void ConvertMxScaleToBf16(__ubuf__ fp8_e8m0_t* srcPtr, __
     for (uint16_t i = 0; i < repeatTimes; ++i) {
         vector_bool mask = asc_update_mask_b16(scaleLen);
         asc_loadalign_unpack_postupdate(scaleReg, scalePtr, bf16RepeatSize);
-        // UNPACK_B8 already zero-extends each scale byte to a uint16_t lane.
+        // UNPACK_B8 已将每个缩放因子字节零扩展到一个 uint16_t 向量通道。
         asc_shiftleft_scalar(bf16Bits, reinterpret_cast<vector_uint16_t&>(scaleReg), int16_t{7}, mask);
         asc_eq_scalar(nanMask, bf16Bits, uint16_t{0x7f80}, mask);
         asc_duplicate_scalar_merge(bf16Bits, uint16_t{0x7fc0}, nanMask);

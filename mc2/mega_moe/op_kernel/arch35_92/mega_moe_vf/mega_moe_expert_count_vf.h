@@ -16,10 +16,11 @@
 namespace MegaMoeImpl {
 
 /*
- * 只检查 UB 快照的高 8 位轮次标签，不修改 count；成功后由前缀和计算去除标签。
+ * 只检查 UB 快照的轮次位，不修改 count；成功后由前缀和计算去除整个标签。
  * expectedSyncRoundTag 使用 GetSyncRoundTag 返回的高 8 位标签；pending[0] 为零时才可消费快照。
  * pending 的各 lane 累积所有向量的失败结果，尾部无效 lane 不参与比较或写回。
  */
+template <uint32_t EpochShift>
 __simd_vf__ inline void CheckCountRoundTagsVF(__ubuf__ uint32_t* counts, __ubuf__ uint32_t* pending,
                                               uint32_t elementCount, uint32_t expectedSyncRoundTag)
 {
@@ -39,9 +40,9 @@ __simd_vf__ inline void CheckCountRoundTagsVF(__ubuf__ uint32_t* counts, __ubuf_
         AscendC::Reg::MaskReg activeMask = AscendC::Reg::UpdateMask<uint32_t>(validCount);
         AscendC::Reg::MaskReg mismatchMask;
         AscendC::Reg::LoadAlign(countReg, counts + offset);
-        AscendC::Reg::ShiftRights(epochReg, countReg, static_cast<int16_t>(24), activeMask);
-        AscendC::Reg::Compares<uint32_t, AscendC::CMPMODE::NE>(mismatchMask, epochReg, expectedSyncRoundTag >> 24U,
-                                                               activeMask);
+        AscendC::Reg::ShiftRights(epochReg, countReg, static_cast<int16_t>(EpochShift), activeMask);
+        AscendC::Reg::Compares<uint32_t, AscendC::CMPMODE::NE>(mismatchMask, epochReg,
+                                                               expectedSyncRoundTag >> EpochShift, activeMask);
         AscendC::Reg::Select(pendingReg, oneReg, pendingReg, mismatchMask);
     }
     AscendC::Reg::Reduce<AscendC::Reg::ReduceType::MAX>(resultReg, pendingReg, fullMask);
@@ -61,8 +62,8 @@ __simd_vf__ inline void CheckCountRoundTagsVF(__ubuf__ uint32_t* counts, __ubuf_
         vector_bool activeMask = asc_update_mask_b32(validCount);
         vector_bool mismatchMask;
         asc_loadalign(countReg, counts + offset);
-        asc_shiftright_scalar(epochReg, countReg, static_cast<int16_t>(24), activeMask);
-        asc_ne_scalar(mismatchMask, epochReg, expectedSyncRoundTag >> 24U, activeMask);
+        asc_shiftright_scalar(epochReg, countReg, static_cast<int16_t>(EpochShift), activeMask);
+        asc_ne_scalar(mismatchMask, epochReg, expectedSyncRoundTag >> EpochShift, activeMask);
         asc_select(pendingReg, oneReg, pendingReg, mismatchMask);
     }
     asc_reduce_max(resultReg, pendingReg, fullMask);
@@ -70,15 +71,46 @@ __simd_vf__ inline void CheckCountRoundTagsVF(__ubuf__ uint32_t* counts, __ubuf_
 #endif
 }
 
+// 复用 Dispatch 首个搬运缓冲区；三个向量标量写各占一个对齐位置。
+struct TailCountStats {
+    alignas(32) int32_t candidateVotes;
+    alignas(32) int32_t minRows;
+    alignas(32) int32_t maxRows;
+};
+
 /*
  * MegaMoe count 表的融合版本：先复用 int32 prefix-scan，再在同一次 VF 中提取每个专家的累计尾值
  * 并作差。相比先调用通用前缀和、再启动第二个 VF，融合实现省去一次 VF 启动和外部流水同步。
  */
-template <int32_t CountMask = 0x00FFFFFF, bool ExportRawCounts = false>
+template <int32_t CountMask = 0x00FFFFFF, bool ExportRawCounts = false, bool ExportTailStats = false>
 __simd_vf__ inline void ComputeExpertCountTablesVF(__ubuf__ int32_t* count, __ubuf__ int32_t* expertCounts,
                                                    uint32_t expertCount, uint32_t worldSize, uint32_t maxOutputSize,
-                                                   __ubuf__ int32_t* rawExpertCounts = nullptr)
+                                                   __ubuf__ int32_t* rawExpertCounts = nullptr,
+                                                   __ubuf__ TailCountStats* tailStats = nullptr)
 {
+#ifdef MEGA_MOE_ARCH35_DEVICE
+    vector_int32_t minRows;
+    vector_int32_t maxRows;
+    if constexpr (ExportTailStats) {
+        // 前缀和将覆盖标签。先从首个专家取各源卡的候选位，包括路由数为零的源卡。
+        uint32_t sources = worldSize;
+        vector_bool active = asc_update_mask_b32(sources);
+        vector_int32_t indices;
+        vector_uint32_t tags;
+        vector_uint32_t bit;
+        vector_uint32_t vote;
+        asc_arange(indices, 0);
+        asc_gather(tags, reinterpret_cast<__ubuf__ uint32_t*>(count), reinterpret_cast<vector_uint32_t&>(indices),
+                   active);
+        asc_duplicate_scalar(bit, MTE_TAIL_VOTE, active);
+        asc_and(tags, tags, bit, active);
+        asc_reduce_max(vote, tags, active);
+        asc_storealign_1st(reinterpret_cast<__ubuf__ uint32_t*>(&tailStats->candidateVotes), vote);
+        const auto full = asc_create_mask_b32(PAT_ALL);
+        asc_duplicate_scalar(minRows, INT32_MAX, full);
+        asc_duplicate_scalar(maxRows, 0, full);
+    }
+#endif
     // MTE 计数含轮次标签，Layered 槽保存完整计数。
     InclusivePrefixSumInt32<CountMask>(count, expertCount * worldSize);
 
@@ -179,10 +211,26 @@ __simd_vf__ inline void ComputeExpertCountTablesVF(__ubuf__ int32_t* count, __ub
         asc_min_scalar(previousEndPrefixReg, previousEndPrefixReg, maxOutputSizeInt32, activeMask);
         asc_sub(expertCountReg, expertCountReg, previousEndPrefixReg, activeMask);
         asc_storealign(expertCounts + expertOffset, expertCountReg, activeMask);
+#ifdef MEGA_MOE_ARCH35_DEVICE
+        if constexpr (ExportTailStats) {
+            vector_int32_t chunkMin;
+            vector_int32_t chunkMax;
+            asc_reduce_min(chunkMin, expertCountReg, activeMask);
+            asc_reduce_max(chunkMax, expertCountReg, activeMask);
+            asc_min(minRows, minRows, chunkMin, firstLaneMask);
+            asc_max(maxRows, maxRows, chunkMax, firstLaneMask);
+        }
+#endif
 
         asc_duplicate_scalar(previousLaneIndexReg, static_cast<int32_t>(validCount - 1U), fullMask);
         asc_gather(previousVectorEndReg, expertEndPrefixReg, reinterpret_cast<vector_uint32_t&>(previousLaneIndexReg));
     }
+#ifdef MEGA_MOE_ARCH35_DEVICE
+    if constexpr (ExportTailStats) {
+        asc_storealign_1st(&tailStats->minRows, minRows);
+        asc_storealign_1st(&tailStats->maxRows, maxRows);
+    }
+#endif
 #endif
 }
 

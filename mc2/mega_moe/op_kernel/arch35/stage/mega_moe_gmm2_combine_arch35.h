@@ -21,7 +21,7 @@ template <typename BlockMmad, typename ElementC, bool IsLayered = false, bool Is
 __aicore__ inline void Gmm2ExecGeneric(Scheduler& scheduler, const GMMAddrInfo& gmmAddrInfo, const Config& config,
                                        uint32_t startLoopIdx, uint32_t tileNum, bool allowWeightL2Bypass,
                                        uint32_t rowOffsetInExpert, const Params* params, uint32_t expertTokenCount,
-                                       BlockMmadContext<BlockMmad>* waveContext, bool lagNotifyActive = false)
+                                       BlockMmadContext<BlockMmad>* waveContext)
 {
     using KernelConfig = typename Config::KernelConfig;
     using ElementA = typename KernelConfig::ElementAType;
@@ -51,7 +51,7 @@ __aicore__ inline void Gmm2ExecGeneric(Scheduler& scheduler, const GMMAddrInfo& 
             mmadContext.template Init<GmmStage::GMM2>(config);
             Gmm2AicMmadGeneric<BlockMmad, IsShared, IsLayered, NotifyCombineTileReady>(
                 mmadContext.blockMmad, workSet, gmmAddrInfo, config, startLoopIdx, tileNum, rowOffsetInExpert,
-                expertTokenCount, lagNotifyActive);
+                expertTokenCount, params);
         };
         if (waveContext == nullptr) {
             // 这些调用在本阶段持有 MMAD，完成后归还 L1 和事件。
@@ -103,13 +103,13 @@ __aicore__ inline void Gmm2ExecA8W4(Scheduler& scheduler, const MoeStageCommonCo
         typename BlockMmad::BlockShape l0TileShape{config.blockMmadTiling.tileM, config.blockMmadTiling.tileN,
                                                    L0_TILE_K, 0};
         typename BlockMmad::ProblemShape matmulShape{config.m, config.outputN, config.k, 0};
-        // GMM2 has no gate/up concatenation; preserve the persistent buffer indices.
+        // GMM2 无需拼接门控和上投影分支，沿用持久缓冲区的槽号。
         blockMmad.template Init<false>(matmulShape, l0TileShape, false);
         Gmm2AicMmadA8W4<IsShared, IsLayered, NotifyCombineTileReady, BlockMmad, decltype(workSet.scheduler),
                         decltype(workSet.gmA), decltype(workSet.gmScaleA), decltype(workSet.gmScaleB),
                         std::remove_reference_t<decltype(workSet.gmC)>, Config>(
             blockMmad, workSet.scheduler, workSet.gmA, workSet.gmScaleA, workSet.gmScaleB, workSet.gmC, gmmAddrInfo,
-            config, startLoopIdx, tileNum, expertTokenCount, rowOffsetInExpert);
+            config, startLoopIdx, tileNum, expertTokenCount, rowOffsetInExpert, params);
     } else if (MegaMoeHardwarePolicy::GetSubBlockIdx() == 0U) {
         // 缓存提示只作用于 GM 搬到 UB 的 packed W2。
         const bool bypassPackedWeightL2 = allowPackedWeightL2Bypass && rowOffsetInExpert == 0U &&
@@ -172,15 +172,9 @@ __aicore__ inline void RunGmm2Generic(uint8_t combineQuantMode, bool topkWeights
     uint32_t startLoopIdx =
         (config.blockIdx < startBlockIdx ? config.blockIdx + config.blockNum : config.blockIdx) - startBlockIdx;
     using BlockMmad = typename GmmConfig::BlockMmad;
-    // 滞后一块通知只在命中实测形状族时生效；判定与波序调优共用一处，且此处每个专家切片只求值一次，
-    // 不进块循环。未命中的形状在块循环里走上游原样的逐块通知。
-    // 与主类成员 rowGroupFirstActive_ 同一判据：有共享专家（IsShared）且命中实测形状族。
-    // 本函数拿不到主类成员，故在入口按同一表达式求一次；两处若要改条件必须一起改。
-    const bool lagNotifyActive = IsShared && params != nullptr && params->tilingData->compute.sharedExpertNum > 0 &&
-                                 SelectWaveTuning(params->tilingData->compute, params->tilingData->moeGmmMode).active;
     GmmKernel::Gmm2ExecGeneric<BlockMmad, ElementC, IsLayered, IsShared, NotifyCombineTileReady>(
         scheduler, gmmAddrInfo, config, startLoopIdx, tileNum, allowWeightL2Bypass, rowOffsetInExpert, params,
-        expertTokenCount, waveContext, lagNotifyActive);
+        expertTokenCount, waveContext);
 
     startBlockIdx = (startBlockIdx + tileNum) % config.blockNum;
 }
@@ -218,6 +212,9 @@ __aicore__ inline void RunGmm2A8W4(bool topkWeightsPrefetch, const MoeStageCommo
     uint32_t startLoopIdx =
         (config.blockIdx < startBlockIdx ? config.blockIdx + config.blockNum : config.blockIdx) - startBlockIdx;
     if (startLoopIdx >= tileNum) {
+        if constexpr (IsShared && !IsLayered && g_coreType == AscendC::AIC) {
+            SharedGmm2TileSync::NotifyIdle(SharedGmm2TileSync::ProgressAddress<true>(params), tileNum);
+        }
         startBlockIdx = (startBlockIdx + tileNum) % config.blockNum;
         return;
     }

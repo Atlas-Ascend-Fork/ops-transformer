@@ -462,27 +462,6 @@ __aicore__ inline void WaitDedupPrepassPublishGate(const TokenDispatchConfig& co
     }
 }
 
-// 按 dispatch 去重开关把一个专家的本核区间路由到去重/基线 dispatch 实现。
-template <typename ActivationType, typename QuantScaleType, uint32_t PipelineTileM>
-__aicore__ inline void DispatchOwnedExpertRowsRouted(bool topkWeightsPrefetch, uint32_t indexBytes,
-                                                     const TokenDispatchConfig& context,
-                                                     const MoeStageCommonConfig& common,
-                                                     const MoeSyncWorkspaceLayout& syncLayout, const Params& params,
-                                                     GM_ADDR* winRankAddr,
-                                                     TokenDispatchScratch<ActivationType>& scratch, uint32_t expertIdx,
-                                                     const ExpertDispatchCoreRange& expertRange)
-{
-    if (IsDispatchDedupOn(context.dedup.dedupMode)) {
-        DispatchOwnedExpertRowsDedup<ActivationType, QuantScaleType, PipelineTileM>(
-            topkWeightsPrefetch, indexBytes, context, common, syncLayout, params, winRankAddr, scratch, expertIdx,
-            expertRange);
-    } else {
-        DispatchOwnedExpertRows<ActivationType, QuantScaleType, PipelineTileM>(topkWeightsPrefetch, indexBytes, context,
-                                                                               common, syncLayout, params, winRankAddr,
-                                                                               scratch, expertIdx, expertRange);
-    }
-}
-
 template <typename ActivationType, typename QuantScaleType, uint32_t PipelineTileM>
 __aicore__ inline void DispatchTokenRange(bool topkWeightsPrefetch, uint32_t indexBytes,
                                           const TokenDispatchConfig& context, const MoeStageCommonConfig& common,
@@ -509,13 +488,16 @@ __aicore__ inline void DispatchTokenRange(bool topkWeightsPrefetch, uint32_t ind
         lastExpertExclusive = common.moeExpertPerRank;
     }
     uint64_t paddedExpertRowBegin = range.begin.paddedTokenIndex - range.begin.tokenIndexInExpert;
+    const bool dispatchDedup = IsDispatchDedupOn(context.dedup.dedupMode);
+
     for (uint32_t expertIdx = range.begin.expertIdx; expertIdx < lastExpertExclusive; ++expertIdx) {
         uint32_t expertGlobalRowBegin =
             expertIdx == 0U ? 0U : static_cast<uint32_t>(scratch.cumsumInfoTensor[expertIdx * common.worldSize - 1U]);
         uint32_t expertGlobalRowEnd =
             static_cast<uint32_t>(scratch.cumsumInfoTensor[(expertIdx + 1U) * common.worldSize - 1U]);
+        const uint32_t expertRows = expertGlobalRowEnd - expertGlobalRowBegin;
         if (expertGlobalRowEnd <= coreGlobalRowBegin) {
-            paddedExpertRowBegin += CalcMtePaddedRowCount(expertGlobalRowEnd - expertGlobalRowBegin);
+            paddedExpertRowBegin += CalcMtePaddedRowCount(expertRows);
             continue;
         }
         if (expertGlobalRowBegin >= coreGlobalRowEnd) {
@@ -528,11 +510,17 @@ __aicore__ inline void DispatchTokenRange(bool topkWeightsPrefetch, uint32_t ind
             // 将本核的全局连续区间投影为当前专家内的局部 row 区间，按去重开关走对应 dispatch 路径。
             ExpertDispatchCoreRange expertRange{expertGlobalRowBegin, overlapGlobalRowBegin - expertGlobalRowBegin,
                                                 overlapGlobalRowEnd - expertGlobalRowBegin, paddedExpertRowBegin};
-            DispatchOwnedExpertRowsRouted<ActivationType, QuantScaleType, PipelineTileM>(
-                topkWeightsPrefetch, indexBytes, context, common, syncLayout, params, winRankAddr, scratch, expertIdx,
-                expertRange);
+            if (dispatchDedup) {
+                DispatchOwnedExpertRowsDedup<ActivationType, QuantScaleType, PipelineTileM>(
+                    topkWeightsPrefetch, indexBytes, context, common, syncLayout, params, winRankAddr, scratch,
+                    expertIdx, expertRange);
+            } else {
+                DispatchOwnedExpertRows<ActivationType, QuantScaleType, PipelineTileM>(
+                    topkWeightsPrefetch, indexBytes, context, common, syncLayout, params, winRankAddr, scratch,
+                    expertIdx, expertRange, range);
+            }
         }
-        paddedExpertRowBegin += CalcMtePaddedRowCount(expertGlobalRowEnd - expertGlobalRowBegin);
+        paddedExpertRowBegin += CalcMtePaddedRowCount(expertRows);
     }
 }
 /*

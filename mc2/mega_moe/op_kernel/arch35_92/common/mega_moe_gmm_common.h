@@ -43,15 +43,11 @@ __aicore__ inline auto MakeGmmGmTensor(GM_ADDR address, Layout& layout)
 constexpr uint32_t L1_TILE_K = 256U;
 constexpr uint32_t SCALE_K_L1_RATE = 2U;
 
-using BlockScheduler = typename Blaze::Gemm::Block::BlockSchedulerSwizzle<3, 0>; // 3: SwizzleOffset
-// 行组优先：同一个调度器类、蛇形偏移取 1。偏移取 1 时段宽恰为列块数，第一维即行组号，
-// 于是行组随块循环逐步完成；共享后一级在命中实测形状族时用它。
-using RowGroupFirstBlockScheduler = typename Blaze::Gemm::Block::BlockSchedulerSwizzle<1, 0>;
-
-// Non-owning references: AIC supplies MMAD, AIV0 supplies Prologue, AIV1 supplies neither.
+using BlockScheduler = typename Blaze::Gemm::Block::BlockSchedulerSwizzle<3, 0>; // 3：分块映射偏移 SwizzleOffset
+// 此处只保存引用：AIC 提供 MMAD 对象，AIV0 提供 Prologue 对象，AIV1 无需提供这两个对象。
 template <typename BlockMmad, typename BlockPrologue>
 struct A8W4BlockContext {
-    // AIC and AIV compile different pointer types; AIV1 carries no compute object.
+    // AIC 和 AIV 分别编译各自的指针类型，AIV1 无需持有计算对象。
     using Block = Std::conditional_t<g_coreType == AscendC::AIC, BlockMmad, BlockPrologue>;
     Block* block = nullptr;
 };
@@ -188,14 +184,14 @@ struct Config {
      * 容量模型（只表示占用关系，不表示 BlockMmad 的实际地址顺序）：
      *
      * +----------------------------------------+----------------------------------------+
-     * | buffer 0: A(kL1) + B(kL1)             | buffer 1: A(kL1) + B(kL1)             |
-     * |           + scaleA/B(scaleKL1) + free |           + scaleA/B(scaleKL1) + free |
+     * | 缓冲区 0：A(kL1) + B(kL1)            | 缓冲区 1：A(kL1) + B(kL1)            |
+     * |          + A/B 缩放因子(scaleKL1) + 空闲区 |          + A/B 缩放因子(scaleKL1) + 空闲区 |
      * +----------------------------------------+----------------------------------------+
      * |<-------------- halfL1Size ------------>|<-------------- halfL1Size ------------>|
      *
      * K 轴覆盖关系：
-     * A/B data: |--- kL1 ---|--- kL1 ---|--- kL1 ---| ... | tail |
-     * MX scale: |<------------ scaleKL1 ------------>| ... | tail |
+     * A/B 数据：|--- kL1 ---|--- kL1 ---|--- kL1 ---| … | 尾块 |
+     * MX 缩放因子：|<------------ scaleKL1 ------------>| … | 尾块 |
      *                         scaleKL1 = scaleFactor * kL1
      *
      * 在 A/B 数据占用之外，用半片 L1 的剩余空间尽可能放大 scaleFactor，从而减少 MX scale 搬运轮数。
@@ -216,7 +212,7 @@ struct Config {
         const uint64_t blockN64 = blockN;
         /*
          * 先计算一个 256K 基础窗口的字节数。当前只允许 kL1=256/512，且 256 同时是
-         * FP4 打包和 MX scale group 的整数倍，因此 512K 窗口的占用严格等于两倍基础窗口。
+         * FP4 打包粒度和 MX 缩放组大小的整数倍，因此 512K 窗口的占用严格等于两倍基础窗口。
          */
         const uint64_t dataBytesPerUnit = Ops::Base::CeilDiv(blockM64 * L1_TILE_K, aElementsPerByte) +
                                           Ops::Base::CeilDiv(blockN64 * L1_TILE_K, bElementsPerByte);
@@ -274,7 +270,7 @@ struct Config {
     {
         BlockMmadTilingConfig baselineConfig = MakeBaselineBlockMmadTilingConfig(tileM);
 #ifdef MEGA_MOE_ARCH92_DEVICE
-        // Diagnostic: keep the persistent L1 slot layout unchanged for small-M problems.
+        // 小 M 问题的诊断路径复用原有的持久 L1 槽布局。
         return baselineConfig;
 #else
         if (m == 0U || m >= tileM) {
@@ -282,7 +278,7 @@ struct Config {
         }
 
         if constexpr (IsA8W4) {
-            // A8W4 L1 windows come from the host layout, independent of tile tails.
+            // A8W4 的 L1 窗口由主机侧布局确定，尾块也使用相同窗口。
             return baselineConfig;
         }
 

@@ -220,7 +220,7 @@ static MegaMoeDispatchBufferConfig CalcDispatchBufferConfig(const MegaMoeTilingD
     bufferConfig.copyBufferBytes = copyBufferBytes;
 
     uint32_t fixedBufferBytes = CalcDispatchFixedBufferBytes(tilingData);
-    // 一个 dispatch ring slot 包含 token/scale copy buffer 和一条 32B triple。
+    // 一个 Dispatch 环形槽包含 token 及其缩放因子的搬运缓冲区，以及一条 32 字节的三元组记录。
     uint32_t dispatchSlotBytes = copyBufferBytes + static_cast<uint32_t>(ALIGN_32);
     uint32_t topkIndexTypeBytes = static_cast<uint32_t>(
         CalcTopkIndexTypeBytes(tilingData->compute.numMaxTokensPerRank, tilingData->compute.topK));
@@ -235,14 +235,14 @@ static MegaMoeDispatchBufferConfig CalcDispatchBufferConfig(const MegaMoeTilingD
  */
 static uint64_t CalcCombineSyncSlotCountPerExpert(const MegaMoeTilingData* tilingData)
 {
-    // MTE 统一使用 per-expert AIC ready 表；group counter 服务 URMA Layered Combine。
+    // MTE 统一使用按专家划分的 AIC 就绪表。分组计数器用于 URMA 分层通信的 Combine 阶段。
     if (!IsLayeredTopology(tilingData->compute.topoType) || tilingData->compute.moeExpertPerRank == 0U) {
         return 0U;
     }
 
     // Layered Combine 仅由 subBlockIdx=1 的半数 AIV 执行。
     uint64_t combineCoreCount = tilingData->blockAivNum / 2U;
-    // 同一 token 的 topK expert id 不重复，因此单 expert 从每张卡最多接收 bs 个 token。
+    // 同一个 token 的 top-k 专家编号互不重复，因此单个专家从每张卡最多接收 bs 个 token。
     uint64_t maxTokenCountForOneExpert =
         static_cast<uint64_t>(tilingData->compute.numMaxTokensPerRank) * tilingData->compute.epWorldSize;
     uint64_t maxTokenGroupCountForOneExpert =
@@ -376,6 +376,26 @@ static void SetCclLayoutParams(MegaMoeTilingData* tilingData)
     tilingData->comm = comm;
 }
 
+static uint8_t CalcPairedUnpermuteBatchRows(const MegaMoeTilingData& tiling, ge::DataType yDtype,
+                                            uint32_t availableUbBytes)
+{
+    static_assert(MAX_TOPK <= std::numeric_limits<uint32_t>::digits);
+    const auto& c = tiling.compute;
+    if (yDtype != ge::DT_BF16 || c.topoType != TOPO_TYPE_MTE || c.sharedExpertNum != 1 || c.bs == 0 || c.h == 0 ||
+        tiling.blockAivNum != 2U * c.aicNum || tiling.combineQuantMode != COMBINE_NO_QUANT ||
+        tiling.isTopkWeightsPrefetch || IsCombineDedupOn(c.dedupMode) || IsServerCombineDedupOn(c.dedupMode)) {
+        return 0U;
+    }
+    // 向量函数读取未量化的 BF16 回传槽和原始 top-k 权重。
+    // 在两个缓冲区都能容纳的范围内，选择支持的最大批量。
+    for (uint32_t rows = PairedUnpermuteLayout::MAX_BATCH_ROWS; rows > 0U; rows /= 2U) {
+        if (2U * PairedUnpermuteLayout::BankBytes(rows, c.topK) <= availableUbBytes) {
+            return static_cast<uint8_t>(rows);
+        }
+    }
+    return 0U;
+}
+
 /*
  * 按依赖顺序生成 dispatch、SendMask 和 unpermute 的自适应 UB 配置。
  */
@@ -384,6 +404,8 @@ static void SetAdaptiveBufferConfigs(const gert::TilingContext* context, const M
                                      uint32_t availableUbBytes)
 {
     tilingData->dispatchTableUbBaseAddr = 0U;
+    const auto yDtype = context->GetOutputDesc(config.yIndex)->GetDataType();
+    tilingData->pairedUnpermuteBatchRows = CalcPairedUnpermuteBatchRows(*tilingData, yDtype, availableUbBytes);
     auto topKWeightsDesc = context->GetInputDesc(config.topkWeightsIndex);
     auto xDesc = context->GetInputDesc(config.xIndex);
 
@@ -421,26 +443,26 @@ static void SetAdaptiveBufferConfigs(const gert::TilingContext* context, const M
 }
 
 /*
- * A8W4 L1 allocation (512 KiB), computed once on host for all AIC/AIV consumers.
- * M=N=KTile=256: each A/W8-B slot is 64 KiB. Every 32 K elements share one scale
- * byte; A/B scales cover the SAME K window, with two buffers for each matrix.
- * Full tiles determine capacity; M/N/K tails use the same slots and smaller copies.
+ * A8W4 的 L1 空间为 512 KiB。主机侧统一计算布局，供所有 AIC 和 AIV 使用。
+ * M、N 和 K 的分块大小均为 256，A 和展开为 W8 的 B 各占用 64 KiB 的数据槽。
+ * 每 32 个 K 元素共用 1 字节缩放因子。A、B 的缩放因子覆盖相同的 K 范围，各自使用双缓冲。
+ * 按满块确定容量。M、N 或 K 方向的尾块复用相同的数据槽，只缩小搬运范围。
  *
- * Physical layout, increasing addresses:
- * [ A0 ... A(a-1) ][ B physical slots 0 ... b-1 ][ scA0 ][ scB0 ][ scA1 ][ scB1 ]
+ * 物理布局按地址从低到高排列：
+ * [ A0 … A(a−1) ][ B 的物理槽 0 … b−1 ][ scA0 ][ scB0 ][ scA1 ][ scB1 ]
  * | a * 64 KiB   | b * 64 KiB                  | 2 * (scaleABytes+scaleBBytes) |
- * A rotates linearly. B alternates between two halves: b=4 -> physical 0,2,1,3.
+ * A 按物理槽顺序轮换。B 交替使用前后两个半区，b=4 时依次访问物理槽 0、2、1、3。
  *
- * Example max(GMM1 K, GMM2 K)=7168, all offsets below in KiB:
+ * 以 max(GMM1 K, GMM2 K)=7168 为例，下列偏移均以 KiB 为单位：
  * [0] A0 [64] A1 [128] A2 [192] B0 [256] B2 [320] B1 [384] B3
  * [448] scA0 [464] scB0 [480] scA1 [496] scB1 [512]
- * a=3, b=4, each scale slot=16 KiB, common scale K window=2048.
+ * a=3，b=4，每个缩放因子槽为 16 KiB，A、B 的缩放因子共同覆盖 2048 个 K 元素。
  *
- * 1. Reserve one full-K scale pair to estimate equal A/B counts, then retain A count.
- * 2. Reserve only two minimal scale pairs (one KTile each); give remaining slots to B.
- * 3. Allocate remaining space to two scale pairs, rounding coverage DOWN to KTile.
- *    The full-K budget in step 1 does not mean all K scales stay resident.
- * 4. Write every offset here; the device only reads the resulting layout.
+ * 1. 先预留一对覆盖完整 K 维的缩放因子槽，按 A、B 槽数相等估算容量，并固定 A 的槽数。
+ * 2. 缩减预留量，仅保留两对各覆盖一个 K 分块的缩放因子槽，将其余可用数据槽分给 B。
+ * 3. 将剩余空间分给两对缩放因子槽，覆盖的 K 长度向下取整到 K 分块大小的整数倍。
+ *    第 1 步按完整 K 维预估空间，实际驻留的缩放因子范围由第 3 步确定。
+ * 4. 主机侧写入各段偏移，设备侧直接读取布局。
  */
 static MegaMoeL1Layout CalcMegaMoeL1Layout(uint64_t maxGmmK)
 {
@@ -456,19 +478,19 @@ static MegaMoeL1Layout CalcMegaMoeL1Layout(uint64_t maxGmmK)
     constexpr uint64_t MIN_SCALE_B_BYTES = TILE_N * (TILE_K / K_PER_SCALE_BYTE);
     constexpr uint64_t MIN_SCALE_TOTAL_BYTES = SCALE_BUFFER_NUM * (MIN_SCALE_A_BYTES + MIN_SCALE_B_BYTES);
 
-    // Step 1: scale hardware stores K64 pairs (two scale bytes per row).
-    // M/N and tile byte sizes are already aligned; no padding calculations are needed.
+    // 第 1 步：硬件以 K64 为单位成对存放缩放因子，每行占两个缩放因子字节。
+    // M、N 和分块字节数均已对齐，可直接计算偏移。
     const uint64_t fullKScaleBytesPerRow = (maxGmmK + 63) / 64 * 2;
     const uint64_t fullKScalePairBytes = (TILE_M + TILE_N) * fullKScaleBytesPerRow;
     MegaMoeL1Layout layout{};
     layout.aBufferNum = fullKScalePairBytes < L1_BYTES ? (L1_BYTES - fullKScalePairBytes) / (A_BYTES + B_BYTES) : 1;
     layout.aBufferNum = std::max(uint64_t{1}, std::min(layout.aBufferNum, MegaMoeL1Layout::MAX_A_BUFFER_NUM));
 
-    // Step 2: A count is fixed; reserve two minimal scale pairs before assigning B.
+    // 第 2 步：固定 A 的槽数，先预留两对最小缩放因子槽，再分配 B 的槽数。
     layout.bBufferNum = (L1_BYTES - layout.aBufferNum * A_BYTES - MIN_SCALE_TOTAL_BYTES) / B_BYTES;
     layout.bBufferNum = std::min(layout.bBufferNum, MegaMoeL1Layout::MAX_B_BUFFER_NUM);
 
-    // Step 3: both scale matrices cover the same number of K tiles; each has two slots.
+    // 第 3 步：A、B 的缩放因子覆盖相同数量的 K 分块，各使用两个槽。
     const uint64_t scaleBudgetBytes = L1_BYTES - layout.aBufferNum * A_BYTES - layout.bBufferNum * B_BYTES;
     const uint64_t requiredKTiles = std::max(uint64_t{1}, (maxGmmK + TILE_K - 1) / TILE_K);
     const uint64_t scaleKTiles = std::min(scaleBudgetBytes / MIN_SCALE_TOTAL_BYTES, requiredKTiles);
@@ -479,7 +501,7 @@ static MegaMoeL1Layout CalcMegaMoeL1Layout(uint64_t maxGmmK)
     layout.scaleASlotBytes = scaleKTiles * MIN_SCALE_A_BYTES;
     layout.scaleBSlotBytes = scaleKTiles * MIN_SCALE_B_BYTES;
 
-    // Step 4: pack A, interleaved B and the two scale pairs without overlap.
+    // 第 4 步：依次排布 A、交错存放的 B 和两对缩放因子槽，各段互不重叠。
     for (uint64_t slot = 0; slot < layout.aBufferNum; ++slot) {
         layout.aOffsets[slot] = slot * A_BYTES;
     }
@@ -617,6 +639,7 @@ ge::graphStatus MegaMoeTilingFuncImplArch35(gert::TilingContext* context, MegaMo
     }
 
     // 按最终模式规划 Wave 和 buffer。
+    tilingData->dispatchRowOrder = SelectDispatchRowOrder(*tilingData);
     SetWaveParams(tilingData, aicNum);
     SetAdaptiveBufferConfigs(context, config, expertParams, tilingData, static_cast<uint32_t>(ubSize));
 

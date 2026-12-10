@@ -273,6 +273,17 @@ static void RegisterMegaMoeException()
 }
 #endif
 
+// 使用最终去重模式和形状选择行序。专家的实际来源行数和截断情况由接收端判断。
+static DispatchRowOrder SelectDispatchRowOrder(const MegaMoeTilingData& tiling)
+{
+    const auto& compute = tiling.compute;
+    // 去重描述符以源卡连续行号定位；普通 MTE 搬运的源卡位图最多容纳 64 张卡。
+    if (compute.topoType != TOPO_TYPE_MTE || compute.dedupMode != 0 || compute.epWorldSize > MAX_DISPATCH_RANK_COUNT) {
+        return DispatchRowOrder::SourceRank;
+    }
+    return DispatchRowOrder::Interleaved;
+}
+
 /* 按两段 GMM 的 N 维分核计算每个 wave 的 M 分组数。 */
 static void SetWaveParams(MegaMoeTilingData* tilingData, const uint32_t aicNum)
 {

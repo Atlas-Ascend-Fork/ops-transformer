@@ -232,6 +232,8 @@ __aicore__ inline void RunGmm2(const Bf16GmmBlockContext& context, const Problem
         auto b = asc::te::make_tensor(
             asc::te::make_mem_ptr<asc::te::location::gm>(reinterpret_cast<__gm__ bfloat16_t*>(addresses.bGlobal)),
             typename Kernel<WeightNZ>::MakeLayoutB{}(k, n));
+        auto completion =
+            SharedGmm2TileSync::ForProducer<IsShared>(&params, addresses.sharedExpertGmm2TileCounter, first, tiles);
         for (uint32_t tile = first; tile < tiles; tile += job.totalJobs) {
             const auto coord = scheduler.GetBlockCoord(tile);
             const auto extent = scheduler.GetBlockShape(coord);
@@ -247,8 +249,11 @@ __aicore__ inline void RunGmm2(const Bf16GmmBlockContext& context, const Problem
             if constexpr (NotifyCombine) {
                 addresses.gmm2CombineSync->NotifyCombine();
             } else if constexpr (IsShared) {
-                NotifySharedExpertTileCompletion(row, addresses.sharedExpertGmm2TileCounter);
+                completion.Submit(row, tile);
             }
+        }
+        if constexpr (IsShared) {
+            completion.Retire();
         }
     } else if constexpr (NotifyCombine) {
         if (MegaMoeHardwarePolicy::GetSubBlockIdx() == 1U) {

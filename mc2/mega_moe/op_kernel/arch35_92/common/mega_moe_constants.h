@@ -16,6 +16,8 @@
 
 namespace MegaMoeImpl {
 
+constexpr int32_t INVALID_TOPK_EXPERT_ID = -1;
+
 constexpr uint32_t RANK_SYNC_COUNTER_OFFSET_BYTES = 48U * 1024U;
 constexpr uint32_t RANK_SYNC_COUNTER_SLOT_BYTES = 64U;
 // MTE GM count/epoch 每槽仅首个 int32 有效，按 512B 隔开以避免同区域请求串行；UB 表仍连续。
@@ -99,7 +101,6 @@ constexpr uint8_t GROUPED_MATMUL_MODE_A4W4_NZ = 4U;
 
 constexpr uint32_t L1_TILE_M_256 = 256U;
 constexpr uint32_t L1_TILE_M_128 = 128U;
-constexpr uint32_t L1_TILE_N = 256U;
 constexpr uint32_t L0_TILE_K = 128U;
 constexpr uint32_t ACTIVATION_N_HALF = 2U;
 

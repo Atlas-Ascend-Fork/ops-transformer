@@ -13,8 +13,8 @@
 
 #include <cstdint>
 
-// Shared GM layout: host, kernel and Torch use the same byte offsets and capacities.
-// No allocation, address binding, or synchronization is performed here.
+// 主机侧、设备内核和 Torch 共用同一份 GM 布局，使用相同的字节偏移和容量。
+// 此处只描述布局，空间分配、地址绑定和同步由调用方负责。
 
 #if defined(__DAV_C310_CUBE__) || defined(__DAV_C310_VEC__) || defined(__DAV_310R6_CUBE__) || \
     defined(__DAV_310R6_VEC__) || defined(__DAV_920R1_CUBE__) || defined(__DAV_920R1_VEC__) || defined(__NPU_ARCH__)
@@ -86,6 +86,23 @@ HOST_DEVICE constexpr int64_t CeilAlign(int64_t value, int64_t alignment)
     return CeilDiv(value, alignment) * alignment;
 }
 } // namespace MemoryLayoutDetail
+
+constexpr uint32_t L1_TILE_N = 256U;
+
+// 两个 UB 缓冲区各自容纳路由结果的 BF16 切片、共享结果切片、输出结果以及对齐的权重和索引数组。
+// 主机侧和 AIV 必须使用相同的缓冲区布局。
+struct PairedUnpermuteLayout {
+    static constexpr uint32_t COLS = L1_TILE_N;
+    static constexpr uint32_t MAX_BATCH_ROWS = 16U;
+    HOST_DEVICE static constexpr uint32_t MetadataElements(uint32_t rows, uint32_t topK)
+    {
+        return MemoryLayoutDetail::CeilAlign(rows * topK, MemoryLayoutDetail::INT32_PER_32B);
+    }
+    HOST_DEVICE static constexpr uint32_t BankBytes(uint32_t rows, uint32_t topK)
+    {
+        return rows * COLS * (topK + 2U) * sizeof(uint16_t) + 3U * MetadataElements(rows, topK) * sizeof(uint32_t);
+    }
+};
 
 constexpr int64_t EXCEPTION_DUMP_REGION_SIZE = 60 * 1024LL;
 constexpr int64_t SIZE_INT_8 = 1;
@@ -185,7 +202,7 @@ HOST_DEVICE constexpr int64_t CalcTopkIndexTypeBytes(int64_t numMaxTokensPerRank
 }
 
 // 每个 (localExpert, srcRank) 槽直接保存有序 topkIndex。
-// 同一 token 的 topK expert id 不重复，因此单专家从一张源卡最多接收 numMaxTokensPerRank 个 index。
+// 同一个 token 的 top-k 专家编号互不重复，因此单个专家从一张源卡最多接收 numMaxTokensPerRank 个索引。
 // route index 接收区不携带槽尾 count；MTE count 使用独立的 512B 间隔表。
 HOST_DEVICE constexpr int64_t CalcRouteIndexRecvSize(int64_t routeIndexAlignSize, int64_t moeExpertPerRank,
                                                      int64_t epWorldSize)
@@ -218,7 +235,7 @@ HOST_DEVICE constexpr int64_t CalcExpertCountRecvSize(int64_t moeExpertPerRank, 
 
 // dedupMode 的值就是门控后实际开启的去重模式：
 // 0 = dispatch 关、combine 关；1 = dispatch 关、combine 开；
-// 2 = dispatch 开、combine 关；3 = dispatch 开、combine 开；4 = URMA Server Combine。
+// 2 表示开启 Dispatch 去重、关闭 Combine 去重。3 表示两者均开启。4 表示 URMA 服务端 Combine。
 // 去重判断由本头统一提供，host 和 kernel 不再各自比较模式数值。
 constexpr int32_t DEDUP_MODE_SERVER_COMBINE = 4;
 HOST_DEVICE constexpr bool IsDispatchDedupOn(int32_t dedupMode)
@@ -350,10 +367,10 @@ struct CclCommLayoutParams {
     int64_t serverNum;
     bool serverCombineReduce{false};
     TensorStorageSpec dispatchStorage{};
-    uint32_t combineRowAlignmentBytes{0U}; // Callers set the effective alignment; 0 keeps the compact layout.
+    uint32_t combineRowAlignmentBytes{0U}; // 调用方指定对齐大小，传 0 时紧凑排布。
 };
 
-// Offsets and capacities are bytes; the caller owns the supplied GM base.
+// 偏移和容量均以字节计，GM 基址由调用方提供和管理。
 struct GmBuffer {
     int64_t offsetBytes{-1};
     int64_t sizeBytes{0};
@@ -395,11 +412,21 @@ struct SyncBuffers {
     GmBuffer activationReady{};
     GmBuffer dispatchReady{};
     GmBuffer countsReady{};
+
+    // 尾块轮换决策复用 0 号块计数就绪缓存行的第二个字，随计数区一起清零。
+    static constexpr uint32_t TAIL_ROTATION_DECISION_WORD = 1U;
+    template <typename BasePtr>
+    HOST_DEVICE auto GetTailRotationDecisionFlag(BasePtr base) const
+    {
+        auto* ready = countsReady.get_ptr<int32_t>(base);
+        return ready == nullptr ? nullptr : ready + TAIL_ROTATION_DECISION_WORD;
+    }
 };
 
 struct MteSyncBuffers {
     GmBuffer sharedActivationReady{};
-    GmBuffer aiv1TopkReady{};
+    // 每次调用时清零，每个 Cube 独占一条缓存行，向配对 AIV 发布共享专家 GMM2 的分块进度。
+    GmBuffer sharedGmm2TileProgressByCube{};
     GmBuffer gmm2Ready{};
     GmBuffer sharedGmm2Tiles{};
     GmBuffer dedupReady{};
@@ -435,7 +462,7 @@ struct UrmaBuffers {
     UrmaSyncBuffers sync;
 };
 
-// These ranges reference existing sync storage; they do not allocate extra buffers.
+// 这些区间引用已有同步存储，复用原缓冲区。
 struct WorkspaceResetRanges {
     GmBuffer serverCombine;
     GmBuffer flags;
@@ -541,7 +568,7 @@ HOST_DEVICE constexpr CclCommLayout CalcCclCommLayout(const CclCommLayoutParams&
     return params.topoType == TOPO_TYPE_MTE ? CalcMteCclCommLayout(params) : CalcUrmaCclCommLayout(params);
 }
 
-// Communication regions are relative to the caller's window; workspace is its local-compute suffix.
+// 通信区域相对于调用方的窗口基址寻址，窗口末尾的工作区供本卡计算使用。
 struct PeermemInfo : CclCommLayout {
     GmBuffer workspace{};
     HOST_DEVICE constexpr PeermemInfo() = default;
@@ -714,10 +741,6 @@ struct WaveTuningConfig {
     // 先拉方式：0＝关（切片与激活按专家切片交替，原行为）；1＝「不滞后」的那一半核组先把
     // 下一波切片整波拉完再做本波激活；2＝全部核组先拉完。取值 1 需与 lagMode=1 配合。
     uint32_t prefetchMode{0};
-    // 聚合分工粒度：行组优先路径上每个行组由几个向量核处理（每核在该行组内取一整批）。
-    // 0＝细分（每核都处理每个行组，各取行组大小÷核数个 token）。非 0 时核按行组号轮转：
-    // 周期＝聚合核数÷本值，核与行组对周期同余才处理它。核数不能被本值整除时退回细分。
-    uint32_t unpermuteCoresPerGroup{0};
     bool active{false}; // 本形状是否命中调优档
 };
 
@@ -741,17 +764,12 @@ HOST_DEVICE WaveTuningConfig SelectWaveTuning(const CclComputeLayoutParams& para
         return config;
     }
     // 三档实测最优波序：每卡 2048/8192 token 取容量 12＋末波拆半；4096 取首波直发＋末波拆半。
-    // 三档实测最优：字段序＝容量覆盖、末波拆半、首波直发、滞后方式、先拉方式、命中。
-    // 字段序＝容量覆盖、末波拆半、首波直发、滞后方式、先拉方式、聚合分工粒度、命中。
     if (params.numMaxTokensPerRank == 2048) {
-        // 小例：错开形态；聚合每行组 32 个核（每批 8 个 token）。
-        config = {12U, 2U, false, 1U, 1U, 32U, true};
+        config = {12U, 2U, false, 1U, 1U, true};
     } else if (params.numMaxTokensPerRank == 4096) {
-        // 中例：错开形态＋首波直发关；聚合每行组 16 个核（每批 16 个 token）。
-        config = {0U, 2U, false, 1U, 1U, 16U, true};
+        config = {0U, 2U, false, 1U, 1U, true};
     } else if (params.numMaxTokensPerRank == 8192) {
-        // 大例：与中小例同一套错开形态；聚合每行组 16 个核。
-        config = {12U, 2U, false, 1U, 1U, 16U, true};
+        config = {12U, 2U, false, 1U, 1U, true};
     }
     return config;
 }
@@ -776,9 +794,9 @@ HOST_DEVICE constexpr int64_t CalcSharedActivationFlagElementsPerExpert(int64_t 
     return MemoryLayoutDetail::CeilDiv(tokenNum, MemoryLayoutDetail::L1_TILE_M_256) * MemoryLayoutDetail::INT_CACHELINE;
 }
 
-// Regions are relative to the workspace base.
+// 各区域的偏移均相对于工作区基址。
 struct WorkspaceLayout {
-    // Logical grouping does not determine physical allocation order.
+    // 逻辑分组与物理分配顺序相互独立。
     GmmBuffers routed;
     GmmBuffers shared;
     RoutingBuffers routing;
@@ -804,7 +822,7 @@ struct WorkspaceLayout {
     }
 
 private:
-    // Append exactly the supplied bytes; alignment is explicit at the call site.
+    // 按给定字节数追加空间，需要对齐时由调用处显式指定。
     HOST_DEVICE constexpr void Allocate(GmBuffer& buffer, int64_t sizeBytes)
     {
         buffer.offsetBytes = workspaceSize;
@@ -977,7 +995,7 @@ private:
                                                    static_cast<int64_t>(params.sharedExpertNum) *
                                                    MemoryLayoutDetail::INT_CACHELINE);
 
-            Allocate(mte.sync.aiv1TopkReady,
+            Allocate(mte.sync.sharedGmm2TileProgressByCube,
                      static_cast<int64_t>(params.aicNum) * MemoryLayoutDetail::INT_CACHELINE * SIZE_INT_32);
         }
         if (params.ring.activation) {
@@ -1010,7 +1028,7 @@ private:
         // 标量通知区连续分配，保证统一清零范围。
         int64_t flagRegionBeginOffset = workspaceSize;
         int64_t moeExpertCount = static_cast<int64_t>(params.moeExpertPerRank);
-        // Layered token wave 为专家内每个 256 行分组保留激活完成标志。
+        // 分层通信的 token 波次为专家内每个 256 行分组保留激活完成标志。
         const int64_t maxGroupsPerExpert =
             MemoryLayoutDetail::CeilDiv(params.maxOutputSize, MemoryLayoutDetail::L1_TILE_M_256);
         Allocate(sync.activationReady,
@@ -1131,7 +1149,7 @@ private:
                                                 CalcStorageDataBytes(params.hiddenDim / params.activationOutputDivisor,
                                                                      params.sharedActivationStorage),
                                             MemoryLayoutDetail::ALIGN_512));
-        // sharedExpertActivationScale：每个 MXFP scale group 保存两个 multi-base 分量。
+        // sharedExpertActivationScale：每个 MXFP 缩放组保存两个多基数分量。
         // BF16 激活输出不分配 scale。
         if (params.sharedActivationStorage.HasMxScale()) {
             Allocate(shared.gmm2Input.scale,

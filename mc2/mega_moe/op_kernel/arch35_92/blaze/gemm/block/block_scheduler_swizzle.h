@@ -39,13 +39,13 @@ public:
           tileShape_(params.tileShape)
     {
         if constexpr (SwizzleDirection == 0) {
-            // m first
+            // 优先遍历 M 方向
             loopFirst_ = AscendC::Std::ceil_division(AscendC::Std::get<IDX_M_IDX>(problemShape_),
                                                      AscendC::Std::get<IDX_M_IDX>(tileShape_));
             loopSecond_ = AscendC::Std::ceil_division(AscendC::Std::get<IDX_N_IDX>(problemShape_),
                                                       AscendC::Std::get<IDX_N_IDX>(tileShape_));
         } else if constexpr (SwizzleDirection == 1) {
-            // n first
+            // 优先遍历 N 方向
             loopSecond_ = AscendC::Std::ceil_division(AscendC::Std::get<IDX_M_IDX>(problemShape_),
                                                       AscendC::Std::get<IDX_M_IDX>(tileShape_));
             loopFirst_ = AscendC::Std::ceil_division(AscendC::Std::get<IDX_N_IDX>(problemShape_),
@@ -67,6 +67,15 @@ public:
                 AscendC::Std::get<IDX_K_IDX>(problemShape_)};
     }
 
+    // 优先遍历 M 方向时，同一 M 行组内第 n 个列块的序号为 first + n * stride。
+    __aicore__ inline void GetMGroupOrdinals(uint32_t mGroup, uint32_t& first, uint32_t& stride) const
+    {
+        static_assert(SwizzleDirection == 0, "M group ordinals require M-first swizzling");
+        const uint32_t stripe = mGroup / SwizzleOffset * SwizzleOffset;
+        stride = Min(static_cast<uint32_t>(loopFirst_) - stripe, SwizzleOffset);
+        first = stripe * static_cast<uint32_t>(loopSecond_) + mGroup - stripe;
+    }
+
     __aicore__ inline BlockCoord GetBlockCoord(int tileIdx)
     {
         int64_t blockSpan = SwizzleOffset * loopSecond_;
@@ -74,7 +83,7 @@ public:
         int64_t inBlockIdx = tileIdx % blockSpan;
 
         int64_t firstValid = Min(loopFirst_ - blockIdx * SwizzleOffset, static_cast<int64_t>(SwizzleOffset));
-        // Defensive: firstValid is always >= 1 by construction, this silences static analyzer divide-by-zero warnings.
+        // 按构造 firstValid 至少为 1，此处显式保护以避免静态检查误报除零。
         if (firstValid == 0) {
             firstValid = 1;
         }

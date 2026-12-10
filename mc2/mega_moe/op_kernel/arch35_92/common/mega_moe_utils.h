@@ -53,7 +53,7 @@ namespace MegaMoeImpl {
 
 using namespace AscendC;
 
-// 非持有的路由索引视图，宽度来自 host tiling data，偏移以元素计。
+// 此视图只引用路由索引。索引宽度取自主机侧分块参数，偏移以元素计。
 struct TopkIndexUbView {
     __ubuf__ uint8_t* data = nullptr;
     uint32_t elementBytes = sizeof(int32_t);
@@ -106,6 +106,20 @@ __aicore__ inline uint32_t GetSyncRoundTag(int32_t syncCount)
     // | 0x80：将标签的最高位设为 1，使其落在 [0x80, 0xFF]，避开接收区的零初值。
     // << 24：将标签放入 count 的高 8 位，低 24 位留给数量；接收时掩出高 8 位直接比较。
     return ((static_cast<uint32_t>(syncCount) & 0x7FU) | 0x80U) << 24U;
+}
+
+// MTE 在入口和输出握手处各推进一次序号，因此相邻两次发布计数时序号相差 2。
+// 在 Arch35 的 EP8 路径中，序号的奇偶位用来携带源卡的轮换候选标志。
+// 其余轮次位仍可区分 64 次连续调用。即使路由计数为零，轮次标签也保持非零。
+// 低 24 位完整保存实际路由计数。
+constexpr uint32_t MTE_COUNT_TAG_SHIFT = 24U;
+constexpr uint32_t MTE_TAIL_VOTE = 1U << MTE_COUNT_TAG_SHIFT;
+constexpr uint32_t MTE_TAIL_EPOCH_SHIFT = MTE_COUNT_TAG_SHIFT + 1U;
+constexpr uint32_t MTE_TAIL_RANKS = 8U;
+
+__aicore__ inline uint32_t GetTailVoteCountTag(int32_t syncCount, bool candidate)
+{
+    return (GetSyncRoundTag(syncCount) & ~MTE_TAIL_VOTE) | (candidate ? MTE_TAIL_VOTE : 0U);
 }
 
 /*
@@ -191,12 +205,6 @@ __aicore__ inline GroupSyncSlotLayout CalcGroupSyncSlotLayout(uint32_t expertTok
     return {totalSyncSlotCount / groupCount, totalSyncSlotCount % groupCount};
 }
 
-__aicore__ inline __gm__ int32_t* GetCombineSyncCounterAddress(__gm__ int32_t* expertCounterBase,
-                                                               uint32_t localSyncSlotIndex)
-{
-    return expertCounterBase + static_cast<uint64_t>(localSyncSlotIndex) * INT_CACHELINE;
-}
-
 __aicore__ inline void GetGroupSyncSlotRange(uint32_t groupIndex, const GroupSyncSlotLayout& slotLayout,
                                              uint32_t& firstSyncSlot, uint32_t& syncSlotCount)
 {
@@ -242,7 +250,7 @@ __aicore__ inline bool HandleWaveProblemWithoutWork(uint32_t problemTileCount, c
     return false;
 }
 
-// 按 (L1_TILE_M_256, L1_TILE_N) 分块的 GMM problem tile 总数。
+// 按 (L1_TILE_M_256, L1_TILE_N) 分块后的 GMM 计算块总数。
 __aicore__ inline uint32_t GetGmmProblemTileCount(uint64_t mRows, uint64_t outputN)
 {
     return GetMGroupCountForRows(mRows, L1_TILE_M_256) *
@@ -464,24 +472,6 @@ __aicore__ inline uint32_t AdvanceExpertTokenPositionInWave(uint32_t expertToken
     return sliceTokenCount;
 }
 
-__aicore__ inline void BackoffBeforeGmPollRetry()
-{
-    const int64_t startCycle = GetDeviceCycle();
-    while (GetDeviceCycle() - startCycle < GM_FLAG_POLL_BACKOFF_CYCLES) {
-    }
-}
-
-// 返回首次观察到的非零值，供携带计数的 ready flag 直接使用。
-template <typename FlagType>
-__aicore__ inline FlagType WaitUntilGmFlagIsNonZero(__gm__ FlagType* flagAddr)
-{
-    FlagType value;
-    while ((value = GmRead(flagAddr)) == 0) {
-        BackoffBeforeGmPollRetry();
-    }
-    return value;
-}
-
 /*
  * 等待 Dispatch 发布当前 expert/block 的 token 总数。这里只同步专家级元数据；每个 256-row group
  * 的 Dispatch 数据就绪依赖由 WaitForGmm1InputReady 处理。
@@ -489,10 +479,7 @@ __aicore__ inline FlagType WaitUntilGmFlagIsNonZero(__gm__ FlagType* flagAddr)
 __aicore__ inline void WaitForMoeExpertTokenCountReady(GM_ADDR tokenCountReadyFlagWorkspace,
                                                        const BlockWorkspaceContext& countWorkspace, uint32_t expertIdx)
 {
-    __gm__ int32_t* tokenCountReadyFlag = reinterpret_cast<__gm__ int32_t*>(tokenCountReadyFlagWorkspace) +
-                                          static_cast<uint64_t>(expertIdx) * countWorkspace.blockNum * INT_CACHELINE +
-                                          static_cast<uint64_t>(countWorkspace.blockIdx) * INT_CACHELINE;
-    WaitUntilGmFlagIsNonZero(tokenCountReadyFlag);
+    ExpertCountReadySync::Wait(ExpertCountReadySync::Address(tokenCountReadyFlagWorkspace, countWorkspace, expertIdx));
 }
 
 // 从当前 block 的 [block][expert] workspace 行读取专家 token 数。
@@ -559,7 +546,7 @@ __aicore__ inline int32_t CrossRankHandshakeInWorldSize(GM_ADDR rankSyncInWorldP
     return count;
 }
 
-// Caller selects participating AIV cores; this entry performs full-AIV synchronization.
+// 调用方选择参与的 AIV 核，此入口执行全体 AIV 同步。
 __aicore__ inline void CrossRankSyncInWorldSize(GM_ADDR rankSyncInWorldPtr, uint32_t rankId, uint32_t worldSize,
                                                 const AivJobContext& aivJob)
 {

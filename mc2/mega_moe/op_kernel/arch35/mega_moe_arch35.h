@@ -37,9 +37,17 @@
 #include "../../../common/moe/op_kernel/quantize_functions.h"
 #include "stage/mega_moe_gmm1_activation_arch35.h"
 #include "stage/mega_moe_gmm2_combine_arch35.h"
+#include "stage/mega_moe_paired_unpermute.h"
 #include "stage/mega_moe_gmm_bf16.h"
+#include "stage/mega_moe_gmm1_tail_rotation.h"
 
 namespace MegaMoeImpl {
+
+struct TailBalanceDrainState {
+    uint32_t round = 0U;
+    uint32_t localCounts = 0U;
+    bool pending = false;
+};
 using namespace AscendC;
 
 template <typename StorageType>
@@ -105,6 +113,8 @@ public:
 private:
     using SendMaskBufferConfig = MegaMoeSendMaskBufferConfig;
 
+    __aicore__ inline void PublishTailRotationDecision(uint32_t round, uint32_t low, uint32_t high, bool clipped,
+                                                       TailBalanceDrainState& tailDrain);
     __aicore__ inline GM_ADDR InitRuntimeContext(GM_ADDR context, const MegaMoeTilingData* tilingData);
     __aicore__ inline void InitTensorAddresses(GM_ADDR x, GM_ADDR topkIds, GM_ADDR topkWeights, GM_ADDR weight1,
                                                GM_ADDR weight2, GM_ADDR weightScales1, GM_ADDR weightScales2,
@@ -144,14 +154,18 @@ protected:
     __aicore__ inline void InitMoeRingReuseBuffers(GMMAddrInfo& gmmAddrInfo) const;
     __aicore__ inline void DispatchBuffInit();
     template <bool NeedCumsumReload = false>
-    __aicore__ inline void PrepareMoeExpertTokenCountTable();
+    __aicore__ inline void PrepareMoeExpertTokenCountTable(TailBalanceDrainState& tailDrain);
+    __aicore__ inline bool UseBalancedTailRotation();
+    __aicore__ inline uint32_t Gmm1TailShift(Gmm1TailRotation::WaveHistory& history, ExpertTokenPosition position,
+                                             uint32_t target, uint32_t columns);
+
     __aicore__ inline void BuildMoeDedupRowDescTable();
-    __aicore__ inline void PrepareW4MoeCountAndDedupTables();
+    __aicore__ inline void PrepareW4MoeCountAndDedupTables(TailBalanceDrainState& tailDrain);
     __aicore__ inline WaveCombineBufferConfig InitW4MoeCombineBuffers(uint8_t combineQuantMode);
     __aicore__ inline void ReloadDispatchCumsumRange(uint32_t firstExpertIdx, uint32_t lastExpertIdx);
     __aicore__ inline void ExportExpertTokenCounts();
     __aicore__ inline void EnterSteadyDispatch();
-    __aicore__ inline void ExportAndResetExpertCounts();
+    __aicore__ inline void ExportAndResetExpertCounts(const TailBalanceDrainState& tailDrain);
 
     // 配置共享 GMM1 输入；A16W16 直接使用原始 BF16 输入，scale 地址置空。
     __aicore__ inline void ConfigureSharedGmm1Input(GMMAddrInfo& gmmAddrInfo, GmmExecutionConfig& gmmConfig,
@@ -222,6 +236,7 @@ protected:
 
     uint32_t k_ = 0;
     uint32_t rankId_ = 0;
+
     uint32_t worldSize_ = 0;
     uint32_t blockNum_ = MegaMoeHardwarePolicy::GetBlockNum();
     uint32_t blockAivNum_ = MegaMoeHardwarePolicy::GetAivBlockNum();
@@ -241,11 +256,6 @@ protected:
     bool waveFirstGmm2Direct_ = false;
     uint32_t waveLagMode_ = 0;
     uint32_t wavePrefetchMode_ = 0;
-    // 行组优先（共享后一级取块次序 ＋ 聚合按行组分工）是否生效：有共享专家且命中实测形状族。
-    // 两处只读这一个成员，不各自求值，避免将来一处改条件而另一处没改。
-    bool rowGroupFirstActive_ = false;
-    // 聚合分工粒度（0＝细分）；与上面的开关同源，一轮取一次。
-    uint32_t unpermuteCoresPerGroup_ = 0;
     bool waveTuningActive_ = false;
 
     static constexpr bool SHARED_INPUT_REUSES_MOE_QUANT =
@@ -360,8 +370,6 @@ __aicore__ inline GM_ADDR MegaMoe<TemplateMegaMoeTypeFunc>::InitRuntimeContext(G
     waveFirstGmm2Direct_ = waveTuning.firstWaveGmm2Direct;
     waveLagMode_ = waveTuning.lagMode;
     wavePrefetchMode_ = waveTuning.prefetchMode;
-    rowGroupFirstActive_ = waveTuning.active && sharedExpertNum_ > 0U;
-    unpermuteCoresPerGroup_ = waveTuning.unpermuteCoresPerGroup;
     waveTuningActive_ = waveTuning.active;
     if (waveTuning.capOverride != 0U && waveTuning.capOverride < mGroupsPerWave_) {
         mGroupsPerWave_ = waveTuning.capOverride; // 只准向下覆盖；布局与环几何仍按 tiling 档位
@@ -577,7 +585,8 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::DispatchBuffInit()
 // A5 按原有模式保存前缀表，发布专家计数和准备完成标志。
 template <TemplateMegaMoeTypeClass>
 template <bool NeedCumsumReload>
-__aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::PrepareMoeExpertTokenCountTable()
+__aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::PrepareMoeExpertTokenCountTable(
+    TailBalanceDrainState& tailDrain)
 {
     const auto& workspace = params_.workspace.layout;
     const auto& buffer = params_.workspace.base;
@@ -595,7 +604,10 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::PrepareMoeExpertTokenCo
         }
         return;
     }
-    LoadAndComputeExpertCountTable(commonConfig_, params_, tokenDispatchScratch_);
+    auto* tailStats = blockIdx_ == 0U && commonConfig_.worldSize == MTE_TAIL_RANKS ?
+                          reinterpret_cast<__ubuf__ TailCountStats*>(tokenDispatchScratch_.copyTmpBaseAddr) :
+                          nullptr;
+    const uint32_t round = LoadAndComputeExpertCountTable(commonConfig_, params_, tokenDispatchScratch_, tailStats);
     uint32_t rawCountElementCount = commonConfig_.worldSize * commonConfig_.moeExpertPerRank;
     uint64_t countOffset = GetExpertCountWorkspaceOffset(countWorkspace_, commonConfig_.moeExpertPerRank, 0U, true);
     PipeFence<PIPE_V, PIPE_MTE3, SYNC_EVENT_ID2>();
@@ -608,9 +620,61 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::PrepareMoeExpertTokenCo
     }
     PipeFence<PIPE_MTE3, PIPE_S, SYNC_EVENT_ID2>();
 
-    __gm__ int32_t* countTableReady = reinterpret_cast<__gm__ int32_t*>(workspace.sync.countsReady.get_ptr(buffer)) +
-                                      static_cast<uint64_t>(countWorkspace_.blockIdx) * INT_CACHELINE;
-    GmWrite(countTableReady, static_cast<int32_t>(1));
+    ExpertCountReadySync::Publish(
+        ExpertCountReadySync::Address(workspace.sync.countsReady.get_ptr(buffer), countWorkspace_, 0U));
+    // 仅 0 号 Cube 核的 AIV1 读取各源卡的候选标志。只要有一张源卡可能启用轮换，
+    // 所有卡都要参与摘要交换，包括本卡没有尾块的卡。
+    if (tailStats != nullptr && tailStats->candidateVotes != 0) {
+        const uint32_t raw = tokenDispatchScratch_.cumsumInfoTensor[rawCountElementCount - 1U];
+        PublishTailRotationDecision(round, tailStats->minRows, tailStats->maxRows,
+                                    raw > tokenDispatchConfig_.maxOutputSize, tailDrain);
+    }
+}
+
+template <TemplateMegaMoeTypeClass>
+__aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::PublishTailRotationDecision(uint32_t round, uint32_t low,
+                                                                                     uint32_t high, bool clipped,
+                                                                                     TailBalanceDrainState& tailDrain)
+{
+    const auto code = Gmm1TailRotation::PackCounts(low, high, clipped);
+    Gmm1TailRotation::PublishCounts(params_, g_winRankAddr_, rankId_, worldSize_, round, code);
+    const bool localCandidate = Gmm1TailRotation::Candidate(params_.tilingData->compute) &&
+                                code != Gmm1TailRotation::INVALID_COUNTS &&
+                                (low % L1_TILE_M_256 != 0U || high % L1_TILE_M_256 != 0U);
+    bool eligible = false;
+    if (localCandidate) {
+        eligible = Gmm1TailRotation::CollectCounts(params_, round, worldSize_, rankId_, code);
+    } else {
+        // 先执行 GMM1，到收尾阶段再读取并清空本轮摘要槽。
+        tailDrain = {round, code, true};
+    }
+    const auto& workspace = params_.workspace;
+    auto* decisionFlag = workspace.layout.sync.GetTailRotationDecisionFlag(workspace.base);
+    Gmm1TailDecisionSync::Publish(decisionFlag, eligible);
+}
+
+template <TemplateMegaMoeTypeClass>
+__aicore__ inline bool MegaMoe<TemplateMegaMoeTypeFunc>::UseBalancedTailRotation()
+{
+    if (!Gmm1TailRotation::Candidate(params_.tilingData->compute)) {
+        return false;
+    }
+    const auto& workspace = params_.workspace;
+    auto* decisionFlag = workspace.layout.sync.GetTailRotationDecisionFlag(workspace.base);
+    if (!Gmm1TailDecisionSync::Wait(decisionFlag)) {
+        return false;
+    }
+    WaitForMoeExpertTokenCountReady(workspace.layout.sync.countsReady.get_ptr(workspace.base), countWorkspace_, 0U);
+    return true;
+}
+
+template <TemplateMegaMoeTypeClass>
+__aicore__ inline uint32_t MegaMoe<TemplateMegaMoeTypeFunc>::Gmm1TailShift(Gmm1TailRotation::WaveHistory& history,
+                                                                           ExpertTokenPosition position,
+                                                                           uint32_t target, uint32_t columns)
+{
+    return history.Next(params_.workspace.layout.routing.recvCounts.get_ptr(params_.workspace.base), countWorkspace_,
+                        moeExpertPerRank_, position, target, columns, startBlockIdx_);
 }
 
 template <TemplateMegaMoeTypeClass>
@@ -632,9 +696,10 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::BuildMoeDedupRowDescTab
 }
 
 template <TemplateMegaMoeTypeClass>
-__aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::PrepareW4MoeCountAndDedupTables()
+__aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::PrepareW4MoeCountAndDedupTables(
+    TailBalanceDrainState& tailDrain)
 {
-    PrepareMoeExpertTokenCountTable<true>();
+    PrepareMoeExpertTokenCountTable<true>(tailDrain);
     if (tokenDispatchConfig_.dedup.dedupMode != 0) {
         // Route 槽与 count epoch 就绪后，准备 AIV0 的本地前缀并建 rowDesc 表。
         PrepareDedupPrepassAiv0Local(tokenDispatchConfig_.dedup, commonConfig_, params_, tokenDispatchScratch_);
@@ -858,17 +923,17 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ConfigureSharedGmm1Inpu
             !Std::IsSame<XType, bfloat16_t>::value && commonConfig_.tokenHiddenDim % MXFP_DIVISOR_SIZE == 0U;
         gmmConfig.useStridedInput = !useInputDirectly;
         if (useInputDirectly) {
-            // External input: retain the matrix API's existing default layout.
+            // 外部输入沿用矩阵接口的默认布局。
             gmmAddrInfo.aGlobal = params_.aGmAddr;
             gmmAddrInfo.aScaleGlobal = params_.xScaleGmAddr;
         } else {
-            // Prepared input: either reuse the local window or use workspace GMM1 input storage.
-            // Workspace only provides storage; this path owns the data/scale offsets and strides.
+            // 已准备好的输入可以复用本卡窗口，也可以使用工作区中的 GMM1 输入缓冲区。
+            // 工作区提供存储空间，数据与缩放因子的偏移和步长由本路径确定。
             GM_ADDR sharedInputBase = SHARED_INPUT_REUSES_MOE_QUANT ? peermem.quantTokenScale.get_ptr(commBuffer) :
                                                                       workspace.shared.gmm1Input.data.get_ptr(buffer);
             gmmAddrInfo.aGlobal = sharedInputBase;
             gmmAddrInfo.aScaleGlobal = sharedInputBase + sharedQuantProcessConfig_.quantTokenAlignBytes;
-            // Tensor API boundary: convert the existing record byte stride to logical elements.
+            // 调用张量接口前，将记录的字节步长换算为逻辑元素数。
             gmmConfig.inputLayout = {
                 sharedQuantProcessConfig_.quantTokenScaleAlignBytes * SharedQuantConfig::A_ELEMS_PER_BYTE,
                 sharedQuantProcessConfig_.quantTokenScaleAlignBytes /
@@ -1202,7 +1267,7 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::WaitBeforeFinalW4Combin
     }
 }
 
-// 从 workspace 读取 token 数并准备 GMM 专家状态；GMM1 可按需先等待 token count ready。
+// 从工作区读取 token 数量并准备 GMM 专家状态。GMM1 可按需先等待 token 计数就绪。
 template <TemplateMegaMoeTypeClass>
 template <bool WaitForTokenCountReady>
 __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::PrepareGmmExpertState(ExpertLoopState& state,
@@ -1243,7 +1308,8 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::QuantizeInputTokens(con
 
 // 仅由全部 AIV 调用：block 0 的 AIV1 输出数量，全部 AIV0 清零原始 count 表。
 template <TemplateMegaMoeTypeClass>
-__aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ExportAndResetExpertCounts()
+__aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ExportAndResetExpertCounts(
+    const TailBalanceDrainState& tailDrain)
 {
     const auto& peermem = params_.communication.layout;
     const auto& commBuffer = params_.communication.base;
@@ -1253,6 +1319,9 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ExportAndResetExpertCou
                                           {.jobIndex = blockIdx_, .totalJobs = blockNum_});
     } else if (blockIdx_ == 0U) {
         ExportExpertTokenCounts();
+        if (tailDrain.pending) {
+            Gmm1TailRotation::CollectCounts(params_, tailDrain.round, worldSize_, rankId_, tailDrain.localCounts);
+        }
     }
     // 输出核先搬出再消费事件；清零核在写 GM 前等待全部读取完成，每个 AIV 每轮 wait 一次。
     SyncInterWait<PIPE_MTE3>(COUNT_TABLE_READ_DONE_FLAG);
@@ -1330,7 +1399,11 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ProcessInputPreparation
             PipeBarrier<PIPE_MTE3>();
             auto* syncCountAddr = GetSyncCountAddress(peermem.rankSync.get_ptr(commBuffer), aivCoreIdx_);
             const int32_t syncCount = GmRead(syncCountAddr);
-            SendTopkIdsCountForExperts(ownedExpertRange, commonConfig_, syncCount, g_winRankAddr_, sendMaskConfig_,
+            const uint32_t countTag =
+                worldSize_ == MTE_TAIL_RANKS ?
+                    GetTailVoteCountTag(syncCount, Gmm1TailRotation::Candidate(params_.tilingData->compute)) :
+                    GetSyncRoundTag(syncCount);
+            SendTopkIdsCountForExperts(ownedExpertRange, commonConfig_, countTag, g_winRankAddr_, sendMaskConfig_,
                                        sendMaskScratch_);
         }
     };
@@ -1406,13 +1479,16 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ProcessTokenUnpermuteSt
     exceptionDump_.UpdateStage(MegaMoeImpl::Stage::CROSS_RANK_SYNC_OUTPUT);
     CrossRankSyncInWorldSize(peermem.rankSync.get_ptr(commBuffer), rankId_, worldSize_, aivJob_);
     exceptionDump_.UpdateStage(MegaMoeImpl::Stage::UNPERMUTE);
+    if (params_.tilingData->pairedUnpermuteBatchRows != 0U) {
+        RunPairedTileUnpermute<TopkWeightsType>(params_);
+        return;
+    }
     MegaMoeUnpermuteBufferConfig unpermuteBufferConfig =
         CreateTokenUnpermuteBuffers<TopkWeightsType>(params_.tilingData->combineQuantMode, tokenUnpermuteConfig_,
                                                      commonConfig_.tokenHiddenDim, tokenUnpermuteScratch_);
-    UnpermuteTokens<TopkWeightsType, GMM1_TILE_M>(params_.tilingData->combineQuantMode,
-                                                  params_.tilingData->isTopkWeightsPrefetch, tokenUnpermuteConfig_,
-                                                  commonConfig_, params_, tokenUnpermuteScratch_, unpermuteBufferConfig,
-                                                  rowGroupFirstActive_, unpermuteCoresPerGroup_);
+    UnpermuteTokens<TopkWeightsType, GMM1_TILE_M>(
+        params_.tilingData->combineQuantMode, params_.tilingData->isTopkWeightsPrefetch, tokenUnpermuteConfig_,
+        commonConfig_, params_, tokenUnpermuteScratch_, unpermuteBufferConfig);
 }
 
 /*
@@ -1448,9 +1524,10 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ProcessWave(Derived& de
     Gmm1ActivationSync gmm1ActivationSync(MoeQuantConfig::AXW_MODE == AxWMode::A8W4 ? 1U : 0U);
     Gmm2CombineSync gmm2CombineSync;
     SyncBeforeMoeExpertStages(derived, sharedGmmStartCondition);
-    derived.ProcessMoeExpertStages(gmm1ActivationSync, gmm2CombineSync);
+    TailBalanceDrainState tailDrain{};
+    derived.ProcessMoeExpertStages(gmm1ActivationSync, gmm2CombineSync, tailDrain);
     if constexpr (g_coreType == AIV) {
-        ExportAndResetExpertCounts();
+        ExportAndResetExpertCounts(tailDrain);
     }
     if (sharedExpertNum_ > 0U) {
         // 阶段 4：可选的共享专家 GMM2，其结果由输出聚合阶段合并。

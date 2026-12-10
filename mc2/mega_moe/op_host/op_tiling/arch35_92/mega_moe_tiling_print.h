@@ -31,9 +31,10 @@ using namespace MegaMoeImpl;
 static void PrintMegaMoeBufferConfigs(const MegaMoeTilingData* tilingData, const char* nodeName)
 {
     const auto& dispatchConfig = tilingData->dispatchBufferConfig;
-    OP_LOGD(nodeName, "dispatch: routeItemsPerBatch=%d, routeBatchCount=%d, bufferCount=%d, copyBufferBytes=%u",
-            dispatchConfig.routeItemsPerBatch, dispatchConfig.routeBatchCount, dispatchConfig.bufferCount,
-            dispatchConfig.copyBufferBytes);
+    OP_LOGD(nodeName,
+            "dispatch: rowOrder=%u, routeItemsPerBatch=%d, routeBatchCount=%d, bufferCount=%d, copyBufferBytes=%u",
+            static_cast<uint32_t>(tilingData->dispatchRowOrder), dispatchConfig.routeItemsPerBatch,
+            dispatchConfig.routeBatchCount, dispatchConfig.bufferCount, dispatchConfig.copyBufferBytes);
 
     const auto& sendMaskConfigWithExtraExpert = tilingData->sendMaskConfigForCoreWithExtraExpert;
     const auto& sendMaskConfigWithoutExtraExpert = tilingData->sendMaskConfigForCoreWithoutExtraExpert;
@@ -130,7 +131,7 @@ void PrintWorkspaceLayout(const WorkspaceLayout* layout, const char* nodeName)
     printBuffer("mte.sync.sharedActivationReady", layout->mte.sync.sharedActivationReady);
     printBuffer("sync.dispatchReady", layout->sync.dispatchReady);
     printBuffer("sync.countsReady", layout->sync.countsReady);
-    printBuffer("mte.sync.aiv1TopkReady", layout->mte.sync.aiv1TopkReady);
+    printBuffer("mte.sync.sharedGmm2TileProgressByCube", layout->mte.sync.sharedGmm2TileProgressByCube);
     printBuffer("mte.sync.gmm2Ready", layout->mte.sync.gmm2Ready);
     printBuffer("urma.sync.combineCounters", layout->urma.sync.combineCounters);
     printBuffer("mte.sync.sharedGmm2Tiles", layout->mte.sync.sharedGmm2Tiles);

@@ -20,11 +20,11 @@
 #include "kernel_tiling/kernel_tiling.h"
 #include "common/mega_moe_gm_layout.h"
 
-// MegaMoe adaptive UB buffer policy shared by host tiling and kernel address binding.
+// 主机侧计算分块参数和内核绑定地址时，共用这套 MegaMoe 自适应 UB 缓冲区策略。
 // 实际 UB 预算由 host tiling 从平台获取，并通过 availableUbBytes 参与以下配置计算。
 
 /*
- * Unpermute buffer policy
+ * Unpermute 缓冲区策略
  *
  * Unpermute 保留 1 个累加/输出 buffer，并支持在 EVENT_ID0~EVENT_ID5 上运行 2~6 个输入 buffer。
  * 输入槽数直接当事件号用（event = 累加项序号 % 槽数），故槽数上限受事件号可用范围约束（本文件取 6，见下方断言）。
@@ -33,7 +33,7 @@
  * 最低双 buffer 是基准 batch 的成立前提。按最坏合法规格 k=8192、BF16 topK weight、combine quant 计算：
  *   1 个累加槽 + 2 个输入槽 = 3 * (8192 * 2B + 8192 * 4B) = 144KB；
  *   8192 个 weight item       = 8192 * (4B + 2B)              = 48KB；
- *   BF16/FP32 scale scratch   = 1KB + 4KB                     = 5KB；
+ *   BF16/FP32 缩放因子暂存区   = 1KB + 4KB                     = 5KB；
  *   当前 token 的 expertRanks 固定预留 32 * sizeof(int32_t) = 128B；
  *   合计约 197KB；当前支持平台动态获取的 UB 预算可容纳该布局。
  * 若修改 MAX_H、weight batch 基准、scale scratch 布局或最低 buffer 数，必须重新验证该前提。
@@ -65,16 +65,16 @@ constexpr uint32_t DEQUANT_BF16_SCALE_EXPANSION = 2U;
 constexpr uint32_t DEQUANT_FP32_SCALE_EXPANSION = 4U;
 
 /*
- * Route batch shared policy
+ * 路由分批处理的通用策略
  *
  * Dispatch 和 SendMask 的 route batch 均按 ALIGN_256 个 item 对齐，使 bit mask 天然按 32B 对齐。
  * 两个基准值当前数值相同，只是各自 UB 预算计算后的结果，彼此独立，不要求保持相等。
  */
 
 /*
- * Dispatch buffer policy
+ * Dispatch 缓冲区策略
  *
- * Recv route batch 基准用于先选择 dispatch buffer 数量，再固定 buffer 数反推最终 batch。
+ * 接收侧先按路由批量基准确定 Dispatch 缓冲区数，再按该数量反推最终批量。
  * Brecv 表示基准 batch 的 route item 数，D 表示 dispatch buffer 数：
  *   recvVariableBytes(Brecv, D) = Brecv / 8 + 2 * Brecv * sizeof(int32_t)
  *                                  + D * (tokenScaleBytes + 32)；
@@ -85,7 +85,7 @@ constexpr uint32_t DEQUANT_FP32_SCALE_EXPANSION = 4U;
  * 12288 的成立前提按 k=8192、moeExpertNum<=2048、worldSize<=1024、moeExpertPerRank<=1024 和 D=6
  * 保守验证。分别取各 tensor 的独立上限时：
  *   recvFixedBytes             <= 32 + 8192 + 32768 + 4096 = 45088B；
- *   route batch tensor         = 12288 / 8 + 2 * 12288 * 4 = 99840B；
+ *   路由批次张量                = 12288 / 8 + 2 * 12288 * 4 = 99840B；
  *   6 个 dispatch slot         <= 6 * (8192B token + 256B scale + 128B weight + 32B triple)
  *                               = 51648B；
  *   合计 196576B，约 192KB；当前支持平台动态获取的 UB 预算可容纳该布局。
@@ -123,9 +123,9 @@ constexpr uint32_t ARCH92_DISPATCH_EXPERT_COUNT_BYTES = MEGA_MOE_MAX_EXPERT_PER_
 constexpr uint32_t ARCH92_DISPATCH_TABLE_BYTES = ARCH92_DISPATCH_CUMSUM_BYTES + ARCH92_DISPATCH_EXPERT_COUNT_BYTES;
 
 /*
- * SendMask buffer policy
+ * SendMask 缓冲区策略
  *
- * Send route batch 基准用于先选择 mask buffer 数量，再固定 buffer 数反推最终 batch。
+ * 发送侧先按路由批量基准确定掩码缓冲区数，再按该数量反推最终批量。
  * Bsend 表示基准 batch 的 route item 数，N 表示 mask buffer 数：
  *   indexBytes 为路由下标宽度（2 或 4 字节），topkIds 中的专家号仍为 int32；
  *   sendVariableBytes(Bsend, N) = Bsend * (4 + indexBytes)
@@ -142,14 +142,14 @@ constexpr uint32_t ARCH92_DISPATCH_TABLE_BYTES = ARCH92_DISPATCH_CUMSUM_BYTES + 
  * 此配置由 MTE 发送路径使用；URMA Layered 在 kernel 中单独计算发送布局。
  *
  * CalcTopkValidIndexBufferConfig 固定选中的 buffer 数后，用剩余 UB 扩大 batch，并向下对齐到 ALIGN_256。
- * SendMaskCal 使用 MTE3_V 的 EVENT_ID0~EVENT_ID5 管理 mask push ring。最低保留双 buffer，最多 6 个。
+ * SendMaskCal 使用 MTE3_V 的 EVENT_ID0～EVENT_ID5 管理掩码发送环形缓冲区。至少保留两个缓冲区，最多六个。
  */
 constexpr int32_t MIN_SEND_MASK_BUFFER_COUNT = 2;
 constexpr int32_t MAX_SEND_MASK_BUFFER_COUNT = 6;
 constexpr int32_t BASE_SEND_ROUTE_ITEMS_PER_BATCH = 10240;
 
 /*
- * Reset buffer policy
+ * 清零缓冲区策略
  *
  * ResetFlagList 分批清零的粒度，单位为 int32 元素。2048 * sizeof(int32_t) = 8KB；本核 flag 份额
  * 超过该值时复用同一片零 UB 分批推 GM，使 reset UB 与 BS 解耦。若调整 resetTensor 的 UB 预算或
@@ -157,10 +157,10 @@ constexpr int32_t BASE_SEND_ROUTE_ITEMS_PER_BATCH = 10240;
  */
 constexpr int32_t DISPATCH_RESET_BATCH = 2048;
 
-// GMM2 M 方向的一个 tile 对应一个 combine token group；同步 slot 的粒度必须与该 tile 保持一致。
+// GMM2 沿 M 方向的每个分块对应一个 Combine token 组，同步槽的粒度须与该分块一致。
 constexpr uint32_t COMBINE_TOKEN_GROUP_SIZE = 256U;
 
-// Adaptive buffer configs written by host tiling and consumed by the kernel.
+// 主机侧计算自适应缓冲区配置，内核使用这些配置绑定缓冲区。
 struct MegaMoeUnpermuteBufferConfig {
     int32_t tokensPerBatch;
     int32_t inputBufferCount;
@@ -169,6 +169,15 @@ struct MegaMoeUnpermuteBufferConfig {
     uint32_t topKWeightsBufferBytes;
     uint32_t topKWeightsConversionBufferBytes;
 };
+
+namespace MegaMoeImpl {
+// 交织按源卡展开到定长数组，主机选择行序时使用同一上限。
+constexpr int32_t MAX_DISPATCH_RANK_COUNT = 64;
+enum class DispatchRowOrder : uint8_t {
+    SourceRank = 0,
+    Interleaved
+};
+} // namespace MegaMoeImpl
 
 struct MegaMoeDispatchBufferConfig {
     int32_t routeItemsPerBatch;
@@ -184,8 +193,8 @@ struct MegaMoeSendMaskBufferConfig {
     uint32_t bufferBytes;
 };
 
-// Host-computed A8W4 layout, shared by Wave/Layered and routed/shared experts.
-// Offsets are bytes; A and expanded W8 B tiles both use 256 x 256 bytes.
+// 主机侧计算的 A8W4 布局供 Wave 和 Layered 路径以及路由专家和共享专家共用。
+// 偏移以字节计。A 的分块和展开为 W8 的 B 分块均占 256 × 256 字节。
 struct MegaMoeL1Layout {
     static constexpr uint64_t MAX_A_BUFFER_NUM = 6;
     static constexpr uint64_t MAX_B_BUFFER_NUM = 8;
@@ -248,6 +257,7 @@ struct MegaMoeTilingData {
     float clampLimit;
     uint8_t moeGmmMode;
     uint8_t sharedGmmMode;
+    MegaMoeImpl::DispatchRowOrder dispatchRowOrder;
 
     // Dispatch 的分核不改变 UB 布局，所有 AIV core 共用一套配置；对应 kernel DispatchBuffInit。
     MegaMoeDispatchBufferConfig dispatchBufferConfig;
@@ -262,10 +272,11 @@ struct MegaMoeTilingData {
     MegaMoeUnpermuteBufferConfig unpermuteConfigForTailTokenChunk;
     uint32_t unpermuteFullTokenChunkCoreCount;
     bool isTopkWeightsPrefetch;
-    uint8_t actMode;       // MegaMoeImpl::MegaMoeActMode 的底层协议值
-    uint8_t actSubMode;    // MegaMoeImpl::MegaMoeActSubMode 的底层协议值
-    float activationAlpha; // situ: linear_beta; swigluoai: alpha(默认1.702); swiglu/swiglustep: 占位
-    float activationBeta;  // situ/swigluoai: beta(默认1.0); swiglu/swiglustep: 占位
+    uint8_t actMode;                  // MegaMoeImpl::MegaMoeActMode 的底层协议值
+    uint8_t actSubMode;               // MegaMoeImpl::MegaMoeActSubMode 的底层协议值
+    uint8_t pairedUnpermuteBatchRows; // 在 Arch35 上，取 0 时使用常规 Unpermute 协议。
+    float activationAlpha;            // situ: linear_beta; swigluoai: alpha(默认1.702); swiglu/swiglustep: 占位
+    float activationBeta;             // situ/swigluoai: beta(默认1.0); swiglu/swiglustep: 占位
     // MoE 和共享专家使用相同布局：true 表示每个专家一个二维 tensor，false 表示单个三维堆叠 tensor。
     bool isPerExpertWeightTensor;
     // URMA 分层拓扑；Host workspace 计算与 Device 通道映射必须使用同一个值。

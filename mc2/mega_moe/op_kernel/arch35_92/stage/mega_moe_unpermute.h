@@ -20,8 +20,6 @@ namespace MegaMoeImpl {
 
 using namespace AscendC;
 
-constexpr int32_t INVALID_TOPK_EXPERT_ID = -1;
-
 struct TokenUnpermuteConfig {
     AivJobContext job;
     uint32_t quantTokenSizeBytes;
@@ -342,8 +340,7 @@ template <uint32_t Gmm1TileM>
 __aicore__ inline void AccumulateSharedExpertsForToken(const MoeStageCommonConfig& common, const Params& params,
                                                        TokenUnpermuteScratch& scratch, int32_t tokenIdx,
                                                        int32_t localIdx,
-                                                       const MegaMoeUnpermuteBufferConfig& bufferConfig,
-                                                       bool rowGroupConfirmed = false)
+                                                       const MegaMoeUnpermuteBufferConfig& bufferConfig)
 {
     const auto& workspace = params.workspace.layout;
     const auto& buffer = params.workspace.base;
@@ -357,11 +354,7 @@ __aicore__ inline void AccumulateSharedExpertsForToken(const MoeStageCommonConfi
             GetCombineSyncCounterAddress(workspace.mte.sync.sharedGmm2Tiles.get_ptr<int32_t>(buffer) +
                                              static_cast<uint64_t>(sharedExpertIdx) * sharedExpertStride,
                                          tokenGroupIndex);
-        if (!rowGroupConfirmed) {
-            // 行组优先路径上，调用方已在行组循环顶部确认过本行组达标，且本批 token 全属该行组，
-            // 计数又只增不减，故此处不再逐 token 重读。其余路径仍逐 token 各等一次。
-            WaitUntilGmFlagEquals(counterAddr, static_cast<int32_t>(gmm2NTilesPerGroup));
-        }
+        SharedGmm2TileSync::WaitForRow(counterAddr, gmm2NTilesPerGroup);
 
         int32_t accumulationItemIdx = localIdx * static_cast<int32_t>(common.topK + common.sharedExpertNum) +
                                       static_cast<int32_t>(common.topK + sharedExpertIdx);
@@ -403,14 +396,11 @@ __aicore__ inline void AccumulateSharedExpertsForToken(const MoeStageCommonConfi
 }
 
 template <typename TopkWeightsType, uint32_t Gmm1TileM>
-__aicore__ inline void ProcessTokenUnpermuteBatch(uint8_t combineMode, bool topkWeightsPrefetch,
-                                                  const TokenUnpermuteConfig& context,
-                                                  const MoeStageCommonConfig& common, const Params& params,
-                                                  TokenUnpermuteScratch& scratch,
-                                                  const MegaMoeUnpermuteBufferConfig& bufferConfig,
-                                                  __gm__ bfloat16_t* expandedX, __gm__ bfloat16_t* output,
-                                                  int32_t jobOffset, int32_t batchTokenOffset, int32_t batchTokenCount,
-                                                  TEventID outputBufferEvent, bool rowGroupConfirmed = false)
+__aicore__ inline void ProcessTokenUnpermuteBatch(
+    uint8_t combineMode, bool topkWeightsPrefetch, const TokenUnpermuteConfig& context,
+    const MoeStageCommonConfig& common, const Params& params, TokenUnpermuteScratch& scratch,
+    const MegaMoeUnpermuteBufferConfig& bufferConfig, __gm__ bfloat16_t* expandedX, __gm__ bfloat16_t* output,
+    int32_t jobOffset, int32_t batchTokenOffset, int32_t batchTokenCount, TEventID outputBufferEvent)
 {
     if (!topkWeightsPrefetch) {
         LoadTokenUnpermuteWeights<TopkWeightsType>(common, params, scratch, jobOffset, batchTokenOffset,
@@ -423,8 +413,7 @@ __aicore__ inline void ProcessTokenUnpermuteBatch(uint8_t combineMode, bool topk
         int32_t tokenIdx = jobOffset + batchTokenOffset + localIdx;
         if (AccumulateMoeExpertsForToken(combineMode, topkWeightsPrefetch, context, common, params, scratch, tokenIdx,
                                          localIdx, expandedX, bufferConfig)) {
-            AccumulateSharedExpertsForToken<Gmm1TileM>(common, params, scratch, tokenIdx, localIdx, bufferConfig,
-                                                       rowGroupConfirmed);
+            AccumulateSharedExpertsForToken<Gmm1TileM>(common, params, scratch, tokenIdx, localIdx, bufferConfig);
         }
         PipeWait<PIPE_MTE3, PIPE_V>(outputBufferEvent);
 #if defined(MEGA_MOE_ARCH92_DEVICE)
@@ -514,38 +503,12 @@ __aicore__ inline MegaMoeUnpermuteBufferConfig CreateTokenUnpermuteBuffers(uint8
     scratch.expertRanksUb = reinterpret_cast<__ubuf__ int32_t*>(tempAddr);
     return bufferConfig;
 }
-// 等一个行组的共享后一级计数达标。目标值与地址算法与逐组等待处相同，
-// 由聚合主循环按行组推进时调用，使本行组达标即可开始处理、不必等全卡尾串收工。
-template <uint32_t Gmm1TileM>
-__aicore__ inline void WaitSharedExpertRowGroupReady(const MoeStageCommonConfig& common, const Params& params,
-                                                     uint32_t rowGroup)
-{
-    if (common.sharedExpertNum == 0U) {
-        return;
-    }
-    const auto& workspace = params.workspace.layout;
-    const auto& buffer = params.workspace.base;
-    __gm__ int32_t* base = workspace.mte.sync.sharedGmm2Tiles.template get_ptr<int32_t>(buffer);
-    if (base == nullptr) {
-        return;
-    }
-    uint32_t tokenGroupCount = Ops::Base::CeilDiv(common.tokenNum, Gmm1TileM);
-    uint64_t sharedExpertStride = static_cast<uint64_t>(tokenGroupCount) * INT_CACHELINE;
-    uint32_t gmm2NTilesPerGroup = Ops::Base::CeilDiv(common.tokenHiddenDim, L1_TILE_N);
-    for (uint32_t sharedExpertIdx = 0; sharedExpertIdx < common.sharedExpertNum; ++sharedExpertIdx) {
-        WaitUntilGmFlagEquals(
-            GetCombineSyncCounterAddress(base + static_cast<uint64_t>(sharedExpertIdx) * sharedExpertStride, rowGroup),
-            static_cast<int32_t>(gmm2NTilesPerGroup));
-    }
-}
-
 // 执行当前 token 分区的完整 Unpermute 流水。
 template <typename TopkWeightsType, uint32_t Gmm1TileM>
 __aicore__ inline void UnpermuteTokens(uint8_t combineMode, bool topkWeightsPrefetch,
                                        const TokenUnpermuteConfig& context, const MoeStageCommonConfig& common,
                                        const Params& params, TokenUnpermuteScratch& scratch,
-                                       const MegaMoeUnpermuteBufferConfig& bufferConfig, bool rowGroupFirst,
-                                       uint32_t coresPerGroupHint)
+                                       const MegaMoeUnpermuteBufferConfig& bufferConfig)
 {
     const auto& peermem = params.communication.layout;
     const auto& commBuffer = params.communication.base;
@@ -557,51 +520,6 @@ __aicore__ inline void UnpermuteTokens(uint8_t combineMode, bool topkWeightsPref
 
     constexpr TEventID outputBufferEvent = EVENT_ID0;
     PipeNotify<PIPE_MTE3, PIPE_V>(outputBufferEvent);
-    if (rowGroupFirst) {
-        // 命中实测形状族：外层按行组推进，等该行组计数达标后只处理本核在该行组内的那一份。
-        // 分工用的还是上面那个函数，只换总量入参；各行组内覆盖且不重叠、行组并集为全部 token。
-        uint32_t rowGroupCount = Ops::Base::CeilDiv(common.tokenNum, Gmm1TileM);
-        // 聚合分工粒度：非 0 时每个行组只由 coresPerGroup 个核处理、每核取一整批，核按行组号轮转
-        // （周期＝聚合核数÷粒度，核与行组对周期同余才处理它）。为 0 或不能整除时退回细分。
-        uint32_t coresPerGroup = coresPerGroupHint;
-        // 细分（粒度 0 或不能整除而退回）时跳过组内逐 token 重读；粗分工时照旧逐 token 重读。
-        // 两种分法下跳过都是安全的（循环顶部已确认本行组、本批 token 全属该行组、计数只增不减），
-        // 此处按实测取最优：粗分工搭配重读更快。
-        const bool fineFallback = (coresPerGroup == 0U || context.job.totalJobs % coresPerGroup != 0U);
-        if (fineFallback) {
-            coresPerGroup = context.job.totalJobs;
-        }
-        const uint32_t groupPeriod = context.job.totalJobs / coresPerGroup;
-        const uint32_t myPhase = context.job.jobIndex % groupPeriod;
-        const uint32_t myShareIdx = context.job.jobIndex / groupPeriod;
-        for (uint32_t rowGroup = 0; rowGroup < rowGroupCount; ++rowGroup) {
-            if (rowGroup % groupPeriod != myPhase) {
-                continue; // 本核不处理该行组：不等它的计数、不处理它的 token
-            }
-            uint32_t groupStart = rowGroup * Gmm1TileM;
-            uint32_t groupCount = common.tokenNum - groupStart < Gmm1TileM ? common.tokenNum - groupStart : Gmm1TileM;
-            WaitSharedExpertRowGroupReady<Gmm1TileM>(common, params, rowGroup);
-            WorkRange own = TilingByJobContext(groupCount, myShareIdx, coresPerGroup, 1U);
-            if (own.count == 0U) {
-                continue; // 本核在该行组内无份额（token 数少于核数时出现）
-            }
-            int32_t groupJobLen = static_cast<int32_t>(own.count);
-            int32_t groupJobOffset = static_cast<int32_t>(groupStart + own.start);
-            for (int32_t batchTokenOffset = 0; batchTokenOffset < groupJobLen;
-                 batchTokenOffset += bufferConfig.tokensPerBatch) {
-                int32_t batchTokenCount = batchTokenOffset + bufferConfig.tokensPerBatch > groupJobLen ?
-                                              groupJobLen - batchTokenOffset :
-                                              bufferConfig.tokensPerBatch;
-                ProcessTokenUnpermuteBatch<TopkWeightsType, Gmm1TileM>(
-                    combineMode, topkWeightsPrefetch, context, common, params, scratch, bufferConfig, expandedX, output,
-                    groupJobOffset, batchTokenOffset, batchTokenCount, outputBufferEvent, fineFallback);
-            }
-        }
-        PipeWait<PIPE_MTE3, PIPE_V>(outputBufferEvent);
-        return;
-    }
-    // 原分法的份额只有非行组优先路径才用；行组优先路径按行组内分法自行取份额，
-    // 故这次计算与空份返回放在此处，避免 token 数少于聚合核数时提前返回漏掉行组内的份额。
     WorkRange tokenRange = TilingByJobContext(common.tokenNum, context.job.jobIndex, context.job.totalJobs, 1U);
     if (tokenRange.count == 0U) {
         PipeWait<PIPE_MTE3, PIPE_V>(outputBufferEvent);

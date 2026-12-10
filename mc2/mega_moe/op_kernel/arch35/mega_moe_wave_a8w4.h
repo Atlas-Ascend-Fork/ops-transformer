@@ -159,7 +159,7 @@ private:
                                             WaveCombineBufferConfig& combineBufferConfig, const BlockContext& pipeline);
     __aicore__ inline void SyncBeforeMoeExpertStages();
     __aicore__ inline void ProcessMoeExpertStages(Gmm1ActivationSync& gmm1ActivationSync,
-                                                  Gmm2CombineSync& gmm2CombineSync);
+                                                  Gmm2CombineSync& gmm2CombineSync, TailBalanceDrainState& tailDrain);
 };
 
 // 更新当前专家切片的输入、输出及同步地址，并执行 GMM1 和 Activation。
@@ -381,13 +381,13 @@ __aicore__ inline void MegaMoeA8W4Wave<TemplateMegaMoeA8W4WaveTypeFunc>::SyncBef
  */
 template <TemplateMegaMoeA8W4WaveTypeClass>
 __aicore__ inline void MegaMoeA8W4Wave<TemplateMegaMoeA8W4WaveTypeFunc>::ProcessMoeExpertStages(
-    Gmm1ActivationSync& gmm1ActivationSync, Gmm2CombineSync& gmm2CombineSync)
+    Gmm1ActivationSync& gmm1ActivationSync, Gmm2CombineSync& gmm2CombineSync, TailBalanceDrainState& tailDrain)
 {
     const uint8_t combineQuantMode = params_.tilingData->combineQuantMode;
     // GMM1/GMM2 交错流水只记录一次阶段入口，各 Wave 完成轮次由独立计数记录。
     exceptionDump_.UpdateStage(MegaMoeImpl::Stage::MOE_GMM1_ACTIVATION);
     DispatchBuffInit();
-    PrepareW4MoeCountAndDedupTables();
+    PrepareW4MoeCountAndDedupTables(tailDrain);
     WaveCombineBufferConfig combineBufferConfig = InitW4MoeCombineBuffers(combineQuantMode);
 
     GMMAddrInfo gmm1AddrInfo{};
@@ -448,9 +448,18 @@ __aicore__ inline void MegaMoeA8W4Wave<TemplateMegaMoeA8W4WaveTypeFunc>::RunMoeE
     bool hasPendingWave = false;
     ExpertTokenRange pendingWaveRange{};
     ExpertTokenPosition gmm1Position{};
+    const bool considerTail = this->UseBalancedTailRotation();
+    Gmm1TailRotation::WaveHistory tailHistory{};
     while (gmm1Position.expertIdx < commonConfig_.moeExpertPerRank) {
+        const uint32_t shift = considerTail ? this->Gmm1TailShift(tailHistory, gmm1Position,
+                                                                  kTuned ? WaveTargetAt(gmm1Position) : mGroupsPerWave_,
+                                                                  gmm1TilesPerMGroup) :
+                                              0U;
+        startBlockIdx_ = Gmm1TailRotation::AdvanceCore(startBlockIdx_, shift, countWorkspace_.blockNum);
         ExpertTokenRange waveRange = this->template ProcessNextDispatchAndCurrentGmm1<kTuned>(
             gmm1Position, dispatchPosition, gmm1State, gmm1AddrInfo, startBlockIdx_, gmm1TilesPerMGroup, pipeline);
+        // GMM2 前恢复原调度游标，AIV1 跳过 GMM1 的路径也需要恢复。
+        startBlockIdx_ = Gmm1TailRotation::RestoreCore(startBlockIdx_, shift, countWorkspace_.blockNum);
         gmm1Position = waveRange.end;
         UpdateGmmLoopCount(gmmLoopCount_, LoopCountIndex::GMM1, ++gmm1Count);
         if (!gmm2LagActive) {

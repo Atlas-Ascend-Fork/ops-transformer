@@ -191,7 +191,7 @@ protected:
     static constexpr bool ROUTED_STAGES_USE_SAME_MMAD = std::is_same_v<Gmm1BlockMmad, Gmm2BlockMmad>;
     static constexpr bool SHARED_STAGES_USE_SAME_MMAD = std::is_same_v<SharedGmm1BlockMmad, SharedGmm2BlockMmad>;
     static constexpr bool ROUTED_AND_SHARED_USE_SAME_MMAD = std::is_same_v<Gmm1BlockMmad, SharedGmm1BlockMmad>;
-    // Persistent BlockMmad objects share fixed hard-event IDs; all stages must reuse one owner.
+    // 持久化的 BlockMmad 对象共用固定的硬件事件编号，各阶段须复用同一对象。
     static constexpr bool USE_PERSISTENT_MMAD =
         !Blaze::Gemm::IsFp4<MoeWeightType>() && !Blaze::Gemm::IsFp4<SharedWeightType>() &&
         ROUTED_STAGES_USE_SAME_MMAD && SHARED_STAGES_USE_SAME_MMAD && ROUTED_AND_SHARED_USE_SAME_MMAD;
@@ -897,8 +897,8 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ProcessInputPreparation
             PipeBarrier<PIPE_MTE3>();
             auto* syncCountAddr = GetSyncCountAddress(peermem.rankSync.get_ptr(commBuffer), aivCoreIdx_);
             const int32_t syncCount = GmRead(syncCountAddr);
-            SendTopkIdsCountForExperts(ownedExpertRange, commonConfig_, syncCount, g_winRankAddr_, sendMaskConfig_,
-                                       sendMaskScratch_);
+            SendTopkIdsCountForExperts(ownedExpertRange, commonConfig_, GetSyncRoundTag(syncCount), g_winRankAddr_,
+                                       sendMaskConfig_, sendMaskScratch_);
         }
     };
 
@@ -960,10 +960,9 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ProcessTokenUnpermuteSt
     CrossRankSyncInWorldSize(peermem.rankSync.get_ptr(commBuffer), rankId_, worldSize_, aivJob_);
     exceptionDump_.UpdateStage(MegaMoeImpl::Stage::UNPERMUTE);
     MegaMoeUnpermuteBufferConfig unpermuteBufferConfig = InitTokenUnpermuteBuffers();
-    // 末两个实参 false / 0U：arch92 不启用行组优先取块与分组核数提示，行为与新增这两个参数之前逐句相同。
     UnpermuteTokens<TopkWeightsType, GMM1_TILE_M>(combineQuantMode, topkWeightsPrefetch, tokenUnpermuteConfig_,
-                                                  commonConfig_, params_, tokenUnpermuteScratch_, unpermuteBufferConfig,
-                                                  false, 0U);
+                                                  commonConfig_, params_, tokenUnpermuteScratch_,
+                                                  unpermuteBufferConfig);
 }
 
 /*
