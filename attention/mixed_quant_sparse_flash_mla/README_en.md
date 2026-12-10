@@ -63,7 +63,7 @@ For INT8 CSA on <term>Atlas A2 products</term> and <term>Atlas A3 products</term
   <tbody>
     <tr>
       <td>q</td>
-      <td>Required input</td>
+      <td>Input</td>
       <td>Represents Q in the formula.</td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
@@ -189,7 +189,7 @@ For INT8 CSA on <term>Atlas A2 products</term> and <term>Atlas A3 products</term
     </tr>
     <tr>
       <td>quant_mode</td>
-      <td>Required attribute</td>
+      <td>Attribute</td>
       <td>Selects the KV quantization mode. Modes 1, 2, 3, and 4 are supported. Q retains its floating-point type. See Constraints for product support.<ul><li>quant_mode=1: q uses BFLOAT16. The nope of ori_kv and cmp_kv uses per-token-group quantization with groupSize=64. Each token is concatenated in sequence from rope (64 BFLOAT16 values), nope (448 FLOAT8_E4M3FN values), scale (7 BFLOAT16 values), and pad (18 bytes). kv_d=608.</li><li>quant_mode=2: q uses BFLOAT16. The nope of ori_kv and cmp_kv uses per-token-group quantization with groupSize=64. Each token contains nope (448 FLOAT8_E4M3FN values), rope (64 BFLOAT16 values), scale (7 FLOAT8_E8M0 values), and pad (1 byte). kv_d=584. Only layout_kv=PA_BBND is supported, and the data in a block is organized as block_size*(nope+rope)+block_size*(scale+pad).</li><li>When quant_mode is 1 or 2, ori_kv and cmp_kv support UINT8 or FLOAT8_E4M3FN as the single-byte storage view, and the underlying byte content remains unchanged. The actual types of the fields are as described above.</li><li>quant_mode=3: indicates the TurboQuant path that fuses TQ4 dequantization. Only the CSA scenario is supported. q uses FLOAT16 or BFLOAT16. ori_kv remains non-quantized, and its data type is the same as that of q, with kv_d=512. cmp_kv uses UINT8 to store TQ4 data. The 512-dimension data of each token is encoded into 256 bytes of 4-bit codebook indexes, and then concatenated with a 2-byte FLOAT16 per-token scale, totaling 258 bytes, with kv_d=258. Both KV paths use the PA_BBND layout, with shapes (block_num, block_size, 1, 512) and (block_num, block_size, 1, 258) respectively. The codebook is consistent with the agreement on the TurboQuant quantization side, and no external codebook or scale parameters are added.</li><li>quant_mode=4 is available through the PyTorch API. q uses BFLOAT16, and ori_kv and cmp_kv use UINT8 tensors as storage. Each token stores nope (448 values), rope (64 values), and BFLOAT16 scales in that order. For ori_kv, nope and rope use FP8 E4M3FN in groups of 32 values, with 512 bytes of quantized data and 16 BFLOAT16 scales, so kv_d=544. For cmp_kv, nope and rope use FP4 E2M1 in groups of 16 values, with 256 bytes of quantized data and 32 BFLOAT16 scales, so kv_d=320. Each FP4 byte stores the even-indexed value in its low four bits and the odd-indexed value in its high four bits.</li></ul></td>
       <td>INT</td>
       <td>-</td>

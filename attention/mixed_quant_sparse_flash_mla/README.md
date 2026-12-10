@@ -61,7 +61,7 @@
   <tbody>
     <tr>
       <td>q</td>
-      <td>必选输入</td>
+      <td>输入</td>
       <td>表示对应公式中的Q。</td>
       <td>FLOAT16、BFLOAT16</td>
       <td>ND</td>
@@ -187,7 +187,7 @@
     </tr>
     <tr>
       <td>quant_mode</td>
-      <td>必选属性</td>
+      <td>属性</td>
       <td>表示量化模式，支持1、2、3、4，Q不量化。各模式的适用产品见约束说明。<ul><li>quant_mode=1：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token依次由rope（64个BFLOAT16）、nope（448个FLOAT8_E4M3FN）、scale（7个BFLOAT16）、pad（18字节）拼接，kv_d=608。</li><li>quant_mode=2：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token包含nope（448个FLOAT8_E4M3FN）、rope（64个BFLOAT16）、scale（7个FLOAT8_E8M0）、pad（1字节），kv_d=584；仅支持layout_kv为PA_BBND，块内按block_size*(nope+rope)+block_size*(scale+pad)组织。</li><li>quant_mode=1或quant_mode=2时，ori_kv和cmp_kv支持使用UINT8或FLOAT8_E4M3FN作为单字节存储视图，底层字节内容保持不变；各字段的实际类型如上所述。</li><li>quant_mode=3：表示融合TQ4反量化的TurboQuant路径，仅支持CSA场景。q使用FLOAT16或BFLOAT16；ori_kv保持非量化，数据类型与q一致，kv_d=512；cmp_kv使用UINT8存储TQ4数据，每个token的512维数据编码为256字节的4位码本索引，再拼接2字节FLOAT16逐token scale，共258字节，kv_d=258。两路KV均使用PA_BBND布局，shape分别为(block_num, block_size, 1, 512)和(block_num, block_size, 1, 258)。码本与TurboQuant量化端约定一致，不新增外部码本或scale参数。</li><li>quant_mode=4：通过PyTorch API使用。q使用BFLOAT16，ori_kv和cmp_kv均使用UINT8张量存储。每个token依次拼接nope（448个值）、rope（64个值）和BFLOAT16 scale。ori_kv的nope和rope使用FP8 E4M3FN，每组32个值，共512字节量化数据和16个BFLOAT16 scale，kv_d=544。cmp_kv的nope和rope使用FP4 E2M1，每组16个值，共256字节量化数据和32个BFLOAT16 scale，kv_d=320。FP4每字节存两个值，偶数下标在低4位，奇数下标在高4位。</li></ul></td>
       <td>INT</td>
       <td>-</td>
