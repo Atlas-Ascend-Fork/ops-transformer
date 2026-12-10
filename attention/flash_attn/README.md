@@ -232,7 +232,7 @@ cd build && ctest -R flash_attn_tiling --output-on-failure
 #### 1.10 Dropout
 
 - Dropout默认关闭（`dropout_p=0.0`）。当`dropout_p > 0`时，算子根据`seed`和`offset`两个Tensor输入生成Philox掩码并执行inverted dropout。LSE基于施加dropout前的权重计算。
-- Dropout仅支持前向计算，开启时要求K/V使用连续布局。
+- 开启 Dropout 时，K/V 须使用连续布局。反向算子 `flash_attn_grad` 使用与正向相同的 `dropout_p`、`seed` 和 `offset` 重新生成掩码。
 
 ### 2. 代码分层
 

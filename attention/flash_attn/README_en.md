@@ -232,7 +232,7 @@ Case definitions: `tests/ut/op_host/arch35/test_flash_attn_tiling.csv`. Addition
 #### 1.10 Dropout
 
 - Dropout is disabled by default (`dropout_p=0.0`). When `dropout_p > 0`, the operator uses the `seed` and `offset` tensors to generate a Philox mask and apply inverted dropout. LSE is computed from the weights before dropout.
-- Dropout is supported only for forward computation. Enabling it requires a contiguous K/V layout.
+- Dropout requires a contiguous K/V layout. During backward, `flash_attn_grad` regenerates the mask using the same `dropout_p`, `seed`, and `offset` as the forward pass.
 
 ### 2. Code layering
 
