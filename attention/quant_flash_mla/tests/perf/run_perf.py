@@ -128,9 +128,9 @@ def main():
     args = ap.parse_args()
 
     if args.runs < 1:
-        ap.error("--runs 需 >= 1")
+        ap.error("--runs must be >= 1")
     if args.discard_first and args.runs < 2:
-        ap.error("--discard-first 需配合 --runs >= 2")
+        ap.error("--discard-first requires --runs >= 2")
 
     cases = load_cases()
     if args.case_filter:

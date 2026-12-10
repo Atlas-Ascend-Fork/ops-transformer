@@ -46,7 +46,7 @@ try:
         quant_flash_mla_metadata,
     )
 except ImportError as e:
-    print(f'[ERROR] import failed: {e} (请先 source CANN set_env.sh)')
+    print(f'[ERROR] import failed: {e} (please source CANN set_env.sh first)')
     raise SystemExit(1)
 
 print('CASE: @NAME@  B=@B@ N_q=@NQ@ N_kv=@NKV@ kv=@KV_LAYOUT@ mask=@MASK_MODE@ lse=@ENABLE_LSE@ qmode=@QUANT_MODE@ qlayout=@LAYOUT_Q@ runs=@RUNS@', flush=True)

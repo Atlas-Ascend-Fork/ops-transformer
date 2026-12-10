@@ -721,7 +721,9 @@ def get_qfmla_section_info(seqused_q, cache_seqlens):
 
 def _build_qfmla_section_info(seqused_q, cache_seqlens):
     if quant_flash_mla_metadata is None:
-        logger.warning("[Section] metadata 算子不可用, golden 使用全局量化语义")
+        logger.warning(
+            "[Section] metadata operator unavailable, golden uses global quantization semantics"
+        )
         return None
     try:
         cache_seqlens_t = torch.tensor(
@@ -763,7 +765,8 @@ def _build_qfmla_section_info(seqused_q, cache_seqlens):
         return _decode_qfmla_sections(meta_flat, seqused_q, cache_seqlens)
     except Exception as exc:  # pylint: disable=broad-except
         logger.warning(
-            "[Section] metadata 调用/解码失败(%s), golden 使用全局量化语义", exc
+            "[Section] metadata call/decode failed(%s), golden uses global quantization semantics",
+            exc,
         )
         return None
 
@@ -808,7 +811,7 @@ def _decode_qfmla_sections(meta_flat, seqused_q, cache_seqlens):
             while (bn, mi, s2) != (bn_e, m_e, s2_e):
                 steps += 1
                 if steps > 100000000 or bn >= bn_total:
-                    raise ValueError("metadata chunk walk 越界")
+                    raise ValueError("metadata chunk walk out of bounds")
                 b_idx = bn // N_kv
                 row_end = s2_blocks[b_idx]
                 m_end = m_blocks[b_idx]
@@ -841,7 +844,7 @@ def _decode_qfmla_sections(meta_flat, seqused_q, cache_seqlens):
             cover = sum(bb - aa for aa, bb in segments[bn][mi])
             if cover != s2_blocks[b_idx]:
                 raise ValueError(
-                    f"bn={bn} m={mi} 分段覆盖 {cover} != {s2_blocks[b_idx]}"
+                    f"bn={bn} m={mi} segment coverage {cover} != {s2_blocks[b_idx]}"
                 )
     return m_base, s2_base, segments
 
@@ -1626,7 +1629,7 @@ def fia_mla_torch_npu(
     out_dtype,
 ):
     if GRAPH_PATH == 0:
-        logger.info("[NPU] GRAPH_PATH == 0, 单算子模式...")
+        logger.info("[NPU] GRAPH_PATH == 0, single-op mode...")
         return call_npu_fa_op(
             q,
             k,
@@ -1760,7 +1763,7 @@ def fia_mla_torch_npu(
                     torch._dynamo.mark_static(t)
             atten_out, lse_out = npu_mode(*fa_args)
         elif GRAPH_PATH == 8:
-            logger.info("[NPU] GRAPH_PATH == 8, aclgraph+静态kernel...")
+            logger.info("[NPU] GRAPH_PATH == 8, aclgraph+static kernel...")
             # metadata 已在图外算好, 图内仅主算子原子调用 (对齐 flash_attn)
             torch._dynamo.reset()
             graph_net = QfmlaGraphNetwork().to("npu:%s" % int(DEVICE_ID))
@@ -2173,7 +2176,7 @@ if __name__ == "__main__":
     logger.info("QFMLA FullQuant MLA Golden  [mode=%s, case=%s]", mode, case_name)
     logger.info("=" * 60)
     logger.info(
-        "场景: %s, INPUT_LAYOUT=%s, OUTPUT_LAYOUT=%s",
+        "Scenario: %s, INPUT_LAYOUT=%s, OUTPUT_LAYOUT=%s",
         "PA" if ENABLE_PA else "noPA",
         INPUT_LAYOUT,
         OUTPUT_LAYOUT,
@@ -2190,7 +2193,7 @@ if __name__ == "__main__":
 
     block_table_torch = None
     if "gen" in mode or cdir is None:
-        logger.info("\n[Step 1] 数据生成")
+        logger.info("\n[Step 1] Data generation")
         (
             q_fp8,
             k_fp8,
@@ -2222,7 +2225,7 @@ if __name__ == "__main__":
                 cache_dir=cdir,
             )
     else:
-        logger.info("[Step 1] 加载已保存的输入数据")
+        logger.info("[Step 1] Load saved input data")
         (
             q_fp8,
             k_fp8,
@@ -2241,7 +2244,7 @@ if __name__ == "__main__":
         KV_CACHE_LAYOUT = kv_layout_loaded
 
     if "gen" in mode and not (mode & {"cpu", "npu", "compare"}):
-        logger.info("[Done] 数据生成完成")
+        logger.info("[Done] Data generation complete")
         exit(0)
 
     if "cpu" in mode or ("compare" in mode and cdir is None):
@@ -2268,12 +2271,12 @@ if __name__ == "__main__":
         )
 
     if "cpu" in mode and not (mode & {"npu", "compare"}):
-        logger.info("[Done] Golden 计算完成")
+        logger.info("[Done] Golden computation complete")
         exit(0)
 
     cache_info = None
     if "npu" in mode or ("compare" in mode and cdir is None):
-        logger.info("\n[Step 3] NPU 调用")
+        logger.info("\n[Step 3] NPU invocation")
         output, cache_info = npu_fp8_full_quant_mla(
             q_fp8,
             k_fp8,
@@ -2297,7 +2300,7 @@ if __name__ == "__main__":
         )
 
     if "compare" not in mode:
-        logger.info("[Done] NPU 调用完成")
+        logger.info("[Done] NPU invocation complete")
         exit(0)
 
     # NUM_BLOCKS != 0 时重建 CPU golden
@@ -2333,7 +2336,7 @@ if __name__ == "__main__":
         if "cpu" in mode and cdir is not None:
             golden_cache.save_cpu_output(case_name, cpu_out, cpu_lse, cache_dir=cdir)
 
-    logger.info("\n[Step 4] Atten OUT 精度对比")
+    logger.info("\n[Step 4] Atten OUT precision comparison")
     # layout_out 按 OUTPUT_LAYOUT 对比 (NTD_TND输入时输出为NTD)
     compare_layout = OUTPUT_LAYOUT
     cpu_tnd_torch = convert_q_bnsd_to_layout(cpu_out, SEQUSED_Q, compare_layout)
@@ -2357,7 +2360,7 @@ if __name__ == "__main__":
         raise AssertionError("Attention output comparison failed")
 
     if ENABLE_LSE:
-        logger.info("\n[Step 5] LSE 精度对比")
+        logger.info("\n[Step 5] LSE precision comparison")
         # LSE输出规格: BSND/BNSD输入 -> BNS[B,N,S]; TND/NTD_TND输入 -> TN/NT (2D)
         lse_compare_layout = (
             "BNSD" if INPUT_LAYOUT in ("BSND", "BNSD") else compare_layout

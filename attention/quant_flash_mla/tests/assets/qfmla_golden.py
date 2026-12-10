@@ -905,7 +905,7 @@ def _decode_qfmla_sections(meta_flat, seqused_q, cache_seqlens):
             while (bn, mi, s2) != (bn_e, m_e, s2_e):
                 steps += 1
                 if steps > 100000000 or bn >= bn_total:
-                    raise ValueError("metadata chunk walk 越界")
+                    raise ValueError("metadata chunk walk out of bounds")
                 b_idx = bn // N_kv
                 row_end = s2_blocks[b_idx]
                 m_end = m_blocks[b_idx]
@@ -938,7 +938,7 @@ def _decode_qfmla_sections(meta_flat, seqused_q, cache_seqlens):
             cover = sum(bb - aa for aa, bb in segments[bn][mi])
             if cover != s2_blocks[b_idx]:
                 raise ValueError(
-                    f"bn={bn} m={mi} 分段覆盖 {cover} != {s2_blocks[b_idx]}"
+                    f"bn={bn} m={mi} segment coverage {cover} != {s2_blocks[b_idx]}"
                 )
     return m_base, s2_base, segments
 
@@ -1977,7 +1977,7 @@ def fia_mla_torch_npu(
     out_dtype,
 ):
     if GRAPH_PATH == 0:
-        logger.info("[NPU] GRAPH_PATH == 0, 单算子模式...")
+        logger.info("[NPU] GRAPH_PATH == 0, single-op mode...")
         return call_npu_fa_op(
             q,
             k,
@@ -2111,7 +2111,7 @@ def fia_mla_torch_npu(
                     torch._dynamo.mark_static(t)
             atten_out, lse_out = npu_mode(*fa_args)
         elif GRAPH_PATH == 8:
-            logger.info("[NPU] GRAPH_PATH == 8, aclgraph+静态kernel...")
+            logger.info("[NPU] GRAPH_PATH == 8, aclgraph+static kernel...")
             # metadata 已在图外算好, 图内仅主算子原子调用 (对齐 flash_attn)
             torch._dynamo.reset()
             graph_net = QfmlaGraphNetwork().to("npu:%s" % int(DEVICE_ID))
