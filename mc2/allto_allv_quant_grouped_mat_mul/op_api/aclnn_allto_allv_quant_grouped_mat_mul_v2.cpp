@@ -201,7 +201,7 @@ static const aclTensor* TransGmmWeightTensor(const aclTensor* gmmWeight)
     aclDataType dataType = aclDataType::ACL_DT_UNDEFINED;
     aclnnStatus dtypeRet = aclGetDataType(gmmWeight, &dataType);
     if (dtypeRet != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_INNER, "aclGetDataType failed for gmmWeight, ret=%d", dtypeRet);
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER, "aclGetDataType failed for gmmWeight, ret=%d", dtypeRet);
         return nullptr;
     }
     auto transStride = gmmWeight->GetViewStrides();
@@ -248,7 +248,7 @@ static const aclTensor* TransGmmWeightScaleTensor(const aclTensor* gmmWeightScal
     aclDataType dataType = aclDataType::ACL_DT_UNDEFINED;
     aclnnStatus dtypeRet = aclGetDataType(gmmWeightScale, &dataType);
     if (dtypeRet != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_INNER, "aclGetDataType failed for gmmWeightScale, ret=%d", dtypeRet);
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER, "aclGetDataType failed for gmmWeightScale, ret=%d", dtypeRet);
         return nullptr;
     }
     auto transStride = gmmWeightScale->GetViewStrides();
@@ -290,7 +290,7 @@ static const aclTensor* TransMmWeightOptionalTensor(const aclTensor* mmWeightOpt
     aclDataType dataType = aclDataType::ACL_DT_UNDEFINED;
     aclnnStatus dtypeRet = aclGetDataType(mmWeightOptional, &dataType);
     if (dtypeRet != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_INNER, "aclGetDataType failed for mmWeightOptional, ret=%d", dtypeRet);
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER, "aclGetDataType failed for mmWeightOptional, ret=%d", dtypeRet);
         return nullptr;
     }
     auto transStride = mmWeightOptional->GetViewStrides();
@@ -337,7 +337,7 @@ static const aclTensor* TransMmWeightScaleTensor(const aclTensor* mmWeightScale)
     aclDataType dataType = aclDataType::ACL_DT_UNDEFINED;
     aclnnStatus dtypeRet = aclGetDataType(mmWeightScale, &dataType);
     if (dtypeRet != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_INNER, "aclGetDataType failed for mmWeightScale, ret=%d", dtypeRet);
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER, "aclGetDataType failed for mmWeightScale, ret=%d", dtypeRet);
         return nullptr;
     }
     auto transStride = mmWeightScale->GetViewStrides();

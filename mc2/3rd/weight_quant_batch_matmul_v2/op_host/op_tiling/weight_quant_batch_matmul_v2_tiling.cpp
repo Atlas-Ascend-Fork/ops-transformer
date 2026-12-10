@@ -133,7 +133,10 @@ ge::graphStatus Mc2WeightQuantBatchMatmulV2Tiling::GetShapeAttrsInfo()
     try {
         matmulInfoPtr_ = std::make_unique<Mc2WeightQuantBatchMatmulInfo>();
     } catch (const std::bad_alloc& e) {
-        OP_LOGE(context_->GetNodeName(), "failed to instantiate matmul info");
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "failed to instantiate matmul info");
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context_->GetNodeName(), "failed to instantiate matmul info"}));
         return ge::GRAPH_FAILED;
     }
 
@@ -171,7 +174,10 @@ void Mc2WeightQuantBatchMatmulV2Tiling::InitCompileInfo()
     try {
         compileInfoPtr_ = std::make_unique<Mc2WeightQuantBatchMatmulV2CompileInfo>();
     } catch (const std::bad_alloc& e) {
-        OP_LOGE(context_->GetNodeName(), "failed to instantiate compile info");
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "failed to instantiate compile info");
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context_->GetNodeName(), "failed to instantiate compile info"}));
         return;
     }
 

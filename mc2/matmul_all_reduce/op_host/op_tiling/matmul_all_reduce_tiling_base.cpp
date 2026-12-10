@@ -214,7 +214,7 @@ uint8_t MatmulAllReduceTilingBase::CalcBufferTypeByWindowSize()
             std::string envStr(getenv(HCCL_BUFFSIZE));
             defaultWindowSize = std::stoi(envStr);
         } catch (...) {
-            OP_LOGE(opName_, "Unknown Exception encountered when parsing env HCCL_BUFFSIZE.");
+            OP_LOGE_WITHOUT_REPORT(opName_, "Unknown Exception encountered when parsing env HCCL_BUFFSIZE.");
         }
     }
     // 1024 * 1024表示1M
@@ -422,8 +422,8 @@ ge::graphStatus MatmulAllReduceTilingBase::DoMatmulTiling(matmul_tiling::MultiCo
     int32_t fixCoreN = -1;
     mm1.SetSingleShape(fixCoreM, fixCoreN, fixCoreK);
     if (mm1.GetTiling(cubeTiling) == -1) {
-        OP_LOGE(opName_, "MValue %lu, nValue %lu, kValue %lu, aicCoreNum %lu.", mValue, nValue, kValue,
-                args_.aicCoreNum);
+        OP_LOGE_WITHOUT_REPORT(opName_, "MValue %lu, nValue %lu, kValue %lu, aicCoreNum %lu.", mValue, nValue, kValue,
+                               args_.aicCoreNum);
         return ge::GRAPH_FAILED;
     }
     mc2tiling::MatmulFormulaicTiling reduceTiling("MatmulAllReduce");
@@ -460,7 +460,8 @@ ge::graphStatus MatmulAllReduceTilingBase::GetShapeAttrsInfo()
 ge::graphStatus MatmulAllReduceTilingBase::GetPlatformInfo()
 {
     auto platformInfo = context_->GetPlatformInfo();
-    OP_TILING_CHECK(platformInfo == nullptr, OP_LOGE(opName_, "Failed to get platform info."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(platformInfo == nullptr, OP_LOGE_WITHOUT_REPORT(opName_, "Failed to get platform info."),
+                    return ge::GRAPH_FAILED);
     std::string intrinsicName = "Intrinsic_fix_pipe_l0c2out";
     std::string val;
     (void)platformInfo->GetPlatformRes("AICoreintrinsicDtypeMap", intrinsicName.c_str(), val);
@@ -469,7 +470,8 @@ ge::graphStatus MatmulAllReduceTilingBase::GetPlatformInfo()
     socVersion_ = ascendcPlatform.GetSocVersion();
     npuArch_ = ascendcPlatform.GetCurNpuArch();
     OP_TILING_CHECK(CheckRanksizePlatformSupported() != ge::GRAPH_SUCCESS,
-                    OP_LOGE(opName_, "Check Ranksize Platform Supported failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(opName_, "Check Ranksize Platform Supported failed."),
+                    return ge::GRAPH_FAILED);
     libApiWorkSpaceSize_ = ascendcPlatform.GetLibApiWorkSpaceSize();
     auto coreNum = ascendcPlatform.GetCoreNumAic();
     args_.aicCoreNum = coreNum;
@@ -477,7 +479,8 @@ ge::graphStatus MatmulAllReduceTilingBase::GetPlatformInfo()
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSizePlatForm);
     aicoreParams_.ubSize = ubSizePlatForm;
 
-    OP_TILING_CHECK(!CheckPlatformInfo(), OP_LOGE(opName_, "Check Platform Info failed."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(!CheckPlatformInfo(), OP_LOGE_WITHOUT_REPORT(opName_, "Check Platform Info failed."),
+                    return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -528,15 +531,22 @@ ge::graphStatus MatmulAllReduceTilingBase::PostTiling()
 {
     size_t tilingDataSize = sizeof(MatmulAllReduceTilingData);
     OP_LOGD(opName_, "Final tiling data size: %zu.", tilingDataSize);
-    OP_TILING_CHECK(tilingDataSize % sizeof(uint64_t) != 0,
-                    OP_LOGE(opName_, "tiling data size[%zu] is not aligned to 8", tilingDataSize),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        tilingDataSize % sizeof(uint64_t) != 0,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName_, CreateErrorMsg("tiling data size[%zu] is not aligned to 8", tilingDataSize).data()})),
+        return ge::GRAPH_FAILED);
     context_->GetRawTilingData()->SetDataSize(tilingDataSize);
 
     errno_t ret = memcpy_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),
                            reinterpret_cast<void*>(&tilingData_), tilingDataSize);
     if (ret != EOK) {
-        OP_LOGE(context_->GetNodeName(), "Memcpy_s failed, ret=%d.", ret);
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "Memcpy_s failed, ret=%d.", ret);
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{context_->GetNodeName(),
+                                                            CreateErrorMsg("Memcpy_s failed, ret=%d.", ret).data()}));
         return ge::GRAPH_FAILED;
     }
     PrintTilingData();
@@ -1648,8 +1658,10 @@ void MatmulAllReduceTilingBase::CalcUbTiling()
 ge::graphStatus MatmulAllReduceTilingBase::AnalyzeShapeAttr()
 {
     opName_ = context_->GetNodeName();
-    OP_TILING_CHECK(!AnalyzeAttrs() || !AnalyzeInputs(), OP_LOGE(opName_, "Failed to analyze context info."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        !AnalyzeAttrs() || !AnalyzeInputs(),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "contextInfo", "invalid", "Failed to analyze context info."),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 void MatmulAllReduceTilingBase::PrintTilingData()

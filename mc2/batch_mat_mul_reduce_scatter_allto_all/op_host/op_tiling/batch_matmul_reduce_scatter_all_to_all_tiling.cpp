@@ -353,8 +353,8 @@ static ge::graphStatus DoBmmTiling(BmmTilingConfig& config, uint32_t tileLen, ui
     BatchMatMulReduceScatterAlltoAllTiling bmmTiling(config.context, bmmTilingData, config.bmmV3BatchInfo,
                                                      config.mmV3ArgsInfo);
     if (bmmTiling.DoTiling() != ge::GRAPH_SUCCESS) {
-        OP_LOGE(config.context->GetNodeName(), "Do BmmV3Tiling failed under shard-1 %s %s section.",
-                isLocal ? "local" : "non-local", isTail ? "tail" : "standard");
+        OP_LOGE_WITHOUT_REPORT(config.context->GetNodeName(), "Do BmmV3Tiling failed under shard-1 %s %s section.",
+                               isLocal ? "local" : "non-local", isTail ? "tail" : "standard");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -543,7 +543,7 @@ static bool CheckTensorShape(const char* nodeName, const gert::Shape* xShape, co
         return false;
     }
     if (!DimNumCheck(nodeName, xShape, weightShape)) {
-        OP_LOGE(nodeName, "Dim num check failed.");
+        OP_LOGE_WITHOUT_REPORT(nodeName, "Dim num check failed.");
         return false;
     }
 
@@ -596,7 +596,7 @@ static bool CheckAttrs(const gert::TilingContext* context, int64_t& epSize, int6
     yShard = *yPtr;
 
     if (!GroupCheck(nodeName, groupEp, groupTp)) {
-        OP_LOGE(nodeName, "group size check failed.");
+        OP_LOGE_WITHOUT_REPORT(nodeName, "group size check failed.");
         return false;
     }
 
@@ -637,7 +637,7 @@ static ge::graphStatus TilingCheckBatchMatMulReduceScatterAlltoAll(gert::TilingC
     int64_t tpSize = -1;
     int64_t yShard = -1;
     if (!CheckAttrs(context, epSize, tpSize, yShard)) {
-        OP_LOGE(nodeName, "Attrs check failed.");
+        OP_LOGE_WITHOUT_REPORT(nodeName, "Attrs check failed.");
         return ge::GRAPH_FAILED;
     }
 
@@ -674,8 +674,11 @@ static ge::graphStatus MC2SetWorkspace(gert::TilingContext* context,
                                        BatchMatMulReduceScatterAlltoAllTilingData* tilingData)
 {
     size_t* workspaces = context->GetWorkspaceSizes(1);
-    OP_TILING_CHECK(workspaces == nullptr, OP_LOGE(context->GetNodeName(), "get workspace failed"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        workspaces == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{context->GetNodeName(), "get workspace failed"})),
+        return ge::GRAPH_FAILED);
 
     // 2EC*h + ECH
     uint64_t commOut =
@@ -708,8 +711,11 @@ static ge::graphStatus MC2SetWorkspaceShard(gert::TilingContext* context,
                                             BatchMatMulReduceScatterAlltoAllTilingData* tilingData, bool isLite)
 {
     size_t* workspaces = context->GetWorkspaceSizes(1);
-    OP_TILING_CHECK(workspaces == nullptr, OP_LOGE(context->GetNodeName(), "get workspace failed"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        workspaces == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{context->GetNodeName(), "get workspace failed"})),
+        return ge::GRAPH_FAILED);
 
     // 2EcH + ECH
     uint64_t commOut = 2 * static_cast<uint64_t>(tilingData->commonTiling.expert) *
@@ -900,10 +906,12 @@ static ge::graphStatus ComputeCoreTiling(gert::TilingContext* context,
     // 待修改，等BMM tiling提供接口和修改方案
     OP_TILING_CHECK(
         SetMatmulTilingBatchMatMulReduceScatterAlltoAll(config, formulaicArgs, tensorInfo.isLite) != ge::GRAPH_SUCCESS,
-        OP_LOGE(context->GetNodeName(), "Set Matmul tiling Failed!"), return ge::GRAPH_FAILED);
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "Set Matmul tiling Failed!"), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CalculateMaxSplitUB(tensorInfo.ubSize, tilingData->commonTiling.isBias, xCastFlag, biasCastFlag,
                                         tilingData) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(context->GetNodeName(), "Calculate max split UB Failed!"), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "ubSize", "invalid",
+                                                          "Calculate max split UB Failed!"),
+                    return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -912,7 +920,8 @@ static ge::graphStatus ComputeCoreTiling(gert::TilingContext* context,
 static ge::graphStatus BatchMatMulReduceScatterAlltoAllTilingFunc(gert::TilingContext* context)
 {
     OP_TILING_CHECK(TilingCheckBatchMatMulReduceScatterAlltoAll(context) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(context->GetNodeName(), "Tiling check shape Failed!"), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "Tiling check shape Failed!"),
+                    return ge::GRAPH_FAILED);
 
     BatchMatMulReduceScatterAlltoAllTilingData* tilingData =
         context->GetTilingData<BatchMatMulReduceScatterAlltoAllTilingData>();
@@ -938,10 +947,12 @@ static ge::graphStatus BatchMatMulReduceScatterAlltoAllTilingFunc(gert::TilingCo
 
     if (tilingData->commonTiling.yShardFlag == 0) {
         OP_TILING_CHECK(MC2SetWorkspace(context, tilingData) != ge::GRAPH_SUCCESS,
-                        OP_LOGE(context->GetNodeName(), "Set workspace Failed!"), return ge::GRAPH_FAILED);
+                        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "Set workspace Failed!"),
+                        return ge::GRAPH_FAILED);
     } else {
         OP_TILING_CHECK(MC2SetWorkspaceShard(context, tilingData, tensorInfo.isLite) != ge::GRAPH_SUCCESS,
-                        OP_LOGE(context->GetNodeName(), "Set workspace Failed!"), return ge::GRAPH_FAILED);
+                        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "Set workspace Failed!"),
+                        return ge::GRAPH_FAILED);
     }
     uint64_t tilingKey = UpdateTilingKey(tilingData, tensorInfo.isLite);
     context->SetTilingKey(tilingKey);

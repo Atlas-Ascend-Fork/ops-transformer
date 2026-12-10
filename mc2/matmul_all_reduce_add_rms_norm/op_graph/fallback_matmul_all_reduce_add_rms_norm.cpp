@@ -177,7 +177,10 @@ ge::graphStatus MatmulAllreduceExecuteFuncAddRmsNorm(gert::OpExecuteContext* hos
     ge::graphStatus retPara = GetMatmulPara(host_api_ctx, static_cast<size_t>(ops::MC2AddRmsNormInputIdx::K_X1),
                                             static_cast<size_t>(ops::MC2AddRmsNormInputIdx::K_X2),
                                             static_cast<size_t>(ops::MC2AddRmsNormInputIdx::K_BIAS), mm_para);
-    OPS_CHECK(retPara != ge::SUCCESS, OP_LOGE(host_api_ctx->GetNodeName(), "Failed to get matmul paras."),
+    OPS_CHECK(retPara != ge::SUCCESS,
+              REPORT_PREDEFINED_ERR_MSG(
+                  "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                  (std::vector<const char*>{host_api_ctx->GetNodeName(), "Failed to get matmul paras."})),
               return ge::GRAPH_FAILED);
 
     QuantParas quant_para;
@@ -185,16 +188,25 @@ ge::graphStatus MatmulAllreduceExecuteFuncAddRmsNorm(gert::OpExecuteContext* hos
                            static_cast<size_t>(ops::MC2AddRmsNormInputIdx::K_OFFSET),
                            static_cast<size_t>(ops::MC2AddRmsNormInputIdx::K_DEQUANT), static_cast<size_t>(-1),
                            static_cast<size_t>(-1), static_cast<size_t>(-1), quant_para);
-    OPS_CHECK(retPara != ge::SUCCESS, OP_LOGE(host_api_ctx->GetNodeName(), "Failed to get quant paras."),
+    OPS_CHECK(retPara != ge::SUCCESS,
+              REPORT_PREDEFINED_ERR_MSG(
+                  "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                  (std::vector<const char*>{host_api_ctx->GetNodeName(), "Failed to get quant paras."})),
               return ge::GRAPH_FAILED);
 
     CommParas comm_para;
-    OPS_CHECK(GetCommPara(host_api_ctx, comm_para) != ge::SUCCESS,
-              OP_LOGE(host_api_ctx->GetNodeName(), "Failed to get comm paras."), return ge::GRAPH_FAILED);
+    OPS_CHECK(
+        GetCommPara(host_api_ctx, comm_para) != ge::SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{host_api_ctx->GetNodeName(), "Failed to get comm paras."})),
+        return ge::GRAPH_FAILED);
 
     AddRmsNormParas add_rms_norm_para;
     OPS_CHECK(GetAddRmsNormPara(host_api_ctx, add_rms_norm_para) != ge::SUCCESS,
-              OP_LOGE(host_api_ctx->GetNodeName(), "Failed to get add rms norm paras."), return ge::GRAPH_FAILED);
+              REPORT_PREDEFINED_ERR_MSG(
+                  "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                  (std::vector<const char*>{host_api_ctx->GetNodeName(), "Failed to get add rms norm paras."})),
+              return ge::GRAPH_FAILED);
 
     const auto y = host_api_ctx->GetOutputTensor(static_cast<size_t>(ops::MC2AddRmsNormOutputIdx::K_Y));
     OPS_CHECK(y == nullptr, OP_LOGE_WITH_INVALID_INPUT(host_api_ctx->GetNodeName(), "y"), return ge::GRAPH_FAILED);

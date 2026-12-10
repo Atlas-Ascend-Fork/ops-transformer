@@ -69,7 +69,9 @@ ge::graphStatus QuantMatmulAllReduceTilingA5::SetMc2HcommAllReduce(const char* g
     const std::string algConfig = "AllReduce=level0:fullmesh";
     AscendC::Mc2CcTilingConfig mc2CcTilingConfig(groupName, opType, algConfig, reduceType, dataType, dataType);
     uint8_t commMode = 0;
-    OP_TILING_CHECK(GetAndConvertCommMode(commMode), OP_LOGE(opName_, "Get commMode failed."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(GetAndConvertCommMode(commMode),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "commMode", "invalid", "Get commMode failed."),
+                    return ge::GRAPH_FAILED);
     if (commMode == Mc2Comm::COMM_MODE_AICPU) {
         mc2CcTilingConfig.SetCommEngine(Mc2Comm::ENGINE_AICPU);
     } else if (commMode == Mc2Comm::COMM_MODE_CCU) {
@@ -78,12 +80,18 @@ ge::graphStatus QuantMatmulAllReduceTilingA5::SetMc2HcommAllReduce(const char* g
             return ge::GRAPH_FAILED;
         }
     }
-    OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(quantMatmulAllReduceTilingData_.mc2InitTiling),
-                    OP_LOGE(opName_, "Get mc2InitTiling from quantMatmulAllReduceTilingData failed."),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(quantMatmulAllReduceTilingData_.mc2CcTiling),
-                    OP_LOGE(opName_, "Get mc2CcTiling from quantMatmulAllReduceTilingData failed."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        mc2CcTilingConfig.GetTiling(quantMatmulAllReduceTilingData_.mc2InitTiling),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, "Get mc2InitTiling from quantMatmulAllReduceTilingData failed."})),
+        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        mc2CcTilingConfig.GetTiling(quantMatmulAllReduceTilingData_.mc2CcTiling),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, "Get mc2CcTiling from quantMatmulAllReduceTilingData failed."})),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -97,7 +105,9 @@ ge::graphStatus QuantMatmulAllReduceTilingA5::SetMc2HcommTwoShot(const char* gro
     const std::string algConfig2 = "AllGather=level0:fullmesh";
     AscendC::Mc2CcTilingConfig mc2CcTilingConfig(groupName, opType1, algConfig1, reduceType, dataType, dataType);
     uint8_t commMode = 0;
-    OP_TILING_CHECK(GetAndConvertCommMode(commMode), OP_LOGE(opName_, "Get commMode failed."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(GetAndConvertCommMode(commMode),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "commMode", "invalid", "Get commMode failed."),
+                    return ge::GRAPH_FAILED);
     if (commMode == Mc2Comm::COMM_MODE_AICPU) {
         mc2CcTilingConfig.SetCommEngine(Mc2Comm::ENGINE_AICPU);
     } else if (commMode == Mc2Comm::COMM_MODE_CCU) {
@@ -108,11 +118,17 @@ ge::graphStatus QuantMatmulAllReduceTilingA5::SetMc2HcommTwoShot(const char* gro
     }
     OP_TILING_CHECK(
         mc2CcTilingConfig.GetTiling(quantMatmulAllReduceTilingData_.mc2InitTiling),
-        OP_LOGE(opName_, "Get mc2InitTiling from quantMatmulAllReduceTilingData by SetMc2HcommTwoShot failed."),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName_, "Get mc2InitTiling from quantMatmulAllReduceTilingData by SetMc2HcommTwoShot failed."})),
         return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         mc2CcTilingConfig.GetTiling(quantMatmulAllReduceTilingData_.mc2CcTiling),
-        OP_LOGE(opName_, "Get mc2CcTiling from quantMatmulAllReduceTilingData by SetMc2HcommTwoShot failed."),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName_, "Get mc2CcTiling from quantMatmulAllReduceTilingData by SetMc2HcommTwoShot failed."})),
         return ge::GRAPH_FAILED);
     mc2CcTilingConfig.SetGroupName(groupName);
     mc2CcTilingConfig.SetOpType(opType2);
@@ -121,7 +137,10 @@ ge::graphStatus QuantMatmulAllReduceTilingA5::SetMc2HcommTwoShot(const char* gro
     mc2CcTilingConfig.SetReduceType(reduceType, dataType, dataType);
     OP_TILING_CHECK(
         mc2CcTilingConfig.GetTiling(quantMatmulAllReduceTilingData_.mc2CcTilingComm),
-        OP_LOGE(opName_, "Get mc2CcTilingComm from quantMatmulAllReduceTilingData by SetMc2HcommTwoShot failed."),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName_, "Get mc2CcTilingComm from quantMatmulAllReduceTilingData by SetMc2HcommTwoShot failed."})),
         return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
@@ -136,7 +155,9 @@ ge::graphStatus QuantMatmulAllReduceTilingA5::SetMc2HcommRSAG(const char* groupN
     const std::string algConfig2 = "AllGather=level0:fullmesh";
     AscendC::Mc2CcTilingConfig mc2CcTilingConfig(groupName, opType1, algConfig1, reduceType, dataType2, dataType1);
     uint8_t commMode = 0;
-    OP_TILING_CHECK(GetAndConvertCommMode(commMode), OP_LOGE(opName_, "Get commMode failed."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(GetAndConvertCommMode(commMode),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "commMode", "invalid", "Get commMode failed."),
+                    return ge::GRAPH_FAILED);
     if (commMode == Mc2Comm::COMM_MODE_AICPU) {
         mc2CcTilingConfig.SetCommEngine(Mc2Comm::ENGINE_AICPU);
     } else if (commMode == Mc2Comm::COMM_MODE_CCU) {
@@ -144,18 +165,28 @@ ge::graphStatus QuantMatmulAllReduceTilingA5::SetMc2HcommRSAG(const char* groupN
     }
     OP_TILING_CHECK(
         mc2CcTilingConfig.GetTiling(quantMatmulAllReduceTilingData_.mc2InitTiling),
-        OP_LOGE(opName_, "Get mc2InitTiling from quantMatmulAllReduceTilingData by SetMc2HcommRSAG failed."),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName_, "Get mc2InitTiling from quantMatmulAllReduceTilingData by SetMc2HcommRSAG failed."})),
         return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(quantMatmulAllReduceTilingData_.mc2CcTiling),
-                    OP_LOGE(opName_, "Get mc2CcTiling from quantMatmulAllReduceTilingData by SetMc2HcommRSAG failed."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        mc2CcTilingConfig.GetTiling(quantMatmulAllReduceTilingData_.mc2CcTiling),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName_, "Get mc2CcTiling from quantMatmulAllReduceTilingData by SetMc2HcommRSAG failed."})),
+        return ge::GRAPH_FAILED);
     mc2CcTilingConfig.SetGroupName(groupName);
     mc2CcTilingConfig.SetOpType(opType2);
     mc2CcTilingConfig.SetAlgConfig(algConfig2);
     mc2CcTilingConfig.SetReduceType(reduceType, dataType1, dataType1);
-    OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(quantMatmulAllReduceTilingData_.mc2CcTilingComm),
-                    OP_LOGE(opName_, "Get mc2CcTilingComm from quantMatmulAllReduceTilingData failed."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        mc2CcTilingConfig.GetTiling(quantMatmulAllReduceTilingData_.mc2CcTilingComm),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, "Get mc2CcTilingComm from quantMatmulAllReduceTilingData failed."})),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -281,8 +312,11 @@ ge::graphStatus QuantMatmulAllReduceTilingA5::AdjustHCCLLimit()
 ge::graphStatus QuantMatmulAllReduceTilingA5::GetDynamicQuantTempBuffSize()
 {
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context_->GetPlatformInfo());
-    OP_TILING_CHECK(ascendcPlatform.GetCoreNumAiv() == 0, OP_LOGE(opName_, "GetCoreNumAiv Failed! Invalid AivNum."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        ascendcPlatform.GetCoreNumAiv() == 0,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName_, "GetCoreNumAiv Failed! Invalid AivNum."})),
+        return ge::GRAPH_FAILED);
     auto aivNum = ascendcPlatform.GetCoreNumAiv() > 0 ? ascendcPlatform.GetCoreNumAiv() : 1;
     int64_t procRowsRaw = MutableTCubeTileTilingData().M < aivNum ? 1 : MutableTCubeTileTilingData().M / aivNum;
     uint64_t ubSize = static_cast<uint64_t>(aicoreParams_.ubSize);
@@ -482,13 +516,17 @@ ge::graphStatus QuantMatmulAllReduceTilingA5::GetWorkspaceSize()
         isUseA2APath = false;
     }
     if (isUseA2APath && !MutableRCSTilingData().isInputCommQuantScale) {
-        OP_TILING_CHECK(GetWorkspaceSizeForA2ARSAG(gmcFloat) != ge::GRAPH_SUCCESS,
-                        OP_LOGE(opName_, "get workspace size By GetWorkspaceSizeForA2ARSAG failed."),
-                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            GetWorkspaceSizeForA2ARSAG(gmcFloat) != ge::GRAPH_SUCCESS,
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "workspace", "invalid",
+                                                  "get workspace size By GetWorkspaceSizeForA2ARSAG failed."),
+            return ge::GRAPH_FAILED);
     } else {
-        OP_TILING_CHECK(GetWorkspaceSizeOfCommQuantScaleOrFP8(gmcFloat) != ge::GRAPH_SUCCESS,
-                        OP_LOGE(opName_, "get workspace size By GetWorkspaceSizeOfCommQuantScaleOrFP8 failed."),
-                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            GetWorkspaceSizeOfCommQuantScaleOrFP8(gmcFloat) != ge::GRAPH_SUCCESS,
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                opName_, "workspace", "invalid", "get workspace size By GetWorkspaceSizeOfCommQuantScaleOrFP8 failed."),
+            return ge::GRAPH_FAILED);
     }
     OP_LOGI(opName_, "Set max workspace size=%lu to context.", myWorkSpaceSize_);
     workspaces[0] = myWorkSpaceSize_;
@@ -501,16 +539,22 @@ ge::graphStatus QuantMatmulAllReduceTilingA5::PostTiling()
             sizeof(QuantMatmulAllReduceTilingDataA5), context_->GetRawTilingData()->GetCapacity());
     context_->GetRawTilingData()->SetDataSize(sizeof(QuantMatmulAllReduceTilingDataA5));
 
-    OP_TILING_CHECK(
-        (sizeof(QuantMatmulAllReduceTilingDataA5) % sizeof(uint64_t)) != 0,
-        OP_LOGE(opName_, "tiling data size[%zu] is not aligned to 8", sizeof(QuantMatmulAllReduceTilingDataA5)),
-        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK((sizeof(QuantMatmulAllReduceTilingDataA5) % sizeof(uint64_t)) != 0,
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{opName_, CreateErrorMsg("tiling data size[%zu] is not aligned to 8",
+                                                                          sizeof(QuantMatmulAllReduceTilingDataA5))
+                                                               .data()})),
+                    return ge::GRAPH_FAILED);
 
     errno_t ret =
         memcpy_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),
                  reinterpret_cast<void*>(&quantMatmulAllReduceTilingData_), sizeof(QuantMatmulAllReduceTilingDataA5));
     if (ret != EOK) {
-        OP_LOGE(context_->GetNodeName(), "Memcpy_s failed, ret=%d.", ret);
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "Memcpy_s failed, ret=%d.", ret);
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{context_->GetNodeName(),
+                                                            CreateErrorMsg("Memcpy_s failed, ret=%d.", ret).data()}));
         return ge::GRAPH_FAILED;
     }
 
@@ -663,7 +707,8 @@ ge::graphStatus QuantMatmulAllReduceTilingA5::CheckDequantScaleType()
     }
 
     OP_TILING_CHECK(CheckMXFPScenarioScaleType() != ge::GRAPH_SUCCESS,
-                    OP_LOGE(context_->GetNodeName(), "Check scale type failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "Check scale type failed."),
+                    return ge::GRAPH_FAILED);
     return CheckA8W8ScenarioScaleType();
 } // namespace optiling
 
@@ -751,8 +796,10 @@ ge::graphStatus QuantMatmulAllReduceTilingA5::CheckQuantGroupSize()
                                                opName_};
 
     if (isPerBlock_) {
-        OP_TILING_CHECK(!mc2tiling::Mc2TilingUtils::InferGroupSize(shapeInfo, groupSizeM, groupSizeN, groupSizeK),
-                        OP_LOGE(opName_, "Failed to execute inferGroupSize."), return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            !mc2tiling::Mc2TilingUtils::InferGroupSize(shapeInfo, groupSizeM, groupSizeN, groupSizeK),
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "groupSize", "invalid", "Failed to execute inferGroupSize."),
+            return ge::GRAPH_FAILED);
         OP_TILING_CHECK((groupSizeM != SUPPORTED_BLOCK_SIZE) || (groupSizeN != SUPPORTED_BLOCK_SIZE) ||
                             (groupSizeK != SUPPORTED_BLOCK_SIZE),
                         OP_LOGE_FOR_INVALID_VALUE(opName_, "groupSize",
@@ -764,8 +811,10 @@ ge::graphStatus QuantMatmulAllReduceTilingA5::CheckQuantGroupSize()
                         return ge::GRAPH_FAILED);
     } else if ((scenario_ == AllReduceScenario::MXFP4) || (scenario_ == AllReduceScenario::MXFP8)) {
         shapeInfo.isMxfp = true;
-        OP_TILING_CHECK(!mc2tiling::Mc2TilingUtils::InferGroupSize(shapeInfo, groupSizeM, groupSizeN, groupSizeK),
-                        OP_LOGE(opName_, "Failed to execute inferGroupSize."), return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            !mc2tiling::Mc2TilingUtils::InferGroupSize(shapeInfo, groupSizeM, groupSizeN, groupSizeK),
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "groupSize", "invalid", "Failed to execute inferGroupSize."),
+            return ge::GRAPH_FAILED);
         OP_TILING_CHECK(
             (groupSizeM != MX_GROUP_SIZE_M) || (groupSizeN != MX_GROUP_SIZE_N) || (groupSizeK != MX_GROUP_SIZE_K),
             OP_LOGE_FOR_INVALID_VALUE(opName_, "groupSize",
@@ -823,18 +872,23 @@ ge::graphStatus QuantMatmulAllReduceTilingA5::CheckX1X2()
 ge::graphStatus QuantMatmulAllReduceTilingA5::CheckInput()
 {
     MC2_CHECK_LOG_RET(opName_, MatmulAllReduceTilingBase::CheckInput());
-    OP_TILING_CHECK(CheckX1X2() != ge::GRAPH_SUCCESS, OP_LOGE(context_->GetNodeName(), "Check input_X failed."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckX1X2() != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "Check input_X failed."), return ge::GRAPH_FAILED);
 
-    OP_TILING_CHECK(CheckBias() != ge::GRAPH_SUCCESS, OP_LOGE(context_->GetNodeName(), "Check bias failed."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        CheckBias() != ge::GRAPH_SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{context_->GetNodeName(), "Check bias failed."})),
+        return ge::GRAPH_FAILED);
     // dequantScale数据类型范围
     MC2_CHECK_LOG_RET(opName_, CheckDequantScaleType());
     // comm_quant_scale不为空时校验数据类型
     OP_TILING_CHECK(CheckCommQuantScale() != ge::GRAPH_SUCCESS,
-                    OP_LOGE(context_->GetNodeName(), "Check commQuantScale failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "Check commQuantScale failed."),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckQuantGroupSize() != ge::GRAPH_SUCCESS,
-                    OP_LOGE(context_->GetNodeName(), "Check groupSize failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "Check groupSize failed."),
+                    return ge::GRAPH_FAILED);
 
     return CheckAxisSize();
 }

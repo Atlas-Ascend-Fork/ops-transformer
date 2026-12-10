@@ -722,8 +722,8 @@ aclnnStatus aclnnMatmulReduceScatterV2GetWorkspaceSize(const aclTensor* x1, cons
                                                            reduceOp, commTurn, streamMode, groupSize, commMode, output,
                                                            amaxOutOptional, workspaceSize, executor);
     } else {
-        OP_LOGE(ACLNN_ERR_INNER, "[MatmulReduceScatterV2] Unsupported NPU arch, "
-                                 "only DAV_3510, DAV_2201 and DAV_9201 are supported.");
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER, "[MatmulReduceScatterV2] Unsupported NPU arch, "
+                                                "only DAV_3510, DAV_2201 and DAV_9201 are supported.");
         return ACLNN_ERR_INNER;
     }
 

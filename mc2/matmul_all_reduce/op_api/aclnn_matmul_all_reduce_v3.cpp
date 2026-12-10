@@ -113,7 +113,7 @@ aclnnStatus aclnnMatmulAllReduceV3(void* workspace, uint64_t workspaceSize, aclO
 {
     uint64_t timeStampVal = NnopbaseMsprofSysTime();
     if (executor == nullptr) {
-        OP_LOGE(ACLNN_ERR_INNER, "Param executor is nullptr.");
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER, "Param executor is nullptr.");
         return ACLNN_ERR_INNER;
     }
     if (NnopbaseSetHcclServerType) {
@@ -136,7 +136,7 @@ aclnnStatus aclnnMatmulAllReduceV3(void* workspace, uint64_t workspaceSize, aclO
     }
     aclnnStatus ret = aclnnInnerMatmulAllReduce(workspace, workspaceSize, executor, stream);
     OP_API_CHECK(ret != ACLNN_SUCCESS, {
-        OP_LOGE(ACLNN_ERR_INNER, "MatmulAllReduceV3, This is an error in launch aicore");
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER, "MatmulAllReduceV3, This is an error in launch aicore");
         return ACLNN_ERR_INNER;
     });
     static NnopbaseDfxId dfxId = {0x60000, __func__, false};

@@ -45,7 +45,9 @@ ge::graphStatus WeightQuantTilingTransferHelperA5::GetShapeAttrsInfo()
     try {
         matmulInfoPtr_ = std::make_unique<Mc2WeightQuantBatchMatmulInfo>();
     } catch (const std::bad_alloc& e) {
-        OP_LOGE(opName_, "Failed to create matmul info.");
+        OP_LOGE_WITHOUT_REPORT(opName_, "Failed to create matmul info.");
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName_, "Failed to create matmul info."}));
         return ge::GRAPH_FAILED;
     }
     matmulInfoPtr_->transA = tilingArgs.isATrans;
@@ -91,7 +93,9 @@ ge::graphStatus WeightQuantAsTilingTransferHelper::GetShapeAttrsInfo()
     try {
         matmulInfoPtr_ = std::make_unique<Mc2WeightQuantBatchMatmulInfo>();
     } catch (const std::bad_alloc& e) {
-        OP_LOGE(opName_, "Failed to create matmul info.");
+        OP_LOGE_WITHOUT_REPORT(opName_, "Failed to create matmul info.");
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName_, "Failed to create matmul info."}));
         return ge::GRAPH_FAILED;
     }
     matmulInfoPtr_->transA = fp8Hif8TilingArgs.isATrans;
@@ -269,9 +273,11 @@ ge::graphStatus WeightQuantMatmulAllReduceTilingA5::GetWorkspaceSize()
             isUseA2APath = false;
         }
         if (isUseA2APath) {
-            OP_TILING_CHECK(GetWorkspaceSizeForA2ARSAG() != ge::GRAPH_SUCCESS,
-                            OP_LOGE(opName_, "get workspace size By GetWorkspaceSizeForA2ARSAG failed."),
-                            return ge::GRAPH_FAILED);
+            OP_TILING_CHECK(
+                GetWorkspaceSizeForA2ARSAG() != ge::GRAPH_SUCCESS,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "workspace", "invalid",
+                                                      "get workspace size By GetWorkspaceSizeForA2ARSAG failed."),
+                return ge::GRAPH_FAILED);
         }
         myWorkSpaceSize_ += workspaceSize_;
     }
@@ -345,7 +351,10 @@ ge::graphStatus WeightQuantMatmulAllReduceTilingA5::PostTiling()
             context_->GetRawTilingData()->GetCapacity());
 
     OP_TILING_CHECK(dataSize % sizeof(uint64_t) != 0,
-                    OP_LOGE(opName_, "tiling data size[%zu] is not aligned to 8", dataSize), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        opName_, "tilingSize", std::to_string(dataSize).c_str(),
+                        CreateErrorMsg("tiling data size[%zu] is not aligned to 8", dataSize).data()),
+                    return ge::GRAPH_FAILED);
 
     context_->GetRawTilingData()->SetDataSize(dataSize);
 
@@ -353,14 +362,22 @@ ge::graphStatus WeightQuantMatmulAllReduceTilingA5::PostTiling()
         errno_t ret = memcpy_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),
                                reinterpret_cast<void*>(&weightQuantMatmulAllReduceA5Fp8TilingData_), dataSize);
         if (ret != EOK) {
-            OP_LOGE(context_->GetNodeName(), "Memcpy_s failed, ret=%d", ret);
+            OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "Memcpy_s failed, ret=%d", ret);
+            REPORT_PREDEFINED_ERR_MSG(
+                "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                (std::vector<const char*>{context_->GetNodeName(),
+                                          CreateErrorMsg("Memcpy_s failed, ret=%d", ret).data()}));
             return ge::GRAPH_FAILED;
         }
     } else {
         errno_t ret = memcpy_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),
                                reinterpret_cast<void*>(&weightQuantMatmulAllReduceA5TilingData_), dataSize);
         if (ret != EOK) {
-            OP_LOGE(context_->GetNodeName(), "Memcpy_s failed, ret=%d", ret);
+            OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "Memcpy_s failed, ret=%d", ret);
+            REPORT_PREDEFINED_ERR_MSG(
+                "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                (std::vector<const char*>{context_->GetNodeName(),
+                                          CreateErrorMsg("Memcpy_s failed, ret=%d", ret).data()}));
             return ge::GRAPH_FAILED;
         }
     }
@@ -380,7 +397,8 @@ ge::graphStatus WeightQuantMatmulAllReduceTilingA5::SetMc2HcommAllReduce(const c
     const uint8_t dataType = static_cast<uint8_t>(mc2tiling::ConvertGeTypeToHcclType(opName_, args_.geCType));
     AscendC::Mc2CcTilingConfig mc2CcTilingConfig(groupName, opType, algConfig, reduceType, dataType, dataType);
     uint8_t commModeVal = 0;
-    OP_TILING_CHECK(GetAndConvertCommMode(commModeVal), OP_LOGE(opName_, "Get commMode failed."),
+    OP_TILING_CHECK(GetAndConvertCommMode(commModeVal),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "commMode", "invalid", "Get commMode failed."),
                     return ge::GRAPH_FAILED);
     if (commModeVal == Mc2Comm::COMM_MODE_AICPU) {
         mc2CcTilingConfig.SetCommEngine(Mc2Comm::ENGINE_AICPU);
@@ -392,17 +410,29 @@ ge::graphStatus WeightQuantMatmulAllReduceTilingA5::SetMc2HcommAllReduce(const c
     }
     if (antiQuantType_ != AntiQuantType::PER_GROUP) {
         OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(weightQuantMatmulAllReduceA5Fp8TilingData_.mc2InitTiling) != 0,
-                        OP_LOGE(opName_, "Get mc2InitTiling from weightQuantMatmulAllReduceA5Fp8TilingData failed."),
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{
+                                opName_, "Get mc2InitTiling from weightQuantMatmulAllReduceA5Fp8TilingData failed."})),
                         return ge::GRAPH_FAILED);
         OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(weightQuantMatmulAllReduceA5Fp8TilingData_.mc2CcTiling) != 0,
-                        OP_LOGE(opName_, "Get mc2CcTiling from weightQuantMatmulAllReduceA5Fp8TilingData failed."),
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{
+                                opName_, "Get mc2CcTiling from weightQuantMatmulAllReduceA5Fp8TilingData failed."})),
                         return ge::GRAPH_FAILED);
     } else {
         OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(weightQuantMatmulAllReduceA5TilingData_.mc2InitTiling) != 0,
-                        OP_LOGE(opName_, "Get mc2InitTiling from weightQuantMatmulAllReduceA5Fp8TilingData failed."),
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{
+                                opName_, "Get mc2InitTiling from weightQuantMatmulAllReduceA5Fp8TilingData failed."})),
                         return ge::GRAPH_FAILED);
         OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(weightQuantMatmulAllReduceA5TilingData_.mc2CcTiling) != 0,
-                        OP_LOGE(opName_, "Get mc2CcTiling from weightQuantMatmulAllReduceA5Fp8TilingData failed."),
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{
+                                opName_, "Get mc2CcTiling from weightQuantMatmulAllReduceA5Fp8TilingData failed."})),
                         return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
@@ -417,7 +447,8 @@ ge::graphStatus WeightQuantMatmulAllReduceTilingA5::SetMc2HcommTwoShot(const cha
     const std::string algConfig2 = "AllGather=level0:fullmesh";
     AscendC::Mc2CcTilingConfig mc2CcTilingConfig(groupName, opType1, algConfig1, reduceType, dataType, dataType);
     uint8_t commModeVal = 0;
-    OP_TILING_CHECK(GetAndConvertCommMode(commModeVal), OP_LOGE(opName_, "Get commMode failed."),
+    OP_TILING_CHECK(GetAndConvertCommMode(commModeVal),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "commMode", "invalid", "Get commMode failed."),
                     return ge::GRAPH_FAILED);
     if (commModeVal == Mc2Comm::COMM_MODE_AICPU) {
         mc2CcTilingConfig.SetCommEngine(Mc2Comm::ENGINE_AICPU);
@@ -426,31 +457,50 @@ ge::graphStatus WeightQuantMatmulAllReduceTilingA5::SetMc2HcommTwoShot(const cha
     }
     if (antiQuantType_ != AntiQuantType::PER_GROUP) {
         OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(weightQuantMatmulAllReduceA5Fp8TilingData_.mc2InitTiling),
-                        OP_LOGE(opName_, "Get mc2InitTiling from weightQuantMatmulAllReduceA5Fp8TilingData_ failed."),
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{
+                                opName_, "Get mc2InitTiling from weightQuantMatmulAllReduceA5Fp8TilingData_ failed."})),
                         return ge::GRAPH_FAILED);
         OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(weightQuantMatmulAllReduceA5Fp8TilingData_.mc2CcTiling),
-                        OP_LOGE(opName_, "Get mc2CcTiling from weightQuantMatmulAllReduceA5Fp8TilingData_ failed."),
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{
+                                opName_, "Get mc2CcTiling from weightQuantMatmulAllReduceA5Fp8TilingData_ failed."})),
                         return ge::GRAPH_FAILED);
         mc2CcTilingConfig.SetGroupName(groupName);
         mc2CcTilingConfig.SetOpType(opType2);
         mc2CcTilingConfig.SetAlgConfig(algConfig2);
         mc2CcTilingConfig.SetReduceType(reduceType, dataType, dataType);
-        OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(weightQuantMatmulAllReduceA5Fp8TilingData_.mc2CcTilingComm),
-                        OP_LOGE(opName_, "Get mc2CcTilingComm from weightQuantMatmulAllReduceA5Fp8TilingData_ failed."),
-                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            mc2CcTilingConfig.GetTiling(weightQuantMatmulAllReduceA5Fp8TilingData_.mc2CcTilingComm),
+            REPORT_PREDEFINED_ERR_MSG(
+                "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                (std::vector<const char*>{
+                    opName_, "Get mc2CcTilingComm from weightQuantMatmulAllReduceA5Fp8TilingData_ failed."})),
+            return ge::GRAPH_FAILED);
     } else {
         OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(weightQuantMatmulAllReduceA5TilingData_.mc2InitTiling),
-                        OP_LOGE(opName_, "Get mc2InitTiling from weightQuantMatmulAllReduceA5TilingData_ failed."),
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{
+                                opName_, "Get mc2InitTiling from weightQuantMatmulAllReduceA5TilingData_ failed."})),
                         return ge::GRAPH_FAILED);
         OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(weightQuantMatmulAllReduceA5TilingData_.mc2CcTiling),
-                        OP_LOGE(opName_, "Get mc2CcTiling from weightQuantMatmulAllReduceA5TilingData_ failed."),
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{
+                                opName_, "Get mc2CcTiling from weightQuantMatmulAllReduceA5TilingData_ failed."})),
                         return ge::GRAPH_FAILED);
         mc2CcTilingConfig.SetGroupName(groupName);
         mc2CcTilingConfig.SetOpType(opType2);
         mc2CcTilingConfig.SetAlgConfig(algConfig2);
         mc2CcTilingConfig.SetReduceType(reduceType, dataType, dataType);
         OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(weightQuantMatmulAllReduceA5TilingData_.mc2CcTilingComm),
-                        OP_LOGE(opName_, "Get mc2CcTilingComm from weightQuantMatmulAllReduceA5TilingData_ failed."),
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{
+                                opName_, "Get mc2CcTilingComm from weightQuantMatmulAllReduceA5TilingData_ failed."})),
                         return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
@@ -477,7 +527,8 @@ ge::graphStatus WeightQuantMatmulAllReduceTilingA5::SetMc2Hcomm()
     if (isUseA2APath) {
         OP_TILING_CHECK(
             SetMc2HcommTwoShot(groupName, reduceType) != ge::GRAPH_SUCCESS,
-            OP_LOGE(opName_, "WeightQuantMatmulAllReduceTilingA5 set Mc2Hcomm config By SetMc2HcommTwoShot failed."),
+            OP_LOGE_WITHOUT_REPORT(
+                opName_, "WeightQuantMatmulAllReduceTilingA5 set Mc2Hcomm config By SetMc2HcommTwoShot failed."),
             return ge::GRAPH_FAILED);
     } else {
         OP_TILING_CHECK(SetMc2HcommAllReduce(groupName, reduceType) != ge::GRAPH_SUCCESS,

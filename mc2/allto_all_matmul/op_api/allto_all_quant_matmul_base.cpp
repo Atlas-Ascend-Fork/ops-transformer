@@ -639,8 +639,9 @@ extern "C" aclnnStatus InnerAlltoAllQuantMatmulGetWorkspaceSize(
         workspaceSize, executor);
     OP_LOGD("AlltoAllQuantMatmul, aclnnInnerGetWorkspaceSize ret %d.", ret);
     if (ret != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_INNER,
-                "This is an error in launch aicore, aclnnAlltoAllQuantMatmulGetWorkspaceSize interface call failed.");
+        OP_LOGE_WITHOUT_REPORT(
+            ACLNN_ERR_INNER,
+            "This is an error in launch aicore, aclnnAlltoAllQuantMatmulGetWorkspaceSize interface call failed.");
     }
 
     if (ret == ACLNN_SUCCESS && executor != nullptr && *executor != nullptr) {
@@ -746,7 +747,8 @@ extern "C" aclnnStatus aclnnAlltoAllQuantMatmulBase(void* workspace, uint64_t wo
     }
     aclnnStatus ret = aclnnInnerAlltoAllMatmul(workspace, workspaceSize, executor, stream);
     if (ret != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_INNER, "This is an error in launch aicore, aclnnInnerAlltoAllMatmul interface call failed.");
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER,
+                               "This is an error in launch aicore, aclnnInnerAlltoAllMatmul interface call failed.");
         return ret;
     }
     return ACLNN_SUCCESS;

@@ -88,16 +88,20 @@ void Mc2AdaptiveSlidingWindowTiling::Reset()
 
     if (!isTilingOut_) {
         tilingData_ = DequantBmm::Mc2QuantBatchMatmulV3TilingDataParams();
-        OP_TILING_CHECK(memset_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),
-                                 0, context_->GetRawTilingData()->GetCapacity()) != EOK,
-                        OP_LOGE(inputParams_.opName, "Fail to clear tiling data"), return);
+        OP_TILING_CHECK(
+            memset_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(), 0,
+                     context_->GetRawTilingData()->GetCapacity()) != EOK,
+            REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                      (std::vector<const char*>{inputParams_.opName, "Fail to clear tiling data"})),
+            return);
     }
 }
 
 bool Mc2AdaptiveSlidingWindowTiling::CheckDtype() const
 {
     Mc2QuantBatchMatmulV3Checker qmmV3Checker(context_, inputParams_);
-    OP_TILING_CHECK(!qmmV3Checker.CheckDtype(), OP_LOGE(inputParams_.opName, "CheckDtype fail"), return false);
+    OP_TILING_CHECK(!qmmV3Checker.CheckDtype(), OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "CheckDtype fail"),
+                    return false);
     return true;
 }
 
@@ -108,7 +112,7 @@ bool Mc2AdaptiveSlidingWindowTiling::CheckShape(const std::vector<gert::Shape*>&
 {
     Mc2QuantBatchMatmulV3Checker qmmV3Checker(context_, inputParams_);
     OP_TILING_CHECK(!qmmV3Checker.CheckShape(mandatoryShape, biasShape, pertokenShape, dimValueOfMKN),
-                    OP_LOGE(inputParams_.opName, "CheckShape fail"), return false);
+                    OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "CheckShape fail"), return false);
     return true;
 }
 
@@ -116,8 +120,16 @@ ge::graphStatus Mc2AdaptiveSlidingWindowTiling::GetPlatformInfo()
 {
     OP_LOGE_IF(!SetPlatformInfoForTiling(), ge::GRAPH_FAILED, inputParams_.opName, "SetPlatformInfo fail");
     if (aicoreParams_.aicNum == 0UL || aicoreParams_.l1Size == 0UL || aicoreParams_.l0cSize == 0UL) {
-        OP_LOGE(inputParams_.opName, "coreNum/L1Size/L0cSize should not be 0. coreNum: %lu, L1Size: %lu, L0cSize: %lu",
-                aicoreParams_.aicNum, aicoreParams_.l1Size, aicoreParams_.l0cSize);
+        OP_LOGE_WITHOUT_REPORT(inputParams_.opName,
+                               "coreNum/L1Size/L0cSize should not be 0. coreNum: %lu, L1Size: %lu, L0cSize: %lu",
+                               aicoreParams_.aicNum, aicoreParams_.l1Size, aicoreParams_.l0cSize);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                inputParams_.opName,
+                CreateErrorMsg("coreNum/L1Size/L0cSize should not be 0. coreNum: %lu, L1Size: %lu, L0cSize: %lu",
+                               aicoreParams_.aicNum, aicoreParams_.l1Size, aicoreParams_.l0cSize)
+                    .data()}));
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -134,7 +146,7 @@ ge::graphStatus Mc2AdaptiveSlidingWindowTiling::DoOpTiling()
 {
     OP_LOGD(inputParams_.opName, "DoOpTiling of adaptive sliding window tiling strategy.");
     if (!AnalyseSlidingWinInfo()) {
-        OP_LOGE(inputParams_.opName, "DoOpTiling fail");
+        OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "DoOpTiling fail");
         return ge::GRAPH_FAILED;
     }
     SetBf16Compat();
@@ -239,12 +251,19 @@ ge::graphStatus Mc2AdaptiveSlidingWindowTiling::GetWorkspaceSize()
 ge::graphStatus Mc2AdaptiveSlidingWindowTiling::PostTiling()
 {
     OP_TILING_CHECK(tilingDataSize_ % sizeof(uint64_t) != 0UL,
-                    OP_LOGE(inputParams_.opName, "Tiling data size[%zu] is not aligned to 8.", tilingDataSize_),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            inputParams_.opName,
+                            CreateErrorMsg("Tiling data size[%zu] is not aligned to 8.", tilingDataSize_).data()})),
                     return ge::GRAPH_FAILED);
     errno_t ret = memcpy_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),
                            reinterpret_cast<void*>(&tilingData_), tilingDataSize_);
     if (ret != EOK) {
-        OP_LOGE(context_->GetNodeName(), "memcpy_s failed, ret=%d", ret);
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "memcpy_s failed, ret=%d", ret);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context_->GetNodeName(), CreateErrorMsg("memcpy_s failed, ret=%d", ret).data()}));
         return ge::GRAPH_FAILED;
     }
     context_->SetBlockDim(basicTiling_.usedCoreNum);
@@ -282,7 +301,7 @@ ge::graphStatus Mc2AdaptiveSlidingWindowTiling::CalcUbTiling()
 bool Mc2AdaptiveSlidingWindowTiling::AnalyseSlidingWinInfo()
 {
     if (!CalcBasicBlock()) {
-        OP_LOGE(inputParams_.opName, "inappropriate basicBlock");
+        OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "inappropriate basicBlock");
         return false;
     }
     adaptiveWin_.mBlockCnt = ops::CeilDiv(inputParams_.mSize, adaptiveWin_.baseM);

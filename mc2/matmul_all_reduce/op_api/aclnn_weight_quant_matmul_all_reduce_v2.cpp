@@ -397,7 +397,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2GetWorkspaceSize(
     aclTensor* commQuantScale2 = nullptr;
     aclTensor* dequantScale = nullptr;
     if (x2->GetTensor() == nullptr) {
-        OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "Tensor of x2 is null.");
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "Tensor of x2 is null.");
         return ACLNN_ERR_INNER_NULLPTR;
     }
     auto copyX2 = CopyTensor(x2);
@@ -445,7 +445,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(void* workspace, uint64_t workspac
 {
     uint64_t timeStamp = NnopbaseMsprofSysTime();
     if (executor == nullptr) {
-        OP_LOGE(ACLNN_ERR_INNER, "Param executor is nullptr.");
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER, "Param executor is nullptr.");
         return ACLNN_ERR_INNER;
     }
     if (NnopbaseSetHcclServerType) {
@@ -469,7 +469,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(void* workspace, uint64_t workspac
     aclnnStatus ret = aclnnInnerMatmulAllReduce(workspace, workspaceSize, executor, stream);
     OP_LOGD("WeightQuantMatmulAllReduceV2, aclnnWeightQuantMatmulAllReduceV2 ret %d", ret);
     if (ret != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_INNER, "WeightQuantMatmulAllReduceV2, This is an error in launch aicore");
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER, "WeightQuantMatmulAllReduceV2, This is an error in launch aicore");
         return ACLNN_ERR_INNER;
     }
 

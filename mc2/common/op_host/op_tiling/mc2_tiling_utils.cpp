@@ -173,7 +173,7 @@ uint8_t Mc2GetCommAlgo(int64_t rankDim, uint64_t mValue, const char* group, cons
 {
     auto platformInfo = context->GetPlatformInfo();
     if (platformInfo == nullptr) {
-        OP_LOGE(context->GetNodeName(), "fail to get platform info!");
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s", "Failed to get the platform info of the tiling context.");
         return COMM_ALG_DEFAULT;
     }
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
@@ -409,12 +409,16 @@ uint64_t Mc2TilingUtils::GetMaxWindowSize()
             // 防 uint64 乘法回绕与下游 int64 溢出，非法取值回退默认 200MB
             if (parsedWindowSize == 0 ||
                 parsedWindowSize > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) / (1024UL * 1024UL)) {
-                OP_LOGE("", "Invalid env HCCL_BUFFSIZE '%s', fallback to default %lu MB", envValue, defaultWindowSize);
+                OP_LOGE_FOR_INVALID_CONFIG_WITH_REASON(
+                    "", "environment", "HCCL_BUFFSIZE", envValue,
+                    "The value of HCCL_BUFFSIZE must be a positive integer that does not overflow the buffer size; "
+                    "the default 200 MB is used instead.");
             } else {
                 defaultWindowSize = parsedWindowSize;
             }
         } catch (...) {
-            OP_LOGE("", "Unknown Exception encountered when parsing env HCCL_BUFFSIZE");
+            OP_LOGE_FOR_INVALID_CONFIG_WITH_REASON("", "environment", "HCCL_BUFFSIZE", envValue,
+                                                   "The value cannot be parsed as an unsigned integer.");
         }
     }
     const uint64_t maxWindowSize = defaultWindowSize * 1024UL * 1024UL;
@@ -426,7 +430,7 @@ bool GetRankSize(const std::string& opName, const char* group, int64_t& rankSize
 {
     uint32_t rankNum = static_cast<uint32_t>(rankSize);
     if (Mc2Hcom::MC2HcomTopology::CommGetInstSizeByGroup(group, &rankNum) != HCCL_SUCCESS) {
-        OP_LOGE(opName, " fail to get group ranksize.");
+        OP_LOGE_WITHOUT_REPORT(opName, " fail to get group ranksize.");
         return false;
     }
     rankSize = static_cast<int64_t>(rankNum);

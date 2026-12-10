@@ -140,7 +140,7 @@ static ge::graphStatus InferShapeForMC2AddRmsNorm(gert::InferShapeContext* conte
     OPS_CHECK(context == nullptr, OP_LOGE_WITH_INVALID_INPUT(kInnerDebug, "context"), return ge::GRAPH_FAILED);
     MatmulShapeInfo shape;
     if (InferShapeForMatmul(context, shape, true) != ge::GRAPH_SUCCESS) {
-        OP_LOGE(context->GetNodeName(), "Failed to infer shape for matmul all reduce.");
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "Failed to infer shape for matmul all reduce.");
         return ge::GRAPH_FAILED;
     }
     size_t residual_idx = static_cast<size_t>(MC2AddRmsNormInputIdx::K_RESIDUAL);
@@ -181,10 +181,16 @@ static ge::graphStatus InferDtypeForMC2AddRmsNorm(gert::InferDataTypeContext* co
     const ge::DataType out_type = context->GetInputDataType(static_cast<size_t>(MC2AddRmsNormInputIdx::K_RESIDUAL));
     OP_LOGI(context->GetNodeName(), "Start to infer dtype, output dtype is %u.", out_type);
     ge::graphStatus ret = context->SetOutputDataType(static_cast<size_t>(MC2AddRmsNormOutputIdx::K_Y), out_type);
-    OPS_CHECK(ret != ge::GRAPH_SUCCESS, OP_LOGE(context->GetNodeName(), "Failed to set dtype %d to y.", out_type),
+    OPS_CHECK(ret != ge::GRAPH_SUCCESS,
+              OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context->GetNodeName(), "y",
+                                                    std::to_string(static_cast<int32_t>(out_type)).c_str(),
+                                                    CreateErrorMsg("Failed to set dtype %d to y.", out_type).data()),
               return ge::GRAPH_FAILED);
     ret = context->SetOutputDataType(static_cast<size_t>(MC2AddRmsNormOutputIdx::K_NORM_OUT), out_type);
-    OPS_CHECK(ret != ge::GRAPH_SUCCESS, OP_LOGE(context->GetNodeName(), "Failed to set dtype %d to norm.", out_type),
+    OPS_CHECK(ret != ge::GRAPH_SUCCESS,
+              OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context->GetNodeName(), "norm",
+                                                    std::to_string(static_cast<int32_t>(out_type)).c_str(),
+                                                    CreateErrorMsg("Failed to set dtype %d to norm.", out_type).data()),
               return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }

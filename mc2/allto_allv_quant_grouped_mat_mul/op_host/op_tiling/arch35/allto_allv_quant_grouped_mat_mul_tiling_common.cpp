@@ -74,7 +74,8 @@ ge::graphStatus AlltoAllvQuantGmmTilingCommon::DoOpTiling()
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     context_->SetBlockDim(ascendcPlatform.CalcTschBlockDim(aivCoreNum_, aicCoreNum_, aivCoreNum_));
     context_->SetTilingKey(GetTilingKey());
-    OP_TILING_CHECK(SetHcclTiling() != ge::GRAPH_SUCCESS, OP_LOGE(context_->GetNodeName(), "set hccl tiling failed!"),
+    OP_TILING_CHECK(SetHcclTiling() != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "set hccl tiling failed!"),
                     return ge::GRAPH_FAILED);
     OP_LOGD(context_->GetNodeName(), "end DoOpTiling.");
     return ge::GRAPH_SUCCESS;
@@ -101,8 +102,11 @@ ge::graphStatus AlltoAllvQuantGmmTilingCommon::GetWorkspaceSize()
 {
     OP_LOGD(context_->GetNodeName(), "start GetWorkspaceSize.");
     size_t* workspaces = context_->GetWorkspaceSizes(1);
-    OP_TILING_CHECK(workspaces == nullptr, OP_LOGE(context_->GetNodeName(), "can not get workspace."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        workspaces == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{context_->GetNodeName(), "can not get workspace."})),
+        return ge::GRAPH_FAILED);
     const uint64_t tensorListSize = 512;
     uint64_t groupListSize = sizeof(int64_t) * e_ * epWorldSize_;
     uint64_t aGroupOffsetTableSize = sizeof(uint64_t) * e_ * epWorldSize_;
@@ -380,18 +384,23 @@ ge::graphStatus AlltoAllvQuantGmmTilingCommon::SetHcclTiling() const
         hcclCcTilingConfig.SetCommEngine(Mc2Comm::ENGINE_AICPU);
     } else if (commMode == Mc2Comm::COMM_MODE_CCU) {
         hcclCcTilingConfig.SetCommEngine(Mc2Comm::ENGINE_CCU_SCHED);
-        OP_TILING_CHECK(!CheckCcuFullmesh1DTopoAndForceAlgo(context_, group_, Mc2Comm::ENGINE_CCU_SCHED,
-                                                            alltoAllvConfig, hcclCcTilingConfig),
-                        OP_LOGE(context_->GetNodeName(), "Tiling check comm topo and force algo name failed."),
-                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            !CheckCcuFullmesh1DTopoAndForceAlgo(context_, group_, Mc2Comm::ENGINE_CCU_SCHED, alltoAllvConfig,
+                                                hcclCcTilingConfig),
+            REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                      (std::vector<const char*>{context_->GetNodeName(),
+                                                                "Tiling check comm topo and force algo name failed."})),
+            return ge::GRAPH_FAILED);
     }
     OP_TILING_CHECK(hcclCcTilingConfig.GetTiling(tilingData->hcclA2avTilingInfo.hcclInitTiling) != 0,
-                    OP_LOGE(context_->GetNodeName(),
-                            "mc2CcTilingConfig mc2tiling GetTiling hcclA2avTilingInfo.hcclInitTiling failed"),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        context_->GetNodeName(), "hcclTiling", "invalid",
+                        "mc2CcTilingConfig mc2tiling GetTiling hcclA2avTilingInfo.hcclInitTiling failed"),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(hcclCcTilingConfig.GetTiling(tilingData->hcclA2avTilingInfo.a2avCcTiling) != 0,
-                    OP_LOGE(context_->GetNodeName(),
-                            "mc2CcTilingConfig mc2tiling GetTiling hcclA2avTilingInfo.a2avCcTiling failed"),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        context_->GetNodeName(), "hcclTiling", "invalid",
+                        "mc2CcTilingConfig mc2tiling GetTiling hcclA2avTilingInfo.a2avCcTiling failed"),
                     return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;

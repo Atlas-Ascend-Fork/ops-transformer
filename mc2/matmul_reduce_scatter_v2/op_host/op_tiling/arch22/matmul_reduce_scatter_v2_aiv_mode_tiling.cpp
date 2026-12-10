@@ -962,8 +962,12 @@ inline ge::graphStatus checkAndResetTilingData_SmallM(CoCTiling& cocTilingData, 
 
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
     int32_t coreNum = ascendcPlatform.GetCoreNumAic();
-    OP_TILING_CHECK(coreNum == 0, OP_LOGE(context->GetNodeName(), "ascendcPlatform.GetCoreNumAic() return 0 cores."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        coreNum == 0,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context->GetNodeName(), "ascendcPlatform.GetCoreNumAic() return 0 cores."})),
+        return ge::GRAPH_FAILED);
     int32_t count_m_tile = cocTilingData.swizzlDirect != 0 ?
                                ((coreNum * (cocTilingData.pValue)) / cocTilingData.swizzlCount) :
                                cocTilingData.swizzlCount;
@@ -1278,20 +1282,24 @@ static ge::graphStatus SetCommTiling(const gert::TilingContext* context,
         std::string algConfig = "ReduceScatter=level0:fullmesh";
         AscendC::Mc2CcTilingConfig mc2CcTilingConfig(group, opType, algConfig);
         OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(tilingData->mc2InitTiling) != 0,
-                        OP_LOGE(context->GetNodeName(), "mc2CcTilingConfig mc2InitTiling GetTiling failed."),
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "hcclTiling", "invalid",
+                                                              "mc2CcTilingConfig mc2InitTiling GetTiling failed."),
                         return ge::GRAPH_FAILED);
         OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(tilingData->mc2CcTiling) != 0,
-                        OP_LOGE(context->GetNodeName(), "mc2CcTilingConfig mc2CcTiling GetTiling failed."),
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "hcclTiling", "invalid",
+                                                              "mc2CcTilingConfig mc2CcTiling GetTiling failed."),
                         return ge::GRAPH_FAILED);
     } else {
         uint32_t opType = 18;
         std::string algConfig = "MultiPut=level0:fullmesh";
         AscendC::Mc2CcTilingConfig mc2CcTilingConfig(group, opType, algConfig);
         OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(tilingData->mc2InitTiling) != 0,
-                        OP_LOGE(context->GetNodeName(), "mc2CcTilingConfig mc2InitTiling GetTiling failed."),
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "hcclTiling", "invalid",
+                                                              "mc2CcTilingConfig mc2InitTiling GetTiling failed."),
                         return ge::GRAPH_FAILED);
         OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(tilingData->mc2CcTiling) != 0,
-                        OP_LOGE(context->GetNodeName(), "mc2CcTilingConfig mc2CcTiling GetTiling failed."),
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "hcclTiling", "invalid",
+                                                              "mc2CcTilingConfig mc2CcTiling GetTiling failed."),
                         return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;

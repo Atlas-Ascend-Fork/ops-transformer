@@ -46,7 +46,8 @@ const aclTensor* Mc2WeightQuantBatchMatmulV2(const aclTensor* x, const aclTensor
                              quantOffsetOptional, biasOptional),
                     OP_OUTPUT(output), OP_ATTR(transposeX, transposeWeight, antiquantGroupSize, dtype, innerPrecise));
     if (ret != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_INNER_INFERSHAPE_ERROR, "InferShape failed.");
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_INFERSHAPE_ERROR,
+                               "InferShape of Mc2WeightQuantBatchMatmulV2 failed; propagate the lower-layer error.");
         return nullptr;
     }
     ret = ADD_TO_LAUNCHER_LIST_AICORE(Mc2WeightQuantBatchMatmulV2,
@@ -55,7 +56,9 @@ const aclTensor* Mc2WeightQuantBatchMatmulV2(const aclTensor* x, const aclTensor
                                       OP_OUTPUT(output),
                                       OP_ATTR(transposeX, transposeWeight, antiquantGroupSize, dtype, innerPrecise));
     if (ret != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_INNER_STATIC_WORKSPACE_INVALID, "ADD_TO_LAUNCHER_LIST_AICORE failed.");
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_STATIC_WORKSPACE_INVALID,
+                               "ADD_TO_LAUNCHER_LIST_AICORE of Mc2WeightQuantBatchMatmulV2 failed; propagate the "
+                               "lower-layer error.");
         return nullptr;
     }
     return output;

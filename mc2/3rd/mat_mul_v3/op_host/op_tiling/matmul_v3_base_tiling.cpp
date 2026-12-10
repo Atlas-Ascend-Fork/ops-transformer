@@ -149,7 +149,9 @@ ge::graphStatus Mc2MatmulV3BaseTiling::GetPlatformInfo() // 检查平台信息�
         compileInfo_ = *compileInfoPtr;
     }
     if (compileInfo_.aicNum == 0) {
-        OP_LOGE(context_->GetNodeName(), "compileInfo.aicNum is zero.");
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "compileInfo.aicNum is zero.");
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{context_->GetNodeName(), "compileInfo.aicNum is zero."}));
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -196,10 +198,13 @@ void Mc2MatmulV3BaseTiling::InitCompileInfo() // 检查输入属性是否支持
 ge::graphStatus Mc2MatmulV3BaseTiling::GetShapeAttrsInfo() // 检查输入属性是否支持
 {
     args_.opName = context_->GetNodeName();
-    OP_TILING_CHECK(args_.opName == nullptr, OP_LOGE("matmul", "get op name invalid."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(args_.opName == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{"matmul", "get op name invalid."})),
+                    return ge::GRAPH_FAILED);
     OP_LOGI(args_.opName, "TilingContext: %s", Ops::Transformer::DebugTilingContext(context_).c_str());
     OP_TILING_CHECK((CheckArgs() != ge::GRAPH_SUCCESS) || (GetArgs() != ge::GRAPH_SUCCESS),
-                    OP_LOGE(args_.opName, "invalid context."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(args_.opName, "invalid context."), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -550,7 +555,8 @@ ge::graphStatus Mc2MatmulV3BaseTiling::SelectNZTiling()
         if (tilingSelect_ == Mc2TilingCalcSelect::ALL) {
             tilingSelect_ = Mc2TilingCalcSelect::BASE;
         } else if (tilingSelect_ != Mc2TilingCalcSelect::BASE) {
-            OP_LOGE(args_.opName, "weightNz don't support this tiling select yet.");
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(args_.opName, "tilingSelect", "invalid",
+                                                  "weightNz don't support this tiling select yet.");
             return ge::GRAPH_FAILED;
         }
     }
@@ -560,11 +566,11 @@ ge::graphStatus Mc2MatmulV3BaseTiling::SelectNZTiling()
 
 ge::graphStatus Mc2MatmulV3BaseTiling::DoOpTiling()
 {
-    OP_TILING_CHECK(GetMoreArgs() != ge::GRAPH_SUCCESS, OP_LOGE(args_.opName, "invalid context."),
+    OP_TILING_CHECK(GetMoreArgs() != ge::GRAPH_SUCCESS, OP_LOGE_WITHOUT_REPORT(args_.opName, "invalid context."),
                     return ge::GRAPH_FAILED);
 
-    OP_TILING_CHECK(CheckDimsAligned310P() != ge::GRAPH_SUCCESS, OP_LOGE(args_.opName, "invalid context."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckDimsAligned310P() != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(args_.opName, "invalid context."), return ge::GRAPH_FAILED);
 
     if (InitTilingData() == ge::GRAPH_FAILED) {
         return ge::GRAPH_FAILED;
@@ -593,8 +599,8 @@ ge::graphStatus Mc2MatmulV3BaseTiling::DoOpTiling()
         }
         return ge::GRAPH_SUCCESS;
     }
-    OP_TILING_CHECK(SelectNZTiling() != ge::GRAPH_SUCCESS, OP_LOGE(args_.opName, "invalid tiling select."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(SelectNZTiling() != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(args_.opName, "invalid tiling select."), return ge::GRAPH_FAILED);
     DoBasicTiling();
     OptimizeBasicKernelStepK();
     SetNd2NzInfo();
@@ -762,7 +768,7 @@ ge::graphStatus Mc2MatmulV3BaseTiling::InitTilingData()
     }
     mm_.SetBufferSpace(compileInfo_.l1Size, compileInfo_.l0CSize, compileInfo_.ubSize);
     if (mm_.GetTiling(tilingData_.matmulTiling) == -1) {
-        OP_LOGE(args_.opName, "Mc2MatmulV3 Get Tiling Failed!");
+        OP_LOGE_WITHOUT_REPORT(args_.opName, "Mc2MatmulV3 Get Tiling Failed!");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -1333,7 +1339,9 @@ void Mc2MatmulV3BaseTiling::FormulateBasicBlockDavid()
         runInfo_.baseM = ops::CeilAlign(MathUtil::CeilDivision(args_.mValue, mCore), BASIC_BLOCK_SIZE_16);
         mCore = MathUtil::CeilDivision(args_.mValue, runInfo_.baseM);
         if (mCore == 0) {
-            OP_LOGE(args_.opName, "mCore is zero.");
+            OP_LOGE_WITHOUT_REPORT(args_.opName, "mCore is zero.");
+            REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                      (std::vector<const char*>{args_.opName, "mCore is zero."}));
             return;
         }
         nCore = runInfo_.usedCoreNum / mCore;
@@ -1342,7 +1350,9 @@ void Mc2MatmulV3BaseTiling::FormulateBasicBlockDavid()
         runInfo_.baseN = ops::CeilAlign(MathUtil::CeilDivision(args_.nValue, nCore), BASIC_BLOCK_SIZE_16);
         nCore = MathUtil::CeilDivision(args_.nValue, runInfo_.baseN);
         if (nCore == 0) {
-            OP_LOGE(args_.opName, "nCore is zero.");
+            OP_LOGE_WITHOUT_REPORT(args_.opName, "nCore is zero.");
+            REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                      (std::vector<const char*>{args_.opName, "nCore is zero."}));
             return;
         }
         mCore = runInfo_.usedCoreNum / nCore;
@@ -1788,7 +1798,10 @@ bool Mc2MatmulV3BaseTiling::DoBL1FullloadWithFixpipeTiling()
     }
     runInfo_.singleCoreM = runInfo_.baseM;
     runInfo_.singleCoreN = runInfo_.baseN;
-    OP_TILING_CHECK(runInfo_.depthA1 == 0, OP_LOGE(context_->GetNodeName(), "Tiling calculate failed."), return false);
+    OP_TILING_CHECK(
+        runInfo_.depthA1 == 0,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "tiling", "invalid", "Tiling calculate failed."),
+        return false);
     tilingEnable_.tilingEnableFixOpti = Mc2TilingEnableFixOpti::BASE_ENABLE_ALIGNOUT;
     tilingEnable_.tilingEnableSplitCore = Mc2TilingEnableSplitCore::BASE;
     tilingEnable_.tilingEnableFullLoad = Mc2TilingEnableFullLoad::BL1_FULL_LOAD;
@@ -2767,14 +2780,21 @@ ge::graphStatus Mc2MatmulV3BaseTiling::GetWorkspaceSize()
 ge::graphStatus Mc2MatmulV3BaseTiling::PostTiling()
 {
     size_t tilingDataSize = sizeof(Mc2MatmulV3TilingData);
-    OP_TILING_CHECK(tilingDataSize % sizeof(uint64_t) != 0,
-                    OP_LOGE(args_.opName, "tiling data size[%zu] is not aligned to 8", tilingDataSize),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        tilingDataSize % sizeof(uint64_t) != 0,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                args_.opName, CreateErrorMsg("tiling data size[%zu] is not aligned to 8", tilingDataSize).data()})),
+        return ge::GRAPH_FAILED);
     OPS_CHECK_NULL_WITH_CONTEXT(context_, context_->GetRawTilingData());
     errno_t ret = memcpy_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),
                            reinterpret_cast<void*>(&tilingData_), tilingDataSize);
     if (ret != EOK) {
-        OP_LOGE(context_->GetNodeName(), "memcpy_s failed, ret=%d", ret);
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "memcpy_s failed, ret=%d", ret);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context_->GetNodeName(), CreateErrorMsg("memcpy_s failed, ret=%d", ret).data()}));
         return ge::GRAPH_FAILED;
     }
     context_->GetRawTilingData()->SetDataSize(tilingDataSize);

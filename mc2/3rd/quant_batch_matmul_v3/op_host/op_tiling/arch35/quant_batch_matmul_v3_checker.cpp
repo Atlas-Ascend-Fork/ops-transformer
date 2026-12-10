@@ -149,7 +149,8 @@ bool Mc2QuantBatchMatmulV3Checker::CheckScalesDtype() const
     if (context_->GetOptionalInputDesc(PERTOKEN_SCALE_INDEX) != nullptr &&
         context_->GetOptionalInputShape(PERTOKEN_SCALE_INDEX) != nullptr) {
         OP_TILING_CHECK(!CheckScaleDtypeWithPertoken(),
-                        OP_LOGE(inputParams_.opName, "Check scale dtype with pertoken failed"), return false);
+                        OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "Check scale dtype with pertoken failed"),
+                        return false);
     } else {
         OP_TILING_CHECK(
             isFp4,
@@ -560,9 +561,9 @@ bool Mc2QuantBatchMatmulV3Checker::CheckInputValidInMxPerGroupMode(const gert::S
         return false;
     }
     OP_TILING_CHECK(!MxPertokenScaleShapeCheck(pertokenShape),
-                    OP_LOGE(inputParams_.opName, "The perTokenScale shape check failed."), return false);
-    OP_TILING_CHECK(!MxScaleShapeCheck(scaleShape), OP_LOGE(inputParams_.opName, "The scale shape check failed."),
-                    return false);
+                    OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "The perTokenScale shape check failed."), return false);
+    OP_TILING_CHECK(!MxScaleShapeCheck(scaleShape),
+                    OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "The scale shape check failed."), return false);
     bool isFp4Input = (inputParams_.aDtype == ge::DT_FLOAT4_E2M1 || inputParams_.aDtype == ge::DT_FLOAT4_E1M2);
     OP_TILING_CHECK(isFp4Input && (dimValueOfMKN[2] % 2 != 0 || dimValueOfMKN[0] % 2 != 0),
                     OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
@@ -804,7 +805,7 @@ bool Mc2QuantBatchMatmulV3Checker::CheckDimValue(const gert::Shape& scaleShape, 
         return false);
     if (pertokenShape != nullptr) {
         OP_TILING_CHECK(!PerTokenDimValueCheck(scaleShape, pertokenShape),
-                        OP_LOGE(inputParams_.opName, "Check perTokenShape failed"), return false);
+                        OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "Check perTokenShape failed"), return false);
     }
     return true;
 }

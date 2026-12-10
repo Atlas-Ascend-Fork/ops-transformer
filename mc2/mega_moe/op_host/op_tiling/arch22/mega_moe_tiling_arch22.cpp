@@ -1384,15 +1384,23 @@ static ge::graphStatus CheckSharedGateWeight(gert::TilingContext* context, ge::D
     const auto sharedW1Shape = context->GetDynamicInputShape(SHARED_WEIGHT1_INDEX, 0);
     OP_TILING_CHECK(
         sharedW1Desc == nullptr || sharedW1Shape == nullptr || sharedW1Shape->GetStorageShape().GetDimNum() != TWO_DIMS,
-        OP_LOGE(K_OP_NAME, "Shared weight1 must be a 2D expert tensor."), return GRAPH_FAILED);
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{K_OP_NAME, "Shared weight1 must be a 2D expert tensor."})),
+        return GRAPH_FAILED);
     weightDataType = sharedW1Desc->GetDataType();
     weightFormat = static_cast<ge::Format>(ge::GetPrimaryFormat(sharedW1Desc->GetStorageFormat()));
-    OP_TILING_CHECK(weightFormat != routedWeightFormat,
-                    OP_LOGE(K_OP_NAME, "Shared/routed weight formats must match; dtype and I may differ."),
-                    return GRAPH_FAILED);
+    OP_TILING_CHECK(
+        weightFormat != routedWeightFormat,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{K_OP_NAME, "Shared/routed weight formats must match; dtype and I may differ."})),
+        return GRAPH_FAILED);
     const int64_t sharedN = sharedW1Shape->GetStorageShape().GetDim(1);
-    OP_TILING_CHECK(sharedN < 2 * MIN_INTERMEDIATE_HIDDEN || sharedN % (2 * INTERMEDIATE_HIDDEN_ALIGN) != 0,
-                    OP_LOGE(K_OP_NAME, "Shared I must be >= 256 and aligned to 128."), return GRAPH_FAILED);
+    OP_TILING_CHECK(
+        sharedN < 2 * MIN_INTERMEDIATE_HIDDEN || sharedN % (2 * INTERMEDIATE_HIDDEN_ALIGN) != 0,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{K_OP_NAME, "Shared I must be >= 256 and aligned to 128."})),
+        return GRAPH_FAILED);
     n = static_cast<uint32_t>(sharedN);
     OP_TILING_CHECK(
         weightDataType != ge::DT_BF16 && weightDataType != ge::DT_INT8 && weightDataType != ge::DT_INT4,
@@ -1424,17 +1432,23 @@ static ge::graphStatus CheckSharedDownWeight(gert::TilingContext* context, ge::D
     OP_TILING_CHECK(sharedW2Desc == nullptr, OP_LOGE_WITH_INVALID_INPUT(K_OP_NAME, "shared_weight2"),
                     return GRAPH_FAILED);
     mixedInt8Bf16 = weightDataType == ge::DT_INT8 && sharedW2Desc->GetDataType() == ge::DT_BF16;
-    OP_TILING_CHECK(mixedInt8Bf16 && routedWeightDataType != ge::DT_INT8,
-                    OP_LOGE(K_OP_NAME, "Legacy INT8/BF16 shared mixed pair requires INT8 routing."),
-                    return GRAPH_FAILED);
+    OP_TILING_CHECK(
+        mixedInt8Bf16 && routedWeightDataType != ge::DT_INT8,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{K_OP_NAME, "Legacy INT8/BF16 shared mixed pair requires INT8 routing."})),
+        return GRAPH_FAILED);
     sharedW2Format = static_cast<ge::Format>(ge::GetPrimaryFormat(sharedW2Desc->GetStorageFormat()));
     // A3 mixed GMM2 accepts native BF16 ND as well as the legacy BF16 NZ.
     // Other modes (including A2) retain their existing format contract.
     const bool mixedNd = mixedInt8Bf16 && mc2tiling::GetSocVersion(context) == "Ascend910_93" &&
                          weightFormat == ge::FORMAT_FRACTAL_NZ && sharedW2Format == ge::FORMAT_ND;
-    OP_TILING_CHECK(sharedW2Format != weightFormat && !mixedNd,
-                    OP_LOGE(K_OP_NAME, "Only A3 INT8/BF16 shared experts allow NZ gateup with ND down."),
-                    return GRAPH_FAILED);
+    OP_TILING_CHECK(
+        sharedW2Format != weightFormat && !mixedNd,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{K_OP_NAME, "Only A3 INT8/BF16 shared experts allow NZ gateup with ND down."})),
+        return GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -2212,12 +2226,18 @@ static ge::graphStatus CalcSharedExpertWorkspace(MegaMoeA2A3TilingData& info, ui
         }
         // The shared stage starts at a 512-byte aligned offset on both Arch22 platforms.
         if (archCode == SOC_ASCEND910B || archCode == SOC_ASCEND910_93) {
-            OP_TILING_CHECK(info.sharedWorkspaceOffset > UINT64_MAX - (ALIGN_512 - 1),
-                            OP_LOGE(K_OP_NAME, "Shared workspace alignment overflow"), return ge::GRAPH_FAILED);
+            OP_TILING_CHECK(
+                info.sharedWorkspaceOffset > UINT64_MAX - (ALIGN_512 - 1),
+                REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                          (std::vector<const char*>{K_OP_NAME, "Shared workspace alignment overflow"})),
+                return ge::GRAPH_FAILED);
             info.sharedWorkspaceOffset = alignSharedBuffer(info.sharedWorkspaceOffset);
-            OP_TILING_CHECK(info.sharedWorkspaceOffset > UINT64_MAX - SYSTEM_NEED_WORKSPACE ||
-                                sharedExpertWorkspace > UINT64_MAX - SYSTEM_NEED_WORKSPACE - info.sharedWorkspaceOffset,
-                            OP_LOGE(K_OP_NAME, "Shared workspace size overflow"), return ge::GRAPH_FAILED);
+            OP_TILING_CHECK(
+                info.sharedWorkspaceOffset > UINT64_MAX - SYSTEM_NEED_WORKSPACE ||
+                    sharedExpertWorkspace > UINT64_MAX - SYSTEM_NEED_WORKSPACE - info.sharedWorkspaceOffset,
+                REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                          (std::vector<const char*>{K_OP_NAME, "Shared workspace size overflow"})),
+                return ge::GRAPH_FAILED);
         }
     }
 
@@ -2287,7 +2307,10 @@ static ge::graphStatus InitCommonTiling(gert::TilingContext* context, MegaMoeA2A
         return ge::GRAPH_FAILED;
     }
     if (ret != ge::GRAPH_SUCCESS && info.sharedExpertNum > 0U) {
-        OP_LOGE(K_OP_NAME, "Shared stages require batch scheduling for barriers.");
+        OP_LOGE_WITHOUT_REPORT(K_OP_NAME, "Shared stages require batch scheduling for barriers.");
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{K_OP_NAME, "Shared stages require batch scheduling for barriers."}));
         return ge::GRAPH_FAILED;
     }
 

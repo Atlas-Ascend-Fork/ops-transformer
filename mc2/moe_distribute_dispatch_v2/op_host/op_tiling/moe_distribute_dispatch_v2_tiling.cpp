@@ -222,8 +222,10 @@ static bool CheckInputTensorDim(const gert::TilingContext* context, const char* 
     const int64_t expertIdDim1 = expertIdStorageShape->GetStorageShape().GetDim(1);
     OP_LOGD(nodeName, "expertId dim0 = %ld", expertIdDim0);
     OP_LOGD(nodeName, "expertId dim1 = %ld", expertIdDim1);
-    OP_TILING_CHECK(!CheckScaleTensorDim(context, nodeName, isScales, quantMode, config),
-                    OP_LOGE(nodeName, "isScale Input param shape is invalid."), return false);
+    OP_TILING_CHECK(
+        !CheckScaleTensorDim(context, nodeName, isScales, quantMode, config),
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(nodeName, "scales", "invalid", "isScale Input param shape is invalid."),
+        return false);
     return true;
 }
 
@@ -259,7 +261,7 @@ static bool CheckCommonOutputTensorDim(const gert::TilingContext* context, const
     if ((quantMode != static_cast<uint32_t>(QuantModeA5::NON_QUANT)) &&
         (quantMode != static_cast<uint32_t>(QuantModeA5::STATIC_QUANT))) {
         OP_TILING_CHECK(!CheckDynamicScalesDim(context, nodeName, quantMode),
-                        OP_LOGE(nodeName, "CheckDynamicScalesDim failed."), return false);
+                        OP_LOGE_WITHOUT_REPORT(nodeName, "CheckDynamicScalesDim failed."), return false);
     }
 
     return CheckOneDimOutputTensor(context, nodeName, OUTPUT_ASSIST_INFO_INDEX, "assistInfoShape",
@@ -286,13 +288,19 @@ static bool CheckActiveMaskTensorDim(const gert::TilingContext* context, const c
                                                  "The shape dim of xActiveMask must be within the range {1D, 2D}."),
         return false);
     OP_TILING_CHECK((xActiveMaskStorageShape->GetStorageShape().GetDim(0) != xDim0),
-                    OP_LOGE(nodeName, "The input of xActiveMask dim0 = %ld is not equal to x dim0 = %ld.",
-                            xActiveMaskStorageShape->GetStorageShape().GetDim(0), xDim0),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        nodeName, "xActiveMask", "invalid",
+                        CreateErrorMsg("The input of xActiveMask dim0 = %ld is not equal to x dim0 = %ld.",
+                                       xActiveMaskStorageShape->GetStorageShape().GetDim(0), xDim0)
+                            .data()),
                     return false);
     OP_TILING_CHECK(
         ((xActiveMaskDimNum == TWO_DIMS) && (xActiveMaskStorageShape->GetStorageShape().GetDim(1) != expertIdDim1)),
-        OP_LOGE(nodeName, "The input of xActiveMask dim1 = %ld is not equal to expertId dim1 = %ld.",
-                xActiveMaskStorageShape->GetStorageShape().GetDim(1), expertIdDim1),
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            nodeName, "xActiveMask", "invalid",
+            CreateErrorMsg("The input of xActiveMask dim1 = %ld is not equal to expertId dim1 = %ld.",
+                           xActiveMaskStorageShape->GetStorageShape().GetDim(1), expertIdDim1)
+                .data()),
         return false);
     return true;
 }
@@ -327,8 +335,10 @@ static bool CheckTensorDim(const gert::TilingContext* context, const char* nodeN
                            const uint32_t quantMode, const bool isActiveMask, const bool hasElasticInfo,
                            const bool isPerformance, const bool isLayered, DispatchV2Config& config)
 {
-    OP_TILING_CHECK(!CheckInputTensorDim(context, nodeName, isScales, quantMode, isLayered, config),
-                    OP_LOGE(nodeName, "Input param shape is invalid."), return false);
+    OP_TILING_CHECK(
+        !CheckInputTensorDim(context, nodeName, isScales, quantMode, isLayered, config),
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(nodeName, "input", "invalid", "Input param shape is invalid."),
+        return false);
     if (isActiveMask && !CheckActiveMaskTensorDim(context, nodeName, config)) {
         return false;
     }
@@ -336,8 +346,10 @@ static bool CheckTensorDim(const gert::TilingContext* context, const char* nodeN
         return false;
     }
 
-    OP_TILING_CHECK(!CheckCommonOutputTensorDim(context, nodeName, quantMode),
-                    OP_LOGE(nodeName, "Output param shape is invalid."), return false);
+    OP_TILING_CHECK(
+        !CheckCommonOutputTensorDim(context, nodeName, quantMode),
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(nodeName, "output", "invalid", "Output param shape is invalid."),
+        return false);
 
     return true;
 }
@@ -617,28 +629,44 @@ static ge::graphStatus CheckGroupAttrParams(const gert::TilingContext* context, 
     } else {
         maxEpworldsize = isLayered ? MAX_EP_WORLD_SIZE_LAYERED : MAX_EP_WORLD_SIZE_A3;
     }
-    OP_TILING_CHECK((epWorldSize < MIN_EP_WORLD_SIZE) || (epWorldSize > maxEpworldsize),
-                    OP_LOGE(nodeName, "epWorldSize should be in [%ld, %ld], but got %ld.", MIN_EP_WORLD_SIZE,
-                            maxEpworldsize, epWorldSize),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK((isLayered && (epWorldSize % RANK_NUM_PER_NODE != 0)), // 校验epWorldSize是否是16整数倍
-                    OP_LOGE(nodeName, "epWorldSize should be %u Aligned, but got %ld.", RANK_NUM_PER_NODE, epWorldSize),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        (epWorldSize < MIN_EP_WORLD_SIZE) || (epWorldSize > maxEpworldsize),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "epWorldSize", std::to_string(epWorldSize).c_str(),
+                                              CreateErrorMsg("epWorldSize should be in [%ld, %ld], but got %ld.",
+                                                             MIN_EP_WORLD_SIZE, maxEpworldsize, epWorldSize)
+                                                  .data()),
+        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        (isLayered && (epWorldSize % RANK_NUM_PER_NODE != 0)), // 校验epWorldSize是否是16整数倍
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            nodeName, "epWorldSize", std::to_string(epWorldSize).c_str(),
+            CreateErrorMsg("epWorldSize should be %u Aligned, but got %ld.", RANK_NUM_PER_NODE, epWorldSize).data()),
+        return ge::GRAPH_FAILED);
     // 参考A2实现: 单超场景(16卡)无跨超通信收益, hierarchy自动退化为fullmesh
     if (isLayered && (epWorldSize == RANK_NUM_PER_NODE)) {
         isLayered = false;
         OP_LOGI(nodeName, "epWorldSize is %ld in single supernode, degrade hierarchy to fullmesh.", epWorldSize);
     }
-    OP_TILING_CHECK((*epRankIdPtr < 0) || (*epRankIdPtr >= epWorldSize),
-                    OP_LOGE(nodeName, "epRankId is invalid, only support [0, %ld), but got epRankId=%ld.", epWorldSize,
-                            *epRankIdPtr),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        (*epRankIdPtr < 0) || (*epRankIdPtr >= epWorldSize),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            nodeName, "epRankId", std::to_string(*epRankIdPtr).c_str(),
+            CreateErrorMsg("epRankId should be in [0, %ld), but got %ld.", epWorldSize, *epRankIdPtr).data()),
+        return ge::GRAPH_FAILED);
 
     auto tpWorldSizePtr = attrs->GetAttrPointer<int64_t>(config.attrTpWorldSizeIndex);
-    OP_TILING_CHECK(tpWorldSizePtr == nullptr, OP_LOGE(nodeName, "tpWorldSize is null."), return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(*tpWorldSizePtr >= 2,
-                    OP_LOGE(nodeName, "tpWorldSize >= 2 is not supported, got tpWorldSize=%ld.", *tpWorldSizePtr),
+    OP_TILING_CHECK(tpWorldSizePtr == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "tpWorldSize is null."})),
                     return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        *tpWorldSizePtr >= 2,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName,
+                CreateErrorMsg("tpWorldSize >= 2 is not supported, got tpWorldSize=%ld.", *tpWorldSizePtr).data()})),
+        return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -667,17 +695,23 @@ ge::graphStatus MoeDistributeDispatchV2TilingFuncBase::CheckOtherAttrParams(cons
     if (CheckQuantModePtr(quantModePtr, nodeName) == ge::GRAPH_FAILED) {
         return ge::GRAPH_FAILED;
     }
-    OP_TILING_CHECK(config.isRoce && *quantModePtr != static_cast<int64_t>(QuantModeA5::NON_QUANT) &&
-                        *quantModePtr != static_cast<int64_t>(QuantModeA5::MX_QUANT) &&
-                        *quantModePtr != static_cast<int64_t>(QuantModeA5::MX_QUANT_CLIP),
-                    OP_LOGE(nodeName,
-                            "ROCE Dispatch only supports quantMode 0 (NON_QUANT), "
-                            "4 (MX_QUANT) or 5 (MX_QUANT_CLIP), but got %ld.",
-                            *quantModePtr),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        config.isRoce && *quantModePtr != static_cast<int64_t>(QuantModeA5::NON_QUANT) &&
+            *quantModePtr != static_cast<int64_t>(QuantModeA5::MX_QUANT) &&
+            *quantModePtr != static_cast<int64_t>(QuantModeA5::MX_QUANT_CLIP),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{nodeName, CreateErrorMsg("ROCE Dispatch only supports quantMode 0 (NON_QUANT), "
+                                                               "4 (MX_QUANT) or 5 (MX_QUANT_CLIP), but got %ld.",
+                                                               *quantModePtr)
+                                                    .data()})),
+        return ge::GRAPH_FAILED);
     OP_TILING_CHECK((*expertTokenNumsTypePtr != 0) && (*expertTokenNumsTypePtr != 1),
-                    OP_LOGE(nodeName, "expertTokenNumsType should be 0 or 1, but got %s.",
-                            std::to_string(*expertTokenNumsTypePtr).c_str()),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        nodeName, "expertTokenNumsType", std::to_string(*expertTokenNumsTypePtr).c_str(),
+                        CreateErrorMsg("expertTokenNumsType should be 0 or 1, but got %s.",
+                                       std::to_string(*expertTokenNumsTypePtr).c_str())
+                            .data()),
                     return ge::GRAPH_FAILED);
     // 这里只校验 A3
     if (CheckCommAlgPtr(commAlgPtr, nodeName) == ge::GRAPH_FAILED) {
@@ -714,21 +748,30 @@ static ge::graphStatus CheckZeroComputeExpertAttrs(const char* nodeName, int64_t
                                                    int64_t constExpertNum, int64_t moeExpertNum)
 {
     OP_TILING_CHECK((zeroExpertNum < 0),
-                    OP_LOGE(nodeName, "zeroExpertNum less than 0, zeroExpertNum is %ld.", zeroExpertNum),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        nodeName, "zeroExpertNum", std::to_string(zeroExpertNum).c_str(),
+                        CreateErrorMsg("zeroExpertNum less than 0, zeroExpertNum is %ld.", zeroExpertNum).data()),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK((copyExpertNum < 0),
-                    OP_LOGE(nodeName, "copyExpertNum less than 0, copyExpertNum is %ld.", copyExpertNum),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        nodeName, "copyExpertNum", std::to_string(copyExpertNum).c_str(),
+                        CreateErrorMsg("copyExpertNum less than 0, copyExpertNum is %ld.", copyExpertNum).data()),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK((constExpertNum < 0),
-                    OP_LOGE(nodeName, "constExpertNum less than 0, constExpertNum is %ld.", constExpertNum),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        nodeName, "constExpertNum", std::to_string(constExpertNum).c_str(),
+                        CreateErrorMsg("constExpertNum less than 0, constExpertNum is %ld.", constExpertNum).data()),
                     return ge::GRAPH_FAILED);
     OP_LOGD(nodeName, "zeroExpertNum=%ld,copyExpertNum= %ld, constExpertNum=%ld", zeroExpertNum, copyExpertNum,
             constExpertNum);
     OP_TILING_CHECK(
         zeroExpertNum + copyExpertNum + constExpertNum + moeExpertNum > INT32_MAX,
-        OP_LOGE(nodeName,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            nodeName, "moeExpertNum", std::to_string(moeExpertNum).c_str(),
+            CreateErrorMsg(
                 "zeroExpertNum[%ld] + copyExpertNum[%ld] + constExpertNum[%ld] + moeExpertNum[%ld] exceed INT32_MAX.",
-                zeroExpertNum, copyExpertNum, constExpertNum, moeExpertNum),
+                zeroExpertNum, copyExpertNum, constExpertNum, moeExpertNum)
+                .data()),
         return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
@@ -737,22 +780,31 @@ static ge::graphStatus CheckSharedExpertAttrs(const char* nodeName, bool isLayer
                                               int64_t sharedExpertRankNum, int64_t epWorldSize)
 {
     if (isLayered) {
-        OP_TILING_CHECK(sharedExpertRankNum != 0,
-                        OP_LOGE(nodeName,
-                                "sharedExpertNum is invalid in hierarchy mode, only support 0, but got "
-                                "sharedExpertNum=%ld, sharedExpertRankNum=%ld",
-                                sharedExpertNum, sharedExpertRankNum),
-                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            sharedExpertRankNum != 0,
+            REPORT_PREDEFINED_ERR_MSG(
+                "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                (std::vector<const char*>{
+                    nodeName, CreateErrorMsg("sharedExpertNum is invalid in hierarchy mode, only support 0, but got "
+                                             "sharedExpertNum=%ld, sharedExpertRankNum=%ld",
+                                             sharedExpertNum, sharedExpertRankNum)
+                                  .data()})),
+            return ge::GRAPH_FAILED);
     } else {
         OP_TILING_CHECK(sharedExpertNum < 0 || sharedExpertNum > MAX_SHARED_EXPERT_NUM,
-                        OP_LOGE(nodeName, "sharedExpertNum should be in [0, %ld], but got %ld.", MAX_SHARED_EXPERT_NUM,
-                                sharedExpertNum),
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{
+                                nodeName, CreateErrorMsg("sharedExpertNum should be in [0, %ld], but got %ld.",
+                                                         MAX_SHARED_EXPERT_NUM, sharedExpertNum)
+                                              .data()})),
                         return ge::GRAPH_FAILED);
         OP_TILING_CHECK(sharedExpertRankNum < 0 || sharedExpertRankNum >= epWorldSize,
-                        OP_LOGE(nodeName,
-                                "sharedExpertRankNum is invalid, only support [0, %ld), but got "
-                                "sharedExpertRankNum=%ld.",
-                                epWorldSize, sharedExpertRankNum),
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                            nodeName, "sharedExpertRankNum", std::to_string(sharedExpertRankNum).c_str(),
+                            CreateErrorMsg("sharedExpertRankNum should be in [0, %ld), but got %ld.", epWorldSize,
+                                           sharedExpertRankNum)
+                                .data()),
                         return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
@@ -765,20 +817,29 @@ static ge::graphStatus CheckMoeExpertAttrLimits(const char* nodeName, bool isArc
         isLayered ? MOE_EXPERT_MAX_NUM_LAYERED : (isArch22 ? MOE_EXPERT_MAX_NUM : MOE_EXPERT_MAX_NUM_A5);
     OP_TILING_CHECK(
         moeExpertNum <= 0 || moeExpertNum > moeExpertMaxNum,
-        OP_LOGE(nodeName, "moeExpertNum should be in (0, %ld], but got %ld.", moeExpertMaxNum, moeExpertNum),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            nodeName, "moeExpertNum", std::to_string(moeExpertNum).c_str(),
+            CreateErrorMsg("moeExpertNum should be in (0, %ld], but got %ld.", moeExpertMaxNum, moeExpertNum).data()),
         return ge::GRAPH_FAILED);
     if (!isArch22) {
         int64_t moeExpertRankNum = epWorldSize - sharedExpertRankNum;
         OP_TILING_CHECK(moeExpertRankNum <= 0,
-                        OP_LOGE(nodeName, "moeExpertRankNum must be positive, but got %ld.", moeExpertRankNum),
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                            nodeName, "moeExpertRankNum", std::to_string(moeExpertRankNum).c_str(),
+                            CreateErrorMsg("moeExpertRankNum must be positive, but got %ld.", moeExpertRankNum).data()),
                         return ge::GRAPH_FAILED);
         uint64_t localMoeExpertNum = static_cast<uint64_t>(moeExpertNum / moeExpertRankNum);
-        OP_TILING_CHECK(localMoeExpertNum * epWorldSize * Mc2Kernel::STATE_OFFSET > Mc2Kernel::WIN_STATE_OFFSET,
-                        OP_LOGE(nodeName,
-                                "local status slots exceed one state region: localMoeExpertNum=%lu, epWorldSize=%ld, "
-                                "STATE_OFFSET=%u, WIN_STATE_OFFSET=%lu.",
-                                localMoeExpertNum, epWorldSize, Mc2Kernel::STATE_OFFSET, Mc2Kernel::WIN_STATE_OFFSET),
-                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            localMoeExpertNum * epWorldSize * Mc2Kernel::STATE_OFFSET > Mc2Kernel::WIN_STATE_OFFSET,
+            REPORT_PREDEFINED_ERR_MSG(
+                "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                (std::vector<const char*>{nodeName, CreateErrorMsg("local status slots exceed one state region: "
+                                                                   "localMoeExpertNum=%lu, epWorldSize=%ld, "
+                                                                   "STATE_OFFSET=%u, WIN_STATE_OFFSET=%lu.",
+                                                                   localMoeExpertNum, epWorldSize,
+                                                                   Mc2Kernel::STATE_OFFSET, Mc2Kernel::WIN_STATE_OFFSET)
+                                                        .data()})),
+            return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -798,7 +859,10 @@ static ge::graphStatus CheckExpertAttrParams(const gert::TilingContext* context,
     int64_t epWorldSize = *epWorldSizePtr;
     int64_t sharedExpertRankNum = *sharedExpertRankNumPtr;
     OP_TILING_CHECK(config.isRoce && sharedExpertRankNum > 0,
-                    OP_LOGE(nodeName, "ROCE does not support shared experts: sharedExpertRankNum must be 0"),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            nodeName, "ROCE does not support shared experts: sharedExpertRankNum must be 0"})),
                     return ge::GRAPH_FAILED);
     if (CheckZeroComputeExpertAttrs(nodeName, *zeroExpertNumPtr, *copyExpertNumPtr, *constExpertNumPtr, moeExpertNum) !=
         ge::GRAPH_SUCCESS) {
@@ -859,7 +923,9 @@ ge::graphStatus MoeDistributeDispatchV2TilingFuncBase::GetAttrAndSetTilingData(
     std::string& groupEp, std::string& groupTp, bool& isSetFullMeshV2, bool& isLayered, DispatchV2Config& config)
 {
     OP_TILING_CHECK(CheckAttrPtrNullptr(context, nodeName, groupEp, config) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "params check nullptr failed."), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "params check nullptr failed."})),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         CheckCommAttrParams(context, nodeName, groupTp, isSetFullMeshV2, isLayered, config) != ge::GRAPH_SUCCESS,
         OP_LOGE_LIBOPAPI_REPORT(nodeName, "CheckCommAttrParams failed; propagate lower-layer error"),
@@ -868,7 +934,8 @@ ge::graphStatus MoeDistributeDispatchV2TilingFuncBase::GetAttrAndSetTilingData(
                     OP_LOGE_LIBOPAPI_REPORT(nodeName, "CheckExpertAttrParams failed; propagate lower-layer error"),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(SetAttrParams(context, nodeName, config, tilingData) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "set attr params failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "attr", "invalid", "set attr params failed."),
+                    return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -881,21 +948,30 @@ static bool CheckSharedAttrs(const char* nodeName, const MoeDistributeDispatchV2
     // 校验共享专家卡数和共享专家数是否只有一个为0
     OP_TILING_CHECK(
         (sharedExpertNum == 0U) && (sharedExpertRankNum > 0U),
-        OP_LOGE(nodeName, "sharedExpertRankNum must be 0 when sharedExpertNum is 0, but got %u.", sharedExpertRankNum),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            nodeName, "sharedExpertRankNum", std::to_string(sharedExpertRankNum).c_str(),
+            CreateErrorMsg("sharedExpertRankNum must be 0 when sharedExpertNum is 0, but got %u.", sharedExpertRankNum)
+                .data()),
         return false);
     OP_TILING_CHECK(
         (sharedExpertNum > 0U) && (sharedExpertRankNum == 0U),
-        OP_LOGE(nodeName, "sharedExpertNum must be 0 when sharedExpertRankNum is 0, but got %u.", sharedExpertNum),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            nodeName, "sharedExpertNum", std::to_string(sharedExpertNum).c_str(),
+            CreateErrorMsg("sharedExpertNum must be 0 when sharedExpertRankNum is 0, but got %u.", sharedExpertNum)
+                .data()),
         return false);
 
     if ((sharedExpertNum > 0U) && (sharedExpertRankNum > 0U)) {
         // 校验共享专家卡数能否整除共享专家数
         OP_TILING_CHECK(
             ((sharedExpertRankNum % sharedExpertNum) != 0U),
-            OP_LOGE(nodeName,
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                nodeName, "sharedExpertRankNum", std::to_string(sharedExpertRankNum).c_str(),
+                CreateErrorMsg(
                     "sharedExpertRankNum should be divisible by sharedExpertNum, but sharedExpertRankNum=%u, "
                     "sharedExpertNum=%u.",
-                    sharedExpertRankNum, sharedExpertNum),
+                    sharedExpertRankNum, sharedExpertNum)
+                    .data()),
             return false);
     }
 
@@ -932,8 +1008,13 @@ static bool CheckCommAlgAttrs(const gert::TilingContext* context, const char* no
 
     const bool isA5ExplicitFullMeshV2 =
         mc2tiling::GetNpuArch(context) == Ops::Base::DAV_3510 && isSetFullMeshV2 && !isLayered && !config.isRoce;
-    OP_TILING_CHECK(k > K_MAX && !isA5ExplicitFullMeshV2 && !IsA5DefaultCommAlg(context, config, isLayered),
-                    OP_LOGE(nodeName, "topK above %ld requires A5 fullmesh_v2, but got %u.", K_MAX, k), return false);
+    OP_TILING_CHECK(
+        k > K_MAX && !isA5ExplicitFullMeshV2 && !IsA5DefaultCommAlg(context, config, isLayered),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName, CreateErrorMsg("topK above %ld requires A5 fullmesh_v2, but got %u.", K_MAX, k).data()})),
+        return false);
 
     int64_t fullMeshBsUpperBound = FULLMESH_BS_UPPER_BOUND_A3;
     if (mc2tiling::GetNpuArch(context) == Ops::Base::DAV_3510) {
@@ -945,28 +1026,49 @@ static bool CheckCommAlgAttrs(const gert::TilingContext* context, const char* no
 
     // 检查comm_alg和bs是否冲突
     OP_TILING_CHECK(isSetFullMeshV2 && (bs > fullMeshBsUpperBound),
-                    OP_LOGE(nodeName, "When comm_alg is fullmesh_v2, bs should be between [1, %lld], but got %u.",
-                            fullMeshBsUpperBound, bs),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        nodeName, "bs", std::to_string(bs).c_str(),
+                        CreateErrorMsg("When comm_alg is fullmesh_v2, bs should be between [1, %lld], but got %u.",
+                                       fullMeshBsUpperBound, bs)
+                            .data()),
                     return false);
     int64_t fullMeshKUpperBound =
         mc2tiling::GetNpuArch(context) == Ops::Base::DAV_2201 ? FULLMESH_K_MAX_A3 : FULLMESH_K_MAX_A5;
     // 检查comm_alg和topK是否冲突
-    OP_TILING_CHECK(isSetFullMeshV2 && (k > fullMeshKUpperBound),
-                    OP_LOGE(nodeName, "When comm_alg is fullmesh_v2, topK should be between [1, %lld], but got %u.",
-                            fullMeshKUpperBound, k),
-                    return false);
+    OP_TILING_CHECK(
+        isSetFullMeshV2 && (k > fullMeshKUpperBound),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName, CreateErrorMsg("When comm_alg is fullmesh_v2, topK should be between [1, %lld], but got %u.",
+                                         fullMeshKUpperBound, k)
+                              .data()})),
+        return false);
     // 校验动态缩容和分层不能同时启用
     OP_TILING_CHECK((isLayered && hasElasticInfo),
-                    OP_LOGE(nodeName, "Cannot support elasticInfo when comm_alg is hierarchy"), return false);
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{nodeName, "Cannot support elasticInfo when comm_alg is hierarchy"})),
+                    return false);
     // 校验特殊专家和分层不能同时启用
     OP_TILING_CHECK((isLayered && (zeroComputeExpertNum > 0)),
-                    OP_LOGE(nodeName, "Cannot support zeroComputeExpert when comm_alg is hierarchy"), return false);
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        nodeName, "commAlg", "invalid", "Cannot support zeroComputeExpert when comm_alg is hierarchy"),
+                    return false);
     // 校验二维Mask和分层不能同时启用
-    OP_TILING_CHECK((isLayered && isExpertMask),
-                    OP_LOGE(nodeName, "Cannot support 2D xActiveMask when comm_alg is hierarchy"), return false);
+    OP_TILING_CHECK(
+        (isLayered && isExpertMask),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{nodeName, "Cannot support 2D xActiveMask when comm_alg is hierarchy"})),
+        return false);
     // 校验isPerformance和分层不能同时启用
-    OP_TILING_CHECK((isLayered && isPerformance),
-                    OP_LOGE(nodeName, "Cannot support isPerformance when comm_alg is hierarchy"), return false);
+    OP_TILING_CHECK(
+        (isLayered && isPerformance),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{nodeName, "Cannot support isPerformance when comm_alg is hierarchy"})),
+        return false);
 
     return true;
 }
@@ -982,25 +1084,30 @@ static ge::graphStatus CheckGlobalBsAttr(const gert::TilingContext* context, con
                     return ge::GRAPH_FAILED);
     OP_LOGD(nodeName, "MoeDistributeDispatchV2 *globalBsPtr = %ld, bs = %ld, epWorldSize = %u\n", *globalBsPtr, xDim0,
             epWorldSize);
-    OP_TILING_CHECK((*globalBsPtr != 0) && ((*globalBsPtr < xDim0 * static_cast<int64_t>(epWorldSize)) ||
-                                            ((*globalBsPtr) % (static_cast<int64_t>(epWorldSize)) != 0)),
-                    OP_LOGE(nodeName,
-                            "globalBS is invalid, only support 0 or maxBs(maxBs is the configured bs capacity per "
-                            "rank) * epWorldSize, but got globalBS=%ld, bs=%ld, epWorldSize=%u.",
-                            *globalBsPtr, xDim0, epWorldSize),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        (*globalBsPtr != 0) && ((*globalBsPtr < xDim0 * static_cast<int64_t>(epWorldSize)) ||
+                                ((*globalBsPtr) % (static_cast<int64_t>(epWorldSize)) != 0)),
+        OP_LOGE_FOR_INVALID_CONFIG_WITH_REASON(
+            nodeName, "environment", "globalBS", std::to_string(*globalBsPtr).c_str(),
+            CreateErrorMsg("globalBS is invalid, only support 0 or maxBs(maxBs is the configured bs capacity per "
+                           "rank) * epWorldSize, but got globalBS=%ld, bs=%ld, epWorldSize=%u.",
+                           *globalBsPtr, xDim0, epWorldSize)
+                .data()),
+        return ge::GRAPH_FAILED);
     int64_t bsUpperBound = BS_UPPER_BOUND;
     if ((mc2tiling::GetNpuArch(context) == Ops::Base::DAV_9201) ||
         (mc2tiling::GetNpuArch(context) == Ops::Base::DAV_9202)) {
         bsUpperBound = BS_UPPER_BOUND_A6;
     }
-    OP_TILING_CHECK(mc2tiling::GetNpuArch(context) != Ops::Base::DAV_2201 &&
-                        *globalBsPtr > static_cast<int64_t>(epWorldSize) * bsUpperBound,
-                    OP_LOGE(nodeName,
-                            "Configured maxBs per rank must not exceed %ld, but got "
-                            "globalBs=%ld, epWorldSize=%u.",
-                            bsUpperBound, *globalBsPtr, epWorldSize),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        mc2tiling::GetNpuArch(context) != Ops::Base::DAV_2201 &&
+            *globalBsPtr > static_cast<int64_t>(epWorldSize) * bsUpperBound,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "globalBS", std::to_string(*globalBsPtr).c_str(),
+                                              CreateErrorMsg("Configured maxBs per rank must not exceed %ld, but got "
+                                                             "globalBs=%ld, epWorldSize=%u.",
+                                                             bsUpperBound, *globalBsPtr, epWorldSize)
+                                                  .data()),
+        return ge::GRAPH_FAILED);
     tilingData.moeDistributeDispatchV2Info.globalBs =
         (*globalBsPtr == 0) ? static_cast<uint32_t>(xDim0) * epWorldSize : static_cast<uint32_t>(*globalBsPtr);
     return ge::GRAPH_SUCCESS;
@@ -1015,27 +1122,36 @@ static ge::graphStatus CheckAttrs(const gert::TilingContext* context, const char
     uint32_t sharedExpertRankNum = tilingData.moeDistributeDispatchV2Info.sharedExpertRankNum;
 
     OP_TILING_CHECK(!CheckSharedAttrs(nodeName, tilingData),
-                    OP_LOGE(nodeName, "Check shared expert related attributes failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Check shared expert related attributes failed."),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(!CheckCommAlgAttrs(context, nodeName, tilingData, isSetFullMeshV2, config, isLayered),
-                    OP_LOGE(nodeName, "Check comm_alg related attributes failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Check comm_alg related attributes failed."),
+                    return ge::GRAPH_FAILED);
     // 校验moe专家数量能否均分给多机
     localMoeExpertNum = moeExpertNum / (epWorldSize - sharedExpertRankNum);
     OP_TILING_CHECK(moeExpertNum % (epWorldSize - sharedExpertRankNum) != 0,
-                    OP_LOGE(nodeName,
-                            "moeExpertNum should be divisible by (epWorldSize - sharedExpertRankNum), "
-                            "but moeExpertNum=%u, epWorldSize=%u, sharedExpertRankNum=%u.",
-                            moeExpertNum, epWorldSize, sharedExpertRankNum),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        nodeName, "moeExpertNum", std::to_string(moeExpertNum).c_str(),
+                        CreateErrorMsg("moeExpertNum should be divisible by (epWorldSize - sharedExpertRankNum), "
+                                       "but moeExpertNum=%u, epWorldSize=%u, sharedExpertRankNum=%u.",
+                                       moeExpertNum, epWorldSize, sharedExpertRankNum)
+                            .data()),
                     return ge::GRAPH_FAILED);
     int64_t localExpertMaxSize =
         (mc2tiling::GetNpuArch(context) == Ops::Base::DAV_2201) ? LOCAL_EXPERT_MAX_SIZE : LOCAL_EXPERT_MAX_SIZE_A5;
-    OP_TILING_CHECK((localMoeExpertNum <= 0) || (localMoeExpertNum * epWorldSize > localExpertMaxSize),
-                    OP_LOGE(nodeName,
-                            "localMoeExpertNum is invalid, "
-                            "localMoeExpertNum * epWorldSize must be less than or equal to %ld, and localMoeExpertNum "
-                            "must be greater than 0, "
-                            "but got localMoeExpertNum * epWorldSize = %u, localMoeExpertNum = %u",
-                            localExpertMaxSize, localMoeExpertNum * epWorldSize, localMoeExpertNum),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        (localMoeExpertNum <= 0) || (localMoeExpertNum * epWorldSize > localExpertMaxSize),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName, CreateErrorMsg("localMoeExpertNum is invalid, "
+                                         "localMoeExpertNum * epWorldSize must be less than or equal to %ld, and "
+                                         "localMoeExpertNum "
+                                         "must be greater than 0, "
+                                         "but got localMoeExpertNum * epWorldSize = %u, localMoeExpertNum = %u",
+                                         localExpertMaxSize, localMoeExpertNum * epWorldSize, localMoeExpertNum)
+                              .data()})),
+        return ge::GRAPH_FAILED);
 
     // 校验输入x的dim 0并设bs
     const gert::StorageShape* xStorageShape = context->GetInputShape(config.xIndex);
@@ -1046,10 +1162,11 @@ static ge::graphStatus CheckAttrs(const gert::TilingContext* context, const char
         bsUpperBound = BS_UPPER_BOUND_A6;
     }
     OP_TILING_CHECK((xDim0 > bsUpperBound) || (xDim0 <= 0),
-                    OP_LOGE(nodeName,
-                            "xDim0(BS) is invalid. Should be between "
-                            "[1, %ld], but got xDim0=%ld.",
-                            bsUpperBound, xDim0),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "xShape", std::to_string(xDim0).c_str(),
+                                                          CreateErrorMsg("xDim0(BS) is invalid. Should be between "
+                                                                         "[1, %ld], but got xDim0=%ld.",
+                                                                         bsUpperBound, xDim0)
+                                                              .data()),
                     return ge::GRAPH_FAILED);
     tilingData.moeDistributeDispatchV2Info.bs = static_cast<uint32_t>(xDim0);
 
@@ -1068,24 +1185,31 @@ static ge::graphStatus CheckTwoDimScalesShape(const gert::TilingContext* context
     OP_TILING_CHECK(xStorageShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "xShape"), return ge::GRAPH_FAILED);
     const int64_t xDim1 = xStorageShape->GetStorageShape().GetDim(1);
     if (sharedExpertRankNum != 0U) {
-        OP_TILING_CHECK(scalesDim0 != (moeExpertNum + sharedExpertNum),
-                        OP_LOGE(nodeName,
-                                "scales's dim0 not equal to moeExpertNum + sharedExpertNum, scales's dim0=%ld, "
-                                "(moeExpertNum + sharedExpertNum)=%ld.",
-                                scalesDim0, moeExpertNum + sharedExpertNum),
-                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            scalesDim0 != (moeExpertNum + sharedExpertNum),
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                nodeName, "scales", "invalid",
+                CreateErrorMsg("scales's dim0 not equal to moeExpertNum + sharedExpertNum, scales's dim0=%ld, "
+                               "(moeExpertNum + sharedExpertNum)=%ld.",
+                               scalesDim0, moeExpertNum + sharedExpertNum)
+                    .data()),
+            return ge::GRAPH_FAILED);
     } else {
         OP_TILING_CHECK(
             scalesDim0 != moeExpertNum,
-            OP_LOGE(nodeName, "scales's dim0 not equal to moeExpertNum, scales's dim0=%ld, moeExpertNum=%ld.",
-                    scalesDim0, moeExpertNum),
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                nodeName, "scales", "invalid",
+                CreateErrorMsg("scales's dim0 not equal to moeExpertNum, scales's dim0=%ld, moeExpertNum=%ld.",
+                               scalesDim0, moeExpertNum)
+                    .data()),
             return ge::GRAPH_FAILED);
     }
     OP_TILING_CHECK(xDim1 != scalesDim1,
-                    OP_LOGE(nodeName,
-                            "scales's dim1 not equal to xShape's dim1, "
-                            "xShape's dim1=%ld, scales's dim1=%ld.",
-                            xDim1, scalesDim1),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(nodeName, "scales", "invalid",
+                                                          CreateErrorMsg("scales's dim1 not equal to xShape's dim1, "
+                                                                         "xShape's dim1=%ld, scales's dim1=%ld.",
+                                                                         xDim1, scalesDim1)
+                                                              .data()),
                     return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
@@ -1097,11 +1221,13 @@ static ge::graphStatus CheckLayeredExpertScalesShape(const gert::TilingContext* 
     const int64_t expertScalesDim0 = expertScaleStorageShape->GetStorageShape().GetDim(0);
     const int64_t expertScalesDim1 = expertScaleStorageShape->GetStorageShape().GetDim(1);
     OP_TILING_CHECK((expertScalesDim0 != expertIdsDim0) || (expertScalesDim1 != expertIdsDim1),
-                    OP_LOGE(nodeName,
-                            "expertScaleShape's dim not equal to expertIdShape's dim, "
-                            "expertScaleShape's dim0 is %ld, expertIdShape's dim0 is %ld, "
-                            "expertScaleShape's dim1 is %ld, expertIdShape's dim1 is %ld.",
-                            expertScalesDim0, expertIdsDim0, expertScalesDim1, expertIdsDim1),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        nodeName, "expertScales", "invalid",
+                        CreateErrorMsg("expertScaleShape's dim not equal to expertIdShape's dim, "
+                                       "expertScaleShape's dim0 is %ld, expertIdShape's dim0 is %ld, "
+                                       "expertScaleShape's dim1 is %ld, expertIdShape's dim1 is %ld.",
+                                       expertScalesDim0, expertIdsDim0, expertScalesDim1, expertIdsDim1)
+                            .data()),
                     return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
@@ -1112,8 +1238,10 @@ static ge::graphStatus CheckFloat4LastAxis(const gert::TilingContext* context, c
     if ((expandXDesc->GetDataType() == ge::DT_FLOAT4_E2M1) || (expandXDesc->GetDataType() == ge::DT_FLOAT4_E1M2) ||
         (expandXDesc->GetDataType() == Ops::Transformer::DT_HIFLOAT4)) {
         OP_TILING_CHECK(xDim1 % EVEN_ALIGN,
-                        OP_LOGE(nodeName, "When expandx data type is FLOAT_E2M1/FLOAT_E1M2/HIFLOAT4, the last axis "
-                                          "should be even, please check."),
+                        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                            nodeName, "expandX", "invalid",
+                            "When expandx data type is FLOAT_E2M1/FLOAT_E1M2/HIFLOAT4, the last axis "
+                            "should be even, please check."),
                         return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
@@ -1133,11 +1261,16 @@ static ge::graphStatus CheckXAndExpertIdsTensorShape(const gert::TilingContext* 
     int64_t hMin = isLayered ? 0 : H_MIN;
     OP_TILING_CHECK(
         (isLayered && (xDim1 % H_BASIC_BLOCK_LAYERED != 0)),
-        OP_LOGE(nodeName, "xShape dims1(H) should be %u Aligned, but got %ld.", H_BASIC_BLOCK_LAYERED, xDim1),
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            nodeName, "xShape", std::to_string(xDim1).c_str(),
+            CreateErrorMsg("xShape dims1(H) should be %u Aligned, but got %ld.", H_BASIC_BLOCK_LAYERED, xDim1).data()),
         return ge::GRAPH_FAILED);
-    OP_TILING_CHECK((xDim1 < hMin) || (xDim1 > hMax),
-                    OP_LOGE(nodeName, "xShape dims1(H) should be in [%ld, %ld], but got %ld.", hMin, hMax, xDim1),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        (xDim1 < hMin) || (xDim1 > hMax),
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            nodeName, "xShape", std::to_string(xDim1).c_str(),
+            CreateErrorMsg("xShape dims1(H) should be in [%ld, %ld], but got %ld.", hMin, hMax, xDim1).data()),
+        return ge::GRAPH_FAILED);
     tilingData.moeDistributeDispatchV2Info.h = static_cast<uint32_t>(xDim1);
 
     if (CheckFloat4LastAxis(context, nodeName, xDim1) != ge::GRAPH_SUCCESS) {
@@ -1149,21 +1282,26 @@ static ge::graphStatus CheckXAndExpertIdsTensorShape(const gert::TilingContext* 
     const gert::StorageShape* expertIdStorageShape = context->GetInputShape(config.expertIdsIndex);
     const int64_t expertIdsDim0 = expertIdStorageShape->GetStorageShape().GetDim(0);
     const int64_t expertIdsDim1 = expertIdStorageShape->GetStorageShape().GetDim(1);
-    OP_TILING_CHECK(xDim0 != expertIdsDim0,
-                    OP_LOGE(nodeName,
-                            "xShape's dim0 not equal to expertIdShape's dim0, "
-                            "xShape's dim0 is %ld, expertIdShape's dim0 is %ld.",
-                            xDim0, expertIdsDim0),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        xDim0 != expertIdsDim0,
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(nodeName, "xShape", "invalid",
+                                              CreateErrorMsg("xShape's dim0 not equal to expertIdShape's dim0, "
+                                                             "xShape's dim0 is %ld, expertIdShape's dim0 is %ld.",
+                                                             xDim0, expertIdsDim0)
+                                                  .data()),
+        return ge::GRAPH_FAILED);
     int64_t kUpperBound = mc2tiling::GetNpuArch(context) == Ops::Base::DAV_3510 ? FULLMESH_K_MAX_A5 : K_MAX;
-    OP_TILING_CHECK((expertIdsDim1 <= 0) || (expertIdsDim1 > kUpperBound) ||
-                        (expertIdsDim1 > moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum),
-                    OP_LOGE(nodeName,
-                            "expertIdShape's dim1(k) should be in (0, min(%ld, "
-                            "moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum = %ld)], "
-                            "but got expertIdShape's dim1=%ld.",
-                            kUpperBound, moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum, expertIdsDim1),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        (expertIdsDim1 <= 0) || (expertIdsDim1 > kUpperBound) ||
+            (expertIdsDim1 > moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum),
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            nodeName, "expertIdShape", std::to_string(expertIdsDim1).c_str(),
+            CreateErrorMsg("expertIdShape's dim1(k) should be in (0, min(%ld, "
+                           "moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum = %ld)], "
+                           "but got expertIdShape's dim1=%ld.",
+                           kUpperBound, moeExpertNum + zeroExpertNum + copyExpertNum + constExpertNum, expertIdsDim1)
+                .data()),
+        return ge::GRAPH_FAILED);
     if (isLayered &&
         CheckLayeredExpertScalesShape(context, nodeName, expertIdsDim0, expertIdsDim1) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
@@ -1178,17 +1316,19 @@ static ge::graphStatus FillOneDimScalesInfo(const gert::TilingContext* context, 
                                             uint64_t& scalesCount)
 {
     auto expandXDesc = context->GetOutputDesc(OUTPUT_EXPAND_X_INDEX);
-    OP_TILING_CHECK((quantMode == static_cast<uint32_t>(QuantModeA5::STATIC_QUANT)) &&
-                        (expandXDesc->GetDataType() == ge::DT_INT8) && (scalesDim0 != static_cast<int64_t>(h)) &&
-                        (scalesDim0 != static_cast<int64_t>(STATIC_SCALE_DIM_0)),
-                    OP_LOGE(nodeName, "The expected scalesDim0 is %lu or %lu in static quant, but got %ld", h,
-                            STATIC_SCALE_DIM_0, scalesDim0),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        (quantMode == static_cast<uint32_t>(QuantModeA5::STATIC_QUANT)) &&
+            (expandXDesc->GetDataType() == ge::DT_INT8) && (scalesDim0 != static_cast<int64_t>(h)) &&
+            (scalesDim0 != static_cast<int64_t>(STATIC_SCALE_DIM_0)),
+        OP_LOGE_WITHOUT_REPORT(nodeName, "The expected scalesDim0 is %lu or %lu in static quant, but got %ld", h,
+                               STATIC_SCALE_DIM_0, scalesDim0),
+        return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         (quantMode == static_cast<uint32_t>(QuantModeA5::STATIC_QUANT)) &&
             (expandXDesc->GetDataType() == ge::DT_HIFLOAT8) && (scalesDim0 != STATIC_SCALE_DIM_0),
-        OP_LOGE(nodeName, "The expected scalesDim0 is 1 when expandX datatype is hif8 in static quant, but got %ld",
-                scalesDim0),
+        OP_LOGE_WITHOUT_REPORT(
+            nodeName, "The expected scalesDim0 is 1 when expandX datatype is hif8 in static quant, but got %ld",
+            scalesDim0),
         return ge::GRAPH_FAILED);
     scalesCol = ONE_DIM_SCALE_COL_NUM;
     scalesCount = static_cast<uint64_t>(scalesDim0);
@@ -1198,16 +1338,24 @@ static ge::graphStatus FillOneDimScalesInfo(const gert::TilingContext* context, 
 static ge::graphStatus FillNonQuantScalesInfo(const char* nodeName, int64_t scalesDim0, int64_t scalesDim1, uint32_t bs,
                                               uint64_t h, uint64_t& scalesCol, uint64_t& scalesCount)
 {
-    OP_TILING_CHECK(scalesDim0 != bs,
-                    OP_LOGE(nodeName, "The expected scalesDim0 is %u when scales is not null in non-quant, but got %ld",
-                            bs, scalesDim0),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        scalesDim0 != bs,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName,
+                CreateErrorMsg("The expected scalesDim0 is %u when scales is not null in non-quant, but got %ld", bs,
+                               scalesDim0)
+                    .data()})),
+        return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         scalesDim1 > h,
-        OP_LOGE(
-            nodeName,
-            "The expected scalesDim1 is less than or equal to %lu when scales is not null in non-quant, but got %ld", h,
-            scalesDim1),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{nodeName, CreateErrorMsg("The expected scalesDim1 is less than or equal to %lu "
+                                                               "when scales is not null in non-quant, but got %ld",
+                                                               h, scalesDim1)
+                                                    .data()})),
         return ge::GRAPH_FAILED);
     scalesCol = static_cast<uint64_t>(scalesDim1);
     scalesCount = static_cast<uint64_t>(scalesDim0 * scalesDim1);
@@ -1235,12 +1383,17 @@ static ge::graphStatus CheckNonQuantTokenSizeArch92(const gert::TilingContext* c
         mc2tiling::AlignUp<uint64_t>(mc2tiling::AlignUp<uint64_t>(tokenBytes, UB_ALIGN) + scaleBytes, UB_ALIGN) +
         UB_ALIGN;
     const uint64_t commonRowBytes = mc2tiling::AlignUp<uint64_t>(h * MAX_OUT_DTYPE_SIZE, UB_ALIGN) + UB_ALIGN;
-    OP_TILING_CHECK(actualRowBytes > commonRowBytes,
-                    OP_LOGE(nodeName,
-                            "Arch92 low-bit non-quant token with scales exceeds the communication row budget: "
-                            "actual=%luB, budget=%luB, H=%lu, scalesCol=%lu, scalesTypeSize=%uB.",
-                            actualRowBytes, commonRowBytes, h, scalesCol, scalesTypeSize),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        actualRowBytes > commonRowBytes,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName,
+                CreateErrorMsg("Arch92 low-bit non-quant token with scales exceeds the communication row budget: "
+                               "actual=%luB, budget=%luB, H=%lu, scalesCol=%lu, scalesTypeSize=%uB.",
+                               actualRowBytes, commonRowBytes, h, scalesCol, scalesTypeSize)
+                    .data()})),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1276,14 +1429,18 @@ static ge::graphStatus FillScalesInfo(const gert::TilingContext* context, const 
                 return ge::GRAPH_FAILED;
             }
             const auto inputType = context->GetInputDesc(config.xIndex)->GetDataType();
-            OP_TILING_CHECK(CheckNonQuantTokenSizeArch92(context, nodeName, inputType, h, scalesCol, scalesTypeSize) !=
-                                ge::GRAPH_SUCCESS,
-                            OP_LOGE(nodeName, "CheckNonQuantTokenSizeArch92 failed."), return ge::GRAPH_FAILED);
+            OP_TILING_CHECK(
+                CheckNonQuantTokenSizeArch92(context, nodeName, inputType, h, scalesCol, scalesTypeSize) !=
+                    ge::GRAPH_SUCCESS,
+                REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                          (std::vector<const char*>{nodeName, "CheckNonQuantTokenSizeArch92 failed."})),
+                return ge::GRAPH_FAILED);
         } else {
             const int64_t scalesDim1 = scalesStorageShape->GetStorageShape().GetDim(1);
             OP_TILING_CHECK(CheckTwoDimScalesShape(context, nodeName, tilingData, scalesDim0, scalesDim1, config) !=
                                 ge::GRAPH_SUCCESS,
-                            OP_LOGE(nodeName, "CheckTwoDimScalesShape failed."), return ge::GRAPH_FAILED);
+                            OP_LOGE_WITHOUT_REPORT(nodeName, "CheckTwoDimScalesShape failed."),
+                            return ge::GRAPH_FAILED);
             scalesCol = static_cast<uint64_t>(scalesDim1);
             scalesCount = static_cast<uint64_t>(scalesDim0 * scalesDim1);
         }
@@ -1322,10 +1479,12 @@ static ge::graphStatus CheckInputInfoTensorShape(const gert::TilingContext* cont
         const int64_t epWorldSize = static_cast<int64_t>(tilingData.moeDistributeDispatchV2Info.epWorldSize);
 
         OP_TILING_CHECK(elasticInfoDim0 != (ELASTIC_METAINFO_OFFSET + RANK_LIST_NUM * epWorldSize),
-                        OP_LOGE(nodeName,
-                                "elasticInfo's dim0 not equal to 4 + 2 * epWorldSize, "
-                                "elasticInfo's dim0 is %ld, epWorldSize is %ld.",
-                                elasticInfoDim0, epWorldSize),
+                        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                            nodeName, "elasticInfo", "invalid",
+                            CreateErrorMsg("elasticInfo's dim0 not equal to 4 + 2 * epWorldSize, "
+                                           "elasticInfo's dim0 is %ld, epWorldSize is %ld.",
+                                           elasticInfoDim0, epWorldSize)
+                                .data()),
                         return ge::GRAPH_FAILED);
         A = std::max(static_cast<int64_t>(maxBs * maxSharedGroupNum),
                      globalBs * std::min(localMoeExpertNum, expertIdsDim1));
@@ -1339,10 +1498,12 @@ static ge::graphStatus CheckInputInfoTensorShape(const gert::TilingContext* cont
         const int64_t epWorldSize = static_cast<int64_t>(tilingData.moeDistributeDispatchV2Info.epWorldSize);
 
         OP_TILING_CHECK(performanceInfoDim0 != epWorldSize,
-                        OP_LOGE(nodeName,
-                                "performanceInfo's dim0 not equal to epWorldSize, "
-                                "performanceInfo's dim0 is %ld, epWorldSize is %ld.",
-                                performanceInfoDim0, epWorldSize),
+                        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                            nodeName, "performanceInfo", "invalid",
+                            CreateErrorMsg("performanceInfo's dim0 not equal to epWorldSize, "
+                                           "performanceInfo's dim0 is %ld, epWorldSize is %ld.",
+                                           performanceInfoDim0, epWorldSize)
+                                .data()),
                         return ge::GRAPH_FAILED);
     }
 
@@ -1355,17 +1516,20 @@ static ge::graphStatus CheckExpandXShape(const gert::TilingContext* context, con
     const gert::StorageShape* expandXStorageShape = context->GetOutputShape(OUTPUT_EXPAND_X_INDEX);
     const int64_t expandXDim0 = expandXStorageShape->GetStorageShape().GetDim(0);
     const int64_t expandXDim1 = expandXStorageShape->GetStorageShape().GetDim(1);
-    OP_TILING_CHECK(expandXDim0 < static_cast<int64_t>(A),
-                    OP_LOGE(nodeName,
-                            "expandX's dim0 not greater than or equal to A, "
-                            "expandX's dim0 is %ld, A is %u.",
-                            expandXDim0, A),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        expandXDim0 < static_cast<int64_t>(A),
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(nodeName, "expandX", "invalid",
+                                              CreateErrorMsg("expandX's dim0 not greater than or equal to A, "
+                                                             "expandX's dim0 is %ld, A is %u.",
+                                                             expandXDim0, A)
+                                                  .data()),
+        return ge::GRAPH_FAILED);
     OP_TILING_CHECK(xDim1 != expandXDim1,
-                    OP_LOGE(nodeName,
-                            "expandX's dim1 not equal to xShape's dim1, "
-                            "xShape's dim1 is %ld, expandX's dim1 is %ld.",
-                            xDim1, expandXDim1),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(nodeName, "expandX", "invalid",
+                                                          CreateErrorMsg("expandX's dim1 not equal to xShape's dim1, "
+                                                                         "xShape's dim1 is %ld, expandX's dim1 is %ld.",
+                                                                         xDim1, expandXDim1)
+                                                              .data()),
                     return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
@@ -1382,10 +1546,12 @@ static ge::graphStatus CheckDynamicScalesShape(const gert::TilingContext* contex
     const gert::StorageShape* dynamicScalesStorageShape = context->GetOutputShape(OUTPUT_DYNAMIC_SCALES_INDEX);
     const int64_t dynamicScalesDim0 = dynamicScalesStorageShape->GetStorageShape().GetDim(0);
     OP_TILING_CHECK(dynamicScalesDim0 < static_cast<int64_t>(A),
-                    OP_LOGE(nodeName,
-                            "dynamicScales's dim0 should be equal to or greater than A, "
-                            "dynamicScales's dim0=%ld, A=%u.",
-                            dynamicScalesDim0, A),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        nodeName, "dynamicScales", "invalid",
+                        CreateErrorMsg("dynamicScales's dim0 should be equal to or greater than A, "
+                                       "dynamicScales's dim0=%ld, A=%u.",
+                                       dynamicScalesDim0, A)
+                            .data()),
                     return ge::GRAPH_FAILED);
     uint64_t h = tilingData.moeDistributeDispatchV2Info.h;
     if (quantMode == static_cast<uint32_t>(QuantModeA5::PERTOKEN_DYNAMIC_QUANT)) {
@@ -1396,19 +1562,28 @@ static ge::graphStatus CheckDynamicScalesShape(const gert::TilingContext* contex
         ((quantMode == static_cast<uint32_t>(QuantModeA5::MX_QUANT)) ||
          (quantMode == static_cast<uint32_t>(QuantModeA5::MX_QUANT_CLIP))) &&
             (dynamicScalesDim1 != ops::CeilAlign(static_cast<uint64_t>(ops::CeilDiv(h, MX_BLOCK_SIZE)), EVEN_ALIGN)),
-        OP_LOGE(nodeName, "dynamicScales's dim1 should be equal to %lu and even when quantMode=%u, but got %lu.",
-                ops::CeilAlign(static_cast<uint64_t>(ops::CeilDiv(h, MX_BLOCK_SIZE)), EVEN_ALIGN), quantMode,
-                dynamicScalesDim1),
+        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+            nodeName, "dynamicScales", std::to_string(dynamicScalesDim1).c_str(),
+            CreateErrorMsg("dynamicScales's dim1 should be equal to %lu and even when quantMode=%u, but got %lu.",
+                           ops::CeilAlign(static_cast<uint64_t>(ops::CeilDiv(h, MX_BLOCK_SIZE)), EVEN_ALIGN), quantMode,
+                           dynamicScalesDim1)
+                .data()),
         return ge::GRAPH_FAILED);
     OP_TILING_CHECK((dynamicScalesDim1 != ops::CeilDiv(h, PERGROUP_BLOCK_SIZE)) &&
                         (quantMode == static_cast<uint32_t>(QuantModeA5::PERGROUP_DYNAMIC_QUANT)),
-                    OP_LOGE(nodeName, "dynamicScales's dim1 should be equal to %lu when quantMode=%u, but got %lu.",
-                            ops::CeilDiv(h, PERGROUP_BLOCK_SIZE), quantMode, dynamicScalesDim1),
+                    OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                        nodeName, "dynamicScales", std::to_string(dynamicScalesDim1).c_str(),
+                        CreateErrorMsg("dynamicScales's dim1 should be equal to %lu when quantMode=%u, but got %lu.",
+                                       ops::CeilDiv(h, PERGROUP_BLOCK_SIZE), quantMode, dynamicScalesDim1)
+                            .data()),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK((dynamicScalesDim1 != ops::CeilDiv(h, HIF4_GROUP_SIZE)) &&
                         (quantMode == static_cast<uint32_t>(QuantModeA5::HIF4_QUANT)),
-                    OP_LOGE(nodeName, "dynamicScales's dim1 should be equal to %lu when quantMode=%u, but got %lu.",
-                            ops::CeilDiv(h, HIF4_GROUP_SIZE), quantMode, dynamicScalesDim1),
+                    OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                        nodeName, "dynamicScales", std::to_string(dynamicScalesDim1).c_str(),
+                        CreateErrorMsg("dynamicScales's dim1 should be equal to %lu when quantMode=%u, but got %lu.",
+                                       ops::CeilDiv(h, HIF4_GROUP_SIZE), quantMode, dynamicScalesDim1)
+                            .data()),
                     return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
@@ -1419,7 +1594,9 @@ static ge::graphStatus CheckExpandXAndDynamicScalesTensorShape(const gert::Tilin
                                                                const int64_t xDim1)
 {
     OP_TILING_CHECK(CheckExpandXShape(context, nodeName, A, xDim1) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Check expandX shape failed."), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "Check expandX shape failed."})),
+                    return ge::GRAPH_FAILED);
     return CheckDynamicScalesShape(context, nodeName, tilingData, quantMode, A);
 }
 
@@ -1436,36 +1613,47 @@ static ge::graphStatus CheckAssistInfoAndExpertTokenNumsTensorShape(
         const auto& info = tilingData.moeDistributeDispatchV2Info;
         minAssistInfoDim0 = GetRoceAssistInfoSize(A, config.roceServerNum, info.globalBs / info.epWorldSize);
     }
-    OP_TILING_CHECK(assistInfoDim0 < minAssistInfoDim0,
-                    OP_LOGE(nodeName,
-                            "assistInfoDim0 < minAssistInfoDim0,"
-                            " assistInfoDim0 is %ld, minAssistInfoDim0 is %ld.",
-                            assistInfoDim0, minAssistInfoDim0),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        assistInfoDim0 < minAssistInfoDim0,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{nodeName, CreateErrorMsg("assistInfoDim0 < minAssistInfoDim0,"
+                                                               " assistInfoDim0 is %ld, minAssistInfoDim0 is %ld.",
+                                                               assistInfoDim0, minAssistInfoDim0)
+                                                    .data()})),
+        return ge::GRAPH_FAILED);
 
     // 校验expertTokenNums的维度
     const gert::StorageShape* expertTokenNumsStorageShape = context->GetOutputShape(OUTPUT_EXPERT_TOKEN_NUMS_INDEX);
     const int64_t expertTokenNumsDim0 = expertTokenNumsStorageShape->GetStorageShape().GetDim(0);
 
     if (hasElasticInfo) {
-        OP_TILING_CHECK(expertTokenNumsDim0 != (localMoeExpertNum > 1 ? localMoeExpertNum : 1),
-                        OP_LOGE(nodeName,
-                                "elastic scaling expertTokenNums's Dim0 not equal to max(localMoeExpertNum,1), "
-                                "expertTokenNumsDim0 is %ld, "
-                                "localMoeExpertNum is %ld.",
-                                expertTokenNumsDim0, localMoeExpertNum),
-                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            expertTokenNumsDim0 != (localMoeExpertNum > 1 ? localMoeExpertNum : 1),
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                nodeName, "expertTokenNums", "invalid",
+                CreateErrorMsg("elastic scaling expertTokenNums's Dim0 not equal to max(localMoeExpertNum,1), "
+                               "expertTokenNumsDim0 is %ld, "
+                               "localMoeExpertNum is %ld.",
+                               expertTokenNumsDim0, localMoeExpertNum)
+                    .data()),
+            return ge::GRAPH_FAILED);
     } else if (isSharedExpert) {
-        OP_TILING_CHECK(expertTokenNumsDim0 != 1,
-                        OP_LOGE(nodeName, "shared expertTokenNums's dim0 %ld not equal to 1.", expertTokenNumsDim0),
-                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            expertTokenNumsDim0 != 1,
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                nodeName, "expertTokenNums", std::to_string(expertTokenNumsDim0).c_str(),
+                CreateErrorMsg("shared expertTokenNums's dim0 %ld not equal to 1.", expertTokenNumsDim0).data()),
+            return ge::GRAPH_FAILED);
     } else {
         OP_TILING_CHECK(
             expertTokenNumsDim0 != localMoeExpertNum,
-            OP_LOGE(nodeName,
-                    "moe expertTokenNums's Dim0 not equal to localMoeExpertNum, expertTokenNumsDim0 is %ld, "
-                    "localMoeExpertNum is %ld.",
-                    expertTokenNumsDim0, localMoeExpertNum),
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                nodeName, "expertTokenNums", "invalid",
+                CreateErrorMsg("moe expertTokenNums's Dim0 not equal to localMoeExpertNum, expertTokenNumsDim0 is %ld, "
+                               "localMoeExpertNum is %ld.",
+                               expertTokenNumsDim0, localMoeExpertNum)
+                    .data()),
             return ge::GRAPH_FAILED);
     }
 
@@ -1495,20 +1683,26 @@ static ge::graphStatus CheckRecvCountTensorShape(const gert::TilingContext* cont
                       globalBs * LAYERED_METAINFO_LIST_NUM * expertIdsDim1 * epWorldSize / RANK_NUM_PER_NODE_A2;
         OP_TILING_CHECK(
             epRecvCountDim0 < epRecvCount,
-            OP_LOGE(nodeName,
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                nodeName, "epRecvCount", "invalid",
+                CreateErrorMsg(
                     "dimension 0 of epRecvCount should be greater than or equal to epWorldSize * localMoeExpertNum + "
                     "globalBs * 2 * k * epWorldSize / 8, "
                     "but dimension 0 of epRecvCount is %ld, epWorldSize is %ld, localMoeExpertNum is %ld, k is %ld.",
-                    epRecvCountDim0, epWorldSize, localMoeExpertNum, expertIdsDim1),
+                    epRecvCountDim0, epWorldSize, localMoeExpertNum, expertIdsDim1)
+                    .data()),
             return ge::GRAPH_FAILED);
     } else {
-        OP_TILING_CHECK(epRecvCountDim0 < epRecvCount,
-                        OP_LOGE(nodeName,
-                                "dimension 0 of epRecvCount should be greater than or equal to epWorldSize * "
-                                "localMoeExpertNum, "
-                                "but dimension 0 of epRecvCount is %ld, epWorldSize is %ld, localMoeExpertNum is %ld.",
-                                epRecvCountDim0, epWorldSize, localMoeExpertNum),
-                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            epRecvCountDim0 < epRecvCount,
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                nodeName, "epRecvCount", "invalid",
+                CreateErrorMsg("dimension 0 of epRecvCount should be greater than or equal to epWorldSize * "
+                               "localMoeExpertNum, "
+                               "but dimension 0 of epRecvCount is %ld, epWorldSize is %ld, localMoeExpertNum is %ld.",
+                               epRecvCountDim0, epWorldSize, localMoeExpertNum)
+                    .data()),
+            return ge::GRAPH_FAILED);
     }
 
     return ge::GRAPH_SUCCESS;
@@ -1533,7 +1727,7 @@ static ge::graphStatus CheckTensorShape(const gert::TilingContext* context, cons
 
     OP_TILING_CHECK(CheckXAndExpertIdsTensorShape(context, nodeName, tilingData, isLayered, zeroExpertNum,
                                                   copyExpertNum, constExpertNum, config) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Check x or expertIds failed"), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Check x or expertIds failed"), return ge::GRAPH_FAILED);
     int64_t xDim1 = tilingData.moeDistributeDispatchV2Info.h;
     int64_t expertIdsDim1 = tilingData.moeDistributeDispatchV2Info.k;
 
@@ -1545,7 +1739,7 @@ static ge::graphStatus CheckTensorShape(const gert::TilingContext* context, cons
 
     OP_TILING_CHECK(FillScalesInfo(context, nodeName, tilingData, isScales, quantMode, config, scalesRow, scalesCol,
                                    scalesTypeSize, scalesCount) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Fill scales relevant info failed"), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Fill scales relevant info failed"), return ge::GRAPH_FAILED);
 
     tilingData.moeDistributeDispatchV2Info.scalesRow = scalesRow;
     tilingData.moeDistributeDispatchV2Info.scalesCol = scalesCol;
@@ -1556,20 +1750,21 @@ static ge::graphStatus CheckTensorShape(const gert::TilingContext* context, cons
     OP_TILING_CHECK(
         CheckInputInfoTensorShape(context, nodeName, tilingData, A, localMoeExpertNum, expertIdsDim1, hasElasticInfo,
                                   isSharedExpert, isPerformance, config) != ge::GRAPH_SUCCESS,
-        OP_LOGE(nodeName, "Check input elasticInfo or performanceInfo failed"), return ge::GRAPH_FAILED);
+        OP_LOGE_WITHOUT_REPORT(nodeName, "Check input elasticInfo or performanceInfo failed"), return ge::GRAPH_FAILED);
 
     OP_TILING_CHECK(CheckExpandXAndDynamicScalesTensorShape(context, nodeName, tilingData, quantMode, A, xDim1) !=
                         ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Check expandX or dynamicScales failed"), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Check expandX or dynamicScales failed"), return ge::GRAPH_FAILED);
 
     OP_TILING_CHECK(
         CheckAssistInfoAndExpertTokenNumsTensorShape(context, nodeName, tilingData, A, localMoeExpertNum,
                                                      hasElasticInfo, isSharedExpert, config) != ge::GRAPH_SUCCESS,
-        OP_LOGE(nodeName, "Check assistInfo or expertTokenNums failed"), return ge::GRAPH_FAILED);
+        OP_LOGE_WITHOUT_REPORT(nodeName, "Check assistInfo or expertTokenNums failed"), return ge::GRAPH_FAILED);
 
     OP_TILING_CHECK(CheckRecvCountTensorShape(context, nodeName, tilingData, isSharedExpert, localMoeExpertNum,
                                               hasElasticInfo, isLayered, expertIdsDim1) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Check epRecvCount or tpRecvCount failed"), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Check epRecvCount or tpRecvCount failed"),
+                    return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -1650,7 +1845,8 @@ static ge::graphStatus CheckMc2Context(gert::TilingContext* context, const char*
 
     OP_TILING_CHECK(
         static_cast<ge::Format>(ge::GetPrimaryFormat(contextDesc->GetStorageFormat())) == ge::FORMAT_FRACTAL_NZ,
-        OP_LOGE(nodeName, "context format is invalid."), return ge::GRAPH_FAILED);
+        OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(nodeName, "context", "invalid", "context format is invalid."),
+        return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -1662,7 +1858,9 @@ ge::graphStatus MoeDistributeDispatchV2TilingFuncBase::TilingCheckMoeDistributeD
 {
     OP_TILING_CHECK(!CheckTensorPtrNullptr(context, nodeName, isScales, quantMode, isActiveMask, hasElasticInfo,
                                            isPerformance, config),
-                    OP_LOGE(nodeName, "params check nullptr failed."), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "params check nullptr failed."})),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(!CheckTensorDim(context, nodeName, isScales, quantMode, isActiveMask, hasElasticInfo, isPerformance,
                                     isLayered, config),
                     OP_LOGE_LIBOPAPI_REPORT(nodeName, "CheckTensorDim failed; propagate lower-layer error"),
@@ -1683,8 +1881,11 @@ static ge::graphStatus SetHcommCfg(const gert::TilingContext* context, MoeDistri
                                    const std::string groupEp, bool isLayered)
 {
     const char* nodeName = context->GetNodeName();
-    OP_TILING_CHECK(nodeName == nullptr, OP_LOGE("MoeDistributeDispatchV2", "Fail to get nodeName."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        nodeName == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{"MoeDistributeDispatchV2", "Fail to get nodeName."})),
+        return ge::GRAPH_FAILED);
     OP_LOGD(nodeName, "MoeDistributeDispatchV2 groupEp = %s", groupEp.c_str());
     uint32_t opType1 = OP_TYPE_ALL_TO_ALL;
     std::string algConfigAllToAllStr =
@@ -1693,9 +1894,15 @@ static ge::graphStatus SetHcommCfg(const gert::TilingContext* context, MoeDistri
     AscendC::Mc2CcTilingConfig mc2CcTilingConfig(groupEp, opType1, algConfigAllToAllStr);
     mc2CcTilingConfig.SetCommEngine(mc2tiling::AIV_ENGINE); // 通过不拉起AICPU，提高算子退出性能
     OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(tiling->mc2InitTiling) != 0,
-                    OP_LOGE(nodeName, "mc2CcTilingConfig mc2InitTiling GetTiling failed"), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{nodeName, "mc2CcTilingConfig mc2InitTiling GetTiling failed"})),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(tiling->mc2CcTiling1) != 0,
-                    OP_LOGE(nodeName, "mc2CcTilingConfig mc2CcTiling1 GetTiling failed"), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{nodeName, "mc2CcTilingConfig mc2CcTiling1 GetTiling failed"})),
+                    return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -1742,7 +1949,10 @@ static ge::graphStatus CheckAndCalWinSize(const gert::TilingContext* context,
     const auto ret = useRuntimeWinSize ?
                          CalcMinWinSizeA3(context, nodeName, winSizeData) :
                          CheckWinSize(context, nodeName, winSizeData, dispatchTokenBytes, selectFullMeshByWindow);
-    OP_TILING_CHECK(ret != ge::GRAPH_SUCCESS, OP_LOGE(nodeName, "Get WinSize failed."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(ret != ge::GRAPH_SUCCESS,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "Get WinSize failed."})),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(selectFullMeshByWindow && !winSizeData.isSetFullMeshV2 && winSizeData.k > K_MAX,
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                         nodeName, "topK", std::to_string(winSizeData.k).c_str(),
@@ -1758,7 +1968,9 @@ static uint32_t CeilAlign(uint32_t dividend, uint32_t divisor, const char* nodeN
     if (divisor != 0) {
         return ((dividend + divisor - 1) / divisor) * divisor;
     }
-    OP_LOGE(nodeName, "ceil divisor should not be 0");
+    OP_LOGE_WITHOUT_REPORT(nodeName, "ceil divisor should not be 0");
+    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                              (std::vector<const char*>{nodeName, "ceil divisor should not be 0"}));
     return 0;
 }
 
@@ -1995,22 +2207,32 @@ static ge::graphStatus CheckUsedUbSize(const gert::TilingContext* context,
     uint64_t ubRealSize = 0;
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubRealSize);
-    OP_TILING_CHECK(ubSize > ubRealSize,
-                    OP_LOGE(nodeName,
-                            "Current scenario is exceeds the size limit, BS = %u, H = %u, topK = %u, moeExpertNum = "
-                            "%u, aivNum available = %u, used UBsize = %u, real UBsize = %lu, UB breakdown: %s",
-                            bsSize, hSize, kSize, tilingData.moeDistributeDispatchV2Info.moeExpertNum,
-                            ascendcPlatform.GetCoreNumAiv(), ubSize, ubRealSize, ubDetail.c_str()),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        ubSize > ubRealSize,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName,
+                CreateErrorMsg("Current scenario is exceeds the size limit, BS = %u, H = %u, topK = %u, moeExpertNum "
+                               "= "
+                               "%u, aivNum available = %u, used UBsize = %u, real UBsize = %lu, UB breakdown: %s",
+                               bsSize, hSize, kSize, tilingData.moeDistributeDispatchV2Info.moeExpertNum,
+                               ascendcPlatform.GetCoreNumAiv(), ubSize, ubRealSize, ubDetail.c_str())
+                    .data()})),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
 static ge::graphStatus CalcA5CumsumUbBudget(uint64_t ubRealSize, const char* nodeName, uint32_t& ubBudget)
 {
-    OP_TILING_CHECK(ubRealSize <= Mc2Kernel::A5_CUMSUM_UB_RESERVE,
-                    OP_LOGE(nodeName, "UB size %luB must be greater than reserved size %uB.", ubRealSize,
-                            Mc2Kernel::A5_CUMSUM_UB_RESERVE),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        ubRealSize <= Mc2Kernel::A5_CUMSUM_UB_RESERVE,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{nodeName, CreateErrorMsg("UB size %luB must be greater than reserved size %uB.",
+                                                               ubRealSize, Mc2Kernel::A5_CUMSUM_UB_RESERVE)
+                                                    .data()})),
+        return ge::GRAPH_FAILED);
     ubBudget = static_cast<uint32_t>(ubRealSize - Mc2Kernel::A5_CUMSUM_UB_RESERVE);
     return ge::GRAPH_SUCCESS;
 }
@@ -2094,13 +2316,22 @@ static ge::graphStatus SetRecvSlotAndRSWBufferIdx(const gert::TilingContext* con
     const uint32_t tokenBytes = CalcA5TokenOutAlignSize(context, info, nodeName);
     if (winSizeData.rswBufferSize != 0U) {
         const uint32_t commonTokenBytes = CeilAlign(info.h * MAX_OUT_DTYPE_SIZE, UB_ALIGN, nodeName) + UB_ALIGN;
-        OP_TILING_CHECK(tokenBytes > commonTokenBytes,
-                        OP_LOGE(nodeName, "RSW token row exceeds the planned budget: actual=%uB, budget=%uB.",
-                                tokenBytes, commonTokenBytes),
-                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            tokenBytes > commonTokenBytes,
+            REPORT_PREDEFINED_ERR_MSG(
+                "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                (std::vector<const char*>{
+                    nodeName, CreateErrorMsg("RSW token row exceeds the planned budget: actual=%uB, budget=%uB.",
+                                             tokenBytes, commonTokenBytes)
+                                  .data()})),
+            return ge::GRAPH_FAILED);
         OP_TILING_CHECK((info.tokenNumPerSlot == 0U) || (info.rswBufferIdx >= RSW_BUFFER_TIER_COUNT),
-                        OP_LOGE(nodeName, "Invalid RSW plan: rswBufferIdx=%u, tokenNumPerSlot=%u.", info.rswBufferIdx,
-                                info.tokenNumPerSlot),
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{
+                                nodeName, CreateErrorMsg("Invalid RSW plan: rswBufferIdx=%u, tokenNumPerSlot=%u.",
+                                                         info.rswBufferIdx, info.tokenNumPerSlot)
+                                              .data()})),
                         return ge::GRAPH_FAILED);
         return ge::GRAPH_SUCCESS;
     }
@@ -2111,14 +2342,22 @@ static ge::graphStatus SetRecvSlotAndRSWBufferIdx(const gert::TilingContext* con
     uint64_t ubBytes = 0;
     platform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubBytes);
     const uint32_t aivNum = platform.GetCoreNumAiv();
-    OP_TILING_CHECK(aivNum == 0U, OP_LOGE(nodeName, "AIV core count must be positive."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(aivNum == 0U,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "AIV core count must be positive."})),
+                    return ge::GRAPH_FAILED);
     const uint32_t available = CalcParallelUbSizeForTokenCopy(winSizeData, aivNum, ubBytes);
     const uint32_t blocks = CeilAlign(tokenBytes, SPLIT_BLOCK_DATA_SIZE, nodeName) / SPLIT_BLOCK_DATA_SIZE;
     const uint32_t required = BUFFER_NUM * blocks * SPLIT_BLOCK_DATA_SIZE + blocks * UB_ALIGN +
                               CeilAlign(blocks * sizeof(float), SIZE_ALIGN_256, nodeName);
     OP_TILING_CHECK(
         available < required,
-        OP_LOGE(nodeName, "Non-RSW receive needs %uB for one token, but only %uB is available.", required, available),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName, CreateErrorMsg("Non-RSW receive needs %uB for one token, but only %uB is available.",
+                                         required, available)
+                              .data()})),
         return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
@@ -2164,11 +2403,16 @@ static ge::graphStatus CheckSerialReceiveUbSizeA5(const gert::TilingContext* con
     uint64_t requiredUbSize = fixedUbSize + minCopyUbSize + 2U * UB_ALIGN;
     OP_TILING_CHECK(
         requiredUbSize > cumsumUbBudget,
-        OP_LOGE(nodeName,
-                "Serial receive UB exceeds budget: fixed=%luB, minimum copy=%luB, reserved=%luB, budget=%uB, "
-                "epRankId=%u, receive states per core=%u.",
-                fixedUbSize, minCopyUbSize, static_cast<uint64_t>(2U * UB_ALIGN), cumsumUbBudget, info.epRankId,
-                recvStatusPerCore),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName,
+                CreateErrorMsg(
+                    "Serial receive UB exceeds budget: fixed=%luB, minimum copy=%luB, reserved=%luB, budget=%uB, "
+                    "epRankId=%u, receive states per core=%u.",
+                    fixedUbSize, minCopyUbSize, static_cast<uint64_t>(2U * UB_ALIGN), cumsumUbBudget, info.epRankId,
+                    recvStatusPerCore)
+                    .data()})),
         return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
@@ -2275,11 +2519,16 @@ static ge::graphStatus CheckCumSumUbSizeA5(const gert::TilingContext* context, c
                                                  maxSizeForUbBuffer, aivNum, nodeName);
     OP_TILING_CHECK(
         cumSumUbSize > cumsumUbBudget,
-        OP_LOGE(nodeName,
-                "Cumsum-core UB exceeds budget: used=%uB, budget=%uB, moeExpertNum=%u, sharedExpertRankNum=%u, "
-                "epWorldSize=%u, BS=%u, topK=%u, aivNum=%u.",
-                cumSumUbSize, cumsumUbBudget, info.moeExpertNum, info.sharedExpertRankNum, info.epWorldSize, info.bs,
-                info.k, aivNum),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName,
+                CreateErrorMsg(
+                    "Cumsum-core UB exceeds budget: used=%uB, budget=%uB, moeExpertNum=%u, sharedExpertRankNum=%u, "
+                    "epWorldSize=%u, BS=%u, topK=%u, aivNum=%u.",
+                    cumSumUbSize, cumsumUbBudget, info.moeExpertNum, info.sharedExpertRankNum, info.epWorldSize,
+                    info.bs, info.k, aivNum)
+                    .data()})),
         return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
@@ -2360,14 +2609,23 @@ static ge::graphStatus CheckMteUbSizeA5(const gert::TilingContext* context, cons
     uint32_t aivNum = ascendcPlatform.GetCoreNumAiv();
     uint64_t ubSize = 0;
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
-    OP_TILING_CHECK(aivNum == 0U, OP_LOGE(nodeName, "A5 AIV core count must be positive."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        aivNum == 0U,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{nodeName, "A5 AIV core count must be positive."})),
+        return ge::GRAPH_FAILED);
     const auto& info = tilingData.moeDistributeDispatchV2Info;
     uint64_t sendUb = CalcMteSendUbSize(context, info, config, aivNum, ubSize, nodeName);
     uint64_t waitUb = CalcMteWaitUbSize(context, info, aivNum, nodeName);
-    OP_TILING_CHECK(sendUb > ubSize || waitUb > ubSize,
-                    OP_LOGE(nodeName, "A5 fullmesh_v1 UB exceeds limit: send=%luB, wait=%luB, available=%luB.", sendUb,
-                            waitUb, ubSize),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        sendUb > ubSize || waitUb > ubSize,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName, CreateErrorMsg("A5 fullmesh_v1 UB exceeds limit: send=%luB, wait=%luB, available=%luB.",
+                                         sendUb, waitUb, ubSize)
+                              .data()})),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -2934,7 +3192,7 @@ ge::graphStatus CheckInputParam(gert::TilingContext* context, const char* nodeNa
     // 检查属性的取值是否合法
     OP_TILING_CHECK(CheckAttrs(context, nodeName, *tilingData, localMoeExpertNum, isActiveMask, isSetFullMeshV2,
                                isLayered, config) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Check attr failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Check attr failed."), return ge::GRAPH_FAILED);
 
     uint32_t epRankId = tilingData->moeDistributeDispatchV2Info.epRankId;
     uint32_t sharedExpertRankNum = tilingData->moeDistributeDispatchV2Info.sharedExpertRankNum;
@@ -2944,16 +3202,16 @@ ge::graphStatus CheckInputParam(gert::TilingContext* context, const char* nodeNa
     OP_TILING_CHECK(CheckTensorShape(context, nodeName, *tilingData, quantMode, isScales, isSharedExpert,
                                      hasElasticInfo, isPerformance, static_cast<int64_t>(localMoeExpertNum), isLayered,
                                      config) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Check tensor shape failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Check tensor shape failed."), return ge::GRAPH_FAILED);
 
     if (tilingData->moeDistributeDispatchV2Info.hasExpertScales) {
         const uint32_t aVal = tilingData->moeDistributeDispatchV2Info.a;
         const uint32_t bsVal = tilingData->moeDistributeDispatchV2Info.bs;
         const uint32_t kVal = tilingData->moeDistributeDispatchV2Info.k;
         OP_TILING_CHECK(CheckExpertScales(context, nodeName, bsVal, kVal, config) != ge::GRAPH_SUCCESS,
-                        OP_LOGE(nodeName, "CheckExpertScales failed."), return ge::GRAPH_FAILED);
+                        OP_LOGE_WITHOUT_REPORT(nodeName, "CheckExpertScales failed."), return ge::GRAPH_FAILED);
         OP_TILING_CHECK(CheckExpandScales(context, nodeName, aVal) != ge::GRAPH_SUCCESS,
-                        OP_LOGE(nodeName, "CheckExpandScales failed."), return ge::GRAPH_FAILED);
+                        OP_LOGE_WITHOUT_REPORT(nodeName, "CheckExpandScales failed."), return ge::GRAPH_FAILED);
     }
 
     return ge::GRAPH_SUCCESS;
@@ -2969,7 +3227,9 @@ ge::graphStatus CheckAndSetPlatformInfo(gert::TilingContext* context, MoeDistrib
     uint32_t serverNum = epWorldSize / RANK_NUM_PER_NODE;
     OP_TILING_CHECK(
         (isLayered && ((aivNum < RANK_NUM_PER_NODE) || (aivNum <= 2 * serverNum))),
-        OP_LOGE(nodeName, "Layered should use aiv num greater than 16 and 2 * serverNum, now is %u", aivNum),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            nodeName, "aivNum", std::to_string(aivNum).c_str(),
+            CreateErrorMsg("Layered should use aiv num greater than 16 and 2 * serverNum, now is %u", aivNum).data()),
         return ge::GRAPH_FAILED);
     uint64_t ubSize = 0UL;
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
@@ -3120,7 +3380,10 @@ static bool CheckRoceDispatchUb(const gert::TilingContext* context, MoeDistribut
     const auto window = GetRoceWindowLayout(info, config.roceServerNum);
     OP_TILING_CHECK(
         layout.expertPacketBytes > window.dispatchPacketBytes || layout.serverPacketBytes > window.serverPacketBytes,
-        OP_LOGE(context->GetNodeName(), "ROCE token and scales exceed the shared window record capacity"),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context->GetNodeName(),
+                                      "ROCE token and scales exceed the shared window record capacity"})),
         return false);
     const uint64_t tokensPerRank = info.globalBs / info.epWorldSize;
     const uint64_t idsBytes = AlignRoceBytes(static_cast<uint64_t>(info.bs) * info.k * sizeof(int32_t), 256U);
@@ -3149,10 +3412,13 @@ static bool CheckRoceDispatchUb(const gert::TilingContext* context, MoeDistribut
     info.roceCountMaskBufferNum =
         GetRocePipelineBufferNum(available, countFixed, maskTileBytes + GetRoceFlagBufferBytes(32U));
     info.roceSenderMaskBufferNum = GetRocePipelineBufferNum(available, senderFixed, maskTileBytes);
-    OP_TILING_CHECK(preprocessBytes > poolBytes || poolBytes + residentBytes > available ||
-                        info.roceQuantBufferNum == 0U || info.roceGatherBufferNum == 0U ||
-                        info.roceCountMaskBufferNum == 0U || info.roceSenderMaskBufferNum == 0U,
-                    OP_LOGE(context->GetNodeName(), "ROCE UB insufficient for one pipeline slot"), return false);
+    OP_TILING_CHECK(
+        preprocessBytes > poolBytes || poolBytes + residentBytes > available || info.roceQuantBufferNum == 0U ||
+            info.roceGatherBufferNum == 0U || info.roceCountMaskBufferNum == 0U || info.roceSenderMaskBufferNum == 0U,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context->GetNodeName(), "ROCE UB insufficient for one pipeline slot"})),
+        return false);
     return true;
 }
 
@@ -3162,22 +3428,39 @@ static ge::graphStatus CheckRoceDispatchInputs(const gert::TilingContext* contex
     auto nodeName = context->GetNodeName();
     OP_TILING_CHECK(
         info.aivNum < GetRoceCumsumCores() + GetRoceSenderCores(config.roceServerNum) + 2U,
-        OP_LOGE(nodeName,
-                "ROCE requires 8 Count cores, min(serverNum, 8) token senders, and at least two gather cores"),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName,
+                "ROCE requires 8 Count cores, min(serverNum, 8) token senders, and at least two gather cores"})),
         return ge::GRAPH_FAILED);
     OP_TILING_CHECK(info.globalBs / info.epWorldSize > BS_UPPER_BOUND,
-                    OP_LOGE(nodeName, "ROCE global_bs / ep_world_size must not exceed 512"), return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(info.hasElasticInfo || info.isPerformance,
-                    OP_LOGE(nodeName, "ROCE does not support elastic_info or performance_info"),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{nodeName, "ROCE global_bs / ep_world_size must not exceed 512"})),
                     return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(!info.hasExpertScales, OP_LOGE(nodeName, "ROCE Dispatch requires expert_scales for route weights"),
+    OP_TILING_CHECK(info.hasElasticInfo || info.isPerformance,
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{nodeName, "ROCE does not support elastic_info or performance_info"})),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(!info.hasExpertScales,
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{nodeName, "ROCE Dispatch requires expert_scales for route weights"})),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(info.quantMode == static_cast<uint32_t>(QuantModeA5::STATIC_QUANT) && info.scalesCol != 1U,
-                    OP_LOGE(nodeName, "ROCE source quantization does not support expert-specific static scales"),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            nodeName, "ROCE source quantization does not support expert-specific static scales"})),
                     return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(info.quantMode > static_cast<uint32_t>(QuantModeA5::STATIC_QUANT) && info.scalesCount != 0U,
-                    OP_LOGE(nodeName, "ROCE source quantization does not support expert smooth scales"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        info.quantMode > static_cast<uint32_t>(QuantModeA5::STATIC_QUANT) && info.scalesCount != 0U,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{nodeName, "ROCE source quantization does not support expert smooth scales"})),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -3196,8 +3479,12 @@ static bool CheckRoceLocalCopyUb(const gert::TilingContext* context, MoeDistribu
     const uint64_t slot =
         routeBytes + UB_ALIGN + maskBytes + GetRoceFlagBufferBytes(blocks) + blocks * SPLIT_BLOCK_DATA_SIZE;
     const uint32_t depth = GetRocePipelineBufferNum(std::min(info.totalUbSize, kernelUbBytes), fixed, slot);
-    OP_TILING_CHECK(depth == 0U, OP_LOGE(context->GetNodeName(), "ROCE LocalWindowCopy UB insufficient for one slot"),
-                    return false);
+    OP_TILING_CHECK(
+        depth == 0U,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context->GetNodeName(), "ROCE LocalWindowCopy UB insufficient for one slot"})),
+        return false);
     info.roceCopyBufferNum = depth;
     OP_LOGD(context->GetNodeName(), "ROCE prefetch depths: Quant=%u Count=%u Sender=%u Gather=%u Copy=%u",
             info.roceQuantBufferNum, info.roceCountMaskBufferNum, info.roceSenderMaskBufferNum,
@@ -3212,16 +3499,23 @@ static ge::graphStatus SetRoceDispatchWindow(gert::TilingContext* context, MoeDi
     const auto layout = GetRoceWindowLayout(info, config.roceServerNum);
     const uint64_t reservedBytes = MB_SIZE + static_cast<uint64_t>(info.epWorldSize) * EP_RANK_OFFSET_STEP;
     const uint64_t intraBytes = reservedBytes + 2U * (layout.combineIntraBytes + layout.dispatchIntraBytes);
-    OP_TILING_CHECK(
-        cclBytes == nullptr || *cclBytes < 0 || static_cast<uint64_t>(*cclBytes) < intraBytes ||
-            static_cast<uint64_t>(*cclBytes) / 2U < layout.dispatchInterBytes,
-        OP_LOGE(context->GetNodeName(), "ROCE CCL window requires intra=%lu B, inter Dispatch=%lu B per bank",
-                intraBytes, layout.dispatchInterBytes),
-        return ge::GRAPH_FAILED);
-    info.totalWinSizeEp = static_cast<uint64_t>(*cclBytes) - reservedBytes;
-    OP_TILING_CHECK(info.totalWinSizeEp % 1024U != 0U,
-                    OP_LOGE(context->GetNodeName(), "ROCE requires 512-byte-aligned window banks"),
+    OP_TILING_CHECK(cclBytes == nullptr || *cclBytes < 0 || static_cast<uint64_t>(*cclBytes) < intraBytes ||
+                        static_cast<uint64_t>(*cclBytes) / 2U < layout.dispatchInterBytes,
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            context->GetNodeName(),
+                            CreateErrorMsg("ROCE CCL window requires intra=%lu B, inter Dispatch=%lu B per bank",
+                                           intraBytes, layout.dispatchInterBytes)
+                                .data()})),
                     return ge::GRAPH_FAILED);
+    info.totalWinSizeEp = static_cast<uint64_t>(*cclBytes) - reservedBytes;
+    OP_TILING_CHECK(
+        info.totalWinSizeEp % 1024U != 0U,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context->GetNodeName(), "ROCE requires 512-byte-aligned window banks"})),
+        return ge::GRAPH_FAILED);
     info.roceDispatchOffset = layout.combineIntraBytes;
     return ge::GRAPH_SUCCESS;
 }
@@ -3262,7 +3556,7 @@ static ge::graphStatus FinalizeDispatchTiling(gert::TilingContext* context,
     OP_LOGD(nodeName, "tilingKey is %lu", tilingKey);
     context->SetTilingKey(tilingKey);
     OP_TILING_CHECK(CheckAndSetPlatformInfo(context, &tilingData, isLayered, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Tiling set platformInfo Failed"), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Tiling set platformInfo Failed"), return ge::GRAPH_FAILED);
     // CumSum 最小 tmp 大小
     SetCumsumTmpMinSize(tilingData, localMoeExpertNum, nodeName);
     PrintTilingDataInfo(nodeName, tilingData);
@@ -3278,16 +3572,20 @@ ge::graphStatus MoeDistributeDispatchV2TilingFuncBase::PrepareA3Tiling(gert::Til
     OP_TILING_CHECK(GetAttrAndSetTilingData(context, nodeName, tilingData, state.groupEp, state.groupTp,
                                             state.isSetFullMeshV2, state.isLayered, config) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "GetAttrAndSetTilingData failed."), return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckAndGetOptionalInput(context, nodeName, &tilingData, config, state.isScales, state.isActiveMask,
-                                             state.hasElasticInfo, state.isPerformance) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Check and get optional input param failed."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        CheckAndGetOptionalInput(context, nodeName, &tilingData, config, state.isScales, state.isActiveMask,
+                                 state.hasElasticInfo, state.isPerformance) != ge::GRAPH_SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{nodeName, "Check and get optional input param failed."})),
+        return ge::GRAPH_FAILED);
     state.quantMode = tilingData.moeDistributeDispatchV2Info.quantMode;
     OP_TILING_CHECK(
         CheckQuantModeMatchScales(context, nodeName, state.isScales, state.quantMode, config) == ge::GRAPH_FAILED,
-        OP_LOGE(nodeName, "Check quant mode match scales failed."), return ge::GRAPH_FAILED);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "scales", "invalid", "Check quant mode match scales failed."),
+        return ge::GRAPH_FAILED);
     if (config.isMc2Context) {
         OP_TILING_CHECK(CheckMc2Context(context, nodeName, config) != ge::GRAPH_SUCCESS,
-                        OP_LOGE(nodeName, "Tiling check context failed."), return ge::GRAPH_FAILED);
+                        OP_LOGE_WITHOUT_REPORT(nodeName, "Tiling check context failed."), return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -3304,7 +3602,7 @@ ge::graphStatus MoeDistributeDispatchV2TilingFuncBase::CheckA3TilingInputs(
     OP_TILING_CHECK(CheckInputParam(context, nodeName, state.isActiveMask, state.isScales, state.hasElasticInfo,
                                     state.isPerformance, state.quantMode, state.localMoeExpertNum, state.isLayered,
                                     state.isSetFullMeshV2, &tilingData, config) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Tiling check input param failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Tiling check input param failed."), return ge::GRAPH_FAILED);
     const bool selectFullMeshByWindow = IsA5DefaultCommAlg(context, config, state.isLayered);
     tilingData.moeDistributeDispatchV2Info.rswBufferSize = 0UL;
     tilingData.moeDistributeDispatchV2Info.rswBufferIdx = RSW_BUFFER_TIER_COUNT;
@@ -3355,7 +3653,9 @@ ge::graphStatus MoeDistributeDispatchV2TilingFuncBase::FinalizeA3Tiling(gert::Ti
                         CalTilingKey(state.isScales, state.quantMode, state.isSetFullMeshV2, state.isLayered);
     OP_TILING_CHECK(FinalizeDispatchTiling(context, tilingData, tilingKey, state.isLayered, nodeName,
                                            config.isMc2Context, state.localMoeExpertNum) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Finalize dispatch tiling failed"), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "Finalize dispatch tiling failed"})),
+                    return ge::GRAPH_FAILED);
     if (config.isRoce) {
         return CheckRoceDispatchTiling(context, tilingData.moeDistributeDispatchV2Info, config, state.isScales);
     }
@@ -3365,11 +3665,17 @@ ge::graphStatus MoeDistributeDispatchV2TilingFuncBase::FinalizeA3Tiling(gert::Ti
 ge::graphStatus MoeDistributeDispatchV2TilingFuncBase::MoeDistributeDispatchA3TilingFuncImplPublic(
     gert::TilingContext* context, DispatchV2Config& config)
 {
-    OP_TILING_CHECK(context == nullptr, OP_LOGE("MoeDistributeDispatchV2", "Fail to get tiling context."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        context == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{"MoeDistributeDispatchV2", "Fail to get tiling context."})),
+        return ge::GRAPH_FAILED);
     const char* nodeName = context->GetNodeName();
-    OP_TILING_CHECK(nodeName == nullptr, OP_LOGE("MoeDistributeDispatchV2", "Fail to get nodeName."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        nodeName == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{"MoeDistributeDispatchV2", "Fail to get nodeName."})),
+        return ge::GRAPH_FAILED);
     MoeDistributeDispatchV2TilingData* tilingData = context->GetTilingData<MoeDistributeDispatchV2TilingData>();
     OP_TILING_CHECK(tilingData == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "tilingData"), return ge::GRAPH_FAILED);
     A3TilingState state;

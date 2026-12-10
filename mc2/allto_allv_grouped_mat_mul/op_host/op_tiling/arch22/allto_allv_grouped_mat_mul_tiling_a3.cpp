@@ -97,11 +97,18 @@ ge::graphStatus FillAivTiling(gert::TilingContext* context)
     auto* raw = context->GetRawTilingData();
     OP_TILING_CHECK(
         raw == nullptr || raw->GetData() == nullptr || raw->GetCapacity() < sizeof(AlltoAllvGmmAivTilingData),
-        OP_LOGE(nodeName, "AIV tiling buffer actual=%zu required=%zu.",
-                raw == nullptr ? static_cast<size_t>(0U) : raw->GetCapacity(), sizeof(AlltoAllvGmmAivTilingData)),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{nodeName,
+                                      CreateErrorMsg("AIV tiling buffer actual=%zu required=%zu.",
+                                                     raw == nullptr ? static_cast<size_t>(0U) : raw->GetCapacity(),
+                                                     sizeof(AlltoAllvGmmAivTilingData))
+                                          .data()})),
         return ge::GRAPH_FAILED);
     OP_TILING_CHECK(context->SetScheduleMode(AIV_SCHEDULE_MODE) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Failed to set AIV schedule mode."), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "Failed to set AIV schedule mode."})),
+                    return ge::GRAPH_FAILED);
 
     auto* tilingData = context->GetTilingData<AlltoAllvGmmAivTilingData>();
     OP_TILING_CHECK(tilingData == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "tilingData"), return ge::GRAPH_FAILED);
@@ -124,8 +131,11 @@ ge::graphStatus FillAivTiling(gert::TilingContext* context)
         return ge::GRAPH_FAILED);
 
     fe::PlatFormInfos* platformInfo = context->GetPlatformInfo();
-    OP_TILING_CHECK(platformInfo == nullptr, OP_LOGE(nodeName, "AIV platform information is null."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        platformInfo == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{nodeName, "AIV platform information is null."})),
+        return ge::GRAPH_FAILED);
     std::string socVersion;
     (void)platformInfo->GetPlatformResWithLock("version", "Short_SoC_version", socVersion);
     const bool is910C = socVersion == "Ascend910_93";
@@ -346,7 +356,11 @@ ge::graphStatus FillAivTiling(gert::TilingContext* context)
     uint64_t ubSize = 0U;
     platform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
     const uint32_t blockDim = platform.CalcTschBlockDim(aivNum, aicNum, aivNum);
-    OP_TILING_CHECK(blockDim == 0U, OP_LOGE(nodeName, "AIV mixed block dimension is zero."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        blockDim == 0U,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{nodeName, "AIV mixed block dimension is zero."})),
+        return ge::GRAPH_FAILED);
     context->SetBlockDim(blockDim);
 
     auto& gmmInfo = tilingData->gmmInfo;
@@ -381,7 +395,9 @@ ge::graphStatus FillAivTiling(gert::TilingContext* context)
 
     SetCocTiling(gmmInfo.M, gmmInfo.K, gmmInfo.N, ubSize, tilingData->gmmCocTiling);
     OP_TILING_CHECK(tilingData->gmmCocTiling.ubMoveNum == 0U,
-                    OP_LOGE(nodeName, "UB is too small for two AIV copy buffers and metadata."),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{nodeName, "UB is too small for two AIV copy buffers and metadata."})),
                     return ge::GRAPH_FAILED);
     if (hasMmX) {
         SetCocTiling(mmM, mmK, mmN, ubSize, tilingData->mmCocTiling);
@@ -391,8 +407,12 @@ ge::graphStatus FillAivTiling(gert::TilingContext* context)
     AlltoAllvGroupedMatMulAiv::WorkspaceLayout workspace = {};
     OP_TILING_CHECK(!AlltoAllvGroupedMatMulAiv::BuildWorkspaceLayout(
                         static_cast<uint64_t>(outputM), static_cast<uint64_t>(inputK), AIV_INPUT_BYTES, workspace),
-                    OP_LOGE(nodeName, "Failed to build AIV workspace layout for A=%lld and H1=%lld.",
-                            static_cast<long long>(outputM), static_cast<long long>(inputK)),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            nodeName, CreateErrorMsg("Failed to build AIV workspace layout for A=%lld and H1=%lld.",
+                                                     static_cast<long long>(outputM), static_cast<long long>(inputK))
+                                          .data()})),
                     return ge::GRAPH_FAILED);
     tilingData->recvTokenOffset = 0U;
     tilingData->userWorkspaceSize = workspace.totalBytes;
@@ -404,17 +424,24 @@ ge::graphStatus FillAivTiling(gert::TilingContext* context)
     OP_TILING_CHECK(
         !AlltoAllvGroupedMatMulAiv::SafeAddU64(AIV_SYSTEM_WORKSPACE_SIZE, workspace.totalBytes, totalWorkspaceBytes) ||
             totalWorkspaceBytes > std::numeric_limits<size_t>::max(),
-        OP_LOGE(nodeName, "AIV workspace size overflow."), return ge::GRAPH_FAILED);
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{nodeName, "AIV workspace size overflow."})),
+        return ge::GRAPH_FAILED);
     workspaceSizes[0] = static_cast<size_t>(totalWorkspaceBytes);
 
     AlltoAllvGroupedMatMulAiv::RuntimeControlLayout control = {};
     OP_TILING_CHECK(
         !AlltoAllvGroupedMatMulAiv::BuildRuntimeControlLayout(gmmInfo.rankSize, gmmInfo.expertPerRank, control),
-        OP_LOGE(nodeName, "Failed to build AIV runtime control layout."), return ge::GRAPH_FAILED);
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{nodeName, "Failed to build AIV runtime control layout."})),
+        return ge::GRAPH_FAILED);
     AlltoAllvGroupedMatMulAiv::A2avWindowLayout window = {};
-    OP_TILING_CHECK(!AlltoAllvGroupedMatMulAiv::BuildWindowLayout(
-                        static_cast<uint64_t>(inputM), static_cast<uint64_t>(inputK), countNum, control, 0U, window),
-                    OP_LOGE(nodeName, "Failed to build AIV HCCL window layout."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        !AlltoAllvGroupedMatMulAiv::BuildWindowLayout(static_cast<uint64_t>(inputM), static_cast<uint64_t>(inputK),
+                                                      countNum, control, 0U, window),
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{nodeName, "Failed to build AIV HCCL window layout."})),
+        return ge::GRAPH_FAILED);
     uint64_t actualWindowBytes = 0U;
     const bool windowQuerySucceeded =
         mc2tiling::GetCclBufferSize(group, &actualWindowBytes, nodeName) == ge::GRAPH_SUCCESS;
@@ -446,11 +473,16 @@ ge::graphStatus FillAivTiling(gert::TilingContext* context)
     const uint32_t opType = is910C ? AIV_ALLTOALL_OP_TYPE : AIV_MULTIPUT_OP_TYPE;
     const std::string algConfig = is910C ? "AlltoAll=level0:fullmesh;level1:pairwise" : "MultiPut=level0:fullmesh";
     AscendC::Mc2CcTilingConfig commConfig(group, opType, algConfig);
-    OP_TILING_CHECK(commConfig.SetCommEngine(Mc2Comm::ENGINE_MTE) != 0U,
-                    OP_LOGE(nodeName, "Failed to select MTE communication engine."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        commConfig.SetCommEngine(Mc2Comm::ENGINE_MTE) != 0U,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{nodeName, "Failed to select MTE communication engine."})),
+        return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         commConfig.GetTiling(tilingData->hcclInitTiling) != 0U || commConfig.GetTiling(tilingData->hcclCcTiling) != 0U,
-        OP_LOGE(nodeName, "Failed to generate AIV HCCL tiling."), return ge::GRAPH_FAILED);
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{nodeName, "Failed to generate AIV HCCL tiling."})),
+        return ge::GRAPH_FAILED);
 
     OP_LOGI(nodeName,
             "AIV tiling: rank=%u, expert=%u, maxExpertM=%u, K=%u, N=%u, blockDim=%u, workspace=%lu, is910C=%u.",

@@ -857,7 +857,10 @@ static bool CheckInputAndSetTilingData(gert::TilingContext* context, const char*
                                               "The value of quant_mode does not support static quant"),
         return false);
     if (config.allowMxQuantMode && IsMxQuantMode(quantMode)) {
-        OP_TILING_CHECK(isScales, OP_LOGE(nodeName, "scales must be absent in MX/MX_CLIP modes"), return false);
+        OP_TILING_CHECK(isScales,
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "scales", "invalid",
+                                                              "scales must be absent in MX/MX_CLIP modes"),
+                        return false);
     } else {
         OP_TILING_CHECK((isScales && (quantMode == NO_SCALES)) || ((!isScales) && (quantMode == STATIC_SCALES)),
                         OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
@@ -973,8 +976,13 @@ static ge::graphStatus SetHcommCfg(const gert::TilingContext* context, Attention
         return ge::GRAPH_FAILED);
     const char* ascendHome = std::getenv("ASCEND_HOME_PATH");
     if (ascendHome == nullptr || ascendHome[0] == '\0') {
-        OP_LOGE(context->GetNodeName(),
-                "SetHcommCfg failed: required environment variable ASCEND_HOME_PATH is absent or empty");
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(),
+                               "SetHcommCfg failed: required environment variable ASCEND_HOME_PATH is absent or empty");
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                context->GetNodeName(),
+                "SetHcommCfg failed: required environment variable ASCEND_HOME_PATH is absent or empty"}));
         return ge::GRAPH_FAILED;
     }
     AscendC::Mc2CcTilingConfig mc2CcTilingConfig(group, opType1, algConfigAllToAllStr);

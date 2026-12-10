@@ -43,7 +43,9 @@ ge::graphStatus MatmulAllReduceTilingA5::SetMc2HcommAllReduce(const char* groupN
     const std::string algConfig = "AllReduce=level0:fullmesh";
     AscendC::Mc2CcTilingConfig mc2CcTilingConfig(groupName, opType, algConfig, reduceType, dataType, dataType);
     uint8_t commMode = 0;
-    OP_TILING_CHECK(GetAndConvertCommMode(commMode), OP_LOGE(opName_, "Get commMode failed."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(GetAndConvertCommMode(commMode),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "commMode", "invalid", "Get commMode failed."),
+                    return ge::GRAPH_FAILED);
     if (commMode == Mc2Comm::COMM_MODE_AICPU) {
         mc2CcTilingConfig.SetCommEngine(Mc2Comm::ENGINE_AICPU);
     } else if (commMode == Mc2Comm::COMM_MODE_CCU) {
@@ -52,12 +54,18 @@ ge::graphStatus MatmulAllReduceTilingA5::SetMc2HcommAllReduce(const char* groupN
             return ge::GRAPH_FAILED;
         }
     }
-    OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(matmulAllReduce910TilingData_.mc2InitTiling),
-                    OP_LOGE(opName_, "Get mc2InitTiling from matmulAllReduce910TilingData failed."),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(matmulAllReduce910TilingData_.mc2CcTiling),
-                    OP_LOGE(opName_, "Get mc2CcTiling from matmulAllReduce910TilingData failed."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        mc2CcTilingConfig.GetTiling(matmulAllReduce910TilingData_.mc2InitTiling),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, "Get mc2InitTiling from matmulAllReduce910TilingData failed."})),
+        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        mc2CcTilingConfig.GetTiling(matmulAllReduce910TilingData_.mc2CcTiling),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, "Get mc2CcTiling from matmulAllReduce910TilingData failed."})),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -70,25 +78,36 @@ ge::graphStatus MatmulAllReduceTilingA5::SetMc2HcommTwoShot(const char* groupNam
     const std::string algConfig2 = "AllGather=level0:fullmesh";
     AscendC::Mc2CcTilingConfig mc2CcTilingConfig(groupName, opType1, algConfig1, reduceType, dataType, dataType);
     uint8_t commMode = 0;
-    OP_TILING_CHECK(GetAndConvertCommMode(commMode), OP_LOGE(opName_, "Get commMode failed."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(GetAndConvertCommMode(commMode),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "commMode", "invalid", "Get commMode failed."),
+                    return ge::GRAPH_FAILED);
     if (commMode == Mc2Comm::COMM_MODE_AICPU) {
         mc2CcTilingConfig.SetCommEngine(Mc2Comm::ENGINE_AICPU);
     } else if (commMode == Mc2Comm::COMM_MODE_CCU) {
         mc2CcTilingConfig.SetCommEngine(Mc2Comm::ENGINE_CCU_SCHED);
     }
-    OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(matmulAllReduce910TilingData_.mc2InitTiling),
-                    OP_LOGE(opName_, "Get mc2InitTiling from MatmulAllReduce910TilingDataA5 failed."),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(matmulAllReduce910TilingData_.mc2CcTiling),
-                    OP_LOGE(opName_, "Get mc2CcTiling from MatmulAllReduce910TilingDataA5 failed."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        mc2CcTilingConfig.GetTiling(matmulAllReduce910TilingData_.mc2InitTiling),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, "Get mc2InitTiling from MatmulAllReduce910TilingDataA5 failed."})),
+        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        mc2CcTilingConfig.GetTiling(matmulAllReduce910TilingData_.mc2CcTiling),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, "Get mc2CcTiling from MatmulAllReduce910TilingDataA5 failed."})),
+        return ge::GRAPH_FAILED);
     mc2CcTilingConfig.SetGroupName(groupName);
     mc2CcTilingConfig.SetOpType(opType2);
     mc2CcTilingConfig.SetAlgConfig(algConfig2);
     mc2CcTilingConfig.SetReduceType(reduceType, dataType, dataType);
-    OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(matmulAllReduce910TilingData_.mc2CcTilingComm),
-                    OP_LOGE(opName_, "Get mc2CcTilingComm from MatmulAllReduce910TilingDataA5 failed."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        mc2CcTilingConfig.GetTiling(matmulAllReduce910TilingData_.mc2CcTilingComm),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, "Get mc2CcTilingComm from MatmulAllReduce910TilingDataA5 failed."})),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -99,7 +118,8 @@ ge::graphStatus MatmulAllReduceTilingA5::SetMc2Hcomm()
     const uint32_t reduceType = HcclReduceOp::HCCL_REDUCE_SUM;
     if (isUseA2APath) {
         OP_TILING_CHECK(SetMc2HcommTwoShot(groupName, reduceType) != ge::GRAPH_SUCCESS,
-                        OP_LOGE(opName_, "MatmulAllReduceTilingA5 set Mc2Hcomm config By SetMc2HcommTwoShot failed."),
+                        OP_LOGE_WITHOUT_REPORT(
+                            opName_, "MatmulAllReduceTilingA5 set Mc2Hcomm config By SetMc2HcommTwoShot failed."),
                         return ge::GRAPH_FAILED);
     } else {
         OP_TILING_CHECK(SetMc2HcommAllReduce(groupName, reduceType) != ge::GRAPH_SUCCESS,
@@ -217,16 +237,22 @@ ge::graphStatus MatmulAllReduceTilingA5::PostTiling()
             sizeof(MatmulAllReduce910TilingDataA5), context_->GetRawTilingData()->GetCapacity());
     context_->GetRawTilingData()->SetDataSize(sizeof(MatmulAllReduce910TilingDataA5));
 
-    OP_TILING_CHECK(
-        (sizeof(MatmulAllReduce910TilingDataA5) % sizeof(uint64_t)) != 0,
-        OP_LOGE(opName_, "tiling data size[%zu] is not aligned to 8", sizeof(MatmulAllReduce910TilingDataA5)),
-        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK((sizeof(MatmulAllReduce910TilingDataA5) % sizeof(uint64_t)) != 0,
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{opName_, CreateErrorMsg("tiling data size[%zu] is not aligned to 8",
+                                                                          sizeof(MatmulAllReduce910TilingDataA5))
+                                                               .data()})),
+                    return ge::GRAPH_FAILED);
 
     errno_t ret =
         memcpy_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),
                  reinterpret_cast<void*>(&matmulAllReduce910TilingData_), sizeof(MatmulAllReduce910TilingDataA5));
     if (ret != EOK) {
-        OP_LOGE(context_->GetNodeName(), "Memcpy_s failed, ret=%d.", ret);
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "Memcpy_s failed, ret=%d.", ret);
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{context_->GetNodeName(),
+                                                            CreateErrorMsg("Memcpy_s failed, ret=%d.", ret).data()}));
         return ge::GRAPH_FAILED;
     }
 
@@ -242,15 +268,22 @@ ge::graphStatus MatmulAllReduceTilingA5::Do910Tiling()
     OP_LOGD(opName_, "Start to execute DoMatmulV3Tiling!");
     // 获取芯片平台信息
     auto platformInfo = context_->GetPlatformInfo();
-    OP_TILING_CHECK(platformInfo == nullptr, OP_LOGE(opName_, "Get platform info failed."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(platformInfo == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "Get platform info failed."})),
+                    return ge::GRAPH_FAILED);
     // 获取compileInfo
     OP_TILING_CHECK(mc2_matmul_v3_advanced::InitCompileInfo(platformInfo, &compileInfo_) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(opName_, "Init compile info failed."), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "Init compile info failed."})),
+                    return ge::GRAPH_FAILED);
 
     // 根据芯片型号获取策略模板
     std::vector<int32_t> priorities;
     OP_TILING_CHECK(mc2tiling::NewGetMatmulV3PriorityPolicy(npuArch_, priorities, opName_) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(opName_, "Get mmv3 priority policy failed."), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "Get mmv3 priority policy failed."})),
+                    return ge::GRAPH_FAILED);
     Mc2MMRegisterCfg registerCfg{"Mc2MatMulV3", npuArch_, priorities};
     mc2tiling::NewUpdateMatmulV3Args(mmV3Args_, args_, opName_);
     mmV3Args_.hasBias = false; // bias 移至 vec epilogue 累加，关闭 matmul bias（不改第三方代码）
@@ -278,7 +311,7 @@ ge::graphStatus MatmulAllReduceTilingA5::DoMatmulV3Tiling(Mc2MatmulHelper::Mc2Ma
     tilingCfg.SetRankDim(args_.rankDim);
     tilingCfg.SetMatMulV3TilingData(tilingData);
     if (Mc2MMTilingRegistry::GetInstance().DoTilingImpl(context_, tilingCfg, registerCfg) != ge::GRAPH_SUCCESS) {
-        OP_LOGE(opName_, "Failed to do MatmulV3Tiling.");
+        OP_LOGE_WITHOUT_REPORT(opName_, "Failed to do MatmulV3Tiling.");
         return ge::GRAPH_FAILED;
     }
 

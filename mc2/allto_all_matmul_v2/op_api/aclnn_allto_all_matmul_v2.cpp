@@ -194,7 +194,7 @@ extern "C" aclnnStatus AlltoAllMatmulV2GetWorkspaceSize(
         groupSize, const_cast<char*>(effectiveCommMode), precisionMode, output, alltoAllOutOptional, workspaceSize,
         executor);
     if (ret != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_INNER, "aclnnInnerAlltoAllMatmulV2GetWorkspaceSize failed, ret=%d", ret);
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER, "aclnnInnerAlltoAllMatmulV2GetWorkspaceSize failed, ret=%d", ret);
     }
 
     OP_LOGD("AlltoAllMatmulV2GetWorkspaceSize end: workspaceSize=%lu", *workspaceSize);
@@ -211,7 +211,7 @@ extern "C" aclnnStatus AlltoAllMatmulV2(void* workspace, uint64_t workspaceSize,
     }
     aclnnStatus ret = aclnnInnerAlltoAllMatmulV2(workspace, workspaceSize, executor, stream);
     if (ret != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_INNER, "aclnnInnerAlltoAllMatmulV2 failed, ret=%d", ret);
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER, "aclnnInnerAlltoAllMatmulV2 failed, ret=%d", ret);
         return ACLNN_ERR_INNER;
     }
 

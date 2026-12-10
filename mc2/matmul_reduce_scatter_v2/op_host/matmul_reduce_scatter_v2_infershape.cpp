@@ -69,7 +69,10 @@ static ge::graphStatus InferDataTypeMatmulReduceScatterV2(gert::InferDataTypeCon
         yDtype = static_cast<ge::DataType>(*yDtypePtr);
     }
     if (x1Dtype == Ops::Transformer::DT_HIFLOAT4 && yDtype != ge::DT_FLOAT16 && yDtype != ge::DT_BF16) {
-        OP_LOGE(context->GetNodeName(), "HiFP4 only supports float16 or bfloat16 output.");
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "HiFP4 only supports float16 or bfloat16 output.");
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context->GetNodeName(), "HiFP4 only supports float16 or bfloat16 output."}));
         return ge::GRAPH_FAILED;
     }
     context->SetOutputDataType(INDEX_OUT, yDtype);

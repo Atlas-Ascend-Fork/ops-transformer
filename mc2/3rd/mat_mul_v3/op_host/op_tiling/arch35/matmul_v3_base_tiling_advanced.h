@@ -53,7 +53,12 @@ protected:
             return ge::GRAPH_FAILED;
         }
         if (compileInfo_.aicNum == 0UL) {
-            OP_LOGE(context_->GetNodeName(), "compileInfo.aicNum is 0");
+            const std::string reason =
+                "The compile info reports aicNum = 0, so no AIC core is available for the tiling.";
+            OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "%s", reason.c_str());
+            const std::vector<const char*> keys = {"opName", "reason"};
+            const std::vector<const char*> values = {context_->GetNodeName(), reason.c_str()};
+            REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
             return ge::GRAPH_FAILED;
         }
         return ge::GRAPH_SUCCESS;
@@ -124,7 +129,11 @@ protected:
             tiling.tilingDataSize = sizeof(Mc2BatchMatMulV3TilingData);
         }
         if (getTilingRet == ge::GRAPH_FAILED) {
-            OP_LOGE(context_->GetNodeName(), "Get tiling data from api failed");
+            const std::string reason = "Failed to get the tiling data from the matmul tiling API.";
+            OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "%s", reason.c_str());
+            const std::vector<const char*> keys = {"opName", "reason"};
+            const std::vector<const char*> values = {context_->GetNodeName(), reason.c_str()};
+            REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
             return ge::GRAPH_FAILED;
         }
         if (cfg_.needUpdate) {
@@ -154,7 +163,12 @@ protected:
                                        context_->GetRawTilingData()->GetCapacity() - i * TILINGDATA_OFFSET,
                                        tiling.tilingData, tiling.tilingDataSize);
                 if (ret != EOK) {
-                    OP_LOGE(context_->GetNodeName(), "memcpy_s failed, ret=%d", ret);
+                    const std::string reason =
+                        "Failed to serialize the tiling data: memcpy_s returned " + std::to_string(ret) + ".";
+                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "%s", reason.c_str());
+                    const std::vector<const char*> keys = {"opName", "reason"};
+                    const std::vector<const char*> values = {context_->GetNodeName(), reason.c_str()};
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
                     return ge::GRAPH_FAILED;
                 }
             }
@@ -164,7 +178,12 @@ protected:
             errno_t ret = memcpy_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),
                                    tiling.tilingData, tiling.tilingDataSize);
             if (ret != EOK) {
-                OP_LOGE(context_->GetNodeName(), "memcpy_s failed, ret=%d", ret);
+                const std::string reason =
+                    "Failed to serialize the tiling data: memcpy_s returned " + std::to_string(ret) + ".";
+                OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "%s", reason.c_str());
+                const std::vector<const char*> keys = {"opName", "reason"};
+                const std::vector<const char*> values = {context_->GetNodeName(), reason.c_str()};
+                REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
                 return ge::GRAPH_FAILED;
             }
             context_->GetRawTilingData()->SetDataSize(tiling.tilingDataSize);
@@ -191,15 +210,22 @@ protected:
                                dtypeMap_.at(args_.biasType));
             }
         } catch (const std::out_of_range& e) {
-            OP_LOGE(args_.opName, "Mc2MatMulV3 Set Type Failed! %d, %d, %d, %d", static_cast<int32_t>(args_.aType),
-                    static_cast<int32_t>(args_.bType), static_cast<int32_t>(args_.cType),
-                    static_cast<int32_t>(args_.biasType));
+            OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+                args_.opName, "a, b, c, bias",
+                (Ops::Base::ToString(args_.aType) + ", " + Ops::Base::ToString(args_.bType) + ", " +
+                 Ops::Base::ToString(args_.cType) + ", " + Ops::Base::ToString(args_.biasType))
+                    .c_str(),
+                "The dtypes of a, b, c and bias must be supported by the matmul tiling API.");
             return ge::GRAPH_FAILED;
         }
 
         mm.SetBufferSpace(compileInfo_.l1Size, compileInfo_.l0CSize, compileInfo_.ubSize);
         if (mm.GetTiling(tCubeTiling) == -1) {
-            OP_LOGE(args_.opName, "Mc2MatMulV3 Get Tiling Failed!");
+            const std::string reason = "The matmul tiling API failed to give a cube tiling result.";
+            OP_LOGE_WITHOUT_REPORT(args_.opName, "%s", reason.c_str());
+            const std::vector<const char*> keys = {"opName", "reason"};
+            const std::vector<const char*> values = {args_.opName, reason.c_str()};
+            REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
             return ge::GRAPH_FAILED;
         }
         return ge::GRAPH_SUCCESS;

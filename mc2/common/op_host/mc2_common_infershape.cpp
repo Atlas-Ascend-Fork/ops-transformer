@@ -23,13 +23,19 @@ void ReportInferTypeMetadata(const char* opName, const char* detail)
 {
     const std::string reason =
         std::string(detail) + "; actual=null, expected=materialized inference metadata. Rebuild the inference context";
-    OP_LOGE(opName, "%s", reason.c_str());
+    OP_LOGE_WITHOUT_REPORT(opName, "%s", reason.c_str());
+    const std::vector<const char*> keys = {"opName", "reason"};
+    const std::vector<const char*> values = {opName, reason.c_str()};
+    REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
 }
 
 void ReportMc2InferShapeFailure(const char* opName, const std::string& reason)
 {
     const char* name = opName == nullptr ? "Mc2InferShape" : opName;
-    OP_LOGE(name, "%s", reason.c_str());
+    OP_LOGE_WITHOUT_REPORT(name, "%s", reason.c_str());
+    const std::vector<const char*> keys = {"opName", "reason"};
+    const std::vector<const char*> values = {name, reason.c_str()};
+    REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
 }
 } // namespace
 
@@ -217,12 +223,14 @@ ge::graphStatus AllGatherMatmulCommonInferShape(gert::InferShapeContext* context
 {
     CommParas commParas;
     OP_CHECK_IF(AllGatherMatmulInferYShape(context, commParas) != GRAPH_SUCCESS,
-                OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "InferShapeAllGatherMatmul inferYshape execute failed."),
+                ReportMc2InferShapeFailure(context->GetNodeName(),
+                                           "InferShapeAllGatherMatmul: failed to infer the shape of output y."),
                 return GRAPH_FAILED);
 
     OP_CHECK_IF(
         AllGatherMatmulInferGatherOutShape(context, commParas, gatherIndex) != GRAPH_SUCCESS,
-        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "InferShapeAllGatherMatmul inferGatherOutShape execute failed."),
+        ReportMc2InferShapeFailure(context->GetNodeName(),
+                                   "InferShapeAllGatherMatmul: failed to infer the shape of output gather_out."),
         return GRAPH_FAILED);
 
     return GRAPH_SUCCESS;

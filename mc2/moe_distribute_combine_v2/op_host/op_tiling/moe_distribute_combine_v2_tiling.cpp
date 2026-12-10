@@ -267,7 +267,10 @@ static ge::graphStatus GetSharedAttrAndSetTilingData(const gert::TilingContext* 
     int64_t sharedExpertRankNum = *sharedExpertRankNumPtr;
     int64_t epWorldSize = *epWorldSizePtr;
     OP_TILING_CHECK(config.isRoce && sharedExpertRankNum > 0,
-                    OP_LOGE(nodeName, "ROCE does not support shared experts: sharedExpertRankNum must be 0"),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            nodeName, "ROCE does not support shared experts: sharedExpertRankNum must be 0"})),
                     return ge::GRAPH_FAILED);
     if (isLayered) {
         OP_TILING_CHECK(
@@ -1925,12 +1928,17 @@ static ge::graphStatus CheckRoceInputs(const gert::TilingContext* context, const
                                        const CombineV2Config& config)
 {
     auto nodeName = context->GetNodeName();
-    OP_TILING_CHECK(tiling.hasSharedExpertX, OP_LOGE(nodeName, "ROCE does not support shared_expert_x"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        tiling.hasSharedExpertX,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{nodeName, "ROCE does not support shared_expert_x"})),
+        return ge::GRAPH_FAILED);
     const uint32_t unsupportedInputs[] = {config.elasticInfoIndex, config.performanceInfoIndex};
     for (uint32_t index : unsupportedInputs) {
         OP_TILING_CHECK(context->GetOptionalInputShape(index) != nullptr,
-                        OP_LOGE(nodeName, "ROCE does not support optional input at index %u", index),
+                        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                            nodeName, "optionalInput",
+                            CreateErrorMsg("ROCE does not support optional input at index %u", index).data()),
                         return ge::GRAPH_FAILED);
     }
     OP_TILING_CHECK(tiling.globalBs / tiling.epWorldSize > BS_UPPER_BOUND,
@@ -1969,17 +1977,25 @@ static ge::graphStatus CheckRoceInterServerWindow(const gert::TilingContext* con
     const uint64_t receiveSlots = tokensPerRank * (tiling.enablePreReduce ? config.roceServerNum : commSlots);
     // A single-SGE group includes holes, so its span is bounded by the full per-rank capacity.
     const uint64_t tokensPerWrite = tiling.enablePreReduce ? tokensPerRank : 1U;
-    OP_TILING_CHECK(tokensPerWrite * layout.interServerBlocks * 512U >= (uint64_t{1} << 31U),
-                    OP_LOGE(context->GetNodeName(), "ROCE grouped Write payload must be smaller than 2 GiB"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        tokensPerWrite * layout.interServerBlocks * 512U >= (uint64_t{1} << 31U),
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{context->GetNodeName(),
+                                                            "ROCE grouped Write payload must be smaller than 2 GiB"})),
+        return ge::GRAPH_FAILED);
     const uint64_t notifyBytes =
         AlignRoceBytes(config.roceServerNum * AlignRoceBytes(tokensPerRank, 8U) * sizeof(uint64_t), 512U);
     const uint64_t combineBytes = (sendSlots + receiveSlots) * layout.interServerBlocks * 512U + notifyBytes;
     const uint64_t dispatchBytes = GetRoceWindowLayout(tiling, config.roceServerNum).dispatchInterBytes;
-    OP_TILING_CHECK(dispatchBytes + combineBytes > windowBytes / BUFFER_NUM,
-                    OP_LOGE(context->GetNodeName(), "ROCE bank=%lu B, Dispatch reserve=%lu B, Combine=%lu B",
-                            windowBytes / BUFFER_NUM, dispatchBytes, combineBytes),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        dispatchBytes + combineBytes > windowBytes / BUFFER_NUM,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context->GetNodeName(),
+                                      CreateErrorMsg("ROCE bank=%lu B, Dispatch reserve=%lu B, Combine=%lu B",
+                                                     windowBytes / BUFFER_NUM, dispatchBytes, combineBytes)
+                                          .data()})),
+        return ge::GRAPH_FAILED);
     tiling.roceCombineOffset = windowBytes / BUFFER_NUM - combineBytes;
     return ge::GRAPH_SUCCESS;
 }
@@ -1995,13 +2011,20 @@ static ge::graphStatus CheckRoceWindow(const gert::TilingContext* context, MoeDi
     const uint64_t bankBytes = window.combineIntraBytes + window.dispatchIntraBytes;
     const uint64_t reservedBytes = MB_SIZE + static_cast<uint64_t>(tiling.epWorldSize) * EP_RANK_OFFSET_STEP;
     const uint64_t requiredBytes = reservedBytes + BUFFER_NUM * bankBytes;
-    OP_TILING_CHECK(*cclBytes < 0 || static_cast<uint64_t>(*cclBytes) < requiredBytes,
-                    OP_LOGE(nodeName, "ROCE ccl_buffer_size=%ld B, requires at least %lu B for %u servers", *cclBytes,
-                            requiredBytes, config.roceServerNum),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        *cclBytes < 0 || static_cast<uint64_t>(*cclBytes) < requiredBytes,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName, CreateErrorMsg("ROCE ccl_buffer_size=%ld B, requires at least %lu B for %u servers",
+                                         *cclBytes, requiredBytes, config.roceServerNum)
+                              .data()})),
+        return ge::GRAPH_FAILED);
     tiling.totalWinSizeEp = static_cast<uint64_t>(*cclBytes) - reservedBytes;
     OP_TILING_CHECK(tiling.totalWinSizeEp % (BUFFER_NUM * 512U) != 0U,
-                    OP_LOGE(nodeName, "ROCE requires each window bank to be 512-byte aligned"),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{nodeName, "ROCE requires each window bank to be 512-byte aligned"})),
                     return ge::GRAPH_FAILED);
     return CheckRoceInterServerWindow(context, tiling, config, layout, static_cast<uint64_t>(*cclBytes));
 }
@@ -2170,9 +2193,13 @@ static bool CheckRoceUb(const gert::TilingContext* context, MoeDistributeCombine
     auto nodeName = context->GetNodeName();
     const uint64_t sendCores = std::min<uint64_t>(config.roceServerNum, 8U);
     const uint64_t forwardCores = tiling.aivNum - tiling.aivNum / 2U;
-    OP_TILING_CHECK(forwardCores <= sendCores,
-                    OP_LOGE(nodeName, "ROCE requires Scatter and Gather cores in addition to inter-server send cores"),
-                    return false);
+    OP_TILING_CHECK(
+        forwardCores <= sendCores,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName, "ROCE requires Scatter and Gather cores in addition to inter-server send cores"})),
+        return false);
     tiling.bufferNum = BUFFER_NUM;
     tiling.roceScatterBufferNum = BUFFER_NUM;
     tiling.roceScatterInputBufferNum = BUFFER_NUM;
@@ -2194,10 +2221,15 @@ static bool CheckRoceUb(const gert::TilingContext* context, MoeDistributeCombine
     const uint64_t senderFlagBytes = flagCount * sizeof(uint64_t) + AlignRoceBytes(flagCount / 8U);
     const uint64_t senderBytes = senderFlagBytes + senderMapsBytes + hcommBytes + batchBytes;
     const uint64_t available = std::min<uint64_t>(tiling.totalUbSize, 248U * 1024U);
-    OP_TILING_CHECK(std::max({scatterBytes, gatherBytes, finalBytes, senderBytes}) > available,
-                    OP_LOGE(nodeName, "ROCE UB=%lu B, needs Scatter=%lu, Gather=%lu, final=%lu, sender=%lu B",
-                            available, scatterBytes, gatherBytes, finalBytes, senderBytes),
-                    return false);
+    OP_TILING_CHECK(
+        std::max({scatterBytes, gatherBytes, finalBytes, senderBytes}) > available,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName, CreateErrorMsg("ROCE UB=%lu B, needs Scatter=%lu, Gather=%lu, final=%lu, sender=%lu B",
+                                         available, scatterBytes, gatherBytes, finalBytes, senderBytes)
+                              .data()})),
+        return false);
     SetRocePipelineBuffers(tiling, layout, available, scatterBytes, gatherBytes, finalBytes, config.roceServerNum);
     OP_LOGD(nodeName, "ROCE buffers: Scatter input=%u packet=%u, Gather input=%u packet=%u, final input=%u output=%u",
             tiling.roceScatterInputBufferNum, tiling.roceScatterBufferNum, tiling.roceGatherInputBufferNum,
@@ -2996,7 +3028,9 @@ ge::graphStatus MoeDistributeCombineV2TilingFuncBase::MoeDistributeCombineA3Tili
     if (config.isRoce) {
         const auto& info = tilingData->moeDistributeCombineV2Info;
         OP_TILING_CHECK(info.globalBs == 0U || info.globalBs % info.epWorldSize != 0U,
-                        OP_LOGE(nodeName, "ROCE combine requires a nonzero integral common BS"),
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{nodeName, "ROCE combine requires a nonzero integral common BS"})),
                         return ge::GRAPH_FAILED);
         tilingKey = GET_TPL_TILING_KEY(commQuantMode, TILINGKEY_TPL_ROCE, TILINGKEY_TPL_A5);
     }

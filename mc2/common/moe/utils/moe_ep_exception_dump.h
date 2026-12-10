@@ -26,13 +26,13 @@ inline void MoeEpExceptionImpl(aclrtExceptionInfo* args, void* userdata, const c
 {
     (void)userdata;
     if (args == nullptr || op == nullptr) {
-        OP_LOGE(OP_NAME, "Moe EP exception args or op is null.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Moe EP exception args or op is null.");
         return;
     }
 
     auto getArgsFunc = GetAclrtGetArgsFromExceptionInfoFunc();
     if (getArgsFunc == nullptr) {
-        OP_LOGE(OP_NAME, "Failed to load aclrtGetArgsFromExceptionInfo function.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to load aclrtGetArgsFromExceptionInfo function.");
         return;
     }
 
@@ -40,14 +40,14 @@ inline void MoeEpExceptionImpl(aclrtExceptionInfo* args, void* userdata, const c
     uint32_t devArgsLen = 0U;
     aclError ret = getArgsFunc(args, &devArgsPtr, &devArgsLen);
     if (ret != ACL_SUCCESS) {
-        OP_LOGE(OP_NAME, "aclrtGetArgsFromExceptionInfo failed for %s. ret=%d", op, ret);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtGetArgsFromExceptionInfo failed for %s. ret=%d", op, ret);
         return;
     }
 
     uint64_t contextAddr = 0UL;
     ret = aclrtMemcpy(&contextAddr, sizeof(contextAddr), devArgsPtr, sizeof(contextAddr), ACL_MEMCPY_DEVICE_TO_HOST);
     if (ret != ACL_SUCCESS) {
-        OP_LOGE(OP_NAME, "aclrtMemcpy Moe EP context address failed for %s. ret=%d", op, ret);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy Moe EP context address failed for %s. ret=%d", op, ret);
         return;
     }
 
@@ -55,7 +55,7 @@ inline void MoeEpExceptionImpl(aclrtExceptionInfo* args, void* userdata, const c
     ret = aclrtMemcpy(&context, sizeof(context), reinterpret_cast<void*>(contextAddr), sizeof(context),
                       ACL_MEMCPY_DEVICE_TO_HOST);
     if (ret != ACL_SUCCESS) {
-        OP_LOGE(OP_NAME, "aclrtMemcpy MoeCommContext failed for %s. ret=%d", op, ret);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy MoeCommContext failed for %s. ret=%d", op, ret);
         return;
     }
 
@@ -65,7 +65,7 @@ inline void MoeEpExceptionImpl(aclrtExceptionInfo* args, void* userdata, const c
     ret = aclrtMemcpy(metadataBuffer.data(), metadataBuffer.size(), reinterpret_cast<void*>(winBase),
                       metadataBuffer.size(), ACL_MEMCPY_DEVICE_TO_HOST);
     if (ret != ACL_SUCCESS) {
-        OP_LOGE(OP_NAME, "aclrtMemcpy Moe EP metadata failed for %s rank %u. ret=%d", op, epRankId, ret);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy Moe EP metadata failed for %s rank %u. ret=%d", op, epRankId, ret);
         return;
     }
 
@@ -73,12 +73,12 @@ inline void MoeEpExceptionImpl(aclrtExceptionInfo* args, void* userdata, const c
     std::memcpy(&metadata, metadataBuffer.data(), sizeof(metadata));
     auto getDumpPathFunc = GetAcldumpGetPathFunc();
     if (getDumpPathFunc == nullptr) {
-        OP_LOGE(OP_NAME, "Failed to load acldumpGetPath function for %s.", op);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to load acldumpGetPath function for %s.", op);
         return;
     }
     const char* dumpPath = getDumpPathFunc(acldumpType::AIC_ERR_BRIEF_DUMP);
     if (dumpPath == nullptr) {
-        OP_LOGE(OP_NAME, "acldumpGetPath returned null for %s.", op);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "acldumpGetPath returned null for %s.", op);
         return;
     }
 
@@ -86,7 +86,7 @@ inline void MoeEpExceptionImpl(aclrtExceptionInfo* args, void* userdata, const c
     const std::string filePrefix = GenDumpFileName(args, op) + "." + std::to_string(epRankId);
     if (DumpToFile(dumpPath, filePrefix + ".metadata.bin", deviceId, metadataBuffer.data(), metadataBuffer.size()) !=
         0) {
-        OP_LOGE(OP_NAME, "Failed to write Moe EP metadata for %s rank %u.", op, epRankId);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to write Moe EP metadata for %s rank %u.", op, epRankId);
         return;
     }
 
@@ -102,14 +102,14 @@ inline void MoeEpExceptionImpl(aclrtExceptionInfo* args, void* userdata, const c
         ret = aclrtMemcpy(regionBuffer.data(), regionBuffer.size(), reinterpret_cast<void*>(winBase + region.offset),
                           regionBuffer.size(), ACL_MEMCPY_DEVICE_TO_HOST);
         if (ret != ACL_SUCCESS) {
-            OP_LOGE(OP_NAME, "aclrtMemcpy Moe EP region %s failed for %s rank %u. ret=%d", REGION_NAMES[regionIndex],
-                    op, epRankId, ret);
+            OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy Moe EP region %s failed for %s rank %u. ret=%d",
+                                   REGION_NAMES[regionIndex], op, epRankId, ret);
             return;
         }
         if (DumpToFile(dumpPath, filePrefix + "." + REGION_NAMES[regionIndex] + ".bin", deviceId, regionBuffer.data(),
                        regionBuffer.size()) != 0) {
-            OP_LOGE(OP_NAME, "Failed to write Moe EP region %s for %s rank %u.", REGION_NAMES[regionIndex], op,
-                    epRankId);
+            OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to write Moe EP region %s for %s rank %u.",
+                                   REGION_NAMES[regionIndex], op, epRankId);
             return;
         }
     }

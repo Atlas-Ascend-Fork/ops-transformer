@@ -45,7 +45,10 @@ ge::graphStatus MatmulAllReduceTiling310General::DoOpTiling()
     }
 
     auto platformInfo = context_->GetPlatformInfo();
-    OP_TILING_CHECK(platformInfo == nullptr, OP_LOGE(opName_, "fail to get platform info"), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(platformInfo == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "fail to get platform info"})),
+                    return ge::GRAPH_FAILED);
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     matmul_tiling::MultiCoreMatmulTiling mmTile(ascendcPlatform);
     enableL2Cache_ = true;

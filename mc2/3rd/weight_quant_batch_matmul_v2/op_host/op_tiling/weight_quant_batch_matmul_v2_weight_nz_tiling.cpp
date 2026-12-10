@@ -687,19 +687,28 @@ ge::graphStatus Mc2WeightQuantBatchMatmulV2WeightNz::InstantiateTilingData()
             new (std::nothrow) Mc2WeightQuantBatchMatmulV2NzTilingData());
         tilingData_ = tilingDataManager_.get();
     }
-    OP_TILING_CHECK(tilingData_ == nullptr, OP_LOGE(inputParams_.opName, "failed to instantiate tilingData"),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(context_->GetRawTilingData()->GetCapacity() < tilingDataSize,
-                    OP_LOGE(inputParams_.opName, "tiling data capacity %zu < actual tiling data size %zu",
-                            context_->GetRawTilingData()->GetCapacity(), tilingDataSize),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        tilingData_ == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{inputParams_.opName, "failed to instantiate tilingData"})),
+        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        context_->GetRawTilingData()->GetCapacity() < tilingDataSize,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{inputParams_.opName,
+                                      CreateErrorMsg("tiling data capacity %zu < actual tiling data size %zu",
+                                                     context_->GetRawTilingData()->GetCapacity(), tilingDataSize)
+                                          .data()})),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus Mc2WeightQuantBatchMatmulV2WeightNz::DoOpTiling()
 {
     OP_TILING_CHECK(InstantiateTilingData() == ge::GRAPH_FAILED,
-                    OP_LOGE(inputParams_.opName, "unable to get pointer of tiling data"), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "unable to get pointer of tiling data"),
+                    return ge::GRAPH_FAILED);
 
     // 优先从cache中获取Tiling
     if (inputParams_.groupSize > 0) {
@@ -736,8 +745,12 @@ ge::graphStatus Mc2WeightQuantBatchMatmulV2WeightNz::DoOpTiling()
 
     tilingData_->biasWithBatch = static_cast<uint32_t>(inputParams_.biasWithBatch);
     OP_CHECK_IF(!GetMatMulTiling(),
-                OP_LOGE(inputParams_.opName, "failed to get mm tiling for mnk[%lu, %lu, %lu]", inputParams_.mSize,
-                        inputParams_.nSize, inputParams_.kSize),
+                REPORT_PREDEFINED_ERR_MSG(
+                    "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                    (std::vector<const char*>{inputParams_.opName,
+                                              CreateErrorMsg("failed to get mm tiling for mnk[%lu, %lu, %lu]",
+                                                             inputParams_.mSize, inputParams_.nSize, inputParams_.kSize)
+                                                  .data()})),
                 return ge::GRAPH_FAILED);
     GetL1tiling();
     GetL1Pingpong(); // 判断A/B在L1上是否开DB_BUFFER
@@ -826,7 +839,10 @@ void Mc2WeightQuantBatchMatmulV2WeightNz::InitCompileInfo()
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
     compileInfoPtr_ = std::unique_ptr<Mc2WeightQuantBatchMatmulV2CompileInfo>(
         new (std::nothrow) Mc2WeightQuantBatchMatmulV2CompileInfo());
-    OP_TILING_CHECK(compileInfoPtr_ == nullptr, OP_LOGE(context_->GetNodeName(), "failed to instantiate compile info"),
+    OP_TILING_CHECK(compileInfoPtr_ == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{context_->GetNodeName(), "failed to instantiate compile info"})),
                     return);
 
     compileInfoPtr_->aivNum = ascendcPlatform.GetCoreNumAiv();
@@ -1349,9 +1365,13 @@ ge::graphStatus Mc2WeightQuantBatchMatmulV2WeightNz::PostTiling()
 {
     size_t tilingDataSize = sizeof(Mc2WeightQuantBatchMatmulV2TilingData);
     OP_LOGD(inputParams_.opName, "final tiling data size: %zu", tilingDataSize);
-    OP_CHECK_IF(tilingDataSize % sizeof(uint64_t) != 0,
-                OP_LOGE(inputParams_.opName, "tiling data size[%zu] not aligned to 8", tilingDataSize),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        tilingDataSize % sizeof(uint64_t) != 0,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                inputParams_.opName, CreateErrorMsg("tiling data size[%zu] not aligned to 8", tilingDataSize).data()})),
+        return ge::GRAPH_FAILED);
 
     context_->GetRawTilingData()->SetDataSize(tilingDataSize);
     uint32_t usedAicNum = tilingData_->cubeBlockDimM * tilingData_->cubeBlockDimN;
@@ -1361,7 +1381,10 @@ ge::graphStatus Mc2WeightQuantBatchMatmulV2WeightNz::PostTiling()
     errno_t ret = memcpy_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),
                            tilingData_, tilingDataSize);
     if (ret != EOK) {
-        OP_LOGE(context_->GetNodeName(), "memcpy_s failed, ret=%d", ret);
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "memcpy_s failed, ret=%d", ret);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context_->GetNodeName(), CreateErrorMsg("memcpy_s failed, ret=%d", ret).data()}));
         return ge::GRAPH_FAILED;
     }
     PrintCVTilingData(true);

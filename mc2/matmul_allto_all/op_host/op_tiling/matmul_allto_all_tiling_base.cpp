@@ -166,10 +166,20 @@ ge::graphStatus MatmulAllToAllTilingBase::TileCommAndCompute()
         const ge::graphStatus ret =
             AdjustCutResultForCCU(mCutMMAlltoAll, contextInfo.args_.mValue, commSize, opName_, HCCL_MAX_TOTAL_TILES);
         if (ret != ge::GRAPH_SUCCESS) {
-            OP_LOGE(opName_,
-                    "The communication data volume exceeds the HCCL CCU limit: single communication must not "
-                    "exceed 256MB, total tasks must not exceed %lu.",
-                    HCCL_MAX_TOTAL_TILES);
+            OP_LOGE_WITHOUT_REPORT(
+                opName_,
+                "The communication data volume exceeds the HCCL CCU limit: single communication must not "
+                "exceed 256MB, total tasks must not exceed %lu.",
+                HCCL_MAX_TOTAL_TILES);
+            REPORT_PREDEFINED_ERR_MSG(
+                "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                (std::vector<const char*>{
+                    opName_,
+                    CreateErrorMsg(
+                        "The communication data volume exceeds the HCCL CCU limit: single communication must not "
+                        "exceed 256MB, total tasks must not exceed %lu.",
+                        HCCL_MAX_TOTAL_TILES)
+                        .data()}));
             return ge::GRAPH_FAILED;
         }
     }

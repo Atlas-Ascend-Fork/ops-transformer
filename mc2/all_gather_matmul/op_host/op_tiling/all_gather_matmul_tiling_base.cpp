@@ -379,7 +379,9 @@ ge::graphStatus AllGatherMatmulTilingBase::SetMatmulTilingAllGatherMatmul(
             PrintTilingData(tilingData.localL2Tiling);
         }
     } else {
-        OP_LOGE(context->GetNodeName(), "args.cmdType error %d", static_cast<int>(args.cmdType));
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+            context->GetNodeName(), "cmdType", std::to_string(static_cast<int>(args.cmdType)).c_str(),
+            CreateErrorMsg("args.cmdType error %d", static_cast<int>(args.cmdType)).data());
         return ge::GRAPH_FAILED;
     }
 
@@ -437,7 +439,10 @@ static ge::graphStatus CalcMatmulTiling(mc2tiling::TilingArgs& args, ::TCubeTili
                                        ", N=" + std::to_string(nValue) + ", K=" + std::to_string(kValue) +
                                        ", AIC cores=" + std::to_string(args.aicCoreNum) +
                                        "; check the selected matmul tiling configuration and platform resources";
-            OP_LOGE("AllGatherMatmul", "%s", detail.c_str());
+            OP_LOGE_WITHOUT_REPORT("AllGatherMatmul", "%s", detail.c_str());
+            REPORT_PREDEFINED_ERR_MSG(
+                "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                (std::vector<const char*>{"AllGatherMatmul", CreateErrorMsg("%s", detail.c_str()).data()}));
             return ge::GRAPH_FAILED;
         }
     }
@@ -511,10 +516,15 @@ static ge::graphStatus MC2SetWorkspace(gert::TilingContext* context, Mc2Tiling::
     size_t* workspaces = context->GetWorkspaceSizes(1);
     OP_TILING_CHECK(
         workspaces == nullptr,
-        OP_LOGE(context->GetNodeName(),
-                "MC2SetWorkspace: missing workspace holder; required workspace count=1; rebuild the tiling context "
-                "with the required metadata; actual workspace count=%s",
-                std::to_string(context->GetWorkspaceNum()).c_str()),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                context->GetNodeName(),
+                CreateErrorMsg(
+                    "MC2SetWorkspace: missing workspace holder; required workspace count=1; rebuild the tiling context "
+                    "with the required metadata; actual workspace count=%s",
+                    std::to_string(context->GetWorkspaceNum()).c_str())
+                    .data()})),
         return ge::GRAPH_FAILED);
     uint64_t storageA = GetStorage_a(tilingData, args);
 
@@ -584,7 +594,13 @@ ge::graphStatus AllGatherMatmulTilingBase::InitHcclParam(const gert::TilingConte
     mc2CcTilingConfig.SetSkipBufferWindowCopy(skipBufferWindowCopy);
     const auto initRet = mc2CcTilingConfig.GetTiling(tilingData->mc2InitTiling);
     if (initRet != 0) {
-        OP_LOGE(context->GetNodeName(), "MC2 tiling initialization failed: GetTiling(init) returned %u", initRet);
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "MC2 tiling initialization failed: GetTiling(init) returned %u",
+                               initRet);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                context->GetNodeName(),
+                CreateErrorMsg("MC2 tiling initialization failed: GetTiling(init) returned %u", initRet).data()}));
         return ge::GRAPH_FAILED;
     }
     const auto commRet = mc2CcTilingConfig.GetTiling(tilingData->mc2CcTiling);
@@ -608,9 +624,12 @@ static ge::graphStatus GetCommInputParams(const gert::TilingContext* context, co
     auto gatherIndexPtr = attrs->GetAttrPointer<int64_t>(index++);
     auto commTurnPtr = attrs->GetAttrPointer<int64_t>(index++);
     OP_TILING_CHECK(commTurnPtr == nullptr,
-                    OP_LOGE(context->GetNodeName(),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            context->GetNodeName(),
                             "InitAllGatherCommParams: defaulted comm_turn attribute is absent from RuntimeAttrs; "
-                            "rebuild the tiling context with the required metadata"),
+                            "rebuild the tiling context with the required metadata"})),
                     return ge::GRAPH_FAILED);
     commTurn = *commTurnPtr;
 
@@ -653,8 +672,11 @@ ge::graphStatus AllGatherMatmulTilingBase::InitAllGatherCommParams(gert::TilingC
 
     SetSocParam(tilingData, group_);
 
-    OP_TILING_CHECK(SetCommAlg(*tilingData) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(context->GetNodeName(), " Set comm algorithm failed."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        SetCommAlg(*tilingData) != ge::GRAPH_SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{context->GetNodeName(), " Set comm algorithm failed."})),
+        return ge::GRAPH_FAILED);
     OP_LOGI(context->GetNodeName(), " Communication algorithm is %u.", tilingData->socParam.commAlg);
 
     if (CheckValidRank(tilingData, VALID_RANK, context, rankSize) == ge::GRAPH_FAILED) {

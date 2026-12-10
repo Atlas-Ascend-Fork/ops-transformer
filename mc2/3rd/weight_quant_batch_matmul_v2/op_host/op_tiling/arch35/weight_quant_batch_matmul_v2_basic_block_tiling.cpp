@@ -226,11 +226,19 @@ double Mc2WeightQuantBatchMatmulV2BasicBlockTiling::GetMte2BW(int64_t baseM, int
 {
     // 估算V100平台当前分核条件下的综合MTE2带宽
     if (platformParam_.hbmBW <= 0.0 || platformParam_.l2BW <= 0.0 || platformParam_.blockNum <= 0L) {
-        OP_LOGE(
+        OP_LOGE_WITHOUT_REPORT(
             opName_,
             "Invalid platformParam_, hbmBW/l2BW/blockNum must be greater than 0, in fact they are hbmBW: %lf, l2BW: "
             "%lf, blockNum: %ld",
             platformParam_.hbmBW, platformParam_.l2BW, platformParam_.blockNum);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_,
+                                      CreateErrorMsg("Invalid platformParam_, hbmBW/l2BW/blockNum must be greater than "
+                                                     "0, in fact they are hbmBW: %lf, l2BW: "
+                                                     "%lf, blockNum: %ld",
+                                                     platformParam_.hbmBW, platformParam_.l2BW, platformParam_.blockNum)
+                                          .data()}));
         return 0;
     }
     double denominator =
@@ -240,8 +248,16 @@ double Mc2WeightQuantBatchMatmulV2BasicBlockTiling::GetMte2BW(int64_t baseM, int
          static_cast<double>(baseN) * static_cast<double>(mDim * nDim - nDim) * bByteSize_) /
             platformParam_.l2BW;
     if (denominator <= 0.0) {
-        OP_LOGE(opName_, "Invalid denominator, denominator must be greater than 0, in fact it is denominator: %lf",
-                denominator);
+        OP_LOGE_WITHOUT_REPORT(
+            opName_, "Invalid denominator, denominator must be greater than 0, in fact it is denominator: %lf",
+            denominator);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName_, CreateErrorMsg(
+                             "Invalid denominator, denominator must be greater than 0, in fact it is denominator: %lf",
+                             denominator)
+                             .data()}));
         return 0;
     }
     double res = (static_cast<double>(mDim * nDim) *
@@ -808,14 +824,22 @@ bool Mc2WeightQuantBatchMatmulV2BasicBlockTiling::ValidateTilingResult() const
 {
     OP_TILING_CHECK(
         basicBlockParam_.mDim * basicBlockParam_.nDim * basicBlockParam_.kDim > platformParam_.blockNum,
-        OP_LOGE(opName_, "Invalid block dim, mDim: %ld, nDim: %ld, kDim: %ld, maxDimNum: %ld", basicBlockParam_.mDim,
-                basicBlockParam_.nDim, basicBlockParam_.kDim, platformParam_.blockNum),
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            opName_, "blockDim", "invalid",
+            CreateErrorMsg("Invalid block dim, mDim: %ld, nDim: %ld, kDim: %ld, maxDimNum: %ld", basicBlockParam_.mDim,
+                           basicBlockParam_.nDim, basicBlockParam_.kDim, platformParam_.blockNum)
+                .data()),
         return false);
 
     OP_TILING_CHECK(
         GetL1LoadSize(basicBlockParam_.basicBlock, basicBlockParam_.l1Param) > platformParam_.l1Size,
-        OP_LOGE(opName_, "The load size exceeds L1 buffer limit, load size: %ld, L1 buffer size: %ld",
-                GetL1LoadSize(basicBlockParam_.basicBlock, basicBlockParam_.l1Param), platformParam_.l1Size),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName_, CreateErrorMsg("The load size exceeds L1 buffer limit, load size: %ld, L1 buffer size: %ld",
+                                        GetL1LoadSize(basicBlockParam_.basicBlock, basicBlockParam_.l1Param),
+                                        platformParam_.l1Size)
+                             .data()})),
         return false);
 
     int64_t a2Size = static_cast<int64_t>(basicBlockParam_.basicBlock.baseM * basicBlockParam_.basicBlock.baseK *
@@ -825,19 +849,27 @@ bool Mc2WeightQuantBatchMatmulV2BasicBlockTiling::ValidateTilingResult() const
 
     OP_TILING_CHECK(
         a2Size > platformParam_.l0aSize || b2Size > platformParam_.l0bSize || a2Size == 0 || b2Size == 0,
-        OP_LOGE(opName_,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            opName_, "loadSize", "invalid",
+            CreateErrorMsg(
                 "The load size may exceed L0 buffer limit, L0A load size: %ld, L0B load size: %ld, L0 buffer size: %ld",
-                a2Size, b2Size, platformParam_.l0aSize),
+                a2Size, b2Size, platformParam_.l0aSize)
+                .data()),
         return false);
 
     int64_t stepKMax = CeilDiv(basicBlockParam_.singleK, basicBlockParam_.basicBlock.baseK);
 
-    OP_TILING_CHECK((basicBlockParam_.l1Param.stepKa < stepKMax && basicBlockParam_.l1Param.stepKb < stepKMax) &&
-                        (basicBlockParam_.l1Param.stepKa % basicBlockParam_.l1Param.stepKb > 0 &&
-                         basicBlockParam_.l1Param.stepKb % basicBlockParam_.l1Param.stepKa > 0),
-                    OP_LOGE(opName_, "Invalid stepK, stepKa (%ld) should be divisible by stepKb (%ld) or otherwise",
-                            basicBlockParam_.l1Param.stepKa, basicBlockParam_.l1Param.stepKb),
-                    return false);
+    OP_TILING_CHECK(
+        (basicBlockParam_.l1Param.stepKa < stepKMax && basicBlockParam_.l1Param.stepKb < stepKMax) &&
+            (basicBlockParam_.l1Param.stepKa % basicBlockParam_.l1Param.stepKb > 0 &&
+             basicBlockParam_.l1Param.stepKb % basicBlockParam_.l1Param.stepKa > 0),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName_, CreateErrorMsg("Invalid stepK, stepKa (%ld) should be divisible by stepKb (%ld) or otherwise",
+                                        basicBlockParam_.l1Param.stepKa, basicBlockParam_.l1Param.stepKb)
+                             .data()})),
+        return false);
 
     return true;
 }

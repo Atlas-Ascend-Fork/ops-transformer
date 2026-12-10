@@ -99,11 +99,14 @@ ge::graphStatus Mc2QuantBatchMatmulV3TilingBase::GetShapeAttrsInfo()
 
     inputParams_.opName = context_->GetNodeName();
     OPS_LOG_D(inputParams_.opName, "TilingContext: %s", Ops::Transformer::DebugTilingContext(context_).c_str());
-    OP_TILING_CHECK(CheckContext() != ge::GRAPH_SUCCESS, OP_LOGE(inputParams_.opName, "Invalid context."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        CheckContext() != ge::GRAPH_SUCCESS,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opName, "context", "invalid", "Invalid context."),
+        return ge::GRAPH_FAILED);
 
     OP_TILING_CHECK(!AnalyzeAttrs() || !AnalyzeDtype() || !AnalyzeInputs(),
-                    OP_LOGE(inputParams_.opName, "Fail to analyze context info."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "Fail to analyze context info."),
+                    return ge::GRAPH_FAILED);
     auto transA_str = inputParams_.transA ? "true" : "false";
     auto transB_str = inputParams_.transB ? "true" : "false";
     auto hasBias_str = inputParams_.hasBias ? "true" : "false";
@@ -125,7 +128,10 @@ ge::graphStatus Mc2QuantBatchMatmulV3TilingBase::CheckContext()
     auto outputShape = context_->GetOutputShape(0);
     auto outputDesc = context_->GetOutputDesc(0);
     auto attrs = context_->GetAttrs();
-    OP_TILING_CHECK(attrs == nullptr, OP_LOGE(inputParams_.opName, "Function context_->GetAttrs() failed!"),
+    OP_TILING_CHECK(attrs == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{inputParams_.opName, "Function context_->GetAttrs() failed!"})),
                     return ge::GRAPH_FAILED);
     auto dtypeAttr = attrs->GetAttrPointer<int64_t>(0);
 
@@ -140,10 +146,15 @@ ge::graphStatus Mc2QuantBatchMatmulV3TilingBase::CheckContext()
     OPS_CHECK_NULL_WITH_CONTEXT(context_, dtypeAttr);
     OPS_CHECK_NULL_WITH_CONTEXT(context_, context_->GetRawTilingData());
     OPS_CHECK_NULL_WITH_CONTEXT(context_, context_->GetRawTilingData()->GetData());
-    OP_TILING_CHECK(context_->GetRawTilingData()->GetCapacity() < tilingDataSize_,
-                    OP_LOGE(inputParams_.opName, "context tiling data capacity %zu < actual tiling data size %zu.",
-                            context_->GetRawTilingData()->GetCapacity(), tilingDataSize_),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        context_->GetRawTilingData()->GetCapacity() < tilingDataSize_,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{inputParams_.opName,
+                                      CreateErrorMsg("context tiling data capacity %zu < actual tiling data size %zu.",
+                                                     context_->GetRawTilingData()->GetCapacity(), tilingDataSize_)
+                                          .data()})),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -201,7 +212,10 @@ bool Mc2QuantBatchMatmulV3TilingBase::AnalyzeDtype()
     isUbQuant_ = inputParams_.cDtype == ge::DT_BF16 || pertokenScaleDesc != nullptr;
     SetFormat();
 
-    OP_TILING_CHECK(!CheckDtype(), OP_LOGE(inputParams_.opName, "CheckDtype failed!"), return false);
+    OP_TILING_CHECK(
+        !CheckDtype(),
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(inputParams_.opName, "dtype", "invalid", "CheckDtype failed!"),
+        return false);
     return true;
 }
 
@@ -429,7 +443,7 @@ bool Mc2QuantBatchMatmulV3TilingBase::SetQuantMode(const gert::Shape& scaleShape
     bool isFp8Hif8Input = inputParams_.aDtype == ge::DT_HIFLOAT8 || isFp8Input;
     if (!SetX1QuantMode(x1QuantMode, isFp8Hif8Input, pertokenShape) ||
         !SetX2QuantMode(x2QuantMode, isFp8Hif8Input, scaleShape)) {
-        OP_LOGE(inputParams_.opName, "Get quantification of x1/x2 failed.");
+        OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "Get quantification of x1/x2 failed.");
         return false;
     }
     inputParams_.isPerChannel = x2QuantMode == BasicQuantMode::PERCHANNEL_MODE;
@@ -438,12 +452,14 @@ bool Mc2QuantBatchMatmulV3TilingBase::SetQuantMode(const gert::Shape& scaleShape
     inputParams_.isPertoken = x1QuantMode == BasicQuantMode::PERTOKEN_MODE;
     inputParams_.isMxPerGroup = x1QuantMode == BasicQuantMode::MX_PERGROUP_MODE && x1QuantMode == x2QuantMode;
     inputParams_.isPerBlock = x1QuantMode == BasicQuantMode::PERBLOCK_MODE;
-    OP_TILING_CHECK(
-        !(inputParams_.isPerChannel || inputParams_.isDoubleScale || inputParams_.isPerTensor ||
-          inputParams_.isPertoken || inputParams_.isMxPerGroup || inputParams_.isPerBlock),
-        OP_LOGE(inputParams_.opName, "Unexpected quantification, quantification of x1: %s, quantification of x2: %s",
-                QuantModeToString(x1QuantMode).c_str(), QuantModeToString(x2QuantMode).c_str()),
-        return false);
+    OP_TILING_CHECK(!(inputParams_.isPerChannel || inputParams_.isDoubleScale || inputParams_.isPerTensor ||
+                      inputParams_.isPertoken || inputParams_.isMxPerGroup || inputParams_.isPerBlock),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        inputParams_.opName, "quantMode", "invalid",
+                        CreateErrorMsg("Unexpected quantification, quantification of x1: %s, quantification of x2: %s",
+                                       QuantModeToString(x1QuantMode).c_str(), QuantModeToString(x2QuantMode).c_str())
+                            .data()),
+                    return false);
     return true;
 }
 
@@ -679,7 +695,9 @@ void Mc2QuantBatchMatmulV3TilingBase::InitCompileInfo()
 {
     auto platformInfoPtr = context_->GetPlatformInfo();
     if (platformInfoPtr == nullptr) {
-        OP_LOGE(context_->GetNodeName(), "platformInfoPtr is null");
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "platformInfoPtr is null");
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{context_->GetNodeName(), "platformInfoPtr is null"}));
         return;
     }
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
@@ -709,9 +727,12 @@ bool Mc2QuantBatchMatmulV3TilingBase::SetPlatformInfoForTiling()
     // mc2和qbmm把compileInfo都赋值给compileInfo_，后续硬件信息可以直接从compileInfo_中获取
     if (!compileInfoInit_) {
         auto mmCompileInfo = reinterpret_cast<const Mc2QuantBatchMatmulV3CompileInfo*>(context_->GetCompileInfo());
-        OP_TILING_CHECK(mmCompileInfo == nullptr,
-                        OP_LOGE(inputParams_.opName, "quant_batch_matmul_v3_tiling GetCompileInfo is null"),
-                        return false);
+        OP_TILING_CHECK(
+            mmCompileInfo == nullptr,
+            REPORT_PREDEFINED_ERR_MSG(
+                "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                (std::vector<const char*>{inputParams_.opName, "quant_batch_matmul_v3_tiling GetCompileInfo is null"})),
+            return false);
         compileInfo_ = *mmCompileInfo;
     }
     OP_LOGE_IF(compileInfo_.aicNum <= 0, false, inputParams_.opName, "coreNum <= 0");

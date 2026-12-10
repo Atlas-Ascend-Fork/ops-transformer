@@ -35,7 +35,7 @@ ge::graphStatus Mc2BatchMatMulV3Tiling::DoTiling()
     }
     Mc2MatMulV3BatchInfo tempBatchInfo;
     OP_TILING_CHECK((GetBatchInfo(*context_, args_, tempBatchInfo) != ge::GRAPH_SUCCESS),
-                    OP_LOGE(args_.opName, "GetBatchInfo failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(args_.opName, "GetBatchInfo failed."), return ge::GRAPH_FAILED);
     args_.batchInfo = &tempBatchInfo;
     Mc2MatMulTilingCfg tilingCfg(false, context_->GetCompileInfo(), static_cast<void*>(&args_));
     OPS_CHECK_NULL_WITH_CONTEXT(context_, tilingCfg.compileInfo);
@@ -159,7 +159,7 @@ ge::graphStatus Mc2BatchMatMulV3Tiling::GetBatchInfo(const gert::TilingContext& 
         return ge::GRAPH_FAILED;
     }
     OP_TILING_CHECK((GetBmmBiasInfo(context, args, batchInfo) != ge::GRAPH_SUCCESS),
-                    OP_LOGE(args_.opName, "GetBmmBiasInfo failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(args_.opName, "GetBmmBiasInfo failed."), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 

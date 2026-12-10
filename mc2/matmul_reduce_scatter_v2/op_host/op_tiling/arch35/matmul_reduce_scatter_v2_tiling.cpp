@@ -108,7 +108,10 @@ ge::graphStatus MatmulReduceScatterV2Tiling::TrySetupPeerOnly(const char* group,
     mc2CcTilingConfig.SetAlgConfig(PEER_ONLY_ALGORITHM);
     // The paired PeerOnly Matmul kernel writes the local contribution directly to output.
     OP_TILING_CHECK(mc2CcTilingConfig.SetSkipLocalRankCopy(1) != 0,
-                    OP_LOGE(opName_, "SetSkipLocalRankCopy failed for peer-only MMRS"), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{opName_, "SetSkipLocalRankCopy failed for peer-only MMRS"})),
+                    return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -161,16 +164,20 @@ ge::graphStatus MatmulReduceScatterV2Tiling::SetMc2Hcomm()
                   args_.rankDim == PEER_ONLY_RANK_SIZE && mc2tiling::Mc2TilingUtils::GetDebugMode() == 0;
     if (isPeerOnly_) {
         OP_TILING_CHECK(TrySetupPeerOnly(group, commEngine, mc2CcTilingConfig) == ge::GRAPH_FAILED,
-                        OP_LOGE(opName_, "TrySetupPeerOnly failed"), return ge::GRAPH_FAILED);
+                        OP_LOGE_WITHOUT_REPORT(opName_, "TrySetupPeerOnly failed"), return ge::GRAPH_FAILED);
     } else {
         OP_TILING_CHECK(SelectAndSetCommAlgo(group, commEngine, mc2CcTilingConfig) == ge::GRAPH_FAILED,
-                        OP_LOGE(opName_, "TrySetupPeerOnly failed"), return ge::GRAPH_FAILED);
+                        OP_LOGE_WITHOUT_REPORT(opName_, "SelectAndSetCommAlgo failed"), return ge::GRAPH_FAILED);
     }
     OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(matmulReduceScatterV2TilingData_->mc2InitTiling) != 0,
-                    OP_LOGE(opName_, "mc2CcTilingConfig GetTiling mc2InitTiling failed"), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "hcclTiling", "invalid",
+                                                          "mc2CcTilingConfig GetTiling mc2InitTiling failed"),
+                    return ge::GRAPH_FAILED);
 
     OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(matmulReduceScatterV2TilingData_->mc2CcTiling) != 0,
-                    OP_LOGE(opName_, "mc2CcTilingConfig GetTiling mc2CcTiling failed"), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "hcclTiling", "invalid",
+                                                          "mc2CcTilingConfig GetTiling mc2CcTiling failed"),
+                    return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -185,7 +192,10 @@ ge::graphStatus MatmulReduceScatterV2Tiling::CheckApaceBasicTiling(const Mc2MatM
         static_cast<uint64_t>(cube.usedCoreNum) > args_.aicCoreNum || cube.baseM % BASIC_BLOCK_SIZE_16 != 0 ||
         cube.baseN % BASIC_BLOCK_SIZE_16 != 0 || cube.baseK % BASIC_BLOCK_SIZE_16 != 0 || tilingData.mTailCnt == 0 ||
         tilingData.nTailCnt == 0) {
-        OP_LOGE(opName_, "Matmul tiling does not fit APACE Basic scheduling");
+        OP_LOGE_WITHOUT_REPORT(opName_, "Matmul tiling does not fit APACE Basic scheduling");
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, "Matmul tiling does not fit APACE Basic scheduling"}));
         return ge::GRAPH_FAILED;
     }
     const uint64_t baseM = cube.baseM;
@@ -201,7 +211,10 @@ ge::graphStatus MatmulReduceScatterV2Tiling::CheckApaceBasicTiling(const Mc2MatM
     };
     if (!validTail(cube.M, baseM, tilingData.mBaseTailSplitCnt, tilingData.mTailMain) ||
         !validTail(cube.N, baseN, tilingData.nBaseTailSplitCnt, tilingData.nTailMain)) {
-        OP_LOGE(opName_, "Matmul tiling does not fit APACE Basic scheduling");
+        OP_LOGE_WITHOUT_REPORT(opName_, "Matmul tiling does not fit APACE Basic scheduling");
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, "Matmul tiling does not fit APACE Basic scheduling"}));
         return ge::GRAPH_FAILED;
     }
     // Basic 按实际启动核数分配尾轮，原来的尾块细分必须仍落在同一轮内。
@@ -210,7 +223,10 @@ ge::graphStatus MatmulReduceScatterV2Tiling::CheckApaceBasicTiling(const Mc2MatM
     const uint64_t tailBlocks = blocks % args_.aicCoreNum;
     const uint64_t tailSplit = static_cast<uint64_t>(tilingData.mTailCnt) * tilingData.nTailCnt;
     if (tailSplit > 1 && (tailBlocks == 0 || tailSplit > args_.aicCoreNum / tailBlocks)) {
-        OP_LOGE(opName_, "Matmul tiling does not fit APACE Basic scheduling");
+        OP_LOGE_WITHOUT_REPORT(opName_, "Matmul tiling does not fit APACE Basic scheduling");
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, "Matmul tiling does not fit APACE Basic scheduling"}));
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -233,7 +249,10 @@ ge::graphStatus MatmulReduceScatterV2Tiling::CheckApaceBufferCapacity(const Mc2M
                         baseN * baseK * args_.inputDtypeSize > compileInfo_.l0BSize / DB_SIZE ||
                         baseM * baseN * sizeof(float) > compileInfo_.l0CSize / l0cStages ||
                         (args_.isBias && baseN * sizeof(float) > compileInfo_.btSize / DB_SIZE),
-                    OP_LOGE(opName_, "Matmul tiling exceeds APACE Basic buffer capacity"), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{opName_, "Matmul tiling exceeds APACE Basic buffer capacity"})),
+                    return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -246,14 +265,16 @@ ge::graphStatus MatmulReduceScatterV2Tiling::DoMatmulV3Tiling(Mc2MatmulHelper::M
     tilingCfg.SetMatMulV3TilingData(tilingData);
     OP_TILING_CHECK(
         Mc2MMTilingRegistry::GetInstance().DoTilingImpl(context_, tilingCfg, registerCfg) != ge::GRAPH_SUCCESS,
-        OP_LOGE(opName_, "do tiling failed"), return ge::GRAPH_FAILED);
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName_, "do tiling failed"})),
+        return ge::GRAPH_FAILED);
     if (!usingApaceImpl_) {
         return ge::GRAPH_SUCCESS;
     }
     OP_TILING_CHECK(CheckApaceBasicTiling(tilingData) == ge::GRAPH_FAILED,
-                    OP_LOGE(opName_, "CheckApaceBasicTiling failed"), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(opName_, "CheckApaceBasicTiling failed"), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckApaceBufferCapacity(tilingData) == ge::GRAPH_FAILED,
-                    OP_LOGE(opName_, "CheckApaceBufferCapacity failed"), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(opName_, "CheckApaceBufferCapacity failed"), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -262,15 +283,22 @@ ge::graphStatus MatmulReduceScatterV2Tiling::DoAllMatmulTiling()
     OP_LOGD(opName_, "execute DoAllMatmulTiling!");
     // 获取芯片平台信息
     auto platformInfo = context_->GetPlatformInfo();
-    OP_TILING_CHECK(platformInfo == nullptr, OP_LOGE(opName_, "get platform info failed"), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(platformInfo == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "get platform info failed"})),
+                    return ge::GRAPH_FAILED);
     // 获取compileInfo
     OP_TILING_CHECK(mc2_matmul_v3_advanced::InitCompileInfo(platformInfo, &compileInfo_) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(opName_, "init compile info failed"), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "init compile info failed"})),
+                    return ge::GRAPH_FAILED);
 
     // 根据芯片型号获取策略模板
     std::vector<int32_t> priorities;
     OP_TILING_CHECK(mc2tiling::NewGetMatmulV3PriorityPolicy(npuArch_, priorities, opName_) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(opName_, "get mmv3 priority policy failed"), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "get mmv3 priority policy failed"})),
+                    return ge::GRAPH_FAILED);
     Mc2MMRegisterCfg registerCfg{"Mc2MatMulV3", npuArch_, priorities};
     mc2tiling::NewUpdateMatmulV3Args(mmV3Args_, args_, opName_);
 
@@ -301,7 +329,7 @@ ge::graphStatus MatmulReduceScatterV2Tiling::DoOpTiling()
     }
     MC2_CHECK_LOG_RET(opName_, CheckHCCLSize());
     MC2_CHECK_LOG_RET(opName_, CheckInput());
-    OP_TILING_CHECK(SetMc2Hcomm() != ge::GRAPH_SUCCESS, OP_LOGE(opName_, "Tiling SetHcommCfg failed."),
+    OP_TILING_CHECK(SetMc2Hcomm() != ge::GRAPH_SUCCESS, OP_LOGE_WITHOUT_REPORT(opName_, "Tiling SetHcommCfg failed."),
                     return ge::GRAPH_FAILED);
     SetRcsTilingData(matmulReduceScatterV2TilingData_->param);
     MC2_CHECK_LOG_RET(opName_, DoSplitMTiling(matmulReduceScatterV2TilingData_->param));
@@ -315,18 +343,30 @@ ge::graphStatus MatmulReduceScatterV2Tiling::DoOpTiling()
         const auto& cfg = matmulReduceScatterV2TilingData_->param;
         const uint64_t tailM = cfg.tailCnt > 0 ? tailMValue_ : 0;
         OP_TILING_CHECK(cfg.rankDim == 0 || cfg.tileCnt == 0 || cfg.rankM % cfg.rankDim != 0,
-                        OP_LOGE(opName_, "invalid APACE nonquant split"), return ge::GRAPH_FAILED);
+                        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                                  (std::vector<const char*>{opName_, "invalid APACE nonquant split"})),
+                        return ge::GRAPH_FAILED);
         OP_TILING_CHECK(static_cast<uint64_t>(cfg.tileCnt) + cfg.tailCnt > REDUCE_SCATTER_V2_HCCL_NUM_LIMIT,
-                        OP_LOGE(opName_, "APACE communication count %u + %u exceeds %lu", cfg.tileCnt, cfg.tailCnt,
-                                REDUCE_SCATTER_V2_HCCL_NUM_LIMIT),
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{
+                                opName_, CreateErrorMsg("APACE communication count %u + %u exceeds %lu", cfg.tileCnt,
+                                                        cfg.tailCnt, REDUCE_SCATTER_V2_HCCL_NUM_LIMIT)
+                                             .data()})),
+                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(tileMValue_ == 0 ||
+                            tileMValue_ * cfg.tileCnt + tailM * cfg.tailCnt != cfg.rankM / cfg.rankDim ||
+                            (cfg.tailCnt > 0 && (tailM == 0 || cfg.tailM != tailM)),
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{opName_, "APACE nonquant slices do not cover all output rows"})),
                         return ge::GRAPH_FAILED);
         OP_TILING_CHECK(
-            tileMValue_ == 0 || tileMValue_ * cfg.tileCnt + tailM * cfg.tailCnt != cfg.rankM / cfg.rankDim ||
-                (cfg.tailCnt > 0 && (tailM == 0 || cfg.tailM != tailM)),
-            OP_LOGE(opName_, "APACE nonquant slices do not cover all output rows"), return ge::GRAPH_FAILED);
-        OP_TILING_CHECK(std::max(tileMValue_, tailM) * args_.orgNValue * args_.outputDtypeSize >
-                            mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT,
-                        OP_LOGE(opName_, "APACE communication slice exceeds 256 MiB"), return ge::GRAPH_FAILED);
+            std::max(tileMValue_, tailM) * args_.orgNValue * args_.outputDtypeSize >
+                mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT,
+            REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                      (std::vector<const char*>{opName_, "APACE communication slice exceeds 256 MiB"})),
+            return ge::GRAPH_FAILED);
     }
     OP_LOGI(opName_, "FP16/BF16 APACE selected: %d, commMode=%u, tileCnt=%u, tailCnt=%u", usingApaceImpl_, commMode_,
             matmulReduceScatterV2TilingData_->param.tileCnt, matmulReduceScatterV2TilingData_->param.tailCnt);
@@ -346,7 +386,11 @@ ge::graphStatus MatmulReduceScatterV2Tiling::PostTiling()
     rawTilingDataPtr->SetDataSize(sizeof(MatmulReduceScatterV2TilingData));
 
     OP_TILING_CHECK(sizeof(MatmulReduceScatterV2TilingData) % sizeof(uint64_t) != 0,
-                    OP_LOGE(opName_, "tiling data size[%zu] not aligned to 8", sizeof(MatmulReduceScatterV2TilingData)),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{opName_, CreateErrorMsg("tiling data size[%zu] not aligned to 8",
+                                                                          sizeof(MatmulReduceScatterV2TilingData))
+                                                               .data()})),
                     return ge::GRAPH_FAILED);
     PrintAllTilingData();
     context_->SetBlockDim(args_.aicCoreNum);

@@ -24,7 +24,10 @@ ge::graphStatus MoeDistributeDispatchV3TilingFuncA5::MoeDistributeDispatchA3Tili
 {
     MoeDistributeDispatchV2TilingFuncA5 impl;
     auto attrs = context->GetAttrs();
-    OP_TILING_CHECK(attrs == nullptr, OP_LOGE(context->GetNodeName(), "attrs is null"), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(attrs == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{context->GetNodeName(), "attrs is null"})),
+                    return ge::GRAPH_FAILED);
     auto commAlg = attrs->GetAttrPointer<char>(config.attrCommAlgIndex);
     if (mc2tiling::GetNpuArch(context) == Ops::Base::DAV_3510 && commAlg != nullptr &&
         std::strcmp(commAlg, "hierarchy") == 0) {
@@ -32,13 +35,20 @@ ge::graphStatus MoeDistributeDispatchV3TilingFuncA5::MoeDistributeDispatchA3Tili
         auto epWorldSize = attrs->GetAttrPointer<int64_t>(config.attrEpWorldSizeIndex);
         OP_TILING_CHECK(ranksPerServer == nullptr || epWorldSize == nullptr || *ranksPerServer <= 0 ||
                             *epWorldSize <= 0 || *epWorldSize % *ranksPerServer != 0,
-                        OP_LOGE(context->GetNodeName(), "ROCE requires rank_size_per_server to divide ep_world_size"),
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{context->GetNodeName(),
+                                                      "ROCE requires rank_size_per_server to divide ep_world_size"})),
                         return ge::GRAPH_FAILED);
         config.isRoce = true;
         config.roceServerNum = static_cast<uint32_t>(*epWorldSize / *ranksPerServer);
         OP_TILING_CHECK(
             config.roceServerNum <= 1U,
-            OP_LOGE(context->GetNodeName(), "ROCE requires multiple servers, got serverNum=%u", config.roceServerNum),
+            REPORT_PREDEFINED_ERR_MSG(
+                "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                (std::vector<const char*>{
+                    context->GetNodeName(),
+                    CreateErrorMsg("ROCE requires multiple servers, got serverNum=%u", config.roceServerNum).data()})),
             return ge::GRAPH_FAILED);
     }
     return impl.MoeDistributeDispatchA3TilingFuncImplPublic(context, config);

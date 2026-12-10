@@ -12,6 +12,7 @@
 #include "opdev/tensor_view_utils.h"
 #include "opdev/platform.h"
 #include "op_host/util/op_const_def.h"
+#include "mc2_log_compat.h"
 using namespace op;
 
 namespace Ops {
@@ -53,9 +54,10 @@ static bool CheckSocSupportDtype(const op::DataType cubeTensorDtype, bool allowF
                                   (cubeTensorDtype == DataType::DT_FLOAT || cubeTensorDtype == DataType::DT_BF16);
     // 如果芯片不支持FP32 + dtype为FP32 / BF16，报错
     OP_CHECK(!(dtypeValid && !IsCubeSupportFp32()),
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                     "The soc version does not support bf16 / fp32 for calculations, please change the setting of "
-                     "cubeMathType or the Dtype of input tensor."),
+             OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                 "Matmul", "cubeTensorDtype", op::ToString(cubeTensorDtype).GetString(),
+                 "The bf16 / fp32 calculation is not supported by the current SOC version, change cubeMathType or "
+                 "the dtype of the input tensor."),
              return false);
     return true;
 }
@@ -63,7 +65,12 @@ static bool CheckSocSupportDtype(const op::DataType cubeTensorDtype, bool allowF
 bool CheckUnSupportDtype(const aclTensor* input, const aclTensor* weight)
 {
     if ((input->GetDataType() == op::DataType::DT_HIFLOAT8) != (weight->GetDataType() == op::DataType::DT_HIFLOAT8)) {
-        OP_LOGE(ACLNN_ERR_RUNTIME_ERROR, "Hif8 not in aclnn framework support dtype list");
+        OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+            "Matmul", "input, weight",
+            (std::string(op::ToString(input->GetDataType()).GetString()) + ", " +
+             op::ToString(weight->GetDataType()).GetString())
+                .c_str(),
+            "HIFLOAT8 must be used by both the input and the weight, or by neither of them.");
         return true;
     }
     return false;
@@ -88,10 +95,10 @@ bool CheckCubeMathType(const op::DataType cubeTensorDtype, int8_t cubeMathType)
             OP_LOGD("The cubeMathType is USE_HF32.");
             return CheckSocSupportDtype(cubeTensorDtype, false);
         default:
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                    "The value of cubeMathType only support {0: KEEP_DTYPE, 1: "
-                    "ALLOW_FP32_DOWN_PRECISION, 2: USE_FP16, 3: USE_HF32}, but got %d",
-                    cubeMathType);
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                "Matmul", "cubeMathType", std::to_string(static_cast<int32_t>(cubeMathType)).c_str(),
+                "The supported values are 0 (KEEP_DTYPE), 1 (ALLOW_FP32_DOWN_PRECISION), 2 (USE_FP16) and 3 "
+                "(USE_HF32).");
             return false;
     }
 }
@@ -134,8 +141,9 @@ DataType CalcPromoteTypeCubemathtype(const DataType cubeTensorPromoteType, int8_
         case DataType::DT_BF16:
             return cubeSupportFp32Flag ? DataType::DT_BF16 : DataType::DT_FLOAT16;
         default:
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Cube only support FP16, FP32, BF16, but got %s",
-                    op::ToString(cubeTensorPromoteType).GetString());
+            OP_LOGE_FOR_INVALID_DTYPE("Matmul", "cubeTensorPromoteType",
+                                      op::ToString(cubeTensorPromoteType).GetString(),
+                                      "[DT_FLOAT16, DT_FLOAT, DT_BF16]");
             return DataType::DT_UNDEFINED;
     }
 }
@@ -156,8 +164,9 @@ DataType CalcUseFp16PromoteType(const DataType cubeTensorPromoteType)
                     op::ToString(cubeTensorPromoteType).GetString());
             return cubeTensorPromoteType;
         default:
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Cube only support FP16, FP32, BF16, HIF8, FP8_E4M3FN, but got %s.",
-                    op::ToString(cubeTensorPromoteType).GetString());
+            OP_LOGE_FOR_INVALID_DTYPE("Matmul", "cubeTensorPromoteType",
+                                      op::ToString(cubeTensorPromoteType).GetString(),
+                                      "[DT_FLOAT16, DT_FLOAT, DT_BF16, DT_HIFLOAT8, DT_FLOAT8_E4M3FN]");
             return DataType::DT_UNDEFINED;
     }
 }
@@ -175,8 +184,9 @@ DataType CalcUseHf32PromoteType(const DataType cubeTensorPromoteType)
         case DataType::DT_FLOAT:
             return DataType::DT_FLOAT;
         default:
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Cube only support FP16, FP32, BF16, HIF8, FP8_E4M3FN, but got %s.",
-                    op::ToString(cubeTensorPromoteType).GetString());
+            OP_LOGE_FOR_INVALID_DTYPE("Matmul", "cubeTensorPromoteType",
+                                      op::ToString(cubeTensorPromoteType).GetString(),
+                                      "[DT_FLOAT16, DT_FLOAT, DT_BF16, DT_HIFLOAT8, DT_FLOAT8_E4M3FN]");
             return DataType::DT_UNDEFINED;
     }
 }
@@ -200,8 +210,9 @@ DataType CalcAllowFp32DownPrecisionPromoteType(const DataType cubeTensorPromoteT
                     op::ToString(cubeTensorPromoteType).GetString());
             return cubeTensorPromoteType;
         default:
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Cube only support FP16, FP32, BF16, HIF8, FP8_E4M3FN, but got %s.",
-                    op::ToString(cubeTensorPromoteType).GetString());
+            OP_LOGE_FOR_INVALID_DTYPE("Matmul", "cubeTensorPromoteType",
+                                      op::ToString(cubeTensorPromoteType).GetString(),
+                                      "[DT_FLOAT16, DT_FLOAT, DT_BF16, DT_HIFLOAT8, DT_FLOAT8_E4M3FN]");
             return DataType::DT_UNDEFINED;
     }
 }
@@ -216,8 +227,9 @@ DataType CalcKeepDtypePromoteType(const DataType cubeTensorPromoteType)
         case DataType::DT_FLOAT8_E4M3FN:
             return cubeTensorPromoteType;
         default:
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Cube only support FP16, FP32, BF16, HIF8, FP8_E4M3FN, but got %s.",
-                    op::ToString(cubeTensorPromoteType).GetString());
+            OP_LOGE_FOR_INVALID_DTYPE("Matmul", "cubeTensorPromoteType",
+                                      op::ToString(cubeTensorPromoteType).GetString(),
+                                      "[DT_FLOAT16, DT_FLOAT, DT_BF16, DT_HIFLOAT8, DT_FLOAT8_E4M3FN]");
             return cubeTensorPromoteType;
     }
 }

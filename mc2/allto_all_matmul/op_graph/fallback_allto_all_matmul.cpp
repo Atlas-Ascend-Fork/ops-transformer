@@ -254,12 +254,18 @@ static ge::graphStatus AlltoAllMatmulExecuteFunc(gert::OpExecuteContext* host_ap
 
     CommonMatmulParas matmulParas;
     ge::graphStatus retPara = GetCommonMatmulInputPara(host_api_ctx, attrs, matmulParas);
-    OPS_CHECK(retPara != ge::SUCCESS, OP_LOGE(host_api_ctx->GetNodeName(), "Failed to get common matmul input paras."),
+    OPS_CHECK(retPara != ge::SUCCESS,
+              REPORT_PREDEFINED_ERR_MSG(
+                  "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                  (std::vector<const char*>{host_api_ctx->GetNodeName(), "Failed to get common matmul input paras."})),
               return ge::GRAPH_FAILED);
 
     AttrParas attrParas;
-    OPS_CHECK(GetAttrPara(host_api_ctx, attrs, attrParas) != ge::SUCCESS,
-              OP_LOGE(host_api_ctx->GetNodeName(), "Failed to get attr paras."), return ge::GRAPH_FAILED);
+    OPS_CHECK(
+        GetAttrPara(host_api_ctx, attrs, attrParas) != ge::SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{host_api_ctx->GetNodeName(), "Failed to get attr paras."})),
+        return ge::GRAPH_FAILED);
 
     const auto output = host_api_ctx->GetOutputTensor(INDEX_OUT);
     OPS_CHECK(output == nullptr, OP_LOGE_WITH_INVALID_INPUT(host_api_ctx->GetNodeName(), "output"),

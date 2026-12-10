@@ -833,7 +833,10 @@ static std::map<int, std::vector<std::vector<int>>> g_alltoAllMatmulNPU910BEight
 bool AlltoAllMatmulTiling910b::IsCapable()
 {
     fe::PlatFormInfos* platformInfoPtr = context_->GetPlatformInfo();
-    OP_TILING_CHECK(platformInfoPtr == nullptr, OP_LOGE(opName_, "fail to get platform info"), return false);
+    OP_TILING_CHECK(platformInfoPtr == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "fail to get platform info"})),
+                    return false);
     fe::PlatFormInfos& platformInfo = *platformInfoPtr;
     std::string socVersionStr;
     (void)platformInfo.GetPlatformResWithLock("version", "Short_SoC_version", socVersionStr);
@@ -865,7 +868,10 @@ enum class QuantModeType : int64_t {
 ge::graphStatus AlltoAllMatmulTiling910b::CheckAndSetAttrsInfo(AlltoAllMatmulInfo& info)
 {
     const gert::RuntimeAttrs* attrs = context_->GetAttrs();
-    OP_TILING_CHECK(attrs == nullptr, OP_LOGE(opName_, "Failed to get attrs."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(attrs == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "Failed to get attrs."})),
+                    return ge::GRAPH_FAILED);
 
     const char* group = attrs->GetAttrPointer<char>(ATTR_GROUP_INDEX);
     const char* commMode = attrs->GetAttrPointer<char>(ALLTOALLMATMUL_ATTR_COMM_MODE_INDEX);
@@ -1650,7 +1656,10 @@ void AlltoAllMatmulTiling910b::CalcQuantWorkspaceSize(const CoCTiling& cocTiling
 ge::graphStatus AlltoAllMatmulTiling910b::GetWorkspaceSize()
 {
     size_t* workspaces = context_->GetWorkspaceSizes(1);
-    OP_TILING_CHECK(workspaces == nullptr, OP_LOGE(opName_, "Get workspace failed"), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(workspaces == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "Get workspace failed"})),
+                    return ge::GRAPH_FAILED);
     size_t wsSize = SYSTEM_NEED_WORKSPACE;
     if (quantType != TILINGKEY_TPL_NOQUANT) { // int4不必加这个
         wsSize += quantWorkspaceSize;

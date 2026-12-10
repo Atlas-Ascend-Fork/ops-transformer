@@ -100,13 +100,22 @@ static bool IsPlatform910B(const char* nodeName)
     fe::OptionalInfos optional_info;
     if (fe::PlatformInfoManager::Instance().GetPlatformInfoWithOutSocVersion(platform_info, optional_info) !=
         ge::GRAPH_SUCCESS) {
-        OPS_LOG_E(nodeName, "Cannot get platform info!");
+        const std::string reason = "Failed to get the platform info of the current SoC when generating the MC2 task.";
+        OP_LOGE_WITHOUT_REPORT(nodeName, "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {nodeName, reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return false;
     }
     static std::set<std::string> supported_soc = {"Ascend910B"};
     std::string short_soc_version;
     if (!platform_info.GetPlatformRes("version", "Short_SoC_version", short_soc_version) || short_soc_version.empty()) {
-        OPS_LOG_E(nodeName, "Cannot get short soc version!");
+        const std::string reason =
+            "Failed to get the short SoC version from the platform info when generating the MC2 task.";
+        OP_LOGE_WITHOUT_REPORT(nodeName, "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {nodeName, reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return false;
     }
     OPS_LOG_D(nodeName, "Get soc version: %s", short_soc_version.c_str());
@@ -152,7 +161,11 @@ ge::Status Mc2MoeGenTaskOpsUtils::McMoeInsertHiddenInputForAicore(const gert::Ex
     ge::KernelLaunchInfo aicoreTask = ge::KernelLaunchInfo::LoadFromData(context, tasks.back()); // 取 aicore task
     if (Mc2GenTaskOpsUtils::InsertHiddenInputsForAicoreTask(context, aicoreTask, getIdxFunc, groupCnt) !=
         ge::GRAPH_SUCCESS) {
-        OPS_LOG_E(nodeName, "Failed to insert hidden input for mix task.");
+        const std::string reason = "Failed to insert the hidden input into the aicore task for the mix task.";
+        OP_LOGE_WITHOUT_REPORT(nodeName, "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {nodeName, reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
     tasks.back() = aicoreTask.Serialize();
@@ -203,7 +216,11 @@ ge::Status Mc2MoeGenTaskOpsUtils::Mc2MoeInsertTask(const gert::ExeResGenerationC
 
     const auto streamInfos = context->GetAttachedStreamInfos();
     if (streamInfos.empty()) {
-        OPS_LOG_E(nodeName, "No stream info found.");
+        const std::string reason = "No attached stream info is found when generating the MC2 task.";
+        OP_LOGE_WITHOUT_REPORT(nodeName, "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {nodeName, reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
     const int64_t attachStreamId = streamInfos[0].is_valid ? streamInfos[0].stream_id : INVALID_INT_VAL;
@@ -270,7 +287,11 @@ ge::Status Mc2MoeGenTaskOpsUtils::Mc2MoeGenTaskCallback(const gert::ExeResGenera
     int32_t groupCnt = -1;
     const char* opType = context->GetNodeType();
     if (opType == nullptr) {
-        OPS_LOG_E(nodeName, "Op type is nullptr.");
+        const std::string reason = "Failed to get the operator type of the node when generating the MC2 task.";
+        OP_LOGE_WITHOUT_REPORT(nodeName, "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {nodeName, reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
     if (!GetGroupCnt(nodeName, opType, groupCnt)) {
@@ -279,7 +300,11 @@ ge::Status Mc2MoeGenTaskOpsUtils::Mc2MoeGenTaskCallback(const gert::ExeResGenera
     OPS_LOG_D(nodeName, "Op [%s] get group [%d] success.", opType, groupCnt);
 
     if (McMoeInsertHiddenInputForAicore(context, groupCnt, tasks) != ge::GRAPH_SUCCESS) {
-        OPS_LOG_E(nodeName, "Insert hidden input for [%s] failed.", opType);
+        const std::string reason = std::string("Failed to insert the hidden input for operator ") + opType + ".";
+        OP_LOGE_WITHOUT_REPORT(nodeName, "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {nodeName, reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
 
@@ -298,14 +323,22 @@ ge::Status Mc2MoeGenTaskOpsUtils::Mc2MoeGenTaskCallbackV2(const gert::ExeResGene
 {
     const char* nodeName = context->GetNodeName();
     if (tasks.size() <= 0) {
-        OPS_LOG_E(nodeName, "Failed to get task for mc2 node.");
+        const std::string reason = "Failed to get the task of the MC2 node; the input task vector is empty.";
+        OP_LOGE_WITHOUT_REPORT(nodeName, "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {nodeName, reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
 
     int32_t groupCnt = -1;
     const char* opType = context->GetNodeType();
     if (opType == nullptr) {
-        OPS_LOG_E(nodeName, "Op type is nullptr.");
+        const std::string reason = "Failed to get the operator type of the node when generating the MC2 task.";
+        OP_LOGE_WITHOUT_REPORT(nodeName, "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {nodeName, reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
     if (!GetGroupCnt(nodeName, opType, groupCnt)) {
@@ -314,7 +347,11 @@ ge::Status Mc2MoeGenTaskOpsUtils::Mc2MoeGenTaskCallbackV2(const gert::ExeResGene
     OPS_LOG_I(nodeName, "Op [%s] get group [%d] success.", opType, groupCnt);
 
     if (McMoeInsertHiddenInputForAicore(context, groupCnt, tasks) != ge::GRAPH_SUCCESS) {
-        OPS_LOG_E(nodeName, "Insert hidden input for [%s] failed.", opType);
+        const std::string reason = std::string("Failed to insert the hidden input for operator ") + opType + ".";
+        OP_LOGE_WITHOUT_REPORT(nodeName, "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {nodeName, reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
 

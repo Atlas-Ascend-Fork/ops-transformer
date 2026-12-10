@@ -193,10 +193,16 @@ graphStatus MoeDistributeCombineGetOpAttrs(OpExecuteContext* host_api_ctx, OpAtt
     OP_CHECK_IF(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(moeDistributeCombineInfo, "attrs"),
                 return ge::GRAPH_FAILED);
 
-    OP_CHECK_IF(MoeDistributeCombineGetCommGroupAttrs(attrs, opAttrs) != ge::GRAPH_SUCCESS,
-                OP_LOGE(moeDistributeCombineInfo, "get comm group attrs failed"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        MoeDistributeCombineGetCommGroupAttrs(attrs, opAttrs) != ge::GRAPH_SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{moeDistributeCombineInfo, "get comm group attrs failed"})),
+        return ge::GRAPH_FAILED);
     OP_CHECK_IF(MoeDistributeCombineGetExpertQuantAttrs(attrs, opAttrs) != ge::GRAPH_SUCCESS,
-                OP_LOGE(moeDistributeCombineInfo, "get expert quant attrs failed"), return ge::GRAPH_FAILED);
+                REPORT_PREDEFINED_ERR_MSG(
+                    "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                    (std::vector<const char*>{moeDistributeCombineInfo, "get expert quant attrs failed"})),
+                return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -215,13 +221,22 @@ static graphStatus MoeDistributeCombineExecuteFunc(OpExecuteContext* host_api_ct
     OpAttrs opAttrs;
 
     OP_CHECK_IF(MoeDistributeCombineGetOpInput(host_api_ctx, opInput) != ge::GRAPH_SUCCESS,
-                OP_LOGE(moeDistributeCombineInfo, "get input failed"), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(MoeDistributeCombineGetOpOptionalInput(host_api_ctx, opOptionalInput) != ge::GRAPH_SUCCESS,
-                OP_LOGE(moeDistributeCombineInfo, "get optional input failed"), return ge::GRAPH_FAILED);
+                REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                          (std::vector<const char*>{moeDistributeCombineInfo, "get input failed"})),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        MoeDistributeCombineGetOpOptionalInput(host_api_ctx, opOptionalInput) != ge::GRAPH_SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{moeDistributeCombineInfo, "get optional input failed"})),
+        return ge::GRAPH_FAILED);
     OP_CHECK_IF(MoeDistributeCombineGetOpOutput(host_api_ctx, opOutput) != ge::GRAPH_SUCCESS,
-                OP_LOGE(moeDistributeCombineInfo, "get output failed"), return ge::GRAPH_FAILED);
+                REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                          (std::vector<const char*>{moeDistributeCombineInfo, "get output failed"})),
+                return ge::GRAPH_FAILED);
     OP_CHECK_IF(MoeDistributeCombineGetOpAttrs(host_api_ctx, opAttrs) != ge::GRAPH_SUCCESS,
-                OP_LOGE(moeDistributeCombineInfo, "get attrs failed"), return ge::GRAPH_FAILED);
+                REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                          (std::vector<const char*>{moeDistributeCombineInfo, "get attrs failed"})),
+                return ge::GRAPH_FAILED);
 
     const auto apiRet = EXEC_OPAPI_CMD(
         aclnnMoeDistributeCombine, opInput.expandX, opInput.expertIds, opInput.expandIdx, opInput.epSendCounts,
@@ -231,8 +246,12 @@ static graphStatus MoeDistributeCombineExecuteFunc(OpExecuteContext* host_api_ct
         opAttrs.groupTp, *opAttrs.tpWorldSize, *opAttrs.tpRankId, *opAttrs.expertShardType, *opAttrs.sharedExpertNum,
         *opAttrs.sharedExpertRankNum, *opAttrs.globalBs, *opAttrs.outDtype, *opAttrs.commQuantMode,
         *opAttrs.groupListType, opOutput.y);
-    OP_CHECK_IF(apiRet != ge::GRAPH_SUCCESS, OP_LOGE(moeDistributeCombineInfo, "aclnn api error code %u", apiRet),
-                return apiRet);
+    OP_CHECK_IF(
+        apiRet != ge::GRAPH_SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{moeDistributeCombineInfo,
+                                                            CreateErrorMsg("aclnn api error code %u", apiRet).data()})),
+        return apiRet);
     return GRAPH_SUCCESS;
 }
 

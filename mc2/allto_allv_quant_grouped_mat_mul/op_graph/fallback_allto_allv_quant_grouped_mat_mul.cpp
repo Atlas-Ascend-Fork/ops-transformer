@@ -129,7 +129,10 @@ static ge::graphStatus CheckInputsAndAttrs(const gert::Tensor* gmmX, const gert:
     OPS_ERR_IF(transGmmWeight == nullptr,
                OP_LOGE_WITH_INVALID_INPUT("AlltoAllvQuantGroupedMatMulFallback", "transGmmWeight"),
                return ge::GRAPH_FAILED);
-    OPS_ERR_IF(commMode == nullptr, OP_LOGE("AlltoAllvQuantGroupedMatMulFallback", "commMode is null"),
+    OPS_ERR_IF(commMode == nullptr,
+               REPORT_PREDEFINED_ERR_MSG(
+                   "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                   (std::vector<const char*>{"AlltoAllvQuantGroupedMatMulFallback", "commMode is null"})),
                return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
@@ -221,15 +224,22 @@ static ge::graphStatus ExecuteAlltoAllvQuantGroupedMatMul(gert::OpExecuteContext
         *attrsData.mmWeightQuantMode, attrsData.group, attrsData.commMode, *attrsData.epWorldSize,
         actSendCountsSeqArray, actRecvCountsSeqArray, *attrsData.transGmmWeight, *attrsData.transMmWeight,
         *attrsData.groupSize, *attrsData.permuteOutFlag, gmmY, mmY, permuteOut);
-    OPS_ERR_IF(apiRet != ge::GRAPH_SUCCESS,
-               OP_LOGE("AlltoAllvGroupedMatMulFallback", "Aclnn api error code %u", apiRet), return ge::GRAPH_FAILED);
+    OPS_ERR_IF(
+        apiRet != ge::GRAPH_SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{"AlltoAllvGroupedMatMulFallback",
+                                                            CreateErrorMsg("Aclnn api error code %u", apiRet).data()})),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
 static ge::graphStatus AlltoAllvQuantGroupedMatMulExecuteFunc(gert::OpExecuteContext* host_api_ctx)
 {
     OPS_LOG_D("AlltoAllvQuantGroupedMatMulFallback", "Start AlltoAllvQuantGroupedMatMulFallback.");
-    OPS_ERR_IF(host_api_ctx == nullptr, OP_LOGE("AlltoAllvQuantGroupedMatMulFallback", "host_api_ctx is null"),
+    OPS_ERR_IF(host_api_ctx == nullptr,
+               REPORT_PREDEFINED_ERR_MSG(
+                   "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                   (std::vector<const char*>{"AlltoAllvQuantGroupedMatMulFallback", "host_api_ctx is null"})),
                return ge::GRAPH_FAILED);
 
     AlltoAllvQuantGroupedMatMulInputs inputs;
@@ -239,8 +249,11 @@ static ge::graphStatus AlltoAllvQuantGroupedMatMulExecuteFunc(gert::OpExecuteCon
     }
 
     const gert::RuntimeAttrs* attrs = host_api_ctx->GetAttrs();
-    OPS_ERR_IF(attrs == nullptr, OP_LOGE("AlltoAllvQuantGroupedMatMulFallback", "attrs is null"),
-               return ge::GRAPH_FAILED);
+    OPS_ERR_IF(
+        attrs == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{"AlltoAllvQuantGroupedMatMulFallback", "attrs is null"})),
+        return ge::GRAPH_FAILED);
 
     AlltoAllvQuantGroupedMatMulAttrs attrsData;
     ret = GetAttrs(attrs, attrsData);

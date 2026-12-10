@@ -146,7 +146,10 @@ static ge::graphStatus InferShapeForMatMulV3(InferShapeContext* context)
             OP_LOGD(op_name, "get private attr, input_size: %ld, hidden_size: %ld", *input_size, *hidden_size);
             shape_x2_new.SetDim(1, shape_x1_new.GetDim(1));
             OP_CHECK_IF(*input_size > std::numeric_limits<int64_t>::max() - BLOCK_SIZE + 1,
-                        OP_LOGE(op_name, "input_size %ld is too large and will cause overflow of int64.", *input_size),
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                            op_name, "input_size", std::to_string(*input_size).c_str(),
+                            "The value of input_size must not exceed INT64_MAX - 31, otherwise the aligned shape "
+                            "calculation overflows int64"),
                         return ge::GRAPH_FAILED);
             int64_t align_dim = (*input_size + BLOCK_SIZE - 1) / BLOCK_SIZE * BLOCK_SIZE +
                                 (*hidden_size + BLOCK_SIZE - 1) / BLOCK_SIZE * BLOCK_SIZE;

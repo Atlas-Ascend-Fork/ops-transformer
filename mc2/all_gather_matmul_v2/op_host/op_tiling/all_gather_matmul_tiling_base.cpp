@@ -396,7 +396,7 @@ ge::graphStatus AllGatherMatmulTilingBase::AnalyzeShapeAttr()
 {
     opName_ = context_->GetNodeName();
     if ((!AnalyzeAttrs()) || (!AnalyzeInputs()) || (!SetCommAlgo())) {
-        OP_LOGE(opName_, "fail to analyze context info.");
+        OP_LOGE_WITHOUT_REPORT(opName_, "fail to analyze context info.");
         return ge::GRAPH_FAILED;
     }
     commAlgorithm_ = static_cast<uint64_t>(args_.commAlg);
@@ -631,7 +631,7 @@ bool AllGatherMatmulTilingBase::AnalyzeAttrs()
         return false;
     }
     if (!mc2tiling::GetRankSize(opName_, group_, rankSize_)) {
-        OP_LOGE(opName_, "GetRankSize failed.");
+        OP_LOGE_WITHOUT_REPORT(opName_, "GetRankSize failed.");
         return false;
     }
     OP_TILING_CHECK(SUPPORT_RANK_SIZE.find(rankSize_) == SUPPORT_RANK_SIZE.end(),
@@ -668,7 +668,8 @@ bool AllGatherMatmulTilingBase::AnalyzeAttrs()
 ge::graphStatus AllGatherMatmulTilingBase::GetPlatformInfo()
 {
     auto platformInfo = context_->GetPlatformInfo();
-    OP_TILING_CHECK(platformInfo == nullptr, OP_LOGE(opName_, "fail to get platform info."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(platformInfo == nullptr, OP_LOGE_WITHOUT_REPORT(opName_, "fail to get platform info."),
+                    return ge::GRAPH_FAILED);
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     npuArch_ = ascendcPlatform.GetCurNpuArch();
     libApiWorkSpaceSize_ = ascendcPlatform.GetLibApiWorkSpaceSize();
@@ -742,7 +743,10 @@ uint64_t AllGatherMatmulTilingBase::GetStorageA(Mc2Tiling::RCSTiling& rcsCfg)
 ge::graphStatus AllGatherMatmulTilingBase::GetWorkspaceSize()
 {
     size_t* workspaces = context_->GetWorkspaceSizes(1);
-    OP_TILING_CHECK(workspaces == nullptr, OP_LOGE(opName_, "get workspace failed."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(workspaces == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "get workspace failed."})),
+                    return ge::GRAPH_FAILED);
 
     workspaceSize_ = libApiWorkSpaceSize_ + storageA_ + biasLen_;
     workspaces[0] = workspaceSize_;

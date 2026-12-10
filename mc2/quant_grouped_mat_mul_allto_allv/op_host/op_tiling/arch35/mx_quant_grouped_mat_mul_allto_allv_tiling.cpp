@@ -377,8 +377,8 @@ ge::graphStatus MxQuantGroupedMatmulAllToAllvTiling::CheckParamsAttrEpAndSetLoca
         supportRankSizeRange += (std::to_string(v) + " ");
     }
     if (*epWorldSizePtr == RANK_DEFAULT_NUM) {
-        OP_TILING_CHECK(!mc2tiling::GetRankSize(opName_, group, rankDim), OP_LOGE(opName_, "GetRankSize failed."),
-                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(!mc2tiling::GetRankSize(opName_, group, rankDim),
+                        OP_LOGE_WITHOUT_REPORT(opName_, "GetRankSize failed."), return ge::GRAPH_FAILED);
     } else {
         rankDim = *epWorldSizePtr;
     }
@@ -672,7 +672,10 @@ ge::graphStatus MxQuantGroupedMatmulAllToAllvTiling::CheckAndSetInputOutputInfo(
 ge::graphStatus MxQuantGroupedMatmulAllToAllvTiling::GetWorkspaceSize()
 {
     size_t* workspaces = context_->GetWorkspaceSizes(1);
-    OP_TILING_CHECK(workspaces == nullptr, OP_LOGE(opName_, "get workspace failed"), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(workspaces == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "get workspace failed"})),
+                    return ge::GRAPH_FAILED);
     workspaces[0] = workSpaceSize_;
     OP_LOGD(opName_, "Workspaces[0] size=%ld", workspaces[0]);
 

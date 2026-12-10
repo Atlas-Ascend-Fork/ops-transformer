@@ -23,7 +23,11 @@ ge::Status Mc2Arch35GenTaskOpsUtils::CreateCCUFusionTask(const gert::ExeResGener
     // 填充groupinfo
     GroupInfo groupInfo;
     if (!GetGroupInfo(context, groupInfo)) {
-        OPS_LOG_E(context->GetNodeName(), "Failed to get group info.");
+        const std::string reason = "Failed to get the group info of the operator when creating the CCU fusion task.";
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {context->GetNodeName(), reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
 
@@ -44,7 +48,12 @@ ge::Status Mc2Arch35GenTaskOpsUtils::CreateCCUFusionTask(const gert::ExeResGener
     // 设置aicore task的numBlocks
     int64_t numBlocks = -1;
     if (!context->GetIntAttrVal("tvm_blockdim", numBlocks) || numBlocks <= 0) {
-        OPS_LOG_E(context->GetNodeName(), "Can't get valid numBlocks, get numBlocks %ld.", numBlocks);
+        const std::string reason =
+            "Failed to get valid numBlocks of the aicore task, numBlocks is " + std::to_string(numBlocks) + ".";
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {context->GetNodeName(), reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
     prevAicoreTask.SetBlockDim(numBlocks);
@@ -53,7 +62,12 @@ ge::Status Mc2Arch35GenTaskOpsUtils::CreateCCUFusionTask(const gert::ExeResGener
     // 获取aicore task的args format
     const char* prevArgsFormatStr = prevAicoreTask.GetArgsFormat();
     if (prevArgsFormatStr == nullptr) {
-        OPS_LOG_E(context->GetNodeName(), "Failed to get Args Format from aicore task in previous aicore task.");
+        const std::string reason =
+            "Failed to get the args format from the previous aicore task; the serialized args format is empty.";
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {context->GetNodeName(), reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
     OPS_LOG_I(context->GetNodeName(), "Before Args Format is : [%s] in previous aicore task", prevArgsFormatStr);
@@ -70,7 +84,12 @@ ge::Status Mc2Arch35GenTaskOpsUtils::CreateCCUFusionTask(const gert::ExeResGener
     ge::KernelLaunchInfo fusionTask = ge::KernelLaunchInfo::CreateFusionTask(context, fusionTasks);
     // 设置fusion task的args format
     if (fusionTask.SetArgsFormat(argsFormatStr.GetString()) != ge::GRAPH_SUCCESS) {
-        OPS_LOG_E(context->GetNodeName(), "Failed to set Args Format for aicore task.");
+        const std::string reason =
+            "Failed to set the args format for the fusion task after inserting the hidden inputs.";
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {context->GetNodeName(), reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
     OPS_LOG_I(context->GetNodeName(), "fusion task Args Format: %s", argsFormatStr.GetString());
@@ -78,7 +97,12 @@ ge::Status Mc2Arch35GenTaskOpsUtils::CreateCCUFusionTask(const gert::ExeResGener
     // 填充streamid
     int64_t streamId = context->GetStreamId();
     if (streamId < 0) {
-        OPS_LOG_E(context->GetNodeName(), "Failed to get context stream id: %ld.", streamId);
+        const std::string reason = "Failed to get the stream id of the exe resource generation context, streamId is " +
+                                   std::to_string(streamId) + ".";
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {context->GetNodeName(), reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
     fusionTask.SetStreamId(streamId);

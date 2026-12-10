@@ -240,10 +240,23 @@ inline ge::graphStatus GetCclBufferSize(const char* groupStr, uint64_t* cclBuffe
     HcclComm hcclComm;
     OP_TILING_CHECK(
         Mc2Hcom::MC2HcomTopology::CommGetCclBufferSizeByGroup(groupStr, cclBufferSize, &hcclComm) != HCCL_SUCCESS,
-        OP_LOGE(nodeName, "CommGetCclBufferSizeByGroup failed"), return ge::GRAPH_FAILED);
+        {
+            OP_LOGE_WITHOUT_REPORT(nodeName, "Query the CCL buffer size of the communication group from the HCCL "
+                                             "handle failed.");
+            REPORT_PREDEFINED_ERR_MSG(
+                "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                (std::vector<const char*>{nodeName,
+                                          "Failed to query the CCL buffer size from the HCCL communication handle. "
+                                          "The group handle is valid, so check the HCCL runtime state instead of the "
+                                          "group name."}));
+        },
+        return ge::GRAPH_FAILED);
     if (hcclComm == nullptr) {
         OP_TILING_CHECK(Mc2Hcom::MC2HcomTopology::CommGetGroupLocalWindowSize(groupStr, cclBufferSize) != HCCL_SUCCESS,
-                        OP_LOGE(nodeName, "GetGroupLocalWindowSize from topoInfo failed"), return ge::GRAPH_FAILED);
+                        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                            nodeName, "group",
+                            "The local window size of the group cannot be obtained from the HCCL topology info."),
+                        return ge::GRAPH_FAILED);
         OP_LOGD(nodeName, "Get cclBufferSize by topoInfo");
     } else {
         OP_LOGD(nodeName, "Get cclBufferSize from HCCL");
@@ -270,10 +283,10 @@ inline ge::graphStatus GetEpWinSize(const gert::TilingContext* context, const ch
             hcclBufferSizeEp = mc2tiling::Mc2TilingUtils::GetMaxWindowSize();
         } else {
             auto groupEpHccl = attrs->GetAttrPointer<char>(static_cast<int>(attrGroupEpIndex));
-            OP_TILING_CHECK(
-                GetCclBufferSize(groupEpHccl, &hcclBufferSizeEp, nodeName) != ge::GRAPH_SUCCESS,
-                OP_LOGE(nodeName, "Get Ep HcclBufferSizeEP failed, HcclBufferSizeEP is %lu", maxWindowSizeEp),
-                return ge::GRAPH_FAILED);
+            OP_TILING_CHECK(GetCclBufferSize(groupEpHccl, &hcclBufferSizeEp, nodeName) != ge::GRAPH_SUCCESS,
+                            OP_LOGE_WITHOUT_REPORT(nodeName, "Get Ep HcclBufferSizeEP failed, HcclBufferSizeEP is %lu",
+                                                   maxWindowSizeEp),
+                            return ge::GRAPH_FAILED);
         }
         maxWindowSizeEp = hcclBufferSizeEp;
     }
@@ -366,8 +379,11 @@ inline ge::graphStatus CheckHcclBuffSize(const gert::TilingContext* context, uin
     auto cclRet = mc2tiling::GetCclBufferSize(group, &hcclBuffSize, nodeName);
     if (cclRet == ge::GRAPH_SUCCESS) {
         OP_TILING_CHECK(hcclBuffSize < static_cast<uint64_t>(minBuffBytes),
-                        OP_LOGE(nodeName, "HCCL_BUFFSIZE (%lu Bytes) too small, min required %lu Bytes (%dMB)",
-                                hcclBuffSize, static_cast<uint64_t>(minBuffBytes), minBuffBytes / MB_SIZE_BYTES),
+                        OP_LOGE_FOR_INVALID_CONFIG_WITH_REASON(
+                            nodeName, "environment", "HCCL_BUFFSIZE", std::to_string(hcclBuffSize) + " Byte",
+                            "The configured HCCL_BUFFSIZE is too small; at least " +
+                                std::to_string(static_cast<uint64_t>(minBuffBytes)) + " Byte (" +
+                                std::to_string(minBuffBytes / MB_SIZE_BYTES) + "MB) is required."),
                         return ge::GRAPH_FAILED);
     } else {
         OP_LOGW(nodeName, "Can't get HCCL_BUFFSIZE, skip CCL buffer size validation.");
@@ -383,7 +399,12 @@ inline ge::graphStatus SetHcclCcTilingConfig(const gert::TilingContext* context,
     constexpr uint32_t MC2_CC_OP_TYPE_BATCH_WRITE = 18; // batch write
     constexpr size_t GROUP_BUFFER_BYTES = 128;
     const char* nodeName = context->GetNodeName();
-    const auto reportTilingFailure = [nodeName](const std::string& reason) { OP_LOGE(nodeName, "%s", reason.c_str()); };
+    const auto reportTilingFailure = [nodeName](const std::string& reason) {
+        OP_LOGE_WITHOUT_REPORT(nodeName, "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {nodeName, reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
+    };
     auto attrs = context->GetAttrs();
     if (attrs == nullptr || tilingData == nullptr) {
         reportTilingFailure(std::string("SetHcclCcTilingConfig: missing ") +
@@ -403,7 +424,12 @@ inline ge::graphStatus SetHcclCcTilingConfig(const gert::TilingContext* context,
     AscendC::Mc2CcTilingConfig mc2CcTilingConfig(group, MC2_CC_OP_TYPE_BATCH_WRITE, algConfig);
     const auto initRet = mc2CcTilingConfig.GetTiling(tilingData->mc2InitTiling);
     if (initRet != 0) {
-        OP_LOGE(nodeName, "MC2 tiling initialization failed: GetTiling(init) returned %u", initRet);
+        const std::string reason =
+            "Mc2CcTilingConfig::GetTiling(init) failed, returned " + std::to_string(initRet) + ".";
+        OP_LOGE_WITHOUT_REPORT(nodeName, "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {nodeName, reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
     const auto commRet = mc2CcTilingConfig.GetTiling(tilingData->mc2CcTiling);

@@ -69,7 +69,9 @@ matmul_tiling::DataType GetMatmulTilingDtype(ge::DataType dtype)
 template <typename T>
 static T CalcTailSize(T num1, T num2)
 {
-    OP_TILING_CHECK(num2 == 0, OP_LOGE("Nil", "cannot divide by zero"), return 0);
+    OP_TILING_CHECK(
+        num2 == 0, OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("Mc2QuantBatchMatmulV3", "num2", "0", "cannot divide by zero"),
+        return 0);
 
     T mod = num1 % num2;
     if (mod != 0) {
@@ -116,9 +118,12 @@ void Mc2QuantBatchMatmulV3Tiling::Reset()
 
     if (!isTilingOut_) {
         tilingData_ = Mc2QuantBatchMatmulV3TilingData();
-        OP_TILING_CHECK(memset_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),
-                                 0, context_->GetRawTilingData()->GetCapacity()) != EOK,
-                        OP_LOGE(inputParams_.opName, "Fail to clear tiling data"), return);
+        OP_TILING_CHECK(
+            memset_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(), 0,
+                     context_->GetRawTilingData()->GetCapacity()) != EOK,
+            REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                      (std::vector<const char*>{inputParams_.opName, "Fail to clear tiling data"})),
+            return);
     }
 }
 
@@ -728,7 +733,7 @@ ge::graphStatus Mc2QuantBatchMatmulV3Tiling::DoOpTiling()
     // 需要给aicoreParams_ 和libApiWorkSpaceSize赋值
     OP_LOGE_IF(!SetPlatformInfoForTiling(), ge::GRAPH_FAILED, inputParams_.opName, "SetPlatformInfoForTiling fail");
     if (!GetTbeTiling()) {
-        OP_LOGE(inputParams_.opName, "GetTbeTiling fail");
+        OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "GetTbeTiling fail");
         return ge::GRAPH_FAILED;
     }
     UpdateSmallMTbeTiling();
@@ -786,7 +791,7 @@ ge::graphStatus Mc2QuantBatchMatmulV3Tiling::InitTilingData(matmul_tiling::Matmu
     }
     mm.SetBufferSpace(compileInfo_.l1Size, compileInfo_.l0cSize, compileInfo_.ubSize);
     if (mm.GetTiling(tilingData_.matmulTiling) == -1) {
-        OP_LOGE(inputParams_.opName, "Quant Mc2MatmulV3 Get Tiling Failed!");
+        OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "Quant Mc2MatmulV3 Get Tiling Failed!");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -879,8 +884,8 @@ void Mc2QuantBatchMatmulV3Tiling::ModifyCacheParams(BatchmatmulRunParas& runPara
 
 ge::graphStatus Mc2QuantBatchMatmulV3Tiling::DoLibApiTiling()
 {
-    OP_TILING_CHECK(!SetMatmulTilingFromTbeTiling(), OP_LOGE(inputParams_.opName, "Failed to get tbe tiling!"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(!SetMatmulTilingFromTbeTiling(),
+                    OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "Failed to get tbe tiling!"), return ge::GRAPH_FAILED);
     PrintTilingData();
     return ge::GRAPH_SUCCESS;
 }
@@ -915,7 +920,10 @@ ge::graphStatus Mc2QuantBatchMatmulV3Tiling::GetWorkspaceSize()
     workspaceSize_ = inputParams_.libApiWorkSpaceSize;
     if (isUbQuant_) {
         auto ret = GetUbDequantExtreSpace();
-        OP_TILING_CHECK(!ret, OP_LOGE(inputParams_.opName, "GetUbDequantExtreSpace is failed"),
+        OP_TILING_CHECK(!ret,
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{inputParams_.opName, "GetUbDequantExtreSpace is failed"})),
                         return ge::GRAPH_FAILED);
         workspaceSize_ += inputParams_.bf16ExtreWorkSpaceSize;
     }
@@ -932,12 +940,19 @@ ge::graphStatus Mc2QuantBatchMatmulV3Tiling::PostTiling()
     OP_LOGD(inputParams_.opName, "Final tiling data size: %zu.", tilingDataSize);
 
     OP_TILING_CHECK(tilingDataSize % sizeof(uint64_t) != 0,
-                    OP_LOGE(inputParams_.opName, "Tiling data size[%zu] is not aligned to 8.", tilingDataSize),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            inputParams_.opName,
+                            CreateErrorMsg("Tiling data size[%zu] is not aligned to 8.", tilingDataSize).data()})),
                     return ge::GRAPH_FAILED);
     errno_t ret = memcpy_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),
                            reinterpret_cast<void*>(&tilingData_), tilingDataSize);
     if (ret != EOK) {
-        OP_LOGE(context_->GetNodeName(), "memcpy_s failed, ret=%d", ret);
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "memcpy_s failed, ret=%d", ret);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context_->GetNodeName(), CreateErrorMsg("memcpy_s failed, ret=%d", ret).data()}));
         return ge::GRAPH_FAILED;
     }
     auto blockDim = tilingData_.matmulTiling.usedCoreNum;
@@ -971,10 +986,13 @@ int32_t Mc2QuantBatchMatmulV3Tiling::GetIteratorOrder()
     const int32_t singleCoreN = tilingData_.matmulTiling.singleCoreN;
     const int32_t singleCoreK = tilingData_.matmulTiling.singleCoreK;
     int32_t reduceSize = GetShapeWithDataType(ONE_BLK_SIZE, inputParams_.aDtype);
-    OP_TILING_CHECK(tbeTiling_.kal1_16 * reduceSize == 0 || tbeTiling_.kbl1_16 == 0,
-                    OP_LOGE(inputParams_.opName, "Tiling kal1(%ld), kbl1(%ld) or reduceSize(%d) is 0.",
-                            tbeTiling_.kal1_16, tbeTiling_.kbl1_16, reduceSize),
-                    return -1);
+    OP_TILING_CHECK(
+        tbeTiling_.kal1_16 * reduceSize == 0 || tbeTiling_.kbl1_16 == 0,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opName, "kal1", "invalid",
+                                              CreateErrorMsg("Tiling kal1(%ld), kbl1(%ld) or reduceSize(%d) is 0.",
+                                                             tbeTiling_.kal1_16, tbeTiling_.kbl1_16, reduceSize)
+                                                  .data()),
+        return -1);
     bool fullkAL1Load = (static_cast<float>(singleCoreK) / (tbeTiling_.kal1_16 * reduceSize)) > 1.0 ? false : true;
     bool fullkBL1Load = (static_cast<float>(singleCoreK) / (tbeTiling_.kbl1_16 * reduceSize)) > 1.0 ? false : true;
 
@@ -1014,12 +1032,14 @@ bool Mc2QuantBatchMatmulV3Tiling::SetBlockDimsAndSingleCore(AscendC::tiling::TCu
         tbeTiling_.k_dim == 1 ? singleCoreK : ops::CeilAlign(singleCoreK, static_cast<uint64_t>(ONE_BLK_SIZE));
     OP_TILING_CHECK(
         singleCoreM > static_cast<uint64_t>(std::numeric_limits<int>::max()),
-        OP_LOGE(inputParams_.opName, "Cache tiling failed: singleCoreM exceeds the expression range of int."),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opName, "singleCoreM", "invalid",
+                                              "Cache tiling failed: singleCoreM exceeds the expression range of int."),
         return false);
 
     OP_TILING_CHECK(
         singleCoreN > static_cast<uint64_t>(std::numeric_limits<int>::max()),
-        OP_LOGE(inputParams_.opName, "Cache tiling failed: singleCoreN exceeds the expression range of int."),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opName, "singleCoreN", "invalid",
+                                              "Cache tiling failed: singleCoreN exceeds the expression range of int."),
         return false);
     mt.singleCoreM = singleCoreM;
     mt.singleCoreN = singleCoreN;
@@ -1038,9 +1058,13 @@ bool Mc2QuantBatchMatmulV3Tiling::SetBlockDimsAndSingleCore(AscendC::tiling::TCu
     auto batchDim = ops::CeilDiv(inputParams_.batchC, static_cast<uint64_t>(tilingData_.params.singleCoreBatch));
     auto kDim = ops::CeilDiv(inputParams_.kSize, static_cast<uint64_t>(tilingData_.matmulTiling.singleCoreK));
     auto blockDim = mDim * nDim * batchDim * kDim;
-    OP_TILING_CHECK(blockDim > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()),
-                    OP_LOGE(inputParams_.opName, "Cache tiling failed: blockDim exceeds the expression range of int."),
-                    return false);
+    OP_TILING_CHECK(
+        blockDim > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{inputParams_.opName,
+                                      "Cache tiling failed: blockDim exceeds the expression range of int."})),
+        return false);
     mt.usedCoreNum = std::min(blockDim, aicoreParams_.aicNum);
     return true;
 }
@@ -1054,10 +1078,11 @@ bool Mc2QuantBatchMatmulV3Tiling::SetMatmulTilingFromTbeTiling()
     mt.Kb = inputParams_.kSize;
     mt.baseM = tbeTiling_.m_l0 * BLOCK_CUBE;
     mt.baseN = tbeTiling_.n_l0 * BLOCK_CUBE;
-    OP_TILING_CHECK(!SetBlockDimsAndSingleCore(mt),
-                    OP_LOGE(inputParams_.opName, "Set usedCoreNum or singleCoreM/N failed when m(%lu) and n(%lu).",
-                            inputParams_.mSize, inputParams_.nSize),
-                    return false);
+    OP_TILING_CHECK(
+        !SetBlockDimsAndSingleCore(mt),
+        OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "Set usedCoreNum or singleCoreM/N failed when m(%lu) and n(%lu).",
+                               inputParams_.mSize, inputParams_.nSize),
+        return false);
 
     int32_t reduceSize = ONE_BLK_SIZE / ge::GetSizeByDataType(inputParams_.aDtype);
     mt.baseK = tbeTiling_.k_l0 * reduceSize;
@@ -1076,7 +1101,8 @@ bool Mc2QuantBatchMatmulV3Tiling::SetMatmulTilingFromTbeTiling()
     int32_t c1Length = mt.baseN * mt.baseM * 4; // L0C
     mt.transLength = std::max(std::max(a1Length, b1Length), c1Length);
     auto iteratorOrder = GetIteratorOrder();
-    OP_TILING_CHECK(iteratorOrder < 0, OP_LOGE(inputParams_.opName, "Get iteratorOrder failed."), return false);
+    OP_TILING_CHECK(iteratorOrder < 0, OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "Get iteratorOrder failed."),
+                    return false);
     mt.iterateOrder = iteratorOrder;
     mt.shareMode = 0;
     mt.dbL0A = 2; // db switch, 1: off, 2: on
@@ -1085,7 +1111,8 @@ bool Mc2QuantBatchMatmulV3Tiling::SetMatmulTilingFromTbeTiling()
 
     bool fallback = false;
     OP_TILING_CHECK(!CalcUsedL1AndUBSize(a1Length * mt.depthA1, b1Length * mt.depthB1, fallback),
-                    OP_LOGE(inputParams_.opName, "CalcUsedL1AndUBSize failed in cache tiling."), return false);
+                    OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "CalcUsedL1AndUBSize failed in cache tiling."),
+                    return false);
     if (!fallback) {
         OP_LOGD(inputParams_.opName, "SetMatmulTilingFromTbeTiling !fallback");
         mt.shareL0CSize = c1Length;
@@ -1134,7 +1161,11 @@ bool Mc2QuantBatchMatmulV3Tiling::CalcUsedL1AndUBSize(int32_t aL1Size, int32_t b
             aL1Size = mt.baseM * mt.baseK * ge::GetSizeByDataType(inputParams_.aDtype) * mt.depthA1;
         }
 
-        OP_TILING_CHECK(mt.stepM <= 0, OP_LOGE(inputParams_.opName, "get invalid tiling(stepM <= 0)"), return false);
+        OP_TILING_CHECK(mt.stepM <= 0,
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{inputParams_.opName, "get invalid tiling(stepM <= 0)"})),
+                        return false);
         uint32_t aBankConflictSize = GetABankConflictSize();
         uint32_t rqdL1Size = aL1Size + bL1Size + aBankConflictSize * tbeTiling_.db_al1;
         fallback = rqdL1Size > compileInfo_.l1Size;
@@ -1148,7 +1179,8 @@ bool Mc2QuantBatchMatmulV3Tiling::CalcUsedL1AndUBSize(int32_t aL1Size, int32_t b
                 static_cast<uint64_t>(compileInfo_.l0aSize), static_cast<uint64_t>(compileInfo_.l0bSize)};
             matmul_tiling::MatmulApiTiling mm(platformInfo);
             OP_TILING_CHECK(InitTilingData(mm, fallback) != ge::GRAPH_SUCCESS,
-                            OP_LOGE(inputParams_.opName, "Init tilingdata (fallback) failed."), return false);
+                            OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "Init tilingdata (fallback) failed."),
+                            return false);
             tilingData_.params.ubSize = ubSize;
             mt.transLength = static_cast<int32_t>(ubSize >> 1);
             mt.usedCoreNum = usedCoreNum;
@@ -1352,7 +1384,9 @@ ge::graphStatus Mc2QuantBatchMatmulV3Tiling::CalcPertokenOptUbTiling()
     }
     OP_TILING_CHECK(
         needUbSize >= ubSize,
-        OP_LOGE(inputParams_.opName, "there is no proper ub tiling when m(%lu) pertoken opt", inputParams_.mSize),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            inputParams_.opName, "m", std::to_string(inputParams_.mSize).c_str(),
+            CreateErrorMsg("there is no proper ub tiling when m(%lu) pertoken opt", inputParams_.mSize).data()),
         return ge::GRAPH_FAILED);
 
     ubSize -= needUbSize;
@@ -1360,8 +1394,13 @@ ge::graphStatus Mc2QuantBatchMatmulV3Tiling::CalcPertokenOptUbTiling()
     // veccalc: int32 -> fp32
     ubCalc += ubCalcN * sizeof(float32_t);
     uint32_t ubCalcM = std::min(std::min(ubSize / ubCalc, baseM), inputParams_.mSize);
-    OP_TILING_CHECK(ubCalcM == 0, OP_LOGE(inputParams_.opName, "failed to calc ubCalcM(0) with ubCalcN(%u)", ubCalcN),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        ubCalcM == 0,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{inputParams_.opName,
+                                      CreateErrorMsg("failed to calc ubCalcM(0) with ubCalcN(%u)", ubCalcN).data()})),
+        return ge::GRAPH_FAILED);
     tilingData_.params.ubCalcM = ubCalcM;
     tilingData_.params.ubCalcN = ubCalcN;
     return ge::GRAPH_SUCCESS;
@@ -1412,13 +1451,22 @@ ge::graphStatus Mc2QuantBatchMatmulV3Tiling::CalcUbTiling(uint32_t baseN, uint32
         needUbSize += NUM_DB * ge::GetSizeByDataType(inputParams_.biasDtype) * ubCalcN + sizeof(float) * ubCalcN;
     }
     OP_TILING_CHECK(needUbSize >= ubSize,
-                    OP_LOGE(inputParams_.opName, "there is no proper ub tiling when m(%lu) n(%lu) baseM(%u) baseN(%u)",
-                            inputParams_.mSize, inputParams_.nSize, baseM, baseN),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        inputParams_.opName, "m and n",
+                        (std::to_string(inputParams_.mSize) + " and " + std::to_string(inputParams_.nSize)).c_str(),
+                        CreateErrorMsg("there is no proper ub tiling when m(%lu) n(%lu) baseM(%u) baseN(%u)",
+                                       inputParams_.mSize, inputParams_.nSize, baseM, baseN)
+                            .data()),
                     return ge::GRAPH_FAILED);
     ubSize -= needUbSize;
     uint32_t ubCalcM = std::min(std::min(ubSize / ubCalc, static_cast<uint64_t>(baseM)), inputParams_.mSize);
-    OP_TILING_CHECK(ubCalcM == 0, OP_LOGE(inputParams_.opName, "failed to calc ubCalcM(0) with ubCalcN(%u)", ubCalcN),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        ubCalcM == 0,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{inputParams_.opName,
+                                      CreateErrorMsg("failed to calc ubCalcM(0) with ubCalcN(%u)", ubCalcN).data()})),
+        return ge::GRAPH_FAILED);
     tilingData_.params.ubCalcN = ubCalcN;
     tilingData_.params.ubCalcM = ubCalcM;
     tilingData_.params.needUbBuffer = ubCalcN * ubCalcM * UB_EXTRE_BYTE;

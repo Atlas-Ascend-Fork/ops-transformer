@@ -124,16 +124,23 @@ static bool CheckDtypeValid(const aclTensor* self, const aclTensor* mat2, const 
 
     auto socVersion = GetCurrentPlatformInfo().GetSocVersion();
     if (!bf16flag && (self->GetDataType() == op::DataType::DT_BF16 || mat2->GetDataType() == op::DataType::DT_BF16)) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                "Bfloat16 is unsupported by the current SOC version [%s], now self is %s, mat2 is %s",
-                op::ToString(socVersion).GetString(), op::ToString(self->GetDataType()).GetString(),
-                op::ToString(mat2->GetDataType()).GetString());
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON("Matmul", "self, mat2",
+                                              (std::string(op::ToString(self->GetDataType()).GetString()) + ", " +
+                                               op::ToString(mat2->GetDataType()).GetString())
+                                                  .c_str(),
+                                              (std::string("Bfloat16 is not supported by the current SOC version ") +
+                                               op::ToString(socVersion).GetString() + ".")
+                                                  .c_str());
         return false;
     }
     if (out != nullptr && cubeMathType == KEEP_DTYPE && out->GetDataType() == op::DataType::DT_FLOAT16 &&
         self->GetDataType() == op::DataType::DT_FLOAT) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                "Input tensor's dtype[DT_FLOAT] should be same with output's dtype[DT_FLOAT16].");
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+            "Matmul", "self, out",
+            (std::string(op::ToString(self->GetDataType()).GetString()) + ", " +
+             op::ToString(out->GetDataType()).GetString())
+                .c_str(),
+            "DT_FLOAT input requires DT_FLOAT output when cubeMathType is KEEP_DTYPE.");
         return false;
     }
     // self和mat2的dtype不相等时，会做promote处理。
@@ -164,8 +171,12 @@ static bool CheckShapeValid(const aclTensor* self, const aclTensor* mat2, bool t
     int64_t mat2KDim = transposeX2 ? mat2Shape.GetDim(K_DIM_SELF_IDX) : mat2Shape.GetDim(M_DIM_SELF_IDX);
     int64_t selfKDim = selfShape.GetDim(K_DIM_SELF_IDX); // self固定不转置
     if (mat2KDim != selfKDim) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "The k-axis of the two inputs are different, self Kdim[%ld], mat2 Kdim[%ld].",
-                selfKDim, mat2KDim);
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+            "Matmul", "self, mat2",
+            (op::ToString(selfShape).GetString() + std::string(", ") + op::ToString(mat2Shape).GetString()).c_str(),
+            ("The K dimension of x1 must be equal to that of x2, but x1 is " + std::to_string(selfKDim) +
+             " and x2 is " + std::to_string(mat2KDim) + ".")
+                .c_str());
         return false;
     }
     return true;
@@ -271,7 +282,7 @@ static inline const aclTensor* GetPadTensor(int64_t padNum, int64_t padDim, aclO
 
     auto padArray = executor->AllocIntArray(padVec.data(), dims);
     if (padArray == nullptr) {
-        OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "Try alloc padVec failed");
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "Try alloc padVec failed");
         return nullptr;
     }
 
@@ -358,7 +369,8 @@ op::Shape SwapLastTwoDimValue(const op::Shape tensorShape)
         // dimNum - 2, 这里2指的是取倒数第二维的dim值
         swapedShape.SetDim(dimNum - 2, lastDim);
     } else {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "The dimNum is not supported , which is %ld.", dimNum);
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("Matmul", "self", (std::to_string(dimNum) + "D").c_str(),
+                                                 "The dimension number of self must be no less than 2.");
     }
     return swapedShape;
 }

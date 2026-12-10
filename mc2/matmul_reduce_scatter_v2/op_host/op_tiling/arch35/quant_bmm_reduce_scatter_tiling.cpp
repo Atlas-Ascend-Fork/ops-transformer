@@ -141,7 +141,9 @@ ge::graphStatus QuantBmmReduceScatterTiling::CheckMxFpGroupSize(mc2tiling::Mc2Ma
 {
     shapeInfo.isMxfp = true;
     OP_TILING_CHECK(!mc2tiling::Mc2TilingUtils::InferGroupSize(shapeInfo, groupSizeM, groupSizeN, groupSizeK),
-                    OP_LOGE(opName_, "Failed to execute inferGroupSize in mx scene."), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "groupSize", "invalid",
+                                                          "Failed to execute inferGroupSize in mx scene."),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK((groupSizeM != MXFP8_SIZE_M) || (groupSizeN != MXFP8_SIZE_N) || (groupSizeK != MXFP8_SIZE_K),
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                         opName_, "groupSize",
@@ -167,7 +169,9 @@ ge::graphStatus QuantBmmReduceScatterTiling::CheckPerBlockGroupSize(mc2tiling::M
                                                                     uint64_t groupSizeK) const
 {
     OP_TILING_CHECK(!mc2tiling::Mc2TilingUtils::InferGroupSize(shapeInfo, groupSizeM, groupSizeN, groupSizeK),
-                    OP_LOGE(opName_, "Failed to execute inferGroupSize in perblock scene."), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "groupSize", "invalid",
+                                                          "Failed to execute inferGroupSize in perblock scene."),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK((groupSizeM != PERBLOCK_SIZE) || (groupSizeN != PERBLOCK_SIZE) || (groupSizeK != PERBLOCK_SIZE),
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                         opName_, "groupSize",
@@ -315,7 +319,7 @@ ge::graphStatus QuantBmmReduceScatterTiling::CheckMxScaleDim(const gert::Storage
 
     OP_TILING_CHECK(
         CheckX1ScaleDim(x1Dim0, x1Dim1DivMxFp8Size, x1ScaleDim0, x1ScaleDim1, x1ScaleDim2) == ge::GRAPH_FAILED,
-        OP_LOGE(opName_, "CheckX1ScaleDim failed!"), return ge::GRAPH_FAILED);
+        OP_LOGE_WITHOUT_REPORT(opName_, "CheckX1ScaleDim failed!"), return ge::GRAPH_FAILED);
 
     bool isTransposeB = *context_->GetAttrs()->GetAttrPointer<bool>(TRANSPOSEB_INDEX);
     bool nIsOne = (x1Dim1 == x2Dim0) ? (x2Dim1 == 1) : (x2Dim0 == 1);
@@ -414,7 +418,10 @@ bool QuantBmmReduceScatterTiling::CheckMxFp4DtypeAndEven() const
                     return false);
     if (args_.geAType == ge::DT_FLOAT4_E2M1 || args_.geBType == ge::DT_FLOAT4_E2M1) {
         OP_TILING_CHECK(args_.geAType != args_.geBType,
-                        OP_LOGE(opName_, "MXFP4 requires both inputs to be DT_FLOAT4_E2M1"), return false);
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{opName_, "MXFP4 requires both inputs to be DT_FLOAT4_E2M1"})),
+                        return false);
         OP_TILING_CHECK(args_.kValue % EVEN_ALIGN != 0,
                         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "kValue", std::to_string(args_.kValue).c_str(),
                                                               "In MXFP4 quant mode, kValue must be even"),
@@ -465,7 +472,7 @@ bool QuantBmmReduceScatterTiling::MxfpSceneParamCheck(const gert::StorageShape* 
         return false;
     }
     OP_TILING_CHECK(CheckMxScaleDim(x1ScaleShape, x2ScaleShape) == ge::GRAPH_FAILED,
-                    OP_LOGE(opName_, "CheckMxScaleDim failed!"), return false);
+                    OP_LOGE_WITHOUT_REPORT(opName_, "CheckMxScaleDim failed!"), return false);
     return CheckBiasForMxScene();
 }
 
@@ -488,13 +495,21 @@ bool QuantBmmReduceScatterTiling::HasNonEmptyBias() const
 bool QuantBmmReduceScatterTiling::CheckHiF4OutputAndTranspose() const
 {
     OP_TILING_CHECK(args_.geCType != ge::DT_FLOAT16 && args_.geCType != ge::DT_BF16,
-                    OP_LOGE(opName_, "HiFP4 only supports float16 or bfloat16 output"), return false);
-    OP_TILING_CHECK(args_.isATrans, OP_LOGE(opName_, "HiFP4 requires non-transposed x1"), return false);
-    // 4bit 数据沿连续轴每两个元素打包；这是字节对齐要求，不是 K 的量化组整除要求。
-    OP_TILING_CHECK(args_.kValue % EVEN_ALIGN != 0 || (!args_.isBTrans && args_.nValue % EVEN_ALIGN != 0),
-                    OP_LOGE(opName_, "HiFP4 requires even K and, for non-transposed x2, even N; got K=%lu, N=%lu",
-                            args_.kValue, args_.nValue),
+                    OP_LOGE_WITHOUT_REPORT(opName_, "HiFP4 only supports float16 or bfloat16 output"), return false);
+    OP_TILING_CHECK(args_.isATrans,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "HiFP4 requires non-transposed x1"})),
                     return false);
+    // 4bit 数据沿连续轴每两个元素打包；这是字节对齐要求，不是 K 的量化组整除要求。
+    OP_TILING_CHECK(
+        args_.kValue % EVEN_ALIGN != 0 || (!args_.isBTrans && args_.nValue % EVEN_ALIGN != 0),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName_, CreateErrorMsg("HiFP4 requires even K and, for non-transposed x2, even N; got K=%lu, N=%lu",
+                                        args_.kValue, args_.nValue)
+                             .data()})),
+        return false);
     return true;
 }
 
@@ -534,10 +549,20 @@ bool QuantBmmReduceScatterTiling::HiF4SceneParamCheck(const gert::StorageShape* 
                                                       const gert::StorageShape* x2ScaleShape) const
 {
     OP_TILING_CHECK(npuArch_ == Ops::Base::DAV_2201 || npuArch_ == Ops::Base::DAV_3510,
-                    OP_LOGE(opName_, "HiFP4 is not supported on DAV_2201 or DAV_3510"), return false);
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{opName_, "HiFP4 is not supported on DAV_2201 or DAV_3510"})),
+                    return false);
     OP_TILING_CHECK(args_.geAType != Ops::Transformer::DT_HIFLOAT4 || args_.geBType != Ops::Transformer::DT_HIFLOAT4,
-                    OP_LOGE(opName_, "HiFP4 requires both x1 and x2 to be DT_HIFLOAT4"), return false);
-    OP_TILING_CHECK(HasNonEmptyBias(), OP_LOGE(opName_, "HiFP4 does not support a non-empty bias"), return false);
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{opName_, "HiFP4 requires both x1 and x2 to be DT_HIFLOAT4"})),
+                    return false);
+    OP_TILING_CHECK(
+        HasNonEmptyBias(),
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName_, "HiFP4 does not support a non-empty bias"})),
+        return false);
     if (!CheckHiF4OutputAndTranspose()) {
         return false;
     }
@@ -642,19 +667,20 @@ ge::graphStatus QuantBmmReduceScatterTiling::CheckScale() const
     auto x1ScaleDesc = context_->GetOptionalInputDesc(X1SCALE_INDEX);
     auto x2ScaleDesc = context_->GetOptionalInputDesc(X2SCALE_INDEX);
     OP_TILING_CHECK(CheckScaleNullOrEmpty(x1ScaleShape, x2ScaleShape, x1ScaleDesc, x2ScaleDesc) == ge::GRAPH_FAILED,
-                    OP_LOGE(opName_, "CheckScaleNullOrEmpty failed!"), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(opName_, "CheckScaleNullOrEmpty failed!"), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckScaleDtypeSupport(x1ScaleDesc, x2ScaleDesc) == ge::GRAPH_FAILED,
-                    OP_LOGE(opName_, "CheckScaleDtypeSupport failed!"), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(opName_, "CheckScaleDtypeSupport failed!"), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckFp4ScaleConstraint(x1ScaleShape, x2ScaleShape, x1ScaleDesc, x2ScaleDesc) == ge::GRAPH_FAILED,
-                    OP_LOGE(opName_, "CheckFp4ScaleConstraint failed!"), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(opName_, "CheckFp4ScaleConstraint failed!"), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckHiF4ScaleConstraint(x1ScaleShape, x2ScaleShape, x1ScaleDesc, x2ScaleDesc) == ge::GRAPH_FAILED,
-                    OP_LOGE(opName_, "CheckHiF4ScaleConstraint failed!"), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(opName_, "CheckHiF4ScaleConstraint failed!"), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus QuantBmmReduceScatterTiling::CheckInput()
 {
-    OP_TILING_CHECK(CheckScale() == ge::GRAPH_FAILED, OP_LOGE(opName_, "Check scale failed!"), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckScale() == ge::GRAPH_FAILED, OP_LOGE_WITHOUT_REPORT(opName_, "Check scale failed!"),
+                    return ge::GRAPH_FAILED);
     auto x1ScaleShape = context_->GetOptionalInputShape(X1SCALE_INDEX);
     auto x2ScaleShape = context_->GetOptionalInputShape(X2SCALE_INDEX);
     // 目前只有pertensor和perblock和mxfp场景
@@ -676,19 +702,22 @@ ge::graphStatus QuantBmmReduceScatterTiling::CheckInput()
             "If the dtype of AType is hifp8 in pertensor scene, the value of BType must be equal to that of AType"),
         return ge::GRAPH_FAILED);
 
-    OP_TILING_CHECK((!CommonParamCheck()), OP_LOGE(opName_, "Common params check failed."), return ge::GRAPH_FAILED);
-
-    OP_TILING_CHECK(CheckGroupSize() == ge::GRAPH_FAILED, OP_LOGE(opName_, "Check block size and axis failed!"),
+    OP_TILING_CHECK((!CommonParamCheck()), OP_LOGE_WITHOUT_REPORT(opName_, "Common params check failed."),
                     return ge::GRAPH_FAILED);
+
+    OP_TILING_CHECK(CheckGroupSize() == ge::GRAPH_FAILED,
+                    OP_LOGE_WITHOUT_REPORT(opName_, "Check block size and axis failed!"), return ge::GRAPH_FAILED);
     if (quantMode_ == mc2tiling::Mc2QuantMode::PERTENSOR_MODE) {
         OP_TILING_CHECK((!PertensorSceneParamCheck(x1ScaleShape, x2ScaleShape)),
-                        OP_LOGE(opName_, "Pertensor scene params check failed."), return ge::GRAPH_FAILED);
+                        OP_LOGE_WITHOUT_REPORT(opName_, "Pertensor scene params check failed."),
+                        return ge::GRAPH_FAILED);
     } else if (quantMode_ == mc2tiling::Mc2QuantMode::PERBLOCK_MODE) {
         OP_TILING_CHECK((!PerblockSceneParamCheck(x1ScaleShape, x2ScaleShape)),
-                        OP_LOGE(opName_, "perblock scene params check failed."), return ge::GRAPH_FAILED);
+                        OP_LOGE_WITHOUT_REPORT(opName_, "perblock scene params check failed."),
+                        return ge::GRAPH_FAILED);
     } else if (quantMode_ == mc2tiling::Mc2QuantMode::MXFP_MODE) {
         OP_TILING_CHECK((!MxfpSceneParamCheck(x1ScaleShape, x2ScaleShape)),
-                        OP_LOGE(opName_, "Mx scene params check failed."), return ge::GRAPH_FAILED);
+                        OP_LOGE_WITHOUT_REPORT(opName_, "Mx scene params check failed."), return ge::GRAPH_FAILED);
     }
 
     return ge::GRAPH_SUCCESS;
@@ -703,7 +732,10 @@ ge::graphStatus QuantBmmReduceScatterTiling::TrySetupPeerOnly(const char* group,
     mc2CcTilingConfig.SetAlgConfig(PEER_ONLY_ALGORITHM);
     // The paired PeerOnly Matmul kernel writes the local contribution directly to output.
     OP_TILING_CHECK(mc2CcTilingConfig.SetSkipLocalRankCopy(1) != 0,
-                    OP_LOGE(opName_, "SetSkipLocalRankCopy failed for peer-only MMRS"), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{opName_, "SetSkipLocalRankCopy failed for peer-only MMRS"})),
+                    return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -757,18 +789,24 @@ ge::graphStatus QuantBmmReduceScatterTiling::SetMc2Hcomm()
                   mc2tiling::Mc2TilingUtils::GetDebugMode() == 0;
     if (isPeerOnly_) {
         OP_TILING_CHECK(TrySetupPeerOnly(group, commEngine, mc2CcTilingConfig) == ge::GRAPH_FAILED,
-                        OP_LOGE(opName_, "TrySetupPeerOnly failed"), return ge::GRAPH_FAILED);
+                        OP_LOGE_WITHOUT_REPORT(opName_, "TrySetupPeerOnly failed"), return ge::GRAPH_FAILED);
     } else {
         OP_TILING_CHECK(SelectAndSetCommAlgo(group, commEngine, mc2CcTilingConfig) == ge::GRAPH_FAILED,
-                        OP_LOGE(opName_, "TrySetupPeerOnly failed"), return ge::GRAPH_FAILED);
+                        OP_LOGE_WITHOUT_REPORT(opName_, "SelectAndSetCommAlgo failed"), return ge::GRAPH_FAILED);
     }
-    OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(quantBmmMatmulReducescatterTilingData_->mc2InitTiling) != 0,
-                    OP_LOGE(opName_, "mc2CcTilingConfig mc2tiling GetTiling mc2InitTiling failed"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        mc2CcTilingConfig.GetTiling(quantBmmMatmulReducescatterTilingData_->mc2InitTiling) != 0,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, "mc2CcTilingConfig mc2tiling GetTiling mc2InitTiling failed"})),
+        return ge::GRAPH_FAILED);
 
-    OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(quantBmmMatmulReducescatterTilingData_->mc2CcTiling) != 0,
-                    OP_LOGE(opName_, "mc2CcTilingConfig mc2tiling GetTiling mc2CcTiling failed"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        mc2CcTilingConfig.GetTiling(quantBmmMatmulReducescatterTilingData_->mc2CcTiling) != 0,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, "mc2CcTilingConfig mc2tiling GetTiling mc2CcTiling failed"})),
+        return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -854,20 +892,26 @@ ge::graphStatus QuantBmmReduceScatterTiling::DoOpTiling()
 {
     MC2_CHECK_LOG_RET(opName_, CheckInput());
     usingApaceImpl_ = IsApaceSupported(quantMode_, isHiF4_);
-    OP_TILING_CHECK(isHiF4_ && !usingApaceImpl_, OP_LOGE(opName_, "HiFP4 requires APACE, ai_cpu and debugMode=0"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        isHiF4_ && !usingApaceImpl_,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName_, "HiFP4 requires APACE, ai_cpu and debugMode=0"})),
+        return ge::GRAPH_FAILED);
     // APACE 最终写入较小的独立结构，过渡字段保存在本地，不能提前占用 legacy Tiling 缓冲。
     quantBmmMatmulReducescatterTilingData_ = &quantBmmMatmulReducescatterTilingDataSelf_;
     if (usingApaceImpl_) {
         isA2APath_ = false;
     } else {
         quantBmmMatmulReducescatterTilingData_ = context_->GetTilingData<QuantBatchMatmulV3ReduceScatterTilingData>();
-        OP_TILING_CHECK(quantBmmMatmulReducescatterTilingData_ == nullptr,
-                        OP_LOGE(opName_, "failed to get legacy quant BMM tiling data from context"),
-                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            quantBmmMatmulReducescatterTilingData_ == nullptr,
+            REPORT_PREDEFINED_ERR_MSG(
+                "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                (std::vector<const char*>{opName_, "failed to get legacy quant BMM tiling data from context"})),
+            return ge::GRAPH_FAILED);
     }
     MC2_CHECK_LOG_RET(opName_, CheckHCCLSize());
-    OP_TILING_CHECK(SetMc2Hcomm() != ge::GRAPH_SUCCESS, OP_LOGE(opName_, "Tiling SetHcommCfg failed."),
+    OP_TILING_CHECK(SetMc2Hcomm() != ge::GRAPH_SUCCESS, OP_LOGE_WITHOUT_REPORT(opName_, "Tiling SetHcommCfg failed."),
                     return ge::GRAPH_FAILED);
     SetRcsTilingData(MutableRCSTilingDataA5());
 
@@ -949,8 +993,12 @@ ge::graphStatus QuantBmmReduceScatterTiling::BuildQuantWorkspaceLayout()
     const uint64_t resultSize = MutableRCSTilingDataA5().cToFloatLen;
     const uint64_t commBufSize = isA2APath_ ? resultSize * 2U : resultSize;
     OP_TILING_CHECK(myWorkSpaceSize_ < commBufSize,
-                    OP_LOGE(opName_, "matmul workspace size %lu is smaller than comm buffer size %lu", myWorkSpaceSize_,
-                            commBufSize),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            opName_, CreateErrorMsg("matmul workspace size %lu is smaller than comm buffer size %lu",
+                                                    myWorkSpaceSize_, commBufSize)
+                                         .data()})),
                     return ge::GRAPH_FAILED);
     const uint64_t matmulWorkspaceSize = myWorkSpaceSize_ - commBufSize;
     workspaceLayout_ = {};
@@ -1006,8 +1054,11 @@ ge::graphStatus QuantBmmReduceScatterTiling::GetWorkspaceSize()
     }
     workspaces[0] = myWorkSpaceSize_;
 #if MC2_DFX_ENABLE
-    OP_TILING_CHECK(BuildQuantWorkspaceLayout() != ge::GRAPH_SUCCESS,
-                    OP_LOGE(opName_, "Failed to build quant MMRS workspace layout"), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        BuildQuantWorkspaceLayout() != ge::GRAPH_SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName_, "Failed to build quant MMRS workspace layout"})),
+        return ge::GRAPH_FAILED);
     // DFX: 状态打点段前 512B 对齐 padding + 64KB 打点区
     const uint64_t alignment = Utils::STATE_DUMP_PER_CORE_SIZE;
     const uint64_t padding = (alignment - myWorkSpaceSize_ % alignment) % alignment;
@@ -1073,12 +1124,18 @@ ge::graphStatus QuantBmmReduceScatterTiling::PostTiling()
 {
     if (usingApaceImpl_) {
         auto raw = context_->GetRawTilingData();
-        OP_TILING_CHECK(raw == nullptr || raw->GetCapacity() < sizeof(apaceTilingData_),
-                        OP_LOGE(opName_, "Insufficient APACE tiling buffer"), return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            raw == nullptr || raw->GetCapacity() < sizeof(apaceTilingData_),
+            REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                      (std::vector<const char*>{opName_, "Insufficient APACE tiling buffer"})),
+            return ge::GRAPH_FAILED);
         apaceTilingData_.mc2InitTiling = quantBmmMatmulReducescatterTilingData_->mc2InitTiling;
         apaceTilingData_.mc2CcTiling = quantBmmMatmulReducescatterTilingData_->mc2CcTiling;
         auto out = context_->GetTilingData<hcommMatmulReduceScatterV2TilingData>();
-        OP_TILING_CHECK(out == nullptr, OP_LOGE(opName_, "APACE tiling data is null"), return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(out == nullptr,
+                        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                                  (std::vector<const char*>{opName_, "APACE tiling data is null"})),
+                        return ge::GRAPH_FAILED);
         *out = apaceTilingData_;
         raw->SetDataSize(sizeof(apaceTilingData_));
         context_->SetBlockDim(
@@ -1099,7 +1156,11 @@ ge::graphStatus QuantBmmReduceScatterTiling::PostTiling()
 
     OP_TILING_CHECK(
         sizeof(QuantBatchMatmulV3ReduceScatterTilingData) % sizeof(uint64_t) != 0,
-        OP_LOGE(opName_, "tiling data size[%zu] not aligned to 8", sizeof(QuantBatchMatmulV3ReduceScatterTilingData)),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, CreateErrorMsg("tiling data size[%zu] not aligned to 8",
+                                                              sizeof(QuantBatchMatmulV3ReduceScatterTilingData))
+                                                   .data()})),
         return ge::GRAPH_FAILED);
     if (MutableRCSTilingDataA5().rankID == 0) {
         PrintRCSTilingData(context_->GetNodeName(), MutableRCSTilingDataA5());
@@ -1213,23 +1274,37 @@ ge::graphStatus QuantBmmReduceScatterTiling::CheckApaceSplit(const Mc2Tiling::RC
                                                              uint64_t tileM, uint64_t tailM) const
 {
     OP_TILING_CHECK(cfg.rankDim == 0 || cfg.tileCnt == 0 || cfg.rankM % cfg.rankDim != 0,
-                    OP_LOGE(opName_, "invalid APACE MX split: rankM=%u, rankDim=%u, tileCnt=%u", cfg.rankM, cfg.rankDim,
-                            cfg.tileCnt),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            opName_, CreateErrorMsg("invalid APACE MX split: rankM=%u, rankDim=%u, tileCnt=%u",
+                                                    cfg.rankM, cfg.rankDim, cfg.tileCnt)
+                                         .data()})),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(static_cast<uint64_t>(cfg.tileCnt) + cfg.tailCnt > REDUCE_SCATTER_V2_HCCL_NUM_LIMIT,
-                    OP_LOGE(opName_, "APACE communication count %u + %u exceeds %lu", cfg.tileCnt, cfg.tailCnt,
-                            REDUCE_SCATTER_V2_HCCL_NUM_LIMIT),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            opName_, CreateErrorMsg("APACE communication count %u + %u exceeds %lu", cfg.tileCnt,
+                                                    cfg.tailCnt, REDUCE_SCATTER_V2_HCCL_NUM_LIMIT)
+                                         .data()})),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         std::max(tileM, tailM) * args_.nValue * args_.outputDtypeSize > mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT,
-        OP_LOGE(opName_, "APACE communication slice exceeds 256 MiB"), return ge::GRAPH_FAILED);
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName_, "APACE communication slice exceeds 256 MiB"})),
+        return ge::GRAPH_FAILED);
     const uint64_t coveredM = tileM * cfg.tileCnt + tailM * cfg.tailCnt;
-    OP_TILING_CHECK(tileM == 0 || (cfg.tailCnt > 0 && cfg.tailM != tailM) || coveredM != perRankM,
-                    OP_LOGE(opName_,
-                            "invalid APACE MX formulaic split: perRankM=%lu, tileM=%lu x %u, "
-                            "tailM=%lu x %u, cfgTailM=%u, coveredM=%lu",
-                            perRankM, tileM, cfg.tileCnt, tailM, cfg.tailCnt, cfg.tailM, coveredM),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        tileM == 0 || (cfg.tailCnt > 0 && cfg.tailM != tailM) || coveredM != perRankM,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName_, CreateErrorMsg("invalid APACE MX formulaic split: perRankM=%lu, tileM=%lu x %u, "
+                                        "tailM=%lu x %u, cfgTailM=%u, coveredM=%lu",
+                                        perRankM, tileM, cfg.tileCnt, tailM, cfg.tailCnt, cfg.tailM, coveredM)
+                             .data()})),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1271,7 +1346,7 @@ ge::graphStatus QuantBmmReduceScatterTiling::DoApaceMxTiling()
     const uint64_t tileM = tileMValue_;
     const uint64_t tailM = cfg.tailCnt > 0 ? tailMValue_ : 0;
     OP_TILING_CHECK(CheckApaceSplit(cfg, perRankM, tileM, tailM) == ge::GRAPH_FAILED,
-                    OP_LOGE(opName_, "CheckApaceSplit failed!"), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(opName_, "CheckApaceSplit failed!"), return ge::GRAPH_FAILED);
     FillCommTiling(tileM, tailM);
     auto& tileTiling = apaceTilingData_.tileQbmmTilingData;
     auto& tailTiling = apaceTilingData_.tailQbmmTilingData;
@@ -1371,7 +1446,7 @@ const gert::Shape& QuantBmmReduceScatterHelper::GetScaleShape(const size_t index
 {
     (void)index;
     if (context_->GetOptionalInputShape(static_cast<size_t>(X2SCALE_INDEX)) == nullptr) {
-        OP_LOGE(inputParams_.opName, "has dequant, but has no x2scale shape");
+        OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "has dequant, but has no x2scale shape");
         return defaultShape;
     }
     return context_->GetOptionalInputShape(static_cast<size_t>(X2SCALE_INDEX))->GetStorageShape();

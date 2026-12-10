@@ -116,15 +116,22 @@ ge::graphStatus FFNToAttentionV2TilingFunc(gert::TilingContext* context)
         return ret;
     }
     OP_TILING_CHECK(context->SetScheduleMode(BATCH_MODE_SCHEDULE) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(context->GetNodeName(), "failed to enable batch schedule mode"), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "batchScheduleMode", "invalid",
+                                                          "failed to enable batch schedule mode"),
+                    return ge::GRAPH_FAILED);
 
     auto* rawTilingData = context->GetRawTilingData();
     OP_TILING_CHECK(rawTilingData == nullptr || rawTilingData->GetData() == nullptr,
                     OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "rawTilingData"), return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(rawTilingData->GetCapacity() < sizeof(FFNToAttentionV2TilingData),
-                    OP_LOGE(context->GetNodeName(), "rawTilingData capacity %zu < %zu", rawTilingData->GetCapacity(),
-                            sizeof(FFNToAttentionV2TilingData)),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        rawTilingData->GetCapacity() < sizeof(FFNToAttentionV2TilingData),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context->GetNodeName(),
+                                      CreateErrorMsg("rawTilingData capacity %zu < %zu", rawTilingData->GetCapacity(),
+                                                     sizeof(FFNToAttentionV2TilingData))
+                                          .data()})),
+        return ge::GRAPH_FAILED);
     FFNToAttentionV2TilingData* tilingData = context->GetTilingData<FFNToAttentionV2TilingData>();
     OP_TILING_CHECK(tilingData == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "tilingData"),
                     return ge::GRAPH_FAILED);
@@ -133,9 +140,12 @@ ge::graphStatus FFNToAttentionV2TilingFunc(gert::TilingContext* context)
                         context->GetNodeName(), "token_data_shape", "HS is smaller than x H",
                         "The HS element of token_data_shape must be greater than or equal to H of x"),
                     return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(tilingData->ffnToAttentionV2Info.microBatchNum > 3U,
-                    OP_LOGE(context->GetNodeName(), "microBatchNum exceeds the supported maximum of 3"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        tilingData->ffnToAttentionV2Info.microBatchNum > 3U,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context->GetNodeName(), "microBatchNum exceeds the supported maximum of 3"})),
+        return ge::GRAPH_FAILED);
     const gert::StorageShape* xShape = context->GetInputShape(config.xIndex);
     OP_TILING_CHECK(xShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "xShape"),
                     return ge::GRAPH_FAILED);
@@ -197,24 +207,39 @@ ge::graphStatus FFNToAttentionV2TilingFunc(gert::TilingContext* context)
     OP_TILING_CHECK(
         payloadTokenRowStride == 0U ||
             static_cast<uint64_t>(maxTokenNum) > (payloadSizeMax - ADDRESS_TABLE_ALIGN + 1U) / payloadTokenRowStride,
-        OP_LOGE(context->GetNodeName(), "payload token region overflows int64"), return ge::GRAPH_FAILED);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context->GetNodeName(), "payload token region overflows int64"})),
+        return ge::GRAPH_FAILED);
     const uint64_t payloadTokenBytes = static_cast<uint64_t>(maxTokenNum) * payloadTokenRowStride;
     const uint64_t payloadTokenRegionBytes =
         (payloadTokenBytes + ADDRESS_TABLE_ALIGN - 1U) / ADDRESS_TABLE_ALIGN * ADDRESS_TABLE_ALIGN;
     OP_TILING_CHECK(rankTableStride > payloadSizeMax / worldSize,
-                    OP_LOGE(context->GetNodeName(), "payload address table overflows int64"), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{context->GetNodeName(), "payload address table overflows int64"})),
+                    return ge::GRAPH_FAILED);
     const uint64_t payloadRankTableBytes = rankTableStride * worldSize;
     const uint64_t payloadCountRowsBytes = (static_cast<uint64_t>(aivNum) + 1U) * countRowStride;
     const uint64_t payloadFlagBytes =
         (aivNum * URMA_FLAG_SLOT_SIZE + ADDRESS_TABLE_ALIGN - 1U) / ADDRESS_TABLE_ALIGN * ADDRESS_TABLE_ALIGN;
     const uint64_t maxAlignedSlotBytes = payloadSizeMax - ADDRESS_TABLE_ALIGN + 1U;
     OP_TILING_CHECK(payloadRankTableBytes > maxAlignedSlotBytes - payloadTokenRegionBytes,
-                    OP_LOGE(context->GetNodeName(), "payload slot size overflows int64"), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{context->GetNodeName(), "payload slot size overflows int64"})),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(payloadCountRowsBytes > maxAlignedSlotBytes - payloadTokenRegionBytes - payloadRankTableBytes,
-                    OP_LOGE(context->GetNodeName(), "payload slot size overflows int64"), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{context->GetNodeName(), "payload slot size overflows int64"})),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(payloadFlagBytes >
                         maxAlignedSlotBytes - payloadTokenRegionBytes - payloadRankTableBytes - payloadCountRowsBytes,
-                    OP_LOGE(context->GetNodeName(), "payload slot size overflows int64"), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{context->GetNodeName(), "payload slot size overflows int64"})),
+                    return ge::GRAPH_FAILED);
     tilingData->ffnToAttentionV2Info.payloadTokenRowStride = payloadTokenRowStride;
     tilingData->ffnToAttentionV2Info.payloadAddressTableOffset = payloadTokenRegionBytes;
     tilingData->ffnToAttentionV2Info.payloadCountRowsOffset = payloadTokenRegionBytes + payloadRankTableBytes;
@@ -253,7 +278,9 @@ ge::graphStatus FFNToAttentionV2TilingFunc(gert::TilingContext* context)
     const uint64_t flagWorkspaceBytes =
         (flagWorkspaceSize + ADDRESS_TABLE_ALIGN - 1U) / ADDRESS_TABLE_ALIGN * ADDRESS_TABLE_ALIGN;
     OP_TILING_CHECK(workSpaces[0] > std::numeric_limits<size_t>::max() - flagWorkspaceBytes - RESERVED_WORKSPACE_SIZE,
-                    OP_LOGE(context->GetNodeName(), "workspace size overflow"), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "workspace", "invalid",
+                                                          "workspace size overflow"),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(static_cast<uint64_t>(*cclBufferSize) < requiredWindowSize,
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                         context->GetNodeName(), "ccl_buffer_size", std::to_string(*cclBufferSize).c_str(),

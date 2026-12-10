@@ -66,12 +66,18 @@ inline ge::graphStatus Mc2GenSimplifiedKey(gert::TilingContext* context, ge::cha
         .append(std::to_string(outputDataType));
     errno_t err = strcat_s(simplifiedKey, DEST_MAX, simpleKeyTemp.c_str());
     if (err != 0) {
-        OP_LOGE(context->GetNodeName(), "strcat_s failed with error code %d.", err);
+        const std::string reason = "Failed to build the simplified key: strcat_s returned " + std::to_string(err) + ".";
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {context->GetNodeName(), reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
 
     OP_TILING_CHECK(strlen(simplifiedKey) > MAX_LEN_SIMPLIFIED_KEY,
-                    OP_LOGE(context->GetNodeName(), "len of simplifiedKey exceeds max length."),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "simplifiedKey",
+                                                          std::to_string(strlen(simplifiedKey)).c_str(),
+                                                          "The length of simplifiedKey must not exceed 256 bytes."),
                     return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;

@@ -112,12 +112,13 @@ static ge::graphStatus InferShapeQuantAllReduce(gert::InferShapeContext* context
     QuantAllReduceShapeInfo shapeInfo;
     // get shape_info
     OPS_CHECK(GetShapeInfo(context, shapeInfo) != ge::GRAPH_SUCCESS,
-              OP_LOGE(context->GetNodeName(), "Failed to get shape info in quant_all_reduce."),
+              OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "Failed to get shape info in quant_all_reduce."),
               return ge::GRAPH_FAILED);
 
     // get rank_size
     OPS_CHECK(GetRankSize(context, shapeInfo) != ge::GRAPH_SUCCESS,
-              OP_LOGE(context->GetNodeName(), "Failed to get rank size in quant_all_reduce."), return ge::GRAPH_FAILED);
+              OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "Failed to get rank size in quant_all_reduce."),
+              return ge::GRAPH_FAILED);
 
     auto output_shape = context->GetOutputShape(OUTPUT_INDEX);
     OPS_CHECK_NULL_WITH_CONTEXT(context, output_shape);

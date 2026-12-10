@@ -769,8 +769,8 @@ bool Mc2QuantBatchMatmulV3BasicTiling::ProcessBNZDecode()
                                                           std::to_string(basicTiling_.usedCoreNum).c_str(),
                                                           "usedCoreNum must be greater than 0."),
                     return false);
-    OP_TILING_CHECK(!GetBaseK(basicTiling_.baseM, basicTiling_.baseN), OP_LOGE(inputParams_.opName, "GetBaseK failed"),
-                    return false);
+    OP_TILING_CHECK(!GetBaseK(basicTiling_.baseM, basicTiling_.baseN),
+                    OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "GetBaseK failed"), return false);
     return true;
 }
 
@@ -833,8 +833,8 @@ bool Mc2QuantBatchMatmulV3BasicTiling::SetBase(const std::vector<uint64_t>& mBas
             }
         }
     }
-    OP_TILING_CHECK(!GetBaseK(basicTiling_.baseM, basicTiling_.baseN), OP_LOGE(inputParams_.opName, "GetBaseK failed"),
-                    return false);
+    OP_TILING_CHECK(!GetBaseK(basicTiling_.baseM, basicTiling_.baseN),
+                    OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "GetBaseK failed"), return false);
     return true;
 }
 
@@ -915,7 +915,10 @@ bool Mc2QuantBatchMatmulV3BasicTiling::CalcL0Tiling()
             break;
     }
 
-    OP_TILING_CHECK(!ret, OP_LOGE(inputParams_.opName, "set L0 base failed"), return false);
+    OP_TILING_CHECK(!ret,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{inputParams_.opName, "set L0 base failed"})),
+                    return false);
     // calc db for l0c
     if (CheckDbL0c()) {
         basicTiling_.dbL0c = NUM_DB;
@@ -960,7 +963,7 @@ bool Mc2QuantBatchMatmulV3BasicTiling::CalcL1Tiling()
     basicTiling_.stepKa = basicTiling_.depthA1 / NUM_DB;
     basicTiling_.stepKb = basicTiling_.depthB1 / NUM_DB;
     OP_TILING_CHECK(!GetStepK(basicTiling_.stepKa, basicTiling_.stepKb),
-                    OP_LOGE(inputParams_.opName, "GetStepK failed"), return false);
+                    OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "GetStepK failed"), return false);
     basicTiling_.depthA1 = basicTiling_.stepKa * NUM_DB;
     basicTiling_.depthB1 = basicTiling_.stepKb * NUM_DB;
     return true;
@@ -1280,8 +1283,8 @@ bool Mc2QuantBatchMatmulV3BasicTiling::DoBasicTiling()
     }
     OP_LOGD(inputParams_.opName, "Do basic tiling.");
     ResetBase(compileInfo_.l0cSize);
-    OP_TILING_CHECK(!CalcL0Tiling(), OP_LOGE(inputParams_.opName, "CalcL0Tiling failed"), return false);
-    OP_TILING_CHECK(!CalcL1Tiling(), OP_LOGE(inputParams_.opName, "CalcL1Tiling failed"), return false);
+    OP_TILING_CHECK(!CalcL0Tiling(), OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "CalcL0Tiling failed"), return false);
+    OP_TILING_CHECK(!CalcL1Tiling(), OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "CalcL1Tiling failed"), return false);
 
     // 基本块与L2切分融合
     basicTiling_.mTileCntl2 = 1;
@@ -1362,8 +1365,11 @@ void Mc2QuantBatchMatmulV3BasicTiling::SetMatmulTilingFromBasicTiling()
 
 ge::graphStatus Mc2QuantBatchMatmulV3BasicTiling::DoLibApiTiling()
 {
-    OP_TILING_CHECK(IsTilingDataInvalid(), OP_LOGE(inputParams_.opName, "check tilingData invalid failed"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        IsTilingDataInvalid(),
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{inputParams_.opName, "check tilingData invalid failed"})),
+        return ge::GRAPH_FAILED);
     SetMatmulTilingFromBasicTiling();
     PrintTilingData();
     return ge::GRAPH_SUCCESS;

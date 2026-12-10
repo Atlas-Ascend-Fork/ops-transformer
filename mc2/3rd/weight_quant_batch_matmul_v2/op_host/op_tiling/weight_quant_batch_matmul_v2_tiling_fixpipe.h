@@ -46,7 +46,9 @@ protected:
 
         OP_TILING_CHECK(memset_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),
                                  0, context_->GetRawTilingData()->GetCapacity()) != EOK,
-                        OP_LOGE(opName_, "fail to memset tiling data"), return;);
+                        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                                  (std::vector<const char*>{opName_, "fail to memset tiling data"})),
+                        return;);
     }
 
     ge::graphStatus PostTiling() override;

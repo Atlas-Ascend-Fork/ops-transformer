@@ -312,7 +312,7 @@ static ge::graphStatus InferShapeAlltoAllMatmul(gert::InferShapeContext* context
     // 初始化shape结构体
     AlltoAllMatmulShapeInfo shape;
     OPS_CHECK(CheckRankDimForAlltoAllMatmul(context, shape) != ge::GRAPH_SUCCESS,
-              OP_LOGE(context->GetNodeName(), "Failed to check rank dim for allto all matmul."),
+              OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "Failed to check rank dim for allto all matmul."),
               return ge::GRAPH_FAILED);
     OPS_CHECK(GetMatmulAxisInfoForAlltoAllMatmul(context, shape) != ge::GRAPH_SUCCESS,
               OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "x1 and x2",
@@ -323,9 +323,10 @@ static ge::graphStatus InferShapeAlltoAllMatmul(gert::InferShapeContext* context
                                                        "The value of allto_all_axes is invalid for the input shapes"),
               return ge::GRAPH_FAILED);
     // 推导可选output，即all_to_all_out的shape
-    OPS_CHECK(InferAllToAllOutShapeAlltoAllMatmul(context, shape) != ge::GRAPH_SUCCESS,
-              OP_LOGE(context->GetNodeName(), "Failed to infer all_to_all_out shape for allto all matmul."),
-              return ge::GRAPH_FAILED);
+    OPS_CHECK(
+        InferAllToAllOutShapeAlltoAllMatmul(context, shape) != ge::GRAPH_SUCCESS,
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "Failed to infer all_to_all_out shape for allto all matmul."),
+        return ge::GRAPH_FAILED);
     // 推导output shape
     auto shapeOut = context->GetOutputShape(INDEX_OUT);
     OPS_CHECK_NULL_WITH_CONTEXT(context, shapeOut);

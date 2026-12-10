@@ -28,7 +28,9 @@ static void ReportGroupedInferMetadata(const char* opName, const std::string& re
     // Requested metadata codes need a registration dependency outside this scope.
     (void)code;
     const char* name = opName == nullptr ? "GroupedMatMulAlltoAllv" : opName;
-    OP_LOGE(name, "%s", reason.c_str());
+    OP_LOGE_WITHOUT_REPORT(name, "%s", reason.c_str());
+    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                              (std::vector<const char*>{name, CreateErrorMsg("%s", reason.c_str()).data()}));
 }
 
 static constexpr int64_t FIRST_ELE_SIZE = -1;

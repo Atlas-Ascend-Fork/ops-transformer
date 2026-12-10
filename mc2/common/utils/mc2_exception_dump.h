@@ -222,31 +222,31 @@ inline std::string GenDumpFileNameWithPrefix(aclrtExceptionInfo* args, const cha
 inline int DumpToFileWithSize(std::string dir, std::string name, uint32_t id, void* buf, uint32_t size)
 {
     if (IsStrEmpty(dir) || IsStrEmpty(name)) {
-        OP_LOGE(OP_NAME, "Dump path or buf is null.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Dump path or buf is null.");
         return -1;
     }
 
     std::string rankPath = dir + "/" + std::to_string(id) + "/";
     std::string path = rankPath + name;
-    OP_LOGE(OP_NAME, "Start to dump file. The dump path is %s", path.c_str());
+    OP_LOGE_WITHOUT_REPORT(OP_NAME, "Start to dump file. The dump path is %s", path.c_str());
 
     int fd = open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, FILE_MODE);
     if (fd < 0) {
         int openErrno = errno;
-        OP_LOGE(OP_NAME, "Failed to open a dump file. errno=%d(%s)", openErrno, strerror(openErrno));
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to open a dump file. errno=%d(%s)", openErrno, strerror(openErrno));
         return -1;
     }
 
     ssize_t ret = write(fd, buf, size);
     if (ret < 0) {
         int writeErrno = errno;
-        OP_LOGE(OP_NAME, "Failed to write a dump file. errno=%d(%s)", writeErrno, strerror(writeErrno));
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to write a dump file. errno=%d(%s)", writeErrno, strerror(writeErrno));
         close(fd);
         return -1;
     }
 
     close(fd);
-    OP_LOGE(OP_NAME, "Dump to file %s done.", path.c_str());
+    OP_LOGE_WITHOUT_REPORT(OP_NAME, "Dump to file %s done.", path.c_str());
     return 0;
 }
 #endif // MC2_DFX_ENABLE
@@ -273,7 +273,7 @@ inline int ProcessArgsForA5(uint64_t argsAddr, std::vector<uint8_t>& winBuf, con
         ret = aclrtMemcpy(hcclArgs.data(), sizeof(HcclCombinOpParam), (void*)argsAddr, sizeof(HcclCombinOpParam),
                           ACL_MEMCPY_DEVICE_TO_HOST);
         if (ret != ACL_SUCCESS) {
-            OP_LOGE(OP_NAME, "aclrtMemcpy HcclCombinOpParam from device to host failed. ret = %d", ret);
+            OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy HcclCombinOpParam from device to host failed. ret = %d", ret);
             return -1;
         }
         HcclCombinOpParam* winContext = reinterpret_cast<HcclCombinOpParam*>(hcclArgs.data());
@@ -294,7 +294,7 @@ inline int ProcessArgsForA5(uint64_t argsAddr, std::vector<uint8_t>& winBuf, con
         ret = aclrtMemcpy(&winContext, sizeof(winContext), (void*)argsAddr, sizeof(winContext),
                           ACL_MEMCPY_DEVICE_TO_HOST);
         if (ret != ACL_SUCCESS) {
-            OP_LOGE(OP_NAME, "aclrtMemcpy Mc2MoeContext from device to host failed. ret = %d", ret);
+            OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy Mc2MoeContext from device to host failed. ret = %d", ret);
             return -1;
         }
         OP_LOGD(OP_NAME, "Get winContext from args. rankId=%u", winContext.epRankId);
@@ -310,13 +310,13 @@ inline int ProcessArgsForA5(uint64_t argsAddr, std::vector<uint8_t>& winBuf, con
         return -1;
     }
     if (winAddr == nullptr) {
-        OP_LOGE(OP_NAME, "Get winaddr failed.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Get winaddr failed.");
         return -1;
     }
     // Get windowsIn of each rank from hccl context
     ret = aclrtMemcpy(winBuf.data(), WIN_SIZE, winAddr, WIN_SIZE, ACL_MEMCPY_DEVICE_TO_HOST);
     if (ret != ACL_SUCCESS) {
-        OP_LOGE(OP_NAME, "aclrtMemcpy windows from device to host failed. ret = %d", ret);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy windows from device to host failed. ret = %d", ret);
         return -1;
     }
     return 0;
@@ -386,11 +386,11 @@ inline void* GetPeermemBase(const char* socName, uint64_t argsAddr)
         CommContextForDump ctx{};
         if (aclrtMemcpy(&ctx, sizeof(ctx), reinterpret_cast<void*>(argsAddr), sizeof(ctx), ACL_MEMCPY_DEVICE_TO_HOST) !=
             ACL_SUCCESS) {
-            OP_LOGE(OP_NAME, "GetPeermemBase: aclrtMemcpy Mc2MoeContext failed");
+            OP_LOGE_WITHOUT_REPORT(OP_NAME, "GetPeermemBase: aclrtMemcpy Mc2MoeContext failed");
             return nullptr;
         }
         if (ctx.epRankId >= Mc2Aclnn::HCCL_MAX_RANK_SIZE) {
-            OP_LOGE(OP_NAME, "GetPeermemBase: invalid epRankId=%u", ctx.epRankId);
+            OP_LOGE_WITHOUT_REPORT(OP_NAME, "GetPeermemBase: invalid epRankId=%u", ctx.epRankId);
             return nullptr;
         }
         void* winAddr = reinterpret_cast<void*>(ctx.epHcclBufffer_[ctx.epRankId]);
@@ -634,7 +634,7 @@ inline void Mc2ExceptionImpl(aclrtExceptionInfo* args, void* userdata, const cha
             }
         } else if ((std::strstr(socName, "Ascend960") != nullptr) || (std::strstr(socName, "Ascend950") != nullptr)) {
             if (ProcessArgsForA5(argsAddr, winContent, op) != 0) {
-                OP_LOGE(OP_NAME, "Failed to get win content.");
+                OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to get win content.");
                 return;
             }
         } else if (std::strstr(socName, "Ascend910B") != nullptr) {
@@ -675,7 +675,7 @@ inline void Mc2ExceptionImplTmp(aclrtExceptionInfo* args, void* userdata, const 
 {
     const char* socName = aclrtGetSocName();
     if (std::strstr(socName, "Ascend950") == nullptr) {
-        OP_LOGE(OP_NAME, "The soc version is %s, skip dump process", socName);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "The soc version is %s, skip dump process", socName);
         return;
     }
 
@@ -684,7 +684,7 @@ inline void Mc2ExceptionImplTmp(aclrtExceptionInfo* args, void* userdata, const 
     // 1. 动态加载 aclrtGetArgsFromExceptionInfo 函数
     auto aclrtGetArgsFromExceptionInfoFunc = GetAclrtGetArgsFromExceptionInfoFunc();
     if (aclrtGetArgsFromExceptionInfoFunc == nullptr) {
-        OP_LOGE(OP_NAME, "Failed to load aclrtGetArgsFromExceptionInfo function.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to load aclrtGetArgsFromExceptionInfo function.");
         return;
     }
 
@@ -693,7 +693,7 @@ inline void Mc2ExceptionImplTmp(aclrtExceptionInfo* args, void* userdata, const 
     uint32_t devArgsLen = 0;
     auto ret = aclrtGetArgsFromExceptionInfoFunc(args, &devArgsPtr, &devArgsLen);
     if (ret != ACL_SUCCESS) {
-        OP_LOGE(OP_NAME, "aclrtGetArgsFromExceptionInfo failed. ret=%d", ret);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtGetArgsFromExceptionInfo failed. ret=%d", ret);
         return;
     }
 
@@ -706,7 +706,7 @@ inline void Mc2ExceptionImplTmp(aclrtExceptionInfo* args, void* userdata, const 
     uint64_t argsAddr = 0;
     ret = aclrtMemcpy(&argsAddr, sizeof(uint64_t), devArgsPtr, sizeof(uint64_t), ACL_MEMCPY_DEVICE_TO_HOST);
     if (ret != ACL_SUCCESS) {
-        OP_LOGE(OP_NAME, "aclrtMemcpy address of args failed. ret=%d", ret);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy address of args failed. ret=%d", ret);
         return;
     }
 
@@ -715,59 +715,59 @@ inline void Mc2ExceptionImplTmp(aclrtExceptionInfo* args, void* userdata, const 
     ret = aclrtMemcpy(hcclArgs.data(), sizeof(HcclCombinOpParam), (void*)argsAddr, sizeof(HcclCombinOpParam),
                       ACL_MEMCPY_DEVICE_TO_HOST);
     if (ret != ACL_SUCCESS) {
-        OP_LOGE(OP_NAME, "aclrtMemcpy HcclCombinOpParam from device to host failed. ret = %d", ret);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy HcclCombinOpParam from device to host failed. ret = %d", ret);
         return;
     }
     HcclCombinOpParam* winContext = reinterpret_cast<HcclCombinOpParam*>(hcclArgs.data());
     if (winContext == nullptr) {
-        OP_LOGE(OP_NAME, "Cast to winContext failed. HcclCombinOpParam is null.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Cast to winContext failed. HcclCombinOpParam is null.");
         return;
     }
-    OP_LOGE(OP_NAME,
-            "HcclCombinOpParam: workSpace=0x%lx, workSpaceSize=%lu, rankId=%u, rankDim=%u, "
-            "xnAddr=0x%lx, ckeAddr=0x%lx",
-            winContext->workSpace, winContext->workSpaceSize, winContext->rankId, winContext->rankDim,
-            winContext->xnAddr, winContext->ckeAddr);
+    OP_LOGE_WITHOUT_REPORT(OP_NAME,
+                           "HcclCombinOpParam: workSpace=0x%lx, workSpaceSize=%lu, rankId=%u, rankDim=%u, "
+                           "xnAddr=0x%lx, ckeAddr=0x%lx",
+                           winContext->workSpace, winContext->workSpaceSize, winContext->rankId, winContext->rankDim,
+                           winContext->xnAddr, winContext->ckeAddr);
 
     // 6. 解析 HcclCombinOpParam，拿到 xnAddr 和 ckeAddr，分别做 D2H copy 并落盘
     auto acldumpGetPathFunc = GetAcldumpGetPathFunc();
     if (acldumpGetPathFunc == nullptr) {
-        OP_LOGE(OP_NAME, "Failed to load acldumpGetPath function, skip dump");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to load acldumpGetPath function, skip dump");
         return;
     }
     const char* dumpPath = acldumpGetPathFunc(acldumpType::AIC_ERR_BRIEF_DUMP);
     if (dumpPath == nullptr) {
-        OP_LOGE(OP_NAME, "acldumpGetPath returned NULL");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "acldumpGetPath returned NULL");
         return;
     }
 
     // xnAddr: 64*64*8 bytes
     if (winContext->xnAddr == 0) {
-        OP_LOGE(OP_NAME, "xnAddr is 0, skip xn dump.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "xnAddr is 0, skip xn dump.");
     } else {
         std::vector<uint8_t> xnBuf(XN_ADDR_DUMP_SIZE, 0);
         ret = aclrtMemcpy(xnBuf.data(), XN_ADDR_DUMP_SIZE, (void*)winContext->xnAddr, XN_ADDR_DUMP_SIZE,
                           ACL_MEMCPY_DEVICE_TO_HOST);
         if (ret != ACL_SUCCESS) {
-            OP_LOGE(OP_NAME, "aclrtMemcpy xnAddr from device to host failed. ret = %d", ret);
+            OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy xnAddr from device to host failed. ret = %d", ret);
         } else if (DumpToFileWithSize(std::string(dumpPath), GenDumpFileNameWithPrefix(args, op, "xn_addr_info_"),
                                       deviceId, xnBuf.data(), XN_ADDR_DUMP_SIZE) != 0) {
-            OP_LOGE(OP_NAME, "Failed to dump xn addr info.");
+            OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to dump xn addr info.");
         }
     }
 
     // ckeAddr: 64*2*8 bytes
     if (winContext->ckeAddr == 0) {
-        OP_LOGE(OP_NAME, "ckeAddr is 0, skip cke dump.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "ckeAddr is 0, skip cke dump.");
     } else {
         std::vector<uint8_t> ckeBuf(CKE_ADDR_DUMP_SIZE, 0);
         ret = aclrtMemcpy(ckeBuf.data(), CKE_ADDR_DUMP_SIZE, (void*)winContext->ckeAddr, CKE_ADDR_DUMP_SIZE,
                           ACL_MEMCPY_DEVICE_TO_HOST);
         if (ret != ACL_SUCCESS) {
-            OP_LOGE(OP_NAME, "aclrtMemcpy ckeAddr from device to host failed. ret = %d", ret);
+            OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy ckeAddr from device to host failed. ret = %d", ret);
         } else if (DumpToFileWithSize(std::string(dumpPath), GenDumpFileNameWithPrefix(args, op, "cke_addr_info_"),
                                       deviceId, ckeBuf.data(), CKE_ADDR_DUMP_SIZE) != 0) {
-            OP_LOGE(OP_NAME, "Failed to dump cke addr info.");
+            OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to dump cke addr info.");
         }
     }
 }
@@ -781,24 +781,25 @@ inline void Mc2DumpTilingAndWorkspace(aclrtExceptionInfo* args, const char* op, 
 
     auto getArgsFunc = GetAclrtGetArgsFromExceptionInfoFunc();
     if (getArgsFunc == nullptr) {
-        OP_LOGE(OP_NAME, "Failed to load aclrtGetArgsFromExceptionInfo function.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to load aclrtGetArgsFromExceptionInfo function.");
         return;
     }
 
     void* devArgsPtr = nullptr;
     uint32_t devArgsLen = 0U;
     if (getArgsFunc(args, &devArgsPtr, &devArgsLen) != ACL_SUCCESS) {
-        OP_LOGE(OP_NAME, "aclrtGetArgsFromExceptionInfo failed.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtGetArgsFromExceptionInfo failed.");
         return;
     }
 
     uint32_t deviceId = aclrtGetDeviceIdFromExceptionInfo(args);
-    OP_LOGE(OP_NAME, "Tiling dump start: op=%s, devArgsPtr=%p, devArgsLen=%u, tilingGmArgIdx=%u", op, devArgsPtr,
-            devArgsLen, tilingGmArgIdx);
+    OP_LOGE_WITHOUT_REPORT(OP_NAME, "Tiling dump start: op=%s, devArgsPtr=%p, devArgsLen=%u, tilingGmArgIdx=%u", op,
+                           devArgsPtr, devArgsLen, tilingGmArgIdx);
 
     uint32_t tilingGmOffset = tilingGmArgIdx * sizeof(uint64_t);
     if (tilingGmOffset + sizeof(uint64_t) > devArgsLen) {
-        OP_LOGE(OP_NAME, "tilingGmOffset=%u + 8 > devArgsLen=%u, args too short.", tilingGmOffset, devArgsLen);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "tilingGmOffset=%u + 8 > devArgsLen=%u, args too short.", tilingGmOffset,
+                               devArgsLen);
         return;
     }
 
@@ -807,35 +808,35 @@ inline void Mc2DumpTilingAndWorkspace(aclrtExceptionInfo* args, const char* op, 
     std::vector<uint8_t> argsBuf(actualArgsDumpSize, 0);
     if (aclrtMemcpy(argsBuf.data(), actualArgsDumpSize, devArgsPtr, actualArgsDumpSize, ACL_MEMCPY_DEVICE_TO_HOST) !=
         ACL_SUCCESS) {
-        OP_LOGE(OP_NAME, "aclrtMemcpy args buffer failed.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy args buffer failed.");
         return;
     }
 
     auto dumpPathFunc = GetAcldumpGetPathFunc();
     if (dumpPathFunc == nullptr) {
-        OP_LOGE(OP_NAME, "Failed to load acldumpGetPath function.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to load acldumpGetPath function.");
         return;
     }
     const char* dumpPath = dumpPathFunc(acldumpType::AIC_ERR_BRIEF_DUMP);
     if (dumpPath == nullptr) {
-        OP_LOGE(OP_NAME, "acldumpGetPath returned NULL.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "acldumpGetPath returned NULL.");
         return;
     }
 
     if (DumpToFileWithSize(std::string(dumpPath), GenDumpFileNameWithPrefix(args, op, "args_info_"), deviceId,
                            argsBuf.data(), actualArgsDumpSize) != 0) {
-        OP_LOGE(OP_NAME, "Failed to dump args info.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to dump args info.");
     }
 
     uint64_t tilingGM = 0U;
     if (aclrtMemcpy(&tilingGM, sizeof(uint64_t), reinterpret_cast<uint8_t*>(devArgsPtr) + tilingGmOffset,
                     sizeof(uint64_t), ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS) {
-        OP_LOGE(OP_NAME, "aclrtMemcpy tilingGM pointer failed, offset=%u.", tilingGmOffset);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy tilingGM pointer failed, offset=%u.", tilingGmOffset);
         return;
     }
-    OP_LOGE(OP_NAME, "tilingGM=0x%lx (offset=%u)", tilingGM, tilingGmOffset);
+    OP_LOGE_WITHOUT_REPORT(OP_NAME, "tilingGM=0x%lx (offset=%u)", tilingGM, tilingGmOffset);
     if (tilingGM == 0U) {
-        OP_LOGE(OP_NAME, "tilingGM is 0, skip tiling data dump.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "tilingGM is 0, skip tiling data dump.");
         return;
     }
 
@@ -843,56 +844,58 @@ inline void Mc2DumpTilingAndWorkspace(aclrtExceptionInfo* args, const char* op, 
     std::vector<uint8_t> tilingBuf(tilingDumpSize, 0);
     if (aclrtMemcpy(tilingBuf.data(), tilingDumpSize, reinterpret_cast<void*>(tilingGM), tilingDumpSize,
                     ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS) {
-        OP_LOGE(OP_NAME, "aclrtMemcpy tiling data failed.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy tiling data failed.");
         return;
     }
     if (DumpToFileWithSize(std::string(dumpPath), GenDumpFileNameWithPrefix(args, op, "tiling_data_"), deviceId,
                            tilingBuf.data(), tilingDumpSize) != 0) {
-        OP_LOGE(OP_NAME, "Failed to dump tiling data.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to dump tiling data.");
     }
-    OP_LOGE(OP_NAME, "Tiling dump done: op=%s, deviceId=%u.", op, deviceId);
+    OP_LOGE_WITHOUT_REPORT(OP_NAME, "Tiling dump done: op=%s, deviceId=%u.", op, deviceId);
 
     // ====== Workspace dump（workspaceGmArgIdx != 0 时执行）======
     if (workspaceGmArgIdx == 0U) {
         return;
     }
 
-    OP_LOGE(OP_NAME, "Workspace dump start: op=%s, wsGmArgIdx=%u, dfxInfoOffset=%u", op, workspaceGmArgIdx,
-            dfxInfoOffset);
+    OP_LOGE_WITHOUT_REPORT(OP_NAME, "Workspace dump start: op=%s, wsGmArgIdx=%u, dfxInfoOffset=%u", op,
+                           workspaceGmArgIdx, dfxInfoOffset);
 
     // 1. 解析 DfxDumpInfo（DFX 约定: dumpInfo 位于 tiling 结构 mc2InitTiling/mc2CcTiling 之后，
     //    调用方按 offsetof(..., dumpInfo) 传入偏移；dumpInfo 仍在 offset 0 的算子走默认值 0）
     constexpr uint32_t dfxDumpInfoSize = sizeof(Utils::DfxDumpInfo);
     static_assert(dfxDumpInfoSize <= tilingDumpSize, "DfxDumpInfo exceeds tiling dump size");
     if (dfxInfoOffset + dfxDumpInfoSize > tilingDumpSize) {
-        OP_LOGE(OP_NAME, "dfxInfoOffset=%u + dfxDumpInfoSize=%u > tilingDumpSize=%u, skip workspace dump.",
-                dfxInfoOffset, dfxDumpInfoSize, tilingDumpSize);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME,
+                               "dfxInfoOffset=%u + dfxDumpInfoSize=%u > tilingDumpSize=%u, skip workspace dump.",
+                               dfxInfoOffset, dfxDumpInfoSize, tilingDumpSize);
         return;
     }
     Utils::DfxDumpInfo dfxInfo;
     memcpy(&dfxInfo, tilingBuf.data() + dfxInfoOffset, dfxDumpInfoSize);
     const Utils::DfxWorkspaceLayoutInfo& wsLayout = dfxInfo.workspaceLayout;
     if (wsLayout.totalSize == 0U || wsLayout.segCount == 0U || wsLayout.segCount > Utils::MAX_WORKSPACE_SEGMENTS) {
-        OP_LOGE(OP_NAME, "Invalid DfxWorkspaceLayoutInfo, skip workspace dump.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Invalid DfxWorkspaceLayoutInfo, skip workspace dump.");
         return;
     }
-    OP_LOGE(OP_NAME, "wsLayout valid: totalSize=%lu, segCount=%u.", wsLayout.totalSize, wsLayout.segCount);
+    OP_LOGE_WITHOUT_REPORT(OP_NAME, "wsLayout valid: totalSize=%lu, segCount=%u.", wsLayout.totalSize,
+                           wsLayout.segCount);
 
     // 2. 读取 workspaceGM 指针 (workspaceGmArgIdx = tilingGmArgIdx - 1)
     uint32_t wsGmOffset = workspaceGmArgIdx * sizeof(uint64_t);
     if (wsGmOffset + sizeof(uint64_t) > devArgsLen) {
-        OP_LOGE(OP_NAME, "wsGmOffset=%u + 8 > devArgsLen=%u, args too short.", wsGmOffset, devArgsLen);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "wsGmOffset=%u + 8 > devArgsLen=%u, args too short.", wsGmOffset, devArgsLen);
         return;
     }
     uint64_t workspaceGM = 0U;
     if (aclrtMemcpy(&workspaceGM, sizeof(uint64_t), reinterpret_cast<uint8_t*>(devArgsPtr) + wsGmOffset,
                     sizeof(uint64_t), ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS) {
-        OP_LOGE(OP_NAME, "aclrtMemcpy workspaceGM pointer failed, offset=%u.", wsGmOffset);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy workspaceGM pointer failed, offset=%u.", wsGmOffset);
         return;
     }
-    OP_LOGE(OP_NAME, "workspaceGM=0x%lx (offset=%u)", workspaceGM, wsGmOffset);
+    OP_LOGE_WITHOUT_REPORT(OP_NAME, "workspaceGM=0x%lx (offset=%u)", workspaceGM, wsGmOffset);
     if (workspaceGM == 0U) {
-        OP_LOGE(OP_NAME, "workspaceGM is 0, skip workspace dump.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "workspaceGM is 0, skip workspace dump.");
         return;
     }
 
@@ -904,29 +907,30 @@ inline void Mc2DumpTilingAndWorkspace(aclrtExceptionInfo* args, const char* op, 
         }
         uint64_t dumpSize = seg.size;
         void* srcAddr = reinterpret_cast<void*>(workspaceGM + seg.offset);
-        OP_LOGE(OP_NAME, "seg[%u]: type=%u, offset=%lu, size=%lu, dumpSize=%lu, srcAddr=0x%lx", i, seg.type, seg.offset,
-                seg.size, dumpSize, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(srcAddr)));
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "seg[%u]: type=%u, offset=%lu, size=%lu, dumpSize=%lu, srcAddr=0x%lx", i,
+                               seg.type, seg.offset, seg.size, dumpSize,
+                               static_cast<uint64_t>(reinterpret_cast<uintptr_t>(srcAddr)));
         try {
             std::vector<uint8_t> segBuf(dumpSize, 0);
             if (aclrtMemcpy(segBuf.data(), dumpSize, srcAddr, dumpSize, ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS) {
-                OP_LOGE(OP_NAME, "aclrtMemcpy workspace seg[%u] failed, offset=%lu, size=%lu.", i, seg.offset,
-                        dumpSize);
+                OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy workspace seg[%u] failed, offset=%lu, size=%lu.", i,
+                                       seg.offset, dumpSize);
                 continue;
             }
             std::string segPrefix = "workspace_seg" + std::to_string(i) + "_type" + std::to_string(seg.type) + "_";
             std::string segName = GenDumpFileNameWithPrefix(args, op, segPrefix.c_str());
             if (DumpToFileWithSize(std::string(dumpPath), segName, deviceId, segBuf.data(), dumpSize) != 0) {
-                OP_LOGE(OP_NAME, "Failed to dump workspace seg[%u].", i);
+                OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to dump workspace seg[%u].", i);
             }
         } catch (const std::bad_alloc&) {
-            OP_LOGE(OP_NAME, "workspace seg[%u] host alloc %lu bytes failed, skip.", i, dumpSize);
+            OP_LOGE_WITHOUT_REPORT(OP_NAME, "workspace seg[%u] host alloc %lu bytes failed, skip.", i, dumpSize);
             continue;
         } catch (...) {
-            OP_LOGE(OP_NAME, "workspace seg[%u] dump exception, skip.", i);
+            OP_LOGE_WITHOUT_REPORT(OP_NAME, "workspace seg[%u] dump exception, skip.", i);
             continue;
         }
     }
-    OP_LOGE(OP_NAME, "Workspace dump done: op=%s, deviceId=%u.", op, deviceId);
+    OP_LOGE_WITHOUT_REPORT(OP_NAME, "Workspace dump done: op=%s, deviceId=%u.", op, deviceId);
 }
 
 inline void Mc2DumpUrmaContext(aclrtExceptionInfo* args, const char* op, uint32_t contextArgIdx,
@@ -938,34 +942,35 @@ inline void Mc2DumpUrmaContext(aclrtExceptionInfo* args, const char* op, uint32_
 
     auto getArgsFunc = GetAclrtGetArgsFromExceptionInfoFunc();
     if (getArgsFunc == nullptr) {
-        OP_LOGE(OP_NAME, "Failed to load aclrtGetArgsFromExceptionInfo function.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to load aclrtGetArgsFromExceptionInfo function.");
         return;
     }
 
     void* devArgsPtr = nullptr;
     uint32_t devArgsLen = 0U;
     if (getArgsFunc(args, &devArgsPtr, &devArgsLen) != ACL_SUCCESS) {
-        OP_LOGE(OP_NAME, "aclrtGetArgsFromExceptionInfo failed.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtGetArgsFromExceptionInfo failed.");
         return;
     }
 
     uint32_t deviceId = aclrtGetDeviceIdFromExceptionInfo(args);
-    OP_LOGE(OP_NAME, "UrmaContext dump start: op=%s, contextArgIdx=%u", op, contextArgIdx);
+    OP_LOGE_WITHOUT_REPORT(OP_NAME, "UrmaContext dump start: op=%s, contextArgIdx=%u", op, contextArgIdx);
 
     uint32_t contextOffset = contextArgIdx * sizeof(uint64_t);
     if (contextOffset + sizeof(uint64_t) > devArgsLen) {
-        OP_LOGE(OP_NAME, "contextOffset=%u + 8 > devArgsLen=%u, args too short.", contextOffset, devArgsLen);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "contextOffset=%u + 8 > devArgsLen=%u, args too short.", contextOffset,
+                               devArgsLen);
         return;
     }
 
     auto dumpPathFunc = GetAcldumpGetPathFunc();
     if (dumpPathFunc == nullptr) {
-        OP_LOGE(OP_NAME, "Failed to load acldumpGetPath function.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to load acldumpGetPath function.");
         return;
     }
     const char* dumpPath = dumpPathFunc(acldumpType::AIC_ERR_BRIEF_DUMP);
     if (dumpPath == nullptr) {
-        OP_LOGE(OP_NAME, "acldumpGetPath returned NULL.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "acldumpGetPath returned NULL.");
         return;
     }
 
@@ -973,12 +978,12 @@ inline void Mc2DumpUrmaContext(aclrtExceptionInfo* args, const char* op, uint32_
     uint64_t contextAddr = 0U;
     if (aclrtMemcpy(&contextAddr, sizeof(uint64_t), reinterpret_cast<uint8_t*>(devArgsPtr) + contextOffset,
                     sizeof(uint64_t), ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS) {
-        OP_LOGE(OP_NAME, "aclrtMemcpy context pointer failed, offset=%u.", contextOffset);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy context pointer failed, offset=%u.", contextOffset);
         return;
     }
-    OP_LOGE(OP_NAME, "contextAddr=0x%lx (offset=%u)", contextAddr, contextOffset);
+    OP_LOGE_WITHOUT_REPORT(OP_NAME, "contextAddr=0x%lx (offset=%u)", contextAddr, contextOffset);
     if (contextAddr == 0U) {
-        OP_LOGE(OP_NAME, "contextAddr is 0, skip urma context dump.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "contextAddr is 0, skip urma context dump.");
         return;
     }
 
@@ -987,26 +992,27 @@ inline void Mc2DumpUrmaContext(aclrtExceptionInfo* args, const char* op, uint32_
     std::vector<uint8_t> ctxBuf(ctxDumpSize, 0);
     if (aclrtMemcpy(ctxBuf.data(), ctxDumpSize, reinterpret_cast<void*>(contextAddr), ctxDumpSize,
                     ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS) {
-        OP_LOGE(OP_NAME, "aclrtMemcpy UrmaCommContext failed.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy UrmaCommContext failed.");
         return;
     }
     if (DumpToFileWithSize(std::string(dumpPath), GenDumpFileNameWithPrefix(args, op, "comm_context_"), deviceId,
                            ctxBuf.data(), ctxDumpSize) != 0) {
-        OP_LOGE(OP_NAME, "Failed to dump comm context.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to dump comm context.");
     }
 
     // 3. 解析 peermem 窗口地址
     UrmaCommContextFullForDump* urmaCtx = reinterpret_cast<UrmaCommContextFullForDump*>(ctxBuf.data());
     uint32_t rankId = urmaCtx->udmaCtx.rankId;
-    OP_LOGE(OP_NAME, "urmaCtx: rankId=%u, rankSize=%u", rankId, urmaCtx->udmaCtx.rankSize);
+    OP_LOGE_WITHOUT_REPORT(OP_NAME, "urmaCtx: rankId=%u, rankSize=%u", rankId, urmaCtx->udmaCtx.rankSize);
     if (rankId >= URMA_MAX_RANK_NUM) {
-        OP_LOGE(OP_NAME, "rankId=%u >= URMA_MAX_RANK_NUM=%u, skip peermem dump.", rankId, URMA_MAX_RANK_NUM);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "rankId=%u >= URMA_MAX_RANK_NUM=%u, skip peermem dump.", rankId,
+                               URMA_MAX_RANK_NUM);
         return;
     }
     uint64_t selfWinAddr = urmaCtx->udmaCtx.commBufferAddrs[rankId];
-    OP_LOGE(OP_NAME, "selfWinAddr=0x%lx (commBufferAddrs[%u])", selfWinAddr, rankId);
+    OP_LOGE_WITHOUT_REPORT(OP_NAME, "selfWinAddr=0x%lx (commBufferAddrs[%u])", selfWinAddr, rankId);
     if (selfWinAddr == 0U) {
-        OP_LOGE(OP_NAME, "selfWinAddr is 0, skip peermem dump.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "selfWinAddr is 0, skip peermem dump.");
         return;
     }
 
@@ -1029,21 +1035,21 @@ inline void Mc2DumpUrmaContext(aclrtExceptionInfo* args, const char* op, uint32_
                     if (dfxInfo.peermemDataSize > 0 && dfxInfo.peermemDataSize <= MAX_PEERMEM_DUMP_SIZE) {
                         peermemDumpSize = static_cast<uint32_t>(dfxInfo.peermemDataSize);
                     } else {
-                        OP_LOGE(OP_NAME, "peermemDataSize=%lu, using fallback WIN_SIZE=%u", dfxInfo.peermemDataSize,
-                                WIN_SIZE);
+                        OP_LOGE_WITHOUT_REPORT(OP_NAME, "peermemDataSize=%lu, using fallback WIN_SIZE=%u",
+                                               dfxInfo.peermemDataSize, WIN_SIZE);
                     }
                 }
             }
         }
     }
-    OP_LOGE(OP_NAME, "peermemDumpSize=%u", peermemDumpSize);
+    OP_LOGE_WITHOUT_REPORT(OP_NAME, "peermemDumpSize=%u", peermemDumpSize);
 
     // 5. D2H 拷贝 peermem 窗口 -> 分段落盘或单文件落盘
     //    tiling 头部存在有效 peermemLayout 时逐段 D2H + 落盘，否则回退到原有单文件 peermem_window_ dump
     bool segDumped = false;
     if (tilingGM != 0U && peermemLayout.segCount > 0 && peermemLayout.segCount <= Utils::MAX_PEERMEM_SEGMENTS) {
-        OP_LOGE(OP_NAME, "Peermem segmented dump: segCount=%u, totalSize=%lu", peermemLayout.segCount,
-                peermemLayout.totalSize);
+        OP_LOGE_WITHOUT_REPORT(OP_NAME, "Peermem segmented dump: segCount=%u, totalSize=%lu", peermemLayout.segCount,
+                               peermemLayout.totalSize);
         for (uint32_t i = 0; i < peermemLayout.segCount; i++) {
             auto& seg = peermemLayout.segments[i];
             if (seg.size == 0) {
@@ -1051,47 +1057,49 @@ inline void Mc2DumpUrmaContext(aclrtExceptionInfo* args, const char* op, uint32_
             }
             uint64_t segDumpSize = seg.size;
             void* srcAddr = reinterpret_cast<void*>(selfWinAddr + seg.offset);
-            OP_LOGE(OP_NAME, "peermem seg[%u]: type=%u, offset=%lu, size=%lu, dumpSize=%lu, srcAddr=0x%lx", i, seg.type,
-                    seg.offset, seg.size, segDumpSize, static_cast<uint64_t>(selfWinAddr + seg.offset));
+            OP_LOGE_WITHOUT_REPORT(
+                OP_NAME, "peermem seg[%u]: type=%u, offset=%lu, size=%lu, dumpSize=%lu, srcAddr=0x%lx", i, seg.type,
+                seg.offset, seg.size, segDumpSize, static_cast<uint64_t>(selfWinAddr + seg.offset));
             try {
                 std::vector<uint8_t> segBuf(segDumpSize, 0);
                 if (aclrtMemcpy(segBuf.data(), segDumpSize, srcAddr, segDumpSize, ACL_MEMCPY_DEVICE_TO_HOST) !=
                     ACL_SUCCESS) {
-                    OP_LOGE(OP_NAME, "aclrtMemcpy peermem seg[%u] failed, offset=%lu, size=%lu.", i, seg.offset,
-                            segDumpSize);
+                    OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy peermem seg[%u] failed, offset=%lu, size=%lu.", i,
+                                           seg.offset, segDumpSize);
                     continue;
                 }
                 std::string segPrefix = "peermem_seg" + std::to_string(i) + "_type" + std::to_string(seg.type) + "_";
                 std::string segName = GenDumpFileNameWithPrefix(args, op, segPrefix.c_str());
                 if (DumpToFileWithSize(std::string(dumpPath), segName, deviceId, segBuf.data(), segDumpSize) != 0) {
-                    OP_LOGE(OP_NAME, "Failed to dump peermem seg[%u].", i);
+                    OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to dump peermem seg[%u].", i);
                 }
             } catch (const std::bad_alloc&) {
-                OP_LOGE(OP_NAME, "peermem seg[%u] host alloc %lu bytes failed, skip.", i, segDumpSize);
+                OP_LOGE_WITHOUT_REPORT(OP_NAME, "peermem seg[%u] host alloc %lu bytes failed, skip.", i, segDumpSize);
                 continue;
             } catch (...) {
-                OP_LOGE(OP_NAME, "peermem seg[%u] dump exception, skip.", i);
+                OP_LOGE_WITHOUT_REPORT(OP_NAME, "peermem seg[%u] dump exception, skip.", i);
                 continue;
             }
         }
         segDumped = true;
     } else {
-        OP_LOGE(OP_NAME, "DfxPeermemLayoutInfo invalid or tiling unavailable, falling back to single dump.");
+        OP_LOGE_WITHOUT_REPORT(OP_NAME,
+                               "DfxPeermemLayoutInfo invalid or tiling unavailable, falling back to single dump.");
     }
 
     if (!segDumped) {
         std::vector<uint8_t> winBuf(peermemDumpSize, 0);
         if (aclrtMemcpy(winBuf.data(), peermemDumpSize, reinterpret_cast<void*>(selfWinAddr), peermemDumpSize,
                         ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS) {
-            OP_LOGE(OP_NAME, "aclrtMemcpy peermem window failed.");
+            OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy peermem window failed.");
             return;
         }
         if (DumpToFileWithSize(std::string(dumpPath), GenDumpFileNameWithPrefix(args, op, "peermem_window_"), deviceId,
                                winBuf.data(), peermemDumpSize) != 0) {
-            OP_LOGE(OP_NAME, "Failed to dump peermem window.");
+            OP_LOGE_WITHOUT_REPORT(OP_NAME, "Failed to dump peermem window.");
         }
     }
-    OP_LOGE(OP_NAME, "UrmaContext dump done: op=%s, deviceId=%u.", op, deviceId);
+    OP_LOGE_WITHOUT_REPORT(OP_NAME, "UrmaContext dump done: op=%s, deviceId=%u.", op, deviceId);
 }
 #else  // !MC2_DFX_ENABLE
 inline void Mc2ExceptionImplTmp(aclrtExceptionInfo* args, void* userdata, const char* op) {}

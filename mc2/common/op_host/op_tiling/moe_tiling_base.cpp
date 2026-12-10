@@ -26,7 +26,10 @@ ge::graphStatus MoeTilingBase::GetPlatformInfo()
         const char* name = nodeName == nullptr ? "MoeTilingBase" : nodeName;
         const char* reason = nodeName == nullptr ? "MoeTilingBase::GetPlatformInfo: node-name metadata is absent" :
                                                    "MoeTilingBase::GetPlatformInfo: platform information is absent";
-        OP_LOGE(name, "%s", reason);
+        OP_LOGE_WITHOUT_REPORT(name, "%s", reason);
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {name, reason};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);

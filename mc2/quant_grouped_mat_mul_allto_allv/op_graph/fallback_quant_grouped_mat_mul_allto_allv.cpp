@@ -223,9 +223,12 @@ static ge::graphStatus ExecuteQuantGroupedMatMulAlltoAllv(gert::OpExecuteContext
         *attrsData.mmXQuantMode, *attrsData.mmWeightQuantMode, *attrsData.commQuantMode, *attrsData.commQuantDtype,
         *attrsData.groupSize, attrsData.group, attrsData.commMode, *attrsData.epWorldSize, actSendCountsSeqArray,
         actRecvCountsSeqArray, *attrsData.transGmmWeight, *attrsData.transMmWeight, y, mmY);
-    OPS_ERR_IF(apiRet != ge::GRAPH_SUCCESS,
-               OP_LOGE("QuantGroupedMatMulAlltoAllvFallback", "Aclnn api error code %u", apiRet),
-               return ge::GRAPH_FAILED);
+    OPS_ERR_IF(
+        apiRet != ge::GRAPH_SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{"QuantGroupedMatMulAlltoAllvFallback",
+                                                            CreateErrorMsg("Aclnn api error code %u", apiRet).data()})),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 

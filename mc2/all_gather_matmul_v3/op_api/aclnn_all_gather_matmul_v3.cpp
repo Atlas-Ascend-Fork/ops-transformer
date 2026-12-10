@@ -344,7 +344,7 @@ extern "C" aclnnStatus aclnnAllGatherQuantMatmulV3GetWorkspaceSize(
 
     OP_LOGD("aclnnInnerAllGatherMatmulV3GetWorkspaceSize ret = %d.", ret);
     if (ret != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_INNER, "aclnnInnerAllGatherMatmulV3GetWorkspaceSize failed, ret=%d", ret);
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER, "aclnnInnerAllGatherMatmulV3GetWorkspaceSize failed, ret=%d", ret);
     }
 
     OP_LOGD("aclnnAllGatherQuantMatmulV3GetWorkspaceSize end: workspaceSize=%lu", *workspaceSize);
@@ -357,7 +357,7 @@ extern "C" aclnnStatus aclnnAllGatherQuantMatmulV3(void* workspace, uint64_t wor
     OP_LOGD("aclnnAllGatherQuantMatmulV3 start");
 
     if (executor == nullptr) {
-        OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "aclnnAllGatherQuantMatmulV3: executor is null.");
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "aclnnAllGatherQuantMatmulV3: executor is null.");
         return ACLNN_ERR_INNER_NULLPTR;
     }
     if (NnopbaseSetHcclServerType != nullptr) {
@@ -365,7 +365,7 @@ extern "C" aclnnStatus aclnnAllGatherQuantMatmulV3(void* workspace, uint64_t wor
     }
     aclnnStatus ret = aclnnInnerAllGatherMatmulV3(workspace, workspaceSize, executor, stream);
     if (ret != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_INNER, "aclnnInnerAllGatherMatmulV3 failed, ret=%d", ret);
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER, "aclnnInnerAllGatherMatmulV3 failed, ret=%d", ret);
         return ACLNN_ERR_INNER;
     }
 

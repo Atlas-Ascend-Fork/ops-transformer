@@ -173,9 +173,13 @@ static ge::graphStatus DispatchCombineV2(OpExecuteContext* host_api_ctx, const C
             *p.tp_word_size, *p.tp_rank_id, *p.expert_shard_type, *p.shared_expert_num, *p.shared_expert_rank_num,
             *p.global_bs_ptr, *p.out_dtype_ptr, *p.comm_quant_mode_ptr, *p.group_list_type_ptr, *p.comm_alg_ptr,
             *p.zero_expert_num, *p.copy_expert_num, *p.const_expert_num, p.x);
-        OP_CHECK_IF(api_ret_newfeature != ge::GRAPH_SUCCESS,
-                    OP_LOGE(MoeDistributeCombineV2Info, "aclnn api error code %u", api_ret_newfeature),
-                    return api_ret_newfeature);
+        OP_CHECK_IF(
+            api_ret_newfeature != ge::GRAPH_SUCCESS,
+            REPORT_PREDEFINED_ERR_MSG(
+                "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                (std::vector<const char*>{MoeDistributeCombineV2Info,
+                                          CreateErrorMsg("aclnn api error code %u", api_ret_newfeature).data()})),
+            return api_ret_newfeature);
     } else {
         const auto api_ret = EXEC_OPAPI_CMD(
             aclnnMoeDistributeCombineV2, p.expand_x, p.expert_ids, p.assist_info_for_combine, p.ep_send_counts,
@@ -184,7 +188,11 @@ static ge::graphStatus DispatchCombineV2(OpExecuteContext* host_api_ctx, const C
             *p.tp_word_size, *p.tp_rank_id, *p.expert_shard_type, *p.shared_expert_num, *p.shared_expert_rank_num,
             *p.global_bs_ptr, *p.out_dtype_ptr, *p.comm_quant_mode_ptr, *p.group_list_type_ptr, *p.comm_alg_ptr, p.x);
         OP_CHECK_IF(api_ret != ge::GRAPH_SUCCESS,
-                    OP_LOGE(MoeDistributeCombineV2Info, "aclnn api error code %u", api_ret), return api_ret);
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{MoeDistributeCombineV2Info,
+                                                  CreateErrorMsg("aclnn api error code %u", api_ret).data()})),
+                    return api_ret);
     }
     return GRAPH_SUCCESS;
 }

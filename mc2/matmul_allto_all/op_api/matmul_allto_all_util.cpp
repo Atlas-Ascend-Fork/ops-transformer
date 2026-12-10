@@ -257,7 +257,7 @@ aclnnStatus CheckAndHandleCommMode(const char* opName, const char* group, const 
             return ACLNN_ERR_PARAM_INVALID;
         }
     } else {
-        OP_LOGE(ACLNN_ERR_INNER, "get wrong soc version when check commMode");
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER, "get wrong soc version when check commMode");
         return ACLNN_ERR_INNER;
     }
 
