@@ -1,0 +1,250 @@
+{
+  "commit": "24f682ce231f062150ae1ff7c491ff92ebb36b90",
+  "transform": "namespace and include-guard isolation, relative common include paths",
+  "files": [
+    {
+      "file": "op_kernel/latest_fd/arch35/quant_flash_attn_block_cube_mxfp8_softmax_fp16.h",
+      "upstream_sha256": "de6a7c31f8e32c067eb0a94e9b8eadc30d7855d713422d73f167327974ac6a4a"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/quant_flash_attn_block_vector_mxfp8_softmax_fp16.h",
+      "upstream_sha256": "e06b410a03336e2dafc959c5bce7421d5ff5fe0783445a48aab05d9691cb20b2"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/quant_flash_attn_block_cube_dn.h",
+      "upstream_sha256": "03867ed5cc67a4a9b40df30806b38c785b5ba29125a70e59e42feb4143cef930"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/quant_flash_attn_common_def.h",
+      "upstream_sha256": "abc0e725f75990467b0e4fb67da461d71a2b9d359b4aa4081117fbb40c48fc54"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/quant_flash_attn_common_def_mxfp8_softmax_fp16.h",
+      "upstream_sha256": "23a93235ac587001dbf95e40ce06227e6e41cbaca108d7d355e1af67be3236c0"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/quant_flash_attn_kernel_mxfp8_softmax_fp16.h",
+      "upstream_sha256": "3f07f0525c848b7fe57f6fbcdccc9c8b22b270f38b1c6a9d425f577cca31baa0"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/quant_flash_attn_block_vec_fd_dn.h",
+      "upstream_sha256": "d34080007127c277af3a5baed6e99bc820deab5c9120778b5de444396a5b2197"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/quant_flash_attn_kernel_dn.h",
+      "upstream_sha256": "9a5cd426e51786a80eb096f5b45913bcb469bc9bc6c96812f67489874dd65ea0"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/quant_flash_attn_block_vector_dn.h",
+      "upstream_sha256": "1c5ae86da109233a1bf183fa9438e34e33f366e37c5c4608b731a23ea9cc196e"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/quant_flash_attn_template_tiling_key.h",
+      "upstream_sha256": "1e084ca2cfeaa7490c20f16807a59571550ef17f529488a94a279b1678b14d27"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/quant_flash_attn_tiling_data.h",
+      "upstream_sha256": "71b960b246a269fc744cf85b454f5b4b24951e86d9f8a1a399fe0539b7488df6"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_host/fia_tiling_shape.cpp",
+      "upstream_sha256": "7fcf3c95c5a3e7d9dba013ea68f792d7b77fc1e8058b8cfdea7ea8d771f90232"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_host/fia_tiling_base.h",
+      "upstream_sha256": "84b260fc1b654efe8740af7e4d4b15262df2d2a98cf5d7918841c5d4ad8418f4"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_host/fia_tiling_shape.h",
+      "upstream_sha256": "68f657c01974e1cff017acb6ff32d4d9060f81f7bc15e566ba1c6f18d912b9b1"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_host/fia_tiling_templates_registry.h",
+      "upstream_sha256": "216d176e7d197bd2a2d1230189ea18bf94fe40af1d239933a1c2f4b8fa993965"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/const_def.h",
+      "upstream_sha256": "7d929958a6f9711cc7040ec217dbeb5ee869cc89d2d95ca465426eb0214bf33c"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/arch_info.h",
+      "upstream_sha256": "2e9e7bee4322f4a464d162941607f22bcf495be6d962567038ed0dc7d886db4d"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/attn_buffer.h",
+      "upstream_sha256": "af54259c51ed58ad7575fbcb4b20d00f6a94ea60432c401169a1e9f5e8722daf"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/buffers_policy.h",
+      "upstream_sha256": "76108b16a7dfe11a13903bce43a9e242ee5756e9c815526c3eb282bd90ff7723"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/matmul.h",
+      "upstream_sha256": "dc3871b5d373746425a11d7d6ff08133df1d62357036be8fa15c2dbfadb61bb7"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/buffer_mix_core.h",
+      "upstream_sha256": "fd1f1876e62ca10662aa0dd3102d83223089021d7fce560bf539b1987c9f4d9d"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/attn_buffer_manager.h",
+      "upstream_sha256": "cbcbb23d86f3dee913c7b5b7b6642d17822a97a30c4f9787dd0283853bbdd3a7"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/arch92/arch_info_arch92.h",
+      "upstream_sha256": "de26d843e46f526ed66096fb35ffee3cb03277365ad2bf09900568ffc200bb12"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/arch35/util_regbase.h",
+      "upstream_sha256": "2a86ed4d73f58f191a36ca6f5fc9adf605167a3a252cbc47758ac7e2f22b045e"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/arch35/flash_attention_score_common_regbase_arch35.h",
+      "upstream_sha256": "e0665e215b5848797c1b32d24135afaf2a2bc91a52c5be3ddea67acfa563b66c"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/gm_coord.h",
+      "upstream_sha256": "ba4b3dc1dfa3a7cd4518ccdacc53ca4d474a9787b1910f717d2c698df246a200"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/fa_l1_tensor.h",
+      "upstream_sha256": "ce774656753fde3e33991a0fe1f70966748fe2976d594317c21965ba2faa35d7"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/fa_ub_tensor.h",
+      "upstream_sha256": "653348205a19a1a68a673518d3f9b32133765e2fdee3ee1ed7ae4f3c44e720d1"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/fa_gm_tensor.h",
+      "upstream_sha256": "bff667b683aaccaad7fabdd654e9fd8c778e3b70050a8fecd62dd34ac3f861bb"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/copy_gm_to_ub.h",
+      "upstream_sha256": "0a7793fa17363c00455d50996b06165ae0ada1b374235aae5ae890d903cc12f2"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/copy_gm_to_l1.h",
+      "upstream_sha256": "8eb3326a8c38c4ee4225b6273b7f34bce792984423cbd3879b48a6949674924f"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/parser.h",
+      "upstream_sha256": "73502cdb53928c63e3978797db77171b97e139beb37e26f2f624dfde8126dc6c"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/offset_calculator_v2.h",
+      "upstream_sha256": "5986519fcf46e5f6d553ec8b9678f99b236d03c8b3477339621d90c0cdd1b913"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/gm_layout.h",
+      "upstream_sha256": "7b147bbe3e765a9e07ddef9780adbe772205a3353ccb1532e43833fa63304223"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/copy_ub_to_gm.h",
+      "upstream_sha256": "87adb49c7dc018c4b67ff4994594e20e8475d4c33c5f35686f2dccaaf28afd63"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/attn/gm_coord.h",
+      "upstream_sha256": "a43c30b8efed8e0d489660badba1a15a47a5c74f2db4cc1a68098fdac9548c8c"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/attn/fa_l1_tensor.h",
+      "upstream_sha256": "8eb170da3a99874ca9bb020ea91f6326e30486495c6ec4e4bfbf9082ff69673f"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/attn/fa_ub_tensor.h",
+      "upstream_sha256": "3d04527f05477f96be28c643f3153c2f6a0059e85c298b879ac1cea9dc24412f"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/attn/const_def.h",
+      "upstream_sha256": "c04adb698347c9a8ae653005d4f548b1db4766f1e9f27b1251cd2bd2f5a556f9"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/attn/fa_gm_tensor.h",
+      "upstream_sha256": "5bdeb9f8565cb931d2791bec62963b725e4007855b3ea5e9dc156b9673e41020"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/attn/parser.h",
+      "upstream_sha256": "2d5734253730ad8bd43020ed8dde66d6ddc80e978775c6afbeefb806c3232bf2"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/attn/offset_calculator_v2.h",
+      "upstream_sha256": "7cf91d0b3336c6f469ba36237101771c63f47d1653d12ed09c588f797303194e"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/attn/gm_layout.h",
+      "upstream_sha256": "4736df9faa07d8884df305ed0ad188059240d36379ef9221996c68502c6d8496"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/attn/attn_copy_gm_to_l1.h",
+      "upstream_sha256": "1447b27c4bd9375411b24d4942f86753c48381698ab3a953aa777f401702346c"
+    },
+    {
+      "file": "op_kernel/latest_fd/common/op_kernel/memcopy/attn/copy_ub_to_gm.h",
+      "upstream_sha256": "d0ad999ab1b4fb8e53301e4e413d6dccd9fb6464ed34148b72c3f8c14fa60abf"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/vf/vf_common_def.h",
+      "upstream_sha256": "c51f0e09da27c2fa3636202e97e984c8582388b1cbf6b4a6a67831a02d72840f"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/vf/vf_updateScale_dn_mxfp4.h",
+      "upstream_sha256": "acb61292ccc7269033f1e597d9679774927d08d0057bcc1eb18a42ba25f0e1ba"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/vf/vf_softmax_dn_cast_nz_mxfp4_align_qs128_kvs32_multi.h",
+      "upstream_sha256": "550b75063059fcc08a6755b7fe02ae78e7d6a0bcd597acd444a1741af74e4670"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/vf/vf_softmax_nd_cast_nz_mxfp4.h",
+      "upstream_sha256": "dec04afb2046d23629a6f98c3ae39a470fdc78573620838a75b8bf78cd4b777a"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/vf/vf_softmax_dn_cast_nz_mxfp4_qs128_kvs256.h",
+      "upstream_sha256": "20f62d293498d96e0b3ca70809b0c599d4f8040d61014070d0440e7cc407c7bf"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/vf/vf_computeScale_dn_mxfp4.h",
+      "upstream_sha256": "1698af7b8a64fb7d849bd24729b8b4af8c527fa926204a79e6334068fee23742"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/vf/vf_softmax_fp16_to_fp8.h",
+      "upstream_sha256": "04d37cf3a65ff987d0fde1f3ee101a28816753efd10a61097f89bdd9d7550188"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/vf/vf_write_softmax_lse.h",
+      "upstream_sha256": "f10e0539e33d71e6fac088db838efe3bac5db0889d6265f2da3a8e1f85b315b1"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/vf/vf_out_vec2.h",
+      "upstream_sha256": "696817c235c5905c54c23f1b43cdc1cc86b67b5c4b8fb740830cf252d275447d"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/vf/vf_mask_s2_tail_frac.h",
+      "upstream_sha256": "b254fc8154a15a87a71083110c8b225b70bc04e569a9fcbdc6e14a495ed7747a"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/vf/vf_onlyUpdateScale_dn_mxfp4.h",
+      "upstream_sha256": "b8c6118a939cfe7c4ed4a8d54adb61b4b9c6778deeb2b42a843e83a2dfa5b5a3"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/vf/vf_acc_vec2.h",
+      "upstream_sha256": "86e323e53aabd96fe837b207b1606aa957fe2cee8a5d232e7e2e63e2543a5729"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/vf/vf_nd2nz_indexes_dn_mxfp4.h",
+      "upstream_sha256": "af00a453bec252d4e07feb445aa4d87f6bf8c9210d140218d07b3e6f62a3e4f5"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/vf/vf_mm1_res_pre_padding_align_kvs32_multi.h",
+      "upstream_sha256": "df25fd0e6d42e43494842b098c420f3eaeb87521a5f905a236794ffb8e2098b6"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/vf/vf_softmax_dn_cast_nz_mxfp4_align_qs128_kvs32.h",
+      "upstream_sha256": "adb9cd7ef5a0267ebac3da2852e42e7c8d1c52ce1300852a017fbc796fed16ec"
+    },
+    {
+      "file": "op_kernel/latest_fd/arch35/vf/vf_attenOut_dn_mxfp4.h",
+      "upstream_sha256": "c7bba181680a38b35e37f8335eae30f6dcc5818d9f5b255985cfd0335a257fdf"
+    }
+  ]
+}
