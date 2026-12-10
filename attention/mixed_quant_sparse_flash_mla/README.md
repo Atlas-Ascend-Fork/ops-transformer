@@ -39,7 +39,7 @@
 
 ## 参数说明
 
-<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>的INT8 CSA场景，数据类型及存储协议见[INT8 CSA参数约束](#int8-csa参数约束)。下表`quant_mode=1/2`的FP8记录说明适用于<term>Ascend 950PR&950DT系列产品</term>；A2/A3的INT8场景使用该小节列出的类型组合。
+<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>的INT8 CSA场景，数据类型及存储协议见[INT8 CSA参数约束](#int8-csa参数约束)。下表`quant_mode=1/2/4`的量化记录说明适用于<term>Ascend 950PR&950DT系列产品</term>；A2/A3的INT8场景使用该小节列出的类型组合。
 
 <table style="undefined;table-layout: fixed; width: 1576px">
   <colgroup>
@@ -61,7 +61,7 @@
   <tbody>
     <tr>
       <td>q</td>
-      <td>输入</td>
+      <td>必选输入</td>
       <td>表示对应公式中的Q。</td>
       <td>FLOAT16、BFLOAT16</td>
       <td>ND</td>
@@ -70,7 +70,7 @@
       <td>ori_kv</td>
       <td>可选输入</td>
       <td>表示对应公式中K和V的一部分，为原始不经压缩的量化KV，Key和Value共享同一份数据。由nope、rope、scale、padding拼接而成，详见quant_mode。默认值为None。</td>
-      <td>FLOAT8_E4M3FN、FLOAT16、BFLOAT16、INT8</td>
+      <td>FLOAT8_E4M3FN、FLOAT16、BFLOAT16、INT8、UINT8</td>
       <td>ND</td>
     </tr>
     <tr>
@@ -174,21 +174,21 @@
     <tr>
       <td>sinks</td>
       <td>可选输入</td>
-      <td>表示各注意力头设置独立可学习虚拟偏移项，用于维持长文本推理时的稳定性。当前版本必传，默认值为None。</td>
+      <td>表示各注意力头设置独立可学习虚拟偏移项，用于维持长文本推理时的稳定性。当前版本在quant_mode=1/2/3时必传，4时可选，默认值为None。</td>
       <td>FLOAT</td>
       <td>ND</td>
     </tr>
     <tr>
       <td>metadata</td>
       <td>可选输入</td>
-      <td>表示MixedQuantSparseFlashMlaMetadata生成的分核信息。当前版本必传，由MixedQuantSparseFlashMlaMetadata算子使用相同输入属性生成，默认值为None。</td>
+      <td>当前版本必传。调用MixedQuantSparseFlashMlaMetadata时使用与主算子相同的quant_mode及其他输入属性，将生成的分核信息传入主算子。</td>
       <td>INT32</td>
       <td>ND</td>
     </tr>
     <tr>
       <td>quant_mode</td>
-      <td>属性</td>
-      <td>表示量化模式，支持1、2、3，Q不量化。<ul><li>quant_mode=1：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token依次由rope（64个BFLOAT16）、nope（448个FLOAT8_E4M3FN）、scale（7个BFLOAT16）、pad（18字节）拼接，kv_d=608。</li><li>quant_mode=2：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token包含nope（448个FLOAT8_E4M3FN）、rope（64个BFLOAT16）、scale（7个FLOAT8_E8M0）、pad（1字节），kv_d=584；仅支持layout_kv为PA_BBND，块内按block_size*(nope+rope)+block_size*(scale+pad)组织。</li><li>quant_mode=1或quant_mode=2时，ori_kv和cmp_kv支持使用UINT8或FLOAT8_E4M3FN作为单字节存储视图，底层字节内容保持不变；各字段的实际类型如上所述。</li><li>quant_mode=3：表示融合TQ4反量化的TurboQuant路径，仅支持CSA场景。q使用FLOAT16或BFLOAT16；ori_kv保持非量化，数据类型与q一致，kv_d=512；cmp_kv使用UINT8存储TQ4数据，每个token的512维数据编码为256字节的4位码本索引，再拼接2字节FLOAT16逐token scale，共258字节，kv_d=258。两路KV均使用PA_BBND布局，shape分别为(block_num, block_size, 1, 512)和(block_num, block_size, 1, 258)。码本与TurboQuant量化端约定一致，不新增外部码本或scale参数。</li></ul></td>
+      <td>必选属性</td>
+      <td>表示量化模式，支持1、2、3、4，Q不量化。各模式的适用产品见约束说明。<ul><li>quant_mode=1：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token依次由rope（64个BFLOAT16）、nope（448个FLOAT8_E4M3FN）、scale（7个BFLOAT16）、pad（18字节）拼接，kv_d=608。</li><li>quant_mode=2：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token包含nope（448个FLOAT8_E4M3FN）、rope（64个BFLOAT16）、scale（7个FLOAT8_E8M0）、pad（1字节），kv_d=584；仅支持layout_kv为PA_BBND，块内按block_size*(nope+rope)+block_size*(scale+pad)组织。</li><li>quant_mode=1或quant_mode=2时，ori_kv和cmp_kv支持使用UINT8或FLOAT8_E4M3FN作为单字节存储视图，底层字节内容保持不变；各字段的实际类型如上所述。</li><li>quant_mode=3：表示融合TQ4反量化的TurboQuant路径，仅支持CSA场景。q使用FLOAT16或BFLOAT16；ori_kv保持非量化，数据类型与q一致，kv_d=512；cmp_kv使用UINT8存储TQ4数据，每个token的512维数据编码为256字节的4位码本索引，再拼接2字节FLOAT16逐token scale，共258字节，kv_d=258。两路KV均使用PA_BBND布局，shape分别为(block_num, block_size, 1, 512)和(block_num, block_size, 1, 258)。码本与TurboQuant量化端约定一致，不新增外部码本或scale参数。</li><li>quant_mode=4：通过PyTorch API使用。q使用BFLOAT16，ori_kv和cmp_kv均使用UINT8张量存储。每个token依次拼接nope（448个值）、rope（64个值）和BFLOAT16 scale。ori_kv的nope和rope使用FP8 E4M3FN，每组32个值，共512字节量化数据和16个BFLOAT16 scale，kv_d=544。cmp_kv的nope和rope使用FP4 E2M1，每组16个值，共256字节量化数据和32个BFLOAT16 scale，kv_d=320。FP4每字节存两个值，偶数下标在低4位，奇数下标在高4位。</li></ul></td>
       <td>INT</td>
       <td>-</td>
     </tr>
@@ -230,14 +230,14 @@
     <tr>
       <td>ori_win_left</td>
       <td>可选属性</td>
-      <td>表示q和ori_kv计算中q对历史token计算的数量，-1表示无穷大，即全部参与运算。默认值为-1。</td>
+      <td>表示q和ori_kv计算中q对历史token计算的数量，-1表示无穷大，即全部参与运算。支持-1或非负整数，默认值为-1。</td>
       <td>INT</td>
       <td>-</td>
     </tr>
     <tr>
       <td>ori_win_right</td>
       <td>可选属性</td>
-      <td>表示q和ori_kv计算中q对未来token计算的数量，-1表示无穷大，即全部参与运算。默认值为-1。</td>
+      <td>表示q和ori_kv计算中q对未来token计算的数量，-1表示无穷大，即全部参与运算。支持-1或非负整数，默认值为-1。</td>
       <td>INT</td>
       <td>-</td>
     </tr>
@@ -272,7 +272,7 @@
     <tr>
       <td>attn_out</td>
       <td>输出</td>
-      <td>表示对应公式中的输出O。</td>
+      <td>表示对应公式中的输出O，形状和数据类型与q一致。</td>
       <td>FLOAT16、BFLOAT16</td>
       <td>ND</td>
     </tr>
@@ -288,25 +288,21 @@
 
 ## 约束说明
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：仅支持`quant_mode=1/2`，q和attn_out仅支持BFLOAT16，ori_kv和cmp_kv仅支持FLOAT8_E4M3FN；quant_mode为1和2时kv_d分别为608和584，quant_mode为2时layout_kv仅支持PA_BBND，topk_value_mode支持1和2。
-<!-- end id1 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持<code>quant_mode=1/2/4</code>。<code>q</code>和<code>attn_out</code>仅支持BFLOAT16，<code>q_d=512</code>，<code>kv_n=1</code>。
+  - <code>quant_mode=1</code>：<code>ori_kv</code>和<code>cmp_kv</code>的存储类型支持FLOAT8_E4M3FN和UINT8，<code>kv_d</code>均为608。<code>q_n</code>支持1到128，<code>layout_kv</code>支持BSND、TND和PA_BBND，<code>topk_value_mode</code>支持1和2。
+  - <code>quant_mode=2</code>：<code>ori_kv</code>和<code>cmp_kv</code>的存储类型支持FLOAT8_E4M3FN和UINT8，<code>kv_d</code>均为584。<code>q_n</code>支持1到128，<code>layout_kv</code>仅支持PA_BBND，<code>topk_value_mode</code>支持1和2。
+  - <code>quant_mode=4</code>：<code>ori_kv</code>和<code>cmp_kv</code>的存储类型仅支持UINT8，<code>kv_d</code>分别为544和320。<code>q_n</code>支持1到64，<code>layout_kv</code>支持BSND、TND和PA_BBND，<code>topk_value_mode</code>仅支持1。
 
-<!-- npu="A3" id2 -->
 - <term>Atlas A3系列产品</term>：支持`quant_mode=3`的TurboQuant CSA场景，q、ori_kv和attn_out支持FLOAT16、BFLOAT16且数据类型一致，ori_kv的尾维为512，cmp_kv仅支持UINT8且尾维为258，topk_value_mode只支持1。
   - 新增支持INT8 CSA场景，q和attn_out支持FLOAT16、BFLOAT16且类型一致，ori_kv和cmp_kv均使用INT8、尾维为608；详细约束见下文“INT8 CSA参数约束”。
-<!-- end id2 -->
 
-<!-- npu="910b" id3 -->
 - <term>Atlas A2系列产品</term>：支持`quant_mode=3`的TurboQuant CSA场景，q、ori_kv和attn_out支持FLOAT16、BFLOAT16且数据类型一致，ori_kv的尾维为512，cmp_kv仅支持UINT8且尾维为258，topk_value_mode只支持1。
   - 新增支持INT8 CSA场景，q和attn_out支持FLOAT16、BFLOAT16且类型一致，ori_kv和cmp_kv均使用INT8、尾维为608；详细约束见下文“INT8 CSA参数约束”。
-<!-- end id3 -->
 
 - 该接口支持推理场景下使用。
 - 该接口支持aclgraph模式。
 - 该接口支持batch一致性。
 - 该接口当前支持三种计算场景：SWA（Sliding Window Attention）场景仅传入`ori_kv`；CSA（Compressed Sparse Attention）场景传入`ori_kv`、`cmp_kv`及`cmp_sparse_indices`；HCA（Heavily Compressed Attention）场景传入`ori_kv`及`cmp_kv`。
-
 ### 常见字段释义
 
 |    命名    |                            含义                            |

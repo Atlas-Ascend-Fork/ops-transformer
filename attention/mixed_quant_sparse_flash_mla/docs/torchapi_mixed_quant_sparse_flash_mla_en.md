@@ -26,7 +26,7 @@
 ## Function
 
 - Description:
-  `mixed_quant_sparse_flash_mla` is an extended `torch` API of `cann_ops_transformer`, used to call the `MixedQuantSparseFlashMla` operator to perform MLA (Multi-head Latent Attention) computation in quantization and sparse use cases, unifying training and inference. The operator has three typical use cases:
+  `mixed_quant_sparse_flash_mla` is an extended `torch` API of `cann_ops_transformer`, used to call the `MixedQuantSparseFlashMla` operator to perform MLA (Multi-head Latent Attention) computation in quantization and sparse use cases, unifying training and inference. The operator has three typical use cases.
 
   - **SWA (Sliding Window Attention)**: Passes in only `ori_kv` to perform sliding window attention on the original KV.
   - **CSA (Compressed Sparse Attention)**: Passes in `ori_kv`, `cmp_kv`, and `cmp_sparse_indices` to perform attention on both the original KV window and the compressed KV selected by topK.
@@ -39,7 +39,7 @@
   <!-- end id10 -->
 
   <!-- npu="950" id11 -->
-  <term>Ascend 950PR&950DT products</term>: use the `quant_mode=1` and `quant_mode=2` quantization modes.
+  <term>Ascend 950PR&950DT products</term> support quantization modes `quant_mode=1/2` and `quant_mode=4`.
   <!-- end id11 -->
 
   <!-- npu="A3,910b" id12 -->
@@ -174,7 +174,7 @@ For A2/A3 INT8 CSA, the Metadata API must receive `quant_mode=1` and the same la
 | num_heads_q | int | Required | Indicates the number of q heads. | int32 | - | -
 | num_heads_kv | int | Required | Indicates the number of ori_kv/cmp_kv heads. | int32 | - | -
 | head_dim | int | Required | Indicates the dimension of each attention head. | int32 | - | -
-| quant_mode | int | Required | Indicates the quantization mode. A2/A3 INT8 CSA requires quant_mode=1 and the 608-byte INT8 record; A2/A3 TurboQuant uses 3. On Ascend 950PR&950DT, only 1 and 2 are supported, with the following FP8 packing. When quant_mode is 1, the data is concatenated in the order of rope (64, bfloat16), nope (448, float8_e4m3fn), scale (7, bfloat16), and pad (18B). When quant_mode is 2, the data is concatenated in the order of nope (448, float8_e4m3fn), rope (64, bfloat16), scale (7, float8_e8m0), and pad (1B). | int32 | - | -
+| quant_mode | int | Required | Quantization mode. Supported values are 1, 2, 3, and 4. Mode 3 is the TurboQuant path with fused TQ4 dequantization. See Constraints for product support. | int32 | - | - |
 | cu_seqlens_q | tensor | Optional | Indicates the cumulative sequence lengths of variable-length sequences for input q. | int32 | ND | <ul><li>(b+1,)</li></ul>
 | cu_seqlens_ori_kv | tensor | Optional | Indicates the cumulative sequence lengths of variable-length sequences for input ori_kv. | int32 | ND | <ul><li>(b+1,)</li></ul>
 | cu_seqlens_cmp_kv | tensor | Optional | Indicates the cumulative sequence lengths of variable-length sequences for input cmp_kv. | int32 | ND | <ul><li>(b+1,)</li></ul>
@@ -206,9 +206,9 @@ For A2/A3 INT8 CSA, the Metadata API must receive `quant_mode=1` and the same la
 | Name | Type | Type | Description | data type | data format | Dimension |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | q | tensor | Required | Represents q in the formula. | float16, bfloat16 | ND | <ul><li>(b, q_s, q_n, q_d)</li><li>(q_t, q_n, q_d)</li></ul>
-| quant_mode | int | Required | Represents the quantization mode. A2/A3 INT8 CSA requires quant_mode=1 and the 608-byte INT8 record; A2/A3 TurboQuant uses 3. On Ascend 950PR&950DT, only 1 and 2 are supported, with the following FP8 packing. When quant_mode is 1, the quantized KV is concatenated in the following order: rope (64, bfloat16), nope (448, float8_e4m3fn), scale (7, bfloat16), and pad (18B). When quant_mode is 2, the quantized KV is concatenated in the following order: nope (448, float8_e4m3fn), rope (64, bfloat16), scale (7, float8_e8m0), and pad (1B). For the Ascend 950PR&950DT FP8 modes, UINT8 and FLOAT8_E4M3FN storage views preserve the underlying byte content. A2/A3 INT8 CSA requires signed INT8 numeric payloads instead. | int32 | - | -
-| ori_kv | tensor | Optional | Original KV shared by Key and Value. A2/A3 INT8 CSA requires torch.int8 records with kv_d=608. Ascend 950PR&950DT modes 1/2 use FP8. A2/A3 TurboQuant mode 3 uses the same floating-point type as q and kv_d=512. | fp8_e4m3, float16, bfloat16, int8 | ND | <ul><li>(b, ori_kv_s, kv_n, kv_d)</li><li>(ori_kv_t, kv_n, kv_d)</li><li>(ori_kv_block_nums, ori_kv_block_size, kv_n, kv_d)</li></ul>
-| cmp_kv | tensor | Optional | Compressed KV shared by Key and Value. A2/A3 INT8 CSA requires torch.int8 records with kv_d=608. Ascend 950PR&950DT modes 1/2 use FP8. A2/A3 TurboQuant mode 3 uses uint8 TQ4 records with kv_d=258. | fp8_e4m3, uint8, int8 | ND | <ul><li>(b, cmp_kv_s, kv_n, kv_d)</li><li>(cmp_kv_t, kv_n, kv_d)</li><li>(cmp_kv_block_nums, cmp_kv_block_size, kv_n, kv_d)</li></ul>
+| quant_mode | int | Required | Represents the quantization mode. A2/A3 INT8 CSA requires quant_mode=1 and the 608-byte INT8 record; A2/A3 TurboQuant uses 3. On Ascend 950PR&950DT, the main operator supports modes 1, 2, and 4. When quant_mode is 1, the quantized KV is concatenated in the following order: rope (64, bfloat16), nope (448, float8_e4m3fn), scale (7, bfloat16), and pad (18B). When quant_mode is 2, the quantized KV is concatenated in the following order: nope (448, float8_e4m3fn), rope (64, bfloat16), scale (7, float8_e8m0), and pad (1B). For modes 1 and 2 on Ascend 950PR&950DT, UINT8 and FLOAT8_E4M3FN storage views preserve the underlying byte content. A2/A3 INT8 CSA uses signed INT8 numeric payloads. Mode 4 uses BFLOAT16 q, FP8 E4M3FN ori_kv, and FP4 E2M1 cmp_kv. Both packed KV inputs are passed as UINT8. | int32 | - | -
+| ori_kv | tensor | Optional | Original KV shared by Key and Value. A2/A3 INT8 CSA requires torch.int8 records with kv_d=608. Ascend 950PR&950DT modes 1 and 2 accept FP8 records stored as `float8_e4m3fn` or `uint8`. A2/A3 TurboQuant mode 3 uses the same floating-point type as q and kv_d=512. For `quant_mode=4`, FP8 E4M3FN records are stored as `uint8` with `kv_d=544`. | float8_e4m3fn, float16, bfloat16, int8, uint8 | ND | <ul><li>(b, ori_kv_s, kv_n, kv_d)</li><li>(ori_kv_t, kv_n, kv_d)</li><li>(ori_kv_block_nums, ori_kv_block_size, kv_n, kv_d)</li></ul>
+| cmp_kv | tensor | Optional | Compressed KV. Ascend 950PR&950DT modes 1 and 2 accept FP8 records stored as `float8_e4m3fn` or `uint8`. Mode 3 requires `uint8` TQ4 records with `kv_d=258`. For `quant_mode=4`, FP4 E2M1 records are stored as `uint8` with `kv_d=320`. | float8_e4m3fn, uint8, int8 | ND | <ul><li>(b, cmp_kv_s, kv_n, kv_d)</li><li>(cmp_kv_t, kv_n, kv_d)</li><li>(cmp_kv_block_nums, cmp_kv_block_size, kv_n, kv_d)</li></ul>
 | ori_sparse_indices | tensor | Optional | Represents the topK indices of the original KV. -1 is filled at invalid positions. | int32 | ND | <ul><li>(q_t, kv_n, ori_kv_k)</li><li>(b, q_s, kv_n, ori_kv_k)</li></ul>
 | cmp_sparse_indices | tensor | Optional | Represents the topK indices of the compressed KV. -1 is filled at invalid positions. | int32 | ND | <ul><li>(q_t, kv_n, cmp_kv_k)</li><li>(b, q_s, kv_n, cmp_kv_k)</li></ul>
 | ori_block_table | tensor | Optional | Represents the block mapping table used by ori_kv in the PagedAttention use case. | int32 | ND | <ul><li>(b, ceil(ori_kv_s_max/ori_kv_block_size))</li></ul>
@@ -219,11 +219,11 @@ For A2/A3 INT8 CSA, the Metadata API must receive `quant_mode=1` and the same la
 | seqused_q | tensor | Optional | Represents the sequence length actually participating in computation for each batch of input q. | int32 | ND | <ul><li>(b,)</li></ul>
 | seqused_ori_kv | tensor | Optional | Represents the sequence length actually participating in computation for each batch of input ori_kv. | int32 | ND | <ul><li>(b,)</li></ul>
 | seqused_cmp_kv | tensor | Optional | Represents the sequence length actually participating in computation for each batch of input cmp_kv. | int32 | ND | <ul><li>(b,)</li></ul>
-| cmp_residual_kv | tensor | Optional | Represents the remainder of the sequence length of cmp_kv after compression in each batch. Must be passed in when cmp_mask_mode=3 and cmp_ratio!=1; must not be passed in when cmp_mask_mode=0 or cmp_ratio=1. | int32 | ND | <ul><li>(b,)</li></ul>
+| cmp_residual_kv | tensor | Optional | Represents the remainder of the sequence length of cmp_kv after compression in each batch. Must be passed in when cmp_mask_mode=3 and cmp_ratio!=1; must not be passed in when cmp_mask_mode=0 or cmp_ratio=1. Omit this parameter or pass `None` for `quant_mode=4`. | int32 | ND | <ul><li>(b,)</li></ul>
 | ori_topk_length | tensor | Optional | Represents the length of ori_sparse_indices actually participating in computation. | int32 | ND | <ul><li>(b, q_s, kv_n)</li><li>(q_t, kv_n)</li></ul>
 | cmp_topk_length | tensor | Optional | Represents the length of cmp_sparse_indices actually participating in computation. | int32 | ND | <ul><li>(b, q_s, kv_n)</li><li>(q_t, kv_n)</li></ul>
-| sinks | tensor | Required | Represents the independent learnable virtual offset set for each attention head, used to maintain stability during long-text inference. Must be passed in in the current version. | float32 | ND | <ul><li>(q_n,)</li></ul>
-| metadata | tensor | Required | Represents the core partitioning information generated by mixed_quant_sparse_flash_mla_metadata. Must be passed in in the current version, and generated by the mixed_quant_sparse_flash_mla_metadata API using the same input attributes. | int32 | ND | <ul><li>(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)</li></ul>
+| sinks | tensor | Optional | Learnable virtual offset for each attention head, used to stabilize long-text inference. Required for `quant_mode=1/2/3` and optional for `quant_mode=4`. | float32 | ND | <ul><li>(q_n,)</li></ul> |
+| metadata | tensor | Optional | The PyTorch signature declares this parameter optional and defaults it to `None`. Before calling the main operator, generate the core partitioning information with `mixed_quant_sparse_flash_mla_metadata` using the same `quant_mode` and other input attributes. Pass the resulting tensor as `metadata`. | int32 | ND | <ul><li>(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)</li></ul> |
 | rope_head_dim | int | Optional | Represents the dimension of the rope head. The default value is 64. | int32 | - | -
 | softmax_scale | float | Optional | Represents the scaling factor that can be explicitly set. The default value is 1.0. | float32 | - | -
 | cmp_ratio | int | Optional | Represents the compression ratio of cmp_kv relative to the KV length before compression. It can restore the KV length before compression used by the cmp-side mask. The default value is 1, and the value range is 1-128.| int32 | - | -
@@ -255,7 +255,7 @@ For A2/A3 INT8 CSA, the Metadata API must receive `quant_mode=1` and the same la
 
 ## Constraints
 
-For A2/A3 INT8 CSA, use [INT8 CSA Usage](#int8-csa-usage) for data types, packing, required inputs, and supported combinations. The detailed FP8 validation tables below describe the Ascend 950PR&950DT path. For A2/A3 TurboQuant, see [TurboQuant Parameter Constraints](../README_en.md#turboquant-parameter-constraints).
+For A2/A3 INT8 CSA, use [INT8 CSA Usage](#int8-csa-usage) for data types, packing, required inputs, and supported combinations. For A2/A3 TurboQuant, see [TurboQuant Parameter Constraints](../README_en.md#turboquant-parameter-constraints).
 
 - Declaration
   - Inputs such as cu_seqlens_q, cu_seqlens_ori_kv, cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv, cmp_residual_kv, ori_block_table, and cmp_block_table are tensors. Because the operator cannot obtain the specific values of the tensors in the Tiling phase, tiling does not validate the values. You must ensure their correctness. If invalid values are passed in for the preceding parameters, undefined behavior is triggered (accuracy issues, program crashes caused by illegal memory access, etc.).
@@ -273,9 +273,10 @@ For A2/A3 INT8 CSA, use [INT8 CSA Usage](#int8-csa-usage) for data types, packin
 
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT products</term>:
-  - Only `quant_mode=1/2` is supported. The data types of q and attention_out are bfloat16, and the data types of ori_kv and cmp_kv are fp8_e4m3.
-  - The parameter group constraints below apply to the `quant_mode=1/2` use case.
-  - The default value of topk_value_mode is 1, and both 1 and 2 are supported.
+  - Supports only `quant_mode=1/2/4`.
+  - For `quant_mode=1/2`, q and attention_out use bfloat16. Both ori_kv and cmp_kv accept FP8 records stored as `float8_e4m3fn` or `uint8`. When both inputs are supplied, their dtypes must match.
+  - For `quant_mode=1/2`, `topk_value_mode` defaults to 1 and supports 1 and 2.
+  - For `quant_mode=4`, q and attention_out use bfloat16. Each supplied KV tensor must have dtype `uint8`. The quantized values in ori_kv use FP8 E4M3FN, and those in cmp_kv use FP4 E2M1.
 <!-- end id7 -->
 
 <!-- npu="A3,910b" id8 -->
@@ -310,6 +311,8 @@ For A2/A3 INT8 CSA, use [INT8 CSA Usage](#int8-csa-usage) for data types, packin
 |      HCA      | ori_kv, cmp_kv|-|
 |      CSA      | ori_kv, cmp_kv, cmp_sparse_indices| ori_kv, ori_sparse_indices, cmp_kv, cmp_sparse_indices|
 
+For `quant_mode=4`, supply at least one of `ori_kv` and `cmp_kv`. Supply the corresponding sparse indices for each KV input.
+
 ### Parameter Group Constraints
 
 #### Common Parameter Group
@@ -341,6 +344,7 @@ For A2/A3 INT8 CSA, use [INT8 CSA Usage](#int8-csa-usage) for data types, packin
         <td>q</td>
         <td>            <ul>
                 <li>dtype supports bfloat16.</li>
+                <li>For <code>quant_mode=4</code>, the query dtype must be <code>bfloat16</code>.</li>
                 <li>If layout_q is BSND, the shape of q is (b, q_s, q_n, q_d).</li>
                 <li>If layout_q is TND, the shape of q is (q_t, q_n, q_d).</li>
             </ul>
@@ -349,7 +353,7 @@ For A2/A3 INT8 CSA, use [INT8 CSA Usage](#int8-csa-usage) for data types, packin
         </td>
         <td rowspan="4">            <ul>
                 <li>q and attention_out must have the same dtype and shape.</li>
-                <li>If cmp_kv is passed in, ori_kv and cmp_kv must have the same dtype.</li>
+                <li>For <code>quant_mode=1/2</code>, ori_kv and cmp_kv must have the same dtype when cmp_kv is supplied. For <code>quant_mode=3</code>, q, ori_kv, and attention_out must have the same dtype, and cmp_kv must be uint8.</li>
                 <li>If layout_kv is not PA_BBND, layout_q must be the same as layout_kv.</li>
                 <li>If layout_kv is PA_BBND, layout_q can be BSND or TND.</li>
             </ul>
@@ -359,6 +363,7 @@ For A2/A3 INT8 CSA, use [INT8 CSA Usage](#int8-csa-usage) for data types, packin
                 <li>b > 0</li>
                 <li>q_s > 0</li>
                 <li>0 < q_n <= 128</li>
+                <li>For <code>quant_mode=4</code>, the number of query heads <code>q_n</code> (N1) must be from 1 to 64.</li>
                 <li>q_d = 512</li>
                 <li>q_t > 0</li>
                 <li>ori_kv_s > 0</li>
@@ -377,13 +382,18 @@ For A2/A3 INT8 CSA, use [INT8 CSA Usage](#int8-csa-usage) for data types, packin
     <tr>
         <td>ori_kv</td>
         <td>            <ul>
-                <li>dtype supports fp8_e4m3.</li>
+                <li>On Ascend 950PR&950DT, modes 1 and 2 support float8_e4m3fn or uint8. For mode 3, the dtype must match q (float16 or bfloat16).</li>
+                <li>For <code>quant_mode=4</code>, the dtype must be <code>uint8</code>.</li>
                 <li>If layout_kv is BSND, the shape of ori_kv is (b, ori_kv_s, kv_n, kv_d).</li>
                 <li>If layout_kv is TND, the shape of ori_kv is (ori_kv_t, kv_n, kv_d).</li>
                 <li>If layout_kv is PA_BBND, the shape of ori_kv is (ori_kv_block_nums, ori_kv_block_size, kv_n, kv_d).</li>
             </ul>
         </td>
-        <td>            Must Be Passed In in the Current Version
+        <td>
+            <ul>
+                <li>Required in the current version for <code>quant_mode=1/2</code>.</li>
+                <li>For <code>quant_mode=4</code>, supply at least one of <code>ori_kv</code> and <code>cmp_kv</code>. When supplying <code>ori_kv</code>, also supply <code>ori_sparse_indices</code>.</li>
+            </ul>
         </td>
     </tr>
     <tr>
@@ -400,13 +410,14 @@ For A2/A3 INT8 CSA, use [INT8 CSA Usage](#int8-csa-usage) for data types, packin
     <tr>
         <td>cmp_kv</td>
         <td>            <ul>
-                <li>dtype supports fp8_e4m3.</li>
+                <li>On Ascend 950PR&950DT, modes 1 and 2 support float8_e4m3fn or uint8. Mode 3 requires uint8.</li>
+                <li>For <code>quant_mode=4</code>, the dtype must be <code>uint8</code>.</li>
                 <li>If layout_kv is BSND, the shape of cmp_kv is (b, cmp_kv_s, kv_n, kv_d).</li>
                 <li>If layout_kv is TND, the shape of cmp_kv is (cmp_kv_t, kv_n, kv_d).</li>
                 <li>If layout_kv is PA_BBND, the shape of cmp_kv is (cmp_kv_block_nums, cmp_kv_block_size, kv_n, kv_d).</li>
             </ul>
         </td>
-        <td>Optional input</td>
+        <td>Optional. For <code>quant_mode=4</code>, supplying <code>cmp_kv</code> also requires <code>cmp_sparse_indices</code>.</td>
     </tr>
 </tbody>
 </table>
@@ -470,7 +481,7 @@ metadata validation
             </td>
             <td>Must be passed in for the current version.</td>
             <td>None</td>
-            <td>If passed in, the value must be consistent with the result generated by mixed_quant_sparse_flash_mla_metadata.</td>
+            <td>Pass the result generated by mixed_quant_sparse_flash_mla_metadata.</td>
         </tr>
     </tbody>
 </table>
@@ -506,6 +517,7 @@ metadata validation
             <td>                <ul>
                     <li>dtype supports int32.</li>
                     <li>Supports an input range of only 0, 3, and 4. The default value is 0.</li>
+                    <li>For <code>quant_mode=4</code>, the value must be <code>0</code>.</li>
                 </ul>
             </td>
             <td>                Optional. If not passed, the default value is 0.
@@ -524,6 +536,7 @@ metadata validation
              <td>                 <ul>
                      <li>dtype: int32</li>
                      <li>The supported input range is only 0 and 3. Default value is 0.</li>
+                     <li>For <code>quant_mode=4</code>, the value must be <code>0</code>.</li>
                  </ul>
              </td>
              <td>                Optional. If not passed, the default value is 0.
@@ -542,6 +555,7 @@ metadata validation
             <td>                <ul>
                     <li>dtype: int32</li>
                     <li>The supported input range is only -1 or a non-negative integer.</li>
+                    <li>For <code>quant_mode=4</code>, both <code>ori_win_left</code> and <code>ori_win_right</code> must be <code>-1</code>.</li>
                 </ul>
             </td>
             <td>                Optional. If not passed, the default value is -1.
@@ -732,6 +746,7 @@ metadata validation
                     <li>Optional</li>
                     <li>Must be passed in when cmp_mask_mode=3 and cmp_ratio!=1.</li>
                     <li>Cannot be passed in when cmp_mask_mode=0 or cmp_ratio=1.</li>
+                    <li>For <code>quant_mode=4</code>, omit <code>cmp_residual_kv</code> or pass <code>None</code>.</li>
                 </ul>
             </td>
             <td>None</td>
@@ -823,6 +838,7 @@ metadata validation
             <td>                <ul>
                     <li>data_type: int32</li>
                     <li>topK index value mode. Default value is 1.</li>
+                    <li>For <code>quant_mode=4</code>, the value must be <code>1</code>.</li>
                 </ul>
             </td>
             <td>Optional attribute. Default value is 1.</td>
@@ -919,7 +935,12 @@ PagedAttention is enabled when layout_kv is PA_BBND.
                     <li>shape is (q_n, ).</li>
                 </ul>
             </td>
-            <td> Must be passed in the current version </td>
+            <td>
+                <ul>
+                    <li>Required in the current version for <code>quant_mode=1/2/3</code>.</li>
+                    <li>Optional for <code>quant_mode=4</code>. The default is <code>None</code>.</li>
+                </ul>
+            </td>
             <td> None </td>
             <td> None </td>
         </tr>
