@@ -534,6 +534,15 @@ static void RailAclnnBarrier(const std::string& groupName, int64_t rankSize)
     ACLNN_CMD(aclnnDistributeBarrier, dummyX, groupName, rankSize);
 }
 
+// torch_npu 的 PTA 任务队列会延迟下发 aclnn 算子：裸 aclrtSynchronizeDevice 只等已提交到设备的
+// 任务，barrier 尚在 host 队列时会立即假成功，随后的 pread 读到未就绪数据。RailAclnnBarrierSync
+// 先排空任务队列再同步设备，保证返回即 barrier 真正完成（507035）。
+static void RailAclnnBarrierSync(const std::string& groupName, int64_t rankSize)
+{
+    RailAclnnBarrier(groupName, rankSize);
+    c10_npu::npuSynchronizeDevice();
+}
+
 static void WarmupAclnnBarrierCtx(const std::string& groupName)
 {
     HcclComm comm = nullptr;
@@ -543,9 +552,7 @@ static void WarmupAclnnBarrierCtx(const std::string& groupName)
     ret = HcclGetRankSizeFunc(comm, &world);
     TORCH_CHECK(ret == HCCL_SUCCESS && world > 0, "barrier warmup: get rank size of group '", groupName,
                 "' failed, ret=", ret);
-    RailAclnnBarrier(groupName, static_cast<int64_t>(world));
-    aclError syncRet = aclrtSynchronizeDevice();
-    TORCH_CHECK(syncRet == ACL_SUCCESS, "barrier warmup: aclrtSynchronizeDevice failed, ret: ", syncRet);
+    RailAclnnBarrierSync(groupName, static_cast<int64_t>(world));
 }
 
 struct HcclChannelConfigGuard {
@@ -1337,9 +1344,7 @@ public:
         const ssize_t wRet = pwrite(fd, sendVals.data(), exchangeBytes, static_cast<off_t>(exchangeBytes * rankId));
         TORCH_CHECK(wRet == static_cast<ssize_t>(exchangeBytes), "pwrite(own slot) failed, errno=", errno);
 
-        RailAclnnBarrier(groupName, static_cast<int64_t>(rankSize));
-        ret = aclrtSynchronizeDevice();
-        TORCH_CHECK(ret == ACL_SUCCESS, "aclrtSynchronizeDevice(handle exchange sync) failed, ret=", ret);
+        RailAclnnBarrierSync(groupName, static_cast<int64_t>(rankSize));
 
         std::vector<aclrtMemFabricHandle> sharePeerBlobs(rankSize, aclrtMemFabricHandle{});
         std::vector<int32_t> peerPids(rankSize, 0);
@@ -1373,9 +1378,7 @@ public:
             TORCH_CHECK(ret == ACL_SUCCESS, "aclrtMemSetPidToShareableHandleV2(peers=", peerPidList.size(),
                         ") failed, ret=", ret);
         }
-        RailAclnnBarrier(groupName, static_cast<int64_t>(rankSize));
-        ret = aclrtSynchronizeDevice();
-        TORCH_CHECK(ret == ACL_SUCCESS, "aclrtSynchronizeDevice(whitelist sync) failed, ret=", ret);
+        RailAclnnBarrierSync(groupName, static_cast<int64_t>(rankSize));
 
         return sharePeerBlobs;
     }
@@ -1513,9 +1516,7 @@ public:
         TORCH_CHECK(memRegRet == HCCL_SUCCESS, "HcclCommMemReg(tag='", memBufferTag, "', size=", mem.size,
                     ") failed, ret=", memRegRet);
 
-        RailAclnnBarrier(groupName_, static_cast<int64_t>(resources.context.rankSize));
-        ret = aclrtSynchronizeDevice();
-        TORCH_CHECK(ret == ACL_SUCCESS, "aclrtSynchronizeDevice(rail build reg sync) failed, ret=", ret);
+        RailAclnnBarrierSync(groupName_, static_cast<int64_t>(resources.context.rankSize));
 
         railStorage_.shareVa = shareVa;
         railStorage_.shareOwnSlotVa = shareOwnSlotVa;
@@ -3971,8 +3972,7 @@ void ElasticBuffer::EngramBarrier(bool useCommStream, bool withCpuSync)
     aclrtStream stream = useCommStream ? commStream_ : computeStream;
 
     if (withCpuSync) {
-        aclError aclRet = aclrtSynchronizeDevice();
-        TORCH_CHECK(aclRet == ACL_SUCCESS, "aclrtSynchronizeDevice failed, ret: ", aclRet);
+        c10_npu::npuSynchronizeDevice();
     }
 
     RailAclnnBarrier(*groupName_, GetRankSize());
@@ -3986,8 +3986,7 @@ void ElasticBuffer::EngramBarrier(bool useCommStream, bool withCpuSync)
     }
 
     if (withCpuSync) {
-        aclError aclRet = aclrtSynchronizeDevice();
-        TORCH_CHECK(aclRet == ACL_SUCCESS, "aclrtSynchronizeDevice failed, ret: ", aclRet);
+        c10_npu::npuSynchronizeDevice();
     }
 
     if (useCommStream) {
