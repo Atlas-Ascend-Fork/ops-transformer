@@ -203,7 +203,7 @@ aclnnStatus aclnnFlashAttentionScoreGradV3(
         <td>Optional input</td>
         <td>pse in the formula.</td>
         <td>Data type is the same as that of query. This parameter must be used together with pseType.</td>
-        <td>FLOAT16, BFLOAT16</td>
+        <td>FLOAT16, BFLOAT16, FLOAT32</td>
         <td>ND</td>
         <td>[B,N,Sq,Skv], [B,N,1,Skv], [1,N,Sq,Skv], [B,N,1024,Skv], [1,N,1024,Skv], [B,N], [N]</td>
         <td>√</td>
@@ -557,8 +557,9 @@ aclnnStatus aclnnFlashAttentionScoreGradV3(
 
   aclnnStatus: return status code. For details, see [aclnn Return Codes](../../../docs/en/context/aclnn_return_code.md).
 
-## Constraints
+## Constraints<a name="1"></a>
 
+- The parameter table lists the publicly supported V3 data types for the main inputs and outputs. Some implementation paths accept FLOAT32 main inputs. Use the data types in the table for application calls.
 - Deterministic computation:
   - aclnnFlashAttentionScoreGradV3 defaults to a non-deterministic implementation. Deterministic computation can be enabled through aclrtSetSysParamOpt.
 - When using this API with PyTorch, ensure that the versions of CANN-related packages and PyTorch-related packages are compatible.
@@ -574,11 +575,13 @@ aclnnStatus aclnnFlashAttentionScoreGradV3(
     - D: ranges from 1 to 768.
     - KeepProb: Value range: (0, 1].
 - The data layout format of query, key, and value supports interpretation from multiple dimensions, where B (Batch) indicates the input sample batch size, S (Seq-Length) indicates the input sample sequence length, H (Head-Size) indicates the hidden layer size, N (Head-Num) indicates the number of heads, D (Head-Dim) indicates the minimum unit dimension of the hidden layer, and D = H/N is satisfied.
-- pseShiftOptional: If Sq is greater than 1024, the Sq of each batch is equal in length to Skv, and the mask is a lower triangular mask with sparseMode set to 0, 2, or 3, alibi position encoding compression can be enabled. In this case, only the last 1024 rows of the original PSE need to be input to optimize memory usage, that is, alibi_compress = ori_pse[:, :, -1024:, :]. Details:
-  - When the parameter differs for each batch, the shape is BNHSkv (H = 1024).
-  - When the parameter is the same for each batch, the shape is 1NHSkv (H = 1024).
-  - If pseType is 2 or 3, the data type must be FLOAT32, and the supported shape range is [B,N] or [N].
-  - If this parameter is not enabled, pseShiftOptional must be set to nullptr, and pseType must be set to 1.
+- Constraints on `pseType` and `pseShiftOptional`
+  - When `pseType` is 0 or 1, pass a four-dimensional external PSE tensor with the same data type as `query`. See the parameter table for supported shapes.
+  - When `pseType` is 2 or 3, pass the slopes the operator uses to generate PSE. Use FLOAT32 with shape `[B, N]` or `[N]`, where `N` is the number of `query` heads.
+  - To disable PSE, pass `nullptr` for `pseShiftOptional` and set `pseType` to 1.
+
+  For external PSE, use `ori_pse[:, :, -1024:, :]` to pass only the last 1024 rows when `Sq > 1024`, `Sq` equals `Skv` in every batch, `sparseMode` is 0, 2, or 3, and the attention mask is lower triangular. Use `[B, N, 1024, Skv]` when batches have different PSE values and `[1, N, 1024, Skv]` when they share the same values.
+
 - innerPrecise: Currently, 0 and 1 are reserved configuration values, and 2 enables invalid-row computation, which avoids precision loss caused by full-row masks during computation but decreases performance.
   If the operator can determine the existence of invalid-row scenarios, invalid-row computation is automatically enabled, for example, when sparseMode is 3 and Sq > Skv.
 - Meaning of each pseType value

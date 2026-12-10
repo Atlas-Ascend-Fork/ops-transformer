@@ -355,6 +355,11 @@ static ge::graphStatus CheckAttrs(gert::TilingContext* context)
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("FlashAttentionScoreGrad", "keep_prob",
                                                          "required shape or attribute is missing"),
                 return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        !(*keepProbPtr > 0.0F && *keepProbPtr <= 1.0F),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("FlashAttentionScoreGrad", "keep_prob",
+                                              std::to_string(*keepProbPtr).c_str(), "keep_prob must be in (0, 1]"),
+        return ge::GRAPH_FAILED);
     OP_CHECK_IF(preTokensPtr == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("FlashAttentionScoreGrad", "pre_tockens",
                                                          "required shape or attribute is missing"),
@@ -386,7 +391,7 @@ static ge::graphStatus CheckBaseInput(gert::TilingContext* context)
     auto& valueShape = context->GetInputShape(VALUE_INPUT_INDEX)->GetStorageShape();
     int64_t headNum = *context->GetAttrs()->GetAttrPointer<int64_t>(HEAD_NUM_IDX);
     OP_CHECK_IF(
-        headNum == 0,
+        headNum <= 0,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("FlashAttentionScoreGrad", "headNum", std::to_string(headNum).c_str(),
                                               "The value of headNum must be greater than 0"),
         return ge::GRAPH_FAILED);
@@ -431,6 +436,21 @@ static ge::graphStatus CheckBaseInput(gert::TilingContext* context)
                 OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "query",
                                                        Ops::Base::ToString(queryShape).c_str(), reasonMsg.c_str()),
                 return ge::GRAPH_FAILED);
+        }
+        if (queryShape.GetShapeSize() > 0 && keyShape.GetShapeSize() > 0) {
+            const int64_t headDim = queryShape.GetDim(2) / headNum;
+            const int64_t keyH = keyShape.GetDim(2);
+            OP_CHECK_IF(headDim <= 0,
+                        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON("FlashAttentionScoreGrad", "query",
+                                                               Ops::Base::ToString(queryShape).c_str(),
+                                                               "BSH and SBH require a positive query head dimension"),
+                        return ge::GRAPH_FAILED);
+            const int64_t keyHeads = keyH / headDim;
+            OP_CHECK_IF(keyH % headDim != 0 || keyHeads <= 0 || headNum % keyHeads != 0,
+                        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                            "FlashAttentionScoreGrad", "keyIn", Ops::Base::ToString(keyShape).c_str(),
+                            "BSH and SBH require whole key heads and headNum must be a multiple of the key head count"),
+                        return ge::GRAPH_FAILED);
         }
         // kD < vD
         std::string kvShapeMsg = "{" + Ops::Base::ToString(keyShape) + ", " + Ops::Base::ToString(valueShape) + "}";

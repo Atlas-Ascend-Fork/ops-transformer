@@ -200,7 +200,7 @@ aclnnStatus aclnnFlashAttentionScoreGradV3(
         <td>可选输入</td>
         <td>公式中的pse。</td>
         <td>数据类型与query的数据类型一致，该参数需要与pseType配套使用。</td>
-        <td>FLOAT16、BFLOAT16</td>
+        <td>FLOAT16、BFLOAT16、FLOAT32</td>
         <td>ND</td>
         <td>[B,N,Sq,Skv]、[B,N,1,Skv]、[1,N,Sq,Skv]、[B,N,1024,Skv]、[1,N,1024,Skv]、[B,N]、[N]</td>
         <td>√</td>
@@ -556,6 +556,7 @@ aclnnStatus aclnnFlashAttentionScoreGradV3(
 
 ## 约束说明
 
+- 参数表列出了V3公开支持的主输入和输出数据类型。部分实现路径可以接收FLOAT32主输入，应用调用请使用表中列出的数据类型。
 - 确定性计算：
   - aclnnFlashAttentionScoreGradV3默认非确定性实现，支持通过aclrtSetSysParamOpt开启确定性。
 - 该接口与PyTorch配合使用时，需要保证CANN相关包与PyTorch相关包的版本匹配。
@@ -571,11 +572,13 @@ aclnnStatus aclnnFlashAttentionScoreGradV3(
     - D：取值范围为1\~768。
     - keepProb: 取值范围为(0, 1]。
 - query、key、value数据排布格式支持从多种维度解读，其中B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、H（Head-Size）表示隐藏层的大小、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸，且满足D=H/N。
-- pseShiftOptional：如果Sq大于1024且每个batch的Sq与Skv等长且是sparseMode为0、2、3的下三角掩码场景，可开启alibi位置编码压缩，此时只需要输入原始PSE最后1024行，实现内存优化，即alibi_compress = ori_pse[:, :, -1024:, :]，具体如下：
-  - 参数每个batch不相同时，shape为BNHSkv(H=1024)。
-  - 每个batch相同时，shape为1NHSkv(H=1024)。
-  - 如果pseType为2或3的时候，数据类型需为FLOAT32，对应shape支持范围是[B,N]或[N]。
-  - 如果不开启该参数，pseShiftOptional需要传入nullptr，pseType需要传入1。
+- `pseType`与`pseShiftOptional`的配套约束如下。
+  - `pseType`为0或1时，传入四维的外部PSE，数据类型与`query`一致。形状参见参数表。
+  - `pseType`为2或3时，传入算子内部生成PSE所需的斜率。数据类型为FLOAT32，形状为`[B, N]`或`[N]`，其中`N`为`query`的头数。
+  - 关闭PSE时，将`pseShiftOptional`设为`nullptr`，并将`pseType`设为1。
+
+  外部PSE支持ALiBi压缩。若`Sq > 1024`、每个batch的`Sq`与`Skv`等长、`sparseMode`为0、2或3，且采用下三角掩码，可用`ori_pse[:, :, -1024:, :]`传入原始PSE的最后1024行。各batch的PSE不同时使用`[B, N, 1024, Skv]`，相同时使用`[1, N, 1024, Skv]`。
+
 - innerPrecise: 当前0、1为保留配置值，2为开启无效行计算，其功能是避免在计算过程中存在整行mask进而导致精度有损失，但是该配置会导致性能下降。
   如果算子可判断出存在无效行场景，会自动开启无效行计算，例如sparseMode为3，Sq > Skv场景。
 - pseType各个取值含义。

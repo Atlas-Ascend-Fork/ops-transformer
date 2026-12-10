@@ -136,6 +136,17 @@ static void WarnIfInputFormatIsNotNd(const aclTensor* query, const aclTensor* ke
     warnIfNotNd("dy", dy);
 }
 
+static aclnnStatus CheckKeepProb(double keepProb)
+{
+    if (!(keepProb > 0.0 && keepProb <= 1.0)) {
+        const auto probability = std::to_string(keepProb);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("FlashAttentionScoreGrad", "keepProb", probability.c_str(),
+                                              "keepProb must be in (0, 1]");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    return ACLNN_SUCCESS;
+}
+
 static bool HasAttenMask(const aclTensor* attenMaskOptional)
 {
     return attenMaskOptional != nullptr && attenMaskOptional->GetViewShape().GetShapeSize() != 0;
@@ -531,12 +542,20 @@ static aclnnStatus GetInputShapeInfo(const aclTensor* query, const aclTensor* ke
         fagShape.h1Dim = queryShape.GetDim(2); // 2:h1
         fagShape.h2Dim = keyShape.GetDim(2);   // 2:h2
         auto h3Dim = valueShape.GetDim(2);     // 3:h3，h of v
-        if (headNum == 0) {
+        if (headNum <= 0) {
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("FlashAttentionScoreGrad", "headNum", std::to_string(headNum),
                                                   "The value of headNum must be positive number");
             return ACLNN_ERR_PARAM_INVALID;
         }
         fagShape.dDim = fagShape.h1Dim / headNum; // q Head-dim
+        const bool hasQueryAndKeyData = queryDimSize > 0 && kvDimSize > 0;
+        if (hasQueryAndKeyData && (fagShape.dDim <= 0 || fagShape.h1Dim % headNum != 0)) {
+            const auto hiddenSize = std::to_string(fagShape.h1Dim);
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                "FlashAttentionScoreGrad", "query H", hiddenSize.c_str(),
+                "The query hidden size must be a positive multiple of headNum for BSH and SBH");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
         if (fagShape.dDim == 0) {
             fagShape.n1Dim = headNum;
             fagShape.n2Dim = headNum;
@@ -547,6 +566,15 @@ static aclnnStatus GetInputShapeInfo(const aclTensor* query, const aclTensor* ke
         } else {
             fagShape.n1Dim = headNum;
             fagShape.n2Dim = fagShape.h2Dim / fagShape.dDim;
+            if (hasQueryAndKeyData &&
+                (fagShape.h2Dim % fagShape.dDim != 0 || fagShape.n2Dim <= 0 || headNum % fagShape.n2Dim != 0)) {
+                const auto hiddenSize = std::to_string(fagShape.h2Dim);
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    "FlashAttentionScoreGrad", "keyIn H", hiddenSize.c_str(),
+                    "The key hidden size must contain whole heads and the query head count must be a positive multiple "
+                    "of the key head count for BSH and SBH");
+                return ACLNN_ERR_PARAM_INVALID;
+            }
             fagShape.s1Dim = isLayoutBSH ? queryShape.GetDim(1) : queryShape.GetDim(0);
             fagShape.s2Dim = isLayoutBSH ? keyShape.GetDim(1) : keyShape.GetDim(0);
             fagShape.dkDim = fagShape.n2Dim == 0 ? fagShape.dDim : keyShape.GetDim(DIM_NUM_2) / fagShape.n2Dim;
@@ -2061,6 +2089,8 @@ aclnnStatus aclnnFlashAttentionScoreGradGetWorkspaceSize(
              return ACLNN_ERR_PARAM_NULLPTR);
     OP_CHECK(inputLayout != nullptr, OP_LOGE_WITH_INVALID_INPUT("FlashAttentionScoreGrad", "inputLayout"),
              return ACLNN_ERR_PARAM_NULLPTR);
+    auto keepProbRet = CheckKeepProb(keepProb);
+    CHECK_RET(keepProbRet == ACLNN_SUCCESS, keepProbRet);
     auto sparseModeRet = CheckAndNormalizeSparseModeAttributes(attenMaskOptional, inputLayout, prefixOptional,
                                                                sparseMode, preTokens, nextTokens);
     CHECK_RET(sparseModeRet == ACLNN_SUCCESS, sparseModeRet);
@@ -2325,6 +2355,8 @@ aclnnStatus aclnnFlashAttentionScoreGradV2GetWorkspaceSize(
              return ACLNN_ERR_PARAM_NULLPTR);
     OP_CHECK(inputLayout != nullptr, OP_LOGE_WITH_INVALID_INPUT("FlashAttentionScoreGrad", "inputLayout"),
              return ACLNN_ERR_PARAM_NULLPTR);
+    auto keepProbRet = CheckKeepProb(keepProb);
+    CHECK_RET(keepProbRet == ACLNN_SUCCESS, keepProbRet);
     auto sparseModeRet = CheckAndNormalizeSparseModeAttributes(attenMaskOptional, inputLayout, prefixOptional,
                                                                sparseMode, preTokens, nextTokens);
     CHECK_RET(sparseModeRet == ACLNN_SUCCESS, sparseModeRet);
@@ -2905,6 +2937,8 @@ aclnnStatus aclnnFlashAttentionScoreGradV3GetWorkspaceSize(
              return ACLNN_ERR_PARAM_NULLPTR);
     OP_CHECK(inputLayout != nullptr, OP_LOGE_WITH_INVALID_INPUT("FlashAttentionScoreGrad", "inputLayout"),
              return ACLNN_ERR_PARAM_NULLPTR);
+    auto keepProbRet = CheckKeepProb(keepProb);
+    CHECK_RET(keepProbRet == ACLNN_SUCCESS, keepProbRet);
     auto sparseModeRet = CheckAndNormalizeSparseModeAttributes(attenMaskOptional, inputLayout, prefixOptional,
                                                                sparseMode, preTokens, nextTokens);
     CHECK_RET(sparseModeRet == ACLNN_SUCCESS, sparseModeRet);
@@ -3404,6 +3438,8 @@ aclnnStatus aclnnFlashAttentionScoreGradV4GetWorkspaceSize(
              return ACLNN_ERR_PARAM_NULLPTR);
     OP_CHECK(softmaxInLayout != nullptr, OP_LOGE_WITH_INVALID_INPUT("FlashAttentionScoreGrad", "softmaxInLayout"),
              return ACLNN_ERR_PARAM_NULLPTR);
+    auto keepProbRet = CheckKeepProb(keepProb);
+    CHECK_RET(keepProbRet == ACLNN_SUCCESS, keepProbRet);
     auto sparseModeRet = NormalizeMaskRelatedAttributes(attenMaskOptional, sparseMode, preTokens, nextTokens);
     CHECK_RET(sparseModeRet == ACLNN_SUCCESS, sparseModeRet);
     if (dqOut->IsEmpty() && dkOut->IsEmpty() && dvOut->IsEmpty()) {

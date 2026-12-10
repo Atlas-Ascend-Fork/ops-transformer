@@ -565,7 +565,6 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::GetShapeAttrsInfo()
         fBaseParams.g =
             queryShape->GetStorageShape().GetDim(INPUT_DIM_2) / keyShape->GetStorageShape().GetDim(INPUT_DIM_2);
         fBaseParams.s1 = queryShape->GetStorageShape().GetDim(INPUT_DIM_1);
-        fBaseParams.d = queryShape->GetStorageShape().GetDim(INPUT_DIM_3);
         fBaseParams.d = fBaseParams.hasRope ? ROPE_D_192 : queryShape->GetStorageShape().GetDim(INPUT_DIM_3);
         fBaseParams.d1 = valueShape->GetStorageShape().GetDim(INPUT_DIM_3);
         fBaseParams.s2 = keyShape->GetStorageShape().GetDim(INPUT_DIM_1);

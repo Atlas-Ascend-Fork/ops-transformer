@@ -11271,6 +11271,26 @@ static gert::TilingContextPara MakeDispatchRoutePara(
                                    compileInfo, "Ascend950", A5SocInfoHybrid, 4096);
 }
 
+TEST_F(FlashAttentionScoreGradTiling, CheckPackedHeadGroupsBeforeEmptyOutput)
+{
+    Ops::Transformer::OpTiling::FlashAttentionScoreGradCompileInfo compileInfo = {
+        64, 32, 196608, 524288, 65536, 65536, 131072, 134217728, 32, platform_ascendc::SocVersion::ASCEND950};
+    const gert::StorageShape empty = {{0, 1, 128}, {0, 1, 128}};
+    for (const char* layout : {"BSH", "SBH"}) {
+        auto para = MakeDispatchRoutePara(&compileInfo, empty, empty, empty, {{}, {}}, {{}, {}}, layout);
+        para.attrs_[4].attr_ = Ops::Transformer::AnyValue::CreateFrom<int64_t>(4);
+        // Q has four heads of width 32. K must contain whole heads that evenly divide four.
+        for (int64_t keyH : {16, 48, 96, 64, 128}) {
+            SCOPED_TRACE(std::string(layout) + " keyH=" + std::to_string(keyH));
+            const gert::StorageShape kvShape = {{128, 1, keyH}, {128, 1, keyH}};
+            para.inputTensorDesc_[1].shape_ = kvShape;
+            para.inputTensorDesc_[2].shape_ = kvShape;
+            TilingInfo tilingInfo;
+            EXPECT_EQ(ExecuteTiling(para, tilingInfo), keyH == 64 || keyH == 128);
+        }
+    }
+}
+
 // 950_tiling_94: else 分支（npuArch 缺省 0）空输出——RunEmptyTiling 全函数
 // （分发层 82~160 行）+ IsEmptyOutput 的 dq size==0 真值路径。此时不进入
 // 任何 arch 模板，覆盖 dw 空输出的整除分支与 sliceNum 三元。
