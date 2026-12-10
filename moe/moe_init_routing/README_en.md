@@ -2,7 +2,7 @@
 
 English | [简体中文](./README.md)
 
-## Supported Product Models
+## Product Support
 
 |Product | Supported |
 |:-------------------------|:----------:|
@@ -27,7 +27,7 @@ English | [简体中文](./README.md)
   $$
 
   $$
-  expandedX[i]=x[sortedRowIdx[i]\%numRows]
+  expandedX[i]=x[sortedRowIdx[i]\%NUM_ROWS]
   $$
 
 ## Parameter Description
@@ -67,7 +67,7 @@ English | [简体中文](./README.md)
       <tr>
         <td>activeNum</td>
         <td>Attribute</td>
-        <td>Indicates the total maximum number of rows to process and must be greater than or equal to 0. Only this number of rows in expandedXOut is valid.</td>
+        <td>Indicates the upper limit of the effective source rows participating in routing and must be greater than or equal to 0 (clamped by NUM_ROWS). The number of valid rows in expandedXOut is min(NUM_ROWS, activeNum) * K.</td>
         <td>INT64</td>
         <td>-</td>
       </tr>
@@ -98,6 +98,7 @@ English | [简体中文](./README.md)
 ## Constraints
 
   - The value of each element in expertIdx must be greater than -2\*\*24 and not greater than 2\*\*24; otherwise, precision issues may occur.
+  - rowIdx: <term>Ascend 950PR&950DT products</term>: The number of elements must satisfy `NUM_ROWS * K <= 2147483647`.
 
 ## Accuracy Description
 

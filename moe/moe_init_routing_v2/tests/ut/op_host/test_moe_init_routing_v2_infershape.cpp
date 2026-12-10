@@ -213,7 +213,72 @@ TEST_F(MoeInitRoutingV2, moe_init_routing_v2_infer_shape_07)
             {"expert_tokens_count_or_cumsum_flag", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
             {"expert_tokens_before_capacity_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         });
-    ExecuteTestCase(infershapeContextPara, ge::GRAPH_FAILED, {});
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, {{2, 5}, {2}});
+}
+
+namespace {
+void CheckOneDimExpertIdxShape(int64_t rows, int64_t expertRows, int64_t activeNum, int64_t dropPadMode,
+                               const std::vector<std::vector<int64_t>>& expectedShapes,
+                               ge::graphStatus expectedStatus = ge::GRAPH_SUCCESS,
+                               ge::DataType expertDtype = ge::DT_INT32)
+{
+    gert::InfershapeContextPara para(
+        "MoeInitRoutingV2",
+        {{{{rows, 32}, {rows, 32}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         {{{expertRows}, {expertRows}}, expertDtype, ge::FORMAT_ND}},
+        {{{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND}},
+        {{"active_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(activeNum)},
+         {"expert_capacity", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+         {"expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+         {"drop_pad_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(dropPadMode)},
+         {"expert_tokens_count_or_cumsum_flag", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"expert_tokens_before_capacity_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(dropPadMode == 1)}});
+    ExecuteTestCase(para, expectedStatus, expectedShapes);
+}
+} // namespace
+
+TEST_F(MoeInitRoutingV2, infer_shape_1d_expert_idx_dropless_int64)
+{
+    CheckOneDimExpertIdxShape(4, 4, 0, 0, {{4, 32}, {4}}, ge::GRAPH_SUCCESS, ge::DT_INT64);
+}
+
+TEST_F(MoeInitRoutingV2, infer_shape_1d_expert_idx_active)
+{
+    CheckOneDimExpertIdxShape(4, 4, 2, 0, {{2, 32}, {4}});
+}
+
+TEST_F(MoeInitRoutingV2, infer_shape_1d_expert_idx_drop_pad)
+{
+    CheckOneDimExpertIdxShape(4, 4, 0, 1, {{4, 2, 32}, {4}, {}, {4}});
+}
+
+TEST_F(MoeInitRoutingV2, infer_shape_1d_expert_idx_empty)
+{
+    CheckOneDimExpertIdxShape(0, 0, 0, 0, {{0, 32}, {0}});
+}
+
+TEST_F(MoeInitRoutingV2, infer_shape_1d_expert_idx_dynamic_rows)
+{
+    CheckOneDimExpertIdxShape(4, -1, 0, 0, {{4, 32}, {4}});
+    CheckOneDimExpertIdxShape(-1, -1, 0, 0, {{-1, 32}, {-1}});
+}
+
+TEST_F(MoeInitRoutingV2, infer_shape_expert_idx_unknown_rank_preserved)
+{
+    CheckOneDimExpertIdxShape(4, -2, 0, 0, {{-1, 32}, {-1}});
+}
+
+TEST_F(MoeInitRoutingV2, infer_shape_1d_expert_idx_row_mismatch)
+{
+    CheckOneDimExpertIdxShape(4, 5, 0, 0, {}, ge::GRAPH_FAILED);
+}
+
+TEST_F(MoeInitRoutingV2, infer_shape_1d_expert_idx_invalid_dimension)
+{
+    CheckOneDimExpertIdxShape(4, -3, 0, 0, {}, ge::GRAPH_FAILED);
 }
 
 TEST_F(MoeInitRoutingV2, moe_init_routing_v2_infer_shape_08)
@@ -671,4 +736,41 @@ TEST_F(MoeInitRoutingV2, moe_init_routing_v2_infer_shape_20)
          {"expert_tokens_count_or_cumsum_flag", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
          {"expert_tokens_before_capacity_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}});
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_FAILED, {});
+}
+
+namespace {
+void CheckDropPadEmptyInputShape(int64_t rows, int64_t cols, ge::graphStatus expectedStatus,
+                                 const std::vector<std::vector<int64_t>>& expectedShapes)
+{
+    gert::InfershapeContextPara para(
+        "MoeInitRoutingV2",
+        {{{{rows, cols}, {rows, cols}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         {{{rows, 1}, {rows, 1}}, ge::DT_INT32, ge::FORMAT_ND}},
+        {{{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+         {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+         {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND}},
+        {{"active_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"expert_capacity", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+         {"drop_pad_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"expert_tokens_count_or_cumsum_flag", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"expert_tokens_before_capacity_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(true)}});
+    ExecuteTestCase(para, expectedStatus, expectedShapes);
+}
+} // namespace
+
+TEST_F(MoeInitRoutingV2, infer_shape_drop_pad_rejects_zero_rows)
+{
+    CheckDropPadEmptyInputShape(0, 32, ge::GRAPH_FAILED, {});
+}
+
+TEST_F(MoeInitRoutingV2, infer_shape_drop_pad_defers_dynamic_row_capacity_check)
+{
+    CheckDropPadEmptyInputShape(-1, 32, ge::GRAPH_SUCCESS, {{4, 1, 32}, {-1}, {}, {4}});
+}
+
+TEST_F(MoeInitRoutingV2, infer_shape_drop_pad_allows_zero_hidden_size)
+{
+    CheckDropPadEmptyInputShape(4, 0, ge::GRAPH_SUCCESS, {{4, 1, 0}, {4}, {}, {4}});
 }

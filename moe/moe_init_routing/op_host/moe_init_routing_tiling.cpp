@@ -15,11 +15,23 @@
 #include "log/log.h"
 #include "err/ops_err.h"
 #include <string>
+#include <vector>
+#include <limits>
 #include "tiling/platform/platform_ascendc.h"
 #include "op_host/tiling_util.h"
 #include "moe_init_routing_tiling.h"
 
 namespace optiling {
+// 合法输入下 Tiling 失败时（如平台查询异常），按正式错误码 EZ1008（Arglist: opName, reason）首报，
+// 并输出 PLOG 上下文；与 moe_init_routing_v2 的同名辅助保持一致
+static void ReportTilingFailure(const char* opName, const char* reason)
+{
+    OP_LOGE_WITHOUT_REPORT(opName, "%s\n", reason);
+    const std::vector<const char*> msgKey = {"opName", "reason"};
+    const std::vector<const char*> msgValue = {opName, reason};
+    REPORT_PREDEFINED_ERR_MSG("EZ1008", msgKey, msgValue);
+}
+
 const static int64_t SPLIT_N = 0;
 const static int64_t SPLIT_K = 1;
 const static int64_t SPLIT_ACTIVATE_ROW = 2;
@@ -137,11 +149,29 @@ ge::graphStatus MoeInitRountingTilingBase::GetPlatformInfo()
                 return ge::GRAPH_FAILED);
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     aivNum = ascendcPlatform.GetCoreNumAiv();
+    OP_CHECK_IF(aivNum <= 0,
+                ReportTilingFailure(context_->GetNodeName(), ("PlatformAscendC::GetCoreNumAiv returned " +
+                                                              std::to_string(aivNum) + ", platform query failure.")
+                                                                 .c_str()),
+                return ge::GRAPH_FAILED);
     aicoreParams_.numBlocks = aivNum;
     uint64_t ubSizePlatForm;
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSizePlatForm);
+    OP_CHECK_IF(
+        ubSizePlatForm == 0,
+        ReportTilingFailure(context_->GetNodeName(), ("PlatformAscendC::GetCoreMemSize(UB) returned " +
+                                                      std::to_string(ubSizePlatForm) + ", platform query failure.")
+                                                         .c_str()),
+        return ge::GRAPH_FAILED);
     aicoreParams_.ubSize = ubSizePlatForm;
     if (Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_)) {
+        // regbase 需扣除 SIMT 预留区，平台 UB 不大于预留值时无符号减法下溢，须显式拦截
+        OP_CHECK_IF(ubSizePlatForm <= static_cast<uint64_t>(SIMT_UB_SIZE_BYTE),
+                    ReportTilingFailure(context_->GetNodeName(), ("UB size " + std::to_string(ubSizePlatForm) +
+                                                                  " cannot host the regbase SIMT reserved budget " +
+                                                                  std::to_string(SIMT_UB_SIZE_BYTE) + " bytes.")
+                                                                     .c_str()),
+                    return ge::GRAPH_FAILED);
         aicoreParams_.ubSize = ubSizePlatForm - SIMT_UB_SIZE_BYTE;
         mrgSortListMaxElement = 2048; // 单次排序大小，在david上设置成2048
     }
@@ -278,6 +308,16 @@ ge::graphStatus MoeInitRountingTilingBase::GetShapeAttrsInfo()
     const gert::Shape rowIdxShape = context_->GetInputShape(1)->GetStorageShape();
     const gert::Shape expertIdxShape = context_->GetInputShape(2)->GetStorageShape();
 
+    // Tiling 可被独立直调（UT/直调方），dtype 需在本入口自检：x 仅支持 OpDef 声明的
+    // FLOAT16/BFLOAT16/FLOAT，且 inuptXDtypeSize_ 依此换算 UB 预算，dtype 错配会导致预算与切分错误
+    const ge::DataType xDtype = context_->GetInputDesc(0)->GetDataType();
+    OP_CHECK_IF(
+        xDtype != ge::DataType::DT_FLOAT16 && xDtype != ge::DataType::DT_BF16 && xDtype != ge::DataType::DT_FLOAT,
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+            context_->GetNodeName(), "x", Ops::Base::ToString(static_cast<ge::DataType>(xDtype)),
+            "x only supports FLOAT16, BFLOAT16 or FLOAT32 as declared in the operator definition"),
+        return ge::GRAPH_FAILED);
+
     auto attrs = context_->GetAttrs();
     OP_CHECK_IF(attrs == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
@@ -302,6 +342,15 @@ ge::graphStatus MoeInitRountingTilingBase::GetShapeAttrsInfo()
     moeInitRoutingTilingData.set_cols(xShape.GetDim(1));
 
     totalLength = moeInitRoutingTilingData.get_n() * moeInitRoutingTilingData.get_k();
+
+    // 950（regBase）下索引输出 expanded_row_idx/expanded_expert_idx 为 INT32，n*k 超出 INT32 范围时无法表达，
+    // 须在 Tiling 期拒绝；维度为 -1（动态）时本检查不触发，动态 shape 行为另行决策
+    if (Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_) && this->n_ > 0 && this->k_ > 0 &&
+        totalLength > static_cast<int64_t>(std::numeric_limits<int32_t>::max())) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "n*k", std::to_string(totalLength).c_str(),
+                                              "exceeds INT32_MAX and cannot be represented by the INT32 index outputs");
+        return ge::GRAPH_FAILED;
+    }
 
     auto ret = CheckOutShape();
     inuptXDtypeSize_ = static_cast<int64_t>(ge::GetSizeByDataType(context_->GetInputDesc(0)->GetDataType()));
@@ -578,7 +627,7 @@ void MoeInitRountingTilingBase::Tiling4GatherOutComputeSplitK()
     tilingData->set_activateRows(activateNum * moeInitRoutingTilingData.get_k());
     int64_t perCoreK = Ops::Base::CeilDiv(moeInitRoutingTilingData.get_k(), aivNum);
     tilingData->set_perCoreK(perCoreK);
-    int needCoreNum = Ops::Base::CeilDiv(moeInitRoutingTilingData.get_k(), perCoreK);
+    int64_t needCoreNum = Ops::Base::CeilDiv(moeInitRoutingTilingData.get_k(), perCoreK);
     tilingData->set_needCoreNum(needCoreNum);
     tilingData->set_lastCoreK(moeInitRoutingTilingData.get_k() -
                               (tilingData->get_needCoreNum() - 1) * tilingData->get_perCoreK());
@@ -603,8 +652,10 @@ void MoeInitRountingTilingBase::Tiling4GatherOutComputeSplitK()
     tilingData->set_perCoreLastLoopK(tilingData->get_perCoreK() -
                                      (Ops::Base::CeilDiv(tilingData->get_perCoreK(), kFactor) - 1) * kFactor);
     tilingData->set_lastCorePerLoopK(kFactor);
-    tilingData->set_lastCoreLastLoopK(tilingData->get_perCoreK() -
-                                      (Ops::Base::CeilDiv(tilingData->get_perCoreK(), kFactor) - 1) * kFactor);
+    // 末核最后一个 K 循环须基于本分支的 lastCoreK（可为 perCoreK 的余数），
+    // 复用 perCoreK 公式会使该字段与末核实际 coreK 不一致
+    tilingData->set_lastCoreLastLoopK(tilingData->get_lastCoreK() -
+                                      (Ops::Base::CeilDiv(tilingData->get_lastCoreK(), kFactor) - 1) * kFactor);
     tilingData->set_perCorePerLoopRows(std::min(tilingData->get_perCoreRows(), perLoopMaxRows));
     tilingData->set_perCoreLastLoopRows(
         tilingData->get_perCoreRows() -
@@ -623,7 +674,8 @@ void MoeInitRountingTilingBase::Tiling4GatherOutComputeSplitN()
     tilingData->set_splitFlag(SPLIT_N);
     int64_t realRows = moeInitRoutingTilingData.get_n();
     activateNum = std::min(activateNum, realRows);
-    int perCoreRows = Ops::Base::CeilDiv(realRows, aivNum);
+    // CeilDiv 返回 int64，行数可能超出 int 范围，接收变量须同为 int64，避免窄化截断使切分参数失真
+    int64_t perCoreRows = Ops::Base::CeilDiv(realRows, aivNum);
     if (perCoreRows <= 0) {
         tilingData->set_perCoreRows(0);
         return;
@@ -677,7 +729,8 @@ void MoeInitRountingTilingBase::Tiling4GatherOutComputeRow()
     tilingData->set_splitFlag(SPLIT_ACTIVATE_ROW);
     int64_t realRows = moeInitRoutingTilingData.get_n();
     activateNum = std::min(activateNum, realRows) * moeInitRoutingTilingData.get_k();
-    int perCoreRows = Ops::Base::CeilDiv(activateNum, aivNum);
+    // 同 SplitN：CeilDiv 返回 int64，接收变量须同为 int64，避免窄化截断
+    int64_t perCoreRows = Ops::Base::CeilDiv(activateNum, aivNum);
     if (perCoreRows <= 0) {
         tilingData->set_perCoreRows(0);
         return;

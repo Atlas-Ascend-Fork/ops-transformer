@@ -13,13 +13,25 @@
  * \brief
  */
 #include "log/log.h"
+#include "err/ops_err.h"
 #include <string>
+#include <vector>
+#include <limits>
 #include "tiling/platform/platform_ascendc.h"
 #include "moe_init_routing_v2_tiling.h"
 #include "op_host/util/op_const_def.h"
 #include "op_host/tiling_util.h"
 
 namespace optiling {
+// 合法输入下 Tiling 失败时，按正式错误码 EZ1008（Arglist: opName, reason）首报，并输出 PLOG 上下文
+static void ReportTilingFailure(const char* opName, const char* reason)
+{
+    OP_LOGE_WITHOUT_REPORT(opName, "%s\n", reason);
+    const std::vector<const char*> msgKey = {"opName", "reason"};
+    const std::vector<const char*> msgValue = {opName, reason};
+    REPORT_PREDEFINED_ERR_MSG("EZ1008", msgKey, msgValue);
+}
+
 const static int64_t HIST_REGBASE_MAX_EXPERT_NUM = 256;
 const static int64_t NUM_TWO = 2;
 const static int64_t NUM_THREE = 3;
@@ -83,6 +95,14 @@ inline static int64_t GetPerOrLastValue(int64_t x, int64_t y)
     return x <= y ? x : x % y;
 }
 
+inline static int64_t GetLastLoopValue(int64_t total, int64_t perLoop)
+{
+    if (total <= 0 || perLoop <= 0) {
+        return 0;
+    }
+    return (total - 1) % perLoop + 1;
+}
+
 inline static int64_t CeilLog4(int64_t x)
 {
     return static_cast<int64_t>(std::ceil(std::log(x) / std::log(NUM_FOUR)));
@@ -103,23 +123,37 @@ ge::graphStatus MoeInitRoutingV2TilingBase::GetPlatformInfo()
                 return ge::GRAPH_FAILED);
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
 
-    auto compileInfoPtr = reinterpret_cast<const MoeInitRoutingV2CompileInfo*>(context_->GetCompileInfo());
-    OP_CHECK_IF(compileInfoPtr == nullptr,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "compileInfo", "nullptr",
-                                                      "Compile info should not be nullptr"),
+    aivNum = ascendcPlatform.GetCoreNumAiv();
+    OP_CHECK_IF(aivNum <= 0,
+                ReportTilingFailure(context_->GetNodeName(), ("PlatformAscendC::GetCoreNumAiv returned " +
+                                                              std::to_string(aivNum) + ", platform query failure.")
+                                                                 .c_str()),
                 return ge::GRAPH_FAILED);
-    aivNum = compileInfoPtr->aivNum;
     aicoreParams_.numBlocks = aivNum;
-    aicoreParams_.ubSize = compileInfoPtr->ubSize - SIMT_UB_SIZE_BYTE;
+
+    uint64_t ubSize = 0;
+    ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
+    regBase = Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_);
+    OP_CHECK_IF(ubSize == 0,
+                ReportTilingFailure(context_->GetNodeName(), ("PlatformAscendC::GetCoreMemSize(UB) returned " +
+                                                              std::to_string(ubSize) + ", platform query failure.")
+                                                                 .c_str()),
+                return ge::GRAPH_FAILED);
+    // regBase 需扣除 SIMT 预留，下界守卫避免 uint64 回绕或归零
+    OP_CHECK_IF(regBase && ubSize <= static_cast<uint64_t>(SIMT_UB_SIZE_BYTE),
+                ReportTilingFailure(context_->GetNodeName(), ("UB size " + std::to_string(ubSize) +
+                                                              " cannot host the regbase SIMT reserved budget " +
+                                                              std::to_string(SIMT_UB_SIZE_BYTE) + " bytes.")
+                                                                 .c_str()),
+                return ge::GRAPH_FAILED);
+    aicoreParams_.ubSize = regBase ? ubSize - static_cast<uint64_t>(SIMT_UB_SIZE_BYTE) : ubSize;
 
     mrgSortListMaxElement = 2048; // DAVID下，单词搬运最大元素个数2048
-    regBase = Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_);
     is310P = (ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_2002);
     CHECK_FAIL(context_, (is310P && dropPadMode != 0),
                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "dropPadMode",
                                                      std::to_string(dropPadMode).c_str(), "must be 0 on Ascend310P"));
     if (!regBase) {
-        aicoreParams_.ubSize = compileInfoPtr->ubSize;
         mrgSortListMaxElement = 2040; // 单词搬运最大元素个数2040
     }
     moeInitRoutingTilingData.set_coreNum(aivNum);
@@ -338,6 +372,11 @@ ge::graphStatus MoeInitRoutingV2TilingBase::ValidateInputShapes(const gert::Shap
 
 ge::graphStatus MoeInitRoutingV2TilingBase::ValidateAttrsParams(const gert::Shape& xShape) const
 {
+    CHECK_FAIL(
+        context_, activateNum < 0,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "activeNum", std::to_string(activateNum).c_str(),
+                                              "must be greater than or equal to 0"));
+
     CHECK_FAIL(context_, expertCapacity < 0,
                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "expertCapacity",
                                                      std::to_string(expertCapacity).c_str(),
@@ -376,6 +415,17 @@ ge::graphStatus MoeInitRoutingV2TilingBase::ValidateAttrsParams(const gert::Shap
                    ("The first dim of x cannot be less than expertCapacity, but expertCapacity is " +
                     std::to_string(expertCapacity))
                        .c_str()));
+
+    // 950（regBase）下 Drop/Pad 的输出槽位编号（专家编号 * expertCapacity + 专家内序号）以 INT32 保存，
+    // expertNum * expertCapacity 超出 INT32 范围时无法表达，须在 Tiling 期拒绝；用除法比较以避免乘法溢出
+    if (Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_) && dropPadMode > 0 && expertCapacity > 0 &&
+        expertNum > static_cast<int64_t>(std::numeric_limits<int32_t>::max()) / expertCapacity) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            context_->GetNodeName(), "expertNum*expertCapacity",
+            ("expertNum: " + std::to_string(expertNum) + ", expertCapacity: " + std::to_string(expertCapacity)).c_str(),
+            "expertNum * expertCapacity exceeds INT32_MAX and cannot be represented by the INT32 index outputs");
+        return ge::GRAPH_FAILED;
+    }
 
     return ge::GRAPH_SUCCESS;
 }
@@ -428,6 +478,14 @@ ge::graphStatus MoeInitRoutingV2TilingBase::ProcessParamsAndSetTilingData(const 
     moeInitRoutingTilingData.set_expertTokensCountOrCumsumFlag(expertTokensCountOrCumsumFlag);
     moeInitRoutingTilingData.set_expertTokensBeforeCapacityFlag(expertTokensBeforeCapacityFlag);
     totalLength = moeInitRoutingTilingData.get_n() * moeInitRoutingTilingData.get_k();
+
+    // 950（regBase）下索引输出 expanded_row_idx 为 INT32，numRows*k 超出 INT32 范围时无法表达，须在 Tiling 期拒绝；
+    // 维度为 -1（动态）时 totalLength 非正，本检查不触发
+    if (isRegbase && totalLength > static_cast<int64_t>(std::numeric_limits<int32_t>::max())) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "numRows*k", std::to_string(totalLength).c_str(),
+                                              "exceeds INT32_MAX and cannot be represented by the INT32 index outputs");
+        return ge::GRAPH_FAILED;
+    }
 
     return ge::GRAPH_SUCCESS;
 }
@@ -581,9 +639,24 @@ ge::graphStatus MoeInitRoutingV2TilingBase::DoOpTiling()
                                                           "The input desc should not be nullptr"),
                     return ge::GRAPH_FAILED);
         bool isIdxLong = expertIdx->GetDataType() == ge::DataType::DT_INT64;
-        sortLoopMaxElement = (aicoreParams_.ubSize) / (sizeof(int32_t) * NUM_TWO * NUM_FOUR + isIdxLong) /
-                             SORT32_ALIGN_ELEMENT * SORT32_ALIGN_ELEMENT;
-        sortLoopMaxElement = std::min(sortLoopMaxElement, SORT_API_MAX_ELEM);
+        // 四组 key/value 缓冲区每元素占 32 字节，INT64 输入额外增加一个 int32 大小的字段
+        const int64_t sortElementBytes = sizeof(int32_t) * (NUM_TWO * NUM_FOUR + (isIdxLong ? 1 : 0));
+        const int64_t sortBufferElements =
+            static_cast<int64_t>(aicoreParams_.ubSize) / sortElementBytes / SORT32_ALIGN_ELEMENT * SORT32_ALIGN_ELEMENT;
+        sortLoopMaxElement = std::min(sortBufferElements, SORT_API_MAX_ELEM);
+        if (isIdxLong) {
+            // 多核缓冲区需覆盖 max(四个归并列表, 一轮本地排序)；即使在省略临时归并缓冲区的架构上也按完整的
+            // 36 字节预算计算
+            const int64_t mergeListElements =
+                sortBufferElements / MRG_LIST_NUM / SORT32_ALIGN_ELEMENT * SORT32_ALIGN_ELEMENT;
+            CHECK_FAIL(
+                context_, mergeListElements <= 0,
+                ReportTilingFailure(opName, ("UB budget " + std::to_string(static_cast<int64_t>(aicoreParams_.ubSize)) +
+                                             " bytes is insufficient for INT64 expertIdx sorting (sortElementBytes=" +
+                                             std::to_string(sortElementBytes) + " per element); use INT32 expertIdx.")
+                                                .c_str()));
+            mrgSortListMaxElement = std::min(mrgSortListMaxElement, mergeListElements);
+        }
     }
     Tiling4VBSCompute();
     Tiling4VMSMiddleCompute();
@@ -682,6 +755,8 @@ void MoeInitRoutingV2TilingBase::Tiling4VBSOneCoreCompute(MoeV2VBSComputeTilingD
 
 void MoeInitRoutingV2TilingBase::Tiling4VBSMultiCoreCompute(MoeV2VBSComputeTilingData* tilingData)
 {
+    const bool isInt64Regbase =
+        regBase && context_->GetInputDesc(INDEX_INPUT_EXPERT_IDX)->GetDataType() == ge::DataType::DT_INT64;
     int64_t needCoreNum = CeilDiv(totalLength, sortLoopMaxElement);         // 向上取整
     needCoreNum = static_cast<int64_t>(std::pow(4, CeilLog4(needCoreNum))); // 用到多核时，核数最多是4^x
     needCoreNum = std::min(needCoreNum, aivNum);                            // 不能超过物理核数
@@ -712,7 +787,11 @@ void MoeInitRoutingV2TilingBase::Tiling4VBSMultiCoreCompute(MoeV2VBSComputeTilin
 
         tilingData->set_lastCoreElements(totalLength -
                                          (tilingData->get_needCoreNum() - 1) * tilingData->get_perCoreElements());
-        tilingData->set_lastCoreLoops(tilingData->get_perCoreLoops());
+        int64_t lastCoreLoops = tilingData->get_perCoreLoops();
+        if (isInt64Regbase) {
+            lastCoreLoops = std::max(lastCoreLoops, CeilDiv(tilingData->get_lastCoreElements(), sortLoopMaxElement));
+        }
+        tilingData->set_lastCoreLoops(lastCoreLoops);
         int64_t lastCorePerLoopElements =
             CeilDiv(CeilDiv(tilingData->get_lastCoreElements(), tilingData->get_lastCoreLoops()),
                     SORT32_ALIGN_ELEMENT) *
@@ -964,22 +1043,26 @@ void MoeInitRoutingV2TilingBase::SetGatherOutLoopParams(int64_t perCoreRows, int
         int64_t baseMaxCols = MAX_COLS_ONE_LOOP;
         int64_t baseMaxColsSize =
             (baseMaxCols * inuptXDtypeSize_ + ONE_BLOCK_BYTE - 1) / ONE_BLOCK_BYTE * ONE_BLOCK_BYTE;
-        int64_t basePerLoopMaxRows = (ubSize - baseMaxColsSize) / sizeof(int32_t) / ONE_BLOCK_BYTE * ONE_BLOCK_BYTE;
+        // 950（regBase）索引队列为 AlignBytes((perLoopRows+1)*4)，perLoopRows 打满时比 perLoopRows*4
+        // 多一个对齐块，预算同步预留； A2/A3 索引队列按 perLoopRows 分配，不预留
+        const int64_t indexReserve = regBase ? ONE_BLOCK_BYTE : 0;
+        int64_t basePerLoopMaxRows =
+            (ubSize - baseMaxColsSize - indexReserve) / sizeof(int32_t) / ONE_BLOCK_BYTE * ONE_BLOCK_BYTE;
         if (cols < MAX_COLS_ONE_LOOP) {
-            basePerLoopMaxRows = (ubSize - colSize) / sizeof(int32_t) / ONE_BLOCK_BYTE * ONE_BLOCK_BYTE;
+            basePerLoopMaxRows = (ubSize - colSize - indexReserve) / sizeof(int32_t) / ONE_BLOCK_BYTE * ONE_BLOCK_BYTE;
         } else if (perCoreRows < basePerLoopMaxRows) {
             baseMaxCols = (ubSize - rowSize) / inuptXDtypeSize_ / ONE_BLOCK_BYTE * ONE_BLOCK_BYTE;
         }
         tilingData->set_perLoopCols(std::min(baseMaxCols, cols));
-        tilingData->set_lastLoopCols(GetPerOrLastValue(cols, baseMaxCols));
+        tilingData->set_lastLoopCols(GetLastLoopValue(cols, baseMaxCols));
         tilingData->set_colLoops((cols + baseMaxCols - 1) / baseMaxCols);
 
         tilingData->set_perCorePerLoopRows(std::min(perCoreRows, basePerLoopMaxRows));
-        tilingData->set_perCoreLastLoopRows(GetPerOrLastValue(perCoreRows, basePerLoopMaxRows));
+        tilingData->set_perCoreLastLoopRows(GetLastLoopValue(perCoreRows, basePerLoopMaxRows));
         tilingData->set_perCoreLoops((perCoreRows + basePerLoopMaxRows - 1) / basePerLoopMaxRows);
 
         tilingData->set_lastCorePerLoopRows(std::min(lastCoreRows, basePerLoopMaxRows));
-        tilingData->set_lastCoreLastLoopRows(GetPerOrLastValue(lastCoreRows, basePerLoopMaxRows));
+        tilingData->set_lastCoreLastLoopRows(GetLastLoopValue(lastCoreRows, basePerLoopMaxRows));
         tilingData->set_lastCoreLoops((lastCoreRows + basePerLoopMaxRows - 1) / basePerLoopMaxRows);
     }
 }
@@ -1002,7 +1085,10 @@ void MoeInitRoutingV2TilingBase::Tiling4GatherOutCompute()
     int64_t lastCoreRows = totalLength - perCoreRows * (tilingData->get_needCoreNum() - 1);
     tilingData->set_lastCoreRows(lastCoreRows);
 
-    int64_t rowSize = (perCoreRows * sizeof(int32_t) + ONE_BLOCK_BYTE - 1) / ONE_BLOCK_BYTE * ONE_BLOCK_BYTE;
+    // 950（regBase）的 moe_v2_gather_out_for_simt.h 索引队列按 perLoopRows+1 分配（零填充路径多读 1 个索引），Host
+    // 预算同步 +1； A2/A3 的 moe_v2_gather_out.h 索引队列按 perLoopRows 分配，沿用原值
+    const int64_t indexRows = regBase ? perCoreRows + 1 : perCoreRows;
+    int64_t rowSize = (indexRows * sizeof(int32_t) + ONE_BLOCK_BYTE - 1) / ONE_BLOCK_BYTE * ONE_BLOCK_BYTE;
     int64_t colSize = (cols * inuptXDtypeSize_ + ONE_BLOCK_BYTE - 1) / ONE_BLOCK_BYTE * ONE_BLOCK_BYTE;
 
     SetGatherOutLoopParams(perCoreRows, lastCoreRows, rowSize, colSize);
@@ -1039,8 +1125,6 @@ ASCENDC_EXTERN_C ge::graphStatus TilingForMoeInitRoutingV2(gert::TilingContext* 
 
 ASCENDC_EXTERN_C ge::graphStatus TilingPrepareForMoeInitRoutingV2(gert::TilingParseContext* context)
 {
-    OP_LOGD(context, "TilingPrepareForMoeInitRountingV2 enter.");
-
     auto compileInfo = context->GetCompiledInfo<MoeInitRoutingV2CompileInfo>();
     OP_CHECK_IF(compileInfo == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
@@ -1061,12 +1145,9 @@ ASCENDC_EXTERN_C ge::graphStatus TilingPrepareForMoeInitRoutingV2(gert::TilingPa
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("MoeInitRoutingV2", "aivNum", std::to_string(compileInfo->aivNum).c_str(),
                                               "TilingPrepareForMoeInitRoutingV2 failed to get core num"),
         return ge::GRAPH_FAILED);
-
-    uint64_t ubSize;
-    ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
-    compileInfo->ubSize = static_cast<int64_t>(ubSize);
+    ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, compileInfo->ubSize);
     OP_CHECK_IF(
-        (compileInfo->ubSize <= 0),
+        (compileInfo->ubSize == 0),
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("MoeInitRoutingV2", "ubSize", std::to_string(compileInfo->ubSize).c_str(),
                                               "TilingPrepareForMoeInitRoutingV2 failed to get ub size"),
         return ge::GRAPH_FAILED);

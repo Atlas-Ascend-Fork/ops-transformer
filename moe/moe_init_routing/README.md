@@ -1,6 +1,6 @@
 # MoeInitRouting
 
-## 支持的产品型号
+## 产品支持情况
 
 |产品             |  是否支持  |
 |:-------------------------|:----------:|
@@ -25,7 +25,7 @@
   $$
 
   $$
-  expandedX[i]=x[sortedRowIdx[i]\%numRows]
+  expandedX[i]=x[sortedRowIdx[i]\%NUM_ROWS]
   $$
 
 ## 参数说明
@@ -65,7 +65,7 @@
       <tr>
         <td>activeNum</td>
         <td>属性</td>
-        <td>表示总的最大处理row数且大于等于0，expandedXOut只有这么多行是有效的。</td>
+        <td>表示参与路由的有效源行数上限且大于等于0（与NUM_ROWS取小），expandedXOut的有效行数为min(NUM_ROWS, activeNum) * K。</td>
         <td>INT64</td>
         <td>-</td>
       </tr>
@@ -96,6 +96,7 @@
 ## 约束说明
 
   - expertIdx内的元素的值需要大于-2\*\*24，不超过2\*\*24，否则可能会存在精度问题。
+  - rowIdx：<term>Ascend 950PR&950DT系列产品</term>：元素个数须满足`NUM_ROWS * K ≤ 2147483647`。
 
 ## 精度说明
 

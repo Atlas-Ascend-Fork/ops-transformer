@@ -13,7 +13,7 @@
 
 ## 功能说明
 
-- 算子功能：该算子对应MoE（Mixture of Experts，混合专家模型）中的**Routing计算**，以MoeGatingTopKSoftmax算子的输出x和expertIdx作为输入，并输出Routing矩阵expanded_x等结果供后续计算使用。本接口针对V1接口（MoeInitRouting，源码未开放）做了如下功能变更，请根据实际情况选择合适的接口：
+- 算子功能：该算子对应MoE（Mixture of Experts，混合专家模型）中的**Routing计算**，以token特征x和专家索引expertIdx作为输入，其中expertIdx可由MoeGatingTopKSoftmax算子生成，并输出Routing矩阵expanded_x等结果供后续计算使用。本接口针对V1接口（MoeInitRouting，源码未开放）做了如下功能变更，请根据实际情况选择合适的接口：
 
   - 新增Drop模式，在该模式下输出内容会将每个专家需要处理的Token个数对齐为expertCapacity个，超过expertCapacity个的Token会被Drop，不足的会用0填充。
   - 新增Dropless模式下expertTokensCountOrCumsumOut可选输出，输出每个专家需要处理的累积Token个数（Cumsum），或每个专家需要处理的Token数（Count）。
@@ -37,11 +37,13 @@
   expandedRowIdxOut[sortedRowIdx[i]]=i
   $$
 
-  3.对x取前numRows个sortedRowIdx的对应位置的值，得出expandedXOut：
+  3.在Dropless/Active场景下，按sortedRowIdx的顺序从x读取对应token特征，得出expandedXOut。每个token对应k个路由索引，因此输入行号为路由索引整除k。输出行数在activeNum为0时为numRows*k，在activeNum大于0时为min(activeNum, numRows*k)：
 
   $$
-  expandedXOut[i]=x[sortedRowIdx[i]\%numRows]
+  expandedXOut[i]=x[\lfloor sortedRowIdx[i]/k \rfloor]
   $$
+
+  在Drop/Pad场景下，仍按路由索引整除k确定输入行，每个专家保留至多expertCapacity个token，超过容量的丢弃，不足的补0，输出shape为[expertNum, expertCapacity, h]，其中h为每个token的特征长度，与输入x的最后一维一致。
 
   4.对sortedExpertIdx的每个专家统计直方图结果，再进行Cumsum，得出expertTokensCountOrCumsumOut：
 
@@ -79,7 +81,7 @@
       <td>expertIdx</td>
       <td>输入</td>
       <td>为每个Token对应的k个处理专家的序号。</td>
-      <td>Ascend 950PR&950DT系列产品：INT32、INT64/其他处理器：INT32</td>
+      <td>INT32、INT64</td>
       <td>ND</td>
     </tr>
     <tr>
@@ -161,9 +163,13 @@
 
 ## 约束说明
 
+- <term>Ascend 950PR&950DT系列产品</term>：expertIdx数据类型支持INT32、INT64，要求是2D的shape [numRows, k]或1D的shape [numRows]（1D时等价于k=1）。
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>、<term>Atlas推理系列产品</term>：expertIdx数据类型支持INT32，要求是2D的shape [numRows, k]。
 - 输入x都必须为2维，且x的numRows等于expertIdx的numRows。
-- dropPadMode为1时，expertNum和expertCapacity必须大于0。
-- x的numRows轴必须大于expertCapacity。
+- 在Drop/Pad场景下或者非Drop/Pad场景下且需要输出统计结果时，expertIdx的值域范围为[0, expertNum - 1]；其他场景要求expertIdx大于等于0且小于2^24（16777216）。排序时expertIdx以FP32参与比较，INT32和INT64均受此限制，超出该范围的不同整数会合并为同一个值，导致排序结果错误。
+- dropPadMode为1时，expertNum必须大于0，expertCapacity的取值范围为(0, numRows]，允许expertCapacity等于numRows。
+- dropPadMode为0时，expertCapacity需大于等于0，其值不参与输出计算，不受numRows的上限约束。
+- <term>Ascend 950PR&950DT系列产品</term>：expertIdx的元素个数须满足`numRows * k ≤ 2147483647`；Drop/Pad场景下还须满足`expertNum * expertCapacity ≤ 2147483647`。
 
 ## 调用说明
 

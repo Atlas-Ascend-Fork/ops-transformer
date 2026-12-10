@@ -267,7 +267,10 @@ __aicore__ inline void MoeV2ExpertTokenOutRegBase::Init(GM_ADDR expertTokensCoun
         Align(this->coreRows, sizeof(int32_t)));
 
     this->expertNumUbAlign = EXPERT_NUM;
-    pipe->InitBuffer(copyInQueue, 1, this->perLoopRows * BLOCK_BYTES);
+    // CalcHistVF 用无掩码整向量 LoadAlign 加载（每次 GetVRegSize() 字节），
+    // perLoopRows<8 时队列容量不足一个向量宽度，整向量加载会物理越界读队列缓冲之外，
+    // 故容量至少补齐到一个 VL；越界 lane 的数值由 UpdateMask(count) 在 Cast 时掩掉，不影响计算结果
+    pipe->InitBuffer(copyInQueue, 1, Max(this->perLoopRows * BLOCK_BYTES, static_cast<int64_t>(GetVRegSize())));
     pipe->InitBuffer(expertTokenIdxCopyInQueue, 1, this->expertNumUbAlign * sizeof(int32_t));
     pipe->InitBuffer(expertTokenIdxCopyOutQueue, 1, this->expertNumUbAlign * sizeof(int32_t));
 }

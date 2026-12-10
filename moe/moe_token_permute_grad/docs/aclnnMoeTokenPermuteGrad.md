@@ -131,11 +131,11 @@ aclnnStatus aclnnMoeTokenPermuteGrad(
       <td>out</td>
       <td>输出</td>
       <td>输入token的梯度。</td>
-      <td>-</td>
+      <td>要求为2D Tensor，行数等于sortedIndices的长度除以有效topK。数据类型需与permutedOutputGrad相同。</td>
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>（tokens_num，hidden_size）</td>
-      <td>√</td>
+      <td>不同设备型号支持情况不同，参见<a href="#约束说明">约束说明</a>。</td>
   </tr>
   <tr>
       <td>workspaceSize</td>
@@ -241,7 +241,7 @@ aclnnStatus aclnnMoeTokenPermuteGrad(
   - aclnnMoeTokenPermuteGrad默认确定性实现。
 
 <!-- npu="A3,910b" id7 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：numTopk取值为[1, 512]或-1。
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：numTopk取值为[1, 512]或-1；numTopk为-1时，有效topK为1。
 <!-- end id7 -->
 <!-- npu="950" id8 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
@@ -253,6 +253,13 @@ aclnnStatus aclnnMoeTokenPermuteGrad(
   - out输出等同于aclnnMoeInitRoutingV2Grad接口的out输出。
 
 <!-- end id8 -->
+- 非连续Tensor的支持度根据不同设备型号有不同的限制：
+<!-- npu="A3,910b" id9 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：输入支持非连续Tensor，输出out不支持非连续Tensor。
+<!-- end id9 -->
+<!-- npu="950" id10 -->
+- <term>Ascend 950PR&950DT系列产品</term>：输入和输出均支持非连续Tensor。
+<!-- end id10 -->
 
 ## 调用示例
 

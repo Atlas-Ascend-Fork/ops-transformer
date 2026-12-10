@@ -225,7 +225,10 @@ __aicore__ inline void MoeV2GatherOutSimt<T>::Init(GM_ADDR inputX, GM_ADDR expan
         this->lastLoopCols = this->gatherOutTilingData->lastLoopCols;
         pipe->InitBuffer(inputActivationsCopyInQueue, BUFFER_NUM, AlignBytes(this->perLoopCols, sizeof(T)));
     }
-    pipe->InitBuffer(expandedRowIdxIndexCopyInQueue, BUFFER_NUM, AlignBytes(this->perLoopRows, sizeof(int32_t)));
+    // 零填充路径每轮搬运并读取 currentLoopRows+1 个索引值（末元素用于界定零填充区间），
+    // 非末轮 currentLoopRows==perLoopRows，队列需容纳 perLoopRows+1 个元素，
+    // 避免 perLoopRows%8==0 时按 32B 对齐后缺 1 个元素导致越界写
+    pipe->InitBuffer(expandedRowIdxIndexCopyInQueue, BUFFER_NUM, AlignBytes(this->perLoopRows + 1, sizeof(int32_t)));
 }
 
 template <typename T>

@@ -47,6 +47,11 @@ static bool IsSameDim(int64_t dim1, int64_t dim2)
     return dim1 == dim2;
 }
 
+static bool IsUnknownRank(const gert::Shape* shape)
+{
+    return shape->GetDimNum() == DIM_ONE && shape->GetDim(0) == ge::UNKNOWN_DIM_NUM;
+}
+
 std::string PrintShape(const gert::Shape& shape)
 {
     std::ostringstream oss;
@@ -72,8 +77,10 @@ static ge::graphStatus CheckInputShape(const gert::InferShapeContext* context, c
         return ge::GRAPH_FAILED;
     }
 
-    int64_t expertIdxN = expertIdxShape->GetDimNum() == 1U ? OTHER_SHAPE : expertIdxShape->GetDim(0);
-    int64_t expertIdxK = expertIdxShape->GetDimNum() == 1U ? OTHER_SHAPE : expertIdxShape->GetDim(1);
+    int64_t expertIdxN = IsUnknownRank(expertIdxShape) ? OTHER_SHAPE : expertIdxShape->GetDim(0);
+    int64_t expertIdxK = IsUnknownRank(expertIdxShape) ?
+                             OTHER_SHAPE :
+                             (expertIdxShape->GetDimNum() == DIM_ONE ? 1 : expertIdxShape->GetDim(1));
     if (expertIdxN < OTHER_SHAPE || expertIdxK < OTHER_SHAPE) {
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context->GetNodeName(), "expertIdx",
                                               Ops::Base::ToString(*expertIdxShape).c_str(),
@@ -105,16 +112,11 @@ static ge::graphStatus CheckInputShapes(const gert::InferShapeContext* context, 
         return ge::GRAPH_FAILED;
     }
 
-    if (expertIdxShape->GetDimNum() == 1U) {
-        if (expertIdxShape->GetDim(0) != ge::UNKNOWN_DIM_NUM) {
-            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context->GetNodeName(), "expertIdx",
-                                                  Ops::Base::ToString(*expertIdxShape).c_str(),
-                                                  "The dynamic dim of expertIdx should be -2");
-            return ge::GRAPH_FAILED;
-        }
-    } else if (expertIdxShape->GetDimNum() != DIM_TWO) {
+    // 1D expertIdx 的设备差异支持由 tiling 侧校验
+    if (expertIdxShape->GetDimNum() != DIM_ONE && expertIdxShape->GetDimNum() != DIM_TWO) {
         std::string expertIdxDimNumStr = std::to_string(expertIdxShape->GetDimNum());
-        OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "expertIdx", expertIdxDimNumStr.c_str(), "2D or dynamic");
+        OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "expertIdx", expertIdxDimNumStr.c_str(),
+                                     "1D, 2D or dynamic");
         return ge::GRAPH_FAILED;
     }
 
@@ -176,7 +178,7 @@ static ge::graphStatus CheckAttrParams(const gert::InferShapeContext* context, c
                                               "expertTokensCountOrCumsumFlag is greater than 0");
         return ge::GRAPH_FAILED;
     }
-    if (dropPadMode > 0 && xShape->GetDim(0) > 0 && expertCapacity > xShape->GetDim(0)) {
+    if (dropPadMode > 0 && xShape->GetDim(0) >= 0 && expertCapacity > xShape->GetDim(0)) {
         std::string shapeStr = Ops::Base::ToString(*xShape);
         std::string reasonMsg = "The first dim of x cannot be less than expertCapacity when dropPadMode is 1, "
                                 "but expertCapacity is " +
@@ -214,7 +216,9 @@ static void InferOutputShape(const gert::Shape* xShape, const gert::Shape* exper
 {
     int64_t n = xShape->GetDimNum() == 1U ? OTHER_SHAPE : xShape->GetDim(0);
     int64_t cols = xShape->GetDimNum() == 1U ? OTHER_SHAPE : xShape->GetDim(1);
-    int64_t k = expertIdxShape->GetDimNum() == 1U ? OTHER_SHAPE : expertIdxShape->GetDim(1);
+    int64_t k = IsUnknownRank(expertIdxShape) ?
+                    OTHER_SHAPE :
+                    (expertIdxShape->GetDimNum() == DIM_ONE ? 1 : expertIdxShape->GetDim(1));
     int64_t outActiveNum = OTHER_SHAPE;
     int64_t expandedRowIdxNum = OTHER_SHAPE;
 

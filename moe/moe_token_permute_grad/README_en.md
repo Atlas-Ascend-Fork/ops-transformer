@@ -82,6 +82,7 @@ Computation formula:
 
 ## Constraints
 
+- The data types of permutedOutputGrad and out must be the same.
 - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: numTopk <= 512.
 - <term>Ascend 950PR&950DT products</term>:
   When this API is called, the framework internally calls the [aclnnMoeInitRoutingV2Grad](../moe_init_routing_v2_grad/docs/aclnnMoeInitRoutingV2Grad_en.md) API instead. If a parameter error message is displayed, refer to the following parameter mapping:

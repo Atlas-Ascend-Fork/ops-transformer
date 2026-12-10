@@ -26,15 +26,18 @@ namespace ge {
  * @li expert_idx: A 2D Tensor. Type is:Int32. Format support ND.
  * @par Outputs:
  * @li expanded_x: A 2D Tensor. Type is:BFloat16, Float16 or Float32. The data type must be the same as that of x.
- *                 The first dim must be the first dim of row_idx multiply the second dim of row_idx or active_num.
- *                 The second dim must be the second dim of x. Format support ND.
+ *                 The first dim must be min(the first dim of row_idx, active_num) multiply the second dim of row_idx
+ *                 in all scenarios, and it is 0 when active_num is 0. The second dim must be the second dim of x.
+ *                 Format support ND.
  * @li expanded_row_idx: A 1D Tensor. Type is:Int32. The dim must be  the first dim of row_idx multiply the second
  *                       dim of row_idx. Format support ND.
  * @li expanded_expert_idx: A 1D Tensor. Type is:Int32. The Shape is same as expanded_row_idx. Format support ND.
  * @par Attributes:
- * @li active_num: Required parameter. Type is:Int32. The value 0 indicates a non-active
- *                 scenario, and a value greater than 0 indicates an active scenario. In the active scenario, the size
- *                 of axis 0 of expanded_x must be equal to the value of active_num.
+ * @li active_num: Required parameter. Type is:Int64. The upper bound of the number of source rows participating in
+ *                 routing, greater than or equal to 0. The size of axis 0 of expanded_x is min(the first dim of
+ *                 row_idx, active_num) multiply the second dim of row_idx in all scenarios; it is 0 when active_num
+ *                 is 0, and equals the first dim of row_idx multiply the second dim of row_idx when active_num is
+ *                 not less than the first dim of row_idx.
  */
 REG_OP(MoeInitRouting)
     .INPUT(x, "T1")

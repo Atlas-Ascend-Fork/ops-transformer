@@ -312,6 +312,18 @@ __aicore__ inline void MoeV2SortMultiCore<T>::VBSProcess()
         if (sortCoreLoops > 1) {
             OneCoreVMSProcess(sortCoreLoops, sortCoreLoopElements, sortCoreLastLoopElements);
         }
+        // 跨核归并（VMSProcess）用合并核自身的 srcWsIndex 定位各核结果，要求所有核离开本函数时结果在同一 workspace。
+        // 尾核可能因 lastCoreLoops > perCoreLoops 多做一轮核内归并而落在不同 workspace，
+        // 此处用单 list 归并（MrgsortCompute 对 remainListNum==1 为纯拷贝）把结果搬回规范 workspace。
+        int64_t canonicalLoops = this->vbsTilingData->perCoreLoops;
+        int64_t canonicalWsIndex = 0;
+        while (canonicalLoops > 1) {
+            canonicalLoops = (canonicalLoops + MAX_MRGSORT_LIST - 1) / MAX_MRGSORT_LIST;
+            canonicalWsIndex = (canonicalWsIndex + 1) % WORK_GM_NUM;
+        }
+        if (srcWsIndex != canonicalWsIndex) {
+            OneCoreVMSProcess(1, this->sortTotalLength, this->sortTotalLength);
+        }
     }
     SyncAll();
 }

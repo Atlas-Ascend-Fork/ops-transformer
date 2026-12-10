@@ -32,8 +32,9 @@ namespace ge {
  * @par Outputs:
  * @li expanded_x: A 2D or 3D Tensor. Type is:BFloat16, Float16 or Float32.
  *                 The data type must be the same as that of x. Format support ND.
- *                 dropless scenario:
- *                 the first dim is val=min(num_rows * K, active_num), so shape is (val, H)
+ *                 dropless/active scenario (drop_pad_mode is 0):
+ *                 shape is (num_rows * K, H) when active_num is 0, or
+ *                 (min(num_rows * K, active_num), H) when active_num is greater than 0.
  *                 dropPad scenario:
  *                 shape is (expert_num, expert_capacity, H)
  * @li expanded_row_idx: A 1D Tensor. Type is:Int32. Shape is (num_rows * K,). Format support ND.
@@ -44,14 +45,14 @@ namespace ge {
  * drop. The value is controlled by expert_tokens_before_capacity_flag to output. Type is:Int32. shape is
  * (expert_num,). Format support ND.
  * @par Attributes:
- * @li active_num: Optional parameter. Type is:Int32. Identify activate scenario. The value 0 indicates a non-active
- *                 scenario, and a value greater than 0 indicates an active scenario. In the active scenario, the size
- *                 of axis 0 of grad_expanded_x must be equal to the value of active_num. Default: 0.
- * @li expert_capacity: Optional parameter. Type is:Int32. The max tokens count of every expert. Default: 0.
- * @li expert_num: Optional parameter. Type is:Int32. Default: 0.
- * @li drop_pad_mode: Optional parameter. Type is:Int32. The value is 0(dropless) or 1(dropPad). Default: 0.
- * @li expert_tokens_count_or_cumsum_flag: Optional parameter. Type is:Int32. The value is 0 (no token count),
- *                                         1(compute token count) or 2(compute token cumsum), which in dropless
+ * @li active_num: Optional parameter. Type is:Int64. Applies only when drop_pad_mode is 0. A non-negative value:
+ *                 0 selects the dropless scenario with num_rows * K output rows; a value greater than 0 selects
+ *                 the active scenario with min(num_rows * K, active_num) output rows in expanded_x. Default: 0.
+ * @li expert_capacity: Optional parameter. Type is:Int64. The max tokens count of every expert. Default: 0.
+ * @li expert_num: Optional parameter. Type is:Int64. Default: 0.
+ * @li drop_pad_mode: Optional parameter. Type is:Int64. The value is 0(dropless) or 1(dropPad). Default: 0.
+ * @li expert_tokens_count_or_cumsum_flag: Optional parameter. Type is:Int64. The value is 0 (no token count),
+ *                                         1(compute token cumsum) or 2(compute token count), which in dropless
  *                                         scenario. Default: 0.
  * @li expert_tokens_before_capacity_flag: Optional parameter. Type is:Bool. The value is true (no tokens count) or
  *                                         1(compute token count), which in dropPad scenario. Default: false.
