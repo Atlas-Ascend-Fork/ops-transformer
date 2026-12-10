@@ -315,12 +315,18 @@ static void RefineQBlockTaskMap(std::vector<std::vector<uint32_t>>& tasks, std::
     }
 }
 
+// D72 MHA uses the existing 96-lane on-chip pipeline while retaining its GM stride.
+static bool UsesDenseFp16Tile(uint32_t dim, uint32_t group)
+{
+    return dim == QFA_HEAD_DIM_96 || (dim == QFA_HEAD_DIM_72 && group == 1U);
+}
+
 static bool CanBuildQBlockTaskMap(const QuantFlashAttnTilingDataInt8& t)
 {
     const bool bnsd = t.layoutQ == QFA_LAYOUT_BNSD && t.layoutKv == QFA_LAYOUT_BNSD && t.layoutOut == QFA_LAYOUT_BNSD &&
-                      t.headDim == QFA_HEAD_DIM_96;
+                      UsesDenseFp16Tile(t.headDim, t.groupSize);
     const bool bsnd = t.layoutQ == QFA_LAYOUT_BSND && t.layoutKv == QFA_LAYOUT_BSND && t.layoutOut == QFA_LAYOUT_BSND &&
-                      t.headDim == QFA_HEAD_DIM_96;
+                      UsesDenseFp16Tile(t.headDim, t.groupSize);
     const bool singleTnd = t.layoutQ == QFA_LAYOUT_TND && t.layoutKv == QFA_LAYOUT_TND &&
                            t.layoutOut == QFA_LAYOUT_TND && t.headDim == QFA_HEAD_DIM_128 && t.batchSize == 1U &&
                            t.totalTokensQ == t.seqLenQ && t.totalTokensKv == t.seqLenKv;
@@ -483,7 +489,7 @@ inline bool SelectInt8Config(const QfaInt8ScheduleInput& input, QfaInt8Schedule&
         constexpr uint64_t maxM512WavesForMap = 2U;
         constexpr uint32_t minMhaQueryTilesForRetiling = 2U;
         if (lq == QFA_LAYOUT_BSND && lk == QFA_LAYOUT_BSND && lo == QFA_LAYOUT_BSND && group == 1U &&
-            d == QFA_HEAD_DIM_96 && input.mask == QFA_MASK_CAUSAL_ATTR && sq == sk &&
+            UsesDenseFp16Tile(static_cast<uint32_t>(d), group) && input.mask == QFA_MASK_CAUSAL_ATTR && sq == sk &&
             sq > minMhaQueryTilesForRetiling * maxMhaQueryTile && sq % QFA_LARGE_QUERY_TILE_ROWS == 0 &&
             blockM == QFA_LARGE_QUERY_TILE_ROWS && aicNum != 0U && aicNum <= QFA_MAX_AIC_CORES) {
             const uint64_t batchHeads = static_cast<uint64_t>(b) * hkv;
@@ -558,8 +564,9 @@ inline bool SelectInt8Config(const QfaInt8ScheduleInput& input, QfaInt8Schedule&
                 constexpr uint32_t maxInitialWavesForRetiling = 2U;
                 if (sq > minMhaQueryTilesForRetiling * maxMhaQueryTile && d > QFA_HEAD_DIM_64 &&
                     d <= QFA_HEAD_DIM_128 && sk > QFA_DEFAULT_KV_TILE_TOKENS && blockM == QFA_LARGE_QUERY_TILE_ROWS &&
-                    (initialWaves <= maxInitialWavesForRetiling || (lq == QFA_LAYOUT_BSND && lk == QFA_LAYOUT_BSND &&
-                                                                    lo == QFA_LAYOUT_BSND && d == QFA_HEAD_DIM_96)) &&
+                    (initialWaves <= maxInitialWavesForRetiling ||
+                     (lq == QFA_LAYOUT_BSND && lk == QFA_LAYOUT_BSND && lo == QFA_LAYOUT_BSND &&
+                      UsesDenseFp16Tile(static_cast<uint32_t>(d), group))) &&
                     uniformPacked) {
                     const uint64_t targetTiles = initialWaves * aicNum / batchKvHeads;
                     if (targetTiles != 0U) {
@@ -679,7 +686,8 @@ inline bool SelectInt8Config(const QfaInt8ScheduleInput& input, QfaInt8Schedule&
         return false;
     QuantFlashAttnTilingQBlockPayloadInt8 mappedPayload;
     // D96 uses the bounded Fixpipe scale window with optional task maps.
-    const bool d96ScaleFb = lq == lk && lq == lo && lq <= QFA_LAYOUT_BSND && d == QFA_HEAD_DIM_96 && sq == sk &&
+    const bool d96ScaleFb = lq == lk && lq == lo && lq <= QFA_LAYOUT_BSND &&
+                            UsesDenseFp16Tile(static_cast<uint32_t>(d), group) && sq == sk &&
                             sq > QFA_LARGE_QUERY_TILE_ROWS && sq % QFA_LARGE_QUERY_TILE_ROWS == 0 &&
                             blockM == QFA_LARGE_QUERY_TILE_ROWS && blockN == QFA_DEFAULT_KV_TILE_TOKENS &&
                             tilingCapacity >= sizeof(mappedPayload);

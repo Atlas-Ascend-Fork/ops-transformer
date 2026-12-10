@@ -11,7 +11,6 @@ from enum import IntEnum
 from typing import Optional, Union
 
 import torch
-import torch.nn.functional as F
 import torch_npu
 from cann_ops_transformer.op_builder import OpBuilder, get_as_library
 from torch.library import impl
@@ -872,102 +871,6 @@ def quant_flash_attn_metadata_fallback(
         layout_kv,
         layout_out,
         is_grad_enabled,
-    )
-
-
-def _int8_should_pad(
-    q,
-    k,
-    v,
-    q_descale,
-    k_descale,
-    quant_mode,
-    layout_q,
-    layout_kv,
-    layout_out,
-    mask_mode,
-    win_left,
-    win_right,
-):
-    """Amortize whole-tensor D72 padding using shape and physical-core parallelism."""
-    if not (
-        quant_mode == _INT8_QUANT_MODE
-        and win_left == win_right == -1
-        and layout_q == layout_kv == layout_out
-        and layout_q in ("BNSD", "BSND")
-        and q.shape == k.shape == v.shape
-        and q.size(-1) == 72
-        and q.device.type == "npu"
-        and mask_mode in (0, 3)
-        and all(x.is_contiguous() for x in (q, k, v, q_descale, k_descale))
-    ):
-        return False
-    head_axis = 2 if layout_q == "BSND" else 1
-    batch, heads, seq = q.size(0), q.size(head_axis), q.size(3 - head_axis)
-    cores = torch.npu.get_device_properties(q.device.index).cube_core_num
-    query_tiles = (seq + 511) // 512
-    query_tasks = batch * heads * query_tiles
-    return query_tiles > 2 and (
-        query_tasks >= 2 * cores or query_tasks * query_tiles >= 4 * cores
-    )
-
-
-def _quant_flash_attn_aligned_padded(
-    q,
-    k,
-    v,
-    q_descale,
-    k_descale,
-    v_descale,
-    p_scale,
-    softmax_scale,
-    metadata,
-    mask_mode=0,
-    layout="BNSD",
-    padded_dim=96,
-    win_left=-1,
-    win_right=-1,
-    return_softmax_lse=False,
-):
-    """Pad all Q/K/V once, then write the logical-width output directly.
-
-    The caller precomputes one metadata tensor for the full padded shape.
-    """
-    original_dim = q.size(-1)
-    padded = F.pad(torch.stack((q, k, v)), (0, padded_dim - original_dim))
-    q_pad, k_pad, v_pad = padded.unbind(0)
-    return quant_flash_attn_op_builder.load().quant_flash_attn_padded_out(
-        q_pad,
-        k_pad,
-        v_pad,
-        q_descale,
-        k_descale,
-        v_descale,
-        _INT8_QUANT_MODE,
-        None,
-        p_scale,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        metadata,
-        None,
-        None,
-        None,
-        softmax_scale,
-        mask_mode,
-        win_left,
-        win_right,
-        -1,
-        -1,
-        layout,
-        layout,
-        layout,
-        layout,
-        return_softmax_lse,
-        original_dim,
     )
 
 
