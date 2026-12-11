@@ -916,6 +916,7 @@
 - **通信域约束**：
   - 所有卡的`epWorldSize`、`cclBufferSize`参数取值需保持一致。
   - 通信域各节点的驱动版本应当相同。
+  - <term>Ascend 950PR&950DT系列产品</term>：必须为MegaMoE配置专用通信域，不得与其他涉及通信的算子共享该通信域。
   - <term>Ascend 950PR&950DT系列产品</term>：Torch接口通过`get_symm_buffer_for_mega_moe`自动计算并申请`cclBufferSize`，同时覆盖通信窗口与算子中间计算数据区，用户无需自行计算或设置；框架workspace仅保留系统空间、不再承载业务数据。`numMaxTokensPerRank`、`intermediateHidden`、`dispatchQuantOutDtype`、`combineCommMode`均会影响所需容量，直接调用aclnn接口自行设置时取值不足，算子在tiling阶段直接报错并给出所需的最小字节数，不做静默截断。
 
 - **组网约束**：
