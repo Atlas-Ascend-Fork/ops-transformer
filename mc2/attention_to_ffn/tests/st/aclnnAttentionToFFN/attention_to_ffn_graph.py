@@ -18,7 +18,7 @@ import logging
 def compile_model(model, graph_type, is_full_core=True):
     """图模式编译模型"""
     if graph_type == 0:
-        logging.debug("graph_type=0，测试场景：单算子模式")
+        logging.debug("graph_type=0, test scenario: single-operator mode")
         return model
     from torchair.configs.compiler_config import CompilerConfig
 
@@ -27,7 +27,7 @@ def compile_model(model, graph_type, is_full_core=True):
     else:
         compiler_config = CompilerConfig()
         compiler_config.ge_config.aicore_num = "12|24"
-        print("当前图模式仅使用: 12 aic核, 24 aiv核")
+        print("current graph mode uses only: 12 AIC cores, 24 AIV cores")
     npu_backend = torchair.get_npu_backend(compiler_config=compiler_config)
     torch._dynamo.reset()
     if graph_type == 1:

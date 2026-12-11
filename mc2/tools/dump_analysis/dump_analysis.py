@@ -53,21 +53,25 @@ def check_dis_com_version(target_path: str) -> str:
     for filename_func in os.listdir(os.path.join(target_path)):
         if filename_func.lower().endswith("host.o"):
             if "V3" in filename_func:
-                logging.info("1.1 根据文件名%s,识别版本为 V3", filename_func)
+                logging.info(
+                    "1.1 version identified as V3 from file name %s", filename_func
+                )
                 dis_com_version_func = "V3"
             if "dispatch" in filename_func.lower():
                 logging.info(
-                    "1.1 根据dump数据文件名%s,判断该卡挂在dispatch", filename_func
+                    "1.1 dump file name %s indicates this card is attached to dispatch",
+                    filename_func,
                 )
                 dis_com_func = "dispatch"
             elif "combine" in filename_func.lower():
                 logging.info(
-                    "1.1 根据dump数据文件名%s,判断该卡挂在combine", filename_func
+                    "1.1 dump file name %s indicates this card is attached to combine",
+                    filename_func,
                 )
                 dis_com_func = "combine"
             else:
                 logging.warning(
-                    "1.1 根据dump数据文件名%s,该卡没有挂在dispatch/combine算子上",
+                    "1.1 dump file name %s indicates this card is not attached to the dispatch/combine operator",
                     filename_func,
                 )
                 break
@@ -78,19 +82,19 @@ def check_mask(mask, moe_num_func: int, expert_ids_reshape):
     if np.any(mask):
         row_func, col_func = np.where(mask)
         logging.error(
-            "1.3 检测到expertids中有%d个异常输入, expertids中的值应该大于0 且小于moe专家数%d",
+            "1.3 detected %d abnormal entries in expertids, values in expertids must be > 0 and < moe expert num %d",
             len(row_func),
             moe_num_func,
         )
         for r, c in zip(row_func, col_func):
             logging.error(
-                "1.3 expertids中下标[%d,%d]的值:%d超范围",
+                "1.3 expertids value at index [%d,%d] out of range: %d",
                 r,
                 c,
                 expert_ids_reshape[r][c],
             )
     else:
-        logging.info("1.3 未检测到expertids中有超范围的异常输入")
+        logging.info("1.3 no out-of-range entries detected in expertids")
 
 
 def check_duplicate_per_row(expert_ids_reshape_func):
@@ -112,14 +116,14 @@ def check_duplicate_per_row(expert_ids_reshape_func):
                 duplicates.add(num)
             seen.add(num)
         logging.error(
-            "1.3 第[%s]行出现重复expert_id: %s, 重复的值=%s",
+            "1.3 row [%s] contains duplicate expert_id: %s, duplicated values=%s",
             row_idx,
             list(per_expertids),
             list(duplicates),
         )
 
     if not has_duplicate:
-        logging.info("1.3 所有行均无重复expert_id")
+        logging.info("1.3 no duplicate expert_id in any row")
 
 
 # 判断topk是否超范围(<0 or >moe专家数)
@@ -142,7 +146,7 @@ def check_topk(
             expert_ids = np.fromfile(file_path_func, dtype=np.int32)
             k_func = int(expert_ids.shape[0] / bs_func)
             expert_ids_reshape = expert_ids.reshape(bs_func, k_func)
-            logging.info("1.3 该卡的输入expertids为%s\n", expert_ids_reshape)
+            logging.info("1.3 input expertids of this card: %s\n", expert_ids_reshape)
             mask = (expert_ids_reshape < 0) | (
                 expert_ids_reshape >= (moe_num_func + sp_moe_num_func)
             )
@@ -150,7 +154,7 @@ def check_topk(
             check_duplicate_per_row(expert_ids_reshape)
             return k_func, expert_ids_reshape
     logging.warning(
-        "1.3 该卡未发现输入expertids对应的%s文件, 无法分析输入expertids",
+        "1.3 file %s holding the input expertids of this card not found, cannot analyze input expertids",
         target_filie_num,
     )
     return k_func, np.array([])
@@ -202,16 +206,16 @@ def get_local_expert_num(
     all_card_num_func: int,
 ):
     if (card_num_func + 1) <= share_expert_card_count_func:
-        logging.info("1.2 该卡为共享专家卡")
+        logging.info("1.2 this card is a shared-expert card")
         local_expert_num_func = 1  # 共享专家卡:本卡专家数 = 1
-        logging.info("1.2 本卡专家数为:%d", local_expert_num_func)
+        logging.info("1.2 local expert num of this card: %d", local_expert_num_func)
     else:
-        logging.info("1.2 该卡不为共享专家卡")
+        logging.info("1.2 this card is not a shared-expert card")
         # 非共享专家卡:本卡专家数 = moe专家数 / moe卡数
         local_expert_num_func = int(
             moe_num_func / (all_card_num_func - share_expert_card_count_func)
         )
-        logging.info("1.2 本卡专家数为:%d", local_expert_num_func)
+        logging.info("1.2 local expert num of this card: %d", local_expert_num_func)
     return local_expert_num_func
 
 
@@ -245,27 +249,30 @@ def check_epsendcnt(epsendcnt_count_func, epsendcnt_dump_func):
     for card in sorted(epsendcnt_count_func.keys(), key=lambda x: int(x)):
         if len(epsendcnt_dump_func[card]) == 0:
             logging.info(
-                "卡%s 算子执行流程未卡死在combine算子,不进行epsendcnt对比", card
+                "Card %s did not hang on the combine operator, skipping epsendcnt comparison",
+                card,
             )
             continue
-        logging.info("卡%s 计算得出的epsendcnt为:%s", card, epsendcnt_count_func[card])
+        logging.info("Card %s computed epsendcnt: %s", card, epsendcnt_count_func[card])
         logging.info(
-            "卡%s dump数据获取的epsendcnt为:%s", card, epsendcnt_dump_func[card]
+            "Card %s epsendcnt obtained from dump data: %s",
+            card,
+            epsendcnt_dump_func[card],
         )
         if len(epsendcnt_count_func[card]) != len(epsendcnt_dump_func[card]):
             logging.error(
-                "7. 该卡根据输入expertids计算得到的epsendcnt的大小:%d与dump数据取得的epsendcnt的大小:%d不同",
+                "7. the size of epsendcnt computed from input expertids on this card: %d differs from the size of epsendcnt obtained from dump data: %d",
                 len(epsendcnt_count_func[card]),
                 len(epsendcnt_dump_func[card]),
             )
             continue
         if epsendcnt_count_func[card] != epsendcnt_dump_func[card]:
             logging.error(
-                "7 该卡根据输入expertids计算得到的epsendcnt的值与dump数据取得的epsendcnt的值不同"
+                "7 the epsendcnt values computed from input expertids on this card differ from the epsendcnt values obtained from dump data"
             )
         else:
             logging.info(
-                "7. 该卡根据输入expertids计算得到的epsendcnt的值与dump数据取得的epsendcnt的值相同"
+                "7. the epsendcnt values computed from input expertids on this card match the epsendcnt values obtained from dump data"
             )
 
 
@@ -324,12 +331,12 @@ def compare_core_num(
 ) -> dict:
     core_error_dict = {}
     logging.info(
-        "1. 该卡dispatch&combine使用核数为 dispatch:%d, combine:%d",
+        "1. cores in use for dispatch&combine on this card: dispatch: %d, combine: %d",
         dis_core_num_func,
         com_core_num_func,
     )
     if dis_core_num_func == 0 or com_core_num_func == 0:
-        logging.info("1. 仅跑了单个算子")
+        logging.info("1. only a single operator was executed")
         return core_error_dict
     else:
         if dis_core_num_func != com_core_num_func:
@@ -337,7 +344,7 @@ def compare_core_num(
                 f"dispatch的使用核数:{dis_core_num_func} 与 combine的使用核数:{com_core_num_func} 应该相等"
             )
             logging.error(
-                "dispatch的使用核数:%d 与 combine的使用核数:(%d) 应该相等",
+                "cores in use for dispatch: %d and cores in use for combine: (%d) should be equal",
                 dis_core_num_func,
                 com_core_num_func,
             )
@@ -386,7 +393,7 @@ def compare_run_num(
 
     if max_dis_run_num_func == max_com_run_num_func:
         logging.warning(
-            "2.2 dispatch执行次数:%d = combine执行次数:%d ,挂在combine上",
+            "2.2 dispatch run count: %d = combine run count: %d, attached to combine",
             max_dis_run_num_func,
             max_com_run_num_func,
         )
@@ -395,10 +402,12 @@ def compare_run_num(
             f"combine执行次数:{max_dis_run_num_func},挂在combine上"
         )
         if d_c != "combine":
-            logging.warning("2.2 根据文件判断该卡挂在%s上,与执行序结果分析不同")
+            logging.warning(
+                "2.2 file-based check indicates this card is attached to %s, which differs from the execution-order analysis"
+            )
     elif max_dis_run_num_func == (max_com_run_num_func + 1):
         logging.warning(
-            "2.2 dispatch执行次数:%d = combine执行次数:%d + 1,挂在dispatch上",
+            "2.2 dispatch run count: %d = combine run count: %d + 1, attached to dispatch",
             max_dis_run_num_func,
             max_com_run_num_func,
         )
@@ -407,17 +416,22 @@ def compare_run_num(
             f"combine执行次数:{max_dis_run_num_func} + 1,挂在diapatch上"
         )
         if d_c != "dispatch":
-            logging.warning("2.2 根据文件判断该卡挂在%s上,与执行序结果分析不同")
+            logging.warning(
+                "2.2 file-based check indicates this card is attached to %s, which differs from the execution-order analysis"
+            )
     else:
         logging.warning(
-            "2.2 dispatch执行次数:%d, combine执行次数:%d 无法判断",
+            "2.2 dispatch run count: %d, combine run count: %d, cannot determine",
             max_dis_run_num_func,
             max_com_run_num_func,
         )
         run_num_error_dict[f"d{card_num_func}"] = (
             f"dispatch执行次数:{max_dis_run_num_func},combine执行次数:{max_dis_run_num_func},无法判断"
         )
-        logging.warning("2.2 根据文件名判断该卡挂在文件 %s 对应的算子上", d_c)
+        logging.warning(
+            "2.2 by file name, this card is attached to the operator corresponding to file %s",
+            d_c,
+        )
     return run_num_error_dict
 
 
@@ -429,8 +443,8 @@ def get_moe_globalbs(arr_func: np.ndarray, card_num_func: int, d_c: str):
     for i in range(card_num_func):
         moe_num.append(arr_func[3 + (i * per_core)])
         globalbs_num.append(arr_func[5 + (i * per_core)])
-    logging.info("1.1 %s各核moe专家数:%s\n", d_c, moe_num)
-    logging.info("1.1 %s各核globalbs:%s\n", d_c, globalbs_num)
+    logging.info("1.1 %s moe expert num per core: %s\n", d_c, moe_num)
+    logging.info("1.1 %s globalbs per core: %s\n", d_c, globalbs_num)
     moe_num_count = Counter(moe_num)
     globalbs_num_count = Counter(globalbs_num)
     max_moe_num = max(moe_num_count, key=moe_num_count.get)
@@ -441,14 +455,14 @@ def get_moe_globalbs(arr_func: np.ndarray, card_num_func: int, d_c: str):
     diff_moe = [idx for idx, val in enumerate(moe_num) if val != max_moe_num]
     if diff_moe != []:
         logging.error(
-            "1.1 %s有如下下标的核的moe专家数与其他核不相等%s,共%d个核\n",
+            "1.1 %s cores with the following indices have a moe expert num different from the others: %s, %d cores in total\n",
             d_c,
             diff_moe,
             len(diff_moe),
         )
     if diff_globalbs != []:
         logging.error(
-            "1.1 %s有如下下标的核的globalbs与其他核不相等%s,共%d个核\n",
+            "1.1 %s cores with the following indices have a globalbs different from the others: %s, %d cores in total\n",
             d_c,
             diff_globalbs,
             len(diff_globalbs),
@@ -464,8 +478,8 @@ def get_rankid_ep(arr_func: np.ndarray, card_num_func: int, d_c: str):
     for i in range(card_num_func):
         rankid_num.append(arr_func[2 + (i * per_core)])
         ep_num.append(arr_func[4 + (i * per_core)])
-    logging.info("1.1 %s各核rankid:%s\n", d_c, rankid_num)
-    logging.info("1.1 %s各核epworldsize:%s\n", d_c, ep_num)
+    logging.info("1.1 %s rankid per core: %s\n", d_c, rankid_num)
+    logging.info("1.1 %s epworldsize per core: %s\n", d_c, ep_num)
     rankid_num_count = Counter(rankid_num)
     ep_num_count = Counter(ep_num)
     max_rankid_num = max(rankid_num_count, key=rankid_num_count.get)
@@ -474,14 +488,14 @@ def get_rankid_ep(arr_func: np.ndarray, card_num_func: int, d_c: str):
     diff_rankid = [idx for idx, val in enumerate(rankid_num) if val != max_rankid_num]
     if diff_rankid != []:
         logging.error(
-            "1.1 %s有如下下标的核的rankid与其他核不相等%s,共%d个核\n",
+            "1.1 %s cores with the following indices have a rankid different from the others: %s, %d cores in total\n",
             d_c,
             diff_rankid,
             len(diff_rankid),
         )
     if diff_ep != []:
         logging.error(
-            "1.1 %s有如下下标的核的epworldsize与其他核不相等%s,共%d个核\n",
+            "1.1 %s cores with the following indices have an epworldsize different from the others: %s, %d cores in total\n",
             d_c,
             diff_ep,
             len(diff_ep),
@@ -497,8 +511,16 @@ def get_hccl_rankid_ep(arr_func: np.ndarray, card_num_func: int, d_c: str):
     for i in range(card_num_func):
         hccl_rankid_num.append(arr_func[8 + (i * per_core)])
         hccl_ep_num.append(arr_func[9 + (i * per_core)])
-    logging.info("1.1 %s各核建立hccl通信链路时的输入rankid:%s\n", d_c, hccl_rankid_num)
-    logging.info("1.1 %s各核建立hccl通信链路时的输入epworldsize:%s\n", d_c, hccl_ep_num)
+    logging.info(
+        "1.1 %s input rankid used by each core to establish the hccl communication link: %s\n",
+        d_c,
+        hccl_rankid_num,
+    )
+    logging.info(
+        "1.1 %s input epworldsize used by each core to establish the hccl communication link: %s\n",
+        d_c,
+        hccl_ep_num,
+    )
     hccl_rankid_num_count = Counter(hccl_rankid_num)
     hccl_ep_num_count = Counter(hccl_ep_num)
     hccl_max_rankid_num = max(hccl_rankid_num_count, key=hccl_rankid_num_count.get)
@@ -511,14 +533,14 @@ def get_hccl_rankid_ep(arr_func: np.ndarray, card_num_func: int, d_c: str):
     ]
     if diff_hccl_rankid != []:
         logging.error(
-            "1.1 %s有如下下标的核的建立hccl通信链路时的输入rankid与其他核不相等%s,共%d个核\n",
+            "1.1 %s cores with the following indices have an hccl link setup input rankid different from the others: %s, %d cores in total\n",
             d_c,
             diff_hccl_rankid,
             len(diff_hccl_rankid),
         )
     if diff_hccl_ep != []:
         logging.error(
-            "1.1 %s有如下下标的核的建立hccl通信链路时的输入epworldsize与其他核不相等%s,共%d个核\n",
+            "1.1 %s cores with the following indices have an hccl link setup input epworldsize different from the others: %s, %d cores in total\n",
             d_c,
             diff_hccl_ep,
             len(diff_hccl_ep),
@@ -550,13 +572,13 @@ def get_diff_0_1(
     if diff_0_1 != []:
         if d_c == "dispatch":
             logging.error(
-                "3.1 dispatch有如下下标的核的状态位与其他核不相等%s,共%d个核",
+                "3.1 dispatch cores with the following indices have a status flag different from the others: %s, %d cores in total",
                 diff_0_1,
                 len(diff_0_1),
             )
         else:
             logging.error(
-                "3.1 combine有如下下标的核的状态位与其他核不相等%s,共%d个核",
+                "3.1 combine cores with the following indices have a status flag different from the others: %s, %d cores in total",
                 diff_0_1,
                 len(diff_0_1),
             )
@@ -577,16 +599,16 @@ def get_dis_status_num(
 ):
     status_num = 0
     if (card_num_func + 1) <= share_expert_card_count_func:
-        logging.info("3.1 该卡为共享专家卡")
+        logging.info("3.1 this card is a shared-expert card")
         status_num = dis_epworldsize_func  # 共享专家卡:总状态位数量 = ep_worldsize
     else:
-        logging.info("3.1 该卡不为共享专家卡")
+        logging.info("3.1 this card is not a shared-expert card")
         # 非共享专家卡:总状态位数量 = ep_worldsize * 单卡moe专家数
         status_num = int(
             (dis_moe_num_func / (all_card_num_func - share_expert_card_count_func))
             * dis_epworldsize_func
         )
-    logging.info("3.1 dispatch总状态位数量:%d", status_num)
+    logging.info("3.1 dispatch total status flag count: %d", status_num)
 
     return status_num
 
@@ -599,10 +621,10 @@ def get_com_status_num(
     status_num = bs_func * (
         k_func + share_expert_num_func
     )  # 总状态位数量=BS*(K+共享专家数)
-    logging.info("3.1 combine总状态位数量:%d", status_num)
+    logging.info("3.1 combine total status flag count: %d", status_num)
     if len_status < (status_num * 8):
         logging.error(
-            "3.1 计算得出的总状态位*8(%d) 大于combine状态区数据(int32)shape(%d), 请检查BS,K是否输入正确",
+            "3.1 computed total status flags * 8 (%d) exceeds the combine status region data (int32) shape (%d), please check that BS and K are entered correctly",
             (status_num * 8),
             len_status,
         )
@@ -630,11 +652,13 @@ def dis_status_analysis(
         )
     else:
         dis_status_core += [per_core_status_num] * dis_core_num_func
-    logging.info("3.2 dispatch 中各核分配到状态位数量%s", dis_status_core)
+    logging.info(
+        "3.2 status flags allocated to each core in dispatch: %s", dis_status_core
+    )
     if dis_unwait_index_func == []:
         return dis_status_error_dict
     logging.error(
-        "3.2 dispatch有如下下标的核未等到状态%s,(共%d个核)",
+        "3.2 dispatch cores with the following indices did not receive the expected status: %s, (%d cores in total)",
         dis_unwait_index_func,
         len(dis_unwait_index_func),
     )
@@ -688,11 +712,13 @@ def com_status_analysis(
         com_status_core += [
             per_core_status_num * per_core_status_num
         ] * com_core_num_func
-    logging.info("3.2 combine 中各核分配到状态位数量%s", com_status_core)
+    logging.info(
+        "3.2 status flags allocated to each core in combine: %s", com_status_core
+    )
     if com_unwait_index_func == []:
         return com_statu_error_dict
     logging.error(
-        "3.2 combine有如下下标的核未等到状态%s,(共%d个核)",
+        "3.2 combine cores with the following indices did not receive the expected status: %s, (%d cores in total)",
         com_unwait_index_func,
         len(com_unwait_index_func),
     )
@@ -761,7 +787,7 @@ elif soc_version == SOC_VERSION_910_93:
     endfix = ".workspace.1.bin.npy"
 else:
     logging.error(
-        "soc_version:%d 非法输入, soc_version should be: %s or %s",
+        "soc_version:%d invalid input, soc_version should be: %s or %s",
         soc_version,
         SOC_VERSION_950,
         SOC_VERSION_910_93,
@@ -769,9 +795,9 @@ else:
 
 for filename in os.listdir(os.path.join(floder_path)):
     if filename.startswith(perfix) and filename.endswith(endfix):
-        logging.info("开始分析卡%d数据", card_num)
+        logging.info("Start analyzing data of card %d", card_num)
         file_path = os.path.join(floder_path, filename)
-        logging.info("解析文件:%s\n", file_path)
+        logging.info("Parsing file: %s\n", file_path)
         with open(file_path, "rb") as f:
             arr = np.frombuffer(f.read(), dtype=np.int8)
         last_1M = arr[-1024 * 1024 :]
@@ -791,7 +817,7 @@ for filename in os.listdir(os.path.join(floder_path)):
         int32_com_win_data = com_win_data.view(np.int32)
 
         # 判断卡上 dis&com使用核数是否一致
-        logging.info("1. 开始进行输入异常分析\n")
+        logging.info("1. Start input anomaly analysis\n")
         dis_core_num = analysis_core_num(int32_dis_win_data)
         com_core_num = analysis_core_num(int32_com_win_data)
         error_dict.update(compare_core_num(dis_core_num, com_core_num, card_num))
@@ -814,7 +840,7 @@ for filename in os.listdir(os.path.join(floder_path)):
                 dis_bs = int(dis_globalbs / dis_epworldsize)
             logging.info(
                 "1.1 dispatch_rankid:%d, dispatch_hccl_rankid:%d, dispatch epworldsize:%d,"
-                "dispatch_hccl epworldsize:%d, dispatch moe专家数:%d, dispatch globalbs:%d, 根据dispatch输入计算的bs:%d",
+                "dispatch_hccl epworldsize:%d, dispatch moe expert num:%d, dispatch globalbs:%d, bs computed from dispatch inputs:%d",
                 dis_rankid,
                 dis_hccl_rankid,
                 dis_epworldsize,
@@ -825,19 +851,19 @@ for filename in os.listdir(os.path.join(floder_path)):
             )
             if dis_rankid != dis_hccl_rankid:
                 logging.error(
-                    "1.1 dispatch win区数据中的rankid:%d 与建立hccl通信链路时的rankid输入:%s 不同",
+                    "1.1 dispatch win-region rankid: %d differs from the rankid input used to establish the hccl communication link: %s",
                     dis_rankid,
                     dis_hccl_rankid,
                 )
             if dis_epworldsize != dis_hccl_epworldsize:
                 logging.error(
-                    "1.1 dispatch win区数据中的epworldsize:%d 与建立hccl通信链路时的epworldsize输入:%s 不同",
+                    "1.1 dispatch win-region epworldsize: %d differs from the epworldsize input used to establish the hccl communication link: %s",
                     dis_epworldsize,
                     dis_hccl_epworldsize,
                 )
         else:
             logging.info(
-                "1. 未调用到dispatch算子不进行dispatch的rankid,moe专家输入分析"
+                "1. dispatch operator not invoked, skipping rankid/moe expert input analysis for dispatch"
             )
         if com_core_num != 0:
             com_rankid_list, com_rankid, com_epworldsize_list, com_epworldsize = (
@@ -856,7 +882,7 @@ for filename in os.listdir(os.path.join(floder_path)):
                 com_bs = int(com_globalbs / com_epworldsize)
             logging.info(
                 "1.1 combine_rankid:%d, combine_hccl_rankid:%d, combine epworldsize:%d,"
-                "combine_hccl epworldsize:%d, combine moe专家数:%d, combine globalbs:%d, 根据combine输入计算的bs:%d",
+                "combine_hccl epworldsize:%d, combine moe expert num:%d, combine globalbs:%d, bs computed from combine inputs:%d",
                 com_rankid,
                 com_hccl_rankid,
                 com_epworldsize,
@@ -867,18 +893,20 @@ for filename in os.listdir(os.path.join(floder_path)):
             )
             if com_rankid != com_hccl_rankid:
                 logging.error(
-                    "1.1 combine win区数据中的rankid:%d 与建立hccl通信链路时的rankid输入:%s 不同",
+                    "1.1 combine win-region rankid: %d differs from the rankid input used to establish the hccl communication link: %s",
                     com_rankid,
                     com_hccl_rankid,
                 )
             if com_epworldsize != com_hccl_epworldsize:
                 logging.error(
-                    "1.1 combine win区数据中的epworldsize:%d 与建立hccl通信链路时的epworldsize输入:%s 不同",
+                    "1.1 combine win-region epworldsize: %d differs from the epworldsize input used to establish the hccl communication link: %s",
                     com_epworldsize,
                     com_hccl_epworldsize,
                 )
         else:
-            logging.info("1.1 未调用到combine算子不进行combine的rankid,moe专家输入分析")
+            logging.info(
+                "1.1 combine operator not invoked, skipping rankid/moe expert input analysis for combine"
+            )
 
         if soc_version == SOC_VERSION_910B:
             if dis_core_num != 0:
@@ -894,7 +922,7 @@ for filename in os.listdir(os.path.join(floder_path)):
         if dis_moe_num != 0 and com_moe_num != 0:
             if dis_moe_num != com_moe_num:
                 logging.error(
-                    "1.2 dispatch得出的moe专家数:%d与combine得出的moe专家数:%d不同",
+                    "1.2 moe expert num derived from dispatch: %d differs from moe expert num derived from combine: %d",
                     dis_moe_num,
                     com_moe_num,
                 )
@@ -913,17 +941,17 @@ for filename in os.listdir(os.path.join(floder_path)):
 
         if dis_bs == 0:
             bs = com_bs
-            logging.info("1.2 根据计算得出该卡的bs=%d", bs)
+            logging.info("1.2 computed bs of this card=%d", bs)
         elif com_bs == 0:
             bs = dis_bs
-            logging.info("1.2 根据计算得出该卡的bs=%d", bs)
+            logging.info("1.2 computed bs of this card=%d", bs)
         else:
             if com_bs == dis_bs:
                 bs = dis_bs
-                logging.info("1.2 根据计算得出该卡的bs=%d", bs)
+                logging.info("1.2 computed bs of this card=%d", bs)
             else:
                 logging.error(
-                    "1.2 根据dispatch输入计算得出的bs:%d与根据combine输入计算得出的bs:%d不同",
+                    "1.2 bs computed from dispatch inputs: %d differs from bs computed from combine inputs: %d",
                     dis_bs,
                     com_bs,
                 )
@@ -936,30 +964,32 @@ for filename in os.listdir(os.path.join(floder_path)):
             k, expertids = check_topk(
                 floder_path, com_moe_num, com_bs, sp_moe_num, dis_com_version
             )
-        logging.info("1.3 根据计算得出该卡的k为:%d", k)
+        logging.info("1.3 computed k of this card: %d", k)
 
         if dis_com == "combine" and com_core_num != 0:
             a = get_a(floder_path, dis_com_version)
             h = get_h(floder_path, a, tp_worldsize, dis_com_version)
             logging.info(
-                "1.4 根据combine输入计算得出的A:%d, 根据combine输入计算得出的H:%d", a, h
+                "1.4 A computed from combine inputs: %d, H computed from combine inputs: %d",
+                a,
+                h,
             )
             dump_epsendcnt = get_dump_epsendcnt(floder_path, dis_com_version)
             dump_expandidx = get_dump_expandidx(floder_path, dis_com_version)
-        logging.info("1.5 输入异常分析完成\n")
+        logging.info("1.5 input anomaly analysis completed\n")
 
         # 执行序分析
-        logging.info("2. 开始执行序分析")
+        logging.info("2. Start execution-order analysis")
         if dis_core_num != 0:
             dis_run_num_list, dis_diff_indices, max_dis_run_num = analysis_run_num(
                 int32_dis_win_data, dis_core_num
             )
-            logging.info("2. dispatch各核执行次数:%s", dis_run_num_list)
+            logging.info("2. dispatch run count per core: %s", dis_run_num_list)
         if com_core_num != 0:
             com_run_num_list, com_diff_indices, max_com_run_num = analysis_run_num(
                 int32_com_win_data, com_core_num
             )
-            logging.info("2. combine各核执行次数:%s", com_run_num_list)
+            logging.info("2. combine run count per core: %s", com_run_num_list)
         if dis_core_num != 0 and com_core_num != 0:
             run_num_class = WinData(
                 win_data_list_01=dis_run_num_list,
@@ -975,12 +1005,14 @@ for filename in os.listdir(os.path.join(floder_path)):
                     run_num_class, dis_diff_indices, com_diff_indices, dis_com
                 )
             )
-            logging.info("2. 执行序分析完成\n")
+            logging.info("2. execution-order analysis completed\n")
         else:
-            logging.info("2. 单个算子的调用场景不进行执行序分析\n")
+            logging.info(
+                "2. single-operator scenario, skipping execution-order analysis\n"
+            )
         # 状态位分析
         if dis_core_num != 0:
-            logging.info("3. 开始dispatch状态位分析")
+            logging.info("3. Start dispatch status flag analysis")
             (
                 dis_status_list,
                 dis_0_1,
@@ -993,7 +1025,9 @@ for filename in os.listdir(os.path.join(floder_path)):
                     dis_0_1_list, dis_diff_0_1_list, card_num, "dispatch", dis_0_1
                 )
             )
-            logging.info("3.1 dispatch各核执行位置情况:%s", dis_status_list)
+            logging.info(
+                "3.1 dispatch execution position per core: %s", dis_status_list
+            )
             dis_status_num = get_dis_status_num(
                 dis_epworldsize,
                 dis_moe_num,
@@ -1003,17 +1037,24 @@ for filename in os.listdir(os.path.join(floder_path)):
             )
             if len(int32_dis_0_status) < (dis_status_num * 8):
                 logging.error(
-                    "3.1 计算得出的总状态位*8(%d) 大于dispatch状态区数据(int32)shape(%d)",
+                    "3.1 computed total status flags * 8 (%d) exceeds the dispatch status region data (int32) shape (%d)",
                     (dis_status_num * 8),
                     len(int32_dis_0_status),
                 )
-            logging.info("3.2 状态区实际挂的区域与win区获取的区域相反")
+            logging.info(
+                "3.2 the region actually mapped to the status region is the opposite of the region obtained from the win region"
+            )
             if dis_0_1 == 0:
-                logging.info("3.2 dispatch 1区状态区数据:%s", int32_dis_1_status.dtype)
                 logging.info(
-                    "3.2 dispatch 1区状态区数据 shape:%d", len(int32_dis_1_status)
+                    "3.2 dispatch region-1 status data: %s", int32_dis_1_status.dtype
                 )
-                logging.info("3.2 dispatch 1区状态区数据:%s", int32_dis_1_status)
+                logging.info(
+                    "3.2 dispatch region-1 status data shape: %d",
+                    len(int32_dis_1_status),
+                )
+                logging.info(
+                    "3.2 dispatch region-1 status data: %s", int32_dis_1_status
+                )
                 dis_status_class = WinData(
                     win_data_list_01=int32_dis_1_status,
                     win_data_list_02=dis_status_list,
@@ -1028,13 +1069,18 @@ for filename in os.listdir(os.path.join(floder_path)):
                         dis_status_class, dis_core_num, dis_unwait_index
                     )
                 )
-                logging.info("3.3 dispatch状态区分析完成\n")
+                logging.info("3.3 dispatch status region analysis completed\n")
             elif dis_0_1 == 1:
-                logging.info("3.2 dispatch 0区状态区数据:%s", int32_dis_0_status.dtype)
                 logging.info(
-                    "3.2 dispatch 0区状态区数据 shape:%d", len(int32_dis_0_status)
+                    "3.2 dispatch region-0 status data: %s", int32_dis_0_status.dtype
                 )
-                logging.info("3.2 dispatch 0区状态区数据:%s", int32_dis_0_status)
+                logging.info(
+                    "3.2 dispatch region-0 status data shape: %d",
+                    len(int32_dis_0_status),
+                )
+                logging.info(
+                    "3.2 dispatch region-0 status data: %s", int32_dis_0_status
+                )
                 dis_status_class = WinData(
                     win_data_list_01=int32_dis_0_status,
                     win_data_list_02=dis_status_list,
@@ -1049,16 +1095,18 @@ for filename in os.listdir(os.path.join(floder_path)):
                         dis_status_class, dis_core_num, dis_unwait_index
                     )
                 )
-                logging.info("3.3 dispatch状态区分析完成\n")
+                logging.info("3.3 dispatch status region analysis completed\n")
             else:
                 logging.error(
-                    "3. dispatch 0/1标识位 should be 0/1 but got %d\n", dis_0_1
+                    "3. dispatch 0/1 flag should be 0/1 but got %d\n", dis_0_1
                 )
         else:
-            logging.info("3. 未调用dispatch,不进行dispatch状态区分析\n")
+            logging.info(
+                "3. dispatch not invoked, skipping dispatch status region analysis\n"
+            )
 
         if com_core_num != 0:
-            logging.info("4. 开始combine状态位分析")
+            logging.info("4. Start combine status flag analysis")
             (
                 com_status_list,
                 com_0_1,
@@ -1071,17 +1119,22 @@ for filename in os.listdir(os.path.join(floder_path)):
                     com_0_1_list, com_diff_0_1_list, card_num, "combine", com_0_1
                 )
             )
-            logging.info("4.1 combine各核执行位置情况:%s", com_status_list)
+            logging.info("4.1 combine execution position per core: %s", com_status_list)
             com_status_num = get_com_status_num(
                 bs, k, share_expert_num, len(int32_dis_0_status)
             )
-            logging.info("4.2 状态区实际挂的区域与win区获取的区域相反")
+            logging.info(
+                "4.2 the region actually mapped to the status region is the opposite of the region obtained from the win region"
+            )
             if com_0_1 == 0:
-                logging.info("4.2 combine 1区状态区数据:%s", int32_com_1_status.dtype)
                 logging.info(
-                    "4.2 combine 1区状态区数据 shape:%d", len(int32_com_1_status)
+                    "4.2 combine region-1 status data: %s", int32_com_1_status.dtype
                 )
-                logging.info("4.2 combine 1区状态区数据:%s", int32_com_1_status)
+                logging.info(
+                    "4.2 combine region-1 status data shape: %d",
+                    len(int32_com_1_status),
+                )
+                logging.info("4.2 combine region-1 status data: %s", int32_com_1_status)
                 com_status_class = WinData(
                     win_data_list_01=int32_com_1_status,
                     win_data_list_02=com_status_list,
@@ -1099,13 +1152,16 @@ for filename in os.listdir(os.path.join(floder_path)):
                         com_unwait_index,
                     )
                 )
-                logging.info("4.3 combine状态区分析完成\n")
+                logging.info("4.3 combine status region analysis completed\n")
             elif com_0_1 == 1:
-                logging.info("4.2 combine 0区状态区数据:%s", int32_com_0_status.dtype)
                 logging.info(
-                    "4.2 combine 0区状态区数据 shape:%d", len(int32_com_0_status)
+                    "4.2 combine region-0 status data: %s", int32_com_0_status.dtype
                 )
-                logging.info("4.2 combine 0区状态区数据:%s", int32_com_0_status)
+                logging.info(
+                    "4.2 combine region-0 status data shape: %d",
+                    len(int32_com_0_status),
+                )
+                logging.info("4.2 combine region-0 status data: %s", int32_com_0_status)
                 com_status_class = WinData(
                     win_data_list_01=int32_com_0_status,
                     win_data_list_02=com_status_list,
@@ -1123,13 +1179,11 @@ for filename in os.listdir(os.path.join(floder_path)):
                         com_unwait_index,
                     )
                 )
-                logging.info("4.3 combine状态区分析完成\n")
+                logging.info("4.3 combine status region analysis completed\n")
             else:
-                logging.error(
-                    "4. combine 0/1标识位 should be 0/1 but got %d\n", com_0_1
-                )
+                logging.error("4. combine 0/1 flag should be 0/1 but got %d\n", com_0_1)
         else:
-            logging.info("4. 未调用com,不进行com状态区分析\n")
+            logging.info("4. com not invoked, skipping com status region analysis\n")
         if soc_version == SOC_VERSION_910B:
             if dis_com == "dispatch":
                 A2_ep_rankid = dis_rankid
@@ -1164,7 +1218,7 @@ for filename in os.listdir(os.path.join(floder_path)):
             break
 
         # 输出
-        logging.info("5. 数据归档")
+        logging.info("5. Data archiving")
         if dis_core_num != 0:
             file_status_list_exists = os.path.exists("win_status_list.csv")
             file_exists = os.path.exists("win_data.csv")
@@ -1336,14 +1390,14 @@ for filename in os.listdir(os.path.join(floder_path)):
                 )
 
         logging.info(
-            "5. 该卡的dispatch&combine的使用核数、moe专家数、globals、rankid、hccl_rankid、ep_worldsize、"
-            "hccl_ep_worldsize、bs、k、0/1标识区数据已归档至win_data.csv"
+            "5. The dispatch&combine cores in use, moe expert num, globals, rankid, hccl_rankid, ep_worldsize, "
+            "hccl_ep_worldsize, bs, k and 0/1 flag region data of this card have been archived to win_data.csv"
         )
         logging.info(
-            "5. 该卡的中各核的dispatch&combine的执行位置、0/1标识区数据已归档至win_data_list.csv"
+            "5. The per-core dispatch&combine execution positions and 0/1 flag region data of this card have been archived to win_data_list.csv"
         )
         logging.info(
-            "5. 该卡的中所使用的dispatch&combine状态区数据已归档至win_status_list.csv"
+            "5. The dispatch&combine status region data used by this card has been archived to win_status_list.csv"
         )
         file_error_exists = os.path.exists("win_analysis_error.csv")
         error_rows = [[key, value] for key, value in error_dict.items()]
@@ -1355,7 +1409,9 @@ for filename in os.listdir(os.path.join(floder_path)):
             header=not file_error_exists,
             encoding="gbk",
         )
-        logging.info("5. 分析出的错误详细信息归档至win_analysis_error.csv\n")
+        logging.info(
+            "5. Detailed error information has been archived to win_analysis_error.csv\n"
+        )
         file_all_card_dat_exists = os.path.exists("win_all_card_data.csv")
 
         all_card_run_num_info = pd.DataFrame(
@@ -1416,7 +1472,7 @@ for filename in os.listdir(os.path.join(floder_path)):
         )
         # 当分析到最后一张卡时，进行多卡的dispatch、combine数据对比
         if card_num == (all_card_num - 1):
-            logging.info("6. 开始多卡的dispatch、combine数据对比")
+            logging.info("6. Start multi-card dispatch/combine data comparison")
             all_card_dis_run_num = []
             all_card_com_run_num = []
             all_card_dis_moe_num = []
@@ -1458,57 +1514,85 @@ for filename in os.listdir(os.path.join(floder_path)):
             )
 
             if not dis_run_judge:
-                logging.error("6. 多卡对比中,有卡的dispatch的执行次数与其他卡不相同")
+                logging.error(
+                    "6. multi-card comparison: the dispatch run count of some card differs from the others"
+                )
             else:
-                logging.info("6. 多卡对比中,各卡的dispatch的执行次数完全相同")
+                logging.info(
+                    "6. multi-card comparison: the dispatch run counts of all cards are identical"
+                )
             if not com_run_judge:
-                logging.error("6. 多卡对比中,有卡的combine的执行次数与其他卡不相同")
+                logging.error(
+                    "6. multi-card comparison: the combine run count of some card differs from the others"
+                )
             else:
-                logging.info("6. 多卡对比中,各卡的combine的执行次数完全相同")
+                logging.info(
+                    "6. multi-card comparison: the combine run counts of all cards are identical"
+                )
 
             if not dis_moe_judge:
-                logging.error("6. 多卡对比中,有卡的dispatch的moe专家数与其他卡不相同")
+                logging.error(
+                    "6. multi-card comparison: the dispatch moe expert num of some card differs from the others"
+                )
             else:
-                logging.info("6. 多卡对比中,各卡的dispatch的moe专家数完全相同")
+                logging.info(
+                    "6. multi-card comparison: the dispatch moe expert nums of all cards are identical"
+                )
             if not com_moe_judge:
-                logging.error("6. 多卡对比中,有卡的combine的moe专家数与其他卡不相同")
+                logging.error(
+                    "6. multi-card comparison: the combine moe expert num of some card differs from the others"
+                )
             else:
-                logging.info("6. 多卡对比中,各卡的combine的moe专家数完全相同")
+                logging.info(
+                    "6. multi-card comparison: the combine moe expert nums of all cards are identical"
+                )
 
             if not dis_bs_judge:
-                logging.error("6. 多卡对比中,有卡的dispatch的globalbs与其他卡不相同")
+                logging.error(
+                    "6. multi-card comparison: the dispatch globalbs of some card differs from the others"
+                )
             else:
-                logging.info("6. 多卡对比中,各卡的dispatch的globalbs完全相同")
+                logging.info(
+                    "6. multi-card comparison: the dispatch globalbs of all cards are identical"
+                )
             if not com_bs_judge:
-                logging.error("6. 多卡对比中,有卡的combine的globalbs与其他卡不相同")
+                logging.error(
+                    "6. multi-card comparison: the combine globalbs of some card differs from the others"
+                )
             else:
-                logging.info("6. 多卡对比中,各卡的combine的globalbs完全相同")
+                logging.info(
+                    "6. multi-card comparison: the combine globalbs of all cards are identical"
+                )
 
             logging.info(
-                "6. 各卡中dispatch的执行次数:%s", all_card_dis_run_num[:all_card_num]
+                "6. dispatch run counts per card: %s",
+                all_card_dis_run_num[:all_card_num],
             )
             logging.info(
-                "6. 各卡中combine的执行次数:%s", all_card_com_run_num[:all_card_num]
+                "6. combine run counts per card: %s",
+                all_card_com_run_num[:all_card_num],
             )
             logging.info(
-                "6. 各卡中dispatch的moe专家数:%s", all_card_dis_moe_num[:all_card_num]
+                "6. dispatch moe expert nums per card: %s",
+                all_card_dis_moe_num[:all_card_num],
             )
             logging.info(
-                "6. 各卡中combine的moe专家数:%s", all_card_com_moe_num[:all_card_num]
+                "6. combine moe expert nums per card: %s",
+                all_card_com_moe_num[:all_card_num],
             )
             logging.info(
-                "6. 各卡中dispatch的globalbs:%s",
+                "6. dispatch globalbs per card: %s",
                 all_card_dis_globalbs_num[:all_card_num],
             )
             logging.info(
-                "6. 各卡中combine的globalbs:%s",
+                "6. combine globalbs per card: %s",
                 all_card_com_globalbs_num[:all_card_num],
             )
             logging.info(
-                "6. 各卡中dispatch、combine的执行次数、moe专家数、globalbs数据已归档至win_all_card_data.csv"
+                "6. The dispatch/combine run counts, moe expert nums and globalbs of all cards have been archived to win_all_card_data.csv"
             )
 
-            logging.info("7. 开始所有卡的expandidx,epsendcnt对比")
+            logging.info("7. Start expandidx/epsendcnt comparison for all cards")
             expandidx_count = {}
             all_card_expertids = {}
             all_card_expandidx = {}
@@ -1552,9 +1636,9 @@ for filename in os.listdir(os.path.join(floder_path)):
             epsendcnt_count = count_all_card_epsendcnt(
                 all_card_expertids, all_local_expetrnum
             )
-            logging.info("7. 所有卡的计算的epsendcnt如下:%s", epsendcnt_count)
+            logging.info("7. computed epsendcnt for all cards: %s", epsendcnt_count)
             check_epsendcnt(epsendcnt_count, all_card_epsendcnt)
-            logging.info("7. 所有专家计算得到的的expandidx如下:%s", expandidx_count)
+            logging.info("7. computed expandidx for all experts: %s", expandidx_count)
             for card_id in sorted_card_ids:
                 compare_expandidx = []
                 local_expert_num_one_card = all_local_expetrnum[card_id]
@@ -1579,21 +1663,22 @@ for filename in os.listdir(os.path.join(floder_path)):
                         if triple1 != triple2:
                             judge_expandidx = False
                             logging.error(
-                                "7. 第%d个三元组不一致:计算的expandidx:%s,dump数据取出的expandidx%s",
+                                "7. triple %d mismatch: computed expandidx: %s, expandidx taken from dump data: %s",
                                 expand_idx,
                                 triple1,
                                 triple2,
                             )
                     if judge_expandidx == True:
-                        logging.info("7. 卡%s的expandidx没有异常", card_id)
+                        logging.info("7. no expandidx anomaly on card %s", card_id)
                 else:
                     logging.info(
-                        "7. 卡%s的算子执行流程并未卡死combine算子上,不进行分析", card_id
+                        "7. the operator execution flow on card %s did not hang on the combine operator, skipping analysis",
+                        card_id,
                     )
                     continue
                 start_idx += local_expert_num_one_card
             logging.info(
-                "7. 各卡的expertids,dump数据中读取的expandidx,epsendcnt,本卡专家数,该卡挂在哪个算子上已归档至"
+                "7. The expertids, expandidx read from dump data, epsendcnt, local expert num and attached operator of each card have been archived to "
                 "win_all_card_expandidx.csv"
             )
-            logging.info("7. 所有卡的expandidx,epsendcnt对比结束")
+            logging.info("7. expandidx/epsendcnt comparison for all cards finished")

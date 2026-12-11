@@ -66,11 +66,15 @@ if not is_cloud:
 else:
     task_index = os.environ.get("VC_TASK_INDEX")
     if task_index is None:
-        raise EnvironmentError("环境变量 VC_TASK_INDEX 未设置，请检查云环境配置")
+        raise EnvironmentError(
+            "environment variable VC_TASK_INDEX is not set, please check the cloud environment configuration"
+        )
     server_index = int(task_index)
     host_urls = os.environ.get("VC_WORKER_HOSTS")
     if host_urls is None or host_urls == "":
-        raise EnvironmentError("环境变量 VC_WORKER_HOSTS 未设置，请检查云环境配置")
+        raise EnvironmentError(
+            "environment variable VC_WORKER_HOSTS is not set, please check the cloud environment configuration"
+        )
     host_url_list = host_urls.split(",")
     master_ip = socket.gethostbyname(host_url_list[0])
 
@@ -189,20 +193,22 @@ def check_setting():
 
     for i, cfg in enumerate(test_configs):
         if cfg["bs"] < 1:
-            error_log_and_exit(f"test_configs[{i}]: bs 应大于等于 1")
+            error_log_and_exit(f"test_configs[{i}]: bs must be >= 1")
         if cfg["data_size"] < 1:
-            error_log_and_exit(f"test_configs[{i}]: data_size 应大于等于 1")
+            error_log_and_exit(f"test_configs[{i}]: data_size must be >= 1")
         if cfg["max_bs"] < cfg["bs"]:
-            error_log_and_exit(f"test_configs[{i}]: max_bs 应大于等于 bs")
+            error_log_and_exit(f"test_configs[{i}]: max_bs must be >= bs")
 
     if (server_index < 0) or (server_index >= server_num):
-        error_log_and_exit("server_index 取值范围为 [0, server_num)")
+        error_log_and_exit("server_index must be in the range [0, server_num)")
 
     if server_num * rank_per_dev != world_size:
-        error_log_and_exit("server_num * rank_per_dev 必须等于 world_size")
+        error_log_and_exit("server_num * rank_per_dev must equal world_size")
 
     if (graph_type == 1) or (graph_type == 2):
-        error_log_and_exit("当前不支持动态图模式, graph_type 合法值仅有 0 和 3")
+        error_log_and_exit(
+            "dynamic graph mode is not supported, valid graph_type values are only 0 and 3"
+        )
 
 
 # endregion
@@ -324,7 +330,7 @@ def get_bandwidth_performance(
 
 def compile_model(model):
     if graph_type == 0:
-        raise RuntimeError("单算子模式下不应调用compile_model函数")
+        raise RuntimeError("compile_model must not be called in single-operator mode")
 
     logger.info(f"------------------graph_type: {graph_type}------------------")
     import torchair
@@ -336,14 +342,18 @@ def compile_model(model):
     else:
         compiler_config = CompilerConfig()
         compiler_config.ge_config.aicore_num = f"{aic_core_num}|{aiv_core_num}"
-        logger.info(f"当前图模式仅使用: {aic_core_num} aic核, {aiv_core_num} aiv核")
+        logger.info(
+            f"current graph mode uses only: {aic_core_num} AIC cores, {aiv_core_num} AIV cores"
+        )
     npu_backend = torchair.get_npu_backend(compiler_config=compiler_config)
 
     if graph_type == 3:
-        logger.info("graph_type=3, 测试场景: aclgraph入图模式")
+        logger.info("graph_type=3, test scenario: aclgraph in-graph mode")
         os.makedirs("./static_kernel", exist_ok=True)
         compiler_config = CompilerConfig()
-        logger.info("启用aclnn静态内核（aclgraph），当前只支持全核")
+        logger.info(
+            "enabling the aclnn static kernel (aclgraph), currently only full-core is supported"
+        )
         compiler_config.mode = "reduce-overhead"
         # 开启静态Kernel编译
         compiler_config.debug.aclgraph.clone_input = False
@@ -403,7 +413,7 @@ def set_device(rank):
 
 
 def init_hccl_comm(rank, world_size_local):
-    logger.info(f"[INFO] device_{rank} 创建HCCL通信链路")
+    logger.info(f"[INFO] device_{rank} creating the HCCL communication link")
     dist.init_process_group(
         backend="hccl",
         rank=rank,
@@ -412,30 +422,34 @@ def init_hccl_comm(rank, world_size_local):
     )
     logger.info(f"device_{rank} init_process_group success")
 
-    logger.info(f"device {rank} 初始化通信域")
+    logger.info(f"device {rank} initializing the communication domain")
     comm_group = dist.new_group(backend="hccl", ranks=ranks_list)
 
-    logger.debug("[DEBUG] device_%s 等待所有进程初始化完成...", rank)
+    logger.debug(
+        "[DEBUG] device_%s waiting for all processes to finish initialization...", rank
+    )
     dist.barrier()
-    logger.debug("[DEBUG] device_%s barrier完成", rank)
+    logger.debug("[DEBUG] device_%s barrier completed", rank)
 
     torch.npu.synchronize()
-    logger.debug("[DEBUG] device_%s NPU同步完成", rank)
+    logger.debug("[DEBUG] device_%s NPU synchronization completed", rank)
 
     hcomm_info = comm_group._get_backend(torch.device("npu")).get_hccl_comm_name(rank)
     logger.debug(
-        "[DEBUG] device_%s HCCL通信域名称: %s, 长度: %s",
+        "[DEBUG] device_%s HCCL communication domain name: %s, length: %s",
         rank,
         hcomm_info,
         len(hcomm_info) if hcomm_info else 0,
     )
 
     if not hcomm_info or len(hcomm_info) == 0:
-        raise RuntimeError(f"device_{rank} HCCL通信域获取失败")
+        raise RuntimeError(
+            f"device_{rank} failed to obtain the HCCL communication domain"
+        )
 
     dist.barrier()
     torch.npu.synchronize()
-    logger.debug("[DEBUG] device_%s 通信域完全就绪", rank)
+    logger.debug("[DEBUG] device_%s communication domain fully ready", rank)
 
     return hcomm_info, comm_group
 
@@ -533,18 +547,18 @@ def compare_result(
         return all_pass
 
     logger.info(f"{'=' * 60}")
-    logger.info(f"对比 {name}")
+    logger.info(f"Comparing {name}")
     logger.info(f"NPU shape: {npu_output.shape}, Golden shape: {golden_output.shape}")
     logger.info(f"{'=' * 60}")
 
     if verbose:
-        logger.info("NPU 输出:")
+        logger.info("NPU output:")
         logger.info(npu_output)
-        logger.info("Golden 输出:")
+        logger.info("Golden output:")
         logger.info(golden_output)
 
     if torch.equal(npu_output, golden_output):
-        logger.info(f"[PASS] {name} 精度对比通过 (完全一致)")
+        logger.info(f"[PASS] {name} precision comparison passed (exactly identical)")
         return True
 
     diff = torch.abs(npu_output - golden_output)
@@ -556,33 +570,39 @@ def compare_result(
         max_rel_diff = rel_diff.max().item()
 
         if verbose:
-            logger.info("差异:")
+            logger.info("Difference:")
             logger.info(diff)
-            logger.info("相对差异:")
+            logger.info("Relative difference:")
             logger.info(rel_diff)
 
         if max_rel_diff > rtol or max_diff > atol:
-            logger.error(f"[ERROR] {name} 精度不满足要求:")
-            logger.error(f"  最大相对误差: {max_rel_diff}")
-            logger.error(f"  容忍范围: rtol={rtol}, atol={atol}")
+            logger.error(f"[ERROR] {name} precision does not meet the requirements:")
+            logger.error(f"  max relative error: {max_rel_diff}")
+            logger.error(f"  tolerance: rtol={rtol}, atol={atol}")
             return False
         else:
-            logger.info(f"[PASS] {name} 精度对比通过 (误差在容忍范围内)")
-            logger.info(f"  最大绝对误差: {max_diff}, 最大相对误差: {max_rel_diff:.2e}")
+            logger.info(
+                f"[PASS] {name} precision comparison passed (error within tolerance)"
+            )
+            logger.info(
+                f"  max absolute error: {max_diff}, max relative error: {max_rel_diff:.2e}"
+            )
     else:
         mean_diff = diff.float().mean().item()
 
         if verbose:
-            logger.info("差异:")
+            logger.info("Difference:")
             logger.info(diff)
 
         if max_diff > atol:
-            logger.error(f"[ERROR] {name} 精度不满足要求:")
-            logger.error(f"  容忍范围: atol={atol}")
+            logger.error(f"[ERROR] {name} precision does not meet the requirements:")
+            logger.error(f"  tolerance: atol={atol}")
             return False
         else:
-            logger.info(f"[PASS] {name} 精度对比通过 (误差在容忍范围内)")
-            logger.info(f"  最大绝对误差: {max_diff}")
+            logger.info(
+                f"[PASS] {name} precision comparison passed (error within tolerance)"
+            )
+            logger.info(f"  max absolute error: {max_diff}")
 
     return True
 
@@ -614,12 +634,12 @@ def run_bandwidth_test_npu(
         save_tensor_to_bin(x.to(torch.float32), "x_in_" + str(rank))
         save_tensor_to_bin(dstrank_id.to(torch.int32), "dstrank_id_" + str(rank))
 
-    logger.info(f"[INFO] device_{rank} 构造bandwidth_test算子输入数据")
+    logger.info(f"[INFO] device_{rank} building the bandwidth_test operator input data")
 
     x_npu = x.to(input_dtype).npu()
     dstrank_id_npu = dstrank_id.to(torch.int32).npu()
     torch.npu.synchronize()
-    logger.debug("[DEBUG] device_%s 开始调用算子", rank)
+    logger.debug("[DEBUG] device_%s starting to invoke the operator", rank)
 
     # 根据模式执行
     if graph_type == 0:
@@ -730,7 +750,9 @@ def run_bandwidth_test_npu_multi_config(queue, rank, configs):
 
     _, _, _, _, test_world_size, _ = configs[0]
 
-    logger.info(f"[INFO] device_{rank} 创建通信域（多配置共享）")
+    logger.info(
+        f"[INFO] device_{rank} creating the communication domain (shared across configurations)"
+    )
     hcomm_info, _ = init_hccl_comm(rank, test_world_size)
 
     results = []
@@ -751,13 +773,15 @@ def run_bandwidth_test_npu_multi_config(queue, rank, configs):
         )
         logger.info(f"{'=' * 60}")
 
-        logger.info(f"[INFO] device_{rank} 构造bandwidth_test算子输入数据")
+        logger.info(
+            f"[INFO] device_{rank} building the bandwidth_test operator input data"
+        )
 
         x_npu = x.to(input_dtype).npu()
         dstrank_id_npu = dstrank_id.to(torch.int32).npu()
 
         torch.npu.synchronize()
-        logger.debug("[DEBUG] device_%s 开始调用算子", rank)
+        logger.debug("[DEBUG] device_%s starting to invoke the operator", rank)
         dist.barrier()
 
         config_profiling_path = f"{profiling_path}_config_{config_index}"
@@ -831,7 +855,7 @@ def run_bandwidth_test_npu_multi_config(queue, rank, configs):
             }
         )
 
-        logger.info(f"[INFO] device_{rank} Config [{config_index}] 完成")
+        logger.info(f"[INFO] device_{rank} Config [{config_index}] completed")
 
     dist.destroy_process_group()
 
@@ -888,7 +912,7 @@ def run_precision_test(
             if output is not None:
                 npu_outputs[rank] = output
             else:
-                logger.error(f"[ERROR] Rank {rank} 执行失败")
+                logger.error(f"[ERROR] Rank {rank} execution failed")
                 return False
     else:
         logger.error("Get result_queue Failed")
@@ -900,7 +924,7 @@ def run_precision_test(
 
     all_pass = True
     for rank in range(world_size):
-        logger.info(f"\n[Rank {rank}] 开始精度对比...")
+        logger.info(f"\n[Rank {rank}] starting precision comparison...")
 
         golden_y, golden_receive_cnt = gen_golden_data(
             rank, x_per_rank, dstrank_id_per_rank, test_max_bs, test_data_size
@@ -961,7 +985,7 @@ def run_bandwidth_test(
         if output is not None:
             npu_outputs[rank] = output
         else:
-            logger.error(f"[ERROR] Rank {rank} 带宽测试执行失败")
+            logger.error(f"[ERROR] Rank {rank} bandwidth test execution failed")
             return None
 
     data_size_bytes = test_data_size * dtype_bytes
@@ -1020,7 +1044,7 @@ def run_multi_config_bandwidth_test() -> List[Dict[str, Any]]:
         if results is not None:
             npu_all_results[rank] = results
         else:
-            logger.error(f"[ERROR] Rank {rank} 多配置测试执行失败")
+            logger.error(f"[ERROR] Rank {rank} multi-config test execution failed")
             return []
 
     for i, cfg in enumerate(test_configs):
