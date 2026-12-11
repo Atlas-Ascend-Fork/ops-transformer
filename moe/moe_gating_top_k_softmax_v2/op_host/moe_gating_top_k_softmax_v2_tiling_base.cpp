@@ -30,6 +30,7 @@ static const uint32_t MAX_INT32 = 2147483647;
 
 // 本算子的aclnn适配层为自动生成, 不会对出参做Contiguous/ViewCopy: 非连续出参会按连续布局写入
 // (数据错位 + 越界写)。这里直接拒绝非连续出参。size为1的维度不参与寻址, 按torch连续性语义跳过。
+// 无非连续view描述信息(普通tensor)时放行: aclnn连续出参与图模式框架托管分配的出参均不带view描述。
 static ge::graphStatus CheckOutContiguous(gert::TilingContext* context, const size_t outIndex, const char* tag)
 {
     auto* outStrides = context->GetOutputStride(outIndex);
@@ -38,7 +39,12 @@ static ge::graphStatus CheckOutContiguous(gert::TilingContext* context, const si
     }
     const auto& outShape = context->GetOutputShape(outIndex)->GetStorageShape();
     if (outStrides->GetDimNum() != outShape.GetDimNum()) {
-        return ge::GRAPH_SUCCESS;
+        // 出参携带非连续view描述, 但stride维度数与storage shape不一致: 连续性无法判定, 拒绝执行,
+        // 避免按连续布局写入造成数据错位/越界写
+        OP_LOGE_FOR_INVALID_STRIDE(context->GetNodeName(), (std::string(tag) + " stride dimnum").c_str(),
+                                   std::to_string(outStrides->GetDimNum()).c_str(),
+                                   std::to_string(outShape.GetDimNum()).c_str());
+        return ge::GRAPH_PARAM_INVALID;
     }
     int64_t expectedStride = 1;
     for (size_t i = outShape.GetDimNum(); i > 0; --i) {

@@ -9,13 +9,34 @@
  */
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <gtest/gtest.h>
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
 #include "base/registry/op_impl_space_registry_v2.h"
+#include "platform/platform_infos_def.h"
 #include "../../../op_host/moe_gating_top_k_softmax_v2_tiling.h"
 
 using namespace std;
+
+namespace {
+void InitTilingPlatformInfo(fe::PlatFormInfos& platformInfo)
+{
+    platformInfo.Init();
+    std::map<std::string, std::string> socInfos;
+    std::map<std::string, std::string> aicoreSpec;
+    socInfos["ai_core_cnt"] = "40";
+    socInfos["l2_size"] = "33554432";
+    socInfos["core_type_list"] = "AICore";
+    aicoreSpec["ub_size"] = "196608";
+    aicoreSpec["l1_size"] = "524288";
+    std::map<std::string, std::string> versions = {{"NpuArch", "2201"}, {"Short_SoC_version", "Ascend910B"}};
+    platformInfo.SetPlatformRes("SoCInfo", socInfos);
+    platformInfo.SetPlatformRes("AICoreSpec", aicoreSpec);
+    platformInfo.SetCoreNumByCoreType("AICore");
+    platformInfo.SetPlatformRes("version", versions);
+}
+} // namespace
 
 namespace {
 void TouchAllMoeGatingTopKSoftmaxV2TilingDataFields()
@@ -496,4 +517,69 @@ TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_regbase_ascend9
     uint64_t expectTilingKey = 103010;
     std::vector<size_t> expectWorkspaces = {0};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, "", expectWorkspaces);
+}
+
+// #8374: CheckOutContiguous must not silently pass when the output carries a
+// non-contiguous view descriptor whose stride dimnum does not match the
+// storage shape dimnum. Contiguity cannot be verified in that case, so the
+// tiling must reject the output (561002) instead of writing with a contiguous
+// layout into a view whose addressing is unknown.
+TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_tiling_fail_out_stride_dimnum_mismatch)
+{
+    optiling::MoeGatingTopKSoftmaxV2CompileInfo compileInfo = {40, 196608};
+    fe::PlatFormInfos platformInfo;
+    InitTilingPlatformInfo(platformInfo);
+
+    std::vector<std::unique_ptr<gert::Tensor>> tensorKeepAlive;
+    std::vector<gert::Tensor*> inputs;
+    auto xTensor =
+        std::make_unique<gert::Tensor>(gert::StorageShape({1, 256, 16}, {1, 256, 16}),
+                                       gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
+                                       gert::TensorPlacement::kOnHost, ge::DT_BF16, nullptr);
+    inputs.push_back(xTensor.get());
+    tensorKeepAlive.push_back(std::move(xTensor));
+
+    // yOut carries a view descriptor (TensorV2) whose stride has 2 dims while
+    // the storage shape has 3 dims.
+    auto yOut =
+        std::make_unique<gert::TensorV2>(gert::StorageShape({1, 256, 16}, {1, 256, 16}),
+                                         gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
+                                         gert::TensorPlacement::kOnHost, ge::DT_BF16, nullptr);
+    yOut->MutableStride() = gert::Stride({16, 1});
+    std::vector<gert::Tensor*> outputs = {reinterpret_cast<gert::Tensor*>(yOut.get())};
+    std::unique_ptr<gert::TensorV2> yOutKeepAlive = std::move(yOut);
+
+    auto addPlainOutput = [&](ge::DataType dtype) {
+        auto tensor =
+            std::make_unique<gert::Tensor>(gert::StorageShape({1, 256, 16}, {1, 256, 16}),
+                                           gert::StorageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType()),
+                                           gert::TensorPlacement::kOnHost, dtype, nullptr);
+        outputs.push_back(tensor.get());
+        tensorKeepAlive.push_back(std::move(tensor));
+    };
+    addPlainOutput(ge::DT_INT32);
+    addPlainOutput(ge::DT_FLOAT);
+
+    auto tilingData = gert::TilingData::CreateCap(4096);
+    auto workspaceHolder = gert::ContinuousVector::Create<size_t>(4096);
+    auto* workspace = reinterpret_cast<gert::ContinuousVector*>(workspaceHolder.get());
+    auto contextHolder = gert::TilingContextFaker()
+                             .SetOpType("MoeGatingTopKSoftmaxV2")
+                             .IrInstanceNum({1}, {1, 1, 1})
+                             .InputTensors(inputs)
+                             .OutputTensors(outputs)
+                             .Attr("k", static_cast<int64_t>(16))
+                             .CompileInfo(&compileInfo)
+                             .PlatformInfo(reinterpret_cast<char*>(&platformInfo))
+                             .TilingData(tilingData.get())
+                             .Workspace(workspace)
+                             .Build();
+    auto* context = contextHolder.GetContext();
+    ASSERT_NE(context, nullptr);
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto opImpl = spaceRegistry->GetOpImpl("MoeGatingTopKSoftmaxV2");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->tiling, nullptr);
+    EXPECT_EQ(opImpl->tiling(context), ge::GRAPH_FAILED);
 }
