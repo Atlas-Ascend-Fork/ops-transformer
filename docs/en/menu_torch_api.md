@@ -48,6 +48,7 @@
 - [mega_mhc](../../mhc/mega_mhc/docs/torchapi_mega_mhc.md)
 - [mhc_post](../../mhc/mhc_post/docs/torchapi_mhc_post_en.md)
 - [mhc_pre_sinkhorn](../../mhc/mhc_pre_sinkhorn/docs/torchapi_mhc_pre_sinkhorn_en.md)
+- [mixed_quant_flash_attn](../../attention/mixed_quant_flash_attn/docs/torchapi_mixed_quant_flash_attn_en.md)
 - [mixed_quant_sparse_flash_mla](../../attention/mixed_quant_sparse_flash_mla/docs/torchapi_mixed_quant_sparse_flash_mla_en.md)
 - [mla_prolog](../../attention/mla_prolog_v3/docs/torchapi_mla_prolog_en.md)
 - [moe_finalize_routing](../../moe/moe_finalize_routing_v2/docs/torchapi_moe_finalize_routing_en.md)

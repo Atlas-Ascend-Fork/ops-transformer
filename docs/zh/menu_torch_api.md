@@ -52,6 +52,7 @@
 - [text_gated_residual](../../mhc/text_gated_residual/docs/torchapi_text_gated_residual.md)
 - [mhc_post](../../mhc/mhc_post/docs/torchapi_mhc_post.md)
 - [mhc_pre_sinkhorn](../../mhc/mhc_pre_sinkhorn/docs/torchapi_mhc_pre_sinkhorn.md)
+- [mixed_quant_flash_attn](../../attention/mixed_quant_flash_attn/docs/torchapi_mixed_quant_flash_attn.md)
 - [mixed_quant_sparse_flash_mla](../../attention/mixed_quant_sparse_flash_mla/docs/torchapi_mixed_quant_sparse_flash_mla.md)
 - [mla_prolog](../../attention/mla_prolog_v3/docs/torchapi_mla_prolog.md)
 - [mla_prolog_v2](../../attention/mla_prolog_v4/docs/torchapi_mla_prolog_v2.md)

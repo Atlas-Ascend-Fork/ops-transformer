@@ -178,10 +178,13 @@ class MixedQuantFlashAttenOpBuilder(OpBuilder):
                 attention_out_size = (b_size, n_size, s_size, d_size)
             else:
                 torch._check(
-                    layout_q != "TND",
-                    lambda: f"When the layout of output is BSND, the layout of query must be BNSD or BSND, but got {layout_q}",
+                    layout_q == "BSND" and layout_attn_out == "BSND",
+                    lambda: f"When the layout of output is BSND, the layout of query must be BSND, but got {layout_q}",
                 )
                 attention_out_size = (b_size, s_size, n_size, d_size)
+
+            if not return_softmax_lse:
+                softmax_out_size = (0,)
 
             return (
                 torch.empty(attention_out_size, dtype=q.dtype, device="meta"),
