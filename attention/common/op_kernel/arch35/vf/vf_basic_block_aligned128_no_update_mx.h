@@ -409,7 +409,7 @@ __simd_vf__ void ProcessVec1NoUpdateImpl128Mxfp8FullquantVFSubloop1(
     RegTensor<float> vreg_ln_p_scale;
     Duplicate(vreg_p_scale, static_cast<float>(pScale));
     Ln(vreg_ln_p_scale, vreg_p_scale, preg_all);
-    MaskReg preg0;
+    MaskReg preg_drop_0;
     MaskReg preg1 = CreateMask<int8_t, MaskPattern::ALLF>();
     MaskReg preg2;
     MaskReg preg3;
@@ -419,13 +419,13 @@ __simd_vf__ void ProcessVec1NoUpdateImpl128Mxfp8FullquantVFSubloop1(
         Duplicate(vreg_sink_input_algnou1, sinkValue);
     }
     // MASK
-    Duplicate(vreg_min, minValue);
     if constexpr (hasAtten == 1) {
         if constexpr (isMlaSgd) {
             Reg::LoadAlign<uint32_t, Reg::MaskDist::DIST_DS>(preg_compare, ((__ubuf__ uint32_t*)(maskUb)));
             Reg::LoadAlign<uint32_t, Reg::MaskDist::DIST_DS>(preg_compare_unroll, ((__ubuf__ uint32_t*)(maskUbUnroll)));
         }
     }
+    Duplicate(vreg_min, minValue);
     // pse相关
     if constexpr (pseMode == PseTypeEnum::PSE_INNER_MUL_ADD_TYPE ||
                   pseMode == PseTypeEnum::PSE_INNER_MUL_ADD_SQRT_TYPE) {
@@ -551,17 +551,17 @@ __simd_vf__ void ProcessVec1NoUpdateImpl128Mxfp8FullquantVFSubloop1(
         // dropmask compute
         if constexpr (hasDrop == 1) {
             LoadAlign<uint32_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::MaskDist::DIST_US>(
-                preg0, (__ubuf__ uint32_t*&)dropMaskUb, s2BaseSize >> 3);
+                preg_drop_0, (__ubuf__ uint32_t*&)dropMaskUb, s2BaseSize >> 3);
             if constexpr (IsSameType<T2, float>::value) {
-                MaskInterleave<half>(preg4, preg5, preg0, preg1);
+                MaskInterleave<half>(preg4, preg5, preg_drop_0, preg1);
             } else {
-                MaskInterleave<half>(preg2, preg3, preg0, preg1);
+                MaskInterleave<half>(preg2, preg3, preg_drop_0, preg1);
                 MaskDeInterleave<T>(preg4, preg5, preg2, preg3);
             }
-            Select(vreg_sel_drop, vreg_exp_even, vreg_zero, preg4);
-            Muls(vreg_exp_even, vreg_sel_drop, divValue, preg_all);
             Select(vreg_sel_drop2, vreg_exp_odd, vreg_zero, preg5);
             Muls(vreg_exp_odd, vreg_sel_drop2, divValue, preg_all);
+            Select(vreg_sel_drop, vreg_exp_even, vreg_zero, preg4);
+            Muls(vreg_exp_even, vreg_sel_drop, divValue, preg_all);
         }
 
         if constexpr (IsSameType<T2, float>::value) {
@@ -664,10 +664,10 @@ __simd_vf__ void ProcessVec1NoUpdateImpl128Mxfp8FullquantVFSubloop1(
     RegTensor<fp8_e8m0_t> vreg_p_scale_f8e8m0_dst1;
     Duplicate(vreg_p_scale, static_cast<float>(1.0f));
     Mul(vreg_p_scale, vreg_exp_max, vreg_p_scale, preg_all);
-    Cast<bfloat16_t, T, castTraitRintZero>(vreg_p_scale_bf16_0, vreg_p_scale, preg_all);
-    Cast<fp8_e8m0_t, bfloat16_t, castTraitNoneZero>(vreg_p_scale_f8e8m0_0, vreg_p_scale_bf16_0, preg_all_b16);
     Cast<bfloat16_t, T, castTraitRintOne>(vreg_p_scale_bf16_1, vreg_p_scale, preg_all);
     Cast<fp8_e8m0_t, bfloat16_t, castTraitNoneZero>(vreg_p_scale_f8e8m0_1, vreg_p_scale_bf16_1, preg_all_b16);
+    Cast<bfloat16_t, T, castTraitRintZero>(vreg_p_scale_bf16_0, vreg_p_scale, preg_all);
+    Cast<fp8_e8m0_t, bfloat16_t, castTraitNoneZero>(vreg_p_scale_f8e8m0_0, vreg_p_scale_bf16_0, preg_all_b16);
     Or((RegTensor<uint8_t>&)vreg_p_scale_f8e8m0_0, (RegTensor<uint8_t>&)vreg_p_scale_f8e8m0_0,
        (RegTensor<uint8_t>&)vreg_p_scale_f8e8m0_1, preg_all_b8);
     Duplicate(vreg_p_scale_f8e8m0_1, 0x7f, preg_all_b8);

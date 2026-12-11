@@ -388,7 +388,7 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop1(
     RegTensor<float> vreg_sel_unroll;
     RegTensor<float> vreg_sel_unroll_new;
     RegTensor<float> vreg_input_s;
-    RegTensor<float> vreg_input_s_unroll;
+    RegTensor<float> vreg_input_s_unroll_u128u1;
     RegTensor<float> vreg_input_s_unroll_new;
     // MAX相关
     RegTensor<float> vreg_max_input;
@@ -417,7 +417,7 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop1(
     RegTensor<float> vreg_zero;
     RegTensor<float> vreg_rowmax_p;
     RegTensor<float> vreg_scale_qk;
-    RegTensor<float> vreg_sink_input;
+    RegTensor<float> vreg_sink_input_u128u1;
     // BF16
     RegTensor<bfloat16_t> vreg_exp_even_bf16;
     RegTensor<bfloat16_t> vreg_exp_odd_bf16;
@@ -453,7 +453,7 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop1(
     uint32_t maskLen = 128;
     MaskReg preg_all_b8_128 = UpdateMask<T2>(maskLen);
 
-    MaskReg preg_0;
+    MaskReg preg_drop_0;
     MaskReg preg_1 = CreateMask<int8_t, MaskPattern::ALLF>();
     MaskReg preg_2;
     MaskReg preg_3;
@@ -461,7 +461,7 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop1(
     MaskReg preg_5;
     MaskReg preg_compare;
     MaskReg preg_compare_max;
-    MaskReg preg_compare_unroll;
+    MaskReg preg_compare_unroll_u128u1;
 
     // PScale 计算
     RegTensor<float> vreg_ln_p_scale;
@@ -471,11 +471,12 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop1(
 
     Duplicate(vreg_min_u128u1, minValue);
     if constexpr (hasSink) {
-        Duplicate(vreg_sink_input, sinkValue);
+        Duplicate(vreg_sink_input_u128u1, sinkValue);
     }
     if constexpr (hasAtten == 1 && isMlaSgd) {
         Reg::LoadAlign<uint32_t, Reg::MaskDist::DIST_DS>(preg_compare, ((__ubuf__ uint32_t*)(maskUb)));
-        Reg::LoadAlign<uint32_t, Reg::MaskDist::DIST_DS>(preg_compare_unroll, ((__ubuf__ uint32_t*)(maskUbUnroll)));
+        Reg::LoadAlign<uint32_t, Reg::MaskDist::DIST_DS>(preg_compare_unroll_u128u1,
+                                                         ((__ubuf__ uint32_t*)(maskUbUnroll)));
     }
     if constexpr (pseMode == PseTypeEnum::PSE_INNER_MUL_ADD_TYPE ||
                   pseMode == PseTypeEnum::PSE_INNER_MUL_ADD_SQRT_TYPE) {
@@ -485,16 +486,16 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop1(
 
     for (uint16_t i = 0; i < m; ++i) {
         LoadAlign(vreg_input_s, srcUb + i * s2BaseSize);
-        LoadAlign(vreg_input_s_unroll, srcUb + floatRepSize + i * s2BaseSize);
+        LoadAlign(vreg_input_s_unroll_u128u1, srcUb + floatRepSize + i * s2BaseSize);
         // PSE 模式
         if constexpr (pseMode != PseTypeEnum::PSE_OUTER_ADD_MUL_TYPE) {
             Muls(vreg_input_s, vreg_input_s, dScale, preg_all); // Muls(scale)
-            Muls(vreg_input_s_unroll, vreg_input_s_unroll, dScale, preg_ori_tail_n);
+            Muls(vreg_input_s_unroll_u128u1, vreg_input_s_unroll_u128u1, dScale, preg_ori_tail_n);
         } else {
             if constexpr (IsSameType<T2, fp8_e5m2_t>::value || IsSameType<T2, fp8_e4m3fn_t>::value ||
                           IsSameType<T2, hifloat8_t>::value) {
                 Muls(vreg_input_s, vreg_input_s, dScaleQK, preg_all); // Muls(dScaleQK)
-                Muls(vreg_input_s_unroll, vreg_input_s_unroll, dScaleQK, preg_ori_tail_n);
+                Muls(vreg_input_s_unroll_u128u1, vreg_input_s_unroll_u128u1, dScaleQK, preg_ori_tail_n);
             }
         }
         if constexpr (pseMode != PseTypeEnum::PSE_NONE_TYPE) {
@@ -527,11 +528,11 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop1(
                 }
             }
             Add(vreg_input_s, vreg_input_s, vreg_pse_u128u1, preg_all);
-            Add(vreg_input_s_unroll, vreg_input_s_unroll, vreg_pse_unroll, preg_ori_tail_n);
+            Add(vreg_input_s_unroll_u128u1, vreg_input_s_unroll_u128u1, vreg_pse_unroll, preg_ori_tail_n);
         }
         if constexpr (pseMode == PseTypeEnum::PSE_OUTER_ADD_MUL_TYPE) {
             Muls(vreg_input_s, vreg_input_s, scale, preg_all); // Muls scale
-            Muls(vreg_input_s_unroll, vreg_input_s_unroll, scale, preg_ori_tail_n);
+            Muls(vreg_input_s_unroll_u128u1, vreg_input_s_unroll_u128u1, scale, preg_ori_tail_n);
         }
 
         if constexpr (hasAtten == 1) {
@@ -540,10 +541,10 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop1(
                 LoadAlign<uint32_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::MaskDist::DIST_DS>(
                     preg_compare, (__ubuf__ uint32_t*&)maskUb, nPadding);
                 LoadAlign<uint32_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::MaskDist::DIST_DS>(
-                    preg_compare_unroll, (__ubuf__ uint32_t*&)maskUbUnroll, nPadding);
+                    preg_compare_unroll_u128u1, (__ubuf__ uint32_t*&)maskUbUnroll, nPadding);
             }
             Select(vreg_sel, vreg_min_u128u1, vreg_input_s, preg_compare);
-            Select(vreg_sel_unroll, vreg_min_u128u1, vreg_input_s_unroll, preg_compare_unroll);
+            Select(vreg_sel_unroll, vreg_min_u128u1, vreg_input_s_unroll_u128u1, preg_compare_unroll_u128u1);
             Select(vreg_sel_unroll_new, vreg_sel_unroll, vreg_min_u128u1, preg_ori_tail_n);
             StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + i * s2BaseSize, vreg_sel, preg_all);
             StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + floatRepSize + i * s2BaseSize,
@@ -552,16 +553,16 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop1(
             Reduce<Reg::ReduceType::MAX, float, float, Reg::MaskMergeMode::ZEROING>(vreg_max_input, vreg_max_temp,
                                                                                     preg_all);
         } else {
-            Select(vreg_input_s_unroll_new, vreg_input_s_unroll, vreg_min_u128u1, preg_ori_tail_n);
+            Select(vreg_input_s_unroll_new, vreg_input_s_unroll_u128u1, vreg_min_u128u1, preg_ori_tail_n);
             StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + i * s2BaseSize, vreg_input_s, preg_all);
+            Max(vreg_max_temp, vreg_input_s, vreg_input_s_unroll_new, preg_all);
             StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)srcUb + floatRepSize + i * s2BaseSize,
                                                          vreg_input_s_unroll_new, preg_tail_n);
-            Max(vreg_max_temp, vreg_input_s, vreg_input_s_unroll_new, preg_all);
             Reduce<Reg::ReduceType::MAX, float, float, Reg::MaskMergeMode::ZEROING>(vreg_max_input, vreg_max_temp,
                                                                                     preg_all);
         }
         if constexpr (hasSink) {
-            Max(vreg_max_input, vreg_max_input, vreg_sink_input, preg_all);
+            Max(vreg_max_input, vreg_max_input, vreg_sink_input_u128u1, preg_all);
         }
         Muls(vreg_max_input, vreg_max_input, INV_LN2, preg_all);
         Truncate<T, RoundMode::CAST_CEIL>(vreg_max_input, vreg_max_input, preg_all);
@@ -592,12 +593,13 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop1(
         LoadAlign<T, Reg::LoadDist::DIST_BRC_B32>(vreg_max, maxUbStart + i);
         if constexpr (IsSameType<T2, float>::value) {
             LoadAlign(vreg_input_s, srcUb + i * s2BaseSize);
-            LoadAlign(vreg_input_s_unroll, srcUb + i * s2BaseSize + (s2BaseSize >> 1));
+            LoadAlign(vreg_input_s_unroll_u128u1, srcUb + i * s2BaseSize + (s2BaseSize >> 1));
         } else {
-            LoadAlign<T, Reg::LoadDist::DIST_DINTLV_B32>(vreg_input_s, vreg_input_s_unroll, srcUb + i * s2BaseSize);
+            LoadAlign<T, Reg::LoadDist::DIST_DINTLV_B32>(vreg_input_s, vreg_input_s_unroll_u128u1,
+                                                         srcUb + i * s2BaseSize);
         }
+        ExpSub(vreg_exp_odd, vreg_input_s_unroll_u128u1, vreg_max, preg_all);
         ExpSub(vreg_exp_even, vreg_input_s, vreg_max, preg_all);
-        ExpSub(vreg_exp_odd, vreg_input_s_unroll, vreg_max, preg_all);
 
         Add(vreg_exp_sum, vreg_exp_even, vreg_exp_odd, preg_all);
         Reduce<Reg::ReduceType::SUM, float, float, Reg::MaskMergeMode::ZEROING>(vreg_exp_sum, vreg_exp_sum, preg_all);
@@ -607,17 +609,17 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop1(
         // dropmask
         if constexpr (hasDrop == 1) {
             LoadAlign<uint32_t, Reg::PostLiteral::POST_MODE_UPDATE, Reg::MaskDist::DIST_US>(
-                preg_0, (__ubuf__ uint32_t*&)dropMaskUb, s2BaseSize >> 3);
+                preg_drop_0, (__ubuf__ uint32_t*&)dropMaskUb, s2BaseSize >> 3);
             if constexpr (IsSameType<T2, float>::value) {
-                MaskInterleave<half>(preg_4, preg_5, preg_0, preg_1);
+                MaskInterleave<half>(preg_4, preg_5, preg_drop_0, preg_1);
             } else {
-                MaskInterleave<half>(preg_2, preg_3, preg_0, preg_1);
+                MaskInterleave<half>(preg_2, preg_3, preg_drop_0, preg_1);
                 MaskDeInterleave<T>(preg_4, preg_5, preg_2, preg_3);
             }
-            Select(vreg_sel_drop_0, vreg_exp_even, vreg_zero, preg_4);
-            Muls(vreg_exp_even, vreg_sel_drop_0, divValue, preg_all);
             Select(vreg_sel_drop_1, vreg_exp_odd, vreg_zero, preg_5);
             Muls(vreg_exp_odd, vreg_sel_drop_1, divValue, preg_all);
+            Select(vreg_sel_drop_0, vreg_exp_even, vreg_zero, preg_4);
+            Muls(vreg_exp_even, vreg_sel_drop_0, divValue, preg_all);
         }
 
         if constexpr (IsSameType<T2, float>::value) {

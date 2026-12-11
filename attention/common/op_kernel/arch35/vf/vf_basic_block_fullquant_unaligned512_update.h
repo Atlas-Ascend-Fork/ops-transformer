@@ -210,19 +210,19 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl512GqaFullquantVF(
             ExpSub<float, half, RegLayout::ZERO>(vreg_exp_1_1, vreg_input_x_unroll_1, vreg_max, preg_all);
             ExpSub<float, half, RegLayout::ONE>(vreg_exp_3_1, vreg_input_x_unroll_1, vreg_max, preg_all);
 
-            ExpSub<float, half, RegLayout::ZERO>(vreg_exp_0_2_fq512uv, vreg_input_x_2, vreg_max_2, preg_all);
             ExpSub<float, half, RegLayout::ONE>(vreg_exp_2_2, vreg_input_x_2, vreg_max_2, preg_all);
+            ExpSub<float, half, RegLayout::ZERO>(vreg_exp_0_2_fq512uv, vreg_input_x_2, vreg_max_2, preg_all);
             ExpSub<float, half, RegLayout::ZERO>(vreg_exp_1_2, vreg_input_x_unroll_2, vreg_max_2, preg_all);
             ExpSub<float, half, RegLayout::ONE>(vreg_exp_3_2, vreg_input_x_unroll_2, vreg_max_2, preg_all);
             // add
-            Add(vreg_exp_sum_1_fq512uv, vreg_exp_sum_1_fq512uv, vreg_exp_0_1_fq512uv, preg_all);
-            Add(vreg_exp_sum_1_fq512uv, vreg_exp_sum_1_fq512uv, vreg_exp_2_1, preg_all);
-            Add(vreg_exp_sum_1_fq512uv, vreg_exp_sum_1_fq512uv, vreg_exp_1_1, preg_all);
-            Add(vreg_exp_sum_1_fq512uv, vreg_exp_sum_1_fq512uv, vreg_exp_3_1, preg_all);
             Add(vreg_exp_sum_2, vreg_exp_sum_2, vreg_exp_0_2_fq512uv, preg_all);
             Add(vreg_exp_sum_2, vreg_exp_sum_2, vreg_exp_2_2, preg_all);
             Add(vreg_exp_sum_2, vreg_exp_sum_2, vreg_exp_1_2, preg_all);
             Add(vreg_exp_sum_2, vreg_exp_sum_2, vreg_exp_3_2, preg_all);
+            Add(vreg_exp_sum_1_fq512uv, vreg_exp_sum_1_fq512uv, vreg_exp_0_1_fq512uv, preg_all);
+            Add(vreg_exp_sum_1_fq512uv, vreg_exp_sum_1_fq512uv, vreg_exp_2_1, preg_all);
+            Add(vreg_exp_sum_1_fq512uv, vreg_exp_sum_1_fq512uv, vreg_exp_1_1, preg_all);
+            Add(vreg_exp_sum_1_fq512uv, vreg_exp_sum_1_fq512uv, vreg_exp_3_1, preg_all);
             // cast
             Cast<T2, float, castTraitZero>(vreg_exp_0_f8_1, vreg_exp_0_1_fq512uv, preg_all);
             Cast<T2, float, castTraitOne>(vreg_exp_1_f8_1, vreg_exp_1_1, preg_all);

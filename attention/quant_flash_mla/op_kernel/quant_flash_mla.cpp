@@ -154,7 +154,7 @@ using namespace optiling;
 // ─────────────────────────────────────────────────────────
 template <typename INPUT_T, typename OUT_T, uint8_t inOutLayoutType, uint8_t KvLayoutType, bool hasAttenMask,
           uint16_t config, bool isFd>
-inline __aicore__ void quant_flash_mla_fp8(__gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* qDescale,
+inline __aicore__ void quant_flash_mla_fp8(__gm__ uint8_t* queryGm, __gm__ uint8_t* key, __gm__ uint8_t* qDescale,
                                            __gm__ uint8_t* kDescale, __gm__ uint8_t* blockTable,
                                            __gm__ uint8_t* cacheSeqLens, __gm__ uint8_t* cuSeqLensQ,
                                            __gm__ uint8_t* sequsedQ, __gm__ uint8_t* attnMask, __gm__ uint8_t* metadata,
@@ -163,18 +163,30 @@ inline __aicore__ void quant_flash_mla_fp8(__gm__ uint8_t* query, __gm__ uint8_t
 {
     fa_base_matmul::ResetIdCounter();
 
-    // 输入layout固定TND, 输出layout由inOutLayoutType编码（BSND输出与BSH模板等价）
-    constexpr LayOutTypeEnum inputLayoutType = static_cast<LayOutTypeEnum>(InOutLayoutTypeValue[inOutLayoutType][0]);
-    constexpr LayOutTypeEnum outputLayoutType = static_cast<LayOutTypeEnum>(InOutLayoutTypeValue[inOutLayoutType][1]);
-
     constexpr S1TemplateType s1TemplateType = static_cast<S1TemplateType>(ConfigValue[config].s1);
     constexpr S2TemplateType s2TemplateType = static_cast<S2TemplateType>(ConfigValue[config].s2);
     constexpr DTemplateType dTemplateType = static_cast<DTemplateType>(ConfigValue[config].d);
     constexpr DTemplateType dVTemplateType = static_cast<DTemplateType>(ConfigValue[config].dv);
 
+    // 输入layout固定TND, 输出layout由inOutLayoutType编码（BSND输出与BSH模板等价）
+    constexpr LayOutTypeEnum inputLayoutType = static_cast<LayOutTypeEnum>(InOutLayoutTypeValue[inOutLayoutType][0]);
+    constexpr LayOutTypeEnum outputLayoutType = static_cast<LayOutTypeEnum>(InOutLayoutTypeValue[inOutLayoutType][1]);
+
     // 核级硬件状态初始化(mask归一化/ctrl默认位/AIC-AIV分离架构SPR等), 须在任何访存与向量
     // 指令前调用: AIC/AIV分核各自执行, 清除同核上一算子残留状态, 保证指令行为确定
     AscendC::InitSocState();
+    using VecFaBlockDummy =
+        BaseApi::QuantFlashMlaBlockVecFp8Dummy<INPUT_T, float, OUT_T, inputLayoutType, outputLayoutType, s1TemplateType,
+                                               s2TemplateType, dTemplateType, dVTemplateType, hasAttenMask,
+                                               KvLayoutType, isFd>;
+    using CubeBlockDummy =
+        BaseApi::QuantFlashMlaBlockCubeFp8Dummy<INPUT_T, float, inputLayoutType, s1TemplateType, s2TemplateType,
+                                                dTemplateType, dVTemplateType, KvLayoutType>;
+    using VecFdBlockDummy =
+        BaseApi::QuantFlashMlaBlockVecFlashDecodeFp8Dummy<INPUT_T, float, OUT_T, inputLayoutType, outputLayoutType,
+                                                          s1TemplateType, s2TemplateType, dTemplateType,
+                                                          dVTemplateType>;
+
     using CubeBlock = BaseApi::QuantFlashMlaBlockCubeFp8<INPUT_T, float, inputLayoutType, s1TemplateType,
                                                          s2TemplateType, dTemplateType, dVTemplateType, KvLayoutType>;
     using VecFaBlock = BaseApi::QuantFlashMlaBlockVecFp8<INPUT_T, float, OUT_T, inputLayoutType, outputLayoutType,
@@ -184,39 +196,27 @@ inline __aicore__ void quant_flash_mla_fp8(__gm__ uint8_t* query, __gm__ uint8_t
         BaseApi::QuantFlashMlaBlockVecFlashDecodeFp8<INPUT_T, float, OUT_T, inputLayoutType, outputLayoutType,
                                                      s1TemplateType, s2TemplateType, dTemplateType, dVTemplateType>;
 
-    using CubeBlockDummy =
-        BaseApi::QuantFlashMlaBlockCubeFp8Dummy<INPUT_T, float, inputLayoutType, s1TemplateType, s2TemplateType,
-                                                dTemplateType, dVTemplateType, KvLayoutType>;
-    using VecFaBlockDummy =
-        BaseApi::QuantFlashMlaBlockVecFp8Dummy<INPUT_T, float, OUT_T, inputLayoutType, outputLayoutType, s1TemplateType,
-                                               s2TemplateType, dTemplateType, dVTemplateType, hasAttenMask,
-                                               KvLayoutType, isFd>;
-    using VecFdBlockDummy =
-        BaseApi::QuantFlashMlaBlockVecFlashDecodeFp8Dummy<INPUT_T, float, OUT_T, inputLayoutType, outputLayoutType,
-                                                          s1TemplateType, s2TemplateType, dTemplateType,
-                                                          dVTemplateType>;
-
 #ifdef __DAV_C310_CUBE__
     using Kernel = BaseApi::QuantFlashMlaKernelFp8<CubeBlock, VecFaBlockDummy, VecFdBlockDummy>;
 #else
     using Kernel = BaseApi::QuantFlashMlaKernelFp8<CubeBlockDummy, VecFaBlock, VecFdBlock>;
 #endif
 
-    // Static online compilation passes nullptr here and supplies constant tiling via this macro.
-    GET_TILING_DATA(tilingData, tiling);
-
     // TPipe仅用于初始化全局g_tPipePtr，使vec block的GetTPipePtr()->InitBuffer(vselrIndexesBuf_)可用
     // 不传递给kernel Init，所有主buffer使用静态LocalTensor
     TPipe tPipe;
+    // Static online compilation passes nullptr here and supplies constant tiling via this macro.
+    GET_TILING_DATA(tilingData, tiling);
+
     Kernel op;
-    op.Init(query, key, qDescale, kDescale, blockTable, cacheSeqLens, cuSeqLensQ, sequsedQ, attnMask, metadata, attnOut,
-            softmaxLse, workspace, tilingData);
+    op.Init(queryGm, key, qDescale, kDescale, blockTable, cacheSeqLens, cuSeqLensQ, sequsedQ, attnMask, metadata,
+            attnOut, softmaxLse, workspace, tilingData);
     op.Process();
 }
 
 template <uint8_t inOutLayoutType, uint16_t config, uint8_t quantMode, bool hasAttenMask, uint8_t KvLayoutType,
           bool isFd>
-__global__ __aicore__ void quant_flash_mla(__gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* qDescale,
+__global__ __aicore__ void quant_flash_mla(__gm__ uint8_t* queryGm, __gm__ uint8_t* key, __gm__ uint8_t* qDescale,
                                            __gm__ uint8_t* kDescale, __gm__ uint8_t* blockTable,
                                            __gm__ uint8_t* cacheSeqLens, __gm__ uint8_t* cuSeqLensQ,
                                            __gm__ uint8_t* sequsedQ, __gm__ uint8_t* attnMask, __gm__ uint8_t* metadata,
@@ -226,23 +226,23 @@ __global__ __aicore__ void quant_flash_mla(__gm__ uint8_t* query, __gm__ uint8_t
 {
     REGISTER_TILING_DEFAULT(QuantFlashMlaTilingData);
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
-    (void)qRope; // arch22 int8专用输入, arch35不使用
-    (void)kRope;
     // cast 饱和模式: 保存原始溢出模式并切换为饱和模式, 结束后恢复
     int64_t globalOriOverflowMode = AscendC::GetCtrlSpr<GLOBAL_OVERFLOW_MODE_CTRL, GLOBAL_OVERFLOW_MODE_CTRL>();
     AscendC::SetCtrlSpr<GLOBAL_OVERFLOW_MODE_CTRL, GLOBAL_OVERFLOW_MODE_CTRL>(0);
+    (void)qRope; // arch22 int8专用输入, arch35不使用
+    (void)kRope;
 #if (ORIG_DTYPE_Q == DT_FLOAT8_E4M3FN)
     if constexpr (quantMode == A8C8_Q_FP8_E4M3_PER_TOKEN_HEAD_KV_FP8_E4M3_PER_TENSOR) {
         quant_flash_mla_fp8<fp8_e4m3fn_t, bfloat16_t, inOutLayoutType, KvLayoutType, hasAttenMask, config, isFd>(
-            query, key, qDescale, kDescale, blockTable, cacheSeqLens, cuSeqLensQ, sequsedQ, attnMask, metadata, attnOut,
-            softmaxLse, workspace, tiling);
+            queryGm, key, qDescale, kDescale, blockTable, cacheSeqLens, cuSeqLensQ, sequsedQ, attnMask, metadata,
+            attnOut, softmaxLse, workspace, tiling);
     }
 #elif (ORIG_DTYPE_Q == DT_HIFLOAT8)
     // MLA HIF8全量化: 复用fp8模板(hifloat8_t实例化), P矩阵cast在vec块内按INPUT_T分支
     if constexpr (quantMode == A8C8_Q_HIF8_PER_TOKEN_HEAD_KV_HIF8_PER_TENSOR) {
         quant_flash_mla_fp8<hifloat8_t, bfloat16_t, inOutLayoutType, KvLayoutType, hasAttenMask, config, isFd>(
-            query, key, qDescale, kDescale, blockTable, cacheSeqLens, cuSeqLensQ, sequsedQ, attnMask, metadata, attnOut,
-            softmaxLse, workspace, tiling);
+            queryGm, key, qDescale, kDescale, blockTable, cacheSeqLens, cuSeqLensQ, sequsedQ, attnMask, metadata,
+            attnOut, softmaxLse, workspace, tiling);
     }
 #endif
     AscendC::SetCtrlSpr<GLOBAL_OVERFLOW_MODE_CTRL, GLOBAL_OVERFLOW_MODE_CTRL>(globalOriOverflowMode);
