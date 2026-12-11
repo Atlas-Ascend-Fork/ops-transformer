@@ -60,9 +60,7 @@ uint32_t QuantFlashMlaMetadataCpuKernel::Compute(CpuKernelContext& ctx)
         if (!success) {
             return KERNEL_STATUS_PARAM_INVALID;
         }
-        // needInit精确判定(读值), 作为最终裁决写入HEAD_NEED_INIT_OUTPUT
-        needInitOutput_ = CheckNeedInitOutput();
-        splitRes.needInitOutput = needInitOutput_ ? 1U : 0U;
+        // metadata 只输出 device 依赖的分核结果; needInit 等静态/其他语义由主算子 runtime 处理
 
         int32_t dimNum = 0;
         int64_t rowSize = 0;

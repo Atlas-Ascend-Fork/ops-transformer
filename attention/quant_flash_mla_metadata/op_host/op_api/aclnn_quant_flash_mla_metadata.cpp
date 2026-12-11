@@ -15,6 +15,7 @@
 
 #include "l0_quant_flash_mla_metadata.h"
 #include <cstring>
+#include "../qfmla_core_cap.h"
 #include "aclnn/aclnn_base.h"
 #include "aclnn_kernels/contiguous.h"
 #include "acl/acl_rt.h"
@@ -105,6 +106,25 @@ aclnnStatus aclnnQuantFlashMlaMetadataGetWorkspaceSize(const aclTensor* cacheSeq
         return ACLNN_ERR_PARAM_INVALID;
     }
     const char* socVersion = npuInfo.GetSocLongVersion().c_str();
+
+    // 限制分核数上限, 与主算子 host tiling 使用同一估算函数: 主算子按该值设置 blockDim,
+    // 本算子按该值限制 coreNum, 保证 usedCoreNum <= blockDim。小规模 decode 场景下
+    // 启动核数过多会带来大量无收益的 block 调度/跨核同步开销。
+    // 该估算仅适用于 arch22(DAV_2201): A5(DAV_3510/DAV_9201)走 SectionStreamK, 主算子
+    // 不限制 blockDim, 若在此处缩小核数会与主算子启动核数不一致。
+    if (npuInfo.GetCurNpuArch() == NpuArch::DAV_2201) {
+        // 估算输入必须与主算子 CalcNumBlocks 完全一致: TND 下 max_seqlen_q 契约上被忽略,
+        // 主算子固定用兜底值, 这里同样固定传 -1, 避免同一 attr 在两侧算出不同核数。
+        const bool isTnd = (strcmp(layoutQ, "TND") == 0);
+        const int64_t s1ForCap = isTnd ? -1 : maxSeqlenQ;
+        const int64_t batchForCap = (cacheSeqlens != nullptr) ? cacheSeqlens->GetViewShape().GetDim(0) : 0;
+        const uint32_t coreCap =
+            qfmla_arch22::CalcQfmlaCoreCap(aicCoreNum, batchForCap, s1ForCap, numHeadsQ, maxSeqlenKv);
+        if (coreCap > 0U && coreCap < aicCoreNum) {
+            aivCoreNum = coreCap * (aivCoreNum / aicCoreNum);
+            aicCoreNum = coreCap;
+        }
+    }
 
     constexpr int64_t DIM_ONE = 1;
     constexpr int64_t DIM_TWO = 2;

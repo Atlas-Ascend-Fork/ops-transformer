@@ -57,43 +57,20 @@ struct Arch22FdRecord {
     uint32_t workspaceIdx = 0;
 };
 
+// 仅保留依赖 device 数据的调度结果; 静态参数由 host tiling 或 kernel 常量提供.
 struct Arch22ScheduleResult {
     uint32_t balanceMode = 0;
     bool splitKVFlag = false;
     uint32_t kvSplitPart = 0;
     uint32_t fdBalanceFlag = 0;
     uint32_t sInnerSize = 0;
-    uint32_t sInnerSizeAlign = 0;
-    uint32_t sInnerLoopTimes = 0;
-    uint32_t sInnerSizeTail = 0;
-    uint32_t s1SplitSize = 0;
-    uint32_t groupSplitSize = 0;
-    uint32_t gOuter = 1;
-    uint32_t s1Outer = 1;
     uint32_t usedCoreNum = 0;
-    uint32_t sInnerLoopSize = 0;
-    uint32_t maxActualseq = 0;
-    bool hasZeroActualseq = false;
-    bool isSameActualseq = true;
-    uint64_t qSeqSquareSum = 0;
     uint32_t qSeqSize = 1;
     uint32_t tSeqSize = 0;
-    uint32_t seqSize = 0;
-    uint32_t coreNum = 0;
-    uint32_t actualLenQDims = 0;
-    uint32_t actualLenDims = 0;
-    int32_t maskMode = 0; // mask_mode
-    uint32_t blockSize = 128;
-    uint32_t numHeadsQ = 0;
-    uint32_t numHeadsKv = 1;
-    uint32_t nNumOfQInOneGroup = 1;
-    uint32_t batchSize = 0;
-    uint32_t outputLayout = 0;
-    uint32_t kvLayout = 0;
-    uint32_t needInitOutput = 0;
-    std::vector<Arch22FaCoreRecord> faRecords;
+    uint32_t sInnerLoopSize = 0;
     uint32_t tndFDCoreArrLen = 0;
     uint32_t usedVecNumOfFd = 0;
+    std::vector<Arch22FaCoreRecord> faRecords;
     std::vector<Arch22FdRecord> fdRecords;
 };
 

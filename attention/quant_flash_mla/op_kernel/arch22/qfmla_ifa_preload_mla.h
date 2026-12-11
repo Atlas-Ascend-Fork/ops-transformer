@@ -403,8 +403,6 @@ protected:
         uint32_t kvSplitPart;
         uint32_t fdMode;
         uint32_t sInnerSize;
-        uint32_t s1SplitSize;
-        uint32_t groupSplitSize;
         uint32_t usedCoreNum;
         uint32_t qSeqSize;
         uint32_t tSeqSize;
@@ -418,6 +416,9 @@ protected:
     GlobalTensor<int32_t> metadataGm_;
     bool metaBalanceMode_ = false;
     bool metaSplitKVFlag_ = false;
+    bool metaHeadRead_ = false;
+    // blockDim 恒为 aicNum, metadata 的 usedCoreNum 可能更小; 空跑核提前退出, 只保留 SyncAll
+    bool idleCore_ = false;
     uint32_t metaFdMode_ = 0U;
     uint32_t metaFdBArr_[qfmla_arch22::ARCH22_MAX_FD_RECORDS] = {};
     uint32_t metaFdS1Arr_[qfmla_arch22::ARCH22_MAX_FD_RECORDS] = {};
@@ -664,7 +665,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     softmaxLseFlag = tilingData->baseParams.softmaxLseFlag;
 
     maxBlockNumPerBatch = tilingData->baseParams.maxBlockNumPerBatch;
-    kvCacheBlockSize = tilingData->baseParams.blockSize;
+    // arch22 int8 MLA 特定场景: PA_NZ 的 blockSize 固定 128(metadata AICPU 侧已固化),
+    // kernel 直接写死, 不再依赖 host/metadata tiling 传递.
+    kvCacheBlockSize = 128U;
     outputLayout = static_cast<LAYOUT>(tilingData->baseParams.outputLayout);
     tndSgBasicSize = s1SizeSub * gSize;
     // flashdecode新增结构体
@@ -686,8 +689,6 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
         usedCoreNum = metaHead_.usedCoreNum;
         splitKVNum = metaHead_.kvSplitPart;
         sInnerLoopSize = metaHead_.sInnerLoopSize;
-        gSizeSub = metaHead_.groupSplitSize;
-        s1SizeSub = metaHead_.s1SplitSize;
         qSeqSize = metaHead_.qSeqSize;
         tSeqSize = metaHead_.tSeqSize;
         gOuter = (gSize + gSizeSub - 1) / gSizeSub;
@@ -705,22 +706,34 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
 template <typename IFAT, const bool METADATA_MODE_FLAG>
 __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::ReadArch22MetaHead()
 {
+    if (metaHeadRead_) {
+        return;
+    }
+    metaHeadRead_ = true;
     using namespace qfmla_arch22;
-    metaHead_.balanceMode = metadataGm_.GetValue(ARCH22_HEAD_BALANCE_MODE);
-    metaHead_.splitKVFlag = metadataGm_.GetValue(ARCH22_HEAD_SPLIT_KV_FLAG);
-    metaHead_.kvSplitPart = metadataGm_.GetValue(ARCH22_HEAD_KV_SPLIT_PART);
-    metaHead_.fdMode = metadataGm_.GetValue(ARCH22_HEAD_FD_MODE);
-    metaHead_.sInnerSize = metadataGm_.GetValue(ARCH22_HEAD_S_INNER_SIZE);
-    metaHead_.s1SplitSize = metadataGm_.GetValue(ARCH22_HEAD_S1_SPLIT_SIZE);
-    metaHead_.groupSplitSize = metadataGm_.GetValue(ARCH22_HEAD_GROUP_SPLIT_SIZE);
-    metaHead_.usedCoreNum = metadataGm_.GetValue(ARCH22_HEAD_USED_CORE_NUM);
-    metaHead_.qSeqSize = metadataGm_.GetValue(ARCH22_HEAD_Q_SEQ_SIZE);
-    metaHead_.tSeqSize = metadataGm_.GetValue(ARCH22_HEAD_T_SEQ_SIZE);
-    metaHead_.sInnerLoopSize = metadataGm_.GetValue(ARCH22_HEAD_S_INNER_LOOP_SIZE);
-    metaHead_.tndFdCoreArrLen = metadataGm_.GetValue(ARCH22_HEAD_TND_FD_CORE_ARR_LEN);
-    metaHead_.usedVecNumFd = metadataGm_.GetValue(ARCH22_HEAD_USED_VEC_NUM_FD);
-    metaHead_.fdRecordNum = metadataGm_.GetValue(ARCH22_HEAD_FD_RECORD_NUM);
-    metaHead_.faRecordNum = metadataGm_.GetValue(ARCH22_HEAD_FA_RECORD_NUM);
+    // 头部 16 字(64B)一次性搬到栈上再解析：原先逐字段 GetValue 是 13 次串行标量 GM 读，
+    // 每个 block 都要执行一遍，实测在主算子耗时里占 10us 以上。
+    uint32_t headBuf[ARCH22_HEAD_SIZE];
+#ifdef ASCENDC_CPU_DEBUG
+    for (uint32_t i = 0U; i < ARCH22_HEAD_SIZE; i++) {
+        headBuf[i] = metadataGm_.GetValue(i);
+    }
+#else
+    copy_data_align64((uint8_t*)headBuf, (__gm__ uint8_t*)metadataGm_.GetPhyAddr(), sizeof(headBuf));
+#endif
+    metaHead_.balanceMode = headBuf[ARCH22_HEAD_BALANCE_MODE];
+    metaHead_.splitKVFlag = headBuf[ARCH22_HEAD_SPLIT_KV_FLAG];
+    metaHead_.kvSplitPart = headBuf[ARCH22_HEAD_KV_SPLIT_PART];
+    metaHead_.fdMode = headBuf[ARCH22_HEAD_FD_MODE];
+    metaHead_.sInnerSize = headBuf[ARCH22_HEAD_S_INNER_SIZE];
+    metaHead_.usedCoreNum = headBuf[ARCH22_HEAD_USED_CORE_NUM];
+    metaHead_.qSeqSize = headBuf[ARCH22_HEAD_Q_SEQ_SIZE];
+    metaHead_.tSeqSize = headBuf[ARCH22_HEAD_T_SEQ_SIZE];
+    metaHead_.sInnerLoopSize = headBuf[ARCH22_HEAD_S_INNER_LOOP_SIZE];
+    metaHead_.tndFdCoreArrLen = headBuf[ARCH22_HEAD_TND_FD_CORE_ARR_LEN];
+    metaHead_.usedVecNumFd = headBuf[ARCH22_HEAD_USED_VEC_NUM_FD];
+    metaHead_.fdRecordNum = headBuf[ARCH22_HEAD_FD_RECORD_NUM];
+    metaHead_.faRecordNum = headBuf[ARCH22_HEAD_FA_RECORD_NUM];
 
     metaBalanceMode_ = (metaHead_.balanceMode != 0);
     metaSplitKVFlag_ = (metaHead_.splitKVFlag != 0);
@@ -731,9 +744,17 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     const uint32_t fdBase = ARCH22_HEAD_SIZE + metaHead_.faRecordNum * ARCH22_FA_RECORD_SIZE;
     for (uint32_t i = 0U; i < fdRecordNum; i++) {
         const uint32_t rec = fdBase + i * ARCH22_FD_RECORD_SIZE;
-        metaFdBArr_[i] = metadataGm_.GetValue(rec + ARCH22_FD_B_IDX);
-        metaFdS1Arr_[i] = metadataGm_.GetValue(rec + ARCH22_FD_S1_IDX);
-        metaFdKvSplitArr_[i] = metadataGm_.GetValue(rec + ARCH22_FD_KV_SPLIT_NUM);
+        uint32_t recBuf[ARCH22_FD_RECORD_SIZE];
+#ifdef ASCENDC_CPU_DEBUG
+        for (uint32_t j = 0U; j < ARCH22_FD_RECORD_SIZE; j++) {
+            recBuf[j] = metadataGm_.GetValue(rec + j);
+        }
+#else
+        copy_data_align64((uint8_t*)recBuf, (__gm__ uint8_t*)(metadataGm_.GetPhyAddr() + rec), sizeof(recBuf));
+#endif
+        metaFdBArr_[i] = recBuf[ARCH22_FD_B_IDX];
+        metaFdS1Arr_[i] = recBuf[ARCH22_FD_S1_IDX];
+        metaFdKvSplitArr_[i] = recBuf[ARCH22_FD_KV_SPLIT_NUM];
     }
 }
 
@@ -1083,6 +1104,15 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     tilingData = tiling;
     if constexpr (METADATA_MODE) {
         metadataGm_.SetGlobalBuffer((__gm__ int32_t*)metadata);
+        // blockDim 恒为 aicNum(20), 而 metadata 的 usedCoreNum 可能远小于它(实测 decode=8 / BSH=4)。
+        // 先只读 64B 头部判断本核是否参与计算: 空跑核直接跳过队列/workspace/matmul service 等
+        // 全部初始化, 只保留 Process 末尾的 SyncAll, 避免空跑核的固定开销拖长 kernel 时长。
+        ReadArch22MetaHead();
+        usedCoreNum = metaHead_.usedCoreNum;
+        if (aiCoreIdx >= usedCoreNum) {
+            idleCore_ = true;
+            return;
+        }
     }
 
     InitTilingData();
@@ -1312,17 +1342,34 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
         if (metaBalanceMode_) {
             const uint32_t faBase = qfmla_arch22::ARCH22_HEAD_SIZE + aiCoreIdx * qfmla_arch22::ARCH22_FA_RECORD_SIZE;
             if (coreUsed) {
-                bEnd = metadataGm_.GetValue(faBase + qfmla_arch22::ARCH22_FA_B_END);
-                s1OuterIdxEnd = metadataGm_.GetValue(faBase + qfmla_arch22::ARCH22_FA_S1_OUTER_END);
-                s2End = metadataGm_.GetValue(faBase + qfmla_arch22::ARCH22_FA_S2_END);
+                uint32_t faBuf[qfmla_arch22::ARCH22_FA_RECORD_SIZE];
+#ifdef ASCENDC_CPU_DEBUG
+                for (uint32_t j = 0U; j < qfmla_arch22::ARCH22_FA_RECORD_SIZE; j++) {
+                    faBuf[j] = metadataGm_.GetValue(faBase + j);
+                }
+#else
+                copy_data_align64((uint8_t*)faBuf, (__gm__ uint8_t*)(metadataGm_.GetPhyAddr() + faBase), sizeof(faBuf));
+#endif
+                bEnd = faBuf[qfmla_arch22::ARCH22_FA_B_END];
+                s1OuterIdxEnd = faBuf[qfmla_arch22::ARCH22_FA_S1_OUTER_END];
+                s2End = faBuf[qfmla_arch22::ARCH22_FA_S2_END];
                 if (aiCoreIdx != 0) {
                     const uint32_t faPrev = faBase - qfmla_arch22::ARCH22_FA_RECORD_SIZE;
-                    bEndPrev = metadataGm_.GetValue(faPrev + qfmla_arch22::ARCH22_FA_B_END);
-                    s1OuterIdxEndPrev = metadataGm_.GetValue(faPrev + qfmla_arch22::ARCH22_FA_S1_OUTER_END);
-                    s2EndPrev = metadataGm_.GetValue(faPrev + qfmla_arch22::ARCH22_FA_S2_END);
+                    uint32_t faPrevBuf[qfmla_arch22::ARCH22_FA_RECORD_SIZE];
+#ifdef ASCENDC_CPU_DEBUG
+                    for (uint32_t j = 0U; j < qfmla_arch22::ARCH22_FA_RECORD_SIZE; j++) {
+                        faPrevBuf[j] = metadataGm_.GetValue(faPrev + j);
+                    }
+#else
+                    copy_data_align64((uint8_t*)faPrevBuf, (__gm__ uint8_t*)(metadataGm_.GetPhyAddr() + faPrev),
+                                      sizeof(faPrevBuf));
+#endif
+                    bEndPrev = faPrevBuf[qfmla_arch22::ARCH22_FA_B_END];
+                    s1OuterIdxEndPrev = faPrevBuf[qfmla_arch22::ARCH22_FA_S1_OUTER_END];
+                    s2EndPrev = faPrevBuf[qfmla_arch22::ARCH22_FA_S2_END];
                 }
                 GetTNDAxisStartId(bStart, n2Start, s1OuterIdxStart, s2Start, bEnd, n2End, s1OuterIdxEnd, s2End);
-                coreStartKVSplitPos = metadataGm_.GetValue(faBase + qfmla_arch22::ARCH22_FA_START_KV_SPLIT_POS);
+                coreStartKVSplitPos = faBuf[qfmla_arch22::ARCH22_FA_START_KV_SPLIT_POS];
             }
             tndFDCoreArrLen = metaHead_.tndFdCoreArrLen;
             if (tmpBlockIdx < tndFDCoreArrLen) {
@@ -1340,8 +1387,16 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
             } else if (coreUsed) {
                 const uint32_t faBase =
                     qfmla_arch22::ARCH22_HEAD_SIZE + aiCoreIdx * qfmla_arch22::ARCH22_FA_RECORD_SIZE;
-                const uint32_t sIdxStart = metadataGm_.GetValue(faBase + qfmla_arch22::ARCH22_FA_S_IDX_START);
-                const uint32_t sIdxEnd = metadataGm_.GetValue(faBase + qfmla_arch22::ARCH22_FA_S_IDX_END);
+                uint32_t faBuf[qfmla_arch22::ARCH22_FA_RECORD_SIZE];
+#ifdef ASCENDC_CPU_DEBUG
+                for (uint32_t j = 0U; j < qfmla_arch22::ARCH22_FA_RECORD_SIZE; j++) {
+                    faBuf[j] = metadataGm_.GetValue(faBase + j);
+                }
+#else
+                copy_data_align64((uint8_t*)faBuf, (__gm__ uint8_t*)(metadataGm_.GetPhyAddr() + faBase), sizeof(faBuf));
+#endif
+                const uint32_t sIdxStart = faBuf[qfmla_arch22::ARCH22_FA_S_IDX_START];
+                const uint32_t sIdxEnd = faBuf[qfmla_arch22::ARCH22_FA_S_IDX_END];
                 bn2LoopTimes = sIdxEnd - sIdxStart;
                 beforeBlockSplitBn2Nums = sIdxStart;
             }
@@ -4171,10 +4226,18 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
                 qfmla_arch22::ARCH22_HEAD_SIZE + metaHead_.faRecordNum * qfmla_arch22::ARCH22_FA_RECORD_SIZE;
             for (uint32_t i = 0U; i < usedVecNumFd; i++) {
                 const uint32_t rec = fdBase + i * qfmla_arch22::ARCH22_FD_RECORD_SIZE;
-                gS1SplitNumOfFdHead[i] = metadataGm_.GetValue(rec + qfmla_arch22::ARCH22_FD_S1_SPLIT_NUM);
-                gS1LastPartSizeOfFdHead[i] = metadataGm_.GetValue(rec + qfmla_arch22::ARCH22_FD_S1_LAST_PART_SIZE);
-                gS1IdxEndOfFdHead[i] = metadataGm_.GetValue(rec + qfmla_arch22::ARCH22_FD_S1_IDX_END);
-                gS1IdxEndOfFdHeadSplit[i] = metadataGm_.GetValue(rec + qfmla_arch22::ARCH22_FD_S1_IDX_END_SPLIT);
+                uint32_t recBuf[qfmla_arch22::ARCH22_FD_RECORD_SIZE];
+#ifdef ASCENDC_CPU_DEBUG
+                for (uint32_t j = 0U; j < qfmla_arch22::ARCH22_FD_RECORD_SIZE; j++) {
+                    recBuf[j] = metadataGm_.GetValue(rec + j);
+                }
+#else
+                copy_data_align64((uint8_t*)recBuf, (__gm__ uint8_t*)(metadataGm_.GetPhyAddr() + rec), sizeof(recBuf));
+#endif
+                gS1SplitNumOfFdHead[i] = recBuf[qfmla_arch22::ARCH22_FD_S1_SPLIT_NUM];
+                gS1LastPartSizeOfFdHead[i] = recBuf[qfmla_arch22::ARCH22_FD_S1_LAST_PART_SIZE];
+                gS1IdxEndOfFdHead[i] = recBuf[qfmla_arch22::ARCH22_FD_S1_IDX_END];
+                gS1IdxEndOfFdHeadSplit[i] = recBuf[qfmla_arch22::ARCH22_FD_S1_IDX_END_SPLIT];
             }
             fdParams = {metaFdBArr_,
                         metaFdS1Arr_,
@@ -4241,6 +4304,15 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
 template <typename IFAT, const bool METADATA_MODE_FLAG>
 __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::Process()
 {
+    if constexpr (METADATA_MODE) {
+        // 空跑核: 未做任何初始化, 仅保留与计算核配对的 SyncAll(与下方 superkernel 分支一致)
+        if (idleCore_) {
+            if (metaSplitKVFlag_) {
+                SyncAll();
+            }
+            return;
+        }
+    }
     // usedCoreNum: 使用的总核数
     if (aiCoreIdx < usedCoreNum) {
         if ASCEND_IS_AIV {
