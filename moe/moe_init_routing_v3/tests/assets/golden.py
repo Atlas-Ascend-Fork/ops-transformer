@@ -301,14 +301,12 @@ def _moe_init_routing_v3_numpy(
         expanded_scale = None
         valid_num = min(actual_expert_total_num, x_out_num)
         gathered_x = x[sorted_expert_indices[:valid_num] // k, :]
-        # 文档公式: quantResult = round(x*scale + offset)，scale/offset 为 FLOAT32，
-        # 计算全程保持 FLOAT32 精度（与 A2/A3 及 arch35 kernel 实现一致），不降 FP16。
-        x_fp32 = gathered_x.astype(numpy.float32)
-        scale_val = scale.astype(numpy.float32)[0]
-        offset_val = numpy.float32(0)
+        x_fp16 = gathered_x.astype(numpy.float16)
+        scale_val = scale.astype(numpy.float16)[0]
+        offset_val = numpy.float16(0)
         if offset is not None:
-            offset_val = offset.astype(numpy.float32)[0]
-        expanded_x = x_fp32 * scale_val
+            offset_val = offset.astype(numpy.float16)[0]
+        expanded_x = x_fp16 * scale_val
         expanded_x = expanded_x + offset_val
         expanded_x = numpy.rint(expanded_x)
         expanded_x = numpy.clip(expanded_x, -128, 127)
