@@ -87,7 +87,21 @@ struct MteRingReuseBuffers {
     __gm__ int32_t* gmm1ConsumedEpoch = nullptr;
     __gm__ int32_t* gmm1ConsumedRowTiles = nullptr;
     __gm__ int32_t* gmm2ConsumedTileCountByMGroup = nullptr;
+    __gm__ int32_t* gmm2InputReadCountByMGroup = nullptr;
     uint64_t rows = 0U;
+};
+
+// 每个槽保存提交时的通知地址，跨专家推进后仍能发布到原 tile。
+struct ActivationTileCompletion {
+    __gm__ int32_t* inputReady = nullptr;
+    __gm__ int32_t* consumedEpoch = nullptr;
+    __gm__ int32_t* consumedRowTiles = nullptr;
+    int32_t nextEpoch = 0;
+    bool pending = false;
+};
+
+struct ActivationStorePipeline {
+    ActivationTileCompletion slots[DOUBLE_BUFFER]{};
 };
 #endif
 
@@ -106,6 +120,7 @@ struct GMMAddrInfo {
     uint32_t gmm2CombineLogicalCoreCount = 0U;
 #ifdef MEGA_MOE_ARCH35_DEVICE
     MteRingReuseBuffers ringReuse{};
+    ActivationStorePipeline* activationStores = nullptr;
     uint64_t gmm1LogicalPaddedRow = 0U;
     uint64_t gmm2LogicalPaddedRow = 0U;
     __gm__ int32_t* gmm2ReadyTileCountByMGroup = nullptr;

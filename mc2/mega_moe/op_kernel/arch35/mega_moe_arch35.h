@@ -339,9 +339,10 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::InitMoeRingReuseBuffers
         workspace.layout.mte.sync.gmm1ConsumedEpoch.template get_ptr<int32_t>(workspace.base),
         workspace.layout.mte.sync.gmm1ConsumedRowTiles.template get_ptr<int32_t>(workspace.base),
         workspace.layout.mte.sync.gmm2ConsumedTileCountByMGroup.template get_ptr<int32_t>(workspace.base),
+        workspace.layout.mte.sync.gmm2InputReadCountByMGroup.template get_ptr<int32_t>(workspace.base),
         gmmExecutionConfig_.ring.rows};
     const auto& compute = params_.tilingData->compute;
-    if (UseMGroupCombine(compute)) {
+    if (IsFullRowCombineEnabled(compute)) {
         gmmAddrInfo.gmm2ReadyTileCountByMGroup =
             workspace.layout.mte.sync.gmm2ReadyTileCountByMGroup.template get_ptr<int32_t>(workspace.base);
         gmmAddrInfo.gmm2OutputRingRows = compute.ring.gmm2 ? compute.ring.rows : 0U;
@@ -556,30 +557,22 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::DispatchBuffInit()
         Ops::Base::CeilAlign(static_cast<int64_t>(bufferConfig.routeItemsPerBatch) * static_cast<int64_t>(indexBytes),
                              static_cast<int64_t>(ALIGN_32));
     scratch.validTopkIndexTensor = {reinterpret_cast<__ubuf__ uint8_t*>(validTopkIndexTensorAddr), indexBytes};
-    /*
-     * 路由批次 Tensor 后放置 copyTmp 环形缓冲区，专家计数 Tensor 后放置 32B metaInfo 环形缓冲区。
-     * Tensor 用途：CopyTokensAndMetaForDispatch 中的动态 dispatch 环形缓冲区，配合
-     * EVENT_ID0..EVENT_ID(bufferCount-1) 形成软流水；
-     * 只记基址：槽视图在热路径由 GetDispatchCopyBuffer 现场构造，
-     * Tensor 大小：bufferConfig.bufferCount 块（Host 自适应分配 2~6 槽，启动轮与稳态同用，不重新布局），
-     * 每块 tokenDispatchConfig_.quantTokenScaleAlignBytes；
-     * 量化路径为 Align256(token) + Align32(scale) + optional Align32(weight)，BF16 路径不含 scale 段。
-     * 该值与 host 预算中的每槽 copyBufferBytes 保持一致，故连续 ring 中每个槽位均保持 32B 对齐。
-     */
-    scratch.copyTmpBaseAddr = validTopkIndexTensorAddr + validTopkIndexTensorSize;
-    uint32_t expertTokenNumsOutTensorAddr =
-        scratch.copyTmpBaseAddr +
-        static_cast<uint32_t>(bufferConfig.bufferCount) * tokenDispatchConfig_.quantTokenScaleAlignBytes;
+    // 公共表位于搬运缓冲区之前，两种搬运方式只占用各自的一套槽。
+    uint32_t expertTokenNumsOutTensorAddr = validTopkIndexTensorAddr + validTopkIndexTensorSize;
     uint32_t expertTokenNumsOutTensorSize = Ops::Base::CeilAlign(
         static_cast<int64_t>(commonConfig_.moeExpertPerRank * sizeof(int32_t)), static_cast<int64_t>(ALIGN_32));
     scratch.expertTokenNumsOutTensor = reinterpret_cast<__ubuf__ int32_t*>(expertTokenNumsOutTensorAddr);
-    // Tensor 用途：CopyTokensAndMetaForDispatch 中的 metaInfo 环形缓冲区，逐 token 即时写入 GM；
-    // Tensor 大小：bufferCount * 32B，与 copyTmp 槽位和事件编号一一对应。
-    uint32_t metaInfoTensorAddr = expertTokenNumsOutTensorAddr + expertTokenNumsOutTensorSize;
-    uint32_t metaInfoTensorSize = static_cast<uint32_t>(bufferConfig.bufferCount) * INT32_PER_256B * sizeof(int32_t);
-    scratch.metaInfoTensor = reinterpret_cast<__ubuf__ int32_t*>(metaInfoTensorAddr);
-    scratch.dedupUbBaseAddr = static_cast<uint32_t>(Ops::Base::CeilAlign(
-        static_cast<uint64_t>(metaInfoTensorAddr + metaInfoTensorSize), static_cast<uint64_t>(ALIGN_512)));
+    scratch.copyTmpBaseAddr = expertTokenNumsOutTensorAddr + expertTokenNumsOutTensorSize;
+    uint32_t copyBufferBytes = static_cast<uint32_t>(bufferConfig.bufferCount) * bufferConfig.copyBufferBytes;
+    uint32_t metadataBytes = 0U;
+    if (!tokenDispatchConfig_.writeBatch) {
+        scratch.metaInfoTensor = reinterpret_cast<__ubuf__ int32_t*>(scratch.copyTmpBaseAddr + copyBufferBytes);
+        metadataBytes = static_cast<uint32_t>(bufferConfig.bufferCount) * INT32_PER_256B * sizeof(int32_t);
+    }
+    // 分批模式的 metadata 已在每个批槽内部，逐行模式则单独接在记录区之后。
+    scratch.dedupUbBaseAddr = static_cast<uint32_t>(
+        Ops::Base::CeilAlign(static_cast<uint64_t>(scratch.copyTmpBaseAddr + copyBufferBytes + metadataBytes),
+                             static_cast<uint64_t>(ALIGN_512)));
 }
 
 // A5 按原有模式保存前缀表，发布专家计数和准备完成标志。

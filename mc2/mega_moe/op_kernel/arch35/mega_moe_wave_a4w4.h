@@ -81,14 +81,13 @@ private:
 
     __aicore__ inline void RunGmm1ActivationForExpert(ExpertLoopState& state, GMMAddrInfo& gmmAddrInfo,
                                                       GmmRuntimeState& runtimeState, uint32_t tokenStartIndexInExpert,
-                                                      uint32_t sliceTokenCount, uint32_t gmm1TilesPerMGroup,
-                                                      Gmm1Context& context);
+                                                      uint32_t sliceTokenCount, Gmm1Context& context);
     __aicore__ inline ExpertTokenPosition DispatchFirstWave();
-    __aicore__ inline void DispatchNextWaveExpertSlice(ExpertTokenPosition& dispatchPosition,
-                                                       uint32_t& nextDispatchWaveMGroupCount);
+    __aicore__ inline void DispatchNextWave(ExpertTokenPosition& dispatchPosition);
     __aicore__ inline ExpertTokenRange ProcessNextDispatchAndCurrentGmm1(
         const ExpertTokenPosition& waveBeginPosition, ExpertTokenPosition& dispatchPosition, ExpertLoopState& gmm1State,
-        GMMAddrInfo& gmm1AddrInfo, GmmRuntimeState& runtimeState, uint32_t gmm1TilesPerMGroup);
+        GMMAddrInfo& gmm1AddrInfo, GmmRuntimeState& runtimeState, uint32_t gmm1TilesPerMGroup,
+        bool shouldDispatchNextWave);
     __aicore__ inline void ProcessCurrentWaveGmm2Loop(const ExpertTokenRange& waveRange, ExpertLoopState& gmm2State,
                                                       GMMAddrInfo& gmm2AddrInfo,
                                                       WaveCombineBufferConfig& combineBufferConfig,
@@ -107,14 +106,10 @@ private:
 template <TemplateMegaMoeA4W4WaveTypeClass>
 __aicore__ inline void MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::RunGmm1ActivationForExpert(
     ExpertLoopState& state, GMMAddrInfo& gmmAddrInfo, GmmRuntimeState& runtimeState, uint32_t tokenStartIndexInExpert,
-    uint32_t sliceTokenCount, uint32_t gmm1TilesPerMGroup, Gmm1Context& context)
+    uint32_t sliceTokenCount, Gmm1Context& context)
 {
     const auto& workspace = params_.workspace.layout;
     const auto& buffer = params_.workspace.base;
-    uint32_t problemTileCount = GetMGroupCountForRows(sliceTokenCount, GMM1_TILE_M) * gmm1TilesPerMGroup;
-    if (HandleWaveProblemWithoutWork(problemTileCount, gmmExecutionConfig_.blockJob, runtimeState.startBlockIdx)) {
-        return;
-    }
     const bool TopkWeightsPrefetch = params_.tilingData->isTopkWeightsPrefetch;
     UpdateMoeExpertGmm1GlobalBuffer<typename MoeQuantConfig::QuantStorageType, MoeWeightType,
                                     typename MoeQuantConfig::ActivationQuantOutType,
@@ -171,69 +166,72 @@ __aicore__ inline ExpertTokenPosition MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTyp
 }
 
 template <TemplateMegaMoeA4W4WaveTypeClass>
-__aicore__ inline void MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::DispatchNextWaveExpertSlice(
-    ExpertTokenPosition& dispatchPosition, uint32_t& nextDispatchWaveMGroupCount)
+__aicore__ inline void MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::DispatchNextWave(
+    ExpertTokenPosition& dispatchPosition)
 {
-    const auto& workspace = params_.workspace.layout;
-    const auto& buffer = params_.workspace.base;
     if constexpr (g_coreType == AIV) {
-        if (MegaMoeHardwarePolicy::GetSubBlockIdx() != 1U) {
-            return;
+        const auto& workspace = params_.workspace;
+        ExpertTokenRange waveRange{dispatchPosition, dispatchPosition};
+        uint32_t nextDispatchWaveMGroupCount = 0U;
+        while (IsPositionWithinWave(waveRange.end, nextDispatchWaveMGroupCount)) {
+            const auto expertRange = PlanNextExpertTokenRangeInWave<GMM1_TILE_M>(
+                workspace.layout.routing.recvCounts.get_ptr(workspace.base), countWorkspace_,
+                commonConfig_.moeExpertPerRank, mGroupsPerWave_, nextDispatchWaveMGroupCount, waveRange.end);
+            waveRange.end = expertRange.end;
         }
-        ExpertTokenRange nextExpertDispatchRange = PlanNextExpertTokenRangeInWave<GMM1_TILE_M>(
-            workspace.routing.recvCounts.get_ptr(buffer), countWorkspace_, commonConfig_.moeExpertPerRank,
-            mGroupsPerWave_, nextDispatchWaveMGroupCount, dispatchPosition);
-        // 规划完成后再判断是否得到有效专家 slice，调度函数本身不参与流程分支。
-        if (nextExpertDispatchRange.end.globalTokenIndex > nextExpertDispatchRange.begin.globalTokenIndex) {
-            // 当前 WAVE 的 Activation 可能覆盖 prefix UB；只恢复本专家 slice 所需的前缀。
-            ReloadDispatchCumsumRange(nextExpertDispatchRange.begin.expertIdx, nextExpertDispatchRange.begin.expertIdx);
+        if (waveRange.end.globalTokenIndex > waveRange.begin.globalTokenIndex) {
+            const uint32_t lastExpertIdx =
+                waveRange.end.tokenIndexInExpert == 0U ? waveRange.end.expertIdx - 1U : waveRange.end.expertIdx;
+            // 整轮恢复前缀并连续分核，ready 仍由底层按专家内 M 行组发布。
+            ReloadDispatchCumsumRange(waveRange.begin.expertIdx, lastExpertIdx);
             DispatchTokenRange<ActivationType, QuantScaleOutType, GMM1_TILE_M>(
                 params_.tilingData->isTopkWeightsPrefetch, params_.tilingData->topkIndexTypeBytes, tokenDispatchConfig_,
                 commonConfig_, gmmExecutionConfig_.blockJob, syncWorkspaceLayout_, params_, g_winRankAddr_,
-                tokenDispatchScratch_, nextExpertDispatchRange);
+                tokenDispatchScratch_, waveRange);
         }
-        // 有效 slice 完成 Dispatch，或仅跳过空专家后，提交本次规划的末尾位置。
-        dispatchPosition = nextExpertDispatchRange.end;
+        // 搬运完成后提交进度；仅跳过空专家时也需推进到规划末尾。
+        dispatchPosition = waveRange.end;
     }
 }
 
 template <TemplateMegaMoeA4W4WaveTypeClass>
 __aicore__ inline ExpertTokenRange MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::ProcessNextDispatchAndCurrentGmm1(
     const ExpertTokenPosition& waveBeginPosition, ExpertTokenPosition& dispatchPosition, ExpertLoopState& gmm1State,
-    GMMAddrInfo& gmm1AddrInfo, GmmRuntimeState& runtimeState, uint32_t gmm1TilesPerMGroup)
+    GMMAddrInfo& gmm1AddrInfo, GmmRuntimeState& runtimeState, uint32_t gmm1TilesPerMGroup, bool shouldDispatchNextWave)
 {
     // 波内复用 GMM1 的 L1 和事件，析构时归还给 GMM2。
     Gmm1Context context;
     ExpertTokenRange waveRange{waveBeginPosition, waveBeginPosition};
     uint32_t currentWaveMGroupCount = 0U;
-    bool currentWaveNeedsGmm1 = true;
-    uint32_t nextDispatchWaveMGroupCount = 0U;
-    bool nextWaveNeedsDispatch = false;
-    if constexpr (g_coreType == AIV) {
-        if (MegaMoeHardwarePolicy::GetSubBlockIdx() == 1U) {
-            nextWaveNeedsDispatch = IsPositionWithinWave(dispatchPosition, nextDispatchWaveMGroupCount);
+    if (MegaMoeHardwarePolicy::GetSubBlockIdx() == 1U && shouldDispatchNextWave) {
+        DispatchNextWave(dispatchPosition);
+    }
+    // AIV1 整轮发送，AIC/AIV0 独立推进当前计算；两侧在各自进入 GMM2 前完成本轮工作。
+    while (IsPositionWithinWave(waveRange.end, currentWaveMGroupCount)) {
+        if (waveRange.end.tokenIndexInExpert == 0U) {
+            this->template PrepareGmmExpertState<true>(gmm1State, waveRange.end.expertIdx);
+        }
+        uint32_t expertTokenCount = static_cast<uint32_t>(Get<M_VALUE>(gmm1State.problemShape));
+        uint32_t sliceTokenStartIndexInExpert = waveRange.end.tokenIndexInExpert;
+        uint32_t sliceTokenCount = AdvanceExpertTokenPositionInWave<GMM1_TILE_M>(expertTokenCount, mGroupsPerWave_,
+                                                                                 currentWaveMGroupCount, waveRange.end);
+        if (sliceTokenCount != 0U) {
+            const uint32_t problemTileCount = GetMGroupCountForRows(sliceTokenCount, GMM1_TILE_M) * gmm1TilesPerMGroup;
+            const auto& blockJob = gmmExecutionConfig_.blockJob;
+            if (MegaMoeHardwarePolicy::GetSubBlockIdx() == 1U) {
+                // AIV1 不执行 GMM1/激活，只推进与 AIC、AIV0 一致的分核游标。
+                runtimeState.startBlockIdx = (runtimeState.startBlockIdx + problemTileCount) % blockJob.totalJobs;
+            } else if (!SkipProblemWithoutWorkOnAllRoles(problemTileCount, blockJob, runtimeState.startBlockIdx)) {
+                RunGmm1ActivationForExpert(gmm1State, gmm1AddrInfo, runtimeState, sliceTokenStartIndexInExpert,
+                                           sliceTokenCount, context);
+            }
         }
     }
-    // 两侧进度可能不同：只有当前计算和下一 Wave 的 Dispatch 都结束后，才能切换到当前 Wave 的 GMM2。
-    while (currentWaveNeedsGmm1 || nextWaveNeedsDispatch) {
-        // AIV1 每轮先发送下一 Wave 的一个专家 slice，再处理当前 Wave 的一个专家 slice。
-        if (nextWaveNeedsDispatch) {
-            DispatchNextWaveExpertSlice(dispatchPosition, nextDispatchWaveMGroupCount);
-            nextWaveNeedsDispatch = IsPositionWithinWave(dispatchPosition, nextDispatchWaveMGroupCount);
-        }
-        if (currentWaveNeedsGmm1) {
-            if (waveRange.end.tokenIndexInExpert == 0U) {
-                this->template PrepareGmmExpertState<true>(gmm1State, waveRange.end.expertIdx);
-            }
-            uint32_t expertTokenCount = static_cast<uint32_t>(Get<M_VALUE>(gmm1State.problemShape));
-            uint32_t sliceTokenStartIndexInExpert = waveRange.end.tokenIndexInExpert;
-            uint32_t sliceTokenCount = AdvanceExpertTokenPositionInWave<GMM1_TILE_M>(
-                expertTokenCount, mGroupsPerWave_, currentWaveMGroupCount, waveRange.end);
-            if (sliceTokenCount != 0U) {
-                RunGmm1ActivationForExpert(gmm1State, gmm1AddrInfo, runtimeState, sliceTokenStartIndexInExpert,
-                                           sliceTokenCount, gmm1TilesPerMGroup, context);
-            }
-            currentWaveNeedsGmm1 = IsPositionWithinWave(waveRange.end, currentWaveMGroupCount);
+    if constexpr (g_coreType == AIV) {
+        if (gmm1AddrInfo.activationStores != nullptr) {
+            // GMM1 资源析构、GMM2 供权复用 UB 和事件前，收齐最后两个槽。
+            RetireActivationStore(*gmm1AddrInfo.activationStores, runtimeState.pingpongIdx);
+            RetireActivationStore(*gmm1AddrInfo.activationStores, 1U - runtimeState.pingpongIdx);
         }
     }
     return waveRange;
@@ -245,6 +243,9 @@ __aicore__ inline void MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::Process
     WaveCombineBufferConfig& combineBufferConfig, uint32_t& combineRowSequence,
     const typename MegaMoeBase::A8W4BlockContext& context)
 {
+    const auto& blockJob = gmmExecutionConfig_.blockJob;
+    const bool isFullRowCombineEnabled = IsFullRowCombineEnabled(params_.tilingData->compute);
+    const uint32_t nTiles = Ops::Base::CeilDiv(commonConfig_.tokenHiddenDim, static_cast<uint32_t>(L1_TILE_N));
     uint32_t waveGmm2ExpertEndExclusive = waveRange.end.expertIdx + (waveRange.end.tokenIndexInExpert == 0U ? 0U : 1U);
     for (uint32_t expertIdx = waveRange.begin.expertIdx; expertIdx < waveGmm2ExpertEndExclusive; ++expertIdx) {
         uint32_t sliceTokenStartIndexInExpert =
@@ -257,6 +258,28 @@ __aicore__ inline void MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::Process
             expertIdx == waveRange.end.expertIdx ? waveRange.end.tokenIndexInExpert : expertTokenCount;
         uint32_t sliceTokenCount = sliceTokenEndIndexInExpert - sliceTokenStartIndexInExpert;
         if (sliceTokenCount != 0U) {
+            const uint32_t problemTileCount = GetMGroupCountForRows(sliceTokenCount, GMM1_TILE_M) * nTiles;
+            // 行组路径在完整地址准备前统一跳过无 tile 的计算、供权和消费调用。
+            if (isFullRowCombineEnabled &&
+                SkipProblemWithoutWorkOnAllRoles(problemTileCount, blockJob, startBlockIdx_)) {
+                continue;
+            }
+            if (isFullRowCombineEnabled && MegaMoeHardwarePolicy::GetSubBlockIdx() == 1U &&
+                !params_.tilingData->compute.ring.gmm2 && (sliceTokenCount - 1U) % GMM1_TILE_M + 1U < nTiles) {
+                // 线性短尾可能有 tile 却无 token 行；环形消费者仍须参与消费计数。
+                GmmKernel::BlockScheduler scheduler(
+                    {sliceTokenCount, commonConfig_.tokenHiddenDim, 0},
+                    GmmKernel::BlockScheduler::Params{
+                        asc::te::make_coord(static_cast<int64_t>(GMM1_TILE_M), static_cast<int64_t>(L1_TILE_N))});
+                const uint32_t firstTile =
+                    (blockJob.jobIndex < startBlockIdx_ ? blockJob.jobIndex + blockJob.totalJobs : blockJob.jobIndex) -
+                    startBlockIdx_;
+                if (!GmmKernel::HasFullRowCombineWork(scheduler, firstTile, problemTileCount, blockJob.totalJobs,
+                                                      nTiles)) {
+                    startBlockIdx_ = (startBlockIdx_ + problemTileCount) % blockJob.totalJobs;
+                    continue;
+                }
+            }
             uint64_t sliceGlobalEndIndex =
                 static_cast<uint64_t>(gmm2State.globalTokenStartIndex) + sliceTokenEndIndexInExpert;
             bool isFinalCombine = waveRange.end.expertIdx >= commonConfig_.moeExpertPerRank &&
@@ -314,10 +337,9 @@ __aicore__ inline void MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::SyncBef
  * 按专家顺序将 token 划分为连续 Wave。Wave 以 256 行 M group 为单位，根据 GMM1 的 N tile 数
  * 控制总负载；空间不足时可在专家内部切分，但同一 Wave 的 GMM1 和 GMM2 始终处理相同的 token 范围。
  *
- * Dispatch 预取用于提前准备下一 Wave 的 GMM1 输入。启动阶段先 Dispatch 第一个完整 Wave；稳态阶段
- * 由 AIV1 按专家 slice 交替执行下一 Wave 的 Dispatch 和当前 Wave 的 Activation，同时 AIC/AIV0 执行当前
- * Wave 的 GMM1。整 Wave 与专家 slice 都向 DispatchTokenRange 传入显式 [begin, end) 范围。当前 Wave
- * 完成后执行其 GMM2/Combine，再切换到已经准备好的下一 Wave。
+ * 普通路径由 AIV1 在首个 Combine 前分发三个 Wave，随后每轮最多补发一个下一 Wave，再消费当前 Wave。
+ * 各轮 Dispatch 按完整 Wave 一次分核，AIC/AIV0 独立执行当前 Wave 的 GMM1/激活和 GMM2。
+ * 去重、量化等其他协议保留原来的预取轮数；ready 和环形复用检查仍沿用底层实现。
  */
 template <TemplateMegaMoeA4W4WaveTypeClass>
 __aicore__ inline void MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::ProcessMoeExpertStages(
@@ -340,6 +362,10 @@ __aicore__ inline void MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::Process
     GMMAddrInfo gmm2AddrInfo{};
     InitMoeRingReuseBuffers(gmm1AddrInfo);
     InitMoeRingReuseBuffers(gmm2AddrInfo);
+    ActivationStorePipeline activationStores{};
+    if (g_coreType == AIV && MegaMoeHardwarePolicy::GetSubBlockIdx() == 0U && !topkWeightsPrefetch) {
+        gmm1AddrInfo.activationStores = &activationStores;
+    }
     if (topkWeightsPrefetch) {
         gmm1AddrInfo.gmm1ActivationSync = &gmm1ActivationSync;
     }
@@ -363,6 +389,13 @@ __aicore__ inline void MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::Process
 
     ExpertTokenPosition dispatchPosition = DispatchFirstWave();
     EnterSteadyDispatch();
+    const bool startupPrefetch =
+        IsFullRowCombineEnabled(params_.tilingData->compute) && params_.tilingData->compute.dedupMode == 0;
+    if (MegaMoeHardwarePolicy::GetSubBlockIdx() == 1U && startupPrefetch) {
+        for (uint32_t wave = 1U; wave < WAVE_STARTUP_DISPATCH_COUNT; ++wave) {
+            DispatchNextWave(dispatchPosition);
+        }
+    }
     ExpertTokenPosition gmm1Position{};
     const bool considerTail = this->UseBalancedTailRotation();
     Gmm1TailRotation::WaveHistory tailHistory{};
@@ -370,8 +403,9 @@ __aicore__ inline void MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::Process
         const uint32_t shift =
             considerTail ? this->Gmm1TailShift(tailHistory, gmm1Position, mGroupsPerWave_, gmm1TilesPerMGroup) : 0U;
         startBlockIdx_ = Gmm1TailRotation::AdvanceCore(startBlockIdx_, shift, countWorkspace_.blockNum);
-        ExpertTokenRange waveRange = ProcessNextDispatchAndCurrentGmm1(
-            gmm1Position, dispatchPosition, gmm1State, gmm1AddrInfo, gmm1RuntimeState, gmm1TilesPerMGroup);
+        ExpertTokenRange waveRange =
+            ProcessNextDispatchAndCurrentGmm1(gmm1Position, dispatchPosition, gmm1State, gmm1AddrInfo, gmm1RuntimeState,
+                                              gmm1TilesPerMGroup, !startupPrefetch || gmm1Count != 0U);
         // GMM2 前恢复原调度游标，AIV1 跳过 GMM1 的路径也需要恢复。
         startBlockIdx_ = Gmm1TailRotation::RestoreCore(startBlockIdx_, shift, countWorkspace_.blockNum);
         gmm1Position = waveRange.end;

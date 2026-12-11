@@ -103,6 +103,7 @@ static void ExpectDisjointBoundedRegionsForModes(bool quantized)
                     w.mte.sync.gmm2Ready.sizeBytes + w.mte.sync.sharedGmm2Tiles.sizeBytes +
                     w.mte.sync.sharedGmm2TileProgressByCube.sizeBytes + w.mte.sync.gmm1ConsumedEpoch.sizeBytes +
                     w.mte.sync.gmm1ConsumedRowTiles.sizeBytes + w.mte.sync.gmm2ConsumedTileCountByMGroup.sizeBytes +
+                    w.mte.sync.gmm2InputReadCountByMGroup.sizeBytes + w.mte.sync.gmm2ReadyTileCountByMGroup.sizeBytes +
                     w.urma.sync.combineCounters.sizeBytes + w.urma.sync.sharedGmm2Tiles.sizeBytes;
                 EXPECT_EQ(w.reset.flags.sizeBytes, liveFlagBytes);
                 std::vector<GmBuffer> regions{w.routed.gmm1Input.data,
@@ -124,6 +125,8 @@ static void ExpectDisjointBoundedRegionsForModes(bool quantized)
                                               w.mte.sync.gmm1ConsumedEpoch,
                                               w.mte.sync.gmm1ConsumedRowTiles,
                                               w.mte.sync.gmm2ConsumedTileCountByMGroup,
+                                              w.mte.sync.gmm2InputReadCountByMGroup,
+                                              w.mte.sync.gmm2ReadyTileCountByMGroup,
                                               w.mte.sync.sharedGmm2Tiles,
                                               w.mte.sync.dedupReady,
                                               w.mte.dedupRowDescriptors,
@@ -416,6 +419,7 @@ TEST(MegaMoeWorkspace, RingOwnershipIsAbsentForFullRowsAndOtherArchitectures)
         EXPECT_EQ(layout.mte.sync.gmm1ConsumedEpoch.sizeBytes, 0);
         EXPECT_EQ(layout.mte.sync.gmm1ConsumedRowTiles.sizeBytes, 0);
         EXPECT_EQ(layout.mte.sync.gmm2ConsumedTileCountByMGroup.sizeBytes, 0);
+        EXPECT_EQ(layout.mte.sync.gmm2InputReadCountByMGroup.sizeBytes, 0);
     };
     empty(WorkspaceLayout(p));
     p.maxOutputSize = 65536;
@@ -423,7 +427,8 @@ TEST(MegaMoeWorkspace, RingOwnershipIsAbsentForFullRowsAndOtherArchitectures)
     auto bf16 = p;
     bf16.dispatchInputStorage = {MemoryLayoutDetail::BF16_BITS};
     bf16.activationOutputStorage = {MemoryLayoutDetail::BF16_BITS};
-    empty(WorkspaceLayout(bf16));
+    // BF16 已支持原环形回收；本次独立输入计数仅用于 FP4 行组路径。
+    EXPECT_EQ(WorkspaceLayout(bf16).mte.sync.gmm2InputReadCountByMGroup.sizeBytes, 0);
     empty(LayoutArch92::MakeWorkspaceLayout(p, GMM_MODE_A4W4_ND, GMM_MODE_A4W4_NZ));
     for (int64_t topology : {TOPO_TYPE_URMA, TOPO_TYPE_URMA_ROCE}) {
         p.topoType = topology;
@@ -447,7 +452,7 @@ TEST(MegaMoeWorkspace, RowGroupCombineSupportsShapesCoreCountsAndDispatchDedup)
                         p.dedupMode = dedup;
                         p.maxOutputSize = capacity;
                         p.ring = CalcCclStageRingConfig(p);
-                        ASSERT_TRUE(UseMGroupCombine(p));
+                        ASSERT_TRUE(IsFullRowCombineEnabled(p));
                         const WorkspaceLayout layout(p);
                         const auto& ready = layout.mte.sync.gmm2ReadyTileCountByMGroup;
                         EXPECT_EQ(ready.sizeBytes, CalcMGroupReadyCounterBytes(p));
@@ -516,18 +521,18 @@ TEST(MegaMoeWorkspace, RowGroupCombineKeepsDifferentCommunicationProtocolsSepara
 {
     auto p = MakeLayoutParams();
     p.dispatchFp4 = true;
-    ASSERT_TRUE(UseMGroupCombine(p));
+    ASSERT_TRUE(IsFullRowCombineEnabled(p));
     for (int32_t dedup : {1, 3, DEDUP_MODE_SERVER_COMBINE}) {
         p.dedupMode = dedup;
-        EXPECT_FALSE(UseMGroupCombine(p));
+        EXPECT_FALSE(IsFullRowCombineEnabled(p));
         EXPECT_EQ(WorkspaceLayout(p).mte.sync.gmm2ReadyTileCountByMGroup.sizeBytes, 0);
     }
     p.dedupMode = 0;
     p.combineQuant = true;
-    EXPECT_FALSE(UseMGroupCombine(p));
+    EXPECT_FALSE(IsFullRowCombineEnabled(p));
     p.combineQuant = false;
     p.topoType = TOPO_TYPE_URMA;
-    EXPECT_FALSE(UseMGroupCombine(p));
+    EXPECT_FALSE(IsFullRowCombineEnabled(p));
 }
 
 } // namespace MegaMoeUT

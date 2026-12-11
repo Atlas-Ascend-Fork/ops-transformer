@@ -35,6 +35,8 @@ struct TokenDispatchConfig {
     uint32_t quantTokenScaleAlignBytes;
     DedupConfig dedup; // dedupMode==0 时所有去重字段为空，走基线路径
     DispatchRowOrder rowOrder;
+    uint32_t sourceRotation; // 按逻辑 Block 轮转读源起点，不改变目标行序。
+    bool writeBatch = false; // Arch35 A4W4 普通路径使用 16 行双缓冲。
 };
 
 template <typename ActivationType>
@@ -60,6 +62,34 @@ struct ExpertDispatchCoreRange {
     uint64_t paddedExpertRowBegin = 0U;
 };
 
+#ifdef MEGA_MOE_ARCH35_DEVICE
+// 复用主线来源位图，记录当前分批写回所需的行坐标。
+struct DispatchInterleavePhase {
+    int32_t rowBegin = 0;
+    int32_t ordinalBegin = 0;
+    int32_t activeSources;
+    uint32_t rankCount;
+    uint32_t rotation;
+    uint64_t sources;
+};
+
+struct DispatchSourceRows {
+    int32_t firstRow;
+    int32_t begin;
+    int32_t end;
+};
+
+struct DispatchWriteBatch {
+    WorkRange rows;
+    uint64_t physicalRow;
+    TEventID event;
+    bool reuse;
+    __ubuf__ uint8_t* records;
+    __ubuf__ uint8_t* scales;
+    __ubuf__ int32_t* metadata;
+};
+#endif
+
 // 基线 dispatch 落地目标的 GM 视图集合（按段起始行 rowDstOffset 偏置）。
 template <typename ActivationType, typename QuantScaleType>
 struct DispatchCopyTargets {
@@ -76,15 +106,22 @@ __aicore__ inline TokenDispatchConfig CreateTokenDispatchConfig(const Params& pa
 {
     const auto& peermem = params.communication.layout;
     uint64_t quantWinOffset = static_cast<uint64_t>(peermem.quantTokenScale.offsetBytes);
-    return {.maxOutputSize = static_cast<uint64_t>(params.tilingData->compute.maxOutputSize),
-            .bufferConfig = params.tilingData->dispatchBufferConfig,
-            .routeIndexAlignSize = static_cast<uint64_t>(CalcDispatchRouteIndexAlignSize(params.tilingData->compute)),
-            .quantWinOffset = quantWinOffset,
-            .quantTokenAlignBytes = quantProcessConfig.quantTokenAlignBytes,
-            .quantScaleAlignBytes = quantProcessConfig.quantScaleAlignBytes,
-            .quantTokenScaleAlignBytes = quantProcessConfig.quantTokenScaleAlignBytes,
-            .dedup = CreateDedupConfig(params),
-            .rowOrder = params.tilingData->dispatchRowOrder};
+    return {
+        .maxOutputSize = static_cast<uint64_t>(params.tilingData->compute.maxOutputSize),
+        .bufferConfig = params.tilingData->dispatchBufferConfig,
+        .routeIndexAlignSize = static_cast<uint64_t>(CalcDispatchRouteIndexAlignSize(params.tilingData->compute)),
+        .quantWinOffset = quantWinOffset,
+        .quantTokenAlignBytes = quantProcessConfig.quantTokenAlignBytes,
+        .quantScaleAlignBytes = quantProcessConfig.quantScaleAlignBytes,
+        .quantTokenScaleAlignBytes = quantProcessConfig.quantTokenScaleAlignBytes,
+        .dedup = CreateDedupConfig(params),
+        .rowOrder = params.tilingData->dispatchRowOrder,
+        .sourceRotation =
+            MegaMoeHardwarePolicy::GetAicBlockIdx() % static_cast<uint32_t>(params.tilingData->compute.epWorldSize),
+#ifdef MEGA_MOE_ARCH35_DEVICE
+        .writeBatch = UseDispatchSourceRowInterleave(params.tilingData->compute),
+#endif
+    };
 }
 
 template <typename ActivationType>
@@ -94,6 +131,18 @@ __aicore__ inline __ubuf__ ActivationType* GetDispatchCopyBuffer(const TokenDisp
 {
     return reinterpret_cast<__ubuf__ ActivationType*>(scratch.copyTmpBaseAddr + static_cast<uint32_t>(bufferIdx) *
                                                                                     context.quantTokenScaleAlignBytes);
+}
+
+// 逐行与分批写回使用相同的 metadata 编码。
+__aicore__ inline void StoreDispatchTokenMetadata(__ubuf__ int32_t* metadata, int32_t source, int32_t token,
+                                                  int32_t topkIndex, uint32_t topK, bool flatRouteIndex)
+{
+    metadata[RANK_ID] = source;
+    metadata[TOKEN_ID] = token;
+    metadata[TOPK_INDEX] = topkIndex - token * static_cast<int32_t>(topK);
+    if (flatRouteIndex) {
+        metadata[FLAT_ROUTE_INDEX] = topkIndex;
+    }
 }
 
 template <bool IsBufferReuse, typename ActivationType>
@@ -118,16 +167,9 @@ __aicore__ inline void FetchDispatchTokenAndMetaInfo(bool topkWeightsPrefetch, c
     if constexpr (IsBufferReuse) {
         PipeWait<PIPE_MTE3, PIPE_S>(eventId);
     }
-    scratch.metaInfoTensor[bufferIdx * INT32_PER_256B + RANK_ID] = remoteRankIdx;
-    scratch.metaInfoTensor[bufferIdx * INT32_PER_256B + TOKEN_ID] = tokenIndex;
-    // 记录的第 5 个 int32（下标 4，记录共 8 个、0~3 已占、4~7 原先无人读写）存本核算出的
-    // 原始展平路由下标。Combine 侧直接用它定位回写行，省掉逐行「读两字段 + 重建下标」。
-    // 下标 4 必须与读取端严格配对；条件两端同式，读端另加「仅普通 Wave」。
-    if (IsFlatRouteIndexReuseShape(params)) {
-        scratch.metaInfoTensor[bufferIdx * INT32_PER_256B + 4U] = topkIndex;
-    }
-    scratch.metaInfoTensor[(bufferIdx * INT32_PER_256B) + (TOPK_INDEX)] =
-        topkIndex % static_cast<int32_t>(params.tilingData->compute.topK);
+    StoreDispatchTokenMetadata(scratch.metaInfoTensor + bufferIdx * INT32_PER_256B, remoteRankIdx, tokenIndex,
+                               topkIndex, static_cast<uint32_t>(params.tilingData->compute.topK),
+                               IsFlatRouteIndexReuseShape(params));
     // 事件分叉与 Store 侧的消费条件同式：记录带权重段（topk 提前乘权或 tkw=0 combine 去重）时
     // Store 要标量读权重，走 MTE2_S；否则直接放行 S_MTE3。
     if (topkWeightsPrefetch || IsCombineDedupOn(params.tilingData->compute.dedupMode)) {
@@ -507,6 +549,245 @@ __aicore__ inline DispatchSourcePhase GetDispatchSourcePhase(const TokenDispatch
     return phase;
 }
 
+#ifdef MEGA_MOE_ARCH35_DEVICE
+__aicore__ inline int32_t CeilDivNonNegative(int32_t value, int32_t divisor)
+{
+    return value > 0 ? (value + divisor - 1) / divisor : 0;
+}
+
+__aicore__ inline DispatchSourceRows GetDispatchSourceRows(const DispatchInterleavePhase& phase, uint32_t source,
+                                                           int32_t rowBegin, int32_t rowEnd)
+{
+    const uint64_t sourceBit = uint64_t{1} << source;
+    if ((phase.sources & sourceBit) == 0U) {
+        return {};
+    }
+    const int32_t firstRow =
+        phase.rowBegin + static_cast<int32_t>(__builtin_popcountll(phase.sources & (sourceBit - 1U)));
+    const int32_t begin = phase.ordinalBegin + CeilDivNonNegative(rowBegin - firstRow, phase.activeSources);
+    const int32_t end = phase.ordinalBegin + CeilDivNonNegative(rowEnd - firstRow, phase.activeSources);
+    return {firstRow + (begin - phase.ordinalBegin) * phase.activeSources, begin, end};
+}
+
+__simd_vf__ inline void CompactDispatchWriteBatch(__ubuf__ uint8_t* records, __ubuf__ uint8_t* scales, uint32_t rows,
+                                                  uint32_t recordBytes, uint32_t tokenBytes, uint32_t scaleOffset,
+                                                  uint32_t scaleBytes)
+{
+    const uint32_t vectorBytes = static_cast<uint32_t>(asc_get_vf_len());
+    vector_store_unalign scaleState;
+    auto* output = scales;
+    for (uint32_t row = 0U; row < rows; ++row) {
+        auto* input = records + row * recordBytes;
+        uint32_t remaining = scaleBytes;
+        for (uint32_t offset = 0U; offset < scaleBytes; offset += vectorBytes) {
+            vector_uint8_t value;
+            asc_loadalign(value, input + scaleOffset + offset);
+            const uint32_t count = remaining < vectorBytes ? remaining : vectorBytes;
+            asc_storeunalign_postupdate(output, scaleState, value, count);
+            remaining -= count;
+        }
+        remaining = tokenBytes;
+        for (uint32_t offset = 0U; offset < tokenBytes; offset += vectorBytes) {
+            vector_uint8_t value;
+            auto mask = asc_update_mask_b8(remaining);
+            asc_loadalign(value, input + offset);
+            asc_storealign(records + row * tokenBytes + offset, value, mask);
+        }
+    }
+    asc_storeunalign_post_postupdate(output, scaleState, 0);
+}
+
+template <typename ActivationType>
+__aicore__ inline DispatchWriteBatch BindDispatchWriteBatch(const TokenDispatchConfig& context,
+                                                            const TokenDispatchScratch<ActivationType>& scratch,
+                                                            WorkRange rows, uint64_t physicalRow, uint32_t sequence)
+{
+    const uint32_t slot = sequence % DISPATCH_WRITE_BATCH_BUFFER_COUNT;
+    auto* records =
+        reinterpret_cast<__ubuf__ uint8_t*>(scratch.copyTmpBaseAddr + slot * context.bufferConfig.copyBufferBytes);
+    auto* scales = records + DISPATCH_WRITE_BATCH_ROWS * context.quantTokenScaleAlignBytes;
+    auto* metadata = reinterpret_cast<__ubuf__ int32_t*>(
+        scales + Ops::Base::CeilAlign(DISPATCH_WRITE_BATCH_ROWS * static_cast<uint32_t>(scratch.revScaleElemCnt),
+                                      static_cast<uint32_t>(ALIGN_32)));
+    return {rows,   physicalRow, static_cast<TEventID>(slot), sequence >= DISPATCH_WRITE_BATCH_BUFFER_COUNT, records,
+            scales, metadata};
+}
+
+template <typename ActivationType>
+__aicore__ inline void LoadDispatchBatchIndices(const TokenDispatchConfig& context, const Params& params,
+                                                TokenDispatchScratch<ActivationType>& scratch, uint32_t expert,
+                                                const DispatchInterleavePhase& phase, WorkRange window)
+{
+    uint32_t indexOffset = 0U;
+    const uint32_t indexBytes = scratch.validTopkIndexTensor.elementBytes;
+    for (uint32_t served = 0U; served < phase.rankCount; ++served) {
+        const uint32_t source = (served + phase.rotation) % phase.rankCount;
+        const auto rows = GetDispatchSourceRows(phase, source, window.start, window.start + window.count);
+        if (rows.begin == rows.end) {
+            continue;
+        }
+        const uint64_t offset =
+            (static_cast<uint64_t>(expert) * phase.rankCount + source) * context.routeIndexAlignSize +
+            static_cast<uint64_t>(rows.begin) * indexBytes;
+        CopyGmToUb(scratch.validTopkIndexTensor.data + indexOffset * indexBytes,
+                   params.communication.layout.maskRecv.get_ptr(params.communication.base) + offset,
+                   static_cast<uint32_t>(rows.end - rows.begin) * indexBytes);
+        indexOffset += Ops::Base::CeilAlign(static_cast<uint32_t>(rows.end - rows.begin),
+                                            static_cast<uint32_t>(ALIGN_32) / indexBytes);
+    }
+    PipeFence<PIPE_MTE2, PIPE_S, SYNC_EVENT_ID4>();
+}
+
+template <typename ActivationType>
+__aicore__ inline void FetchDispatchWriteBatch(const TokenDispatchConfig& context, const Params& params,
+                                               GM_ADDR* winRankAddr, TokenDispatchScratch<ActivationType>& scratch,
+                                               uint32_t expert, const DispatchInterleavePhase& phase, WorkRange window,
+                                               const DispatchWriteBatch& batch)
+{
+    if (batch.reuse) {
+        PipeWait<PIPE_MTE3, PIPE_MTE2>(batch.event);
+    }
+    const uint32_t indexBytes = scratch.validTopkIndexTensor.elementBytes;
+    const uint32_t topK = static_cast<uint32_t>(params.tilingData->compute.topK);
+    const bool flatRouteIndex = IsFlatRouteIndexReuseShape(params);
+    bool metadataWritable = !batch.reuse;
+    uint32_t indexOffset = 0U;
+    for (uint32_t served = 0U; served < phase.rankCount; ++served) {
+        const uint32_t source = (served + phase.rotation) % phase.rankCount;
+        const auto cached = GetDispatchSourceRows(phase, source, window.start, window.start + window.count);
+        const auto rows = GetDispatchSourceRows(phase, source, batch.rows.start, batch.rows.start + batch.rows.count);
+        for (int32_t ordinal = rows.begin; ordinal < rows.end; ++ordinal) {
+            const uint32_t row = rows.firstRow + (ordinal - rows.begin) * phase.activeSources - batch.rows.start;
+            const int32_t topkIndex = scratch.validTopkIndexTensor.Read(indexOffset + ordinal - cached.begin);
+            const int32_t token = topkIndex / static_cast<int32_t>(topK);
+            CopyGmToUb(batch.records + row * context.quantTokenScaleAlignBytes,
+                       winRankAddr[source] + context.quantWinOffset +
+                           static_cast<uint64_t>(token) * context.quantTokenScaleAlignBytes,
+                       context.quantTokenScaleAlignBytes);
+            if (!metadataWritable) {
+                PipeWait<PIPE_MTE3, PIPE_S>(batch.event);
+                metadataWritable = true;
+            }
+            StoreDispatchTokenMetadata(batch.metadata + row * INT32_PER_256B, source, token, topkIndex, topK,
+                                       flatRouteIndex);
+        }
+        indexOffset += Ops::Base::CeilAlign(static_cast<uint32_t>(cached.end - cached.begin),
+                                            static_cast<uint32_t>(ALIGN_32) / indexBytes);
+    }
+    PipeNotify<PIPE_S, PIPE_MTE3>(batch.event);
+}
+
+template <typename ActivationType>
+__aicore__ inline void StoreDispatchWriteBatch(const TokenDispatchConfig& context, const Params& params,
+                                               const TokenDispatchScratch<ActivationType>& scratch,
+                                               uint32_t expertGlobalRowBegin, const DispatchWriteBatch& batch)
+{
+    const uint32_t scaleBytes = static_cast<uint32_t>(scratch.revScaleElemCnt);
+    PipeNotify<PIPE_MTE2, PIPE_V>(batch.event);
+    PipeWait<PIPE_MTE2, PIPE_V>(batch.event);
+    asc_vf_call<CompactDispatchWriteBatch>(
+        batch.records, batch.scales, batch.rows.count, context.quantTokenScaleAlignBytes,
+        static_cast<uint32_t>(scratch.recvTokenDataBytes), context.quantTokenAlignBytes, scaleBytes);
+    PipeNotify<PIPE_V, PIPE_MTE3>(batch.event);
+    PipeWait<PIPE_V, PIPE_MTE3>(batch.event);
+    const auto& layout = params.workspace.layout;
+    auto* base = params.workspace.base;
+    CopyUbToGm(layout.routed.gmm1Input.data.get_ptr(base) + batch.physicalRow * scratch.recvTokenDataBytes,
+               batch.records, batch.rows.count * static_cast<uint32_t>(scratch.recvTokenDataBytes));
+    CopyUbToGm(layout.routed.gmm1Input.scale.get_ptr(base) + batch.physicalRow * scaleBytes, batch.scales,
+               batch.rows.count * scaleBytes);
+    PipeWait<PIPE_S, PIPE_MTE3>(batch.event);
+    CopyUbToGm(layout.routing.receivedTokenMetadata.get_ptr(base) +
+                   (static_cast<uint64_t>(expertGlobalRowBegin) + batch.rows.start) * INT32_PER_256B * sizeof(int32_t),
+               batch.metadata, batch.rows.count * INT32_PER_256B * sizeof(int32_t));
+    PipeNotify<PIPE_MTE3, PIPE_MTE2>(batch.event);
+    PipeNotify<PIPE_MTE3, PIPE_S>(batch.event);
+}
+
+template <typename ActivationType>
+__aicore__ inline void DispatchInterleavedWriteBatches(const TokenDispatchConfig& context, const Params& params,
+                                                       GM_ADDR* winRankAddr,
+                                                       TokenDispatchScratch<ActivationType>& scratch, uint32_t expert,
+                                                       const ExpertDispatchCoreRange& coreRange,
+                                                       const DispatchInterleavePhase& phase, WorkRange rows,
+                                                       uint32_t& sequence)
+{
+    const uint32_t alignment = static_cast<uint32_t>(ALIGN_32) / scratch.validTopkIndexTensor.elementBytes;
+    const uint32_t capacity = context.bufferConfig.routeItemsPerBatch;
+    const uint32_t windowRows = capacity >= phase.activeSources * alignment ?
+                                    capacity - phase.activeSources * (alignment - 1U) :
+                                    capacity / alignment;
+    uint32_t cursor = rows.start;
+    const uint32_t end = rows.start + rows.count;
+    while (cursor < end) {
+        const WorkRange window{cursor, windowRows < end - cursor ? windowRows : end - cursor};
+        LoadDispatchBatchIndices(context, params, scratch, expert, phase, window);
+        while (cursor < window.start + window.count) {
+            uint32_t count = window.start + window.count - cursor;
+            count = count < DISPATCH_WRITE_BATCH_ROWS ? count : DISPATCH_WRITE_BATCH_ROWS;
+            const uint64_t logicalRow = coreRange.paddedExpertRowBegin + cursor;
+            uint64_t physicalRow = static_cast<uint64_t>(coreRange.expertGlobalRowBegin) + cursor;
+            if (params.tilingData->compute.ring.dispatch) {
+                const uint64_t ringRows = params.tilingData->compute.ring.rows;
+                physicalRow = CalcMteRingPhysicalRow(logicalRow, ringRows);
+                const uint32_t tail = static_cast<uint32_t>(ringRows - physicalRow);
+                count = count < tail ? count : tail;
+            }
+            WaitForDispatchRingRowsReuse(params, logicalRow, count);
+            const auto batch = BindDispatchWriteBatch(context, scratch, {cursor, count}, physicalRow, sequence++);
+            FetchDispatchWriteBatch(context, params, winRankAddr, scratch, expert, phase, window, batch);
+            StoreDispatchWriteBatch(context, params, scratch, coreRange.expertGlobalRowBegin, batch);
+            cursor += count;
+        }
+    }
+}
+
+// 分批路径按连续目标行领工，来源集合与阶段边界复用主线规划器。
+template <typename ActivationType>
+__aicore__ inline int32_t DispatchInterleavedExpertRows(const TokenDispatchConfig& context,
+                                                        const MoeStageCommonConfig& common, const Params& params,
+                                                        GM_ADDR* winRankAddr,
+                                                        TokenDispatchScratch<ActivationType>& scratch, uint32_t expert,
+                                                        const ExpertDispatchCoreRange& coreRange)
+{
+    DispatchInterleavePhase phase;
+    phase.rankCount = common.worldSize;
+    phase.rotation = context.sourceRotation;
+    int32_t dispatchedRows = 0;
+    uint32_t sequence = 0U;
+    while (phase.rowBegin < static_cast<int32_t>(coreRange.localExpertRowEnd)) {
+        const auto sourcePhase = GetDispatchSourcePhase(scratch, expert * phase.rankCount, phase.rankCount,
+                                                        coreRange.expertGlobalRowBegin, phase.ordinalBegin);
+        phase.sources = sourcePhase.sources;
+        phase.activeSources = static_cast<int32_t>(__builtin_popcountll(phase.sources));
+        if (phase.activeSources == 0) {
+            break;
+        }
+        const int32_t phaseEnd =
+            phase.rowBegin + (static_cast<int32_t>(sourcePhase.ordinalEnd) - phase.ordinalBegin) * phase.activeSources;
+        const int32_t begin = static_cast<int32_t>(coreRange.localExpertRowBegin) > phase.rowBegin ?
+                                  static_cast<int32_t>(coreRange.localExpertRowBegin) :
+                                  phase.rowBegin;
+        const int32_t end = static_cast<int32_t>(coreRange.localExpertRowEnd) < phaseEnd ?
+                                static_cast<int32_t>(coreRange.localExpertRowEnd) :
+                                phaseEnd;
+        if (begin < end) {
+            DispatchInterleavedWriteBatches(context, params, winRankAddr, scratch, expert, coreRange, phase,
+                                            {static_cast<uint32_t>(begin), static_cast<uint32_t>(end - begin)},
+                                            sequence);
+            dispatchedRows += end - begin;
+        }
+        phase.rowBegin = phaseEnd;
+        phase.ordinalBegin = static_cast<int32_t>(sourcePhase.ordinalEnd);
+    }
+    for (uint32_t slot = 0U; slot < sequence && slot < DISPATCH_WRITE_BATCH_BUFFER_COUNT; ++slot) {
+        PipeWait<PIPE_MTE3, PIPE_MTE2>(static_cast<TEventID>(slot));
+        PipeWait<PIPE_MTE3, PIPE_S>(static_cast<TEventID>(slot));
+    }
+    return dispatchedRows;
+}
+#endif
+
 /*
  * 搬运当前物理 AIV1 在一个专家内负责的连续 row。
  * 该范围先按 source-rank prefix 拆段，再从 compact index 槽搬运 token/metadata；全部 rank 段完成后，
@@ -524,6 +805,16 @@ __aicore__ inline void DispatchOwnedExpertRows(bool topkWeightsPrefetch, uint32_
     uint32_t coreGlobalRowBegin = coreRange.expertGlobalRowBegin + coreRange.localExpertRowBegin;
     uint32_t coreGlobalRowEnd = coreRange.expertGlobalRowBegin + coreRange.localExpertRowEnd;
     int32_t dispatchedRowCount = 0;
+#ifdef MEGA_MOE_ARCH35_DEVICE
+    if (context.writeBatch) {
+        dispatchedRowCount =
+            DispatchInterleavedExpertRows(context, common, params, winRankAddr, scratch, localExpertId, coreRange);
+        PublishGmm1TileReady(syncLayout, params, localExpertId, gmm1TileRowCount,
+                             static_cast<int32_t>(coreRange.localExpertRowBegin),
+                             static_cast<int32_t>(coreRange.localExpertRowBegin) + dispatchedRowCount);
+        return;
+    }
+#endif
     const uint32_t prefixBase = localExpertId * common.worldSize;
     const bool interleaved = context.rowOrder == DispatchRowOrder::Interleaved;
     // 按整个专家判定来源，接收截断或本核只领到一行时也不能把多源误判为单源。

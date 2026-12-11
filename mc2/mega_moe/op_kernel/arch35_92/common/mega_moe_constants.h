@@ -22,6 +22,8 @@ constexpr uint32_t RANK_SYNC_COUNTER_OFFSET_BYTES = 48U * 1024U;
 constexpr uint32_t RANK_SYNC_COUNTER_SLOT_BYTES = 64U;
 // MTE GM count/epoch 每槽仅首个 int32 有效，按 512B 隔开以避免同区域请求串行；UB 表仍连续。
 constexpr uint32_t MTE_COUNT_SLOT_BYTES = 512U;
+// A4W4 普通路径在首个 Combine 前预取的完整 Wave 数。
+constexpr uint32_t WAVE_STARTUP_DISPATCH_COUNT = 3U;
 
 // mode 0：本卡本次 kernel 的同类核全核同步，AIC 调用时同步全部 AIC，AIV 调用时同步全部 AIV。
 constexpr uint8_t ALL_AICORE_SYNC_MODE = 0;
@@ -78,6 +80,7 @@ constexpr uint32_t RANK_ID = 0U;
 constexpr uint32_t TOKEN_ID = 1U;
 constexpr uint32_t TOPK_INDEX = 2U;
 constexpr uint32_t WEIGHT_INDEX = 3U;
+constexpr uint32_t FLAT_ROUTE_INDEX = 4U;
 constexpr uint32_t LAYERED_ROUTE_INDEX = 7U; // Layered Dispatch 保存的原始展平下标，供普通 Combine 直接定位输出行。
 constexpr uint32_t SYNC_EVENT_ID0 = 0;
 constexpr uint32_t SYNC_EVENT_ID1 = 1;

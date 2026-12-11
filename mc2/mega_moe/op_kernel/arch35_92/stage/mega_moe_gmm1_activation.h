@@ -46,25 +46,27 @@ __aicore__ inline void WaitForGmm1InputReady(const GMMAddrInfo& gmmAddrInfo, con
 
 #ifdef MEGA_MOE_ARCH35_DEVICE
 // 覆写 Activation 物理行前，等待旧代 GMM2 的全部 N tile 完成读取。
+// 行组路径使用独立输入计数，其他协议保留原消费反馈。
 __aicore__ inline void WaitForActivationRingRowReuse(const GMMAddrInfo& gmmAddrInfo, uint32_t mLoc,
                                                      uint32_t tokenHiddenDim)
 {
     const uint64_t logicalRow = gmmAddrInfo.gmm1LogicalPaddedRow + mLoc;
-    if (unlikely(gmmAddrInfo.ringReuse.gmm2ConsumedTileCountByMGroup == nullptr ||
-                 logicalRow < gmmAddrInfo.ringReuse.rows)) {
+    auto* consumed = gmmAddrInfo.ringReuse.gmm2InputReadCountByMGroup != nullptr ?
+                         gmmAddrInfo.ringReuse.gmm2InputReadCountByMGroup :
+                         gmmAddrInfo.ringReuse.gmm2ConsumedTileCountByMGroup;
+    if (unlikely(consumed == nullptr || logicalRow < gmmAddrInfo.ringReuse.rows)) {
         return;
     }
     const uint64_t epoch = logicalRow / gmmAddrInfo.ringReuse.rows;
     const uint64_t rowSlot = logicalRow % gmmAddrInfo.ringReuse.rows / L1_TILE_M_256;
     // MegaMoe 约定 GMM2 输出宽 = token hidden = 调用方 GMM1 config.k。
-    // 消费端每个 GMM2 输出 N 分块累加一次，按相同的 L1_TILE_N 折算目标。
+    // 每个 GMM2 输出 N 分块都读取相同的激活行，需收齐全部读取者的反馈。
     const uint64_t nTiles = Ops::Base::CeilDiv(tokenHiddenDim, static_cast<uint32_t>(L1_TILE_N));
     // 下次复用同一行槽的 GMM2 需等待该次 Activation 的全部 N 分块就绪。
     // 当前写入者发布 ready 前，消费计数不会推进到下一次复用。
     // 目标值与 atomicAdd 的计数一致，均按低 32 位比较。
     const uint32_t target = static_cast<uint32_t>(epoch * nTiles);
-    WaitUntilGmFlagEquals(gmmAddrInfo.ringReuse.gmm2ConsumedTileCountByMGroup + rowSlot * INT_CACHELINE,
-                          static_cast<int32_t>(target));
+    WaitUntilGmFlagEquals(consumed + rowSlot * INT_CACHELINE, static_cast<int32_t>(target));
 }
 
 // 按物理 GM 槽位等待旧代消费完成，配对核 credit 继续约束本核的提交进度。
@@ -96,6 +98,53 @@ __aicore__ inline void PublishGmm1RingTileConsumed(const GMMAddrInfo& info, uint
         atomicAdd(info.ringReuse.gmm1ConsumedRowTiles + row * INT_CACHELINE, int32_t(1));
     }
     GmDataBarrier();
+}
+
+// 固定本 tile 的就绪和回收地址，稍后回收时不再读取已切换的专家状态。
+template <bool IsWaveFlagGrained>
+__aicore__ inline ActivationTileCompletion MakeActivationTileCompletion(const GMMAddrInfo& info, uint32_t mLoc,
+                                                                        uint32_t nLoc, uint32_t outputN)
+{
+    ActivationTileCompletion completion{};
+    completion.inputReady = info.activationToGmm2Flag;
+    if (IsWaveFlagGrained && completion.inputReady != nullptr) {
+        completion.inputReady += static_cast<uint64_t>(mLoc / L1_TILE_M_256) * INT_CACHELINE;
+    }
+    const uint64_t logicalRow = info.gmm1LogicalPaddedRow + mLoc;
+    if (info.ringReuse.gmm1ConsumedEpoch != nullptr) {
+        const auto slot = CalcMteRingTileSlot(logicalRow, info.ringReuse.rows, outputN, nLoc);
+        completion.consumedEpoch = info.ringReuse.gmm1ConsumedEpoch + slot.index * INT_CACHELINE;
+        completion.nextEpoch = static_cast<int32_t>(slot.epoch + 1U);
+    }
+    if (info.ringReuse.gmm1ConsumedRowTiles != nullptr) {
+        const uint64_t row = logicalRow % info.ringReuse.rows / L1_TILE_M_256;
+        completion.consumedRowTiles = info.ringReuse.gmm1ConsumedRowTiles + row * INT_CACHELINE;
+    }
+    completion.pending = true;
+    return completion;
+}
+
+// 同槽复用前以及 Wave 结束时收齐写回，GM 计数只能在 MTE3 完成后发布。
+__aicore__ inline void RetireActivationStore(ActivationStorePipeline& pipeline, uint16_t slot)
+{
+    auto& completion = pipeline.slots[slot];
+    if (!completion.pending) {
+        return;
+    }
+    const uint16_t event = SYNC_EVENT_ID4 + slot;
+    PipeWait<PIPE_MTE3, PIPE_V>(event);
+    PipeWait<PIPE_MTE3, PIPE_S>(event);
+    if (completion.consumedEpoch != nullptr) {
+        GmWrite(completion.consumedEpoch, completion.nextEpoch);
+    }
+    if (completion.consumedRowTiles != nullptr) {
+        atomicAdd(completion.consumedRowTiles, int32_t(1));
+    }
+    if (completion.inputReady != nullptr) {
+        atomicAdd(completion.inputReady, int32_t(1));
+    }
+    GmDataBarrier();
+    completion.pending = false;
 }
 
 #endif
@@ -415,6 +464,18 @@ __aicore__ inline void Gmm1Aiv0EpilogueTileGeneric(const Config& config, Activat
     }
 #endif
     MegaMoeImpl::SetSaturationStrategy(SaturationStrategy::USE_API);
+#ifdef MEGA_MOE_ARCH35_DEVICE
+    if constexpr (KernelConfig::IS_GENERIC_A4W4) {
+        if (gmmAddrInfo.activationStores != nullptr) {
+            activationQuantOp(false, epilogueShape, epilogueOffset, pingpongIdx, true);
+            // ACK 挂在本槽的 MTE3 完成点，独立于 Scalar 稍后的 GM 计数发布。
+            SyncIntraArrive<PIPE_MTE3>(AIV_SYNC_AIC_FLAG + pingpongIdx);
+            gmmAddrInfo.activationStores->slots[pingpongIdx] =
+                MakeActivationTileCompletion<IsWaveFlagGrained>(gmmAddrInfo, mLoc, nLoc, config.n);
+            return;
+        }
+    }
+#endif
     activationQuantOp(false, epilogueShape, epilogueOffset, pingpongIdx);
 #ifdef MEGA_MOE_ARCH35_DEVICE
     PublishGmm1RingTileConsumed(gmmAddrInfo, mLoc, nLoc, config.n);
@@ -508,14 +569,29 @@ __aicore__ inline void Gmm1Aiv0EpilogueGeneric(WorkSet& workSet, const GMMAddrIn
                                                ActivationQuantOp& activationQuantOp, uint16_t& pingpongIdx)
 {
     Gmm1UbActivationSync sync(pingpongIdx);
+#ifdef MEGA_MOE_ARCH35_DEVICE
+    using KernelConfig = typename Config::KernelConfig;
+#endif
     for (uint32_t loopIdx = startLoopIdx; loopIdx < tileNum; loopIdx += config.blockNum) {
         auto blockCoord = workSet.scheduler.GetBlockCoord(loopIdx);
         auto actualShape = workSet.scheduler.GetBlockShape(blockCoord);
         uint32_t mLoc = Get<M_VALUE>(blockCoord);
         uint32_t nLoc = Get<N_VALUE>(blockCoord);
+#ifdef MEGA_MOE_ARCH35_DEVICE
+        if (KernelConfig::IS_GENERIC_A4W4 && gmmAddrInfo.activationStores != nullptr) {
+            RetireActivationStore(*gmmAddrInfo.activationStores, pingpongIdx);
+        }
+#endif
         sync.WaitForGmm1();
         Gmm1Aiv0EpilogueTileGeneric<IsWaveFlagGrained>(config, activationQuantOp, gmmAddrInfo, actualShape, mLoc, nLoc,
                                                        pingpongIdx);
+#ifdef MEGA_MOE_ARCH35_DEVICE
+        if (KernelConfig::IS_GENERIC_A4W4 && gmmAddrInfo.activationStores != nullptr) {
+            // ACK 已随 MTE3 提交，这里只切槽，避免再次通知 AIC。
+            pingpongIdx = 1U - pingpongIdx;
+            continue;
+        }
+#endif
         sync.NotifyGmm1();
     }
 }

@@ -519,6 +519,21 @@ __aicore__ inline void Gmm2AicMmadGeneric(BlockMmad& blockMmad, WorkSet& workSet
 }
 
 #ifdef MEGA_MOE_ARCH35_DEVICE
+// 输出槽回绕前，由 GMM2 写入者独立等待旧 Combine 读完结果。
+__aicore__ inline void WaitForGmm2OutputRingReuse(const GMMAddrInfo& info, uint32_t mLoc, uint32_t outputN)
+{
+    const uint64_t logicalRow = info.gmm2LogicalPaddedRow + mLoc;
+    if (info.gmm2OutputRingRows == 0U || logicalRow < info.gmm2OutputRingRows) {
+        return;
+    }
+    const uint64_t slot = GetMGroupCounterSlot(logicalRow, info.gmm2OutputRingRows);
+    const uint64_t epoch = logicalRow / info.gmm2OutputRingRows;
+    const uint32_t nTiles = Ops::Base::CeilDiv(outputN, static_cast<uint32_t>(L1_TILE_N));
+    const uint32_t target = static_cast<uint32_t>(epoch * nTiles);
+    WaitUntilGmFlagEquals(info.ringReuse.gmm2ConsumedTileCountByMGroup + slot * INT_CACHELINE,
+                          static_cast<int32_t>(target));
+}
+
 // AIV0 收到配对 AIC 的 FIX 完成通知后，发布软件就绪计数。
 // AIV1 独立消费，等待整个 M 行组的结果就绪。
 __aicore__ inline void PublishGmm2TileReady(const GMMAddrInfo& info, uint32_t mLoc)
@@ -528,7 +543,30 @@ __aicore__ inline void PublishGmm2TileReady(const GMMAddrInfo& info, uint32_t mL
     const uint64_t row = info.gmm2LogicalPaddedRow + mLoc;
     const uint64_t slot = GetMGroupCounterSlot(row, info.gmm2OutputRingRows);
     atomicAdd(info.gmm2ReadyTileCountByMGroup + slot * INT_CACHELINE, int32_t(1));
+    if (info.ringReuse.gmm2InputReadCountByMGroup != nullptr) {
+        // FIX 完成已覆盖本 tile 的输入和 scale 读取，激活输入不必等 Combine 消费输出。
+        const uint64_t inputSlot = GetMGroupCounterSlot(row, info.ringReuse.rows);
+        atomicAdd(info.ringReuse.gmm2InputReadCountByMGroup + inputSlot * INT_CACHELINE, int32_t(1));
+    }
     GmDataBarrier();
+}
+
+// 仅检查本核是否实际消费 token 行，不准备地址、UB 缓冲或搬运事件。
+template <typename Scheduler>
+__aicore__ inline bool HasFullRowCombineWork(Scheduler& scheduler, uint32_t startLoopIdx, uint32_t tileNum,
+                                             uint32_t blockNum, uint32_t nTiles)
+{
+    for (uint32_t loopIdx = startLoopIdx; loopIdx < tileNum; loopIdx += blockNum) {
+        auto coord = scheduler.GetBlockCoord(loopIdx);
+        auto shape = scheduler.GetBlockShape(coord);
+        const WorkRange rows = GetBalancedWorkRange(
+            static_cast<uint32_t>(Get<M_VALUE>(shape)),
+            {.jobIndex = static_cast<uint32_t>(Get<N_VALUE>(coord)) / L1_TILE_N, .totalJobs = nTiles});
+        if (rows.count != 0U) {
+            return true;
+        }
+    }
+    return false;
 }
 
 template <typename Scheduler, typename Config>
@@ -549,13 +587,16 @@ __aicore__ inline void CombineByMGroup(Scheduler& scheduler, const MoeStageCommo
         auto shape = scheduler.GetBlockShape(coord);
         const uint32_t mLoc = Get<M_VALUE>(coord);
         const uint32_t nLoc = Get<N_VALUE>(coord);
+        const WorkRange rows = GetBalancedWorkRange(static_cast<uint32_t>(Get<M_VALUE>(shape)),
+                                                    {.jobIndex = nLoc / L1_TILE_N, .totalJobs = nTiles});
+        if (rows.count == 0U && info.gmm2OutputRingRows == 0U) {
+            continue;
+        }
         const uint64_t slot = baseSlot + mLoc / L1_TILE_M_256;
         WaitUntilGmFlagEquals(info.gmm2ReadyTileCountByMGroup + slot * INT_CACHELINE, static_cast<int32_t>(target));
 
         // 保留原分工：由 N 方向 tile 下标划分互不重叠的完整 token 行。
         // 按实际行宽布局的缓冲槽循环复用，允许 MTE2 读取与 MTE3 发送异步重叠。
-        const WorkRange rows = GetBalancedWorkRange(static_cast<uint32_t>(Get<M_VALUE>(shape)),
-                                                    {.jobIndex = nLoc / L1_TILE_N, .totalJobs = nTiles});
         if (rows.count != 0U) {
             const uint64_t firstRow = static_cast<uint64_t>(mLoc) + rows.start;
             auto* metaGm = reinterpret_cast<__gm__ int32_t*>(info.metaInfoGlobal) + firstRow * META_INFO_SIZE;
@@ -694,6 +735,11 @@ __aicore__ inline void Gmm2AicMmadA8W4(BlockMmad& blockMmad, Scheduler& schedule
                 gmmAddrInfo.gmm2CombineSync->WaitForCombine();
             }
         }
+#ifdef MEGA_MOE_ARCH35_DEVICE
+        if (gmmAddrInfo.gmm2ReadyTileCountByMGroup != nullptr) {
+            WaitForGmm2OutputRingReuse(gmmAddrInfo, mLoc, config.n);
+        }
+#endif
         blockMmad(gmBlockA, gmBlockScaleA, gmBlockScaleB, tensorBlockGm);
 #ifdef MEGA_MOE_ARCH35_DEVICE
         if constexpr (!IsShared && !IsLayered) {

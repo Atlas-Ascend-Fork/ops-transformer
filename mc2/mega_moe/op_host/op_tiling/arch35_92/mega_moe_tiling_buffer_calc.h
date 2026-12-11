@@ -338,7 +338,8 @@ static uint32_t CalcDispatchCopyBufferBytes(const MegaMoeTilingData* tilingData,
 static void SelectDispatchRingAndRouteBatch(MegaMoeDispatchBufferConfig& bufferConfig, uint64_t sendTotalNum,
                                             uint64_t alignedTotalRouteItems, uint32_t fixedBufferBytes,
                                             uint32_t dispatchSlotBytes, uint32_t topkIndexTypeBytes,
-                                            uint32_t availableUbBytes)
+                                            uint32_t availableUbBytes,
+                                            int32_t bufferCountLimit = MAX_DISPATCH_BUFFER_COUNT)
 {
     // 第一阶段：使用基准 batch 确定 ring 深度。
     bufferConfig.routeItemsPerBatch =
@@ -353,7 +354,7 @@ static void SelectDispatchRingAndRouteBatch(MegaMoeDispatchBufferConfig& bufferC
     uint32_t dispatchSlotBudgetBytes =
         availableUbBytes > bytesWithoutDispatchSlots ? availableUbBytes - bytesWithoutDispatchSlots : 0U;
     bufferConfig.bufferCount = static_cast<int32_t>(dispatchSlotBudgetBytes / dispatchSlotBytes);
-    bufferConfig.bufferCount = std::min(bufferConfig.bufferCount, MAX_DISPATCH_BUFFER_COUNT);
+    bufferConfig.bufferCount = std::min(bufferConfig.bufferCount, bufferCountLimit);
     bufferConfig.bufferCount = std::max(bufferConfig.bufferCount, MIN_DISPATCH_BUFFER_COUNT);
 
     // 第二阶段：在 ring 深度固定后使用剩余 UB 扩大 route batch。

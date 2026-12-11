@@ -110,6 +110,8 @@ constexpr int64_t SIZE_INT_32 = 4;
 constexpr int64_t SIZE_BF_16 = 2;
 constexpr int64_t INVALID_WORKSPACE_OFFSET = -1;
 constexpr uint32_t MTE_RING_WAVE_COUNT = 3U;
+// 源卡交织使用 64 位来源位图，超过容量时沿用连续布局。
+constexpr int32_t MAX_DISPATCH_RANK_COUNT = 64;
 
 // Wave Combine 的行缓冲槽数、UB 区间和元数据容量统一在此定义。
 constexpr uint32_t WAVE_COMBINE_MIN_ROW_BUFFER_COUNT = 2U;
@@ -433,6 +435,7 @@ struct MteSyncBuffers {
     GmBuffer gmm1ConsumedEpoch{};
     GmBuffer gmm1ConsumedRowTiles{};
     GmBuffer gmm2ConsumedTileCountByMGroup{};
+    GmBuffer gmm2InputReadCountByMGroup{};
     GmBuffer gmm2ReadyTileCountByMGroup{};
 };
 
@@ -653,6 +656,13 @@ struct CclComputeLayoutParams {
     TensorStorageSpec sharedActivationStorage{};
 };
 
+// A4W4 普通 MTE 路径按协议和来源位图容量启用交织，不限制 H、专家数和 token 档位。
+HOST_DEVICE constexpr bool UseDispatchSourceRowInterleave(const CclComputeLayoutParams& params)
+{
+    return params.topoType == TOPO_TYPE_MTE && params.dispatchFp4 && params.dedupMode == 0 &&
+           !params.topkWeightsPrefetch && params.epWorldSize <= MAX_DISPATCH_RANK_COUNT;
+}
+
 HOST_DEVICE constexpr bool NeedsMteExpertGmm2Ready(const CclComputeLayoutParams& params)
 {
     return params.combineQuant || IsCombineDedupOn(params.dedupMode);
@@ -660,7 +670,7 @@ HOST_DEVICE constexpr bool NeedsMteExpertGmm2Ready(const CclComputeLayoutParams&
 
 // 仅判断协议是否支持，参数合法性由 tiling 保证。
 // Dispatch 去重仍为每个专家保留标准输出行，可复用行组 Combine。
-HOST_DEVICE constexpr bool UseMGroupCombine(const CclComputeLayoutParams& params)
+HOST_DEVICE constexpr bool IsFullRowCombineEnabled(const CclComputeLayoutParams& params)
 {
     return params.topoType == TOPO_TYPE_MTE && params.dispatchFp4 && !params.combineQuant &&
            !IsCombineDedupOn(params.dedupMode) && !IsServerCombineDedupOn(params.dedupMode);
@@ -1210,8 +1220,12 @@ private:
             }
             // 普通 Combine 读完 C2 后反馈，去重路径由 AIC 读完 Activation 后反馈。
             Allocate(mte.sync.gmm2ConsumedTileCountByMGroup, rowCounterBytes);
+            if (IsFullRowCombineEnabled(params)) {
+                // 行组路径单独回收激活输入，由 AIV0 在已有 FIX 完成点发布读取反馈。
+                Allocate(mte.sync.gmm2InputReadCountByMGroup, rowCounterBytes);
+            }
         }
-        if (UseMGroupCombine(params)) {
+        if (IsFullRowCombineEnabled(params)) {
             Allocate(mte.sync.gmm2ReadyTileCountByMGroup, CalcMGroupReadyCounterBytes(params));
         }
         reset.flags = GmBuffer{sync.activationReady.offsetBytes,

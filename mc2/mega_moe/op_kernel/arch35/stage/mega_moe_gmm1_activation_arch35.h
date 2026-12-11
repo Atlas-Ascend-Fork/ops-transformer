@@ -163,7 +163,9 @@ __aicore__ inline void RunGmm1Generic(bool topkWeightsPrefetch, BlockEpilogue& e
                                             static_cast<int64_t>(config.tileM), static_cast<int64_t>(L1_TILE_N))});
     uint32_t tileNum = scheduler.GetTileNum();
 
-    if (MegaMoeHardwarePolicy::GetSubBlockIdx() != 0U) {
+    uint32_t startLoopIdx =
+        (config.blockIdx < startBlockIdx ? config.blockIdx + config.blockNum : config.blockIdx) - startBlockIdx;
+    if (MegaMoeHardwarePolicy::GetSubBlockIdx() != 0U || startLoopIdx >= tileNum) {
         startBlockIdx = (startBlockIdx + tileNum) % config.blockNum;
         return;
     }
@@ -171,8 +173,6 @@ __aicore__ inline void RunGmm1Generic(bool topkWeightsPrefetch, BlockEpilogue& e
         epilogueOp.UpdateNextProblem({config.m, config.outputN, config.k, 0});
     }
 
-    uint32_t startLoopIdx =
-        (config.blockIdx < startBlockIdx ? config.blockIdx + config.blockNum : config.blockIdx) - startBlockIdx;
     using BlockMmad = typename GmmConfig::BlockMmad;
     using MakeLayoutC = typename GmmConfig::MakeLayoutC;
     auto layouts = GmmConfig::BuildLayouts(config, layoutArgs...);

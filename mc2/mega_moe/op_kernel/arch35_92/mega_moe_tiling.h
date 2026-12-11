@@ -74,28 +74,9 @@ constexpr uint32_t DEQUANT_FP32_SCALE_EXPANSION = 4U;
 /*
  * Dispatch 缓冲区策略
  *
- * 接收侧先按路由批量基准确定 Dispatch 缓冲区数，再按该数量反推最终批量。
- * Brecv 表示基准 batch 的 route item 数，D 表示 dispatch buffer 数：
- *   recvVariableBytes(Brecv, D) = Brecv / 8 + 2 * Brecv * sizeof(int32_t)
- *                                  + D * (tokenScaleBytes + 32)；
- *   recvFixedBytes = 32 + Align32(worldSize * moeExpertPerRank * 4) + worldSize * 32
- *                    + Align32(moeExpertPerRank * 4)；
- *   recvFixedBytes + recvVariableBytes(Brecv, D) <= availableUbBytes。
- *
- * 12288 的成立前提按 k=8192、moeExpertNum<=2048、worldSize<=1024、moeExpertPerRank<=1024 和 D=6
- * 保守验证。分别取各 tensor 的独立上限时：
- *   recvFixedBytes             <= 32 + 8192 + 32768 + 4096 = 45088B；
- *   路由批次张量                = 12288 / 8 + 2 * 12288 * 4 = 99840B；
- *   6 个 dispatch slot         <= 6 * (8192B token + 256B scale + 128B weight + 32B triple)
- *                               = 51648B；
- *   合计 196576B，约 192KB；当前支持平台动态获取的 UB 预算可容纳该布局。
- * 因此该基准在所有合法规格下至少支持双 buffer，且最坏规格也能支持当前上限 6 个 buffer。若修改
- * MAX_H、MAX_MOE_EXPERT_NUM、worldSize/moeExpertPerRank 上限、DispatchBuffInit 固定 tensor 布局或
- * dispatch buffer 数量上限，必须重新验证该前提。
- *
- * CalcDispatchBufferConfig 固定选中的 buffer 数后，用剩余 UB 扩大 batch，并向下对齐到 ALIGN_256。
- * 每个 route item 占 1 bit mask 和两个 int32 index，因此：
- *   maxRouteItems = routeItemBudgetBytes * 8 / 65。
+ * 逐行槽与两个 16 行批槽互斥占用 UB。每个路由下标占 2 或 4 字节。
+ * 沿用 12288 个下标的基准选择槽数，再利用剩余 UB 扩大对齐后的下标窗口。
+ * 分批模式的单槽大小包含记录、scale 和 metadata，逐行模式另计每槽 32B metadata。
  * CopyGMToGMPerToken 的 copyTmp、triple 和 event ID 三类槽位一一对应，启动轮与稳态都沿用 host 自适应的
  * 2~6 个 buffer（稳态不再降到 2 槽，见 STEADY_DISPATCH_BUFFER_COUNT），UB 地址保持不变。
  */
@@ -110,6 +91,16 @@ static_assert(MAX_DISPATCH_BUFFER_COUNT <= 8, "dispatch 槽号直接当事件号
 static_assert(STEADY_DISPATCH_BUFFER_COUNT <= MAX_DISPATCH_BUFFER_COUNT,
               "稳态槽数上界不能超过 host 可能分配的最大槽数");
 constexpr int32_t BASE_RECV_ROUTE_ITEMS_PER_BATCH = 12288;
+constexpr uint32_t DISPATCH_WRITE_BATCH_ROWS = 16U;
+constexpr int32_t DISPATCH_WRITE_BATCH_BUFFER_COUNT = 2;
+
+HOST_DEVICE constexpr uint32_t CalcDispatchWriteBatchSlotBytes(uint32_t recordBytes, uint32_t scaleBytes)
+{
+    return DISPATCH_WRITE_BATCH_ROWS * recordBytes +
+           static_cast<uint32_t>(MegaMoeImpl::MemoryLayoutDetail::CeilAlign(
+               DISPATCH_WRITE_BATCH_ROWS * scaleBytes, MegaMoeImpl::MemoryLayoutDetail::ALIGN_32)) +
+           DISPATCH_WRITE_BATCH_ROWS * MegaMoeImpl::MemoryLayoutDetail::ALIGN_32;
+}
 
 // 即使最后一块未满，计数表的 VF 仍会加载一个完整向量。
 constexpr uint32_t DISPATCH_CUMSUM_VECTOR_BYTES = 256U;
@@ -171,8 +162,6 @@ struct MegaMoeUnpermuteBufferConfig {
 };
 
 namespace MegaMoeImpl {
-// 交织按源卡展开到定长数组，主机选择行序时使用同一上限。
-constexpr int32_t MAX_DISPATCH_RANK_COUNT = 64;
 enum class DispatchRowOrder : uint8_t {
     SourceRank = 0,
     Interleaved
@@ -183,7 +172,7 @@ struct MegaMoeDispatchBufferConfig {
     int32_t routeItemsPerBatch;
     int32_t routeBatchCount;
     int32_t bufferCount;
-    uint32_t copyBufferBytes;
+    uint32_t copyBufferBytes; // 单槽 UB 字节数：逐行路径保存源记录，分批路径包含记录、scale 和 metadata。
 };
 
 struct MegaMoeSendMaskBufferConfig {

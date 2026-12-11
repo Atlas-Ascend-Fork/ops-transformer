@@ -80,7 +80,8 @@ public:
 
     // 计算并写回一个激活/量化 tile，不包含流水通知。
     __aicore__ inline void operator()(bool topkWeightsPrefetch, const BlockShape& blockShape,
-                                      const BlockCoord& blockCoord, uint16_t pingpongIdx = 0);
+                                      const BlockCoord& blockCoord, uint16_t pingpongIdx = 0,
+                                      bool deferStoreWait = false);
 
 private:
     using UbPointers = ActivationMxQuantUbPointers<DataTypeIn>;
@@ -118,7 +119,8 @@ private:
     __aicore__ inline void RunGeluMxQuantTile(const TileExecutionContext& tileContext);
 
     template <bool IsTopkWeightsPrefetch>
-    __aicore__ inline void RunActivationMxQuantTile(const TileExecutionContext& tileContext);
+    __aicore__ inline void RunActivationMxQuantTile(const TileExecutionContext& tileContext, uint16_t storeEvent,
+                                                    bool deferStoreWait);
 
     __aicore__ inline void StoreQuantTile(const TileExecutionContext& tileContext);
 
@@ -414,7 +416,7 @@ __aicore__ inline void BLOCK_EPILOGUE_ACTIVATION_MX_QUANT_SPECIALIZATION::StoreQ
 BLOCK_EPILOGUE_ACTIVATION_MX_QUANT_TEMPLATE_PARAMS
 template <bool IsTopkWeightsPrefetch>
 __aicore__ inline void BLOCK_EPILOGUE_ACTIVATION_MX_QUANT_SPECIALIZATION::RunActivationMxQuantTile(
-    const TileExecutionContext& tileContext)
+    const TileExecutionContext& tileContext, uint16_t storeEvent, bool deferStoreWait)
 {
     const bool isGelu = actMode_ == static_cast<uint8_t>(ActMode::GELU);
     if (isGelu) {
@@ -424,8 +426,8 @@ __aicore__ inline void BLOCK_EPILOGUE_ACTIVATION_MX_QUANT_SPECIALIZATION::RunAct
         RunGatedActivationTile<IsTopkWeightsPrefetch>(tileContext);
         RunGatedMxQuantTile(tileContext);
     }
-    MegaMoeImpl::PipeNotify<PIPE_V, PIPE_MTE3>(0);
-    MegaMoeImpl::PipeWait<PIPE_V, PIPE_MTE3>(0);
+    MegaMoeImpl::PipeNotify<PIPE_V, PIPE_MTE3>(storeEvent);
+    MegaMoeImpl::PipeWait<PIPE_V, PIPE_MTE3>(storeEvent);
     if constexpr (IsTopkWeightsPrefetch) {
         StoreQuantTile(tileContext);
     } else {
@@ -434,6 +436,12 @@ __aicore__ inline void BLOCK_EPILOGUE_ACTIVATION_MX_QUANT_SPECIALIZATION::RunAct
         } else {
             StoreQuantTile(tileContext);
         }
+    }
+    if (deferStoreWait) {
+        // 两槽各保存自己的完成事件，在槽回收或 Wave 结束时等待。
+        MegaMoeImpl::PipeNotify<PIPE_MTE3, PIPE_V>(storeEvent);
+        MegaMoeImpl::PipeNotify<PIPE_MTE3, PIPE_S>(storeEvent);
+        return;
     }
     MegaMoeImpl::PipeNotify<PIPE_MTE3, PIPE_V>(0);
     MegaMoeImpl::PipeWait<PIPE_MTE3, PIPE_V>(0);
@@ -445,16 +453,18 @@ BLOCK_EPILOGUE_ACTIVATION_MX_QUANT_TEMPLATE_PARAMS
 __aicore__ inline void BLOCK_EPILOGUE_ACTIVATION_MX_QUANT_SPECIALIZATION::operator()(bool topkWeightsPrefetch,
                                                                                      const BlockShape& blockShape,
                                                                                      const BlockCoord& blockCoord,
-                                                                                     uint16_t pingpongIdx)
+                                                                                     uint16_t pingpongIdx,
+                                                                                     bool deferStoreWait)
 {
     if (Get<M_VALUE>(blockShape) == 0) {
         return;
     }
 
     const TileExecutionContext tileContext = PrepareTileExecutionContext(blockShape, blockCoord, pingpongIdx);
+    const uint16_t storeEvent = deferStoreWait ? SYNC_EVENT_ID4 + pingpongIdx : SYNC_EVENT_ID0;
     SelectRuntimeBool(
         topkWeightsPrefetch, [&](auto prefetchTag) __attribute__((always_inline, cce_aicore)) {
-            RunActivationMxQuantTile<decltype(prefetchTag)::value>(tileContext);
+            RunActivationMxQuantTile<decltype(prefetchTag)::value>(tileContext, storeEvent, deferStoreWait);
         });
 }
 

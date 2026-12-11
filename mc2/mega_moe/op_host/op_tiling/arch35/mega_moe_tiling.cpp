@@ -217,16 +217,24 @@ static MegaMoeDispatchBufferConfig CalcDispatchBufferConfig(const MegaMoeTilingD
     uint64_t sendTotalNum = static_cast<uint64_t>(tilingData->compute.numMaxTokensPerRank);
     uint64_t alignedTotalRouteItems = ops::CeilAlign(sendTotalNum, static_cast<uint64_t>(ALIGN_256));
     uint32_t copyBufferBytes = CalcDispatchCopyBufferBytes(tilingData, activationElementsPerByte);
-    bufferConfig.copyBufferBytes = copyBufferBytes;
+    const bool writeBatch = UseDispatchSourceRowInterleave(tilingData->compute);
+    bufferConfig.copyBufferBytes =
+        writeBatch ?
+            CalcDispatchWriteBatchSlotBytes(
+                copyBufferBytes,
+                static_cast<uint32_t>(ops::CeilDiv(tilingData->compute.h, MemoryLayoutDetail::MXFP_DIVISOR_SIZE) *
+                                      MemoryLayoutDetail::MXFP_MULTI_BASE_SIZE)) :
+            copyBufferBytes;
 
     uint32_t fixedBufferBytes = CalcDispatchFixedBufferBytes(tilingData);
-    // 一个 Dispatch 环形槽包含 token 及其缩放因子的搬运缓冲区，以及一条 32 字节的三元组记录。
-    uint32_t dispatchSlotBytes = copyBufferBytes + static_cast<uint32_t>(ALIGN_32);
+    // 两种布局互斥；批槽已包含 metadata，逐行槽另计 32B metadata。
+    uint32_t dispatchSlotBytes = bufferConfig.copyBufferBytes + (writeBatch ? 0U : static_cast<uint32_t>(ALIGN_32));
     uint32_t topkIndexTypeBytes = static_cast<uint32_t>(
         CalcTopkIndexTypeBytes(tilingData->compute.numMaxTokensPerRank, tilingData->compute.topK));
 
     SelectDispatchRingAndRouteBatch(bufferConfig, sendTotalNum, alignedTotalRouteItems, fixedBufferBytes,
-                                    dispatchSlotBytes, topkIndexTypeBytes, availableUbBytes);
+                                    dispatchSlotBytes, topkIndexTypeBytes, availableUbBytes,
+                                    writeBatch ? DISPATCH_WRITE_BATCH_BUFFER_COUNT : MAX_DISPATCH_BUFFER_COUNT);
     return bufferConfig;
 }
 
@@ -409,17 +417,16 @@ static void SetAdaptiveBufferConfigs(const gert::TilingContext* context, const M
     auto topKWeightsDesc = context->GetInputDesc(config.topkWeightsIndex);
     auto xDesc = context->GetInputDesc(config.xIndex);
 
+    // Dispatch 的布局选择也需要协议字段，先于各阶段 UB 配置初始化。
+    tilingData->compute.combineSyncSlotCountPerExpert = CalcCombineSyncSlotCountPerExpert(tilingData);
+    SetCclLayoutParams(tilingData);
+
     uint32_t activationElementsPerByte = expertParams.moe.quantOutDtype == ge::DT_FLOAT4_E2M1 ? 2U : 1U;
     uint32_t sharedActivationElementsPerByte = expertParams.shared.quantOutDtype == ge::DT_FLOAT4_E2M1 ? 2U : 1U;
     // 所有 AIV 核共用同一套 dispatch UB 配置，该布局与分核方式无关。
     // 若 kernel 改为按核拆分 tensor 或调整 copyTmp 槽位布局，需同步更新此处计算。
     tilingData->dispatchBufferConfig =
         CalcDispatchBufferConfig(tilingData, activationElementsPerByte, availableUbBytes);
-
-    // 先于 topK 有效下标配置写入：WorkspaceLayout 会读取本字段计算 flag 区大小，
-    // 该依赖只经 tilingData 传递，调换顺序会静默改变 flag 区尺寸。
-    tilingData->compute.combineSyncSlotCountPerExpert = CalcCombineSyncSlotCountPerExpert(tilingData);
-    SetCclLayoutParams(tilingData);
 
     const bool isPreQuantizedX = xDesc != nullptr && IsPreQuantizedXType(xDesc->GetDataType());
     SetPreQuantTileConfig(tilingData, isPreQuantizedX, activationElementsPerByte,
