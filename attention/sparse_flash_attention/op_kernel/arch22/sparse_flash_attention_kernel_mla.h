@@ -169,7 +169,6 @@ private:
     GlobalTensor<KV_T> kvMergeGm_;
     GlobalTensor<int32_t> kvValidSizeGm_;
 
-    GlobalTensor<int32_t> mm2ResInt32Gm;
     GlobalTensor<UPDATE_T> vec2ResGm;
 
     GlobalTensor<T> lseSumFaGm;
@@ -529,7 +528,6 @@ __aicore__ inline void SparseFlashAttentionMla<SFAT>::Init(
         (__gm__ MM2_OUT_T*)(workspace + offset +
                             aiCoreIdx * dbWorkspaceRatio * sfaKernelConstInfo.bmm2ResUbSize * sizeof(MM2_OUT_T)));
     offset += GetBlockNum() * dbWorkspaceRatio * sfaKernelConstInfo.bmm2ResUbSize * sizeof(MM2_OUT_T);
-    mm2ResInt32Gm.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(mm2ResGm.GetPhyAddr(0)));
 
     if constexpr (TEMPLATE_MODE == V_TEMPLATE) {
         // s2  d+rope bufNum
@@ -542,7 +540,6 @@ __aicore__ inline void SparseFlashAttentionMla<SFAT>::Init(
 
     if ASCEND_IS_AIV {
         sfaKernelVectorService.InitParams(sfaKernelConstInfo, tilingData);
-        sfaKernelVectorService.InitMm2ResInt32GmGlobalTensor(mm2ResInt32Gm);
         if constexpr (TEMPLATE_MODE == V_TEMPLATE) {
             sfaKernelVectorService.InitVec0GlobalTensor(kvValidSizeGm_, kvMergeGm_, kRopeGm, keyGm, blockTableGm);
         }
@@ -949,6 +946,10 @@ __aicore__ inline void SparseFlashAttentionMla<SFAT>::CalcParams(uint32_t loop, 
         } else {
             sfaKernelRunInfo.actualSingleProcessSInnerSize = 0;
         }
+        // The two gather lanes place data in block slots, including a partially visible block.
+        sfaKernelRunInfo.actualSingleProcessSInnerSize =
+            SFAAlign(static_cast<uint32_t>(sfaKernelRunInfo.actualSingleProcessSInnerSize),
+                     static_cast<uint32_t>(sfaKernelConstInfo.sparseBlockSize));
         sfaKernelRunInfo.actualSingleProcessSInnerSizeAlign = SFAAlign(
             (uint32_t)sfaKernelRunInfo.actualSingleProcessSInnerSize, (uint32_t)SFAVectorService<SFAT>::BYTE_BLOCK);
     }

@@ -500,7 +500,8 @@ void SFAMlaTiling::FillTilingSingleCoreParamsMla()
 void SFAMlaTiling::FillTilingSingleCoreTensorSizeMla()
 {
     tilingData_.singleCoreTensorSize.set_mmResUbSize(mmResUbSize_);
-    tilingData_.singleCoreTensorSize.set_bmm2ResUbSize(bmm2ResUbSize_);
+    // Each split-KV history slot holds independent FP32 high and correction planes.
+    tilingData_.singleCoreTensorSize.set_bmm2ResUbSize(splitKVFlag_ ? 2 * bmm2ResUbSize_ : bmm2ResUbSize_);
 }
 
 void SFAMlaTiling::FillTiling()
@@ -547,7 +548,8 @@ void SFAMlaTiling::GetWorkspaceSize()
         workspaceSize_ +=
             preLoadNum *
             static_cast<size_t>(static_cast<float>(mmResUbSize_ * actCoreNum * sfaVec1ResElemSize) * sfaKvDtypeRatio);
-        workspaceSize_ += preLoadNum * bmm2ResUbSize_ * actCoreNum * sfaBmm2ResElemSize;
+        workspaceSize_ +=
+            preLoadNum * tilingData_.singleCoreTensorSize.get_bmm2ResUbSize() * actCoreNum * sfaBmm2ResElemSize;
         workspaceSize_ +=
             preLoadNum * static_cast<size_t>(static_cast<float>(qPreSizeMla_ * actCoreNum * sfaQPreProcResElemSize) *
                                              sfaKvDtypeRatio);
