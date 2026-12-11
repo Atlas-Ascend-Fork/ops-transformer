@@ -15,6 +15,7 @@
 #include <graph/utils/type_utils.h>
 #include "log/log.h"
 #include "../../../common/op_host/fia_tiling_templates_registry.h"
+#include "../../../quant_flash_mla_metadata/op_host/qfmla_core_cap.h"
 
 using namespace ge;
 using namespace AscendC;
@@ -76,6 +77,16 @@ ge::graphStatus QuantFlashMlaTilingInt8Impl::SetPlatMemoryInfo()
 void QuantFlashMlaTilingInt8Impl::CalcNumBlocks(uint32_t aicNum)
 {
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context_->GetPlatformInfo());
+    // metadata 模式下实际分核数(usedCoreNum)由 device 侧 cache_seqlens 决定, host 无法预知,
+    // 但启动核数远大于实际分核数时, kernel 时长会被多余 block 的调度/跨核同步开销主导。
+    // 这里用静态信息估算启动核数上限; metadata 算子使用同一函数的结果限制分核数,
+    // 保证 usedCoreNum <= blockDim (否则会漏算任务)。
+    // TND 下 max_seqlen_q 契约上被忽略(checker 不校验), 估算固定走兜底值, 保证传入任意值
+    // 都不影响核数与性能, 且与 metadata 算子使用同一个输入; BSH 下该属性是 s1 切分粒度。
+    const int64_t s1ForCap =
+        (qfmlaInfo_->layoutQ == QfmlaLayout::TND) ? -1 : std::max(qfmlaInfo_->maxSeqQ, qfmlaInfo_->s1Size);
+    aicNum =
+        qfmla_arch22::CalcQfmlaCoreCap(aicNum, qfmlaInfo_->bSize, s1ForCap, qfmlaInfo_->n1Size, qfmlaInfo_->maxSeqKv);
     auto aivNum = aicNum * platformInfo_.cvRatio;
 
     numBlocks_ = ascendcPlatform.CalcTschBlockDim(aivNum, aicNum, aivNum);
@@ -144,7 +155,8 @@ void QuantFlashMlaTilingInt8Impl::FillSplitKVParams()
     }
     splitKVParams.set_sInnerLoopSize(static_cast<uint32_t>(sInnerLoopSize));
 
-    const uint64_t headDimAlign = IFA_MLA_HEAD_DIM;
+    // accumOut 只存 attention 输出, rope 不参与输出, 宽度为 vHeadDim(512), 与 kernel 的 constInfo.headDim 一致
+    const uint64_t headDimAlign = static_cast<uint64_t>(qfmlaInfo_->headDimV);
     const uint64_t balanceFDParamNums = static_cast<uint64_t>(kvSplitPartUpper) * 2ULL *
                                         static_cast<uint64_t>(qfmlaInfo_->n2Size) * IFA_BALANCE_SG_BASIC_SIZE;
     fdAccumOutSize_ = balanceFDParamNums * headDimAlign;
@@ -158,15 +170,24 @@ void QuantFlashMlaTilingInt8Impl::FillSingleCoreParams()
     auto& singleCoreParams = tilingData_.increFlashAttentionSingleCoreParams;
     singleCoreParams.set_singleProcessSInnerSize(IFA_MLA_S_INNER);
     singleCoreParams.set_usedCoreNum(platformInfo_.aicNum);
-    singleCoreParams.set_groupSplitSize(1);
-    singleCoreParams.set_s1SplitSize(1);
+
+    // 以下为与 device 数据无关的静态切分参数, 由 host tiling 提供:
+    // G轴不切分; S1按 128/gSize 切分(TND 下 qSeqSize 由 metadata 按实际总 T 覆盖).
+    const uint32_t gSize = static_cast<uint32_t>(qfmlaInfo_->n1Size);
+    uint32_t s1SplitSize = (gSize == 0U) ? 1U : (IFA_BALANCE_SG_BASIC_SIZE / gSize);
+    if (s1SplitSize == 0U) {
+        s1SplitSize = 1U;
+    }
+    singleCoreParams.set_groupSplitSize(gSize == 0U ? 1U : gSize);
+    singleCoreParams.set_s1SplitSize(s1SplitSize);
 
     const uint64_t cubeMSize =
         std::min<uint64_t>(static_cast<uint64_t>(qSeqSizeUpper_) * static_cast<uint64_t>(qfmlaInfo_->n1Size),
                            static_cast<uint64_t>(IFA_G_MAX));
     auto& tensorSize = tilingData_.increFlashAttentionSingleCoreTensorSize;
     tensorSize.set_mmResUbSize(static_cast<uint32_t>(IFA_MLA_S_INNER * cubeMSize));
-    tensorSize.set_bmm2ResUbSize(static_cast<uint32_t>(IFA_MLA_HEAD_DIM * cubeMSize));
+    // mm2Res/vec2Res 按 vHeadDim 写成, 不含 rope 维
+    tensorSize.set_bmm2ResUbSize(static_cast<uint32_t>(qfmlaInfo_->headDimV * static_cast<int64_t>(cubeMSize)));
 }
 
 uint64_t QuantFlashMlaTilingInt8Impl::GetMaxActualseqUpperBound() const
@@ -183,7 +204,7 @@ void QuantFlashMlaTilingInt8Impl::CalcWorkspaceSize()
 
     const uint64_t actCoreNum = platformInfo_.aicNum;
     const uint64_t mmResUbSize = static_cast<uint64_t>(IFA_MLA_S_INNER) * IFA_G_MAX;
-    const uint64_t bmm2ResUbSize = static_cast<uint64_t>(IFA_MLA_HEAD_DIM) * IFA_G_MAX;
+    const uint64_t bmm2ResUbSize = static_cast<uint64_t>(qfmlaInfo_->headDimV) * IFA_G_MAX;
     workspaceSize_ += static_cast<uint64_t>(IFA_PRE_LOAD_NUM_MLA) * actCoreNum *
                       (mmResUbSize * (IFA_BLOCK_TYPE_SIZE + 2U /*vec1 fp16*/) +
                        bmm2ResUbSize * (IFA_BLOCK_TYPE_SIZE + IFA_BLOCK_TYPE_SIZE));

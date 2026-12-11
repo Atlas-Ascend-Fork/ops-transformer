@@ -65,7 +65,9 @@ __global__ __aicore__ void quant_flash_mla(__gm__ uint8_t* query, __gm__ uint8_t
                                            __gm__ uint8_t* tiling)
 {
     REGISTER_TILING_DEFAULT(IncreFlashAttentionTilingDataMla);
-    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
+    // 与 FIA/IFA MLA 路径对齐：CUBE_VIEW_MM_MLA 使用 CV 1:2（2 个 AIV 分摊 m 轴），
+    // 否则 AIV 宽度减半，vector 侧成为瓶颈（实测主算子耗时约为 FIA 的 1.3~2.0 倍）。
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
     (void)hasAttenMask;
     (void)kvLayout;
     (void)softmaxLse;
