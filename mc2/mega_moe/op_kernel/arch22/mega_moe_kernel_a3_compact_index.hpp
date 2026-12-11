@@ -138,11 +138,13 @@ CATLASS_DEVICE void MegaMoeKernel<BlockMmad_, BlockScheduler_, ElementGroupList_
         }
     }
     AscendC::GlobalTensor<CompactIndex> inputIndicesGm;
-    inputIndicesGm.SetGlobalBuffer(reinterpret_cast<__gm__ CompactIndex*>(shmem() + peermemInfo.offsetCompactIndex));
+    inputIndicesGm.SetGlobalBuffer(reinterpret_cast<__gm__ CompactIndex*>(
+        (UseA3SplitWindows(p) ? A3DispatchWindowOut(shmem, shmem.Rank()) : shmem()) + peermemInfo.offsetCompactIndex));
     AscendC::GlobalTensor<int32_t> routeIndexGm;
     routeIndexGm.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(workspaceInfo.ptrRouteIndex));
     AscendC::GlobalTensor<int8_t> remoteX;
-    remoteX.SetGlobalBuffer(reinterpret_cast<__gm__ int8_t*>(shmem(peermemInfo.offsetA, srcRank)));
+    remoteX.SetGlobalBuffer(reinterpret_cast<__gm__ int8_t*>(
+        (UseA3SplitWindows(p) ? A3DispatchWindowOut(shmem, srcRank) : shmem(0, srcRank)) + peermemInfo.offsetA));
     for (uint32_t base = 0; base < rows; base += indexBatch) {
         uint32_t length = rows - base < indexBatch ? rows - base : indexBatch;
         AscendC::DataCopyPad(inputIndices, inputIndicesGm[sourcePrefix + base],
@@ -198,8 +200,20 @@ CATLASS_DEVICE void MegaMoeKernel<BlockMmad_, BlockScheduler_, ElementGroupList_
     rowIndex.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(workspaceInfo.expandedRowIdx));
     GM_ADDR active = p.ptrXActiveMask == nullptr ? nullptr : p.ptrXActiveMask + tokenBase;
     MoePermute::MoeCompactIndexRouting<ArchTag> routing(resource, tokens, p.topK, coreIdx, coreNum);
+    struct CompactIndexDispatchPeers {
+        HcclShmem<false>& shmem;
+        bool useA3SplitWindows;
+        CATLASS_DEVICE uint32_t Rank() const
+        {
+            return shmem.Rank();
+        }
+        CATLASS_DEVICE GM_ADDR operator()(int64_t offset, uint32_t rank)
+        {
+            return (BatchedDispatch && useA3SplitWindows ? A3DispatchWindowOut(shmem, rank) : shmem(0, rank)) + offset;
+        }
+    } peers{shmem, UseA3SplitWindows(p)};
     routing.template GenerateCompactIndex<CompactIndex>(
-        ids, counts, shmem, peermemInfo.offsetCompactIndex, p.compactIndexLayout.indexStride, compactSlotBase_, p.EP,
+        ids, counts, peers, peermemInfo.offsetCompactIndex, p.compactIndexLayout.indexStride, compactSlotBase_, p.EP,
         p.expertPerRank, rankMaskLocal, maskBufferAddr != nullptr, active);
     AscendC::SyncAll<true>();
     const uint32_t metadataCores = p.EP < coreNum / 2 ? p.EP : coreNum / 2;
@@ -215,7 +229,8 @@ CATLASS_DEVICE void MegaMoeKernel<BlockMmad_, BlockScheduler_, ElementGroupList_
         AscendC::GlobalTensor<bfloat16_t> x;
         x.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(p.ptrA) + tokenBase * p.problemShape.k());
         AscendC::GlobalTensor<int8_t> payload;
-        payload.SetGlobalBuffer(reinterpret_cast<__gm__ int8_t*>(shmem() + peermemInfo.offsetA));
+        payload.SetGlobalBuffer(reinterpret_cast<__gm__ int8_t*>(
+            (UseA3SplitWindows(p) ? A3DispatchWindowOut(shmem, shmem.Rank()) : shmem()) + peermemInfo.offsetA));
         quant(x, ids, payload, rowIndex, counts, workspaceInfo.ptrPermuteCounts, active);
     }
     AscendC::SyncAll<true>();
@@ -256,7 +271,7 @@ MegaMoeKernel<BlockMmad_, BlockScheduler_, ElementGroupList_, BlockEpilogue1_, B
     const auto& layout = params.compactIndexLayout;
     offsetCompactIndex = this->offsetA + layout.indexOffset;
     this->offsetPeerPerTokenScale = 0;
-    this->offsetD = this->offsetA + layout.aBytes;
+    this->offsetD = UseA3SplitWindows(params) ? this->offsetA : this->offsetA + layout.aBytes;
     offsetDataReady = this->offsetPeerTokenPerExpert - params.EP * ALIGN_512;
 }
 

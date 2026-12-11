@@ -34,6 +34,30 @@ constexpr int64_t DEFAULT_PERMUTE_CHUNK_TOKENS = 1024;
 constexpr int64_t MID_PERMUTE_CHUNK_TOKENS = 4096;
 constexpr int64_t BATCHED_PERMUTE_CHUNK_TOKENS = 8192;
 
+// 接收预算较小时，BF16/W4A8 逐批复用一份专家计数表，减少 workspace 开销。
+MEGA_MOE_POLICY_HOST_DEVICE constexpr bool UseSingleA3Histogram(uint64_t recvRoundBudget, bool isW8A8)
+{
+    return !isW8A8 && recvRoundBudget <= 4096;
+}
+
+constexpr int64_t A3_COMM_CHUNK = 2048;
+
+// GMM2 复用 H 列的输入区，GMM1 输出和激活结果另占 3I 列。
+MEGA_MOE_POLICY_HOST_DEVICE constexpr bool CompactBf16Rows(uint64_t hidden, uint64_t intermediate)
+{
+    return intermediate > 0 && hidden > 3 * intermediate;
+}
+
+// 完整通信批按单批最大轮数预留，尾批按实际 token 数对应的最坏接收行数计算。
+MEGA_MOE_POLICY_HOST_DEVICE constexpr uint64_t A3RoundTableSlots(uint64_t bs, uint64_t maxRecvRowsPerToken,
+                                                                 uint64_t recvRoundBudget, uint64_t maxRoundsPerBatch,
+                                                                 uint64_t commChunk = A3_COMM_CHUNK)
+{
+    const uint64_t fullBatches = bs / commChunk;
+    const uint64_t tailTokens = bs % commChunk;
+    return fullBatches * maxRoundsPerBatch + (tailTokens * maxRecvRowsPerToken + recvRoundBudget - 1) / recvRoundBudget;
+}
+
 enum class Platform : uint32_t {
     A2,
     A3
@@ -147,26 +171,37 @@ MEGA_MOE_POLICY_HOST_DEVICE constexpr bool A3CompactUsesInt16(int64_t maxTokens,
 
 struct A3CompactIndexWindowLayout {
     int64_t indexOffset; // Byte offset from A to the CompactIndex slots.
-    int64_t aBytes;      // Token-major quantized payload and CompactIndex slots.
+    int64_t aBytes;      // Token payload, CompactIndex slots and split-window local row indices.
     uint32_t chunkTokens;
     uint32_t indexStride; // Elements per (local expert, source rank).
     uint32_t indexBytes;  // Bytes per index element.
 };
 
+MEGA_MOE_POLICY_HOST_DEVICE constexpr int64_t CompactIndexExpandedRowBytes(int64_t tokens, int64_t topK)
+{
+    constexpr int64_t alignment = 512;
+    const int64_t bytes = tokens * topK * sizeof(int32_t);
+    return (bytes + alignment - 1) / alignment * alignment;
+}
+
 MEGA_MOE_POLICY_HOST_DEVICE constexpr A3CompactIndexWindowLayout GetA3CompactIndexWindowLayout(
-    bool batched, int64_t maxTokens, int64_t experts, int64_t topK, int64_t hidden)
+    bool batched, int64_t maxTokens, int64_t experts, int64_t topK, int64_t hidden, int64_t commChunk = 0)
 {
     constexpr int64_t windowAlign = 512; // 512：通信窗口内各数据区的对齐粒度，单位为字节。
     constexpr int64_t indexAlign = 32;   // 32：索引槽按 UB 数据块的字节数向上对齐。
-    const int64_t permuteChunk = GetPermuteChunk(batched);
+    const int64_t permuteChunk = commChunk > 0 ? commChunk : GetPermuteChunk(batched);
     const int64_t chunkTokens = maxTokens < permuteChunk ? maxTokens : permuteChunk;
     const int64_t indexBytes = A3CompactUsesInt16(maxTokens, topK) ? sizeof(int16_t) : sizeof(int32_t);
-    const int64_t indexStrideBytes = (maxTokens * indexBytes + indexAlign - 1) / indexAlign * indexAlign;
+    // At most one slot per token for a source/expert pair in a communication batch.
+    // The encoded slot remains absolute, so index width still uses maxTokens.
+    const int64_t indexRows = commChunk > 0 ? chunkTokens : maxTokens;
+    const int64_t indexStrideBytes = (indexRows * indexBytes + indexAlign - 1) / indexAlign * indexAlign;
     const int64_t tokenBytes =
         chunkTokens * (hidden + windowAlign); // 每行 int8 token 附带 512 B 行尾保留区，包含量化 scale。
     const int64_t indexOffset = (tokenBytes + windowAlign - 1) / windowAlign * windowAlign;
     const int64_t indexEnd = indexOffset + indexStrideBytes * experts;
-    const int64_t aBytes = (indexEnd + windowAlign - 1) / windowAlign * windowAlign;
+    const int64_t aBytes = (indexEnd + windowAlign - 1) / windowAlign * windowAlign +
+                           (commChunk > 0 ? CompactIndexExpandedRowBytes(chunkTokens, topK) : 0);
     return {indexOffset, aBytes, static_cast<uint32_t>(chunkTokens),
             static_cast<uint32_t>(indexStrideBytes / indexBytes), static_cast<uint32_t>(indexBytes)};
 }
@@ -179,6 +214,21 @@ constexpr uint32_t A2_DISPATCH_PEER_WORKERS = 4;
 
 // Reserve a private, cache-line-isolated GM slot for each dispatch producer.
 constexpr uint32_t DISPATCH_PROGRESS_STRIDE_BYTES = 512;
+
+// For a small receive budget, reuse only the histogram rows beyond the active producers.
+// The returned offset and the reserved region both preserve the progress cache-line stride.
+MEGA_MOE_POLICY_HOST_DEVICE constexpr uint64_t A3W8ProgressHistogramOffset(uint64_t alignedExperts, uint32_t producers,
+                                                                           uint32_t histogramRows, uint64_t recvRows)
+{
+    constexpr uint64_t smallReceiveBudgetRows = 128;
+    if (producers == 0 || producers > histogramRows || recvRows > smallReceiveBudgetRows) {
+        return 0;
+    }
+    constexpr uint64_t stride = DISPATCH_PROGRESS_STRIDE_BYTES;
+    const uint64_t rowBytes = alignedExperts * sizeof(int32_t);
+    const auto begin = (producers * rowBytes + stride - 1) / stride * stride;
+    return begin + producers * stride <= histogramRows * rowBytes ? begin : 0;
+}
 } // namespace MegaMoeConfig
 
 #undef MEGA_MOE_POLICY_HOST_DEVICE

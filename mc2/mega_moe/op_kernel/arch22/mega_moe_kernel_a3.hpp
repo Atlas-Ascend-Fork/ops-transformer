@@ -91,6 +91,17 @@ constexpr uint16_t PERMUTE_CHUNK_FLAG_STRIDE = 0;
 // prologue 每核计数区按 AIV 核数上限分配（host 侧 workspace 须按实际 aivNum 分配且 <= 此值）
 constexpr int64_t PERMUTE_MAX_CORES = 128;
 
+// A3 双窗口路径从本地或对端的 winOut 访问 Dispatch 数据。
+FORCE_INLINE_AICORE GM_ADDR A3DispatchWindowOut(HcclShmem<false> const& shmem, int32_t rank)
+{
+    const auto context = shmem.WinContext_;
+    if (rank == shmem.Rank()) {
+        return reinterpret_cast<GM_ADDR>(context->localWindowsOut);
+    }
+    const auto peer = reinterpret_cast<__gm__ HcclRankRelationResV2*>(context->remoteRes[rank].nextDevicePtr);
+    return peer ? reinterpret_cast<GM_ADDR>(peer->windowsOut) : nullptr;
+}
+
 // Atlas A3 (910_93) kernel.
 // CompactIndex 接收状态由 DispatchAndCombine 写入、CopyCompactIndexRows 读取，非 CompactIndex 实例使用空基类。
 template <bool ENABLED>
@@ -218,6 +229,8 @@ public:
         // 由 AIV/AIC 各自从 chunk cumsumMM + B 推导轮数（ceil(R/B)）并串行多轮处理。
         uint64_t recvRoundsMax{1};
         MegaMoeConfig::A3CompactIndexWindowLayout compactIndexLayout{};
+        bool useA3SplitWindows{false};
+        uint32_t permuteCountCoreNum{0};
         // for reuse workspace, gmm1 out preRow Stride use max(n,k)
         // single axis must lower than uint32, layoutC need uint32
         uint32_t gmmOutPreRowStride;
@@ -434,7 +447,14 @@ public:
         for (int64_t roundIdx = 0;; ++roundIdx) {
             // 原 GMM1 入口的初始等待外移到轮级：rounds==1 时即 chunk cumsum/路由就绪信号，
             // rounds>1 时为 BuildRoundTables 完成后的轮表就绪信号
-            {
+            // 提前 Dispatch 只覆盖下一通信批的第 0 轮。轮表就绪后 AIC 再按专家等待输入搬运。
+            const bool earlyDispatch = chunkIdx > 0 && roundIdx == 0 && UseAivBatchOverlap(params);
+            if constexpr (kSupportsAivBatchOverlap) {
+                overlapGmm1Producers_ = earlyDispatch ? OVERLAP_AIV_COUNT : params.dispatchProducerCount;
+            }
+            if (earlyDispatch) {
+                WaitOverlapWord(OverlapReadyWord(), static_cast<uint32_t>(chunkIdx));
+            } else {
                 AscendC::CrossCoreWaitFlag<0x2>(syncgmmIdx / CROSS_CORE_FLAG_MAX_SET_COUNT);
             }
             syncgmmIdx++;
@@ -521,9 +541,19 @@ private:
         return shmem.Rank();
     }
 
+    // 普通路径编译期固定为单窗口，仅批处理实例读取运行期布局标志。
+    CATLASS_DEVICE static bool UseA3SplitWindows(Params const& params)
+    {
+        if constexpr (BatchedDispatch) {
+            return params.useA3SplitWindows;
+        }
+        return false;
+    }
+
+    // 返回实际通信批长。8K 调度块只用于组织多个 2K 批的专家计数准备。
     CATLASS_DEVICE static int64_t GetPermuteChunk(Params const& params)
     {
-        return MegaMoeConfig::GetPermuteChunk(BatchedDispatch);
+        return UseA3SplitWindows(params) ? MegaMoeConfig::A3_COMM_CHUNK : MegaMoeConfig::DEFAULT_PERMUTE_CHUNK_TOKENS;
     }
 
     CATLASS_DEVICE
@@ -545,6 +575,27 @@ private:
         }
     }
 
+    CATLASS_DEVICE static bool SingleHistogram(Params const& params)
+    {
+        return UseA3SplitWindows(params) &&
+               MegaMoeConfig::UseSingleA3Histogram(params.maxOutputSize, std::is_same_v<ElementB, int8_t>);
+    }
+
+    // 多表模式为一个 8K 调度块内各通信批分别留表，单表模式逐批复用。
+    CATLASS_DEVICE static int64_t HistogramBanks(Params const& params)
+    {
+        if constexpr (BatchedDispatch) {
+            constexpr int64_t schedule = MegaMoeConfig::BATCHED_PERMUTE_CHUNK_TOKENS;
+            const int64_t window = GetPermuteChunk(params);
+            if (SingleHistogram(params)) {
+                return 1;
+            }
+            const int64_t rows = params.problemShape.m() < schedule ? params.problemShape.m() : schedule;
+            return (rows + window - 1) / window;
+        }
+        return 1;
+    }
+
     CATLASS_DEVICE void initBuffer(Params const& params)
     {
         auto tmpContext = reinterpret_cast<__gm__ Mc2Aclnn::Mc2MoeContext*>(params.contextGM);
@@ -556,6 +607,28 @@ private:
         workspaceInfo = RouteWorkspaceInfo(params);
         peermemInfo = RoutePeermemInfo(params, shmem);
 
+        if constexpr (COMPACT_INDEX_ROUTING) {
+            if (UseA3SplitWindows(params)) {
+                const auto& layout = params.compactIndexLayout;
+                const int64_t bytes = MegaMoeConfig::CompactIndexExpandedRowBytes(layout.chunkTokens, params.topK);
+                workspaceInfo.expandedRowIdx =
+                    A3DispatchWindowOut(shmem, shmem.Rank()) + peermemInfo.offsetA + layout.aBytes - bytes;
+            }
+        } else if constexpr (BatchedDispatch && std::is_same_v<ElementB, int8_t>) {
+            if (params.problemShape.m() > MegaMoeConfig::DEFAULT_PERMUTE_CHUNK_TOKENS) {
+                // W8A8 将多批计数表放在 winOut 的量化数据区之后，保留双份行索引与下一批总计数的空间。
+                const int64_t rows = min(params.problemShape.m(), GetPermuteChunk(params));
+                const int64_t indexBytes =
+                    AlignUp(rows * static_cast<int64_t>(params.topK) * 4, static_cast<int64_t>(32));
+                const int64_t experts = params.EP * params.expertPerRank;
+                GM_ADDR routingScratch = A3DispatchWindowOut(shmem, shmem.Rank()) + peermemInfo.offsetPeerPerTokenScale;
+                workspaceInfo.expandedRowIdx =
+                    routingScratch + indexBytes + AlignUp(experts + 1, static_cast<int64_t>(128)) * sizeof(int32_t);
+                if (HistogramBanks(params) > 1) {
+                    workspaceInfo.ptrPermuteCounts = workspaceInfo.expandedRowIdx + indexBytes;
+                }
+            }
+        }
         cumsumMM.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(workspaceInfo.ptrcumsumMM));
 
         if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
@@ -1264,6 +1337,68 @@ private:
                                                   producer * MegaMoeConfig::DISPATCH_PROGRESS_STRIDE_BYTES);
     }
 
+    // AIV 子块 0 提前做下一批 Dispatch，子块 1 继续做当前批 Unpermute。
+    // Dispatch 用前半组进度槽，子块握手借用后半组槽内的空闲缓存行。
+    static constexpr bool kSupportsAivBatchOverlap =
+        BatchedDispatch && !COMPACT_INDEX_ROUTING && !DedupOn_ && std::is_same_v<ElementB, bfloat16_t>;
+    static constexpr uint32_t OVERLAP_AIV_COUNT = 20;
+    static constexpr uint32_t OVERLAP_CACHELINE_WORDS = 16;
+    static_assert(MegaMoeConfig::DISPATCH_PROGRESS_STRIDE_BYTES >= 4 * OVERLAP_CACHELINE_WORDS * sizeof(uint32_t));
+
+    CATLASS_DEVICE bool UseAivBatchOverlap(Params const& params)
+    {
+        if constexpr (kSupportsAivBatchOverlap) {
+            return params.dispatchProducerCount == 2 * OVERLAP_AIV_COUNT && maskBufferAddr == nullptr &&
+                   CanPrepareNextPermute(params);
+        }
+        return false;
+    }
+
+    // 到达槽每个参与核一份；0 号核收齐后写释放槽，再由各核继续。
+    // 轮表就绪槽单独供 AIC 等待，状态值为通信批编号。
+    CATLASS_DEVICE __gm__ uint32_t* OverlapArrivalWord(uint32_t aiv)
+    {
+        return DispatchProgressSlot(OVERLAP_AIV_COUNT + aiv) + OVERLAP_CACHELINE_WORDS;
+    }
+
+    CATLASS_DEVICE __gm__ uint32_t* OverlapReleaseWord()
+    {
+        return DispatchProgressSlot(OVERLAP_AIV_COUNT) + 2 * OVERLAP_CACHELINE_WORDS;
+    }
+
+    CATLASS_DEVICE __gm__ uint32_t* OverlapReadyWord()
+    {
+        return DispatchProgressSlot(OVERLAP_AIV_COUNT) + 3 * OVERLAP_CACHELINE_WORDS;
+    }
+
+    CATLASS_DEVICE void StoreOverlapWord(__gm__ uint32_t* word, uint32_t value)
+    {
+        *reinterpret_cast<volatile __gm__ uint32_t*>(word) = value;
+        gm_dcci(word);
+    }
+
+    CATLASS_DEVICE void WaitOverlapWord(__gm__ uint32_t* word, uint32_t value)
+    {
+        while (AscendC::ReadGmBypassDCache(word) < value) {
+        }
+    }
+
+    CATLASS_DEVICE void SyncDispatchSubblock()
+    {
+        AscendC::PipeBarrier<PIPE_ALL>();
+        // 按同步次数递增，前一次同步留下的状态不能放行本次等待。
+        const uint32_t generation = ++overlapGeneration_;
+        StoreOverlapWord(OverlapArrivalWord(coreIdx), generation);
+        if (coreIdx == 0) {
+            for (uint32_t producer = 1; producer < OVERLAP_AIV_COUNT; ++producer) {
+                WaitOverlapWord(OverlapArrivalWord(producer), generation);
+            }
+            StoreOverlapWord(OverlapReleaseWord(), generation);
+        } else {
+            WaitOverlapWord(OverlapReleaseWord(), generation);
+        }
+    }
+
     CATLASS_DEVICE void StoreDispatchProgress(uint32_t value)
     {
         auto slot = DispatchProgressSlot(coreIdx);
@@ -1273,9 +1408,14 @@ private:
 
     CATLASS_DEVICE void WaitDispatchExpert(Params const& params, uint32_t group)
     {
+        uint32_t producers = params.dispatchProducerCount;
+        if constexpr (kSupportsAivBatchOverlap) {
+            producers = overlapGmm1Producers_;
+        }
+        // 一个专家对应 EP 个来源任务，Dispatch 按 task % producers 分配进度槽。
         const uint32_t firstTask = group * params.EP;
         for (uint32_t task = firstTask; task < firstTask + params.EP; ++task) {
-            auto slot = DispatchProgressSlot(task % params.dispatchProducerCount);
+            auto slot = DispatchProgressSlot(task % producers);
             while (AscendC::ReadGmBypassDCache(slot) < task + 1) {
                 // Poll the producer's progress directly in GM.
             }
@@ -1384,7 +1524,9 @@ private:
             GetTensorAddr<int64_t>(arrayGroupIdx, reinterpret_cast<GM_ADDR>(params.ptrScale1))));
 
         if constexpr (!std::is_same_v<ElementB, AscendC::int4b_t>) {
-            AscendC::PipeBarrier<PIPE_ALL>();
+            if (!UseA3SplitWindows(params)) {
+                AscendC::PipeBarrier<PIPE_ALL>();
+            }
         }
 
         // Only experts in this round's issued range bypass the small-M DISABLE rule.
@@ -1417,8 +1559,12 @@ private:
                 AscendC::CrossCoreWaitFlag<0x2>(syncgmmIdx / CROSS_CORE_FLAG_MAX_SET_COUNT);
                 syncgmmIdx++;
             }
-            // Compute block location
-            GemmCoord blockCoord = blockScheduler.GetBlockCoord(loopIdx);
+            // 按专家循环平移 tile 提交顺序，错开各核最先发起的搬运。
+            const uint32_t slot =
+                (UseA3SplitWindows(params) && !std::is_same_v<ElementB, AscendC::int4b_t> && !params.decodeFastPath) ?
+                    (loopIdx + groupIdx + groupIdx / coreNum) % coreLoops :
+                    loopIdx;
+            GemmCoord blockCoord = blockScheduler.GetBlockCoord(slot);
             GemmCoord actualBlockShape = blockScheduler.GetActualBlockShape(blockCoord);
             // Scalar submission interval, not an added Cube completion wait.
             // Compute initial location in logical coordinates
@@ -1798,7 +1944,8 @@ private:
     }
 
     CATLASS_DEVICE
-    void AllGatherTokenPerExpert(Params const& params, int64_t localTokenPerExpertOffset, uint32_t commCoreNum)
+    void AllGatherTokenPerExpert(Params const& params, int64_t localTokenPerExpertOffset, uint32_t commCoreNum,
+                                 bool syncDispatchSubblockOnly = false)
     {
         uint32_t numPerCore = paddedExpertNumAligned;
         AscendC::LocalTensor<int32_t> tmpBuffer = resource.ubBuf.template GetBufferByByte<int32_t>(0);
@@ -1836,7 +1983,11 @@ private:
         }
         // CompactIndex joins the metadata and quantization cores in CompactIndexPrologue.
         if constexpr (!COMPACT_INDEX_ROUTING) {
-            AscendC::SyncAll<true>();
+            if (syncDispatchSubblockOnly) {
+                SyncDispatchSubblock();
+            } else {
+                AscendC::SyncAll<true>();
+            }
         }
     }
 
@@ -1956,7 +2107,8 @@ private:
         const uint32_t k = params.problemShape.k();
         const uint64_t dst = groupBase * params.gmm1InputExpertSlotWidth + static_cast<uint64_t>(inGroup) * k;
         AscendC::GlobalTensor<ElementABefore> input;
-        input.SetGlobalBuffer(reinterpret_cast<__gm__ ElementABefore*>(shmem(0, peer) + peermemInfo.offsetA));
+        input.SetGlobalBuffer(reinterpret_cast<__gm__ ElementABefore*>(
+            (UseA3SplitWindows(params) ? A3DispatchWindowOut(shmem, peer) : shmem(0, peer)) + peermemInfo.offsetA));
         if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
             FetchAndPreprocessInt8ToInt4(dst, gmPerTokenScale1[row], input[src * (k + routingPadding_)], rows, k, true);
         } else if constexpr (std::is_same_v<ElementB, int8_t>) {
@@ -2053,7 +2205,7 @@ private:
 
     CATLASS_DEVICE
     void DispatchBatchedRecvExperts(Params const& params, uint32_t& dequantSum1, uint32_t& dequantSum2,
-                                    int32_t& pingpongIdx)
+                                    int32_t& pingpongIdx, uint32_t producerCount)
     {
         // Flatten (local expert, source rank). Each AIV handles at most one task per wave.
         const uint32_t taskCount = params.expertPerRank * params.EP;
@@ -2061,8 +2213,8 @@ private:
         const uint32_t firstSegmentEnd = min(params.epilogueGranularity, static_cast<uint32_t>(params.expertPerRank));
         uint64_t nextGroupBase = 0;
         uint64_t groupBase = 0;
-        for (uint32_t firstTask = 0; firstTask < taskCount; firstTask += params.dispatchProducerCount) {
-            const uint32_t taskEnd = min(firstTask + params.dispatchProducerCount, taskCount);
+        for (uint32_t firstTask = 0; firstTask < taskCount; firstTask += producerCount) {
+            const uint32_t taskEnd = min(firstTask + producerCount, taskCount);
             const uint32_t firstGroup = firstTask / params.EP;
             const uint32_t completeGroupEnd = taskEnd / params.EP;
             const uint32_t task = firstTask + coreIdx;
@@ -2126,18 +2278,68 @@ private:
                 UpdateDequantSums(params, groupIdx, currentM, dequantSumTemp, dequantSum1, dequantSum2);
             }
         } else {
-            DispatchBatchedRecvExperts(params, dequantSum1, dequantSum2, pingpongIdx);
+            DispatchBatchedRecvExperts(params, dequantSum1, dequantSum2, pingpongIdx, params.dispatchProducerCount);
         }
+    }
+
+    // 当前批进入后处理前，可提前重排下一批，但要先确认现有区域装得下下一批的行索引和专家总计数。
+    CATLASS_DEVICE bool CanPrepareNextPermute(Params const& params)
+    {
+        if constexpr (!BatchedDispatch || COMPACT_INDEX_ROUTING || DedupOn_) {
+            return false;
+        }
+        const int64_t commChunk = GetPermuteChunk(params);
+        if (!UseA3SplitWindows(params) || params.decodeFastPath || params.sharedExpertNum != 0 ||
+            params.problemShape.m() <= commChunk) {
+            return false;
+        }
+        const int64_t indexRows = commChunk * params.topK;
+        if constexpr (std::is_same_v<ElementB, bfloat16_t>) {
+            const int64_t experts = params.EP * params.expertPerRank;
+            const int64_t unusedRows = SingleHistogram(params) ? 0 : static_cast<int64_t>(PERMUTE_MAX_CORES) - coreNum;
+            const int64_t availableCountSlots = unusedRows * AlignUp(experts, int64_t(8));
+            return availableCountSlots >= indexRows + paddedExpertNumAligned;
+        } else if constexpr (std::is_same_v<ElementB, int8_t> || std::is_same_v<ElementB, AscendC::int4b_t>) {
+            const int64_t availableRowBytes = params.problemShape.k() - static_cast<int64_t>(routingPadding_) - 4;
+            return indexRows * availableRowBytes >= static_cast<int64_t>(paddedExpertNumAligned * sizeof(int32_t));
+        }
+        return false;
+    }
+
+    CATLASS_DEVICE GM_ADDR NextBatchScratch(Params const& params)
+    {
+        if constexpr (std::is_same_v<ElementB, bfloat16_t>) {
+            // 首份计数表中只有实际参与的 AIV 写入，后面未使用的行可暂存下一批的路由数据。
+            const int64_t experts = params.EP * params.expertPerRank;
+            return workspaceInfo.ptrPermuteCounts + coreNum * AlignUp(experts, int64_t(8)) * sizeof(int32_t);
+        }
+        return A3DispatchWindowOut(shmem, shmem.Rank()) + peermemInfo.offsetPeerPerTokenScale;
+    }
+
+    // 奇偶批交替使用两段行索引，提前重排时不会覆盖当前批 Unpermute 仍要读取的索引。
+    CATLASS_DEVICE GM_ADDR GetBatchExpandedRowIdx(Params const& params, int64_t chunk)
+    {
+        if (CanPrepareNextPermute(params) && (chunk & 1)) {
+            return NextBatchScratch(params);
+        }
+        return workspaceInfo.expandedRowIdx;
+    }
+
+    CATLASS_DEVICE GM_ADDR NextBatchExpertCounts(Params const& params)
+    {
+        return NextBatchScratch(params) + GetPermuteChunk(params) * params.topK * sizeof(int32_t);
     }
 
     CATLASS_DEVICE
     void ProcessRecvRound(Params const& params, int64_t chunkIdx, bool runSharedActivation, bool finishSharedGmm2,
-                          bool resetCompactIndexReady)
+                          bool lastRound, bool multipleRounds, bool earlyDispatch)
     {
         int32_t runtimeRank = RuntimeRank(params);
         // 轮就绪信号：rounds==1 时即 chunk cumsum/路由就绪信号，rounds>1 时为轮表就绪信号
         uint16_t syncgmm1Idx = 0;
-        AscendC::CrossCoreSetFlag<0x2, PIPE_MTE3>(syncgmm1Idx / CROSS_CORE_FLAG_MAX_SET_COUNT);
+        if (!earlyDispatch) {
+            AscendC::CrossCoreSetFlag<0x2, PIPE_MTE3>(syncgmm1Idx / CROSS_CORE_FLAG_MAX_SET_COUNT);
+        }
         syncgmm1Idx++;
 
         // dispatch（接收轮局部）；Dedup 实例改走 DedupTokenDispatchV2，下列基线局部量
@@ -2152,19 +2354,55 @@ private:
             AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID1);
         }
         exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::DISPATCH);
-        DispatchRecvRoundExperts(params, syncgmm1Idx, dequantSum1, dequantSum2);
+        if (earlyDispatch) {
+            // 本轮输入已由 AIV 子块 0 搬运，这里只按接收轮表恢复激活需要的分段行数。
+            uint32_t total = 0;
+            const uint32_t countBase = (params.EP - 1) * params.expertPerRank;
+            for (uint32_t expert = 0; expert < params.expertPerRank; ++expert) {
+                UpdateDequantSums(params, expert, cumsumMM.GetValue(countBase + expert), total, dequantSum1,
+                                  dequantSum2);
+            }
+            // 下一批 Dispatch 和 GMM1 可先使用 winOut 和 workspace。
+            // 下一批 Combine 写 winIn 的 D 区前，仍要等各 rank 完成上一批 Unpermute。
+            shmem.CrossRankSync();
+        } else {
+            DispatchRecvRoundExperts(params, syncgmm1Idx, dequantSum1, dequantSum2);
+        }
         if constexpr (std::is_same_v<ElementB, int8_t>) {
             AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
             AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID1);
         }
 
+        if (lastRound && CanPrepareNextPermute(params) && chunkIdx + 1 < NumChunks(params)) {
+            // 等当前批最后一轮的 Dispatch 搬完，才能重用各 rank 的 winOut 给下一批 Permute。
+            AscendC::SyncAll<true>();
+            if (maskBufferAddr == nullptr) {
+                shmem.CrossRankSync();
+            } else {
+                CopyRankMaskToLocal(params);
+                shmem.CrossRankSyncWithMask(rankMaskLocal);
+            }
+            const int64_t base = (chunkIdx + 1) * GetPermuteChunk(params);
+            const int64_t rows = min(GetPermuteChunk(params), params.problemShape.m() - base);
+            if (routingPadding_ == BYTE_PER_BLK) {
+                PermuteChunk<BYTE_PER_BLK>(params, rows, base, NextBatchExpertCounts(params));
+            } else {
+                PermuteChunk<ALIGN_512>(params, rows, base, NextBatchExpertCounts(params));
+            }
+            if (multipleRounds) {
+                CacheRoundTablesToUb(params);
+            } else {
+                CacheRouteTablesToUb(params);
+            }
+            CopyRankMaskToLocal(params);
+        }
         if (runSharedActivation) {
             SharedGMM1Epilogue(params);
         }
         RunPostprocess<BatchedDispatch>(params, chunkIdx, dequantSum1, dequantSum2, finishSharedGmm2);
         if constexpr (COMPACT_INDEX_ROUTING) {
             // 同一 chunk 的各轮共享计数和就绪槽位，最后一轮结束后再清零。
-            if (resetCompactIndexReady) {
+            if (lastRound) {
                 exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::RESET_TOKEN_PER_EXPERT);
                 AscendC::PipeBarrier<PIPE_ALL>();
                 ResetTokenPerExpert(params.EP * paddedExpertNumAligned);
@@ -2520,9 +2758,9 @@ private:
     CATLASS_DEVICE void PermuteChunk(Params const& params, int64_t chunkTokens, int64_t tokenBase,
                                      GM_ADDR localTokenPerExpert)
     {
-        if (GetPermuteChunk(params) == MegaMoeConfig::BATCHED_PERMUTE_CHUNK_TOKENS) {
-            RunChunkPrologueCapacity<MegaMoeConfig::BATCHED_PERMUTE_CHUNK_TOKENS, InputPadding>(
-                params, chunkTokens, tokenBase, localTokenPerExpert);
+        if (UseA3SplitWindows(params)) {
+            RunChunkPrologueCapacity<MegaMoeConfig::A3_COMM_CHUNK, InputPadding>(params, chunkTokens, tokenBase,
+                                                                                 localTokenPerExpert);
         } else {
             RunChunkPrologueCapacity<MegaMoeConfig::DEFAULT_PERMUTE_CHUNK_TOKENS, InputPadding>(
                 params, chunkTokens, tokenBase, localTokenPerExpert);
@@ -2543,7 +2781,6 @@ private:
         const int64_t hidden = params.problemShape.k();
         const int64_t topK = params.topK;
         typename Prologue::Params prologueParams(chunkTokens, hidden, topK, params.expertPerRank * params.EP);
-        Prologue prologue(resource, prologueParams);
         AscendC::GlobalTensor<PrologueSrc> gmPermX;
         gmPermX.SetGlobalBuffer(reinterpret_cast<__gm__ PrologueSrc*>(reinterpret_cast<GM_ADDR>(params.ptrA) +
                                                                       tokenBase * hidden * sizeof(PrologueSrc)));
@@ -2551,11 +2788,40 @@ private:
         gmPermTopkIds.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(reinterpret_cast<GM_ADDR>(params.expertIdx) +
                                                                         tokenBase * topK * sizeof(int32_t)));
         AscendC::GlobalTensor<PrologueDst> gmPermExpandX;
-        gmPermExpandX.SetGlobalBuffer(reinterpret_cast<__gm__ PrologueDst*>(shmem() + peermemInfo.offsetA));
+        gmPermExpandX.SetGlobalBuffer(reinterpret_cast<__gm__ PrologueDst*>(
+            (UseA3SplitWindows(params) ? A3DispatchWindowOut(shmem, shmem.Rank()) : shmem()) + peermemInfo.offsetA));
         AscendC::GlobalTensor<int32_t> gmTokenPerExpert;
         gmTokenPerExpert.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(localTokenPerExpert));
         AscendC::GlobalTensor<int32_t> gmPermExpandRowIdx;
-        gmPermExpandRowIdx.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(workspaceInfo.expandedRowIdx));
+        gmPermExpandRowIdx.SetGlobalBuffer(
+            reinterpret_cast<__gm__ int32_t*>(GetBatchExpandedRowIdx(params, tokenBase / GetPermuteChunk(params))));
+        if constexpr (BatchedDispatch) {
+            constexpr int64_t schedule = MegaMoeConfig::BATCHED_PERMUTE_CHUNK_TOKENS;
+            const int64_t window = GetPermuteChunk(params);
+            const int64_t bs = params.problemShape.m();
+            if (bs > window && !SingleHistogram(params)) {
+                MoePermute::A3BatchedPermutePrologue<Prologue, PrologueSrc, PrologueDst> prologue(resource,
+                                                                                                  prologueParams);
+                const int64_t experts = params.expertPerRank * params.EP;
+                const int64_t stride = PERMUTE_MAX_CORES * ((experts + 7) / 8 * 8) * sizeof(int32_t);
+                const int64_t bank = tokenBase % schedule / window;
+                if (bank == 0) {
+                    // 进入一个 8K 调度块时一次准备各 2K 批的计数，后续批直接读对应的表。
+                    for (int64_t delta = 0; delta < schedule && tokenBase + delta < bs; delta += window) {
+                        const int64_t rows = bs - tokenBase - delta < window ? bs - tokenBase - delta : window;
+                        prologue.PrepareCounts(
+                            gmPermTopkIds[delta * topK], rows, workspaceInfo.ptrPermuteCounts + delta / window * stride,
+                            params.ptrXActiveMask ? params.ptrXActiveMask + tokenBase + delta : nullptr);
+                    }
+                    AscendC::SyncAll<true>();
+                }
+                prologue.RunPrepared(gmPermX, gmPermTopkIds, gmPermExpandX, gmPermExpandRowIdx, gmTokenPerExpert,
+                                     workspaceInfo.ptrPermuteCounts + bank * stride,
+                                     params.ptrXActiveMask ? params.ptrXActiveMask + tokenBase : nullptr);
+                return;
+            }
+        }
+        Prologue prologue(resource, prologueParams);
         prologue(gmPermX, gmPermTopkIds, gmPermExpandX, gmPermExpandRowIdx, gmTokenPerExpert,
                  workspaceInfo.ptrPermuteCounts,
                  params.ptrXActiveMask != nullptr ? params.ptrXActiveMask + tokenBase : nullptr);
@@ -2599,6 +2865,17 @@ private:
                       params.ptrXActiveMask != nullptr ? params.ptrXActiveMask + tokenBase : nullptr);
     }
 
+    CATLASS_DEVICE void CopyNextBatchCounts(Params const& params, GM_ADDR localTokenPerExpert)
+    {
+        if (coreIdx == 0) {
+            AscendC::GlobalTensor<int32_t> src;
+            AscendC::GlobalTensor<int32_t> dst;
+            src.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(NextBatchExpertCounts(params)));
+            dst.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(localTokenPerExpert));
+            CopyGMToGM<int32_t>(dst, src, AlignUp(params.EP * params.expertPerRank, 8), UB_MOVE_NUM);
+        }
+    }
+
     CATLASS_DEVICE
     void RunChunkPrologue(Params const& params, int32_t runtimeRank, int64_t bs, int64_t hidden, int64_t topK,
                           int64_t chunkTokens, int64_t tokenBase, GM_ADDR localTokenPerExpert,
@@ -2613,7 +2890,9 @@ private:
                 compactSlotBase_ = tokenBase * topK;
                 CompactIndexPrologue(params, tokenBase, chunkTokens, localTokenPerExpertOffset);
             } else {
-                if constexpr (kRoutingIsQuant) {
+                if (tokenBase > 0 && CanPrepareNextPermute(params)) {
+                    CopyNextBatchCounts(params, localTokenPerExpert);
+                } else if constexpr (kRoutingIsQuant) {
                     if (routingPadding_ == BYTE_PER_BLK)
                         PermuteChunk<BYTE_PER_BLK>(params, chunkTokens, tokenBase, localTokenPerExpert);
                     else
@@ -2667,7 +2946,7 @@ private:
     }
 
     CATLASS_DEVICE
-    void DispatchChunkRounds(Params const& params, int64_t chunkIdx)
+    void DispatchChunkRounds(Params const& params, int64_t chunkIdx, bool firstRoundPrepared)
     {
         // 接收端轮次切分：R = Σ_g chunk cumsum 行数，轮数 = ceil(R/B)。
         // 此处 cumsumMM 仍指向 chunk 级缓冲，轮数推导必须在切换轮表之前完成；
@@ -2680,14 +2959,18 @@ private:
         // 每轮先由 core0 生成轮表并切换全核视图，再执行轮内 dispatch/swiglu/combine。
         // 轮间串行由 ProcessRecvRound 末尾 SyncAll 保证，flag 槽位按轮复用。
         for (int64_t roundIdx = 0;; ++roundIdx) {
+            const bool earlyDispatch = firstRoundPrepared && roundIdx == 0;
             if (numRecvRounds > 1) {
                 // 轮表生成（core0 读 chunkCumsumMM）→ SyncAll 全核可见 →
                 // 切换 cumsumMM / preSumBeforeRank 至轮表并刷新本核 UB 路由缓存
                 if (BatchedDispatch && roundIdx != 0) {
                     StoreDispatchProgress(0);
                 }
-                BuildRoundTables(params, chunkIdx, roundIdx);
-                AscendC::SyncAll<true>();
+                if (!earlyDispatch) {
+                    // 提前搬运时，第 0 轮的轮表已经生成。后续轮次仍由当前批流程生成。
+                    BuildRoundTables(params, chunkIdx, roundIdx);
+                    AscendC::SyncAll<true>();
+                }
                 SetRoundTableBuffers(params, chunkIdx, roundIdx);
                 CacheRoundTablesToUb(params);
             }
@@ -2697,7 +2980,7 @@ private:
                 this->compactIndexRoundIdx_ = roundIdx;
             }
             ProcessRecvRound(params, chunkIdx, sharedSchedule.activation, sharedSchedule.gmm2,
-                             roundIdx + 1 >= numRecvRounds);
+                             roundIdx + 1 >= numRecvRounds, numRecvRounds > 1, earlyDispatch);
             if (roundIdx + 1 >= numRecvRounds) {
                 break;
             }
@@ -2755,7 +3038,7 @@ private:
                                 true>
             kernelMoeTokenUnpermuteOp;
         kernelMoeTokenUnpermuteOp.Init(
-            shmem() + peermemInfo.offsetD, workspaceInfo.expandedRowIdx,
+            shmem() + peermemInfo.offsetD, GetBatchExpandedRowIdx(params, tokenBase / GetPermuteChunk(params)),
             reinterpret_cast<GM_ADDR>(reinterpret_cast<__gm__ ElementTopkWeights*>(params.probs) + tokenBase * topK),
             reinterpret_cast<GM_ADDR>(params.ptrOutput + tokenBase * hidden), &tilingData, useAllCores,
             workspaceInfo.ptrSharedResult, params.sharedExpertNum, params.ptrXActiveMask, bs, tokenBase,
@@ -2763,12 +3046,55 @@ private:
         kernelMoeTokenUnpermuteOp.Process();
     }
 
+    // 切回批级路由表，避免沿用上一批最后一轮的表指针。
+    CATLASS_DEVICE void SetChunkRouteBuffers(Params const& params, int64_t chunkIdx)
+    {
+        auto cumsum = reinterpret_cast<__gm__ int32_t*>(ChunkCumsumPtr(params, chunkIdx));
+        cumsumMM.SetGlobalBuffer(cumsum);
+        chunkCumsumMM.SetGlobalBuffer(cumsum);
+        preSumBeforeRank.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(workspaceInfo.ptrSumBeforeRank));
+    }
+
+    CATLASS_DEVICE void PrepareOverlappedDispatch(Params const& params, int64_t nextChunk,
+                                                  int64_t localTokenPerExpertOffset)
+    {
+        SetChunkRouteBuffers(params, nextChunk);
+        CopyNextBatchCounts(params, shmem() + localTokenPerExpertOffset);
+        SyncDispatchSubblock();
+        AllGatherTokenPerExpert(params, localTokenPerExpertOffset, OVERLAP_AIV_COUNT, true);
+        if (coreIdx == 0) {
+            GetCumsumForMMAIV(tokenPerExpert, cumsumMM, params.expertPerRank, RuntimeRank(params), params.EP,
+                              params.ptrExpertTokenNums);
+        }
+        StoreDispatchProgress(0);
+        SyncDispatchSubblock();
+        if (ComputeNumRecvRounds(params) > 1) {
+            BuildRoundTables(params, nextChunk, 0);
+            SyncDispatchSubblock();
+            SetRoundTableBuffers(params, nextChunk, 0);
+            CacheRoundTablesToUb(params);
+        } else {
+            CacheRouteTablesToUb(params);
+        }
+        // 此时只有路由表就绪，AIC 仍通过每个专家的进度槽等待对应数据搬完。
+        if (coreIdx == 0) {
+            StoreOverlapWord(OverlapReadyWord(), static_cast<uint32_t>(nextChunk));
+        }
+        uint32_t firstRows = 0;
+        uint32_t tailRows = 0;
+        int32_t pingpong = 0;
+        DispatchBatchedRecvExperts(params, firstRows, tailRows, pingpong, OVERLAP_AIV_COUNT);
+    }
+
     CATLASS_DEVICE
     void FinishChunkUnpermute(Params const& params, int64_t chunkTokens, uint32_t n2, int64_t topK, int64_t tokenBase,
-                              int64_t hidden, int64_t bs, int64_t chunkIdx)
+                              int64_t hidden, int64_t bs, int64_t chunkIdx, int64_t localTokenPerExpertOffset,
+                              bool overlapNext)
     {
         exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::CROSS_RANK_SYNC);
-        if constexpr (!std::is_same_v<ElementB, int8_t>) {
+        if (!std::is_same_v<ElementB, int8_t> && !CanPrepareNextPermute(params) &&
+            !(UseA3SplitWindows(params) && !DedupOn_ && !COMPACT_INDEX_ROUTING && !params.decodeFastPath &&
+              params.sharedExpertNum == 0 && std::is_same_v<ElementB, bfloat16_t>)) {
             shmem.InitStatusTargetSum();
             if (get_subblockid() == 0) {
                 AscendC::LocalTensor<int32_t> ctrBuffer = resource.ubBuf.template GetBufferByByte<int32_t>(0);
@@ -2810,8 +3136,14 @@ private:
                 const auto range = SharedGmm2Range(params, chunkIdx);
                 SharedGMM2Epilogue(params, range.base, range.rows);
             }
-            exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::UNPERMUTE);
-            UnpermuteRoutedChunk(params, chunkTokens, n2, topK, tokenBase, hidden, bs, coreNum, true);
+            // 同步确认当前批返回结果到齐后，两组 AIV 才各自执行下一批 Dispatch 和当前批 Unpermute。
+            if (overlapNext && get_subblockid() == 0) {
+                PrepareOverlappedDispatch(params, chunkIdx + 1, localTokenPerExpertOffset);
+            } else {
+                exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::UNPERMUTE);
+                const auto cores = overlapNext ? OVERLAP_AIV_COUNT : coreNum;
+                UnpermuteRoutedChunk(params, chunkTokens, n2, topK, tokenBase, hidden, bs, cores, !overlapNext);
+            }
         }
     }
 
@@ -2864,31 +3196,42 @@ private:
         // Dense input preparation shares low UB with routing temporaries.
         CopyRankMaskToLocal(params);
 
+        const bool overlap = UseAivBatchOverlap(params);
+        if (overlap) {
+            if (get_subblockid() == 1) {
+                StoreOverlapWord(OverlapArrivalWord(coreIdx - OVERLAP_AIV_COUNT), 0);
+            }
+            if (coreIdx == 0) {
+                StoreOverlapWord(OverlapReleaseWord(), 0);
+                StoreOverlapWord(OverlapReadyWord(), 0);
+            }
+        }
+
         for (int64_t chunkIdx = 0; chunkIdx < numChunks; ++chunkIdx) {
             const int64_t tokenBase = chunkIdx * GetPermuteChunk(params);
             const int64_t chunkTokens =
                 (bs - tokenBase) < GetPermuteChunk(params) ? (bs - tokenBase) : GetPermuteChunk(params);
-            // cumsumMM 每 chunk 指向独立缓冲区（不复用，规避跨 chunk cache 陈旧读）
-            cumsumMM.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(ChunkCumsumPtr(params, chunkIdx)));
-            // chunkCumsumMM 保持 chunk 级指向，供轮数推导与轮表生成读取
-            chunkCumsumMM.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(ChunkCumsumPtr(params, chunkIdx)));
-            // 上一 chunk 轮次可能已将 preSumBeforeRank 切至轮表，恢复 chunk 级指向
-            // （本 chunk 的 AllGatherTokenPerExpert / CacheRouteTablesToUb 依赖 chunk 级缓冲）
-            preSumBeforeRank.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(workspaceInfo.ptrSumBeforeRank));
-
-            // 发送侧 Permute Prologue（chunk 范围，x_active_mask 融合于 prologue，
-            // 不改写输入 topk_ids）
-            RunChunkPrologue(params, runtimeRank, bs, hidden, topK, chunkTokens, tokenBase, localTokenPerExpert,
-                             localTokenPerExpertOffset);
-            PrepareChunkRoutes(params, localTokenPerExpertOffset, runtimeRank);
-            DispatchChunkRounds(params, chunkIdx);
+            SetChunkRouteBuffers(params, chunkIdx);
+            const bool earlyDispatch = overlap && chunkIdx > 0;
+            if (earlyDispatch) {
+                // 上一批收尾时已准备本批路由并搬了首轮数据，这里只恢复本批路由视图。
+                if (ComputeNumRecvRounds(params) == 1) {
+                    CacheRouteTablesToUb(params);
+                }
+            } else {
+                RunChunkPrologue(params, runtimeRank, bs, hidden, topK, chunkTokens, tokenBase, localTokenPerExpert,
+                                 localTokenPerExpertOffset);
+                PrepareChunkRoutes(params, localTokenPerExpertOffset, runtimeRank);
+            }
+            DispatchChunkRounds(params, chunkIdx, earlyDispatch);
             if constexpr (!COMPACT_INDEX_ROUTING) {
                 exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::RESET_TOKEN_PER_EXPERT);
                 ResetTokenPerExpert(params.EP * paddedExpertNumAligned);
             }
 
-            FinishChunkUnpermute(params, chunkTokens, n2, topK, tokenBase, hidden, bs, chunkIdx);
-            // chunk 边界：unpermute 读完 D/expandRowIdx 后才允许覆盖
+            FinishChunkUnpermute(params, chunkTokens, n2, topK, tokenBase, hidden, bs, chunkIdx,
+                                 localTokenPerExpertOffset, overlap && chunkIdx + 1 < numChunks);
+            // 本 rank 的 AIV 在批边界会合。提前 Dispatch 可以完成，当前 D 区仍由跨 rank 同步保护。
             {
                 AscendC::SyncAll<true>();
             }
@@ -3124,11 +3467,22 @@ private:
             ptrPermuteCounts = params.ptrWorkspace;
             const int64_t alignedE = (static_cast<int64_t>(params.expertPerRank) * params.EP + 7) / 8 * 8;
             workspaceOffset +=
-                static_cast<uint64_t>(PERMUTE_MAX_CORES) * static_cast<uint64_t>(alignedE) * sizeof(int32_t);
+                static_cast<uint64_t>(SingleHistogram(params) ? params.permuteCountCoreNum : PERMUTE_MAX_CORES) *
+                static_cast<uint64_t>(alignedE) * sizeof(int32_t) *
+                (BatchedDispatch && std::is_same_v<ElementB, int8_t> ? 1 : HistogramBanks(params));
 
             // expandedRowIdx 按单 chunk 尺寸分配（逐 chunk 复用）
             expandedRowIdx = params.ptrWorkspace + workspaceOffset;
-            workspaceOffset += AlignUp(GetPermuteChunk(params), 256) * params.topK * sizeof(int32_t);
+            if constexpr (COMPACT_INDEX_ROUTING) {
+                if (!UseA3SplitWindows(params)) {
+                    workspaceOffset += AlignUp(GetPermuteChunk(params), 256) * params.topK * sizeof(int32_t);
+                }
+            } else {
+                workspaceOffset +=
+                    (BatchedDispatch && std::is_same_v<ElementB, int8_t> ? MegaMoeConfig::DEFAULT_PERMUTE_CHUNK_TOKENS :
+                                                                           AlignUp(GetPermuteChunk(params), 256)) *
+                    params.topK * sizeof(int32_t);
+            }
 
             // cumsum 按 chunk 数分配多份（不复用），规避 AIC 跨 chunk 读取旧 cumsumMM 的 cache 陈旧问题。
             // 每份 EP*EP*expertPerRank int32 并按 CACHE_LINE 隔离；与 host 分配一致。
@@ -3138,16 +3492,30 @@ private:
             workspaceOffset += static_cast<uint64_t>(numChunks) * ChunkCumsumStride(params);
 
             // 接收侧轮表区：每 (chunk, round) 独立一份 [cumsumMM_r | tokenPerExpert_r | preSumBeforeRank_r]，
-            // Logical values remain compact within each segment; segments and generations
-            // are padded to 64 bytes, matching host allocation and RoundTablePtr.
+            // 每段内部紧凑排列。普通路径按 64 字节对齐，优化路径按 512 字节对齐，与 host 侧分配一致。
             ptrRoundTables = params.ptrWorkspace + workspaceOffset;
-            workspaceOffset +=
-                static_cast<uint64_t>(numChunks) * params.recvRoundsMax * 3UL * RoundTableSegmentBytes(params);
+            workspaceOffset += (UseA3SplitWindows(params) ?
+                                    MegaMoeConfig::A3RoundTableSlots(
+                                        bs,
+                                        static_cast<uint64_t>(params.EP) *
+                                            (params.topK < params.expertPerRank ? params.topK : params.expertPerRank),
+                                        params.maxOutputSize, params.recvRoundsMax, GetPermuteChunk(params)) :
+                                    static_cast<uint64_t>(numChunks) * params.recvRoundsMax) *
+                               3UL * RoundTableSegmentBytes(params);
 
             if constexpr (BatchedDispatch) {
-                ptrDispatchProgress = params.ptrWorkspace + workspaceOffset;
-                workspaceOffset +=
-                    static_cast<uint64_t>(params.dispatchProducerCount) * MegaMoeConfig::DISPATCH_PROGRESS_STRIDE_BYTES;
+                uint64_t progressHistogramOffset = 0;
+                if constexpr (!COMPACT_INDEX_ROUTING && std::is_same_v<ElementB, int8_t>) {
+                    progressHistogramOffset = MegaMoeConfig::A3W8ProgressHistogramOffset(
+                        alignedE, params.dispatchProducerCount, PERMUTE_MAX_CORES, params.maxOutputSize);
+                }
+                if (progressHistogramOffset != 0) {
+                    ptrDispatchProgress = ptrPermuteCounts + progressHistogramOffset;
+                } else {
+                    ptrDispatchProgress = params.ptrWorkspace + workspaceOffset;
+                    workspaceOffset += static_cast<uint64_t>(params.dispatchProducerCount) *
+                                       MegaMoeConfig::DISPATCH_PROGRESS_STRIDE_BYTES;
+                }
             }
             ptrPerTokenScale = params.ptrWorkspace + workspaceOffset;
             if constexpr (std::is_same_v<ElementB, AscendC::int4b_t> || std::is_same_v<ElementB, int8_t>) {
@@ -3165,26 +3533,40 @@ private:
                     reinterpret_cast<uint64_t>(params.ptrWorkspace);
             }
 
-            // gmm out resues workspace
-            ptrC = params.ptrWorkspace + workspaceOffset;
-            ptrC2 = params.ptrWorkspace + workspaceOffset;
-            workspaceOffset += params.maxOutputSize * params.gmmOutPreRowStride * sizeof(ElementC);
-
-            if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
-                // when W4A8 M
-                workspaceOffset += params.maxOutputSize * params.gmmOutPreRowStride * sizeof(ElementC);
-            }
-
-            if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
-                // swiglu out and gmm2 prechannel dequant res reuse workspace
-                ptrA1Int4 = params.ptrWorkspace + workspaceOffset;
-                ptrA2Int4 = params.ptrWorkspace + workspaceOffset;
-                // sizeof(ElementA) is 1
-                workspaceOffset += params.maxOutputSize * params.gmm1InputExpertSlotWidth;
-            } else {
-                ptrA = params.ptrWorkspace + workspaceOffset;
+            const bool useCompactBf16Layout =
+                UseA3SplitWindows(params) && !std::is_same_v<ElementB, int8_t> &&
+                !std::is_same_v<ElementB, AscendC::int4b_t> &&
+                MegaMoeConfig::CompactBf16Rows(params.problemShape.k(), params.problemShape.n() / 2);
+            if (useCompactBf16Layout) {
+                // 激活通知 GMM2 时，GMM1 已读完该专家的输入。GMM2 输出按相同的 H 列布局复用该区。
+                ptrA = ptrC2 = params.ptrWorkspace + workspaceOffset;
+                workspaceOffset += params.maxOutputSize * params.problemShape.k() * sizeof(ElementC);
+                ptrC = params.ptrWorkspace + workspaceOffset;
+                workspaceOffset += params.maxOutputSize * params.problemShape.n() * sizeof(ElementC);
                 ptrPermutedToken = params.ptrWorkspace + workspaceOffset;
-                workspaceOffset += params.maxOutputSize * params.gmm1InputExpertSlotWidth * sizeof(ElementA);
+                workspaceOffset += params.maxOutputSize * (params.problemShape.n() / 2) * sizeof(ElementD1);
+            } else {
+                // GMM1 和 GMM2 共用输出区。
+                ptrC = params.ptrWorkspace + workspaceOffset;
+                ptrC2 = params.ptrWorkspace + workspaceOffset;
+                workspaceOffset += params.maxOutputSize * params.gmmOutPreRowStride * sizeof(ElementC);
+
+                if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+                    // when W4A8 M
+                    workspaceOffset += params.maxOutputSize * params.gmmOutPreRowStride * sizeof(ElementC);
+                }
+
+                if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+                    // swiglu out and gmm2 prechannel dequant res reuse workspace
+                    ptrA1Int4 = params.ptrWorkspace + workspaceOffset;
+                    ptrA2Int4 = params.ptrWorkspace + workspaceOffset;
+                    // sizeof(ElementA) is 1
+                    workspaceOffset += params.maxOutputSize * params.gmm1InputExpertSlotWidth;
+                } else {
+                    ptrA = params.ptrWorkspace + workspaceOffset;
+                    ptrPermutedToken = params.ptrWorkspace + workspaceOffset;
+                    workspaceOffset += params.maxOutputSize * params.gmm1InputExpertSlotWidth * sizeof(ElementA);
+                }
             }
         }
 
@@ -3312,10 +3694,11 @@ private:
             } else if constexpr (!COMPACT_INDEX_ROUTING) {
                 if constexpr (RoutingIsQuant) {
                     offsetPeerPerTokenScale = offsetA + offsetASize;
-                    offsetD = offsetPeerPerTokenScale + perTokenScaleSize;
+                    offsetD =
+                        UseA3SplitWindows(params) ? RESERVED_SPACE_SIZE : offsetPeerPerTokenScale + perTokenScaleSize;
                 } else {
                     offsetPeerPerTokenScale = 0;
-                    offsetD = offsetA + offsetASize;
+                    offsetD = UseA3SplitWindows(params) ? RESERVED_SPACE_SIZE : offsetA + offsetASize;
                 }
             }
             // 两个offset倒排并固定大小防止清零的位置与下一个case需要的不相同
@@ -3345,6 +3728,8 @@ private:
 
     Arch::Resource<ArchTag> resource;
 
+    uint32_t overlapGeneration_{0};
+    uint32_t overlapGmm1Producers_{0};
     uint32_t coreIdx;
     uint32_t coreNum;
     uint32_t nSyncSwiglu;

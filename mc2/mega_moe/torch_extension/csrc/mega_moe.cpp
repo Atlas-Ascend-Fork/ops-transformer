@@ -560,7 +560,7 @@ int64_t CalcLeastCclBufferSizeA2(int64_t maxRecvTokenNum, int64_t h, int64_t epW
 }
 
 int64_t CalcLeastCclBufferSizeA3(int64_t h, int64_t epWorldSize, bool isQuantRouting, int64_t bs, int64_t topK,
-                                 int64_t permuteChunk, int64_t compactIndexABytes = 0)
+                                 int64_t permuteChunk, int64_t compactIndexABytes = 0, bool useA3SplitWindows = false)
 {
     int64_t offsetTokenPerExpert = epWorldSize * CeilAlign(epWorldSize * MAX_EXPERTS_PER_RANK_A2A3 + 1, ALIGN_128) *
                                    static_cast<int64_t>(sizeof(int32_t));
@@ -571,10 +571,10 @@ int64_t CalcLeastCclBufferSizeA3(int64_t h, int64_t epWorldSize, bool isQuantRou
             compactIndexABytes :
             chunkTokens * topK * (isQuantRouting ? (h + ALIGN_512) : h * static_cast<int64_t>(sizeof(int16_t)));
     const int64_t offsetD = chunkTokens * topK * h * static_cast<int64_t>(sizeof(int16_t));
-    int64_t offsetTensor = offsetAAfterDispatch + offsetD;
-    if (isQuantRouting && compactIndexABytes == 0) {
-        offsetTensor += chunkTokens * topK * static_cast<int64_t>(sizeof(float));
-    }
+    const int64_t dispatchBytes =
+        offsetAAfterDispatch +
+        (isQuantRouting && compactIndexABytes == 0 ? chunkTokens * topK * static_cast<int64_t>(sizeof(float)) : 0);
+    const int64_t offsetTensor = useA3SplitWindows ? std::max(dispatchBytes, offsetD) : dispatchBytes + offsetD;
 
     int64_t offsetFlag = std::max(epWorldSize * ALIGN_512, SYNC_STATE_RESERVED_SIZE);
     if (compactIndexABytes > 0) {
@@ -1003,52 +1003,62 @@ int64_t GetMegaMoeCclBufferSize(int64_t epWorldSize, int64_t moeExpertNum, int64
                     "path on Atlas A3, which requires dispatch_quant_mode=2; set combine_comm_mode=0 otherwise");
 
         bool isQuantRouting = (dispatchQuantMode == 2 || dispatchQuantMode == 4);
-        // max_recv_token_num 为 0 时自动计算为 bs * epWorldSize * min(topK, expertPerRank)，
-        if (maxRecvTokenNum == 0) {
-            int64_t expertPerRank = moeExpertNum / epWorldSize;
-            maxRecvTokenNum = numMaxTokensPerRank * epWorldSize * std::min(numTopk, expertPerRank);
-        }
-        // The sizing API has no output dtype. Reserve the batch chunk only for matching shapes.
-        const auto platform = isA3 ? MegaMoeConfig::Platform::A3 : MegaMoeConfig::Platform::A2;
-        const bool matchesBatchShape = MegaMoeConfig::MatchesBatchedDispatchShape(
-            platform, hidden,
-            (intermediateHidden > 0 && intermediateHidden <= std::numeric_limits<int64_t>::max() / 2) ?
-                intermediateHidden * 2 :
-                0,
-            moeExpertNum, numTopk, epWorldSize);
-        const int64_t permuteChunk = MegaMoeConfig::GetPermuteChunk(matchesBatchShape);
         if (isA3) {
-            // Batch shapes cover the 1024-token dedup window, including its alignment and guard row.
-            // Other shapes retain the larger of ordinary and dedup capacity to cover fallback.
-            // The sizing API does not know weight type or output dtype. Cover the ordinary path and
-            // every eligible CompactIndex layout that can be used by invocations sharing this buffer.
-            int64_t masterMb = CalcLeastCclBufferSizeA3(hidden, epWorldSize, isQuantRouting, numMaxTokensPerRank,
-                                                        numTopk, permuteChunk);
-            auto reserveCompactIndex = [&](bool batched) {
-                if (!MegaMoeConfig::SupportsA3CompactIndexShape(batched, numMaxTokensPerRank, moeExpertNum, numTopk,
-                                                                epWorldSize)) {
-                    return;
-                }
-                const auto layout = MegaMoeConfig::GetA3CompactIndexWindowLayout(batched, numMaxTokensPerRank,
-                                                                                 moeExpertNum, numTopk, hidden);
-                masterMb = std::max(masterMb,
-                                    CalcLeastCclBufferSizeA3(hidden, epWorldSize, true, numMaxTokensPerRank, numTopk,
-                                                             MegaMoeConfig::GetPermuteChunk(batched), layout.aBytes));
-            };
-            if (isQuantRouting && combineCommMode == 0) { // 0：标准 Combine 通信模式。
+            const bool matchesBatchShape = MegaMoeConfig::MatchesBatchedDispatchShape(
+                MegaMoeConfig::Platform::A3, hidden,
+                (intermediateHidden > 0 && intermediateHidden <= std::numeric_limits<int64_t>::max() / 2) ?
+                    intermediateHidden * 2 :
+                    0,
+                moeExpertNum, numTopk, epWorldSize);
+            int64_t requiredWindowSizeMb =
+                CalcLeastCclBufferSizeA3(hidden, epWorldSize, isQuantRouting, numMaxTokensPerRank, numTopk,
+                                         MegaMoeConfig::DEFAULT_PERMUTE_CHUNK_TOKENS);
+            // 建域时可能还没有权重和输出 dtype，按符合条件的窗口布局取最大值。
+            if (matchesBatchShape) {
+                requiredWindowSizeMb =
+                    std::max(requiredWindowSizeMb,
+                             CalcLeastCclBufferSizeA3(hidden, epWorldSize, isQuantRouting, numMaxTokensPerRank, numTopk,
+                                                      MegaMoeConfig::A3_COMM_CHUNK, 0, true));
+            }
+            if (combineCommMode == 1) {
+                requiredWindowSizeMb =
+                    std::max(requiredWindowSizeMb,
+                             CalcLeastCclBufferSizeDedupA3(hidden, epWorldSize, numMaxTokensPerRank, numTopk));
+            } else if (isQuantRouting) {
+                auto reserveCompactIndex = [&](bool batched) {
+                    if (!MegaMoeConfig::SupportsA3CompactIndexShape(batched, numMaxTokensPerRank, moeExpertNum, numTopk,
+                                                                    epWorldSize)) {
+                        return;
+                    }
+                    const int64_t chunk =
+                        batched ? MegaMoeConfig::A3_COMM_CHUNK : MegaMoeConfig::DEFAULT_PERMUTE_CHUNK_TOKENS;
+                    const auto layout = MegaMoeConfig::GetA3CompactIndexWindowLayout(
+                        batched, numMaxTokensPerRank, moeExpertNum, numTopk, hidden, batched ? chunk : 0);
+                    requiredWindowSizeMb = std::max(
+                        requiredWindowSizeMb, CalcLeastCclBufferSizeA3(hidden, epWorldSize, true, numMaxTokensPerRank,
+                                                                       numTopk, chunk, layout.aBytes, batched));
+                };
                 reserveCompactIndex(false);
                 if (matchesBatchShape) {
                     reserveCompactIndex(true);
                 }
             }
-            if (!matchesBatchShape && dispatchQuantMode != 0 && combineCommMode == 1) {
-                return std::max(masterMb,
-                                CalcLeastCclBufferSizeDedupA3(hidden, epWorldSize, numMaxTokensPerRank, numTopk));
-            }
-            return masterMb;
+            return requiredWindowSizeMb;
         }
+        // max_recv_token_num 为 0 时自动计算为 bs * epWorldSize * min(topK, expertPerRank)，
+        if (maxRecvTokenNum == 0) {
+            int64_t expertPerRank = moeExpertNum / epWorldSize;
+            maxRecvTokenNum = numMaxTokensPerRank * epWorldSize * std::min(numTopk, expertPerRank);
+        }
+        // 查询接口没有权重和输出 dtype，匹配的 shape 按可能命中的最大 A2 发送批长预留。
+        const bool matchesBatchShape = MegaMoeConfig::MatchesBatchedDispatchShape(
+            MegaMoeConfig::Platform::A2, hidden,
+            (intermediateHidden > 0 && intermediateHidden <= std::numeric_limits<int64_t>::max() / 2) ?
+                intermediateHidden * 2 :
+                0,
+            moeExpertNum, numTopk, epWorldSize);
         return CalcLeastCclBufferSizeA2(maxRecvTokenNum, hidden, epWorldSize, isQuantRouting, numMaxTokensPerRank,
-                                        numTopk, permuteChunk);
+                                        numTopk, MegaMoeConfig::GetPermuteChunk(matchesBatchShape));
     }
 
     TORCH_CHECK(epWorldSize >= 2 && epWorldSize <= 1024, "ep_world_size only support in [2, 1024], but got ",

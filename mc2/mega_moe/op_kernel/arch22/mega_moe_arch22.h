@@ -405,7 +405,7 @@ struct MegaMoe<MegaMoeFunc>::DispatchTypes {
         IS_A2_ && isW4A8,
         Epilogue::Block::BlockEpilogue<EpilogueDispatchPolicy2, CType, PerTokenScaleType, D2Type, TileCopy2, IS_A2>,
         Epilogue::Block::BlockEpilogue<EpilogueDispatchPolicy2, CType, PerTokenScaleType, D2Type, TileCopy2>>;
-    using BlockEpilogue3 = std::conditional_t<
+    using BaseBlockEpilogue3 = std::conditional_t<
         isW4A8,
         Epilogue::Block::BlockEpilogue<EpilogueDispatchPolicy3, CType, PerTokenScaleType, D2Type, TileCopy2, IS_A2>,
         std::conditional_t<COMPACT_INDEX_ROUTING_,
@@ -413,6 +413,10 @@ struct MegaMoe<MegaMoeFunc>::DispatchTypes {
                                                           TileCopy2, CompactIndexRoute>,
                            Epilogue::Block::BlockEpilogue<EpilogueDispatchPolicy3, CType, PerTokenScaleType, D2Type,
                                                           TileCopy2, IS_A2>>>;
+    // 普通 A3 W8A8 优化路径使用双缓冲 Combine；索引路由保留专用 Combine。
+    using BlockEpilogue3 =
+        std::conditional_t<!IS_A2_ && BatchedDispatch && isInt8 && !COMPACT_INDEX_ROUTING_,
+                           Epilogue::Block::A3BatchedCombine<BaseBlockEpilogue3>, BaseBlockEpilogue3>;
     // Dedup combine 行级 epilogue，仅 DedupOn_=true 实例的 DedupCombineV2 使用
     using EpilogueDispatchPolicyDedup = Epilogue::EpilogueAtlasA2W4A8PostPerTokenDedup<ubStages>;
     using BlockEpilogueDedup =
@@ -676,6 +680,20 @@ __aicore__ inline void MegaMoe<MegaMoeFunc>::ProcessDispatch()
             params.epilogueCoreNum = static_cast<uint32_t>(aivNum_);
         } else {
             params.dispatchProducerCount = static_cast<uint32_t>(aivNum_);
+            // A3 路由优化路径使用独立的 Dispatch 和 Combine 窗口。
+            params.useA3SplitWindows = true;
+            params.permuteCountCoreNum = aivNum_;
+            if constexpr (!Types::isInt8 && !Types::isW4A8) {
+                if (MegaMoeConfig::CompactBf16Rows(params.problemShape.k(), params.problemShape.n() / 2)) {
+                    params.gmmOutPreRowStride = params.problemShape.n();
+                }
+            }
+            if constexpr (std::is_same_v<BType_, bfloat16_t>) {
+                if (sharedExpertNum_ == 0 && m_ > MegaMoeConfig::A3_COMM_CHUNK) {
+                    // 前半组专家先做激活，与后半组专家的 GMM1 重叠。
+                    params.epilogueGranularity = (params.expertPerRank + 1) / 2;
+                }
+            }
         }
     }
     ConfigureSharedDispatch<Types>(params);

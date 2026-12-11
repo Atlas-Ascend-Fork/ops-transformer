@@ -1980,8 +1980,12 @@ private:
 
             ptrA = params.ptrWorkspace + workspaceOffset;
             ptrPermutedToken = params.ptrWorkspace + workspaceOffset;
-            workspaceOffset +=
-                params.maxOutputSize * (params.problemShape.k() > k2 ? params.problemShape.k() : k2) * sizeof(ElementA);
+            if constexpr (BatchedDispatch) {
+                workspaceOffset += params.maxOutputSize * k2 * sizeof(ElementA);
+            } else {
+                workspaceOffset += params.maxOutputSize *
+                                   (params.problemShape.k() > k2 ? params.problemShape.k() : k2) * sizeof(ElementA);
+            }
 
             ptrSumBeforeRankForDispatch = params.ptrWorkspace + workspaceOffset;
             workspaceOffset += paddedExpertNumAligned * sizeof(int32_t);

@@ -263,6 +263,14 @@ TEST_F(MegaMoeArch22TilingTest, BatchedDispatchRetainedWithSharedExperts)
 {
     constexpr int64_t cclBytes = 64LL * 1024 * 1024 * 1024;
     constexpr uint64_t systemBytes = 16U * 1024U * 1024U;
+    struct ReceiveCase {
+        int64_t maxRecvTokens;
+        uint64_t roundBudget;
+        uint64_t rounds;
+    };
+    // A 2K communication batch can receive 2048 * 2 * 8 rows.
+    // The large limit uses the 1K receive budget plus the 1/16 quantized-input allowance.
+    constexpr ReceiveCase receiveCases[] = {{4096, 4096, 8}, {131072, 17408, 2}};
     for (auto routed : {ge::DT_INT8, ge::DT_INT4}) {
         for (uint32_t sharedCount : {1U, 2U}) {
             for (int64_t sharedIntermediate : {512, 768}) {
@@ -272,7 +280,8 @@ TEST_F(MegaMoeArch22TilingTest, BatchedDispatchRetainedWithSharedExperts)
                     }
                     // Covers fused and independent shared FFNs, including a tail chunk
                     // and a budget that forces multiple routed receive rounds.
-                    for (int64_t budget : {4096, 131072}) {
+                    for (const auto& receiveCase : receiveCases) {
+                        const auto budget = receiveCase.maxRecvTokens;
                         SCOPED_TRACE(testing::Message()
                                      << "route=" << routed << " shared=" << sharedCount << " I_s=" << sharedIntermediate
                                      << " mixed=" << mixedDown << " budget=" << budget);
@@ -290,8 +299,8 @@ TEST_F(MegaMoeArch22TilingTest, BatchedDispatchRetainedWithSharedExperts)
                         EXPECT_EQ(common.sharedExpertNum, sharedCount);
                         EXPECT_EQ(common.sharedN, 2U * sharedIntermediate);
                         EXPECT_EQ(common.sharedGmm2Bf16, mixedDown ? 1U : 0U);
-                        EXPECT_EQ(common.recvRoundBudget, static_cast<uint64_t>(budget));
-                        EXPECT_EQ(common.recvRoundsMax, (131072U + budget - 1) / budget);
+                        EXPECT_EQ(common.recvRoundBudget, receiveCase.roundBudget);
+                        EXPECT_EQ(common.recvRoundsMax, receiveCase.rounds);
                         EXPECT_EQ(common.sharedWorkspaceOffset % 512U, 0U);
                         ASSERT_EQ(info.workspaceSizes.size(), 1U);
                         EXPECT_GT(info.workspaceSizes[0], systemBytes + common.sharedWorkspaceOffset);
@@ -1452,7 +1461,14 @@ TEST_F(MegaMoeArch22TilingTest, BatchedDispatchCombineCommModeSelection)
     EXPECT_EQ(onData->dedupRowMetaSize, 0);
     EXPECT_EQ(onData->recvRoundBudget, offData->recvRoundBudget);
     EXPECT_EQ(onData->recvRoundsMax, offData->recvRoundsMax);
-    EXPECT_EQ(onInfo.workspaceSizes, offInfo.workspaceSizes);
+
+    // The selected batched kernel keeps Dedup off. The standard workspace budget
+    // still includes the requested 1K Dedup layout: two rank tables and row metadata.
+    constexpr size_t rankTableBytes = 2U * 8U * 1024U * sizeof(int32_t);
+    constexpr size_t rowMetaBytes = 1024U * 8U * 10U * 32U;
+    ASSERT_EQ(offInfo.workspaceSizes.size(), 1U);
+    ASSERT_EQ(onInfo.workspaceSizes.size(), 1U);
+    EXPECT_EQ(onInfo.workspaceSizes[0], offInfo.workspaceSizes[0] + rankTableBytes + rowMetaBytes);
 }
 
 TEST_F(MegaMoeArch22TilingTest, W8A8CompactIndexTilingKeyAndWorkspace)
@@ -1576,7 +1592,11 @@ TEST_F(MegaMoeArch22TilingTest, W8A8CompactIndexTilingKeyAndWorkspace)
         uint32_t slotBytes;
         uint64_t widthKeyBit;
     };
-    const IndexWidthCase indexCases[] = {{4096, sizeof(int16_t), 8192, 0}, {4097, sizeof(int32_t), 16416, int32KeyBit}};
+    // The slot width uses the domain token limit, but each window holds only one 2K batch.
+    constexpr uint32_t compactBatchTokens = 2048;
+    constexpr int64_t payloadBytes = compactBatchTokens * (hidden + 512);
+    constexpr int64_t rowIndexBytes = compactBatchTokens * topK * sizeof(int32_t);
+    const IndexWidthCase indexCases[] = {{4096, sizeof(int16_t), 4096, 0}, {4097, sizeof(int32_t), 8192, int32KeyBit}};
     for (const auto& width : indexCases) {
         for (const int64_t localTokens : {width.capacity - 1, width.capacity}) {
             for (const int64_t receiveBudget : {0, 64}) {
@@ -1590,11 +1610,12 @@ TEST_F(MegaMoeArch22TilingTest, W8A8CompactIndexTilingKeyAndWorkspace)
                 const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(compactIndex.tilingData.get());
                 const auto& layout = data->compactIndexLayout;
                 EXPECT_EQ(compactIndex.tilingKey, (receiveBudget == 0 ? blockedKey : rowKey) | width.widthKeyBit);
-                EXPECT_EQ(layout.chunkTokens, width.capacity);
-                EXPECT_EQ(layout.indexOffset, width.capacity * (hidden + 512));
+                EXPECT_EQ(data->numMaxTokensPerRank, width.capacity);
+                EXPECT_EQ(layout.chunkTokens, compactBatchTokens);
+                EXPECT_EQ(layout.indexOffset, payloadBytes);
                 EXPECT_EQ(layout.indexBytes, width.indexBytes);
                 EXPECT_EQ(layout.indexStride * layout.indexBytes, width.slotBytes);
-                EXPECT_EQ(layout.aBytes, layout.indexOffset + ep * expertsPerRank * width.slotBytes);
+                EXPECT_EQ(layout.aBytes, payloadBytes + ep * expertsPerRank * width.slotBytes + rowIndexBytes);
             }
         }
     }

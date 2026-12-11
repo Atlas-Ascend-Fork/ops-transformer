@@ -1692,7 +1692,13 @@ private:
 
             ptrA1Int4 = params.ptrWorkspace + workspaceOffset;
             ptrA2Int4 = params.ptrWorkspace + workspaceOffset;
-            workspaceOffset += params.maxOutputSize * (params.problemShape.k() > k2 ? params.problemShape.k() : k2);
+            if constexpr (BatchedDispatch) {
+                // 当前优化场景由发送侧完成 MSD 打包，GMM1 从接收窗口读入，workspace 只为 GMM2 留 k2 列。
+                // 若 GMM1 输入也使用 workspace，k2 须覆盖它的打包行宽。
+                workspaceOffset += params.maxOutputSize * k2;
+            } else {
+                workspaceOffset += params.maxOutputSize * (params.problemShape.k() > k2 ? params.problemShape.k() : k2);
+            }
 
             ptrSumBeforeRankForDispatch = params.ptrWorkspace + workspaceOffset;
             workspaceOffset += paddedExpertNumAligned * sizeof(int32_t);

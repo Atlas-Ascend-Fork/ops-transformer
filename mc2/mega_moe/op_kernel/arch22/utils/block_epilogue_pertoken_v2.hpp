@@ -36,6 +36,9 @@
 
 namespace Catlass::Epilogue::Block {
 
+template <class Base>
+class A3BatchedCombine;
+
 template <bool IS_A2_>
 struct IS_A2_T {
     static constexpr bool Value = IS_A2_;
@@ -507,6 +510,9 @@ public:
     }
 
 private:
+    template <class Base>
+    friend class ::Catlass::Epilogue::Block::A3BatchedCombine;
+
     RouteParams params;
     AscendC::LocalTensor<ElementC> ubCList[UB_STAGES];
     AscendC::LocalTensor<ElementD> ubDList[UB_STAGES];
@@ -583,6 +589,118 @@ class BlockEpilogue<EpilogueAtlasA2PerTokenDequantV2BF16<UB_STAGES_>, CType_,
 
 public:
     using Base::Base;
+};
+
+// A3 W8A8 的普通 Combine：复用两组 UB，重叠下一块搬入和上一块反量化、写回。
+template <class Base>
+class A3BatchedCombine : public Base {
+    using Base::ubCList;
+    using Base::ubDList;
+    using Base::ubFp32List;
+    using Base::scaleUbList;
+    using Base::n0;
+    using Base::is_ping;
+    using Base::source_scale_offset;
+    using Base::params;
+    using Base::copyGmToUbC;
+    using Base::copyScaleGmToUb;
+    using Base::CopyRoutedTile;
+    using ElementC = typename Base::ElementC;
+    using ElementD = typename Base::ElementD;
+    using ElementPerTokenScale = typename Base::ElementPerTokenScale;
+    using LayoutC = typename Base::LayoutC;
+    // 保存上一块已发起搬入的 tile 及其写回地址信息，供下一次调用处理。
+    bool hasPendingTile = false;
+    bool pendingUbSlot = false;
+    GemmCoord pendingCoord{};
+    GemmCoord pendingShape{};
+    int32_t pendingExpertRowOffset = 0;
+    int32_t pendingExpertIdx = 0;
+    AscendC::GlobalTensor<int32_t> pendingPreSumBeforeRank;
+
+    CATLASS_DEVICE void FinishPending()
+    {
+        if (!hasPendingTile) {
+            return;
+        }
+        const auto tileEvent = pendingUbSlot ? EVENT_ID0 : EVENT_ID1;
+        const auto scaleEvent = pendingUbSlot ? EVENT_ID2 : EVENT_ID3;
+        auto& c = ubCList[pendingUbSlot];
+        auto& out = ubDList[pendingUbSlot];
+        auto& fp = ubFp32List[pendingUbSlot];
+        auto& scales = scaleUbList[pendingUbSlot];
+        AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(tileEvent);
+        // 尾块按有效行数计算 Cast 次数，每行仍按 UB 的 n0 步长存放。
+        int32_t repeats = (pendingShape.m() * n0 + 63) / 64;
+        AscendC::Cast<float, ElementC, false>(fp, c, AscendC::RoundMode::CAST_NONE, -1, repeats, {1, 1, 8, 4});
+        AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(tileEvent);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(scaleEvent);
+        AscendC::PipeBarrier<PIPE_V>();
+        for (int32_t r = 0; r < pendingShape.m(); ++r) {
+            float scale = scales(r);
+            Muls<float, false>(fp[n0 * r], fp[n0 * r], scale, -1, (pendingShape.n() + 127) / 128 * 2, {1, 1, 8, 8});
+        }
+        AscendC::PipeBarrier<PIPE_V>();
+        // 上次写回已读完该槽的输出 UB，才允许覆盖它。
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(tileEvent);
+        AscendC::Cast<ElementD, float, false>(out, fp, AscendC::RoundMode::CAST_RINT, -1, repeats, {1, 1, 4, 8});
+        AscendC::SetFlag<AscendC::HardEvent::S_MTE2>(scaleEvent);
+        AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(scaleEvent);
+        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(tileEvent);
+        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(tileEvent);
+        int32_t preSumRankInExpert = 0;
+        int32_t tileOffset = 0;
+        CopyRoutedTile(out, pendingCoord, pendingShape, pendingExpertIdx, pendingExpertRowOffset,
+                       pendingPreSumBeforeRank, pendingCoord.m(), pendingCoord.m() + pendingShape.m(),
+                       preSumRankInExpert, tileOffset);
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(tileEvent);
+        hasPendingTile = false;
+    }
+
+public:
+    using Base::Base;
+    using Base::operator();
+
+    CATLASS_DEVICE void Finalize()
+    {
+        // 最后一块没有下一次调用接续，先补做计算和写回，再等待基础类收尾。
+        FinishPending();
+        Base::Finalize();
+    }
+    CATLASS_DEVICE
+    void operator()(AscendC::GlobalTensor<ElementC> const& gmC,
+                    AscendC::GlobalTensor<ElementPerTokenScale> const& gmPerTokenScale, GemmCoord& blockCoord,
+                    GemmCoord& actualBlockShape, int32_t groupIdx, int32_t preSrcExpertSum,
+                    AscendC::GlobalTensor<int32_t> preSumBeforeRank)
+    {
+        // 先发起本块的 GM 到 UB 搬入，上一块仍使用另一组 UB。
+        is_ping = !is_ping;
+        const auto tileEvent = is_ping ? EVENT_ID0 : EVENT_ID1;
+        const auto scaleEvent = is_ping ? EVENT_ID2 : EVENT_ID3;
+        const int32_t row = preSrcExpertSum + blockCoord.m();
+        AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(tileEvent);
+        copyGmToUbC(ubCList[is_ping], gmC[static_cast<int64_t>(row) * params.n2 + blockCoord.n()],
+                    LayoutC{actualBlockShape.m(), actualBlockShape.n(), n0},
+                    LayoutC{actualBlockShape.m(), actualBlockShape.n(), params.n2});
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(tileEvent);
+        AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(scaleEvent);
+        AscendC::WaitFlag<AscendC::HardEvent::S_MTE2>(scaleEvent);
+        if (source_scale_offset[tileEvent] != row) {
+            source_scale_offset[tileEvent] = row;
+            layout::VectorLayout layoutS{actualBlockShape.m()};
+            copyScaleGmToUb(scaleUbList[is_ping], gmPerTokenScale[row], layoutS, layoutS);
+        }
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(scaleEvent);
+        // 搬入本块期间处理上一块，然后记录本块供下一次调用继续处理。
+        FinishPending();
+        pendingUbSlot = is_ping;
+        pendingCoord = blockCoord;
+        pendingShape = actualBlockShape;
+        pendingExpertIdx = groupIdx;
+        pendingExpertRowOffset = preSrcExpertSum;
+        pendingPreSumBeforeRank = preSumBeforeRank;
+        hasPendingTile = true;
+    }
 };
 
 } // namespace Catlass::Epilogue::Block
