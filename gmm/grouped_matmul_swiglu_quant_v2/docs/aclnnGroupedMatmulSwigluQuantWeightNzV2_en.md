@@ -292,6 +292,42 @@
           - $blocksize$: The number of elements quantized each time. Only 32 is supported.
     </details>
 
+    <details>
+    <summary>Integer A8W4 quantization scenario (A is INT8 and W is INT4):</summary>
+
+      - **Inputs**:
+        * $X∈\mathbb{Z_8}^{M \times K}$: Activation matrix.
+        * $W∈\mathbb{Z_4}^{E \times K \times N}$: Grouped weight matrix. Each INT32 input element is interpreted as eight INT4 data values.
+        * $x\_scale∈\mathbb{R}^{M}$: Per-token scaling factor of the activation matrix.
+        * $w\_scale∈\mathbb{R}^{E \times N}$ or $\mathbb{R}^{E \times G \times N}$: Per-channel or per-group scaling factor of the weight. G is the number of groups along the K axis, and each group contains K/G elements. For the input encoding, see Constraints.
+        * $grouplist$: Group index list in cumsum or count mode.
+      - **Outputs**:
+        * $Q∈\mathbb{Z_8}^{M \times N/2}$: Quantized output matrix.
+        * $Q\_scale∈\mathbb{R}^{M}$: Quantization scaling factor for each token.
+      - **Computation Process**:
+        - 1. Determine the tokens of the current group based on groupList.
+        - 2. Perform grouped matrix multiplication and dequantization. For per-channel quantization:
+
+          $C_i=(X_i\cdot W_i)\odot x\_scale_{i\ Broadcast}\odot w\_scale_{i\ Broadcast}$
+
+          For per-group quantization, let $X_{i,g}$ and $W_{i,g}$ denote the g-th group along the K axis:
+
+          $C_i=x\_scale_{i\ Broadcast}\odot\sum_{g=0}^{G-1}((X_{i,g}\cdot W_{i,g})\odot w\_scale_{i,g\ Broadcast})$
+
+        - 3. Split $C_i$ equally along the N axis into $C_{i,act}$ and $gate_i$, and compute SwiGLU:
+
+          $S_i=Swish(C_{i,act})\odot gate_i$, where $Swish(x)=\frac{x}{1+e^{-x}}$.
+
+        - 4. Quantize to INT8 per token:
+
+          $Q\_scale_i=\frac{max(|S_i|)}{127}$
+
+          $Q_i=Cast_{INT8,CAST\_RINT}(Cast_{FLOAT16,CAST\_RINT}(\frac{S_i}{max(|S_i|)}\times127))$, where $max(|S_i|)>0$. Convert to FLOAT16 first and then to INT8, using the CAST_RINT rounding mode for both conversions.
+
+      - When the SwiGLU result of a token is all zeros, the corresponding Q and Q_scale are both 0. For a nonzero row, Q is normalized by the original max(|S_i|), and a very small Q_scale may underflow to 0.
+      - weightAssistMatrix and bias do not participate in computation in this mode. smoothScale must be a null pointer.
+    </details>
+
   <!-- end id8 -->
 
 ## Function Prototype
@@ -563,17 +599,23 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
     <!-- npu="950" id10 -->
     - <term>Ascend 950PR&950DT products</term>:
       - <strong>weight is forcibly treated as FRACTAL_NZ format.</strong>
-      - The superscript "2" in the data type column of the table above indicates data types not supported by this series.
-      - Supports the dequantMode parameter: supported values are 0 for the A8W8 Pertoken quantization scenario and 2 for the MX quantization scenario.
-      - The dequantDtype parameter is supported: the A8W8 Pertoken quantization scenario supports values 0, 1, and 27, and the MX quantization scenario supports value 0.
-      - The quantMode parameter is supported: the A8W8 Pertoken quantization scenario supports value 0, and the MX quantization scenario supports value 2.
-      - Only the same value for dequantMode and quantMode is supported.
-      - x and xScale support empty tensors with M equal to 0.
-      - weight and weightScale support empty tensors with N equal to 0.
+      - The superscript "2" in the data type column of the table above indicates data types not supported by this series, except for weight (INT4 and INT32) and weightScale (UINT64 and INT64) in the integer A8W4 scenario. INT4 and INT32 for weight and UINT64 and INT64 for weightScale are used only in the integer A8W4 scenario. x does not support INT4 or INT32.
+      - In the integer A8W4 scenario, weight also supports 2D and 3D logical shapes. See Constraints.
+      - In the integer A8W4 scenario, weightScale is exempt from the first and tail axis length requirements in the table above; its shapes must meet the integer A8W4 requirements in Constraints.
+      - For the data types of weightScale in the integer A8W4 scenario, see the data type table in Constraints.
+      - In the integer A8W4 scenario, the groupList length is not required to equal the first axis dimension of weight; its length T satisfies 0 ≤ T ≤ E, where E is the number of weight experts.
+      - Supports the dequantMode parameter: the integer A8W4 scenario supports 0 (per-channel) and 1 (per-group); other Pertoken quantization scenarios support 0, and the MX quantization scenario supports 2.
+      - In the integer A8W4 scenario, dequantDtype is reserved and does not participate in computation in this mode; passing 0 is recommended. Other Pertoken quantization scenarios support 0, 1, and 27, and the MX quantization scenario supports 0.
+      - The integer A8W4 scenario always uses per-token output quantization; passing 0 for quantMode is recommended. Other Pertoken quantization scenarios support 0, and the MX quantization scenario supports 2.
+      - Except in the integer A8W4 scenario, only the same value for dequantMode and quantMode is supported.
+      - In the integer A8W4 scenario, smoothScale must be a null pointer. weightAssistMatrix, bias, and tuningConfigOptional do not participate in computation in this mode; passing null pointers is recommended. In other scenarios, these parameters must be null pointers.
+      - In MXFP8/MXFP4 scenarios, when M or N is 0, output and outputScale are both empty tensors, and K can also be 0.
+      - In Pertoken scenarios (including integer A8W4 and A8W8), when M is 0, output and outputScale are both empty tensors, with shapes [0, N/2] and [0], respectively.
+      - Supported empty tensors must still satisfy the rank, data type, format, and shape constraints for the inputs and quantization parameters. NZ weights must still provide valid logical shapes and physical storage shapes.
       - In MXFP4 and MXFP8 scenarios, weight and weightScale support both the single-Tensor scenario (the tensorlist length must be 1) and the multi-Tensor scenario (the tensorlist length is greater than or equal to 1). In the multi-Tensor scenario, the tensorlist length must equal E, and E can be 1. The shapes of weight and weightScale must be flattened along the E dimension. For example, {(E, K, N)} must be changed to {E x (K, N)}.
       - In the MXA8W4 scenario, weight and weightScale support the multi-Tensor scenario (the tensorlist length is greater than or equal to 1).
       - The MXFP4 scenario supports weight in NZ format. x and weight can be FLOAT4_E2M1 or FLOAT4_E1M2 (cross combinations are supported), and output can be FLOAT8_E4M3FN, FLOAT4_E1M2, or FLOAT4_E2M1.
-      - In the A8W8 Pertoken quantization scenario, weight and weightScale support only the single-Tensor scenario, that is, the tensorlist length is 1.
+      - In the A8W8 Pertoken quantization scenario, weight and weightScale support only the single-Tensor scenario, that is, the tensorlist length is 1. Integer A8W4 supports both single-Tensor and multi-Tensor scenarios. For the specific shapes, see Constraints.
       - `output` does not support non-contiguous tensors.
 
     <!-- end id10 -->
@@ -816,7 +858,33 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
   <!-- npu="950" id12 -->
   - <term>Ascend 950PR&950DT products</term>:
     - The first dimension of groupList supports up to 1024 groups.
-    - The per-token quantization scenario has the following constraints:
+    - The integer A8W4 quantization scenario has the following constraints:
+      - M is the total number of tokens, E is the number of weight experts, T is the length of groupList, K is the input feature dimension, N is the number of output columns after unpacking the INT4 weight, and G is the number of quantization groups along the K axis.
+      - The data types must match the following table. All tensors except weight use the ND format. weight supports only the non-transposed FRACTAL_NZ format.
+
+        | x | weight | weightScale | xScale | groupList | output | outputScale |
+        | --- | --- | --- | --- | --- | --- | --- |
+        | INT8 | INT4, INT32 | UINT64, INT64 | FLOAT | INT64 | INT8 | FLOAT |
+
+      - Each UINT64 element of weightScale carries one FLOAT scaling factor: the lower 32 bits contain the binary encoding of the FLOAT, and the upper 32 bits do not participate in computation and are recommended to be set to 0. INT64 uses the same bit encoding, without numeric conversion.
+      - The tensorlist lengths of weight and weightScale must be equal and nonzero. All weight tensors must have the same data type, K, and N, and all weightScale tensors must have the same data type and shape.
+      - In the single-Tensor scenario, the tensorlist lengths of weight and weightScale are 1. In the multi-Tensor scenario, both lengths are E (E can be 1). The shapes must match the following table, where the view shape of weight can be the logical shape or the corresponding storage shape.
+
+        | Input Mode | weight Data Type | weight Logical Shape | weight Storage Shape | weightScale (dequantMode=0) | weightScale (dequantMode=1) |
+        | --- | --- | --- | --- | --- | --- |
+        | Single-Tensor | INT4 | (E, K, N) | (E, N/64, K/16, 16, 64) | (E, N) | (E, G, N) |
+        | Single-Tensor | INT32 | (E, K, N/8) | (E, N/64, K/16, 16, 8) | (E, N) | (E, G, N) |
+        | Multi-Tensor | INT4 | E instances of (K, N) | E instances of (N/64, K/16, 16, 64) | E instances of (N,) | E instances of (G, N) |
+        | Multi-Tensor | INT32 | E instances of (K, N/8) | E instances of (N/64, K/16, 16, 8) | E instances of (N,) | E instances of (G, N) |
+
+      - INT32 is a storage representation for INT4 data. Each INT32 element is interpreted as eight INT4 data values. N/8 is the logical tail axis length of the input INT32 tensor.
+      - The shape of x is (M, K), the shapes of xScale and outputScale are (M,), the shape of output is (M, N/2), and the shape of groupList is (T,).
+      - 1 ≤ E ≤ 1024 and 0 ≤ T ≤ E. An expert may have zero tokens.
+      - 16 ≤ K < 20000 and K must be a multiple of 16; 64 ≤ N ≤ 10240 and N must be a multiple of 64. When dequantMode is 1, G ≥ 1 and K must be divisible by G, with K/G elements in each group.
+      - When groupListType is 0, groupList contains nonnegative, nondecreasing cumulative token counts, and the last value must not exceed M. When groupListType is 1, each element is a nonnegative token count, and their sum must not exceed M.
+      - When M is 0 or T is 0, the API returns directly after parameter validation passes, without performing computation. When M is 0, output and outputScale are both empty tensors. When T is 0, no output is written. K, N, E, and the quantization parameters must still satisfy the constraints above.
+
+    - Other Pertoken quantization scenarios have the following constraints:
       - dequantMode and quantMode must both be 0. dequantDtype supports 0, 1, and 27.
       - The tensor lists weight and weightScale must both have length 1.
       - The data types must match the following table.

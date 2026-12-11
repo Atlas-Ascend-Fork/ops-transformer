@@ -290,6 +290,42 @@
           - $blocksize$：指每次量化的元素个数，仅支持32。
     </details>
 
+    <details>
+    <summary>整数A8W4量化场景（A为INT8，W为INT4）：</summary>
+
+      - **输入**：
+        * $X∈\mathbb{Z_8}^{M \times K}$：激活矩阵。
+        * $W∈\mathbb{Z_4}^{E \times K \times N}$：分组权重矩阵，INT32输入按每个元素包含8个INT4数据解释。
+        * $x\_scale∈\mathbb{R}^{M}$：激活矩阵的逐token缩放因子。
+        * $w\_scale∈\mathbb{R}^{E \times N}$或$\mathbb{R}^{E \times G \times N}$：权重的per-channel或per-group缩放因子，G为K轴分组数，每组包含K/G个元素。输入编码见约束说明。
+        * $grouplist$：cumsum或count的分组索引列表。
+      - **输出**：
+        * $Q∈\mathbb{Z_8}^{M \times N/2}$：量化后的输出矩阵。
+        * $Q\_scale∈\mathbb{R}^{M}$：每个token的量化缩放因子。
+      - **计算过程**：
+        - 1.根据groupList确定当前分组的token。
+        - 2.计算分组矩阵乘并反量化。per-channel时：
+
+          $C_i=(X_i\cdot W_i)\odot x\_scale_{i\ Broadcast}\odot w\_scale_{i\ Broadcast}$
+
+          per-group时，令$X_{i,g}$和$W_{i,g}$表示K轴第g组：
+
+          $C_i=x\_scale_{i\ Broadcast}\odot\sum_{g=0}^{G-1}((X_{i,g}\cdot W_{i,g})\odot w\_scale_{i,g\ Broadcast})$
+
+        - 3.沿N轴将$C_i$等分为$C_{i,act}$和$gate_i$，计算SwiGLU：
+
+          $S_i=Swish(C_{i,act})\odot gate_i$，其中$Swish(x)=\frac{x}{1+e^{-x}}$。
+
+        - 4.按token量化为INT8：
+
+          $Q\_scale_i=\frac{max(|S_i|)}{127}$
+
+          $Q_i=Cast_{INT8,CAST\_RINT}(Cast_{FLOAT16,CAST\_RINT}(\frac{S_i}{max(|S_i|)}\times127))$，其中$max(|S_i|)>0$。先转换为FLOAT16，再转换为INT8，两次转换均采用CAST_RINT舍入模式。
+
+      - 当一个token的SwiGLU结果全为0时，对应的Q和Q_scale均为0；非零行的Q按原始max(|S_i|)归一化，极小的Q_scale可能下溢为0。
+      - weightAssistMatrix和bias不参与该模式计算，smoothScale需传空指针。
+    </details>
+
   <!-- end id8 -->
 
 ## 函数原型
@@ -562,18 +598,23 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
     <!-- npu="950" id10 -->
     - <term>Ascend 950PR&950DT系列产品</term>：
       - <strong>weight强制视为FRACTAL_NZ格式。</strong>
-      - 上表数据类型列中的角标“2”代表该系列不支持的数据类型。
-      - 支持dequantMode参数：A8W8 Pertoken量化场景支持取值0，MX量化场景支持取值2。
-      - 支持dequantDtype参数：A8W8 Pertoken量化场景支持取值0、1、27，MX量化场景支持取值0。
-      - 支持quantMode参数：A8W8 Pertoken量化场景支持取值0，MX量化场景支持取值2。
-      - 仅支持dequantMode和quantMode相同取值。
+      - 上表数据类型列中的角标“2”代表该系列不支持的数据类型，整数A8W4场景的weight（INT4、INT32）和weightScale（UINT64、INT64）除外。weight的INT4、INT32和weightScale的UINT64、INT64仅用于整数A8W4场景，x不支持INT4和INT32。
+      - 整数A8W4场景下，weight也支持2、3维逻辑shape，见约束说明。
+      - 整数A8W4场景下，weightScale不适用上表中的首尾轴长度关系要求，其shape需满足约束说明中的整数A8W4场景要求。
+      - 整数A8W4场景下，weightScale的数据类型另见约束说明中的数据类型表。
+      - 整数A8W4场景下，groupList长度不要求与weight的首轴维度相等，其长度T满足0 ≤ T ≤ E，E为权重的专家数。
+      - 支持dequantMode参数：整数A8W4场景支持取值0（per-channel）和1（per-group）；其他Pertoken量化场景支持取值0，MX量化场景支持取值2。
+      - 整数A8W4场景下，dequantDtype为保留参数，不参与该模式计算，建议传0；其他Pertoken量化场景支持取值0、1、27，MX量化场景支持取值0。
+      - 整数A8W4场景固定采用per-token输出量化，quantMode建议传0；其他Pertoken量化场景支持取值0，MX量化场景支持取值2。
+      - 除整数A8W4场景外，仅支持dequantMode和quantMode相同取值。
+      - 整数A8W4场景的smoothScale必须传空指针；weightAssistMatrix、bias和tuningConfigOptional不参与该模式计算，建议传空指针。其他场景的上述参数需传空指针。
       - MXFP8/MXFP4场景：M或N为0时，output和outputScale均为空Tensor，K可以同时为0。
-      - A8W8 Pertoken场景：M为0时，output和outputScale均为空Tensor，shape分别为[0, N/2]和[0]。
+      - Pertoken场景（含整数A8W4、A8W8）：M为0时，output和outputScale均为空Tensor，shape分别为[0, N/2]和[0]。
       - 受支持的空Tensor仍需满足输入和量化参数的秩、类型、格式及shape约束；NZ权重仍需提供合规的逻辑shape和物理存储shape。
       - MXFP4和MXFP8场景下，weight和weightScale既支持单Tensor场景（tensorlist长度必须为1）也支持多Tensor场景（tensorlist长度大于等于1）。多Tensor场景下，tensorlist长度需等于E，E可以为1，weight、weightScale的shape需要按照E的维度展平，例如{(E, K, N)}需要变成{E个(K, N)}。
       - MXA8W4场景下weight和weightScale支持多Tensor场景（tensorlist长度大于等于1）。
       - MXFP4场景支持weight NZ格式，x和weight为FLOAT4_E2M1或FLOAT4_E1M2（支持交叉），output支持FLOAT8_E4M3FN、FLOAT4_E1M2或FLOAT4_E2M1。
-      - A8W8 Pertoken量化场景下，weight和weightScale仅支持单Tensor场景，即tensorlist长度为1。
+      - A8W8 Pertoken量化场景下，weight和weightScale仅支持单Tensor场景，即tensorlist长度为1。整数A8W4支持单Tensor和多Tensor，具体shape见约束说明。
       - `output`不支持非连续Tensor。
 
     <!-- end id10 -->
@@ -816,7 +857,33 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV2(
   <!-- npu="950" id12 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
     - groupList第1维最大支持1024，即最多支持1024个group。
-    - Pertoken量化场景需满足以下约束条件：
+    - 整数A8W4量化场景需满足以下约束条件：
+      - M为总token数，E为权重的专家数，T为groupList长度，K为输入特征维度，N为INT4权重解包后的输出列数，G为K轴量化分组数。
+      - 数据类型需要满足下表。除weight外，所有Tensor均使用ND格式；weight仅支持非转置的FRACTAL_NZ格式。
+
+        | x | weight | weightScale | xScale | groupList | output | outputScale |
+        | --- | --- | --- | --- | --- | --- | --- |
+        | INT8 | INT4、INT32 | UINT64、INT64 | FLOAT | INT64 | INT8 | FLOAT |
+
+      - weightScale的每个UINT64元素承载一个FLOAT缩放因子：低32位为该FLOAT的二进制编码，高32位不参与计算，建议置0。INT64使用相同的位编码，不做数值转换。
+      - weight和weightScale的tensorlist长度必须相等且非0；各weight Tensor的数据类型、K和N必须一致，各weightScale Tensor的数据类型和shape必须一致。
+      - 单Tensor场景下，weight和weightScale的tensorlist长度为1；多Tensor场景下，两者长度均为E（E可以为1）。shape需要满足下表，其中weight的view shape可采用逻辑shape或对应的storage shape。
+
+        | 输入模式 | weight数据类型 | weight逻辑shape | weight storage shape | weightScale（dequantMode=0） | weightScale（dequantMode=1） |
+        | --- | --- | --- | --- | --- | --- |
+        | 单Tensor | INT4 | (E, K, N) | (E, N/64, K/16, 16, 64) | (E, N) | (E, G, N) |
+        | 单Tensor | INT32 | (E, K, N/8) | (E, N/64, K/16, 16, 8) | (E, N) | (E, G, N) |
+        | 多Tensor | INT4 | E个(K, N) | E个(N/64, K/16, 16, 64) | E个(N,) | E个(G, N) |
+        | 多Tensor | INT32 | E个(K, N/8) | E个(N/64, K/16, 16, 8) | E个(N,) | E个(G, N) |
+
+      - INT32是INT4数据的存储方式，每个INT32元素按8个INT4数据解释；N/8表示传入INT32 Tensor的逻辑尾轴长度。
+      - x的shape为(M, K)，xScale和outputScale的shape为(M,)，output的shape为(M, N/2)，groupList的shape为(T,)。
+      - 1 ≤ E ≤ 1024，0 ≤ T ≤ E；允许某个专家的token数为0。
+      - 16 ≤ K < 20000且K为16的整数倍；64 ≤ N ≤ 10240且N为64的整数倍。dequantMode为1时，G ≥ 1且K能被G整除，每组包含K/G个元素。
+      - groupListType为0时，groupList为非负、非递减的累计token数，末值不大于M；groupListType为1时，各项为非负token数，总和不大于M。
+      - M为0或T为0时，在参数校验通过后直接返回，不执行计算；M为0时output和outputScale均为空Tensor，T为0时不写入输出。K、N、E及量化参数仍需满足上述约束。
+
+    - 其他Pertoken量化场景需满足以下约束条件：
       - dequantMode和quantMode均为0；dequantDtype支持0、1、27。
       - weight和weightScale的tensorlist长度均为1。
       - 数据类型需要满足下表：
