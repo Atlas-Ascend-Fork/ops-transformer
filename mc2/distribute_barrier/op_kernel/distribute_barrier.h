@@ -33,7 +33,8 @@ constexpr uint32_t STATE_OFFSET = 512; // 状态空间偏移地址
 constexpr uint32_t ELASTIC_METAINFO_OFFSET = 4U;
 constexpr uint32_t RANK_LIST_NUM = 2U;
 constexpr uint32_t LOCAL_STATUS_PADDING = 3U;
-constexpr uint64_t WIN_STATE_OFFSET = Mc2Barrier::LEGACY_BANK_BYTES;
+constexpr uint64_t WIN_STATE_OFFSET = 512 * 1024; // 状态区的偏移(A区域和B区域)
+constexpr uint64_t STATE_WIN_OFFSET = 900 * 1024; // flag标记位的偏移
 constexpr uint64_t CYCLES_PER_US = 50UL;
 
 #define TemplateDistributeBarrierTypeClass typename XType
@@ -41,14 +42,6 @@ constexpr uint64_t CYCLES_PER_US = 50UL;
 
 using namespace AscendC;
 using namespace Mc2Aclnn;
-
-__aicore__ inline void CheckBarrierCondition(bool condition)
-{
-    if (!condition) {
-        AscendC::Trap();
-    }
-}
-
 template <TemplateDistributeBarrierTypeClass>
 class DistributeBarrier {
 public:
@@ -62,10 +55,7 @@ public:
 private:
     __aicore__ inline GM_ADDR GeWindowAddr(uint32_t toRankId, uint32_t curRankID);
     __aicore__ inline void InitElasticInfo(GM_ADDR elasticInfo);
-    __aicore__ inline void CheckElasticRanks(int32_t active);
     __aicore__ inline void InitContextAndRankInfo(GM_ADDR mc2Context, const DistributeBarrierTilingData* tilingData);
-    __aicore__ inline void InitBuffers();
-    __aicore__ inline void CheckOomWindows(uint64_t totalWinSize);
     __aicore__ inline void InitStatus();
     __aicore__ inline void SplitToCore();
     __aicore__ inline void SetStatus();
@@ -84,7 +74,6 @@ private:
     uint32_t worldSizeOriginal_{0};
     uint32_t worldSize_{0};
     uint32_t stateOffset_{0};
-    uint64_t stateWinOffset_{0};
     uint32_t dataState_{0};
     uint32_t timeOut_{0};
     bool isInputTimeout_{false};
@@ -137,7 +126,12 @@ __aicore__ inline void DistributeBarrier<TemplateDistributeBarrierTypeFunc>::Tim
         if (isInputTimeout_) {
             uint64_t systemCntEnd = static_cast<uint64_t>(GetSystemCycle());
             uint64_t duration = (systemCntEnd - systemCntBegin) / CYCLES_PER_US;
-            CheckBarrierCondition(duration < timeOut_);
+            if (duration >= timeOut_) {
+                // 超时后做dfx，通过assert做aicore退出处理
+                PipeBarrier<PIPE_ALL>();
+                assert((duration < timeOut_) && "Operator execution timed out");
+                PipeBarrier<PIPE_ALL>();
+            }
         }
     }
     DataCopyParams intriOutParams{static_cast<uint16_t>(usedAivNum), 1, 0U, LOCAL_STATUS_PADDING};
@@ -175,38 +169,12 @@ __aicore__ inline void DistributeBarrier<TemplateDistributeBarrierTypeFunc>::Ini
     DataCopyPadExtParams<int32_t> elasticInfoCopyPadParams{false, 0U, 0U, 0U};
     DataCopyPad(elasticInfoTensor_, elasticInfoGMTensor, elasticInfoParams, elasticInfoCopyPadParams);
     SyncFunc<AscendC::HardEvent::MTE2_S>();
-    const int32_t enabled = elasticInfoTensor_.GetValue(0);
-    CheckBarrierCondition(enabled == 0 || enabled == 1);
-    if (enabled == 1) {
-        const int32_t active = elasticInfoTensor_.GetValue(1);
-        CheckBarrierCondition(active > 0 && active <= static_cast<int32_t>(worldSizeOriginal_));
-        const int32_t logicalSelf = elasticInfoTensor_.GetValue(ELASTIC_METAINFO_OFFSET + rankIdOriginal_);
-        CheckBarrierCondition(logicalSelf >= 0 && logicalSelf < active);
-        CheckElasticRanks(active);
+    if (elasticInfoTensor_.GetValue(0) == 1) {
         isElasticTrueFlag_ = true;
-        worldSize_ = static_cast<uint32_t>(active);
-        rankId_ = static_cast<uint32_t>(logicalSelf);
-    }
-}
-
-template <TemplateDistributeBarrierTypeClass>
-__aicore__ inline void DistributeBarrier<TemplateDistributeBarrierTypeFunc>::CheckElasticRanks(int32_t active)
-{
-    const uint32_t cores = GetBlockNum();
-    for (uint32_t original = aivId_; original < worldSizeOriginal_; original += cores) {
-        const int32_t logical = elasticInfoTensor_.GetValue(ELASTIC_METAINFO_OFFSET + original);
-        if (logical == -1) {
-            continue;
+        worldSize_ = elasticInfoTensor_.GetValue(1);
+        if (rankId_ < worldSizeOriginal_) {
+            rankId_ = elasticInfoTensor_.GetValue(ELASTIC_METAINFO_OFFSET + rankId_);
         }
-        CheckBarrierCondition(logical >= 0 && logical < active);
-        CheckBarrierCondition(elasticInfoTensor_.GetValue(ELASTIC_METAINFO_OFFSET + worldSizeOriginal_ + logical) ==
-                              static_cast<int32_t>(original));
-    }
-    for (uint32_t logical = aivId_; logical < static_cast<uint32_t>(active); logical += cores) {
-        const int32_t original = elasticInfoTensor_.GetValue(ELASTIC_METAINFO_OFFSET + worldSizeOriginal_ + logical);
-        CheckBarrierCondition(original >= 0 && original < static_cast<int32_t>(worldSizeOriginal_));
-        CheckBarrierCondition(elasticInfoTensor_.GetValue(ELASTIC_METAINFO_OFFSET + original) ==
-                              static_cast<int32_t>(logical));
     }
 }
 
@@ -214,12 +182,11 @@ template <TemplateDistributeBarrierTypeClass>
 __aicore__ inline void DistributeBarrier<TemplateDistributeBarrierTypeFunc>::InitStatus()
 {
     GlobalTensor<int32_t> selfDataStatusTensor;
-    // 选择位位于两个flag区之后。
-    selfDataStatusTensor.SetGlobalBuffer((__gm__ int32_t*)(statusDataSpaceGm_ + stateWinOffset_));
+    // 获取flag标记，flag标记写在win状态区的STATE_WIN_OFFSET偏移的位置
+    selfDataStatusTensor.SetGlobalBuffer((__gm__ int32_t*)(statusDataSpaceGm_ + STATE_WIN_OFFSET));
     DataCacheCleanAndInvalid<int32_t, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_OUT>(
         selfDataStatusTensor[aivId_ * UB_ALIGN]);
     dataState_ = selfDataStatusTensor(aivId_ * UB_ALIGN);
-    CheckBarrierCondition(dataState_ <= 1U);
     if (dataState_ == 0) {
         selfDataStatusTensor(aivId_ * UB_ALIGN) = 1;
     } else {
@@ -241,13 +208,11 @@ __aicore__ inline void DistributeBarrier<TemplateDistributeBarrierTypeFunc>::Ini
         mc2Context_ = (__gm__ Mc2MoeContext*)mc2Context;
         rankIdOriginal_ = mc2Context_->epRankId;
         rankId_ = mc2Context_->epRankId;
-        CheckBarrierCondition(rankIdOriginal_ < worldSizeOriginal_);
         statusDataSpaceGm_ = (GM_ADDR)(mc2Context_->epHcclBuffer_[rankId_]);
     } else {
         winContext_ = (__gm__ Mc2Kernel::HcclOpParam*)AscendC::GetHcclContext<HCCL_GROUP_ID_0>();
         rankIdOriginal_ = Mc2Kernel::GetRankId(winContext_);
         rankId_ = Mc2Kernel::GetRankId(winContext_);
-        CheckBarrierCondition(rankIdOriginal_ < worldSizeOriginal_);
         statusDataSpaceGm_ = Mc2Kernel::GetStatusDataSpaceGm(winContext_);
     }
 }
@@ -277,19 +242,16 @@ __aicore__ inline void DistributeBarrier<TemplateDistributeBarrierTypeFunc>::Ini
 {
     tpipe_ = pipe;
     aivId_ = GetBlockIdx();
+    InitContextAndRankInfo(mc2Context, tilingData);
     aivNum_ = tilingData->distributeBarrierInfo.aivNum;
     worldSizeOriginal_ = tilingData->distributeBarrierInfo.worldSize;
     worldSize_ = tilingData->distributeBarrierInfo.worldSize;
-    stateWinOffset_ = Mc2Barrier::LegacyStateOffset(worldSizeOriginal_);
-    InitContextAndRankInfo(mc2Context, tilingData);
     isInputTimeout_ = tilingData->distributeBarrierInfo.isInputTimeOut;
     isInputElasticInfo_ = tilingData->distributeBarrierInfo.isInputElasticInfo;
     if (isInputTimeout_) {
         GlobalTensor<int32_t> timeOutGMTensor;
         timeOutGMTensor.SetGlobalBuffer((__gm__ int32_t*)(timeOut));
-        const int32_t duration = timeOutGMTensor.GetValue(0);
-        CheckBarrierCondition(duration > 0);
-        timeOut_ = static_cast<uint32_t>(duration);
+        timeOut_ = timeOutGMTensor.GetValue(0);
     }
 
     if (isInputElasticInfo_) {
@@ -299,20 +261,11 @@ __aicore__ inline void DistributeBarrier<TemplateDistributeBarrierTypeFunc>::Ini
     sendAivNum_ = aivNum_ - 1;
     stateOffset_ = STATE_OFFSET;
 
+    // 分核计算，获取当前核处理的RankId范围
     SplitToCore();
-    CheckOomWindows(tilingData->distributeBarrierInfo.totalWinSize);
-    InitStatus();
-    InitBuffers();
-    statusSpaceGm_ = GeWindowAddr(rankIdOriginal_, rankIdOriginal_);
-    finishGm_ = statusSpaceGm_ + stateWinOffset_ + aivNum_ * UB_ALIGN * sizeof(float);
-    windowInstatusFp32Tensor_.SetGlobalBuffer((__gm__ float*)(statusSpaceGm_));
-}
-
-template <TemplateDistributeBarrierTypeClass>
-__aicore__ inline void DistributeBarrier<TemplateDistributeBarrierTypeFunc>::CheckOomWindows(uint64_t totalWinSize)
-{
 #if defined(ASCENDC_OOM) && ASCENDC_OOM == 1
     if (isMc2Context_) {
+        const uint64_t totalWinSize = tilingData->distributeBarrierInfo.totalWinSize;
         OOMCheckAddrRange<uint8_t>(statusDataSpaceGm_, totalWinSize);
         for (uint32_t rankIndex = startRankId_; rankIndex < endRankId_; ++rankIndex) {
             if (rankIndex >= worldSize_) {
@@ -329,28 +282,31 @@ __aicore__ inline void DistributeBarrier<TemplateDistributeBarrierTypeFunc>::Che
         }
     }
 #endif
-}
+    InitStatus();
 
-template <TemplateDistributeBarrierTypeClass>
-__aicore__ inline void DistributeBarrier<TemplateDistributeBarrierTypeFunc>::InitBuffers()
-{
+    // 申请状态区的buffer
     uint32_t dataLen_ = worldSize_ >= UB_ALIGN / sizeof(float) ? worldSize_ : UB_ALIGN / sizeof(float);
-    tpipe_->InitBuffer(statusBuf_, UB_ALIGN);
-    tpipe_->InitBuffer(gatherMaskOutBuf_, dataLen_ * UB_ALIGN);
-    tpipe_->InitBuffer(scalarBuf_, UB_ALIGN * 2);
+    tpipe_->InitBuffer(statusBuf_, dataLen_ * UB_ALIGN);        // expertNum * 32B
+    tpipe_->InitBuffer(gatherMaskOutBuf_, dataLen_ * UB_ALIGN); // worldsize * 4B
+    tpipe_->InitBuffer(scalarBuf_, UB_ALIGN * 2);               // 72B
 
-    uint32_t statusBufSize = sendRankNum_;
+    int32_t statusBufSize = sendRankNum_;
     if (aivId_ == 0) {
         tpipe_->InitBuffer(timeoutInfoBuf_, UB_ALIGN * aivNum_);
         uint64_t gatherMaskOutSize = Ceil(sendAivNum_ * sizeof(float), UB_ALIGN) * UB_ALIGN;
         tpipe_->InitBuffer(timeoutMaskOutBuf_, gatherMaskOutSize);
         statusBufSize = sendRankNum_ > 0 ? sendAivNum_ : worldSize_;
     }
-    statusBufSize = statusBufSize == 0U ? 1U : statusBufSize;
     tpipe_->InitBuffer(waitStatusBuf_, statusBufSize * UB_ALIGN);
 
+    statusFp32Tensor_ = waitStatusBuf_.Get<float>();
+    Duplicate<float>(statusFp32Tensor_, 0, sendRankNum_ * UB_ALIGN / sizeof(float));
     statusFp32Tensor_ = statusBuf_.Get<float>();
-    Duplicate<float>(statusFp32Tensor_, 1.0f, UB_ALIGN / sizeof(float));
+    Duplicate<float>(statusFp32Tensor_, 1.0f, dataLen_ * UB_ALIGN / sizeof(float));
+
+    statusSpaceGm_ = GeWindowAddr(rankIdOriginal_, rankIdOriginal_);
+    finishGm_ = statusSpaceGm_ + STATE_WIN_OFFSET + aivNum_ * UB_ALIGN * sizeof(float);
+    windowInstatusFp32Tensor_.SetGlobalBuffer((__gm__ float*)(statusSpaceGm_));
 }
 
 template <TemplateDistributeBarrierTypeClass>
@@ -358,15 +314,14 @@ __aicore__ inline void DistributeBarrier<TemplateDistributeBarrierTypeFunc>::Set
 {
     GlobalTensor<float> rankGMTensor;
     uint32_t offset = stateOffset_ * rankId_;
-    SyncFunc<AscendC::HardEvent::V_MTE3>();
     for (uint32_t rankIndex = startRankId_; rankIndex < endRankId_; ++rankIndex) {
         if (rankIndex < worldSize_) {
             uint32_t toRankId = rankIndex;
             if (isElasticTrueFlag_) {
                 toRankId = elasticInfoTensor_.GetValue(ELASTIC_METAINFO_OFFSET + worldSizeOriginal_ + rankIndex);
-                CheckBarrierCondition(toRankId < worldSizeOriginal_);
             }
             GM_ADDR rankGM = (__gm__ uint8_t*)(GeWindowAddr(toRankId, rankIdOriginal_) + offset); // 计算地址偏移
+            SyncFunc<AscendC::HardEvent::V_MTE3>();
             rankGMTensor.SetGlobalBuffer((__gm__ float*)rankGM);
             DataCopy<float>(rankGMTensor, statusFp32Tensor_, UB_ALIGN / sizeof(float)); // 8时数据大小，按32对齐拷贝
         }
@@ -382,6 +337,7 @@ __aicore__ inline void DistributeBarrier<TemplateDistributeBarrierTypeFunc>::Wai
     float compareTarget = static_cast<float>(1.0) * sendRankNum_ * UB_ALIGN / sizeof(float);
     float sumOfFlag = static_cast<float>(-1.0);
     DataCopyParams intriParams{static_cast<uint16_t>(sendRankNum_), 1, (STATE_OFFSET - UB_ALIGN) / UB_ALIGN, 0};
+    uint64_t systemCntBegin = static_cast<uint64_t>(GetSystemCycle());
     SyncFunc<AscendC::HardEvent::S_V>();
     while (sumOfFlag != compareTarget) {
         DataCopy(statusFp32Tensor_, windowInstatusFp32Tensor_[startRankId_ * stateOffset_ / sizeof(float)],

@@ -63,7 +63,7 @@ protected:
 TEST_F(DistributeBarrierTest, DistributeBarrierTest10000)
 {
     constexpr uint32_t world = 384U;
-    constexpr uint32_t cores = 20U;
+    constexpr uint32_t cores = 24U;
     auto* local = Allocate(WINDOW_BYTES);
     ASSERT_NE(local, nullptr);
     auto* remote = Allocate(WINDOW_BYTES);
