@@ -23,20 +23,20 @@
 #include "../../../common/op_kernel/arch35/attenmask_gs1_arch35.h"
 #include "../../../common/op_kernel/arch35/flash_attention_score_common_regbase_arch35.h"
 #include "../../../common/op_kernel/arch35/vf/vf_mul_sel_softmaxflashv2_cast_nz.h"
+#include "../../../common/op_kernel/vector_common.h"
+#include "../../../common/op_kernel/arch35/util_regbase.h"
 #include "../../../common/op_kernel/arch35/vf/vf_mul_sel_softmaxflashv2_cast_nz_dn.h"
 #include "../../../common/op_kernel/arch35/vf/vf_flashupdate_new.h"
 #include "../../../common/op_kernel/arch35/vf/vf_div_cast_arch35.h"
 #include "../../../common/op_kernel/arch35/vf/vf_flash_decode_arch35.h"
-#include "../../../common/op_kernel/vector_common.h"
-#include "../../../common/op_kernel/arch35/util_regbase.h"
 #include "../../../common/op_kernel/init_output.h"
 #include "../../../common/op_kernel/attn_sink_gs1.h"
 
 using namespace AscendC;
+using namespace AttentionCommon;
 using namespace FaVectorApi;
 using namespace AscendC::Impl::Detail;
 using namespace regbaseutil;
-using namespace AttentionCommon;
 
 namespace BaseApi {
 
@@ -52,14 +52,14 @@ public:
     static constexpr uint32_t mBaseSize = (uint32_t)s1TemplateType;
     static constexpr uint32_t s2BaseSize = (uint32_t)s2TemplateType;
     static constexpr uint32_t vec1S2CopyLenDn = s2BaseSize;
-    static constexpr uint32_t vec1HalfS1BaseSize = mBaseSize >> 1;
-    static constexpr uint32_t vec1S2CopyCountDn = mBaseSize >> 5;
-    static constexpr uint32_t vec1S2strideDn = s2BaseSize * 8;
-    static constexpr uint32_t vec1ScmBlock = mBaseSize * 8;
-    static constexpr uint32_t vec1ScmBlockFp32 = mBaseSize * 4;
-    static constexpr uint32_t vec1ScmBlockFp8 = mBaseSize * 16;
-    static constexpr uint32_t vec1ResOffsetDn = s2BaseSize * 32 + 64;
-    static constexpr uint32_t vec1Srcstride = (mBaseSize >> 1) + 1;
+    static constexpr uint32_t vec1HalfS1BaseSizeHi = mBaseSize >> 1;
+    static constexpr uint32_t vec1S2CopyCountDnHi = mBaseSize >> 5;
+    static constexpr uint32_t vec1S2strideDnHi = s2BaseSize * 8;
+    static constexpr uint32_t vec1ScmBlockHi = mBaseSize * 8;
+    static constexpr uint32_t vec1ScmBlockFp32Hi = mBaseSize * 4;
+    static constexpr uint32_t vec1ScmBlockFp8Hi = mBaseSize * 16;
+    static constexpr uint32_t vec1ResOffsetDnHi = s2BaseSize * 32 + 64;
+    static constexpr uint32_t vec1SrcstrideHi = (mBaseSize >> 1) + 1;
     static constexpr uint32_t dTemplateAlign64 = Align64Func((uint16_t)dVTemplateType);
     static constexpr bool isFp8 = IsSameType<INPUT_T, fp8_e5m2_t>::value || IsSameType<INPUT_T, fp8_e4m3fn_t>::value ||
                                   IsSameType<INPUT_T, hifloat8_t>::value;
@@ -259,19 +259,19 @@ public:
                      workspace);
     }
 
-    __aicore__ inline void InitVecInput(__gm__ uint8_t* actualSeqQlenAddr, __gm__ uint8_t* actualSeqKvlenAddr,
-                                        __gm__ uint8_t* pScale, __gm__ uint8_t* sinks, __gm__ uint8_t* attenMask,
-                                        __gm__ uint8_t* softmaxLse, __gm__ uint8_t* attentionOut,
-                                        __gm__ uint8_t* workspace)
+    __aicore__ inline void InitVecInput(__gm__ uint8_t* actualSeqQlenAddrHi, __gm__ uint8_t* actualSeqKvlenAddrHi,
+                                        __gm__ uint8_t* pScale, __gm__ uint8_t* sinks, __gm__ uint8_t* attenMaskAddrHi,
+                                        __gm__ uint8_t* softmaxLseAddrHi, __gm__ uint8_t* attentionOutAddrHi,
+                                        __gm__ uint8_t* workspaceHi)
     {
-        this->attentionOutGm_.SetGlobalBuffer((__gm__ OUTPUT_T*)attentionOut);
+        this->attentionOutGm_.SetGlobalBuffer((__gm__ OUTPUT_T*)attentionOutAddrHi);
         if (constInfo_.isSoftmaxLseEnable) {
-            softmaxLseGm_.SetGlobalBuffer((__gm__ float*)softmaxLse);
+            softmaxLseGm_.SetGlobalBuffer((__gm__ float*)softmaxLseAddrHi);
         }
 
-        uint64_t actualLenQSize =
+        uint64_t actualLenQSizeHi =
             (layout == LayOutTypeEnum::LAYOUT_TND) ? constInfo_.cuSeqLensQSize : constInfo_.seqUsedQSize;
-        actualSeqLengthsGmQ_.SetGlobalBuffer((__gm__ int32_t*)actualSeqQlenAddr, actualLenQSize);
+        actualSeqLengthsGmQ_.SetGlobalBuffer((__gm__ int32_t*)actualSeqQlenAddrHi, actualLenQSizeHi);
 
         if constexpr (isFp8) {
             if (pScale != nullptr) {
@@ -284,9 +284,9 @@ public:
         }
 
         if constexpr (FLASH_DECODE) {
-            accumOutGm_.SetGlobalBuffer((__gm__ float*)workspace);
-            softmaxFDSumGm_.SetGlobalBuffer((__gm__ float*)workspace + constInfo_.accumOutSize);
-            softmaxFDMaxGm_.SetGlobalBuffer((__gm__ float*)workspace + constInfo_.accumOutSize +
+            accumOutGm_.SetGlobalBuffer((__gm__ float*)workspaceHi);
+            softmaxFDSumGm_.SetGlobalBuffer((__gm__ float*)workspaceHi + constInfo_.accumOutSize);
+            softmaxFDMaxGm_.SetGlobalBuffer((__gm__ float*)workspaceHi + constInfo_.accumOutSize +
                                             constInfo_.logSumExpSize);
         }
     }
@@ -303,29 +303,31 @@ public:
 
     __aicore__ inline void ProcessVec1(RunInfoX runInfo)
     {
-        uint32_t bmm1ResBufId = bmm1ResBufId_;
+        uint32_t bmm1ResBufIdHi = bmm1ResBufId_;
         bmm1ResBufId_ = (bmm1ResBufId_ + 1U) % UB_MM1_RES_BUFCNT;
-        uint32_t mmReadySyncIdx = CC_MM1_READY_0 + bmm1ResBufId;
-        uint32_t mmFreeSyncIdx = CC_MM1_FREE_0 + bmm1ResBufId;
-        uint32_t pL1BufId = l1PBufId_;
+        uint32_t mmReadySyncIdxHi = CC_MM1_READY_0 + bmm1ResBufIdHi;
+        uint32_t mmFreeSyncIdxHi = CC_MM1_FREE_0 + bmm1ResBufIdHi;
+        uint32_t pL1BufIdHi = l1PBufId_;
         l1PBufId_ = (l1PBufId_ + 1U) % L1_P_BUFCNT;
 
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(mmReadySyncIdx);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(mmReadySyncIdxHi);
         if (unlikely(runInfo.actVecMSize == 0)) {
-            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(mmFreeSyncIdx);
-            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(CC_L1P_0 + pL1BufId);
+            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(mmFreeSyncIdxHi);
+            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(CC_L1P_0 + pL1BufIdHi);
             return;
         }
 
         if constexpr (USE_DN) {
-            LocalTensor<T> mmRes = ubBmm1ResBuffers_[bmm1ResBufId * UB_MM1_RES_BUF_BYTES].template ReinterpretCast<T>();
-            LocalTensor<INPUT_T> pL1Tensor = l1PBuffers_[pL1BufId * L1_P_BUF_BYTES].template ReinterpretCast<INPUT_T>();
-            ProcessVec1Dn(pL1Tensor, mmRes, runInfo, mmFreeSyncIdx);
-            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(CC_L1P_0 + pL1BufId);
+            LocalTensor<T> mmResHi =
+                ubBmm1ResBuffers_[bmm1ResBufIdHi * UB_MM1_RES_BUF_BYTES].template ReinterpretCast<T>();
+            LocalTensor<INPUT_T> pL1TensorHi =
+                l1PBuffers_[pL1BufIdHi * L1_P_BUF_BYTES].template ReinterpretCast<INPUT_T>();
+            ProcessVec1Dn(pL1TensorHi, mmResHi, runInfo, mmFreeSyncIdxHi);
+            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(CC_L1P_0 + pL1BufIdHi);
             if (unlikely(runInfo.isLastS2Loop)) {
-                LocalTensor<float> sumUb = this->softmaxSumBuf_[runInfo.mloop % (PRELOAD_N + 1)];
-                LocalTensor<float> maxUb = this->softmaxMaxBuf_[runInfo.mloop % (PRELOAD_N + 1)];
-                SoftmaxDataCopyOut(runInfo, sumUb, maxUb);
+                LocalTensor<float> sumUbHi = this->softmaxSumBuf_[runInfo.mloop % (PRELOAD_N + 1)];
+                LocalTensor<float> maxUbHi = this->softmaxMaxBuf_[runInfo.mloop % (PRELOAD_N + 1)];
+                SoftmaxDataCopyOut(runInfo, sumUbHi, maxUbHi);
             }
         }
     }
@@ -343,57 +345,58 @@ public:
 
     __aicore__ inline void InitOutputSingleCore()
     {
-        int64_t tSize = constInfo_.bSize * constInfo_.s1Size;
+        int64_t tSizeHi = constInfo_.bSize * constInfo_.s1Size;
         if constexpr (layout == LayOutTypeEnum::LAYOUT_TND || layout == LayOutTypeEnum::LAYOUT_NTD ||
                       layout == LayOutTypeEnum::LAYOUT_NTD_TND) {
-            tSize = qActSeqLensParser_->GetTSize();
+            tSizeHi = qActSeqLensParser_->GetTSize();
         }
-        int64_t totalOutputSize = tSize * constInfo_.realN2Size * constInfo_.realGSize * constInfo_.dSizeV;
+        int64_t totalOutputSizeHi = tSizeHi * constInfo_.realN2Size * constInfo_.realGSize * constInfo_.dSizeV;
         if constexpr (POST_QUANT) {
-            totalOutputSize /= 2; // 2 : post-quant output is 1 byte, init as half (2 bytes)
+            totalOutputSizeHi /= 2; // 2 : post-quant output is 1 byte, init as half (2 bytes)
         }
-        uint32_t vecCoreNum = CV_RATIO * constInfo_.coreNum; // 2 means c:v = 1:2
+        uint32_t vecCoreNumHi = CV_RATIO * constInfo_.coreNum; // 2 means c:v = 1:2
         // FA 计算前可复用跨核 BMM 区清零输出
-        static constexpr uint32_t ATTEN_OUT_POP_BUF_START_ADDR = 0U;
-        static constexpr uint32_t ATTEN_OUT_POP_BUF_ELE_SIZE = 32768U / sizeof(OUT_T);
+        static constexpr uint32_t ATTEN_OUT_POP_BUF_START_ADDRHi = 0U;
+        static constexpr uint32_t ATTEN_OUT_POP_BUF_ELE_SIZEHi = 32768U / sizeof(OUT_T);
         if constexpr (IsSameType<OUT_T, int8_t>::value) {
             GlobalTensor<half> attentionOutTmpGm;
             attentionOutTmpGm.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(attentionOutGm_.GetPhyAddr(0)));
-            AttentionCommon::InitOutput<half, UB_OUT_VEC2_RES_ID, ATTEN_OUT_POP_BUF_START_ADDR, 32768U / sizeof(half),
-                                        false>(attentionOutTmpGm, totalOutputSize, vecCoreNum, 0);
+            AttentionCommon::InitOutput<half, UB_OUT_VEC2_RES_ID, ATTEN_OUT_POP_BUF_START_ADDRHi, 32768U / sizeof(half),
+                                        false>(attentionOutTmpGm, totalOutputSizeHi, vecCoreNumHi, 0);
         } else {
-            AttentionCommon::InitOutput<OUT_T, UB_OUT_VEC2_RES_ID, ATTEN_OUT_POP_BUF_START_ADDR,
-                                        ATTEN_OUT_POP_BUF_ELE_SIZE, false>(attentionOutGm_, totalOutputSize, vecCoreNum,
-                                                                           0);
+            AttentionCommon::InitOutput<OUT_T, UB_OUT_VEC2_RES_ID, ATTEN_OUT_POP_BUF_START_ADDRHi,
+                                        ATTEN_OUT_POP_BUF_ELE_SIZEHi, false>(attentionOutGm_, totalOutputSizeHi,
+                                                                             vecCoreNumHi, 0);
         }
     }
 
     __aicore__ inline void InitLseOutputSingleCore()
     {
-        int64_t tSize = constInfo_.bSize * constInfo_.s1Size;
+        int64_t tSizeHi = constInfo_.bSize * constInfo_.s1Size;
         if constexpr (layout == LayOutTypeEnum::LAYOUT_TND || layout == LayOutTypeEnum::LAYOUT_NTD ||
                       layout == LayOutTypeEnum::LAYOUT_NTD_TND) {
-            tSize = qActSeqLensParser_->GetTSize();
+            tSizeHi = qActSeqLensParser_->GetTSize();
         }
-        int64_t totalOutputSize = tSize * constInfo_.realN2Size * constInfo_.realGSize;
-        uint32_t vecCoreNum = CV_RATIO * constInfo_.coreNum; // 2 means c:v = 1:2
-        static constexpr uint32_t LSE_POP_BUF_START_ADDR = 32768U;
-        static constexpr uint32_t LSE_POP_BUF_ELE_SIZE = 32768U / sizeof(float);
+        int64_t totalOutputSizeHi = tSizeHi * constInfo_.realN2Size * constInfo_.realGSize;
+        uint32_t vecCoreNumHi = CV_RATIO * constInfo_.coreNum; // 2 means c:v = 1:2
+        static constexpr uint32_t LSE_POP_BUF_START_ADDRHi = 32768U;
+        static constexpr uint32_t LSE_POP_BUF_ELE_SIZEHi = 32768U / sizeof(float);
         if constexpr (HAS_SINK) {
             // sink 场景: 未被任何 task 写到的行(整个 S2 基本块被跳过)的 LSE 也应为 sink[head]。
             // 计算路径的 prologue 初值 (max0=sink-ln(pScale), sum0=pScale) 在数学上同样得到
             // sink, 因此预置 sink[head] 可保证 LSE 不随基本块是否被跳过而变化。
             // LSE 布局: TND 为 (Q_N, Q_T), BSND/BNSD 为 (B, Q_N, Q_S)。
-            constexpr bool isNT = (layout == LayOutTypeEnum::LAYOUT_TND || layout == LayOutTypeEnum::LAYOUT_NTD ||
-                                   layout == LayOutTypeEnum::LAYOUT_NTD_TND);
-            int64_t lsePerHead = isNT ? tSize : static_cast<int64_t>(constInfo_.s1Size);
-            AttentionCommon::InitOutputPerHead<float, UB_OUT_LSE_OUT_ID, LSE_POP_BUF_START_ADDR, LSE_POP_BUF_ELE_SIZE>(
-                softmaxLseGm_, sinkGm_, totalOutputSize, lsePerHead,
-                static_cast<uint64_t>(constInfo_.realN2Size) * constInfo_.realGSize, vecCoreNum);
+            constexpr bool isNTHi = (layout == LayOutTypeEnum::LAYOUT_TND || layout == LayOutTypeEnum::LAYOUT_NTD ||
+                                     layout == LayOutTypeEnum::LAYOUT_NTD_TND);
+            int64_t lsePerHeadHi = isNTHi ? tSizeHi : static_cast<int64_t>(constInfo_.s1Size);
+            AttentionCommon::InitOutputPerHead<float, UB_OUT_LSE_OUT_ID, LSE_POP_BUF_START_ADDRHi,
+                                               LSE_POP_BUF_ELE_SIZEHi>(
+                softmaxLseGm_, sinkGm_, totalOutputSizeHi, lsePerHeadHi,
+                static_cast<uint64_t>(constInfo_.realN2Size) * constInfo_.realGSize, vecCoreNumHi);
         } else {
-            static constexpr float LSE_INIT_VAL = 3e+99;
-            AttentionCommon::InitOutput<float, UB_OUT_LSE_OUT_ID, LSE_POP_BUF_START_ADDR, LSE_POP_BUF_ELE_SIZE, false>(
-                softmaxLseGm_, totalOutputSize, vecCoreNum, LSE_INIT_VAL);
+            static constexpr float LSE_INIT_VALHi = 3e+99;
+            AttentionCommon::InitOutput<float, UB_OUT_LSE_OUT_ID, LSE_POP_BUF_START_ADDRHi, LSE_POP_BUF_ELE_SIZEHi,
+                                        false>(softmaxLseGm_, totalOutputSizeHi, vecCoreNumHi, LSE_INIT_VALHi);
         }
     }
 
@@ -405,28 +408,28 @@ public:
     // prologue 复用公共 sink 原语; 原语按 DIST_BRC_B32 只读 staging 首元素广播, 故只需写 1 个元素。
     __aicore__ inline void ResetSoftmaxBuffer(const RunInfoX& runInfo)
     {
-        LocalTensor<float> sumUb = this->softmaxSumBuf_[runInfo.mloop % (PRELOAD_N + 1)];
-        LocalTensor<float> maxUb = this->softmaxMaxBuf_[runInfo.mloop % (PRELOAD_N + 1)];
+        LocalTensor<float> sumUbHi = this->softmaxSumBuf_[runInfo.mloop % (PRELOAD_N + 1)];
+        LocalTensor<float> maxUbHi = this->softmaxMaxBuf_[runInfo.mloop % (PRELOAD_N + 1)];
         // DN: 同一 M 块属单一 head, sink 为标量; FD 拆片时仅 owner 分片计入 sink 分母项
         // staging 使用静态 sinkStageBuf_(每槽 1 float, 见 UB_SINK_STAGE_*), 槽位按 mloop 分隔;
         // 前一 M 块的 prologue VF 可能仍在读, 复用同一格会被本块标量写覆盖。
-        LocalTensor<float> sinkTmpUb =
+        LocalTensor<float> sinkTmpUbHi =
             this->sinkStageBuf_[static_cast<int32_t>(runInfo.mloop % (PRELOAD_N + 1)) * UB_SINK_STAGE_SLOT_ELEMS];
-        LocalTensor<float> sinkLnUb =
+        LocalTensor<float> sinkLnUbHi =
             this->sinkStageBuf_[static_cast<int32_t>(UB_SINK_LN_SLOT_INDEX) * UB_SINK_STAGE_SLOT_ELEMS];
         // sink 标量用 V 流水指令(Duplicate)写入: 与紧随其后的 prologue VF 同属 V 流水,
         // 天然保序, 无需 S->V 事件(与 FP8 方案一致); 只写首元素即可,
         // SinkPrologueVF 用 DIST_BRC_B32 只读该元素并广播到全部 lane。
-        Duplicate(sinkTmpUb, static_cast<float>(sinkGm_.GetValue(runInfo.realN2Idx)), 1U);
+        Duplicate(sinkTmpUbHi, static_cast<float>(sinkGm_.GetValue(runInfo.realN2Idx)), 1U);
         // ln(pScale) 在 task 内只算一次; 后续 M 块直接 BRC 广播, 省掉每块一次全 lane Ln。
         if (!sinkLnReady_) {
-            AttentionCommon::SinkLnScaleVF<float>((__ubuf__ float*)sinkLnUb.GetPhyAddr(), pScaleValue_);
+            AttentionCommon::SinkLnScaleVF<float>((__ubuf__ float*)sinkLnUbHi.GetPhyAddr(), pScaleValue_);
             sinkLnReady_ = true;
             PipeBarrier<PIPE_V>();
         }
         AttentionCommon::SinkPrologueVF<float, float>(
-            (__ubuf__ float*)sumUb.GetPhyAddr(), (__ubuf__ float*)maxUb.GetPhyAddr(),
-            (__ubuf__ float*)sinkTmpUb.GetPhyAddr(), pScaleValue_, (__ubuf__ float*)sinkLnUb.GetPhyAddr(),
+            (__ubuf__ float*)sumUbHi.GetPhyAddr(), (__ubuf__ float*)maxUbHi.GetPhyAddr(),
+            (__ubuf__ float*)sinkTmpUbHi.GetPhyAddr(), pScaleValue_, (__ubuf__ float*)sinkLnUbHi.GetPhyAddr(),
             GetSinkM(runInfo), runInfo.isSinkOwner);
         PipeBarrier<PIPE_V>();
     }
@@ -445,66 +448,67 @@ public:
                 ResetSoftmaxBuffer(runInfo);
             }
         }
-        int64_t maskLine = 0;
+        int64_t maskLineHi = 0;
         if constexpr (HAS_MASK) {
-            maskLine = ComputeMaskLineDN(runInfo);
+            maskLineHi = ComputeMaskLineDN(runInfo);
         }
 
         uint32_t softmaxBufIdx = runInfo.mloop % (PRELOAD_N + 1);
         uint32_t expBufIdx = runInfo.loop % (PRELOAD_N + 1);
-        int64_t stage1Offset = runInfo.loop % DB;
+        int64_t stage1OffsetHi = runInfo.loop % DB;
 
         LocalTensor<float> sumUb = this->softmaxSumBuf_[softmaxBufIdx];
         LocalTensor<float> maxUb = this->softmaxMaxBuf_[softmaxBufIdx];
         LocalTensor<float> expUb = this->softmaxExpBuf_[expBufIdx];
 
-        WaitFlag<HardEvent::MTE3_V>(MTE3_V_EVENT2 + static_cast<uint32_t>(stage1Offset));
-        auto stage1CastTensor = this->stage1OutBuf_[stage1Offset];
+        WaitFlag<HardEvent::MTE3_V>(MTE3_V_EVENT2 + static_cast<uint32_t>(stage1OffsetHi));
+        auto stage1CastTensorHi = this->stage1OutBuf_[stage1OffsetHi];
         uint32_t s2CalcSize = runInfo.actSingleLoopS2Size;
 
         if (unlikely(runInfo.isFirstS2Loop)) {
             // sink 场景首块恒走 Update 变体, 消费 ResetSoftmaxBuffer 前置的 (max0, sum0)
             if (unlikely(!isSkipMask_)) {
                 FaVectorApi::ProcessVec1VfDnHif8<T, INPUT_T, HAS_SINK, hasAtten, s2BaseSize>(
-                    stage1CastTensor, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor_,
+                    stage1CastTensorHi, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor_,
                     ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign, s2CalcSize,
                     static_cast<T>(constInfo_.scaleValue), descaleQKValue_, pScaleValue_, negativeFloatScalar_, 0.0F,
-                    maskLine);
+                    maskLineHi);
             } else {
                 FaVectorApi::ProcessVec1VfDnHif8<T, INPUT_T, HAS_SINK, false, s2BaseSize>(
-                    stage1CastTensor, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor_,
+                    stage1CastTensorHi, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor_,
                     ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign, s2CalcSize,
                     static_cast<T>(constInfo_.scaleValue), descaleQKValue_, pScaleValue_, negativeFloatScalar_, 0.0F,
-                    maskLine);
+                    maskLineHi);
             }
         } else {
             if (unlikely(!isSkipMask_)) {
                 FaVectorApi::ProcessVec1VfDnHif8<T, INPUT_T, true, hasAtten, s2BaseSize>(
-                    stage1CastTensor, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor_,
+                    stage1CastTensorHi, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor_,
                     ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign, s2CalcSize,
                     static_cast<T>(constInfo_.scaleValue), descaleQKValue_, pScaleValue_, negativeFloatScalar_, 0.0F,
-                    maskLine);
+                    maskLineHi);
             } else {
                 FaVectorApi::ProcessVec1VfDnHif8<T, INPUT_T, true, false, s2BaseSize>(
-                    stage1CastTensor, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor_,
+                    stage1CastTensorHi, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor_,
                     ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign, s2CalcSize,
                     static_cast<T>(constInfo_.scaleValue), descaleQKValue_, pScaleValue_, negativeFloatScalar_, 0.0F,
-                    maskLine);
+                    maskLineHi);
             }
         }
-        SetFlag<HardEvent::V_MTE3>(V_MTE3_EVENT2 + static_cast<uint32_t>(stage1Offset));
-        WaitFlag<HardEvent::V_MTE3>(V_MTE3_EVENT2 + static_cast<uint32_t>(stage1Offset));
+        SetFlag<HardEvent::V_MTE3>(V_MTE3_EVENT2 + static_cast<uint32_t>(stage1OffsetHi));
+        WaitFlag<HardEvent::V_MTE3>(V_MTE3_EVENT2 + static_cast<uint32_t>(stage1OffsetHi));
 
         // BMM1 结果已消费, 立即释放跨核 slot
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(mmFreeSyncIdx);
 
-        uint32_t s2RealSizeAlign = ((runInfo.actSingleLoopS2Size + 63) >> 6) << 6;
-        constexpr uint32_t vec1HalfS1BaseSize = mBaseSize >> 1;
-        DataCopy(mm2AL1Tensor[constInfo_.subBlockIdx * vec1HalfS1BaseSize * s2RealSizeAlign], stage1CastTensor,
-                 {static_cast<uint16_t>(s2RealSizeAlign >> 6), 64, 66, 0});
-        DataCopy(mm2AL1Tensor[constInfo_.subBlockIdx * vec1HalfS1BaseSize * s2RealSizeAlign + s2RealSizeAlign * 32],
-                 stage1CastTensor[65 << 5], {static_cast<uint16_t>(s2RealSizeAlign >> 6), 64, 66, 0});
-        SetFlag<HardEvent::MTE3_V>(MTE3_V_EVENT2 + static_cast<uint32_t>(stage1Offset));
+        uint32_t s2RealSizeAlignHi = ((runInfo.actSingleLoopS2Size + 63) >> 6) << 6;
+        constexpr uint32_t vec1HalfS1BaseSizeHi = mBaseSize >> 1;
+        DataCopy(mm2AL1Tensor[constInfo_.subBlockIdx * vec1HalfS1BaseSizeHi * s2RealSizeAlignHi], stage1CastTensorHi,
+                 {static_cast<uint16_t>(s2RealSizeAlignHi >> 6), 64, 66, 0});
+        DataCopy(
+            mm2AL1Tensor[constInfo_.subBlockIdx * vec1HalfS1BaseSizeHi * s2RealSizeAlignHi + s2RealSizeAlignHi * 32],
+            stage1CastTensorHi[65 << 5], {static_cast<uint16_t>(s2RealSizeAlignHi >> 6), 64, 66, 0});
+        SetFlag<HardEvent::MTE3_V>(MTE3_V_EVENT2 + static_cast<uint32_t>(stage1OffsetHi));
     }
 
     __aicore__ inline void SoftmaxDataCopyOut(RunInfoX runInfo, LocalTensor<float>& sumUb, LocalTensor<float>& maxUb)
@@ -663,29 +667,29 @@ public:
     __aicore__ inline bool CalcBlockNeedRowInvalid(RunInfoX& runInfo, int64_t s1FirstValidToken,
                                                    int64_t s1LastValidToken)
     {
-        int32_t vecMStartIdx = runInfo.gS1Idx + runInfo.vecMbaseIdx;
-        int32_t vecMEndIdx = vecMStartIdx + runInfo.actVecMSize - 1;
-        int32_t s1StartTdx;
-        int32_t s1EndTdx;
-        bool ret = false;
+        int32_t vecMStartIdxHi = runInfo.gS1Idx + runInfo.vecMbaseIdx;
+        int32_t vecMEndIdxHi = vecMStartIdxHi + runInfo.actVecMSize - 1;
+        int32_t s1StartTdxHi;
+        int32_t s1EndTdxHi;
+        bool retHi = false;
         if constexpr (layout == LayOutTypeEnum::LAYOUT_BSH || layout == LayOutTypeEnum::LAYOUT_SBH ||
                       layout == LayOutTypeEnum::LAYOUT_TND) {
-            s1StartTdx = vecMStartIdx / constInfo_.realGSize;
-            s1EndTdx = vecMEndIdx / constInfo_.realGSize;
-            ret = (s1StartTdx < s1FirstValidToken) || (s1EndTdx > s1LastValidToken);
+            s1StartTdxHi = vecMStartIdxHi / constInfo_.realGSize;
+            s1EndTdxHi = vecMEndIdxHi / constInfo_.realGSize;
+            retHi = (s1StartTdxHi < s1FirstValidToken) || (s1EndTdxHi > s1LastValidToken);
         } else {
-            s1StartTdx = vecMStartIdx % runInfo.actS1Size;
-            s1EndTdx = vecMEndIdx % runInfo.actS1Size;
-            int32_t gStartIdx = vecMStartIdx / runInfo.actS1Size;
-            int32_t gEndIdx = vecMEndIdx / runInfo.actS1Size;
-            if (gStartIdx == gEndIdx) {
-                ret = (s1StartTdx < s1FirstValidToken) || (s1EndTdx > s1LastValidToken);
+            s1StartTdxHi = vecMStartIdxHi % runInfo.actS1Size;
+            s1EndTdxHi = vecMEndIdxHi % runInfo.actS1Size;
+            int32_t gStartIdxHi = vecMStartIdxHi / runInfo.actS1Size;
+            int32_t gEndIdxHi = vecMEndIdxHi / runInfo.actS1Size;
+            if (gStartIdxHi == gEndIdxHi) {
+                retHi = (s1StartTdxHi < s1FirstValidToken) || (s1EndTdxHi > s1LastValidToken);
             } else {
-                ret = (s1StartTdx < s1FirstValidToken);
-                ret = ret || (s1EndTdx < s1FirstValidToken) || (s1EndTdx > s1LastValidToken);
+                retHi = (s1StartTdxHi < s1FirstValidToken);
+                retHi = retHi || (s1EndTdxHi < s1FirstValidToken) || (s1EndTdxHi > s1LastValidToken);
             }
         }
-        return ret;
+        return retHi;
     }
 
     template <typename VEC2_RES_T>
@@ -693,30 +697,30 @@ public:
                                       RunInfoX& runInfo, int64_t dSizeAligned64)
     {
         if constexpr (HAS_MASK) {
-            int64_t s1FirstValidToken =
+            int64_t s1FirstValidTokenHi =
                 AttentionCommon::Min(AttentionCommon::Max(-runInfo.nextTokensLeftUp, 0), runInfo.actS1Size);
-            int64_t s1LastValidToken = AttentionCommon::Min(
+            int64_t s1LastValidTokenHi = AttentionCommon::Min(
                 AttentionCommon::Max(runInfo.preTokensLeftUp + runInfo.actS2Size, 0), runInfo.actS1Size);
-            s1LastValidToken = AttentionCommon::Max(s1LastValidToken - 1, 0);
-            bool hasValidRow = (s1FirstValidToken > 0) || (s1LastValidToken < runInfo.actS1Size);
-            bool batchNeedRowInvalid = ((constInfo_.sparseMode != SparseMode::LEFT_UP_CAUSAL) && hasValidRow);
-            if (!batchNeedRowInvalid) {
+            s1LastValidTokenHi = AttentionCommon::Max(s1LastValidTokenHi - 1, 0);
+            bool hasValidRowHi = (s1FirstValidTokenHi > 0) || (s1LastValidTokenHi < runInfo.actS1Size);
+            bool batchNeedRowInvalidHi = ((constInfo_.sparseMode != SparseMode::LEFT_UP_CAUSAL) && hasValidRowHi);
+            if (!batchNeedRowInvalidHi) {
                 return;
             }
 
-            bool blockNeedRowInvalid = CalcBlockNeedRowInvalid(runInfo, s1FirstValidToken, s1LastValidToken);
+            bool blockNeedRowInvalidHi = CalcBlockNeedRowInvalid(runInfo, s1FirstValidTokenHi, s1LastValidTokenHi);
 
-            if (blockNeedRowInvalid) {
-                LocalTensor<float> maxTensor = softmaxMaxBuf_[runInfo.mloop % (PRELOAD_N + 1)][mStartVec];
+            if (blockNeedRowInvalidHi) {
+                LocalTensor<float> maxTensorHi = softmaxMaxBuf_[runInfo.mloop % (PRELOAD_N + 1)][mStartVec];
                 if constexpr (!POST_QUANT) {
-                    RowInvalidUpdateVF<float>(vec2ResUb, maxTensor, mDealSize, constInfo_.dSizeV,
+                    RowInvalidUpdateVF<float>(vec2ResUb, maxTensorHi, mDealSize, constInfo_.dSizeV,
                                               static_cast<uint32_t>(dSizeAligned64), minValue_);
                 } else {
                     uint32_t dStride =
                         CeilDiv(static_cast<uint32_t>(static_cast<uint32_t>(dSizeAligned64)), sizeof(float));
                     uint16_t dSize = CeilDiv(constInfo_.dSizeV, sizeof(float));
-                    RowInvalidUpdateVF<float>(*((LocalTensor<float>*)&vec2ResUb), maxTensor, mDealSize, dSize, dStride,
-                                              minValue_);
+                    RowInvalidUpdateVF<float>(*((LocalTensor<float>*)&vec2ResUb), maxTensorHi, mDealSize, dSize,
+                                              dStride, minValue_);
                 }
             }
         }
@@ -739,28 +743,28 @@ public:
     __aicore__ inline void CopyAttentionOut(FaUbTensor<OUTPUT_T, false>& ubTensor, GmCoordGs1Merge& gmCoord)
     {
         if constexpr (outLayout == LayOutTypeEnum::LAYOUT_TND) {
-            constexpr GmFormat OUT_FORMAT = GmFormat::TNGD;
-            FaGmTensor<OUTPUT_T, OUT_FORMAT, int32_t, true> outGmTensor;
+            constexpr GmFormat OUT_FORMATHi = GmFormat::TNGD;
+            FaGmTensor<OUTPUT_T, OUT_FORMATHi, int32_t, true> outGmTensor;
             outGmTensor.gmTensor = attentionOutGm_;
             outGmTensor.offsetCalculator.Init(constInfo_.realN2Size, constInfo_.realGSize, constInfo_.dSizeV,
                                               *qActSeqLensParser_);
-            CopyAttenOutUbToGm<OUTPUT_T, OUT_FORMAT, GetOutUbFormat<layout>()> copyAttenOutUbToGm;
+            CopyAttenOutUbToGm<OUTPUT_T, OUT_FORMATHi, GetOutUbFormat<layout>()> copyAttenOutUbToGm;
             copyAttenOutUbToGm(outGmTensor, ubTensor, gmCoord);
         } else if constexpr (outLayout == LayOutTypeEnum::LAYOUT_BSH) {
-            constexpr GmFormat OUT_FORMAT = GmFormat::BSNGD;
-            FaGmTensor<OUTPUT_T, OUT_FORMAT, int32_t> outGmTensor;
+            constexpr GmFormat OUT_FORMATHi = GmFormat::BSNGD;
+            FaGmTensor<OUTPUT_T, OUT_FORMATHi, int32_t> outGmTensor;
             outGmTensor.gmTensor = attentionOutGm_;
             outGmTensor.offsetCalculator.Init(constInfo_.bSize, constInfo_.realN2Size, constInfo_.realGSize,
                                               constInfo_.s1Size, constInfo_.dSizeV, *qActSeqLensParser_);
-            CopyAttenOutUbToGm<OUTPUT_T, OUT_FORMAT, GetOutUbFormat<layout>()> copyAttenOutUbToGm;
+            CopyAttenOutUbToGm<OUTPUT_T, OUT_FORMATHi, GetOutUbFormat<layout>()> copyAttenOutUbToGm;
             copyAttenOutUbToGm(outGmTensor, ubTensor, gmCoord);
         } else if constexpr (outLayout == LayOutTypeEnum::LAYOUT_BNSD) {
-            constexpr GmFormat OUT_FORMAT = GmFormat::BNGSD;
-            FaGmTensor<OUTPUT_T, OUT_FORMAT, int32_t> outGmTensor;
+            constexpr GmFormat OUT_FORMATHi = GmFormat::BNGSD;
+            FaGmTensor<OUTPUT_T, OUT_FORMATHi, int32_t> outGmTensor;
             outGmTensor.gmTensor = attentionOutGm_;
             outGmTensor.offsetCalculator.Init(constInfo_.bSize, constInfo_.realN2Size, constInfo_.realGSize,
                                               constInfo_.s1Size, constInfo_.dSizeV, *qActSeqLensParser_);
-            CopyAttenOutUbToGm<OUTPUT_T, OUT_FORMAT, GetOutUbFormat<layout>()> copyAttenOutUbToGm;
+            CopyAttenOutUbToGm<OUTPUT_T, OUT_FORMATHi, GetOutUbFormat<layout>()> copyAttenOutUbToGm;
             copyAttenOutUbToGm(outGmTensor, ubTensor, gmCoord);
         }
     }
