@@ -44,15 +44,15 @@ locals()["testcase_files"] = []
 if _single_case_path:
     if not os.path.isfile(_single_case_path):
         print(
-            f"错误: 环境变量 QSAS_TESTCASE_PATH 指定的用例文件不存在: {_single_case_path}"
+            f"Error: The test case file specified by QSAS_TESTCASE_PATH does not exist: {_single_case_path}"
         )
     else:
-        print(f"单用例隔离模式, 仅执行: {_single_case_path}")
+        print(f"Isolated mode: Running only: {_single_case_path}")
         locals()["testcase_files"].append(_single_case_path)
 elif os.path.isdir(pt_dir):
     pt_files = [f for f in os.listdir(pt_dir) if f.endswith(".pt")]
     if not pt_files:
-        print(f"错误: 目录中没有找到.pt文件: {pt_dir}")
+        print(f"Error: No .pt files found in: {pt_dir}")
     elif batch_test_mode == 1:
         df = pd.read_excel(excel_path, sheet_name=excel_sheet)
         target_names = [
@@ -62,10 +62,12 @@ elif os.path.isdir(pt_dir):
         ]
         if not target_names:
             print(
-                f"错误: 表格中没有有效的testcase_name: {excel_path} sheet: {excel_sheet}"
+                f"Error: No valid testcase_name found in: {excel_path} sheet: {excel_sheet}"
             )
         else:
-            print(f"从表格[{excel_sheet}]中读取到 {len(target_names)} 个目标用例名")
+            print(
+                f"Read {len(target_names)} target test case names from sheet [{excel_sheet}]"
+            )
             for target_name in target_names:
                 matched = [f for f in pt_files if target_name in f]
                 if matched:
@@ -74,15 +76,17 @@ elif os.path.isdir(pt_dir):
                         if filepath not in locals()["testcase_files"]:
                             locals()["testcase_files"].append(filepath)
                 else:
-                    print(f"警告: 用例名 '{target_name}' 未匹配到任何.pt文件")
-            print(f"按表格筛选后共 {len(locals()['testcase_files'])} 个测试用例文件")
+                    print(f"Warning: No .pt file matches test case '{target_name}'")
+            print(
+                f"Found {len(locals()['testcase_files'])} test case files after spreadsheet filtering"
+            )
     else:
-        print(f"找到 {len(pt_files)} 个测试用例文件")
+        print(f"Found {len(pt_files)} test case files")
         for pt_file in pt_files:
             filepath = os.path.join(pt_dir, pt_file)
             locals()["testcase_files"].append(filepath)
 else:
-    print(f"错误: 输出目录不存在: {pt_dir}")
+    print(f"Error: Output directory does not exist: {pt_dir}")
 
 print("files:", locals()["testcase_files"])
 
@@ -153,11 +157,11 @@ def smla_graph(testcase_files):
 
     if result == "NPU ERROR":
         pytest.fail(
-            f"用例执行失败:{os.path.basename(testcase_files)} NPU ERROR: {npu_error_msg}"
+            f"Test case failed: {os.path.basename(testcase_files)} NPU ERROR: {npu_error_msg}"
         )
     elif result != "Pass":
         pytest.fail(
-            f"用例精度失败:{os.path.basename(testcase_files)} 精度:{fulfill_percent:.2f}%"
+            f"Test case failed the accuracy check: {os.path.basename(testcase_files)}, accuracy: {fulfill_percent:.2f}%"
         )
 
 
@@ -175,4 +179,4 @@ def test_sparse_flash_mla(testcase_files):
             try:
                 future.result()
             except Exception:
-                pytest.fail("当前用例线程执行失败")
+                pytest.fail("Test case worker thread failed")

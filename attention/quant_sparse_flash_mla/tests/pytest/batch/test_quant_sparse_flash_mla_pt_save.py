@@ -309,7 +309,7 @@ def qsmla(param_combinations):
         try:
             check_valid_param.check_valid_param(params)
         except ValueError as e:
-            pytest.skip(f"输入参数校验失败:{e}")
+            pytest.skip(f"Input validation failed: {e}")
 
         # 生成测试数据
         input_data = quant_sparse_flash_mla_golden.gen_data(params)
@@ -341,4 +341,4 @@ def test_quant_sparse_flash_mla(param_combinations):  # 初始化参数和tensor
             try:
                 result = future.result()
             except Exception as e:
-                pytest.fail("当前用例线程执行失败")
+                pytest.fail("Test case worker thread failed")

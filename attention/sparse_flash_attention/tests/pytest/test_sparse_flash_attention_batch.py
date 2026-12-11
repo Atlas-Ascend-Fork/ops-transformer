@@ -27,18 +27,18 @@ DEVICE_ID = 0
 locals()["testcase_files"] = []
 if os.path.isfile(TESTCASE_PATH) and TESTCASE_PATH.endswith(".pt"):
     locals()["testcase_files"] = [TESTCASE_PATH]
-    print(f"指定单个 pt 文件: {TESTCASE_PATH}")
+    print(f"Selected .pt file: {TESTCASE_PATH}")
 elif os.path.isdir(TESTCASE_PATH):
     pt_files = [f for f in os.listdir(TESTCASE_PATH) if f.endswith(".pt")]
     if not pt_files:
-        print(f"错误: 目录中没有找到.pt文件: {TESTCASE_PATH}")
+        print(f"Error: No .pt files found in: {TESTCASE_PATH}")
     else:
-        print(f"找到 {len(pt_files)} 个测试用例文件")
+        print(f"Found {len(pt_files)} test case files")
         for pt_file in pt_files:
             filepath = os.path.join(TESTCASE_PATH, pt_file)
             locals()["testcase_files"].append(filepath)
 else:
-    print(f"错误: 输出目录不存在: {TESTCASE_PATH}")
+    print(f"Error: Output directory does not exist: {TESTCASE_PATH}")
 
 
 def execute_sfa(testcase_file):
@@ -81,11 +81,14 @@ def test_sparse_flash_attention_batch(testcase_file):
                         )
                     detail_msg = ", ".join(detail_parts)
                     pytest.fail(
-                        f"用例名: {case_name}, 对比结果: {detail_msg}", pytrace=False
+                        f"Test case: {case_name}, Comparison result: {detail_msg}",
+                        pytrace=False,
                     )
             except Exception as error:
                 params = test_data.get("params") if test_data else None
                 case_name = os.path.basename(testcase_file).replace(".pt", "")
                 if params:
                     utils.save_result(params, "Failed", "", RESULT_PATH, None, None)
-                pytest.fail(f"用例名: {case_name}, 当前用例线程执行失败: {error}")
+                pytest.fail(
+                    f"Test case: {case_name}, Test case worker thread failed: {error}"
+                )

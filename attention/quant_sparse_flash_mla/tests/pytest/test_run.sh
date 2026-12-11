@@ -36,7 +36,7 @@ BATCH_CONSISTENCY_POLICY="auto"
 
 # 单用例算子调测
 run_single() {
-    echo "===== 执行单用例算子调测 ====="
+    echo "===== Running a single operator test case ====="
     export RUN_GRAPH="$RUN_GRAPH"
     export QSMLA_BATCH_CONSISTENCY="$BATCH_CONSISTENCY_POLICY"
     python3 -m pytest -rA -s $TEST_QSMLA_SINGLE_SCRIPT -v -m ci -W ignore::UserWarning -W ignore::DeprecationWarning --show-capture=no
@@ -44,61 +44,61 @@ run_single() {
 
 # 批量从excel读取用例、golden计算并保存pt文件
 run_batch_save() {
-    echo "===== 执行batch_save：从excel读取用例并保存pt文件 ====="
+    echo "===== Running batch_save: Generating .pt files from Excel test cases ====="
     echo "  excel: $EXCEL_FILE"
     echo "  sheet: $SHEET_NAME"
-    echo "  pt目录: $PT_SAVE_DIR"
+    echo "  .pt file directory: $PT_SAVE_DIR"
     export QSMLA_EXCEL="$EXCEL_FILE"
     export QSMLA_SHEET="$SHEET_NAME"
     export QSMLA_PT_DIR="$PT_SAVE_DIR"
     export QSMLA_BATCH_CONSISTENCY="$BATCH_CONSISTENCY_POLICY"
     python3 -m pytest -rA -s $QSMLA_PT_SAVE_SCRIPT -x -v -m ci -W ignore::UserWarning -W ignore::DeprecationWarning --show-capture=no
     if [ $? -ne 0 ]; then
-        echo "batch_save 执行失败，退出"
+        echo "batch_save failed"
         exit 1
     fi
-    echo -e "\n===== batch_save 完成！pt文件保存在 $PT_SAVE_DIR 目录 ====="
+    echo -e "\n===== batch_save complete. Saved .pt files to $PT_SAVE_DIR ====="
 }
 
 # 批量读取pt文件并执行NPU测试
 run_batch_exec() {
-    echo "===== 执行batch_exec：读取pt文件并执行NPU测试 ====="
+    echo "===== Running batch_exec: NPU tests from .pt files ====="
 
     if [ ! -d "$PT_SAVE_DIR" ]; then
-        echo "错误: pt文件目录不存在: $PT_SAVE_DIR，请先执行 batch_save 生成pt文件"
+        echo "Error: .pt file directory $PT_SAVE_DIR does not exist. Run batch_save to generate the files"
         exit 1
     fi
 
     pt_count=$(ls -1 $PT_SAVE_DIR/*.pt 2>/dev/null | wc -l)
     if [ $pt_count -eq 0 ]; then
-        echo "错误: 目录中没有找到.pt文件: $PT_SAVE_DIR，请先执行 batch_save 生成pt文件"
+        echo "Error: No .pt files found in $PT_SAVE_DIR. Run batch_save to generate them"
         exit 1
     fi
 
-    echo "找到 $pt_count 个pt文件，开始执行NPU测试"
+    echo "Found $pt_count .pt files. Starting NPU tests"
     export QSMLA_PT_DIR="$PT_SAVE_DIR"
     export RUN_GRAPH="$RUN_GRAPH"
     export QSMLA_BATCH_CONSISTENCY="$BATCH_CONSISTENCY_POLICY"
     python3 -m pytest -rA -s $TEST_QSMLA_PT_BATCH_SCRIPT -x -v -m ci -W ignore::UserWarning -W ignore::DeprecationWarning --show-capture=no
     if [ $? -ne 0 ]; then
-        echo "batch_exec 执行失败"
+        echo "batch_exec failed"
         exit 1
     fi
 
-    echo -e "\n===== batch_exec 完成！====="
+    echo -e "\n===== batch_exec complete====="
 }
 
 # 批量从excel读取用例、生成pt文件并执行NPU测试
 run_batch() {
-    echo "===== 执行batch：从excel批量生成pt并执行NPU测试 ====="
+    echo "===== Running batch: Generating .pt files from Excel and running NPU tests ====="
 
-    echo -e "\n===== 第一步：batch_save - 从excel生成pt文件 ====="
+    echo -e "\n===== Step 1: batch_save - Generate .pt files from Excel ====="
     run_batch_save
     if [ $? -ne 0 ]; then
         exit 1
     fi
 
-    echo -e "\n===== 第二步：batch_exec - 读取pt文件执行NPU测试 ====="
+    echo -e "\n===== Step 2: batch_exec - Run NPU tests from .pt files ====="
     run_batch_exec
     if [ $? -ne 0 ]; then
         exit 1
@@ -106,45 +106,45 @@ run_batch() {
 
     # 根据KEEP_PT决定是否清理pt文件
     if [ "$KEEP_PT" = false ]; then
-        echo -e "\n===== 清理pt文件（KEEP_PT=false） ====="
+        echo -e "\n===== Removing .pt files (KEEP_PT=false) ====="
         rm -rf $PT_SAVE_DIR
-        echo "pt文件已清理"
+        echo "Removed .pt files"
     else
-        echo -e "\n===== 保留pt文件（KEEP_PT=true）保存在 $PT_SAVE_DIR ====="
+        echo -e "\n===== Keeping .pt files (KEEP_PT=true) in $PT_SAVE_DIR ====="
     fi
 
-    echo -e "\n===== batch 全流程执行完成！====="
+    echo -e "\n===== Batch workflow complete====="
 }
 
 # 显示帮助信息
 show_help() {
-    echo "用法: $0 <命令> [选项]"
+    echo "Usage: $0 <command> [options]"
     echo ""
-    echo "命令说明："
-    echo "  single       执行单算子用例调测"
-    echo "  batch_save   从excel读取用例，golden计算并保存pt文件"
-    echo "  batch_exec   批量读取pt文件并执行NPU测试"
-    echo "  batch        全流程：从excel生成pt + NPU测试"
-    echo "  help         显示本帮助信息"
+    echo "Commands:"
+    echo "  single       Run a single operator test case"
+    echo "  batch_save   Read Excel test cases, compute CPU reference outputs, and save .pt files"
+    echo "  batch_exec   Run NPU tests from .pt files"
+    echo "  batch        Generate .pt files from Excel and run NPU tests"
+    echo "  help         Show this help"
     echo ""
-    echo "选项（batch_save/batch_exec/batch 命令支持）："
-    echo "  --excel <路径>    指定excel文件路径（默认: ./excel/example.xlsx）"
-    echo "  --sheet <名称>    指定excel sheet名（默认: decode）"
-    echo "  --pt-dir <目录>   指定pt文件保存/读取目录（默认: qsmla_testcase）"
-    echo "  --keep-pt         执行完成后保留pt文件（默认清理，仅batch命令）"
-    echo "  --run-graph       执行aclgraph模式（默认不开启）"
+    echo "Options for batch_save, batch_exec, and batch:"
+    echo "  --excel <path>    Excel file path (default: ./excel/example.xlsx)"
+    echo "  --sheet <name>    Excel sheet name (default: decode)"
+    echo "  --pt-dir <directory>   .pt file input/output directory (default: qsmla_testcase)"
+    echo "  --keep-pt         Keep .pt files after execution (batch only, removed by default)"
+    echo "  --run-graph       Run in ACL graph mode (disabled by default)"
     echo "  --super-kernel    Enable ACLGraph SuperKernel with full-core debug"
-    echo "  --batch-consistency <auto|on|off>  batch一致性策略（默认: auto）"
+    echo "  --batch-consistency <auto|on|off>  Batch consistency policy (default: auto)"
     echo ""
-    echo "示例："
-    echo "  $0 single                              # eager模式下执行single模式"
-    echo "  $0 single                              # aclgraph模式下执行single模式"
-    echo "  $0 batch_save                          # 用默认参数生成pt文件"
+    echo "Examples:"
+    echo "  $0 single                              # Run a single test case in eager mode"
+    echo "  $0 single                              # Run a single test case in ACL graph mode"
+    echo "  $0 batch_save                          # Generate .pt files with default options"
     echo "  $0 batch_save --excel my.xlsx --sheet prefill --pt-dir my_pt"
-    echo "  $0 batch_exec                          # 用默认pt目录执行NPU测试"
-    echo "  $0 batch_exec --pt-dir my_pt           # 从指定目录读取pt文件"
-    echo "  $0 batch                               # 全流程，完成后清理pt文件"
-    echo "  $0 batch --keep-pt                     # 全流程，完成后保留pt文件"
+    echo "  $0 batch_exec                          # Run NPU tests from the default .pt directory"
+    echo "  $0 batch_exec --pt-dir my_pt           # Read .pt files from the specified directory"
+    echo "  $0 batch                               # Run the full workflow and remove .pt files afterward"
+    echo "  $0 batch --keep-pt                     # Run the full workflow and keep .pt files afterward"
     echo "  $0 batch --excel my.xlsx --sheet prefill --pt-dir my_pt --keep-pt"
 }
 
@@ -152,7 +152,7 @@ show_help() {
 
 # 解析参数
 if [ $# -lt 1 ]; then
-    echo "错误：必须传入至少一个命令参数"
+    echo "Error: A command is required"
     show_help
     exit 1
 fi
@@ -166,7 +166,7 @@ if [ "$COMMAND" = "batch_save" ] || [ "$COMMAND" = "batch_exec" ] || [ "$COMMAND
         case "$1" in
             --excel)
                 if [ $# -lt 2 ]; then
-                    echo "错误：--excel 需要参数值"
+                    echo "Error: --excel requires a value"
                     exit 1
                 fi
                 EXCEL_FILE="$2"
@@ -174,7 +174,7 @@ if [ "$COMMAND" = "batch_save" ] || [ "$COMMAND" = "batch_exec" ] || [ "$COMMAND
                 ;;
             --sheet)
                 if [ $# -lt 2 ]; then
-                    echo "错误：--sheet 需要参数值"
+                    echo "Error: --sheet requires a value"
                     exit 1
                 fi
                 SHEET_NAME="$2"
@@ -182,7 +182,7 @@ if [ "$COMMAND" = "batch_save" ] || [ "$COMMAND" = "batch_exec" ] || [ "$COMMAND
                 ;;
             --pt-dir)
                 if [ $# -lt 2 ]; then
-                    echo "错误：--pt-dir 需要参数值"
+                    echo "Error: --pt-dir requires a value"
                     exit 1
                 fi
                 PT_SAVE_DIR="$2"
@@ -190,7 +190,7 @@ if [ "$COMMAND" = "batch_save" ] || [ "$COMMAND" = "batch_exec" ] || [ "$COMMAND
                 ;;
             --keep-pt)
                 if [ "$COMMAND" != "batch" ]; then
-                    echo "错误：--keep-pt 仅适用于 batch 命令"
+                    echo "Error: --keep-pt is only available for batch"
                     exit 1
                 fi
                 KEEP_PT=true
@@ -198,7 +198,7 @@ if [ "$COMMAND" = "batch_save" ] || [ "$COMMAND" = "batch_exec" ] || [ "$COMMAND
                 ;;
             --run-graph)
                 if [ "$COMMAND" == "batch_save" ]; then
-                    echo "错误：--run-graph 不适用于batch_save"
+                    echo "Error: --run-graph is unavailable for batch_save"
                     exit 1
                 fi
                 RUN_GRAPH=1
@@ -206,14 +206,14 @@ if [ "$COMMAND" = "batch_save" ] || [ "$COMMAND" = "batch_exec" ] || [ "$COMMAND
                 ;;
             --batch-consistency)
                 if [ $# -lt 2 ] || { [ "$2" != "auto" ] && [ "$2" != "on" ] && [ "$2" != "off" ]; }; then
-                    echo "错误：--batch-consistency 需要 auto、on 或 off"
+                    echo "Error: --batch-consistency must be auto, on, or off"
                     exit 1
                 fi
                 BATCH_CONSISTENCY_POLICY="$2"
                 shift 2
                 ;;
             *)
-                echo "错误：未知选项 '$1'"
+                echo "Error: Unknown option '$1'"
                 show_help
                 exit 1
                 ;;
@@ -231,14 +231,14 @@ if [ "$COMMAND" = "single" ] ; then
                 ;;
             --batch-consistency)
                 if [ $# -lt 2 ] || { [ "$2" != "auto" ] && [ "$2" != "on" ] && [ "$2" != "off" ]; }; then
-                    echo "错误：--batch-consistency 需要 auto、on 或 off"
+                    echo "Error: --batch-consistency must be auto, on, or off"
                     exit 1
                 fi
                 BATCH_CONSISTENCY_POLICY="$2"
                 shift 2
                 ;;
             *)
-                echo "错误：未知选项 '$1'"
+                echo "Error: Unknown option '$1'"
                 show_help
                 exit 1
                 ;;
@@ -264,7 +264,7 @@ case "$COMMAND" in
         show_help
         ;;
     *)
-        echo "错误：未知命令 '$COMMAND'"
+        echo "Error: Unknown command '$COMMAND'"
         show_help
         exit 1
         ;;

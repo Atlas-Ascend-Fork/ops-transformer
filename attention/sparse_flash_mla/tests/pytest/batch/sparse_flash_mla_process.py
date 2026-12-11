@@ -104,7 +104,7 @@ def call_npu(input_data):
     params = input_data["params"]
     metadata_input = input_data["metadata_input"]
     tensor_input = input_data["input"]
-    print("用例参数: ", params)
+    print("Test case parameters: ", params)
 
     # metadata解析
     K1 = metadata_input.get("K1")
@@ -280,7 +280,7 @@ def call_npu_graph(input_data, device_id=0):
     params = input_data["params"]
     metadata_input = input_data["metadata_input"]
     tensor_input = input_data["input"]
-    print("用例参数(Graph模式): ", params)
+    print("Test case parameters (graph mode): ", params)
     torch_npu.npu.set_device(device_id)
 
     torch._dynamo.reset()
@@ -430,7 +430,7 @@ def call_npu_graph(input_data, device_id=0):
     metadata.npu()
 
     # 通过编译后的Network调用 sparse_flash_mla
-    print("sparse_flash_mla (Graph模式)...")
+    print("Running sparse_flash_mla in graph mode...")
     npu_result, softmax_lse = npu_mode(
         q=q,
         ori_kv=ori_kv,
@@ -465,7 +465,7 @@ def call_npu_graph(input_data, device_id=0):
         if return_softmax_lse is not None
         else False,
     )
-    print("sparse_flash_mla (Graph模式) end")
+    print("Finished sparse_flash_mla in graph mode")
 
     torch.npu.synchronize()
     return npu_result, softmax_lse

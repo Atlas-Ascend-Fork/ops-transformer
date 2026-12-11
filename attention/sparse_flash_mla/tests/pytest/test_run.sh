@@ -23,44 +23,44 @@ set -- "${super_kernel_args[@]}"
 # 显示帮助信息
 show_help() {
     cat << EOF
-使用方法: $0 {single|save|load|load_graph} [参数]
+Usage: $0 {single|save|load|load_graph} [options]
 
-脚本选项:
-  single         执行单跑功能
-    -R           结果保存路径
-    示例1: bash $0 single
-    示例2: bash $0 single -R "./result/smla_result.xlsx"
+Script options:
+  single         Run a single test case
+    -R           Result file path
+    Example 1: bash $0 single
+    Example 2: bash $0 single -R "./result/smla_result.xlsx"
 
-  save           执行将excel文件中用例批量转化为PT文件的功能
-    -E           excel表地址
-    -S           sheet名
-    -P           pt文件保存地址
-    示例1: bash $0 save
-    示例2: bash $0 save -E "./excel/example.xlsx" -S "Sheet1" -P "./data"
+  save           Generate .pt files from test cases in an Excel workbook
+    -E           Excel file path
+    -S           Sheet name
+    -P           .pt file output directory
+    Example 1: bash $0 save
+    Example 2: bash $0 save -E "./excel/example.xlsx" -S "Sheet1" -P "./data"
 
-  load           执行批量执行PT形式保存的用例的功能
-    -P           pt文件读取地址
-    -R           结果保存路径
-    -E           excel表地址（指定后仅跑表格中涉及的用例）
-    -S           sheet名（配合-E使用）
-    示例1: bash $0 load
-    示例2: bash $0 load -P "./data" -R "./result/smla_result.xlsx"
-    示例3: bash $0 load -P "./data" -E "./excel/example.xlsx" -S "CSA"
+  load           Run saved .pt test cases in batch
+    -P           .pt file input directory
+    -R           Result file path
+    -E           Excel file path (run only cases listed in the workbook)
+    -S           Sheet name (used with -E)
+    Example 1: bash $0 load
+    Example 2: bash $0 load -P "./data" -R "./result/smla_result.xlsx"
+    Example 3: bash $0 load -P "./data" -E "./excel/example.xlsx" -S "CSA"
 
-  load_graph     执行批量执行PT形式保存的用例的功能(Graph aclgraph模式)
-    -P           pt文件读取地址
-    -R           结果保存路径
-    -E           excel表地址（指定后仅跑表格中涉及的用例）
-    -S           sheet名（配合-E使用）
-    示例1: bash $0 load_graph
-    示例2: bash $0 load_graph -P "./data" -R "./result/smla_result.xlsx"
-    示例3: bash $0 load_graph -P "./data" -E "./excel/example.xlsx" -S "CSA"
+  load_graph     Run saved .pt test cases in ACL graph mode
+    -P           .pt file input directory
+    -R           Result file path
+    -E           Excel file path (run only cases listed in the workbook)
+    -S           Sheet name (used with -E)
+    Example 1: bash $0 load_graph
+    Example 2: bash $0 load_graph -P "./data" -R "./result/smla_result.xlsx"
+    Example 3: bash $0 load_graph -P "./data" -E "./excel/example.xlsx" -S "CSA"
 
-通用选项:
+Common options:
   --super-kernel  Enable ACLGraph SuperKernel with full-core debug
   --batch-consistency <auto|on|off>
-               batch一致性策略（默认auto：paramset/PT有配置时开启）
-  -h, --help   显示此帮助信息
+               Batch consistency policy (default: auto, enables checks when configured in the paramset or .pt file)
+  -h, --help   Show this help
 EOF
 }
 
@@ -68,7 +68,7 @@ BATCH_CONSISTENCY_POLICY="auto"
 
 set_batch_consistency_policy() {
     if [[ "$1" != "auto" && "$1" != "on" && "$1" != "off" ]]; then
-        echo "错误: --batch-consistency 仅支持 auto、on、off"
+        echo "Error: --batch-consistency must be auto, on, or off"
         exit 1
     fi
     BATCH_CONSISTENCY_POLICY="$1"
@@ -76,7 +76,7 @@ set_batch_consistency_policy() {
 
 # 检查参数数量
 if [ $# -lt 1 ]; then
-    echo "错误: 需要至少一个参数"
+    echo "Error: At least one argument is required"
     show_help
     exit 1
 fi
@@ -93,14 +93,14 @@ fi
 
 # 运行 单跑 脚本的函数
 run_script_single() {
-    echo "准备运行 单跑 脚本..."
+    echo "Preparing to run a single test case..."
 
     # 解析 test_sparse_flash_mla_single.py 的参数
     while [[ $# -gt 0 ]]; do
         case $1 in
             -R)
                 if [ -z "$2" ] || [[ "$2" == -* ]]; then
-                    echo "错误: -R 参数需要值"
+                    echo "Error: -R requires a value"
                     exit 1
                 fi
                 R_VALUE="$2"
@@ -108,15 +108,15 @@ run_script_single() {
                 ;;
             --batch-consistency)
                 if [ -z "$2" ] || [[ "$2" == -* ]]; then
-                    echo "错误: --batch-consistency 参数需要值"
+                    echo "Error: --batch-consistency requires a value"
                     exit 1
                 fi
                 set_batch_consistency_policy "$2"
                 shift 2
                 ;;
             *)
-                echo "错误: 未知参数 '$1'"
-                echo "test_sparse_flash_mla_single.py 脚本支持的参数: -R"
+                echo "Error: Unknown argument '$1'"
+                echo "test_sparse_flash_mla_single.py supports these options: -R"
                 exit 1
                 ;;
         esac
@@ -124,13 +124,13 @@ run_script_single() {
 
     # 打印参数信息
     echo "==============================="
-    echo "参数配置:"
+    echo "Configuration:"
 
     if [ -n "$R_VALUE" ]; then
-        echo "  结果存储至文件 $R_VALUE"
+        echo "  Result file: $R_VALUE"
         export RESULT_SAVE_PATH="$R_VALUE"
     else
-        echo "  结果存储至文件 ./result/smla_result.xlsx"
+        echo "  Result file: ./result/smla_result.xlsx"
     fi
 
     echo "==============================="
@@ -138,12 +138,12 @@ run_script_single() {
     # 运行 Python 脚本
     export SMLA_BATCH_CONSISTENCY="$BATCH_CONSISTENCY_POLICY"
     if [ "$VERBOSE" = true ]; then
-        echo "正在运行 test_sparse_flash_mla_single.py..."
+        echo "Running test_sparse_flash_mla_single.py..."
     fi
 
     # 检查脚本是否存在
     if [ ! -f "test_sparse_flash_mla_single.py" ]; then
-        echo "错误: 找不到 test_sparse_flash_mla_single.py 脚本"
+        echo "Error: Could not find test_sparse_flash_mla_single.py"
         exit 1
     fi
     # 运行脚本，传递环境变量
@@ -152,14 +152,14 @@ run_script_single() {
 
 # 运行 批跑生成pt文件 脚本的函数
 run_script_save() {
-    echo "准备运行 sparse_flash_mla_pt_save.py 脚本..."
+    echo "Preparing to run sparse_flash_mla_pt_save.py..."
 
     # 解析 sparse_flash_mla_pt_save.py 的参数
     while [[ $# -gt 0 ]]; do
         case $1 in
             -E)
                 if [ -z "$2" ] || [[ "$2" == -* ]]; then
-                    echo "错误: -E 参数需要值"
+                    echo "Error: -E requires a value"
                     exit 1
                 fi
                 E_VALUE="$2"
@@ -167,7 +167,7 @@ run_script_save() {
                 ;;
             -S)
                 if [ -z "$2" ] || [[ "$2" == -* ]]; then
-                    echo "错误: -S 参数需要值"
+                    echo "Error: -S requires a value"
                     exit 1
                 fi
                 S_VALUE="$2"
@@ -175,7 +175,7 @@ run_script_save() {
                 ;;
             -P)
                 if [ -z "$2" ] || [[ "$2" == -* ]]; then
-                    echo "错误: -P 参数需要值"
+                    echo "Error: -P requires a value"
                     exit 1
                 fi
                 P_VALUE="$2"
@@ -183,15 +183,15 @@ run_script_save() {
                 ;;
             --batch-consistency)
                 if [ -z "$2" ] || [[ "$2" == -* ]]; then
-                    echo "错误: --batch-consistency 参数需要值"
+                    echo "Error: --batch-consistency requires a value"
                     exit 1
                 fi
                 set_batch_consistency_policy "$2"
                 shift 2
                 ;;
             *)
-                echo "错误: 未知参数 '$1'"
-                echo "sparse_flash_mla_pt_save.py 脚本支持的参数: -E, -S, -P"
+                echo "Error: Unknown argument '$1'"
+                echo "sparse_flash_mla_pt_save.py supports these options: -E, -S, -P"
                 exit 1
                 ;;
         esac
@@ -199,34 +199,34 @@ run_script_save() {
 
     # 打印参数信息
     echo "==============================="
-    echo "脚本: sparse_flash_mla_pt_save.py"
-    echo "参数配置:"
+    echo "Script: sparse_flash_mla_pt_save.py"
+    echo "Configuration:"
 
     if [ -n "$E_VALUE" ]; then
-        echo "  输入excel文件路径 $E_VALUE"
+        echo "  Excel input file: $E_VALUE"
         export SMLA_EXCEL_PATH="$E_VALUE"
     else
-        echo "  默认输入excel文件路径 excel/example.xlsx"
+        echo "  Default Excel input file: excel/example.xlsx"
     fi
 
     if [ -n "$S_VALUE" ]; then
-        echo "  使用sheet名 $S_VALUE"
+        echo "  Using sheet: $S_VALUE"
         export SMLA_EXCEL_SHEET="$S_VALUE"
     else
-        echo "  默认使用 Sheet1"
+        echo "  Default sheet: Sheet1"
     fi
 
     if [ -n "$P_VALUE" ]; then
-        echo "  PT文件保存地址 $P_VALUE"
+        echo "  .pt output directory: $P_VALUE"
         export SMLA_PT_SAVE_PATH="$P_VALUE"
     else
-        echo "  默认PT文件保存地址 ./data"
+        echo "  Default .pt output directory: ./data"
     fi
 
     echo "==============================="
     # 检查脚本是否存在
     if [ ! -f "batch/sparse_flash_mla_pt_save.py" ]; then
-        echo "错误: 找不到 sparse_flash_mla_pt_save.py 脚本"
+        echo "Error: Could not find sparse_flash_mla_pt_save.py"
         exit 1
     fi
 
@@ -237,14 +237,14 @@ run_script_save() {
 
 # 运行 批跑执行pt文件 脚本的函数
 run_script_load() {
-    echo "准备运行 test_sparse_flash_mla_batch.py 脚本..."
+    echo "Preparing to run test_sparse_flash_mla_batch.py..."
 
     # 解析 test_sparse_flash_mla_batch.py 的参数
     while [[ $# -gt 0 ]]; do
         case $1 in
             -P)
                 if [ -z "$2" ] || [[ "$2" == -* ]]; then
-                    echo "错误: -P 参数需要值"
+                    echo "Error: -P requires a value"
                     exit 1
                 fi
                 P_VALUE="$2"
@@ -252,7 +252,7 @@ run_script_load() {
                 ;;
             -R)
                 if [ -z "$2" ] || [[ "$2" == -* ]]; then
-                    echo "错误: -R 参数需要值"
+                    echo "Error: -R requires a value"
                     exit 1
                 fi
                 R_VALUE="$2"
@@ -260,7 +260,7 @@ run_script_load() {
                 ;;
             -E)
                 if [ -z "$2" ] || [[ "$2" == -* ]]; then
-                    echo "错误: -E 参数需要值"
+                    echo "Error: -E requires a value"
                     exit 1
                 fi
                 E_VALUE="$2"
@@ -268,7 +268,7 @@ run_script_load() {
                 ;;
             -S)
                 if [ -z "$2" ] || [[ "$2" == -* ]]; then
-                    echo "错误: -S 参数需要值"
+                    echo "Error: -S requires a value"
                     exit 1
                 fi
                 S_VALUE="$2"
@@ -276,15 +276,15 @@ run_script_load() {
                 ;;
             --batch-consistency)
                 if [ -z "$2" ] || [[ "$2" == -* ]]; then
-                    echo "错误: --batch-consistency 参数需要值"
+                    echo "Error: --batch-consistency requires a value"
                     exit 1
                 fi
                 set_batch_consistency_policy "$2"
                 shift 2
                 ;;
             *)
-                echo "错误: 未知参数 '$1'"
-                echo "test_sparse_flash_mla_batch.py 脚本支持的参数: -P, -R, -E, -S"
+                echo "Error: Unknown argument '$1'"
+                echo "test_sparse_flash_mla_batch.py supports these options: -P, -R, -E, -S"
                 exit 1
                 ;;
         esac
@@ -293,53 +293,53 @@ run_script_load() {
     # 打印参数信息
     echo "==============================="
     export SMLA_BATCH_CONSISTENCY="$BATCH_CONSISTENCY_POLICY"
-    echo "脚本: test_sparse_flash_mla_batch.py"
-    echo "参数配置:"
+    echo "Script: test_sparse_flash_mla_batch.py"
+    echo "Configuration:"
 
     if [ -n "$P_VALUE" ]; then
-        echo "  PT文件读取地址 $P_VALUE"
+        echo "  .pt input directory: $P_VALUE"
         export SMLA_PT_LOAD_PATH="$P_VALUE"
     else
-        echo "  默认PT文件读取地址 ./data"
+        echo "  Default .pt input directory: ./data"
     fi
 
     if [ -n "$R_VALUE" ]; then
-        echo "  结果存储至文件 $R_VALUE"
+        echo "  Result file: $R_VALUE"
         export SMLA_RESULT_SAVE_PATH="$R_VALUE"
     else
-        echo "  结果存储至文件 ./result/smla_result.xlsx"
+        echo "  Result file: ./result/smla_result.xlsx"
     fi
 
     if [ -n "$E_VALUE" ]; then
-        echo "  Excel文件路径 $E_VALUE"
+        echo "  Excel file path: $E_VALUE"
         export SMLA_EXCEL_PATH="$E_VALUE"
         export SMLA_BATCH_TEST_MODE=1
         if [ -n "$S_VALUE" ]; then
-            echo "  使用sheet名 $S_VALUE"
+            echo "  Using sheet: $S_VALUE"
             export SMLA_EXCEL_SHEET="$S_VALUE"
         fi
     else
-        echo "  未指定Excel，全量批跑目录下所有.pt文件"
+        echo "  No Excel file specified. Running all .pt files in the directory"
     fi
 
     echo "==============================="
 
     # 检查脚本是否存在
     if [ ! -f "test_sparse_flash_mla_batch.py" ]; then
-        echo "错误: 找不到 test_sparse_flash_mla_batch.py 脚本"
+        echo "Error: Could not find test_sparse_flash_mla_batch.py"
         exit 1
     fi
 
     # 获取用例目录
     LOAD_DIR="${SMLA_PT_LOAD_PATH:-./data}"
     if [ ! -d "$LOAD_DIR" ]; then
-        echo "错误: 用例目录不存在: $LOAD_DIR"
+        echo "Error: Test case directory does not exist: $LOAD_DIR"
         exit 1
     fi
 
     if [ "${SMLA_BATCH_TEST_MODE}" = "1" ] && [ -n "$E_VALUE" ]; then
         SHEET_NAME="${S_VALUE:-CSA}"
-        echo "按表格筛选模式: Excel=$E_VALUE, Sheet=$SHEET_NAME"
+        echo "Filtering cases by spreadsheet: Excel=$E_VALUE, Sheet=$SHEET_NAME"
         TARGET_NAMES=$(python3 -c "
 import pandas as pd
 df = pd.read_excel('$E_VALUE', sheet_name='$SHEET_NAME')
@@ -347,7 +347,7 @@ names = [str(n) for n in df['testcase_name'].dropna().tolist() if str(n) != 'Non
 print('\n'.join(names))
 ")
         if [ -z "$TARGET_NAMES" ]; then
-            echo "错误: 表格中没有有效的testcase_name"
+            echo "Error: No valid testcase_name found in the spreadsheet"
             exit 1
         fi
         CASE_FILES=()
@@ -358,19 +358,19 @@ print('\n'.join(names))
                 fi
             done < <(find "$LOAD_DIR" -maxdepth 1 -name "*.pt" | grep "$target_name" | sort)
         done <<< "$TARGET_NAMES"
-        echo "从表格中读取到目标用例名, 筛选后共 ${#CASE_FILES[@]} 个.pt文件"
+        echo "Filtered by spreadsheet. Found ${#CASE_FILES[@]} matching .pt files"
     else
         mapfile -t CASE_FILES < <(find "$LOAD_DIR" -maxdepth 1 -name "*.pt" | sort)
     fi
 
     TOTAL=${#CASE_FILES[@]}
     if [ "$TOTAL" -eq 0 ]; then
-        echo "错误: 目录 $LOAD_DIR 下未找到匹配的 .pt 用例"
+        echo "Error: No matching .pt test cases found in $LOAD_DIR"
         exit 1
     fi
 
-    echo "共 $TOTAL 条用例待执行, 目录: $LOAD_DIR"
-    echo "开始隔离批量执行（每条用例独立 pytest 进程）..."
+    echo "Found $TOTAL test cases to run in $LOAD_DIR"
+    echo "Starting batch execution with a separate pytest process for each case..."
 
     PASS=0
     FAIL=0
@@ -384,7 +384,7 @@ print('\n'.join(names))
     for case_file in "${CASE_FILES[@]}"; do
         i=$((i+1))
         case_name=$(basename "$case_file")
-        echo -e "\n===== [$i/$TOTAL] 执行用例: $case_name =====" | tee -a "$SUMMARY_LOG"
+        echo -e "\n===== [$i/$TOTAL] Running test case: $case_name =====" | tee -a "$SUMMARY_LOG"
 
         QSAS_TESTCASE_PATH="$case_file" python3 -m pytest -rA -s test_sparse_flash_mla_batch.py -v -m ci 2>&1 | tee -a "$SUMMARY_LOG"
         status=${PIPESTATUS[0]}
@@ -400,30 +400,30 @@ print('\n'.join(names))
         fi
     done
 
-    echo -e "\n========== 批量执行汇总 ==========" | tee -a "$SUMMARY_LOG"
-    echo "总计: $TOTAL  通过: $PASS  失败: $FAIL" | tee -a "$SUMMARY_LOG"
+    echo -e "\n========== Batch execution summary ==========" | tee -a "$SUMMARY_LOG"
+    echo "Total: $TOTAL  Passed: $PASS  Failed: $FAIL" | tee -a "$SUMMARY_LOG"
     if [ "$FAIL" -gt 0 ]; then
-        echo "失败用例:" | tee -a "$SUMMARY_LOG"
+        echo "Failed test cases:" | tee -a "$SUMMARY_LOG"
         for f in "${FAIL_LIST[@]}"; do
             echo "  - $f" | tee -a "$SUMMARY_LOG"
         done
     fi
-    echo "详细日志:  $SUMMARY_LOG"
-    echo "失败清单:  $FAIL_LOG"
-    echo "结果表格:  ${SMLA_RESULT_SAVE_PATH:-./result/smla_result.xlsx}"
+    echo "Detailed log:  $SUMMARY_LOG"
+    echo "Failed case list:  $FAIL_LOG"
+    echo "Results spreadsheet:  ${SMLA_RESULT_SAVE_PATH:-./result/smla_result.xlsx}"
     return "$((FAIL > 0))"
 }
 
 # 运行 批跑执行pt文件(Graph模式) 脚本的函数
 run_script_load_graph() {
-    echo "准备运行 test_sparse_flash_mla_batch_graph.py 脚本(Graph模式)..."
+    echo "Preparing to run test_sparse_flash_mla_batch_graph.py in graph mode..."
 
     # 解析 test_sparse_flash_mla_batch_graph.py 的参数
     while [[ $# -gt 0 ]]; do
         case $1 in
             -P)
                 if [ -z "$2" ] || [[ "$2" == -* ]]; then
-                    echo "错误: -P 参数需要值"
+                    echo "Error: -P requires a value"
                     exit 1
                 fi
                 P_VALUE="$2"
@@ -431,7 +431,7 @@ run_script_load_graph() {
                 ;;
             -R)
                 if [ -z "$2" ] || [[ "$2" == -* ]]; then
-                    echo "错误: -R 参数需要值"
+                    echo "Error: -R requires a value"
                     exit 1
                 fi
                 R_VALUE="$2"
@@ -439,7 +439,7 @@ run_script_load_graph() {
                 ;;
             -E)
                 if [ -z "$2" ] || [[ "$2" == -* ]]; then
-                    echo "错误: -E 参数需要值"
+                    echo "Error: -E requires a value"
                     exit 1
                 fi
                 E_VALUE="$2"
@@ -447,7 +447,7 @@ run_script_load_graph() {
                 ;;
             -S)
                 if [ -z "$2" ] || [[ "$2" == -* ]]; then
-                    echo "错误: -S 参数需要值"
+                    echo "Error: -S requires a value"
                     exit 1
                 fi
                 S_VALUE="$2"
@@ -455,15 +455,15 @@ run_script_load_graph() {
                 ;;
             --batch-consistency)
                 if [ -z "$2" ] || [[ "$2" == -* ]]; then
-                    echo "错误: --batch-consistency 参数需要值"
+                    echo "Error: --batch-consistency requires a value"
                     exit 1
                 fi
                 set_batch_consistency_policy "$2"
                 shift 2
                 ;;
             *)
-                echo "错误: 未知参数 '$1'"
-                echo "test_sparse_flash_mla_batch_graph.py 脚本支持的参数: -P, -R, -E, -S"
+                echo "Error: Unknown argument '$1'"
+                echo "test_sparse_flash_mla_batch_graph.py supports these options: -P, -R, -E, -S"
                 exit 1
                 ;;
         esac
@@ -472,53 +472,53 @@ run_script_load_graph() {
     # 打印参数信息
     echo "==============================="
     export SMLA_BATCH_CONSISTENCY="$BATCH_CONSISTENCY_POLICY"
-    echo "脚本: test_sparse_flash_mla_batch_graph.py (Graph模式)"
-    echo "参数配置:"
+    echo "Script: test_sparse_flash_mla_batch_graph.py (graph mode)"
+    echo "Configuration:"
 
     if [ -n "$P_VALUE" ]; then
-        echo "  PT文件读取地址 $P_VALUE"
+        echo "  .pt input directory: $P_VALUE"
         export SMLA_PT_LOAD_PATH="$P_VALUE"
     else
-        echo "  默认PT文件读取地址 ./data"
+        echo "  Default .pt input directory: ./data"
     fi
 
     if [ -n "$R_VALUE" ]; then
-        echo "  结果存储至文件 $R_VALUE"
+        echo "  Result file: $R_VALUE"
         export SMLA_RESULT_SAVE_PATH="$R_VALUE"
     else
-        echo "  结果存储至文件 ./result/smla_result.xlsx"
+        echo "  Result file: ./result/smla_result.xlsx"
     fi
 
     if [ -n "$E_VALUE" ]; then
-        echo "  Excel文件路径 $E_VALUE"
+        echo "  Excel file path: $E_VALUE"
         export SMLA_EXCEL_PATH="$E_VALUE"
         export SMLA_BATCH_TEST_MODE=1
         if [ -n "$S_VALUE" ]; then
-            echo "  使用sheet名 $S_VALUE"
+            echo "  Using sheet: $S_VALUE"
             export SMLA_EXCEL_SHEET="$S_VALUE"
         fi
     else
-        echo "  未指定Excel，全量批跑目录下所有.pt文件"
+        echo "  No Excel file specified. Running all .pt files in the directory"
     fi
 
     echo "==============================="
 
     # 检查脚本是否存在
     if [ ! -f "test_sparse_flash_mla_batch_graph.py" ]; then
-        echo "错误: 找不到 test_sparse_flash_mla_batch_graph.py 脚本"
+        echo "Error: Could not find test_sparse_flash_mla_batch_graph.py"
         exit 1
     fi
 
     # 获取用例目录
     LOAD_DIR="${SMLA_PT_LOAD_PATH:-./data}"
     if [ ! -d "$LOAD_DIR" ]; then
-        echo "错误: 用例目录不存在: $LOAD_DIR"
+        echo "Error: Test case directory does not exist: $LOAD_DIR"
         exit 1
     fi
 
     if [ "${SMLA_BATCH_TEST_MODE}" = "1" ] && [ -n "$E_VALUE" ]; then
         SHEET_NAME="${S_VALUE:-CSA}"
-        echo "按表格筛选模式: Excel=$E_VALUE, Sheet=$SHEET_NAME"
+        echo "Filtering cases by spreadsheet: Excel=$E_VALUE, Sheet=$SHEET_NAME"
         TARGET_NAMES=$(python3 -c "
 import pandas as pd
 df = pd.read_excel('$E_VALUE', sheet_name='$SHEET_NAME')
@@ -526,7 +526,7 @@ names = [str(n) for n in df['testcase_name'].dropna().tolist() if str(n) != 'Non
 print('\n'.join(names))
 ")
         if [ -z "$TARGET_NAMES" ]; then
-            echo "错误: 表格中没有有效的testcase_name"
+            echo "Error: No valid testcase_name found in the spreadsheet"
             exit 1
         fi
         CASE_FILES=()
@@ -537,19 +537,19 @@ print('\n'.join(names))
                 fi
             done < <(find "$LOAD_DIR" -maxdepth 1 -name "*.pt" | grep "$target_name" | sort)
         done <<< "$TARGET_NAMES"
-        echo "从表格中读取到目标用例名, 筛选后共 ${#CASE_FILES[@]} 个.pt文件"
+        echo "Filtered by spreadsheet. Found ${#CASE_FILES[@]} matching .pt files"
     else
         mapfile -t CASE_FILES < <(find "$LOAD_DIR" -maxdepth 1 -name "*.pt" | sort)
     fi
 
     TOTAL=${#CASE_FILES[@]}
     if [ "$TOTAL" -eq 0 ]; then
-        echo "错误: 目录 $LOAD_DIR 下未找到匹配的 .pt 用例"
+        echo "Error: No matching .pt test cases found in $LOAD_DIR"
         exit 1
     fi
 
-    echo "共 $TOTAL 条用例待执行, 目录: $LOAD_DIR"
-    echo "开始隔离批量执行(Graph模式, 每条用例独立 pytest 进程)..."
+    echo "Found $TOTAL test cases to run in $LOAD_DIR"
+    echo "Starting graph-mode batch execution with a separate pytest process for each case..."
 
     PASS=0
     FAIL=0
@@ -563,7 +563,7 @@ print('\n'.join(names))
     for case_file in "${CASE_FILES[@]}"; do
         i=$((i+1))
         case_name=$(basename "$case_file")
-        echo -e "\n===== [$i/$TOTAL] 执行用例(Graph模式): $case_name =====" | tee -a "$SUMMARY_LOG"
+        echo -e "\n===== [$i/$TOTAL] Running test case (graph mode): $case_name =====" | tee -a "$SUMMARY_LOG"
 
         QSAS_TESTCASE_PATH="$case_file" python3 -m pytest -rA -s test_sparse_flash_mla_batch_graph.py -v -m graph 2>&1 | tee -a "$SUMMARY_LOG"
         status=${PIPESTATUS[0]}
@@ -579,17 +579,17 @@ print('\n'.join(names))
         fi
     done
 
-    echo -e "\n========== 批量执行汇总(Graph模式) ==========" | tee -a "$SUMMARY_LOG"
-    echo "总计: $TOTAL  通过: $PASS  失败: $FAIL" | tee -a "$SUMMARY_LOG"
+    echo -e "\n========== Batch execution summary (graph mode) ==========" | tee -a "$SUMMARY_LOG"
+    echo "Total: $TOTAL  Passed: $PASS  Failed: $FAIL" | tee -a "$SUMMARY_LOG"
     if [ "$FAIL" -gt 0 ]; then
-        echo "失败用例:" | tee -a "$SUMMARY_LOG"
+        echo "Failed test cases:" | tee -a "$SUMMARY_LOG"
         for f in "${FAIL_LIST[@]}"; do
             echo "  - $f" | tee -a "$SUMMARY_LOG"
         done
     fi
-    echo "详细日志:  $SUMMARY_LOG"
-    echo "失败清单:  $FAIL_LOG"
-    echo "结果表格:  ${SMLA_RESULT_SAVE_PATH:-./result/smla_result.xlsx}"
+    echo "Detailed log:  $SUMMARY_LOG"
+    echo "Failed case list:  $FAIL_LOG"
+    echo "Results spreadsheet:  ${SMLA_RESULT_SAVE_PATH:-./result/smla_result.xlsx}"
     return "$((FAIL > 0))"
 }
 
@@ -608,12 +608,12 @@ case "$SCRIPT_TYPE" in
         run_script_load_graph "$@" || exit $?
         ;;
     *)
-        echo "错误: 未知的脚本类型 '$SCRIPT_TYPE'"
-        echo "可用类型: single, save, load, load_graph"
+        echo "Error: Unknown script mode '$SCRIPT_TYPE'"
+        echo "Available modes: single, save, load, load_graph"
         show_help
         exit 1
         ;;
 esac
 
 echo "==============================="
-echo "所有任务完成"
+echo "All tasks complete"

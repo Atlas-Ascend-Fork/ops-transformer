@@ -155,7 +155,7 @@ def qsmla(param_combinations):
     try:
         check_valid_param.check_valid_param(params)
     except ValueError as e:
-        pytest.skip(f"输入参数校验失败:{e}")
+        pytest.skip(f"Input validation failed: {e}")
 
     # 生成测试数据及golden
     test_data = quant_sparse_flash_mla_golden.gen_data(params)
@@ -261,7 +261,7 @@ def qsmla(param_combinations):
 
     if result != "PASS":
         pytest.fail(
-            f"用例执行失败:{test_data['Testcase_Name']} 精度:{fulfill_percent:.2f}%"
+            f"Test case failed: {test_data['Testcase_Name']}, accuracy: {fulfill_percent:.2f}%"
         )
 
 

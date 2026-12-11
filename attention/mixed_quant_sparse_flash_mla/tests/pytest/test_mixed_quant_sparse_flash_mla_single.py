@@ -154,7 +154,7 @@ def mqsmla(param_combinations):
     try:
         check_valid_param.check_valid_param(params)
     except ValueError as e:
-        pytest.skip(f"输入参数校验失败:{e}")
+        pytest.skip(f"Input validation failed: {e}")
 
     # 生成测试数据及golden
     test_data = mixed_quant_sparse_flash_mla_golden.gen_data(params)
@@ -238,11 +238,11 @@ def mqsmla(param_combinations):
 
     if result == "NPU ERROR":
         pytest.fail(
-            f"用例执行失败:{test_data['Testcase_Name']} NPU ERROR: {npu_error_msg}"
+            f"Test case failed: {test_data['Testcase_Name']} NPU ERROR: {npu_error_msg}"
         )
     elif result != "Pass":
         pytest.fail(
-            f"用例精度失败:{test_data['Testcase_Name']} 精度:{fulfill_percent:.2f}%"
+            f"Test case failed the accuracy check: {test_data['Testcase_Name']}, accuracy: {fulfill_percent:.2f}%"
         )
 
 
@@ -272,4 +272,4 @@ def test_mixed_quant_sparse_flash_mla(param_combinations):
             try:
                 result = future.result()
             except Exception as e:
-                pytest.fail("当前用例线程执行失败")
+                pytest.fail("Test case worker thread failed")

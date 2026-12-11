@@ -22,10 +22,10 @@ def check_valid_param(params):
         raise ValueError("q_type should be: uint8")
 
     if params.get("layout_q") not in ["BSND", "TND"]:
-        raise ValueError(f"不支持的Q shape: {params.get('layout_q')}")
+        raise ValueError(f"Unsupported Q shape: {params.get('layout_q')}")
 
     if params.get("layout_kv") not in ["BSND", "PA_BBND", "TND"]:
-        raise ValueError(f"不支持的KV shape: {params.get('layout_kv')}")
+        raise ValueError(f"Unsupported KV shape: {params.get('layout_kv')}")
 
     if params.get("template_run_mode") not in [
         "CSA",
@@ -35,7 +35,7 @@ def check_valid_param(params):
         "ORI_CMP_SPARSE",
     ]:
         raise ValueError(
-            f"不支持的template_run_mode: {params.get('template_run_mode')}"
+            f"Unsupported template_run_mode: {params.get('template_run_mode')}"
         )
 
     template_run_mode = params.get("template_run_mode")
@@ -45,11 +45,11 @@ def check_valid_param(params):
     if template_run_mode in ("ORI_SPARSE", "ORI_CMP_SPARSE"):
         if ori_mask_mode != 0 and ori_mask_mode != 3 and ori_mask_mode != 4:
             raise ValueError(
-                f"ORI_SPARSE/ORI_CMP_SPARSE模式下ori_mask_mode仅支持0/3/4, 当前为{ori_mask_mode}"
+                f"ori_mask_mode must be 0, 3, or 4 in ORI_SPARSE or ORI_CMP_SPARSE mode, got {ori_mask_mode}"
             )
         if cmp_mask_mode != 0 and cmp_mask_mode != 3:
             raise ValueError(
-                f"ORI_SPARSE/ORI_CMP_SPARSE模式下cmp_mask_mode仅支持0/3, 当前为{cmp_mask_mode}"
+                f"cmp_mask_mode must be 0 or 3 in ORI_SPARSE or ORI_CMP_SPARSE mode, got {cmp_mask_mode}"
             )
 
     B = params.get("B")
@@ -59,38 +59,44 @@ def check_valid_param(params):
         cu_seqlens_q = params.get("cu_seqlens_q")
         T1 = params.get("T1")
         if cu_seqlens_q is None or T1 is None:
-            raise ValueError("layout_q为TND时，cu_seqlens_q和T1不能为None")
+            raise ValueError("cu_seqlens_q and T1 are required when layout_q is TND")
         if cu_seqlens_q[-1] != T1:
             raise ValueError(
-                f"cu_seqlens_q最后一维({cu_seqlens_q[-1]})与T1({T1})不一致"
+                f"Last cu_seqlens_q value ({cu_seqlens_q[-1]}) does not match T1 ({T1})"
             )
         if len(cu_seqlens_q) != B + 1:
-            raise ValueError(f"cu_seqlens_q长度({len(cu_seqlens_q)})应等于B+1({B + 1})")
+            raise ValueError(
+                f"cu_seqlens_q must have B+1 elements ({B + 1}), got {len(cu_seqlens_q)}"
+            )
 
     if params.get("layout_kv") == "TND":
         cu_seqlens_ori_kv = params.get("cu_seqlens_ori_kv")
         if cu_seqlens_ori_kv is None:
-            raise ValueError("layout_kv为TND时，cu_seqlens_ori_kv不能为None")
+            raise ValueError("cu_seqlens_ori_kv is required when layout_kv is TND")
         T2 = cu_seqlens_ori_kv[-1]
         if len(cu_seqlens_ori_kv) != B + 1:
             raise ValueError(
-                f"cu_seqlens_ori_kv长度({len(cu_seqlens_ori_kv)})应等于B+1({B + 1})"
+                f"cu_seqlens_ori_kv must have B+1 elements ({B + 1}), got {len(cu_seqlens_ori_kv)}"
             )
         if not all(
             cu_seqlens_ori_kv[i] <= cu_seqlens_ori_kv[i + 1]
             for i in range(len(cu_seqlens_ori_kv) - 1)
         ):
-            raise ValueError(f"cu_seqlens_ori_kv必须单调递增: {cu_seqlens_ori_kv}")
+            raise ValueError(
+                f"cu_seqlens_ori_kv must be non-decreasing: {cu_seqlens_ori_kv}"
+            )
 
         cu_seqlens_cmp_kv = params.get("cu_seqlens_cmp_kv")
         if cu_seqlens_cmp_kv is not None:
             T3 = cu_seqlens_cmp_kv[-1]
             if len(cu_seqlens_cmp_kv) != B + 1:
                 raise ValueError(
-                    f"cu_seqlens_cmp_kv长度({len(cu_seqlens_cmp_kv)})应等于B+1({B + 1})"
+                    f"cu_seqlens_cmp_kv must have B+1 elements ({B + 1}), got {len(cu_seqlens_cmp_kv)}"
                 )
             if not all(
                 cu_seqlens_cmp_kv[i] <= cu_seqlens_cmp_kv[i + 1]
                 for i in range(len(cu_seqlens_cmp_kv) - 1)
             ):
-                raise ValueError(f"cu_seqlens_cmp_kv必须单调递增: {cu_seqlens_cmp_kv}")
+                raise ValueError(
+                    f"cu_seqlens_cmp_kv must be non-decreasing: {cu_seqlens_cmp_kv}"
+                )

@@ -87,9 +87,9 @@ def gen_excel_from_paramset():
         os.makedirs(output_dir)
 
     df.to_excel(EXCEL_OUTPUT_PATH, index=False, sheet_name=EXCEL_SHEET)
-    print(f"生成 Excel 文件: {EXCEL_OUTPUT_PATH}")
-    print(f"Sheet 名称: {EXCEL_SHEET}")
-    print(f"用例数量: {len(rows)}")
+    print(f"Generated Excel file: {EXCEL_OUTPUT_PATH}")
+    print(f"Sheet name: {EXCEL_SHEET}")
+    print(f"Number of test cases: {len(rows)}")
 
 
 if __name__ == "__main__":

@@ -25,18 +25,18 @@ DEVICE_ID = 0
 locals()["testcase_files"] = []
 if os.path.isfile(TESTCASE_PATH) and TESTCASE_PATH.endswith(".pt"):
     locals()["testcase_files"] = [TESTCASE_PATH]
-    print(f"指定单个 pt 文件: {TESTCASE_PATH}")
+    print(f"Selected .pt file: {TESTCASE_PATH}")
 elif os.path.isdir(TESTCASE_PATH):
     pt_files = [f for f in os.listdir(TESTCASE_PATH) if f.endswith(".pt")]
     if not pt_files:
-        print(f"错误: 目录中没有找到.pt文件: {TESTCASE_PATH}")
+        print(f"Error: No .pt files found in: {TESTCASE_PATH}")
     else:
-        print(f"找到 {len(pt_files)} 个测试用例文件")
+        print(f"Found {len(pt_files)} test case files")
         for pt_file in pt_files:
             filepath = os.path.join(TESTCASE_PATH, pt_file)
             locals()["testcase_files"].append(filepath)
 else:
-    print(f"错误: 输出目录不存在: {TESTCASE_PATH}")
+    print(f"Error: Output directory does not exist: {TESTCASE_PATH}")
 
 
 def execute_qsfa(testcase_files):
@@ -64,7 +64,7 @@ def test_kv_quant_sparse_flash_attention(testcase_files):
                 if result == "Failed":
                     case_name = os.path.basename(testcase_files).replace(".pt", "")
                     pytest.fail(
-                        f"用例名: {case_name}, 精度: {fulfill_percent:.4f}%",
+                        f"Test case: {case_name},, accuracy:  {fulfill_percent:.4f}%",
                         pytrace=False,
                     )
             except Exception as e:
@@ -72,4 +72,4 @@ def test_kv_quant_sparse_flash_attention(testcase_files):
                 case_name = os.path.basename(testcase_files).replace(".pt", "")
                 if params:
                     utils.save_result(params, "Failed", "", RESULT_PATH)
-                pytest.fail(f"用例名: {case_name}, 当前用例线程执行失败")
+                pytest.fail(f"Test case: {case_name}, Test case worker thread failed")

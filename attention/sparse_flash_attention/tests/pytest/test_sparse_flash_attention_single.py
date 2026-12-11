@@ -77,7 +77,8 @@ def test_sparse_flash_attention_single(param_combination):
                         )
                     detail_msg = ", ".join(detail_parts)
                     pytest.fail(
-                        f"用例名: {case_name}, 对比结果: {detail_msg}", pytrace=False
+                        f"Test case: {case_name}, Comparison result: {detail_msg}",
+                        pytrace=False,
                     )
             except Exception as e:
                 params = test_data.get("params") if test_data else None
@@ -88,4 +89,4 @@ def test_sparse_flash_attention_single(param_combination):
                 )
                 if params:
                     utils.save_result(params, "Failed", "", RESULT_PATH, None, None)
-                pytest.fail(f"用例名: {case_name}, 当前用例线程执行失败")
+                pytest.fail(f"Test case: {case_name}, Test case worker thread failed")

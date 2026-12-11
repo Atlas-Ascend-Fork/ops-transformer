@@ -50,14 +50,14 @@ testcase_files = []
 if os.path.isdir(testcase_path):
     pt_files = [f for f in os.listdir(testcase_path) if f.endswith(".pt")]
     if not pt_files:
-        logging.warning(f"错误: 目录中没有找到.pt文件: {testcase_path}")
+        logging.warning(f"Error: No .pt files found in: {testcase_path}")
     else:
-        logging.info(f"找到 {len(pt_files)} 个测试用例文件")
+        logging.info(f"Found {len(pt_files)} test case files")
         for pt_file in pt_files:
             filepath = os.path.join(testcase_path, pt_file)
             testcase_files.append(filepath)
 else:
-    logging.warning(f"错误: 输出目录不存在: {testcase_path}")
+    logging.warning(f"Error: Output directory does not exist: {testcase_path}")
 
 
 def qsmla(testcase_files, *, run_graph=is_run_graph):
@@ -149,7 +149,7 @@ def qsmla(testcase_files, *, run_graph=is_run_graph):
 
     if result != "PASS":
         pytest.fail(
-            f"用例执行失败:{test_data['Testcase_Name']} 精度:{fulfill_percent:.2f}%"
+            f"Test case failed: {test_data['Testcase_Name']}, accuracy: {fulfill_percent:.2f}%"
         )
 
 

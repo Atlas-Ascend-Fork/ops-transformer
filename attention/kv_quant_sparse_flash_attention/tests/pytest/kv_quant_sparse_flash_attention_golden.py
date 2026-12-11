@@ -125,13 +125,13 @@ def cvt_hifuint8_to_float(x, over_mode=True):
 def concat_tensor(tensor1, shape1, tensor2, shape2, n, tnd_flag=False):
     if len(shape1) != len(shape2):
         print(
-            f"[ERROR]concat_tensor: 相加的两个tensor 维数不同! shape1 = {shape1}, shape2 =  {shape2}"
+            f"[ERROR]concat_tensor: Tensors have different ranks: shapes {shape1} and {shape2}"
         )
         return None, None
     if len(shape1) == 3:
         if shape1[0] != shape2[0] or shape1[1] != shape2[1]:
             print(
-                f"[ERROR]concat_tensor: 相加的两个tensor 维度非法! shape1 = {shape1}, shape2 =  {shape2}"
+                f"[ERROR]concat_tensor: Incompatible tensor shapes: {shape1} and {shape2}"
             )
             return None, None
         if tnd_flag:
@@ -148,13 +148,13 @@ def concat_tensor(tensor1, shape1, tensor2, shape2, n, tnd_flag=False):
     elif len(shape1) == 4:
         if shape1[0] != shape2[0] or shape1[1] != shape2[1] or shape1[2] != shape2[2]:
             print(
-                f"[ERROR]concat_tensor: 相加的两个tensor 维度非法! shape1 = {shape1}, shape2 =  {shape2}"
+                f"[ERROR]concat_tensor: Incompatible tensor shapes: {shape1} and {shape2}"
             )
             return None, None
         concatenated_tensor = torch.cat((tensor1, tensor2), dim=3)
         concatenated_shape = [shape1[0], shape1[1], shape1[2], shape1[3] + shape2[3]]
     else:
-        print(f"[ERROR]concat_tensor: shape1 维度非法! shape1 = {shape1}")
+        print(f"[ERROR]concat_tensor: Invalid shape1: {shape1}")
         return None, None
     return concatenated_tensor, concatenated_shape
 
@@ -189,7 +189,7 @@ def preprocessing(fa_param):
         fa_param["q_tensor"] = q_new_tensor
         fa_param["q_shape"] = q_new_shape
     else:
-        print("[ERROR]q tensor的预处理异常，输出空tensor！")
+        print("[ERROR] Query preprocessing failed. Returning an empty tensor.")
 
     key = fa_param["k_tensor"]
     value = fa_param["v_tensor"]
@@ -199,7 +199,7 @@ def preprocessing(fa_param):
     if value is not None:
         fa_param["v_tensor"] = value
     else:
-        print("[ERROR]k tensor的预处理异常，输出空tensor！")
+        print("[ERROR] Key preprocessing failed. Returning an empty tensor.")
 
     k_new_tensor, k_new_shape = concat_tensor(
         key,
@@ -213,7 +213,7 @@ def preprocessing(fa_param):
         fa_param["k_tensor"] = k_new_tensor
         fa_param["k_shape"] = k_new_shape
     else:
-        print("[ERROR]k tensor的预处理异常，输出空tensor！")
+        print("[ERROR] Key preprocessing failed. Returning an empty tensor.")
 
     return fa_param
 
@@ -439,13 +439,13 @@ def get_param_fus(input_tensor_dict, params):
     # ===异常判断===
     if 0 in fa_param["q_shape"]:
         fa_param["normal_flag"] = False
-        print("[WARNING]:异常-->  q为空场景！")
+        print("[WARNING] Query tensor is empty.")
     if len(fa_param["k_shape"]) == 0 or 0 in fa_param["k_shape"]:
         fa_param["normal_flag"] = False
-        print("[WARNING]:异常-->  k为空场景！")
+        print("[WARNING] Key tensor is empty.")
     if len(fa_param["v_shape"]) == 0 or 0 in fa_param["v_shape"]:
         fa_param["normal_flag"] = False
-        print("[WARNING]:异常-->  v为空场景！")
+        print("[WARNING] Value tensor is empty.")
 
     return fa_param
 
@@ -1055,7 +1055,7 @@ def _generate_block_table_and_cache(
         blockTableShape = fa_param["bt_shape"]
         blockNum = fa_param["k_concat_shape"][0]
         if 0 in fa_param["bt_shape"]:
-            print("[WARNING]:block_table为空场景，输出空tensor！")
+            print("[WARNING] block_table is empty. Returning an empty tensor.")
             return torch.zeros(out_shape)
         blockNumPerBlock = []
         block_num_min = 0
@@ -1093,7 +1093,7 @@ def compute_golden(input_tensor_dict, params, *, promote=False):
     """Compute the pytest golden, retaining FP32 intermediates when promote=True."""
     if params["key_quant_mode"] == 3 and params["value_quant_mode"] == 3:
         return _tq4_golden(input_tensor_dict, params, promote=promote)
-    print("cpu执行中...")
+    print("Running the CPU reference...")
 
     # CPU golden 链路工作在 float32 torch tensor
     def _to_cpu_float32_tensor(val):
@@ -1702,5 +1702,5 @@ def _save_test_case(input_data, output_dir):
     case_name = input_data["Testcase_Name"]
     filepath = os.path.join(output_dir, f"{case_name}.pt")
     torch.save(input_data, filepath)
-    print(f"测试用例已保存到: {filepath}")
+    print(f"Saved test case to: {filepath}")
     return filepath

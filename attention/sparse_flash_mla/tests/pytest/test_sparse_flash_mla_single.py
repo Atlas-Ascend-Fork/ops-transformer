@@ -112,6 +112,10 @@ def test_example(param_combinations):
     utils.save_result(result, fulfill_percent, test_data, result_path)
 
     if result == "Failed":
-        pytest.fail(f"用例精度失败:{param_combinations} 精度:{fulfill_percent:.2f}%")
+        pytest.fail(
+            f"Test case failed the accuracy check: {param_combinations}, accuracy: {fulfill_percent:.2f}%"
+        )
     if result == "NPU ERROR":
-        pytest.fail(f"用例执行失败:{param_combinations} NPU ERROR: {npu_error_msg}")
+        pytest.fail(
+            f"Test case failed: {param_combinations} NPU ERROR: {npu_error_msg}"
+        )

@@ -57,9 +57,11 @@ if os.path.isdir(testcase_path):
             if str(name) != "None"
         ]
         if not target_names:
-            print(f"错误: 表格中没有有效的Testcase_Name: {excel_path}")
+            print(f"Error: No valid Testcase_Name found in: {excel_path}")
         else:
-            print(f"从表格中读取到 {len(target_names)} 个目标用例名")
+            print(
+                f"Read {len(target_names)} target test case names from the spreadsheet"
+            )
             pt_files = [f for f in os.listdir(testcase_path) if f.endswith(".pt")]
             for target_name in target_names:
                 matched = [
@@ -74,19 +76,21 @@ if os.path.isdir(testcase_path):
                         if filepath not in locals()["testcase_files"]:
                             locals()["testcase_files"].append(filepath)
                 else:
-                    print(f"警告: 用例名 '{target_name}' 未匹配到任何.pt文件")
-            print(f"按表格筛选后共 {len(locals()['testcase_files'])} 个测试用例文件")
+                    print(f"Warning: No .pt file matches test case '{target_name}'")
+            print(
+                f"Found {len(locals()['testcase_files'])} test case files after spreadsheet filtering"
+            )
     else:
         pt_files = [f for f in os.listdir(testcase_path) if f.endswith(".pt")]
         if not pt_files:
-            print(f"错误: 目录中没有找到.pt文件: {testcase_path}")
+            print(f"Error: No .pt files found in: {testcase_path}")
         else:
-            print(f"找到 {len(pt_files)} 个测试用例文件")
+            print(f"Found {len(pt_files)} test case files")
             for pt_file in pt_files:
                 filepath = os.path.join(testcase_path, pt_file)
                 locals()["testcase_files"].append(filepath)
 else:
-    print(f"错误: 输出目录不存在: {testcase_path}")
+    print(f"Error: Output directory does not exist: {testcase_path}")
 
 
 def mqsmla_aclgraph(testcase_files):
@@ -163,11 +167,11 @@ def mqsmla_aclgraph(testcase_files):
 
     if result == "NPU ERROR":
         pytest.fail(
-            f"用例执行失败:{test_data['Testcase_Name']} NPU ERROR: {npu_error_msg}"
+            f"Test case failed: {test_data['Testcase_Name']} NPU ERROR: {npu_error_msg}"
         )
     elif result != "Pass":
         pytest.fail(
-            f"用例精度失败:{test_data['Testcase_Name']} 精度:{fulfill_percent:.2f}%"
+            f"Test case failed the accuracy check: {test_data['Testcase_Name']}, accuracy: {fulfill_percent:.2f}%"
         )
 
 
@@ -185,4 +189,4 @@ def test_mixed_quant_sparse_flash_mla(testcase_files):
             try:
                 future.result()
             except Exception:
-                pytest.fail("当前用例线程执行失败")
+                pytest.fail("Test case worker thread failed")

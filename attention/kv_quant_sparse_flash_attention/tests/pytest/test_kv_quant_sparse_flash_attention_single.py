@@ -66,7 +66,7 @@ def test_kv_quant_sparse_flash_attention(param_combination):
                 if result == "Failed":
                     case_name = test_data.get("Testcase_Name", "unknown")
                     pytest.fail(
-                        f"用例名: {case_name}, 精度: {fulfill_percent:.4f}%",
+                        f"Test case: {case_name},, accuracy:  {fulfill_percent:.4f}%",
                         pytrace=False,
                     )
             except Exception as e:
@@ -78,4 +78,4 @@ def test_kv_quant_sparse_flash_attention(param_combination):
                 )
                 if params:
                     utils.save_result(params, "Failed", "", RESULT_PATH)
-                pytest.fail(f"用例名: {case_name}, 当前用例线程执行失败")
+                pytest.fail(f"Test case: {case_name}, Test case worker thread failed")

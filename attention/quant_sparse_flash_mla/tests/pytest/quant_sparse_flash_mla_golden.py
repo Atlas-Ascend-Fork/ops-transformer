@@ -837,7 +837,7 @@ class GeneralizedSFAQuant:
                     if i_S1 in milestones:
                         current_pct = (i_S1 / cur_act_q) * 100
                         logging.info(
-                            f"      进度：{current_pct:.1f}% | 步数：{i_S1:>{len(str(cur_act_q))}}/{cur_act_q}"
+                            f"      Progress: {current_pct:.1f}% | Step: {i_S1:>{len(str(cur_act_q))}}/{cur_act_q}"
                         )
                     if self.ori_mask_mode == 0:
                         ori_win_start = 0
@@ -1364,7 +1364,7 @@ class GeneralizedSFAQuant:
         *,
         promote=False,
     ):
-        logging.info("cpu执行中...")
+        logging.info("Running the CPU reference...")
         logging.info(f"template_run_mode = {self.template_run_mode}")
 
         q_bnsd, q_bnsd_shape = self.trans_shape_to_bnsd(
@@ -1469,17 +1469,19 @@ def prefix_sum_to_original(cu_seqlens_q):
     """
     # 1. 基础类型校验：必须是torch.Tensor
     if not isinstance(cu_seqlens_q, torch.Tensor):
-        raise TypeError(f"输入必须是torch.Tensor，当前类型：{type(cu_seqlens_q)}")
+        raise TypeError(f"Input must be a torch.Tensor, got {type(cu_seqlens_q)}")
 
     # 2. 维度校验：必须是一维tensor（原列表对应一维）
     if cu_seqlens_q.ndim != 1:
         raise TypeError(
-            f"输入必须是一维tensor，当前维度：{cu_seqlens_q.ndim}，形状：{cu_seqlens_q.shape}"
+            f"Input must be a 1D tensor, got ndim={cu_seqlens_q.ndim}, shape={cu_seqlens_q.shape}"
         )
 
     # 3. 长度校验（前缀和tensor至少需2个元素才能反向计算）
     if len(cu_seqlens_q) < 2:
-        raise ValueError(f"前缀和tensor长度需≥2，当前长度：{len(cu_seqlens_q)}")
+        raise ValueError(
+            f"The prefix-sum tensor must have at least 2 elements, got {len(cu_seqlens_q)}"
+        )
 
     # 4. 核心逻辑：计算相邻元素差值（用tensor向量化运算替代循环，效率更高）
     # 原理：original_val[i] = cu_seqlens_q[i+1] - cu_seqlens_q[i]
@@ -2072,7 +2074,7 @@ def save_test_case(input_data, output_dir):
         saved_data["golden_state"] = dict(saved_data["golden_state"])
         saved_data["golden_state"].pop("fd_metadata", None)
     torch.save(saved_data, input_filepath)
-    logging.info(f"测试用例已保存到: {input_filepath}")
+    logging.info(f"Saved test case to: {input_filepath}")
 
     return input_filepath
 

@@ -54,4 +54,4 @@ def test_sparse_flash_attention_pt_save(param_combination):
             try:
                 result = future.result()
             except Exception as e:
-                pytest.fail("当前用例线程执行失败")
+                pytest.fail("Test case worker thread failed")
