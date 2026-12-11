@@ -219,7 +219,7 @@ aclnnStatus aclnnMatmulAllReduceAddRmsNorm(
           <td><ul><li>Empty tensors are not supported.</li><li>The data type is the same as the residual input.</li></ul></td>
           <td>FLOAT16, BFLOAT16</td>
           <td>ND</td>
-          <td>2</td>
+          <td>3</td>
           <td>√</td>
         </tr>
         <tr>

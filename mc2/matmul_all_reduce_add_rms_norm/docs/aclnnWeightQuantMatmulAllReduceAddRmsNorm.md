@@ -229,7 +229,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceAddRmsNorm(
           <td>antiquantGroupSize</td>
           <td>输入</td>
           <td>伪量化pergroup模式下，对x2进行伪量化计算的groupSize输入。</td>
-          <td>当不支持pergroup时，传入0，支持时，传入值的范围为[32, min(k-1,INT_MAX)]，且为32的倍数。k取值范围与mm接口保持一致。</td>
+          <td>使用Per-Tensor或Per-Channel模式时，antiquantGroupSize传入0。使用Per-Group模式时，antiquantGroupSize的取值范围为[32, min(k-1, INT32_MAX)]，且为32的倍数。k取值范围与mm接口保持一致。</td>
           <td>INT64</td>
           <td>-</td>
           <td>-</td>
@@ -239,7 +239,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceAddRmsNorm(
           <td>y</td>
           <td>输出</td>
           <td>mm + all_reduce + add的结果，即计算公式中的y。</td>
-          <td><ul><li>不支持空Tensor。</li><li>数据类型同residual输入。</li></ul></td>
+          <td><ul><li>空Tensor场景下，传入与residual同shape的三维空Tensor，详见约束说明。</li><li>数据类型同residual输入。</li></ul></td>
           <td>FLOAT16、BFLOAT16</td>
           <td>ND</td>
           <td>3</td>
@@ -249,7 +249,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceAddRmsNorm(
           <td>normOut</td>
           <td>输出</td>
           <td>mm + all_reduce + add + rms_norm的结果，即计算公式中的normOut。</td>
-          <td><ul><li>不支持空Tensor。</li><li>数据类型同residual输入。</li></ul></td>
+          <td><ul><li>空Tensor场景下，传入与residual同shape的三维空Tensor，详见约束说明。</li><li>数据类型同residual输入。</li></ul></td>
           <td>FLOAT16、BFLOAT16</td>
           <td>ND</td>
           <td>3</td>
@@ -299,12 +299,12 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceAddRmsNorm(
     <tr>
         <td>ACLNN_ERR_PARAM_NULLPTR</td>
         <td>161001</td>
-        <td>传入的x1、x2、residual、antiquantScale或output是空指针。</td>
+        <td>传入的x1、x2、residual、antiquantScale或gamma是空指针。</td>
     </tr>
     <tr>
         <td rowspan="2">ACLNN_ERR_PARAM_INVALID</td>
         <td rowspan="2">161002</td>
-        <td>x1、x2、residual或output的shape不符合约束要求。</td>
+        <td>x1、x2或residual的shape未通过第一段接口的前置校验，或矩阵乘法的归约维度k为0。</td>
     </tr>
     <tr>
         <td>streamMode不在合法范围内。</td>
@@ -359,15 +359,15 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceAddRmsNorm(
   - aclnnWeightQuantMatmulAllReduceAddRmsNorm默认非确定性实现，支持通过配置`HCCL_DETERMINISTIC`环境变量为true开启确定性计算
 
 - 使用场景同融合算子aclnnWeightQuantMatmulAllReduce一致：增量场景不开启MC2，全量场景开启MC2。
-- 输入x1可为二维或者三维，其shape为(b, s, k)或者(s, k)。x2必须是二维，其shape为(k, n)，轴满足mm算子入参要求，k轴相等，b\*s、s的范围为[1, 2147483647]，k、n的范围为[1, 65535]。bias若非空，bias为一维，其shape为(n)。
+- 输入x1可为二维或者三维，其shape为(b, s, k)或者(s, k)。x2必须是二维，其shape为(k, n)，轴满足mm算子入参要求，k轴相等。非空Tensor场景下，三维x1的b\*s或二维x1的s的取值范围为[1, 2147483647]，k、n的取值范围为[1, 65535]。bias若非空，bias为一维，其shape为(n)。
 - 输入residual必须是三维，其shape为(b, s, n)，当x1为二维时，residual的(b*s)等于x1的s。输入gamma必须是一维，其shape为(n)。
 - antiquantScale满足pertensor场景shape为(1)，PerChannel场景shape为(1,n)/(n)，pergroup场景shape为(ceil(k,antiquantGroupSize),n)。antiquantOffset若非空，shape与antiquantScale一致。
 - 输出y和normOut的维度和数据类型同residual。bias若非空，shape大小与normOut最后一维相等。
 - x2的数据类型需为int8或者int4，x1、bias、residual、gamma、y、normOut计算输入的数据类型要一致。
 - 只支持x2矩阵转置/不转置，x1矩阵支持不转置场景。
-- antiquantGroupSize取值满足取值范围[32, min(k-1, INT_MAX)]且为32倍数。
+- 使用Per-Tensor或Per-Channel模式时，antiquantGroupSize传入0。使用Per-Group模式时，antiquantGroupSize的取值范围为[32, min(k-1, INT32_MAX)]，且为32的倍数。
 - 支持1、2、4、8卡，并且仅支持HCCS链路all mesh组网。
-- 支持(b*s)、n为0的空Tensor，不支持k为0的空Tensor。
+- 空Tensor场景下，允许三维x1的b\*s为0（包括s为0的情况）、二维x1的第一维s为0，或n为0。k必须大于0。此时y和normOut应为与residual同shape的三维空Tensor，第一段接口返回的workspaceSize为0。
 
 <!-- npu="910b" id7 -->
 - <term>Atlas A2系列产品</term>：一个模型中的通算融合MC2算子，仅支持相同通信域。
@@ -436,7 +436,7 @@ struct Args {
     aclrtContext context;
 };
 
-int launchOneThreadweightQuantmatmulAllReduceAddRmsNorm(Args &args) {
+int launchOneThreadWeightQuantMatmulAllReduceAddRmsNorm(Args &args) {
     int ret;
     ret = aclrtSetCurrentContext(args.context);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetCurrentContext failed. ERROR: %d\n", ret); return ret);
@@ -642,7 +642,7 @@ int main(int argc, char *argv[]) {
         args[rankId].stream = stream[rankId];
         args[rankId].context = context[rankId];
         threads[rankId].reset(
-                new(std::nothrow) std::thread(&launchOneThreadweightQuantmatmulAllReduceAddRmsNorm, std::ref(args[rankId])));
+                new(std::nothrow) std::thread(&launchOneThreadWeightQuantMatmulAllReduceAddRmsNorm, std::ref(args[rankId])));
     }
     for (uint32_t rankId = 0; rankId < ndev; rankId++) {
         threads[rankId]->join();
