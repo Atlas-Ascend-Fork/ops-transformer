@@ -50,6 +50,12 @@ constexpr int64_t QUANT_MODE_MXFP8 = 3;
 // quant_mode=4: MXFP4 packed 全行量化（全部 d 元素，两元素一字节 E2M1，共享指数 scale 编码为 bf16；
 //               cache dtype 须为 uint8，group 支持 16/32）
 constexpr int64_t QUANT_MODE_MXFP4 = 4;
+// quant_mode=5: HiF4 尾轴量化（全部 d 元素，两元素一字节 E1M2，scale 每 group 4B fp32 槽位，
+//               由 e8 码字 + e1p8/e1p16 标志位拼装；cache dtype 须为 uint8，group 仅支持 64；
+//               仅 9201/9202 芯片可用，kernel 侧以 __NPU_ARCH__ 宏裁剪，host 侧以 GetCurNpuArch 门控）
+constexpr int64_t QUANT_MODE_HIF4 = 5;
+// quant_mode=6: HiF8 尾轴量化（全部 d 元素，量化结果为 hifp8，scale 每 64 个元素 4B fp32 槽位）
+constexpr int64_t QUANT_MODE_HIF8 = 6;
 
 // mode 3/4 布局与约束常量
 constexpr int64_t MXFP_GROUP_SIZE_16 = 16;
@@ -115,7 +121,7 @@ TILING_DATA_FIELD_DEF(int64_t, rowFactor);
 TILING_DATA_FIELD_DEF(int64_t, tailRowFactorOfFormerBlock);
 TILING_DATA_FIELD_DEF(int64_t, tailRowFactorOfTailBlock);
 TILING_DATA_FIELD_DEF(float, scalesAttr);
-// ===== 以下 6 字段仅 mode 3/4 路径（TilingKey 2xxx/21xx）写入并读取；=====
+// ===== 以下 6 字段仅 mode 3/4/5 路径（TilingKey 2xxx/21xx/3xxx）写入并读取；=====
 // ===== legacy 路径（key 0）不读不写，其值无意义。=====
 TILING_DATA_FIELD_DEF(int64_t, layout);
 // cache 布局标记，由 cache rank 派生：1 = layout1 平铺 2D [N, kvCacheCol]；
@@ -127,9 +133,11 @@ TILING_DATA_FIELD_DEF(int64_t, cacheRows);
 // 仅用于 slot 越界静默跳过判断（slot 值在 [-1, cacheRows) 之外跳过）。
 TILING_DATA_FIELD_DEF(int64_t, dataCol);
 // 单行量化数据字节数，单位：字节。
-// mode3(MXFP8) = d；mode4(MXFP4 packed，2 元素/字节) = d/2。
+// mode3(MXFP8) = d；mode4(MXFP4 packed，2 元素/字节) = d/2；mode5(HiF4 packed) = d/2。
 TILING_DATA_FIELD_DEF(int64_t, scaleBytes);
-// 单行 scale 总字节数 = scaleCol * 2（每个 scale 为一个 bf16），单位：字节。
+// 单行 scale 总字节数，单位：字节。
+// mode3/4：scaleCol * 2（每个 scale 为一个 bf16）；mode5：scaleCol * 4（每个 scale 槽位 fp32，
+// e8 码字 + e1p8/e1p16 标志位拼装）。
 // 注意与 scaleCol（scale 个数）区分：个数 vs 字节数。
 TILING_DATA_FIELD_DEF(int64_t, layout2TokenBundleSize);
 // 【仅 layout2】单个 token 交错 bundle（[dataCol 数据 | scaleBytes scale]）的总大小，
@@ -139,6 +147,16 @@ TILING_DATA_FIELD_DEF(int64_t, layout2TokenBundleSize);
 TILING_DATA_FIELD_DEF(int64_t, layout2CacheCol);
 // 【仅 layout2】cache dim3 的物理列宽（storage shape 最后一维），单位：字节。
 // 约束：layout2CacheCol >= layout2TokenBundleSize；块尾间隙不写。
+// ===== 以下 4 字段仅 mode 5（HiF4，TilingKey 3xxx）写入并读取；legacy/mxfp 路径不读不写。=====
+TILING_DATA_FIELD_DEF(int64_t, usedCoreNum);
+TILING_DATA_FIELD_DEF(int64_t, alignGroupNum);
+// 整批 group 数 = RoundUp(rowUbCap, 256)（rowUbCap = rowFactor * groupsPerRow），
+// kernel 各 UB 缓冲（x 槽/输出槽/中间结果缓冲）均按该 group 数申请。
+TILING_DATA_FIELD_DEF(int64_t, tailAlignGroupNumOfFormerBlock);
+// 满载核尾批 group 数 = RoundUp(tailRowFactorOfFormerBlock * groupsPerRow, 256)。
+// 尾批行数整除时 tailRowFactorOfFormerBlock 记满批 rowFactor，此时该值即 alignGroupNum。
+TILING_DATA_FIELD_DEF(int64_t, tailAlignGroupNumOfTailBlock);
+// 尾核尾批 group 数，同上。
 END_TILING_DATA_DEF;
 
 REGISTER_TILING_DATA_CLASS(KvCompressEpilog, KvCompressEpilogTilingData)

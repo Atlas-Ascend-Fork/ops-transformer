@@ -2,31 +2,34 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
-- 接口功能：在KV Cache的Epilog阶段，对KV Cache进行原地压缩更新。将`bfloat16`激活值量化压缩后，按`slotMapping`散写到cache，值为 -1的token跳过不处理，取值越界的token静默跳过。`quantMode=0/1/2`下`x`尾轴`d`的后64列为RoPE段、前`d-64`列为nope段；`quantMode=3/4`对整行量化（无RoPE/nope拆分）。支持五种量化模式：group(bf16 scale)、group(e8m0 scale)、RoPE hifloat8静态 + nope FLOAT4_E2M1动态、MXFP8全行、MXFP4 packed全行。
-<!-- npu="A3,910b" id9 -->
+- 接口功能：在KV Cache的Epilog阶段，对KV Cache进行原地压缩更新。将`bfloat16`激活值量化压缩后，按`slotMapping`散写到cache，值为-1的token跳过不处理；`quantMode=3/4/5/6`下取值越界的token静默跳过。`quantMode=0/1/2`下`x`尾轴`d`的后64列为RoPE段、前`d-64`列为nope段；`quantMode=3/4/5/6`对整行量化（无RoPE/nope拆分）。支持七种量化模式：group(bf16 scale)、group(e8m0 scale)、RoPE HiF8静态 + nope FLOAT4_E2M1动态、MXFP8全行、MXFP4 packed全行、HiF4全尾轴、HiF8全尾轴静态。
+<!-- npu="A3,910b" id8 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上`quantMode=1`承载nope INT8对称动态量化（RoPE保留bf16）。
-<!-- end id9 -->
+<!-- end id8 -->
 
 - 计算公式：
 
@@ -40,7 +43,7 @@
 
   - 场景2（quantMode=1）：同场景1，但`scale`存储为`float8_e8m0`，`roundScale=true`时`scale`向上取到2的幂。
 
-  - 场景3（quantMode=2）：RoPE段（后64列）做hifloat8**静态**量化，nope段（前d-64列）做per-group **FLOAT4_E2M1动态**量化（`FP4\_MAX=6.0`），`scale`以`bfloat16`写出，`roundScale`不生效：
+  - 场景3（quantMode=2）：RoPE段（后64列）做HiF8**静态**量化，nope段（前d-64列）做per-group **FLOAT4_E2M1动态**量化（`FP4\_MAX=6.0`），`scale`以`bfloat16`写出，`roundScale`不生效：
 
     $$
     rope_i = \mathrm{hifloat8}(x_i \cdot xScale), \qquad
@@ -65,7 +68,15 @@
 
   - 场景6（quantMode=4，MXFP4 packed全行）：整行MXFP4量化，每两元素打包一字节E2M1（RNE），共享指数`scale`按位编码为`bfloat16`（含Inf/NaN/0位级修正），`quantGroupSize`支持16/32。
 
-- cache布局：`quantMode=0/1/2`仅支持四维`[blockNum, blockSize, 1, headDim]`；`quantMode=3/4`另支持二维平铺`[N, kvCacheCol]`（slot即行号）与四维分页`[blockNum, blockSize, 1, cacheCol]`（每token交错`[data|scale]`bundle，块尾/步长间隙不写，块步长由cache view stride派生）。行布局（`quantMode=3/4`，平铺）：`[dataCol数据][scaleCol个bf16 scale]`，无pad、行尾不写；dataCol=FP8取d / FP4取d/2，scaleCol=d/quantGroupSize。
+  - 场景7（quantMode=5，HiF4全尾轴）：仅<term>Ascend 960DT系列产品</term>支持，整行按64元素一组做HiF4量化（HiF4两元素打包一字节），每组各自构造共享指数并按HiF4子块规则生成随行scale；`roundScale`不生效，`xScale`为保留参数须为1.0。
+
+  - 场景8（quantMode=6，HiF8全尾轴静态）：整行做HiF8**静态**量化，整行共用属性`xScale`；无per-group scale段，`roundScale`不生效，`quantGroupSize`忽略：
+
+    $$
+    q_i = \mathrm{hifloat8}(x_i \cdot xScale)
+    $$
+
+- cache布局：`quantMode=0/1/2`仅支持四维`[blockNum, blockSize, 1, headDim]`；`quantMode=3/4/5/6`另支持二维平铺`[N, kvCacheCol]`（slot即行号）与四维分页`[blockNum, blockSize, 1, cacheCol]`（每token交错`[data|scale]`bundle，块尾/步长间隙不写，块步长由cache view stride派生）。行布局（`quantMode=3/4/5/6`，平铺）：`[dataCol数据][scaleCol个scale]`，无pad、行尾不写；dataCol=FP8/HiF8取d、FP4/HiF4取d/2，scaleCol=d/quantGroupSize。
 
 - 示例：
 
@@ -98,6 +109,27 @@
   roundScale = true
   xScale = 1.0
   cache out shape:    [4096, 320]         (原地更新)
+  ```
+
+  ```python
+  # HiF4 全尾轴量化（quantMode=5，平铺 2D cache）
+  cache shape:        [4096, 288]         # 2D [N, concatCol], concatCol = d/2 + (d/64)*4 = 288（无pad）
+  x shape:            [1024, 512]
+  slot_mapping shape: [1024]
+  quantGroupSize = 64
+  quantMode = 5
+  roundScale = true                        # 不生效
+  xScale = 1.0                             # 保留参数，须为 1.0
+  cache out shape:    [4096, 288]         (原地更新)
+
+  # HiF8 全尾轴静态量化（quantMode=6，平铺 2D cache）
+  cache shape:        [4096, 512]         # 2D [N, d], 行宽 = d（无 scale 段）
+  x shape:            [1024, 512]
+  slot_mapping shape: [1024]
+  quantMode = 6
+  roundScale = true                        # 不生效
+  xScale = 1.0                             # 整行静态量化系数
+  cache out shape:    [4096, 512]         (原地更新)
   ```
 
 ## 函数原型
@@ -155,17 +187,17 @@ aclnnStatus aclnnKvCompressEpilog(
       <td>cacheRef（aclTensor*）</td>
       <td>输入/输出</td>
       <td>表示当前层的KV Cache向量缓存，原地更新，对应计算公式中的量化目标。</td>
-      <td><li>不支持空Tensor。</li><li>既是输入也是输出。</li><li>quantMode=0/1/2：仅支持四维[blockNum, blockSize, 1, headDim]，dim2固定为1。</li><li>quantMode=3/4：支持二维[N, concatCol]（平铺，无pad）或四维[blockNum, blockSize, 1, cacheCol]（分页）。</li></td>
+      <td><li>不支持空Tensor。</li><li>既是输入也是输出。</li><li>quantMode=0/1/2：仅支持四维[blockNum, blockSize, 1, headDim]，dim2固定为1。</li><li>quantMode=3/4/5/6：支持二维[N, concatCol]（平铺，无pad）或四维[blockNum, blockSize, 1, cacheCol]（分页）。</li></td>
       <td>UINT8、FLOAT8_E4M3FN、FLOAT8_E5M2</td>
       <td>ND</td>
       <td>见使用说明</td>
-      <td>quantMode=0/1/2仅blockNum维支持非连续；quantMode=3/4的二维平铺支持行stride非连续，四维分页布局支持块间非连续（blockNum维），间隙保持原值</td>
+      <td>quantMode=0/1/2仅blockNum维支持非连续；quantMode=3/4/5/6的二维平铺支持行stride非连续，四维分页布局支持块间非连续（blockNum维），间隙保持原值</td>
     </tr>
     <tr>
       <td>x（const aclTensor*）</td>
       <td>输入</td>
       <td>待量化的激活输入，对应计算公式中的x。</td>
-      <td><li>不支持空Tensor。</li><li>最后一维d需满足d % 64 == 0且64 < d ≤ 8192。</li><li><term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上quantMode=1时d必须等于512。</li></td>
+      <td><li>不支持空Tensor。</li><li>最后一维d：quantMode=0/1/2需满足d % 64 == 0且64 < d ≤ 8192；quantMode=3/4需满足0 < d ≤ 8192、d % quantGroupSize == 0且d % 128 == 0；quantMode=5需满足0 < d ≤ 8192且d % 64 == 0；quantMode=6仅需0 < d ≤ 8192。</li><li><term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上quantMode=1时d必须等于512。</li></td>
       <td>BFLOAT16</td>
       <td>ND</td>
       <td>[bs, d]</td>
@@ -185,7 +217,7 @@ aclnnStatus aclnnKvCompressEpilog(
       <td>quantGroupSize（int64_t）</td>
       <td>输入</td>
       <td>量化分组大小。</td>
-      <td>默认值为64。quantMode=2时仅支持16/32/64，且要求(d-64) % quantGroupSize == 0；<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上quantMode=1时必须为64。</td>
+      <td>默认值为64。quantMode=2时仅支持16/32/64，且要求(d-64) % quantGroupSize == 0；quantMode=3仅支持32；quantMode=4支持16/32且要求d % quantGroupSize == 0；quantMode=5必须为64；quantMode=6忽略该属性；<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上quantMode=1时必须为64。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -195,7 +227,7 @@ aclnnStatus aclnnKvCompressEpilog(
       <td>quantMode（int64_t）</td>
       <td>输入</td>
       <td>量化模式。</td>
-      <td>枚举值支持0、1、2、3、4，其中0表示group量化（scale存储为bfloat16），1表示group量化（scale存储为float8_e8m0），2表示RoPE段hifloat8静态量化 + nope段FLOAT4_E2M1动态量化（scale存储为bfloat16），3表示MXFP8全行量化（cache为FLOAT8_E4M3FN/FLOAT8_E5M2，group仅支持32），4表示MXFP4 packed全行量化（cache为UINT8，group支持16/32）。默认值为1。</td>
+      <td>枚举值支持0、1、2、3、4、5、6，其中0表示group量化（scale存储为bfloat16），1表示group量化（scale存储为float8_e8m0），2表示RoPE段HiF8静态量化 + nope段FLOAT4_E2M1动态量化（scale存储为bfloat16），3表示MXFP8全行量化（cache为FLOAT8_E4M3FN/FLOAT8_E5M2，group仅支持32），4表示MXFP4 packed全行量化（cache为UINT8，group支持16/32），5表示HiF4全尾轴量化（cache为UINT8，group固定64，每组一个fp32 scale槽位），6表示HiF8全尾轴静态量化（cache为UINT8，整行共用xScale，无scale段）。默认值为1。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -205,7 +237,7 @@ aclnnStatus aclnnKvCompressEpilog(
       <td>roundScale（bool）</td>
       <td>输入</td>
       <td>group模式下是否对每组scale向上取到2的幂。</td>
-      <td>默认值为true。quantMode=2及<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>的quantMode=1下不生效。</td>
+      <td>默认值为true。quantMode=2/4/5/6及<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>的quantMode=1下不生效。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -214,7 +246,7 @@ aclnnStatus aclnnKvCompressEpilog(
     <tr>
       <td>xScale（float）</td>
       <td>输入</td>
-      <td>quantMode=2时为RoPE段hifloat8静态量化的缩放系数；quantMode=0/1下预留未使用（<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>的quantMode=1亦不生效）。</td>
+      <td>quantMode=2时为RoPE段HiF8静态量化的缩放系数；quantMode=6时为整行HiF8静态量化的缩放系数；quantMode=0/1下预留未使用（<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>的quantMode=1亦不生效）；quantMode=3/4/5下为保留参数，须为1.0。</td>
       <td>默认值为1.0。</td>
       <td>-</td>
       <td>-</td>
@@ -243,10 +275,15 @@ aclnnStatus aclnnKvCompressEpilog(
     </tr>
   </tbody></table>
 
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT系列产品</term>：
+  - cache数据类型：quantMode=0/1/2/4/5/6时为UINT8，quantMode=3时为FLOAT8_E4M3FN或FLOAT8_E5M2。
+  - quantMode支持范围与<term>Ascend 950PR&950DT系列产品</term>一致，且额外支持quantMode=5。
+<!-- end id9 -->
 <!-- npu="950" id10 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
-  - cache数据类型：quantMode=0/1/2/4时为UINT8，quantMode=3时为FLOAT8_E4M3FN或FLOAT8_E5M2。
-  - quantMode支持0/1/2/3/4，其中quantMode=1表示group量化（scale存储为float8_e8m0）。
+  - cache数据类型：quantMode=0/1/2/4/6时为UINT8，quantMode=3时为FLOAT8_E4M3FN或FLOAT8_E5M2。
+  - quantMode支持0/1/2/3/4/6，其中quantMode=1表示group量化（scale存储为float8_e8m0）。
 <!-- end id10 -->
 <!-- npu="A3,910b" id11 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
@@ -283,14 +320,14 @@ aclnnStatus aclnnKvCompressEpilog(
     </tr>
   </tbody></table>
 
-<!-- npu="A3,910b" id14 -->
+<!-- npu="A3,910b" id12 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上以下额外场景返回161002：
   - quantMode≠1、quantGroupSize≠64。
   - x非2D或d≠512或数据类型非BFLOAT16。
   - cacheRef非4D或dim2≠1或数据类型非UINT8。
   - blockNum≤0或headDim&lt;608或blockStride小于blockSize×headDim。
   - slotMapping数据类型非INT32/INT64或维度不等于x维度减1。
-<!-- end id14 -->
+<!-- end id12 -->
 
 ## aclnnKvCompressEpilog
 
@@ -324,22 +361,26 @@ aclnnStatus aclnnKvCompressEpilog(
 ## 约束说明
 
 - 确定性计算：aclnnKvCompressEpilog默认确定性实现。
-- **cache shape约束**：quantMode=0/1/2仅支持四维`[blockNum, blockSize, 1, headDim]`（num_slots = blockNum × blockSize），倒数第二维固定为1，仅在blockNum维支持非连续；quantMode=3/4支持二维平铺`[N, concatCol]`（slot即行号，尾轴≥concatCol，无32B取整要求）或四维分页`[blockNum, blockSize, 1, cacheCol]`（每token交错[data|scale]bundle，尾轴≥concatCol，块尾/步长间隙不写，块步长由cache view stride派生，连续时为blockSize×cacheCol；32B对齐为建议值，不再强制）。
-- **块间非连续（quantMode=3/4）**：四维分页cache各块之间可有间隙；块步长取cache的view stride(0)，须不小于`blockSize × cacheCol`；32B对齐为建议值，不再强制。块内token按`[data|scale]` bundle紧凑排列，块间间隙不写。
-- **headDim约束**：cache末维headDim须 ≥ 每行写出字节数。quantMode=3/4：行宽=concatCol（无pad），headDim ≥ concatCol。quantMode=0/1/2：headDim ≥ kvCacheCol = 对齐(concatCol)；concatCol：quantMode=0/1为(d-64)+128+⌈(d-64)/64⌉×scaleBytes（mode0=2、mode1=1）；quantMode=2为64+(d-64)/2+((d-64)/quantGroupSize)×2。对齐：quantMode=1不补齐，quantMode=0/2按32字节对齐。示例：d=256、quantMode=1 → kvCacheCol=323 → headDim ≥ 323。
-<!-- npu="A3,910b" id12 -->
+- **cache shape约束**：quantMode=0/1/2仅支持四维`[blockNum, blockSize, 1, headDim]`（num_slots = blockNum × blockSize），倒数第二维固定为1，仅在blockNum维支持非连续；quantMode=3/4/5/6支持二维平铺`[N, concatCol]`（slot即行号，尾轴≥concatCol，无32B取整要求）或四维分页`[blockNum, blockSize, 1, cacheCol]`（每token交错[data|scale]bundle，尾轴≥concatCol，块尾/步长间隙不写，块步长由cache view stride派生，连续时为blockSize×cacheCol；32B对齐为建议值，不再强制）。
+- **块间非连续（quantMode=3/4/5/6）**：四维分页cache各块之间可有间隙；块步长取cache的view stride(0)，须不小于`blockSize × cacheCol`；32B对齐为建议值，不再强制。块内token按`[data|scale]` bundle紧凑排列，块间间隙不写。
+- **headDim约束**：cache末维headDim须 ≥ 每行写出字节数。quantMode=3/4/5/6：行宽=concatCol（无pad），headDim ≥ concatCol；concatCol = dataCol + (d/quantGroupSize)×scaleElemBytes（dataCol：FP8/HiF8取d、FP4/HiF4取d/2；scaleElemBytes：quantMode=3/4为2、quantMode=5为4、quantMode=6无scale段即为d）。quantMode=0/1/2：headDim ≥ kvCacheCol = 对齐(concatCol)；concatCol：quantMode=0/1为(d-64)+128+⌈(d-64)/64⌉×scaleBytes（mode0=2、mode1=1）；quantMode=2为64+(d-64)/2+((d-64)/quantGroupSize)×2。对齐：quantMode=1不补齐，quantMode=0/2按32字节对齐。示例：d=256、quantMode=1 → kvCacheCol=323 → headDim ≥ 323。
+<!-- npu="A3,910b" id13 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上quantMode=1的kvCacheCol恒为608，headDim ≥ 608。
-<!-- end id12 -->
+<!-- end id13 -->
 - slotMapping的维度应等于x的维度减1，即slotMapping为x除最后一维外的所有维度展平。
-- x的最后一维（d轴）：quantMode=0/1/2需满足d % 64 == 0且64 < d ≤ 8192；quantMode=3/4需满足0 < d ≤ 8192、d % quantGroupSize == 0且d % 128 == 0（无RoPE/nope拆分）。
+- x的最后一维（d轴）：quantMode=0/1/2需满足d % 64 == 0且64 < d ≤ 8192；quantMode=3/4需满足0 < d ≤ 8192、d % quantGroupSize == 0且d % 128 == 0；quantMode=5需满足0 < d ≤ 8192且d % 64 == 0；quantMode=6仅需0 < d ≤ 8192（无RoPE/nope拆分，无需64对齐）。
 - quantMode=2时，quantGroupSize仅支持16/32/64，且nope段长度(d-64)需能被quantGroupSize整除；x需为bfloat16。
-<!-- npu="950" id7 -->
-- <term>Ascend 950PR&950DT系列产品</term>上quantMode=1为group（e8m0）量化，quantMode支持0/1/2/3/4。
-<!-- end id7 -->
-<!-- npu="A3,910b" id8 -->
+- quantMode=6时，quantGroupSize与roundScale不生效、xScale为整行静态量化系数。
+<!-- npu="960" id14 -->
+- <term>Ascend 960DT系列产品</term>上quantMode支持0/1/2/3/4/5/6，quantMode=5时，quantGroupSize必须为64、xScale必须为1.0、roundScale不生效。
+<!-- end id14 -->
+<!-- npu="950" id15 -->
+- <term>Ascend 950PR&950DT系列产品</term>上quantMode=1为group（e8m0）量化，quantMode支持0/1/2/3/4/6。
+<!-- end id15 -->
+<!-- npu="A3,910b" id16 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上，quantMode仅支持1（INT8量化）：d必须等于512（448列nope + 64列RoPE）、quantGroupSize必须为64、headDim须 ≥ 608；roundScale/xScale不生效，其他取值报错。
-<!-- end id8 -->
-- slotMapping中值为 -1的token会被跳过不处理；其余有效元素取值范围为[0, num_slots - 1]，且元素值应保证不重复，重复时不保证结果正确性。
+<!-- end id16 -->
+- slotMapping中值为-1的token会被跳过不处理；其余有效元素取值范围为[0, num_slots - 1]（`quant_mode=3/4/5/6`下越界值静默跳过），且元素值应保证不重复，重复时不保证结果正确性。
 
 ## 调用示例
 

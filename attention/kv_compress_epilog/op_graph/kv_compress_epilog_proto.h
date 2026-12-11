@@ -22,7 +22,8 @@ namespace ge {
 
 /**
  * @brief Compresses cached key/value data in the KV-cache epilog stage by applying
- *        group-wise dynamic quantization (FP8 group / E8M0) with scale factors. \n
+ *        the quantization mode selected by quant_mode (per-group FP8/INT8, MXFP8/MXFP4,
+ *        HiF4 or HiF8 static) with its scale factors. \n
  *        The quantized rows are scattered into cache for each valid slot. \n
 
  * @par Inputs:
@@ -41,7 +42,8 @@ namespace ge {
  * @par Attributes:
  * @li quant_group_size: An optional int attribute. Quant group size. Defaults to 64.
  *   For quant_mode 2 only 16/32/64 are supported and (d-64) must be divisible by it.
- *   quant_mode 3 requires 32; quant_mode 4 supports 16/32 and d must be divisible by it.
+ *   quant_mode 3 requires 32; quant_mode 4 supports 16/32 and d must be divisible by it;
+ *   quant_mode 5 requires 64; quant_mode 6 ignores it.
  * @li quant_mode: An optional int attribute. Quantization mode.
  *   - 0: nope per-group(64) FP8(E4M3) dynamic quant, scale stored as bfloat16, rope kept as bf16
  *   - 1: same as 0 but scale stored as float8_e8m0 (default).
@@ -57,14 +59,21 @@ namespace ge {
  *        optional power-of-2 scale rounding; cache dtype float8_e4m3fn/e5m2)
  *   - 4: MXFP4 packed whole-row quant (all d elements, two E2M1 values per byte,
  *        shared-exponent scale encoded as bfloat16; cache dtype uint8)
- *   For quant_mode 3/4 the whole x row is quantized (no rope/nope split). Row layout:
- *   [dataCol data][scaleCol bfloat16 scales] (no padding) for the 2D flat cache;
+ *   - 5: HiF4 whole-tail-axis quant (all d elements packed as HiF4, two values per byte,
+ *        one fp32 scale slot per 64-element group; cache dtype uint8). Only supported on
+ *        Ascend 960DT products.
+ *   - 6: HiF8 whole-tail-axis static quant (all d elements cast to hifloat8 after
+ *        multiplying by x_scale, no scale segment; cache dtype uint8)
+ *   For quant_mode 3/4/5/6 the whole x row is quantized (no rope/nope split). Row layout:
+ *   [dataCol data][scaleCol scales] (no padding) for the 2D flat cache;
  *   per-token interleaved [data|scale] bundles for the 4D paged cache (block tails untouched).
+ *   quant_mode 5 row layout: [hif4 data d/2 B][fp32 scales (d/64)*4 B]; quant_mode 6: [hif8 data d B].
  * @li round_scale: An optional bool attribute. Whether to round the group scale value to
- *   a power of two. Applies to quant_mode 0/1/3. Ignored for quant_mode 2/4; also ignored
+ *   a power of two. Applies to quant_mode 0/1/3. Ignored for quant_mode 2/4/5/6; also ignored
  *   for the arch22 INT8 mode. Defaults to true.
  * @li x_scale: An optional float attribute. For quant_mode 2 it is the rope hifloat8 static
- *   quant scale; reserved for other modes and must be 1.0. Defaults to 1.0.
+ *   quant scale; for quant_mode 6 it is the whole-row static quant scale. Reserved for other
+ *   modes and must be 1.0. Defaults to 1.0.
  *
  * @par Outputs:
  * @li cache: Updated key/value cache after in-place compression.
@@ -84,7 +93,11 @@ namespace ge {
  *    for mode 3 and uint8 for mode 4; slot_mapping values out of [-1, cacheRows)
  *    are silently skipped; write order for duplicated slots across cores is not
  *    guaranteed.
- *  - Ascend 950PR&950DT products support quant_mode 0/1/2/3/4.
+ *  - quant_mode 5/6: 0 < d <= 8192; mode 5 additionally requires d % 64 == 0,
+ *    quant_group_size == 64 and x_scale == 1.0. cache must be uint8 and may be 2D
+ *    (flat) or 4D (paged).
+ *  - Ascend 950PR&950DT products support quant_mode 0/1/2/3/4/6. Ascend 960DT products
+ *    support quant_mode 0/1/2/3/4/5/6 (mode 5 is supported only on Ascend 960DT products).
  * @endcode
  */
 REG_OP(KvCompressEpilog)

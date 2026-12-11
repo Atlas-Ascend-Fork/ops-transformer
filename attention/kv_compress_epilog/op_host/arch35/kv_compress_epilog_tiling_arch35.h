@@ -10,8 +10,8 @@
 
 /*!
  * \file kv_compress_epilog_tiling_arch35.h
- * \brief Architecture-specific tiling for KvCompressEpilog quant_mode=0/1/2 (arch35: ascend950 / ascend960dt /
- * ascend350)。本文件与 arch22 实现相互独立，仅依赖架构无关的公共头 kv_compress_epilog_tiling.h。
+ * \brief Architecture-specific tiling for KvCompressEpilog quant_mode=0/1/2/3/4/5/6 (arch35: ascend950 /
+ * ascend960dt / ascend350)。本文件与 arch22 实现相互独立，仅依赖架构无关的公共头 kv_compress_epilog_tiling.h。
  */
 
 #ifndef KV_COMPRESS_EPILOG_TILING_ARCH35_H
@@ -39,6 +39,42 @@ constexpr int64_t FP4_GROUP_SIZE_16 = 16;
 constexpr int64_t FP4_GROUP_SIZE_32 = 32;
 constexpr int64_t FP4_GROUP_SIZE_64 = 64;
 constexpr int64_t D_LENGTH_FULL_LOAD = 8192;
+
+// ---------- mode 5/6 (HiF4/HiF8) 共用常量 ----------
+// 尾轴模板以 64 元素（128B bf16）为矢量粒度：mode5 同时是 per-group 量化粒度（quant_group_size 须等于该值），
+// mode6 为整行静态量化，64 仅作矢量对齐要求，与 quant_group_size 属性无关
+constexpr int64_t HIF_GROUP_ELE_NUM = 64;
+// 每 group scale 字节数（fp32 槽位）
+constexpr int64_t HIF_GROUP_SCALE_BYTES = 4;
+// 每 group 输入的 UB 记账（64 元素 x bf16）
+constexpr int64_t HIFP_ONE_GROUP_INPUT_BYTES = 64 * 2;
+// 输入/输出队列深度统一为 2（MTE2 预取下一批 / MTE3 延迟一批散写）
+constexpr int64_t HIFP_QUE_DEPTH = 2;
+// scale 输出槽内单行 scale 在 UB 中的 32B 对齐粒度（DataCopyPad UB 源地址约束）
+constexpr int64_t HIF_SCALE_ROW_ALIGN = 32;
+
+// ---------- mode 5 (HiF4) Constants ----------
+// 每 group data 输出字节数（64 元素 x 0.5B）
+constexpr int64_t HIF4_GROUP_DATA_BYTES = 32;
+// kernel 批 group 数的 256 对齐粒度（alignGroupNum / tailAlignGroupNumOf*；256 对齐蕴含 128 对齐）
+constexpr int64_t HIF4_GROUP_ALIGN = 256;
+// 紧凑 scale 暂存尾部预留（RepackScale 非对齐读的越界预读，见 kernel 侧同名常量）
+constexpr int64_t HIF4_SCALE_PACK_SLACK_BYTES = 512;
+// 每 group 的 UB 记账
+constexpr int64_t HIFP4_ONE_GROUP_OUTPUT_BYTES = 32; // fp4: 64 * 0.5B
+// 中间结果缓冲：maxper8 16B + max64Raw 2B + e8 2B + EaRec 2B + e1p8 4B + e1p16 2B + tmpScale 64B
+constexpr int64_t HIFP4_ONE_GROUP_CCE_MID_UB_RES_BYTES = 92;
+// 与 alignGroupNum 成正比的部分（不含依赖行数的 32B 行距 scale 输出槽，其按批内行数另算）
+constexpr int64_t HIFP4_ONE_GROUP_UB_BYTES = HIFP_QUE_DEPTH * HIFP_ONE_GROUP_INPUT_BYTES +
+                                             HIFP_QUE_DEPTH * HIFP4_ONE_GROUP_OUTPUT_BYTES + HIF_GROUP_SCALE_BYTES +
+                                             HIFP4_ONE_GROUP_CCE_MID_UB_RES_BYTES;
+constexpr int64_t HIF4_RESERVED_UB_SIZE = 4096;
+
+// ---------- mode 6 (HiF8) Constants ----------
+// 单行在 UB 中的 32B 对齐粒度
+constexpr int64_t HIF8_ROW_ALIGN = 32;
+// HiF8 预留空间
+constexpr int64_t HIF8_RESERVED_UB_SIZE = 256;
 
 constexpr int64_t REPEAT_SIZE = 256;
 constexpr int64_t TMP_BUFFER_ALIGN = 8;
@@ -79,6 +115,17 @@ protected:
     ge::graphStatus DoMxfpTiling();
     uint64_t GetMxfpTilingKey() const;
 
+    // mode 5 (HiF4) 路径（仅 9201/9202 芯片）
+    bool IsHif4Mode() const;
+    bool IsHif4SupportedSoc() const;
+    ge::graphStatus DoHif4Tiling();
+    uint64_t GetHif4TilingKey() const;
+
+    // mode6 (HiF8) 路径
+    bool IsHif8Mode() const;
+    ge::graphStatus DoHif8Tiling();
+    uint64_t GetHif8TilingKey() const;
+
     // Utilities
     uint64_t GetTilingKey() const;
     void DumpTilingInfo();
@@ -111,13 +158,17 @@ private:
     int64_t rowFactor_ = 0;
     int64_t tailRowFactorOfFormerBlock_ = 0;
     int64_t tailRowFactorOfTailBlock_ = 0;
+    // mode 5 (HiF4) 专用：group 容量公式产出
+    int64_t alignGroupNum_ = 0;                  // 整批 group 数 = RoundUp(rowUbCap, 256)
+    int64_t tailAlignGroupNumOfFormerBlock_ = 0; // 满载核尾批 group 数（尾批行数 x groupsPerRow 向上 256 取整）
+    int64_t tailAlignGroupNumOfTailBlock_ = 0; // 尾核尾批 group 数，同上
 
-    // mode 3/4 (MXFP8/MXFP4) 路径专用
+    // mode 3/4/5/6 (MXFP8/MXFP4/HiF4/HiF8) 路径专用
     int64_t layout_ = 0;                 // 0=legacy(不写) 1=layout1(2D) 2=layout2(4D)
     int64_t cacheRows_ = 0;              // cache 逻辑总行数（token 槽位）
-    int64_t dataCol_ = 0;                // 量化数据字节数（fp8=d / fp4=d/2）
-    int64_t scaleBytes_ = 0;             // scale 总字节数 = scaleCol * 2
-    int64_t layout2TokenBundleSize_ = 0; // layout2 单 token bundle 大小 = dataCol + scaleBytes
+    int64_t dataCol_ = 0;                // 量化数据字节数（fp8=d / fp4=hif4=d/2）
+    int64_t scaleBytes_ = 0;             // scale 总字节数（mxfp: scaleCol*2 / hif4: scaleCol*4 / hif8: 0）
+    int64_t layout2TokenBundleSize_ = 0; // layout2 单 token bundle 大小 = dataCol + scaleBytes（hif8 即 d）
     int64_t layout2CacheCol_ = 0;        // layout2 cache dim3 物理列宽
 
     // Attributes

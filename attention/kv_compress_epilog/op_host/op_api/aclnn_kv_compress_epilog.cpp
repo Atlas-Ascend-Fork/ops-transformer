@@ -122,6 +122,12 @@ aclnnStatus aclnnKvCompressEpilogGetWorkspaceSize(aclTensor* cacheRef, const acl
     OP_CHECK_NULL(x, return ACLNN_ERR_PARAM_NULLPTR);
     OP_CHECK_NULL(slotMapping, return ACLNN_ERR_PARAM_NULLPTR);
 
+    // cacheRef、x 和 slotMapping 均不支持空 tensor
+    if (cacheRef->IsEmpty() || x->IsEmpty() || slotMapping->IsEmpty()) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "aclnnKvCompressEpilog does not support empty tensor!");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+
     // 平台分流: arch22 (A2/A3) 执行 quant_mode=1 (int8) 专属参数校验;
     const bool isArch22 = (op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_2201);
     if (isArch22) {
@@ -140,11 +146,7 @@ aclnnStatus aclnnKvCompressEpilogGetWorkspaceSize(aclTensor* cacheRef, const acl
         auto cacheShape = cacheRef->GetViewShape();
         auto slotShape = slotMapping->GetViewShape();
 
-        // x: 2D [bs, 512], bf16, 非空
-        if (x->IsEmpty()) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "empty tensor is not supported (x)!");
-            return ACLNN_ERR_PARAM_INVALID;
-        }
+        // x: 2D [bs, 512], bf16
         if (xShape.GetDimNum() != 2) {
             OP_LOGE_FOR_INVALID_SHAPEDIM(ACLNN_OP_NAME, "x", std::to_string(xShape.GetDimNum()) + "D", "2D");
             return ACLNN_ERR_PARAM_INVALID;
@@ -178,10 +180,6 @@ aclnnStatus aclnnKvCompressEpilogGetWorkspaceSize(aclTensor* cacheRef, const acl
                                                   std::to_string(cacheShape.GetDim(0)), "must be > 0");
             return ACLNN_ERR_PARAM_INVALID;
         }
-        if (cacheRef->IsEmpty()) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "empty tensor is not supported (cache)!");
-            return ACLNN_ERR_PARAM_INVALID;
-        }
         const int64_t headDim = cacheShape.GetDim(3);
         if (headDim < KVCACHE_COL_MODE3_ACLNN) {
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(ACLNN_OP_NAME, "cacheRef headDim", std::to_string(headDim),
@@ -200,11 +198,7 @@ aclnnStatus aclnnKvCompressEpilogGetWorkspaceSize(aclTensor* cacheRef, const acl
             }
         }
 
-        // slot_mapping: int32/int64, 1D [bs] 与 x bs 一致, 非空
-        if (slotMapping->IsEmpty()) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "empty tensor is not supported (slot_mapping)!");
-            return ACLNN_ERR_PARAM_INVALID;
-        }
+        // slot_mapping: int32/int64, 1D [bs] 与 x bs 一致
         if (slotMapping->GetDataType() != DataType::DT_INT32 && slotMapping->GetDataType() != DataType::DT_INT64) {
             OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
                 ACLNN_OP_NAME, "slotMapping", DtypeToLogStr(slotMapping->GetDataType()), "only supports int32/int64");

@@ -14,7 +14,7 @@
  *        同此约定）：
  *        - __CCE_AICORE__ == 220 (DAV_2201: A2 ascend910b / A3 ascend910_93) → arch22/ 下
  *          quant_mode=1 (int8) kernel，KERNEL_TYPE_AIV_ONLY；
- *        - 其余 (arch35: ascend950/ascend960dt/ascend350) → arch35/ 下 mode 0/1/2 kernel。
+ *        - 其余 (arch35: ascend950/ascend960dt/ascend350) → arch35/ 下 mode 0/1/2/3/4/5/6 kernel。
  *        两个分支互斥编译，arch22 kernel 不引用任何 arch35 头文件，
  *        删除 op_kernel/arch35 不影响 arch22 (quant_mode=1) 的编译与运行。
  */
@@ -25,6 +25,12 @@
 #include "arch35/kv_compress_epilog_kernel.h"
 #include "arch35/kv_compress_epilog_layout2d.h"
 #include "arch35/kv_compress_epilog_layout4d.h"
+#include "arch35/kv_compress_epilog_quant_hif8.h"
+// hif4 量化模板（quant_mode=5）仅 9201/9202 芯片支持（依赖 fp4x2_e1m2/ReciprocalCast 等
+// hif4 指令），其余芯片整体缺席编译，不参与 TilingKey 分发。
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
+#include "arch35/kv_compress_epilog_quant_hif4.h"
+#endif
 #endif
 
 using namespace AscendC;
@@ -34,6 +40,8 @@ using namespace AscendC;
 //   key 2000/2100    -> mode 3 MXFP8  全行量化（2D 平铺 / 4D 分页）
 //   key 2001/2101    -> mode 4 MXFP4-g32 全行量化
 //   key 2002/2102    -> mode 4 MXFP4-g16 全行量化
+//   key 3000/3100    -> mode 5 HiF4 尾轴量化（仅 9201/9202，2D 平铺 / 4D 分页）
+//   key 4000/4100    -> mode 6 HiF8 尾轴量化（所有 arch35 芯片，2D 平铺 / 4D 分页）
 extern "C" __global__ __aicore__ void kv_compress_epilog(GM_ADDR cache, GM_ADDR x, GM_ADDR slot_mapping,
                                                          GM_ADDR cache_out, GM_ADDR workspace, GM_ADDR tiling)
 {
@@ -88,7 +96,26 @@ extern "C" __global__ __aicore__ void kv_compress_epilog(GM_ADDR cache, GM_ADDR 
         KvCompressEpilogMxfpOps::KvCompressEpilogLayout4dFp4G16Kernel<DTYPE_X, DTYPE_SLOT_MAPPING> op(&pipe);
         op.Init(cache, x, slot_mapping, tilingData);
         op.Process();
+    } else if (TILING_KEY_IS(4000)) {
+        KvCompressEpilogHif8Ops::KvCompressEpilogHif8Kernel<DTYPE_X, DTYPE_SLOT_MAPPING, 1> op(&pipe);
+        op.Init(cache, x, slot_mapping, tilingData);
+        op.Process();
+    } else if (TILING_KEY_IS(4100)) {
+        KvCompressEpilogHif8Ops::KvCompressEpilogHif8Kernel<DTYPE_X, DTYPE_SLOT_MAPPING, 2> op(&pipe);
+        op.Init(cache, x, slot_mapping, tilingData);
+        op.Process();
     }
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
+    else if (TILING_KEY_IS(3000)) {
+        KvCompressEpilogHif4Ops::KvCompressEpilogHif4Kernel<DTYPE_X, DTYPE_SLOT_MAPPING, 1> op(&pipe);
+        op.Init(cache, x, slot_mapping, tilingData);
+        op.Process();
+    } else if (TILING_KEY_IS(3100)) {
+        KvCompressEpilogHif4Ops::KvCompressEpilogHif4Kernel<DTYPE_X, DTYPE_SLOT_MAPPING, 2> op(&pipe);
+        op.Init(cache, x, slot_mapping, tilingData);
+        op.Process();
+    }
+#endif
     AscendC::SetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>(oriOverflowMode);
 #endif
 }

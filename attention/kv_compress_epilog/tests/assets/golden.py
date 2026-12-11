@@ -15,7 +15,7 @@
 kvCacheCol 字节；slot == -1 的 token 跳过；行内 [kvCacheCol, headDim) 与未被
 引用的行保持 cache 原值。输出为 cache 的副本（输入不可变）。
 
-quant_mode（int，缺省 1，非 0/1/2 抛 NotImplementedError）决定编码格式（arch22 A2/A3 上 1 承载 INT8）：
+quant_mode（int，缺省 1；支持 0/1/2/3/4/5/6，其余抛 NotImplementedError）决定编码格式（arch22 A2/A3 上 1 承载 INT8）：
   0  nope 逐 64 元素组动态量化为 FP8 E4M3，每组 scale 以 bf16（2B 小端）存储；
      rope 段以 bf16 原始位（128B）原样写入。
   1  同 0，但每组 scale 以 E8M0 指数（1B = f32 偏置指数，bias 127）存储；
@@ -73,6 +73,15 @@ mode 3/4（v2，layout1 2D / layout2 4D，MXFP8 / packed MXFP4 全行量化）�
      按位编码写出），quant_group_size 支持 16/32。
   mode 3/4 无 rope/nope 拆分，cache 支持 2D 平铺与 4D 分页；数值路径与
   legacy 分离（_V2_ 前缀函数），入口按 quant_mode 分发。
+
+mode 5/6（arch35，layout1 2D / layout2 4D，逐行尾轴量化）：
+  5  HiF4：每行按 64 元素一组做三层缩放量化（E6M2 组 scale、E1M0 子块标志、
+     fp4x2_e1m2 数据），行布局 [data d/2 B | scale (d/64)×4 B]；要求 d%64==0、
+     quant_group_size=64、x_scale=1.0。
+  6  HiF8：静态量化，整行共用属性 x_scale（x*scale 后 Cast 到 hifloat8，
+     SAT + RNA），无 scale 输出，行布局 [data d B]；d∈(0,8192] 任意、x_scale 可负。
+  两种模式都逐行编码（for i in range(bs) 每次一行），scatter 落点与 mode3/4 的
+  layout1/layout2 相同（bundle = d/2 + scale / d）。
 """
 
 __spec__ = {
@@ -495,6 +504,376 @@ def _kv_compress_epilog_core(
         else:
             enc = _encode_row(x_bf16[i], x_f32[i], quant_mode, round_scale)
         out2d[slot, :kv_cache_col] = enc
+    return np.ascontiguousarray(out)
+
+
+# ---- mode5 (HiF4) / mode6 (HiF8)：arch35 尾轴量化（逐行编码）----
+HIF_GROUP_ELE = 64  # HIF_GROUP_ELE_NUM（mode5 量化组大小）
+HIF_GROUP_SCALE_BYTES = 4  # 每组 scale 槽字节数（mode5）
+HIF_MAX_D = 8192
+
+# HiF4 常量（fp4x2_e1m2 数据 + E6M2/E1M0 三层缩放）
+E6M2_CONST_REC = 0.142578125  # bf16(0x3E12) ≈ 1/7：Ea = Vmax × 1/7
+E6M2_MIN = 2.0**-48  # E6M2 最小正规值
+E6M2_MAX = 1.5 * 2.0**15  # E6M2 最大有限值（1.75*2^15 为 NaN）
+E6M2_OVF = 1.625 * 2.0**15  # RINT 中点：SF >= 该值时 Cast 落到 NaN 码 0xFF
+E6M2_NAN_CODE = np.uint8(0xFF)  # 溢出组的 E6M2 字节
+E8_THD = np.float32(4.0)  # Eb GE 阈值
+E16_THD = np.float32(2.0)  # Ec GE 阈值
+E6M2_M7_TABLE = np.array([0.0, 77.0, 43.0, 18.0])  # E6M2_REC 的 7-bit 尾数表
+E1M2_STEP = 0.25  # fp4x2_e1m2 量化步长
+E1M2_MAX_CODE = 7  # 幅值饱和码（1.75）
+
+# HiF8 常量（码字语义见 _hif8_decode；0x6E/0x6F/0x80 为最大有限值/±Inf/NaN）
+HIF8_MAX_CODE = np.uint8(0x6E)
+HIF8_SIGN_BIT = np.uint8(0x80)
+_HIF8_POS_VALUES = None
+_HIF8_POS_CODES = None
+_HIF56_MODE_NAMES = {
+    "hif4": 5,
+    "mode5": 5,
+    "fp4x2_e1m2": 5,
+    "hif8": 6,
+    "mode6": 6,
+    "hifloat8": 6,
+}
+
+
+def _quant_mode_int_any(quant_mode):
+    """quant_mode -> int；兼容 mode5/6 的字符串别名，其余转交 _V2_quant_mode_int。"""
+    if isinstance(quant_mode, str):
+        key = quant_mode.strip().lower()
+        if key in _HIF56_MODE_NAMES:
+            return _HIF56_MODE_NAMES[key]
+        return _V2_quant_mode_int(key)
+    return int(quant_mode)
+
+
+def _hif_rne_bf16(x):
+    """FP32 -> BF16 值（RNE，返回仍为 FP32 容器但精确落在 BF16 网格）。
+
+    对应 kernel 的 VF CAST_RINT b16：加 half-ulp 后截尾（含次正规，逐位精确）。
+    """
+    u = np.ascontiguousarray(x, dtype=np.float32).view(np.uint32)
+    upper = u >> np.uint32(16)
+    bias = (upper & np.uint32(1)) + np.uint32(0x7FFF)
+    return ((u + bias) & np.uint32(0xFFFF0000)).view(np.float32)
+
+
+def _hif8_decode(code):
+    """HiF8 8-bit 码 -> 数值（float64）。对应 CANN Hif8ToFloatCommon。
+
+    码字布局：bit7=sign；bit6..4 为变长前缀 D，决定指数/尾数宽度：
+      D=000 & bit3=0 -> 次正规 2^(m-23)（0x00 是 +0）
+      D=000 & bit3=1 -> 指数 0，尾数 3 bit（1.0..1.875）
+      D=001          -> 指数 ±1，尾数 3 bit
+      D=01           -> 指数 ±2/±3，尾数 3 bit
+      D=10           -> 指数 ±4..±7，尾数 2 bit
+      D=11           -> 指数 ±8..±15，尾数 1 bit
+    注意指数位是符号-幅值，码字数值不单调（0x70..0x7F 是正的小值）；
+    0x6F/0xEF 为 ±Inf，0x80 为 NaN。
+    """
+    code = int(code)
+    if code == 0x00:
+        return 0.0
+    if code == 0x80:
+        return float("nan")
+    if code == 0x6F:
+        return float("inf")
+    if code == 0xEF:
+        return float("-inf")
+    sign = -1.0 if (code & 0x80) else 1.0
+    body = code & 0x7F
+    b6 = (body >> 6) & 0x1
+    b5 = (body >> 5) & 0x1
+    b4 = (body >> 4) & 0x1
+    b3 = (body >> 3) & 0x1
+    if b6 == 0 and b5 == 0 and b4 == 0:
+        if b3 == 0:  # 次正规：value = 2^(m-23)，m=0 即 0x00（上面已特判）
+            m = body & 0x7
+            return sign * (2.0 ** (m - 23)) if m else 0.0
+        exp_w, man_w = 0, 3
+    elif b6 == 0 and b5 == 0:  # D=001
+        exp_w, man_w = 1, 3
+    elif b6 == 0 and b5 == 1:  # D=01
+        exp_w, man_w = 2, 3
+    elif b6 == 1 and b5 == 0:  # D=10
+        exp_w, man_w = 3, 2
+    else:  # D=11
+        exp_w, man_w = 4, 1
+    exp = 0
+    if exp_w:
+        raw = (body >> man_w) & ((1 << exp_w) - 1)
+        exp_msb = (body >> (man_w + exp_w - 1)) & 0x1
+        exp = raw | (1 << (exp_w - 1))
+        if exp_msb:
+            exp = -exp
+    man = body & ((1 << man_w) - 1)
+    return sign * (1.0 + man / float(1 << man_w)) * (2.0**exp)
+
+
+def _hif8_tables():
+    """构建"正幅值 -> 码字"最近邻查找表（一次性）。
+
+    正值码字为 0x00..0x6E（0x6F=+Inf）与 0x70..0x7F（负指数小值），按数值升序排列。
+    与 kernel Cast(SAT + CAST_ROUND=RNA) 对齐：取最近码字，平局取幅值更大者（远离 0）。
+    """
+    global _HIF8_POS_VALUES, _HIF8_POS_CODES
+    if _HIF8_POS_VALUES is not None:
+        return _HIF8_POS_VALUES, _HIF8_POS_CODES
+    codes = np.array([c for c in range(0x80) if c != 0x6F], dtype=np.uint8)
+    values = np.array([_hif8_decode(int(c)) for c in codes], dtype=np.float64)
+    order = np.argsort(values, kind="stable")
+    _HIF8_POS_VALUES = values[order].astype(np.float32)
+    _HIF8_POS_CODES = codes[order]
+    return _HIF8_POS_VALUES, _HIF8_POS_CODES
+
+
+def _hif8_encode(y):
+    """FP32 -> HiF8 码（uint8），按值最近邻 + RNA（平局远离零）。
+
+    - NaN（全零组 0/0）-> 0x00（NPU Cast SAT 语义：NaN 归 +0，符号丢弃）
+    - ±0 -> 0x00（HiF8 无 -0，0x80 是 NaN）
+    - |y| >= 32768（含 Inf）-> 0x6E / 0xEE（SAT 饱和到最大有限值）
+    """
+    values, codes = _hif8_tables()
+    y = np.ascontiguousarray(y, dtype=np.float32)
+    ay = np.abs(y)
+    idx = np.searchsorted(values, ay)
+    lo = np.clip(idx - 1, 0, values.size - 1)
+    hi = np.clip(idx, 0, values.size - 1)
+    d_lo = ay - values[lo]
+    d_hi = values[hi] - ay
+    pick_hi = d_hi <= d_lo  # 平局取幅值更大者（RNA）
+    out = codes[np.where(pick_hi, hi, lo)].astype(np.uint8)
+    out = np.where(np.isnan(y), np.uint8(0x00), out)
+    neg = (y < 0) & (out != np.uint8(0x00))
+    return np.where(neg, out | HIF8_SIGN_BIT, out).astype(np.uint8)
+
+
+def _hif4_e6m2_value(sf):
+    """BF16 SF -> E6M2 量化值（f64），SAT 语义：钳到 [2^-48, 1.5*2^15] 后 RINT 到 4 档尾数。"""
+    v = np.clip(np.asarray(sf, np.float64), E6M2_MIN, E6M2_MAX)
+    e = np.floor(np.log2(v + 2.0**-1000))
+    r = np.round(v * 2.0 ** (-e + 2.0))  # 1.00/1.25/1.50/1.75，round-half-even
+    return r * 2.0 ** (e - 2.0)
+
+
+def _hif4_e6m2_code(ea):
+    """E6M2 值 -> 8-bit 码：code = (E+48)*4 | M2（E6M2 无符号，offset 48）。"""
+    e = np.floor(np.log2(ea + 2.0**-1000))
+    m2 = np.clip(np.round(ea * 2.0 ** (-e + 2.0) - 4.0), 0.0, 3.0)
+    return (((e + 48.0).astype(np.int64) * 4) | m2.astype(np.int64)).astype(np.uint8)
+
+
+def _hif4_e6m2_reciprocal(ea):
+    """E6M2 值 -> 1/Ea（BF16）：ReciprocalCast<bf16, fp8_e6m2> 的查表。
+
+    尾数 {1.0,1.25,1.5,1.75} 的倒数是 2^-E*{1, 1.6, 1.3333, 1.1428}，
+    其 BF16 值尾数即 {0, 77, 43, 18}/128 的 7-bit 码。
+    """
+    e = np.floor(np.log2(ea + 2.0**-1000))
+    m2 = np.clip(np.round(ea * 2.0 ** (-e + 2.0) - 4.0), 0.0, 3.0).astype(np.int64)
+    m7 = E6M2_M7_TABLE[m2]
+    e8 = np.where(m2 == 0, -e, -e - 1.0)
+    return (1.0 + m7 * 2.0**-7) * 2.0**e8
+
+
+def _hif4_e1m2_codes(y):
+    """FP64 y（已除尽缩放）-> 4-bit fp4x2_e1m2 码：幅值 RNE 到 0.25 网格，饱和到 7，
+    符号位独立保留（-0.0 -> 0x8），对应 CAST_RINT + DIST_PACK4_B32。"""
+    # 溢出组 y=NaN：Cast 落 0 码（符号位 0）；显式转 0，避免非有限值转整型告警
+    finite = np.isfinite(y)
+    q = np.rint(np.abs(y) / E1M2_STEP)
+    q = np.clip(np.where(finite, q, 0.0), 0.0, float(E1M2_MAX_CODE)).astype(np.uint8)
+    sign = (np.signbit(y) & finite).astype(np.uint8) << np.uint8(3)
+    return q | sign
+
+
+def _encode_row_hif4(x_f32_row):
+    """mode5 单行编码 -> (data d/2 B, scale (d/64)*4 B)。
+
+    复算 kernel 的六个 VF 阶段：ComputeMaxPer4/Per8（组内 max）→ ComputeEa
+    （E6M2 组 scale）→ ComputeTmpScale（Eb 每 8 元素 / Ec 每 4 元素标志）→
+    ComputeOut（fp4x2_e1m2 数据）→ ComputeScale（4B scale 槽）。
+    scale 槽字节布局：Byte0=E6M2 码，Byte1=Eb 8×1bit，Byte2/3=Ec 16×1bit。
+    """
+    d = x_f32_row.shape[0]
+    g = d // HIF_GROUP_ELE
+    xg = x_f32_row.reshape(g, HIF_GROUP_ELE)
+
+    # ComputeMaxPer4 / ComputeMaxPer8：abs -> 4 元素 max -> 2 元素 max -> 组 max
+    v16 = np.abs(xg).reshape(g, 16, 4).max(axis=-1)  # (g,16) 精确 BF16 值
+    v8 = v16.reshape(g, 8, 2).max(axis=-1)  # (g,8)
+    vmax = v8.max(axis=-1)  # (g,)
+
+    # ComputeEa：bf16 Mul(Vmax, bf16(1/7)) -> Cast E6M2(SAT/RINT) -> code / ReciprocalCast
+    sf = _hif_rne_bf16(vmax * np.float32(E6M2_CONST_REC))
+    # 非有限 SF（Inf/NaN 输入，或溢出 SF >= 1.625*2^15）：Cast 落到 1.75*2^15（NaN 码
+    # 0xFF），ReciprocalCast 得 NaN -> Eb/Ec 标志 0 -> Vin=NaN -> 数据 nibble 0，与
+    # kernel 一致。
+    nan_scale = ~np.isfinite(sf) | (sf >= E6M2_OVF)
+    ea = _hif4_e6m2_value(np.where(nan_scale, np.float32(0.0), sf))
+    ea_code = np.where(nan_scale, E6M2_NAN_CODE, _hif4_e6m2_code(ea)).astype(np.uint8)
+    ea_rec = np.where(
+        nan_scale, np.float32(np.nan), _hif4_e6m2_reciprocal(ea).astype(np.float32)
+    )
+    ea_rec_k = ea_rec[:, None]  # 按 group 广播到子块/元素维度
+
+    # ComputeTmpScale：Eb(GE 4.0) / Ec(GE 2.0)，BF16 Mul + 2^-Eb/2^-Ec 精确幂缩放
+    eb = _hif_rne_bf16(v8 * ea_rec_k) >= E8_THD  # (g,8)
+    p8 = np.where(eb, np.float32(0.5), np.float32(1.0))
+    p8_v16 = np.repeat(p8, 2, axis=-1)  # Eb 作用于 2 个相邻 micro-block
+    ec = _hif_rne_bf16(_hif_rne_bf16(v16 * ea_rec_k) * p8_v16) >= E16_THD  # (g,16)
+    de16 = ec.astype(np.int32) + np.repeat(eb.astype(np.int32), 2, axis=-1)
+    de64 = np.repeat(de16, 4, axis=-1)  # (g,64)
+
+    # ComputeOut：bf16 Mul(x, tmpScale=EaRec*2^-Eb*2^-Ec) -> Cast fp4x2_e1m2(RINT)
+    y = _hif_rne_bf16(xg * ea_rec_k).astype(np.float64) * np.exp2(
+        -de64.astype(np.float64)
+    )
+    nib = _hif4_e1m2_codes(y).reshape(g, HIF_GROUP_ELE // 2, 2)
+    data = (nib[..., 0] | (nib[..., 1] << np.uint8(4))).reshape(d // 2)
+
+    # ComputeScale：Byte0=E6M2, Byte1=Eb(bit i<->V8[i]), Byte2/3=Ec(bit i<->V16[i])
+    bit = np.arange(8, dtype=np.uint16)
+    eb_byte = np.bitwise_or.reduce((eb.astype(np.uint16) << bit), axis=-1).astype(
+        np.uint8
+    )
+    ec_lo = np.bitwise_or.reduce((ec[:, :8].astype(np.uint16) << bit), axis=-1).astype(
+        np.uint8
+    )
+    ec_hi = np.bitwise_or.reduce((ec[:, 8:].astype(np.uint16) << bit), axis=-1).astype(
+        np.uint8
+    )
+    scale = np.stack([ea_code, eb_byte, ec_lo, ec_hi], axis=-1).reshape(g * 4)
+    return data, scale
+
+
+def _encode_row_hif8(x_f32_row, x_scale):
+    """mode6 单行静态量化：y = x * x_scale（f32）-> clip ±32768 -> HiF8（SAT+RNA）。"""
+    with np.errstate(invalid="ignore", over="ignore"):
+        y = x_f32_row * np.float32(x_scale)
+    y = np.clip(y, -HIF8_MAX, HIF8_MAX)  # NaN 保持 NaN，随后被 _hif8_encode 归 +0
+    return _hif8_encode(y)
+
+
+def _hif56_kv_compress_epilog_core(
+    cache, x, slot_mapping, quant_mode, quant_group_size=64, x_scale=1.0
+):
+    """mode5/mode6 golden：逐行量化，只计算有效 slot 的 token 并散写 cache。
+
+    slot<0 或越界的 token 直接跳过（不参与量化），与 Mx golden（mode0/1/2）
+    "只计算有效行" 的结构一致；kernel 侧同样在搬入时丢弃无效行。
+
+    layout1（cache 2D）：行落点 slot*rowStride，写行首 bundle 字节，尾部保留；
+    layout2（cache 4D [B,S,1,C]）：落点 block*blockStride + pos*bundle，
+    blockStride = S*C（连续布局）。未引用字节保持原值。
+    """
+    mode = int(quant_mode)
+    if mode == 5:
+        if int(quant_group_size) != HIF_GROUP_ELE:
+            raise ValueError(
+                "kv_compress_epilog golden: quant_group_size must be 64 when "
+                "quant_mode==5 (hif4), got %d" % int(quant_group_size)
+            )
+        if float(x_scale) != 1.0:
+            raise ValueError(
+                "kv_compress_epilog golden: x_scale must be 1.0 when quant_mode==5 "
+                "(hif4), got %s" % x_scale
+            )
+    cache_np = _to_numpy(cache)
+    if cache_np.dtype.itemsize != 1:
+        raise TypeError(
+            "kv_compress_epilog golden: mode5/6 cache element must be 1 byte, got %s"
+            % cache_np.dtype
+        )
+    out = np.ascontiguousarray(cache_np).view(np.uint8).copy()
+
+    x_np = _to_numpy(x)
+    if x_np.ndim < 1:
+        raise ValueError(
+            "kv_compress_epilog golden: x must have at least 1 dim, got shape %s"
+            % (x_np.shape,)
+        )
+    x_f32 = x_np.astype(np.float32)  # 输入已是 bf16 值，转 f32 无损
+    d = int(x_f32.shape[-1])
+    if d <= 0 or d > HIF_MAX_D:
+        raise ValueError(
+            "kv_compress_epilog golden: d=%d out of range (0, %d]" % (d, HIF_MAX_D)
+        )
+    if mode == 5 and d % HIF_GROUP_ELE != 0:
+        raise ValueError(
+            "kv_compress_epilog golden: d=%d must be a multiple of 64 for "
+            "quant_mode=5 (hif4)" % d
+        )
+    x2 = np.ascontiguousarray(x_f32).reshape(-1, d)
+    bs = int(x2.shape[0])
+    sm = _to_numpy(slot_mapping).reshape(-1).astype(np.int64)
+    if sm.size != bs:
+        raise ValueError(
+            "kv_compress_epilog golden: slot_mapping size %d != token count %d"
+            % (sm.size, bs)
+        )
+
+    data_col = d // 2 if mode == 5 else d
+    scale_col = (d // HIF_GROUP_ELE) * HIF_GROUP_SCALE_BYTES if mode == 5 else 0
+    bundle = data_col + scale_col
+
+    def _encode(i):
+        """第 i 行量化：返回 (data, scale)；mode6 无 scale 段，scale 为 None。"""
+        if mode == 5:
+            return _encode_row_hif4(x2[i])
+        return _encode_row_hif8(x2[i], float(x_scale)), None
+
+    if out.ndim == 4:
+        b, s, one, c = out.shape
+        if one != 1:
+            raise ValueError(
+                "kv_compress_epilog golden: layout2 cache dim2 must be 1, got %d" % one
+            )
+        if b <= 0 or s <= 0 or c <= 0:
+            raise ValueError(
+                "kv_compress_epilog golden: layout2 cache dims must be positive, "
+                "got %s" % (out.shape,)
+            )
+        if c < bundle:
+            raise ValueError(
+                "kv_compress_epilog golden: layout2 cache row width %d < token "
+                "bundle %d" % (c, bundle)
+            )
+        rows = out.reshape(b, s * c)
+        num_slots = b * s
+    elif out.ndim == 2:
+        n_rows, row_stride = out.shape
+        if row_stride < bundle:
+            raise ValueError(
+                "kv_compress_epilog golden: cache row width %d < required %d "
+                "(data %d + scale %d)" % (row_stride, bundle, data_col, scale_col)
+            )
+        num_slots = n_rows
+    else:
+        raise ValueError(
+            "kv_compress_epilog golden: cache must be 2D or 4D, got shape %s"
+            % (out.shape,)
+        )
+
+    # 单遍：逐行读 slot，无效 token 直接跳过，不参与量化
+    for i in range(bs):
+        slot = int(sm[i])
+        if slot < 0 or slot >= num_slots:
+            continue
+        data, scale = _encode(i)
+        if out.ndim == 4:
+            bi, pos = divmod(slot, s)
+            base = pos * bundle
+            rows[bi, base : base + data_col] = data
+            if scale is not None:
+                rows[bi, base + data_col : base + bundle] = scale
+        else:
+            out[slot, :data_col] = data
+            if scale is not None:
+                out[slot, data_col : data_col + scale_col] = scale
     return np.ascontiguousarray(out)
 
 
@@ -1213,7 +1592,18 @@ class KvCompressEpilogTestSpec:
         quant_mode = kwargs.pop("quantMode", quant_mode)
         round_scale = kwargs.pop("roundScale", round_scale)
         x_scale = kwargs.pop("xScale", x_scale)
-        mode = _V2_quant_mode_int(quant_mode)
+        mode = _quant_mode_int_any(quant_mode)
+        if mode in (5, 6):
+            _ensure_dtypes()
+            out = _hif56_kv_compress_epilog_core(
+                cache,
+                x,
+                slot_mapping,
+                quant_mode=mode,
+                quant_group_size=int(quant_group_size),
+                x_scale=float(x_scale),
+            )
+            return [np.ascontiguousarray(out)]
         if mode in (3, 4):
             _V2_ensure_dtypes()
             x_np = _V2_to_numpy(x)
@@ -1267,17 +1657,20 @@ class KvCompressEpilogTestSpec:
         quant_mode = kwargs.get("quant_mode", kwargs.get("quantMode", quant_mode))
         if quant_mode is None:
             quant_mode = 1
-        if int(quant_mode) == 1 and _is_arch22_platform():
+        if _quant_mode_int_any(quant_mode) == 1 and _is_arch22_platform():
             bundle = _load_case_npz(_resolve_case_name(kwargs))
             if bundle is not None:
                 return _inject_case_npz(cache, x, slot_mapping, bundle)
-        if _V2_quant_mode_int(quant_mode) in (3, 4):
+        if _quant_mode_int_any(quant_mode) in (3, 4):
             return _V2_make_slots(cache, x, slot_mapping)
 
         bs = int(np.prod(tuple(x.shape[:-1])))
-        num_slots = int(
-            np.prod(tuple(cache.shape[:3]))
-        )  # [blockNum, blockSize, 1, headDim]
+        if _quant_mode_int_any(quant_mode) in (5, 6) and np.ndim(cache) == 2:
+            num_slots = int(cache.shape[0])  # layout1: cache [N, rowStride]
+        else:
+            num_slots = int(
+                np.prod(tuple(cache.shape[:3]))
+            )  # [blockNum, blockSize, 1, headDim]
         if bs > num_slots:
             raise ValueError(
                 "kv_compress_epilog: bs (%d) must not exceed numSlots (%d)"

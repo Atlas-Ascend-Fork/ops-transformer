@@ -33,6 +33,21 @@ int64_t RoundUp(int64_t x, int64_t y)
     return CeilDiv(x, y) * y;
 }
 
+// HiF4 kernel 的 UB 占用（字节），与 kernel InitBuffer 逐项对应：
+//   HIFP4_ONE_GROUP_UB_BYTES * alignGroupNum            —— 与 group 数成正比的部分（含紧凑 scale 暂存）
+// + HIFP_QUE_DEPTH * 批内行数 * RoundUp(4*groupsPerRow, 32) —— 32B 行距的 scale 输出槽
+// + RoundUp(批内行数 * slot 元素字节, 32)               —— 有效 slot 表（TBuf slotBuf_）
+// + HIF4_SCALE_PACK_SLACK_BYTES                         —— 紧凑 scale 非对齐读的尾部预留
+static int64_t Hif4UbBytesOf(int64_t rowUbCap, int64_t groupsPerRow, int64_t slotElementBytes)
+{
+    const int64_t alignGroupNum = RoundUp(rowUbCap, HIF4_GROUP_ALIGN);
+    const int64_t rowCount = rowUbCap / groupsPerRow;
+    const int64_t scaleRowBytes = groupsPerRow * HIF_GROUP_SCALE_BYTES;
+    return HIFP4_ONE_GROUP_UB_BYTES * alignGroupNum +
+           HIFP_QUE_DEPTH * rowCount * RoundUp(scaleRowBytes, HIF_SCALE_ROW_ALIGN) +
+           RoundUp(rowCount * slotElementBytes, HIF_SCALE_ROW_ALIGN) + HIF4_SCALE_PACK_SLACK_BYTES;
+}
+
 ge::graphStatus KvCompressEpilogTilingArch35::GetPlatformInfo()
 {
     auto platformInfo = context_->GetPlatformInfo();
@@ -106,12 +121,13 @@ ge::graphStatus KvCompressEpilogTilingArch35::GetAttributes()
     if (attrQuantMode != nullptr) {
         quantMode_ = *attrQuantMode;
     }
-    // arch35 支持 quant_mode 0/1/2/3/4；其余取值（输入值）显式报错拦截
+    // arch35 支持 quant_mode 0/1/2/3/4/5/6；其余取值（输入值）显式报错拦截
     OP_CHECK_IF(
         quantMode_ != QUANT_MODE_GROUP_QUANT_BF16 && quantMode_ != QUANT_MODE_GROUP_QUANT_E8M0 &&
-            quantMode_ != QUANT_MODE_HIF8_FP4 && quantMode_ != QUANT_MODE_MXFP8 && quantMode_ != QUANT_MODE_MXFP4,
+            quantMode_ != QUANT_MODE_HIF8_FP4 && quantMode_ != QUANT_MODE_MXFP8 && quantMode_ != QUANT_MODE_MXFP4 &&
+            quantMode_ != QUANT_MODE_HIF4 && quantMode_ != QUANT_MODE_HIF8,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "quant_mode", std::to_string(quantMode_).c_str(),
-                                              "The value of attribute quant_mode must be 0, 1, 2, 3 or 4"),
+                                              "The value of attribute quant_mode must be 0, 1, 2, 3, 4, 5 or 6"),
         return ge::GRAPH_FAILED);
 
     // mode2(rope hifloat8 + nope FLOAT4_E2M1) 仅支持 16/32/64 的 per-group 量化粒度
@@ -130,8 +146,16 @@ ge::graphStatus KvCompressEpilogTilingArch35::GetAttributes()
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(quantMode_ == QUANT_MODE_MXFP4 && quantGroupSize_ != MXFP_GROUP_SIZE_16 &&
                     quantGroupSize_ != MXFP_GROUP_SIZE_32,
-                OP_LOGE(context_->GetNodeName(), "quant_group_size should be 16/32 when quant_mode==4, got %ld",
-                        quantGroupSize_),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    context_->GetNodeName(), "quant_group_size", std::to_string(quantGroupSize_).c_str(),
+                    "The value of attribute quant_group_size must be 16 or 32 when quant_mode is 4"),
+                return ge::GRAPH_FAILED);
+
+    // mode5(HiF4) 尾轴模板固定 64 元素/group
+    OP_CHECK_IF(quantMode_ == QUANT_MODE_HIF4 && quantGroupSize_ != HIF_GROUP_ELE_NUM,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    context_->GetNodeName(), "quant_group_size", std::to_string(quantGroupSize_).c_str(),
+                    "The value of attribute quant_group_size must be 64 when quant_mode is 5"),
                 return ge::GRAPH_FAILED);
 
     const bool* attrRoundScale = attrs->GetAttrPointer<bool>(ROUND_SCALE_ATTR_INDEX);
@@ -142,14 +166,15 @@ ge::graphStatus KvCompressEpilogTilingArch35::GetAttributes()
     auto scaleAttr = attrs->GetAttrPointer<float>(SCALE_ATTR_INDEX);
     scalesAttr_ = scaleAttr == nullptr ? 1.0f : *scaleAttr;
 
-    // mode3/4: x_scale 为保留参数，必须为 1.0
-    OP_CHECK_IF(IsMxfpMode() && scalesAttr_ != 1.0f,
-                OP_LOGE(context_->GetNodeName(), "x_scale is reserved and must be 1.0 when quant_mode==3/4, got %f",
-                        scalesAttr_),
-                return ge::GRAPH_FAILED);
+    // mode3/4/5: x_scale 为保留参数，必须为 1.0
+    OP_CHECK_IF(
+        (IsMxfpMode() || IsHif4Mode()) && scalesAttr_ != 1.0f,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "x_scale", std::to_string(scalesAttr_).c_str(),
+                                              "The value of attribute x_scale must be 1.0f when quant_mode is 3/4/5"),
+        return ge::GRAPH_FAILED);
 
-    OP_LOGI(context_->GetNodeName(), "quant_group_size: %ld quantMode_: %ld roundScale_: %ld", quantGroupSize_,
-            quantMode_, roundScale_);
+    OP_LOGI(context_->GetNodeName(), "quant_group_size: %ld quantMode_: %ld roundScale_: %ld x_scale: %f",
+            quantGroupSize_, quantMode_, roundScale_, scalesAttr_);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -189,20 +214,55 @@ ge::graphStatus KvCompressEpilogTilingArch35::ValidateShapes()
 
     if (IsMxfpMode()) {
         // mode3/4：全行量化，d ∈ (0, 8192] 且 d % quant_group_size == 0 且 d % 128 == 0（无 rope/nope 拆分）
-        OP_CHECK_IF(d_ <= 0, OP_LOGE(context_->GetNodeName(), "input x tail dimension must be positive, got %ld", d_),
+        OP_CHECK_IF(d_ <= 0,
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "x", std::to_string(d_).c_str(),
+                                                          "input x tail dimension must be positive"),
                     return ge::GRAPH_FAILED);
         OP_CHECK_IF(d_ > MXFP_D_LENGTH_MAX,
-                    OP_LOGE(context_->GetNodeName(), "input x tail dimension must not exceed 8192, got %ld", d_),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "x", std::to_string(d_).c_str(),
+                                                          "input x tail dimension must not exceed 8192"),
                     return ge::GRAPH_FAILED);
         OP_CHECK_IF(
             d_ % quantGroupSize_ != 0,
-            OP_LOGE(context_->GetNodeName(),
-                    "d %% quant_group_size should be 0 when quant_mode==3/4, got d=%ld group=%ld", d_, quantGroupSize_),
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                context_->GetNodeName(), "quant_group_size",
+                ("d is " + std::to_string(d_) + " and quant_group_size is " + std::to_string(quantGroupSize_)).c_str(),
+                "The value of attribute quant_group_size must divide the last dim of input x when quant_mode is 3/4"),
             return ge::GRAPH_FAILED);
-        OP_CHECK_IF(
-            d_ % MXFP_D_LENGTH_ALIGN != 0,
-            OP_LOGE(context_->GetNodeName(), "d should be a multiple of 128 when quant_mode==3/4, got d=%ld", d_),
-            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(d_ % MXFP_D_LENGTH_ALIGN != 0,
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "x", std::to_string(d_).c_str(),
+                                                          "d should be a multiple of 128 when quant_mode is 3/4"),
+                    return ge::GRAPH_FAILED);
+        return ge::GRAPH_SUCCESS;
+    }
+
+    if (IsHif4Mode()) {
+        // mode5：全行量化，d ∈ (0, 8192] 且 d % 64 == 0（尾轴模板以 64 元素（128B bf16）为组粒度）
+        OP_CHECK_IF(d_ <= 0,
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "x", std::to_string(d_).c_str(),
+                                                          "input x tail dimension must be positive"),
+                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(d_ > MXFP_D_LENGTH_MAX,
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "x", std::to_string(d_).c_str(),
+                                                          "input x tail dimension must not exceed 8192"),
+                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(d_ % HIF_GROUP_ELE_NUM != 0,
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "x", std::to_string(d_).c_str(),
+                                                          "d should be a multiple of 64 when quant_mode is 5"),
+                    return ge::GRAPH_FAILED);
+        return ge::GRAPH_SUCCESS;
+    }
+
+    if (IsHif8Mode()) {
+        // mode6：全行量化，d ∈ (0, 8192]
+        OP_CHECK_IF(d_ <= 0,
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "x", std::to_string(d_).c_str(),
+                                                          "input x tail dimension must be positive"),
+                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(d_ > MXFP_D_LENGTH_MAX,
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "x", std::to_string(d_).c_str(),
+                                                          "input x tail dimension must not exceed 8192"),
+                    return ge::GRAPH_FAILED);
         return ge::GRAPH_SUCCESS;
     }
 
@@ -233,18 +293,21 @@ ge::graphStatus KvCompressEpilogTilingArch35::ValidateShapes()
 
 ge::graphStatus KvCompressEpilogTilingArch35::ValidateDtypes()
 {
-    if (IsMxfpMode()) {
+    if (IsMxfpMode() || IsHif4Mode() || IsHif8Mode()) {
         auto cacheDesc = context_->GetInputDesc(KV_COMPRESS_CACHE_INPUT_INDEX);
         OP_CHECK_IF(cacheDesc == nullptr, OP_LOGE(context_->GetNodeName(), "get cache desc nullptr"),
                     return ge::GRAPH_FAILED);
         const ge::DataType cacheDtype = cacheDesc->GetDataType();
         const bool validMxFp8Dtype = cacheDtype == ge::DT_FLOAT8_E4M3FN || cacheDtype == ge::DT_FLOAT8_E5M2;
-        OP_CHECK_IF((quantMode_ == QUANT_MODE_MXFP8 && !validMxFp8Dtype) ||
-                        (quantMode_ == QUANT_MODE_MXFP4 && cacheDtype != ge::DT_UINT8),
-                    OP_LOGE(context_->GetNodeName(),
-                            "cache dtype does not match quant_mode, got quant_mode=%ld, cache dtype=%d", quantMode_,
-                            static_cast<int>(cacheDtype)),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            (quantMode_ == QUANT_MODE_MXFP8 && !validMxFp8Dtype) ||
+                ((quantMode_ == QUANT_MODE_MXFP4 || quantMode_ == QUANT_MODE_HIF4 || quantMode_ == QUANT_MODE_HIF8) &&
+                 cacheDtype != ge::DT_UINT8),
+            OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                context_->GetNodeName(), "cache", Ops::Base::ToString(cacheDtype).c_str(),
+                "The dtype of input cache must be FLOAT8_E4M3FN or FLOAT8_E5M2 when quant_mode is 3, and UINT8 "
+                "when quant_mode is 4, 5 or 6"),
+            return ge::GRAPH_FAILED);
         return ge::GRAPH_SUCCESS;
     }
 
@@ -356,10 +419,11 @@ ge::graphStatus KvCompressEpilogTilingArch35::GetMxfpCacheLayout()
     // 仅 logical shape 保留原始维度（与 legacy GetKvCacheLayout 的取法一致，全链路稳健）。
     const auto& cacheLogical = cacheShapePtr->GetShape();
     const int64_t cacheRank = static_cast<int64_t>(cacheLogical.GetDimNum());
-    OP_CHECK_IF(
-        cacheRank != MXFP_CACHE_RANK_2D && cacheRank != MXFP_CACHE_RANK_4D,
-        OP_LOGE(context_->GetNodeName(), "cache must be 2D or 4D when quant_mode==3/4, got rank %ld", cacheRank),
-        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(cacheRank != MXFP_CACHE_RANK_2D && cacheRank != MXFP_CACHE_RANK_4D,
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                    context_->GetNodeName(), "cache", std::to_string(cacheRank).c_str(),
+                    "The shape dim of input cache must be 2 or 4 when quant_mode is 3/4/5/6"),
+                return ge::GRAPH_FAILED);
 
     if (cacheRank == MXFP_CACHE_RANK_2D) {
         // layout1 平铺：cache [N, kvCacheCol]，slot 即行号，行落点 slot * kvCacheRowStride
@@ -386,7 +450,9 @@ ge::graphStatus KvCompressEpilogTilingArch35::GetMxfpCacheLayout()
         const int64_t blockNum = cacheLogical.GetDim(0);
         kvCacheBlockSize_ = cacheLogical.GetDim(1);
         OP_CHECK_IF(cacheLogical.GetDim(2) != CACHE_ONE_DIM_VALUE,
-                    OP_LOGE(context_->GetNodeName(), "layout2 cache dim2 must be 1, got %ld", cacheLogical.GetDim(2)),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        context_->GetNodeName(), "cache", Ops::Base::ToString(cacheLogical).c_str(),
+                        "The dim 2 (second-to-last) of input cache must be 1 when the cache is 4D"),
                     return ge::GRAPH_FAILED);
         kvCacheRowStride_ = cacheLogical.GetDim(MXFP_LAYOUT2_CACHE_COL_DIM);
         layout2CacheCol_ = kvCacheRowStride_;
@@ -402,8 +468,11 @@ ge::graphStatus KvCompressEpilogTilingArch35::GetMxfpCacheLayout()
     }
 
     OP_CHECK_IF(cacheRows_ <= 0 || kvCacheRowStride_ <= 0,
-                OP_LOGE(context_->GetNodeName(), "cache dimensions must be positive, got cacheRows=%ld, rowStride=%ld",
-                        cacheRows_, kvCacheRowStride_),
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "cache",
+                                                      ("cacheRows is " + std::to_string(cacheRows_) +
+                                                       " and rowStride is " + std::to_string(kvCacheRowStride_))
+                                                          .c_str(),
+                                                      "The dims of input cache must be positive"),
                 return ge::GRAPH_FAILED);
 
     OP_LOGI(context_->GetNodeName(),
@@ -432,17 +501,32 @@ ge::graphStatus KvCompressEpilogTilingArch35::DoMxfpTiling()
 
     if (layout_ == MXFP_LAYOUT_2) {
         OP_CHECK_IF(kvCacheRowStride_ < layout2TokenBundleSize_,
-                    OP_LOGE(context_->GetNodeName(), "layout2 cache row width must be at least %ld bytes, got %ld",
-                            layout2TokenBundleSize_, kvCacheRowStride_),
+                    OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+                        context_->GetNodeName(), "cache",
+                        ("cache row stride is " + std::to_string(kvCacheRowStride_) +
+                         " and the per-token bundle size is " + std::to_string(layout2TokenBundleSize_))
+                            .c_str(),
+                        "The row stride (headDim) of input cache must be greater than or equal to the per-token "
+                        "bundle size"),
                     return ge::GRAPH_FAILED);
         OP_CHECK_IF(kvCacheBlockStride_ < kvCacheBlockSize_ * kvCacheRowStride_,
-                    OP_LOGE(context_->GetNodeName(), "layout2 block_stride must be >= blockSize*cacheCol, got %ld",
-                            kvCacheBlockStride_),
+                    OP_LOGE_FOR_INVALID_STRIDE(context_->GetNodeName(), "cache",
+                                               ("block_stride is " + std::to_string(kvCacheBlockStride_) +
+                                                " with blockSize=" + std::to_string(kvCacheBlockSize_) +
+                                                " and headDim=" + std::to_string(kvCacheRowStride_))
+                                                   .c_str(),
+                                               ("block_stride must be greater than or equal to blockSize * headDim = " +
+                                                std::to_string(kvCacheBlockSize_ * kvCacheRowStride_))
+                                                   .c_str()),
                     return ge::GRAPH_FAILED);
     } else {
         OP_CHECK_IF(kvCacheRowStride_ < kvCacheCol_,
-                    OP_LOGE(context_->GetNodeName(), "cache row width must be at least %ld bytes, got %ld", kvCacheCol_,
-                            kvCacheRowStride_),
+                    OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+                        context_->GetNodeName(), "cache",
+                        ("cache row width is " + std::to_string(kvCacheRowStride_) +
+                         " and the required per-token length kvCacheCol is " + std::to_string(kvCacheCol_))
+                            .c_str(),
+                        "The row width (headDim) of input cache must be greater than or equal to kvCacheCol"),
                     return ge::GRAPH_FAILED);
     }
 
@@ -510,6 +594,12 @@ ge::graphStatus KvCompressEpilogTilingArch35::DoMxfpTiling()
 
 ge::graphStatus KvCompressEpilogTilingArch35::DoOpTiling()
 {
+    if (IsHif4Mode()) {
+        return DoHif4Tiling();
+    }
+    if (IsHif8Mode()) {
+        return DoHif8Tiling();
+    }
     if (IsMxfpMode()) {
         return DoMxfpTiling();
     }
@@ -659,13 +749,19 @@ void KvCompressEpilogTilingArch35::DumpTilingInfo()
     info << ", rowFactor: " << tilingData_.get_rowFactor();
     info << ", tailRowFactorOfFormerBlock: " << tilingData_.get_tailRowFactorOfFormerBlock();
     info << ", tailRowFactorOfTailBlock: " << tilingData_.get_tailRowFactorOfTailBlock();
-    if (tilingData_.get_quantMode() == QUANT_MODE_MXFP8 || tilingData_.get_quantMode() == QUANT_MODE_MXFP4) {
+    if (tilingData_.get_quantMode() == QUANT_MODE_MXFP8 || tilingData_.get_quantMode() == QUANT_MODE_MXFP4 ||
+        tilingData_.get_quantMode() == QUANT_MODE_HIF4 || tilingData_.get_quantMode() == QUANT_MODE_HIF8) {
         info << ", layout: " << tilingData_.get_layout();
         info << ", cacheRows: " << tilingData_.get_cacheRows();
         info << ", dataCol: " << tilingData_.get_dataCol();
         info << ", scaleBytes: " << tilingData_.get_scaleBytes();
         info << ", layout2TokenBundleSize: " << tilingData_.get_layout2TokenBundleSize();
         info << ", layout2CacheCol: " << tilingData_.get_layout2CacheCol();
+    }
+    if (tilingData_.get_quantMode() == QUANT_MODE_HIF4) {
+        info << ", alignGroupNum: " << tilingData_.get_alignGroupNum();
+        info << ", tailAlignGroupNumOfFormerBlock: " << tilingData_.get_tailAlignGroupNumOfFormerBlock();
+        info << ", tailAlignGroupNumOfTailBlock: " << tilingData_.get_tailAlignGroupNumOfTailBlock();
     }
 
     OP_LOGI(context_->GetNodeName(), "%s", info.str().c_str());
@@ -689,8 +785,283 @@ uint64_t KvCompressEpilogTilingArch35::GetTilingKey() const
     if (IsMxfpMode()) {
         return GetMxfpTilingKey();
     }
+    if (IsHif4Mode()) {
+        return GetHif4TilingKey();
+    }
+    if (IsHif8Mode()) {
+        return GetHif8TilingKey();
+    }
     // legacy mode 0/1/2 单一 tiling key; kernel 内按 tilingData->quantMode 运行时分支量化路径
     return 0UL;
+}
+
+bool KvCompressEpilogTilingArch35::IsHif4Mode() const
+{
+    return quantMode_ == QUANT_MODE_HIF4;
+}
+
+bool KvCompressEpilogTilingArch35::IsHif4SupportedSoc() const
+{
+    // hif4 指令仅 9201/9202 芯片支持，与 kernel 侧 __NPU_ARCH__ 宏裁剪一致；
+    // host 侧先行拦截，避免把 kernel 中不存在的 TilingKey(3000/3100) 下发给其他芯片
+    // 造成静默空跑。拿不到平台信息（单测桩场景）时不门控，由 kernel 侧宏裁剪兜底。
+    auto platformInfo = context_->GetPlatformInfo();
+    if (platformInfo == nullptr) {
+        return true;
+    }
+    auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
+    const NpuArch curArch = ascendcPlatform.GetCurNpuArch();
+    return curArch == NpuArch::DAV_9201 || curArch == NpuArch::DAV_9202;
+}
+
+ge::graphStatus KvCompressEpilogTilingArch35::DoHif4Tiling()
+{
+    OP_CHECK_IF(!IsHif4SupportedSoc(),
+                OP_LOGE(context_->GetNodeName(), "quant_mode==5 (hif4) is only supported on 9201/9202 chips"),
+                return ge::GRAPH_FAILED);
+
+    // cache 布局推导与 mode3/4 完全同构（2D → layout1 / 4D → layout2），直接复用
+    if (GetMxfpCacheLayout() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+
+    // 行格式参数（全行量化，无 rope/nope 拆分）：
+    //   行布局 [data d/2 字节][scale (d/64)*4 字节]，行内紧排，无 pad
+    //   dataCol = d/2（fp4 两元素一字节）；scaleBytes = scaleCol*4（每 group 一个 fp32 scale 槽位）
+    scaleCol_ = d_ / HIF_GROUP_ELE_NUM;
+    dataCol_ = d_ / 2;
+    scaleBytes_ = scaleCol_ * HIF_GROUP_SCALE_BYTES;
+    const int64_t concatCol = dataCol_ + scaleBytes_;
+    kvCacheCol_ = concatCol;
+    const int64_t padCol = 0;
+    layout2TokenBundleSize_ = dataCol_ + scaleBytes_;
+
+    if (layout_ == MXFP_LAYOUT_2) {
+        OP_CHECK_IF(kvCacheRowStride_ < layout2TokenBundleSize_,
+                    OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+                        context_->GetNodeName(), "cache",
+                        ("cache row stride is " + std::to_string(kvCacheRowStride_) +
+                         " and the per-token bundle size is " + std::to_string(layout2TokenBundleSize_))
+                            .c_str(),
+                        "The row stride (headDim) of input cache must be greater than or equal to the per-token "
+                        "bundle size"),
+                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(kvCacheBlockStride_ < kvCacheBlockSize_ * kvCacheRowStride_,
+                    OP_LOGE_FOR_INVALID_STRIDE(context_->GetNodeName(), "cache",
+                                               ("block_stride is " + std::to_string(kvCacheBlockStride_) +
+                                                " with blockSize=" + std::to_string(kvCacheBlockSize_) +
+                                                " and headDim=" + std::to_string(kvCacheRowStride_))
+                                                   .c_str(),
+                                               ("block_stride must be greater than or equal to blockSize * headDim = " +
+                                                std::to_string(kvCacheBlockSize_ * kvCacheRowStride_))
+                                                   .c_str()),
+                    return ge::GRAPH_FAILED);
+    } else {
+        OP_CHECK_IF(kvCacheRowStride_ < kvCacheCol_,
+                    OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+                        context_->GetNodeName(), "cache",
+                        ("cache row width is " + std::to_string(kvCacheRowStride_) +
+                         " and the required per-token length kvCacheCol is " + std::to_string(kvCacheCol_))
+                            .c_str(),
+                        "The row width (headDim) of input cache must be greater than or equal to kvCacheCol"),
+                    return ge::GRAPH_FAILED);
+    }
+
+    // 分核沿用 bs 切分公式（与 mxfp/legacy 一致）
+    rowOfFormerBlock_ = CeilDiv(bs_, static_cast<int64_t>(coreNum_));
+    usedCoreNums_ = static_cast<uint64_t>(std::min(CeilDiv(bs_, rowOfFormerBlock_), static_cast<int64_t>(coreNum_)));
+    rowOfTailBlock_ = bs_ - (static_cast<int64_t>(usedCoreNums_) - 1) * rowOfFormerBlock_;
+
+    // 优先保证整行 group 能参与量化（rowUbCap 为 groupsPerRow 整数倍），再保证 256 对齐后；
+    // 同时按 kernel InitBuffer 的精确 UB 记账校验（含 32B 行距 scale 输出槽与非对齐读预留）
+    const int64_t groupsPerRow = scaleCol_;
+    const int64_t slotElementBytes = slotMappingDtype_ == ge::DT_INT64 ? sizeof(int64_t) : sizeof(int32_t);
+    const int64_t ubAvailable = static_cast<int64_t>(ubSize_) - HIF4_RESERVED_UB_SIZE;
+    int64_t ubCap = ubAvailable > 0 ? ubAvailable / HIFP4_ONE_GROUP_UB_BYTES : 0;
+    int64_t rowUbCap = ubCap / groupsPerRow * groupsPerRow;
+    while (rowUbCap > 0 && (RoundUp(rowUbCap, HIF4_GROUP_ALIGN) > ubCap ||
+                            Hif4UbBytesOf(rowUbCap, groupsPerRow, slotElementBytes) > ubAvailable)) {
+        rowUbCap -= groupsPerRow;
+    }
+    alignGroupNum_ = RoundUp(rowUbCap, HIF4_GROUP_ALIGN);
+    rowFactor_ = rowUbCap / groupsPerRow;
+    OP_CHECK_IF(rowFactor_ <= 0,
+                OP_LOGE(context_->GetNodeName(), "UB is insufficient for one hif4 row, ubSize=%lu, d=%ld", ubSize_, d_),
+                return ge::GRAPH_FAILED);
+    rowLoopOfFormerBlock_ = CeilDiv(rowOfFormerBlock_, rowFactor_);
+    rowLoopOfTailBlock_ = CeilDiv(rowOfTailBlock_, rowFactor_);
+    // 尾批行数：整除记满批 rowFactor，非整除为余数（kernel RowsInLoop 据此取最后一批的实际行数）
+    tailRowFactorOfFormerBlock_ = rowOfFormerBlock_ % rowFactor_ == 0 ? rowFactor_ : rowOfFormerBlock_ % rowFactor_;
+    tailRowFactorOfTailBlock_ = rowOfTailBlock_ % rowFactor_ == 0 ? rowFactor_ : rowOfTailBlock_ % rowFactor_;
+    tailAlignGroupNumOfFormerBlock_ = RoundUp(tailRowFactorOfFormerBlock_ * groupsPerRow, HIF4_GROUP_ALIGN);
+    tailAlignGroupNumOfTailBlock_ = RoundUp(tailRowFactorOfTailBlock_ * groupsPerRow, HIF4_GROUP_ALIGN);
+
+    tilingData_.set_bs(bs_);
+    tilingData_.set_d(d_);
+    tilingData_.set_kvCacheCol(kvCacheCol_);
+    tilingData_.set_kvCacheRowStride(kvCacheRowStride_);
+    tilingData_.set_kvCacheBlockSize(kvCacheBlockSize_);
+    tilingData_.set_kvCacheBlockStride(kvCacheBlockStride_);
+    tilingData_.set_scaleCol(scaleCol_);
+    tilingData_.set_concatCol(concatCol);
+    tilingData_.set_quantMode(quantMode_);
+    tilingData_.set_roundScale(roundScale_);
+    tilingData_.set_perGroupSize(quantGroupSize_);
+    tilingData_.set_padCol(padCol);
+    tilingData_.set_rowOfFormerBlock(rowOfFormerBlock_);
+    tilingData_.set_rowOfTailBlock(rowOfTailBlock_);
+    tilingData_.set_rowLoopOfFormerBlock(rowLoopOfFormerBlock_);
+    tilingData_.set_rowLoopOfTailBlock(rowLoopOfTailBlock_);
+    tilingData_.set_rowFactor(rowFactor_);
+    tilingData_.set_tailRowFactorOfFormerBlock(tailRowFactorOfFormerBlock_);
+    tilingData_.set_tailRowFactorOfTailBlock(tailRowFactorOfTailBlock_);
+    tilingData_.set_usedCoreNum(static_cast<int64_t>(usedCoreNums_));
+    tilingData_.set_alignGroupNum(alignGroupNum_);
+    tilingData_.set_tailAlignGroupNumOfFormerBlock(tailAlignGroupNumOfFormerBlock_);
+    tilingData_.set_tailAlignGroupNumOfTailBlock(tailAlignGroupNumOfTailBlock_);
+    tilingData_.set_scalesAttr(scalesAttr_);
+    tilingData_.set_layout(layout_);
+    tilingData_.set_cacheRows(cacheRows_);
+    tilingData_.set_dataCol(dataCol_);
+    tilingData_.set_scaleBytes(scaleBytes_);
+    tilingData_.set_layout2TokenBundleSize(layout2TokenBundleSize_);
+    tilingData_.set_layout2CacheCol(layout2CacheCol_);
+
+    return ge::GRAPH_SUCCESS;
+}
+
+uint64_t KvCompressEpilogTilingArch35::GetHif4TilingKey() const
+{
+    // 百位区分布局（30xx=layout1 2D，31xx=layout2 4D）；个位预留。
+    // kernel 侧仅在 __NPU_ARCH__ == 9201/9202 时编译 3000/3100 分支。
+    return layout_ == MXFP_LAYOUT_2 ? 3100UL : 3000UL;
+}
+
+bool KvCompressEpilogTilingArch35::IsHif8Mode() const
+{
+    return quantMode_ == QUANT_MODE_HIF8;
+}
+
+ge::graphStatus KvCompressEpilogTilingArch35::DoHif8Tiling()
+{
+    // cache 布局推导与 mode3/4 完全同构（2D → layout1 / 4D → layout2），直接复用
+    if (GetMxfpCacheLayout() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+
+    // 行格式参数（全行静态量化，无 rope/nope 拆分、无 per-group scale）：
+    //   行布局 [data d 字节]（hif8 一元素一字节），行内紧排，无 pad、无 scale 段
+    //   整行共用 x_scale（来自属性 x_scale，经 tilingData.scalesAttr 下发 kernel）
+    scaleCol_ = 0;
+    dataCol_ = d_;
+    scaleBytes_ = 0;
+    const int64_t concatCol = dataCol_;
+    kvCacheCol_ = concatCol;
+    const int64_t padCol = 0;
+    layout2TokenBundleSize_ = dataCol_;
+
+    if (layout_ == MXFP_LAYOUT_2) {
+        OP_CHECK_IF(kvCacheRowStride_ < layout2TokenBundleSize_,
+                    OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+                        context_->GetNodeName(), "cache",
+                        ("cache row stride is " + std::to_string(kvCacheRowStride_) +
+                         " and the per-token bundle size is " + std::to_string(layout2TokenBundleSize_))
+                            .c_str(),
+                        "The row stride (headDim) of input cache must be greater than or equal to the per-token "
+                        "bundle size"),
+                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(kvCacheBlockStride_ < kvCacheBlockSize_ * kvCacheRowStride_,
+                    OP_LOGE_FOR_INVALID_STRIDE(context_->GetNodeName(), "cache",
+                                               ("block_stride is " + std::to_string(kvCacheBlockStride_) +
+                                                " with blockSize=" + std::to_string(kvCacheBlockSize_) +
+                                                " and headDim=" + std::to_string(kvCacheRowStride_))
+                                                   .c_str(),
+                                               ("block_stride must be greater than or equal to blockSize * headDim = " +
+                                                std::to_string(kvCacheBlockSize_ * kvCacheRowStride_))
+                                                   .c_str()),
+                    return ge::GRAPH_FAILED);
+    } else {
+        OP_CHECK_IF(kvCacheRowStride_ < kvCacheCol_,
+                    OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+                        context_->GetNodeName(), "cache",
+                        ("cache row width is " + std::to_string(kvCacheRowStride_) +
+                         " and the required per-token length kvCacheCol is " + std::to_string(kvCacheCol_))
+                            .c_str(),
+                        "The row width (headDim) of input cache must be greater than or equal to kvCacheCol"),
+                    return ge::GRAPH_FAILED);
+    }
+
+    // 分核沿用 bs 切分公式（与 mxfp/legacy 一致）
+    rowOfFormerBlock_ = CeilDiv(bs_, static_cast<int64_t>(coreNum_));
+    usedCoreNums_ = static_cast<uint64_t>(std::min(CeilDiv(bs_, rowOfFormerBlock_), static_cast<int64_t>(coreNum_)));
+    rowOfTailBlock_ = bs_ - (static_cast<int64_t>(usedCoreNums_) - 1) * rowOfFormerBlock_;
+
+    // slot_mapping 支持 int32/int64，按实际 dtype 记账；32B 对齐的尾部余量从保留区扣除
+    const int64_t slotElementBytes = slotMappingDtype_ == ge::DT_INT64 ? sizeof(int64_t) : sizeof(int32_t);
+    const int64_t singleRowBytes =
+        HIFP_QUE_DEPTH * (RoundUp(d_ * static_cast<int64_t>(sizeof(uint16_t)), HIF8_ROW_ALIGN) +
+                          RoundUp(d_ * static_cast<int64_t>(sizeof(uint8_t)), HIF8_ROW_ALIGN)) +
+        slotElementBytes;
+
+    int64_t rowFactor = 0;
+    int64_t low = 1;
+    int64_t high = rowOfFormerBlock_;
+    int64_t maxBytes = static_cast<int64_t>(ubSize_) - HIF8_RESERVED_UB_SIZE - HIF8_ROW_ALIGN;
+
+    while (low <= high) {
+        int64_t mid = low + (high - low) / 2;
+        if (mid * singleRowBytes <= maxBytes) {
+            rowFactor = mid;
+            low = mid + 1;
+        } else {
+            high = mid - 1;
+        }
+    }
+
+    OP_CHECK_IF(rowFactor == 0,
+                OP_LOGE(context_->GetNodeName(), "UB is insufficient for one hif8 row, ubSize=%lu, d=%ld", ubSize_, d_),
+                return ge::GRAPH_FAILED);
+    rowFactor_ = rowFactor;
+    rowLoopOfFormerBlock_ = CeilDiv(rowOfFormerBlock_, rowFactor_);
+    rowLoopOfTailBlock_ = CeilDiv(rowOfTailBlock_, rowFactor_);
+    tailRowFactorOfFormerBlock_ = rowOfFormerBlock_ % rowFactor_ == 0 ? rowFactor_ : rowOfFormerBlock_ % rowFactor_;
+    tailRowFactorOfTailBlock_ = rowOfTailBlock_ % rowFactor_ == 0 ? rowFactor_ : rowOfTailBlock_ % rowFactor_;
+
+    tilingData_.set_bs(bs_);
+    tilingData_.set_d(d_);
+    tilingData_.set_kvCacheCol(kvCacheCol_);
+    tilingData_.set_kvCacheRowStride(kvCacheRowStride_);
+    tilingData_.set_kvCacheBlockSize(kvCacheBlockSize_);
+    tilingData_.set_kvCacheBlockStride(kvCacheBlockStride_);
+    tilingData_.set_scaleCol(scaleCol_);
+    tilingData_.set_concatCol(concatCol);
+    tilingData_.set_quantMode(quantMode_);
+    tilingData_.set_roundScale(roundScale_);
+    tilingData_.set_perGroupSize(quantGroupSize_);
+    tilingData_.set_padCol(padCol);
+    tilingData_.set_rowOfFormerBlock(rowOfFormerBlock_);
+    tilingData_.set_rowOfTailBlock(rowOfTailBlock_);
+    tilingData_.set_rowLoopOfFormerBlock(rowLoopOfFormerBlock_);
+    tilingData_.set_rowLoopOfTailBlock(rowLoopOfTailBlock_);
+    tilingData_.set_rowFactor(rowFactor_);
+    tilingData_.set_tailRowFactorOfFormerBlock(tailRowFactorOfFormerBlock_);
+    tilingData_.set_tailRowFactorOfTailBlock(tailRowFactorOfTailBlock_);
+    tilingData_.set_usedCoreNum(static_cast<int64_t>(usedCoreNums_));
+    tilingData_.set_scalesAttr(scalesAttr_);
+    tilingData_.set_layout(layout_);
+    tilingData_.set_cacheRows(cacheRows_);
+    tilingData_.set_dataCol(dataCol_);
+    tilingData_.set_scaleBytes(scaleBytes_);
+    tilingData_.set_layout2TokenBundleSize(layout2TokenBundleSize_);
+    tilingData_.set_layout2CacheCol(layout2CacheCol_);
+
+    return ge::GRAPH_SUCCESS;
+}
+
+uint64_t KvCompressEpilogTilingArch35::GetHif8TilingKey() const
+{
+    // 百位区分布局（30xx=layout1 2D，31xx=layout2 4D）；个位预留。
+    return layout_ == MXFP_LAYOUT_2 ? 4100UL : 4000UL;
 }
 
 ge::graphStatus KvCompressEpilogTilingArch35::GetShapeAttrsInfo()

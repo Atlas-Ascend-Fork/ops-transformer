@@ -31,6 +31,10 @@ class KvCompressQuantMode(IntEnum):
     NOPE_ROPE_FP4_BF16 = (
         4  # 全行 packed MXFP4（E2M1 两元素一字节，共享指数 scale；主场景 group=16）
     )
+    # 对外字符串取枚举名小写："hifloat4" / "hifloat8"
+    # （全尾轴量化覆盖 nope+rope 整行，x 为 bf16，cache 为 uint8）。
+    HIFLOAT4 = 5  # 全尾轴 HiF4（packed E2M1），d 按 64 元素一组，每组一个 fp32 scale
+    HIFLOAT8 = 6  # 全尾轴 HiF8 静态量化（整行共用 x_scale，无 per-group scale 段）
 
 
 DEFAULT_QUANT_MODE = "fp8_e8m0"
@@ -89,7 +93,7 @@ class KvCompressEpilogOpBuilder(OpBuilder):
             round_scale=True,
             x_scale=1.0,
         ) -> None:
-            # mode 3/4 早失败校验（与 csrc TORCH_CHECK 同步；legacy mode 0/1/2 维持 v1 行为不在 meta 拦截）
+            # mode 3/4/5/6 早失败校验（与 csrc TORCH_CHECK 同步；legacy mode 0/1/2 维持 v1 行为不在 meta 拦截）
             mode = _resolve_quant_mode(quant_mode)
             if mode in (
                 KvCompressQuantMode.NOPE_ROPE_FP8_BF16,
@@ -139,6 +143,46 @@ class KvCompressEpilogOpBuilder(OpBuilder):
                 if slot_mapping.dtype not in (torch.int32, torch.int64):
                     raise ValueError(
                         "slot_mapping dtype should be int32 or int64 when quant_mode is 3/4, "
+                        f"but got {slot_mapping.dtype}"
+                    )
+            elif mode in (
+                KvCompressQuantMode.HIFLOAT4,
+                KvCompressQuantMode.HIFLOAT8,
+            ):
+                # mode 5/6：全尾轴量化（无 rope/nope 拆分），cache 固定 uint8，支持 2D 平铺 / 4D 分页
+                tail_dim = x.shape[-1]
+                if tail_dim <= 0 or tail_dim > 8192:
+                    raise ValueError(
+                        f"The last dim (d) of x should be in (0, 8192] when quant_mode is 5/6, but got {tail_dim}"
+                    )
+                if mode == KvCompressQuantMode.HIFLOAT4:
+                    if quant_group_size != 64:
+                        raise ValueError(
+                            f"quant_group_size should be 64 when quant_mode is 5, but got {quant_group_size}"
+                        )
+                    if tail_dim % 64 != 0:
+                        raise ValueError(
+                            f"The last dim (d) of x should be a multiple of 64 when quant_mode is 5, but got {tail_dim}"
+                        )
+                    if x_scale != 1.0:
+                        raise ValueError(
+                            f"x_scale is reserved and must be 1.0 when quant_mode is 5, but got {x_scale}"
+                        )
+                if cache.dim() not in (2, 4):
+                    raise ValueError(
+                        f"cache should be 2D (flat) or 4D (paged) when quant_mode is 5/6, but got {cache.dim()}-dim"
+                    )
+                if cache.dtype is not torch.uint8:
+                    raise ValueError(
+                        f"cache dtype should be uint8 when quant_mode is 5/6, but got {cache.dtype}"
+                    )
+                if x.dtype is not torch.bfloat16:
+                    raise ValueError(
+                        f"x dtype should be bfloat16 when quant_mode is 5/6, but got {x.dtype}"
+                    )
+                if slot_mapping.dtype not in (torch.int32, torch.int64):
+                    raise ValueError(
+                        "slot_mapping dtype should be int32 or int64 when quant_mode is 5/6, "
                         f"but got {slot_mapping.dtype}"
                     )
             return None

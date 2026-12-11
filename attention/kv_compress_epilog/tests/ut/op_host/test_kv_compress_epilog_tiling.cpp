@@ -232,12 +232,17 @@ TEST_F(KvCompressEpilogTiling, kv_compress_epilog_tiling_cache_dim2_not_one_reje
     ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
 }
 
-// ==================== mode 3/4 (MXFP8/MXFP4 全行量化) 用例 ====================
+// ==================== mode 3/4/5/6 全行量化用例 ====================
 // d=512: mode3 dataCol=512,scaleCol=16,concatCol=544,kvCacheCol=544
 //        mode4-g32 dataCol=256,scaleCol=16,concatCol=288,kvCacheCol=288
 //        mode4-g16 dataCol=256,scaleCol=32,concatCol=320,kvCacheCol=320
+//        mode5 dataCol=256,scaleCol=8(fp32),scaleBytes=32,concatCol=288
+//        mode6 dataCol=512,scaleCol=0,concatCol=512
+// mode5(HiF4) 仅 9201/9202 芯片支持，单测 SoC 需传 "Ascend960DT"(DAV_9201)；
+// 其余 arch35 用例仍用 "Ascend950"(DAV_3510)。
 static gert::TilingContextPara MakeMxfpPara(std::initializer_list<int64_t> cacheShape, ge::DataType cacheDtype,
-                                            int64_t mode, int64_t group, float xScale = 1.0f, int64_t d = 512)
+                                            int64_t mode, int64_t group, float xScale = 1.0f, int64_t d = 512,
+                                            const char* soc = "Ascend950")
 {
     const gert::StorageShape cacheStorageShape(cacheShape, cacheShape);
     return gert::TilingContextPara("KvCompressEpilog",
@@ -255,7 +260,7 @@ static gert::TilingContextPara MakeMxfpPara(std::initializer_list<int64_t> cache
                                        {"round_scale", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
                                        {"x_scale", Ops::Transformer::AnyValue::CreateFrom<float>(xScale)},
                                    },
-                                   &compileInfo, "Ascend950", compileInfo.coreNum, compileInfo.ubSize);
+                                   &compileInfo, soc, compileInfo.coreNum, compileInfo.ubSize);
 }
 
 // mode3 MXFP8-e4m3 layout1(2D): key=2000, workspace=32
@@ -682,5 +687,161 @@ TEST_F(KvCompressEpilogTiling, mxfp4_layout2_blockstride_unaligned_ok)
 TEST_F(KvCompressEpilogTiling, mxfp8_layout1_strided_row_too_narrow_rejected)
 {
     auto para = MakeMxfpStridedPara({2048, 544}, ge::DT_FLOAT8_E4M3FN, 3, 32, {512, 1});
+    ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+// ==================== mode 5 (HiF4 全尾轴量化) 用例 ====================
+// 行格式 [data d/2 B][scale (d/64)*4 B]，2D -> key 3000，4D -> key 3100；
+// 仅 9201/9202 支持，成功用例须用 "Ascend960DT"。
+
+// mode5 d=512 layout1(2D): dataCol=256 + scale(8*4)=32 -> concatCol=288, key=3000
+TEST_F(KvCompressEpilogTiling, hif4_layout1_key3000)
+{
+    auto para = MakeMxfpPara({2048, 288}, ge::DT_UINT8, 5, 64, 1.0f, 512, "Ascend960DT");
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS, 3000, "", {0});
+}
+
+// mode5 d=512 layout2(4D): [128,16,1,288], key=3100
+TEST_F(KvCompressEpilogTiling, hif4_layout2_key3100)
+{
+    auto para = MakeMxfpPara({128, 16, 1, 288}, ge::DT_UINT8, 5, 64, 1.0f, 512, "Ascend960DT");
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS, 3100, "", {0});
+}
+
+// mode5 最小尾轴 d=64（单 group）: concatCol = 32 + 4 = 36，key=3000
+TEST_F(KvCompressEpilogTiling, hif4_layout1_min_d64_ok)
+{
+    auto para = MakeMxfpPara({2048, 36}, ge::DT_UINT8, 5, 64, 1.0f, 64, "Ascend960DT");
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS, 3000, "", {0});
+}
+
+// (负) mode5 在非 9201/9202 芯片上（Ascend950, DAV_3510）报错
+TEST_F(KvCompressEpilogTiling, hif4_on_unsupported_soc_rejected)
+{
+    auto para = MakeMxfpPara({2048, 288}, ge::DT_UINT8, 5, 64, 1.0f, 512, "Ascend950");
+    ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+// (负) mode5 的 quant_group_size 必须为 64
+TEST_F(KvCompressEpilogTiling, hif4_group_not_64_rejected)
+{
+    auto para = MakeMxfpPara({2048, 288}, ge::DT_UINT8, 5, 32, 1.0f, 512, "Ascend960DT");
+    ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+// (负) mode5 的 d 须为 64 的倍数（d=520，520%64!=0）
+TEST_F(KvCompressEpilogTiling, hif4_d_not_multiple_of_64_rejected)
+{
+    auto para = MakeMxfpPara({2048, 292}, ge::DT_UINT8, 5, 64, 1.0f, 520, "Ascend960DT");
+    ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+// (负) mode5 的 d 上限 8192（d=8256）
+TEST_F(KvCompressEpilogTiling, hif4_d_exceed_8192_rejected)
+{
+    auto para = MakeMxfpPara({2048, 4644}, ge::DT_UINT8, 5, 64, 1.0f, 8256, "Ascend960DT");
+    ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+// (负) mode5 的 x_scale 为保留参数，必须为 1.0
+TEST_F(KvCompressEpilogTiling, hif4_xscale_not_one_rejected)
+{
+    auto para = MakeMxfpPara({2048, 288}, ge::DT_UINT8, 5, 64, 2.0f, 512, "Ascend960DT");
+    ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+// (负) mode5 的 cache 须为 uint8（fp8 报错）
+TEST_F(KvCompressEpilogTiling, hif4_fp8_cache_rejected)
+{
+    auto para = MakeMxfpPara({2048, 288}, ge::DT_FLOAT8_E4M3FN, 5, 64, 1.0f, 512, "Ascend960DT");
+    ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+// (负) mode5 layout1 行宽不足（287 < concatCol=288）
+TEST_F(KvCompressEpilogTiling, hif4_layout1_row_too_narrow_rejected)
+{
+    auto para = MakeMxfpPara({2048, 287}, ge::DT_UINT8, 5, 64, 1.0f, 512, "Ascend960DT");
+    ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+// (负) mode5 layout2 dim2 != 1
+TEST_F(KvCompressEpilogTiling, hif4_layout2_dim2_not_one_rejected)
+{
+    auto para = MakeMxfpPara({64, 16, 2, 288}, ge::DT_UINT8, 5, 64, 1.0f, 512, "Ascend960DT");
+    ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+// (负) mode5 cache rank=3 非法
+TEST_F(KvCompressEpilogTiling, hif4_cache_rank3_rejected)
+{
+    auto para = MakeMxfpPara({64, 16, 288}, ge::DT_UINT8, 5, 64, 1.0f, 512, "Ascend960DT");
+    ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+// ==================== mode 6 (HiF8 全尾轴静态量化) 用例 ====================
+// 行格式 [data d B]（无 scale 段），2D -> key 4000，4D -> key 4100；所有 arch35 芯片支持。
+// quant_group_size/round_scale 不生效，x_scale 为整行静态量化系数（可取任意值，含负值）。
+
+// mode6 d=512 layout1(2D): concatCol=d=512, key=4000；
+//       group=128（忽略）、x_scale=-2.0（负值、非 1.0 均应放行）用于验证不生效语义。
+TEST_F(KvCompressEpilogTiling, hif8_layout1_key4000_arbitrary_group_and_negative_xscale)
+{
+    auto para = MakeMxfpPara({2048, 512}, ge::DT_UINT8, 6, 128, -2.0f, 512, "Ascend950");
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS, 4000, "", {0});
+}
+
+// mode6 d=512 layout2(4D): [128,16,1,512], key=4100
+TEST_F(KvCompressEpilogTiling, hif8_layout2_key4100)
+{
+    auto para = MakeMxfpPara({128, 16, 1, 512}, ge::DT_UINT8, 6, 64, 1.0f, 512, "Ascend950");
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS, 4100, "", {0});
+}
+
+// mode6 d 无需 64 对齐（d=200）: concatCol=200, key=4000
+TEST_F(KvCompressEpilogTiling, hif8_d_not_64_aligned_ok)
+{
+    auto para = MakeMxfpPara({2048, 200}, ge::DT_UINT8, 6, 64, 3.5f, 200, "Ascend950");
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS, 4000, "", {0});
+}
+
+// mode6 d 上限 8192 成功: concatCol=8192, key=4000
+TEST_F(KvCompressEpilogTiling, hif8_d_max_8192_ok)
+{
+    auto para = MakeMxfpPara({2048, 8192}, ge::DT_UINT8, 6, 64, 1.0f, 8192, "Ascend950");
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS, 4000, "", {0});
+}
+
+// (负) mode6 的 d 上限 8192（d=8256）
+TEST_F(KvCompressEpilogTiling, hif8_d_exceed_8192_rejected)
+{
+    auto para = MakeMxfpPara({2048, 8256}, ge::DT_UINT8, 6, 64, 1.0f, 8256, "Ascend950");
+    ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+// (负) mode6 的 cache 须为 uint8（fp8 报错）
+TEST_F(KvCompressEpilogTiling, hif8_fp8_cache_rejected)
+{
+    auto para = MakeMxfpPara({2048, 512}, ge::DT_FLOAT8_E4M3FN, 6, 64, 1.0f, 512, "Ascend950");
+    ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+// (负) mode6 layout1 行宽不足（511 < d=512）
+TEST_F(KvCompressEpilogTiling, hif8_layout1_row_too_narrow_rejected)
+{
+    auto para = MakeMxfpPara({2048, 511}, ge::DT_UINT8, 6, 64, 1.0f, 512, "Ascend950");
+    ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+// (负) mode6 layout2 dim2 != 1
+TEST_F(KvCompressEpilogTiling, hif8_layout2_dim2_not_one_rejected)
+{
+    auto para = MakeMxfpPara({64, 16, 2, 512}, ge::DT_UINT8, 6, 64, 1.0f, 512, "Ascend950");
+    ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+// (负) mode6 cache rank=3 非法
+TEST_F(KvCompressEpilogTiling, hif8_cache_rank3_rejected)
+{
+    auto para = MakeMxfpPara({64, 16, 512}, ge::DT_UINT8, 6, 64, 1.0f, 512, "Ascend950");
     ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
 }
