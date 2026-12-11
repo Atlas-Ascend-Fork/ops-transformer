@@ -69,21 +69,23 @@ ge::graphStatus RopeGradRegBaseTilingClassBAB::DoOpTiling()
 {
     ubSize_ = aicoreParams_.ubSize;
     coreNum_ = aicoreParams_.numBlocks;
+    // The failing step has already logged its own error, so these logs only trace the failing step.
     ge::graphStatus status = SplitUb();
     if (status != ge::GRAPH_SUCCESS) {
-        OP_LOGE(context_->GetNodeName(), "SplitUb Failed.");
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "SplitUb failed.");
         return ge::GRAPH_FAILED;
     }
     SplitCore();
     if (blockNumB_ * blockNumS_ > coreNum_) {
-        OP_LOGE(context_->GetNodeName(), "split coreNum [%ld] larger than coreNum [%ld]", blockNumB_ * blockNumS_,
-                coreNum_);
+        OP_LOGE(context_->GetNodeName(),
+                "The core num %ld after split is larger than the platform core num %ld, which should not exceed it.",
+                blockNumB_ * blockNumS_, coreNum_);
         return ge::GRAPH_FAILED;
     }
-    OP_CHECK_IF(InitTilingData() != ge::GRAPH_SUCCESS, OP_LOGE(context_->GetNodeName(), "InitTilingData failed."),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(TilingReduce() != ge::GRAPH_SUCCESS, OP_LOGE(context_->GetNodeName(), "TilingReduce failed."),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(InitTilingData() != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "InitTilingData failed."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(TilingReduce() != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "TilingReduce failed."), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -139,7 +141,13 @@ ge::graphStatus RopeGradRegBaseTilingClassBAB::SplitUb()
                                 0;
     int64_t canLoadDNum = Ops::Base::FloorDiv(ubSize_ - overheadBytes, dAlign);
     if (canLoadDNum < MIN_UB_LOAD_D_NUM + MIN_UB_LOAD_D_NUM) {
-        OP_LOGE(context_->GetNodeName(), "ubSize_ can't load 10 d_, d_ = %ld.", d_);
+        // The failure is caused by the D axis of input dy, so it is reported as a user error with the shape.
+        std::string reasonMsg =
+            "The D axis of input dy is too large to load in UB: one line of D occupies " + std::to_string(dAlign) +
+            " bytes, and at least " + std::to_string(MIN_UB_LOAD_D_NUM + MIN_UB_LOAD_D_NUM) +
+            " lines should fit in the available UB size " + std::to_string(ubSize_ - overheadBytes) + " bytes";
+        std::string dyShapeStr = Ops::Base::ToString(dyShape_);
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "dy", dyShapeStr.c_str(), reasonMsg.c_str());
         return ge::GRAPH_FAILED;
     }
     canLoadDNum = canLoadDNum / MIN_UB_LOAD_D_NUM;
@@ -154,11 +162,11 @@ ge::graphStatus RopeGradRegBaseTilingClassBAB::SplitUb()
 
 void RopeGradRegBaseTilingClassBAB::PrintTilingData()
 {
-    OP_LOGI(context_->GetNodeName(),
-            "RopeGradRegBaseTilingBAB tilingData: useCoreNum is %ld,"
-            "B is %ld, S is %ld, D is %ld, N is %ld, blockNumB %ld,"
-            "blockFactorB_ is %ld, blockNumS %ld, blockFactorS is %ld, ubFactorS is %ld, ubFactorB is %ld,"
-            "ubLoopNumN is %ld, ubFactorN is %ld, ubTailFactorN is %ld, rotaryMode is %ld, tilingKey is %ld",
+    OP_LOGD(context_->GetNodeName(),
+            "RopeGradRegBaseTilingBAB tilingData: useCoreNum is %ld, "
+            "B is %ld, S is %ld, D is %ld, N is %ld, blockNumB %ld, "
+            "blockFactorB is %ld, blockNumS %ld, blockFactorS is %ld, ubFactorS is %ld, ubFactorB is %ld, "
+            "ubLoopNumN is %ld, ubFactorN is %ld, ubTailFactorN is %ld, rotaryMode is %ld, tilingKey is %lu",
             usedCoreNum_, tilingData_->ropeGradParams.b, tilingData_->ropeGradParams.s, tilingData_->ropeGradParams.d,
             tilingData_->ropeGradParams.n, tilingData_->ropeGradParams.blockNumB,
             tilingData_->ropeGradParams.blockFactorB, tilingData_->ropeGradParams.blockNumS,

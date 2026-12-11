@@ -83,8 +83,10 @@ void GetInputsInfo(const std::vector<ge::fusion::SubgraphInput>& subgraphInputs,
 bool GetNeedBackward(const std::unique_ptr<ge::fusion::MatchResult>& matchResult, bool& needBackward)
 {
     ge::fusion::NodeIo nodeIo;
-    if (matchResult->GetCapturedTensor(kCaptureTensorIdx, nodeIo) != ge::SUCCESS) {
-        OP_LOGE(kPassName, "Get captured RotaryMulGrad node failed.");
+    const auto getTensorRet = matchResult->GetCapturedTensor(kCaptureTensorIdx, nodeIo);
+    if (getTensorRet != ge::SUCCESS) {
+        OP_LOGE(kPassName, "Get the captured tensor of the RotaryMulGrad node failed, ret = %d.",
+                static_cast<int32_t>(getTensorRet));
         return false;
     }
     // Attr need_backward is optional with default true in the RotaryMulGrad IR.
@@ -151,8 +153,9 @@ ge::fusion::GraphUniqPtr RotaryMulGrad2RotaryPositionEmbeddingGradFusionPass::Re
 {
     OP_LOGD(kPassName, "Enter Replacement for RotaryMulGrad2RotaryPositionEmbeddingGradFusionPass.");
     std::vector<ge::fusion::SubgraphInput> subgraphInputs;
-    if (matchResult->ToSubgraphBoundary()->GetAllInputs(subgraphInputs) != ge::SUCCESS) {
-        OP_LOGE(kPassName, "Get subgraph inputs failed in Replacement.");
+    const auto getInputsRet = matchResult->ToSubgraphBoundary()->GetAllInputs(subgraphInputs);
+    if (getInputsRet != ge::SUCCESS) {
+        OP_LOGE(kPassName, "Get subgraph inputs failed in Replacement, ret = %d.", static_cast<int32_t>(getInputsRet));
         return nullptr;
     }
     if (subgraphInputs.size() != kInputNum) {
@@ -170,7 +173,8 @@ ge::fusion::GraphUniqPtr RotaryMulGrad2RotaryPositionEmbeddingGradFusionPass::Re
     std::vector<ge::Format> inputFormats;
     GetInputsInfo(subgraphInputs, inputShapes, inputDtypes, inputFormats);
     if (inputShapes.size() != kInputNum) {
-        OP_LOGE(kPassName, "Get inputs info failed in Replacement.");
+        OP_LOGE(kPassName, "Get the info of %zu subgraph inputs failed in Replacement, only %zu inputs obtained.",
+                subgraphInputs.size(), inputShapes.size());
         return nullptr;
     }
 
@@ -196,8 +200,9 @@ ge::fusion::GraphUniqPtr RotaryMulGrad2RotaryPositionEmbeddingGradFusionPass::Re
     }
     std::vector<ge::Shape> inferShapes = {inputShapes[kXIdx], inputShapes[kCosIdx], inputShapes[kSinIdx],
                                           inputShapes[kDyIdx]};
-    if (ge::GeUtils::InferShape(*replaceGraph, inferShapes) != ge::SUCCESS) {
-        OP_LOGE(kPassName, "InferShape for replacement graph failed.");
+    const auto inferShapeRet = ge::GeUtils::InferShape(*replaceGraph, inferShapes);
+    if (inferShapeRet != ge::SUCCESS) {
+        OP_LOGE(kPassName, "InferShape for replacement graph failed, ret = %d.", static_cast<int32_t>(inferShapeRet));
         return nullptr;
     }
     return replaceGraph;

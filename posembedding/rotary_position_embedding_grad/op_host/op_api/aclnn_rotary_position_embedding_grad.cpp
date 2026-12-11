@@ -29,6 +29,13 @@ using namespace op;
 extern "C" {
 #endif
 
+// CHECK_RET only logs "Check <condition> failed.", which does not name the failed step or the return code.
+// LogCheckStep logs the failed step and the return code; the caller keeps the check inline and returns the same code.
+static void LogCheckStep(const char* step, aclnnStatus status)
+{
+    OP_LOGE_WITHOUT_REPORT(static_cast<int32_t>(status), "%s failed, ret is %d.", step, static_cast<int32_t>(status));
+}
+
 namespace {
 
 static const std::initializer_list<op::DataType> DTYPE_SUPPORT_LIST = {DataType::DT_FLOAT16, DataType::DT_FLOAT,
@@ -99,28 +106,35 @@ static aclnnStatus CheckShape(const aclTensor* dy, const aclTensor* cos, const a
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (cosShape != sinShape) {
-        OP_LOGE_WITH_INVALID_INPUT_SHAPE("RotaryPositionEmbeddingGrad", 2, op::ToString(sinShape).GetString(),
-                                         op::ToString(cosShape).GetString());
+        // The failures below are caused by the input shapes, so they are reported with the parameter names.
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+            "RotaryPositionEmbeddingGrad", "cos and sin",
+            std::string(op::ToString(cosShape).GetString()) + " and " + std::string(op::ToString(sinShape).GetString()),
+            "The shapes of input cos and sin should be the same");
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (cosShape.GetDimNum() != dyRank) {
-        OP_LOGE_WITH_INVALID_INPUT_SHAPE("RotaryPositionEmbeddingGrad", 1, op::ToString(cosShape).GetString(),
-                                         "the same rank as dy " + std::string(op::ToString(dyShape).GetString()));
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+            "RotaryPositionEmbeddingGrad", "cos and dy",
+            std::string(op::ToString(cosShape).GetString()) + " and " + std::string(op::ToString(dyShape).GetString()),
+            "The rank of input cos should be the same as the rank of input dy");
         return ACLNN_ERR_PARAM_INVALID;
     }
     const auto lastDim = dyRank - 1;
     if (cosShape.GetDim(lastDim) != dyShape.GetDim(lastDim)) {
-        OP_LOGE_WITH_INVALID_INPUT_SHAPE(
-            "RotaryPositionEmbeddingGrad", 1, op::ToString(cosShape).GetString(),
-            "the same D dimension as dy " + std::string(op::ToString(dyShape).GetString()));
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+            "RotaryPositionEmbeddingGrad", "cos and dy",
+            std::string(op::ToString(cosShape).GetString()) + " and " + std::string(op::ToString(dyShape).GetString()),
+            "The last dim of input cos should be the same as the last dim of input dy");
         return ACLNN_ERR_PARAM_INVALID;
     }
     for (size_t index = 0; index < lastDim; ++index) {
         if (cosShape.GetDim(index) != 1 && cosShape.GetDim(index) != dyShape.GetDim(index)) {
-            OP_LOGE_WITH_INVALID_INPUT_SHAPE(
-                "RotaryPositionEmbeddingGrad", 1, op::ToString(cosShape).GetString(),
-                "each non-last dimension equal to 1 or the corresponding dimension of dy " +
-                    std::string(op::ToString(dyShape).GetString()));
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                "RotaryPositionEmbeddingGrad", "cos and dy",
+                std::string(op::ToString(cosShape).GetString()) + " and " +
+                    std::string(op::ToString(dyShape).GetString()),
+                "Each dim of input cos except the last should be 1 or the same as the corresponding dim of dy");
             return ACLNN_ERR_PARAM_INVALID;
         }
     }
@@ -169,13 +183,25 @@ static aclnnStatus ValidateParams(const aclTensor* dy, const aclTensor* cos, con
     // 全部校验仅 regbase（950/960）生效；910B/910_93 保持 master autogen 行为（无首段 shape 校验）
     if (Ops::Transformer::AclnnUtil::IsRegbase()) {
         ret = CheckDtype(dy, cos, sin, x, dx, dcos, dsin);
-        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        if (ret != ACLNN_SUCCESS) {
+            LogCheckStep("CheckDtype", ret);
+            return ret;
+        }
         ret = CheckFormat(dy, cos, sin, x, dx, dcos, dsin);
-        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        if (ret != ACLNN_SUCCESS) {
+            LogCheckStep("CheckFormat", ret);
+            return ret;
+        }
         ret = CheckModeRange(mode);
-        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        if (ret != ACLNN_SUCCESS) {
+            LogCheckStep("CheckModeRange", ret);
+            return ret;
+        }
         ret = CheckShape(dy, cos, sin, x, dx, dcos, dsin);
-        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        if (ret != ACLNN_SUCCESS) {
+            LogCheckStep("CheckShape", ret);
+            return ret;
+        }
     }
     return ACLNN_SUCCESS;
 }
@@ -189,14 +215,29 @@ static aclnnStatus RotaryPositionEmbeddingGradCommonProcess(const aclTensor* dy,
     const aclTensor* cosProcessed = cos;
     const aclTensor* sinProcessed = sin;
     const aclTensor* xProcessed = x;
-    CHECK_RET(TensorContiguousProcess(dyProcessed, executor), ACLNN_ERR_INNER_NULLPTR);
-    CHECK_RET(TensorContiguousProcess(cosProcessed, executor), ACLNN_ERR_INNER_NULLPTR);
-    CHECK_RET(TensorContiguousProcess(sinProcessed, executor), ACLNN_ERR_INNER_NULLPTR);
-    CHECK_RET(TensorContiguousProcess(xProcessed, executor), ACLNN_ERR_INNER_NULLPTR);
+    if (!TensorContiguousProcess(dyProcessed, executor)) {
+        LogCheckStep("copying input dy to a contiguous tensor", ACLNN_ERR_INNER_NULLPTR);
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
+    if (!TensorContiguousProcess(cosProcessed, executor)) {
+        LogCheckStep("copying input cos to a contiguous tensor", ACLNN_ERR_INNER_NULLPTR);
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
+    if (!TensorContiguousProcess(sinProcessed, executor)) {
+        LogCheckStep("copying input sin to a contiguous tensor", ACLNN_ERR_INNER_NULLPTR);
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
+    if (!TensorContiguousProcess(xProcessed, executor)) {
+        LogCheckStep("copying input x to a contiguous tensor", ACLNN_ERR_INNER_NULLPTR);
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
 
     auto result =
         l0op::RotaryPositionEmbeddingGrad(dyProcessed, cosProcessed, sinProcessed, xProcessed, mode, executor);
-    CHECK_RET(result[0] != nullptr && result[1] != nullptr && result[2] != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    if (result[0] == nullptr || result[1] == nullptr || result[2] == nullptr) {
+        LogCheckStep("building the launch of RotaryPositionEmbeddingGrad", ACLNN_ERR_INNER_NULLPTR);
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
 
     // 直接 ViewCopy 进输出 view：非连续输出按 stride 正确写回。
     // x 缺席时 dcos/dsin 无意义（proto 契约），调用方传空占位符，跳过回写。
@@ -204,7 +245,11 @@ static aclnnStatus RotaryPositionEmbeddingGradCommonProcess(const aclTensor* dy,
     size_t outputNum = (x == nullptr) ? 1 : 3;
     for (size_t i = 0; i < outputNum; i++) {
         auto viewCopyResult = l0op::ViewCopy(result[i], outputs[i], executor);
-        CHECK_RET(viewCopyResult != nullptr, ACLNN_ERR_INNER_NULLPTR);
+        if (viewCopyResult == nullptr) {
+            std::string step = "copying the result to the output with index " + std::to_string(i);
+            LogCheckStep(step.c_str(), ACLNN_ERR_INNER_NULLPTR);
+            return ACLNN_ERR_INNER_NULLPTR;
+        }
     }
     return ACLNN_SUCCESS;
 }
@@ -221,7 +266,10 @@ aclnnStatus aclnnRotaryPositionEmbeddingGradGetWorkspaceSize(const aclTensor* dy
                    DFX_OUT(dxOut, dcosOut, dsinOut));
 
     auto uniqueExecutor = CREATE_EXECUTOR();
-    CHECK_RET(uniqueExecutor.get() != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
+    if (uniqueExecutor.get() == nullptr) {
+        LogCheckStep("creating the op executor", ACLNN_ERR_INNER_CREATE_EXECUTOR);
+        return ACLNN_ERR_INNER_CREATE_EXECUTOR;
+    }
 
     OP_CHECK_NULL(dy, return ACLNN_ERR_PARAM_NULLPTR);
     OP_CHECK_NULL(cos, return ACLNN_ERR_PARAM_NULLPTR);
@@ -232,12 +280,18 @@ aclnnStatus aclnnRotaryPositionEmbeddingGradGetWorkspaceSize(const aclTensor* dy
 
     if (Ops::Transformer::AclnnUtil::IsRegbase()) {
         auto ret = ValidateParams(dy, cos, sin, xOptional, mode, dxOut, dcosOut, dsinOut);
-        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        if (ret != ACLNN_SUCCESS) {
+            LogCheckStep("ValidateParams", ret);
+            return ret;
+        }
     }
 
     auto ret = RotaryPositionEmbeddingGradCommonProcess(dy, cos, sin, xOptional, mode, dxOut, dcosOut, dsinOut,
                                                         uniqueExecutor.get());
-    CHECK_RET(ret == ACLNN_SUCCESS, ret);
+    if (ret != ACLNN_SUCCESS) {
+        LogCheckStep("RotaryPositionEmbeddingGradCommonProcess", ret);
+        return ret;
+    }
 
     *workspaceSize = uniqueExecutor->GetWorkspaceSize();
     uniqueExecutor.ReleaseTo(executor);

@@ -347,18 +347,33 @@ aclnnStatus aclnnRotaryPositionEmbeddingGrad(
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td>传入的dy、cos、sin、xOptional和输出dxOut、dcosOut、dsinOut的数据类型或格式不在支持的范围内，或shape不满足约束说明章节中的条件；以及其他非法入参。</td>
+      <td>传入的dy、cos、sin、xOptional和输出dxOut、dcosOut、dsinOut的数据类型或格式不在支持的范围内。</td>
     </tr>
     <tr>
-      <td rowspan="2">ACLNN_ERR_INNER_TILING_ERROR</td>
-      <td rowspan="2">561002</td>
+      <td>ACLNN_ERR_PARAM_INVALID</td>
+      <td>161002</td>
+      <td>传入的dy、cos、sin、xOptional和输出dxOut、dcosOut、dsinOut的shape或rank关系不匹配（如cos与sin同形、cos与dy同rank、末维一致、非末维广播，以及dx、dcos、dsin、x与输入同形等）。</td>
+    </tr>
+    <tr>
+      <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+      <td>561002</td>
       <td>传入的mode参数不在0、1、2、3范围内。</td>
     </tr>
     <tr>
-      <td>传入的输入dy、cos、sin、xOptional和输出dxOut、dcosOut、dsinOut的数据类型和格式不在支持的范围内。</td>
+      <td>ACLNN_ERR_INNER_NULLPTR</td>
+      <td>561103</td>
+      <td>传入参数不满足约束说明章节中的其它约束（如D轴大小、UB容量、当前平台不支持的mode等），该类校验在tiling等后续阶段完成。</td>
     </tr>
   </tbody>
   </table>
+
+  <!-- npu="950" id12 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：第一段接口完成空指针、数据类型、数据格式、shape/rank 与 mode 校验；数据类型/格式/shape 失败返回 161002，mode 越界返回 561002。
+  <!-- end id12 -->
+
+  <!-- npu="A3,910b" id13 -->
+  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：第一段接口仅校验空指针；数据类型、数据格式由框架 OpDef 校验（失败返回 161002），shape/rank/广播关系及 mode 等约束在 tiling 等后续阶段校验，失败返回 561103。
+  <!-- end id13 -->
 
 ## aclnnRotaryPositionEmbeddingGrad
 

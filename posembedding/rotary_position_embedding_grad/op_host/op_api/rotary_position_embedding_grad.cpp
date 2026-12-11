@@ -40,13 +40,15 @@ const std::array<const aclTensor*, 3> RotaryPositionEmbeddingGrad(const aclTenso
     auto ret =
         INFER_SHAPE(RotaryPositionEmbeddingGrad, OP_INPUT(dy, cos, sin, x), OP_OUTPUT(dx, dcos, dsin), OP_ATTR(mode));
     if (ret != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "RotaryPositionEmbeddingGrad InferShape failed.");
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "RotaryPositionEmbeddingGrad InferShape failed, ret is %d.",
+                static_cast<int32_t>(ret));
         return {nullptr, nullptr, nullptr};
     }
     ret = ADD_TO_LAUNCHER_LIST_AICORE(RotaryPositionEmbeddingGrad, OP_INPUT(dy, cos, sin, x), OP_OUTPUT(dx, dcos, dsin),
                                       OP_ATTR(mode));
     if (ret != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "RotaryPositionEmbeddingGrad launch kernel failed.");
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "RotaryPositionEmbeddingGrad launch kernel failed, ret is %d.",
+                static_cast<int32_t>(ret));
         return {nullptr, nullptr, nullptr};
     }
     return {dx, dcos, dsin};

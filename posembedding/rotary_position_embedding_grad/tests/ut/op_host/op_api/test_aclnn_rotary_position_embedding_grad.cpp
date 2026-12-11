@@ -173,3 +173,172 @@ TEST_F(l2_rotary_position_embedding_grad_regbase_test, rotary_position_embedding
     aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
     EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
 }
+
+// ---- regbase（Ascend950）首段入参校验补充用例 ----
+
+TEST_F(l2_rotary_position_embedding_grad_regbase_test, rotary_position_embedding_grad_cos_bad_dtype)
+{
+    auto dy = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto cos = TensorDesc({1, 1, 1, 64}, ACL_INT8, ACL_FORMAT_ND);
+    auto sin = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto dx = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto dcos = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto dsin = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnRotaryPositionEmbeddingGrad, INPUT(dy, cos, sin, nullptr, 0), OUTPUT(dx, dcos, dsin));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(l2_rotary_position_embedding_grad_regbase_test, rotary_position_embedding_grad_dtype_mismatch)
+{
+    auto dy = TensorDesc({8, 1, 1, 64}, ACL_FLOAT16, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto cos = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto sin = TensorDesc({1, 1, 1, 64}, ACL_FLOAT16, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto dx = TensorDesc({8, 1, 1, 64}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto dcos = TensorDesc({1, 1, 1, 64}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto dsin = TensorDesc({1, 1, 1, 64}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnRotaryPositionEmbeddingGrad, INPUT(dy, cos, sin, nullptr, 0), OUTPUT(dx, dcos, dsin));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(l2_rotary_position_embedding_grad_regbase_test, rotary_position_embedding_grad_cos_bad_format)
+{
+    auto dy = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto cos = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_FRACTAL_NZ);
+    auto sin = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto dx = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto dcos = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto dsin = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnRotaryPositionEmbeddingGrad, INPUT(dy, cos, sin, nullptr, 0), OUTPUT(dx, dcos, dsin));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(l2_rotary_position_embedding_grad_regbase_test, rotary_position_embedding_grad_cos_sin_mismatch)
+{
+    auto dy = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto cos = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto sin = TensorDesc({1, 1, 1, 32}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto dx = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto dcos = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto dsin = TensorDesc({1, 1, 1, 32}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnRotaryPositionEmbeddingGrad, INPUT(dy, cos, sin, nullptr, 0), OUTPUT(dx, dcos, dsin));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(l2_rotary_position_embedding_grad_regbase_test, rotary_position_embedding_grad_rank_mismatch)
+{
+    auto dy = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto cos = TensorDesc({1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto sin = TensorDesc({1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto dx = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto dcos = TensorDesc({1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto dsin = TensorDesc({1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnRotaryPositionEmbeddingGrad, INPUT(dy, cos, sin, nullptr, 0), OUTPUT(dx, dcos, dsin));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(l2_rotary_position_embedding_grad_regbase_test, rotary_position_embedding_grad_broadcast_violation)
+{
+    auto dy = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto cos = TensorDesc({1, 2, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto sin = TensorDesc({1, 2, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto dx = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto dcos = TensorDesc({1, 2, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto dsin = TensorDesc({1, 2, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnRotaryPositionEmbeddingGrad, INPUT(dy, cos, sin, nullptr, 0), OUTPUT(dx, dcos, dsin));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(l2_rotary_position_embedding_grad_regbase_test, rotary_position_embedding_grad_dx_mismatch)
+{
+    auto dy = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto cos = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto sin = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto dx = TensorDesc({8, 1, 1, 32}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto dcos = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto dsin = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnRotaryPositionEmbeddingGrad, INPUT(dy, cos, sin, nullptr, 0), OUTPUT(dx, dcos, dsin));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(l2_rotary_position_embedding_grad_regbase_test, rotary_position_embedding_grad_dcos_mismatch)
+{
+    auto dy = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto cos = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto sin = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto x = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto dx = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto dcos = TensorDesc({1, 1, 1, 32}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto dsin = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnRotaryPositionEmbeddingGrad, INPUT(dy, cos, sin, x, 0), OUTPUT(dx, dcos, dsin));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(l2_rotary_position_embedding_grad_regbase_test, rotary_position_embedding_grad_dsin_mismatch)
+{
+    auto dy = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto cos = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto sin = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto x = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto dx = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto dcos = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto dsin = TensorDesc({1, 1, 1, 32}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnRotaryPositionEmbeddingGrad, INPUT(dy, cos, sin, x, 0), OUTPUT(dx, dcos, dsin));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(l2_rotary_position_embedding_grad_regbase_test, rotary_position_embedding_grad_x_mismatch)
+{
+    auto dy = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto cos = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto sin = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto x = TensorDesc({8, 1, 1, 32}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto dx = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto dcos = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto dsin = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnRotaryPositionEmbeddingGrad, INPUT(dy, cos, sin, x, 0), OUTPUT(dx, dcos, dsin));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(l2_rotary_position_embedding_grad_regbase_test, rotary_position_embedding_grad_dcos_nullptr)
+{
+    auto dy = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto cos = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto sin = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
+    auto dx = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto dsin = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnRotaryPositionEmbeddingGrad, INPUT(dy, cos, sin, nullptr, 0), OUTPUT(dx, nullptr, dsin));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_NULLPTR);
+}

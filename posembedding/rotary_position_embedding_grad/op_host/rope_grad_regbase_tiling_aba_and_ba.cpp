@@ -136,10 +136,15 @@ ge::graphStatus RopeGradRegBaseTilingClassABAAndBA::ComputeUbFactor()
         // 非 A5：master 算式
         numOfDAvailable = Ops::Base::FloorDiv(static_cast<int64_t>(aicoreParams_.ubSize), UB_FACTOR * dSize);
     }
-    OP_CHECK_IF(numOfDAvailable < ubFactorB_ + 1,
-                OP_LOGE(context_, "D is too big to load in ub, ubSize is %ld bytes, loading requires %ld bytes.",
-                        static_cast<int64_t>(aicoreParams_.ubSize), UB_FACTOR * dSize * (ubFactorB_ + 1)),
-                return ge::GRAPH_FAILED);
+    if (numOfDAvailable < ubFactorB_ + 1) {
+        // The failure is caused by the D axis of input dy, so it is reported as a user error with the shape.
+        std::string reasonMsg = "The D axis of input dy is too large to load in UB: loading requires " +
+                                std::to_string(UB_FACTOR * dSize * (ubFactorB_ + 1)) + " bytes, but the UB size is " +
+                                std::to_string(aicoreParams_.ubSize) + " bytes";
+        std::string dyShapeStr = Ops::Base::ToString(dyShape_);
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "dy", dyShapeStr.c_str(), reasonMsg.c_str());
+        return ge::GRAPH_FAILED;
+    }
 
     ubFactorS_ = std::min(blockFactorS_, Ops::Base::FloorDiv(numOfDAvailable, ubFactorB_ + 1));
     ubFactorS_ = std::min(ubFactorS_, MAX_COPY_BLOCK_COUNT / dSplitCoef);
@@ -184,11 +189,11 @@ void RopeGradRegBaseTilingClassABAAndBA::SetTilingData()
     tilingData_->ropeGradParams.rotaryMode = static_cast<int64_t>(rotaryMode_);
     tilingData_->dCosFlag = dCosFlag_;
 
-    OP_LOGI(context_->GetNodeName(),
+    OP_LOGD(context_->GetNodeName(),
             "RopeGradRegBaseTilingClassABAAndBA tilingData: "
-            "B is %ld, S is %ld, D is %ld, N is %ld, blockNumB %ld, blockFactorB_ is %ld, "
-            "blockNumS %ld, blockFactorS is %ld, ubFactorS is %ld, ubFactorB is %ld,"
-            "ubLoopNumN is %ld, ubFactorN is %ld, ubTailFactorN is %ld, rotaryMode is %ld, tilingKey is %ld,"
+            "B is %ld, S is %ld, D is %ld, N is %ld, blockNumB %ld, blockFactorB is %ld, "
+            "blockNumS %ld, blockFactorS is %ld, ubFactorS is %ld, ubFactorB is %ld, "
+            "ubLoopNumN is %ld, ubFactorN is %ld, ubTailFactorN is %ld, rotaryMode is %ld, tilingKey is %lu, "
             "usedCoreNum is %ld.",
             tilingData_->ropeGradParams.b, tilingData_->ropeGradParams.s, tilingData_->ropeGradParams.d,
             tilingData_->ropeGradParams.n, tilingData_->ropeGradParams.blockNumB,
@@ -201,14 +206,16 @@ void RopeGradRegBaseTilingClassABAAndBA::SetTilingData()
 
 ge::graphStatus RopeGradRegBaseTilingClassABAAndBA::DoOpTiling()
 {
-    OP_CHECK_IF(SplitCore() != ge::GRAPH_SUCCESS, OP_LOGE(context_->GetNodeName(), "failed to split core."),
-                return ge::GRAPH_FAILED);
+    // The failing step has already logged its own error, so these logs only trace the failing step.
+    OP_CHECK_IF(SplitCore() != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "failed to split core."), return ge::GRAPH_FAILED);
     OP_CHECK_IF(ComputeUbFactor() != ge::GRAPH_SUCCESS,
-                OP_LOGE(context_->GetNodeName(), "failed to compute ub factor."), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(InitTilingData() != ge::GRAPH_SUCCESS, OP_LOGE(context_->GetNodeName(), "InitTilingData failed."),
+                OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "failed to compute ub factor."),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF(TilingReduce() != ge::GRAPH_SUCCESS, OP_LOGE(context_->GetNodeName(), "TilingReduce failed."),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(InitTilingData() != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "InitTilingData failed."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(TilingReduce() != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "TilingReduce failed."), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 

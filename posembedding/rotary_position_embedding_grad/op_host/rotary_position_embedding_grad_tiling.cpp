@@ -52,7 +52,7 @@ ge::graphStatus RotaryPosEmbeddingGradMembaseTilingClass::GetShapeAttrsInfo()
     // 256 这类超范围值低 8 位为 0，会被静默当成 mode=0 接受执行
     const int64_t* modeAttr = attrs->GetAttrPointer<int64_t>(MODE_ATTR_IDX);
     const int64_t inputMode = (modeAttr == nullptr) ? 0 : (*modeAttr);
-    OP_LOGI("[RotaryPositionEmbedding]", "[mode]: %ld", inputMode);
+    OP_LOGD(context_->GetNodeName(), "[mode]: %ld", inputMode);
 
     auto platformInfo = context_->GetPlatformInfo();
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
@@ -86,37 +86,50 @@ ge::graphStatus TilingPrepare4ReduceOp(ContextT* context, Ops::Base::ReduceOpCom
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     compileInfo->vectorCoreNum = ascendcPlatform.GetCoreNumAiv();
     OP_CHECK_IF((compileInfo->vectorCoreNum == 0UL),
-                OP_LOGE(context->GetNodeName(), "ReduceOp GetHardwareInfo Failed, vectorCoreNum:%lu",
+                OP_LOGE(context->GetNodeName(),
+                        "The vector core num %lu obtained from the platform is invalid, which should be greater "
+                        "than 0.",
                         compileInfo->vectorCoreNum),
                 return ge::GRAPH_FAILED);
 
     uint64_t ubSize = 0;
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
     OP_CHECK_IF(ubSize <= Ops::Base::CACHE_BUF_SIZE,
-                OP_LOGE(context->GetNodeName(), "ReduceOp GetHardwareInfo Failed, ubSize:%lu, at least:%lu.",
-                        compileInfo->ubSize, Ops::Base::CACHE_BUF_SIZE),
+                OP_LOGE(context->GetNodeName(),
+                        "The UB size %lu bytes obtained from the platform is invalid, which should be greater "
+                        "than %lu bytes.",
+                        ubSize, Ops::Base::CACHE_BUF_SIZE),
                 return ge::GRAPH_FAILED);
     compileInfo->ubSize = ubSize;
 
     compileInfo->cacheLineSize = Ops::Base::GetCacheLineSize(context);
     OP_CHECK_IF(compileInfo->cacheLineSize == 0UL,
-                OP_LOGE(context->GetNodeName(), "ReduceOp GetHardwareInfo Failed, cacheLineSize:%lu.",
+                OP_LOGE(context->GetNodeName(),
+                        "The cache line size %lu bytes obtained from the platform is invalid, which should be "
+                        "greater than 0 bytes.",
                         compileInfo->cacheLineSize),
                 return ge::GRAPH_FAILED);
 
     compileInfo->ubBlockSize = Ops::Base::GetUbBlockSize(context);
     OP_CHECK_IF(
         compileInfo->ubBlockSize == 0UL,
-        OP_LOGE(context->GetNodeName(), "ReduceOp GetHardwareInfo Failed, ubBlockSize:%lu.", compileInfo->ubBlockSize),
+        OP_LOGE(context->GetNodeName(),
+                "The UB block size %lu bytes obtained from the platform is invalid, which should be greater than "
+                "0 bytes.",
+                compileInfo->ubBlockSize),
         return ge::GRAPH_FAILED);
 
     compileInfo->vRegSize = Ops::Base::GetVRegSize(context);
     OP_CHECK_IF(
         compileInfo->vRegSize == 0UL,
-        OP_LOGE(context->GetNodeName(), "ReduceOp GetHardwareInfo Failed, vRegSize:%lu.", compileInfo->vRegSize),
+        OP_LOGE(context->GetNodeName(),
+                "The vector register size %lu bytes obtained from the platform is invalid, which should be greater "
+                "than 0 bytes.",
+                compileInfo->vRegSize),
         return ge::GRAPH_FAILED);
 
-    OP_LOGD(context->GetNodeName(), "GetCoreNum:%lu, ubSize:%lu, cacheLineSize:%lu, ubBlockSize:%lu, vRegSize:%lu",
+    OP_LOGD(context->GetNodeName(),
+            "GetCoreNum:%lu, ubSize:%lu bytes, cacheLineSize:%lu bytes, ubBlockSize:%lu bytes, vRegSize:%lu bytes",
             compileInfo->vectorCoreNum, compileInfo->ubSize, compileInfo->cacheLineSize, compileInfo->ubBlockSize,
             compileInfo->vRegSize);
 

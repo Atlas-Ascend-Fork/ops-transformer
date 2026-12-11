@@ -218,7 +218,7 @@ ge::graphStatus RopeGradRegBaseTilingClass::JudgeLayoutByShape(const gert::Shape
         is1snd_ = true;
     } else {
         std::string shapeMsg = ToString(cosShape) + " and " + ToString(xShape);
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
             context_->GetNodeName(), "cos and dy", shapeMsg.c_str(),
             "Each axis of input cos except the last must be 1 or equal to the same axis of input dy");
         return ge::GRAPH_FAILED;
@@ -277,8 +277,8 @@ ge::graphStatus RopeGradRegBaseTilingClass::CheckShapeDim() const
     // 仅 regbase（950/960）生效，其余平台保持 master 行为
     if (Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_) &&
         (cosShape.GetDimNum() != dyShape.GetDimNum() || sinShape.GetDimNum() != dyShape.GetDimNum())) {
-        std::string shapeMsg = ToString(dyShape) + " and " + ToString(cosShape);
-        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "dy and cos/sin", shapeMsg.c_str(),
+        std::string shapeMsg = ToString(dyShape) + ", " + ToString(cosShape) + " and " + ToString(sinShape);
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "dy, cos and sin", shapeMsg.c_str(),
                                                "The rank of input cos and sin should equal the rank of input dy");
         return ge::GRAPH_FAILED;
     }
@@ -350,8 +350,8 @@ ge::graphStatus RopeGradRegBaseTilingClass::CheckShapeRelationA5() const
     auto& sinShape = context_->GetInputShape(SIN_INDEX)->GetStorageShape();
     size_t dyRank = dyShape.GetDimNum();
     if (cosShape.GetDimNum() != dyRank || sinShape.GetDimNum() != dyRank) {
-        std::string shapeMsg = ToString(cosShape) + " and " + ToString(dyShape);
-        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "cos/sin and dy", shapeMsg.c_str(),
+        std::string shapeMsg = ToString(dyShape) + ", " + ToString(cosShape) + " and " + ToString(sinShape);
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "dy, cos and sin", shapeMsg.c_str(),
                                                "The rank of input cos and sin should equal the rank of input dy");
         return ge::GRAPH_FAILED;
     }
@@ -364,9 +364,9 @@ ge::graphStatus RopeGradRegBaseTilingClass::CheckShapeRelationA5() const
     for (size_t i = 0; i + 1 < dyRank; i++) {
         if (cosShape.GetDim(i) != 1 && cosShape.GetDim(i) != dyShape.GetDim(i)) {
             std::string shapeMsg = ToString(cosShape) + " and " + ToString(dyShape);
-            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "cos", shapeMsg.c_str(),
-                                                   "Each dim of cos/sin except the last must be 1 or equal the "
-                                                   "same dim of input dy");
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "cos and dy", shapeMsg.c_str(),
+                                                   "Each dim of cos and sin except the last must be 1 or equal to the "
+                                                   "corresponding dim of input dy");
             return ge::GRAPH_FAILED;
         }
     }
@@ -466,12 +466,11 @@ ge::graphStatus RopeGradRegBaseTilingClass::CheckParam()
         OP_CHECK_IF(CheckShapeRelationA5() != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(context_, "check shape relation fail."), return ge::GRAPH_FAILED);
     }
-    OP_CHECK_IF(
-        CheckShapeAllPositive() != ge::GRAPH_SUCCESS,
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "dy, cos, sin, dx",
-                                              ToString(context_->GetInputShape(DY_INDEX)->GetStorageShape()).c_str(),
-                                              "All dimensions of the inputs and outputs must be positive"),
-        return ge::GRAPH_FAILED);
+    // The failing tensor has been reported with its name and shape by CheckShapeAllPositive, so the outer log
+    // must not report the error again.
+    OP_CHECK_IF(CheckShapeAllPositive() != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "check positive shape failed."),
+                return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -666,38 +665,51 @@ ge::graphStatus RopeGradRegBaseTilingClass::GetReduceOpCompileInfo(Ops::Base::Re
     OP_CHECK_NULL_WITH_CONTEXT(context_, platformInfo);
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     compileInfo->vectorCoreNum = ascendcPlatform.GetCoreNumAiv();
-    OP_CHECK_IF((compileInfo->vectorCoreNum == 0),
-                OP_LOGE(context_->GetNodeName(), "ReduceOp GetHardwareInfo Failed, vectorCoreNum:%lu",
-                        compileInfo->vectorCoreNum),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        (compileInfo->vectorCoreNum == 0),
+        OP_LOGE(context_->GetNodeName(),
+                "The vector core num %lu obtained from the platform is invalid, which should be greater than 0.",
+                compileInfo->vectorCoreNum),
+        return ge::GRAPH_FAILED);
 
     uint64_t ubSize = 0;
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
-    OP_CHECK_IF(ubSize <= static_cast<uint64_t>(Ops::Base::CACHE_BUF_SIZE),
-                OP_LOGE(context_->GetNodeName(), "ReduceOp GetHardwareInfo Failed, ubSize:%lu, at least:%ld.",
-                        compileInfo->ubSize, Ops::Base::CACHE_BUF_SIZE),
+    OP_CHECK_IF(ubSize <= Ops::Base::CACHE_BUF_SIZE,
+                OP_LOGE(context_->GetNodeName(),
+                        "The UB size %lu bytes obtained from the platform is invalid, which should be greater "
+                        "than %lu bytes.",
+                        ubSize, Ops::Base::CACHE_BUF_SIZE),
                 return ge::GRAPH_FAILED);
     compileInfo->ubSize = ubSize;
 
     compileInfo->cacheLineSize = Ops::Base::GetCacheLineSize(context_);
     OP_CHECK_IF(compileInfo->cacheLineSize == 0,
-                OP_LOGE(context_->GetNodeName(), "ReduceOp GetHardwareInfo Failed, cacheLineSize:%lu.",
+                OP_LOGE(context_->GetNodeName(),
+                        "The cache line size %lu bytes obtained from the platform is invalid, which should be "
+                        "greater than 0 bytes.",
                         compileInfo->cacheLineSize),
                 return ge::GRAPH_FAILED);
 
     compileInfo->ubBlockSize = Ops::Base::GetUbBlockSize(context_);
     OP_CHECK_IF(
         compileInfo->ubBlockSize == 0,
-        OP_LOGE(context_->GetNodeName(), "ReduceOp GetHardwareInfo Failed, ubBlockSize:%lu.", compileInfo->ubBlockSize),
+        OP_LOGE(context_->GetNodeName(),
+                "The UB block size %lu bytes obtained from the platform is invalid, which should be greater than "
+                "0 bytes.",
+                compileInfo->ubBlockSize),
         return ge::GRAPH_FAILED);
 
     compileInfo->vRegSize = Ops::Base::GetVRegSize(context_);
     OP_CHECK_IF(
         compileInfo->vRegSize == 0,
-        OP_LOGE(context_->GetNodeName(), "ReduceOp GetHardwareInfo Failed, vRegSize:%lu.", compileInfo->vRegSize),
+        OP_LOGE(context_->GetNodeName(),
+                "The vector register size %lu bytes obtained from the platform is invalid, which should be greater "
+                "than 0 bytes.",
+                compileInfo->vRegSize),
         return ge::GRAPH_FAILED);
 
-    OP_LOGD(context_->GetNodeName(), "GetCoreNum:%lu, ubSize:%lu, cacheLineSize:%lu, ubBlockSize:%lu, vRegSize:%lu",
+    OP_LOGD(context_->GetNodeName(),
+            "GetCoreNum:%lu, ubSize:%lu bytes, cacheLineSize:%lu bytes, ubBlockSize:%lu bytes, vRegSize:%lu bytes",
             compileInfo->vectorCoreNum, compileInfo->ubSize, compileInfo->cacheLineSize, compileInfo->ubBlockSize,
             compileInfo->vRegSize);
 
@@ -737,12 +749,12 @@ ge::graphStatus RopeGradRegBaseTilingClass::TilingReduce()
 ge::graphStatus RopeGradRegBaseTilingClass::SetTilingKeyBlockDim(uint32_t dxTilingKey)
 {
     GEN_REDUCE_TILING_KEY(tilingKey_, key_, dxTilingKey, dCosFlag_);
-    OP_LOGI(context_->GetNodeName(),
+    OP_LOGD(context_->GetNodeName(),
             "patternID:%u, loopARCount:%u, loopInnerARCount:%u, dxTilingKey is: %u, tilingKey is:%lu.", key_.patternID,
             key_.loopARCount, key_.loopInnerARCount, dxTilingKey, tilingKey_);
     int64_t reduceBlockNum = context_->GetBlockDim();
     context_->SetBlockDim(std::max(usedCoreNum_, reduceBlockNum));
-    OP_LOGD(context_->GetNodeName(), "reduceBlockNum :%ld, usedCoreNum_ = %ld.\n", reduceBlockNum, usedCoreNum_);
+    OP_LOGD(context_->GetNodeName(), "reduceBlockNum is %ld, usedCoreNum is %ld.", reduceBlockNum, usedCoreNum_);
     context_->SetTilingKey(tilingKey_);
     auto workspaces = context_->GetWorkspaceSizes(1);
     auto usrWorkSpaceSize = b_ * s_ * n_ * d_ * ge::GetSizeByDataType(dtype_);
@@ -763,7 +775,8 @@ ge::graphStatus RopeGradRegBaseTilingClass::SetTilingKeyBlockDim(uint32_t dxTili
     if (dCosFlag_ == 1) {
         context_->SetScheduleMode(1); // 设置为batch mode模式，所有核同时启动
     }
-    OP_LOGD(context_->GetNodeName(), "workspaces[0] :%ld, usrWorkSpaceSize = %ld.\n", workspaces[0], usrWorkSpaceSize);
+    OP_LOGD(context_->GetNodeName(), "workspace size is %lu bytes, usrWorkSpaceSize is %ld bytes.", workspaces[0],
+            usrWorkSpaceSize);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -788,8 +801,8 @@ ge::graphStatus RopeGradRegBaseTilingClass::SetRotaryXTilingData()
     tilingData_->rotaryXParams.ubFactorN = ubFactorN;
     tilingData_->rotaryXParams.rotaryMode = static_cast<int64_t>(rotaryMode_);
 
-    OP_LOGI(context_->GetNodeName(),
-            "RotaryX tilingData: usedCoreNum = %ld, blockFactorN %ld, blockTailFactorN is %ld, ubFactorN is %ld",
+    OP_LOGD(context_->GetNodeName(),
+            "RotaryX tilingData: usedCoreNum is %ld, blockFactorN is %ld, blockTailFactorN is %ld, ubFactorN is %ld",
             tilingData_->rotaryXParams.usedCoreNum, tilingData_->rotaryXParams.blockFactorN,
             tilingData_->rotaryXParams.blockTailFactorN, tilingData_->rotaryXParams.ubFactorN);
     return ge::GRAPH_SUCCESS;
