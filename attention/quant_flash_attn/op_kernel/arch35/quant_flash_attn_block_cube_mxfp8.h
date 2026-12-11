@@ -183,10 +183,11 @@ public:
     static constexpr bool KV_NEEDS_WZH = (GmLayoutParams<KV_FORMAT>::CATEGORY == FormatCategory::GM_KV_TND);
 
     static constexpr ActualSeqLensMode Q_PARSER_MODE = GetQActSeqMode<LAYOUT>();
-    static constexpr ActualSeqLensMode KV_PARSER_MODE = GetKvActSeqMode<LAYOUT, PAGE_ATTENTION>();
 
     using QSeqParserType = typename std::conditional<IS_TND_LAYOUT, ActualSeqLensParser<Q_PARSER_MODE, int32_t, true>,
                                                      ActualSeqLensParser<Q_PARSER_MODE, int32_t>>::type;
+
+    static constexpr ActualSeqLensMode KV_PARSER_MODE = GetKvActSeqMode<LAYOUT, PAGE_ATTENTION>();
 
     using KvSeqParserType = typename std::conditional<(!PAGE_ATTENTION && IS_TND_LAYOUT),
                                                       ActualSeqLensParser<KV_PARSER_MODE, int32_t, true>,
@@ -260,16 +261,14 @@ public:
 
     __aicore__ inline void InitBuffers()
     {
-        uint32_t addrUb = 0U;
-        ubBmm2ResBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, addrUb, UB_MM2_RES_BUF_BYTES);
-        addrUb += UB_MM2_RES_BUF_BYTES;
-        ubBmm1ResBuffers_ = LocalTensor<uint8_t>(TPosition::VECIN, addrUb, UB_MM1_RES_BUFCNT * UB_MM1_RES_BUF_BYTES);
+        ubBmm2ResBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, 0U, UB_MM2_RES_BUF_BYTES);
+        ubBmm1ResBuffers_ =
+            LocalTensor<uint8_t>(TPosition::VECIN, UB_MM2_RES_BUF_BYTES, UB_MM1_RES_BUFCNT * UB_MM1_RES_BUF_BYTES);
 
         l1PBuffers_ = LocalTensor<uint8_t>(TPosition::A1, 0U, L1_P_BUFCNT * L1_P_BUF_BYTES);
-        uint32_t addrL1 = L1_P_BUFCNT * L1_P_BUF_BYTES;
-        l1QBuffers_ = LocalTensor<uint8_t>(TPosition::A1, addrL1, L1_Q_BUFCNT * MM_Q_BUF_BYTES);
-        addrL1 += L1_Q_BUFCNT * MM_Q_BUF_BYTES;
-        l1KVBuffers_ = LocalTensor<uint8_t>(TPosition::A1, addrL1, L1_KV_BUFCNT * MM_KV_BUF_BYTES);
+        l1QBuffers_ = LocalTensor<uint8_t>(TPosition::A1, L1_P_BUFCNT * L1_P_BUF_BYTES, L1_Q_BUFCNT * MM_Q_BUF_BYTES);
+        l1KVBuffers_ = LocalTensor<uint8_t>(TPosition::A1, L1_P_BUFCNT * L1_P_BUF_BYTES + L1_Q_BUFCNT * MM_Q_BUF_BYTES,
+                                            L1_KV_BUFCNT * MM_KV_BUF_BYTES);
 
         l0aBufferManager_.Init(65536U);
         l0bBufferManager_.Init(65536U);
@@ -339,14 +338,14 @@ public:
         // 非PA(TND等)不支持v_tail(checker入口拒绝), 无需初始化
     }
 
-    __aicore__ inline void InitQBuffer(uint32_t batchSize, uint32_t n2Size, uint32_t gSize, uint32_t qSeqSize,
-                                       uint32_t headDim, FaGmTensorQ& qGmTensor, __gm__ uint8_t* gm)
+    __aicore__ inline void InitQBuffer(uint32_t batchSize, uint32_t n2Size, uint32_t gSize, uint32_t qSeqLen,
+                                       uint32_t headDim, FaGmTensorQ& qGmTensor, __gm__ uint8_t* qGmAddr)
     {
-        qGmTensor.gmTensor.SetGlobalBuffer((__gm__ Q_T*)gm);
+        qGmTensor.gmTensor.SetGlobalBuffer((__gm__ Q_T*)qGmAddr);
         if constexpr (Q_NEEDS_WZH) {
             qGmTensor.offsetCalculator.Init(n2Size, gSize, headDim, *this->qSeqParserPtr_);
         } else {
-            qGmTensor.offsetCalculator.Init(batchSize, n2Size, gSize, qSeqSize, headDim, *this->qSeqParserPtr_);
+            qGmTensor.offsetCalculator.Init(batchSize, n2Size, gSize, qSeqLen, headDim, *this->qSeqParserPtr_);
         }
     }
 
@@ -433,12 +432,12 @@ public:
 
     __aicore__ inline void UnInitCrossCoreSync()
     {
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM1_FREE_0);
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM1_FREE_0 + AIV0_AIV1_OFFSET);
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM1_FREE_1);
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM1_FREE_1 + AIV0_AIV1_OFFSET);
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_FREE);
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_FREE + AIV0_AIV1_OFFSET);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM1_FREE_1);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM1_FREE_1 + AIV0_AIV1_OFFSET);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM1_FREE_0);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM1_FREE_0 + AIV0_AIV1_OFFSET);
     }
 
     __aicore__ inline void AllocEventID()
@@ -477,28 +476,28 @@ public:
                                           RunInfoX& runInfo)
     {
         constexpr uint32_t blockNumDtype = 32 / sizeof(Q_T);
-        uint32_t nopeDealSize = dRealSize;
         uint32_t dstStride = (runInfo.actMSize + 31) >> 5 << 5;
+        uint32_t nopeDealSize = dRealSize;
         FaL1Tensor<Q_T, L1Format::NZ> l1Tensor{.tensor = dstTensor, .rowCount = dstStride};
 
         if constexpr (USE_DN) {
             // DN分支下realGSize=1，gS1Idx即s1Idx，gIdx恒为0
-            GmCoordS1Only gmCoord{.bIdx = runInfo.bIdx,
-                                  .n2Idx = runInfo.realN2Idx,
-                                  .gIdx = 0,
-                                  .s1Idx = runInfo.gS1Idx,
-                                  .dIdx = dOffset,
-                                  .s1DealSize = runInfo.actMSize,
-                                  .dDealSize = nopeDealSize};
-            copyQueryGmToL1_(l1Tensor, queryGm_, gmCoord);
+            GmCoordS1Only gmQCoord{.bIdx = runInfo.bIdx,
+                                   .n2Idx = runInfo.realN2Idx,
+                                   .gIdx = 0,
+                                   .s1Idx = runInfo.gS1Idx,
+                                   .dIdx = dOffset,
+                                   .s1DealSize = runInfo.actMSize,
+                                   .dDealSize = nopeDealSize};
+            copyQueryGmToL1_(l1Tensor, queryGm_, gmQCoord);
         } else {
-            GmCoordGs1Merge gmCoord{.bIdx = runInfo.bIdx,
-                                    .n2Idx = runInfo.realN2Idx,
-                                    .gS1Idx = runInfo.gS1Idx,
-                                    .dIdx = dOffset,
-                                    .gS1DealSize = runInfo.actMSize,
-                                    .dDealSize = nopeDealSize};
-            copyQueryGmToL1_(l1Tensor, queryGm_, gmCoord);
+            GmCoordGs1Merge gmQCoord{.bIdx = runInfo.bIdx,
+                                     .n2Idx = runInfo.realN2Idx,
+                                     .gS1Idx = runInfo.gS1Idx,
+                                     .dIdx = dOffset,
+                                     .gS1DealSize = runInfo.actMSize,
+                                     .dDealSize = nopeDealSize};
+            copyQueryGmToL1_(l1Tensor, queryGm_, gmQCoord);
         }
     }
 
@@ -545,18 +544,18 @@ public:
                                         uint32_t dOffset, uint32_t dRealSize, RunInfoX& runInfo)
     {
         constexpr uint32_t blockNumDtype = 32 / sizeof(KV_T);
+        uint32_t nopeDealSize = dRealSize;
         uint32_t dstStride = (s2RealSize + 31) >> 5 << 5;
 
-        uint32_t nopeDealSize = dRealSize;
         FaL1Tensor<KV_T, L1Format::NZ> l1Tensor{.tensor = dstTensor, .rowCount = dstStride};
         // CopyKey的控制参数
-        GmKvCoord gmCoord{.bIdx = runInfo.bIdx,
-                          .n2Idx = runInfo.n2Idx,
-                          .s2Idx = s2Offset,
-                          .dIdx = dOffset,
-                          .s2DealSize = s2RealSize,
-                          .dDealSize = nopeDealSize};
-        copyKvGmToL1_(l1Tensor, keyGm_, gmCoord);
+        GmKvCoord gmKCoord{.bIdx = runInfo.bIdx,
+                           .n2Idx = runInfo.n2Idx,
+                           .s2Idx = s2Offset,
+                           .dIdx = dOffset,
+                           .s2DealSize = s2RealSize,
+                           .dDealSize = nopeDealSize};
+        copyKvGmToL1_(l1Tensor, keyGm_, gmKCoord);
     }
 
     // 全量拷贝
@@ -599,13 +598,13 @@ public:
         uint32_t dstStride = (s2RealSize + 63) >> 6 << 6;
         FaL1Tensor<KV_T, L1Format::NZ> l1Tensor{.tensor = dstTensor, .rowCount = dstStride};
 
-        GmKvCoord gmCoord{.bIdx = runInfo.bIdx,
-                          .n2Idx = runInfo.n2Idx,
-                          .s2Idx = s2Offset,
-                          .dIdx = dOffset,
-                          .s2DealSize = s2RealSize,
-                          .dDealSize = dRealSize};
-        copyKvGmToL1_(l1Tensor, valueGm_, gmCoord);
+        GmKvCoord gmVCoord{.bIdx = runInfo.bIdx,
+                           .n2Idx = runInfo.n2Idx,
+                           .s2Idx = s2Offset,
+                           .dIdx = dOffset,
+                           .s2DealSize = s2RealSize,
+                           .dDealSize = dRealSize};
+        copyKvGmToL1_(l1Tensor, valueGm_, gmVCoord);
     }
 
     __aicore__ inline void CopyValueTile(const LocalTensor<KV_T>& dstTensor, RunInfoX& runInfo)
@@ -752,16 +751,16 @@ public:
         // Release Q at the last main task even when a tail task follows.
         if (unlikely(IsLastDnTask(runInfo) && (((runInfo.actSingleLoopS2Size > s2SplitSize) && (subLoop % 2 == 1)) ||
                                                (runInfo.actSingleLoopS2Size <= s2SplitSize)))) {
-            SetFlag<HardEvent::MTE1_MTE2>(Q_L1_BUFFER_ID0 + qL1BufId);
+            SetFlag<HardEvent::MTE1_MTE2>(qL1BufId + Q_L1_BUFFER_ID0);
         }
-        SetFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + kvL1BufId); // 释放L1B
-        SetFlag<HardEvent::M_FIX>(L0C_BUFFER_ID0 + l0cBufId);        // 通知
-        WaitFlag<HardEvent::M_FIX>(L0C_BUFFER_ID0 + l0cBufId);       // 等待L0C
+        SetFlag<HardEvent::MTE1_MTE2>(kvL1BufId + KV_L1_BUFFER_ID0); // 释放L1B
+        SetFlag<HardEvent::M_FIX>(l0cBufId + L0C_BUFFER_ID0);        // 通知
+        WaitFlag<HardEvent::M_FIX>(l0cBufId + L0C_BUFFER_ID0);       // 等待L0C
 
         LocalTensor<T> mmResUbTensor =
-            ubBmm1ResBuffers_[bmm1ResBufId * UB_MM1_RES_BUF_BYTES].template ReinterpretCast<T>();
-        uint32_t mmFreeSyncIdx = CC_MM1_FREE_0 + bmm1ResBufId;
-        uint32_t mmReadySyncIdx = CC_MM1_READY_0 + bmm1ResBufId;
+            ubBmm1ResBuffers_[UB_MM1_RES_BUF_BYTES * bmm1ResBufId].template ReinterpretCast<T>();
+        uint32_t mmFreeSyncIdx = bmm1ResBufId + CC_MM1_FREE_0;
+        uint32_t mmReadySyncIdx = bmm1ResBufId + CC_MM1_READY_0;
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mmFreeSyncIdx);
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mmFreeSyncIdx + AIV0_AIV1_OFFSET);
 
@@ -801,10 +800,10 @@ public:
         fixpipeParams.mSize = (runInfo.actMSize + 31) >> 5 << 5;
         fixpipeParams.srcStride = ((runInfo.actMSize + 15) / 16) * 16;
         fixpipeParams.dstStride = (s2SplitSize == 256) ? (s2SplitSize >> 1) : s2SplitSize;
-        fixpipeParams.dualDstCtl = 1;
-        fixpipeParams.params.ndNum = 1;
         fixpipeParams.params.srcNdStride = 0;
         fixpipeParams.params.dstNdStride = 0;
+        fixpipeParams.params.ndNum = 1;
+        fixpipeParams.dualDstCtl = 1;
 
         Fixpipe<T, T, PFA_CFG_ROW_MAJOR_UB>(dstTensor, l0C, fixpipeParams);
     }
@@ -819,12 +818,12 @@ public:
         fixpipeParams.mSize = (s2RealSize + 7) >> 3 << 3;
         // L0C上matmul结果相邻连续数据片断间隔（前面一个数据块的头与后面数据块的头的间隔），单位为16 *sizeof(T)
         // 源NZ矩阵中相邻Z排布的起始地址偏移
-        fixpipeParams.srcStride = ((fixpipeParams.mSize + 15) / 16) * 16;
-        fixpipeParams.dstStride = 64; // mmResUb上两行之间的间隔，单位：element
-        fixpipeParams.dualDstCtl = 2; // 双目标模式，按M维度拆分， M * N / 2写入每个UB，M必须为2的倍数
         fixpipeParams.params.ndNum = 1;
         fixpipeParams.params.srcNdStride = 0;
         fixpipeParams.params.dstNdStride = 0;
+        fixpipeParams.srcStride = ((fixpipeParams.mSize + 15) / 16) * 16;
+        fixpipeParams.dstStride = 64; // mmResUb上两行之间的间隔，单位：element
+        fixpipeParams.dualDstCtl = 2; // 双目标模式，按M维度拆分， M * N / 2写入每个UB，M必须为2的倍数
 
         Fixpipe<T, T, PFA_CFG_ROW_MAJOR_UB>(dstTensor, l0C, fixpipeParams);
     }
@@ -926,9 +925,9 @@ public:
         WaitFlag<HardEvent::M_FIX>(L0C_BUFFER_ID0 + l0cBufId);       // 等待L0C
 
         LocalTensor<T> mmResUbTensor =
-            ubBmm1ResBuffers_[bmm1ResBufId * UB_MM1_RES_BUF_BYTES].template ReinterpretCast<T>();
-        uint32_t mmFreeSyncIdx = CC_MM1_FREE_0 + bmm1ResBufId;
-        uint32_t mmReadySyncIdx = CC_MM1_READY_0 + bmm1ResBufId;
+            ubBmm1ResBuffers_[UB_MM1_RES_BUF_BYTES * bmm1ResBufId].template ReinterpretCast<T>();
+        uint32_t mmReadySyncIdx = bmm1ResBufId + CC_MM1_READY_0;
+        uint32_t mmFreeSyncIdx = bmm1ResBufId + CC_MM1_FREE_0;
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mmFreeSyncIdx);
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mmFreeSyncIdx + AIV0_AIV1_OFFSET);
 
@@ -942,64 +941,64 @@ public:
     // Compute tail QK and write scores using the dynamic DN row pitch.
     __aicore__ inline void IterateBmm1DnTail(uint32_t bmm1ResBufId, RunInfoX& runInfo, uint32_t subLoop)
     {
-        uint32_t s2CalcSize = runInfo.actSingleLoopS2Size; // == kvTailLen(纯尾task判定)
-        LocalTensor<uint8_t> mm1B;
+        uint32_t tailS2Size = runInfo.actSingleLoopS2Size; // == kvTailLen(纯尾task判定)
+        LocalTensor<uint8_t> qL1Tile;
         uint32_t qL1BufId = qL1BufId_;
         uint32_t qScaleOffset = ((runInfo.actMSize + 31) >> 5 << 5) * dBaseSize;
         if (unlikely(runInfo.isFirstS2Loop && subLoop == 0)) {
             qL1BufId_ = (qL1BufId_ + 1U) % L1_Q_BUFCNT;
-            mm1B = l1QBuffers_[qL1BufId * MM_Q_BUF_BYTES];
+            qL1Tile = l1QBuffers_[qL1BufId * MM_Q_BUF_BYTES];
             WaitFlag<HardEvent::MTE1_MTE2>(Q_L1_BUFFER_ID0 + qL1BufId); // B矩阵常驻，两次Sub中，只有第一次搬B
-            LocalTensor<Q_T> mm1BTensor = mm1B.ReinterpretCast<Q_T>();
+            LocalTensor<Q_T> qTile = qL1Tile.ReinterpretCast<Q_T>();
             if constexpr (!isDAligned) {
-                InitValueL1BufferNAxis(mm1BTensor, mBaseSize, dBaseSize);
+                InitValueL1BufferNAxis(qTile, mBaseSize, dBaseSize);
                 AscendC::PipeBarrier<PIPE_MTE2>();
             }
-            CopyQueryTile(mm1BTensor, runInfo);
+            CopyQueryTile(qTile, runInfo);
 
-            LocalTensor<SCALE_T> mm1BScaleTensor = mm1B.ReinterpretCast<SCALE_T>()[qScaleOffset];
-            CopyQueryScaleTile(mm1BScaleTensor, runInfo);
+            LocalTensor<SCALE_T> qScaleTile = qL1Tile.ReinterpretCast<SCALE_T>()[qScaleOffset];
+            CopyQueryScaleTile(qScaleTile, runInfo);
             SetFlag<HardEvent::MTE2_MTE1>(Q_L1_BUFFER_ID0 + qL1BufId);
         } else {
             qL1BufId = (qL1BufId_ + 1U) % L1_Q_BUFCNT;
-            mm1B = l1QBuffers_[qL1BufId * MM_Q_BUF_BYTES];
+            qL1Tile = l1QBuffers_[qL1BufId * MM_Q_BUF_BYTES];
             SetFlag<HardEvent::MTE2_MTE1>(Q_L1_BUFFER_ID0 + qL1BufId);
         }
 
         uint32_t kvL1BufId = kvL1BufId_;
         kvL1BufId_ = (kvL1BufId_ + 1U) % L1_KV_BUFCNT;
-        LocalTensor<uint8_t> mm1A = l1KVBuffers_[kvL1BufId * MM_KV_BUF_BYTES];
+        LocalTensor<uint8_t> kvL1Tile = l1KVBuffers_[kvL1BufId * MM_KV_BUF_BYTES];
         WaitFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + kvL1BufId);
-        LocalTensor<KV_T> mm1ATensor = mm1A.ReinterpretCast<KV_T>();
+        LocalTensor<KV_T> kvTile = kvL1Tile.ReinterpretCast<KV_T>();
         if constexpr (!isDAligned) {
-            InitValueL1BufferNAxis(mm1ATensor, s2SplitSize, dBaseSize);
+            InitValueL1BufferNAxis(kvTile, s2SplitSize, dBaseSize);
             AscendC::PipeBarrier<PIPE_MTE2>();
         }
-        CopyKeyTile(mm1ATensor, runInfo, s2CalcSize, subLoop);
+        CopyKeyTile(kvTile, runInfo, tailS2Size, subLoop);
 
-        uint32_t kScaleOffset = ((s2CalcSize + 31) >> 5 << 5) * dBaseSize;
-        LocalTensor<SCALE_T> mm1AScaleTensor = mm1A.ReinterpretCast<SCALE_T>()[kScaleOffset];
-        CopyKeyScaleTile(mm1AScaleTensor, runInfo, s2CalcSize, subLoop);
+        uint32_t kScaleOffset = ((tailS2Size + 31) >> 5 << 5) * dBaseSize;
+        LocalTensor<SCALE_T> kScaleTile = kvL1Tile.ReinterpretCast<SCALE_T>()[kScaleOffset];
+        CopyKeyScaleTile(kScaleTile, runInfo, tailS2Size, subLoop);
         SetFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + kvL1BufId);
         WaitFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + kvL1BufId);
         WaitFlag<HardEvent::MTE2_MTE1>(Q_L1_BUFFER_ID0 + qL1BufId);
         uint32_t l0cBufId = l0cBufId_;
         l0cBufId_ = (l0cBufId_ + 1U) % L0C_BUFCNT;
         WaitFlag<HardEvent::FIX_M>(L0C_BUFFER_ID0 + l0cBufId);
-        LocalTensor<T> mm1ResL0C = l0CBuffers_[l0cBufId * L0C_BUF_BYTES].template ReinterpretCast<T>();
-        MMParam param = MakeMMParam((uint32_t)s2CalcSize, (uint32_t)runInfo.actMSize, dBaseSize, false, true);
+        LocalTensor<T> mm1L0CTile = l0CBuffers_[l0cBufId * L0C_BUF_BYTES].template ReinterpretCast<T>();
+        MMParam mmParam = MakeMMParam((uint32_t)tailS2Size, (uint32_t)runInfo.actMSize, dBaseSize, false, true);
         if constexpr (dBaseSize == 192) {
             MatmulKMX<Q_T, KV_T, T, (s2BaseSize >> 1), MATMUL_BASE_N_128, dBaseK, ABLayout::MK, ABLayout::KN, L0AType,
                       L0BType, SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
-                mm1A.ReinterpretCast<INPUT_T>(), mm1B.ReinterpretCast<INPUT_T>(), mmL0ABuffers_, mmL0BBuffers_,
-                mm1ResL0C, param, mm1A.ReinterpretCast<SCALE_T>()[kScaleOffset],
-                mm1B.ReinterpretCast<SCALE_T>()[qScaleOffset]);
+                kvL1Tile.ReinterpretCast<INPUT_T>(), qL1Tile.ReinterpretCast<INPUT_T>(), mmL0ABuffers_, mmL0BBuffers_,
+                mm1L0CTile, mmParam, kvL1Tile.ReinterpretCast<SCALE_T>()[kScaleOffset],
+                qL1Tile.ReinterpretCast<SCALE_T>()[qScaleOffset]);
         } else {
             MatmulFullMX<Q_T, KV_T, T, (s2BaseSize >> 1), MATMUL_BASE_N_128, dBaseSize, ABLayout::MK, ABLayout::KN,
                          L0AType, L0BType, SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
-                mm1A.ReinterpretCast<INPUT_T>(), mm1B.ReinterpretCast<INPUT_T>(), mmL0ABuffers_, mmL0BBuffers_,
-                mm1ResL0C, param, mm1A.ReinterpretCast<SCALE_T>()[kScaleOffset],
-                mm1B.ReinterpretCast<SCALE_T>()[qScaleOffset]);
+                kvL1Tile.ReinterpretCast<INPUT_T>(), qL1Tile.ReinterpretCast<INPUT_T>(), mmL0ABuffers_, mmL0BBuffers_,
+                mm1L0CTile, mmParam, kvL1Tile.ReinterpretCast<SCALE_T>()[kScaleOffset],
+                qL1Tile.ReinterpretCast<SCALE_T>()[qScaleOffset]);
         }
 
         if (unlikely(IsLastDnTask(runInfo) && (((runInfo.actSingleLoopS2Size > s2SplitSize) && (subLoop % 2 == 1)) ||
@@ -1017,7 +1016,7 @@ public:
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mmFreeSyncIdx);
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mmFreeSyncIdx + AIV0_AIV1_OFFSET);
 
-        FixpipeMm1DnTail(mmResUbTensor, mm1ResL0C, runInfo, s2CalcSize);
+        FixpipeMm1DnTail(mmResUbTensor, mm1L0CTile, runInfo, tailS2Size);
 
         SetFlag<HardEvent::FIX_M>(L0C_BUFFER_ID0 + l0cBufId);
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mmReadySyncIdx);
@@ -1027,74 +1026,74 @@ public:
     // Compute tail QK with the ND score layout.
     __aicore__ inline void IterateBmm1NdTail(uint32_t bmm1ResBufId, RunInfoX& runInfo, uint32_t subLoop)
     {
-        uint32_t s2CurSize = runInfo.actSingleLoopS2Size; // == kvTailLen(纯尾task判定)
-        LocalTensor<uint8_t> mm1A;
-        uint32_t qL1BufId = qL1BufId_;
-        uint32_t qScaleOffset = ((runInfo.actMSize + 31) >> 5 << 5) * dBaseSize;
+        uint32_t tailS2Size = runInfo.actSingleLoopS2Size; // == kvTailLen(纯尾task判定)
+        LocalTensor<uint8_t> qL1Tile;
+        uint32_t qSlotId = qL1BufId_;
+        uint32_t qScaleOff = ((runInfo.actMSize + 31) >> 5 << 5) * dBaseSize;
         if (unlikely(runInfo.isFirstS2Loop && subLoop == 0)) {
             qL1BufId_ = (qL1BufId_ + 1U) % L1_Q_BUFCNT;
-            mm1A = l1QBuffers_[qL1BufId * MM_Q_BUF_BYTES];
-            WaitFlag<HardEvent::MTE1_MTE2>(Q_L1_BUFFER_ID0 + qL1BufId);
-            LocalTensor<Q_T> mm1ATensor = mm1A.ReinterpretCast<Q_T>();
+            qL1Tile = l1QBuffers_[qSlotId * MM_Q_BUF_BYTES];
+            WaitFlag<HardEvent::MTE1_MTE2>(Q_L1_BUFFER_ID0 + qSlotId);
+            LocalTensor<Q_T> qTile = qL1Tile.ReinterpretCast<Q_T>();
             if constexpr (!isDAligned) {
-                InitValueL1BufferNAxis(mm1ATensor, mBaseSize, dBaseSize);
+                InitValueL1BufferNAxis(qTile, mBaseSize, dBaseSize);
                 AscendC::PipeBarrier<PIPE_MTE2>();
             }
-            CopyQueryTile(mm1ATensor, runInfo);
+            CopyQueryTile(qTile, runInfo);
 
-            LocalTensor<SCALE_T> mm1AScaleTensor = mm1A.ReinterpretCast<SCALE_T>()[qScaleOffset];
-            CopyQueryScaleTile(mm1AScaleTensor, runInfo);
-            SetFlag<HardEvent::MTE2_MTE1>(Q_L1_BUFFER_ID0 + qL1BufId);
+            LocalTensor<SCALE_T> qScaleTile = qL1Tile.ReinterpretCast<SCALE_T>()[qScaleOff];
+            CopyQueryScaleTile(qScaleTile, runInfo);
+            SetFlag<HardEvent::MTE2_MTE1>(Q_L1_BUFFER_ID0 + qSlotId);
         } else {
-            qL1BufId = (qL1BufId_ + 1U) % L1_Q_BUFCNT;
-            mm1A = l1QBuffers_[qL1BufId * MM_Q_BUF_BYTES];
-            SetFlag<HardEvent::MTE2_MTE1>(Q_L1_BUFFER_ID0 + qL1BufId);
+            qSlotId = (qL1BufId_ + 1U) % L1_Q_BUFCNT;
+            qL1Tile = l1QBuffers_[qSlotId * MM_Q_BUF_BYTES];
+            SetFlag<HardEvent::MTE2_MTE1>(Q_L1_BUFFER_ID0 + qSlotId);
         }
 
-        uint32_t kvL1BufId = kvL1BufId_;
+        uint32_t kvSlotId = kvL1BufId_;
         kvL1BufId_ = (kvL1BufId_ + 1U) % L1_KV_BUFCNT;
-        LocalTensor<uint8_t> mm1B = l1KVBuffers_[kvL1BufId * MM_KV_BUF_BYTES];
-        WaitFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + kvL1BufId);
-        LocalTensor<KV_T> mm1BTensor = mm1B.ReinterpretCast<KV_T>();
+        LocalTensor<uint8_t> kvL1Tile = l1KVBuffers_[kvSlotId * MM_KV_BUF_BYTES];
+        WaitFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + kvSlotId);
+        LocalTensor<KV_T> kvTile = kvL1Tile.ReinterpretCast<KV_T>();
         if constexpr (!isDAligned) {
-            InitValueL1BufferNAxis(mm1BTensor, s2SplitSize, dBaseSize);
+            InitValueL1BufferNAxis(kvTile, s2SplitSize, dBaseSize);
             AscendC::PipeBarrier<PIPE_MTE2>();
         }
-        CopyKeyTile(mm1BTensor, runInfo, s2CurSize, subLoop);
+        CopyKeyTile(kvTile, runInfo, tailS2Size, subLoop);
 
-        uint32_t kScaleOffset = ((s2CurSize + 31) >> 5 << 5) * dBaseSize;
-        LocalTensor<SCALE_T> mm1BScaleTensor = mm1B.ReinterpretCast<SCALE_T>()[kScaleOffset];
-        CopyKeyScaleTile(mm1BScaleTensor, runInfo, s2CurSize, subLoop);
-        SetFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + kvL1BufId);
-        WaitFlag<HardEvent::MTE2_MTE1>(Q_L1_BUFFER_ID0 + qL1BufId);
-        WaitFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + kvL1BufId);
+        uint32_t kScaleOff = ((tailS2Size + 31) >> 5 << 5) * dBaseSize;
+        LocalTensor<SCALE_T> kScaleTile = kvL1Tile.ReinterpretCast<SCALE_T>()[kScaleOff];
+        CopyKeyScaleTile(kScaleTile, runInfo, tailS2Size, subLoop);
+        SetFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + kvSlotId);
+        WaitFlag<HardEvent::MTE2_MTE1>(Q_L1_BUFFER_ID0 + qSlotId);
+        WaitFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + kvSlotId);
 
-        uint32_t l0cBufId = l0cBufId_;
+        uint32_t l0cSlotId = l0cBufId_;
         l0cBufId_ = (l0cBufId_ + 1U) % L0C_BUFCNT;
-        WaitFlag<HardEvent::FIX_M>(L0C_BUFFER_ID0 + l0cBufId);
-        LocalTensor<T> mm1ResL0C = l0CBuffers_[l0cBufId * L0C_BUF_BYTES].template ReinterpretCast<T>();
-        MMParam param = MakeMMParam((uint32_t)runInfo.actMSize, (uint32_t)s2CurSize, dBaseSize, false, true);
+        WaitFlag<HardEvent::FIX_M>(L0C_BUFFER_ID0 + l0cSlotId);
+        LocalTensor<T> mm1L0CTile = l0CBuffers_[l0cSlotId * L0C_BUF_BYTES].template ReinterpretCast<T>();
+        MMParam mmParam = MakeMMParam((uint32_t)runInfo.actMSize, (uint32_t)tailS2Size, dBaseSize, false, true);
         if constexpr (dBaseSize == 192) {
             MatmulKMX<Q_T, KV_T, T, MATMUL_BASE_M_128, (s2BaseSize >> 1), dBaseK, ABLayout::MK, ABLayout::KN, L0AType,
                       L0BType, SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
-                mm1A.ReinterpretCast<INPUT_T>(), mm1B.ReinterpretCast<INPUT_T>(), mmL0ABuffers_, mmL0BBuffers_,
-                mm1ResL0C, param, mm1A.ReinterpretCast<SCALE_T>()[qScaleOffset],
-                mm1B.ReinterpretCast<SCALE_T>()[kScaleOffset]);
+                qL1Tile.ReinterpretCast<INPUT_T>(), kvL1Tile.ReinterpretCast<INPUT_T>(), mmL0ABuffers_, mmL0BBuffers_,
+                mm1L0CTile, mmParam, qL1Tile.ReinterpretCast<SCALE_T>()[qScaleOff],
+                kvL1Tile.ReinterpretCast<SCALE_T>()[kScaleOff]);
         } else {
             MatmulFullMX<Q_T, KV_T, T, MATMUL_BASE_M_128, (s2BaseSize >> 1), dBaseSize, ABLayout::MK, ABLayout::KN,
                          L0AType, L0BType, SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
-                mm1A.ReinterpretCast<INPUT_T>(), mm1B.ReinterpretCast<INPUT_T>(), mmL0ABuffers_, mmL0BBuffers_,
-                mm1ResL0C, param, mm1A.ReinterpretCast<SCALE_T>()[qScaleOffset],
-                mm1B.ReinterpretCast<SCALE_T>()[kScaleOffset]);
+                qL1Tile.ReinterpretCast<INPUT_T>(), kvL1Tile.ReinterpretCast<INPUT_T>(), mmL0ABuffers_, mmL0BBuffers_,
+                mm1L0CTile, mmParam, qL1Tile.ReinterpretCast<SCALE_T>()[qScaleOff],
+                kvL1Tile.ReinterpretCast<SCALE_T>()[kScaleOff]);
         }
 
         if (unlikely(IsLastDnTask(runInfo) && (((runInfo.actSingleLoopS2Size > s2SplitSize) && (subLoop % 2 == 1)) ||
                                                (runInfo.actSingleLoopS2Size <= s2SplitSize)))) {
-            SetFlag<HardEvent::MTE1_MTE2>(Q_L1_BUFFER_ID0 + qL1BufId);
+            SetFlag<HardEvent::MTE1_MTE2>(Q_L1_BUFFER_ID0 + qSlotId);
         }
-        SetFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + kvL1BufId); // 释放L1B
-        SetFlag<HardEvent::M_FIX>(L0C_BUFFER_ID0 + l0cBufId);        // 通知
-        WaitFlag<HardEvent::M_FIX>(L0C_BUFFER_ID0 + l0cBufId);       // 等待L0C
+        SetFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + kvSlotId); // 释放L1B
+        SetFlag<HardEvent::M_FIX>(L0C_BUFFER_ID0 + l0cSlotId);      // 通知
+        WaitFlag<HardEvent::M_FIX>(L0C_BUFFER_ID0 + l0cSlotId);     // 等待L0C
 
         LocalTensor<T> mmResUbTensor =
             ubBmm1ResBuffers_[bmm1ResBufId * UB_MM1_RES_BUF_BYTES].template ReinterpretCast<T>();
@@ -1103,9 +1102,9 @@ public:
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mmFreeSyncIdx);
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mmFreeSyncIdx + AIV0_AIV1_OFFSET);
 
-        FixpipeMm1Tail(mmResUbTensor, mm1ResL0C, runInfo, s2CurSize);
+        FixpipeMm1Tail(mmResUbTensor, mm1L0CTile, runInfo, tailS2Size);
 
-        SetFlag<HardEvent::FIX_M>(L0C_BUFFER_ID0 + l0cBufId);
+        SetFlag<HardEvent::FIX_M>(L0C_BUFFER_ID0 + l0cSlotId);
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mmReadySyncIdx);
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mmReadySyncIdx + AIV0_AIV1_OFFSET);
     }
@@ -1199,10 +1198,10 @@ public:
         }
         SetFlag<HardEvent::M_FIX>(L0C_BUFFER_ID0 + l0cBufId);
         WaitFlag<HardEvent::M_FIX>(L0C_BUFFER_ID0 + l0cBufId);
-        LocalTensor<T> mmResUbTensor = ubBmm2ResBuf_.template ReinterpretCast<T>();
+        LocalTensor<T> mm2UbTensor = ubBmm2ResBuf_.template ReinterpretCast<T>();
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_FREE);
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_FREE + AIV0_AIV1_OFFSET);
-        FixpipeMm2(mmResUbTensor, mm2ResL0C, runInfo); // 数据搬出
+        FixpipeMm2(mm2UbTensor, mm2ResL0C, runInfo); // 数据搬出
         SetFlag<HardEvent::FIX_M>(L0C_BUFFER_ID0 + l0cBufId);
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_READY);
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_READY + AIV0_AIV1_OFFSET);
@@ -1266,8 +1265,8 @@ public:
             SetFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + kvL1BufId); // 释放KV slot
         }
 
-        SetFlag<HardEvent::M_FIX>(L0C_BUFFER_ID0 + l0cBufId);
-        WaitFlag<HardEvent::M_FIX>(L0C_BUFFER_ID0 + l0cBufId);
+        SetFlag<HardEvent::M_FIX>(l0cBufId + L0C_BUFFER_ID0);
+        WaitFlag<HardEvent::M_FIX>(l0cBufId + L0C_BUFFER_ID0);
         LocalTensor<T> mmResUbTensor = ubBmm2ResBuf_.template ReinterpretCast<T>();
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_FREE);
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_FREE + AIV0_AIV1_OFFSET);
@@ -1280,10 +1279,10 @@ public:
     // ND tail PV uses its own L0C result and the actual M size.
     __aicore__ inline void IterateBmm2NdTail(uint32_t pL1BufId, RunInfoX& runInfo)
     {
-        LocalTensor<uint8_t> mm2A = l1PBuffers_[pL1BufId * L1_P_BUF_BYTES];
-        uint32_t pSyncIdx = CC_L1P_0 + pL1BufId;
+        LocalTensor<uint8_t> mm2A = l1PBuffers_[L1_P_BUF_BYTES * pL1BufId];
+        uint32_t pSyncIdx = pL1BufId + CC_L1P_0;
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE1>(pSyncIdx);
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE1>(pSyncIdx + AIV0_AIV1_OFFSET);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE1>(AIV0_AIV1_OFFSET + pSyncIdx);
 
         // P尾区(bf16)在l1P槽的偏移(与V1写侧同公式): 主区(fp8)+scale区之后
         constexpr uint64_t pTailOffset =
@@ -1291,7 +1290,7 @@ public:
 
         uint32_t l0cBufId = l0cBufId_;
         l0cBufId_ = (l0cBufId_ + 1U) % L0C_BUFCNT;
-        WaitFlag<HardEvent::FIX_M>(L0C_BUFFER_ID0 + l0cBufId);
+        WaitFlag<HardEvent::FIX_M>(l0cBufId + L0C_BUFFER_ID0);
         LocalTensor<T> mm2ResL0C = l0CBuffers_[l0cBufId * L0C_BUF_BYTES].template ReinterpretCast<T>();
         MMParam tailParam =
             MakeMMParam((uint32_t)mBaseSize, dVBaseSize, MXFP8_V_TAIL_BOUNDARY, USE_DN, false, true, true);
@@ -1299,40 +1298,40 @@ public:
         {
             uint32_t kvL1BufId = kvL1BufId_;
             kvL1BufId_ = (kvL1BufId_ + 1U) % L1_KV_BUFCNT;
-            LocalTensor<uint8_t> mm2BTail = l1KVBuffers_[kvL1BufId * MM_KV_BUF_BYTES];
-            WaitFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + kvL1BufId);
+            LocalTensor<uint8_t> mm2BTail = l1KVBuffers_[MM_KV_BUF_BYTES * kvL1BufId];
+            WaitFlag<HardEvent::MTE1_MTE2>(kvL1BufId + KV_L1_BUFFER_ID0);
             {
                 LocalTensor<bfloat16_t> mm2BTailTensor = mm2BTail.ReinterpretCast<bfloat16_t>();
-                FaL1Tensor<bfloat16_t, L1Format::NZ> l1Tensor{.tensor = mm2BTailTensor,
-                                                              .rowCount = MXFP8_V_TAIL_BOUNDARY};
-                GmKvCoord gmCoord{.bIdx = runInfo.bIdx,
-                                  .n2Idx = runInfo.n2Idx,
-                                  .s2Idx = 0,
-                                  .dIdx = 0,
-                                  .s2DealSize = MXFP8_V_TAIL_BOUNDARY, // Padding is cleared before MTE1 reads L1.
-                                  .dDealSize = constInfo_.dSizeV};
-                this->copyVTailGmToL1_(l1Tensor, this->vTailGm_, gmCoord);
+                FaL1Tensor<bfloat16_t, L1Format::NZ> vTailL1Tensor{.tensor = mm2BTailTensor,
+                                                                   .rowCount = MXFP8_V_TAIL_BOUNDARY};
+                GmKvCoord vTailCoord{.bIdx = runInfo.bIdx,
+                                     .n2Idx = runInfo.n2Idx,
+                                     .s2Idx = 0,
+                                     .dIdx = 0,
+                                     .s2DealSize = MXFP8_V_TAIL_BOUNDARY, // Padding is cleared before MTE1 reads L1.
+                                     .dDealSize = constInfo_.dSizeV};
+                this->copyVTailGmToL1_(vTailL1Tensor, this->vTailGm_, vTailCoord);
             }
             // Finish the GM copy before overwriting its padding in L1.
             AscendC::PipeBarrier<PIPE_MTE2>();
             // Clear unused V rows so zero P cannot multiply NaN/Inf padding.
             if (runInfo.kvTailLen < MXFP8_V_TAIL_BOUNDARY) {
                 InitConstValueParams<half> vTailPadParams;
-                vTailPadParams.repeatTimes = AttentionCommon::Align((uint32_t)constInfo_.dSizeV, 16U) / 16U;
                 vTailPadParams.blockNum = MXFP8_V_TAIL_BOUNDARY - runInfo.kvTailLen;
                 vTailPadParams.dstGap = runInfo.kvTailLen;
+                vTailPadParams.repeatTimes = AttentionCommon::Align((uint32_t)constInfo_.dSizeV, 16U) / 16U;
                 vTailPadParams.initValue = 0;
                 InitConstValue(mm2BTail.ReinterpretCast<bfloat16_t>().ReinterpretCast<half>()[runInfo.kvTailLen * 16U],
                                vTailPadParams);
             }
             // MTE1 must wait for both the GM copy and the padding clear.
-            SetFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + kvL1BufId);
-            WaitFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + kvL1BufId);
+            SetFlag<HardEvent::MTE2_MTE1>(kvL1BufId + KV_L1_BUFFER_ID0);
+            WaitFlag<HardEvent::MTE2_MTE1>(kvL1BufId + KV_L1_BUFFER_ID0);
             MatmulFull<bfloat16_t, bfloat16_t, T, MATMUL_BASE_M_128, dVBaseSize, MXFP_DIVISOR_SIZE, ABLayout::MK,
                        ABLayout::KN, L0AType, L0BType>(mm2A.ReinterpretCast<bfloat16_t>()[pTailOffset],
                                                        mm2BTail.ReinterpretCast<bfloat16_t>(), mmL0ABuffers_,
                                                        mmL0BBuffers_, mm2ResL0C, tailParam);
-            SetFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + kvL1BufId); // 释放KV slot
+            SetFlag<HardEvent::MTE1_MTE2>(kvL1BufId + KV_L1_BUFFER_ID0); // 释放KV slot
         }
 
         SetFlag<HardEvent::M_FIX>(L0C_BUFFER_ID0 + l0cBufId);
@@ -1356,13 +1355,12 @@ public:
             fixpipeParams.mSize = (runInfo.actMSize + 31) >> 5 << 5;
             fixpipeParams.srcStride = ((runInfo.actMSize + 15) / 16) * 16;
         } else {
-            fixpipeParams.mSize = mBaseSize;
             fixpipeParams.srcStride = ((mBaseSize + 15) / 16) * 16;
+            fixpipeParams.mSize = mBaseSize;
         }
-
-        fixpipeParams.dstStride = ((uint32_t)dVTemplateType + 15) >> 4 << 4;
         fixpipeParams.dualDstCtl = 1;
         fixpipeParams.params.ndNum = 1;
+        fixpipeParams.dstStride = ((uint32_t)dVTemplateType + 15) >> 4 << 4;
         fixpipeParams.params.srcNdStride = 0;
         fixpipeParams.params.dstNdStride = 0;
         Fixpipe<T, T, BMM2_FIXPIPE_CONFIG>(dstTensor, l0C, fixpipeParams);
@@ -1421,7 +1419,7 @@ public:
                 InitValueL1BufferNoTrans(mm2BTensor, realK, (uint32_t)constInfo_.dSizeV);
             }
             if constexpr (!isDAligned) {
-                InitValueL1BufferNAxis(mm2BTensor, baseK + baseK / MXFP_GROUP_SIZE, dVBaseSize);
+                InitValueL1BufferNAxis(mm2BTensor, baseK / MXFP_GROUP_SIZE + baseK, dVBaseSize);
                 AscendC::PipeBarrier<PIPE_MTE2>();
             }
             CopyValueSlice(mm2BTensor, runInfo.s2Idx + k * baseK, realK, 0, constInfo_.dSizeV, runInfo);
@@ -1447,12 +1445,12 @@ public:
 
         LocalTensor<T> mmResUbTensor = ubBmm2ResBuf_.template ReinterpretCast<T>();
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_FREE);
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_FREE + AIV0_AIV1_OFFSET);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(AIV0_AIV1_OFFSET + CC_MM2_FREE);
         FixpipeMm2(mmResUbTensor, mm2ResL0C, runInfo);
         SetFlag<HardEvent::FIX_M>(L0C_BUFFER_ID0 + l0cBufId);
 
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_READY);
-        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_READY + AIV0_AIV1_OFFSET);
+        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(AIV0_AIV1_OFFSET + CC_MM2_READY);
     }
 
     __aicore__ inline void InitValueL1BufferNAxis(const LocalTensor<KV_T>& valueL1, const uint32_t k, const uint32_t n)
@@ -1469,17 +1467,16 @@ public:
                                                     const uint32_t curN)
     {
         InitConstValueParams<half> initConstValueParams;
-        uint64_t offset = 0;
         uint32_t curPadK = (realK + 63) >> 6 << 6;
         // nd2nz pading to k 64 align, (k,n)->(n1,k1,k0,n0)
         uint32_t movK = realK;
         if (curPadK == movK) {
             return;
         }
-        offset = movK * 16U;
-        initConstValueParams.repeatTimes = AttentionCommon::Align(curN, 16U) / 32U;
+        uint64_t offset = movK * 16U;
         initConstValueParams.blockNum = curPadK - movK;
         initConstValueParams.dstGap = movK;
+        initConstValueParams.repeatTimes = AttentionCommon::Align(curN, 16U) / 32U;
         initConstValueParams.initValue = 0;
         InitConstValue(valueL1.template ReinterpretCast<half>()[offset], initConstValueParams);
     }

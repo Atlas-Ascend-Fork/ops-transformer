@@ -86,12 +86,12 @@ public:
     static constexpr uint32_t CC_MM1_FREE_1 = 9U;  // AIV -> AIC, bmm1 slot1
     static constexpr uint32_t CC_MM2_FREE = 10U;   // AIV -> AIC, bmm2 slot
     static constexpr uint32_t CC_L1P_0 = 5U;       // L1 P slot0
-    static_assert(CC_L1P_0 + L1_P_BUFCNT <= CC_MM1_FREE_0,
-                  "cross-core free flag ids must not overlap the L1 P flag id range");
-    static constexpr bool L0C_IS_4BUFF = (mBaseSize * s2BaseSize * FLOAT_BYTES <= (L0C_SIZE * KB_TO_BYTES) / NUM_4 &&
-                                          mBaseSize * dVBaseSize * FLOAT_BYTES <= (L0C_SIZE * KB_TO_BYTES) / NUM_4);
+    static constexpr bool L0C_IS_4BUFF = (mBaseSize * dVBaseSize * FLOAT_BYTES <= (L0C_SIZE * KB_TO_BYTES) / NUM_4 &&
+                                          mBaseSize * s2BaseSize * FLOAT_BYTES <= (L0C_SIZE * KB_TO_BYTES) / NUM_4);
     static constexpr uint32_t L0C_BUFCNT = L0C_IS_4BUFF ? 4U : 2U;
     static constexpr uint32_t L0C_BUF_BYTES = (L0C_SIZE / L0C_BUFCNT) * KB_TO_BYTES;
+    static_assert(CC_L1P_0 + L1_P_BUFCNT <= CC_MM1_FREE_0,
+                  "cross-core free flag ids must not overlap the L1 P flag id range");
     static constexpr uint32_t L0A_MANAGER_BYTES = 64U * KB_TO_BYTES;
     static constexpr uint32_t L0B_MANAGER_BYTES = 64U * KB_TO_BYTES;
     static constexpr uint32_t L0A_MM_BUF_BYTES = 32U * KB_TO_BYTES;
@@ -118,18 +118,18 @@ public:
     static constexpr bool Q_NEEDS_WZH = true;
     static constexpr bool KV_NEEDS_WZH = (GmLayoutParams<KV_FORMAT>::CATEGORY == FormatCategory::GM_KV_TND);
 
-    static constexpr ActualSeqLensMode Q_PARSER_MODE = GetQActSeqMode<LAYOUT>();
     static constexpr ActualSeqLensMode KV_PARSER_MODE = GetKvActSeqMode<LAYOUT, PAGE_ATTENTION>();
-
-    using QSeqParserType = typename std::conditional<IS_TND_LAYOUT, ActualSeqLensParser<Q_PARSER_MODE, int32_t, true>,
-                                                     ActualSeqLensParser<Q_PARSER_MODE, int32_t>>::type;
+    static constexpr ActualSeqLensMode Q_PARSER_MODE = GetQActSeqMode<LAYOUT>();
 
     using KvSeqParserType = typename std::conditional<(!PAGE_ATTENTION && IS_TND_LAYOUT),
                                                       ActualSeqLensParser<KV_PARSER_MODE, int32_t, true>,
                                                       ActualSeqLensParser<KV_PARSER_MODE, int32_t>>::type;
 
-    using FaGmTensorQ = FaGmTensor<Q_T, Q_FORMAT, int32_t, Q_NEEDS_WZH>;
+    using QSeqParserType = typename std::conditional<IS_TND_LAYOUT, ActualSeqLensParser<Q_PARSER_MODE, int32_t, true>,
+                                                     ActualSeqLensParser<Q_PARSER_MODE, int32_t>>::type;
+
     using FaGmTensorKV = FaGmTensor<KV_T, KV_FORMAT, int32_t, KV_NEEDS_WZH>;
+    using FaGmTensorQ = FaGmTensor<Q_T, Q_FORMAT, int32_t, Q_NEEDS_WZH>;
 
     using ConstInfoX = ConstInfo_t;
     /* =====================GM变量(with layout)==================== */
@@ -366,14 +366,14 @@ public:
                                         uint32_t s2RealSize)
     {
         FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
-        fixpipeParams.nSize = (runInfo.actMSize + 31) >> 5 << 5;
         fixpipeParams.mSize = (s2RealSize + 7) >> 3 << 3;
+        fixpipeParams.nSize = (runInfo.actMSize + 31) >> 5 << 5;
+        fixpipeParams.dualDstCtl = 2;
         fixpipeParams.srcStride = ((fixpipeParams.mSize + 15) / 16) * 16;
         fixpipeParams.dstStride = 64;
-        fixpipeParams.dualDstCtl = 2;
-        fixpipeParams.params.ndNum = 1;
         fixpipeParams.params.srcNdStride = 0;
         fixpipeParams.params.dstNdStride = 0;
+        fixpipeParams.params.ndNum = 1;
 
         Fixpipe<T, T, PFA_CFG_ROW_MAJOR_UB>(dstTensor, l0C, fixpipeParams);
     }
@@ -383,10 +383,10 @@ public:
     {
         uint32_t bmm1ResBufId = bmm1ResBufId_;
         bmm1ResBufId_ = (bmm1ResBufId_ + 1U) % UB_MM1_RES_BUFCNT;
-        uint32_t mmReadySyncIdx = CC_MM1_READY_0 + bmm1ResBufId;
-        uint32_t mmFreeSyncIdx = CC_MM1_FREE_0 + bmm1ResBufId;
+        uint32_t mmReadySyncIdx = bmm1ResBufId + CC_MM1_READY_0;
+        uint32_t mmFreeSyncIdx = bmm1ResBufId + CC_MM1_FREE_0;
         LocalTensor<T> mmResUbTensor =
-            ubBmm1ResBuffers_[bmm1ResBufId * UB_MM1_RES_BUF_BYTES].template ReinterpretCast<T>();
+            ubBmm1ResBuffers_[UB_MM1_RES_BUF_BYTES * bmm1ResBufId].template ReinterpretCast<T>();
 
         uint32_t s2CalcSize = runInfo.actSingleLoopS2Size;
         LocalTensor<Q_T> qL1Tensor = l1QBuffers_[qL1BufId_ * MM_Q_BUF_BYTES].template ReinterpretCast<Q_T>();
@@ -455,8 +455,8 @@ public:
         fixpipeParams.dstStride = ((uint32_t)dVTemplateType + 15) >> 4 << 4;
         fixpipeParams.dualDstCtl = 1;
         fixpipeParams.params.ndNum = 1;
-        fixpipeParams.params.srcNdStride = 0;
         fixpipeParams.params.dstNdStride = 0;
+        fixpipeParams.params.srcNdStride = 0;
         Fixpipe<T, T, BMM2_FIXPIPE_CONFIG>(dstTensor, l0C, fixpipeParams);
     }
 
@@ -465,8 +465,8 @@ public:
         uint32_t pL1BufId = l1PBufId_;
         l1PBufId_ = (l1PBufId_ + 1U) % L1_P_BUFCNT;
         uint32_t pSyncIdx = CC_L1P_0 + pL1BufId;
-        uint32_t mmReadySyncIdx = CC_MM2_READY;
         uint32_t mmFreeSyncIdx = CC_MM2_FREE;
+        uint32_t mmReadySyncIdx = CC_MM2_READY;
         LocalTensor<INPUT_T> pL1Tensor = l1PBuffers_[pL1BufId * L1_P_BUF_BYTES].template ReinterpretCast<INPUT_T>();
         LocalTensor<T> mmResUbTensor = ubBmm2ResBuf_.template ReinterpretCast<T>();
 

@@ -116,12 +116,12 @@ public:
 
     // 跨核同步 id(参考 flash_attn arch35): AIV 只用基址
     static constexpr uint64_t CROSS_CORE_SYNC_MODE = 4U;
-    static constexpr uint32_t CC_MM1_READY_0 = 0U;
-    static constexpr uint32_t CC_MM1_READY_1 = 1U;
-    static constexpr uint32_t CC_MM2_READY = 2U;
-    static constexpr uint32_t CC_MM1_FREE_0 = 8U;
-    static constexpr uint32_t CC_MM1_FREE_1 = 9U;
     static constexpr uint32_t CC_MM2_FREE = 10U;
+    static constexpr uint32_t CC_MM1_FREE_1 = 9U;
+    static constexpr uint32_t CC_MM1_FREE_0 = 8U;
+    static constexpr uint32_t CC_MM2_READY = 2U;
+    static constexpr uint32_t CC_MM1_READY_1 = 1U;
+    static constexpr uint32_t CC_MM1_READY_0 = 0U;
     static constexpr uint32_t CC_L1P_0 = 5U;
     static_assert(CC_L1P_0 + L1_P_BUFCNT <= CC_MM1_FREE_0,
                   "cross-core free flag ids must not overlap the L1 P flag id range");

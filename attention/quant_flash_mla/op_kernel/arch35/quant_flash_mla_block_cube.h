@@ -118,18 +118,18 @@ public:
     static constexpr uint32_t CROSSCORE_L1P_FREE_2 = 9U;
 
     // Cube internal Mutex IDs
-    static constexpr uint32_t Q_L1_BUFFER_ID0 = 0U;
-    static constexpr uint32_t Q_L1_BUFFER_ID1 = 1U;
-    static constexpr uint32_t KV_L1_BUFFER_ID0 = 2U;
-    static constexpr uint32_t KV_L1_BUFFER_ID1 = 3U;
-    static constexpr uint32_t KV_L1_BUFFER_ID2 = 4U;
-    static constexpr uint32_t KV_L1_BUFFER_ID3 = 5U;
-    static constexpr uint32_t L0A_BUFFER_ID0 = 6U;
-    static constexpr uint32_t L0A_BUFFER_ID1 = 7U;
-    static constexpr uint32_t L0B_BUFFER_ID0 = 8U;
-    static constexpr uint32_t L0B_BUFFER_ID1 = 9U;
-    static constexpr uint32_t L0C_BUFFER_ID0 = 10U;
     static constexpr uint32_t L0C_BUFFER_ID1 = 11U;
+    static constexpr uint32_t L0C_BUFFER_ID0 = 10U;
+    static constexpr uint32_t L0B_BUFFER_ID1 = 9U;
+    static constexpr uint32_t L0B_BUFFER_ID0 = 8U;
+    static constexpr uint32_t L0A_BUFFER_ID1 = 7U;
+    static constexpr uint32_t L0A_BUFFER_ID0 = 6U;
+    static constexpr uint32_t KV_L1_BUFFER_ID3 = 5U;
+    static constexpr uint32_t KV_L1_BUFFER_ID2 = 4U;
+    static constexpr uint32_t KV_L1_BUFFER_ID1 = 3U;
+    static constexpr uint32_t KV_L1_BUFFER_ID0 = 2U;
+    static constexpr uint32_t Q_L1_BUFFER_ID1 = 1U;
+    static constexpr uint32_t Q_L1_BUFFER_ID0 = 0U;
 
     /* =====================Buffer尺寸常量==================== */
     // UB (shared between AIC cube and AIV vec)
