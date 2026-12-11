@@ -118,7 +118,7 @@ private:
     int32_t headDim_ = 0;
     int32_t headDimV_ = 0;
     int32_t quantMode_ = 1;
-    int32_t maskMode_ = 1;
+    int32_t maskMode_ = 0;
     int32_t winLeft_ = -1;
     int32_t winRight_ = -1;
     std::string layoutQ_ = "BSND";
