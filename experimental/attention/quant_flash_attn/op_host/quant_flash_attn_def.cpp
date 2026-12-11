@@ -171,7 +171,62 @@ public:
             .ExtendCfgInfo("jitCompile.flag", "static_false,dynamic_false");
 
         this->AICore().AddConfig("ascend950", aicore_config_95);
-        this->AICore().AddConfig("ascend960dt", aicore_config_95);
+
+        OpAICoreConfig aicore_config_96;
+        aicore_config_96.Input("q")
+            .ParamType(REQUIRED)
+            .DataType({ge::DT_FLOAT8_E4M3FN})
+            .FormatList({ge::FORMAT_ND})
+            .UnknownShapeFormat({ge::FORMAT_ND})
+            .AutoContiguous();
+        aicore_config_96.Input("k")
+            .ParamType(REQUIRED)
+            .DataType({ge::DT_FLOAT8_E4M3FN})
+            .FormatList({ge::FORMAT_ND})
+            .UnknownShapeFormat({ge::FORMAT_ND})
+            .AutoContiguous();
+        aicore_config_96.Input("v")
+            .ParamType(REQUIRED)
+            .DataType({ge::DT_FLOAT8_E4M3FN})
+            .FormatList({ge::FORMAT_ND})
+            .UnknownShapeFormat({ge::FORMAT_ND})
+            .AutoContiguous();
+        aicore_config_96.Input("q_descale")
+            .ParamType(REQUIRED)
+            .DataType({ge::DT_FLOAT8_E8M0})
+            .FormatList({ge::FORMAT_ND})
+            .UnknownShapeFormat({ge::FORMAT_ND})
+            .AutoContiguous();
+        aicore_config_96.Input("k_descale")
+            .ParamType(REQUIRED)
+            .DataType({ge::DT_FLOAT8_E8M0})
+            .FormatList({ge::FORMAT_ND})
+            .UnknownShapeFormat({ge::FORMAT_ND})
+            .AutoContiguous();
+        aicore_config_96.Input("v_descale")
+            .ParamType(REQUIRED)
+            .DataType({ge::DT_FLOAT8_E8M0})
+            .FormatList({ge::FORMAT_ND})
+            .UnknownShapeFormat({ge::FORMAT_ND})
+            .AutoContiguous();
+        aicore_config_96.Output("attn_out")
+            .ParamType(REQUIRED)
+            .DataType({ge::DT_BF16})
+            .FormatList({ge::FORMAT_ND})
+            .UnknownShapeFormat({ge::FORMAT_ND})
+            .AutoContiguous();
+        aicore_config_96.DynamicCompileStaticFlag(true)
+            .DynamicFormatFlag(true)
+            .DynamicRankSupportFlag(true)
+            .DynamicShapeSupportFlag(true)
+            .NeedCheckSupportFlag(false)
+            .PrecisionReduceFlag(true)
+            .ExtendCfgInfo("prebuildPattern.value", "Opaque")
+            .ExtendCfgInfo("coreType.value", "AiCore")
+            .ExtendCfgInfo("opFile.value", "quant_flash_attn")
+            .ExtendCfgInfo("jitCompile.flag", "static_false,dynamic_false");
+        this->AICore().AddConfig("ascend960dt", aicore_config_96);
+        this->AICore().AddConfig("ascend960pr", aicore_config_96);
     }
 };
 

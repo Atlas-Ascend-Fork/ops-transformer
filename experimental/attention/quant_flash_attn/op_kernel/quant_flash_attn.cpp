@@ -24,7 +24,8 @@
 #define GLOBAL_OVERFLOW_MODE_CTRL 60
 #define FP_SAT_MODE_CTRL 48
 
-#if (ORIG_DTYPE_Q == DT_FLOAT4_E2M1) && (ORIG_DTYPE_Q_DESCALE == DT_FLOAT8_E8M0) && (ORIG_DTYPE_ATTN_OUT == DT_BF16)
+#if (ORIG_DTYPE_Q == DT_FLOAT4_E2M1) && (ORIG_DTYPE_Q_DESCALE == DT_FLOAT8_E8M0) && \
+    (ORIG_DTYPE_ATTN_OUT == DT_BF16) && defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
 // ===================== MxFP4 DN (quant_mode=5, A4C4_QKV_MXFP4_P_MXFP4_SOFTMAX_FP16) =====================
 #include "arch35/quant_flash_attn_tiling_data.h"
 #include "arch35/quant_flash_attn_template_tiling_key.h"
@@ -136,7 +137,7 @@ __global__ __aicore__ void quant_flash_attn(
 #include "kernel_operator.h"
 
 /* ===== 平台相关部分：按 arch 整体分流 ===== */
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
 
 /* --- arch92 (v121 porting) --- */
 #include "arch92/quant_flash_attn_common_def.h"
