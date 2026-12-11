@@ -797,6 +797,10 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm1(const RunInfo& sfaCube
     uint32_t nL1Loops = (nSize + N_SPLIT_SIZE - 1) / N_SPLIT_SIZE;
 
     uint32_t kSize = 576;
+    // Keep RoPE last in non-paged MM1 so the NoPE terms accumulate first.
+    constexpr uint32_t firstNopeSize = 288;
+    constexpr uint32_t lastNopeSize = 224;
+    constexpr uint32_t ropeSize = 64;
     uint32_t kL1Size = 288;
     uint32_t kL1Loops = 2; // 2 : 576/288, mla专用 这里不考虑d泛化
 
@@ -845,7 +849,29 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm1(const RunInfo& sfaCube
             curOffsetInSparseBlock = curOffsetInSparseBlockTmp;
             copyRowCnt = copyRowCntTmp;
             idInTopK = idInTopKTmp;
-            if constexpr (TEMPLATE_MODE == V_TEMPLATE) {
+            if constexpr (TEMPLATE_MODE == V_TEMPLATE && !PAGE_ATTENTION) {
+                uint64_t offset = sfaCubeRunInfo.loop % 4 * N_WORKSPACE_SIZE * kSize;
+                Nd2NzParams copy;
+                copy.ndNum = 1;
+                copy.nValue = nL1Size;
+                copy.dValue = kL1 == 0 ? firstNopeSize : lastNopeSize;
+                copy.srcDValue = sfaCubeConstInfo.headDim;
+                copy.dstNzC0Stride = nL1SizeAlign;
+                copy.dstNzNStride = 1;
+                copy.srcNdMatrixStride = 0;
+                copy.dstNzMatrixStride = 0;
+                DataCopy(bL1Tensor,
+                         kvMergeGm_[offset + nL1 * N_SPLIT_SIZE * sfaCubeConstInfo.headDim + kL1 * firstNopeSize],
+                         copy);
+                if (kL1 == 1) {
+                    copy.dValue = sfaCubeConstInfo.headDimRope;
+                    copy.srcDValue = sfaCubeConstInfo.headDimRope;
+                    DataCopy(bL1Tensor[lastNopeSize * nL1SizeAlign],
+                             kvMergeGm_[offset + N_WORKSPACE_SIZE * sfaCubeConstInfo.headDim +
+                                        nL1 * N_SPLIT_SIZE * sfaCubeConstInfo.headDimRope],
+                             copy);
+                }
+            } else if constexpr (TEMPLATE_MODE == V_TEMPLATE) {
                 if (kL1 == 0) {
                     Nd2NzParams sfaCubeCopyParams;
                     sfaCubeCopyParams.ndNum = 1;
@@ -949,18 +975,13 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm1(const RunInfo& sfaCube
                                            sfaCubeConstInfo.headDimRope;
                         }
 
-                        if (kL1 == 0) {
-                            CopyInMm1BToL1(bL1Tensor, keyOffset, nL1SizeAlign, copyFinishRowCnt, copyRowCnt, 256);
-                            kRopeTensor = bL1Tensor[nL1SizeAlign * (BlockAlign<KV_T>(sfaCubeConstInfo.headDim) >> 1)];
+                        const uint32_t nopeWidth = kL1 == 0 ? firstNopeSize : lastNopeSize;
+                        CopyInMm1BToL1(bL1Tensor, keyOffset + kL1 * firstNopeSize, nL1SizeAlign, copyFinishRowCnt,
+                                       copyRowCnt, nopeWidth);
+                        if (kL1 == 1) {
+                            kRopeTensor = bL1Tensor[lastNopeSize * nL1SizeAlign];
                             CopyInMm1BRopeToL1(kRopeTensor, kRopeOffset, nL1SizeAlign, copyFinishRowCnt, copyRowCnt,
-                                               32);
-                        } else {
-                            kRopeTensor = bL1Tensor;
-                            CopyInMm1BRopeToL1(kRopeTensor, kRopeOffset + 32, nL1SizeAlign, copyFinishRowCnt,
-                                               copyRowCnt, 32);
-                            LocalTensor<Q_T> kTmpTensor = bL1Tensor[nL1SizeAlign * 32];
-                            CopyInMm1BToL1(kTmpTensor, keyOffset + 256, nL1SizeAlign, copyFinishRowCnt, copyRowCnt,
-                                           256);
+                                               ropeSize);
                         }
                     }
 
@@ -994,10 +1015,22 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm1(const RunInfo& sfaCube
                     if (kL1 == 0) {
                         WaitFlag<HardEvent::MTE1_MTE2>(mte21QPIds[sfaQueryBufferIndex]);
                         WaitFlag<HardEvent::MTE1_MTE2>(mte21QPIds[sfaQueryBufferIndex + 1]);
+                        if constexpr (!PAGE_ATTENTION) {
+                            CopyInMm1AToL1(aL1Tensor, sfaCubeRunInfo,
+                                           sfaCubeSplitInfo.nBufferStartM + mL1 * M_SPLIT_SIZE, mL1Size, firstNopeSize,
+                                           0);
+                        } else {
+                            CopyInMm1AToL1(aL1Tensor, sfaCubeRunInfo,
+                                           sfaCubeSplitInfo.nBufferStartM + mL1 * M_SPLIT_SIZE, mL1Size, 256, 0);
+                            // 由于L1里面是NZ, 这里q rope的偏移为整块q nope切k的后大小, 256为headDim的一半
+                            LocalTensor<Q_T> qRopeTensor = aL1Tensor[mL1SizeAlign * 256];
+                            CopyInMm1ARopeToL1(qRopeTensor, sfaCubeRunInfo,
+                                               sfaCubeSplitInfo.nBufferStartM + mL1 * M_SPLIT_SIZE, mL1Size);
+                        }
+                    } else if constexpr (!PAGE_ATTENTION) {
                         CopyInMm1AToL1(aL1Tensor, sfaCubeRunInfo, sfaCubeSplitInfo.nBufferStartM + mL1 * M_SPLIT_SIZE,
-                                       mL1Size, 256, 0);
-                        // 由于L1里面是NZ, 这里q rope的偏移为整块q nope切k的后大小, 256为headDim的一半
-                        LocalTensor<Q_T> qRopeTensor = aL1Tensor[mL1SizeAlign * 256];
+                                       mL1Size, lastNopeSize, firstNopeSize);
+                        LocalTensor<Q_T> qRopeTensor = aL1Tensor[mL1SizeAlign * lastNopeSize];
                         CopyInMm1ARopeToL1(qRopeTensor, sfaCubeRunInfo,
                                            sfaCubeSplitInfo.nBufferStartM + mL1 * M_SPLIT_SIZE, mL1Size);
                     } else {
@@ -1321,9 +1354,13 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm2(const RunInfo& sfaCube
                     sfaMmadParams.cmatrixSource = false;
                     sfaMmadParams.unitFlag = ((k1 == (kL1Loops - 1)) && (kL0 == (kL0Loops - 1))) ? 0b11 : 0b10;
 
-                    const auto finalUnitFlag = sfaMmadParams.unitFlag;
                     if constexpr (FLASH_DECODE) {
-                        sfaMmadParams.unitFlag = 0b10;
+                        // Both halves of this L0C bank are exported. Fence the pair explicitly.
+                        sfaMmadParams.unitFlag = 0;
+                        if (sfaMmadParams.cmatrixInitVal) {
+                            SetFlag<HardEvent::FIX_M>(0);
+                            WaitFlag<HardEvent::FIX_M>(0);
+                        }
                     }
                     Mmad(cL0Tensor, aL0Tensor, bL0Tensor, sfaMmadParams);
                     if constexpr (FLASH_DECODE) {
@@ -1334,9 +1371,9 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm2(const RunInfo& sfaCube
                             aL0Tensor, aL1Tensor[RESIDUAL_L1_OFFSET + kL0 * baseK * mL1SizeAlign], sfaMm2LoadAParams);
                         SetFlag<HardEvent::MTE1_M>(Mte1MmABEventId(abL0BufIter % 2));
                         WaitFlag<HardEvent::MTE1_M>(Mte1MmABEventId(abL0BufIter % 2));
-                        sfaMmadParams.cmatrixInitVal = false;
-                        sfaMmadParams.unitFlag = finalUnitFlag;
-                        Mmad(cL0Tensor, aL0Tensor, bL0Tensor, sfaMmadParams);
+                        // A split 64x128 tile occupies half of this 64 KiB L0C bank.
+                        // Start/reset both accumulators on the same K tile.
+                        Mmad(cL0Tensor[MM2_M_SPLIT_SIZE * N_SPLIT_SIZE], aL0Tensor, bL0Tensor, sfaMmadParams);
                     }
                     if (((sfaMmadParams.m / 16) * (sfaMmadParams.n / 16)) < 10) {
                         PipeBarrier<PIPE_M>();
@@ -1367,10 +1404,21 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm2(const RunInfo& sfaCube
 
                     uint64_t mm2Offset =
                         (sfaCubeSplitInfo.nBufferStartM + mL1 * MM2_M_SPLIT_SIZE) * nSize + nL1 * N_SPLIT_SIZE;
-                    Fixpipe(mm2ResGm[(sfaCubeRunInfo.bn2IdxInCurCore % (sfaCubeConstInfo.preLoadNum)) *
-                                         sfaCubeConstInfo.bmm2ResUbSize +
-                                     mm2Offset],
-                            cL0Tensor, fixParams);
+                    const uint64_t history = (sfaCubeRunInfo.bn2IdxInCurCore % sfaCubeConstInfo.preLoadNum) *
+                                                 sfaCubeConstInfo.bmm2ResUbSize +
+                                             mm2Offset;
+                    if constexpr (FLASH_DECODE) {
+                        fixParams.unitFlag = 0;
+                        SetFlag<HardEvent::M_FIX>(0);
+                        WaitFlag<HardEvent::M_FIX>(0);
+                    }
+                    Fixpipe(mm2ResGm[history], cL0Tensor, fixParams);
+                    if constexpr (FLASH_DECODE) {
+                        Fixpipe(mm2ResGm[history + sfaCubeConstInfo.bmm2ResUbSize / 2],
+                                cL0Tensor[MM2_M_SPLIT_SIZE * N_SPLIT_SIZE], fixParams);
+                        SetFlag<HardEvent::FIX_M>(0);
+                        WaitFlag<HardEvent::FIX_M>(0);
+                    }
                     SetAtomicNone();
                 }
 

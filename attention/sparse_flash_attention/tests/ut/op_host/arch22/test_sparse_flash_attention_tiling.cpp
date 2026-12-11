@@ -843,9 +843,9 @@ TEST_F(SparseFlashAttentionTiling, SparseFlashAttention_910b_tiling_18)
     // BF16 residual compensation allows 16 partitions for one query with 8192 tokens.
     std::string expectTilingData = "35184372088833 1 0 4407522836751581184 4294967424 1 3 "
                                    "9223372036854775807 9223372036854775807 2 1 8192 0 36028797018963984 "
-                                   "262144 252051456 16 281474976776192 2199023255680 ";
-    std::vector<size_t> expectWorkspaces = {252051456};
-    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData);
+                                   "262144 285605888 16 562949953486848 2199023255680 ";
+    std::vector<size_t> expectWorkspaces = {306593792};
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
 
 // TND query and TND key layout, success

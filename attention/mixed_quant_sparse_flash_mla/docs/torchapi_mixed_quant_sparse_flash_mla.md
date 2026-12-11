@@ -65,7 +65,7 @@
 调用mixed_quant_sparse_flash_mla接口之前，请先调用前置接口mixed_quant_sparse_flash_mla_metadata。
 
 ```python
-cann_ops_transformer.mixed_quant_sparse_flash_mla_metadata(
+torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla_metadata(
     num_heads_q,
     num_heads_kv,
     head_dim,
@@ -100,7 +100,7 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla_metadata(
 ```
 
 ```python
-cann_ops_transformer.mixed_quant_sparse_flash_mla(
+torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
     q,
     quant_mode,
     *,
@@ -170,7 +170,7 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla(
 | num_heads_q | int | 必选 | 表示q头数 | INT32 | - | - |
 | num_heads_kv | int | 必选 | 表示ori_kv/cmp_kv头数 | INT32 | - | - |
 | head_dim | int | 必选 | 表示每个注意力头的维度 | INT32 | - | - |
-| quant_mode | int | 必选 | 量化模式。支持1、2、3，模式3表示融合TQ4反量化的TurboQuant路径。具体产品支持的量化模式见约束说明。 | INT32 | - | - |
+| quant_mode | int | 必选 | 量化模式。Ascend 950PR&950DT系列产品的模式1/2对应FP8记录；Atlas A2/A3系列产品的INT8场景使用模式1。模式3表示融合TQ4反量化的TurboQuant路径。具体产品支持的量化模式见约束说明。 | INT32 | - | - |
 | cu_seqlens_q | tensor | 可选 | 表示输入q处理的变长序列的累积序列长度 | INT32 | ND | <ul><li>(b+1,)</li></ul> |
 | cu_seqlens_ori_kv | tensor | 可选 | 表示输入ori_kv处理变长序列的累积序列长度 | INT32 | ND | <ul><li>(b+1,)</li></ul> |
 | cu_seqlens_cmp_kv | tensor | 可选 | 表示输入cmp_kv处理变长序列的累积序列长度 | INT32 | ND | <ul><li>(b+1,)</li></ul> |
@@ -202,9 +202,9 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla(
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | q | tensor | 必选 | 表示公式中的q | FLOAT16、BFLOAT16 | ND | <ul><li>(b, q_s, q_n, q_d)</li><li>(q_t, q_n, q_d)</li></ul> |
-| quant_mode | int | 必选 | 量化模式。支持1、2、3，Q不量化。<ul><li>quant_mode=1：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token依次由rope（64个BFLOAT16）、nope（448个FLOAT8_E4M3FN）、scale（7个BFLOAT16）、pad（18字节）拼接，kv_d=608。</li><li>quant_mode=2：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token包含nope（448个FLOAT8_E4M3FN）、rope（64个BFLOAT16）、scale（7个FLOAT8_E8M0）、pad（1字节），kv_d=584；仅支持layout_kv为PA_BBND，块内按block_size*(nope+rope)+block_size*(scale+pad)组织。</li><li>quant_mode=1或quant_mode=2时，ori_kv和cmp_kv支持使用UINT8或FLOAT8_E4M3FN作为单字节存储视图，底层字节内容保持不变；各字段的实际类型如上所述。</li><li>quant_mode=3：表示融合TQ4反量化的TurboQuant路径，仅支持CSA场景。q使用FLOAT16或BFLOAT16；ori_kv保持非量化，数据类型与q一致，kv_d=512；cmp_kv使用UINT8存储TQ4数据，每个token的512维数据编码为256字节的4比特（bit）码本索引，再拼接2字节FLOAT16逐token scale，共258字节，kv_d=258。两路KV均使用PA_BBND布局，shape分别为(block_num, block_size, 1, 512)和(block_num, block_size, 1, 258)。码本与TurboQuant量化端约定一致，不新增外部码本或scale参数。</li></ul> | INT32 | - | - |
-| ori_kv | tensor | 可选 | 原始KV。quant_mode=1/2时使用fp8_e4m3；quant_mode=3时必须传入且dtype与q一致、kv_d=512。 | fp8_e4m3、FLOAT16、BFLOAT16、INT8 | ND | <ul><li>(b, ori_kv_s, kv_n, kv_d)</li><li>(ori_kv_t, kv_n, kv_d)</li><li>(ori_kv_block_nums, ori_kv_block_size, kv_n, kv_d)</li></ul> |
-| cmp_kv | tensor | 可选 | 压缩KV。quant_mode=1/2时使用fp8_e4m3；quant_mode=3时必须传入UINT8 TQ4数据、kv_d=258。 | fp8_e4m3、UINT8、INT8 | ND | <ul><li>(b, cmp_kv_s, kv_n, kv_d)</li><li>(cmp_kv_t, kv_n, kv_d)</li><li>(cmp_kv_block_nums, cmp_kv_block_size, kv_n, kv_d)</li></ul> |
+| quant_mode | int | 必选 | 量化模式。支持1、2、3，Q不量化。以下模式1/2的FP8说明适用于Ascend 950PR&950DT系列产品。Atlas A2/A3系列产品的INT8模式1见[INT8 CSA使用说明](#int8-csa使用说明)。<ul><li>quant_mode=1：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token依次由rope（64个BFLOAT16）、nope（448个FLOAT8_E4M3FN）、scale（7个BFLOAT16）、pad（18字节）拼接，kv_d=608。</li><li>quant_mode=2：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token包含nope（448个FLOAT8_E4M3FN）、rope（64个BFLOAT16）、scale（7个FLOAT8_E8M0）、pad（1字节），kv_d=584；仅支持layout_kv为PA_BBND，块内按block_size*(nope+rope)+block_size*(scale+pad)组织。</li><li>quant_mode=1或quant_mode=2时，ori_kv和cmp_kv支持使用UINT8或FLOAT8_E4M3FN作为单字节存储视图，底层字节内容保持不变；各字段的实际类型如上所述。</li><li>quant_mode=3：表示融合TQ4反量化的TurboQuant路径，仅支持CSA场景。q使用FLOAT16或BFLOAT16；ori_kv保持非量化，数据类型与q一致，kv_d=512；cmp_kv使用UINT8存储TQ4数据，每个token的512维数据编码为256字节的4比特（bit）码本索引，再拼接2字节FLOAT16逐token scale，共258字节，kv_d=258。两路KV均使用PA_BBND布局，shape分别为(block_num, block_size, 1, 512)和(block_num, block_size, 1, 258)。码本与TurboQuant量化端约定一致，不新增外部码本或scale参数。</li></ul> | INT32 | - | - |
+| ori_kv | tensor | 可选 | 原始KV。Atlas A2/A3的INT8模式1使用torch.int8记录，kv_d=608；Ascend 950PR&950DT的模式1/2使用FP8记录；quant_mode=3时必须传入且dtype与q一致、kv_d=512。 | fp8_e4m3、FLOAT16、BFLOAT16、INT8 | ND | <ul><li>(b, ori_kv_s, kv_n, kv_d)</li><li>(ori_kv_t, kv_n, kv_d)</li><li>(ori_kv_block_nums, ori_kv_block_size, kv_n, kv_d)</li></ul> |
+| cmp_kv | tensor | 可选 | 压缩KV。Atlas A2/A3的INT8模式1使用torch.int8记录，kv_d=608；Ascend 950PR&950DT的模式1/2使用FP8记录；quant_mode=3时必须传入UINT8 TQ4数据、kv_d=258。 | fp8_e4m3、UINT8、INT8 | ND | <ul><li>(b, cmp_kv_s, kv_n, kv_d)</li><li>(cmp_kv_t, kv_n, kv_d)</li><li>(cmp_kv_block_nums, cmp_kv_block_size, kv_n, kv_d)</li></ul> |
 | ori_sparse_indices | tensor | 可选 | 表示原始KV topK索引，无效位置填-1 | INT32 | ND | <ul><li>(q_t, kv_n, ori_kv_k)</li><li>(b, q_s, kv_n, ori_kv_k)</li></ul> |
 | cmp_sparse_indices | tensor | 可选 | 表示压缩KV topK索引，无效位置填-1；quant_mode=3时必须传入且cmp_kv_k仅支持512或1024。 | INT32 | ND | <ul><li>(q_t, kv_n, cmp_kv_k)</li><li>(b, q_s, kv_n, cmp_kv_k)</li></ul> |
 | ori_block_table | tensor | 可选 | 表示PagedAttention场景下ori_kv使用的block映射表 | INT32 | ND | <ul><li>(b, ceil(ori_kv_s_max/ori_kv_block_size))</li></ul> |
@@ -1035,7 +1035,7 @@ metadata校验：
 <!-- npu="A3,910b" id14 -->
 #### INT8 CSA使用说明
 
-<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：通过`quant_mode=1`启用INT8 CSA路径，两路KV均须为INT8；使用下述参考A5 mode 1的608字节排布，INT8输入不支持`quant_mode=2/3`。q和attention_out均为FLOAT16或BFLOAT16且类型、shape一致；Q头维512、头数1到128，KV头数为1。ori_kv、cmp_kv均必传torch.int8混合记录、尾维608；cmp_sparse_indices必传，ori_sparse_indices不传，`topk_value_mode=1`。
+<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：INT8场景使用`quant_mode=1`，每个token使用下述608字节混合记录。q和attention_out均为FLOAT16或BFLOAT16且类型、shape一致；Q头维512、头数1到128，KV头数为1。CSA场景下ori_kv、cmp_kv均必传torch.int8混合记录、尾维608；cmp_sparse_indices必传，ori_sparse_indices不传，`topk_value_mode=1`。INT8纯SWA场景仅支持layout_kv为PA_BBND，只传ori_kv及原始KV侧参数，省略cmp_kv和压缩KV侧参数，不传ori_sparse_indices。以下压缩KV约束适用于CSA场景。
 
 - 支持layout_q/layout_kv为BSND/BSND、TND/TND、BSND/PA_BBND、TND/PA_BBND四种组合。
 - 每token依次存储64个BFLOAT16 RoPE、448个signed INT8 nope、7个BFLOAT16 scale和18字节padding，共608B；每64维nope共用一个scale。scale在KV记录内部，无需新增scale Tensor；q为FLOAT16时，记录中的scale和RoPE仍为BFLOAT16。量化端需按相同字节协议对接。
@@ -1071,7 +1071,10 @@ metadata校验：
 
 ## 调用示例<a name="zh-cn_topic_0000002168254826_section14459801435"></a>
 
-### SWA、BSND输入
+<!-- npu="950" id15 -->
+以下三个FP8示例适用于Ascend 950PR&950DT系列产品。
+
+### SWA场景（BSND输入）
 
 ```python
 import torch
@@ -1112,8 +1115,8 @@ metadata = torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla_metadata(
     seqused_ori_kv=seqused_ori_kv,
     quant_mode=quant_mode,
     batch_size = B,
-    max_seqlen_q = max(seqused_q),
-    max_seqlen_ori_kv = max(seqused_ori_kv),
+    max_seqlen_q = seqused_q.max().item(),
+    max_seqlen_ori_kv = seqused_ori_kv.max().item(),
     ori_topk = 0,
     rope_head_dim=64,
     cmp_ratio = cmp_ratio,
@@ -1151,7 +1154,7 @@ npu_result, npu_lse = torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_ml
 torch.npu.synchronize()
 ```
 
-### HCA、LayoutQ BSND、LayoutKv PA_BBND输入
+### HCA场景（layout_q=BSND，layout_kv=PA_BBND）
 
 ```python
 import torch
@@ -1242,9 +1245,9 @@ metadata = torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla_metadata(
     cmp_residual_kv=cmp_residual_kv,
     quant_mode=quant_mode,
     batch_size = B,
-    max_seqlen_q = max(seqused_q),
-    max_seqlen_ori_kv = max(seqused_ori_kv),
-    max_seqlen_cmp_kv = max(seqused_cmp_kv),
+    max_seqlen_q = seqused_q.max().item(),
+    max_seqlen_ori_kv = seqused_ori_kv.max().item(),
+    max_seqlen_cmp_kv = seqused_cmp_kv.max().item(),
     ori_topk = 0,
     cmp_topk = 0,
     rope_head_dim=64,
@@ -1287,7 +1290,7 @@ npu_result, npu_lse = torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_ml
 torch.npu.synchronize()
 ```
 
-### CSA、TND输入
+### CSA场景（TND输入）
 
 ```python
 import torch
@@ -1461,3 +1464,92 @@ npu_result, npu_lse = npu_mode(
 
 torch.npu.synchronize()
 ```
+<!-- end id15 -->
+
+<!-- npu="A3,910b" id16 -->
+### INT8 CSA场景（layout_q=TND，layout_kv=PA_BBND）
+
+本示例适用于Atlas A2系列产品和Atlas A3系列产品。两路KV各使用一个物理块。示例在CPU上拼接已量化的nope、RoPE和scale等字段，再将完整记录搬到NPU。
+
+```python
+import torch
+import torch_npu
+import cann_ops_transformer
+
+torch_npu.npu.set_device(0)
+
+device = "npu"
+q_len, ori_len, block_size = 4, 128, 128
+num_heads_q, head_dim, cmp_ratio, cmp_topk = 16, 512, 4, 512
+cmp_len = ori_len // cmp_ratio
+
+
+def pack_kv_block():
+    shape = (1, block_size, 1)
+    rope = torch.randn((*shape, 64), dtype=torch.bfloat16)
+    nope = torch.randint(-8, 8, (*shape, 448), dtype=torch.int8)
+    scale = torch.full((*shape, 7), 0.125, dtype=torch.bfloat16)
+    padding = torch.zeros((*shape, 18), dtype=torch.int8)
+    record = torch.cat((rope.view(torch.int8), nope, scale.view(torch.int8), padding), dim=-1)
+    return record.to(device)
+
+
+def int32(values):
+    return torch.tensor(values, dtype=torch.int32, device=device)
+
+
+q = torch.randn(q_len, num_heads_q, head_dim, dtype=torch.bfloat16, device=device)
+ori_kv, cmp_kv = pack_kv_block(), pack_kv_block()
+# 每个query选择首个压缩token，其余索引用-1填充。
+cmp_sparse_indices = torch.full((q_len, 1, cmp_topk), -1, dtype=torch.int32, device=device)
+cmp_sparse_indices[..., 0] = 0
+
+common = dict(
+    cu_seqlens_q=int32([0, q_len]),
+    seqused_q=int32([q_len]),
+    seqused_ori_kv=int32([ori_len]),
+    seqused_cmp_kv=int32([cmp_len]),
+    cmp_residual_kv=int32([ori_len % cmp_ratio]),
+    quant_mode=1,
+    rope_head_dim=64,
+    cmp_ratio=cmp_ratio,
+    ori_mask_mode=4,
+    cmp_mask_mode=3,
+    ori_win_left=127,
+    ori_win_right=0,
+    layout_q="TND",
+    layout_kv="PA_BBND",
+)
+metadata = torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla_metadata(
+    num_heads_q=num_heads_q,
+    num_heads_kv=1,
+    head_dim=head_dim,
+    batch_size=1,
+    max_seqlen_q=q_len,
+    max_seqlen_ori_kv=ori_len,
+    max_seqlen_cmp_kv=cmp_len,
+    ori_topk=0,
+    cmp_topk=cmp_topk,
+    has_ori_kv=True,
+    has_cmp_kv=True,
+    **common,
+)
+attention_out, softmax_lse = torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
+    q=q,
+    ori_kv=ori_kv,
+    cmp_kv=cmp_kv,
+    ori_block_table=int32([[0]]),
+    cmp_block_table=int32([[0]]),
+    cmp_sparse_indices=cmp_sparse_indices,
+    sinks=torch.zeros(num_heads_q, dtype=torch.float32, device=device),
+    metadata=metadata,
+    softmax_scale=head_dim ** -0.5,
+    topk_value_mode=1,
+    return_softmax_lse=False,
+    **common,
+)
+torch.npu.synchronize()
+assert attention_out.shape == (q_len, num_heads_q, head_dim)
+assert softmax_lse.shape == (0,)
+```
+<!-- end id16 -->

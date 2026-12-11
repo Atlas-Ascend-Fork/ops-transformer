@@ -45,7 +45,6 @@ public:
     __aicore__ inline void InitBuffers(TPipe* pipe);
     __aicore__ inline void InitParams(const struct ConstInfo& sfaVecConstInfo,
                                       const SparseFlashAttentionTilingDataMla* __restrict tilingData);
-    __aicore__ inline void InitMm2ResInt32GmGlobalTensor(GlobalTensor<int32_t> mm2ResInt32Gm);
     __aicore__ inline void InitVec0GlobalTensor(const GlobalTensor<int32_t>& kvValidSizeGm,
                                                 const GlobalTensor<KV_T>& kvMergeGm,
                                                 const GlobalTensor<KV_T>& keyRopeGm, const GlobalTensor<KV_T>& keyGm,
@@ -149,11 +148,12 @@ private:
     static constexpr uint64_t SYNC_OUTPUT_BUF1_FLAG = 4;
     static constexpr uint64_t SYNC_OUTPUT_BUF2_FLAG = 5;
     static constexpr uint64_t SYNC_INPUT_V0BUF_FLAG = 6;
+    // The history DMA handshake cannot reuse the primed V_MTE2 event for inputBuff2.
+    static constexpr uint64_t SYNC_MM2_HISTORY_FLAG = 7;
     static constexpr uint32_t INPUT1_BUFFER_OFFSET = ConstInfo::SFA_BUFFER_BYTES_32K;
     static constexpr uint32_t SOFTMAX_TMP_BUFFER_OFFSET = ConstInfo::SFA_BUFFER_BYTES_1K;
     static constexpr uint32_t BASE_BLOCK_MAX_ELEMENT_NUM = ConstInfo::SFA_BUFFER_BYTES_32K / sizeof(T); // 32768/4=8096
     static constexpr uint32_t BLOCK_ELEMENT_NUM = BYTE_BLOCK / sizeof(T);                               // 32/4=8
-    static constexpr T FLOAT_E_SCALAR = 8388608;
     static constexpr T LN2 = 0.6931471805599453094172;
     static constexpr T RECIP_OF_LN2 = 1 / LN2;
     static constexpr T SOFTMAX_MIN_NUM = -2e38;
@@ -165,7 +165,6 @@ private:
     uint32_t pingpongFlag = 0U;
     ConstInfo sfaVecConstInfo = {};
 
-    GlobalTensor<int32_t> mm2ResInt32Gm;
     GlobalTensor<MM1_OUT_T> mm1ResGm;
     GlobalTensor<KV_T> vec1ResGm;
     GlobalTensor<KV_T> vec1ResLoGm;
@@ -266,12 +265,6 @@ __aicore__ inline void SFAVectorService<SFAT>::InitParams(
 {
     this->sfaVecConstInfo = sfaVecConstInfo;
     this->tilingData = tilingData;
-}
-
-template <typename SFAT>
-__aicore__ inline void SFAVectorService<SFAT>::InitMm2ResInt32GmGlobalTensor(GlobalTensor<int32_t> mm2ResInt32Gm)
-{
-    this->mm2ResInt32Gm = mm2ResInt32Gm;
 }
 
 template <typename SFAT>
@@ -622,7 +615,7 @@ __aicore__ inline void SFAVectorService<SFAT>::AmlaVecCompute(const RunInfo& sfa
     LocalTensor<T> nUpdateTmp2 = nTmp[2 * SOFTMAX_TMP_BUFFER_OFFSET / sizeof(T)];
     LocalTensor<KV_T> nTmp_KvT = nTmp[3 * SOFTMAX_TMP_BUFFER_OFFSET / sizeof(T)].template ReinterpretCast<KV_T>();
     LocalTensor<T> tmpCofUb = nTmp[4 * SOFTMAX_TMP_BUFFER_OFFSET / sizeof(T)];
-    LocalTensor<T> epsUb = nTmp[5 * SOFTMAX_TMP_BUFFER_OFFSET / sizeof(T)];
+    LocalTensor<T> correctionRatio = nTmp[5 * SOFTMAX_TMP_BUFFER_OFFSET / sizeof(T)];
     Muls(nUpdateTmp2, softmaxMaxUb[softmaxOutOffset], RECIP_OF_LN2, calCount);
     PipeBarrier<PIPE_V>();
     Add(nTmp, nUpdateTmp2, nTmp, calCount);
@@ -656,33 +649,22 @@ __aicore__ inline void SFAVectorService<SFAT>::AmlaVecCompute(const RunInfo& sfa
     if (sfaVecInfo.isFirstSInnerLoop) {
         Duplicate(cofValueUb[softmaxOutOffset], (T)1.0, calCount); // cof_0=1
         PipeBarrier<PIPE_V>();
-        Div(epsUb, cofValueUb[softmaxOutOffset], tmpCofUb, calCount); // 1 / cof(i)
+        Div(correctionRatio, cofValueUb[softmaxOutOffset], tmpCofUb, calCount);
     } else {
         PipeBarrier<PIPE_V>();
-        Div(epsUb, cofValueUb[PreSoftmaxOutOffset], tmpCofUb, calCount); // cof(i - 1) / cof(i)
+        Div(correctionRatio, cofValueUb[PreSoftmaxOutOffset], tmpCofUb, calCount);
     }
     PipeBarrier<PIPE_V>();
 
-    Adds(cofValueUb[softmaxOutOffset], tmpCofUb, ConstInfo::FLOAT_ZERO, calCount); // store cof(i)
-    Adds(epsUb, epsUb, (T)(-1.0), calCount);                                       // cof(i - 1) / cof(i) - 1
-    PipeBarrier<PIPE_V>();
-    Muls(epsUb, epsUb, (T)1.5, calCount); // (cof(i - 1) - cof(i)) / cof(i) * 1.5
-
-    Maxs(nUpdateTmp, nUpdateTmp, (T)(-30.0), calCount); // N = max(n(i) - n(i-1), -30)
-    PipeBarrier<PIPE_V>();
-    Adds(epsUb, epsUb, (T)(0.000001), calCount);
-    PipeBarrier<PIPE_V>();
-    Add(nUpdateTmp, nUpdateTmp, epsUb, calCount);
-    PipeBarrier<PIPE_V>();
-    Muls(nUpdateTmp, nUpdateTmp, FLOAT_E_SCALAR, calCount); // N = N * pow(2, 23)
-    PipeBarrier<PIPE_V>();
-
-    // nUpdate int32 out
-    LocalTensor<int32_t> tmQue = outputBuff2.Get<int32_t>();
     WaitFlag<AscendC::HardEvent::MTE3_V>(SYNC_OUTPUT_BUF2_FLAG);
-    LocalTensor<int32_t> nInt32Out = tmQue[startRow]; // 缓存nUpdate
-
-    Cast(nInt32Out, nUpdateTmp, RoundMode::CAST_ROUND, sfaDealRows);
+    LocalTensor<T> historyScale = outputBuff2.Get<T>()[startRow];
+    // The historical numerator needs 2^(n_current - n_previous) * cof_previous / cof_current.
+    Muls(nUpdateTmp, nUpdateTmp, LN2, calCount);
+    PipeBarrier<PIPE_V>();
+    Exp(nUpdateTmp, nUpdateTmp, calCount);
+    PipeBarrier<PIPE_V>();
+    Mul(historyScale, nUpdateTmp, correctionRatio, calCount);
+    Adds(cofValueUb[softmaxOutOffset], tmpCofUb, ConstInfo::FLOAT_ZERO, calCount);
     PipeBarrier<PIPE_V>();
 
     SetFlag<AscendC::HardEvent::MTE3_V>(SYNC_OUTPUT_BUF2_FLAG);
@@ -775,15 +757,18 @@ __aicore__ inline void SFAVectorService<SFAT>::SetBmm2FirstSInnerBias(const RunI
     uint64_t baseoffset = (sfaVecInfo.bn2IdxInCurCore % sfaVecConstInfo.preLoadNum) * sfaVecConstInfo.bmm2ResUbSize +
                           (sfaVecSplitInfo.nBufferStartM + sfaVecSplitInfo.vecStartM) * sfaVecConstInfo.headDim;
     WaitFlag<AscendC::HardEvent::MTE3_V>(SYNC_OUTPUT_BUF1_FLAG);
-    LocalTensor<int32_t> tmpTensor = outputBuff1.Get<int32_t>();
-    Duplicate(tmpTensor, static_cast<int32_t>(394264576),
-              mSplitSize * sfaVecConstInfo.headDim); // 394264576 : fp32下2^(-80)的二进制表示对应的int32数值
+    LocalTensor<T> tmpTensor = outputBuff1.Get<T>();
+    Duplicate(tmpTensor, ConstInfo::FLOAT_ZERO, mSplitSize * sfaVecConstInfo.headDim);
     SetFlag<AscendC::HardEvent::V_MTE3>(SYNC_OUTPUT_BUF1_FLAG);
     WaitFlag<AscendC::HardEvent::V_MTE3>(SYNC_OUTPUT_BUF1_FLAG);
     uint32_t loopCount = (sfaVecSplitInfo.vecDealM + mSplitSize - 1) / mSplitSize;
     for (uint32_t loop = 0; loop < loopCount; loop++) {
-        DataCopy(mm2ResInt32Gm[baseoffset + loop * mSplitSize * sfaVecConstInfo.headDim], tmpTensor,
-                 mSplitSize * sfaVecConstInfo.headDim);
+        const uint32_t elements = mSplitSize * sfaVecConstInfo.headDim;
+        const uint64_t offset = baseoffset + loop * elements;
+        DataCopy(mm2ResGm[offset], tmpTensor, elements);
+        if constexpr (FLASH_DECODE) {
+            DataCopy(mm2ResGm[offset + sfaVecConstInfo.bmm2ResUbSize / 2], tmpTensor, elements);
+        }
     }
     SetFlag<AscendC::HardEvent::MTE3_V>(SYNC_OUTPUT_BUF1_FLAG);
 }
@@ -792,6 +777,7 @@ template <typename SFAT>
 __aicore__ inline void SFAVectorService<SFAT>::ProcessAmlaNupdate(const RunInfo& sfaVecInfo,
                                                                   const MSplitInfo& sfaVecSplitInfo)
 {
+    // 第一行没有修正结果，先初始化
     if (sfaVecSplitInfo.vecDealM == 0) {
         return;
     }
@@ -800,56 +786,38 @@ __aicore__ inline void SFAVectorService<SFAT>::ProcessAmlaNupdate(const RunInfo&
         return;
     }
 
-    LocalTensor<int32_t> nUpdateTensor = outputBuff2.Get<int32_t>(); // shape:1/2*s1*g
+    const uint32_t width = sfaVecConstInfo.headDim;
+    const uint32_t rowsPerCopy = BASE_BLOCK_MAX_ELEMENT_NUM / width;
+    const uint64_t base = (sfaVecInfo.bn2IdxInCurCore % sfaVecConstInfo.preLoadNum) * sfaVecConstInfo.bmm2ResUbSize +
+                          (sfaVecSplitInfo.nBufferStartM + sfaVecSplitInfo.vecStartM) * width;
+    LocalTensor<T> historyScale = outputBuff2.Get<T>();
+    LocalTensor<T> history = outputBuff1.Get<T>();
     WaitFlag<AscendC::HardEvent::MTE3_V>(SYNC_OUTPUT_BUF2_FLAG);
-    SetFlag<AscendC::HardEvent::V_MTE3>(SYNC_OUTPUT_BUF2_FLAG);
-    WaitFlag<AscendC::HardEvent::V_MTE3>(SYNC_OUTPUT_BUF2_FLAG);
+    SetFlag<AscendC::HardEvent::V_S>(SYNC_OUTPUT_BUF2_FLAG);
+    WaitFlag<AscendC::HardEvent::V_S>(SYNC_OUTPUT_BUF2_FLAG);
 
-    constexpr uint32_t dGroupSize = 128U;
-    constexpr uint32_t mSplitSize =
-        64U; // tmpQue size 32KB，一次只能处理64个N，最大保存的数据大小：64*128*sizeof(int32)
-    constexpr uint32_t ONE_BLOCK_SIZE = 32U; // 32B
-
-    uint32_t subMSize = SFAAlign(sfaVecSplitInfo.vecDealM, 16U);
-    uint16_t elementPerBlock = ONE_BLOCK_SIZE / sizeof(int32_t); // 单个datablock的元素数，int32_t类型的为32/4=8
-    uint32_t loopCount = (subMSize + mSplitSize - 1) / mSplitSize;
-    uint32_t tailSplitSize = subMSize - (loopCount - 1) * mSplitSize; // 尾块
-
-    for (uint32_t loop = 0, processMSize = mSplitSize; loop < loopCount; loop++) {
-        if (loop == (loopCount - 1)) {
-            processMSize = tailSplitSize;
+    constexpr uint32_t planes = FLASH_DECODE ? 2 : 1;
+    for (uint32_t plane = 0; plane < planes; ++plane) {
+        const uint64_t planeOffset = base + plane * (sfaVecConstInfo.bmm2ResUbSize / planes);
+        for (uint32_t row = 0; row < sfaVecSplitInfo.vecDealM; row += rowsPerCopy) {
+            const uint32_t rows = Min(rowsPerCopy, sfaVecSplitInfo.vecDealM - row);
+            const uint32_t elements = rows * width;
+            auto historyGm = mm2ResGm[planeOffset + row * width];
+            WaitFlag<AscendC::HardEvent::MTE3_V>(SYNC_OUTPUT_BUF1_FLAG);
+            SetFlag<AscendC::HardEvent::V_MTE2>(SYNC_MM2_HISTORY_FLAG);
+            WaitFlag<AscendC::HardEvent::V_MTE2>(SYNC_MM2_HISTORY_FLAG);
+            DataCopy(history, historyGm, elements);
+            SetFlag<AscendC::HardEvent::MTE2_V>(SYNC_MM2_HISTORY_FLAG);
+            WaitFlag<AscendC::HardEvent::MTE2_V>(SYNC_MM2_HISTORY_FLAG);
+            for (uint32_t r = 0; r < rows; ++r) {
+                LocalTensor<T> historyRow = history[r * width];
+                Muls(historyRow, historyRow, historyScale.GetValue(row + r), width);
+            }
+            SetFlag<AscendC::HardEvent::V_MTE3>(SYNC_OUTPUT_BUF1_FLAG);
+            WaitFlag<AscendC::HardEvent::V_MTE3>(SYNC_OUTPUT_BUF1_FLAG);
+            DataCopy(historyGm, history, elements);
+            SetFlag<AscendC::HardEvent::MTE3_V>(SYNC_OUTPUT_BUF1_FLAG);
         }
-        LocalTensor<int32_t> tmpQue = outputBuff1.Get<int32_t>();
-
-        WaitFlag<AscendC::HardEvent::MTE3_V>(SYNC_OUTPUT_BUF1_FLAG);
-        // (m,1)单次brcb扩充成(m,8), 重复16次, 扩充为(m,128)
-        for (uint32_t i = 0; i < dGroupSize / elementPerBlock; i++) {
-            Brcb(tmpQue[i * elementPerBlock], nUpdateTensor[loop * mSplitSize],
-                 static_cast<uint8_t>((processMSize + elementPerBlock - 1) / elementPerBlock),
-                 {static_cast<uint16_t>(
-                      dGroupSize / elementPerBlock), // 单次迭代内，目的操作数不同datablock间地址步长,单位为datablock
-                  static_cast<uint16_t>(dGroupSize)}); // 相邻迭代间，目的操作数相同datablock地址步长
-        }
-
-        SetFlag<AscendC::HardEvent::V_MTE3>(SYNC_OUTPUT_BUF1_FLAG);
-        WaitFlag<AscendC::HardEvent::V_MTE3>(SYNC_OUTPUT_BUF1_FLAG);
-
-        uint64_t baseoffset =
-            (sfaVecInfo.bn2IdxInCurCore % sfaVecConstInfo.preLoadNum) * sfaVecConstInfo.bmm2ResUbSize +
-            (sfaVecSplitInfo.nBufferStartM + sfaVecSplitInfo.vecStartM + loop * mSplitSize) * sfaVecConstInfo.headDim;
-
-        SetAtomicAdd<int32_t>();
-        DataCopyParams dataCopyParams;
-        dataCopyParams.blockCount = static_cast<uint16_t>(processMSize);
-        dataCopyParams.blockLen = dGroupSize * sizeof(int32_t) / ONE_BLOCK_SIZE; // 每个block是128个元素，单位为32B
-        dataCopyParams.srcStride = 0; // 前面一个数据块的尾与后面数据块的头的间隔
-        dataCopyParams.dstStride = static_cast<uint16_t>((sfaVecConstInfo.headDim - dGroupSize) * sizeof(int32_t) /
-                                                         ONE_BLOCK_SIZE);     // 单位为32B
-        for (uint32_t i = 0; i < sfaVecConstInfo.headDim / dGroupSize; i++) { // 4=512/128
-            DataCopy(mm2ResInt32Gm[baseoffset + i * dGroupSize], tmpQue, dataCopyParams);
-        }
-        SetAtomicNone();
-        SetFlag<AscendC::HardEvent::MTE3_V>(SYNC_OUTPUT_BUF1_FLAG);
     }
     SetFlag<AscendC::HardEvent::MTE3_V>(SYNC_OUTPUT_BUF2_FLAG);
 }
@@ -1132,7 +1100,11 @@ __aicore__ inline void SFAVectorService<SFAT>::MergeKv(const RunInfo& sfaVecRunI
             mergeMte3Idx++;
             break;
         }
-        GetRealS2Idx(s2GmOffsetArray + sfaVecConstInfo.sparseBlockSize, s2IdxArray1, topkGmBaseOffset, sfaVecRunInfo);
+        const int64_t secondOffset = s2GmOffsetArray + sfaVecConstInfo.sparseBlockSize;
+        s2IdxArray1 = -1;
+        if (secondOffset < s2GmLimit) {
+            GetRealS2Idx(secondOffset, s2IdxArray1, topkGmBaseOffset, sfaVecRunInfo);
+        }
         CopyInKv(mte2Size, mte3Size, mergeMte3Idx, s2IdxArray0, s2IdxArray1, sfaVecRunInfo);
         if ((mte2Size - mte3Size + 2 * sfaVecConstInfo.sparseBlockSize > 32) ||
             s2GmOffsetArray + 2 * sfaVecConstInfo.sparseBlockSize >= s2GmLimit) {
@@ -1360,10 +1332,8 @@ __aicore__ inline void SFAVectorService<SFAT>::Bmm2CastAndCopyOut(const RunInfo&
     WaitFlag<AscendC::HardEvent::MTE3_V>(SYNC_OUTPUT_BUF1_FLAG);
     if constexpr (IsSameType<OUT_T, float>::value) {
         DataCopy(tmpBmm2ResCastTensor, sfaBmm2ResultUb, sfaDealRows * sfaColumns);
-    } else if constexpr (IsSameType<OUT_T, bfloat16_t>::value) { // bf16 采取四舍六入五成双模式
-        Cast(tmpBmm2ResCastTensor, sfaBmm2ResultUb, AscendC::RoundMode::CAST_RINT, sfaDealRows * sfaColumns);
     } else {
-        Cast(tmpBmm2ResCastTensor, sfaBmm2ResultUb, AscendC::RoundMode::CAST_ROUND, sfaDealRows * sfaColumns);
+        Cast(tmpBmm2ResCastTensor, sfaBmm2ResultUb, AscendC::RoundMode::CAST_RINT, sfaDealRows * sfaColumns);
     }
 
     SetFlag<AscendC::HardEvent::V_MTE3>(SYNC_OUTPUT_BUF1_FLAG);
@@ -1396,29 +1366,55 @@ __aicore__ inline void SFAVectorService<SFAT>::DealBmm2ResBaseBlock(const RunInf
     tmpBmm2ResUb = tmpBmm2ResUb[pingpongFlag * INPUT1_BUFFER_OFFSET / sizeof(MM2_OUT_T)];
     WaitFlag<AscendC::HardEvent::V_MTE2>(SYNC_INPUT_BUF1_FLAG + pingpongFlag);
     DataCopy(tmpBmm2ResUb, mm2ResGm[srcGmOffset], vec2ComputeSize);
+    LocalTensor<T> sfaBmm2ResultUb = tmpBuff1.Get<T>();
+    if constexpr (FLASH_DECODE) {
+        // tmpBuff1 is shared with the preceding vector work.
+        SetFlag<HardEvent::V_MTE2>(SYNC_MM2_HISTORY_FLAG);
+        WaitFlag<HardEvent::V_MTE2>(SYNC_MM2_HISTORY_FLAG);
+        DataCopy(sfaBmm2ResultUb, mm2ResGm[srcGmOffset + sfaVecConstInfo.bmm2ResUbSize / 2], vec2ComputeSize);
+    }
 
     SetFlag<AscendC::HardEvent::MTE2_V>(SYNC_INPUT_BUF1_FLAG);
     WaitFlag<AscendC::HardEvent::MTE2_V>(SYNC_INPUT_BUF1_FLAG);
 
-    // 将绝对值大于1e10的数置为0
-    LocalTensor<T> sfaBmm2ResultUb = tmpBuff1.Get<T>();
     sfaBmm2ResultUb.SetSize(vec2ComputeSize);
-    LocalTensor<T> absBmm2ResUb = sfaBmm2ResultUb.template ReinterpretCast<T>();
-    Abs(absBmm2ResUb, tmpBmm2ResUb, vec2ComputeSize);
-    PipeBarrier<PIPE_V>();
-    LocalTensor<uint8_t> cmpMaskUb = absBmm2ResUb.template ReinterpretCast<uint8_t>();
-    CompareScalar(cmpMaskUb, absBmm2ResUb, (T)1e10, CMPMODE::LE, vec2ComputeSize);
-    PipeBarrier<PIPE_V>();
-    Select(tmpBmm2ResUb, cmpMaskUb, tmpBmm2ResUb, ConstInfo::FLOAT_ZERO, SELMODE::VSEL_TENSOR_SCALAR_MODE,
-           vec2ComputeSize);
-    PipeBarrier<PIPE_V>();
+    if constexpr (FLASH_DECODE) {
+        // A non-finite leading dot product determines the IEEE result. In particular,
+        // a zero residual times Inf must not turn a signed infinity into NaN.
+        constexpr T infinity = __builtin_inff();
+        WaitFlag<HardEvent::MTE3_V>(SYNC_OUTPUT_BUF1_FLAG);
+        LocalTensor<uint8_t> mask = outputBuff1.Get<uint8_t>();
+        Add(sfaBmm2ResultUb, tmpBmm2ResUb, sfaBmm2ResultUb, vec2ComputeSize);
+        PipeBarrier<PIPE_V>();
+        CompareScalar(mask, tmpBmm2ResUb, infinity, CMPMODE::EQ, vec2ComputeSize);
+        PipeBarrier<PIPE_V>();
+        Select(sfaBmm2ResultUb, mask, tmpBmm2ResUb, sfaBmm2ResultUb, SELMODE::VSEL_TENSOR_TENSOR_MODE, vec2ComputeSize);
+        PipeBarrier<PIPE_V>();
+        CompareScalar(mask, tmpBmm2ResUb, -infinity, CMPMODE::EQ, vec2ComputeSize);
+        PipeBarrier<PIPE_V>();
+        Select(sfaBmm2ResultUb, mask, tmpBmm2ResUb, sfaBmm2ResultUb, SELMODE::VSEL_TENSOR_TENSOR_MODE, vec2ComputeSize);
+        PipeBarrier<PIPE_V>();
+        SetFlag<HardEvent::MTE3_V>(SYNC_OUTPUT_BUF1_FLAG);
+    }
     uint32_t baseOffset = sfaVecSplitInfo.nBufferStartM / 2 + startRow;
     uint32_t idx = sfaVecInfo.loop % (sfaVecConstInfo.preLoadNum);
     LocalTensor<T> tmpSumUb = v0ValidSizeBuff.Get<T>()[384]; // sumUb用临时内存 16 * 32B  = 512B
     Brcb(tmpSumUb, aMlaSumUb[idx * SOFTMAX_TMP_BUFFER_OFFSET / sizeof(T) + baseOffset], (sfaDealRows + 7) / 8, {1, 8});
     PipeBarrier<PIPE_V>();
-    RowDivs(sfaBmm2ResultUb, tmpBmm2ResUb, tmpSumUb, sfaDealRows, sfaColumns, sfaActualColumns);
+    auto numerator = FLASH_DECODE ? sfaBmm2ResultUb : tmpBmm2ResUb;
+    RowDivs(sfaBmm2ResultUb, numerator, tmpSumUb, sfaDealRows, sfaColumns, sfaActualColumns);
     PipeBarrier<PIPE_V>();
+    if (sfaVecInfo.actualSingleProcessSInnerSize == 0) {
+        // An empty last tile can follow valid tiles. Only rows with no accumulated weight are empty.
+        SetFlag<AscendC::HardEvent::V_S>(SYNC_INPUT_BUF1_FLAG + pingpongFlag);
+        WaitFlag<AscendC::HardEvent::V_S>(SYNC_INPUT_BUF1_FLAG + pingpongFlag);
+        for (uint32_t r = 0; r < sfaDealRows; ++r) {
+            if (tmpSumUb.GetValue(r * FP32_BLOCK_ELEMENT_NUM) == ConstInfo::FLOAT_ZERO) {
+                Duplicate(sfaBmm2ResultUb[r * sfaColumns], ConstInfo::FLOAT_ZERO, sfaColumns);
+            }
+        }
+        PipeBarrier<PIPE_V>();
+    }
     SetFlag<AscendC::HardEvent::V_MTE2>(SYNC_INPUT_BUF1_FLAG + pingpongFlag);
     Bmm2CastAndCopyOut(sfaVecInfo, sfaBmm2ResultUb, mStart, sfaDealRows, sfaColumns, sfaActualColumns);
 }

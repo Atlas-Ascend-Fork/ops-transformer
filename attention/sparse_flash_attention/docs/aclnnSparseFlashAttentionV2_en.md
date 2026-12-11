@@ -143,7 +143,7 @@ aclnnStatus aclnnSparseFlashAttentionV2(
       <td>value (aclTensor)</td>
       <td>Input</td>
       <td>Value input of the attention structure.</td>
-      <td>Supports passing a null pointer. When a null pointer is passed, key is used as value. Does not support null tensor.</td>
+      <td>Supports passing a null pointer. When a null pointer is passed, key is used as value. Does not support null tensor.<br>On Atlas A2/A3 with sparseBlockSizeOptional set to 1, 2, or 4, and on Ascend 950PR/950DT with it set to 1, the operator uses key as value. A non-null value must match key element by element.</td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
       <td>The shape is the same as that of key.</td>

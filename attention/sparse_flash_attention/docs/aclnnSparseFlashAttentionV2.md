@@ -144,7 +144,7 @@ aclnnStatus aclnnSparseFlashAttentionV2(
       <td>value（aclTensor）</td>
       <td>输入</td>
       <td>attention结构的Value输入。</td>
-      <td>支持传入空指针。传入空指针时，使用key作为value；不支持空tensor。</td>
+      <td>支持传入空指针。传入空指针时，使用key作为value；不支持空tensor。<br>在Atlas A2/A3上，当sparseBlockSizeOptional为1、2或4时，以及在Ascend 950PR/950DT上，当该参数为1时，计算使用key作为value。传入非空value时，其元素值须与key一致。</td>
       <td>FLOAT16、BFLOAT16</td>
       <td>ND</td>
       <td>shape与key的shape一致。</td>

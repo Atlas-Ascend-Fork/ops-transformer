@@ -67,7 +67,7 @@
 Before calling the mixed_quant_sparse_flash_mla API, call the prerequisite API mixed_quant_sparse_flash_mla_metadata first.
 
 ```python
-cann_ops_transformer.mixed_quant_sparse_flash_mla_metadata(
+torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla_metadata(
     num_heads_q,
     num_heads_kv,
     head_dim,
@@ -102,7 +102,7 @@ cann_ops_transformer.mixed_quant_sparse_flash_mla_metadata(
 ```
 
 ```python
-cann_ops_transformer.mixed_quant_sparse_flash_mla(
+torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
     q,
     quant_mode,
     *,
@@ -976,7 +976,7 @@ PagedAttention is enabled when layout_kv is PA_BBND.
 <!-- npu="A3,910b" id14 -->
 #### INT8 CSA Usage
 
-On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, enable INT8 CSA with `quant_mode=1` and both KV inputs using INT8. The 608-byte packing below references A5 mode 1. INT8 inputs do not support `quant_mode=2/3`. q and attention_out use float16 or bfloat16, with matching types and shapes. The Q head dimension is 512, the number of Q heads is 1 to 128, and the number of KV heads is 1. ori_kv and cmp_kv are both mandatory torch.int8 Tensors with a last dimension of 608; cmp_sparse_indices is mandatory, ori_sparse_indices must not be passed in, and `topk_value_mode=1`.
+On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, enable INT8 CSA with `quant_mode=1` and both KV inputs using INT8. Each token uses the 608-byte record described below. INT8 inputs do not support `quant_mode=2/3`. q and attention_out use float16 or bfloat16, with matching types and shapes. The Q head dimension is 512, the number of Q heads is 1 to 128, and the number of KV heads is 1. For INT8 CSA, ori_kv and cmp_kv are both mandatory torch.int8 Tensors with a last dimension of 608; cmp_sparse_indices is mandatory, ori_sparse_indices must not be passed in, and `topk_value_mode=1`. For INT8 pure SWA, use the PA_BBND KV layout and pass only ori_kv and its associated parameters. Omit cmp_kv, the compressed KV parameters, and ori_sparse_indices.
 
 - `layout_q`/`layout_kv` supports BSND/BSND, TND/TND, BSND/PA_BBND, and TND/PA_BBND.
 - Each token stores 64 BFLOAT16 RoPE values, 448 signed INT8 nope values, seven BFLOAT16 scales, and 18 padding bytes, totaling 608 bytes. Every 64 nope dimensions share one scale. Scales are embedded in the KV record, with no separate scale Tensor. RoPE and scale remain BFLOAT16 when q is FLOAT16. The quantization producer must follow the same byte protocol.
@@ -1013,6 +1013,9 @@ See [INT8 CSA Parameter Constraints in the README](../README_en.md#int8-csa-para
 ## Example<a name="zh-cn_topic_0000002168254826_section14459801435"></a>
 
 The existing FP8 examples below apply to Ascend 950PR&950DT products. For A2/A3 INT8 CSA, prepare the packed INT8 records and inputs specified above.
+
+<!-- npu="950" id15 -->
+The following three FP8 examples apply to Ascend 950PR and Ascend 950DT products.
 
 ### SWA, BSND Input
 
@@ -1055,8 +1058,8 @@ metadata = torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla_metadata(
     seqused_ori_kv=seqused_ori_kv,
     quant_mode=quant_mode,
     batch_size = B,
-    max_seqlen_q = max(seqused_q),
-    max_seqlen_ori_kv = max(seqused_ori_kv),
+    max_seqlen_q = seqused_q.max().item(),
+    max_seqlen_ori_kv = seqused_ori_kv.max().item(),
     ori_topk = 0,
     rope_head_dim=64,
     cmp_ratio = cmp_ratio,
@@ -1185,9 +1188,9 @@ metadata = torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla_metadata(
     cmp_residual_kv=cmp_residual_kv,
     quant_mode=quant_mode,
     batch_size = B,
-    max_seqlen_q = max(seqused_q),
-    max_seqlen_ori_kv = max(seqused_ori_kv),
-    max_seqlen_cmp_kv = max(seqused_cmp_kv),
+    max_seqlen_q = seqused_q.max().item(),
+    max_seqlen_ori_kv = seqused_ori_kv.max().item(),
+    max_seqlen_cmp_kv = seqused_cmp_kv.max().item(),
     ori_topk = 0,
     cmp_topk = 0,
     rope_head_dim=64,
@@ -1404,3 +1407,92 @@ npu_result, npu_lse = npu_mode(
 
 torch.npu.synchronize()
 ```
+<!-- end id15 -->
+
+<!-- npu="A3,910b" id16 -->
+### INT8 CSA with TND query and PA_BBND KV
+
+This example applies to Atlas A2 and Atlas A3 products. Each KV input uses one physical block. The example packs the quantized NoPE, RoPE, and scale fields on the CPU, then copies the complete records to the NPU.
+
+```python
+import torch
+import torch_npu
+import cann_ops_transformer
+
+torch_npu.npu.set_device(0)
+
+device = "npu"
+q_len, ori_len, block_size = 4, 128, 128
+num_heads_q, head_dim, cmp_ratio, cmp_topk = 16, 512, 4, 512
+cmp_len = ori_len // cmp_ratio
+
+
+def pack_kv_block():
+    shape = (1, block_size, 1)
+    rope = torch.randn((*shape, 64), dtype=torch.bfloat16)
+    nope = torch.randint(-8, 8, (*shape, 448), dtype=torch.int8)
+    scale = torch.full((*shape, 7), 0.125, dtype=torch.bfloat16)
+    padding = torch.zeros((*shape, 18), dtype=torch.int8)
+    record = torch.cat((rope.view(torch.int8), nope, scale.view(torch.int8), padding), dim=-1)
+    return record.to(device)
+
+
+def int32(values):
+    return torch.tensor(values, dtype=torch.int32, device=device)
+
+
+q = torch.randn(q_len, num_heads_q, head_dim, dtype=torch.bfloat16, device=device)
+ori_kv, cmp_kv = pack_kv_block(), pack_kv_block()
+# Select the first compressed token for each query and pad the remaining indices with -1.
+cmp_sparse_indices = torch.full((q_len, 1, cmp_topk), -1, dtype=torch.int32, device=device)
+cmp_sparse_indices[..., 0] = 0
+
+common = dict(
+    cu_seqlens_q=int32([0, q_len]),
+    seqused_q=int32([q_len]),
+    seqused_ori_kv=int32([ori_len]),
+    seqused_cmp_kv=int32([cmp_len]),
+    cmp_residual_kv=int32([ori_len % cmp_ratio]),
+    quant_mode=1,
+    rope_head_dim=64,
+    cmp_ratio=cmp_ratio,
+    ori_mask_mode=4,
+    cmp_mask_mode=3,
+    ori_win_left=127,
+    ori_win_right=0,
+    layout_q="TND",
+    layout_kv="PA_BBND",
+)
+metadata = torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla_metadata(
+    num_heads_q=num_heads_q,
+    num_heads_kv=1,
+    head_dim=head_dim,
+    batch_size=1,
+    max_seqlen_q=q_len,
+    max_seqlen_ori_kv=ori_len,
+    max_seqlen_cmp_kv=cmp_len,
+    ori_topk=0,
+    cmp_topk=cmp_topk,
+    has_ori_kv=True,
+    has_cmp_kv=True,
+    **common,
+)
+attention_out, softmax_lse = torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
+    q=q,
+    ori_kv=ori_kv,
+    cmp_kv=cmp_kv,
+    ori_block_table=int32([[0]]),
+    cmp_block_table=int32([[0]]),
+    cmp_sparse_indices=cmp_sparse_indices,
+    sinks=torch.zeros(num_heads_q, dtype=torch.float32, device=device),
+    metadata=metadata,
+    softmax_scale=head_dim ** -0.5,
+    topk_value_mode=1,
+    return_softmax_lse=False,
+    **common,
+)
+torch.npu.synchronize()
+assert attention_out.shape == (q_len, num_heads_q, head_dim)
+assert softmax_lse.shape == (0,)
+```
+<!-- end id16 -->

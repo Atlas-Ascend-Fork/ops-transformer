@@ -296,3 +296,42 @@ def test_c_split_short_visible_kv(layouts, dtype, bs, mode, graph_mode):
         result = run()
     torch.npu.synchronize()
     verify(result)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("uniform", [True, False])
+def test_split_kv_nonfinite_values(dtype, uniform):
+    # Two complete 512-token partitions. Q and K stay finite; only V carries special values.
+    tokens, heads, block_size = 1024, 8, 8
+    query = torch.zeros(1, heads, 512, dtype=dtype)
+    key = torch.zeros(tokens, 1, 512, dtype=dtype)
+    if not uniform:
+        query[..., 0] = 1
+        key[:, 0, 0] = (torch.arange(tokens) % 17 - 8).to(dtype)
+    value = torch.ones_like(key)
+    value[..., 0] = math.inf
+    value[..., 1] = -math.inf
+    value[..., 2] = math.inf
+    value[::2, :, 2] = -math.inf
+    value[..., 3] = math.nan
+    indices = torch.arange(tokens // block_size, dtype=torch.int32).reshape(1, 1, -1)
+    output = torch_npu.npu_sparse_flash_attention(
+        query.npu(),
+        key.npu(),
+        value.npu(),
+        indices.npu(),
+        1 / math.sqrt(512),
+        actual_seq_lengths_query=torch.tensor([1], dtype=torch.int32).npu(),
+        actual_seq_lengths_kv=torch.tensor([tokens], dtype=torch.int32).npu(),
+        sparse_block_size=block_size,
+        sparse_mode=0,
+        attention_mode=2,
+        layout_query="TND",
+        layout_kv="TND",
+    )[0].cpu()
+    assert output[..., 0].isposinf().all()
+    assert output[..., 1].isneginf().all()
+    assert output[..., 2:4].isnan().all()
+    torch.testing.assert_close(
+        output[..., 4:], torch.ones_like(output[..., 4:]), rtol=0, atol=0
+    )
