@@ -366,11 +366,11 @@ aclnnStatus aclnnBlockAttentionResidualsGrad(
 - The data types of partialBlock, blockRes, projWeight, normWeight, gradHiddenStates, and their corresponding outputs must remain consistent. FLOAT16, BFLOAT16, and FLOAT32 are supported.
 - validBlockNum is a reserved INT64 attribute with a default value of -1. Only -1 or N (blockRes.shape[1]) is supported; other values return a parameter error.
 - Only the ND format is supported for partialBlock, blockRes, projWeight, normWeight, gradHiddenStates, invNorm, and probs.
-- The shapes must meet the following requirements: partialBlock is (T,H), blockRes is (T,N,H), projWeight is (1,H), normWeight is (H), gradHiddenStates is (T,H), invNorm is (T,N+1), and probs is (T,N+1). T and H are non-negative integers, and N is in the range [0,128]. T and H must remain consistent across all tensors, and N+1 must remain consistent between invNorm and probs.
+- The shapes must meet the following requirements: partialBlock is (T,H), blockRes is (T,N,H), projWeight is (1,H), normWeight is (H), gradHiddenStates is (T,H), invNorm is (T,N+1), and probs is (T,N+1). T must be greater than or equal to 64, H must be in the range [2048, 500000], and N must be in the range [0,128]. T and H must remain consistent across all tensors, and N+1 must remain consistent between invNorm and probs.
 - Non-contiguous input tensors are supported. The API internally converts them to the Contiguous format before computation.
 - probs must be the forward softmax output, and invNorm must be the forward row-wise normalization coefficient. Only FLOAT32 is supported for invNorm and probs. The current implementation relies entirely on the saved probs and invNorm.
-- When T=0 or H=0, the aclnn layer skips the main operator. Non-empty weight gradient outputs are zeroed, while empty outputs retain the shapes of the corresponding inputs. When H=0, all outputs are empty and no zeroing tasks are scheduled. For T=0 and H>0, the zeroing tasks must still be executed by calling the second-phase API.
-- Only when N=0 and both T and H are non-zero, the API does not return early; partialBlock and the weight gradients are still computed.
+- When T<64, H<2048, or H>500000, the first-phase API returns ACLNN_ERR_PARAM_INVALID and does not execute the kernel.
+- When N=0, the API does not return early; partialBlock and the weight gradients are still computed.
 
 ## Example
 
@@ -446,9 +446,9 @@ int main()
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
 
     // Define input shapes; tensor data below uses FP16 or FP32 as specified.
-    const int64_t T  = 2;
+    const int64_t T  = 64;
     const int64_t N  = 4;
-    const int64_t H  = 64;
+    const int64_t H  = 2048;
     const int64_t N1 = N + 1;
 
     std::vector<int64_t> partialBlockShape      = {T, H};
