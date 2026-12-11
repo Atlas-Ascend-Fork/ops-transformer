@@ -27,38 +27,38 @@ TEST_LI_SINGLE_SCRIPT="test_lightning_indexer_single.py"
 
 # 单用例算子调测
 run_single() {
-    echo "===== 执行单用例算子调测 ====="
+    echo "===== Running a single operator test case ====="
     python3 -m pytest -rA -s $TEST_LI_SINGLE_SCRIPT -v -m ci -W ignore::UserWarning -W ignore::DeprecationWarning
 }
 
 # 用例批量生成调试
 run_batch() {
-    echo "===== 执行用例批量生成测试 ====="
+    echo "===== Generating and running batch test cases ====="
 
-    echo -e "\n===== 第一步：执行lightning_indexer_pt_save.py ====="
+    echo -e "\n===== Step 1: Run lightning_indexer_pt_save.py ====="
     python3 $LI_PT_SAVE_SCRIPT $PATH1 $PATH2
     if [ $? -ne 0 ]; then
-        echo "lightning_indexer_pt_save.py 执行失败，退出"
+        echo "lightning_indexer_pt_save.py failed; exiting"
         exit 1
     fi
 
-    echo -e "\n===== 第二步：替换test_lightning_indexer_batch.py中的路径 ====="
+    echo -e "\n===== Step 2: Replace the path in test_lightning_indexer_batch.py ====="
     python3 $REPLACE_PATH_SCRIPT $TEST_LI_BATCH_SCRIPT $PATH2
     if [ $? -ne 0 ]; then
-        echo "替换路径失败，退出"
+        echo "Failed to replace the path; exiting"
         exit 1
     fi
 
-    echo -e "\n===== 第三步：执行pytest命令 ====="
+    echo -e "\n===== Step 3: Run pytest ====="
     python3 -m pytest -rA -s $TEST_LI_BATCH_SCRIPT -v -m ci
     if [ $? -ne 0 ]; then
-        echo "pytest执行失败"
+        echo "pytest failed"
         exit 1
     fi
 
     cp test_lightning_indexer_batch.py.bak test_lightning_indexer_batch.py
 
-    echo -e "\n=====执行完成！====="
+    echo -e "\n=====Execution complete====="
 }
 
 # 显示帮助信息
@@ -76,7 +76,7 @@ show_help() {
 # ====================== 主逻辑 ======================
 # 检查传入的参数数量
 if [ $# -ne 1 ]; then
-    echo "错误：必须传入且仅传入一个参数（single/batch/help）"
+    echo "Error: Specify exactly one argument (single, batch, or help)"
     show_help
     exit 1
 fi
@@ -93,7 +93,7 @@ case "$1" in
         show_help
         ;;
     *)
-        echo "错误：未知参数 '$1'，仅支持 single/batch/help"
+        echo "Error: Unknown argument '$1'. Supported arguments: single, batch, help"
         show_help
         exit 1
         ;;

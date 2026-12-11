@@ -66,14 +66,14 @@ EOF
 
 require_value() {
     if [ -z "$2" ]; then
-        echo "错误: $1 缺少参数值" >&2
+        echo "Error: Missing value for $1" >&2
         exit 2
     fi
 }
 
 validate_run_mode() {
     if [ "$RUN_MODE" != "eager" ] && [ "$RUN_MODE" != "graph" ]; then
-        echo "错误: run mode 仅支持 eager/graph，当前值: $RUN_MODE" >&2
+        echo "Error: Run mode must be eager or graph, got: $RUN_MODE" >&2
         exit 2
     fi
 }
@@ -104,35 +104,35 @@ run_single() {
 run_batch() {
     if [ -n "$EXCEL_PATH" ]; then
         if [ ! -f "$EXCEL_PATH" ]; then
-            echo "错误: Excel 文件不存在: $EXCEL_PATH" >&2
+            echo "Error: Excel file does not exist: $EXCEL_PATH" >&2
             exit 1
         fi
-        echo "===== 生成 PT: excel=$EXCEL_PATH sheet=$EXCEL_SHEET output=$PT_PATH ====="
+        echo "===== Generating .pt files: excel=$EXCEL_PATH sheet=$EXCEL_SHEET output=$PT_PATH ====="
         python3 "$PT_SAVE_SCRIPT" "$EXCEL_PATH" "$PT_PATH" --sheet "$EXCEL_SHEET" || exit 1
     elif [ ! -d "$PT_PATH" ]; then
-        echo "错误: PT 目录不存在: $PT_PATH" >&2
+        echo "Error: .pt directory does not exist: $PT_PATH" >&2
         exit 1
     fi
-    echo "===== 执行 PT: input=$PT_PATH mode=$RUN_MODE result=$RESULT_PATH ====="
+    echo "===== Running test cases from .pt files: input=$PT_PATH mode=$RUN_MODE result=$RESULT_PATH ====="
     run_batch_pytest ""
 }
 
 run_batch_from_excel() {
     if [ -z "$EXCEL_PATH" ]; then
-        echo "错误: batch_exec 必须指定 -E/--excel" >&2
+        echo "Error: batch_exec requires -E/--excel" >&2
         exit 2
     fi
     if [ ! -f "$EXCEL_PATH" ]; then
-        echo "错误: Excel 文件不存在: $EXCEL_PATH" >&2
+        echo "Error: Excel file does not exist: $EXCEL_PATH" >&2
         exit 1
     fi
     if [ ! -d "$PT_PATH" ]; then
-        echo "错误: PT 目录不存在: $PT_PATH" >&2
+        echo "Error: .pt directory does not exist: $PT_PATH" >&2
         exit 1
     fi
     local file_list
     file_list=$(python3 "$LIST_PT_SCRIPT" "$EXCEL_PATH" "$PT_PATH" --sheet "$EXCEL_SHEET") || exit 1
-    echo "===== Excel 筛选后仅执行 NPU + compare: mode=$RUN_MODE result=$RESULT_PATH ====="
+    echo "===== Running only NPU execution and comparison after Excel filtering: mode=$RUN_MODE result=$RESULT_PATH ====="
     run_batch_pytest "$file_list"
 }
 
@@ -206,7 +206,7 @@ while [ $# -gt 0 ]; do
             exit 0
             ;;
         *)
-            echo "错误: 未知选项 $1" >&2
+            echo "Error: Unknown option $1" >&2
             show_help
             exit 2
             ;;
@@ -214,7 +214,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -n "$CASE_NAMES" ] && [ -n "$CASE_INDEXES" ]; then
-    echo "错误: --cases 和 --indexes 不能同时使用" >&2
+    echo "Error: --cases and --indexes are mutually exclusive" >&2
     exit 2
 fi
 if [ -z "$RESULT_PATH" ]; then
@@ -240,7 +240,7 @@ case "$COMMAND" in
         show_help
         ;;
     *)
-        echo "错误: 未知命令 $COMMAND" >&2
+        echo "Error: Unknown command $COMMAND" >&2
         show_help
         exit 2
         ;;

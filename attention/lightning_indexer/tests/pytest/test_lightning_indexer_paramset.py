@@ -76,5 +76,7 @@ config_key = device_configs.get(properties.name)
 if config_key:
     ENABLED_PARAMS = [TEST_PARAMS[config_key]]
 else:
-    print(f"未知设备: {properties.name}, 使用默认配置（li_default_a2）")
+    print(
+        f"Unknown device: {properties.name}; using the default configuration (li_default_a2)"
+    )
     ENABLED_PARAMS = [TEST_PARAMS["li_default_a2"]]

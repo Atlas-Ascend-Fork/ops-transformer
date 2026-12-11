@@ -406,7 +406,7 @@ def compare_return_value(cur_npu_output_value=None, cur_cpu_output_value=None):
 def trans_tnd_actseq(list):
     list_len = len(list)
     if list_len == 0:
-        raise ValueError("TND情况下 act_seq需要必传")
+        raise ValueError("act_seq is required for TND layout")
     list_new = []
     list_new.append(list[0])
     for i in range(list_len - 1):
@@ -414,7 +414,9 @@ def trans_tnd_actseq(list):
         if new_item >= 0:
             list_new.append(new_item)
         else:
-            raise ValueError(f"TND情况下 act_seq_len 为非递减数列 act_seq_len={list}")
+            raise ValueError(
+                f"act_seq_len must be nondecreasing for TND layout, got {list}"
+            )
     return list_new
 
 
@@ -607,9 +609,9 @@ def check_result(
         rows = np.where(diff_rows)[0]
     num_rows = len(rows)
     if num_rows:
-        print(f"需要进行第二步比较的batch有{num_rows}")
+        print(f"{num_rows} batch entries require a second comparison")
     else:
-        print("有效值集合相同，无需进行比较")
+        print("The sets of valid values match; no further comparison is needed")
     for t_id in rows:
         cpu_indices = cpu_reshape[t_id]
         npu_indices = npu_reshape[t_id]
@@ -662,9 +664,11 @@ def check_result(
             npu_pass = False
     topk_precision = not diff_npu and not diff_cpu
     if topk_precision:
-        print("[success]TopK精度通过, idx不同的地方的value误差在阈值之内")
+        print(
+            "[success] Top-K accuracy check passed: score errors for differing indices are within the threshold"
+        )
     else:
-        print("[fail]TopK精度失败")
+        print("[fail] Top-K accuracy check failed")
     if real_data.size == 0 and real_data.size == data_compe.size:
         print_log(
             'The npu_output is [],and it is same as bm_output, the result of data_compare is "Pass"'
@@ -847,7 +851,7 @@ def check_result_return_value(
     if np.any(invalid_index_reshape):
         npu_pass = False
     end_time = time()
-    print(f"耗时：{end_time - start_time:.6f} 秒")
+    print(f"Elapsed time: {end_time - start_time:.6f} seconds")
     print(f"npu_pass is {npu_pass}")
     if real_data.size == 0 and real_data.size == data_compe.size:
         print_log(

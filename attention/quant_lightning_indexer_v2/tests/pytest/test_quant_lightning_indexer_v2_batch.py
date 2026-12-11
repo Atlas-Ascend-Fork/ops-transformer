@@ -50,7 +50,7 @@ try:
         TESTCASE_FILES = QliV2CaseSelector.resolve(
             TEST_INPUT_PATH, explicit_files=SINGLE_CASE_PATH
         )
-        print(f"单用例隔离模式, 仅执行: {SINGLE_CASE_PATH}")
+        print(f"Single-case isolation mode: running only {SINGLE_CASE_PATH}")
     else:
         TESTCASE_FILES = QliV2CaseSelector.resolve(
             TEST_INPUT_PATH,
@@ -58,7 +58,7 @@ try:
             case_names=CASE_NAMES,
             case_indexes=CASE_INDEXES,
         )
-        print(f"找到 {len(TESTCASE_FILES)} 个测试用例文件")
+        print(f"Found {len(TESTCASE_FILES)} test case files")
 except ValueError as error:
     has_explicit_selection = any(
         (
@@ -71,7 +71,9 @@ except ValueError as error:
     )
     if has_explicit_selection:
         raise
-    print(f"未配置 batch PT 用例，跳过收集: {error}")
+    print(
+        f"Skipping collection because batch PT test cases are not configured: {error}"
+    )
     TESTCASE_FILES = []
 
 
@@ -164,7 +166,7 @@ def qliv2(testcase_file):
             return str(error)
 
     if result == "NPU ERROR":
-        return f"用例执行失败:{Path(testcase_file).stem}"
+        return f"Test case execution failed: {Path(testcase_file).stem}"
     return None
 
 
@@ -181,7 +183,7 @@ def test_qliv2(testcase_file):
                     if result is not None:
                         pytest.fail(str(result))
                 except Exception as e:
-                    pytest.fail(f"当前用例线程执行失败：{e}")
+                    pytest.fail(f"Test case thread failed: {e}")
     else:
         # 非隔离模式（直接 pytest）：使用子进程隔离，防止单条用例崩溃影响整体
         with concurrent.futures.ProcessPoolExecutor(max_workers=1) as executor:
@@ -192,4 +194,4 @@ def test_qliv2(testcase_file):
                     if result is not None:
                         pytest.fail(str(result))
                 except Exception as e:
-                    pytest.fail(f"当前用例子进程执行失败：{e}")
+                    pytest.fail(f"Test case subprocess failed: {e}")

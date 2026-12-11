@@ -28,9 +28,9 @@ def replace_paths_in_test_file(test_file_path, path):
                 line = line.replace("__PATH__", path)
                 # 输出替换后的行（inplace=True会自动写回文件）
                 print(line, end="")
-        print(f" 已成功替换 {test_file_path} 中的路径")
+        print(f" Replaced the path in {test_file_path}")
     except Exception as e:
-        print(f" 替换路径失败：{e}")
+        print(f" Failed to replace the path: {e}")
         sys.exit(1)
 
 

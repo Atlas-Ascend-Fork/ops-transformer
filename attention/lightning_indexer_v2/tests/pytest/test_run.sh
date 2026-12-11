@@ -43,7 +43,7 @@ run_single() {
     local paramset="${1:-default}"
     local case_names="$2"
     local run_mode="${3:-both}"
-    echo "===== 执行单用例算子调测 ====="
+    echo "===== Running a single operator test case ====="
     LIV2_PARAMSET="${paramset}" LIV2_CASE_NAMES="${case_names}" \
     LIV2_RUN_MODE="${run_mode}" \
         python3 -m pytest -rA -s $TEST_LIV2_SINGLE_SCRIPT -v -m ci -W ignore::UserWarning -W ignore::DeprecationWarning
@@ -52,14 +52,14 @@ run_single() {
 # candidate（两级 TopK source）功能用例
 run_candidate() {
     local case_names="$1"
-    echo "===== 执行 candidate 功能用例 ====="
+    echo "===== Running candidate-mode functional tests ====="
     LIV2_CAND_CASE_NAMES="${case_names}" \
         python3 -m pytest -rA -s $TEST_LIV2_CANDIDATE_SCRIPT -v -m ci -W ignore::UserWarning -W ignore::DeprecationWarning
 }
 
 # candidate host 校验拒绝用例
 run_candidate_reject() {
-    echo "===== 执行 candidate host 校验拒绝用例 ====="
+    echo "===== Running candidate-mode host validation rejection tests ====="
     python3 -m pytest -rA -s $TEST_LIV2_CANDIDATE_REJECT_SCRIPT -v -m ci -W ignore::UserWarning -W ignore::DeprecationWarning
 }
 
@@ -68,7 +68,7 @@ check_run_mode() {
     local cmd="$1"
     local run_mode="$2"
     if [[ "$run_mode" != "eager" && "$run_mode" != "graph" ]]; then
-        echo "错误：${cmd} 模式仅支持 eager/graph，当前值: $run_mode"
+        echo "Error: ${cmd} mode supports only eager or graph, got: $run_mode"
         exit 1
     fi
 }
@@ -80,29 +80,29 @@ run_batch() {
     local sheet_name="${2:-$DEFAULT_SHEET}"
     local pt_path="${3:-$DEFAULT_PT_PATH}"
     local run_mode="${4:-eager}"
-    echo "===== 执行用例批量生成测试 (模式: ${run_mode}) ====="
+    echo "===== Generating and running batch test cases (mode: ${run_mode}) ====="
 
     if [ ! -f "$excel_path" ]; then
-        echo "错误：Excel文件不存在: $excel_path（可通过 -E 指定，默认 $DEFAULT_EXCEL）"
+        echo "Error: Excel file does not exist: $excel_path. Specify it with -E (default: $DEFAULT_EXCEL)"
         exit 1
     fi
 
-    echo -e "\n===== 第一步：执行lightning_indexer_v2_pt_save.py ====="
+    echo -e "\n===== Step 1: Run lightning_indexer_v2_pt_save.py ====="
     python3 $LIV2_PT_SAVE_SCRIPT "$excel_path" "$pt_path" --sheet "$sheet_name"
     if [ $? -ne 0 ]; then
-        echo "lightning_indexer_v2_pt_save.py 执行失败，退出"
+        echo "lightning_indexer_v2_pt_save.py failed; exiting"
         exit 1
     fi
 
-    echo -e "\n===== 第二步：执行pytest命令 (LIV2_RUN_MODE=${run_mode}) ====="
+    echo -e "\n===== Step 2: Run pytest (LIV2_RUN_MODE=${run_mode}) ====="
     LIV2_TESTCASE_DIR="${pt_path}" LIV2_RUN_MODE="${run_mode}" \
         python3 -m pytest -rA -s $TEST_LIV2_BATCH_SCRIPT -v -m ci
     if [ $? -ne 0 ]; then
-        echo "pytest执行失败"
+        echo "pytest failed"
         exit 1
     fi
 
-    echo -e "\n=====执行完成！====="
+    echo -e "\n=====Execution complete====="
 }
 
 # batch_exec：按Excel的Testcase_Name筛选已有pt文件，跳过pt生成直接执行NPU测试和精度对比
@@ -112,34 +112,34 @@ run_batch_exec() {
     local sheet_name="${2:-$DEFAULT_SHEET}"
     local pt_path="${3:-$DEFAULT_PT_PATH}"
     local run_mode="${4:-eager}"
-    echo "===== 执行batch_exec（按Excel筛选已有pt，模式: ${run_mode}） ====="
+    echo "===== Running batch_exec (filtering existing .pt files by Excel, mode: ${run_mode}) ====="
 
     if [ ! -f "$excel_path" ]; then
-        echo "错误：Excel文件不存在: $excel_path（可通过 -E 指定，默认 $DEFAULT_EXCEL）"
+        echo "Error: Excel file does not exist: $excel_path. Specify it with -E (default: $DEFAULT_EXCEL)"
         exit 1
     fi
     if [ ! -d "$pt_path" ]; then
-        echo "错误：pt目录不存在: $pt_path（可通过 -P 指定，默认 $DEFAULT_PT_PATH）"
+        echo "Error: .pt directory does not exist: $pt_path. Specify it with -P (default: $DEFAULT_PT_PATH)"
         exit 1
     fi
 
-    echo -e "\n===== 第一步：执行list_pt_from_excel.py 筛选pt文件 ====="
+    echo -e "\n===== Step 1: Run list_pt_from_excel.py to filter .pt files ====="
     local file_list
     file_list=$(python3 $LIST_PT_FROM_EXCEL_SCRIPT "$excel_path" "$pt_path" --sheet "$sheet_name")
     if [ $? -ne 0 ]; then
-        echo "筛选pt文件失败，退出"
+        echo "Failed to filter .pt files; exiting"
         exit 1
     fi
 
-    echo -e "\n===== 第二步：执行pytest命令 (LIV2_RUN_MODE=${run_mode}) ====="
+    echo -e "\n===== Step 2: Run pytest (LIV2_RUN_MODE=${run_mode}) ====="
     LIV2_PT_FILE_LIST="${file_list}" LIV2_TESTCASE_DIR="${pt_path}" LIV2_RUN_MODE="${run_mode}" \
         python3 -m pytest -rA -s $TEST_LIV2_BATCH_SCRIPT -v -m ci
     if [ $? -ne 0 ]; then
-        echo "pytest执行失败"
+        echo "pytest failed"
         exit 1
     fi
 
-    echo -e "\n=====执行完成！====="
+    echo -e "\n=====Execution complete====="
 }
 
 # 显示帮助信息
@@ -182,7 +182,7 @@ parse_batch_options() {
         case "$1" in
             -E|--excel)
                 if [ $# -lt 2 ]; then
-                    echo "错误：$1 缺少参数值"
+                    echo "Error: Missing value for $1"
                     exit 1
                 fi
                 EXCEL_PATH="$2"
@@ -190,7 +190,7 @@ parse_batch_options() {
                 ;;
             -S|--sheet)
                 if [ $# -lt 2 ]; then
-                    echo "错误：$1 缺少参数值"
+                    echo "Error: Missing value for $1"
                     exit 1
                 fi
                 SHEET_NAME="$2"
@@ -198,7 +198,7 @@ parse_batch_options() {
                 ;;
             -P|--pt-path)
                 if [ $# -lt 2 ]; then
-                    echo "错误：$1 缺少参数值"
+                    echo "Error: Missing value for $1"
                     exit 1
                 fi
                 PT_PATH="$2"
@@ -206,14 +206,14 @@ parse_batch_options() {
                 ;;
             -M|--run-mode)
                 if [ $# -lt 2 ]; then
-                    echo "错误：$1 缺少参数值"
+                    echo "Error: Missing value for $1"
                     exit 1
                 fi
                 RUN_MODE="$2"
                 shift 2
                 ;;
             -*)
-                echo "错误：未知 ${cmd} 参数 '$1'"
+                echo "Error: Unknown argument '$1' for ${cmd}"
                 show_help
                 exit 1
                 ;;
@@ -229,7 +229,7 @@ parse_batch_options() {
 # ====================== 主逻辑 ======================
 # 检查传入的参数数量
 if [ $# -lt 1 ]; then
-  	     echo "错误：必须传入至少一个参数"
+  	     echo "Error: Specify at least one argument"
     show_help
     exit 1
 fi
@@ -259,7 +259,7 @@ case "$COMMAND" in
             case "$1" in
                 --paramset)
                     if [ $# -lt 2 ]; then
-                        echo "错误：--paramset 缺少参数值"
+                        echo "Error: Missing value for --paramset"
                         exit 1
                     fi
                     paramset="$2"
@@ -267,7 +267,7 @@ case "$COMMAND" in
                     ;;
                 -C|--cases)
                     if [ $# -lt 2 ]; then
-                        echo "错误：$1 缺少参数值"
+                        echo "Error: Missing value for $1"
                         exit 1
                     fi
                     case_names="$2"
@@ -275,21 +275,21 @@ case "$COMMAND" in
                     ;;
                 -M|--run-mode)
                     if [ $# -lt 2 ]; then
-                        echo "错误：$1 缺少参数值"
+                        echo "Error: Missing value for $1"
                         exit 1
                     fi
                     run_mode="$2"
                     shift 2
                     ;;
                 *)
-                    echo "错误：未知 single 参数 '$1'"
+                    echo "Error: Unknown argument '$1' for single"
                     show_help
                     exit 1
                     ;;
             esac
         done
         if [[ "$run_mode" != "eager" && "$run_mode" != "graph" && "$run_mode" != "both" ]]; then
-            echo "错误：single 模式仅支持 eager/graph/both，当前值: $run_mode"
+            echo "Error: single mode supports only eager, graph, or both, got: $run_mode"
             exit 1
         fi
         run_single "$paramset" "$case_names" "$run_mode"
@@ -301,14 +301,14 @@ case "$COMMAND" in
             case "$1" in
                 -C|--cases)
                     if [ $# -lt 2 ]; then
-                        echo "错误：$1 缺少参数值"
+                        echo "Error: Missing value for $1"
                         exit 1
                     fi
                     case_names="$2"
                     shift 2
                     ;;
                 *)
-                    echo "错误：未知 candidate 参数 '$1'"
+                    echo "Error: Unknown argument '$1' for candidate"
                     show_help
                     exit 1
                     ;;
@@ -335,7 +335,7 @@ case "$COMMAND" in
         show_help
         ;;
     *)
-        echo "错误：未知命令 '$COMMAND'"
+        echo "Error: Unknown command '$COMMAND'"
         show_help
         exit 1
         ;;

@@ -626,7 +626,7 @@ class GeneralizedLIV2:
     def trans_tnd_actseq(self, list):
         list_len = len(list)
         if list_len == 0:
-            raise ValueError("TND情况下 cu_seqlens需要必传")
+            raise ValueError("cu_seqlens is required for TND layout")
         list_new = []
         list_new.append(list[0])
         for i in range(list_len - 1):
@@ -634,7 +634,9 @@ class GeneralizedLIV2:
             if new_item >= 0:
                 list_new.append(new_item)
             else:
-                raise ValueError(f"TND情况下 cu_seqlens 为非递减数列 cu_seqlens={list}")
+                raise ValueError(
+                    f"cu_seqlens must be nondecreasing for TND layout, got {list}"
+                )
         return list_new
 
     def cal_atten_per_batch_fp16(self, b_idx):
@@ -875,7 +877,7 @@ class GeneralizedLIV2:
         block_table,
         output_idx_offset,
     ):
-        print("cpu执行中...")
+        print("Running on CPU...")
 
         # 参数的初始化
         batch_size = self.batch_size
@@ -1046,7 +1048,7 @@ class GeneralizedLIV2:
 def trans_prefix_actseq(self, list):
     list_len = len(list)
     if list_len == 0:
-        raise ValueError("PA场景下 act_seq需要必传")
+        raise ValueError("act_seq is required for paged attention")
     list_new = []
     list_new.append(list[0])
     for i in range(list_len - 1):
@@ -1054,7 +1056,9 @@ def trans_prefix_actseq(self, list):
         if new_item >= 0:
             list_new.append(new_item)
         else:
-            raise ValueError(f"PA场景下act seq 为非递减数列 act_seq ={list}")
+            raise ValueError(
+                f"act_seq must be nondecreasing for paged attention, got {list}"
+            )
     return list_new
 
 

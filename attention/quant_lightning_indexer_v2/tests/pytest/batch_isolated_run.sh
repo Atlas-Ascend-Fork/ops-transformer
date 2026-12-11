@@ -27,7 +27,7 @@ set -o pipefail
 
 # Ctrl+C / SIGTERM 中断处理: 递归杀所有子进程后退出
 _cleanup_on_interrupt() {
-    echo -e "\n\n[中断] 收到终止信号，正在清理子进程..." | tee -a "$SUMMARY_LOG"
+    echo -e "\n\n[Interrupted] Received a termination signal; cleaning up child processes..." | tee -a "$SUMMARY_LOG"
     pkill -TERM -P $$ 2>/dev/null
     sleep 2
     pkill -KILL -P $$ 2>/dev/null
@@ -58,19 +58,19 @@ done
 
 # 1. 获取指定路径下的所有用例路径
 if [ ! -d "$TESTCASE_DIR" ]; then
-    echo "错误: 用例目录不存在: $TESTCASE_DIR"
+    echo "Error: Test case directory does not exist: $TESTCASE_DIR"
     exit 1
 fi
 
 mapfile -t CASE_FILES < <(find "$TESTCASE_DIR" -maxdepth 1 -name "*.pt" | sort)
 TOTAL=${#CASE_FILES[@]}
 if [ "$TOTAL" -eq 0 ]; then
-    echo "错误: 目录 $TESTCASE_DIR 下未找到 .pt 用例"
+    echo "Error: No .pt test cases found in $TESTCASE_DIR"
     exit 1
 fi
 
-echo "共发现 $TOTAL 条用例, 目录: $TESTCASE_DIR , msprof采集: $USE_MSPROF , 运行模式: $RUN_MODE"
-echo "开始隔离批量执行..." | tee -a "$SUMMARY_LOG"
+echo "Found $TOTAL test cases in $TESTCASE_DIR, msprof collection: $USE_MSPROF, run mode: $RUN_MODE"
+echo "Starting isolated batch execution..." | tee -a "$SUMMARY_LOG"
 
 PASS=0
 FAIL=0
@@ -81,7 +81,7 @@ i=0
 for case_file in "${CASE_FILES[@]}"; do
     i=$((i+1))
     case_name=$(basename "$case_file")
-    echo -e "\n===== [$i/$TOTAL] 执行用例: $case_name =====" | tee -a "$SUMMARY_LOG"
+    echo -e "\n===== [$i/$TOTAL] Running test case: $case_name =====" | tee -a "$SUMMARY_LOG"
 
     if [ "$USE_MSPROF" = "1" ]; then
         RUN_CMD="QLIV2_TESTCASE_PATH=\"${case_file}\" QLIV2_RUN_MODE=\"${RUN_MODE}\" msprof python3 -m pytest -rA -s ${TEST_SCRIPT} -v -m ci -W ignore::UserWarning -W ignore::DeprecationWarning"
@@ -116,24 +116,24 @@ done
 
 # 3. 最终汇总（批量模式兜底，确保所有用例的性能数据都已收集）
 if [ "$USE_MSPROF" = "1" ]; then
-    echo -e "\n========== 性能数据汇总校验 ==========" | tee -a "$SUMMARY_LOG"
+    echo -e "\n========== Performance summary validation ==========" | tee -a "$SUMMARY_LOG"
     python3 collect_perf_data.py --test_result_path "$RESULT_XLSX" 2>&1 | tee -a "$SUMMARY_LOG"
 fi
 
 # 汇总
-echo -e "\n========== 批量执行汇总 ==========" | tee -a "$SUMMARY_LOG"
-echo "总计: $TOTAL  通过: $PASS  失败: $FAIL" | tee -a "$SUMMARY_LOG"
+echo -e "\n========== Batch execution summary ==========" | tee -a "$SUMMARY_LOG"
+echo "Total: $TOTAL  Passed: $PASS  Failed: $FAIL" | tee -a "$SUMMARY_LOG"
 if [ "$FAIL" -gt 0 ]; then
-    echo "失败用例:" | tee -a "$SUMMARY_LOG"
+    echo "Failed test cases:" | tee -a "$SUMMARY_LOG"
     for f in "${FAIL_LIST[@]}"; do
         echo "  - $f" | tee -a "$SUMMARY_LOG"
     done
 fi
-echo "详细日志:  $SUMMARY_LOG"
-echo "失败清单:  $FAIL_LOG"
-echo "结果表格:  $RESULT_XLSX"
+echo "Detailed log:  $SUMMARY_LOG"
+echo "Failure list:  $FAIL_LOG"
+echo "Results workbook:  $RESULT_XLSX"
 if [ "$USE_MSPROF" = "1" ]; then
-    echo "性能表格:  ${RESULT_XLSX%.xlsx}_perf.xlsx"
+    echo "Performance workbook:  ${RESULT_XLSX%.xlsx}_perf.xlsx"
 fi
 
 if [ "$FAIL" -gt 0 ]; then

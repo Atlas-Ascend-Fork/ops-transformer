@@ -199,7 +199,7 @@ def test_qliv2(param_combinations):  # Init params and tensors
         case_path = Path(SAVE_PT_DIR) / f"{case_name}.pt"
         case_path.parent.mkdir(parents=True, exist_ok=True)
         torch.save(case_data, case_path)
-        print(f"当前用例 PT 已保存: {case_path}")
+        print(f"Test case PT saved to: {case_path}")
         if run_mode == "eager":
             (
                 cpu_result,
@@ -279,7 +279,7 @@ def test_qliv2(param_combinations):  # Init params and tensors
             fulfill_precent_return_value,
         )
         QliV2ResultWriter.append(RESULT_PATH, row)
-        print(f"当前用例结果已写入: {RESULT_PATH}")
+        print(f"Test case results written to: {RESULT_PATH}")
 
     ensure_comparison_passed(
         case_name,

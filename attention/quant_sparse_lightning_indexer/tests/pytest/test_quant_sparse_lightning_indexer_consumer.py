@@ -507,10 +507,12 @@ def npu_run(inputs, case, cand_in_npu=None):
     返回 3 元组以复用 harness 下游比对代码（第三元恒空，与 mode=2 语义一致）。
     """
     assert case["cand_mode"] == 2, (
-        f"本文件仅承载 cand_mode=2 用例，收到 {case['cand_mode']}"
+        f"This file only supports cases with cand_mode=2, got {case['cand_mode']}"
     )
     layout = case.get("layout", "BSND")
-    assert cand_in_npu is not None, "cand_mode=2 用例需先准备候选索引输入"
+    assert cand_in_npu is not None, (
+        "Candidate index input is required for cand_mode=2 cases"
+    )
     common = dict(
         topk=case["topk"],
         quant_mode=case.get("quant_mode", 2),
@@ -529,7 +531,9 @@ def npu_run(inputs, case, cand_in_npu=None):
     )
     cand_blocks = case.get("cand_blocks", CAND_BLOCKS)
     if cand_blocks != CAND_BLOCKS:
-        pytest.skip(f"本分支候选块个数仅支持 {CAND_BLOCKS}（用例给 {cand_blocks}）")
+        pytest.skip(
+            f"Only {CAND_BLOCKS} candidate blocks are supported, got {cand_blocks}"
+        )
     is_int4 = case.get("quant_mode", 2) == 7
     idx, vals = quant_sparse_lightning_indexer(
         inputs["q_packed"] if is_int4 else inputs["q"],
@@ -606,11 +610,13 @@ def _e2e_check(inputs, case, seqs_q, s2max, topk):
     真实输出而非 golden，因此校验的是"consumer 在真实候选下行为正确"，不校验第一级精度。
     """
     if quant_lightning_indexer is None:
-        pytest.skip("第一级算子 quant_lightning_indexer 不可用，跳过 E2E 链路检查")
+        pytest.skip(
+            "First-stage quant_lightning_indexer unavailable; skipping the end-to-end check"
+        )
     cand_src = npu_run_source(inputs, case)
     idx_e2e, _, cand_dummy = npu_run(inputs, case, cand_src)
     torch.npu.synchronize()
-    assert cand_dummy.numel() == 0, "consumer 输出第三元应为空"
+    assert cand_dummy.numel() == 0, "The third consumer output must be empty"
     golden_inputs = dict(inputs)
     golden_inputs["candidate_block_length"] = cand_src.cpu().ge(0).sum(dim=-1)
     idx_gold, _, score_rows, _ = golden_run_ext(golden_inputs, case, cand_src.cpu())
@@ -628,7 +634,7 @@ def _e2e_check(inputs, case, seqs_q, s2max, topk):
             if not ok_r:
                 fails.append(msg_r)
         assert not fails, (
-            f"[{case['name']}] 端到端(第一级NPU候选) TND 逐行比对失败: {fails[:3]}"
+            f"[{case['name']}] End-to-end TND row comparison failed (first-stage NPU candidates): {fails[:3]}"
         )
     else:
         v4 = (
@@ -640,12 +646,14 @@ def _e2e_check(inputs, case, seqs_q, s2max, topk):
         ok, msg = cmp_indices(
             idx_e2e.reshape(-1, topk),
             idx_gold.reshape(-1, topk),
-            "sparse_indices(端到端)",
+            "sparse_indices (end-to-end)",
             v4,
             case["q_seq"],
         )
-        assert ok, f"[{case['name']}] 端到端(第一级NPU候选) {msg}"
-    print(f"[{case['name']}] 端到端(第一级 NPU 候选) 一致")
+        assert ok, (
+            f"[{case['name']}] End-to-end check (first-stage NPU candidates): {msg}"
+        )
+    print(f"[{case['name']}] End-to-end outputs match (first-stage NPU candidates)")
 
 
 def gen_cand_input(case, kind, inputs):
@@ -661,9 +669,9 @@ def gen_cand_input(case, kind, inputs):
     total_rows = sum(seqs_q)
     nb_max = (max(seqused_k) + CAND_BS - 1) // CAND_BS
     if total_rows > 4096:
-        assert kind != "self", "大 shape 仅支持 rand 唯一候选"
+        assert kind != "self", "Large shapes support only unique random candidates"
         assert nb_max >= cb, (
-            "大 shape 候选容量不能超过物理块数，否则无法生成互不重复候选"
+            "Large shapes need at least as many physical blocks as candidate slots to keep candidates unique"
         )
         gen_dev = torch.Generator(device="npu").manual_seed(case.get("seed", 7) + 1)
         base = torch.randperm(nb_max, device="npu", generator=gen_dev)[:cb].to(
@@ -915,10 +923,12 @@ def _pin_check_vec(case, cand_npu, seqs_q):
             has = (sub == pin_blk.npu().unsqueeze(1)).any(dim=1)
             bad = (~has & need.npu()).nonzero().flatten().tolist()
             for i in bad:
-                fails.append(f"pin@b{bi}r{i} 块{int(pin_blk[i])} 不在候选")
+                fails.append(
+                    f"pin@b{bi}r{i} block {int(pin_blk[i])} is missing from the candidates"
+                )
         row += s1b
-    assert not fails, f"[{case['name']}] pin 失败: {fails[:5]}"
-    print(f"[{case['name']}] pin OK (向量化全行)")
+    assert not fails, f"[{case['name']}] Pinned block check failed: {fails[:5]}"
+    print(f"[{case['name']}] Pinned block check passed (vectorized across all rows)")
 
 
 def _val_gate(score, ga, gb, thres=0.0):
@@ -1148,7 +1158,7 @@ def _full_match_npu(inputs, case, idx_npu, cand_npu, cand_golden_npu):
         qmax = int(q_b.abs().max().item())
         kmax = int(inputs["k_dense"][bi, 0, :s2].abs().max().item())
         assert qmax * kmax * HEAD_DIM < 65504, (
-            f"fp16 筛选值域超限 ({qmax}·{kmax}·{HEAD_DIM}={qmax * kmax * HEAD_DIM} ≥ 65504), 需改 fp32 路径"
+            f"FP16 screening overflow ({qmax}*{kmax}*{HEAD_DIM}={qmax * kmax * HEAD_DIM} >= 65504); use FP32"
         )
         vl_n = vl.npu()
         idx8 = (
@@ -1418,7 +1428,7 @@ def _full_match_npu(inputs, case, idx_npu, cand_npu, cand_golden_npu):
                             fails.append(msg_c)
             if r1 % progress < rows_per:
                 print(
-                    f"    [{case['name']}] b{bi} {r1}/{s1} 行 ({time.time() - t0:.0f}s)"
+                    f"    [{case['name']}] b{bi} {r1}/{s1} rows ({time.time() - t0:.0f}s)"
                 )
                 sys.stdout.flush()
         row_base += s1
@@ -1464,13 +1474,21 @@ def cmp_indices(
         valid_len = int((g != -1).sum())
         npu_valid_len = int((n != -1).sum())
         if valid_len == 0:
-            fails.append((r, "gold 全 -1 但 npu 有有效值"))
+            fails.append(
+                (
+                    r,
+                    "The golden output contains only -1, but the NPU output contains valid indices",
+                )
+            )
             continue
         if npu_valid_len != valid_len:
             # 官方 check_result 仅按 gold valid_len 切片, 会放过 -1 槽计数差异;
             # candidate 的 -1 槽是硬契约 (numBlocks < topk_blocks 时必须填 -1), 此处收紧
             fails.append(
-                (r, f"-1 槽计数不匹配 gold_valid={valid_len} npu_valid={npu_valid_len}")
+                (
+                    r,
+                    f"Slot count mismatch for -1 padding: gold_valid={valid_len} npu_valid={npu_valid_len}",
+                )
             )
             continue
         offset = offsets[r] if offsets is not None else 0
@@ -1480,7 +1498,7 @@ def cmp_indices(
         if values4d is not None:
             oob = oob or bool((n_valid >= values4d.shape[-1]).any())
         if oob:
-            fails.append((r, "npu 越界索引"))
+            fails.append((r, "NPU index out of bounds"))
             continue
         b_idx, i_idx = r // s1, r % s1
         diff_npu, diff_cpu = [], []
@@ -2778,8 +2796,12 @@ def test_qli_cand(t):
                     )
                     if not ok_c:
                         fails.append(msg_c)
-            assert not fails, f"[{case['name']}] TND 逐行比对失败: {fails[:3]}"
-            print(f"[{case['name']}] TND 逐行 {sum(seqs_q)} 行全过 (官方两级规则)")
+            assert not fails, (
+                f"[{case['name']}] TND row-by-row comparison failed: {fails[:3]}"
+            )
+            print(
+                f"[{case['name']}] All {sum(seqs_q)} TND rows passed the official two-stage comparison"
+            )
             if case["cand_mode"] == 1:
                 cand_rows_for_pin = cand_golden_rows
             else:
@@ -2835,19 +2857,23 @@ def test_qli_cand(t):
         nb_max = (s2max + CAND_BS - 1) // CAND_BS
         idx_all = idx_npu.reshape(-1, topk).cpu().to(torch.int64).numpy()
         oob = int(((idx_all < -1) | (idx_all >= s2max)).sum())
-        assert oob == 0, f"[{case['name']}] 全行有效性: sparse_indices 越界 {oob}"
+        assert oob == 0, (
+            f"[{case['name']}] All-row validity check: {oob} out-of-bounds sparse_indices entries"
+        )
         if case["cand_mode"] == 1:
             cb = case.get("cand_blocks", CAND_BLOCKS)
             cand_all = cand_npu.reshape(-1, cb).cpu().to(torch.int64).numpy()
             oob_c = int(((cand_all < -1) | (cand_all >= nb_max)).sum())
-            assert oob_c == 0, f"[{case['name']}] 全行有效性: candidate 越界 {oob_c}"
+            assert oob_c == 0, (
+                f"[{case['name']}] All-row validity check: {oob_c} out-of-bounds candidate entries"
+            )
         fails, n_arb, el = _full_match_npu(
             inputs, case, idx_npu, cand_npu, cand_golden_npu
         )
-        assert not fails, f"[{case['name']}] 全量比对失败: {fails[:3]}"
+        assert not fails, f"[{case['name']}] Full comparison failed: {fails[:3]}"
         print(
-            f"[{case['name']}] 全量 {total_rows} 行完全匹配 "
-            f"(NPU golden {el:.0f}s, fp16 筛选 + fp32 精确仲裁 {n_arb} 行)"
+            f"[{case['name']}] All {total_rows} rows match exactly "
+            f"(NPU golden in {el:.0f}s, FP16 screening and exact FP32 checks for {n_arb} rows)"
         )
         if case["cand_mode"] == 1:
             _pin_check_vec(case, cand_npu, seqs_q)
@@ -2872,7 +2898,7 @@ def test_qli_cand(t):
             if last_blk < 0:
                 continue
             assert last_blk in cand_flat[row_g].tolist(), (
-                f"[{case['name']}] pin 失败: 行 {row_g} 块 {last_blk} 不在候选中"
+                f"[{case['name']}] Pinned block missing from candidates at row {row_g}, block {last_blk}"
             )
         print(f"[{case['name']}] pin OK")
     if case["cand_mode"] == 2:

@@ -51,36 +51,38 @@ locals()["testcase_files"] = []
 if single_case_path:
     if not os.path.isfile(single_case_path):
         print(
-            f"错误: 环境变量 LIV2_TESTCASE_PATH 指定的用例文件不存在: {single_case_path}"
+            f"Error: The test case file specified by LIV2_TESTCASE_PATH does not exist: {single_case_path}"
         )
     else:
-        print(f"单用例隔离模式, 仅执行: {single_case_path}")
+        print(f"Single-case isolation mode: running only {single_case_path}")
         locals()["testcase_files"].append(single_case_path)
 elif pt_file_list_env:
     pt_files = [f.strip() for f in pt_file_list_env.split(",") if f.strip()]
     missing_files = [f for f in pt_files if not os.path.isfile(f)]
     if missing_files:
         print(
-            f"错误: LIV2_PT_FILE_LIST 中 {len(missing_files)} 个文件不存在: {missing_files}"
+            f"Error: {len(missing_files)} files listed in LIV2_PT_FILE_LIST do not exist: {missing_files}"
         )
     valid_files = [f for f in pt_files if os.path.isfile(f)]
     if valid_files:
-        print(f"batch_exec模式, 按Excel筛选到 {len(valid_files)} 个测试用例文件")
+        print(
+            f"batch_exec mode: Excel filtering selected {len(valid_files)} test case files"
+        )
         for filepath in valid_files:
             locals()["testcase_files"].append(filepath)
     else:
-        print("错误: LIV2_PT_FILE_LIST 中没有可执行的.pt文件")
+        print("Error: LIV2_PT_FILE_LIST contains no runnable .pt files")
 elif os.path.isdir(pt_dir):
     pt_files = [f for f in os.listdir(pt_dir) if f.endswith(".pt")]
     if not pt_files:
-        print(f"错误: 目录中没有找到.pt文件: {pt_dir}")
+        print(f"Error: No .pt files found in directory: {pt_dir}")
     else:
-        print(f"找到 {len(pt_files)} 个测试用例文件")
+        print(f"Found {len(pt_files)} test case files")
         for pt_file in pt_files:
             filepath = os.path.join(pt_dir, pt_file)
             locals()["testcase_files"].append(filepath)
 else:
-    print(f"错误: 输出目录不存在: {pt_dir}")
+    print(f"Error: Output directory does not exist: {pt_dir}")
 
 
 def liv2(testcase_files):  # 初始化参数和tensor
@@ -186,10 +188,10 @@ def liv2(testcase_files):  # 初始化参数和tensor
 
         # 检查列名是否一致
         if set(df.columns) != set(row_data.keys()):
-            print("警告：变量名与Excel列名不匹配！")
-            print(f"Excel列名: {list(df.columns)}")
-            print(f"变量名: {list(row_data.keys())}")
-            print("请检查变量名或Excel文件")
+            print("Warning: Variable names do not match the Excel column names")
+            print(f"Excel column names: {list(df.columns)}")
+            print(f"Variable names: {list(row_data.keys())}")
+            print("Check the variable names or the Excel file")
             return f"Result columns mismatch: {result_path}"
 
         # 追加新行
@@ -203,7 +205,7 @@ def liv2(testcase_files):  # 初始化参数和tensor
     df.to_excel(result_path, index=False)
     case_name = Path(testcase_files).stem
     if result == "NPU ERROR":
-        return f"用例执行失败:{case_name}"
+        return f"Test case execution failed: {case_name}"
     failures = []
     if result != "Pass":
         failures.append(f"indices={result} ({fulfill_percent:.2f}%)")
@@ -229,7 +231,7 @@ def test_liv2(testcase_files):  # 初始化参数和tensor
                     if result is not None:
                         pytest.fail(str(result))
                 except Exception as e:
-                    pytest.fail(f"当前用例线程执行失败：{e}")
+                    pytest.fail(f"Test case thread failed: {e}")
     else:
         # 非隔离模式（直接 pytest）：使用子进程隔离，防止单条用例崩溃影响整体
         with ProcessPoolExecutor(max_workers=1) as executor:
@@ -242,4 +244,4 @@ def test_liv2(testcase_files):  # 初始化参数和tensor
                     if result is not None:
                         pytest.fail(str(result))
                 except Exception as e:
-                    pytest.fail(f"❌ 当前用例子进程执行失败：{e}")
+                    pytest.fail(f"❌ Test case subprocess failed: {e}")

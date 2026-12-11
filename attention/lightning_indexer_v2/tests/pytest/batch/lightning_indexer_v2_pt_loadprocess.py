@@ -72,7 +72,7 @@ def test_liv2_process(filepath, device_id=0):
     topk_value = test_data["topk_value"]
     cpu_topk_value = test_data["cpu_topk_value"]
     max_seqlen_q = test_data["max_seqlen_q"]
-    print("执行用例：", filepath)
+    print("Running test case:", filepath)
     torch_npu.npu.set_device(device_id)
 
     query = test_data["query"].npu()

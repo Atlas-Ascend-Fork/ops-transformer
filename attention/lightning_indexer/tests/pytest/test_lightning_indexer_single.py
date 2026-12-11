@@ -143,7 +143,7 @@ for _, params in enumerate(ENABLED_PARAMS):
         print("result", result)
         print("result", fulfill_percent)
         if result != "Pass":
-            pytest.fail("用例执行失败")
+            pytest.fail("Test case execution failed")
 
 
 # PA_BSND key 0轴非连续专项用例：不依赖设备与全局开关，强制构造非连续key（950/910B均原生支持）
@@ -189,4 +189,4 @@ def test_li_pa_key_noncontiguous():
     print("result", result)
     print("result", fulfill_percent)
     if result != "Pass":
-        pytest.fail("用例执行失败")
+        pytest.fail("Test case execution failed")

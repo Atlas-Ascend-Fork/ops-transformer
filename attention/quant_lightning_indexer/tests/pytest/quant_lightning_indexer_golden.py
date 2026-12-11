@@ -249,7 +249,7 @@ class GeneralizedQLI:
     def trans_tnd_actseq(self, list):
         list_len = len(list)
         if list_len == 0:
-            raise ValueError("TND情况下 act_seq需要必传")
+            raise ValueError("act_seq is required for TND layout")
         list_new = []
         list_new.append(list[0])
         for i in range(list_len - 1):
@@ -258,7 +258,7 @@ class GeneralizedQLI:
                 list_new.append(new_item)
             else:
                 raise ValueError(
-                    f"TND情况下 act_seq_len 为非递减数列 act_seq_len={list}"
+                    f"act_seq_len must be nondecreasing for TND layout, got {list}"
                 )
         return list_new
 
@@ -485,7 +485,7 @@ class GeneralizedQLI:
         actual_seq_lengths_key,
         block_table,
     ):
-        print("cpu执行中...")
+        print("Running on CPU...")
 
         # 参数的初始化
         batch_size = self.batch_size
@@ -638,7 +638,7 @@ class GeneralizedQLI:
 def trans_prefix_actseq(self, list):
     list_len = len(list)
     if list_len == 0:
-        raise ValueError("PA场景下 act_seq需要必传")
+        raise ValueError("act_seq is required for paged attention")
     list_new = []
     list_new.append(list[0])
     for i in range(list_len - 1):
@@ -646,7 +646,9 @@ def trans_prefix_actseq(self, list):
         if new_item >= 0:
             list_new.append(new_item)
         else:
-            raise ValueError(f"PA场景下act seq 为非递减数列 act_seq ={list}")
+            raise ValueError(
+                f"act_seq must be nondecreasing for paged attention, got {list}"
+            )
     return list_new
 
 

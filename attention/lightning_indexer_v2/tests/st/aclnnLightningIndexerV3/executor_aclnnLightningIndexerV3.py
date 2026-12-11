@@ -1170,11 +1170,12 @@ def _check_valid_slots_contiguous(op_indices):
     for r in bad_rows[:3].tolist():
         col = int(bad_mask[r].nonzero(as_tuple=True)[0][0])
         first_bad.append(
-            f"row({r}): 槽 {col} 为有效索引 {int(op[r, col])} 但其前已出现 -1"
+            f"row({r}): slot {col} contains valid index {int(op[r, col])} after -1 padding"
         )
     return False, (
         f"valid-slots-contiguous rule FAIL: {bad_rows.numel()}/{op.shape[0]} rows "
-        f"存在 -1 之后的有效索引; first bad: " + "; ".join(first_bad)
+        f"Valid indices were found after -1 padding; first violations: "
+        + "; ".join(first_bad)
     )
 
 
@@ -1334,7 +1335,7 @@ def _oracle_set_compare(
                     first_bad.append(f"row({r}): {worst}")
                 else:
                     first_bad.append(
-                        f"row({r}): 严格逆序 排除分 {worst[0]:.6g}@{worst[1]} > 选中最小分 {worst[2]:.6g}@{worst[3]}"
+                        f"row({r}): inversion: excluded {worst[0]:.6g}@{worst[1]} > selected min {worst[2]:.6g}@{worst[3]}"
                     )
     ratio = (exact + tie) / total_rows if total_rows else 0.0
     ok = ratio >= row_pass_ratio
@@ -1680,7 +1681,7 @@ class LIV3DoubleBenchmarkCompare(BaseAccuracyCompare):
             )
         idx_ok = idx_ok and idx_rule_ok
         if not idx_rule_ok:
-            idx_info = f"{idx_info}; [铁律] {idx_rule_info}"
+            idx_info = f"{idx_info}; [valid-slots-contiguous rule] {idx_rule_info}"
         results = [
             AccuracyConfig(filename="output_0.pt", result=idx_ok, error_info=idx_info)
         ]
@@ -1751,7 +1752,9 @@ class LIV3DoubleBenchmarkCompare(BaseAccuracyCompare):
                 )
             cand_ok = cand_ok and cand_rule_ok
             if not cand_rule_ok:
-                cand_info = f"{cand_info}; [铁律] {cand_rule_info}"
+                cand_info = (
+                    f"{cand_info}; [valid-slots-contiguous rule] {cand_rule_info}"
+                )
         results.append(
             AccuracyConfig(filename="output_2.pt", result=cand_ok, error_info=cand_info)
         )

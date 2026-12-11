@@ -33,14 +33,14 @@ locals()["testcase_files"] = []
 if os.path.isdir(pt_dir):
     pt_files = [f for f in os.listdir(pt_dir) if f.endswith(".pt")]
     if not pt_files:
-        print(f"错误: 目录中没有找到.pt文件: {pt_dir}")
+        print(f"Error: No .pt files found in directory: {pt_dir}")
     else:
-        print(f"找到 {len(pt_files)} 个测试用例文件")
+        print(f"Found {len(pt_files)} test case files")
         for pt_file in pt_files:
             filepath = os.path.join(pt_dir, pt_file)
             locals()["testcase_files"].append(filepath)
 else:
-    print(f"错误: 输出目录不存在: {pt_dir}")
+    print(f"Error: Output directory does not exist: {pt_dir}")
 
 
 def qli(testcase_files):  # 初始化参数和tensor
@@ -97,10 +97,10 @@ def qli(testcase_files):  # 初始化参数和tensor
 
         # 检查列名是否一致
         if set(df.columns) != set(row_data.keys()):
-            print("警告：变量名与Excel列名不匹配！")
-            print(f"Excel列名: {list(df.columns)}")
-            print(f"变量名: {list(row_data.keys())}")
-            print("请检查变量名或Excel文件")
+            print("Warning: Variable names do not match the Excel column names")
+            print(f"Excel column names: {list(df.columns)}")
+            print(f"Variable names: {list(row_data.keys())}")
+            print("Check the variable names or the Excel file")
             return False
 
         # 追加新行
@@ -125,4 +125,4 @@ def test_qli(testcase_files):  # 初始化参数和tensor
             try:
                 result = future.result()
             except Exception as e:
-                pytest.fail(f"❌ 当前用例子进程执行失败：{e}")
+                pytest.fail(f"❌ Test case subprocess failed: {e}")

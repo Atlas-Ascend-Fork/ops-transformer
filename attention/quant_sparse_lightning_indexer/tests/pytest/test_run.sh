@@ -19,7 +19,7 @@ TEST_FILE="test_quant_sparse_lightning_indexer_consumer.py"
 
 # 全量用例
 run_all() {
-    echo "===== 执行全量用例（golden 候选） ====="
+    echo "===== Running all golden candidate cases ====="
     python3 -m pytest -rA -s "${TEST_FILE}" -v -m ci \
         -W ignore::UserWarning -W ignore::DeprecationWarning
 }
@@ -28,10 +28,10 @@ run_all() {
 run_single() {
     local case_names="$1"
     if [ -z "${case_names}" ]; then
-        echo "错误：single 需要指定用例 id"
+        echo "Error: single requires a test case ID"
         exit 1
     fi
-    echo "===== 执行指定用例: ${case_names} ====="
+    echo "===== Running selected test case: ${case_names} ====="
     python3 -m pytest -rA -s "${TEST_FILE}" -v -m ci -k "${case_names}" \
         -W ignore::UserWarning -W ignore::DeprecationWarning
 }
@@ -50,7 +50,7 @@ show_help() {
 
 # ====================== 主逻辑 ======================
 if [ $# -lt 1 ]; then
-    echo "错误：必须传入至少一个参数"
+    echo "Error: Specify at least one argument"
     show_help
     exit 1
 fi
@@ -68,14 +68,14 @@ case "$COMMAND" in
             case "$1" in
                 -k|--cases)
                     if [ $# -lt 2 ]; then
-                        echo "错误：$1 缺少参数值"
+                        echo "Error: Missing value for $1"
                         exit 1
                     fi
                     case_names="$2"
                     shift 2
                     ;;
                 *)
-                    echo "错误：未知 single 参数 '$1'"
+                    echo "Error: Unknown argument '$1' for single"
                     show_help
                     exit 1
                     ;;
@@ -87,7 +87,7 @@ case "$COMMAND" in
         show_help
         ;;
     *)
-        echo "错误：未知命令 '$COMMAND'"
+        echo "Error: Unknown command '$COMMAND'"
         show_help
         exit 1
         ;;

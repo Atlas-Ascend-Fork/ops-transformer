@@ -138,7 +138,7 @@ def load_excel_test_cases(excel_file_path: str, sheetname: str):
 
 
 def save_test_case(test_cases, file_path):
-    print("正在保存pt文件...")
+    print("Saving .pt files...")
     # 创建输出目录
     os.makedirs(file_path, exist_ok=True)
 
@@ -152,11 +152,11 @@ def save_test_case(test_cases, file_path):
 
             # 保存数据
             torch.save(output_tensors, input_filepath)
-            print(f"测试用例已保存到: {input_filepath}")
+            print(f"Test case saved to: {input_filepath}")
 
         except Exception as e:
-            print(f"[失败] 生成 pt 文件失败: {case[0]} (索引: {idx})")
-            print(f"错误详情: {e}")
+            print(f"[FAIL] Failed to generate .pt file for {case[0]} (index: {idx})")
+            print(f"Error details: {e}")
 
 
 def main():

@@ -28,7 +28,7 @@ def test_qli_process(filepath, device_id=0):
     params = test_data["params"]
     cpu_result = test_data["cpu_result"]
     topk_value = test_data["topk_value"]
-    print("执行用例：", filepath)
+    print("Running test case:", filepath)
     torch_npu.npu.set_device(device_id)
 
     if params[10] == "FLOAT8_E4M3FN":
