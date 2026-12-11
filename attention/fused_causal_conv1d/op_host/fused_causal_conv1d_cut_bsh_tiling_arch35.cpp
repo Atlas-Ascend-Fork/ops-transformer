@@ -112,20 +112,21 @@ ge::graphStatus FusedCausalConv1dCutBSHTiling::GetPlatformInfo()
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     totalCoreNum_ = static_cast<uint64_t>(ascendcPlatform.GetCoreNumAiv());
     if (totalCoreNum_ == 0UL) {
-        OP_LOGE(context_->GetNodeName(), "coreNum is 0");
+        OP_LOGE(context_->GetNodeName(), "coreNum is 0, must be greater than 0");
         return ge::GRAPH_FAILED;
     }
 
     uint64_t ubSize = 0;
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
     if (ubSize == static_cast<uint64_t>(0)) {
-        OP_LOGE(context_->GetNodeName(), "ubSize is 0");
+        OP_LOGE(context_->GetNodeName(), "ubSize is 0, must be greater than 0");
         return ge::GRAPH_FAILED;
     }
 
     // 核内 UB 有固定 8KB 的系统保留空间，需要扣除
     if (ubSize <= SYSTEM_RESERVED_UB_SIZE) {
-        OP_LOGE(context_->GetNodeName(), "ubSize %lu is too small, must be > %lu", ubSize, SYSTEM_RESERVED_UB_SIZE);
+        OP_LOGE(context_->GetNodeName(), "ubSize %lu bytes is too small, must be greater than %lu bytes", ubSize,
+                SYSTEM_RESERVED_UB_SIZE);
         return ge::GRAPH_FAILED;
     }
     ubSize_ = ubSize - SYSTEM_RESERVED_UB_SIZE;
@@ -537,8 +538,10 @@ ge::graphStatus FusedCausalConv1dCutBSHTiling::GetInputStrides()
 {
     if (context_->InputIsView(INPUT_X_INDEX)) {
         auto* xStride = context_->GetInputStride(INPUT_X_INDEX);
-        OP_CHECK_IF(xStride == nullptr || xStride->GetDimNum() == 0,
-                    OP_LOGE(context_->GetNodeName(), "x stride is invalid."), return ge::GRAPH_FAILED);
+        OP_CHECK_IF(xStride == nullptr, OP_LOGE(context_->GetNodeName(), "x stride is null."), return ge::GRAPH_FAILED);
+        OP_CHECK_IF(xStride->GetDimNum() == 0,
+                    OP_LOGE(context_->GetNodeName(), "x stride dim num is 0, but must be greater than or equal to 1."),
+                    return ge::GRAPH_FAILED);
         if (xStride->GetDimNum() != xShape_.GetDimNum()) {
             OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "x stride",
                                                      std::to_string(xStride->GetDimNum()).c_str(),
@@ -561,8 +564,12 @@ ge::graphStatus FusedCausalConv1dCutBSHTiling::GetInputStrides()
 
     if (context_->InputIsView(INPUT_CACHE_STATES_INDEX)) {
         auto* cacheStride = context_->GetInputStride(INPUT_CACHE_STATES_INDEX);
-        OP_CHECK_IF(cacheStride == nullptr || cacheStride->GetDimNum() == 0,
-                    OP_LOGE(context_->GetNodeName(), "cache_states stride is invalid."), return ge::GRAPH_FAILED);
+        OP_CHECK_IF(cacheStride == nullptr, OP_LOGE(context_->GetNodeName(), "cache_states stride is null."),
+                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(cacheStride->GetDimNum() == 0,
+                    OP_LOGE(context_->GetNodeName(),
+                            "cache_states stride dim num is 0, but must be greater than or equal to 1."),
+                    return ge::GRAPH_FAILED);
         if (cacheStride->GetDimNum() != cacheStatesShape_.GetDimNum()) {
             OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
                 context_->GetNodeName(), "cache_states stride", std::to_string(cacheStride->GetDimNum()).c_str(),
@@ -746,6 +753,19 @@ ge::graphStatus FusedCausalConv1dCutBSHTiling::CalcCoreUbTiling(uint64_t coreDim
     if (coreDim < DIM_ALIGN_ELEMENTS) {
         ubFactorDim = coreDim;
         ubFactorBS = coreBS;
+        // coreDim < 128 时无法再按 128 拆分，必须一次性装下整个 (coreDim × coreBS) 的权重 + x/y 双缓冲
+        int64_t requiredUbSize = static_cast<int64_t>(weightCacheCoeffPerDim) * static_cast<int64_t>(coreDim) +
+                                 static_cast<int64_t>(coreDim) * static_cast<int64_t>(coreBS) *
+                                     static_cast<int64_t>(xDtypeSize_) * static_cast<int64_t>(XY_BUFFER_FACTOR);
+        if (availableUbSize < requiredUbSize) {
+            std::string reasonMsg =
+                "UB size is not enough for tiling: availableUbSize=" + std::to_string(availableUbSize) +
+                " bytes is less than required " + std::to_string(requiredUbSize) +
+                " bytes (coreDim=" + std::to_string(coreDim) + ", coreBS=" + std::to_string(coreBS) + ")";
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "ub_size",
+                                                  std::to_string(availableUbSize).c_str(), reasonMsg.c_str());
+            return ge::GRAPH_FAILED;
+        }
         loopNumDim = 1;
         ubTailFactorDim = coreDim;
     } else if (maxUbDim >= static_cast<int64_t>(DIM_ALIGN_ELEMENTS)) {
@@ -756,15 +776,27 @@ ge::graphStatus FusedCausalConv1dCutBSHTiling::CalcCoreUbTiling(uint64_t coreDim
     } else {
         ubFactorDim = DIM_ALIGN_ELEMENTS;
         int64_t availableForXY = availableUbSize - static_cast<int64_t>(weightCacheCoeffPerDim * ubFactorDim);
-        int64_t maxBS = availableForXY / static_cast<int64_t>(ubFactorDim * xDtypeSize_ * XY_BUFFER_FACTOR);
-        ubFactorBS =
-            static_cast<uint64_t>(std::min(std::max(maxBS, static_cast<int64_t>(1)), static_cast<int64_t>(coreBS)));
-        if (ubFactorBS == 0) {
+        int64_t maxBS = (availableForXY > 0) ?
+                            (availableForXY / static_cast<int64_t>(ubFactorDim * xDtypeSize_ * XY_BUFFER_FACTOR)) :
+                            0;
+        // 最小可行 ubFactorBS：要么一次装下整个核 BS(bsBlockFactor)，要么大于 overlap 保证循环步长 > 0
+        int64_t minRequiredBS =
+            (bsBlockFactor > bsOverlap) ? static_cast<int64_t>(bsOverlap + 1) : static_cast<int64_t>(bsBlockFactor);
+        if (maxBS <= 0 || maxBS < minRequiredBS) {
+            int64_t perBsTileBytes = static_cast<int64_t>(ubFactorDim) * static_cast<int64_t>(xDtypeSize_) *
+                                     static_cast<int64_t>(XY_BUFFER_FACTOR);
+            int64_t requiredUbSize = static_cast<int64_t>(weightCacheCoeffPerDim) * static_cast<int64_t>(ubFactorDim) +
+                                     minRequiredBS * perBsTileBytes;
+            std::string reasonMsg =
+                "UB size is not enough for tiling: availableUbSize=" + std::to_string(availableUbSize) +
+                " bytes is less than required " + std::to_string(requiredUbSize) +
+                " bytes (ubFactorDim=" + std::to_string(ubFactorDim) +
+                ", minRequiredBS=" + std::to_string(minRequiredBS) + ")";
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "ub_size",
-                                                  std::to_string(availableUbSize).c_str(),
-                                                  "UB size is not enough for tiling");
+                                                  std::to_string(availableUbSize).c_str(), reasonMsg.c_str());
             return ge::GRAPH_FAILED;
         }
+        ubFactorBS = static_cast<uint64_t>(std::min(maxBS, static_cast<int64_t>(coreBS)));
     }
     if (ubFactorDim > coreDim) {
         ubFactorDim = coreDim;
@@ -775,6 +807,14 @@ ge::graphStatus FusedCausalConv1dCutBSHTiling::CalcCoreUbTiling(uint64_t coreDim
     if (bsBlockFactor <= ubFactorBS) {
         loopNumBS = 1;
     } else {
+        if (ubFactorBS <= bsOverlap) {
+            std::string reasonMsg =
+                "UB size is not enough for BS overlap tiling: ubFactorBS=" + std::to_string(ubFactorBS) +
+                " must be greater than bsOverlap=" + std::to_string(bsOverlap);
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "ub_size",
+                                                  std::to_string(availableUbSize).c_str(), reasonMsg.c_str());
+            return ge::GRAPH_FAILED;
+        }
         uint64_t remaining = bsBlockFactor - ubFactorBS;
         loopNumBS = 1 + Ops::Base::CeilDiv(remaining, ubFactorBS - bsOverlap);
     }

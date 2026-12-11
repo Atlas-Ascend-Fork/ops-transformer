@@ -46,7 +46,7 @@ bool InplaceFusedCausalConv1d(aclTensor* x, const aclTensor* weight, aclTensor* 
         OP_ATTR(activationMode, padSlotId, runMode, maxQueryLen, residualConnection, blockSize, convMode,
                 maxDraftTokens));
     if (ret != ACLNN_SUCCESS) {
-        OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "InplaceFusedCausalConv1d ADD_TO_LAUNCHER_LIST_AICORE failed.");
+        OP_LOGE_WITHOUT_REPORT(ret, "InplaceFusedCausalConv1d ADD_TO_LAUNCHER_LIST_AICORE failed, ret=%d.", ret);
         return false;
     }
     return true;

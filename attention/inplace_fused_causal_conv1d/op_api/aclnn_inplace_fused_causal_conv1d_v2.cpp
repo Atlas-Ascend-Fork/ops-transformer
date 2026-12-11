@@ -34,6 +34,7 @@ aclnnStatus InplaceFusedCausalConv1dV2CommonProcess(
     int64_t residualConnection, int64_t blockSize, int64_t convMode, int64_t maxDraftTokens, uint64_t* workspaceSize,
     aclOpExecutor** executor)
 {
+    OP_CHECK_COMM_INPUT(workspaceSize, executor);
     // Mandatory tensors must be checked before any dereference (CreateView / Contiguous).
     OP_CHECK_NULL(x, return ACLNN_ERR_PARAM_NULLPTR);
     OP_CHECK_NULL(weight, return ACLNN_ERR_PARAM_NULLPTR);
