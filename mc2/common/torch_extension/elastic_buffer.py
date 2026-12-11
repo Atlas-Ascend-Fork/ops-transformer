@@ -770,8 +770,7 @@ class ElasticBuffer:
                 direct topology and rejects UBG (UB_RTP) links.
             allow_hybrid_mode: engram 同轨道通信开关（int，对标 DeepEP）：
                 0 = 关闭（默认），1 = 分轨——超节点内直连、跨超节点同号卡轨道两跳，
-                拓扑自动探测；测试环境可经 env 覆盖（RANKS_PER_SUPERNODE，或成对
-                RANK_SIZE_PER_MACHINE + RANK_SIZE_PER_SUPERNODE）。训练 world>1024 必须开启。
+                拓扑自动探测。训练 world>1024 必须开启。
         """
         if allow_hybrid_mode:
             _torch_check(

@@ -580,7 +580,6 @@ ElasticBuffer.get_moe_ep_ccl_buffer_size(world_size, num_max_tokens_per_rank, hi
   - `allow_hybrid_mode=1` 时仅支持slice模式（`group != None`），`group=None` 会被拒绝；支持推理与训练（`with_grad=True`）。
   - 分轨推理要求显式传入2MB对齐、大于0的 `num_cpu_bytes`；分轨训练 `num_cpu_bytes` 无需传入。
   - 通信域须为均匀分轨拓扑：各超节点卡数一致，且跨超节点同号卡间链路可达，不满足时建链报错；单超节点拓扑的训练自动回退默认建链。
-  - 组网信息自动探测，或可用环境变量覆盖自动探测：`RANKS_PER_SUPERNODE`（单独设置，仅训练分轨生效）或成对设置 `RANK_SIZE_PER_MACHINE`、`RANK_SIZE_PER_SUPERNODE`（推理与训练均生效）；取值须为正整数且与 `world_size` 满足整除关系，非法取值在建链时报错。
   - 分轨推理不支持零拷贝外部存储：[engram_write](#engram_write) 传入 `zero_copy=True` 直接报错；分轨训练沿用训练模式的存储约束（`storage`、`sf` 锁页内存零拷贝直接映射）。
   - 同通信域所有rank必须使用相同的 `allow_hybrid_mode` 取值，否则建链行为不一致。
   - 机内对端不建链，数据经机内共享内存直接读取；跨机链路按 [init](#init) 的 `netlayer` 参数自指定分层起探测建链（`auto` 自首个网络分层起），指定分层不存在时建链报错。

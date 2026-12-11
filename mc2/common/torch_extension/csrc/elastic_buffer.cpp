@@ -268,7 +268,6 @@ static bool IsSameRankEndpoint(const EndpointDesc& lhs, const EndpointDesc& rhs)
 struct RailTopoInfo {
     uint32_t world{0};
     uint32_t ranksPerSupernode{0};        // 每超节点（直连域）卡数
-    uint32_t ranksPerMachine{0};          // 成对 env 声明时填充；训练不读
     std::vector<uint32_t> supernodePeers; // 同超节点成员（全局 rank，不含我）
     std::vector<uint32_t> railPeers;      // 轨道对端（各超节点的同 L 卡）
 };
@@ -508,26 +507,6 @@ static void DumpRankPairLinks(const HcclComm& commHandle, uint32_t srcRankId, ui
     ASCEND_LOGI("[DumpTopo] done");
 }
 
-// env 值防御解析：空串/非数字/负号/溢出/零值走 err 失败路径，不得以 stoul 异常逃出探测契约
-static bool ParseEnvUint32(const char* name, const char* raw, uint32_t& value, std::string& err)
-{
-    const std::string rangeHint = "env " + std::string(name) + "='" + raw + "' must be a decimal integer in [1, " +
-                                  std::to_string(UINT32_MAX) + "]";
-    if (raw[0] == '\0' || raw[0] == '-') {
-        err = rangeHint;
-        return false;
-    }
-    errno = 0;
-    char* endPtr = nullptr;
-    const unsigned long long parsed = std::strtoull(raw, &endPtr, 10);
-    if (endPtr == raw || *endPtr != '\0' || errno == ERANGE || parsed == 0ULL || parsed > UINT32_MAX) {
-        err = rangeHint;
-        return false;
-    }
-    value = static_cast<uint32_t>(parsed);
-    return true;
-}
-
 static void RailAclnnBarrier(const std::string& groupName, int64_t rankSize)
 {
     auto dummyX = at::ones({1}, at::TensorOptions().dtype(at::kLong).device(c10::DeviceType::PrivateUse1));
@@ -712,59 +691,10 @@ protected:
         return probed > 0U;
     }
 
-    // 共享拓扑探测：env（单设 RANKS_PER_SUPERNODE / 成对 RANK_SIZE_PER_*）→ 层形状候选 + 链路实测
+    // 共享拓扑探测：层形状候选 + 链路实测
     static bool TryProbeHybridTopo(const HcclComm& shareComm, uint32_t rankId, uint32_t& ranksPerSupernode,
-                                   uint32_t* ranksPerMachine, std::string& err)
+                                   std::string& err)
     {
-        const char* envPerSupernode = std::getenv("RANKS_PER_SUPERNODE");
-        if (envPerSupernode != nullptr) {
-            if (!ParseEnvUint32("RANKS_PER_SUPERNODE", envPerSupernode, ranksPerSupernode, err)) {
-                return false;
-            }
-            // B 容量上界（ctx node 表超节点段容量）：超限 fail-fast 防 node 表越段写
-            if (ranksPerSupernode > HCCL_MAX_RANK_SIZE) {
-                err = "env RANKS_PER_SUPERNODE='" + std::string(envPerSupernode) +
-                      "' exceeds ctx grp table capacity (max " + std::to_string(HCCL_MAX_RANK_SIZE) + ")";
-                return false;
-            }
-            return true;
-        }
-        const char* envPerMachine = std::getenv("RANK_SIZE_PER_MACHINE");
-        const char* envSnSize = std::getenv("RANK_SIZE_PER_SUPERNODE");
-        if (envPerMachine != nullptr || envSnSize != nullptr) {
-            if (envPerMachine == nullptr || envSnSize == nullptr) {
-                err = "RANK_SIZE_PER_MACHINE and RANK_SIZE_PER_SUPERNODE must be set together";
-                return false;
-            }
-            uint32_t perMachine = 0;
-            uint32_t perSupernode = 0;
-            if (!ParseEnvUint32("RANK_SIZE_PER_MACHINE", envPerMachine, perMachine, err) ||
-                !ParseEnvUint32("RANK_SIZE_PER_SUPERNODE", envSnSize, perSupernode, err)) {
-                return false;
-            }
-            if (perSupernode > HCCL_MAX_RANK_SIZE) {
-                err = "env RANK_SIZE_PER_SUPERNODE='" + std::string(envSnSize) +
-                      "' exceeds ctx grp table capacity (max " + std::to_string(HCCL_MAX_RANK_SIZE) + ")";
-                return false;
-            }
-            uint32_t world = 0;
-            if (HcclGetRankSizeFunc(shareComm, &world) != HCCL_SUCCESS || world == 0U) {
-                err = "get rank size failed";
-                return false;
-            }
-            if (perMachine == 0U || perSupernode == 0U || perSupernode % perMachine != 0U ||
-                world % perSupernode != 0U) {
-                err = "env RANK_SIZE_PER_MACHINE=" + std::to_string(perMachine) +
-                      " / RANK_SIZE_PER_SUPERNODE=" + std::to_string(perSupernode) +
-                      " inconsistent with world=" + std::to_string(world);
-                return false;
-            }
-            ranksPerSupernode = perSupernode;
-            if (ranksPerMachine != nullptr) {
-                *ranksPerMachine = perMachine;
-            }
-            return true;
-        }
         uint32_t world = 0;
         if (HcclGetRankSizeFunc(shareComm, &world) != HCCL_SUCCESS || world == 0U) {
             err = "get rank size failed";
@@ -882,9 +812,8 @@ protected:
     {
         RailTopoInfo probe;
         uint32_t sharedRanksPerSupernode = 0;
-        uint32_t sharedRanksPerMachine = 0;
         std::string sharedErr;
-        if (TryProbeHybridTopo(comm, myRank, sharedRanksPerSupernode, &sharedRanksPerMachine, sharedErr)) {
+        if (TryProbeHybridTopo(comm, myRank, sharedRanksPerSupernode, sharedErr)) {
             const uint32_t ranksPerSupernode = sharedRanksPerSupernode;
             if (ranksPerSupernode == 0U || ranksPerSupernode > HCCL_MAX_RANK_SIZE) { // rail ctx node 表超节点段容量上限
                 reason = "ranksPerSupernode=" + std::to_string(ranksPerSupernode) +
@@ -904,7 +833,6 @@ protected:
                 return false;
             }
             probe.ranksPerSupernode = ranksPerSupernode;
-            probe.ranksPerMachine = sharedRanksPerMachine;
             // peer 集按轨道公式展开
             const uint32_t mySn = myRank / ranksPerSupernode;
             const uint32_t myL = myRank % ranksPerSupernode;
@@ -974,7 +902,7 @@ protected:
             RankLinkInfo linkInfo{};
             bool linkFound = ProbeLink(commHandle, layerList, layerNum, myRank, spec.peerRank, expected, linkInfo);
             if (!linkFound) {
-                // 协议二选一兜底：env 覆盖形态与物理链路错位时换另一协议再试
+                // 协议二选一兜底：物理链路与期望协议错位时换另一协议再试
                 expected = (expected == CommProtocol::COMM_PROTOCOL_UB_CTP) ? CommProtocol::COMM_PROTOCOL_UB_RTP :
                                                                               CommProtocol::COMM_PROTOCOL_UB_CTP;
                 linkFound = ProbeLink(commHandle, layerList, layerNum, myRank, spec.peerRank, expected, linkInfo);
@@ -2053,48 +1981,34 @@ private:
     {
         uint32_t ranksPerMachine = 0;
         uint32_t ranksPerSupernode = 0;
-        const char* envPerMachine = std::getenv("RANK_SIZE_PER_MACHINE");
-        const char* envPerSupernode = std::getenv("RANK_SIZE_PER_SUPERNODE");
-        TORCH_CHECK((envPerMachine == nullptr) == (envPerSupernode == nullptr),
-                    "RANK_SIZE_PER_MACHINE and RANK_SIZE_PER_SUPERNODE must be set together");
         TORCH_CHECK(HcclRankGraphGetInstSizeListByLayerFunc != nullptr,
                     "rail_aligned inference topo probe requires HcclRankGraphGetInstSizeListByLayer, "
-                    "which is missing from the loaded libhccl; upgrade CANN/HCCL or set "
-                    "RANK_SIZE_PER_MACHINE + RANK_SIZE_PER_SUPERNODE explicitly");
-        if (envPerMachine != nullptr && envPerSupernode != nullptr) {
-            std::string envErr;
-            TORCH_CHECK(ParseEnvUint32("RANK_SIZE_PER_MACHINE", envPerMachine, ranksPerMachine, envErr) &&
-                            ParseEnvUint32("RANK_SIZE_PER_SUPERNODE", envPerSupernode, ranksPerSupernode, envErr),
-                        "RANK_SIZE_PER_MACHINE/RANK_SIZE_PER_SUPERNODE invalid: ", envErr);
-            ASCEND_LOGI("rail_aligned topo: rank=%u env set ranksPerMachine=%u ranksPerSupernode=%u", srcRankId,
-                        ranksPerMachine, ranksPerSupernode);
-        } else {
-            for (uint32_t li = 0; li < layerNum; ++li) {
-                uint32_t sizeByLayer = 0;
-                HcclResult szRet = HcclRankGraphGetRankSizeByLayerFunc(commHandle, layerList[li], &sizeByLayer);
-                TORCH_CHECK(szRet == HCCL_SUCCESS, "HcclRankGraphGetRankSizeByLayer(layer=", layerList[li],
-                            ") failed, ret=", static_cast<int>(szRet));
-                uint32_t* instSizeList = nullptr;
-                uint32_t instListSize = 0;
-                HcclResult listRet =
-                    HcclRankGraphGetInstSizeListByLayerFunc(commHandle, layerList[li], &instSizeList, &instListSize);
-                TORCH_CHECK(listRet == HCCL_SUCCESS, "HcclRankGraphGetInstSizeListByLayer(layer=", layerList[li],
-                            ") failed, ret=", static_cast<int>(listRet));
-                uint32_t instCnt = (instSizeList != nullptr) ? instListSize : 0U;
-                std::string instSizeStr;
-                for (uint32_t i = 0; i < instCnt; ++i) {
-                    instSizeStr += (i == 0 ? "" : ",") + std::to_string(instSizeList[i]);
-                }
-                ASCEND_LOGI("rail_aligned topo: rank=%u layer=%u size=%u instListSize=%u instSizeList=[%s]", srcRankId,
-                            layerList[li], sizeByLayer, instListSize, instSizeStr.c_str());
-                if (li == 1U) {
-                    TORCH_CHECK(instCnt > 0, "rail_aligned: layer1 instSizeList is empty");
-                    ranksPerSupernode = instSizeList[0];
-                }
-                if (li == 2U) {
-                    TORCH_CHECK(instCnt > 0, "rail_aligned: layer2 instSizeList is empty");
-                    ranksPerMachine = instListSize;
-                }
+                    "which is missing from the loaded libhccl; upgrade CANN/HCCL");
+        for (uint32_t li = 0; li < layerNum; ++li) {
+            uint32_t sizeByLayer = 0;
+            HcclResult szRet = HcclRankGraphGetRankSizeByLayerFunc(commHandle, layerList[li], &sizeByLayer);
+            TORCH_CHECK(szRet == HCCL_SUCCESS, "HcclRankGraphGetRankSizeByLayer(layer=", layerList[li],
+                        ") failed, ret=", static_cast<int>(szRet));
+            uint32_t* instSizeList = nullptr;
+            uint32_t instListSize = 0;
+            HcclResult listRet =
+                HcclRankGraphGetInstSizeListByLayerFunc(commHandle, layerList[li], &instSizeList, &instListSize);
+            TORCH_CHECK(listRet == HCCL_SUCCESS, "HcclRankGraphGetInstSizeListByLayer(layer=", layerList[li],
+                        ") failed, ret=", static_cast<int>(listRet));
+            uint32_t instCnt = (instSizeList != nullptr) ? instListSize : 0U;
+            std::string instSizeStr;
+            for (uint32_t i = 0; i < instCnt; ++i) {
+                instSizeStr += (i == 0 ? "" : ",") + std::to_string(instSizeList[i]);
+            }
+            ASCEND_LOGI("rail_aligned topo: rank=%u layer=%u size=%u instListSize=%u instSizeList=[%s]", srcRankId,
+                        layerList[li], sizeByLayer, instListSize, instSizeStr.c_str());
+            if (li == 1U) {
+                TORCH_CHECK(instCnt > 0, "rail_aligned: layer1 instSizeList is empty");
+                ranksPerSupernode = instSizeList[0];
+            }
+            if (li == 2U) {
+                TORCH_CHECK(instCnt > 0, "rail_aligned: layer2 instSizeList is empty");
+                ranksPerMachine = instListSize;
             }
         }
         railStorage_.ranksPerMachine = ranksPerMachine;
@@ -3354,7 +3268,7 @@ private:
 class ElasticBuffer {
 public:
     // 同轨道通信开关（对标 DeepEP allow_hybrid_mode）：0=关闭；1=分轨——训练走分轨模型，
-    // 拓扑自动探测（env 覆盖 → 链路实测 → 因子分解兜底）。worldSize 由 python 传入（dist world）。
+    // 拓扑自动探测（层形状候选 → 链路实测 → 因子分解兜底）。worldSize 由 python 传入（dist world）。
     ElasticBuffer(const std::optional<std::string>& groupName, int64_t numCpuBytes, int64_t numMaxTokensPerRank = 0,
                   bool withGrad = false, bool explicitlyDestroy = false, const std::string& netLayer = "auto",
                   const std::string& moeCommAlg = MOE_COMM_ALG_DEFAULT, int64_t allowHybridMode = NETWORK_DIRECT,
@@ -3595,8 +3509,7 @@ void ElasticBuffer::EnsureEngramContext(void* externalHostPtr, int64_t externalB
             std::string probeReason;
             TORCH_CHECK(EngramContextBuilder::ProbeRailTopoByGroup(*groupName_, probeTopo, probeReason),
                         "allow_hybrid_mode (training rail-aligned) topo probe failed: ", probeReason,
-                        "; set RANKS_PER_SUPERNODE for test clusters (ranks per supernode), "
-                        "or check supernode wiring and HCCL topo");
+                        "; check supernode wiring and HCCL topo");
             if (engramWorldSize_ > probeTopo.ranksPerSupernode) {
                 WarmupAclnnBarrierCtx(*groupName_);
                 EngramContextBuilder builder(hybridMode_, commStream_);
