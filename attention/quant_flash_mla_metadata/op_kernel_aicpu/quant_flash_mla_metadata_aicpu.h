@@ -69,7 +69,7 @@ private:
     int32_t headDimV_ = 512;
     int32_t quantMode_ = 1;
     int32_t maskMode_ = 0;
-    std::string layoutQ_ = "TND";
+    std::string layoutQ_ = "BSND";
     std::string socVersion_ = "";
     int32_t aicCoreNum_ = 36;
     int32_t aivCoreNum_ = 72;

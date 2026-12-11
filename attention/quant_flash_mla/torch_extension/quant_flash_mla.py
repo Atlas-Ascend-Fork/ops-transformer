@@ -341,7 +341,7 @@ class QuantFlashMlaOpBuilder(OpBuilder):
             "Tensor? cu_seqlens_q=None, Tensor? seqused_q=None, "
             "int? max_seqlen_q=-1, int? max_seqlen_kv=-1, "
             "int? head_dim_qk=576, int? head_dim_v=512, int? mask_mode=0, "
-            'str? layout_q="TND") -> Tensor',
+            'str? layout_q="BSND") -> Tensor',
             "quant_flash_mla(Tensor q, Tensor k_cache, Tensor q_descale, Tensor k_descale, "
             "Tensor block_table, Tensor cache_seqlens, int quant_mode, *, "
             "Tensor? cu_seqlens_q=None, Tensor? seqused_q=None, "
@@ -349,7 +349,7 @@ class QuantFlashMlaOpBuilder(OpBuilder):
             "Tensor? q_rope=None, Tensor? k_rope=None, "
             "int head_dim_v=512, float? softmax_scale=None, int mask_mode=0, "
             "int max_seqlen_q=-1, int max_seqlen_kv=-1, "
-            'str layout_q="TND", str layout_kv="PA_BNBD", str layout_out="TND", '
+            'str layout_q="BSND", str layout_kv="PA_BNBD", str layout_out="BSND", '
             "bool return_softmax_lse=False) -> (Tensor, Tensor)",
         ]
 
@@ -372,7 +372,7 @@ class QuantFlashMlaOpBuilder(OpBuilder):
             head_dim_qk: Optional[int] = MLA_HEAD_DIM_QK,
             head_dim_v: Optional[int] = MLA_HEAD_DIM_V,
             mask_mode: Optional[Union[MaskMode, int]] = MaskMode.NO_MASK,
-            layout_q: Optional[str] = "TND",
+            layout_q: Optional[str] = "BSND",
         ):
             batch_size = cache_seqlens.size(0) if cache_seqlens.dim() > 0 else 0
             max_schedule_size = _calculate_max_schedule_size(batch_size, num_heads_kv)
@@ -384,9 +384,9 @@ class QuantFlashMlaOpBuilder(OpBuilder):
             k_cache: torch.Tensor,
             q_descale: torch.Tensor,
             k_descale: torch.Tensor,
-            block_table: torch.Tensor = None,
-            cache_seqlens: torch.Tensor = None,
-            quant_mode: Union[QuantMode, int] = 1,
+            block_table: torch.Tensor,
+            cache_seqlens: torch.Tensor,
+            quant_mode: Union[QuantMode, int],
             *,
             cu_seqlens_q: Optional[torch.Tensor] = None,
             seqused_q: Optional[torch.Tensor] = None,
@@ -399,9 +399,9 @@ class QuantFlashMlaOpBuilder(OpBuilder):
             mask_mode: Optional[Union[MaskMode, int]] = MaskMode.NO_MASK,
             max_seqlen_q: Optional[int] = -1,
             max_seqlen_kv: Optional[int] = -1,
-            layout_q: Optional[str] = "TND",
+            layout_q: Optional[str] = "BSND",
             layout_kv: Optional[str] = "PA_BNBD",
-            layout_out: Optional[str] = "TND",
+            layout_out: Optional[str] = "BSND",
             return_softmax_lse: Optional[bool] = False,
         ):
             _check_required_mla_parameters(
@@ -426,8 +426,8 @@ class QuantFlashMlaOpBuilder(OpBuilder):
             )
             softmax_scale = _resolve_softmax_scale(q, softmax_scale)
             # 形状推导与 csrc/quant_flash_mla.cpp 运行时保持同一套 layout_q/layout_out 分支
-            layout_q_str = str(layout_q).upper() if layout_q else "TND"
-            layout_out_str = str(layout_out).upper() if layout_out else "TND"
+            layout_q_str = str(layout_q).upper() if layout_q else "BSND"
+            layout_out_str = str(layout_out).upper() if layout_out else "BSND"
             _check_mla_layout_pair(layout_q_str, layout_out_str)
             if layout_q_str == "TND":
                 t_size, n_size = q.size(0), q.size(1)
@@ -497,7 +497,7 @@ def quant_flash_mla_metadata(
     head_dim_qk: Optional[int] = MLA_HEAD_DIM_QK,
     head_dim_v: Optional[int] = MLA_HEAD_DIM_V,
     mask_mode: Optional[Union[MaskMode, int]] = MaskMode.NO_MASK,
-    layout_q: Optional[str] = "TND",
+    layout_q: Optional[str] = "BSND",
 ):
     """
     Dispatcher implementation: NPU.
@@ -576,7 +576,7 @@ def quant_flash_mla_metadata_fallback(
     head_dim_qk: Optional[int] = MLA_HEAD_DIM_QK,
     head_dim_v: Optional[int] = MLA_HEAD_DIM_V,
     mask_mode: Optional[Union[MaskMode, int]] = MaskMode.NO_MASK,
-    layout_q: Optional[str] = "TND",
+    layout_q: Optional[str] = "BSND",
 ):
     # 处理所有 tensor 都为 None 的情况
     return quant_flash_mla_metadata(
@@ -601,9 +601,9 @@ def quant_flash_mla(
     k_cache: torch.Tensor,
     q_descale: torch.Tensor,
     k_descale: torch.Tensor,
-    block_table: torch.Tensor = None,
-    cache_seqlens: torch.Tensor = None,
-    quant_mode: Union[QuantMode, int] = 1,
+    block_table: torch.Tensor,
+    cache_seqlens: torch.Tensor,
+    quant_mode: Union[QuantMode, int],
     *,
     cu_seqlens_q: Optional[torch.Tensor] = None,
     seqused_q: Optional[torch.Tensor] = None,
@@ -616,9 +616,9 @@ def quant_flash_mla(
     mask_mode: Optional[Union[MaskMode, int]] = MaskMode.NO_MASK,
     max_seqlen_q: Optional[int] = -1,
     max_seqlen_kv: Optional[int] = -1,
-    layout_q: Optional[str] = "TND",
+    layout_q: Optional[str] = "BSND",
     layout_kv: Optional[str] = "PA_BNBD",
-    layout_out: Optional[str] = "TND",
+    layout_out: Optional[str] = "BSND",
     return_softmax_lse: Optional[bool] = False,
 ):
     """
