@@ -22,12 +22,14 @@
 
 #include "../../allto_allv_quant_grouped_mat_mul/op_kernel/mc2_templates/mc2_templates.h"
 
+#include "../../common/op_kernel/apace/kernel/fusions/grouped_matmul_all_to_all_v/grouped_matmul_all_to_all_v_hcomm_impl.h"
+
 using namespace AscendC;
 using namespace MC2KernelTemplate;
 using namespace Mc2GroupedMatmulTilingData;
 
 template <bool TILINGKEY_COMPUTE_MATMUL, bool TILINGKEY_GMM_WEIGHT_TRANS, bool TILINGKEY_SHARED_MM_WEIGHT_TRANS,
-          int TILINGKEY_COMM_MODE>
+          int TILINGKEY_COMM_MODE, bool TILINGKEY_USING_APACE_IMPL>
 __global__ __aicore__ void grouped_mat_mul_allto_allv(GM_ADDR gmmxGM, GM_ADDR gmmweightGM,
                                                       GM_ADDR sendCountsTensorOptionalGM,
                                                       GM_ADDR recvCountsTensorOptionalGM, GM_ADDR mmxOptionalGM,
@@ -49,7 +51,21 @@ __global__ __aicore__ void grouped_mat_mul_allto_allv(GM_ADDR gmmxGM, GM_ADDR gm
         return;
     }
 
+    TPipe pipe;
     REGISTER_TILING_DEFAULT(QuantGmmA2avTilingData);
+    if constexpr (TILINGKEY_USING_APACE_IMPL) {
+        GET_TILING_DATA_WITH_STRUCT(Apace::GroupedMatmulAlltoAllvTilingData, tilingData, tilingGM);
+        constexpr HcclServerType serverType = TILINGKEY_COMM_MODE == TILINGKEY_TPL_CCU ?
+                                                  HcclServerType::HCCL_SERVER_TYPE_CCU :
+                                                  HcclServerType::HCCL_SERVER_TYPE_AICPU;
+        using Impl = Apace::GroupedMatmulAlltoAllvHcommImpl<
+            Apace::GroupedMatmulAlltoAllvTilingData, DTYPE_GMM_X, DTYPE_GMM_WEIGHT, DTYPE_Y, TILINGKEY_GMM_WEIGHT_TRANS,
+            TILINGKEY_SHARED_MM_WEIGHT_TRANS, serverType, TILINGKEY_COMPUTE_MATMUL>;
+        Impl op(&tilingData);
+        op.Init(gmmxGM, gmmweightGM, mmxOptionalGM, mmweightOptionalGM, yGM, mmyOptionalGM, userWorkspace);
+        op.Run();
+        return;
+    }
     GET_TILING_DATA(tilingData, tilingGM);
     const QuantGmmA2avTilingData* tilingData_ = &tilingData;
 
@@ -71,7 +87,6 @@ __global__ __aicore__ void grouped_mat_mul_allto_allv(GM_ADDR gmmxGM, GM_ADDR gm
         wsOffset += tilingData_->workspaceInfo.wsGmmComputeWorkspaceSize;
         GM_ADDR sharedGmmComputeWSGM = userWorkspace + wsOffset;
 
-        TPipe pipe;
         GET_NESTED_TILING_DATA_MEMBER_ADDR(QuantGmmA2avTilingData, GMMQuantTilingData, gmmBaseTiling, gmmArray,
                                            gmmArrayAddr_, tilingGM);
         ComputeOpType computeOp;

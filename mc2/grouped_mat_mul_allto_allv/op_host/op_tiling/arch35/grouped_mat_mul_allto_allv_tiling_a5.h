@@ -15,5 +15,31 @@
 #define MC2_GROUPED_MATMUL_ALLTO_ALLV_TILING_A5_H
 
 #include "../grouped_mat_mul_allto_allv_tiling.h"
+#include "../../../op_kernel/grouped_mat_mul_allto_allv_tiling.h"
+
+namespace optiling {
+// A5/A6 implementation. The common class retains its legacy tiling lifecycle.
+class GroupedMatmulAllToAllvApaceTiling : public GroupedMatmulAllToAllvTiling {
+public:
+    explicit GroupedMatmulAllToAllvApaceTiling(gert::TilingContext* context)
+        : GroupedMatmulAllToAllvTiling(context)
+    {}
+
+protected:
+    bool IsCapable() override;
+    uint64_t GetTilingKey() const override;
+    ge::graphStatus DoOpTiling() override;
+    ge::graphStatus PostTiling() override;
+    ge::graphStatus GetWorkspaceSize() override;
+
+private:
+    bool CheckApaceImplCapable() const;
+    bool usingApaceImpl_{false};
+    ge::graphStatus SetGmmA2avWorkspaceInfo() override;
+    ge::graphStatus DoApaceGmmTiling(uint32_t groups, uint64_t m, uint64_t n, uint64_t k, ge::DataType dtype,
+                                     GroupedTilingData& out);
+    Apace::GroupedMatmulAlltoAllvTilingData apaceTilingData_{};
+};
+} // namespace optiling
 
 #endif

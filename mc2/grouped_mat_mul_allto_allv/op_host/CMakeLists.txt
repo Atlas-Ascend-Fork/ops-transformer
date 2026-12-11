@@ -39,6 +39,8 @@ if (BUILD_OPEN_PROJECT)  # custom
             OP_NAME GroupedMatMulAlltoAllv
             OPTIONS --cce-auto-sync=off
                     -mllvm -cce-aicore-dcci-before-kernel-end=false
+                    -I${CMAKE_SOURCE_DIR}/mc2/common/op_kernel
+                    -I${CMAKE_SOURCE_DIR}/mc2/common/op_kernel/apace/tests/st/.third_party/ops-tensor/include
         )
     elseif(("${CONDITION_UNIT}" STREQUAL "ascend960dt"))
         # A6(ascend960)复用950(arch35)编译选项
@@ -46,6 +48,8 @@ if (BUILD_OPEN_PROJECT)  # custom
             OP_NAME GroupedMatMulAlltoAllv
             OPTIONS --cce-auto-sync=off
                     -mllvm -cce-aicore-dcci-before-kernel-end=false
+                    -I${CMAKE_SOURCE_DIR}/mc2/common/op_kernel
+                    -I${CMAKE_SOURCE_DIR}/mc2/common/op_kernel/apace/tests/st/.third_party/ops-tensor/include
         )
     elseif("${CONDITION_UNIT}" STREQUAL "ascend910_93")
         # The AIV path uses CATLASS templates selected by this architecture macro.

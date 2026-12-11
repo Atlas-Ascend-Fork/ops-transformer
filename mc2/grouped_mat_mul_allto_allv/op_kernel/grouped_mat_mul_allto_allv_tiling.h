@@ -16,6 +16,23 @@
 
 #include "../../quant_grouped_mat_mul_allto_allv/op_kernel/quant_grouped_mat_mul_allto_allv_tiling.h"
 
+#include <cstddef>
+#include "../../common/op_kernel/apace/tiling/grouped_matmul_tiling/gmm_tiling_data.h"
+
 #pragma once
+
+namespace Apace {
+constexpr uint64_t GMM_A2AV_ROUTED_GROUP_TABLE_COUNT = 3U; // groupList, cGroupOffsetTable, bGroupOffsetTable
+constexpr uint64_t GMM_A2AV_SHARED_GROUP_LIST_ENTRIES = 1U;
+
+struct alignas(8) GroupedMatmulAlltoAllvTilingData {
+    QuantGmmA2avTilingData legacyTiling;
+    GroupedTilingData apaceGmmTiling;
+    GroupedTilingData apaceSharedGmmTiling;
+};
+
+static_assert(offsetof(GroupedMatmulAlltoAllvTilingData, legacyTiling) == 0U, "Legacy tiling must remain the prefix");
+static_assert(sizeof(GroupedMatmulAlltoAllvTilingData) % 8U == 0U, "Tiling data must be 8-byte aligned");
+} // namespace Apace
 
 #endif
