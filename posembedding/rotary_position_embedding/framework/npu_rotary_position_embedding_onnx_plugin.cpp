@@ -36,7 +36,10 @@ static Status ParseParamsNpuRotaryPositionEmbedding(const Message* op_src, ge::O
     }
     // Node must have required attribute mode
     if (req_attr_count != REQ_ATTR_NUM) {
-        OP_LOGE(GetOpName(op_dest).c_str(), "Node must have attr mode.");
+        // A missing or ill-typed attribute is a model error of the caller, so it is reported as a user error.
+        const std::string opName = GetOpName(op_dest);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName.c_str(), "mode", "missing",
+                                              "The node must have the attribute mode and the type of mode must be INT");
         return FAILED;
     }
     return SUCCESS;

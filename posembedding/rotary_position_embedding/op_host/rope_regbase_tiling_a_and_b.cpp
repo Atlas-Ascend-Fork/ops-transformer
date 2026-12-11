@@ -28,6 +28,7 @@ constexpr uint64_t TILING_KEY_A = 20040;
 constexpr uint64_t TILING_KEY_B = 20041;
 constexpr int64_t HALF_INTERLEAVE_COEF = 2;
 constexpr int64_t QUARTER_MODE_COEF = 4;
+constexpr int64_t X_INDEX = 0;
 
 class RopeRegBaseTilingClassAAndB : public RopeRegBaseTilingClass {
 public:
@@ -101,12 +102,14 @@ ge::graphStatus RopeRegBaseTilingClassAAndB::ComputeUbFactor()
     // b1sd：2 * 4 * b * dAlign
     int64_t dSize = Ops::Base::CeilAlign(d_ * GetSizeByDataType(dtype_) / dSplitCoef_, this->blockSize_) * dSplitCoef_;
     int64_t numOfDAvailable = Ops::Base::FloorDiv(static_cast<int64_t>(aicoreParams_.ubSize), DOUBLE_BUFFER * dSize);
-    OP_CHECK_IF(
-        numOfDAvailable < UB_FACTOR,
-        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(),
-                               "D is too big to load in ub, ubSize is %ld bytes, loading requires %ld bytes.",
-                               static_cast<int64_t>(aicoreParams_.ubSize), UB_FACTOR * dSize * (ubFactorB_ + 1)),
-        return ge::GRAPH_FAILED);
+    if (numOfDAvailable < UB_FACTOR) {
+        std::string reasonMsg = "The D axis of input x is too large to load in UB: loading requires " +
+                                std::to_string(UB_FACTOR * dSize * (ubFactorB_ + 1)) + " bytes, but the UB size is " +
+                                std::to_string(aicoreParams_.ubSize) + " bytes";
+        std::string xShapeStr = Ops::Base::ToString(context_->GetInputShape(X_INDEX)->GetStorageShape());
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "x", xShapeStr.c_str(), reasonMsg.c_str());
+        return ge::GRAPH_FAILED;
+    }
     if (layout_ == RopeLayout::NO_BROADCAST) {
         numOfDAvailable /= UB_FACTOR;
         ubFactorB_ = std::min(blockFactorB_, numOfDAvailable);
@@ -143,13 +146,13 @@ void RopeRegBaseTilingClassAAndB::SetTilingData()
     tilingData_.set_ubTailFactorN(ubTailFactorN_);
     tilingData_.set_rotaryMode(static_cast<int64_t>(rotaryMode_));
 
-    OP_LOGI(context_->GetNodeName(),
+    OP_LOGD(context_->GetNodeName(),
             "RopeRegBaseTilingClassAAndB tilingData: "
-            "B is %ld, CosB is %ld, S is %ld, D is %ld, N is %ld, blockNumB %ld,"
-            "blockFactorB_ is %ld, blockNumS %ld, blockFactorS is %ld, ubLoopNumS is %ld,"
-            "ubFactorS is %ld, ubTailFactorS %ld, ubLoopNumB is %ld, ubFactorB is %ld,"
-            "ubTailFactorB is %ld, ubLoopNumN is %ld, ubFactorN is %ld, ubTailFactorN is %ld,"
-            "rotaryMode is %ld, tilingKey is %ld",
+            "B is %ld, CosB is %ld, S is %ld, D is %ld, N is %ld, blockNumB %ld, "
+            "blockFactorB_ is %ld, blockNumS %ld, blockFactorS is %ld, ubLoopNumS is %ld, "
+            "ubFactorS is %ld, ubTailFactorS %ld, ubLoopNumB is %ld, ubFactorB is %ld, "
+            "ubTailFactorB is %ld, ubLoopNumN is %ld, ubFactorN is %ld, ubTailFactorN is %ld, "
+            "rotaryMode is %ld, tilingKey is %lu",
             tilingData_.get_B(), tilingData_.get_CosB(), tilingData_.get_S(), tilingData_.get_D(), tilingData_.get_N(),
             tilingData_.get_blockNumB(), tilingData_.get_blockFactorB(), tilingData_.get_blockNumS(),
             tilingData_.get_blockFactorS(), tilingData_.get_ubLoopNumS(), tilingData_.get_ubFactorS(),

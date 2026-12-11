@@ -53,7 +53,7 @@ ge::graphStatus RotaryPosEmbeddingMembaseTilingClass::GetShapeAttrsInfo()
     // 2^32 这类超范围值低 32 位为 0，会被静默当成 mode=0 接受执行
     const int64_t* modeAttr = attrs->GetAttrPointer<int64_t>(MODE_ATTR_IDX);
     const int64_t inputMode = (modeAttr == nullptr) ? 0 : (*modeAttr);
-    OP_LOGI(context_->GetNodeName(), "[mode]: %ld", inputMode);
+    OP_LOGD(context_->GetNodeName(), "[mode]: %ld", inputMode);
     // membase 通路内核只有 0/1 的实现，2/3 由适配层 warning 后按 half 语义计算（见
     // aclnn_rotary_position_embedding.cpp CheckModeSupportAndWarn），故此处放行 0~3、拒绝其余
     if (inputMode < 0 || inputMode > 3) {

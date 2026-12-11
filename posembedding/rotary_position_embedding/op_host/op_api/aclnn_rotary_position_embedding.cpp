@@ -30,6 +30,13 @@ using namespace op;
 extern "C" {
 #endif
 
+// CHECK_RET only logs "Check <condition> failed.", which does not name the failed step or the return code.
+// LogCheckStep logs the failed step and the return code; the caller keeps the check inline and returns the same code.
+static void LogCheckStep(const char* step, aclnnStatus status)
+{
+    OP_LOGE_WITHOUT_REPORT(static_cast<int32_t>(status), "%s failed, ret is %d.", step, static_cast<int32_t>(status));
+}
+
 namespace {
 
 static const std::initializer_list<op::DataType> DTYPE_SUPPORT_LIST = {DataType::DT_FLOAT16, DataType::DT_FLOAT,
@@ -192,10 +199,22 @@ static void CheckModeSupportAndWarn(int64_t mode)
 static aclnnStatus PreProcess(const aclTensor*& x, const aclTensor*& cos, const aclTensor*& sin,
                               const aclTensor*& rotate, aclOpExecutor* executor)
 {
-    CHECK_RET(TensorContiguousProcess(x, executor), ACLNN_ERR_INNER_NULLPTR);
-    CHECK_RET(TensorContiguousProcess(cos, executor), ACLNN_ERR_INNER_NULLPTR);
-    CHECK_RET(TensorContiguousProcess(sin, executor), ACLNN_ERR_INNER_NULLPTR);
-    CHECK_RET(TensorContiguousProcess(rotate, executor), ACLNN_ERR_INNER_NULLPTR);
+    if (!TensorContiguousProcess(x, executor)) {
+        LogCheckStep("copying input x to a contiguous tensor", ACLNN_ERR_INNER_NULLPTR);
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
+    if (!TensorContiguousProcess(cos, executor)) {
+        LogCheckStep("copying input cos to a contiguous tensor", ACLNN_ERR_INNER_NULLPTR);
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
+    if (!TensorContiguousProcess(sin, executor)) {
+        LogCheckStep("copying input sin to a contiguous tensor", ACLNN_ERR_INNER_NULLPTR);
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
+    if (!TensorContiguousProcess(rotate, executor)) {
+        LogCheckStep("copying input rotate to a contiguous tensor", ACLNN_ERR_INNER_NULLPTR);
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
     return ACLNN_SUCCESS;
 }
 
@@ -207,16 +226,28 @@ static aclnnStatus ValidateParams(const aclTensor* x, const aclTensor* cos, cons
     aclnnStatus ret = ACLNN_SUCCESS;
     if (Ops::Transformer::AclnnUtil::IsRegbase()) {
         ret = CheckDtype(x, cos, sin, rotate, out);
-        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        if (ret != ACLNN_SUCCESS) {
+            LogCheckStep("CheckDtype", ret);
+            return ret;
+        }
     }
     ret = CheckFormat(x, cos, sin, rotate, out);
-    CHECK_RET(ret == ACLNN_SUCCESS, ret);
+    if (ret != ACLNN_SUCCESS) {
+        LogCheckStep("CheckFormat", ret);
+        return ret;
+    }
     ret = CheckModeRange(mode);
-    CHECK_RET(ret == ACLNN_SUCCESS, ret);
+    if (ret != ACLNN_SUCCESS) {
+        LogCheckStep("CheckModeRange", ret);
+        return ret;
+    }
     CheckModeSupportAndWarn(mode);
 
     ret = CheckShape(x, cos, sin, out);
-    CHECK_RET(ret == ACLNN_SUCCESS, ret);
+    if (ret != ACLNN_SUCCESS) {
+        LogCheckStep("CheckShape", ret);
+        return ret;
+    }
     return ACLNN_SUCCESS;
 }
 
@@ -228,11 +259,17 @@ static aclnnStatus ValidateParamsLegacy(const aclTensor* x, const aclTensor* cos
     aclnnStatus ret = ACLNN_SUCCESS;
     if (Ops::Transformer::AclnnUtil::IsRegbase()) {
         ret = CheckDtype(x, cos, sin, rotate, out);
-        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        if (ret != ACLNN_SUCCESS) {
+            LogCheckStep("CheckDtype", ret);
+            return ret;
+        }
     }
     CheckModeSupportAndWarn(mode);
     ret = CheckShape(x, cos, sin, out);
-    CHECK_RET(ret == ACLNN_SUCCESS, ret);
+    if (ret != ACLNN_SUCCESS) {
+        LogCheckStep("CheckShape", ret);
+        return ret;
+    }
     return ACLNN_SUCCESS;
 }
 
@@ -246,22 +283,37 @@ static aclnnStatus RotaryPositionEmbeddingCommonProcess(const aclTensor* x, cons
     const aclTensor* rotateProcessed = rotate;
 
     aclnnStatus ret = PreProcess(xProcessed, cosProcessed, sinProcessed, rotateProcessed, executor);
-    CHECK_RET(ret == ACLNN_SUCCESS, ret);
+    if (ret != ACLNN_SUCCESS) {
+        LogCheckStep("PreProcess", ret);
+        return ret;
+    }
 
     auto result =
         l0op::RotaryPositionEmbedding(xProcessed, cosProcessed, sinProcessed, rotateProcessed, mode, executor);
-    CHECK_RET(result != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    if (result == nullptr) {
+        LogCheckStep("building the launch of RotaryPositionEmbedding", ACLNN_ERR_INNER_NULLPTR);
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
 
     if (Ops::Transformer::AclnnUtil::IsRegbase()) {
         // regbase（950/960）：直接 ViewCopy 进 out 的 view，非连续 out 按 stride 正确写回（2643）
         auto viewCopyResult = l0op::ViewCopy(result, out, executor);
-        CHECK_RET(viewCopyResult != nullptr, ACLNN_ERR_INNER_NULLPTR);
+        if (viewCopyResult == nullptr) {
+            LogCheckStep("copying the result to output out", ACLNN_ERR_INNER_NULLPTR);
+            return ACLNN_ERR_INNER_NULLPTR;
+        }
     } else {
         // 非 regbase：保持 master 行为（经 Contiguous 中转）
         auto outContiguous = l0op::Contiguous(out, executor);
-        CHECK_RET(outContiguous != nullptr, ACLNN_ERR_INNER_NULLPTR);
+        if (outContiguous == nullptr) {
+            LogCheckStep("copying output out to a contiguous tensor", ACLNN_ERR_INNER_NULLPTR);
+            return ACLNN_ERR_INNER_NULLPTR;
+        }
         auto viewCopyResult = l0op::ViewCopy(result, outContiguous, executor);
-        CHECK_RET(viewCopyResult != nullptr, ACLNN_ERR_INNER_NULLPTR);
+        if (viewCopyResult == nullptr) {
+            LogCheckStep("copying the result to the contiguous copy of output out", ACLNN_ERR_INNER_NULLPTR);
+            return ACLNN_ERR_INNER_NULLPTR;
+        }
     }
 
     return ACLNN_SUCCESS;
@@ -277,7 +329,10 @@ aclnnStatus aclnnRotaryPositionEmbeddingGetWorkspaceSize(const aclTensor* x, con
     L2_DFX_PHASE_1(aclnnRotaryPositionEmbedding, DFX_IN(x, cos, sin, mode), DFX_OUT(out));
 
     auto uniqueExecutor = CREATE_EXECUTOR();
-    CHECK_RET(uniqueExecutor.get() != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
+    if (uniqueExecutor.get() == nullptr) {
+        LogCheckStep("creating the op executor", ACLNN_ERR_INNER_CREATE_EXECUTOR);
+        return ACLNN_ERR_INNER_CREATE_EXECUTOR;
+    }
 
     OP_CHECK_NULL(x, return ACLNN_ERR_PARAM_NULLPTR);
     OP_CHECK_NULL(cos, return ACLNN_ERR_PARAM_NULLPTR);
@@ -288,14 +343,20 @@ aclnnStatus aclnnRotaryPositionEmbeddingGetWorkspaceSize(const aclTensor* x, con
     if (Ops::Transformer::AclnnUtil::IsRegbase()) {
         // regbase（950/960）：校验先于空 out 短路——空 out 也要完成 dtype/format/shape/mode 校验
         auto ret = ValidateParams(x, cos, sin, rotate, mode, out);
-        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        if (ret != ACLNN_SUCCESS) {
+            LogCheckStep("ValidateParams", ret);
+            return ret;
+        }
         if (out->IsEmpty()) {
             *workspaceSize = 0;
             uniqueExecutor.ReleaseTo(executor);
             return ACLNN_SUCCESS;
         }
         ret = RotaryPositionEmbeddingCommonProcess(x, cos, sin, rotate, mode, out, uniqueExecutor.get());
-        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        if (ret != ACLNN_SUCCESS) {
+            LogCheckStep("RotaryPositionEmbeddingCommonProcess", ret);
+            return ret;
+        }
     } else {
         // 非 regbase：master 顺序——空 out 先短路，legacy 校验随后
         if (out->IsEmpty()) {
@@ -304,9 +365,15 @@ aclnnStatus aclnnRotaryPositionEmbeddingGetWorkspaceSize(const aclTensor* x, con
             return ACLNN_SUCCESS;
         }
         auto ret = ValidateParamsLegacy(x, cos, sin, rotate, mode, out);
-        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        if (ret != ACLNN_SUCCESS) {
+            LogCheckStep("ValidateParamsLegacy", ret);
+            return ret;
+        }
         ret = RotaryPositionEmbeddingCommonProcess(x, cos, sin, rotate, mode, out, uniqueExecutor.get());
-        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        if (ret != ACLNN_SUCCESS) {
+            LogCheckStep("RotaryPositionEmbeddingCommonProcess", ret);
+            return ret;
+        }
     }
 
     *workspaceSize = uniqueExecutor->GetWorkspaceSize();
@@ -336,7 +403,10 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2GetWorkspaceSize(const aclTensor* x, c
     }
 
     auto uniqueExecutor = CREATE_EXECUTOR();
-    CHECK_RET(uniqueExecutor.get() != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
+    if (uniqueExecutor.get() == nullptr) {
+        LogCheckStep("creating the op executor", ACLNN_ERR_INNER_CREATE_EXECUTOR);
+        return ACLNN_ERR_INNER_CREATE_EXECUTOR;
+    }
 
     OP_CHECK_NULL(x, return ACLNN_ERR_PARAM_NULLPTR);
     OP_CHECK_NULL(cos, return ACLNN_ERR_PARAM_NULLPTR);
@@ -346,14 +416,20 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2GetWorkspaceSize(const aclTensor* x, c
     if (Ops::Transformer::AclnnUtil::IsRegbase()) {
         // regbase（950/960）：校验先于空 out 短路——空 out 也要完成 dtype/format/shape/mode 校验
         auto ret = ValidateParams(x, cos, sin, rotate, mode, out);
-        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        if (ret != ACLNN_SUCCESS) {
+            LogCheckStep("ValidateParams", ret);
+            return ret;
+        }
         if (out->IsEmpty()) {
             *workspaceSize = 0;
             uniqueExecutor.ReleaseTo(executor);
             return ACLNN_SUCCESS;
         }
         ret = RotaryPositionEmbeddingCommonProcess(x, cos, sin, rotate, mode, out, uniqueExecutor.get());
-        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        if (ret != ACLNN_SUCCESS) {
+            LogCheckStep("RotaryPositionEmbeddingCommonProcess", ret);
+            return ret;
+        }
     } else {
         // 非 regbase：master 顺序——空 out 先短路，legacy 校验随后
         if (out->IsEmpty()) {
@@ -362,9 +438,15 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2GetWorkspaceSize(const aclTensor* x, c
             return ACLNN_SUCCESS;
         }
         auto ret = ValidateParamsLegacy(x, cos, sin, rotate, mode, out);
-        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        if (ret != ACLNN_SUCCESS) {
+            LogCheckStep("ValidateParamsLegacy", ret);
+            return ret;
+        }
         ret = RotaryPositionEmbeddingCommonProcess(x, cos, sin, rotate, mode, out, uniqueExecutor.get());
-        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        if (ret != ACLNN_SUCCESS) {
+            LogCheckStep("RotaryPositionEmbeddingCommonProcess", ret);
+            return ret;
+        }
     }
 
     *workspaceSize = uniqueExecutor->GetWorkspaceSize();
