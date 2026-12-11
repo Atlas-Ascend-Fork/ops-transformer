@@ -894,6 +894,11 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::DeterCompute(LocalTensor<T2>&
             isFirstDeter = false;
         }
     }
+    if (constInfo.deterConstInfo.noNeedDeter || (!dqIsNeedDeter && !dkDvIsNeedDeter)) {
+        // Empty rounds need the same MTE2-to-MTE3 dependency even when the entire kernel skips reduction.
+        SetFlag<HardEvent::MTE2_MTE3>(constInfo.deterConstInfo.eventIDMte2ToMte3);
+        WaitFlag<HardEvent::MTE2_MTE3>(constInfo.deterConstInfo.eventIDMte2ToMte3);
+    }
     SyncAll<true, syncAllConfigMte3ToMte3>();
 }
 
