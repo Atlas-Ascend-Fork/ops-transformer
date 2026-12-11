@@ -197,7 +197,6 @@ struct FAParaInfo {
 
     FAOptionalParaInfo blockTable = {nullptr, nullptr};
     FAOptionalParaInfo cuSeqlensQ = {nullptr, nullptr};
-    FAOptionalParaInfo cuSeqlensKv = {nullptr, nullptr};
     FAOptionalParaInfo seqUsedQ = {nullptr, nullptr};
     FAOptionalParaInfo seqUsedKv = {nullptr, nullptr};
     FAOptionalParaInfo sinks = {nullptr, nullptr};

@@ -54,7 +54,6 @@ struct MixedQuantFlashAttnBaseParams {
     uint32_t seqUsedKvSize;
     float scaleValue;
     uint8_t iscuSeqLengthsNull;
-    uint8_t iscuSeqLengthsKVNull;
     uint8_t isKvContinuous;
     uint8_t isSoftMaxLseEnable;
     uint32_t coreNum;

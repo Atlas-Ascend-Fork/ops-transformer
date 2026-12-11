@@ -111,22 +111,9 @@ ge::graphStatus MixedQuantFlashAttnTilingImpl::SetPlatMemoryInfo()
 
 void MixedQuantFlashAttnTilingImpl::InitImplParam()
 {
-    const gert::Tensor* actSeqLenQ = faInfo_->opParamInfo.cuSeqlensQ.tensor;
-    const gert::Tensor* actSeqLenKV = faInfo_->opParamInfo.cuSeqlensKv.tensor;
-    int64_t actSeqLenQDims = 0;
-    int64_t actSeqLenKVDims = 0;
-    actSeqLenQDims = (actSeqLenQ != nullptr) ? actSeqLenQ->GetShapeSize() : 0;
-    actSeqLenKVDims = (actSeqLenKV != nullptr) ? actSeqLenKV->GetShapeSize() : 0;
-    cuSeqLenQFlag_ = !((actSeqLenQDims == 0) || (actSeqLenQ == nullptr) || (actSeqLenQ->GetData<int32_t>() == nullptr));
-    cuSeqLenKVFlag_ =
-        !((actSeqLenKVDims == 0) || (actSeqLenKV == nullptr) || (actSeqLenKV->GetData<int32_t>() == nullptr));
-
-    const gert::Tensor* seqUsedQ = faInfo_->opParamInfo.seqUsedQ.tensor;
-    const gert::Tensor* seqUsedKv = faInfo_->opParamInfo.seqUsedKv.tensor;
-    int64_t seqUsedQDims = (seqUsedQ != nullptr) ? seqUsedQ->GetShapeSize() : 0;
-    int64_t seqUsedKvDims = (seqUsedKv != nullptr) ? seqUsedKv->GetShapeSize() : 0;
-    seqUsedQFlag_ = !((seqUsedQDims == 0) || (seqUsedQ == nullptr) || (seqUsedQ->GetData<int32_t>() == nullptr));
-    seqUsedKvFlag_ = !((seqUsedKvDims == 0) || (seqUsedKv == nullptr) || (seqUsedKv->GetData<int32_t>() == nullptr));
+    cuSeqLenQFlag_ = faInfo_->cuSeqLensQSize > 0;
+    seqUsedQFlag_ = faInfo_->seqUsedQSize > 0;
+    seqUsedKvFlag_ = faInfo_->seqUsedKvSize > 0;
 }
 
 void MixedQuantFlashAttnTilingImpl::SplitPolicy()
@@ -363,7 +350,6 @@ void MixedQuantFlashAttnTilingImpl::SetFATilingData()
     tilingData_.baseTiling.mixedQuantFlashAttnBaseParams.isKvContinuous = true;
     tilingData_.baseTiling.mixedQuantFlashAttnBaseParams.isSoftMaxLseEnable = faInfo_->softmaxLseFlag;
     tilingData_.baseTiling.mixedQuantFlashAttnBaseParams.iscuSeqLengthsNull = !cuSeqLenQFlag_;
-    tilingData_.baseTiling.mixedQuantFlashAttnBaseParams.iscuSeqLengthsKVNull = !cuSeqLenKVFlag_;
     tilingData_.baseTiling.mixedQuantFlashAttnBaseParams.coreNum = numBlocks_;
     tilingData_.baseTiling.mixedQuantFlashAttnBaseParams.outputLayout = faInfo_->outLayout == FaLayout::TND ?
                                                                             static_cast<uint32_t>(FA_LAYOUT::TND) :
@@ -445,7 +431,6 @@ void MixedQuantFlashAttnTilingImpl::PrintAllTilingData()
     OP_LOGD(faInfo_->opName, "seqUsedKvSize:%d", mixedQuantFlashAttnBaseParams.seqUsedKvSize);
     OP_LOGD(faInfo_->opName, "scaleValue:%f", mixedQuantFlashAttnBaseParams.scaleValue);
     OP_LOGD(faInfo_->opName, "iscuSeqLengthsNull:%d", mixedQuantFlashAttnBaseParams.iscuSeqLengthsNull);
-    OP_LOGD(faInfo_->opName, "iscuSeqLengthsKVNull:%d", mixedQuantFlashAttnBaseParams.iscuSeqLengthsKVNull);
     OP_LOGD(faInfo_->opName, "isKvContinuous:%d", mixedQuantFlashAttnBaseParams.isKvContinuous);
     OP_LOGD(faInfo_->opName, "isSoftMaxLseEnable:%d", mixedQuantFlashAttnBaseParams.isSoftMaxLseEnable);
     OP_LOGD(faInfo_->opName, "coreNum:%d", mixedQuantFlashAttnBaseParams.coreNum);
