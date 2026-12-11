@@ -134,10 +134,11 @@ static inline ge::graphStatus MoeTokenUnpermuteWithEpInputParamCheck(const gert:
                                                          "tokensShape, indicesShape, dataTensor0, dataTensor1",
                                                          "permutedTokens or sortedIndices is nullptr."),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF(
-        tokensShape->GetStorageShape().GetDimNum() != 2,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(nodeName, "permuted_tokens", "permutedTokens's shape is not 2D."),
-        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(tokensShape->GetStorageShape().GetDimNum() != 2,
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(nodeName, "permuted_tokens",
+                                                         std::to_string(tokensShape->GetStorageShape().GetDimNum()),
+                                                         "permuted_tokens must be 2D"),
+                return ge::GRAPH_FAILED);
     if (!isUnpermute && tokensShape->GetStorageShape().GetDim(1) <= 0) {
         OP_LOGW(nodeName,
                 "Parameter permuted_tokens hidden_size (dim 1) is [%ld], expected > 0; execution may fail on device "
