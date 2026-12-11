@@ -123,6 +123,8 @@ constexpr int64_t SUM_BEFORE_RANK_ALIGN_INT32 = 16;
 constexpr int64_t EXPANDED_ROW_IDX_ALIGN = 256;
 // 接收侧轮表区每 (chunk, round) 段数：[cumsumMM_r | tokenPerExpert_r | preSumBeforeRank_r]
 constexpr uint64_t ROUND_TABLE_SEGMENT_COUNT = 3UL;
+constexpr uint64_t A3_BF16_RECV_METADATA_RESERVE_DIVISOR = 16UL;
+constexpr uint64_t A3_QUANT_RECV_ROW_GROWTH_LIMIT_DIVISOR = 16UL;
 // A2 SumBeforeRank 双视图数：ForDispatch / ForCombine
 constexpr uint64_t SUM_BEFORE_RANK_VIEW_COUNT = 2UL;
 
@@ -200,7 +202,7 @@ static uint64_t CalcMaskWorkspaceAddon(uint64_t bs, uint64_t topK, uint64_t worl
 
 static int64_t CalcLeastCclBufferSize(int64_t maxRecvTokenNum, int64_t h, int64_t epWorldSize, int64_t expertPerRank,
                                       bool isQuantRouting, bool isW4A8, bool isA3, int64_t bs, int64_t topK,
-                                      int64_t permuteChunk)
+                                      int64_t permuteChunk, bool useA3SplitWindows)
 {
     // ccl buff的承载的数据块 1（winIn）：
     // TPE = epWorldSize × CeilAlign(epWorldSize × MAX_EXPERT_PER_RANK + 1, 128) × 4B
@@ -243,6 +245,12 @@ static int64_t CalcLeastCclBufferSize(int64_t maxRecvTokenNum, int64_t h, int64_
         offsetTensor += (isA3 ? chunkTokens * topK : maxRecvTokenNum) * sizeof(float); // pertokenScale
     }
 
+    if (useA3SplitWindows) {
+        offsetTensor =
+            std::max(offsetD, offsetAAfterDispatch +
+                                  (isQuantRouting ? chunkTokens * topK * static_cast<int64_t>(sizeof(float)) : 0));
+    }
+
     // ccl buff的承载的数据块 3（winIn）：
     // 同步flag
     int64_t offsetFlag = epWorldSize * ALIGN_512; // CrossRankSync所用空间
@@ -272,7 +280,7 @@ static bool CanUseA3MaskRouting(const MegaMoeA2A3TilingData& info)
     const int64_t expertPerRank = info.moeExpertNum / info.epWorldSize;
     const int64_t baseSize =
         CalcLeastCclBufferSize(info.maxRecvTokenNum, info.K, info.epWorldSize, expertPerRank, info.isQuantRouting,
-                               info.isW4A8, true, info.M, info.topK, MOE_PERMUTE_CHUNK);
+                               info.isW4A8, true, info.M, info.topK, MOE_PERMUTE_CHUNK, false);
     const int64_t chunkTokens = std::min<int64_t>(info.M, MOE_PERMUTE_CHUNK);
     const int64_t maskSize = CalcMaskMetadataSize(chunkTokens, info.epWorldSize, expertPerRank);
     const int64_t available = info.cclBufferSize / 2 - baseSize;
@@ -1786,12 +1794,40 @@ static ge::graphStatus MegaMoeA2A3CheckHcclBuffSize(const gert::TilingContext* c
     std::string socVersion = mc2tiling::GetSocVersion(context);
     bool isA3 = (socVersion == "Ascend910_93");
     info.useBatchedDispatch = CanUseBatchedDispatch(context, info, isA3 ? SOC_ASCEND910_93 : SOC_ASCEND910B) ? 1U : 0U;
-    const int64_t permuteChunk = MegaMoeConfig::GetPermuteChunk(info.useBatchedDispatch != 0U);
-    SetRecvRoundBudget(info, socVersion, permuteChunk);
-
-    int64_t leastCclBufferSize =
-        CalcLeastCclBufferSize(maxRecvTokenNum, h, epWorldSize, expertPerRank, isQuantRouting, isW4A8, isA3,
-                               static_cast<int64_t>(info.M), static_cast<int64_t>(info.topK), permuteChunk);
+    const bool useA3SplitWindows = isA3 && info.useBatchedDispatch;
+    // A2 按内核的发送批长校验，A3 双窗口按独立的 2K 通信批长校验。
+    const int64_t permuteChunk = useA3SplitWindows ? MegaMoeConfig::A3_COMM_CHUNK :
+                                                     MegaMoeConfig::GetPermuteChunk(!isA3 && info.useBatchedDispatch);
+    SetRecvRoundBudget(info, socVersion, MOE_PERMUTE_CHUNK);
+    if (useA3SplitWindows) {
+        if (!isQuantRouting) {
+            // 为按批准备的专家计数和接收轮表留出空间。
+            info.recvRoundBudget -= info.recvRoundBudget / A3_BF16_RECV_METADATA_RESERVE_DIVISOR;
+            const uint64_t h = info.K;
+            const uint64_t i = info.N / 2;
+            if (MegaMoeConfig::CompactBf16Rows(h, i)) {
+                // 按原先两块 H 列接收缓冲的字节预算换算可容纳的行数。
+                info.recvRoundBudget =
+                    std::min<uint64_t>(info.maxRecvTokenNum, info.recvRoundBudget * (2 * h) / (h + 3 * i));
+            }
+        }
+        const uint64_t routes = static_cast<uint64_t>(epWorldSize) * std::min<int64_t>(info.topK, expertPerRank);
+        // 量化输入的行宽缩小后，用节省的空间容纳更多行，减少小尾轮。
+        // 调整后的单轮接收行数仍受显式或自动接收上限约束。
+        if (isQuantRouting) {
+            const uint64_t inputWidth = std::max<uint64_t>(info.K, info.N / 2);
+            const uint64_t outputWidth = std::max<uint64_t>(info.N, info.K);
+            const uint64_t liveRowBytes = inputWidth + 2 * outputWidth + 2 * sizeof(float);
+            const uint64_t extra = std::min(info.recvRoundBudget / A3_QUANT_RECV_ROW_GROWTH_LIMIT_DIVISOR,
+                                            info.recvRoundBudget * inputWidth / liveRowBytes);
+            info.recvRoundBudget = std::min<uint64_t>(info.maxRecvTokenNum, info.recvRoundBudget + extra);
+        }
+        info.recvRoundsMax = (permuteChunk * routes + info.recvRoundBudget - 1) / info.recvRoundBudget;
+    }
+    // Validate the communication window separately from the receive workspace.
+    int64_t leastCclBufferSize = CalcLeastCclBufferSize(
+        maxRecvTokenNum, h, epWorldSize, expertPerRank, isQuantRouting, isW4A8, isA3, static_cast<int64_t>(info.M),
+        static_cast<int64_t>(info.topK), permuteChunk, useA3SplitWindows);
 
     int64_t leastTotalCclBufferSize = leastCclBufferSize * 2;
     OP_TILING_CHECK(cclBufferSize < leastCclBufferSize,
@@ -1966,11 +2002,22 @@ static void SetA3WorkspaceSize(const MegaMoeA2A3TilingData& info, uint32_t n2, u
 {
     // 接收侧轮次预算 B（route 行）：GMM In/Out/perTokenScale/W4A8 各区从 B 驱动分配，
     // 超出 B 的接收行由 kernel 侧接收端轮次切分串行复用 workspace
-    const uint64_t recvBudget = info.recvRoundBudget;
+    const uint64_t recvBudget =
+        info.useBatchedDispatch && info.isQuantRouting && !info.isW4A8 ?
+            std::max<uint64_t>(1, std::min<uint64_t>(info.maxRecvTokenNum,
+                                                     static_cast<uint64_t>(MOE_PERMUTE_CHUNK) * info.epWorldSize *
+                                                         std::min(info.topK, info.expertPerRank))) :
+            info.recvRoundBudget;
     // prologue 每核计数区（尺寸必须与 kernel 侧 PERMUTE_MAX_CORES=128 一致，避免后续区域偏移错位）
     int64_t alignedExpertNum = (info.expertPerRank * info.worldSize + 7) / 8 * 8;
     int64_t permuteCountsSize = 128 * alignedExpertNum * sizeof(int32_t);
     int64_t numChunks = (info.M + permuteChunk - 1) / permuteChunk;
+    if (info.useBatchedDispatch &&
+        MegaMoeConfig::UseSingleA3Histogram(info.recvRoundBudget, info.isQuantRouting && !info.isW4A8)) {
+        permuteCountsSize = static_cast<int64_t>(info.aivNum) * alignedExpertNum * sizeof(int32_t);
+    } else if (info.useBatchedDispatch) {
+        permuteCountsSize *= std::min<int64_t>(numChunks, MegaMoeConfig::BATCHED_PERMUTE_CHUNK_TOKENS / permuteChunk);
+    }
     // Must match A3 ChunkCumsumStride/RoundTableSegmentBytes (AIC scalar cache lines).
     constexpr uint64_t routeTableAlignment = 512;
     const uint64_t cumsumBytes = info.worldSize * info.worldSize * info.expertPerRank * sizeof(int32_t);
@@ -1981,13 +2028,24 @@ static void SetA3WorkspaceSize(const MegaMoeA2A3TilingData& info, uint32_t n2, u
     const uint64_t roundSegmentStride = info.useBatchedDispatch ? (roundSegmentBytes + routeTableAlignment - 1) /
                                                                       routeTableAlignment * routeTableAlignment :
                                                                   ops::CeilAlign(roundSegmentBytes, 64UL);
+    const uint64_t roundSlots =
+        info.useBatchedDispatch ?
+            MegaMoeConfig::A3RoundTableSlots(
+                info.M, static_cast<uint64_t>(info.epWorldSize) * std::min(info.topK, info.expertPerRank),
+                info.recvRoundBudget, info.recvRoundsMax, permuteChunk) :
+            numChunks * info.recvRoundsMax;
+    const bool compact = info.useBatchedDispatch && info.isQuantRouting && !info.isW4A8;
+    const auto indexRows = compact ? std::min<int64_t>(MOE_PERMUTE_CHUNK, permuteChunk) : permuteChunk;
+    if (compact) {
+        permuteCountsSize = PERMUTE_MAX_CORES * alignedExpertNum * sizeof(int32_t);
+    }
     megeMoeWorkspace =
-        permuteCountsSize +                          // prologue 每核计数区
-        permuteChunk * info.topK * sizeof(int32_t) + // expandedRowIdx（单 chunk，逐 chunk 复用）
-        numChunks * cumsumStride +                   // 每 chunk 按缓存行隔离
+        permuteCountsSize +                       // prologue 每核计数区
+        indexRows * info.topK * sizeof(int32_t) + // expandedRowIdx（单 chunk，逐 chunk 复用）
+        numChunks * cumsumStride +                // 每 chunk 按缓存行隔离
         // 接收侧轮表区：每 (chunk, round) 独立一份 [cumsumMM_r | tokenPerExpert_r | preSumBeforeRank_r]，
         // 各 EP*expertPerRank int32（cumsumMM_r 与 GetCumsumForMMAIV 输出同紧凑布局）
-        numChunks * info.recvRoundsMax * ROUND_TABLE_SEGMENT_COUNT * roundSegmentStride +
+        roundSlots * ROUND_TABLE_SEGMENT_COUNT * roundSegmentStride +
         recvBudget * std::max(info.N, n2) * sizeof(int16_t) + // GMM1&2 Out
         recvBudget * std::max(info.K, k2) * sizeof(int16_t) + // GMM1&2 input
         (info.worldSize * (info.expertPerRank + SUM_BEFORE_RANK_ALIGN_INT32 - 1) / SUM_BEFORE_RANK_ALIGN_INT32 *
@@ -1995,6 +2053,20 @@ static void SetA3WorkspaceSize(const MegaMoeA2A3TilingData& info, uint32_t n2, u
         info.worldSize * sizeof(int32_t) * SUM_BEFORE_RANK_ALIGN_INT32; // sync
     if (info.isQuantRouting == 1U) {
         megeMoeWorkspace += recvBudget * sizeof(float) * 2; // perTokenScale GMM1&2
+    }
+    if (info.useBatchedDispatch && info.isQuantRouting && !info.isW4A8) {
+        // The quantized kernel stores one byte per input element at its live round capacity.
+        const uint64_t input = std::max(info.K, k2);
+        const uint64_t output = std::max(info.N, n2);
+        megeMoeWorkspace -= recvBudget * (2 * input + 2 * output + 2 * sizeof(float));
+        megeMoeWorkspace += info.recvRoundBudget * (input + 2 * output + 2 * sizeof(float));
+    }
+    if (info.useBatchedDispatch && !info.isQuantRouting && MegaMoeConfig::CompactBf16Rows(info.K, k2)) {
+        megeMoeWorkspace -= recvBudget * (info.K - 3 * k2) * sizeof(int16_t);
+    }
+    if (info.useBatchedDispatch && info.isW4A8) {
+        // Two packed MSD halves occupy one byte per input element in total.
+        megeMoeWorkspace -= recvBudget * std::max(info.K, k2);
     }
     if (info.isW4A8) {
         // when W4A8 matrix_A need int8->int4, M->2*M
@@ -2030,6 +2102,15 @@ static void SetA2WorkspaceSize(const MegaMoeA2A3TilingData& info, uint32_t n2, u
     if (info.isW4A8) {
         megeMoeWorkspace += recvBudget * std::max(info.N, n2) * sizeof(int16_t); // GMM1&2 Out
     }
+}
+
+static void SetA2BatchedWorkspaceSize(const MegaMoeA2A3TilingData& info, uint32_t n2, uint32_t k2,
+                                      uint64_t& megeMoeWorkspace)
+{
+    SetA2WorkspaceSize(info, n2, k2, megeMoeWorkspace, MegaMoeConfig::BATCHED_PERMUTE_CHUNK_TOKENS);
+    // GMM1 可从通信窗口读入，复用缓冲只需覆盖 GMM2 的 I 列输入；若 H <= I，原缓冲已按 I 列预留。
+    const uint64_t elementBytes = info.isQuantRouting ? 1UL : 2UL;
+    megeMoeWorkspace -= info.recvRoundBudget * (std::max(info.K, k2) - k2) * elementBytes;
 }
 
 static ge::graphStatus StoreMegaMoeCommonTiling(gert::TilingContext* context, MegaMoeA2A3TilingData& info)
@@ -2226,10 +2307,13 @@ static RoutedWorkspaceResult CalcRoutedWorkspace(const MegaMoeA2A3TilingData& in
     std::optional<uint64_t> maskTilingKey;
     if (archCode == SOC_ASCEND910_93) {
         SetA3WorkspaceSize(info, n2, k2, megeMoeWorkspace,
-                           MegaMoeConfig::GetPermuteChunk(info.useBatchedDispatch != 0U));
+                           info.useBatchedDispatch ? MegaMoeConfig::A3_COMM_CHUNK : MOE_PERMUTE_CHUNK);
     } else if (archCode == SOC_ASCEND910B) {
-        SetA2WorkspaceSize(info, n2, k2, megeMoeWorkspace,
-                           MegaMoeConfig::GetPermuteChunk(info.useBatchedDispatch != 0U));
+        if (info.useBatchedDispatch) {
+            SetA2BatchedWorkspaceSize(info, n2, k2, megeMoeWorkspace);
+        } else {
+            SetA2WorkspaceSize(info, n2, k2, megeMoeWorkspace, MOE_PERMUTE_CHUNK);
+        }
     }
 
     // ===== Mask 路由 =====
@@ -2315,6 +2399,23 @@ static ge::graphStatus MegaMoeA2A3TilingFuncImpl(gert::TilingContext* context)
     }
     if (ConfigureDedupTiling(context, info, archCode, megeMoeWorkspace) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
+    }
+    if (info.useBatchedDispatch) {
+        auto standardDispatchInfo = info;
+        standardDispatchInfo.useBatchedDispatch = 0;
+        if (archCode == SOC_ASCEND910_93) {
+            SetRecvRoundBudget(standardDispatchInfo, "Ascend910_93", MOE_PERMUTE_CHUNK);
+        }
+        uint64_t standardWorkspaceBytes = CalcRoutedWorkspace(standardDispatchInfo, archCode).workspaceSize;
+        if (ConfigureDedupTiling(context, standardDispatchInfo, archCode, standardWorkspaceBytes) !=
+            ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
+        }
+        OP_TILING_CHECK(
+            megeMoeWorkspace > std::max(standardWorkspaceBytes, static_cast<uint64_t>(initRoutingWorkspace)),
+            OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "Batched workspace exceeds standard workspace budget"),
+            return ge::GRAPH_FAILED);
+        megeMoeWorkspace = standardWorkspaceBytes;
     }
     info.sharedWorkspaceOffset = std::max(megeMoeWorkspace, static_cast<uint64_t>(initRoutingWorkspace));
     uint64_t sharedExpertWorkspace = 0UL;

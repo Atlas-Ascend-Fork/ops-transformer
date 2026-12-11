@@ -197,6 +197,9 @@ public:
     }
 
 private:
+    template <class Base, class Src, class Dst>
+    friend class A3BatchedPermutePrologue;
+
     Params params_;
     int64_t coreIdx = 0;
     int64_t coreNum = 0;
@@ -464,6 +467,142 @@ private:
         // The transfer includes a full scale block after the quantized row.
         AscendC::Duplicate(dstTensor.template ReinterpretCast<float>()[count / static_cast<uint32_t>(sizeof(float))],
                            1.0f / dynamicScale, Catlass::BYTE_PER_BLK / sizeof(float));
+    }
+};
+
+// A3 批处理：一个调度块内先按通信批准备专家计数，发送时只重排当前批的 token。
+// 计数槽由调用方分配，核间累加、偏移计算和 token 重排复用基础 Prologue。
+template <class Base, class ElementSrc, class ElementDst>
+class A3BatchedPermutePrologue : public Base {
+    using Base::AccumulateExpertCount;
+    using Base::BuildScatterOffsets;
+    using Base::InitCoreIndex;
+    using Base::SplitCore;
+    using Base::coreExpertCount;
+    using Base::coreIdx;
+    using Base::coreNum;
+    using Base::expandRowIdx;
+    using Base::gmXActiveMask;
+    using Base::hasXActiveMask;
+    using Base::params_;
+    using Base::prefixExpertCount;
+    using Base::topkIds;
+    using Base::totalExpertCount;
+
+public:
+    using Base::Base;
+
+    // workspaceAddr 指向当前通信批的计数槽；xActiveMaskAddr 已偏移到本批起点。
+    // 各 AIV 只写自己的计数行，准备完本调度块内的各批后由调用方统一核间同步。
+    CATLASS_DEVICE
+    void PrepareCounts(AscendC::GlobalTensor<int32_t> const& gmTopkIds, int64_t rows, GM_ADDR workspaceAddr,
+                       GM_ADDR xActiveMaskAddr)
+    {
+        hasXActiveMask = xActiveMaskAddr != nullptr;
+        if (hasXActiveMask) {
+            gmXActiveMask.SetGlobalBuffer(reinterpret_cast<__gm__ bool*>(xActiveMaskAddr));
+        }
+        int64_t tokenStartIdx = 0;
+        int64_t tokenEndIdx = 0;
+        int64_t numTokensCurCore = 0;
+        SplitCore(rows, tokenStartIdx, tokenEndIdx, numTokensCurCore);
+        AscendC::DataCopyExtParams topkCopyParams{
+            1, static_cast<uint32_t>(numTokensCurCore * params_.numTopk * sizeof(int32_t)), 0, 0, 0};
+        WriteHistogram(gmTopkIds, workspaceAddr, tokenStartIdx, numTokensCurCore, topkCopyParams);
+        AscendC::PipeBarrier<PIPE_ALL>();
+    }
+
+    // 读取已准备好的当前批计数，发布总数并完成本批重排和行索引写回。
+    CATLASS_DEVICE void RunPrepared(AscendC::GlobalTensor<ElementSrc> const& gmX,
+                                    AscendC::GlobalTensor<int32_t> const& gmTopkIds,
+                                    AscendC::GlobalTensor<ElementDst>& gmExpandX,
+                                    AscendC::GlobalTensor<int32_t>& gmExpandRowIdx,
+                                    AscendC::GlobalTensor<int32_t>& gmTokenPerExpert, GM_ADDR workspaceAddr,
+                                    GM_ADDR xActiveMaskAddr = nullptr)
+    {
+        const int64_t numTokens = params_.numTokens;
+        const int64_t numTopk = params_.numTopk;
+        hasXActiveMask = (xActiveMaskAddr != nullptr);
+        if (hasXActiveMask) {
+            gmXActiveMask.SetGlobalBuffer(reinterpret_cast<__gm__ bool*>(xActiveMaskAddr));
+        }
+        InitCoreIndex();
+
+        int64_t tokenStartIdx = 0;
+        int64_t tokenEndIdx = 0;
+        int64_t numTokensCurCore = 0;
+        SplitCore(numTokens, tokenStartIdx, tokenEndIdx, numTokensCurCore);
+        AscendC::DataCopyExtParams topkCopyParams{
+            1, static_cast<uint32_t>(numTokensCurCore * numTopk * sizeof(int32_t)), 0, 0, 0};
+        PublishPreparedCounts(gmTopkIds, gmTokenPerExpert, workspaceAddr, tokenStartIdx, topkCopyParams);
+        BuildScatterOffsets();
+        this->template PermuteTokens<!std::is_same_v<ElementDst, bfloat16_t>>(tokenStartIdx, tokenEndIdx, gmX,
+                                                                              gmExpandX);
+        AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(EVENT_ID0);
+        AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(EVENT_ID0);
+        AscendC::DataCopyPad(gmExpandRowIdx[tokenStartIdx * numTopk], expandRowIdx, topkCopyParams);
+        AscendC::SyncAll<true>();
+    }
+
+private:
+    CATLASS_DEVICE
+    void WriteHistogram(AscendC::GlobalTensor<int32_t> const& gmTopkIds, GM_ADDR workspaceAddr, int64_t tokenStartIdx,
+                        int64_t numTokensCurCore, AscendC::DataCopyExtParams& topkCopyParams)
+    {
+        const int64_t numTopk = params_.numTopk;
+        const int64_t numExperts = params_.numExperts;
+        AscendC::Duplicate<int32_t>(coreExpertCount, 0, params_.alignedNumExperts);
+        AscendC::DataCopyPadExtParams<int32_t> topkPadParams{false, 0, 0, 0};
+        AscendC::DataCopyPad(topkIds, gmTopkIds[tokenStartIdx * numTopk], topkCopyParams, topkPadParams);
+        AscendC::PipeBarrier<PIPE_ALL>();
+        for (int64_t t = 0; t < numTokensCurCore; ++t) {
+            if (hasXActiveMask && !gmXActiveMask.GetValue(tokenStartIdx + t)) {
+                continue;
+            }
+            for (int64_t k = 0; k < numTopk; ++k) {
+                int32_t e = topkIds.GetValue(t * numTopk + k);
+                if (e >= 0 && e < numExperts) {
+                    coreExpertCount.SetValue(e, coreExpertCount.GetValue(e) + 1);
+                }
+            }
+        }
+        AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(EVENT_ID0);
+        AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(EVENT_ID0);
+        AscendC::GlobalTensor<int32_t> expertCountPerCore;
+        // 每行为一个 AIV 的各专家计数，汇总阶段读取同批其他 AIV 的行。
+        expertCountPerCore.SetGlobalBuffer((__gm__ int32_t*)(workspaceAddr));
+        AscendC::DataCopy(expertCountPerCore[coreIdx * params_.alignedNumExperts], coreExpertCount,
+                          params_.alignedNumExperts);
+    }
+
+    CATLASS_DEVICE
+    void PublishPreparedCounts(AscendC::GlobalTensor<int32_t> const& gmTopkIds,
+                               AscendC::GlobalTensor<int32_t>& gmTokenPerExpert, GM_ADDR workspaceAddr,
+                               int64_t tokenStartIdx, AscendC::DataCopyExtParams& topkCopyParams)
+    {
+        // 准备其他批计数会复用 UB，重排前重新加载当前批的 TopK 专家 ID。
+        AscendC::DataCopyPad(topkIds, gmTopkIds[tokenStartIdx * params_.numTopk], topkCopyParams, {});
+        AscendC::PipeBarrier<PIPE_ALL>();
+        AscendC::GlobalTensor<int32_t> expertCountPerCore;
+        expertCountPerCore.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(workspaceAddr));
+
+        AscendC::Duplicate<int32_t>(prefixExpertCount, 0, params_.alignedNumExperts);
+        AscendC::PipeBarrier<PIPE_V>();
+        AccumulateExpertCount(prefixExpertCount, expertCountPerCore, 0, coreIdx);
+        AscendC::PipeBarrier<PIPE_V>();
+        AscendC::DataCopy(totalExpertCount, prefixExpertCount, params_.alignedNumExperts);
+        AscendC::PipeBarrier<PIPE_V>();
+        AccumulateExpertCount(totalExpertCount, expertCountPerCore, coreIdx, coreNum);
+
+        // 各核使用前序核计数确定自己的写入偏移；全卡总计数由 0 号核写回一次。
+        if (coreIdx == 0) {
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+            AscendC::DataCopyExtParams countCopyParams{1, params_.alignedNumExpertsBytes, 0, 0, 0};
+            AscendC::DataCopyPad(gmTokenPerExpert, totalExpertCount, countCopyParams);
+        }
+        // 核间同步同时等向量累加完成，再由标量指令构造散射偏移。
+        AscendC::SyncAll<true>();
     }
 };
 

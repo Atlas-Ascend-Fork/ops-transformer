@@ -29,6 +29,30 @@ namespace MegaMoeConfig {
 constexpr int64_t DEFAULT_PERMUTE_CHUNK_TOKENS = 1024;
 constexpr int64_t BATCHED_PERMUTE_CHUNK_TOKENS = 8192;
 
+// 接收预算较小时，BF16/W4A8 逐批复用一份专家计数表，减少 workspace 开销。
+MEGA_MOE_POLICY_HOST_DEVICE constexpr bool UseSingleA3Histogram(uint64_t recvRoundBudget, bool isW8A8)
+{
+    return !isW8A8 && recvRoundBudget <= 4096;
+}
+
+constexpr int64_t A3_COMM_CHUNK = 2048;
+
+// GMM2 复用 H 列的输入区，GMM1 输出和激活结果另占 3I 列。
+MEGA_MOE_POLICY_HOST_DEVICE constexpr bool CompactBf16Rows(uint64_t hidden, uint64_t intermediate)
+{
+    return intermediate > 0 && hidden > 3 * intermediate;
+}
+
+// 完整通信批按单批最大轮数预留，尾批按实际 token 数对应的最坏接收行数计算。
+MEGA_MOE_POLICY_HOST_DEVICE constexpr uint64_t A3RoundTableSlots(uint64_t bs, uint64_t maxRecvRowsPerToken,
+                                                                 uint64_t recvRoundBudget, uint64_t maxRoundsPerBatch,
+                                                                 uint64_t commChunk = A3_COMM_CHUNK)
+{
+    const uint64_t fullBatches = bs / commChunk;
+    const uint64_t tailTokens = bs % commChunk;
+    return fullBatches * maxRoundsPerBatch + (tailTokens * maxRecvRowsPerToken + recvRoundBudget - 1) / recvRoundBudget;
+}
+
 enum class Platform : uint32_t {
     A2,
     A3

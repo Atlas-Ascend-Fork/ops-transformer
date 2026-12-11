@@ -995,28 +995,46 @@ int64_t GetMegaMoeCclBufferSize(int64_t epWorldSize, int64_t moeExpertNum, int64
             int64_t expertPerRank = moeExpertNum / epWorldSize;
             maxRecvTokenNum = numMaxTokensPerRank * epWorldSize * std::min(numTopk, expertPerRank);
         }
-        // The sizing API has no output dtype. Reserve the batch chunk only for matching shapes.
-        const auto platform = isA3 ? MegaMoeConfig::Platform::A3 : MegaMoeConfig::Platform::A2;
+        if (isA3) {
+            const bool matchesBatchShape = MegaMoeConfig::MatchesBatchedDispatchShape(
+                MegaMoeConfig::Platform::A3, hidden,
+                (intermediateHidden > 0 && intermediateHidden <= std::numeric_limits<int64_t>::max() / 2) ?
+                    intermediateHidden * 2 :
+                    0,
+                moeExpertNum, numTopk, epWorldSize);
+            int64_t requiredWindowSizeMb =
+                CalcLeastCclBufferSizeA3(hidden, epWorldSize, isQuantRouting, numMaxTokensPerRank, numTopk,
+                                         MegaMoeConfig::DEFAULT_PERMUTE_CHUNK_TOKENS);
+            if (dispatchQuantMode != 0 && combineCommMode == 1) {
+                requiredWindowSizeMb =
+                    std::max(requiredWindowSizeMb,
+                             CalcLeastCclBufferSizeDedupA3(hidden, epWorldSize, numMaxTokensPerRank, numTopk));
+            }
+            // The domain may be created before its output dtype is known.
+            if (matchesBatchShape) {
+                const int64_t routeRows = std::min(numMaxTokensPerRank, MegaMoeConfig::A3_COMM_CHUNK) * numTopk;
+                const int64_t metadataAndReserveBytes =
+                    epWorldSize * CeilAlign(epWorldSize * MAX_EXPERTS_PER_RANK_A2A3 + 1, ALIGN_128) * sizeof(int32_t) +
+                    std::max(epWorldSize * ALIGN_512, SYNC_STATE_RESERVED_SIZE) + RESERVED_SPACE_SIZE;
+                const int64_t splitWindowSizeMb =
+                    (metadataAndReserveBytes +
+                     routeRows * std::max<int64_t>(2 * hidden,
+                                                   isQuantRouting ? hidden + ALIGN_512 + sizeof(float) : 2 * hidden) +
+                     MB_SIZE) /
+                    MB_SIZE;
+                requiredWindowSizeMb = std::max(requiredWindowSizeMb, splitWindowSizeMb);
+            }
+            return requiredWindowSizeMb;
+        }
+        // 查询接口没有权重和输出 dtype，匹配的 shape 按可能命中的最大 A2 发送批长预留。
         const bool matchesBatchShape = MegaMoeConfig::MatchesBatchedDispatchShape(
-            platform, hidden,
+            MegaMoeConfig::Platform::A2, hidden,
             (intermediateHidden > 0 && intermediateHidden <= std::numeric_limits<int64_t>::max() / 2) ?
                 intermediateHidden * 2 :
                 0,
             moeExpertNum, numTopk, epWorldSize);
-        const int64_t permuteChunk = MegaMoeConfig::GetPermuteChunk(matchesBatchShape);
-        if (isA3) {
-            // Batch shapes cover the 1024-token dedup window, including its alignment and guard row.
-            // Other shapes retain the larger of ordinary and dedup capacity to cover fallback.
-            int64_t masterMb = CalcLeastCclBufferSizeA3(hidden, epWorldSize, isQuantRouting, numMaxTokensPerRank,
-                                                        numTopk, permuteChunk);
-            if (!matchesBatchShape && dispatchQuantMode != 0 && combineCommMode == 1) {
-                return std::max(masterMb,
-                                CalcLeastCclBufferSizeDedupA3(hidden, epWorldSize, numMaxTokensPerRank, numTopk));
-            }
-            return masterMb;
-        }
         return CalcLeastCclBufferSizeA2(maxRecvTokenNum, hidden, epWorldSize, isQuantRouting, numMaxTokensPerRank,
-                                        numTopk, permuteChunk);
+                                        numTopk, MegaMoeConfig::GetPermuteChunk(matchesBatchShape));
     }
 
     TORCH_CHECK(!isArch92 || serverNum == 0, "Ascend960DT MegaMoe only supports the MTE topology (server_num=0)");

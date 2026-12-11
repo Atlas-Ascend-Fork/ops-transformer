@@ -230,6 +230,14 @@ TEST_F(MegaMoeArch22TilingTest, BatchedDispatchRetainedWithSharedExperts)
 {
     constexpr int64_t cclBytes = 64LL * 1024 * 1024 * 1024;
     constexpr uint64_t systemBytes = 16U * 1024U * 1024U;
+    struct ReceiveCase {
+        int64_t maxRecvTokens;
+        uint64_t roundBudget;
+        uint64_t rounds;
+    };
+    // A 2K communication batch can receive 2048 * 2 * 8 rows.
+    // The large limit uses the 1K receive budget plus the 1/16 quantized-input allowance.
+    constexpr ReceiveCase receiveCases[] = {{4096, 4096, 8}, {131072, 17408, 2}};
     for (auto routed : {ge::DT_INT8, ge::DT_INT4}) {
         for (uint32_t sharedCount : {1U, 2U}) {
             for (int64_t sharedIntermediate : {512, 768}) {
@@ -239,7 +247,8 @@ TEST_F(MegaMoeArch22TilingTest, BatchedDispatchRetainedWithSharedExperts)
                     }
                     // Covers fused and independent shared FFNs, including a tail chunk
                     // and a budget that forces multiple routed receive rounds.
-                    for (int64_t budget : {4096, 131072}) {
+                    for (const auto& receiveCase : receiveCases) {
+                        const auto budget = receiveCase.maxRecvTokens;
                         SCOPED_TRACE(testing::Message()
                                      << "route=" << routed << " shared=" << sharedCount << " I_s=" << sharedIntermediate
                                      << " mixed=" << mixedDown << " budget=" << budget);
@@ -257,8 +266,8 @@ TEST_F(MegaMoeArch22TilingTest, BatchedDispatchRetainedWithSharedExperts)
                         EXPECT_EQ(common.sharedExpertNum, sharedCount);
                         EXPECT_EQ(common.sharedN, 2U * sharedIntermediate);
                         EXPECT_EQ(common.sharedGmm2Bf16, mixedDown ? 1U : 0U);
-                        EXPECT_EQ(common.recvRoundBudget, static_cast<uint64_t>(budget));
-                        EXPECT_EQ(common.recvRoundsMax, (131072U + budget - 1) / budget);
+                        EXPECT_EQ(common.recvRoundBudget, receiveCase.roundBudget);
+                        EXPECT_EQ(common.recvRoundsMax, receiveCase.rounds);
                         EXPECT_EQ(common.sharedWorkspaceOffset % 512U, 0U);
                         ASSERT_EQ(info.workspaceSizes.size(), 1U);
                         EXPECT_GT(info.workspaceSizes[0], systemBytes + common.sharedWorkspaceOffset);
@@ -1323,7 +1332,14 @@ TEST_F(MegaMoeArch22TilingTest, BatchedDispatchCombineCommModeSelection)
     EXPECT_EQ(onData->dedupRowMetaSize, 0);
     EXPECT_EQ(onData->recvRoundBudget, offData->recvRoundBudget);
     EXPECT_EQ(onData->recvRoundsMax, offData->recvRoundsMax);
-    EXPECT_EQ(onInfo.workspaceSizes, offInfo.workspaceSizes);
+
+    // The selected batched kernel keeps Dedup off. The standard workspace budget
+    // still includes the requested 1K Dedup layout: two rank tables and row metadata.
+    constexpr size_t rankTableBytes = 2U * 8U * 1024U * sizeof(int32_t);
+    constexpr size_t rowMetaBytes = 1024U * 8U * 10U * 32U;
+    ASSERT_EQ(offInfo.workspaceSizes.size(), 1U);
+    ASSERT_EQ(onInfo.workspaceSizes.size(), 1U);
+    EXPECT_EQ(onInfo.workspaceSizes[0], offInfo.workspaceSizes[0] + rankTableBytes + rowMetaBytes);
 }
 
 TEST_F(MegaMoeArch22TilingTest, W8A8MaskTilingKeyAndWorkspace)
@@ -1426,7 +1442,13 @@ TEST_F(MegaMoeArch22TilingTest, W8A8MaskTilingKeyAndWorkspace)
         const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(extra.tilingData.get());
         EXPECT_EQ(data->useBatchedDispatch, batched);
         if (batched) {
-            EXPECT_EQ(base.workspaceSizes, extra.workspaceSizes);
+            // The batched kernel keeps the ordinary tiling key. The standard workspace
+            // budget includes Mask metadata when the larger HCCL window can hold it.
+            constexpr size_t maskWorkspaceBytes =
+                3U * 512U + (tokens * topK + ep * expertsPerRank * tokens * topK) * sizeof(int32_t);
+            ASSERT_EQ(base.workspaceSizes.size(), 1U);
+            ASSERT_EQ(extra.workspaceSizes.size(), 1U);
+            EXPECT_EQ(extra.workspaceSizes[0], base.workspaceSizes[0] + maskWorkspaceBytes);
         }
     }
     TilingInfo tooSmall;
