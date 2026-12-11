@@ -52,8 +52,8 @@ aclnnStatus aclnnQuantFlashMlaMetadataGetWorkspaceSize(const aclTensor* cacheSeq
     CHECK_RET(uniqueExecutor.get() != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
 
     // Torch/schema 层已经对可选属性应用默认值。这里不能把 0/负数静默改成合法值，
-    // 否则异常 case 会绕过 checker。仅为空 layout 按当前唯一支持布局 TND 应用默认值。
-    layoutQ = (layoutQ != nullptr && strlen(layoutQ) > 0) ? layoutQ : "TND";
+    // 否则异常 case 会绕过 checker。仅为空 layout 应用默认值 BSND（与 torch schema 一致）。
+    layoutQ = (layoutQ != nullptr && strlen(layoutQ) > 0) ? layoutQ : "BSND";
 
     // block_size/layout_kv 均不再作为接口入参: arch22 int8 全量化场景 KV cache 固定 PA_NZ、
     // blockSize 固定 128, 由 AICPU 分核侧内置常量保证 (与主算子 k_cache shape 推导结果一致)
