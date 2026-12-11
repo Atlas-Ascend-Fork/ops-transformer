@@ -118,10 +118,10 @@ ge::graphStatus MoeReRoutingTiling::GetPlatformInfo()
 
 ge::graphStatus MoeReRoutingTiling::GetShapeAttrsInfo()
 {
-    OP_CHECK_IF(context_ == nullptr,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "context", "nullptr",
-                                                      "Context should not be null."),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        context_ == nullptr,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("MoeReRouting", "context", "nullptr", "Context should not be null."),
+        return ge::GRAPH_FAILED);
     auto tokenShapeTuple = GetShapeTuple(context_, TOKENS_INDEX);
     auto expertShapeTuple = GetShapeTuple(context_, EXPERT_TOKEN_NUM_PER_RANK_INDEX);
     int64_t tokenNum = std::get<SHAPE_IDX_A>(tokenShapeTuple);
@@ -136,6 +136,18 @@ ge::graphStatus MoeReRoutingTiling::GetShapeAttrsInfo()
         auto scaleDtype = scalePtr->GetDataType();
         tilingData_.set_hasScale(HAS_SCALE);
         commonParams_.scaleDtype = scaleDtype;
+        // 与 regbase 基类口径一致：1D per_token_scales 的首维必须等于 token 数，
+        // 防止非法长度输入进入 kernel 后按 token 位置访问时越界读取 scale
+        auto scaleShapePtr = context_->GetOptionalInputShape(PER_TOKEN_SCALES_INDEX);
+        OP_CHECK_NULL_WITH_CONTEXT(context_, scaleShapePtr);
+        auto& scaleShape = scaleShapePtr->GetStorageShape();
+        OP_CHECK_IF(
+            scaleShape.GetDimNum() == 1 && scaleShape.GetDim(0) != tokenNum,
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                context_->GetNodeName(), "per_token_scales", Ops::Base::ToString(scaleShape).c_str(),
+                ("Dim 0 of per_token_scales should be equal to tokenSum, tokenSum is " + std::to_string(tokenNum))
+                    .c_str()),
+            return ge::GRAPH_FAILED);
     } else {
         tilingData_.set_hasScale(HAS_NO_SCALE);
         commonParams_.scaleDtype = ge::DT_FLOAT;
@@ -177,10 +189,10 @@ bool MoeReRoutingTiling::IsCapable()
 
 ge::graphStatus MoeReRoutingTiling::DoOpTiling()
 {
-    OP_CHECK_IF(context_ == nullptr,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "context", "nullptr",
-                                                      "Context should not be null."),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        context_ == nullptr,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("MoeReRouting", "context", "nullptr", "Context should not be null."),
+        return ge::GRAPH_FAILED);
     int64_t tokenNum = tilingData_.get_tokensNum();
     int64_t tokenSize = tilingData_.get_tokensSize();
     int64_t rankNums = tilingData_.get_rankNum();

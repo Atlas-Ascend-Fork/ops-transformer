@@ -50,6 +50,50 @@ extern "C" __global__ __aicore__ void moe_init_routing_quant_v2(
     }
 
     auto t = &tilingData;
+    if (t->n == 0 || t->k == 0) {
+        // 空输入：无 token 数据需要排序/直方图/搬运，绕过常规子算子流程与队列初始化，
+        // 清零 API（InitOutput/InitGlobalMemory）依赖 TPipe 提供 UB 栈空间与事件 ID，
+        // 必须在本分支内先构造 TPipe；Destroy 会执行 PIPE_ALL 屏障，保证 GM 写完成。
+        // 仅按输出语义清零：expertTokensCountOrCumsum（非Drop/Pad且flag>0时）、
+        // expertTokensBeforeCapacity（Drop/Pad且flag=1时）、expandedX（Drop/Pad全padding）、
+        // dynamicQuantScale（Drop/Pad动态量化）。仅 block 0 写且无核间消费者，
+        // kernel 结束排空即全局可见，无需额外 SyncAll
+        TPipe clearPipe;
+        if (GetBlockIdx() == 0) {
+            if (t->expertTokensCountOrCumsumFlag > 0 && t->expertNum > 0) {
+                GlobalTensor<int32_t> countOrCumsumGm;
+                countOrCumsumGm.SetGlobalBuffer((__gm__ int32_t*)expertTokensCountOrCumsum, t->expertNum);
+                InitOutput(countOrCumsumGm, t->expertNum, 0);
+            }
+            if (t->expertTokensBeforeCapacityFlag == 1 && t->expertNum > 0) {
+                GlobalTensor<int32_t> beforeCapacityGm;
+                beforeCapacityGm.SetGlobalBuffer((__gm__ int32_t*)expertTokensBeforeCapacity, t->expertNum);
+                InitOutput(beforeCapacityGm, t->expertNum, 0);
+            }
+            // InitOutput 的 MTE3 读可能仍在途，后续 InitGlobalMemory 会复用同一块 UB 栈空间
+            PipeBarrier<PIPE_MTE3>();
+            if (t->dropPadMode == 1) {
+                // H=0（cols==0）时 expandedX 为 0 字节，跳过清零以避免 0 长度搬运；
+                // dynamicQuantScale 大小为 E*C，与 cols 无关，Drop/Pad 下恒大于 0
+                int64_t expandedXSize = t->expertNum * t->expertCapacity * t->cols;
+                if (expandedXSize > 0) {
+                    GlobalTensor<uint8_t> expandedXGm;
+                    expandedXGm.SetGlobalBuffer((__gm__ uint8_t*)expandedX, expandedXSize);
+                    InitGlobalMemory(expandedXGm, expandedXSize, static_cast<uint8_t>(0));
+                }
+                if (TILING_KEY_IS(11100) || TILING_KEY_IS(11110)) {
+                    int64_t dynamicQuantScaleSize = t->expertNum * t->expertCapacity;
+                    if (dynamicQuantScaleSize > 0) {
+                        GlobalTensor<float> dynamicQuantScaleGm;
+                        dynamicQuantScaleGm.SetGlobalBuffer((__gm__ float*)dynamicQuantScale, dynamicQuantScaleSize);
+                        InitGlobalMemory(dynamicQuantScaleGm, dynamicQuantScaleSize, 0.0f);
+                    }
+                }
+            }
+        }
+        clearPipe.Destroy();
+        return;
+    }
     bool histWithRegBase = t->histWithRegBase == 1;
 
     // sort

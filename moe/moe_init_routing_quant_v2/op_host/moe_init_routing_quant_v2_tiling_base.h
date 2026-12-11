@@ -124,6 +124,8 @@ protected:
     virtual void Tiling4GatherOutCompute() = 0;
     void Tiling4SrcToDstCompute();
     virtual void Tiling4SrcToDstCapacityCompute();
+    void SetSrcToDstCapacityEmptyTiling(InnerMoeV2GatherOutComputeTilingData* tilingData, int64_t cols,
+                                        int64_t maxColsPerLoop);
     void Tiling4SortOutCompute();
     void Tiling4VMSMiddleCompute();
     void Tiling4VBSCompute();

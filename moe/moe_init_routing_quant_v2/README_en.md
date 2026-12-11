@@ -57,6 +57,8 @@ English | [简体中文](./README.md)
         quantResult = round((x * scaleOptional) + offsetOptional)
         $$
 
+        On Ascend 950PR&950DT products, Atlas A3 products, and Atlas A2 products, when quantMode is 0, static quantization performs multiplication and addition in FLOAT16 intermediate precision (when x is FLOAT32 or BFLOAT16, it is first converted to FLOAT16; scaleOptional and offsetOptional also participate in FLOAT16 precision). The intermediate result ($x * scaleOptional + offsetOptional$) is rounded with round-half-to-even and then saturated to INT8 (values above 127 output 127, values below -128 output -128, and NaN outputs 0). When $|x| \ge 65520$ and scaleOptional is not 0, the output saturates to 127 or -128 according to the sign of the infinite intermediate result; when $65504 \lt |x| \lt 65520$, x is rounded to 65504 and the formula then applies; when scaleOptional is 0 (or underflows to 0 in FLOAT16), the intermediate result is offsetOptional for finite x (also saturated when it exceeds the INT8 range), and NaN outputs 0 when x converts to infinity in FLOAT16. See the [aclnnMoeInitRoutingQuantV2 API document](./docs/aclnnMoeInitRoutingQuantV2_en.md) for details.
+
     - Dynamic quant:
         - If scale is not entered:
 

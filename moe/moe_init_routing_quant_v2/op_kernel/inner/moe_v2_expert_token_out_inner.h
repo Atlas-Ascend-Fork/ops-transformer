@@ -192,6 +192,10 @@ __aicore__ inline void MoeV2ExpertTokenOut::CopyOutExpertTokensCumsum(bool isTai
     if (this->dropPadMode != DROPLESS_MODE || expertTokensCountOrCumsumFlag != EXERPT_TOKENS_CUMSUM) {
         return;
     }
+    // 该核未处理任何数据（首尾 expertId 未初始化）时无数据可写出，避免向 Gm[-1] 发起越界拷贝
+    if (this->lastExpertId < 0) {
+        return;
+    }
     int64_t copyLength = isTail ? this->lastExpertId - this->firstExpertId + 1 : this->expertNumUbAlign;
     int64_t end = this->expertNum - this->firstExpertId;
     SetFlag<HardEvent::MTE3_S>(EVENT_ID0);
@@ -235,9 +239,15 @@ __aicore__ inline void MoeV2ExpertTokenOut::CopyOutExpertTokensCumsum(bool isTai
         WaitFlag<HardEvent::S_V>(EVENT_ID0);
         Duplicate<int32_t>(this->expertTokenIdxOutLocal, this->expertTokenValue, this->expertNumUbAlign);
         SetWaitFlag<HardEvent::V_MTE3>(HardEvent::V_MTE3);
-        int64_t loopTimes = remainderLength / this->expertNumUbAlign + 1;
+        // 向上取整计算循环次数，并对齐到 expertNumUbAlign：remainderLength 为 expertNumUbAlign 整数倍时
+        // 旧写法（remainderLength / expertNumUbAlign + 1）会多执行一轮零长度 DataCopyPad，
+        // 按 32 字节块粒度写到 Gm[expertNum] 造成越界；此处同时兜底跳过零长度拷贝
+        int64_t loopTimes = (remainderLength + this->expertNumUbAlign - 1) / this->expertNumUbAlign;
         for (int64_t i = 0; i < loopTimes; i++) {
-            copyLength = i == loopTimes - 1 ? remainderLength - this->expertNumUbAlign * i : this->expertNumUbAlign;
+            copyLength = Min(remainderLength - this->expertNumUbAlign * i, this->expertNumUbAlign);
+            if (copyLength <= 0) {
+                break;
+            }
             DataCopyExtParams params{static_cast<uint16_t>(1), static_cast<uint32_t>(copyLength * sizeof(int32_t)), 0,
                                      0, 0};
             SetAtomicAdd<int32_t>();
@@ -250,6 +260,10 @@ __aicore__ inline void MoeV2ExpertTokenOut::CopyOutExpertTokensCumsum(bool isTai
 
 __aicore__ inline void MoeV2ExpertTokenOut::CopyOutExpertTokensCount(bool isTail)
 {
+    // 该核未处理任何数据（首尾 expertId 未初始化）时无数据可写出，避免向 Gm[-1] 发起越界拷贝
+    if (this->lastExpertId < 0) {
+        return;
+    }
     int64_t copyLength = isTail ? this->lastExpertId - this->firstExpertId + 1 : this->expertNumUbAlign;
     DataCopyExtParams copyParams{static_cast<uint16_t>(1), static_cast<uint32_t>(copyLength * sizeof(int32_t)), 0, 0,
                                  0};

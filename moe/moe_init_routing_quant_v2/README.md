@@ -55,6 +55,8 @@
         quantResult = round((x * scaleOptional) + offsetOptional)
         $$
 
+        在Ascend 950PR&950DT系列产品、Atlas A3系列产品和Atlas A2系列产品上，当quantMode为0时，静态量化使用FLOAT16中间精度执行乘法和加法（x为FLOAT32或BFLOAT16时先转换为FLOAT16，scaleOptional与offsetOptional也按FLOAT16精度参与计算），中间结果（$x * scaleOptional + offsetOptional$）按四舍六入五成双（round half to even）舍入后饱和为INT8（超出127输出127，低于-128输出-128，NaN输出0）。$|x| \ge 65520$且scaleOptional不为0时，输出按无穷中间结果的符号饱和为127或-128；$65504 \lt |x| \lt 65520$时，x舍入到65504再按公式计算；scaleOptional为0（或转FLOAT16后为0）时，x为有限值则中间结果为offsetOptional（超出INT8范围同样饱和），x转FLOAT16后为无穷则NaN输出0。详见[《aclnnMoeInitRoutingQuantV2》接口文档](./docs/aclnnMoeInitRoutingQuantV2.md)。
+
     - 动态quant：
         - 若不输入scale：
 

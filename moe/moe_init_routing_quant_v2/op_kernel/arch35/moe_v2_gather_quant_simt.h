@@ -227,9 +227,12 @@ template <typename T>
 __aicore__ inline void MoeV2GatherQuant<T>::Process()
 {
     if (dropPadMode_ == DROP_PAD_MODE) {
-        if (blockIdx_ < needCoreNum_) {
+        // 空输入（needCoreNum_ == 0）时 expandedX 全为 padding，仍需单核分片清零；
+        // 非空场景 zeroFillCoreNum 与 needCoreNum_ 相等，行为不变
+        const int64_t zeroFillCoreNum = needCoreNum_ > 0 ? needCoreNum_ : 1;
+        if (blockIdx_ < zeroFillCoreNum) {
             int64_t totalOut = activateRows_ * cols_;
-            int64_t chunk = (totalOut + needCoreNum_ - 1) / needCoreNum_;
+            int64_t chunk = (totalOut + zeroFillCoreNum - 1) / zeroFillCoreNum;
             int64_t beg = blockIdx_ * chunk;
             int64_t clen = totalOut - beg;
             if (clen > chunk) {

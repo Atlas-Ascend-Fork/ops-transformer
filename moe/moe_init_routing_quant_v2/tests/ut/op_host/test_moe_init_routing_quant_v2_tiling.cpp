@@ -732,3 +732,92 @@ TEST_F(MoeInitRoutingQuantV2Tiling, moe_init_routing_quant_v2_tiling_18)
     // 对于错误用例，不需要检查 tilingKey 和 tilingData
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0, "", {});
 }
+
+// T=0 + dropPadMode=1：空输入应通过 tiling（修复前误报 561002，
+// 与 infershape 的空输入守卫对齐后应通过）
+TEST_F(MoeInitRoutingQuantV2Tiling, moe_init_routing_quant_v2_tiling_empty_tokens_droppad_00)
+{
+    auto tilingContextPara = RunNormalCase(
+        /*N=*/0, /*H=*/16, /*K=*/4,
+        /*activeNum=*/0, /*C=*/2, /*E=*/8,
+        /*dropPadMode=*/1, /*countFlag=*/0, /*tokenFlag=*/true,
+        /*quantMode=*/0, /*dqFlag=*/0,
+        /*optionalDt=*/ge::DT_FLOAT, /*optionalDtypePosi=*/0);
+
+    // 固化 tilingData：其中 srcToDstCapacity 段（1 1 1 1 1 1 0 0 16 16 1）为空输入 T=0 字段
+    // 初始化（needCoreNum=0、行字段=1、perCoreLoops=0、perLoopCols/lastLoopCols=cols、colLoops=1），
+    // 防止字段缺失回归导致 kernel 无法将 expandedX 全量填 0
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 10100,
+                    "64 0 16 4 2 8 1 0 1 0 0 0 1 0 1 0 0 0 1 0 0 8160 0 2040 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 "
+                    "0 0 16 16 1 0 0 0 0 0 0 0 0 0 0 0 0 0 ",
+                    {});
+}
+
+// 动态量化 + 空输入 + Drop/Pad：需走派生类 Tiling4SrcToDstCapacityCompute 覆盖路径，
+// tiling 应通过且 srcToDstCapacity 列切分字段有效（perLoopCols/colLoops），否则 kernel 无法将
+// expandedX/dynamicQuantScale 全量填 0
+TEST_F(MoeInitRoutingQuantV2Tiling, moe_init_routing_quant_v2_tiling_empty_tokens_droppad_dynamic_00)
+{
+    auto tilingContextPara = RunNormalCase(
+        /*N=*/0, /*H=*/16, /*K=*/4,
+        /*activeNum=*/0, /*C=*/2, /*E=*/8,
+        /*dropPadMode=*/1, /*countFlag=*/0, /*tokenFlag=*/true,
+        /*quantMode=*/1, /*dqFlag=*/0,
+        /*optionalDt=*/ge::DT_FLOAT, /*optionalDtypePosi=*/0);
+
+    // 固化 tilingData：走派生类 Tiling4SrcToDstCapacityCompute 覆盖路径，srcToDstCapacity 段
+    // 同样包含 T=0 字段初始化，防止动态量化空输入下 kernel 无法填 0 expandedX/dynamicQuantScale
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 11100,
+                    "64 0 16 4 2 8 1 0 1 2 0 0 1 0 1 0 0 0 1 0 0 8160 0 2040 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 "
+                    "0 0 16 16 1 0 0 0 0 0 0 0 0 0 0 0 0 0 ",
+                    {});
+}
+
+// 非空对照：expertCapacity 大于 x 首维时仍应失败
+TEST_F(MoeInitRoutingQuantV2Tiling, moe_init_routing_quant_v2_tiling_capacity_exceed_tokens_fail_00)
+{
+    auto tilingContextPara = RunNormalCase(
+        /*N=*/2, /*H=*/16, /*K=*/4,
+        /*activeNum=*/0, /*C=*/3, /*E=*/8,
+        /*dropPadMode=*/1, /*countFlag=*/0, /*tokenFlag=*/true,
+        /*quantMode=*/0, /*dqFlag=*/0,
+        /*optionalDt=*/ge::DT_FLOAT, /*optionalDtypePosi=*/0);
+
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0, "", {});
+}
+
+// T=0 边界：动态量化 + Drop/Pad，H=12288 = 2 * MAX_COLS_DYNAMIC_QUANT(6144)。
+// 修复前 lastLoopCols 会被算成 0，kernel 最后一列块写入 0 字节，最后 6144 列不会被填 0。
+TEST_F(MoeInitRoutingQuantV2Tiling, moe_init_routing_quant_v2_tiling_empty_tokens_droppad_dynamic_boundary_00)
+{
+    auto tilingContextPara = RunNormalCase(
+        /*N=*/0, /*H=*/12288, /*K=*/4,
+        /*activeNum=*/0, /*C=*/2, /*E=*/8,
+        /*dropPadMode=*/1, /*countFlag=*/0, /*tokenFlag=*/true,
+        /*quantMode=*/1, /*dqFlag=*/0,
+        /*optionalDt=*/ge::DT_FLOAT, /*optionalDtypePosi=*/0);
+
+    // 固化 srcToDstCapacity 段：perLoopCols=6144、lastLoopCols=6144、colLoops=2
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 11100,
+                    "64 0 12288 4 2 8 1 0 1 2 0 0 1 0 1 0 0 0 1 0 0 8160 0 2040 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 "
+                    "1 1 0 0 6144 6144 2 0 0 0 0 0 0 0 0 0 0 0 0 0 ",
+                    {});
+}
+
+// T=0 边界：静态量化 + Drop/Pad，H=32752 = 2 * MAX_COLS_ONE_LOOP(16376)。
+// 修复前 lastLoopCols 会被算成 0，最后 16376 列不会被填 0。
+TEST_F(MoeInitRoutingQuantV2Tiling, moe_init_routing_quant_v2_tiling_empty_tokens_droppad_static_boundary_00)
+{
+    auto tilingContextPara = RunNormalCase(
+        /*N=*/0, /*H=*/32752, /*K=*/4,
+        /*activeNum=*/0, /*C=*/2, /*E=*/8,
+        /*dropPadMode=*/1, /*countFlag=*/0, /*tokenFlag=*/true,
+        /*quantMode=*/0, /*dqFlag=*/0,
+        /*optionalDt=*/ge::DT_FLOAT, /*optionalDtypePosi=*/0);
+
+    // 固化 srcToDstCapacity 段：perLoopCols=16376、lastLoopCols=16376、colLoops=2
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 10100,
+                    "64 0 32752 4 2 8 1 0 1 0 0 0 1 0 1 0 0 0 1 0 0 8160 0 2040 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 "
+                    "1 1 0 0 16376 16376 2 0 0 0 0 0 0 0 0 0 0 0 0 0 ",
+                    {});
+}
