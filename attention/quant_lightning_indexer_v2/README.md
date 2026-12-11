@@ -49,7 +49,7 @@
 | mask_mode | 可选属性      | 表示mask的模式，默认值0。 | INT64          | -         |
 | cmp_ratio      | 可选属性      | 用于稀疏计算，表示k的压缩倍数，默认值1。 | INT64          | -         |
 | return_value      |  可选属性     | 表示是否输出`sparse_values`，默认值0。 | INT64          | -         |
-| candidate_topk_blocks | 可选属性 | 候选块输出容量。与candidate_block_size同时提供；两项均为-1时关闭候选选择，开启时仅支持2048。candidate 开启时 g=N1/N2 支持64或32（g=32 走块级候选慢路径），关闭时要求64（fast 模板的24/32除外）。 | INT64 | - |
+| candidate_topk_blocks | 可选属性 | 候选块输出容量。与candidate_block_size同时提供；两项均为-1时关闭候选选择，开启时仅支持2048。candidate开启时g=N1/N2支持[1, 64]（g=32走块级候选慢路径，其余g走通用折叠路径）。 | INT64 | - |
 | candidate_block_size | 可选属性 | 每个候选逻辑块包含的Key位置数。candidate_topk_blocks为-1时必须为-1，为2048时必须为8；与quant_sparse_lightning_indexer的配置一致。 | INT64 | - |
 | sparse_indices     | 输出      | 公式中的输出Out，参与稀疏attention计算的token索引值。 | INT32          | ND         |
 | sparse_values           | 输出      | 公式中的Indices输出对应的value值。`return_value`为1时shape与`sparse_indices`一致，`return_value`为0时shape为(0,) | BFLOAT16         | ND          |
@@ -73,10 +73,10 @@
   - `q_descale`和`k_descale`支持FLOAT16，不支持FLOAT32和FLOAT8_e8m0。
   - `w`支持FLOAT16，不支持FLOAT32。
   - 不支持`output_idx_offset`和`return_value`。
-  - `quant_mode`为7时：`q`的N仅支持64，`k`的N仅支持1；q/k为INT4打包存储（每字节承载2个signed int4元素，低半字节为偶数下标元素，补码表示-8..7，zero_point=0），shape的D轴仍按逻辑值128填写；量化粒度为pertoken-head，`q_descale`/`k_descale`的shape与`quant_mode`为2时一致（per-token scale）。
-  - `layout_k`支持PA_BBND、TND：`q`的N为64时仅支持PA_BBND（必须传入`seqused_k`）；N为24/32时支持PA_BBND（必须传入`seqused_k`）或TND（必须传入`cu_seqlens_k`，不支持传入`seqused_k`）。
-  - `q`的N支持64、32、24，`k`的N仅支持1；N为24/32时要求`layout_q`为TND、`mask_mode`为3、`cmp_ratio`为1，不满足时接口报错（N为24/32仅`quant_mode`为2时支持）。
-  - N为24/32暂不支持TND Padding功能：`layout_q`为TND时不支持传入`seqused_q`，传入时接口报错。
+  - `quant_mode`为7时：`q`的N支持[1, 64]，`k`的N仅支持1；q/k为INT4打包存储（每字节承载2个signed int4元素，低半字节为偶数下标元素，补码表示-8..7，zero_point=0），shape的D轴仍按逻辑值128填写；量化粒度为pertoken-head，`q_descale`/`k_descale`的shape与`quant_mode`为2时一致（per-token scale）。
+  - `layout_k`支持PA_BBND、TND：N为64时仅支持PA_BBND；其余N值PA_BBND与TND均可。PA_BBND需传入`block_table`与`seqused_k`；TND需传入`cu_seqlens_k`。
+  - `q`的N支持[1, 64]，`k`的N仅支持1。
+  - `layout_q`为TND时`seqused_q`不被消费（按`cu_seqlens_q`全长计算），建议不传。
   - `topk`支持[1, 2048]。
   - `layout_k`为PA_BBND时，`k`的stride0（D轴步长，按逻辑元素计）需为偶数（2元素对齐）。
 

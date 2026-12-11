@@ -33,13 +33,12 @@ constexpr uint32_t COST_WEIGHT_S2 = 10U;
 constexpr uint32_t S1_BASE_SIZE_SMALL = 2;
 constexpr uint32_t TOPK_6K = 6144;
 constexpr uint32_t QUANT_MODE_FP8 = 1;
+constexpr uint32_t QUANT_MODE_INT8 = 2;
 constexpr uint32_t QUANT_MODE_MXFP8 = 3;
 
-// fast 模板常量，与主算子 host tiling（FAST_S1_TILE_ROWS 等）和 fast kernel 侧保持一致
-constexpr int32_t QLI_FAST_GSIZE_24 = 24;
-constexpr int32_t QLI_FAST_GSIZE_32 = 32;
+// fast 模板常量，与主算子 host tiling（FAST_S1_TILE_ROWS 等）和 fast kernel 侧保持一致。
+// fast 判定集已下沉共享头 Qliv2IsFastTemplateEligible，本地不再保留副本。
 constexpr uint32_t QLI_FAST_S1_TILE_ROWS = 384U; // fast 每个 S1 tile 覆盖的 Q 行数（token×g）
-constexpr int32_t QLI_FAST_SPARSE_MODE_LOWER = 3;
 
 enum BlockType : uint32_t {
     NORMAL_BLOCK = 0,

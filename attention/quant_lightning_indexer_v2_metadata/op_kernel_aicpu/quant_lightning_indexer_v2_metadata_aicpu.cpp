@@ -307,6 +307,12 @@ bool QuantLightningIndexerV2MetadataCpuKernel::ParamsInit()
     groupSize_ = static_cast<uint32_t>(numHeadsQ_) / static_cast<uint32_t>(numHeadsK_);
     ValidSocVersion validSocVersion = ProcessSocVersion();
     if (validSocVersion == ValidSocVersion::ASCEND910B) {
+        // g 泛化（arch22）：与 host 同判同式（见 metadata_common.h）；修改公式必须与 host 同步。
+        const bool legacySlow = Qliv2IsLegacySlowPath(groupSize_, candidateTopkBlocks_ != -1, dcpEnable_);
+        if (!legacySlow) {
+            const bool limit4 = (candidateTopkBlocks_ != -1) || dcpEnable_;
+            s1BaseSize_ = CalcFoldS1Base(groupSize_, limit4, static_cast<uint32_t>(topk_));
+        }
         mBaseSize_ = s1BaseSize_ * groupSize_;
         s2BaseSize_ = 2048U;
     } else if (validSocVersion == ValidSocVersion::ASCEND950) {
@@ -319,10 +325,10 @@ bool QuantLightningIndexerV2MetadataCpuKernel::ParamsInit()
         mBaseSize_ = s1BaseSize_ * groupSize_;
         s2BaseSize_ = 128U;
     }
-    // fast 模板：每个 S1 tile 覆盖的 token 数 = QLI_FAST_S1_TILE_ROWS / gSize
+    // fast 模板：每个 S1 tile 覆盖的 token 数 = QLI_FAST_S1_TILE_ROWS / gSize，
     // （gSize=24 -> 16，gSize=32 -> 12），与 fast kernel KernelConfig::S1_TILE 一致
     if (IsFastTemplate()) {
-        fastS1Tile_ = QLI_FAST_S1_TILE_ROWS / groupSize_;
+        fastS1Tile_ = Qliv2FastS1Tile(static_cast<uint32_t>(groupSize_));
     }
     return true;
 }
@@ -1239,10 +1245,19 @@ bool QuantLightningIndexerV2MetadataCpuKernel::IsFastTemplate()
     // 此处只判 gSize/sparse_mode/cmp_ratio；layout/dtype/return_value 等其余条件由
     // 主算子 host tiling（IsFastTemplateEligible）统一校验
     const int32_t gSize = (numHeadsK_ == 0) ? 0 : numHeadsQ_ / numHeadsK_;
+    // KS=64 class 防御门（与 host 同式判定）
     // candidate 开启时 g=32 走慢路径内核，metadata 必须用通用 BalanceSchedule；
     // DCP 同样强制走慢路径，避免 fast 模板不感知 DCP 可见前缀。
-    return (candidateTopkBlocks_ == -1) && !dcpEnable_ && (maskMode_ == QLI_FAST_SPARSE_MODE_LOWER) &&
-           (cmpRatio_ == 1) && ((gSize == QLI_FAST_GSIZE_24) || (gSize == QLI_FAST_GSIZE_32));
+    const uint32_t ks64S1Tile = Qliv2FastS1Tile(static_cast<uint32_t>(gSize));
+    uint64_t s1Total = 0U;
+    for (uint32_t bIdx = 0; bIdx < static_cast<uint32_t>(batchSize_); ++bIdx) {
+        s1Total += FastGetS1SeqSize(bIdx);
+    }
+    const uint64_t s1TileUpper = (s1Total + ks64S1Tile - 1U) / ks64S1Tile + static_cast<uint64_t>(batchSize_) - 1U;
+    return Qliv2IsFastTemplateEligible(static_cast<uint32_t>(gSize), layoutQ_ == "TND",
+                                       (layoutK_ == "TND") || (layoutK_ == "PA_BBND"), maskMode_,
+                                       static_cast<uint32_t>(cmpRatio_), candidateTopkBlocks_ != -1, dcpEnable_,
+                                       quantMode_ == static_cast<int32_t>(QUANT_MODE_INT8), s1TileUpper);
 }
 
 uint32_t QuantLightningIndexerV2MetadataCpuKernel::FastGetS1SeqSize(uint32_t bIdx) const

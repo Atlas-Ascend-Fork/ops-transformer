@@ -51,7 +51,7 @@ English | [简体中文](./README.md)
 | mask_mode | Optional attribute      | Represents the mask mode, with a default value of 0. | INT64          | -         |
 | cmp_ratio      | Optional attribute      | Used for sparse computation; represents the compression ratio of k, with a default value of 1. | INT64          | -         |
 | return_value      |  Optional attribute     | Indicates whether to output `sparse_values`, with a default value of 0. | INT64          | -         |
-| candidate_topk_blocks | Optional attribute | Output capacity for candidate blocks. Must be provided together with candidate_block_size. When both are -1, candidate selection is disabled; when enabled, only 2048 is supported. When candidate is enabled, g=N1/N2 supports 64 or 32 (g=32 uses the block-level candidate slow path); when disabled, g must be 64 (except 24/32 for the fast template). | INT64 | - |
+| candidate_topk_blocks | Optional attribute | Output capacity for candidate blocks. Must be provided together with candidate_block_size. When both are -1, candidate selection is disabled; when enabled, only 2048 is supported. When candidate is enabled, g=N1/N2 supports [1, 64] (g=32 uses the block-level candidate slow path; other g values use the generic fold path). | INT64 | - |
 | candidate_block_size | Optional attribute | Number of Key positions in each logical candidate block. Must be -1 when candidate_topk_blocks is -1, and 8 when candidate_topk_blocks is 2048. Must match the configuration of quant_sparse_lightning_indexer. | INT64 | - |
 | sparse_indices     | Output      | Output Out in the formula, representing the token index values that participate in the sparse attention computation. | INT32          | ND         |
 | sparse_values           | Output      | Value corresponding to the Indices output in the formula. When `return_value` is 1, the shape is consistent with `sparse_indices`; when `return_value` is 0, the shape is (0,) | BFLOAT16         | ND          |
@@ -75,10 +75,10 @@ English | [简体中文](./README.md)
   - `q_descale` and `k_descale` support FLOAT16 and do not support FLOAT32 or FLOAT8_e8m0.
   - `w` supports FLOAT16 and does not support FLOAT32.
   - `output_idx_offset` and `return_value` are not supported.
-  - When `quant_mode` is 7, N of `q` must be 64 and N of `k` must be 1. Each byte of `q` and `k` stores two signed INT4 elements, with the low nibble holding the even-indexed element, two's-complement values in [-8, 7], and zero_point=0. The D axis of the shape remains the logical value 128. Quantization uses per-token-head granularity; the shapes of `q_descale` and `k_descale` are the same as for `quant_mode=2` (per-token scales).
-  - `layout_k` supports PA_BBND and TND: when N of `q` is 64, only PA_BBND is supported (`seqused_k` must be passed in); when N is 24/32, PA_BBND (`seqused_k` must be passed in) or TND (`cu_seqlens_k` must be passed in, and `seqused_k` is not supported) is supported.
-  - N of `q` supports 64, 32, and 24, and N of `k` supports only 1; when N is 24/32, `layout_q` must be TND, `mask_mode` must be 3, and `cmp_ratio` must be 1; otherwise the API reports an error. N of 24/32 is supported only with `quant_mode=2`.
-  - When N is 24/32, the TND Padding feature is not supported: passing in `seqused_q` when `layout_q` is TND causes the API to report an error.
+  - When `quant_mode` is 7, N of `q` supports [1, 64] and N of `k` must be 1. Each byte of `q` and `k` stores two signed INT4 elements, with the low nibble holding the even-indexed element, two's-complement values in [-8, 7], and zero_point=0. The D axis of the shape remains the logical value 128. Quantization uses per-token-head granularity; the shapes of `q_descale` and `k_descale` are the same as for `quant_mode=2` (per-token scales).
+  - `layout_k` supports PA_BBND and TND: when N of `q` is 64, only PA_BBND is supported; for other N values, both PA_BBND and TND are supported. PA_BBND requires `block_table` and `seqused_k`; TND requires `cu_seqlens_k`.
+  - N of `q` supports [1, 64], and N of `k` supports only 1.
+  - When `layout_q` is TND, `seqused_q` is not consumed (computation uses the full length of `cu_seqlens_q`); passing it in is not required.
   - `topk` supports [1, 2048].
   - When `layout_k` is PA_BBND, stride 0 of `k` (the D-axis stride, counted in logical elements) must be even (two-element alignment).
 

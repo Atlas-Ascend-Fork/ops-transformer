@@ -109,7 +109,8 @@ struct VectorPostContext {
 
 template <int N>
 struct KernelConfig {
-    static_assert(N == GSIZE_FAST_24 || N == GSIZE_FAST_32);
+    // g 泛化：N=64 为 KS=64 class（g∈[33,64]）的实例化，非 legacy fast 路径
+    static_assert(N == GSIZE_FAST_24 || N == GSIZE_FAST_32 || N == 64);
     static constexpr int QUERY_HEAD_NUM = N;
     static constexpr int S1_TILE = Q_ROWS / N;
     static constexpr int SEQUENCES_PER_AIV = S1_TILE / CrossCoreMessageId::AIV_COUNT_PER_GROUP;
@@ -511,6 +512,117 @@ static __aicore__ inline void LoadWeightToL1(const GlobalTensor<half>& weightGm,
         LoadWeightN24(destination, weightGm, sourceOffset, validS1);
     } else {
         LoadWeightN32(destination, weightGm, sourceOffset, validS1);
+    }
+    SetFlag<HardEvent::MTE2_MTE1>(W_L1_EVENT);
+}
+
+// ============ g 泛化 class 路径（KS=32/64，虚拟 K 行零填充，零项×任意=0 恒等） ============
+template <int KS>
+struct FastClassConfig {
+    static_assert(KS == 32 || KS == 64);
+    static constexpr int S1_TILE = (KS == 32) ? 12 : 6; // 384 / KS
+    static constexpr int SEQUENCES = S1_TILE / CrossCoreMessageId::AIV_COUNT_PER_GROUP;
+    static constexpr int WEIGHT_ROW_STRIDE = KS;
+    static constexpr int TOPK_WORKSPACE_BYTES_PER_AIV = SEQUENCES * TOP_K * SCORE_INDEX_PAIR_WORDS * sizeof(float);
+    static constexpr int GROUP_WORKSPACE_BYTES =
+        SCORE_RING_BYTES + CrossCoreMessageId::AIV_COUNT_PER_GROUP * TOPK_WORKSPACE_BYTES_PER_AIV;
+    // vector 侧模板 N：KS=32 复用 N32 实例（sequences=6 一致）；KS=64 用 N64（sequences=3）
+    static constexpr int VEC_TEMPLATE_N = KS;
+};
+
+// class 路径 Q 装载：整块清零后逐 token 搬入（KS=64 时 token 跨双 chunk）
+template <int KS>
+static __aicore__ inline void LoadQueryToL1Class(const GlobalTensor<int8_t>& queryGm, int absTile, int validS1,
+                                                 uint32_t gSize)
+{
+    using Config = FastClassConfig<KS>;
+    WaitFlag<HardEvent::MTE1_MTE2>(Q_L1_EVENT);
+    LocalTensor<int8_t> destinationTensor(TPosition::A1, Q_L1_BASE, Q_L1_BYTES);
+    for (int chunk = 0; chunk < QK_CHUNKS; ++chunk) {
+        ZeroL1(destinationTensor[chunk * Q_L1_CHUNK_BYTES].template ReinterpretCast<half>(), Q_L1_CHUNK_BYTES);
+    }
+    PipeBarrier<PIPE_MTE2>();
+    const int tokenBase = absTile * Config::S1_TILE;
+    for (int r = 0; r < validS1; ++r) {
+        const int token = tokenBase + r;
+        const int firstRows = (KS == 64 && gSize > 32U) ? 32 : static_cast<int>(gSize);
+        Nd2NzParams copyParams;
+        copyParams.ndNum = 1;
+        copyParams.nValue = static_cast<uint16_t>(firstRows);
+        copyParams.dValue = D_SIZE;
+        copyParams.srcNdMatrixStride = 0;
+        copyParams.srcDValue = D_SIZE;
+        copyParams.dstNzC0Stride = QK_CHUNK_K;
+        copyParams.dstNzNStride = 1;
+        copyParams.dstNzMatrixStride = 0;
+        const uint64_t sourceOffset = static_cast<uint64_t>(token) * gSize * D_SIZE;
+        DataCopy(destinationTensor[(KS == 32 ? r : 2 * r) * Q_L1_CHUNK_BYTES], queryGm[sourceOffset], copyParams);
+        if (KS == 64 && gSize > 32U) {
+            Nd2NzParams tailParams = copyParams;
+            tailParams.nValue = static_cast<uint16_t>(gSize - 32U);
+            DataCopy(destinationTensor[(2 * r + 1) * Q_L1_CHUNK_BYTES], queryGm[sourceOffset + 32ULL * D_SIZE],
+                     tailParams);
+        }
+    }
+    SetFlag<HardEvent::MTE2_MTE1>(Q_L1_EVENT);
+}
+
+// KS=64 W 装载：LoadWeightN32 的参数化推广（secondHalf=80，8 行 NZ 对齐）
+static __aicore__ inline void LoadWeightClass64(const LocalTensor<half>& destination, const GlobalTensor<half>& source,
+                                                uint64_t sourceOffset, int rows)
+{
+    constexpr int sourceRowElements = FastClassConfig<64>::WEIGHT_ROW_STRIDE;
+    constexpr int rowsPerHalf = FastClassConfig<64>::S1_TILE / 2;
+    constexpr int destinationRowStride = 4 * HardwareConstants::NZ_BLOCK_ELEMENTS + HardwareConstants::CUBE_C0_ELEMENTS;
+    constexpr int secondHalfNAlign = 8;
+    constexpr int secondHalfDestination =
+        rowsPerHalf * destinationRowStride + (secondHalfNAlign - rowsPerHalf) * HardwareConstants::CUBE_C0_ELEMENTS;
+
+    const int first = Min(rows, rowsPerHalf);
+    if (first > 0) {
+        Nd2NzParams copyParams;
+        copyParams.ndNum = static_cast<uint16_t>(first);
+        copyParams.nValue = 1;
+        copyParams.dValue = sourceRowElements;
+        copyParams.srcNdMatrixStride = sourceRowElements;
+        copyParams.srcDValue = sourceRowElements;
+        copyParams.dstNzC0Stride = HardwareConstants::CUBE_C0_ELEMENTS;
+        copyParams.dstNzNStride = 1;
+        copyParams.dstNzMatrixStride = destinationRowStride;
+        DataCopy(destination, source[sourceOffset], copyParams);
+    }
+    if (rows > rowsPerHalf) {
+        Nd2NzParams copyParams;
+        copyParams.ndNum = static_cast<uint16_t>(rows - rowsPerHalf);
+        copyParams.nValue = 1;
+        copyParams.dValue = sourceRowElements;
+        copyParams.srcNdMatrixStride = sourceRowElements;
+        copyParams.srcDValue = sourceRowElements;
+        copyParams.dstNzC0Stride = HardwareConstants::CUBE_C0_ELEMENTS;
+        copyParams.dstNzNStride = 1;
+        copyParams.dstNzMatrixStride = destinationRowStride;
+        DataCopy(destination[secondHalfDestination], source[sourceOffset + rowsPerHalf * sourceRowElements],
+                 copyParams);
+    }
+}
+
+template <int KS>
+static __aicore__ inline void LoadWeightToL1Class(const GlobalTensor<half>& weightGm, int groupRelTile, int validS1,
+                                                  bool initialize)
+{
+    using Config = FastClassConfig<KS>;
+    WaitFlag<HardEvent::MTE1_MTE2>(W_L1_EVENT);
+    LocalTensor<half> destination(TPosition::B1, W_L1_BASE, W_L1_BYTES / sizeof(half));
+    if (initialize || (validS1 != Config::S1_TILE)) {
+        ZeroL1(destination, W_L1_BYTES);
+        PipeBarrier<PIPE_MTE2>();
+    }
+    // 与 AIC ProcessBatchClass 的 W workspace 视图同式：组内第 groupRelTile 个 tile 区
+    const uint64_t sourceOffset = static_cast<uint64_t>(groupRelTile) * Config::S1_TILE * Config::WEIGHT_ROW_STRIDE;
+    if constexpr (KS == 32) {
+        LoadWeightN32(destination, weightGm, sourceOffset, validS1);
+    } else {
+        LoadWeightClass64(destination, weightGm, sourceOffset, validS1);
     }
     SetFlag<HardEvent::MTE2_MTE1>(W_L1_EVENT);
 }

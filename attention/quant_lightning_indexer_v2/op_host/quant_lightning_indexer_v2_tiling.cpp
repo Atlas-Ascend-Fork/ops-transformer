@@ -1055,19 +1055,10 @@ ge::graphStatus QLIV2InfoParser::GetGSize()
                         "The value of (the head num of q divided by the head num of k) must <= 64"),
                     return ge::GRAPH_FAILED);
     } else {
-        // candidate 开启时放行 g=32（块级候选形态 mBaseSize=4*g）；关闭态仍要求 g=64 或 fast 模板的 24/32
-        const bool candidateOn = (qliV2Params_.candidateTopkBlocks != nullptr) &&
-                                 (*qliV2Params_.candidateTopkBlocks != CANDIDATE_TOPK_BLOCKS_OFF);
-        const bool fastG = !candidateOn && (gSize_ == GSIZE_FAST_24 || gSize_ == GSIZE_FAST_32);
-        OP_CHECK_IF(
-            gSize_ != G_SIZE_LIMIT && !fastG && !(candidateOn && gSize_ == G_SIZE_LIMIT_CANDIDATE_32),
-            ReportHeadRatioError(
-                opName_, qliV2Params_,
-                IsDcpRequested(qliV2Params_.dcpParams) ? DCP_HEAD_RATIO_REASON :
-                candidateOn ? "The number of q heads divided by the number of k heads must be 32 or 64" :
-                              "The number of q heads divided by the number of k heads must be 64, or 24 or 32 for "
-                              "the fast template"),
-            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(gSize_ < QLI_V2_FOLD_G_MIN || gSize_ > QLI_V2_FOLD_G_MAX,
+                    ReportHeadRatioError(opName_, qliV2Params_,
+                                         "The number of q heads divided by the number of k heads must be in [1, 64]"),
+                    return ge::GRAPH_FAILED);
     }
 
     return ge::GRAPH_SUCCESS;
@@ -1948,8 +1939,11 @@ ge::graphStatus QLIV2InfoParser::CheckDcpParams()
     OP_CHECK_IF(*qliV2Params_.returnValue != 1,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName_, "return_value", "DCP requires return_value=1"),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF((gSize_ != G_SIZE_LIMIT) && (gSize_ != G_SIZE_LIMIT_CANDIDATE_32),
-                ReportHeadRatioError(opName_, qliV2Params_, DCP_HEAD_RATIO_REASON), return ge::GRAPH_FAILED);
+    // g 泛化：arch22 上 DCP 的归并逻辑与 g 无关，放开到 [1,64]；A5 维持原 g∈{64,32} 限制
+    if (npuArch_ == NpuArch::DAV_3510 || npuArch_ == NpuArch::DAV_9201 || npuArch_ == NpuArch::DAV_9202) {
+        OP_CHECK_IF((gSize_ != G_SIZE_LIMIT) && (gSize_ != G_SIZE_LIMIT_CANDIDATE_32),
+                    ReportHeadRatioError(opName_, qliV2Params_, DCP_HEAD_RATIO_REASON), return ge::GRAPH_FAILED);
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -2003,19 +1997,22 @@ namespace {
 // ------------------fast 模板判定（仅 host tiling 使用）------------------
 constexpr uint64_t FAST_S1_TILE_ROWS = 384ULL;
 
+// 判定集核心已下沉共享头，与 AICPU 同判同式；本包装层保留 arch/return_value 前置。
 bool IsFastTemplateEligible(uint32_t gSize, DataLayout layoutQ, DataLayout layoutK, int32_t sparseMode,
-                            uint32_t cmpRatio, bool returnValue, bool isArch22, bool isInt8)
+                            uint32_t cmpRatio, bool returnValue, bool isArch22, bool isInt8,
+                            uint64_t s1TileUpperBound = 0U)
 {
-    const bool supportFastKeyLayout = (layoutK == DataLayout::TND) || (layoutK == DataLayout::PA_BBND);
-    return isArch22 && isInt8 && ((gSize == GSIZE_FAST_24) || (gSize == GSIZE_FAST_32)) &&
-           (layoutQ == DataLayout::TND) && supportFastKeyLayout && (sparseMode == SPARSE_MODE_LOWER) &&
-           (cmpRatio == 1U) && !returnValue;
+    return isArch22 && !returnValue &&
+           Qliv2IsFastTemplateEligible(gSize, layoutQ == DataLayout::TND,
+                                       (layoutK == DataLayout::TND) || (layoutK == DataLayout::PA_BBND), sparseMode,
+                                       cmpRatio, false, false, isInt8, s1TileUpperBound);
 }
 
+// fast 每 tile token 数（共享头单一真值 Qliv2FastS1Tile）
 // 每个 S1 tile 覆盖的 token 数：384 / gSize（gSize=24 -> 16，gSize=32 -> 12）
 uint64_t FastS1Tile(uint32_t gSize)
 {
-    return gSize == 0U ? 0ULL : FAST_S1_TILE_ROWS / static_cast<uint64_t>(gSize);
+    return static_cast<uint64_t>(Qliv2FastS1Tile(gSize));
 }
 
 // fast 模板 tile 总数的安全上界，仅用于 host 侧 workspace 预留（TND 每 batch 独立向上取整）
@@ -2029,54 +2026,43 @@ uint64_t FastTileCountUpper(uint64_t t1Size, uint32_t bSize, uint32_t gSize)
 }
 } // namespace
 
-// arch22 上，非 DCP、非 candidate 场景的 gSize 为 24/32 时走 fast，64 时走 slow；
 // 若 arch22 芯片集合扩展（见 DoTiling 中的 isArch22 判定），此处需同步
 ge::graphStatus QLIV2InfoParser::CheckTemplateCombinationSupport()
+// arch22 上，非 DCP、非 candidate 场景的 gSize 为 24/32 时走 fast，64 时走 slow；
 {
     if (npuArch_ != NpuArch::DAV_2201) {
         return ge::GRAPH_SUCCESS;
     }
     const bool candidateOn = (qliV2Params_.candidateTopkBlocks != nullptr) &&
                              (*qliV2Params_.candidateTopkBlocks != CANDIDATE_TOPK_BLOCKS_OFF);
+    // DCP 走 slow 模板；g 仅支持 64 或 32
     if (IsDcpRequested(qliV2Params_.dcpParams)) {
-        // DCP 走 slow 模板；g 仅支持 64 或 32
-        OP_CHECK_IF((gSize_ != G_SIZE_LIMIT) && (gSize_ != G_SIZE_LIMIT_CANDIDATE_32),
-                    ReportHeadRatioError(opName_, qliV2Params_, DCP_HEAD_RATIO_REASON), return ge::GRAPH_FAILED);
         return ge::GRAPH_SUCCESS;
     }
+    // candidate 开启时放行 g=32（块级候选形态 mBaseSize=4*g）；关闭态仍要求 g=64 或 fast 模板的 24/32
     if (candidateOn && gSize_ == G_SIZE_LIMIT_CANDIDATE_32) {
         // candidate 慢路径允许 g=32，不走 fast 模板的 TND/mask3/cmp1 约束（由 candidate 校验负责）
         return ge::GRAPH_SUCCESS;
     }
-    if ((gSize_ == GSIZE_FAST_24) || (gSize_ == GSIZE_FAST_32)) {
-        if (!IsFastTemplateEligible(static_cast<uint32_t>(gSize_), qLayout_, kLayout_, *qliV2Params_.sparseMode,
-                                    static_cast<uint32_t>(*qliV2Params_.cmpRatio), (*qliV2Params_.returnValue != 0),
-                                    true, inputQType_ == ge::DT_INT8)) {
-            const std::string reason =
-                "The q-to-k head ratio " + std::to_string(gSize_) +
-                " is only supported by the fast template, which requires q dtype int8, layout_q=TND, "
-                "layout_k=TND or PA_BBND, mask_mode=3, cmp_ratio=1 and return_value=0; got q dtype " +
-                QLIV2DataTypeToSerialString(inputQType_) + ", layout_q=" + qliV2Params_.layOutQuery +
-                ", layout_k=" + qliV2Params_.layOutKey + ", mask_mode=" + std::to_string(*qliV2Params_.sparseMode) +
-                ", cmp_ratio=" + std::to_string(*qliV2Params_.cmpRatio) +
-                ", return_value=" + std::to_string(*qliV2Params_.returnValue);
-            REPORT_PREDEFINED_ERR_MSG("EZ1009", (std::vector<const char*>{"opName", "reason"}),
-                                      (std::vector<const char*>{Ops::Base::GetOpInfo(opName_), reason.c_str()}));
-            OP_LOGE_WITHOUT_REPORT(opName_, "%s.", reason.c_str());
-            return ge::GRAPH_FAILED;
-        }
+    const bool fastEligible =
+        IsFastTemplateEligible(static_cast<uint32_t>(gSize_), qLayout_, kLayout_, *qliV2Params_.sparseMode,
+                               static_cast<uint32_t>(*qliV2Params_.cmpRatio), (*qliV2Params_.returnValue != 0), true,
+                               inputQType_ == ge::DT_INT8);
+    if (fastEligible) {
         // fast 模板不支持 TND Padding，seqused_q 传入不会被消费，直接拦截
-        OP_CHECK_IF(qliV2Params_.sequsedQ.tensor != nullptr,
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                        opName_, "seqused_q",
-                        "When gSize is 24/32 (fast template), TND Padding is not supported and seqused_q "
-                        "must not be provided"),
-                    return ge::GRAPH_FAILED);
-    } else if (gSize_ == static_cast<int64_t>(G_SIZE_LIMIT)) {
+        return ge::GRAPH_SUCCESS;
+    }
+    if ((gSize_ == GSIZE_FAST_24) || (gSize_ == GSIZE_FAST_32)) {
+        OP_LOGI(context_->GetNodeName(),
+                "gSize %ld does not meet the fast template eligibility, fall back to the generic template.", gSize_);
+        return ge::GRAPH_SUCCESS;
+    }
+    if (gSize_ == static_cast<int64_t>(G_SIZE_LIMIT)) {
         OP_CHECK_IF(kLayout_ != DataLayout::PA_BBND,
                     OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(opName_, "layout_k", qliV2Params_.layOutKey,
                                                            "layout_k must be PA_BBND when gSize is 64 on arch22"),
                     return ge::GRAPH_FAILED);
+        return ge::GRAPH_SUCCESS;
     }
     // 其余 gSize 已由 GetGSize 拦截，不会到达这里
     return ge::GRAPH_SUCCESS;
@@ -2095,11 +2081,11 @@ ge::graphStatus QuantLightningIndexerV2Tiling::DoTiling(QLIV2TilingInfo* tilingI
     // candidate（两级 TopK source 模式）优先走慢路径内核：candidate 开启时禁用 fast 模板
     const bool candidateOn = (tilingInfo->candidateTopkBlocks != CANDIDATE_TOPK_BLOCKS_OFF);
     // DCP 第一版只走 slow 内核（fast 模板无 DCP 可见前缀逻辑）
-    const bool fastTemplate =
-        !candidateOn && !tilingInfo->dcpEnable &&
-        IsFastTemplateEligible(tilingInfo->gSize, tilingInfo->inputQLayout, tilingInfo->inputKLayout,
-                               tilingInfo->sparseMode, tilingInfo->cmpRatio, tilingInfo->returnValue, isArch22,
-                               tilingInfo->inputQType == ge::DT_INT8);
+    const uint64_t fastTileUpper = FastTileCountUpper(tilingInfo->t1Size, tilingInfo->bSize, tilingInfo->gSize);
+    bool fastTemplate = !candidateOn && !tilingInfo->dcpEnable &&
+                        IsFastTemplateEligible(tilingInfo->gSize, tilingInfo->inputQLayout, tilingInfo->inputKLayout,
+                                               tilingInfo->sparseMode, tilingInfo->cmpRatio, tilingInfo->returnValue,
+                                               isArch22, tilingInfo->inputQType == ge::DT_INT8, fastTileUpper);
 
     // 一个 Mix group 含 1 个 AIC 与 2 个 AIV；与 kernel 侧 CrossCoreMessageId::AIV_COUNT_PER_GROUP 一致
     constexpr uint32_t FAST_AIV_PER_GROUP = 2U;
@@ -2109,6 +2095,8 @@ ge::graphStatus QuantLightningIndexerV2Tiling::DoTiling(QLIV2TilingInfo* tilingI
     uint64_t fastS1Tile = 0;
     uint64_t fastTileCountUpper = 0;
     uint64_t fastWorkspaceGroupStride = 0;
+    bool foldOn = false;
+    uint32_t foldS1Base = 0U;
     if (fastTemplate) {
         fastS1Tile = FastS1Tile(tilingInfo->gSize);
         fastTileCountUpper = FastTileCountUpper(tilingInfo->t1Size, tilingInfo->bSize, tilingInfo->gSize);
@@ -2183,12 +2171,10 @@ ge::graphStatus QuantLightningIndexerV2Tiling::DoTiling(QLIV2TilingInfo* tilingI
 
         // TND 的每个 batch 需要分别向上取整，maxTilePerGroup 取安全上界
         const uint64_t maxTilePerGroup = (fastTileCountUpper + fastTemplateAicNum - 1ULL) / fastTemplateAicNum;
+        // fast weight 行 stride（与 kernel 同式，见共享头）
         // 与 kernel 侧 QLIV2Fast 的 WEIGHT_ROW_STRIDE_N24 / WEIGHT_ROW_STRIDE(N32) 同步维护：
         // gSize=24 经 Gather 补齐后行 stride 为 40 个 half，gSize=32 行 stride 即 32
-        constexpr uint64_t FAST_WEIGHT_ROW_STRIDE_G24 = 40ULL;
-        constexpr uint64_t FAST_WEIGHT_ROW_STRIDE_G32 = 32ULL;
-        const uint64_t weightRowStride =
-            (tilingInfo->gSize == GSIZE_FAST_24) ? FAST_WEIGHT_ROW_STRIDE_G24 : FAST_WEIGHT_ROW_STRIDE_G32;
+        const uint64_t weightRowStride = Qliv2FastWeightRowStride(tilingInfo->gSize);
         const uint64_t weightTileBytes = fastS1Tile * weightRowStride * WEIGHT_ELEM_BYTES;
         const uint64_t weightWorkspaceBytes = maxTilePerGroup * weightTileBytes;
 
@@ -2208,12 +2194,21 @@ ge::graphStatus QuantLightningIndexerV2Tiling::DoTiling(QLIV2TilingInfo* tilingI
         workspaceSize += fastWorkspaceGroupStride * fastTemplateAicNum;
     } else {
         const bool kernelCandidateOn = tilingInfo->candidateTopkBlocks != CANDIDATE_TOPK_BLOCKS_OFF;
+        const bool legacySlow =
+            Qliv2IsLegacySlowPath(static_cast<uint32_t>(tilingInfo->gSize), kernelCandidateOn, tilingInfo->dcpEnable);
         // 与 kernel InitTilingData 对齐：candidate 或 DCP g=32 时限制为 4 行基本块（UB 预算）；
         // 其余 slow 场景按 M_BASE_SIZE=256 推导。
-        const bool kernelLimitS1Base =
-            kernelCandidateOn || (tilingInfo->dcpEnable && tilingInfo->gSize == G_SIZE_LIMIT_CANDIDATE_32);
+        foldOn = isArch22 && !legacySlow;
+        if (foldOn) {
+            const uint32_t topk = static_cast<uint32_t>(tilingInfo->sparseCount);
+            foldS1Base = CalcFoldS1Base(static_cast<uint32_t>(tilingInfo->gSize),
+                                        kernelCandidateOn || tilingInfo->dcpEnable, topk);
+        }
         const uint32_t kernelS1BaseSize =
-            kernelLimitS1Base ? S1_BASE_SIZE : (M_BASE_SIZE + tilingInfo->gSize - 1U) / tilingInfo->gSize;
+            foldOn ? foldS1Base :
+                     (kernelCandidateOn || (tilingInfo->dcpEnable && tilingInfo->gSize == G_SIZE_LIMIT_CANDIDATE_32) ?
+                          S1_BASE_SIZE :
+                          (M_BASE_SIZE + tilingInfo->gSize - 1U) / tilingInfo->gSize);
         const uint32_t kernelMBaseSize = kernelS1BaseSize * tilingInfo->gSize;
         uint32_t mm1ResSize = kernelS1BaseSize * S2_BASE_SIZE;
         workspaceSize += mm1ResSize * MM1_RES_ELEM_SIZE * DOUBLE_BUFFER * aicNum;
@@ -2221,8 +2216,11 @@ ge::graphStatus QuantLightningIndexerV2Tiling::DoTiling(QLIV2TilingInfo* tilingI
         // 每核 BLOCK_CUBE × mBaseSize × 2(双缓冲) × 2B。
         {
             constexpr uint32_t BLOCK_CUBE = 16;
+            const uint32_t gPad = foldOn ? (tilingInfo->gSize + BLOCK_CUBE - 1U) / BLOCK_CUBE * BLOCK_CUBE : 0U;
             uint64_t weightMemSize =
-                static_cast<uint64_t>(BLOCK_CUBE) * kernelMBaseSize * DOUBLE_BUFFER * sizeof(uint16_t);
+                foldOn ?
+                    static_cast<uint64_t>(kernelS1BaseSize) * gPad * BLOCK_CUBE * DOUBLE_BUFFER * sizeof(uint16_t) :
+                    static_cast<uint64_t>(BLOCK_CUBE) * kernelMBaseSize * DOUBLE_BUFFER * sizeof(uint16_t);
             workspaceSize += weightMemSize * aicNum;
         }
         // Decode流程(LD)需要Workspace大小
@@ -2274,6 +2272,9 @@ ge::graphStatus QuantLightningIndexerV2Tiling::DoTiling(QLIV2TilingInfo* tilingI
     // ---- fast 模板（arch22 g=24/32，candidate 关闭时生效）----
     tilingData_.set_fastUsedCoreNum(fastTemplate ? fastTemplateAicNum : 0U);
     tilingData_.set_fastWorkspaceGroupStride(fastTemplate ? fastWorkspaceGroupStride : 0ULL);
+    // ---- g 泛化折叠路径（arch22 slow 模板，非 legacy 场景）----
+    tilingData_.set_foldOn(foldOn ? 1U : 0U);
+    tilingData_.set_foldS1Base(foldOn ? foldS1Base : 0U);
     // ---- candidate（两级 TopK source 模式）----
     tilingData_.set_candidateTopkBlocks(tilingInfo->candidateTopkBlocks);
     tilingData_.set_cpWorld(tilingInfo->cpWorld);

@@ -21,8 +21,8 @@
 #include "opdev/tensor_view_utils.h"
 
 namespace {
-constexpr int64_t QUERY_HEAD_NUM_32 = 32;
-constexpr int64_t QUERY_HEAD_NUM_64 = 64;
+constexpr int64_t QUERY_HEAD_NUM_MIN = 1;
+constexpr int64_t QUERY_HEAD_NUM_MAX = 64;
 constexpr int64_t KEY_HEAD_NUM = 1;
 constexpr int64_t HEAD_DIM = 128;
 constexpr int64_t TOPK_MAX = 2048;
@@ -65,7 +65,7 @@ aclnnStatus aclnnQuantLightningIndexerV3MetadataGetWorkspaceSize(
         OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "Required input, output or executor argument is nullptr.");
         return ACLNN_ERR_PARAM_NULLPTR;
     }
-    if ((numHeadsQ != QUERY_HEAD_NUM_32 && numHeadsQ != QUERY_HEAD_NUM_64) || numHeadsK != KEY_HEAD_NUM ||
+    if ((numHeadsQ < QUERY_HEAD_NUM_MIN || numHeadsQ > QUERY_HEAD_NUM_MAX) || numHeadsK != KEY_HEAD_NUM ||
         headDim != HEAD_DIM || topk < 1 || topk > TOPK_MAX ||
         (quantMode != QUANT_MODE_INT8 && quantMode != QUANT_MODE_INT4) || batchSize < 0 ||
         batchSize == std::numeric_limits<int64_t>::max() || maxSeqlenQ < -1 || maxSeqlenK < -1 ||

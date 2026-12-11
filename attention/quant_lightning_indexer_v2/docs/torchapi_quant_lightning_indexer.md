@@ -227,16 +227,16 @@ cann_ops_transformer.quant_lightning_indexer(
   - topk取值范围当前仅支持[1, 2048]。
   - 当layout_k为TND时，不支持传入seqused_k。
   - 不支持output_idx_offset。
-  - num_heads_q支持64、32、24：num_heads_q为24/32时，要求layout_q为TND、layout_k为TND或PA_BBND、mask_mode为3、cmp_ratio为1、return_value为0，不满足时接口报错。
+  - num_heads_q支持[1, 64]，num_heads_k仅支持1。
   - 仅支持quant_mode = 2。
-  - query、key仅支持INT8，不支持float8_e4m3fn、HIfloat8和float4_e2m1。
-  - query_dequant_scale和key_dequant_scale支持FLOAT16，不支持FLOAT32和float8_e8m0。
-  - weights支持FLOAT16，不支持FLOAT32。
-  - layout_k支持PA_BBND、TND：num_heads_q为64时仅支持PA_BBND，必须传入seqused_k；num_heads_q为24/32时支持PA_BBND（必须传入seqused_k）或TND（必须传入cu_seqlens_k，不支持传入seqused_k）。
-  - cmp_ratio仅支持2的幂次方值：1/2/4/8/16/32/64/128；num_heads_q为24/32时仅支持1。
+  - query、key仅支持int8，不支持float8_e4m3fn、HIfloat8和float4_e2m1。
+  - query_dequant_scale和key_dequant_scale支持float16，不支持float32和float8_e8m0。
+  - weights支持float16，不支持float32。
+  - layout_k支持PA_BBND、TND：num_heads_q为64时仅支持PA_BBND；其余值PA_BBND与TND均可。PA_BBND需传入block_table与seqused_k；TND需传入cu_seqlens_k。
+  - cmp_ratio仅支持2的幂次方值：1/2/4/8/16/32/64/128。
   - 不支持return_value功能，不建议传入该参数。
   - 两级TopK候选源(source)模式在本系列产品上支持开启：`quant_lightning_indexer`同时传入`candidate_topk_blocks=2048`和`candidate_block_size=8`即开启（返回4元组）；开启时topk仅支持[1, 2048]；未传入候选参数时行为与既有版本完全一致（返回2元组）。
-  - num_heads_q为24/32暂不支持TND Padding功能：layout_q为TND时不支持传入seqused_q，传入时接口报错。
+  - layout_q为TND时seqused_q不被消费（按cu_seqlens_q全长计算），建议不传。
 <!-- end id7 -->
 <!-- npu="950" id5 -->
 - <term>Ascend 950PR&950DT系列产品</term>：

@@ -128,10 +128,16 @@ public:
 
     __aicore__ inline void Process()
     {
-        if (tilingData.gSize == QLIV2Fast::GSIZE_FAST_24) {
+        // g 泛化分发：24/32 走 legacy；其余走 KS=32/64 class（fold=384 恒定）
+        const uint32_t g = tilingData.gSize;
+        if (g == QLIV2Fast::GSIZE_FAST_24) {
             ProcessImpl<QLIV2Fast::GSIZE_FAST_24>();
-        } else {
+        } else if (g == QLIV2Fast::GSIZE_FAST_32) {
             ProcessImpl<QLIV2Fast::GSIZE_FAST_32>();
+        } else if (g <= 31U) {
+            ProcessImplClass<32>();
+        } else if (g <= 64U) {
+            ProcessImplClass<64>();
         }
     }
 
@@ -246,7 +252,6 @@ private:
         constexpr uint32_t rowBytes = static_cast<uint32_t>(N * sizeof(half));
         const uint32_t validBytes = static_cast<uint32_t>(validRows) * rowBytes;
 
-        // 不启用补齐：左/右补零数量与填充值参数在未启用时无效，恒取 0
         DataCopyPadExtParams<half> pad{false, 0, 0, 0};
         if constexpr (N == QLIV2Fast::GSIZE_FAST_32) {
             // N32 连续区整体搬运：1 个块，块长 validBytes 字节（validRows 行 × 行字节），无块间间隔
@@ -347,7 +352,6 @@ private:
         GlobalTensor<float> scoreRing = localWorkspace;
         GlobalTensor<half> scaledWeight = weightWorkspace[weightWorkspaceOffset / sizeof(half)];
 
-        // Score tile 以 SCORE_ROWS 为粒度扫描；TopK 队列至少覆盖 TOP_K 行
         const int paddedS2 = Max(CeilDiv(static_cast<int>(batchInfo.actualS2), SCORE_ROWS) * SCORE_ROWS, TOP_K);
         KeyLoadContext keyContext{keyGm,
                                   blockTableGm,
@@ -363,9 +367,7 @@ private:
 
         if ASCEND_IS_AIC {
             InitCubeEvents();
-            // key 尾块按 0 补齐
             SetLoadDataPaddingValue<int8_t>(0);
-            // 算子契约：INT32 的 QK 结果按固定 1/1024 反量化后转 FP16
             SetFixpipePreQuantFlag(HardwareConstants::QK_DEQUANT_SCALE_BITS);
 
             const int initialS1 = begin * s1Tile;
@@ -419,7 +421,6 @@ private:
                                            tile == begin);
                 }
             }
-            // 两个 AIV 都参与 mode 2 通知：Vec0 在 Weight 预处理完成后到达，Vec1 立即到达
             NotifyWeightReady();
             for (uint32_t tile = begin; tile < end; ++tile) {
                 const int tileS1 = static_cast<int>(tile) * s1Tile;
@@ -504,6 +505,239 @@ private:
                 BatchRunInfo batchInfo{batchIdx, actualS1, actualS2, queryPrefix, keyPrefix};
                 ProcessBatch<N>(batchInfo, static_cast<uint32_t>(intersectBegin - tilePrefix),
                                 static_cast<uint32_t>(intersectEnd - tilePrefix), localWorkspace, weightWorkspace);
+            }
+            tilePrefix = batchTileEnd;
+            queryPrefix = queryEnd;
+            keyPrefix = nextKeyPrefix;
+        }
+    }
+
+    // ==================== g 泛化 class 路径（KS=32/64，虚拟 K 行零填充） ====================
+
+    // class 路径 weight 预处理：W⊙qScale 写入 [s1Tile, KS] padded 布局（行内与尾行精确零）
+    template <int KS>
+    __aicore__ inline void PrepareScaledWeightClass(uint64_t tokenPrefix, int tile, int validRows,
+                                                    const GlobalTensor<half>& outputGm)
+    {
+        using Config = QLIV2Fast::FastClassConfig<KS>;
+        constexpr int s1Tile = Config::S1_TILE;
+        const int g = static_cast<int>(tilingData.gSize);
+        const int qHeadNum = static_cast<int>(tilingData.n2Size) * g;
+        const uint64_t sourceOffset = (tokenPrefix + static_cast<uint64_t>(tile) * s1Tile) * qHeadNum;
+
+        LocalTensor<half> weightUb(TPosition::VECCALC, WeightPreprocessUbLayout::WEIGHT_BASE,
+                                   WeightPreprocessUbLayout::INPUT_CAPACITY_ELEMENTS);
+        LocalTensor<half> scaleUb(TPosition::VECCALC, WeightPreprocessUbLayout::SCALE_BASE,
+                                  WeightPreprocessUbLayout::INPUT_CAPACITY_ELEMENTS);
+        LocalTensor<half> productUb(TPosition::VECCALC, WeightPreprocessUbLayout::PRODUCT_BASE,
+                                    WeightPreprocessUbLayout::PRODUCT_CAPACITY_ELEMENTS);
+
+        // 不启用补齐：左/右补零数量与填充值参数在未启用时无效，恒取 0
+        DataCopyPadExtParams<half> pad{false, 0, 0, 0};
+        // 按 [s1Tile, KS] 间距 staging（行基址 32B 对齐，避免 g<16 的 VEC UB 非对齐）
+        const uint32_t rowBytes = static_cast<uint32_t>(g * static_cast<int>(sizeof(half)));
+        DataCopyExtParams rowIn;
+        rowIn.blockCount = 1;
+        rowIn.blockLen = rowBytes;
+        rowIn.srcStride = 0;
+        rowIn.dstStride = 0;
+        rowIn.rsv = 0;
+        for (int row = 0; row < validRows; ++row) {
+            const uint64_t rowSrc = sourceOffset + static_cast<uint64_t>(row) * qHeadNum;
+            DataCopyPad(weightUb[row * KS], weightsGm[rowSrc], rowIn, pad);
+            DataCopyPad(scaleUb[row * KS], queryScaleGm[rowSrc], rowIn, pad);
+        }
+        SetFlag<HardEvent::MTE2_V>(EVENT_ID2);
+        WaitFlag<HardEvent::MTE2_V>(EVENT_ID2);
+        // productUb 按 padded 布局构建（整块零 + 逐行 Mul 覆盖），单次对齐写出
+        Duplicate(productUb, static_cast<half>(0.0f), s1Tile * KS);
+        PipeBarrier<PIPE_V>();
+        for (int row = 0; row < validRows; ++row) {
+            Mul(productUb[row * KS], weightUb[row * KS], scaleUb[row * KS], g);
+        }
+        PipeBarrier<PIPE_V>();
+        SetFlag<HardEvent::V_MTE2>(EVENT_ID2);
+        WaitFlag<HardEvent::V_MTE2>(EVENT_ID2);
+        SetFlag<HardEvent::V_MTE3>(EVENT_ID2);
+        WaitFlag<HardEvent::V_MTE3>(EVENT_ID2);
+        DataCopy(outputGm, productUb, s1Tile * KS);
+        SetFlag<HardEvent::MTE3_V>(EVENT_ID2);
+        WaitFlag<HardEvent::MTE3_V>(EVENT_ID2);
+    }
+
+    template <int KS>
+    __aicore__ inline void ProcessBatchClass(const BatchRunInfo& batchInfo, uint32_t begin, uint32_t end,
+                                             const GlobalTensor<float>& localWorkspace,
+                                             const GlobalTensor<half>& weightWorkspace)
+    {
+        using namespace QLIV2Fast;
+        using Config = FastClassConfig<KS>;
+        constexpr int s1Tile = Config::S1_TILE;
+        constexpr int sequences = Config::SEQUENCES;
+        constexpr uint64_t weightWorkspaceOffset = Config::GROUP_WORKSPACE_BYTES;
+        constexpr uint32_t weightTileElements = s1Tile * Config::WEIGHT_ROW_STRIDE;
+        const uint32_t g = tilingData.gSize;
+
+        GlobalTensor<int8_t> batchQuery = queryGm[batchInfo.queryTokenPrefix * tilingData.n2Size * g * D_SIZE];
+        GlobalTensor<uint32_t> output =
+            indiceOutGm[batchInfo.queryTokenPrefix * tilingData.n2Size * tilingData.sparseCount];
+        GlobalTensor<float> scoreRing = localWorkspace;
+        GlobalTensor<half> scaledWeight = weightWorkspace[weightWorkspaceOffset / sizeof(half)];
+
+        const int paddedS2 = Max(CeilDiv(static_cast<int>(batchInfo.actualS2), SCORE_ROWS) * SCORE_ROWS, TOP_K);
+        KeyLoadContext keyContext{keyGm,
+                                  blockTableGm,
+                                  batchInfo.keyTokenPrefix,
+                                  static_cast<uint64_t>(tilingData.kCacheStride),
+                                  batchInfo.batchIdx,
+                                  HardwareConstants::KEY_N2_INDEX,
+                                  static_cast<uint32_t>(tilingData.n2Size),
+                                  static_cast<uint32_t>(tilingData.blockSize),
+                                  static_cast<uint32_t>(tilingData.maxBlockNumPerBatch),
+                                  batchInfo.actualS2,
+                                  PAGE_ATTENTION};
+
+        if ASCEND_IS_AIC {
+            InitCubeEvents();
+            // key 尾块按 0 补齐
+            SetLoadDataPaddingValue<int8_t>(0);
+            // 算子契约：INT32 的 QK 结果按固定 1/1024 反量化后转 FP16
+            SetFixpipePreQuantFlag(HardwareConstants::QK_DEQUANT_SCALE_BITS);
+
+            const int initialS1 = begin * s1Tile;
+            int initialValid = Min(static_cast<int>(batchInfo.actualS1) - initialS1, s1Tile);
+            // 逻辑 K tile 0/1/2/3 初始占用物理 L1 槽 0/2/1/3，与静态乒乓流水对应
+            LoadKeyToL1<CubePipelineConstants::PHYSICAL_KEY_SLOT_0>(keyContext, CubePipelineConstants::KEY_TILE_0);
+            LoadQueryToL1Class<KS>(batchQuery, begin, initialValid, g);
+            CrossCoreWaitFlag<CrossCoreMessageId::MODE, PIPE_S>(CrossCoreMessageId::SCORE_FREE_OR_WEIGHT_READY);
+            LoadWeightToL1Class<KS>(scaledWeight, CubePipelineConstants::KEY_TILE_0, initialValid, true);
+            LoadKeyToL1<CubePipelineConstants::PHYSICAL_KEY_SLOT_2>(keyContext, CubePipelineConstants::KEY_TILE_1);
+            LoadKeyToL1<CubePipelineConstants::PHYSICAL_KEY_SLOT_1>(keyContext, CubePipelineConstants::KEY_TILE_2);
+            LoadKeyToL1<CubePipelineConstants::PHYSICAL_KEY_SLOT_3>(keyContext, CubePipelineConstants::KEY_TILE_3);
+            ActivateQueryWeight();
+            PrefetchKeyToL0A<CubePipelineConstants::PHYSICAL_KEY_SLOT_0, CubePipelineConstants::KEY_L0_PING>();
+
+            int scoreHead = 0;
+            int scoreFreeWaits = 0;
+            for (uint32_t tile = begin; tile + 1 < end; ++tile) {
+                const int nextS1 = static_cast<int>(tile + 1) * s1Tile;
+                int nextValid = Min(static_cast<int>(batchInfo.actualS1) - nextS1, s1Tile);
+                LoadQueryToL1Class<KS>(batchQuery, tile + 1, nextValid, g);
+                LoadWeightToL1Class<KS>(scaledWeight, tile + 1 - begin, nextValid, false);
+                ProcessS1Tile<true>(keyContext, paddedS2, scoreRing, scoreHead, scoreFreeWaits);
+                ReleaseQueryWeight();
+                ActivateQueryWeight();
+            }
+            ProcessS1Tile<false>(keyContext, paddedS2, scoreRing, scoreHead, scoreFreeWaits);
+            ReleaseQueryWeight();
+            DrainScoreSlots(scoreHead, scoreFreeWaits);
+            CrossCoreWaitFlag<CrossCoreMessageId::MODE, PIPE_S>(CrossCoreMessageId::VECTOR_DONE);
+            NotifyCubeRelease();
+            FinalizeCubeEvents();
+        }
+
+        if ASCEND_IS_AIV {
+            SetAtomicNone();
+            SetMaskNorm();
+            ResetMask();
+
+            const int subblock = static_cast<int>(GetSubBlockIdx());
+            GlobalTensor<float> topkWorkspace =
+                localWorkspace[(SCORE_RING_BYTES + subblock * Config::TOPK_WORKSPACE_BYTES_PER_AIV) / sizeof(float)];
+            int scoreTail = 0;
+            if (subblock == 0) {
+                for (uint32_t tile = begin; tile < end; ++tile) {
+                    const int tileS1 = static_cast<int>(tile) * s1Tile;
+                    int tileValidRows = Min(static_cast<int>(batchInfo.actualS1) - tileS1, s1Tile);
+                    PrepareScaledWeightClass<KS>(
+                        batchInfo.queryTokenPrefix, tile, tileValidRows,
+                        scaledWeight[static_cast<uint64_t>(tile - begin) * weightTileElements]);
+                }
+            }
+            // 两个 AIV 都参与 mode 2 通知：Vec0 在 Weight 预处理完成后到达，Vec1 立即到达
+            NotifyWeightReady();
+            for (uint32_t tile = begin; tile < end; ++tile) {
+                const int tileS1 = static_cast<int>(tile) * s1Tile;
+                int tileValidRows = Min(static_cast<int>(batchInfo.actualS1) - tileS1, s1Tile);
+                int validRows =
+                    Max(0, Min(static_cast<int>(batchInfo.actualS1) - tileS1 - subblock * sequences, sequences));
+                VectorPostContext postContext{keyScaleGm,
+                                              blockTableGm,
+                                              batchInfo.keyTokenPrefix,
+                                              static_cast<uint64_t>(tilingData.kScaleStride),
+                                              batchInfo.batchIdx,
+                                              HardwareConstants::KEY_N2_INDEX,
+                                              static_cast<uint32_t>(tilingData.n2Size),
+                                              static_cast<uint32_t>(tilingData.blockSize),
+                                              static_cast<uint32_t>(tilingData.maxBlockNumPerBatch),
+                                              batchInfo.actualS1,
+                                              batchInfo.actualS2,
+                                              static_cast<uint32_t>(tileS1),
+                                              static_cast<uint32_t>(tileValidRows),
+                                              static_cast<uint32_t>(subblock),
+                                              PAGE_ATTENTION,
+                                              tilingData.sparseMode == SPARSE_MODE_LOWER};
+                // Score tile 以 SCORE_ROWS 为粒度扫描；TopK 队列至少覆盖 TOP_K 行
+                RunVectorTopk<Config::VEC_TEMPLATE_N>(
+                    scoreRing,
+                    output[static_cast<uint64_t>(tileS1) * tilingData.sparseCount +
+                           static_cast<uint64_t>(subblock * sequences) * tilingData.sparseCount],
+                    topkWorkspace, paddedS2, static_cast<int>(tilingData.sparseCount), validRows, subblock, scoreTail,
+                    postContext);
+            }
+            PipeBarrier<PIPE_MTE3>();
+            if (scoreTail % SCORE_SYNC_PERIOD != 0) {
+                NotifyScoreFree();
+            }
+            NotifyVectorDone();
+            CrossCoreWaitFlag<CrossCoreMessageId::MODE, PIPE_S>(CrossCoreMessageId::CUBE_RELEASE);
+        }
+    }
+
+    template <int KS>
+    __aicore__ inline void ProcessImplClass()
+    {
+        using namespace QLIV2Fast;
+        using Config = FastClassConfig<KS>;
+        const uint64_t s1Tile = Config::S1_TILE;
+
+        if ((splitCore.coreEnable == 0U) || (splitCore.tileBegin >= splitCore.tileEnd)) {
+            return;
+        }
+        const GlobalTensor<int32_t>& actualSeqLengthsQGm = actualSeqLengthsGmQ;
+        const GlobalTensor<int32_t>& actualSeqLengthsKGm = actualSeqLengthsGm;
+        const uint32_t physicalT1 = static_cast<uint32_t>(actualSeqLengthsQGm.GetValue(tilingData.bSize));
+
+        const uint64_t groupBegin = splitCore.tileBegin;
+        const uint64_t groupEnd = splitCore.tileEnd;
+        const uint64_t groupByteOffset = static_cast<uint64_t>(groupIndex) * tilingData.workspaceGroupStride;
+        GlobalTensor<float> localWorkspace = workspaceFp32Gm[groupByteOffset / sizeof(float)];
+        GlobalTensor<half> weightWorkspace = workspaceFp16Gm[groupByteOffset / sizeof(half)];
+
+        uint64_t tilePrefix = 0;
+        uint32_t queryPrefix = 0;
+        uint32_t keyPrefix = 0;
+        for (uint32_t batchIdx = 0; (batchIdx < tilingData.bSize) && (tilePrefix < groupEnd); ++batchIdx) {
+            const uint32_t queryEnd = ReadAccumSeqEnd(actualSeqLengthsQGm, batchIdx, queryPrefix, physicalT1);
+            const uint32_t actualS1 = queryEnd - queryPrefix;
+            const uint64_t batchTileCount = (static_cast<uint64_t>(actualS1) + s1Tile - 1) / s1Tile;
+            const uint64_t batchTileEnd = tilePrefix + batchTileCount;
+
+            uint32_t actualS2 = ReadClampedSequenceLength(actualSeqLengthsKGm, batchIdx, tilingData.s2Size);
+            uint32_t nextKeyPrefix = keyPrefix;
+            if constexpr (K_LAYOUT_T == LI_LAYOUT::TND) {
+                const uint32_t keyEnd = ReadAccumSeqEnd(actualSeqLengthsKGm, batchIdx, keyPrefix, tilingData.s2Size);
+                actualS2 = keyEnd - keyPrefix;
+                nextKeyPrefix = keyEnd;
+            }
+
+            const uint64_t intersectBegin = Max(groupBegin, tilePrefix);
+            const uint64_t intersectEnd = Min(groupEnd, batchTileEnd);
+            if (intersectBegin < intersectEnd) {
+                BatchRunInfo batchInfo{batchIdx, actualS1, actualS2, queryPrefix, keyPrefix};
+                ProcessBatchClass<KS>(batchInfo, static_cast<uint32_t>(intersectBegin - tilePrefix),
+                                      static_cast<uint32_t>(intersectEnd - tilePrefix), localWorkspace,
+                                      weightWorkspace);
             }
             tilePrefix = batchTileEnd;
             queryPrefix = queryEnd;

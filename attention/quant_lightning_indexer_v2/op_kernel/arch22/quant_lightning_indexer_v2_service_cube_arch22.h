@@ -102,6 +102,9 @@ public:
     static constexpr uint64_t S1G_BASIC_BLOCK_L0 = 128;
     static constexpr uint64_t S2_BASIC_BLOCK_L0 = 128;
 
+    // ----------------g 泛化折叠路径（foldOn）常量----------------
+    static constexpr uint64_t FOLD_C_ROW_STRIDE = S2_BASIC_BLOCK_L0 * BLOCK_CUBE;
+
     static constexpr uint64_t QUERY_BUFFER_OFFSET = S1G_BASIC_BLOCK_L1 * D_BASIC_BLOCK;
     static constexpr uint64_t SL1_BUFFER_OFFSET = S1G_BASIC_BLOCK_L0 * S2_BASIC_BLOCK_L0;
     static constexpr uint64_t KEY_BUFFER_OFFSET = S2_BASIC_BLOCK_L0 * D_BASIC_BLOCK;
@@ -115,6 +118,16 @@ public:
     static constexpr uint64_t L0C_BUFFER_OFFSET = 64 * 256;
 
 private:
+    // 折叠路径 S 读窗终点：(rowCnt-1)*g+gPad，16 对齐时退化 s1g
+    __aicore__ inline uint64_t FoldReadWindowEnd(uint64_t s1gL0RealSize) const
+    {
+        if (constInfo_.foldOn == 0U || s1gL0RealSize == 0U || constInfo_.gSize == 0U) {
+            return s1gL0RealSize;
+        }
+        const uint64_t rowCnt = CeilDiv(s1gL0RealSize, static_cast<uint64_t>(constInfo_.gSize));
+        return (rowCnt - 1U) * static_cast<uint64_t>(constInfo_.gSize) + static_cast<uint64_t>(constInfo_.foldPad);
+    }
+
     // Nd2Nz 的 dValue/srcDValue 按物理字节计：int4b_t 为逻辑元素数/2，其余为逻辑元素数
     __aicore__ inline uint64_t GetNd2NzPhysD() const
     {
@@ -142,7 +155,7 @@ private:
     __aicore__ inline void KeyNd2Nz(uint64_t s2L1RealSize, const MmInfo& mmInfo, const QLIV2Common::RunInfo& runInfo);
     __aicore__ inline void FixpSToL1(uint64_t s1gL0RealSize, uint64_t s2L0RealSize);
     __aicore__ inline void LoadSToL0b(uint64_t s1gL1RealSize, uint64_t s2L0RealSize, uint64_t sL1SlotIdx,
-                                      int64_t mStartPt, uint64_t sSlot);
+                                      int64_t mStartPt, uint64_t sSlot, uint64_t mExtension);
     __aicore__ inline void LoadWeightToL0a(uint64_t l1ElemOffset, uint64_t l0aHalfOffset);
     __aicore__ inline void LoadAllWeightRowsToL0a();
     __aicore__ inline void ComputeWs(uint64_t s1gL0RealSize, uint64_t s2L0RealSize, int64_t s1gOffset, uint64_t wRowIdx,
@@ -240,12 +253,39 @@ __aicore__ inline void QLIV2Matmul<QLIV2T>::ProcessWs(uint64_t s1gL0RealSize, ui
                                                       const MmInfo& mmInfo, const QLIV2Common::RunInfo& runInfo)
 {
     WaitFlag<HardEvent::FIX_M>(FIX_M_EVENT + (l0cBufIdx_ % DOUBLE_BUF_NUM));
-    if constexpr (IS_INT4_QUANT) {
+    if (constInfo_.foldOn != 0U) {
+        if constexpr (IS_INT4_QUANT) {
+            for (int64_t s1gOffset = 0; s1gOffset < s1gL0RealSize; s1gOffset += constInfo_.gSize) {
+                WaitFlag<HardEvent::M_MTE1>(WS_M_MTE1_EVENT);
+                LoadSToL0b(s1gL0RealSize, mmInfo.s2L0RealSize, sL1SlotIdx, s1gOffset, 0, constInfo_.foldPad);
+                LoadWeightToL0a(
+                    static_cast<uint64_t>(s1gOffset + s1gL1Offset) / constInfo_.gSize * constInfo_.foldPad * BLOCK_CUBE,
+                    L0AB_BUFFER_OFFSET_WS_HALF);
+                ComputeWs(s1gL0RealSize, mmInfo.s2L0RealSize, s1gOffset, 0, 0);
+                SetFlag<HardEvent::M_MTE1>(WS_M_MTE1_EVENT);
+            }
+        } else {
+            const uint64_t avoidSlot = (mmInfo.s2L0LoopId + 1) % K_L0B_SLOT_NUM;
+            uint64_t wRowIdx = static_cast<uint64_t>(s1gL1Offset / static_cast<int64_t>(constInfo_.gSize));
+            for (int64_t s1gOffset = 0; s1gOffset < s1gL0RealSize; s1gOffset += constInfo_.gSize) {
+                uint64_t sSlot = sL0BufIdx_ % S_L0B_SLOT_NUM;
+                if (sSlot == avoidSlot) {
+                    sSlot = (sSlot + 1) % S_L0B_SLOT_NUM;
+                }
+                WaitFlag<HardEvent::M_MTE1>(M_MTE1_EVENT + sSlot);
+                LoadSToL0b(s1gL0RealSize, mmInfo.s2L0RealSize, sL1SlotIdx, s1gOffset, sSlot, constInfo_.foldPad);
+                ComputeWs(s1gL0RealSize, mmInfo.s2L0RealSize, s1gOffset, wRowIdx, sSlot);
+                ++wRowIdx;
+                SetFlag<HardEvent::M_MTE1>(M_MTE1_EVENT + sSlot);
+                sL0BufIdx_ = sSlot + 1;
+            }
+        }
+    } else if constexpr (IS_INT4_QUANT) {
         // int4：沿用 master 的 WS 固定区（L0A/L0B 的 48KB 起 16KB）+ 单一复用守卫。
         for (int64_t s1gOffset = 0; s1gOffset < s1gL0RealSize; s1gOffset += constInfo_.gSize) {
             // WS 固定区复用保护（首由 Alloc 初始 Set 放行）
             WaitFlag<HardEvent::M_MTE1>(WS_M_MTE1_EVENT);
-            LoadSToL0b(s1gL0RealSize, mmInfo.s2L0RealSize, sL1SlotIdx, s1gOffset, 0);
+            LoadSToL0b(s1gL0RealSize, mmInfo.s2L0RealSize, sL1SlotIdx, s1gOffset, 0, constInfo_.gSize);
             LoadWeightToL0a((s1gOffset + s1gL1Offset) * BLOCK_CUBE, L0AB_BUFFER_OFFSET_WS_HALF);
 
             ComputeWs(s1gL0RealSize, mmInfo.s2L0RealSize, s1gOffset, 0, 0);
@@ -265,7 +305,7 @@ __aicore__ inline void QLIV2Matmul<QLIV2T>::ProcessWs(uint64_t s1gL0RealSize, ui
                 sSlot = (sSlot + 1) % S_L0B_SLOT_NUM;
             }
             WaitFlag<HardEvent::M_MTE1>(M_MTE1_EVENT + sSlot);
-            LoadSToL0b(s1gL0RealSize, mmInfo.s2L0RealSize, sL1SlotIdx, s1gOffset, sSlot);
+            LoadSToL0b(s1gL0RealSize, mmInfo.s2L0RealSize, sL1SlotIdx, s1gOffset, sSlot, constInfo_.gSize);
             ComputeWs(s1gL0RealSize, mmInfo.s2L0RealSize, s1gOffset, wRowIdx, sSlot);
             ++wRowIdx;
             SetFlag<HardEvent::M_MTE1>(M_MTE1_EVENT + sSlot);
@@ -594,9 +634,18 @@ __aicore__ inline void QLIV2Matmul<QLIV2T>::WeightDmaCopy(uint64_t s1gL1RealSize
 {
     DataCopyParams copyInParams;
     copyInParams.blockCount = 1;
-    copyInParams.blockLen = s1gL1RealSize;
     copyInParams.srcStride = 0;
     copyInParams.dstStride = 0;
+    if (constInfo_.foldOn != 0U) {
+        // 折叠路径：GM workspace 为 [s1Base*gPad, 16 half] 广播布局，双缓冲
+        const uint64_t rowCnt = CeilDiv(s1gL1RealSize, constInfo_.gSize);
+        copyInParams.blockLen = rowCnt * constInfo_.foldPad;
+        DataCopy(weightL1_[((qwL1Mte2BufIdx_ % DOUBLE_BUF_NUM)) * WEIGHT_BUFFER_OFFSET],
+                 weightGm_[runInfo.loop % DOUBLE_BUF_NUM * constInfo_.s1BaseSize * constInfo_.foldPad * BLOCK_CUBE],
+                 copyInParams);
+        return;
+    }
+    copyInParams.blockLen = s1gL1RealSize;
     DataCopy(weightL1_[((qwL1Mte2BufIdx_ % DOUBLE_BUF_NUM)) * WEIGHT_BUFFER_OFFSET],
              weightGm_[runInfo.loop % DOUBLE_BUF_NUM * BLOCK_CUBE * constInfo_.mBaseSize], copyInParams);
 }
@@ -636,8 +685,8 @@ __aicore__ inline void QLIV2Matmul<QLIV2T>::LoadQueryToL0a(uint64_t s1gL1Offset,
     loadData3DParams.padList[3] = 255; // 尾部数据不影响滑窗的结果
 
     // SetLoadToA0Params
-    loadData3DParams.mExtension = CeilAlign(s1gL0RealSize, BLOCK_CUBE); // M height维度目的
-    loadData3DParams.kExtension = constInfo_.headDim;                   // K   width维度目的
+    loadData3DParams.mExtension = CeilAlign(FoldReadWindowEnd(s1gL0RealSize), BLOCK_CUBE); // M height维度目的
+    loadData3DParams.kExtension = constInfo_.headDim;                                      // K   width维度目的
     loadData3DParams.mStartPt = s1gL1Offset;
     loadData3DParams.kStartPt = 0;
     loadData3DParams.strideW = 1;
@@ -659,7 +708,8 @@ __aicore__ inline void QLIV2Matmul<QLIV2T>::LoadQueryToL0a(uint64_t s1gL1Offset,
 // s1, g, s2  -->  2 * 64* 128
 template <typename QLIV2T>
 __aicore__ inline void QLIV2Matmul<QLIV2T>::LoadSToL0b(uint64_t s1gL1RealSize, uint64_t s2L0RealSize,
-                                                       uint64_t sL1SlotIdx, int64_t mStartPt, uint64_t sSlot)
+                                                       uint64_t sL1SlotIdx, int64_t mStartPt, uint64_t sSlot,
+                                                       uint64_t mExtension)
 {
     LoadData3DParamsV2<half> loadData3DParams;
     // SetFmatrixParams
@@ -673,7 +723,7 @@ __aicore__ inline void QLIV2Matmul<QLIV2T>::LoadSToL0b(uint64_t s1gL1RealSize, u
     loadData3DParams.padList[3] = 255; // 尾部数据不影响滑窗的结果
 
     // SetLoadToA0Params
-    loadData3DParams.mExtension = constInfo_.gSize;                    // M height维度目的
+    loadData3DParams.mExtension = mExtension;                          // M height维度目的（B 的 K 行数）
     loadData3DParams.kExtension = CeilAlign(s2L0RealSize, BLOCK_CUBE); // K   width维度目的
     loadData3DParams.kStartPt = 0;
     loadData3DParams.strideW = 1;
@@ -717,6 +767,15 @@ __aicore__ inline void QLIV2Matmul<QLIV2T>::LoadWeightToL0a(uint64_t l1ElemOffse
 template <typename QLIV2T>
 __aicore__ inline void QLIV2Matmul<QLIV2T>::LoadAllWeightRowsToL0a()
 {
+    if (constInfo_.foldOn != 0U) {
+        // 折叠路径：装载 [16, gPad] W 常驻行，行 stride gPad*16（padded 布局）
+        const uint64_t s1Rows = constInfo_.mBaseSize / constInfo_.gSize; // s1Base
+        for (uint64_t j = 0; j < s1Rows; j++) {
+            LoadWeightToL0a(j * constInfo_.foldPad * BLOCK_CUBE,
+                            W_SLOT_HALF_BASE + j * constInfo_.foldPad * BLOCK_CUBE);
+        }
+        return;
+    }
     for (uint64_t j = 0; j < (S1G_BASIC_BLOCK_L0 * 2 / constInfo_.gSize); j++) {
         LoadWeightToL0a(j * constInfo_.gSize * BLOCK_CUBE, W_SLOT_HALF_BASE + j * W_ROW_STRIDE_HALF);
     }
@@ -738,6 +797,7 @@ __aicore__ inline void QLIV2Matmul<QLIV2T>::LoadKeyToL0b(uint64_t s2L0RealSize, 
 }
 
 // A: s1,g,1(16) B: s1,g,s2  C: s1, 1(16), s2
+// 折叠路径：A=[16, gPad]（W 零填充）、B=[gPad, s2]，k=gPad；legacy：k=gSize、C 行距 g*128
 template <typename QLIV2T>
 __aicore__ inline void QLIV2Matmul<QLIV2T>::ComputeWs(uint64_t s1gL0RealSize, uint64_t s2L0RealSize, int64_t s1gOffset,
                                                       uint64_t wRowIdx, uint64_t sSlot)
@@ -747,18 +807,20 @@ __aicore__ inline void QLIV2Matmul<QLIV2T>::ComputeWs(uint64_t s1gL0RealSize, ui
     MmadParams mmadParams;
     mmadParams.m = BLOCK_CUBE;
     mmadParams.n = s2L0RealSize;
-    mmadParams.k = constInfo_.gSize;
+    mmadParams.k = constInfo_.foldOn != 0U ? constInfo_.foldPad : constInfo_.gSize;
     mmadParams.cmatrixInitVal = true;
     mmadParams.cmatrixSource = false;
+    const uint64_t cRowOffset = (constInfo_.foldOn != 0U) ?
+                                    static_cast<uint64_t>(s1gOffset) / constInfo_.gSize * FOLD_C_ROW_STRIDE :
+                                    static_cast<uint64_t>(s1gOffset) * S2_BASIC_BLOCK_L0;
     if constexpr (IS_INT4_QUANT) {
-        Mmad(cL0_.template ReinterpretCast<float>()[((l0cBufIdx_ % DOUBLE_BUF_NUM)) * L0C_BUFFER_OFFSET +
-                                                    s1gOffset * S2_BASIC_BLOCK_L0],
+        Mmad(cL0_.template ReinterpretCast<float>()[((l0cBufIdx_ % DOUBLE_BUF_NUM)) * L0C_BUFFER_OFFSET + cRowOffset],
              l0a_.template ReinterpretCast<half>()[L0AB_BUFFER_OFFSET_WS_HALF],
              l0b_.template ReinterpretCast<half>()[L0AB_BUFFER_OFFSET_WS_HALF], mmadParams);
     } else {
-        Mmad(cL0_.template ReinterpretCast<float>()[((l0cBufIdx_ % DOUBLE_BUF_NUM)) * L0C_BUFFER_OFFSET +
-                                                    s1gOffset * S2_BASIC_BLOCK_L0],
-             l0a_.template ReinterpretCast<half>()[W_SLOT_HALF_BASE + wRowIdx * W_ROW_STRIDE_HALF],
+        const uint64_t wRowStride = constInfo_.foldOn != 0U ? constInfo_.foldPad * BLOCK_CUBE : W_ROW_STRIDE_HALF;
+        Mmad(cL0_.template ReinterpretCast<float>()[((l0cBufIdx_ % DOUBLE_BUF_NUM)) * L0C_BUFFER_OFFSET + cRowOffset],
+             l0a_.template ReinterpretCast<half>()[W_SLOT_HALF_BASE + wRowIdx * wRowStride],
              l0b_.template ReinterpretCast<half>()[sSlot * L0AB_BUFFER_OFFSET_FP16_16K], mmadParams);
     }
 }
@@ -771,7 +833,7 @@ __aicore__ inline void QLIV2Matmul<QLIV2T>::ComputeQk(uint64_t s1gL0RealSize, ui
     WaitFlag<HardEvent::MTE1_M>(MTE1_M_EVENT);
 
     MmadParams mmadParams;
-    mmadParams.m = CeilAlign(s1gL0RealSize, BLOCK_CUBE);
+    mmadParams.m = CeilAlign(FoldReadWindowEnd(s1gL0RealSize), BLOCK_CUBE);
     mmadParams.n = s2L0RealSize;
     mmadParams.k = constInfo_.headDim;
     mmadParams.cmatrixInitVal = true;
@@ -789,7 +851,7 @@ __aicore__ inline void QLIV2Matmul<QLIV2T>::FixpSToL1(uint64_t s1gL0RealSize, ui
     SetFlag<HardEvent::M_FIX>(M_FIX_EVENT);
     WaitFlag<HardEvent::M_FIX>(M_FIX_EVENT);
     DataCopyCO12DstParams params;
-    params.mSize = CeilAlign(s1gL0RealSize, BLOCK_CUBE);
+    params.mSize = CeilAlign(FoldReadWindowEnd(s1gL0RealSize), BLOCK_CUBE);
     params.nSize = CeilAlign(s2L0RealSize, BLOCK_CUBE);
     params.dstStride = S1G_BASIC_BLOCK_L0;
     params.srcStride = params.mSize;
@@ -819,8 +881,11 @@ __aicore__ inline void QLIV2Matmul<QLIV2T>::FixpResToGm(uint64_t s1L0RealCount, 
     intriParams.quantPre = QuantMode_t::NoQuant;
     intriParams.nz2ndEn = true;
     intriParams.reluPre = 0;
-    AscendC::SetFixpipeNz2ndFlag(s1L0RealCount, CeilDiv(constInfo_.gSize, BLOCK_CUBE) * S2_BASIC_BLOCK_L0 / BLOCK_CUBE,
-                                 2048);
+    // nz2nd 源距：legacy 为 g*128 fp32，折叠恒 FOLD_C_ROW_STRIDE（srcNdStride 单位 1KB）
+    const uint64_t srcNdStride = (constInfo_.foldOn != 0U) ?
+                                     (FOLD_C_ROW_STRIDE * sizeof(float) / 1024) :
+                                     (CeilDiv(constInfo_.gSize, BLOCK_CUBE) * S2_BASIC_BLOCK_L0 / BLOCK_CUBE);
+    AscendC::SetFixpipeNz2ndFlag(s1L0RealCount, srcNdStride, 2048);
     AscendC::DataCopy(mm1ResGm_[((runInfo.loop % 2)) * constInfo_.mBaseSize / constInfo_.gSize * constInfo_.s2BaseSize +
                                 s1GmOffset * intriParams.dstStride + s2GmOffset],
                       cL0_.template ReinterpretCast<float>()[((l0cBufIdx_ % DOUBLE_BUF_NUM)) * L0C_BUFFER_OFFSET],

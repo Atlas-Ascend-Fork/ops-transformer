@@ -230,10 +230,19 @@ __aicore__ inline void QLIV2Preload<QLIV2T>::InitTilingData(const QLIV2TilingDat
     constInfo.candidateOn = (tilingData->candidateTopkBlocks != -1);
 
     constInfo.s2BaseSize = S2_BASE_SIZE;
-    if (constInfo.candidateOn || (constInfo.dcpEnable && constInfo.gSize == G_SIZE_DCP_LIMITED)) {
-        // candidate 或 DCP g=32：强制 4 行基本块，保证 UB 预算不超限
+    // 折叠门（与 host 同判）：candidate·DCP-g32 保持 legacy，foldOn=1 消费下发 foldS1Base
+    const bool legacyCandDcpG32 =
+        (constInfo.candidateOn || constInfo.dcpEnable) && (constInfo.gSize == G_SIZE_DCP_LIMITED);
+    if (legacyCandDcpG32) {
+        // candidate 或 DCP g=32：强制 4 行基本块，保证 UB 预算不超限（legacy，零回归）
         constInfo.s1BaseSize = S1_BASE_SIZE_CANDIDATE;
         constInfo.mBaseSize = constInfo.s1BaseSize * constInfo.gSize;
+    } else if (tilingData->foldOn == 1U) {
+        // 折叠路径：s1Base/foldPad 由 host 下发（见共享头公式）
+        constInfo.s1BaseSize = tilingData->foldS1Base;
+        constInfo.mBaseSize = constInfo.s1BaseSize * constInfo.gSize;
+        constInfo.foldOn = 1U;
+        constInfo.foldPad = (constInfo.gSize + ELE_NUM_PER_BLOCK - 1U) / ELE_NUM_PER_BLOCK * ELE_NUM_PER_BLOCK;
     } else {
         constInfo.mBaseSize = M_BASE_SIZE;
         constInfo.s1BaseSize = (constInfo.mBaseSize + constInfo.gSize - 1) / constInfo.gSize;
@@ -552,7 +561,10 @@ __aicore__ inline void QLIV2Preload<QLIV2T>::Init(
     offset += GetBlockNum() * singleCoreMm1ResSize;
 
     GlobalTensor<half> weightWorkspaceGm; // v1阶段处理w*scale后的结果
-    uint64_t weightMemSize = BLOCK_CUBE * constInfo.mBaseSize * WS_DOUBLE * sizeof(half);
+    // 折叠路径：padded 广播布局 [s1Base*gPad 个广播组 x 16 half]，双缓冲；legacy：16 x mBase x 2 x 2B
+    uint64_t weightMemSize = constInfo.foldOn != 0U ? static_cast<uint64_t>(constInfo.s1BaseSize) * constInfo.foldPad *
+                                                          ELE_NUM_PER_BLOCK * WS_DOUBLE * sizeof(half) :
+                                                      BLOCK_CUBE * constInfo.mBaseSize * WS_DOUBLE * sizeof(half);
     weightWorkspaceGm.SetGlobalBuffer((__gm__ half*)(workspace + offset + aiCoreIdx * weightMemSize));
     offset += GetBlockNum() * weightMemSize;
 

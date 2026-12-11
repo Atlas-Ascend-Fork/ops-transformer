@@ -505,6 +505,127 @@ TEST_PARAMS = {
         "return_value": [0],
         "output_idx_offset": [None],
     },
+    # ==================== g 泛化 fast 回落轴用例（修复轮新增，ERROR-1 回归锚）====================
+    # 背景：g∈{24,32} 不满足 fast 资格时 host 回落通用折叠路径；曾因 AICPU metadata 的
+    # fast 判定只看 g/mask/cmp/candidate/DCP（不判 layout/dtype），错按 fast 分核——
+    # GenMetadata 只写扩展区 fast 记录、标准分核记录全 0，慢模板消费标准记录 → 全核
+    # disable → 输出全 -1（静默空输出）。判定集已下沉共享头 Qliv2IsFastTemplateEligible
+    # （host/AICPU 同判同式，见 quant_lightning_indexer_v2_metadata_common.h），本组
+    # 用例固化回落轴正向行为：折叠路径输出正确（对照 pytest golden），不再全 -1、
+    # 不再报错。
+    # 覆盖轴：BSND query / quant_mode=7(int4) / cmp_ratio=4（三者均使 fast 资格不满足）；
+    #   - layout_k=BSND 轴：A2/A3 metadata 包装层既有门禁要求 layout_k ∈ {PA_BBND,
+    #     TND}（干净 ACLNN 报错、修复前后行为一致，非静默错误输出），正向用例不可
+    #     端到端构造；aicpu 侧判定已含该轴（防御性），以 BSND query 轴回归代偿。
+    # F1: g∈{24,32} × BSND query × PA key × int8 × sm3 × cmp1（ERROR-1 原发轴：
+    #     修复前输出全 -1 / core_enable 全 0）
+    "qli_fold_g2432_bsnd_int8_cmp1": {
+        "batch_size": [2],
+        "q_seq": [4],
+        "k_seq": [4096],
+        "q_t_size": [8],
+        "k_t_size": [4096],
+        "q_head_num": [24, 32],  # 参数化：g=24 / g=32 两档
+        "k_head_num": [1],
+        "head_dim": [128],
+        "block_size": [1024],
+        "block_num": [8],
+        "qk_dtype": [torch.int8],
+        "dequant_dtype": [torch.float16],
+        "actual_seq_dtype": [torch.int32],
+        "cu_seqlens_q": [None],  # BSND: 不传
+        "cu_seqlens_k": [None],  # PA_BBND: 不传
+        "seqused_q": [None],  # BSND: None 填满 q_seq
+        "seqused_k": [[4096, 4096]],
+        "cmp_residual_k": [None],  # cmp_ratio=1: 必须为 None
+        "quant_mode": [2],
+        "layout_query": ["BSND"],
+        "layout_key": ["PA_BBND"],
+        "sparse_count": [512],
+        "sparse_mode": [3],
+        "query_datarange": [[-100, 100]],
+        "key_datarange": [[-100, 100]],
+        "weights_datarange": [[-25, 25]],
+        "q_scale_datarange": [[0, 255]],
+        "k_scale_datarange": [[0, 65504]],
+        "cmp_ratio": [1],
+        "max_seqlen_q": [4],
+        "return_value": [0],
+        "output_idx_offset": [None],
+    },
+    # F2: g∈{24,32} × TND query × PA key × int4(quant_mode=7) × sm3 × cmp1
+    #     （修复前 metadata 探针证实 core_enable 全 0 → 输出全 -1）
+    "qli_fold_g2432_tnd_int4_cmp1": {
+        "batch_size": [2],
+        "q_seq": [1],
+        "k_seq": [4096],
+        "q_t_size": [2],
+        "k_t_size": [8192],
+        "q_head_num": [24, 32],  # 参数化：g=24 / g=32 两档
+        "k_head_num": [1],
+        "head_dim": [128],
+        "block_size": [1024],
+        "block_num": [8],
+        "qk_dtype": [torch.uint8],  # W4A4: 打包 uint8 物理载体
+        "dequant_dtype": [torch.float16],
+        "actual_seq_dtype": [torch.int32],
+        "cu_seqlens_q": [[0, 1, 2]],  # TND: 必传 [B+1]
+        "cu_seqlens_k": [None],  # PA_BBND: 不传
+        "seqused_q": [None],  # TND: None 从 cu_seqlens 推导
+        "seqused_k": [[4096, 4096]],
+        "cmp_residual_k": [None],  # cmp_ratio=1: 必须为 None
+        "quant_mode": [7],
+        "layout_query": ["TND"],
+        "layout_key": ["PA_BBND"],
+        "sparse_count": [512],
+        "sparse_mode": [3],
+        "query_datarange": [[-8, 7]],  # int4 补码值域
+        "key_datarange": [[-8, 7]],
+        "weights_datarange": [[-25, 25]],
+        "q_scale_datarange": [[0, 255]],
+        "k_scale_datarange": [[0, 65504]],
+        "cmp_ratio": [1],
+        "max_seqlen_q": [-1],
+        "return_value": [0],
+        "output_idx_offset": [None],
+    },
+    # F3: g=32 × BSND query × PA key × int8 × sm3 × cmp4（g 泛化 Step 1 之前被
+    #     tiling 硬拒绝的组合："gSize 32 is only supported by the fast template
+    #     ... cmp_ratio=1"，现回落折叠路径可用）
+    "qli_fold_g32_bsnd_int8_cmp4": {
+        "batch_size": [2],
+        "q_seq": [4],
+        "k_seq": [4096],
+        "q_t_size": [8],
+        "k_t_size": [4096],
+        "q_head_num": [32],
+        "k_head_num": [1],
+        "head_dim": [128],
+        "block_size": [1024],
+        "block_num": [8],
+        "qk_dtype": [torch.int8],
+        "dequant_dtype": [torch.float16],
+        "actual_seq_dtype": [torch.int32],
+        "cu_seqlens_q": [None],  # BSND: 不传
+        "cu_seqlens_k": [None],  # PA_BBND: 不传
+        "seqused_q": [None],  # BSND: None 填满 q_seq
+        "seqused_k": [[4096, 4096]],
+        "cmp_residual_k": [[1, 1]],  # cmp_ratio=4 时需要
+        "quant_mode": [2],
+        "layout_query": ["BSND"],
+        "layout_key": ["PA_BBND"],
+        "sparse_count": [512],
+        "sparse_mode": [3],
+        "query_datarange": [[-100, 100]],
+        "key_datarange": [[-100, 100]],
+        "weights_datarange": [[-25, 25]],
+        "q_scale_datarange": [[0, 255]],
+        "k_scale_datarange": [[0, 65504]],
+        "cmp_ratio": [4],
+        "max_seqlen_q": [4],
+        "return_value": [0],
+        "output_idx_offset": [None],
+    },
     # ==================== int4 (quant_mode=7) 泛化用例：功能+精度 ====================
     # 覆盖矩阵（gSize=64 → N1/N2=64/1，arch22 慢路径，layout_key 固定 PA_BBND）：
     #   布局维度: TND/BSND query × PA key；mask 维度: sparse_mode 0/3；输出维度: return_value 0/1；
@@ -1870,6 +1991,10 @@ if "Ascend910_93" in properties.name or "Ascend910B" in properties.name:
     ENABLED_PARAMSETS = [
         ("quant_li_default_a3", TEST_PARAMS["quant_li_default_a3"]),
         ("quant_li_default_a3_int4", TEST_PARAMS["quant_li_default_a3_int4"]),
+        # g 泛化 fast 回落轴用例（ERROR-1 回归锚，修复轮新增）
+        ("qli_fold_g2432_bsnd_int8_cmp1", TEST_PARAMS["qli_fold_g2432_bsnd_int8_cmp1"]),
+        ("qli_fold_g2432_tnd_int4_cmp1", TEST_PARAMS["qli_fold_g2432_tnd_int4_cmp1"]),
+        ("qli_fold_g32_bsnd_int8_cmp4", TEST_PARAMS["qli_fold_g32_bsnd_int8_cmp4"]),
         # int4 (quant_mode=7) 泛化用例：功能+精度覆盖矩阵
         ("quant_li_a3_int4_bsnd_pa", TEST_PARAMS["quant_li_a3_int4_bsnd_pa"]),
         ("quant_li_a3_int4_sm0", TEST_PARAMS["quant_li_a3_int4_sm0"]),

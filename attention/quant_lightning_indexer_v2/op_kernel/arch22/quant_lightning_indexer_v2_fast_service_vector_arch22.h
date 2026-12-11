@@ -52,7 +52,8 @@ struct VectorConstants {
 
 template <int Sequences>
 struct UbLayout {
-    static_assert(Sequences == 6 || Sequences == 8);
+    // KS=32 复用 sequences=6，KS=64 新增 sequences=3（s1Tile=6）
+    static_assert(Sequences == 3 || Sequences == 6 || Sequences == 8);
     static constexpr int CANDIDATE_BASE = 0;
     static constexpr int CANDIDATE_BYTES = Sequences * QUEUE_BYTES;
     static constexpr int INPUT_BASE = CANDIDATE_BASE + CANDIDATE_BYTES;

@@ -140,6 +140,10 @@ struct ConstInfo {
     uint32_t gS1Start = 0U;
     uint32_t gS1End = 0U;
     uint32_t coreEnable = 0U;
+
+    // g 泛化折叠路径：foldOn=1 时 Mmad#2 走 W̃ 块对角折叠，foldPad/gPad 见共享头
+    uint32_t foldOn = 0U;
+    uint32_t foldPad = 0U;
 };
 
 // DCP: 由全局可见上界 u 算本地可见长度。

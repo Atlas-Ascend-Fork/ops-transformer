@@ -266,6 +266,8 @@ __aicore__ inline void QLIV2Vector<QLIV2T>::InitBuffers(TPipe* pipe)
     // candidate (two-level topk) 第一级(source)分配: 关闭态不占用额外 UB
     // UB 预算 (192KB): 基础 144KB + blockSortOutBuf 32KB = 176KB
     // (拆分前的 consumer 形态 candBuf 16KB + candConstBuf 8KB 已迁出)
+    // UB 预算 (192KB)：普通折叠态 s1b<=8 与 candidate/DCP 态（limit4）均闭合 <=176KB
+
     if (constInfo_.candidateOn) {
         pipe->InitBuffer(blockSortOutBuf_, CeilDiv(s1BaseSize_, 2) * BASE_TOPK_VALUE_IDX_SIZE * sizeof(float)); // 32KB
         pipe->InitBuffer(candidateLenBuf_, 32); // 32B: candidate_block_length 单元素独立搬出槽
@@ -801,39 +803,77 @@ __aicore__ inline void QLIV2Vector<QLIV2T>::ProcessVec0(const QLIV2Common::RunIn
     }
     int32_t cuBaseS1Idx = info.gS1Idx * s1BaseSize_;
     // 计算输出w基地址偏移 偶数循环 -> 0 + aic_offset  奇数循环 -> 4*64 + aic_offset
-    int64_t vec0OutGmOffset = (info.loop % 2) * ((s1BaseSize_ * gSize_ * BLOCK_CUBE));
+    // 折叠路径：W workspace 为 padded 广播布局 [s1Base*gPad 个广播组 x 16 half]（gPad=K 维零填充宽）
+    int64_t vec0OutGmOffset =
+        (info.loop % 2) * ((constInfo_.foldOn != 0U) ?
+                               (s1BaseSize_ * static_cast<int32_t>(constInfo_.foldPad) * BLOCK_CUBE) :
+                               (s1BaseSize_ * gSize_ * BLOCK_CUBE));
     // 计算输入weight的地址偏移，qScale的地址偏移与weight相同
     int64_t weightGmOffset = info.tensorWeightsOffset + cuBaseS1Idx * qHeadNum_;
     // 当前需要计算的S1行数，处理尾块场景
     int32_t cuS1ProcNum = cuBaseS1Idx + s1BaseSize_ > info.actS1Size ? info.actS1Size % s1BaseSize_ : s1BaseSize_;
     int32_t cuProcRealNum = cuS1ProcNum * gSize_;
-    int32_t cuProcEleNum = QLIV2Common::Align(cuProcRealNum, 32); // 32: UB对齐, 参照v1
+    // 折叠路径：段式布局（每行组 gPad 槽），两个输入 tensor 各需 cuS1ProcNum*gPad
+    const int32_t gPad = static_cast<int32_t>(constInfo_.foldPad);
+    int32_t cuProcEleNum =
+        (constInfo_.foldOn != 0U) ? cuS1ProcNum * gPad : QLIV2Common::Align(cuProcRealNum, 32); // 32: UB对齐, 参照v1
 
     LocalTensor<half> inWeightsUb = inQueue_.AllocTensor<half>();
     LocalTensor<half> inQScaleUb = inWeightsUb[cuProcEleNum];
     AscendC::DataCopyPadExtParams<half> padParams{false, 0, 0, 0};
     AscendC::DataCopyExtParams copyInParams;
     copyInParams.blockCount = 1;
-    copyInParams.blockLen = cuProcRealNum * sizeof(half);
     copyInParams.srcStride = 0;
     copyInParams.dstStride = 0;
     copyInParams.rsv = 0;
-    AscendC::DataCopyPad(inWeightsUb, weightsGm[weightGmOffset], copyInParams, padParams);
-    AscendC::DataCopyPad(inQScaleUb, qScaleGm[weightGmOffset], copyInParams, padParams);
+    if (constInfo_.foldOn != 0U) {
+        // 折叠路径按段式读入（段头 gPad 对齐，段内源偏移任意字节由 DataCopyPad 承接）
+        copyInParams.blockLen = gSize_ * sizeof(half);
+        for (int32_t t = 0; t < cuS1ProcNum; t++) {
+            AscendC::DataCopyPad(inWeightsUb[t * gPad], weightsGm[weightGmOffset + t * gSize_], copyInParams,
+                                 padParams);
+            AscendC::DataCopyPad(inQScaleUb[t * gPad], qScaleGm[weightGmOffset + t * gSize_], copyInParams, padParams);
+        }
+    } else {
+        copyInParams.blockLen = cuProcRealNum * sizeof(half);
+        AscendC::DataCopyPad(inWeightsUb, weightsGm[weightGmOffset], copyInParams, padParams);
+        AscendC::DataCopyPad(inQScaleUb, qScaleGm[weightGmOffset], copyInParams, padParams);
+    }
 
     inQueue_.EnQue<half>(inWeightsUb);
     inWeightsUb = inQueue_.DeQue<half>();
+    // 段间区 [g, gPad) 的零填充由 resUb 段尾对齐 Duplicate 完成（输入侧偏移非对齐不可清）
     AscendC::Mul(inWeightsUb, inWeightsUb, inQScaleUb, cuProcEleNum);
     PipeBarrier<PIPE_V>();
     LocalTensor<half> resUb = outQueue_.AllocTensor<half>();
-    AscendC::Brcb(resUb, inWeightsUb, static_cast<uint8_t>(cuProcEleNum / 8), {1, 8});
+    if (constInfo_.foldOn != 0U) {
+        // 折叠路径：per 行组段式 Brcb + 段尾 Duplicate 清零（零填充精确成立）
+        const int32_t segRepeats = (gSize_ + 7) / 8;
+        for (int32_t t = 0; t < cuS1ProcNum; t++) {
+            AscendC::Brcb(resUb[t * gPad * BLOCK_CUBE], inWeightsUb[t * gPad], static_cast<uint8_t>(segRepeats),
+                          {1, 8});
+        }
+        // 行组 t 广播区 [t*gPad*16, +g*16) 有效值，段尾填 0（零列 × 多读行 = 0）
+        const int32_t padEles = (gPad - gSize_) * BLOCK_CUBE;
+        if (padEles > 0) {
+            PipeBarrier<PIPE_V>();
+            for (int32_t t = 0; t < cuS1ProcNum; t++) {
+                AscendC::Duplicate(resUb[t * gPad * BLOCK_CUBE + gSize_ * BLOCK_CUBE], static_cast<half>(0), padEles);
+            }
+        }
+    } else {
+        AscendC::Brcb(resUb, inWeightsUb, static_cast<uint8_t>(cuProcEleNum / 8), {1, 8});
+    }
     inQueue_.FreeTensor(inWeightsUb);
 
     outQueue_.EnQue<half>(resUb);
     resUb = outQueue_.DeQue<half>();
     AscendC::DataCopyParams copyOutParams;
     copyOutParams.blockCount = 1;
-    copyOutParams.blockLen = cuProcRealNum * BLOCK_CUBE * sizeof(half);
+    // 搬出长度：折叠路径按 padded 段布局（s1Base*gPad 个广播组 x16 half）；legacy 为 cuProcRealNum*16
+    copyOutParams.blockLen = (constInfo_.foldOn != 0U) ?
+                                 static_cast<uint32_t>(cuS1ProcNum) * constInfo_.foldPad * BLOCK_CUBE * sizeof(half) :
+                                 cuProcRealNum * BLOCK_CUBE * sizeof(half);
     copyOutParams.srcStride = 0;
     copyOutParams.dstStride = 0;
     AscendC::DataCopyPad(vec0OutGm[vec0OutGmOffset], resUb, copyOutParams);

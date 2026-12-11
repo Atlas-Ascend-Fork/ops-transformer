@@ -161,6 +161,9 @@ TILING_DATA_FIELD_DEF(uint32_t, fastUsedCoreNum)
 TILING_DATA_FIELD_DEF(uint64_t, fastWorkspaceGroupStride)
 TILING_DATA_FIELD_DEF(uint32_t, aicNum)
 TILING_DATA_FIELD_DEF(uint32_t, aivNum)
+// g 泛化折叠路径标志：foldOn=1 走通用折叠（foldS1Base 由 host 下发），0 为 legacy。
+TILING_DATA_FIELD_DEF(uint32_t, foldOn)
+TILING_DATA_FIELD_DEF(uint32_t, foldS1Base)
 END_TILING_DATA_DEF
 REGISTER_TILING_DATA_CLASS(QuantLightningIndexerV2, QLIV2TilingData)
 

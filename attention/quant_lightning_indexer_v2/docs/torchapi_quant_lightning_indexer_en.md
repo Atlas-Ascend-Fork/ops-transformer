@@ -258,16 +258,16 @@ When both candidate parameters are provided, four tensors are returned: `(sparse
   - The value range of topk currently only supports [1, 2048].
   - When layout_k is TND, passing seqused_k is not supported.
   - output_idx_offset is not supported.
-  - num_heads_q supports 64, 32, and 24: when num_heads_q is 24/32, layout_q must be TND, layout_k must be TND or PA_BBND, mask_mode must be 3, cmp_ratio must be 1, and return_value must be 0; otherwise the API reports an error.
+  - num_heads_q supports [1, 64], and num_heads_k supports only 1.
   - Only quant_mode = 2 is supported.
   - query and key only support int8; float8_e4m3fn, HIfloat8, and float4_e2m1 are not supported.
   - query_dequant_scale and key_dequant_scale support float16; float32 and float8_e8m0 are not supported.
   - weights supports float16; float32 is not supported.
-  - layout_k supports PA_BBND and TND: when num_heads_q is 64, only PA_BBND is supported, and seqused_k must be passed; when num_heads_q is 24/32, PA_BBND (seqused_k must be passed) or TND (cu_seqlens_k must be passed, and seqused_k is not supported) is supported.
-  - cmp_ratio only supports powers of 2: 1/2/4/8/16/32/64/128; only 1 is supported when num_heads_q is 24/32.
+  - layout_k supports PA_BBND and TND: when num_heads_q is 64, only PA_BBND is supported; for other values, both PA_BBND and TND are supported. PA_BBND requires block_table and seqused_k; TND requires cu_seqlens_k.
+  - cmp_ratio only supports powers of 2: 1/2/4/8/16/32/64/128.
   - The return_value function is not supported; passing this parameter is not recommended.
   - The two-level TopK candidate source mode can be enabled on products in this series: passing both `candidate_topk_blocks=2048` and `candidate_block_size=8` to `quant_lightning_indexer` enables it (returning a 4-tuple); when enabled, topk only supports [1, 2048]; when no candidate parameters are passed, the behavior is exactly the same as the existing version (returning a 2-tuple).
-  - When num_heads_q is 24/32, the TND Padding feature is not supported: do not pass in seqused_q when layout_q is TND; passing it causes the API to report an error.
+  - When `layout_q` is TND, `seqused_q` is not consumed (computation uses the full length of `cu_seqlens_q`); passing it in is not required.
 <!-- end id7 -->
 <!-- npu="950" id5 -->
 - <term>Ascend 950PR&950DT products</term>:

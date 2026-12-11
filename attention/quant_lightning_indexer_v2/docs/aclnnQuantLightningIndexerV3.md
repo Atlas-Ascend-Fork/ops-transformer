@@ -608,7 +608,7 @@ aclnnStatus aclnnQuantLightningIndexerV3(
 - DCP与candidate互斥；cpWorld<=1时必须传causalSeqlensKvGlobalOptional=nullptr、cpRank=0、cpKvCacheInterleaveSize=1。
 - DCP场景metadata必须由配套aclnnQuantLightningIndexerV3Metadata生成，且其dcpParams/causalSeqlensKvGlobalOptional必须与本接口完全一致。aclnnQuantLightningIndexerV3Metadata同步新增causalSeqlensKvGlobalOptional输入与dcpParams参数。
 - candidateTopkBlocks、candidateBlockSize只支持(-1, -1)或(2048, 8)，需与配套aclnnQuantLightningIndexerV3Metadata接口的配置保持一致。
-- candidate开启时g = N1/N2允许64或32（g=32使用4行基本块的块级候选慢路径）；candidate关闭时g仍要求64（fast模板的24/32除外）。
+- candidate开启时g = N1/N2支持[1,64]（g=32使用4行基本块的块级候选慢路径）；candidate关闭时g支持[1,64]。
 - metadataOptional必须由配套aclnnQuantLightningIndexerV3Metadata接口生成，序列信息、head配置、topk、quantMode、布局、maskMode、cmpRatio及candidate参数必须与本接口一致。
 - candidateBlockLengthOut为每行实际有效候选块数，消费侧仅使用candidateBlockIndicesOut每行对应的有效前缀。
 

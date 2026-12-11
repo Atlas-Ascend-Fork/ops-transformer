@@ -427,13 +427,14 @@ TEST_F(QuantLightningIndexerV2TilingArch22, QuantLightningIndexerV2_910b_tiling_
 }
 
 // 关闭态 + g=32 -> 失败（g 统一要求 64）
-TEST_F(QuantLightningIndexerV2TilingArch22, QuantLightningIndexerV2_910b_tiling_g32_candidate_off_failed)
+// g 泛化：candidate 关闭时 g=32 非 fast 资格回落通用折叠，不再报错
+TEST_F(QuantLightningIndexerV2TilingArch22, QuantLightningIndexerV2_910b_tiling_g32_candidate_off_fallback_success)
 {
     qliv2_ut::CaseParam p;
     p.qShape = {2, 39, 32, 128};
     p.wShape = {2, 39, 32};
     p.qScaleShape = {2, 39, 32};
-    qliv2_ut::RunTilingCase(p, ge::GRAPH_FAILED);
+    qliv2_ut::RunTilingCase(p, ge::GRAPH_SUCCESS);
 }
 
 // candidate_topk_blocks 仅支持 -1/2048 -> 1024 失败
@@ -566,7 +567,8 @@ TEST_F(QuantLightningIndexerV2TilingArch22, QuantLightningIndexerV2_910b_tiling_
 }
 
 // int4: fast template (gSize=24) auto-rejected since IsFastTemplateEligible requires int8
-TEST_F(QuantLightningIndexerV2TilingArch22, QuantLightningIndexerV2_910b_tiling_int4_fast_rejected_failed)
+// g 泛化：int4 + g=24 非 fast 资格回落通用折叠，不再报错
+TEST_F(QuantLightningIndexerV2TilingArch22, QuantLightningIndexerV2_910b_tiling_int4_fallback_success)
 {
     qliv2_ut::CaseParam p = Make910bInt4Pa();
     p.qShape = {78, 24, 128};
@@ -575,7 +577,7 @@ TEST_F(QuantLightningIndexerV2TilingArch22, QuantLightningIndexerV2_910b_tiling_
     p.cuSeqQ = {3};
     p.layoutQ = "TND";
     p.outShape = {78, 1, 2048};
-    qliv2_ut::RunTilingCase(p, ge::GRAPH_FAILED);
+    qliv2_ut::RunTilingCase(p, ge::GRAPH_SUCCESS);
 }
 
 // int4: PA_BBND k stride0 must be even (2-element packing alignment, odd stride should fail)
