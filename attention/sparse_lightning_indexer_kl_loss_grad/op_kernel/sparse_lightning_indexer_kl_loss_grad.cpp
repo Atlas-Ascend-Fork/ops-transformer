@@ -47,16 +47,45 @@ using namespace Slig;
 using namespace Slig;
 #define SLI_OP_IMPL(templateClass, tilingdataClass, ...) \
     do { \
-        using CubeBlockType = typename std::conditional<g_coreType == AscendC::AIC, Slig::SligBlockCube<__VA_ARGS__>, \
-                                                        Slig::SligBlockCubeDummy<__VA_ARGS__>>::type; \
+        using DefaultCubeBlock = \
+            typename std::conditional<g_coreType == AscendC::AIC, Slig::SligBlockCube<__VA_ARGS__>, \
+                                      Slig::SligBlockCubeDummy<__VA_ARGS__>>::type; \
+        using CubeBlockType = \
+            typename std::conditional<shortSharedKeys || mixedShortRows || shortCausalWindow, \
+                                      AlternatingKeyBlock<DefaultCubeBlock>, DefaultCubeBlock>::type; \
         using VecBlockType = typename std::conditional<g_coreType == AscendC::AIV, Slig::SligBlockVec<__VA_ARGS__>, \
                                                        Slig::SligBlockVecDummy<__VA_ARGS__>>::type; \
         templateClass<CubeBlockType, VecBlockType> op; \
-        GET_TILING_DATA_WITH_STRUCT(tilingdataClass, tiling_data_in, tiling); \
-        const tilingdataClass* __restrict tiling_data = &tiling_data_in; \
-        op.Init(q, k, w, sparseIndices, attnSoftmaxL1, cuSeqlensQ, cuSeqlensK, sequsedQ, sequsedK, cmpResidualK, \
-                metadata, dq, dk, dw, softmaxOut, user, tiling_data, &tPipe); \
-        op.Process(); \
+        if constexpr (shortRows) { \
+            tilingdataClass tiling_data; \
+            LoadShortTndTiling(tiling, tiling_data); \
+            op.template Init<true>(q, k, w, sparseIndices, attnSoftmaxL1, cuSeqlensQ, cuSeqlensK, sequsedQ, sequsedK, \
+                                   cmpResidualK, metadata, dq, dk, dw, softmaxOut, user, &tiling_data, &tPipe); \
+            op.template ProcessNormal<TndRowPipeline::SHORT>(); \
+        } else { \
+            GET_TILING_DATA_WITH_STRUCT(tilingdataClass, tiling_data, tiling); \
+            op.template Init<prefetchRows>(q, k, w, sparseIndices, attnSoftmaxL1, cuSeqlensQ, cuSeqlensK, sequsedQ, \
+                                           sequsedK, cmpResidualK, metadata, dq, dk, dw, softmaxOut, user, \
+                                           &tiling_data, &tPipe); \
+            if constexpr (prefetchRows) { \
+                op.template ProcessNormal<TndRowPipeline::PREFETCH>(); \
+            } else if constexpr (singleHeadPanel && \
+                                 std::is_same<typename CubeBlockTraits<CubeBlockType>::INPUT_T_TRAITS, half>::value) { \
+                op.ProcessSingleHeadPanels(k); \
+            } else if constexpr (reusedResidentRows) { \
+                op.template ProcessNormal<TndRowPipeline::REUSED_RESIDENT>(); \
+            } else if constexpr (shortCausalWindow) { \
+                op.template ProcessNormal<TndRowPipeline::SHORT_CAUSAL_WINDOW>(); \
+            } else if constexpr (shortSharedKeys) { \
+                op.template ProcessNormal<TndRowPipeline::SHORT_SHARED_KEYS>(); \
+            } else if constexpr (mixedShortRows) { \
+                op.template ProcessNormal<TndRowPipeline::MIXED_SHORT>(); \
+            } else if constexpr (residentRows) { \
+                op.template ProcessNormal<TndRowPipeline::RESIDENT>(); \
+            } else { \
+                op.Process(); \
+            } \
+        } \
     } while (0)
 #else
 #include "sparse_lightning_indexer_kl_loss_grad_template_tiling_key.h"
@@ -104,7 +133,7 @@ __global__ __aicore__ void sparse_lightning_indexer_kl_loss_grad(
 }
 #elif (defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)))
 template <int TopKRange, int LayoutT_Q, int LayoutT_KT, int SparseMode, bool HasCuSeqlensQ, bool HasCuSeqlensK,
-          bool HasSequsedQ, bool HasSequsedK, bool HasCmpResidualK, bool Deterministic>
+          bool HasSequsedQ, bool HasSequsedK, bool HasCmpResidualK, bool Deterministic, bool CompensateGrad>
 __global__ __aicore__ void sparse_lightning_indexer_kl_loss_grad(
     __gm__ uint8_t* q, __gm__ uint8_t* k, __gm__ uint8_t* w, __gm__ uint8_t* sparseIndices,
     __gm__ uint8_t* attnSoftmaxL1, __gm__ uint8_t* cuSeqlensQ, __gm__ uint8_t* cuSeqlensK, __gm__ uint8_t* sequsedQ,
@@ -114,6 +143,22 @@ __global__ __aicore__ void sparse_lightning_indexer_kl_loss_grad(
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
     REGISTER_TILING_DEFAULT(optiling::SparseLightningIndexerGradRegBaseTilingData);
+    constexpr auto range = static_cast<TopKRangeRegbase>(TopKRange);
+    constexpr bool shortRows = range == TopKRangeRegbase::RANGE_TND_SHORT_512;
+    constexpr bool prefetchRows = range == TopKRangeRegbase::RANGE_TND_PREFETCH_512;
+    constexpr bool residentRows = range == TopKRangeRegbase::RANGE_TND_RESIDENT_512;
+    constexpr bool singleHeadPanel = range == TopKRangeRegbase::RANGE_BSND_SINGLE_HEAD_PANEL;
+    constexpr bool reusedResidentRows = singleHeadPanel || range == TopKRangeRegbase::RANGE_TND_REUSED_RESIDENT ||
+                                        range == TopKRangeRegbase::RANGE_BSND_VERIFIED_RESIDENT;
+    constexpr bool shortCausalWindow = range == TopKRangeRegbase::RANGE_TND_SHORT_CAUSAL_WINDOW;
+    constexpr bool shortSharedKeys = range == TopKRangeRegbase::RANGE_TND_SHORT_SHARED_KEYS;
+    constexpr bool mixedShortRows = range == TopKRangeRegbase::RANGE_TND_MIXED_SHORT;
+    constexpr bool retainNarrowRelu = range == TopKRangeRegbase::RANGE_TND_NARROW_RELU;
+    constexpr bool reuseVerifiedKeys =
+        retainNarrowRelu || reusedResidentRows || mixedShortRows || range == TopKRangeRegbase::RANGE_TND_VERIFIED_REUSE;
+    constexpr bool causalPreload = range == TopKRangeRegbase::RANGE_LONG_CAUSAL_PREFIX;
+    constexpr bool generalShape = shortSharedKeys || mixedShortRows || shortCausalWindow ||
+                                  range == TopKRangeRegbase::RANGE_0_2K || range == TopKRangeRegbase::RANGE_2K_8K;
     TPipe tPipe;
     __gm__ uint8_t* user = GetUserWorkspace(workspace);
 
@@ -121,13 +166,14 @@ __global__ __aicore__ void sparse_lightning_indexer_kl_loss_grad(
         SLI_OP_IMPL(SparseLightningIndexerKLLossGradKernelBase, optiling::SparseLightningIndexerGradRegBaseTilingData,
                     half, half, float, static_cast<SLILayout>(LayoutT_Q), static_cast<SLILayout>(LayoutT_KT),
                     static_cast<SLISparseMode>(SparseMode), HasCuSeqlensQ, HasCuSeqlensK, HasSequsedQ, HasSequsedK,
-                    HasCmpResidualK, Deterministic);
+                    HasCmpResidualK, Deterministic, generalShape, retainNarrowRelu, reuseVerifiedKeys, causalPreload);
     }
     if constexpr (ORIG_DTYPE_Q == DT_BF16 && ORIG_DTYPE_K == DT_BF16) {
         SLI_OP_IMPL(SparseLightningIndexerKLLossGradKernelBase, optiling::SparseLightningIndexerGradRegBaseTilingData,
                     bfloat16_t, bfloat16_t, float, static_cast<SLILayout>(LayoutT_Q),
                     static_cast<SLILayout>(LayoutT_KT), static_cast<SLISparseMode>(SparseMode), HasCuSeqlensQ,
-                    HasCuSeqlensK, HasSequsedQ, HasSequsedK, HasCmpResidualK, Deterministic);
+                    HasCuSeqlensK, HasSequsedQ, HasSequsedK, HasCmpResidualK, Deterministic, generalShape,
+                    retainNarrowRelu, reuseVerifiedKeys, causalPreload, CompensateGrad);
     }
 }
 #else

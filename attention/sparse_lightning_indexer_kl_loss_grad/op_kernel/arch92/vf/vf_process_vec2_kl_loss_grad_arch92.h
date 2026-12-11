@@ -1,12 +1,12 @@
 /* *
- * Copyright (c) 2025 Huawei Technologies Co., Ltd.
- * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
- * CANN Open Software License Agreement Version 2.0 (the "License").
- * Please refer to the License for details. You may not use this file except in compliance with the License.
- * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
- * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
-  */
+ * Copyright (c) 2025 Huawei Technologies Co., Ltd.
+ * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+ * CANN Open Software License Agreement Version 2.0 (the "License").
+ * Please refer to the License for details. You may not use this file except in compliance with the License.
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+ * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+ * See LICENSE in the root of the software repository for the full text of the License.
+ */
 
 /* !
  * \file vf_process_vec2_kl_loss_grad_arch92.h
@@ -16,6 +16,7 @@
 #define VF_PROCESS_VEC2_KL_LOSS_GRAD_ARCH92_H
 
 #include "kernel_tensor.h"
+#include "vf_reduce_sum_kl_loss_grad_arch92.h"
 
 namespace AscendC {
 using namespace Reg;
@@ -175,6 +176,58 @@ __aicore__ inline void ProcessVec2SingleVf(const LocalTensor<T>& dstTensor, cons
     constexpr uint32_t tmpMin = 0xFF7FFFFF;
     float minValue = *((float*)&tmpMin);
     ProcessVec2SingleBasicVF<T, isAlign>(dstUb, srcUb, alignCnt, tailSize, minValue);
+}
+
+__simd_vf__ inline void CenterGradScores(__ubuf__ float* scores, __ubuf__ float* errors, uint32_t keys)
+{
+    MaskReg all = CreateMask<float, MaskPattern::ALL>();
+    RegTensor<float> low, maximum, x;
+    Duplicate(low, -__FLT_MAX__);
+    Duplicate(maximum, -__FLT_MAX__);
+    uint32_t left = keys;
+    const uint16_t chunks = (keys + 63) / 64;
+    for (uint16_t i = 0; i < chunks; ++i) {
+        MaskReg active = UpdateMask<float>(left);
+        LoadAlign(x, scores + i * 64);
+        Select(x, x, low, active);
+        Max(maximum, maximum, x, all);
+    }
+    RegTensor<float> lane;
+    Reduce<ReduceType::MAX>(lane, maximum, all);
+    Duplicate(maximum, lane, all);
+    for (uint16_t i = 0; i < chunks; ++i) {
+        RegTensor<float> error;
+        LoadAlign(x, scores + i * 64);
+        LoadAlign(error, errors + i * 64);
+        Sub(x, x, maximum, all);
+        Add(x, x, error, all);
+        StoreAlign(scores + i * 64, x, all);
+    }
+}
+
+__simd_vf__ inline void GradTargetMass(__ubuf__ float* mass, __ubuf__ float* target, uint32_t count)
+{
+    MaskReg all = CreateMask<float, MaskPattern::ALL>();
+    RegTensor<float> high, low, zero;
+    Duplicate(high, 0.0f);
+    Duplicate(low, 0.0f);
+    Duplicate(zero, 0.0f);
+    uint32_t left = count;
+    for (uint16_t i = 0; i < (count + 63) / 64; ++i) {
+        MaskReg active = UpdateMask<float>(left);
+        RegTensor<float> x, error;
+        LoadAlign(x, target + i * 64);
+        Select(x, x, zero, active);
+        GradTwoSum(high, error, high, x, all);
+        Add(low, low, error, all);
+    }
+    GradReduce(high, low, all);
+    RegTensor<float> finalHigh, finalLow;
+    GradTwoSum(finalHigh, finalLow, high, low, all);
+    UnalignRegForStore buf;
+    StoreUnAlign<float, PostLiteral::POST_MODE_UPDATE>(mass, finalHigh, buf, 1);
+    StoreUnAlign<float, PostLiteral::POST_MODE_UPDATE>(mass, finalLow, buf, 1);
+    StoreUnAlignPost<float, PostLiteral::POST_MODE_UPDATE>(mass, buf, 0);
 }
 } // namespace AscendC
 

@@ -55,6 +55,7 @@ static constexpr uint32_t NQUERYINDEX_SIZE_8 = 8;
 static constexpr uint32_t NQUERYINDEX_SIZE_16 = 16;
 static constexpr uint32_t NQUERYINDEX_SIZE_32 = 32;
 static constexpr uint32_t NQUERYINDEX_SIZE_64 = 64;
+static constexpr uint32_t NQUERYINDEX_SIZE_128 = 128;
 
 static constexpr uint32_t NKEYINDEX_SIZE_1 = 1;
 static constexpr uint32_t D_SIZE_512 = 512;
@@ -1116,11 +1117,157 @@ uint64_t SparseLightningIndexerKLLossGradTilingGeneralRegbaseArch92::GetTilingKe
     if (context_->GetOptionalInputTensor(CMP_RESIDUAL_KEY_INPUT_INDEX) == nullptr) {
         hasCmpResidualK = false;
     }
-    return GET_TPL_TILING_KEY(static_cast<uint8_t>(topKRange), static_cast<uint8_t>(tilingKeyLayout),
-                              static_cast<uint8_t>(tilingKeyLayout), static_cast<uint8_t>(sparseMode),
-                              static_cast<uint8_t>(hasCuSeqlensQ), static_cast<uint8_t>(hasCuSeqlensK),
-                              static_cast<uint8_t>(hasSequsedQ), static_cast<uint8_t>(hasSequsedK),
-                              static_cast<uint8_t>(hasCmpResidualK), static_cast<uint8_t>(deterministic));
+    const bool smallBatchTnd = tilingKeyLayout == LayoutTypeRegbase::LAYOUT_TND && !deterministic &&
+                               sparseMode == SPARSE_MODE_SIZE_3 && cmpRatio == 4 && bSize <= 32 &&
+                               gSizeQueryIndex == NQUERYINDEX_SIZE_64 && n2Size == NKEYINDEX_SIZE_1 && kSize == 512 &&
+                               hasCuSeqlensQ && hasCuSeqlensK && !hasSequsedQ && !hasSequsedK && hasCmpResidualK &&
+                               context_->GetInputDesc(QUERY_INPUT_INDEX)->GetDataType() == ge::DT_BF16;
+    auto range = topKRange;
+    // Below four keys per sentence, fewer than one sentence in 32 can contain a full 128-key tile.
+    const bool hasLongRowBudget = t2Size >= 4LL * bSize;
+    const bool reuseVerifiedKeys =
+        tilingKeyLayout == LayoutTypeRegbase::LAYOUT_TND && !deterministic && sparseMode == 0 && bSize > 32 &&
+        n2Size == NKEYINDEX_SIZE_1 && gSizeQueryIndex > 32 && gSizeQueryIndex <= 48 && kSize > 1024 && kSize <= 2048 &&
+        hasCuSeqlensQ && hasCuSeqlensK && !hasSequsedQ && !hasSequsedK && !hasCmpResidualK && t2Size >= 32LL * bSize &&
+        context_->GetInputDesc(QUERY_INPUT_INDEX)->GetDataType() == ge::DT_FLOAT16;
+    if (reuseVerifiedKeys) {
+        range = TopKRangeRegbase::RANGE_TND_VERIFIED_REUSE;
+    } else if (smallBatchTnd) {
+        const int64_t batches = bSize;
+        range = TopKRangeRegbase::RANGE_TND_SMALL_BATCH_512;
+        if (t2Size >= batches * (kSize / 2)) {
+            range = TopKRangeRegbase::RANGE_TND_RESIDENT_512;
+        } else if (t2Size >= batches * 128) {
+            range = TopKRangeRegbase::RANGE_TND_PREFETCH_512;
+        } else if (t2Size >= batches * 32 && t2Size <= batches * 64) {
+            range = TopKRangeRegbase::RANGE_TND_SHORT_512;
+        }
+    } else if (tilingKeyLayout == LayoutTypeRegbase::LAYOUT_TND && !deterministic && sparseMode == 0 && bSize > 32 &&
+               hasLongRowBudget && gSizeQueryIndex <= 48 && n2Size == NKEYINDEX_SIZE_1 && kSize > BUFFER_SIZE_BYTE_1K &&
+               kSize <= BUFFER_SIZE_BYTE_2K && hasCuSeqlensQ && hasCuSeqlensK && hasSequsedQ == hasSequsedK &&
+               !hasCmpResidualK) {
+        const auto dtype = context_->GetInputDesc(QUERY_INPUT_INDEX)->GetDataType();
+        const bool narrowRelu = gSizeQueryIndex <= 8 && ((hasSequsedQ && hasSequsedK && dtype == ge::DT_BF16) ||
+                                                         (!hasSequsedQ && !hasSequsedK && dtype == ge::DT_FLOAT16));
+        range = narrowRelu ? TopKRangeRegbase::RANGE_TND_NARROW_RELU : TopKRangeRegbase::RANGE_TND_LONG_DEFAULT;
+    } else if (!deterministic && tilingKeyLayout == LayoutTypeRegbase::LAYOUT_TND && sparseMode == SPARSE_MODE_SIZE_3 &&
+               bSize > 1 && bSize <= 32 && gSizeQueryIndex > 48 && gSizeQueryIndex <= NQUERYINDEX_SIZE_64 &&
+               n2Size == NKEYINDEX_SIZE_1 && kSize > BUFFER_SIZE_BYTE_1K && kSize <= BUFFER_SIZE_BYTE_2K &&
+               t2Size >= 128LL * bSize && hasCuSeqlensQ && hasCuSeqlensK && hasSequsedQ && !hasSequsedK &&
+               hasCmpResidualK && context_->GetInputDesc(QUERY_INPUT_INDEX)->GetDataType() == ge::DT_FLOAT16) {
+        range = TopKRangeRegbase::RANGE_LONG_CAUSAL_PREFIX;
+    } else if (!deterministic && tilingKeyLayout == LayoutTypeRegbase::LAYOUT_BSND &&
+               sparseMode == SPARSE_MODE_SIZE_3 && bSize > 1 && bSize <= 32 && gSizeQueryIndex > 48 &&
+               gSizeQueryIndex <= NQUERYINDEX_SIZE_64 && n2Size == NKEYINDEX_SIZE_1 && kSize > BUFFER_SIZE_BYTE_1K &&
+               kSize <= BUFFER_SIZE_BYTE_2K && s2Size >= 128 && !hasCuSeqlensQ && !hasCuSeqlensK && !hasSequsedQ &&
+               hasSequsedK && hasCmpResidualK &&
+               context_->GetInputDesc(QUERY_INPUT_INDEX)->GetDataType() == ge::DT_BF16) {
+        range = TopKRangeRegbase::RANGE_LONG_CAUSAL_PREFIX;
+    }
+    // A high Q-to-batch ratio favors repeated visits to the same sentence on each core.
+    if (range == TopKRangeRegbase::RANGE_0_2K && tilingKeyLayout == LayoutTypeRegbase::LAYOUT_TND && !deterministic &&
+        sparseMode == 0 && bSize > 32 && t1Size >= 32LL * bSize && hasLongRowBudget && n2Size == NKEYINDEX_SIZE_1 &&
+        gSizeQueryIndex > 16 && kSize >= 512 && hasCuSeqlensQ && hasCuSeqlensK && hasSequsedQ == hasSequsedK &&
+        !hasCmpResidualK) {
+        // The resident pipeline needs at most eight K tiles here, leaving L1 space for both head operands.
+        range = kSize <= BUFFER_SIZE_BYTE_1K && gSizeQueryIndex <= 48 ? TopKRangeRegbase::RANGE_TND_REUSED_RESIDENT :
+                                                                        TopKRangeRegbase::RANGE_TND_VERIFIED_REUSE;
+    }
+    if (range == TopKRangeRegbase::RANGE_0_2K && tilingKeyLayout == LayoutTypeRegbase::LAYOUT_BSND && !deterministic &&
+        bSize <= 32 && n2Size == NKEYINDEX_SIZE_1 && !hasCuSeqlensQ && !hasCuSeqlensK) {
+        // Complete K tiles and the two aligned head operands must coexist in L1.
+        const int64_t keyRows = (kSize + 127) / 128 * 128;
+        const int64_t headRows = (gSizeQueryIndex + 15) / 16 * 16;
+        const bool fitsL1 = (keyRows + 2 * headRows) * 128 * sizeof(uint16_t) <= 512 * 1024;
+        const bool longDefault = sparseMode == 0 && !hasSequsedQ && !hasSequsedK && !hasCmpResidualK &&
+                                 gSizeQueryIndex <= NQUERYINDEX_SIZE_64 && kSize > BUFFER_SIZE_BYTE_1K &&
+                                 s2Size >= 128 && fitsL1;
+        const bool narrowCausal = sparseMode == SPARSE_MODE_SIZE_3 && hasSequsedQ && !hasSequsedK && hasCmpResidualK &&
+                                  gSizeQueryIndex == 1 && kSize >= 256 && kSize <= BUFFER_SIZE_BYTE_1K &&
+                                  context_->GetInputDesc(QUERY_INPUT_INDEX)->GetDataType() == ge::DT_FLOAT16;
+        if (bSize <= 4 && (longDefault || narrowCausal)) {
+            range = TopKRangeRegbase::RANGE_BSND_VERIFIED_RESIDENT;
+        } else if (kSize <= BUFFER_SIZE_BYTE_2K && s1Size >= 8 && fitsL1 &&
+                   !(bSize == 1 && gSizeQueryIndex == NQUERYINDEX_SIZE_64 && !hasSequsedQ && !hasSequsedK) &&
+                   (s2Size <= kSize || kSize > 64)) {
+            range = TopKRangeRegbase::RANGE_TND_REUSED_RESIDENT;
+        }
+    }
+    // Sparse TND batches with few physical keys per sentence often contain many one-tile rows.
+    // The device specialization checks the actual row width and retains the ordinary path for longer rows.
+    if (range == TopKRangeRegbase::RANGE_0_2K && tilingKeyLayout == LayoutTypeRegbase::LAYOUT_TND && !deterministic &&
+        bSize > 32 && t2Size <= 4LL * bSize && hasCuSeqlensQ && hasCuSeqlensK) {
+        range = TopKRangeRegbase::RANGE_TND_MIXED_SHORT;
+    }
+    // Small compressed K spans can retain two ReLU tiles per query on the causal path.
+    if (range == TopKRangeRegbase::RANGE_0_2K && tilingKeyLayout == LayoutTypeRegbase::LAYOUT_TND && !deterministic &&
+        sparseMode == SPARSE_MODE_SIZE_3 && bSize > 32 && t2Size > 4LL * bSize && t2Size <= 8LL * bSize &&
+        n2Size == NKEYINDEX_SIZE_1 && gSizeQueryIndex <= 16 && kSize <= BUFFER_SIZE_BYTE_1K && hasCuSeqlensQ &&
+        hasCuSeqlensK && !hasSequsedQ && hasSequsedK && hasCmpResidualK) {
+        range = TopKRangeRegbase::RANGE_TND_SHORT_CAUSAL_WINDOW;
+    }
+    // Each core can revisit short physical K spans across many queries in a sentence.
+    if (range == TopKRangeRegbase::RANGE_TND_MIXED_SHORT && !hasSequsedQ && hasSequsedK && t1Size >= 32LL * bSize &&
+        gSizeQueryIndex <= 32 && kSize >= 128) {
+        range = TopKRangeRegbase::RANGE_TND_SHORT_SHARED_KEYS;
+    }
+    // With at most two physical queries per sentence on average, both saved ReLU tiles cover the short rows.
+    // Fifteen 128-key tiles and two 64-head operands fit together in the 512 KiB L1.
+    if (range == TopKRangeRegbase::RANGE_0_2K && tilingKeyLayout == LayoutTypeRegbase::LAYOUT_TND && !deterministic &&
+        sparseMode == SPARSE_MODE_SIZE_3 && n2Size == NKEYINDEX_SIZE_1 && hasCuSeqlensQ && hasCuSeqlensK &&
+        hasSequsedQ && !hasSequsedK && hasCmpResidualK &&
+        context_->GetInputDesc(QUERY_INPUT_INDEX)->GetDataType() == ge::DT_FLOAT16) {
+        const int64_t keyRows = (kSize + 127) / 128 * 128;
+        const int64_t headRows = (gSizeQueryIndex + 15) / 16 * 16;
+        const bool fitsL1 = (keyRows + 2 * headRows) * 128 * sizeof(uint16_t) <= 512 * 1024;
+        if ((bSize > 32 && t1Size <= 2LL * bSize && gSizeQueryIndex > 32 && gSizeQueryIndex <= NQUERYINDEX_SIZE_64 &&
+             kSize > BUFFER_SIZE_BYTE_1K && kSize <= 15 * 128) ||
+            (bSize <= 32 && gSizeQueryIndex > NQUERYINDEX_SIZE_64 && gSizeQueryIndex <= NQUERYINDEX_SIZE_128 &&
+             kSize <= BUFFER_SIZE_BYTE_2K && fitsL1)) {
+            range = TopKRangeRegbase::RANGE_TND_REUSED_RESIDENT;
+        }
+    }
+    if (range == TopKRangeRegbase::RANGE_0_2K && tilingKeyLayout == LayoutTypeRegbase::LAYOUT_TND && !deterministic &&
+        bSize > 32 && t2Size <= 8LL * bSize && hasCuSeqlensQ && hasCuSeqlensK && hasSequsedQ) {
+        range = TopKRangeRegbase::RANGE_TND_MIXED_SHORT;
+    }
+    if (range == TopKRangeRegbase::RANGE_0_2K && tilingKeyLayout == LayoutTypeRegbase::LAYOUT_TND && !deterministic &&
+        bSize <= 32 && n2Size == NKEYINDEX_SIZE_1 && hasCuSeqlensQ && hasCuSeqlensK && kSize >= 96 &&
+        kSize <= BUFFER_SIZE_BYTE_2K && t1Size >= 8LL * bSize) {
+        const int64_t keyRows = (kSize + 127) / 128 * 128;
+        const int64_t headRows = (gSizeQueryIndex + 15) / 16 * 16;
+        if ((keyRows + 2 * headRows) * 128 * sizeof(uint16_t) <= 512 * 1024) {
+            range = TopKRangeRegbase::RANGE_TND_REUSED_RESIDENT;
+        }
+    }
+    // Each active core needs a full group of eight queries before panel scheduling pays off.
+    if (range == TopKRangeRegbase::RANGE_BSND_VERIFIED_RESIDENT && sparseMode == SPARSE_MODE_SIZE_3 && bSize == 1 &&
+        gSizeQueryIndex == 1 && hasSequsedQ && !hasSequsedK && hasCmpResidualK && kSize <= 512 && s2Size >= kSize &&
+        s1Size >= 8 * static_cast<int64_t>(aicNum)) {
+        range = TopKRangeRegbase::RANGE_BSND_SINGLE_HEAD_PANEL;
+    }
+    if (range == TopKRangeRegbase::RANGE_BSND_VERIFIED_RESIDENT) {
+        // R10 and R11 use the same resident pipeline. Keep accepting previously serialized R11 keys.
+        range = TopKRangeRegbase::RANGE_TND_REUSED_RESIDENT;
+    }
+    const bool needBsndCompensate = tilingKeyLayout == LayoutTypeRegbase::LAYOUT_BSND &&
+                                    sparseMode == SPARSE_MODE_SIZE_3 && hasSequsedK && s2Size < BUFFER_SIZE_BYTE_1K;
+    const bool needTndCompensate = tilingKeyLayout == LayoutTypeRegbase::LAYOUT_TND && bSize > 32;
+    const bool compensateGrad = range == TopKRangeRegbase::RANGE_0_2K && deterministic &&
+                                gSizeQueryIndex <= NQUERYINDEX_SIZE_128 && (needTndCompensate || needBsndCompensate) &&
+                                context_->GetInputDesc(QUERY_INPUT_INDEX)->GetDataType() == ge::DT_BF16;
+    const bool keepRawCuBits = tilingKeyLayout == LayoutTypeRegbase::LAYOUT_BSND &&
+                               range == TopKRangeRegbase::RANGE_0_2K && sparseMode == 0 && !hasSequsedQ &&
+                               !hasSequsedK && !hasCmpResidualK && !deterministic;
+    const uint8_t useCuSeqlensQ =
+        tilingKeyLayout == LayoutTypeRegbase::LAYOUT_TND ? 1U : static_cast<uint8_t>(keepRawCuBits && hasCuSeqlensQ);
+    const uint8_t useCuSeqlensK =
+        tilingKeyLayout == LayoutTypeRegbase::LAYOUT_TND ? 1U : static_cast<uint8_t>(keepRawCuBits && hasCuSeqlensK);
+    return GET_TPL_TILING_KEY(static_cast<uint8_t>(range), static_cast<uint8_t>(tilingKeyLayout),
+                              static_cast<uint8_t>(tilingKeyLayout), static_cast<uint8_t>(sparseMode), useCuSeqlensQ,
+                              useCuSeqlensK, static_cast<uint8_t>(hasSequsedQ), static_cast<uint8_t>(hasSequsedK),
+                              static_cast<uint8_t>(hasCmpResidualK), static_cast<uint8_t>(deterministic),
+                              static_cast<uint8_t>(compensateGrad));
 }
 
 ge::graphStatus SparseLightningIndexerKLLossGradTilingGeneralRegbaseArch92::GetWorkspaceSize()

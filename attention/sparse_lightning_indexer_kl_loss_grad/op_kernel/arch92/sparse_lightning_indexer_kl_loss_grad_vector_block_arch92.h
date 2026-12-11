@@ -16,6 +16,7 @@
 #ifndef SPARSE_LIGHTNING_INDEXER_KL_LOSS_GRAD_VECTOR_BLOCK_ARCH92_H
 #define SPARSE_LIGHTNING_INDEXER_KL_LOSS_GRAD_VECTOR_BLOCK_ARCH92_H
 #include "sparse_lightning_indexer_kl_loss_grad_regbase_common_arch92.h"
+#include "vf/vf_reduce_sum_kl_loss_grad_arch92.h"
 #include "vf/vf_process_vec0_kl_loss_grad_arch92.h"
 #include "vf/vf_process_vec1_kl_loss_grad_arch92.h"
 #include "vf/vf_process_vec2_kl_loss_grad_arch92.h"
@@ -23,13 +24,87 @@
 #include "vf/vf_process_vec5_kl_loss_grad_arch92.h"
 #include "vf/vf_process_vec6_kl_loss_grad_arch92.h"
 #include "vf/vf_cast_dup_kl_loss_grad_arch92.h"
-#include "vf/vf_reduce_sum_kl_loss_grad_arch92.h"
 
 namespace Slig {
+// The deterministic scatter visits producer rows in increasing global query order on each AIV.
+struct DeterBatchCursor {
+    int64_t batchIdx = -1;
+    int64_t usedQStart = 0;
+    int64_t usedQEnd = 0;
+    int64_t tndQStart = 0;
+    int64_t tndKStart = 0;
+    int32_t tndQCap = 0;
+    int32_t tndKSize = 0;
+    int32_t cmpResidualK = 0;
+};
+
+template <bool Enabled>
+struct TndKeyHistory {};
+
+template <>
+struct TndKeyHistory<true> {
+    int64_t keyBase = -1;
+    uint32_t keyCount = 0;
+};
+
 TEMPLATES_DEF
-class SligBlockVec {
+class SligBlockVec : private TndKeyHistory<ReuseVerifiedKeys || Deterministic> {
 public:
+    template <HardEvent Event>
+    __aicore__ inline void GradWait()
+    {
+        auto id = static_cast<event_t>(GetTPipePtr()->FetchEventID(Event));
+        SetFlag<Event>(id);
+        WaitFlag<Event>(id);
+    }
+    static constexpr bool MULTI_SLICE_RELU = RetainNarrowRelu || GeneralShape;
+
+    __aicore__ inline bool CanFuseShortGradient(const SLIGradRunInfo& row) const
+    {
+        return physicalPrefix && row.nIndexSize == 64 && row.s2RealSize > 0 && row.s2RealSize <= 64;
+    }
+    __aicore__ inline void ShortPrefixGradient(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& sy,
+                                               Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& output,
+                                               const SLIGradRunInfo& row)
+    {
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(SYNC_MM2_TO_V1_FLAG[0]);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(SYNC_V6_TO_C3_FLAG);
+        auto slot = reluQue.template AllocTensor<float>();
+        auto weights = weightInQue.template AllocTensor<float>();
+        auto dw = dwOutQue.template AllocTensor<float>();
+        auto grad = reluGradQue.template AllocTensor<INPUT_T>();
+        ShortPrefixGrad(FloatAddr(slot), reinterpret_cast<__ubuf__ INPUT_T*>(grad.GetPhyAddr()), FloatAddr(dw),
+                        FloatAddr(sy.template GetTensor<float>()), FloatAddr(weights),
+                        FloatAddr(gatherTbuf.Get<float>()), FloatAddr(softmaxReduceSumBuf.template Get<float>()),
+                        PrefixIndices(), row.s2RealSize);
+        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(SYNC_MM2_TO_V1_FLAG[0]);
+        auto ready = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE3));
+        SetFlag<HardEvent::V_MTE3>(ready);
+        WaitFlag<HardEvent::V_MTE3>(ready);
+        auto l1 = output.template GetTensor<INPUT_T>();
+        DataCopy(l1, grad, {static_cast<uint16_t>((row.s2RealSize + 15) / 16), 64, 0, 0});
+        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(SYNC_V6_TO_C3_FLAG);
+        DataCopy(dWeightGm[row.weightOffset], dw, 64);
+        const DataCopyExtParams copy{1, static_cast<uint32_t>(row.s2RealSize * sizeof(float)), 0, 0, 0};
+        DataCopyPad(softmaxOutGm[row.t1Index * constInfo.kSize], slot, copy);
+        auto done = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_V));
+        SetFlag<HardEvent::MTE3_V>(done);
+        WaitFlag<HardEvent::MTE3_V>(done);
+        reluQue.FreeTensor(slot);
+        weightInQue.FreeTensor(weights);
+        dwOutQue.FreeTensor(dw);
+        reluGradQue.FreeTensor(grad);
+    }
+    static constexpr bool PreloadsCausalKeys = CausalPreload;
     __aicore__ inline SligBlockVec(){};
+    __aicore__ inline void FinishDeterScatter(const event_t* eventIdArr)
+    {
+        WaitFlag<AscendC::HardEvent::MTE3_MTE2>(eventIdArr[0]);
+        WaitFlag<AscendC::HardEvent::MTE3_MTE2>(eventIdArr[1]);
+        GetTPipePtr()->ReleaseEventID<AscendC::HardEvent::MTE3_MTE2>(eventIdArr[0]);
+        GetTPipePtr()->ReleaseEventID<AscendC::HardEvent::MTE3_MTE2>(eventIdArr[1]);
+        SetAtomicNone();
+    }
     __aicore__ inline void InitParams(const SLIGradConstInfo& vecConstInfo,
                                       const optiling::SparseLightningIndexerGradRegBaseTilingData* tiling);
     __aicore__ inline void InitGlobalBuffer(GM_ADDR key, GM_ADDR weight, GM_ADDR sparseIndices, GM_ADDR attnSoftmaxL1,
@@ -40,23 +115,127 @@ public:
                                             GM_ADDR cuSeqlensQ, GM_ADDR cuSeqlensK, GM_ADDR sequsedQ, GM_ADDR sequsedK,
                                             GM_ADDR cmpResidualK);
     __aicore__ inline void InitBuffers(TPipe* pipe);
-    __aicore__ inline void ProcessVector0(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf,
-                                          SLIGradRunInfo& runInfo, SLIGradKRunInfo& kRunInfo);
+    template <bool Direct, bool CachedShort = false>
+    __aicore__ inline auto GetTileIndices(SLIGradRunInfo& row, SLIGradKRunInfo& tile)
+    {
+        if constexpr (Direct) {
+            return topKGm[row.topkGmBaseOffset];
+        } else if constexpr (CachedShort) {
+            return gatherIndexTbuf.Get<int32_t>();
+        } else {
+            return GetGatherIndices(row, tile);
+        }
+    }
+    __aicore__ inline void ReuseShortKeys(const SLIGradRunInfo& row, const SLIGradKRunInfo& tile)
+    {
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(SYNC_GATHER_TO_MM12_FLAG[tile.kTaskIdMod2]);
+        if constexpr (CACHE_PAIR_TILE) {
+            if (UseTndPairDma()) {
+                gatherIndexTbuf.Get<int64_t>().SetValue(PAIR_DMA_MAX_TOPK / 2,
+                                                        row.accumS2Idx * SLIGradConstInfo::dSizeQueryIndex);
+            }
+        }
+        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(SYNC_GATHER_TO_MM12_FLAG[tile.kTaskIdMod2]);
+    }
+    __aicore__ inline bool PrepareShortPrefix(const SLIGradRunInfo& row)
+    {
+        ResetKeyHistory();
+        auto consumed = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE2));
+        SetFlag<HardEvent::V_MTE2>(consumed);
+        WaitFlag<HardEvent::V_MTE2>(consumed);
+        CopyInIndices(row.topkGmBaseOffset, row.kRealSize);
+        if (row.kRealSize >= 16 || (row.kRealSize >= 4 && row.kRealSize == row.actS2Size)) {
+            physicalPrefix = TryPhysicalPrefix<false, false, true>(row);
+        }
+        return physicalPrefix;
+    }
+    __aicore__ inline void ResetKeyHistory()
+    {
+        physicalPrefix = false;
+        reusableFullTiles = 0;
+        if constexpr (ReuseVerifiedKeys || Deterministic) {
+            this->keyBase = -1;
+            this->keyCount = 0;
+        }
+    }
+    __aicore__ inline void ResetShortIndices()
+    {
+        physicalPrefix = false;
+    }
+    template <bool SharedKeys>
+    __aicore__ inline void ScatterShortRow(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& buf,
+                                           SLIGradRunInfo& row, SLIGradKRunInfo& tile)
+    {
+        if constexpr (SharedKeys) {
+            ScatterTile<true, false>(buf, row, tile);
+            return;
+        }
+        ScatterTile<false>(buf, row, tile);
+    }
+    template <bool Preload = false, bool DirectIndices = false, bool CachedShort = false>
+    __aicore__ inline void ProcessVector0(const LocalTensor<INPUT_T>& gatheredKeyL1, SLIGradRunInfo& runInfo,
+                                          SLIGradKRunInfo& kRunInfo);
     __aicore__ inline void CopyInWeight(SLIGradRunInfo& runInfo);
+    template <bool Overlap = false, bool ShortWindow = false>
+    __aicore__ inline void PrepareRowIndices(const SLIGradRunInfo& runInfo);
     __aicore__ inline void ProcessVector1(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& bmm1ResBuf,
                                           SLIGradRunInfo& runInfo, SLIGradKRunInfo& kRunInfo);
     __aicore__ inline void ProcessVector2(SLIGradRunInfo& runInfo);
     __aicore__ inline void ProcessVector6(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf,
+                                          const LocalTensor<INPUT_T>& gatheredKeyL1, ScoreBuffers& mm2Buffers,
                                           SLIGradRunInfo& runInfo, SLIGradKRunInfo& kRunInfo);
     __aicore__ inline void ProcessVector7(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& bmm3ResBuf,
                                           SLIGradRunInfo& runInfo, SLIGradKRunInfo& kRunInfo);
     __aicore__ inline void DeterScatterAdd(int32_t vRealKSize, GlobalTensor<T>& srcGm,
                                            Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& tmpBuf,
-                                           int64_t coreKOffset, SLIGradRunInfo& runInfo, int32_t idx,
-                                           GlobalTensor<T>& scatterAddGm);
-    __aicore__ inline void ProcessVector7Deter(SLIGradRunInfo& runInfo,
+                                           int64_t coreKOffset, SLIGradRunInfo& runInfo, GlobalTensor<T>& scatterAddGm,
+                                           const event_t* eventIdArr, int32_t& scatterAddPingpong,
+                                           const LocalTensor<int32_t>& idxScratch, bool isPhysicalPrefix = false);
+    __aicore__ inline void ProcessVector7Deter(SLIGradRunInfo& runInfo, DeterBatchCursor& cursor,
                                                Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& tmpBuf);
     __aicore__ inline void ReInitBuffers(TPipe* pipe);
+    __aicore__ inline void ProcessPairedVector8(LocalTensor<T> in0, LocalTensor<T> in1, LocalTensor<OUT_T> out0,
+                                                LocalTensor<OUT_T> out1)
+    {
+        // MM3 ping/pong slabs hold float inputs and MM2 score slots hold bf16/fp16 outputs.
+        constexpr int32_t dim = 128;
+        constexpr int32_t rows = ARCH92_MM3_SLAB_BYTES / (dim * sizeof(T));
+        static_assert(rows * dim * sizeof(OUT_T) <= ARCH92_SY_RESULT_BYTES);
+        static_assert(rows * dim * sizeof(T) <= ARCH92_MM3_SLAB_BYTES);
+        const int32_t span = CeilDiv(constInfo.totalCost, GetBlockNum());
+        const int32_t first = constInfo.aivIdx * span;
+        const int32_t lastKey = Min(static_cast<int64_t>(first) + span, constInfo.totalCost);
+        auto pipe = GetTPipePtr();
+        const auto loaded = static_cast<event_t>(pipe->FetchEventID(HardEvent::MTE2_V));
+        const auto ready = static_cast<event_t>(pipe->FetchEventID(HardEvent::V_MTE3));
+        const auto drained = static_cast<event_t>(pipe->FetchEventID(HardEvent::MTE3_MTE2));
+        for (int32_t start = first; start < lastKey; start += 2 * rows) {
+            const uint32_t n0 = Min(lastKey - start, rows) * dim;
+            const int32_t second = start + rows;
+            DataCopy(in0, scatterAddResGm[static_cast<int64_t>(start) * dim], n0);
+            SetFlag<HardEvent::MTE2_V>(loaded);
+            const uint32_t n1 = second < lastKey ? Min(lastKey - second, rows) * dim : 0;
+            if (n1 != 0) {
+                DataCopy(in1, scatterAddResGm[static_cast<int64_t>(second) * dim], n1);
+            }
+            WaitFlag<HardEvent::MTE2_V>(loaded);
+            Cast(out0, in0, RoundMode::CAST_ROUND, n0);
+            SetFlag<HardEvent::V_MTE3>(ready);
+            WaitFlag<HardEvent::V_MTE3>(ready);
+            DataCopy(dKeyIndexGm[static_cast<int64_t>(start) * dim], out0, n0);
+            if (n1 != 0) {
+                SetFlag<HardEvent::MTE2_V>(loaded);
+                WaitFlag<HardEvent::MTE2_V>(loaded);
+                Cast(out1, in1, RoundMode::CAST_ROUND, n1);
+                SetFlag<HardEvent::V_MTE3>(ready);
+                WaitFlag<HardEvent::V_MTE3>(ready);
+                DataCopy(dKeyIndexGm[static_cast<int64_t>(second) * dim], out1, n1);
+            }
+            SetFlag<HardEvent::MTE3_MTE2>(drained);
+            WaitFlag<HardEvent::MTE3_MTE2>(drained);
+        }
+    }
+    __aicore__ inline bool TryShortVector8();
     __aicore__ inline void ProcessVector8();
 
     // gm addr
@@ -87,38 +266,440 @@ public:
     TPipe* pipe;
 
 private:
-    static constexpr int64_t UB_ROW_SIZE = 8;
-    static constexpr event_t EVENT_ID0 = (event_t)4;
+    static constexpr int64_t UB_ROW_SIZE =
+        SLIGradConstInfo::BUFFER_SIZE_BYTE_32K / (SLIGradConstInfo::dSizeQueryIndex * sizeof(T));
+    static constexpr uint32_t PAIR_DMA_MAX_TOPK = 1024;
+    static constexpr bool SUPPORTS_PEAK =
+        Layout_Q == SLILayout::BSND && !Deterministic && std::is_same<INPUT_T, bfloat16_t>::value;
+    // The target occupies the first 1024 floats. Each full tile reserves two descriptor flags after that.
+    static constexpr uint32_t PEAK_RESIDUAL_OFFSET = PAIR_DMA_MAX_TOPK + 2 * PAIR_DMA_MAX_TOPK / VEC_SY_BASESIZE;
+    int32_t peakSlot;
+    int32_t peakPhysicalSlot;
+    int32_t peakKey;
 
-    __aicore__ inline void CopyInKv(int64_t& mte2Size, int64_t mte3Size, int64_t mergeMte3Idx, int64_t realS2Idx1,
-                                    int64_t realS2Idx2, const SLIGradRunInfo& runInfo, SLIGradKRunInfo& kRunInfo,
-                                    GlobalTensor<INPUT_T> srcTensor);
-    __aicore__ inline void CopyInSingleKv(int64_t& mte2Size, int64_t mte3Size, int64_t mergeMte3Idx, int64_t realS2Idx,
-                                          int64_t keyBNBOffset, int64_t s2IdLimit, const SLIGradRunInfo& runInfo,
-                                          SLIGradKRunInfo& kRunInfo, GlobalTensor<INPUT_T> srcTensor);
+    __aicore__ inline void SetPeakSlot(const LocalTensor<T>& result, const LocalTensor<T>& prediction,
+                                       const LocalTensor<T>& target, const SLIGradRunInfo& runInfo)
+    {
+        auto index = result.template ReinterpretCast<int32_t>()[8];
+        FindPeakGradient(reinterpret_cast<__ubuf__ int32_t*>(index.GetPhyAddr()),
+                         reinterpret_cast<__ubuf__ float*>(prediction.GetPhyAddr()),
+                         reinterpret_cast<__ubuf__ float*>(target.GetPhyAddr()),
+                         reinterpret_cast<__ubuf__ float*>(result.GetPhyAddr()), runInfo.kRealSize);
+        auto ready = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_S));
+        SetFlag<HardEvent::V_S>(ready);
+        WaitFlag<HardEvent::V_S>(ready);
+        peakSlot = index.GetValue(0);
+        peakPhysicalSlot = peakSlot;
+        peakKey = -1;
+        if (static_cast<uint32_t>(peakSlot) >= runInfo.kRealSize) {
+            return;
+        }
+        if constexpr (CAN_USE_PREFIX) {
+            if (physicalPrefix) {
+                // The comparator breaks ties in slot order. V6 consumes physical key order.
+                peakKey = gatherIndexTbuf.Get<int32_t>().GetValue(peakSlot);
+                peakSlot = peakKey;
+                peakPhysicalSlot = peakKey;
+                return;
+            }
+        }
+        auto indices = gatherIndexTbuf.Get<int32_t>();
+        peakKey = indices.GetValue(peakSlot);
+        if (peakSlot < runInfo.kRealSize / VEC_SY_BASESIZE * VEC_SY_BASESIZE) {
+            const int32_t even = indices.GetValue(peakSlot & ~1);
+            if (even < -1) {
+                peakPhysicalSlot ^= 1;
+                if ((peakSlot & 1) == 0) {
+                    peakKey = ~even;
+                }
+            }
+        }
+        if (peakKey >= runInfo.s2SparseLen) {
+            peakKey = -1;
+        }
+    }
+
+    __aicore__ inline void CopyPeakKey(const LocalTensor<INPUT_T>& gatheredKeyL1, const SLIGradRunInfo& runInfo,
+                                       uint32_t rows)
+    {
+        // The tail MM2 result is resident. Its idle VECIN queue can stage one original key for MM4.
+        constexpr uint32_t dim = SLIGradConstInfo::dSizeQueryIndex;
+        auto key = reluQue.template AllocTensor<INPUT_T>();
+        if (peakKey >= 0) {
+            DataCopy(key, keyIndexGm[(runInfo.accumS2Idx + peakKey) * dim], dim);
+        } else {
+            Duplicate(key, static_cast<INPUT_T>(0), dim);
+        }
+        reluQue.template EnQue(key);
+        key = reluQue.template DeQue<INPUT_T>();
+        auto ready = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE3));
+        SetFlag<HardEvent::V_MTE3>(ready);
+        WaitFlag<HardEvent::V_MTE3>(ready);
+        DataCopy(gatheredKeyL1[rows * BLOCK_SINGLE_LEN], key,
+                 {dim / BLOCK_SINGLE_LEN, 1, 0, static_cast<uint16_t>(AlignTo<uint32_t>(rows, BLOCK_SINGLE_LEN) - 1)});
+        auto done = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_V));
+        SetFlag<HardEvent::MTE3_V>(done);
+        WaitFlag<HardEvent::MTE3_V>(done);
+        reluQue.template FreeTensor(key);
+    }
+
+    static constexpr bool CAN_USE_PREFIX =
+        (Deterministic && !PreloadsCausalKeys) || (!Deterministic && (ReuseVerifiedKeys || Layout_Q == SLILayout::TND ||
+                                                                      std::is_same<INPUT_T, bfloat16_t>::value));
+    // Keep the established medium-head DefaultMask route. The wider scratch can hold one full index row.
+    static constexpr bool SHORT_CAUSAL_PREFIX = !GeneralShape && SparseMode == SLISparseMode::RightDown;
+    static constexpr uint32_t MIN_TND_PREFIX_KEYS = SHORT_CAUSAL_PREFIX && !PreloadsCausalKeys ? 32 : VEC_SY_BASESIZE;
+    __aicore__ inline bool CanProbeTndPrefix() const
+    {
+        if constexpr ((ReuseVerifiedKeys && !RetainNarrowRelu) || SHORT_CAUSAL_PREFIX) {
+            return true;
+        }
+        if constexpr (!Deterministic && Layout_Q == SLILayout::TND) {
+            if constexpr (!GeneralShape && SparseMode == SLISparseMode::DefaultMask) {
+                if (constInfo.bSize > 32 && constInfo.gSizeQueryIndex <= 48 && constInfo.kSize > PAIR_DMA_MAX_TOPK &&
+                    constInfo.kSize <= ARCH92_ROW_INDEX_BYTES / sizeof(int32_t)) {
+                    return true;
+                }
+            }
+            // Keep the proven B>32 && N1<=64 path, and only extend N1 past 64 for compact-B
+            // shapes (e.g. 0.5g_276 B=11,N1=91). Broad N1<=128 with huge B reallocates the
+            // 8 KiB row-index buffer on every TND probe and shifts the whole UB layout.
+            return constInfo.kSize >= VEC_SY_BASESIZE && constInfo.kSize <= ARCH92_ROW_INDEX_BYTES / sizeof(int32_t) &&
+                   (SparseMode == SLISparseMode::RightDown || constInfo.gSizeQueryIndex > 3 * BLOCK_SINGLE_LEN) &&
+                   ((constInfo.bSize > 32 && constInfo.gSizeQueryIndex <= 64) ||
+                    (constInfo.bSize <= 32 && constInfo.gSizeQueryIndex > 64 &&
+                     constInfo.gSizeQueryIndex <= ARCH92_MAX_HEADS));
+        }
+        return false;
+    }
+    bool physicalPrefix = false;
+    static constexpr bool CACHE_PAIR_TILE = GeneralShape && !Deterministic && !ReuseVerifiedKeys && !CausalPreload &&
+                                            Layout_Q == SLILayout::TND && SparseMode == SLISparseMode::DefaultMask;
+    __aicore__ inline bool UseFullHeadTile(const SLIGradKRunInfo& tile) const
+    {
+        if constexpr (SUPPORTS_PEAK && SparseMode == SLISparseMode::RightDown && !HasSequsedQ && !HasSequsedK) {
+            return physicalPrefix && constInfo.bSize == 1 && constInfo.gSizeQueryIndex == floatRepSize &&
+                   constInfo.kSize == 1024 && constInfo.s2Size == constInfo.kSize &&
+                   tile.s2RealBaseSize == 2 * floatRepSize;
+        }
+        return false;
+    }
+    uint32_t previousFullTiles = 0;
+    uint32_t reusableFullTiles = 0;
+    bool cacheMediumTndRow = false;
+    __aicore__ inline bool ReserveMediumTndIndices() const
+    {
+        return Layout_Q == SLILayout::TND && !Deterministic && SparseMode == SLISparseMode::DefaultMask &&
+               constInfo.bSize > 32 && constInfo.gSizeQueryIndex > BLOCK_SINGLE_LEN &&
+               constInfo.gSizeQueryIndex <= 3 * BLOCK_SINGLE_LEN && constInfo.kSize <= PAIR_DMA_MAX_TOPK;
+    }
+    __aicore__ inline __ubuf__ uint32_t* PrefixIndices()
+    {
+        return reinterpret_cast<__ubuf__ uint32_t*>(gatherIndexTbuf.Get<uint32_t>().GetPhyAddr());
+    }
+    __aicore__ inline __ubuf__ float* FloatAddr(const LocalTensor<float>& buffer)
+    {
+        return reinterpret_cast<__ubuf__ float*>(buffer.GetPhyAddr());
+    }
+    template <bool Overlap, bool ShortWindow, bool ShortKeys = false>
+    __aicore__ inline bool TryPhysicalPrefix(const SLIGradRunInfo& row)
+    {
+        if constexpr (Deterministic) {
+            if (constInfo.kSize <= 64 || constInfo.kSize > GRAD_ROW_CAPACITY || row.kRealSize < 32) {
+                return false;
+            }
+        } else if constexpr (Layout_Q == SLILayout::TND) {
+            // A row that already caches DMA pairs can reuse one contiguous span in V0 and V7
+            // when the actual indices prove a permutation of the physical prefix.
+            const bool cachedPairs = CACHE_PAIR_TILE && UseTndPairDma();
+            const uint32_t minTndKeys =
+                (ShortWindow || SHORT_CAUSAL_PREFIX || (ReuseVerifiedKeys && !RetainNarrowRelu)) ?
+                    (row.kRealSize == row.actS2Size ? 4U : 32U) :
+                    VEC_SY_BASESIZE;
+            if (!ShortKeys && ((!CanProbeTndPrefix() && !cachedPairs) || row.kRealSize < minTndKeys)) {
+                return false;
+            }
+        } else if constexpr (PreloadsCausalKeys || ReuseVerifiedKeys) {
+            const uint32_t minReuseKeys =
+                PreloadsCausalKeys ? VEC_SY_BASESIZE : (row.kRealSize == row.actS2Size ? 4U : 32U);
+            if (row.kRealSize < minReuseKeys) {
+                return false;
+            }
+        } else {
+            const bool narrowCausal = HasSequsedK && SparseMode == SLISparseMode::RightDown && constInfo.bSize > 1 &&
+                                      constInfo.gSizeQueryIndex <= BLOCK_SINGLE_LEN;
+            // For these bounded causal windows two full tiles amortize the permutation check.
+            const uint32_t minRows =
+                (SparseMode == SLISparseMode::RightDown &&
+                         (constInfo.kSize == 512 || (constInfo.kSize == 1024 && constInfo.s2Size == constInfo.kSize)) ?
+                     2 :
+                     4) *
+                VEC_SY_BASESIZE;
+            const bool narrowFullSet = SparseMode == SLISparseMode::DefaultMask &&
+                                       constInfo.gSizeQueryIndex <= BLOCK_SINGLE_LEN &&
+                                       row.s2SparseLen == row.kRealSize;
+            if (!UseShortBsndPairs() || (constInfo.bSize != 1 && !narrowCausal) ||
+                (constInfo.gSizeQueryIndex != 64 && !narrowFullSet && !narrowCausal) || row.kRealSize < minRows) {
+                return false;
+            }
+        }
+        // Widely separated sparse keys usually fail this inexpensive test before the full proof.
+        auto indices = gatherIndexTbuf.Get<uint32_t>();
+        if (row.s2SparseLen > row.kRealSize &&
+            (indices.GetValue(0) >= row.kRealSize || indices.GetValue(row.kRealSize - 1) >= row.kRealSize)) {
+            return false;
+        }
+        auto scratch = reluQue.template AllocTensor<float>();
+        auto sum = softmaxReduceSumBuf.template Get<float>();
+        const uint32_t count = row.kRealSize;
+        auto target = scratch[GRAD_ROW_CAPACITY];
+        if constexpr (Overlap) {
+            DataCopyExtParams copy{1, static_cast<uint32_t>(constInfo.kSize * sizeof(T)), 0, 0, 0};
+            DataCopyPad(target, attnSoftmaxL1Gm[row.t1Index * constInfo.kSize], copy, DataCopyPadExtParams<T>{});
+        }
+        Duplicate(scratch, 0.0f, (count + 63) / 64 * 64);
+        auto loaded = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_V));
+        SetFlag<HardEvent::MTE2_V>(loaded);
+        WaitFlag<HardEvent::MTE2_V>(loaded);
+        PipeBarrier<PIPE_V>();
+        MarkPhysicalPrefix(FloatAddr(scratch), PrefixIndices(), count);
+        PipeBarrier<PIPE_V>();
+        ReduceSumVf(sum, scratch, count);
+        auto checked = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_S));
+        SetFlag<HardEvent::V_S>(checked);
+        WaitFlag<HardEvent::V_S>(checked);
+        const bool valid = sum.GetValue(0) == static_cast<float>(count);
+        if (valid) {
+            constexpr bool deferTargetToV2 = CompensateGrad;
+            if (!(deferTargetToV2 && constInfo.UsesGradientResidual())) {
+                // Preserve the native full-slot target sum, including any unused suffix.
+                if constexpr (!Overlap) {
+                    DataCopyExtParams copy{1, static_cast<uint32_t>(constInfo.kSize * sizeof(T)), 0, 0, 0};
+                    DataCopyPad(target, attnSoftmaxL1Gm[row.t1Index * constInfo.kSize], copy,
+                                DataCopyPadExtParams<T>{});
+                    SetFlag<HardEvent::MTE2_V>(loaded);
+                    WaitFlag<HardEvent::MTE2_V>(loaded);
+                }
+                ReduceSumVf(sum, target, constInfo.kSize);
+                MapPhysicalPrefix<true>(FloatAddr(gatherTbuf.Get<float>()), FloatAddr(target), PrefixIndices(), count);
+            }
+        }
+        auto consumed = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE2));
+        SetFlag<HardEvent::V_MTE2>(consumed);
+        WaitFlag<HardEvent::V_MTE2>(consumed);
+        reluQue.template FreeTensor(scratch);
+        return valid;
+    }
+    static constexpr bool PREFETCH_FIRST_RELU =
+        !Deterministic && Layout_Q == SLILayout::TND && SparseMode == SLISparseMode::DefaultMask;
+    __aicore__ inline void CopyReluTile(const LocalTensor<T>& tile, const SLIGradRunInfo& runInfo, int64_t offset)
+    {
+        DataCopyExtParams copy;
+        DataCopyPadExtParams<T> pad;
+        copy.blockCount = runInfo.nIndexSize;
+        copy.blockLen = VEC_P_BASESIZE * sizeof(T);
+        copy.srcStride = (constInfo.kSizeAlign128 - VEC_P_BASESIZE) * sizeof(T);
+        copy.dstStride = 0;
+        DataCopyPad(tile, reluGm[offset], copy, pad);
+    }
+    // The dav_3510 simulator UB is 256 KiB. A full 8 KiB index cache on top of the shared
+    // score slots and vector queues overruns it by about 1.6 KiB. Size the cache to the
+    // aligned row, and keep the historical 8 KiB only while pair-DMA tags occupy the upper half.
+    __aicore__ inline uint32_t IndexBufferBytes() const
+    {
+        const bool wide = CompensateGrad || UseRowIndexCache() || ReserveMediumTndIndices() || CanProbeTndPrefix();
+        if (!wide) {
+            return ARCH92_GATHER_INDEX_BYTES;
+        }
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
+        return ARCH92_ROW_INDEX_BYTES;
+#else
+        const bool pairTags =
+            constInfo.kSize <= PAIR_DMA_MAX_TOPK && (UsePairDmaDescriptors() || ReserveMediumTndIndices());
+        uint32_t elems = constInfo.kSize < VEC_SY_BASESIZE ? VEC_SY_BASESIZE : constInfo.kSize;
+        elems = (elems + VEC_SY_BASESIZE - 1) / VEC_SY_BASESIZE * VEC_SY_BASESIZE;
+        if (pairTags) {
+            elems = ARCH92_ROW_INDEX_BYTES / static_cast<uint32_t>(sizeof(int32_t));
+        }
+        uint32_t bytes = elems * static_cast<uint32_t>(sizeof(int32_t));
+        if (bytes < ARCH92_GATHER_INDEX_BYTES) {
+            bytes = ARCH92_GATHER_INDEX_BYTES;
+        }
+        if (bytes > ARCH92_ROW_INDEX_BYTES) {
+            bytes = ARCH92_ROW_INDEX_BYTES;
+        }
+        return bytes;
+#endif
+    }
+    __aicore__ inline bool UseRowIndexCache() const
+    {
+        if constexpr (Deterministic) {
+            return constInfo.kSize <= ARCH92_ROW_INDEX_BYTES / sizeof(int32_t);
+        }
+        if constexpr (ReuseVerifiedKeys && !RetainNarrowRelu) {
+            if (constInfo.kSize <= ARCH92_ROW_INDEX_BYTES / sizeof(int32_t)) {
+                return true;
+            }
+        }
+        if constexpr (Layout_Q == SLILayout::TND && !Deterministic) {
+            if (physicalPrefix) {
+                return true;
+            }
+        }
+        if constexpr (Layout_Q == SLILayout::TND && SparseMode == SLISparseMode::DefaultMask && !Deterministic) {
+            // Long rows leave room for indices, but not the short-row DMA descriptors.
+            if (constInfo.kSize > PAIR_DMA_MAX_TOPK && constInfo.kSize <= ARCH92_ROW_INDEX_BYTES / sizeof(int32_t)) {
+                return true;
+            }
+        }
+        if (!Deterministic && (constInfo.bSize <= 32 || UseTndPairDma())) {
+            return true;
+        }
+        if constexpr (Layout_Q == SLILayout::TND && !Deterministic && std::is_same<INPUT_T, bfloat16_t>::value) {
+            // Long two-head rows reuse the tagged indices in V7. The second half of this
+            // buffer holds indices too, so the compact DMA descriptor limit stays unchanged.
+            return constInfo.gSizeQueryIndex == 2 && constInfo.kSize <= ARCH92_ROW_INDEX_BYTES / sizeof(int32_t);
+        }
+        return false;
+    }
+    __aicore__ inline bool UseTndPairDma() const
+    {
+        if constexpr (Layout_Q == SLILayout::TND && !Deterministic && SparseMode == SLISparseMode::DefaultMask) {
+            if (cacheMediumTndRow) {
+                return true;
+            }
+        }
+        // The entire row and its DMA descriptors fit in the two halves of the index buffer.
+        return Layout_Q == SLILayout::TND && !Deterministic && constInfo.gSizeQueryIndex <= BLOCK_SINGLE_LEN &&
+               constInfo.kSize <= PAIR_DMA_MAX_TOPK;
+    }
+    __aicore__ inline bool UsePairDmaDescriptors() const
+    {
+        return UseShortBsndPairs() || UseTndPairDma();
+    }
+    __aicore__ inline bool UseShortBsndPairs() const
+    {
+        return Layout_Q == SLILayout::BSND && !Deterministic && constInfo.bSize <= 32 &&
+               constInfo.kSize <= PAIR_DMA_MAX_TOPK;
+    }
+    __aicore__ inline void CopyInTarget(const SLIGradRunInfo& runInfo)
+    {
+        DataCopyExtParams copy{1, static_cast<uint32_t>(constInfo.kSize * sizeof(T)), 0, 0, 0};
+        DataCopyPad(gatherTbuf.Get<T>(), attnSoftmaxL1Gm[runInfo.t1Index * constInfo.kSize], copy,
+                    DataCopyPadExtParams<T>{});
+    }
+    __aicore__ inline __ubuf__ uint64_t* GetPairDmaDescriptors(const SLIGradKRunInfo& kRunInfo, bool& compact)
+    {
+        if (!UsePairDmaDescriptors() || kRunInfo.s2RealBaseSize != VEC_SY_BASESIZE) {
+            return nullptr;
+        }
+        auto flags = gatherTbuf.Get<uint64_t>();
+        // The two 64-key halves each classify their pairs as compact (0), extended (1), or invalid (2).
+        const uint64_t kinds = flags.GetValue(PAIR_DMA_MAX_TOPK / 2 + kRunInfo.s2Idx);
+        constexpr uint64_t invalidHalfMask = (uint64_t{2} << 32) | 2;
+        if ((kinds & invalidHalfMask) != 0) {
+            return nullptr;
+        }
+        compact = kinds == 0;
+        auto indices = gatherIndexTbuf.Get<uint64_t>();
+        return reinterpret_cast<__ubuf__ uint64_t*>(indices.GetPhyAddr()) +
+               (PAIR_DMA_MAX_TOPK + kRunInfo.s2Idx * VEC_SY_BASESIZE) / 2;
+    }
+    template <bool Scatter, bool Compact, typename Elem>
+    __aicore__ inline void CopyKeyPairs(__ubuf__ uint64_t* descriptors, const LocalTensor<Elem>& tile,
+                                        const GlobalTensor<Elem>& keys)
+    {
+        constexpr uint32_t dim = SLIGradConstInfo::dSizeQueryIndex;
+        constexpr uint32_t rowBytes = dim * sizeof(Elem);
+#pragma unroll 4
+        for (uint32_t pair = 0; pair < VEC_SY_BASESIZE / 2; ++pair) {
+            uint64_t descriptor = descriptors[pair];
+            int64_t offset = static_cast<int64_t>(static_cast<uint32_t>(descriptor)) * dim;
+            const uint32_t skipped = static_cast<uint32_t>(descriptor >> 32);
+            if constexpr (Compact) {
+                constexpr uint16_t blocks = rowBytes / SLIGradConstInfo::BUFFER_SIZE_BYTE_32;
+                const uint16_t stride = static_cast<uint16_t>(skipped * blocks);
+                if constexpr (Scatter) {
+                    DataCopy(keys[offset], tile[pair * 2 * dim], DataCopyParams{2, blocks, 0, stride});
+                } else {
+                    DataCopy(tile[pair * 2 * dim], keys[offset], DataCopyParams{2, blocks, stride, 0});
+                }
+            } else if constexpr (Scatter) {
+                uint32_t stride = skipped * rowBytes;
+                DataCopyExtParams copy{2, rowBytes, 0, stride, 0};
+                DataCopyPad(keys[offset], tile[pair * 2 * dim], copy);
+            } else {
+                uint32_t stride = skipped * rowBytes;
+                DataCopyExtParams copy{2, rowBytes, stride, 0, 0};
+                DataCopyPad(tile[pair * 2 * dim], keys[offset], copy, DataCopyPadExtParams<Elem>{});
+            }
+        }
+    }
+    template <bool Scatter, typename Elem>
+    __aicore__ inline bool TryCopyKeyPairs(const SLIGradKRunInfo& info, const LocalTensor<Elem>& tile,
+                                           const GlobalTensor<Elem>& keys)
+    {
+        bool compact = false;
+        auto descriptors = GetPairDmaDescriptors(info, compact);
+        if (descriptors == nullptr) {
+            return false;
+        }
+        if (compact && reinterpret_cast<uint64_t>(keys.GetPhyAddr()) % SLIGradConstInfo::BUFFER_SIZE_BYTE_32 == 0) {
+            CopyKeyPairs<Scatter, true>(descriptors, tile, keys);
+        } else {
+            CopyKeyPairs<Scatter, false>(descriptors, tile, keys);
+        }
+        return true;
+    }
+    __aicore__ inline __ubuf__ int32_t* GetPairTags(const SLIGradKRunInfo& kRunInfo)
+    {
+        if constexpr (CAN_USE_PREFIX) {
+            if (physicalPrefix) {
+                return nullptr;
+            }
+        }
+        if (!UseRowIndexCache() || kRunInfo.s2RealBaseSize != VEC_SY_BASESIZE) {
+            return nullptr;
+        }
+        auto indices = gatherIndexTbuf.Get<int32_t>();
+        return reinterpret_cast<__ubuf__ int32_t*>(indices.GetPhyAddr()) + kRunInfo.s2Idx * VEC_SY_BASESIZE;
+    }
+    __aicore__ inline void CopyInIndices(int64_t offset, uint32_t count);
+    static constexpr int32_t DETER_SOURCE_GROUP = 4;
+    __aicore__ inline int32_t ScatterShortTndWave(SLIGradRunInfo& runInfo, DeterBatchCursor& cursor, int32_t coreNum,
+                                                  Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& tmpBuf,
+                                                  int32_t firstSource, bool& hasScatter, const event_t* fallbackEvents,
+                                                  const __ubuf__ int32_t* deterPrefixFlags);
+    __aicore__ inline bool ScatterThreeKeys(const __ubuf__ int32_t* ids, const LocalTensor<T>& gradients,
+                                            const GlobalTensor<T>& output, int32_t limit);
+    template <bool Cached, bool PairDescriptors = Cached>
+    __aicore__ inline void ScatterTile(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& bmm3ResBuf,
+                                       SLIGradRunInfo& runInfo, SLIGradKRunInfo& kRunInfo);
+
+    __aicore__ inline LocalTensor<int32_t> GetGatherIndices(const SLIGradRunInfo& runInfo,
+                                                            const SLIGradKRunInfo& kRunInfo);
+    template <bool Tagged = true, typename IndexTensor>
+    __aicore__ inline bool GatherKeyTile(const LocalTensor<INPUT_T>& tile, const IndexTensor& indices,
+                                         const SLIGradRunInfo& runInfo, uint32_t rows);
+    template <typename IndexTensor>
+    __aicore__ inline void ClearInvalidKeys(const LocalTensor<INPUT_T>& tile, const IndexTensor& indices, uint32_t rows,
+                                            int32_t limit);
     __aicore__ inline int64_t GetKeyGmOffset(int64_t realS2Idx, const SLIGradRunInfo& runInfo, int64_t s2IdLimit);
-    template <event_t IdStart, bool syGmEn>
-    __aicore__ inline void CopyOutMrgeResult(int64_t mte2Size, int64_t mte3Size, int64_t s2GmStartOffset,
-                                             int64_t mergeMte3Idx, const SLIGradRunInfo& runInfo,
-                                             SLIGradKRunInfo& kRunInfo);
     __aicore__ inline void GetRealS2Idx(int64_t s2GmOffset, int64_t& realS2Idx, const SLIGradRunInfo& runInfo,
                                         SLIGradKRunInfo& kRunInfo);
-    template <event_t IdStart, bool syGmEn>
-    __aicore__ inline void MergeKv(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf,
-                                   const SLIGradRunInfo& runInfo, SLIGradKRunInfo& kRunInfo,
-                                   GlobalTensor<INPUT_T> srcTensor);
-    __aicore__ inline bool GetBS1Index(int64_t usedT1Index, int64_t& bIdx, int64_t& s1Idx, int64_t& bS1Index,
+    __aicore__ inline bool GetBS1Index(int64_t usedT1Index, DeterBatchCursor& cursor, int64_t& bIdx, int64_t& s1Idx,
                                        int64_t& accumS1Len, int64_t& accumS2Len, int32_t& actualSeqLensQ,
-                                       int32_t& actualSeqLensK, int64_t taskId);
+                                       int32_t& actualSeqLensK);
     __aicore__ inline void GetRunInfo(int64_t taskId, int64_t bIdx, int64_t s1Idx, SLIGradRunInfo& runInfo,
                                       int64_t accumS1Len, int64_t accumS2Len, int32_t actualSeqLensQ,
-                                      int32_t actualSeqLensK);
+                                      int32_t actualSeqLensK, int32_t cmpResidualK);
     __aicore__ inline int32_t GetS2SparseLen(int32_t bIdx, int32_t s1Idx, int32_t actualSeqLensQ,
-                                             int32_t actualSeqLensK);
+                                             int32_t actualSeqLensK, int32_t cmpResidualK);
     SLIGradConstInfo constInfo;
     TBuf<> gatherTbuf;
+    TBuf<> gatherIndexTbuf;
     TQue<QuePosition::VECOUT, 1> reduceSumOutQue;
-    TQue<QuePosition::VECOUT, 1> softmaxReduceSumOutQue;
+    TBuf<> softmaxReduceSumBuf;
     TQue<QuePosition::VECIN, 1> weightInQue;
     TQue<QuePosition::VECOUT, 1> gatherKeyQue[2];
     TQue<QuePosition::VECOUT, 1> gatherKeyIndexQue[2];
@@ -132,16 +713,9 @@ private:
     TQue<QuePosition::VECOUT, 1> reluGradQue;
     TQue<QuePosition::VECOUT, 1> dwQue;
     TQue<QuePosition::VECOUT, 1> dwOutQue;
-    TQue<QuePosition::VECOUT, 1> gatherOutQue;
     TQue<QuePosition::VECIN, 1> scatterAddInQue[2];
     TQue<QuePosition::VECIN, 1> scatterAddInQue2[2];
     TQue<QuePosition::VECOUT, 1> dKeyOutQue[2];
-
-    LocalTensor<INPUT_T> gatherKeyUb;
-    LocalTensor<INPUT_T> gatherKeyIndexUb;
-
-    LocalTensor<INPUT_T> kvMergUb_;
-    LocalTensor<INPUT_T> mm1AL1Tensor;
 };
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -189,58 +763,112 @@ TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::InitBuffers(TPipe* pipe)
 {
     pipe->InitBuffer(this->gatherTbuf, ARCH92_GATHER_SCRATCH_BYTES);
-    pipe->InitBuffer(this->gatherOutQue, 1, ARCH92_GATHER_NZ_BYTES);
+    pipe->InitBuffer(this->gatherIndexTbuf, IndexBufferBytes());
     pipe->InitBuffer(this->reduceSumOutQue, 1, ARCH92_SOFTMAX_BYTES);
     pipe->InitBuffer(this->weightInQue, 1, 128 * sizeof(float));
     pipe->InitBuffer(this->reluQue, 1, ARCH92_MAX_HEADS * VEC_P_BASESIZE * sizeof(T));
     pipe->InitBuffer(this->reluGradQue, 1, ARCH92_MAX_HEADS * VEC_P_BASESIZE * sizeof(INPUT_T));
     pipe->InitBuffer(this->dwQue, 1, 128 * sizeof(float));
     pipe->InitBuffer(this->dwOutQue, 1, 128 * sizeof(float));
-    pipe->InitBuffer(this->softmaxReduceSumOutQue, 1, SLIGradConstInfo::BUFFER_SIZE_BYTE_64);
-    gatherKeyUb = gatherTbuf.Get<INPUT_T>();
-    gatherKeyIndexUb = gatherKeyUb;
+    pipe->InitBuffer(this->softmaxReduceSumBuf, SLIGradConstInfo::BUFFER_SIZE_BYTE_64);
     auto dwUb = this->dwQue.template AllocTensor<T>();
     Duplicate(dwUb, 0.0f, 128);
     this->dwQue.template FreeTensor(dwUb);
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ProcessVector0(
-    Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf, SLIGradRunInfo& runInfo,
-    SLIGradKRunInfo& kRunInfo)
-{
-    CrossCoreWaitFlag<MODE_NUM_2, PIPE_MTE3>(SYNC_GATHER_TO_MM12_FLAG[kRunInfo.kTaskIdMod2]);
-    this->mm1AL1Tensor = outputBuf.GetTensor<INPUT_T>();
-    this->kvMergUb_ = gatherKeyIndexUb;
-
-    SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
-    SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID0 + 1);
-    MergeKv<EVENT_ID0, true>(outputBuf, runInfo, kRunInfo, keyIndexGm);
-    CrossCoreSetFlag<MODE_NUM_2, PIPE_MTE3>(SYNC_GATHER_TO_MM12_FLAG[kRunInfo.kTaskIdMod2]);
-    WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
-    WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID0 + 1);
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-// template <bool gatherRope>
-__aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::CopyInSingleKv(
-    int64_t& mte2Size, int64_t mte3Size, int64_t mergeMte3Idx, int64_t realS2Idx, int64_t keyBNBOffset,
-    int64_t s2IdLimit, const SLIGradRunInfo& runInfo, SLIGradKRunInfo& kRunInfo, GlobalTensor<INPUT_T> srcTensor)
-{
-    if (keyBNBOffset < 0) {
-        return;
+    if constexpr (CompensateGrad) {
+        auto dwLowUb = this->dwOutQue.template AllocTensor<T>();
+        Duplicate(dwLowUb, 0.0f, 128);
+        this->dwOutQue.template FreeTensor(dwLowUb);
     }
-    int64_t validS2Count =
-        (realS2Idx + constInfo.sparseBlockSize > s2IdLimit ? s2IdLimit - realS2Idx : constInfo.sparseBlockSize);
-    DataCopyExtParams intriParams;
-    intriParams.blockLen = validS2Count * kRunInfo.dValue * sizeof(INPUT_T);
-    intriParams.blockCount = 1;
-    intriParams.dstStride = 0;
-    intriParams.srcStride = 0;
-    DataCopyPadExtParams<INPUT_T> padParams;
-    DataCopyPad(kvMergUb_[mergeMte3Idx * UB_ROW_SIZE * kRunInfo.dValue + (mte2Size - mte3Size) * kRunInfo.dValue],
-                srcTensor[keyBNBOffset * kRunInfo.dValue], intriParams, padParams);
-    mte2Size += validS2Count;
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+template <bool Preload, bool DirectIndices, bool CachedShort>
+__aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ProcessVector0(const LocalTensor<INPUT_T>& gatheredKeyL1,
+                                                                   SLIGradRunInfo& runInfo, SLIGradKRunInfo& kRunInfo)
+{
+    CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(SYNC_GATHER_TO_MM12_FLAG[kRunInfo.kTaskIdMod2]);
+    if constexpr (ReuseVerifiedKeys || Deterministic ||
+                  (CAN_USE_PREFIX && Layout_Q == SLILayout::BSND && SparseMode == SLISparseMode::RightDown)) {
+        if (kRunInfo.s2Idx < reusableFullTiles) {
+            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(SYNC_GATHER_TO_MM12_FLAG[kRunInfo.kTaskIdMod2]);
+            return;
+        }
+    }
+    if constexpr (Preload || PreloadsCausalKeys) {
+        if ((Preload || CanPreloadPrefixKeys(runInfo, constInfo)) && physicalPrefix) {
+            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(SYNC_GATHER_TO_MM12_FLAG[kRunInfo.kTaskIdMod2]);
+            return;
+        }
+    }
+    // V0 and V6 run in separate row phases. The two queues provide the MTE2 -> V -> MTE3 handoff.
+    auto ndTile = this->reluQue.template AllocTensor<INPUT_T>();
+    auto indices = GetTileIndices<DirectIndices, CachedShort>(runInfo, kRunInfo);
+    uint16_t rows = static_cast<uint16_t>(kRunInfo.s2RealBaseSize);
+    bool hasInvalidKeys = false;
+    if constexpr (DirectIndices) {
+        hasInvalidKeys = GatherKeyTile(ndTile, topKGm[runInfo.topkGmBaseOffset], runInfo, rows);
+    } else if (CAN_USE_PREFIX && physicalPrefix) {
+        constexpr uint32_t dim = SLIGradConstInfo::dSizeQueryIndex;
+        const int64_t offset = (runInfo.accumS2Idx + kRunInfo.s2Idx * runInfo.s2BaseSize) * dim;
+        if constexpr (CACHE_PAIR_TILE) {
+            if (UseTndPairDma()) {
+                // A proven prefix needs no pair descriptors. Reuse their UB space until this row's V7.
+                gatherIndexTbuf.Get<int64_t>().SetValue(PAIR_DMA_MAX_TOPK / 2 + kRunInfo.s2Idx, offset);
+            }
+        }
+        DataCopy(ndTile, keyIndexGm[offset], rows * dim);
+    } else if (!CachedShort &&
+               !TryCopyKeyPairs<false>(kRunInfo, ndTile,
+                                       keyIndexGm[runInfo.accumS2Idx * SLIGradConstInfo::dSizeQueryIndex])) {
+        hasInvalidKeys = GatherKeyTile(ndTile, indices, runInfo, rows);
+    } else if constexpr (CachedShort) {
+        hasInvalidKeys = GatherKeyTile<false>(ndTile, indices, runInfo, rows);
+    }
+    this->reluQue.template EnQue(ndTile);
+    ndTile = this->reluQue.template DeQue<INPUT_T>();
+    if (unlikely(hasInvalidKeys)) {
+        ClearInvalidKeys(ndTile, indices, rows, runInfo.s2SparseLen);
+    }
+    auto nzTile = this->reluGradQue.template AllocTensor<INPUT_T>();
+    Ub2UbNd2Nz<INPUT_T>(nzTile, ndTile, rows, kRunInfo.dValue);
+    this->reluGradQue.template EnQue(nzTile);
+    nzTile = this->reluGradQue.template DeQue<INPUT_T>();
+    uint32_t dstNzC0Stride = AlignTo(kRunInfo.s2RealBaseSize, static_cast<uint32_t>(BLOCK_SINGLE_LEN));
+    DataCopy(gatheredKeyL1, nzTile,
+             {static_cast<uint16_t>(kRunInfo.dValue >> 4), rows, 0, static_cast<uint16_t>(dstNzC0Stride - rows)});
+    CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(SYNC_GATHER_TO_MM12_FLAG[kRunInfo.kTaskIdMod2]);
+    this->reluGradQue.template FreeTensor(nzTile);
+
+    if (kRunInfo.spillGather) {
+        int64_t gmOffset = static_cast<int64_t>(kRunInfo.s2Idx) * runInfo.s2BaseSize * kRunInfo.dValue;
+        DataCopy(gatherSYResGm[gmOffset], ndTile, rows * kRunInfo.dValue);
+        // This VECIN slot also feeds MTE3 on a spill. Return it after that reader has finished.
+        auto spillDone = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_V));
+        SetFlag<HardEvent::MTE3_V>(spillDone);
+        WaitFlag<HardEvent::MTE3_V>(spillDone);
+    }
+    this->reluQue.template FreeTensor(ndTile);
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+template <typename IndexTensor>
+__aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ClearInvalidKeys(const LocalTensor<INPUT_T>& tile,
+                                                                     const IndexTensor& indices, uint32_t rows,
+                                                                     int32_t limit)
+{
+    constexpr uint32_t dim = SLIGradConstInfo::dSizeQueryIndex;
+    for (uint32_t row = 0; row < rows; ++row) {
+        int32_t index = indices.GetValue(row);
+        if (index < 0 && (index == -1 || !UseRowIndexCache() || rows != VEC_SY_BASESIZE)) {
+            // A -1 suffix can start before the scheduled end of the tile.
+            Duplicate(tile[row * dim], static_cast<INPUT_T>(0), (rows - row) * dim);
+            break;
+        }
+        if (index >= limit) {
+            Duplicate(tile[row * dim], static_cast<INPUT_T>(0), dim);
+        }
+    }
+    PipeBarrier<PIPE_V>();
 }
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -252,92 +880,6 @@ __aicore__ inline int64_t SligBlockVec<TEMPLATE_ARGS>::GetKeyGmOffset(int64_t re
     }
     int64_t realKeyGmOffset = runInfo.accumS2Idx + realS2Idx;
     return realKeyGmOffset;
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::CopyInKv(int64_t& mte2Size, int64_t mte3Size, int64_t mergeMte3Idx,
-                                                             int64_t realS2Idx1, int64_t realS2Idx2,
-                                                             const SLIGradRunInfo& runInfo, SLIGradKRunInfo& kRunInfo,
-                                                             GlobalTensor<INPUT_T> srcTensor)
-{
-    int64_t s2IdLimit = runInfo.s2SparseLen;
-    int64_t keyOffset1 = GetKeyGmOffset(realS2Idx1, runInfo, s2IdLimit);
-    int64_t keyOffset2 = GetKeyGmOffset(realS2Idx2, runInfo, s2IdLimit);
-    if (unlikely(keyOffset1 < 0 && keyOffset2 < 0)) {
-        return;
-    }
-
-    int64_t keySrcStride = 0;
-    int64_t keyRopeSrcStride = 0;
-    keySrcStride = ((keyOffset1 > keyOffset2 ? (keyOffset1 - keyOffset2) : (keyOffset2 - keyOffset1)) -
-                    constInfo.sparseBlockSize) *
-                   kRunInfo.dValue * sizeof(INPUT_T);
-
-    bool key1LessThankey2 = (realS2Idx1 > realS2Idx2);
-    bool strideInvalid = ((keySrcStride >= INT32_MAX) || (keySrcStride < 0));
-    bool copyOutOfRange =
-        (realS2Idx1 + constInfo.sparseBlockSize >= s2IdLimit || realS2Idx2 + constInfo.sparseBlockSize >= s2IdLimit);
-
-    if (key1LessThankey2 || strideInvalid || copyOutOfRange) {
-        // stride溢出、stride为负数、s2超长、topK降序等场景，还原成2条搬运指令
-        CopyInSingleKv(mte2Size, mte3Size, mergeMte3Idx, realS2Idx1, keyOffset1, s2IdLimit, runInfo, kRunInfo,
-                       srcTensor);
-        CopyInSingleKv(mte2Size, mte3Size, mergeMte3Idx, realS2Idx2, keyOffset2, s2IdLimit, runInfo, kRunInfo,
-                       srcTensor);
-    } else {
-        DataCopyExtParams intriParams;
-        intriParams.blockLen = constInfo.sparseBlockSize * kRunInfo.dValue * sizeof(INPUT_T);
-        intriParams.blockCount = (keyOffset1 >= 0) + (keyOffset2 >= 0);
-        intriParams.dstStride = 0;
-        intriParams.srcStride = keySrcStride;
-        DataCopyPadExtParams<INPUT_T> padParams;
-
-        int64_t startGmOffset = keyOffset1 > -1 ? keyOffset1 : keyOffset2;
-        if (keyOffset2 > -1 && keyOffset2 < keyOffset1) {
-            startGmOffset = keyOffset2;
-        }
-        DataCopyPad(kvMergUb_[mergeMte3Idx * UB_ROW_SIZE * kRunInfo.dValue + (mte2Size - mte3Size) * kRunInfo.dValue],
-                    srcTensor[startGmOffset * kRunInfo.dValue], intriParams, padParams);
-        mte2Size += ((keyOffset1 > -1) + (keyOffset2 > -1));
-    }
-}
-
-TEMPLATES_DEF_NO_DEFAULT
-template <event_t IdStart, bool syGmEn>
-__aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::CopyOutMrgeResult(int64_t mte2Size, int64_t mte3Size,
-                                                                      int64_t s2GmStartOffset, int64_t mergeMte3Idx,
-                                                                      const SLIGradRunInfo& runInfo,
-                                                                      SLIGradKRunInfo& kRunInfo)
-{
-    if (mte2Size <= mte3Size) {
-        return;
-    }
-    SetFlag<HardEvent::MTE2_MTE3>(mergeMte3Idx + IdStart);
-    WaitFlag<HardEvent::MTE2_MTE3>(mergeMte3Idx + IdStart);
-    uint32_t dstNzC0Stride = VEC_SY_BASESIZE;
-    event_t eventIdMte2ToV = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_V));
-    SetFlag<HardEvent::MTE2_V>(eventIdMte2ToV);
-    WaitFlag<HardEvent::MTE2_V>(eventIdMte2ToV);
-    LocalTensor<INPUT_T> kvMergUbCp_ = this->gatherOutQue.template AllocTensor<INPUT_T>();
-    Ub2UbNd2Nz<INPUT_T>(kvMergUbCp_[mergeMte3Idx * UB_ROW_SIZE * kRunInfo.dValue],
-                        kvMergUb_[mergeMte3Idx * UB_ROW_SIZE * kRunInfo.dValue], UB_ROW_SIZE, kRunInfo.dValue);
-    this->gatherOutQue.template EnQue(kvMergUbCp_);
-    this->gatherOutQue.template DeQue<INPUT_T>();
-    uint16_t valid_row = (mte2Size % UB_ROW_SIZE == 0) ? UB_ROW_SIZE : (mte2Size % UB_ROW_SIZE);
-    DataCopy(mm1AL1Tensor[(s2GmStartOffset + mte3Size) << 4], kvMergUbCp_[mergeMte3Idx * UB_ROW_SIZE * kRunInfo.dValue],
-             {static_cast<uint16_t>(kRunInfo.dValue >> 4), valid_row, static_cast<uint16_t>(UB_ROW_SIZE - valid_row),
-              static_cast<uint16_t>(dstNzC0Stride - valid_row)});
-    this->gatherOutQue.template FreeTensor(kvMergUbCp_);
-    if constexpr (syGmEn) {
-        DataCopyExtParams dataCopyParams;
-        dataCopyParams.blockCount = mte2Size - mte3Size;
-        dataCopyParams.blockLen = kRunInfo.dValue * sizeof(INPUT_T);
-        dataCopyParams.srcStride = 0;
-        dataCopyParams.dstStride = 0;
-        int64_t gmStartOffset = kRunInfo.s2Idx * runInfo.s2BaseSize * kRunInfo.dValue;
-        DataCopyPad(gatherSYResGm[gmStartOffset + (s2GmStartOffset + mte3Size) * kRunInfo.dValue],
-                    kvMergUb_[mergeMte3Idx * UB_ROW_SIZE * kRunInfo.dValue], dataCopyParams);
-    }
 }
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -353,127 +895,246 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::GetRealS2Idx(int64_t s2GmOff
 }
 
 TEMPLATES_DEF_NO_DEFAULT
-template <event_t IdStart, bool syGmEn>
-__aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::MergeKv(
-    Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf, const SLIGradRunInfo& runInfo,
-    SLIGradKRunInfo& kRunInfo, GlobalTensor<INPUT_T> srcTensor)
+__aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::CopyInIndices(int64_t offset, uint32_t count)
 {
-    int64_t s2ProcessSize = kRunInfo.s2RealBaseSize;
-    int64_t mergeMte3Idx = 0;
-    int64_t mte2Size = 0;
-    int64_t mte3Size = 0;
-    int64_t s2IdxArray0 = -1;
-    int64_t s2IdxArray1 = -1;
-    bool needWaitMte3ToMte2 = true;
-    int64_t s2GmStartOffset = 0;
-    int64_t s2GmLimit = s2ProcessSize;
-    for (int64_t s2GmOffsetArray = s2GmStartOffset; s2GmOffsetArray < s2GmLimit; s2GmOffsetArray += 2) {
-        if (needWaitMte3ToMte2) {
-            WaitFlag<HardEvent::MTE3_MTE2>(mergeMte3Idx + IdStart);
-            needWaitMte3ToMte2 = false;
-        }
-        GetRealS2Idx(s2GmOffsetArray, s2IdxArray0, runInfo, kRunInfo);
-        if (unlikely(s2IdxArray0 < 0)) {
-            CopyOutMrgeResult<IdStart, syGmEn>(mte2Size, mte3Size, s2GmStartOffset, mergeMte3Idx, runInfo, kRunInfo);
-            SetFlag<HardEvent::MTE3_MTE2>(mergeMte3Idx + IdStart);
-            mergeMte3Idx = 1 - mergeMte3Idx;
-            break;
-        }
-        s2IdxArray1 = -1;
-        if (s2GmOffsetArray + constInfo.sparseBlockSize < s2GmLimit) {
-            GetRealS2Idx(s2GmOffsetArray + constInfo.sparseBlockSize, s2IdxArray1, runInfo, kRunInfo);
-        }
-        CopyInKv(mte2Size, mte3Size, mergeMte3Idx, s2IdxArray0, s2IdxArray1, runInfo, kRunInfo, srcTensor);
-        if ((mte2Size - mte3Size + 2 > UB_ROW_SIZE) || s2GmOffsetArray + 2 >= s2GmLimit) {
-            CopyOutMrgeResult<IdStart, syGmEn>(mte2Size, mte3Size, s2GmStartOffset, mergeMte3Idx, runInfo, kRunInfo);
-            mte3Size = mte2Size;
-            SetFlag<HardEvent::MTE3_MTE2>(mergeMte3Idx + IdStart);
-            mergeMte3Idx = 1 - mergeMte3Idx;
-            needWaitMte3ToMte2 = true;
-        }
-    }
-    return;
+    auto sToMte2 = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::S_MTE2));
+    SetFlag<HardEvent::S_MTE2>(sToMte2);
+    WaitFlag<HardEvent::S_MTE2>(sToMte2);
+    DataCopyExtParams copy{1, static_cast<uint32_t>(count * sizeof(int32_t)), 0, 0, 0};
+    DataCopyPad(gatherIndexTbuf.Get<int32_t>(), topKGm[offset], copy, DataCopyPadExtParams<int32_t>{});
+    auto mte2ToS = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_S));
+    SetFlag<HardEvent::MTE2_S>(mte2ToS);
+    WaitFlag<HardEvent::MTE2_S>(mte2ToS);
 }
 
 TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline bool SligBlockVec<TEMPLATE_ARGS>::GetBS1Index(int64_t usedT1Index, int64_t& bIdx, int64_t& s1Idx,
-                                                                int64_t& bS1Index, int64_t& accumS1Len,
-                                                                int64_t& accumS2Len, int32_t& actualSeqLensQ,
-                                                                int32_t& actualSeqLensK, int64_t taskId)
+template <bool Overlap, bool ShortWindow>
+__aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::PrepareRowIndices(const SLIGradRunInfo& runInfo)
 {
-    int64_t t1Offset = 0;
-    int64_t t2Offset = 0;
-    int64_t bIndex = HasSequsedQ ? -1 : 0;
-    int64_t s1Index = 0;
-    int64_t nextUsedT1Offset = 0;
-    int64_t usedT1Offset = 0;
-    int64_t curT1 = 0;
-    int64_t curT2 = 0;
-    int64_t curS1 = constInfo.s1Size;
-    int64_t curS2 = constInfo.s2Size;
-    int64_t usedS1 = 0;
-    int64_t usedS2 = 0;
+    int64_t priorBase = -1;
+    uint32_t priorKeys = 0;
+    if constexpr (ReuseVerifiedKeys || Deterministic) {
+        priorBase = this->keyBase;
+        priorKeys = this->keyCount;
+        this->keyCount = reusableFullTiles = 0;
+    }
+    if constexpr ((Layout_Q == SLILayout::TND && !Deterministic) || Deterministic) {
+        physicalPrefix = false;
+    }
+    if constexpr (Layout_Q == SLILayout::TND && !Deterministic && SparseMode == SLISparseMode::DefaultMask) {
+        cacheMediumTndRow = runInfo.kRealSize >= 2 * VEC_SY_BASESIZE && ReserveMediumTndIndices();
+    }
+    const uint32_t minProbeKeys = (ShortWindow || SHORT_CAUSAL_PREFIX || (ReuseVerifiedKeys && !RetainNarrowRelu)) ?
+                                      (runInfo.kRealSize == runInfo.actS2Size ? 4U : 32U) :
+                                      VEC_SY_BASESIZE;
+    if (UseRowIndexCache() || (CanProbeTndPrefix() && runInfo.kRealSize >= minProbeKeys)) {
+        // V1 and V6 can still be reading the preceding row's cached pair tags.
+        auto done = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE2));
+        SetFlag<HardEvent::V_MTE2>(done);
+        WaitFlag<HardEvent::V_MTE2>(done);
+        CopyInIndices(runInfo.topkGmBaseOffset, runInfo.kRealSize);
+        if constexpr (CAN_USE_PREFIX) {
+            physicalPrefix = TryPhysicalPrefix<Overlap, ShortWindow>(runInfo);
+            if constexpr (ReuseVerifiedKeys || Deterministic) {
+                if (physicalPrefix && runInfo.s2LoopTimes <= constInfo.gatherL1Slots) {
+                    if (priorBase == runInfo.accumS2Idx) {
+                        reusableFullTiles = priorKeys == runInfo.kRealSize ?
+                                                runInfo.s2LoopTimes :
+                                                Min(priorKeys, runInfo.kRealSize) / VEC_SY_BASESIZE;
+                    }
+                    this->keyBase = runInfo.accumS2Idx;
+                    this->keyCount = runInfo.kRealSize;
+                }
+            }
+            if constexpr (!ReuseVerifiedKeys && !Deterministic && Layout_Q == SLILayout::BSND &&
+                          SparseMode == SLISparseMode::RightDown) {
+                // A single batch has one immutable K. Only complete tiles use the same NZ stride on every row.
+                reusableFullTiles = previousFullTiles;
+                previousFullTiles = physicalPrefix && constInfo.bSize == 1 && constInfo.gSizeQueryIndex == 64 &&
+                                            constInfo.kSize == 1024 && constInfo.s2Size == constInfo.kSize &&
+                                            runInfo.s2LoopTimes <= constInfo.gatherL1Slots ?
+                                        runInfo.kRealSize / VEC_SY_BASESIZE :
+                                        0;
+                reusableFullTiles = Min(reusableFullTiles, previousFullTiles);
+            }
+            if (physicalPrefix) {
+                return;
+            }
+        }
+        if constexpr (Layout_Q == SLILayout::TND && !Deterministic) {
+            if (!UseRowIndexCache()) {
+                return;
+            }
+        }
+        uint32_t fullTiles = Deterministic ? 0 : runInfo.kRealSize / VEC_SY_BASESIZE;
+        if (fullTiles != 0) {
+            auto ready = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_V));
+            SetFlag<HardEvent::MTE2_V>(ready);
+            WaitFlag<HardEvent::MTE2_V>(ready);
+            auto indices = gatherIndexTbuf.Get<int32_t>();
+            auto indexAddr = reinterpret_cast<__ubuf__ int32_t*>(indices.GetPhyAddr());
+            if (UsePairDmaDescriptors()) {
+                // Short rows leave the upper half of both scratch buffers free for V0 through V7.
+                auto scratch = gatherTbuf.Get<uint32_t>();
+                auto flags = reinterpret_cast<__ubuf__ uint32_t*>(scratch.GetPhyAddr()) + PAIR_DMA_MAX_TOPK;
+                MarkDescendingKeyPairs<true>(indexAddr, fullTiles * 2, runInfo.s2SparseLen,
+                                             indexAddr + PAIR_DMA_MAX_TOPK, flags);
+            } else {
+                MarkDescendingKeyPairs(indexAddr, fullTiles * 2, runInfo.s2SparseLen);
+            }
+            auto tagged = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_S));
+            SetFlag<HardEvent::V_S>(tagged);
+            WaitFlag<HardEvent::V_S>(tagged);
+        }
+        // V6 consumes the lower scratch half. Pair flags in the upper half remain live through V7.
+        if (UseShortBsndPairs()) {
+            CopyInTarget(runInfo);
+        }
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline LocalTensor<int32_t> SligBlockVec<TEMPLATE_ARGS>::GetGatherIndices(const SLIGradRunInfo& runInfo,
+                                                                                     const SLIGradKRunInfo& kRunInfo)
+{
+    const int64_t tileOffset = static_cast<int64_t>(kRunInfo.s2Idx) * runInfo.s2BaseSize;
+    LocalTensor<int32_t> indices = gatherIndexTbuf.Get<int32_t>();
+    if (UseRowIndexCache()) {
+        return indices[tileOffset];
+    }
+    CopyInIndices(runInfo.topkGmBaseOffset + tileOffset, kRunInfo.s2RealBaseSize);
+    return indices;
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+template <bool Tagged, typename IndexTensor>
+__aicore__ inline bool SligBlockVec<TEMPLATE_ARGS>::GatherKeyTile(const LocalTensor<INPUT_T>& tile,
+                                                                  const IndexTensor& indices,
+                                                                  const SLIGradRunInfo& runInfo, uint32_t rows)
+{
+    constexpr uint32_t dim = SLIGradConstInfo::dSizeQueryIndex;
+    constexpr uint32_t rowBytes = dim * sizeof(INPUT_T);
+    bool hasInvalidKeys = false;
+    auto keys = keyIndexGm[runInfo.accumS2Idx * dim];
+    const bool taggedTile = Tagged && !Deterministic && UseRowIndexCache() && rows == VEC_SY_BASESIZE;
+    for (uint32_t row = 0; row < rows; row += 2) {
+        int32_t first = indices.GetValue(row);
+        int32_t second = row + 1 < rows ? indices.GetValue(row + 1) : -1;
+        if (taggedTile && first < -1) {
+            int32_t high = ~first;
+            first = second;
+            second = high;
+        }
+        if (unlikely(first < 0)) {
+            return true;
+        }
+        int64_t stride = (static_cast<int64_t>(second) - first - 1) * rowBytes;
+        if (second < runInfo.s2SparseLen - 1 && stride >= 0 && stride < INT32_MAX) {
+            DataCopyExtParams copy{2, rowBytes, static_cast<uint32_t>(stride), 0, 0};
+            DataCopyPad(tile[row * dim], keys[static_cast<int64_t>(first) * dim], copy,
+                        DataCopyPadExtParams<INPUT_T>{});
+        } else {
+            if (first < runInfo.s2SparseLen) {
+                DataCopy(tile[row * dim], keys[static_cast<int64_t>(first) * dim], dim);
+            } else {
+                hasInvalidKeys = true;
+            }
+            if (row + 1 < rows) {
+                if (second >= 0 && second < runInfo.s2SparseLen) {
+                    DataCopy(tile[(row + 1) * dim], keys[static_cast<int64_t>(second) * dim], dim);
+                } else {
+                    hasInvalidKeys = true;
+                }
+            }
+        }
+    }
+    return hasInvalidKeys;
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline bool SligBlockVec<TEMPLATE_ARGS>::GetBS1Index(int64_t usedT1Index, DeterBatchCursor& cursor,
+                                                                int64_t& bIdx, int64_t& s1Idx, int64_t& accumS1Len,
+                                                                int64_t& accumS2Len, int32_t& actualSeqLensQ,
+                                                                int32_t& actualSeqLensK)
+{
     if (usedT1Index >= constInfo.totalNum) {
         return false;
     }
-    if constexpr (!HasSequsedQ) {
-        if constexpr (Layout_Q == SLILayout::TND) {
-            curT1 = ((__gm__ int32_t*)actualSeqQlenAddr)[bIndex];
-            while (usedT1Index >= curT1) {
-                curT1 = ((__gm__ int32_t*)actualSeqQlenAddr)[++bIndex];
+    const int64_t previousBatch = cursor.batchIdx;
+    if constexpr (Layout_Q == SLILayout::BSND && !HasSequsedQ) {
+        bIdx = usedT1Index / constInfo.s1Size;
+        s1Idx = usedT1Index % constInfo.s1Size;
+        actualSeqLensQ = constInfo.s1Size;
+    } else {
+        while (usedT1Index >= cursor.usedQEnd && cursor.batchIdx + 1 < constInfo.bSize) {
+            ++cursor.batchIdx;
+            cursor.usedQStart = cursor.usedQEnd;
+            if constexpr (HasSequsedQ) {
+                cursor.usedQEnd += Max<int32_t>(((__gm__ int32_t*)usedSeqQlenAddr)[cursor.batchIdx], 0);
+            } else {
+                cursor.usedQEnd = ((__gm__ int32_t*)actualSeqQlenAddr)[cursor.batchIdx + 1];
             }
-            bIndex = bIndex - 1;
-            t1Offset = ((__gm__ int32_t*)actualSeqQlenAddr)[bIndex];
-            s1Index = usedT1Index - t1Offset;
-        } else {
-            bIndex = usedT1Index / constInfo.s1Size;
-            s1Index = usedT1Index % constInfo.s1Size;
-            t1Offset = usedT1Index - s1Index;
         }
-        bS1Index = usedT1Index;
-    } else {
-        while (usedT1Index >= nextUsedT1Offset) {
-            usedT1Offset = nextUsedT1Offset;
-            nextUsedT1Offset = ((__gm__ int32_t*)usedSeqQlenAddr)[++bIndex] + usedT1Offset;
-        }
-        s1Index = usedT1Index - usedT1Offset;
-        if constexpr (Layout_Q == SLILayout::TND) {
-            t1Offset = ((__gm__ int32_t*)actualSeqQlenAddr)[bIndex];
-        } else {
-            t1Offset = bIndex * constInfo.s1Size;
-        }
-        bS1Index = t1Offset + s1Index;
-    }
-    if constexpr (Layout_Q == SLILayout::TND) {
-        if (unlikely(bIndex == 0)) {
-            t2Offset = 0;
-            curS1 = ((__gm__ int32_t*)actualSeqQlenAddr)[bIndex + 1];
-            curS2 = ((__gm__ int32_t*)actualSeqKvlenAddr)[bIndex + 1];
-        } else {
-            curS1 = ((__gm__ int32_t*)actualSeqQlenAddr)[bIndex + 1] - ((__gm__ int32_t*)actualSeqQlenAddr)[bIndex];
-            curS2 = ((__gm__ int32_t*)actualSeqKvlenAddr)[bIndex + 1] - ((__gm__ int32_t*)actualSeqKvlenAddr)[bIndex];
-            t2Offset = ((__gm__ int32_t*)actualSeqKvlenAddr)[bIndex];
-        }
-    } else {
-        t2Offset = bIndex * constInfo.s2Size;
+        bIdx = cursor.batchIdx;
+        s1Idx = usedT1Index - cursor.usedQStart;
+        actualSeqLensQ = cursor.usedQEnd - cursor.usedQStart;
     }
 
+    if constexpr (Layout_Q == SLILayout::TND) {
+        // All producer rows in this batch share the same packed offsets, used K length and residual.
+        if (bIdx != previousBatch) {
+            if constexpr (HasSequsedQ) {
+                cursor.tndQStart = ((__gm__ int32_t*)actualSeqQlenAddr)[bIdx];
+            } else {
+                cursor.tndQStart = cursor.usedQStart;
+            }
+            cursor.tndQCap = Max<int32_t>(
+                ((__gm__ int32_t*)actualSeqQlenAddr)[bIdx + 1] - static_cast<int32_t>(cursor.tndQStart), 0);
+            cursor.tndKStart = ((__gm__ int32_t*)actualSeqKvlenAddr)[bIdx];
+            const int32_t physKSize = Max<int32_t>(
+                ((__gm__ int32_t*)actualSeqKvlenAddr)[bIdx + 1] - static_cast<int32_t>(cursor.tndKStart), 0);
+            if constexpr (HasSequsedK) {
+                cursor.tndKSize = Max<int32_t>(0, Min<int32_t>(((__gm__ int32_t*)usedSeqKvlenAddr)[bIdx], physKSize));
+            } else {
+                cursor.tndKSize = physKSize;
+            }
+            if constexpr (HasCmpResidualK) {
+                if (constInfo.sparseMode == SLISparseMode::RightDown && constInfo.cmpRatio != 1) {
+                    cursor.cmpResidualK = ((__gm__ int32_t*)cmpResidualKAddr)[bIdx];
+                }
+            }
+        }
+        accumS1Len = cursor.tndQStart;
+        accumS2Len = cursor.tndKStart;
+        actualSeqLensK = cursor.tndKSize;
+    } else {
+        accumS1Len = bIdx * constInfo.s1Size;
+        accumS2Len = bIdx * constInfo.s2Size;
+        if (bIdx != previousBatch) {
+            cursor.batchIdx = bIdx;
+            cursor.tndQCap = static_cast<int32_t>(constInfo.s1Size);
+            const int32_t physKSize = static_cast<int32_t>(constInfo.s2Size);
+            if constexpr (HasSequsedK) {
+                cursor.tndKSize = Max<int32_t>(0, Min<int32_t>(((__gm__ int32_t*)usedSeqKvlenAddr)[bIdx], physKSize));
+            } else {
+                cursor.tndKSize = physKSize;
+            }
+            if constexpr (HasCmpResidualK) {
+                if (constInfo.sparseMode == SLISparseMode::RightDown && constInfo.cmpRatio != 1) {
+                    cursor.cmpResidualK = ((__gm__ int32_t*)cmpResidualKAddr)[bIdx];
+                }
+            }
+        }
+        actualSeqLensK = cursor.tndKSize;
+    }
     if constexpr (HasSequsedQ) {
-        usedS1 = ((__gm__ int32_t*)usedSeqQlenAddr)[bIndex];
-    } else {
-        usedS1 = curS1;
+        if (s1Idx < 0 || s1Idx >= cursor.tndQCap) {
+            actualSeqLensQ = 0;
+            actualSeqLensK = 0;
+            return true;
+        }
+        actualSeqLensQ = Min<int32_t>(actualSeqLensQ, cursor.tndQCap);
     }
-    if constexpr (HasSequsedK) {
-        usedS2 = ((__gm__ int32_t*)usedSeqKvlenAddr)[bIndex];
-    } else {
-        usedS2 = curS2;
-    }
-    bIdx = bIndex;
-    s1Idx = s1Index;
-    actualSeqLensQ = usedS1;
-    actualSeqLensK = usedS2;
-    accumS1Len = t1Offset;
-    accumS2Len = t2Offset;
     return true;
 }
 
@@ -481,7 +1142,7 @@ TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::GetRunInfo(int64_t taskId, int64_t bIdx, int64_t s1Idx,
                                                                SLIGradRunInfo& runInfo, int64_t accumS1Len,
                                                                int64_t accumS2Len, int32_t actualSeqLensQ,
-                                                               int32_t actualSeqLensK)
+                                                               int32_t actualSeqLensK, int32_t cmpResidualK)
 {
     runInfo.taskId = taskId;
     runInfo.taskIdMod2 = taskId & 1;
@@ -492,7 +1153,8 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::GetRunInfo(int64_t taskId, i
     runInfo.actS2Size = actualSeqLensK;
     runInfo.accumS1Idx = accumS1Len + s1Idx;
     runInfo.accumS2Idx = accumS2Len;
-    runInfo.s2SparseLen = GetS2SparseLen(runInfo.bIdx, runInfo.s1Idx, runInfo.actS1Size, runInfo.actS2Size);
+    runInfo.s2SparseLen =
+        GetS2SparseLen(runInfo.bIdx, runInfo.s1Idx, runInfo.actS1Size, runInfo.actS2Size, cmpResidualK);
     runInfo.s2SparseLen = Min(runInfo.s2SparseLen, runInfo.actS2Size);
     runInfo.s2RealSize = Min(constInfo.kSize, runInfo.s2SparseLen);
 
@@ -503,19 +1165,15 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::GetRunInfo(int64_t taskId, i
 
 TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline int32_t SligBlockVec<TEMPLATE_ARGS>::GetS2SparseLen(int32_t bIdx, int32_t s1Idx,
-                                                                      int32_t actualSeqLensQ, int32_t actualSeqLensK)
+                                                                      int32_t actualSeqLensQ, int32_t actualSeqLensK,
+                                                                      int32_t cmpResidualK)
 {
     if (constInfo.sparseMode == SLISparseMode::RightDown) {
         if (constInfo.cmpRatio == 1) {
             return Max(actualSeqLensK - actualSeqLensQ + s1Idx + 1, 0);
         }
-        int32_t cmpResidualK = 0;
-        if constexpr (HasCmpResidualK) {
-            cmpResidualK = ((__gm__ uint32_t*)cmpResidualKAddr)[bIdx];
-        }
-        return Max(
-            ((actualSeqLensK * constInfo.cmpRatio + cmpResidualK) - actualSeqLensQ + s1Idx + 1) / constInfo.cmpRatio,
-            0);
+        const int64_t cmpRatio = constInfo.cmpRatio;
+        return Max(((actualSeqLensK * cmpRatio + cmpResidualK) - actualSeqLensQ + s1Idx + 1) / cmpRatio, 0);
     } else if (constInfo.sparseMode == SLISparseMode::DefaultMask) {
         return actualSeqLensK;
     } else {
@@ -545,22 +1203,54 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ProcessVector1(
     SLIGradKRunInfo& kRunInfo)
 {
     if (kRunInfo.s2SingleIdx == 0) {
-        CrossCoreWaitFlag<MODE_NUM_2, PIPE_V>(SYNC_MM2_TO_V1_FLAG[kRunInfo.kTaskIdMod2]);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(SYNC_MM2_TO_V1_FLAG[kRunInfo.kTaskIdMod2]);
     }
     LocalTensor<float> weightInUb = weightInQue.template AllocTensor<float>();
     auto reduceSumTensor = this->reduceSumOutQue.template AllocTensor<T>();
 
     LocalTensor<T> mmRes = bmm1ResBuf.template GetTensor<T>();
-    ProcessVec1Vf<T, float>(reduceSumTensor[runInfo.s2CurSize], mmRes[kRunInfo.s2SingleCurSize], weightInUb,
-                            runInfo.nIndexSize, constInfo.syKBaseSize, kRunInfo.s2RealBaseSize);
-    if (kRunInfo.s2SingleIdx >= kRunInfo.s2SingleLoopTimes - 1) {
-        CrossCoreSetFlag<MODE_NUM_2, PIPE_V>(SYNC_MM2_TO_V1_FLAG[kRunInfo.kTaskIdMod2]);
+    if constexpr (MULTI_SLICE_RELU) {
+        mmRes = mmRes[ReluSliceOffset<true>(runInfo, kRunInfo.kTaskId)];
+    }
+    if (CompensateGrad && constInfo.UsesGradientResidual()) {
+        GradScores(FloatAddr(reduceSumTensor[runInfo.s2CurSize]), FloatAddr(gatherTbuf.Get<float>()[runInfo.s2CurSize]),
+                   FloatAddr(mmRes[kRunInfo.s2SingleCurSize]), FloatAddr(weightInUb), runInfo.nIndexSize,
+                   kRunInfo.s2RealBaseSize);
+    } else if (UseFullHeadTile(kRunInfo)) {
+        ReduceFullHeadTile(FloatAddr(reduceSumTensor[runInfo.s2CurSize]), FloatAddr(mmRes[kRunInfo.s2SingleCurSize]),
+                           FloatAddr(weightInUb));
+    } else {
+        ProcessVec1Vf<T, float>(reduceSumTensor[runInfo.s2CurSize], mmRes[kRunInfo.s2SingleCurSize], weightInUb,
+                                runInfo.nIndexSize, constInfo.syKBaseSize, kRunInfo.s2RealBaseSize,
+                                GetPairTags(kRunInfo));
+    }
+    // Earlier tiles release their handoff token once V1 reads them. Their ReLU slabs remain untouched until V6.
+    // When firstResidentReluTile == s2LoopTimes (large-B GeneralShape GM spill), every tile must release here:
+    // V6 only returns the token for keepReluInUb tiles, so the multi-slice "kTaskId+2" rule would deadlock.
+    const bool multiSliceResident = MULTI_SLICE_RELU && runInfo.firstResidentReluTile < runInfo.s2LoopTimes;
+    const bool releaseSlot = multiSliceResident ? kRunInfo.kTaskId + 2 < runInfo.s2LoopTimes :
+                                                  kRunInfo.kTaskId < runInfo.firstResidentReluTile;
+    if (releaseSlot && kRunInfo.s2SingleIdx >= kRunInfo.s2SingleLoopTimes - 1) {
+        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(SYNC_MM2_TO_V1_FLAG[kRunInfo.kTaskIdMod2]);
     }
     if (kRunInfo.isS2end) {
         // The single AIV already reduced the complete GIndex dimension.  The
         // tensor stays in the queue backing storage for ProcessVector2.
         this->reduceSumOutQue.template EnQue(reduceSumTensor);
         this->reduceSumOutQue.template DeQue<T>();
+    }
+    if constexpr (PREFETCH_FIRST_RELU) {
+        if ((!MULTI_SLICE_RELU || runInfo.firstResidentReluTile > 0) && (!CAN_USE_PREFIX || !physicalPrefix) &&
+            kRunInfo.kTaskId > 0 && kRunInfo.kTaskId + 2 == runInfo.s2LoopTimes &&
+            kRunInfo.s2SingleIdx + 1 == kRunInfo.s2SingleLoopTimes) {
+            // The last V0 has released reluQue. The penultimate tile's FIX-to-V signal follows tile zero's GM spill.
+            auto ready = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE2));
+            SetFlag<HardEvent::V_MTE2>(ready);
+            WaitFlag<HardEvent::V_MTE2>(ready);
+            LocalTensor<T> first = this->reluQue.template AllocTensor<T>();
+            CopyReluTile(first, runInfo, 0);
+            this->reluQue.template EnQue(first);
+        }
     }
     this->weightInQue.template FreeTensor(weightInUb);
     this->reduceSumOutQue.template FreeTensor(reduceSumTensor);
@@ -575,84 +1265,290 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ProcessVector2(SLIGradRunInf
     dataCopyParams.blockLen = runInfo.s2RealSize * sizeof(T);
     dataCopyParams.srcStride = 0;
     dataCopyParams.dstStride = 0;
+    LocalTensor<T> slotValues = reduceSumTensor;
+    if constexpr (CompensateGrad) {
+        if (constInfo.UsesGradientResidual()) {
+            CenterGradScores(FloatAddr(reduceSumTensor), FloatAddr(gatherTbuf.Get<float>()), runInfo.s2RealSize);
+        }
+    }
+    if constexpr (CAN_USE_PREFIX) {
+        if (physicalPrefix) {
+            slotValues = reluQue.template AllocTensor<T>();
+            PipeBarrier<PIPE_V>();
+            MapPhysicalPrefix<false>(FloatAddr(slotValues), FloatAddr(reduceSumTensor), PrefixIndices(),
+                                     runInfo.kRealSize);
+            PipeBarrier<PIPE_V>();
+        }
+    }
     if (runInfo.s2TailSize == VEC_SY_BASESIZE) {
-        ProcessVec2SingleVf<T, true>(reduceSumTensor, reduceSumTensor, runInfo.s2RealSize);
+        ProcessVec2SingleVf<T, true>(slotValues, slotValues, runInfo.s2RealSize);
     } else {
-        ProcessVec2SingleVf<T, false>(reduceSumTensor, reduceSumTensor, runInfo.s2RealSize);
+        ProcessVec2SingleVf<T, false>(slotValues, slotValues, runInfo.s2RealSize);
     }
     this->reduceSumOutQue.template EnQue(reduceSumTensor);
     this->reduceSumOutQue.template DeQue<T>();
     int64_t softmaxOutOffset = runInfo.t1Index * constInfo.kSize;
     dataCopyParams.dstStride = constInfo.kSize;
-    DataCopyPad(softmaxOutGm[softmaxOutOffset], reduceSumTensor, dataCopyParams);
+    DataCopyPad(softmaxOutGm[softmaxOutOffset], slotValues, dataCopyParams);
+    if constexpr (CAN_USE_PREFIX) {
+        if (physicalPrefix) {
+            PipeBarrier<PIPE_V>();
+            if (SUPPORTS_PEAK && runInfo.peakCorrection) {
+                auto slotTarget = slotValues[PAIR_DMA_MAX_TOPK];
+                MapPhysicalPrefix<false>(FloatAddr(slotTarget), FloatAddr(gatherTbuf.Get<float>()), PrefixIndices(),
+                                         runInfo.kRealSize);
+                PipeBarrier<PIPE_V>();
+                SetPeakSlot(softmaxReduceSumBuf.Get<T>(), slotValues, slotTarget, runInfo);
+            }
+            MapPhysicalPrefix<true>(FloatAddr(reduceSumTensor), FloatAddr(slotValues), PrefixIndices(),
+                                    runInfo.kRealSize);
+            if constexpr (CompensateGrad) {
+                if (constInfo.UsesGradientResidual()) {
+                    auto target = slotValues[GRAD_ROW_CAPACITY];
+                    DataCopyExtParams copy{1, static_cast<uint32_t>(constInfo.kSize * sizeof(T)), 0, 0, 0};
+                    DataCopyPad(target, attnSoftmaxL1Gm[runInfo.t1Index * constInfo.kSize], copy,
+                                DataCopyPadExtParams<T>{});
+                    auto loaded = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_V));
+                    SetFlag<HardEvent::MTE2_V>(loaded);
+                    WaitFlag<HardEvent::MTE2_V>(loaded);
+                    GradTargetMass(FloatAddr(softmaxReduceSumBuf.Get<T>()), FloatAddr(target), constInfo.kSize);
+                    MapPhysicalPrefix<true>(FloatAddr(gatherTbuf.Get<float>()), FloatAddr(target), PrefixIndices(),
+                                            runInfo.kRealSize);
+                }
+            }
+            auto sent = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_MTE2));
+            SetFlag<HardEvent::MTE3_MTE2>(sent);
+            WaitFlag<HardEvent::MTE3_MTE2>(sent);
+            auto used = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE2));
+            SetFlag<HardEvent::V_MTE2>(used);
+            WaitFlag<HardEvent::V_MTE2>(used);
+            reluQue.template FreeTensor(slotValues);
+        }
+    }
     this->reduceSumOutQue.template FreeTensor(reduceSumTensor);
 }
 
 TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ProcessVector6(
-    Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf, SLIGradRunInfo& runInfo,
-    SLIGradKRunInfo& kRunInfo)
+    Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf, const LocalTensor<INPUT_T>& gatheredKeyL1,
+    ScoreBuffers& mm2Buffers, SLIGradRunInfo& runInfo, SLIGradKRunInfo& kRunInfo)
 {
     if (kRunInfo.s2SingleIdx == 0) {
-        CrossCoreWaitFlag<MODE_NUM_2, PIPE_MTE3>(SYNC_V6_TO_C3_FLAG);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(SYNC_V6_TO_C3_FLAG);
     }
-    auto reluUb = this->reluQue.template AllocTensor<T>();
+    const bool keepReluInUb = kRunInfo.kTaskId >= runInfo.firstResidentReluTile;
+    // SY advanced MM2 once per tile. Look back from its final physical slot, including after odd-length rows.
+    const bool prefetched = PREFETCH_FIRST_RELU && (!MULTI_SLICE_RELU || runInfo.firstResidentReluTile > 0) &&
+                            (!CAN_USE_PREFIX || !physicalPrefix) && kRunInfo.kTaskId == 0 && runInfo.s2LoopTimes > 2;
+    LocalTensor<T> reluUb;
+    if (keepReluInUb) {
+        reluUb = PreviousTile<T>(
+            mm2Buffers,
+            runInfo.s2LoopTimes - 1 - kRunInfo.kTaskId)[ReluSliceOffset<MULTI_SLICE_RELU>(runInfo, kRunInfo.kTaskId)];
+    } else if (prefetched) {
+        reluUb = this->reluQue.template DeQue<T>();
+    } else {
+        reluUb = this->reluQue.template AllocTensor<T>();
+    }
     auto reluGradUb = this->reluGradQue.template AllocTensor<INPUT_T>();
-    Duplicate(reluGradUb, static_cast<INPUT_T>(0), ARCH92_MAX_HEADS * VEC_P_BASESIZE);
+    constexpr bool compactTail = GeneralShape || Deterministic;
+    const bool useResidual = CompensateGrad && constInfo.UsesGradientResidual();
+    const bool wideCompensated = useResidual && static_cast<uint32_t>(runInfo.nIndexSize) > GRAD_PLANE_HEADS;
+    if constexpr ((Layout_Q != SLILayout::BSND && !SHORT_CAUSAL_PREFIX) || Deterministic) {
+        // The VF writes 64 lanes per register and zeros inactive tail lanes. Clear only active NZ key blocks.
+        if (wideCompensated) {
+            if (kRunInfo.s2RealBaseSize < 64U) {
+                const uint32_t clearKeys0 =
+                    CeilDiv<uint32_t>(kRunInfo.kProcessSize, BLOCK_SINGLE_LEN) * BLOCK_SINGLE_LEN;
+                Duplicate(reluGradUb, static_cast<INPUT_T>(0), runInfo.nIndexSize * clearKeys0);
+                Duplicate(reluGradUb[runInfo.nIndexSize * 64], static_cast<INPUT_T>(0),
+                          runInfo.nIndexSize * clearKeys0);
+            }
+        } else if (kRunInfo.s2RealBaseSize < VEC_P_BASESIZE) {
+            const uint32_t clearKeys =
+                compactTail ? CeilDiv<uint32_t>(kRunInfo.kProcessSize, BLOCK_SINGLE_LEN) * BLOCK_SINGLE_LEN :
+                              VEC_P_BASESIZE;
+            Duplicate(reluGradUb, static_cast<INPUT_T>(0), runInfo.nIndexSize * clearKeys);
+            if constexpr (CompensateGrad) {
+                if (useResidual) {
+                    Duplicate(reluGradUb[runInfo.nIndexSize * VEC_P_BASESIZE], static_cast<INPUT_T>(0),
+                              runInfo.nIndexSize * clearKeys);
+                }
+            }
+        }
+    }
     LocalTensor<T> weightInUb = weightInQue.template AllocTensor<T>();
     auto reduceSumTensor = this->reduceSumOutQue.template AllocTensor<T>();
     auto dwTensor = this->dwQue.template AllocTensor<T>();
-    auto softmaxReduceSumTensor = this->softmaxReduceSumOutQue.template AllocTensor<T>();
+    LocalTensor<T> dwLowTensor;
+    __ubuf__ float* dwLowPtr = nullptr;
+    if constexpr (CompensateGrad) {
+        if (wideCompensated) {
+            dwLowTensor = this->dwOutQue.template AllocTensor<T>();
+            dwLowPtr = FloatAddr(dwLowTensor);
+        }
+    }
+    // The first V6 tile produces this row sum and all later tiles read it.
+    auto softmaxReduceSumTensor = this->softmaxReduceSumBuf.template Get<T>();
     LocalTensor<T> softmaxTensor = gatherTbuf.Get<T>();
-    DataCopyExtParams dataCopyParams;
-    DataCopyPadExtParams<T> padParams;
     if (kRunInfo.kTaskId == 0) {
         event_t eventIdMte2ToV = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_V));
-        event_t eventIdVToMte3 = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_V));
-        dataCopyParams.blockCount = 1;
-        dataCopyParams.blockLen = constInfo.kSize * sizeof(T);
-        dataCopyParams.srcStride = (2048 - constInfo.kSize) * sizeof(T);
-        dataCopyParams.dstStride = 0;
-        DataCopyPad(softmaxTensor, attnSoftmaxL1Gm[runInfo.t1Index * constInfo.kSize], dataCopyParams, padParams);
+        if (!UseShortBsndPairs() && (!CAN_USE_PREFIX || !physicalPrefix)) {
+            CopyInTarget(runInfo);
+        }
         SetFlag<HardEvent::MTE2_V>(eventIdMte2ToV);
         WaitFlag<HardEvent::MTE2_V>(eventIdMte2ToV);
-        ReduceSumVf(softmaxReduceSumTensor, softmaxTensor, constInfo.kSize);
+        if (!CAN_USE_PREFIX || !physicalPrefix) {
+            if (useResidual) {
+                GradTargetMass(FloatAddr(softmaxReduceSumTensor), FloatAddr(softmaxTensor), constInfo.kSize);
+            } else {
+                ReduceSumVf(softmaxReduceSumTensor, softmaxTensor, constInfo.kSize);
+            }
+        }
+        if constexpr (SUPPORTS_PEAK) {
+            if (runInfo.peakCorrection && !physicalPrefix) {
+                SetPeakSlot(softmaxReduceSumTensor, reduceSumTensor, softmaxTensor, runInfo);
+            }
+        }
     }
-    dataCopyParams.blockCount = runInfo.nIndexSize;
-    dataCopyParams.blockLen = VEC_P_BASESIZE * sizeof(T);
-    dataCopyParams.srcStride = (constInfo.kSizeAlign128 - VEC_P_BASESIZE) * sizeof(T);
-    dataCopyParams.dstStride = 0;
-    DataCopyPad(reluUb, reluGm[runInfo.s2CurSize], dataCopyParams, padParams);
-    this->reluQue.template EnQue(reluUb);
-    this->reluQue.template DeQue<T>();
+    if (!keepReluInUb && !prefetched) {
+        CopyReluTile(reluUb, runInfo, runInfo.s2CurSize);
+        this->reluQue.template EnQue(reluUb);
+        this->reluQue.template DeQue<T>();
+    }
 
-    if (kRunInfo.isAlign64) {
-        ProcessVec6Vf<T, INPUT_T, true>(reluGradUb[kRunInfo.s2SingleCurSize * runInfo.nIndexSize], dwTensor,
-                                        softmaxTensor[runInfo.s2CurSize], softmaxReduceSumTensor, weightInUb,
-                                        reduceSumTensor[runInfo.s2CurSize], reluUb, kRunInfo.s2RealBaseSize,
-                                        runInfo.nIndexSize, VEC_P_BASESIZE);
+    int32_t peakLane = -1;
+    if constexpr (SUPPORTS_PEAK) {
+        if (runInfo.peakCorrection && peakKey >= 0) {
+            int32_t lane = peakPhysicalSlot - runInfo.s2CurSize;
+            if (static_cast<uint32_t>(lane) < kRunInfo.s2RealBaseSize) {
+                peakLane = lane;
+                auto residual = gatherTbuf.Get<float>()[PEAK_RESIDUAL_OFFSET];
+                SavePeakGradient(reinterpret_cast<__ubuf__ float*>(residual.GetPhyAddr()),
+                                 reinterpret_cast<__ubuf__ float*>(weightInUb.GetPhyAddr()),
+                                 reinterpret_cast<__ubuf__ float*>(reluUb.GetPhyAddr()) + lane,
+                                 reinterpret_cast<__ubuf__ float*>(reduceSumTensor.GetPhyAddr()) + peakSlot,
+                                 reinterpret_cast<__ubuf__ float*>(softmaxTensor.GetPhyAddr()) + peakSlot,
+                                 reinterpret_cast<__ubuf__ float*>(softmaxReduceSumTensor.GetPhyAddr()),
+                                 runInfo.nIndexSize);
+            }
+        }
+    }
+    if (wideCompensated) {
+        const uint32_t half0Keys = Min<uint32_t>(kRunInfo.s2RealBaseSize, 64U);
+        if (half0Keys == 64U) {
+            ProcessVec6Vf<T, INPUT_T, true, false, true>(
+                reluGradUb, dwTensor, softmaxTensor[runInfo.s2CurSize], softmaxReduceSumTensor, weightInUb,
+                reduceSumTensor[runInfo.s2CurSize], reluUb, 64U, runInfo.nIndexSize, VEC_P_BASESIZE, nullptr, -1,
+                dwLowPtr, 64U);
+        } else {
+            ProcessVec6Vf<T, INPUT_T, false, false, true>(
+                reluGradUb, dwTensor, softmaxTensor[runInfo.s2CurSize], softmaxReduceSumTensor, weightInUb,
+                reduceSumTensor[runInfo.s2CurSize], reluUb, half0Keys, runInfo.nIndexSize, VEC_P_BASESIZE, nullptr, -1,
+                dwLowPtr, 64U);
+        }
+    } else if (useResidual) {
+        if (kRunInfo.isAlign64) {
+            ProcessVec6Vf<T, INPUT_T, true, false, true>(reluGradUb, dwTensor, softmaxTensor[runInfo.s2CurSize],
+                                                         softmaxReduceSumTensor, weightInUb,
+                                                         reduceSumTensor[runInfo.s2CurSize], reluUb,
+                                                         kRunInfo.s2RealBaseSize, runInfo.nIndexSize, VEC_P_BASESIZE);
+        } else {
+            ProcessVec6Vf<T, INPUT_T, false, false, true>(reluGradUb, dwTensor, softmaxTensor[runInfo.s2CurSize],
+                                                          softmaxReduceSumTensor, weightInUb,
+                                                          reduceSumTensor[runInfo.s2CurSize], reluUb,
+                                                          kRunInfo.s2RealBaseSize, runInfo.nIndexSize, VEC_P_BASESIZE);
+        }
+    } else if (kRunInfo.isAlign64) {
+        ProcessVec6Vf<T, INPUT_T, true, SUPPORTS_PEAK>(
+            reluGradUb[kRunInfo.s2SingleCurSize * runInfo.nIndexSize], dwTensor, softmaxTensor[runInfo.s2CurSize],
+            softmaxReduceSumTensor, weightInUb, reduceSumTensor[runInfo.s2CurSize], reluUb, kRunInfo.s2RealBaseSize,
+            runInfo.nIndexSize, VEC_P_BASESIZE, GetPairTags(kRunInfo), peakLane);
     } else {
-        ProcessVec6Vf<T, INPUT_T, false>(reluGradUb[kRunInfo.s2SingleCurSize * runInfo.nIndexSize], dwTensor,
-                                         softmaxTensor[runInfo.s2CurSize], softmaxReduceSumTensor, weightInUb,
-                                         reduceSumTensor[runInfo.s2CurSize], reluUb, kRunInfo.s2RealBaseSize,
-                                         runInfo.nIndexSize, VEC_P_BASESIZE);
+        ProcessVec6Vf<T, INPUT_T, false, SUPPORTS_PEAK>(
+            reluGradUb[kRunInfo.s2SingleCurSize * runInfo.nIndexSize], dwTensor, softmaxTensor[runInfo.s2CurSize],
+            softmaxReduceSumTensor, weightInUb, reduceSumTensor[runInfo.s2CurSize], reluUb, kRunInfo.s2RealBaseSize,
+            runInfo.nIndexSize, VEC_P_BASESIZE, nullptr, peakLane);
+    }
+    if constexpr (SUPPORTS_PEAK) {
+        if (runInfo.peakCorrection && kRunInfo.isS2end) {
+            const uint32_t rows = kRunInfo.s2RealBaseSize;
+            if (peakKey >= 0) {
+                auto residual = gatherTbuf.Get<float>()[PEAK_RESIDUAL_OFFSET];
+                uint32_t offset =
+                    rows / BLOCK_SINGLE_LEN * runInfo.nIndexSize * BLOCK_SINGLE_LEN + rows % BLOCK_SINGLE_LEN;
+                PipeBarrier<PIPE_V>();
+                WritePeakGradient(reinterpret_cast<__ubuf__ bfloat16_t*>(reluGradUb.GetPhyAddr()) + offset,
+                                  reinterpret_cast<__ubuf__ float*>(residual.GetPhyAddr()), runInfo.nIndexSize);
+            }
+            CopyPeakKey(gatheredKeyL1, runInfo, rows);
+        }
     }
     if (kRunInfo.s2SingleIdx >= kRunInfo.s2SingleLoopTimes - 1) {
         this->reluGradQue.template EnQue(reluGradUb);
         this->reluGradQue.template DeQue<INPUT_T>();
         LocalTensor<INPUT_T> mm3AL1Tensor = outputBuf.GetTensor<INPUT_T>();
         uint32_t gRealSizeAlignTo16 = (constInfo.gSizeQueryIndex + 15) / 16 * 16;
-        DataCopy(
-            mm3AL1Tensor[0], reluGradUb,
-            {static_cast<uint16_t>(constInfo.pKBaseSize / BLOCK_SINGLE_LEN), static_cast<uint16_t>(runInfo.nIndexSize),
-             0, static_cast<uint16_t>(gRealSizeAlignTo16 - runInfo.nIndexSize)});
-        CrossCoreSetFlag<MODE_NUM_2, PIPE_MTE3>(SYNC_V6_TO_C3_FLAG);
+        uint16_t keyBlocks = constInfo.pKBaseSize / BLOCK_SINGLE_LEN;
+        if constexpr (((Layout_Q == SLILayout::BSND || SHORT_CAUSAL_PREFIX) && !Deterministic) || compactTail) {
+            // The VF writes 64 lanes per register, zeroing inactive lanes in the final NZ block.
+            keyBlocks = CeilDiv<uint32_t>(kRunInfo.kProcessSize, BLOCK_SINGLE_LEN);
+        }
+        const uint16_t headBlocks = static_cast<uint16_t>(runInfo.nIndexSize);
+        const uint16_t dstGapBlocks = static_cast<uint16_t>(gRealSizeAlignTo16 - runInfo.nIndexSize);
+        if (wideCompensated) {
+            const uint16_t half0Blocks = Min<uint16_t>(keyBlocks, 4U);
+            DataCopy(mm3AL1Tensor[0], reluGradUb, {half0Blocks, headBlocks, 0, dstGapBlocks});
+            DataCopy(mm3AL1Tensor[constInfo.GradientPlaneOffset()], reluGradUb[runInfo.nIndexSize * 64],
+                     {half0Blocks, headBlocks, 0, dstGapBlocks});
+            if (kRunInfo.s2RealBaseSize > 64U) {
+                GradWait<HardEvent::MTE3_V>();
+                const uint32_t half1Keys = kRunInfo.s2RealBaseSize - 64U;
+                const uint16_t half1Blocks = keyBlocks - 4U;
+                if (half1Keys < 64U) {
+                    const uint32_t clearKeys1 = static_cast<uint32_t>(half1Blocks) * BLOCK_SINGLE_LEN;
+                    Duplicate(reluGradUb, static_cast<INPUT_T>(0), runInfo.nIndexSize * clearKeys1);
+                    Duplicate(reluGradUb[runInfo.nIndexSize * 64], static_cast<INPUT_T>(0),
+                              runInfo.nIndexSize * clearKeys1);
+                }
+                if (half1Keys == 64U) {
+                    ProcessVec6Vf<T, INPUT_T, true, false, true>(
+                        reluGradUb, dwTensor, softmaxTensor[runInfo.s2CurSize + 64], softmaxReduceSumTensor, weightInUb,
+                        reduceSumTensor[runInfo.s2CurSize + 64], reluUb[64], 64U, runInfo.nIndexSize, VEC_P_BASESIZE,
+                        nullptr, -1, dwLowPtr, 64U);
+                } else {
+                    ProcessVec6Vf<T, INPUT_T, false, false, true>(
+                        reluGradUb, dwTensor, softmaxTensor[runInfo.s2CurSize + 64], softmaxReduceSumTensor, weightInUb,
+                        reduceSumTensor[runInfo.s2CurSize + 64], reluUb[64], half1Keys, runInfo.nIndexSize,
+                        VEC_P_BASESIZE, nullptr, -1, dwLowPtr, 64U);
+                }
+                GradWait<HardEvent::V_MTE3>();
+                const uint32_t l1HalfOffset = 4U * gRealSizeAlignTo16 * BLOCK_SINGLE_LEN;
+                DataCopy(mm3AL1Tensor[l1HalfOffset], reluGradUb, {half1Blocks, headBlocks, 0, dstGapBlocks});
+                DataCopy(mm3AL1Tensor[constInfo.GradientPlaneOffset() + l1HalfOffset],
+                         reluGradUb[runInfo.nIndexSize * 64], {half1Blocks, headBlocks, 0, dstGapBlocks});
+            }
+        } else {
+            DataCopy(mm3AL1Tensor[0], reluGradUb, {keyBlocks, headBlocks, 0, dstGapBlocks});
+            if constexpr (CompensateGrad) {
+                if (useResidual) {
+                    DataCopy(mm3AL1Tensor[constInfo.GradientPlaneOffset()],
+                             reluGradUb[runInfo.nIndexSize * VEC_P_BASESIZE], {keyBlocks, headBlocks, 0, dstGapBlocks});
+                }
+            }
+        }
+        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(SYNC_V6_TO_C3_FLAG);
     }
     if (kRunInfo.isS2end) {
         this->dwQue.template EnQue(dwTensor);
         this->dwQue.template DeQue<T>();
-        LocalTensor<T> dwOutTensor = dwOutQue.template AllocTensor<T>();
+        LocalTensor<T> dwOutTensor = wideCompensated ? dwLowTensor : dwOutQue.template AllocTensor<T>();
         CastDupVf<T, T>(dwOutTensor, dwTensor, runInfo.nIndexSize);
+        if constexpr (CompensateGrad) {
+            if (useResidual && !wideCompensated) {
+                Duplicate(dwTensor[64], 0.0f, 64);
+            }
+        }
         this->dwOutQue.template EnQue(dwOutTensor);
         this->dwOutQue.template DeQue<T>();
         DataCopyExtParams dataCopyParams1;
@@ -661,10 +1557,27 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ProcessVector6(
         dataCopyParams1.srcStride = 0;
         dataCopyParams1.dstStride = 0;
         DataCopyPad(dWeightGm[runInfo.weightOffset], dwOutTensor, dataCopyParams1);
+        if constexpr (CompensateGrad) {
+            if (wideCompensated) {
+                GradWait<HardEvent::MTE3_V>();
+                Duplicate(dwOutTensor, 0.0f, ARCH92_MAX_HEADS);
+            }
+        }
         this->dwOutQue.template FreeTensor(dwOutTensor);
+    } else if constexpr (CompensateGrad) {
+        if (wideCompensated) {
+            this->dwOutQue.template FreeTensor(dwLowTensor);
+        }
     }
     this->reluGradQue.template FreeTensor(reluGradUb);
-    this->reluQue.template FreeTensor(reluUb);
+    if (keepReluInUb) {
+        if ((!MULTI_SLICE_RELU || kRunInfo.kTaskId + 2 >= runInfo.s2LoopTimes) &&
+            kRunInfo.s2SingleIdx == kRunInfo.s2SingleLoopTimes - 1) {
+            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(SYNC_MM2_TO_V1_FLAG[kRunInfo.kTaskIdMod2]);
+        }
+    } else {
+        this->reluQue.template FreeTensor(reluUb);
+    }
     this->weightInQue.template FreeTensor(weightInUb);
     this->dwQue.template FreeTensor(dwTensor);
     this->reduceSumOutQue.template FreeTensor(reduceSumTensor);
@@ -675,11 +1588,23 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ProcessVector7(
     Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& bmm3ResBuf, SLIGradRunInfo& runInfo,
     SLIGradKRunInfo& kRunInfo)
 {
-    CrossCoreWaitFlag<MODE_NUM_2, PIPE_MTE3>(SYNC_C3_TO_V7_FLAG[kRunInfo.kTaskIdMod2]);
+    if (UseRowIndexCache()) {
+        ScatterTile<true>(bmm3ResBuf, runInfo, kRunInfo);
+    } else {
+        ScatterTile<false>(bmm3ResBuf, runInfo, kRunInfo);
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+template <bool Cached, bool PairDescriptors>
+__aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ScatterTile(
+    Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& bmm3ResBuf, SLIGradRunInfo& runInfo,
+    SLIGradKRunInfo& kRunInfo)
+{
+    CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(SYNC_C3_TO_V7_FLAG[kRunInfo.kTaskIdMod2]);
     int32_t vRealKSize = kRunInfo.s2RealBaseSize;
-    int64_t coreKOffset = 0;
     if (vRealKSize <= 0) {
-        CrossCoreSetFlag<MODE_NUM_2, PIPE_MTE3>(SYNC_C3_TO_V7_FLAG[kRunInfo.kTaskIdMod2]);
+        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(SYNC_C3_TO_V7_FLAG[kRunInfo.kTaskIdMod2]);
         return;
     }
 
@@ -688,26 +1613,87 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ProcessVector7(
     int64_t realS2Idx2;
     int64_t s2GmOffset;
     SetAtomicAdd<T>();
+    if constexpr (CAN_USE_PREFIX && Cached) {
+        if (physicalPrefix) {
+            constexpr uint32_t dim = SLIGradConstInfo::dSizeQueryIndex;
+            int64_t offset = (runInfo.accumS2Idx + kRunInfo.s2Idx * runInfo.s2BaseSize) * dim;
+            if constexpr (CACHE_PAIR_TILE && PairDescriptors) {
+                if (UseTndPairDma()) {
+                    offset = gatherIndexTbuf.Get<int64_t>().GetValue(PAIR_DMA_MAX_TOPK / 2 + kRunInfo.s2Idx);
+                }
+            }
+            DataCopy(scatterAddResGm[offset], scatterAddTmpUb, vRealKSize * dim);
+            if (runInfo.peakCorrection && kRunInfo.isS2end && peakKey >= 0) {
+                DataCopy(scatterAddResGm[(runInfo.accumS2Idx + peakKey) * dim], scatterAddTmpUb[vRealKSize * dim], dim);
+            }
+            SetAtomicNone();
+            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(SYNC_C3_TO_V7_FLAG[kRunInfo.kTaskIdMod2]);
+            return;
+        }
+    }
     constexpr int32_t topKSplitSize = 2;
     int32_t topKTailSize = (vRealKSize % topKSplitSize == 0) ? topKSplitSize : (vRealKSize % topKSplitSize);
     int32_t topKProcessSize = topKSplitSize;
     int32_t topKLoopTimes = CeilDiv(vRealKSize, topKSplitSize);
+    constexpr bool cachedTnd =
+        Cached && PairDescriptors && Layout_Q == SLILayout::TND && SparseMode == SLISparseMode::DefaultMask;
+    constexpr uint32_t dim = SLIGradConstInfo::dSizeQueryIndex;
+    constexpr uint16_t rowBlocks = dim * sizeof(T) / SLIGradConstInfo::BUFFER_SIZE_BYTE_32;
+    const int64_t limit = runInfo.s2SparseLen;
+    auto keys = scatterAddResGm[runInfo.accumS2Idx * dim];
+    const bool compactPairs =
+        cachedTnd && constInfo.kSize > PAIR_DMA_MAX_TOPK && vRealKSize == VEC_SY_BASESIZE && limit > 1 &&
+        reinterpret_cast<uint64_t>(keys.GetPhyAddr()) % SLIGradConstInfo::BUFFER_SIZE_BYTE_32 == 0;
+    LocalTensor<int32_t> indices;
+    if constexpr (Cached) {
+        if constexpr (PairDescriptors) {
+            if (TryCopyKeyPairs<true>(kRunInfo, scatterAddTmpUb,
+                                      scatterAddResGm[runInfo.accumS2Idx * SLIGradConstInfo::dSizeQueryIndex])) {
+                SetAtomicNone();
+                CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(SYNC_C3_TO_V7_FLAG[kRunInfo.kTaskIdMod2]);
+                return;
+            }
+        }
+        indices = gatherIndexTbuf.Get<int32_t>()[kRunInfo.s2Idx * runInfo.s2BaseSize];
+    }
     for (int32_t topKIdx = 0; topKIdx < topKLoopTimes; ++topKIdx) {
         if (topKIdx >= topKLoopTimes - 1) {
             topKProcessSize = topKTailSize;
         }
-        s2GmOffset = coreKOffset + topKIdx * topKSplitSize;
-        GetRealS2Idx(s2GmOffset, realS2Idx1, runInfo, kRunInfo);
-        GetRealS2Idx(s2GmOffset + 1, realS2Idx2, runInfo, kRunInfo);
-        if (topKProcessSize % topKSplitSize != 0) {
-            realS2Idx2 = -1;
+        s2GmOffset = topKIdx * topKSplitSize;
+        if constexpr (Cached) {
+            realS2Idx1 = indices.GetValue(s2GmOffset);
+            realS2Idx2 = topKProcessSize == topKSplitSize ? indices.GetValue(s2GmOffset + 1) : -1;
+            if (PairDescriptors && vRealKSize == VEC_SY_BASESIZE && realS2Idx1 < -1) {
+                int64_t high = ~realS2Idx1;
+                realS2Idx1 = realS2Idx2;
+                realS2Idx2 = high;
+            }
+        } else {
+            GetRealS2Idx(s2GmOffset, realS2Idx1, runInfo, kRunInfo);
+            GetRealS2Idx(s2GmOffset + 1, realS2Idx2, runInfo, kRunInfo);
+            if (topKProcessSize % topKSplitSize != 0) {
+                realS2Idx2 = -1;
+            }
         }
 
         int64_t s2IdLimit = runInfo.s2SparseLen;
+        if constexpr (cachedTnd) {
+            // A full tile stores descending pairs in DMA order. Keep duplicates and the boundary on the scalar path.
+            const uint64_t skipped = static_cast<uint64_t>(realS2Idx2 - realS2Idx1 - 1);
+            if (compactPairs && realS2Idx1 >= 0 && realS2Idx2 < limit - 1 && skipped <= UINT16_MAX / rowBlocks) {
+                DataCopy(keys[realS2Idx1 * dim], scatterAddTmpUb[s2GmOffset * dim],
+                         DataCopyParams{2, rowBlocks, 0, static_cast<uint16_t>(skipped * rowBlocks)});
+                continue;
+            }
+        }
         int64_t keyOffset1 = GetKeyGmOffset(realS2Idx1, runInfo, s2IdLimit);
         int64_t keyOffset2 = GetKeyGmOffset(realS2Idx2, runInfo, s2IdLimit);
         if (unlikely(keyOffset1 < 0 && keyOffset2 < 0)) {
-            break;
+            if (realS2Idx1 < 0) {
+                break;
+            }
+            continue;
         }
 
         int64_t keySrcStride = 0;
@@ -724,16 +1710,14 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ProcessVector7(
         int64_t ub2Offset = ub1Offset + constInfo.dSizeQueryIndex;
         if (strideInvalid || copyOutOfRange || key1LessThankey2) {
             // stride溢出、stride为负数、s2超长、topK降序等场景，还原成2条搬运指令
-            if (keyOffset1 < 0) {
-                break;
+            if (keyOffset1 >= 0) {
+                LocalTensor<T> srcTmpUb1 = scatterAddTmpUb[ub1Offset].template ReinterpretCast<T>();
+                DataCopy(scatterAddResGm[keyOffset1 * constInfo.dSizeQueryIndex], srcTmpUb1, constInfo.dSizeQueryIndex);
             }
-            LocalTensor<T> srcTmpUb1 = scatterAddTmpUb[ub1Offset].template ReinterpretCast<T>();
-            DataCopy(scatterAddResGm[keyOffset1 * constInfo.dSizeQueryIndex], srcTmpUb1, constInfo.dSizeQueryIndex);
-            if (keyOffset2 < 0) {
-                break;
+            if (keyOffset2 >= 0) {
+                LocalTensor<T> srcTmpUb2 = scatterAddTmpUb[ub2Offset].template ReinterpretCast<T>();
+                DataCopy(scatterAddResGm[keyOffset2 * constInfo.dSizeQueryIndex], srcTmpUb2, constInfo.dSizeQueryIndex);
             }
-            LocalTensor<T> srcTmpUb2 = scatterAddTmpUb[ub2Offset].template ReinterpretCast<T>();
-            DataCopy(scatterAddResGm[keyOffset2 * constInfo.dSizeQueryIndex], srcTmpUb2, constInfo.dSizeQueryIndex);
         } else {
             DataCopyExtParams dataCopyParams;
             dataCopyParams.blockLen = constInfo.dSizeQueryIndex * sizeof(T);
@@ -747,21 +1731,49 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ProcessVector7(
                         dataCopyParams);
         }
     }
+    if constexpr (SUPPORTS_PEAK && Cached) {
+        if (runInfo.peakCorrection && kRunInfo.isS2end && peakKey >= 0) {
+            constexpr uint32_t dim = SLIGradConstInfo::dSizeQueryIndex;
+            DataCopy(scatterAddResGm[(runInfo.accumS2Idx + peakKey) * dim], scatterAddTmpUb[vRealKSize * dim], dim);
+        }
+    }
     SetAtomicNone();
-    CrossCoreSetFlag<MODE_NUM_2, PIPE_MTE3>(SYNC_C3_TO_V7_FLAG[kRunInfo.kTaskIdMod2]);
+    CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(SYNC_C3_TO_V7_FLAG[kRunInfo.kTaskIdMod2]);
 }
 
 TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ProcessVector7Deter(
-    SLIGradRunInfo& runInfo, Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& tmpBuf)
+    SLIGradRunInfo& runInfo, DeterBatchCursor& cursor, Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& tmpBuf)
 {
-    CrossCoreWaitFlag<MODE_NUM_2, PIPE_MTE2>(SYNC_C3_TO_V7_FLAG[runInfo.taskIdMod2]);
+    int32_t coreNum = GetBlockNum();
+    const bool canSharePrefix = CAN_USE_PREFIX && constInfo.kSize > 64 && constInfo.kSize <= GRAD_ROW_CAPACITY;
+    LocalTensor<int32_t> flagScratch;
+    const __ubuf__ int32_t* deterPrefixFlags = nullptr;
+    auto allFlagsGm = reduceSumResGm.template ReinterpretCast<int32_t>();
+    if (canSharePrefix) {
+        flagScratch = this->reluGradQue.template AllocTensor<int32_t>();
+        auto myFlagUb = flagScratch[2040];
+        PipeBarrier<PIPE_V>();
+        Duplicate(myFlagUb, physicalPrefix ? 1 : 0, 8);
+        GradWait<HardEvent::V_MTE3>();
+        DataCopy(allFlagsGm[(runInfo.taskIdMod2 * coreNum + constInfo.aicIdx) * 8], myFlagUb, 8);
+        GradWait<HardEvent::MTE3_MTE2>();
+    }
+
+    CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE2>(SYNC_C3_TO_V7_FLAG[runInfo.taskIdMod2]);
     CrossCoreSetFlag<0, PIPE_MTE2>(SYNC_C3_TO_V7_DETER_MTE2_FLAG[runInfo.taskIdMod2]);
     CrossCoreWaitFlag<0, PIPE_MTE2>(SYNC_C3_TO_V7_DETER_MTE2_FLAG[runInfo.taskIdMod2]);
 
+    if (canSharePrefix) {
+        DataCopy(flagScratch, allFlagsGm[runInfo.taskIdMod2 * coreNum * 8], coreNum * 8);
+        GradWait<HardEvent::MTE2_S>();
+        deterPrefixFlags = reinterpret_cast<const __ubuf__ int32_t*>(flagScratch.GetPhyAddr());
+    }
+
+    auto idxScratch = this->reluQue.template AllocTensor<int32_t>();
     CrossCoreSetFlag<0, PIPE_MTE3>(SYNC_C3_TO_V7_DETER_SA_FLAG);
-    int32_t coreNum = GetBlockNum();
-    int64_t preBIdx = -1;
+    bool hasScatter = false;
+    event_t eventIdArr[MODE_NUM_2];
     int64_t bIdx;
     int64_t s1Idx;
     int64_t accumS1Len = 0;
@@ -770,25 +1782,30 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ProcessVector7Deter(
     int32_t actualSeqLensK = 0;
     GlobalTensor<T> scatterAddGm[2] = {scatterAddResGm, scatterAddResGmPong};
     int64_t usedBS1Index = -1;
-    int64_t bS1Index = -1;
     int64_t usedBS1IndexEnd = constInfo.totalNum - 1;
+    // Seed only on the first active source. MTE3 returns a slot after its last scatter write.
+    const bool groupSources = coreNum % MODE_NUM_2 == 0 && runInfo.taskId * coreNum + coreNum <= constInfo.totalNum;
+    int32_t scatterAddPingpong = 0;
 
     for (int32_t idx = 0; idx < coreNum; idx++) {
+        if (groupSources && idx % MODE_NUM_2 == 0) {
+            int32_t count =
+                ScatterShortTndWave(runInfo, cursor, coreNum, tmpBuf, idx, hasScatter, eventIdArr, deterPrefixFlags);
+            if (count > 0) {
+                idx += count - 1;
+                scatterAddPingpong = 0;
+                continue;
+            }
+        }
         usedBS1Index = runInfo.taskId * coreNum + idx;
-        // 重新获取b和S1的值
-        if (!GetBS1Index(usedBS1Index, bIdx, s1Idx, bS1Index, accumS1Len, accumS2Len, actualSeqLensQ, actualSeqLensK,
-                         runInfo.taskId)) {
+        if (!GetBS1Index(usedBS1Index, cursor, bIdx, s1Idx, accumS1Len, accumS2Len, actualSeqLensQ, actualSeqLensK)) {
             continue;
         }
 
-        GetRunInfo(runInfo.taskId, bIdx, s1Idx, runInfo, accumS1Len, accumS2Len, actualSeqLensQ, actualSeqLensK);
-        int32_t vRealKSize;
-        int32_t perCoreKSize;
-        int32_t tailCoreKSize;
-        int32_t curCoreKSize;
-        int64_t coreKOffset;
-        perCoreKSize = CeilDiv(runInfo.kRealSize, coreNum);
-        int32_t usedCoreNum = CeilDiv(runInfo.kRealSize, perCoreKSize);
+        GetRunInfo(runInfo.taskId, bIdx, s1Idx, runInfo, accumS1Len, accumS2Len, actualSeqLensQ, actualSeqLensK,
+                   cursor.cmpResidualK);
+        int32_t perCoreKSize = CeilDiv<int32_t>(runInfo.kRealSize, coreNum);
+        int32_t usedCoreNum = CeilDiv<int32_t>(runInfo.kRealSize, perCoreKSize);
         if (constInfo.aicIdx >= usedCoreNum) {
             if (idx % MODE_NUM_2 == 0) {
                 CrossCoreWaitFlag<0, PIPE_MTE3>(SYNC_C3_TO_V7_DETER_SA_FLAG);
@@ -798,10 +1815,9 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ProcessVector7Deter(
             }
             continue;
         }
-        tailCoreKSize = runInfo.kRealSize - (usedCoreNum - 1) * perCoreKSize;
-        curCoreKSize = constInfo.aicIdx == usedCoreNum - 1 ? tailCoreKSize : perCoreKSize;
-        coreKOffset = constInfo.aicIdx * perCoreKSize;
-        vRealKSize = curCoreKSize;
+        int32_t tailCoreKSize = runInfo.kRealSize - (usedCoreNum - 1) * perCoreKSize;
+        int32_t vRealKSize = constInfo.aicIdx == usedCoreNum - 1 ? tailCoreKSize : perCoreKSize;
+        int64_t coreKOffset = constInfo.aicIdx * perCoreKSize;
         if (vRealKSize <= 0) {
             if (idx % MODE_NUM_2 == 0) {
                 CrossCoreWaitFlag<0, PIPE_MTE3>(SYNC_C3_TO_V7_DETER_SA_FLAG);
@@ -815,22 +1831,253 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ProcessVector7Deter(
         int64_t mm3GmBaseOffset = idx * constInfo.kSize * constInfo.dSizeQueryIndex * MODE_NUM_2;
         GlobalTensor<T> srcGm = mm3DeterResGm[mm3GmBaseOffset + (runInfo.taskIdMod2 * constInfo.kSize + coreKOffset) *
                                                                     constInfo.dSizeQueryIndex];
-        DeterScatterAdd(vRealKSize, srcGm, tmpBuf, coreKOffset, runInfo, idx, scatterAddGm[idx % MODE_NUM_2]);
+        if (!hasScatter) {
+            for (int32_t slot = 0; slot < MODE_NUM_2; ++slot) {
+                eventIdArr[slot] = static_cast<event_t>(GetTPipePtr()->AllocEventID<AscendC::HardEvent::MTE3_MTE2>());
+                SetFlag<AscendC::HardEvent::MTE3_MTE2>(eventIdArr[slot]);
+            }
+        }
+        if (idx % MODE_NUM_2 == 0) {
+            CrossCoreWaitFlag<0, PIPE_MTE3>(SYNC_C3_TO_V7_DETER_SA_FLAG);
+        }
+        if (!hasScatter) {
+            SetAtomicAdd<T>();
+            hasScatter = true;
+        }
+        DeterScatterAdd(vRealKSize, srcGm, tmpBuf, coreKOffset, runInfo, scatterAddGm[idx % MODE_NUM_2], eventIdArr,
+                        scatterAddPingpong, idxScratch, deterPrefixFlags != nullptr && deterPrefixFlags[idx * 8] != 0);
         if (idx % MODE_NUM_2 == 1 || usedBS1Index == usedBS1IndexEnd) {
             CrossCoreSetFlag<0, PIPE_MTE3>(SYNC_C3_TO_V7_DETER_SA_FLAG);
         }
+    }
+    if (hasScatter) {
+        FinishDeterScatter(eventIdArr);
+    }
+    this->reluQue.template FreeTensor(idxScratch);
+    if (canSharePrefix) {
+        this->reluGradQue.template FreeTensor(flagScratch);
     }
     CrossCoreWaitFlag<0, PIPE_MTE3>(SYNC_C3_TO_V7_DETER_SA_FLAG);
 }
 
 TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline bool SligBlockVec<TEMPLATE_ARGS>::ScatterThreeKeys(const __ubuf__ int32_t* ids,
+                                                                     const LocalTensor<T>& gradients,
+                                                                     const GlobalTensor<T>& output, int32_t limit)
+{
+    constexpr uint32_t dim = SLIGradConstInfo::dSizeQueryIndex;
+    constexpr uint32_t rowBytes = dim * sizeof(T);
+    const int32_t a = ids[0];
+    const int32_t b = ids[1];
+    const int32_t c = ids[2];
+    // Validate all three addresses before issuing the writes, avoiding a scalar UB read between atomic transfers.
+    if (static_cast<uint32_t>(a) >= static_cast<uint32_t>(limit) ||
+        static_cast<uint32_t>(b) >= static_cast<uint32_t>(limit) ||
+        static_cast<uint32_t>(c) >= static_cast<uint32_t>(limit)) {
+        return false;
+    }
+    auto dstA = output[static_cast<int64_t>(a) * dim];
+    auto dstB = output[static_cast<int64_t>(b) * dim];
+    auto dstC = output[static_cast<int64_t>(c) * dim];
+    if (b > a && b < limit - 1 && static_cast<int64_t>(b - a - 1) * rowBytes < INT32_MAX) {
+        DataCopyExtParams pair{2, rowBytes, 0, static_cast<uint32_t>(b - a - 1) * rowBytes, 0};
+        DataCopyPad(dstA, gradients, pair);
+    } else {
+        DataCopy(dstA, gradients, dim);
+        DataCopy(dstB, gradients[dim], dim);
+    }
+    DataCopy(dstC, gradients[2 * dim], dim);
+    return true;
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline int32_t SligBlockVec<TEMPLATE_ARGS>::ScatterShortTndWave(
+    SLIGradRunInfo& runInfo, DeterBatchCursor& cursor, int32_t coreNum,
+    Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& tmpBuf, int32_t firstSource, bool& hasScatter,
+    const event_t* fallbackEvents, const __ubuf__ int32_t* deterPrefixFlags)
+{
+    constexpr uint32_t maxRowsGroup4 = 15;
+    constexpr uint32_t maxRowsGroup2 = 26;
+    constexpr uint32_t dim = SLIGradConstInfo::dSizeQueryIndex;
+    constexpr uint32_t rowBytes = dim * sizeof(T);
+    constexpr uint32_t maxSlotElements = DETER_SOURCE_GROUP * maxRowsGroup4 * dim;
+    const int64_t first = runInfo.taskId * coreNum + firstSource;
+    int64_t bIdx, s1Idx, qStart, kStart;
+    int32_t qSize, kSize;
+    GetBS1Index(first, cursor, bIdx, s1Idx, qStart, kStart, qSize, kSize);
+    const int32_t firstLen = Min(static_cast<int32_t>(constInfo.kSize),
+                                 Min(kSize, GetS2SparseLen(bIdx, s1Idx, qSize, kSize, cursor.cmpResidualK)));
+    // Keep all cores (full, partial tail, and zero-key idle shards) on the grouped wave path to avoid stragglers.
+    const uint32_t rows = CeilDiv<int32_t>(firstLen, coreNum);
+    const uint32_t offset = constInfo.aicIdx * rows;
+    if (rows == 0 || rows > maxRowsGroup2) {
+        return 0;
+    }
+    const int32_t sourceGroup =
+        (rows <= maxRowsGroup4 && firstSource % DETER_SOURCE_GROUP == 0) ? DETER_SOURCE_GROUP : MODE_NUM_2;
+    const int64_t batchQEnd = first + (qSize - s1Idx);
+    int32_t sources = coreNum - firstSource;
+    if (first + sources > batchQEnd) {
+        sources = static_cast<int32_t>((batchQEnd - first) / sourceGroup * sourceGroup);
+        if (sources == 0) {
+            return 0;
+        }
+    }
+    auto sameShard = [&](int32_t count) __aicore__ {
+        int32_t endLen = Min(static_cast<int32_t>(constInfo.kSize),
+                             Min(kSize, GetS2SparseLen(bIdx, s1Idx + count - 1, qSize, kSize, cursor.cmpResidualK)));
+        return endLen <= static_cast<int32_t>(rows) * coreNum;
+    };
+    if (!sameShard(sources)) {
+        int32_t groups = 0;
+        while ((groups + 1) * sourceGroup < sources && sameShard((groups + 1) * sourceGroup)) {
+            ++groups;
+        }
+        sources = groups * sourceGroup;
+        if (sources == 0) {
+            return 0;
+        }
+    }
+    // Both paths use tmpBuf. Retire its outstanding fallback readers before the first grouped prefetch.
+    if (hasScatter) {
+        FinishDeterScatter(fallbackEvents);
+        hasScatter = false;
+    }
+    const int32_t endLen =
+        Min(static_cast<int32_t>(constInfo.kSize),
+            Min(kSize, GetS2SparseLen(bIdx, s1Idx + sources - 1, qSize, kSize, cursor.cmpResidualK)));
+    if (offset >= static_cast<uint32_t>(endLen)) {
+        for (int32_t pair = 0; pair < sources; pair += MODE_NUM_2) {
+            CrossCoreWaitFlag<0, PIPE_MTE3>(SYNC_C3_TO_V7_DETER_SA_FLAG);
+            CrossCoreSetFlag<0, PIPE_MTE3>(SYNC_C3_TO_V7_DETER_SA_FLAG);
+        }
+        return sources;
+    }
+    const uint32_t myRows = Min<uint32_t>(rows, static_cast<uint32_t>(endLen) - offset);
+    bool allPrefix = deterPrefixFlags != nullptr;
+    for (int32_t s = 0; allPrefix && s < sources; ++s) {
+        if (deterPrefixFlags[(firstSource + s) * 8] == 0) {
+            allPrefix = false;
+        }
+    }
+    const uint32_t slotElements = static_cast<uint32_t>(sourceGroup) * myRows * dim;
+    const uint32_t indexStride = AlignTo(myRows, static_cast<uint32_t>(8));
+    auto gradientSlots = tmpBuf.template GetTensor<T>();
+    auto indexSlots = gradientSlots.template ReinterpretCast<int32_t>()[MODE_NUM_2 * maxSlotElements];
+    auto mm3 = mm3DeterResGm[((firstSource * 2 + runInfo.taskIdMod2) * constInfo.kSize + offset) * dim];
+    auto topk = topKGm[(qStart + s1Idx) * constInfo.kSize + offset];
+    GlobalTensor<T> outputs[2] = {scatterAddResGm[kStart * dim], scatterAddResGmPong[kStart * dim]};
+    auto read = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_S));
+    event_t ready[MODE_NUM_2];
+    event_t done[MODE_NUM_2];
+    for (uint32_t slot = 0; slot < MODE_NUM_2; ++slot) {
+        ready[slot] = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::MTE2_MTE3>());
+        done[slot] = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::MTE3_MTE2>());
+    }
+    SetAtomicAdd<T>();
+    for (int32_t next = 0; next < sources + sourceGroup; next += sourceGroup) {
+        uint32_t nextSlot = (next / sourceGroup) % MODE_NUM_2;
+        if (next < sources) {
+            if (next >= MODE_NUM_2 * sourceGroup) {
+                WaitFlag<HardEvent::MTE3_MTE2>(done[nextSlot]);
+            }
+            uint16_t count = Min(sourceGroup, sources - next);
+            if (!allPrefix) {
+                DataCopyExtParams copyIds{count, static_cast<uint32_t>(myRows * sizeof(int32_t)),
+                                          static_cast<uint32_t>((constInfo.kSize - myRows) * sizeof(int32_t)), 0, 0};
+                // Each short index row is padded to a 32-byte block in UB.
+                DataCopyPad(indexSlots[nextSlot * sourceGroup * indexStride], topk[next * constInfo.kSize], copyIds,
+                            DataCopyPadExtParams<int32_t>{});
+            }
+            DataCopyExtParams copyGrad{count, myRows * rowBytes, (2 * constInfo.kSize - myRows) * rowBytes, 0, 0};
+            DataCopyPad(gradientSlots[nextSlot * slotElements],
+                        mm3[static_cast<int64_t>(next) * 2 * constInfo.kSize * dim], copyGrad,
+                        DataCopyPadExtParams<T>{});
+            SetFlag<HardEvent::MTE2_MTE3>(ready[nextSlot]);
+        }
+        if (!allPrefix && next != 0) {
+            WaitFlag<HardEvent::MTE2_S>(read);
+        }
+        if (!allPrefix && next < sources) {
+            SetFlag<HardEvent::MTE2_S>(read);
+        }
+        if (next == 0) {
+            continue;
+        }
+        // Issue the next read before scattering the preceding group. Retire its MTE3 reader before reusing a slot.
+        uint32_t slot = 1 - nextSlot;
+        WaitFlag<HardEvent::MTE2_MTE3>(ready[slot]);
+        auto gradients = gradientSlots[slot * slotElements];
+        // MTE2_S retired this index slot. MTE3 reads the disjoint gradient slot and never touches these indices.
+        auto indices =
+            reinterpret_cast<const __ubuf__ int32_t*>(indexSlots.GetPhyAddr()) + slot * sourceGroup * indexStride;
+        int32_t base = next - sourceGroup;
+        uint32_t count = Min(sourceGroup, sources - base);
+        for (uint32_t source = 0; source < count; ++source) {
+            auto output = outputs[source % MODE_NUM_2];
+            if (source % MODE_NUM_2 == 0) {
+                CrossCoreWaitFlag<0, PIPE_MTE3>(SYNC_C3_TO_V7_DETER_SA_FLAG);
+            }
+            const int32_t limit =
+                Min(kSize, GetS2SparseLen(bIdx, s1Idx + base + source, qSize, kSize, cursor.cmpResidualK));
+            const int32_t srcLen = Min(static_cast<int32_t>(constInfo.kSize), limit);
+            const uint32_t validRows = srcLen > static_cast<int32_t>(offset) ?
+                                           Min<uint32_t>(myRows, static_cast<uint32_t>(srcLen) - offset) :
+                                           0U;
+            if (deterPrefixFlags != nullptr && deterPrefixFlags[(firstSource + base + source) * 8] != 0) {
+                if (validRows > 0) {
+                    DataCopy(output[static_cast<int64_t>(offset) * dim], gradients[source * myRows * dim],
+                             validRows * dim);
+                }
+            } else {
+                const bool written =
+                    validRows == 3 &&
+                    ScatterThreeKeys(indices + source * indexStride, gradients[source * myRows * dim], output, limit);
+                for (uint32_t key = 0; !written && key < validRows; key += 2) {
+                    const int32_t a = indices[source * indexStride + key];
+                    const int32_t b = key + 1 < validRows ? indices[source * indexStride + key + 1] : -1;
+                    auto grad = gradients[(source * myRows + key) * dim];
+                    if (a >= 0 && b > a && b < limit - 1 && static_cast<int64_t>(b - a - 1) * rowBytes < INT32_MAX) {
+                        DataCopyExtParams pair{2, rowBytes, 0, static_cast<uint32_t>(b - a - 1) * rowBytes, 0};
+                        DataCopyPad(output[static_cast<int64_t>(a) * dim], grad, pair);
+                    } else {
+                        if (static_cast<uint32_t>(a) < static_cast<uint32_t>(limit)) {
+                            DataCopy(output[static_cast<int64_t>(a) * dim], grad, dim);
+                        }
+                        if (static_cast<uint32_t>(b) < static_cast<uint32_t>(limit)) {
+                            DataCopy(output[static_cast<int64_t>(b) * dim], grad[dim], dim);
+                        } else if (a < 0) {
+                            break;
+                        }
+                    }
+                }
+            }
+            if (source % MODE_NUM_2 == 1) {
+                CrossCoreSetFlag<0, PIPE_MTE3>(SYNC_C3_TO_V7_DETER_SA_FLAG);
+            }
+        }
+        if (next + sourceGroup < sources) {
+            SetFlag<HardEvent::MTE3_MTE2>(done[slot]);
+        }
+    }
+    SetFlag<HardEvent::MTE3_MTE2>(done[0]);
+    WaitFlag<HardEvent::MTE3_MTE2>(done[0]);
+    for (uint32_t slot = 0; slot < MODE_NUM_2; ++slot) {
+        GetTPipePtr()->ReleaseEventID<HardEvent::MTE2_MTE3>(ready[slot]);
+        GetTPipePtr()->ReleaseEventID<HardEvent::MTE3_MTE2>(done[slot]);
+    }
+    SetAtomicNone();
+    return sources;
+}
+
+TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::DeterScatterAdd(
     int32_t vRealKSize, GlobalTensor<T>& srcGm, Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& tmpBuf,
-    int64_t coreKOffset, SLIGradRunInfo& runInfo, int32_t idx, GlobalTensor<T>& scatterAddGm)
+    int64_t coreKOffset, SLIGradRunInfo& runInfo, GlobalTensor<T>& scatterAddGm, const event_t* eventIdArr,
+    int32_t& scatterAddPingpong, const LocalTensor<int32_t>& idxScratch, bool isPhysicalPrefix)
 {
     constexpr int32_t topKSplitSize = MODE_NUM_2;
     LocalTensor<T> scatterAddTmpUb = tmpBuf.template GetTensor<T>();
-    int32_t scatterAddPingpong = 0;
     int32_t kSplitSize = SLIGradConstInfo::BUFFER_SIZE_BYTE_32K / (MODE_NUM_2 * sizeof(T) * constInfo.dSizeQueryIndex);
     int32_t tailSize = vRealKSize % kSplitSize;
     int32_t kTailSize = (!tailSize) ? kSplitSize : tailSize;
@@ -838,41 +2085,43 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::DeterScatterAdd(
     int32_t kLoopTimes = CeilDiv(vRealKSize, kSplitSize);
     int64_t realS2Idx1;
     int64_t realS2Idx2;
-    int64_t s2GmOffset;
-    event_t eventIdPing = static_cast<event_t>(GetTPipePtr()->AllocEventID<AscendC::HardEvent::MTE3_MTE2>());
-    event_t eventIdPong = static_cast<event_t>(GetTPipePtr()->AllocEventID<AscendC::HardEvent::MTE3_MTE2>());
-    event_t eventIdArr[MODE_NUM_2] = {eventIdPing, eventIdPong};
-    SetFlag<AscendC::HardEvent::MTE3_MTE2>(eventIdPing);
-    SetFlag<AscendC::HardEvent::MTE3_MTE2>(eventIdPong);
-    int64_t s2IdxOffset = 0;
-    if (idx % MODE_NUM_2 == 0) {
-        CrossCoreWaitFlag<0, PIPE_MTE3>(SYNC_C3_TO_V7_DETER_SA_FLAG);
-    }
-    SetAtomicAdd<T>();
     for (int32_t kLoopIdx = 0; kLoopIdx < kLoopTimes; ++kLoopIdx) {
         if (kLoopIdx == kLoopTimes - 1) {
             kProcessSize = kTailSize;
         }
-        int32_t tailSize = kProcessSize % topKSplitSize;
-        int32_t topKTailSize = (!tailSize) ? topKSplitSize : tailSize;
-        int32_t topKProcessSize = topKSplitSize;
-        int32_t topKLoopTimes = CeilDiv(kProcessSize, topKSplitSize);
         WaitFlag<AscendC::HardEvent::MTE3_MTE2>(eventIdArr[scatterAddPingpong]);
         LocalTensor<T> scatterUb = scatterAddTmpUb[scatterAddPingpong * kSplitSize * constInfo.dSizeQueryIndex];
         DataCopy(scatterUb, srcGm[kLoopIdx * kSplitSize * constInfo.dSizeQueryIndex],
                  kProcessSize * constInfo.dSizeQueryIndex);
+        if (isPhysicalPrefix) {
+            SetFlag<AscendC::HardEvent::MTE2_MTE3>(eventIdArr[scatterAddPingpong]);
+            WaitFlag<AscendC::HardEvent::MTE2_MTE3>(eventIdArr[scatterAddPingpong]);
+            const int64_t dstKey = runInfo.accumS2Idx + coreKOffset + kLoopIdx * kSplitSize;
+            DataCopy(scatterAddGm[dstKey * constInfo.dSizeQueryIndex], scatterUb,
+                     kProcessSize * constInfo.dSizeQueryIndex);
+            SetFlag<AscendC::HardEvent::MTE3_MTE2>(eventIdArr[scatterAddPingpong]);
+            scatterAddPingpong = 1 - scatterAddPingpong;
+            continue;
+        }
+        auto cachedIdxTensor = idxScratch[4096 + scatterAddPingpong * 64];
+        DataCopyExtParams idxCopy{1, static_cast<uint32_t>(kProcessSize * sizeof(int32_t)), 0, 0, 0};
+        DataCopyPad(cachedIdxTensor, topKGm[runInfo.topkGmBaseOffset + coreKOffset + kLoopIdx * kSplitSize], idxCopy,
+                    DataCopyPadExtParams<int32_t>{});
         SetFlag<AscendC::HardEvent::MTE2_MTE3>(eventIdArr[scatterAddPingpong]);
+        GradWait<HardEvent::MTE2_S>();
         WaitFlag<AscendC::HardEvent::MTE2_MTE3>(eventIdArr[scatterAddPingpong]);
+        const auto* cachedIds = reinterpret_cast<const __ubuf__ int32_t*>(cachedIdxTensor.GetPhyAddr());
+        int32_t chunkTail = kProcessSize % topKSplitSize;
+        int32_t topKTailSize = (!chunkTail) ? topKSplitSize : chunkTail;
+        int32_t topKProcessSize = topKSplitSize;
+        int32_t topKLoopTimes = CeilDiv(kProcessSize, topKSplitSize);
         for (int32_t topKIdx = 0; topKIdx < topKLoopTimes; ++topKIdx) {
             if (topKIdx >= topKLoopTimes - 1) {
                 topKProcessSize = topKTailSize;
             }
-            s2GmOffset = coreKOffset + kLoopIdx * kSplitSize + topKIdx * topKSplitSize;
-            realS2Idx1 = topKGm.GetValue(runInfo.topkGmBaseOffset + s2GmOffset);
-            realS2Idx2 = -1;
-            if (topKProcessSize == topKSplitSize) {
-                realS2Idx2 = topKGm.GetValue(runInfo.topkGmBaseOffset + s2GmOffset + 1);
-            }
+            const int32_t localIdx = topKIdx * topKSplitSize;
+            realS2Idx1 = cachedIds[localIdx];
+            realS2Idx2 = (topKProcessSize == topKSplitSize) ? cachedIds[localIdx + 1] : -1;
 
             int64_t s2IdLimit = runInfo.s2SparseLen;
             int64_t keyOffset1 = GetKeyGmOffset(realS2Idx1, runInfo, s2IdLimit);
@@ -880,7 +2129,10 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::DeterScatterAdd(
             bool keyOffset1Pass = (keyOffset1 >= 0);
             bool keyOffset2Pass = (keyOffset2 >= 0);
             if (unlikely(keyOffset1 < 0 && keyOffset2 < 0)) {
-                break;
+                if (realS2Idx1 < 0) {
+                    break;
+                }
+                continue;
             }
 
             int64_t keySrcStride = 0;
@@ -898,16 +2150,16 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::DeterScatterAdd(
 
             if (strideInvalid || copyOutOfRange || key1LessThankey2) {
                 // stride溢出、stride为负数、s2超长、topK降序等场景，还原成2条搬运指令
-                if (keyOffset1 < 0) {
-                    break;
+                if (keyOffset1 >= 0) {
+                    LocalTensor<T> srcTmpUb1 = scatterUb[ub1Offset].template ReinterpretCast<T>();
+                    DataCopy(scatterAddGm[keyOffset1 * constInfo.dSizeQueryIndex], srcTmpUb1,
+                             constInfo.dSizeQueryIndex);
                 }
-                LocalTensor<T> srcTmpUb1 = scatterUb[ub1Offset].template ReinterpretCast<T>();
-                DataCopy(scatterAddGm[keyOffset1 * constInfo.dSizeQueryIndex], srcTmpUb1, constInfo.dSizeQueryIndex);
-                if (keyOffset2 < 0) {
-                    break;
+                if (keyOffset2 >= 0) {
+                    LocalTensor<T> srcTmpUb2 = scatterUb[ub2Offset].template ReinterpretCast<T>();
+                    DataCopy(scatterAddGm[keyOffset2 * constInfo.dSizeQueryIndex], srcTmpUb2,
+                             constInfo.dSizeQueryIndex);
                 }
-                LocalTensor<T> srcTmpUb2 = scatterUb[ub2Offset].template ReinterpretCast<T>();
-                DataCopy(scatterAddGm[keyOffset2 * constInfo.dSizeQueryIndex], srcTmpUb2, constInfo.dSizeQueryIndex);
             } else {
                 DataCopyExtParams dataCopyParams;
                 dataCopyParams.blockLen = constInfo.dSizeQueryIndex * sizeof(T);
@@ -924,11 +2176,6 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::DeterScatterAdd(
         SetFlag<AscendC::HardEvent::MTE3_MTE2>(eventIdArr[scatterAddPingpong]);
         scatterAddPingpong = 1 - scatterAddPingpong;
     }
-    WaitFlag<AscendC::HardEvent::MTE3_MTE2>(eventIdPing);
-    WaitFlag<AscendC::HardEvent::MTE3_MTE2>(eventIdPong);
-    GetTPipePtr()->ReleaseEventID<AscendC::HardEvent::MTE3_MTE2>(eventIdPing);
-    GetTPipePtr()->ReleaseEventID<AscendC::HardEvent::MTE3_MTE2>(eventIdPong);
-    SetAtomicNone();
 }
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -941,6 +2188,32 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ReInitBuffers(TPipe* pipe)
     pipe->InitBuffer(this->scatterAddInQue2[1], 1, SLIGradConstInfo::BUFFER_SIZE_BYTE_32K);
     pipe->InitBuffer(this->dKeyOutQue[0], 1, SLIGradConstInfo::BUFFER_SIZE_BYTE_16K);
     pipe->InitBuffer(this->dKeyOutQue[1], 1, SLIGradConstInfo::BUFFER_SIZE_BYTE_16K);
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline bool SligBlockVec<TEMPLATE_ARGS>::TryShortVector8()
+{
+    const int64_t span = CeilDiv(constInfo.totalCost, GetBlockNum());
+    if (span > 64) {
+        return false;
+    }
+    const int64_t start = constInfo.aivIdx * span;
+    if (start < constInfo.totalCost) {
+        const uint32_t elems = Min(span, constInfo.totalCost - start) * SLIGradConstInfo::dSizeQueryIndex;
+        const int64_t offset = start * SLIGradConstInfo::dSizeQueryIndex;
+        auto src = reluQue.template AllocTensor<T>();
+        DataCopy(src, scatterAddResGm[offset], elems);
+        reluQue.template EnQue(src);
+        src = reluQue.template DeQue<T>();
+        auto dst = reluGradQue.template AllocTensor<OUT_T>();
+        Cast(dst, src, RoundMode::CAST_ROUND, elems);
+        reluGradQue.template EnQue(dst);
+        dst = reluGradQue.template DeQue<OUT_T>();
+        DataCopy(dKeyIndexGm[offset], dst, elems);
+        reluQue.template FreeTensor(src);
+        reluGradQue.template FreeTensor(dst);
+    }
+    return true;
 }
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -995,6 +2268,15 @@ __aicore__ inline void SligBlockVec<TEMPLATE_ARGS>::ProcessVector8()
 TEMPLATES_DEF
 class SligBlockVecDummy {
 public:
+    __aicore__ inline bool CanFuseShortGradient(const SLIGradRunInfo&) const
+    {
+        return false;
+    }
+    __aicore__ inline void ShortPrefixGradient(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& sy,
+                                               Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& output,
+                                               const SLIGradRunInfo& row)
+    {}
+    static constexpr bool PreloadsCausalKeys = CausalPreload;
     __aicore__ inline void InitGlobalBuffer(GM_ADDR key, GM_ADDR weight, GM_ADDR sparseIndices, GM_ADDR attnSoftmaxL1,
                                             GM_ADDR dKey, GM_ADDR dWeight, GM_ADDR softmaxOut,
                                             GlobalTensor<INPUT_T>& gatherSYRes, GlobalTensor<T>& relu,
@@ -1003,23 +2285,46 @@ public:
                                             GM_ADDR cuSeqlensQ, GM_ADDR cuSeqlensK, GM_ADDR sequsedQ, GM_ADDR sequsedK,
                                             GM_ADDR cmpResidualK) {};
     __aicore__ inline void InitBuffers(TPipe* pipe) {};
-    __aicore__ inline void ProcessVector0(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf,
-                                          SLIGradRunInfo& runInfo, SLIGradKRunInfo& kRunInfo) {};
+    __aicore__ inline void ReuseShortKeys(const SLIGradRunInfo&, const SLIGradKRunInfo&) {}
+    __aicore__ inline bool PrepareShortPrefix(const SLIGradRunInfo&)
+    {
+        return false;
+    }
+    __aicore__ inline void ResetKeyHistory() {}
+    __aicore__ inline void ResetShortIndices() {}
+    template <bool SharedKeys>
+    __aicore__ inline void ScatterShortRow(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& buf,
+                                           SLIGradRunInfo& row, SLIGradKRunInfo& tile)
+    {}
+    template <bool Preload = false, bool DirectIndices = false, bool CachedShort = false>
+    __aicore__ inline void ProcessVector0(const LocalTensor<INPUT_T>& gatheredKeyL1, SLIGradRunInfo& runInfo,
+                                          SLIGradKRunInfo& kRunInfo) {};
     __aicore__ inline void CopyInWeight(SLIGradRunInfo& runInfo) {};
+    template <bool Overlap = false, bool ShortWindow = false>
+    __aicore__ inline void PrepareRowIndices(const SLIGradRunInfo& runInfo) {};
     __aicore__ inline void ProcessVector1(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& bmm1ResBuf,
                                           SLIGradRunInfo& runInfo, SLIGradKRunInfo& kRunInfo) {};
     __aicore__ inline void ProcessVector2(SLIGradRunInfo& runInfo) {};
     __aicore__ inline void ProcessVector6(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& outputBuf,
+                                          const LocalTensor<INPUT_T>& gatheredKeyL1, ScoreBuffers& mm2Buffers,
                                           SLIGradRunInfo& runInfo, SLIGradKRunInfo& kRunInfo) {};
     __aicore__ inline void ProcessVector7(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& bmm3ResBuf,
                                           SLIGradRunInfo& runInfo, SLIGradKRunInfo& kRunInfo) {};
     __aicore__ inline void DeterScatterAdd(int32_t vRealKSize, GlobalTensor<T>& srcGm,
                                            Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& tmpBuf,
-                                           int64_t coreKOffset, SLIGradRunInfo& runInfo, int32_t idx,
-                                           GlobalTensor<T>& scatterAddGm) {};
-    __aicore__ inline void ProcessVector7Deter(SLIGradRunInfo& runInfo,
+                                           int64_t coreKOffset, SLIGradRunInfo& runInfo, GlobalTensor<T>& scatterAddGm,
+                                           const event_t* eventIdArr, int32_t& scatterAddPingpong,
+                                           const LocalTensor<int32_t>& idxScratch, bool isPhysicalPrefix = false) {};
+    __aicore__ inline void ProcessVector7Deter(SLIGradRunInfo& runInfo, DeterBatchCursor& cursor,
                                                Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& tmpBuf) {};
     __aicore__ inline void ReInitBuffers(TPipe* pipe) {};
+    __aicore__ inline void ProcessPairedVector8(LocalTensor<T> in0, LocalTensor<T> in1, LocalTensor<OUT_T> out0,
+                                                LocalTensor<OUT_T> out1)
+    {}
+    __aicore__ inline bool TryShortVector8()
+    {
+        return false;
+    }
     __aicore__ inline void ProcessVector8() {};
 };
 } // namespace Slig

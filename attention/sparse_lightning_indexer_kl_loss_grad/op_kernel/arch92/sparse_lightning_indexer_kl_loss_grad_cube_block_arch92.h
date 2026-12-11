@@ -25,8 +25,6 @@ TEMPLATES_DEF
 class SligBlockCube {
 public:
     TPipe* pipe;
-    constexpr static uint32_t QUERY_INDEX_BUFFER_SIZE = 128 * 128 * 2;
-    constexpr static uint32_t MM4_GATHER_BUFFER_SIZE = 128 * 128 * 2;
     constexpr static uint32_t L0C_SINGLE_BUFFER_SIZE = 64 * 1024;
     constexpr static uint32_t L0_SINGLE_BUFFER_SIZE = 32 * 1024;
     Buffer<BufferType::L1> sYQL1Buffer;
@@ -38,7 +36,6 @@ public:
     static constexpr uint32_t QUERY_INDEX_SIZE = 128; // k方向切分
     static constexpr uint32_t DROPE_SIZE = 64;
 
-    static constexpr uint8_t SYNC_MODE = 2;
     static constexpr uint32_t C0_SIZE = 16;
 
     // matmul global tensor
@@ -53,7 +50,6 @@ public:
 
     BufferManager<BufferType::L1>* l1BufferManagerPtr;
     BuffersPolicySingleBuffer<BufferType::L1> sYQueryL1Buf;
-    BuffersPolicySingleBuffer<BufferType::L1> sYGatherResBuf; // mm4右矩阵用
 
     BufferManager<BufferType::L0A> l0aBufferManager;
     BufferManager<BufferType::L0B> l0bBufferManager;
@@ -68,19 +64,18 @@ public:
 
     __aicore__ inline SligBlockCube(){};
     __aicore__ inline void SetCubeBlockParams(TPipe* tPipe, BufferManager<BufferType::L1>* l1BuffMgr);
-    __aicore__ inline void InitCubeBuffers();
+    __aicore__ inline void InitCubeBuffers(const SLIGradConstInfo& info);
     __aicore__ inline void InitGlobalBuffer(GM_ADDR query, GM_ADDR dQuery, GlobalTensor<T>& bmm2Res,
                                             GlobalTensor<INPUT_T>& gatherSYResGm, GlobalTensor<T>& bmm3Res);
     __aicore__ inline void ComputeMmSy(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& bmm2ResBuf,
-                                       BuffersPolicyDB<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& sYL1Buf,
-                                       SLIGradRunInfo& runInfo, SLIGradConstInfo& constInfo,
-                                       SLIGradKRunInfo& syRunInfo);
+                                       const LocalTensor<INPUT_T>& gatheredKeyL1, SLIGradRunInfo& runInfo,
+                                       SLIGradConstInfo& constInfo, SLIGradKRunInfo& syRunInfo);
     __aicore__ inline void ComputeMm3(BuffersPolicyDB<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& bmm3Buf,
                                       Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& reluGradResL1Buf,
                                       SLIGradRunInfo& runInfo, SLIGradConstInfo& constInfo, SLIGradKRunInfo& pRunInfo);
     __aicore__ inline void ComputeMm4(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& reluGradResL1Buf,
-                                      SLIGradRunInfo& runInfo, SLIGradConstInfo& constInfo, SLIGradKRunInfo& pRunInfo,
-                                      bool isFixOut);
+                                      const LocalTensor<INPUT_T>& gatheredKeyL1, SLIGradRunInfo& runInfo,
+                                      SLIGradConstInfo& constInfo, SLIGradKRunInfo& pRunInfo, bool isFixOut);
 
 private:
     __aicore__ inline void CopyGmToL1(LocalTensor<INPUT_T>& l1Tensor, GlobalTensor<INPUT_T>& gmSrcTensor, uint32_t srcN,
@@ -104,11 +99,11 @@ __aicore__ inline void SligBlockCube<TEMPLATE_ARGS>::SetCubeBlockParams(TPipe* t
 };
 
 TEMPLATES_DEF_NO_DEFAULT
-__aicore__ inline void SligBlockCube<TEMPLATE_ARGS>::InitCubeBuffers()
+__aicore__ inline void SligBlockCube<TEMPLATE_ARGS>::InitCubeBuffers(const SLIGradConstInfo& info)
 {
     // init l1 buffer
-    sYQueryL1Buf.Init(*l1BufferManagerPtr, QUERY_INDEX_BUFFER_SIZE);
-    sYGatherResBuf.Init(*l1BufferManagerPtr, MM4_GATHER_BUFFER_SIZE);
+    sYQueryL1Buf.Init(*l1BufferManagerPtr, AlignTo(info.gSizeQueryIndex, static_cast<uint32_t>(C0_SIZE)) *
+                                               info.dSizeQueryIndex * sizeof(INPUT_T));
 
     // init l0a l0b buffer
     l0aBufferManager.Init(pipe, L0_MAX_SIZE);
@@ -119,7 +114,7 @@ __aicore__ inline void SligBlockCube<TEMPLATE_ARGS>::InitCubeBuffers()
     // init l0c buffer
     l0cBufferManager.Init(pipe, L0C_MAX_SIZE);
     commonL0CBuf.Init(l0cBufferManager, L0C_SINGLE_BUFFER_SIZE);
-    mm4L0CSpecialBuf.Init(l0cBufferManager, L0_SINGLE_BUFFER_SIZE);
+    mm4L0CSpecialBuf.Init(l0cBufferManager, L0C_SINGLE_BUFFER_SIZE);
 };
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -166,21 +161,30 @@ __aicore__ inline void SligBlockCube<TEMPLATE_ARGS>::CopyInMm4BToL1(LocalTensor<
                                                                     uint64_t gatherOffset, uint32_t mSizeAct,
                                                                     uint32_t realDSize, uint32_t headOffset)
 {
+    // MM4 has issued its prefix loads on MTE1. Retire them before MTE2 overwrites a consumed slot.
+    auto canReload = static_cast<event_t>(pipe->FetchEventID(HardEvent::MTE1_MTE2));
+    SetFlag<HardEvent::MTE1_MTE2>(canReload);
+    WaitFlag<HardEvent::MTE1_MTE2>(canReload);
     auto srcGm = gatherSYResGm[gatherOffset];
     CopyGmToL1(l1Tensor, srcGm, mSizeAct, realDSize, headOffset);
+    auto ready = static_cast<event_t>(pipe->FetchEventID(HardEvent::MTE2_MTE1));
+    SetFlag<HardEvent::MTE2_MTE1>(ready);
+    WaitFlag<HardEvent::MTE2_MTE1>(ready);
 }
 
 TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void SligBlockCube<TEMPLATE_ARGS>::ComputeMmSy(
-    Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& bmm2ResBuf,
-    BuffersPolicyDB<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& sYL1Buf, SLIGradRunInfo& runInfo,
-    SLIGradConstInfo& constInfo, SLIGradKRunInfo& syRunInfo)
+    Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& bmm2ResBuf, const LocalTensor<INPUT_T>& gatheredKeyL1,
+    SLIGradRunInfo& runInfo, SLIGradConstInfo& constInfo, SLIGradKRunInfo& syRunInfo)
 {
     uint32_t dSize = constInfo.dSizeQueryIndex;                          // 128
     uint32_t kSize = syRunInfo.kProcessSize;                             // 2048 / 256
     uint32_t kLoopTimes = CeilDiv(kSize, VEC_SY_BASESIZE);               // 循环次数，循环累计kSize行搬出UB
     uint32_t tailLoopKSize = kSize - (kLoopTimes - 1) * VEC_SY_BASESIZE; // 尾块大小
     LocalTensor<T> outTensor = bmm2ResBuf.template GetTensor<T>();
+    if constexpr (RetainNarrowRelu || GeneralShape) {
+        outTensor = outTensor[ReluSliceOffset<true>(runInfo, syRunInfo.kTaskId)];
+    }
     MMParam mmParam = {constInfo.gSizeQueryIndex, VEC_SY_BASESIZE, constInfo.dSizeQueryIndex, false, true, true, true,
                        UNITFLAG_DISABLE};
     if (syRunInfo.kTaskId == 0) { // 首次搬运query_index
@@ -196,19 +200,19 @@ __aicore__ inline void SligBlockCube<TEMPLATE_ARGS>::ComputeMmSy(
     uint64_t gmOffset = syRunInfo.kTaskId * constInfo.syKBaseSize;
     mm2L0CBuffer.Wait<HardEvent::FIX_M>(); // 反向同步
     for (uint32_t kIdx = 0; kIdx < kLoopTimes; kIdx++) {
-        Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH> gatherResL1Buf = sYL1Buf.Get();
         // 右矩阵
-        CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(SYNC_GATHER_TO_MM12_FLAG[syRunInfo.kTaskIdMod2]);
-        LocalTensor<INPUT_T> gatherL1Tensor = gatherResL1Buf.GetTensor<INPUT_T>();
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE1>(SYNC_GATHER_TO_MM12_FLAG[syRunInfo.kTaskIdMod2]);
+        // Both MM2 and MM4 address NZ with the actual tile height rounded to C0.
+        mmParam.singleN = kIdx + 1 == kLoopTimes ? tailLoopKSize : VEC_SY_BASESIZE;
         uint64_t l0cOffset = kIdx * VEC_SY_BASESIZE * constInfo.gSizeQueryIndex;
         MatmulBase<INPUT_T, INPUT_T, T, QUERY_INDEX_SIZE, N_SPLIT_SIZE, K_SPLIT_SIZE, ABLayout::MK, ABLayout::KN>(
-            sYQL1Tensor, gatherL1Tensor, l0aBuf, l0bBuf, mm2L0CTensor[l0cOffset], mmParam);
-        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_GATHER_TO_MM12_FLAG[syRunInfo.kTaskIdMod2]);
+            sYQL1Tensor, gatheredKeyL1, l0aBuf, l0bBuf, mm2L0CTensor[l0cOffset], mmParam);
+        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE1>(SYNC_GATHER_TO_MM12_FLAG[syRunInfo.kTaskIdMod2]);
     }
     mm2L0CBuffer.Set<HardEvent::M_FIX>();
     mm2L0CBuffer.Wait<HardEvent::M_FIX>();
     // fix2ub
-    CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(SYNC_MM2_TO_V1_FLAG[syRunInfo.kTaskIdMod2]);
+    CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(SYNC_MM2_TO_V1_FLAG[syRunInfo.kTaskIdMod2]);
     FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipe2UbParams;
     fixpipe2UbParams.nSize = (kSize + 7) >> 3 << 3;
     fixpipe2UbParams.mSize = (constInfo.gSizeQueryIndex + 1) >> 1 << 1;
@@ -217,13 +221,19 @@ __aicore__ inline void SligBlockCube<TEMPLATE_ARGS>::ComputeMmSy(
     fixpipe2UbParams.dstStride = AlignTo(constInfo.syKBaseSize, static_cast<int32_t>(C0_SIZE));
     // The sole AIV receives the complete MM2 result.
     fixpipe2UbParams.dualDstCtl = 0;
+    const bool keepReluInUb = syRunInfo.kTaskId >= runInfo.firstResidentReluTile;
+    fixpipe2UbParams.reluEn = keepReluInUb;
     fixpipe2UbParams.subBlockId = 0;
     fixpipe2UbParams.unitFlag = 0;
     fixpipe2UbParams.params.ndNum = 1;
     fixpipe2UbParams.params.srcNdStride = 0;
     fixpipe2UbParams.params.dstNdStride = 0;
     Fixpipe<T, T, PFA_CFG_ROW_MAJOR_UB>(outTensor, mm2L0CTensor, fixpipe2UbParams);
-    CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_MM2_TO_V1_FLAG[syRunInfo.kTaskIdMod2]);
+    CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(SYNC_MM2_TO_V1_FLAG[syRunInfo.kTaskIdMod2]);
+    if (keepReluInUb) {
+        mm2L0CBuffer.Set<HardEvent::FIX_M>();
+        return;
+    }
     // fix2gm
     FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipe2GmParams;
     fixpipe2GmParams.nSize = kSize;
@@ -251,7 +261,7 @@ __aicore__ inline void SligBlockCube<TEMPLATE_ARGS>::ComputeMm3(
     LocalTensor<INPUT_T> reluGradL1Tensor;
     MMParam mmParam = {M_SPLIT_SIZE, constInfo.dSizeQueryIndex, constInfo.gSizeQueryIndex, true, false, true,
                        true,         UNITFLAG_DISABLE};
-    CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(SYNC_V6_TO_C3_FLAG);
+    CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE1>(SYNC_V6_TO_C3_FLAG);
     for (uint32_t kIdx = 0; kIdx < kLoopTimes; kIdx++) {
         if (kIdx == kLoopTimes - 1) {
             mmParam.singleM = tailLoopKSize;
@@ -266,11 +276,20 @@ __aicore__ inline void SligBlockCube<TEMPLATE_ARGS>::ComputeMm3(
         mm3L0CBuffer.Wait<HardEvent::FIX_M>();
         MatmulBase<INPUT_T, INPUT_T, T, M_SPLIT_SIZE, N_SPLIT_SIZE, QUERY_INDEX_SIZE, ABLayout::MK, ABLayout::KN>(
             reluGradL1Tensor[reluGradOffset], sYQL1Tensor, l0aBuf, l0bBuf, mm3L0CBuffer.GetTensor<T>(), mmParam);
+        if constexpr (CompensateGrad) {
+            if (constInfo.UsesGradientResidual()) {
+                auto add = mmParam;
+                add.isOutKFisrt = false;
+                MatmulBase<INPUT_T, INPUT_T, T, M_SPLIT_SIZE, N_SPLIT_SIZE, QUERY_INDEX_SIZE, ABLayout::MK,
+                           ABLayout::KN>(reluGradL1Tensor[reluGradOffset + constInfo.GradientPlaneOffset()],
+                                         sYQL1Tensor, l0aBuf, l0bBuf, mm3L0CBuffer.GetTensor<T>(), add);
+            }
+        }
         mm3L0CBuffer.Set<HardEvent::M_FIX>();
         mm3L0CBuffer.Wait<HardEvent::M_FIX>();
         // fix2ub
         if constexpr (!Deterministic) {
-            CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(SYNC_C3_TO_V7_FLAG[pRunInfo.kTaskIdMod2]);
+            CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(SYNC_C3_TO_V7_FLAG[pRunInfo.kTaskIdMod2]);
             FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipe2UbParams;
             fixpipe2UbParams.nSize = (mmParam.singleN + 7) >> 3 << 3;
             fixpipe2UbParams.mSize = (mmParam.singleM + 1) >> 1 << 1;
@@ -286,7 +305,7 @@ __aicore__ inline void SligBlockCube<TEMPLATE_ARGS>::ComputeMm3(
             fixpipe2UbParams.params.dstNdStride = 0;
             Fixpipe<T, T, PFA_CFG_ROW_MAJOR_UB>(outTensor, mm3L0CBuffer.GetTensor<T>(), fixpipe2UbParams);
             mm3L0CBuffer.Set<HardEvent::FIX_M>();
-            CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C3_TO_V7_FLAG[pRunInfo.kTaskIdMod2]);
+            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(SYNC_C3_TO_V7_FLAG[pRunInfo.kTaskIdMod2]);
         } else {
             int64_t gmOffset = (runInfo.taskIdMod2 * constInfo.kSize + pRunInfo.kTaskId * constInfo.pKBaseSize +
                                 kIdx * VEC_P_BASESIZE) *
@@ -312,8 +331,8 @@ __aicore__ inline void SligBlockCube<TEMPLATE_ARGS>::ComputeMm3(
 
 TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void SligBlockCube<TEMPLATE_ARGS>::ComputeMm4(
-    Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& reluGradResL1Buf, SLIGradRunInfo& runInfo,
-    SLIGradConstInfo& constInfo, SLIGradKRunInfo& pRunInfo, bool isFixOut)
+    Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& reluGradResL1Buf, const LocalTensor<INPUT_T>& gatheredKeyL1,
+    SLIGradRunInfo& runInfo, SLIGradConstInfo& constInfo, SLIGradKRunInfo& pRunInfo, bool isFixOut)
 {
     uint32_t kSize = pRunInfo.kProcessSize;                             // 2048
     uint32_t kLoopTimes = CeilDiv(kSize, VEC_P_BASESIZE);               // 循环次数，循环累计kSize行搬出UB
@@ -321,8 +340,7 @@ __aicore__ inline void SligBlockCube<TEMPLATE_ARGS>::ComputeMm4(
     uint32_t dSize = constInfo.dSizeQueryIndex;
 
     LocalTensor<INPUT_T> reluGradL1Tensor;
-    Buffer<BufferType::L1> sYGatherL1Buffer = sYGatherResBuf.Get();
-    LocalTensor<INPUT_T> sYGatherResTensor = sYGatherL1Buffer.GetTensor<INPUT_T>();
+    LocalTensor<INPUT_T> sYGatherResTensor = gatheredKeyL1;
     MMParam mmParam = {constInfo.gSizeQueryIndex, dSize, K_SPLIT_SIZE, false, false, true, true, UNITFLAG_DISABLE};
     Buffer<BufferType::L0C> mm4L0CBuffer = mm4L0CSpecialBuf.Get();
     for (uint32_t kIdx = 0; kIdx < kLoopTimes; kIdx++) { // 2048 / 128
@@ -337,10 +355,9 @@ __aicore__ inline void SligBlockCube<TEMPLATE_ARGS>::ComputeMm4(
             kIdx * VEC_P_BASESIZE * AlignTo(constInfo.gSizeQueryIndex, static_cast<uint32_t>(C0_SIZE));
         int64_t gatherWorkspaceOffset = (pRunInfo.kTaskId * constInfo.pKBaseSize + kIdx * VEC_P_BASESIZE) * dSize;
 
-        sYGatherL1Buffer.Wait<HardEvent::MTE1_MTE2>();
-        CopyInMm4BToL1(sYGatherResTensor, gatherWorkspaceOffset, mmParam.singleK, dSize, dSize);
-        sYGatherL1Buffer.Set<HardEvent::MTE2_MTE1>();
-        sYGatherL1Buffer.Wait<HardEvent::MTE2_MTE1>();
+        if (pRunInfo.spillGather) {
+            CopyInMm4BToL1(sYGatherResTensor, gatherWorkspaceOffset, mmParam.singleK, dSize, dSize);
+        }
         if ((pRunInfo.kTaskId == 0) && (kIdx == 0)) {
             mm4L0CBuffer.Wait<HardEvent::FIX_M>();
             mmParam.isOutKFisrt = true;
@@ -349,11 +366,19 @@ __aicore__ inline void SligBlockCube<TEMPLATE_ARGS>::ComputeMm4(
         }
         MatmulBase<INPUT_T, INPUT_T, T, QUERY_INDEX_SIZE, N_SPLIT_SIZE, K_SPLIT_SIZE, ABLayout::MK, ABLayout::KN>(
             reluGradL1Tensor[reluGradOffset], sYGatherResTensor, l0aBuf, l0bBuf, mm4L0CBuffer.GetTensor<T>(), mmParam);
-        sYGatherL1Buffer.Set<HardEvent::MTE1_MTE2>();
+        if constexpr (CompensateGrad) {
+            if (constInfo.UsesGradientResidual()) {
+                auto add = mmParam;
+                add.isOutKFisrt = false;
+                MatmulBase<INPUT_T, INPUT_T, T, QUERY_INDEX_SIZE, N_SPLIT_SIZE, K_SPLIT_SIZE, ABLayout::MK,
+                           ABLayout::KN>(reluGradL1Tensor[reluGradOffset + constInfo.GradientPlaneOffset()],
+                                         sYGatherResTensor, l0aBuf, l0bBuf, mm4L0CBuffer.GetTensor<T>(), add);
+            }
+        }
     }
     mm4L0CBuffer.Set<HardEvent::M_FIX>();
     mm4L0CBuffer.Wait<HardEvent::M_FIX>();
-    CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_V6_TO_C3_FLAG);
+    CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE1>(SYNC_V6_TO_C3_FLAG);
     if (isFixOut) {
         // fix2gm
         FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipe2GmParams;
@@ -381,20 +406,19 @@ class SligBlockCubeDummy {
 public:
     __aicore__ inline SligBlockCubeDummy(){};
     __aicore__ inline void SetCubeBlockParams(TPipe* tPipe, BufferManager<BufferType::L1>* l1BuffMgr) {};
-    __aicore__ inline void InitCubeBuffers() {};
+    __aicore__ inline void InitCubeBuffers(const SLIGradConstInfo& info) {};
     __aicore__ inline void InitGlobalBuffer(GM_ADDR query, GM_ADDR dQuery, GlobalTensor<T>& bmm2Res,
                                             GlobalTensor<INPUT_T>& gatherSYResGm, GlobalTensor<T>& bmm3Res) {};
     __aicore__ inline void ComputeMmSy(Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& bmm2ResBuf,
-                                       BuffersPolicyDB<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& sYL1Buf,
-                                       SLIGradRunInfo& runInfo, SLIGradConstInfo& constInfo,
-                                       SLIGradKRunInfo& syRunInfo) {};
+                                       const LocalTensor<INPUT_T>& gatheredKeyL1, SLIGradRunInfo& runInfo,
+                                       SLIGradConstInfo& constInfo, SLIGradKRunInfo& syRunInfo) {};
     __aicore__ inline void ComputeMm3(BuffersPolicyDB<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& bmm3Buf,
                                       Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& reluGradResL1Buf,
                                       SLIGradRunInfo& runInfo, SLIGradConstInfo& constInfo,
                                       SLIGradKRunInfo& pRunInfo) {};
     __aicore__ inline void ComputeMm4(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_BOTH>& reluGradResL1Buf,
-                                      SLIGradRunInfo& runInfo, SLIGradConstInfo& constInfo, SLIGradKRunInfo& pRunInfo,
-                                      bool isFixOut) {};
+                                      const LocalTensor<INPUT_T>& gatheredKeyL1, SLIGradRunInfo& runInfo,
+                                      SLIGradConstInfo& constInfo, SLIGradKRunInfo& pRunInfo, bool isFixOut) {};
 };
 
 template <typename T>
@@ -407,12 +431,25 @@ struct CubeBlockTraits; // 声明
 #define DEFINE_CUBE_BLOCK_TRAITS(CUBE_BLOCK_CLASS) \
     TEMPLATES_DEF_NO_DEFAULT \
     struct CubeBlockTraits<CUBE_BLOCK_CLASS<TEMPLATE_ARGS>> { \
+        static constexpr bool compensatesGradient = CompensateGrad; \
+        static constexpr bool alternateKeySlots = false; \
+        static constexpr bool retainsNarrowRelu = RetainNarrowRelu; \
+        static constexpr bool multiSliceRelu = RetainNarrowRelu || GeneralShape; \
         CUBE_BLOCK_TRAITS_TYPE_FIELDS(GEN_TRAIT_TYPE) \
         CUBE_BLOCK_TRAITS_CONST_FIELDS(GEN_TRAIT_CONST) \
     };
 
 DEFINE_CUBE_BLOCK_TRAITS(SligBlockCube);
 DEFINE_CUBE_BLOCK_TRAITS(SligBlockCubeDummy);
+
+// A one-tile row can start its gather before MM4 releases the preceding row's K.
+template <typename Base>
+class AlternatingKeyBlock : public Base {};
+
+template <typename Base>
+struct CubeBlockTraits<AlternatingKeyBlock<Base>> : CubeBlockTraits<Base> {
+    static constexpr bool alternateKeySlots = true;
+};
 
 // /* 生成Arg Traits, kernel中只需要调用ARGS_TRAITS就可以获取所有CubeBlock中的模板参数 */
 #define GEN_ARGS_TYPE(name, ...) using name = typename CubeBlockTraits<CubeBlockType>::name##_TRAITS;
