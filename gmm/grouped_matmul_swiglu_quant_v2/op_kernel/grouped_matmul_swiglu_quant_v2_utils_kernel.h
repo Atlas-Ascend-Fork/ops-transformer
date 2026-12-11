@@ -16,10 +16,6 @@
 #ifndef OP_KERNEL_GROUPED_MATMUL_DEQUANT_SWIGLU_QUANT_V2_UTILS_H
 #define OP_KERNEL_GROUPED_MATMUL_DEQUANT_SWIGLU_QUANT_V2_UTILS_H
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-#include "adv_api/utils/init_global_memory.h"
-#endif
-
 // A8W4 MSD场景
 #if defined(ORIG_DTYPE_X) && defined(DT_INT8) && ORIG_DTYPE_X == DT_INT8 && defined(ORIG_DTYPE_WEIGHT) && \
     defined(DT_INT4) && ORIG_DTYPE_WEIGHT == DT_INT4
@@ -65,9 +61,28 @@ constexpr uint8_t NUM_8 = 8;
 constexpr float QUANT_SCALE_INT8 = 127.0f;
 
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+// Dedicated UB layout and sync constants for Ascend 950 (dav3510) tail y_scale zeroing.
+// The static-UB TensorAPI path does not construct TPipe; place the zero buffer after the
+// epilogue Fixpipe input region ([0, 2 * 64 * 256 * sizeof(float)) = 128 KiB) within the
+// 248 KiB A5 UB capacity, and use a dedicated V->MTE3 event ID disjoint from epilogue 0/1.
+constexpr uint32_t A5_UB_CAPACITY_BYTES = 248U * 1024U;
+constexpr uint32_t A5_EPILOGUE_FIXPIPE_HALVES = 2U;
+constexpr uint32_t A5_EPILOGUE_MAX_SINGLE_MN = 64U * 256U;
+constexpr uint32_t CLEAR_TAIL_SCALE_UB_OFFSET = A5_EPILOGUE_FIXPIPE_HALVES * A5_EPILOGUE_MAX_SINGLE_MN * sizeof(float);
+constexpr uint32_t CLEAR_TAIL_SCALE_UB_BYTES = 16U * 1024U;
+constexpr event_t CLEAR_TAIL_SCALE_V_MTE3_EVENT_ID = EVENT_ID2;
+
+static_assert(CLEAR_TAIL_SCALE_UB_OFFSET % UB_BLOCK_UNIT_SIZE == 0U,
+              "ClearUnprocessedMxScaleRows UB offset must be 32-byte aligned");
+static_assert(CLEAR_TAIL_SCALE_UB_BYTES % UB_BLOCK_UNIT_SIZE == 0U,
+              "ClearUnprocessedMxScaleRows UB buffer size must be 32-byte aligned");
+static_assert(CLEAR_TAIL_SCALE_UB_OFFSET + CLEAR_TAIL_SCALE_UB_BYTES <= A5_UB_CAPACITY_BYTES,
+              "ClearUnprocessedMxScaleRows UB buffer exceeds Ascend 950 UB capacity");
+
 // V3 permits group_list to cover fewer than M rows. Those rows have no
-// epilogue invocation, so preserve their zero scale codes inside this kernel
-// rather than launching a separate Torch InplaceZero for the entire output.
+// epilogue invocation, so zero their E8M0 scale codes after the main compute
+// kernel finishes and drains MTE3, avoiding any UB0 race with AIC's first-tile
+// Fixpipe write.
 __aicore__ inline void ClearUnprocessedMxScaleRows(GM_ADDR groupList, GM_ADDR yScale, int64_t m, int64_t outputN,
                                                    uint32_t groupNum, uint8_t groupListType, uint32_t swigluMode)
 {
@@ -75,8 +90,7 @@ __aicore__ inline void ClearUnprocessedMxScaleRows(GM_ADDR groupList, GM_ADDR yS
         return;
     }
     constexpr uint32_t splitClampSwigluMode = 2;
-    if (swigluMode != splitClampSwigluMode || GetBlockIdx() != 0 || GetSubBlockIdx() != 0 || groupNum == 0 || m <= 0 ||
-        outputN <= 0) {
+    if (swigluMode != splitClampSwigluMode || groupNum == 0 || m <= 0 || outputN <= 0) {
         return;
     }
     GlobalTensor<int64_t> groups;
@@ -84,7 +98,7 @@ __aicore__ inline void ClearUnprocessedMxScaleRows(GM_ADDR groupList, GM_ADDR yS
     int64_t processedRows = 0;
     if (groupListType == 0) {
         processedRows = groups.GetValue(groupNum - 1);
-    } else {
+    } else if (groupListType == 1) {
         for (uint32_t group = 0; group < groupNum; ++group) {
             const int64_t rows = groups.GetValue(group);
             if (rows < 0 || rows > m - processedRows) {
@@ -92,17 +106,63 @@ __aicore__ inline void ClearUnprocessedMxScaleRows(GM_ADDR groupList, GM_ADDR yS
             }
             processedRows += rows;
         }
+    } else {
+        return;
     }
     if (processedRows < 0 || processedRows >= m) {
         return;
     }
-    // Each public row contains ceil(outputN / 64) pairs of one-byte E8M0
-    // codes. Use uint16_t so every row starts at a naturally aligned pair.
-    constexpr int64_t mxGroupSize = 64;
-    const uint64_t pairsPerRow = static_cast<uint64_t>((outputN + mxGroupSize - 1) / mxGroupSize);
-    GlobalTensor<uint16_t> tailScale;
-    tailScale.SetGlobalBuffer(reinterpret_cast<__gm__ uint16_t*>(yScale) + processedRows * pairsPerRow);
-    InitGlobalMemory(tailScale, static_cast<uint64_t>(m - processedRows) * pairsPerRow, static_cast<uint16_t>(0));
+
+    const int64_t blockNum = GetBlockNum();
+    const int64_t subBlockNum = GetSubBlockNum();
+    const int64_t aivIdxSigned = GetBlockIdx();
+    if (blockNum <= 0 || subBlockNum <= 0 || aivIdxSigned < 0) {
+        return;
+    }
+    // On Ascend 950 MIX mode, GetBlockIdx() on AIV already returns
+    // get_block_idx() * get_subblockdim() + get_subblockid() in [0, totalAiv).
+    const uint64_t totalAiv = static_cast<uint64_t>(blockNum) * static_cast<uint64_t>(subBlockNum);
+    const uint64_t aivIdx = static_cast<uint64_t>(aivIdxSigned);
+    if (aivIdx >= totalAiv) {
+        return;
+    }
+
+    const uint64_t tailRows = static_cast<uint64_t>(m - processedRows);
+    const uint64_t baseRowsPerAiv = tailRows / totalAiv;
+    const uint64_t remRows = tailRows % totalAiv;
+    const uint64_t myRows = baseRowsPerAiv + (aivIdx < remRows ? 1UL : 0UL);
+    if (myRows == 0UL) {
+        return;
+    }
+    const uint64_t startTailRow = aivIdx * baseRowsPerAiv + (aivIdx < remRows ? aivIdx : remRows);
+
+    // Each public row contains ceil(outputN / 64) pairs of one-byte E8M0 codes.
+    constexpr uint64_t mxGroupSize = 64UL;
+    constexpr uint64_t scalePairBytes = 2UL;
+    const uint64_t rowBytes = ((static_cast<uint64_t>(outputN) + mxGroupSize - 1UL) / mxGroupSize) * scalePairBytes;
+    const uint64_t startByteOffset = (static_cast<uint64_t>(processedRows) + startTailRow) * rowBytes;
+    const uint64_t totalBytes = myRows * rowBytes;
+
+    constexpr uint32_t zeroBufU32Count = CLEAR_TAIL_SCALE_UB_BYTES / sizeof(uint32_t);
+    LocalTensor<uint32_t> zeroBufU32{TPosition::VECOUT, CLEAR_TAIL_SCALE_UB_OFFSET, zeroBufU32Count};
+    Duplicate<uint32_t>(zeroBufU32, 0U, zeroBufU32Count);
+    LocalTensor<uint8_t> zeroBuf = zeroBufU32.ReinterpretCast<uint8_t>();
+    SetFlag<HardEvent::V_MTE3>(CLEAR_TAIL_SCALE_V_MTE3_EVENT_ID);
+    WaitFlag<HardEvent::V_MTE3>(CLEAR_TAIL_SCALE_V_MTE3_EVENT_ID);
+
+    GlobalTensor<uint8_t> tailScaleGm;
+    tailScaleGm.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(yScale) + startByteOffset);
+    DataCopyExtParams copyParams{};
+    copyParams.blockCount = 1;
+    uint64_t offset = 0UL;
+    while (offset < totalBytes) {
+        const uint64_t remaining = totalBytes - offset;
+        const uint32_t chunkBytes =
+            remaining > CLEAR_TAIL_SCALE_UB_BYTES ? CLEAR_TAIL_SCALE_UB_BYTES : static_cast<uint32_t>(remaining);
+        copyParams.blockLen = chunkBytes;
+        DataCopyPad(tailScaleGm[offset], zeroBuf, copyParams);
+        offset += chunkBytes;
+    }
 }
 #endif
 

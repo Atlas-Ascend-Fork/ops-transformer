@@ -1050,7 +1050,7 @@ TEST_F(grouped_matmul_swiglu_quant_v2_opapi_csv_test, ascend950_a8w4_weight_nz_m
     EXPECT_EQ(aclRet, ACLNN_SUCCESS);
 }
 
-TEST_F(grouped_matmul_swiglu_quant_v2_opapi_csv_test, ascend950_a8w4_weight_nz_single_nd_view_and_strided_out_case)
+TEST_F(grouped_matmul_swiglu_quant_v2_opapi_csv_test, ascend950_a8w4_weight_nz_single_nd_view_output_strides)
 {
     op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
     constexpr int64_t m = 16;
@@ -1067,16 +1067,21 @@ TEST_F(grouped_matmul_swiglu_quant_v2_opapi_csv_test, ascend950_a8w4_weight_nz_s
     TensorListDesc weight_scale_desc = TensorListDesc({weight_scale});
     TensorDesc xScale_desc = TensorDesc({m}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 3);
     TensorDesc groupList_desc = TensorDesc({t}, ACL_INT64, ACL_FORMAT_ND).ValueRange(0, 16);
-    TensorDesc out1_desc = TensorDesc({m, n / 2}, ACL_INT8, ACL_FORMAT_ND, {n, 1}, 0, {m, n}).ValueRange(-1, 1);
-    TensorDesc out2_desc = TensorDesc({m}, ACL_FLOAT, ACL_FORMAT_ND, {2}, 0, {m * 2}).ValueRange(-1, 1);
+    TensorDesc output({m, n / 2}, ACL_INT8, ACL_FORMAT_ND);
+    TensorDesc stridedOutput({m, n / 2}, ACL_INT8, ACL_FORMAT_ND, {n, 1}, 0, {m, n});
+    TensorDesc stridedOutputScale({m}, ACL_FLOAT, ACL_FORMAT_ND, {2}, 0, {m * 2});
 
-    auto ut = OP_API_UT(aclnnGroupedMatmulSwigluQuantWeightNzV2,
-                        INPUT(x_desc, weight_desc, weight_scale_desc, nullptr, nullptr, xScale_desc, nullptr,
-                              groupList_desc, 0, 0, 0, 0, nullptr),
-                        OUTPUT(out1_desc, out2_desc));
-    uint64_t workspace_size = 0;
-    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspace_size);
-    EXPECT_EQ(aclRet, ACLNN_SUCCESS);
+    auto getWorkspaceStatus = [&](TensorDesc& mainOutput) {
+        auto ut = OP_API_UT(aclnnGroupedMatmulSwigluQuantWeightNzV2,
+                            INPUT(x_desc, weight_desc, weight_scale_desc, nullptr, nullptr, xScale_desc, nullptr,
+                                  groupList_desc, 0, 0, 0, 0, nullptr),
+                            OUTPUT(mainOutput, stridedOutputScale));
+        uint64_t workspaceSize = 0;
+        return ut.TestGetWorkspaceSize(&workspaceSize);
+    };
+
+    EXPECT_EQ(getWorkspaceStatus(output), ACLNN_SUCCESS);
+    EXPECT_EQ(getWorkspaceStatus(stridedOutput), ACLNN_ERR_PARAM_INVALID);
 }
 
 TEST_F(grouped_matmul_swiglu_quant_v2_opapi_csv_test, ascend950_a8w4_weight_nz_bias_does_not_affect_workspace)
