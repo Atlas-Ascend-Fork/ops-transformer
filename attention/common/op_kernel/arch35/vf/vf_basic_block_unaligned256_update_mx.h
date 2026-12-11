@@ -450,6 +450,10 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl256Mxfp8FullquantVFSubloop1(
     RegTensor<float> vreg_exp_even1;
     RegTensor<float> vreg_exp_odd1;
     RegTensor<float> vreg_alibi0_u256u1;
+    RegTensor<float> vreg_sel_drop;
+    RegTensor<float> vreg_sel_drop_2;
+    RegTensor<float> vreg_zero;
+    RegTensor<float> vreg_sink_input;
     RegTensor<float> vreg_alibi1;
     RegTensor<float> vreg_alibi2;
     RegTensor<float> vreg_alibi3;
@@ -457,10 +461,6 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl256Mxfp8FullquantVFSubloop1(
     RegTensor<float> vreg_pse1;
     RegTensor<float> vreg_pse2;
     RegTensor<float> vreg_pse3;
-    RegTensor<float> vreg_sel_drop;
-    RegTensor<float> vreg_sel_drop_2;
-    RegTensor<float> vreg_zero;
-    RegTensor<float> vreg_sink_input;
     // bfloat16_t
     RegTensor<bfloat16_t> vreg_exp_even0_bf16;
     RegTensor<bfloat16_t> vreg_exp_even1_bf16;
@@ -535,8 +535,8 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl256Mxfp8FullquantVFSubloop1(
                   pseMode == PseTypeEnum::PSE_INNER_MUL_ADD_SQRT_TYPE) {
         Arange(vreg_alibi0_u256u1, posShift);
         Arange(vreg_alibi1, posShift + floatRepSize);
-        Arange(vreg_alibi2, posShift + floatRepSize * 2);
         Arange(vreg_alibi3, posShift + floatRepSize * 3);
+        Arange(vreg_alibi2, posShift + floatRepSize * 2);
     }
     // x_max = max(src, axis=-1, keepdims=True); x_max = Max(x_max, inMax)
     for (uint16_t i = 0; i < m; ++i) {
@@ -577,8 +577,8 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl256Mxfp8FullquantVFSubloop1(
                     LoadAlign(vreg_pse_bf16_src2, pseUb + floatRepSize * 2 + i * pseStride);
                     Interleave(vreg_pse0_bf16, vreg_pse1_bf16, vreg_pse_bf16_src1_u256u1, vreg_pse_bf16_src1_u256u1);
                     Interleave(vreg_pse2_bf16, vreg_pse3_bf16, vreg_pse_bf16_src2, vreg_pse_bf16_src2);
-                    Cast<T, pseShiftType, castTraitZero>(vreg_pse0, vreg_pse0_bf16, preg_all_b16);
                     Cast<T, pseShiftType, castTraitZero>(vreg_pse1, vreg_pse1_bf16, preg_all_b16);
+                    Cast<T, pseShiftType, castTraitZero>(vreg_pse0, vreg_pse0_bf16, preg_all_b16);
                     Cast<T, pseShiftType, castTraitZero>(vreg_pse2, vreg_pse2_bf16, preg_all_b16);
                     Cast<T, pseShiftType, castTraitZero>(vreg_pse3, vreg_pse3_bf16, preg_all_b16);
                 } else if constexpr (IsSameType<pseShiftType, half>::value) {
@@ -586,8 +586,8 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl256Mxfp8FullquantVFSubloop1(
                     LoadAlign(vreg_pse_f16_src2, pseUb + floatRepSize * 2 + i * pseStride);
                     Interleave(vreg_pse0_f16, vreg_pse1_f16, vreg_pse_f16_src1, vreg_pse_f16_src1);
                     Interleave(vreg_pse2_f16, vreg_pse3_f16, vreg_pse_f16_src2, vreg_pse_f16_src2);
-                    Cast<T, pseShiftType, castTraitZero>(vreg_pse0, vreg_pse0_f16, preg_all_b16);
                     Cast<T, pseShiftType, castTraitZero>(vreg_pse1, vreg_pse1_f16, preg_all_b16);
+                    Cast<T, pseShiftType, castTraitZero>(vreg_pse0, vreg_pse0_f16, preg_all_b16);
                     Cast<T, pseShiftType, castTraitZero>(vreg_pse2, vreg_pse2_f16, preg_all_b16);
                     Cast<T, pseShiftType, castTraitZero>(vreg_pse3, vreg_pse3_f16, preg_all_b16);
                 }
@@ -665,8 +665,8 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl256Mxfp8FullquantVFSubloop1(
     LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
     LoadAlign(vreg_src_max, tmpMaxUb2);
     Max(vreg_max_new, vreg_in_max, vreg_src_max, preg_all);
-    ExpSub(vreg_subloop_update, vreg_in_max, vreg_max_new, preg_all);
     LoadAlign(vreg_pre_loop_max, preLoopMaxUb);
+    ExpSub(vreg_subloop_update, vreg_in_max, vreg_max_new, preg_all);
     ExpSub(vreg_exp_max, vreg_pre_loop_max, vreg_max_new, preg_all);
     StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)expMaxUb, vreg_exp_max, preg_all);
     StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)maxUb, vreg_max_new, preg_all);

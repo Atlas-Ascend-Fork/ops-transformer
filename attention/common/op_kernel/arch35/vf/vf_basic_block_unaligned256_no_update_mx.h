@@ -502,8 +502,8 @@ __simd_vf__ void ProcessVec1NoUpdateGeneralImpl256Mxfp8FullquantVFSubloop1(
                   pseMode == PseTypeEnum::PSE_INNER_MUL_ADD_SQRT_TYPE) { // alibi
         Arange(vreg_alibi_1, posShift);
         Arange(vreg_alibi_2, posShift + floatRepSize);
-        Arange(vreg_alibi_3, posShift + floatRepSize * 2);
         Arange(vreg_alibi_4, posShift + floatRepSize * 3);
+        Arange(vreg_alibi_3, posShift + floatRepSize * 2);
     }
     for (uint16_t i = 0; i < m; ++i) {
         LoadAlign(vreg_input_x1, srcUb + i * s2BaseSize);
@@ -554,8 +554,8 @@ __simd_vf__ void ProcessVec1NoUpdateGeneralImpl256Mxfp8FullquantVFSubloop1(
                     Interleave(vreg_pse_1_bf16, vreg_pse_2_bf16, vreg_pse_bf16_src1_u256nou1,
                                vreg_pse_bf16_src1_u256nou1);
                     Interleave(vreg_pse_3_bf16, vreg_pse_4_bf16, vreg_pse_bf16_src2, vreg_pse_bf16_src2);
-                    Cast<T, pseShiftType, castTraitZero>(vreg_pse_1, vreg_pse_1_bf16, preg_all_b16);
                     Cast<T, pseShiftType, castTraitZero>(vreg_pse_2, vreg_pse_2_bf16, preg_all_b16);
+                    Cast<T, pseShiftType, castTraitZero>(vreg_pse_1, vreg_pse_1_bf16, preg_all_b16);
                     Cast<T, pseShiftType, castTraitZero>(vreg_pse_3, vreg_pse_3_bf16, preg_all_b16);
                     Cast<T, pseShiftType, castTraitZero>(vreg_pse_4, vreg_pse_4_bf16, preg_all_b16);
                 } else if constexpr (IsSameType<pseShiftType, half>::value) {
@@ -564,8 +564,8 @@ __simd_vf__ void ProcessVec1NoUpdateGeneralImpl256Mxfp8FullquantVFSubloop1(
                     Interleave(vreg_pse_1_f16, vreg_pse_2_f16, vreg_pse_f16_src1, vreg_pse_f16_src1);
                     Interleave(vreg_pse_3_f16, vreg_pse_4_f16, vreg_pse_f16_src2, vreg_pse_f16_src2);
                     // Cast bfloat16 to target type T
-                    Cast<T, pseShiftType, castTraitZero>(vreg_pse_1, vreg_pse_1_f16, preg_all_b16);
                     Cast<T, pseShiftType, castTraitZero>(vreg_pse_2, vreg_pse_2_f16, preg_all_b16);
+                    Cast<T, pseShiftType, castTraitZero>(vreg_pse_1, vreg_pse_1_f16, preg_all_b16);
                     Cast<T, pseShiftType, castTraitZero>(vreg_pse_3, vreg_pse_3_f16, preg_all_b16);
                     Cast<T, pseShiftType, castTraitZero>(vreg_pse_4, vreg_pse_4_f16, preg_all_b16);
                 }
@@ -782,6 +782,8 @@ __aicore__ inline void ProcessVec1NoUpdateGeneralImpl256Mxfp8Fullquant(
     const uint32_t repeatStride = 1;
     __ubuf__ T2* expUb1 = (__ubuf__ T2*)dstTensor.GetPhyAddr();
     __ubuf__ T2* expUb2 = (__ubuf__ T2*)dstTensor.GetPhyAddr() + ((s1BaseSize / ArchInfo::CV_RATIO) + 1) * (128);
+    __ubuf__ T* tmpMaxUb = (__ubuf__ T*)sharedTmpBuffer.GetPhyAddr() + 64;
+    __ubuf__ T* tmpMaxUb2 = (__ubuf__ T*)sharedTmpBuffer.GetPhyAddr() + 64;
     __ubuf__ pseShiftType* pseUb = (__ubuf__ pseShiftType*)pseTensor.GetPhyAddr();
     __ubuf__ T* expSumUb = (__ubuf__ T*)expSumTensor.GetPhyAddr();
     __ubuf__ T* inExpSumUb = (__ubuf__ T*)inExpSumTensor.GetPhyAddr();
@@ -791,8 +793,6 @@ __aicore__ inline void ProcessVec1NoUpdateGeneralImpl256Mxfp8Fullquant(
     __ubuf__ T* maxUbStart = (__ubuf__ T*)maxTensor.GetPhyAddr();
     __ubuf__ T* expMaxUb = (__ubuf__ T*)expMaxTensor.GetPhyAddr();
     __ubuf__ T* inMaxUb = (__ubuf__ T*)inMaxTensor.GetPhyAddr();
-    __ubuf__ T* tmpMaxUb = (__ubuf__ T*)sharedTmpBuffer.GetPhyAddr() + 64;
-    __ubuf__ T* tmpMaxUb2 = (__ubuf__ T*)sharedTmpBuffer.GetPhyAddr() + 64;
     __ubuf__ T* srcUb = (__ubuf__ T*)srcTensor.GetPhyAddr();
     __ubuf__ uint8_t* indexesUb = (__ubuf__ uint8_t*)indexesTensor_u256noum.GetPhyAddr();
     __ubuf__ fp8_e8m0_t* pScaleSubLoop0Ub = (__ubuf__ fp8_e8m0_t*)pScaleSubLoop0Tensor.GetPhyAddr();
