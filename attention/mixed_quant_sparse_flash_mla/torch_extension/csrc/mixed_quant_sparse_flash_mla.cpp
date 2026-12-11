@@ -41,6 +41,12 @@ static void CheckFp8KvDtype(const at::Tensor& kv, const char* name)
                 " must be uint8 or float8_e4m3fn for FP8 KV records, but got ", dtype);
 }
 
+static void CheckInt8KvDtype(const at::Tensor& oriKv, const c10::optional<at::Tensor>& cmpKv)
+{
+    TORCH_CHECK(oriKv.scalar_type() == at::kChar, "INT8 CSA requires ori_kv to be int8 packed records");
+    TORCH_CHECK(!cmpKv.has_value() || cmpKv->scalar_type() == at::kChar, "INT8 CSA cmp_kv must be int8 packed records");
+}
+
 at::Tensor MixedQuantSparseFlashMlaMetadata(
     int64_t numHeadsQ, int64_t numHeadsKv, int64_t headDim, int64_t quantMode,
     const c10::optional<at::Tensor>& cuSeqlensQ, const c10::optional<at::Tensor>& cuSeqlensOriKv,
@@ -185,9 +191,7 @@ std::tuple<at::Tensor, at::Tensor> MixedQuantSparseFlashMla(
         TORCH_CHECK(quantMode == QUANT_CONTIGUOUS, "INT8 CSA requires quant_mode=1");
         TORCH_CHECK(q.scalar_type() == at::kHalf || q.scalar_type() == at::kBFloat16,
                     "INT8 CSA q must be float16 or bfloat16");
-        TORCH_CHECK(oriKvVal.scalar_type() == at::kChar, "INT8 CSA requires ori_kv to be int8 packed records");
-        TORCH_CHECK(!cmpKv.has_value() || cmpKv->scalar_type() == at::kChar,
-                    "INT8 CSA cmp_kv must be int8 packed records");
+        CheckInt8KvDtype(oriKvVal, cmpKv);
     } else if (turboQuant) {
         TORCH_CHECK(q.scalar_type() == at::kHalf || q.scalar_type() == at::kBFloat16,
                     "TurboQuant q must be float16 or bfloat16");

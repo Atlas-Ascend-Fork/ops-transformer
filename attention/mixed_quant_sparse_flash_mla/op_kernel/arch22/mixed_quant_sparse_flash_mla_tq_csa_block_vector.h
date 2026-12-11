@@ -50,6 +50,8 @@ public:
                                                        uint32_t& oriRows, uint32_t& cmpRows);
     template <bool INT8_FAST = true>
     __aicore__ inline void ProcessInt8Kv(const RunInfo& info, uint32_t stageRowStart, bool wrapOutput);
+    __aicore__ inline void CopyInt8PairOrSingle(const GlobalTensor<int8_t>& gm, int64_t offset, int64_t nextOffset,
+                                                int64_t gap, bool usePair, LocalTensor<int8_t>& raw);
     __aicore__ inline void ConvertInt8Batch(uint32_t slot, uint32_t staged, uint64_t outOffset, bool wrapOutput);
     __aicore__ inline void SetInt8SelectionPrepared(bool prepared)
     {
@@ -109,6 +111,9 @@ public:
 
     __aicore__ inline void ElewiseCompute(const RunInfo& mqVecInfo, const MSplitInfo& mqVecSplitInfo, uint32_t startRow,
                                           const LocalTensor<T>& mmResUb, uint32_t mqDealRows, uint32_t mqColumns);
+    __aicore__ inline void MaskQueryWindows(const RunInfo& mqVecInfo, const MSplitInfo& mqVecSplitInfo,
+                                            uint32_t startRow, const LocalTensor<T>& mmResUb, uint32_t mqDealRows,
+                                            uint32_t mqColumns);
     __aicore__ inline void SetInfInBlk(const LocalTensor<T>& mmResUb, uint32_t mqDealRows, uint32_t mqColumns,
                                        int64_t startId, int64_t endId);
     __aicore__ inline void ProcessLse(const RunInfo& mqVecInfo, const MSplitInfo& mqVecSplitInfo);
@@ -499,34 +504,7 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::ElewiseCompute
     // one head of a different query, so mask every query's own window inside
     // the shared span, using the same row mapping as the bf16 path below.
     if (mqVecInfo.int8OriBatched && mqVecInfo.int8OriBatchRows > 0U) {
-        uint32_t rowBase = mqVecSplitInfo.nBufferStartM + mqVecSplitInfo.vecStartM + startRow;
-        int64_t tileStart = static_cast<int64_t>(mqVecInfo.s2StartPoint) +
-                            static_cast<int64_t>(mqVecInfo.s2Idx) * mqVecConstInfo.s2BaseSize;
-        // Fused tile rows are q-major: every gSize consecutive rows share one
-        // query window. rowBase comes from the AIV row split, which is only
-        // 16-aligned and may fall inside a query's head block, so derive each
-        // row's query from its absolute index instead of stepping by gSize.
-        for (uint32_t row = 0; row < mqDealRows; ++row) {
-            uint32_t qRel = (rowBase + row) / mqVecConstInfo.gSize;
-            int64_t queryPos = static_cast<int64_t>(mqVecInfo.s1Idx) + qRel;
-            int64_t maskRight = static_cast<int64_t>(mqVecInfo.actOriS2Size) -
-                                static_cast<int64_t>(mqVecInfo.actS1Size) + queryPos + mqVecConstInfo.oriWinRight;
-            int64_t maskLeft = maskRight - mqVecConstInfo.oriWinRight - mqVecConstInfo.oriWinLeft;
-            if (maskLeft < 0) {
-                maskLeft = 0;
-            }
-            int64_t localLeft = maskLeft - tileStart;
-            int64_t localRight = maskRight - tileStart;
-            if (localLeft > 0) {
-                int64_t leftMaskEnd = Min(localLeft - 1, static_cast<int64_t>(mqColumns) - 1);
-                SetInfInBlk(mmResUb[row * mqColumns], 1, mqColumns, 0, leftMaskEnd);
-            }
-            if (localRight + 1 < static_cast<int64_t>(mqColumns)) {
-                int64_t rightMaskStart = Max(localRight + 1, static_cast<int64_t>(0));
-                SetInfInBlk(mmResUb[row * mqColumns], 1, mqColumns, rightMaskStart,
-                            static_cast<int64_t>(mqColumns) - 1);
-            }
-        }
+        MaskQueryWindows(mqVecInfo, mqVecSplitInfo, startRow, mmResUb, mqDealRows, mqColumns);
     }
 
     // INT8 input tiles contain only selected, valid tokens. The softmax
@@ -539,30 +517,7 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::ElewiseCompute
     // path still computes the capacity-sized tile, so mask the padded columns
     // before softmax instead of allowing stale merge-cache rows to contribute.
     if (mqVecInfo.isOriOnly) {
-        uint32_t rowBase = mqVecSplitInfo.nBufferStartM + mqVecSplitInfo.vecStartM + startRow;
-        int64_t tileStart = static_cast<int64_t>(mqVecInfo.s2StartPoint) +
-                            static_cast<int64_t>(mqVecInfo.s2Idx) * mqVecConstInfo.s2BaseSize;
-        for (uint32_t row = 0; row < mqDealRows; ++row) {
-            uint32_t qRel = (rowBase + row) / mqVecConstInfo.gSize;
-            int64_t queryPos = static_cast<int64_t>(mqVecInfo.s1Idx) + qRel;
-            int64_t maskRight = static_cast<int64_t>(mqVecInfo.actOriS2Size) -
-                                static_cast<int64_t>(mqVecInfo.actS1Size) + queryPos + mqVecConstInfo.oriWinRight;
-            int64_t maskLeft = maskRight - mqVecConstInfo.oriWinRight - mqVecConstInfo.oriWinLeft;
-            if (maskLeft < 0) {
-                maskLeft = 0;
-            }
-            int64_t localLeft = maskLeft - tileStart;
-            int64_t localRight = maskRight - tileStart;
-            if (localLeft > 0) {
-                int64_t leftMaskEnd = Min(localLeft - 1, static_cast<int64_t>(mqColumns) - 1);
-                SetInfInBlk(mmResUb[row * mqColumns], 1, mqColumns, 0, leftMaskEnd);
-            }
-            if (localRight + 1 < static_cast<int64_t>(mqColumns)) {
-                int64_t rightMaskStart = Max(localRight + 1, static_cast<int64_t>(0));
-                SetInfInBlk(mmResUb[row * mqColumns], 1, mqColumns, rightMaskStart,
-                            static_cast<int64_t>(mqColumns) - 1);
-            }
-        }
+        MaskQueryWindows(mqVecInfo, mqVecSplitInfo, startRow, mmResUb, mqDealRows, mqColumns);
     } else if (mqVecConstInfo.kvQuantMode == 3 && mqVecConstInfo.sparseBlockCount > 0 && mqVecInfo.cmpS2IdLimit > 0) {
         // TurboQuant tiles one query's gSize heads together, so every row in this block shares one top-k row.
         uint64_t topkRow = mqVecInfo.topKBaseOffset;
@@ -585,6 +540,40 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::ElewiseCompute
         }
         if (maskStart < static_cast<int32_t>(mqVecInfo.actualSingleProcessSInnerSize)) {
             SetInfInBlk(mmResUb, mqDealRows, mqColumns, maskStart, static_cast<int64_t>(mqColumns) - 1);
+        }
+    }
+}
+
+template <typename SAST>
+__aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::MaskQueryWindows(
+    const RunInfo& mqVecInfo, const MSplitInfo& mqVecSplitInfo, uint32_t startRow, const LocalTensor<T>& mmResUb,
+    uint32_t mqDealRows, uint32_t mqColumns)
+{
+    uint32_t rowBase = mqVecSplitInfo.nBufferStartM + mqVecSplitInfo.vecStartM + startRow;
+    int64_t tileStart = static_cast<int64_t>(mqVecInfo.s2StartPoint) +
+                        static_cast<int64_t>(mqVecInfo.s2Idx) * mqVecConstInfo.s2BaseSize;
+    // Fused tile rows are q-major: every gSize consecutive rows share one
+    // query window. rowBase comes from the AIV row split, which is only
+    // 16-aligned and may fall inside a query's head block, so derive each
+    // row's query from its absolute index instead of stepping by gSize.
+    for (uint32_t row = 0; row < mqDealRows; ++row) {
+        uint32_t qRel = (rowBase + row) / mqVecConstInfo.gSize;
+        int64_t queryPos = static_cast<int64_t>(mqVecInfo.s1Idx) + qRel;
+        int64_t maskRight = static_cast<int64_t>(mqVecInfo.actOriS2Size) - static_cast<int64_t>(mqVecInfo.actS1Size) +
+                            queryPos + mqVecConstInfo.oriWinRight;
+        int64_t maskLeft = maskRight - mqVecConstInfo.oriWinRight - mqVecConstInfo.oriWinLeft;
+        if (maskLeft < 0) {
+            maskLeft = 0;
+        }
+        int64_t localLeft = maskLeft - tileStart;
+        int64_t localRight = maskRight - tileStart;
+        if (localLeft > 0) {
+            int64_t leftMaskEnd = Min(localLeft - 1, static_cast<int64_t>(mqColumns) - 1);
+            SetInfInBlk(mmResUb[row * mqColumns], 1, mqColumns, 0, leftMaskEnd);
+        }
+        if (localRight + 1 < static_cast<int64_t>(mqColumns)) {
+            int64_t rightMaskStart = Max(localRight + 1, static_cast<int64_t>(0));
+            SetInfInBlk(mmResUb[row * mqColumns], 1, mqColumns, rightMaskStart, static_cast<int64_t>(mqColumns) - 1);
         }
     }
 }
@@ -1371,28 +1360,8 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::ProcessInt8Kv(
             // so it is only valid when the logical order (offset, nextOffset)
             // matches ascending physical addresses. Descending transitions fall
             // back to the ordered pair copy below.
-            if (gap >= 0 && gap < 0x7FFFFFFFLL && offset < nextOffset) {
-                DataCopyExtParams copy;
-                copy.blockCount = 2U;
-                copy.blockLen = RECORD_BYTES;
-                copy.srcStride = static_cast<uint32_t>(gap);
-                copy.dstStride = 0U;
-                DataCopyPadExtParams<int8_t> pad{false, 0, 0, 0};
-                int64_t begin = offset < nextOffset ? offset : nextOffset;
-                if (info.isOriOnly) {
-                    DataCopyPad(raw, int8Input.oriGm[begin], copy, pad);
-                } else {
-                    DataCopyPad(raw, int8Input.cmpGm[begin], copy, pad);
-                }
-            } else {
-                if (info.isOriOnly) {
-                    DataCopy(raw, int8Input.oriGm[offset], RECORD_BYTES);
-                    DataCopy(raw[RECORD_BYTES], int8Input.oriGm[nextOffset], RECORD_BYTES);
-                } else {
-                    DataCopy(raw, int8Input.cmpGm[offset], RECORD_BYTES);
-                    DataCopy(raw[RECORD_BYTES], int8Input.cmpGm[nextOffset], RECORD_BYTES);
-                }
-            }
+            CopyInt8PairOrSingle(info.isOriOnly ? int8Input.oriGm : int8Input.cmpGm, offset, nextOffset, gap,
+                                 gap >= 0 && gap < 0x7FFFFFFFLL && offset < nextOffset, raw);
             ++candidate;
             ++row;
             staged += 2U;
@@ -1462,6 +1431,29 @@ __aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::ProcessInt8Kv(
     }
     SetFlag<HardEvent::MTE3_MTE2>(SYNC_INPUT_BUF2_FLAG);
     SetFlag<HardEvent::MTE3_MTE2>(SYNC_INPUT_BUF2_PONG_FLAG);
+}
+
+template <typename SAST>
+__aicore__ inline void KvQuantSparseFlashMlaCsaBlockVector<SAST>::CopyInt8PairOrSingle(const GlobalTensor<int8_t>& gm,
+                                                                                       int64_t offset,
+                                                                                       int64_t nextOffset, int64_t gap,
+                                                                                       bool usePair,
+                                                                                       LocalTensor<int8_t>& raw)
+{
+    constexpr uint32_t RECORD_BYTES = Int8CsaInput<SAST>::RECORD_BYTES;
+    if (usePair) {
+        DataCopyExtParams copy;
+        copy.blockCount = 2U;
+        copy.blockLen = RECORD_BYTES;
+        copy.srcStride = static_cast<uint32_t>(gap);
+        copy.dstStride = 0U;
+        DataCopyPadExtParams<int8_t> pad{false, 0, 0, 0};
+        int64_t begin = offset < nextOffset ? offset : nextOffset;
+        DataCopyPad(raw, gm[begin], copy, pad);
+    } else {
+        DataCopy(raw, gm[offset], RECORD_BYTES);
+        DataCopy(raw[RECORD_BYTES], gm[nextOffset], RECORD_BYTES);
+    }
 }
 
 template <typename SAST>

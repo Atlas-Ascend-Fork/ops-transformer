@@ -188,6 +188,32 @@ public:
                Min(cmpPages, params.cmpTableSize) <= CMP_PAGE_SCRATCH_CAPACITY;
     }
 
+    // Resolve the selected-token span bounds: cmp gathers sparse indices and
+    // reduces; the ori path selects a consecutive record range, so the span
+    // bounds are known statically and skip the vector reduce round-trip.
+    __aicore__ inline void ResolveTokenRange(const LocalTensor<float>& tokens, const LocalTensor<int32_t>& sparse,
+                                             const LocalTensor<float>& reduceTmp, const LocalTensor<float>& minimum,
+                                             const LocalTensor<float>& maximum, uint32_t count, uint32_t tokenStart,
+                                             bool cmp, float& minToken, float& maxToken)
+    {
+        if (cmp) {
+            Cast(tokens, sparse, RoundMode::CAST_RINT, count);
+            PipeBarrier<PIPE_V>();
+            ReduceMin(minimum, tokens, reduceTmp, static_cast<int32_t>(count), false);
+            PipeBarrier<PIPE_V>();
+            ReduceMax(maximum, tokens, reduceTmp, static_cast<int32_t>(count), false);
+            SetFlag<HardEvent::V_S>(0);
+            WaitFlag<HardEvent::V_S>(0);
+            minToken = minimum.GetValue(0);
+            maxToken = maximum.GetValue(0);
+        } else {
+            CreateVecIndex(tokens, static_cast<float>(static_cast<int32_t>(tokenStart)), count);
+            PipeBarrier<PIPE_V>();
+            minToken = static_cast<float>(tokenStart);
+            maxToken = static_cast<float>(tokenStart + count - 1U);
+        }
+    }
+
     __aicore__ inline uint32_t ResolveRecords(LocalTensor<int32_t> table, LocalTensor<int32_t> sparse,
                                               LocalTensor<int32_t> work, LocalTensor<uint32_t> addresses,
                                               uint32_t count, uint32_t pages, uint32_t pageFirst, uint32_t blockSize,
@@ -207,24 +233,7 @@ public:
         auto minimum = work[6400].template ReinterpretCast<float>();
         auto maximum = work[6408].template ReinterpretCast<float>();
         float minToken, maxToken;
-        if (cmp) {
-            Cast(tokens, sparse, RoundMode::CAST_RINT, count);
-            PipeBarrier<PIPE_V>();
-            ReduceMin(minimum, tokens, reduceTmp, static_cast<int32_t>(count), false);
-            PipeBarrier<PIPE_V>();
-            ReduceMax(maximum, tokens, reduceTmp, static_cast<int32_t>(count), false);
-            SetFlag<HardEvent::V_S>(0);
-            WaitFlag<HardEvent::V_S>(0);
-            minToken = minimum.GetValue(0);
-            maxToken = maximum.GetValue(0);
-        } else {
-            // The ori path selects a consecutive record range, so the span
-            // bounds are known statically; skip the vector reduce round-trip.
-            CreateVecIndex(tokens, static_cast<float>(static_cast<int32_t>(tokenStart)), count);
-            PipeBarrier<PIPE_V>();
-            minToken = static_cast<float>(tokenStart);
-            maxToken = static_cast<float>(tokenStart + count - 1U);
-        }
+        ResolveTokenRange(tokens, sparse, reduceTmp, minimum, maximum, count, tokenStart, cmp, minToken, maxToken);
         int32_t lower = static_cast<int32_t>(pageFirst * blockSize);
         int32_t upper = static_cast<int32_t>(Min(limit, static_cast<int64_t>(pageFirst + pages) * blockSize));
         if (minToken < static_cast<float>(lower) || maxToken >= static_cast<float>(upper)) {
@@ -289,34 +298,17 @@ public:
         return count;
     }
 
-    __aicore__ inline void CacheQueryAddresses(LocalTensor<int32_t> scratch, LocalTensor<uint32_t> addresses,
-                                               uint32_t& oriRows, uint32_t& cmpRows)
+    // Cache the per-batch page tables into low-latency buffers. The ori table
+    // is keyed on (batch, first, count); the cmp table only when its prepared
+    // rows fit the address-cache region, otherwise it stays on scratch.
+    __aicore__ inline bool RefreshPageTables(LocalTensor<int32_t>& cmpTable, LocalTensor<int32_t> oriTable,
+                                             LocalTensor<uint32_t> addresses, uint32_t oriFirst, uint32_t oriPages,
+                                             uint32_t cmpPages)
     {
-        // A5 resolves page addresses with SIMD. Keep arch22 memory-vector APIs,
-        // compact in order, and reserve Vec2's existing temporary range.
-        constexpr uint32_t WORK_OFFSET = 1024U + 128U + 8192U;
-        static_assert((WORK_OFFSET + 6472U) * sizeof(int32_t) <= 65536U);
-        auto sparse = scratch;
-        // Current D512 Vec2 temporary range is [1536,2048) bytes. The low
-        // 4096B hold prepared row addresses; the final32B hold count publication.
-        // Keep page data in disjoint persistent high ranges of the existing8KiB.
         constexpr uint32_t CMP_PAGE_CACHE_OFFSET = 1024U;
         constexpr uint32_t CMP_PAGE_CACHE_CAPACITY = 512U;
         constexpr uint32_t ORI_PAGE_CACHE_OFFSET = 1536U;
         static_assert((ORI_PAGE_CACHE_OFFSET + ORI_PAGE_CACHE_CAPACITY) * sizeof(int32_t) <= 8192U - 32U);
-        auto oriTable = addresses[ORI_PAGE_CACHE_OFFSET].template ReinterpretCast<int32_t>();
-        auto cmpTable = scratch[1024 + 128];
-        auto work = scratch[WORK_OFFSET];
-        uint32_t oriFirst = static_cast<uint32_t>(cursor / params.oriBlockSize);
-        int64_t oriLast = (oriEnd + params.oriBlockSize - 1) / params.oriBlockSize;
-        uint32_t oriPages = static_cast<uint32_t>(Max(0, Min(oriLast, params.oriTableSize) - oriFirst));
-        uint32_t cmpPages =
-            hasCmpKv ? static_cast<uint32_t>(Min(
-                           params.cmpTableSize, (query.cmpS2IdLimit + params.cmpBlockSize - 1) / params.cmpBlockSize)) :
-                       0U;
-        // cmpEnd is always 0 in pure SWA, so CopyIndexSpan's count==0 guard
-        // already skips the (unset) indicesGm read here.
-        CopyIndexSpan(sparse, indicesGm, query.topKBaseOffset, static_cast<uint32_t>(cmpEnd));
         if (!oriPageCached || oriPageBatch != query.bIdx || oriPageFirst != oriFirst || oriPageCount != oriPages) {
             CopyIndexSpan(oriTable, oriTableGm, static_cast<uint64_t>(query.bIdx) * params.oriTableSize + oriFirst,
                           oriPages);
@@ -346,6 +338,38 @@ public:
             cmpPageBounded = false;
             CopyIndexSpan(cmpTable, cmpTableGm, static_cast<uint64_t>(query.bIdx) * params.cmpTableSize, cmpPages);
         }
+        return cacheCmp;
+    }
+
+    __aicore__ inline void CacheQueryAddresses(LocalTensor<int32_t> scratch, LocalTensor<uint32_t> addresses,
+                                               uint32_t& oriRows, uint32_t& cmpRows)
+    {
+        // A5 resolves page addresses with SIMD. Keep arch22 memory-vector APIs,
+        // compact in order, and reserve Vec2's existing temporary range.
+        constexpr uint32_t WORK_OFFSET = 1024U + 128U + 8192U;
+        static_assert((WORK_OFFSET + 6472U) * sizeof(int32_t) <= 65536U);
+        auto sparse = scratch;
+        // Current D512 Vec2 temporary range is [1536,2048) bytes. The low
+        // 4096B hold prepared row addresses; the final32B hold count publication.
+        // Keep page data in disjoint persistent high ranges of the existing8KiB.
+        constexpr uint32_t CMP_PAGE_CACHE_OFFSET = 1024U;
+        constexpr uint32_t CMP_PAGE_CACHE_CAPACITY = 512U;
+        constexpr uint32_t ORI_PAGE_CACHE_OFFSET = 1536U;
+        static_assert((ORI_PAGE_CACHE_OFFSET + ORI_PAGE_CACHE_CAPACITY) * sizeof(int32_t) <= 8192U - 32U);
+        auto oriTable = addresses[ORI_PAGE_CACHE_OFFSET].template ReinterpretCast<int32_t>();
+        auto cmpTable = scratch[1024 + 128];
+        auto work = scratch[WORK_OFFSET];
+        uint32_t oriFirst = static_cast<uint32_t>(cursor / params.oriBlockSize);
+        int64_t oriLast = (oriEnd + params.oriBlockSize - 1) / params.oriBlockSize;
+        uint32_t oriPages = static_cast<uint32_t>(Max(0, Min(oriLast, params.oriTableSize) - oriFirst));
+        uint32_t cmpPages =
+            hasCmpKv ? static_cast<uint32_t>(Min(
+                           params.cmpTableSize, (query.cmpS2IdLimit + params.cmpBlockSize - 1) / params.cmpBlockSize)) :
+                       0U;
+        // cmpEnd is always 0 in pure SWA, so CopyIndexSpan's count==0 guard
+        // already skips the (unset) indicesGm read here.
+        CopyIndexSpan(sparse, indicesGm, query.topKBaseOffset, static_cast<uint32_t>(cmpEnd));
+        const bool cacheCmp = RefreshPageTables(cmpTable, oriTable, addresses, oriFirst, oriPages, cmpPages);
         SetFlag<HardEvent::MTE2_V>(0);
         WaitFlag<HardEvent::MTE2_V>(0);
         SetFlag<HardEvent::MTE2_S>(0);

@@ -285,6 +285,7 @@ attention:
     ut_cov_exclude:
       - attention/mixed_quant_sparse_flash_mla/tests
       - attention/mixed_quant_sparse_flash_mla/op_kernel # kernel 头文件仅 device 侧编译，host UT 无覆盖率数据
+      - attention/mixed_quant_sparse_flash_mla/torch_extension # pytest 侧 torch 扩展，UT Job 不编译，无覆盖率数据
       - attention/mixed_quant_sparse_flash_mla/op_api/aclnn_mixed_quant_sparse_flash_mla.h # 纯声明头，无覆盖率数据
       - attention/mixed_quant_sparse_flash_mla/op_api/aclnn_mixed_quant_sparse_flash_mla_inner.h # 纯声明头，无覆盖率数据
     test:
