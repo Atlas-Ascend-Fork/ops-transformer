@@ -1207,8 +1207,8 @@ void SMLAInfoParser::GenerateInfo(SMLATilingInfo& smlaInfo)
     if (kvLayout_ == SMLALayout::PA_BBND && opParamInfo_.cmpKv.tensor != nullptr) {
         smlaInfo.cmpKvPhysicalBlockCount = static_cast<uint64_t>(cmpKvShape_.GetDim(0));
     }
-    smlaInfo.oriWinLeft = *opParamInfo_.oriWinLeft;
-    smlaInfo.oriWinRight = *opParamInfo_.oriWinRight;
+    smlaInfo.oriWinLeft = ClampOriWinToInt32(*opParamInfo_.oriWinLeft);
+    smlaInfo.oriWinRight = ClampOriWinToInt32(*opParamInfo_.oriWinRight);
 
     smlaInfo.topkValueMode = *opParamInfo_.topkValueMode;
 

@@ -1031,18 +1031,20 @@ TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_topk_value_mode_over_int32_fa
     RunSmlaTilingCase(c, ge::GRAPH_FAILED);
 }
 
-// ori_win_left: low 32 bits are 127 (valid on Band mode), upper bound (> int32) must be rejected.
-TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_ori_win_left_over_int32_failed)
+// ori_win_left：超过 int32 的窗口值饱和为 INT32_MAX，而不是报错。
+// ori_win_left: values over int32 are saturated to INT32_MAX instead of being rejected.
+TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_ori_win_left_over_int32_clamped_success)
 {
     SmlaCase c;
     c.oriWinLeft = 0x10000007FLL;
-    RunSmlaTilingCase(c, ge::GRAPH_FAILED);
+    RunSmlaTilingCase(c, ge::GRAPH_SUCCESS);
 }
 
-// ori_win_right: low 32 bits are 0 (valid on Band mode), upper bound (> int32) must be rejected.
-TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_ori_win_right_over_int32_failed)
+// ori_win_right：超过 int32 的窗口值饱和为 INT32_MAX，而不是报错。
+// ori_win_right: values over int32 are saturated to INT32_MAX instead of being rejected.
+TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_ori_win_right_over_int32_clamped_success)
 {
     SmlaCase c;
     c.oriWinRight = 0x100000000LL;
-    RunSmlaTilingCase(c, ge::GRAPH_FAILED);
+    RunSmlaTilingCase(c, ge::GRAPH_SUCCESS);
 }

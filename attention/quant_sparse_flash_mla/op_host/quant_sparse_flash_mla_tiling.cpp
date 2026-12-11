@@ -578,8 +578,8 @@ void QSMLAInfoParser::GenerateInfo(QSMLATilingInfo& qsmlaInfo)
     qsmlaInfo.oriMaskMode = *qsmlaParams_.oriMaskMode;
     qsmlaInfo.cmpMaskMode = *qsmlaParams_.cmpMaskMode;
     qsmlaInfo.topkValueMode = *qsmlaParams_.topkValueMode;
-    qsmlaInfo.oriWinLeft = *qsmlaParams_.oriWinLeft;
-    qsmlaInfo.oriWinRight = *qsmlaParams_.oriWinRight;
+    qsmlaInfo.oriWinLeft = ClampOriWinToInt32(*qsmlaParams_.oriWinLeft);
+    qsmlaInfo.oriWinRight = ClampOriWinToInt32(*qsmlaParams_.oriWinRight);
 
     qsmlaInfo.qLayout = qsmlaQLayout_;
     qsmlaInfo.kvLayout = qsmlaKvLayout_;

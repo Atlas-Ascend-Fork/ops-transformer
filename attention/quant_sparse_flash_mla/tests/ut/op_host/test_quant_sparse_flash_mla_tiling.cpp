@@ -560,18 +560,20 @@ TEST_F(QuantSparseFlashMlaTiling, test_tiling_cmp_mask_mode_over_int32_failed)
     RunQSmlaTilingCase(c, ge::GRAPH_FAILED);
 }
 
-// ori_win_left: low 32 bits are 127 (valid Band mode), upper bound (> int32) must be rejected.
-TEST_F(QuantSparseFlashMlaTiling, test_tiling_ori_win_left_over_int32_failed)
+// ori_win_left：超过 int32 的窗口值饱和为 INT32_MAX，而不是报错。
+// ori_win_left: values over int32 are saturated to INT32_MAX instead of being rejected.
+TEST_F(QuantSparseFlashMlaTiling, test_tiling_ori_win_left_over_int32_clamped_success)
 {
     QSmlaCase c;
     c.oriWinLeft = 0x10000007FLL;
-    RunQSmlaTilingCase(c, ge::GRAPH_FAILED);
+    RunQSmlaTilingCase(c, ge::GRAPH_SUCCESS);
 }
 
-// ori_win_right: low 32 bits are 0 (valid Band mode), upper bound (> int32) must be rejected.
-TEST_F(QuantSparseFlashMlaTiling, test_tiling_ori_win_right_over_int32_failed)
+// ori_win_right：超过 int32 的窗口值饱和为 INT32_MAX，而不是报错。
+// ori_win_right: values over int32 are saturated to INT32_MAX instead of being rejected.
+TEST_F(QuantSparseFlashMlaTiling, test_tiling_ori_win_right_over_int32_clamped_success)
 {
     QSmlaCase c;
     c.oriWinRight = 0x100000000LL;
-    RunQSmlaTilingCase(c, ge::GRAPH_FAILED);
+    RunQSmlaTilingCase(c, ge::GRAPH_SUCCESS);
 }

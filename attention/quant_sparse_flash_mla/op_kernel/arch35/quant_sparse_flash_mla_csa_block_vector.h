@@ -1534,8 +1534,9 @@ __aicore__ inline Qs35PhyAddrValidInfo CSABlockVec<TEMPLATE_ARGS>::CalcPhyAddrVa
             } else if (qs35VecConstInfo.oriMaskMode == 3U) {
                 qsmlaValidInfo.oriRightBias = 0;
             } else {
-                qsmlaValidInfo.oriLeftBias = (qs35VecConstInfo.oriWinLeft == -1) ? Qs35PhyAddrValidInfo::BIAS_UNBOUND :
-                                                                                   qs35VecConstInfo.oriWinLeft + 1;
+                qsmlaValidInfo.oriLeftBias = (qs35VecConstInfo.oriWinLeft == -1) ?
+                                                 Qs35PhyAddrValidInfo::BIAS_UNBOUND :
+                                                 static_cast<int64_t>(qs35VecConstInfo.oriWinLeft) + 1;
                 qsmlaValidInfo.oriRightBias = (qs35VecConstInfo.oriWinRight == -1) ?
                                                   Qs35PhyAddrValidInfo::BIAS_UNBOUND :
                                                   qs35VecConstInfo.oriWinRight;

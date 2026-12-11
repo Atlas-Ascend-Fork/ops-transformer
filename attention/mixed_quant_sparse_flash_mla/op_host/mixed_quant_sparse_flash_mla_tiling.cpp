@@ -648,8 +648,8 @@ void MQSMLAInfoParser::GenerateInfo(MQSMLATilingInfo& mqsmlaInfo)
     mqsmlaInfo.cmpRatio = *mqsmlaParams_.cmpRatio;
     mqsmlaInfo.oriMaskMode = *mqsmlaParams_.oriMaskMode;
     mqsmlaInfo.cmpMaskMode = *mqsmlaParams_.cmpMaskMode;
-    mqsmlaInfo.oriWinLeft = *mqsmlaParams_.oriWinLeft;
-    mqsmlaInfo.oriWinRight = *mqsmlaParams_.oriWinRight;
+    mqsmlaInfo.oriWinLeft = ClampOriWinToInt32(*mqsmlaParams_.oriWinLeft);
+    mqsmlaInfo.oriWinRight = ClampOriWinToInt32(*mqsmlaParams_.oriWinRight);
     mqsmlaInfo.topkValueMode = *mqsmlaParams_.topkValueMode;
     mqsmlaInfo.qLayout = mqsmlaQLayout_;
     mqsmlaInfo.kvLayout = mqsmlaKvLayout_;

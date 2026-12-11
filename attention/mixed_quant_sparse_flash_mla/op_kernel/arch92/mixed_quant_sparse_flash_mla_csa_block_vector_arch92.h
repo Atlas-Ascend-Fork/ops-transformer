@@ -1893,8 +1893,9 @@ __aicore__ inline Mq92PhyAddrValidInfo MqsmlaCsaBlockVector<TEMPLATE_ARGS>::Calc
             } else if (constInfo.oriMaskMode == 3U) {
                 mq92ValidWindow.oriRightBias = 0;
             } else {
-                mq92ValidWindow.oriLeftBias =
-                    (constInfo.oriWinLeft == -1) ? Mq92PhyAddrValidInfo::BIAS_UNBOUND : constInfo.oriWinLeft + 1;
+                mq92ValidWindow.oriLeftBias = (constInfo.oriWinLeft == -1) ?
+                                                  Mq92PhyAddrValidInfo::BIAS_UNBOUND :
+                                                  static_cast<int64_t>(constInfo.oriWinLeft) + 1;
                 mq92ValidWindow.oriRightBias =
                     (constInfo.oriWinRight == -1) ? Mq92PhyAddrValidInfo::BIAS_UNBOUND : constInfo.oriWinRight;
             }
