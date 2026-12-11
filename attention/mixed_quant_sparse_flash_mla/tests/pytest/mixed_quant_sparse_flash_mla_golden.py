@@ -4249,6 +4249,9 @@ def generate_cpu_golden(input_data, *, promote=False):
         ):
             state[name] = op[name]
         for stream in ("ori", "cmp"):
+            if op.get(f"{stream}_kv") is None:
+                state[f"{stream}_k_bnsd"] = None
+                continue
             decoded = decode_int8_cache(
                 op[f"{stream}_kv"],
                 state["layout_kv"],

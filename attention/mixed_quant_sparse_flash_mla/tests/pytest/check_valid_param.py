@@ -21,9 +21,12 @@ logger = logging.getLogger(__name__)
 def check_valid_param(params):
     int8_kv = torch.int8 in (params.get("ori_kv_type"), params.get("cmp_kv_type"))
     if int8_kv:
+        # Pure SWA passes no cmp_kv: the cmp side stays absent instead of int8.
+        has_cmp_kv = params.get("cmp_kv_type") is not None
         if (
             params.get("ori_kv_type") != torch.int8
-            or params.get("cmp_kv_type") != torch.int8
+            or (has_cmp_kv and params.get("cmp_kv_type") != torch.int8)
+            or (not has_cmp_kv and params.get("template_run_mode") != "SWA")
         ):
             raise ValueError("INT8 CSA requires both KV inputs to use int8")
         if params.get("q_type") not in (torch.float16, torch.bfloat16):
@@ -32,11 +35,10 @@ def check_valid_param(params):
             raise ValueError("INT8 CSA requires quant_mode=1")
         if (params.get("tile_size"), params.get("rope_head_dim")) != (64, 64):
             raise ValueError("INT8 CSA requires tile_size=64 and rope_head_dim=64")
-        if (
-            params.get("template_run_mode") != "CSA"
-            or params.get("topk_value_mode", 1) != 1
-        ):
-            raise ValueError("INT8 path requires CSA and topk_value_mode=1")
+        if params.get("template_run_mode") not in ("CSA", "SWA"):
+            raise ValueError("INT8 path requires CSA or SWA template_run_mode")
+        if params.get("topk_value_mode", 1) != 1:
+            raise ValueError("INT8 path requires topk_value_mode=1")
         if params.get("D") != 512 or params.get("N2") != 1:
             raise ValueError("INT8 CSA requires D=512 and one KV head")
         if params.get("layout_kv") not in (params.get("layout_q"), "PA_BBND"):

@@ -161,6 +161,7 @@ private:
     uint32_t nextGs1Idx;
     uint32_t s2EndIdx;
     uint32_t hasLoad;
+    bool emptyTask = false;
 
     int64_t maxS2LoopCnt = 0;
 
@@ -215,6 +216,7 @@ __aicore__ inline void MixedQuantSparseFlashMlaCsa<CubeBlockType, VecBlockType>:
     nextGs1Idx = metadataGm.GetValue(GetAttrAbsIndex(aicIdx, FA_M_END_INDEX));
     s2EndIdx = metadataGm.GetValue(GetAttrAbsIndex(aicIdx, FA_S2_END_INDEX));
     hasLoad = metadataGm.GetValue(GetAttrAbsIndex(aicIdx, FA_CORE_ENABLE_INDEX));
+    emptyTask = bN2StartIdx == bN2EndIdx && gS1StartIdx == nextGs1Idx && s2StartIdx == s2EndIdx;
     if (nextGs1Idx != 0 || s2EndIdx != 0) {
         bN2EndIdx++;
     }
@@ -891,7 +893,7 @@ template <typename CubeBlockType, typename VecBlockType>
 __aicore__ inline void MixedQuantSparseFlashMlaCsa<CubeBlockType, VecBlockType>::ProcessMainLoop()
 {
     maxS2LoopCnt = static_cast<int64_t>(metadataGm.GetValue(GetAttrAbsIndex(aicIdx, FA_S2_MAX_NUM)));
-    if (hasLoad == 0) {
+    if (hasLoad == 0 || emptyTask) {
         if ASCEND_IS_AIC {
             if constexpr (IS_SPLIT_G) {
                 for (int64_t loopCnt = 0; loopCnt < maxS2LoopCnt; loopCnt++) {

@@ -32,6 +32,38 @@ std::string LayoutToString(Layout layout)
             return "UNKNOWN";
     }
 }
+
+// Pure SWA passes ori_kv only (cmp_kv null); CSA additionally requires cmp_kv
+// and cmp_sparse_indices. Pure SWA also pins the KV layout to PA_BBND.
+ge::graphStatus CheckInt8KvInputs(const CheckContext& context)
+{
+    OP_CHECK_IF(!context.oriKv.present || context.oriSparseIndices.present ||
+                    (!context.cmpKv.present && context.cmpSparseIndices.present) ||
+                    (context.cmpKv.present && !context.cmpSparseIndices.present),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    Op(context), "CSA inputs",
+                    "INT8 CSA requires ori_kv, cmp_kv and cmp_sparse_indices; pure SWA requires ori_kv only, "
+                    "without ori_sparse_indices"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(!context.cmpKv.present && context.kvLayout != Layout::PA_BBND,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(Op(context), "layout_kv", LayoutToString(context.kvLayout),
+                                                      "pure SWA (cmp_kv absent) requires PA_BBND KV layout"),
+                return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
+// PA_BBND first-axis stride must cover one physical INT8 cache block; the
+// cmp side only applies when its tensor is present (pure SWA omits cmp_kv).
+ge::graphStatus CheckInt8PaKvStrides(const CheckContext& context)
+{
+    OP_CHECK_IF(context.oriKvStrides.empty() || (context.cmpKv.present && context.cmpKvStrides.empty()) ||
+                    context.oriKvStrides[0] < context.oriBlockSize * INT8_KV_RECORD_BYTES ||
+                    (context.cmpKv.present && context.cmpKvStrides[0] < context.cmpBlockSize * INT8_KV_RECORD_BYTES),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    Op(context), "KV stride", "The first-axis stride must cover one physical INT8 cache block"),
+                return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
 } // namespace
 
 ge::graphStatus MixedQuantVariantChecker::CheckSinglePara(const CheckContext& context) const
@@ -67,19 +99,12 @@ ge::graphStatus MixedQuantVariantChecker::CheckSinglePara(const CheckContext& co
         OP_LOGE_FOR_INVALID_VALUE(Op(context), "rope_head_dim", std::to_string(context.ropeHeadDim).c_str(), "64"),
         return ge::GRAPH_FAILED);
     if (int8GroupQuant) {
-        OP_CHECK_IF(!context.oriKv.present || !context.cmpKv.present || !context.cmpSparseIndices.present ||
-                        context.oriSparseIndices.present,
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                        Op(context), "CSA inputs",
-                        "INT8 CSA requires ori_kv, cmp_kv and cmp_sparse_indices, without ori_sparse_indices"),
+        OP_CHECK_IF(CheckInt8KvInputs(context) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(Op(context), "INT8 KV input combination check failed"),
                     return ge::GRAPH_FAILED);
         if (context.kvLayout == Layout::PA_BBND) {
-            OP_CHECK_IF(context.oriKvStrides.empty() || context.cmpKvStrides.empty() ||
-                            context.oriKvStrides[0] < context.oriBlockSize * INT8_KV_RECORD_BYTES ||
-                            context.cmpKvStrides[0] < context.cmpBlockSize * INT8_KV_RECORD_BYTES,
-                        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                            Op(context), "KV stride", "The first-axis stride must cover one physical INT8 cache block"),
-                        return ge::GRAPH_FAILED);
+            OP_CHECK_IF(CheckInt8PaKvStrides(context) != ge::GRAPH_SUCCESS,
+                        OP_LOGE_WITHOUT_REPORT(Op(context), "INT8 PA KV stride check failed"), return ge::GRAPH_FAILED);
         }
         auto supportedStride = [&context](const TensorParam& kv, const std::vector<int64_t>& strides) {
             if (strides.size() != kv.shape->GetDimNum()) {
@@ -99,7 +124,7 @@ ge::graphStatus MixedQuantVariantChecker::CheckSinglePara(const CheckContext& co
             return true;
         };
         OP_CHECK_IF(!supportedStride(context.oriKv, context.oriKvStrides) ||
-                        !supportedStride(context.cmpKv, context.cmpKvStrides),
+                        (context.cmpKv.present && !supportedStride(context.cmpKv, context.cmpKvStrides)),
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                         Op(context), "KV stride",
                         "INT8 records must be contiguous; PA first-axis padding must be aligned to 32 bytes"),

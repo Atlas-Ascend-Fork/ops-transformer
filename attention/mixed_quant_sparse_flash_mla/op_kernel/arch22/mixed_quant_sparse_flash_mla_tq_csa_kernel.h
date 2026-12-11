@@ -113,6 +113,12 @@ private:
     static constexpr uint32_t SYNC_INT8_PLAN_READY = 10;
     static constexpr uint32_t SYNC_INT8_EMPTY_PLAN_READ = 11;
     static constexpr uint32_t SYNC_INT8_FAST_DRAINED = 12;
+    // Fast-drain qualification: one ori page per query window (win 127/0).
+    static constexpr uint32_t SWA_FULL_WINDOW_LEFT = 127U;
+    static constexpr uint32_t SWA_FULL_WINDOW_RIGHT = 0U;
+    static constexpr uint32_t SWA_FULL_WINDOW_ROWS = 128U;
+    // Cube M_SPLIT wave: a fused group's M (members * heads) stays inside it.
+    static constexpr uint32_t GROUP_M_WAVE = 128U;
 
     static constexpr uint64_t kvHeadNum = 1ULL;
     static constexpr uint64_t headDim = 512ULL;
@@ -145,8 +151,22 @@ private:
     uint32_t oriCacheLastQuery = 0U;
     int64_t oriCacheLastBegin = 0;
     int64_t oriCacheLastEnd = 0;
+    uint32_t oriCacheLastAdvance = 1U;
     bool oriCacheValid = false;
-    __aicore__ inline void PlanOriReuse(RunInfo& info, int64_t begin, int64_t end);
+    __aicore__ inline void PlanOriReuse(RunInfo& info, int64_t begin, int64_t end, uint32_t advance = 1U);
+    __aicore__ inline bool IsSupportedFastDrainHeads(uint32_t heads) const;
+    __aicore__ inline bool IsFastDrainCsaShape(const optiling::MixedQuantSparseFlashMlaInt8Params& p) const;
+    __aicore__ inline bool IsFastDrainBmm2Layout(uint64_t bmm2ResUbSize) const;
+    __aicore__ inline bool IsInt8FastDrainShape(const optiling::MixedQuantSparseFlashMlaInt8Params& p,
+                                                bool& groupEligible) const;
+    __aicore__ inline bool PrepareInt8FastDrainPlan(uint64_t planOffset, uint32_t memberRows, uint32_t& oriRows,
+                                                    uint32_t& cmpRows);
+    __aicore__ inline void PrepareInt8GenericPlan(uint64_t planOffset, uint32_t& oriRows, uint32_t& cmpRows);
+    __aicore__ inline uint32_t ComputeMemberRows(const optiling::MixedQuantSparseFlashMlaInt8Params& p,
+                                                 bool groupEligible, int64_t qEnd, int64_t s,
+                                                 int64_t oriLogicalEnd) const;
+    __aicore__ inline void FuseGroupTile(RunInfo& info, uint32_t memberRows, uint32_t heads,
+                                         int64_t oriLogicalBegin) const;
 
     KvQuantSparseFlashMlaCsaBlockCube<SAST> cubeBlock;
     KvQuantSparseFlashMlaCsaBlockVector<SAST> vectorBlock;
@@ -189,8 +209,19 @@ private:
     // ================================Process functions================================
     __aicore__ inline void ProcessBalance();
     __aicore__ inline void ProcessInt8Balance();
+    __aicore__ inline bool RunInt8FastDrain(bool groupEligible, uint32_t& resumeBatch, int64_t& resumeQuery,
+                                            bool& rampTail);
+    __aicore__ inline void SeedInt8FastDrainCredits();
+    __aicore__ inline void FlushInt8FastDrainPipeline(uint32_t& loop, RunInfo extraInfo[SAS_PRELOAD_TASK_CACHE_SIZE]);
+    __aicore__ inline void ProcessOneInt8Query(bool groupEligible, uint32_t b, int64_t s, int64_t qEnd, uint32_t& loop,
+                                               RunInfo extraInfo[SAS_PRELOAD_TASK_CACHE_SIZE], uint32_t& memberRowsOut,
+                                               bool& rampSkip, bool& fallback);
+    __aicore__ inline void EmitPreparedTiles(uint32_t memberRows, uint32_t oriRows, uint32_t cmpRows,
+                                             int64_t oriLogicalBegin, int64_t oriLogicalEnd, uint32_t& loop,
+                                             RunInfo extraInfo[SAS_PRELOAD_TASK_CACHE_SIZE]);
     __aicore__ inline __attribute__((always_inline)) void ProcessInt8GenericTail(uint32_t startBatch,
-                                                                                 int64_t startQuery);
+                                                                                 int64_t startQuery,
+                                                                                 bool rampOnly = false);
 
     template <bool INT8_FAST = true>
     __aicore__ inline void PreloadPipeline(uint32_t loop, uint32_t cmpLoop, uint64_t s2Start, uint64_t s2LoopIdx,
@@ -720,12 +751,13 @@ __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::GetBN2Idx(uint
 
 template <typename SAST>
 __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::PlanOriReuse(RunInfo& info, int64_t begin,
-                                                                               int64_t end)
+                                                                               int64_t end, uint32_t advance)
 {
     uint32_t reuse = 0U;
     if (oriCacheValid && info.bIdx == oriCacheLastBatch && info.n2IdxReal == oriCacheLastHead &&
-        info.s1Idx == oriCacheLastQuery + 1U && begin >= oriCacheLastBegin && begin < oriCacheLastEnd &&
-        end >= oriCacheLastEnd && end - begin == 128 && oriCacheLastEnd - oriCacheLastBegin == 128) {
+        info.s1Idx == oriCacheLastQuery + oriCacheLastAdvance && begin >= oriCacheLastBegin &&
+        begin < oriCacheLastEnd && end >= oriCacheLastEnd && end - begin >= SWA_FULL_WINDOW_ROWS &&
+        oriCacheLastEnd - oriCacheLastBegin >= SWA_FULL_WINDOW_ROWS) {
         reuse = static_cast<uint32_t>(oriCacheLastEnd - begin);
     }
     info.oriReuseRows = reuse;
@@ -737,12 +769,159 @@ __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::PlanOriReuse(R
     oriCacheLastQuery = info.s1Idx;
     oriCacheLastBegin = begin;
     oriCacheLastEnd = end;
+    oriCacheLastAdvance = advance;
     oriCacheValid = true;
 }
 
 template <typename SAST>
+__aicore__ inline bool MixedQuantSparseFlashMlaTqCsaKernel<SAST>::IsSupportedFastDrainHeads(uint32_t heads) const
+{
+    return heads == 64U || heads == 16U || heads == 32U;
+}
+
+template <typename SAST>
+__aicore__ inline bool MixedQuantSparseFlashMlaTqCsaKernel<SAST>::IsFastDrainCsaShape(
+    const optiling::MixedQuantSparseFlashMlaInt8Params& p) const
+{
+    // CSA qualified signature: full cmp side (topk512, cmpMask3, cmp blocks,
+    // cmpRatio 1/4).
+    return p.topk == 512U && (p.cmpBlockSize == 64U || p.cmpBlockSize == 128U) && p.cmpMask == 3U &&
+           (p.cmpRatio == 1U || p.cmpRatio == 4U);
+}
+
+template <typename SAST>
+__aicore__ inline bool MixedQuantSparseFlashMlaTqCsaKernel<SAST>::IsFastDrainBmm2Layout(uint64_t bmm2ResUbSize) const
+{
+    // bmm2ResUbSize = align(qkHeadDim,32) * align(heads,16): heads 64/32/16
+    // give 32768/16384/8192, each 512-aligned; a fused group tile doubles it
+    // once more (65536 for heads16). All keep the plan slots inside
+    // vec2ResGm's slot1 region (offset bmm2ResUbSize).
+    return bmm2ResUbSize == 64U * 512U || bmm2ResUbSize == 32U * 512U || bmm2ResUbSize == 16U * 512U ||
+           bmm2ResUbSize == 128U * 512U;
+}
+
+template <typename SAST>
+__aicore__ inline bool MixedQuantSparseFlashMlaTqCsaKernel<SAST>::IsInt8FastDrainShape(
+    const optiling::MixedQuantSparseFlashMlaInt8Params& p, bool& groupEligible) const
+{
+    const bool csaShape = IsFastDrainCsaShape(p);
+    // Pure SWA qualified signature: every cmp-side field stays zero; only the
+    // ori window runs, so the same ori-cache ring applies with cmpRows always 0.
+    const bool swaShape = !int8Input.HasCmpKv();
+    // Group append-ahead needs a single ori tile per query: two-tile shapes
+    // (CSA) would break the span row arithmetic. heads16/32/64 pure SWA
+    // qualify (pure SWA is always one 128-row tile per query; heads64 fuses
+    // two queries into the same M=128 Cube wave as heads16/32).
+    groupEligible = swaShape && IsSupportedFastDrainHeads(p.heads);
+    return !FLASH_DECODE && LAYOUT_T == SAS_LAYOUT::TND && PAGE_ATTENTION && IsSupportedFastDrainHeads(p.heads) &&
+           p.oriBlockSize == 128U && p.oriMask == 4U && p.winLeft == SWA_FULL_WINDOW_LEFT &&
+           p.winRight == SWA_FULL_WINDOW_RIGHT && (csaShape || swaShape) && constInfo.s2BaseSize == 512U &&
+           IsFastDrainBmm2Layout(constInfo.bmm2ResUbSize);
+}
+
+template <typename SAST>
+__aicore__ inline uint32_t MixedQuantSparseFlashMlaTqCsaKernel<SAST>::ComputeMemberRows(
+    const optiling::MixedQuantSparseFlashMlaInt8Params& p, bool groupEligible, int64_t qEnd, int64_t s,
+    int64_t oriLogicalEnd) const
+{
+    // Group append-ahead: cap 16 rows per group so the ring's
+    // uint32 index area (MAX_PREPARED_ORI_ROWS + 16) stays within
+    // bounds; the span ends at the batch boundary or when the
+    // sliding window is about to move past the last token.
+    uint32_t memberRows = 0U;
+    if (groupEligible) {
+        // Cap the group so the fused M (group * heads) stays inside
+        // the Cube M_SPLIT wave and the selection index span
+        // (MAX_PREPARED_ORI_ROWS + 16) stays in bounds.
+        const int64_t group =
+            Min(int64_t(GROUP_M_WAVE / p.heads), Min(qEnd - s, int8Input.OriLength() - (oriLogicalEnd - 1)));
+        memberRows = static_cast<uint32_t>(group - 1);
+    }
+    return memberRows;
+}
+
+template <typename SAST>
+__aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::FuseGroupTile(RunInfo& info, uint32_t memberRows,
+                                                                                uint32_t heads,
+                                                                                int64_t oriLogicalBegin) const
+{
+    // Fuse the whole group into this one tile: widen the
+    // KV span over the member rows staged after the base
+    // ori rows and widen M over every member's heads. The
+    // V0 decode, selection handshake and Cube wave then
+    // run once for the fused tile instead of per query.
+    info.int8End += memberRows;
+    info.actualSingleProcessSInnerSize += memberRows;
+    info.actualSingleProcessSInnerSizeAlign = SASAlign(info.actualSingleProcessSInnerSize, 32U);
+    info.actMBaseSize = (memberRows + 1U) * heads;
+    // ElewiseCompute derives each query's window from
+    // this span origin (same formula as the bf16 path).
+    info.s2StartPoint = static_cast<uint64_t>(oriLogicalBegin);
+}
+
+template <typename SAST>
+__aicore__ inline bool MixedQuantSparseFlashMlaTqCsaKernel<SAST>::PrepareInt8FastDrainPlan(uint64_t planOffset,
+                                                                                           uint32_t memberRows,
+                                                                                           uint32_t& oriRows,
+                                                                                           uint32_t& cmpRows)
+{
+    // In this two-tile/query experiment, Vec2 only uses accumulation
+    // slot0. Slot1's first128B hold two 64B plan slots, not QK data.
+    bool spanOk = true;
+    if ASCEND_IS_AIV {
+        spanOk = vectorBlock.PrepareInt8Selection(int8Input, planOffset, oriRows, cmpRows, memberRows);
+        CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE3>(SYNC_INT8_PLAN_READY);
+        // Empty queries do not advance the ring; wait until Cube has
+        // read their counts before the next query reuses this slot.
+        if (oriRows + cmpRows == 0U) {
+            CrossCoreWaitFlag(SYNC_INT8_EMPTY_PLAN_READ);
+        }
+    } else {
+        CrossCoreWaitFlag(SYNC_INT8_PLAN_READY);
+        auto plan = vec2ResGm[planOffset];
+        DataCacheCleanAndInvalid<float, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_OUT>(plan);
+        oriRows = static_cast<uint32_t>(static_cast<int32_t>(plan.GetValue(0)));
+        cmpRows = static_cast<uint32_t>(static_cast<int32_t>(plan.GetValue(1)));
+        const uint32_t publishedMembers = static_cast<uint32_t>(static_cast<int32_t>(plan.GetValue(2)));
+        spanOk = memberRows == 0U || publishedMembers != 0U;
+        if (oriRows + cmpRows == 0U) {
+            CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE2>(SYNC_INT8_EMPTY_PLAN_READ);
+        }
+    }
+    return spanOk;
+}
+
+template <typename SAST>
+__aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::PrepareInt8GenericPlan(uint64_t planOffset,
+                                                                                         uint32_t& oriRows,
+                                                                                         uint32_t& cmpRows)
+{
+    if ASCEND_IS_AIV {
+        vectorBlock.PrepareInt8SelectionGeneric(int8Input, planOffset, oriRows, cmpRows);
+        CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE3>(SYNC_INT8_PLAN_READY);
+        // Empty queries do not advance loop or consume a V0 credit.
+        // Wait for AIC to read the reused plan location first.
+        if (oriRows + cmpRows == 0U) {
+            CrossCoreWaitFlag(SYNC_INT8_EMPTY_PLAN_READ);
+        }
+    } else {
+        CrossCoreWaitFlag(SYNC_INT8_PLAN_READY);
+        GlobalTensor<uint32_t> plans;
+        plans.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t*>(mm1ResGm.GetPhyAddr(0)),
+                              dbWorkspaceRatio * constInfo.mmResUbSize);
+        auto plan = plans[planOffset];
+        DataCacheCleanAndInvalid<uint32_t, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_OUT>(plan);
+        oriRows = plan.GetValue(0);
+        cmpRows = plan.GetValue(1);
+        if (oriRows + cmpRows == 0U) {
+            CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE2>(SYNC_INT8_EMPTY_PLAN_READ);
+        }
+    }
+}
+
+template <typename SAST>
 __aicore__ inline __attribute__((always_inline)) void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::ProcessInt8GenericTail(
-    uint32_t startBatch, int64_t startQuery)
+    uint32_t startBatch, int64_t startQuery, bool rampOnly)
 {
     int8NextInfo = {};
     RunInfo extraInfo[SAS_PRELOAD_TASK_CACHE_SIZE]{};
@@ -760,6 +939,15 @@ __aicore__ inline __attribute__((always_inline)) void MixedQuantSparseFlashMlaTq
         }
         for (int64_t s = b == startBatch ? startQuery : 0; s < qEnd; ++s) {
             int8Input.BeginQuery(b, s);
+            if (rampOnly) {
+                // The fast drain already produced outputs for full-page-window
+                // queries; the ramp-only tail replays just the narrow ones.
+                int64_t oriLogicalBegin = 0, oriLogicalEnd = 0;
+                int8Input.GetOriLogicalRange(oriLogicalBegin, oriLogicalEnd);
+                if (oriLogicalEnd - oriLogicalBegin == SWA_FULL_WINDOW_ROWS) {
+                    continue;
+                }
+            }
             if ASCEND_IS_AIV {
                 vectorBlock.SetInt8SelectionPrepared(false);
             }
@@ -771,27 +959,7 @@ __aicore__ inline __attribute__((always_inline)) void MixedQuantSparseFlashMlaTq
                 // V1(L-2) has already consumed MM1's head in iteration L-1.
                 // Only AIV0 publishes one32B plan before QK(L) overwrites it.
                 const uint64_t planOffset = static_cast<uint64_t>(loop % dbWorkspaceRatio) * constInfo.mmResUbSize;
-                if ASCEND_IS_AIV {
-                    vectorBlock.PrepareInt8SelectionGeneric(int8Input, planOffset, oriRows, cmpRows);
-                    CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE3>(SYNC_INT8_PLAN_READY);
-                    // Empty queries do not advance loop or consume a V0 credit.
-                    // Wait for AIC to read the reused plan location first.
-                    if (oriRows + cmpRows == 0U) {
-                        CrossCoreWaitFlag(SYNC_INT8_EMPTY_PLAN_READ);
-                    }
-                } else {
-                    CrossCoreWaitFlag(SYNC_INT8_PLAN_READY);
-                    GlobalTensor<uint32_t> plans;
-                    plans.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t*>(mm1ResGm.GetPhyAddr(0)),
-                                          dbWorkspaceRatio * constInfo.mmResUbSize);
-                    auto plan = plans[planOffset];
-                    DataCacheCleanAndInvalid<uint32_t, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_OUT>(plan);
-                    oriRows = plan.GetValue(0);
-                    cmpRows = plan.GetValue(1);
-                    if (oriRows + cmpRows == 0U) {
-                        CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE2>(SYNC_INT8_EMPTY_PLAN_READ);
-                    }
-                }
+                PrepareInt8GenericPlan(planOffset, oriRows, cmpRows);
                 int8Input.UsePreparedSelection(oriRows, cmpRows);
             }
             RunInfo current{}, next{};
@@ -823,151 +991,252 @@ __aicore__ inline __attribute__((always_inline)) void MixedQuantSparseFlashMlaTq
 }
 
 template <typename SAST>
+// Emit one prepared query's tiles through the preload pipeline. Split out of
+// RunInt8FastDrain to keep each function below the cyclomatic threshold.
+__aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::EmitPreparedTiles(
+    uint32_t memberRows, uint32_t oriRows, uint32_t cmpRows, int64_t oriLogicalBegin, int64_t oriLogicalEnd,
+    uint32_t& loop, RunInfo extraInfo[SAS_PRELOAD_TASK_CACHE_SIZE])
+{
+    const auto& p = int8Input.params;
+    // Preserve dynamic counts, zero-side handling and all task fields.
+    // curSInnerLoopTimes intentionally matches the old one-tile
+    // lookahead marker; it is NOT the query's total tile count.
+    const uint32_t tileSize = constInfo.s2BaseSize;
+    const uint32_t oriTileCount = oriRows / tileSize + (oriRows % tileSize != 0U);
+    const uint32_t cmpTileCount = cmpRows / tileSize + (cmpRows % tileSize != 0U);
+    const uint32_t tileCount = oriTileCount + cmpTileCount;
+    for (uint32_t tileIdx = 0U; tileIdx < tileCount; ++tileIdx) {
+        RunInfo current{};
+        int8Input.MakePreparedTile(current, tileIdx, oriTileCount, tileSize);
+        const bool hasNext = tileIdx + 1U < tileCount;
+        current.isLastS2Loop = !hasNext;
+        current.curSInnerLoopTimes = current.s2Idx + (hasNext ? 2U : 1U);
+        if (memberRows > 0U && current.isOriOnly) {
+            FuseGroupTile(current, memberRows, p.heads, oriLogicalBegin);
+        }
+        if (current.isOriOnly) {
+            PlanOriReuse(current, oriLogicalBegin, oriLogicalEnd + memberRows, memberRows + 1U);
+        }
+        if (memberRows > 0U) {
+            // Stamp the head tile so ElewiseCompute masks each
+            // query's own window inside the fused span.
+            current.int8OriBatched = true;
+            current.int8OriBatchRows = memberRows;
+        }
+        int8NextInfo = current;
+        PreloadPipeline(loop, loop, 0, current.s2Idx, extraInfo);
+        ++loop;
+    }
+    int8Input.FinishPreparedTiles(tileCount);
+}
+
+template <typename SAST>
 __aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::ProcessInt8Balance()
 {
     const auto& p = int8Input.params;
-    const bool qualified = !FLASH_DECODE && LAYOUT_T == SAS_LAYOUT::TND && PAGE_ATTENTION && p.heads == 64U &&
-                           p.topk == 512U && p.oriBlockSize == 128U &&
-                           (p.cmpBlockSize == 64U || p.cmpBlockSize == 128U) && p.oriMask == 4U && p.cmpMask == 3U &&
-                           p.winLeft == 127 && p.winRight == 0 && (p.cmpRatio == 1U || p.cmpRatio == 4U) &&
-                           constInfo.s2BaseSize == 512U && constInfo.bmm2ResUbSize == 64U * 512U;
+    bool groupEligible = false;
+    const bool qualified = IsInt8FastDrainShape(p, groupEligible);
     uint32_t resumeBatch = constInfo.bN2Start;
     int64_t resumeQuery = constInfo.gS1Start;
+    bool rampTail = false;
     if (qualified) {
-        bool fallback = false;
-        RunInfo extraInfo[SAS_PRELOAD_TASK_CACHE_SIZE]{};
-        uint32_t loop = 0;
-        if ASCEND_IS_AIC {
-            for (uint32_t i = 0; i < 4; ++i) {
-                CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE2>(3);
-            }
-        }
-        uint32_t endBatch = constInfo.bN2End + (constInfo.gS1End != 0 ? 1U : 0U);
-        for (uint32_t b = constInfo.bN2Start; b < endBatch && b < int8Input.params.batch && !fallback; ++b) {
-            int64_t qEnd = Min(int8Input.QLength(b), int8Input.QStorage(b));
-            if (b == constInfo.bN2End && constInfo.gS1End != 0) {
-                qEnd = Min(qEnd, int64_t(constInfo.gS1End));
-            }
-            for (int64_t s = b == constInfo.bN2Start ? constInfo.gS1Start : 0; s < qEnd; ++s) {
-                int8Input.BeginQuery(b, s);
-                int64_t oriLogicalBegin = 0, oriLogicalEnd = 0;
-                int8Input.GetOriLogicalRange(oriLogicalBegin, oriLogicalEnd);
-                if (oriLogicalEnd - oriLogicalBegin != 128) {
-                    resumeBatch = b;
-                    resumeQuery = s;
-                    fallback = true;
-                    break;
-                }
-                if ASCEND_IS_AIV {
-                    vectorBlock.SetInt8SelectionPrepared(false);
-                }
-                bool canPrepare = int8Input.CanPrepareQuery();
-                if (!canPrepare || loop % 2U != 0U) {
-                    resumeBatch = b;
-                    resumeQuery = s;
-                    fallback = true;
-                    break;
-                }
-                uint32_t oriRows = 0, cmpRows = 0;
-                if (canPrepare) {
-                    // In this two-tile/query experiment, Vec2 only uses accumulation
-                    // slot0. Slot1's first128B hold two 64B plan slots, not QK data.
-                    uint64_t planOffset =
-                        constInfo.bmm2ResUbSize + static_cast<uint64_t>(loop % dbWorkspaceRatio) * 16U;
-                    if ASCEND_IS_AIV {
-                        vectorBlock.PrepareInt8Selection(int8Input, planOffset, oriRows, cmpRows);
-                        CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE3>(SYNC_INT8_PLAN_READY);
-                        // Empty queries do not advance the ring; wait until Cube has
-                        // read their counts before the next query reuses this slot.
-                        if (oriRows + cmpRows == 0U) {
-                            CrossCoreWaitFlag(SYNC_INT8_EMPTY_PLAN_READ);
-                        }
-                    } else {
-                        CrossCoreWaitFlag(SYNC_INT8_PLAN_READY);
-                        auto plan = vec2ResGm[planOffset];
-                        DataCacheCleanAndInvalid<float, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_OUT>(plan);
-                        oriRows = static_cast<uint32_t>(static_cast<int32_t>(plan.GetValue(0)));
-                        cmpRows = static_cast<uint32_t>(static_cast<int32_t>(plan.GetValue(1)));
-                        if (oriRows + cmpRows == 0U) {
-                            CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE2>(SYNC_INT8_EMPTY_PLAN_READ);
-                        }
-                    }
-                    if (oriRows != 128U || cmpRows != 512U) {
-                        resumeBatch = b;
-                        resumeQuery = s;
-                        fallback = true;
-                        break;
-                    }
-                    int8Input.UsePreparedSelection(oriRows, cmpRows);
-                }
-                if (canPrepare) {
-                    // Preserve dynamic counts, zero-side handling and all task fields.
-                    // curSInnerLoopTimes intentionally matches the old one-tile
-                    // lookahead marker; it is NOT the query's total tile count.
-                    const uint32_t tileSize = constInfo.s2BaseSize;
-                    const uint32_t oriTileCount = oriRows / tileSize + (oriRows % tileSize != 0U);
-                    const uint32_t cmpTileCount = cmpRows / tileSize + (cmpRows % tileSize != 0U);
-                    const uint32_t tileCount = oriTileCount + cmpTileCount;
-                    for (uint32_t tileIdx = 0U; tileIdx < tileCount; ++tileIdx) {
-                        RunInfo current{};
-                        int8Input.MakePreparedTile(current, tileIdx, oriTileCount, tileSize);
-                        const bool hasNext = tileIdx + 1U < tileCount;
-                        current.isLastS2Loop = !hasNext;
-                        current.curSInnerLoopTimes = current.s2Idx + (hasNext ? 2U : 1U);
-                        if (current.isOriOnly) {
-                            PlanOriReuse(current, oriLogicalBegin, oriLogicalEnd);
-                        }
-                        int8NextInfo = current;
-                        PreloadPipeline(loop, loop, 0, current.s2Idx, extraInfo);
-                        ++loop;
-                    }
-                    int8Input.FinishPreparedTiles(tileCount);
-                } else {
-                    RunInfo current{}, next{};
-                    bool valid = int8Input.NextTile(current, constInfo.s2BaseSize);
-                    while (valid) {
-                        // One-tile lookahead preserves the existing online-softmax
-                        // first/last semantics even when selected indices are invalid.
-                        bool hasNext = int8Input.NextTile(next, constInfo.s2BaseSize);
-                        current.isLastS2Loop = !hasNext;
-                        current.curSInnerLoopTimes = current.s2Idx + (hasNext ? 2U : 1U);
-                        if (current.isOriOnly) {
-                            PlanOriReuse(current, oriLogicalBegin, oriLogicalEnd);
-                        }
-                        int8NextInfo = current;
-                        PreloadPipeline(loop, loop, 0, current.s2Idx, extraInfo);
-                        ++loop;
-                        current = next;
-                        valid = hasNext;
-                    }
-                }
-            }
-        }
-        int8NextInfo = {};
-        for (uint32_t flush = 0; flush < PRELOAD_NUM; ++flush) {
-            PreloadPipeline(loop, loop, 0, 0, extraInfo);
-            ++loop;
-        }
-        if ASCEND_IS_AIV {
-            for (uint32_t i = 0; i < 4; ++i) {
-                CrossCoreWaitFlag(3);
-            }
-        }
-        if (!fallback) {
+        // Fully drained (every query served by the fast path): done — replaying
+        // the whole range through the generic tail would just redo finished work.
+        if (RunInt8FastDrain(groupEligible, resumeBatch, resumeQuery, rampTail)) {
             return;
         }
-        // The original fast drain above consumed all four credits, even if
-        // the first query failed. Join both AIVs before generic seeds again.
-        if ASCEND_IS_AIV {
-            CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE3>(SYNC_INT8_FAST_DRAINED);
-        } else {
-            CrossCoreWaitFlag(SYNC_INT8_FAST_DRAINED);
-        }
-        oriCacheValid = false;
     }
-    // One fallback call site keeps generic code from being duplicated at
-    // each dynamic eligibility check. Actual failed query is retried here.
-    ProcessInt8GenericTail(resumeBatch, resumeQuery);
+    // One call site keeps the generic tail a single inlined copy: ramp-only
+    // replay and dynamic fallback both resume from the recorded point, and
+    // the rampOnly filter skips full-window queries already produced by the
+    // fast drain. The failed query and every remaining one are retried here
+    // (fast-path outputs are recomputed idempotently, which the bf16 path
+    // has always accepted on dynamic fallback).
+    ProcessInt8GenericTail(resumeBatch, resumeQuery, rampTail);
+}
+
+// Fast-drain one query: ramp skip, prepared-plan build and tile emission.
+// Split out of RunInt8FastDrain to keep each function below the cyclomatic
+// threshold. memberRows is the fused head-query count for batched emission;
+// rampSkip marks a narrow-window query deferred to the ramp tail; fallback
+// marks a query the fast path cannot serve (the whole drain then resumes
+// into the generic tail).
+template <typename SAST>
+__aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::ProcessOneInt8Query(
+    bool groupEligible, uint32_t b, int64_t s, int64_t qEnd, uint32_t& loop,
+    RunInfo extraInfo[SAS_PRELOAD_TASK_CACHE_SIZE], uint32_t& memberRowsOut, bool& rampSkip, bool& fallback)
+{
+    const auto& p = int8Input.params;
+    rampSkip = false;
+    fallback = false;
+    memberRowsOut = 0U;
+    int8Input.BeginQuery(b, s);
+    int64_t oriLogicalBegin = 0, oriLogicalEnd = 0;
+    int8Input.GetOriLogicalRange(oriLogicalBegin, oriLogicalEnd);
+    // Ramp skipping pays off only for pure SWA, where a full
+    // 128-row window means one short ori-only tile per query.
+    // CSA queries (cmp512+ori128, two tiles) lose more on the
+    // extra drain handshake than ramp skipping saves, so they
+    // keep the original whole-drain fallback.
+    if (groupEligible && oriLogicalEnd - oriLogicalBegin != SWA_FULL_WINDOW_ROWS) {
+        rampSkip = true;
+        return;
+    }
+    if (oriLogicalEnd - oriLogicalBegin != SWA_FULL_WINDOW_ROWS) {
+        fallback = true;
+        return;
+    }
+    if ASCEND_IS_AIV {
+        vectorBlock.SetInt8SelectionPrepared(false);
+    }
+    bool canPrepare = int8Input.CanPrepareQuery();
+    // CSA (cmp512 + ori128) emits two tiles per query, so its loop
+    // count is even and loop stays 2-aligned. Pure SWA — heads64
+    // included — emits one tile per query (window 128 rows < one
+    // 512-row tile), so loop parity alternates per query. The
+    // ping-pong plan slot (loop%2) stays exclusive either way:
+    // each query publishes exactly one plan before Cube reads it,
+    // and empty queries handshake before the slot is reused.
+    const bool loopAligned = int8Input.HasCmpKv() ? loop % 2U == 0U : true;
+    if (!canPrepare || !loopAligned) {
+        fallback = true;
+        return;
+    }
+    uint32_t oriRows = 0, cmpRows = 0;
+    const uint32_t memberRows = ComputeMemberRows(p, groupEligible, qEnd, s, oriLogicalEnd);
+    // In this two-tile/query experiment, Vec2 only uses accumulation
+    // slot0. Slot1's first128B hold two 64B plan slots, not QK data.
+    uint64_t planOffset = constInfo.bmm2ResUbSize + static_cast<uint64_t>(loop % dbWorkspaceRatio) * 16U;
+    bool spanOk = PrepareInt8FastDrainPlan(planOffset, memberRows, oriRows, cmpRows);
+    // CSA: full ori128+cmp512. Pure SWA: ori128 and no cmp rows.
+    const bool countsOk =
+        int8Input.HasCmpKv() ? (oriRows == 128U && cmpRows == 512U) : (oriRows == 128U && cmpRows == 0U);
+    if (!countsOk || (memberRows > 0U && !spanOk)) {
+        fallback = true;
+        return;
+    }
+    int8Input.UsePreparedSelection(oriRows, cmpRows);
+    EmitPreparedTiles(memberRows, oriRows, cmpRows, oriLogicalBegin, oriLogicalEnd, loop, extraInfo);
+    memberRowsOut = memberRows;
+}
+
+template <typename SAST>
+// Publish the four fast-drain seed credits that keep the preload pipeline
+// full before the first query is processed. Split out of RunInt8FastDrain to
+// keep each function below the cyclomatic threshold.
+__aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::SeedInt8FastDrainCredits()
+{
+    if ASCEND_IS_AIC {
+        for (uint32_t i = 0; i < 4; ++i) {
+            CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE2>(3);
+        }
+    }
+}
+
+template <typename SAST>
+// Drain the preload pipeline after the last query and wait for the in-flight
+// tiles to complete. Split out of RunInt8FastDrain to keep each function
+// below the cyclomatic threshold.
+__aicore__ inline void MixedQuantSparseFlashMlaTqCsaKernel<SAST>::FlushInt8FastDrainPipeline(
+    uint32_t& loop, RunInfo extraInfo[SAS_PRELOAD_TASK_CACHE_SIZE])
+{
+    int8NextInfo = {};
+    for (uint32_t flush = 0; flush < PRELOAD_NUM; ++flush) {
+        PreloadPipeline(loop, loop, 0, 0, extraInfo);
+        ++loop;
+    }
+    if ASCEND_IS_AIV {
+        for (uint32_t i = 0; i < 4; ++i) {
+            CrossCoreWaitFlag(3);
+        }
+    }
+}
+
+template <typename SAST>
+// The qualified fast-drain main loop: drive every full-window query through
+// the prepared-plan pipeline, record the ramp range for the generic tail, and
+// bail out to a dynamic fallback on the first query that cannot run on the
+// fast path. Returns true when every query was served by the fast path (the
+// caller skips the generic tail entirely); false when the recorded resume
+// point / ramp range must still be replayed. Split out of ProcessInt8Balance
+// to keep each function below the cyclomatic threshold.
+__aicore__ inline bool MixedQuantSparseFlashMlaTqCsaKernel<SAST>::RunInt8FastDrain(bool groupEligible,
+                                                                                   uint32_t& resumeBatch,
+                                                                                   int64_t& resumeQuery, bool& rampTail)
+{
+    const auto& p = int8Input.params;
+    bool fallback = false;
+    // Prefill ramp queries (window narrower than one ori page) cannot use
+    // the ori-cache ring, but each still needs its attention output.
+    // Skip them here instead of abandoning the whole fast drain; the
+    // generic tail below replays only this skipped range. Queries with a
+    // full 128-row window (decode/append patterns) keep the exact
+    // original schedule; a skipped query consumes no V0 credit on either
+    // side, so the 4-credit join balance is unchanged.
+    uint32_t rampBatch = constInfo.bN2Start;
+    int64_t rampQuery = constInfo.gS1Start;
+    bool hasRamp = false;
+    RunInfo extraInfo[SAS_PRELOAD_TASK_CACHE_SIZE]{};
+    uint32_t loop = 0;
+    SeedInt8FastDrainCredits();
+    uint32_t endBatch = constInfo.bN2End + (constInfo.gS1End != 0 ? 1U : 0U);
+    for (uint32_t b = constInfo.bN2Start; b < endBatch && b < int8Input.params.batch && !fallback; ++b) {
+        int64_t qEnd = Min(int8Input.QLength(b), int8Input.QStorage(b));
+        if (b == constInfo.bN2End && constInfo.gS1End != 0) {
+            qEnd = Min(qEnd, int64_t(constInfo.gS1End));
+        }
+        for (int64_t s = b == constInfo.bN2Start ? constInfo.gS1Start : 0; s < qEnd; ++s) {
+            bool rampSkip = false;
+            uint32_t memberRows = 0U;
+            ProcessOneInt8Query(groupEligible, b, s, qEnd, loop, extraInfo, memberRows, rampSkip, fallback);
+            if (rampSkip) {
+                if (!hasRamp) {
+                    rampBatch = b;
+                    rampQuery = s;
+                    hasRamp = true;
+                }
+                continue;
+            }
+            if (fallback) {
+                resumeBatch = b;
+                resumeQuery = s;
+                break;
+            }
+            // The fused head tile already covers every member query;
+            // their per-query replay tiles are gone.
+            s += static_cast<int64_t>(memberRows);
+        }
+    }
+    FlushInt8FastDrainPipeline(loop, extraInfo);
+    // No fast-path work and no fallback: every window was a full page.
+    if (!fallback && !hasRamp) {
+        return true;
+    }
+    // The fast drain above consumed all four credits (fallback may have
+    // stopped early, but the seeds were still issued). Join both AIVs
+    // before the generic tail seeds again. The generic seed flags are
+    // unconditional, so this join is required on every drain-to-tail
+    // transition, with or without a fallback.
+    if ASCEND_IS_AIV {
+        CrossCoreSetFlag<ConstInfo::SAS_SYNC_MODE2, PIPE_MTE3>(SYNC_INT8_FAST_DRAINED);
+    } else {
+        CrossCoreWaitFlag(SYNC_INT8_FAST_DRAINED);
+    }
+    oriCacheValid = false;
+    if (hasRamp) {
+        // Ramp-only tail: replay just the skipped narrow-window queries,
+        // keeping the full-128 fast-path outputs untouched. Starting from
+        // the ramp with the same single generic-tail body keeps the call
+        // site count (and thus the inlined copy) identical to upstream.
+        // On dynamic fallback the fast drain may have stopped before the
+        // full-window queries: replay from the ramp too and let the
+        // tail handle everything after it (rampOnly off), so skipped
+        // narrow queries are never left with their initialized output.
+        resumeBatch = rampBatch;
+        resumeQuery = rampQuery;
+    }
+    rampTail = hasRamp && !fallback;
+    return false;
 }
 
 template <typename SAST>

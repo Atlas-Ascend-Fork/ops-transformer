@@ -247,6 +247,10 @@ struct RunInfo {
     uint32_t oriReuseRows = 0U;
     int64_t int8Start = 0; // Raw candidate range for a compacted INT8 tile.
     int64_t int8End = 0;
+    // Batched pure-SWA ori decode: rows of this query already appended to the
+    // ring by the group-head append-ahead, so this tile skips decoding them.
+    bool int8OriBatched = false;
+    uint32_t int8OriBatchRows = 0U;
 };
 
 struct ConstInfo {

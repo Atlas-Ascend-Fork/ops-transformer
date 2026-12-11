@@ -727,6 +727,10 @@ __aicore__ inline void SparseFlashMlaCsaKernel<CubeBlockType, VecBlockType>::Pro
     uint32_t s2EndIdx = metadataGm.GetValue(GetAttrAbsIndex(aicIdx, FA_S2_END_INDEX));
     this->s2MetaEndIdx = s2EndIdx;
 
+    if (bN2StartIdx == bN2EndIdx && gS1StartIdx == nextGs1Idx && s2StartIdx == s2EndIdx) {
+        return;
+    }
+
     if (nextGs1Idx != 0 || s2EndIdx != 0) {
         bN2EndIdx++;
     }
