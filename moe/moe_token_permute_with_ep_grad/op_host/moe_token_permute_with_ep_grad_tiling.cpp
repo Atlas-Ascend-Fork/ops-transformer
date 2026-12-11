@@ -31,9 +31,7 @@ static inline ge::graphStatus GetTopKAttr(const gert::TilingContext* context, in
 {
     auto attrPtr = context->GetAttrs();
     OP_CHECK_IF(attrPtr == nullptr,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                    context->GetNodeName(), "attrPtr",
-                    "Required attrPtr metadata is null; context->GetAttrs() must provide a valid object."),
+                OP_LOGE(context, "MoeTokenPermuteWithEpGrad tiling attribute storage is unavailable."),
                 return ge::GRAPH_FAILED);
     const int64_t* topKPtr = attrPtr->GetAttrPointer<int64_t>(UNPERMUTE_WITH_EP_ARRT_TOPK);
     OP_CHECK_IF(topKPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "num_topk"),
@@ -123,21 +121,21 @@ static inline ge::graphStatus MoeTokenUnpermuteWithEpInputParamCheck(const gert:
         return ge::GRAPH_FAILED;
     }
 
-    OP_CHECK_IF(inputTopK < 1,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(nodeName, "num_topk", "input num TopK cannot less than 1."),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(inputTopK > 512,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(nodeName, "num_topk", "topK cannot larger than 512."),
+    constexpr int64_t maxTopK = 512;
+    OP_CHECK_IF(inputTopK < 1 || inputTopK > maxTopK,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "num_topk", std::to_string(inputTopK),
+                                                      "Expected a value in [1, " + std::to_string(maxTopK) + "]"),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(tokensShape == nullptr || indicesShape == nullptr || dataTensor0 == nullptr || dataTensor1 == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(nodeName),
                                                          "tokensShape, indicesShape, dataTensor0, dataTensor1",
                                                          "permutedTokens or sortedIndices is nullptr."),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF(tokensShape->GetStorageShape().GetDimNum() != 2,
-                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(nodeName, "permuted_tokens",
-                                                         std::to_string(tokensShape->GetStorageShape().GetDimNum()),
-                                                         "permuted_tokens must be 2D"),
+    const size_t tokensRank = tokensShape->GetStorageShape().GetDimNum();
+    OP_CHECK_IF(tokensRank != 2,
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                    nodeName, isUnpermute ? "permuted_tokens" : "permuted_tokens_output_grad",
+                    std::to_string(tokensRank), "Expected a 2D tensor"),
                 return ge::GRAPH_FAILED);
     if (!isUnpermute && tokensShape->GetStorageShape().GetDim(1) <= 0) {
         OP_LOGW(nodeName,
@@ -161,7 +159,8 @@ static inline ge::graphStatus MoeTokenUnpermuteWithEpInputParamCheck(const gert:
                                                          "sorted_indices length must be a multiple of num_topk."),
                 return ge::GRAPH_FAILED);
     auto attrPtr = context->GetAttrs();
-    OP_CHECK_IF(attrPtr == nullptr, OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(nodeName, "attrPtr", "attrPtr is null."),
+    OP_CHECK_IF(attrPtr == nullptr,
+                OP_LOGE(context, "MoeTokenPermuteWithEpGrad tiling attribute storage is unavailable."),
                 return ge::GRAPH_FAILED);
     const bool* paddedModePtr = attrPtr->GetAttrPointer<bool>(2);
     OP_CHECK_IF(paddedModePtr != nullptr && *paddedModePtr,
@@ -191,9 +190,6 @@ static inline ge::graphStatus MoeTokenUnpermuteWithEpInputParamCheck(const gert:
                             nodeName, "permuted_tokens, probs",
                             "permutedTokens's dim(0) is not equal to probs's dim(0) * probs's dim(1)."),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(topK > 512,
-                        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(nodeName, "num_topk", "topK can not larger than 512."),
-                        return ge::GRAPH_FAILED);
         } else {
             OP_CHECK_IF(probsDimNum != 1,
                         OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
@@ -209,10 +205,20 @@ static inline ge::graphStatus MoeTokenUnpermuteWithEpInputParamCheck(const gert:
 static inline ge::graphStatus Init(const gert::TilingContext* context, const int64_t topK,
                                    MoeTokenUnpermuteWithEpParam& param, const bool isUnpermute)
 {
-    auto ascendPlaform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
-    param.core.maxCoreNum = static_cast<int64_t>(ascendPlaform.GetCoreNumAiv());
-    uint64_t maxCoreMemory;
-    ascendPlaform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, maxCoreMemory);
+    auto platformInfo = context->GetPlatformInfo();
+    OP_CHECK_IF(platformInfo == nullptr,
+                OP_LOGE(context, "MoeTokenPermuteWithEpGrad tiling platform information is unavailable."),
+                return ge::GRAPH_FAILED);
+    auto ascendPlatform = platform_ascendc::PlatformAscendC(platformInfo);
+    param.core.maxCoreNum = static_cast<int64_t>(ascendPlatform.GetCoreNumAiv());
+    uint64_t maxCoreMemory = 0;
+    ascendPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, maxCoreMemory);
+    OP_CHECK_IF(param.core.maxCoreNum == 0 || maxCoreMemory == 0,
+                OP_LOGE(context,
+                        "MoeTokenPermuteWithEpGrad requires positive platform AIV and UB sizes. Got %ld "
+                        "AIV cores and %lu UB bytes.",
+                        param.core.maxCoreNum, maxCoreMemory),
+                return ge::GRAPH_FAILED);
     param.core.maxCoreMemory = static_cast<int64_t>(maxCoreMemory);
 
     const gert::StorageShape* tokensShape = context->GetInputShape(UNPERMUTE_WITH_EP_INPUT_TOKENS);
@@ -234,8 +240,9 @@ static inline ge::graphStatus Init(const gert::TilingContext* context, const int
     if (rangePtr != nullptr) {
         rangeProvided = true;
         OP_CHECK_IF(rangePtr->GetSize() != RANGE_SIZE,
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "range",
-                                                             "the size of range only support 2"),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        context->GetNodeName(), "range length", std::to_string(rangePtr->GetSize()),
+                        "Expected exactly " + std::to_string(RANGE_SIZE) + " entries"),
                     return ge::GRAPH_FAILED);
         const int64_t* rangeList = reinterpret_cast<const int64_t*>(rangePtr->GetData());
         param.input.start = rangeList[0];
@@ -367,14 +374,14 @@ static inline void TilingToken(MoeTokenUnpermuteWithEpParam& param)
     0表示probs为None，
     1 2 3 表示 DT_FLOAT DT_FLOAT16 DT_BF16
  */
-static inline void SetTilingKey(const gert::TilingContext* context, const bool isUnpermute,
-                                MoeTokenUnpermuteWithEpParam& param)
+static inline ge::graphStatus SetTilingKey(const gert::TilingContext* context, const bool isUnpermute,
+                                           MoeTokenUnpermuteWithEpParam& param)
 {
     if (param.input.haveProbs) {
         // 存在probs
         if (isUnpermute == true) {
             // 在unpermute的条件下
-            int64_t dataTensor2Type = context->GetInputTensor(2)->GetDataType();
+            const auto dataTensor2Type = context->GetInputTensor(2)->GetDataType();
             if (dataTensor2Type == ge::DT_FLOAT) {
                 param.core.tilingKey = TILINGKEY_FLOAT;
             } else if (dataTensor2Type == ge::DT_FLOAT16) {
@@ -382,8 +389,9 @@ static inline void SetTilingKey(const gert::TilingContext* context, const bool i
             } else if (dataTensor2Type == ge::DT_BF16) {
                 param.core.tilingKey = TILINGKEY_BF16;
             } else {
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "probs",
-                                                         "the data type of probs is incorrect");
+                OP_LOGE_FOR_INVALID_DTYPE(context->GetNodeName(), "probs", Ops::Base::ToString(dataTensor2Type),
+                                          "FLOAT32, FLOAT16 or BF16");
+                return ge::GRAPH_FAILED;
             }
         } else {
             // 在permute的条件下
@@ -393,9 +401,10 @@ static inline void SetTilingKey(const gert::TilingContext* context, const bool i
         // 不存在probs
         param.core.tilingKey = 0;
     }
+    return ge::GRAPH_SUCCESS;
 }
 
-static inline void SetTilingData(gert::TilingContext* context, const MoeTokenUnpermuteWithEpParam& param)
+static inline ge::graphStatus SetTilingData(gert::TilingContext* context, const MoeTokenUnpermuteWithEpParam& param)
 {
     MoeTokenPermuteWithEpGradTilingData tilingData;
     tilingData.set_hidden_size(param.input.hiddenSize);
@@ -413,9 +422,23 @@ static inline void SetTilingData(gert::TilingContext* context, const MoeTokenUnp
     tilingData.set_tokens_splited_remain(param.tokenTiling.remain);
     tilingData.set_tokens_splited_num(param.tokenTiling.num);
     tilingData.set_buffer_num(param.core.bufferNum);
-    tilingData.SaveToBuffer(context->GetRawTilingData()->GetData(), context->GetRawTilingData()->GetCapacity());
-    context->GetRawTilingData()->SetDataSize(tilingData.GetDataSize());
-    context->SetBlockDim(param.core.usedCoreNum);
+    auto rawTilingData = context->GetRawTilingData();
+    const auto capacity = rawTilingData == nullptr ? 0U : rawTilingData->GetCapacity();
+    const auto dataSize = tilingData.GetDataSize();
+    OP_CHECK_IF(rawTilingData == nullptr || rawTilingData->GetData() == nullptr || capacity < dataSize,
+                OP_LOGE(context,
+                        "MoeTokenPermuteWithEpGrad tiling storage is unavailable or too small. "
+                        "Capacity=%zu bytes, required=%zu bytes.",
+                        capacity, dataSize),
+                return ge::GRAPH_FAILED);
+    tilingData.SaveToBuffer(rawTilingData->GetData(), capacity);
+    rawTilingData->SetDataSize(dataSize);
+    const auto status = context->SetBlockDim(param.core.usedCoreNum);
+    if (status != ge::GRAPH_SUCCESS) {
+        OP_LOGE(context, "MoeTokenPermuteWithEpGrad SetBlockDim failed. Requested blockDim=%ld, status=%u.",
+                param.core.usedCoreNum, status);
+    }
+    return status;
 }
 
 static inline void DebugPrint(const gert::TilingContext* context, const MoeTokenUnpermuteWithEpParam& param)
@@ -466,27 +489,35 @@ ge::graphStatus PermuteWithEpGradTilingCompute(gert::TilingContext* context, con
     if (Init(context, topK, param, isUnpermute) == ge::GRAPH_FAILED) {
         return ge::GRAPH_FAILED;
     }
+    if (SetTilingKey(context, isUnpermute, param) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
     SetCoreNum(param);
     TilingHiddenSize(param);
     SetBufferNum(param);
     ComputeRemainMemerySpace(param);
     TilingToken(param);
-    SetTilingKey(context, isUnpermute, param);
-    SetTilingData(context, param);
+    const auto tilingStatus = SetTilingData(context, param);
+    if (tilingStatus != ge::GRAPH_SUCCESS) {
+        return tilingStatus;
+    }
     DebugPrint(context, param);
 
     // 框架要求必须无条件分配系统 workspace(库内部原子操作等使用), 否则运行时 kernel 启动缺参会触发 VEC_ERROR
     const auto ascendcPlatform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
     size_t* workSpaces = context->GetWorkspaceSizes(1);
     OP_CHECK_IF(workSpaces == nullptr,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                    context->GetNodeName(), "workSpaces",
-                    "Required workSpaces metadata is null; context->GetWorkspaceSizes(1) must provide a valid object."),
+                OP_LOGE(context, "MoeTokenPermuteWithEpGrad tiling workspace size slot 0 is unavailable."),
                 return ge::GRAPH_FAILED);
     workSpaces[0] = ascendcPlatform.GetLibApiWorkSpaceSize();
     OP_LOGD(context->GetNodeName(), "system workspace size is %zu", workSpaces[0]);
 
-    return context->SetTilingKey(param.core.tilingKey);
+    const auto status = context->SetTilingKey(param.core.tilingKey);
+    if (status != ge::GRAPH_SUCCESS) {
+        OP_LOGE(context, "MoeTokenPermuteWithEpGrad SetTilingKey failed. Requested tilingKey=%ld, status=%u.",
+                param.core.tilingKey, status);
+    }
+    return status;
 }
 
 static ge::graphStatus Tiling4MoeTokenPermuteWithEpGrad(gert::TilingContext* context)

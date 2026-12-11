@@ -95,7 +95,7 @@ static aclnnStatus CheckDtypeValid(const aclTensor* keyCache, const aclTensor* v
     auto keyCacheDtype = keyCache->GetDataType();
     auto keyRefDtype = keyRef->GetDataType();
     if (keyCacheDtype != keyRefDtype) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "The data type of keyCache[%s] and keyRef[%s] are not equal.",
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "keyCache and keyRef must have the same dtype, but got %s and %s.",
                 op::ToString(DataType(keyCacheDtype)).GetString(), op::ToString(DataType(keyRefDtype)).GetString());
         return ACLNN_ERR_PARAM_INVALID;
     }
@@ -103,7 +103,7 @@ static aclnnStatus CheckDtypeValid(const aclTensor* keyCache, const aclTensor* v
     auto valueCacheDtype = valueCache->GetDataType();
     auto valueRefDtype = valueRef->GetDataType();
     if (valueCacheDtype != valueRefDtype) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "The data type of valueCache[%s] and valueRef[%s] are not equal.",
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "valueCache and valueRef must have the same dtype, but got %s and %s.",
                 op::ToString(DataType(valueCacheDtype)).GetString(), op::ToString(DataType(valueRefDtype)).GetString());
         return ACLNN_ERR_PARAM_INVALID;
     }

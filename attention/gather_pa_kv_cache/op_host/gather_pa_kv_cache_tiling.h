@@ -191,8 +191,9 @@ private:
     gert::Stride keyOutStride_;
     gert::Stride valueOutStride_;
 
-    ge::graphStatus GetContiguousTensorInfo(gert::Shape& shape, gert::Stride& stride, size_t idx);
-    ge::graphStatus GetTensorInfo(gert::Shape& shape, gert::Stride& stride, size_t idx);
+    ge::graphStatus GetContiguousTensorInfo(gert::Shape& shape, gert::Stride& stride, size_t idx,
+                                            const char* inputName);
+    ge::graphStatus GetTensorInfo(gert::Shape& shape, gert::Stride& stride, size_t idx, const char* inputName);
 
     bool isKCacheContiguous_ = true;
     bool isVCacheContiguous_ = true;

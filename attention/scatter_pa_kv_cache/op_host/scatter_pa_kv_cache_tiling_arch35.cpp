@@ -89,20 +89,19 @@ ge::graphStatus ScatterPaKvCacheTiling::DoLibApiTiling()
 ge::graphStatus ScatterPaKvCacheTiling::GetPlatformInfo()
 {
     auto platformInfo = context_->GetPlatformInfo();
-    OP_CHECK_IF(platformInfo == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "platformInfo"),
+    OP_CHECK_IF(platformInfo == nullptr, OP_LOGE(context_, "ScatterPaKvCache platform information is unavailable."),
                 return ge::GRAPH_FAILED);
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     socVersion_ = ascendcPlatform.GetSocVersion();
     totalCoreNum_ = ascendcPlatform.GetCoreNumAiv();
     if (totalCoreNum_ == 0) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "totalCoreNum", "0",
-                                              "totalCoreNum must be greater than 0");
+        OP_LOGE(context_, "Expected a positive platform AIV core count, but got 0.");
         return ge::GRAPH_FAILED;
     }
     uint64_t ubSize = 0;
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
     if (ubSize == static_cast<uint64_t>(0)) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "ubSize", "0", "ubSize must be greater than 0");
+        OP_LOGE(context_, "Expected a positive platform UB size, but got 0 bytes.");
         return ge::GRAPH_FAILED;
     }
     ubSize_ = static_cast<int64_t>(ubSize);
@@ -536,7 +535,7 @@ ge::graphStatus ScatterPaKvCacheTiling::TemplateRope()
          inputDtype_ == Ops::Transformer::DT_HIFLOAT4)) {
         OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
             context_->GetNodeName(), "input", ge::TypeUtils::DataTypeToSerialString(inputDtype_).c_str(),
-            "input dtype not support in rope compression when single input and output");
+            "This dtype is unsupported for Rope compression in single-input, single-output mode");
         return ge::GRAPH_FAILED;
     }
     if (CheckDimValid() != ge::GRAPH_SUCCESS) {
@@ -597,7 +596,7 @@ ge::graphStatus ScatterPaKvCacheTiling::TemplateOmni()
          inputDtype_ == Ops::Transformer::DT_HIFLOAT4)) {
         OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
             context_->GetNodeName(), "input", ge::TypeUtils::DataTypeToSerialString(inputDtype_).c_str(),
-            "TemplateOmni input dtype not support in rope compression when single input and output");
+            "This dtype is unsupported for Omni compression in single-input, single-output mode");
         return ge::GRAPH_FAILED;
     }
     if (CheckDimValid() != ge::GRAPH_SUCCESS) {
@@ -649,7 +648,7 @@ ge::graphStatus ScatterPaKvCacheTiling::TemplateAlibi()
          inputDtype_ == Ops::Transformer::DT_HIFLOAT4)) {
         OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
             context_->GetNodeName(), "input", ge::TypeUtils::DataTypeToSerialString(inputDtype_).c_str(),
-            "input dtype not support in alibi compression when single input and output");
+            "This dtype is unsupported for Alibi compression in single-input, single-output mode");
         return ge::GRAPH_FAILED;
     }
     if (CheckDimValid() != ge::GRAPH_SUCCESS) {
@@ -1143,13 +1142,13 @@ ge::graphStatus ScatterPaKvCacheTiling::GetTemplateType(int64_t inputKeyDimNum)
                 return ge::GRAPH_FAILED;
             }
         } else {
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "scatterMode", scatterMode,
-                                                  "scatterMode only support None, Rope, Alibi, Omni, Nct");
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "scatter_mode", scatterMode,
+                                                  "Expected None, Rope, Alibi, Omni, Nct or an empty scatter mode");
             return ge::GRAPH_FAILED;
         }
     } else {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "cacheMode", cacheMode,
-                                              "cacheMode only support None, Norm or PA_NZ");
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "cache_mode", cacheMode,
+                                              "Expected Norm, PA_NZ or an empty cache mode");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -1260,7 +1259,7 @@ ge::graphStatus ScatterPaKvCacheTiling::GetShapeAttrsInfo()
 {
     SetInputPos();
     auto platformInfo = context_->GetPlatformInfo();
-    OP_CHECK_IF(platformInfo == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "platformInfo"),
+    OP_CHECK_IF(platformInfo == nullptr, OP_LOGE(context_, "ScatterPaKvCache platform information is unavailable."),
                 return ge::GRAPH_FAILED);
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     isAscend96_ =
@@ -1453,7 +1452,10 @@ ge::graphStatus ScatterPaKvCacheTiling::PostTiling()
                 return ge::GRAPH_FAILED);
     workspaces[0] = workspaceSize_;
 
-    context_->SetBlockDim(usedCoreNum_);
+    if (const auto status = context_->SetBlockDim(usedCoreNum_); status != ge::GRAPH_SUCCESS) {
+        OP_LOGE(context_, "SetBlockDim(%u) failed with status %u.", static_cast<unsigned int>(usedCoreNum_), status);
+        return status;
+    }
     tilingData_.set_usedCoreNum(usedCoreNum_);
     tilingData_.set_blockFactor(blockFactor_);
     tilingData_.set_tailBlockFactor(tailBlockFactor_);

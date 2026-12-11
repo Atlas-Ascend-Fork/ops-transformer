@@ -191,7 +191,7 @@ static ge::graphStatus InferShape4GatherPaKvCache(gert::InferShapeContext* conte
     } else if (strcmp(mode, "PA_NZ") == 0) {
         return InferShape4GatherPaKvCacheNz(context);
     }
-    OP_LOGD(context, "The Input Format Only Support ND and NZ!.");
+    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "cache_mode", mode, "Expected Norm or PA_NZ");
     return ge::GRAPH_FAILED;
 }
 

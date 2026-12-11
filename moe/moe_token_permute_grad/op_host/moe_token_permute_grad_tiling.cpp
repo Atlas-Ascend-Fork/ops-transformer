@@ -279,7 +279,11 @@ static inline ge::graphStatus SetTilingData(gert::TilingContext* context, const 
     tilingData.set_buffer_num(param.core.bufferNum);
     tilingData.SaveToBuffer(rawTilingData->GetData(), rawTilingData->GetCapacity());
     rawTilingData->SetDataSize(tilingData.GetDataSize());
-    context->SetBlockDim(param.core.usedCoreNum);
+    if (const auto status = context->SetBlockDim(param.core.usedCoreNum); status != ge::GRAPH_SUCCESS) {
+        OP_LOGE(context, "SetBlockDim(%u) failed with status %u.", static_cast<unsigned int>(param.core.usedCoreNum),
+                status);
+        return status;
+    }
     return ge::GRAPH_SUCCESS;
 }
 
