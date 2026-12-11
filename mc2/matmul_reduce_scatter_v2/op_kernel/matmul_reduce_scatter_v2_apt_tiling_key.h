@@ -17,9 +17,6 @@
 #define __OP_KERNEL_MATMUL_REDUCE_SCATTER_V2_APT_TILING_KEY_H__
 
 #include "ascendc/host_api/tiling/template_argument.h"
-#if __has_include("version/asc_devkit_version.h")
-#include "version/asc_devkit_version.h"
-#endif
 
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
 #define MMRS_MIX_AIC_TYPE ASCENDC_TPL_MIX_AIC_1_1

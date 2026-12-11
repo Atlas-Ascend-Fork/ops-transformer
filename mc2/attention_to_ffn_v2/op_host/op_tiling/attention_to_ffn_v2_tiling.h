@@ -16,7 +16,6 @@
 #ifndef ATTENTION_TO_FFN_V2_TILING_HOST_H
 #define ATTENTION_TO_FFN_V2_TILING_HOST_H
 
-#include "register/tilingdata_base.h"
 #include "../../../attention_to_ffn/op_host/op_tiling/attention_to_ffn_tiling_base.h"
 
 namespace MC2Tiling {

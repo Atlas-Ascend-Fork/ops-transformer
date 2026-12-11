@@ -32,7 +32,6 @@
 #include "op_host/op_tiling/mc2_tiling_utils.h"
 #include "register/tilingdata_base.h"
 #include "tiling/tiling_api.h"
-#include "mc2_log.h"
 #include "../../op_kernel/ffn_to_attention_v2_tiling.h"
 #include "../../../ffn_to_attention/op_kernel/ffn_to_attention_tiling.h"
 #include "../../../ffn_to_attention/op_host/op_tiling/ffn_to_attention_tiling_base.h"
