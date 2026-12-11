@@ -89,11 +89,29 @@ ge::graphStatus RopeGradRegBaseTilingClassAAndB::ComputeUbFactor()
     // 111d：2 * (2b + 1) * dAlign
     // b1sd：2 * 4 * b * dAlign
     int64_t dSize = Ops::Base::CeilAlign(d_ * GetSizeByDataType(dtype_) / dSplitCoef_, this->blockSize_) * dSplitCoef_;
-    int64_t numOfDAvailable = Ops::Base::FloorDiv(static_cast<int64_t>(aicoreParams_.ubSize), DOUBLE_BUFFER * dSize);
-    OP_CHECK_IF(numOfDAvailable < UB_FACTOR,
-                OP_LOGE(context_, "D is too big to load in ub, ubSize is %ld bytes, loading requires %ld bytes.",
-                        static_cast<int64_t>(aicoreParams_.ubSize), UB_FACTOR * dSize * (ubFactorB_ + 1)),
-                return ge::GRAPH_FAILED);
+    int64_t numOfDAvailable;
+    if (Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_)) {
+        // A5：扣输入队列尾部容量余量（见 RopeGradInputQueueOverheadBytes）；实例数 = gradIn(2) + cos/sin 各 COS_DB
+        int64_t typeSize = GetSizeByDataType(dtype_);
+        int64_t cosDbNum = (layout_ == RopeLayout::NO_BROADCAST) ? DOUBLE_BUFFER : 1;
+        int64_t overheadBytes = RopeGradInputQueueOverheadBytes(d_, dSize / typeSize, typeSize, blockSize_ / typeSize,
+                                                                vLength_ / static_cast<int64_t>(sizeof(float))) *
+                                (DOUBLE_BUFFER + 2 * cosDbNum);
+        numOfDAvailable =
+            Ops::Base::FloorDiv(static_cast<int64_t>(aicoreParams_.ubSize) - overheadBytes, DOUBLE_BUFFER * dSize);
+    } else {
+        // 非 A5：master 算式
+        numOfDAvailable = Ops::Base::FloorDiv(static_cast<int64_t>(aicoreParams_.ubSize), DOUBLE_BUFFER * dSize);
+    }
+    if (numOfDAvailable < UB_FACTOR) {
+        // The failure is caused by the D axis of input dy, so it is reported as a user error with the shape.
+        std::string reasonMsg = "The D axis of input dy is too large to load in UB: loading requires " +
+                                std::to_string(UB_FACTOR * dSize * (ubFactorB_ + 1)) + " bytes, but the UB size is " +
+                                std::to_string(aicoreParams_.ubSize) + " bytes";
+        std::string dyShapeStr = Ops::Base::ToString(dyShape_);
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "dy", dyShapeStr.c_str(), reasonMsg.c_str());
+        return ge::GRAPH_FAILED;
+    }
     if (layout_ == RopeLayout::NO_BROADCAST) {
         numOfDAvailable /= UB_FACTOR;
         ubFactorB_ = std::min(blockFactorB_, numOfDAvailable);
@@ -127,12 +145,12 @@ void RopeGradRegBaseTilingClassAAndB::SetTilingData()
     tilingData_->ropeGradParams.rotaryMode = static_cast<int64_t>(rotaryMode_);
     tilingData_->dCosFlag = dCosFlag_;
 
-    OP_LOGI(context_->GetNodeName(),
+    OP_LOGD(context_->GetNodeName(),
             "RopeGradRegBaseTilingClassAAndB tilingData: "
-            "B is %ld, S is %ld, D is %ld, N is %ld, blockNumB %ld, blockFactorB_ is %ld, "
-            "blockNumS %ld, blockFactorS is %ld, ubFactorS is %ld, ubFactorB is %ld,"
-            "ubLoopNumN is %ld, ubFactorN is %ld, ubTailFactorN is %ld, rotaryMode is %ld, tilingKey is %ld,"
-            "usedCoreNum = %ld.",
+            "B is %ld, S is %ld, D is %ld, N is %ld, blockNumB is %ld, blockFactorB is %ld, "
+            "blockNumS is %ld, blockFactorS is %ld, ubFactorS is %ld, ubFactorB is %ld, "
+            "ubLoopNumN is %ld, ubFactorN is %ld, ubTailFactorN is %ld, rotaryMode is %ld, tilingKey is %lu, "
+            "usedCoreNum is %ld.",
             tilingData_->ropeGradParams.b, tilingData_->ropeGradParams.s, tilingData_->ropeGradParams.d,
             tilingData_->ropeGradParams.n, tilingData_->ropeGradParams.blockNumB,
             tilingData_->ropeGradParams.blockFactorB, tilingData_->ropeGradParams.blockNumS,

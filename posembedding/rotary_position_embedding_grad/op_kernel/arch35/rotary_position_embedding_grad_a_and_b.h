@@ -130,14 +130,19 @@ __aicore__ inline void RotaryPositionEmbeddingGradAAndB<T, IsBoardCast>::InitAll
         }
     }
 
-    this->pipe_->InitBuffer(this->gradInQueue_, DOUBLE_BUFFER, ubFactorB_ * dAlign_ * sizeof(T));
+    // 输入队列容量按访问范围推导（见 grad_common.h 注释）
+    const int64_t extElems = RowMaxLoadEndAllElems<T>(D_, dAlign_);
+    this->pipe_->InitBuffer(this->gradInQueue_, DOUBLE_BUFFER,
+                            InputQueueElems<T>(ubFactorB_, dAlign_, extElems) * sizeof(T));
     this->pipe_->InitBuffer(this->xGradOutQueue_, DOUBLE_BUFFER, ubFactorB_ * dAlign_ * sizeof(T));
     if constexpr (IsBoardCast) {
-        this->pipe_->InitBuffer(this->cosInQueue_, COS_DB_BUFFER, dAlign_ * sizeof(T));
-        this->pipe_->InitBuffer(this->sinInQueue_, COS_DB_BUFFER, dAlign_ * sizeof(T));
+        this->pipe_->InitBuffer(this->cosInQueue_, COS_DB_BUFFER, InputQueueElems<T>(1, dAlign_, extElems) * sizeof(T));
+        this->pipe_->InitBuffer(this->sinInQueue_, COS_DB_BUFFER, InputQueueElems<T>(1, dAlign_, extElems) * sizeof(T));
     } else {
-        this->pipe_->InitBuffer(this->cosInQueue_, COS_DB_BUFFER, ubFactorB_ * dAlign_ * sizeof(T));
-        this->pipe_->InitBuffer(this->sinInQueue_, COS_DB_BUFFER, ubFactorB_ * dAlign_ * sizeof(T));
+        this->pipe_->InitBuffer(this->cosInQueue_, COS_DB_BUFFER,
+                                InputQueueElems<T>(ubFactorB_, dAlign_, extElems) * sizeof(T));
+        this->pipe_->InitBuffer(this->sinInQueue_, COS_DB_BUFFER,
+                                InputQueueElems<T>(ubFactorB_, dAlign_, extElems) * sizeof(T));
     }
 }
 

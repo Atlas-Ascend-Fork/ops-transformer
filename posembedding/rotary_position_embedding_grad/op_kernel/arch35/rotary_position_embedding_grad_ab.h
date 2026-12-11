@@ -75,9 +75,15 @@ __aicore__ inline void RotaryPositionEmbeddingGradAB<T>::Init(GM_ADDR grad, GM_A
     this->xGradOutGm_.SetGlobalBuffer((__gm__ T*)xGradOut + gradOffset);
 
     int64_t bufferSize = tilingData_->dAlign * sizeof(T) * tilingData_->ubFactorBS;
-    pipe_->InitBuffer(gradInQueue_, DB_FLAG, bufferSize * tilingData_->ubFactorN);
-    pipe_->InitBuffer(cosInQueue_, DB_FLAG, bufferSize);
-    pipe_->InitBuffer(sinInQueue_, DB_FLAG, bufferSize);
+    // 输入队列容量按访问范围推导（见 grad_common.h 注释）
+    const int64_t extElems = RowMaxLoadEndAllElems<T>(tilingData_->d, tilingData_->dAlign);
+    int64_t inputBufferSize = InputQueueElems<T>(tilingData_->ubFactorBS, tilingData_->dAlign, extElems) * sizeof(T);
+    pipe_->InitBuffer(gradInQueue_, DB_FLAG,
+                      InputQueueElems<T>(static_cast<int64_t>(tilingData_->ubFactorBS) * tilingData_->ubFactorN,
+                                         tilingData_->dAlign, extElems) *
+                          sizeof(T));
+    pipe_->InitBuffer(cosInQueue_, DB_FLAG, inputBufferSize);
+    pipe_->InitBuffer(sinInQueue_, DB_FLAG, inputBufferSize);
     pipe_->InitBuffer(xGradOutQueue_, DB_FLAG, bufferSize * tilingData_->ubFactorN);
 }
 

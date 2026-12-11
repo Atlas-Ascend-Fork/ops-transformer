@@ -234,3 +234,391 @@ TEST_F(RotaryPositionEmbeddingGradTiling, RotaryPositionEmbeddingGrad_mode_overf
                                               &compileInfo);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
 }
+
+// ===== 负向用例（regbase/950 平台，校验集 CheckShapeRelationA5 + CheckShapeDim）=====
+// rank 不一致（dy 4D vs cos 3D）→ 拒绝
+TEST_F(RotaryPositionEmbeddingGradTiling, reject_rank_mismatch_950)
+{
+    optiling::RotaryPositionEmbeddingGradCompileInfo compileInfo = {};
+    gert::TilingContextPara para("RotaryPositionEmbeddingGrad",
+                                 {
+                                     {{{2, 3, 4, 64}, {2, 3, 4, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{3, 4, 64}, {3, 4, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{3, 4, 64}, {3, 4, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 3, 4, 64}, {2, 3, 4, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {{{2, 3, 4, 64}, {2, 3, 4, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{3, 4, 64}, {3, 4, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{3, 4, 64}, {3, 4, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {"mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                 },
+                                 &compileInfo, "Ascend950", 48, 253952);
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+// cos/sin 不同形 → 拒绝
+TEST_F(RotaryPositionEmbeddingGradTiling, reject_cos_sin_mismatch_950)
+{
+    optiling::RotaryPositionEmbeddingGradCompileInfo compileInfo = {};
+    gert::TilingContextPara para("RotaryPositionEmbeddingGrad",
+                                 {
+                                     {{{2, 3, 4, 64}, {2, 3, 4, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 3, 1, 64}, {1, 3, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 1, 1, 64}, {1, 1, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 3, 4, 64}, {2, 3, 4, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {{{2, 3, 4, 64}, {2, 3, 4, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 3, 1, 64}, {1, 3, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 1, 1, 64}, {1, 1, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {"mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                 },
+                                 &compileInfo, "Ascend950", 48, 253952);
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+// broadcast 越界（cos 非末维既非 1 也不等于 dy）→ 拒绝
+TEST_F(RotaryPositionEmbeddingGradTiling, reject_broadcast_violation_950)
+{
+    optiling::RotaryPositionEmbeddingGradCompileInfo compileInfo = {};
+    gert::TilingContextPara para("RotaryPositionEmbeddingGrad",
+                                 {
+                                     {{{2, 3, 4, 64}, {2, 3, 4, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 2, 1, 64}, {1, 2, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 2, 1, 64}, {1, 2, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 3, 4, 64}, {2, 3, 4, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {{{2, 3, 4, 64}, {2, 3, 4, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 2, 1, 64}, {1, 2, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 2, 1, 64}, {1, 2, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {"mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                 },
+                                 &compileInfo, "Ascend950", 48, 253952);
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+// cos dtype 与 dy 不一致 → 拒绝
+TEST_F(RotaryPositionEmbeddingGradTiling, reject_dtype_mismatch_950)
+{
+    optiling::RotaryPositionEmbeddingGradCompileInfo compileInfo = {};
+    gert::TilingContextPara para("RotaryPositionEmbeddingGrad",
+                                 {
+                                     {{{2, 3, 4, 64}, {2, 3, 4, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 3, 1, 64}, {1, 3, 1, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                     {{{1, 3, 1, 64}, {1, 3, 1, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                     {{{2, 3, 4, 64}, {2, 3, 4, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {{{2, 3, 4, 64}, {2, 3, 4, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 3, 1, 64}, {1, 3, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 3, 1, 64}, {1, 3, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {"mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                 },
+                                 &compileInfo, "Ascend950", 48, 253952);
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+// mode=1 且 D 为奇数 → 拒绝
+TEST_F(RotaryPositionEmbeddingGradTiling, reject_odd_d_mode1_950)
+{
+    optiling::RotaryPositionEmbeddingGradCompileInfo compileInfo = {};
+    gert::TilingContextPara para("RotaryPositionEmbeddingGrad",
+                                 {
+                                     {{{2, 3, 4, 63}, {2, 3, 4, 63}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 3, 1, 63}, {1, 3, 1, 63}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 3, 1, 63}, {1, 3, 1, 63}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 3, 4, 63}, {2, 3, 4, 63}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {{{2, 3, 4, 63}, {2, 3, 4, 63}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 3, 1, 63}, {1, 3, 1, 63}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 3, 1, 63}, {1, 3, 1, 63}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {"mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+                                 },
+                                 &compileInfo, "Ascend950", 48, 253952);
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+// rank=5 越界 → 拒绝
+TEST_F(RotaryPositionEmbeddingGradTiling, reject_rank5_950)
+{
+    optiling::RotaryPositionEmbeddingGradCompileInfo compileInfo = {};
+    gert::TilingContextPara para("RotaryPositionEmbeddingGrad",
+                                 {
+                                     {{{1, 2, 3, 4, 64}, {1, 2, 3, 4, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 1, 3, 1, 64}, {1, 1, 3, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 1, 3, 1, 64}, {1, 1, 3, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 2, 3, 4, 64}, {1, 2, 3, 4, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {{{1, 2, 3, 4, 64}, {1, 2, 3, 4, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 1, 3, 1, 64}, {1, 1, 3, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 1, 3, 1, 64}, {1, 1, 3, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {"mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                 },
+                                 &compileInfo, "Ascend950", 48, 253952);
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+// regbase（Ascend950）四个模板：AAndB / AB / ABA / BA / BAB 及其 UB 超限错误路径
+TEST_F(RotaryPositionEmbeddingGradTiling, regbase_aandb_no_broadcast_950)
+{
+    optiling::RotaryPositionEmbeddingGradCompileInfo compileInfo = {};
+    gert::TilingContextPara para("RotaryPositionEmbeddingGrad",
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {"mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                 },
+                                 &compileInfo, "Ascend950", 48, 253952);
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(para, tilingInfo));
+}
+
+TEST_F(RotaryPositionEmbeddingGradTiling, regbase_aandb_broadcast_bsn_950)
+{
+    optiling::RotaryPositionEmbeddingGradCompileInfo compileInfo = {};
+    gert::TilingContextPara para("RotaryPositionEmbeddingGrad",
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 1, 1, 128}, {1, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 1, 1, 128}, {1, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 1, 1, 128}, {1, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 1, 1, 128}, {1, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {"mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                 },
+                                 &compileInfo, "Ascend950", 48, 253952);
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(para, tilingInfo));
+}
+
+TEST_F(RotaryPositionEmbeddingGradTiling, regbase_ab_sbnd_950)
+{
+    optiling::RotaryPositionEmbeddingGradCompileInfo compileInfo = {};
+    gert::TilingContextPara para("RotaryPositionEmbeddingGrad",
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 1, 1, 128}, {2, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 1, 1, 128}, {2, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 1, 1, 128}, {2, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 1, 1, 128}, {2, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {"mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                 },
+                                 &compileInfo, "Ascend950", 48, 253952);
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(para, tilingInfo));
+}
+
+TEST_F(RotaryPositionEmbeddingGradTiling, regbase_aba_bnsd_950)
+{
+    optiling::RotaryPositionEmbeddingGradCompileInfo compileInfo = {};
+    gert::TilingContextPara para("RotaryPositionEmbeddingGrad",
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 1, 4, 128}, {2, 1, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 1, 4, 128}, {2, 1, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 1, 4, 128}, {2, 1, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 1, 4, 128}, {2, 1, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {"mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                 },
+                                 &compileInfo, "Ascend950", 48, 253952);
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(para, tilingInfo));
+}
+
+TEST_F(RotaryPositionEmbeddingGradTiling, regbase_ba_bnsd_950)
+{
+    optiling::RotaryPositionEmbeddingGradCompileInfo compileInfo = {};
+    gert::TilingContextPara para("RotaryPositionEmbeddingGrad",
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 1, 4, 128}, {1, 1, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 1, 4, 128}, {1, 1, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 1, 4, 128}, {1, 1, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 1, 4, 128}, {1, 1, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {"mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                 },
+                                 &compileInfo, "Ascend950", 48, 253952);
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(para, tilingInfo));
+}
+
+TEST_F(RotaryPositionEmbeddingGradTiling, regbase_bab_bsnd_950)
+{
+    optiling::RotaryPositionEmbeddingGradCompileInfo compileInfo = {};
+    gert::TilingContextPara para("RotaryPositionEmbeddingGrad",
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 8, 1, 128}, {1, 8, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 8, 1, 128}, {1, 8, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 8, 1, 128}, {1, 8, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 8, 1, 128}, {1, 8, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {"mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                 },
+                                 &compileInfo, "Ascend950", 48, 253952);
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(para, tilingInfo));
+}
+
+TEST_F(RotaryPositionEmbeddingGradTiling, regbase_aandb_ub_too_small_950)
+{
+    optiling::RotaryPositionEmbeddingGradCompileInfo compileInfo = {};
+    gert::TilingContextPara para("RotaryPositionEmbeddingGrad",
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {"mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                 },
+                                 &compileInfo, "Ascend950", 48, 1024);
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(RotaryPositionEmbeddingGradTiling, regbase_ab_ub_line_too_big_950)
+{
+    optiling::RotaryPositionEmbeddingGradCompileInfo compileInfo = {};
+    gert::TilingContextPara para("RotaryPositionEmbeddingGrad",
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 1, 1, 128}, {2, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 1, 1, 128}, {2, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 1, 1, 128}, {2, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 1, 1, 128}, {2, 1, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {"mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                 },
+                                 &compileInfo, "Ascend950", 48, 512);
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(RotaryPositionEmbeddingGradTiling, regbase_aba_ub_too_small_950)
+{
+    optiling::RotaryPositionEmbeddingGradCompileInfo compileInfo = {};
+    gert::TilingContextPara para("RotaryPositionEmbeddingGrad",
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 1, 4, 128}, {2, 1, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 1, 4, 128}, {2, 1, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 1, 4, 128}, {2, 1, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 1, 4, 128}, {2, 1, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {"mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                 },
+                                 &compileInfo, "Ascend950", 48, 1024);
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(RotaryPositionEmbeddingGradTiling, regbase_ba_ub_too_small_950)
+{
+    optiling::RotaryPositionEmbeddingGradCompileInfo compileInfo = {};
+    gert::TilingContextPara para("RotaryPositionEmbeddingGrad",
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 1, 4, 128}, {1, 1, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 1, 4, 128}, {1, 1, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 1, 4, 128}, {1, 1, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 1, 4, 128}, {1, 1, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {"mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                 },
+                                 &compileInfo, "Ascend950", 48, 1024);
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(RotaryPositionEmbeddingGradTiling, regbase_bab_ub_too_small_950)
+{
+    optiling::RotaryPositionEmbeddingGradCompileInfo compileInfo = {};
+    gert::TilingContextPara para("RotaryPositionEmbeddingGrad",
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 8, 1, 128}, {1, 8, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 8, 1, 128}, {1, 8, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {{{2, 8, 4, 128}, {2, 8, 4, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 8, 1, 128}, {1, 8, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{1, 8, 1, 128}, {1, 8, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {"mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                 },
+                                 &compileInfo, "Ascend950", 48, 256);
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}

@@ -142,16 +142,22 @@ __aicore__ inline void RotaryPositionEmbeddingGradABAAndBA<T, IsBBoardcast>::Ini
             (this->dAlign_ * sizeof(T) - Ops::Base::CeilAlign<int64_t>(D_ * sizeof(T), BLOCK_TYPE_SIZE)) /
             BLOCK_TYPE_SIZE;
     }
+    // 输入队列容量按访问范围推导（见 grad_common.h 注释）
+    const int64_t extElems = RowMaxLoadEndAllElems<T>(D_, dAlign_);
     this->pipe_->InitBuffer(this->gradInQueue_, DOUBLE_BUFFER,
-                            ubFactorB_ * ubFactorS_ * ubFactorN_ * dAlign_ * sizeof(T));
+                            InputQueueElems<T>(ubFactorB_ * ubFactorS_ * ubFactorN_, dAlign_, extElems) * sizeof(T));
     this->pipe_->InitBuffer(this->xGradOutQueue_, DOUBLE_BUFFER,
                             ubFactorB_ * ubFactorS_ * ubFactorN_ * dAlign_ * sizeof(T));
     if constexpr (IsBBoardcast) {
-        this->pipe_->InitBuffer(this->cosInQueue_, DOUBLE_BUFFER, ubFactorS_ * dAlign_ * sizeof(T));
-        this->pipe_->InitBuffer(this->sinInQueue_, DOUBLE_BUFFER, ubFactorS_ * dAlign_ * sizeof(T));
+        this->pipe_->InitBuffer(this->cosInQueue_, DOUBLE_BUFFER,
+                                InputQueueElems<T>(ubFactorS_, dAlign_, extElems) * sizeof(T));
+        this->pipe_->InitBuffer(this->sinInQueue_, DOUBLE_BUFFER,
+                                InputQueueElems<T>(ubFactorS_, dAlign_, extElems) * sizeof(T));
     } else {
-        this->pipe_->InitBuffer(this->cosInQueue_, DOUBLE_BUFFER, ubFactorB_ * ubFactorS_ * dAlign_ * sizeof(T));
-        this->pipe_->InitBuffer(this->sinInQueue_, DOUBLE_BUFFER, ubFactorB_ * ubFactorS_ * dAlign_ * sizeof(T));
+        this->pipe_->InitBuffer(this->cosInQueue_, DOUBLE_BUFFER,
+                                InputQueueElems<T>(ubFactorB_ * ubFactorS_, dAlign_, extElems) * sizeof(T));
+        this->pipe_->InitBuffer(this->sinInQueue_, DOUBLE_BUFFER,
+                                InputQueueElems<T>(ubFactorB_ * ubFactorS_, dAlign_, extElems) * sizeof(T));
     }
 }
 
@@ -202,8 +208,8 @@ __aicore__ inline void RotaryPositionEmbeddingGradABAAndBA<T, IsBBoardcast>::Pro
                                   ubLoopIdx != ubLoopCount - 1 ? ubFactorB_ : bBlockLength_ - ubLoopIdx * ubFactorB_,
                                   cosUb, sinUb);
         }
-        this->sinInQueue_.FreeTensor(cosUb);
-        this->cosInQueue_.FreeTensor(sinUb);
+        this->cosInQueue_.FreeTensor(cosUb);
+        this->sinInQueue_.FreeTensor(sinUb);
     } else {
         // sin和cos无需在B轴广播的情况
         for (int64_t ubLoopIdx = 0; ubLoopIdx < ubLoopCount; ubLoopIdx++) {

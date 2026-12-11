@@ -4,7 +4,7 @@
 
 将图中的RotaryMulGrad算子替换为RotaryPositionEmbeddingGrad算子（mode=0），如下图所示。
 
-![](../../../docs/zh/figures/RotaryMulGrad2RotaryPositionEmbeddingGradFusionPass_1.png)
+![RotaryMulGrad2RotaryPositionEmbeddingGradFusionPass_1](../../../docs/zh/figures/RotaryMulGrad2RotaryPositionEmbeddingGradFusionPass_1.png)
 
 输入映射关系：RotaryMulGrad的dy/r1/r2/x分别映射为RotaryPositionEmbeddingGrad的dy/cos/sin/x；输出dx/dr1/dr2分别对应dx/dcos/dsin。
 

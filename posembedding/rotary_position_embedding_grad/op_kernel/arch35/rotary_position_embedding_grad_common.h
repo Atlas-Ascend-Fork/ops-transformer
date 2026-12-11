@@ -22,6 +22,43 @@
 using namespace AscendC;
 
 namespace RotaryPositionEmbeddingGrad {
+// 整宽加载（LoadAlign 无掩码参数）尾轮可越过行末：容量按访问范围推导，不拍常数。
+// 行内最大加载终点（T 元素数）：尾轮起点 (rt-1)*VL + 段末偏移 (coef-1)*segAlign + 整宽 VL。
+// 段偏移：非 batch 变体按 CeilAlign(d/coef, block)（见 Half/QuarterGradAlignVF）；
+// batch 变体按 dAlign/coef（见 BatchHalf/BatchQuarterGradAlignVF）。
+template <typename T>
+__aicore__ inline int64_t RowMaxLoadEndElems(uint32_t dLen, int64_t dAlignElems, uint32_t coef, bool batchVariant)
+{
+    uint32_t segD = dLen / coef;
+    uint32_t blockElems = BLOCK_TYPE_SIZE / sizeof(T);
+    int64_t segAlign = batchVariant ? (dAlignElems / coef) : Ops::Base::CeilAlign(segD, blockElems);
+    int64_t rt = Ops::Base::CeilDiv(segD, VL_FLOAT32_SIZE);
+    return static_cast<int64_t>(rt - 1) * VL_FLOAT32_SIZE + (coef - 1) * segAlign + VL_FLOAT32_SIZE;
+}
+
+// 取四变体最大值：覆盖当前 kernel 实际会调用的变体（batch/非 batch、half/quarter）
+template <typename T>
+__aicore__ inline int64_t RowMaxLoadEndAllElems(uint32_t dLen, int64_t dAlignElems)
+{
+    int64_t e = RowMaxLoadEndElems<T>(dLen, dAlignElems, HALF_INTERLEAVE_COEF, false);
+    int64_t e2 = RowMaxLoadEndElems<T>(dLen, dAlignElems, QUARTER_MODE_COEF, false);
+    if (e2 > e)
+        e = e2;
+    e2 = RowMaxLoadEndElems<T>(dLen, dAlignElems, HALF_INTERLEAVE_COEF, true);
+    if (e2 > e)
+        e = e2;
+    e2 = RowMaxLoadEndElems<T>(dLen, dAlignElems, QUARTER_MODE_COEF, true);
+    return e2 > e ? e2 : e;
+}
+
+// 输入队列容量（T 元素数）：copy-in 需 行数*dAlign，整宽加载需 （行数-1)*dAlign + 终点，取大者。
+template <typename T>
+__aicore__ inline int64_t InputQueueElems(int64_t rows, int64_t dAlignElems, int64_t extElems)
+{
+    int64_t copyInElems = rows * dAlignElems;
+    int64_t loadElems = (rows - 1) * dAlignElems + extElems;
+    return copyInElems > loadElems ? copyInElems : loadElems;
+}
 /*
     qOut[0] = q[0] * cos[0] + q[1] * sin[1]
     qOut[1] = q[1] * cos[1] - q[0] * sin[0]

@@ -188,8 +188,8 @@
   </tr>
   <tr>
     <td>mode</td>
-    <td>输入</td>
-    <td>公式中的旋转模式。</td>
+    <td>可选属性</td>
+    <td>公式中的旋转模式：0=half、1=interleave、2=quarter、3=interleave-half，默认值0。</td>
     <td>INT64</td>
     <td>-</td>
   </tr>
@@ -224,6 +224,7 @@
     - 输入张量dy、cos、sin及输出张量dx的最后一维大小必须相同，且小于等于1024。对于half、interleave和interleave-half模式，最后一维必须能被2整除，对于quarter模式，最后一维必须能被4整除。
     - 输入张量dy和输出张量dx的shape必须完全相同。
     - 输入张量cos和sin的shape必须完全相同，cos和sin的shape需要与dy满足[broadcast关系](../../docs/zh/context/broadcast_relationship.md)，且广播后的shape必须等于dy的shape。
+    - 输出张量dcos和dsin的shape分别与cos、sin完全相同。
     - 当dy为TND时，cos、sin支持T1D、TND。
 
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
@@ -245,8 +246,13 @@
       - 当dy为SBND时，cos、sin支持S11D
       - 当dy为TND时，cos、sin支持T1D
 
+  - cos、sin 的取值域为 [-1, 1]，超出该域的输入计算结果不作保证。
+  - dy 支持空 Tensor，cos、sin 不支持空 Tensor。
+  - 动态维标记：-1 表示未知维、-2 表示未知秩，仅用于图模式动态 shape 声明。
+
 ## 调用说明
 
 | 调用方式           | 调用样例                                                                                    | 说明                                                                                                  |
 |----------------|-----------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------|
 | aclnn调用 | [test_aclnn_rotary_position_embedding_grad](./examples/test_aclnn_rotary_position_embedding_grad.cpp) | 通过[aclnnRotaryPositionEmbeddingGrad](./docs/aclnnRotaryPositionEmbeddingGrad.md)接口方式调用RotaryPositionEmbeddingGrad算子。             |
+| 图模式 | - | 通过[算子IR](./op_graph/rotary_position_embedding_grad_proto.h)构图方式调用RotaryPositionEmbeddingGrad算子。 |

@@ -87,9 +87,12 @@ __aicore__ inline void RotaryPositionEmbeddingGradBAB<T>::Init(GM_ADDR grad, GM_
     this->cosGm_.SetGlobalBuffer((__gm__ T*)cos);
     this->sinGm_.SetGlobalBuffer((__gm__ T*)sin);
     this->xGradOutGm_.SetGlobalBuffer((__gm__ T*)xGrad);
-    this->pipe_->InitBuffer(gradInQue_, bufferNum, ubFactorS_ * ubFactorN_ * dAlign_ * sizeof(T));
-    this->pipe_->InitBuffer(cosInQue_, bufferNum, ubFactorS_ * dAlign_ * sizeof(T));
-    this->pipe_->InitBuffer(sinInQue_, bufferNum, ubFactorS_ * dAlign_ * sizeof(T));
+    // 输入队列容量按访问范围推导：copy-in 需 行数*dAlign，整宽加载需 （行数-1)*dAlign + 行最大加载终点
+    const int64_t extElems = RowMaxLoadEndAllElems<T>(tilingData_->d, dAlign_);
+    this->pipe_->InitBuffer(gradInQue_, bufferNum,
+                            InputQueueElems<T>(ubFactorS_ * ubFactorN_, dAlign_, extElems) * sizeof(T));
+    this->pipe_->InitBuffer(cosInQue_, bufferNum, InputQueueElems<T>(ubFactorS_, dAlign_, extElems) * sizeof(T));
+    this->pipe_->InitBuffer(sinInQue_, bufferNum, InputQueueElems<T>(ubFactorS_, dAlign_, extElems) * sizeof(T));
     this->pipe_->InitBuffer(xGradOutQue_, bufferNum, ubFactorS_ * ubFactorN_ * dAlign_ * sizeof(T));
 }
 

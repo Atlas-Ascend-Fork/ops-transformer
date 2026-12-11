@@ -71,21 +71,36 @@ ge::graphStatus RopeGradRegBaseTilingClassAB::DoOpTiling()
     }
     usedCoreNum_ = blockNumBS_ * blockNumN_;
     int64_t baseBufferSize = dAlign_ * typeSize;
-    int64_t baseBlockInUb =
-        Ops::Base::FloorAlign(static_cast<int64_t>(aicoreParams_.ubSize / CONST_TWO / DB_FLAG), blockSize_) /
-        baseBufferSize;
-    OP_CHECK_IF(baseBlockInUb < 1, OP_LOGE(context_->GetNodeName(), "ubSize can't load 8 d size, d = %ld.", d_),
-                return ge::GRAPH_FAILED);
+    // A5：扣输入队列尾部容量余量（见 RopeGradInputQueueOverheadBytes）；实例数 = 3 队列 × DB_FLAG(2)；
+    // 非 A5 保持 master 算式（不扣）
+    int64_t overheadBytes = Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_) ?
+                                RopeGradInputQueueOverheadBytes(d_, dAlign_, typeSize, blockSize_ / typeSize,
+                                                                vLength_ / static_cast<int64_t>(sizeof(float))) *
+                                    6 :
+                                0;
+    const int64_t availableUbSize = Ops::Base::FloorAlign(
+        static_cast<int64_t>((aicoreParams_.ubSize - overheadBytes) / CONST_TWO / DB_FLAG), blockSize_);
+    int64_t baseBlockInUb = availableUbSize / baseBufferSize;
+    if (baseBlockInUb < 1) {
+        // The failure is caused by the D axis of input dy, so it is reported as a user error with the shape.
+        std::string reasonMsg = "The D axis of input dy is too large to load in UB: one line of D occupies " +
+                                std::to_string(baseBufferSize) + " bytes, but the available UB size is only " +
+                                std::to_string(availableUbSize) + " bytes, so at least one line of D should fit in it";
+        std::string dyShapeStr = Ops::Base::ToString(dyShape_);
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "dy", dyShapeStr.c_str(), reasonMsg.c_str());
+        return ge::GRAPH_FAILED;
+    }
 
     ubFactorN_ = std::min(blockFactorN_, baseBlockInUb - 1);
     ubFactorN_ = std::min(ubFactorN_, MAX_COPY_BLOCK_COUNT / dSplitCoef_);
 
     ubFactorBS_ = std::min(Ops::Base::FloorDiv(baseBlockInUb, ubFactorN_ + 1), blockFactorBS_);
     ubFactorBS_ = (ubFactorBS_ == 0) ? 1 : ubFactorBS_;
-    OP_CHECK_IF(InitTilingData() != ge::GRAPH_SUCCESS, OP_LOGE(context_->GetNodeName(), "InitTilingData failed."),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(TilingReduce() != ge::GRAPH_SUCCESS, OP_LOGE(context_->GetNodeName(), "TilingReduce failed."),
-                return ge::GRAPH_FAILED);
+    // The failing step has already logged its own error, so these logs only trace the failing step.
+    OP_CHECK_IF(InitTilingData() != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "InitTilingData failed."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(TilingReduce() != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "TilingReduce failed."), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -111,11 +126,11 @@ ge::graphStatus RopeGradRegBaseTilingClassAB::PostTiling()
     SetRotaryXTilingData();
     SetTilingKeyBlockDim(static_cast<uint32_t>(ropeGradTilingKey::TILING_KEY_AB));
 
-    OP_LOGI(context_->GetNodeName(),
-            "RopeGradRegBaseTilingClassAB tilingData is B: %ld, S: %ld, N: %ld, D: %ld, kAlign: %ld, "
+    OP_LOGD(context_->GetNodeName(),
+            "RopeGradRegBaseTilingClassAB tilingData is B: %ld, S: %ld, N: %ld, D: %ld, dAlign: %ld, "
             "dSplitCoef: %ld, BlockNumBS: %ld, BlockFactorBS: %ld, BlockTailBS: %ld, BlockNumN: %ld, "
             "BlockFactorN: %ld, blockTailN: %ld, ubFactorBS: %ld, ubFactorN: %ld, "
-            "usedCoreNum_: %ld, RotaryMode: %ld, TilingKey: %ld.",
+            "usedCoreNum is %ld, RotaryMode: %ld, TilingKey: %lu.",
             tilingData_->ropeGradABParams.b, tilingData_->ropeGradABParams.s, tilingData_->ropeGradABParams.n,
             tilingData_->ropeGradABParams.d, tilingData_->ropeGradABParams.dAlign,
             tilingData_->ropeGradABParams.dSplitCoef, tilingData_->ropeGradABParams.blockNumBS,
@@ -133,7 +148,7 @@ bool RopeGradRegBaseTilingClassAB::IsCapable()
         return false;
     }
 
-    OP_LOGI(context_->GetNodeName(), "layout: %ld", static_cast<int64_t>(layout_));
+    OP_LOGD(context_->GetNodeName(), "layout: %ld", static_cast<int64_t>(layout_));
     // 1. qk:bsnd, cos:bs1d 2. qk:sbnd, cos:sb1d 3. qk:sbnd, cos:s11d
     return layout_ == RopeLayout::SBND;
 }

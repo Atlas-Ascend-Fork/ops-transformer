@@ -49,13 +49,12 @@ namespace ge {
  * 896.
  * @li In half, interleave and interleave-half mode, D must be a multiple of 2. In quarter mode, D must be a multiple
  * of 4.
- * @li B, S, N of "cos", "sin", "dcos" and "dsin" must meet one of the following four conditions:
- *  - B, S, N are 1, means the shape is (1, 1, 1, D).
- *  - B, S, N are the same as that of "dy", means the shape is (B, S, N, D).
- *  - One of S and N is 1, the remaining one dimension and B are the same as that of "dy", means the shape is (B, 1, N,
- * D) or (B, S, 1, D).
- *  - Two of B, S and N are 1, the remaining one dimension is the same as that of "dy", means the shape is (1, 1, N, D),
- * (1, S, 1, D) or (B, 1, 1, D).
+ * @li B, S, N of "cos", "sin", "dcos" and "dsin" must each be 1 or equal to the same dim of "dy" (i.e. broadcast
+ * against "dy" with the broadcast result equal to "dy"; this includes combinations beyond the enumerated list,
+ * e.g. (1, S, N, D)).
+ * @li An empty dy (zero-length dim) is accepted with empty-in-empty-out semantics: dx is empty and dcos/dsin
+ * are zero-filled. Dynamic dim markers -1 (unknown dim) and -2 (unknown rank) are only for graph-mode dynamic
+ * shape declaration. Valid value domain of "cos"/"sin" is [-1, 1].
  */
 REG_OP(RotaryPositionEmbeddingGrad)
     .INPUT(dy, TensorType({DT_FLOAT16, DT_FLOAT, DT_BFLOAT16}))
