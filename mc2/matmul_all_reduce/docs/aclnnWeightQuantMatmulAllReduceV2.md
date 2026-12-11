@@ -103,10 +103,10 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
           <td>x2</td>
           <td>输入</td>
           <td>MatMul计算的右矩阵，即计算公式中的x2。</td>
-          <td><ul><li>当前版本仅支持二维输入。</li><li>支持转置/不转置场景。</li><li>ND格式下支持最后两轴转置情况下的非连续的tensor，其他非连续tensor不支持。</li></ul></td>
+          <td><ul><li>支持转置/不转置场景。</li><li>ND格式下支持最后两轴转置情况下的非连续的tensor，其他非连续tensor不支持。</li></ul></td>
           <td>参见<a href="#约束说明">约束说明</a>。</td>
-          <td>ND、FRACTAL_NZ</td>
-          <td>2</td>
+          <td>ND、FRACTAL_NZ。各产品支持的格式参见<a href="#约束说明">约束说明</a>。</td>
+          <td>逻辑shape为2维。ND存储shape为2维。<term>Atlas A2系列产品</term>的FRACTAL_NZ存储shape为4维。</td>
           <td>×</td>
         </tr>
         <tr>
@@ -347,7 +347,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
 
 - 增量场景不使能MC2，全量场景使能MC2。
 - 输入x1可为二维或者三维，其shape为(b, s, k)或者(m, k)。
-- x2必须是二维，其shape为(k, n)，k轴满足mm算子入参要求，k轴相等，m的范围为[1, 2147483647]，k、n的范围为[1, 65535]。
+- x2的逻辑shape为(k, n)，k轴满足mm算子入参要求，k轴相等，m的范围为[1, 2147483647]，k、n的范围为[1, 65535]。
 - 传入的x1、x2、antiquantScale或者output不为空指针。
 - 当输入x1的shape为(b, s, k)时，x3（非空场景）与输出output的shape为(b, s, n)；当输入x1的shape为(m, k)时，x3（非空场景）与输出output的shape为(m, n)。
 - bias若非空，shape大小与output最后一维大小相等。antiquantScale在pertensor场景下shape为(1)，在perchannel场景下shape为(1,n)/(n)，在pergroup场景shape为(ceil(k,antiquantGroupSize), n)。antiquantOffset若非空，其shape与antiquantScale一致。
@@ -367,7 +367,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
 <!-- npu="910b" id13 -->
 - <term>Atlas A2系列产品</term>：
   - 一个模型中的通算融合MC2算子，仅支持相同通信域。
-  - 输入x2的数据格式支持ND（当前版本仅支持二维输入）和`FRACTAL_NZ`格式（当前版本仅支持四维输入）。当x2的数据格式为`FRACTAL_NZ`时，配合aclnnCalculateMatmulWeightSizeV2和aclnnTransMatmulWeight完成输入ND到NZ的转换，非连续的tensor仅支持transpose场景。
+  - 输入x2的数据格式支持ND（存储shape为二维）和`FRACTAL_NZ`（存储shape为四维）。当x2的数据格式为`FRACTAL_NZ`时，配合aclnnCalculateMatmulWeightSizeV2和aclnnTransMatmulWeight完成输入ND到NZ的转换，非连续的tensor仅支持transpose场景。
 <!-- end id13 -->
 <!-- npu="950" id14 -->
 - <term>Ascend 950PR&950DT系列产品</term>：

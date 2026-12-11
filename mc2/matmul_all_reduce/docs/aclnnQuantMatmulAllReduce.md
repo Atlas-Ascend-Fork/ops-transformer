@@ -394,17 +394,21 @@ aclnnStatus aclnnQuantMatmulAllReduce(
     template<typename T>
     int CreateWeightNzAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &shape, void **deviceAddr,
                                 aclDataType dataType, aclTensor **tensor, Args &args) {
-        auto size = GetShapeSize(shape) * sizeof(T);
-        const aclIntArray *mat2Size = aclCreateIntArray(shape.data(), shape.size());
-        auto ret = aclnnCalculateMatmulWeightSizeV2(mat2Size, ACL_INT8, &size);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnCalculateMatmulWeightSizeV2 failed. ERROR: %d\n", ret); return    ret);
+        uint64_t nzElements = 0;
+        auto *mat2Size = aclCreateIntArray(shape.data(), shape.size());
+        CHECK_RET(mat2Size != nullptr, LOG_PRINT("aclCreateIntArray failed.\n"); return -1);
+        auto ret = aclnnCalculateMatmulWeightSizeV2(mat2Size, dataType, &nzElements);
+        aclDestroyIntArray(mat2Size);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnCalculateMatmulWeightSizeV2 failed. ERROR: %d\n", ret); return ret);
 
-        // 调用aclrtMalloc申请device内存
-        ret = aclrtMalloc(deviceAddr, size, ACL_MEM_MALLOC_HUGE_FIRST);
+        // 按转换后的NZ容量申请device内存。
+        const auto nzBytes = nzElements * sizeof(T);
+        ret = aclrtMalloc(deviceAddr, nzBytes, ACL_MEM_MALLOC_HUGE_FIRST);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed. ERROR: %d\n", ret); return ret);
 
-        // 调用aclrtMemcpy将host侧数据拷贝到device侧内存上
-        ret = aclrtMemcpy(*deviceAddr, size, hostData.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
+        // host侧的权重仍是ND格式，仅拷贝原始数据。
+        const auto ndBytes = hostData.size() * sizeof(T);
+        ret = aclrtMemcpy(*deviceAddr, nzBytes, hostData.data(), ndBytes, ACL_MEMCPY_HOST_TO_DEVICE);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", ret); return ret);
 
         // 计算连续tensor的strides

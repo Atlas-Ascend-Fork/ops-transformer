@@ -25,7 +25,7 @@
 
 **NOTE**: When using this API, ensure that the driver firmware package and the CANN package are both of the matching 8.0.RC2 version or a matching later version. Otherwise, errors such as BUS ERROR will occur.
 
-## Function
+## Description
 
 - **Description**: The `aclnnQuantMatmulAllReduceV3` API extends the function of the `aclnnQuantMatmulAllReduceV2` API by adding support for low-bit communication: the MatMul computation result sequentially undergoes AllToAll communication, ReduceSum computation, AllGather communication, and dequant, replacing the original process of performing dequant and pertoken computation first and then AllReduce communication. Supports pertensor, perchannel, and pertoken [quantization modes](../../../docs/en/context/quant_mode_introduction.md).
 
@@ -63,7 +63,7 @@
       outPut = (AllGather(reduceSumOutPut_{int8}) * commQuantScale2Optional);
       $$
 
-## Function Prototype
+## Prototype
 
 Each operator uses a [two-phase API](../../../docs/en/context/two_phase_api.md). Call the `aclnnQuantMatmulAllReduceV3GetWorkspaceSize` API first to obtain the workspace size required for computation and the executor that contains the operator computation process, and then call the `aclnnQuantMatmulAllReduceV3` API to execute the computation.
 
@@ -401,7 +401,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
 - Null tensor support:
   - Empty tensors are not supported.
 
-## Example
+## Examples
 
 The following sample code is for reference only. For details about the compilation and execution procedure, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
@@ -410,8 +410,12 @@ NOTE: This sample code calls some HCCL collective communication APIs: HcclGetCom
 <!-- npu="950,910b" id14 -->
 - <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>:
 
+    The sample uses ND by default. Pass `ND` to select it explicitly. On <term>Atlas A2 products</term>, pass `NZ` to use FRACTAL_NZ weights. Ascend 950PR&950DT products support only `ND`.
+
     ```Cpp
+    #include <cstdlib>
     #include <iostream>
+    #include <string>
     #include <vector>
     #include <thread>
     #include "hccl/hccl.h"
@@ -461,17 +465,21 @@ NOTE: This sample code calls some HCCL collective communication APIs: HcclGetCom
     template<typename T>
     int CreateWeightNzAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &shape, void **deviceAddr,
                                 aclDataType dataType, aclTensor **tensor, Args &args) {
-        auto size = GetShapeSize(shape) * sizeof(T);
-        const aclIntArray *mat2Size = aclCreateIntArray(shape.data(), shape.size());
-        auto ret = aclnnCalculateMatmulWeightSizeV2(mat2Size, ACL_INT8, &size);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnCalculateMatmulWeightSizeV2 failed. ERROR: %d\n", ret); return    ret);
+        uint64_t nzElements = 0;
+        auto *mat2Size = aclCreateIntArray(shape.data(), shape.size());
+        CHECK_RET(mat2Size != nullptr, LOG_PRINT("aclCreateIntArray failed.\n"); return -1);
+        auto ret = aclnnCalculateMatmulWeightSizeV2(mat2Size, dataType, &nzElements);
+        aclDestroyIntArray(mat2Size);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnCalculateMatmulWeightSizeV2 failed. ERROR: %d\n", ret); return ret);
 
-        // Call aclrtMalloc to allocate device memory.
-        ret = aclrtMalloc(deviceAddr, size, ACL_MEM_MALLOC_HUGE_FIRST);
+        // Allocate enough device memory for the converted NZ weights.
+        const auto nzBytes = nzElements * sizeof(T);
+        ret = aclrtMalloc(deviceAddr, nzBytes, ACL_MEM_MALLOC_HUGE_FIRST);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed. ERROR: %d\n", ret); return ret);
 
-        // Call aclrtMemcpy to copy host-side data to device-side memory.
-        ret = aclrtMemcpy(*deviceAddr, size, hostData.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
+        // Copy only the original weights, which are still in ND format on the host.
+        const auto ndBytes = hostData.size() * sizeof(T);
+        ret = aclrtMemcpy(*deviceAddr, nzBytes, hostData.data(), ndBytes, ACL_MEMCPY_HOST_TO_DEVICE);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", ret); return ret);
 
         // Calculate the strides of a contiguous tensor.
@@ -483,18 +491,40 @@ NOTE: This sample code calls some HCCL collective communication APIs: HcclGetCom
         *tensor = aclCreateTensor(shape.data(), shape.size(), dataType, strides.data(), 0, aclFormat::ACL_FORMAT_ND,
                                   shape.data(), shape.size(), *deviceAddr);
 
-        uint64_t transWorkspaceSize;
-        aclOpExecutor *executor;
+        uint64_t transWorkspaceSize = 0;
+        aclOpExecutor *executor = nullptr;
         void *transWorkspaceAddr = nullptr;
         ret = aclnnTransMatmulWeightGetWorkspaceSize(*tensor, &transWorkspaceSize, &executor);
-        CHECK_RET(ret == ACL_SUCCESS && transWorkspaceSize > 0,
-                  printf("[ERROR] aclnnTransMatmulWeightGetWorkspaceSize failed. ret = %d \n", ret); return ret);
-        ACL_CHECK(aclrtMalloc(&transWorkspaceAddr, transWorkspaceSize, ACL_MEM_MALLOC_HUGE_FIRST));
-        ret = aclnnTransMatmulWeight(transWorkspaceAddr, transWorkspaceSize, executor, args.stream);
-        CHECK_RET(ret == ACL_SUCCESS, printf("[ERROR] aclnnTransMatmulWeight failed. ret = %d \n", ret);return ret);
-        ACL_CHECK(aclrtSynchronizeStreamWithTimeout(args.stream, 20000));
+        CHECK_RET(ret == ACL_SUCCESS,
+                  LOG_PRINT("aclnnTransMatmulWeightGetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
+        if (transWorkspaceSize > 0) {
+            ACL_CHECK(aclrtMalloc(&transWorkspaceAddr, transWorkspaceSize, ACL_MEM_MALLOC_HUGE_FIRST));
+        }
 
-        return 0;
+        ret = aclnnTransMatmulWeight(transWorkspaceAddr, transWorkspaceSize, executor, args.stream);
+        if (ret == ACL_SUCCESS) {
+            ret = aclrtSynchronizeStreamWithTimeout(args.stream, 20000);
+            if (ret != ACL_SUCCESS) {
+                LOG_PRINT("[ERROR] aclrtSynchronizeStreamWithTimeout failed. ERROR: %d\n", ret);
+            }
+        } else {
+            LOG_PRINT("[ERROR] aclnnTransMatmulWeight failed. ret = %d \n", ret);
+        }
+
+        if (transWorkspaceAddr == nullptr) {
+            return ret;
+        }
+        if (ret != ACL_SUCCESS) {
+            // Stop conversion tasks on the stream before freeing the workspace.
+            const auto abortRet = aclrtStreamAbort(args.stream);
+            CHECK_RET(abortRet == ACL_SUCCESS, LOG_PRINT("aclrtStreamAbort failed. ERROR: %d\n", abortRet); return ret);
+        }
+
+        const auto freeRet = aclrtFree(transWorkspaceAddr);
+        if (freeRet != ACL_SUCCESS) {
+            LOG_PRINT("aclrtFree failed. ERROR: %d\n", freeRet);
+        }
+        return ret == ACL_SUCCESS ? freeRet : ret;
     }
 
     template<typename T>
@@ -693,6 +723,13 @@ NOTE: This sample code calls some HCCL collective communication APIs: HcclGetCom
     }
 
     int main(int argc, char *argv[]) {
+        const std::string format = argc > 1 ? argv[1] : "ND";
+        if (argc > 2 || (format != "ND" && format != "NZ")) {
+            std::cerr << "Usage: " << argv[0] << " [ND|NZ]\n"
+                      << "Use NZ only on Atlas A2 products.\n";
+            return EXIT_FAILURE;
+        }
+
         int ret;
         int32_t devices[ndev];
         for (int i = 0; i < ndev; i++) {
@@ -721,19 +758,27 @@ NOTE: This sample code calls some HCCL collective communication APIs: HcclGetCom
         }
         // Start multiple threads.
         std::vector<std::unique_ptr<std::thread>> threads(ndev);
+        std::vector<int> rankResults(ndev, ACL_SUCCESS);
         for (uint32_t rankId = 0; rankId < ndev; rankId++) {
             args[rankId].rankId = rankId;
             args[rankId].hcclComm = comms[rankId];
             args[rankId].stream = stream[rankId];
             args[rankId].context = context[rankId];
-            threads[rankId].reset(
-                    new(std::nothrow) std::thread(&launchOneThreadQuantMatmulAllReduce, std::ref(args[rankId])));
+            args[rankId].format = format;
+            threads[rankId].reset(new(std::nothrow) std::thread([&rankResults, rankId](Args &rankArgs) {
+                rankResults[rankId] = launchOneThreadQuantMatmulAllReduce(rankArgs);
+            }, std::ref(args[rankId])));
         }
         for (uint32_t rankId = 0; rankId < ndev; rankId++) {
             threads[rankId]->join();
         }
         aclFinalize();
-        return 0;
+        for (int rankResult : rankResults) {
+            if (rankResult != ACL_SUCCESS) {
+                return EXIT_FAILURE;
+            }
+        }
+        return EXIT_SUCCESS;
     }
     ```
 

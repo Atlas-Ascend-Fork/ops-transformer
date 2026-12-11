@@ -408,8 +408,12 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
 <!-- npu="950,910b" id14 -->
 - <term>Atlas A2系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
 
+    示例程序默认使用ND，也可以显式传入`ND`。在<term>Atlas A2系列产品</term>上运行时，可传入`NZ`以使用FRACTAL_NZ权重。Ascend 950PR&950DT系列产品仅支持`ND`。
+
     ```Cpp
+    #include <cstdlib>
     #include <iostream>
+    #include <string>
     #include <vector>
     #include <thread>
     #include "hccl/hccl.h"
@@ -459,17 +463,21 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
     template<typename T>
     int CreateWeightNzAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &shape, void **deviceAddr,
                                 aclDataType dataType, aclTensor **tensor, Args &args) {
-        auto size = GetShapeSize(shape) * sizeof(T);
-        const aclIntArray *mat2Size = aclCreateIntArray(shape.data(), shape.size());
-        auto ret = aclnnCalculateMatmulWeightSizeV2(mat2Size, ACL_INT8, &size);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnCalculateMatmulWeightSizeV2 failed. ERROR: %d\n", ret); return    ret);
+        uint64_t nzElements = 0;
+        auto *mat2Size = aclCreateIntArray(shape.data(), shape.size());
+        CHECK_RET(mat2Size != nullptr, LOG_PRINT("aclCreateIntArray failed.\n"); return -1);
+        auto ret = aclnnCalculateMatmulWeightSizeV2(mat2Size, dataType, &nzElements);
+        aclDestroyIntArray(mat2Size);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnCalculateMatmulWeightSizeV2 failed. ERROR: %d\n", ret); return ret);
 
-        // 调用aclrtMalloc申请device内存
-        ret = aclrtMalloc(deviceAddr, size, ACL_MEM_MALLOC_HUGE_FIRST);
+        // 按转换后的NZ容量申请device内存。
+        const auto nzBytes = nzElements * sizeof(T);
+        ret = aclrtMalloc(deviceAddr, nzBytes, ACL_MEM_MALLOC_HUGE_FIRST);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed. ERROR: %d\n", ret); return ret);
 
-        // 调用aclrtMemcpy将host侧数据拷贝到device侧内存上
-        ret = aclrtMemcpy(*deviceAddr, size, hostData.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
+        // host侧的权重仍是ND格式，仅拷贝原始数据。
+        const auto ndBytes = hostData.size() * sizeof(T);
+        ret = aclrtMemcpy(*deviceAddr, nzBytes, hostData.data(), ndBytes, ACL_MEMCPY_HOST_TO_DEVICE);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", ret); return ret);
 
         // 计算连续tensor的strides
@@ -481,18 +489,40 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
         *tensor = aclCreateTensor(shape.data(), shape.size(), dataType, strides.data(), 0, aclFormat::ACL_FORMAT_ND,
                                   shape.data(), shape.size(), *deviceAddr);
 
-        uint64_t transWorkspaceSize;
-        aclOpExecutor *executor;
+        uint64_t transWorkspaceSize = 0;
+        aclOpExecutor *executor = nullptr;
         void *transWorkspaceAddr = nullptr;
         ret = aclnnTransMatmulWeightGetWorkspaceSize(*tensor, &transWorkspaceSize, &executor);
-        CHECK_RET(ret == ACL_SUCCESS && transWorkspaceSize > 0,
-                  printf("[ERROR] aclnnTransMatmulWeightGetWorkspaceSize failed. ret = %d \n", ret); return ret);
-        ACL_CHECK(aclrtMalloc(&transWorkspaceAddr, transWorkspaceSize, ACL_MEM_MALLOC_HUGE_FIRST));
-        ret = aclnnTransMatmulWeight(transWorkspaceAddr, transWorkspaceSize, executor, args.stream);
-        CHECK_RET(ret == ACL_SUCCESS, printf("[ERROR] aclnnTransMatmulWeight failed. ret = %d \n", ret);return ret);
-        ACL_CHECK(aclrtSynchronizeStreamWithTimeout(args.stream, 20000));
+        CHECK_RET(ret == ACL_SUCCESS,
+                  LOG_PRINT("aclnnTransMatmulWeightGetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
+        if (transWorkspaceSize > 0) {
+            ACL_CHECK(aclrtMalloc(&transWorkspaceAddr, transWorkspaceSize, ACL_MEM_MALLOC_HUGE_FIRST));
+        }
 
-        return 0;
+        ret = aclnnTransMatmulWeight(transWorkspaceAddr, transWorkspaceSize, executor, args.stream);
+        if (ret == ACL_SUCCESS) {
+            ret = aclrtSynchronizeStreamWithTimeout(args.stream, 20000);
+            if (ret != ACL_SUCCESS) {
+                LOG_PRINT("[ERROR] aclrtSynchronizeStreamWithTimeout failed. ERROR: %d\n", ret);
+            }
+        } else {
+            LOG_PRINT("[ERROR] aclnnTransMatmulWeight failed. ret = %d \n", ret);
+        }
+
+        if (transWorkspaceAddr == nullptr) {
+            return ret;
+        }
+        if (ret != ACL_SUCCESS) {
+            // 停止流上的转换任务后再释放工作区。
+            const auto abortRet = aclrtStreamAbort(args.stream);
+            CHECK_RET(abortRet == ACL_SUCCESS, LOG_PRINT("aclrtStreamAbort failed. ERROR: %d\n", abortRet); return ret);
+        }
+
+        const auto freeRet = aclrtFree(transWorkspaceAddr);
+        if (freeRet != ACL_SUCCESS) {
+            LOG_PRINT("aclrtFree failed. ERROR: %d\n", freeRet);
+        }
+        return ret == ACL_SUCCESS ? freeRet : ret;
     }
 
     template<typename T>
@@ -691,6 +721,13 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
     }
 
     int main(int argc, char *argv[]) {
+        const std::string format = argc > 1 ? argv[1] : "ND";
+        if (argc > 2 || (format != "ND" && format != "NZ")) {
+            std::cerr << "Usage: " << argv[0] << " [ND|NZ]\n"
+                      << "Use NZ only on Atlas A2 products.\n";
+            return EXIT_FAILURE;
+        }
+
         int ret;
         int32_t devices[ndev];
         for (int i = 0; i < ndev; i++) {
@@ -719,19 +756,27 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
         }
         // 启动多线程
         std::vector<std::unique_ptr<std::thread>> threads(ndev);
+        std::vector<int> rankResults(ndev, ACL_SUCCESS);
         for (uint32_t rankId = 0; rankId < ndev; rankId++) {
             args[rankId].rankId = rankId;
             args[rankId].hcclComm = comms[rankId];
             args[rankId].stream = stream[rankId];
             args[rankId].context = context[rankId];
-            threads[rankId].reset(
-                    new(std::nothrow) std::thread(&launchOneThreadQuantMatmulAllReduce, std::ref(args[rankId])));
+            args[rankId].format = format;
+            threads[rankId].reset(new(std::nothrow) std::thread([&rankResults, rankId](Args &rankArgs) {
+                rankResults[rankId] = launchOneThreadQuantMatmulAllReduce(rankArgs);
+            }, std::ref(args[rankId])));
         }
         for (uint32_t rankId = 0; rankId < ndev; rankId++) {
             threads[rankId]->join();
         }
         aclFinalize();
-        return 0;
+        for (int rankResult : rankResults) {
+            if (rankResult != ACL_SUCCESS) {
+                return EXIT_FAILURE;
+            }
+        }
+        return EXIT_SUCCESS;
     }
     ```
 
