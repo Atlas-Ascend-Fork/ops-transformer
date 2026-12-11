@@ -211,6 +211,34 @@ struct BsaFullQuantKernelParamsArch35 {
     {}
 };
 
+// mask2idx emits increasing indices. The last selected column is also needed for the KV tail size.
+template <class IndexTensor>
+__aicore__ inline uint32_t GetValidSparseCount(IndexTensor& indices, uint64_t offset, uint32_t count,
+                                               uint32_t validCols, uint32_t& lastSparseIdx)
+{
+    if (count == 0) {
+        return 0;
+    }
+    lastSparseIdx = indices.GetValue(offset + count - 1);
+    if (lastSparseIdx < validCols) {
+        return count;
+    }
+    // Only rows selecting padding columns need a search. Keep the last valid index for the caller.
+    uint32_t first = 0;
+    uint32_t end = count - 1;
+    while (first < end) {
+        const uint32_t mid = first + (end - first) / 2;
+        const uint32_t col = indices.GetValue(offset + mid);
+        if (col < validCols) {
+            lastSparseIdx = col;
+            first = mid + 1;
+        } else {
+            end = mid;
+        }
+    }
+    return first;
+}
+
 __aicore__ inline uint32_t GetCurQSTileNum(int64_t curQSeqlen, uint32_t blockShapeX, uint32_t qBaseTile)
 {
     uint32_t fullXBlockNum = curQSeqlen / blockShapeX;

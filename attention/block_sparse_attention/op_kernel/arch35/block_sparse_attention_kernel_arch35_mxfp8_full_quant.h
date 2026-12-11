@@ -181,6 +181,7 @@ public:
         uint64_t delay20TaskTileIdx = 0;
         uint64_t delay3TaskTileIdx = 0;
 
+        uint32_t inputTaskId = 0; // Includes empty tasks, which consume no pipeline slot.
         uint32_t coreTaskId = 0;
         uint32_t delay20CoreTaskId = 0; // PV / O，晚 PV_RE_DELAY_N 个 tile
         uint32_t delay3CoreTaskId = 0;  // pscale，晚 DELAY_PSCALE_N 个 tile
@@ -206,15 +207,12 @@ public:
         const uint32_t kvHeadMul = (kvFormat == Format::BNSD) ? 1u : kvHeads_;
         const uint32_t qHeadMul = (qFormat == Format::BNSD) ? 1u : qHeads_;
 
+        bool gmaxReturnPending = false;
+
         while (coreTaskId < coreTaskNum || delay20CoreTaskId < coreTaskNum || delay3CoreTaskId < coreTaskNum) {
             curTaskTileIdx = coreTileLoop - preTaskTileSum;
             delay20TaskTileIdx = coreTileLoop - PV_RE_DELAY_N - delay20preTaskTileSum;
             delay3TaskTileIdx = coreTileLoop - DELAY_PSCALE_N - delay3preTaskTileSum;
-
-            // 空 KV 的 taskTileNum 为 0，这两级靠最后一块 tile 推进 task 号会下溢卡住。
-            // 只跳过已经 CreateTaskInfo 的空 task，未写入的槽不读。
-            SkipEmptyCreatedTasks(delay20CoreTaskId, coreTaskId, taskInfos);
-            SkipEmptyCreatedTasks(delay3CoreTaskId, coreTaskId, taskInfos);
 
             TaskInfo& curTaskInfo = taskInfos[coreTaskId & PRELOAD_TASK_CACHE_MASK];
             TaskInfo& delay20TaskInfo = taskInfos[delay20CoreTaskId & PRELOAD_TASK_CACHE_MASK];
@@ -226,13 +224,13 @@ public:
 
             // 创建qs任务
             if (curTaskTileIdx == 0 && coreTaskId < coreTaskNum) {
-                CreateTaskInfo(curTaskInfo, coreTaskId, coreIdx, coreNum, gActualQseqlen, gActualKvseqlen, gSparseCount,
-                               gSparseIdx, batchOffsetInfo);
+                CreateTaskInfo(curTaskInfo, inputTaskId++, coreIdx, coreNum, gActualQseqlen, gActualKvseqlen,
+                               gSparseCount, gSparseIdx, batchOffsetInfo);
                 if (curTaskInfo.taskTileNum == 0) {
                     if ASCEND_IS_AIV {
                         WriteEmptyKvOutput(curTaskInfo, gO, gLse);
                     }
-                    coreTaskId++;
+                    --coreTaskNum;
                     continue;
                 }
             }
@@ -319,11 +317,11 @@ public:
                                                                           delay3TileInfo.tileMaxIdx / 2);
                         AscendC::CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE1>(CROSS_CORE_SYNC_GMAX_L1_TO_UB_BUF0 +
                                                                           delay3TileInfo.tileMaxIdx / 2 + 16);
-                        if (delay3TileInfo.tileMaxIdx == 3 ||
-                            (delay3CoreTaskId == coreTaskNum - 1 &&
-                             delay3TileInfo.isLastKvsTile)) { // tilemax最后一块 或者 单核上的最后一块
-                            AscendC::CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE1>(CROSS_CORE_SYNC_GMAX_L1_UB_BACK);
-                            AscendC::CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE1>(CROSS_CORE_SYNC_GMAX_L1_UB_BACK + 16);
+                        if (delay3TileInfo.tileMaxIdx == 0) {
+                            gmaxReturnPending = true;
+                        } else if (delay3TileInfo.tileMaxIdx == 3) {
+                            ReturnGMaxBuffer();
+                            gmaxReturnPending = false;
                         }
                     } else {
                         AscendC::CrossCoreWaitFlag<SYNC_MODE_4, PIPE_V>(CROSS_CORE_SYNC_GMAX_L1_TO_UB_BUF0 +
@@ -424,7 +422,8 @@ public:
                 preTaskTileSum += curTaskInfo.taskTileNum;
                 coreTaskId++;
             }
-            if (coreTileLoop >= PV_RE_DELAY_N && delay20TaskTileIdx == delay20TaskInfo.taskTileNum - 1) {
+            if (coreTileLoop >= PV_RE_DELAY_N && delay20CoreTaskId < coreTaskNum &&
+                delay20TaskTileIdx == delay20TaskInfo.taskTileNum - 1) {
                 delay20preTaskTileSum += delay20TaskInfo.taskTileNum;
                 delay20CoreTaskId++;
             }
@@ -434,6 +433,12 @@ public:
                 delay3CoreTaskId++;
             }
             coreTileLoop++;
+        }
+
+        if ASCEND_IS_AIC {
+            if (gmaxReturnPending) {
+                ReturnGMaxBuffer();
+            }
         }
 
         // release reverse sync flags
@@ -597,24 +602,17 @@ public:
         }
     }
 
-    __aicore__ inline void SkipEmptyCreatedTasks(uint32_t& taskId, uint32_t createdTaskId, TaskInfo* taskInfos)
-    {
-        while (taskId < createdTaskId && taskInfos[taskId & PRELOAD_TASK_CACHE_MASK].taskTileNum == 0) {
-            taskId++;
-        }
-    }
-
-    // 由 coreTaskId (本核上的 task 序号) 反推 globalTaskId 并填充 TaskInfo
+    // 由 inputTaskId (本核上的 task 序号) 反推 globalTaskId 并填充 TaskInfo
     // 仅在 task 起始 tile (taskTileId == 0) 调用，避免每个 tile 重复计算
     // coreIdx / coreNum 由调用方 Process 传入, 避免重复调用 GetBlockIdx/GetBlockNum
-    __aicore__ inline void CreateTaskInfo(TaskInfo& info, uint32_t coreTaskId, uint32_t coreIdx, uint32_t coreNum,
+    __aicore__ inline void CreateTaskInfo(TaskInfo& info, uint32_t inputTaskId, uint32_t coreIdx, uint32_t coreNum,
                                           AscendC::GlobalTensor<int64_t>& gActualQseqlen,
                                           AscendC::GlobalTensor<int64_t>& gActualKvseqlen,
                                           AscendC::GlobalTensor<ElementSparseCount>& gSparseCount,
                                           AscendC::GlobalTensor<ElementSparseIdx>& gSparseIdx,
                                           BatchOffsetInfo& batchInfo)
     {
-        uint32_t taskIdx = coreTaskId * coreNum + coreIdx; // 反推全局 task 序号
+        uint32_t taskIdx = inputTaskId * coreNum + coreIdx; // 反推全局 task 序号
 
         uint32_t groupSize = qHeads_ / kvHeads_;
         uint32_t qSTileNumPerFullXBlock = CeilDiv(blockShapeX_, qBaseTile_);
@@ -831,11 +829,16 @@ public:
         info.kvsActBaseTileAlign64 = (info.kvsActBaseTile + 63) / 64 * 64;
     }
 
+    __aicore__ inline void ReturnGMaxBuffer()
+    {
+        AscendC::CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE1>(CROSS_CORE_SYNC_GMAX_L1_UB_BACK);
+        AscendC::CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE1>(CROSS_CORE_SYNC_GMAX_L1_UB_BACK + 16);
+    }
+
     __aicore__ inline void InitSyncFlags()
     {
         if ASCEND_IS_AIC {
-            AscendC::CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE1>(CROSS_CORE_SYNC_GMAX_L1_UB_BACK);
-            AscendC::CrossCoreSetFlag<SYNC_MODE_4, PIPE_MTE1>(CROSS_CORE_SYNC_GMAX_L1_UB_BACK + 16);
+            ReturnGMaxBuffer();
         } else {
             // 核间
             AscendC::CrossCoreSetFlag<SYNC_MODE_4, PIPE_V>(CROSS_CORE_SYNC_V1_C1[0]);

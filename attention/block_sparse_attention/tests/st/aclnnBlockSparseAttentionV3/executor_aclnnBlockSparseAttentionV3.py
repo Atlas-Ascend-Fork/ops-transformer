@@ -3973,6 +3973,23 @@ class BlockSparseAttentionV3Api_mxfp4(BaseApi):
                     constant_values=0,
                 )
 
+        # On 28 Cube cores, tasks 0, 28, 56, 84, 112, 140 share core 0.
+        self.middle_empty_case = self.task_result.case_config.name.startswith(
+            "bsa_mxfp4_middle_empty_"
+        )
+        if self.middle_empty_case:
+            self.q_parts[0].fill_(1)
+            self.k_parts[0].fill_(1)
+            self.block_sparse_mask_np.fill(0)
+            self.block_sparse_mask_np[..., 0] = 1
+            for block, task in enumerate((0, 28, 84, 112, 140)):
+                self.block_sparse_mask_np[0, 0, task, :] = 0
+                self.block_sparse_mask_np[0, 0, task, block] = 1
+                self.v_parts[0][:, :, block * 128 : (block + 1) * 128].fill_(
+                    (1, 2, 4, -1, -2)[block]
+                )
+            self.block_sparse_mask_np[0, 0, 56, :] = 0
+
         self.block_sparse_mask_tensor = numpy_array_to_tensor_mxfp4(
             self.block_sparse_mask_np
         )
@@ -4141,6 +4158,8 @@ class PyAclnnBlockSparseAttentionV3Api_mxfp4(AclnnBaseApi):
         self.out_npu = torch.zeros(
             out_shape, dtype=prep.attention_out_torch_dtype, device="npu"
         )
+        if prep.middle_empty_case:
+            self.out_npu.fill_(7)
         out_pack = _create_acl_tensor_mxfp4(
             self.out_npu,
             TORCH_TO_ACLTYPE[str(prep.attention_out_torch_dtype)],
@@ -4213,6 +4232,22 @@ class PyAclnnBlockSparseAttentionV3Api_mxfp4(AclnnBaseApi):
     def after_call(self, output_packages):
         prep = self.prep
         out = self.out_npu.cpu().to(torch.float32)
+        if prep.middle_empty_case:
+            for task, value in (
+                (0, 1),
+                (28, 2),
+                (56, 0),
+                (84, 4),
+                (112, -1),
+                (140, -2),
+            ):
+                rows = out[0, 0, task * 128 : (task + 1) * 128]
+                torch.testing.assert_close(
+                    rows,
+                    torch.full_like(rows, value),
+                    atol=0 if value == 0 else 0.02,
+                    rtol=0,
+                )
         # BNSD/BSND 变长: kernel 不写 [actualSeqLen, S_padded), golden 侧该区间为 0
         if prep.padded_s1 is not None:
             for bi in range(prep.batch):
