@@ -21,14 +21,15 @@
 
 // A5 adaptation: BlockReduceSum/BlockReduceMax use different mask semantics.
 // A3: mask=0 means all elements are masked; A5: mask=0 means no elements participate.
-// Use ReduceDataBlock on A5 and replace a zero mask with FLOAT_VECTOR_SIZE.
+// BlockReduceSum/Max are available in both CANN 9.0.0 and 9.3.0.
+// On A5, replace a zero mask with FLOAT_VECTOR_SIZE.
 #if defined(__DAV_C310_VEC__)
 #define RFA_BLOCK_REDUCE_SUM(dst, src, repeat, mask, dstStride, srcBlkStride, srcRepStride) \
-    AscendC::ReduceDataBlock<AscendC::ReduceType::SUM, float, float, false>( \
-        dst, src, ((mask) == 0) ? FLOAT_VECTOR_SIZE : (mask), repeat, dstStride, srcBlkStride, srcRepStride)
+    AscendC::BlockReduceSum<float, false>(dst, src, repeat, ((mask) == 0) ? FLOAT_VECTOR_SIZE : (mask), dstStride, \
+                                          srcBlkStride, srcRepStride)
 #define RFA_BLOCK_REDUCE_MAX(dst, src, repeat, mask, dstStride, srcBlkStride, srcRepStride) \
-    AscendC::ReduceDataBlock<AscendC::ReduceType::MAX, float, float, false>( \
-        dst, src, ((mask) == 0) ? FLOAT_VECTOR_SIZE : (mask), repeat, dstStride, srcBlkStride, srcRepStride)
+    AscendC::BlockReduceMax<float, false>(dst, src, repeat, ((mask) == 0) ? FLOAT_VECTOR_SIZE : (mask), dstStride, \
+                                          srcBlkStride, srcRepStride)
 #else
 #define RFA_BLOCK_REDUCE_SUM(dst, src, repeat, mask, dstStride, srcBlkStride, srcRepStride) \
     AscendC::BlockReduceSum<float, false>(dst, src, repeat, mask, dstStride, srcBlkStride, srcRepStride)
