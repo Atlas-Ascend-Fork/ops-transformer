@@ -147,10 +147,8 @@ bool GenericBlockSparseAttentionMetadataAicpu::CheckInputs()
         return false;
     }
     if ((qInputLayout_ != "TND" && maxQSeqLen_ <= 0) || numQHeads_ <= 0 || numKvHeads_ <= 0 || headDim_ <= 0 ||
-        blockShapeY_ <= 0 || blockShapeY_ > 256 || (isPackedGQA_ != 0 && isPackedGQA_ != 1) || aicCoreNum_ <= 0 ||
-        (quantType_ == generic_block_sparse_attention_metadata::GBSA_QUANT_TYPE_A4C4 ?
-             aicCoreNum_ > INT32_MAX :
-             aicCoreNum_ > MAX_AIC_CORE_NUM) ||
+        blockShapeY_ <= 0 || blockShapeY_ > 256 || (isPackedGQA_ != 0 && isPackedGQA_ != 1) ||
+        !generic_block_sparse_attention_metadata::IsAicCoreNumSupported(aicCoreNum_) ||
         (residualBlockMode_ != 0 && residualBlockMode_ != 1) || (isConsistentTopk_ != 0 && isConsistentTopk_ != 1)) {
         KERNEL_LOG_ERROR("Invalid scheduling attrs for GenericBlockSparseAttentionMetadata.");
         return false;

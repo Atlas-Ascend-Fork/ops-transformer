@@ -16,7 +16,7 @@
 #include "../../../attn_infra/gemm/tile_common/gbsa_copy_l0c_to_dst.hpp"
 #include "../../../tla/gbsa_tla_tensor.hpp"
 
-#if (__CCE_AICORE__ == 310)
+#if (__CCE_AICORE__ == 310) || (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
 constexpr AscendC::FixpipeConfig CFG_ROW_MAJOR_UB = {AscendC::CO2Layout::ROW_MAJOR, true};
 #endif
 

@@ -10,11 +10,15 @@
 
 #include "kernel_operator.h"
 #include "kernel_operator_list_tensor_intf.h"
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
+#include "arch92/generic_block_sparse_attention_kernel_interface_arch92.h"
+#else
 #include "generic_block_sparse_attention_tilingkey.h"
 
 #include "generic_block_sparse_attention_kernel_interface.cpp"
 #if (__CCE_AICORE__ == 220)
 #include "arch22/generic_block_sparse_attention_kernel_arch22_full_quant.h"
+#endif
 #endif
 
 extern "C" __global__ __aicore__ void generic_block_sparse_attention(
@@ -25,6 +29,39 @@ extern "C" __global__ __aicore__ void generic_block_sparse_attention(
     __gm__ uint8_t* sequsedKv, __gm__ uint8_t* blockTable, __gm__ uint8_t* attentionOut, __gm__ uint8_t* softmaxLse,
     __gm__ uint8_t* workspace, __gm__ uint8_t* tiling)
 {
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
+    if (TILING_KEY_VAR >= GBSA_OP_ARCH92_BASE && TILING_KEY_VAR < GBSA_OP_ARCH92_UNION_END) {
+        KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
+#define GBSA_REGISTER_ARCH92_TILING_KEYS
+#include "arch92/generic_block_sparse_attention_tilingkey_arch92.h"
+#undef GBSA_REGISTER_ARCH92_TILING_KEYS
+#if defined(TILING_KEY_VAR) && TILING_KEY_VAR >= GBSA_OP_ARCH92_BASE && TILING_KEY_VAR < GBSA_OP_ARCH92_UNION_END
+        GbsaKernelArch92::RegularKernelParams params{query,
+                                                     key,
+                                                     value,
+                                                     sparseBlockIdx,
+                                                     sparseBlockCount,
+                                                     metaData,
+                                                     cuSeqLengths,
+                                                     cuSeqLengthsKv,
+                                                     sequsedQ,
+                                                     sequsedKv,
+                                                     blockTable,
+                                                     attentionOut,
+                                                     softmaxLse,
+                                                     AscendC::GetUserWorkspace(workspace),
+                                                     tiling};
+#if TILING_KEY_VAR >= GBSA_OP_ARCH92_UNION_BASE
+        params.exactMask = attenMask;
+        GbsaKernelArch92::RunUnion<TILING_KEY_VAR>(params);
+#elif GBSA_ARCH92_DTYPE_CODE(TILING_KEY_VAR) == 1 || GBSA_ARCH92_DTYPE_CODE(TILING_KEY_VAR) == 2
+        GbsaKernelArch92::Fp8Interface<TILING_KEY_VAR>::Run(params);
+#else
+        GbsaKernelArch92::RegularNonQuantInterface<TILING_KEY_VAR>::Run(params);
+#endif
+#endif
+    }
+#else
     if (TILING_KEY_VAR >= GBSA_BASE_TILING) {
         __gm__ uint8_t* user = AscendC::GetUserWorkspace(workspace);
         KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
@@ -2919,4 +2956,5 @@ extern "C" __global__ __aicore__ void generic_block_sparse_attention(
 #endif
 #endif
     }
+#endif
 }

@@ -60,6 +60,33 @@ public:
 };
 
 template <AscendC::TPosition Position, uint32_t Bytes>
+struct Ascend960DTBuffer : LocalTensorBufferBase {
+    __aicore__ inline Ascend960DTBuffer()
+    {
+        tensor = AscendC::LocalTensor<uint8_t>(Position, 0, Bytes);
+    }
+};
+
+template <>
+struct Resource<Ascend960DT> {
+    Ascend960DTBuffer<AscendC::TPosition::A1, Ascend960DT::L1_SIZE> l1Buf;
+    Ascend960DTBuffer<AscendC::TPosition::A2, Ascend960DT::L0A_SIZE> l0ABuf;
+    Ascend960DTBuffer<AscendC::TPosition::B2, Ascend960DT::L0B_SIZE> l0BBuf;
+    Ascend960DTBuffer<AscendC::TPosition::CO1, Ascend960DT::L0C_SIZE> l0CBuf;
+    Ascend960DTBuffer<AscendC::TPosition::VECCALC, Ascend960DT::UB_SIZE> ubBuf;
+
+    __aicore__ inline Resource()
+    {
+        AscendC::InitSocState();
+    }
+
+    __aicore__ inline ~Resource()
+    {
+        AscendC::InitSocState();
+    }
+};
+
+template <AscendC::TPosition Position, uint32_t Bytes>
 struct Int8StaticBuffer {
     template <class Element = half>
     __aicore__ inline AscendC::LocalTensor<Element> GetBufferByByte(uint32_t offset) const

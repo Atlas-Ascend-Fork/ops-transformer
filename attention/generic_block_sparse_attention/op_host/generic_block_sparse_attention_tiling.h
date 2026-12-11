@@ -191,6 +191,7 @@ private:
     ge::graphStatus CheckQuantConfig(gert::TilingContext* context);
     ge::graphStatus CheckInt8Config(gert::TilingContext* context);
     ge::graphStatus CheckMxfp4Config(gert::TilingContext* context);
+    ge::graphStatus CheckArch92TileCapacity(gert::TilingContext* context) const;
     ge::graphStatus CheckMetadata(gert::TilingContext* context);
     ge::graphStatus CheckReservedOptionalInputs(gert::TilingContext* context);
     ge::graphStatus CheckMxfp8Scales(gert::TilingContext* context);
@@ -264,7 +265,10 @@ private:
     uint32_t blockDim_ = 0;
     uint32_t aicNum_ = 0;
     uint64_t libapiSize_ = 0;
+    uint64_t arch92UbCapacity_ = 0;
+    uint64_t arch92L1Capacity_ = 0;
     uint32_t socVer_ = 0;
+    bool isArch92_ = false;
 
     ge::DataType dataType_ = ge::DT_FLOAT16;
     ge::DataType attentionOutDtype_ = ge::DT_FLOAT16;

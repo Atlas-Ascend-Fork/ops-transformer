@@ -10,6 +10,8 @@
 
 #include "generic_block_sparse_attention_tiling.h"
 #include "../op_kernel/arch22/gbsa_full_quant_utils.hpp"
+#include "../op_kernel/arch92/generic_block_sparse_attention_tilingkey_arch92.h"
+#include "../op_kernel/arch92/gbsa_layout_utils_arch92.hpp"
 #include <initializer_list>
 #include <cmath>
 #include <cstring>
@@ -201,6 +203,19 @@ ge::graphStatus GBSATiling::GetNpuInfo(gert::TilingContext* context)
     blockDim_ = aicNum_;
     libapiSize_ = ascendcPlatform.GetLibApiWorkSpaceSize();
     socVer_ = static_cast<uint32_t>(ascendcPlatform.GetSocVersion());
+    const auto arch = ascendcPlatform.GetCurNpuArch();
+    isArch92_ = arch == NpuArch::DAV_9201 || arch == NpuArch::DAV_9202;
+    if (isArch92_) {
+        ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, arch92UbCapacity_);
+        ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L1, arch92L1Capacity_);
+        if (arch92UbCapacity_ == 0U || arch92L1Capacity_ == 0U) {
+            OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
+                                        "Ascend960DT/Ascend960PR must report UB and L1 capacity.");
+            return ge::GRAPH_FAILED;
+        }
+        // The kernel reserves part of the physical UB outside the GBSA layout.
+        arch92UbCapacity_ = std::min<uint64_t>(arch92UbCapacity_, GbsaRegularA6::UB_CAPACITY_BYTES);
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -707,7 +722,7 @@ ge::graphStatus GBSATiling::ParseQueryKeyShapes(gert::TilingContext* context)
             "invalid Q heads, headDim, batched capacity or Q/KV batch dimensions");
         return ge::GRAPH_FAILED;
     }
-    if (socVer_ != SOC_VER_950_CODE && q.GetDim(qRank - 1U) > GBSA_TILE_SIZE_256) {
+    if (socVer_ != SOC_VER_950_CODE && !isArch92_ && q.GetDim(qRank - 1U) > GBSA_TILE_SIZE_256) {
         OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context->GetNodeName(), "query headDim",
                                                  std::to_string(q.GetDim(qRank - 1U)).c_str(),
                                                  "A2/A3 headDim must be in [1, 256]");
@@ -1024,7 +1039,7 @@ ge::graphStatus GBSATiling::CalculateWorkSpace(gert::TilingContext* context)
             static_cast<uint64_t>(blockDim_) * Int8Layout::STAGES * rows * Int8Layout::HEAD_DIM * sizeof(int32_t);
         updateSize_ = 0;
         pipelineWorkspaceSize = mm1OutSize_ + smOnlineOutSize_ + mm2OutSize_;
-    } else if (socVer_ != SOC_VER_950_CODE) {
+    } else if (socVer_ != SOC_VER_950_CODE && !isArch92_) {
         constexpr uint32_t WORKSPACE_BLOCK_SIZE_DB = 131072;
         constexpr uint32_t NUM3 = 3;
         mm1OutSize_ = static_cast<uint64_t>(blockDim_) * WORKSPACE_BLOCK_SIZE_DB * sizeof(float) * NUM3;
@@ -1061,8 +1076,9 @@ ge::graphStatus GBSATiling::CalculateWorkSpace(gert::TilingContext* context)
     // Each 128-token descriptor group has a 64B header and
     // PA entries hold {K offset, V offset, K meta, V meta}; dense entries
     // pack {offset, meta} but retain the original four-word capacity.
-    // Arch35 Regular/FP8 gather and Union precompute KV gather descriptors; MXFP8 uses its own rings.
-    if (socVer_ == SOC_VER_950_CODE && quantType_ != GBSA_QUANT_TYPE_MXFP8) {
+    // The regular arch35/arch92 paths and arch35 Union precompute KV descriptors.
+    // MXFP8 uses its own rings.
+    if ((socVer_ == SOC_VER_950_CODE || isArch92_) && quantType_ != GBSA_QUANT_TYPE_MXFP8) {
         const bool isMxfp4 = dataType_ == ge::DT_FLOAT4_E2M1;
         const uint64_t historySlots = isMxfp4 ? 12U : 4U;
         const uint64_t descriptorRows = isMxfp4 ? 128U : mm1L1TileN_;
@@ -1117,12 +1133,13 @@ ge::graphStatus GBSATiling::CalculateWorkSpace(gert::TilingContext* context)
         fdPartialCapacity_ = maxNonEmptyBaseTaskNum == 0U || maxActiveCoreNum == 0U ?
                                  0U :
                                  maxNonEmptyBaseTaskNum + maxActiveCoreNum - 1U;
-        // Each FD partial task is split across two Vector sub-blocks. Reserve the larger half of groupSize and
-        // align each sub-block's FP32 LSE slice to 8 elements (32 bytes) for GM DataCopy alignment.
-        fdLseSubStride_ = ((groupSize_ + 1U) / 2U + 7U) / 8U * 8U;
+        // The 1:1 A6 kernel stores all rows in one LSE slice. The other paths use two sub-block slices.
+        const uint32_t subBlocks = isArch92_ ? 1U : 2U;
+        const uint32_t lseRows = (groupSize_ + subBlocks - 1U) / subBlocks;
+        fdLseSubStride_ = AlignUp(lseRows, 8U);
         fdPartialLseOffset_ = AlignUp(pipelineWorkspaceSize, GSA_FD_WORKSPACE_ALIGNMENT);
-        const uint64_t partialLseSize =
-            static_cast<uint64_t>(fdPartialCapacity_) * 2U * fdLseSubStride_ * sizeof(float) * (IsMxfp4() ? 2U : 1U);
+        const uint64_t partialLseSize = static_cast<uint64_t>(fdPartialCapacity_) * subBlocks * fdLseSubStride_ *
+                                        sizeof(float) * (IsMxfp4() ? 2U : 1U);
         fdPartialOOffset_ = AlignUp(fdPartialLseOffset_ + partialLseSize, GSA_FD_WORKSPACE_ALIGNMENT);
         const uint64_t fdPartialOStride = AlignUp(embeddingSize_, 16U);
         const uint64_t partialOSize =
@@ -1541,13 +1558,19 @@ ge::graphStatus GBSATiling::ParseSequenceInputs(gert::TilingContext* context)
 
 ge::graphStatus GBSATiling::CheckSoftmaxPrecision(gert::TilingContext* context)
 {
+    if (isArch92_ && softmaxPrecision_ != 0U) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "softmaxPrecision",
+                                              std::to_string(softmaxPrecision_).c_str(),
+                                              "Ascend960DT/Ascend960PR requires softmaxPrecision=0");
+        return ge::GRAPH_FAILED;
+    }
     if (quantType_ == GBSA_QUANT_TYPE_MXFP8 && softmaxPrecision_ != 0U) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "softmaxPrecision",
                                               std::to_string(softmaxPrecision_).c_str(),
                                               "MXFP8 only supports softmaxPrecision=0 (FP32 scores)");
         return ge::GRAPH_FAILED;
     }
-    if (socVer_ == SOC_VER_950_CODE) {
+    if (socVer_ == SOC_VER_950_CODE || isArch92_) {
         // SoftmaxUnion always runs FP32 S; require softmaxPrecision=0 for both
         // non-quant and FP8 union.
         if (maskType_ == GBSA_MASK_TYPE_UNION) {
@@ -1781,6 +1804,18 @@ ge::graphStatus GBSATiling::CheckMxfp4Config(gert::TilingContext* context)
 
 ge::graphStatus GBSATiling::CheckQuantConfig(gert::TilingContext* context)
 {
+    const bool arch92Fp8 = isArch92_ && quantType_ == GBSA_QUANT_TYPE_FULL && dataType_ == ge::DT_FLOAT8_E4M3FN &&
+                           embeddingSize_ == GBSA_TILE_SIZE_128 &&
+                           (maskType_ == 1 || (maskType_ == GBSA_MASK_TYPE_UNION && softmaxPrecision_ == 0U)) &&
+                           residualBlockMode_ == GBSA_RESIDUAL_BLOCK_MODE_NONE;
+    if (isArch92_ && !arch92Fp8 &&
+        (quantType_ != GBSA_QUANT_TYPE_NONE || (dataType_ != ge::DT_FLOAT16 && dataType_ != ge::DT_BF16) ||
+         embeddingSize_ > GBSA_TILE_SIZE_256)) {
+        OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
+                                    "Ascend960DT/Ascend960PR supports D128 E4M3FN causal or high-precision Union with "
+                                    "residualBlockMode=0, or FP16/BF16 with headDim <=256.");
+        return ge::GRAPH_FAILED;
+    }
     if (quantType_ == GBSA_QUANT_TYPE_A4C4 || dataType_ == ge::DT_FLOAT4_E2M1) {
         return CheckMxfp4Config(context);
     }
@@ -1908,13 +1943,14 @@ ge::graphStatus GBSATiling::CheckQuantConfig(gert::TilingContext* context)
     const bool generalizedMxfp8 = socVer_ == SOC_VER_950_CODE && isMxfp8 && dataType_ == ge::DT_FLOAT8_E4M3FN;
     const bool highPrecisionFp8 = socVer_ == SOC_VER_950_CODE && quantType_ == GBSA_QUANT_TYPE_FULL &&
                                   dataType_ == ge::DT_FLOAT8_E4M3FN && softmaxPrecision_ == 0U;
-    if (maskType_ != GBSA_MASK_TYPE_UNION && (!isPaged_ || layoutQ_ != "TND") && !generalizedMxfp8 &&
+    if (maskType_ != GBSA_MASK_TYPE_UNION && (!isPaged_ || layoutQ_ != "TND") && !generalizedMxfp8 && !arch92Fp8 &&
         !highPrecisionFp8 && (quantType_ != 0 || (dataType_ != ge::DT_FLOAT16 && dataType_ != ge::DT_BF16))) {
         OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
             context->GetNodeName(), "quantType and query/key/value dtype",
             ("quantType=" + std::to_string(quantType_) + ", dtype=" + std::to_string(static_cast<int32_t>(dataType_)))
                 .c_str(),
-            "Dense or batched layouts require FP16/BF16, Ascend 950 high-precision FP8/MXFP8, or Union");
+            "Dense or batched layouts require FP16/BF16, high-precision FP8 (950/960DT/960PR), Ascend 950 MXFP8, or "
+            "Union");
         return ge::GRAPH_FAILED;
     }
     const bool isFp8 = (dataType_ == ge::DT_FLOAT8_E4M3FN);
@@ -1942,7 +1978,7 @@ ge::graphStatus GBSATiling::CheckQuantConfig(gert::TilingContext* context)
             return ge::GRAPH_FAILED;
         }
         if (quantType_ == GBSA_QUANT_TYPE_NONE) {
-            if (socVer_ != SOC_VER_950_CODE &&
+            if (socVer_ != SOC_VER_950_CODE && !isArch92_ &&
                 (softmaxPrecision_ != 0U || (dataType_ != ge::DT_FLOAT16 && dataType_ != ge::DT_BF16))) {
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "query dtype and softmaxPrecision",
                                                       ("dtype=" + std::to_string(static_cast<int32_t>(dataType_)) +
@@ -1973,9 +2009,9 @@ ge::graphStatus GBSATiling::CheckQuantConfig(gert::TilingContext* context)
             return ge::GRAPH_FAILED;
         }
     }
-    if (isQuant && socVer_ != SOC_VER_950_CODE) {
+    if (isQuant && socVer_ != SOC_VER_950_CODE && !arch92Fp8) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "quantType", std::to_string(quantType_).c_str(),
-                                              "FP8 full-quant / MXFP8 is only supported on chip 950");
+                                              "This quantization configuration requires Ascend 950");
         return ge::GRAPH_FAILED;
     }
     if (isQuant5 && softmaxPrecision_ == 1U &&
@@ -1999,13 +2035,12 @@ ge::graphStatus GBSATiling::CheckQuantConfig(gert::TilingContext* context)
         return ge::GRAPH_FAILED;
     }
     if (blockShapeY_ != 128U) {
-        // Arch35: non-quant FP16/BF16 and FP8 both allow Y in [1, 128].
-        const bool arch35GeneralY =
-            socVer_ == SOC_VER_950_CODE && blockShapeY_ >= 1U && blockShapeY_ <= 128U &&
+        const bool descriptorGeneralY =
+            (socVer_ == SOC_VER_950_CODE || isArch92_) && blockShapeY_ >= 1U && blockShapeY_ <= 128U &&
             ((quantType_ == GBSA_QUANT_TYPE_NONE && (dataType_ == ge::DT_FLOAT16 || dataType_ == ge::DT_BF16)) ||
              (quantType_ == GBSA_QUANT_TYPE_FULL && dataType_ == ge::DT_FLOAT8_E4M3FN));
-        const bool arch22NonQuant =
-            socVer_ != SOC_VER_950_CODE && quantType_ == 0 && (dataType_ == ge::DT_FLOAT16 || dataType_ == ge::DT_BF16);
+        const bool arch22NonQuant = socVer_ != SOC_VER_950_CODE && !isArch92_ && quantType_ == 0 &&
+                                    (dataType_ == ge::DT_FLOAT16 || dataType_ == ge::DT_BF16);
         const bool supportedArch22DenseY =
             blockShapeY_ >= 1U && blockShapeY_ <= 128U && (blockShapeY_ & (blockShapeY_ - 1U)) == 0U;
         const bool supportedArch22PagedY =
@@ -2013,14 +2048,14 @@ ge::graphStatus GBSATiling::CheckQuantConfig(gert::TilingContext* context)
         const bool arch22DenseNonQuant = arch22NonQuant && !isPaged_ && supportedArch22DenseY;
         const bool arch22PagedNonQuant =
             arch22NonQuant && isPaged_ && blockSize_ == 128U && supportedArch22PagedY && (128U % blockShapeY_) == 0U;
-        if (!arch35GeneralY && !generalizedMxfp8 && !arch22DenseNonQuant && !arch22PagedNonQuant) {
+        if (!descriptorGeneralY && !generalizedMxfp8 && !arch22DenseNonQuant && !arch22PagedNonQuant) {
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                 context->GetNodeName(), "blockShapeY",
                 ("blockShapeY=" + std::to_string(blockShapeY_) + ", socVer=" + std::to_string(socVer_) +
                  ", dtype=" + std::to_string(static_cast<int32_t>(dataType_)))
                     .c_str(),
-                "Generalized blockShapeY requires arch35 (non-quant/FP8 Y in [1,128] or MXFP8), or arch22 "
-                "FP16/BF16 quantType=0 with power-of-two Y in [1, 128] (PA page size 128)");
+                "blockShapeY must be in [1,128] for arch35/arch92 regular non-quant, or follow the supported "
+                "arch35 quantized or arch22 power-of-two sparse block sizes");
             return ge::GRAPH_FAILED;
         }
     }
@@ -2211,10 +2246,10 @@ uint64_t GBSATiling::GenerateTilingKey()
      * - [11-13] KV Layout          10=BNSD, 20=BSND, 30=TND, 70=PA_BBND, 80=PA_BNBD (*1000000)
      * - dtype                    FP16=+0, BF16=+22220, FP8 out FP16=+10 / BF16=+20
      * - LSE                      +100000000
-     * - op+arch                  920=aicore220, 925=aicore310
+     * - op+arch                  920=aicore220, 925=arch35, 926=arch92
      */
     const bool isArch35 = (socVer_ == SOC_VER_950_CODE);
-    uint64_t tilingKey = isArch35 ? GBSA_OP_ARCH35_BASE : GBSA_OP_ARCH22_BASE;
+    uint64_t tilingKey = isArch92_ ? GBSA_OP_ARCH92_BASE : (isArch35 ? GBSA_OP_ARCH35_BASE : GBSA_OP_ARCH22_BASE);
     if (quantType_ == GBSA_QUANT_TYPE_A8C4) {
         tilingKey += GBSA_A8C4_TILING_OFFSET;
     }
@@ -2238,7 +2273,7 @@ uint64_t GBSATiling::GenerateTilingKey()
 
     // Regular Arch22 shares dense/paged entries. Union uses the same layout
     // fields on both architectures so the kernel can specialize its addressing.
-    const bool layoutInKey = isArch35 || maskType_ == GBSA_MASK_TYPE_UNION;
+    const bool layoutInKey = isArch35 || isArch92_ || maskType_ == GBSA_MASK_TYPE_UNION;
     tilingKey += !layoutInKey ?
                      (isPaged_ ? GbsaTilingKeyEncoding::KV_PA_BBND_FIELD : GbsaTilingKeyEncoding::KV_TND_FIELD) :
                  layoutKv_ == "PA_BBND" ? GbsaTilingKeyEncoding::KV_PA_BBND_FIELD :
@@ -2303,7 +2338,7 @@ void GBSATiling::CalcBaseTileTilingParams950()
         qBaseTile_ = GBSA_TILE_SIZE_16;
     } else if (tileGroupSize <= GBSA_TILE_SIZE_32) {
         qBaseTile_ = GBSA_TILE_SIZE_32;
-    } else if (tileGroupSize <= GBSA_TILE_SIZE_64) {
+    } else if ((isArch92_ && maskType_ != GBSA_MASK_TYPE_UNION) || tileGroupSize <= GBSA_TILE_SIZE_64) {
         qBaseTile_ = GBSA_TILE_SIZE_64;
     } else {
         qBaseTile_ = GBSA_TILE_SIZE_128;
@@ -2328,8 +2363,8 @@ void GBSATiling::CalcBaseTileTilingParams950()
     // Union FP8 SoftmaxUnion stripe: with qBaseTile=128 the default policy picks
     // kvBaseTile=128. Raise to 256 (softmaxPrecision=0 / FP32 SoftmaxUnion);
     // the kernel keeps S double-buffered while dropping to one LO.
-    if (maskType_ == GBSA_MASK_TYPE_UNION && quantType_ == GBSA_QUANT_TYPE_FULL && qBaseTile_ == GBSA_TILE_SIZE_128 &&
-        embeddingSize_ <= GBSA_TILE_SIZE_128) {
+    if (!isArch92_ && maskType_ == GBSA_MASK_TYPE_UNION && quantType_ == GBSA_QUANT_TYPE_FULL &&
+        qBaseTile_ == GBSA_TILE_SIZE_128 && embeddingSize_ <= GBSA_TILE_SIZE_128) {
         kvBaseTile_ = GBSA_TILE_SIZE_256;
     }
 }
@@ -2363,7 +2398,9 @@ void GBSATiling::CalcMatmulPhaseL1TileInfo950()
     qL1BufNum_ = 1U;
     kL1BufNum_ = 2U;
 
-    mm2L1TileM_ = qBaseTile_;
+    // FP8 nZ P stores 32 query rows per C0 in the arch92 Union path.
+    const bool fp8UnionArch92 = isArch92_ && maskType_ == GBSA_MASK_TYPE_UNION && quantType_ == GBSA_QUANT_TYPE_FULL;
+    mm2L1TileM_ = fp8UnionArch92 ? std::max(qBaseTile_, GBSA_TILE_SIZE_32) : qBaseTile_;
     mm2L1TileN_ = embeddingSizeAligned;
     mm2L1TileKLeft_ = kvBaseTile_;
     mm2L1TileKRight_ = kvBaseTile_;
@@ -2387,6 +2424,28 @@ void GBSATiling::CalcMatmulPhaseL1TileInfo950()
         mm1L1TileKRight_ = GBSA_TILE_SIZE_128;
         vL1BufNum_ = (qBaseTile_ == GBSA_TILE_SIZE_64) ? 2U : 1U;
     }
+}
+
+ge::graphStatus GBSATiling::CheckArch92TileCapacity(gert::TilingContext* context) const
+{
+    // The existing 16-bit reservation also covers the smaller D128 regular FP8 operands.
+    const uint64_t l1Bytes = sizeof(uint16_t) * (static_cast<uint64_t>(mm1L1TileM_) * mm1L1TileKLeft_ * qL1BufNum_ +
+                                                 static_cast<uint64_t>(mm1L1TileN_) * mm1L1TileKRight_ * kL1BufNum_ +
+                                                 static_cast<uint64_t>(mm2L1TileM_) * mm2L1TileKLeft_ * pL1BufNum_ +
+                                                 static_cast<uint64_t>(mm2L1TileN_) * mm2L1TileKRight_ * vL1BufNum_);
+    const auto ubLayout =
+        GbsaRegularA6::MakeUbLayout(qBaseTile_, kvBaseTile_, embeddingSize_, mm1L1TileN_, blockShapeY_, isPaged_);
+    const uint32_t ubBytes = maskType_ == GBSA_MASK_TYPE_UNION ? GbsaRegularA6::UnionMaskEnd(ubLayout) : ubLayout.end;
+    if (l1Bytes > arch92L1Capacity_ || ubBytes > arch92UbCapacity_) {
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+            context->GetNodeName(), "L1 and UB tile configuration",
+            ("L1 bytes=" + std::to_string(l1Bytes) + ", UB bytes=" + std::to_string(ubBytes)).c_str(),
+            ("tile storage must fit " + std::to_string(arch92L1Capacity_) + " bytes of L1 and " +
+             std::to_string(arch92UbCapacity_) + " bytes of UB")
+                .c_str());
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus GBSATiling::FillTilingData(gert::TilingContext* context)
@@ -2498,7 +2557,22 @@ ge::graphStatus GBSATiling::GetTiling(gert::TilingContext* context, GenericBlock
             return ge::GRAPH_FAILED;
         }
     }
-    if (socVer_ == SOC_VER_950_CODE && quantType_ == GBSA_QUANT_TYPE_FULL && maskType_ == GBSA_MASK_TYPE_UNION) {
+    if (isArch92_) {
+        CalcBaseTileTilingParams950();
+        if (maskType_ == GBSA_MASK_TYPE_UNION && qBaseTile_ == GBSA_TILE_SIZE_128) {
+            // Keep all eight tokens in M. Split KV more finely only when a whole M128 x KV128 tile
+            // with one LO, the row statistics, and exactMask exceeds one AIV's UB.
+            const auto ub = GbsaRegularA6::MakeUbLayout(qBaseTile_, kvBaseTile_, embeddingSize_, GBSA_TILE_SIZE_128,
+                                                        blockShapeY_, isPaged_);
+            if (GbsaRegularA6::UnionMaskEnd(ub) > arch92UbCapacity_) {
+                kvBaseTile_ = GBSA_TILE_SIZE_64;
+            }
+        }
+        CalcMatmulPhaseL1TileInfo950();
+        if (CheckArch92TileCapacity(context) != ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
+        }
+    } else if (socVer_ == SOC_VER_950_CODE && quantType_ == GBSA_QUANT_TYPE_FULL && maskType_ == GBSA_MASK_TYPE_UNION) {
         // FP8 union: only specialize tiles when GQA would select qBaseTile=128.
         const uint32_t tileGroupSize = groupSize_ * blockShapeX_;
         if (tileGroupSize > GBSA_TILE_SIZE_64 && embeddingSize_ <= GBSA_TILE_SIZE_128) {

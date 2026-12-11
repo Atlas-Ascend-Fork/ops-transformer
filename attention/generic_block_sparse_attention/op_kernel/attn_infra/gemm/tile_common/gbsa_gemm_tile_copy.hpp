@@ -15,7 +15,7 @@
 #include "../../../attn_infra/gbsa_base_defs.hpp"
 #include "../../../attn_infra/detail/gbsa_tag_to_layout.hpp"
 #include "../../../tla/gbsa_tla_tensor.hpp"
-#if (__CCE_AICORE__ == 310)
+#if (__CCE_AICORE__ == 310) || (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
 #include "../../../attn_infra/gemm/tile_common/gbsa_copy_gm_to_l1_a5.hpp"
 #include "../../../attn_infra/gemm/tile_common/gbsa_copy_l0c_to_ub_a5.hpp"
 #include "../../../attn_infra/gemm/tile_common/gbsa_copy_l1_to_l0a_a5.hpp"
@@ -142,7 +142,7 @@ struct PackedTileCopyTla {
     using CopyL0CToDst = Gemm::Tile::CopyL0CToGmTla<ArchTag, TensorL0C, TensorC, DEQUANT_GRANULARITY, ReluEnable>;
 };
 
-#if (__CCE_AICORE__ == 310)
+#if (__CCE_AICORE__ == 310) || (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
 template <
     /// Tag indicating architecture
     class ArchTag, class ElementA_, class LayoutTagA, class ElementB_, class LayoutTagB, class ElementC_,

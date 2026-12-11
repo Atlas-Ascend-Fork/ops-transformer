@@ -479,6 +479,13 @@ __attribute__((visibility("default"))) aclnnStatus aclnnGenericBlockSparseAttent
         return ACLNN_ERR_PARAM_INVALID;
     }
 
+    const auto arch = op::GetCurrentPlatformInfo().GetCurNpuArch();
+    const bool isArch92 = arch == NpuArch::DAV_9201 || arch == NpuArch::DAV_9202;
+    if (isArch92 && softmaxPrecision != 0) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Ascend960DT/Ascend960PR requires softmaxPrecision=0.");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+
     // Storage mode comes from blockTable presence; layout only constrains the tensor axes.
     const bool isPaged = blockTableOptional != nullptr;
     if (quantType == 5 && softmaxPrecision == 1 &&
@@ -486,7 +493,14 @@ __attribute__((visibility("default"))) aclnnStatus aclnnGenericBlockSparseAttent
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Low-precision FP8 requires TND/PA_BBND and no LSE.");
         return ACLNN_ERR_PARAM_INVALID;
     }
-    const bool generalized = op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510 &&
+    const bool arch92Fp8 = isArch92 && quantType == 5;
+    if (arch92Fp8 && ((maskType != 1 && !unionFp8) || (unionFp8 && softmaxPrecision != 0) || residualBlockMode != 0 ||
+                      query->GetDataType() != DataType::DT_FLOAT8_E4M3FN)) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "Ascend960DT/Ascend960PR FP8 requires E4M3FN, residualBlockMode=0 and causal or high-precision Union.");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    const bool generalized = arch == NpuArch::DAV_3510 &&
                              ((quantType == 0 && (query->GetDataType() == DataType::DT_FLOAT16 ||
                                                   query->GetDataType() == DataType::DT_BF16)) ||
                               (((quantType == 5 && softmaxPrecision == 0) || quantType == MXFP8_QUANT_TYPE ||
@@ -507,12 +521,12 @@ __attribute__((visibility("default"))) aclnnStatus aclnnGenericBlockSparseAttent
         const bool denseInt8 = query->GetDataType() == DataType::DT_INT8 && quantType == GBSA_QUANT_TYPE_INT8 &&
                                std::string(layoutQ) == std::string(layoutKv) &&
                                op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_3510;
-        if (!denseInt8 && !unionFp8 && !generalized &&
+        if (!denseInt8 && !unionFp8 && !generalized && !arch92Fp8 &&
             (quantType != 0 ||
              (query->GetDataType() != DataType::DT_FLOAT16 && query->GetDataType() != DataType::DT_BF16))) {
-            OP_LOGE(
-                ACLNN_ERR_PARAM_INVALID,
-                "Dense non-paged KV requires FP16/BF16 quantType=0, A5 high-precision FP8/MXFP8/A8C4, or Union FP8.");
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                    "Dense non-paged KV requires FP16/BF16 quantType=0, high-precision FP8 (950/960DT/960PR), "
+                    "A5 MXFP8/A8C4, or Union FP8.");
             return ACLNN_ERR_PARAM_INVALID;
         }
         if (std::string(layoutQ) == "TND" && (cuSeqLengthsQOptional == nullptr || cuSeqLengthsKvOptional == nullptr)) {
@@ -528,12 +542,12 @@ __attribute__((visibility("default"))) aclnnStatus aclnnGenericBlockSparseAttent
         }
         const bool int8Layout = query->GetDataType() == DataType::DT_INT8 && quantType == GBSA_QUANT_TYPE_INT8 &&
                                 op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_3510;
-        if (!int8Layout && !unionFp8 && !generalized &&
+        if (!int8Layout && !unionFp8 && !generalized && !arch92Fp8 &&
             (quantType != 0 ||
              (query->GetDataType() != DataType::DT_FLOAT16 && query->GetDataType() != DataType::DT_BF16))) {
-            OP_LOGE(
-                ACLNN_ERR_PARAM_INVALID,
-                "BSND/BNSD query requires FP16/BF16 non-quantization, A5 high-precision FP8/MXFP8/A8C4, or Union FP8.");
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                    "BSND/BNSD query requires FP16/BF16 non-quantization, high-precision FP8 (950/960DT/960PR), "
+                    "A5 MXFP8/A8C4, or Union FP8.");
             return ACLNN_ERR_PARAM_INVALID;
         }
     }

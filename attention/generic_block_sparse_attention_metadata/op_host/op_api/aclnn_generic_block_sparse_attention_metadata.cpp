@@ -14,6 +14,7 @@
 #include "aclnn_generic_block_sparse_attention_metadata.h"
 #include "generic_block_sparse_attention_metadata.h"
 
+#include "acl/acl_rt.h"
 #include "aclnn/aclnn_base.h"
 #include "aclnn_kernels/common/op_error_check.h"
 #include "aclnn_kernels/contiguous.h"
@@ -707,18 +708,52 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadataGetWorkspaceSize(
     auto uniqueExecutor = CREATE_EXECUTOR();
     CHECK_RET(uniqueExecutor.get() != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
     const op::PlatformInfo& platformInfo = op::GetCurrentPlatformInfo();
-    const uint32_t aicCoreNum = platformInfo.GetCubeCoreNum();
+    const auto arch = platformInfo.GetCurNpuArch();
+    const bool isArch35 = arch == NpuArch::DAV_3510;
+    const bool isArch92 = arch == NpuArch::DAV_9201 || arch == NpuArch::DAV_9202;
+    uint32_t aicCoreNum = platformInfo.GetCubeCoreNum();
+    if (isArch92) {
+        uint32_t threadCoreNum = 0U;
+        if (aclrtGetResInCurrentThread(ACL_RT_DEV_RES_CUBE_CORE, &threadCoreNum) == ACL_SUCCESS &&
+            threadCoreNum != 0U) {
+            aicCoreNum = threadCoreNum;
+        }
+    }
+    const uint32_t maxAicCoreNum = isArch92 || quantType == GBSA_QUANT_TYPE_A4C4 ?
+                                       static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) :
+                                       optiling::generic_block_sparse_attention_metadata::MAX_AIC_CORE_NUM;
+    if (aicCoreNum == 0U || aicCoreNum > maxAicCoreNum) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Invalid platform Cube core count %u.", aicCoreNum);
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     if (quantType == GBSA_QUANT_TYPE_MXFP8 && numKvHeads > 0 &&
         numQHeads / numKvHeads > GbsaKernelArch35::Mxfp8Descriptor::MAX_GROUP_SIZE) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "MXFP8 Q32/KV512 and Q64/KV256 require GQA groupSize in [1,64].");
         return ACLNN_ERR_PARAM_INVALID;
     }
-    const bool isArch35 = platformInfo.GetCurNpuArch() == NpuArch::DAV_3510;
+    if (isArch92 && softmaxPrecision != GBSA_SOFTMAX_PRECISION_HIGH) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Ascend960DT/Ascend960PR requires softmaxPrecision=0.");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    const bool isArch92Union = isArch92 && maskType == GBSA_MASK_TYPE_UNION;
+    const bool isArch92Fp8 = isArch92 && quantType == GBSA_QUANT_TYPE_FLOAT8 && headDim == GBSA_CURRENT_HEAD_DIM &&
+                             (maskType == 1 || (isArch92Union && softmaxPrecision == GBSA_SOFTMAX_PRECISION_HIGH)) &&
+                             residualBlockMode == GBSA_RESIDUAL_BLOCK_MODE_NONE;
+    if (isArch92 && !isArch92Fp8 && (quantType != GBSA_QUANT_TYPE_NONE || headDim > GBSA_HEAD_DIM_256)) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Ascend960DT/Ascend960PR supports non-quantized attention with "
+                                         "headDim <= 256 or D128 causal/high-precision Union FP8.");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (isArch92Union && (residualBlockMode != GBSA_RESIDUAL_BLOCK_MODE_NONE || isConsistentTopk)) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "Ascend960DT/Ascend960PR Union requires residualBlockMode=0 and isConsistentTopk=false.");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     status = CheckGbsaMetadataParams(sparseBlockIdx, sparseBlockCount, cuSeqLengthsQOptional, cuSeqLengthsKvOptional,
                                      sequsedQOptional, sequsedKvOptional, maxQSeqLen, maxKvSeqLen, numQHeads,
                                      numKvHeads, headDim, blockShapeX, blockShapeY, layoutQ, layoutKv,
                                      layoutSparsePattern, maskType, quantType, softmaxPrecision, winLeft, winRight,
-                                     residualBlockMode, isArch35, metadataOptional);
+                                     residualBlockMode, isArch35 || isArch92, metadataOptional);
     CHECK_RET(status == ACLNN_SUCCESS, status);
 
     // Map the layout pattern to the AICPU-side packed-GQA flag (1: packed by KV head, 0: unpacked).

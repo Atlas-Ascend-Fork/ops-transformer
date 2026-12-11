@@ -28,6 +28,12 @@ namespace generic_block_sparse_attention_metadata {
 constexpr int64_t GBSA_QUANT_TYPE_A4C4 = 4;
 constexpr int64_t GBSA_QUANT_TYPE_MXFP8 = 6;
 
+inline bool IsAicCoreNumSupported(int64_t coreNum)
+{
+    // The API supplies the platform core count. Only the serialized FD table is capped by MAX_FD_ACTIVE_CORE_NUM.
+    return coreNum > 0 && coreNum <= std::numeric_limits<int32_t>::max();
+}
+
 inline bool IsMxQuantType(int64_t quantType)
 {
     return quantType == GBSA_QUANT_TYPE_A4C4 || quantType == GBSA_QUANT_TYPE_MXFP8;
@@ -265,10 +271,8 @@ inline bool IsScheduleInputValid(const ScheduleInput& input)
            (input.isPackedGQA == 0 || input.isPackedGQA == 1) &&
            (input.residualBlockMode == 0 || input.residualBlockMode == 1) &&
            (input.maskType == 0 || input.maskType == 1 || input.maskType == 3) &&
-           (input.maskType != 3 || IsUnionQuantTypeSupported(input.quantType)) && input.aicCoreNum > 0 &&
-           (input.quantType == GBSA_QUANT_TYPE_A4C4 ? FitsMetadataType(input.aicCoreNum) :
-                                                      input.aicCoreNum <= MAX_AIC_CORE_NUM) &&
-           input.qSeqLens.size() == static_cast<size_t>(input.batchSize);
+           (input.maskType != 3 || IsUnionQuantTypeSupported(input.quantType)) &&
+           IsAicCoreNumSupported(input.aicCoreNum) && input.qSeqLens.size() == static_cast<size_t>(input.batchSize);
 }
 
 inline BSAScheduleStatus BuildSaTaskInfo(const ScheduleInput& input, ScheduleResult& result)
