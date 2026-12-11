@@ -313,6 +313,7 @@ aclnnStatus aclnnFusedFloydAttention(
 - key2与value2 shape需相同。
 - softmaxMax与softmaxSum shape需相同。
 - D只支持32/64/128。
+- K与D还须满足`2 * K * (D + 32) <= 524288`。
 - attenMaskOptional当前版本必须传入，不支持空指针；未传入（空指针）时第一段接口返回561002。
 - query/key1/value1/key2/value2/attentionOutOut仅支持FLOAT16、BFLOAT16，不支持FLOAT32；传入FLOAT32时第一段接口返回161002。
 - 由于底层指令限制，当M\*D >= 65536或者K\*D >= 65536时，会出现明显性能下降。同时，K的长度较大时，算子运行可能会超时。以上两种情况建议使用小算子拼接替换实现。

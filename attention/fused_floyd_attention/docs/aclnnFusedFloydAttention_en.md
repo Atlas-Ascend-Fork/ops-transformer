@@ -314,6 +314,7 @@ aclnnStatus aclnnFusedFloydAttention(
 - key2 and value2 must have the same shape.
 - softmaxMax and softmaxSum must have the same shape.
 - D only supports 32, 64, or 128.
+- K and D must also satisfy `2 * K * (D + 32) <= 524288`.
 - query/key1/value1/key2/value2/attentionOutOut support only FLOAT16 and BFLOAT16. FLOAT32 is not supported; passing FLOAT32 returns 161002 from the first-phase API.
 - Due to the underlying instruction limitations, the performance degrades significantly when M\*D>=65536 or K\*D>=65536. In addition, the operator execution may time out when K is large. In either case, it is recommended to use concatenated small operators instead.
 
