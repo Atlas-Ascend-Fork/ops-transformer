@@ -1370,6 +1370,8 @@ sym_buffer.update_group(group) -> None
     <!-- npu="950" id13 -->
      **<term>Ascend 950PR&950DT系列产品</term>：**
 
+    必须为`mega_moe`配置专用通信域，不得与其他涉及通信的算子共享该通信域。
+
     通信buffer由`get_symm_buffer_for_mega_moe`根据通信域配置、`num_max_tokens_per_rank`等参数自动计算并申请，用户无需自行计算或设置`ccl_buffer_size`。`num_max_tokens_per_rank`越大，内部申请的通信内存越多，建议按预期最大单卡token数合理设置。
     <!-- end id13 -->
   - 通信域各节点的驱动版本应当相同。

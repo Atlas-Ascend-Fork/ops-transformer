@@ -1374,6 +1374,8 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
     <!-- npu="950" id13 -->
      **<term>Ascend 950PR&950DT products</term>:**
 
+    Use a communicator dedicated to `mega_moe`. Do not share this communicator with any other operator that performs communication.
+
     The communication buffer is automatically calculated and allocated by `get_symm_buffer_for_mega_moe` based on parameters such as the communicator configuration and `num_max_tokens_per_rank`. Users do not need to calculate or set `ccl_buffer_size`. A larger `num_max_tokens_per_rank` value requires more internally allocated communication memory. Set the value appropriately based on the expected maximum number of tokens per device.
     <!-- end id13 -->
   - The driver versions of all nodes in a communicator must be the same.

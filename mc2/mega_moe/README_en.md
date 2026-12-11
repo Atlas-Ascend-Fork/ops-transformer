@@ -918,6 +918,7 @@ English | [简体中文](./README.md)
 - **Communicator constraints**:
   - The values of the `epWorldSize` and `cclBufferSize` parameters must be consistent across all cards.
   - The driver versions of all nodes in the communicator must be the same.
+  - <term>Ascend 950PR&950DT products</term>: Use a communicator dedicated to MegaMoE. Do not share this communicator with any other operator that performs communication.
   - <term>Ascend 950PR&950DT products</term>: the Torch interface automatically computes and requests `cclBufferSize` through `get_symm_buffer_for_mega_moe`, covering both the communication window and the intermediate computation data area of the operator, so users do not need to compute or set it themselves; the framework workspace retains only the system space and no longer carries service data. `numMaxTokensPerRank`, `intermediateHidden`, `dispatchQuantOutDtype`, and `combineCommMode` all affect the required capacity. When an insufficient value is set by directly calling the aclnn API, the operator reports an error directly in the tiling stage and provides the required minimum number of bytes, without silent truncation.
 
 - **Networking constraints**:
