@@ -208,7 +208,8 @@ ge::graphStatus Mc2WeightQuantBatchMatmulV2Msd::DoOpTiling()
         tilingData_->preloadTimes = preloadTimes;
         uint32_t preprocessUsedAivNum = matmulInfoPtr_->mSize;
         if (preprocessUsedAivNum > compileInfoPtr_->aivNum) {
-            OP_LOGE_IF(compileInfoPtr_->aivNum == 0, ge::GRAPH_FAILED, context_->GetNodeName(), "aivNum is 0");
+            OP_CHECK_IF(compileInfoPtr_->aivNum == 0, OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "aivNum is 0"),
+                        return ge::GRAPH_FAILED);
             uint32_t divNum =
                 (matmulInfoPtr_->mSize + compileInfoPtr_->aivNum - 1) / compileInfoPtr_->aivNum; // 计算需要分几份
             preprocessUsedAivNum = (matmulInfoPtr_->mSize + divNum - 1) / divNum;                // 需要用几个 core

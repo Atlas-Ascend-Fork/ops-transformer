@@ -347,8 +347,10 @@ static bool ValidateCapturedTransposePerm(const std::unique_ptr<ge::fusion::Matc
                                           int64_t captureIdx, bool isX2ScaleTranspose)
 {
     ge::fusion::NodeIo transposeOutput;
-    OP_LOGE_IF(matchResult->GetCapturedTensor(captureIdx, transposeOutput) != ge::SUCCESS, false,
-               FUSION_PASS_NAME.c_str(), "Get captured Transpose node failed, capture idx %ld.", captureIdx);
+    OP_CHECK_IF(matchResult->GetCapturedTensor(captureIdx, transposeOutput) != ge::SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(FUSION_PASS_NAME.c_str(), "Get captured Transpose node failed, capture idx %ld.",
+                                       captureIdx),
+                return false);
 
     std::vector<int64_t> permValue;
     if (!GetTransposePerm(transposeOutput.node, permValue)) {
@@ -477,30 +479,30 @@ static bool CreateReplaceGraphInputs(ReplaceGraphInputs& inputs, ge::es::EsGraph
 
 static bool GetMc2NodeAttrs(const ge::GNode& mc2Node, Mc2NodeAttrs& attrs)
 {
-    OP_LOGE_IF(mc2Node.GetAttr("group", attrs.group) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
-               "Get Attr group failed.");
-    OP_LOGE_IF(mc2Node.GetAttr("reduce_op", attrs.reduceOp) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
-               "Get Attr reduce_op failed.");
-    OP_LOGE_IF(mc2Node.GetAttr("is_trans_a", attrs.isTransA) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
-               "Get Attr is_trans_a failed.");
-    OP_LOGE_IF(mc2Node.GetAttr("is_trans_b", attrs.isTransB) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
-               "Get Attr is_trans_b failed.");
+    OP_CHECK_IF(mc2Node.GetAttr("group", attrs.group) != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(FUSION_PASS_NAME.c_str(), "Get Attr group failed."), return false);
+    OP_CHECK_IF(mc2Node.GetAttr("reduce_op", attrs.reduceOp) != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(FUSION_PASS_NAME.c_str(), "Get Attr reduce_op failed."), return false);
+    OP_CHECK_IF(mc2Node.GetAttr("is_trans_a", attrs.isTransA) != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(FUSION_PASS_NAME.c_str(), "Get Attr is_trans_a failed."), return false);
+    OP_CHECK_IF(mc2Node.GetAttr("is_trans_b", attrs.isTransB) != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(FUSION_PASS_NAME.c_str(), "Get Attr is_trans_b failed."), return false);
     // 吸收 x2 Transpose 后 is_trans_b 置反
     attrs.isTransB = !attrs.isTransB;
-    OP_LOGE_IF(mc2Node.GetAttr("comm_turn", attrs.commTurn) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
-               "Get Attr comm_turn failed.");
-    OP_LOGE_IF(mc2Node.GetAttr("rank_size", attrs.rankSize) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
-               "Get Attr rank_size failed.");
-    OP_LOGE_IF(mc2Node.GetAttr("block_size", attrs.blockSize) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
-               "Get Attr block_size failed.");
-    OP_LOGE_IF(mc2Node.GetAttr("group_size", attrs.groupSize) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
-               "Get Attr group_size failed.");
-    OP_LOGE_IF(mc2Node.GetAttr("is_amax_out", attrs.isAmaxOut) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
-               "Get Attr is_amax_out failed.");
-    OP_LOGE_IF(mc2Node.GetAttr("y_dtype", attrs.yDtype) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
-               "Get Attr y_dtype failed.");
-    OP_LOGE_IF(mc2Node.GetAttr("comm_mode", attrs.commMode) != ge::GRAPH_SUCCESS, false, FUSION_PASS_NAME.c_str(),
-               "Get Attr comm_mode failed.");
+    OP_CHECK_IF(mc2Node.GetAttr("comm_turn", attrs.commTurn) != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(FUSION_PASS_NAME.c_str(), "Get Attr comm_turn failed."), return false);
+    OP_CHECK_IF(mc2Node.GetAttr("rank_size", attrs.rankSize) != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(FUSION_PASS_NAME.c_str(), "Get Attr rank_size failed."), return false);
+    OP_CHECK_IF(mc2Node.GetAttr("block_size", attrs.blockSize) != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(FUSION_PASS_NAME.c_str(), "Get Attr block_size failed."), return false);
+    OP_CHECK_IF(mc2Node.GetAttr("group_size", attrs.groupSize) != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(FUSION_PASS_NAME.c_str(), "Get Attr group_size failed."), return false);
+    OP_CHECK_IF(mc2Node.GetAttr("is_amax_out", attrs.isAmaxOut) != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(FUSION_PASS_NAME.c_str(), "Get Attr is_amax_out failed."), return false);
+    OP_CHECK_IF(mc2Node.GetAttr("y_dtype", attrs.yDtype) != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(FUSION_PASS_NAME.c_str(), "Get Attr y_dtype failed."), return false);
+    OP_CHECK_IF(mc2Node.GetAttr("comm_mode", attrs.commMode) != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(FUSION_PASS_NAME.c_str(), "Get Attr comm_mode failed."), return false);
     return true;
 }
 

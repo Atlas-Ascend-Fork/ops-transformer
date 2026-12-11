@@ -118,7 +118,8 @@ bool Mc2AdaptiveSlidingWindowTiling::CheckShape(const std::vector<gert::Shape*>&
 
 ge::graphStatus Mc2AdaptiveSlidingWindowTiling::GetPlatformInfo()
 {
-    OP_LOGE_IF(!SetPlatformInfoForTiling(), ge::GRAPH_FAILED, inputParams_.opName, "SetPlatformInfo fail");
+    OP_CHECK_IF(!SetPlatformInfoForTiling(), OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "SetPlatformInfo fail"),
+                return ge::GRAPH_FAILED);
     if (aicoreParams_.aicNum == 0UL || aicoreParams_.l1Size == 0UL || aicoreParams_.l0cSize == 0UL) {
         OP_LOGE_WITHOUT_REPORT(inputParams_.opName,
                                "coreNum/L1Size/L0cSize should not be 0. coreNum: %lu, L1Size: %lu, L0cSize: %lu",

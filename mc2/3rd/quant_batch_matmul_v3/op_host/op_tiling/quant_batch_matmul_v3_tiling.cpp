@@ -731,7 +731,8 @@ ge::graphStatus Mc2QuantBatchMatmulV3Tiling::DoOpTiling()
 {
     isUbQuant_ = inputParams_.cDtype == ge::DT_BF16 || inputParams_.isPertoken;
     // 需要给aicoreParams_ 和libApiWorkSpaceSize赋值
-    OP_LOGE_IF(!SetPlatformInfoForTiling(), ge::GRAPH_FAILED, inputParams_.opName, "SetPlatformInfoForTiling fail");
+    OP_CHECK_IF(!SetPlatformInfoForTiling(),
+                OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "SetPlatformInfoForTiling fail"), return ge::GRAPH_FAILED);
     if (!GetTbeTiling()) {
         OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "GetTbeTiling fail");
         return ge::GRAPH_FAILED;
@@ -764,12 +765,18 @@ ge::graphStatus Mc2QuantBatchMatmulV3Tiling::InitTilingData(matmul_tiling::Matmu
     auto aDtype = GetMatmulTilingDtype(inputParams_.aDtype);
     auto bDtype = GetMatmulTilingDtype(inputParams_.bDtype);
     auto cDtype = GetMatmulTilingDtype(inputParams_.cDtype);
-    OP_LOGE_IF(aDtype == matmul_tiling::DataType::DT_UNDEFINED, ge::GRAPH_FAILED, inputParams_.opName,
-               "invalid A dtype %s", DType2Str(inputParams_.aDtype).c_str());
-    OP_LOGE_IF(bDtype == matmul_tiling::DataType::DT_UNDEFINED, ge::GRAPH_FAILED, inputParams_.opName,
-               "invalid B dtype %s", DType2Str(inputParams_.bDtype).c_str());
-    OP_LOGE_IF(cDtype == matmul_tiling::DataType::DT_UNDEFINED, ge::GRAPH_FAILED, inputParams_.opName,
-               "invalid C dtype %s", DType2Str(inputParams_.cDtype).c_str());
+    OP_CHECK_IF(
+        aDtype == matmul_tiling::DataType::DT_UNDEFINED,
+        OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "invalid A dtype %s", DType2Str(inputParams_.aDtype).c_str()),
+        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        bDtype == matmul_tiling::DataType::DT_UNDEFINED,
+        OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "invalid B dtype %s", DType2Str(inputParams_.bDtype).c_str()),
+        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        cDtype == matmul_tiling::DataType::DT_UNDEFINED,
+        OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "invalid C dtype %s", DType2Str(inputParams_.cDtype).c_str()),
+        return ge::GRAPH_FAILED);
     mm.SetAType(matmul_tiling::TPosition::GM, aFormat, aDtype, inputParams_.transA);
     mm.SetBType(matmul_tiling::TPosition::GM, bFormat, bDtype, inputParams_.transB);
     mm.SetCType(matmul_tiling::TPosition::GM, cFormat, cDtype);
@@ -785,8 +792,10 @@ ge::graphStatus Mc2QuantBatchMatmulV3Tiling::InitTilingData(matmul_tiling::Matmu
     if (inputParams_.hasBias) {
         mm.SetBias(true);
         auto biasDtype = GetMatmulTilingDtype(inputParams_.biasDtype);
-        OP_LOGE_IF(biasDtype == matmul_tiling::DataType::DT_UNDEFINED, ge::GRAPH_FAILED, inputParams_.opName,
-                   "invalid bias dtype %s", DType2Str(inputParams_.biasDtype).c_str());
+        OP_CHECK_IF(biasDtype == matmul_tiling::DataType::DT_UNDEFINED,
+                    OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "invalid bias dtype %s",
+                                           DType2Str(inputParams_.biasDtype).c_str()),
+                    return ge::GRAPH_FAILED);
         mm.SetBiasType(matmul_tiling::TPosition::GM, matmul_tiling::CubeFormat::ND, biasDtype);
     }
     mm.SetBufferSpace(compileInfo_.l1Size, compileInfo_.l0cSize, compileInfo_.ubSize);
@@ -1498,7 +1507,8 @@ REGISTER_OPS_TILING_TEMPLATE(Mc2QuantBatchMatmulV3, Mc2AdaptiveSlidingWindowTili
 
 static ge::graphStatus Mc2QuantBatchMatmulV3TilingFunc(gert::TilingContext* context)
 {
-    OP_LOGE_IF(context == nullptr, ge::GRAPH_FAILED, "Mc2QuantBatchMatmulV3", "TilingContext is null!");
+    OP_CHECK_IF(context == nullptr, OP_LOGE_WITHOUT_REPORT("Mc2QuantBatchMatmulV3", "TilingContext is null!"),
+                return ge::GRAPH_FAILED);
     auto compileInfoPtr = context->GetCompileInfo<Mc2QuantBatchMatmulV3CompileInfo>();
     if (compileInfoPtr->supportL12BtBf16) {
         std::vector<int32_t> registerList = {2};
@@ -1512,12 +1522,16 @@ static ge::graphStatus Mc2QuantBatchMatmulV3TilingFunc(gert::TilingContext* cont
 
 static ge::graphStatus TilingParseForQuantBatchMatmulV3(gert::TilingParseContext* context)
 {
-    OP_LOGE_IF(context == nullptr, ge::GRAPH_FAILED, "Mc2QuantBatchMatmulV3", "TilingParseContext is null!");
+    OP_CHECK_IF(context == nullptr, OP_LOGE_WITHOUT_REPORT("Mc2QuantBatchMatmulV3", "TilingParseContext is null!"),
+                return ge::GRAPH_FAILED);
     auto platformInfoPtr = context->GetPlatformInfo();
-    OP_LOGE_IF(platformInfoPtr == nullptr, ge::GRAPH_FAILED, context->GetNodeName(), "The platformInfoPtr is null!");
+    OP_CHECK_IF(platformInfoPtr == nullptr,
+                OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "The platformInfoPtr is null!"),
+                return ge::GRAPH_FAILED);
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
     auto compileInfoPtr = context->GetCompiledInfo<Mc2QuantBatchMatmulV3CompileInfo>();
-    OP_LOGE_IF(compileInfoPtr == nullptr, ge::GRAPH_FAILED, context->GetNodeName(), "The compileInfoPtr is null!");
+    OP_CHECK_IF(compileInfoPtr == nullptr,
+                OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "The compileInfoPtr is null!"), return ge::GRAPH_FAILED);
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, compileInfoPtr->ubSize);
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L2, compileInfoPtr->l2Size);
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L1, compileInfoPtr->l1Size);

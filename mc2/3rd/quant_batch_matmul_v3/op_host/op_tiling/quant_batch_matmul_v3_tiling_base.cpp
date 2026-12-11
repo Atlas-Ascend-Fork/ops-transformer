@@ -91,7 +91,8 @@ Mc2QuantBatchMatmulV3TilingBase::Mc2QuantBatchMatmulV3TilingBase(gert::TilingCon
 
 ge::graphStatus Mc2QuantBatchMatmulV3TilingBase::GetShapeAttrsInfo()
 {
-    OP_LOGE_IF(!SetPlatformInfoForTiling(), ge::GRAPH_FAILED, inputParams_.opName, "Set PlatformInfoFortiling fail");
+    OP_CHECK_IF(!SetPlatformInfoForTiling(),
+                OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "Set PlatformInfoFortiling fail"), return ge::GRAPH_FAILED);
     if (inputParams_.initFlag) {
         OP_LOGD(inputParams_.opName, "No need to get shape and attrs from tiling context again");
         return ge::GRAPH_SUCCESS;
@@ -735,9 +736,9 @@ bool Mc2QuantBatchMatmulV3TilingBase::SetPlatformInfoForTiling()
             return false);
         compileInfo_ = *mmCompileInfo;
     }
-    OP_LOGE_IF(compileInfo_.aicNum <= 0, false, inputParams_.opName, "coreNum <= 0");
+    OP_CHECK_IF(compileInfo_.aicNum <= 0, OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "coreNum <= 0"), return false);
     aicoreParams_.aicNum = compileInfo_.aicNum;
-    OP_LOGE_IF(compileInfo_.l2Size <= 0, false, inputParams_.opName, "l2Size <= 0");
+    OP_CHECK_IF(compileInfo_.l2Size <= 0, OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "l2Size <= 0"), return false);
     // 纠正L2实际物理大小
     compileInfo_.l2Size = compileInfo_.l2Size == L2_FAKE_SIZE * MB_SIZE ? L2_REAL_SIZE * MB_SIZE : compileInfo_.l2Size;
     inputParams_.libApiWorkSpaceSize = compileInfo_.workspaceNum;

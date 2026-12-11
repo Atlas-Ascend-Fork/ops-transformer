@@ -31,8 +31,8 @@ const size_t INDEX_OUT = 0;
 
 static ge::graphStatus InferShapeMatmulReduceScatterV2(gert::InferShapeContext* context)
 {
-    OP_LOGE_IF(InferMatmulReduceScatterCommon(context) != GRAPH_SUCCESS, GRAPH_FAILED, context->GetNodeName(),
-               "infer shape execute failed.");
+    OP_CHECK_IF(InferMatmulReduceScatterCommon(context) != GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "infer shape execute failed."), return GRAPH_FAILED);
     auto attrs = context->GetAttrs();
     OPS_CHECK_NULL_WITH_CONTEXT(context, attrs);
     const bool* isAmaxOut = attrs->GetAttrPointer<bool>(RS_IS_AMAX_OUT);

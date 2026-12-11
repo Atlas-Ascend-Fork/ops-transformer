@@ -107,13 +107,15 @@ ge::graphStatus Mc2QuantBatchMatmulV3BasicTiling::DoOpTiling()
     isUbQuant_ = inputParams_.cDtype == ge::DT_BF16 || inputParams_.isPertoken;
     SetTransAttr(trans_); // mc2流程中不对trans_赋值，这里要补一下
     // 需要给aicoreParams_ 和libApiWorkSpaceSize赋值
-    OP_LOGE_IF(!SetPlatformInfoForTiling(), ge::GRAPH_FAILED, inputParams_.opName, "SetPlatformInfoForTiling fail");
+    OP_CHECK_IF(!SetPlatformInfoForTiling(),
+                OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "SetPlatformInfoForTiling fail"), return ge::GRAPH_FAILED);
     // basic tiling fail -> do tbe tiling
     matmul_tiling::MultiCoreMatmulTiling mm;
     mm.SetDim(aicoreParams_.aicNum);
     GetSocVersion();
     if (CheckUseBasicTiling() && InitTilingData(mm) == ge::GRAPH_SUCCESS) {
-        OP_LOGE_IF(!DoBasicTiling(), ge::GRAPH_FAILED, inputParams_.opName, "DoBasicTiling failed.");
+        OP_CHECK_IF(!DoBasicTiling(), OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "DoBasicTiling failed."),
+                    return ge::GRAPH_FAILED);
     } else {
         OP_LOGD(inputParams_.opName, "basic tiling not support this case.");
         return ge::GRAPH_PARAM_INVALID;

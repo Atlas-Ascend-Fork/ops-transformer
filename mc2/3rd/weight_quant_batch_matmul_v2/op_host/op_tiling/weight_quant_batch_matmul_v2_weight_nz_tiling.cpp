@@ -273,11 +273,14 @@ ge::graphStatus Mc2WeightQuantBatchMatmulV2WeightNz::GetPlatformInfo()
     auto compileInfoPtr =
         compileInfoPtr_ ? compileInfoPtr_.get() :
                           reinterpret_cast<const Mc2WeightQuantBatchMatmulV2CompileInfo*>(context_->GetCompileInfo());
-    OP_LOGE_IF(compileInfoPtr == nullptr, ge::GRAPH_FAILED, context_->GetNodeName(), "compileInfoPtr is null");
+    OP_CHECK_IF(compileInfoPtr == nullptr, OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "compileInfoPtr is null"),
+                return ge::GRAPH_FAILED);
     if (compileInfoPtr_ == nullptr) {
         compileInfoPtr_ = std::unique_ptr<Mc2WeightQuantBatchMatmulV2CompileInfo>(
             new (std::nothrow) Mc2WeightQuantBatchMatmulV2CompileInfo());
-        OP_LOGE_IF(compileInfoPtr_ == nullptr, ge::GRAPH_FAILED, context_->GetNodeName(), "compileInfoPtr_ is null");
+        OP_CHECK_IF(compileInfoPtr_ == nullptr,
+                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "compileInfoPtr_ is null"),
+                    return ge::GRAPH_FAILED);
         compileInfoPtr_->workspaceNum = compileInfoPtr->workspaceNum;
     }
 
@@ -320,9 +323,14 @@ ge::graphStatus Mc2WeightQuantBatchMatmulV2WeightNz::CheckContext() const
     OPS_CHECK_NULL_WITH_CONTEXT(context_, context_->GetRawTilingData());
     OPS_CHECK_NULL_WITH_CONTEXT(context_, context_->GetRawTilingData()->GetData());
     // 不支持C8场景
-    OP_LOGE_IF(quantScaleShape != nullptr, ge::GRAPH_FAILED, context_->GetNodeName(), "quant scale is not supported.");
-    OP_LOGE_IF(quantOffsetShape != nullptr, ge::GRAPH_FAILED, context_->GetNodeName(),
-               "quant offset is not supported.");
+    OP_CHECK_IF(
+        quantScaleShape != nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(inputParams_.opName, "quant_scale", "quant scale is not supported."),
+        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        quantOffsetShape != nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(inputParams_.opName, "quant_offset", "quant offset is not supported."),
+        return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -644,7 +652,8 @@ ge::graphStatus Mc2WeightQuantBatchMatmulV2WeightNz::GetShapeAttrsInfo()
     OPS_LOG_I(inputParams_.opName, "TilingContext: %s", Ops::Transformer::DebugTilingContext(context_).c_str());
     auto compileInfoPtr =
         compileInfoPtr_ ? compileInfoPtr_.get() : context_->GetCompileInfo<Mc2WeightQuantBatchMatmulV2CompileInfo>();
-    OP_LOGE_IF(compileInfoPtr == nullptr, ge::GRAPH_FAILED, context_->GetNodeName(), "compileInfoPtr is null");
+    OP_CHECK_IF(compileInfoPtr == nullptr, OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "compileInfoPtr is null"),
+                return ge::GRAPH_FAILED);
     // OP_LOG_FULL
     OPS_LOG_D(inputParams_.opName, "TilingContext: %s", Ops::Transformer::DebugTilingContext(context_).c_str());
     OP_TILING_CHECK(CheckContext() != ge::GRAPH_SUCCESS,

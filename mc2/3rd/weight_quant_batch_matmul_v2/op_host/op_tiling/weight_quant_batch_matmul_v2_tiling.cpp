@@ -218,12 +218,14 @@ ge::graphStatus Mc2WeightQuantBatchMatmulV2Tiling::GetPlatformInfo()
     auto compileInfoPtr =
         compileInfoPtr_ ? compileInfoPtr_.get() :
                           reinterpret_cast<const Mc2WeightQuantBatchMatmulV2CompileInfo*>(context_->GetCompileInfo());
-    OP_LOGE_IF(compileInfoPtr == nullptr, ge::GRAPH_FAILED, context_->GetNodeName(), "compileInfoPtr is null");
+    OP_CHECK_IF(compileInfoPtr == nullptr, OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "compileInfoPtr is null"),
+                return ge::GRAPH_FAILED);
 
     if (compileInfoPtr_ == nullptr) {
         compileInfoPtr_ = std::unique_ptr<Mc2WeightQuantBatchMatmulV2CompileInfo>(
             new (std::nothrow) Mc2WeightQuantBatchMatmulV2CompileInfo());
-        OP_LOGE_IF(compileInfoPtr_ == nullptr, ge::GRAPH_FAILED, opName_, "compileInfoPtr_ is null");
+        OP_CHECK_IF(compileInfoPtr_ == nullptr, OP_LOGE_WITHOUT_REPORT(opName_, "compileInfoPtr_ is null"),
+                    return ge::GRAPH_FAILED);
         compileInfoPtr_->ubSize = compileInfoPtr->ubSize;
         compileInfoPtr_->l1Size = compileInfoPtr->l1Size;
         compileInfoPtr_->l0cSize = compileInfoPtr->l0cSize;

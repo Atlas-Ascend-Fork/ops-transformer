@@ -93,8 +93,9 @@ static ge::graphStatus GetRankSize(gert::InferShapeContext* context, QuantReduce
 
     // 通过attr获取卡数
     const int* rankSize = attrs->GetAttrPointer<int>(WORLD_SIZE_INDEX);
-    OP_LOGE_IF(rankSize == nullptr, ge::GRAPH_FAILED, context->GetNodeName(),
-               "Get rank_size failed in quant_reduce_scatter");
+    OP_CHECK_IF(rankSize == nullptr,
+                OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "Get rank_size failed in quant_reduce_scatter"),
+                return ge::GRAPH_FAILED);
     OP_TILING_CHECK(std::find(SUPPORT_RANK_SIZE.begin(), SUPPORT_RANK_SIZE.end(), *rankSize) >= SUPPORT_RANK_SIZE.end(),
                     OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "rankSize", std::to_string(*rankSize).c_str(),
                                               VectorToString(SUPPORT_RANK_SIZE).c_str()),

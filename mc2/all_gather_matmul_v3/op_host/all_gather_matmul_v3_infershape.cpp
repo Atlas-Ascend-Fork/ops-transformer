@@ -222,10 +222,10 @@ ge::graphStatus AllGatherMatmulV3InferShape(gert::InferShapeContext* context)
     const auto nodeName = context->GetNodeName();
     OP_LOGD(nodeName, "InferShape start");
 
-    OP_LOGE_IF(CheckMatrixInputShapes(context) != ge::GRAPH_SUCCESS, ge::GRAPH_FAILED, nodeName,
-               "check matrix input shapes failed.");
-    OP_LOGE_IF(CheckMatrixDtypes(context) != ge::GRAPH_SUCCESS, ge::GRAPH_FAILED, nodeName,
-               "check matrix dtypes failed.");
+    OP_CHECK_IF(CheckMatrixInputShapes(context) != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(nodeName, "check matrix input shapes failed."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(CheckMatrixDtypes(context) != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(nodeName, "check matrix dtypes failed."), return ge::GRAPH_FAILED);
 
     // 提取维度：x1 [M, K]；x2 在 is_trans_b=true 时为 [N, K]
     const auto x1Shape = context->GetInputShape(INDEX_IN_X1);
@@ -241,23 +241,23 @@ ge::graphStatus AllGatherMatmulV3InferShape(gert::InferShapeContext* context)
 
     // rank_size: 必须由外界显式传入（<=0 时 ResolveRankSize 拦截报错）
     int64_t worldSize = 0;
-    OP_LOGE_IF(ResolveRankSize(context, worldSize) != ge::GRAPH_SUCCESS, ge::GRAPH_FAILED, nodeName,
-               "resolve rank_size failed.");
+    OP_CHECK_IF(ResolveRankSize(context, worldSize) != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(nodeName, "resolve rank_size failed."), return ge::GRAPH_FAILED);
 
     OP_LOGD(nodeName, "InferShape: x1[%ld,%ld] x2 K=%ld N=%ld rankSize=%ld", m, k, kX2, n, worldSize);
 
-    OP_LOGE_IF(CheckKDimMatch(context, k, kX2) != ge::GRAPH_SUCCESS, ge::GRAPH_FAILED, nodeName,
-               "check K dim match failed.");
+    OP_CHECK_IF(CheckKDimMatch(context, k, kX2) != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(nodeName, "check K dim match failed."), return ge::GRAPH_FAILED);
     // 静态 shape 才做取值约束，动态 shape(-1) 留待 tiling 校验
     if (m != DIM_MINUS_ONE && k != DIM_MINUS_ONE && n != DIM_MINUS_ONE) {
-        OP_LOGE_IF(CheckKConstraints(context, k) != ge::GRAPH_SUCCESS, ge::GRAPH_FAILED, nodeName,
-                   "check K constraints failed.");
-        OP_LOGE_IF(CheckScaleShapes(context, m, n, k) != ge::GRAPH_SUCCESS, ge::GRAPH_FAILED, nodeName,
-                   "check scale shapes failed.");
+        OP_CHECK_IF(CheckKConstraints(context, k) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "check K constraints failed."), return ge::GRAPH_FAILED);
+        OP_CHECK_IF(CheckScaleShapes(context, m, n, k) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "check scale shapes failed."), return ge::GRAPH_FAILED);
     }
 
-    OP_LOGE_IF(DeriveOutputShapes(context, m, k, n, worldSize) != ge::GRAPH_SUCCESS, ge::GRAPH_FAILED, nodeName,
-               "derive output shapes failed.");
+    OP_CHECK_IF(DeriveOutputShapes(context, m, k, n, worldSize) != ge::GRAPH_SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(nodeName, "derive output shapes failed."), return ge::GRAPH_FAILED);
 
     OP_LOGD(nodeName, "InferShape success: M_per_rank=%ld K=%ld N=%ld world_size=%ld", m, k, n, worldSize);
     return ge::GRAPH_SUCCESS;
