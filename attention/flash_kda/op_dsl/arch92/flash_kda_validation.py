@@ -120,7 +120,15 @@ def _format_ndim(ndim):
 
 
 def tensor_spec(
-    name, value, *, ndim, dtypes, shape=None, context=None, dtype_context=None
+    name,
+    value,
+    *,
+    ndim,
+    dtypes,
+    shape=None,
+    context=None,
+    dtype_context=None,
+    non_empty=True,
 ):
     require(value is not None, f"{name} is required")
     require(isinstance(value, torch.Tensor), f"{name} must be Tensor")
@@ -135,6 +143,11 @@ def tensor_spec(
         value.dtype in dtypes,
         f"{name} dtype expected {dtypes}{dtype_suffix}, got {value.dtype}",
     )
+    if non_empty:
+        require(
+            value.numel() > 0,
+            f"{name} must be non-empty (all dimension sizes must be positive), got shape={tuple(value.shape)}",
+        )
     if shape is not None:
         require(
             value.shape == shape,
@@ -367,7 +380,7 @@ def validate_inputs(
             lower_bound is None,
             "lower_bound is not supported when use_gate_in_kernel=False",
         )
-    tensor_spec("metadata", metadata, ndim=1, dtypes=(torch.int32,))
+    tensor_spec("metadata", metadata, ndim=1, dtypes=(torch.int32,), non_empty=False)
     require(
         metadata.numel() >= HEADER_WORDS,
         f"metadata shorter than ABI5 header: expected >=11, got {metadata.numel()}",

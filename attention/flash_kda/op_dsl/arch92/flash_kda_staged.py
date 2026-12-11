@@ -1125,6 +1125,9 @@ class StageOneVector:
             depth=1,
             data_format="nd",
         ).next_write()
+        self.ub_mqk_diag = Buffer(
+            MemLoc.UB, dtypes.float32, make_layout((1, CHUNK_SIZE))
+        )
         self.ub_per_d_nd = RingBuffer(
             MemLoc.UB, dtypes.bfloat16, make_layout((NEUMANN_BLOCK_SIZE, d)), depth=1
         ).next_write()
@@ -1207,6 +1210,8 @@ class StageOneVector:
             self._reduce_qk()
             self._inverse_from_sums()
             self._apply_inverse()
+        else:
+            self._reduce_qk_dot_only()
 
     @jit
     def _fill_bf16(self, ub, valid_rows):
@@ -1228,6 +1233,7 @@ class StageOneVector:
                 for row in range_constexpr(row0, row0 + 4):
                     q_acc = vdups(0.0, dtypes.float32, mask=acc_mask)
                     k_acc = vdups(0.0, dtypes.float32, mask=acc_mask)
+                    qk_acc = vdups(0.0, dtypes.float32, mask=acc_mask)
                     for col in range_constexpr(0, d, VL):
                         col_mask, _ = update_mask(d - col, elem_bits=32)
                         offset = row * d + col
@@ -1253,8 +1259,54 @@ class StageOneVector:
                             ),
                             mask=acc_mask,
                         )
+                        qk_acc = vadd(
+                            qk_acc,
+                            vreduce_sum(
+                                vmul(q_val, k_val, mask=col_mask), mask=col_mask
+                            ),
+                            mask=acc_mask,
+                        )
                     vstore_first(self.ub_q_partials, row, q_acc)
                     vstore_first(self.ub_k_partials, row, k_acc)
+                    vstore_first(self.ub_mqk_diag, row, qk_acc)
+                vmem_bar("vst_vld")
+
+    @jit
+    def _reduce_qk_dot_only(self):
+        d = SUPPORTED_HEAD_DIM
+        for row0 in range_constexpr(0, CHUNK_SIZE, 4):
+            with vf(mode="simd"):
+                acc_mask, _ = update_mask(VL, elem_bits=32)
+                for row in range_constexpr(row0, row0 + 4):
+                    for col in range_constexpr(0, d, VL):
+                        col_mask, _ = update_mask(d - col, elem_bits=32)
+                        offset = row * d + col
+                        q_val = vcast(
+                            vload_unpack(
+                                self.ub_q, offset, unpack_mode=UnpackMode.B16_TO_B32
+                            ),
+                            dtypes.float32,
+                            mask=col_mask,
+                        )
+                        k_val = vcast(
+                            vload_unpack(
+                                self.ub_k, offset, unpack_mode=UnpackMode.B16_TO_B32
+                            ),
+                            dtypes.float32,
+                            mask=col_mask,
+                        )
+                        partial = vreduce_sum(
+                            vmul(q_val, k_val, mask=col_mask), mask=col_mask
+                        )
+                        if const_expr(col == 0):
+                            qk_acc = partial
+                        else:
+                            qk_acc = vadd(qk_acc, partial, mask=acc_mask)
+                    vstore_first(
+                        self.ub_mqk_diag,
+                        row,
+                        vmuls(qk_acc, self.scale_value, mask=acc_mask),
+                    )
                 vmem_bar("vst_vld")
 
     @jit
@@ -1263,29 +1315,36 @@ class StageOneVector:
             lane_mask, _ = update_mask(VL, elem_bits=32)
             one = vdups(1.0, dtypes.float32, mask=lane_mask)
             q_sum = vload(self.ub_q_partials, 0)
-            q_inv = vdiv(
-                one,
-                vsqrt(vadds(q_sum, 1e-06, mask=lane_mask), mask=lane_mask),
+            q_inv = vmins(
+                vdiv(
+                    one,
+                    vsqrt(vadds(q_sum, 1e-06, mask=lane_mask), mask=lane_mask),
+                    mask=lane_mask,
+                ),
+                MAX_INVERSE_NORM,
                 mask=lane_mask,
             )
-            vstore(
-                self.ub_q_partials,
-                0,
-                vmins(q_inv, MAX_INVERSE_NORM, mask=lane_mask),
-                lane_mask,
-            )
+            vstore(self.ub_q_partials, 0, q_inv, lane_mask)
             k_sum = vload(self.ub_k_partials, 0)
-            k_inv = vdiv(
-                one,
-                vsqrt(vadds(k_sum, 1e-06, mask=lane_mask), mask=lane_mask),
+            k_inv = vmins(
+                vdiv(
+                    one,
+                    vsqrt(vadds(k_sum, 1e-06, mask=lane_mask), mask=lane_mask),
+                    mask=lane_mask,
+                ),
+                MAX_INVERSE_NORM,
                 mask=lane_mask,
             )
-            vstore(
-                self.ub_k_partials,
-                0,
-                vmins(k_inv, MAX_INVERSE_NORM, mask=lane_mask),
-                lane_mask,
+            vstore(self.ub_k_partials, 0, k_inv, lane_mask)
+            # Combine raw FP32 <q_i, k_i> with q_inv/k_inv before BF16 quantization
+            # so Mqk[i, i] avoids both QK L2Norm BF16 rounding and exp(+-delta) round-trip.
+            qk_sum = vload(self.ub_mqk_diag, 0)
+            mqk_diag = vmuls(
+                vmul(vmul(qk_sum, q_inv, mask=lane_mask), k_inv, mask=lane_mask),
+                self.scale_value,
+                mask=lane_mask,
             )
+            vstore(self.ub_mqk_diag, 0, mqk_diag, lane_mask)
             vmem_bar("vst_vld")
 
     @jit
@@ -1517,6 +1576,9 @@ class StageOneVector:
 
     @jit
     def store_masked_mqk(self, destination, valid_rows):
+        # Diagonal Mqk[i, i] = scale * <q_i, k_i> has exp(0) == 1 identically.
+        # Replace the diagonal lane with the FP32 value precomputed in finish_qk
+        # before casting Mqk to BF16.
         for row0 in range_constexpr(0, CHUNK_SIZE, 4):
             with vf(mode="simd"):
                 row_mask, _ = update_mask(VL, elem_bits=32)
@@ -1524,7 +1586,11 @@ class StageOneVector:
                 for row in range_constexpr(row0, row0 + 4):
                     off = row * CHUNK_SIZE
                     keep, _ = update_mask(row + 1, elem_bits=32)
+                    strict, _ = update_mask(row, elem_bits=32)
+                    diag_mask = mask_xor(keep, strict, exec_mask=row_mask)
+                    diag = vload_broadcast(self.ub_mqk_diag, row)
                     mqk = vselect_raw(vload(self.ub_mqk, off), zero_reg, cond_mask=keep)
+                    mqk = vselect_raw(diag, mqk, cond_mask=diag_mask)
                     vstore_pack(
                         self.ub_mqk_bf16,
                         off,
