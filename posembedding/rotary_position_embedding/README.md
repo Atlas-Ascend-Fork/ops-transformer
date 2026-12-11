@@ -45,7 +45,7 @@
     x2 = x[..., 1::2].view(-1, 1)
     $$
     $$
-    x\_rotate = torch.cat((-x2, x1), dim=-1).view(x.shape[0], x.shape[1], x.shape[2], x.shape[3])
+    x\_rotate = torch.stack((-x2, x1), dim=-1).reshape(x.shape)
     $$
     $$
     y = x * cos + x\_rotate * sin
@@ -137,10 +137,17 @@
   </tr>
   <tr>
     <td>mode</td>
-    <td>输入</td>
-    <td>公式中的旋转模式。</td>
+    <td>属性（可选，默认值 0）</td>
+    <td>公式中的旋转模式：0=half、1=interleave、2=quarter、3=interleave-half。</td>
     <td>INT64</td>
     <td>-</td>
+  </tr>
+  <tr>
+    <td>rotate</td>
+    <td>输入（可选）</td>
+    <td>旋转矩阵，数据类型与 x 一致，shape 为 2 维 [D, D]。</td>
+    <td>BFLOAT16、FLOAT16、FLOAT32</td>
+    <td>ND</td>
   </tr>
   <tr>
     <td>out</td>
@@ -152,15 +159,22 @@
 </tbody>
 </table>
 
+x、cos、sin 不支持空 Tensor。动态维标记：-1 表示未知维、-2 表示未知秩，仅用于图模式动态 shape 声明。
+
 - <term>Kirin X90处理器系列产品</term>、<term>Kirin 9030处理器系列产品</term>: 不支持BFLOAT16。
+- `mode` 取值：<term>Ascend 950PR&950DT系列产品</term>：0~3。
+- `mode` 取值：<term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>、<term>Kirin X90处理器系列产品</term>、<term>Kirin 9030处理器系列产品</term>：0、1，传入 2、3 时按 half 语义计算并打印 warning。
+- `rotate`：仅 <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term> 支持。
 
 ## 约束说明
+
+  - cos、sin 的取值域为 [-1, 1]，超出该域的输入计算结果不作保证。
 
   - <term>Ascend 950PR&950DT系列产品</term>：
     输入张量x支持BNSD、BSND、SBND、TND排布。各参数的shape约束可以描述如下：
     - 输入张量x、cos、sin及输出张量y的最后一维大小必须相同，且小于等于1024。对于half、interleave和interleave-half模式，最后一维必须能被2整除，对于quarter模式，最后一维必须能被4整除。
     - 输入张量x和输出张量y的shape必须完全相同。
-    - 输入张量cos和sin的shape必须完全相同，cos和sin的shape需要与x满足[broadcast关系](../../docs/zh/context/broadcast_relationship.md)，且广播后的shape必须等于x的shape。
+    - 输入张量cos和sin的shape必须完全相同，维度数与x相同，且除最后一维外各维大小为1或与x对应维相同。
     - 当x为TND时，cos、sin支持T1D、TND。
 
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
@@ -188,3 +202,4 @@
 | 调用方式           | 调用样例                                                                                    | 说明                                                                                                  |
 |----------------|-----------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------|
 | aclnn调用 | [test_aclnn_rotary_position_embedding](./examples/test_aclnn_rotary_position_embedding.cpp) | 通过[aclnnRotaryPositionEmbedding](./docs/aclnnRotaryPositionEmbedding.md)接口方式调用RotaryPositionEmbedding算子。             |
+| 图模式 | - | 通过[算子IR](./op_graph/rotary_position_embedding_proto.h)构图方式调用RotaryPositionEmbedding算子。 |

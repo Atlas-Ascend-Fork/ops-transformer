@@ -70,7 +70,7 @@
       $$
 
       $$
-      x\_rotate = torch.cat((-x2, x1), dim=-1).view(x.shape[0], x.shape[1], x.shape[2], x.shape[3])
+      x\_rotate = torch.stack((-x2, x1), dim=-1).reshape(x.shape)
       $$
 
       $$
@@ -270,25 +270,38 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td>传入的x、cos、sin、rotate、out的数据类型和格式不在支持的范围内。</td>
+      <td>传入的x、cos、sin、rotate、out的数据类型不在支持的范围内。</td>
     </tr>
-    <!-- npu="950" id16 -->
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td>传入的rotate为有效Tensor（该平台不支持rotate参数）。</td>
-    </tr>
-    <!-- end id16 -->
-    <tr>
-      <td rowspan="2">ACLNN_ERR_INNER_TILING_ERROR</td>
-      <td rowspan="2">561002</td>
-      <td>传入的x、cos、sin、out的shape不匹配。</td>
+      <td>传入的x、cos、sin、rotate、out的数据格式不在支持的范围内。</td>
     </tr>
     <tr>
+      <td>ACLNN_ERR_PARAM_INVALID</td>
+      <td>161002</td>
+      <td>传入的x、cos、sin、rotate、out的shape不匹配（rank、末维或广播关系不满足）。</td>
+    </tr>
+    <tr>
+      <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+      <td>561002</td>
       <td>传入的mode参数不在0、1、2、3范围内。</td>
+    </tr>
+    <tr>
+      <td>ACLNN_ERR_INNER_NULLPTR</td>
+      <td>561103</td>
+      <td>传入参数不满足约束说明章节中的其它约束（如D轴大小、D轴对齐或奇偶、UB容量、layout等），该类校验在tiling等后续阶段完成。</td>
     </tr>
   </tbody>
   </table>
+
+  <!-- npu="950" id16 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：第一段接口完成空指针、数据类型、数据格式、shape 与 mode 校验；数据类型/格式/shape 失败返回 161002，mode 越界返回 561002；传入非空 rotate 时返回 161002（该平台不支持 rotate 参数）。
+  <!-- end id16 -->
+
+  <!-- npu="A3,910b" id19 -->
+  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：第一段接口校验空指针与 shape（返回 161001/161002）；数据类型由框架 OpDef 校验（失败返回 161002）；数据格式、其余 shape 约束及 mode 等约束在 tiling 等后续阶段校验（失败返回 561103），其中 mode 为 2/3 时打印 warning 并按 half 语义计算。
+  <!-- end id19 -->
 
 ## aclnnRotaryPositionEmbeddingV2
 
@@ -324,7 +337,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
     <tr>
       <td>stream</td>
       <td>输入</td>
-      <td>指定执行任务的Stream流。</td>
+      <td>指定执行任务的Stream。</td>
     </tr>
   </tbody>
   </table>
@@ -345,19 +358,19 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
   输出张量out须为连续Tensor；传入有效rotate时，x/cos/sin仅支持4维（BNSD/BSND/SBND），不支持TND。
 
   - half模式：
-    - B，N < 1000。
-    - 当x为BNSD时，cos、sin支持11SD、B1SD、BNSD
-      - 当（D/2）% (32/inputDtypeSize) == 0时，需满足B*N <= S* 8
-      - 当（D/2）% (32/inputDtypeSize) != 0时，需满足B*N*2 <= (S + coreNum -1) / coreNum或者D >= 80
-    - 当x为BSND时，cos、sin支持1S1D、BS1D、BSND
-    - 当x为SBND时，cos、sin支持S11D、SB1D、SBND
+    - B、N < 1000。
+    - 当x为BNSD时，cos、sin支持11SD、B1SD、BNSD。
+      - 当（D/2）% (32/inputDtypeSize) == 0时，需满足B*N <= S* 8。
+      - 当（D/2）% (32/inputDtypeSize) != 0时，需满足B*N*2 <= (S + coreNum -1) / coreNum或者D >= 80。
+    - 当x为BSND时，cos、sin支持1S1D、BS1D、BSND。
+    - 当x为SBND时，cos、sin支持S11D、SB1D、SBND。
     - 当x为TND时，cos、sin支持T1D、TND
   - interleave模式：
-    - B * N < 1000（N<1000当x为TND）
-    - 当x为BNSD时，cos、sin支持11SD
-    - 当x为BSND时，cos、sin支持1S1D
-    - 当x为SBND时，cos、sin支持S11D
-    - 当x为TND时，cos、sin支持T1D
+    - B * N < 1000（当x为TND时N<1000）。
+    - 当x为BNSD时，cos、sin支持11SD。
+    - 当x为BSND时，cos、sin支持1S1D。
+    - 当x为SBND时，cos、sin支持S11D。
+    - 当x为TND时，cos、sin支持T1D。
 <!-- end id10 -->
 <!-- npu="950" id11 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
@@ -377,7 +390,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
 <!-- npu="A3,910b" id17 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
 
-  ```Cpp
+  ```cpp
   #include "acl/acl.h"
   #include "aclnnop/aclnn_rotary_position_embedding_v2.h"
   #include <iostream>
@@ -567,12 +580,13 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
       return 0;
   }
   ```
+
 <!-- end id17 -->
 
 <!-- npu="950" id18 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
 
-  ```Cpp
+  ```cpp
   #include "acl/acl.h"
   #include "aclnnop/aclnn_rotary_position_embedding_v2.h"
   #include <iostream>
@@ -741,6 +755,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
       return 0;
   }
   ```
+
 <!-- end id18 -->
 
 - 辅助矩阵rotate生成示例（仅在<term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>上使用）：

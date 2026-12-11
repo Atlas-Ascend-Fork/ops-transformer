@@ -24,6 +24,7 @@ constexpr int64_t CONST_TWO = 2;
 constexpr int64_t CONST_FOUR = 4;
 constexpr int64_t DB_FLAG = 2;
 constexpr int64_t TILING_KEY_AB = 20030;
+constexpr int64_t X_INDEX = 0;
 
 class RopeRegBaseTilingClassAB : public RopeRegBaseTilingClass {
 public:
@@ -59,7 +60,8 @@ ge::graphStatus RopeRegBaseTilingClassAB::DoOpTiling()
     }
     int64_t typeSize = ge::GetSizeByDataType(dtype_);
     if (typeSize == 0) {
-        OP_LOGD("RopeRegBaseTilingClassAB DoOpTiling error, typeSize == 0");
+        OP_LOGE(context_->GetNodeName(), "The size of dtype %s of input x is 0 bytes, which should be greater than 0.",
+                Ops::Base::ToString(dtype_).c_str());
         return ge::GRAPH_FAILED;
     }
     dAlign_ = Ops::Base::CeilAlign(d_ / dSplitCoef_, blockSize_ / typeSize) * dSplitCoef_;
@@ -70,7 +72,10 @@ ge::graphStatus RopeRegBaseTilingClassAB::DoOpTiling()
 
     if (bs <= int64_t(aicoreParams_.numBlocks) / CONST_TWO) {
         if (blockNumBS_ == 0) {
-            OP_LOGD("RopeRegBaseTilingClassAB ComputeUbFactor error, blockNumBS_ == 0");
+            OP_LOGE(context_->GetNodeName(),
+                    "The block num %ld of the BS axis is invalid, which should be greater than 0. BS is %ld, core num "
+                    "is %ld.",
+                    blockNumBS_, bs, static_cast<int64_t>(aicoreParams_.numBlocks));
             return ge::GRAPH_FAILED;
         }
         blockNumN_ = aicoreParams_.numBlocks / blockNumBS_;
@@ -84,11 +89,17 @@ ge::graphStatus RopeRegBaseTilingClassAB::DoOpTiling()
     }
 
     int64_t baseBufferSize = dAlign_ * typeSize;
-    int64_t baseBlockInUb =
-        Ops::Base::FloorAlign(static_cast<int64_t>(aicoreParams_.ubSize / CONST_TWO / DB_FLAG), blockSize_) /
-        baseBufferSize;
-    OP_CHECK_IF(baseBlockInUb < 1, OP_LOGD(context_->GetNodeName(), "ubSize can't load 8 d size, d = %ld.", d_),
-                return ge::GRAPH_FAILED);
+    const int64_t availableUbSize =
+        Ops::Base::FloorAlign(static_cast<int64_t>(aicoreParams_.ubSize / CONST_TWO / DB_FLAG), blockSize_);
+    int64_t baseBlockInUb = availableUbSize / baseBufferSize;
+    if (baseBlockInUb < 1) {
+        std::string reasonMsg = "The D axis of input x is too large to load in UB: one line of D occupies " +
+                                std::to_string(baseBufferSize) + " bytes, but the available UB size is only " +
+                                std::to_string(availableUbSize) + " bytes, so at least one line of D should fit in it";
+        std::string xShapeStr = Ops::Base::ToString(context_->GetInputShape(X_INDEX)->GetStorageShape());
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "x", xShapeStr.c_str(), reasonMsg.c_str());
+        return ge::GRAPH_FAILED;
+    }
 
     ubFactorN_ = std::min(blockFactorN_, baseBlockInUb - 1);
     ubFactorN_ = std::min(ubFactorN_, MAX_COPY_BLOCK_COUNT / dSplitCoef_);
@@ -125,10 +136,10 @@ ge::graphStatus RopeRegBaseTilingClassAB::PostTiling()
     tilingData_.SaveToBuffer(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity());
     context_->GetRawTilingData()->SetDataSize(tilingData_.GetDataSize());
 
-    OP_LOGI(context_->GetNodeName(),
-            "RopeRegBaseTilingClassAB tilingData is B: %ld, CosB: %ld, S: %ld, D: %ld, N: %ld, kAlign: %ld, "
+    OP_LOGD(context_->GetNodeName(),
+            "RopeRegBaseTilingClassAB tilingData is B: %ld, CosB: %ld, S: %ld, D: %ld, N: %ld, dAlign: %ld, "
             "dSplitCoef: %ld, BlockNumBS: %ld, BlockFactorBS: %ld, BlockTailBS: %ld, BlockNumN: %ld, "
-            "BlockFactorN: %ld, BlockTailN: %ld, UBFactorBS: %ld, UBFactorN: %ld, RotaryMode: %ld, TilingKey: %ld.",
+            "BlockFactorN: %ld, BlockTailN: %ld, UBFactorBS: %ld, UBFactorN: %ld, RotaryMode: %ld, TilingKey: %lu.",
             tilingData_.get_B(), tilingData_.get_CosB(), tilingData_.get_S(), tilingData_.get_D(), tilingData_.get_N(),
             tilingData_.get_dAlign(), tilingData_.get_dSplitCoef(), tilingData_.get_blockNumBS(),
             tilingData_.get_blockFactorBS(), tilingData_.get_blockTailBS(), tilingData_.get_blockNumN(),
@@ -149,7 +160,7 @@ bool RopeRegBaseTilingClassAB::IsCapable()
         return false;
     }
 
-    OP_LOGI(context_->GetNodeName(), "layout: %ld", static_cast<int64_t>(layout_));
+    OP_LOGD(context_->GetNodeName(), "layout: %ld", static_cast<int64_t>(layout_));
     // 1. qk:bsnd, cos:bs1d 2. qk:sbnd, cos:sb1d 3. qk:sbnd, cos:s11d
     return layout_ == RopeLayout::SBND;
 }

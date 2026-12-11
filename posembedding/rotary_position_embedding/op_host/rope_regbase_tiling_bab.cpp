@@ -22,6 +22,7 @@ constexpr uint32_t MIN_UB_LOAD_D_NUM = 4; // x, y或in, cos输入开doubleBuffer
 constexpr uint32_t DOUBLE_BUFFER = 2;
 constexpr int64_t MIN_COPY_BLOCK_COUNT = 4095;
 constexpr int64_t TILING_KEY_BAB = 20020;
+constexpr int64_t X_INDEX = 0;
 
 class RopeRegBaseTilingClassBAB : public RopeRegBaseTilingClass {
 public:
@@ -81,19 +82,22 @@ ge::graphStatus RopeRegBaseTilingClassBAB::DoOpTiling()
 {
     ubSize_ = aicoreParams_.ubSize;
     coreNum_ = aicoreParams_.numBlocks;
+    // The detail of a failure has already been reported by SplitUb or SplitCore, so the outer log must not report
+    // the error again.
     ge::graphStatus status = SplitUb();
     if (status != ge::GRAPH_SUCCESS) {
-        OP_LOGE(context_->GetNodeName(), "SplitUb Failed.");
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "SplitUb failed.");
         return ge::GRAPH_FAILED;
     }
     status = SplitCore();
     if (status != ge::GRAPH_SUCCESS) {
-        OP_LOGE(context_->GetNodeName(), "SplitCore Failed.");
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "SplitCore failed.");
         return ge::GRAPH_FAILED;
     }
     if (blockNumB_ * blockNumS_ > coreNum_) {
-        OP_LOGE(context_->GetNodeName(), "split coreNum [%ld] larger than coreNum [%ld]", blockNumB_ * blockNumS_,
-                coreNum_);
+        OP_LOGE(context_->GetNodeName(),
+                "The core num %ld after split is larger than the platform core num %ld, which should not exceed it.",
+                blockNumB_ * blockNumS_, coreNum_);
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -105,7 +109,10 @@ ge::graphStatus RopeRegBaseTilingClassBAB::SplitCore()
     auto blockFactorB1 = Ops::Base::CeilDiv(b_, coreNum_);
     auto blockNumB1 = Ops::Base::CeilDiv(b_, blockFactorB1);
     if (blockNumB1 == 0) {
-        OP_LOGD("RopeRegBaseTilingClassBAB SplitCore error, blockNumB1 == 0");
+        OP_LOGE(
+            context_->GetNodeName(),
+            "The block num %ld of the B axis is invalid, which should be greater than 0. B is %ld, core num is %ld.",
+            blockNumB1, b_, coreNum_);
         return ge::GRAPH_FAILED;
     }
     auto blockNumS1 = std::min(coreNum_ / blockNumB1, s_);
@@ -116,7 +123,10 @@ ge::graphStatus RopeRegBaseTilingClassBAB::SplitCore()
     auto blockFactorS2 = Ops::Base::CeilDiv(s_, coreNum_);
     auto blockNumS2 = Ops::Base::CeilDiv(s_, blockFactorS2);
     if (blockNumS2 == 0) {
-        OP_LOGD("RopeRegBaseTilingClassBAB SplitCore error, blockNumS2 == 0");
+        OP_LOGE(
+            context_->GetNodeName(),
+            "The block num %ld of the S axis is invalid, which should be greater than 0. S is %ld, core num is %ld.",
+            blockNumS2, s_, coreNum_);
         return ge::GRAPH_FAILED;
     }
     auto blockNumB2 = std::min(coreNum_ / blockNumS2, b_);
@@ -152,7 +162,12 @@ ge::graphStatus RopeRegBaseTilingClassBAB::SplitUb()
     // interleave模式需要补pad, D对齐
     int64_t canLoadDNum = Ops::Base::FloorDiv(ubSize_, dAlign);
     if (canLoadDNum < MIN_UB_LOAD_D_NUM + MIN_UB_LOAD_D_NUM) {
-        OP_LOGE(context_->GetNodeName(), "ubSize_ can't load 10 d_, d_ = %ld.", d_);
+        std::string reasonMsg = "The D axis of input x is too large to load in UB: one line of D occupies " +
+                                std::to_string(dAlign) + " bytes, and at least " +
+                                std::to_string(MIN_UB_LOAD_D_NUM + MIN_UB_LOAD_D_NUM) +
+                                " lines should fit in the UB size " + std::to_string(ubSize_) + " bytes";
+        std::string xShapeStr = Ops::Base::ToString(context_->GetInputShape(X_INDEX)->GetStorageShape());
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "x", xShapeStr.c_str(), reasonMsg.c_str());
         return ge::GRAPH_FAILED;
     }
     canLoadDNum = canLoadDNum / MIN_UB_LOAD_D_NUM;
@@ -160,7 +175,9 @@ ge::graphStatus RopeRegBaseTilingClassBAB::SplitUb()
     ubFactorN_ = std::min(Ops::Base::CeilDiv(n_, ubLoopNum), MIN_COPY_BLOCK_COUNT / dSplitCoef_);
     ubLoopNumN_ = Ops::Base::CeilDiv(n_, ubFactorN_);
     if (ubFactorN_ == 0) {
-        OP_LOGD("RopeRegBaseTilingClassBAB SplitUb error, ubFactorN_ == 0");
+        OP_LOGE(context_->GetNodeName(),
+                "The UB factor %ld of the N axis of input x is invalid, which should be greater than 0. N is %ld.",
+                ubFactorN_, n_);
         return ge::GRAPH_FAILED;
     }
     ubTailFactorN_ = (n_ % ubFactorN_ == 0) ? ubFactorN_ : n_ % ubFactorN_;
@@ -171,13 +188,13 @@ ge::graphStatus RopeRegBaseTilingClassBAB::SplitUb()
 
 void RopeRegBaseTilingClassBAB::PrintTilingData()
 {
-    OP_LOGI(context_->GetNodeName(),
-            "RopeRegBaseTilingClassBAB tilingData: useCoreNum is %ld,"
-            "B is %ld, CosB is %ld, S is %ld, D is %ld, N is %ld, blockNumB %ld,"
-            "blockFactorB_ is %ld, blockNumS %ld, blockFactorS is %ld, ubLoopNumS is %ld,"
-            "ubFactorS is %ld, ubTailFactorS %ld, ubLoopNumB is %ld, ubFactorB is %ld,"
-            "ubTailFactorB is %ld, ubLoopNumN is %ld, ubFactorN is %ld, ubTailFactorN is %ld,"
-            "rotaryMode is %ld, tilingKey is %ld",
+    OP_LOGD(context_->GetNodeName(),
+            "RopeRegBaseTilingClassBAB tilingData: useCoreNum is %ld, "
+            "B is %ld, CosB is %ld, S is %ld, D is %ld, N is %ld, blockNumB %ld, "
+            "blockFactorB is %ld, blockNumS %ld, blockFactorS is %ld, ubLoopNumS is %ld, "
+            "ubFactorS is %ld, ubTailFactorS %ld, ubLoopNumB is %ld, ubFactorB is %ld, "
+            "ubTailFactorB is %ld, ubLoopNumN is %ld, ubFactorN is %ld, ubTailFactorN is %ld, "
+            "rotaryMode is %ld, tilingKey is %lu",
             usedCoreNum_, tilingData_.get_B(), tilingData_.get_CosB(), tilingData_.get_S(), tilingData_.get_D(),
             tilingData_.get_N(), tilingData_.get_blockNumB(), tilingData_.get_blockFactorB(),
             tilingData_.get_blockNumS(), tilingData_.get_blockFactorS(), tilingData_.get_ubLoopNumS(),

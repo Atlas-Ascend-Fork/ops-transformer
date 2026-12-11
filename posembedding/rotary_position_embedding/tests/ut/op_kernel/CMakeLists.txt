@@ -23,7 +23,10 @@ if (UT_TEST_ALL OR OP_KERNEL_UT)
     # param4：该算子依赖的所有tiling源码文件
     AddOpTestCase(rotary_position_embedding "ascend910B1" "-DDTYPE_X=float" "${rotary_position_embedding_tiling_files}")
     # tiling_tmp.so is dlopen'd by gen_tiling_head_file; rope tiling uses Ops::Base::ToString (opbase_util_objs).
-    target_sources(rotary_position_embedding_Ascend910B1_tiling_tmp PRIVATE
-        $<$<TARGET_EXISTS:opbase_util_objs>:$<TARGET_OBJECTS:opbase_util_objs>>
-        )
+    # AddOpTestCase 在 ARCH_DIRECTORY 含 arch35 时不创建 tmp 目标，必须按存在性守卫
+    if (TARGET rotary_position_embedding_Ascend910B1_tiling_tmp)
+        target_sources(rotary_position_embedding_Ascend910B1_tiling_tmp PRIVATE
+            $<$<TARGET_EXISTS:opbase_util_objs>:$<TARGET_OBJECTS:opbase_util_objs>>
+            )
+    endif()
 endif()

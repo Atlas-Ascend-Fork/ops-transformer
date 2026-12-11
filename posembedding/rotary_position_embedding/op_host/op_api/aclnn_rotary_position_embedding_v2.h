@@ -30,7 +30,7 @@ extern "C" {
  * @param [in] cos: npu
  * device侧的aclTensor, 数据类型支持FLOAT32,FLOAT16,BFLOAT16,数据类型与x一致,shape与sin一致
  * 支持非连续的Tensor,数据格式支持ND。
- * @param [in] mode: 支持int64_t类型,取值范围[0, 3],分别表示half,quarter,interleave,half-interleave四种模式.
+ * @param [in] mode: 支持int64_t类型,取值范围[0, 3],分别表示half,interleave,quarter,half-interleave四种模式.
  * @param [in] rotate: npu
  * device侧的aclTensor, 数据类型支持FLOAT32,FLOAT16,BFLOAT16,支持非连续的Tensor,数据格式支持ND。
  * @param [in] out: npu

@@ -147,8 +147,9 @@ ge::fusion::GraphUniqPtr RotaryMul2RotaryPositionEmbeddingFusionPass::Replacemen
 {
     OP_LOGD(kPassName, "Enter Replacement for RotaryMul2RotaryPositionEmbeddingFusionPass.");
     std::vector<ge::fusion::SubgraphInput> subgraphInputs;
-    if (matchResult->ToSubgraphBoundary()->GetAllInputs(subgraphInputs) != ge::SUCCESS) {
-        OP_LOGE(kPassName, "Get subgraph inputs failed in Replacement.");
+    const auto getInputsRet = matchResult->ToSubgraphBoundary()->GetAllInputs(subgraphInputs);
+    if (getInputsRet != ge::SUCCESS) {
+        OP_LOGE(kPassName, "Get subgraph inputs failed in Replacement, ret = %d.", static_cast<int32_t>(getInputsRet));
         return nullptr;
     }
     if (subgraphInputs.size() != kInputNum) {
@@ -161,7 +162,8 @@ ge::fusion::GraphUniqPtr RotaryMul2RotaryPositionEmbeddingFusionPass::Replacemen
     std::vector<ge::Format> inputFormats;
     GetInputsInfo(subgraphInputs, inputShapes, inputDtypes, inputFormats);
     if (inputShapes.size() != kInputNum) {
-        OP_LOGE(kPassName, "Get inputs info failed in Replacement.");
+        OP_LOGE(kPassName, "Get the info of %zu subgraph inputs failed in Replacement, only %zu inputs obtained.",
+                subgraphInputs.size(), inputShapes.size());
         return nullptr;
     }
 
@@ -175,8 +177,9 @@ ge::fusion::GraphUniqPtr RotaryMul2RotaryPositionEmbeddingFusionPass::Replacemen
 
     auto y = ge::es::RotaryPositionEmbedding(rX, rCos, rSin, nullptr, kRotaryMulMode);
     ge::fusion::GraphUniqPtr replaceGraph = replaceGraphBuilder.BuildAndReset({y});
-    if (InferShapeReplaceGraph(replaceGraph, subgraphInputs) != ge::SUCCESS) {
-        OP_LOGE(kPassName, "InferShape for replacement graph failed.");
+    const auto inferShapeRet = InferShapeReplaceGraph(replaceGraph, subgraphInputs);
+    if (inferShapeRet != ge::SUCCESS) {
+        OP_LOGE(kPassName, "InferShape for replacement graph failed, ret = %d.", static_cast<int32_t>(inferShapeRet));
         return nullptr;
     }
     return replaceGraph;

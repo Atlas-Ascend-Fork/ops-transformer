@@ -4,7 +4,7 @@
 
 将图中的RotaryMul算子替换为RotaryPositionEmbedding算子（mode=0），如下图所示。
 
-![](../../../docs/zh/figures/RotaryMul2RotaryPositionEmbeddingFusionPass_1.png)
+![RotaryMul2RotaryPositionEmbeddingFusionPass_1](../../../docs/zh/figures/RotaryMul2RotaryPositionEmbeddingFusionPass_1.png)
 
 输入映射关系：RotaryMul的x/r1/r2分别映射为RotaryPositionEmbedding的x/cos/sin，可选输入rotate不接入。
 
