@@ -16,6 +16,8 @@
 #define SPARSE_FLASH_MLA_GRAD_POST_KERNEL_REGBASE_ARCH92_H_
 #include "kernel_operator.h"
 #include "sparse_flash_mla_grad_arch92_common.h"
+#include "sparse_flash_mla_grad_swa_utils_arch92.h"
+#include "vector_api/vf_reduce_dsink_groups_arch92.h"
 
 using namespace AscendC;
 
@@ -97,7 +99,8 @@ __aicore__ inline void SparseFlashMlaGradPostRegbase<
         dsinkWorkspace.SetGlobalBuffer((__gm__ float*)workspace +
                                        tilingData->baseParams.dSinkWorkSpaceOffset / sizeof(float));
         dsinkGm.SetGlobalBuffer((__gm__ float*)dsinks);
-        pipe->InitBuffer(dsinkResBuf, tilingData->baseParams.g * sizeof(float));
+        const uint32_t slots = tilingData->baseParams.groupDsinks ? optiling::smlag::DSINK_GROUPS : 1;
+        pipe->InitBuffer(dsinkResBuf, slots * tilingData->baseParams.g * sizeof(float));
     }
 
     pipe->InitBuffer(inQueuePing, 1, REGBASE_POST_BASE * sizeof(T2));
@@ -112,6 +115,11 @@ __aicore__ inline void SparseFlashMlaGradPostRegbase<T1, T2, OUTDTYPE, IS_TND, i
                                                      IsOriKVSparse, IsCmpKVSparse, IsDETER>::ProcessSink()
 {
     if (vBlockIdx != 0) {
+        return;
+    }
+    if (tilingData->baseParams.groupDsinks) {
+        ReduceDsinkGroups(dsinkWorkspace, dsinkGm, tilingData->baseParams.usedCoreNum, inQueuePing, outQueuePing,
+                          dsinkResBuf.Get<float>());
         return;
     }
     event_t eventIDMte2ToMte3 = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::MTE2_MTE3>());
@@ -156,7 +164,8 @@ template <typename T1, typename T2, typename OUTDTYPE, const bool IS_TND, const 
 __aicore__ inline void SparseFlashMlaGradPostRegbase<T1, T2, OUTDTYPE, IS_TND, isOriKVExist, isCmpKVExist,
                                                      IsOriKVSparse, IsCmpKVSparse, IsDETER>::ProcessDqkv()
 {
-    for (int qkvIdx = 0; qkvIdx < 3; qkvIdx++) {
+    const auto path = tilingData->baseParams.kernelPath;
+    for (int qkvIdx = optiling::smlag::WritesDirectDq(path) ? 1 : 0; qkvIdx < 3; qkvIdx++) {
         if constexpr (!isOriKVExist) {
             if (qkvIdx == 1) {
                 continue;
@@ -186,11 +195,27 @@ __aicore__ inline void SparseFlashMlaGradPostRegbase<T1, T2, OUTDTYPE, IS_TND, i
             end = inputTotalSize;
         }
 
+        if (optiling::smlag::UsesActiveSwaKv(path) && qkvIdx == 1) {
+            const auto& p = tilingData->baseParams;
+            const int64_t first = optiling::smlag::swa::SwaKvBegin(p.s1, p.s2, p.oriWinLeft);
+            const auto zeros = optiling::smlag::swa::SplitRows(0, first, vBlockIdx, GetBlockNum());
+            if (zeros.end > zeros.begin) {
+                InitOutput<OUTDTYPE>(dqkv[1][zeros.begin * p.d], (zeros.end - zeros.begin) * p.d,
+                                     static_cast<OUTDTYPE>(0));
+                // InitOutput uses temporary UB; finish before lending the queues to dK/dV.
+                PipeBarrier<PIPE_ALL>();
+            }
+            const auto active = optiling::smlag::swa::SplitRows(first, p.s2, vBlockIdx, GetBlockNum());
+            begin = active.begin * p.d;
+            end = active.end * p.d;
+        }
+
         if (qkvIdx >= 1) {
             bool denseKvUnDeter = (qkvIdx == 1) ? (!IsOriKVSparse && !IsDETER) : (!IsCmpKVSparse && !IsDETER);
             if (denseKvUnDeter) {
                 for (uint64_t idx = begin; idx < end; idx += REGBASE_POST_BASE) {
-                    uint32_t size = idx + REGBASE_POST_BASE < inputTotalSize ? REGBASE_POST_BASE : qPostTailNum;
+                    // The SWA active suffix may start/end inside the original global chunk partition.
+                    uint32_t size = end - idx < REGBASE_POST_BASE ? end - idx : REGBASE_POST_BASE;
                     LocalTensor<float> dkIn = inQueuePing.AllocTensor<float>();
                     LocalTensor<float> dvIn = inQueuePong.AllocTensor<float>();
                     DataCopy(dkIn, dqkvWorkspace[qkvIdx][idx], (size + 7) >> 3 << 3);

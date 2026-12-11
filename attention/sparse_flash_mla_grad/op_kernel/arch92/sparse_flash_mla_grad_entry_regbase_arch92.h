@@ -24,60 +24,100 @@
 
 #include "sparse_flash_mla_grad_block_vec_arch92.h"
 #include "sparse_flash_mla_grad_block_cube_arch92.h"
+#include "sparse_flash_mla_grad_block_cube_kv64_arch92.h"
 #include "sparse_flash_mla_grad_kernel_arch92.h"
 
-#define INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL(INPUT_TYPE, CALC_TYPE, OUTDTYPE, IS_TND, s2TemplateType, \
-                                                      dTemplateType, isOriKVExist, isCmpKVExist, isOriKVSparse, \
-                                                      isCmpKVSparse, isDeter) \
-    do { \
-        SparseFlashMlaGradPreRegbase<INPUT_TYPE, float, IS_TND, isOriKVExist, isCmpKVExist, isOriKVSparse, \
-                                     isCmpKVSparse, isDeter> \
-            opPre; \
-        opPre.Init(user, dsinks, ori_softmax_l1, cmp_softmax_l1, tilingData, &pipeIn); \
-        opPre.Process(); \
-        opPre.SyncALLCores(); \
-        pipeIn.Destroy(); \
-        TPipe pipeBase; \
-        using CubeBlockType = typename std::conditional< \
-            g_coreType == AscendC::AIC, \
-            SfagBaseApi::FAGBlockCube<INPUT_TYPE, CALC_TYPE, OUTDTYPE, IS_TND, s2TemplateType, dTemplateType, \
-                                      isOriKVExist, isCmpKVExist, isOriKVSparse, isCmpKVSparse, isDeter>, \
-            SfagBaseApi::FAGBlockCubeDummy<INPUT_TYPE, CALC_TYPE, OUTDTYPE, IS_TND, s2TemplateType, dTemplateType, \
-                                           isOriKVExist, isCmpKVExist, isOriKVSparse, isCmpKVSparse, isDeter>>::type; \
-        using VecBlockType = typename std::conditional< \
-            g_coreType == AscendC::AIC, \
-            SfagBaseApi::FAGBlockVecDummy<INPUT_TYPE, CALC_TYPE, OUTDTYPE, IS_TND, s2TemplateType, dTemplateType, \
-                                          isOriKVExist, isCmpKVExist, isOriKVSparse, isCmpKVSparse, isDeter>, \
-            SfagBaseApi::FAGBlockVec<INPUT_TYPE, CALC_TYPE, OUTDTYPE, IS_TND, s2TemplateType, dTemplateType, \
-                                     isOriKVExist, isCmpKVExist, isOriKVSparse, isCmpKVSparse, isDeter>>::type; \
-\
-        SfagBaseApi::SparseFlashMlaGradKernel<CubeBlockType, VecBlockType> op; \
-        op.Init(query, ori_kv, cmp_kv, d_out, out, ori_sparse_indices, cmp_sparse_indices, cu_seqlens_q, \
-                cu_seqlens_ori_kv, cu_seqlens_cmp_kv, seqused_q, seqused_ori_kv, seqused_cmp_kv, cmp_residual_kv, \
-                ori_topk_length, cmp_topk_length, softmax_lse, sinks, metadata, dq, dori_kv, dcmp_kv, dsinks, \
-                ori_softmax_l1, cmp_softmax_l1, user, tilingData, &pipeBase); \
-        op.Process(); \
-        if (ORIG_DTYPE_QUERY != DT_FLOAT) { \
-            op.SyncALLCores(); \
-            pipeBase.Destroy(); \
-            TPipe pipePost; \
-            SparseFlashMlaGradPostRegbase<INPUT_TYPE, float, OUTDTYPE, IS_TND, isOriKVExist, isCmpKVExist, \
-                                          isOriKVSparse, isCmpKVSparse, isDeter> \
-                opPost; \
-            opPost.Init(dq, dori_kv, dcmp_kv, dsinks, user, tilingData, &pipePost); \
-            opPost.Process(); \
-        } else { \
-            pipeBase.Destroy(); \
-        } \
-    } while (0)
+namespace SfagBaseApi {
 
-#define INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL_FP16(...) \
-    if (ORIG_DTYPE_QUERY == DT_FLOAT16) \
-    INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL(__VA_ARGS__)
+template <typename Input, bool IsTnd, S2TemplateType S2, DTemplateType D, bool Ori, bool Cmp, bool OriSparse,
+          bool CmpSparse, bool Deterministic>
+struct Arch92Main {
+    template <KernelPath Path, typename... Args>
+    __aicore__ static inline void Run(Args... args)
+    {
+        using CubeImpl = typename std::conditional<
+            PathTraits<Path>::kv64,
+            FAGBlockCubeKv64<Input, float, Input, IsTnd, S2, D, Ori, Cmp, OriSparse, CmpSparse, Deterministic, Path>,
+            FAGBlockCube<Input, float, Input, IsTnd, S2, D, Ori, Cmp, OriSparse, CmpSparse, Deterministic, Path>>::type;
+        using Cube = typename std::conditional<g_coreType == AscendC::AIC, CubeImpl,
+                                               FAGBlockCubeDummy<Input, float, Input, IsTnd, S2, D, Ori, Cmp, OriSparse,
+                                                                 CmpSparse, Deterministic, Path>>::type;
+        using Vec = typename std::conditional<
+            g_coreType == AscendC::AIC,
+            FAGBlockVecDummy<Input, float, Input, IsTnd, S2, D, Ori, Cmp, OriSparse, CmpSparse, Deterministic, Path>,
+            FAGBlockVec<Input, float, Input, IsTnd, S2, D, Ori, Cmp, OriSparse, CmpSparse, Deterministic, Path>>::type;
+        SparseFlashMlaGradKernel<Cube, Vec> op;
+        op.Init(args...);
+        op.Process();
+        op.SyncALLCores();
+    }
 
-#define INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL_BF16(...) \
-    if (ORIG_DTYPE_QUERY == DT_BF16) \
-    INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL(__VA_ARGS__)
+    template <KernelPath Candidate, typename... Args>
+    __aicore__ static inline bool TryRun(KernelPath path, Args... args)
+    {
+        if (path != Candidate) {
+            return false;
+        }
+        Run<Candidate>(args...);
+        return true;
+    }
+
+    template <uint16_t G, typename... Args>
+    __aicore__ static inline void Dispatch(KernelPath path, Args... args)
+    {
+        if constexpr (S2 == S2TemplateType::Aligned64) {
+            static_assert(AscendC::IsSameType<Input, bfloat16_t>::value && !IsTnd && Ori && Cmp && !OriSparse &&
+                          !CmpSparse && !Deterministic);
+            constexpr KernelPath kvPath = G == 64 ? KernelPath::DENSE_KV64_SPLIT_G : KernelPath::DENSE_KV64;
+            Run<kvPath>(args...);
+        } else {
+            DispatchKv128(path, args...);
+        }
+    }
+
+    template <typename... Args>
+    __aicore__ static inline void DispatchKv128(KernelPath path, Args... args)
+    {
+        if constexpr (IsTnd && !Deterministic && !Ori && !OriSparse && Cmp && CmpSparse) {
+            if (TryRun<KernelPath::SPARSE_SMALL_GROUP_MAIN_DELTA>(path, args...)) {
+                return;
+            }
+        }
+        if constexpr (OriSparse || CmpSparse) {
+            constexpr auto small =
+                Deterministic ? KernelPath::DETER_SPARSE_SMALL_GROUP : KernelPath::SPARSE_SMALL_GROUP;
+            constexpr auto large =
+                Deterministic ? KernelPath::DETER_SPARSE_LARGE_GROUP : KernelPath::SPARSE_LARGE_GROUP;
+            if (TryRun<small>(path, args...) || TryRun<large>(path, args...)) {
+                return;
+            }
+        } else if constexpr (Deterministic) {
+            if (TryRun<KernelPath::DETER_DENSE_SMALL_GROUP>(path, args...) ||
+                TryRun<KernelPath::DETER_DENSE_LARGE_GROUP>(path, args...)) {
+                return;
+            }
+        } else {
+            if constexpr (AscendC::IsSameType<Input, bfloat16_t>::value && !IsTnd && Ori) {
+                if constexpr (Cmp) {
+                    if (TryRun<KernelPath::DENSE_RESIDENT_DQ>(path, args...) ||
+                        TryRun<KernelPath::DENSE_FORWARD_KV>(path, args...)) {
+                        return;
+                    }
+                } else {
+                    if (TryRun<KernelPath::SWA_SMALL_GROUP>(path, args...) ||
+                        TryRun<KernelPath::SWA_LARGE_GROUP>(path, args...)) {
+                        return;
+                    }
+                }
+            }
+            if (TryRun<KernelPath::DENSE_SMALL_GROUP>(path, args...)) {
+                return;
+            }
+        }
+        Run<KernelPath::DEFAULT>(args...);
+    }
+};
+} // namespace SfagBaseApi
 
 // implementation of kernel function
 template <uint8_t inputDType, bool isTnd, uint16_t gTemplateType, uint16_t s2TemplateType, uint16_t dTemplateType,
@@ -100,18 +140,52 @@ inline __aicore__ void RegbaseSFAG(
     using fagTiling = optiling::smlag::SparseFlashMlaGradTilingDataRegbase;
     GET_TILING_DATA_WITH_STRUCT(fagTiling, tiling_data_in, tiling_data);
     const optiling::smlag::SparseFlashMlaGradTilingDataRegbase* __restrict tilingData = &tiling_data_in;
-#if (ORIG_DTYPE_QUERY == DT_FLOAT16)
-    INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL_FP16(half, float, half, isTnd, S2TemplateType(s2TemplateType),
-                                                       DTemplateType(dTemplateType), isOriKVExist, isCmpKVExist,
-                                                       isOriKVSparse, isCmpKVSparse, deterministic);
-    return;
-#endif
+#if ORIG_DTYPE_QUERY == DT_FLOAT16 || ORIG_DTYPE_QUERY == DT_BF16
+    // A dtype-specific build can instantiate keys for both input types.
+    static_assert(inputDType == 0 || inputDType == 1, "Unsupported SMLAG input dtype key");
+    using Input = typename std::conditional<inputDType == 0, half, bfloat16_t>::type;
+    using Main = SfagBaseApi::Arch92Main<Input, isTnd, S2TemplateType(s2TemplateType), DTemplateType(dTemplateType),
+                                         isOriKVExist, isCmpKVExist, isOriKVSparse, isCmpKVSparse, deterministic>;
+    using optiling::smlag::KernelPath;
+    KernelPath path = tilingData->baseParams.kernelPath;
+    if constexpr (isTnd && !deterministic && !isOriKVExist && !isOriKVSparse && isCmpKVExist && isCmpKVSparse) {
+        if (path == KernelPath::SPARSE_SMALL_GROUP && tilingData->baseParams.hasUsedSeqQ) {
+            const auto* limits = reinterpret_cast<__gm__ const uint32_t*>(metadata);
+            const uint32_t maxRows = limits[commondef::GRAD_METADATA_MAX_CMP_KV_SIZE];
+            if (maxRows > 0 && maxRows <= 2) {
+                path = KernelPath::SPARSE_SMALL_GROUP_MAIN_DELTA;
+            }
+        }
+    }
+    SparseFlashMlaGradPreRegbase<Input, float, isTnd, isOriKVExist, isCmpKVExist, isOriKVSparse, isCmpKVSparse,
+                                 deterministic>
+        pre;
+    pre.Init(user, dsinks, ori_softmax_l1, cmp_softmax_l1, tilingData, &pipeIn);
+    pre.Process();
+    if constexpr (s2TemplateType == 64) {
+        pre.ComputeKv64Delta(d_out, out, user);
+    } else if constexpr (!deterministic && (isOriKVSparse || isCmpKVSparse)) {
+        if (path == KernelPath::SPARSE_SMALL_GROUP || path == KernelPath::SPARSE_LARGE_GROUP) {
+            pre.ComputeDelta(d_out, out, user);
+        }
+    }
+    pre.SyncALLCores();
+    pipeIn.Destroy();
 
-#if (ORIG_DTYPE_QUERY == DT_BF16)
-    INVOKE_FAG_GENERAL_S1S2_BN2GS1S2_REGBASE_IMPL_BF16(
-        bfloat16_t, float, bfloat16_t, isTnd, S2TemplateType(s2TemplateType), DTemplateType(dTemplateType),
-        isOriKVExist, isCmpKVExist, isOriKVSparse, isCmpKVSparse, deterministic);
-    return;
+    TPipe pipeBase;
+    Main::template Dispatch<gTemplateType>(path, query, ori_kv, cmp_kv, d_out, out, ori_sparse_indices,
+                                           cmp_sparse_indices, cu_seqlens_q, cu_seqlens_ori_kv, cu_seqlens_cmp_kv,
+                                           seqused_q, seqused_ori_kv, seqused_cmp_kv, cmp_residual_kv, ori_topk_length,
+                                           cmp_topk_length, softmax_lse, sinks, metadata, dq, dori_kv, dcmp_kv, dsinks,
+                                           ori_softmax_l1, cmp_softmax_l1, user, tilingData, &pipeBase);
+    pipeBase.Destroy();
+
+    TPipe pipePost;
+    SparseFlashMlaGradPostRegbase<Input, float, Input, isTnd, isOriKVExist, isCmpKVExist, isOriKVSparse, isCmpKVSparse,
+                                  deterministic>
+        post;
+    post.Init(dq, dori_kv, dcmp_kv, dsinks, user, tilingData, &pipePost);
+    post.Process();
 #endif
 }
 #endif // SPARSE_FLASH_MLA_GRAD_ENTRY_REGBASE_ARCH92_H_

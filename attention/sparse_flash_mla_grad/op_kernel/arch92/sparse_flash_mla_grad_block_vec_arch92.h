@@ -68,6 +68,7 @@ public:
                                            const GlobalTensor<CALC_TYPE>& dOriKWorkSpaceGm,
                                            const GlobalTensor<CALC_TYPE>& dCmpKWorkSpaceGm, FagConstInfo& constInfo,
                                            FagRunInfo& runInfo);
+    __aicore__ inline void LoadKv64Delta(FagConstInfo& constInfo, FagRunInfo& runInfo);
     __aicore__ inline void CopyLse(FagConstInfo& constInfo, FagRunInfo& runInfo);
     __aicore__ inline void CopySink(FagConstInfo& constInfo, FagRunInfo& runInfo);
     __aicore__ inline void ProcessSoftmaxSink(FagConstInfo& constInfo, FagRunInfo& runInfo);
@@ -87,7 +88,7 @@ public:
     constexpr static uint32_t CUBE_BASEN = (uint32_t)s2TemplateType;
     constexpr static uint32_t HEAD_DIM_ALIGN = (uint32_t)dTemplateType;
     constexpr static uint32_t VECTOR_BASEM = VECTOR_MICRO_M;
-    constexpr static uint32_t VECTOR_BASEN = CUBE_BASEN;
+    constexpr static uint32_t VECTOR_BASEN = 128;
     constexpr static uint32_t INPUT_BLOCK_NUM = 32 / sizeof(INPUT_TYPE);
     constexpr static uint32_t FRACTAL_NZ_C0_SIZE = 32 / sizeof(INPUT_TYPE);
     constexpr static uint32_t DETER_EXCEED_USE_SIZE = 2 * 1024;
@@ -104,7 +105,25 @@ public:
     GlobalTensor<uint8_t> dropMaskGm, attenMaskU8Gm;
     GlobalTensor<float> pseFloatGm, softmaxLseGm, sinkGm, dsinkGm, oriSoftmaxL1Gm, cmpSoftmaxL1Gm;
     GM_ADDR pseSlope;
-    GlobalTensor<float> dsinkWorkSpaceGm;
+    GlobalTensor<float> dsinkWorkSpaceGm, deltaGm;
+    int64_t deltaRow[2] = {-1, -1};
+    int64_t statsRow[2] = {-1, -1};
+    __aicore__ inline uint32_t StatsSlot(const FagRunInfo& run) const
+    {
+        return PathTraits<Path>::cacheStats ? run.microIdx : run.sTaskIdMod2;
+    }
+    __aicore__ inline bool NeedQueryStats(const FagRunInfo& run)
+    {
+        if constexpr (!PathTraits<Path>::cacheStats) {
+            return true;
+        }
+        const int64_t row = run.dyOffset / HEAD_DIM_ALIGN + run.microGOffset;
+        if (statsRow[run.microIdx] == row) {
+            return false;
+        }
+        statsRow[run.microIdx] = row;
+        return true;
+    }
 
     GlobalTensor<int32_t> oritopkIndicesGm;
     GlobalTensor<int32_t> cmptopkIndicesGm;
@@ -133,6 +152,16 @@ public:
     TQue<QuePosition::VECOUT, 1> dSinkQue;
     TBuf<> softmaxSinkResBuf[2];
     TBuf<> softmaxGradResBuf;
+    // Gather and its later Scatter share this tile's indices across pipeline stages.
+    constexpr static uint32_t SPARSE_INDEX_SLOTS = 4;
+    TBuf<> sparseIndicesBuf;
+    TBuf<> descriptorBuf;
+    bool sinkLoaded = false;
+    int64_t denseOwnerRows = 8;
+    int64_t descriptorWave = -1;
+    int64_t queryBatchIndex = -1;
+    int64_t queryBatchStart = 0;
+    int64_t queryBatchEnd = 0;
     TBuf<> dropMaskBuf;
     TBuf<> dropmaskIndexVecBuf;
     TQueBind<TPosition::VECIN, TPosition::VECOUT, 1> deterInOutQue;
@@ -156,6 +185,16 @@ public:
     DataCopyExtParams outParamK;
 
 private:
+    __aicore__ inline void ScatterDenseProducer(const GlobalTensor<CALC_TYPE>& dk, const GlobalTensor<CALC_TYPE>& dv,
+                                                const GlobalTensor<CALC_TYPE>& output, LocalTensor<CALC_TYPE> dkBuf,
+                                                LocalTensor<CALC_TYPE> dvBuf, int64_t count, int64_t denseFirst,
+                                                int64_t batchFirst, int64_t vectors, float scale);
+    __aicore__ inline void ScatterRows(const GlobalTensor<CALC_TYPE>& dk, const GlobalTensor<CALC_TYPE>& dv,
+                                       const GlobalTensor<CALC_TYPE>& output, LocalTensor<CALC_TYPE> dkBuf,
+                                       LocalTensor<CALC_TYPE> dvBuf, LocalTensor<int32_t> indices, uint32_t count,
+                                       float scale);
+    __aicore__ inline int32_t GatherBatched(const GlobalTensor<INPUT_TYPE>& selectedKWorkSpaceGm,
+                                            FagConstInfo& constInfo, FagRunInfo& runInfo);
     __aicore__ inline bool GetBS1Index(int64_t usedT1Index, int64_t& bIdx, int64_t& s1Idx, int64_t& bS1Index,
                                        int64_t& accumS1Len, int64_t& accumS2Len, int64_t& accumS3Len,
                                        int64_t& actualSeqLensQ, int64_t& actualSeqOriLensK, int64_t& actualSeqCmpLensK,
@@ -176,6 +215,10 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::SetVecBlockParams(TPipe* pipe
 {
     this->pipe = pipe;
     this->tilingData = tilingData;
+    if constexpr (PathTraits<Path>::ownsDenseRows && IS_TND && !IsOriKVExist && IsCmpKVExist && !IsCmpKVSparse) {
+        const int64_t rows = tilingData->baseParams.s3;
+        denseOwnerRows = rows > 0 && rows < 8 * GetBlockNum() ? 4 : 8;
+    }
     this->vBlockIdx = vBlockIdx;
     this->cBlockIdx = cBlockIdx;
     this->vSubBlockIdx = vSubBlockIdx;
@@ -204,6 +247,11 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::InitGlobalBuffer(
     cmpKVGm.SetGlobalBuffer((__gm__ INPUT_TYPE*)cmp_kv);
     dyGm.SetGlobalBuffer((__gm__ INPUT_TYPE*)d_out);
     yGm.SetGlobalBuffer((__gm__ OUTDTYPE*)out);
+    if constexpr (PathTraits<Path>::preDelta) {
+        deltaGm.SetGlobalBuffer((__gm__ float*)workspace);
+    } else if constexpr (PathTraits<Path>::kv64) {
+        deltaGm.SetGlobalBuffer((__gm__ float*)(workspace + tilingData->preSfmgTilingData.workspaceOffset));
+    }
     oriSoftmaxL1Gm.SetGlobalBuffer((__gm__ float*)ori_softmax_l1);
     cmpSoftmaxL1Gm.SetGlobalBuffer((__gm__ float*)cmp_softmax_l1);
     actualSeqLengthsQueryGm.SetGlobalBuffer((__gm__ int32_t*)actualSeqQlen);
@@ -244,20 +292,144 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::InitUbBuffer(FagConstInfo& co
      * dropMaskBuf: for dropMask
      * LseQue: forlse double buffer
      **/
-    pipe->InitBuffer(attenMaskOrYInQue, 1, VECTOR_BASEM * VECTOR_BASEN * sizeof(CALC_TYPE));
-    pipe->InitBuffer(pseOrDyInQue, 1, VECTOR_BASEM * VECTOR_BASEN * sizeof(OUTDTYPE));
-
-    pipe->InitBuffer(softmaxGradResBuf, VECTOR_BASEM * sizeof(CALC_TYPE));
+    if constexpr (!PathTraits<Path>::preDelta) {
+        pipe->InitBuffer(attenMaskOrYInQue, 1, VECTOR_BASEM * VECTOR_BASEN * sizeof(CALC_TYPE));
+        pipe->InitBuffer(pseOrDyInQue, 1, VECTOR_BASEM * VECTOR_BASEN * sizeof(OUTDTYPE));
+    }
+    const uint32_t deltaRows = (PathTraits<Path>::mainDelta || PathTraits<Path>::preDelta) ?
+                                   CeilDiv(constInfo.commonConstInfo.gSize, VECTOR_BASEM) * VECTOR_BASEM :
+                                   VECTOR_BASEM;
+    pipe->InitBuffer(softmaxGradResBuf,
+                     (PathTraits<Path>::kv64 ? constInfo.physicalGSize : deltaRows) * sizeof(CALC_TYPE));
     pipe->InitBuffer(softmaxSinkResBuf[0], 64 * sizeof(float));
     pipe->InitBuffer(softmaxSinkResBuf[1], 64 * sizeof(float));
     pipe->InitBuffer(LseQue[0], 1, 64 * sizeof(float));
     pipe->InitBuffer(LseQue[1], 1, 64 * sizeof(float));
-    pipe->InitBuffer(sinkQue, 1, 64 * sizeof(float));
+    pipe->InitBuffer(sinkQue, 1, (PathTraits<Path>::kv64 ? constInfo.physicalGSize : 64) * sizeof(float));
     pipe->InitBuffer(dSinkQue, 1, 64 * sizeof(float));
 
-    pipe->InitBuffer(dSOutQue, 1, VECTOR_BASEM * VREG_SIZE + VREG_SIZE + DETER_EXCEED_USE_SIZE);
-    pipe->InitBuffer(pOutQue, 1, VECTOR_BASEM * VREG_SIZE + VREG_SIZE);
+    if constexpr (PathTraits<Path>::gather) {
+        pipe->InitBuffer(sparseIndicesBuf, SPARSE_INDEX_SLOTS * CUBE_BASEN * sizeof(int32_t));
+    }
+    if constexpr (PathTraits<Path>::cacheDescriptors) {
+        // Six physical-row/count fields per producer, reused across the segments of this wave.
+        pipe->InitBuffer(descriptorBuf, Max(constInfo.usedCoreNum, 1) * 6 * sizeof(int64_t));
+    }
+    if constexpr (PathTraits<Path>::ownsDenseRows) {
+        pipe->InitBuffer(dSOutQue, 1, 2 * 8 * HEAD_DIM_ALIGN * sizeof(float));
+        pipe->InitBuffer(pOutQue, 1, 2 * 8 * HEAD_DIM_ALIGN * sizeof(float));
+    } else {
+        pipe->InitBuffer(dSOutQue, 1, VECTOR_BASEM * VREG_SIZE + VREG_SIZE + DETER_EXCEED_USE_SIZE);
+        pipe->InitBuffer(pOutQue, 1, VECTOR_BASEM * VREG_SIZE + VREG_SIZE);
+    }
     pipe->InitBuffer(softmaxL1OutQue, 1, 128 * sizeof(float));
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterRows(
+    const GlobalTensor<CALC_TYPE>& dk, const GlobalTensor<CALC_TYPE>& dv, const GlobalTensor<CALC_TYPE>& output,
+    LocalTensor<CALC_TYPE> dkBuf, LocalTensor<CALC_TYPE> dvBuf, LocalTensor<int32_t> indices, uint32_t count,
+    float scale)
+{
+    if (count == 0) {
+        return;
+    }
+    // Non-deterministic callers lend 64 KiB each from mm1/mm2. Deterministic
+    // callers use 32 KiB queues and must retain the original eight-row slots.
+    constexpr uint32_t ROWS = IsDETER ? 8 : 16;
+    static_assert(2 * ROWS * HEAD_DIM_ALIGN * sizeof(CALC_TYPE) <=
+                  (IsDETER ? 32 * 1024 : MM_RES_BASEM * VECTOR_BASEN * sizeof(CALC_TYPE)));
+    const uint32_t batches = (count + ROWS - 1) / ROWS;
+    // Each contiguous owner group has at most eight rows. A single batch
+    // needs only slot zero and can borrow the pipe's regular event IDs.
+    const bool singleBatch = IsDETER && batches == 1;
+    auto free0 = singleBatch ? GetTPipePtr()->FetchEventID(HardEvent::MTE3_MTE2) :
+                               GetTPipePtr()->AllocEventID<HardEvent::MTE3_MTE2>();
+    auto free1 = singleBatch ? free0 : GetTPipePtr()->AllocEventID<HardEvent::MTE3_MTE2>();
+    auto ready0 =
+        singleBatch ? GetTPipePtr()->FetchEventID(HardEvent::MTE2_V) : GetTPipePtr()->AllocEventID<HardEvent::MTE2_V>();
+    auto ready1 = singleBatch ? ready0 : GetTPipePtr()->AllocEventID<HardEvent::MTE2_V>();
+    auto computed = GetTPipePtr()->FetchEventID(HardEvent::V_MTE3);
+    // mm1/mm2 UB is shared with earlier pipeline tasks. Preserve the original
+    // entry fence before either slot can overwrite data still read by MTE3.
+    SetFlag<HardEvent::MTE3_MTE2>(free0);
+    WaitFlag<HardEvent::MTE3_MTE2>(free0);
+    if (!singleBatch) {
+        SetFlag<HardEvent::MTE3_MTE2>(free1);
+    }
+    const uint32_t initial = count < ROWS ? count : ROWS;
+    DataCopy(dkBuf, dk, initial * HEAD_DIM_ALIGN);
+    DataCopy(dvBuf, dv, initial * HEAD_DIM_ALIGN);
+    SetFlag<HardEvent::MTE2_V>(ready0);
+    for (uint32_t batch = 0; batch < batches; ++batch) {
+        const uint32_t slot = batch & 1;
+        const uint32_t offset = slot * ROWS * HEAD_DIM_ALIGN;
+        auto ready = slot == 0 ? ready0 : ready1;
+        auto free = slot == 0 ? free0 : free1;
+        WaitFlag<HardEvent::MTE2_V>(ready);
+        if (batch + 1 < batches) {
+            const uint32_t nextSlot = 1 - slot;
+            const uint32_t nextRow = (batch + 1) * ROWS;
+            const uint32_t nextRows = count - nextRow < ROWS ? count - nextRow : ROWS;
+            auto nextFree = nextSlot == 0 ? free0 : free1;
+            auto nextReady = nextSlot == 0 ? ready0 : ready1;
+            WaitFlag<HardEvent::MTE3_MTE2>(nextFree);
+            DataCopy(dkBuf[nextSlot * ROWS * HEAD_DIM_ALIGN], dk[nextRow * HEAD_DIM_ALIGN], nextRows * HEAD_DIM_ALIGN);
+            DataCopy(dvBuf[nextSlot * ROWS * HEAD_DIM_ALIGN], dv[nextRow * HEAD_DIM_ALIGN], nextRows * HEAD_DIM_ALIGN);
+            SetFlag<HardEvent::MTE2_V>(nextReady);
+        }
+        const uint32_t rows = count - batch * ROWS < ROWS ? count - batch * ROWS : ROWS;
+        Muls(dkBuf[offset], dkBuf[offset], scale, rows * HEAD_DIM_ALIGN);
+        Add(dkBuf[offset], dkBuf[offset], dvBuf[offset], rows * HEAD_DIM_ALIGN);
+        SetFlag<HardEvent::V_MTE3>(computed);
+        WaitFlag<HardEvent::V_MTE3>(computed);
+        if constexpr (!IsDETER) {
+            for (uint32_t row = 0; row < rows; ++row) {
+                int32_t index = indices.GetValue(batch * ROWS + row);
+                if (index >= 0) {
+                    DataCopy(output[static_cast<uint64_t>(index) * HEAD_DIM_ALIGN],
+                             dkBuf[offset + row * HEAD_DIM_ALIGN], HEAD_DIM_ALIGN);
+                }
+            }
+        } else {
+            DataCopy(output[batch * ROWS * HEAD_DIM_ALIGN], dkBuf[offset], rows * HEAD_DIM_ALIGN);
+        }
+        SetFlag<HardEvent::MTE3_MTE2>(free);
+    }
+    WaitFlag<HardEvent::MTE3_MTE2>(free0);
+    if (!singleBatch) {
+        WaitFlag<HardEvent::MTE3_MTE2>(free1);
+        GetTPipePtr()->ReleaseEventID<HardEvent::MTE3_MTE2>(free0);
+        GetTPipePtr()->ReleaseEventID<HardEvent::MTE3_MTE2>(free1);
+        GetTPipePtr()->ReleaseEventID<HardEvent::MTE2_V>(ready0);
+        GetTPipePtr()->ReleaseEventID<HardEvent::MTE2_V>(ready1);
+    }
+}
+
+TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterDenseProducer(
+    const GlobalTensor<CALC_TYPE>& dk, const GlobalTensor<CALC_TYPE>& dv, const GlobalTensor<CALC_TYPE>& output,
+    LocalTensor<CALC_TYPE> dkBuf, LocalTensor<CALC_TYPE> dvBuf, int64_t count, int64_t denseFirst, int64_t batchFirst,
+    int64_t vectors, float scale)
+{
+    if (count <= 0) {
+        return;
+    }
+    // Each group of adjacent physical rows has one owner across producers and segments.
+    const int64_t group = denseOwnerRows;
+    LocalTensor<int32_t> unusedIndices;
+    const int64_t first = batchFirst + denseFirst;
+    const int64_t period = vectors * group;
+    int64_t base = (first / period) * period + vBlockIdx * group;
+    if (base + group <= first) {
+        base += period;
+    }
+    for (; base < first + count; base += period) {
+        const int64_t lo = Max(base - first, 0);
+        const int64_t hi = Min(base + group - first, count);
+        ScatterRows(dk[lo * HEAD_DIM_ALIGN], dv[lo * HEAD_DIM_ALIGN], output[(denseFirst + lo) * HEAD_DIM_ALIGN], dkBuf,
+                    dvBuf, unusedIndices, hi - lo, scale);
+    }
 }
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -303,13 +475,39 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterAddDeter(const GlobalT
     event_t eventIDMTE2ToV = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_V));
     event_t eventIDVToMTE3 = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE3));
 
+    constexpr bool cacheDescriptors = PathTraits<Path>::cacheDescriptors;
+    constexpr bool owned = PathTraits<Path>::ownsDenseRows;
+    LocalTensor<int64_t> descriptors;
+    if constexpr (cacheDescriptors) {
+        descriptors = descriptorBuf.Get<int64_t>();
+    }
+    const bool reuseDescriptors = cacheDescriptors && descriptorWave == runInfo.sTaskId;
     SetAtomicAdd<CALC_TYPE>();
     for (int64_t idx = 0; idx < usedCoreNum; idx++) {
         usedBS1Index = runInfo.sTaskId * usedCoreNum + idx;
-        if (!GetBS1Index(usedBS1Index, bIdx, s1Idx, bS1Index, accumS1Len, accumS2Len, accumS3Len, actualSeqLensQ,
-                         actualSeqLensOriK, actualSeqLensCmpK, actualOriSelectedBlockCount, actualCmpSelectedBlockCount,
-                         winStart, runInfo.sTaskId, constInfo)) {
+        if (usedBS1Index >= constInfo.totalNum) {
             continue;
+        }
+        const int64_t field = idx * 6;
+        if (reuseDescriptors) {
+            bS1Index = descriptors.GetValue(field);
+            accumS2Len = descriptors.GetValue(field + 1);
+            accumS3Len = descriptors.GetValue(field + 2);
+            actualOriSelectedBlockCount = descriptors.GetValue(field + 3);
+            actualCmpSelectedBlockCount = descriptors.GetValue(field + 4);
+            winStart = descriptors.GetValue(field + 5);
+        } else {
+            GetBS1Index(usedBS1Index, bIdx, s1Idx, bS1Index, accumS1Len, accumS2Len, accumS3Len, actualSeqLensQ,
+                        actualSeqLensOriK, actualSeqLensCmpK, actualOriSelectedBlockCount, actualCmpSelectedBlockCount,
+                        winStart, runInfo.sTaskId, constInfo);
+            if constexpr (cacheDescriptors) {
+                descriptors.SetValue(field, bS1Index);
+                descriptors.SetValue(field + 1, accumS2Len);
+                descriptors.SetValue(field + 2, accumS3Len);
+                descriptors.SetValue(field + 3, actualOriSelectedBlockCount);
+                descriptors.SetValue(field + 4, actualCmpSelectedBlockCount);
+                descriptors.SetValue(field + 5, winStart);
+            }
         }
 
         // 对应s2real的平均和取模值，做均分操作
@@ -324,6 +522,16 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterAddDeter(const GlobalT
                                            actualCmpSelectedBlockCount - runInfo.kvSeqOffset;
         }
         actualSelectedBlockCount = Max(actualSelectedBlockCount, 0);
+        if constexpr (owned) {
+            const int64_t src = (runInfo.deterTaskIdMod2 * coreNum + idx) * PROCESS_KV_SIZE * HEAD_DIM_ALIGN;
+            const int64_t batchFirst = runInfo.isOriKV ? accumS2Len : accumS3Len;
+            const int64_t first =
+                runInfo.kvSeqOffset + (runInfo.isOriKV && tilingData->baseParams.oriSparseMode == 4 ? winStart : 0);
+            ScatterDenseProducer(mm4ResWorkSpaceGm[src], mm5ResWorkSpaceGm[src],
+                                 dkWorkSpaceGm[batchFirst * HEAD_DIM_ALIGN], dkInTensor, dvInTensor,
+                                 actualSelectedBlockCount, first, batchFirst, totalVec, constInfo.scaleValue);
+            continue;
+        }
         int64_t remainder = actualSelectedBlockCount % totalVec;
         int64_t avgSize = actualSelectedBlockCount / totalVec;
         // 前remainder 个块分配 avgSize + 1， 其余分配avgSize
@@ -432,6 +640,14 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterAddDeter(const GlobalT
         CrossCoreSetFlag<0, PIPE_MTE3>(SCATTER_VEC_SYNC_FLAG);
         CrossCoreWaitFlag<0, PIPE_MTE3>(SCATTER_VEC_SYNC_FLAG);
     }
+    if constexpr (cacheDescriptors) {
+        descriptorWave = runInfo.sTaskId;
+    }
+    if constexpr (owned) {
+        // Guard workspace recycling even on V cores which owned no rows in this segment.
+        CrossCoreSetFlag<0, PIPE_MTE3>(SCATTER_VEC_SYNC_FLAG);
+        CrossCoreWaitFlag<0, PIPE_MTE3>(SCATTER_VEC_SYNC_FLAG);
+    }
     SetAtomicNone();
     dSOutQue.FreeTensor(dkInTensor);
     pOutQue.FreeTensor(dvInTensor);
@@ -451,7 +667,6 @@ __aicore__ inline bool FAGBlockVec<TEMPLATE_ARGS>::GetBS1Index(
     int64_t s1Index = 0;
     int64_t nextUsedT1Offset = 0;
     int64_t usedT1Offset = 0;
-    int64_t curT1 = 0;
     int64_t curT2 = 0;
     int64_t curS1 = constInfo.commonConstInfo.s1Size;
     int64_t curS2 = constInfo.commonConstInfo.s2Size;
@@ -469,12 +684,29 @@ __aicore__ inline bool FAGBlockVec<TEMPLATE_ARGS>::GetBS1Index(
     }
     if (!constInfo.hasUsedSeqQ) {
         if constexpr (IS_TND) {
-            curT1 = ((__gm__ int32_t*)actualSeqQlenAddr)[bIndex];
-            while (usedT1Index >= curT1) {
-                curT1 = ((__gm__ int32_t*)actualSeqQlenAddr)[++bIndex];
+            const auto* cuQ = (__gm__ int32_t*)actualSeqQlenAddr;
+            if constexpr (PathTraits<Path>::cacheDescriptors) {
+                // Consecutive producers visit physical Q rows in order. A replay can revisit an earlier batch.
+                if (queryBatchIndex < 0 || usedT1Index < queryBatchStart) {
+                    queryBatchIndex = 0;
+                    queryBatchStart = cuQ[0];
+                    queryBatchEnd = cuQ[1];
+                }
+                while (usedT1Index >= queryBatchEnd) {
+                    ++queryBatchIndex;
+                    queryBatchStart = queryBatchEnd;
+                    queryBatchEnd = cuQ[queryBatchIndex + 1];
+                }
+                bIndex = queryBatchIndex;
+                t1Offset = queryBatchStart;
+            } else {
+                int64_t curT1 = cuQ[bIndex];
+                while (usedT1Index >= curT1) {
+                    curT1 = cuQ[++bIndex];
+                }
+                bIndex = bIndex - 1;
+                t1Offset = cuQ[bIndex];
             }
-            bIndex = bIndex - 1;
-            t1Offset = ((__gm__ int32_t*)actualSeqQlenAddr)[bIndex];
             s1Index = usedT1Index - t1Offset;
         } else {
             bIndex = usedT1Index / constInfo.commonConstInfo.s1Size;
@@ -483,9 +715,23 @@ __aicore__ inline bool FAGBlockVec<TEMPLATE_ARGS>::GetBS1Index(
         }
         bS1Index = usedT1Index;
     } else {
+        constexpr bool cacheUsedBatch = IS_TND && PathTraits<Path>::cacheDescriptors;
+        if constexpr (cacheUsedBatch) {
+            // These bounds count used rows. Physical TND offsets still come from cu_seqlens_q below.
+            if (queryBatchIndex >= 0 && usedT1Index >= queryBatchStart) {
+                bIndex = queryBatchIndex;
+                usedT1Offset = queryBatchStart;
+                nextUsedT1Offset = queryBatchEnd;
+            }
+        }
         while (usedT1Index >= nextUsedT1Offset) {
             usedT1Offset = nextUsedT1Offset;
             nextUsedT1Offset = ((__gm__ int32_t*)usedSeqQlenAddr)[++bIndex] + usedT1Offset;
+        }
+        if constexpr (cacheUsedBatch) {
+            queryBatchIndex = bIndex;
+            queryBatchStart = usedT1Offset;
+            queryBatchEnd = nextUsedT1Offset;
         }
         s1Index = usedT1Index - usedT1Offset;
         if constexpr (IS_TND) {
@@ -573,6 +819,18 @@ __aicore__ inline bool FAGBlockVec<TEMPLATE_ARGS>::GetBS1Index(
 
     actualOriSelectedBlockCount = Min(Min(oriTopkLength, curS2), usedS2);
     actualCmpSelectedBlockCount = Min(Min(cmpTopkLength, curS3), usedS3);
+    if constexpr (PathTraits<Path>::gather) {
+        if constexpr (IsOriKVSparse) {
+            actualOriSelectedBlockCount = commondef::ValidSparsePrefix(
+                oritopkIndicesGm, (bS1Index * constInfo.n2Size) * constInfo.oriSelectedBlockCount,
+                Min(actualOriSelectedBlockCount, constInfo.oriSelectedBlockCount));
+        }
+        if constexpr (IsCmpKVSparse) {
+            actualCmpSelectedBlockCount = commondef::ValidSparsePrefix(
+                cmptopkIndicesGm, (bS1Index * constInfo.n2Size) * constInfo.cmpSelectedBlockCount,
+                Min(actualCmpSelectedBlockCount, constInfo.cmpSelectedBlockCount));
+        }
+    }
 
     bIdx = bIndex;
     s1Idx = s1Index;
@@ -612,6 +870,88 @@ __aicore__ inline int32_t FAGBlockVec<TEMPLATE_ARGS>::GetActualSeqLens(int64_t b
 }
 
 TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline int32_t FAGBlockVec<TEMPLATE_ARGS>::GatherBatched(
+    const GlobalTensor<INPUT_TYPE>& selectedKWorkSpaceGm, FagConstInfo& constInfo, FagRunInfo& runInfo)
+{
+    if (runInfo.actualSelCntOffset == 0) {
+        return 0;
+    }
+
+    // Both existing queues hold at least 16 KiB. Batch 16 rows of D=512
+    // FP16/BF16 data, retaining ping-pong ownership across MTE2 and MTE3.
+    constexpr uint32_t GATHER_ROWS = 16;
+    static_assert(GATHER_ROWS * HEAD_DIM_ALIGN * sizeof(INPUT_TYPE) <= VECTOR_BASEM * VREG_SIZE + VREG_SIZE);
+    uint32_t gatherEnd = runInfo.actualSelCntOffset;
+    uint32_t rowSize = constInfo.selectedBlockSize * constInfo.commonConstInfo.dSize;
+    uint64_t outOffset = 0;
+    int32_t s2RealSize = 0;
+    uint32_t pingPong = 0;
+
+    auto mte2WaitPing = GetTPipePtr()->AllocEventID<HardEvent::MTE3_MTE2>();
+    auto mte2WaitPong = GetTPipePtr()->AllocEventID<HardEvent::MTE3_MTE2>();
+    auto mte3WaitPing = GetTPipePtr()->AllocEventID<HardEvent::MTE2_MTE3>();
+    auto mte3WaitPong = GetTPipePtr()->AllocEventID<HardEvent::MTE2_MTE3>();
+    SetFlag<HardEvent::MTE3_MTE2>(mte2WaitPing);
+    SetFlag<HardEvent::MTE3_MTE2>(mte2WaitPong);
+
+    LocalTensor<INPUT_TYPE> gatherPing = dSOutQue.AllocTensor<INPUT_TYPE>();
+    LocalTensor<INPUT_TYPE> gatherPong = pOutQue.AllocTensor<INPUT_TYPE>();
+    GlobalTensor<int32_t> indicesGm = runInfo.isOriKV ? oritopkIndicesGm : cmptopkIndicesGm;
+    LocalTensor<int32_t> indicesTensor =
+        sparseIndicesBuf.Get<int32_t>()[(runInfo.commonRunInfo.taskId % SPARSE_INDEX_SLOTS) * CUBE_BASEN];
+    auto indicesFree = GetTPipePtr()->FetchEventID(HardEvent::S_MTE2);
+    SetFlag<HardEvent::S_MTE2>(indicesFree);
+    WaitFlag<HardEvent::S_MTE2>(indicesFree);
+    DataCopyPad(indicesTensor, indicesGm[runInfo.sparseIndicesOffset],
+                {1, static_cast<uint32_t>(runInfo.actualSelCntOffset * sizeof(int32_t)), 0, 0, 0}, {false, 0, 0, 0});
+    auto indicesReady = GetTPipePtr()->FetchEventID(HardEvent::MTE2_S);
+    SetFlag<HardEvent::MTE2_S>(indicesReady);
+    WaitFlag<HardEvent::MTE2_S>(indicesReady);
+    GlobalTensor<INPUT_TYPE> keyGm = runInfo.isOriKV ? oriKVGm : cmpKVGm;
+    DataCopyExtParams copyIn{1, static_cast<uint32_t>(rowSize * sizeof(INPUT_TYPE)), 0, 0, 0};
+    DataCopyExtParams copyOut{1, 0, 0, 0, 0};
+    for (uint32_t first = 0; first < gatherEnd; first += GATHER_ROWS) {
+        uint32_t rows = gatherEnd - first < GATHER_ROWS ? gatherEnd - first : GATHER_ROWS;
+        auto mte2Wait = pingPong == 0 ? mte2WaitPing : mte2WaitPong;
+        auto mte3Wait = pingPong == 0 ? mte3WaitPing : mte3WaitPong;
+        LocalTensor<INPUT_TYPE>& gather = pingPong == 0 ? gatherPing : gatherPong;
+        WaitFlag<HardEvent::MTE3_MTE2>(mte2Wait);
+        uint32_t validRows = 0;
+        for (; validRows < rows; validRows++) {
+            int32_t index = indicesTensor.GetValue(first + validRows);
+            if (unlikely(index < 0)) {
+                break;
+            }
+            uint64_t keyOffset = static_cast<uint64_t>(index) * rowSize * constInfo.n2Size;
+            DataCopyPad(gather[validRows * rowSize], keyGm[runInfo.commonRunInfo.keyOffset + keyOffset], copyIn,
+                        padParams);
+        }
+        if (validRows != 0) {
+            SetFlag<HardEvent::MTE2_MTE3>(mte3Wait);
+            WaitFlag<HardEvent::MTE2_MTE3>(mte3Wait);
+            copyOut.blockLen = validRows * rowSize * sizeof(INPUT_TYPE);
+            DataCopyPad(selectedKWorkSpaceGm[runInfo.kSelectedWsAddr + outOffset], gather, copyOut);
+            outOffset += validRows * constInfo.dTotalSize;
+            s2RealSize += validRows;
+        }
+        SetFlag<HardEvent::MTE3_MTE2>(mte2Wait);
+        pingPong = 1 - pingPong;
+        if (validRows < rows) {
+            break;
+        }
+    }
+    WaitFlag<HardEvent::MTE3_MTE2>(mte2WaitPing);
+    WaitFlag<HardEvent::MTE3_MTE2>(mte2WaitPong);
+    GetTPipePtr()->ReleaseEventID<HardEvent::MTE3_MTE2>(mte2WaitPing);
+    GetTPipePtr()->ReleaseEventID<HardEvent::MTE3_MTE2>(mte2WaitPong);
+    GetTPipePtr()->ReleaseEventID<HardEvent::MTE2_MTE3>(mte3WaitPing);
+    GetTPipePtr()->ReleaseEventID<HardEvent::MTE2_MTE3>(mte3WaitPong);
+    dSOutQue.FreeTensor(gatherPing);
+    pOutQue.FreeTensor(gatherPong);
+    return s2RealSize;
+}
+
+TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline int32_t FAGBlockVec<TEMPLATE_ARGS>::GatherKV(const GlobalTensor<INPUT_TYPE>& selectedKWorkSpaceGm,
                                                                FagConstInfo& constInfo, FagRunInfo& runInfo)
 {
@@ -619,6 +959,9 @@ __aicore__ inline int32_t FAGBlockVec<TEMPLATE_ARGS>::GatherKV(const GlobalTenso
         return 0;
     }
 
+    if constexpr (PathTraits<Path>::gather) {
+        return GatherBatched(selectedKWorkSpaceGm, constInfo, runInfo);
+    }
     int32_t s2RealSize = 0;
     bool multiCopy = true;
     outParamK.blockCount = 2;
@@ -738,15 +1081,63 @@ __aicore__ inline int32_t FAGBlockVec<TEMPLATE_ARGS>::GatherKV(const GlobalTenso
 }
 
 TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::LoadKv64Delta(FagConstInfo& constInfo, FagRunInfo& runInfo)
+{
+    if (runInfo.halfGRealSize == 0 || runInfo.commonRunInfo.s2RealSize == 0) {
+        return;
+    }
+    const int64_t row = runInfo.t1Index * constInfo.n2Size + runInfo.n2Index;
+    if (deltaRow[0] == row) {
+        return;
+    }
+    LocalTensor<CALC_TYPE> softmaxGradResTensor = softmaxGradResBuf.Get<CALC_TYPE>();
+    event_t vToMte2 = static_cast<event_t>(pipe->FetchEventID(HardEvent::V_MTE2));
+    event_t mte2ToV = static_cast<event_t>(pipe->FetchEventID(HardEvent::MTE2_V));
+    // Previous query's V3 must finish reading the cache before it is overwritten.
+    SetFlag<HardEvent::V_MTE2>(vToMte2);
+    WaitFlag<HardEvent::V_MTE2>(vToMte2);
+    const int64_t rowOffset = row * constInfo.physicalGSize;
+    DataCopyPad(softmaxGradResTensor, deltaGm[rowOffset],
+                {1, static_cast<uint32_t>(constInfo.physicalGSize * sizeof(CALC_TYPE)), 0, 0, 0}, {false, 0, 0, 0});
+    SetFlag<HardEvent::MTE2_V>(mte2ToV);
+    WaitFlag<HardEvent::MTE2_V>(mte2ToV);
+    deltaRow[0] = row;
+}
+
+TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ProcessVec1(FagConstInfo& constInfo, FagRunInfo& runInfo)
 {
+    if constexpr (PathTraits<Path>::kv64) {
+        LoadKv64Delta(constInfo, runInfo);
+        return;
+    }
     ///////////////////////////////////////////////////////////////
     // VF1: Cast + SoftmaxGradFront
     ///////////////////////////////////////////////////////////////
     if (runInfo.halfGRealSize == 0 || runInfo.commonRunInfo.s2RealSize == 0) {
         return;
     }
-    LocalTensor<CALC_TYPE> softmaxGradResTensor = softmaxGradResBuf.Get<CALC_TYPE>();
+    const uint32_t offset = (PathTraits<Path>::mainDelta || PathTraits<Path>::preDelta) ? runInfo.microGOffset : 0;
+    LocalTensor<CALC_TYPE> softmaxGradResTensor = softmaxGradResBuf.Get<CALC_TYPE>()[offset];
+    if constexpr (PathTraits<Path>::mainDelta || PathTraits<Path>::preDelta) {
+        const int64_t row = runInfo.dyOffset / HEAD_DIM_ALIGN + offset;
+        if (deltaRow[runInfo.microIdx] == row) {
+            return;
+        }
+        deltaRow[runInfo.microIdx] = row;
+        if constexpr (PathTraits<Path>::preDelta) {
+            // The preceding query's broadcast reads the same UB slice on PIPE_V.
+            auto free = GetTPipePtr()->FetchEventID(HardEvent::V_MTE2);
+            SetFlag<HardEvent::V_MTE2>(free);
+            WaitFlag<HardEvent::V_MTE2>(free);
+            DataCopyPad(softmaxGradResTensor, deltaGm[row],
+                        {1, static_cast<uint32_t>(runInfo.halfGRealSize * sizeof(float)), 0, 0, 0}, {false, 0, 0, 0});
+            auto ready = GetTPipePtr()->FetchEventID(HardEvent::MTE2_V);
+            SetFlag<HardEvent::MTE2_V>(ready);
+            WaitFlag<HardEvent::MTE2_V>(ready);
+            return;
+        }
+    }
     uint32_t loopNum = Ceil<uint32_t>(runInfo.halfGRealSize, constInfo.sfmgMaxLoopSize);
     uint32_t loopSize = Ceil<uint32_t>(runInfo.halfGRealSize, loopNum);
     uint32_t tailLoopSize = runInfo.halfGRealSize - (loopNum - 1) * loopSize;
@@ -769,9 +1160,14 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::CopyLse(FagConstInfo& constIn
     if (runInfo.halfGRealSize == 0) {
         return;
     }
-    CopyInLse<float, VECTOR_BASEM>(constInfo, runInfo, LseQue[runInfo.sTaskIdMod2], softmaxLseGm);
-    LocalTensor<float> lseTensor = LseQue[runInfo.sTaskIdMod2].AllocTensor<float>();
-    LseQue[runInfo.sTaskIdMod2].FreeTensor(lseTensor);
+    if constexpr (PathTraits<Path>::kv64) {
+        auto free = pipe->FetchEventID(HardEvent::V_MTE2);
+        SetFlag<HardEvent::V_MTE2>(free);
+        WaitFlag<HardEvent::V_MTE2>(free);
+    }
+    CopyInLse<float, VECTOR_BASEM>(constInfo, runInfo, LseQue[StatsSlot(runInfo)], softmaxLseGm);
+    LocalTensor<float> lseTensor = LseQue[StatsSlot(runInfo)].template AllocTensor<float>();
+    LseQue[StatsSlot(runInfo)].FreeTensor(lseTensor);
 }
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -780,7 +1176,20 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::CopySink(FagConstInfo& constI
     if (runInfo.microGRealSize == 0) {
         return;
     }
-    CopyInSink<float, VECTOR_BASEM>(constInfo, runInfo, sinkQue, sinkGm);
+    if constexpr (PathTraits<Path>::kv64) {
+        if (sinkLoaded) {
+            return;
+        }
+        LocalTensor<float> values = sinkQue.AllocTensor<float>();
+        DataCopyPad(values, sinkGm, {1, static_cast<uint32_t>(constInfo.physicalGSize * sizeof(float)), 0, 0, 0},
+                    {false, 0, 0, 0});
+        sinkQue.EnQue(values);
+        sinkQue.DeQue<float>();
+        sinkQue.FreeTensor(values);
+        sinkLoaded = true;
+    } else {
+        CopyInSink<float, VECTOR_BASEM>(constInfo, runInfo, sinkQue, sinkGm);
+    }
 }
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -794,7 +1203,7 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::CopyUB2L1(FagConstInfo& const
     }
     uint32_t scmOffset = runInfo.microGOffset * FRACTAL_NZ_C0_SIZE;
     DataCopyParams dataCopyParams;
-    dataCopyParams.blockCount = VECTOR_BASEN / FRACTAL_NZ_C0_SIZE;
+    dataCopyParams.blockCount = CUBE_BASEN / FRACTAL_NZ_C0_SIZE;
     dataCopyParams.blockLen = (uint16_t)(runInfo.halfGRealSize * FRACTAL_NZ_C0_SIZE / INPUT_BLOCK_NUM);
     dataCopyParams.srcStride =
         (uint16_t)((VECTOR_BASEM + 1 - runInfo.halfGRealSize) * FRACTAL_NZ_C0_SIZE / INPUT_BLOCK_NUM);
@@ -814,14 +1223,14 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ProcessVec2(LocalTensor<CALC_
     // VF2: pse + attenMask + muls + simpleSoftmax copyIn+calculate
     ///////////////////////////////////////////////////////////////
     LocalTensor<CALC_TYPE> softmaxL1ResTensor = softmaxL1OutQue.AllocTensor<CALC_TYPE>();
-    float pScalar = 1.0f / static_cast<float>(static_cast<int64_t>(constInfo.commonConstInfo.gSize));
+    float pScalar = 1.0f / static_cast<float>(static_cast<int64_t>(constInfo.physicalGSize));
     if (runInfo.isSparse) {
         CalculatePseMulsSelSimpleSoftMax<OUTDTYPE, CALC_TYPE, false, false, false, VECTOR_BASEM, VECTOR_BASEN, true>(
-            constInfo, runInfo, *pseInfoPtr, *attenMaskInfoPtr, LseQue[runInfo.sTaskIdMod2], attenMaskOrYInQue,
+            constInfo, runInfo, *pseInfoPtr, *attenMaskInfoPtr, LseQue[StatsSlot(runInfo)], attenMaskOrYInQue,
             pseOrDyInQue, mm2ResTensor, mm2ResTensor, softmaxL1ResTensor, pseSlope, pScalar);
     } else {
         CalculatePseMulsSelSimpleSoftMax<OUTDTYPE, CALC_TYPE, false, false, false, VECTOR_BASEM, VECTOR_BASEN, false>(
-            constInfo, runInfo, *pseInfoPtr, *attenMaskInfoPtr, LseQue[runInfo.sTaskIdMod2], attenMaskOrYInQue,
+            constInfo, runInfo, *pseInfoPtr, *attenMaskInfoPtr, LseQue[StatsSlot(runInfo)], attenMaskOrYInQue,
             pseOrDyInQue, mm2ResTensor, mm2ResTensor, softmaxL1ResTensor, pseSlope, pScalar);
     }
 
@@ -861,7 +1270,10 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ProcessVec3(Buffer<BufferType
     // VF4: dq dk cast + nd2nz
     ///////////////////////////////////////////////////////////////
 
-    LocalTensor<CALC_TYPE> softmaxGradResTensor = softmaxGradResBuf.Get<CALC_TYPE>();
+    const uint32_t offset = PathTraits<Path>::kv64 ? runInfo.gOffset + runInfo.microGOffset :
+                            (PathTraits<Path>::mainDelta || PathTraits<Path>::preDelta) ? runInfo.microGOffset :
+                                                                                          0;
+    LocalTensor<CALC_TYPE> softmaxGradResTensor = softmaxGradResBuf.Get<CALC_TYPE>()[offset];
     LocalTensor<INPUT_TYPE> vecOutBuffer = dSOutQue.AllocTensor<INPUT_TYPE>();
     if (runInfo.commonRunInfo.s2RealSize > static_cast<uint32_t>(S2TemplateType::Aligned64)) {
         BroadcastSubMul<CALC_TYPE, static_cast<uint32_t>(S2TemplateType::Aligned128), 0>(
@@ -920,15 +1332,16 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ProcessSoftmaxSink(FagConstIn
     if (runInfo.halfGRealSize == 0) {
         return;
     }
-    LocalTensor<CALC_TYPE> lseTensor = LseQue[runInfo.sTaskIdMod2].AllocTensor<CALC_TYPE>();
+    LocalTensor<CALC_TYPE> lseTensor = LseQue[StatsSlot(runInfo)].template AllocTensor<CALC_TYPE>();
     LocalTensor<CALC_TYPE> sinkTensor = sinkQue.AllocTensor<CALC_TYPE>();
-    LocalTensor<CALC_TYPE> softmaxSinkTensor = softmaxSinkResBuf[runInfo.sTaskIdMod2].Get<CALC_TYPE>();
-    LseQue[runInfo.sTaskIdMod2].EnQue(lseTensor);
-    LseQue[runInfo.sTaskIdMod2].DeQue<CALC_TYPE>();
+    LocalTensor<CALC_TYPE> softmaxSinkTensor = softmaxSinkResBuf[StatsSlot(runInfo)].template Get<CALC_TYPE>();
+    LseQue[StatsSlot(runInfo)].EnQue(lseTensor);
+    LseQue[StatsSlot(runInfo)].template DeQue<CALC_TYPE>();
     sinkQue.EnQue(sinkTensor);
     sinkQue.DeQue<CALC_TYPE>();
-    CalculateSoftMaxSink<CALC_TYPE>(softmaxSinkTensor, lseTensor, sinkTensor, runInfo.halfGRealSize);
-    LseQue[runInfo.sTaskIdMod2].FreeTensor(lseTensor);
+    const uint32_t offset = PathTraits<Path>::kv64 ? runInfo.gOffset + runInfo.microGOffset : 0;
+    CalculateSoftMaxSink<CALC_TYPE>(softmaxSinkTensor, lseTensor, sinkTensor[offset], runInfo.halfGRealSize);
+    LseQue[StatsSlot(runInfo)].FreeTensor(lseTensor);
     sinkQue.FreeTensor(sinkTensor);
 }
 
@@ -944,7 +1357,7 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ProcessVecSink(LocalTensor<CA
         return;
     }
     LocalTensor<CALC_TYPE> dsinkOutTensor = dSinkQue.AllocTensor<CALC_TYPE>();
-    LocalTensor<CALC_TYPE> softmaxSinkTensor = softmaxSinkResBuf[runInfo.sTaskIdMod2].Get<CALC_TYPE>();
+    LocalTensor<CALC_TYPE> softmaxSinkTensor = softmaxSinkResBuf[StatsSlot(runInfo)].template Get<CALC_TYPE>();
 
     CalculateDsink<CALC_TYPE>(dsinkOutTensor, mm2ResTensor, mm1ResTensor, softmaxSinkTensor, runInfo.actualSelCntOffset,
                               runInfo.halfGRealSize);
@@ -952,7 +1365,15 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ProcessVecSink(LocalTensor<CA
     dSinkQue.EnQue(dsinkOutTensor);
     dSinkQue.DeQue<CALC_TYPE>();
     SetAtomicAdd<CALC_TYPE>();
-    uint64_t dsinkWorkSpaceOffset = cBlockIdx * constInfo.commonConstInfo.gSize + runInfo.microGOffset;
+    uint64_t dsinkRow = cBlockIdx;
+    if constexpr (Path == KernelPath::SWA_SMALL_GROUP || Path == KernelPath::DENSE_KV64) {
+        if (tilingData->baseParams.groupDsinks) {
+            constexpr uint16_t groups = optiling::smlag::DSINK_GROUPS;
+            const int64_t group = runInfo.t1Index / (tilingData->baseParams.s1 / groups);
+            dsinkRow = dsinkRow * groups + group;
+        }
+    }
+    uint64_t dsinkWorkSpaceOffset = dsinkRow * constInfo.physicalGSize + runInfo.gOffset + runInfo.microGOffset;
     DataCopyPad(dsinkWorkSpaceGm[dsinkWorkSpaceOffset], dsinkOutTensor,
                 {1, static_cast<uint32_t>(runInfo.halfGRealSize * sizeof(CALC_TYPE)), 0, 0, 0});
     SetAtomicNone();
@@ -976,10 +1397,20 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterAdd(const GlobalTensor
     }
     int64_t UB_ROW_SIZE = 8;
     int64_t s2RealSize = runInfo.commonRunInfo.s2RealSize;
-    int64_t currentCoreKSize = s2RealSize;
-    if (currentCoreKSize == 0) {
+    if (s2RealSize == 0) {
         return;
     }
+    if constexpr (PathTraits<Path>::scatter) {
+        auto indices =
+            sparseIndicesBuf.Get<int32_t>()[(runInfo.commonRunInfo.taskId % SPARSE_INDEX_SLOTS) * CUBE_BASEN];
+        SetAtomicAdd<CALC_TYPE>();
+        ScatterRows(mm4ResWorkSpaceGm[runInfo.mm4ResWsAddr], mm5ResWorkSpaceGm[runInfo.mm5ResWsAddr],
+                    dkWorkSpaceGm[runInfo.commonRunInfo.keyOffset], dkInTensor, dvInTensor, indices, s2RealSize,
+                    constInfo.scaleValue);
+        SetAtomicNone();
+        return;
+    }
+    int64_t currentCoreKSize = s2RealSize;
 
     SetAtomicAdd<CALC_TYPE>();
     int64_t maxLoops = CeilDiv(currentCoreKSize, UB_ROW_SIZE);
@@ -1064,6 +1495,10 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterAdd(const GlobalTensor
 TEMPLATES_DEF
 class FAGBlockVecDummy {
 public:
+    __aicore__ inline bool NeedQueryStats(const FagRunInfo&)
+    {
+        return false;
+    }
     __aicore__ inline void InitUbBuffer(FagConstInfo& constInfo) {};
     __aicore__ inline void InitGlobalBuffer(GM_ADDR ori_kv, GM_ADDR cmp_kv, GM_ADDR d_out, GM_ADDR out,
                                             GM_ADDR ori_sparse_indices, GM_ADDR cmp_sparse_indices, GM_ADDR softmax_lse,

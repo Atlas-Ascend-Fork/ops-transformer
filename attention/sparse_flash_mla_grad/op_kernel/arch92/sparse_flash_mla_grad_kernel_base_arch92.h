@@ -76,7 +76,8 @@ public:
     constexpr static uint32_t CUBE_BASEK = 128;
     constexpr static uint32_t HEAD_DIM_ALIGN = (uint32_t)dTemplateType;
     constexpr static uint32_t VECTOR_BASEM = VECTOR_MICRO_M;
-    constexpr static uint32_t VECTOR_BASEN = CUBE_BASEN;
+    constexpr static uint32_t VECTOR_BASEN = 128;
+    constexpr static uint32_t RESULT_ROWS = CUBE_BASEN == 64 ? 64 : MM_RES_BASEM;
     constexpr static uint32_t INPUT_BLOCK_NUM = 32 / sizeof(INPUT_TYPE);
     constexpr static uint32_t INPUT_BLOCK_NUM_FOR_FP8 = 32 / sizeof(OUTDTYPE);
     constexpr static uint32_t BASE_DQ_SIZE = CUBE_BASEM * HEAD_DIM_ALIGN;
@@ -104,7 +105,11 @@ protected:
     // output global mmemory
     GlobalTensor<float> dqWorkSpaceGm, dOriKVWorkSpaceGm, dCmpKVWorkSpaceGm, dOriVWorkSpaceGm, dCmpVWorkSpaceGm;
     GlobalTensor<float> mm4ResWorkSpaceGm, mm5ResWorkSpaceGm;
+    GlobalTensor<int32_t> oriIndicesGm, cmpIndicesGm;
     GlobalTensor<INPUT_TYPE> selectedKWorkSpaceGm;
+    GlobalTensor<OUTDTYPE> dqOutputGm;
+    int64_t currentGOffset = 0;
+    int64_t lastGOffset = -1;
     // CV核间共享Buffer
     TBuf<> mm1ResBuf[2];
     TBuf<> mm2ResBuf[2];
@@ -213,6 +218,9 @@ __aicore__ inline void SparseFlashMlaGradKernelBase<ChildClass, CubeBlockType, V
         CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(SYNC_V5_TO_C4_FLAG[0]);
         CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(SYNC_V5_TO_C4_FLAG[1]);
         CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(SCATTER_TO_FIX_SYNC_FLAG);
+        if constexpr (CUBE_BASEN == 64) {
+            cubeBlock.UnInitBuffers();
+        }
     }
 }
 
@@ -239,6 +247,12 @@ __aicore__ inline void SparseFlashMlaGradKernelBase<ChildClass, CubeBlockType, V
     tilingData = ordTilingData;
     pipe = pipeIn;
     metadataGm = metadata;
+    if constexpr (PathTraits<Path>::gather && IsOriKVSparse) {
+        oriIndicesGm.SetGlobalBuffer((__gm__ int32_t*)ori_sparse_indices);
+    }
+    if constexpr (PathTraits<Path>::gather && IsCmpKVSparse) {
+        cmpIndicesGm.SetGlobalBuffer((__gm__ int32_t*)cmp_sparse_indices);
+    }
     // fill constInfo
     SetConstInfo();
 
@@ -256,6 +270,9 @@ __aicore__ inline void SparseFlashMlaGradKernelBase<ChildClass, CubeBlockType, V
     cmpResidualKVAddr = cmp_residual_kv;
 
     InitCVCommonGlobalBuffer(workspace);
+    if constexpr (PathTraits<Path>::directDq) {
+        dqOutputGm.SetGlobalBuffer((__gm__ OUTDTYPE*)dq);
+    }
     InitCVCommonBuffer();
 
     // optional add
@@ -322,10 +339,10 @@ __aicore__ inline void SparseFlashMlaGradKernelBase<ChildClass, CubeBlockType, V
     dSL1Buf.Init(l1BufferManager, CUBE_BASEM * CUBE_BASEN * sizeof(INPUT_TYPE));
     pL1Buf.Init(l1BufferManager, CUBE_BASEM * CUBE_BASEN * sizeof(INPUT_TYPE));
 
-    pipe->InitBuffer(mm1ResBuf[0], MM_RES_BASEM * VECTOR_BASEN * sizeof(CALC_TYPE));
-    pipe->InitBuffer(mm1ResBuf[1], MM_RES_BASEM * VECTOR_BASEN * sizeof(CALC_TYPE));
-    pipe->InitBuffer(mm2ResBuf[0], MM_RES_BASEM * VECTOR_BASEN * sizeof(CALC_TYPE));
-    pipe->InitBuffer(mm2ResBuf[1], MM_RES_BASEM * VECTOR_BASEN * sizeof(CALC_TYPE));
+    pipe->InitBuffer(mm1ResBuf[0], RESULT_ROWS * VECTOR_BASEN * sizeof(CALC_TYPE));
+    pipe->InitBuffer(mm1ResBuf[1], RESULT_ROWS * VECTOR_BASEN * sizeof(CALC_TYPE));
+    pipe->InitBuffer(mm2ResBuf[0], RESULT_ROWS * VECTOR_BASEN * sizeof(CALC_TYPE));
+    pipe->InitBuffer(mm2ResBuf[1], RESULT_ROWS * VECTOR_BASEN * sizeof(CALC_TYPE));
 }
 
 template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
@@ -347,7 +364,8 @@ __aicore__ inline void SparseFlashMlaGradKernelBase<ChildClass, CubeBlockType, V
     constInfo.oriSelectedBlockCount = tilingData->baseParams.oriselectedBlockCount;
     constInfo.cmpSelectedBlockCount = tilingData->baseParams.cmpselectedBlockCount;
     constInfo.selectedBlockCount = constInfo.oriSelectedBlockCount + constInfo.cmpSelectedBlockCount;
-    constInfo.commonConstInfo.gSize = tilingData->baseParams.g;
+    constInfo.physicalGSize = tilingData->baseParams.g;
+    constInfo.commonConstInfo.gSize = constInfo.physicalGSize;
     constInfo.halfGRealSize = Min<int64_t>(VECTOR_MICRO_M, constInfo.commonConstInfo.gSize);
     constInfo.firstHalfGRealSize = VECTOR_MICRO_M;
     constInfo.commonConstInfo.s1Size = tilingData->baseParams.s1;
@@ -438,7 +456,7 @@ __aicore__ inline void SparseFlashMlaGradKernelBase<ChildClass, CubeBlockType, V
         curS2 = constInfo.commonConstInfo.s2Size;
         curS3 = constInfo.s3Size;
     }
-    constInfo.selectedCountOffset = CUBE_BASEM;
+    constInfo.selectedCountOffset = CUBE_BASEN;
 }
 
 template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
@@ -461,6 +479,7 @@ template <const bool IS_ORI_KV>
 __aicore__ inline void SparseFlashMlaGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::SetRunInfo(
     FagRunInfo& runInfo, FagRunInfo& preRunInfo, int64_t taskId, int64_t sTaskId, int64_t deterTaskId, int64_t kvOffset)
 {
+    runInfo.gOffset = currentGOffset;
     runInfo.t1Index = t1Index;
     runInfo.t2Index = t2Index;
     runInfo.t3Index = t3Index;
@@ -494,7 +513,7 @@ __aicore__ inline void SparseFlashMlaGradKernelBase<ChildClass, CubeBlockType, V
     runInfo.firstHalfGRealSize = VECTOR_MICRO_M;
 
     // 当前S1内执行了一次task后，isS1IdxNoChange置为true
-    runInfo.isS1IdxNoChange = t1Index == lastT1Index;
+    runInfo.isS1IdxNoChange = t1Index == lastT1Index && currentGOffset == lastGOffset;
     if constexpr (IS_ORI_KV) {
         runInfo.isNextS1IdxNoChange =
             actualCmpSelectedBlockCount > 0 ||
@@ -505,6 +524,7 @@ __aicore__ inline void SparseFlashMlaGradKernelBase<ChildClass, CubeBlockType, V
     }
     preRunInfo.isSecondLast = !runInfo.isNextS1IdxNoChange;
     lastT1Index = t1Index;
+    lastGOffset = currentGOffset;
 
     GetDerived()->SetUniqueRunInfo(runInfo);
 
@@ -561,21 +581,23 @@ template <bool IS_MM1_MM2>
 __aicore__ inline int64_t SparseFlashMlaGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::GetQueryOffset(
     FagRunInfo& runInfo)
 {
-    return runInfo.t1Index * constInfo.n2Size * constInfo.commonConstInfo.gSize * constInfo.commonConstInfo.dSize;
+    return (runInfo.t1Index * constInfo.n2Size * constInfo.physicalGSize + runInfo.gOffset) *
+           constInfo.commonConstInfo.dSize;
 }
 
 template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
 __aicore__ inline int64_t SparseFlashMlaGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::GetQueryRopeOffset(
     FagRunInfo& runInfo)
 {
-    return runInfo.t1Index * constInfo.n2Size * constInfo.commonConstInfo.gSize * constInfo.dRopeSize;
+    return (runInfo.t1Index * constInfo.n2Size * constInfo.physicalGSize + runInfo.gOffset) * constInfo.dRopeSize;
 }
 
 template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
 __aicore__ inline int64_t SparseFlashMlaGradKernelBase<ChildClass, CubeBlockType, VecBlockType>::GetDxOffset(
     FagRunInfo& runInfo)
 {
-    return runInfo.t1Index * constInfo.n2Size * constInfo.commonConstInfo.gSize * constInfo.commonConstInfo.dSizeV;
+    return (runInfo.t1Index * constInfo.n2Size * constInfo.physicalGSize + runInfo.gOffset) *
+           constInfo.commonConstInfo.dSizeV;
 }
 
 template <typename ChildClass, typename CubeBlockType, typename VecBlockType>
@@ -624,6 +646,18 @@ __aicore__ inline void SparseFlashMlaGradKernelBase<ChildClass, CubeBlockType, V
     }
     actualOriSelectedBlockCount = Min(Min(oriTopkLength, curS2), usedS2);
     actualCmpSelectedBlockCount = Min(Min(cmpTopkLength, curS3), usedS3);
+    if constexpr (PathTraits<Path>::gather) {
+        if constexpr (IsOriKVSparse) {
+            actualOriSelectedBlockCount = commondef::ValidSparsePrefix(
+                oriIndicesGm, (t1Index * constInfo.n2Size + n2Idx) * constInfo.oriSelectedBlockCount,
+                Min(actualOriSelectedBlockCount, constInfo.oriSelectedBlockCount));
+        }
+        if constexpr (IsCmpKVSparse) {
+            actualCmpSelectedBlockCount = commondef::ValidSparsePrefix(
+                cmpIndicesGm, (t1Index * constInfo.n2Size + n2Idx) * constInfo.cmpSelectedBlockCount,
+                Min(actualCmpSelectedBlockCount, constInfo.cmpSelectedBlockCount));
+        }
+    }
     actualSelectedBlockCount = actualOriSelectedBlockCount + actualCmpSelectedBlockCount;
 }
 

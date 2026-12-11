@@ -17,13 +17,43 @@
 #define SPARSE_FLASH_MLA_GRAD_COMMON_ARCH92_H
 
 #include "sparse_flash_mla_grad_arch92_common.h"
+#include "sparse_flash_mla_grad_tiling_data_regbase_arch92.h"
 #include "../../../common/op_kernel/buffers_policy.h"
 using namespace fa_base_matmul;
+
+namespace SfagBaseApi {
+using optiling::smlag::KernelPath;
+
+template <KernelPath Path>
+struct PathTraits {
+    static constexpr bool kv64 = Path == KernelPath::DENSE_KV64 || Path == KernelPath::DENSE_KV64_SPLIT_G;
+    static constexpr bool sparseMainDelta = Path == KernelPath::SPARSE_SMALL_GROUP_MAIN_DELTA;
+    static constexpr bool scatter =
+        sparseMainDelta || Path == KernelPath::SPARSE_SMALL_GROUP || Path == KernelPath::SPARSE_LARGE_GROUP;
+    static constexpr bool preDelta = scatter && !sparseMainDelta;
+    static constexpr bool deterSparse =
+        Path == KernelPath::DETER_SPARSE_SMALL_GROUP || Path == KernelPath::DETER_SPARSE_LARGE_GROUP;
+    static constexpr bool ownsDenseRows =
+        Path == KernelPath::DETER_DENSE_SMALL_GROUP || Path == KernelPath::DETER_DENSE_LARGE_GROUP;
+    static constexpr bool cacheDescriptors = deterSparse || ownsDenseRows;
+    static constexpr bool gather = scatter || deterSparse;
+    static constexpr bool residentDq = Path == KernelPath::DENSE_RESIDENT_DQ;
+    static constexpr bool mainDelta = sparseMainDelta || Path == KernelPath::DENSE_SMALL_GROUP ||
+                                      Path == KernelPath::SWA_SMALL_GROUP || residentDq || cacheDescriptors;
+    static constexpr bool cacheStats = kv64 || mainDelta || preDelta;
+    static constexpr bool wideDkv = sparseMainDelta || Path == KernelPath::SPARSE_SMALL_GROUP ||
+                                    Path == KernelPath::DENSE_SMALL_GROUP || Path == KernelPath::SWA_SMALL_GROUP;
+    static constexpr bool cacheKv = wideDkv || residentDq || Path == KernelPath::DETER_DENSE_SMALL_GROUP ||
+                                    Path == KernelPath::DETER_SPARSE_SMALL_GROUP;
+    static constexpr bool directDq = optiling::smlag::WritesDirectDq(Path);
+};
+} // namespace SfagBaseApi
 
 constexpr int32_t PROCESS_KV_SIZE = 4096;
 constexpr int32_t PROCESS_KV_SIZE_NO_DETER = 128;
 constexpr uint8_t SYNC_C3_TO_V0_FLAG[2] = {7, 9};
 constexpr uint8_t SYNC_V0_TO_C1_FLAG[2] = {0, 1};
+constexpr uint8_t SYNC_V_UB_TO_C12_FLAG[2] = {2, 3};
 constexpr uint8_t SYNC_C1_TO_V2_FLAG[2] = {0, 1};
 constexpr uint8_t SYNC_C2_TO_V2_FLAG[2] = {2, 3};
 constexpr uint8_t SYNC_V3_TO_C3_FLAG = 4;
@@ -68,7 +98,8 @@ struct DqkvResPos {
     X(IsCmpKVExist, bool, false) \
     X(IsOriKVSparse, bool, false) \
     X(IsCmpKVSparse, bool, false) \
-    X(IsDETER, bool, false)
+    X(IsDETER, bool, false) \
+    X(Path, KernelPath, KernelPath::DEFAULT)
 
 /* 1. 生成带默认值的模版Template */
 #define GEN_TYPE_PARAM(name) typename name,

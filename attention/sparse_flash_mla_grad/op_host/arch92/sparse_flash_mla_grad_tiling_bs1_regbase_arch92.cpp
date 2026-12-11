@@ -244,6 +244,19 @@ bool SparseFlashMlaGradTilingBs1RegbaseArch92::IsCapable()
     return true;
 }
 
+static bool UseDenseKv64(const TempParams& data, const SparseFlashMlaGradBaseParamsRegbase& p, int64_t coreCount)
+{
+    const bool bf16 = data.queryType == ge::DT_BF16;
+    const bool bsnd = data.layout == static_cast<uint32_t>(InputLayout::BSND);
+    const bool sparse = data.oriKVSparse || data.cmpKVSparse;
+    const bool usedSeq = data.usedSeqQ || data.usedSeqOriKV || data.usedSeqCmpKV;
+    const bool topk = data.oriTopK || data.cmpTopK;
+    return bf16 && bsnd && data.oriKV && data.cmpKV && !sparse && !usedSeq && !topk && !data.deterministic &&
+           p.b == 1 && p.n2 == 1 && (p.g == 64 || p.g == 128) && p.d == 512 && p.d1 == 512 && coreCount > 0 &&
+           p.s1 >= coreCount && p.s2 >= p.s1 && p.s3 > 0 && p.s3 <= 64 && p.oriSparseMode == 4 && p.oriWinLeft == 127 &&
+           p.oriWinRight == 0 && p.cmpSparseMode == 3;
+}
+
 ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::DoOpTiling()
 {
     OP_LOGI(context_, "SparseFlashMlaGrad DoTiling start");
@@ -251,6 +264,12 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::DoOpTiling()
     // Init
     tmpData.singleM = 128; // G方向上的固定切分大小
     tmpData.singleN = 128; // s2方向上的固定切分大小
+    tilingData->preSfmgTilingData = {};
+    if (UseDenseKv64(tmpData, *baseParams_, aicoreParams_.aicNum)) {
+        // M64 selects split-G for G128; native G64 keeps M128.
+        tmpData.singleM = tmpData.g == 128 ? 64 : 128;
+        tmpData.singleN = 64;
+    }
 
     auto status = DoBlockTiling();
     if (status != ge::GRAPH_SUCCESS) {
@@ -268,6 +287,56 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::DoOpTiling()
 ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::DoLibApiTiling()
 {
     return ge::GRAPH_SUCCESS;
+}
+
+static KernelPath SelectKernelPath(const TempParams& data, const SparseFlashMlaGradBaseParamsRegbase& p,
+                                   int64_t coreCount)
+{
+    if (data.singleN == 64) {
+        return data.singleM == 64 ? KernelPath::DENSE_KV64_SPLIT_G : KernelPath::DENSE_KV64;
+    }
+    constexpr int64_t kvTile = 128;
+    constexpr int64_t smallGroupLimit = 64;
+    const bool bf16 = data.queryType == ge::DT_BF16;
+    if ((!bf16 && data.queryType != ge::DT_FLOAT16) || p.n2 != 1 || p.d != D_SIZE || p.d1 != D_SIZE ||
+        data.singleN != kvTile || p.g < 1 || p.g > 128) {
+        return KernelPath::DEFAULT;
+    }
+    const bool smallGroup = p.g <= smallGroupLimit;
+    const bool sparse = data.oriKVSparse || data.cmpKVSparse;
+    if (data.deterministic) {
+        if (sparse) {
+            return smallGroup ? KernelPath::DETER_SPARSE_SMALL_GROUP : KernelPath::DETER_SPARSE_LARGE_GROUP;
+        }
+        return smallGroup ? KernelPath::DETER_DENSE_SMALL_GROUP : KernelPath::DETER_DENSE_LARGE_GROUP;
+    }
+    if (sparse) {
+        return smallGroup ? KernelPath::SPARSE_SMALL_GROUP : KernelPath::SPARSE_LARGE_GROUP;
+    }
+
+    const bool regularWindow = bf16 && data.layout == static_cast<uint32_t>(InputLayout::BSND) && p.b == 1 &&
+                               data.oriKV && p.s1 > 0 && p.s2 >= p.s1 && p.oriSparseMode == 4 &&
+                               p.oriWinLeft == kvTile - 1 && p.oriWinRight == 0 && !data.usedSeqQ &&
+                               !data.usedSeqOriKV && !data.usedSeqCmpKV && !data.oriTopK && !data.cmpTopK;
+    if (regularWindow) {
+        if (!data.cmpKV && p.g == 128) {
+            return KernelPath::SWA_LARGE_GROUP;
+        }
+        if (coreCount > 0 && p.s1 >= coreCount) {
+            if (!data.cmpKV && p.g == smallGroupLimit) {
+                return KernelPath::SWA_SMALL_GROUP;
+            }
+            if (data.cmpKV && p.cmpSparseMode == 3 && p.s3 > 0) {
+                if (p.g == smallGroupLimit) {
+                    return KernelPath::DENSE_RESIDENT_DQ;
+                }
+                if (p.g == 128) {
+                    return KernelPath::DENSE_FORWARD_KV;
+                }
+            }
+        }
+    }
+    return smallGroup ? KernelPath::DENSE_SMALL_GROUP : KernelPath::DEFAULT;
 }
 
 ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::GetWorkspaceSize()
@@ -300,25 +369,39 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::GetWorkspaceSize()
 
     int64_t mm4WorkspaceLen = selectBlockCount * tmpData.d * B32;
     int64_t mm5WorkspaceLen = selectBlockCount * tmpData.d1 * B32;
-    int64_t dSinkWorkspaceLen = tmpData.g * tmpData.n2 * B32;
     mm4WorkspaceLen = AlignData(mm4WorkspaceLen, GM_ALIGN) * PING_PONG_BUFFER;
     mm5WorkspaceLen = AlignData(mm5WorkspaceLen, GM_ALIGN) * PING_PONG_BUFFER;
 
-    int64_t dqWorkspaceLen = tmpData.dqWorkspaceLen;
+    const KernelPath path = SelectKernelPath(tmpData, *baseParams_, coreNum);
+    baseParams_->kernelPath = path;
+    const auto& p = *baseParams_;
+    // Both paths have dense BSND inputs with fully used query rows.
+    baseParams_->groupDsinks = (path == KernelPath::SWA_SMALL_GROUP || path == KernelPath::DENSE_KV64) &&
+                               tmpData.sinks && p.g == DSINK_GROUP_HEADS && p.s1 == p.s2 && coreNum > 0 &&
+                               coreNum <= DSINK_GROUP_HEADS && launchBlockDims == coreNum &&
+                               p.s1 >= DSINK_GROUPS * coreNum && p.s1 % DSINK_GROUPS == 0;
+    const int64_t dSinkWorkspaceLen = tmpData.g * tmpData.n2 * B32 * (p.groupDsinks ? DSINK_GROUPS : 1);
+    int64_t deltaBytes = 0;
+    if (path == KernelPath::SPARSE_SMALL_GROUP || path == KernelPath::SPARSE_LARGE_GROUP) {
+        const int64_t tokens =
+            tmpData.layout == static_cast<uint32_t>(InputLayout::TND) ? tmpData.t1 : tmpData.b * tmpData.s1;
+        deltaBytes = (tokens * tmpData.n2 * tmpData.g * B32 + GM_ALIGN - 1) / GM_ALIGN * GM_ALIGN;
+    }
+    const int64_t dqWorkspaceLen = WritesDirectDq(path) ? 0 : tmpData.dqWorkspaceLen;
     int64_t doriKVWorkspaceLen = tmpData.doriKVWorkspaceLen;
     int64_t dcmpKVWorkspaceLen = tmpData.dcmpKVWorkspaceLen;
     int64_t doriVWorkspaceLen = tmpData.doriVWorkspaceLen;
     int64_t dcmpVWorkspaceLen = tmpData.dcmpVWorkspaceLen;
 
     size_t* workspaces = context_->GetWorkspaceSizes(1);
-    workspaces[0] = sysLen;
+    workspaces[0] = sysLen + deltaBytes;
     workspaces[0] += selectedKWorkspaceLen * coreNum;
     workspaces[0] += (mm4WorkspaceLen + mm5WorkspaceLen + dSinkWorkspaceLen) * coreNum;
     workspaces[0] += dqWorkspaceLen + doriKVWorkspaceLen + dcmpKVWorkspaceLen;
     workspaces[0] += doriVWorkspaceLen + dcmpVWorkspaceLen;
 
-    baseParams_->set_selectedKWorkSpaceOffset(0);
-    int64_t workspaceOffsets = selectedKWorkspaceLen * coreNum;
+    baseParams_->set_selectedKWorkSpaceOffset(deltaBytes);
+    int64_t workspaceOffsets = deltaBytes + selectedKWorkspaceLen * coreNum;
     baseParams_->set_mm4ResWorkSpaceOffset(workspaceOffsets);
     workspaceOffsets += mm4WorkspaceLen * coreNum;
     baseParams_->set_mm5ResWorkSpaceOffset(workspaceOffsets);
@@ -335,6 +418,13 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::GetWorkspaceSize()
     workspaceOffsets = workspaceOffsets + doriVWorkspaceLen;
     postTilingData_->set_dCmpVWorkSpaceOffset(workspaceOffsets);
     workspaceOffsets = workspaceOffsets + dcmpVWorkspaceLen;
+    if (tmpData.singleN == 64) {
+        auto& sfmg = tilingData->preSfmgTilingData;
+        sfmg.workspaceOffset = workspaceOffsets;
+        workspaces[0] += CeilCommon(sfmg.totalRows * B32, GM_ALIGN) * GM_ALIGN;
+        OP_LOGI(context_, "SMLAG default KV64 G=%ld M=%u S3=%ld preSfmgRows=%ld", tmpData.g, tmpData.singleM,
+                baseParams_->s3, sfmg.totalRows);
+    }
 
     return ge::GRAPH_SUCCESS;
 }
@@ -542,6 +632,11 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::DoCastTiling()
     OP_CHECK_IF(usedCoreNum == 0, OPS_REPORT_VECTOR_INNER_ERR(opName, "castUsedCoreNum is 0."),
                 return ge::GRAPH_FAILED);
 
+    if (tmpData.singleN == 64) {
+        auto& sfmg = tilingData->preSfmgTilingData;
+        sfmg.totalRows = allNumQuery / dAlign;
+        sfmg.rowsPerCore = CeilCommon(CeilCommon(sfmg.totalRows, usedCoreNum), 8) * 8;
+    }
     int64_t qPreBlockFactor = (allNumQuery + usedCoreNum - 1) / usedCoreNum;
     int64_t qPreBlockTotal = (allNumQuery + qPreBlockFactor - 1) / qPreBlockFactor;
     int64_t qPreBlockTailTmp = allNumQuery % qPreBlockFactor;

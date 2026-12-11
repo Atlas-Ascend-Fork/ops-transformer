@@ -24,6 +24,28 @@ using AscendC::Cast;
 using AscendC::RoundMode;
 
 namespace commondef {
+constexpr uint32_t GRAD_METADATA_MAX_CMP_KV_SIZE = 6;
+// The index tensor keeps its original row stride. Only its negative padding
+// is excluded from the number of KV rows scheduled for this query.
+__aicore__ inline int64_t ValidSparsePrefix(const AscendC::GlobalTensor<int32_t>& indices, int64_t offset,
+                                            int64_t count)
+{
+    if (count <= 0 || indices.GetValue(offset + count - 1) >= 0) {
+        return count;
+    }
+    int64_t lo = 0;
+    int64_t hi = count - 1;
+    while (lo < hi) {
+        const int64_t mid = lo + (hi - lo) / 2;
+        if (indices.GetValue(offset + mid) < 0) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    return lo;
+}
+
 // L0C自主管理相关
 constexpr uint32_t MIN_L0C_BUF_NUM = 4;
 constexpr int32_t DK_DV_L0C_BUF_NUM = 2;
@@ -133,6 +155,7 @@ struct DeterConstInfo {
 };
 
 struct FagConstInfo {
+    int64_t physicalGSize = 0; // GM head stride, including both halves of a split group.
     ConstInfo<false, false> commonConstInfo{0};
     DeterConstInfo deterConstInfo{0};
     int64_t bSize;
@@ -203,6 +226,8 @@ struct QuantScaleInfo {
 };
 
 struct FagRunInfo {
+    int64_t gOffset = 0;
+    uint32_t kvL1Slot = 0;
     RunInfo<false> commonRunInfo{0};
     QuantScaleInfo quantScaleInfo;
     int64_t sTaskId;

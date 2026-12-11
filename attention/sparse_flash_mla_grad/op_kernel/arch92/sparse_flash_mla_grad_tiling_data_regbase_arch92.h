@@ -22,6 +22,45 @@
 namespace optiling {
 namespace smlag {
 constexpr int64_t MAX_CORE_NUM = 80;
+constexpr uint16_t DSINK_GROUPS = 8;
+constexpr uint16_t DSINK_GROUP_HEADS = 64;
+
+enum class KernelPath : uint8_t {
+    DEFAULT,
+    DENSE_SMALL_GROUP,
+    SPARSE_SMALL_GROUP,
+    SPARSE_LARGE_GROUP,
+    SWA_SMALL_GROUP,
+    SWA_LARGE_GROUP,
+    DENSE_RESIDENT_DQ,
+    DENSE_FORWARD_KV,
+    DETER_DENSE_SMALL_GROUP,
+    DETER_DENSE_LARGE_GROUP,
+    DETER_SPARSE_SMALL_GROUP,
+    DETER_SPARSE_LARGE_GROUP,
+    SPARSE_SMALL_GROUP_MAIN_DELTA,
+    DENSE_KV64,
+    DENSE_KV64_SPLIT_G
+};
+
+#if defined(__CCE_AICORE__) || defined(__NPU_ARCH__)
+__aicore__
+#endif
+    inline constexpr bool
+    UsesActiveSwaKv(KernelPath path)
+{
+    return path == KernelPath::SWA_SMALL_GROUP || path == KernelPath::SWA_LARGE_GROUP;
+}
+
+#if defined(__CCE_AICORE__) || defined(__NPU_ARCH__)
+__aicore__
+#endif
+    inline constexpr bool
+    WritesDirectDq(KernelPath path)
+{
+    return UsesActiveSwaKv(path) || path == KernelPath::DENSE_RESIDENT_DQ || path == KernelPath::DENSE_KV64 ||
+           path == KernelPath::DENSE_KV64_SPLIT_G;
+}
 
 class SparseFlashMlaGradBaseParamsRegbase {
 public:
@@ -57,8 +96,8 @@ public:
     bool hasOriTopK;
     bool hasCmpTopK;
     bool isSink;
-    bool tmp1;
-    bool tmp2;
+    KernelPath kernelPath;
+    bool groupDsinks;
 
     int64_t get_b() const
     {
@@ -691,11 +730,18 @@ public:
     }
 };
 
+struct PreSfmgParamsRegbase {
+    int64_t totalRows;
+    int64_t rowsPerCore;
+    int64_t workspaceOffset;
+};
+
 class SparseFlashMlaGradTilingDataRegbase {
 public:
     SparseFlashMlaGradBaseParamsRegbase baseParams;
     PreParamsRegbase preTilingData;
     PostParamsRegbase postTilingData;
+    PreSfmgParamsRegbase preSfmgTilingData;
 };
 
 } // namespace smlag

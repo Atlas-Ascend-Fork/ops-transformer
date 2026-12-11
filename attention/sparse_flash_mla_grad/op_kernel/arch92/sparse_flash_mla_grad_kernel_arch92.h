@@ -38,8 +38,18 @@ public:
     __aicore__ inline void ProcessUnDeter();
 
 private:
+    __aicore__ inline void ProcessUnDeterKvPrefetch();
+    __aicore__ inline void ProcessKVPrefetch(FagRunInfo& runInfo);
+    __aicore__ inline void ProcessCube12(FagRunInfo& runInfo);
+    __aicore__ inline void AdvanceKvPrefetch(FagRunInfo* runInfos, int64_t taskId);
+    static constexpr uint32_t taskSlots = 3;
+    template <bool drain>
+    __aicore__ inline void AdvanceUnDeter(FagRunInfo* tasks, int64_t forward, int64_t taskCount, bool& isFirstBlock);
+    template <bool ori>
+    __aicore__ inline void SubmitUnDeter(FagRunInfo* tasks, int64_t taskId, int64_t sTaskId, bool& isFirstBlock);
     __aicore__ inline void ProcessPreload(FagRunInfo& runInfo, int64_t taskId, bool& isFirstBlock);
     __aicore__ inline void ProcessNotFirst(FagRunInfo& runInfo);
+    __aicore__ inline void ComputeDq(FagRunInfo& runInfo);
     __aicore__ inline void ScatterAddUnDeter(FagRunInfo& runInfo);
     __aicore__ inline void CopyLse(FagRunInfo& runInfo);
 };
@@ -51,7 +61,13 @@ __aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::Se
 template <typename CubeBlockType, typename VecBlockType>
 __aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::SetUniqueConstInfo(
     FagConstInfo& constInfo)
-{}
+{
+    if constexpr (Path == KernelPath::DENSE_KV64_SPLIT_G) {
+        constInfo.commonConstInfo.gSize = 64;
+        constInfo.halfGRealSize = 64;
+        constInfo.firstHalfGRealSize = 64;
+    }
+}
 
 template <typename CubeBlockType, typename VecBlockType>
 __aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::ProcessPreload(FagRunInfo& runInfo,
@@ -90,18 +106,182 @@ __aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::Pr
 }
 
 template <typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::ComputeDq(FagRunInfo& runInfo)
+{
+    if constexpr (PathTraits<Path>::directDq) {
+        this->cubeBlock.template IterateMmDsK<OUTDTYPE, false>(this->dqOutputGm, this->selectedKWorkSpaceGm,
+                                                               this->dSL1Buf, this->constInfo, runInfo);
+    } else {
+        this->cubeBlock.template IterateMmDsK<CALC_TYPE, BaseClass::IS_DQ_WRITE_UB>(
+            this->dqWorkSpaceGm, this->selectedKWorkSpaceGm, this->dSL1Buf, this->constInfo, runInfo);
+    }
+    if constexpr (!PathTraits<Path>::kv64) {
+        if ASCEND_IS_AIC {
+            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE2>(SYNC_C3_TO_V0_FLAG[runInfo.commonRunInfo.taskIdMod2]);
+        }
+    }
+}
+
+template <typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::ProcessKVPrefetch(FagRunInfo& runInfo)
+{
+    runInfo.kvL1Slot = runInfo.commonRunInfo.taskId % 3;
+    if ASCEND_IS_AIV {
+        CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SYNC_C3_TO_V0_FLAG[runInfo.commonRunInfo.taskIdMod2]);
+    }
+    int32_t s2RealSize = this->vecBlock.GatherKV(this->selectedKWorkSpaceGm, this->constInfo, runInfo);
+    if ASCEND_IS_AIV {
+        this->vecBlock.InitCubeVecSharedParams(runInfo, s2RealSize);
+        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE3>(SYNC_V0_TO_C1_FLAG[runInfo.commonRunInfo.taskIdMod2]);
+    } else {
+        this->cubeBlock.GetCubeVecSharedParams(runInfo);
+        CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE2>(SYNC_V0_TO_C1_FLAG[runInfo.commonRunInfo.taskIdMod2]);
+        this->cubeBlock.PrefetchKV(this->selectedKWorkSpaceGm, this->constInfo, runInfo);
+        // The GM gather slot is reusable after MTE2 has copied it to L1.
+        // L1 has separate three-slot ownership and stays live through dQ.
+        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE2>(SYNC_C3_TO_V0_FLAG[runInfo.commonRunInfo.taskIdMod2]);
+    }
+}
+
+template <typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::ProcessCube12(FagRunInfo& runInfo)
+{
+    // Prefetch-ready only protects GM input. C1/C2 writes share UB with an
+    // older scatter task, so preserve a distinct destination-free handshake.
+    if ASCEND_IS_AIV {
+        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE3>(SYNC_V_UB_TO_C12_FLAG[runInfo.commonRunInfo.taskIdMod2]);
+    } else {
+        CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(SYNC_V_UB_TO_C12_FLAG[runInfo.commonRunInfo.taskIdMod2]);
+    }
+    LocalTensor<CALC_TYPE> mm1ResTensor = this->mm1ResBuf[runInfo.commonRunInfo.taskIdMod2].template Get<CALC_TYPE>();
+    this->cubeBlock.IterateMmDyV(mm1ResTensor, this->selectedKWorkSpaceGm, this->constInfo, runInfo);
+    if ASCEND_IS_AIC {
+        CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C1_TO_V2_FLAG[runInfo.commonRunInfo.taskIdMod2]);
+    }
+
+    LocalTensor<CALC_TYPE> mm2ResTensor = this->mm2ResBuf[runInfo.commonRunInfo.taskIdMod2].template Get<CALC_TYPE>();
+    this->cubeBlock.IterateMmQK(mm2ResTensor, this->selectedKWorkSpaceGm, this->constInfo, runInfo);
+    if ASCEND_IS_AIC {
+        CrossCoreSetFlag<SYNC_MODE, PIPE_FIX>(SYNC_C2_TO_V2_FLAG[runInfo.commonRunInfo.taskIdMod2]);
+    }
+    runInfo.taskStep = TASK_C1C2;
+}
+
+template <typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::AdvanceKvPrefetch(FagRunInfo* runInfos,
+                                                                                                int64_t taskId)
+{
+    ProcessKVPrefetch(runInfos[taskId & 3]);
+    if (taskId > 0) {
+        ProcessCube12(runInfos[(taskId + 3) & 3]);
+    }
+    if (taskId > 1) {
+        ProcessNotFirst(runInfos[(taskId + 2) & 3]);
+    }
+    if (taskId > 2) {
+        ScatterAddUnDeter(runInfos[(taskId + 1) & 3]);
+    }
+    if ASCEND_IS_AIC {
+        if (!runInfos[taskId & 3].isS1IdxNoChange) {
+            // With one-task lookahead, the query two slots behind may still
+            // own Q/dY at entry. Its final dK/dV above must be queued first.
+            // The prefetch API addresses contiguous G64 rows. For SplitG this
+            // logical row is physical_query * 2 + head_half, not a KV index.
+            this->cubeBlock.PrefetchQueryDy(runInfos[taskId & 3].commonRunInfo.queryOffset / (64 * 512),
+                                            runInfos[taskId & 3].sTaskIdMod2);
+        }
+    }
+}
+
+template <typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::ProcessUnDeterKvPrefetch()
+{
+    this->AllocEventID();
+    int64_t taskId = 0;
+    int64_t sTaskId = 0;
+    FagRunInfo runInfos[4];
+    for (int32_t i = 0; i < this->processBS1ByCore; ++i) {
+        this->usedT1Index = this->cBlockIdx + this->usedCoreNum * i;
+        this->GetTndSeqLen(this->usedT1Index, this->bIndex);
+        for (this->n2Index = 0; this->n2Index < this->tilingData->baseParams.n2; ++this->n2Index) {
+            this->GetActualSelCount(this->usedT1Index, this->n2Index, this->actualSelectedBlockCount);
+            // Complete all KV tiles for one G64 group before changing groups:
+            // only one dQ accumulator is resident in L0C. Q/dY ping-pong slots
+            // keep the next half live while the preceding half drains.
+            constexpr uint32_t headGroups = Path == KernelPath::DENSE_KV64_SPLIT_G ? 2 : 1;
+            for (uint32_t headGroup = 0; headGroup < headGroups; ++headGroup) {
+                this->currentGOffset = headGroup * 64;
+                if constexpr (IsOriKVExist) {
+                    for (this->blkCntOffset = 0; this->blkCntOffset < this->actualOriSelectedBlockCount;
+                         this->blkCntOffset += this->constInfo.selectedCountOffset) {
+                        this->template SetRunInfo<true>(runInfos[taskId & 3], runInfos[(taskId + 3) & 3], taskId,
+                                                        sTaskId, 0, 0);
+                        AdvanceKvPrefetch(runInfos, taskId);
+                        int64_t realSize = runInfos[taskId & 3].commonRunInfo.s2RealSize;
+                        ++taskId;
+                        if (realSize < this->constInfo.selectedCountOffset) {
+                            break;
+                        }
+                    }
+                }
+                if constexpr (IsCmpKVExist) {
+                    for (this->blkCntOffset = this->actualOriSelectedBlockCount;
+                         this->blkCntOffset < this->actualSelectedBlockCount;
+                         this->blkCntOffset += this->constInfo.selectedCountOffset) {
+                        this->template SetRunInfo<false>(runInfos[taskId & 3], runInfos[(taskId + 3) & 3], taskId,
+                                                         sTaskId, 0, 0);
+                        AdvanceKvPrefetch(runInfos, taskId);
+                        int64_t realSize = runInfos[taskId & 3].commonRunInfo.s2RealSize;
+                        ++taskId;
+                        if (realSize < this->constInfo.selectedCountOffset) {
+                            break;
+                        }
+                    }
+                }
+                if (this->actualSelectedBlockCount > 0) {
+                    ++sTaskId;
+                }
+            }
+        }
+    }
+    // Drain exactly the outstanding stages, including cores with only one task.
+    if (taskId > 0) {
+        ProcessCube12(runInfos[(taskId - 1) & 3]);
+    }
+    if (taskId > 1) {
+        ProcessNotFirst(runInfos[(taskId - 2) & 3]);
+    }
+    if (taskId > 2) {
+        ScatterAddUnDeter(runInfos[(taskId - 3) & 3]);
+    }
+    if (taskId > 0) {
+        ProcessNotFirst(runInfos[(taskId - 1) & 3]);
+    }
+    if (taskId > 1) {
+        ScatterAddUnDeter(runInfos[(taskId - 2) & 3]);
+    }
+    if (taskId > 0) {
+        ScatterAddUnDeter(runInfos[(taskId - 1) & 3]);
+    }
+    this->FreeEventID();
+}
+
+template <typename CubeBlockType, typename VecBlockType>
 __aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::ProcessNotFirst(FagRunInfo& runInfo)
 {
     if (runInfo.taskStep != TASK_C1C2) {
         return;
     }
+    if constexpr (PathTraits<Path>::kv64) {
+        this->vecBlock.ProcessVec1(this->constInfo, runInfo);
+    }
     if ASCEND_IS_AIV {
-        CrossCoreWaitFlag<SYNC_MODE, PIPE_V>(
-            SYNC_C1_TO_V2_FLAG[runInfo.commonRunInfo.taskIdMod2]); // dqk must wait ds copy completely
-        CrossCoreWaitFlag<SYNC_MODE, PIPE_V>(
-            SYNC_C2_TO_V2_FLAG[runInfo.commonRunInfo.taskIdMod2]); // dqk must wait ds copy completely
-        CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SYNC_C4_TO_V3_FLAG);
-        CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SYNC_C5_TO_V4_FLAG);
+        CrossCoreWaitFlag<SYNC_MODE, PIPE_V>(SYNC_C1_TO_V2_FLAG[runInfo.commonRunInfo.taskIdMod2]);
+        CrossCoreWaitFlag<SYNC_MODE, PIPE_V>(SYNC_C2_TO_V2_FLAG[runInfo.commonRunInfo.taskIdMod2]);
+        if constexpr (!PathTraits<Path>::kv64) {
+            CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SYNC_C4_TO_V3_FLAG);
+            CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SYNC_C5_TO_V4_FLAG);
+        }
     }
 
     LocalTensor<CALC_TYPE> mm1ResTensor = this->mm1ResBuf[runInfo.commonRunInfo.taskIdMod2].template Get<CALC_TYPE>();
@@ -111,7 +291,7 @@ __aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::Pr
     if ASCEND_IS_AIV {
         uint32_t microCount = CeilDiv(this->constInfo.commonConstInfo.gSize, VECTOR_MICRO_M);
         for (uint32_t microIdx = 0; microIdx < microCount; ++microIdx) {
-            runInfo.microIdx = microIdx;
+            runInfo.microIdx = runInfo.gOffset / VECTOR_MICRO_M + microIdx;
             runInfo.microGOffset = microIdx * VECTOR_MICRO_M;
             runInfo.microGRealSize =
                 Min<uint32_t>(VECTOR_MICRO_M, this->constInfo.commonConstInfo.gSize - runInfo.microGOffset);
@@ -123,34 +303,48 @@ __aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::Pr
             LocalTensor<CALC_TYPE> mm1MicroTensor = mm1ResTensor[runInfo.microGOffset * BaseClass::VECTOR_BASEN];
             LocalTensor<CALC_TYPE> mm2MicroTensor = mm2ResTensor[runInfo.microGOffset * BaseClass::VECTOR_BASEN];
 
-            this->vecBlock.CopyLse(this->constInfo, runInfo);
-            if (this->constInfo.isSink) {
-                this->vecBlock.CopySink(this->constInfo, runInfo);
-                this->vecBlock.ProcessSoftmaxSink(this->constInfo, runInfo);
+            if (this->vecBlock.NeedQueryStats(runInfo)) {
+                this->vecBlock.CopyLse(this->constInfo, runInfo);
+                if (this->constInfo.isSink) {
+                    this->vecBlock.CopySink(this->constInfo, runInfo);
+                    this->vecBlock.ProcessSoftmaxSink(this->constInfo, runInfo);
+                }
             }
-            this->vecBlock.ProcessVec1(this->constInfo, runInfo);
+            if constexpr (!PathTraits<Path>::kv64) {
+                this->vecBlock.ProcessVec1(this->constInfo, runInfo);
+            }
             this->vecBlock.ProcessVec2(mm2MicroTensor, this->constInfo, runInfo);
             if (this->constInfo.isSink) {
                 this->vecBlock.ProcessVecSink(mm1MicroTensor, mm2MicroTensor, this->constInfo, runInfo);
             }
+            if constexpr (PathTraits<Path>::kv64) {
+                CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SYNC_C4_TO_V3_FLAG);
+            }
             this->vecBlock.ProcessVec3(dSL1Buffer, mm1MicroTensor, mm2MicroTensor, this->constInfo,
                                        runInfo); // v3: dropout + cast + nd2nz
+            if constexpr (PathTraits<Path>::kv64) {
+                // Release dS before waiting for the independent P slot.
+                CrossCoreSetFlag<SYNC_MODE, PIPE_MTE3>(SYNC_V3_TO_C3_FLAG);
+                CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE3>(SYNC_C5_TO_V4_FLAG);
+            }
             this->vecBlock.ProcessVec4(pL1Buffer, mm2MicroTensor, this->constInfo,
                                        runInfo); // v4: cast + nd2nz
         }
-        // C3/C5 may start only after both logical halves are present in L1.
-        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE3>(SYNC_V3_TO_C3_FLAG);
+        if constexpr (!PathTraits<Path>::kv64) {
+            CrossCoreSetFlag<SYNC_MODE, PIPE_MTE3>(SYNC_V3_TO_C3_FLAG);
+        }
         CrossCoreSetFlag<SYNC_MODE, PIPE_MTE3>(SYNC_V4_TO_C5_FLAG);
     }
     if ASCEND_IS_AIC {
         // wait ds in ub copy to l1
         CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(SYNC_V3_TO_C3_FLAG);
     }
-    // compute dq
-    this->cubeBlock.template IterateMmDsK<CALC_TYPE, BaseClass::IS_DQ_WRITE_UB>(
-        this->dqWorkSpaceGm, this->selectedKWorkSpaceGm, this->dSL1Buf, this->constInfo, runInfo); // c3
+    constexpr bool dkBeforeDq = PathTraits<Path>::residentDq;
+    static_assert(!dkBeforeDq || (!IsDETER && !IsOriKVSparse && !IsCmpKVSparse));
+    if constexpr (!dkBeforeDq) {
+        ComputeDq(runInfo);
+    }
     if ASCEND_IS_AIC {
-        CrossCoreSetFlag<SYNC_MODE, PIPE_MTE2>(SYNC_C3_TO_V0_FLAG[runInfo.commonRunInfo.taskIdMod2]);
         if constexpr (!IsDETER) {
             CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(SYNC_V5_TO_C4_FLAG[runInfo.commonRunInfo.taskIdMod2]);
         }
@@ -165,7 +359,11 @@ __aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::Pr
     }
     this->cubeBlock.template IterateMmDsQ<CALC_TYPE, BaseClass::IS_DK_WRITE_UB>(dkOutTensor, this->dSL1Buf,
                                                                                 this->constInfo, runInfo); // c4
+    if constexpr (dkBeforeDq) {
+        ComputeDq(runInfo);
+    }
     if ASCEND_IS_AIC {
+        // Both dK and dQ read dS from this single L1 slot.
         CrossCoreSetFlag<SYNC_MODE, PIPE_MTE1>(SYNC_C4_TO_V3_FLAG);
     }
 
@@ -222,6 +420,14 @@ __aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::Sc
         if ASCEND_IS_AIV {
             CrossCoreSetFlag<SYNC_MODE, PIPE_MTE2>(SYNC_V5_TO_C4_FLAG[runInfo.commonRunInfo.taskIdMod2]);
         }
+        if (isSparse && PathTraits<Path>::scatter) {
+            // The next C1/C2 FIX can overwrite the same mm1/mm2 UB used by this scatter.
+            if ASCEND_IS_AIV {
+                CrossCoreSetFlag<SYNC_MODE, PIPE_MTE3>(SCATTER_TO_FIX_SYNC_FLAG);
+            } else {
+                CrossCoreWaitFlag<SYNC_MODE, PIPE_FIX>(SCATTER_TO_FIX_SYNC_FLAG);
+            }
+        }
         runInfo.taskStep = TASK_SCATTERADD;
     }
 }
@@ -229,7 +435,9 @@ __aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::Sc
 template <typename CubeBlockType, typename VecBlockType>
 __aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::Process()
 {
-    if constexpr (IsDETER) {
+    if constexpr (PathTraits<Path>::kv64) {
+        ProcessUnDeterKvPrefetch();
+    } else if constexpr (IsDETER) {
         ProcessDeter();
     } else {
         ProcessUnDeter();
@@ -239,6 +447,11 @@ __aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::Pr
 template <typename CubeBlockType, typename VecBlockType>
 __aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::ProcessDeter()
 {
+    // Both bounds come from shared metadata. With no segment on any core
+    // there is no producer flag or descriptor for the final reducer to drain.
+    if (this->maxOriSeqKV == 0 && this->maxCmpSeqKV == 0) {
+        return;
+    }
     this->AllocEventID();
     int64_t taskId = 0;
     int64_t sTaskId = 0;
@@ -433,12 +646,42 @@ __aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::Pr
 }
 
 template <typename CubeBlockType, typename VecBlockType>
+template <bool drain>
+__aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::AdvanceUnDeter(FagRunInfo* tasks,
+                                                                                             int64_t forward,
+                                                                                             int64_t taskCount,
+                                                                                             bool& isFirstBlock)
+{
+    if (forward >= 0 && (!drain || forward < taskCount)) {
+        ProcessPreload(tasks[forward % taskSlots], forward, isFirstBlock);
+    }
+    if (forward >= 1 && (!drain || forward - 1 < taskCount)) {
+        ProcessNotFirst(tasks[(forward - 1) % taskSlots]);
+    }
+    if (forward >= 2 && (!drain || forward - 2 < taskCount)) {
+        ScatterAddUnDeter(tasks[(forward - 2) % taskSlots]);
+    }
+}
+
+template <typename CubeBlockType, typename VecBlockType>
+template <bool ori>
+__aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::SubmitUnDeter(FagRunInfo* tasks,
+                                                                                            int64_t taskId,
+                                                                                            int64_t sTaskId,
+                                                                                            bool& isFirstBlock)
+{
+    auto& task = tasks[taskId % taskSlots];
+    this->template SetRunInfo<ori>(task, tasks[(taskId + taskSlots - 1) % taskSlots], taskId, sTaskId, 0, 0);
+    AdvanceUnDeter<false>(tasks, taskId, 0, isFirstBlock);
+}
+
+template <typename CubeBlockType, typename VecBlockType>
 __aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::ProcessUnDeter()
 {
     this->AllocEventID();
     int64_t taskId = 0;
     int64_t sTaskId = 0;
-    FagRunInfo runInfos[3]; // for cv ping pong
+    FagRunInfo runInfos[taskSlots];
     for (int32_t i = 0; i < this->processBS1ByCore; i++) {
         bool isFirstBlock = true;
         this->usedT1Index = this->cBlockIdx + this->usedCoreNum * i;
@@ -448,20 +691,8 @@ __aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::Pr
             if constexpr (IsOriKVExist) {
                 for (this->blkCntOffset = 0; this->blkCntOffset < this->actualOriSelectedBlockCount;
                      this->blkCntOffset += this->constInfo.selectedCountOffset) {
-                    if (taskId >= 0) {
-                        this->template SetRunInfo<true>(runInfos[taskId % 3], runInfos[(taskId + 2) % 3], taskId,
-                                                        sTaskId, 0, 0);
-                        ProcessPreload(runInfos[taskId % 3], taskId, isFirstBlock);
-                    }
-                    int64_t curTaskS2RealSize = runInfos[taskId % 3].commonRunInfo.s2RealSize;
-                    int64_t lastTaskS2RealSize = runInfos[(taskId + 1) % 3].commonRunInfo.s2RealSize;
-                    if (taskId > 0) {
-                        ProcessNotFirst(runInfos[(taskId + 2) % 3]);
-                    }
-                    if (taskId > 1) {
-                        ScatterAddUnDeter(runInfos[(taskId + 1) % 3]);
-                    }
-
+                    SubmitUnDeter<true>(runInfos, taskId, sTaskId, isFirstBlock);
+                    int64_t curTaskS2RealSize = runInfos[taskId % taskSlots].commonRunInfo.s2RealSize;
                     taskId++;
                     if (curTaskS2RealSize < this->constInfo.selectedCountOffset) {
                         break;
@@ -473,19 +704,8 @@ __aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::Pr
                 for (this->blkCntOffset = this->actualOriSelectedBlockCount;
                      this->blkCntOffset < this->actualSelectedBlockCount;
                      this->blkCntOffset += this->constInfo.selectedCountOffset) {
-                    if (taskId >= 0) {
-                        this->template SetRunInfo<false>(runInfos[taskId % 3], runInfos[(taskId + 2) % 3], taskId,
-                                                         sTaskId, 0, 0);
-                        ProcessPreload(runInfos[taskId % 3], taskId, isFirstBlock);
-                    }
-                    int64_t curTaskS2RealSize = runInfos[taskId % 3].commonRunInfo.s2RealSize;
-                    int64_t lastTaskS2RealSize = runInfos[(taskId + 1) % 3].commonRunInfo.s2RealSize;
-                    if (taskId > 0) {
-                        ProcessNotFirst(runInfos[(taskId + 2) % 3]);
-                    }
-                    if (taskId > 1) {
-                        ScatterAddUnDeter(runInfos[(taskId + 1) % 3]);
-                    }
+                    SubmitUnDeter<false>(runInfos, taskId, sTaskId, isFirstBlock);
+                    int64_t curTaskS2RealSize = runInfos[taskId % taskSlots].commonRunInfo.s2RealSize;
                     taskId++;
                     if (curTaskS2RealSize < this->constInfo.selectedCountOffset) {
                         break;
@@ -498,14 +718,9 @@ __aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::Pr
         }
     }
 
-    if (runInfos[(taskId + 2) % 3].taskStep == TASK_C1C2) {
-        ProcessNotFirst(runInfos[(taskId + 2) % 3]);
-    }
-    if (runInfos[(taskId + 1) % 3].taskStep == TASK_C3C4C5) {
-        ScatterAddUnDeter(runInfos[(taskId + 1) % 3]);
-    }
-    if (runInfos[(taskId + 2) % 3].taskStep == TASK_C3C4C5) {
-        ScatterAddUnDeter(runInfos[(taskId + 2) % 3]);
+    bool isFirstBlock = false;
+    for (int64_t tick = taskId; tick < taskId + taskSlots - 1; ++tick) {
+        AdvanceUnDeter<true>(runInfos, tick, taskId, isFirstBlock);
     }
     this->FreeEventID();
 }

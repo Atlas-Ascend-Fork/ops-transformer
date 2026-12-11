@@ -15,8 +15,8 @@
 #ifndef PSE_ATTEN_MASK_MULS_SIMPLE_SOFTMAX__SFMG_ARCH92
 #define PSE_ATTEN_MASK_MULS_SIMPLE_SOFTMAX__SFMG_ARCH92
 #include "../sparse_flash_mla_grad_arch92_common.h"
-#include "../../../../../../../../attention/common/op_kernel/arch35/pse_arch35.h"
-#include "../../../../../../../../attention/common/op_kernel/arch35/attenmask_arch35.h"
+#include "../../../../common/op_kernel/arch35/pse_arch35.h"
+#include "../../../../common/op_kernel/arch35/attenmask_arch35.h"
 #include "vf_muls_sel_simple_softmax_sfmg_arch92.h"
 
 using namespace commondef;
@@ -25,7 +25,7 @@ template <typename T2, const uint32_t VECTOR_BASEM = 64>
 __aicore__ inline void CopyInSink(FagConstInfo& constInfo, FagRunInfo& runInfo, TQue<QuePosition::VECIN, 1>& sinkQue,
                                   GlobalTensor<T2>& sinkGm)
 {
-    int64_t sinkGmOffset = runInfo.microGOffset;
+    int64_t sinkGmOffset = runInfo.gOffset + runInfo.microGOffset;
     LocalTensor<T2> sinkTensor = sinkQue.AllocTensor<T2>();
     DataCopyPad(sinkTensor, sinkGm[sinkGmOffset], {1, static_cast<uint16_t>(runInfo.microGRealSize * sizeof(T2)), 0, 0},
                 {false, 0, 0, 0});
@@ -42,7 +42,7 @@ __aicore__ inline void CopyInLse(FagConstInfo& constInfo, FagRunInfo& runInfo, T
         return;
     }
     int64_t lseGmOffset = 0;
-    lseGmOffset = runInfo.t1Index * constInfo.commonConstInfo.gSize + runInfo.microGOffset;
+    lseGmOffset = runInfo.t1Index * constInfo.physicalGSize + runInfo.gOffset + runInfo.microGOffset;
     LocalTensor<T2> lseTensor = lseInQue.AllocTensor<T2>();
     DataCopyPad(lseTensor, lseGm[lseGmOffset], {1, static_cast<uint16_t>(runInfo.halfGRealSize * sizeof(T2)), 0, 0},
                 {false, 0, 0, 0});
