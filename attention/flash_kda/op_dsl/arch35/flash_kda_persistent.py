@@ -400,8 +400,8 @@ class L2NormAndActivate:
             vstore(self.ub_beta, 0, activated_beta, beta_mask)
             for row in dsl_range(0, valid_rows, 1, unroll=2):
                 if const_expr(raw_gate.dtype == dtypes.float32):
-                    # Preserve the original BF16 rounding before gate computation.
-                    gate_value = vcast(vcast(vload(raw_gate, row * D_HALF), dtypes.bfloat16, mask=lane_mask), dtypes.float32, mask=lane_mask)
+                    # FP32 输入直接参与计算；BF16 输入在下方转换为 FP32。
+                    gate_value = vload(raw_gate, row * D_HALF)
                 else:
                     gate_value = vcast(
                         vload_unpack(raw_gate, row * D_HALF, unpack_mode=UnpackMode.B16_TO_B32), dtypes.float32,

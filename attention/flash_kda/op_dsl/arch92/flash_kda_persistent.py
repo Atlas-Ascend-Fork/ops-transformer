@@ -307,7 +307,8 @@ def persistent_flash_kda_fwd_arch92(
 def export_persistent_flash_kda_fwd_arch92():
     """收集直接模板编译请求，不启动 Provider。"""
     try:
-        fwd._get_compiled_kernel(TEMPLATE_PERSISTENT)
+        for gate_fp32 in (False, True):
+            fwd._get_compiled_kernel(TEMPLATE_PERSISTENT, gate_fp32=gate_fp32)
     finally:
         fwd.clear_caches()
 
