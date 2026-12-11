@@ -51,7 +51,7 @@ public:
     __aicore__ inline void Init(GM_ADDR x, GM_ADDR expertIds, GM_ADDR scales, GM_ADDR expandXOut,
                                 GM_ADDR dynamicScalesOut, GM_ADDR expandIdxOut, GM_ADDR expertTokenNumsOut,
                                 GM_ADDR sendCountsOut, GM_ADDR workspaceGM, TPipe* pipe,
-                                const MoeDistributeDispatchTilingData* tilingData);
+                                const MoeDistributeDispatchTilingData* tilingData, bool useRuntimeWinSize = false);
     __aicore__ inline void Process();
 
 private:
@@ -66,7 +66,8 @@ private:
     __aicore__ inline void CreateZeroTensor(LocalTensor<uint32_t>& outTensor);
     __aicore__ inline void ResetStatus();
     __aicore__ inline void QuantInit(GM_ADDR scales);
-    __aicore__ inline void InitCommAndState(TPipe* pipe, const MoeDistributeDispatchTilingData* tilingData);
+    __aicore__ inline void InitCommAndState(TPipe* pipe, const MoeDistributeDispatchTilingData* tilingData,
+                                            bool useRuntimeWinSize);
     __aicore__ inline void InitBasicParam(GM_ADDR x, GM_ADDR expertIds, GM_ADDR expandXOut, GM_ADDR dynamicScalesOut,
                                           GM_ADDR expandIdxOut, GM_ADDR expertTokenNumsOut, GM_ADDR sendCountsOut,
                                           const MoeDistributeDispatchTilingData* tilingData);
@@ -218,9 +219,9 @@ template <TemplateDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatch<TemplateDispatchTypeFunc>::Init(
     GM_ADDR x, GM_ADDR expertIds, GM_ADDR scales, GM_ADDR expandXOut, GM_ADDR dynamicScalesOut, GM_ADDR expandIdxOut,
     GM_ADDR expertTokenNumsOut, GM_ADDR sendCountsOut, GM_ADDR workspaceGM, TPipe* pipe,
-    const MoeDistributeDispatchTilingData* tilingData)
+    const MoeDistributeDispatchTilingData* tilingData, bool useRuntimeWinSize)
 {
-    InitCommAndState(pipe, tilingData);
+    InitCommAndState(pipe, tilingData, useRuntimeWinSize);
     InitBasicParam(x, expertIds, expandXOut, dynamicScalesOut, expandIdxOut, expertTokenNumsOut, sendCountsOut,
                    tilingData);
     InitStatusBuffer();
@@ -229,12 +230,21 @@ __aicore__ inline void MoeDistributeDispatch<TemplateDispatchTypeFunc>::Init(
 
 template <TemplateDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatch<TemplateDispatchTypeFunc>::InitCommAndState(
-    TPipe* pipe, const MoeDistributeDispatchTilingData* tilingData)
+    TPipe* pipe, const MoeDistributeDispatchTilingData* tilingData, bool useRuntimeWinSize)
 {
     tpipe_ = pipe;
     aivId_ = GetBlockIdx();
     epRankId_ = tilingData->moeDistributeDispatchInfo.epRankId;
     winContext_[COMM_EP_IDX] = (__gm__ Mc2Kernel::HcclOpParam*)AscendC::GetHcclContext<HCCL_GROUP_ID_0>();
+    totalWinSizeEp_ = tilingData->moeDistributeDispatchInfo.totalWinSizeEp;
+    if (useRuntimeWinSize) {
+        const uint64_t realWinSize = Mc2Kernel::GetWinSize(winContext_[COMM_EP_IDX]);
+        assert(realWinSize >= totalWinSizeEp_,
+               "HCCL_BUFFSIZE_EP is too SMALL, NEEDED_HCCL_BUFFSIZE=%lu Bytes, "
+               "actual CCL_BUFFSIZE=%lu Bytes.\n",
+               totalWinSizeEp_, realWinSize);
+        totalWinSizeEp_ = realWinSize;
+    }
 
     GlobalTensor<int32_t> selfDataStatusTensor;
     GM_ADDR statusDataSpaceGm = Mc2Kernel::GetStatusDataSpaceGm(winContext_[COMM_EP_IDX]);
@@ -273,7 +283,6 @@ __aicore__ inline void MoeDistributeDispatch<TemplateDispatchTypeFunc>::InitBasi
     moeExpertNum_ = tilingData->moeDistributeDispatchInfo.moeExpertNum;
     sharedExpertRankNum_ = tilingData->moeDistributeDispatchInfo.sharedExpertRankNum;
     expertTokenNumsType_ = tilingData->moeDistributeDispatchInfo.expertTokenNumsType;
-    totalWinSizeEp_ = tilingData->moeDistributeDispatchInfo.totalWinSizeEp;
     moeExpertRankNum_ = epWorldSize_ - sharedExpertRankNum_;
     moeExpertNumPerRank_ = moeExpertNum_ / moeExpertRankNum_;
     expertPerSizeOnWin_ = axisMaxBS_ * axisH_ * sizeof(XType);

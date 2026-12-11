@@ -36,8 +36,10 @@ __global__ __aicore__ void moe_distribute_combine(GM_ADDR expandX, GM_ADDR exper
     TPipe pipe;
 #if ((ORIG_DTYPE_EXPAND_X == DT_BF16) || (ORIG_DTYPE_EXPAND_X == DT_FLOAT16))
     if constexpr (ArchTag == TILINGKEY_TPL_A3) {
+        constexpr bool useRuntimeWinSize = true;
         MoeDistributeCombine<DTYPE_EXPAND_X, int32_t, QuantMode == TILINGKEY_INT8_QUANT> op;
-        op.Init(expandX, expertIds, expandIdx, epSendCount, scales, XOut, workspaceGM, &pipe, &tilingData);
+        op.Init(expandX, expertIds, expandIdx, epSendCount, scales, XOut, workspaceGM, &pipe, &tilingData,
+                useRuntimeWinSize);
         op.Process();
     }
 #endif

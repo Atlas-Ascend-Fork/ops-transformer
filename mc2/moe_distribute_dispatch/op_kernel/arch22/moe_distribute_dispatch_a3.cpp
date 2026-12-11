@@ -33,11 +33,12 @@ __global__ __aicore__ void moe_distribute_dispatch(GM_ADDR x, GM_ADDR expertIds,
     REGISTER_TILING_DEFAULT(MoeDistributeDispatchTilingData);
     GET_TILING_DATA_WITH_STRUCT(MoeDistributeDispatchTilingData, tilingData, tilingGM);
     TPipe pipe;
+    [[maybe_unused]] constexpr bool useRuntimeWinSize = true;
 #if ((ORIG_DTYPE_EXPAND_X == DT_BF16) || (ORIG_DTYPE_EXPAND_X == DT_FLOAT16))
     if constexpr (ArchTag == TILINGKEY_TPL_A3) {
         MoeDistributeDispatch<DTYPE_X, DTYPE_EXPAND_X, false, false, false> op;
         op.Init(x, expertIds, scales, expandXOut, dynamicScalesOut, expandIdxOut, expertTokenNumsOut, epSendCountsOut,
-                workspaceGM, &pipe, &tilingData);
+                workspaceGM, &pipe, &tilingData, useRuntimeWinSize);
         op.Process();
     }
 #elif (ORIG_DTYPE_EXPAND_X == DT_INT8)
@@ -45,12 +46,12 @@ __global__ __aicore__ void moe_distribute_dispatch(GM_ADDR x, GM_ADDR expertIds,
         if constexpr (QuantMode == TILINGKEY_STATIC_QUANT) {
             MoeDistributeDispatch<DTYPE_X, DTYPE_EXPAND_X, true, false, false> op;
             op.Init(x, expertIds, scales, expandXOut, dynamicScalesOut, expandIdxOut, expertTokenNumsOut,
-                    epSendCountsOut, workspaceGM, &pipe, &tilingData);
+                    epSendCountsOut, workspaceGM, &pipe, &tilingData, useRuntimeWinSize);
             op.Process();
         } else if constexpr (QuantMode == TILINGKEY_PERTOKEN_QUANT) {
             MoeDistributeDispatch<DTYPE_X, DTYPE_EXPAND_X, false, true, ScaleMode> op;
             op.Init(x, expertIds, scales, expandXOut, dynamicScalesOut, expandIdxOut, expertTokenNumsOut,
-                    epSendCountsOut, workspaceGM, &pipe, &tilingData);
+                    epSendCountsOut, workspaceGM, &pipe, &tilingData, useRuntimeWinSize);
             op.Process();
         }
     }

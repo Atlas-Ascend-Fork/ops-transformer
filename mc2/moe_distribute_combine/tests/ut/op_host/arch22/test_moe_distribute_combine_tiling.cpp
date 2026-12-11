@@ -73,7 +73,7 @@ TEST_F(MoeDistributeCombineArch22TilingTest, Test0)
     uint64_t expectTilingKey = 16UL;
     Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, ge::GRAPH_SUCCESS, expectTilingKey);
     Mc2Hcom::MockValues smallWindow{{"rankNum", 8}, {"cclBufferSize", 1024UL}};
-    Mc2ExecuteTestCase(tilingContextPara, smallWindow, ge::GRAPH_FAILED);
+    Mc2ExecuteTestCase(tilingContextPara, smallWindow, ge::GRAPH_SUCCESS, expectTilingKey);
 }
 
 TEST_F(MoeDistributeCombineArch22TilingTest, Test1)

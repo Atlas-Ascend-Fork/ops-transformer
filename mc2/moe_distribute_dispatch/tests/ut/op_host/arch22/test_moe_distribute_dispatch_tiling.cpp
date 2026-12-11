@@ -1145,8 +1145,7 @@ TEST_F(MoeDistributeDispatchArch22TilingTest, InvalidExpertTokenNumsMoe)
     Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, ge::GRAPH_FAILED);
 }
 
-// Error: HCCL window size too small
-TEST_F(MoeDistributeDispatchArch22TilingTest, CheckWinSizeTooSmall)
+TEST_F(MoeDistributeDispatchArch22TilingTest, A3SmallHcclWindowTilingSucceeds)
 {
     struct MoeDistributeDispatchCompileInfo {};
     MoeDistributeDispatchCompileInfo compileInfo;
@@ -1182,7 +1181,7 @@ TEST_F(MoeDistributeDispatchArch22TilingTest, CheckWinSizeTooSmall)
          {"expert_token_nums_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)}},
         &compileInfo, "Ascend910_93", coreNum, ubSize);
     Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}, {"cclBufferSize", 1024UL}};
-    Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, ge::GRAPH_FAILED);
+    Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, ge::GRAPH_SUCCESS, 512UL);
 }
 
 // Success on A5 (DAV_3510 path through base tiling)

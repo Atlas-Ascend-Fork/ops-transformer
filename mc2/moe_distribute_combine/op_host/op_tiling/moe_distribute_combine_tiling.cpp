@@ -575,15 +575,21 @@ ge::graphStatus MoeDistributeCombineTilingBase::CheckWinSize(const gert::TilingC
                                                              MoeDistributeCombineTilingData* tilingData,
                                                              const char* nodeName, uint32_t localMoeExpertNum)
 {
+    uint64_t h = static_cast<uint64_t>(tilingData->moeDistributeCombineInfo.h);
+    uint64_t epWorldSize = static_cast<uint64_t>(tilingData->moeDistributeCombineInfo.epWorldSize);
+    uint64_t maxBs = static_cast<uint64_t>(tilingData->moeDistributeCombineInfo.globalBs) / epWorldSize;
+    const uint64_t requiredWindowBytes = epWorldSize * maxBs * h * 2UL * 2UL * static_cast<uint64_t>(localMoeExpertNum);
+    if (mc2tiling::GetSocVersion(context) == "Ascend910_93") {
+        tilingData->moeDistributeCombineInfo.totalWinSizeEp = requiredWindowBytes;
+        OP_LOGD(nodeName, "Minimum EP window size = %lu bytes.", requiredWindowBytes);
+        return ge::GRAPH_SUCCESS;
+    }
+
     uint64_t hcclBufferSizeEp = 0;
     uint64_t maxWindowSizeEp = 0;
     OP_TILING_CHECK(mc2tiling::GetEpWinSize(context, nodeName, hcclBufferSizeEp, maxWindowSizeEp, ATTR_GROUP_EP_INDEX,
                                             false) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "Get EP WinSize failed"), return ge::GRAPH_FAILED);
-    uint64_t h = static_cast<uint64_t>(tilingData->moeDistributeCombineInfo.h);
-    uint64_t epWorldSize = static_cast<uint64_t>(tilingData->moeDistributeCombineInfo.epWorldSize);
-    uint64_t maxBs = static_cast<uint64_t>(tilingData->moeDistributeCombineInfo.globalBs) / epWorldSize;
-    uint64_t requiredWindowBytes = epWorldSize * maxBs * h * 2UL * 2UL * static_cast<uint64_t>(localMoeExpertNum);
     if (requiredWindowBytes > maxWindowSizeEp) {
         const uint64_t stateAreaBytes = hcclBufferSizeEp - maxWindowSizeEp;
         const auto stateAreaText =
