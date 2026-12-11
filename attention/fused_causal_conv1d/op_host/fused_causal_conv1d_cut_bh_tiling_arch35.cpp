@@ -34,11 +34,11 @@ ge::graphStatus FusedCausalConv1dCutBHTiling::GetPlatformInfo()
         OP_CHECK_IF(compileInfoPtr == nullptr, OP_LOGE(context_, "compile info is null"), return ge::GRAPH_FAILED);
         // 与运行时路径对齐：coreNum/ubSize 必须 > 0，否则后续核内 UB 切分会下溢
         if (compileInfoPtr->coreNum == 0UL) {
-            OP_LOGE(context_->GetNodeName(), "compile-time coreNum is 0");
+            OP_LOGE(context_->GetNodeName(), "compile-time coreNum is 0, must be greater than 0");
             return ge::GRAPH_FAILED;
         }
         if (compileInfoPtr->ubSize == 0UL) {
-            OP_LOGE(context_->GetNodeName(), "compile-time ubSize is 0");
+            OP_LOGE(context_->GetNodeName(), "compile-time ubSize is 0, must be greater than 0");
             return ge::GRAPH_FAILED;
         }
         totalCoreNum_ = compileInfoPtr->coreNum;
@@ -48,13 +48,13 @@ ge::graphStatus FusedCausalConv1dCutBHTiling::GetPlatformInfo()
         auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
         totalCoreNum_ = static_cast<uint64_t>(ascendcPlatform.GetCoreNumAiv());
         if (totalCoreNum_ == 0UL) {
-            OP_LOGE(context_->GetNodeName(), "coreNum is 0");
+            OP_LOGE(context_->GetNodeName(), "coreNum is 0, must be greater than 0");
             return ge::GRAPH_FAILED;
         }
         uint64_t ubSize = 0;
         ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
         if (ubSize == static_cast<uint64_t>(0)) {
-            OP_LOGE(context_->GetNodeName(), "ubSize is 0");
+            OP_LOGE(context_->GetNodeName(), "ubSize is 0, must be greater than 0");
             return ge::GRAPH_FAILED;
         }
         ubSize_ = static_cast<uint64_t>(ubSize);
@@ -336,7 +336,7 @@ ge::graphStatus FusedCausalConv1dCutBHTiling::GetStrideInfo()
     bool xIsView = context_->InputIsView(X_INDEX);
     if (xIsView) {
         auto* xStride = context_->GetInputStride(X_INDEX);
-        OP_CHECK_IF(xStride == nullptr, OP_LOGE(context_->GetNodeName(), "x stride is invalid."),
+        OP_CHECK_IF(xStride == nullptr, OP_LOGE(context_->GetNodeName(), "x stride is nullptr."),
                     return ge::GRAPH_FAILED);
 
         if (xInputMode_ == X_INPUT_3D) {
@@ -384,7 +384,7 @@ ge::graphStatus FusedCausalConv1dCutBHTiling::GetStrideInfo()
     bool cacheIsView = context_->InputIsView(CONV_STATES_INDEX);
     if (cacheIsView) {
         auto* cacheStride = context_->GetInputStride(CONV_STATES_INDEX);
-        OP_CHECK_IF(cacheStride == nullptr, OP_LOGE(context_->GetNodeName(), "conv_states stride is invalid."),
+        OP_CHECK_IF(cacheStride == nullptr, OP_LOGE(context_->GetNodeName(), "conv_states stride is nullptr."),
                     return ge::GRAPH_FAILED);
         if (cacheStride->GetDimNum() != DIM_3) {
             OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "conv_states stride",
@@ -437,7 +437,7 @@ ge::graphStatus FusedCausalConv1dCutBHTiling::ValidateXShape()
     if (xInputMode_ == X_INPUT_2D) {
         // 2D 模式下通过属性传入最大序列长度
         if (maxQueryLen_ < 1 || maxQueryLen_ > MAX_M + 1) {
-            std::string reasonMsg = "The value of max_query_len must be greater than 0";
+            std::string reasonMsg = "The value of max_query_len must be within [1, " + std::to_string(MAX_M + 1) + "]";
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "max_query_len",
                                                   std::to_string(maxQueryLen_).c_str(), reasonMsg.c_str());
             return ge::GRAPH_FAILED;
@@ -544,13 +544,7 @@ ge::graphStatus FusedCausalConv1dCutBHTiling::ValidateCacheIndicesShape()
     auto indicesOriginShape = indicesShape->GetOriginShape();
 
     if (apcEnable_) {
-        // APC 模式：2D [batch, maxNumBlocks]
-        if (indicesOriginShape.GetDimNum() != DIM_2) {
-            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "cache_indices",
-                                                     std::to_string(indicesOriginShape.GetDimNum()).c_str(),
-                                                     "The shape dim of cache_indices must be 2 when APC is enabled");
-            return ge::GRAPH_FAILED;
-        }
+        // APC 模式：2D [batch, maxNumBlocks]；dim==2 已由前置 GetShapeInfo() 校验并保证，此处不再重复校验/打印
         int64_t indicesBatch = indicesOriginShape.GetDim(DIM_0);
         if (indicesBatch != batchSize_) {
             std::string reasonMsg =
