@@ -42,6 +42,8 @@ def parse_plat_alias(platform):
         return value
     if value.startswith("ascend950"):
         return "arch35"
+    if value.startswith("ascend350"):
+        return "arch35"
     if value.startswith("ascend960"):
         return "arch92"
     raise ValueError(
@@ -91,7 +93,7 @@ def _detect_npu_arch():
     if npu is None or not npu.is_available():
         return None
     name = npu.get_device_properties(npu.current_device()).name.upper()
-    if name.startswith("ASCEND950"):
+    if name.startswith(("ASCEND950", "ASCEND350")):
         return "arch35"
     if name.startswith("ASCEND960"):
         return "arch92"
