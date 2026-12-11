@@ -119,7 +119,7 @@ ge::graphStatus BSAGradTiling::ProcessTND(gert::TilingContext* context)
                                                   (std::to_string(queryShape->GetOriginShape().GetDimNum()) + "," +
                                                    std::to_string(kvShape->GetOriginShape().GetDimNum()))
                                                       .c_str(),
-                                                  "TND layout requires query and key rank 3 [T,N,D].");
+                                                  "TND layout requires query and key rank 3 [T,N,D]");
         return ge::GRAPH_FAILED;
     }
     totalTokensT_ = queryShape->GetOriginShape().GetDim(TND_DIM_T);
@@ -134,7 +134,7 @@ ge::graphStatus BSAGradTiling::ProcessTND(gert::TilingContext* context)
     if (actualSeqLengths == nullptr) {
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
             opName, "actualSeqLengthsOptional",
-            "TND layout requires actualSeqLengthsOptional; supply the query sequence-length tensor.");
+            "TND layout requires actualSeqLengthsOptional; supply the query sequence-length tensor");
         return ge::GRAPH_FAILED;
     }
     batch_ = static_cast<uint32_t>(actualSeqLengths->GetShapeSize());
@@ -142,7 +142,7 @@ ge::graphStatus BSAGradTiling::ProcessTND(gert::TilingContext* context)
     if (qSeqLenList == nullptr) {
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "actualSeqLengthsOptional",
                                                  "Query sequence-length data is unavailable; supply populated INT64 "
-                                                 "data and check value-dependent Host transfer for TND tiling.");
+                                                 "data and check value-dependent Host transfer for TND tiling");
         return ge::GRAPH_FAILED;
     }
 
@@ -150,14 +150,14 @@ ge::graphStatus BSAGradTiling::ProcessTND(gert::TilingContext* context)
     if (actualSeqLengthsKv == nullptr) {
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
             opName, "actualSeqLengthsKvOptional",
-            "TND layout requires actualSeqLengthsKvOptional; supply the key/value sequence-length tensor.");
+            "TND layout requires actualSeqLengthsKvOptional; supply the key/value sequence-length tensor");
         return ge::GRAPH_FAILED;
     }
     kvSeqLenList = actualSeqLengthsKv->GetData<int64_t>();
     if (kvSeqLenList == nullptr) {
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "actualSeqLengthsKvOptional",
                                                  "Key/value sequence-length data is unavailable; supply populated "
-                                                 "INT64 data and check value-dependent Host transfer for TND tiling.");
+                                                 "INT64 data and check value-dependent Host transfer for TND tiling");
         return ge::GRAPH_FAILED;
     }
 
@@ -180,13 +180,12 @@ ge::graphStatus BSAGradTiling::ProcessBNSD(gert::TilingContext* context)
     if (queryShape->GetOriginShape().GetDimNum() != BNSD_DIM_NUM ||
         kvShape->GetOriginShape().GetDimNum() != BNSD_DIM_NUM ||
         blockSparseMaskShape->GetOriginShape().GetDimNum() != BNSD_DIM_NUM) {
-        OP_LOGE_FOR_INVALID_SHAPEDIMS_WITH_REASON(
-            opName, "query,key,blockSparseMaskOptional",
-            (std::to_string(queryShape->GetOriginShape().GetDimNum()) + "," +
-             std::to_string(kvShape->GetOriginShape().GetDimNum()) + "," +
-             std::to_string(blockSparseMaskShape->GetOriginShape().GetDimNum()))
-                .c_str(),
-            "BNSD layout requires query, key and blockSparseMaskOptional rank 4.");
+        OP_LOGE_FOR_INVALID_SHAPEDIMS_WITH_REASON(opName, "query,key,blockSparseMaskOptional",
+                                                  (std::to_string(queryShape->GetOriginShape().GetDimNum()) + "," +
+                                                   std::to_string(kvShape->GetOriginShape().GetDimNum()) + "," +
+                                                   std::to_string(blockSparseMaskShape->GetOriginShape().GetDimNum()))
+                                                      .c_str(),
+                                                  "BNSD layout requires query, key and blockSparseMaskOptional rank 4");
         return ge::GRAPH_FAILED;
     }
     // 保存BNSD格式的batch和S维度
@@ -208,7 +207,7 @@ ge::graphStatus BSAGradTiling::ProcessAttrs(gert::TilingContext* context)
     if (blockShapeOptional == nullptr) {
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
             opName, "blockShapeOptional",
-            "The block-shape tensor is required by this tiling implementation; supply [blockShapeX,blockShapeY].");
+            "The block-shape tensor is required by this tiling implementation; supply [blockShapeX,blockShapeY]");
         return ge::GRAPH_FAILED;
     }
     blockShapeList = blockShapeOptional->GetData<int64_t>();
@@ -225,7 +224,7 @@ ge::graphStatus BSAGradTiling::ProcessAttrs(gert::TilingContext* context)
     if (blockShapeX_ <= 0 || blockShapeY_ <= 0 || (blockShapeX_ % 16) != 0 || (blockShapeY_ % 16) != 0) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
             opName, "blockShapeOptional", (std::to_string(blockShapeX_) + "," + std::to_string(blockShapeY_)).c_str(),
-            "blockShapeX and blockShapeY must be positive multiples of 16.");
+            "blockShapeX and blockShapeY must be positive multiples of 16");
         return ge::GRAPH_FAILED;
     }
 
@@ -260,7 +259,7 @@ ge::graphStatus BSAGradTiling::ProcessAttrs(gert::TilingContext* context)
 
     if (kvHeads_ == 0) {
         OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(opName, "key", (std::to_string(kvHeads_)).c_str(),
-                                                  "The key/value head count must be greater than zero.");
+                                                  "The key/value head count must be greater than zero");
         return ge::GRAPH_FAILED;
     }
 
@@ -269,7 +268,7 @@ ge::graphStatus BSAGradTiling::ProcessAttrs(gert::TilingContext* context)
             opName, "query,key",
             (std::string("query heads=") + std::to_string(numHeads_) + ",key heads=" + std::to_string(kvHeads_))
                 .c_str(),
-            "Query heads must be greater than or equal to key heads and divisible by key heads.");
+            "Query heads must be greater than or equal to key heads and divisible by key heads");
         return ge::GRAPH_FAILED;
     }
 
@@ -284,7 +283,7 @@ ge::graphStatus BSAGradTiling::ProcessAttrs(gert::TilingContext* context)
             (std::to_string(attrKvHeads) + "; kvHeadFromTensor=" + std::to_string(kvHeads_) +
              ", qHeadNum=" + std::to_string(numHeads_))
                 .c_str(),
-            "numKeyValueHeads must be > 0, equal to key.shape[headNum], and divide qHeadNum.");
+            "numKeyValueHeads must be > 0, equal to key.shape[headNum], and divide qHeadNum");
         return ge::GRAPH_FAILED;
     }
 
@@ -332,7 +331,7 @@ ge::graphStatus BSAGradTiling::ParseAttnMaskCounts(gert::TilingContext* context)
             opName, "attenMaskOptional", Ops::Base::ToString(shape).c_str(),
             (std::string("For maskType=1 require [B=") + std::to_string(batch_) + ",Nq=" + std::to_string(numHeads_) +
              ",M in [" + std::to_string(minBlocks) + "," + std::to_string(std::numeric_limits<uint32_t>::max()) +
-             "],2].")
+             "],2]")
                 .c_str());
         return ge::GRAPH_FAILED;
     }
@@ -348,7 +347,7 @@ ge::graphStatus BSAGradTiling::ProcessInput(gert::TilingContext* context)
     if (context->GetAttrs()->GetAttrPointer<char>(Q_INPUT_LAYOUT_INDEX) == nullptr) {
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
             opName, "qInputLayout",
-            "Required query input layout is unavailable; provide the layout attribute in the operator definition.");
+            "Required query input layout is unavailable; provide the layout attribute in the operator definition");
         return ge::GRAPH_FAILED;
     }
 
@@ -359,7 +358,7 @@ ge::graphStatus BSAGradTiling::ProcessInput(gert::TilingContext* context)
         layout_ = InputLayout::BNSD;
     } else {
         OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(opName, "qInputLayout", qLayout.c_str(),
-                                               "Supported query layouts are TND and BNSD.");
+                                               "Supported query layouts are TND and BNSD");
         return ge::GRAPH_FAILED;
     }
 
@@ -440,7 +439,7 @@ ge::graphStatus BSAGradTiling::CalculateSoftmaxGradTiling(gert::TilingContext* c
     if (headDim_ == 0) {
         OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
             opName, "query", (std::to_string(headDim_)).c_str(),
-            "The query head dimension D must be greater than zero for SoftmaxGrad tiling.");
+            "The query head dimension D must be greater than zero for SoftmaxGrad tiling");
         return ge::GRAPH_FAILED;
     }
 

@@ -150,9 +150,11 @@ static aclnnStatus ValidateParams(const BSAGParams& params)
     CHECK_COND(!isHif8 || op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510, ACLNN_ERR_PARAM_INVALID,
                "HIFLOAT8 is supported only on Ascend 950.");
     CHECK_COND(qDtype == ACL_FLOAT16 || qDtype == ACL_BF16 || isHif8, ACLNN_ERR_PARAM_INVALID,
-               "The dtype of query is not support.");
-    CHECK_COND(qDtype == kDtype, ACLNN_ERR_PARAM_INVALID, "key dtype error.");
-    CHECK_COND(qDtype == vDtype, ACLNN_ERR_PARAM_INVALID, "value dtype error.");
+               "The dtype of query is not supported.");
+    CHECK_COND(qDtype == kDtype, ACLNN_ERR_PARAM_INVALID, "key dtype %s must match query dtype %s.",
+               op::ToString(kDtype).GetString(), op::ToString(qDtype).GetString());
+    CHECK_COND(qDtype == vDtype, ACLNN_ERR_PARAM_INVALID, "value dtype %s must match query dtype %s.",
+               op::ToString(vDtype).GetString(), op::ToString(qDtype).GetString());
     const DataType expectedOutputType = isHif8 ? DataType::DT_BF16 : qDtype;
     CHECK_COND(attnOutDtype == expectedOutputType, ACLNN_ERR_PARAM_INVALID,
                "attentionOut must be BF16 for HiF8 input, otherwise match query dtype.");
@@ -160,8 +162,10 @@ static aclnnStatus ValidateParams(const BSAGParams& params)
     CHECK_COND(lseDtype == ACL_FLOAT, ACLNN_ERR_PARAM_INVALID, "softmaxLse dtype must be FLOAT32.");
     CHECK_COND(maskDtype == ACL_BOOL || maskDtype == ACL_UINT8, ACLNN_ERR_PARAM_INVALID,
                "blockSparseMask dtype must be BOOL or UINT8.");
-    CHECK_COND(dqDtype == expectedOutputType, ACLNN_ERR_PARAM_INVALID, "dqOut dtype is invalid.");
-    CHECK_COND(dkDtype == expectedOutputType, ACLNN_ERR_PARAM_INVALID, "dkOut dtype is invalid.");
+    CHECK_COND(dqDtype == expectedOutputType, ACLNN_ERR_PARAM_INVALID, "dqOut dtype %s is invalid, expected %s.",
+               op::ToString(dqDtype).GetString(), op::ToString(expectedOutputType).GetString());
+    CHECK_COND(dkDtype == expectedOutputType, ACLNN_ERR_PARAM_INVALID, "dkOut dtype %s is invalid, expected %s.",
+               op::ToString(dkDtype).GetString(), op::ToString(expectedOutputType).GetString());
     CHECK_COND(dvDtype == expectedOutputType, ACLNN_ERR_PARAM_INVALID, "dvOut dtype is invalid.");
     const std::array<std::pair<const aclTensor*, const char*>, 6> scales = {
         {{params.qDequantScaleOptional, "qDequantScaleOptional"},
@@ -222,49 +226,49 @@ static aclnnStatus ValidateParams(const BSAGParams& params)
     if (qLayout == "TND") {
         // check head_dim
         CHECK_COND(queryShape.GetDim(2) == keyShape.GetDim(2), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 2 of query and key must be same.");
+                   "The dim 2 of query and key must be the same.");
         CHECK_COND(queryShape.GetDim(2) == valueShape.GetDim(2), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 2 of query and value must be same.");
+                   "The dim 2 of query and value must be the same.");
         CHECK_COND(queryShape.GetDim(2) == attnOutShape.GetDim(2), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 2 of query and attentionOut must be same.");
+                   "The dim 2 of query and attentionOut must be the same.");
         CHECK_COND(queryShape.GetDim(2) == gradShape.GetDim(2), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 2 of query and attentionOutGrad must be same.");
+                   "The dim 2 of query and attentionOutGrad must be the same.");
         CHECK_COND(queryShape.GetDim(2) == dqShape.GetDim(2), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 2 of query and dqOut must be same.");
+                   "The dim 2 of query and dqOut must be the same.");
         CHECK_COND(queryShape.GetDim(2) == dkShape.GetDim(2), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 2 of query and dkOut must be same.");
+                   "The dim 2 of query and dkOut must be the same.");
         CHECK_COND(queryShape.GetDim(2) == dvShape.GetDim(2), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 2 of query and dvOut must be same.");
+                   "The dim 2 of query and dvOut must be the same.");
     } else {
         // check batch_num, head_dim
         CHECK_COND(queryShape.GetDim(0) == keyShape.GetDim(0), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 0 of query and key must be same.");
+                   "The dim 0 of query and key must be the same.");
         CHECK_COND(queryShape.GetDim(0) == valueShape.GetDim(0), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 0 of query and value must be same.");
+                   "The dim 0 of query and value must be the same.");
         CHECK_COND(queryShape.GetDim(0) == attnOutShape.GetDim(0), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 0 of query and attentionOut must be same.");
+                   "The dim 0 of query and attentionOut must be the same.");
         CHECK_COND(queryShape.GetDim(0) == gradShape.GetDim(0), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 0 of query and attentionOutGrad must be same.");
+                   "The dim 0 of query and attentionOutGrad must be the same.");
         CHECK_COND(queryShape.GetDim(0) == lseShape.GetDim(0), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 0 of query and softmaxLse must be same.");
+                   "The dim 0 of query and softmaxLse must be the same.");
         CHECK_COND(queryShape.GetDim(0) == dqShape.GetDim(0), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 0 of query and dqOut must be same.");
+                   "The dim 0 of query and dqOut must be the same.");
         CHECK_COND(queryShape.GetDim(0) == dkShape.GetDim(0), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 0 of query and dkOut must be same.");
+                   "The dim 0 of query and dkOut must be the same.");
         CHECK_COND(queryShape.GetDim(0) == dvShape.GetDim(0), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 0 of query and dvOut must be same.");
+                   "The dim 0 of query and dvOut must be the same.");
         CHECK_COND(queryShape.GetDim(3) == keyShape.GetDim(3), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 3 of query and key must be same.");
+                   "The dim 3 of query and key must be the same.");
         CHECK_COND(valueShape.GetDim(3) == attnOutShape.GetDim(3), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 3 of value and attentionOut must be same.");
+                   "The dim 3 of value and attentionOut must be the same.");
         CHECK_COND(valueShape.GetDim(3) == gradShape.GetDim(3), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 3 of value and attentionOutGrad must be same.");
+                   "The dim 3 of value and attentionOutGrad must be the same.");
         CHECK_COND(queryShape.GetDim(3) == dqShape.GetDim(3), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 3 of query and dqOut must be same.");
+                   "The dim 3 of query and dqOut must be the same.");
         CHECK_COND(keyShape.GetDim(3) == dkShape.GetDim(3), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 3 of key and dkOut must be same.");
+                   "The dim 3 of key and dkOut must be the same.");
         CHECK_COND(valueShape.GetDim(3) == dvShape.GetDim(3), ACLNN_ERR_PARAM_INVALID,
-                   "The dim's 3 of value and dvOut must be same.");
+                   "The dim 3 of value and dvOut must be the same.");
     }
 
     if (params.maskType == 0) {
@@ -272,7 +276,7 @@ static aclnnStatus ValidateParams(const BSAGParams& params)
                    "attenMaskOptional must be nullptr when maskType=0.");
     } else if (params.maskType == 1) {
         CHECK_COND(op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_3510, ACLNN_ERR_PARAM_INVALID,
-                   "maskType=1 are currently supported only on A2 or A3.");
+                   "maskType=1 is currently supported only on A2 or A3.");
         CHECK_COND(params.attenMaskOptional != nullptr, ACLNN_ERR_PARAM_INVALID,
                    "maskType=1 requires attenMaskOptional.");
         CHECK_COND(params.attenMaskOptional->GetDataType() == ACL_INT32, ACLNN_ERR_PARAM_INVALID,

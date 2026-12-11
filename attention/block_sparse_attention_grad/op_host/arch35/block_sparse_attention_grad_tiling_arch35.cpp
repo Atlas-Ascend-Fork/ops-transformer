@@ -146,13 +146,13 @@ protected:
         auto blockShapeOptional = context_->GetInputTensor(8);
         if (blockShapeOptional == nullptr) {
             OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "blockShapeOptional",
-                                                     "tensor and host data must be provided");
+                                                     "blockShapeOptional input tensor is missing");
             return ge::GRAPH_FAILED;
         }
         const int64_t* blockShapeList = blockShapeOptional->GetData<int64_t>();
         if (blockShapeList == nullptr) {
             OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "blockShapeOptional",
-                                                     "tensor and host data must be provided");
+                                                     "blockShapeOptional host data pointer is null");
             return ge::GRAPH_FAILED;
         }
 
@@ -177,10 +177,9 @@ protected:
         isHif8_ = quantMode == 5;
         if ((isHif8_ && dataType_ != ge::DT_HIFLOAT8) ||
             (!isHif8_ && dataType_ != ge::DT_FLOAT16 && dataType_ != ge::DT_BF16)) {
-            OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context_->GetNodeName(), "query",
-                                                  Ops::Base::ToString(dataType_).c_str(),
-                                                  isHif8_ ? "query must be HiF8 when quantMode is 5." :
-                                                            "query must be FP16 or BF16 when quantMode is 0.");
+            OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                context_->GetNodeName(), "query", Ops::Base::ToString(dataType_).c_str(),
+                isHif8_ ? "query must be HiF8 when quantMode is 5." : "query must be FP16 or BF16 when quantMode is 0");
             return ge::GRAPH_FAILED;
         }
         if (isHif8_) {
@@ -206,13 +205,13 @@ protected:
                 const char* scaleName = SCALE_NAMES[index - SCALE_BEGIN_INDEX];
                 if (scaleDesc == nullptr || scaleShape == nullptr) {
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), scaleName,
-                                                             "The scale input is required when quantMode is 5.");
+                                                             "The scale input is required when quantMode is 5");
                     return ge::GRAPH_FAILED;
                 }
                 if (scaleDesc->GetDataType() != ge::DT_FLOAT) {
                     OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context_->GetNodeName(), scaleName,
                                                           Ops::Base::ToString(scaleDesc->GetDataType()).c_str(),
-                                                          "The scale input must be FLOAT32 when quantMode is 5.");
+                                                          "The scale input must be FLOAT32 when quantMode is 5");
                     return ge::GRAPH_FAILED;
                 }
                 const auto& scaleStorageShape = scaleShape->GetStorageShape();
@@ -222,7 +221,7 @@ protected:
                         actualShape = "[" + std::to_string(scaleStorageShape.GetDim(0)) + "]";
                     }
                     OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), scaleName, actualShape.c_str(),
-                                                          "The scale input must have shape [1] when quantMode is 5.");
+                                                          "The scale input must have shape [1] when quantMode is 5");
                     return ge::GRAPH_FAILED;
                 }
             }
@@ -262,7 +261,7 @@ protected:
             if (queryShape->GetOriginShape().GetDimNum() != 4) {
                 OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "query",
                                                          std::to_string(queryShape->GetOriginShape().GetDimNum()),
-                                                         "BSND/BNSD requires rank 4");
+                                                         "BSND requires rank 4");
                 return ge::GRAPH_FAILED;
             }
             // query
@@ -286,7 +285,7 @@ protected:
             if (queryShape->GetOriginShape().GetDimNum() != 4) {
                 OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "query",
                                                          std::to_string(queryShape->GetOriginShape().GetDimNum()),
-                                                         "BSND/BNSD requires rank 4");
+                                                         "BNSD requires rank 4");
                 return ge::GRAPH_FAILED;
             }
             // query
@@ -338,8 +337,9 @@ protected:
             v_head_dim = valueShape->GetStorageShape().GetDim(2);
             q_group = q_head_num / k_head_num;
         } else {
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "qInputLayout", qInputLayout,
-                                                  "supported layouts are BSND, BNSD and TND");
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                context_->GetNodeName(), "qInputLayout", qInputLayout,
+                "supported layouts are BSND, BNSD and TND (checked in GetShapeAttrsInfo)");
             return ge::GRAPH_FAILED;
         }
 
@@ -441,8 +441,9 @@ protected:
             dv_size = dk_size;
             sftg_size = q_seq_len_ * q_head_num_ * 8; // 存放逻辑按[B,N,S,8]
         } else {
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "qInputLayout", layout_,
-                                                  "supported layouts are BSND, BNSD and TND");
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                context_->GetNodeName(), "qInputLayout", layout_,
+                "supported layouts are BSND, BNSD and TND (checked in GetWorkspaceSize)");
             return ge::GRAPH_FAILED;
         }
 
