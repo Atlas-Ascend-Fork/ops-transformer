@@ -171,8 +171,8 @@ ge::graphStatus QSMLAInfoParser::GetAttrParaInfo()
     qsmlaParams_.quantMode = attrs->GetAttrPointer<int64_t>(ATTR_QUANT_MODE_INDEX);
     qsmlaParams_.softmaxScale = attrs->GetAttrPointer<float>(ATTR_SOFTMAX_SCALE_INDEX);
     qsmlaParams_.cmpRatio = attrs->GetAttrPointer<int64_t>(ATTR_CMP_RATIO_INDEX);
-    qsmlaParams_.oriMaskMode = attrs->GetAttrPointer<uint32_t>(ATTR_ORI_MASK_MODE_INDEX);
-    qsmlaParams_.cmpMaskMode = attrs->GetAttrPointer<uint32_t>(ATTR_CMP_MASK_MODE_INDEX);
+    qsmlaParams_.oriMaskMode = attrs->GetAttrPointer<int64_t>(ATTR_ORI_MASK_MODE_INDEX);
+    qsmlaParams_.cmpMaskMode = attrs->GetAttrPointer<int64_t>(ATTR_CMP_MASK_MODE_INDEX);
     qsmlaParams_.oriWinLeft = attrs->GetAttrPointer<int64_t>(ATTR_ORI_WIN_LEFT_INDEX);
     qsmlaParams_.oriWinRight = attrs->GetAttrPointer<int64_t>(ATTR_ORI_WIN_RIGHT_INDEX);
     qsmlaParams_.layoutQ = attrs->GetStr(ATTR_LAYOUT_Q_INDEX);
@@ -578,8 +578,8 @@ void QSMLAInfoParser::GenerateInfo(QSMLATilingInfo& qsmlaInfo)
     qsmlaInfo.oriMaskMode = *qsmlaParams_.oriMaskMode;
     qsmlaInfo.cmpMaskMode = *qsmlaParams_.cmpMaskMode;
     qsmlaInfo.topkValueMode = *qsmlaParams_.topkValueMode;
-    qsmlaInfo.oriWinLeft = *qsmlaParams_.oriWinLeft;
-    qsmlaInfo.oriWinRight = *qsmlaParams_.oriWinRight;
+    qsmlaInfo.oriWinLeft = ClampOriWinToInt32(*qsmlaParams_.oriWinLeft);
+    qsmlaInfo.oriWinRight = ClampOriWinToInt32(*qsmlaParams_.oriWinRight);
 
     qsmlaInfo.qLayout = qsmlaQLayout_;
     qsmlaInfo.kvLayout = qsmlaKvLayout_;

@@ -1922,8 +1922,9 @@ __aicore__ inline Mq35PhyAddrValidInfo MqsmlaCsaBlockVector<TEMPLATE_ARGS>::Calc
                   TEMPLATE_MODE == QSMLATemplateMode::ORI_CMP_SPARSE_TEMPLATE_MODE) {
         mq35ValidWindow.oriS2Act = actualOriS2Size;
         if constexpr (HIGH_PERF) {
-            mq35ValidWindow.oriLeftBias = (mq35VecConstInfo.oriWinLeft == -1) ? Mq35PhyAddrValidInfo::BIAS_UNBOUND :
-                                                                                mq35VecConstInfo.oriWinLeft + 1;
+            mq35ValidWindow.oriLeftBias = (mq35VecConstInfo.oriWinLeft == -1) ?
+                                              Mq35PhyAddrValidInfo::BIAS_UNBOUND :
+                                              static_cast<int64_t>(mq35VecConstInfo.oriWinLeft) + 1;
             mq35ValidWindow.oriRightBias = (mq35VecConstInfo.oriWinRight == -1) ? Mq35PhyAddrValidInfo::BIAS_UNBOUND :
                                                                                   mq35VecConstInfo.oriWinRight;
         } else {
@@ -1935,7 +1936,7 @@ __aicore__ inline Mq35PhyAddrValidInfo MqsmlaCsaBlockVector<TEMPLATE_ARGS>::Calc
                 } else {
                     mq35ValidWindow.oriLeftBias = (mq35VecConstInfo.oriWinLeft == -1) ?
                                                       Mq35PhyAddrValidInfo::BIAS_UNBOUND :
-                                                      mq35VecConstInfo.oriWinLeft + 1;
+                                                      static_cast<int64_t>(mq35VecConstInfo.oriWinLeft) + 1;
                     mq35ValidWindow.oriRightBias = (mq35VecConstInfo.oriWinRight == -1) ?
                                                        Mq35PhyAddrValidInfo::BIAS_UNBOUND :
                                                        mq35VecConstInfo.oriWinRight;

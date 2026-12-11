@@ -1576,7 +1576,7 @@ __aicore__ inline PhyAddrValidInfo SmlaCsaBlockVector<TEMPLATE_ARGS>::CalcPhyAdd
             } else {
                 smla35ValidWindow.oriLeftBias = (smla35VecConstInfo.oriWinLeft == -1) ?
                                                     PhyAddrValidInfo::BIAS_UNBOUND :
-                                                    smla35VecConstInfo.oriWinLeft + 1;
+                                                    static_cast<int64_t>(smla35VecConstInfo.oriWinLeft) + 1;
                 smla35ValidWindow.oriRightBias = (smla35VecConstInfo.oriWinRight == -1) ?
                                                      PhyAddrValidInfo::BIAS_UNBOUND :
                                                      smla35VecConstInfo.oriWinRight;

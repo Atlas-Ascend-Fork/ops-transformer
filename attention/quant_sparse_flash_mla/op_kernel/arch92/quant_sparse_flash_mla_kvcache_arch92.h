@@ -86,7 +86,8 @@ __aicore__ inline void GetSingleCoreParam(
     if (constInfo.oriWinLeft == -1) {
         runParam.preTokensPerBatch = runParam.actualS1Size;
     } else {
-        runParam.preTokensPerBatch = -(runParam.actualS2OriSize - runParam.actualS1Size - constInfo.oriWinLeft);
+        runParam.preTokensPerBatch =
+            -(static_cast<int64_t>(runParam.actualS2OriSize) - runParam.actualS1Size - constInfo.oriWinLeft);
     }
     runParam.preTokensPerBatch = Min(runParam.preTokensPerBatch, runParam.actualS1Size);
 }

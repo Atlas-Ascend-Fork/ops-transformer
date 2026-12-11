@@ -542,3 +542,38 @@ TEST_F(QuantSparseFlashMlaTiling, test_tiling_null_context_failed)
     ASSERT_NE(opImpl->tiling, nullptr);
     EXPECT_EQ(opImpl->tiling(nullptr), ge::GRAPH_FAILED);
 }
+
+// Attribute values exceeding int32 range must be rejected instead of silently truncated.
+// ori_mask_mode: low 32 bits are 4 (valid Band mode) so the pre-fix uint32 parse would pass.
+TEST_F(QuantSparseFlashMlaTiling, test_tiling_ori_mask_mode_over_int32_failed)
+{
+    QSmlaCase c;
+    c.oriMaskMode = 0x100000004LL;
+    RunQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// cmp_mask_mode: low 32 bits are 0 (valid), the pre-fix uint32 parse would pass.
+TEST_F(QuantSparseFlashMlaTiling, test_tiling_cmp_mask_mode_over_int32_failed)
+{
+    QSmlaCase c;
+    c.cmpMaskMode = 0x100000000LL;
+    RunQSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// ori_win_left：超过 int32 的窗口值饱和为 INT32_MAX，而不是报错。
+// ori_win_left: values over int32 are saturated to INT32_MAX instead of being rejected.
+TEST_F(QuantSparseFlashMlaTiling, test_tiling_ori_win_left_over_int32_clamped_success)
+{
+    QSmlaCase c;
+    c.oriWinLeft = 0x10000007FLL;
+    RunQSmlaTilingCase(c, ge::GRAPH_SUCCESS);
+}
+
+// ori_win_right：超过 int32 的窗口值饱和为 INT32_MAX，而不是报错。
+// ori_win_right: values over int32 are saturated to INT32_MAX instead of being rejected.
+TEST_F(QuantSparseFlashMlaTiling, test_tiling_ori_win_right_over_int32_clamped_success)
+{
+    QSmlaCase c;
+    c.oriWinRight = 0x100000000LL;
+    RunQSmlaTilingCase(c, ge::GRAPH_SUCCESS);
+}

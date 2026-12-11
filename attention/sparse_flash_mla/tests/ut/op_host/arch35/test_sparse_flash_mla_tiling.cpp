@@ -994,3 +994,57 @@ TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_bsnd_seqused_q_success)
     c.sequsedQShape = {4};
     RunSmlaTilingCase(c, ge::GRAPH_SUCCESS);
 }
+
+// Attribute values exceeding int32 range must not be silently truncated by the parser.
+// Each value's low 32 bits below form a valid enum/range so the pre-fix code (32-bit read)
+// would truncate and let the case pass; after the int64_t parse fix they must be rejected.
+
+// cmp_ratio: 0x1_0000_0001 truncates to 1 (valid on SWA), must be rejected as out of range.
+TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_cmp_ratio_over_int32_failed)
+{
+    SmlaCase c;
+    c.cmpRatio = 0x100000001LL;
+    RunSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// ori_mask_mode: 0x1_0000_0004 truncates to 4 (valid Band mode), must be rejected.
+TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_ori_mask_mode_over_int32_failed)
+{
+    SmlaCase c;
+    c.oriMaskMode = 0x100000004LL;
+    RunSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// cmp_mask_mode: 0x1_0000_0000 truncates to 0 (valid), must be rejected.
+TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_cmp_mask_mode_over_int32_failed)
+{
+    SmlaCase c;
+    c.cmpMaskMode = 0x100000000LL;
+    RunSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// topk_value_mode: 0x1_0000_0001 truncates to 1 (valid), must be rejected.
+TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_topk_value_mode_over_int32_failed)
+{
+    SmlaCase c;
+    c.topkValueMode = 0x100000001LL;
+    RunSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// ori_win_left：超过 int32 的窗口值饱和为 INT32_MAX，而不是报错。
+// ori_win_left: values over int32 are saturated to INT32_MAX instead of being rejected.
+TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_ori_win_left_over_int32_clamped_success)
+{
+    SmlaCase c;
+    c.oriWinLeft = 0x10000007FLL;
+    RunSmlaTilingCase(c, ge::GRAPH_SUCCESS);
+}
+
+// ori_win_right：超过 int32 的窗口值饱和为 INT32_MAX，而不是报错。
+// ori_win_right: values over int32 are saturated to INT32_MAX instead of being rejected.
+TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_ori_win_right_over_int32_clamped_success)
+{
+    SmlaCase c;
+    c.oriWinRight = 0x100000000LL;
+    RunSmlaTilingCase(c, ge::GRAPH_SUCCESS);
+}

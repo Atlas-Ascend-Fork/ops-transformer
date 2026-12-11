@@ -192,8 +192,8 @@ ge::graphStatus MQSMLAInfoParser::GetAttrParaInfo()
     mqsmlaParams_.ropeHeadDim = mqsmlaAttrs->GetAttrPointer<int64_t>(MQ_ATTR_ROPE_HEAD_DIM_INDEX);
     mqsmlaParams_.softmaxScale = mqsmlaAttrs->GetAttrPointer<float>(MQ_ATTR_SOFTMAX_SCALE_INDEX);
     mqsmlaParams_.cmpRatio = mqsmlaAttrs->GetAttrPointer<int64_t>(MQ_ATTR_CMP_RATIO_INDEX);
-    mqsmlaParams_.oriMaskMode = mqsmlaAttrs->GetAttrPointer<uint32_t>(MQ_ATTR_ORI_MASK_MODE_INDEX);
-    mqsmlaParams_.cmpMaskMode = mqsmlaAttrs->GetAttrPointer<uint32_t>(MQ_ATTR_CMP_MASK_MODE_INDEX);
+    mqsmlaParams_.oriMaskMode = mqsmlaAttrs->GetAttrPointer<int64_t>(MQ_ATTR_ORI_MASK_MODE_INDEX);
+    mqsmlaParams_.cmpMaskMode = mqsmlaAttrs->GetAttrPointer<int64_t>(MQ_ATTR_CMP_MASK_MODE_INDEX);
     mqsmlaParams_.oriWinLeft = mqsmlaAttrs->GetAttrPointer<int64_t>(MQ_ATTR_ORI_WIN_LEFT_INDEX);
     mqsmlaParams_.oriWinRight = mqsmlaAttrs->GetAttrPointer<int64_t>(MQ_ATTR_ORI_WIN_RIGHT_INDEX);
     mqsmlaParams_.layoutQ = mqsmlaAttrs->GetStr(MQ_ATTR_LAYOUT_Q_INDEX);
@@ -648,8 +648,8 @@ void MQSMLAInfoParser::GenerateInfo(MQSMLATilingInfo& mqsmlaInfo)
     mqsmlaInfo.cmpRatio = *mqsmlaParams_.cmpRatio;
     mqsmlaInfo.oriMaskMode = *mqsmlaParams_.oriMaskMode;
     mqsmlaInfo.cmpMaskMode = *mqsmlaParams_.cmpMaskMode;
-    mqsmlaInfo.oriWinLeft = *mqsmlaParams_.oriWinLeft;
-    mqsmlaInfo.oriWinRight = *mqsmlaParams_.oriWinRight;
+    mqsmlaInfo.oriWinLeft = ClampOriWinToInt32(*mqsmlaParams_.oriWinLeft);
+    mqsmlaInfo.oriWinRight = ClampOriWinToInt32(*mqsmlaParams_.oriWinRight);
     mqsmlaInfo.topkValueMode = *mqsmlaParams_.topkValueMode;
     mqsmlaInfo.qLayout = mqsmlaQLayout_;
     mqsmlaInfo.kvLayout = mqsmlaKvLayout_;

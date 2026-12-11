@@ -77,6 +77,13 @@ constexpr uint32_t DIM_NUM_FOUR = 4;
 constexpr uint32_t ATTN_OUT_INDEX = 0;
 constexpr uint32_t SOFTMAX_LSE_INDEX = 1;
 
+constexpr int64_t INT32_MAX_VALUE = INT32_MAX;
+
+inline int64_t ClampOriWinToInt32(int64_t value)
+{
+    return value > INT32_MAX_VALUE ? INT32_MAX_VALUE : value;
+}
+
 } // namespace optiling
 
 #endif // SMLA_HOST_COMMON_DEFS_H

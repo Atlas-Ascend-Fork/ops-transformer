@@ -113,8 +113,8 @@ struct QSMLAParaInfo {
     const int64_t* oriKvStride = nullptr;
     const int64_t* cmpKvStride = nullptr;
     const int64_t* cmpRatio = nullptr;
-    const uint32_t* oriMaskMode = nullptr;
-    const uint32_t* cmpMaskMode = nullptr;
+    const int64_t* oriMaskMode = nullptr;
+    const int64_t* cmpMaskMode = nullptr;
     const int64_t* oriWinLeft = nullptr;
     const int64_t* oriWinRight = nullptr;
     const char* layoutQ = nullptr;
