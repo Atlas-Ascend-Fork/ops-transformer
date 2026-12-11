@@ -47,7 +47,7 @@
 - aclnnMatmulAllReduceAddRmsNorm和aclnnInplaceMatmulAllReduceAddRmsNorm实现相同的功能，使用区别如下，请根据自身实际场景选择合适的算子。
 
 - aclnnMatmulAllReduceAddRmsNorm：需新建两个输出张量normOut和张量y对象存储计算结果。
-- aclnnInplaceMatmulAllReduceAddRmsNorm：需新建一个输出张量normOut，原非Inplace场景中新建的输出张量y存储的结果直接存储到输入张量residual的内存中。
+- 调用aclnnInplaceMatmulAllReduceAddRmsNorm时，需新建输出张量normOut。接口将加法结果原地写回residual。
 
 每个算子分为两段式接口，必须先调用“aclnnInplaceMatmulAllReduceAddRmsNormGetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnInplaceMatmulAllReduceAddRmsNorm”接口执行计算。
 
@@ -104,7 +104,7 @@ aclnnStatus aclnnInplaceMatmulAllReduceAddRmsNorm(
         <tr>
           <td>x1</td>
           <td>输入</td>
-          <td>MatMul计算的左矩阵，即计算公式中的x1，同时也是输出，即公式中的y。</td>
+          <td>MatMul计算的左矩阵，即计算公式中的x1。</td>
           <td><ul><li>支持空Tensor。</li><li>与x2的数据类型保持一致。</li><li>当前版本仅支持二维或者三维输入。</li></ul></td>
           <td>FLOAT16、BFLOAT16</td>
           <td>ND</td>
@@ -135,7 +135,7 @@ aclnnStatus aclnnInplaceMatmulAllReduceAddRmsNorm(
           <td>residual</td>
           <td>输入</td>
           <td>AddRmsNorm融合算子的残差输入，即计算公式中的residual。</td>
-          <td>inplace场景将residual作为y的输出地址。当前版本仅支持三维输入。</td>
+          <td>加法结果原地写回residual。当前版本仅支持三维输入。</td>
           <td>FLOAT16、BFLOAT16</td>
           <td>ND</td>
           <td>3</td>
@@ -208,7 +208,7 @@ aclnnStatus aclnnInplaceMatmulAllReduceAddRmsNorm(
           <td><ul><li>不支持空Tensor。</li><li>数据类型同residual输入。</li></ul></td>
           <td>FLOAT16、BFLOAT16</td>
           <td>ND</td>
-          <td>2</td>
+          <td>3</td>
           <td>√</td>
         </tr>
         <tr>
@@ -317,8 +317,8 @@ aclnnStatus aclnnInplaceMatmulAllReduceAddRmsNorm(
 - 输入x1可为二维或者三维，其shape为(b, s, k)或者(m, k)。x2必须是二维，其shape为(k, n)，轴满足mm算子入参要求，k轴相等。bias若非空，bias为一维，其shape为(n)。
 - b*s、m、k、n的值均不得超过2147483647(INT32_MAX)。
 - 输入residual必须是三维，其shape为(b, s, n)，当x1为二维时，residual的(b*s)等于x1的m。输入gamma必须是一维，其shape为(n)。
-- 输出y和normOut的shape和数据类型同residual，其shape为(b, s, n)。
-- x1、x2、bias、residual、gamma、y、normOut计算输入的数据类型要一致。
+- normOut的shape和数据类型与输入residual一致，shape为(b, s, n)。公式中的加法结果y原地写回residual。
+- x1、x2、bias、residual、gamma和normOut的数据类型必须一致。
 - 只支持x2矩阵转置/不转置，x1矩阵支持不转置场景。
 - 支持1、2、4、8卡，并且仅支持HCCS链路all mesh组网。
 - 支持(b*s)、n为0的空Tensor，不支持k为0的空Tensor。
@@ -409,21 +409,18 @@ int launchOneThreadMatmulAllReduceAddRmsNorm(Args &args) {
     std::vector<int64_t> biasShape = {128};
     std::vector<int64_t> residualShape = {1, 32, 128};
     std::vector<int64_t> gammaShape = {128};
-    std::vector<int64_t> yShape = {1, 32, 128};
     std::vector<int64_t> normOutShape = {1, 32, 128};
     void *x1DeviceAddr = nullptr;
     void *x2DeviceAddr = nullptr;
     void *biasDeviceAddr = nullptr;
     void *residualDeviceAddr = nullptr;
     void *gammaDeviceAddr = nullptr;
-    void *yDeviceAddr = nullptr;
     void *normOutDeviceAddr = nullptr;
     aclTensor *x1 = nullptr;
     aclTensor *x2 = nullptr;
     aclTensor *bias = nullptr;
     aclTensor *residual = nullptr;
     aclTensor *gamma = nullptr;
-    aclTensor *y = nullptr;
     aclTensor *normOut = nullptr;
 
     int64_t commTurn = 0;
@@ -438,14 +435,12 @@ int launchOneThreadMatmulAllReduceAddRmsNorm(Args &args) {
     long long biasShapeSize = GetShapeSize(biasShape);
     long long residualShapeSize = GetShapeSize(residualShape);
     long long gammaShapeSize = GetShapeSize(gammaShape);
-    long long yShapeSize = GetShapeSize(yShape);
     long long normOutShapeSize = GetShapeSize(normOutShape);
     std::vector<int16_t> x1HostData(x1ShapeSize, 1);
     std::vector<int16_t> x2HostData(x2ShapeSize, 1);
     std::vector<int16_t> biasHostData(biasShapeSize, 1);
     std::vector<int16_t> residualHostData(residualShapeSize, 1);
     std::vector<int16_t> gammaHostData(gammaShapeSize, 1);
-    std::vector<int16_t> yHostData(yShapeSize, 0);
     std::vector<int16_t> normOutHostData(normOutShapeSize, 0);
     // 创建tensor
     ret = CreateAclTensor(x1HostData, x1Shape, &x1DeviceAddr, aclDataType::ACL_FLOAT16, &x1);
@@ -457,8 +452,6 @@ int launchOneThreadMatmulAllReduceAddRmsNorm(Args &args) {
     ret = CreateAclTensor(residualHostData, residualShape, &residualDeviceAddr, aclDataType::ACL_FLOAT16, &residual);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(gammaHostData, gammaShape, &gammaDeviceAddr, aclDataType::ACL_FLOAT16, &gamma);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
-    ret = CreateAclTensor(yHostData, yShape, &yDeviceAddr, aclDataType::ACL_FLOAT16, &y);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(normOutHostData, normOutShape, &normOutDeviceAddr, aclDataType::ACL_FLOAT16, &normOut);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
@@ -498,9 +491,6 @@ int launchOneThreadMatmulAllReduceAddRmsNorm(Args &args) {
     if (gamma != nullptr) {
         aclDestroyTensor(gamma);
     }
-    if (y != nullptr) {
-        aclDestroyTensor(y);
-    }
     if (normOut != nullptr) {
         aclDestroyTensor(normOut);
     }
@@ -518,9 +508,6 @@ int launchOneThreadMatmulAllReduceAddRmsNorm(Args &args) {
     }
     if (gammaDeviceAddr != nullptr) {
         aclrtFree(gammaDeviceAddr);
-    }
-    if (yDeviceAddr != nullptr) {
-        aclrtFree(yDeviceAddr);
     }
     if (normOutDeviceAddr != nullptr) {
         aclrtFree(normOutDeviceAddr);
