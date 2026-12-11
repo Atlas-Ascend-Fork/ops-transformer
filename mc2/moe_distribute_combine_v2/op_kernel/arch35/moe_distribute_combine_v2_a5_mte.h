@@ -1518,7 +1518,8 @@ __aicore__ inline void MoeDistributeCombineV2A5Mte<A5MteCombineTypeFunc>::CalCon
     DataCopyExtParams expandXCopyParams{1U, static_cast<uint32_t>(hExpandXTypeSize_), 0U, 0U, 0U};
 
     // 使用moeMainSumQueue_分配缓冲区来存储alpha1对应的权重矩阵Wc
-    DataCopyPad(weightLocal, constExpertAlphaGM[const_expert_idx * axisH_], expandXCopyParams, copyPadExtParams);
+    DataCopyPad(weightLocal, constExpertAlphaGM[static_cast<uint64_t>(const_expert_idx) * axisH_], expandXCopyParams,
+                copyPadExtParams);
     moeMainSumQueue_.EnQue(weightLocal);
     weightLocal = moeMainSumQueue_.DeQue<ExpandXType>();
     Cast(weightFloatLocal, weightLocal, AscendC::RoundMode::CAST_NONE, axisH_);
@@ -1580,7 +1581,8 @@ __aicore__ inline void MoeDistributeCombineV2A5Mte<A5MteCombineTypeFunc>::AddCon
     // 使用moeMainSumQueue_分配缓冲区来存储常量专家向量v
     LocalTensor<float> constVFloatLocal = mulBuf_.Get<float>();
     LocalTensor<ExpandXType> const_v_ub = moeMainSumQueue_.AllocTensor<ExpandXType>();
-    DataCopyPad(const_v_ub, constExpertVGM_[const_expert_idx * axisH_], expandXCopyParams, copyPadExtParams);
+    DataCopyPad(const_v_ub, constExpertVGM_[static_cast<uint64_t>(const_expert_idx) * axisH_], expandXCopyParams,
+                copyPadExtParams);
     moeMainSumQueue_.EnQue(const_v_ub);
     const_v_ub = moeMainSumQueue_.DeQue<ExpandXType>();
 
