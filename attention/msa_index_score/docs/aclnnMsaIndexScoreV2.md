@@ -1,7 +1,5 @@
 # aclnnMsaIndexScoreV2
 
-[📄 查看源码](https://atomgit.com/cann/ops-transformer/tree/master/attention/msa_index_score)
-
 ## 产品支持情况
 
 <!-- npu="950" id1 -->
@@ -49,16 +47,16 @@
 
 - **参数介绍**：
 
-    > - B（Batch Size）表示输入样本批量大小
-    > - S（Sequence Length）表示序列长度，$S1$为query侧、$S2$为key侧
-    > - T表示所有Batch序列长度累加和，$T1$为query侧、$T2$为key侧
-    > - N（Head Num）表示头数，$N1$为query侧、$N2$为key侧
-    > - D（Head Dim）表示单个注意力头维度
-    > - PageAttention 中 $block\_num$ 为物理页数，$block\_size$ 为每个物理页所存储的 key 行数，$MB$ 为每条请求的页表宽度。压缩时 key 的 $S2$、$T2$ 和物理页长按存储行计，传入的 KV 有效长度按原始 token 计。
+  - B（Batch Size）表示输入样本批量大小
+  - S（Sequence Length）表示序列长度，$S1$为query侧、$S2$为key侧
+  - T表示所有Batch序列长度累加和，$T1$为query侧、$T2$为key侧
+  - N（Head Num）表示头数，$N1$为query侧、$N2$为key侧
+  - D（Head Dim）表示单个注意力头维度
+  - PageAttention 中 $block\_num$ 为物理页数，$block\_size$ 为每个物理页所存储的 key 行数，$MB$ 为每条请求的页表宽度。压缩时 key 的 $S2$、$T2$ 和物理页长按存储行计，传入的 KV 有效长度按原始 token 计。
 
 ## 函数原型
 
-每个算子分为[两段式接口](https://atomgit.com/cann/ops-transformer/blob/master/docs/zh/context/two_phase_api.md)，必须先调用`aclnnMsaIndexScoreV2GetWorkspaceSize`接口获取入参并计算所需workspace大小，再调用`aclnnMsaIndexScoreV2`接口执行计算。
+每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用`aclnnMsaIndexScoreV2GetWorkspaceSize`接口获取入参并计算所需workspace大小，再调用`aclnnMsaIndexScoreV2`接口执行计算。
 
 ACLNN 为 C 接口，调用时须为原型中的每个形参提供实参。下文允许省略的张量须显式传入 `nullptr`，布局和数值属性须显式传入支持的取值。
 
@@ -489,20 +487,21 @@ aclnnStatus aclnnMsaIndexScoreV2(
 
 <!-- npu="A3, 910b" id8 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
-    - query 和 key 支持 BFLOAT16、FLOAT16，以及同型 INT8 的 A8C8。
-    - `layoutQueryOptional`：仅支持`"TND"`。
-    - `poolBlockSize` 只支持 128，BBND / BNBD 的物理页长只支持 128 行。`compressFactor` 只支持 1，`returnChoice` 支持 0、1、2。
+  - query 和 key 支持 BFLOAT16、FLOAT16，以及同型 INT8 的 A8C8。
+  - `layoutQueryOptional`：仅支持`"TND"`。
+  - `poolBlockSize` 只支持 128，BBND / BNBD 的物理页长只支持 128 行。`compressFactor` 只支持 1，`returnChoice` 支持 0、1、2。
 <!-- end id8 -->
 <!-- npu="950" id9 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
-    - 扩展支持同型 FLOAT8_E5M2、FLOAT8_E4M3FN，以及配有 E8M0 缩放系数的 MXFP4×MXFP4（FLOAT4_E2M1）。
-    - 块长 16 只支持 FLOAT16、BFLOAT16、FLOAT8_E5M2、FLOAT8_E4M3FN 和 MXFP4×MXFP4。BBND / BNBD 支持 16 行或 128 行物理页，且压缩时另支持 $128/c$ 行。
-    - 块长 128 的 TopK 模式支持 FLOAT16、BFLOAT16、FLOAT8_E5M2、FLOAT8_E4M3FN 和 MXFP4×MXFP4。
+  - 扩展支持同型 FLOAT8_E5M2、FLOAT8_E4M3FN，以及配有 E8M0 缩放系数的 MXFP4×MXFP4（FLOAT4_E2M1）。
+  - 块长 16 只支持 FLOAT16、BFLOAT16、FLOAT8_E5M2、FLOAT8_E4M3FN 和 MXFP4×MXFP4。BBND / BNBD 支持 16 行或 128 行物理页，且压缩时另支持 $128/c$ 行。
+  - 块长 128 的 TopK 模式支持 FLOAT16、BFLOAT16、FLOAT8_E5M2、FLOAT8_E4M3FN 和 MXFP4×MXFP4。
 <!-- end id9 -->
 
 ## 调用示例
 
 以下示例使用 TND query、BBND key、块长 128，输出完整 score。其他布局的 shape 见示例末尾。含 TND、BNBD 的验证代码见 [test_aclnn_msa_index_score_v2.cpp](../examples/test_aclnn_msa_index_score_v2.cpp)。
+
 ```cpp
 #include <iostream>
 #include <vector>
@@ -858,6 +857,7 @@ int main() {
 ```
 
 TND/BNBD与上面BBND示例的差异如下：
+
 ```cpp
 // BNBD PageAttention：layoutKey="BNBD"，key 为 [block_num, N2, page_size, D]
 char layoutKeyBnbd[] = "BNBD";

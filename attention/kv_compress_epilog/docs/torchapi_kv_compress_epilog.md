@@ -93,7 +93,7 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
         <td>quant_group_size</td>
         <td>int</td>
         <td>可选</td>
-        <td>量化分组大小，默认值64，quant_mode=0/1时内核固定按64处理；quant_mode=2时仅支持16/32/64，且要求(d-64) % quant_group_size == 0；<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上quant_mode=1时必须为64。</td>
+        <td>量化分组大小，默认值64，quant_mode=0/1时内核固定按64处理；quant_mode=2时仅支持16/32/64，且要求(d-64) % quant_group_size == 0。</td>
         <td>int</td>
         <td>-</td>
     </tr>
@@ -106,7 +106,7 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
                 <li><code>"fp8_bf16"</code>（内部0）：per-group FP8 量化，组大小由quant_group_size决定（内核固定按64），每组一个 <b>bf16</b> scale。</li>
                 <li><code>"fp8_e8m0"</code>（内部1）：per-group FP8 量化，每组一个 <b>e8m0</b>（2 的幂指数） scale，即MX-FP8 微缩放。</li>
                 <li><code>"hifloat8_fp4"</code>（内部2）：rope段（尾轴后64 列）HiFloat8 <b>静态</b>量化（乘x_scale后取HiFloat8）；nope段（前d-64 列）per-group <b>float4_E2M1 动态</b>量化（scale=组内amax/6，以bf16 写出）。</li>
-                <li><code>"int8_bf16"</code>（内部1，仅<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>承载）：nope段（前448 列，每64 元素一组共7 组）<b>INT8 对称动态</b>量化（scale=组内amax/127，以bf16 写出），rope段保留bf16 原始位型；要求d=512、headDim≥608，每token行定长608B。</li>
+                <li><code>"int8_bf16"</code>（内部1）：nope段（前448 列，每64 元素一组共7 组）<b>INT8 对称动态</b>量化（scale=组内amax/127，以bf16 写出），rope段保留bf16 原始位型；要求d=512、headDim≥608，每token行定长608B。</li>
                 <li><code>"nope_rope_fp8_bf16"</code>(内部3)：整行MXFP8量化（枚举 NOPE_ROPE_FP8_BF16=3，覆盖nope+rope全行，x为bf16），cache须为float8_e4m3fn/float8_e5m2，quant_group_size仅支持32，cache支持2D平铺/4D分页布局。</li>
                 <li><code>"nope_rope_fp4_bf16"</code>(内部4)：整行MXFP4 packed量化（枚举 NOPE_ROPE_FP4_BF16=4），cache须为uint8，quant_group_size支持16/32，cache支持2D平铺/4D分页布局（主场景group=16）。</li>
             </ul>
@@ -140,7 +140,7 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
 <!-- npu="A3,910b" id11 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
   - cache数据类型仅支持uint8。
-  - quant_mode=1时，x的最后一维d必须等于512。
+  - quant_mode仅支持1（int8_bf16，INT8量化）：x的最后一维d必须等于512、quant_group_size必须为64、headDim须≥608；round_scale、x_scale不生效，其他取值报错。
 <!-- end id11 -->
 
 ## 返回值说明

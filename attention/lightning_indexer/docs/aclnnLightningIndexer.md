@@ -427,14 +427,18 @@ aclnnStatus aclnnLightningIndexer(
 - blockSize取值为16的倍数，最大支持1024。
 - 参数query、key的数据类型应保持一致。
 - 参数weights不为`float32`时，参数query、key、weights的数据类型应保持一致。
+<!-- npu="950" id7 -->
 - Ascend 950PR&950DT系列产品：
   - query的N仅支持8、16、24、32、64。
   - 参数weights不支持`float32`类型。
   - 仅在layoutKeyOptional为PA_BSND时，key支持0轴非连续。
+<!-- end id7 -->
+<!-- npu="A3,910b" id8 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - query的N支持小于等于64。
   - key不支持非连续。
   - BSND布局下S1/S2序列长度不超过8M（8388608），超过时算子报错不支持。TND/PA布局下序列长度在host侧不可见，不做该校验。
+<!-- end id8 -->
 
 ## 调用示例
 

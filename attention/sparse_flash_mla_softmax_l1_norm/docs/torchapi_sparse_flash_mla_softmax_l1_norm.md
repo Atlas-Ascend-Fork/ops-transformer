@@ -199,9 +199,16 @@ Metadata字段布局：
     | S1、S2 | 支持泛化 | 支持S1、S2不等长。 |
     | N1 | 1~128 | num_heads_q必须能被num_heads_k整除。 |
     | N2 | 1 | 当前仅支持N2=1。 |
-    | D | A2/A3：256、512；A5：512 | q、k最后一维需保持一致。D=256仅由A2/A3原生实现支持。 |
+    | D | 256、512 | q、k最后一维需保持一致。D=256仅由A2/A3原生实现支持。 |
     | layout_q/k | BSND / TND，必须一致 | - |
     | cmp_ratio | 1~128 | - |
+
+<!-- npu="A3,910b" id7 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：D支持256、512。
+<!-- end id7 -->
+<!-- npu="950" id8 -->
+- <term>Ascend 950PR&950DT系列产品</term>：D支持512。
+<!-- end id8 -->
 
   - BSND场景：必传batch_size、max_seqlen_q和max_seqlen_k参数。
   - TND场景：必传cu_seqlens_q和cu_seqlens_k参数，batch_size可为None（通过cu_seqlens_q推导）。

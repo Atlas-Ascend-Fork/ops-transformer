@@ -144,5 +144,4 @@ torch.npu.synchronize()
 print(metadata.shape)  # (1024,)
 ```
 
-
 metadata与计算的完整配套调用见[QSLI调用示例](../../quant_sparse_lightning_indexer/docs/torchapi_quant_sparse_lightning_indexer.md#调用示例)。

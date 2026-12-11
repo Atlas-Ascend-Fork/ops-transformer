@@ -23,7 +23,10 @@
 
 ## 功能说明
 
-- **接口功能**：计算`SparseFlashMla`训练场景下注意力的反向输出，支持Sliding Window Attention、Compressed Attention、Sparse Compressed Attention，以及Atlas A2系列产品、Atlas A3系列产品上对 `ori_kv` 的 Topk 稀疏。
+- **接口功能**：计算`SparseFlashMla`训练场景下注意力的反向输出，支持Sliding Window Attention、Compressed Attention、Sparse Compressed Attention。
+   <!-- npu="A3,910b" id14 -->
+   - 以及Atlas A2系列产品、Atlas A3系列产品上对 `ori_kv` 的 Topk 稀疏。
+   <!-- end id14 -->
 
 - **计算公式**：
 
@@ -253,7 +256,6 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>稀疏场景下选择的oriKvOptional中权重较高的注意力索引。</td>
             <td>
             <ul>
-                <li><term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：oriMaskMode=0时支持对 oriKvOptional 做 Topk 稀疏计算。此时必须传入 oriTopkLengthOptional，且 cmpKvOptional、cmpSparseIndicesOptional、cmpTopkLengthOptional、cmpResidualKvOptional 为空，dOriKvOutOptional 与 oriKvOptional 同 shape。</li>
                 <li>SWA、CFA、SCFA场景不使用该参数，需传空。</li>
             </ul>
             </td>
@@ -598,7 +600,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>输出</td>
             <td>表示query与oriKvOptional计算得出的softmax L1Norm结果，公式为reduceG(softmax)/G。</td>
             <td>
-            若存在oriSparseIndicesOptional且不是Atlas A2系列产品、Atlas A3系列产品的ori sparse路径，则该输出不为空；其他场景下该参数输出为空。Atlas A2/A3 ori sparse 不产出该输出，需传空。
+            若存在oriSparseIndicesOptional且不是ori sparse路径，则该输出不为空；其他场景下该参数输出为空。
             </td>
             <td>FLOAT32</td>
             <td>ND</td>
@@ -621,6 +623,12 @@ aclnnStatus aclnnSparseFlashMlaGrad(
         </tr>
         </tbody>
     </table>
+
+    <!-- npu="A3,910b" id15 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+      - oriSparseIndicesOptional在oriMaskMode=0时支持对 oriKvOptional 做 Topk 稀疏计算，此时必须传入 oriTopkLengthOptional，且 cmpKvOptional、cmpSparseIndicesOptional、cmpTopkLengthOptional、cmpResidualKvOptional 为空，dOriKvOutOptional 与 oriKvOptional 同 shape。
+      - oriSoftmaxL1NormOptional不产出，需传空。
+    <!-- end id15 -->
 
     <!-- npu="A3,910b" id7 -->
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：暂不支持cmpTopkLengthOptional、metadataOptional字段。

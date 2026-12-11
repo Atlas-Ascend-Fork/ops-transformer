@@ -30,7 +30,7 @@
   - **CSA（Compressed Sparse Attention）**：同时传入`ori_kv`、`cmp_kv`和`cmp_sparse_indices`，对原始KV窗口和topK选择出的压缩KV共同做注意力。
   - **HCA（Heavily Compressed Attention）**：同时传入`ori_kv`和`cmp_kv`，对原始KV窗口和连续压缩KV段共同做注意力。
 
-  <!-- npu="A3,910b" id10 -->
+  <!-- npu="950,A3,910b" id10 -->
   <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：支持TurboQuant TQ4，通过原有量化模式参数`quant_mode=3`启用，仅支持CSA路径。DeepSeek V4框架当前仅对C4压缩KV启用此能力。
 
   <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>新增支持INT8 CSA场景，详见[INT8 CSA使用说明](#int8-csa使用说明)。原有`quant_mode=1/2`的FP8记录说明适用于<term>Ascend 950PR&950DT系列产品</term>，新增INT8场景的类型组合和存储协议以该小节为准。

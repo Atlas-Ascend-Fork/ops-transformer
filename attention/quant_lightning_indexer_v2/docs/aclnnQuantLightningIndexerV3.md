@@ -602,7 +602,9 @@ aclnnStatus aclnnQuantLightningIndexerV3(
 - block_size取值为16的倍数，最大支持1024。
 - 当传入的参数layoutQOptional为TND时，必须传入cuSeqlensQOptional，如果也传入sequsedQOptional，应保证由sequsedQOptional传入的各个batch的q长度不超过根据cuSeqlensQOptional计算出的各个batch的q序列长度。当某个batch由sequsedQOptional传入的q序列长度seqlen1小于由cuSeqlensQOptional计算出的q长度seqlen2时，会启用TND Padding功能，将该batch的seqlen2与seqlen1差值部分的q输出的sparseIndicesOut和sparseValuesOut全部置为无效值。部分长序列场景下，如果需要填充的无效数据过多，由于硬件限制可能会导致aicore执行超时，可以通过(seqlen2 - seqlen1) * topk来计算需要填充的数据量，建议将这个数据量控制在4亿以内。
 - 确定性说明： aclnnQuantLightningIndexerV3默认确定性实现。
+<!-- npu="A3" id7 -->
 - Batch一致性说明： <term>Atlas A3系列产品</term>默认支持Batch一致性。
+<!-- end id7 -->
 
 - DCP：cpWorld>1时启用；cpRank范围[0, cpWorld)，cpKvCacheInterleaveSize>=1；causalSeqlensKvGlobalOptional必传（INT32，shape (B,)），returnValue必须为1，candidateTopkBlocks/candidateBlockSize必须为(-1, -1)，outputIdxOffsetOptional必须为nullptr。
 - DCP与candidate互斥；cpWorld<=1时必须传causalSeqlensKvGlobalOptional=nullptr、cpRank=0、cpKvCacheInterleaveSize=1。

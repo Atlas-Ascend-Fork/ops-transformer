@@ -315,8 +315,8 @@ aclnnStatus aclnnScatterPaCache(
   - num_blocks：keyCache中预分配的块总数，用于存储所有序列的key数据，取值为正整数。
   - block_size：每个缓存块包含的token数量，取值为正整数。
 - 输入值域限制（以下公式中的求和均覆盖所有batch和head对应的元素）：
-  - 场景二：seqLensOptional和compressLensOptional里面的每个元素值必须满足公式：reduceSum(seqLensOptional[i] - compressLensOptional[i] + 1) <= num_blocks * block_size，且每个写入区间需满足：slotMapping[b][h] >= 0，slotMapping[b][h] + seqLensOptional[b] - compressLensOptional[b][h] + 1 <= num_blocks * block_size。
-  - 场景三：compressLensOptional里面的每个元素值必须满足公式：reduceSum(compressLensOptional[i]) <= num_blocks * block_size，且每个写入区间需满足：slotMapping[b][h] >= 0，slotMapping[b][h] + compressLensOptional[b * num_head + h] <= num_blocks * block_size。
+  - 场景二：seqLensOptional和compressLensOptional里面的每个元素值必须满足公式：reduceSum(seqLensOptional[i] - compressLensOptional[i] + 1) <= num_blocks \* block_size，且每个写入区间需满足：slotMapping[b][h] >= 0，slotMapping[b][h] + seqLensOptional[b] - compressLensOptional[b][h] + 1 <= num_blocks * block_size。
+  - 场景三：compressLensOptional里面的每个元素值必须满足公式：reduceSum(compressLensOptional[i]) <= num_blocks \* block_size，且每个写入区间需满足：slotMapping[b][h] >= 0，slotMapping[b][h] + compressLensOptional[b \* num_head + h] <= num_blocks * block_size。
 
 ## 调用示例
 

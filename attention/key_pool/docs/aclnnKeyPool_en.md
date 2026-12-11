@@ -764,4 +764,4 @@ bash build.sh --run_example key_pool eager cust \
 ```
 
 - [Complete A2/A3 Example](../examples/test_aclnn_key_pool.cpp)
-- [Complete A5 Example](../examples/arch35/test_aclnn_key_pool.cpp)
+- [Complete Ascend 950PR&950DT products Example](../examples/arch35/test_aclnn_key_pool.cpp)

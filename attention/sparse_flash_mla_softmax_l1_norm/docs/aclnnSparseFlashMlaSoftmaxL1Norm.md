@@ -509,7 +509,7 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
         </tr>
         <tr>
             <td>D</td>
-            <td>A2/A3：256、512；A5：512</td>
+            <td>256、512</td>
             <td>D=256仅由A2/A3原生实现支持。</td>
         </tr>
         <tr>
@@ -519,6 +519,13 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
         </tr>
         </tbody>
     </table>
+
+<!-- npu="A3,910b" id7 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：D支持256、512。
+<!-- end id7 -->
+<!-- npu="950" id8 -->
+- <term>Ascend 950PR&950DT系列产品</term>：D支持512。
+<!-- end id8 -->
 
 ## 调用示例
 

@@ -752,12 +752,12 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
       </tr>
   </table>
 
-<!-- npu="A3,910b" id4 -->
+<!-- npu="A3,910b" id7 -->
 - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>:
   - tokenX, weightDq, weightUqQr, weightDkvKr, kvCacheRef, queryOut, and queryNormOutOptional do not support the FLOAT8_E4M3FN or HIFLOAT8 data types.
   - dequantScaleXOptional, dequantScaleWDqOptional, dequantScaleWUqQrOptional, dequantScaleWDkvKrOptional, and dequantScaleQNormOutOptional do not support the FLOAT8_E8M0 data type.
 
-<!-- end id4 -->
+<!-- end id7 -->
 - **Return Value**
 
   aclnnStatus: return status code. For details, see [aclnn Return Codes](../../../docs/en/context/aclnn_return_code.md).
@@ -949,12 +949,12 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
     </tbody>
   </table>
 
-<!-- npu="A3,910b" id5 -->
+<!-- npu="A3,910b" id8 -->
   - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: Dr=0 is supported, but only when weightQuantMode=2 and kvCacheQuantMode=3; in other scenarios, Dr is fixed at 64.
-<!-- end id5 -->
-<!-- npu="950" id6 -->
+<!-- end id8 -->
+<!-- npu="950" id9 -->
   - <term>Ascend 950PR&950DT products</term>: Dr=0 is not supported, and Dr is fixed at 64.
-<!-- end id6 -->
+<!-- end id9 -->
 </details>
 
   <details>

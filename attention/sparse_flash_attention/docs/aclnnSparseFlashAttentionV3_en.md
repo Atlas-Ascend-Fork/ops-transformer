@@ -2,7 +2,7 @@
 
 <!-- md-trans-meta sourceCommit=unknown translatedAt=2026-12-03T09:43:18.405Z -->
 
-[View Source](https://gitcode.com/cann/ops-transformer/tree/master/attention/sparse_flash_attention)
+[View Source](https://gitcode.com/cann/ops-transformer/tree/9.3.0/attention/sparse_flash_attention)
 
 ## Applicable Products
 
@@ -43,7 +43,7 @@ Where $\tilde{K},\tilde{V}$ are the Key and Value of higher importance obtained 
 
 ## Function Prototype
 
-Each operator uses a [two-phase API](https://gitcode.com/cann/ops-transformer/blob/master/docs/en/context/two_phase_api.md). Call "aclnnSparseFlashAttentionV3GetWorkspaceSize" first to obtain the workspace size required for the computation and the executor that contains the computation flow of the operator, and then call "aclnnSparseFlashAttentionV3" to perform the computation.
+Each operator uses a [two-phase API](https://gitcode.com/cann/ops-transformer/blob/9.3.0/docs/en/context/two_phase_api.md). Call "aclnnSparseFlashAttentionV3GetWorkspaceSize" first to obtain the workspace size required for the computation and the executor that contains the computation flow of the operator, and then call "aclnnSparseFlashAttentionV3" to perform the computation.
 
 ```cpp
 aclnnStatus aclnnSparseFlashAttentionV3GetWorkspaceSize(
@@ -124,7 +124,7 @@ aclnnStatus aclnnSparseFlashAttentionV3(
 
 - **Return value:**
 
-  aclnnStatus: return status code. For details, see [aclnn Return Codes](https://gitcode.com/cann/ops-transformer/blob/master/docs/en/context/aclnn_return_code.md).
+  aclnnStatus: return status code. For details, see [aclnn Return Codes](https://gitcode.com/cann/ops-transformer/blob/9.3.0/docs/en/context/aclnn_return_code.md).
 
   The first-phase API verifies the layout, type, and shape of the inputs. Device data content such as the prefix sum whose first element is 0, non-decreasing and with the last element matching the input T axis, and the actual value being non-negative and not exceeding the length of the corresponding cu interval is guaranteed by the caller. The valid tokens of a TND storage segment are located in the prefix, and the output at the tail padding position is not treated as a valid result.
 
@@ -169,7 +169,7 @@ aclnnStatus aclnnSparseFlashAttentionV3(
 
 - **Return value:**
 
-  aclnnStatus: return status code. For details, see [aclnn Return Codes](https://gitcode.com/cann/ops-transformer/blob/master/docs/en/context/aclnn_return_code.md).
+  aclnnStatus: return status code. For details, see [aclnn Return Codes](https://gitcode.com/cann/ops-transformer/blob/9.3.0/docs/en/context/aclnn_return_code.md).
 
 ## Constraints
 
@@ -218,7 +218,7 @@ aclnnStatus aclnnSparseFlashAttentionV3(
 
 ## Example
 
-The following sample code is for reference only. For details about the compilation and execution procedure, see [Compile and Run Samples](https://gitcode.com/cann/ops-transformer/blob/master/docs/en/context/compile_and_run_sample.md).
+The following sample code is for reference only. For details about the compilation and execution procedure, see [Compile and Run Samples](https://gitcode.com/cann/ops-transformer/blob/9.3.0/docs/en/context/compile_and_run_sample.md).
 
 ```cpp
 /*!

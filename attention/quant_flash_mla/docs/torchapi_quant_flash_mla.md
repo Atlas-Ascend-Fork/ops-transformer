@@ -36,6 +36,7 @@
 
   其中Q的量化参数`q_descale`数据类型为FP32，shape取决于`layout_q`；K的量化参数`k_descale`为per-tensor静态量化，shape为(1,)，数据类型为FP32。
 
+  <!-- npu="A3,910b" id8 -->
   Atlas A2系列产品/Atlas A3系列产品仅支持 **int8全量化** 场景，量化形式与A5不同：
 
   - **Q**：per-token-head 动态量化，数据类型为 int8（nope 维度 D=512）；
@@ -43,6 +44,7 @@
   - **Q_rope / K_rope**：rope与nope分离输入（`q_rope`/`k_rope` 必传），数据类型为 bfloat16，D=64；
   - **KV descale**：由 `k_descale` 承载（K/V 反量化 scale 统一），per-tensor 静态量化，shape 为 (1,)，数据类型为 FP32；
   - **输出 attn_out**：数据类型为 bfloat16。
+<!-- end id8 -->
 
   `quant_flash_mla_metadata`是`quant_flash_mla`的元数据生成接口，用于在主算子执行前生成metadata。metadata记录AICore/AIVCore的任务切分结果，主算子传入该metadata以优化调度。典型调用流程如下：
 
@@ -85,7 +87,6 @@
 > [!NOTE]
 >
 > Q、K、V数据排布格式支持从多种维度解读，其中B（Batch）表示输入样本批量大小batch_size、S（Seq-Length）表示输入样本序列长度、H（Hidden-Size）表示隐藏层的大小、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸headdim，且满足D=H/N、Q_T表示所有query Batch输入样本序列长度的累加和，KV_T表示所有K、V Batch输入样本序列长度的累加和。Q_S表示输入q tensor的序列长度，Q_N表示输入q tensor的头数，KV_S表示输入k/v tensor的序列长度，KV_N表示输入k/v tensor的头数。
-
 > [!NOTE]
  >
  > MLA中K与V复用同一份数据（KV复用/KV共享），因此主算子`quant_flash_mla`的输入中只有`k_cache`，不单独接收`v_cache`。算子内部基于这份共用的KV cache同时完成Key与Value的计算，无需（也不支持）额外传入V。对应的量化参数仅需提供K的`k_descale`（per-tensor静态量化，shape为(1,)）。
@@ -204,7 +205,7 @@ cann_ops_transformer.quant_flash_mla(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度 | 非连续Tensor |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| q | Tensor | 必选 | 公式中的Q | float8_e4m3fn/hifloat8/int8 | ND | <ul><li>(B, Q_S, Q_N, D)</li><li>(B, Q_N, Q_S, D)</li><li>(Q_T, Q_N, D)</li><li>(B, Q_S, Q_N * 512)</li><li>(Q_T, Q_N * 512)</li></ul> | × |
+| q | Tensor | 必选 | 公式中的Q | float8_e4m3fn/hifloat8/int8 | ND | <ul><li>(B, Q_S, Q_N, D)</li><li>(B, Q_N, Q_S, D)</li><li>(Q_T, Q_N, D)</li><li>(B, Q_S, Q_N \* 512)</li><li>(Q_T, Q_N \* 512)</li></ul> | × |
 | k_cache | Tensor | 必选 | 公式中的K（KV cache）。仅PA场景支持非连续tensor，详细约束见<a href="#Paged Attention参数组">Paged Attention参数组</a>特性交叉校验 | float8_e4m3fn/hifloat8/int8 | ND | <ul><li>(Bn, Bs, KV_N, D)</li><li>(Bn, KV_N, Bs, D)</li><li>(Bn, KV_N, D/32, Bs, 32)</li><li>(Bn, 1, D/32, Bs, 32)</li></ul> | √ |
 | q_descale | Tensor | 必选 | q的反量化scale，per-token-head动态量化 | float32 | ND | <ul><li>(B, Q_S, Q_N)</li><li>(B, Q_N, Q_S)</li><li>(Q_T, Q_N)</li></ul> | × |
 | k_descale | Tensor | 必选 | k/v的反量化scale（K/V统一），per-tensor静态量化 | float32 | ND | (1,) | × |
@@ -248,7 +249,9 @@ cann_ops_transformer.quant_flash_mla(
 - quant_flash_mla_metadata和quant_flash_mla的入参在调用时应该保持一致。由于算子分为两个接口分段调用，算子无法自行校验，正确性需要由客户自行保证。若接口传入参数不一致，会发生未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
 - 该接口仅支持Paged Attention（PA）场景，不传入block_table将被拦截。
 - 当 layout_q 不为 TND 且未传入 seqused_q 时，max_seqlen_q 必须等于 q 张量 shape 中 S 维的长度。
+<!-- npu="A3,910b" id7 -->
 - （Atlas A2系列产品/Atlas A3系列产品）约束：
+<!-- end id7 -->
   - q/k_cache 数据类型必须为 int8，q_rope/k_rope 必传且为 bfloat16，q_descale/k_descale 为 float32（KV descale 统一由 k_descale 承载）；
   - layout_q 仅支持 BSH/TND，layout_kv 仅支持 PA_NZ，layout_out 仅支持 BSH/TND；
   - q/k_cache 的 head_dim 为 512（nope），rope 维度为 64，通过 q_rope/k_rope 分离传入；
@@ -620,7 +623,7 @@ mask_mode参数解释
             <td rowspan="4">无</td>
             <td>
                 <ul>
-                    <li>当layout_q不为TND时，seqused_q与max_seqlen_q至少传入其中一个（Atlas A2系列产品/Atlas A3系列产品下例外：必须传入max_seqlen_q且取值[1,32]，seqused_q可选、不可替代）</li>
+                    <li>当layout_q不为TND时，seqused_q与max_seqlen_q至少传入其中一个</li>
                 </ul>
             </td>
         </tr>
@@ -647,13 +650,12 @@ mask_mode参数解释
                 <ul>
                     <li>data_type支持int32</li>
                     <li>值需为-1，或[0,16]范围内的整数（传入时上限16对所有layout生效）</li>
-                    <li>Atlas A2系列产品/Atlas A3系列产品下（int8全量化）：layout_q为BSH时必须为[1,32]的整数，不允许-1；layout_q为TND时忽略该参数</li>
                     <li>默认值为-1</li>
                 </ul>
             </td>
             <td>
                 <ul>
-                    <li>当layout_q不为TND时与seqused_q至少传入其中一个（Atlas A2系列产品/Atlas A3系列产品下必须传入，取值[1,32]，seqused_q不可替代）</li>
+                    <li>当layout_q不为TND时与seqused_q至少传入其中一个</li>
                 </ul>
             </td>
         </tr>
@@ -671,6 +673,13 @@ mask_mode参数解释
     </tbody>
 </table>
 
+<!-- npu="A3,910b" id9 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：seqused_q当layout_q不为TND时，必须传入max_seqlen_q且取值[1,32]，seqused_q可选、不可替代。
+<!-- end id9 -->
+<!-- npu="A3,910b" id10 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：max_seqlen_q在int8全量化下，layout_q为BSH时必须为[1,32]的整数、不允许-1，layout_q为TND时忽略该参数。
+<!-- end id10 -->
+
 > [!NOTE]
 >
 > 算子不校验 `seqused_q` 中的最大值是否与 `max_seqlen_q` 一致。若同时传入这两个参数，用户需自行保证 `max(seqused_q) <= max_seqlen_q`。
@@ -681,7 +690,6 @@ mask_mode参数解释
 > 算子不校验 `seqused_q`与 `cu_seqlens_q`之间的对应关系。`layout_q` 为 `TND` 时，若同时传入 `seqused_q` 与 `cu_seqlens_q`，用户需自行保证每个 batch 的 `seqused_q` 不超过其在 `cu_seqlens_q` 上对应区间的长度，即 `seqused_q[i] <= cu_seqlens_q[i + 1] - cu_seqlens_q[i]`。
 >
 > 算子不校验 `cache_seqlens` 中的最大值是否与 `max_seqlen_kv` 一致，用户需自行保证 `max(cache_seqlens) <= max_seqlen_kv`。
-
 
 #### Paged Attention参数组 <a name="Paged Attention参数组"></a>
 

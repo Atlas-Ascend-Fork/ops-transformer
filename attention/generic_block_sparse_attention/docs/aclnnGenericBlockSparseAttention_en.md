@@ -1005,7 +1005,7 @@ The following quantization configurations are described by the Ascend 950PR&950D
   </tbody>
   </table>
 
-Ascend 950PR and 950DT support quantType=0, 4, 5, 6, and 8. Values 1–3 are reserved.
+Ascend 950PR products and 950DT support quantType=0, 4, 5, 6, and 8. Values 1–3 are reserved.
 
 <!-- npu="950,A3,910b" id18 -->
 ### `A8C8` (quantType=6)
@@ -1446,7 +1446,7 @@ int main()
 }
 ```
 
-## A8C4 on Ascend 950PR and 950DT (quantType=8)
+## A8C4 on Ascend 950PR products and 950DT (quantType=8)
 
 A8C4 requires a GQA group size of 1 to 32. The actual Q sequence length is at most 16 per batch item. For BSND and BNSD Q layouts, the Q tensor sequence axis is also limited to 16. PA_BBND, BSND, and TND KV layouts support up to five KV heads. This five-head limit does not apply to BNSD or PA_BNBD.
 
@@ -1481,7 +1481,7 @@ On Ascend950, A8C4 uses the same sparse-index capacity limit as the nonquantized
 
 <a name="a4c4quanttype4"></a>
 
-## A4C4 on Ascend 950PR and 950DT (quantType=4)
+## A4C4 on Ascend 950PR products and 950DT (quantType=4)
 
 A4C4 is the MXFP4 CX mode. Q/K/V use `FLOAT4_E2M1`; Q/K/P use groups of 32 elements, while V uses per-channel scales that remain constant across each complete effective sequence.
 Use `quantType=4` in Metadata and Attention with matching library versions. Mode 6 is exclusively MXFP8; OCP mode 3 remains unsupported.

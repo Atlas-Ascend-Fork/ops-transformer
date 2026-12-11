@@ -43,8 +43,12 @@
 
   当前支持的布局：
 
+    <!-- npu="950" id15 -->
     - qInputLayout: "TND"、"BNSD"；"BSND"仅<term>Ascend 950PR&950DT系列产品</term>支持
+    <!-- end id15 -->
+    <!-- npu="950" id16 -->
     - kvInputLayout: "TND"、"BNSD"；"BSND"仅<term>Ascend 950PR&950DT系列产品</term>支持
+    <!-- end id16 -->
 
 <!-- npu="950" id10 -->
 - **MXFP4/MXFP8特性说明(仅<term>Ascend 950PR&950DT系列产品</term>支持)**
@@ -381,7 +385,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>qInputLayout（char*）</td>
       <td>输入</td>
       <td>代表输入query的数据排布格式。</td>
-      <td>当前支持"TND"和"BNSD"；"BSND"仅<term>Ascend 950PR&950DT系列产品</term>支持，且qInputLayout与kvInputLayout需要保持一致。</td>
+      <td>qInputLayout：当前支持"TND"和"BNSD"，且qInputLayout与kvInputLayout需要保持一致。</td>
       <td>String</td>
       <td>-</td>
       <td>-</td>
@@ -391,7 +395,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>kvInputLayout（char*）</td>
       <td>输入</td>
       <td>代表输入key、value的数据排布格式。</td>
-      <td>当前支持"TND"和"BNSD"；"BSND"仅<term>Ascend 950PR&950DT系列产品</term>支持，且qInputLayout与kvInputLayout需要保持一致。</td>
+      <td>kvInputLayout：当前支持"TND"和"BNSD"，且qInputLayout与kvInputLayout需要保持一致。</td>
       <td>String</td>
       <td>-</td>
       <td>-</td>
@@ -580,6 +584,11 @@ aclnnStatus aclnnBlockSparseAttentionV3(
     </tr>
   </tbody>
   </table>
+
+<!-- npu="950" id18 -->
+- <term>Ascend 950PR&950DT系列产品</term>：qInputLayout/kvInputLayout支持"BSND"布局。
+<!-- end id18 -->
+
 - **返回值**
   aclnnStatus：
   返回状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
@@ -667,9 +676,13 @@ aclnnStatus aclnnBlockSparseAttentionV3(
 
   - aclnnBlockSparseAttentionV3默认确定性实现。
 - 该接口与PyTorch配合使用时，需要保证CANN相关包与PyTorch相关包的版本匹配。
+<!-- npu="950" id17 -->
 - qInputLayout和kvInputLayout当前仅支持相同的"TND"、"BNSD"或"BSND"布局；其中"BSND"仅<term>Ascend 950PR&950DT系列产品</term>支持。
+<!-- end id17 -->
 - 当前query、key、value的InputLayout必须保持一致。
+<!-- npu="950" id19 -->
 - 输入query、key、value的数据类型必须一致：非量化模式（quantMode=0）支持FLOAT16和BFLOAT16；quantMode=1/4支持FLOAT8_E4M3FN；quantMode=2/3支持FLOAT4_E2M1；quantMode=5支持HIFLOAT8。量化模式仅<term>Ascend 950PR&950DT系列产品</term>支持。
+<!-- end id19 -->
 - query、key、value的D轴当前仅支持配置为64或128。
 - blockShapeOptional如果传入，则必须包含两个元素[blockShapeX, blockShapeY]，且值必须大于0。blockShapeX/blockShapeY在不同产品上的倍数约束如下：
   <!-- npu="950" id7 -->
@@ -684,7 +697,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
 - actualSeqLengthsOptional与actualSeqLengthsKvOptional当前必须同时配置或同时不配置，仅配置其中之一的行为将被算子拦截。
 - blockTableOptional当前只支持传入nullptr，表示不开启PagedAttention特性。
 <!-- npu="950,A3,910b" id9 -->
-- innerPrecise必须为0或1或4，其中，<term>Ascend 950PR&950DT系列产品</term>在FLOAT16/BFLOAT16输入时支持配置为0或4，FP8/MXFP4/MXFP8量化（quantMode=1/2/3/4）时仅支持4，HIF8量化（quantMode=5）时仅支持0；<term>Atlas A2 训练系列产品/Atlas A2 推理系列产品</term>、<term>Atlas A3 训练系列产品/Atlas A3 推理系列产品</term>仅支持配置为0或1。
+- innerPrecise必须为0或1或4，其中，<term>Ascend 950PR&950DT系列产品</term>在FLOAT16/BFLOAT16输入时支持配置为0或4，FP8/MXFP4/MXFP8量化（quantMode=1/2/3/4）时仅支持4，HIF8量化（quantMode=5）时仅支持0；<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>仅支持配置为0或1。
 <!-- end id9 -->
 - softmaxLseFlag仅支持配置0或1，分别表示不开启/开启softmaxLse输出。
 - qSeqlen和kvSeqlen不需要被blockShape整除，支持非对齐场景，实际分块数通过向上取整计算。

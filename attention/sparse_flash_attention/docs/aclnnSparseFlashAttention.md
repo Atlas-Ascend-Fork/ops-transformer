@@ -524,17 +524,21 @@ aclnnStatus aclnnSparseFlashAttention(
 - 参数query中的D和key、value的D值相等为512。
 - queryRopeOptional与keyRopeOptional须成对为空指针或成对传入非空tensor：均为空指针时表示不使用rope，仅对512维nope部分做注意力计算；均传入非空tensor时Dr相等为64。不支持空tensor。
 - 参数query、key、value的数据类型必须保持一致。
+<!-- npu="950" id8 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
   - N1支持1~128。
   - 仅支持sparseBlockSizeOptional为1。
   - returnSoftmaxLse为True时，支持layoutKvOptional为PA_BSND。
   - 当layoutKvOptional为PA_BSND时，key、value和keyRopeOptional支持0轴非连续，非连续Tensor的每一维的stride均不能为0。不支持其他非连续。
+<!-- end id8 -->
+<!-- npu="A3,910b" id7 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - N1支持1~128。
   - sparseBlockSizeOptional支持[1,128]，且要求是2的幂次方，在PageAttention场景下要求sparseBlockSizeOptional整除blockSize。
   - 仅在layoutKvOptional为PA_BSND时，key、value和keyRopeOptional支持首轴非连续，其余轴必须连续。
   - A2/A3的PA_BSND场景下，key、value和传入的keyRopeOptional的首轴stride须为各自每个token元素数的整数倍，换算成token行数后的物理页间距必须一致且不小于逻辑页大小。
   - returnSoftmaxLse为True时，支持layoutKvOptional为PA_BSND，返回softmaxMax和softmaxSum；默认值仍为False。
+<!-- end id7 -->
 
 ## 调用示例
 

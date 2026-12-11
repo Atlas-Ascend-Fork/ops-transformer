@@ -2,8 +2,6 @@
 
 <!-- md-trans-meta sourceCommit=unknown translatedAt=2026-11-24T12:02:32.698Z pushedAt=2026-11-25T07:56:01.863Z nl=2 -->
 
-[📄 View Source Code](https://atomgit.com/cann/ops-transformer/tree/master/attention/msa_index_score)
-
 ## Applicable Products
 
 <!-- npu="950" id1 -->

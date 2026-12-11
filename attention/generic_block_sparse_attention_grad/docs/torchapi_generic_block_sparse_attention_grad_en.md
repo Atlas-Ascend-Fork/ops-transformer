@@ -270,12 +270,12 @@ Where:
 
 ## Constraints
 
-- Deterministic computation: defaults to non-deterministic. On Ascend 950 (A5 / arch35), deterministic mode can be enabled via the deterministic switch; when layoutSparsePattern=1, Q indices within a single KV block must be unique. arch22 is not supported yet.
+- Deterministic computation: defaults to non-deterministic. On Ascend 950PR&950DT products (arch35), deterministic mode can be enabled via the deterministic switch; when layoutSparsePattern=1, Q indices within a single KV block must be unique. arch22 is not supported yet.
 
 **`layout_sparse_pattern=1`:**
 
 - Requires `residual_block_mode=0` and `mask_mode=1`; `is_consistent_topk` supports False and True. You must first call `generic_block_sparse_attention_grad_metadata` to generate `metadata`; the `layout_sparse_pattern`, `residual_block_mode`, and `is_consistent_topk` of the two calls must be consistent.
-- Softmax LSE: TND is `(T1,N1,1)`, BNSD is `(B,N1,S1,1)`; for BSND, GSAG on A5 must be `(B,N1,S1,1)`, and GSAG on A2/A3 is `(B,S1,N1,1)`.
+- Softmax LSE: TND is `(T1,N1,1)`, BNSD is `(B,N1,S1,1)`; for BSND, GSAG on Ascend 950PR&950DT products must be `(B,N1,S1,1)`, and GSAG on A2/A3 is `(B,S1,N1,1)`.
 - `softmax_scale` must be a finite value representable in float32 (not NaN/Inf, and still finite after casting to float).
 - `max_seqlen_q`/`max_seqlen_kv` can be omitted and are inferred by the Torch extension; when explicitly passed, they must be ≥0, and must satisfy `J=ceilDiv(max_seqlen_kv, block_y)` and `maxS1≥max_seqlen_q`.
 

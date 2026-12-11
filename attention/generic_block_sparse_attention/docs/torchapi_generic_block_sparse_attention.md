@@ -160,7 +160,9 @@ cann_ops_transformer.generic_block_sparse_attention(
 
 > [!NOTE]
 >
+<!-- npu="950,A3,910b" id13 -->
 > 枚举可传 `IntEnum` 或对应整数。`quant_mode` 支持 0（非量化）、4（A4C4）、5（FP8）、6（A8C8）、7（<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8）和 8（FP8 Q 和 FP4 K/V）。4、5、6 和 8 适用于 <term>Ascend 950PR&950DT系列产品</term>。INT8 支持 `mask_mode=0/1`，要求 `softmax_precision=0`。各模式的详细条件见产品差异约束。
+<!-- end id13 -->
 
 ## layout_sparse_pattern 取值与sparse_block_idx/sparse_block_count的shape对应关系说明
 
@@ -273,12 +275,16 @@ cann_ops_transformer.generic_block_sparse_attention(
 
 ### 产品差异约束
 
+<!-- npu="950" id19 -->
 - <term>Ascend 950PR&950DT系列产品</term>的A4C4（quant_mode=4）：D=192/256，block_shape=[1,Y]，Y∈{4,8,16,32,64,128}，GQA分组大小1～16，mask_mode=0/1、residual_block_mode=0/1、softmax_precision=0。Q/K/V使用FLOAT4_E2M1，scale为E8M0，输出FP16/BF16，可选输出FP32 LSE。详见[A4C4接口约束](#a4c4quantmode4)。
+<!-- end id19 -->
+<!-- npu="950" id20 -->
 - <term>Ascend 950PR&950DT系列产品</term>上，Metadata 与主算子均设 `quant_mode=QuantMode.Q_FP8_PER_TENSOR_KV_FP4_PER_TOKEN_PER_GROUP`（8）。先调用 `generic_block_sparse_attention_metadata`，再将返回张量显式传给主算子的 `metadata` 参数。逻辑 D=128，`block_shape=[1,128]`，GQA 分组大小 1～32，`mask_mode=0`（非因果）或 `1`（因果），`softmax_precision=0`，`residual_block_mode=0`。显式指定 `attention_out_dtype` 为 float16 或 bfloat16，可选 LSE。
   - `max_seqlen_q` 和每个 batch 的实际 Q 序列长度均不超过 16。BSND 和 BNSD 的 Q 张量序列轴长度也不超过 16。KV 布局为 PA_BBND、BSND 或 TND 时，`num_heads_kv` 不超过 5。BNSD 和 PA_BNBD 不受此 5 个 KV head 的限制。
   - Q 支持 `TND`、`BSND`、`BNSD`。非分页 K/V 与 Q 使用同名布局；这三种 Q 布局也都可搭配 `PA_BBND` 或 `PA_BNBD`，页大小为 128。输出形状见 [layout 匹配关系表](#layout匹配关系表)。
   - Q 使用 `torch.float8_e4m3fn`，算子固定使用 Q scale `1.0`，`q_dequant_scale` 传 `None`。K/V 均使用 `torch.float4_e2m1fn_x2`，或均使用承载已打包 FP4 数据的 `torch.uint8`。两种表示的 Torch 张量末轴均为逻辑 `D/2`（D=128 时为 64 字节，每字节低 4 位和高 4 位分别存储偶数和奇数 D 索引的 FP4 E2M1 值）。对于每个 token 和每个 KV head，K 和 V 沿 D 轴每 16 个元素各用一份 BF16 scale，对应的 scale 张量末轴为逻辑 `D/16`。非分页 scale 使用连续 ND 张量。`p_quant_scale` 传 `None`。
   - 分页 K、V、K scale、V scale 的首轴 stride 可独立取值，各张量页内连续。打包 K/V 的 Torch 首轴 stride 以字节计，至少为 `block_size × KV_N × 64`，且是 `KV_N × 64` 的整数倍。两份 scale 的首轴 stride 以 BF16 元素计，至少为 `block_size × KV_N × 8`，且是 `KV_N × 8` 的整数倍。详见 [ACLNN 约束](./aclnnGenericBlockSparseAttention.md)。
+<!-- end id20 -->
 
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT系列产品</term>非量化FLOAT16/BFLOAT16场景：`head_dim`支持1～256的任意值；`layout_q/layout_kv`支持`TND/PA_BBND`、`TND/PA_BNBD`、`TND/TND`、`BSND/BSND`、`BNSD/BNSD`、`BSND/PA_BBND`、`BNSD/PA_BBND`、`BSND/PA_BNBD`和`BNSD/PA_BNBD`，不支持其他组合；`mask_mode`支持0（非因果）、1（causal）和3（union）；非union时`block_shape=[1,Y]`（`1≤Y≤128`），union（`mask_mode=3`）时`block_shape=[unionSize,Y]`，`unionSize`从`block_shape[0]`读取且**当前仅支持8**；`residual_block_mode`支持0或1（union仅支持0）。
@@ -831,7 +837,9 @@ mask_mode参数解释见「mask_mode 枚举」。
 
 #### Quant参数组
 
+<!-- npu="A3,910b" id21 -->
 <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8全量化设置`quant_mode=7`、`softmax_precision=0`，Q/K/V均为int8，GQA分组为1～128，D为1～256，Y为1/2/4/8/16/32/64/128。四个scale均必传，形状见上方参数表，要求float32、有限且大于0；PA 布局下 K/V scale 分别按物理页和KV head独立取首轴步长，其余scale须连续；`attention_out_dtype`必须指定为torch.float16或torch.bfloat16。TND Q可传入`seqused_q`指定每个batch的有效长度。量化公式和PA scale示例见[aclnn接口的量化相关说明](aclnnGenericBlockSparseAttention.md#量化相关说明)。
+<!-- end id21 -->
 
 quant_mode参数解释见「quant_mode 枚举」。
 

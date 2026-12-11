@@ -245,7 +245,7 @@ cann_ops_transformer.quant_sparse_flash_mla(
   - 主算子始终返回`(attention_out, softmax_lse)`。return_softmax_lse=False时不计算LSE，直接调用的第二个返回值为float32空Tensor，shape为`(0,)`。Meta形状推导使用shape为`()`的标量占位，不作为图执行的输出形状约定。
   - cu_seqlens_q、cu_seqlens_ori_kv、cu_seqlens_cmp_kv须满足首元素为0，且序列整体呈非递减排列，即任一元素不小于其前一个元素。
   - 当layout_kv为PA_BBND时，ori_kv和cmp_kv支持0轴非连续。
-  <!-- npu="950" id7 -->
+  <!-- npu="A3,910b" id7 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>:`topk_value_mode`在上仅支持1。
   <!-- end id7 -->
   <!-- npu="950" id8 -->

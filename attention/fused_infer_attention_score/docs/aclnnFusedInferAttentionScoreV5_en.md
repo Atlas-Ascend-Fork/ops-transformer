@@ -997,7 +997,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
 ## Constraints
 
 <!-- npu="950" id9 -->
-On Ascend 950PR and Ascend 950DT products, the supported input specifications for `aclnnFusedInferAttentionScoreV5` are those documented for this interface. Callers must ensure that their inputs meet these requirements and constraints. Inputs outside the documented specifications may result in undefined behavior even if the call succeeds.
+On Ascend 950PR products and Ascend 950DT products, the supported input specifications for `aclnnFusedInferAttentionScoreV5` are those documented for this interface. Callers must ensure that their inputs meet these requirements and constraints. Inputs outside the documented specifications may result in undefined behavior even if the call succeeds.
 
 For new applications, use [`flash_attn`](https://gitcode.com/cann/ops-transformer/blob/9.3.0/attention/flash_attn/docs/torchapi_flash_attn_en.md) for non-quantized GQA and [`flash_mla`](https://gitcode.com/cann/ops-transformer/blob/9.3.0/attention/flash_mla/docs/torchapi_flash_mla_en.md) for non-quantized MLA. Before migrating, check that the inputs and features meet the scope and constraints of the corresponding interface.
 <!-- end id9 -->
@@ -1305,7 +1305,7 @@ In the documented constraints, common fields are described as follows:
 
 <!--
 #### Overall Rules
-1. Maintain by hierarchy: feature parameter group -> four-layer constraints -> quantization type (non-quantization/pseudo quantization/full quantization) -> FA use case (GQA/Prefill MLA/Decode MLA) -> chip generation (Atlas A2/Ascend 950PR)
+1. Maintain by hierarchy: feature parameter group -> four-layer constraints -> quantization type (non-quantization/pseudo quantization/full quantization) -> FA use case (GQA/Prefill MLA/Decode MLA) -> chip generation (Atlas A2/Ascend 950PR products)
 2. Use a consistent indentation style for each feature group. No fixed constraints on table width and height; keep them concise and clear
 3. For parameter naming in constraints, the first occurrence must be consistent with the parameter name in the API; subsequent occurrences can be abbreviated, e.g., "attenMask (same as mask, hereinafter referred to as mask)"
 4. Abbreviations of input axes must be self-explanatory, such as QueryS, KeyNumHead, PseShiftS2; abbreviations such as S1, B, n2 are prohibited. It is best to supplement the meaning of each variable in the baseline information description

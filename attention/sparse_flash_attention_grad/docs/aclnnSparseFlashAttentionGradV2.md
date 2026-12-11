@@ -25,7 +25,9 @@
 
 - **接口功能**：根据topkIndices从key和value中选取大小为selectedBlockSize的数据重排，接着在训练场景下进行计算注意力的反向输出。
 - **与V1接口的关系**：V2 在 V1（aclnnSparseFlashAttentionGrad，商发兼容、5 输出）基础上，仅新增可选的可学习 OSS Sink 输入 `sinksOptional` 与对应梯度输出 `dSinksOptional`（6 输出），其余参数与 V1 完全一致。V1/V2 共用同一 OpDef 与 inner 实现。
+<!-- npu="950" id7 -->
 - **OSS Sink（可选）**：V2支持可学习OSS Sink输入（`sinksOptional`）与对应梯度输出（`dSinksOptional`），传入`sinksOptional`时必须同时提供`dSinksOptional`输出。`sinksOptional` 仅支持 <term>Ascend 950PR&950DT系列产品</term>。
+<!-- end id7 -->
 
 - **计算公式**：根据传入的topkIndices对key和value选取数量为selectedBlockCount个大小为selectedBlockSize的数据重排，公式如下：
 
@@ -126,10 +128,14 @@
 | :--- | :--- | :--- |
 | 接口定位 | 商发兼容接口，位置参数与商发 `npu_sparse_flash_attention_grad` 严格对齐 | 新增接口，支持 OSS Sink |
 | 输出个数 | 5（dQuery、dKey、dValue、dQueryRope、dKeyRope） | 6（在 V1 基础上新增 dSinks） |
-| sinksOptional 输入 | 无 | 新增（可选，仅 <term>Ascend 950PR&950DT系列产品</term> 支持） |
+| sinksOptional 输入 | 无 | 新增（可选） |
 | dSinksOptional 输出 | 无 | 新增（可选，与 sinksOptional 成对出现） |
 | 其余参数 | - | 与 V1 完全一致（参数顺序、类型、含义均不变） |
 | OpDef | SparseFlashAttentionGrad | 与 V1 共用同一 OpDef 与 inner aclnn |
+
+<!-- npu="950" id10 -->
+- <term>Ascend 950PR&950DT系列产品</term>：sinksOptional输入、dSinksOptional输出仅该系列产品支持。
+<!-- end id10 -->
 
 > 综上，V2相比V1仅新增了可选的sinksOptional输入与对应的 dSinksOptional 输出，其余参数与 V1 完全一致。不提供 sinksOptional/dSinksOptional 时，V2 的输入输出与 V1 行为保持一致。
 
@@ -212,7 +218,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>ND</td>
             <td>(B,S1,N1,D)、(T1,N1,D)<br>
             B：支持泛化；S1：支持泛化；D：512；T1：B × S1<br>
-            N1：<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>支持1~128；<term>Ascend 950PR&950DT系列产品</term>支持1、2、3、4、6、8、12、16、24、32、48、64、128
+            N1：支持1~128
             </td>
             <td>√</td>
         </tr>
@@ -311,7 +317,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>可学习OSS Sink输入。</td>
             <td>
             <ul>
-                <li>可选项，默认值为空指针，未提供时不参与计算；仅 <term>Ascend 950PR&950DT系列产品</term> 支持。</li>
+                <li>可选项，默认值为空指针，未提供时不参与计算。</li>
                 <li>传入sinksOptional时必须同时提供dSinksOptional输出。</li>
                 <li>Sink参与前向softmax的max/sum计算，具体公式请参见<a href="#功能说明">功能说明</a>阶段4。</li>
             </ul>
@@ -400,8 +406,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>输入</td>
             <td>选择的块的大小。</td>
             <td>
-            <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>支持1、8、16、32、64<br>
-            <term>Ascend 950PR&950DT系列产品</term>支持1
+            sparseBlockSize：支持1、8、16、32、64
             </td>
             <td>INT64</td>
             <td>-</td>
@@ -511,7 +516,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>表示value的梯度。</td>
             <td>
             不支持空Tensor。<br>
-            可选项。普通场景下与输入value的Shape维度保持一致；KV merge场景下需传入空指针，dValue不单独输出，其梯度合入dKey（Ascend 950PR&950DT系列产品与Atlas A2系列产支持，Ascend 950PR&950DT系列产品上`dValueOut`需传空指针）。
+            可选项。普通场景下与输入value的Shape维度保持一致；KV merge场景下需传入空指针，dValue不单独输出，其梯度合入dKey。
             </td>
             <td>BFLOAT16、FLOAT16</td>
             <td>ND</td>
@@ -566,6 +571,23 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
         </tr>
         </tbody>
     </table>
+
+<!-- npu="A3,910b" id12 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+  - query：N1支持1~128。
+  - sparseBlockSize支持1、8、16、32、64。
+<!-- end id12 -->
+<!-- npu="950" id13 -->
+- <term>Ascend 950PR&950DT系列产品</term>：
+  - query:N1支持1、2、3、4、6、8、12、16、24、32、48、64、128。
+  - sparseBlockSize支持1。
+  - sinksOptional:可选项，默认值为空指针，未提供时不参与计算。
+  - `dValueOut`需传空指针，KV merge场景下需传入空指针，dValue不单独输出，其梯度合入dKey（Ascend 950PR&950DT系列产品）
+<!-- end id13 -->
+<!-- npu="910b" id14 -->
+- <term>Atlas A2系列产品</term>
+  - KV merge场景下需传入空指针，dValue不单独输出，其梯度合入dKey，Atlas A2系列产支持
+<!-- end id14 -->
 
 - **返回值**
 
@@ -656,9 +678,13 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
   - aclnnSparseFlashAttentionGradV2默认非确定性实现，支持通过aclrtSetSysParamOpt开启确定性。
 - 公共约束
     - 当前只支持value和key完全一致的场景。
+    <!-- npu="950,910b" id8 -->
     - KV merge场景下（Ascend 950PR&950DT系列产品与Atlas A2系列产品支持），value和dValueOut需传入空指针，dKeyOut返回dK+dV，不再单独返回dValue。
+    <!-- end id8 -->
     - OSS Sink：传入sinksOptional时未提供dSinksOptional会返回ACLNN_ERR_PARAM_INVALID。
+    <!-- npu="950" id9 -->
     - OSS Sink：sinksOptional 仅支持 <term>Ascend 950PR&950DT系列产品</term>，其它平台传入sinksOptional返回ACLNN_ERR_RUNTIME_ERROR。
+    <!-- end id9 -->
 
 - sparseIndices取值约束
     - 元素取值范围为`[0, ceil(Lkv / sparseBlockSize))`，其中Lkv为该Query所属Batch的有效KV token数，块数向上取整；Lkv能被sparseBlockSize整除时，上界为Lkv / sparseBlockSize。
@@ -762,8 +788,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
         <tr>
             <td>N1</td>
             <td>
-            <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：1~128<br>
-            <term>Ascend 950PR&950DT系列产品</term>：1、2、3、4、6、8、12、16、24、32、48、64、128
+            1~128
             </td>
             <td>SparseFA为MQA。</td>
         </tr>
@@ -795,8 +820,12 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
         </tbody>
     </table>
 
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：N1支持1~128。
+  - <term>Ascend 950PR&950DT系列产品</term>：N1支持1、2、3、4、6、8、12、16、24、32、48、64、128。
+
 ## 调用示例
 
+<!-- npu="910b" id11 -->
 调用示例代码如下（以<term>Atlas A2系列产品</term>为例），仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 ```c++
@@ -1093,3 +1122,5 @@ int main() {
   return 0;
 }
 ```
+
+<!-- end id11 -->

@@ -192,8 +192,8 @@ cann_ops_transformer.generic_block_sparse_attention_grad(
 | layout_sparse_pattern | int | 可选 | sparse_block_idx、sparse_block_count的数据排布；仅支持1（KV→Q），默认1 | int64 | - | - |
 | mask_mode          | int/MaskMode | 可选      | 掩码模式，1（CAUSAL）表示因果掩码，默认1；当前仅支持1 | int32    | -        | -                                                         |
 | softmax_precision  | int          | 可选      | Softmax精度级别，当前仅支持0，默认0                                                                   | int32    | -        | -                                                         |
-| win_left           | int          | 可选      | 滑窗向前包含token数，不使能时必须为-1，默认-1                                                       | int32    | -        | -                                                         |
-| win_right          | int          | 可选      | 滑窗向后包含token数，不使能时必须为-1，默认-1                                                       | int32    | -        | -                                                         |
+| win_left           | int          | 可选      | 滑窗向前包含token数，不启用时必须为-1，默认-1                                                       | int32    | -        | -                                                         |
+| win_right          | int          | 可选      | 滑窗向后包含token数，不启用时必须为-1，默认-1                                                       | int32    | -        | -                                                         |
 | residual_block_mode | int/ResidualBlockMode/str | 可选 | 尾部不完整KV块的处理模式；默认0，由稀疏索引决定是否参与；当前仅支持0；可传枚举、对应整数或枚举名字符串 | int64 | - | - |
 | is_consistent_topk | bool | 可选 | 前置稀疏选择中，同一batch同一head内每个Q块选择的KV块最大数量是否一致，默认False；False代表不一致，True代表一致；两种值均走通用计算路径 | bool | - | - |
 
@@ -222,8 +222,8 @@ cann_ops_transformer.generic_block_sparse_attention_grad(
 | softmax_scale      | float        | 可选      | 缩放因子，建议值$1/\sqrt{D}$，默认1.0 | float32 | - | - |
 | mask_mode          | int/MaskMode | 可选      | 掩码模式，1（CAUSAL）表示因果掩码，默认1；0（NO_MASK）表示无掩码，仅layout_sparse_pattern=0支持；支持枚举、对应整数或枚举名字符串 | int32 | - | - |
 | softmax_precision  | int          | 可选      | Softmax精度级别，当前仅支持0，默认0                                           | int32            | -        | -                                                                        |
-| win_left           | int          | 可选      | 滑窗向前包含token数，不使能时必须为-1，默认-1                                         | int32            | -        | -                                                                        |
-| win_right          | int          | 可选      | 滑窗向后包含token数，不使能时必须为-1，默认-1                                         | int32            | -        | -                                                                        |
+| win_left           | int          | 可选      | 滑窗向前包含token数，不启用时必须为-1，默认-1                                         | int32            | -        | -                                                                        |
+| win_right          | int          | 可选      | 滑窗向后包含token数，不启用时必须为-1，默认-1                                         | int32            | -        | -                                                                        |
 | residual_block_mode | int/ResidualBlockMode/str | 可选 | 尾部不完整KV块的处理模式；默认0，由稀疏索引决定是否参与；当layout_sparse_pattern=1时使用0；当layout_sparse_pattern=0时必须使用1，尾部不完整块自动参与计算，且不包含在sparse_block_idx中；可传枚举、对应整数或枚举名字符串 | int64 | - | - |
 | is_consistent_topk | bool | 可选 | 前置稀疏选择中，同一batch同一head内每个Q块选择的KV块最大数量是否一致，默认False；False代表不一致，True代表一致；=0 时False和True均按每行实际索引和数量计算；=1 时须与generic_block_sparse_attention_grad_metadata接口的配置一致 | bool | - | - |
 
@@ -268,7 +268,10 @@ cann_ops_transformer.generic_block_sparse_attention_grad(
 
 ## 约束说明
 
-- 确定性计算：默认为非确定性。Ascend 950（A5 / arch35）上可通过确定性开关开启，layoutSparsePattern=1时要求单 KV 块内 Q index 唯一；arch22 暂不支持。
+- 确定性计算：默认为非确定性。layoutSparsePattern=1时要求单 KV 块内 Q index 唯一；arch22 暂不支持。
+<!-- npu="950" id11 -->
+- <term>Ascend 950PR&950DT系列产品</term>（arch35）上可通过确定性开关开启。
+<!-- end id11 -->
 
 **`layout_sparse_pattern=1`：**
 
@@ -570,7 +573,7 @@ mask_mode参数解释：
 
 - `MaskMode.CAUSAL`（1）：两种模式均支持，默认值。
 - `MaskMode.NO_MASK`（0）：仅`layout_sparse_pattern=0`时支持。
-- win_left / win_right：不使能时必须为-1；attn_mask当前应传`None`。
+- win_left / win_right：不启用时必须为-1；attn_mask当前应传`None`。
 
 #### SeqLens参数组
 

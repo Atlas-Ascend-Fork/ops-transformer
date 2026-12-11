@@ -411,7 +411,9 @@ aclnnStatus aclnnLightningIndexerV2(
 
 - 确定性计算与batch一致性：
   - 默认确定性实现，相同输入多次调用结果一致。
+  <!-- npu="A3,910b" id9 -->
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：batch一致性，通过aclrtSetSysParamOpt()配置ACL_OPT_DETERMINISTIC为3来开启batch一致性，开启后可以保证计算结果和所在批次大小、位置无关。
+  <!-- end id9 -->
 
 - 参数q的N支持1~64，k的N支持1。
 - headdim支持128。

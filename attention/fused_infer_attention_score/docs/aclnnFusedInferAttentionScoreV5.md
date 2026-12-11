@@ -1346,7 +1346,7 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
 
 <!--
 #### 整体规则
-1. 按照特性参数组 -> 四层约束 -> 量化类型（非量化/伪量化/全量化）-> FA场景（GQA/Prefill MLA/Decode MLA）-> 芯片代际（Atlas A2/Ascend 950PR）层级维护
+1. 按照特性参数组 -> 四层约束 -> 量化类型（非量化/伪量化/全量化）-> FA场景（GQA/Prefill MLA/Decode MLA）-> 芯片代际（Atlas A2/Ascend 950PR系列产品）层级维护
 2. 每个特性组，缩进风格一致，表格宽高无固定约束，保持简洁清晰即可
 3. 约束中参数命名，第一次出现必须和接口中参数名一致，后续可通过“attenMask（同mask/后称mask）”方式缩写
 4. 对于输入各轴缩写，缩写需要具有自解释性，如QueryS、KeyNumHead、PseShiftS2等，禁止出现S1、B、n2等字眼；最好在基准信息说明中补充各个变量含义

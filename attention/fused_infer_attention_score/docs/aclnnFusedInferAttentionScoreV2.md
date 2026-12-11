@@ -706,9 +706,9 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
 
 - 参数key、value使用限制：
 
-  <!-- npu="910b" id6 -->
+  <!-- npu="910b" id7 -->
   - <term>Atlas A2系列产品</term>：数据类型支持FLOAT16、BFLOAT16、INT8、INT4(INT32)。
-  <!-- end id6 -->
+  <!-- end id7 -->
 
 - pseShiftOptional使用限制：
 

@@ -289,7 +289,7 @@ aclnnStatus aclnnLightningIndexerV2Metadata(
   metadata为一维INT32张量，由AIC记录与AIV记录顺序拼接组成，AIC记录在前、AIV记录紧随其后，每条记录固定占用8个int32元素，含义如下：
 
   - AIC记录（每核一条，共aic_num条，记录Cube核处理的BN2/M/S2方向起止范围）：
-    - 索引0：核使能标志（Core Enable）。
+    - 索引0：核启用标志（Core Enable）。
     - 索引1：BN2方向起始点（Start BN2）。
     - 索引2：M方向起始点（Start M）。
     - 索引3：S2方向起始点（Start S2）。
@@ -298,7 +298,7 @@ aclnnStatus aclnnLightningIndexerV2Metadata(
     - 索引6：S2方向终止点（End S2）。
     - 索引7：首个LD数据workspace索引（First Workspace Index）。
   - AIV记录（每核一条，共aiv_num条，记录Vector核的FD任务信息）：
-    - 索引0：核使能标志（Core Enable）。
+    - 索引0：核启用标志（Core Enable）。
     - 索引1：FD任务BN2索引（FD Task BN2 Idx）。
     - 索引2：FD任务M索引（FD Task M Idx）。
     - 索引3：FD任务workspace索引（FD Task Workspace Idx）。

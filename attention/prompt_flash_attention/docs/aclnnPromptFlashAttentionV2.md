@@ -432,7 +432,7 @@ aclnnStatus aclnnPromptFlashAttentionV2(
 
 - query、key、value输入，功能使用限制如下：
 
-  <!-- npu="910b" id6 -->
+  <!-- npu="910b" id32 -->
   - <term>Atlas A2系列产品</term>：
 
     - 支持B轴小于等于65536（64k），输入类型包含INT8时D轴非32对齐或输入类型为FLOAT16或BFLOAT16时D轴非16对齐时，B轴仅支持到128。
@@ -492,7 +492,7 @@ aclnnStatus aclnnPromptFlashAttentionV2(
             </tbody>
             </table>
     - 支持D轴小于等于512。inputLayout为BSH或者BSND时，要求N*D小于65535。
-  <!-- end id6 -->
+  <!-- end id32 -->
 
   <!-- npu="310p" id31 -->
   - <term>Atlas推理系列产品</term>：

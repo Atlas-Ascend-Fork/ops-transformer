@@ -38,7 +38,7 @@
 
   The quantization parameter `q_descale` of Q has the data type FP32, and its shape depends on `layout_q`. The quantization parameter `k_descale` of K uses per-tensor static quantization, with shape (1,) and data type FP32.
 
-  Atlas A2 products (arch22) support the **int8 full quantization** scenario (`quant_mode=2`). The quantization form differs from A5:
+  Atlas A2 products (arch22) support the **int8 full quantization** scenario (`quant_mode=2`). The quantization form differs from Ascend 950PR&950DT products:
 
   - **Q**: per-token-head dynamic quantization, with data type int8 (nope dimension D=512).
   - **K (KV cache)/V**: per-tensor static quantization, with data type int8 (nope dimension D=512). K/V share the cache.

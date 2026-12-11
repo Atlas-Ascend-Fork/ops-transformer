@@ -98,8 +98,12 @@ BlockSparseAttentionGrad输入dout、query、key、value、attentionOut的数据
 
 qInputLayout 和 kvInputLayout 必须一致。各产品支持的布局如下：
 
+<!-- npu="A3,910b" id11 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：BNSD、TND。
+<!-- end id11 -->
+<!-- npu="950" id12 -->
 - <term>Ascend 950PR&950DT系列产品</term>：BNSD、TND、BSND。
+<!-- end id12 -->
 
 ## 函数原型
 
@@ -402,7 +406,7 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
 </table>
 
   <!-- npu="A3,910b" id10 -->
-  - <term>Atlas A3 训练系列产品/Atlas A3 推理系列产品</term>、<term>Atlas A2 训练系列产品/Atlas A2 推理系列产品</term>：
+  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
     不支持FLOAT8_E5M2、FLOAT8_E4M3FN。
    <!-- end id10 -->
 

@@ -132,7 +132,7 @@ cann_ops_transformer.quant_lightning_indexer(
   `g = N1/N2` may be 64 or 32 (64 is required when disabled); `layout_q` supports BSND/TND (TND requires
   `cu_seqlens_q`); candidate outputs are not offset by `output_idx_offset`.
 
-### Candidate mode (Ascend 950PR and 950DT)
+### Candidate mode (Ascend 950PR products and 950DT)
 
 Pass `candidate_topk_blocks=2048` and `candidate_block_size=8` to both Python functions to enable
 two-level TopK candidate selection. This mode requires `quant_mode=5`, `mask_mode=3` (default), 32 query heads,

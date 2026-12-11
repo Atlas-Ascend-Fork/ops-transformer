@@ -411,7 +411,7 @@ aclnnStatus aclnnGenericBlockSparseAttention(
       <td>winLeft</td>
       <td>输入</td>
       <td>滑窗attention场景下，滑窗需要向前包含多少个token。</td>
-      <td>用于滑窗attention；不使能时必须为-1，需与maskType配合，见<a href="#掩码说明">掩码说明</a>。当前只支持传入-1。</td>
+      <td>用于滑窗attention；不启用时必须为-1，需与maskType配合，见<a href="#掩码说明">掩码说明</a>。当前只支持传入-1。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -421,7 +421,7 @@ aclnnStatus aclnnGenericBlockSparseAttention(
       <td>winRight</td>
       <td>输入</td>
       <td>滑窗attention场景下，滑窗需要向后包含多少个token。</td>
-      <td>用于滑窗attention；不使能时必须为-1，需与maskType配合，见<a href="#掩码说明">掩码说明</a>。当前只支持传入-1。</td>
+      <td>用于滑窗attention；不启用时必须为-1，需与maskType配合，见<a href="#掩码说明">掩码说明</a>。当前只支持传入-1。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -430,7 +430,7 @@ aclnnStatus aclnnGenericBlockSparseAttention(
     <tr>
       <td>returnSoftmaxlse</td>
       <td>输入</td>
-      <td>是否使能softmaxLse输出的标志位。</td>
+      <td>是否启用softmaxLse输出的标志位。</td>
       <td>
         非量化（quantType=0）、A4C4（quantType=4）、INT8（quantType=7），以及高精 FP8（含常规和 Union，quantType=5、softmaxPrecision=0、D=128）、A8C8（quantType=6）和 A8C4（quantType=8）支持0或1；常规低精 FP8（quantType=5、softmaxPrecision=1）仅支持0。
         <ul>
@@ -603,7 +603,9 @@ aclnnStatus aclnnGenericBlockSparseAttention(
 
 ### 产品差异约束
 
+<!-- npu="950" id23 -->
 - <term>Ascend 950PR&950DT系列产品</term>的A4C4（quantType=4）：D=192/256，blockShape=[1,Y]，Y∈{4,8,16,32,64,128}，GQA分组大小1～16，maskType=0/1、residualBlockMode=0/1、softmaxPrecision=0。Q/K/V使用FLOAT4_E2M1，scale为E8M0，输出FP16/BF16，可选输出FP32 LSE。详见[A4C4接口约束](#a4c4quanttype4)。
+<!-- end id23 -->
 <!-- npu="950" id10 -->
 - <term>Ascend 950PR&950DT系列产品</term>非量化FLOAT16/BFLOAT16场景：`headDim`支持1～256的任意值；`layoutQ/layoutKv`支持`TND/PA_BBND`、`TND/PA_BNBD`、`TND/TND`、`BSND/BSND`、`BNSD/BNSD`、`BSND/PA_BBND`、`BNSD/PA_BBND`、`BSND/PA_BNBD`和`BNSD/PA_BNBD`，不支持其他组合；`maskType`支持0（非因果）、1（causal）和3（union）；非union时`blockShape=[1,Y]`（`1≤Y≤128`），union时`blockShape=[8,Y]`（`unionSize`取自`blockShape[0]`，当前仅支持8）；`residualBlockMode`支持0或1（union仅支持0）。
 - <term>Ascend 950PR&950DT系列产品</term> Union（`maskType=3`）仅支持 `quantType=0`（FP16/BF16 非量化）和 `quantType=5`（FP8）。Q 支持 `TND`、`BSND`、`BNSD`，分页 K/V 支持 `PA_BBND` 和 `PA_BNBD`，非分页 K/V 使用与 Q 相同的布局；`blockShape=[8,Y]`（`1≤Y≤128`），`residualBlockMode=0`，`isConsistentTopk=false`；须传入 INT32 exactMask。FP8 Union 另要求 `headDim=128`；分页 KV 下另要求 `Y` 整除页大小 128（`Y∈{1,2,4,8,16,32,64,128}`）。稀疏张量的 group 轴按 batch 顺序拼接，每个 batch 按实际 Q 长度每 8 个 token 分一组。
@@ -781,7 +783,7 @@ sparseBlockIdx、sparseBlockCount的shape由layoutSparsePattern决定，当前la
   </tbody>
   </table>
 
-key、value的shape由layoutKv及是否使能Paged Cache决定，见<a href="#paged-attention相关说明">Paged Attention相关说明</a>。
+key、value的shape由layoutKv及是否启用Paged Cache决定，见<a href="#paged-attention相关说明">Paged Attention相关说明</a>。
 
 ### Paged Attention相关说明
 
@@ -799,7 +801,7 @@ key、value的shape由layoutKv及是否使能Paged Cache决定，见<a href="#pa
   </thead>
   <tbody>
     <tr>
-      <td rowspan="2">非空，shape为[batch, maxNumBlocksPerBatch]，代表使能paged cache</td>
+      <td rowspan="2">非空，shape为[batch, maxNumBlocksPerBatch]，代表启用paged cache</td>
       <td>PA_BBND</td>
       <td>PA_BBND: [numBlocks,blockSize,numKeyValueHeads,headDim]；TND: [Tkv,numKeyValueHeads,headDim]；BSND: [B,Sk,numKeyValueHeads,headDim]；BNSD: [B,numKeyValueHeads,Sk,headDim]</td>
     </tr>
@@ -808,7 +810,7 @@ key、value的shape由layoutKv及是否使能Paged Cache决定，见<a href="#pa
       <td>[numBlocks, numKeyValueHeads, blockSize, headDim]</td>
     </tr>
     <tr>
-      <td rowspan="3">空，代表不使能paged cache，算子接收原始KV输入</td>
+      <td rowspan="3">空，代表不启用paged cache，算子接收原始KV输入</td>
       <td>TND</td>
       <td>[totalKTokens, numKeyValueHeads, headDim]</td>
     </tr>
@@ -827,7 +829,9 @@ PA_BBND/PA_BNBD必须传入非空blockTable。TND/BSND/BNSD必须传入nullptr�
 
 ### 量化相关说明
 
+<!-- npu="A3,910b" id24 -->
 <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8全量化使用`quantType=7`，Q/K/V均为INT8，输出为调用方指定的FLOAT16或BFLOAT16。四个scale均必传，数据类型为FLOAT32，取值须有限且大于0，不使用zero-point。PA_BBND/PA_BNBD下，K scale按物理页、V scale按KV head独立取首轴步长（分别不小于kvHeadNum×128、D），页内/head内连续；其余布局和scale须连续。Tq/Tkv表示Q/KV总token数，qHeadNum/kvHeadNum表示Q/KV head数，Sq/Sk表示单batch的存储容量。
+<!-- end id24 -->
 
 INT8计算中，`S=scaleValue×(Q_int8×K_int8ᵀ)×q_scale×k_scale`，`E=exp(S−row_max)`；q_scale按Q token/head应用，k_scale按K token/KV head应用。
 
@@ -1415,7 +1419,9 @@ int main()
 }
 ```
 
+<!-- npu="950" id22 -->
 ## A8C4（<term>Ascend 950PR&950DT系列产品</term>，quantType=8）
+<!-- end id22 -->
 
 A8C4 的 GQA 分组大小为 1～32。每个 batch 的实际 Q 序列长度不超过 16。Q 布局为 BSND 或 BNSD 时，Q 张量的序列轴长度也不超过 16。KV 布局为 PA_BBND、BSND 或 TND 时，KV head 数不超过 5。BNSD 和 PA_BNBD 不受此 5 个 KV head 的限制。
 

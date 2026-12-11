@@ -207,7 +207,7 @@ aclnnStatus aclnnLightningIndexerV3(
     <td>metadataOptional（aclTensor*）</td>
     <td>输入</td>
      <td>LightningIndexerV2Metadata算子传入的分核信息，包含使用核数、分块大小以及每个核处理数据的起始点等内容。shape固定为[2048]。</td>
-     <td><ul><li>Ascend 950PR&950DT系列产品必须传入，不支持空tensor。</li><li>Atlas A3系列、Atlas A2系列产品kernel不消费该参数，可传nullptr。</li></ul></td>
+     <td>metadataOptional：不同产品的使用方式不同。</td>
     <td>INT32</td>
     <td>ND</td>
     <td>1</td>
@@ -369,6 +369,13 @@ aclnnStatus aclnnLightningIndexerV3(
     </tr>
     </tbody>
     </table>
+
+    <!-- npu="950" id9 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：metadataOptional必须传入，不支持空tensor。
+    <!-- end id9 -->
+    <!-- npu="A3,910b" id10 -->
+  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：metadataOptional kernel不消费，可传nullptr。
+    <!-- end id10 -->
 
   - q、k、w参数维度含义：B（Batch Size）表示输入样本批量大小、S（Sequence Length）表示输入样本序列长度、H（Head Size）表示hidden层的大小、N（Head Num）表示多头数、D（Head Dim）表示hidden层最小的单元尺寸，且满足D=H/N、T表示所有Batch输入样本序列长度的累加和。
   - 使用S1和S2分别表示q和k的输入样本序列长度，N1和N2分别表示q和k对应的多头数，k表示最后选取的索引个数。参数q中的D和参数k中的D值相等为128。T1和T2分别表示q和k的输入样本序列长度的累加和。

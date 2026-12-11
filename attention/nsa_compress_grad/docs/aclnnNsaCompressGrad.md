@@ -337,6 +337,7 @@ aclnnStatus aclnnNsaCompressGrad(
 - outputGrad与input的末维 D 必须是16的整数倍。
 
 ## 调用示例
+<!-- npu="910b" id7 -->
 
 通过aclnn单算子调用示例代码如下（以Atlas A2训练系列产品），仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
@@ -579,3 +580,5 @@ int main() {
     return 0;
 }
 ```
+
+<!-- end id7 -->

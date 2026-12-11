@@ -42,7 +42,7 @@
 
 - **接口功能**：
 
-  `quant_flash_attn`是基于`torch_npu`的`cann_ops_transformer`扩展接口，用于调用`QuantFlashAttn`算子完成量化场景下的全量化注意力计算，训练推理归一化。
+  `quant_flash_attn`是基于`torch_npu`的`cann_ops_transformer`扩展接口，用于调用`QuantFlashAttn`算子完成量化场景下的全量化注意力计算，训练和推理归一化。
 
   <!-- npu="950" id7 -->
   <term>Ascend 950PR&950DT系列产品</term>当前支持三类量化场景：

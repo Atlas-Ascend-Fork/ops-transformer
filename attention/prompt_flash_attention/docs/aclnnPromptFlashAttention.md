@@ -353,7 +353,7 @@ aclnnStatus aclnnPromptFlashAttention(
 
   - 输入shape限制：
 
-    <!-- npu="910b" id6 -->
+    <!-- npu="910b" id24 -->
     - <term>Atlas A2系列产品</term>：
 
       - 支持B轴小于等于65536（64k），输入类型包含INT8时D轴非32对齐或输入类型为FLOAT16或BFLOAT16时D轴非16对齐时，B轴仅支持到128。
@@ -414,7 +414,7 @@ aclnnStatus aclnnPromptFlashAttention(
         </table>
 
       - 支持D轴小于等于512。inputLayout为BSH或者BSND时，要求N*D小于65535。
-    <!-- end id6 -->
+    <!-- end id24 -->
     <!-- npu="910b" id7 -->
     - <term>Atlas A2系列产品</term>：TND场景下query、key、value输入的综合限制：
         - T小于等于65536。
@@ -424,11 +424,13 @@ aclnnStatus aclnnPromptFlashAttention(
         - sparse模式仅支持sparse=0且不传mask，或sparse=3且传入mask。
         - 当sparse=3时，要求每个batch单独的actualSeqLengths < actualSeqLengthsKv。
     <!-- end id7 -->
+    <!-- npu="310p" id25 -->
     - <term>Atlas推理系列产品</term>：
         - 在inputLayout为BSH时，支持B轴小于等于300，其余情况B轴小于等于128。
         - 支持N轴小于等于256。
         - 支持S轴小于等于65535（64k），Q_S或KV_S非128对齐，Q_S和KV_S不等长的场景不支持配置attenMask。
         - 支持D轴小于等于512。
+    <!-- end id25 -->
   - 输入数据类型限制：
 
     <!-- npu="910b" id8 -->
