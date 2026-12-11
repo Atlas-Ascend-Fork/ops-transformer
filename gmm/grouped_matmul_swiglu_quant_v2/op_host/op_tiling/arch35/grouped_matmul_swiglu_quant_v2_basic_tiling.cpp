@@ -1295,16 +1295,24 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeInputsPertoken()
 
 ge::graphStatus GroupedMatmulSwigluQuantV2Tiling950::DoOpTilingPertoken()
 {
-    uint32_t rowLen = inputParams_.nSize >> 1;
-    uint32_t alignedRowLen = rowLen;
-    if (rowLen != 0) {
-        alignedRowLen = (rowLen + GmmConstant::SCALER_FACTOR_M_BIT - 1) / GmmConstant::SCALER_FACTOR_M_BIT *
-                        GmmConstant::SCALER_FACTOR_M_BIT;
-    }
+    const uint64_t rowLen = inputParams_.nSize >> 1;
+    OP_CHECK_IF(rowLen == 0 || rowLen > UINT32_MAX,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opType, "N", std::to_string(inputParams_.nSize),
+                                                      "per-token output row length must be positive and fit in uint32"),
+                return ge::GRAPH_FAILED);
+    const uint64_t alignedRowLen = (rowLen + GmmConstant::SCALER_FACTOR_M_BIT - 1) / GmmConstant::SCALER_FACTOR_M_BIT *
+                                   GmmConstant::SCALER_FACTOR_M_BIT;
+    const uint64_t calcDbSize = alignedRowLen * GmmConstant::DB_REQUIRED_BYTES_SIZE;
+    OP_CHECK_IF(aicoreParams_.ubSize < calcDbSize + GmmConstant::RESERVED_LENGTH,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    inputParams_.opType, "N", std::to_string(inputParams_.nSize),
+                    "per-token quantization requires " + std::to_string(calcDbSize) + " bytes per row plus " +
+                        std::to_string(GmmConstant::RESERVED_LENGTH) + " reserved bytes, but UB size is " +
+                        std::to_string(aicoreParams_.ubSize) + " bytes"),
+                return ge::GRAPH_FAILED);
     uint64_t maxUseUbSize = aicoreParams_.ubSize - GmmConstant::RESERVED_LENGTH;
-    uint64_t calcDbSize = static_cast<uint64_t>(alignedRowLen) * GmmConstant::DB_REQUIRED_BYTES_SIZE;
     uint32_t ubAvail = static_cast<uint32_t>(maxUseUbSize / calcDbSize);
-    tilingData_.gmmSwigluQuantParams.set_rowLen(rowLen);
+    tilingData_.gmmSwigluQuantParams.set_rowLen(static_cast<uint32_t>(rowLen));
     tilingData_.gmmSwigluQuantParams.set_ubAvail(ubAvail);
     OP_LOGD(inputParams_.opName, "%ld", LogPertokenQuantParams());
     return ge::GRAPH_SUCCESS;

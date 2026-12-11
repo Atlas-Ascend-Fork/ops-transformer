@@ -339,3 +339,4 @@ Ascend950,v5_nonquant_group_list_noquant_f16_relu_splitk_reject_950,64:128,FLOAT
 Ascend950,v5_nonquant_group_list_noquant_f16_gelu_splitk_reject_950,64:128,FLOAT16,ND,128:32,FLOAT16,ND,NONE,FLOAT,ND,NONE,FLOAT16,ND,NONE,FLOAT,ND,1,64,INT64,ND,1:64:32,FLOAT16,ND,3,2,0,2,161002,false,false,V5,true,false,0
 Ascend950,v5_nonquant_group_list_noquant_f32y_relu_reject_950,64:128,FLOAT16,ND,1:128:32,FLOAT16,ND,NONE,FLOAT,ND,NONE,FLOAT,ND,NONE,FLOAT,ND,1,64,INT64,ND,64:32,FLOAT32,ND,3,0,0,1,161002,false,false,V5,true,false,0
 Ascend950,v5_nonquant_group_list_noquant_f16_act3_reject_950,64:128,FLOAT16,ND,1:128:32,FLOAT16,ND,NONE,FLOAT,ND,NONE,FLOAT,ND,NONE,FLOAT,ND,1,64,INT64,ND,64:32,FLOAT16,ND,3,0,0,3,161002,false,false,V5,true,false,0
+Ascend950,weightnz_a8w8_reject_nd,512:256,INT8,ND,2:256:4,INT8,ND,2:4,BF16,ND,2:4,INT32,ND,512,FLOAT,ND,2,256|256,INT64,ND,512:4,BF16,ND,3,0,1,0,161002,true,true,WeightNz,true,true,0
