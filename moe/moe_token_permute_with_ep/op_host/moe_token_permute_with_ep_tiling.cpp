@@ -302,14 +302,14 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckOutputIndicesAndToken(cons
     size_t IndicesDimNnum = indicesShape.GetDimNum();
     if (IndicesDimNnum != DIM_ONE) {
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "indices",
-                                                 "The dim number of Output sort_indices should be 1.");
+                                                 "The dim number of Output sort_indices should be 1");
         return ge::GRAPH_FAILED;
     }
 
     if (indicesShape.GetDim(0) != totalLength) {
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
             context_->GetNodeName(), "indices",
-            "The size of Output sort_indices should be [" + std::to_string(totalLength) + "].");
+            "The size of Output sort_indices should be [" + std::to_string(totalLength) + "]");
         return ge::GRAPH_FAILED;
     }
 
@@ -317,7 +317,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckOutputIndicesAndToken(cons
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "permute_tokens",
                                                  "The hidden_size of output permuteTokens should be " +
                                                      std::to_string(moeTokenPermuteWithEpTilingData.get_cols()) +
-                                                     " but got " + std::to_string(cols) + ".");
+                                                     " but got " + std::to_string(cols));
         return ge::GRAPH_FAILED;
     }
 
@@ -325,7 +325,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckOutputIndicesAndToken(cons
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "permute_tokens, num_out_tokens",
                                                  "The dim 0 of output permuteTokens should be " +
                                                      std::to_string(numOutTokens) + " but got " +
-                                                     std::to_string(tokensShape.GetDim(0)) + ".");
+                                                     std::to_string(tokensShape.GetDim(0)));
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -339,7 +339,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckOutputShape()
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                     context_->GetNodeName(), "tokenOutput",
                     "Required tokenOutput metadata is null; "
-                    "context_->GetOutputShape(PERMUTE_WITH_EP_OUTPUT_TOKENS) must provide a valid object."),
+                    "context_->GetOutputShape(PERMUTE_WITH_EP_OUTPUT_TOKENS) must provide a valid object"),
                 return ge::GRAPH_FAILED);
     const gert::Shape tokensShape = tokenOutput->GetStorageShape();
     const auto indicesOutput = context_->GetOutputShape(PERMUTE_WITH_EP_OUTPUT_IDX);
@@ -347,7 +347,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckOutputShape()
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                     context_->GetNodeName(), "indicesOutput",
                     "Required indicesOutput metadata is null; context_->GetOutputShape(PERMUTE_WITH_EP_OUTPUT_IDX) "
-                    "must provide a valid object."),
+                    "must provide a valid object"),
                 return ge::GRAPH_FAILED);
     const gert::Shape IndicesShape = indicesOutput->GetStorageShape();
 
@@ -356,7 +356,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckOutputShape()
         OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
             context_->GetNodeName(), "permute_tokens", std::to_string(tokensDimNnum),
             "The dim number of Output permute_tokens should be greater than 1 but got [" +
-                std::to_string(tokensDimNnum) + "].");
+                std::to_string(tokensDimNnum) + "]");
         return ge::GRAPH_FAILED;
     }
 
@@ -377,13 +377,13 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckOutputShape()
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                         context_->GetNodeName(), "probsOutput",
                         "Required probsOutput metadata is null; "
-                        "context_->GetOutputShape(PERMUTE_WITH_EP_OUTPUT_PROBS) must provide a valid object."),
+                        "context_->GetOutputShape(PERMUTE_WITH_EP_OUTPUT_PROBS) must provide a valid object"),
                     return ge::GRAPH_FAILED);
         const gert::Shape probsShape = probsOutput->GetStorageShape();
         size_t probsDimNum = probsShape.GetDimNum();
         if (probsDimNum != DIM_ONE) {
             OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "permute_probs",
-                                                     "The dim number of output permuteProbs should be 1.");
+                                                     "The dim number of output permuteProbs should be 1");
             return ge::GRAPH_FAILED;
         }
 
@@ -391,7 +391,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckOutputShape()
             OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "permute_probs, num_out_tokens",
                                                      "The size of output permuteProbs should be [" +
                                                          std::to_string(numOutTokens) + "] but got [" +
-                                                         std::to_string(probsShape.GetDim(0)) + "].");
+                                                         std::to_string(probsShape.GetDim(0)) + "]");
             return ge::GRAPH_FAILED;
         }
     }
@@ -404,7 +404,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckAndGetAttrsInfo()
     OP_CHECK_IF(attrs == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                     context_->GetNodeName(), "attrs",
-                    "Required attrs metadata is null; context_->GetAttrs() must provide a valid object."),
+                    "Required attrs metadata is null; context_->GetAttrs() must provide a valid object"),
                 return ge::GRAPH_FAILED);
 
     auto rangePtr = attrs->GetAttrPointer<gert::ContinuousVector>(PERMUTE_WITH_EP_ARRT_RANGE);
@@ -413,12 +413,12 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckAndGetAttrsInfo()
     OP_CHECK_IF(numOutTokensPtr == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                     context_->GetNodeName(), "num_out_tokens",
-                    "Required attr num_out_tokens is null; it must provide a valid object."),
+                    "Required attr num_out_tokens is null; it must provide a valid object"),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(
         paddedModePtr == nullptr,
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "padded_mode",
-                                                 "Required attr padded_mode is null; it must provide a valid object."),
+                                                 "Required attr padded_mode is null; it must provide a valid object"),
         return ge::GRAPH_FAILED);
 
     if (rangePtr != nullptr) {
@@ -454,7 +454,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckInputShape()
     if (tokensDimNum != DIM_TWO) {
         OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
             context_->GetNodeName(), "tokens", std::to_string(tokensDimNum),
-            "The dim number of tokens should be 2 but got [" + std::to_string(tokensDimNum) + "].");
+            "The dim number of tokens should be 2 but got [" + std::to_string(tokensDimNum) + "]");
         return ge::GRAPH_FAILED;
     }
 
@@ -462,7 +462,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckInputShape()
     if (indicesDimNum != DIM_TWO && indicesDimNum != DIM_ONE) {
         OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
             context_->GetNodeName(), "indices", std::to_string(indicesDimNum),
-            "The dim number of indices should be 2 or 1 but got [" + std::to_string(indicesDimNum) + "].");
+            "The dim number of indices should be 2 or 1 but got [" + std::to_string(indicesDimNum) + "]");
         return ge::GRAPH_FAILED;
     }
 
@@ -470,7 +470,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckInputShape()
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
             context_->GetNodeName(), "tokens, indices",
             "Empty tensor is not supported, the dim 0 of tokens [" + std::to_string(tokensShape.GetDim(0)) +
-                "] and indices [" + std::to_string(IndicesShape.GetDim(0)) + "] should be greater than 0.");
+                "] and indices [" + std::to_string(IndicesShape.GetDim(0)) + "] should be greater than 0");
         return ge::GRAPH_FAILED;
     }
 
@@ -478,7 +478,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckInputShape()
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "tokens, indices",
                                                  "Input token's dim 0 [" + std::to_string(tokensShape.GetDim(0)) +
                                                      "] should be same with indices' dim 0 [" +
-                                                     std::to_string(IndicesShape.GetDim(0)) + "].");
+                                                     std::to_string(IndicesShape.GetDim(0)) + "]");
         return ge::GRAPH_FAILED;
     }
 
@@ -488,7 +488,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckInputShape()
         if (probsDimNum != DIM_TWO && probsDimNum != DIM_ONE) {
             OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
                 context_->GetNodeName(), "probs", std::to_string(probsDimNum),
-                "The dim number of probs should be 2 or 1 but got [" + std::to_string(probsDimNum) + "].");
+                "The dim number of probs should be 2 or 1 but got [" + std::to_string(probsDimNum) + "]");
             return ge::GRAPH_FAILED;
         }
 
@@ -496,7 +496,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckInputShape()
             OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "indices, probs",
                                                      "The dim number of probs [" + std::to_string(probsDimNum) +
                                                          "] should be equal to indices [" +
-                                                         std::to_string(indicesDimNum) + "].");
+                                                         std::to_string(indicesDimNum) + "]");
             return ge::GRAPH_FAILED;
         }
 
@@ -504,7 +504,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckInputShape()
             OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "tokens, probs",
                                                      "Input token's dim 0 [" + std::to_string(tokensShape.GetDim(0)) +
                                                          "] should be same with probs' dim 0 [" +
-                                                         std::to_string(probsShape.GetDim(0)) + "].");
+                                                         std::to_string(probsShape.GetDim(0)) + "]");
             return ge::GRAPH_FAILED;
         }
 
@@ -512,7 +512,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckInputShape()
             OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "indices, probs",
                                                      "Input indices' dim 1 [" + std::to_string(IndicesShape.GetDim(1)) +
                                                          "] should be same with probs' dim 1 [" +
-                                                         std::to_string(probsShape.GetDim(1)) + "].");
+                                                         std::to_string(probsShape.GetDim(1)) + "]");
             return ge::GRAPH_FAILED;
         }
     }
@@ -570,7 +570,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::GetShapeAttrsInfo()
             OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                 context_->GetNodeName(), "tokens",
                 "The hidden size of tokens should be positive and must not overflow, but got [" +
-                    std::to_string(dimValue) + "] at axis [" + std::to_string(i) + "].");
+                    std::to_string(dimValue) + "] at axis [" + std::to_string(i) + "]");
             return ge::GRAPH_FAILED;
         }
         cols *= dimValue;
@@ -578,7 +578,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::GetShapeAttrsInfo()
     if (cols > INT64_MAX / NUM_FOUR) {
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
             context_->GetNodeName(), "tokens",
-            "The hidden size of tokens [" + std::to_string(cols) + "] is too large to be processed.");
+            "The hidden size of tokens [" + std::to_string(cols) + "] is too large to be processed");
         return ge::GRAPH_FAILED;
     }
 
@@ -592,7 +592,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::GetShapeAttrsInfo()
     if (topK > MAX_INDICES_NUM || topK < 1) {
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "indices",
                                                  "Input indices's dim 1 [" + std::to_string(topK) +
-                                                     "] should be in (0, [" + std::to_string(MAX_INDICES_NUM) + "]].");
+                                                     "] should be in (0, " + std::to_string(MAX_INDICES_NUM) + "]");
         return ge::GRAPH_FAILED;
     }
 
@@ -602,8 +602,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::GetShapeAttrsInfo()
     if (tokenNum <= 0 || tokenNum >= SORT_LIMIT_LENGTH) {
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "indices",
                                                  "The token num of indices [" + std::to_string(tokenNum) +
-                                                     "] should be in (0, [" + std::to_string(SORT_LIMIT_LENGTH) +
-                                                     "]).");
+                                                     "] should be in (0, " + std::to_string(SORT_LIMIT_LENGTH) + ")");
         return ge::GRAPH_FAILED;
     }
     totalLength = tokenNum * moeTokenPermuteWithEpTilingData.get_topK();
@@ -611,7 +610,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::GetShapeAttrsInfo()
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "indices",
                                                  "The elements num of indices [" + std::to_string(totalLength) +
                                                      "] should be less than [" + std::to_string(SORT_LIMIT_LENGTH) +
-                                                     "].");
+                                                     "]");
         return ge::GRAPH_FAILED;
     }
 
@@ -619,7 +618,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::GetShapeAttrsInfo()
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "range",
                                                  "The start [" + std::to_string(start) + "] and end [" +
                                                      std::to_string(end) + "] should be in [0, " +
-                                                     std::to_string(totalLength) + "].");
+                                                     std::to_string(totalLength) + "]");
         return ge::GRAPH_FAILED;
     }
 
@@ -755,7 +754,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::PostTiling()
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                     context_->GetNodeName(), "currentWorkspace",
                     "Required currentWorkspace metadata is null; context_->GetWorkspaceSizes(1) must "
-                    "provide a valid object."),
+                    "provide a valid object"),
                 return ge::GRAPH_FAILED);
     currentWorkspace[0] = workspaceSize_;
     auto rawTilingData = context_->GetRawTilingData();
@@ -763,7 +762,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::PostTiling()
         rawTilingData == nullptr,
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
             context_->GetNodeName(), "rawTilingData",
-            "Required rawTilingData metadata is null; context_->GetRawTilingData() must provide a valid object."),
+            "Required rawTilingData metadata is null; context_->GetRawTilingData() must provide a valid object"),
         return ge::GRAPH_FAILED);
     moeTokenPermuteWithEpTilingData.SaveToBuffer(rawTilingData->GetData(), rawTilingData->GetCapacity());
     rawTilingData->SetDataSize(moeTokenPermuteWithEpTilingData.GetDataSize());

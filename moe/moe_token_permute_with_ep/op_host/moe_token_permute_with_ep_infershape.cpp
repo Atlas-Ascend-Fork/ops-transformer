@@ -49,21 +49,21 @@ static ge::graphStatus InferShape4MoeTokenPermuteWithEp(gert::InferShapeContext*
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                     context->GetNodeName(), "permuteXShape",
                     "Required permuteXShape metadata is null; "
-                    "context->GetOutputShape(PERMUTE_WITH_EP_OUTPUT_TOKENS) must provide a valid object."),
+                    "context->GetOutputShape(PERMUTE_WITH_EP_OUTPUT_TOKENS) must provide a valid object"),
                 return ge::GRAPH_FAILED);
     gert::Shape* sortedIndices = context->GetOutputShape(PERMUTE_WITH_EP_OUTPUT_IDX);
     OP_CHECK_IF(sortedIndices == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                     context->GetNodeName(), "sortedIndices",
                     "Required sortedIndices metadata is null; "
-                    "context->GetOutputShape(PERMUTE_WITH_EP_OUTPUT_IDX) must provide a valid object."),
+                    "context->GetOutputShape(PERMUTE_WITH_EP_OUTPUT_IDX) must provide a valid object"),
                 return ge::GRAPH_FAILED);
     gert::Shape* permuteProbsShape = context->GetOutputShape(PERMUTE_WITH_EP_OUTPUT_PROBS);
     OP_CHECK_IF(permuteProbsShape == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                     context->GetNodeName(), "permuteProbsShape",
                     "Required permuteProbsShape metadata is null; "
-                    "context->GetOutputShape(PERMUTE_WITH_EP_OUTPUT_PROBS) must provide a valid object."),
+                    "context->GetOutputShape(PERMUTE_WITH_EP_OUTPUT_PROBS) must provide a valid object"),
                 return ge::GRAPH_FAILED);
 
     // 获取attr
@@ -71,14 +71,14 @@ static ge::graphStatus InferShape4MoeTokenPermuteWithEp(gert::InferShapeContext*
     OP_CHECK_IF(attrs == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                     context->GetNodeName(), "attrs",
-                    "Required attrs metadata is null; context->GetAttrs() must provide a valid object."),
+                    "Required attrs metadata is null; context->GetAttrs() must provide a valid object"),
                 return ge::GRAPH_FAILED);
     auto rangePtr = attrs->GetAttrPointer<gert::ContinuousVector>(PERMUTE_WITH_EP_ARRT_RANGE);
     const int64_t* numOutTokensPtr = attrs->GetAttrPointer<int64_t>(PERMUTE_WITH_EP_ARRT_NUM_OUT_TOKENS);
     OP_CHECK_IF(numOutTokensPtr == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                     context->GetNodeName(), "num_out_tokens",
-                    "Required attr num_out_tokens is null; it must provide a valid object."),
+                    "Required attr num_out_tokens is null; it must provide a valid object"),
                 return ge::GRAPH_FAILED);
 
     int64_t sortedIndicesLen = NEG_ONE;
@@ -90,7 +90,7 @@ static ge::graphStatus InferShape4MoeTokenPermuteWithEp(gert::InferShapeContext*
         if (IndicesDimNnum != DIM_TWO && IndicesDimNnum != DIM_ONE) {
             OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                 context->GetNodeName(), "indices",
-                "The dim of indices should be 1 or 2, but got " + std::to_string(IndicesDimNnum) + ".");
+                "The dim of indices should be 1 or 2, but got " + std::to_string(IndicesDimNnum));
             return ge::GRAPH_FAILED;
         }
         int64_t topK = (IndicesDimNnum == 1) ? 1 : indicesShape->GetDim(1);
@@ -127,7 +127,7 @@ static ge::graphStatus InferShape4MoeTokenPermuteWithEp(gert::InferShapeContext*
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "range, num_out_tokens",
                                                  "The start [" + std::to_string(start) + "] and end [" +
                                                      std::to_string(end) + "] should be in [0, " +
-                                                     std::to_string(sortedIndicesLen) + "].");
+                                                     std::to_string(sortedIndicesLen) + "]");
         return ge::GRAPH_FAILED;
     }
 
