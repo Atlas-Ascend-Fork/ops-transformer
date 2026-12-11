@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 
 #include "../../utils/apace_common_utils.h"
 #include "../../utils/apace_constant.h"
@@ -74,16 +75,30 @@ public:
         PrintTilingData(opName, tilingData);
     }
 
+    // Prefer the context-injected platform info when called from op tiling or UT.
+    void SetPlatformInfoPtr(fe::PlatFormInfos* ptr)
+    {
+        platformInfoPtr_ = ptr;
+    }
+
 private:
     GmmNoQuantTilingArgs args_{};
     GmmNoQuantPlatformInfo platformInfo_{};
     GroupedNoQuantRunInfo runInfo_{};
+    fe::PlatFormInfos* platformInfoPtr_{nullptr};
     static constexpr uint64_t aDataTypeSize_ = GetNoQuantDataSize<aDType>();
     static constexpr uint64_t bDataTypeSize_ = GetNoQuantDataSize<bDType>();
 
     void InitCompileInfo()
     {
-        auto ascendcPlatform = platform_ascendc::PlatformAscendCManager::GetInstance();
+        std::optional<platform_ascendc::PlatformAscendC> ctxPlatform;
+        platform_ascendc::PlatformAscendC* ascendcPlatform = nullptr;
+        if (platformInfoPtr_ != nullptr) {
+            ctxPlatform.emplace(platformInfoPtr_);
+            ascendcPlatform = &(*ctxPlatform);
+        } else {
+            ascendcPlatform = platform_ascendc::PlatformAscendCManager::GetInstance();
+        }
         platformInfo_.aicNum = ascendcPlatform->GetCoreNumAic();
         platformInfo_.aivNum = ascendcPlatform->GetCoreNumAiv();
         platformInfo_.socVersion = ascendcPlatform->GetSocVersion();
@@ -113,6 +128,7 @@ private:
         runInfo_.baseK = (platformInfo_.l0bSize / DB_SIZE) / (runInfo_.baseN * bDataTypeSize_);
         runInfo_.baseK = FloorAlign(runInfo_.baseK, BASIC_BLOCK_SIZE_16);
         runInfo_.baseM = (platformInfo_.l0aSize / DB_SIZE) / (runInfo_.baseK * aDataTypeSize_);
+        runInfo_.baseM = FloorAlign(runInfo_.baseM, BASIC_BLOCK_SIZE_16);
         runInfo_.baseM = std::min<uint64_t>(runInfo_.baseM, BASIC_BLOCK_SIZE_256);
     }
 

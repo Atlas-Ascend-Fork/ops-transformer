@@ -75,7 +75,7 @@ public:
         const uint32_t batchExpertNum = BatchExpertNum();
         SubmitBatch(0U, MinU32(batchExpertNum, ExpertNum()));
         if (tilingData_->isNeedMM) {
-            RunLocalMatmul();
+            RunSharedExpertMatmul();
         }
 
         for (uint32_t startExpertIdx = 0U; startExpertIdx < ExpertNum(); startExpertIdx += batchExpertNum) {
@@ -85,7 +85,7 @@ public:
             if (nextExpertIdx < ExpertNum()) {
                 SubmitBatch(nextExpertIdx, MinU32(batchExpertNum, ExpertNum() - nextExpertIdx));
             }
-            RunExpertMatmul(startExpertIdx, actualExpertNum);
+            RunRoutedExpertMatmul(startExpertIdx, actualExpertNum);
         }
 
         AscendC::SyncAll();
@@ -265,7 +265,7 @@ private:
         AscendC::PipeBarrier<PIPE_ALL>();
     }
 
-    __aicore__ inline void RunExpertMatmul(uint32_t startExpertIdx, uint32_t expertNum)
+    __aicore__ inline void RunRoutedExpertMatmul(uint32_t startExpertIdx, uint32_t expertNum)
     {
         int64_t expertRows = 0;
         for (uint32_t e = 0U; e < expertNum; ++e) {
@@ -306,7 +306,7 @@ private:
         AscendC::PipeBarrier<PIPE_ALL>();
     }
 
-    __aicore__ inline void RunLocalMatmul()
+    __aicore__ inline void RunSharedExpertMatmul()
     {
         typename MmKernel::GMMTiling mmTiling{};
         const uint64_t m = tilingData_->taskTilingInfo.BS;

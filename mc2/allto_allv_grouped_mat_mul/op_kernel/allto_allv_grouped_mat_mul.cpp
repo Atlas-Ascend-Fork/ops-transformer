@@ -23,13 +23,20 @@
 #include "allto_allv_grouped_mat_mul_aiv_mode.h"
 #include "allto_allv_grouped_mat_mul_catlass.h"
 #endif
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510 || __NPU_ARCH__ == 9201)
+#include "../../common/op_kernel/apace/kernel/fusions/allto_allv_grouped_matmul/allto_allv_grouped_matmul_hcomm_impl.h"
+#define A2AV_GMM_APACE_AVAILABLE 1
+#else
+#define A2AV_GMM_APACE_AVAILABLE 0
+#endif
 #include "../../allto_allv_quant_grouped_mat_mul/op_kernel/mc2_templates/mc2_templates.h"
 
 using namespace AscendC;
 using namespace MC2KernelTemplate;
 using namespace Mc2GroupedMatmulTilingData;
 
-template <bool TILINGKEY_GMM_WEIGHT_TRANSPOSE, bool TILINGKEY_MM_WEIGHT_TRANSPOSE, int TILINGKEY_COMM_MODE>
+template <bool TILINGKEY_GMM_WEIGHT_TRANSPOSE, bool TILINGKEY_MM_WEIGHT_TRANSPOSE, int TILINGKEY_COMM_MODE,
+          bool TILINGKEY_USING_APACE_IMPL>
 __global__ __aicore__ void allto_allv_grouped_mat_mul(GM_ADDR gmmxGM, GM_ADDR gmmweightGM,
                                                       GM_ADDR sendCountsTensorOptionalGM,
                                                       GM_ADDR recvCountsTensorOptionalGM, GM_ADDR mmxOptionalGM,
@@ -74,26 +81,41 @@ __global__ __aicore__ void allto_allv_grouped_mat_mul(GM_ADDR gmmxGM, GM_ADDR gm
         trap();
 #endif
     } else {
-        TPipe pipe;
+        if constexpr (TILINGKEY_USING_APACE_IMPL) {
+#if A2AV_GMM_APACE_AVAILABLE
+            GET_TILING_DATA_WITH_STRUCT(AlltoAllvGmmTilingData, tilingData, tilingGM);
+            constexpr HcclServerType serverType = TILINGKEY_COMM_MODE == TILINGKEY_TPL_CCU ?
+                                                      HcclServerType::HCCL_SERVER_TYPE_CCU :
+                                                      HcclServerType::HCCL_SERVER_TYPE_AICPU;
+            Apace::AllToAllvGmmHcommImpl<AlltoAllvGmmTilingData, DTYPE_GMM_X, DTYPE_GMM_WEIGHT, DTYPE_GMM_Y,
+                                         TILINGKEY_GMM_WEIGHT_TRANSPOSE, TILINGKEY_MM_WEIGHT_TRANSPOSE, serverType>
+                op(&tilingData);
+            op.Init(gmmxGM, gmmweightGM, mmxOptionalGM, mmweightOptionalGM, gmmyGM, mmyOptionalGM, permuteOutOptionalGM,
+                    userWorkspace);
+            op.Run();
+#endif
+        } else {
+            TPipe pipe;
 
-        using ComputeOpType =
-            QuantGroupedMatmul<AlltoAllvGmmTilingData, GMMQuantTilingData, DTYPE_GMM_X, DTYPE_GMM_WEIGHT, float,
-                               DTYPE_GMM_Y, CubeFormat::ND, false, TILINGKEY_GMM_WEIGHT_TRANSPOSE, false, true>;
-        using LocalComputeOpType =
-            QuantGroupedMatmul<AlltoAllvGmmTilingData, GMMQuantTilingData, DTYPE_MM_X, DTYPE_MM_WEIGHT, float,
-                               DTYPE_MM_Y, CubeFormat::ND, false, TILINGKEY_MM_WEIGHT_TRANSPOSE, true, true>;
-        A2avGmmScheduler<HcclA2avOp<DTYPE_GMM_X, true, TILINGKEY_COMM_MODE>, ComputeOpType, LocalComputeOpType,
-                         AlltoAllvGmmTilingData, GMMQuantTilingData, Mc2TilingType>
-            a2avGmmScheduler;
+            using ComputeOpType =
+                QuantGroupedMatmul<AlltoAllvGmmTilingData, GMMQuantTilingData, DTYPE_GMM_X, DTYPE_GMM_WEIGHT, float,
+                                   DTYPE_GMM_Y, CubeFormat::ND, false, TILINGKEY_GMM_WEIGHT_TRANSPOSE, false, true>;
+            using LocalComputeOpType =
+                QuantGroupedMatmul<AlltoAllvGmmTilingData, GMMQuantTilingData, DTYPE_MM_X, DTYPE_MM_WEIGHT, float,
+                                   DTYPE_MM_Y, CubeFormat::ND, false, TILINGKEY_MM_WEIGHT_TRANSPOSE, true, true>;
+            A2avGmmScheduler<HcclA2avOp<DTYPE_GMM_X, true, TILINGKEY_COMM_MODE>, ComputeOpType, LocalComputeOpType,
+                             AlltoAllvGmmTilingData, GMMQuantTilingData, Mc2TilingType>
+                a2avGmmScheduler;
 
-        GET_NESTED_TILING_DATA_MEMBER_ADDR(AlltoAllvGmmTilingData, GMMQuantTilingData, gmmQuantTilingData, gmmArray,
-                                           gmmArrayAddr_, tilingGM);
-        GET_NESTED_TILING_DATA_MEMBER_ADDR(AlltoAllvGmmTilingData, GMMQuantTilingData, mmQuantTilingData, gmmArray,
-                                           mmArrayAddr_, tilingGM);
+            GET_NESTED_TILING_DATA_MEMBER_ADDR(AlltoAllvGmmTilingData, GMMQuantTilingData, gmmQuantTilingData, gmmArray,
+                                               gmmArrayAddr_, tilingGM);
+            GET_NESTED_TILING_DATA_MEMBER_ADDR(AlltoAllvGmmTilingData, GMMQuantTilingData, mmQuantTilingData, gmmArray,
+                                               mmArrayAddr_, tilingGM);
 
-        a2avGmmScheduler.Init(gmmxGM, gmmweightGM, mmxOptionalGM, mmweightOptionalGM, nullptr, nullptr, nullptr,
-                              nullptr, gmmyGM, mmyOptionalGM, permuteOutOptionalGM, userWorkspace, tilingGM,
-                              gmmArrayAddr_, mmArrayAddr_, &pipe, true);
-        a2avGmmScheduler.Process();
+            a2avGmmScheduler.Init(gmmxGM, gmmweightGM, mmxOptionalGM, mmweightOptionalGM, nullptr, nullptr, nullptr,
+                                  nullptr, gmmyGM, mmyOptionalGM, permuteOutOptionalGM, userWorkspace, tilingGM,
+                                  gmmArrayAddr_, mmArrayAddr_, &pipe, true);
+            a2avGmmScheduler.Process();
+        }
     }
 }

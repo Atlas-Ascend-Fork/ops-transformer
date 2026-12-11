@@ -16,9 +16,11 @@
 #include "allto_allv_grouped_mat_mul_tiling_host.h"
 #include <algorithm>
 #include <cstddef>
+#include <exception>
 #include <numeric>
 #include "../../../allto_allv_quant_grouped_mat_mul/op_host/op_tiling/allto_allv_quant_grouped_mat_mul_tiling_base.h"
 #include "../../op_kernel/allto_allv_grouped_mat_mul_tiling_key.h"
+#include "../../../common/op_kernel/apace/tiling/grouped_matmul_tiling/gmm_no_quant_tiling.h"
 #include "../../../common/matmul/utils/mc2_comm_utils.h"
 
 namespace optiling {
@@ -71,6 +73,11 @@ constexpr uint32_t E_MAX_VALUE_NON_QUANT = 48;
 constexpr uint32_t MAX_BSK = 52428800;
 constexpr uint32_t MAX_SHAPE_SIZE = 65536;
 static const size_t ATTR_COMM_MODE_INDEX = 7;
+constexpr uint32_t BATCH_MODE_SCHEDULE = 1U;
+constexpr uint64_t TENSOR_LIST_ALIGN_SIZE = 512;
+constexpr uint64_t APACE_GROUP_LIST_ENTRY_NUM = 2U;
+constexpr uint64_t LEGACY_GROUP_LIST_ENTRY_NUM = 1U;
+constexpr uint64_t A2AV_RANK_ARRAY_NUM = 4U;
 
 static inline bool IsShapePresent(const gert::StorageShape* shape)
 {
@@ -79,6 +86,20 @@ static inline bool IsShapePresent(const gert::StorageShape* shape)
     }
     const auto& storageShape = shape->GetStorageShape();
     return storageShape.GetDimNum() > 0;
+}
+
+bool AlltoAllvGmmTilingBase::IsApaceImplPlatform() const
+{
+    if (permuteOutFlag_) {
+        return false;
+    }
+    auto platformInfo = context_->GetPlatformInfo();
+    if (platformInfo == nullptr) {
+        return false;
+    }
+    platform_ascendc::PlatformAscendC ascendcPlatform(platformInfo);
+    const auto npuArch = ascendcPlatform.GetCurNpuArch();
+    return npuArch == Ops::Base::DAV_3510 || npuArch == Ops::Base::DAV_9201;
 }
 
 ge::graphStatus AlltoAllvGmmTiling::GetContextAttr(const gert::TilingContext* context)
@@ -119,7 +140,8 @@ ge::graphStatus AlltoAllvGmmTiling::GetContextAttr(const gert::TilingContext* co
     auto permuteOutFlagPtr = attrs->GetAttrPointer<bool>(NON_QUANT_ATTR_PERMUTE_OUT_FLAG_INDEX);
     OP_TILING_CHECK(permuteOutFlagPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "permuteOutFlag"),
                     return ge::GRAPH_FAILED);
-    tilingData->isPermuteOut = *permuteOutFlagPtr;
+    permuteOutFlag_ = *permuteOutFlagPtr;
+    tilingData->isPermuteOut = permuteOutFlag_;
 
     groupPtr_ = groupEpPtr;
     group_ = groupEpPtr;
@@ -136,6 +158,42 @@ ge::graphStatus AlltoAllvGmmTiling::GetContextAttr(const gert::TilingContext* co
     transMmWeight_ = hasSharedExpertFlag_ ? *transMmWeightPtr : false;
 
     OP_LOGI(context_->GetNodeName(), "EpGroup is %s, epWorldSize is %lld.", groupPtr_, *epWorldSizePtr_);
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus AlltoAllvGmmTiling::GenerateApaceTiling(uint32_t groupNum, uint64_t m, uint64_t n, uint64_t k,
+                                                        ge::DataType dtype, GroupedTilingData& apaceTilingData)
+{
+    if (dtype != ge::DT_FLOAT16 && dtype != ge::DT_BF16) {
+        OP_LOGE(context_->GetNodeName(), "Invalid matmul dtype for APACE tiling.");
+        return ge::GRAPH_FAILED;
+    }
+    try {
+        if (dtype == ge::DT_FLOAT16) {
+            GroupedNoQuantMatmulTiling<GmmNoQuantDType::DT_FLOAT16, GmmNoQuantDType::DT_FLOAT16> tiling;
+            tiling.SetPlatformInfoPtr(context_->GetPlatformInfo());
+            tiling.GetTilingData(context_->GetNodeName(), groupNum, m, n, k, false, apaceTilingData);
+        } else {
+            GroupedNoQuantMatmulTiling<GmmNoQuantDType::DT_BFLOAT16, GmmNoQuantDType::DT_BFLOAT16> tiling;
+            tiling.SetPlatformInfoPtr(context_->GetPlatformInfo());
+            tiling.GetTilingData(context_->GetNodeName(), groupNum, m, n, k, false, apaceTilingData);
+        }
+    } catch (const std::exception& e) {
+        OP_LOGE(context_->GetNodeName(), "Invalid APACE GMM tiling for M=%lu, N=%lu, K=%lu: %s.", m, n, k, e.what());
+        return ge::GRAPH_FAILED;
+    }
+    if (apaceTilingData.groupNum == 0U || apaceTilingData.usedCoreNum == 0U || apaceTilingData.baseM == 0U ||
+        apaceTilingData.baseN == 0U || apaceTilingData.baseK == 0U || apaceTilingData.kAL1 == 0U ||
+        apaceTilingData.kBL1 == 0U) {
+        OP_LOGE(context_->GetNodeName(), "Invalid APACE GMM tiling for M=%lu, N=%lu, K=%lu.", m, n, k);
+        return ge::GRAPH_FAILED;
+    }
+    OP_LOGI(context_->GetNodeName(),
+            "APACE GMM tiling: groupNum=%u, M=%lu, N=%lu, K=%lu, baseM=%u, baseN=%u, baseK=%u, kAL1=%u, kBL1=%u, "
+            "usedCoreNum=%u, l0cDB=%u.",
+            groupNum, m, n, k, apaceTilingData.baseM, apaceTilingData.baseN, apaceTilingData.baseK,
+            apaceTilingData.kAL1, apaceTilingData.kBL1, apaceTilingData.usedCoreNum,
+            static_cast<uint32_t>(apaceTilingData.dbL0C));
     return ge::GRAPH_SUCCESS;
 }
 
@@ -829,6 +887,16 @@ ge::graphStatus AlltoAllvGmmTiling::setNumBlocks(gert::TilingContext* context)
     platform_ascendc::PlatformAscendC ascendcPlatform(platformInfo);
     uint64_t aicNum = ascendcPlatform.GetCoreNumAic();
     uint64_t aivNum = ascendcPlatform.GetCoreNumAiv();
+    tilingData->taskTilingInfo.ubSize = ubSize_;
+    if (usingApaceImpl_) {
+        OP_TILING_CHECK(aicNum == 0U, OP_LOGE(context_->GetNodeName(), "AIC core num is 0 for APACE implementation."),
+                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(context->SetScheduleMode(BATCH_MODE_SCHEDULE) != ge::GRAPH_SUCCESS,
+                        OP_LOGE(context_->GetNodeName(), "Failed to set batch schedule mode for APACE implementation."),
+                        return ge::GRAPH_FAILED);
+        context->SetBlockDim(static_cast<uint32_t>(aicNum));
+        return ge::GRAPH_SUCCESS;
+    }
     uint64_t numBlocks = mc2tiling::GetNumBlocks(aicNum, aivNum, context_->GetNodeName());
     if (numBlocks == 0U) {
         OP_LOGE_LIBOPAPI_REPORT(context_->GetNodeName(),
@@ -836,8 +904,6 @@ ge::graphStatus AlltoAllvGmmTiling::setNumBlocks(gert::TilingContext* context)
                                 aicNum, aivNum);
         return ge::GRAPH_FAILED;
     }
-
-    tilingData->taskTilingInfo.ubSize = ubSize_;
     context->SetBlockDim(static_cast<uint32_t>(numBlocks));
 
     return ge::GRAPH_SUCCESS;
@@ -902,6 +968,11 @@ ge::graphStatus AlltoAllvGmmTiling::Init(gert::TilingContext* context)
                                                              "The dimensions of the mm tensors are invalid"),
                     return ge::GRAPH_FAILED);
 
+    usingApaceImpl_ = IsApaceImplPlatform();
+    if (usingApaceImpl_) {
+        OP_LOGI(context_->GetNodeName(), "AlltoAllvGroupedMatMul uses APACE non-quant impl.");
+    }
+
     return ge::GRAPH_SUCCESS;
 }
 
@@ -913,9 +984,9 @@ uint64_t AlltoAllvGmmTiling::GetTilingKey() const
     }
     bool tilingekyGmmTrans = transGmmWeight_;
     bool tilingekyMmTrans = transMmWeight_;
-    uint64_t tilingKey = GET_TPL_TILING_KEY(tilingekyGmmTrans, tilingekyMmTrans, commMode);
-    OP_LOGD(context_->GetNodeName(), "TilingKey is %llu, gmmTrans=%d, mmTrans=%d, commMode=%u.", tilingKey,
-            tilingekyGmmTrans, tilingekyMmTrans, commMode);
+    uint64_t tilingKey = GET_TPL_TILING_KEY(tilingekyGmmTrans, tilingekyMmTrans, commMode, usingApaceImpl_);
+    OP_LOGD(context_->GetNodeName(), "TilingKey is %llu, gmmTrans=%d, mmTrans=%d, commMode=%u, apace=%d.", tilingKey,
+            tilingekyGmmTrans, tilingekyMmTrans, commMode, usingApaceImpl_);
     return tilingKey;
 }
 
@@ -1017,6 +1088,22 @@ ge::graphStatus AlltoAllvGmmTiling::DoAiCoreTiling(const gert::TilingContext* co
             mSize += recvCounts[rankIdx * e_ + expertIdx];
         }
         maxMSize = std::max(mSize, maxMSize);
+    }
+
+    if (usingApaceImpl_) {
+        if (maxMSize != 0) {
+            uint32_t expertNum = CalcExpertNum(e_, epWorldSize_, bsk_, n1_);
+            uint32_t gmmGroupNum = expertNum * static_cast<uint32_t>(epWorldSize_);
+            MC2_CHECK_LOG_RET(
+                context_->GetNodeName(),
+                GenerateApaceTiling(gmmGroupNum, maxMSize, n1_, h1_, gmmXDataType_, tilingData->gmmApaceTilingData));
+        }
+        if (bs_ != 0) {
+            MC2_CHECK_LOG_RET(
+                context_->GetNodeName(),
+                GenerateApaceTiling(SINGLE_GROUP_NUM, bs_, n2_, h2_, mmXDataType_, tilingData->mmApaceTilingData));
+        }
+        return ge::GRAPH_SUCCESS;
     }
 
     if (maxMSize != 0) {
@@ -1307,14 +1394,19 @@ ge::graphStatus AlltoAllvGmmTilingBase::GetWorkspaceSize()
     size_t* workspaces = context_->GetWorkspaceSizes(1);
     OP_TILING_CHECK(workspaces == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "workspace"),
                     return ge::GRAPH_FAILED);
-    const uint64_t tensorListSize = 512;
+    const uint64_t tensorListSize = TENSOR_LIST_ALIGN_SIZE;
     uint64_t xDataTypeSize = GetSizeByDataType(gmmXDataType_);
     uint64_t commOutSize = Ops::Base::CeilAlign(a_ * h1_ * xDataTypeSize, tensorListSize);
-    uint64_t groupListSize = sizeof(int64_t) * e_ * epWorldSize_;
+    // APACE sparse group-list entries contain both expert id and token count; the legacy path stores one int64
+    // per group. Keep the legacy allocation unchanged.
+    const bool apaceImpl = IsApaceImplPlatform();
+    uint64_t groupListSize =
+        (apaceImpl ? APACE_GROUP_LIST_ENTRY_NUM : LEGACY_GROUP_LIST_ENTRY_NUM) * sizeof(int64_t) * e_ * epWorldSize_;
     uint64_t aGroupOffsetTableSize = sizeof(uint64_t) * e_ * epWorldSize_;
     uint64_t xScaleOffsetTableSize = sizeof(uint64_t) * e_ * epWorldSize_;
-    // kernel侧a2av建表scratch(GM，4数组×ep)，512对齐
-    const uint64_t rankArraySize = ((4 * epWorldSize_ * sizeof(uint64_t)) + 511) / 512 * 512;
+    // Kernel-side a2av table-building scratch (GM, 4 arrays x ep), 512-byte aligned
+    const uint64_t rankArraySize =
+        Ops::Base::CeilAlign(A2AV_RANK_ARRAY_NUM * epWorldSize_ * sizeof(uint64_t), TENSOR_LIST_ALIGN_SIZE);
     workspaces[0] = libApiWorkSpaceSize_ + commOutSize + groupListSize + aGroupOffsetTableSize + xScaleOffsetTableSize +
                     tensorListSize + rankArraySize;
     return ge::GRAPH_SUCCESS;

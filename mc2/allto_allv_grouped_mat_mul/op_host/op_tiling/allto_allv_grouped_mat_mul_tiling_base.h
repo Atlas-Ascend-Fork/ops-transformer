@@ -67,6 +67,7 @@ protected:
     bool IsCcuCommEngine() const;
     // CCU 引擎下逐轮校验单卡 AlltoAllV 发送量与接收量均不超过 256MB，超限报错拦截
     ge::graphStatus CheckCcuCommSizeLimit(uint32_t expertNum);
+    bool IsApaceImplPlatform() const;
 };
 
 class AlltoAllvGmmTilingCommon {

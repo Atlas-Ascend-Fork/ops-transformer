@@ -85,6 +85,10 @@ protected:
     ge::graphStatus DoAiCoreTiling(const gert::TilingContext* context);
     uint64_t GetTilingKey() const override;
     ge::graphStatus setNumBlocks(gert::TilingContext* context);
+    ge::graphStatus GenerateApaceTiling(uint32_t groupNum, uint64_t m, uint64_t n, uint64_t k, ge::DataType dtype,
+                                        GroupedTilingData& apaceTilingData);
+
+    bool usingApaceImpl_ = false;
 
 private:
     int32_t maxM_ = 0;

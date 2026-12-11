@@ -467,7 +467,7 @@ ge::graphStatus FillAivTiling(gert::TilingContext* context)
             window.requiredBytes, window.payloadBytes, window.payloadBytes * 100U / actualWindowBytes);
 
     const uint64_t tilingKey =
-        GET_TPL_TILING_KEY(*transGmmWeight, hasMmX ? *transMmWeight : false, Mc2Comm::COMM_MODE_AIV);
+        GET_TPL_TILING_KEY(*transGmmWeight, hasMmX ? *transMmWeight : false, Mc2Comm::COMM_MODE_AIV, false);
     context->SetTilingKey(tilingKey);
 
     const uint32_t opType = is910C ? AIV_ALLTOALL_OP_TYPE : AIV_MULTIPUT_OP_TYPE;

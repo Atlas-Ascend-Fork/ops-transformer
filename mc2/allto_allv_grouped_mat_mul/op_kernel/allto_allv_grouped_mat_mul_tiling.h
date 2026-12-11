@@ -18,6 +18,7 @@
 #include <cstdint>
 #include "kernel_tiling/kernel_tiling.h"
 #include "../../allto_allv_quant_grouped_mat_mul/op_kernel/mc2_templates/common/a2av_common_tiling.h"
+#include "../../common/op_kernel/apace/tiling/grouped_matmul_tiling/gmm_tiling_data.h"
 
 constexpr uint32_t A2AVGMM_MAX_COUNT_NUM = 1024U;
 constexpr uint32_t A2AVGMM_MAX_LOCAL_EXPERT_NUM = 512U;
@@ -197,6 +198,9 @@ struct AlltoAllvGmmTilingData {
     bool isNeedMM = false;
     Mc2GroupedMatmulTilingData::GMMQuantTilingData gmmQuantTilingData;
     Mc2GroupedMatmulTilingData::GMMQuantTilingData mmQuantTilingData;
+    // APACE 非量化通路的 GMM tiling（baseM/baseN/baseK、L1 切分、L0C 双缓冲）
+    GroupedTilingData gmmApaceTilingData;
+    GroupedTilingData mmApaceTilingData;
 };
 
 // 生成的二进制对所有 tiling key 使用统一的默认 opParaSize。保留偏移零处的旧布局，同时为 AIV 前缀 ABI

@@ -129,10 +129,12 @@ std::vector<gert::TilingContextPara::TensorDescription> CreateInputTensors(
     const TilingParams& tilingParams, const std::unique_ptr<gert::TilingContextPara::TensorDescription>& mmXShape,
     const std::unique_ptr<gert::TilingContextPara::TensorDescription>& mmWeightShape)
 {
+    const uint64_t gmmWeightDim1Size = tilingParams.transGmmWeight ? tilingParams.N1 : tilingParams.gmmWeightDim1;
+    const uint64_t gmmWeightDim2Size = tilingParams.transGmmWeight ? tilingParams.gmmWeightDim1 : tilingParams.N1;
     return {
         {{{tilingParams.BSK, tilingParams.H1}, {tilingParams.BSK, tilingParams.H1}}, ge::DT_FLOAT16, ge::FORMAT_ND},
-        {{{tilingParams.e, tilingParams.gmmWeightDim1, tilingParams.N1},
-          {tilingParams.e, tilingParams.gmmWeightDim1, tilingParams.N1}},
+        {{{tilingParams.e, gmmWeightDim1Size, gmmWeightDim2Size},
+          {tilingParams.e, gmmWeightDim1Size, gmmWeightDim2Size}},
          ge::DT_FLOAT16,
          ge::FORMAT_ND},
         {{}, ge::DT_INT32, ge::FORMAT_ND}, // placeholder
@@ -143,20 +145,26 @@ std::vector<gert::TilingContextPara::TensorDescription> CreateInputTensors(
 }
 
 std::vector<gert::TilingContextPara::TensorDescription> CreateOutputTensors(
-    const TilingParams& tilingParams, const std::unique_ptr<gert::TilingContextPara::TensorDescription>& mmYShape)
+    const TilingParams& tilingParams, const std::unique_ptr<gert::TilingContextPara::TensorDescription>& mmYShape,
+    bool defaultMmY = true, bool permuteOutPresent = true)
 {
-    auto mmYDesc = (mmYShape->shape_.GetStorageShape().GetDimNum() == 0) ?
+    auto mmYDesc = (defaultMmY && mmYShape->shape_.GetStorageShape().GetDimNum() == 0) ?
                        gert::TilingContextPara::TensorDescription{
                            {{tilingParams.BS, tilingParams.N2}, {tilingParams.BS, tilingParams.N2}},
                            ge::DT_FLOAT16,
                            ge::FORMAT_ND} :
                        *mmYShape;
+    auto permuteOutDesc =
+        permuteOutPresent ?
+            gert::TilingContextPara::TensorDescription{
+                {{tilingParams.A, tilingParams.H1}, {tilingParams.A, tilingParams.H1}}, ge::DT_FLOAT16, ge::FORMAT_ND} :
+            gert::TilingContextPara::TensorDescription{{}, ge::DT_FLOAT16, ge::FORMAT_ND};
     return {
         {{{tilingParams.A, tilingParams.gmmYDim1}, {tilingParams.A, tilingParams.gmmYDim1}},
          ge::DT_FLOAT16,
          ge::FORMAT_ND},
         mmYDesc,
-        {{{tilingParams.A, tilingParams.H1}, {tilingParams.A, tilingParams.H1}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        permuteOutDesc,
     };
 }
 
@@ -290,6 +298,311 @@ TEST_P(AlltoAllvGroupedMatMulArch35TilingTest, ShapeSize)
         EXPECT_NE(rawTiling.find("sole[mesh]"), std::string::npos)
             << "960dt+ccu effective algConfig should be forced to sole[mesh]";
     }
+}
+
+struct ApaceCaseParam {
+    bool permuteOut{false};
+    bool withSharedMm{true};
+    bool transGmmWeight{false};
+    bool transMmWeight{false};
+    uint64_t e{4U};
+    int64_t countPerGroup{128};
+};
+
+static bool ExecuteApaceTilingCase(const std::string& soc, const std::string& commMode,
+                                   const ApaceCaseParam& apaceParam, TilingInfo& tilingInfo)
+{
+    struct AlltoAllvGroupedMatMulCompileInfo {};
+    AlltoAllvGroupedMatMulCompileInfo compileInfo;
+
+    uint64_t coreNum = 20;
+    uint64_t ubSize = 196608;
+    uint64_t tilingDataSize = sizeof(AlltoAllvGmmAivTilingData);
+
+    TilingParams tilingParams;
+    tilingParams.permuteOutFlag = apaceParam.permuteOut;
+    tilingParams.e = apaceParam.e;
+    tilingParams.transGmmWeight = apaceParam.transGmmWeight;
+    tilingParams.transMmWeight = apaceParam.transMmWeight;
+    const size_t countSize = static_cast<size_t>(apaceParam.e * tilingParams.epWorldSize);
+    tilingParams.sendCounts.assign(countSize, apaceParam.countPerGroup);
+    tilingParams.recvCounts.assign(countSize, apaceParam.countPerGroup);
+
+    auto mmXShape = CreateTensorShape({{tilingParams.BS, tilingParams.H2}, {tilingParams.BS, tilingParams.H2}},
+                                      ge::DT_FLOAT16, ge::FORMAT_ND);
+    const uint64_t mmWeightDim0Size = apaceParam.transMmWeight ? tilingParams.N2 : tilingParams.mmWeightDim0;
+    const uint64_t mmWeightDim1Size = apaceParam.transMmWeight ? tilingParams.mmWeightDim0 : tilingParams.N2;
+    auto mmWeightShape = CreateTensorShape({{mmWeightDim0Size, mmWeightDim1Size}, {mmWeightDim0Size, mmWeightDim1Size}},
+                                           ge::DT_FLOAT16, ge::FORMAT_ND);
+    auto mmYShape = CreateTensorShape({{tilingParams.BS, tilingParams.N2}, {tilingParams.BS, tilingParams.N2}},
+                                      ge::DT_FLOAT16, ge::FORMAT_ND);
+    if (!apaceParam.withSharedMm) {
+        mmXShape->shape_ = {};
+        mmWeightShape->shape_ = {};
+        mmYShape->shape_ = {};
+    }
+
+    gert::TilingContextPara tilingContextPara(
+        "AlltoAllvGroupedMatMul", CreateInputTensors(tilingParams, mmXShape, mmWeightShape),
+        CreateOutputTensors(tilingParams, mmYShape, apaceParam.withSharedMm, apaceParam.permuteOut),
+        {
+            {"group", Ops::Transformer::AnyValue::CreateFrom<std::string>(tilingParams.group)},
+            {"epWorldSize", Ops::Transformer::AnyValue::CreateFrom<int64_t>(tilingParams.epWorldSize)},
+            {"sendCounts", Ops::Transformer::AnyValue::CreateFrom<vector<int64_t>>(tilingParams.sendCounts)},
+            {"recvCounts", Ops::Transformer::AnyValue::CreateFrom<vector<int64_t>>(tilingParams.recvCounts)},
+            {"transGmmWeight", Ops::Transformer::AnyValue::CreateFrom<bool>(tilingParams.transGmmWeight)},
+            {"transMmWeight", Ops::Transformer::AnyValue::CreateFrom<bool>(tilingParams.transMmWeight)},
+            {"permuteOutFlag", Ops::Transformer::AnyValue::CreateFrom<bool>(tilingParams.permuteOutFlag)},
+            {"commMode", Ops::Transformer::AnyValue::CreateFrom<std::string>(commMode)},
+        },
+        &compileInfo, soc, coreNum, ubSize, tilingDataSize);
+
+    TestParam testParam;
+    testParam.soc = soc;
+    testParam.commMode = commMode;
+    testParam.status = ge::GRAPH_SUCCESS;
+    Mc2Hcom::MockValues hcomTopologyMockValues = BuildHcomTopologyMockValues(testParam);
+
+    Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues(hcomTopologyMockValues);
+    const bool tilingOk = ExecuteTiling(tilingContextPara, tilingInfo);
+    Mc2Hcom::MC2HcomTopologyMocker::GetInstance().Reset();
+    return tilingOk;
+}
+
+static void CheckApaceWorkspace(const TilingInfo& tilingInfo, const AlltoAllvGmmTilingData& tiling)
+{
+    ASSERT_EQ(tilingInfo.workspaceSizes.size(), 1U);
+    const uint64_t commOutSize = (tiling.taskTilingInfo.A * tiling.taskTilingInfo.H1 * 2U + 511U) / 512U * 512U;
+    const uint64_t expertGroupNum = tiling.taskTilingInfo.e * tiling.taskTilingInfo.epWorldSize;
+    const uint64_t groupListSize = 2U * sizeof(int64_t) * expertGroupNum;
+    const uint64_t offsetTableSize = 2U * sizeof(uint64_t) * expertGroupNum;
+    const uint64_t rankArraySize = (4U * tiling.taskTilingInfo.epWorldSize * sizeof(uint64_t) + 511U) / 512U * 512U;
+    EXPECT_GE(static_cast<uint64_t>(tilingInfo.workspaceSizes[0]),
+              commOutSize + groupListSize + offsetTableSize + sizeof(uint64_t) * 64U + rankArraySize);
+}
+
+static void CheckLegacyWorkspace(const TilingInfo& tilingInfo, const AlltoAllvGmmTilingData& tiling)
+{
+    ASSERT_EQ(tilingInfo.workspaceSizes.size(), 1U);
+    const uint64_t commOutSize = (tiling.taskTilingInfo.A * tiling.taskTilingInfo.H1 * 2U + 511U) / 512U * 512U;
+    const uint64_t expertGroupNum = tiling.taskTilingInfo.e * tiling.taskTilingInfo.epWorldSize;
+    // Legacy path stores one int64 group-list entry per (rank, expert).
+    const uint64_t groupListSize = sizeof(int64_t) * expertGroupNum;
+    const uint64_t offsetTableSize = 2U * sizeof(uint64_t) * expertGroupNum;
+    const uint64_t rankArraySize = (4U * tiling.taskTilingInfo.epWorldSize * sizeof(uint64_t) + 511U) / 512U * 512U;
+    EXPECT_GE(static_cast<uint64_t>(tilingInfo.workspaceSizes[0]),
+              commOutSize + groupListSize + offsetTableSize + sizeof(uint64_t) * 64U + rankArraySize);
+}
+
+static void RunLegacyTilingCase(const std::string& soc, const std::string& commMode, uint64_t expectTilingKey,
+                                bool withSharedMm = true, bool transGmmWeight = false, bool transMmWeight = false)
+{
+    ApaceCaseParam apaceParam;
+    apaceParam.permuteOut = true;
+    apaceParam.withSharedMm = withSharedMm;
+    apaceParam.transGmmWeight = transGmmWeight;
+    apaceParam.transMmWeight = transMmWeight;
+
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteApaceTilingCase(soc, commMode, apaceParam, tilingInfo));
+
+    EXPECT_EQ(tilingInfo.tilingKey, expectTilingKey);
+    ASSERT_NE(tilingInfo.tilingData, nullptr);
+    const auto* tiling = reinterpret_cast<const AlltoAllvGmmTilingData*>(tilingInfo.tilingData.get());
+    EXPECT_TRUE(tiling->isPermuteOut);
+    EXPECT_EQ(tiling->isNeedMM, withSharedMm);
+    // permuteOut=true must fall back to legacy: no APACE tiling data generated.
+    EXPECT_EQ(tiling->gmmApaceTilingData.groupNum, 0U);
+    EXPECT_EQ(tiling->gmmApaceTilingData.baseM, 0U);
+    EXPECT_GT(tiling->gmmQuantTilingData.gmmQuantParams.groupNum, 0U);
+    EXPECT_GT(tiling->gmmQuantTilingData.mmTilingData.M, 0);
+    if (withSharedMm) {
+        EXPECT_EQ(tiling->mmApaceTilingData.groupNum, 0U);
+        EXPECT_GT(tiling->mmQuantTilingData.gmmQuantParams.groupNum, 0U);
+    }
+    EXPECT_GT(tilingInfo.blockNum, 0U);
+    CheckLegacyWorkspace(tilingInfo, *tiling);
+}
+
+static void RunApaceTilingCase(const std::string& soc, const std::string& commMode, uint64_t expectTilingKey,
+                               bool permuteOut = false, bool withSharedMm = true, bool transGmmWeight = false,
+                               bool transMmWeight = false)
+{
+    ApaceCaseParam apaceParam;
+    apaceParam.permuteOut = permuteOut;
+    apaceParam.withSharedMm = withSharedMm;
+    apaceParam.transGmmWeight = transGmmWeight;
+    apaceParam.transMmWeight = transMmWeight;
+
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteApaceTilingCase(soc, commMode, apaceParam, tilingInfo));
+
+    EXPECT_EQ(tilingInfo.tilingKey, expectTilingKey);
+    ASSERT_NE(tilingInfo.tilingData, nullptr);
+    const auto* tiling = reinterpret_cast<const AlltoAllvGmmTilingData*>(tilingInfo.tilingData.get());
+    EXPECT_EQ(tiling->isPermuteOut, permuteOut);
+    EXPECT_EQ(tiling->isNeedMM, withSharedMm);
+
+    EXPECT_GT(tiling->gmmApaceTilingData.baseM, 0U);
+    EXPECT_GT(tiling->gmmApaceTilingData.baseN, 0U);
+    EXPECT_GT(tiling->gmmApaceTilingData.baseK, 0U);
+    EXPECT_EQ(tiling->gmmApaceTilingData.baseM % 16U, 0U);
+    EXPECT_EQ(tiling->gmmApaceTilingData.baseN % 16U, 0U);
+    EXPECT_EQ(tiling->gmmApaceTilingData.baseK % 16U, 0U);
+    EXPECT_GT(tiling->gmmApaceTilingData.kAL1, 0U);
+    EXPECT_GT(tiling->gmmApaceTilingData.kBL1, 0U);
+    EXPECT_LE(tiling->gmmApaceTilingData.kAL1, tiling->gmmApaceTilingData.k);
+    EXPECT_LE(tiling->gmmApaceTilingData.kBL1, tiling->gmmApaceTilingData.k);
+    if (withSharedMm) {
+        EXPECT_GT(tiling->mmApaceTilingData.baseM, 0U);
+        EXPECT_GT(tiling->mmApaceTilingData.baseN, 0U);
+        EXPECT_GT(tiling->mmApaceTilingData.baseK, 0U);
+        EXPECT_EQ(tiling->mmApaceTilingData.baseM % 16U, 0U);
+        EXPECT_EQ(tiling->mmApaceTilingData.baseN % 16U, 0U);
+        EXPECT_EQ(tiling->mmApaceTilingData.baseK % 16U, 0U);
+        EXPECT_GT(tiling->mmApaceTilingData.kAL1, 0U);
+        EXPECT_GT(tiling->mmApaceTilingData.kBL1, 0U);
+        EXPECT_LE(tiling->mmApaceTilingData.kAL1, tiling->mmApaceTilingData.k);
+        EXPECT_LE(tiling->mmApaceTilingData.kBL1, tiling->mmApaceTilingData.k);
+    } else {
+        EXPECT_EQ(tiling->mmApaceTilingData.groupNum, 0U);
+        EXPECT_EQ(tiling->mmApaceTilingData.baseM, 0U);
+        EXPECT_EQ(tiling->mmApaceTilingData.k, 0U);
+    }
+    EXPECT_GT(tilingInfo.blockNum, 0U);
+    CheckApaceWorkspace(tilingInfo, *tiling);
+}
+
+TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, ApaceA5Ccu)
+{
+    RunApaceTilingCase("3510", "ccu", 16U);
+}
+
+TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, ApaceA6Ccu)
+{
+    RunApaceTilingCase("9201", "ccu", 16U);
+}
+
+TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, ApaceA5Aicpu)
+{
+    RunApaceTilingCase("3510", "ai_cpu", 20U);
+}
+
+TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, ApaceA6Aicpu)
+{
+    RunApaceTilingCase("9201", "ai_cpu", 20U);
+}
+
+// APACE tiling key bits: bit0=gmmTrans, bit1=mmTrans, bits2-3=commMode(ccu=0, ai_cpu=1), bit4=apace.
+// So apace base is 16 (ccu) / 20 (ai_cpu); gmm transpose adds 1, mm transpose adds 2.
+TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, ApaceA5CcuTransGmm)
+{
+    RunApaceTilingCase("3510", "ccu", 17U, false, true, true, false);
+}
+
+TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, ApaceA5CcuTransMm)
+{
+    RunApaceTilingCase("3510", "ccu", 18U, false, true, false, true);
+}
+
+TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, ApaceA5CcuTransBoth)
+{
+    RunApaceTilingCase("3510", "ccu", 19U, false, true, true, true);
+}
+
+TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, ApaceA6AicpuTransBoth)
+{
+    RunApaceTilingCase("9201", "ai_cpu", 23U, false, true, true, true);
+}
+
+TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, ApaceA5CcuWorkspaceReceive)
+{
+    RunApaceTilingCase("3510", "ccu", 16U, false, true);
+}
+
+TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, ApaceA6AicpuWorkspaceReceive)
+{
+    RunApaceTilingCase("9201", "ai_cpu", 20U, false, true);
+}
+
+TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, ApaceA5CcuWorkspaceReceiveNoSharedExpert)
+{
+    RunApaceTilingCase("3510", "ccu", 16U, false, false);
+}
+
+TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, ApaceA6AicpuWorkspaceReceiveNoSharedExpert)
+{
+    RunApaceTilingCase("9201", "ai_cpu", 20U, false, false);
+}
+
+// permuteOut=true 必须回退到 legacy：tiling key 的 apace 位为 0，且不生成 APACE tiling 数据。
+// Legacy key: bit0=gmmTrans, bit1=mmTrans, bits2-3=commMode(ccu=0, ai_cpu=1), bit4=apace=0.
+TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, PermuteOutA5CcuUsesLegacy)
+{
+    RunLegacyTilingCase("3510", "ccu", 0U);
+}
+
+TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, PermuteOutA6AicpuUsesLegacy)
+{
+    RunLegacyTilingCase("9201", "ai_cpu", 4U);
+}
+
+TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, PermuteOutA5CcuTransBothUsesLegacy)
+{
+    RunLegacyTilingCase("3510", "ccu", 3U, true, true, true);
+}
+
+TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, PermuteOutTrueRestoresLegacyWorkspace)
+{
+    ApaceCaseParam legacyParam;
+    legacyParam.permuteOut = true;
+    ApaceCaseParam apaceParam;
+    apaceParam.permuteOut = false;
+
+    TilingInfo legacyTilingInfo;
+    TilingInfo apaceTilingInfo;
+    ASSERT_TRUE(ExecuteApaceTilingCase("3510", "ccu", legacyParam, legacyTilingInfo));
+    ASSERT_TRUE(ExecuteApaceTilingCase("3510", "ccu", apaceParam, apaceTilingInfo));
+    ASSERT_NE(legacyTilingInfo.tilingData, nullptr);
+    ASSERT_EQ(legacyTilingInfo.workspaceSizes.size(), 1U);
+    ASSERT_EQ(apaceTilingInfo.workspaceSizes.size(), 1U);
+    const auto* legacyTiling = reinterpret_cast<const AlltoAllvGmmTilingData*>(legacyTilingInfo.tilingData.get());
+    // Legacy group-list = 1 x int64 per (rank, expert), APACE = 2 x int64; other workspace terms are identical.
+    const int64_t expertGroupNum =
+        static_cast<int64_t>(legacyTiling->taskTilingInfo.e * legacyTiling->taskTilingInfo.epWorldSize);
+    EXPECT_EQ(apaceTilingInfo.workspaceSizes[0] - legacyTilingInfo.workspaceSizes[0],
+              static_cast<int64_t>(sizeof(int64_t)) * expertGroupNum);
+}
+
+TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, ApaceWorkspaceGroupListDoubling)
+{
+    ApaceCaseParam paramFourExperts;
+    paramFourExperts.permuteOut = false;
+    paramFourExperts.e = 4U;
+    paramFourExperts.countPerGroup = 128;
+
+    ApaceCaseParam paramTwoExperts = paramFourExperts;
+    paramTwoExperts.e = 2U;
+    paramTwoExperts.countPerGroup = 256;
+
+    TilingInfo tilingFourExperts;
+    TilingInfo tilingTwoExperts;
+    ASSERT_TRUE(ExecuteApaceTilingCase("3510", "ccu", paramFourExperts, tilingFourExperts));
+    ASSERT_TRUE(ExecuteApaceTilingCase("3510", "ccu", paramTwoExperts, tilingTwoExperts));
+    ASSERT_NE(tilingFourExperts.tilingData, nullptr);
+    ASSERT_NE(tilingTwoExperts.tilingData, nullptr);
+    const auto* tilingDataFourExperts =
+        reinterpret_cast<const AlltoAllvGmmTilingData*>(tilingFourExperts.tilingData.get());
+    const auto* tilingDataTwoExperts =
+        reinterpret_cast<const AlltoAllvGmmTilingData*>(tilingTwoExperts.tilingData.get());
+    ASSERT_EQ(tilingDataFourExperts->taskTilingInfo.e, 4U);
+    ASSERT_EQ(tilingDataTwoExperts->taskTilingInfo.e, 2U);
+    ASSERT_EQ(tilingDataFourExperts->taskTilingInfo.epWorldSize, tilingDataTwoExperts->taskTilingInfo.epWorldSize);
+    ASSERT_EQ(tilingFourExperts.workspaceSizes.size(), 1U);
+    ASSERT_EQ(tilingTwoExperts.workspaceSizes.size(), 1U);
+    // APACE group list is 2 int64 per (rank, expert) plus two uint64 offset tables:
+    // (2 * 8 + 8 + 8) = 32 bytes per (e * ep). e * ep differs by 4 * 8 - 2 * 8 = 16.
+    EXPECT_EQ(tilingFourExperts.workspaceSizes[0] - tilingTwoExperts.workspaceSizes[0], 32LL * 16LL);
 }
 
 // arch35 参数化测试用例：epWorldSize 必须在 {2,4,8,16,32,64} 中
