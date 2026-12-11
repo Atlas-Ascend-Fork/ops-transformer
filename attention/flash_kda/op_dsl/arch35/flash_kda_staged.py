@@ -1263,7 +1263,7 @@ class StageOneVector:
                 for row in dsl_range(0, rows_to_activate, 1, unroll=4):
                     offset = row * D_HALF
                     if const_expr(g_slot.dtype == dtypes.float32):
-                        gate = vcast(vcast(vload(g_slot, offset), dtypes.bfloat16, mask=lane_mask), dtypes.float32, mask=lane_mask)
+                        gate = vload(g_slot, offset)
                     else:
                         unpacked_g = vload_unpack(g_slot, offset, unpack_mode=UnpackMode.B16_TO_B32)
                         gate = vcast(unpacked_g, dtypes.float32, mask=lane_mask)
@@ -1600,7 +1600,7 @@ class StageOneVector:
             for row in dsl_range(0, rows_to_activate, 1, unroll=4):
                 offset = row * D_HALF
                 if const_expr(g_slot.dtype == dtypes.float32):
-                    raw_g = vcast(vcast(vload(g_slot, offset), dtypes.bfloat16, mask=lane_mask), dtypes.float32, mask=lane_mask)
+                    raw_g = vload(g_slot, offset)
                 else:
                     unpacked_g = vload_unpack(g_slot, offset, unpack_mode=UnpackMode.B16_TO_B32)
                     raw_g = vcast(unpacked_g, dtypes.float32, mask=lane_mask)
@@ -1628,7 +1628,7 @@ class StageOneVector:
             for row in dsl_range(0, rows_to_activate, 1, unroll=4):
                 offset = row * D_HALF
                 if const_expr(g_slot.dtype == dtypes.float32):
-                    raw_g = vcast(vcast(vload(g_slot, offset), dtypes.bfloat16, mask=lane_mask), dtypes.float32, mask=lane_mask)
+                    raw_g = vload(g_slot, offset)
                 else:
                     unpacked_g = vload_unpack(g_slot, offset, unpack_mode=UnpackMode.B16_TO_B32)
                     raw_g = vcast(unpacked_g, dtypes.float32, mask=lane_mask)

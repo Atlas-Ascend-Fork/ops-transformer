@@ -579,7 +579,7 @@ def _run_reference_chain(args, c, f, kind, *, persistent, direct_u):
 
 
 def _reference_equal_length_public(
-    q, k, v, g, beta, state, a, bias, c, f, kind, *, persistent, direct_u
+    q, k, v, g, beta, state, a, bias, c, f, kind, *, persistent, direct_u, selected_arch
 ):
     """Equal-length non-TND fast path for public outputs: chunked across batch."""
     n = c["valid_lengths"][0]
@@ -606,7 +606,8 @@ def _reference_equal_length_public(
             kr = (ki.square().sum(-1) + 1e-6).rsqrt()
             qi = qi * qr.unsqueeze(-1)
             ki = ki * kr.unsqueeze(-1)
-        if kind == "npu_chunk":
+        # arch35/arch92 的 g 直接使用 FP32；其他架构保留原有 BF16 舍入。
+        if kind == "npu_chunk" and selected_arch not in ("arch35", "arch92"):
             gi = gi.bfloat16().float()
         if f["use_gate_in_kernel"]:
             gb = bias if c["dt_bias_mode"] != "none" else torch.zeros_like(bias)
@@ -709,6 +710,7 @@ def reference(
             kind,
             persistent=persistent,
             direct_u=direct_u,
+            selected_arch=selected_arch,
         )
     gate_c = dict(c, layout="TND" if c["layout"] == "TND" else "BSND")
     lists = [list(sequences(x, c)) for x in (q, k, v)] + [
@@ -722,8 +724,9 @@ def reference(
         if f["use_qk_l2norm_in_kernel"]:
             qi = qi * qr.unsqueeze(-1)
             ki = ki * kr.unsqueeze(-1)
-        if kind == "npu_chunk":
-            gi = gi.bfloat16().float()  # Beta activation retains the actual FP32 input.
+        # arch35/arch92 的 g 直接使用 FP32；其他架构保留原有 BF16 舍入。
+        if kind == "npu_chunk" and selected_arch not in ("arch35", "arch92"):
+            gi = gi.bfloat16().float()
         if f["use_gate_in_kernel"]:
             gb = bias if c["dt_bias_mode"] != "none" else torch.zeros_like(bias)
             logits = gi + gb[None, :, None, :]

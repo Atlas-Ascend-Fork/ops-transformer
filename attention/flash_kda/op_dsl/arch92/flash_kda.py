@@ -398,7 +398,7 @@ def _chunk_cache_spec(dtype, batches, heads, chunks, width, stride_prefix):
 
 
 @compile_cache
-def _compile_kernel(template, dv_splits, persistent_dv, persistent_group):
+def _compile_kernel(template, dv_splits, persistent_dv, persistent_group, gate_fp32):
     """Compile one variant while the caller holds _COMPILED_KERNEL_LOCK."""
     expected = (0, 0) if template == TEMPLATE_STAGED else (
         persistent.PERSISTENT_DV_BASE, persistent.PERSISTENT_CHUNK_GROUP,
@@ -425,7 +425,10 @@ def _compile_kernel(template, dv_splits, persistent_dv, persistent_group):
     def value_spec(prefix):
         return _sequence_spec(dtypes.bfloat16, physical_batches, storage_length,
                               n_v, SUPPORTED_HEAD_DIM, prefix)
-    gate_spec = value_spec("GATE")
+    gate_spec = _sequence_spec(
+        dtypes.float32 if gate_fp32 else dtypes.bfloat16,
+        physical_batches, storage_length, n_v, SUPPORTED_HEAD_DIM, "GATE",
+    )
     kg_spec, u_spec, w_spec, qg_spec, vnew_spec = (
         value_spec(prefix) for prefix in ("KG", "U", "W", "QG", "VNEW")
     )
@@ -481,7 +484,7 @@ def _get_cached_kernel(compile_args):
         return cached
 
 
-def _get_compiled_kernel(template, dv_splits=4, *, capture=False):
+def _get_compiled_kernel(template, dv_splits=4, *, gate_fp32=False, capture=False):
     global _COMPILED_KERNEL_LOCK, _COMPILED_KERNEL_PID
 
     require(type(template) is int and template in (TEMPLATE_STAGED, TEMPLATE_PERSISTENT),
@@ -495,7 +498,7 @@ def _get_compiled_kernel(template, dv_splits=4, *, capture=False):
     persistent_group = (
         persistent.PERSISTENT_CHUNK_GROUP if template != TEMPLATE_STAGED else 0
     )
-    compile_args = (template, dv_splits, persistent_dv, persistent_group)
+    compile_args = (template, dv_splits, persistent_dv, persistent_group, gate_fp32)
     pid = os.getpid()
     if _COMPILED_KERNEL_PID != pid:
         _COMPILED_KERNEL_LOCK = threading.Lock()
@@ -597,7 +600,9 @@ def _flash_kda_fwd_arch92_impl(
     if internal_template:
         require(template == internal_template, "metadata template does not match the selected entry")
     if capturing:
-        compiled_kernel = _get_compiled_kernel(template, dv_splits, capture=True)
+        compiled_kernel = _get_compiled_kernel(
+            template, dv_splits, gate_fp32=g.dtype == HIGH_DTYPE, capture=True,
+        )
     batch, n_qk, n_v, storage_length, layout = spec
     dim = SUPPORTED_HEAD_DIM
     physical_batches = 1 if layout == "TND" else batch
@@ -607,7 +612,7 @@ def _flash_kda_fwd_arch92_impl(
     if initial_state is None:
         initial_state = torch.zeros((batch, n_v, dim, dim), dtype=HIGH_DTYPE, device=q.device)
     # 转换前已检查原始输入的数据类型、shape 和连续性。
-    g = g.to(dtype=LOW_DTYPE)
+    # 保留 g 的输入类型：FP32 直接计算，BF16 在内核中转为 FP32。
     beta = beta.to(dtype=HIGH_DTYPE)
 
     def logical(value):
@@ -729,7 +734,7 @@ def _flash_kda_fwd_arch92_impl(
         ("v", v_logical, v_shape, LOW_DTYPE, False),
         ("q", q_logical, q_shape, LOW_DTYPE, False),
         ("beta", beta_logical, (physical_batches, n_v, storage_length, 1), HIGH_DTYPE, False),
-        ("g", g_logical, v_shape, LOW_DTYPE, False),
+        ("g", g_logical, v_shape, g.dtype, False),
         ("qk_exchange", qk_exchange, (core_num, 2, 2, CHUNK_SIZE), HIGH_DTYPE, True),
         ("A_log", A_log, (n_v,), HIGH_DTYPE, True),
         ("dt_bias", dt_bias, (n_v, dim), HIGH_DTYPE, True),
@@ -769,7 +774,9 @@ def _flash_kda_fwd_arch92_impl(
         )
         qk_exchange.zero_()
     if not capturing:
-        compiled_kernel = _get_compiled_kernel(template, dv_splits)
+        compiled_kernel = _get_compiled_kernel(
+            template, dv_splits, gate_fp32=g.dtype == HIGH_DTYPE,
+        )
     compiled_kernel(
         k_logical,
         v_logical,
@@ -903,15 +910,16 @@ def clear_caches():
 
 def _forward_variant_calls():
     """Use the same serializable calls for serial and spawned AOT collection."""
-    for dv_splits in (1, 2, 4, 8):
-        yield (TEMPLATE_STAGED, dv_splits), {}
-    yield (TEMPLATE_PERSISTENT, 4), {}
+    for gate_fp32 in (False, True):
+        for dv_splits in (1, 2, 4, 8):
+            yield (TEMPLATE_STAGED, dv_splits, gate_fp32), {}
+        yield (TEMPLATE_PERSISTENT, 4, gate_fp32), {}
 
 
-def _compile_forward_variant(template, dv_splits):
+def _compile_forward_variant(template, dv_splits, gate_fp32=False):
     """Collect one entry and release its process-local compiler handles."""
     try:
-        _get_compiled_kernel(template, dv_splits=dv_splits)
+        _get_compiled_kernel(template, dv_splits=dv_splits, gate_fp32=gate_fp32)
     finally:
         clear_caches()
 

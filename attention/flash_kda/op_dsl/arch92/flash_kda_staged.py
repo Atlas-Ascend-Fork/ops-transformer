@@ -1068,7 +1068,7 @@ class StageOneMatmul:
 
 
 class StageOneVector:
-    def __init__(self, *, scale_value):
+    def __init__(self, *, scale_value, gate_dtype=dtypes.bfloat16):
         self.scale_value = scale_value
         self.ub_safe_left_k = Buffer(MemLoc.UB, dtypes.bfloat16, make_layout((16, 128)))
         self.ub_safe_left_q = Buffer(MemLoc.UB, dtypes.bfloat16, make_layout((16, 128)))
@@ -1085,7 +1085,7 @@ class StageOneVector:
             MemLoc.UB, dtypes.float32, make_layout((1, CHUNK_SIZE))
         )
         self.ub_g_raw = RingBuffer(
-            MemLoc.UB, dtypes.bfloat16, make_layout((CHUNK_SIZE, d)), depth=1
+            MemLoc.UB, gate_dtype, make_layout((CHUNK_SIZE, d)), depth=1
         ).next_write()
         self.ub_cs = Buffer(MemLoc.UB, dtypes.float32, make_layout((CHUNK_SIZE, d)))
         self.ub_dt_bias = Buffer(MemLoc.UB, dtypes.float32, make_layout((1, d)))
@@ -1882,13 +1882,17 @@ class StageOneVector:
                         dt = vload(self.ub_dt_bias, col)
                 for row in dsl_range(0, rows, 1, unroll=4):
                     offset = row * SUPPORTED_HEAD_DIM + col
-                    gate = vcast(
-                        vload_unpack(
-                            self.ub_g_raw, offset, unpack_mode=UnpackMode.B16_TO_B32
-                        ),
-                        dtypes.float32,
-                        mask=mask,
-                    )
+                    # FP32 输入直接参与计算，BF16 输入先转为 FP32。
+                    if const_expr(self.ub_g_raw.dtype == dtypes.float32):
+                        gate = vload(self.ub_g_raw, offset)
+                    else:
+                        gate = vcast(
+                            vload_unpack(
+                                self.ub_g_raw, offset, unpack_mode=UnpackMode.B16_TO_B32
+                            ),
+                            dtypes.float32,
+                            mask=mask,
+                        )
                     if const_expr(fused):
                         x = vadd(gate, dt, mask=mask)
                         if const_expr(bounded):
@@ -2061,7 +2065,7 @@ def _run_stage1_body(
     block_idx = get_block_idx()
     if block_idx < active_core_num:
         cube = StageOneMatmul()
-        vector = StageOneVector(scale_value=scale_value)
+        vector = StageOneVector(scale_value=scale_value, gate_dtype=gm_g.dtype)
         identity = cube.prepare_packed64_identity_l1(gm_identity16)
         cube.zero_half_l1(cube.zero_l1)
         value_heads = gm_V.shape[1]
@@ -3487,8 +3491,11 @@ def staged_flash_kda_fwd_arch92(
 def export_staged_flash_kda_fwd_arch92():
     """收集直接模板编译请求，不启动 Provider。"""
     try:
-        for dv_splits in (1, 2, 4, 8):
-            fwd._get_compiled_kernel(TEMPLATE_STAGED, dv_splits)
+        for gate_fp32 in (False, True):
+            for dv_splits in (1, 2, 4, 8):
+                fwd._get_compiled_kernel(
+                    TEMPLATE_STAGED, dv_splits, gate_fp32=gate_fp32
+                )
     finally:
         fwd.clear_caches()
 
