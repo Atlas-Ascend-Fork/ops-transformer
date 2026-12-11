@@ -54,6 +54,15 @@ public:
         }
     }
 
+    __aicore__ inline void ProcessGroupedTopk()
+    {
+        if (HasGroupedDecodeLengths()) {
+            Run<false, true, false, false, true>();
+            return;
+        }
+        Run<false, true>();
+    }
+
     // A single short TND page has no grouping opportunity. Keep its Cube hot path compact.
     __aicore__ inline void ProcessLatency()
     {
@@ -79,11 +88,29 @@ public:
     }
 
 private:
-    template <bool BLOCK16, bool WIDE_N, bool FUSED = false, bool LATENCY_TND = false>
+    __aicore__ inline bool HasGroupedDecodeLengths() const
+    {
+        AscendC::GlobalTensor<int32_t> qPrefix;
+        AscendC::GlobalTensor<int32_t> kLengths;
+        qPrefix.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(actualSeqQlen_));
+        kLengths.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(actualSeqKlen_));
+        if (qPrefix.GetValue(0U) != 0) {
+            return false;
+        }
+        for (uint32_t b = 0U; b < tiling_->batch; ++b) {
+            const int32_t expectedPrefix = static_cast<int32_t>((b + 1U) * MSA_MXFP4_GROUPED_Q_LEN);
+            if (qPrefix.GetValue(b + 1U) != expectedPrefix || kLengths.GetValue(b) < MSA_MXFP4_GROUPED_MIN_KV_LEN) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    template <bool BLOCK16, bool WIDE_N, bool FUSED = false, bool LATENCY_TND = false, bool GROUPED_PAGES = false>
     __aicore__ inline void Run()
     {
         MsaIndexScoreKernel<fp8_e4m3fn_t, false, BLOCK16, (MSA_A5_USE_C2UB != 0), true, WIDE_N, ENABLE_TOPK, FUSED,
-                            LATENCY_TND>
+                            LATENCY_TND, false, false, GROUPED_PAGES>
             op;
         op.InitMx(query_, key_, queryScale_, keyScale_, blockTable_, actualSeqQlen_, actualSeqKlen_, startLoc_, score_,
                   workspace_, tiling_, sparseIndices_, sparseValues_, sparseCount_);

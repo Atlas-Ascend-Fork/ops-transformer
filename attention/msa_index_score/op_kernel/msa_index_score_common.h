@@ -181,6 +181,11 @@ constexpr uint16_t MSA_FLAG_K_READY_REVERSE = 4;
 constexpr uint16_t MSA_FLAG_K_READY_2 = 5;
 constexpr uint16_t MSA_FLAG_K_READY_3 = 6;
 
+// Mode 0 grouped TopK runs only on arch35. The overlapping arch22 K flags are
+// architecture-exclusive, and the grouped Cube uses internal L1B (no L1B_FREE flag).
+constexpr uint16_t MSA_READY_MIDDLE = 5U;
+constexpr uint16_t MSA_READY_PREFIX = 6U;
+constexpr uint16_t MSA_READY_SUFFIX = 7U;
 // Ascend 950 MIX：MODE4 下 AIC 分别给两个 AIV 置位，flagId+16。
 constexpr uint32_t MSA_A5_SYNC_MODE4 = 4;
 constexpr uint16_t MSA_A5_AIV_FLAG_OFFSET = 16;
@@ -266,7 +271,16 @@ MSA_FN uint64_t MsaSeqKeyBlockElem(uint32_t keyLayout, uint32_t batchIdx, uint32
 #define MSA_TILING_KEY_FP8_E5M2_BALANCED_TOPK_BYPASS 65
 #define MSA_TILING_KEY_BF16_DIRECT_FLOAT 66
 #define MSA_TILING_KEY_FP16_DIRECT_FLOAT 67
+#define MSA_TILING_KEY_MXFP4_GROUPED_TOPK 68
 
+constexpr uint32_t MSA_MXFP4_GROUPED_Q_LEN = 8U;
+constexpr uint32_t MSA_MXFP4_DECODE_HALF_WINDOW_PAGES = MsaIndexScoreNs::MSA_BLOCKS_PER_STILE / 2U;
+constexpr uint32_t MSA_MXFP4_DECODE_PAGES_PER_PAIR = 2U;
+constexpr uint32_t MSA_MXFP4_DECODE_SECOND_PAIR_FIRST_PAGE = MSA_MXFP4_DECODE_PAGES_PER_PAIR;
+constexpr uint32_t MSA_MXFP4_DECODE_SECOND_PAIR_LAST_PAGE = MSA_MXFP4_DECODE_SECOND_PAIR_FIRST_PAGE + 1U;
+// Interleave four chronological strips on each core so early scores can be ranked while later strips run.
+constexpr uint32_t MSA_MXFP4_DECODE_STRIPS = 4U;
+constexpr int32_t MSA_MXFP4_GROUPED_MIN_KV_LEN = 64 * 1024;
 constexpr uint32_t MSA_MX_GROUP = 32;
 constexpr uint32_t MSA_BLOCK16_MX_SCALE_SCRATCH_BYTES = 64U * 1024U;
 

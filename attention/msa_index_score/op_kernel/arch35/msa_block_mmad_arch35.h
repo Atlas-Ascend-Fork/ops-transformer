@@ -54,7 +54,7 @@ struct MsaBnsdGatherState<true> {
 template <class AType_, class BType_, class CType_, uint32_t STAGES_IN = MSA_L1B_STAGES_FP16,
           bool USE_UNIT_FLAG_ = false, bool IS_MX_ = false, bool EXTERNAL_L1B_ = false, bool IS_MXFP4_ = false,
           bool MXFP4_N512_ = false, bool GROUP_FP32_UB_ = false, bool DIRECT_FLOAT_Q_ = false, bool GROUP_N256_ = false,
-          bool MX_FIXED_TILE = false>
+          bool MX_FIXED_TILE = false, bool GROUPED_WIDE8 = false>
 class MsaBlockMmad : private MsaBnsdGatherState<IS_MXFP4_ || DIRECT_FLOAT_Q_> {
 public:
     static constexpr bool IS_MX = IS_MX_;
@@ -109,10 +109,12 @@ public:
     // 无法与本窗 Fixpipe 叠 L0C；实测 M-split 的 mte1/同步气泡更贵。
     // L0B 仍单级：N=512 的 B tile 占满 64KB。窄路径继续 128 行、N=256、双 L0C。
     static constexpr uint32_t L1_M = MSA_ROW_TILE_M;
-    static constexpr uint32_t L1_N = (MXFP4_WIDE || FP8_N512) ?
-                                         (MSA_BLOCK_SIZE * 4U) :
-                                         (IS_MXFP4 || GROUP_N256 ? (MSA_BLOCK_SIZE * 2U) : MSA_BLOCK_SIZE);
-    static constexpr uint32_t L0C_M = L1_M;
+    static constexpr uint32_t L1_N = GROUPED_WIDE8 ? MSA_BLOCK_SIZE * MSA_BLOCKS_PER_STILE :
+                                     (MXFP4_WIDE || FP8_N512) ?
+                                                     (MSA_BLOCK_SIZE * 4U) :
+                                                     (IS_MXFP4 || GROUP_N256 ? (MSA_BLOCK_SIZE * 2U) : MSA_BLOCK_SIZE);
+    static_assert(!GROUPED_WIDE8 || (IS_MXFP4 && MXFP4_WIDE && MX_FIXED_TILE));
+    static constexpr uint32_t L0C_M = GROUPED_WIDE8 ? MSA_M_ALIGN : L1_M;
     static constexpr uint32_t L0C_STAGES = (MXFP4_WIDE || FP8_N512) ? 1U : 2U;
     static constexpr uint32_t L1_K = MSA_K_TILE;
     static constexpr uint32_t L1A_SIZE = L1_M * L1_K * sizeof(ElementA);
@@ -131,9 +133,12 @@ public:
     static_assert(std::is_same_v<LayoutC, Catlass::layout::RowMajor>, "LayoutC must be RowMajor (fixpipe nz2nd)");
     // A2 的 L0A/L0B 各仅 64KB：A/B tile 32KB，乒乓最多 2 级（32KB/级）。
     static_assert(L0A_PINGPONG_BUF_SIZE >= L1A_SIZE, "L0A pingpong buf smaller than A tile");
-    static_assert(L0B_PINGPONG_BUF_SIZE >= L1B_SIZE, "L0B pingpong buf smaller than B tile");
+    static_assert(L0B_PINGPONG_BUF_SIZE >= (GROUPED_WIDE8 ? L1_N * (MSA_K_TILE / 2U) : L1B_SIZE),
+                  "L0B pingpong buf smaller than B tile");
     static_assert(L0C_TILE_SIZE * L0C_STAGES <= ArchTag::L0C_SIZE, "L0C pingpong exceeds L0C");
-    static_assert(L1A_SIZE + L1B_SIZE * STAGES <= ArchTag::L1_SIZE, "L1 A+B exceeds L1");
+    static_assert(L1A_SIZE + L1B_SIZE * STAGES + (GROUPED_WIDE8 ? L1_SCALE_A_SIZE + L1_SCALE_B_SIZE * STAGES : 0U) <=
+                      ArchTag::L1_SIZE,
+                  "L1 A+B exceeds L1");
 
     __aicore__ inline MsaBlockMmad(Catlass::Arch::Resource<ArchTag>& resource)
     {
@@ -206,6 +211,11 @@ public:
             this->qGatherSeq_ = seq;
             this->qGatherRow_ = row;
         }
+    }
+
+    __aicore__ inline void SetSingleVec(bool enable)
+    {
+        singleVec_ = enable;
     }
 
     __aicore__ inline void SetBnsdQuery(uint32_t sequence)
@@ -594,6 +604,62 @@ public:
         LoadBTile(gmB, layoutB, kActual, nLoad);
     }
 
+    // Each uniform request uses a compact 16-row NZ slab and a separate scale slab in L1.
+    static constexpr uint32_t UNIFORM_QUERY_PACKED_K = MSA_K_TILE / 2U;
+    static constexpr uint32_t UNIFORM_QUERY_SCALE_HALF_COLS = MSA_K_TILE / (MSA_MX_GROUP * sizeof(half));
+    static constexpr uint32_t UNIFORM_QUERY_SLAB_ELEMENTS = MSA_M_ALIGN * UNIFORM_QUERY_PACKED_K;
+    static constexpr uint32_t UNIFORM_QUERY_SCALE_BYTES = 512U;
+    static constexpr uint32_t UNIFORM_QUERY_SCALE_OFFSET =
+        L1A_SIZE + L1B_SIZE * STAGES + L1_SCALE_A_SIZE + L1_SCALE_B_SIZE * STAGES;
+
+    __aicore__ inline bool StageUniformQueries(Catlass::Arch::Resource<ArchTag>& resource,
+                                               const AscendC::GlobalTensor<ElementA>& query,
+                                               const AscendC::GlobalTensor<fp8_e8m0_t>& scale, uint32_t batch)
+    {
+        const uint32_t scalesEnd = UNIFORM_QUERY_SCALE_OFFSET + batch * UNIFORM_QUERY_SCALE_BYTES;
+        const uint32_t queryBytes = batch * UNIFORM_QUERY_SLAB_ELEMENTS * sizeof(ElementA);
+        const bool useL1A = queryBytes <= L1A_SIZE;
+        if (scalesEnd + (useL1A ? 0U : queryBytes) > ArchTag::L1_SIZE) {
+            return false;
+        }
+        qScaleSlabs_ = resource.l1Buf.template GetBufferByByte<fp8_e8m0_t>(UNIFORM_QUERY_SCALE_OFFSET);
+        qSlabs_ = useL1A ? l1ATensor_ : resource.l1Buf.template GetBufferByByte<ElementA>(scalesEnd);
+        AscendC::Nd2NzParams q{};
+        q.ndNum = static_cast<uint16_t>(batch);
+        q.nValue = MSA_MXFP4_GROUPED_Q_LEN;
+        q.dValue = UNIFORM_QUERY_PACKED_K;
+        q.srcNdMatrixStride = MSA_MXFP4_GROUPED_Q_LEN * UNIFORM_QUERY_PACKED_K;
+        q.srcDValue = UNIFORM_QUERY_PACKED_K;
+        q.dstNzC0Stride = MSA_M_ALIGN;
+        q.dstNzNStride = 1;
+        q.dstNzMatrixStride = UNIFORM_QUERY_SLAB_ELEMENTS;
+        AscendC::DataCopy(qSlabs_, query, q);
+        AscendC::Dn2NzParams sc{};
+        sc.dnNum = static_cast<uint16_t>(batch);
+        sc.dValue = MSA_MXFP4_GROUPED_Q_LEN;
+        sc.nValue = UNIFORM_QUERY_SCALE_HALF_COLS;
+        sc.srcDnMatrixStride = MSA_MXFP4_GROUPED_Q_LEN * UNIFORM_QUERY_SCALE_HALF_COLS;
+        sc.srcDValue = UNIFORM_QUERY_SCALE_HALF_COLS;
+        sc.dstNzC0Stride = UNIFORM_QUERY_SCALE_HALF_COLS;
+        sc.dstNzNStride = 1;
+        sc.dstNzMatrixStride = UNIFORM_QUERY_SCALE_BYTES / sizeof(half);
+        AscendC::DataCopy(qScaleSlabs_.template ReinterpretCast<half>(), scale.template ReinterpretCast<half>(), sc);
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1AEvent_);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE1>(l1AEvent_);
+        return true;
+    }
+
+    __aicore__ inline void SelectUniformQuery(uint32_t batch)
+    {
+        constexpr uint32_t slot = L0A_RESIDENT_ID;
+        AscendC::SetFlag<AscendC::HardEvent::M_MTE1>(l0AEventList_[slot]);
+        AscendC::WaitFlag<AscendC::HardEvent::M_MTE1>(l0AEventList_[slot]);
+        LoadMxL1ToL0A<true>(l0ATensorList_[slot], qSlabs_[batch * UNIFORM_QUERY_SLAB_ELEMENTS],
+                            qScaleSlabs_[batch * UNIFORM_QUERY_SCALE_BYTES], MSA_M_ALIGN, UNIFORM_QUERY_PACKED_K);
+        AscendC::SetFlag<AscendC::HardEvent::MTE1_M>(l0AEventList_[slot]);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE1_M>(l0AEventList_[slot]);
+    }
+
     // Assemble two complete MXFP4 windows from unrelated physical pages in L1.
     __aicore__ inline void LoadBPairToL1(const AscendC::GlobalTensor<ElementB>& gmB0,
                                          const AscendC::GlobalTensor<ElementB>& gmB1,
@@ -631,8 +697,10 @@ public:
         }
     }
 
+    template <bool stridedScale = false>
     __aicore__ inline void LoadStridedBPagesToL1(const AscendC::GlobalTensor<ElementB>& gmB,
-                                                 const AscendC::GlobalTensor<fp8_e8m0_t>& gmScaleB, uint32_t pages)
+                                                 const AscendC::GlobalTensor<fp8_e8m0_t>& gmScaleB, uint32_t pages,
+                                                 uint32_t physicalPageStep = 2U)
     {
         static_assert(IS_MXFP4 && sizeof(ElementB) == 1U, "strided copy uses packed MXFP4 bytes");
         constexpr uint32_t packedHead = 64U;
@@ -645,13 +713,155 @@ public:
         params.ndNum = pages;
         params.nValue = MSA_BLOCK_SIZE;
         params.dValue = packedHead;
-        params.srcNdMatrixStride = 2U * packedPageBytes;
+        params.srcNdMatrixStride = static_cast<uint64_t>(physicalPageStep) * packedPageBytes;
         params.srcDValue = packedHead;
         params.dstNzC0Stride = layoutBInL1.stride(1) / elementsPerC0;
         params.dstNzNStride = layoutBInL1.stride(Catlass::Gemm::Tile::DIM_IDX_2) / elementsPerC0;
         params.dstNzMatrixStride = layoutBInL1.GetOffset(Catlass::MatrixCoord{0U, MSA_BLOCK_SIZE});
         AscendC::DataCopy(l1BTensorList_[l1ListId_], gmB, params);
-        CopyScaleGmToL1(l1ScaleBList_[l1ListId_], gmScaleB, pages * MSA_BLOCK_SIZE, packedHead * 2U);
+        if constexpr (stridedScale) {
+            constexpr uint32_t halfCols = packedHead * 2U / (MSA_MX_GROUP * sizeof(half));
+            constexpr uint32_t halfsPerPage = MSA_BLOCK_SIZE * halfCols;
+            AscendC::Dn2NzParams scale{};
+            scale.dnNum = pages;
+            scale.nValue = halfCols;
+            scale.dValue = MSA_BLOCK_SIZE;
+            scale.srcDnMatrixStride = static_cast<uint64_t>(physicalPageStep) * halfsPerPage;
+            scale.srcDValue = halfCols;
+            scale.dstNzC0Stride = halfCols;
+            scale.dstNzNStride = 1U;
+            scale.dstNzMatrixStride = halfsPerPage;
+            AscendC::DataCopy(l1ScaleBList_[l1ListId_].template ReinterpretCast<half>(),
+                              gmScaleB.template ReinterpretCast<half>(), scale);
+        } else {
+            CopyScaleGmToL1(l1ScaleBList_[l1ListId_], gmScaleB, pages * MSA_BLOCK_SIZE, packedHead * 2U);
+        }
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1BEventList_[l1ListId_]);
+    }
+
+    template <bool isScale, typename T>
+    __aicore__ inline void CopyMxBPagesToL1(const AscendC::GlobalTensor<T>& gm, uint32_t pages, uint32_t pageStep,
+                                            uint32_t nOffset, uint32_t dstPageStep = 1U)
+    {
+        static_assert(IS_MXFP4 && sizeof(ElementB) == 1U, "strided copy uses packed MXFP4 bytes");
+        constexpr uint32_t packedHead = MSA_K_TILE / 2U;
+        if constexpr (isScale) {
+            constexpr uint32_t halfCols = MSA_K_TILE / (MSA_MX_GROUP * sizeof(half));
+            constexpr uint32_t halfsPerPage = MSA_BLOCK_SIZE * halfCols;
+            AscendC::Dn2NzParams scale{};
+            scale.dnNum = pages;
+            scale.nValue = halfCols;
+            scale.dValue = MSA_BLOCK_SIZE;
+            scale.srcDnMatrixStride = static_cast<uint64_t>(pageStep) * halfsPerPage;
+            scale.srcDValue = halfCols;
+            scale.dstNzC0Stride = halfCols;
+            scale.dstNzNStride = 1U;
+            scale.dstNzMatrixStride = dstPageStep * halfsPerPage;
+            auto dst = l1ScaleBList_[l1ListId_].template ReinterpretCast<half>();
+            AscendC::DataCopy(dst[nOffset * halfCols], gm.template ReinterpretCast<half>(), scale);
+        } else {
+            constexpr uint32_t elementsPerC0 =
+                Catlass::BytesToBits(Catlass::BYTE_PER_C0) / Catlass::SizeOfBits<ElementB>::value;
+            constexpr auto layoutBInL1 = LayoutBInL1::template MakeLayout<ElementB>(L1_K, L1_N);
+            AscendC::Nd2NzParams params;
+            params.ndNum = pages;
+            params.nValue = MSA_BLOCK_SIZE;
+            params.dValue = packedHead;
+            params.srcNdMatrixStride = static_cast<uint64_t>(pageStep) * MSA_BLOCK_SIZE * packedHead;
+            params.srcDValue = packedHead;
+            params.dstNzC0Stride = layoutBInL1.stride(1) / elementsPerC0;
+            params.dstNzNStride = layoutBInL1.stride(Catlass::Gemm::Tile::DIM_IDX_2) / elementsPerC0;
+            params.dstNzMatrixStride = layoutBInL1.GetOffset(Catlass::MatrixCoord{0U, dstPageStep * MSA_BLOCK_SIZE});
+            const uint32_t dstOffset = layoutBInL1.GetOffset(Catlass::MatrixCoord{0U, nOffset});
+            AscendC::DataCopy(l1BTensorList_[l1ListId_][dstOffset], gm, params);
+        }
+    }
+
+    __aicore__ inline uint32_t DecodePageStep(uint32_t page0, uint32_t page1)
+    {
+        constexpr uint32_t keyPageBytes = MSA_BLOCK_SIZE * (MSA_K_TILE / 2U);
+        // ND/DN source byte strides have 40 bits on 3510. K has the larger page of the two.
+        constexpr uint32_t maxStep = ((1ULL << 40U) - 1U) / keyPageBytes;
+        return page1 > page0 && page1 - page0 <= maxStep ? page1 - page0 : 0U;
+    }
+
+    template <bool isScale, typename T>
+    __aicore__ inline void CopyDecodePagePair(const AscendC::GlobalTensor<T>& gm, uint32_t page0, uint32_t page1,
+                                              uint32_t step, uint32_t dstRow, uint32_t dstPageStep)
+    {
+        constexpr uint32_t elemsPerPage = MSA_BLOCK_SIZE * (isScale ? MSA_K_TILE / MSA_MX_GROUP : MSA_K_TILE / 2U);
+        CopyMxBPagesToL1<isScale>(gm[static_cast<uint64_t>(page0) * elemsPerPage], step ? 2U : 1U, step, dstRow,
+                                  dstPageStep);
+        if (step == 0U) {
+            CopyMxBPagesToL1<isScale>(gm[static_cast<uint64_t>(page1) * elemsPerPage], 1U, 0U,
+                                      dstRow + dstPageStep * MSA_BLOCK_SIZE);
+        }
+    }
+
+    __aicore__ inline void LoadEightAdjacentPairs(const AscendC::GlobalTensor<ElementB>& key,
+                                                  const AscendC::GlobalTensor<fp8_e8m0_t>& scale,
+                                                  const uint32_t (&pages)[MSA_BLOCKS_PER_STILE])
+    {
+        constexpr uint32_t numPairs = MSA_BLOCKS_PER_STILE / 2U;
+        uint32_t low[numPairs], high[numPairs], step[numPairs];
+        AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(l1BEventList_[l1ListId_]);
+        for (uint32_t i = 0U; i < numPairs; ++i) {
+            const uint32_t a = pages[2U * i], b = pages[2U * i + 1U];
+            low[i] = a < b ? a : b;
+            high[i] = a < b ? b : a;
+            step[i] = DecodePageStep(low[i], high[i]);
+            CopyDecodePagePair<false>(key, low[i], high[i], step[i], 2U * i * MSA_BLOCK_SIZE, 1U);
+        }
+        for (uint32_t i = 0U; i < numPairs; ++i) {
+            CopyDecodePagePair<true>(scale, low[i], high[i], step[i], 2U * i * MSA_BLOCK_SIZE, 1U);
+        }
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1BEventList_[l1ListId_]);
+    }
+
+    __aicore__ inline void LoadDecodePagePairs(const AscendC::GlobalTensor<ElementB>& key,
+                                               const AscendC::GlobalTensor<fp8_e8m0_t>& scale, uint32_t p0, uint32_t p1,
+                                               uint32_t p2, uint32_t p3, bool rematch)
+    {
+        constexpr uint32_t adjacentPartner = 1U;
+        constexpr uint32_t interleavedPartner = 2U;
+        constexpr uint32_t lastPartner = 3U;
+        constexpr uint32_t pairsPerHalfWindow = MSA_MXFP4_DECODE_HALF_WINDOW_PAGES / MSA_MXFP4_DECODE_PAGES_PER_PAIR;
+        uint32_t partner = adjacentPartner;
+        uint32_t step0 = DecodePageStep(p0, p1);
+        uint32_t step1 = DecodePageStep(p2, p3);
+        uint32_t count = (step0 != 0U) + (step1 != 0U);
+        if (rematch && count < pairsPerHalfWindow) {
+            const uint32_t step02 = DecodePageStep(p0, p2);
+            const uint32_t step13 = DecodePageStep(p1, p3);
+            const uint32_t count02 = (step02 != 0U) + (step13 != 0U);
+            if (count02 > count) {
+                partner = interleavedPartner;
+                step0 = step02;
+                step1 = step13;
+                count = count02;
+            }
+            if (count < pairsPerHalfWindow) {
+                const uint32_t step03 = DecodePageStep(p0, p3);
+                const uint32_t step12 = DecodePageStep(p1, p2);
+                if (static_cast<uint32_t>((step03 != 0U) + (step12 != 0U)) > count) {
+                    partner = lastPartner;
+                    step0 = step03;
+                    step1 = step12;
+                }
+            }
+        }
+        // Each pair writes its two pages to their original logical rows in the L1 window.
+        const uint32_t partnerPage = partner == adjacentPartner ? p1 : (partner == interleavedPartner ? p2 : p3);
+        const uint32_t firstRemaining = partner == adjacentPartner ? p2 : p1;
+        const uint32_t secondRemaining = partner == lastPartner ? p2 : p3;
+        const uint32_t secondPairRow =
+            (partner == adjacentPartner ? MSA_MXFP4_DECODE_PAGES_PER_PAIR : 1U) * MSA_BLOCK_SIZE;
+        const uint32_t secondPairStep = partner == interleavedPartner ? MSA_MXFP4_DECODE_PAGES_PER_PAIR : 1U;
+        AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(l1BEventList_[l1ListId_]);
+        CopyDecodePagePair<false>(key, p0, partnerPage, step0, 0U, partner);
+        CopyDecodePagePair<false>(key, firstRemaining, secondRemaining, step1, secondPairRow, secondPairStep);
+        CopyDecodePagePair<true>(scale, p0, partnerPage, step0, 0U, partner);
+        CopyDecodePagePair<true>(scale, firstRemaining, secondRemaining, step1, secondPairRow, secondPairStep);
         AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1BEventList_[l1ListId_]);
     }
 
@@ -775,6 +985,7 @@ private:
         AscendC::DataCopy(l1Half, gmHalf, dn2nzParams);
     }
 
+    template <bool COMPACT_QUERY = false>
     __aicore__ inline void LoadMxL1ToL0A(const AscendC::LocalTensor<ElementA>& l0A,
                                          const AscendC::LocalTensor<ElementA>& l1A,
                                          const AscendC::LocalTensor<fp8_e8m0_t>& l1ScaleA, uint32_t mRound, uint32_t k)
@@ -788,7 +999,7 @@ private:
         loadDataParams.kStartPosition = 0;
         loadDataParams.mStep = mRound / 16U;
         loadDataParams.kStep = IS_MXFP4 ? (kLogical / 64U) : (k / 32U);
-        loadDataParams.srcStride = L1_M / 16U;
+        loadDataParams.srcStride = COMPACT_QUERY ? 1U : L1_M / 16U;
         loadDataParams.dstStride = mRound / 16U;
         loadDataParams.ifTranspose = false;
 
@@ -920,6 +1131,10 @@ private:
             uint32_t m0 = 0;
             uint32_t m1 = 0;
             MsaC2UbGroupSplit(actualShape.m(), splitGroup_, m0, m1);
+            if (singleVec_) {
+                m0 = actualShape.m();
+                m1 = 0U;
+            }
             auto ubH = ubC_.template ReinterpretCast<half>();
             AscendC::FixpipeParamsC310<AscendC::CO2Layout::ROW_MAJOR> fp;
             fp.srcStride = mRound;
@@ -944,7 +1159,7 @@ private:
                 fp.subBlockId = true;
                 AscendC::Fixpipe<half, float, MSA_CFG_ROW_MAJOR_UB>(ubH, l0CTensorList_[l0CListId_][m0 * 16U], fp);
             }
-            if (earlyCv_) {
+            if (earlyCv_ && !singleVec_) {
                 AscendC::CrossCoreSetFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_CV + earlyCvPing_ +
                                                                        MSA_A5_AIV_FLAG_OFFSET);
             }
@@ -978,6 +1193,8 @@ private:
     AscendC::LocalTensor<ElementA> l1ATensor_;
     AscendC::LocalTensor<ElementB> l1BTensorList_[STAGES];
     AscendC::LocalTensor<fp8_e8m0_t> l1ScaleA_;
+    AscendC::LocalTensor<ElementA> qSlabs_;
+    AscendC::LocalTensor<fp8_e8m0_t> qScaleSlabs_;
     AscendC::LocalTensor<fp8_e8m0_t> l1ScaleBList_[STAGES];
     AscendC::GlobalTensor<fp8_e8m0_t> gmScaleA_;
     AscendC::GlobalTensor<fp8_e8m0_t> gmScaleB_;
@@ -1004,6 +1221,7 @@ private:
     bool earlyCv_{false};
     uint32_t earlyCvPing_{0};
     int32_t vcPing_{-1};
+    bool singleVec_{false};
     uint32_t splitGroup_{1U};
     uint32_t pendingL0CListId_{0};
     Catlass::GemmCoord pendingStoreShape_{};

@@ -51,13 +51,25 @@
 
 namespace MsaIndexScoreNs {
 
+template <bool ENABLED>
+struct MsaTopkPrefixState {};
+
+template <>
+struct MsaTopkPrefixState<true> {
+    uint32_t prefixBatches_ = 0U;
+    bool irregularEight_ = false;
+    bool separatePageRange_ = false;
+    uint32_t topkPrefixRows_ = 0U;
+};
+
 /// IS_BLOCK16：逻辑块长 MSA_BLOCK16_SIZE。BSND/BNSD、950 fp16/bf16 的 TND，或 BBND/BNBD 页长 16。
 /// 一次 128 列 GEMM 覆盖 MSA_BLOCKS_PER_STILE 个逻辑 block（= 一个「窗」），
 /// 归约时多做一次 head 间 maxpool。Cube 的 N 仍是 MSA_BLOCK_SIZE，与 128 路径共用全部流水。
 template <class ElementQ_, bool IS_QUANT, bool IS_BLOCK16 = false, bool USE_C2UB_IN = (MSA_A5_USE_C2UB != 0),
           bool IS_MXFP4 = false, bool MXFP4_N512 = false, bool ENABLE_TOPK = false, bool MX_FUSED_STAGE = false,
-          bool MX_LATENCY_TND = false, bool COMPRESSED_PAGES = false, bool DIRECT_FLOAT = false>
-class MsaIndexScoreKernel {
+          bool MX_LATENCY_TND = false, bool COMPRESSED_PAGES = false, bool DIRECT_FLOAT = false,
+          bool MX_GROUPED_PAGES = false>
+class MsaIndexScoreKernel : private MsaTopkPrefixState<MX_GROUPED_PAGES> {
 public:
     static constexpr bool IS_TND_TND = MX_LATENCY_TND;
     using ElementQ = ElementQ_;
@@ -100,7 +112,7 @@ public:
                      IS_MXFP4 ? (IS_BLOCK16 ? MSA_L1B_STAGES_INT8 : MSA_L1B_STAGES_FP16) :
                                 (IS_QUANT ? MSA_L1B_STAGES_INT8 : (IS_BLOCK16 ? MSA_L1B_STAGES_FP16 : 4U)),
                      false, IS_MXFP4, false, IS_MXFP4, IS_MXFP4 && MXFP4_N512, BLOCK16_FP32_MAX, FLOAT_DIRECT,
-                     FP8_SCORE_PIPE, IS_MXFP4 && !IS_BLOCK16 && USE_C2UB_IN && !MX_LATENCY_TND>;
+                     FP8_SCORE_PIPE, IS_MXFP4 && !IS_BLOCK16 && USE_C2UB_IN && !MX_LATENCY_TND, MX_GROUPED_PAGES>;
 #endif
 
     static constexpr uint32_t REVERSE_DEPTH = MSA_WORKSPACE_STAGES - 1;
@@ -108,7 +120,7 @@ public:
     static constexpr bool IS_QUANT_V = IS_QUANT;
     static constexpr bool USE_C2UB = USE_C2UB_IN;
     using Epilogue = MsaSegRowMaxEpilogue<IS_QUANT_V, IS_BLOCK16, BLOCK16_FP32_MAX, ENABLE_TOPK, IS_MXFP4,
-                                          MX_FUSED_STAGE, FP8_FP32_PAGE>;
+                                          MX_FUSED_STAGE, MX_GROUPED_PAGES, FP8_FP32_PAGE>;
     static constexpr uint32_t K_SCRATCH_ELEMS = USE_C2UB ? MSA_A5_K_SCRATCH_ELEM_NUM : MSA_K_SCRATCH_ELEM_NUM;
     // C_to_UB：cast 必须在 epilogue stage 之后。放在 ping 64KB 处会盖住 T64/deq/stage，
     // 下一页 gather 会把尚未 Flush 的 score 清掉（TND/int8 多 page：1e29→0、fill 变 0）。
@@ -241,25 +253,67 @@ public:
                         IS_TND_TND ? MSA_KEY_LAYOUT_TND : tiling_->keyLayout, tiling_->kvChunks, gActualSeqQlen_,
                         gActualSeqKlen_, gStartLoc_, false, IS_TND_TND ? 0U : tiling_->qMaxSeq, tiling_->kMaxSeq,
                         tiling_->tableWidth, tiling_->chunkBudget, tiling_->pageSize, tiling_->totalQ, 1U, 0U, 0U, 0U,
-                        false, USE_C2UB && !MX_FUSED_STAGE && tiling_->headDim == 128U && tiling_->numKvHeads == 1U);
+                        false,
+                        USE_C2UB && !MX_FUSED_STAGE && tiling_->headDim == MSA_K_TILE && tiling_->numKvHeads == 1U,
+                        MX_GROUPED_PAGES ? AscendC::GetBlockNum() : 0U);
         gQueryScaleMx_.SetGlobalBuffer(reinterpret_cast<__gm__ fp8_e8m0_t*>(queryScale));
         gKeyScaleMx_.SetGlobalBuffer(reinterpret_cast<__gm__ fp8_e8m0_t*>(keyScale));
     }
 
+    __aicore__ inline bool DedicatedRankers() const
+    {
+        if constexpr (MX_GROUPED_PAGES && ENABLE_TOPK) {
+            return scheduler_.IsStripeTarget();
+        }
+        return false;
+    }
+
     __aicore__ inline void Process()
     {
+        if constexpr (MX_GROUPED_PAGES) {
+            if (scheduler_.UsesLinearDecode() &&
+                (tiling_->qMaxSeq == 0U || tiling_->qMaxSeq >= MSA_MXFP4_GROUPED_Q_LEN)) {
+                const uint32_t wave = AscendC::GetBlockNum() * MSA_AIV_PER_AIC / MSA_MXFP4_GROUPED_Q_LEN;
+                const uint32_t suffix = MsaMinU32(wave, (tiling_->batch + 1U) / 2U);
+                this->prefixBatches_ =
+                    DedicatedRankers() ? tiling_->batch / 2U : (suffix == 0U ? 0U : tiling_->batch - suffix);
+                this->topkPrefixRows_ = this->prefixBatches_ * MSA_MXFP4_GROUPED_Q_LEN;
+            }
+        }
 #if defined(__DAV_C310_CUBE__) || defined(__DAV_310R6_CUBE__)
         ProcessCube();
 #else
-        ProcessVector();
+        if (DedicatedRankers() && (AscendC::GetBlockIdx() & 1U) != 0U) {
+            AscendC::CrossCoreSetFlag<0, PIPE_MTE3>(MSA_READY_PREFIX);
+            AscendC::CrossCoreSetFlag<0, PIPE_MTE3>(MSA_READY_MIDDLE);
+        } else {
+            ProcessVector();
+        }
 #endif
         if constexpr (ENABLE_TOPK) {
             AscendC::PipeBarrier<PIPE_ALL>();
-            AscendC::SyncAll<false>();
+            if constexpr (MX_GROUPED_PAGES) {
+                if (this->topkPrefixRows_ > 0U) {
+#if !defined(__DAV_C310_CUBE__) && !defined(__DAV_310R6_CUBE__)
+                    AscendC::CrossCoreSetFlag<0, PIPE_MTE3>(MSA_READY_SUFFIX);
+#endif
+                } else {
+                    AscendC::SyncAll<false>();
+                }
+            } else {
+                AscendC::SyncAll<false>();
+            }
 #if !defined(__DAV_C310_CUBE__) && !defined(__DAV_310R6_CUBE__)
             Catlass::Arch::Resource<ArchTag> resource;
             auto ubTrunk = resource.ubBuf.template GetBufferByByte<float>(0);
             MsaIndexScoreTopk topk;
+            if constexpr (MX_GROUPED_PAGES) {
+                if (this->topkPrefixRows_ != 0U) {
+                    topk.RunUniform(tiling_, gScore_, gTopkIdx_, gTopkVal_, gActualSeqQlen_, gActualSeqKlen_, ubTrunk,
+                                    sparseCount_, this->topkPrefixRows_, DedicatedRankers());
+                    return;
+                }
+            }
             topk.Run(tiling_, gScore_, gTopkIdx_, gTopkVal_, gActualSeqQlen_, gActualSeqKlen_,
                      tiling_->returnChoice == MSA_RETURN_INDICES_VALUES, ubTrunk, sparseCount_);
 #endif
@@ -429,13 +483,20 @@ private:
     {
         Catlass::Arch::Resource<ArchTag> resource;
         BlockMmad blockMmad(resource);
+        bool stagedQueries = false;
+        if constexpr (MX_GROUPED_PAGES) {
+            if (scheduler_.IsStripeTarget()) {
+                blockMmad.SetSingleVec(DedicatedRankers());
+                stagedQueries = blockMmad.StageUniformQueries(resource, gQuery_, gQueryScaleMx_, tiling_->batch);
+            }
+        }
         blockMmad.SetBnsdQuery(FastBnsdQuery() ? tiling_->qMaxSeq : 0U);
         const uint32_t coreIdx = AscendC::GetBlockIdx();
         const uint32_t coreNum = AscendC::GetBlockNum();
         const uint64_t coreKScratch = static_cast<uint64_t>(coreIdx) * K_SCRATCH_ELEMS;
         const uint32_t totalTasks = scheduler_.TotalTasks();
         if constexpr (USE_C2UB) {
-            ProcessCubeC2Ub(resource, blockMmad, coreIdx, coreNum, coreKScratch, totalTasks);
+            ProcessCubeC2Ub(resource, blockMmad, coreIdx, coreNum, coreKScratch, totalTasks, stagedQueries);
         } else {
             ProcessCubeGm(blockMmad, coreIdx, coreNum, coreKScratch, totalTasks);
         }
@@ -483,7 +544,7 @@ private:
 
     __aicore__ inline void ProcessCubeC2Ub(Catlass::Arch::Resource<ArchTag>& resource, BlockMmad& blockMmad,
                                            uint32_t coreIdx, uint32_t coreNum, uint64_t coreKScratch,
-                                           uint32_t totalTasks)
+                                           uint32_t totalTasks, [[maybe_unused]] bool stagedQueries)
     {
         if constexpr (IS_BLOCK16) {
             totalTasks = InitBalancedTasks(coreNum, totalTasks);
@@ -499,6 +560,10 @@ private:
                 }
             } else if (!scheduler_.DecodeScoreSlot(taskIdx, task)) {
                 continue;
+            }
+            if constexpr (MX_GROUPED_PAGES) {
+                this->irregularEight_ = IsIrregularTask(task);
+                this->separatePageRange_ = !this->irregularEight_ && SeparatePageRanges(task);
             }
             if constexpr (IS_MXFP4 && MX_FUSED_STAGE && !IS_BLOCK16 && USE_C2UB) {
                 // Wave zero is always the identity mapping. Reuse its decoded
@@ -523,6 +588,12 @@ private:
                 PreloadBlockTable(task);
             }
             bool needLoadQ = true;
+            if constexpr (MX_GROUPED_PAGES) {
+                if (stagedQueries) {
+                    blockMmad.SelectUniformQuery(task.batchIdx);
+                    needLoadQ = false;
+                }
+            }
             uint32_t pageSeq = 0;
             if constexpr (IS_BLOCK16) {
                 // 连续 direct-GM 窗并成一次宽 N。earlyCv 在 Fixpipe 里放行 AIV，这里不再 Set CV。
@@ -620,8 +691,10 @@ private:
                     MmadPageToL0C(blockMmad, task, blk, coreKScratch, needLoadQ, gemmCols, loadCols, bReady);
                     needLoadQ = false;
                     AscendC::CrossCoreWaitFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_VC + ping);
-                    AscendC::CrossCoreWaitFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_VC + ping +
-                                                                            MSA_A5_AIV_FLAG_OFFSET);
+                    if (!DedicatedRankers()) {
+                        AscendC::CrossCoreWaitFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_VC + ping +
+                                                                                MSA_A5_AIV_FLAG_OFFSET);
+                    }
                     auto ubS = resource.ubBuf.template GetBufferByByte<float>(ping * MSA_A5_S_PING_BYTES);
                     // 提前 CV：FlushStore 内在两路 F322F16 之间分别发 CV0/CV1。
                     blockMmad.FlushStoreToUb(ubS, ping, true);
@@ -706,9 +779,13 @@ private:
         // 循环前每个 AIV 子块都预置了 VC slot。这里两个子块都要收回，
         // 否则子块 1（flag+16）的计数留到下一次 launch，Cube 会提前放行并踩到还在用的 UB。
         AscendC::CrossCoreWaitFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_VC + 0);
-        AscendC::CrossCoreWaitFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_VC + 0 + MSA_A5_AIV_FLAG_OFFSET);
+        if (!DedicatedRankers()) {
+            AscendC::CrossCoreWaitFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_VC + 0 + MSA_A5_AIV_FLAG_OFFSET);
+        }
         AscendC::CrossCoreWaitFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_VC + 1);
-        AscendC::CrossCoreWaitFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_VC + 1 + MSA_A5_AIV_FLAG_OFFSET);
+        if (!DedicatedRankers()) {
+            AscendC::CrossCoreWaitFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_VC + 1 + MSA_A5_AIV_FLAG_OFFSET);
+        }
     }
 #endif
 
@@ -768,10 +845,53 @@ private:
         return pages <= room && pages <= remain && bytes <= MSA_A5_S_PING_BYTES;
     }
 
+    __aicore__ inline bool SeparatePageRanges(const MsaTask& task) const
+    {
+        if (!MsaIsPaKeyLayout(tiling_->keyLayout) || tiling_->pageSize != MSA_BLOCK_SIZE ||
+            tiling_->poolBlockSize != MSA_BLOCK_SIZE || tiling_->headDim != MSA_K_TILE ||
+            tiling_->strideKvToken != MSA_K_TILE || tiling_->strideKvBlock != MSA_K_TILE * MSA_BLOCK_SIZE ||
+            task.kvLen <= 0 || task.qLen != static_cast<int32_t>(MSA_MXFP4_GROUPED_Q_LEN)) {
+            return false;
+        }
+        const uint32_t pages = (static_cast<uint32_t>(task.kvLen) + MSA_BLOCK_SIZE - 1U) / MSA_BLOCK_SIZE;
+        const uint32_t width = tiling_->tableWidth;
+        if (pages > width || pages < MSA_BLOCKS_PER_STILE) {
+            return false;
+        }
+        const uint64_t row = static_cast<uint64_t>(task.batchIdx) * width;
+        const int64_t first = gBlockTable_.GetValue(row);
+        const int64_t finalPage = gBlockTable_.GetValue(row + pages - 1U);
+        if (first < 0 || finalPage >= tiling_->numPages || finalPage != first + pages - 1U) {
+            return false;
+        }
+        // This controls cache policy only. Each DMA still checks physical contiguity of its own window.
+        return (task.batchIdx == 0U || first - gBlockTable_.GetValue(row - width) >= pages) &&
+               (task.batchIdx + 1U == tiling_->batch || gBlockTable_.GetValue(row + width) - first >= pages);
+    }
+
+    __aicore__ inline bool IsIrregularTask(const MsaTask& task) const
+    {
+        if (task.sBlkEnd > tiling_->tableWidth || task.sBlkEnd < task.sBlkBegin + MSA_BLOCKS_PER_STILE) {
+            return false;
+        }
+        const uint64_t base = static_cast<uint64_t>(task.batchIdx) * tiling_->tableWidth + task.sBlkBegin;
+        const int64_t first = gBlockTable_.GetValue(base);
+        const int64_t middle = gBlockTable_.GetValue(base + 1U);
+        const int64_t last = gBlockTable_.GetValue(base + MSA_MXFP4_DECODE_SECOND_PAIR_FIRST_PAGE);
+        return middle <= first || last - middle != middle - first;
+    }
+
     __aicore__ inline uint32_t MxFp4PageGroup(const MsaTask& task, uint32_t blk) const
     {
         if constexpr (!IS_MXFP4) {
             return 1U;
+        }
+        if constexpr (MX_GROUPED_PAGES) {
+            if (task.sBlkEnd <= tiling_->tableWidth && MxFp4GroupFits(task, blk, MSA_BLOCKS_PER_STILE)) {
+                if (!this->irregularEight_ || DualDecodeWindow(task, blk)) {
+                    return MSA_BLOCKS_PER_STILE;
+                }
+            }
         }
         if constexpr (MXFP4_N512) {
             if (MxFp4GroupFits(task, blk, 4U)) {
@@ -829,6 +949,28 @@ private:
     }
 
     // 整页能合成一组。遇到不满 128 的尾块就停，尾块单独做，避免读出 key 末尾。
+    __aicore__ inline bool DualDecodeWindow(const MsaTask& task, uint32_t blk) const
+    {
+        // The short-decode VF owns and emits all four page maxima for either half of this stile.
+        const uint32_t begin = blk - blk % MSA_BLOCKS_PER_STILE;
+        const uint32_t end = begin + MSA_BLOCKS_PER_STILE;
+        return task.sBlkEnd <= tiling_->tableWidth && task.qLen == static_cast<int32_t>(MSA_MXFP4_GROUPED_Q_LEN) &&
+               task.kvLen >= MSA_MXFP4_GROUPED_MIN_KV_LEN && task.initBlocks == 0U && task.localBlocks == 1U &&
+               task.startLoc >= 0 && end <= static_cast<uint32_t>(task.startLoc) && begin >= task.sBlkBegin &&
+               end <= task.fullEndBlk && end <= task.visibleEndBlk && end <= task.sBlkEnd &&
+               (blk % MSA_MXFP4_DECODE_HALF_WINDOW_PAGES == 0U);
+    }
+
+    __aicore__ inline uint32_t DecodePairSwaps(uint32_t p0, uint32_t p1, uint32_t p2, uint32_t p3) const
+    {
+        if (p0 >= tiling_->numPages || p1 >= tiling_->numPages || p2 >= tiling_->numPages || p3 >= tiling_->numPages ||
+            p0 == p1 || p0 == p2 || p0 == p3 || p1 == p2 || p1 == p3 || p2 == p3) {
+            return 0U;
+        }
+        // The lower-address page goes to the lower L1 slot of each adjacent logical pair.
+        return static_cast<uint32_t>(p0 > p1) | (static_cast<uint32_t>(p2 > p3) << 1U);
+    }
+
     __aicore__ inline void MxFp4Consume(const MsaTask& task, uint32_t blk, uint32_t& nPages, uint32_t& gemmCols,
                                         uint32_t& loadCols) const
     {
@@ -842,6 +984,17 @@ private:
                                            0U;
             loadCols = remaining < gemmCols ? static_cast<uint32_t>(remaining) : gemmCols;
             return;
+        }
+        if constexpr (MX_GROUPED_PAGES) {
+            constexpr uint32_t pages = MSA_BLOCKS_PER_STILE;
+            if (scheduler_.IsStripeTarget() && !this->irregularEight_ && task.mActual == MSA_MXFP4_GROUPED_Q_LEN &&
+                tiling_->pageSize == MSA_BLOCK_SIZE && tiling_->poolBlockSize == MSA_BLOCK_SIZE && blk % pages == 0U &&
+                blk + pages <= task.sBlkEnd && blk + pages <= task.fullEndBlk && task.sBlkEnd <= tiling_->tableWidth) {
+                nPages = pages;
+                gemmCols = pages * MSA_BLOCK_SIZE;
+                loadCols = gemmCols;
+                return;
+            }
         }
         // Gather supports arbitrary physical page order and dim0 gaps, only for one logical block per page.
         // DirectPageRun retains its original physical-contiguity meaning.
@@ -1908,9 +2061,53 @@ private:
         }
     }
 
+    __aicore__ inline bool BypassGroupedPageCache(uint32_t windowInStrip) const
+    {
+        constexpr uint32_t bypassPeriod = 16U;
+        constexpr uint32_t bypassWindows = 13U;
+        return (windowInStrip + AscendC::GetBlockIdx()) % bypassPeriod < bypassWindows;
+    }
+
     __aicore__ inline void LoadPageToL1(BlockMmad& blockMmad, const MsaTask& task, uint32_t blk, uint32_t nCols,
                                         uint32_t loadCols)
     {
+        if constexpr (MX_GROUPED_PAGES) {
+            constexpr uint32_t pages = MSA_BLOCKS_PER_STILE;
+            constexpr uint32_t cols = pages * MSA_BLOCK_SIZE;
+            if (scheduler_.IsStripeTarget() && this->separatePageRange_ && tiling_->numKvHeads == 1U && nCols == cols &&
+                loadCols == cols && blk + pages <= tiling_->tableWidth) {
+                const uint64_t slot = static_cast<uint64_t>(task.batchIdx) * tiling_->tableWidth + blk;
+                if (reinterpret_cast<uint64_t>(gBlockTable_.GetPhyAddr() + slot) % alignof(uint64_t) == 0U) {
+                    const auto ids = gBlockTable_[slot].template ReinterpretCast<uint64_t>();
+                    const uint64_t basePair = ids.GetValue(0U);
+                    const uint32_t first = static_cast<uint32_t>(basePair);
+                    constexpr uint32_t pageIdBits = 32U;
+                    constexpr uint64_t pagesPerPair = MSA_MXFP4_DECODE_PAGES_PER_PAIR;
+                    const uint64_t pair0 = (static_cast<uint64_t>(first + 1U) << pageIdBits) | first;
+                    constexpr uint64_t step = (pagesPerPair << pageIdBits) | pagesPerPair;
+                    constexpr uint32_t thirdPair = 2U;
+                    constexpr uint32_t fourthPair = thirdPair + 1U;
+                    if (static_cast<uint64_t>(first) + pages <= tiling_->numPages && basePair == pair0 &&
+                        ids.GetValue(1U) == pair0 + step && ids.GetValue(thirdPair) == pair0 + thirdPair * step &&
+                        ids.GetValue(fourthPair) == pair0 + fourthPair * step) {
+                        constexpr uint32_t k = MSA_K_TILE / 2U;
+                        const uint64_t elem = static_cast<uint64_t>(first) * MSA_K_TILE * MSA_BLOCK_SIZE;
+                        auto key = gKeyFp_[elem >> 1U];
+                        auto scale = gKeyScaleMx_[elem / MSA_MX_GROUP];
+                        if (BypassGroupedPageCache(blk / pages - task.sStileBegin)) {
+                            key.template SetL2CacheHint<AscendC::CacheRwMode::READ>(
+                                AscendC::CacheMode::CACHE_MODE_DISABLE);
+                            scale.template SetL2CacheHint<AscendC::CacheRwMode::READ>(
+                                AscendC::CacheMode::CACHE_MODE_DISABLE);
+                        }
+                        const LayoutK layout(k, cols, k);
+                        const Catlass::GemmCoord shape{task.mActual, cols, k};
+                        blockMmad.LoadBToL1(key, layout, scale, shape, cols);
+                        return;
+                    }
+                }
+            }
+        }
         // 热字段进局部，避免循环内反复 tiling_-> 间接读。
         const uint32_t headDim = tiling_->headDim;
         const uint32_t strideKvToken = tiling_->strideKvToken;
@@ -1923,6 +2120,84 @@ private:
             const uint32_t pages = nCols / MSA_BLOCK_SIZE;
             if (MsaIsPaKeyLayout(tiling_->keyLayout) && tiling_->pageSize == MSA_BLOCK_SIZE &&
                 tiling_->poolBlockSize == MSA_BLOCK_SIZE && pages > 1U && DirectPageRun(task, blk, pages) < pages) {
+                if constexpr (MX_GROUPED_PAGES) {
+                    constexpr uint32_t halfWindowPages = MSA_MXFP4_DECODE_HALF_WINDOW_PAGES;
+                    constexpr uint32_t compactPageElems = MSA_BLOCK_SIZE * MSA_K_TILE;
+                    const bool compact = headDim == MSA_K_TILE && strideKvToken == MSA_K_TILE &&
+                                         tiling_->strideKvBlock == compactPageElems;
+                    if (compact && pages == MSA_BLOCKS_PER_STILE && nLoad == nCols &&
+                        blk + pages <= tiling_->tableWidth) {
+                        const uint64_t base = static_cast<uint64_t>(task.batchIdx) * tiling_->tableWidth + blk;
+                        const uint32_t first = gBlockTable_.GetValue(base);
+                        const uint32_t second = gBlockTable_.GetValue(base + 1U);
+                        const uint32_t step = blockMmad.DecodePageStep(first, second);
+                        bool affine = first < tiling_->numPages && second < tiling_->numPages && step != 0U;
+                        for (uint32_t i = MSA_MXFP4_DECODE_PAGES_PER_PAIR; affine && i < MSA_BLOCKS_PER_STILE; ++i) {
+                            const uint32_t id = gBlockTable_.GetValue(base + i);
+                            affine = id < tiling_->numPages && id == first + static_cast<uint64_t>(i) * step;
+                        }
+                        if (!affine && this->irregularEight_ && DualDecodeWindow(task, blk)) {
+                            uint32_t ids[MSA_BLOCKS_PER_STILE] = {first, second};
+                            bool valid = first < tiling_->numPages && second < tiling_->numPages;
+                            for (uint32_t lane = MSA_MXFP4_DECODE_PAGES_PER_PAIR; lane < MSA_BLOCKS_PER_STILE; ++lane) {
+                                ids[lane] = gBlockTable_.GetValue(base + lane);
+                                valid &= ids[lane] < tiling_->numPages;
+                            }
+                            if (valid) {
+                                blockMmad.LoadEightAdjacentPairs(gKeyFp_, gKeyScaleMx_, ids);
+                                return;
+                            }
+                        }
+                        if (affine) {
+                            const uint64_t elem = static_cast<uint64_t>(first) * compactPageElems;
+                            blockMmad.template LoadStridedBPagesToL1<true>(
+                                gKeyFp_[elem >> 1U], gKeyScaleMx_[elem / MSA_MX_GROUP], pages, step);
+                            return;
+                        }
+                    }
+                    if (compact && pages == halfWindowPages && nLoad == nCols && tiling_->numKvHeads == 1U &&
+                        tiling_->numQHeads == 1U) {
+                        constexpr uint32_t secondPairFirst = MSA_MXFP4_DECODE_SECOND_PAIR_FIRST_PAGE;
+                        constexpr uint32_t secondPairLast = MSA_MXFP4_DECODE_SECOND_PAIR_LAST_PAGE;
+                        const int32_t pageIds[halfWindowPages] = {PhysicalPageOfBlock(task, blk),
+                                                                  PhysicalPageOfBlock(task, blk + 1U),
+                                                                  PhysicalPageOfBlock(task, blk + secondPairFirst),
+                                                                  PhysicalPageOfBlock(task, blk + secondPairLast)};
+                        bool allInRange = true;
+                        for (uint32_t i = 0U; i < halfWindowPages; ++i) {
+                            allInRange &= static_cast<uint32_t>(pageIds[i]) < tiling_->numPages;
+                        }
+                        if (allInRange) {
+                            const int32_t firstPage = pageIds[0];
+                            const int32_t secondPage = pageIds[1];
+                            const int32_t thirdPage = pageIds[secondPairFirst];
+                            const int32_t fourthPage = pageIds[secondPairLast];
+                            const int64_t step = blockMmad.DecodePageStep(firstPage, secondPage);
+                            if (step > 0 && static_cast<int64_t>(thirdPage) - secondPage == step &&
+                                static_cast<int64_t>(fourthPage) - thirdPage == step) {
+                                const uint64_t elem = static_cast<uint64_t>(firstPage) * compactPageElems;
+                                blockMmad.template LoadStridedBPagesToL1<true>(
+                                    gKeyFp_[elem >> 1U], gKeyScaleMx_[elem / MSA_MX_GROUP], pages, step);
+                                return;
+                            }
+                            if (DualDecodeWindow(task, blk)) {
+                                const uint32_t swaps = DecodePairSwaps(firstPage, secondPage, thirdPage, fourthPage);
+                                if (swaps != 0U) {
+                                    const bool swapFirstPair = (swaps & 1U) != 0U;
+                                    const bool swapSecondPair = ((swaps >> 1U) & 1U) != 0U;
+                                    blockMmad.LoadDecodePagePairs(
+                                        gKeyFp_, gKeyScaleMx_, swapFirstPair ? secondPage : firstPage,
+                                        swapFirstPair ? firstPage : secondPage, swapSecondPair ? fourthPage : thirdPage,
+                                        swapSecondPair ? thirdPage : fourthPage, false);
+                                    return;
+                                }
+                            }
+                            blockMmad.LoadDecodePagePairs(gKeyFp_, gKeyScaleMx_, firstPage, secondPage, thirdPage,
+                                                          fourthPage, true);
+                            return;
+                        }
+                    }
+                }
                 if constexpr (!ENABLE_TOPK) {
                     constexpr uint32_t compactPageElems = MSA_BLOCK_SIZE * 128U;
                     constexpr int32_t maxStridedCopyKvTokens = 131072;
@@ -1956,6 +2231,23 @@ private:
         }
         const uint64_t kOffset = KeyBlockGmOffset(task, blk);
         const uint64_t kScaleOff = MxKeyScaleOffset(kOffset);
+        if constexpr (MX_GROUPED_PAGES) {
+            const uint32_t window = blk / MSA_BLOCKS_PER_STILE;
+            constexpr uint32_t fallbackBypassPeriod = 4U;
+            const bool bypass = scheduler_.IsStripeTarget() ? BypassGroupedPageCache(window - task.sStileBegin) :
+                                                              window % fallbackBypassPeriod == 0U;
+            if (this->separatePageRange_ && nCols == MSA_BLOCKS_PER_STILE * MSA_BLOCK_SIZE && nLoad == nCols &&
+                bypass) {
+                auto streamKey = gKeyFp_[kOffset >> 1U];
+                streamKey.template SetL2CacheHint<AscendC::CacheRwMode::READ>(AscendC::CacheMode::CACHE_MODE_DISABLE);
+                auto scale = gKeyScaleMx_[kScaleOff];
+                if (scheduler_.IsStripeTarget()) {
+                    scale.template SetL2CacheHint<AscendC::CacheRwMode::READ>(AscendC::CacheMode::CACHE_MODE_DISABLE);
+                }
+                blockMmad.LoadBToL1(streamKey, layoutKGm, scale, shape, nLoad);
+                return;
+            }
+        }
         blockMmad.LoadBToL1(gKeyFp_[kOffset >> 1], layoutKGm, gKeyScaleMx_[kScaleOff], shape, nLoad);
     }
 
@@ -2306,6 +2598,8 @@ private:
         AscendC::CrossCoreSetFlag<MSA_A5_SYNC_MODE4, PIPE_V>(MSA_A5_FLAG_VC + 0);
         AscendC::CrossCoreSetFlag<MSA_A5_SYNC_MODE4, PIPE_V>(MSA_A5_FLAG_VC + 1);
         MsaTask task;
+        bool prefixSent = false;
+        bool middleSent = false;
         bool balanceWaves = BalanceCausalTaskWaves(coreNum, totalTasks);
         uint32_t wave = 0U;
         for (uint32_t taskSlot = coreIdx; taskSlot < totalTasks; taskSlot += coreNum, ++wave) {
@@ -2317,6 +2611,9 @@ private:
             } else if (!scheduler_.DecodeScoreSlot(taskIdx, task)) {
                 continue;
             }
+            if constexpr (MX_GROUPED_PAGES) {
+                this->irregularEight_ = IsIrregularTask(task);
+            }
             if constexpr (IS_MXFP4 && MX_FUSED_STAGE && !IS_BLOCK16 && USE_C2UB) {
                 // Wave zero is always the identity mapping. Reuse its decoded
                 // device lengths once; nearly rectangular requests stay in the
@@ -2325,16 +2622,27 @@ private:
                     balanceWaves = task.kvLen > 0 && task.qLen >= task.kvLen / 2 + task.kvLen % 2;
                 }
             }
+            if constexpr (MX_GROUPED_PAGES) {
+                if (DedicatedRankers() && !middleSent &&
+                    task.batchIdx >= tiling_->batch - coreNum / MSA_MXFP4_GROUPED_Q_LEN) {
+                    AscendC::CrossCoreSetFlag<0, PIPE_MTE3>(MSA_READY_MIDDLE);
+                    middleSent = true;
+                }
+                if (this->prefixBatches_ != 0U && !prefixSent && task.batchIdx >= this->prefixBatches_) {
+                    AscendC::CrossCoreSetFlag<0, PIPE_MTE3>(MSA_READY_PREFIX);
+                    prefixSent = true;
+                }
+            }
             if (task.sBlkBegin >= task.sBlkEnd && !task.writeTailFill) {
                 if constexpr (IS_BLOCK16) {
                     if (task.sChunks > 1U) {
-                        epilogue.BeginTask(task, subIdx, subBlockNum);
+                        epilogue.BeginTask(task, subIdx, subBlockNum, DedicatedRankers());
                         epilogue.EndTask();
                     }
                 }
                 continue;
             }
-            epilogue.BeginTask(task, subIdx, subBlockNum);
+            epilogue.BeginTask(task, subIdx, subBlockNum, DedicatedRankers());
             uint32_t pageSeq = 0;
             if (task.sBlkBegin < task.sBlkEnd && NeedQueryPrepare() && !IS_BLOCK16) {
                 if (subIdx == 0) {
@@ -2447,9 +2755,39 @@ private:
                     uint32_t gemmCols = MSA_BLOCK_SIZE;
                     uint32_t loadCols = MSA_BLOCK_SIZE;
                     MxFp4Consume(task, blk, nPages, gemmCols, loadCols);
+                    uint32_t swaps = 0U;
+                    if constexpr (MX_GROUPED_PAGES) {
+                        constexpr uint32_t compactPage = MSA_BLOCK_SIZE * MSA_K_TILE;
+                        if (tiling_->strideKvBlock == compactPage && tiling_->strideKvToken == MSA_K_TILE &&
+                            nPages == MSA_MXFP4_DECODE_HALF_WINDOW_PAGES && gemmCols == loadCols &&
+                            DualDecodeWindow(task, blk)) {
+                            const uint64_t slot = static_cast<uint64_t>(task.batchIdx) * tiling_->tableWidth + blk;
+                            swaps =
+                                DecodePairSwaps(gBlockTable_.GetValue(slot), gBlockTable_.GetValue(slot + 1U),
+                                                gBlockTable_.GetValue(slot + MSA_MXFP4_DECODE_SECOND_PAIR_FIRST_PAGE),
+                                                gBlockTable_.GetValue(slot + MSA_MXFP4_DECODE_SECOND_PAIR_LAST_PAGE));
+                        } else if (this->irregularEight_ && nPages == MSA_BLOCKS_PER_STILE && loadCols == gemmCols &&
+                                   tiling_->strideKvBlock == compactPage && tiling_->strideKvToken == MSA_K_TILE &&
+                                   DualDecodeWindow(task, blk)) {
+                            const uint64_t slot = static_cast<uint64_t>(task.batchIdx) * tiling_->tableWidth + blk;
+                            bool valid = true;
+                            constexpr uint32_t pagesPerPair = MSA_MXFP4_DECODE_PAGES_PER_PAIR;
+                            for (uint32_t pair = 0U; pair < MSA_BLOCKS_PER_STILE / pagesPerPair; ++pair) {
+                                const uint32_t a = gBlockTable_.GetValue(slot + pagesPerPair * pair);
+                                const uint32_t b = gBlockTable_.GetValue(slot + pagesPerPair * pair + 1U);
+                                valid &= a < tiling_->numPages && b < tiling_->numPages;
+                                swaps |= static_cast<uint32_t>(a > b) << pair;
+                            }
+                            if (!valid) {
+                                swaps = 0U;
+                            }
+                        }
+                    }
                     const uint32_t ping = pageSeq % MSA_A5_S_STAGES;
                     AscendC::CrossCoreWaitFlag<MSA_A5_SYNC_MODE4, PIPE_V>(MSA_A5_FLAG_CV + ping);
-                    if (nPages > 1U) {
+                    if (swaps != 0U) {
+                        epilogue.ProcessDualDecodeGroup(ping, blk, swaps, nPages);
+                    } else if (nPages > 1U) {
                         epilogue.ProcessPageGroupUb(ping, task, blk, nPages);
                     } else {
                         epilogue.ProcessPageUb(ping, task, blk);
@@ -2513,11 +2851,20 @@ private:
             }
             epilogue.EndTask();
         }
+        if constexpr (MX_GROUPED_PAGES) {
+            if (DedicatedRankers() && !middleSent) {
+                AscendC::CrossCoreSetFlag<0, PIPE_MTE3>(MSA_READY_MIDDLE);
+            }
+            if (this->prefixBatches_ != 0U && !prefixSent) {
+                AscendC::CrossCoreSetFlag<0, PIPE_MTE3>(MSA_READY_PREFIX);
+            }
+        }
         AscendC::PipeBarrier<PIPE_ALL>();
     }
 
     const MsaIndexScoreTilingData* __restrict tiling_ = nullptr;
-    MsaTaskScheduler<LOGICAL_BLOCK_SIZE, IS_MXFP4 && !IS_BLOCK16 && !ENABLE_TOPK && !MX_LATENCY_TND> scheduler_;
+    MsaTaskScheduler<LOGICAL_BLOCK_SIZE, IS_MXFP4 && !IS_BLOCK16 && !ENABLE_TOPK && !MX_LATENCY_TND, MX_GROUPED_PAGES>
+        scheduler_;
 
     AscendC::GlobalTensor<ElementQ> gQuery_;
     AscendC::GlobalTensor<ElementQ> gQScratch_;

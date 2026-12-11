@@ -120,28 +120,38 @@ struct MsaTask {
     bool writeTailFill;        // 本 M-tile 的最后 chunk 负责 [visible, stride) 填 -inf
 };
 
+template <bool ENABLED>
+struct MsaLinearDecodeState {};
+
+template <>
+struct MsaLinearDecodeState<true> {
+    static constexpr uint32_t TASKS_PER_SEGMENT = 2U;
+    uint32_t linearCores_ = 0U;
+    uint32_t linearStiles_ = 0U;
+    int32_t stripedKvLen_ = 0;
+    bool stripeTarget_ = false;
+};
+
 /// BLOCK_SIZE 为逻辑 block 的 token 数，编译期常量。
 /// 128 路径（TND / BBND / BNBD）实例化 <MSA_BLOCK_SIZE>，除法仍折叠成移位，
 /// 与模板化之前的代码等价；BSND 实例化 <MSA_BLOCK16_SIZE>。
-template <uint32_t BLOCK_SIZE = MSA_BLOCK_SIZE, bool SHORT_SCORE = false>
-class MsaTaskScheduler {
+template <uint32_t BLOCK_SIZE = MSA_BLOCK_SIZE, bool SHORT_SCORE = false, bool LINEAR_DECODE = false>
+class MsaTaskScheduler : private MsaLinearDecodeState<LINEAR_DECODE> {
 public:
     __aicore__ inline MsaTaskScheduler() {}
 
     // rotateChunk：A2/A3 把每个请求的 chunk 0 错开到不同核。950 保持 false。
     // nStiles 不能整除 chunks 时，多出来的 stile 否则会每个请求都落在核 0..extra-1 上。
     template <bool REQUEST_PLAN = false>
-    __aicore__ inline void Init(uint32_t batch, uint32_t numQHeads, uint32_t maxBlocksPerBatch,
-                                uint32_t scoreBlockStride, uint32_t sparseMode, uint32_t initBlocks,
-                                uint32_t localBlocks, uint32_t keyLayout, uint32_t kvChunks,
-                                const AscendC::GlobalTensor<int32_t>& actualSeqQlen,
-                                const AscendC::GlobalTensor<int32_t>& actualSeqKlen,
-                                const AscendC::GlobalTensor<int32_t>& startLoc, bool rotateChunk = false,
-                                uint32_t qMaxSeq = 0U, uint32_t kMaxSeq = 0U, uint32_t tableWidth = 0U,
-                                uint32_t chunkBudget = 0U, uint32_t pageSize = MSA_BLOCK_SIZE, uint32_t totalQ = ~0U,
-                                uint32_t compressFactor = 1U, uint32_t hostTotalTasks = 0U,
-                                uint32_t requestPlanCores = 0U, uint32_t requestPlanTaskIdx = 0U,
-                                bool checkBatchPacketRows = false, bool allowFixedSlots = false)
+    __aicore__ inline void Init(
+        uint32_t batch, uint32_t numQHeads, uint32_t maxBlocksPerBatch, uint32_t scoreBlockStride, uint32_t sparseMode,
+        uint32_t initBlocks, uint32_t localBlocks, uint32_t keyLayout, uint32_t kvChunks,
+        const AscendC::GlobalTensor<int32_t>& actualSeqQlen, const AscendC::GlobalTensor<int32_t>& actualSeqKlen,
+        const AscendC::GlobalTensor<int32_t>& startLoc, bool rotateChunk = false, uint32_t qMaxSeq = 0U,
+        uint32_t kMaxSeq = 0U, uint32_t tableWidth = 0U, uint32_t chunkBudget = 0U, uint32_t pageSize = MSA_BLOCK_SIZE,
+        uint32_t totalQ = ~0U, uint32_t compressFactor = 1U, uint32_t hostTotalTasks = 0U,
+        uint32_t requestPlanCores = 0U, uint32_t requestPlanTaskIdx = 0U, bool checkBatchPacketRows = false,
+        bool allowFixedSlots = false, uint32_t linearCores = 0U)
     {
         // actual_seq_klen 是压缩前的 token 数。compress_factor>1 时 key 行数 = ceil(token / cf)，
         // 一个逻辑 block 仍是 BLOCK_SIZE 个 token，落到 key 上是 rowsPerBlock_ 行。
@@ -218,6 +228,41 @@ public:
         batchPacketRows_ = checkBatchPacketRows;
 #endif
         totalTasks_ = 0;
+        if constexpr (LINEAR_DECODE) {
+            constexpr uint32_t minGroupedPages = MSA_MXFP4_GROUPED_MIN_KV_LEN / MSA_BLOCK_SIZE;
+            constexpr uint32_t maxGroupedPages = 2048U;
+            if (linearCores != 0U && batch > 1U && batch <= linearCores && numQHeads == 1U &&
+                totalQ == batch * MSA_MXFP4_GROUPED_Q_LEN && kvChunks > 1U && MsaIsPaKeyLayout(keyLayout) &&
+                pageSize == BLOCK_SIZE && sparseMode == MSA_SPARSE_MODE_RIGHT_DOWN && compressFactor == 1U &&
+                BlockCap() >= minGroupedPages && BlockCap() <= maxGroupedPages) {
+                const int32_t firstK = gActualSeqKlen_.GetValue(0);
+                bool same = firstK >= MSA_MXFP4_GROUPED_MIN_KV_LEN && gActualSeqQlen_.GetValue(0U) == 0;
+                for (uint32_t b = 0U; same && b < batch; ++b) {
+                    same =
+                        gActualSeqQlen_.GetValue(b + 1U) == static_cast<int32_t>((b + 1U) * MSA_MXFP4_GROUPED_Q_LEN) &&
+                        gActualSeqKlen_.GetValue(b) == firstK;
+                }
+                if (same) {
+                    const uint32_t reference = MsaMinU32(BlocksOfRows(static_cast<uint32_t>(firstK)), BlockCap());
+                    this->linearStiles_ = MsaCeilDiv(reference, blocksPerStile_);
+                    this->linearCores_ = linearCores;
+                    const uint32_t segments = linearCores * MSA_MXFP4_DECODE_STRIPS;
+                    const uint32_t windows = this->linearStiles_ * batch;
+                    const uint32_t fullWindowRows = BLOCK_SIZE * blocksPerStile_;
+                    // Each segment must be nonempty and cross at most one request boundary.
+                    // Leave a full wave of scores to overlap with the dedicated TopK workers.
+                    this->stripeTarget_ = keyLayout == MSA_KEY_LAYOUT_BBND && qMaxSeq == 0U &&
+                                          static_cast<uint32_t>(firstK) % fullWindowRows == 0U &&
+                                          reference == BlocksOfRows(static_cast<uint32_t>(firstK)) &&
+                                          linearCores % MSA_MXFP4_GROUPED_Q_LEN == 0U &&
+                                          totalQ > linearCores * MSA_AIV_PER_AIC && windows >= segments &&
+                                          MsaCeilDiv(windows, segments) <= this->linearStiles_;
+                    this->stripedKvLen_ = firstK;
+                    totalTasks_ = (this->stripeTarget_ ? segments : linearCores) * this->TASKS_PER_SEGMENT;
+                    return;
+                }
+            }
+        }
         for (uint32_t b = 0; b < batch_; ++b) {
             LoadBatch(b);
             totalTasks_ += curTasks_;
@@ -297,6 +342,22 @@ public:
         return batchPacketRows_ && totalTasks_ != 0U;
     }
 
+    __aicore__ inline bool IsStripeTarget() const
+    {
+        if constexpr (LINEAR_DECODE) {
+            return this->stripeTarget_;
+        }
+        return false;
+    }
+
+    __aicore__ inline bool UsesLinearDecode() const
+    {
+        if constexpr (LINEAR_DECODE) {
+            return this->linearCores_ != 0U;
+        }
+        return false;
+    }
+
     __aicore__ inline uint32_t TotalTasks() const
     {
         return totalTasks_;
@@ -337,6 +398,86 @@ public:
 
     __aicore__ inline bool DecodeScoreSlot(uint32_t slot, MsaTask& task)
     {
+        if constexpr (LINEAR_DECODE) {
+            const uint32_t cores = this->linearCores_;
+            const uint32_t stiles = this->linearStiles_;
+            constexpr uint32_t tasksPerSegment = MsaLinearDecodeState<LINEAR_DECODE>::TASKS_PER_SEGMENT;
+            if (stiles > 0U) {
+                uint32_t begin;
+                uint32_t end;
+                uint32_t split;
+                uint32_t batch;
+                uint32_t requestBegin;
+                if (this->stripeTarget_) {
+                    constexpr uint32_t wideCoreCount = 32U;
+                    constexpr uint32_t wideRequestWindows = wideCoreCount * MSA_MXFP4_DECODE_STRIPS;
+                    if (cores == wideCoreCount && stiles == wideRequestWindows) {
+                        // In this geometry each strip on a core covers exactly one window per request.
+                        const uint32_t part = slot / wideCoreCount;
+                        const uint32_t segment = (part / tasksPerSegment) * wideCoreCount + slot % wideCoreCount;
+                        begin = segment * batch_;
+                        end = begin + batch_;
+                        split = part % tasksPerSegment;
+                        batch = begin / wideRequestWindows + split;
+                        requestBegin = batch * wideRequestWindows;
+                    } else {
+                        const uint32_t part = slot / cores;
+                        const uint32_t segment = (part / tasksPerSegment) * cores + slot % cores;
+                        const uint32_t all = batch_ * stiles;
+                        const uint32_t segments = cores * MSA_MXFP4_DECODE_STRIPS;
+                        const uint32_t base = all / segments;
+                        const uint32_t extra = all % segments;
+                        begin = segment * base + MsaMinU32(segment, extra);
+                        end = begin + base + (segment < extra ? 1U : 0U);
+                        split = part % tasksPerSegment;
+                        batch = begin / stiles + split;
+                        requestBegin = batch * stiles;
+                    }
+                } else {
+                    const uint32_t core = slot % cores;
+                    split = slot / cores;
+                    const uint32_t all = batch_ * stiles;
+                    const uint32_t base = all / cores;
+                    const uint32_t extra = all % cores;
+                    begin = core * base + MsaMinU32(core, extra);
+                    end = begin + base + (core < extra ? 1U : 0U);
+                    batch = begin / stiles + split;
+                    requestBegin = batch * stiles;
+                }
+                if (requestBegin >= end) {
+                    return false;
+                }
+                curBatch_ = batch;
+                if (this->stripeTarget_) {
+                    cuQStart_ = batch * MSA_MXFP4_GROUPED_Q_LEN;
+                    qLen_ = static_cast<int32_t>(MSA_MXFP4_GROUPED_Q_LEN);
+                    kvLen_ = this->stripedKvLen_;
+                    kvTokenLen_ = this->stripedKvLen_;
+                    cuKStart_ = 0U;
+                    curRows_ = MSA_MXFP4_GROUPED_Q_LEN;
+                    startLoc_ = gStartLoc_.GetValue(batch);
+                } else {
+                    LoadBatchMeta(batch);
+                }
+                if (curRows_ == 0U) {
+                    return false;
+                }
+                FillTask(task, 0U, curRows_, 0U, 1U);
+                const uint32_t startStile = split == 0U ? begin - requestBegin : 0U;
+                const uint32_t endStile = MsaMinU32(end - requestBegin, stiles);
+                const uint32_t firstBlock = startStile * blocksPerStile_;
+                if (firstBlock != 0U && firstBlock >= task.visibleEndBlk) {
+                    return false;
+                }
+                task.sStileBegin = startStile;
+                task.sBlkBegin = firstBlock;
+                task.sBlkEnd =
+                    endStile == stiles ? task.visibleEndBlk : MsaMinU32(endStile * blocksPerStile_, task.visibleEndBlk);
+                task.sStileEnd = MsaCeilDiv(task.sBlkEnd, blocksPerStile_);
+                task.writeTailFill = task.sBlkEnd == task.visibleEndBlk;
+                return true;
+            }
+        }
         if constexpr (SHORT_SCORE) {
             if (fixedSlots_) {
                 curBatch_ = slot / kvChunks_;

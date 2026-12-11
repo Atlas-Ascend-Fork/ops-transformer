@@ -227,6 +227,13 @@ __global__ __aicore__ void msa_index_score(GM_ADDR query, GM_ADDR key, GM_ADDR s
         MSA_INVOKE_KERNEL_TOPK(fp8_e5m2_t);
     } else if constexpr (schMode == MSA_TILING_KEY_FP8_E4M3FN_TOPK) {
         MSA_INVOKE_KERNEL_TOPK(fp8_e4m3fn_t);
+#if MSA_A5_USE_C2UB
+    } else if constexpr (schMode == MSA_TILING_KEY_MXFP4_GROUPED_TOPK) {
+        MsaMxFp4Kernel<true> op;
+        op.Init(query, key, blockTable, queryScale, keyScale, actualSeqQlen, actualSeqKlen, startLoc, score, userWs,
+                tilingData, sparseIndices, sparseValues, sparseCount);
+        op.ProcessGroupedTopk();
+#endif
     } else if constexpr (schMode == MSA_TILING_KEY_MXFP4_TOPK) {
         MsaMxFp4Kernel<true> op;
         op.Init(query, key, blockTable, queryScale, keyScale, actualSeqQlen, actualSeqKlen, startLoc, score, userWs,

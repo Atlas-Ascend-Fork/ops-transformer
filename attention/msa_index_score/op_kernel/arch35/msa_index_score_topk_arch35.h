@@ -29,6 +29,432 @@ struct MsaTopkCand {
     int32_t index;
 };
 
+// Block16 has a separate selector. Only the packed MXFP4 recipe uses the block128 fast path.
+#if defined(ORIG_DTYPE_QUERY) && defined(ORIG_DTYPE_KEY) && defined(DT_FLOAT4_E2M1) && \
+    ORIG_DTYPE_QUERY == DT_FLOAT4_E2M1 && ORIG_DTYPE_KEY == DT_FLOAT4_E2M1
+#define MSA_COMPILE_MXFP4_TOPK16
+#endif
+
+#if defined(MSA_COMPILE_MXFP4_TOPK16)
+// Uniform block128 stages contain widened FP16 maxima, signed zero, and FP32 fill/local/init.
+// Their distinct IEEE bit patterns remain distinct after dropping the low eight ordered bits.
+namespace UniformRadixTop16 {
+using namespace AscendC;
+using MsaTopk32Gather::StoreHistogram;
+
+constexpr uint32_t WORD_LANES = MSA_FP32_PER_REPEAT;
+constexpr uint32_t HISTOGRAM_INPUTS = WORD_LANES * sizeof(uint32_t) / sizeof(uint8_t);
+constexpr int16_t DIGIT_BITS = 8;
+constexpr uint32_t HISTOGRAM_BINS = 1U << DIGIT_BITS;
+constexpr uint16_t HISTOGRAM_BATCHES_PER_ROW = MSA_TOPK_TRUNK / HISTOGRAM_INPUTS;
+constexpr uint16_t ROW_VECTORS = MSA_TOPK_TRUNK / WORD_LANES;
+constexpr uint32_t FLOAT_SIGN_BIT = 0x80000000U;
+constexpr uint32_t ALL_KEY_BITS = 0xffffffffU;
+// Rank vectors hold the threshold, the tie-breaking slot, then the selected count.
+constexpr uint32_t COUNT_IN_RANK = 2U * WORD_LANES;
+constexpr uint32_t RANK_IN_HIST = 4U * HISTOGRAM_BINS;
+
+__simd_callee__ inline void PackedHistogramsFirstVFImpl(__ubuf__ uint32_t* histogramsBuf, __ubuf__ uint32_t* inputBuf,
+                                                        uint16_t vfLoop)
+{
+    Reg::MaskReg pregB32Reg0 = Reg::CreateMask<uint32_t, Reg::MaskPattern::ALL>();
+    Reg::MaskReg pregB16Reg0 = Reg::CreateMask<uint16_t, Reg::MaskPattern::ALL>();
+    Reg::MaskReg pregB8Reg0 = Reg::CreateMask<uint8_t, Reg::MaskPattern::ALL>();
+    // 计算直方图cout0 0-127 cout1 128-255
+    Reg::RegTensor<uint16_t> cout0;
+    Reg::RegTensor<uint16_t> cout1;
+    Reg::Duplicate(cout0, 0);
+    Reg::Duplicate(cout1, 0);
+    Reg::RegTensor<uint32_t> cout0U32Even;
+    Reg::RegTensor<uint32_t> cout0U32Odd;
+    Reg::RegTensor<uint32_t> cout1U32Even;
+    Reg::RegTensor<uint32_t> cout1U32Odd;
+    // 32bit 高16bit
+    Reg::RegTensor<uint32_t> vreg0U16;
+    // 32bit 低16bit
+    Reg::RegTensor<uint32_t> vreg1U16;
+    Reg::RegTensor<uint32_t> vreg2U16;
+    Reg::RegTensor<uint32_t> vreg3U16;
+    Reg::RegTensor<uint8_t> vreg0;
+    Reg::RegTensor<uint8_t> vreg1;
+    Reg::RegTensor<uint8_t> vreg2;
+    Reg::RegTensor<uint8_t> vreg3;
+    for (uint16_t i = 0; i < vfLoop; ++i) {
+        Reg::LoadAlign<uint32_t, Reg::LoadDist::DIST_DINTLV_B16>(vreg1U16, vreg0U16, inputBuf + i * HISTOGRAM_INPUTS);
+        Reg::LoadAlign<uint32_t, Reg::LoadDist::DIST_DINTLV_B16>(
+            vreg3U16, vreg2U16, inputBuf + i * HISTOGRAM_INPUTS + HISTOGRAM_INPUTS / 2U);
+        Reg::DeInterleave(vreg1, vreg0, (Reg::RegTensor<uint8_t>&)vreg0U16, (Reg::RegTensor<uint8_t>&)vreg2U16);
+        Reg::Histograms<uint8_t, uint16_t, Reg::HistogramsBinType::BIN0, Reg::HistogramsType::ACCUMULATE>(cout0, vreg0,
+                                                                                                          pregB8Reg0);
+        Reg::Histograms<uint8_t, uint16_t, Reg::HistogramsBinType::BIN1, Reg::HistogramsType::ACCUMULATE>(cout1, vreg0,
+                                                                                                          pregB8Reg0);
+    }
+    StoreHistogram(histogramsBuf, cout0, cout1, cout0U32Even, cout0U32Odd, cout1U32Even, cout1U32Odd, pregB16Reg0,
+                   pregB32Reg0);
+}
+
+__simd_callee__ inline void PackedHistogramsSecondVFImpl(__ubuf__ uint32_t* histogramsBuf, __ubuf__ uint32_t* inputBuf,
+                                                         __ubuf__ uint32_t* idx0Buf, uint16_t vfLoop)
+{
+    Reg::MaskReg pregB32Reg2 = Reg::CreateMask<uint32_t, Reg::MaskPattern::ALL>();
+    Reg::MaskReg pregB16Reg1 = Reg::CreateMask<uint16_t, Reg::MaskPattern::ALL>();
+    Reg::MaskReg pregB8Reg1 = Reg::CreateMask<uint8_t, Reg::MaskPattern::ALL>();
+    // 计算直方图0-127 128-255
+    Reg::RegTensor<uint16_t> cout0;
+    Reg::RegTensor<uint16_t> cout1;
+    Reg::Duplicate(cout0, 0);
+    Reg::Duplicate(cout1, 0);
+    Reg::RegTensor<uint32_t> cout0U32Even;
+    Reg::RegTensor<uint32_t> cout0U32Odd;
+    Reg::RegTensor<uint32_t> cout1U32Even;
+    Reg::RegTensor<uint32_t> cout1U32Odd;
+    Reg::RegTensor<uint32_t> idx0;
+    Reg::LoadAlign<uint32_t, Reg::LoadDist::DIST_BRC_B8>(idx0, idx0Buf);
+    Reg::RegTensor<uint32_t> vreg0U16;
+    Reg::RegTensor<uint32_t> vreg1U16;
+    Reg::RegTensor<uint32_t> vreg2U16;
+    Reg::RegTensor<uint32_t> vreg3U16;
+    Reg::RegTensor<uint8_t> vreg0;
+    Reg::RegTensor<uint8_t> vreg1;
+    Reg::RegTensor<uint8_t> vreg2;
+    Reg::RegTensor<uint8_t> vreg3;
+    for (uint16_t i = 0; i < vfLoop; ++i) {
+        Reg::LoadAlign<uint32_t, Reg::LoadDist::DIST_DINTLV_B16>(vreg1U16, vreg0U16, inputBuf + i * HISTOGRAM_INPUTS);
+        Reg::LoadAlign<uint32_t, Reg::LoadDist::DIST_DINTLV_B16>(
+            vreg3U16, vreg2U16, inputBuf + i * HISTOGRAM_INPUTS + HISTOGRAM_INPUTS / 2U);
+        Reg::DeInterleave(vreg1, vreg0, (Reg::RegTensor<uint8_t>&)vreg0U16, (Reg::RegTensor<uint8_t>&)vreg2U16);
+        Reg::MaskReg pregEQ = Reg::CreateMask<uint8_t, Reg::MaskPattern::ALL>();
+        Reg::Compare<uint8_t, CMPMODE::EQ>(pregEQ, vreg0, (Reg::RegTensor<uint8_t>&)idx0, pregB8Reg1);
+        Reg::Histograms<uint8_t, uint16_t, Reg::HistogramsBinType::BIN0, Reg::HistogramsType::ACCUMULATE>(cout0, vreg1,
+                                                                                                          pregEQ);
+        Reg::Histograms<uint8_t, uint16_t, Reg::HistogramsBinType::BIN1, Reg::HistogramsType::ACCUMULATE>(cout1, vreg1,
+                                                                                                          pregEQ);
+    }
+    StoreHistogram(histogramsBuf, cout0, cout1, cout0U32Even, cout0U32Odd, cout1U32Even, cout1U32Odd, pregB16Reg1,
+                   pregB32Reg2);
+}
+
+__simd_callee__ inline void PackedHistogramsThirdVFImpl(__ubuf__ uint32_t* histogramsBuf, __ubuf__ uint32_t* inputBuf,
+                                                        __ubuf__ uint32_t* idx0Buf, __ubuf__ uint32_t* idx1Buf,
+                                                        uint16_t vfLoop)
+{
+    Reg::MaskReg pregB32Reg4 = Reg::CreateMask<uint32_t, Reg::MaskPattern::ALL>();
+    Reg::MaskReg pregB16Reg2 = Reg::CreateMask<uint16_t, Reg::MaskPattern::ALL>();
+    Reg::MaskReg pregB8Reg2 = Reg::CreateMask<uint8_t, Reg::MaskPattern::ALL>();
+    // 计算直方图0-127 128-255
+    Reg::RegTensor<uint16_t> cout0;
+    Reg::RegTensor<uint16_t> cout1;
+    Reg::Duplicate(cout0, 0);
+    Reg::Duplicate(cout1, 0);
+    Reg::RegTensor<uint32_t> cout0U32Even;
+    Reg::RegTensor<uint32_t> cout0U32Odd;
+    Reg::RegTensor<uint32_t> cout1U32Even;
+    Reg::RegTensor<uint32_t> cout1U32Odd;
+    Reg::RegTensor<uint32_t> idx0;
+    Reg::RegTensor<uint32_t> idx1;
+    Reg::LoadAlign<uint32_t, Reg::LoadDist::DIST_BRC_B8>(idx0, idx0Buf);
+    Reg::LoadAlign<uint32_t, Reg::LoadDist::DIST_BRC_B8>(idx1, idx1Buf);
+    Reg::RegTensor<uint32_t> vreg0U16;
+    Reg::RegTensor<uint32_t> vreg1U16;
+    Reg::RegTensor<uint32_t> vreg2U16;
+    Reg::RegTensor<uint32_t> vreg3U16;
+    Reg::RegTensor<uint8_t> vreg0;
+    Reg::RegTensor<uint8_t> vreg1;
+    Reg::RegTensor<uint8_t> vreg2;
+    Reg::RegTensor<uint8_t> vreg3;
+    for (uint16_t i = 0; i < vfLoop; ++i) {
+        Reg::LoadAlign<uint32_t, Reg::LoadDist::DIST_DINTLV_B16>(vreg1U16, vreg0U16, inputBuf + i * HISTOGRAM_INPUTS);
+        Reg::LoadAlign<uint32_t, Reg::LoadDist::DIST_DINTLV_B16>(
+            vreg3U16, vreg2U16, inputBuf + i * HISTOGRAM_INPUTS + HISTOGRAM_INPUTS / 2U);
+        Reg::DeInterleave(vreg1, vreg0, (Reg::RegTensor<uint8_t>&)vreg0U16, (Reg::RegTensor<uint8_t>&)vreg2U16);
+        Reg::DeInterleave(vreg3, vreg2, (Reg::RegTensor<uint8_t>&)vreg1U16, (Reg::RegTensor<uint8_t>&)vreg3U16);
+        Reg::MaskReg pregEQ0 = Reg::CreateMask<uint8_t, Reg::MaskPattern::ALL>();
+        Reg::MaskReg pregEQ1 = Reg::CreateMask<uint8_t, Reg::MaskPattern::ALL>();
+        Reg::Compare<uint8_t, CMPMODE::EQ>(pregEQ0, vreg0, (Reg::RegTensor<uint8_t>&)idx0, pregB8Reg2);
+        Reg::Compare<uint8_t, CMPMODE::EQ>(pregEQ1, vreg1, (Reg::RegTensor<uint8_t>&)idx1, pregB8Reg2);
+        Reg::MaskReg pregEQ = Reg::CreateMask<uint8_t, Reg::MaskPattern::ALL>();
+        Reg::And(pregEQ, pregEQ0, pregEQ1, pregB8Reg2);
+        Reg::Histograms<uint8_t, uint16_t, Reg::HistogramsBinType::BIN0, Reg::HistogramsType::ACCUMULATE>(cout0, vreg2,
+                                                                                                          pregEQ);
+        Reg::Histograms<uint8_t, uint16_t, Reg::HistogramsBinType::BIN1, Reg::HistogramsType::ACCUMULATE>(cout1, vreg2,
+                                                                                                          pregEQ);
+    }
+    StoreHistogram(histogramsBuf, cout0, cout1, cout0U32Even, cout0U32Odd, cout1U32Even, cout1U32Odd, pregB16Reg2,
+                   pregB32Reg4);
+}
+
+template <bool LOAD_K, bool LAST = false>
+
+__simd_callee__ inline void PackedFindTargetBinVFImpl(__ubuf__ uint32_t* idxBuf, __ubuf__ uint32_t* nkValueBuf,
+                                                      __ubuf__ uint32_t* histogramsBuf, __ubuf__ uint32_t* kValue,
+                                                      uint32_t bottomK)
+{
+    auto all = Reg::CreateMask<uint32_t, Reg::MaskPattern::ALL>();
+    Reg::RegTensor<uint32_t> bottom;
+    Reg::RegTensor<uint32_t> zero;
+    Reg::RegTensor<uint32_t> one;
+    Reg::RegTensor<uint32_t> lanes;
+    Reg::RegTensor<uint32_t> value;
+    Reg::RegTensor<uint32_t> increment;
+    Reg::RegTensor<uint32_t> sum;
+    Reg::RegTensor<uint32_t> digit;
+    Reg::MaskReg below;
+    Reg::Duplicate(zero, 0U);
+    Reg::Duplicate(one, 1U);
+    Reg::Duplicate(lanes, 0U);
+    if constexpr (LOAD_K) {
+        Reg::LoadAlign<uint32_t, Reg::LoadDist::DIST_BRC_B32>(bottom, kValue);
+    } else {
+        Reg::Duplicate(bottom, bottomK);
+    }
+    for (uint16_t chunk = 0U; chunk < HISTOGRAM_BINS / WORD_LANES; ++chunk) {
+        Reg::LoadAlign(value, histogramsBuf + chunk * WORD_LANES);
+        Reg::Compare<uint32_t, CMPMODE::LT>(below, value, bottom, all);
+        Reg::Select(increment, one, zero, below);
+        Reg::Add(lanes, lanes, increment, all);
+    }
+    // The cumulative histogram is monotonic. Exactly digit bins precede the target bucket.
+    Reg::ReduceSum(sum, lanes, all);
+    Reg::Duplicate(digit, sum, all);
+    Reg::StoreAlign(idxBuf, digit, all);
+    if constexpr (LAST) {
+        Reg::RegTensor<uint32_t> inclusive;
+        Reg::RegTensor<uint32_t> slot;
+        Reg::Gather(inclusive, histogramsBuf, digit, all);
+        Reg::Sub(slot, inclusive, bottom, all);
+        Reg::StoreAlign(nkValueBuf + WORD_LANES, slot, all);
+    } else {
+        Reg::RegTensor<uint32_t> prev;
+        Reg::RegTensor<uint32_t> cumulative;
+        Reg::RegTensor<uint32_t> rank;
+        Reg::MaskReg first;
+        Reg::Compares<uint32_t, CMPMODE::EQ>(first, digit, 0U, all);
+        Reg::Sub(prev, digit, one, all);
+        Reg::Select(prev, zero, prev, first);
+        Reg::Gather(cumulative, histogramsBuf, prev, all);
+        Reg::Select(cumulative, zero, cumulative, first);
+        Reg::Sub(rank, bottom, cumulative, all);
+        Reg::StoreAlign(nkValueBuf, rank, all);
+    }
+}
+
+__simd_callee__ inline void PackedComposeThreeByteThreshold(__ubuf__ uint32_t* out, __ubuf__ uint32_t* byte0,
+                                                            __ubuf__ uint32_t* byte1, __ubuf__ uint32_t* byte2)
+{
+    Reg::MaskReg all = Reg::CreateMask<uint32_t, Reg::MaskPattern::ALL>();
+    Reg::RegTensor<uint32_t> high;
+    Reg::RegTensor<uint32_t> mid;
+    Reg::RegTensor<uint32_t> low;
+    Reg::LoadAlign<uint32_t, Reg::LoadDist::DIST_BRC_B32>(high, byte0);
+    Reg::LoadAlign<uint32_t, Reg::LoadDist::DIST_BRC_B32>(mid, byte1);
+    Reg::LoadAlign<uint32_t, Reg::LoadDist::DIST_BRC_B32>(low, byte2);
+    Reg::ShiftLefts(high, high, static_cast<int16_t>(3 * DIGIT_BITS), all);
+    Reg::ShiftLefts(mid, mid, static_cast<int16_t>(2 * DIGIT_BITS), all);
+    Reg::ShiftLefts(low, low, DIGIT_BITS, all);
+    Reg::Or(high, high, mid, all);
+    Reg::Or(high, high, low, all);
+    Reg::StoreAlign<uint32_t>(out, high, all);
+}
+
+__simd_callee__ inline void PackedFindIdxEQOutputVFImpl(__ubuf__ uint32_t* outputIdxBuf, __ubuf__ uint32_t* inputBuf,
+                                                        uint32_t beginIdx, __ubuf__ uint32_t* kValue, uint16_t vfLoop)
+{
+    Reg::MaskReg pregB32Reg9 = Reg::CreateMask<uint32_t, Reg::MaskPattern::ALL>();
+    Reg::MaskReg poutEQ;
+    Reg::UnalignRegForStore alignIdx;
+    Reg::RegTensor<uint32_t> kthValue;
+    Reg::LoadAlign<uint32_t, Reg::LoadDist::DIST_NORM>(kthValue, kValue);
+    Reg::RegTensor<uint32_t> vregInput;
+    Reg::RegTensor<int32_t> idxC;
+    Reg::RegTensor<uint32_t> sqzIdxOut;
+    for (uint16_t i = 0; i < (uint16_t)(vfLoop); ++i) {
+        Reg::Arange(idxC, beginIdx + i * WORD_LANES);
+        Reg::LoadAlign<uint32_t, Reg::LoadDist::DIST_NORM>(vregInput, inputBuf + i * WORD_LANES);
+        Reg::Compare<uint32_t, CMPMODE::EQ>(poutEQ, vregInput, kthValue, pregB32Reg9);
+        Reg::Squeeze<uint32_t, Reg::GatherMaskMode::STORE_REG>(sqzIdxOut, (Reg::RegTensor<uint32_t>&)idxC, poutEQ);
+        Reg::StoreUnAlign<uint32_t, Reg::PostLiteral::POST_MODE_UPDATE>(outputIdxBuf, sqzIdxOut, alignIdx);
+    }
+    Reg::StoreUnAlignPost(outputIdxBuf, alignIdx);
+}
+
+__simd_callee__ inline void MapUniformTop16Keys(__ubuf__ uint32_t* words)
+{
+    namespace R = AscendC::Reg;
+    auto all = R::CreateMask<uint32_t, R::MaskPattern::ALL>();
+    R::RegTensor<uint32_t> sign;
+    R::RegTensor<uint32_t> allBits;
+    R::RegTensor<uint32_t> top24;
+    R::RegTensor<uint32_t> bits;
+    R::RegTensor<uint32_t> signBits;
+    R::RegTensor<uint32_t> xorMask;
+    R::RegTensor<uint32_t> ordered;
+    R::MaskReg negative;
+    constexpr uint32_t orderedHigh24Mask = 0xffffff00U;
+    R::Duplicate(sign, FLOAT_SIGN_BIT);
+    R::Duplicate(allBits, ALL_KEY_BITS);
+    R::Duplicate(top24, orderedHigh24Mask);
+    for (uint16_t chunk = 0U; chunk < ROW_VECTORS; ++chunk) {
+        const uint32_t offset = WORD_LANES * chunk;
+        R::LoadAlign(bits, words + offset);
+        R::And(signBits, bits, sign, all);
+        R::Compares<uint32_t, AscendC::CMPMODE::NE>(negative, signBits, 0U, all);
+        R::Select(xorMask, allBits, sign, negative);
+        R::Xor(ordered, bits, xorMask, all);
+        R::And(ordered, ordered, top24, all);
+        R::StoreAlign(words + offset, ordered, all);
+    }
+}
+
+__simd_vf__ inline void SelectPackedTop16(__ubuf__ uint32_t* src, __ubuf__ uint32_t* ids, __ubuf__ uint32_t* hist)
+{
+    constexpr uint32_t rowBlocks = MSA_TOPK_TRUNK;
+    constexpr uint32_t rankFromBottom = rowBlocks - MSA_TOPK_DEFAULT + 1U;
+    auto d0 = hist + HISTOGRAM_BINS;
+    auto d1 = d0 + HISTOGRAM_BINS;
+    auto d2 = d1 + HISTOGRAM_BINS;
+    auto rank = hist + RANK_IN_HIST;
+    MapUniformTop16Keys(src);
+    Reg::LocalMemBar<Reg::MemType::VEC_STORE, Reg::MemType::VEC_LOAD>();
+    PackedHistogramsFirstVFImpl(hist, src, HISTOGRAM_BATCHES_PER_ROW);
+    Reg::LocalMemBar<Reg::MemType::VEC_STORE, Reg::MemType::VEC_LOAD>();
+    PackedFindTargetBinVFImpl<false>(d0, rank, hist, rank, rankFromBottom);
+    Reg::LocalMemBar<Reg::MemType::VEC_STORE, Reg::MemType::VEC_LOAD>();
+    PackedHistogramsSecondVFImpl(hist, src, d0, HISTOGRAM_BATCHES_PER_ROW);
+    Reg::LocalMemBar<Reg::MemType::VEC_STORE, Reg::MemType::VEC_LOAD>();
+    PackedFindTargetBinVFImpl<true>(d1, rank, hist, rank, 0);
+    Reg::LocalMemBar<Reg::MemType::VEC_STORE, Reg::MemType::VEC_LOAD>();
+    PackedHistogramsThirdVFImpl(hist, src, d0, d1, HISTOGRAM_BATCHES_PER_ROW);
+    Reg::LocalMemBar<Reg::MemType::VEC_STORE, Reg::MemType::VEC_LOAD>();
+    PackedFindTargetBinVFImpl<true, true>(d2, rank, hist, rank, 0);
+    Reg::LocalMemBar<Reg::MemType::VEC_STORE, Reg::MemType::VEC_LOAD>();
+    PackedComposeThreeByteThreshold(rank, d0, d1, d2);
+    Reg::LocalMemBar<Reg::MemType::VEC_STORE, Reg::MemType::VEC_LOAD>();
+    Reg::ClearSpr<AscendC::SpecialPurposeReg::AR>();
+    PackedFindIdxEQOutputVFImpl(ids, src, 0, rank, ROW_VECTORS);
+    Reg::LocalMemBar<Reg::MemType::VEC_STORE, Reg::MemType::VEC_LOAD>();
+    auto all = Reg::CreateMask<uint32_t, Reg::MaskPattern::ALL>();
+    Reg::RegTensor<uint32_t> slot;
+    Reg::RegTensor<uint32_t> bound;
+    Reg::RegTensor<uint32_t> cutoff;
+    Reg::RegTensor<uint32_t> keys;
+    Reg::RegTensor<uint32_t> packed;
+    Reg::LoadAlign<uint32_t, Reg::LoadDist::DIST_BRC_B32>(slot, rank + WORD_LANES);
+    Reg::Gather(bound, ids, slot, all);
+    Reg::LoadAlign<uint32_t, Reg::LoadDist::DIST_BRC_B32>(cutoff, rank);
+    Reg::ClearSpr<AscendC::SpecialPurposeReg::AR>();
+    Reg::UnalignRegForStore store;
+    Reg::RegTensor<int32_t> index;
+    Reg::MaskReg greater;
+    Reg::MaskReg equal;
+    Reg::MaskReg earlier;
+    Reg::MaskReg keep;
+    for (uint16_t chunk = 0; chunk < ROW_VECTORS; ++chunk) {
+        Reg::Arange(index, static_cast<int32_t>(chunk * WORD_LANES));
+        auto& ids32 = reinterpret_cast<Reg::RegTensor<uint32_t>&>(index);
+        Reg::LoadAlign(keys, src + chunk * WORD_LANES);
+        Reg::Compare<uint32_t, CMPMODE::GT>(greater, keys, cutoff, all);
+        Reg::Compare<uint32_t, CMPMODE::EQ>(equal, keys, cutoff, all);
+        Reg::Compare<uint32_t, CMPMODE::LE>(earlier, ids32, bound, all);
+        Reg::And(keep, equal, earlier, all);
+        Reg::Or(keep, keep, greater, all);
+        Reg::Squeeze<uint32_t, Reg::GatherMaskMode::STORE_REG>(packed, ids32, keep);
+        Reg::StoreUnAlign<uint32_t, Reg::PostLiteral::POST_MODE_UPDATE>(ids, packed, store);
+    }
+    Reg::StoreUnAlignPost(ids, store);
+    Reg::Duplicate(packed, MSA_TOPK_DEFAULT);
+    Reg::StoreAlign(rank + COUNT_IN_RANK, packed, all);
+}
+
+} // namespace UniformRadixTop16
+
+// Match the monotonic float-bit mapping of RADIX_SELECT. Pad after the visible
+// columns with the smallest unsigned key, retaining original order on equality.
+__simd_vf__ inline void MapTop16FloatKeys(__ubuf__ uint32_t* words, uint32_t valid, uint32_t aligned)
+{
+    namespace R = AscendC::Reg;
+    auto all = R::CreateMask<uint32_t, R::MaskPattern::ALL>();
+    R::RegTensor<uint32_t> zero;
+    R::RegTensor<uint32_t> sign;
+    R::RegTensor<uint32_t> invert;
+    R::RegTensor<uint32_t> bits;
+    R::RegTensor<uint32_t> magnitudeSign;
+    R::RegTensor<uint32_t> xorMask;
+    R::RegTensor<uint32_t> keys;
+    R::MaskReg negative;
+    R::Duplicate(zero, 0U);
+    R::Duplicate(sign, UniformRadixTop16::FLOAT_SIGN_BIT);
+    R::Duplicate(invert, UniformRadixTop16::ALL_KEY_BITS);
+    uint32_t remaining = valid;
+    for (uint16_t chunk = 0; chunk < static_cast<uint16_t>(aligned / UniformRadixTop16::WORD_LANES); ++chunk) {
+        const uint32_t off = UniformRadixTop16::WORD_LANES * chunk;
+        auto live = R::UpdateMask<uint32_t>(remaining);
+        R::LoadAlign(bits, words + off);
+        R::And(magnitudeSign, bits, sign, all);
+        R::Compares<uint32_t, AscendC::CMPMODE::NE>(negative, magnitudeSign, 0U, all);
+        R::Select(xorMask, invert, sign, negative);
+        R::Xor(keys, bits, xorMask, all);
+        R::Select(keys, keys, zero, live);
+        R::StoreAlign(words + off, keys, all);
+    }
+}
+
+// Compress positive FP32 values whose low 13 mantissa bits are zero. The pinned local
+// score has a reserved largest key. Retain the full source for the per-row fallback.
+__simd_vf__ inline void MapPositiveScoreKeys(__ubuf__ uint32_t* src, __ubuf__ uint32_t* keys,
+                                             __ubuf__ uint32_t* unsupported, uint32_t count)
+{
+    namespace R = AscendC::Reg;
+    constexpr uint32_t base = 0x38000000U;
+    constexpr uint32_t maxDelta = 0x477fe000U - base;
+    constexpr uint32_t pinnedScoreBits = 0x6fa18f08U; // MSA_LOCAL_SCORE_LOCAL as binary32.
+    constexpr uint32_t lanes = UniformRadixTop16::WORD_LANES;
+    constexpr uint32_t discardedMantissaMask = 0x1fffU;
+    constexpr uint32_t maxCompactKey = 0xffff0000U;
+    constexpr int16_t compactKeyShift = 3;
+    auto all = R::CreateMask<uint32_t, R::MaskPattern::ALL>();
+    R::RegTensor<uint32_t> baseBits;
+    R::RegTensor<uint32_t> discardedMask;
+    R::RegTensor<uint32_t> one;
+    R::RegTensor<uint32_t> largestKey;
+    R::RegTensor<uint32_t> exceeded;
+    R::Duplicate(baseBits, base);
+    R::Duplicate(discardedMask, discardedMantissaMask);
+    R::Duplicate(one, 1U);
+    R::Duplicate(largestKey, maxCompactKey);
+    R::Duplicate(exceeded, 0U);
+    for (uint16_t chunk = 0; chunk < static_cast<uint16_t>(count / lanes); ++chunk) {
+        const uint32_t offset = chunk * lanes;
+        R::RegTensor<uint32_t> bits;
+        R::RegTensor<uint32_t> delta;
+        R::RegTensor<uint32_t> discarded;
+        R::RegTensor<uint32_t> projected;
+        R::MaskReg range;
+        R::MaskReg lowBits;
+        R::MaskReg regular;
+        R::MaskReg pinned;
+        R::MaskReg supported;
+        R::MaskReg bad;
+        R::LoadAlign(bits, src + offset);
+        R::Sub(delta, bits, baseBits, all);
+        R::And(discarded, delta, discardedMask, all);
+        R::Compares<uint32_t, AscendC::CMPMODE::LE>(range, delta, maxDelta, all);
+        R::Compares<uint32_t, AscendC::CMPMODE::EQ>(lowBits, discarded, 0U, all);
+        R::And(regular, range, lowBits, all);
+        R::Compares<uint32_t, AscendC::CMPMODE::EQ>(pinned, bits, pinnedScoreBits, all);
+        R::Or(supported, regular, pinned, all);
+        R::Xor(bad, supported, all, all);
+        R::Select(exceeded, one, exceeded, bad);
+        R::ShiftLefts(projected, delta, compactKeyShift, all);
+        R::Select(projected, largestKey, projected, pinned);
+        R::StoreAlign(keys + offset, projected, all);
+    }
+    R::RegTensor<uint32_t> reduced;
+    R::ReduceMax(reduced, exceeded, all);
+    R::StoreAlign(unsupported, reduced, all);
+}
+
+#endif
+
 class MsaIndexScoreTopk {
 public:
     __aicore__ inline void Run(const MsaIndexScoreTilingData* __restrict tiling,
@@ -50,9 +476,26 @@ public:
         const uint32_t coreNum = AscendC::GetBlockNum();
         const uint32_t vid = coreIdx * MSA_AIV_PER_AIC + subIdx;
         const uint32_t aivNum = coreNum * MSA_AIV_PER_AIC;
+#if defined(MSA_COMPILE_MXFP4_TOPK16)
+        const uint32_t rows = tiling->numQHeads * tiling->totalQ;
+        constexpr uint32_t maxRowsPerAiv = 2U;
+        const bool singleHead = tiling->numQHeads == 1U && tiling->numKvHeads == 1U;
+        const bool pagedDecode = singleHead && tiling->headDim == MSA_K_TILE && MsaIsPaKeyLayout(tiling->keyLayout);
+        const bool compact = rows <= maxRowsPerAiv * aivNum && tiling->batch <= coreNum;
+        const bool resolvePerRow = pagedDecode && compact && !writeValues && tiling->topk == MSA_TOPK_DEFAULT;
+        if (resolvePerRow && vid >= rows) {
+            return;
+        }
+        CacheLens(tiling, qlen, klen);
+        // With at most two rows per AIV, query the cached lengths for those rows directly.
+        if (!resolvePerRow) {
+            BuildRowMeta(tiling, qlen, klen);
+        }
+#else
         CacheLens(tiling, qlen, klen);
         BuildRowMeta(tiling, qlen, klen);
         const uint32_t rows = tiling->numQHeads * tiling->totalQ;
+#endif
         if (tiling->topk == MSA_TOPK_MAX && rowMetaReady_) {
             RunDense128(tiling, score, indices, values, qlen, klen, writeValues, vid, aivNum, rows);
             return;
@@ -64,7 +507,97 @@ public:
         }
     }
 
+    // The linear scheduler has already verified identical KV lengths and eight Q rows per request.
+    __aicore__ inline void RunUniform(const MsaIndexScoreTilingData* __restrict tiling,
+                                      const AscendC::GlobalTensor<float>& score,
+                                      AscendC::GlobalTensor<int32_t>& indices, AscendC::GlobalTensor<float>& values,
+                                      const AscendC::GlobalTensor<int32_t>& qlen,
+                                      const AscendC::GlobalTensor<int32_t>& klen, const AscendC::LocalTensor<float>& ub,
+                                      GM_ADDR count, uint32_t split, bool dedicated = false)
+    {
+        ubTrunk_ = ub;
+        hasCount_ = count != nullptr;
+        if (hasCount_) {
+            gCount_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(count));
+        }
+        const uint32_t vid = AscendC::GetBlockIdx();
+        const uint32_t workers = AscendC::GetBlockNum() * MSA_AIV_PER_AIC;
+        const int32_t kvLen = klen.GetValue(0U);
+        if (dedicated) {
+            // RunUniform has established the common eight-token query shape and KV
+            // length. Test both endpoints of its monotone visible range, so every
+            // row has the same exact Top16 count even in right-down sparse mode.
+            const uint32_t tailRows = workers / MSA_AIV_PER_AIC;
+            const uint32_t totalRows = tiling->totalQ;
+            const uint32_t middle = totalRows - tailRows;
+            constexpr int32_t queryRows = MSA_MXFP4_GROUPED_Q_LEN;
+            constexpr int32_t fixedKvLength = MSA_TOPK_TRUNK * MSA_BLOCK_SIZE;
+            const bool fixedRows = totalRows == tiling->batch * MSA_MXFP4_GROUPED_Q_LEN && tiling->numQHeads == 1U &&
+                                   tiling->returnChoice == MSA_RETURN_INDICES && tiling->topk == MSA_TOPK_DEFAULT &&
+                                   kvLen == fixedKvLength &&
+                                   ValidBlocks(tiling, kvLen, queryRows, 0) == MSA_TOPK_TRUNK &&
+                                   ValidBlocks(tiling, kvLen, queryRows, queryRows - 1) == MSA_TOPK_TRUNK;
+            const bool fixedCount = hasCount_ && fixedRows;
+            if (fixedCount) {
+                hasCount_ = false;
+            }
+            AscendC::CrossCoreWaitFlag<0, PIPE_MTE2>(MSA_READY_PREFIX);
+            if (fixedCount && vid == workers - 1U) {
+                // Write from a dedicated rank worker before its first score row.
+                constexpr uint32_t countScratchOffset = 4096U;
+                auto counts = ubTrunk_[countScratchOffset].template ReinterpretCast<int32_t>();
+                AscendC::Duplicate(counts, static_cast<int32_t>(MSA_TOPK_DEFAULT), totalRows);
+                AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID3);
+                AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID3);
+                AscendC::DataCopy(gCount_, counts, totalRows);
+                AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID3);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID3);
+            }
+            if ((vid & 1U) != 0U) {
+                for (uint32_t row = vid / MSA_AIV_PER_AIC; row < split; row += tailRows) {
+                    SelectDedicatedRow(tiling, score, indices, values, qlen, klen, row, kvLen, fixedRows);
+                }
+            }
+            AscendC::CrossCoreWaitFlag<0, PIPE_MTE2>(MSA_READY_MIDDLE);
+            if ((vid & 1U) != 0U) {
+                for (uint32_t row = split + vid / MSA_AIV_PER_AIC; row < middle; row += tailRows) {
+                    SelectDedicatedRow(tiling, score, indices, values, qlen, klen, row, kvLen, fixedRows);
+                }
+            }
+            AscendC::CrossCoreWaitFlag<0, PIPE_MTE2>(MSA_READY_SUFFIX);
+            if (vid < tailRows) {
+                SelectDedicatedRow(tiling, score, indices, values, qlen, klen, middle + vid, kvLen, fixedRows);
+            }
+            return;
+        }
+        for (uint32_t part = 0U; part < 2U; ++part) {
+            AscendC::CrossCoreWaitFlag<0, PIPE_MTE2>(part == 0U ? MSA_READY_PREFIX : MSA_READY_SUFFIX);
+            const uint32_t begin = part == 0U ? 0U : split;
+            const uint32_t end = part == 0U ? split : tiling->totalQ;
+            for (uint32_t row = begin + vid; row < end; row += workers) {
+                SelectRow<true>(tiling, score, indices, values, qlen, klen, 0U, row, false, kvLen);
+            }
+        }
+    }
+
 private:
+    __aicore__ inline void SelectDedicatedRow(const MsaIndexScoreTilingData* __restrict tiling,
+                                              const AscendC::GlobalTensor<float>& score,
+                                              AscendC::GlobalTensor<int32_t>& indices,
+                                              AscendC::GlobalTensor<float>& values,
+                                              const AscendC::GlobalTensor<int32_t>& qlen,
+                                              const AscendC::GlobalTensor<int32_t>& klen, uint32_t row, int32_t kvLen,
+                                              [[maybe_unused]] bool fixedRows)
+    {
+#if defined(MSA_COMPILE_MXFP4_TOPK16)
+        if (fixedRows) {
+            SelectReadyRow16(tiling, score, indices, row);
+            return;
+        }
+#endif
+        SelectRow<true>(tiling, score, indices, values, qlen, klen, 0U, row, false, kvLen);
+    }
+
     __aicore__ inline bool Better(const MsaTopkCand& a, const MsaTopkCand& b) const
     {
         if (a.score > b.score) {
@@ -661,7 +1194,37 @@ private:
         return true;
     }
 
-    // 长行 Top16 只需阈值选择，避免完整排序；候选仍由 WriteOutputs 按 prefix/tail 列号输出。
+#if defined(MSA_COMPILE_MXFP4_TOPK16)
+    // Radix has selected the 16 columns. Ordering by column puts the prefix before the tail.
+    __aicore__ inline void WriteRadixIndices(const AscendC::LocalTensor<int32_t>& selected,
+                                             AscendC::GlobalTensor<int32_t>& indices, uint64_t outBase)
+    {
+        constexpr uint32_t limit = MSA_TOPK_DEFAULT;
+        constexpr uint32_t lanes = MSA_TOPK_SORT32_LEN;
+        auto keys = ubTrunk_;
+        auto pairs = selected[lanes].template ReinterpretCast<float>();
+        auto ordered = ubTrunk_[lanes].ReinterpretCast<uint32_t>();
+        AscendC::PipeBarrier<PIPE_V>();
+        AscendC::Duplicate(selected[limit], MSA_TOPK_PAD_INDEX, lanes - limit);
+        AscendC::PipeBarrier<PIPE_V>();
+        AscendC::Cast(keys, selected, AscendC::RoundMode::CAST_RINT, lanes);
+        AscendC::PipeBarrier<PIPE_V>();
+        AscendC::Muls(keys, keys, -1.0F, lanes);
+        AscendC::PipeBarrier<PIPE_V>();
+        AscendC::Sort32(pairs, keys, selected.ReinterpretCast<uint32_t>(), 1);
+        AscendC::PipeBarrier<PIPE_V>();
+        AscendC::Extract(keys, ordered, pairs, 1);
+        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+        AscendC::DataCopy(indices[outBase], ordered.ReinterpretCast<int32_t>(), limit);
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
+        WriteCount(outBase / limit, limit);
+    }
+
+#endif
+
+    // 长行 Top16 使用阈值选择，再按 prefix/tail 列号输出。
     __aicore__ inline bool EmitRadix16(const AscendC::GlobalTensor<float>& score,
                                        AscendC::GlobalTensor<int32_t>& indices, AscendC::GlobalTensor<float>& values,
                                        uint64_t rowBase, uint64_t outBase, uint32_t valid, uint32_t k,
@@ -694,6 +1257,12 @@ private:
                                                             AscendC::TopKOrder::LARGEST, false};
         AscendC::TopK<float, false, false, false, AscendC::TopKMode::TOPK_NORMAL, radixConfig>(
             dstValue, dstIndex, srcScore, dstIndex, finishLocal, tmp, kExpected, topkTiling, topkInfo, true);
+#if defined(MSA_COMPILE_MXFP4_TOPK16)
+        if (!writeValues) {
+            WriteRadixIndices(dstIndex, indices, outBase);
+            return true;
+        }
+#endif
         AscendC::SetFlag<AscendC::HardEvent::V_S>(EVENT_ID3);
         AscendC::WaitFlag<AscendC::HardEvent::V_S>(EVENT_ID3);
         nsel_ = kExpected;
@@ -958,16 +1527,47 @@ private:
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
     }
 
+#if defined(MSA_COMPILE_MXFP4_TOPK16)
+    __aicore__ inline void SelectReadyRow16(const MsaIndexScoreTilingData* __restrict tiling,
+                                            const AscendC::GlobalTensor<float>& score,
+                                            AscendC::GlobalTensor<int32_t>& indices, uint32_t row)
+    {
+        constexpr uint32_t rowBlocks = MSA_TOPK_TRUNK;
+        const uint64_t rowBase = static_cast<uint64_t>(row) * tiling->strideOutToken;
+        const uint64_t outBase = static_cast<uint64_t>(row) * MSA_TOPK_DEFAULT;
+        auto words = ubTrunk_.ReinterpretCast<uint32_t>();
+        auto ids = words[rowBlocks];
+        auto hist = ids[rowBlocks];
+        AscendC::DataCopy(ubTrunk_, score[rowBase], rowBlocks);
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
+        UniformRadixTop16::SelectPackedTop16(reinterpret_cast<__ubuf__ uint32_t*>(words.GetPhyAddr()),
+                                             reinterpret_cast<__ubuf__ uint32_t*>(ids.GetPhyAddr()),
+                                             reinterpret_cast<__ubuf__ uint32_t*>(hist.GetPhyAddr()));
+        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+        AscendC::DataCopy(indices[outBase], ids.template ReinterpretCast<int32_t>(), MSA_TOPK_DEFAULT);
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
+    }
+
+#endif
+
+    template <bool UNIFORM_Q8 = false>
     __aicore__ inline void SelectRow(const MsaIndexScoreTilingData* __restrict tiling,
                                      const AscendC::GlobalTensor<float>& score, AscendC::GlobalTensor<int32_t>& indices,
                                      AscendC::GlobalTensor<float>& values, const AscendC::GlobalTensor<int32_t>& qlen,
                                      const AscendC::GlobalTensor<int32_t>& klen, uint32_t head, uint32_t token,
-                                     bool writeValues)
+                                     bool writeValues, int32_t uniformKvLen = 0)
     {
         int32_t qLen = 0;
         int32_t kvLen = 0;
         int32_t tOff = 0;
-        if (rowMetaReady_) {
+        if constexpr (UNIFORM_Q8) {
+            qLen = static_cast<int32_t>(MSA_MXFP4_GROUPED_Q_LEN);
+            kvLen = uniformKvLen;
+            tOff = static_cast<int32_t>(token % MSA_MXFP4_GROUPED_Q_LEN);
+        } else if (rowMetaReady_) {
             qLen = qMeta_.GetValue(token);
             kvLen = kvMeta_.GetValue(token);
             tOff = tOffMeta_.GetValue(token);
@@ -987,6 +1587,75 @@ private:
             EmitDense256(score, indices, values, rowBase, outBase, tiling->strideOutToken, writeValues)) {
             return;
         }
+#if defined(MSA_COMPILE_MXFP4_TOPK16)
+        if constexpr (UNIFORM_Q8) {
+            // Four 256-bin groups cover the 1024 visible block scores without padding.
+            constexpr uint32_t histogramBins = UniformRadixTop16::HISTOGRAM_BINS;
+            constexpr uint32_t rowBlocks = MSA_TOPK_TRUNK;
+            if (tiling->totalQ == tiling->batch * MSA_MXFP4_GROUPED_Q_LEN && tiling->numQHeads == 1U &&
+                uniformKvLen == static_cast<int32_t>(rowBlocks * MSA_BLOCK_SIZE) && valid == rowBlocks &&
+                k == MSA_TOPK_DEFAULT && !writeValues) {
+                auto words = ubTrunk_.ReinterpretCast<uint32_t>();
+                auto ids = words[rowBlocks];
+                auto hist = ids[rowBlocks];
+                AscendC::DataCopy(ubTrunk_, score[rowBase], rowBlocks);
+                AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
+                UniformRadixTop16::SelectPackedTop16(reinterpret_cast<__ubuf__ uint32_t*>(words.GetPhyAddr()),
+                                                     reinterpret_cast<__ubuf__ uint32_t*>(ids.GetPhyAddr()),
+                                                     reinterpret_cast<__ubuf__ uint32_t*>(hist.GetPhyAddr()));
+                AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+                AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+                AscendC::DataCopy(indices[outBase], ids.template ReinterpretCast<int32_t>(), MSA_TOPK_DEFAULT);
+                if (hasCount_) {
+                    AscendC::DataCopyExtParams params{};
+                    params.blockCount = 1;
+                    params.blockLen = sizeof(int32_t);
+                    auto constant = hist[UniformRadixTop16::RANK_IN_HIST + UniformRadixTop16::COUNT_IN_RANK]
+                                        .template ReinterpretCast<int32_t>();
+                    AscendC::DataCopyPad(gCount_[outBase / MSA_TOPK_DEFAULT], constant, params);
+                }
+                AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
+                return;
+            }
+            if (valid == rowBlocks && k == MSA_TOPK_DEFAULT && !writeValues) {
+                auto words = ubTrunk_.ReinterpretCast<uint32_t>();
+                auto keys = words[rowBlocks];
+                auto ids = keys[rowBlocks];
+                auto hist = ids[rowBlocks];
+                AscendC::DataCopy(ubTrunk_, score[rowBase], rowBlocks);
+                AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
+                constexpr uint32_t bucket0 = histogramBins;
+                constexpr uint32_t bucket1 = bucket0 + histogramBins;
+                constexpr uint32_t bucket2 = bucket1 + histogramBins;
+                constexpr uint32_t bucket3 = bucket2 + histogramBins;
+                constexpr uint32_t kth = bucket3 + histogramBins;
+                auto unsupported = hist[kth + histogramBins];
+                MapPositiveScoreKeys(reinterpret_cast<__ubuf__ uint32_t*>(words.GetPhyAddr()),
+                                     reinterpret_cast<__ubuf__ uint32_t*>(keys.GetPhyAddr()),
+                                     reinterpret_cast<__ubuf__ uint32_t*>(unsupported.GetPhyAddr()), rowBlocks);
+                AscendC::SetFlag<AscendC::HardEvent::V_S>(EVENT_ID3);
+                AscendC::WaitFlag<AscendC::HardEvent::V_S>(EVENT_ID3);
+                const bool compact = unsupported.GetValue(0U) == 0U;
+                AscendC::SetFlag<AscendC::HardEvent::S_V>(EVENT_ID3);
+                AscendC::WaitFlag<AscendC::HardEvent::S_V>(EVENT_ID3);
+                if (compact) {
+                    MsaTopk32Gather::LiTopKVF<false, true>(ids, ids, keys, hist, hist[bucket0], hist[bucket1],
+                                                           hist[bucket2], hist[bucket3], hist[kth], MSA_TOPK_DEFAULT,
+                                                           rowBlocks);
+                } else {
+                    MapTop16FloatKeys(reinterpret_cast<__ubuf__ uint32_t*>(words.GetPhyAddr()), rowBlocks, rowBlocks);
+                    AscendC::PipeBarrier<PIPE_V>();
+                    MsaTopk32Gather::LiTopKVF<false>(ids, ids, words, hist, hist[bucket0], hist[bucket1], hist[bucket2],
+                                                     hist[bucket3], hist[kth], MSA_TOPK_DEFAULT, rowBlocks);
+                }
+                WriteRadixIndices(ids.template ReinterpretCast<int32_t>(), indices, outBase);
+                return;
+            }
+        }
+#endif
         if (limit == k && EmitRadix16(score, indices, values, rowBase, outBase, valid, k, tiling->strideOutToken,
                                       tailStart, writeValues)) {
             return;
@@ -1017,6 +1686,8 @@ private:
     bool hasCount_ = false;
     AscendC::GlobalTensor<int32_t> gCount_;
 };
+
+#undef MSA_COMPILE_MXFP4_TOPK16
 
 } // namespace MsaIndexScoreNs
 

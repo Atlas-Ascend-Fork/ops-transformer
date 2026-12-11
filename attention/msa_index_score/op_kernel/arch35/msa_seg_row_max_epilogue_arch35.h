@@ -117,9 +117,9 @@ __simd_vf__ inline void MxScatterFallbackColumnsVf(__ubuf__ half* src, __ubuf__ 
 
 // Full-stile reduction: half maxima remain in registers. RegLayout::ZERO
 // consumes the LOW half of each32-bit lane, so page maxima occupy half0/2/4/6.
-template <uint32_t PAGES>
+template <uint32_t PAGES, bool SHORT_DECODE = false, bool REORDER = false>
 __simd_vf__ inline void MxBatchPageMaxToStageVf(__ubuf__ half* src, __ubuf__ float* dst, uint32_t rows,
-                                                uint32_t srcRowStride, uint32_t stageStride)
+                                                uint32_t srcRowStride, uint32_t stageStride, uint32_t swaps = 0U)
 {
     static_assert(PAGES == 2U || PAGES == 4U);
     AscendC::Reg::RegTensor<half> values;
@@ -151,26 +151,38 @@ __simd_vf__ inline void MxBatchPageMaxToStageVf(__ubuf__ half* src, __ubuf__ flo
         AscendC::Reg::Xor(lane4, low5, low4, allHalf);
         AscendC::Reg::Xor(lane6, low7, low6, allHalf);
     }
+    const uint32_t firstOffset = REORDER ? (swaps & 1U) * MSA_BLOCK_SIZE : 0U;
+    const uint32_t secondOffset = REORDER ? ((swaps >> 1U) & 1U) * MSA_BLOCK_SIZE : 0U;
     for (uint16_t row = 0; row < static_cast<uint16_t>(rows); ++row) {
         __ubuf__ half* input = src + row * srcRowStride;
-        AscendC::Reg::LoadAlign(values, input);
+        AscendC::Reg::LoadAlign(values, input + firstOffset);
         AscendC::Reg::ReduceMax(packed, values, allHalf);
-        AscendC::Reg::LoadAlign(values, input + MSA_BLOCK_SIZE);
+        AscendC::Reg::LoadAlign(values, input + (MSA_BLOCK_SIZE - firstOffset));
         AscendC::Reg::ReduceMax(maximum, values, allHalf);
         AscendC::Reg::Duplicate<half, AscendC::Reg::HighLowPart::LOWEST, AscendC::Reg::MaskMergeMode::MERGING>(
             packed, maximum, lane2);
         if constexpr (PAGES == 4U) {
-            AscendC::Reg::LoadAlign(values, input + 2U * MSA_BLOCK_SIZE);
+            AscendC::Reg::LoadAlign(values,
+                                    input + MSA_MXFP4_DECODE_SECOND_PAIR_FIRST_PAGE * MSA_BLOCK_SIZE + secondOffset);
             AscendC::Reg::ReduceMax(maximum, values, allHalf);
             AscendC::Reg::Duplicate<half, AscendC::Reg::HighLowPart::LOWEST, AscendC::Reg::MaskMergeMode::MERGING>(
                 packed, maximum, lane4);
-            AscendC::Reg::LoadAlign(values, input + 3U * MSA_BLOCK_SIZE);
+            AscendC::Reg::LoadAlign(values,
+                                    input + (MSA_MXFP4_DECODE_SECOND_PAIR_LAST_PAGE * MSA_BLOCK_SIZE - secondOffset));
             AscendC::Reg::ReduceMax(maximum, values, allHalf);
             AscendC::Reg::Duplicate<half, AscendC::Reg::HighLowPart::LOWEST, AscendC::Reg::MaskMergeMode::MERGING>(
                 packed, maximum, lane6);
         }
         AscendC::Reg::Cast<float, half, kMxScoreHalfToFloat>(fp32, packed, outMask);
-        AscendC::Reg::Scatter(dst + row * stageStride, fp32, indices, outMask);
+        if constexpr (SHORT_DECODE) {
+            AscendC::Reg::Adds(fp32, fp32, 0.0F, outMask);
+            __ubuf__ float* rowOut = dst + row * stageStride;
+            AscendC::Reg::UnalignRegForStore store;
+            AscendC::Reg::StoreUnAlign<float, AscendC::Reg::PostLiteral::POST_MODE_UPDATE>(rowOut, fp32, store, PAGES);
+            AscendC::Reg::StoreUnAlignPost(rowOut, store, 0);
+        } else {
+            AscendC::Reg::Scatter(dst + row * stageStride, fp32, indices, outMask);
+        }
     }
 }
 
@@ -347,7 +359,8 @@ __simd_vf__ inline void StageBlockScoresHalfVf(__ubuf__ half* dst, __ubuf__ floa
 /// 归约在 block 内 maxpool 之前先做 head 间 maxpool，输出对一个 token 的全部 head 取同一个值。
 /// FP32_MAX：fp16/bf16 块长 16 的两级 max 直接在 FP32 点积上做。
 template <bool IS_QUANT, bool IS_BLOCK16 = false, bool FP32_MAX = false, bool ENABLE_TOPK = false,
-          bool IS_MXFP4 = false, bool MX_FUSED_STAGE = false, bool FP8_FP32_PAGE = false>
+          bool IS_MXFP4 = false, bool MX_FUSED_STAGE = false, bool SHORT_DECODE_STAGE = false,
+          bool FP8_FP32_PAGE = false>
 class MsaSegRowMaxEpilogue {
 public:
     using ArchTag = Catlass::Arch::AtlasA5;
@@ -527,7 +540,7 @@ public:
     }
 
     /// 进入一个新任务（M-tile）：确定本 subcore 负责的行区间并复位 score 暂存窗口。
-    __aicore__ inline void BeginTask(const MsaTask& task, uint32_t subIdx, uint32_t subBlockNum)
+    __aicore__ inline void BeginTask(const MsaTask& task, uint32_t subIdx, uint32_t subBlockNum, bool whole = false)
     {
         if constexpr (IS_BLOCK16) {
             blockScoreReady_ = false;
@@ -550,6 +563,10 @@ public:
             // blocksize=16 按 token（numQHeads 行）整组切，head 间 maxpool 不跨核；
             // 其余路径 group=1，退化为原来的偶数对半。必须与 Fixpipe 的切分一致。
             MsaC2UbGroupSplit(task.mActual, IS_BLOCK16 ? numQHeads_ : 1U, m0, m1);
+            if (whole) {
+                m0 = task.mActual;
+                m1 = 0U;
+            }
             fixRows_ = (subIdx == 0U) ? m0 : m1;
             if (subIdx == 0U) {
                 mOff_ = 0;
@@ -598,7 +615,9 @@ public:
             // （关掉后 C2UB 没有逐 block 直写，GM 保持 at::empty 垃圾值）。
             stageOn_ = (stageRows_ > 0U) && (stageRows_ <= MSA_STAGE_ROWS);
             if (stageOn_) {
-                OpenStageWindow(0);
+                // Earlier windows have no output columns owned by this score task.
+                const uint32_t firstWindow = SHORT_DECODE_STAGE ? writeLo_ - writeLo_ % MSA_STAGE_BLOCKS : 0U;
+                OpenStageWindow(firstWindow);
             }
         } else if constexpr (!IS_QUANT) {
             // 本任务两级 S16 的 V_MTE2 余额；EndTask 对称 Wait，避免跨任务/跨启动泄漏。
@@ -678,6 +697,32 @@ public:
     __aicore__ inline uint32_t TryMxDirectStage(uint32_t ping, const MsaTask& task, uint32_t blk, uint32_t nPages)
     {
 #if !defined(__DAV_C310_CUBE__) && !defined(__DAV_310R6_CUBE__)
+        if constexpr (SHORT_DECODE_STAGE) {
+            constexpr uint32_t halfWindowPages = MSA_MXFP4_DECODE_HALF_WINDOW_PAGES;
+            const uint32_t base = blk - blk % MSA_BLOCKS_PER_STILE;
+            const uint32_t end = base + MSA_BLOCKS_PER_STILE;
+            constexpr int32_t maxShortDecodeTokens = 16;
+            if (stageOn_ && stageRows_ == mSub_ && task.qLen <= maxShortDecodeTokens && numQHeads_ == 1U &&
+                headDim_ == MSA_K_TILE && MsaIsPaKeyLayout(keyLayout_) &&
+                (nPages == halfWindowPages || nPages == MSA_BLOCKS_PER_STILE) && task.initBlocks == 0U &&
+                task.localBlocks == 1U && task.startLoc >= 0 && end <= static_cast<uint32_t>(task.startLoc) &&
+                base >= task.sBlkBegin && end <= task.fullEndBlk && end <= task.visibleEndBlk && end <= task.sBlkEnd &&
+                (blk - base == 0U || blk - base == halfWindowPages)) {
+                AdvanceStageWindow(blk);
+                auto page = ubSPing_[ping].template ReinterpretCast<half>();
+                auto* src = reinterpret_cast<__ubuf__ half*>(page.GetPhyAddr());
+                auto* dst = reinterpret_cast<__ubuf__ float*>(ubStage_.GetPhyAddr()) + blk - stageBlkBase_;
+                MxBatchPageMaxToStageVf<halfWindowPages, true>(src, dst, mSub_, nPages * MSA_BLOCK_SIZE,
+                                                               MSA_STAGE_BLOCKS);
+                if (nPages == MSA_BLOCKS_PER_STILE) {
+                    MxBatchPageMaxToStageVf<halfWindowPages, true>(src + halfWindowPages * MSA_BLOCK_SIZE,
+                                                                   dst + halfWindowPages, mSub_,
+                                                                   nPages * MSA_BLOCK_SIZE, MSA_STAGE_BLOCKS);
+                }
+                AscendC::PipeBarrier<PIPE_V>();
+                return nPages;
+            }
+        }
         if constexpr (IS_MXFP4 && MX_FUSED_STAGE && !IS_BLOCK16 && !IS_QUANT) {
             const uint32_t stileBase = blk - blk % MSA_BLOCKS_PER_STILE;
             const uint32_t stileEnd = stileBase + MSA_BLOCKS_PER_STILE;
@@ -793,6 +838,29 @@ public:
         if (col == (MSA_BLOCKS_PER_STILE - 1U) || (blk + 1U) == task.sBlkEnd || (blk + 1U) == task.visibleEndBlk) {
             ReduceStileToStage(task, blk - col);
         }
+    }
+
+    __aicore__ inline void ProcessDualDecodeGroup(uint32_t ping, uint32_t blk, uint32_t swaps, uint32_t pages)
+    {
+#if !defined(__DAV_C310_CUBE__) && !defined(__DAV_310R6_CUBE__)
+        if (mSub_ != 0U) {
+            AdvanceStageWindow(blk);
+            auto page = ubSPing_[ping].template ReinterpretCast<half>();
+            auto* src = reinterpret_cast<__ubuf__ half*>(page.GetPhyAddr());
+            auto* dst = reinterpret_cast<__ubuf__ float*>(ubStage_.GetPhyAddr()) + blk - stageBlkBase_;
+            // Reduce the four contiguous physical rows in logical order before scores reach TopK.
+            const uint32_t rowStride = pages * MSA_BLOCK_SIZE;
+            constexpr uint32_t halfWindowPages = MSA_MXFP4_DECODE_HALF_WINDOW_PAGES;
+            constexpr uint32_t halfWindowPairs = halfWindowPages / MSA_MXFP4_DECODE_PAGES_PER_PAIR;
+            MxBatchPageMaxToStageVf<halfWindowPages, true, true>(src, dst, mSub_, rowStride, MSA_STAGE_BLOCKS, swaps);
+            if (pages == MSA_BLOCKS_PER_STILE) {
+                MxBatchPageMaxToStageVf<halfWindowPages, true, true>(src + halfWindowPages * MSA_BLOCK_SIZE,
+                                                                     dst + halfWindowPages, mSub_, rowStride,
+                                                                     MSA_STAGE_BLOCKS, swaps >> halfWindowPairs);
+            }
+            AscendC::PipeBarrier<PIPE_V>();
+        }
+#endif
     }
 
     /// nPages 页合成的 [mSub, nPages*128] fp16。按 128 列逐页归约。

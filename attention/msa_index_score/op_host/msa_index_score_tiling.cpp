@@ -209,6 +209,48 @@ inline uint32_t EstMxFp4WideN(gert::TilingContext* context, const MsaIndexScoreI
     return HostMxFp4GroupFitsRows(MSA_ROW_TILE_M, 1U) ? 1U : 0U;
 }
 
+inline bool UseMxFp4GroupedTopk(gert::TilingContext* context, const MsaIndexScoreInfo& info, uint32_t strideKvBlock,
+                                uint32_t mxFp4WideN)
+{
+    constexpr uint32_t unknownKvMinPages = 128U * 1024U / MSA_BLOCK_SIZE;
+    const bool decodeShape =
+        info.totalQ >= MSA_A5_S_PING_ROWS && info.totalQ == static_cast<uint64_t>(info.batch) * MSA_MXFP4_GROUPED_Q_LEN;
+    const bool compactPa = MsaIsPaKeyLayout(info.keyLayout) && info.pageSize == MSA_BLOCK_SIZE &&
+                           strideKvBlock == MSA_BLOCK_SIZE * MSA_K_TILE;
+    const bool singleHeadD128 = info.numQHeads == 1U && info.numKvHeads == 1U && info.headDim == MSA_K_TILE;
+    const bool topk16Indices = info.returnChoice == MSA_RETURN_INDICES && info.topk == MSA_TOPK_DEFAULT;
+    const bool wideBlock128 = mxFp4WideN != 0U && info.poolBlockSize == MSA_BLOCK_SIZE && info.compressFactor == 1U;
+    const bool causalTnd = info.queryLayout == MSA_QUERY_LAYOUT_TND && info.sparseMode == MSA_SPARSE_MODE_RIGHT_DOWN;
+    if (!(decodeShape && compactPa && singleHeadD128) ||
+        !(info.isAscend950 && topk16Indices && wideBlock128 && causalTnd)) {
+        return false;
+    }
+    const auto* qlenTensor = context->GetOptionalInputTensor(MSA_IDX_ACTUAL_SEQ_QLEN);
+    const auto* qlen = IsHostVisibleTensor(qlenTensor) ? qlenTensor->GetData<int32_t>() : nullptr;
+    if (qlen != nullptr) {
+        for (uint32_t b = 0U; b < info.batch; ++b) {
+            if (static_cast<int64_t>(qlen[b + 1U]) - qlen[b] != MSA_MXFP4_GROUPED_Q_LEN) {
+                return false;
+            }
+        }
+    }
+    const auto* klenTensor = context->GetOptionalInputTensor(MSA_IDX_ACTUAL_SEQ_KLEN);
+    const auto* klen = IsHostVisibleTensor(klenTensor) ? klenTensor->GetData<int32_t>() : nullptr;
+    if (klen == nullptr) {
+        // Tensor-backed lengths stay on device; the kernel still validates each task.
+        return info.tableWidth >= unknownKvMinPages;
+    }
+    if (klen[0] < MSA_MXFP4_GROUPED_MIN_KV_LEN) {
+        return false;
+    }
+    for (uint32_t b = 1U; b < info.batch; ++b) {
+        if (klen[b] != klen[0]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // 手写 op_api 对未传的可选输入给 AllocTensor 空占位（0 维）。占位视同未传。
 inline uint32_t EstExactTotalTasks(gert::TilingContext* context, const MsaIndexScoreInfo& info, uint32_t kvChunks)
 {
@@ -1813,7 +1855,8 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
     tilingData.set_compressFactor(info.compressFactor);
     tilingData.set_rowsPerBlock(info.rowsPerBlock);
     tilingData.set_totalTasks(logicalBlock16 ? EstExactTotalTasks(context, info, kvChunks) : 0U);
-    tilingData.set_mxFp4WideN(block16Mx ? 0U : EstMxFp4WideN(context, info));
+    const uint32_t mxFp4WideN = block16Mx ? 0U : EstMxFp4WideN(context, info);
+    tilingData.set_mxFp4WideN(mxFp4WideN);
     tilingData.set_queryLayout(info.queryLayout);
     tilingData.set_qMaxSeq(info.qMaxSeq);
     tilingData.set_kMaxSeq(info.kMaxSeq);
@@ -2015,7 +2058,9 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
     }
     if (!logicalBlock16 && info.returnChoice != MSA_RETURN_SCORE && !info.isQueryQuant) {
         if (info.isMxFp4) {
-            tilingKey = MSA_TILING_KEY_MXFP4_TOPK;
+            tilingKey = c2ub && UseMxFp4GroupedTopk(context, info, strideKvBlock, mxFp4WideN) ?
+                            MSA_TILING_KEY_MXFP4_GROUPED_TOPK :
+                            MSA_TILING_KEY_MXFP4_TOPK;
         } else if (!info.isAscend950) {
             // A2/A3 没有 fp8，也没有 L0C→UB。只发 fp16/bf16 的独立 key，950 的 9/10 保持不变。
             if (info.isQuant || (info.queryDtype != ge::DT_BF16 && info.queryDtype != ge::DT_FLOAT16)) {
@@ -2046,6 +2091,14 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
     }
     if (info.isQueryQuant && info.returnChoice != MSA_RETURN_SCORE) {
         tilingKey += MSA_TILING_KEY_INT8_INT8_FIXED_TOPK - MSA_TILING_KEY_INT8_INT8_FIXED;
+    }
+    if (tilingKey == MSA_TILING_KEY_MXFP4_TOPK || tilingKey == MSA_TILING_KEY_MXFP4_GROUPED_TOPK) {
+        // Both kernels can wait for all participating cores, including the grouped fallback.
+        constexpr uint32_t batchScheduleMode = 1U;
+        const auto status = context->SetScheduleMode(batchScheduleMode);
+        if (status != ge::GRAPH_SUCCESS) {
+            return status;
+        }
     }
     context->SetTilingKey(tilingKey);
     OP_LOGI(context->GetNodeName(),
