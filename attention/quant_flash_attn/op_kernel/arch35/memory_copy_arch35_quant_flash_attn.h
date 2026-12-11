@@ -94,22 +94,22 @@ __aicore__ inline constexpr GmFormat GetQueryScaleGmFormat()
 template <LayOutTypeEnum LAYOUT, uint8_t kvLayoutType = 0, bool isPa = false>
 __aicore__ inline constexpr GmFormat GetKeyScaleGmFormat()
 {
-    if constexpr (kvLayoutType == 0) { // KvLayoutType_NO_PA
-        if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_BSH) {
-            return GmFormat::BSND;
-        } else if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_SBH) {
-            return GmFormat::SBND;
-        } else if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_BNSD) {
-            return GmFormat::BNSD;
-        } else if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_TND) {
-            return GmFormat::TND;
-        } else {
-            return GmFormat::NTD;
-        }
-    } else if constexpr (kvLayoutType == 1) { // KvLayoutType_PA_BBH
+    if constexpr (kvLayoutType == 1) { // KvLayoutType_PA_BBH
         return GmFormat::PA_BnBsND;
     } else if constexpr (kvLayoutType == 2) { // KvLayoutType_PA_BNBD
         return GmFormat::PA_BnNBsD;
+    } else if constexpr (kvLayoutType == 0) { // KvLayoutType_NO_PA
+        if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_BNSD) {
+            return GmFormat::BNSD;
+        } else if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_TND) {
+            return GmFormat::TND;
+        } else if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_SBH) {
+            return GmFormat::SBND;
+        } else if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_BSH) {
+            return GmFormat::BSND;
+        } else {
+            return GmFormat::NTD;
+        }
     } else {
         return GmFormat::PA_NZ_K_SCALE;
     }
@@ -118,22 +118,22 @@ __aicore__ inline constexpr GmFormat GetKeyScaleGmFormat()
 template <LayOutTypeEnum LAYOUT, uint8_t kvLayoutType = 0, bool isPa = false>
 __aicore__ inline constexpr GmFormat GetValueScaleGmFormat()
 {
-    if constexpr (kvLayoutType == 0) { // KvLayoutType_NO_PA
-        if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_BSH) {
-            return GmFormat::BSND;
-        } else if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_SBH) {
+    if constexpr (kvLayoutType == 2) { // KvLayoutType_PA_BNBD
+        return GmFormat::PA_BnNBsD;
+    } else if constexpr (kvLayoutType == 1) { // KvLayoutType_PA_BBH
+        return GmFormat::PA_BnBsND;
+    } else if constexpr (kvLayoutType == 0) { // KvLayoutType_NO_PA
+        if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_SBH) {
             return GmFormat::SBND;
-        } else if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_BNSD) {
-            return GmFormat::BNSD;
         } else if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_TND) {
             return GmFormat::TND2;
+        } else if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_BSH) {
+            return GmFormat::BSND;
+        } else if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_BNSD) {
+            return GmFormat::BNSD;
         } else {
             return GmFormat::NTD;
         }
-    } else if constexpr (kvLayoutType == 1) { // KvLayoutType_PA_BBH
-        return GmFormat::PA_BnBsND;
-    } else if constexpr (kvLayoutType == 2) { // KvLayoutType_PA_BNBD
-        return GmFormat::PA_BnNBsD;
     } else {
         return GmFormat::PA_NZ;
     }

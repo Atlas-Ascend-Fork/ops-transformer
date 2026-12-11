@@ -34,22 +34,22 @@ namespace BaseApi {
 template <LayOutTypeEnum LAYOUT, uint8_t kvLayoutType = 0, bool isPa = false>
 __aicore__ inline constexpr GmFormat GetKVGmFormatHif8()
 {
-    if constexpr (kvLayoutType == 0) {
-        if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_BSH) {
-            return GmFormat::BSND;
+    if constexpr (kvLayoutType == 2) {
+        return GmFormat::PA_BnNBsD;
+    } else if constexpr (kvLayoutType == 1) {
+        return GmFormat::PA_BnBsND;
+    } else if constexpr (kvLayoutType == 0) {
+        if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_TND) {
+            return GmFormat::TND;
         } else if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_SBH) {
             return GmFormat::SBND;
         } else if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_BNSD) {
             return GmFormat::BNSD;
-        } else if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_TND) {
-            return GmFormat::TND;
+        } else if constexpr (LAYOUT == LayOutTypeEnum::LAYOUT_BSH) {
+            return GmFormat::BSND;
         } else {
             return GmFormat::NTD;
         }
-    } else if constexpr (kvLayoutType == 1) {
-        return GmFormat::PA_BnBsND;
-    } else if constexpr (kvLayoutType == 2) {
-        return GmFormat::PA_BnNBsD;
     } else {
         return GmFormat::PA_NZ;
     }
@@ -103,24 +103,24 @@ public:
         BuffersPolicyDB<BufferType::L0B, SyncType::INNER_CORE_SYNC, SyncMode::SET_WAIT_FLAG, IdSource::EXTERNAL>>;
 
     // L1/L0C 裸 LocalTensor 布局(字节): P 从基址0分配, Q/KV 紧随其后
-    static constexpr uint32_t L1_P_BUFCNT = 3U;
     static constexpr uint32_t L1_Q_BUFCNT = 2U;
     static constexpr uint32_t L1_KV_BUFCNT = 4U;
+    static constexpr uint32_t L1_P_BUFCNT = 3U;
     static constexpr uint32_t MM_Q_BUF_BYTES = mBaseSize * dBaseSize * sizeof(INPUT_T);
-    static constexpr uint32_t MM_KV_BUF_BYTES = dBaseSize * s2BaseSize * sizeof(INPUT_T);
     static constexpr uint32_t L1_P_BUF_BYTES = mBaseSize * s2BaseSize * sizeof(INPUT_T);
+    static constexpr uint32_t MM_KV_BUF_BYTES = dBaseSize * s2BaseSize * sizeof(INPUT_T);
+    static constexpr uint32_t UB_MM2_RES_BUF_BYTES = (mBaseSize / CV_RATIO) * dVBaseSize * sizeof(T);
     static constexpr uint32_t UB_MM1_RES_BUFCNT = 2U;
     static constexpr uint32_t UB_MM1_RES_BUF_BYTES = (mBaseSize / CV_RATIO) * s2BaseSize * sizeof(T);
-    static constexpr uint32_t UB_MM2_RES_BUF_BYTES = (mBaseSize / CV_RATIO) * dVBaseSize * sizeof(T);
 
     // 跨核同步 id(参考 flash_attn arch35): AIV 只用基址, AIC 需同时访问 base 和 base + AIV0_AIV1_OFFSET
     static constexpr uint64_t CROSS_CORE_SYNC_MODE = 4U;
-    static constexpr uint32_t CC_MM1_READY_0 = 0U; // AIC Fixpipe -> AIV, bmm1 slot0
-    static constexpr uint32_t CC_MM1_READY_1 = 1U; // AIC Fixpipe -> AIV, bmm1 slot1
     static constexpr uint32_t CC_MM2_READY = 2U;   // AIC Fixpipe -> AIV, bmm2 slot
-    static constexpr uint32_t CC_MM1_FREE_0 = 8U;  // AIV -> AIC, bmm1 slot0
-    static constexpr uint32_t CC_MM1_FREE_1 = 9U;  // AIV -> AIC, bmm1 slot1
+    static constexpr uint32_t CC_MM1_READY_1 = 1U; // AIC Fixpipe -> AIV, bmm1 slot1
+    static constexpr uint32_t CC_MM1_READY_0 = 0U; // AIC Fixpipe -> AIV, bmm1 slot0
     static constexpr uint32_t CC_MM2_FREE = 10U;   // AIV -> AIC, bmm2 slot
+    static constexpr uint32_t CC_MM1_FREE_1 = 9U;  // AIV -> AIC, bmm1 slot1
+    static constexpr uint32_t CC_MM1_FREE_0 = 8U;  // AIV -> AIC, bmm1 slot0
     static constexpr uint32_t CC_L1P_0 = 5U;       // L1 P slot0
     static_assert(CC_L1P_0 + L1_P_BUFCNT <= CC_MM1_FREE_0,
                   "cross-core free flag ids must not overlap the L1 P flag id range");
@@ -148,10 +148,10 @@ public:
     static constexpr uint32_t L0C_BUFFER_ID2 = 2U;
     static constexpr uint32_t L0C_BUFFER_ID3 = 3U;
 
-    static constexpr bool IS_TND_LAYOUT =
-        (LAYOUT == LayOutTypeEnum::LAYOUT_TND || LAYOUT == LayOutTypeEnum::LAYOUT_NTD);
     static constexpr bool Q_NEEDS_WZH = (GmLayoutParams<Q_FORMAT>::CATEGORY == FormatCategory::GM_Q_OUT_TND);
     static constexpr bool KV_NEEDS_WZH = (GmLayoutParams<KV_FORMAT>::CATEGORY == FormatCategory::GM_KV_TND);
+    static constexpr bool IS_TND_LAYOUT =
+        (LAYOUT == LayOutTypeEnum::LAYOUT_TND || LAYOUT == LayOutTypeEnum::LAYOUT_NTD);
 
     static constexpr ActualSeqLensMode Q_PARSER_MODE = GetQActSeqMode<LAYOUT>();
     static constexpr ActualSeqLensMode KV_PARSER_MODE = GetKvActSeqMode<LAYOUT, PAGE_ATTENTION>();
@@ -168,13 +168,13 @@ public:
 
     using ConstInfoX = ConstInfo_t;
     /* =====================GM变量(with layout)==================== */
-    FaGmTensorQ queryGm_;
     FaGmTensorKV keyGm_;
     FaGmTensorKV valueGm_;
+    FaGmTensorQ queryGm_;
     GlobalTensor<int32_t> blockTableGm_;
 
-    QSeqParserType* qSeqParserPtr_ = nullptr;
     KvSeqParserType* kvSeqParserPtr_ = nullptr;
+    QSeqParserType* qSeqParserPtr_ = nullptr;
 
     CopyQueryGmToL1<Q_T, Q_FORMAT> copyQueryGmToL1_;
     CopyKvGmToL1<KV_T, KV_FORMAT> copyKvGmToL1_;
@@ -184,27 +184,27 @@ public:
     LocalTensor<uint8_t> ubBmm2ResBuf_;
     LocalTensor<uint8_t> ubBmm1ResBuffers_;
     LocalTensor<uint8_t> l1PBuffers_;
-    uint32_t bmm1ResBufId_ = 0U;
     uint32_t l1PBufId_ = 0U;
+    uint32_t bmm1ResBufId_ = 0U;
 
     // L1: Q/KV 裸 LocalTensor 紧随 P 之后 + HardEvent 同步
     LocalTensor<uint8_t> l1QBuffers_;
     LocalTensor<uint8_t> l1KVBuffers_;
-    uint32_t qL1BufId_ = 0U;
     uint32_t kvL1BufId_ = 0U;
+    uint32_t qL1BufId_ = 0U;
 
     // L0C: 裸 LocalTensor + M_FIX/FIX_M 事件同步
     LocalTensor<uint8_t> l0CBuffers_;
     uint32_t l0cBufId_ = 0U;
 
     // L0A/L0B: BufferManager + BuffersPolicy(SET_WAIT_FLAG)
-    BufferManager<BufferType::L0A> l0aBufferManager_;
     BufferManager<BufferType::L0B> l0bBufferManager_;
-    L0AType mmL0ABuffers_;
+    BufferManager<BufferType::L0A> l0aBufferManager_;
     L0BType mmL0BBuffers_;
+    L0AType mmL0ABuffers_;
 
-    __gm__ uint8_t* keyPtr_ = nullptr;
     __gm__ uint8_t* valuePtr_ = nullptr;
+    __gm__ uint8_t* keyPtr_ = nullptr;
 
     const ConstInfoX& constInfo_;
     LocalTensor<float> dummyScale_;
@@ -265,14 +265,14 @@ public:
                      valueGm_, value);
     }
 
-    __aicore__ inline void InitQBuffer(uint32_t batchSize, uint32_t n2Size, uint32_t gSize, uint32_t qSeqSize,
-                                       uint32_t headDim, FaGmTensorQ& qGmTensor, __gm__ uint8_t* gm)
+    __aicore__ inline void InitQBuffer(uint32_t bSize, uint32_t n2Size, uint32_t gSize, uint32_t qSeqSize,
+                                       uint32_t dSize, FaGmTensorQ& qGmTensor, __gm__ uint8_t* gm)
     {
         qGmTensor.gmTensor.SetGlobalBuffer((__gm__ Q_T*)gm);
         if constexpr (Q_NEEDS_WZH) {
-            qGmTensor.offsetCalculator.Init(n2Size, gSize, headDim, *this->qSeqParserPtr_);
+            qGmTensor.offsetCalculator.Init(n2Size, gSize, dSize, *this->qSeqParserPtr_);
         } else {
-            qGmTensor.offsetCalculator.Init(batchSize, n2Size, gSize, qSeqSize, headDim, *this->qSeqParserPtr_);
+            qGmTensor.offsetCalculator.Init(bSize, n2Size, gSize, qSeqSize, dSize, *this->qSeqParserPtr_);
         }
     }
 
@@ -301,12 +301,12 @@ public:
     __aicore__ inline void UnInitCrossCoreSync()
     {
         // 等待 AIV 消费完所有 UB 结果后再退出。
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM1_FREE_0);
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM1_FREE_0 + AIV0_AIV1_OFFSET);
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM1_FREE_1);
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM1_FREE_1 + AIV0_AIV1_OFFSET);
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_FREE);
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_FREE + AIV0_AIV1_OFFSET);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_FREE);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM1_FREE_1 + AIV0_AIV1_OFFSET);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM1_FREE_1);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM1_FREE_0 + AIV0_AIV1_OFFSET);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM1_FREE_0);
     }
 
     __aicore__ inline void AllocEventID()
@@ -371,11 +371,11 @@ public:
     __aicore__ inline void CopyKeySlice(const LocalTensor<KV_T>& dstTensor, uint32_t s2Offset, uint32_t s2RealSize,
                                         uint32_t dOffset, uint32_t dRealSize, RunInfoX& runInfo)
     {
-        constexpr uint32_t blockNumDtype = 32 / sizeof(KV_T);
-        uint32_t dstStride = (s2RealSize + 31) >> 5 << 5;
-
         uint32_t nopeDealSize = dRealSize;
-        FaL1Tensor<KV_T, L1Format::NZ> l1Tensor{.tensor = dstTensor, .rowCount = dstStride};
+        uint32_t dstStride = (s2RealSize + 31) >> 5 << 5;
+        constexpr uint32_t blockNumDtype = 32 / sizeof(KV_T);
+
+        FaL1Tensor<KV_T, L1Format::NZ> fal1Tensor{.tensor = dstTensor, .rowCount = dstStride};
         // CopyKey的控制参数
         GmKvCoord gmCoord{.bIdx = runInfo.bIdx,
                           .n2Idx = runInfo.n2Idx,
@@ -383,7 +383,7 @@ public:
                           .dIdx = dOffset,
                           .s2DealSize = s2RealSize,
                           .dDealSize = nopeDealSize};
-        copyKvGmToL1_(l1Tensor, keyGm_, gmCoord);
+        copyKvGmToL1_(fal1Tensor, keyGm_, gmCoord);
     }
 
     __aicore__ inline void CopyKeyTile(const LocalTensor<KV_T>& dstTensor, RunInfoX& runInfo, uint32_t s2RealSize)
@@ -396,7 +396,7 @@ public:
                                           uint32_t dOffset, uint32_t dRealSize, RunInfoX& runInfo)
     {
         uint32_t dstStride = (s2RealSize + 63) >> 6 << 6;
-        FaL1Tensor<KV_T, L1Format::NZ> l1Tensor{.tensor = dstTensor, .rowCount = dstStride};
+        FaL1Tensor<KV_T, L1Format::NZ> fal1Tensor{.tensor = dstTensor, .rowCount = dstStride};
 
         GmKvCoord gmCoord{.bIdx = runInfo.bIdx,
                           .n2Idx = runInfo.n2Idx,
@@ -404,7 +404,7 @@ public:
                           .dIdx = dOffset,
                           .s2DealSize = s2RealSize,
                           .dDealSize = dRealSize};
-        copyKvGmToL1_(l1Tensor, valueGm_, gmCoord);
+        copyKvGmToL1_(fal1Tensor, valueGm_, gmCoord);
     }
 
     __aicore__ inline void CopyValueTile(const LocalTensor<KV_T>& dstTensor, RunInfoX& runInfo)
@@ -627,16 +627,16 @@ template <typename INPUT_T, typename T, LayOutTypeEnum layout = LayOutTypeEnum::
           DTemplateType dVTemplateType = DTemplateType::Aligned128, uint8_t KvLayoutType = 0, bool useDn = false>
 class QuantFlashAttnBlockCubeHif8Dummy {
 public:
-    static constexpr uint32_t mBaseSize = (uint32_t)s1TemplateType;
     static constexpr uint32_t s2BaseSize = (uint32_t)s2TemplateType;
-    static constexpr uint32_t dBaseSize = (uint32_t)dTemplateType;
+    static constexpr uint32_t mBaseSize = (uint32_t)s1TemplateType;
     static constexpr uint32_t dVBaseSize = (uint32_t)dVTemplateType;
-    static constexpr LayOutTypeEnum LAYOUT = layout;
-    static constexpr bool PAGE_ATTENTION = (KvLayoutType > 0);
+    static constexpr uint32_t dBaseSize = (uint32_t)dTemplateType;
     static constexpr bool USE_DN = useDn;
+    static constexpr bool PAGE_ATTENTION = (KvLayoutType > 0);
+    static constexpr LayOutTypeEnum LAYOUT = layout;
 
-    using Q_T = INPUT_T;
     using KV_T = INPUT_T;
+    using Q_T = INPUT_T;
     using MM_T = T;
 
     using ConstInfoX = ConstInfo_t;
