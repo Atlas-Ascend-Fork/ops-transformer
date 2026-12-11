@@ -11,6 +11,7 @@
 import os
 import importlib
 import logging
+import sys as _sys
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +81,7 @@ def _load_op(name, target):
                 globals()[_func] = getattr(_gmod, _func)
         except ImportError:
             pass
+        _alias_to_base_package(module_path)
         return
     try:
         _mod = importlib.import_module(target)
@@ -101,11 +103,75 @@ def _load_op(name, target):
         logger.warning("Failed to load op '%s': %s", name, e)
 
 
+def _alias_to_base_package(module_path):
+    root = __name__.split(".", 1)[0]
+    custom_root = module_path.split(".", 1)[0]
+    if custom_root == root:
+        return
+    custom_prefix = custom_root + ".ops."
+    base_prefix = root + ".ops."
+    base_units = set(_dir_ops.values())
+    for key in [k for k in _sys.modules if k.startswith(custom_prefix)]:
+        rest = key[len(custom_prefix) :]
+        parts = rest.split(".")
+        if len(parts) < 2:
+            continue
+        unit = base_prefix + ".".join(parts[:2])
+        if unit in base_units and unit not in _sys.modules:
+            _sys.modules[base_prefix + rest] = _sys.modules[key]
+
+
+def _reuse_base_dependencies():
+    if __name__ == "cann_ops_transformer.ops":
+        return
+    prefix = __name__ + "."
+    base_prefix = "cann_ops_transformer.ops."
+    exported = {
+        name
+        for name, target in _ep_ops.items()
+        if target.split(":", 1)[0].startswith(prefix)
+    }
+    for name, target in _dir_ops.items():
+        if name in exported:
+            continue
+        base_unit = base_prefix + target[len(prefix) :]
+        for key in [
+            k for k in _sys.modules if k == base_unit or k.startswith(base_unit + ".")
+        ]:
+            _sys.modules[prefix + key[len(base_prefix) :]] = _sys.modules[key]
+
+
+def _alias_imported_custom_packages():
+    if __name__ != "cann_ops_transformer.ops":
+        return
+    roots = {
+        key.split(".", 1)[0]
+        for key in list(_sys.modules)
+        if key.startswith("cann_ops_transformer_") and ".ops." in key
+    }
+    for custom_root in roots:
+        _alias_to_base_package(custom_root)
+
+
 _ep_ops = _discover_ops_from_entry_points()
 _dir_ops = _discover_ops_from_dir()
 
 _all_ops = dict(_dir_ops)
 _all_ops.update(_ep_ops)
+
+_priority_modules = frozenset(("mc2.common",))
+
+_ep_first = {}
+for _name in _ep_ops:
+    if (
+        _name in _dir_ops
+        and ".".join(_dir_ops[_name].split(".")[-2:]) in _priority_modules
+    ):
+        _ep_first[_name] = _all_ops[_name]
+_all_ops = {**_ep_first, **_all_ops}
+
+_alias_imported_custom_packages()
+_reuse_base_dependencies()
 
 for _name, _target in _all_ops.items():
     _load_op(_name, _target)
@@ -114,12 +180,13 @@ _ep_overridden_ops = frozenset(_ep_ops)
 
 try:
     del _discover_ops_from_entry_points, _discover_ops_from_dir, _load_op
-    del _ep_ops, _dir_ops, _all_ops, _name, _target
+    del _alias_to_base_package, _reuse_base_dependencies
+    del _alias_imported_custom_packages
+    del _ep_ops, _dir_ops, _all_ops, _ep_first, _priority_modules
+    del _name, _target
 except NameError:
     pass
 
-
-import sys as _sys
 
 _legacy_map = {
     "attention_to_ffn": "mc2.attention_to_ffn_v2",
