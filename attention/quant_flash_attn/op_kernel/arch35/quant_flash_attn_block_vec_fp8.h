@@ -526,8 +526,8 @@ public:
         return ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6;
     }
 
-    __aicore__ inline void ProcessVec1Dn(LocalTensor<INPUT_T>& mm2AL1Tensor, LocalTensor<T>& mmRes, RunInfoX runInfo,
-                                         uint32_t mmFreeSyncIdx)
+    __aicore__ inline void ProcessVec1Dn(LocalTensor<INPUT_T>& mm2AL1TensorFp8, LocalTensor<T>& mmResFp8,
+                                         RunInfoX runInfo, uint32_t mmFreeSyncIdxFp8)
     {
         if constexpr (HAS_SINK) {
             if (unlikely(runInfo.isFirstS2Loop)) {
@@ -570,14 +570,14 @@ public:
         if (unlikely(runInfo.isLastS2Loop && !runInfo.isFirstS2Loop)) {
             if (!isSkipMask_) {
                 FaVectorApi::ProcessVec1VfDnPerTokenHead<T, INPUT_T, true, hasAtten, s2BaseSize, true>(
-                    stage1CastTensor, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor_, qScaleUbTensor, kScaleUbTensor,
-                    ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
+                    stage1CastTensor, sumUb, maxUb, mmResFp8, expUb, vselrIndexesTensor_, qScaleUbTensor,
+                    kScaleUbTensor, ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
                     runInfo.actSingleLoopS2Size, static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_,
                     negativeFloatScalar_, 0.0F, maskLine);
             } else {
                 FaVectorApi::ProcessVec1VfDnPerTokenHead<T, INPUT_T, true, false, s2BaseSize, true>(
-                    stage1CastTensor, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor_, qScaleUbTensor, kScaleUbTensor,
-                    ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
+                    stage1CastTensor, sumUb, maxUb, mmResFp8, expUb, vselrIndexesTensor_, qScaleUbTensor,
+                    kScaleUbTensor, ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
                     runInfo.actSingleLoopS2Size, static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_,
                     negativeFloatScalar_, 0.0F, maskLine);
             }
@@ -585,28 +585,28 @@ public:
             // sink 场景首块恒走 Update 变体, 消费 ResetSoftmaxBuffer 前置的 (max0, sum0)
             if (!isSkipMask_) {
                 FaVectorApi::ProcessVec1VfDnPerTokenHead<T, INPUT_T, HAS_SINK, hasAtten, s2BaseSize, true>(
-                    stage1CastTensor, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor_, qScaleUbTensor, kScaleUbTensor,
-                    ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
+                    stage1CastTensor, sumUb, maxUb, mmResFp8, expUb, vselrIndexesTensor_, qScaleUbTensor,
+                    kScaleUbTensor, ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
                     runInfo.actSingleLoopS2Size, static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_,
                     negativeFloatScalar_, 0.0F, maskLine);
             } else {
                 FaVectorApi::ProcessVec1VfDnPerTokenHead<T, INPUT_T, HAS_SINK, false, s2BaseSize, true>(
-                    stage1CastTensor, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor_, qScaleUbTensor, kScaleUbTensor,
-                    ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
+                    stage1CastTensor, sumUb, maxUb, mmResFp8, expUb, vselrIndexesTensor_, qScaleUbTensor,
+                    kScaleUbTensor, ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
                     runInfo.actSingleLoopS2Size, static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_,
                     negativeFloatScalar_, 0.0F, maskLine);
             }
         } else {
             if (!isSkipMask_) {
                 FaVectorApi::ProcessVec1VfDnPerTokenHead<T, INPUT_T, true, hasAtten, s2BaseSize>(
-                    stage1CastTensor, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor_, qScaleUbTensor, kScaleUbTensor,
-                    ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
+                    stage1CastTensor, sumUb, maxUb, mmResFp8, expUb, vselrIndexesTensor_, qScaleUbTensor,
+                    kScaleUbTensor, ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
                     runInfo.actSingleLoopS2Size, static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_,
                     negativeFloatScalar_, 0.0F, maskLine);
             } else {
                 FaVectorApi::ProcessVec1VfDnPerTokenHead<T, INPUT_T, true, false, s2BaseSize>(
-                    stage1CastTensor, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor_, qScaleUbTensor, kScaleUbTensor,
-                    ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
+                    stage1CastTensor, sumUb, maxUb, mmResFp8, expUb, vselrIndexesTensor_, qScaleUbTensor,
+                    kScaleUbTensor, ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
                     runInfo.actSingleLoopS2Size, static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_,
                     negativeFloatScalar_, 0.0F, maskLine);
             }
@@ -615,7 +615,7 @@ public:
         Mutex::Unlock<PIPE_V>(UB_OUT_VEC1_RES_ID0 + static_cast<uint32_t>(stage1Offset));
 
         // BMM1 结果已消费，立即释放跨核 slot
-        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(mmFreeSyncIdx);
+        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(mmFreeSyncIdxFp8);
 
         Mutex::Unlock<PIPE_V>(KBUF_SCALE_ID + static_cast<uint32_t>(stage1Offset));
         if (unlikely(runInfo.isFirstS2Loop)) {
@@ -633,29 +633,30 @@ public:
         uint32_t singleProcessSOuterSize = mBaseSize >> 1;
         uint32_t s2RealSizeAlign = (((runInfo.actSingleLoopS2Size + 63) >> 6) << 6);
         uint32_t mm2aBase = constInfo_.subBlockIdx * singleProcessSOuterSize * s2RealSizeAlign;
-        DataCopy(mm2AL1Tensor[mm2aBase], stage1CastTensor,
+        DataCopy(mm2AL1TensorFp8[mm2aBase], stage1CastTensor,
                  {static_cast<uint16_t>((runInfo.actSingleLoopS2Size + 63) >> 6), 64, 66, 0});
-        DataCopy(mm2AL1Tensor[mm2aBase + s2RealSizeAlign * 32], stage1CastTensor[65 << 5],
+        DataCopy(mm2AL1TensorFp8[mm2aBase + s2RealSizeAlign * 32], stage1CastTensor[65 << 5],
                  {static_cast<uint16_t>((runInfo.actSingleLoopS2Size + 63) >> 6), 64, 66, 0});
 
         Mutex::Unlock<PIPE_MTE3>(UB_OUT_VEC1_RES_ID0 + static_cast<uint32_t>(stage1Offset));
     }
 
-    __aicore__ inline void SoftmaxDataCopyOut(RunInfoX runInfo, LocalTensor<float>& sumUb, LocalTensor<float>& maxUb)
+    __aicore__ inline void SoftmaxDataCopyOut(RunInfoX runInfo, LocalTensor<float>& sumUbFp8,
+                                              LocalTensor<float>& maxUbFp8)
     {
         if constexpr (FLASH_DECODE) {
             if (runInfo.isS2SplitCore) {
-                ComputeLogSumExpAndCopyToGm(runInfo, sumUb, maxUb);
+                ComputeLogSumExpAndCopyToGm(runInfo, sumUbFp8, maxUbFp8);
             }
         }
 
         if constexpr (FLASH_DECODE) {
             if (!runInfo.isS2SplitCore && constInfo_.isSoftmaxLseEnable) {
-                SoftmaxLseCopyOut(sumUb, maxUb, runInfo);
+                SoftmaxLseCopyOut(sumUbFp8, maxUbFp8, runInfo);
             }
         } else {
             if (constInfo_.isSoftmaxLseEnable) {
-                SoftmaxLseCopyOut(sumUb, maxUb, runInfo);
+                SoftmaxLseCopyOut(sumUbFp8, maxUbFp8, runInfo);
             }
         }
     }
