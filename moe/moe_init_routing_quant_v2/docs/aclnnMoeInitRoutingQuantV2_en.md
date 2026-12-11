@@ -66,7 +66,12 @@
         quantResult = round((x * scaleOptional) + offsetOptional)
         $$
 
+        <!-- npu="950,A3,910b" id8 -->
+        On <term>Ascend 950PR&950DT products</term>, <term>Atlas A3 products</term>, and <term>Atlas A2 products</term>, when quantMode is 0, static quantization performs multiplication and addition in FLOAT16 intermediate precision: when x is FLOAT32 or BFLOAT16, it is first converted to FLOAT16; when x is FLOAT16, it is computed in FLOAT16 natively; scaleOptional and offsetOptional also participate in the computation in FLOAT16 precision. The intermediate result ($x * scaleOptional + offsetOptional$) is rounded using round-half-to-even and then saturated to INT8: values above 127 output 127, values below -128 output -128, and a NaN intermediate result outputs 0. When $|x| \ge 65520$ (x converts to $\pm\infty$ in FLOAT16) and scaleOptional is not 0 (and does not underflow to 0), the intermediate result is $\pm\infty$ and the output saturates to 127 or -128 according to its sign; when $65504 \lt |x| \lt 65520$, x is rounded to 65504 when converted to FLOAT16 and the formula then applies. When scaleOptional is 0 or underflows to 0 after conversion to FLOAT16: if x is a finite value, the intermediate result is offsetOptional (also saturated when it exceeds the INT8 range); if x converts to infinity in FLOAT16, infinity multiplied by 0 yields NaN and the output is 0.
+        <!-- end id8 -->
+
     - dynamic quant:
+        - On Atlas A2 and Atlas A3 products, when `expandedXOut` is INT4, replace the divisor 127 with 7 in both `dynamicQuantScaleOutOptional` formulas below.
         - If scale is not provided:
 
             $$
@@ -207,7 +212,7 @@ aclnnStatus aclnnMoeInitRoutingQuantV2(
       <td>expertCapacity</td>
       <td>Input</td>
       <td>Indicates the count of tokens that each expert can process.</td>
-      <td>The value range is greater than or equal to 0; in the Drop/Pad scenario, the value range is (0, NUM_ROWS], that is, the value must be greater than 0 and not exceed NUM_ROWS; in other scenarios, this attribute value is ignored.</td>
+      <td>The value range is greater than or equal to 0; in the Drop/Pad scenario, the value range is (0, NUM_ROWS], that is, the value must be greater than 0 and not exceed NUM_ROWS (when NUM_ROWS is 0, i.e. the input is empty, Drop/Pad only requires expertCapacity to be greater than or equal to 1 and does not check its upper limit); in other scenarios, this attribute value is ignored.</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>

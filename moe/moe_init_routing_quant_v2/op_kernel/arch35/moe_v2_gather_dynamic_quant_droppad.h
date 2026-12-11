@@ -526,9 +526,11 @@ __aicore__ inline void MoeV2GatherDynamicQuantDroppad<T>::Init(GM_ADDR inputX, G
 template <typename T>
 __aicore__ inline void MoeV2GatherDynamicQuantDroppad<T>::PreClearOutput()
 {
+    // 空输入（needCoreNum_ == 0）时输出仍需单核分片清零；非空场景与原行为一致
+    const int64_t zeroFillCoreNum = needCoreNum_ > 0 ? needCoreNum_ : 1;
     // expendedX: activateRows_ * cols_ (int8) 分片清零
     int64_t totalX = activateRows_ * cols_;
-    int64_t chunkX = (totalX + needCoreNum_ - 1) / needCoreNum_;
+    int64_t chunkX = (totalX + zeroFillCoreNum - 1) / zeroFillCoreNum;
     int64_t begX = blockIdx_ * chunkX;
     int64_t lenX = totalX - begX;
     if (lenX > chunkX) {
@@ -543,7 +545,7 @@ __aicore__ inline void MoeV2GatherDynamicQuantDroppad<T>::PreClearOutput()
     }
     // dynamicQuantScale: activateRows_个 float分片清零
     int64_t totalS = activateRows_;
-    int64_t chunkS = (totalS + needCoreNum_ - 1) / needCoreNum_;
+    int64_t chunkS = (totalS + zeroFillCoreNum - 1) / zeroFillCoreNum;
     int64_t begS = blockIdx_ * chunkS;
     int64_t lenS = totalS - begS;
     if (lenS > chunkS) {
@@ -561,8 +563,9 @@ __aicore__ inline void MoeV2GatherDynamicQuantDroppad<T>::PreClearOutput()
 template <typename T>
 __aicore__ inline void MoeV2GatherDynamicQuantDroppad<T>::Process()
 {
-    // 1) 先按核分片一次性清零 expandedX 与dynamicQuantScale(pad/空槽必须为 0)
-    if (blockIdx_ < needCoreNum_) {
+    // 1) 先按核分片一次性清零 expandedX 与dynamicQuantScale(pad/空槽必须为 0)；
+    //    空输入（needCoreNum_ == 0）时仍需单核执行清零
+    if (blockIdx_ < (needCoreNum_ > 0 ? needCoreNum_ : 1)) {
         PreClearOutput();
     }
     // 2) 全核屏障：所有核清零完成后再写有效槽，避免跨loop/跨核覆盖有效值

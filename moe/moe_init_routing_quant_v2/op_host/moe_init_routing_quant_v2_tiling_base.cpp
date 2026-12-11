@@ -322,11 +322,11 @@ ge::graphStatus InnerMoeInitRoutingV2TilingBase::GetShapeAttrsInfo()
                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                    context_->GetNodeName(), "expertNum", std::to_string(expertNum).c_str(),
                    "The expertNum should be greater than 0 when expertTokensCountOrCumsumFlag is greater than 0"));
-    CHECK_FAIL(context_, dropPadMode > 0 && expertCapacity > xShape.GetDim(0),
+    CHECK_FAIL(context_, dropPadMode > 0 && xShape.GetDim(0) > 0 && expertCapacity > xShape.GetDim(0),
                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
                    context_->GetNodeName(), "x and expertCapacity",
                    (std::to_string(xShape.GetDim(0)) + " and " + std::to_string(expertCapacity)).c_str(),
-                   "The first dim of x cannot be less than expertCapacity"));
+                   "The first dim of x cannot be less than expertCapacity when dropPadMode is 1"));
     if (dropPadMode == 1) {
         // droppad场景下不输出expertTokensCountOrCumsum
         expertTokensCountOrCumsumFlag = 0;
@@ -610,13 +610,44 @@ void InnerMoeInitRoutingV2TilingBase::Tiling4SrcToDstCompute()
     }
 }
 
+void InnerMoeInitRoutingV2TilingBase::SetSrcToDstCapacityEmptyTiling(InnerMoeV2GatherOutComputeTilingData* tilingData,
+                                                                     int64_t cols, int64_t maxColsPerLoop)
+{
+    // 空输入 Drop/Pad（T=0）：无 token 被路由，expandedX（动态量化含 dynamicQuantScale）
+    // 全为 padding，由 kernel 单核按列切分全量填 0。行字段置 1 仅为保证 InitBuffer
+    // 分配非零，needCoreNum=0 保证数据搬运路径不执行；列字段复用正常列切分逻辑，
+    // perLoopCols 不超过单循环列上限，避免大 H 场景 UB 超限。
+    tilingData->set_needCoreNum(0);
+    tilingData->set_perCoreRows(1);
+    tilingData->set_perCorePerLoopRows(1);
+    tilingData->set_perCoreLastLoopRows(1);
+    tilingData->set_lastCoreRows(1);
+    tilingData->set_lastCorePerLoopRows(1);
+    tilingData->set_lastCoreLastLoopRows(1);
+    tilingData->set_perCoreLoops(0);
+    tilingData->set_lastCoreLoops(0);
+    // 注意：不能用 GetPerOrLastValue(cols, maxColsPerLoop) 计算 lastLoopCols。
+    // 当 cols 恰好是 maxColsPerLoop 的整数倍时，x % y == 0 会得到 0，kernel 最后一列块
+    // 会以 0 长度拷贝，导致尾部列未被清零。这里按“总列数 - 前 (colLoops-1) 轮列数”计算。
+    int64_t perLoopCols = std::min(cols, maxColsPerLoop);
+    int64_t colLoops = Ops::Base::CeilDiv(cols, maxColsPerLoop);
+    int64_t lastLoopCols = (colLoops == 0) ? 0 : cols - perLoopCols * (colLoops - 1);
+    tilingData->set_perLoopCols(perLoopCols);
+    tilingData->set_lastLoopCols(lastLoopCols);
+    tilingData->set_colLoops(colLoops);
+}
+
 void InnerMoeInitRoutingV2TilingBase::Tiling4SrcToDstCapacityCompute()
 {
     auto tilingData = &moeInitRoutingTilingData.srcToDstCapacityComputeParamsOp;
 
     int64_t perCoreRows = Ops::Base::CeilDiv(totalLength, aivNum);
     if (perCoreRows <= 0) {
-        tilingData->set_needCoreNum(0);
+        if (dropPadMode == 1) {
+            SetSrcToDstCapacityEmptyTiling(tilingData, moeInitRoutingTilingData.get_cols(), MAX_COLS_ONE_LOOP);
+        } else {
+            tilingData->set_needCoreNum(0);
+        }
         return;
     }
     int64_t needCoreNum = Ops::Base::CeilDiv(totalLength, perCoreRows);

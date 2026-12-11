@@ -48,6 +48,55 @@ extern "C" __global__ __aicore__ void moe_init_routing_quant_v2(
     }
 
     auto t = &tilingData;
+    if (t->n == 0 || t->k == 0) {
+        // 空输入：绕过排序/直方图/数据搬运与对应队列初始化，仅按输出语义清零。
+        // Drop/Pad 空输入的 expandedX（及动态量化的 dynamicQuantScale）全为 padding，
+        // 复用 srcToDst 子算子的空输入填 0 分支：其队列尺寸由 host 空输入 tiling
+        // 保证非零，且按列切分逐块写出，字节精确，无需依赖 int8 整块清零接口。
+        // count 类输出仅 block 0 写且无核间消费者，kernel 结束排空即全局可见。
+        // 清零 API（InitOutput/InitGlobalMemory）依赖 TPipe 提供 UB 栈空间与事件 ID，
+        // 必须在本分支内先构造 TPipe；Destroy 会执行 PIPE_ALL 屏障，保证 GM 写完成。
+        TPipe clearPipe;
+        if (GetBlockIdx() == 0) {
+            if (t->expertTokensCountOrCumsumFlag > 0 && t->expertNum > 0) {
+                GlobalTensor<int32_t> countOrCumsumGm;
+                countOrCumsumGm.SetGlobalBuffer((__gm__ int32_t*)expertTokensCountOrCumsum, t->expertNum);
+                InitGlobalMemory(countOrCumsumGm, t->expertNum, 0);
+            }
+            if (t->expertTokensBeforeCapacityFlag == 1 && t->expertNum > 0) {
+                GlobalTensor<int32_t> beforeCapacityGm;
+                beforeCapacityGm.SetGlobalBuffer((__gm__ int32_t*)expertTokensBeforeCapacity, t->expertNum);
+                InitGlobalMemory(beforeCapacityGm, t->expertNum, 0);
+            }
+        }
+        if (t->dropPadMode == 1) {
+            if (t->cols > 0) {
+                if (TILING_KEY_IS(10100) || TILING_KEY_IS(10110)) {
+                    MoeV2SrcToDstWithCapacity<int8_t, MoeInitRoutingQuantV2TilingData> srcToDstWithCapacityOp;
+                    srcToDstWithCapacityOp.Init(expandedRowIdx, expandedX, userWS, t, &clearPipe);
+                    srcToDstWithCapacityOp.Process();
+                } else if (TILING_KEY_IS(11100) || TILING_KEY_IS(11110)) {
+                    MoeV2SrcToDstAndGather<DTYPE_X, MoeInitRoutingQuantV2TilingData> srcToDstAndGatherOp;
+                    srcToDstAndGatherOp.Init(x, scale, expandedRowIdx, expandedX, dynamicQuantScale, userWS, t,
+                                             &clearPipe);
+                    srcToDstAndGatherOp.Process();
+                }
+            } else if (TILING_KEY_IS(11100) || TILING_KEY_IS(11110)) {
+                // H=0（cols==0）：expandedX 为 0 字节无需填 0；绕过 srcToDst 的 0 尺寸
+                // 队列初始化，仅由 block 0 直接清零 dynamicQuantScale（大小 E*C 与 cols 无关）
+                if (GetBlockIdx() == 0) {
+                    int64_t dynamicQuantScaleSize = t->expertNum * t->expertCapacity;
+                    if (dynamicQuantScaleSize > 0) {
+                        GlobalTensor<float> dynamicQuantScaleGm;
+                        dynamicQuantScaleGm.SetGlobalBuffer((__gm__ float*)dynamicQuantScale, dynamicQuantScaleSize);
+                        InitGlobalMemory(dynamicQuantScaleGm, dynamicQuantScaleSize, 0.0f);
+                    }
+                }
+            }
+        }
+        clearPipe.Destroy();
+        return;
+    }
     if (TILING_KEY_IS(20000)) { // quant full load
         TPipe sortPipe;
         MoeV2FullLoadQuant<DTYPE_X> op;

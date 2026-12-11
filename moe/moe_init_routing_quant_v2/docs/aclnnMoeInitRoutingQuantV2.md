@@ -64,7 +64,12 @@
         quantResult = round((x * scaleOptional) + offsetOptional)
         $$
 
+        <!-- npu="950,A3,910b" id8 -->
+        在<term>Ascend 950PR&950DT系列产品</term>、<term>Atlas A3系列产品</term>和<term>Atlas A2系列产品</term>上，当quantMode为0时，静态量化使用FLOAT16中间精度执行乘法和加法：x为FLOAT32或BFLOAT16时先转换为FLOAT16，x为FLOAT16时直接按FLOAT16计算；scaleOptional与offsetOptional也按FLOAT16精度参与计算。中间结果（$x * scaleOptional + offsetOptional$）按四舍六入五成双（round half to even）方式舍入后饱和为INT8：超出127时输出127，低于-128时输出-128；中间结果为NaN时输出0。当$|x| \ge 65520$（x转换为FLOAT16后为$\pm\infty$）且scaleOptional不为0（转换后亦不为0）时，中间结果为$\pm\infty$，输出按其符号饱和为127或-128；当$65504 \lt |x| \lt 65520$时，x转换为FLOAT16后舍入到65504，再按公式计算。当scaleOptional为0或转换为FLOAT16后为0时：x为有限值时中间结果为offsetOptional（其超出INT8范围时同样饱和）；x转换为FLOAT16后为无穷时，无穷与0相乘为NaN，输出为0。
+        <!-- end id8 -->
+
     - 动态quant：
+        - 在Atlas A2系列产品和Atlas A3系列产品上，当`expandedXOut`为INT4时，以下两个`dynamicQuantScaleOutOptional`公式的分母均由127替换为7。
         - 若不输入scale：
 
             $$
@@ -205,7 +210,7 @@ aclnnStatus aclnnMoeInitRoutingQuantV2(
       <td>expertCapacity</td>
       <td>输入</td>
       <td>表示每个专家能够处理的tokens数。</td>
-      <td>值范围大于等于0；Drop/Pad场景下值域范围(0, NUM_ROWS]，即必须大于0且不超过NUM_ROWS；其他场景不关心该属性值。</td>
+      <td>值范围大于等于0；Drop/Pad场景下值域范围(0, NUM_ROWS]，即必须大于0且不超过NUM_ROWS（NUM_ROWS为0即空输入时，Drop/Pad仅要求expertCapacity大于等于1，不校验其上限）；其他场景不关心该属性值。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>

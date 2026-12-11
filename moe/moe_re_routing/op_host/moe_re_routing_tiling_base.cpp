@@ -440,6 +440,13 @@ ge::graphStatus MoeReRoutingTilingBase::CheckScaleInfo()
         auto& scaleShape = scaleShapePtr->GetStorageShape();
         auto scaleDimNum = scaleShape.GetDimNum();
         if (scaleDimNum == DIM_1) {
+            OP_CHECK_IF(
+                scaleShape.GetDim(0) != tokenSum_,
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                    context_->GetNodeName(), "per_token_scales", Ops::Base::ToString(scaleShape).c_str(),
+                    ("Dim 0 of per_token_scales should be equal to tokenSum, tokenSum is " + std::to_string(tokenSum_))
+                        .c_str()),
+                return ge::GRAPH_FAILED);
             scaleSize_ = 1;
         } else if (scaleDimNum == DIM_2) {
             auto scaleShapeTuple = GetShapeTuple(context_, IN_TOKEN_SCALE_INDEX, true);
@@ -469,10 +476,10 @@ ge::graphStatus MoeReRoutingTilingBase::CheckScaleInfo()
 
 ge::graphStatus MoeReRoutingTilingBase::GetShapeAttrsInfo()
 {
-    OP_CHECK_IF(context_ == nullptr,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "context", "nullptr",
-                                                      "Context should not be null."),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        context_ == nullptr,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("MoeReRouting", "context", "nullptr", "Context should not be null."),
+        return ge::GRAPH_FAILED);
     OP_CHECK_IF(CheckNullptr() != ge::GRAPH_SUCCESS,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "input/output desc or shape", "nullptr",
                                                       "Required input/output desc and shape should not be null."),

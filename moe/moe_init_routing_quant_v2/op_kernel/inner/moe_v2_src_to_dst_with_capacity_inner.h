@@ -32,6 +32,7 @@ private:
     __aicore__ inline void CopyIn(int64_t progress);
     __aicore__ inline void CopyOut(int64_t progress);
     __aicore__ inline void CopyOutRemain();
+    __aicore__ inline void FillRemainPadding();
     __aicore__ inline void SyncAll();
     __aicore__ inline void AssistInit();
 
@@ -170,12 +171,8 @@ __aicore__ inline void MoeV2SrcToDstWithCapacity<T, TilingData>::CopyOut(int64_t
 }
 
 template <typename T, typename TilingData>
-__aicore__ inline void MoeV2SrcToDstWithCapacity<T, TilingData>::CopyOutRemain()
+__aicore__ inline void MoeV2SrcToDstWithCapacity<T, TilingData>::FillRemainPadding()
 {
-    if (this->blockIdx != this->srcToDstTilingData->needCoreNum - 1) {
-        copyOutZeroQueue.FreeTensor(this->outTmpLocal);
-        return;
-    }
     while (this->lastExpertId < this->expertNum) {
         while (this->tokenCount < this->expertCapacity) {
             int32_t index = this->lastExpertId * this->expertCapacity + this->tokenCount;
@@ -193,6 +190,16 @@ __aicore__ inline void MoeV2SrcToDstWithCapacity<T, TilingData>::CopyOutRemain()
         this->tokenCount = 0;
         this->lastExpertId++;
     }
+}
+
+template <typename T, typename TilingData>
+__aicore__ inline void MoeV2SrcToDstWithCapacity<T, TilingData>::CopyOutRemain()
+{
+    if (this->blockIdx != this->srcToDstTilingData->needCoreNum - 1) {
+        copyOutZeroQueue.FreeTensor(this->outTmpLocal);
+        return;
+    }
+    FillRemainPadding();
     copyOutZeroQueue.FreeTensor(this->outTmpLocal);
 }
 
@@ -262,6 +269,20 @@ __aicore__ inline void MoeV2SrcToDstWithCapacity<T, TilingData>::Init(GM_ADDR ex
 template <typename T, typename TilingData>
 __aicore__ inline void MoeV2SrcToDstWithCapacity<T, TilingData>::Process()
 {
+    if (this->srcToDstTilingData->needCoreNum == 0) {
+        // 空输入 Drop/Pad（T=0）：无 token 被路由，expandedX 全为 padding，
+        // 数据搬运整体跳过，由 block 0 复用清零填充逻辑将 [0, expertNum) x [0, expertCapacity) 全量填 0
+        if (this->blockIdx == 0) {
+            AssistInit();
+            this->outTmpLocal = copyOutZeroQueue.DeQue<T>();
+            this->lastExpertId = 0;
+            this->tokenCount = 0;
+            FillRemainPadding();
+            copyOutZeroQueue.FreeTensor(this->outTmpLocal);
+        }
+        this->SyncAll();
+        return;
+    }
     if (this->blockIdx < this->srcToDstTilingData->needCoreNum) {
         AssistInit();
         this->outTmpLocal = copyOutZeroQueue.DeQue<T>();

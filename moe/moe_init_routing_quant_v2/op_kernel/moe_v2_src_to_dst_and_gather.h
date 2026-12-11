@@ -42,6 +42,7 @@ private:
     __aicore__ inline void ComputeLoops(int32_t srcIdx, int32_t dstIdx, int32_t expertIdx);
 
     __aicore__ inline void CopyOutRemain();
+    __aicore__ inline void FillRemainPadding();
     __aicore__ inline void SyncAll();
     __aicore__ inline void AssistInit();
 
@@ -494,14 +495,9 @@ __aicore__ inline void MoeV2SrcToDstAndGather<T, TilingData>::CopyOutLoops(int64
 }
 
 template <typename T, typename TilingData>
-__aicore__ inline void MoeV2SrcToDstAndGather<T, TilingData>::CopyOutRemain()
+__aicore__ inline void MoeV2SrcToDstAndGather<T, TilingData>::FillRemainPadding()
 {
     DataCopyExtParams quantScaleParams{1, static_cast<uint32_t>(sizeof(int32_t)), 0, 0, 0};
-    if (this->blockIdx != this->srcToDstTilingData->needCoreNum - 1) {
-        copyOutZeroQueue.FreeTensor(this->outTmpLocal);
-        scaleOutZeroQueue.FreeTensor(this->scaleOutTmpLocal);
-        return;
-    }
     while (this->lastExpertId < this->expertNum) {
         while (this->tokenCount < this->expertCapacity) {
             int64_t index = this->lastExpertId * this->expertCapacity + this->tokenCount;
@@ -521,6 +517,17 @@ __aicore__ inline void MoeV2SrcToDstAndGather<T, TilingData>::CopyOutRemain()
         this->tokenCount = 0;
         this->lastExpertId++;
     }
+}
+
+template <typename T, typename TilingData>
+__aicore__ inline void MoeV2SrcToDstAndGather<T, TilingData>::CopyOutRemain()
+{
+    if (this->blockIdx != this->srcToDstTilingData->needCoreNum - 1) {
+        copyOutZeroQueue.FreeTensor(this->outTmpLocal);
+        scaleOutZeroQueue.FreeTensor(this->scaleOutTmpLocal);
+        return;
+    }
+    FillRemainPadding();
     copyOutZeroQueue.FreeTensor(this->outTmpLocal);
     scaleOutZeroQueue.FreeTensor(this->scaleOutTmpLocal);
 }
@@ -600,6 +607,21 @@ __aicore__ inline void MoeV2SrcToDstAndGather<T, TilingData>::Init(GM_ADDR x, GM
 template <typename T, typename TilingData>
 __aicore__ inline void MoeV2SrcToDstAndGather<T, TilingData>::Process()
 {
+    if (this->srcToDstTilingData->needCoreNum == 0) {
+        // 空输入 Drop/Pad（T=0）：无 token 被路由，expandedX 与 dynamicQuantScale 全为 padding，
+        // 数据搬运整体跳过，由 block 0 复用清零填充逻辑将 [0, expertNum) x [0, expertCapacity) 全量填 0
+        if (this->blockIdx == 0) {
+            AssistInit();
+            this->outTmpLocal = copyOutZeroQueue.DeQue<int8_t>();
+            this->scaleOutTmpLocal = scaleOutZeroQueue.DeQue<float>();
+            this->lastExpertId = 0;
+            this->tokenCount = 0;
+            FillRemainPadding();
+            copyOutZeroQueue.FreeTensor(this->outTmpLocal);
+            scaleOutZeroQueue.FreeTensor(this->scaleOutTmpLocal);
+        }
+        return;
+    }
     if (this->blockIdx < this->srcToDstTilingData->needCoreNum) {
         AssistInit();
         this->outTmpLocal = copyOutZeroQueue.DeQue<int8_t>();

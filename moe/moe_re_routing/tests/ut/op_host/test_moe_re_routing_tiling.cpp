@@ -159,6 +159,32 @@ TEST_F(MoeReRoutingTiling, moe_re_routing_tiling_block_1)
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
 
+// 1D per_token_scales 首维长度必须等于 token 数，长度不匹配应在 tiling 阶段拒绝，
+// 避免非法输入进入 kernel 后按 token 位置越界读取 scale
+TEST_F(MoeReRoutingTiling, moe_re_routing_tiling_scale_len_mismatch_fail_000)
+{
+    optiling::MoeReRoutingCompileInfo compileInfo = {48, 65536};
+    gert::TilingContextPara tilingContextPara(
+        "MoeReRouting",
+        {
+            {{{4, 16}, {4, 16}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{2, 2}, {2, 2}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{1}, {1}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {{{4, 16}, {4, 16}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{1}, {1}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{4}, {4}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND},
+        },
+        {
+            {"expert_token_num_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"idx_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        },
+        &compileInfo);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0, "", {});
+}
+
 TEST_F(MoeReRoutingTiling, moe_re_routing_tiling_001)
 {
     optiling::MoeReRoutingCompileInfo compileInfo = {48, 65536};
@@ -756,4 +782,30 @@ TEST_F(MoeReRoutingTiling, moe_re_routing_tiling_fail_ubsize_zero_000)
         },
         &compileInfo, "Ascend910B", 64, 0);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0, "", {});
+}
+
+// 合法 1D per_token_scales 对照：首维 A>1 等于 token 数时应正常通过 tiling
+TEST_F(MoeReRoutingTiling, moe_re_routing_tiling_scale_1d_len4_ok_000)
+{
+    optiling::MoeReRoutingCompileInfo compileInfo = {48, 65536};
+    gert::TilingContextPara tilingContextPara(
+        "MoeReRouting",
+        {
+            {{{4, 16}, {4, 16}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{2, 2}, {2, 2}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{4}, {4}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {{{4, 16}, {4, 16}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{4}, {4}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{4}, {4}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND},
+        },
+        {
+            {"expert_token_num_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"idx_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        },
+        &compileInfo);
+    // 固化 tilingData：合法 1D scale (A=4) 通过校验，scaleSize 相关字段与非空正常路径一致
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, (uint64_t)-1, "2 3120 4 16 2 2 1 ", {});
 }

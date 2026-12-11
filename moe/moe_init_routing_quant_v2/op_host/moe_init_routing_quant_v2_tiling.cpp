@@ -419,7 +419,13 @@ void MoeInitRoutingQuantV2TilingBase::Tiling4SrcToDstCapacityCompute()
 
     int64_t perCoreRows = Ops::Base::CeilDiv(totalLength, aivNum);
     if (perCoreRows <= 0) {
-        tilingData->set_needCoreNum(0);
+        if (dropPadMode == 1) {
+            // 空输入动态量化 Drop/Pad（T=0）：与静态量化路径一致，仍需有效的列切分字段
+            // 驱动 kernel 单核将 expandedX 与 dynamicQuantScale 全量填 0
+            SetSrcToDstCapacityEmptyTiling(tilingData, moeInitRoutingTilingData.get_cols(), MAX_COLS_DYNAMIC_QUANT);
+        } else {
+            tilingData->set_needCoreNum(0);
+        }
         return;
     }
     tilingData->set_needCoreNum(Ops::Base::CeilDiv(totalLength, perCoreRows));
