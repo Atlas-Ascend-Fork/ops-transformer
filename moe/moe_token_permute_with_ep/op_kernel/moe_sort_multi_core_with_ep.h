@@ -18,6 +18,9 @@
 #include "moe_sort_base_with_ep.h"
 #include "moe_mrgsort_with_ep.h"
 #include "moe_mrgsort_out_with_ep.h"
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#include "moe_merge_to_ranks_simt_with_ep.h"
+#endif
 
 namespace MoeTokenPermuteWithEp {
 using namespace AscendC;
@@ -28,6 +31,12 @@ public:
     __aicore__ inline void Init(GM_ADDR expertForSourceRow, GM_ADDR sortedExpertForSourceRow, GM_ADDR workspace,
                                 const MoeTokenPermuteWithEpTilingData* tilingData, TPipe* tPipe);
     __aicore__ inline void Process();
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+    __aicore__ inline void SetInverseOutput()
+    {
+        inverseOutput = true;
+    }
+#endif
 
 private:
     __aicore__ inline void VBSProcess();
@@ -71,6 +80,9 @@ private:
     int64_t coreNum;
     int64_t blockIdx;
     int64_t srcWsIndex = 0;
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+    bool inverseOutput = false;
+#endif
     int64_t blockFactor;
     int64_t listNum;
     int64_t perListElements;
@@ -264,6 +276,16 @@ __aicore__ inline void MoeSortMultiCore<T>::VBSProcess()
 
     if (this->blockIdx < this->vbsTilingData->needCoreNum) {
         OneCoreVMSProcess(sortCoreLoops, sortCoreLoopElements, sortCoreLastLoopElements);
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+    } else if (inverseOutput) {
+        // Parallel final merging also uses cores that did not run VBS. Keep
+        // their ping-pong buffer state aligned with the active sort cores.
+        int64_t localLists = this->vbsTilingData->perCoreLoops;
+        do {
+            srcWsIndex = (srcWsIndex + 1) % WORK_GM_NUM;
+            localLists = Ceil(localLists, MAX_MRGSORT_LIST);
+        } while (localLists > 1);
+#endif
     }
     AscendC::SyncAll();
 }
@@ -309,6 +331,16 @@ __aicore__ inline void MoeSortMultiCore<T>::VMSProcess()
 template <typename T>
 __aicore__ inline void MoeSortMultiCore<T>::SortOutProcess()
 {
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+    if (inverseOutput) {
+        MergeSortedRunsToRanksSimt(workspaceGms[srcWsIndex].GetPhyAddr(),
+                                   const_cast<__gm__ int32_t*>(sortedExpertForSourceRowGm.GetPhyAddr()),
+                                   static_cast<uint32_t>(totalLength), static_cast<uint32_t>(perListElements),
+                                   static_cast<uint32_t>(lastListElements), static_cast<uint32_t>(listNum));
+        AscendC::SyncAll();
+        return;
+    }
+#endif
     if (this->blockIdx < 1) {
         mrgsortParam.perListElements = perListElements;
         mrgsortParam.lastListElements = lastListElements;
