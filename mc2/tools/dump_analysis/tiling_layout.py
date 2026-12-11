@@ -13,7 +13,7 @@ MC2 (DFX) TilingData 布局计算器 (混合模式)。
   Mc2InitTiling / Mc2CcTiling / TCubeTiling 的尺寸。
   TCubeTiling 随 CANN 版本增删字段, 会影响后续 Matmul tiling 块和结构体
   总大小, 必须动态获取。
-硬编码部分: DFX 算子自有结构 (RCSTiling / MatMulV3 尾部 / QuantBmm 固定段 /
+  DFX 算子自有结构 (RCSTiling / MatMulV3 尾部 / QuantBmm 固定段 /
   DfxDumpInfo / WorkspaceLayoutInfo / StateDump), 源自 ops-transformer 仓库, 结构演进时
   需同步更新本文件中的 DFX 表。
 
@@ -41,7 +41,7 @@ DEFAULT_MC2_INIT_TILING_SIZE = 64
 DEFAULT_MC2_CC_TILING_SIZE = 512
 DEFAULT_TCUBE_TILING_SIZE = 200
 
-# ====== DFX 硬编码表 (ops-transformer 仓库自有结构, 结构演进时同步更新) ======
+# ====== DFX 表 (ops-transformer 仓库自有结构, 结构演进时同步更新) ======
 
 # RCSTiling — mc2/common/op_kernel/mc2_tiling_struct.h
 # 16×u32 + 3×u64 + 9×u32 = 124B, 按 8 对齐 → 128B

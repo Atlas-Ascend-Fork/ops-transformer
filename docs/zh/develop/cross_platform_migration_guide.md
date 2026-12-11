@@ -71,7 +71,7 @@
 > - 总算力 = Cube + Vector：910B2 BF16/FP16 约376T（353T+22T）；Ascend950PR Server档 486T（432T+54T），详见《昇腾950 NPU架构白皮书》表3-1。
 > - Ascend950PR PCIE档：Cube 28核/Vector 56核、Memory 112GB @ 1.4TB/s、Cube BF16 378T、FP8族 756T、MXFP4 1513T、Vector 47T；Ascend950DT：Cube 36/32/28核三档、Memory 144/96GB @ 4TB/s，详见白皮书表3-1。
 > - INT8/TF32算力在白皮书表3-1中单独列出，此处未展开；本表算力均为纯Cube口径。
-> - 上表为典型SKU示例；算子代码中核数与Buffer容量应通过 `PlatformAscendC` 接口（`GetCoreNumAic`/`GetCoreNumAiv`/`GetCoreMemSize`）运行时获取，避免硬编码。
+> - 上表为典型SKU示例；算子代码中核数与Buffer容量应通过 `PlatformAscendC` 接口（`GetCoreNumAic`/`GetCoreNumAiv`/`GetCoreMemSize`）运行时获取。
 
 ## 二、硬件能力变更引入适配点
 

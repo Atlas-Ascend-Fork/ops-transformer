@@ -303,7 +303,7 @@ __aicore__ inline void AllGatherMxMatmulUrmaImpl<AType, BType, CType>::AllGather
     //   data 槽回绕复用（bufferCount_ 归一化后），scale 槽恒全量（commTurn_）。
     //   每 slot = (rankSize-1) 个 remote tile 段，与 comm 层 DoCommit 的槽内布局一致。
 
-    // 预触发 HEAD：本 rank 数据不经通信，flagId=0 硬编码，不走 BufferChannel。
+    // 预触发 HEAD：本 rank 数据不经通信，flagId=0，不走 BufferChannel。
     CrossCoreSetFlag<0x2, PIPE_MTE3>(0);
 
     opStateDump_.DoDump(DUMP_FIELD_STEP, POS_COMM_BEFORE, static_cast<uint8_t>(Utils::RT_PHASE_COMM_COMMIT));

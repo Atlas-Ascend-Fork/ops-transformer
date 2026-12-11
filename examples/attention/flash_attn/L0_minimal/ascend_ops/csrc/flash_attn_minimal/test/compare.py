@@ -146,7 +146,6 @@ def print_log(data=None, level="INFO"):
 def cal_relative_diff_np(real_data, expect_data, diff_thd):
     a = np.abs(np.subtract(real_data, expect_data))
     b1 = np.maximum(np.abs(real_data), (np.abs(expect_data)))
-    #  修改人：d30034183
     if diff_thd == 0.0001:
         temp1 = 126
         temp2 = 0.000001
@@ -163,7 +162,6 @@ def cal_relative_diff_np(real_data, expect_data, diff_thd):
 def cal_relative_diff_np_high(real_data, expect_data, diff_thd):
     a = np.abs(np.subtract(real_data, expect_data))
     b1 = np.maximum(np.abs(real_data), (np.abs(expect_data)))
-    #  修改人：d30034183
     if diff_thd == 0.0001:
         temp1 = 126
         temp2 = 0.000001
