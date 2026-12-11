@@ -192,7 +192,7 @@ __simd_vf__ inline void QfmlaSoftmax256(__ubuf__ INPUT_T* pOutUb, __ubuf__ float
         Max(vreg_rowMax, vreg_score0, vreg_score1, pregAll);
         Max(vreg_tmp, vreg_score2, vreg_score3, pregAll);
         Max(vreg_rowMax, vreg_rowMax, vreg_tmp, pregAll);
-        Reduce<ReduceType::MAX, float, float, MaskMergeMode::ZEROING>(vreg_rowMax, vreg_rowMax, pregAll);
+        Reduce<AscendC::Reg::ReduceType::MAX, float, float, MaskMergeMode::ZEROING>(vreg_rowMax, vreg_rowMax, pregAll);
         StoreUnAlign<float, PostLiteral::POST_MODE_UPDATE>(rowMaxWriteUb, vreg_rowMax, rowMaxUnalign, 1);
     }
     StoreUnAlignPost<float, PostLiteral::POST_MODE_UPDATE>(rowMaxWriteUb, rowMaxUnalign, 0);
@@ -218,7 +218,7 @@ __simd_vf__ inline void QfmlaSoftmax256(__ubuf__ INPUT_T* pOutUb, __ubuf__ float
         Add(vreg_rowSum, vreg_exp0, vreg_exp1, pregAll);
         Add(vreg_tmp, vreg_exp2, vreg_exp3, pregAll);
         Add(vreg_rowSum, vreg_rowSum, vreg_tmp, pregAll);
-        Reduce<ReduceType::SUM, float, float, MaskMergeMode::ZEROING>(vreg_rowSum, vreg_rowSum, pregAll);
+        Reduce<AscendC::Reg::ReduceType::SUM, float, float, MaskMergeMode::ZEROING>(vreg_rowSum, vreg_rowSum, pregAll);
         StoreUnAlign<float, PostLiteral::POST_MODE_UPDATE>(rowSumWriteUb, vreg_rowSum, rowSumUnalign, 1);
         Muls(vreg_exp0, vreg_exp0, P_SCALE, pregAll);
         Muls(vreg_exp1, vreg_exp1, P_SCALE, pregAll);
