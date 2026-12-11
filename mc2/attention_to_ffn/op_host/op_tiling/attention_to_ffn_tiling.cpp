@@ -26,7 +26,6 @@
 #include <cstdint>
 #include <string>
 
-#include "mc2_log.h"
 #include "op_host/op_tiling/mc2_tiling_utils.h"
 #include "register/tilingdata_base.h"
 #include "tiling/tiling_api.h"
