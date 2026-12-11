@@ -25,7 +25,7 @@
 
 **NOTE**: When using this API, ensure that the driver firmware package and the CANN package are both of the matching 8.0.RC2 version or a matching later version. Otherwise, errors such as BUS ERROR will occur.
 
-## Function
+## Description
 
 - **Description**: Performs MatMul computation on the quantized inputs x1 and x2, then performs Dequant computation, then performs an Add operation with x3, and finally performs an AllReduce computation. Supports per-tensor and per-channel quantization modes.
 - **Formula**:
@@ -34,7 +34,7 @@
   output= AllReduce(dequantScale*(x1_{int8}@x2_{int8} + bias_{int32}) + x3)
   $$
 
-## Function Prototype
+## Prototype
 
 Each operator is split into a [two-phase API](../../../docs/en/context/two_phase_api.md). Call the `aclnnQuantMatmulAllReduceGetWorkspaceSize` API first to obtain the workspace size required for computation and the executor that contains the operator computation process, and then call the `aclnnQuantMatmulAllReduce` API to perform computation.
 
@@ -311,7 +311,7 @@ aclnnStatus aclnnQuantMatmulAllReduce(
   - <term>Atlas A2 products</term>: `aclnnQuantMatmulAllReduce` defaults to a non-deterministic implementation. Deterministic computation can be enabled by setting the `HCCL_DETERMINISTIC` environment variable to true.
   <!-- end id9 -->
   <!-- npu="950" id10 -->
-  - Ascend 950PR&950DT products: `aclnnQuantMatmulAllReduce` defaults to a deterministic implementation.
+  - <term>Ascend 950PR&950DT products</term>: `aclnnQuantMatmulAllReduce` defaults to a deterministic implementation.
   <!-- end id10 -->
 
 - MC2 is disabled for incremental use cases and enabled for full use cases.
@@ -336,7 +336,7 @@ aclnnStatus aclnnQuantMatmulAllReduce(
 - Null tensor support:
   - Empty tensors are not supported.
 
-## Example
+## Examples
 
 The following sample code is for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
@@ -345,7 +345,7 @@ NOTE: The sample code calls some APIs of the HCCL collective communication libra
 <!-- npu="950,910b" id14 -->
 - <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>:
 
-    ```Cpp
+    ```cpp
     #include <iostream>
     #include <vector>
     #include <thread>
@@ -396,17 +396,21 @@ NOTE: The sample code calls some APIs of the HCCL collective communication libra
     template<typename T>
     int CreateWeightNzAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &shape, void **deviceAddr,
                                 aclDataType dataType, aclTensor **tensor, Args &args) {
-        auto size = GetShapeSize(shape) * sizeof(T);
-        const aclIntArray *mat2Size = aclCreateIntArray(shape.data(), shape.size());
-        auto ret = aclnnCalculateMatmulWeightSizeV2(mat2Size, ACL_INT8, &size);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnCalculateMatmulWeightSizeV2 failed. ERROR: %d\n", ret); return    ret);
+        uint64_t nzElements = 0;
+        auto *mat2Size = aclCreateIntArray(shape.data(), shape.size());
+        CHECK_RET(mat2Size != nullptr, LOG_PRINT("aclCreateIntArray failed.\n"); return -1);
+        auto ret = aclnnCalculateMatmulWeightSizeV2(mat2Size, dataType, &nzElements);
+        aclDestroyIntArray(mat2Size);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnCalculateMatmulWeightSizeV2 failed. ERROR: %d\n", ret); return ret);
 
-        // Call aclrtMalloc to allocate device memory.
-        ret = aclrtMalloc(deviceAddr, size, ACL_MEM_MALLOC_HUGE_FIRST);
+        // Allocate enough device memory for the converted NZ weights.
+        const auto nzBytes = nzElements * sizeof(T);
+        ret = aclrtMalloc(deviceAddr, nzBytes, ACL_MEM_MALLOC_HUGE_FIRST);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed. ERROR: %d\n", ret); return ret);
 
-        // Call aclrtMemcpy to copy data from the host to the device memory.
-        ret = aclrtMemcpy(*deviceAddr, size, hostData.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
+        // Copy only the original weights, which are still in ND format on the host.
+        const auto ndBytes = hostData.size() * sizeof(T);
+        ret = aclrtMemcpy(*deviceAddr, nzBytes, hostData.data(), ndBytes, ACL_MEMCPY_HOST_TO_DEVICE);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", ret); return ret);
 
         // Calculate the strides of a contiguous tensor.

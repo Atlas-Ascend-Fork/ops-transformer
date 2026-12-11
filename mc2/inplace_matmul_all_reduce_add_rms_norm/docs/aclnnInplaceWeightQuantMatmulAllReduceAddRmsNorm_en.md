@@ -27,7 +27,7 @@
 
 **NOTE**: When using this API, ensure that the driver firmware package and the CANN package are both of the matching 8.0.RC2 version or a matching later version. Otherwise, errors such as BUS ERROR will occur.
 
-## Function
+## Description
 
 - **Description**: Performs the in-place mm + all_reduce + add + rms_norm computation.
 - **Formula**:
@@ -44,7 +44,7 @@
   normOut = \frac{y}{RMS(y)} * gamma, RMS(y) = \sqrt{\frac{1}{d} \sum_{i=1}^{d} y_{i}^{2} + epsilon}
   $$
 
-## Function Prototype
+## Prototype
 
 - aclnnWeightQuantMatmulAllReduceAddRmsNorm and aclnnInplaceWeightQuantMatmulAllReduceAddRmsNorm implement the same function. The differences in usage are as follows. Select the appropriate operator based on your actual scenario.
 
@@ -108,8 +108,8 @@ aclnnStatus aclnnInplaceWeightQuantMatmulAllReduceAddRmsNorm(
       <tbody>
         <tr>
           <td>x1</td>
-          <td>Input/Output</td>
-          <td>Left matrix of the MatMul computation, which is x1 in the formula. It is also the output, which is y in the formula.</td>
+          <td>Input</td>
+          <td>Left matrix of the MatMul computation, which is x1 in the formula.</td>
           <td><ul><li>Empty tensors are supported.</li><li>The current version supports only 2D or 3D input.</li></ul></td>
           <td>BFLOAT16, FLOAT16</td>
           <td>ND</td>
@@ -158,8 +158,8 @@ aclnnStatus aclnnInplaceWeightQuantMatmulAllReduceAddRmsNorm(
         </tr>
         <tr>
           <td>residual</td>
-          <td>Input</td>
-          <td>Residual input of the AddRmsNorm fused operator, that is, residual in the formula.</td>
+          <td>Input/Output</td>
+          <td>Residual input of the fused AddRmsNorm operator. After computation, it stores the result y from the formula in place.</td>
           <td>The current version supports only 3D input.</td>
           <td>FLOAT16, BFLOAT16</td>
           <td>ND</td>
@@ -240,10 +240,10 @@ aclnnStatus aclnnInplaceWeightQuantMatmulAllReduceAddRmsNorm(
           <td>normOut</td>
           <td>Output</td>
           <td>Result of mm + all_reduce + add + rms_norm, that is, normOut in the formula.</td>
-          <td><ul><li>Empty tensors are not supported.</li><li>The data type is consistent with the residual input.</li></ul></td>
+          <td><ul><li>Empty tensors are not supported.</li><li>The shape and data type match those of residual.</li></ul></td>
           <td>FLOAT16, BFLOAT16</td>
           <td>ND</td>
-          <td>2</td>
+          <td>3</td>
           <td>√</td>
         </tr>
         <tr>
@@ -353,8 +353,8 @@ aclnnStatus aclnnInplaceWeightQuantMatmulAllReduceAddRmsNorm(
 - The input x1 can be two-dimensional or three-dimensional, with its shape being (b, s, k) or (s, k). x2 must be two-dimensional, with its shape being (k, n). The axes must meet the input requirements of the mm operator, with the k axes being equal. The range of b\*s and s is [1, 2147483647], and the range of k and n is [1, 65535]. If bias is not null, bias is one-dimensional with its shape being (n).
 - The input residual must be three-dimensional with shape (b, s, n). When x1 is two-dimensional, (b*s) of residual equals s of x1. The input gamma must be one-dimensional with shape (n).
 - antiquantScale has shape (1) in the per-tensor scenario, shape (1,n)/(n) in the per-channel scenario, and shape (ceil(k,antiquantGroupSize),n) in the per-group scenario. If antiquantOffset is not null, its shape is the same as that of antiquantScale.
-- The output y and normOut have the same dimension and data type as residual. If bias is not null, its shape size equals the size of the last dimension of normOut.
-- The data type of x2 must be int8 or int4. The data types of x1, bias, residual, gamma, y, and normOut as computation inputs must be consistent.
+- The operator writes the addition result y to residual in place. The output normOut has the same shape and data type as residual. If bias is not null, its size equals the size of the last dimension of normOut.
+- The data type of x2 must be int8 or int4. The data types of x1, bias (if not null), residual, gamma, and normOut must match.
 - Only the transposed/non-transposed scenarios of the x2 matrix are supported. The x1 matrix supports the non-transposed scenario.
 - The antiquantGroupSize value falls within the range [32, min(k-1, INT_MAX)] and is a multiple of 32.
 - Supports 1, 2, 4, or 8 cards, and only supports HCCS all-mesh networking.
@@ -365,7 +365,7 @@ aclnnStatus aclnnInplaceWeightQuantMatmulAllReduceAddRmsNorm(
 
 <!-- end id7 -->
 
-## Example
+## Examples
 
 The following sample code is for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
@@ -443,7 +443,6 @@ int launchOneThreadweightQuantmatmulAllReduceAddRmsNorm(Args &args) {
     std::vector<int64_t> antiquantOffsetShape = {128};
     std::vector<int64_t> residualShape = {1, 32, 128};
     std::vector<int64_t> gammaShape = {128};
-    std::vector<int64_t> yShape = {1, 32, 128};
     std::vector<int64_t> normOutShape = {1, 32, 128};
     void *x1DeviceAddr = nullptr;
     void *x2DeviceAddr = nullptr;
@@ -452,7 +451,6 @@ int launchOneThreadweightQuantmatmulAllReduceAddRmsNorm(Args &args) {
     void *antiquantOffsetDeviceAddr = nullptr;
     void *residualDeviceAddr = nullptr;
     void *gammaDeviceAddr = nullptr;
-    void *yDeviceAddr = nullptr;
     void *normOutDeviceAddr = nullptr;
     aclTensor *x1 = nullptr;
     aclTensor *x2 = nullptr;
@@ -461,7 +459,6 @@ int launchOneThreadweightQuantmatmulAllReduceAddRmsNorm(Args &args) {
     aclTensor *antiquantOffset = nullptr;
     aclTensor *residual = nullptr;
     aclTensor *gamma = nullptr;
-    aclTensor *y = nullptr;
     aclTensor *normOut = nullptr;
 
     int64_t commTurn = 0;
@@ -479,7 +476,6 @@ int launchOneThreadweightQuantmatmulAllReduceAddRmsNorm(Args &args) {
     long long antiquantOffsetShapeSize = GetShapeSize(antiquantOffsetShape);
     long long residualShapeSize = GetShapeSize(residualShape);
     long long gammaShapeSize = GetShapeSize(gammaShape);
-    long long yShapeSize = GetShapeSize(yShape);
     long long normOutShapeSize = GetShapeSize(normOutShape);
     std::vector<int16_t> x1HostData(x1ShapeSize, 1);
     std::vector<int8_t> x2HostData(x2ShapeSize, 1);
@@ -488,7 +484,6 @@ int launchOneThreadweightQuantmatmulAllReduceAddRmsNorm(Args &args) {
     std::vector<int16_t> antiquantOffsetHostData(antiquantOffsetShapeSize, 1);
     std::vector<int16_t> residualHostData(residualShapeSize, 1);
     std::vector<int16_t> gammaHostData(gammaShapeSize, 1);
-    std::vector<int16_t> yHostData(yShapeSize, 0);
     std::vector<int16_t> normOutHostData(normOutShapeSize, 0);
     // Create a tensor.
     ret = CreateAclTensor(x1HostData, x1Shape, &x1DeviceAddr, aclDataType::ACL_FLOAT16, &x1);
@@ -507,8 +502,6 @@ int launchOneThreadweightQuantmatmulAllReduceAddRmsNorm(Args &args) {
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(gammaHostData, gammaShape, &gammaDeviceAddr, aclDataType::ACL_FLOAT16, &gamma);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    ret = CreateAclTensor(yHostData, yShape, &yDeviceAddr, aclDataType::ACL_FLOAT16, &y);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(normOutHostData, normOutShape, &normOutDeviceAddr, aclDataType::ACL_FLOAT16, &normOut);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
@@ -519,7 +512,7 @@ int launchOneThreadweightQuantmatmulAllReduceAddRmsNorm(Args &args) {
                                                         "sum", commTurn, streamMode, antiquantGroupSize, normOut,
                                                         &workspaceSize, &executor);
     CHECK_RET(ret == ACL_SUCCESS,
-            LOG_PRINT("aclnnWeightQuantMatmulAllReduceAddRmsNormGetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
+            LOG_PRINT("aclnnInplaceWeightQuantMatmulAllReduceAddRmsNormGetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
     // Allocate device memory based on the workspaceSize calculated by the first-phase API.
     if (workspaceSize > 0) {
         ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
@@ -527,11 +520,11 @@ int launchOneThreadweightQuantmatmulAllReduceAddRmsNorm(Args &args) {
     }
     // Call the second-phase API.
     ret = aclnnInplaceWeightQuantMatmulAllReduceAddRmsNorm(workspaceAddr, workspaceSize, executor, args.stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnWeightQuantMatmulAllReduceAddRmsNorm failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnInplaceWeightQuantMatmulAllReduceAddRmsNorm failed. ERROR: %d\n", ret); return ret);
     // (Boilerplate) Synchronously wait for the task to complete.
     ret = aclrtSynchronizeStreamWithTimeout(args.stream, 10000);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
-    LOG_PRINT("device%d aclnnWeightQuantMatmulAllReduceAddRmsNorm execute success \n", args.rankId);
+    LOG_PRINT("device%d aclnnInplaceWeightQuantMatmulAllReduceAddRmsNorm execute success \n", args.rankId);
     // Release device resources. Modify it according to the specific API definition.
 
     if (x1 != nullptr) {
@@ -554,9 +547,6 @@ int launchOneThreadweightQuantmatmulAllReduceAddRmsNorm(Args &args) {
     }
     if (gamma != nullptr) {
         aclDestroyTensor(gamma);
-    }
-    if (y != nullptr) {
-        aclDestroyTensor(y);
     }
     if (normOut != nullptr) {
         aclDestroyTensor(normOut);
@@ -581,9 +571,6 @@ int launchOneThreadweightQuantmatmulAllReduceAddRmsNorm(Args &args) {
     }
     if (gammaDeviceAddr != nullptr) {
         aclrtFree(gammaDeviceAddr);
-    }
-    if (yDeviceAddr != nullptr) {
-        aclrtFree(yDeviceAddr);
     }
     if (normOutDeviceAddr != nullptr) {
         aclrtFree(normOutDeviceAddr);

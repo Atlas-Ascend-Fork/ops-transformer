@@ -25,7 +25,7 @@
 
 **NOTE**: When using this API, ensure that the driver firmware package and the CANN package are both of the matching 8.0.RC2 version or a matching later version. Otherwise, errors such as BUS ERROR will occur.
 
-## Function
+## Description
 
 - **Description**: The `aclnnQuantMatmulAllReduceV2` API extends the functions of the `aclnnQuantMatmulAllReduce` API and adds support for the pertoken quantization mode. `aclnnQuantMatmulAllReduceV2` supports the pertensor, perchannel, and pertoken [quantization modes](../../../docs/en/context/quant_mode_introduction.md).
 
@@ -45,7 +45,7 @@
         output= AllReduce(dequantScale * pertokenScaleOptional * (x1_{int8}@x2_{int8} + biasOptional_{int32}) + x3Optional)
         $$
 
-## Function Prototype
+## Prototype
 
 Each operator uses a [two-phase API](../../../docs/en/context/two_phase_api.md). Call `aclnnQuantMatmulAllReduceV2GetWorkspaceSize` to obtain the workspace size required for the computation and the executor containing the computation process of the operator, and then call `aclnnQuantMatmulAllReduceV2` to execute the computation.
 
@@ -114,10 +114,10 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
           <td>x2</td>
           <td>Input</td>
           <td>Right matrix of the MatMul computation, that is, x2 in the formula.</td>
-          <td><ul><li>The current version supports only 2D inputs.</li><li>Transposed and non-transposed use cases are supported.</li><li>In ND format, non-contiguous tensors with the last two axes transposed are supported; other non-contiguous tensors are not supported.</li></ul></td>
+          <td><ul><li>Transposed and non-transposed use cases are supported.</li><li>In ND format, non-contiguous tensors with the last two axes transposed are supported; other non-contiguous tensors are not supported.</li></ul></td>
           <td>INT8</td>
-          <td>ND, FRACTAL_NZ</td>
-          <td>2</td>
+          <td>ND. <term>Atlas A2 products</term> also support FRACTAL_NZ.</td>
+          <td>The logical shape is 2D. ND has a 2D storage shape. On <term>Atlas A2 products</term>, FRACTAL_NZ has a 4D storage shape.</td>
           <td>×</td>
         </tr>
         <tr>
@@ -236,7 +236,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
     <!-- npu="910b" id7 -->
     - <term>Atlas A2 products</term>:
 
-        - The data format of input x2 supports ND (only two-dimensional input is supported in the current version) and `FRACTAL_NZ` format (only four-dimensional input is supported in the current version). When the data format of x2 is `FRACTAL_NZ`, use `aclnnCalculateMatmulWeightSizeV2` and `aclnnTransMatmulWeight` to complete the conversion from ND data format to NZ data format. Non-contiguous tensors only support the transpose scenario.
+        - Input x2 supports ND (2D storage shape) and `FRACTAL_NZ` (4D storage shape). When x2 uses `FRACTAL_NZ`, use `aclnnCalculateMatmulWeightSizeV2` and `aclnnTransMatmulWeight` to convert the weight from ND to NZ. Non-contiguous tensors are supported only when transposed.
 
     <!-- end id7 -->
     <!-- npu="950" id8 -->
@@ -333,11 +333,11 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
   - <term>Atlas A2 products</term>: `aclnnQuantMatmulAllReduceV2` defaults to a non-deterministic implementation. Deterministic computation can be enabled by setting the `HCCL_DETERMINISTIC` environment variable to true.
   <!-- end id9 -->
   <!-- npu="950" id10 -->
-  - Ascend 950PR&950DT products: `aclnnQuantMatmulAllReduceV2` defaults to a deterministic implementation.
+  - <term>Ascend 950PR&950DT products</term>: `aclnnQuantMatmulAllReduceV2` defaults to a deterministic implementation.
   <!-- end id10 -->
 
 - MC2 is disabled in incremental use cases and enabled in full use cases.
-- The input x1 can be two-dimensional or three-dimensional and must be a non-empty tensor, with its shape being (b, s, k) or (m, k). x2 must be two-dimensional and a non-empty tensor. Its shape is (k, n), and the k axis must satisfy the input requirements of the mm operator, meaning the k axes must be equal.
+- The input x1 can be two-dimensional or three-dimensional and must be a non-empty tensor, with its shape being (b, s, k) or (m, k). x2 must be a non-empty tensor with a logical shape of (k, n). Its k dimension must match the k dimension of x1 and meet the input requirements of the mm operator.
 - The size of m must not exceed 2147483647. The last dimension size of x1 and x2 must not exceed 65535. The last dimension of x1 refers to k, and the last dimension of x2 refers to k when transposed or n when not transposed.
 - If bias is non-empty, its shape is (n). If x3 is non-empty, its shape must be the same as that of output.
 - When the shape of input x1 is (b, s, k), the shape of output is (b, s, n). When the shape of input x1 is (m, k), the shape of output is (m, n).
@@ -361,7 +361,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
 - Null tensor support:
   - Empty tensors are not supported.
 
-## Example
+## Examples
 
 The following sample code is for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
@@ -370,7 +370,7 @@ Note: The sample code calls some HCCL collective communication library APIs: Hcc
 <!-- npu="950,910b" id14 -->
 - <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>:
 
-    ```Cpp
+    ```cpp
     #include <iostream>
     #include <vector>
     #include <thread>

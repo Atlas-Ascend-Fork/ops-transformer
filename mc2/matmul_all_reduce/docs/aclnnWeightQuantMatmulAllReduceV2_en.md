@@ -25,7 +25,7 @@
 
 **NOTE**: When using this API, ensure that the driver firmware package and the CANN package are both of the matching 8.0.RC2 version or a matching later version. Otherwise, errors such as BUS ERROR will occur.
 
-## Function
+## Description
 
 - **Description**: Performs pseudo-quantization on the input x2, and then completes Matmul and AllReduce computation. This API is compatible with the functions supported by `aclnnWeightQuantMatmulAllReduce` and adds the communication engine parameter commMode, allowing you to select a communication engine.
 
@@ -35,7 +35,7 @@
   output = AllReduce(x1 @ ((x2 + antiquantOffset) * antiquantScale) + bias + x3)
   $$
 
-## Function Prototype
+## Prototype
 
 Each operator provides a [two-phase API](../../../docs/en/context/two_phase_api.md). Call `aclnnWeightQuantMatmulAllReduceV2GetWorkspaceSize` first to obtain the workspace size required for the computation and the executor that contains the operator computation process, and then call `aclnnWeightQuantMatmulAllReduceV2` to execute the computation.
 
@@ -105,10 +105,10 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
           <td>x2</td>
           <td>Input</td>
           <td>The right matrix for MatMul, which is x2 in the calculation formula.</td>
-          <td><ul><li>The current version supports only two-dimensional input.</li><li>Supports transpose/non-transpose use cases.</li><li>In ND format, supports non-contiguous tensors with the last two axes transposed; other non-contiguous tensors are not supported.</li></ul></td>
+          <td><ul><li>Supports transpose/non-transpose use cases.</li><li>In ND format, supports non-contiguous tensors with the last two axes transposed; other non-contiguous tensors are not supported.</li></ul></td>
           <td>See <a href="#constraints">Constraints</a>.</td>
-          <td>ND, FRACTAL_NZ</td>
-          <td>2</td>
+          <td>ND and FRACTAL_NZ. See <a href="#constraints">Constraints</a> for the formats each product supports.</td>
+          <td>The logical shape is 2D. ND has a 2D storage shape. On <term>Atlas A2 products</term>, FRACTAL_NZ has a 4D storage shape.</td>
           <td>×</td>
         </tr>
         <tr>
@@ -344,12 +344,12 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
   - <term>Atlas A2 products</term>: `aclnnWeightQuantMatmulAllReduceV2` defaults to a non-deterministic implementation. Set the `HCCL_DETERMINISTIC` environment variable to true to enable deterministic computation
   <!-- end id9 -->
   <!-- npu="950" id10 -->
-  - Ascend 950PR&950DT products: `aclnnWeightQuantMatmulAllReduceV2` defaults to a deterministic implementation.
+  - <term>Ascend 950PR&950DT products</term>: `aclnnWeightQuantMatmulAllReduceV2` defaults to a deterministic implementation.
   <!-- end id10 -->
 
 - MC2 is disabled in incremental scenarios and enabled in full scenarios.
 - The input x1 can be two-dimensional or three-dimensional, with a shape of (b, s, k) or (m, k).
-- x2 must be two-dimensional. Its shape is (k, n), where the k-axis meets the input requirements of the mm operator, the k-axes are equal, m ranges from [1, 2147483647], and k and n range from [1, 65535].
+- x2 has a logical shape of (k, n). Its k dimension must match the k dimension of x1 and meet the input requirements of the mm operator. The range of m is [1, 2147483647]. The range of k and n is [1, 65535].
 - The passed x1, x2, antiquantScale, or output is not a null pointer.
 - When the shape of input x1 is (b, s, k), the shape of x3 (non-null scenario) and output is (b, s, n); when the shape of input x1 is (m, k), the shape of x3 (non-null scenario) and output is (m, n).
 - If bias is non-null, its shape size equals the size of the last dimension of output. The shape of antiquantScale is (1) in the pertensor scenario, (1, n)/(n) in the perchannel scenario, and (ceil(k, antiquantGroupSize), n) in the pergroup scenario. If antiquantOffset is non-null, its shape is the same as that of antiquantScale.
@@ -369,7 +369,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
 <!-- npu="910b" id13 -->
 - <term>Atlas A2 products</term>:
   - The general-purpose computation fused MC2 operators in a model support only the same communication domain.
-  - The data format of input x2 supports ND (only two-dimensional input is supported in the current version) and `FRACTAL_NZ` format (only four-dimensional input is supported in the current version). When the data format of x2 is `FRACTAL_NZ`, use aclnnCalculateMatmulWeightSizeV2 and aclnnTransMatmulWeight to convert the input from ND to NZ. Non-contiguous tensors support only the transpose scenario.
+  - Input x2 supports ND (2D storage shape) and `FRACTAL_NZ` (4D storage shape). When x2 uses `FRACTAL_NZ`, use aclnnCalculateMatmulWeightSizeV2 and aclnnTransMatmulWeight to convert the weight from ND to NZ. Non-contiguous tensors are supported only when transposed.
 <!-- end id13 -->
 <!-- npu="950" id14 -->
 - <term>Ascend 950PR&950DT products</term>:
@@ -495,7 +495,7 @@ The input and output support the following data type combinations:
     </tbody>
   </table>
 
-## Example
+## Examples
 
 The following is sample code for reference only. For details about compilation and execution, see Compile and Run Samples.
 
@@ -504,7 +504,7 @@ NOTE: This sample code calls some HCCL collective communication library APIs: Hc
 <!-- npu="950,910b" id16 -->
 - <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>:
 
-  ```Cpp
+  ```cpp
   #include <iostream>
   #include <vector>
   #include <thread>
@@ -563,7 +563,7 @@ NOTE: This sample code calls some HCCL collective communication library APIs: Hc
       aclrtContext context;
   };
 
-  int launchOneThreadweightQuantmatmulAllReduce(Args &args) {
+  int launchOneThreadWeightQuantmatmulAllReduce(Args &args) {
       int ret;
       ret = aclrtSetCurrentContext(args.context);
       CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetCurrentContext failed. ERROR: %d\n", ret); return ret);
@@ -739,7 +739,7 @@ NOTE: This sample code calls some HCCL collective communication library APIs: Hc
           args[rankId].stream = stream[rankId];
           args[rankId].context = context[rankId];
           threads[rankId].reset(
-                  new(std::nothrow) std::thread(&launchOneThreadweightQuantmatmulAllReduce, std::ref(args[rankId])));
+                  new(std::nothrow) std::thread(&launchOneThreadWeightQuantmatmulAllReduce, std::ref(args[rankId])));
       }
       for (uint32_t rankId = 0; rankId < ndev; rankId++) {
           threads[rankId]->join();
