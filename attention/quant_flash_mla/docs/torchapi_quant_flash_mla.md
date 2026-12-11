@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id7 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id7 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -36,13 +39,15 @@
 
   其中Q的量化参数`q_descale`数据类型为FLOAT32，shape取决于`layout_q`；K的量化参数`k_descale`为per-tensor静态量化，shape为(1,)，数据类型为FLOAT32。
 
-  Atlas A2系列产品/Atlas A3系列产品仅支持 **INT8全量化** 场景，量化形式与A5不同：
+  <!-- npu="A3,910b" id8 -->
+  <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>仅支持 **INT8全量化** 场景，量化形式与<term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>不同：
 
   - **Q**：per-token-head 动态量化，数据类型为 INT8（nope 维度 D=512）；
   - **K（KV cache）/V**：per-tensor 静态量化，数据类型为 INT8（nope 维度 D=512），K/V 共用 cache；
   - **Q_rope / K_rope**：rope与nope分离输入（`q_rope`/`k_rope` 必传），数据类型为 bfloat16，D=64；
   - **KV descale**：由 `k_descale` 承载（K/V 反量化 scale 统一），per-tensor 静态量化，shape 为 (1,)，数据类型为 FLOAT32；
   - **输出 attn_out**：数据类型为 bfloat16。
+  <!-- end id8 -->
 
   `quant_flash_mla_metadata`是`quant_flash_mla`的元数据生成接口，用于在主算子执行前生成metadata。metadata记录AICore/AIVCore的任务切分结果，主算子传入该metadata以优化调度。典型调用流程如下：
 
@@ -248,7 +253,11 @@ cann_ops_transformer.quant_flash_mla(
 - quant_flash_mla_metadata和quant_flash_mla的入参在调用时应该保持一致。由于算子分为两个接口分段调用，算子无法自行校验，正确性需要由客户自行保证。若接口传入参数不一致，会发生未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
 - 该接口仅支持Paged Attention（PA）场景，不传入block_table将被拦截。
 - 当 layout_q 不为 TND 且未传入 seqused_q 时，max_seqlen_q 必须等于 q 张量 shape 中 S 维的长度。
-- （Atlas A2系列产品/Atlas A3系列产品）约束：
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT系列产品</term>：量化形态、数据类型、layout取值、序列长度及block_size约束与<term>Ascend 950PR&950DT系列产品</term>一致。
+<!-- end id9 -->
+<!-- npu="A3,910b" id10 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>约束如下：
   - q/k_cache 数据类型必须为 INT8，q_rope/k_rope 必传且为 bfloat16，q_descale/k_descale 为 FLOAT32（KV descale 统一由 k_descale 承载）；
   - layout_q 仅支持 BSH/TND，layout_kv 仅支持 PA_NZ，layout_out 仅支持 BSH/TND；
   - q/k_cache 的 head_dim 为 512（nope），rope 维度为 64，通过 q_rope/k_rope 分离传入；
@@ -258,6 +267,7 @@ cann_ops_transformer.quant_flash_mla(
   - block_size 由 k_cache shape 推导，固定为 128（PA_NZ）；
   - 不支持 return_softmax_lse（必须为 False）；
   - cache_seqlens/cu_seqlens_q/seqused_q 仅支持 int32。
+<!-- end id10 -->
 
 ### 特性参数组
 
