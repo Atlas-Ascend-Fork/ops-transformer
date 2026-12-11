@@ -213,8 +213,8 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckS8S4ScaleShape() c
         CHECK_COND(scaleShape.GetDim(S8S4_WEIGHT_K_DIM) == 1, ACLNN_ERR_PARAM_INVALID,
                    "In op [%s], special S8S4 scale shape must be [E,1,N].", GetAclnnName());
         // WeightNz has already normalized packed INT32 NZ descriptors to INT4.
-        const int64_t kBlocks = k / S8S4_SPECIAL_NZ_K_BLOCK + (k % S8S4_SPECIAL_NZ_K_BLOCK != 0);
-        const int64_t nBlocks = n / S8S4_SPECIAL_NZ_N_BLOCK + (n % S8S4_SPECIAL_NZ_N_BLOCK != 0);
+        const int64_t kBlocks = k / S8S4_SPECIAL_NZ_K_BLOCK + (k % S8S4_SPECIAL_NZ_K_BLOCK != 0 ? 1L : 0L);
+        const int64_t nBlocks = n / S8S4_SPECIAL_NZ_N_BLOCK + (n % S8S4_SPECIAL_NZ_N_BLOCK != 0 ? 1L : 0L);
         const op::Shape expectedStorageShape{e, kBlocks, nBlocks, S8S4_SPECIAL_NZ_N_BLOCK, S8S4_SPECIAL_NZ_K_BLOCK};
         CHECK_COND(weight->GetStorageShape() == expectedStorageShape, ACLNN_ERR_PARAM_INVALID,
                    "In op [%s], special S8S4 weight storage shape must be [E,ceil(K/32),ceil(N/16),16,32].",

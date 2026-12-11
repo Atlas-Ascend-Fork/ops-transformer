@@ -136,6 +136,7 @@ void NormalizeEmptyReductionForInplaceAdd(const gert::TilingContext* context, co
     const int64_t m = xShape.GetDim(0);
     constexpr size_t Y_REF_RANK = 3;
     if (yShape.GetDimNum() != Y_REF_RANK || yShape.GetDim(0) != static_cast<int64_t>(groupNum) ||
+        // Index 2 is the N axis of the [groupNum, M, N] output shape.
         yShape.GetDim(1) != m || yShape.GetDim(2) != wShape.GetDim(1)) {
         return;
     }

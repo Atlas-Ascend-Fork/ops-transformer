@@ -404,6 +404,7 @@ static aclnnStatus CheckDtype(QGmmInPlaceAdd::QuantGroupedMatmulInplaceAddParams
 
 static bool HasEmptyOutputAxes(const aclTensor* y)
 {
+    // In [groupNum, M, N], index 1 is M and index 2 is N. Either extent can be 0 for an empty output.
     return y->GetViewShape().GetDim(1) == 0 || y->GetViewShape().GetDim(2) == 0;
 }
 

@@ -523,6 +523,7 @@ protected:
             if (op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510 &&
                 !op::IsPrivateFormat(weight->GetStorageFormat()) && IsFp8Dtype(weight->GetDataType()) &&
                 IsFp8Dtype(gmmDsqParams_.x->GetDataType()) && weightShape.GetDimNum() == MX_WEIGHT_DIM &&
+                // In the [E, K, N] weight view, index 1 is K and index 2 is N, which is 0 for this case.
                 weightShape.GetDim(1) == k && weightShape.GetDim(2) == 0 &&
                 (*gmmDsqParams_.weightScale)[0]->GetViewShape() == op::Shape{weightShape.GetDim(0),
                                                                              Ops::Base::CeilDiv(k, SWIGLU_SPLIT_SIZE),
