@@ -27,6 +27,7 @@ constexpr uint64_t TILING_KEY_ABA = 20010;
 constexpr uint64_t TILING_KEY_BA = 20011;
 constexpr int64_t HALF_INTERLEAVE_COEF = 2;
 constexpr int64_t QUARTER_MODE_COEF = 4;
+constexpr int64_t QUERY_INDEX = 0;
 
 class ApplyRotaryPosEmbTilingABAAndBA : public ApplyRotaryPosEmbRegbaseTilingBaseClass {
 public:
@@ -99,7 +100,10 @@ ge::graphStatus ApplyRotaryPosEmbTilingABAAndBA::SplitCore()
     auto blockFactorB1 = Ops::Base::CeilDiv(static_cast<uint64_t>(b_), aicoreParams_.numBlocks);
     auto blockNumB1 = Ops::Base::CeilDiv(static_cast<uint64_t>(b_), blockFactorB1);
     if (blockNumB1 == 0) {
-        OP_LOGE(context_->GetNodeName(), "blockNumB1 can't be 0.");
+        OP_LOGE(
+            context_->GetNodeName(),
+            "The block num %ld of the B axis is invalid, which should be greater than 0. B is %ld, core num is %ld.",
+            static_cast<int64_t>(blockNumB1), b_, static_cast<int64_t>(aicoreParams_.numBlocks));
         return ge::GRAPH_FAILED;
     }
     auto blockNumS1 = std::min(static_cast<uint64_t>(s_), aicoreParams_.numBlocks / blockNumB1);
@@ -110,7 +114,10 @@ ge::graphStatus ApplyRotaryPosEmbTilingABAAndBA::SplitCore()
     auto blockFactorS2 = Ops::Base::CeilDiv(static_cast<uint64_t>(s_), aicoreParams_.numBlocks);
     auto blockNumS2 = Ops::Base::CeilDiv(static_cast<uint64_t>(s_), blockFactorS2);
     if (blockNumS2 == 0) {
-        OP_LOGE(context_->GetNodeName(), "blockNumS2 can't be 0.");
+        OP_LOGE(
+            context_->GetNodeName(),
+            "The block num %ld of the S axis is invalid, which should be greater than 0. S is %ld, core num is %ld.",
+            static_cast<int64_t>(blockNumS2), s_, static_cast<int64_t>(aicoreParams_.numBlocks));
         return ge::GRAPH_FAILED;
     }
     auto blockNumB2 = std::min(static_cast<uint64_t>(b_), aicoreParams_.numBlocks / blockNumS2);
@@ -143,15 +150,22 @@ ge::graphStatus ApplyRotaryPosEmbTilingABAAndBA::ComputeUbFactor()
     // b1sd：4 * b * (n + 1) * s * dAlign
     int64_t dSize = Ops::Base::CeilAlign(d_ * GetSizeByDataType(dtype_) / dSplitCoef_, this->blockSize_) * dSplitCoef_;
     int64_t numOfDAvailable = Ops::Base::FloorDiv(static_cast<int64_t>(aicoreParams_.ubSize), UB_FACTOR * dSize);
-    OP_CHECK_IF(numOfDAvailable < ubFactorB_ + 1,
-                OP_LOGE(context_, "D is too big to load in ub, ubSize is %ld bytes, loading requires %ld bytes.",
-                        static_cast<int64_t>(aicoreParams_.ubSize), UB_FACTOR * dSize * (ubFactorB_ + 1)),
-                return ge::GRAPH_FAILED);
+    if (numOfDAvailable < ubFactorB_ + 1) {
+        std::string reasonMsg = "The D axis of input query is too large to load in UB: loading requires " +
+                                std::to_string(UB_FACTOR * dSize * (ubFactorB_ + 1)) + " bytes, but the UB size is " +
+                                std::to_string(aicoreParams_.ubSize) + " bytes";
+        std::string qShapeStr = Ops::Base::ToString(context_->GetInputShape(QUERY_INDEX)->GetStorageShape());
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "query", qShapeStr.c_str(), reasonMsg.c_str());
+        return ge::GRAPH_FAILED;
+    }
 
     ubFactorS_ = std::min(blockFactorS_, Ops::Base::FloorDiv(numOfDAvailable, ubFactorB_ + 1));
     ubFactorS_ = std::min(ubFactorS_, MAX_COPY_BLOCK_COUNT / dSplitCoef_);
     if (ubFactorS_ == 0) {
-        OP_LOGE(context_->GetNodeName(), "ubFactorS_ can't be 0.");
+        OP_LOGE(
+            context_->GetNodeName(),
+            "The UB factor %ld of the S axis is invalid, which should be greater than 0. S is %ld, core num is %ld.",
+            ubFactorS_, s_, static_cast<int64_t>(aicoreParams_.numBlocks));
         return ge::GRAPH_FAILED;
     }
     numOfDAvailable /= ubFactorS_;
@@ -163,7 +177,10 @@ ge::graphStatus ApplyRotaryPosEmbTilingABAAndBA::ComputeUbFactor()
         numOfDAvailable -= 1;
         ubFactorQN_ = std::min(std::max(qn_, kn_), numOfDAvailable);
         if (ubFactorQN_ == 0) {
-            OP_LOGE(context_->GetNodeName(), "ubFactorQN_ can't be 0.");
+            OP_LOGE(context_->GetNodeName(),
+                    "The UB factor %ld of the N axis of input query and key is invalid, which should be greater than "
+                    "0. QN is %ld, KN is %ld.",
+                    ubFactorQN_, qn_, kn_);
             return ge::GRAPH_FAILED;
         }
         ubFactorKN_ = ubFactorQN_;
@@ -210,7 +227,7 @@ void ApplyRotaryPosEmbTilingABAAndBA::SetTilingData()
     tilingData_.set_rotaryMode(static_cast<int64_t>(rotaryMode_));
     tilingData_.set_isPartialRope(isPartialRope_);
 
-    OP_LOGI(context_->GetNodeName(),
+    OP_LOGD(context_->GetNodeName(),
             "ApplyRotaryPosEmbTilingABAAndBA tiling data: B[%ld] CosB[%ld] S[%ld] D[%ld] QN[%ld] KN[%ld] "
             "blockNumB[%ld] blockFactorB[%ld] blockNumS[%ld] blockFactorS[%ld] ubLoopNumS[%ld] ubFactorS[%ld] "
             "ubTailFactorS[%ld] "

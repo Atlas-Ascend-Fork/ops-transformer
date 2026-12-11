@@ -22,6 +22,9 @@ constexpr int64_t MAX_COPY_BLOCK_COUNT = 4095;
 constexpr int64_t CONST_TWO = 2;
 constexpr int64_t CONST_FOUR = 4;
 constexpr int64_t DB_FLAG = 2;
+constexpr int64_t MIN_BASE_BLOCK_IN_UB = 2;
+constexpr int64_t QUERY_INDEX = 0;
+constexpr int64_t COS_INDEX = 2;
 constexpr int64_t TILING_KEY_AB = 20030;
 constexpr uint64_t ROPE_AB_TILING_PRIORITY = 10000;
 
@@ -60,7 +63,10 @@ ge::graphStatus ApplyRotaryPosEmbTilingAB::DoOpTiling()
 
     int64_t typeSize = ge::GetSizeByDataType(dtype_);
     if (dSplitCoef_ == 0) {
-        OP_LOGE(context_->GetNodeName(), "dSplitCoef_ can't be 0.");
+        OP_LOGE(context_->GetNodeName(),
+                "The split coefficient %ld of the D axis is invalid, which should be greater "
+                "than 0.",
+                dSplitCoef_);
         return ge::GRAPH_FAILED;
     }
     if (typeSize == 0) {
@@ -76,10 +82,26 @@ ge::graphStatus ApplyRotaryPosEmbTilingAB::DoOpTiling()
 
     int64_t total_n = qn_ + kn_;
     int64_t baseBufferSize = dAlign_ * typeSize;
+    if (baseBufferSize <= 0) {
+        OP_LOGE(context_->GetNodeName(),
+                "The buffer size %ld bytes of one D row is invalid, which should be greater than 0 bytes.",
+                baseBufferSize);
+        return ge::GRAPH_FAILED;
+    }
     int64_t qkUbSize = aicoreParams_.ubSize / CONST_TWO / DB_FLAG;
-    int64_t baseBlockInUb = Ops::Base::FloorAlign(qkUbSize, blockSize_) / baseBufferSize;
-    OP_CHECK_IF(baseBlockInUb < 2, OP_LOGE(context_->GetNodeName(), "ubSize can't load 8 d size, d = %ld.", d_),
-                return ge::GRAPH_FAILED);
+    int64_t availableUbSize = Ops::Base::FloorAlign(qkUbSize, blockSize_);
+    int64_t baseBlockInUb = availableUbSize / baseBufferSize;
+    if (baseBlockInUb < MIN_BASE_BLOCK_IN_UB) {
+        std::string reasonMsg = "The D axis of input cos is too large to load in UB: one D row occupies " +
+                                std::to_string(baseBufferSize) + " bytes, and at least " +
+                                std::to_string(MIN_BASE_BLOCK_IN_UB) + " rows should fit in the available UB size " +
+                                std::to_string(availableUbSize) + " bytes";
+        std::string shapeMsg = Ops::Base::ToString(context_->GetInputShape(QUERY_INDEX)->GetStorageShape()) + " and " +
+                               Ops::Base::ToString(context_->GetInputShape(COS_INDEX)->GetStorageShape());
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "query and cos", shapeMsg.c_str(),
+                                               reasonMsg.c_str());
+        return ge::GRAPH_FAILED;
+    }
     ubLoop_ = Ops::Base::CeilDiv(total_n, baseBlockInUb - 1);
     ubFactor_ = Ops::Base::CeilDiv(total_n, ubLoop_);
     ubFactor_ = std::min(ubFactor_, MAX_COPY_BLOCK_COUNT / dSplitCoef_);
@@ -115,15 +137,18 @@ ge::graphStatus ApplyRotaryPosEmbTilingAB::PostTiling()
     context_->SetTilingKey(GetTilingKey());
     context_->SetBlockDim(blockNum_);
     size_t* workspaces = context_->GetWorkspaceSizes(1);
+    OP_CHECK_NULL_WITH_CONTEXT(context_, workspaces);
     workspaces[0] = DEFAULT_WORKSPACE_SIZE;
-    tilingData_.SaveToBuffer(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity());
-    context_->GetRawTilingData()->SetDataSize(tilingData_.GetDataSize());
+    auto* rawTilingData = context_->GetRawTilingData();
+    OP_CHECK_NULL_WITH_CONTEXT(context_, rawTilingData);
+    tilingData_.SaveToBuffer(rawTilingData->GetData(), rawTilingData->GetCapacity());
+    rawTilingData->SetDataSize(tilingData_.GetDataSize());
 
-    OP_LOGI(context_->GetNodeName(),
-            "ApplyRotaryPosEmbAB tilingData is B: %ld, CosB: %ld, S: %ld, D: %ld, QN: %ld, KN: %ld, kAlign: %ld, "
+    OP_LOGD(context_->GetNodeName(),
+            "ApplyRotaryPosEmbAB tilingData is B: %ld, CosB: %ld, S: %ld, D: %ld, QN: %ld, KN: %ld, dAlign: %ld, "
             "dSplitCoef: %ld, BlockNum: %ld, BlockFactor: %ld, BlockTail: %ld, ubFactorBS: %ld, UBLoop: %ld, UBFactor: "
             "%ld, "
-            "UBTail: %ld, RotaryMode: %ld, TilingKey: %lu, isPartialRope: %ld.",
+            "UBTail: %ld, RotaryMode: %ld, TilingKey: %lu, isPartialRope: %d.",
             tilingData_.get_B(), tilingData_.get_CosB(), tilingData_.get_S(), tilingData_.get_D(), tilingData_.get_QN(),
             tilingData_.get_KN(), tilingData_.get_dAlign(), tilingData_.get_dSplitCoef(), tilingData_.get_blockNumBS(),
             tilingData_.get_blockFactorBS(), tilingData_.get_blockTailBS(), tilingData_.get_ubFactorBS(),

@@ -4,7 +4,7 @@
 
 删除ApplyRotaryPosEmb算子query/key输入前冗余的TensorMove节点（TensorMove为恒等拷贝），将其上游生产者直接连接到ApplyRotaryPosEmb输入，如下图所示。
 
-![](../../../docs/zh/figures/ApplyRotaryPosEmbTensorMoveFusionPass_1.png)
+![ApplyRotaryPosEmbTensorMoveFusionPass_1](../../../docs/zh/figures/ApplyRotaryPosEmbTensorMoveFusionPass_1.png)
 
 融合时TensorMove节点的输入/输出控制边会一并转移到ApplyRotaryPosEmb节点，保证执行时序不变；由于TensorMove是恒等拷贝，ApplyRotaryPosEmb的输入描述无需刷新。
 
