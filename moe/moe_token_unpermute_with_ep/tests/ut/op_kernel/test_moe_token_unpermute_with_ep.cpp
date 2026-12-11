@@ -67,6 +67,7 @@ TEST_F(moe_token_unpermute_with_ep_test, test_prob_none_bf16)
     string path(path_);
 
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->buffer_num = 1;
+    reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->topk_chunk_length = 0;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->hidden_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->tokens_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->top_k = 5;
@@ -109,6 +110,7 @@ TEST_F(moe_token_unpermute_with_ep_test, test_bf16)
     string path(path_);
 
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->buffer_num = 1;
+    reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->topk_chunk_length = 0;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->hidden_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->tokens_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->top_k = 5;
@@ -151,6 +153,7 @@ TEST_F(moe_token_unpermute_with_ep_test, test_prob_none_fp16)
     string path(path_);
 
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->buffer_num = 1;
+    reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->topk_chunk_length = 0;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->hidden_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->tokens_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->top_k = 5;
@@ -193,6 +196,7 @@ TEST_F(moe_token_unpermute_with_ep_test, test_fp16)
     string path(path_);
 
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->buffer_num = 1;
+    reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->topk_chunk_length = 0;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->hidden_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->tokens_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->top_k = 5;
@@ -233,6 +237,7 @@ TEST_F(moe_token_unpermute_with_ep_test, test_prob_none_fp32)
     string path(path_);
 
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->buffer_num = 1;
+    reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->topk_chunk_length = 0;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->hidden_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->tokens_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->top_k = 5;
@@ -274,6 +279,7 @@ TEST_F(moe_token_unpermute_with_ep_test, test_fp32)
     string path(path_);
 
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->buffer_num = 1;
+    reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->topk_chunk_length = 0;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->hidden_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->tokens_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->top_k = 5;
@@ -316,6 +322,7 @@ TEST_F(moe_token_unpermute_with_ep_test, test_mix_bf16_fp16)
     string path(path_);
 
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->buffer_num = 1;
+    reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->topk_chunk_length = 0;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->hidden_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->tokens_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->top_k = 5;
@@ -358,6 +365,7 @@ TEST_F(moe_token_unpermute_with_ep_test, test_mix_bf16_fp32)
     string path(path_);
 
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->buffer_num = 1;
+    reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->topk_chunk_length = 0;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->hidden_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->tokens_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->top_k = 5;
@@ -400,6 +408,7 @@ TEST_F(moe_token_unpermute_with_ep_test, test_mix_fp16_bf16)
     string path(path_);
 
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->buffer_num = 1;
+    reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->topk_chunk_length = 0;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->hidden_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->tokens_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->top_k = 5;
@@ -442,6 +451,7 @@ TEST_F(moe_token_unpermute_with_ep_test, test_mix_fp16_fp32)
     string path(path_);
 
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->buffer_num = 1;
+    reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->topk_chunk_length = 0;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->hidden_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->tokens_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->top_k = 5;
@@ -484,6 +494,7 @@ TEST_F(moe_token_unpermute_with_ep_test, test_mix_fp32_bf16)
     string path(path_);
 
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->buffer_num = 1;
+    reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->topk_chunk_length = 0;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->hidden_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->tokens_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->top_k = 5;
@@ -526,6 +537,7 @@ TEST_F(moe_token_unpermute_with_ep_test, test_mix_fp32_fp16)
     string path(path_);
 
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->buffer_num = 1;
+    reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->topk_chunk_length = 0;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->hidden_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->tokens_splited_length = 512;
     reinterpret_cast<MoeTokenUnpermuteWithEpTilingData*>(tiling)->top_k = 5;

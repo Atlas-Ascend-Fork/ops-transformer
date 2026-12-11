@@ -287,10 +287,22 @@ static inline void TilingToken(MoeTokenUnpermuteWithEpParam& param)
         param.tokenTiling.remain = 0;
         param.tokenTiling.num = 1;
     } else {
-        int64_t maxTokenSize = safeDiv(param.core.remainMemorySpace, (param.input.topK * unitTokenSpace));
-        param.tokenTiling.length = maxTokenSize;
-        param.tokenTiling.remain = safeMod(param.tokenPerCore.length, maxTokenSize);
-        param.tokenTiling.num = safeDiv(param.tokenPerCore.length, maxTokenSize);
+        int64_t unitIndicesSpace = param.input.topK * unitTokenSpace;
+        int64_t maxTokenSize = safeDiv(param.core.remainMemorySpace, unitIndicesSpace);
+        if (maxTokenSize > 0) {
+            param.tokenTiling.length = maxTokenSize;
+            param.tokenTiling.remain = safeMod(param.tokenPerCore.length, maxTokenSize);
+            param.tokenTiling.num = safeDiv(param.tokenPerCore.length, maxTokenSize);
+        } else {
+            // 单个token的topK个indices已无法整体放入UB(probs为空且topK很大)：
+            // 每次只处理1个输出token，并对topK按topkChunkLength分块搬入indices，
+            // 否则maxTokenSize为0会使kernel的Process空转、输出保持初始值。
+            int64_t chunk = safeDiv(param.core.remainMemorySpace, unitTokenSpace);
+            param.core.topkChunkLength = (chunk < 1) ? 1 : chunk;
+            param.tokenTiling.length = 1;
+            param.tokenTiling.remain = 0;
+            param.tokenTiling.num = param.tokenPerCore.length;
+        }
     }
 }
 /*
@@ -344,6 +356,7 @@ static inline void SetTilingData(gert::TilingContext* context, const MoeTokenUnp
     tilingData.set_tokens_splited_remain(param.tokenTiling.remain);
     tilingData.set_tokens_splited_num(param.tokenTiling.num);
     tilingData.set_buffer_num(param.core.bufferNum);
+    tilingData.set_topk_chunk_length(param.core.topkChunkLength);
     tilingData.SaveToBuffer(context->GetRawTilingData()->GetData(), context->GetRawTilingData()->GetCapacity());
     context->GetRawTilingData()->SetDataSize(tilingData.GetDataSize());
     context->SetBlockDim(param.core.usedCoreNum);
@@ -359,6 +372,7 @@ static inline void DebugPrint(const gert::TilingContext* context, const MoeToken
     OP_LOGD(nodeName, "remainMemorySpace: %ld", param.core.remainMemorySpace);
     OP_LOGD(nodeName, "tilingKey: %ld", param.core.tilingKey);
     OP_LOGD(nodeName, "bufferNum: %ld", param.core.bufferNum);
+    OP_LOGD(nodeName, "topkChunkLength: %ld", param.core.topkChunkLength);
 
     OP_LOGD(nodeName, "totalLength: %ld", param.input.totalLength);
     OP_LOGD(nodeName, "tokensNum: %ld", param.input.tokensNum);

@@ -42,6 +42,9 @@ struct CoreParam {
     int64_t remainMemorySpace = 0;
     int64_t bufferNum = 0;
     int64_t tilingKey = 0;
+    // topK单次搬入UB的indices个数；>0表示单个token的topK无法整体放入UB，
+    // 需要按该长度分块处理（仅probs为空且topK很大时出现）
+    int64_t topkChunkLength = 0;
 };
 
 struct InputParam {
@@ -95,6 +98,7 @@ TILING_DATA_FIELD_DEF(int64_t, tokens_splited_num);
 TILING_DATA_FIELD_DEF(int64_t, tokens_splited_remain);
 
 TILING_DATA_FIELD_DEF(int64_t, buffer_num);
+TILING_DATA_FIELD_DEF(int64_t, topk_chunk_length);
 END_TILING_DATA_DEF;
 
 REGISTER_TILING_DATA_CLASS(MoeTokenUnpermuteWithEp, MoeTokenUnpermuteWithEpTilingData)
