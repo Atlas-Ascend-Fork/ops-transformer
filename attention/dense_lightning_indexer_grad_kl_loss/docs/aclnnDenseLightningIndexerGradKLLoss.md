@@ -91,24 +91,53 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLossGetWorkspaceSize(
     const aclTensor     *key,
     const aclTensor     *queryIndex,
     const aclTensor     *keyIndex,
-    const aclTensor     *weights,
+    const aclTensor     *weight,
     const aclTensor     *softmaxMax,
     const aclTensor     *softmaxSum,
     const aclTensor     *softmaxMaxIndex,
     const aclTensor     *softmaxSumIndex,
-    const aclTensor     *queryRope,
-    const aclTensor     *keyRope,
-    const aclIntArray   *actualSeqLengthsQuery,
-    const aclIntArray   *actualSeqLengthsKey,
+    const aclTensor     *queryRopeOptional,
+    const aclTensor     *keyRopeOptional,
+    const aclIntArray   *actualSeqLengthsQueryOptional,
+    const aclIntArray   *actualSeqLengthsKeyOptional,
     double               scaleValue,
-    char                *layout,
+    char                *layoutOptional,
     int64_t              sparseMode,
     int64_t              preTokens,
     int64_t              nextTokens,
-    const aclTensor     *dQueryIndex,
-    const aclTensor     *dKeyIndex,
-    const aclTensor     *dWeights,
-    const aclTensor     *loss,
+    const aclTensor     *dQueryIndexOut,
+    const aclTensor     *dKeyIndexOut,
+    const aclTensor     *dWeightOut,
+    const aclTensor     *lossOut,
+    uint64_t            *workspaceSize,
+    aclOpExecutor       **executor)
+```
+
+
+```c++
+aclnnStatus aclnnDenseLightningIndexerGradKLLossTensorGetWorkspaceSize(
+    const aclTensor     *query,
+    const aclTensor     *key,
+    const aclTensor     *queryIndex,
+    const aclTensor     *keyIndex,
+    const aclTensor     *weight,
+    const aclTensor     *softmaxMax,
+    const aclTensor     *softmaxSum,
+    const aclTensor     *softmaxMaxIndex,
+    const aclTensor     *softmaxSumIndex,
+    const aclTensor     *queryRopeOptional,
+    const aclTensor     *keyRopeOptional,
+    const aclTensor     *actualSeqLengthsQueryOptional,
+    const aclTensor     *actualSeqLengthsKeyOptional,
+    double               scaleValue,
+    char                *layoutOptional,
+    int64_t              sparseMode,
+    int64_t              preTokens,
+    int64_t              nextTokens,
+    const aclTensor     *dQueryIndexOut,
+    const aclTensor     *dKeyIndexOut,
+    const aclTensor     *dWeightOut,
+    const aclTensor     *lossOut,
     uint64_t            *workspaceSize,
     aclOpExecutor       **executor)
 ```
@@ -195,7 +224,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>×</td>
       </tr>
       <tr>
-       <td>weights（aclTensor*）</td>
+       <td>weight（aclTensor*）</td>
        <td>输入</td>
        <td>权重</td>
        <td><ul><li>B: 支持泛化且与query的B保持一致。</li><li>S1: 支持泛化且与query的S1保持一致。</li><li>Nidx1: 64、32、16、8。</li><li>T1: 多个Batch的S1累加。</li></ul></td>
@@ -245,7 +274,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>√</td>
       </tr>
       <tr>
-       <td>queryRope（aclTensor*）</td>
+       <td>queryRopeOptional（aclTensor*）</td>
        <td>输入</td>
        <td>MLA RoPE部分：Query位置编码的输出。</td>
        <td><ul><li>与query的layout维度保持一致。</li><li>B: 支持泛化且与query的B保持一致。</li><li>S1: 支持泛化且与query的S1保持一致。</li><li>N1: 128、64、32。</li><li>Dr: 64。</li><li>T1: 多个Batch的S1累加。</li></ul>
@@ -256,7 +285,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>√</td>
       </tr>
       <tr>
-       <td>keyRope（aclTensor*）</td>
+       <td>keyRopeOptional（aclTensor*）</td>
        <td>输入</td>
        <td>MLA RoPE部分：Key位置编码的输出</td>
        <td><ul><li>与key的layout维度保持一致。</li><li>B: 支持泛化且与query的B保持一致。</li><li>S2: 支持泛化且与key的S2保持一致。</li><li>N2: 等于N1。</li><li>Dr: 64。</li><li>T2: 多个Batch的S2累加。</li></ul></td>
@@ -266,7 +295,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>√</td>
       </tr>
       <tr>
-       <td>actualSeqLengthsQuery（aclIntArray*）</td>
+       <td>actualSeqLengthsQueryOptional（aclIntArray*）</td>
        <td>输入</td>
        <td>每个Batch中，Query的有效token数</td>
        <td><ul><li>值依赖。</li><li>长度与B保持一致。</li><li>累加和与T1保持一致。</li></ul></td>
@@ -276,7 +305,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>-</td>
       </tr>
       <tr>
-       <td>actualSeqLengthsKey（aclIntArray*）</td>
+       <td>actualSeqLengthsKeyOptional（aclIntArray*）</td>
        <td>输入</td>
        <td>每个Batch中，Key的有效token数</td>
        <td><ul><li>值依赖。</li><li>长度与B保持一致。</li><li>累加和与T2保持一致。</li></ul></td>
@@ -296,7 +325,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>-</td>
       </tr>
       <tr>
-       <td>layout（char*）</td>
+       <td>layoutOptional（char*）</td>
        <td>输入</td>
        <td>layout格式</td>
        <td>仅支持BSND和TND格式。</td>
@@ -336,7 +365,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>-</td>
       </tr>
       <tr>
-       <td>dQueryIndex（aclTensor*）</td>
+       <td>dQueryIndexOut（aclTensor*）</td>
        <td>输出</td>
        <td>QueryIndex的梯度</td>
        <td><ul><li>B: 支持泛化且与query的B保持一致。</li><li>S1:支持泛化，且与query的S1保持一致。</li><li>Nidx1: 64、32、16、8。</li><li>D: 128。</li><li>T1: 多个Batch的S1累加。</li></ul></td>
@@ -346,7 +375,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>×</td>
       </tr>
       <tr>
-       <td>dKeyIndex（aclTensor*）</td>
+       <td>dKeyIndexOut（aclTensor*）</td>
        <td>输出</td>
        <td>KeyIndex的梯度</td>
        <td><ul><li>B: 支持泛化且与query的B保持一致。</li><li>S2: 支持泛化，且与key的S2保持一致。</li><li>Nidx2: 1。</li><li>D: 128。</li><li>T2: 多个Batch的S2累加。</li></ul></td>
@@ -356,9 +385,9 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>×</td>
       </tr>
       <tr>
-       <td>dWeights（aclTensor*）</td>
+       <td>dWeightOut（aclTensor*）</td>
        <td>输出</td>
-       <td>Weights的梯度</td>
+       <td>Weight的梯度</td>
        <td><ul><li>B: 支持泛化。</li><li>S1: 支持泛化，不能为Matmul的M轴。</li><li>Nidx1: 64、32、16、8。</li><li>T1: 多个Batch的S1累加。</li></ul></td>
        <td>FLOAT16、BFLOAT16、FLOAT32</td>
        <td>ND</td>
@@ -366,7 +395,7 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
        <td>×</td>
       </tr>
       <tr>
-       <td>loss（aclTensor*）</td>
+       <td>lossOut（aclTensor*）</td>
        <td>输出</td>
        <td>损失函数值</td>
        <td>-</td>
@@ -425,7 +454,321 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
       <tr>
        <td>ACLNN_ERR_PARAM_INVALID</td>
        <td>161002</td>
-       <td>query、key、queryIndex、keyIndex、weights、softmaxMax等输入变量的数据类型和数据格式不在支持的范围内。</td>
+       <td>query、key、queryIndex、keyIndex、weight、softmaxMax等输入变量的数据类型和数据格式不在支持的范围内。</td>
+      </tr>
+      <tr>
+       <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+       <td>561002</td>
+       <td>多个输入tensor之间的shape不匹配（详见参数说明）。</td>
+      </tr>
+      </tbody>
+  </table>
+
+## aclnnDenseLightningIndexerGradKLLossTensorGetWorkspaceSize
+
+- **说明**：
+
+   <blockquote>query、key等数据排布格式支持从多种维度解读，其中B（Batch）表示输入样本批量大小、S1/S2（Seq-Length）表示输入样本序列长度（S1为query侧序列长度，S2为key侧序列长度）、N1/N2（Head-Num）表示多头数（N1为query侧头数，N2为key侧头数）、Nidx1/Nidx2表示lightningIndexer结构中query侧/key侧的头数、D（Head-Dim）表示隐藏层最小的单元尺寸、Dr表示RoPE部分的维度、G表示N1与N2的比值（G=N1/N2）、T1/T2表示所有Batch输入样本序列长度的累加和（T1为多个Batch的S1累加，T2为多个Batch的S2累加）。
+   </blockquote>
+
+- **参数说明：**
+
+  <table style="undefined;table-layout: fixed; width: 1550px">
+      <colgroup>
+          <col style="width: 320px">
+          <col style="width: 120px">
+          <col style="width: 200px">
+          <col style="width: 400px">
+          <col style="width: 212px">
+          <col style="width: 100px">
+          <col style="width: 190px">
+          <col style="width: 145px">
+          </colgroup>
+      <thead>
+      <tr>
+          <th>参数名</th>
+          <th>输入/输出</th>
+          <th>描述</th>
+          <th>使用说明</th>
+          <th>数据类型</th>
+          <th>数据格式</th>
+          <th>维度(shape)</th>
+          <th>非连续Tensor</th>
+      </tr></thead>
+      <tbody>
+      <tr>
+       <td>query（aclTensor*）</td>
+       <td>输入</td>
+       <td>attention结构的输入Q</td>
+       <td><ul><li>B: 支持泛化。</li><li>S1: 支持泛化。</li><li>N1: 支持128、64、32。</li><li>D: 128。</li><li>T1: 多个Batch的S1累加。</li></ul></td>
+       <td>FLOAT16、BFLOAT16</td>
+       <td>ND</td>
+       <td>(B,S1,N1,D);(T1,N1,D)</td>
+       <td>×</td>
+      </tr>
+      <tr>
+       <td>key（aclTensor*）</td>
+       <td>输入</td>
+       <td>attention结构的输入K</td>
+       <td><ul><li>B: 支持泛化且与query的B保持一致。</li><li>S2: 支持泛化。</li><li>N2: 等于N1。</li><li>D: 128。</li><li>T2: 多个Batch的S2累加。</li></ul></td>
+       <td>FLOAT16、BFLOAT16</td>
+       <td>ND</td>
+       <td>(B,S2,N2,D);(T2,N2,D)</td>
+       <td>×</td>
+      </tr>
+      <tr>
+       <td>queryIndex（aclTensor*）</td>
+       <td>输入</td>
+       <td>lightningIndexer结构的输入queryIndex。</td>
+       <td><ul><li>B: 支持泛化且与query的B保持一致。</li><li>S1: 支持泛化。</li><li>Nidx1: 64、32、16、8。</li><li>D: 128。</li><li>T1: 多个Batch的S1累加。</li></ul></td>
+       <td>FLOAT16、BFLOAT16</td>
+       <td>ND</td>
+       <td>(B,S1,Nidx1,D);(T1,Nidx1,D)</td>
+       <td>×</td>
+      </tr>
+      <tr>
+       <td>keyIndex（aclTensor*）</td>
+       <td>输入</td>
+       <td>lightningIndexer结构的输入keyIndex。</td>
+       <td><ul><li>B: 支持泛化且与query的B保持一致。</li> <li>S2: 支持泛化。</li><li>Nidx2: 1。</li><li>D: 128。</li><li>T2: 多个Batch的S2累加。</li></ul>
+       </td>
+       <td>FLOAT16、BFLOAT16</td>
+       <td>ND</td>
+       <td>(B,S2,Nidx2,D);(T2,Nidx2,D)</td>
+       <td>×</td>
+      </tr>
+      <tr>
+       <td>weight（aclTensor*）</td>
+       <td>输入</td>
+       <td>权重</td>
+       <td><ul><li>B: 支持泛化且与query的B保持一致。</li><li>S1: 支持泛化且与query的S1保持一致。</li><li>Nidx1: 64、32、16、8。</li><li>T1: 多个Batch的S1累加。</li></ul></td>
+       <td>FLOAT16、BFLOAT16、FLOAT32</td>
+       <td>ND</td>
+       <td>(B,S1,Nidx1);(T1,Nidx1)</td>
+       <td>×</td>
+      </tr>
+      <tr>
+       <td>softmaxMax（aclTensor*）</td>
+       <td>输入</td>
+       <td>Device侧的aclTensor，注意力正向计算的中间输出</td>
+       <td><ul><li>B: 支持泛化且与query的B保持一致。</li><li>N2: 等于N1。</li><li>S1: 支持泛化且与query的S1保持一致。</li><li>G: N1/N2。</li><li>T1: 多个Batch的S1累加。</li></ul></td>
+       <td>FLOAT32</td>
+       <td>ND</td>
+       <td>(B,N2,S1,G);(N2,T1,G)</td>
+       <td>×</td>
+      </tr>
+      <tr>
+       <td>softmaxSum（aclTensor*）</td>
+       <td>输入</td>
+       <td>Device侧的aclTensor，注意力正向计算的中间输出</td>
+       <td><ul><li>B: 支持泛化且与query的B保持一致。</li><li>N2: 等于N1。</li><li>S1: 支持泛化且与query的S1保持一致。</li><li>G: N1/N2。</li><li>T1: 多个Batch的S1累加。</li></ul></td>
+       <td>FLOAT32</td>
+       <td>ND</td>
+       <td>(B,N2,S1,G);(N2,T1,G)</td>
+       <td>×</td>
+      </tr>
+      <tr>
+       <td>softmaxMaxIndex（aclTensor*）</td>
+       <td>输入</td>
+       <td>Device侧的aclTensor，注意力正向计算的中间输出</td>
+       <td><ul><li>B: 支持泛化且与query的B保持一致。</li><li>Nidx2: 1。</li><li>S1: 支持泛化且与query的S1保持一致。</li><li>T1: 多个Batch的S1累加。</li></ul></td>
+       <td>FLOAT32</td>
+       <td>ND</td>
+       <td>(B,Nidx2,S1);(Nidx2,T1)</td>
+       <td>×</td>
+      </tr>
+      <tr>
+       <td>softmaxSumIndex（aclTensor*）</td>
+       <td>输入</td>
+       <td>Device侧的aclTensor，注意力正向计算的中间输出</td>
+       <td><ul><li>B: 支持泛化且与query的B保持一致。</li><li>Nidx2: 1。</li><li>S1: 支持泛化且与query的S1保持一致。</li><li>T1: 多个Batch的S1累加。</li></ul></td>
+       <td>FLOAT32</td>
+       <td>ND</td>
+       <td>(B,Nidx2,S1);(Nidx2,T1)</td>
+       <td>√</td>
+      </tr>
+      <tr>
+       <td>queryRopeOptional（aclTensor*）</td>
+       <td>输入</td>
+       <td>MLA RoPE部分：Query位置编码的输出。</td>
+       <td><ul><li>与query的layout维度保持一致。</li><li>B: 支持泛化且与query的B保持一致。</li><li>S1: 支持泛化且与query的S1保持一致。</li><li>N1: 128、64、32。</li><li>Dr: 64。</li><li>T1: 多个Batch的S1累加。</li></ul>
+       </td>
+       <td>FLOAT16、BFLOAT16</td>
+       <td>ND</td>
+       <td>(B,S1,N1,Dr);(T1,N1,Dr)</td>
+       <td>√</td>
+      </tr>
+      <tr>
+       <td>keyRopeOptional（aclTensor*）</td>
+       <td>输入</td>
+       <td>MLA RoPE部分：Key位置编码的输出</td>
+       <td><ul><li>与key的layout维度保持一致。</li><li>B: 支持泛化且与query的B保持一致。</li><li>S2: 支持泛化且与key的S2保持一致。</li><li>N2: 等于N1。</li><li>Dr: 64。</li><li>T2: 多个Batch的S2累加。</li></ul></td>
+       <td>FLOAT16、BFLOAT16</td>
+       <td>ND</td>
+       <td>(B,S2,N2,Dr);(T2,N2,Dr)</td>
+       <td>√</td>
+      </tr>
+      <tr>
+       <td>actualSeqLengthsQueryOptional（aclTensor*）</td>
+       <td>输入</td>
+       <td>每个Batch中，Query的有效token数</td>
+       <td><ul><li>值依赖。</li><li>长度与B保持一致。</li><li>累加和与T1保持一致。</li></ul></td>
+       <td>INT64</td>
+       <td>ND</td>
+       <td>(B,)</td>
+       <td>-</td>
+      </tr>
+      <tr>
+       <td>actualSeqLengthsKeyOptional（aclTensor*）</td>
+       <td>输入</td>
+       <td>每个Batch中，Key的有效token数</td>
+       <td><ul><li>值依赖。</li><li>长度与B保持一致。</li><li>累加和与T2保持一致。</li></ul></td>
+       <td>INT64</td>
+       <td>ND</td>
+       <td>(B,)</td>
+       <td>-</td>
+      </tr>
+      <tr>
+       <td>scaleValue（double）</td>
+       <td>输入</td>
+       <td>缩放系数</td>
+       <td><ul><li>建议值：公式中d开根号的倒数。</li></ul></td>
+       <td>-</td>
+       <td>-</td>
+       <td>-</td>
+       <td>-</td>
+      </tr>
+      <tr>
+       <td>layoutOptional（char*）</td>
+       <td>输入</td>
+       <td>layout格式</td>
+       <td>仅支持BSND和TND格式。</td>
+       <td>-</td>
+       <td>-</td>
+       <td>-</td>
+       <td>-</td>
+      </tr>
+      <tr>
+       <td>sparseMode（int64_t）</td>
+       <td>输入</td>
+       <td>sparse的模式</td>
+       <td><ul><li>表示sparse的模式。sparse不同模式的详细说明请参见<a href="#约束说明">约束说明</a>。</li><li>仅支持模式3。</li></ul></td>
+       <td>-</td>
+       <td>-</td>
+       <td>-</td>
+       <td>-</td>
+      </tr>
+      <tr>
+       <td>preTokens（int64_t）</td>
+       <td>输入</td>
+       <td>用于稀疏计算，表示Attention需要和前几个token计算关联</td>
+        <td>和Attention中的preTokens定义相同，当前仅支持sparseMode = 3，该模式下不生效，仅在模式0和4（当前不支持）下生效，默认值2147483647。</td>
+       <td>-</td>
+       <td>-</td>
+       <td>-</td>
+       <td>-</td>
+      </tr>
+      <tr>
+       <td>nextTokens（int64_t）</td>
+       <td>输入</td>
+       <td>用于稀疏计算，表示Attention需要和后几个token计算关联</td>
+        <td>和Attention中的nextTokens定义相同，当前仅支持sparseMode = 3，该模式下不生效，仅在模式0和4（当前不支持）下生效，默认值2147483647。</td>
+       <td>-</td>
+       <td>-</td>
+       <td>-</td>
+       <td>-</td>
+      </tr>
+      <tr>
+       <td>dQueryIndexOut（aclTensor*）</td>
+       <td>输出</td>
+       <td>QueryIndex的梯度</td>
+       <td><ul><li>B: 支持泛化且与query的B保持一致。</li><li>S1:支持泛化，且与query的S1保持一致。</li><li>Nidx1: 64、32、16、8。</li><li>D: 128。</li><li>T1: 多个Batch的S1累加。</li></ul></td>
+       <td>FLOAT16、BFLOAT16</td>
+       <td>ND</td>
+       <td>(B,S1,Nidx1,D);(T1,Nidx1,D)</td>
+       <td>×</td>
+      </tr>
+      <tr>
+       <td>dKeyIndexOut（aclTensor*）</td>
+       <td>输出</td>
+       <td>KeyIndex的梯度</td>
+       <td><ul><li>B: 支持泛化且与query的B保持一致。</li><li>S2: 支持泛化，且与key的S2保持一致。</li><li>Nidx2: 1。</li><li>D: 128。</li><li>T2: 多个Batch的S2累加。</li></ul></td>
+       <td>FLOAT16、BFLOAT16</td>
+       <td>ND</td>
+       <td>(B,S2,Nidx2,D);(T2,Nidx2,D)</td>
+       <td>×</td>
+      </tr>
+      <tr>
+       <td>dWeightOut（aclTensor*）</td>
+       <td>输出</td>
+       <td>Weight的梯度</td>
+       <td><ul><li>B: 支持泛化。</li><li>S1: 支持泛化，不能为Matmul的M轴。</li><li>Nidx1: 64、32、16、8。</li><li>T1: 多个Batch的S1累加。</li></ul></td>
+       <td>FLOAT16、BFLOAT16、FLOAT32</td>
+       <td>ND</td>
+       <td>(B,S1,Nidx1);(T1,Nidx1)</td>
+       <td>×</td>
+      </tr>
+      <tr>
+       <td>lossOut（aclTensor*）</td>
+       <td>输出</td>
+       <td>损失函数值</td>
+       <td>-</td>
+       <td>FLOAT32</td>
+       <td>ND</td>
+       <td>(1,)</td>
+       <td>-</td>
+      </tr>
+      <tr>
+      <td>workspaceSize（uint64_t*）</td>
+      <td>输出</td>
+      <td>返回需要在Device侧申请的workspace大小。</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+    </tr>
+      <tr>
+      <td>executor（aclOpExecutor**）</td>
+      <td>输出</td>
+      <td>返回op执行器，包含了算子计算流程。</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+    </tr>
+      </tbody>
+  </table>
+
+- **返回值：**
+
+  返回aclnnStatus状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
+
+  第一段接口完成入参校验，出现以下场景时报错：
+
+  <table style="undefined;table-layout: fixed;width: 1155px"><colgroup>
+  <col style="width: 319px">
+  <col style="width: 144px">
+  <col style="width: 671px">
+  </colgroup>
+      <thead>
+        <tr>
+        <th>返回值</th>
+        <th>错误码</th>
+        <th>描述</th>
+        </tr>
+      </thead>
+      <tbody>
+      <tr>
+       <td>ACLNN_ERR_PARAM_NULLPTR</td>
+       <td>161001</td>
+       <td>必选参数或者输出是空指针。</td>
+      </tr>
+      <tr>
+       <td>ACLNN_ERR_PARAM_INVALID</td>
+       <td>161002</td>
+       <td>query、key、queryIndex、keyIndex、weight、softmaxMax等输入变量的数据类型和数据格式不在支持的范围内。</td>
       </tr>
       <tr>
        <td>ACLNN_ERR_INNER_TILING_ERROR</td>
@@ -481,15 +824,15 @@ aclnnStatus aclnnDenseLightningIndexerGradKLLoss(
 ## 约束说明
 
 - 参数query、key、queryIndex、keyIndex的数据类型应保持一致。
-- 参数weights不为float32时，参数query、key、queryIndex、keyIndex、weights的数据类型应保持一致。
-- 输出dQueryIndex、dKeyIndex、dWeights仅支持连续Tensor。如需非连续视图，应先使用连续出参，再将结果拷贝到目标视图。
+- 参数weight不为float32时，参数query、key、queryIndex、keyIndex、weight的数据类型应保持一致。
+- 输出dQueryIndexOut、dKeyIndexOut、dWeightOut仅支持连续Tensor。如需非连续视图，应先使用连续出参，再将结果拷贝到目标视图。
 
 - 公共约束
 
   - 确定性计算：
     aclnnDenseLightningIndexerGradKLLoss默认非确定性实现，支持通过aclrtCtxSetSysParamOpt开启确定性。
   - 入参为空的场景处理：
-    - query或key或queryIndex或keyIndex或weights为空Tensor：当前不支持，会报错。
+    - query或key或queryIndex或keyIndex或weight为空Tensor：当前不支持，会报错。
 
   <table style="undefined;table-layout: fixed; width: 942px"><colgroup>
       <col style="width: 100px">

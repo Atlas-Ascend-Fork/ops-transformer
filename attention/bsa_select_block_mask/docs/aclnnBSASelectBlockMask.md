@@ -141,18 +141,38 @@
 aclnnStatus aclnnBSASelectBlockMaskGetWorkspaceSize(
   const aclTensor   *query,
   const aclTensor   *key,
-  const aclIntArray *blockShape,
-  const aclIntArray *postBlockShape,
-  const aclIntArray *actualSeqLengths,
-  const aclIntArray *actualSeqLengthsKV,
-  const aclIntArray *actualBlockLenQuery,
-  const aclIntArray *actualBlockLenKey,
-  char              *qInputLayout,
-  char              *kvInputLayout,
+  const aclIntArray *blockShapeOptional,
+  const aclIntArray *postBlockShapeOptional,
+  const aclIntArray *actualSeqLengthsOptional,
+  const aclIntArray *actualSeqLengthsKvOptional,
+  const aclIntArray *actualBlockLenQueryOptional,
+  const aclIntArray *actualBlockLenKeyOptional,
+  char              *qInputLayoutOptional,
+  char              *kvInputLayoutOptional,
   int64_t            numKeyValueHeads,
   double             scaleValue,
   double             sparsity,
-  aclTensor         *blockSparseMaskOut,
+  const aclTensor   *out,
+  uint64_t          *workspaceSize,
+  aclOpExecutor    **executor)
+```
+
+```Cpp
+aclnnStatus aclnnBSASelectBlockMaskTensorGetWorkspaceSize(
+  const aclTensor   *query,
+  const aclTensor   *key,
+  const aclTensor   *blockShapeOptional,
+  const aclTensor   *postBlockShapeOptional,
+  const aclTensor   *actualSeqLengthsOptional,
+  const aclTensor   *actualSeqLengthsKvOptional,
+  const aclTensor   *actualBlockLenQueryOptional,
+  const aclTensor   *actualBlockLenKeyOptional,
+  char              *qInputLayoutOptional,
+  char              *kvInputLayoutOptional,
+  int64_t            numKeyValueHeads,
+  double             scaleValue,
+  double             sparsity,
+  const aclTensor    *out,
   uint64_t          *workspaceSize,
   aclOpExecutor    **executor)
 ```
@@ -162,7 +182,7 @@ aclnnStatus aclnnBSASelectBlockMask(
   void             *workspace,
   uint64_t          workspaceSize,
   aclOpExecutor    *executor,
-  const aclrtStream stream)
+  aclrtStream       stream)
 ```
 
 ## aclnnBSASelectBlockMaskGetWorkspaceSize
@@ -213,7 +233,7 @@ aclnnStatus aclnnBSASelectBlockMask(
     <td>×</td>
     </tr>
         <tr>
-    <td>blockShape（aclIntArray*）</td>
+    <td>blockShapeOptional（aclIntArray*）</td>
     <td>输入</td>
     <td>稀疏块形状数组，指定每个稀疏块的二维尺寸（行数和列数），即公式中的blockShape。</td>
     <td><ul><li>当配置此输入时的元素要求：<ul><li>必须包含至少两个元素 [blockShapeX, blockShapeY]。</li><li>blockShapeX: Q方向块大小，必须为8的倍数且大于0。</li><li>blockShapeY: KV方向块大小，必须为8的倍数且大于0。</li></ul></li><li>如不配置（传nullptr），算子将默认blockShapeX = 128，blockShapeY = 128。</li></ul></td>
@@ -223,7 +243,7 @@ aclnnStatus aclnnBSASelectBlockMask(
     <td>-</td>
     </tr>
     <tr>
-    <td>postBlockShape（aclIntArray*）</td>
+    <td>postBlockShapeOptional（aclIntArray*）</td>
     <td>输入</td>
     <td>二次池化块形状数组，指定Softmax后二次pooling的块分组大小（block单位），即公式中的postBlockShape。</td>
     <td><ul><li>可选输入：传入`[postBlockShapeX, postBlockShapeY]`时启用二次pooling，TopK在粗粒度pooled_score上选择，输出mask为粗粒度[B, N, postXBlocks, postYBlocks]（二次pooling拆分语义，直接输出选择结果，无展开）。</li><li>传入nullptr时禁用二次pooling（向后兼容），TopK直接在attn_score上选择，输出mask为细粒度[B, N, Xblocks, Yblocks]。</li><li>postBlockShapeX/postBlockShapeY为8的倍数，表示block分组数。</li></ul></td>
@@ -233,27 +253,27 @@ aclnnStatus aclnnBSASelectBlockMask(
     <td>-</td>
     </tr>
         <tr>
-    <td>actualSeqLengths（aclIntArray*）</td>
+    <td>actualSeqLengthsOptional（aclIntArray*）</td>
     <td>输入</td>
     <td>每个batch的query的实际序列长度，即公式中Sq在各batch的实际有效值。<br>用于描述变长序列场景下（即含有Padding填充数据的场景），每个Batch中实际有效的query token数量。</td>
-    <td><ul><li>变长序列场景（当qInputLayout为 "TND" 时）：该项输入必须配置。</li><li>定长/变长场景（当qInputLayout为 "BNSD" 时）：<ul><li>如配置该项，算子会按指定的有效长度处理，忽略Padding部分的数据，提升性能；</li><li>如不配置（传nullptr），算子将默认把query shape中的S维度作为有效长度进行全量处理。</li></ul></li></ul></td>
+    <td><ul><li>变长序列场景（当qInputLayoutOptional为 "TND" 时）：该项输入必须配置。</li><li>定长/变长场景（当qInputLayoutOptional为 "BNSD" 时）：<ul><li>如配置该项，算子会按指定的有效长度处理，忽略Padding部分的数据，提升性能；</li><li>如不配置（传nullptr），算子将默认把query shape中的S维度作为有效长度进行全量处理。</li></ul></li></ul></td>
     <td>INT64</td>
     <td>-</td>
     <td>1</td>
     <td>-</td>
     </tr>
         <tr>
-    <td>actualSeqLengthsKV（aclIntArray*）</td>
+    <td>actualSeqLengthsKvOptional（aclIntArray*）</td>
     <td>输入</td>
     <td>key的实际序列长度数组，即公式中Skv在各batch的实际有效值。<br>用于描述变长序列场景下（即含有Padding填充数据的场景），每个Batch中实际有效的key token数量。</td>
-    <td><ul><li>变长序列场景（当kvInputLayout为 "TND" 时）：该项输入必须配置。</li><li>定长/变长场景（当kvInputLayout为 "BNSD" 时）：<ul><li>如配置该项，算子会按指定的有效长度处理，忽略Padding部分的数据，提升性能；</li><li>如不配置（传nullptr），算子将默认把key shape中的S维度作为有效长度进行全量处理。</li></ul></li></ul></td>
+    <td><ul><li>变长序列场景（当kvInputLayoutOptional为 "TND" 时）：该项输入必须配置。</li><li>定长/变长场景（当kvInputLayoutOptional为 "BNSD" 时）：<ul><li>如配置该项，算子会按指定的有效长度处理，忽略Padding部分的数据，提升性能；</li><li>如不配置（传nullptr），算子将默认把key shape中的S维度作为有效长度进行全量处理。</li></ul></li></ul></td>
     <td>INT64</td>
     <td>-</td>
     <td>1</td>
     <td>-</td>
     </tr>
         <tr>
-    <td>actualBlockLenQuery（aclIntArray*）</td>
+    <td>actualBlockLenQueryOptional（aclIntArray*）</td>
     <td>输入</td>
     <td>每个query block内实际压缩的有效seq长度，即公式中的actualBlockLenQuery。<br>该参数用于部分压缩场景（如末尾不完整块或仅压缩有效token）。</td>
     <td><ul><li>可选输入：<ul><li>BNSD场景：shape为 [B, Xblocks]。</li><li>TND场景：shape为 [TotalBlockNum_Q]（各batch的实际有效Xblocks堆叠，validXblocks = ceil（actualSeqQ / blockShapeX））。</li><li>每个元素取值范围 [0, blockShapeX]。</li><li>当actualBlockLen = 0时：对应block的q_compressed填0向量，不会被TopK选中。</li><li>当actualBlockLen > 0时：仅对前actualBlockLen个token取均值。</li></ul></li>
@@ -264,7 +284,7 @@ aclnnStatus aclnnBSASelectBlockMask(
     <td>-</td>
     </tr>
         <tr>
-    <td>actualBlockLenKey（aclIntArray*）</td>
+    <td>actualBlockLenKeyOptional（aclIntArray*）</td>
     <td>输入</td>
     <td>每个key block内实际压缩的有效seq长度，即公式中的actualBlockLenKey。<br>该参数用于部分压缩场景（如末尾不完整块或仅压缩有效token）。</td>
     <td><ul><li>可选输入：<ul><li>BNSD场景：shape为 [B, Yblocks]。</li><li>TND场景：shape为 [TotalBlockNum_K]（各batch的实际有效Yblocks堆叠，validYblocks = ceil（actualSeqK / blockShapeY））。</li><li>每个元素取值范围 [0, blockShapeY]。</li><li>当actualBlockLen = 0时：对应block的k_compressed填0向量，不会被TopK选中。</li><li>当actualBlockLen > 0时：仅对前actualBlockLen个token取均值。</li></ul></li>
@@ -275,20 +295,20 @@ aclnnStatus aclnnBSASelectBlockMask(
     <td>-</td>
     </tr>
     <tr>
-    <td>qInputLayout（char*）</td>
+    <td>qInputLayoutOptional（char*）</td>
     <td>输入</td>
     <td>query的数据排布格式。指示输入张量在内存中的具体排布。</td>
-    <td><ul>当前仅支持 "TND"、"BNSD"，qInputLayout与kvInputLayout需要保持一致。</ul></td>
+    <td><ul>当前仅支持 "TND"、"BNSD"，qInputLayoutOptional与kvInputLayoutOptional需要保持一致。</ul></td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
     </tr>
     <tr>
-    <td>kvInputLayout（char*）</td>
+    <td>kvInputLayoutOptional（char*）</td>
     <td>输入</td>
     <td>key的数据排布格式。指示输入张量在内存中的具体排布。</td>
-    <td><ul>当前仅支持 "TND"、"BNSD"，qInputLayout与kvInputLayout需要保持一致。</ul></td>
+    <td><ul>当前仅支持 "TND"、"BNSD"，qInputLayoutOptional与kvInputLayoutOptional需要保持一致。</ul></td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -325,10 +345,10 @@ aclnnStatus aclnnBSASelectBlockMask(
     <td>-</td>
     </tr>
     <tr>
-    <td>blockSparseMaskOut（aclTensor*）</td>
+    <td>out（aclTensor*）</td>
     <td>输出</td>
     <td>块状稀疏掩码输出，即公式中的blockSparseMaskOut。表示根据Q/K内容自适应生成的稀疏pattern，可直接作为BSA算子的blockSparseMask输入。</td>
-    <td> <ul><li>不支持空Tensor。</li><li>shape随postBlockShape变化：<ul><li>postBlockShape非null：[B, N, postXBlocks, postYBlocks]（粗粒度，二次pooling拆分语义），postXBlocks = ceilDiv(Xblocks, postBlockShapeX)，postYBlocks = ceilDiv(Yblocks, postBlockShapeY)。</li><li>postBlockShape为null：[B, N, Xblocks, Yblocks]（细粒度），Xblocks = ceilDiv(maxQSeqlen, blockShapeX)，Yblocks = ceilDiv(maxKvSeqlen, blockShapeY)。</li><li>值为1表示该block参与注意力计算，值为0表示不参与。</li></ul></li></ul></td>
+    <td> <ul><li>不支持空Tensor。</li><li>shape随postBlockShapeOptional变化：<ul><li>postBlockShapeOptional非null：[B, N, postXBlocks, postYBlocks]（粗粒度，二次pooling拆分语义），postXBlocks = ceilDiv(Xblocks, postBlockShapeX)，postYBlocks = ceilDiv(Yblocks, postBlockShapeY)。</li><li>postBlockShapeOptional为null：[B, N, Xblocks, Yblocks]（细粒度），Xblocks = ceilDiv(maxQSeqlen, blockShapeX)，Yblocks = ceilDiv(maxKvSeqlen, blockShapeY)。</li><li>值为1表示该block参与注意力计算，值为0表示不参与。</li></ul></li></ul></td>
     <td>INT8</td>
     <td>ND</td>
     <td>4</td>
@@ -385,12 +405,244 @@ aclnnStatus aclnnBSASelectBlockMask(
       <td>输入key传入的是空指针。</td>
     </tr>
     <tr>
-      <td>blockSparseMaskOut传入的是空指针。</td>
+      <td>out传入的是空指针。</td>
     </tr>
     <tr>
       <td rowspan="2">ACLNN_ERR_PARAM_INVALID</td>
       <td rowspan="2">161002</td>
-      <td>query、key或者blockSparseMaskOut数据类型不在支持的范围之内。</td>
+      <td>query、key或者out数据类型不在支持的范围之内。</td>
+    </tr>
+    <tr>
+      <td>query和key数据类型不一致。</td>
+    </tr>
+  </tbody></table>
+
+## aclnnBSASelectBlockMaskTensorGetWorkspaceSize
+
+- **参数说明：**
+
+  <table style="undefined;table-layout: fixed; width: 1550px"><colgroup>
+    <col style="width: 170px">
+    <col style="width: 120px">
+    <col style="width: 271px">
+    <col style="width: 330px">
+    <col style="width: 223px">
+    <col style="width: 101px">
+    <col style="width: 190px">
+    <col style="width: 140px">
+  </colgroup>
+  <thead>
+    <tr>
+    <th>参数名</th>
+    <th>输入/输出</th>
+    <th>描述</th>
+    <th>使用说明</th>
+    <th>数据类型</th>
+    <th>数据格式</th>
+    <th>维度(shape)</th>
+    <th>非连续Tensor</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+    <td>query（aclTensor*）</td>
+    <td>输入</td>
+    <td>注意力计算中的query矩阵，即公式中的query。</td>
+    <td><ul><li>不支持空Tensor。</li><li>支持的shape为：<ul><li>TND: [totalQTokens, headNum, headDim]。</li><li>BNSD: [batch, headNum, maxQSeqLength, headDim]。</li></ul></li></ul></td>
+    <td>FLOAT16、BFLOAT16</td>
+    <td>ND</td>
+    <td>3-4</td>
+    <td>×</td>
+    </tr>
+    <tr>
+    <td>key（aclTensor*）</td>
+    <td>输入</td>
+    <td>注意力计算中的key矩阵，即公式中的key。</td>
+    <td><ul><li>不支持空Tensor。</li><li>支持的shape为：<ul><li>TND: [totalKTokens, numKeyValueHeads, headDim]。</li><li>BNSD: [batch, numKeyValueHeads, maxKSeqLength, headDim]。</li></ul></li></ul></td>
+    <td>FLOAT16、BFLOAT16</td>
+    <td>ND</td>
+    <td>3-4</td>
+    <td>×</td>
+    </tr>
+        <tr>
+    <td>blockShapeOptional（aclTensor*）</td>
+    <td>输入</td>
+    <td>稀疏块形状数组，指定每个稀疏块的二维尺寸（行数和列数），即公式中的blockShape。</td>
+    <td><ul><li>当配置此输入时的元素要求：<ul><li>必须包含至少两个元素 [blockShapeX, blockShapeY]。</li><li>blockShapeX: Q方向块大小，必须为8的倍数且大于0。</li><li>blockShapeY: KV方向块大小，必须为8的倍数且大于0。</li></ul></li><li>如不配置（传nullptr），算子将默认blockShapeX = 128，blockShapeY = 128。</li></ul></td>
+    <td>INT64</td>
+    <td>-</td>
+    <td>1</td>
+    <td>-</td>
+    </tr>
+    <tr>
+    <td>postBlockShapeOptional（aclTensor*）</td>
+    <td>输入</td>
+    <td>二次池化块形状数组，指定Softmax后二次pooling的块分组大小（block单位），即公式中的postBlockShape。</td>
+    <td><ul><li>可选输入：传入[postBlockShapeX, postBlockShapeY]时启用二次pooling，TopK在粗粒度pooled_score上选择，输出mask为粗粒度[B, N, postXBlocks, postYBlocks]（二次pooling拆分语义，直接输出选择结果，无展开）。</li><li>传入nullptr时禁用二次pooling（向后兼容），TopK直接在attn_score上选择，输出mask为细粒度[B, N, Xblocks, Yblocks]。</li><li>postBlockShapeX/postBlockShapeY为8的倍数，表示block分组数。</li></ul></td>
+    <td>INT64</td>
+    <td>-</td>
+    <td>1</td>
+    <td>-</td>
+    </tr>
+        <tr>
+    <td>actualSeqLengthsOptional（aclTensor*）</td>
+    <td>输入</td>
+    <td>每个batch的query的实际序列长度，即公式中Sq在各batch的实际有效值。<br>用于描述变长序列场景下（即含有Padding填充数据的场景），每个Batch中实际有效的query token数量。</td>
+    <td><ul><li>变长序列场景（当qInputLayoutOptional为 "TND" 时）：该项输入必须配置。</li><li>定长/变长场景（当qInputLayoutOptional为 "BNSD" 时）：<ul><li>如配置该项，算子会按指定的有效长度处理，忽略Padding部分的数据，提升性能；</li><li>如不配置（传nullptr），算子将默认把query shape中的S维度作为有效长度进行全量处理。</li></ul></li></ul></td>
+    <td>INT64</td>
+    <td>-</td>
+    <td>1</td>
+    <td>-</td>
+    </tr>
+        <tr>
+    <td>actualSeqLengthsKvOptional（aclTensor*）</td>
+    <td>输入</td>
+    <td>key的实际序列长度数组，即公式中Skv在各batch的实际有效值。<br>用于描述变长序列场景下（即含有Padding填充数据的场景），每个Batch中实际有效的key token数量。</td>
+    <td><ul><li>变长序列场景（当kvInputLayoutOptional为 "TND" 时）：该项输入必须配置。</li><li>定长/变长场景（当kvInputLayoutOptional为 "BNSD" 时）：<ul><li>如配置该项，算子会按指定的有效长度处理，忽略Padding部分的数据，提升性能；</li><li>如不配置（传nullptr），算子将默认把key shape中的S维度作为有效长度进行全量处理。</li></ul></li></ul></td>
+    <td>INT64</td>
+    <td>-</td>
+    <td>1</td>
+    <td>-</td>
+    </tr>
+        <tr>
+    <td>actualBlockLenQueryOptional（aclTensor*）</td>
+    <td>输入</td>
+    <td>每个query block内实际压缩的有效seq长度，即公式中的actualBlockLenQuery。<br>该参数用于部分压缩场景（如末尾不完整块或仅压缩有效token）。</td>
+    <td><ul><li>可选输入：<ul><li>BNSD场景：shape为 [B, Xblocks]。</li><li>TND场景：shape为 [TotalBlockNum_Q]（各batch的实际有效Xblocks堆叠，validXblocks = ceil（actualSeqQ / blockShapeX））。</li><li>每个元素取值范围 [0, blockShapeX]。</li><li>当actualBlockLen = 0时：对应block的q_compressed填0向量，不会被TopK选中。</li><li>当actualBlockLen > 0时：仅对前actualBlockLen个token取均值。</li></ul></li>
+    <li>如不配置（传nullptr）：对query进行完整压缩（使用完整blockShapeX长度）。</li></ul></td>
+    <td>INT64</td>
+    <td>-</td>
+    <td>1</td>
+    <td>-</td>
+    </tr>
+        <tr>
+    <td>actualBlockLenKeyOptional（aclTensor*）</td>
+    <td>输入</td>
+    <td>每个key block内实际压缩的有效seq长度，即公式中的actualBlockLenKey。<br>该参数用于部分压缩场景（如末尾不完整块或仅压缩有效token）。</td>
+    <td><ul><li>可选输入：<ul><li>BNSD场景：shape为 [B, Yblocks]。</li><li>TND场景：shape为 [TotalBlockNum_K]（各batch的实际有效Yblocks堆叠，validYblocks = ceil（actualSeqK / blockShapeY））。</li><li>每个元素取值范围 [0, blockShapeY]。</li><li>当actualBlockLen = 0时：对应block的k_compressed填0向量，不会被TopK选中。</li><li>当actualBlockLen > 0时：仅对前actualBlockLen个token取均值。</li></ul></li>
+    <li>如不配置（传nullptr）：对key进行完整压缩（使用完整blockShapeY长度）。</li></ul></td>
+    <td>INT64</td>
+    <td>-</td>
+    <td>1</td>
+    <td>-</td>
+    </tr>
+    <tr>
+    <td>qInputLayoutOptional（char*）</td>
+    <td>输入</td>
+    <td>query的数据排布格式。指示输入张量在内存中的具体排布。</td>
+    <td><ul>当前仅支持 "TND"、"BNSD"，qInputLayoutOptional与kvInputLayoutOptional需要保持一致。</ul></td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    </tr>
+    <tr>
+    <td>kvInputLayoutOptional（char*）</td>
+    <td>输入</td>
+    <td>key的数据排布格式。指示输入张量在内存中的具体排布。</td>
+    <td><ul>当前仅支持 "TND"、"BNSD"，qInputLayoutOptional与kvInputLayoutOptional需要保持一致。</ul></td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    </tr>
+    <tr>
+    <td>numKeyValueHeads（int64_t）</td>
+    <td>输入</td>
+    <td>key的注意力头数，即公式中key张量的多头数N。</td>
+    <td><ul>当前仅支持MHA，numKeyValueHeads必须等于numHeads。</ul></td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    </tr>
+    <tr>
+    <td>scaleValue（double）</td>
+    <td>输入</td>
+    <td>缩放系数，即公式中的scale。用于注意力分数的归一化处理。</td>
+    <td><ul>一般设置为1 / sqrt(D)。</ul></td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    </tr>
+    <tr>
+    <td>sparsity（double）</td>
+    <td>输入</td>
+    <td>稀疏度保留比例，即公式中的sparsity。指定公式中attn_score中需要保留的块位置占全部块位置的比例。</td>
+    <td><ul>取值范围 (0.0, 1.0)。</ul></td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    </tr>
+    <tr>
+    <td>out（aclTensor*）</td>
+    <td>输出</td>
+    <td>块状稀疏掩码输出，即公式中的blockSparseMaskOut。表示根据Q/K内容自适应生成的稀疏pattern，可直接作为BSA算子的blockSparseMask输入。</td>
+    <td> <ul><li>不支持空Tensor。</li><li>shape随postBlockShapeOptional变化：<ul><li>postBlockShapeOptional非null：[B, N, postXBlocks, postYBlocks]（粗粒度，二次pooling拆分语义），postXBlocks = ceilDiv(Xblocks, postBlockShapeX)，postYBlocks = ceilDiv(Yblocks, postBlockShapeY)。</li><li>postBlockShapeOptional为null：[B, N, Xblocks, Yblocks]（细粒度），Xblocks = ceilDiv(maxQSeqlen, blockShapeX)，Yblocks = ceilDiv(maxKvSeqlen, blockShapeY)。</li><li>值为1表示该block参与注意力计算，值为0表示不参与。</li></ul></li></ul></td>
+    <td>INT8</td>
+    <td>ND</td>
+    <td>4</td>
+    <td>×</td>
+    </tr>
+    <tr>
+    <td>workspaceSize（uint64_t*）</td>
+    <td>输出</td>
+    <td>返回需要在Device侧申请的workspace大小。</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    </tr>
+    <tr>
+    <td>executor（aclOpExecutor**）</td>
+    <td>输出</td>
+    <td>返回op执行器，包含了算子计算流程。</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    </tr>
+  </tbody>
+  </table>
+
+- **返回值**：
+
+  aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
+
+  第一段接口完成入参校验，出现以下场景时报错：
+
+  <table style="undefined;table-layout: fixed;width: 1100px"><colgroup>
+  <col style="width: 300px">
+  <col style="width: 150px">
+  <col style="width: 650px">
+  </colgroup>
+  <thead>
+    <tr>
+      <th>返回码</th>
+      <th>错误码</th>
+      <th>描述</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td rowspan="3">ACLNN_ERR_PARAM_NULLPTR</td>
+      <td rowspan="3">161001</td>
+      <td>输入query传入的是空指针。</td>
+    </tr>
+    <tr>
+      <td>输入key传入的是空指针。</td>
+    </tr>
+    <tr>
+      <td>out传入的是空指针。</td>
+    </tr>
+    <tr>
+      <td rowspan="2">ACLNN_ERR_PARAM_INVALID</td>
+      <td rowspan="2">161002</td>
+      <td>query、key或者out数据类型不在支持的范围之内。</td>
     </tr>
     <tr>
       <td>query和key数据类型不一致。</td>
@@ -442,15 +694,15 @@ aclnnStatus aclnnBSASelectBlockMask(
 
 ## 约束说明
 
-- actualSeqLengths在qInputLayout为 "TND" 时必选；actualSeqLengthsKV在kvInputLayout为 "TND" 时必选。
+- actualSeqLengthsOptional在qInputLayoutOptional为 "TND" 时必选；actualSeqLengthsKvOptional在kvInputLayoutOptional为 "TND" 时必选。
 - 根据算子支持的输入Layout，query张量Shape中对应的head维度大小记为N1，key张量Shape中对应的head维度大小记为N2。必须满足N1 = N2（仅支持MHA）。
 - headDim = 128。
 - blockShapeX和blockShapeY必须为8的倍数。
-- query和key压缩后，query和key对应的Xblocks和Yblocks需满足Xblocks \* Yblocks > 1；postBlockShape非null时，BNSD场景进一步要求postXBlocks \* postYBlocks > 1（粗粒度网格坍缩为1×1时无TopK选择语义，host侧拒绝；TND变长场景允许）。
+- query和key压缩后，query和key对应的Xblocks和Yblocks需满足Xblocks \* Yblocks > 1；postBlockShapeOptional非null时，BNSD场景进一步要求postXBlocks \* postYBlocks > 1（粗粒度网格坍缩为1×1时无TopK选择语义，host侧拒绝；TND变长场景允许）。
 - query和key的数据类型必须一致，仅支持FLOAT16和BFLOAT16。
-- blockSparseMaskOut数据类型为INT8（二值：0或1）。
-- postBlockShape为可选输入，传入nullptr时禁用二次pooling（向后兼容）；传入`[postBlockShapeX, postBlockShapeY]`时启用，postBlockShapeX/postBlockShapeY为8的倍数，表示block分组数。
-- actualBlockLenQuery / actualBlockLenKey若非null，每个元素取值范围 [0, blockShapeX] / [0, blockShapeY]；为null时完整压缩。
+- out数据类型为INT8（二值：0或1）。
+- postBlockShapeOptional为可选输入，传入nullptr时禁用二次pooling（向后兼容）；传入[postBlockShapeX, postBlockShapeY]时启用，postBlockShapeX/postBlockShapeY为8的倍数，表示block分组数。
+- actualBlockLenQueryOptional / actualBlockLenKeyOptional若非null，每个元素取值范围 [0, blockShapeX] / [0, blockShapeY]；为null时完整压缩。
 - 不涉及确定性计算。
 
 ## 调用示例
