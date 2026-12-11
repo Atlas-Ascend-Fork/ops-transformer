@@ -328,11 +328,13 @@ static bool CheckContiguous(const char* apiName, const BlockAttnResUpdateParams&
 
 static bool CheckEps(const char* apiName, double eps)
 {
-    OP_CHECK(eps >= std::numeric_limits<float>::min() && eps <= std::numeric_limits<float>::max(),
-             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                 apiName, "eps", std::to_string(eps),
-                 "The value of eps must be in [FLT_MIN, FLT_MAX] before conversion to FLOAT"),
-             return false);
+    if (!(eps >= std::numeric_limits<float>::min() && eps <= std::numeric_limits<float>::max())) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            apiName, "eps", std::to_string(eps),
+            "The value of eps must be in [FLT_MIN, FLT_MAX] before conversion to FLOAT");
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_PARAM_INVALID, "Check eps range failed in %s.", __func__);
+        return false;
+    }
     return true;
 }
 
@@ -423,17 +425,27 @@ aclnnStatus GetWorkspaceSize(const char* apiName, BlockAttnResUpdateParams param
     }
 
     auto uniqueExecutor = CREATE_EXECUTOR();
-    CHECK_RET(uniqueExecutor.get() != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
-    CHECK_RET(PreProcess(params, uniqueExecutor.get()), ACLNN_ERR_INNER_NULLPTR);
+    OP_CHECK(
+        uniqueExecutor.get() != nullptr,
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_CREATE_EXECUTOR, "CREATE_EXECUTOR returned nullptr in %s.", __func__),
+        return ACLNN_ERR_INNER_CREATE_EXECUTOR);
+    OP_CHECK(PreProcess(params, uniqueExecutor.get()),
+             OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "PreProcess failed in %s.", __func__),
+             return ACLNN_ERR_INNER_NULLPTR);
 
     const double outputNormEps = params.outputNormWeightOptional == nullptr ? 1e-6 : params.outputNormEps;
     auto opResult = l0op::BlockAttnResUpdate(params.partialBlockRef, params.delta, params.pseudoQuery, params.numerator,
                                              params.logitMax, params.expSum, params.outputNormWeightOptional,
                                              params.eps, outputNormEps, uniqueExecutor.get());
-    CHECK_RET(opResult != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    OP_CHECK(
+        opResult != nullptr,
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "l0op::BlockAttnResUpdate returned nullptr in %s.", __func__),
+        return ACLNN_ERR_INNER_NULLPTR);
 
     auto viewCopyH = l0op::ViewCopy(opResult, params.h, uniqueExecutor.get());
-    CHECK_RET(viewCopyH != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    OP_CHECK(viewCopyH != nullptr,
+             OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "l0op::ViewCopy failed for h in %s.", __func__),
+             return ACLNN_ERR_INNER_NULLPTR);
 
     *workspaceSize = uniqueExecutor->GetWorkspaceSize();
     uniqueExecutor.ReleaseTo(executor);
