@@ -412,6 +412,27 @@ TEST_F(MoeTokenUnpermuteWithEpTiling, test_tiling_tokens_not_2d)
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
 }
 
+TEST_F(MoeTokenUnpermuteWithEpTiling, test_tiling_num_topk_less_than_1)
+{
+    MoeTokenUnpermuteWithEpCompileInfo compileInfo;
+    gert::TilingContextPara tilingContextPara(
+        "MoeTokenUnpermuteWithEp",
+        {
+            {{{49152, 5120}, {49152, 5120}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{49152}, {49152}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{6144, 8}, {6144, 8}}, ge::DT_BF16, ge::FORMAT_ND},
+        },
+        {
+            {{{6144, 5120}, {6144, 5120}}, ge::DT_BF16, ge::FORMAT_ND},
+        },
+        {{"num_topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({1, 6144})},
+         {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"restore_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({})}},
+        &compileInfo);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
 TEST_F(MoeTokenUnpermuteWithEpTiling, test_tiling_probs_topk_mismatch)
 {
     MoeTokenUnpermuteWithEpCompileInfo compileInfo;

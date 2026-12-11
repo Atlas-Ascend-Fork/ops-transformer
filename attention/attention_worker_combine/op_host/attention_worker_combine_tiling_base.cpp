@@ -20,7 +20,7 @@ namespace optiling {
 // static 内部链接：避免与其他算子文件的同名 inline 函数 ODR 去重导致覆盖率归因不确定。
 static void ReportTilingFailure(const char* opName, const char* reason)
 {
-    OP_LOGE_WITHOUT_REPORT(opName, "%s\n", reason);
+    OP_LOGE_WITHOUT_REPORT(opName, "%s", reason);
     const std::vector<const char*> msgKey = {"opName", "reason"};
     const std::vector<const char*> msgValue = {opName, reason};
     REPORT_PREDEFINED_ERR_MSG("EZ1008", msgKey, msgValue);
@@ -116,7 +116,7 @@ ge::graphStatus TilingPrepare4AttentionWorkerCombine(gert::TilingParseContext* c
                                                      std::to_string(compileInfo->ubSize) + ", platform query failure.")
                                                         .c_str()),
         return ge::GRAPH_FAILED);
-    OP_LOGD(context->GetNodeName(), "coreNum: %ld, ubSize: %ld", compileInfo->coreNum, compileInfo->ubSize);
+    OP_LOGD(context->GetNodeName(), "coreNum: %ld, ubSize: %ld bytes", compileInfo->coreNum, compileInfo->ubSize);
     OP_LOGD(context->GetNodeName(), "TilingPrepare4AttentionWorkerCombine success.");
     return ge::GRAPH_SUCCESS;
 }

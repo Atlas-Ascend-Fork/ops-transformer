@@ -29,6 +29,10 @@ static ge::graphStatus InferShapeForMoeTokenUnpermuteWithEp(gert::InferShapeCont
 {
     const gert::Shape* permuted_inputs_shape = context->GetInputShape(UNPERMUTE_WITH_EP_INPUT_TOKENS);
     if (permuted_inputs_shape->GetDimNum() != 2) {
+        std::string dimNumMsg =
+            "permuted_inputs must be 2D, but got dimNum " + std::to_string(permuted_inputs_shape->GetDimNum());
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context->GetNodeName(), "permuted_inputs", dimNumMsg.c_str(),
+                                                 dimNumMsg.c_str());
         return GRAPH_FAILED;
     }
     if (permuted_inputs_shape->GetDim(0) == 0 || permuted_inputs_shape->GetDim(1) == 0) {

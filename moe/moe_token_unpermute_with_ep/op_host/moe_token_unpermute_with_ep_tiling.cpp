@@ -138,9 +138,11 @@ static inline ge::graphStatus MoeTokenUnpermuteWithEpInputParamCheck(const gert:
     const int64_t* tmpTopK = context->GetAttrs()->GetAttrPointer<int64_t>(0);
     int inputTopK = *tmpTopK;
 
-    OP_CHECK_IF(inputTopK < 1,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(nodeName, "num_topk", "input num TopK cannot less than 1."),
-                return ge::GRAPH_FAILED);
+    if (inputTopK < 1) {
+        std::string topkMsg = "num_topk is " + std::to_string(inputTopK) + ", must be >= 1";
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(nodeName, "num_topk", topkMsg.c_str());
+        return ge::GRAPH_FAILED;
+    }
     OP_CHECK_IF(tokensShape == nullptr || indicesShape == nullptr || dataTensor0 == nullptr || dataTensor1 == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(nodeName),
                                                          "tokensShape, indicesShape, dataTensor0, dataTensor1",
@@ -177,14 +179,17 @@ static inline ge::graphStatus MoeTokenUnpermuteWithEpInputParamCheck(const gert:
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                     nodeName, "probs", "input topK(" + std::to_string(inputTopK) + ") can not match probs' dim(1)."),
                 return ge::GRAPH_FAILED);
-            OP_CHECK_IF(totalLength != tokensNum * topK,
-                        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                            nodeName, "permuted_tokens, probs",
-                            "permutedTokens's dim(0) is not equal to probs's dim(0) * probs's dim(1)."),
-                        return ge::GRAPH_FAILED);
-            OP_CHECK_IF(topK > 512,
-                        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(nodeName, "num_topk", "topK can not larger than 512."),
-                        return ge::GRAPH_FAILED);
+            if (totalLength != tokensNum * topK) {
+                std::string lenMsg = "dim(0) not equal to dim(0)*dim(1): " + std::to_string(totalLength) +
+                                     " != " + std::to_string(tokensNum) + "*" + std::to_string(topK);
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(nodeName, "permuted_tokens, probs", lenMsg.c_str());
+                return ge::GRAPH_FAILED;
+            }
+            if (topK > 512) {
+                std::string topk512Msg = "topK cannot be larger than 512, got " + std::to_string(topK);
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(nodeName, "num_topk", topk512Msg.c_str());
+                return ge::GRAPH_FAILED;
+            }
         } else {
             OP_CHECK_IF(probsDimNum != 1,
                         OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
