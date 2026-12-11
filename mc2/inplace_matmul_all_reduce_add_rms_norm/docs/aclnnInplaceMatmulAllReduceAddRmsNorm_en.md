@@ -49,7 +49,7 @@
 - aclnnMatmulAllReduceAddRmsNorm and aclnnInplaceMatmulAllReduceAddRmsNorm implement the same function. The differences in usage are as follows. Select the appropriate operator based on your actual scenario.
 
 - aclnnMatmulAllReduceAddRmsNorm: Creates two output tensors, normOut and y, to store the computation results.
-- aclnnInplaceMatmulAllReduceAddRmsNorm: Creates one output tensor, normOut. The result that would be stored in the newly created output tensor y in the non-inplace scenario is directly stored in the memory of the input tensor residual.
+- For aclnnInplaceMatmulAllReduceAddRmsNorm, create an output tensor named normOut. The API writes the addition result back to residual in place.
 
 Each operator is a two-phase API. Call the "aclnnInplaceMatmulAllReduceAddRmsNormGetWorkspaceSize" API first to obtain the workspace size required for computation and the executor that contains the computation process of the operator. Then call the "aclnnInplaceMatmulAllReduceAddRmsNorm" API to perform computation.
 
@@ -106,7 +106,7 @@ aclnnStatus aclnnInplaceMatmulAllReduceAddRmsNorm(
         <tr>
           <td>x1</td>
           <td>Input</td>
-          <td>Left matrix of the MatMul computation, i.e., x1 in the formula. It is also the output, i.e., y in the formula.</td>
+          <td>Left matrix for MatMul, corresponding to x1 in the formula.</td>
           <td><ul><li>Empty tensor is supported.</li><li>The data type must be consistent with x2.</li><li>The current version supports only two-dimensional or three-dimensional input.</li></ul></td>
           <td>FLOAT16, BFLOAT16</td>
           <td>ND</td>
@@ -137,7 +137,7 @@ aclnnStatus aclnnInplaceMatmulAllReduceAddRmsNorm(
           <td>residual</td>
           <td>Input</td>
           <td>Residual input of the AddRmsNorm fused operator, corresponding to residual in the formula.</td>
-          <td>In the inplace use case, residual is used as the output address of y. The current version supports only three-dimensional input.</td>
+          <td>The API writes the addition result back to residual in place. Only three-dimensional input is supported.</td>
           <td>FLOAT16, BFLOAT16</td>
           <td>ND</td>
           <td>3</td>
@@ -210,7 +210,7 @@ aclnnStatus aclnnInplaceMatmulAllReduceAddRmsNorm(
           <td><ul><li>Empty tensors are not supported.</li><li>The data type is the same as the residual input.</li></ul></td>
           <td>FLOAT16, BFLOAT16</td>
           <td>ND</td>
-          <td>2</td>
+          <td>3</td>
           <td>√</td>
         </tr>
         <tr>
@@ -319,8 +319,8 @@ aclnnStatus aclnnInplaceMatmulAllReduceAddRmsNorm(
 - The input x1 can be two-dimensional or three-dimensional, with its shape being (b, s, k) or (m, k). x2 must be two-dimensional, with its shape being (k, n). The axes must meet the input requirements of the mm operator, with the k axes being equal. If bias is not empty, bias is one-dimensional with its shape being (n).
 - The values of b*s, m, k, and n must not exceed 2147483647 (INT32_MAX).
 - The input residual must be three-dimensional with the shape (b, s, n). When x1 is two-dimensional, (b*s) of residual equals m of x1. The input gamma must be one-dimensional with the shape (n).
-- The output y and normOut have the same shape and data type as residual, with the shape (b, s, n).
-- The data types of x1, x2, bias, residual, gamma, y, and normOut computation inputs must be consistent.
+- The output tensor normOut has the same shape (b, s, n) and data type as the input tensor residual. The API writes the addition result y back to residual in place.
+- The tensors x1, x2, bias, residual, gamma, and normOut must have the same data type.
 - Only the transposed/non-transposed scenarios of the x2 matrix are supported. The x1 matrix supports the non-transposed scenario.
 - Supports 1, 2, 4, or 8 cards, and only supports HCCS all-mesh networking.
 - Supports empty tensors where (b*s) and n are 0, but does not support empty tensors where k is 0.
@@ -411,21 +411,18 @@ int launchOneThreadMatmulAllReduceAddRmsNorm(Args &args) {
     std::vector<int64_t> biasShape = {128};
     std::vector<int64_t> residualShape = {1, 32, 128};
     std::vector<int64_t> gammaShape = {128};
-    std::vector<int64_t> yShape = {1, 32, 128};
     std::vector<int64_t> normOutShape = {1, 32, 128};
     void *x1DeviceAddr = nullptr;
     void *x2DeviceAddr = nullptr;
     void *biasDeviceAddr = nullptr;
     void *residualDeviceAddr = nullptr;
     void *gammaDeviceAddr = nullptr;
-    void *yDeviceAddr = nullptr;
     void *normOutDeviceAddr = nullptr;
     aclTensor *x1 = nullptr;
     aclTensor *x2 = nullptr;
     aclTensor *bias = nullptr;
     aclTensor *residual = nullptr;
     aclTensor *gamma = nullptr;
-    aclTensor *y = nullptr;
     aclTensor *normOut = nullptr;
 
     int64_t commTurn = 0;
@@ -440,14 +437,12 @@ int launchOneThreadMatmulAllReduceAddRmsNorm(Args &args) {
     long long biasShapeSize = GetShapeSize(biasShape);
     long long residualShapeSize = GetShapeSize(residualShape);
     long long gammaShapeSize = GetShapeSize(gammaShape);
-    long long yShapeSize = GetShapeSize(yShape);
     long long normOutShapeSize = GetShapeSize(normOutShape);
     std::vector<int16_t> x1HostData(x1ShapeSize, 1);
     std::vector<int16_t> x2HostData(x2ShapeSize, 1);
     std::vector<int16_t> biasHostData(biasShapeSize, 1);
     std::vector<int16_t> residualHostData(residualShapeSize, 1);
     std::vector<int16_t> gammaHostData(gammaShapeSize, 1);
-    std::vector<int16_t> yHostData(yShapeSize, 0);
     std::vector<int16_t> normOutHostData(normOutShapeSize, 0);
     // Create tensors.
     ret = CreateAclTensor(x1HostData, x1Shape, &x1DeviceAddr, aclDataType::ACL_FLOAT16, &x1);
@@ -459,8 +454,6 @@ int launchOneThreadMatmulAllReduceAddRmsNorm(Args &args) {
     ret = CreateAclTensor(residualHostData, residualShape, &residualDeviceAddr, aclDataType::ACL_FLOAT16, &residual);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(gammaHostData, gammaShape, &gammaDeviceAddr, aclDataType::ACL_FLOAT16, &gamma);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
-    ret = CreateAclTensor(yHostData, yShape, &yDeviceAddr, aclDataType::ACL_FLOAT16, &y);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(normOutHostData, normOutShape, &normOutDeviceAddr, aclDataType::ACL_FLOAT16, &normOut);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
@@ -500,9 +493,6 @@ int launchOneThreadMatmulAllReduceAddRmsNorm(Args &args) {
     if (gamma != nullptr) {
         aclDestroyTensor(gamma);
     }
-    if (y != nullptr) {
-        aclDestroyTensor(y);
-    }
     if (normOut != nullptr) {
         aclDestroyTensor(normOut);
     }
@@ -520,9 +510,6 @@ int launchOneThreadMatmulAllReduceAddRmsNorm(Args &args) {
     }
     if (gammaDeviceAddr != nullptr) {
         aclrtFree(gammaDeviceAddr);
-    }
-    if (yDeviceAddr != nullptr) {
-        aclrtFree(yDeviceAddr);
     }
     if (normOutDeviceAddr != nullptr) {
         aclrtFree(normOutDeviceAddr);

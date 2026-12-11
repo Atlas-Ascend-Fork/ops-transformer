@@ -49,7 +49,7 @@
 - aclnnQuantMatmulAllReduceAddRmsNorm and aclnnInplaceQuantMatmulAllReduceAddRmsNorm implement the same functionality. The differences in usage are as follows. Select the appropriate operator based on your actual scenario.
 
   - aclnnQuantMatmulAllReduceAddRmsNorm: Two output tensors, normOut and y, need to be created to store the computation results.
-  - aclnnInplaceQuantMatmulAllReduceAddRmsNorm: One output tensor normOut needs to be created. In non-in-place scenarios, the result stored in the newly created output tensor y is directly stored into the memory of the input tensor residual.
+  - For aclnnInplaceQuantMatmulAllReduceAddRmsNorm, create an output tensor named normOut. The API writes the result y directly into the memory of the input tensor residual.
 
 - Each operator uses a [two-phase API](../../../docs/en/context/two_phase_api.md). You must first call the "aclnnInplaceQuantMatmulAllReduceAddRmsNormGetWorkspaceSize" API to obtain the workspace size required for computation and the executor containing the operator computation flow, and then call the "aclnnInplaceQuantMatmulAllReduceAddRmsNorm" API to perform the computation.
 
@@ -107,7 +107,7 @@ aclnnStatus aclnnInplaceQuantMatmulAllReduceAddRmsNorm(
         <tr>
           <td>x1 (aclTensor)</td>
           <td>Input</td>
-          <td>Left matrix for the MatMul computation, that is, x1 in the formula, and also the output, that is, y in the formula.</td>
+          <td>Left matrix for MatMul, corresponding to x1 in the formula.</td>
           <td><ul><li>Supports empty tensors.</li><li>Must be of the same data type as x2.</li><li>The current version supports only two-dimensional or three-dimensional inputs.</li></ul></td>
           <td>INT8</td>
           <td>ND</td>
@@ -221,7 +221,7 @@ aclnnStatus aclnnInplaceQuantMatmulAllReduceAddRmsNorm(
           <td><ul><li>Empty tensors are not supported.</li><li>The data type is the same as that of the residual input.</li></ul></td>
           <td>FLOAT16, BFLOAT16</td>
           <td>ND</td>
-          <td>2</td>
+          <td>3</td>
           <td>√</td>
         </tr>
         <tr>
@@ -333,9 +333,9 @@ aclnnStatus aclnnInplaceQuantMatmulAllReduceAddRmsNorm(
 - The input x1 can be two-dimensional or three-dimensional, with its shape being (b, s, k) or (m, k). x2 must be two-dimensional, with its shape being (k, n). The axes must meet the input requirements of the mm operator, with the k axes being equal. If bias is not empty, bias is one-dimensional with its shape being (n).
 - The size of m must not exceed 2147483647. The last dimension size of x1 and x2 must not exceed 65535. The last dimension of x1 refers to k, and the last dimension of x2 refers to k when transposed or n when not transposed.
 - The input residual must be three-dimensional with the shape (b, s, n). When x1 is two-dimensional, (b*s) of residual equals m of x1. The input gamma has the shape (n).
-- The output y and normOut have the same dimensions and data type as residual, with the shape (b, s, n).
-- If the output residual type is FLOAT16, the type of dequantScale is UINT64 or INT64. If the output residual type is BFLOAT16, the type of dequantScale is BFLOAT16.
-- The data type of x1 and x2 is INT8. The data type of bias is INT32. The data types of residual, gamma, y, and normOut as computation inputs must be consistent.
+- The output tensor normOut has the same shape (b, s, n) and data type as the input tensor residual. The API writes the addition result y back to residual in place.
+- If the data type of residual is FLOAT16, the data type of dequantScale is UINT64 or INT64. If the data type of residual is BFLOAT16, the data type of dequantScale is BFLOAT16.
+- The data type of x1 and x2 is INT8, and the data type of bias is INT32. The tensors residual, gamma, and normOut have the same data type.
 - Only the transposed/non-transposed scenarios of the x2 matrix are supported. The x1 matrix supports the non-transposed scenario.
 - Supports 1, 2, 4, or 8 cards, and only supports HCCS all-mesh networking.
 - Supports empty tensors where (b*s) and n are 0, but does not support empty tensors where k is 0.
@@ -423,7 +423,6 @@ int launchOneThreadQuantMatmulAllReduceAddRmsNorm(Args &args) {
     std::vector<int64_t> dequantScaleShape = {128};
     std::vector<int64_t> residualShape = {1, 32, 128};
     std::vector<int64_t> gammaShape = {128};
-    std::vector<int64_t> yShape = {1, 32, 128};
     std::vector<int64_t> normOutShape = {1, 32, 128};
     void *x1DeviceAddr = nullptr;
     void *x2DeviceAddr = nullptr;
@@ -431,7 +430,6 @@ int launchOneThreadQuantMatmulAllReduceAddRmsNorm(Args &args) {
     void *dequantScaleDeviceAddr = nullptr;
     void *residualDeviceAddr = nullptr;
     void *gammaDeviceAddr = nullptr;
-    void *yDeviceAddr = nullptr;
     void *normOutDeviceAddr = nullptr;
     aclTensor *x1 = nullptr;
     aclTensor *x2 = nullptr;
@@ -439,7 +437,6 @@ int launchOneThreadQuantMatmulAllReduceAddRmsNorm(Args &args) {
     aclTensor *dequantScale = nullptr;
     aclTensor *residual = nullptr;
     aclTensor *gamma = nullptr;
-    aclTensor *y = nullptr;
     aclTensor *normOut = nullptr;
 
     int64_t commTurn = 0;
@@ -455,7 +452,6 @@ int launchOneThreadQuantMatmulAllReduceAddRmsNorm(Args &args) {
     long long dequantScaleShapeSize = GetShapeSize(dequantScaleShape);
     long long residualShapeSize = GetShapeSize(residualShape);
     long long gammaShapeSize = GetShapeSize(gammaShape);
-    long long yShapeSize = GetShapeSize(yShape);
     long long normOutShapeSize = GetShapeSize(normOutShape);
 
     std::vector<int8_t> x1HostData(x1ShapeSize, 1);
@@ -464,7 +460,6 @@ int launchOneThreadQuantMatmulAllReduceAddRmsNorm(Args &args) {
     std::vector<uint64_t> dequantScaleHostData(dequantScaleShapeSize, 1);
     std::vector<int16_t> residualHostData(residualShapeSize, 1);
     std::vector<int16_t> gammaHostData(gammaShapeSize, 1);
-    std::vector<int16_t> yHostData(yShapeSize, 0);
     std::vector<int16_t> normOutHostData(normOutShapeSize, 0);
     // Create tensors.
     ret = CreateAclTensor(x1HostData, x1Shape, &x1DeviceAddr, aclDataType::ACL_INT8, &x1);
@@ -479,8 +474,6 @@ int launchOneThreadQuantMatmulAllReduceAddRmsNorm(Args &args) {
     ret = CreateAclTensor(residualHostData, residualShape, &residualDeviceAddr, aclDataType::ACL_FLOAT16, &residual);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(gammaHostData, gammaShape, &gammaDeviceAddr, aclDataType::ACL_FLOAT16, &gamma);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
-    ret = CreateAclTensor(yHostData, yShape, &yDeviceAddr, aclDataType::ACL_FLOAT16, &y);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(normOutHostData, normOutShape, &normOutDeviceAddr, aclDataType::ACL_FLOAT16, &normOut);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
@@ -524,9 +517,6 @@ int launchOneThreadQuantMatmulAllReduceAddRmsNorm(Args &args) {
     if (gamma != nullptr) {
         aclDestroyTensor(gamma);
     }
-    if (y != nullptr) {
-        aclDestroyTensor(y);
-    }
     if (normOut != nullptr) {
         aclDestroyTensor(normOut);
     }
@@ -547,9 +537,6 @@ int launchOneThreadQuantMatmulAllReduceAddRmsNorm(Args &args) {
     }
     if (gammaDeviceAddr != nullptr) {
         aclrtFree(gammaDeviceAddr);
-    }
-    if (yDeviceAddr != nullptr) {
-        aclrtFree(yDeviceAddr);
     }
     if (normOutDeviceAddr != nullptr) {
         aclrtFree(normOutDeviceAddr);
