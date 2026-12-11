@@ -6,7 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                         |  Supported   |
 | :----------------------------------------------------------- |:-------:|
-| <term>Ascend 950DT products</term>                             |    ×    |
+| <term>Ascend 950DT products</term>                             |    √    |
 | <term>Atlas A3 products</term>       |    √    |
 | <term>Atlas A2 products</term> |    ×    |
 | <term>Atlas 200I/500 A2 inference products</term>                      |    ×    |
@@ -207,8 +207,8 @@ English | [简体中文](./README.md)
   <tr>
    <td>ccl_buffer_size</td>
    <td>Attribute</td>
-   <td><li>Size of the Buffer of the current communicator.</li><li>Default value: "".</li></td>
-   <td>STRING</td>
+   <td>Size of the Buffer of the current communicator, in bytes.</td>
+   <td>INT64</td>
    <td>ND</td>
   </tr>
   <tr>
@@ -326,7 +326,7 @@ English | [简体中文](./README.md)
 
 - Shape format description in the parameter description:
     - `A`: Indicates the maximum number of tokens that the current card may receive. The value range is as follows:
-        - For shared experts, `A` = `BS` *`ep_world_size`* `shared_expert_num` / `shared_expert_num` must be satisfied.
+        - For shared experts, let `ranks_per_shared_expert` = `shared_expert_rank_num` / `shared_expert_num` and `max_bs` = (`global_bs` == 0 ? `BS` : `global_bs` / `ep_world_size`). `A` >= `max_bs` * ((`ep_world_size` + `ranks_per_shared_expert` - 1) / `ranks_per_shared_expert`) must be satisfied.
         - For MoE experts, if `global_bs` is 0, `A` >= `BS` *`ep_world_size`* min(`local_expert_num`, `K`) must be satisfied. If `global_bs` is not 0, `A` >= `global_bs` * min(`local_expert_num`, `K`) must be satisfied.
     - `K`: Indicates that topK experts are selected. The value range is 0 < `K` ≤ 16, and 0 < `K` ≤ `moe_expert_num` + `zero_expert_num` + `copy_expert_num` + `const_expert_num` must also be satisfied.
     - `local_expert_num`: Indicates the number of experts on the current card.
@@ -338,8 +338,8 @@ English | [简体中文](./README.md)
     - `copy_expert_num`: Value range: [0, MAX_INT32). MAX_INT32 = 2^31 - 1. Valid copy expert IDs are in the range [`moe_expert_num` + `zero_expert_num`, `moe_expert_num` + `zero_expert_num` + `copy_expert_num`).
     - `const_expert_num`: Value range: [0, MAX_INT32). MAX_INT32 = 2^31 - 1. Valid constant expert IDs are in the range [`moe_expert_num` + `zero_expert_num` + `copy_expert_num`, `moe_expert_num` + `zero_expert_num` + `copy_expert_num` + `const_expert_num`).
     - `ori_x_optional`: Valid data or a null pointer can be passed. If `copy_expert_num` is not 0 or `const_expert_num` is not 0, valid input must be passed. When valid data is passed, the shape must be (`BS`, `H`), and the data type must be the same as that of `expand_x`.
-    - `const_expert_alpha_1_optional`: Valid data or a null pointer can be passed. If `const_expert_num` is not 0, valid input must be passed. When valid data is passed, the shape must be (`const_expert_num`,), and the data type must be the same as that of `expand_x`.
-    - `const_expert_alpha_2_optional`: Valid data or a null pointer can be passed. If `const_expert_num` is not 0, valid input must be passed. When valid data is passed, the shape must be (`const_expert_num`,), and the data type must be the same as that of `expand_x`.
+    - `const_expert_alpha_1_optional`: Valid data or a null pointer can be passed. If `const_expert_num` is not 0, valid input must be passed. When valid data is passed, the shape must be (`const_expert_num`, `H`), and the data type must be the same as that of `expand_x`.
+    - `const_expert_alpha_2_optional`: Valid data or a null pointer can be passed. If `const_expert_num` is not 0, valid input must be passed. When valid data is passed, the shape must be (`const_expert_num`, `H`), and the data type must be the same as that of `expand_x`.
     - `const_expert_v_optional`: Valid data or a null pointer can be passed. If `const_expert_num` is not 0, valid input must be passed. When valid data is passed, the shape must be (`const_expert_num`, `H`), and the data type must be the same as that of `expand_x`.
 
 - "/" in the formulas in this document indicates integer division.

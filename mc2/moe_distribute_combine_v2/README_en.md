@@ -331,8 +331,8 @@ English | [简体中文](./README.md)
 - <term>Ascend 950DT products</term>:
     * You can choose whether to enable the expertScales expert weight function. When a valid tensor with the shape of (BS, K) is passed for `expertScales`, the function is enabled and weighting is performed. When an empty tensor is passed, the function is disabled and the expert outputs are summed directly.
     * `expandScalesOptional` is not supported.
-    * `commAlg` is not supported.
-    * Only the EP domain is supported, and there is no TP domain. The `groupTp`, `tpWorldSize`, and `tpRankId` attributes are not supported, and the `tpRecvCounts` output is invalid.
+    * Only the default empty `commAlg` (ordinary MTE path) is supported for this operator. For the `hierarchy` (RoCE) path, use the CombineV3 series Context entry or the ACLNN API. When the paired Dispatch is configured with "fullmesh_v1"/"fullmesh_v2", this operator still uses the default empty `commAlg` (for the pairing convention in the 950 K > 16 scenario, see the parameter consistency constraints below).
+    * Only the EP domain is supported, and there is no TP domain. The `groupTp`, `tpWorldSize`, and `tpRankId` attributes are not supported, and the `tpSendCountsOptional` input is a reserved parameter, so pass a null pointer.
 
 ## Constraints
 
@@ -342,7 +342,7 @@ English | [简体中文](./README.md)
 
 - For different product models, different communication algorithms, or different versions, the element values in the `assistInfoForCombineOut`, `epRecvCountsOut`, `tpRecvCountsOut`, and `expandScalesOut` tensor outputs of `MoeDistributeDispatchV2` may differ. When using them, pass these tensors directly to the corresponding parameters of the `CombineV2` series operators. Other business logic in the model should not depend on them.
 
-- The values of the `groupEp`, `epWorldSize`, `moeExpertNum`, `groupTp`, `tpWorldSize`, `expertShardType`, `sharedExpertNum`, `sharedExpertRankNum`, `globalBs`, and `commAlg` parameters used when calling the operator, and the `HCCL_BUFFSIZE` value, must be the same on all devices, the same across different layers in the network, and consistent with the corresponding parameters of the `MoeDistributeDispatchV2` operator.
+- The values of the `groupEp`, `epWorldSize`, `moeExpertNum`, `groupTp`, `tpWorldSize`, `expertShardType`, `sharedExpertNum`, `sharedExpertRankNum`, `globalBs`, and `commAlg` parameters used when calling the operator, and the `HCCL_BUFFSIZE` value, must be the same on all devices, the same across different layers in the network, and consistent with the corresponding parameters of the MoeDistributeDispatchV2 operator. Exception: for Ascend 950DT products with K > 16, the Dispatch side must set `commAlg` to "fullmesh_v2" while the Combine side uses the default empty `commAlg` (ordinary MTE path); the different values on the two sides are the pairing convention for this scenario.
 
 - Shape format description in Parameter Description:
     - `A`: Indicates the maximum number of tokens that the current device may receive. The value range is as follows:
@@ -350,7 +350,7 @@ English | [简体中文](./README.md)
         - For MoE experts, when `globalBs` is 0, `A` >= `BS` *`epWorldSize`* min(`localExpertNum`, `K`) must be satisfied. When `globalBs` is not 0, `A` >= `globalBs` * min(`localExpertNum`, `K`) must be satisfied.
     - `K`: Number of selected topK experts. The value range is 0 < `K` ≤ 16, and 0 < `K` ≤ `moeExpertNum` + `zeroExpertNum` + `copyExpertNum` + `constExpertNum`. See the product-specific constraints below.
         - K: <term>Atlas A3 products</term>: When `commAlg` is "fullmesh_v2", the value range is 0 < K ≤ 16.
-        - K: <term>Ascend 950PR&950DT products</term>: The ordinary MTE path (`commAlg` is nullptr or "", non-hierarchical and without AddRmsNorm fusion) supports 0 < K ≤ 32; other paths retain 0 < K ≤ 16.
+        - K: <term>Ascend 950PR&950DT products</term>: The ordinary MTE path (`commAlg` is nullptr or "", non-hierarchical and without AddRmsNorm fusion) supports 0 < K ≤ 32; other paths retain 0 < K ≤ 16. For K > 16, the paired Dispatch operator must set `commAlg` to "fullmesh_v2".
     - `localExpertNum`: Indicates the number of experts on the current device.
         - For shared expert devices, `localExpertNum` = 1
         - For MoE expert devices, `localExpertNum` = `moeExpertNum` / (`epWorldSize` - `sharedExpertRankNum`). TP domain communication is not supported in the current version.
@@ -414,12 +414,12 @@ English | [简体中文](./README.md)
         - `commAlg`: The current version supports two input values: "" and "hierarchy".
             - "": Default value. The communicator does not cross hyper nodes.
             - "hierarchy": Enables the ROCE hierarchical direct-drive capability. You need to set the `HCCL_LOGIC_SUPERPOD_ID` environment variable based on different logical hyper nodes. For example, set `export HCCL_LOGIC_SUPERPOD_ID=0` and `export HCCL_LOGIC_SUPERPOD_ID=1` on the two servers respectively.
-    - `HCCL_BUFFSIZE`: Before calling this operator, check whether the value of the `HCCL_BUFFSIZE` environment variable is reasonable. This environment variable indicates the memory size occupied by a single communicator, in MB. If it is not configured, the default value is 200MB. The value must be >= 2 and satisfy >= 2 *(`localExpertNum`* `maxBS` *`epWorldSize`* Align512(Align32(2 *`H`) + 64) + (`K` + `sharedExpertNum`)* `maxBS` *Align512(2* `H`)). localExpertNum must use the number of experts on the MoE expert device, where Align512(x) = ((x + 512 - 1) / 512) *512 and Align32(x) = ((x + 32 - 1) / 32)* 32.
+    - `HCCL_BUFFSIZE`: Before calling this operator, check whether the value of the `HCCL_BUFFSIZE` environment variable is reasonable. This environment variable indicates the memory size occupied by a single communicator, in MB. If it is not configured, the default value is 200MB. The value must be >= 2 and satisfy >= 2 *(`localExpertNum`* `maxBS` *`epWorldSize`* Align512(Align32(2 *`H`) + 44) + (`K` + `sharedExpertNum`)* `maxBS` *Align512(2* `H`)). localExpertNum must use the number of experts on the MoE expert device, where Align512(x) = ((x + 512 - 1) / 512) *512 and Align32(x) = ((x + 32 - 1) / 32)* 32.
 
 - <term>Ascend 950DT products</term>:
     - Shape format description in Parameter Description:
         - `H`: Indicates the hidden size. The value range is [1024, 8192].
-        - `BS`: Indicates the batch sequence size, that is, the number of tokens finally output by the current device. The value depends on commAlg: for "fullmesh_v2" and "hierarchy", the value range is (0 < BS ≤ 256); for "fullmesh_v1" and "", the value range is (0 < BS ≤ 512).
+        - `BS`: Indicates the batch sequence size, that is, the number of tokens finally output by the current device. The value range is (0 < BS ≤ 512).
     - Parameter constraints:
         - `epWorldSize`: Supported value range: [2, 1024].
         - `moeExpertNum`: Value range: (0, 2048].
@@ -431,9 +431,10 @@ English | [简体中文](./README.md)
         - The value range of `sharedExpertRankNum` is [0, epWorldSize). When the value is 0, sharedExpertNum must be 0 or 1. When the value is not 0, sharedExpertRankNum % sharedExpertNum = 0 must be satisfied.
         - The value range of `commQuantMode` is 0 or 2 (0 indicates no quantization, and 2 indicates int8 quantization).
         - `performanceInfoOptional`: Reserved parameter. Not supported in the current version. Pass a null pointer.
-    - `HCCL_BUFFSIZE`: Before calling this operator, check whether the value of the `HCCL_BUFFSIZE` environment variable is reasonable. This environment variable indicates the memory size occupied by a single communicator, in MB. If it is not configured, the default value is 200MB. The value must be >= 2 and satisfy:
-        - `commAlg` = "fullmesh_v1" or "": >= 2 * (`localExpertNum` * `maxBS` * `epWorldSize` * Align512(Align32(2 * `H`) + 64) + (`K` + `sharedExpertNum`) * `maxBS` * 480Align512(2 * `H`)).
-        - `commAlg` = "fullmesh_v2": >= 2 * (`localExpertNum` * `maxBS` * `epWorldSize` * 480Align512(Align32(2 * `H`) + 64) + (`K` + `sharedExpertNum`) * `maxBS` * 480Align512(2 * `H`)).
+    - `HCCL_BUFFSIZE`: Before calling this operator, check whether the value of the `HCCL_BUFFSIZE` environment variable is reasonable. This environment variable indicates the memory size occupied by a single communicator, in MB. If it is not configured, the default value is 200MB. Each communicator actually occupies a group of 2 * `HCCL_BUFFSIZE` memory, in which the first 1MB is the state zone and the data window must also reserve an `epWorldSize` * 1KB rank offset area. The value must be >= 2 and satisfy:
+        - When `commAlg` on the paired Dispatch side is "fullmesh_v1" or "" (this operator uses the default empty `commAlg`): 2 * `HCCL_BUFFSIZE` >= 2 * (`localExpertNum` * `maxBS` * `epWorldSize` * Align512(Align32(2 * `H`) + 44) + (`K` + `sharedExpertNum`) * `maxBS` * 480Align512(2 * `H`)) + `epWorldSize` * 1KB + 1MB.
+        - When `commAlg` on the paired Dispatch side is "fullmesh_v2" (this operator uses the default empty `commAlg`): 2 * `HCCL_BUFFSIZE` >= 2 * (`localExpertNum` * `maxBS` * `epWorldSize` * 480Align512(Align32(2 * `H`) + 44) + (`K` + `sharedExpertNum`) * `maxBS` * 480Align512(2 * `H`)) + `epWorldSize` * 1KB + 1MB.
+        - When `commAlg` on the Dispatch side is an empty string "", the template is automatically selected based on the window capacity: if the window satisfies the fullmesh_v2 formula, fullmesh_v2 is automatically used; otherwise, validation is performed based on the fullmesh_v1 formula. That is, the fullmesh_v1 formula is the minimum capacity requirement when fallback is allowed.
         - Where `480Align512(x) = ((x + 480 - 1) / 480) * 512`, `Align512(x) = ((x + 512 - 1) / 512) * 512`, and `Align32(x) = ((x + 32 - 1) / 32) * 32`.
         - For <term>Ascend 950DT products</term>, when `quantMode` on the dispatch side is 0 (non-quantization) and `scalesOptional` is not empty, the length of each token in the formula is `max(Align32(2 * H) + 44, Align32(Align32(2 * H) + 4 * H) + 16)`, and the result is aligned to 512B for fullmesh_v1 or 480B for fullmesh_v2.
 

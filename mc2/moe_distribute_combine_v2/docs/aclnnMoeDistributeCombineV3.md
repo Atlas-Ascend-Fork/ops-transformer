@@ -772,8 +772,10 @@ aclnnStatus aclnnMoeDistributeCombineV3(
 
       <!-- npu="950" id28 -->
       - <term>Ascend 950DT系列产品</term>：
-        - 当commAlg为"fullmesh_v1"或""时：设置大小要求 <code>>= 2且满足>= 2 \* (localExpertNum \* maxBS \* epWorldSize \* Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* 480Align512(2 \* H))</code>，<code>localExpertNum</code>需使用MoE专家卡的本卡专家数，其中<code>Align512(x) = ((x + 512 - 1) / 512) \* 512，Align32(x) = ((x + 32 - 1) / 32) \* 32</code>。
-        - 当commAlg为"fullmesh_v2"时：设置大小要求 <code>>= 2且满足>= 2 \* (localExpertNum \* maxBS \* epWorldSize \* 480Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* 480Align512(2 \* H))</code>，<code>localExpertNum</code>需使用MoE专家卡的本卡专家数，其中<code>Align32(x) = ((x + 32 - 1) / 32) \* 32</code>。
+        - 当commAlg为"fullmesh_v1"或""时：设置大小要求 <code>>= 2且满足>= (2 \* (localExpertNum \* maxBS \* epWorldSize \* Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* 480Align512(2 \* H)) + epWorldSize \* 1KB + 1MB) / 2</code>，<code>localExpertNum</code>需使用MoE专家卡的本卡专家数，其中<code>Align512(x) = ((x + 512 - 1) / 512) \* 512，Align32(x) = ((x + 32 - 1) / 32) \* 32</code>。
+        - 当commAlg为"fullmesh_v2"时：设置大小要求 <code>>= 2且满足>= (2 \* (localExpertNum \* maxBS \* epWorldSize \* 480Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* 480Align512(2 \* H)) + epWorldSize \* 1KB + 1MB) / 2</code>，<code>localExpertNum</code>需使用MoE专家卡的本卡专家数，其中<code>Align32(x) = ((x + 32 - 1) / 32) \* 32</code>。
+        - 通信域实际占用一组2 \* HCCL_BUFFSIZE大小的内存，其中前1MB为状态区，数据窗口还需预留`epWorldSize` \* 1KB的rank偏移区，上式即折算后的`HCCL_BUFFSIZE`设置要求。
+        - 当commAlg为空值""时，按窗口容量自动选择模板：窗口满足fullmesh_v2公式时自动选用fullmesh_v2，否则按fullmesh_v1公式校验，即fullmesh_v1公式为允许回退时的最低容量要求。
         - 其中<code>480Align512(x) = ((x + 480 - 1) / 480) \* 512，Align512(x) = ((x + 512 - 1) / 512) \* 512，Align32(x) = ((x + 32 - 1) / 32) \* 32</code>。
         - 当dispatch侧`quantMode`为0（非量化）且`scalesOptional`非空时，式中每个token的长度取`max(Align32(2 * H) + 44, Align32(Align32(2 * H) + 4 * H) + 16)`，再按上述规则对齐。
       <!-- end id28 -->

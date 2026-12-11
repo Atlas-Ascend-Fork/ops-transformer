@@ -617,7 +617,7 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
   - 在不同产品型号、不同通信算法或不同版本中，`aclnnMoeDistributeDispatchV2`的Tensor输出`assistInfoForCombineOut`、`epRecvCountsOut`、`tpRecvCountsOut`、`expandScalesOut`中的元素值可能不同，使用时直接将上述Tensor传给CombineV2系列算子对应参数即可，模型其他业务逻辑不应对其存在依赖。
 
 - **参数一致性约束**：
-  - 调用接口过程中使用的`groupEp`、`epWorldSize`、`moeExpertNum`、`groupTp`、`tpWorldSize`、`expertShardType`、`sharedExpertNum`、`sharedExpertRankNum`、`globalBs`、`commAlg`参数及`HCCL_BUFFSIZE`取值所有卡需保持一致，网络中不同层中也需保持一致，且和CombineV2系列算子对应参数也保持一致。
+  - 调用接口过程中使用的`groupEp`、`epWorldSize`、`moeExpertNum`、`groupTp`、`tpWorldSize`、`expertShardType`、`sharedExpertNum`、`sharedExpertRankNum`、`globalBs`、`commAlg`参数及`HCCL_BUFFSIZE`取值所有卡需保持一致，网络中不同层中也需保持一致，且和CombineV2系列算子对应参数也保持一致。例外：Ascend 950DT系列产品K > 16时，Dispatch侧须配置`commAlg`为"fullmesh_v2"，Combine侧使用默认空`commAlg`（普通MTE路径），两侧取值不同为该场景的配套约定。
 
 - **产品特定约束**：
 
@@ -640,7 +640,7 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
   - K：<term>Atlas A3系列产品</term>：当commAlg为"fullmesh_v2"时，取值范围为0 < K ≤ 12。
   <!-- end id34 -->
   <!-- npu="950" id35 -->
-  - K：<term>Ascend 950DT系列产品</term>：普通fullmesh_v2路径（commAlg为"fullmesh_v2"，非分层且非RoCE）支持0 < K ≤ 32；其他路径仍为0 < K ≤ 16。K > 16时，不支持与AddRmsNorm融合Combine配套。
+  - K：<term>Ascend 950DT系列产品</term>：普通fullmesh_v2路径（commAlg为"fullmesh_v2"，非分层且非RoCE）支持0 < K ≤ 32；其他路径仍为0 < K ≤ 16。K > 16时，须保持commAlg为"fullmesh_v2"，配套Combine接口使用默认空commAlg（普通MTE路径），且不支持与AddRmsNorm融合Combine配套。
   <!-- end id35 -->
 
   <!-- npu="910b" id27 -->
@@ -1241,7 +1241,7 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
         // 定义当前场景下各变量维度
         std::vector<int64_t> xShape{BS, H};
         std::vector<int64_t> expertIdsShape{BS, K};
-        std::vector<int64_t> scalesShape{moeExpertNum + 1, H};
+        std::vector<int64_t> scalesShape{moeExpertNum, H};
         std::vector<int64_t> expertScalesShape{BS, K};
 
         std::vector<int64_t> expandXShape{A, H};

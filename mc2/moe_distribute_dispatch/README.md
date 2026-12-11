@@ -247,7 +247,7 @@
 
 * <term>Ascend 950DT系列产品</term>：
     * 不支持`expandScales`。
-    * 当前不支持TP域通信，`groupTp`、`tpWorldSize`、`tpRankId`属性，且`tpSendCounts`为无效内容。
+    * 当前不支持TP域通信，`groupTp`、`tpWorldSize`、`tpRankId`属性，且`tpRecvCounts`为无效内容。
 
 ## 约束说明
 

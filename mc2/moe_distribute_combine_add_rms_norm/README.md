@@ -19,7 +19,7 @@
 
 $$
 ataOut = AllToAllV(expandX)\\
-combineOut = Sum(expertScales * ataOut + expertScales * sharedExpertX)\\
+combineOut = Sum(expertScales * ataOut) + sharedExpertX\\
 x = combineOut + residualX\\
 y = \frac{x}{RMS(x)} * gamma,\quad\text{where}RMS(x) = \sqrt{\frac{1}{H}\sum_{i=1}^{H}x_{i}^{2}+normEps}
 $$

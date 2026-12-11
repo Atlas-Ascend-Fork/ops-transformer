@@ -577,7 +577,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
   - `aclnnMoeDistributeDispatchV2`接口与`aclnnMoeDistributeCombineV2`接口必须配套使用，具体参考[调用示例](#调用示例)。在不同产品型号、不同通信算法或不同版本中，`aclnnMoeDistributeDispatchV2`的Tensor输出`assistInfoForCombineOut`、`epRecvCountsOut`、`expandScalesOut`中的元素值可能不同，使用时直接将上述Tensor传给`aclnnMoeDistributeCombineV2`对应参数即可，模型其他业务逻辑不应对其存在依赖。
 
 - **参数一致性约束**：
-  - 调用接口过程中使用的`groupEp`、`epWorldSize`、`moeExpertNum`、`expertShardType`、`sharedExpertNum`、`sharedExpertRankNum`、`globalBs`、`commAlg`参数及`HCCL_BUFFSIZE`取值所有卡需保持一致，网络中不同层中也需保持一致，且和`aclnnMoeDistributeDispatchV2`对应参数也保持一致。
+  - 调用接口过程中使用的`groupEp`、`epWorldSize`、`moeExpertNum`、`expertShardType`、`sharedExpertNum`、`sharedExpertRankNum`、`globalBs`、`commAlg`参数及`HCCL_BUFFSIZE`取值所有卡需保持一致，网络中不同层中也需保持一致，且和aclnnMoeDistributeDispatchV2对应参数也保持一致。例外：Ascend 950DT系列产品K > 16时，Dispatch侧须配置`commAlg`为"fullmesh_v2"，Combine侧使用默认空`commAlg`（普通MTE路径），两侧取值不同为该场景的配套约定。
 
 - **产品特定约束**：
 
@@ -601,7 +601,7 @@ aclnnStatus aclnnMoeDistributeCombineV2(
   - K：<term>Atlas A3系列产品</term>：当commAlg为"fullmesh_v2"时，取值范围为0 < K ≤ 16。
   <!-- end id29 -->
   <!-- npu="950" id30 -->
-  - K：<term>Ascend 950DT系列产品</term>：普通MTE路径（commAlg为nullptr或""，非分层且不融合AddRmsNorm）支持0 < K ≤ 32；其他路径仍为0 < K ≤ 16。
+  - K：<term>Ascend 950DT系列产品</term>：普通MTE路径（commAlg为nullptr或""，非分层且不融合AddRmsNorm）支持0 < K ≤ 32；其他路径仍为0 < K ≤ 16。K > 16时，配套Dispatch接口须配置commAlg为"fullmesh_v2"。
   <!-- end id30 -->
 
   <!-- npu="910b" id22 -->
@@ -642,8 +642,10 @@ aclnnStatus aclnnMoeDistributeCombineV2(
     <!-- end id12 -->
     <!-- npu="950" id13 -->
     - <term>Ascend 950DT系列产品</term>：
-      - 当commAlg为"fullmesh_v1"或""时：设置大小要求(≥ 2)且满足(≥ 2 \* (localExpertNum \* maxBS \* epWorldSize \* Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* 480Align512(2 \* H)))（`localExpertNum`需使用MoE专家卡的本卡专家数；`Align512(x) = ((x + 512 - 1) / 512) * 512`；`Align32(x) = ((x + 32 - 1) / 32) * 32`）。
-      - 当commAlg为"fullmesh_v2"时：设置大小要求(≥ 2)且满足(≥ 2 \* (localExpertNum \* maxBS \* epWorldSize \* 480Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* 480Align512(2 \* H)))（`localExpertNum`需使用MoE专家卡的本卡专家数；`Align32(x) = ((x + 32 - 1) / 32) * 32`）。
+      - 当commAlg为"fullmesh_v1"或""时：设置大小要求(≥ 2)且满足(≥ (2 \* (localExpertNum \* maxBS \* epWorldSize \* Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* 480Align512(2 \* H)) + epWorldSize \* 1KB + 1MB) / 2)（`localExpertNum`需使用MoE专家卡的本卡专家数；`Align512(x) = ((x + 512 - 1) / 512) * 512`；`Align32(x) = ((x + 32 - 1) / 32) * 32`）。
+      - 当commAlg为"fullmesh_v2"时：设置大小要求(≥ 2)且满足(≥ (2 \* (localExpertNum \* maxBS \* epWorldSize \* 480Align512(Align32(2 \* H) + 44) + (K + sharedExpertNum) \* maxBS \* 480Align512(2 \* H)) + epWorldSize \* 1KB + 1MB) / 2)（`localExpertNum`需使用MoE专家卡的本卡专家数；`Align32(x) = ((x + 32 - 1) / 32) * 32`）。
+      - 通信域实际占用一组2 \* HCCL_BUFFSIZE大小的内存，其中前1MB为状态区，数据窗口还需预留`epWorldSize` \* 1KB的rank偏移区，上式即折算后的`HCCL_BUFFSIZE`设置要求。
+      - 当commAlg为空值""时，按窗口容量自动选择模板：窗口满足fullmesh_v2公式时自动选用fullmesh_v2，否则按fullmesh_v1公式校验，即fullmesh_v1公式为允许回退时的最低容量要求。
       - 其中`480Align512(x) = ((x + 480 - 1) / 480) * 512`，`Align512(x) = ((x + 512 - 1) / 512) * 512`，`Align32(x) = ((x + 32 - 1) / 32) * 32`。
       - 当dispatch侧`quantMode`为0（非量化）且`scalesOptional`非空时，式中每个token的长度取`max(Align32(2 * H) + 44, Align32(Align32(2 * H) + 4 * H) + 16)`，再按上述规则对齐。
 

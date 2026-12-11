@@ -594,7 +594,7 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
 
 - 参数里Shape使用的变量如下：
   - A：表示本卡接收的最大token数量，取值范围如下：
-    - 对于共享专家，要满足A=BS\*shared\_expert\_num/shared\_expert\_rank\_num。
+    - 对于共享专家，令ranks\_per\_shared\_expert = shared\_expert\_rank\_num / shared\_expert\_num、maxBS = \(num\_max\_dispatch\_tokens\_per\_rank为0时取BS，否则取num\_max\_dispatch\_tokens\_per\_rank\)，要满足A \>= maxBS \* \(\(ep\_world\_size + ranks\_per\_shared\_expert \- 1\) / ranks\_per\_shared\_expert\)。
     - 对于MoE专家，当`num_max_dispatch_tokens_per_rank`为0时，要满足A \>= BS \* ep\_world\_size \* min\(local\_expert\_num, K\)；当`num_max_dispatch_tokens_per_rank`不为0时，要满足A \>= num_max\_dispatch\_tokens\_per\_rank \* ep\_world\_size \* min\(local\_expert\_num, K\)。
 
   - H：表示hidden size隐藏层大小。取值为\[1024, 8192\]。

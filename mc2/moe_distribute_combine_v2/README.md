@@ -329,8 +329,8 @@
 - <term>Ascend 950DT系列产品</term>：
     * 可选择是否使能expertScales专家权重功能；`expertScales`传形状为(BS, K)的有效Tensor时使能并进行加权，传空Tensor时不使能并直接对专家输出求和。
     * 不支持`expandScalesOptional`。
-    * 不支持`commAlg`。
-    * 仅支持EP域，无TP域，不支持`groupTp`、`tpWorldSize`、`tpRankId`属性，且`tpRecvCounts`输出为无效内容。
+    * 本算子`commAlg`仅支持默认空值（普通MTE路径）；`hierarchy`（RoCE）路径请使用CombineV3系列Context入口或ACLNN接口。配套Dispatch侧配置"fullmesh_v1"/"fullmesh_v2"时，本算子仍使用默认空`commAlg`（950大K配套场景见下方参数一致性约束）。
+    * 仅支持EP域，无TP域，不支持`groupTp`、`tpWorldSize`、`tpRankId`属性，且`tpSendCountsOptional`输入为预留参数，传空指针即可。
 
 ## 约束说明
 
@@ -340,7 +340,7 @@
 
 - 在不同产品型号、不同通信算法或不同版本中，`MoeDistributeDispatchV2`的Tensor输出`assistInfoForCombineOut`、`epRecvCountsOut`、`tpRecvCountsOut`、`expandScalesOut`中的元素值可能不同，使用时直接将上述Tensor传给`CombineV2`系列算子对应参数即可，模型其他业务逻辑不应对其存在依赖。
 
-- 调用算子过程中使用的`groupEp`、`epWorldSize`、`moeExpertNum`、`groupTp`、`tpWorldSize`、`expertShardType`、`sharedExpertNum`、`sharedExpertRankNum`、`globalBs`、`commAlg`参数，`HCCL_BUFFSIZE`取值所有卡需保持一致，网络中不同层中也需保持一致，且和`MoeDistributeDispatchV2`算子对应参数也保持一致。
+- 调用算子过程中使用的`groupEp`、`epWorldSize`、`moeExpertNum`、`groupTp`、`tpWorldSize`、`expertShardType`、`sharedExpertNum`、`sharedExpertRankNum`、`globalBs`、`commAlg`参数，`HCCL_BUFFSIZE`取值所有卡需保持一致，网络中不同层中也需保持一致，且和MoeDistributeDispatchV2算子对应参数也保持一致。例外：Ascend 950DT系列产品K > 16时，Dispatch侧须配置`commAlg`为"fullmesh_v2"，Combine侧使用默认空`commAlg`（普通MTE路径），两侧取值不同为该场景的配套约定。
 
 - 参数说明里shape格式说明：
     - `A`：表示本卡可能接收的最大token数量，取值范围如下：
@@ -348,7 +348,7 @@
         - 对于MoE专家，当`globalBs`为0时，要满足`A` >= `BS` *`epWorldSize`* min(`localExpertNum`, `K`)；当`globalBs`非0时，要满足`A` >= `globalBs` * min(`localExpertNum`, `K`)。
     - `K`：表示选取topK个专家，取值范围为0 < `K` ≤ 16，且0 < `K` ≤ `moeExpertNum` + `zeroExpertNum` + `copyExpertNum` + `constExpertNum`。具体产品差异见下方说明。
         - K：<term>Atlas A3系列产品</term>：当commAlg为"fullmesh_v2"时，取值范围为0 < K ≤ 16。
-        - K：<term>Ascend 950DT系列产品</term>：普通MTE路径（commAlg为nullptr或""，非分层且不融合AddRmsNorm）支持0 < K ≤ 32；其他路径仍为0 < K ≤ 16。
+        - K：<term>Ascend 950DT系列产品</term>：普通MTE路径（commAlg为nullptr或""，非分层且不融合AddRmsNorm）支持0 < K ≤ 32；其他路径仍为0 < K ≤ 16。K > 16时，配套Dispatch接口须配置commAlg为"fullmesh_v2"。
     - `localExpertNum`：表示本卡专家数量。
         - 对于共享专家卡，`localExpertNum` = 1
         - 对于MoE专家卡，`localExpertNum` = `moeExpertNum` / (`epWorldSize` - `sharedExpertRankNum`)，当前版本不支持TP域通信。
@@ -417,7 +417,7 @@
 - <term>Ascend 950DT系列产品</term>：
     - 参数说明里shape格式说明：
         - `H`：表示hidden size隐藏层大小，取值范围[1024, 8192]。
-        - `BS`：表示batch sequence size，即本卡最终输出的token数量，依commAlg取值，"fullmesh_v2"和"hierarchy"取值范围为(0 < BS ≤ 256), "fullmesh_v1"和""取值范围为(0 < BS ≤ 512)。
+        - `BS`：表示batch sequence size，即本卡最终输出的token数量，取值范围为(0 < BS ≤ 512)。
     - 参数约束：
         - `epWorldSize`：取值支持[2, 1024]。
         - `moeExpertNum`：取值范围(0, 2048]。
@@ -429,9 +429,10 @@
         - `sharedExpertRankNum`取值范围[0, epWorldSize)；为0时需满足sharedExpertNum为0或1，不为0时需满足sharedExpertRankNum % sharedExpertNum = 0。
         - `commQuantMode`取值范围0或2（0表示不量化，2表示int8量化）。
         - `performanceInfoOptional`：预留参数，当前版本不支持，传空指针即可。
-    - `HCCL_BUFFSIZE`：调用本算子前需检查`HCCL_BUFFSIZE`环境变量取值是否合理，该环境变量表示单个通信域占用内存大小，单位MB，不配置时默认为200MB。要求 >= 2且满足：
-        - `commAlg` = "fullmesh_v1"或""：>= 2 * (`localExpertNum` * `maxBS` * `epWorldSize` * Align512(Align32(2 * `H`) + 64) + (`K` + `sharedExpertNum`) * `maxBS` * 480Align512(2 * `H`))。
-        - `commAlg` = "fullmesh_v2"：>= 2 * (`localExpertNum` * `maxBS` * `epWorldSize` * 480Align512(Align32(2 * `H`) + 64) + (`K` + `sharedExpertNum`) * `maxBS` * 480Align512(2 * `H`))。
+    - `HCCL_BUFFSIZE`：调用本算子前需检查`HCCL_BUFFSIZE`环境变量取值是否合理，该环境变量表示单个通信域占用内存大小，单位MB，不配置时默认为200MB。每个通信域实际占用一组2 * `HCCL_BUFFSIZE`大小的内存，其中前1MB为状态区，数据窗口还需预留`epWorldSize` * 1KB的rank偏移区。要求 >= 2且满足：
+        - 配套Dispatch侧`commAlg`为"fullmesh_v1"或""（本算子使用默认空`commAlg`）：2 * `HCCL_BUFFSIZE` >= 2 * (`localExpertNum` * `maxBS` * `epWorldSize` * Align512(Align32(2 * `H`) + 44) + (`K` + `sharedExpertNum`) * `maxBS` * 480Align512(2 * `H`)) + `epWorldSize` * 1KB + 1MB。
+        - 配套Dispatch侧`commAlg`为"fullmesh_v2"（本算子使用默认空`commAlg`）：2 * `HCCL_BUFFSIZE` >= 2 * (`localExpertNum` * `maxBS` * `epWorldSize` * 480Align512(Align32(2 * `H`) + 44) + (`K` + `sharedExpertNum`) * `maxBS` * 480Align512(2 * `H`)) + `epWorldSize` * 1KB + 1MB。
+        - Dispatch侧`commAlg`为空值""时，按窗口容量自动选择模板：窗口满足fullmesh_v2公式时自动选用fullmesh_v2，否则按fullmesh_v1公式校验，即fullmesh_v1公式为允许回退时的最低容量要求。
         - 其中`480Align512(x) = ((x + 480 - 1) / 480) * 512`，`Align512(x) = ((x + 512 - 1) / 512) * 512`，`Align32(x) = ((x + 32 - 1) / 32) * 32`。
         - 对于<term>Ascend 950DT系列产品</term>，当dispatch侧`quantMode`为0（非量化）且`scalesOptional`非空时，式中每个token的长度取`max(Align32(2 * H) + 44, Align32(Align32(2 * H) + 4 * H) + 16)`，再按fullmesh_v1的512B或fullmesh_v2的480B对齐。
 

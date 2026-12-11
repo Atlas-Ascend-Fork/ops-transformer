@@ -43,7 +43,7 @@ expandXOut = AllToAllV(quantOut) \\
 dynamicScalesOut = allToAllDynamicScalesOut
 $$
 
-- 情形4：如果quantMode=3（pertile动态量化场景）：
+- 情形4：如果quantMode=3（pergroup动态量化场景）：
 
 $$
 xFp32 = CastToFp32(X) \times scales \\
@@ -65,7 +65,6 @@ allToAllXOut = AllToAllV(quantOut) \\
 allToAllDynamicScalesOut = AllToAllV(1.0 / dynamicScales) \\
 expandXOut = AllToAllV(quantOut) \\
 dynamicScalesOut = allToAllDynamicScalesOut
-\end{cases}
 $$
 
 其中，$emax$表示该类型最大正规数对应的指数部分的值。
@@ -74,7 +73,7 @@ $$
 - <term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：该算子必须与`MoeDistributeCombineV2`或`MoeDistributeCombineAddRmsNorm`配套使用。
 
 > 说明：MoeDistributeCombineV2、MoeDistributeCombineAddRmsNorm算子在后续文档中统称为CombineV2系列算子。
-・
+
 相较于`MoeDistributeDispatch`算子，该算子变更如下：
 
 - 输出了更详细的token信息辅助`CombineV2`系列算子高效地进行全卡同步，因此原算子中shape为(`BS` * `K`,)的`expandIdx`出参替换为shape为(`A`* 128,)的`assistInfoForCombineOut`参数；
@@ -83,6 +82,8 @@ $$
 详细说明请参考以下参数说明。
 
 ## 参数说明
+
+> 说明：本节描述的`zeroExpertNum`、`copyExpertNum`、`constExpertNum`为图算子属性，`aclnnMoeDistributeDispatchV2`接口未暴露这些参数，需使用`aclnnMoeDistributeDispatchV3`或`aclnnMoeDistributeDispatchV4`接口传入；`yDtype`由接口包装层根据`expandXOut`的数据类型自动构造，`rankSizePerServer`（属于`MoeDistributeDispatchV3`图算子属性）由包装层从通信域Context自动获取，均无需用户配置。
 
 <table style="undefined;table-layout: fixed; width: 1392px"> <colgroup>
  <col style="width: 120px">
@@ -346,7 +347,7 @@ $$
 
 - 在不同产品型号、不同通信算法或不同版本中，`MoeDistributeDispatchV2`的Tensor输出`assistInfoForCombineOut`、`epRecvCountsOut`、`tpRecvCountsOut`、`expandScalesOut`中的元素值可能不同，使用时直接将上述Tensor传给`CombineV2`系列算子对应参数即可，模型其他业务逻辑不应对其存在依赖。
 
-- 调用算子过程中使用的`groupEp`、`epWorldSize`、`moeExpertNum`、`groupTp`、`tpWorldSize`、`expertShardType`、`sharedExpertNum`、`sharedExpertRankNum`、`globalBs`、`commAlg`参数，`HCCL_BUFFSIZE`取值所有卡需保持一致，网络中不同层中也需保持一致，且和`CombineV2`系列算子对应参数也保持一致。
+- 调用算子过程中使用的`groupEp`、`epWorldSize`、`moeExpertNum`、`groupTp`、`tpWorldSize`、`expertShardType`、`sharedExpertNum`、`sharedExpertRankNum`、`globalBs`、`commAlg`参数，`HCCL_BUFFSIZE`取值所有卡需保持一致，网络中不同层中也需保持一致，且和CombineV2系列算子对应参数也保持一致。例外：Ascend 950DT系列产品K > 16时，Dispatch侧须配置`commAlg`为"fullmesh_v2"，Combine侧使用默认空`commAlg`（普通MTE路径），两侧取值不同为该场景的配套约定。
 
 - 参数说明里shape格式说明：
     - `A`：表示本卡可能接收的最大token数量，取值范围如下：
@@ -354,7 +355,7 @@ $$
         - 对于MoE专家，当`globalBs`为0时，要满足`A` >= `BS` *`epWorldSize`* min(`localExpertNum`, `K`)；当`globalBs`非0时，要满足`A` >= `globalBs` * min(`localExpertNum`, `K`)。
     - `K`：表示选取topK个专家，取值范围为0 < `K` ≤ 16，且0 < `K` ≤ `moeExpertNum` + `zeroExpertNum` + `copyExpertNum` + `constExpertNum`。具体产品差异见下方说明。
         - K：<term>Atlas A3系列产品</term>：当commAlg为"fullmesh_v2"时，取值范围为0 < K ≤ 12。
-        - K：<term>Ascend 950DT系列产品</term>：普通fullmesh_v2路径（commAlg为"fullmesh_v2"，非分层且非RoCE）支持0 < K ≤ 32；其他路径仍为0 < K ≤ 16。K > 16时，不支持与AddRmsNorm融合Combine配套。
+        - K：<term>Ascend 950DT系列产品</term>：普通fullmesh_v2路径（commAlg为"fullmesh_v2"，非分层且非RoCE）支持0 < K ≤ 32；其他路径仍为0 < K ≤ 16。K > 16时，须保持commAlg为"fullmesh_v2"，配套Combine接口使用默认空commAlg（普通MTE路径），且不支持与AddRmsNorm融合Combine配套。
     - `localExpertNum`：表示本卡专家数量。
         - 对于共享专家卡，`localExpertNum` = 1
         - 对于MoE专家卡，`localExpertNum` = `moeExpertNum` / (`epWorldSize` - `sharedExpertRankNum`)，当前版本不支持TP域通信。
