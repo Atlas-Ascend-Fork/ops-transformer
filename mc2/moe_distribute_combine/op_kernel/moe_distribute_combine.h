@@ -52,7 +52,7 @@ public:
     __aicore__ inline MoeDistributeCombine(){};
     __aicore__ inline void Init(GM_ADDR expandX, GM_ADDR expertIds, GM_ADDR expandIdx, GM_ADDR epSendCount,
                                 GM_ADDR scales, GM_ADDR XOut, GM_ADDR workspaceGM, TPipe* pipe,
-                                const MoeDistributeCombineTilingData* tilingData);
+                                const MoeDistributeCombineTilingData* tilingData, bool useRuntimeWinSize = false);
     __aicore__ inline void Process();
 
 private:
@@ -212,7 +212,6 @@ __aicore__ inline void MoeDistributeCombine<TemplateCombineTypeFunc>::InitTiling
     epWorldSize_ = tilingData->moeDistributeCombineInfo.epWorldSize;
     axisMaxBS_ = tilingData->moeDistributeCombineInfo.globalBs / epWorldSize_;
     moeSendNum_ = epWorldSize_ * moeExpertPerRankNum_;
-    totalWinSizeEp_ = tilingData->moeDistributeCombineInfo.totalWinSizeEp;
     stateOffset_ = (moeSendNum_ > 512) ? (STATE_OFFSET / 2) : STATE_OFFSET;
     expertPerSizeOnWin_ =
         static_cast<uint64_t>(axisMaxBS_) * static_cast<uint64_t>(axisH_) * static_cast<uint64_t>(sizeof(ExpandXType));
@@ -235,13 +234,22 @@ __aicore__ inline void MoeDistributeCombine<TemplateCombineTypeFunc>::InitTiling
 template <TemplateCombineTypeClass>
 __aicore__ inline void MoeDistributeCombine<TemplateCombineTypeFunc>::Init(
     GM_ADDR expandX, GM_ADDR expertIds, GM_ADDR expandIdx, GM_ADDR epSendCount, GM_ADDR scales, GM_ADDR XOut,
-    GM_ADDR workspaceGM, TPipe* pipe, const MoeDistributeCombineTilingData* tilingData)
+    GM_ADDR workspaceGM, TPipe* pipe, const MoeDistributeCombineTilingData* tilingData, bool useRuntimeWinSize)
 {
     tpipe_ = pipe;
     coreIdx_ = GetBlockIdx();
     epRankId_ = tilingData->moeDistributeCombineInfo.epRankId;
     auto contextGM0 = AscendC::GetHcclContext<HCCL_GROUP_ID_0>();
     epWinContext_ = (__gm__ Mc2Kernel::HcclOpParam*)contextGM0;
+    totalWinSizeEp_ = tilingData->moeDistributeCombineInfo.totalWinSizeEp;
+    if (useRuntimeWinSize) {
+        const uint64_t realWinSize = Mc2Kernel::GetWinSize(epWinContext_);
+        assert(realWinSize >= totalWinSizeEp_,
+               "HCCL_BUFFSIZE_EP is too SMALL, NEEDED_HCCL_BUFFSIZE=%lu Bytes, "
+               "actual CCL_BUFFSIZE=%lu Bytes.\n",
+               totalWinSizeEp_, realWinSize);
+        totalWinSizeEp_ = realWinSize;
+    }
     GlobalTensor<int32_t> selfDataStatusTensor;
     GM_ADDR statusDataSpaceGm = Mc2Kernel::GetStatusDataSpaceGm(epWinContext_);
     selfDataStatusTensor.SetGlobalBuffer((__gm__ int32_t*)(statusDataSpaceGm + STATE_WIN_OFFSET));
