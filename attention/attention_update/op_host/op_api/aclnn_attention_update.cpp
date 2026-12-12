@@ -132,7 +132,7 @@ static inline bool CheckShape(const aclTensorList* lse, const aclTensorList* loc
 
     OP_CHECK(lseSp > 0 && lseSp <= SP_MAX,
              OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                     "Size of lse must be greater than zero and less than %ld, "
+                     "Size of lse must be greater than zero and less than or equal to %ld, "
                      "but which is %ld.",
                      SP_MAX, lseSp),
              return false);
@@ -168,7 +168,9 @@ static inline bool CheckShape(const aclTensorList* lse, const aclTensorList* loc
 
     OP_CHECK(goHd > 0 && goHd % HD_MULTIPLE == 0 && goHd <= HD_MAX,
              OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                     "Size of localOut[1] must be a multiple of 8 and less than %ld, but which is %ld.", HD_MAX, goHd),
+                     "Size of localOut[1] must be greater than zero, a multiple of 8 and less than or equal to %ld, "
+                     "but which is %ld.",
+                     HD_MAX, goHd),
              return false);
 
     OP_CHECK(lseBshc == localOutBshc,
@@ -239,7 +241,9 @@ static inline bool CheckShape_95(const aclTensorList* lse, const aclTensorList* 
 
     OP_CHECK(goHd > 0 && goHd % HD_MULTIPLE == 0 && goHd <= HD_MAX,
              OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                     "Size of localOut[1] must be a multiple of 8 and less than %ld, but which is %ld.", HD_MAX, goHd),
+                     "Size of localOut[1] must be greater than zero, a multiple of 8 and less than or equal to %ld, "
+                     "but which is %ld.",
+                     HD_MAX, goHd),
              return false);
 
     OP_CHECK(lseBshc == localOutBshc,
@@ -307,7 +311,7 @@ static inline bool CheckSp(const aclTensorList* lse, const aclTensorList* localO
 
     OP_CHECK(lseSp > 0 && lseSp <= SP_MAX,
              OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                     "Size of lse must be greater than zero and less than %ld, "
+                     "Size of lse must be greater than zero and less than or equal to %ld, "
                      "but which is %ld.",
                      SP_MAX, lseSp),
              return false);
@@ -325,7 +329,7 @@ static inline bool CheckSp_95(const aclTensorList* lse, const aclTensorList* loc
 
     OP_CHECK(lseSp > 0 && lseSp <= SP_MAX_95,
              OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                     "Size of lse must be greater than zero and less than %ld, "
+                     "Size of lse must be greater than zero and less than or equal to %ld, "
                      "but which is %ld.",
                      SP_MAX_95, lseSp),
              return false);
