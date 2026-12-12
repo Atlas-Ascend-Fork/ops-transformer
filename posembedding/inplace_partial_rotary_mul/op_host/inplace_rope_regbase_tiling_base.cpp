@@ -294,7 +294,6 @@ ge::graphStatus InplacePartialRopeRegBaseTilingClass::CheckRotaryModeShapeRelati
 
 ge::graphStatus InplacePartialRopeRegBaseTilingClass::JudgeSliceInfo()
 {
-    OP_LOGI(context_, "TEST LOG, sliceStart_ =  %ld. sliceEnd_ =  %ld", sliceStart_, sliceEnd_);
     isNoOp_ = false;
     if (sliceStart_ < 0 || sliceEnd_ < 0 || sliceLength_ < 0 || sliceEnd_ > d_) {
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(

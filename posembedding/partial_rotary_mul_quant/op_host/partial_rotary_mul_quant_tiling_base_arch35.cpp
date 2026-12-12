@@ -214,7 +214,8 @@ ge::graphStatus QuantRopeRegBaseTilingClass::CheckShape()
     OP_CHECK_IF(
         (yDtype_ == 1 && yScaleShape.GetDimNum() != DIM_NUM + 1) ||
             (yDtype_ == 0 && (yScaleShape.GetDimNum() != 1 || yScaleShape.GetDim(0) != 0)),
-        OP_LOGE(context_->GetNodeName(), "dim of y_scale output expect 5, actual %lu.", yScaleShape.GetDimNum()),
+        OP_LOGE(context_->GetNodeName(), "dim of y_scale output expect %s when y_dtype is %ld, actual shape is %s.",
+                yDtype_ == 0 ? "1 and dim0 is 0" : "5", yDtype_, Ops::Base::ToString(yScaleShape).c_str()),
         return ge::GRAPH_FAILED);
     OP_CHECK_IF(cosShape != sinShape,
                 OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
@@ -314,7 +315,6 @@ ge::graphStatus QuantRopeRegBaseTilingClass::CheckRotaryModeShapeRelation(const 
 
 ge::graphStatus QuantRopeRegBaseTilingClass::JudgeSliceInfo()
 {
-    OP_LOGI(context_->GetNodeName(), "TEST LOG, sliceStart_ =  %ld. sliceEnd_ =  %ld", sliceStart_, sliceEnd_);
     if (sliceStart_ < 0 || sliceEnd_ < 0 || sliceLength_ < 0 || sliceEnd_ > d_) {
         OP_LOGE(context_->GetNodeName(), "slice info fail, sliceStart_ =  %ld. sliceEnd_ =  %ld", sliceStart_,
                 sliceEnd_);
