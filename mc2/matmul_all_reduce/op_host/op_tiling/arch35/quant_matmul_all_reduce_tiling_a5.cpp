@@ -133,7 +133,7 @@ ge::graphStatus QuantMatmulAllReduceTilingA5::SetMc2HcommTwoShot(const char* gro
     mc2CcTilingConfig.SetGroupName(groupName);
     mc2CcTilingConfig.SetOpType(opType2);
     mc2CcTilingConfig.SetAlgConfig(
-        npuArch_ == Ops::Base::DAV_9201 && commMode == Mc2Comm::COMM_MODE_CCU ? "sole[mesh]" : algConfig2);
+        npuArch_ == Ops::Base::DAV_9201 && commMode == Mc2Comm::COMM_MODE_CCU ? A6_CCU_MESH_ALGO_NAME : algConfig2);
     mc2CcTilingConfig.SetReduceType(reduceType, dataType, dataType);
     OP_TILING_CHECK(
         mc2CcTilingConfig.GetTiling(quantMatmulAllReduceTilingData_.mc2CcTilingComm),
@@ -192,11 +192,10 @@ ge::graphStatus QuantMatmulAllReduceTilingA5::SetMc2HcommRSAG(const char* groupN
 
 ge::graphStatus QuantMatmulAllReduceTilingA5::SetMc2Hcomm()
 {
-    bool isUseA2APath = mc2tiling::IsUseA2APath(args_.rankDim, npuArch_);
+    bool isUseA2APath = IsUseA2APathWithA6(args_.rankDim, npuArch_);
     const uint64_t k = MatmulAllReduceTilingBase::GetKValue();
     uint8_t commMode = GetCommMode();
-    if (commMode == Mc2Comm::COMM_MODE_CCU && k >= QUANT_A2APATH_CRITICAL_K &&
-        mc2tiling::Is8P(args_.rankDim, npuArch_)) {
+    if (commMode == Mc2Comm::COMM_MODE_CCU && k >= QUANT_A2APATH_CRITICAL_K && Is8PWithA6(args_.rankDim, npuArch_)) {
         isUseA2APath = false;
     }
     OP_TILING_CHECK(
@@ -366,11 +365,10 @@ uint64_t QuantMatmulAllReduceTilingA5::GetTilingKey() const
         commDtype = COMMDTPYE_FP8; // 适配fp8 通信;
     }
     bool scenarioIsMXFP8 = (scenario_ == AllReduceScenario::MXFP8); // 区分MXFP8 和 FP8HIF8场景
-    bool isUseA2APath = mc2tiling::IsUseA2APath(args_.rankDim, npuArch_);
+    bool isUseA2APath = IsUseA2APathWithA6(args_.rankDim, npuArch_);
     const uint64_t k = MatmulAllReduceTilingBase::GetKValue();
     uint8_t commMode = GetCommMode();
-    if (commMode == Mc2Comm::COMM_MODE_CCU && k >= QUANT_A2APATH_CRITICAL_K &&
-        mc2tiling::Is8P(args_.rankDim, npuArch_)) {
+    if (commMode == Mc2Comm::COMM_MODE_CCU && k >= QUANT_A2APATH_CRITICAL_K && Is8PWithA6(args_.rankDim, npuArch_)) {
         isUseA2APath = false;
     }
     bool isA2ARSAG = (isUseA2APath && (commDtype == COMMDTPYE_DEFAULT));
@@ -508,11 +506,10 @@ ge::graphStatus QuantMatmulAllReduceTilingA5::GetWorkspaceSize()
     uint64_t gmcFloat = static_cast<uint64_t>(MutableRCSTilingData().rankM) *
                         static_cast<uint64_t>(MutableRCSTilingData().rankN) *
                         static_cast<uint64_t>(args_.outputDtypeSize);
-    bool isUseA2APath = mc2tiling::IsUseA2APath(args_.rankDim, npuArch_);
+    bool isUseA2APath = IsUseA2APathWithA6(args_.rankDim, npuArch_);
     const uint64_t k = MatmulAllReduceTilingBase::GetKValue();
     uint8_t commMode = GetCommMode();
-    if (commMode == Mc2Comm::COMM_MODE_CCU && k >= QUANT_A2APATH_CRITICAL_K &&
-        mc2tiling::Is8P(args_.rankDim, npuArch_)) {
+    if (commMode == Mc2Comm::COMM_MODE_CCU && k >= QUANT_A2APATH_CRITICAL_K && Is8PWithA6(args_.rankDim, npuArch_)) {
         isUseA2APath = false;
     }
     if (isUseA2APath && !MutableRCSTilingData().isInputCommQuantScale) {
@@ -1059,12 +1056,11 @@ CutResult QuantMatmulAllReduceTilingA5::GetTilingResult()
     bool isPertileFp8 = (param.isInputCommQuantScale == QUANT_MODE_FP8);
     bool isAlign = (isPerBlock_ || (scenario_ == AllReduceScenario::MXFP4) || (scenario_ == AllReduceScenario::MXFP8) ||
                     isPertileFp8);
-    if (mc2tiling::IsStandardCard4P(args_.rankDim, npuArch_)) {
-        MMAllReduceFitBalanceTiling allReduceTilingHccl(args_, KernelType::ALL_REDUCE_VIA_TWO_SHOT,
-                                                        TopoType::STANDARD_CARD, commMode, isPertileFp8);
-        allReduceTilingHccl.SetIsAlign(isAlign);
-        mCutAllreduce = allReduceTilingHccl.GetTiling();
-    } else if (mc2tiling::Is8P(args_.rankDim, npuArch_)) {
+    if (IsStandardCard4PWithA6(args_.rankDim, npuArch_)) {
+        mCutAllreduce = MMAllReduceFitBalanceTilingByArch(args_, npuArch_, KernelType::ALL_REDUCE_VIA_TWO_SHOT,
+                                                          TopoType::STANDARD_CARD, opName_, isAlign, args_.geAType,
+                                                          commMode, isPertileFp8);
+    } else if (Is8PWithA6(args_.rankDim, npuArch_)) {
         const uint64_t k = MatmulAllReduceTilingBase::GetKValue();
         KernelType kernelType;
         if (commMode == Mc2Comm::COMM_MODE_CCU && k >= QUANT_A2APATH_CRITICAL_K && !param.isInputCommQuantScale) {
@@ -1072,11 +1068,12 @@ CutResult QuantMatmulAllReduceTilingA5::GetTilingResult()
         } else {
             kernelType = KernelType::ALL_REDUCE_VIA_TWO_SHOT;
         }
-        MMAllReduceFitBalanceTiling allReduceTilingHccl(args_, kernelType, TopoType::EIGHT_P, commMode, isPertileFp8);
-        allReduceTilingHccl.SetIsAlign(isAlign);
-        mCutAllreduce = allReduceTilingHccl.GetTiling();
+        mCutAllreduce = MMAllReduceFitBalanceTilingByArch(args_, npuArch_, kernelType, TopoType::EIGHT_P, opName_,
+                                                          isAlign, args_.geAType, commMode, isPertileFp8);
     } else {
         MMPlusAllReduce allReduceTilingHccl(args_, args_.rankDim, KernelType::ALL_REDUCE, npuArch_, isPerBlock_);
+        allReduceTilingHccl.ConfigureA6FormulaModel(opName_);
+        LoadA6ComputeModel(allReduceTilingHccl.matmulPerf_, npuArch_, args_.geAType);
         allReduceTilingHccl.GetTiling();
         mCutAllreduce = allReduceTilingHccl.tilingM_.cutRes;
     }

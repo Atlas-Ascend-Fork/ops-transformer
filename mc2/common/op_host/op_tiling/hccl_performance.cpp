@@ -12,6 +12,7 @@
  * \file hccl_performance.cpp
  * \brief
  */
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <string>
@@ -199,6 +200,7 @@ uint64_t HCCLPerformanceModel::InverseCommTime(double targetTime) const
             }
         }
     }
+    tmpSize = std::max(tmpSize, 0.0); // 逆函数窄带内sqrt可返回负值，防负double转uint64越界
     return static_cast<uint64_t>(tmpSize * ONE_MBYTE /
                                  (commTypeInfo_.commMatrixLen * lookUpTileNum_ * GetRealDtypeSizes()));
 }

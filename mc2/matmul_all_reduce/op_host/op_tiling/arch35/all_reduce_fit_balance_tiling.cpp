@@ -23,7 +23,8 @@ constexpr static uint64_t L2_CACHE_SIZE = 128 * ONE_MBYTE;
 constexpr static uint64_t COMM_EXPANSION_TILENUM = 4;
 constexpr static uint64_t SMALL_M_VALUE = 1024;
 
-void MMAllReduceFitBalanceTiling::EstimateMMCommTime()
+template <typename MatmulPerf, typename CommPerf>
+void MMAllReduceFitBalanceTilingBase<MatmulPerf, CommPerf>::EstimateMMCommTime()
 {
     matmulPerf_.FindCubeUtil(rankTileNum_);
     matmulPerf_.GetMatmulGradient();
@@ -47,12 +48,14 @@ void MMAllReduceFitBalanceTiling::EstimateMMCommTime()
             rankTileNum_);
 }
 
-uint64_t MMAllReduceFitBalanceTiling::Align256(uint64_t value) const
+template <typename MatmulPerf, typename CommPerf>
+uint64_t MMAllReduceFitBalanceTilingBase<MatmulPerf, CommPerf>::Align256(uint64_t value) const
 {
     return ((value + 255) / 256) * 256; // 255, 256: align to 256
 }
 
-void MMAllReduceFitBalanceTiling::SetCommBoundTile()
+template <typename MatmulPerf, typename CommPerf>
+void MMAllReduceFitBalanceTilingBase<MatmulPerf, CommPerf>::SetCommBoundTile()
 {
     // Set the tile of comm bound.
     if ((mmInfo_.mValue <= SMALL_M_VALUE) || tilingM_.cutRes.shortTileAtBack ||
@@ -69,7 +72,8 @@ void MMAllReduceFitBalanceTiling::SetCommBoundTile()
             tilingM_.cutRes.longTileLen, tilingM_.cutRes.shortTileLen);
 }
 
-void MMAllReduceFitBalanceTiling::SetShortTileLen()
+template <typename MatmulPerf, typename CommPerf>
+void MMAllReduceFitBalanceTilingBase<MatmulPerf, CommPerf>::SetShortTileLen()
 {
     tilingM_.SetMinLenByMax(commPerf_.InverseCommTime(COMM_EXPANSION_TIME));
     tilingM_.SetMinLenByMax(matmulPerf_.InverseMatmulTime(MM_EXPANSION_TIME, rankTileNum_));
@@ -84,7 +88,8 @@ void MMAllReduceFitBalanceTiling::SetShortTileLen()
     OP_LOGD("MMAllReduceFitBalanceTiling", "initialize shortTileLen %lu", tilingM_.cutRes.shortTileLen);
 }
 
-void MMAllReduceFitBalanceTiling::SetLongTileLen()
+template <typename MatmulPerf, typename CommPerf>
+void MMAllReduceFitBalanceTilingBase<MatmulPerf, CommPerf>::SetLongTileLen()
 {
     // Balancing the pipeline
     if (tilingM_.cutRes.shortTileAtBack) {
@@ -105,7 +110,8 @@ void MMAllReduceFitBalanceTiling::SetLongTileLen()
     }
 }
 
-void MMAllReduceFitBalanceTiling::AdjustLongShortTileLen()
+template <typename MatmulPerf, typename CommPerf>
+void MMAllReduceFitBalanceTilingBase<MatmulPerf, CommPerf>::AdjustLongShortTileLen()
 {
     bool goodLinearityShape = (mmInfo_.kValue * mmInfo_.nValue >= LARGE_NK_BAR_BASE * ONE_MBYTE);
     tilingM_.FitTileLengthDiscrete(false, goodLinearityShape);
@@ -121,10 +127,11 @@ void MMAllReduceFitBalanceTiling::AdjustLongShortTileLen()
     }
 }
 
-void MMAllReduceFitBalanceTiling::AdjustAicpuPertileEqualSplit()
+template <typename MatmulPerf, typename CommPerf>
+void MMAllReduceFitBalanceTilingBase<MatmulPerf, CommPerf>::AdjustAicpuPertileEqualSplit()
 {
-    // AICPU通信优化后，等分切分时相同大小的tile可复用缓存，效率更高；
-    // 8卡及以上场景通信膨胀开销显著，强制等分切分以降低该开销
+    // With AICPU comm optimization, tiles of equal size reuse cache better under equal split;
+    // for 8 ranks and above the comm expansion overhead is significant, so force equal split to reduce it.
     if (!isAicpuMode_ || !isPertileFp8_ || rankDim_ < AICPU_PERTILE_MIN_RANK_DIM) {
         return;
     }
@@ -151,7 +158,8 @@ void MMAllReduceFitBalanceTiling::AdjustAicpuPertileEqualSplit()
             tilingM_.cutRes.numShortTile);
 }
 
-void MMAllReduceFitBalanceTiling::AlignLongTileLen()
+template <typename MatmulPerf, typename CommPerf>
+void MMAllReduceFitBalanceTilingBase<MatmulPerf, CommPerf>::AlignLongTileLen()
 {
     if (!isAlign_) {
         return;
@@ -196,3 +204,7 @@ void MMAllReduceFitBalanceTiling::AlignLongTileLen()
             tilingM_.cutRes.longTileLen, tilingM_.cutRes.numLongTile, tilingM_.cutRes.shortTileLen,
             tilingM_.cutRes.numShortTile, baseM);
 }
+
+// Explicit template instantiation.
+template class MMAllReduceFitBalanceTilingBase<MatmulPerformanceArch35, HCCLPerformanceArch35>;
+template class MMAllReduceFitBalanceTilingBase<MatmulPerformance960dt, HCCLPerformance960dt>;

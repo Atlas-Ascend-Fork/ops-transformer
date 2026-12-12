@@ -28,6 +28,9 @@ constexpr double LARGE_BACKTILE_CALC_COMM_RATIO_BAR = 1.75;
 constexpr double SMALL_BACKTILE_RATIO = 0.25;
 constexpr double SHORT_TILE_GROW_RATIO = 1.25;
 
+// 9201算力侧参数注入：频率1.8G覆盖A5档位1.65K；4bit输入显式覆写算力，8bit/16bit沿用构造查表值
+void LoadA6ComputeModel(MatmulPerformanceModel& matmulPerf, NpuArch npuArch, ge::DataType aType);
+
 class MMPlusAllReduce : public OneCalcOneCommBase {
 public:
     // Constructor
@@ -48,6 +51,8 @@ public:
 
     void EstimateKernelTime() override;
     void SelectTilingMethod() override;
+    // 9201专用：加载960dt直标通信曲线，命中时跳过A5因子修正
+    void ConfigureA6FormulaModel(const std::string& opName);
 
     bool isPerBlock_{false};
 
@@ -55,6 +60,7 @@ private:
     void SetCommTimeFactorForA5();
     void SetCommTimeFactorForOther();
     void SetCommTimeFactor();
+    bool isA6DirectCalibrated_{false};
 };
 
 class MMPlusQuantAllReduce : public OneCalcOneCommBase {

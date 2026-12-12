@@ -85,6 +85,9 @@ ge::graphStatus MatmulAllReduceTilingA5::SetMc2HcommTwoShot(const char* groupNam
         mc2CcTilingConfig.SetCommEngine(Mc2Comm::ENGINE_AICPU);
     } else if (commMode == Mc2Comm::COMM_MODE_CCU) {
         mc2CcTilingConfig.SetCommEngine(Mc2Comm::ENGINE_CCU_SCHED);
+        if (!SetA6CcuAlgo(groupName, mc2CcTilingConfig)) {
+            return ge::GRAPH_FAILED;
+        }
     }
     OP_TILING_CHECK(
         mc2CcTilingConfig.GetTiling(matmulAllReduce910TilingData_.mc2InitTiling),
@@ -100,7 +103,8 @@ ge::graphStatus MatmulAllReduceTilingA5::SetMc2HcommTwoShot(const char* groupNam
         return ge::GRAPH_FAILED);
     mc2CcTilingConfig.SetGroupName(groupName);
     mc2CcTilingConfig.SetOpType(opType2);
-    mc2CcTilingConfig.SetAlgConfig(algConfig2);
+    mc2CcTilingConfig.SetAlgConfig(
+        npuArch_ == Ops::Base::DAV_9201 && commMode == Mc2Comm::COMM_MODE_CCU ? A6_CCU_MESH_ALGO_NAME : algConfig2);
     mc2CcTilingConfig.SetReduceType(reduceType, dataType, dataType);
     OP_TILING_CHECK(
         mc2CcTilingConfig.GetTiling(matmulAllReduce910TilingData_.mc2CcTilingComm),
@@ -114,7 +118,7 @@ ge::graphStatus MatmulAllReduceTilingA5::SetMc2HcommTwoShot(const char* groupNam
 ge::graphStatus MatmulAllReduceTilingA5::SetMc2Hcomm()
 {
     const char* groupName = context_->GetAttrs()->GetAttrPointer<char>(static_cast<int>(0));
-    bool isUseA2APath = mc2tiling::IsUseA2APath(args_.rankDim, npuArch_);
+    bool isUseA2APath = IsUseA2APathWithA6(args_.rankDim, npuArch_);
     const uint32_t reduceType = HcclReduceOp::HCCL_REDUCE_SUM;
     if (isUseA2APath) {
         OP_TILING_CHECK(SetMc2HcommTwoShot(groupName, reduceType) != ge::GRAPH_SUCCESS,
@@ -171,7 +175,7 @@ uint64_t MatmulAllReduceTilingA5::GetTilingKey() const
     if (!matmulAllReduce910TilingData_.param.isAdd && !args_.isBias) {
         matmulWithAdd = false;
     }
-    bool isUseA2APath = mc2tiling::IsUseA2APath(args_.rankDim, npuArch_);
+    bool isUseA2APath = IsUseA2APathWithA6(args_.rankDim, npuArch_);
     uint8_t commMode = GetCommMode();
     bool isA2ARSAG = isUseA2APath;
     const uint64_t tilingKey = GET_TPL_TILING_KEY(MMTYPE_FP_MM, false, false, isA2ARSAG, commMode, matmulWithAdd,
@@ -224,7 +228,7 @@ ge::graphStatus MatmulAllReduceTilingA5::GetWorkspaceSize()
             myWorkSpaceSize_, workspaceSize_);
     myWorkSpaceSize_ = std::max(myWorkSpaceSize_, workspaceSize_);
     size_t* workspaces = context_->GetWorkspaceSizes(1);
-    if (mc2tiling::IsUseA2APath(args_.rankDim, npuArch_)) {
+    if (IsUseA2APathWithA6(args_.rankDim, npuArch_)) {
         GetWorkspaceSizeForA2ARSAG();
     }
     workspaces[0] = myWorkSpaceSize_;
@@ -426,15 +430,16 @@ CutResult MatmulAllReduceTilingA5::GetTilingResult()
     SetMCutSocVersion(socVersion_2201);
     const gert::StorageShape* commQuantScaleShape1 = mmrCtxInfo_.comm_quant_scale_1_shape;
     const gert::StorageShape* commQuantScaleShape2 = mmrCtxInfo_.comm_quant_scale_2_shape;
-    if (mc2tiling::IsStandardCard4P(args_.rankDim, npuArch_)) {
-        MMAllReduceFitBalanceTiling allReduceTilingHccl(args_, KernelType::ALL_REDUCE_VIA_TWO_SHOT,
-                                                        TopoType::STANDARD_CARD);
-        mCutAllreduce = allReduceTilingHccl.GetTiling();
-    } else if (mc2tiling::Is8P(args_.rankDim, npuArch_)) {
-        MMAllReduceFitBalanceTiling allReduceTilingHccl(args_, KernelType::ALL_REDUCE_VIA_TWO_SHOT, TopoType::EIGHT_P);
-        mCutAllreduce = allReduceTilingHccl.GetTiling();
+    if (IsStandardCard4PWithA6(args_.rankDim, npuArch_)) {
+        mCutAllreduce = MMAllReduceFitBalanceTilingByArch(args_, npuArch_, KernelType::ALL_REDUCE_VIA_TWO_SHOT,
+                                                          TopoType::STANDARD_CARD, opName_);
+    } else if (Is8PWithA6(args_.rankDim, npuArch_)) {
+        mCutAllreduce = MMAllReduceFitBalanceTilingByArch(args_, npuArch_, KernelType::ALL_REDUCE_VIA_TWO_SHOT,
+                                                          TopoType::EIGHT_P, opName_);
     } else {
         MMPlusAllReduce allReduceTilingHccl(args_, args_.rankDim, KernelType::ALL_REDUCE, npuArch_, isPerBlock_);
+        allReduceTilingHccl.ConfigureA6FormulaModel(opName_);
+        LoadA6ComputeModel(allReduceTilingHccl.matmulPerf_, npuArch_, args_.geAType);
         allReduceTilingHccl.GetTiling();
         mCutAllreduce = allReduceTilingHccl.tilingM_.cutRes;
     }

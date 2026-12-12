@@ -13,6 +13,7 @@
  * \brief
  */
 #include "../../matmul/op_host/op_tiling/hccl_performance_arch35.h"
+#include <algorithm>
 const static string DEFAULT_KEY_FOR_ARCH35 = "0_0_0_0";
 
 const static map<string, HCCLFittingParameters> ARCH35_FITTING_PARAMETER_MAP = {
@@ -82,6 +83,7 @@ uint64_t HCCLPerformanceArch35::InverseCommTime(double targetTime) const
             }
         }
     }
+    tmpSize = std::max(tmpSize, 0.0); // 逆函数窄带内sqrt可返回负值，防负double转uint64越界
     return static_cast<uint64_t>(tmpSize * ONE_MBYTE /
                                  (commTypeInfo_.commMatrixLen * lookUpTileNum_ * GetRealDtypeSizes()));
 }
@@ -103,6 +105,12 @@ const std::map<std::string, HCCLFittingParameters> HCCL_960DT_FITTING_PARAMETER_
     {"5_2_0_4", HCCLFittingParameters{0.00048828125, 64, 1.45473124307579, 23.0171326875506, 0.00319889827026339,
                                       1.38838392604621, 14.1606736624445, 14.161351585046, 116.119932244401,
                                       312.607627849842, 136.485717942312, -217.009702833079}},
+    // 9201 AllReduce 2P（api kernel耗时口径）
+    {"5_0_0_2", HCCLFittingParameters{0.0625, 8.0, 21.918979, 32.312874, 0.0981625732, 20.975232, 83.560308, 81.276900,
+                                      207.664700, 10.187182, 1036.9288, -106.839256}},
+    // 9201 two-shot 4P（AllToAll+AG合成）
+    {"5_5_0_4", HCCLFittingParameters{0.03125, 16.0, 12.233323, 9.709655, 0.2492505340, 12.473840, 23.226140, 22.896667,
+                                      205.442824, 4.012028, 132.838405, -25.022695}},
 };
 } // namespace
 

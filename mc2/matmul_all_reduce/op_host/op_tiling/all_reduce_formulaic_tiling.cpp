@@ -15,7 +15,40 @@
 #include "all_reduce_formulaic_tiling.h"
 #include <cmath>
 #include "mc2_log.h"
+#include "arch35/all_reduce_fit_balance_tiling.h"
+#include "../../../common/matmul/op_host/op_tiling/hccl_performance_arch35.h"
 using namespace std;
+
+void MMPlusAllReduce::ConfigureA6FormulaModel(const std::string& opName)
+{
+    if (npuArch_ != Ops::Base::DAV_9201) {
+        return;
+    }
+    // 960dt查表键第3位=topoType，基类构造不初始化该字段，需显式赋值
+    commPerf_.commTypeInfo_.topoType = (rankDim_ == EIGHT_P_RANK_DIM) ? TopoType::EIGHT_P : TopoType::STANDARD_CARD;
+    // 直标曲线查表：命中后因子为1且SetCommTimeFactor跳过A5修正；缺项保留构造阶段A5回退配置
+    HCCLPerformance960dt calibratedComm(commPerf_);
+    isA6DirectCalibrated_ = calibratedComm.GetComm960dtParameters();
+    if (!isA6DirectCalibrated_) {
+        OP_LOGI(opName.c_str(), "A6 comm curve key %s missing, fallback to A5 fitting.",
+                calibratedComm.GetCommInfoString().c_str());
+    }
+    commPerf_ = calibratedComm;
+}
+
+void LoadA6ComputeModel(MatmulPerformanceModel& matmulPerf, NpuArch npuArch, ge::DataType aType)
+{
+    if (npuArch != Ops::Base::DAV_9201) {
+        return;
+    }
+    // 9201在SetCyclePerMicroSec借用A5档位1.65K，此处覆盖为实际频率1.8G
+    matmulPerf.mmShapeInfo_.cyclePerMicroSec = CYCLE_PER_MICRO_SEC_9201;
+    // 4bit输入一拍读4倍k维度数据，MAC数=4×4096=16384；构造查表按整字节估算只撞到8bit档8192，需显式覆写
+    if (aType == ge::DT_FLOAT4_E2M1 || aType == ge::DT_FLOAT4_E1M2) {
+        matmulPerf.mmShapeInfo_.computesPerCycle = MXFP4_COMPUTES_PER_CYCLE_9201;
+    }
+    return;
+}
 
 void MMPlusAllReduce::SetCommTimeFactorForA5()
 {
@@ -32,10 +65,12 @@ void MMPlusAllReduce::SetCommTimeFactorForOther()
 
 void MMPlusAllReduce::SetCommTimeFactor()
 {
-    if (npuArch_ == Ops::Base::DAV_3510 ||
-        npuArch_ == Ops::Base::DAV_9201) { // A5, __NPU_ARCH__ == 3510 A6, __NPU_ARCH__ == 9201
+    if (npuArch_ == Ops::Base::DAV_3510) { // A5
         SetCommTimeFactorForA5();
-        // end __NPU_ARCH__ == 3510
+    } else if (npuArch_ == Ops::Base::DAV_9201) { // A6
+        if (!isA6DirectCalibrated_) { // 直标曲线已含rankDim与AllReduce全量口径；缺项回退时保持A5因子口径
+            SetCommTimeFactorForA5();
+        }
     } else {
         SetCommTimeFactorForOther();
     }

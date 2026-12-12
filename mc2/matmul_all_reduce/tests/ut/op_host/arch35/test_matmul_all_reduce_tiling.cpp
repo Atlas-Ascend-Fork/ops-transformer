@@ -20,6 +20,10 @@
 #include "op_tiling_parse_context_builder.h"
 #include "base/registry/op_impl_space_registry_v2.h"
 
+// 960dt 通信拟合符号对 UT executable 不可见，与 formulaic UT 相同通过 #include 编入本 TU。
+#include "../../../../../common/op_host/op_tiling/hccl_performance.cpp"
+#include "../../../../../common/op_host/op_tiling/hccl_performance_arch35.cpp"
+
 namespace MatmulAllReduceUT {
 
 namespace {
@@ -413,6 +417,40 @@ TEST_F(MatmulAllReduceArch35TilingExtraTest, TilingParseSuccess)
 
     auto ret = opImpl->tiling_parse(reinterpret_cast<gert::KernelContext*>(parseContext));
     EXPECT_EQ(ret, ge::GRAPH_SUCCESS);
+}
+
+TEST_F(MatmulAllReduceArch35TilingExtraTest, Hccl960dtCurveRoundTrip)
+{
+    // A6 AllReduce 2P直标曲线（"5_0_0_2"）命中加载后，通信正逆函数需往返自洽
+    constexpr uint64_t commShapeN = 5120U;     // N轴（hidden size）
+    constexpr uint64_t commDtypeBytes = 2U;    // FP16字节数
+    constexpr double forwardInverseTol = 0.01; // 前向→逆向往返相对误差容限
+    constexpr double inverseForwardTol = 0.02; // 逆向→前向往返相对误差容限
+    // 采样点覆盖曲线各分段：512抛物线中段，4096/65536/524288线性段
+    constexpr uint64_t sampleM[] = {512U, 4096U, 65536U, 524288U};
+    // 中段校验点（μs），覆盖逆函数窗口
+    constexpr double sampleT[] = {90.0, 120.0, 180.0};
+
+    HCCLPerformance960dt commPerf(2U, KernelType::ALL_REDUCE, TopoType::STANDARD_CARD);
+    ASSERT_TRUE(commPerf.GetComm960dtParameters());
+    commPerf.SetCommShapeLen(commShapeN);
+    commPerf.SetCommDTypeSize(commDtypeBytes);
+    for (uint64_t m : sampleM) { // 前向→逆向
+        double t = commPerf.CommTime(m);
+        uint64_t mInv = commPerf.InverseCommTime(t);
+        EXPECT_NEAR(static_cast<double>(mInv), static_cast<double>(m), static_cast<double>(m) * forwardInverseTol);
+    }
+    for (double t : sampleT) { // 逆向→前向
+        uint64_t mInv = commPerf.InverseCommTime(t);
+        double tBack = commPerf.CommTime(mInv);
+        EXPECT_NEAR(tBack, t, t * inverseForwardTol);
+    }
+    // 窄带覆盖：t∈(T_b1, T(b1))时sqrt可返回负值，下界保护后应返回0而非uint64 UB
+    // 5_0_0_2窄带约（81.28，83.87）μs
+    for (double t : {81.5, 82.0, 83.0, 83.5}) {
+        uint64_t mInv = commPerf.InverseCommTime(t);
+        EXPECT_EQ(mInv, 0U); // 窄带内负值经逆函数出口std::max下界保护后返回0
+    }
 }
 
 } // namespace MatmulAllReduceUT

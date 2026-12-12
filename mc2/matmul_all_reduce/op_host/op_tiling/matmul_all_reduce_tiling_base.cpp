@@ -1704,7 +1704,7 @@ bool MatmulAllReduceTilingBase::SetA6CcuAlgo(const char* group, AscendC::Mc2CcTi
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "comm_mode", "ccu", reason.str().c_str());
         return false;
     }
-    config.SetAlgConfig("sole[mesh]");
+    config.SetAlgConfig(A6_CCU_MESH_ALGO_NAME);
     return true;
 }
 
