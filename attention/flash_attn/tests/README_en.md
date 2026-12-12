@@ -17,3 +17,7 @@ python3 run.py <functional|random|perf> [arguments...]
 ```
 
 Each tool can also be launched directly; options, inputs/outputs, and boundaries are documented in its README.
+
+## Metadata for simulation
+
+The tests can generate metadata on the host using the AICPU kernel from the current checkout. For setup instructions, a two-line change for custom scripts, and a runnable example that writes `metadata.bin`, see the [host metadata guide](../../flash_attn_metadata/tests/host/README_en.md).

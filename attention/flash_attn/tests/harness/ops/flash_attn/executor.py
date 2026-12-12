@@ -10,6 +10,7 @@
 
 """NPU 后端 — 按 torchapi_flash_attn.md 参数组调用，支持 eager / graph 两种模式。"""
 
+import os
 from abc import ABC, abstractmethod
 
 import numpy as np
@@ -264,8 +265,13 @@ class NPUBackend(Backend):
             params, self._device, inputs
         )
 
-        _, flash_attn_metadata = _import_ops()
-        metadata = flash_attn_metadata(**meta_kwargs)
+        if os.getenv("FLASH_ATTN_METADATA_TARGET"):
+            from flash_attn_metadata_host import flash_attn_metadata
+
+            metadata = flash_attn_metadata(**meta_kwargs).to(self._device)
+        else:
+            _, flash_attn_metadata = _import_ops()
+            metadata = flash_attn_metadata(**meta_kwargs)
 
         if self._meta_only:
             print_metadata(metadata)

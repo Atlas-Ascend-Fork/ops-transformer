@@ -12,6 +12,8 @@
 
 """Build dynamic metadata after H2D and before timing or graph capture."""
 
+import os
+
 import torch
 
 METADATA_INDEX = 10
@@ -94,11 +96,14 @@ def run(
         return None
     if not metadata_slot_declared(kwargs["tensor_dtypes"]):
         return None
-    import cann_ops_transformer  # noqa: F401
+    if os.getenv("FLASH_ATTN_METADATA_TARGET"):
+        from flash_attn_metadata_host import flash_attn_metadata
+    else:
+        import cann_ops_transformer  # noqa: F401
+
+        flash_attn_metadata = torch.ops.cann_ops_transformer.flash_attn_metadata
 
     arguments = dict(locals())
     arguments["batch_size"] = kwargs.get("batch_size")
-    generated = torch.ops.cann_ops_transformer.flash_attn_metadata(
-        **build_metadata_arguments(q, k, v, arguments)
-    )
+    generated = flash_attn_metadata(**build_metadata_arguments(q, k, v, arguments))
     return {"metadata": generated.to(device=q.device)}

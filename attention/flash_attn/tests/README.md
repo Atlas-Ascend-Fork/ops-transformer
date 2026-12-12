@@ -17,3 +17,7 @@ python3 run.py <functional|random|perf> [参数...]
 ```
 
 各工具也可直接启动；参数、输入输出和边界见对应README。
+
+## 仿真环境中的 metadata
+
+仿真环境可从当前工作区的 AICPU 源码在 Host 生成 metadata。环境切换、两行脚本接入和生成二进制文件的完整示例见 [Host 生成指南](../../flash_attn_metadata/tests/host/README.md)。
