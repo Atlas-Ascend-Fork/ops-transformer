@@ -46,10 +46,11 @@ static constexpr int FA_SOFTMAX_LSE_LAST_DIM = 1; // softmax_lse最后一维元�
 
 ge::graphStatus InferShapeFlashAttn(gert::InferShapeContext* context)
 {
-    OP_LOGI(context, "FlashAttn InferShape start.");
     if (context == nullptr) {
+        OP_LOGE("FlashAttn", "InferShape failed: context is nullptr.");
         return ge::GRAPH_FAILED;
     }
+    OP_LOGI(context, "FlashAttn InferShape start.");
 
     const gert::Shape* qShape = context->GetInputShape(INPUT_IDX_Q);
     OP_CHECK_NULL_WITH_CONTEXT(context, qShape);
@@ -214,6 +215,7 @@ ge::graphStatus InferShapeFlashAttn(gert::InferShapeContext* context)
 ge::graphStatus InferDataTypeFlashAttn(gert::InferDataTypeContext* context)
 {
     if (context == nullptr) {
+        OP_LOGE("FlashAttn", "InferDataType failed: context is nullptr.");
         return ge::GRAPH_FAILED;
     }
     // attn_out数据类型与q一致

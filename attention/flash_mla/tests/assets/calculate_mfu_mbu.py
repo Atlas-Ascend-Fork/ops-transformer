@@ -28,7 +28,7 @@ No torch, NPU, TTK installation or external repository is required.
 MFU = 2*Nq*(576+512)*visible_pairs / seconds / peak_FLOPS.
 MBU = (visible Q/shared-KV reads + complete Out/LSE writes) / seconds / peak_BW.
 MLA V aliases K's first 512 lanes: shared KV is counted once, not per Q head.
-FP16/BF16 use 2 bytes/element; LSE uses 4. Mask modes 0/3 are supported.
+FP16/BF16 use 2 bytes/element; LSE uses 4. Mask modes 0, 3 and 4 are supported.
 Logical bytes exclude metadata, masks, page tables, workspace, block padding,
 repeated loads and cross-batch page sharing. This is not measured HBM traffic.
 Use main operator kernel duration excluding metadata for kernel utilization;
@@ -76,8 +76,9 @@ def literal(row, field, default=None):
 def lengths(value, field):
     if not isinstance(value, (tuple, list)) or not value:
         raise ValueError(f"{field}: expected nonempty integer sequence")
-    if any(type(x) is not int or x < 0 for x in value):
-        raise ValueError(f"{field}: lengths must be nonnegative integers")
+    for i, length in enumerate(value):
+        if type(length) is not int or length < 0:
+            raise ValueError(f"{field}[{i}]={length!r}: expected a nonnegative integer")
     return list(value)
 
 
@@ -85,13 +86,17 @@ def capacity(shape, layout, side, attrs):
     if layout == "TND":
         field = f"cu_seqlens_{side}_values"
         cu = lengths(attrs.get(field), field)
-        if (
-            len(cu) < 2
-            or cu[0] != 0
-            or cu[-1] != shape[0]
-            or any(a > b for a, b in zip(cu, cu[1:]))
-        ):
-            raise ValueError(f"{field}: expected monotone offsets from 0 to {shape[0]}")
+        if len(cu) < 2:
+            raise ValueError(f"{field}: got {len(cu)} offset, expected at least 2")
+        if cu[0] != 0:
+            raise ValueError(f"{field}[0]={cu[0]}, expected 0")
+        if cu[-1] != shape[0]:
+            raise ValueError(f"{field}[-1]={cu[-1]}, expected {shape[0]}")
+        for i, (start, end) in enumerate(zip(cu, cu[1:])):
+            if start > end:
+                raise ValueError(
+                    f"{field}: offsets decrease at [{i}]={start}, [{i + 1}]={end}"
+                )
         return [b - a for a, b in zip(cu, cu[1:])]
     return [shape[2] if layout == "BNSD" else shape[1]] * shape[0]
 
@@ -101,10 +106,13 @@ def used_lengths(attrs, side, capacities):
     if attrs.get(field) is None:
         return capacities
     used = lengths(attrs[field], field)
-    if len(used) != len(capacities) or any(u > c for u, c in zip(used, capacities)):
+    if len(used) != len(capacities):
         raise ValueError(
-            f"{field}: batch count mismatch or used length exceeds capacity"
+            f"{field}: got {len(used)} batch lengths, expected {len(capacities)}"
         )
+    for i, (length, limit) in enumerate(zip(used, capacities)):
+        if length > limit:
+            raise ValueError(f"{field}[{i}]={length} exceeds capacity {limit}")
     return used
 
 
@@ -148,35 +156,52 @@ def theoretical_cost(row):
     if not isinstance(dtypes, (tuple, list)) or len(dtypes) < 2:
         raise ValueError("missing Q/KV tensor_dtypes")
     if any(x not in ("float16", "bfloat16", "fp16", "bf16") for x in dtypes[:2]):
-        raise ValueError("only FP16/BF16 Q/KV are supported")
+        raise ValueError(
+            f"Q dtype={dtypes[0]!r}, KV dtype={dtypes[1]!r}; expected FP16/BF16 for both"
+        )
     q, kv = shapes[:2]
     lq, lk = attrs.get("layout_q", "BSND"), attrs.get("layout_kv", "PA_BBND")
-    if lq not in ("TND", "BNSD", "BSND") or lk not in ("PA_BBND", "PA_BNBD", "PA_NZ"):
-        raise ValueError(f"unsupported layouts: {lq}/{lk}")
+    supported_kv = ("PA_BBND", "PA_BNBD", "PA_NZ")
+    if lq not in ("BNSD", "BSND", "TND"):
+        raise ValueError(f"layout_q={lq!r}: expected BNSD, BSND or TND")
+    if lk not in supported_kv:
+        raise ValueError(f"layout_kv={lk!r}: expected one of {', '.join(supported_kv)}")
     for name, shape, rank in (
         ("Q", q, 3 if lq == "TND" else 4),
         ("KV", kv, 5 if lk == "PA_NZ" else 4),
     ):
         if not isinstance(shape, (list, tuple)) or len(shape) != rank:
-            raise ValueError(f"{name}: invalid shape rank")
-        if any(type(x) is not int or x < 0 for x in shape):
-            raise ValueError(f"{name}: expected concrete nonnegative shape")
+            actual = (
+                len(shape) if isinstance(shape, (tuple, list)) else type(shape).__name__
+            )
+            raise ValueError(
+                f"{name}: got rank or input type {actual} for {lk if name == 'KV' else lq}, expected rank {rank}"
+            )
+        for axis, size in enumerate(shape):
+            if type(size) is not int or size < 0:
+                raise ValueError(
+                    f"{name}.shape[{axis}]={size!r}: expected a nonnegative integer"
+                )
     heads = q[1 if lq in ("TND", "BNSD") else 2]
     kv_heads = kv[2 if lk == "PA_BBND" else 1]
     kd = kv[2] * kv[4] if lk == "PA_NZ" else kv[-1]
-    if (
-        heads <= 0
-        or kv_heads != 1
-        or q[-1] != 576
-        or kd != 576
-        or attrs.get("head_dim_v", 512) != 512
-    ):
-        raise ValueError("MLA requires positive Q heads, one KV head, QK=576 and V=512")
+    if heads <= 0:
+        raise ValueError(f"Q heads={heads}, expected a positive count")
+    if kv_heads != 1:
+        raise ValueError(f"KV heads={kv_heads}, expected 1")
+    if q[-1] != 576 or kd != 576:
+        raise ValueError(
+            f"Q head dimension={q[-1]}, KV head dimension={kd}, expected 576 for both"
+        )
+    if attrs.get("head_dim_v", 512) != 512:
+        raise ValueError(f"head_dim_v={attrs['head_dim_v']!r}, expected 512")
     capacities = capacity(q, lq, "q", attrs)
     q_used = used_lengths(attrs, "q", capacities)
     kv_used = lengths(attrs.get("cache_seqlens_values"), "cache_seqlens_values")
     if len(q_used) != len(kv_used):
-        raise ValueError("Q/KV batch counts differ")
+        raise ValueError(
+            f"Q batch count={len(q_used)}, expected KV batch count={len(kv_used)}"
+        )
     for index, field in ((4, "cu_seqlens_q"), (5, "seqused_q")):
         if (
             len(shapes) > index
@@ -186,10 +211,25 @@ def theoretical_cost(row):
             raise ValueError(f"missing {field}_values for active sequence tensor")
     page_size = kv[3 if lk == "PA_NZ" else 1 if lk == "PA_BBND" else 2]
     table = shapes[2]
-    if table is None or len(table) != 2 or table[0] != len(kv_used):
-        raise ValueError("block_table must have one row per cache sequence")
-    if any(k > table[1] * page_size for k in kv_used):
-        raise ValueError("cache length exceeds block_table capacity")
+    if (
+        not isinstance(table, (tuple, list))
+        or len(table) != 2
+        or table[0] != len(kv_used)
+    ):
+        raise ValueError(
+            f"block_table shape={table!r}, expected rank 2 with {len(kv_used)} cache sequence rows"
+        )
+    for axis, size in enumerate(table):
+        if type(size) is not int or size < 0:
+            raise ValueError(
+                f"block_table.shape[{axis}]={size!r}: expected a nonnegative integer"
+            )
+    row_capacity = table[1] * page_size
+    for i, length in enumerate(kv_used):
+        if length > row_capacity:
+            raise ValueError(
+                f"cache_seqlens_values[{i}]={length} tokens exceeds block_table capacity {row_capacity} tokens"
+            )
     if any(kv_used) and kv[0] == 0:
         raise ValueError("nonempty cache sequences require physical pages")
     mode = attrs.get("mask_mode", 0)
@@ -199,11 +239,16 @@ def theoretical_cost(row):
         left, right = None, 0
     elif mode == 4:
         left, right = attrs.get("win_left", -1), attrs.get("win_right", -1)
-        if type(left) is not int or type(right) is not int or min(left, right) < -1:
-            raise ValueError("window bounds must be integers >= -1")
+        for field, bound in (("win_left", left), ("win_right", right)):
+            if type(bound) is not int or not -1 <= bound <= 2**31 - 1:
+                raise ValueError(
+                    f"{field}={bound!r} ({type(bound).__name__}), expected an integer in [-1, 2147483647]"
+                )
         left, right = None if left == -1 else left, None if right == -1 else right
     else:
-        raise ValueError("only mask_mode 0/3/4 are supported")
+        raise ValueError(
+            f"mask_mode={mode!r}, expected 0 (NO_MASK), 3 (CAUSAL) or 4 (BAND)"
+        )
     counts = [visible_counts(sq, sk, left, right) for sq, sk in zip(q_used, kv_used)]
     pairs, rows, columns = (sum(x[i] for x in counts) for i in range(3))
     outputs = sum(capacities)
@@ -288,7 +333,7 @@ def main(argv=None):
         column = args.duration_column
         if column not in fields:
             raise ValueError(
-                "duration column not found; select --duration-column explicitly"
+                f"duration column {column!r} not found; available CSV columns: {', '.join(fields)}"
             )
         output = args.output or args.result.with_name(args.result.stem + "_metrics.csv")
         case_files = {
@@ -314,17 +359,20 @@ def main(argv=None):
                     * {"us": 1, "ms": 1000, "s": 1e6}[args.duration_unit]
                 )
                 if not math.isfinite(duration) or duration <= 0:
-                    raise ValueError("duration must be finite and positive")
+                    raise ValueError(
+                        f"duration={duration!r} us, expected a finite positive value"
+                    )
                 if args.cases:
                     matches = cases.get(row["testcase_name"], [])
                     if not matches:
                         raise ValueError("case not found")
-                    if row.get("api_name") and any(
-                        row["api_name"] != case.get("api_name") for _, case in matches
-                    ):
-                        raise ValueError(
-                            "result and case api_name differ; narrow --cases"
-                        )
+                    if row.get("api_name"):
+                        for file, case in matches:
+                            if row["api_name"] != case.get("api_name"):
+                                raise ValueError(
+                                    f"result api_name={row['api_name']!r} differs from "
+                                    f"case api_name={case.get('api_name')!r} in {file}; narrow --cases"
+                                )
                     costs = {theoretical_cost(case) for _, case in matches}
                     if len(costs) != 1:
                         raise ValueError(

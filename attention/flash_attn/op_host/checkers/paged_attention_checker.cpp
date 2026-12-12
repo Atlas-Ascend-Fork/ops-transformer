@@ -91,7 +91,7 @@ ge::graphStatus PagedAttentionChecker::CheckParaExistence(const FaTilingInfo& fa
 
     auto& blockTableTensor = faInfo.opParamInfo.blockTable.tensor;
     OP_CHECK_IF(blockTableTensor == nullptr,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(faInfo.opName, "block_table", "provided",
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(faInfo.opName, "block_table", "nullptr",
                                                       "When PagedAttention is enabled, block_table must not be empty"),
                 return ge::GRAPH_FAILED);
 

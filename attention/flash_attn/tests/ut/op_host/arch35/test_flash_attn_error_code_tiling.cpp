@@ -190,10 +190,10 @@ TEST(FlashAttnErrorCodeTest, ReportsEz0026WhenPaNonContiguousDimOutOfRange)
         const auto errors = ErrorManager::GetInstance().GetRawErrorMessages();
         ASSERT_GE(errors.size(), 1U) << "case: " << param.case_name;
         EXPECT_EQ(errors.front().error_id, "EZ0026") << "case: " << param.case_name;
-        EXPECT_EQ(errors.size(), 1U) << "case: " << param.case_name << " 首错应唯一";
+        EXPECT_EQ(errors.size(), 1U) << "case: " << param.case_name << " expected exactly one first error";
         ++checked;
     }
-    EXPECT_GT(checked, 0U) << "未从 stride CSV 命中任何 PA 非连续维越界用例, 断言实际未生效";
+    EXPECT_GT(checked, 0U) << "No out-of-range PA stride case matched the CSV; the assertion was not exercised";
 }
 
 // 上一条用例中 k_stride 与 v_stride 同时非法, 而 key 先于 value 检查, 故只证明了 key 分支。
@@ -205,7 +205,7 @@ TEST(FlashAttnErrorCodeTest, ReportsEz0026WhenPaValueNonContiguousDimOutOfRange)
     auto it = std::find_if(cases.begin(), cases.end(), [](const FlashAttnTilingUtParam& c) {
         return c.case_name == "View_PA_BBND_FP16_NonContiguousDim1";
     });
-    ASSERT_NE(it, cases.end()) << "stride CSV 缺少基线用例 View_PA_BBND_FP16_NonContiguousDim1";
+    ASSERT_NE(it, cases.end()) << "Stride CSV is missing baseline case View_PA_BBND_FP16_NonContiguousDim1";
     auto param = *it;
     // k 恢复连续 stride(shape {16,128,2,128} 的连续步长为 32768 256 128 1), v 保持 dim1 非连续
     param.k.stride_ = ParseStride("32768 256 128 1", param.k.shape_);

@@ -177,30 +177,29 @@ class FlashMlaGolden:
             raise ValueError(f"unsupported layout_q: {layout_q}")
         if layout_kv not in ("PA_NZ", "PA_BBND", "PA_BNBD"):
             raise ValueError(
-                f"unsupported layout_kv: {layout_kv} (仅 PA_NZ/PA_BBND/PA_BNBD)"
+                f"layout_kv must be PA_NZ, PA_BBND or PA_BNBD, got {layout_kv}"
             )
 
         head_dim_qk = q.shape[-1]
         if head_dim_qk != 576:
             raise ValueError(
-                f"q last dim (head_dim_qk) 必须为 576(MLA 硬约束, nope 512 + "
-                f"rope 64), got {head_dim_qk}"
+                "The last dimension of q (head_dim_qk) must be 576 "
+                f"(512 non-rotary + 64 rotary dimensions), got {head_dim_qk}"
             )
         # MLA 硬约束: V 宽 = nope 宽, 必须为 512
         if head_dim_v != 512:
-            raise ValueError(f"head_dim_v 必须为 512(MLA 硬约束), got {head_dim_v}")
+            raise ValueError(f"MLA requires head_dim_v to be 512, got {head_dim_v}")
 
         # KV 布局维度校验与块长/宽提取
         if layout_kv == "PA_NZ":
             if k_cache.dim() != 5:
                 raise ValueError(
-                    f"layout_kv=PA_NZ 要求 k_cache 5 维 (NB, kv, DSUB, BS, "
-                    f"16), got dim={k_cache.dim()}"
+                    "layout_kv=PA_NZ requires a rank-5 k_cache with shape (NB, kv, DSUB, BS, 16), "
+                    f"got rank {k_cache.dim()}"
                 )
             if k_cache.shape[1] != 1:
                 raise ValueError(
-                    f"k_cache dim1 (kv heads) must be 1 (MLA 硬约束), "
-                    f"got {k_cache.shape[1]}"
+                    f"MLA requires one KV head at k_cache.shape[1], got {k_cache.shape[1]}"
                 )
             if k_cache.shape[-1] != _NZ_BLK_ELEM:
                 raise ValueError(
@@ -210,37 +209,41 @@ class FlashMlaGolden:
             block_size = k_cache.shape[3]  # BS
             k_dim = k_cache.shape[2] * k_cache.shape[4]  # DSUB*BLK = 576
             if k_dim != head_dim_qk:
-                raise ValueError(f"k_cache 宽度 {k_dim} != head_dim_qk({head_dim_qk})")
+                raise ValueError(
+                    f"k_cache width {k_dim} must match head_dim_qk ({head_dim_qk})"
+                )
         elif layout_kv == "PA_BBND":
             if k_cache.dim() != 4:
                 raise ValueError(
-                    f"layout_kv=PA_BBND 要求 k_cache 4 维 (NB, BS, kv, D), "
-                    f"got dim={k_cache.dim()}"
+                    "layout_kv=PA_BBND requires a rank-4 k_cache with shape (NB, BS, kv, D), "
+                    f"got rank {k_cache.dim()}"
                 )
             if k_cache.shape[2] != 1:
                 raise ValueError(
-                    f"k_cache dim2 (kv heads) must be 1 (MLA 硬约束), "
-                    f"got {k_cache.shape[2]}"
+                    f"MLA requires one KV head at k_cache.shape[2], got {k_cache.shape[2]}"
                 )
             block_size = k_cache.shape[1]  # BS
             k_dim = k_cache.shape[-1]  # D
             if k_dim != head_dim_qk:
-                raise ValueError(f"k_cache 宽度 {k_dim} != head_dim_qk({head_dim_qk})")
+                raise ValueError(
+                    f"k_cache width {k_dim} must match head_dim_qk ({head_dim_qk})"
+                )
         else:  # PA_BNBD
             if k_cache.dim() != 4:
                 raise ValueError(
-                    f"layout_kv=PA_BNBD 要求 k_cache 4 维 (NB, kv, BS, D), "
-                    f"got dim={k_cache.dim()}"
+                    "layout_kv=PA_BNBD requires a rank-4 k_cache with shape (NB, kv, BS, D), "
+                    f"got rank {k_cache.dim()}"
                 )
             if k_cache.shape[1] != 1:
                 raise ValueError(
-                    f"k_cache dim1 (kv heads) must be 1 (MLA 硬约束), "
-                    f"got {k_cache.shape[1]}"
+                    f"MLA requires one KV head at k_cache.shape[1], got {k_cache.shape[1]}"
                 )
             block_size = k_cache.shape[2]  # BS
             k_dim = k_cache.shape[-1]  # D
             if k_dim != head_dim_qk:
-                raise ValueError(f"k_cache 宽度 {k_dim} != head_dim_qk({head_dim_qk})")
+                raise ValueError(
+                    f"k_cache width {k_dim} must match head_dim_qk ({head_dim_qk})"
+                )
 
         # N 位置随 layout: TND/BNSD 在 dim1, BSND (B,S,N,D) 在 dim2
         if layout_q == "BSND":
@@ -298,12 +301,12 @@ class FlashMlaGolden:
             raise ValueError("softmax_scale must be a number")
         if layout_kv not in ("PA_NZ", "PA_BBND", "PA_BNBD"):
             raise ValueError(
-                f"unsupported layout_kv: {layout_kv} (仅 PA_NZ/PA_BBND/PA_BNBD)"
+                f"layout_kv must be PA_NZ, PA_BBND or PA_BNBD, got {layout_kv}"
             )
         if mask_mode not in (0, 3, 4):
-            raise ValueError(f"mask_mode 仅支持 0/3/4, got {mask_mode}")
+            raise ValueError(f"mask_mode must be 0, 3 or 4, got {mask_mode}")
         if layout_q == "TND" and cu_seqlens_q is None:
-            raise ValueError("layout_q=TND 要求 cu_seqlens_q")
+            raise ValueError("cu_seqlens_q is required when layout_q=TND")
         # Modes 3/4 construct the right-aligned mask from logical positions.
         if mask_mode in (3, 4):
             attn_mask = None
@@ -367,8 +370,8 @@ class FlashMlaGolden:
                     phys_len = geo["seq_decl"]
                 if not (0 <= ql <= phys_len):
                     raise ValueError(
-                        f"seqused_q[{b_idx}]={ql} 超出该 batch 物理/声明序列长 "
-                        f"{phys_len}(layout_q={layout_q}); 序列实际长度不得越过张量长度"
+                        f"seqused_q[{b_idx}]={ql} is outside the valid range "
+                        f"[0, {phys_len}] for layout_q={layout_q}"
                     )
 
         # Resolve auto compute_mode (同 flash golden 口径)

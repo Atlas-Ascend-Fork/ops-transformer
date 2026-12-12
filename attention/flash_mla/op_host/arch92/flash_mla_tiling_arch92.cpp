@@ -48,7 +48,7 @@ void FlashMlaTilingImplArch92::CalcScheduleMode()
 
 ge::graphStatus FlashMlaTilingImplArch92::DoOpTiling()
 {
-    OP_CHECK_IF(SetPlatMemoryInfo() != ge::GRAPH_SUCCESS, OP_LOGE(faInfo_->opName, "Set plat memory info fail."),
+    OP_CHECK_IF(SetPlatMemoryInfo() != ge::GRAPH_SUCCESS, OP_LOGE(faInfo_->opName, "SetPlatMemoryInfo failed."),
                 return ge::GRAPH_FAILED);
 
     const errno_t ret = memset_s(&tilingData_, sizeof(tilingData_), 0, sizeof(tilingData_));
@@ -80,7 +80,10 @@ ge::graphStatus FlashMlaTilingImplArch92::SetPlatMemoryInfo()
     platformInfo_.aivNum = ascendcPlatform.GetCoreNumAiv();
     platformInfo_.aicNum = ascendcPlatform.GetCoreNumAic();
     OP_CHECK_IF(platformInfo_.aicNum == 0 || platformInfo_.aivNum != platformInfo_.aicNum,
-                OP_LOGE(faInfo_->opName, "arch92 FlashMla requires positive AIC/AIV counts with CV 1:1"),
+                OP_LOGE(faInfo_->opName,
+                        "Invalid core counts for arch92 FlashMla: AIC=%u, AIV=%u. "
+                        "Expected AIC > 0 and AIV == AIC.",
+                        platformInfo_.aicNum, platformInfo_.aivNum),
                 return ge::GRAPH_FAILED);
     platformInfo_.cvRatio = FlashMlaConfig::ARCH92.cvRatio;
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, platformInfo_.ubSize);
@@ -90,15 +93,32 @@ ge::graphStatus FlashMlaTilingImplArch92::SetPlatMemoryInfo()
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_B, platformInfo_.l0bSize);
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L2, platformInfo_.l2Size);
 
-    OP_CHECK_IF(platformInfo_.ubSize < 327U * 1024U + 512U || platformInfo_.l1Size < 504U * 1024U ||
-                    platformInfo_.l0aSize < 64U * 1024U || platformInfo_.l0bSize < 64U * 1024U ||
-                    platformInfo_.l0cSize < 256U * 1024U,
-                OP_LOGE(faInfo_->opName, "Insufficient local memory for arch92 FlashMla M64/S2=128"),
-                return ge::GRAPH_FAILED);
+    const auto hasCapacity = [this](const char* name, uint64_t actualBytes, uint64_t requiredBytes) {
+        if (actualBytes >= requiredBytes) {
+            return true;
+        }
+        OP_LOGE(faInfo_->opName,
+                "Insufficient %s for arch92 FlashMla M64/S2=128: "
+                "got %llu bytes, need at least %llu bytes.",
+                name, static_cast<unsigned long long>(actualBytes), static_cast<unsigned long long>(requiredBytes));
+        return false;
+    };
+    if (!hasCapacity("UB", platformInfo_.ubSize, 327U * 1024U + 512U) ||
+        !hasCapacity("L1", platformInfo_.l1Size, 504U * 1024U) ||
+        !hasCapacity("L0A", platformInfo_.l0aSize, 64U * 1024U) ||
+        !hasCapacity("L0B", platformInfo_.l0bSize, 64U * 1024U) ||
+        !hasCapacity("L0C", platformInfo_.l0cSize, 256U * 1024U)) {
+        return ge::GRAPH_FAILED;
+    }
     platformInfo_.defaultSysWorkspaceSize = ascendcPlatform.GetLibApiWorkSpaceSize();
-    OP_LOGI(faInfo_->opName, "AIV:%u AIC:%u L0A:%lu L0B:%lu L0C:%lu UB:%lu L1:%lu L2:%lu", platformInfo_.aivNum,
-            platformInfo_.aicNum, platformInfo_.l0aSize, platformInfo_.l0bSize, platformInfo_.l0cSize,
-            platformInfo_.ubSize, platformInfo_.l1Size, platformInfo_.l2Size);
+    OP_LOGI(
+        faInfo_->opName,
+        "AIV:%u cores AIC:%u cores L0A:%llu bytes L0B:%llu bytes L0C:%llu"
+        " bytes UB:%llu bytes L1:%llu bytes L2:%llu bytes",
+        platformInfo_.aivNum, platformInfo_.aicNum, static_cast<unsigned long long>(platformInfo_.l0aSize),
+        static_cast<unsigned long long>(platformInfo_.l0bSize), static_cast<unsigned long long>(platformInfo_.l0cSize),
+        static_cast<unsigned long long>(platformInfo_.ubSize), static_cast<unsigned long long>(platformInfo_.l1Size),
+        static_cast<unsigned long long>(platformInfo_.l2Size));
 
     return ge::GRAPH_SUCCESS;
 }
@@ -168,11 +188,12 @@ void FlashMlaTilingImplArch92::GenTilingKey()
     tilingKey_ = GET_TPL_TILING_KEY(tilingKeyInfo_.inputLayout, tilingKeyInfo_.kvLayoutType,
                                     tilingKeyInfo_.hasAttenMask, tilingKeyInfo_.config);
 
-    OP_LOGI(faInfo_->opName, "The tilingkey is %llu.", tilingKey_);
+    OP_LOGI(faInfo_->opName, "The tilingkey is %llu.", static_cast<unsigned long long>(tilingKey_));
     OP_LOGI(faInfo_->opName,
-            "The tilingkey param is inOutLayoutType: %llu, kvLayoutType: %llu, hasAttenMask: %u, config: %llu.",
-            tilingKeyInfo_.inputLayout, tilingKeyInfo_.kvLayoutType, tilingKeyInfo_.hasAttenMask,
-            tilingKeyInfo_.config);
+            "The tilingkey param is inOutLayoutType: %llu, kvLayoutType: %llu, hasAttenMask: %d, config: %llu.",
+            static_cast<unsigned long long>(tilingKeyInfo_.inputLayout),
+            static_cast<unsigned long long>(tilingKeyInfo_.kvLayoutType), tilingKeyInfo_.hasAttenMask,
+            static_cast<unsigned long long>(tilingKeyInfo_.config));
 }
 
 void FlashMlaTilingImplArch92::CalcNumBlocks(uint32_t aicNum)
@@ -199,7 +220,7 @@ void FlashMlaTilingImplArch92::CalcWorkspaceSize()
     tilingData_.baseTiling.flashMlaWorkspaceParams.accumOutSize = static_cast<uint32_t>(faTmpAttenGmSize);
     tilingData_.baseTiling.flashMlaWorkspaceParams.logSumExpSize = static_cast<uint32_t>(faTmpResLseGmSize);
 
-    OP_LOGI(faInfo_->opName, "Workspaces: %lu", workspaceSize_);
+    OP_LOGI(faInfo_->opName, "Workspace size: %llu bytes.", static_cast<unsigned long long>(workspaceSize_));
 }
 
 void FlashMlaTilingImplArch92::FillTiling()

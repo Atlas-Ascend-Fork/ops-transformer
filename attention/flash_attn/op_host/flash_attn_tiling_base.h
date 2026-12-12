@@ -75,7 +75,7 @@ protected:
     void FillTiling();
     ge::graphStatus SetTilingData(FlashAttnTilingData& tilingData);
 
-    FlashAttnTilingData tilingData_;
+    FlashAttnTilingData tilingData_{};
     FaTilingKeyInfo tilingKeyInfo_;
     FaPlatFormInfo platformInfo_;
     uint32_t sOuterFactor_;

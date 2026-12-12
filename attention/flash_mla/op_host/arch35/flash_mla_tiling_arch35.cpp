@@ -48,7 +48,7 @@ void FlashMlaTilingImpl::CalcScheduleMode()
 
 ge::graphStatus FlashMlaTilingImpl::DoOpTiling()
 {
-    OP_CHECK_IF(SetPlatMemoryInfo() != ge::GRAPH_SUCCESS, OP_LOGE(faInfo_->opName, "Set plat memory info fail."),
+    OP_CHECK_IF(SetPlatMemoryInfo() != ge::GRAPH_SUCCESS, OP_LOGE(faInfo_->opName, "SetPlatMemoryInfo failed."),
                 return ge::GRAPH_FAILED);
 
     const errno_t ret = memset_s(&tilingData_, sizeof(tilingData_), 0, sizeof(tilingData_));
@@ -161,11 +161,12 @@ void FlashMlaTilingImpl::GenTilingKey()
     tilingKey_ = GET_TPL_TILING_KEY(tilingKeyInfo_.inputLayout, tilingKeyInfo_.kvLayoutType,
                                     tilingKeyInfo_.hasAttenMask, tilingKeyInfo_.config);
 
-    OP_LOGI(faInfo_->opName, "The tilingkey is %llu.", tilingKey_);
+    OP_LOGI(faInfo_->opName, "The tilingkey is %llu.", static_cast<unsigned long long>(tilingKey_));
     OP_LOGI(faInfo_->opName,
-            "The tilingkey param is inOutLayoutType: %llu, kvLayoutType: %llu, hasAttenMask: %u, config: %llu.",
-            tilingKeyInfo_.inputLayout, tilingKeyInfo_.kvLayoutType, tilingKeyInfo_.hasAttenMask,
-            tilingKeyInfo_.config);
+            "The tilingkey param is inOutLayoutType: %llu, kvLayoutType: %llu, hasAttenMask: %d, config: %llu.",
+            static_cast<unsigned long long>(tilingKeyInfo_.inputLayout),
+            static_cast<unsigned long long>(tilingKeyInfo_.kvLayoutType), tilingKeyInfo_.hasAttenMask,
+            static_cast<unsigned long long>(tilingKeyInfo_.config));
 }
 
 void FlashMlaTilingImpl::CalcNumBlocks(uint32_t aicNum)
@@ -192,7 +193,7 @@ void FlashMlaTilingImpl::CalcWorkspaceSize()
     tilingData_.baseTiling.flashMlaWorkspaceParams.accumOutSize = static_cast<uint32_t>(faTmpAttenGmSize);
     tilingData_.baseTiling.flashMlaWorkspaceParams.logSumExpSize = static_cast<uint32_t>(faTmpResLseGmSize);
 
-    OP_LOGI(faInfo_->opName, "Workspaces: %lu", workspaceSize_);
+    OP_LOGI(faInfo_->opName, "Workspace size: %llu bytes.", static_cast<unsigned long long>(workspaceSize_));
 }
 
 void FlashMlaTilingImpl::FillTiling()

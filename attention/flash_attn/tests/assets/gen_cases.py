@@ -110,11 +110,11 @@ def normalize_params(raw):
     if nc_kv_dims is not None:
         if layout_kv not in ("PA_BBND", "PA_BNBD", "PA_NZ"):
             raise ValueError(
-                f"nc_kv_dims={nc_kv_dims} 仅支持 PA 布局, 当前 layout_kv={layout_kv}"
+                f"nc_kv_dims={nc_kv_dims} requires a paged layout, got layout_kv={layout_kv}"
             )
         if layout_kv == "PA_BBND" and nc_kv_dims == (0, 1):
             raise ValueError(
-                f"PA_BBND 布局 nc_kv_dims 仅支持 (0,), 当前 nc_kv_dims={nc_kv_dims}"
+                f"Only axis 0 may be non-contiguous for PA_BBND, got nc_kv_dims={nc_kv_dims}"
             )
     c.setdefault("layout_kv", layout_q)
     c.setdefault("layout_out", layout_q)
@@ -169,12 +169,17 @@ def normalize_params(raw):
         # num_blocks 取按 seqused_kv 顺序填充实际占用的 page 数(与 inputs.py 填充一致),
         # 避免按 max_blk*B 整体分配导致 K/V 缓冲过度分配(如 (30,4096) 多出约 300 倍)
         used = 0
+        if len(seqused_kv) != b_val:
+            raise ValueError(
+                f"seqused_kv has {len(seqused_kv)} lengths, expected {b_val} batches"
+            )
         for i in range(b_val):
-            if len(seqused_kv) != b_val:
-                raise ValueError("seqused_kv must have one length per batch")
             s = seqused_kv[i]
-            if (s + block_size - 1) // block_size > max_blk:
-                raise ValueError("seqused_kv exceeds block_table_shape capacity")
+            pages = (s + block_size - 1) // block_size
+            if pages > max_blk:
+                raise ValueError(
+                    f"seqused_kv[{i}]={s} requires {pages} pages, block_table row holds {max_blk}"
+                )
             used += (int(s) + block_size - 1) // block_size
         c.setdefault("num_blocks", max(used, 1))
         c["_bt_b"] = b_val

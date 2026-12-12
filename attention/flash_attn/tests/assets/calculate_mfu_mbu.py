@@ -78,8 +78,9 @@ def literal(row, field, default=None):
 def lengths(value, field):
     if not isinstance(value, (tuple, list)) or not value:
         raise ValueError(f"{field}: expected nonempty integer sequence")
-    if any(type(x) is not int or x < 0 for x in value):
-        raise ValueError(f"{field}: lengths must be nonnegative integers")
+    for i, length in enumerate(value):
+        if type(length) is not int or length < 0:
+            raise ValueError(f"{field}[{i}]={length!r}: expected a nonnegative integer")
     return list(value)
 
 
@@ -87,13 +88,17 @@ def capacity(shape, layout, side, attrs):
     if layout == "TND":
         field = f"cu_seqlens_{side}_values"
         cu = lengths(attrs.get(field), field)
-        if (
-            len(cu) < 2
-            or cu[0] != 0
-            or cu[-1] != shape[0]
-            or any(a > b for a, b in zip(cu, cu[1:]))
-        ):
-            raise ValueError(f"{field}: expected monotone offsets from 0 to {shape[0]}")
+        if len(cu) < 2:
+            raise ValueError(f"{field}: got {len(cu)} offset, expected at least 2")
+        if cu[0] != 0:
+            raise ValueError(f"{field}[0]={cu[0]}, expected 0")
+        if cu[-1] != shape[0]:
+            raise ValueError(f"{field}[-1]={cu[-1]}, expected {shape[0]}")
+        for i, (start, end) in enumerate(zip(cu, cu[1:])):
+            if start > end:
+                raise ValueError(
+                    f"{field}: offsets decrease at [{i}]={start}, [{i + 1}]={end}"
+                )
         return [b - a for a, b in zip(cu, cu[1:])]
     return [shape[2] if layout == "BNSD" else shape[1]] * shape[0]
 
@@ -103,10 +108,13 @@ def used_lengths(attrs, side, capacities):
     if attrs.get(field) is None:
         return capacities
     used = lengths(attrs[field], field)
-    if len(used) != len(capacities) or any(u > c for u, c in zip(used, capacities)):
+    if len(used) != len(capacities):
         raise ValueError(
-            f"{field}: batch count mismatch or used length exceeds capacity"
+            f"{field}: got {len(used)} batch lengths, expected {len(capacities)}"
         )
+    for i, (length, limit) in enumerate(zip(used, capacities)):
+        if length > limit:
+            raise ValueError(f"{field}[{i}]={length} exceeds capacity {limit}")
     return used
 
 
@@ -157,18 +165,30 @@ def theoretical_cost(row):
     if len(qkv_dtypes) != 3 or any(
         x not in ("float16", "bfloat16", "fp16", "bf16") for x in qkv_dtypes
     ):
-        raise ValueError("only FP16/BF16 Q/K/V are supported")
+        raise ValueError(
+            f"Q/K/V dtypes={tuple(qkv_dtypes)!r} in Q, K, V order; expected FP16/BF16 for all three"
+        )
     q, k, v = shapes[:3]
     lq = attrs.get("layout_q", "BSND")
     lk = attrs.get("layout_kv", "BSND")
     ranks = {"BNSD": 4, "BSND": 4, "TND": 3, "PA_BBND": 4, "PA_BNBD": 4, "PA_NZ": 5}
-    if lq not in ("BNSD", "BSND", "TND") or lk not in ranks:
-        raise ValueError(f"unsupported layouts: {lq}/{lk}")
+    if lq not in ("BNSD", "BSND", "TND"):
+        raise ValueError(f"layout_q={lq!r}: expected BNSD, BSND or TND")
+    if lk not in ranks:
+        raise ValueError(f"layout_kv={lk!r}: expected one of {', '.join(ranks)}")
     for name, shape, layout in (("Q", q, lq), ("K", k, lk), ("V", v, lk)):
         if not isinstance(shape, (tuple, list)) or len(shape) != ranks[layout]:
-            raise ValueError(f"{name}: invalid rank for {layout}")
-        if any(type(x) is not int or x < 0 for x in shape):
-            raise ValueError(f"{name}: expected concrete nonnegative shape")
+            actual = (
+                len(shape) if isinstance(shape, (tuple, list)) else type(shape).__name__
+            )
+            raise ValueError(
+                f"{name}: got rank or input type {actual} for {layout}, expected rank {ranks[layout]}"
+            )
+        for axis, size in enumerate(shape):
+            if type(size) is not int or size < 0:
+                raise ValueError(
+                    f"{name}.shape[{axis}]={size!r}: expected a nonnegative integer"
+                )
     n1, d = q[1 if lq in ("BNSD", "TND") else 2], q[-1]
     n2 = k[2 if lk in ("BSND", "PA_BBND") else 1]
     kd = k[2] * k[4] if lk == "PA_NZ" else k[-1]
@@ -177,8 +197,16 @@ def theoretical_cost(row):
     def geometry(s):
         return (s[0], s[1], s[3], s[4]) if lk == "PA_NZ" else s[:-1]
 
-    if geometry(k) != geometry(v) or kd != d or min(n1, n2, d, dv) <= 0 or n1 % n2:
-        raise ValueError("inconsistent Q/K/V heads or dimensions")
+    if geometry(k) != geometry(v):
+        raise ValueError(f"K geometry={geometry(k)}, expected V geometry={geometry(v)}")
+    if kd != d:
+        raise ValueError(f"K head dimension={kd}, expected Q head dimension={d}")
+    if min(n1, n2, d, dv) <= 0:
+        raise ValueError(
+            f"Q heads={n1}, KV heads={n2}, Q dimension={d}, V dimension={dv}: each must be positive"
+        )
+    if n1 % n2:
+        raise ValueError(f"Q heads={n1} must be divisible by KV heads={n2}")
     q_capacity = capacity(q, lq, "q", attrs)
     q_used = used_lengths(attrs, "q", q_capacity)
     # Tensor values must be explicit: never infer active lengths from names or
@@ -210,7 +238,9 @@ def theoretical_cost(row):
     else:
         kv_used = used_lengths(attrs, "kv", capacity(k, lk, "kv", attrs))
     if len(q_used) != len(kv_used):
-        raise ValueError("Q/KV batch counts differ")
+        raise ValueError(
+            f"Q batch count={len(q_used)}, expected KV batch count={len(kv_used)}"
+        )
     mode = attrs.get("mask_mode", 0)
     if mode == 0:
         left = right = None
@@ -222,8 +252,11 @@ def theoretical_cost(row):
         left, right = None, 0
     elif mode == 4:
         left, right = attrs.get("win_left", -1), attrs.get("win_right", -1)
-        if type(left) is not int or type(right) is not int:
-            raise ValueError("window bounds must be integers")
+        for field, bound in (("win_left", left), ("win_right", right)):
+            if type(bound) is not int or not -1 <= bound <= 2**31 - 1:
+                raise ValueError(
+                    f"{field}={bound!r} ({type(bound).__name__}), expected an integer in [-1, 2147483647]"
+                )
         left, right = None if left < 0 else left, None if right < 0 else right
     else:
         raise ValueError(f"mask_mode={mode}: only 0/3/4 are supported")
@@ -316,7 +349,7 @@ def main(argv=None):
         column = args.duration_column
         if column is None or column not in fields:
             raise ValueError(
-                "duration column not found; select --duration-column explicitly"
+                f"duration column {column!r} not found; available CSV columns: {', '.join(fields)}"
             )
         output = args.output or args.result.with_name(args.result.stem + "_metrics.csv")
         case_files = {
@@ -342,17 +375,20 @@ def main(argv=None):
                     * {"us": 1, "ms": 1000, "s": 1e6}[args.duration_unit]
                 )
                 if not math.isfinite(duration) or duration <= 0:
-                    raise ValueError("duration must be finite and positive")
+                    raise ValueError(
+                        f"duration={duration!r} us, expected a finite positive value"
+                    )
                 if args.cases:
                     matches = cases.get(row["testcase_name"], [])
                     if not matches:
                         raise ValueError("case not found")
-                    if row.get("api_name") and any(
-                        row["api_name"] != case.get("api_name") for _, case in matches
-                    ):
-                        raise ValueError(
-                            "result and case api_name differ; narrow --cases"
-                        )
+                    if row.get("api_name"):
+                        for file, case in matches:
+                            if row["api_name"] != case.get("api_name"):
+                                raise ValueError(
+                                    f"result api_name={row['api_name']!r} differs from "
+                                    f"case api_name={case.get('api_name')!r} in {file}; narrow --cases"
+                                )
                     costs = {theoretical_cost(case) for _, case in matches}
                     if len(costs) != 1:
                         raise ValueError(

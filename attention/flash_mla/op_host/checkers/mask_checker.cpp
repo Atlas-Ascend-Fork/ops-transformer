@@ -99,7 +99,9 @@ ge::graphStatus MaskChecker::CheckParaExistence(const FlashMlaTilingInfo& faInfo
         OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
             faInfo.opName, "win_left, win_right",
             (std::to_string(faInfo.winLeft) + ", " + std::to_string(faInfo.winRight)).c_str(),
-            "win_left and win_right must be -1 for mask_mode 0 or 3"),
+            ("win_left and win_right must both be -1 for NO_MASK (0) or CAUSAL (3); got mask_mode=" +
+             std::to_string(faInfo.maskMode))
+                .c_str()),
         return ge::GRAPH_FAILED);
 
     if (faInfo.maskMode == static_cast<int64_t>(MaskMode::NO_MASK)) {
@@ -112,7 +114,9 @@ ge::graphStatus MaskChecker::CheckParaExistence(const FlashMlaTilingInfo& faInfo
         faInfo.maskMode == static_cast<int64_t>(MaskMode::BAND)) {
         OP_CHECK_IF(attnMaskTensor == nullptr,
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(faInfo.opName, "attn_mask", "empty",
-                                                          "When mask_mode=3 or 4, attn_mask must be provided"),
+                                                          faInfo.maskMode == static_cast<int64_t>(MaskMode::CAUSAL) ?
+                                                              "attn_mask is required for mask_mode=3 (CAUSAL)" :
+                                                              "attn_mask is required for mask_mode=4 (BAND)"),
                     return ge::GRAPH_FAILED);
     }
 

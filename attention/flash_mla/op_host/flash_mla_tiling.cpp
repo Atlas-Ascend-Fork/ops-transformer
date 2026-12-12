@@ -29,7 +29,7 @@ using namespace flash_mla;
 
 ASCENDC_EXTERN_C ge::graphStatus TilingFlashMla(gert::TilingContext* context)
 {
-    OP_LOGW(context, "FlashMla TilingFlashMla start.");
+    OP_LOGD(context, "FlashMla TilingFlashMla start.");
 
     auto platformInfoPtr = context->GetPlatformInfo();
     OP_CHECK_IF(platformInfoPtr == nullptr, OP_LOGE(context, "platformInfoPtr is null"), return ge::GRAPH_FAILED);

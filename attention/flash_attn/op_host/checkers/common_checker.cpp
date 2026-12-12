@@ -280,19 +280,29 @@ ge::graphStatus CommonChecker::CheckMultiParaLayout(const FaTilingInfo& faInfo)
 
     const auto& config = it->second;
     const std::string qLayoutStr = LayoutToSerialString(faInfo.qLayout);
+    const auto layoutRequirement = [&qLayoutStr](const std::vector<FaLayout>& layouts) {
+        std::string names;
+        for (const auto layout : layouts) {
+            if (!names.empty()) {
+                names += ", ";
+            }
+            names += LayoutToSerialString(layout);
+        }
+        return "For layout_q=" + qLayoutStr + (layouts.size() == 1 ? ", expected " : ", expected one of: ") + names;
+    };
 
-    OP_CHECK_IF(std::find(config.supportedKvLayouts.begin(), config.supportedKvLayouts.end(), faInfo.kvLayout) ==
-                    config.supportedKvLayouts.end(),
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                    faInfo.opName, "layout_kv", LayoutToSerialString(faInfo.kvLayout).c_str(),
-                    ("layout_kv must match the constraint of layout_q " + qLayoutStr).c_str()),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        std::find(config.supportedKvLayouts.begin(), config.supportedKvLayouts.end(), faInfo.kvLayout) ==
+            config.supportedKvLayouts.end(),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(faInfo.opName, "layout_kv", LayoutToSerialString(faInfo.kvLayout).c_str(),
+                                              layoutRequirement(config.supportedKvLayouts).c_str()),
+        return ge::GRAPH_FAILED);
 
     OP_CHECK_IF(std::find(config.supportedOutLayouts.begin(), config.supportedOutLayouts.end(), faInfo.outLayout) ==
                     config.supportedOutLayouts.end(),
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                    faInfo.opName, "layout_out", LayoutToSerialString(faInfo.outLayout).c_str(),
-                    ("layout_out must match the constraint of layout_q " + qLayoutStr).c_str()),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(faInfo.opName, "layout_out",
+                                                      LayoutToSerialString(faInfo.outLayout).c_str(),
+                                                      layoutRequirement(config.supportedOutLayouts).c_str()),
                 return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
@@ -393,9 +403,8 @@ ge::graphStatus CommonChecker::CheckKVShape(const FaTilingInfo& faInfo) const
         return ge::GRAPH_FAILED;
     }
 
-    std::string reason = "layout_kv: " + LayoutToSerialString(faInfo.kvLayout) + " is not supported";
     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(faInfo.opName, "layout_kv", LayoutToSerialString(faInfo.kvLayout).c_str(),
-                                          reason.c_str());
+                                          "Expected BNSD, BSND, TND, PA_BBND, PA_BNBD or PA_NZ");
     return ge::GRAPH_FAILED;
 }
 

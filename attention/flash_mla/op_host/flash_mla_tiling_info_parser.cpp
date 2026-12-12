@@ -63,9 +63,9 @@ ge::graphStatus FlashMlaInfoParser::CheckRequiredInOutExistence() const
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(opParamInfo_.kCache.desc == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName_, "Desc of k_cache"),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF(opParamInfo_.attnOut.shape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName_, "Shape of atten_out"),
+    OP_CHECK_IF(opParamInfo_.attnOut.shape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName_, "Shape of attn_out"),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF(opParamInfo_.attnOut.desc == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName_, "Desc of atten_out"),
+    OP_CHECK_IF(opParamInfo_.attnOut.desc == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName_, "Desc of attn_out"),
                 return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
@@ -126,10 +126,14 @@ ge::graphStatus FlashMlaInfoParser::GetNpuInfo()
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo_);
     uint32_t aivNum = ascendcPlatform.GetCoreNumAiv();
     uint32_t aicNum = ascendcPlatform.GetCoreNumAic();
-    OP_CHECK_IF(aicNum == 0 || aivNum == 0, OP_LOGE(opName_, "num of core obtained is 0."), return GRAPH_FAILED);
+    OP_CHECK_IF(
+        aicNum == 0 || aivNum == 0,
+        OP_LOGE(opName_, "Invalid core counts: AIC=%u, AIV=%u. Both must be greater than zero.", aicNum, aivNum),
+        return GRAPH_FAILED);
     npuArch_ = ascendcPlatform.GetCurNpuArch();
     if (npuArch_ != NpuArch::DAV_3510 && npuArch_ != NpuArch::DAV_9201 && npuArch_ != NpuArch::DAV_9202) {
-        OP_LOGE(opName_, "NpuArch[%d] is not support.", static_cast<int32_t>(npuArch_));
+        OP_LOGE(opName_, "NPU architecture %d is not supported. Supported architectures: DAV_3510, DAV_9201, DAV_9202.",
+                static_cast<int32_t>(npuArch_));
         return GRAPH_FAILED;
     }
 
@@ -360,7 +364,7 @@ ge::graphStatus FlashMlaInfoParser::GetS2SizeForPageAttention()
 {
     OP_CHECK_IF(
         opParamInfo_.blockTable.tensor == nullptr,
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "block_table", "provided",
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "block_table", "nullptr",
                                               "When layout_kv is PA, block_table must be provided but got nullptr."),
         return ge::GRAPH_FAILED);
     if (GetBlockSize() != ge::GRAPH_SUCCESS) {

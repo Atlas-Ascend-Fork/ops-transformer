@@ -44,8 +44,10 @@ void FlashAttnTilingImplArch92::SplitPolicy()
                                   static_cast<int32_t>(faInfo_->maskMode), faInfo_->maxSeqQ, templateId_, sOuterFactor_,
                                   sInnerFactor_);
 
-    OP_LOGI(faInfo_->opName, "vHeadDim:%d, maskMode:%d, maxSeqQ:%d, templateId_:%d, sOuterFactor_:%d, sInnerFactor_:%d",
-            faInfo_->vHeadDim, faInfo_->maskMode, faInfo_->maxSeqQ, templateId_, sOuterFactor_, sInnerFactor_);
+    OP_LOGI(faInfo_->opName,
+            "vHeadDim=%lld, maskMode=%lld, maxSeqQ=%lld, templateId=%u, sOuterFactor=%u, sInnerFactor=%u",
+            static_cast<long long>(faInfo_->vHeadDim), static_cast<long long>(faInfo_->maskMode),
+            static_cast<long long>(faInfo_->maxSeqQ), templateId_, sOuterFactor_, sInnerFactor_);
 
     CalcNumBlocks(platformInfo_.aicNum);
     flashDecodeFlag_ = true;
@@ -98,12 +100,14 @@ void FlashAttnTilingImplArch92::GenTilingKey()
     tilingKey_ =
         GET_TPL_TILING_KEY(tilingKeyInfo_.inputLayout, tilingKeyInfo_.kvLayoutType, tilingKeyInfo_.hasAttenMask,
                            tilingKeyInfo_.hasDrop, tilingKeyInfo_.templateId, tilingKeyInfo_.config);
-    OP_LOGI(faInfo_->opName, "The tilingkey is %llu.", tilingKey_);
+    OP_LOGI(faInfo_->opName, "The tilingkey is %llu.", static_cast<unsigned long long>(tilingKey_));
     OP_LOGI(faInfo_->opName,
-            "The tilingkey param is inOutLayoutType: %llu, kvLayoutType: %llu, hasAttenMask: %llu, hasDrop: %llu, "
-            "templateId: %llu, config: %llu.",
-            tilingKeyInfo_.inputLayout, tilingKeyInfo_.kvLayoutType, tilingKeyInfo_.hasAttenMask,
-            tilingKeyInfo_.hasDrop, tilingKeyInfo_.templateId, tilingKeyInfo_.config);
+            "Tiling key: inputLayout=%llu, kvLayoutType=%llu, hasAttenMask=%d, hasDrop=%d, "
+            "templateId=%llu, config=%llu.",
+            static_cast<unsigned long long>(tilingKeyInfo_.inputLayout),
+            static_cast<unsigned long long>(tilingKeyInfo_.kvLayoutType), tilingKeyInfo_.hasAttenMask,
+            tilingKeyInfo_.hasDrop, static_cast<unsigned long long>(tilingKeyInfo_.templateId),
+            static_cast<unsigned long long>(tilingKeyInfo_.config));
 }
 
 } // namespace flash_attn

@@ -32,6 +32,7 @@ static constexpr size_t OUTPUT_IDX_SOFTMAX_LSE = 1U;
 ge::graphStatus InferShapeFlashMla(gert::InferShapeContext* context)
 {
     if (context == nullptr) {
+        OP_LOGE("FlashMla", "InferShape failed: context is nullptr.");
         return ge::GRAPH_FAILED;
     }
     OP_LOGI(context, "FlashMla InferShape start.");
@@ -127,8 +128,10 @@ ge::graphStatus InferShapeFlashMla(gert::InferShapeContext* context)
     }
 
     if (layoutOutStr != layoutQStr && !(layoutQStr == "TND" && layoutOutStr == "NTD")) {
+        const std::string expected = layoutQStr == "TND" ? "TND or NTD" : layoutQStr;
+        const std::string reason = "For layout_q=" + layoutQStr + ", layout_out must be " + expected;
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "layout_out", layoutOutStr.c_str(),
-                                              "layout_out must equal layout_q, or be NTD when layout_q is TND");
+                                              reason.c_str());
         return ge::GRAPH_FAILED;
     }
 
@@ -190,6 +193,7 @@ ge::graphStatus InferShapeFlashMla(gert::InferShapeContext* context)
 ge::graphStatus InferDataTypeFlashMla(gert::InferDataTypeContext* context)
 {
     if (context == nullptr) {
+        OP_LOGE("FlashMla", "InferDataType failed: context is nullptr.");
         return ge::GRAPH_FAILED;
     }
     auto qDtype = context->GetInputDataType(INPUT_IDX_Q);

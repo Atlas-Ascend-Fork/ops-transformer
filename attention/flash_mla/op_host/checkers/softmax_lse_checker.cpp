@@ -86,9 +86,13 @@ ge::graphStatus SoftmaxLSEChecker::CheckMultiPara(const FlashMlaTilingInfo& faIn
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(faInfo.opName, "lse_out", GetShapeStr(shape).c_str(), reason),
                 return ge::GRAPH_FAILED);
     for (size_t axis = 0; axis < expectedShape.size(); ++axis) {
-        OP_CHECK_IF(shape.GetDim(axis) != expectedShape[axis],
-                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(faInfo.opName, "lse_out", GetShapeStr(shape).c_str(), reason),
-                    return ge::GRAPH_FAILED);
+        if (shape.GetDim(axis) != expectedShape[axis]) {
+            const std::string detail = std::string(reason) + ", axis " + std::to_string(axis) + " is " +
+                                       std::to_string(shape.GetDim(axis)) + ", expected " +
+                                       std::to_string(expectedShape[axis]);
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(faInfo.opName, "lse_out", GetShapeStr(shape).c_str(), detail.c_str());
+            return ge::GRAPH_FAILED;
+        }
     }
     return ge::GRAPH_SUCCESS;
 }

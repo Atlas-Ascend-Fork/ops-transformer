@@ -224,7 +224,7 @@ class NPUBackend(Backend):
         if _has_npu():
             torch.npu.set_device(device_id)
         if graph_mode and not _HAS_TORCHAIR:
-            raise ImportError("graph_mode 需要 torchair，请先安装")
+            raise ImportError("Install torchair to use graph_mode.")
 
     @property
     def device(self) -> torch.device:

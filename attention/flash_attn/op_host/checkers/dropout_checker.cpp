@@ -38,12 +38,20 @@ static ge::graphStatus CheckRngTensor(const FaTilingInfo& faInfo, const FAOption
     if (param.tensor == nullptr) {
         return ge::GRAPH_SUCCESS;
     }
-    OP_CHECK_IF(param.desc == nullptr || param.desc->GetDataType() != ge::DT_UINT64,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(faInfo.opName, name.c_str(), "expected a uint64 Tensor"),
+    OP_CHECK_IF(param.desc == nullptr,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(faInfo.opName, name.c_str(), "tensor descriptor is nullptr"),
                 return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        param.desc->GetDataType() != ge::DT_UINT64,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            faInfo.opName, name.c_str(),
+            ("got dtype " + ge::TypeUtils::DataTypeToSerialString(param.desc->GetDataType()) + ", expected UINT64")
+                .c_str()),
+        return ge::GRAPH_FAILED);
     const auto& shape = param.tensor->GetStorageShape();
     OP_CHECK_IF(shape.GetDimNum() != 1 || shape.GetDim(0) != 1,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(faInfo.opName, name.c_str(), "expected shape (1,)"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    faInfo.opName, name.c_str(), ("got shape " + GetShapeStr(shape) + ", expected (1,)").c_str()),
                 return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }

@@ -72,7 +72,7 @@ ge::graphStatus PagedAttentionChecker::CheckParaExistence(const FlashMlaTilingIn
     OP_CHECK_IF(
         blockTableTensor == nullptr,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-            faInfo.opName, "block_table", "provided",
+            faInfo.opName, "block_table", "nullptr",
             "When PagedAttention is enabled (layout_kv is PA_BBND/PA_BNBD/PA_NZ), block_table must not be empty"),
         return ge::GRAPH_FAILED);
 

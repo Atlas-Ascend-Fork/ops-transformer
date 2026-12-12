@@ -65,11 +65,8 @@ std::string FlashMlaBaseChecker::DataTypeToSerialString(ge::DataType type) const
     const auto it = DATATYPE_TO_STRING_MAP.find(type);
     if (it != DATATYPE_TO_STRING_MAP.end()) {
         return it->second;
-    } else {
-        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON("FlashMla", "dtype", std::to_string(static_cast<int32_t>(type)).c_str(),
-                                              "Unsupported data type");
-        return "UNDEFINED";
     }
+    return "UNKNOWN(" + std::to_string(static_cast<int32_t>(type)) + ")";
 }
 
 uint32_t FlashMlaBaseChecker::GetTypeSize(ge::DataType dtype)

@@ -39,7 +39,7 @@ void FlashAttnTilingBase::CalcScheduleMode()
 }
 ge::graphStatus FlashAttnTilingBase::DoOpTiling()
 {
-    OP_CHECK_IF(SetPlatMemoryInfo() != ge::GRAPH_SUCCESS, OP_LOGE(faInfo_->opName, "Set plat memory info fail."),
+    OP_CHECK_IF(SetPlatMemoryInfo() != ge::GRAPH_SUCCESS, OP_LOGE(faInfo_->opName, "SetPlatMemoryInfo failed."),
                 return ge::GRAPH_FAILED);
 
     InitImplParam();
@@ -74,9 +74,14 @@ ge::graphStatus FlashAttnTilingBase::SetPlatMemoryInfo()
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L2, platformInfo_.l2Size);
 
     platformInfo_.defaultSysWorkspaceSize = ascendcPlatform.GetLibApiWorkSpaceSize();
-    OP_LOGI(faInfo_->opName, "AIV:%u AIC:%u L0A:%lu L0B:%lu L0C:%lu UB:%lu L1:%lu L2:%lu", platformInfo_.aivNum,
-            platformInfo_.aicNum, platformInfo_.l0aSize, platformInfo_.l0bSize, platformInfo_.l0cSize,
-            platformInfo_.ubSize, platformInfo_.l1Size, platformInfo_.l2Size);
+    OP_LOGI(
+        faInfo_->opName,
+        "AIV:%u cores AIC:%u cores L0A:%llu bytes L0B:%llu bytes L0C:%llu"
+        " bytes UB:%llu bytes L1:%llu bytes L2:%llu bytes",
+        platformInfo_.aivNum, platformInfo_.aicNum, static_cast<unsigned long long>(platformInfo_.l0aSize),
+        static_cast<unsigned long long>(platformInfo_.l0bSize), static_cast<unsigned long long>(platformInfo_.l0cSize),
+        static_cast<unsigned long long>(platformInfo_.ubSize), static_cast<unsigned long long>(platformInfo_.l1Size),
+        static_cast<unsigned long long>(platformInfo_.l2Size));
 
     return ge::GRAPH_SUCCESS;
 }
@@ -143,9 +148,11 @@ void FlashAttnTilingBase::CalcWorkspaceSize()
         workspaceSize_ += (faTmpAttenGmSize + 2 * fatmpResLseGmSize) * sizeof(float); // ResLse有2份，sum和max
         tilingData_.baseTiling.flashAttnWorkspaceParams.accumOutSize = faTmpAttenGmSize;
         tilingData_.baseTiling.flashAttnWorkspaceParams.logSumExpSize = fatmpResLseGmSize;
+        OP_LOGD(faInfo_->opName, "Decode workspace: accumOut=%u elements, logSumExp=%u elements.", faTmpAttenGmSize,
+                fatmpResLseGmSize);
     }
 
-    OP_LOGI(faInfo_->opName, "Workspaces: %ld", workspaceSize_);
+    OP_LOGI(faInfo_->opName, "Workspace size: %llu bytes.", static_cast<unsigned long long>(workspaceSize_));
 }
 void FlashAttnTilingBase::FillTiling()
 {
@@ -238,45 +245,35 @@ void FlashAttnTilingBase::PrintAllTilingData()
     FlashAttnBaseParams& flashAttnBaseParams = baseTiling.flashAttnBaseParams;
     FlashAttnAttenMaskParams& flashAttnAttenMaskParams = baseTiling.flashAttnAttenMaskParams;
     FlashAttnPageAttentionParams& flashAttnPageAttentionParams = baseTiling.flashAttnPageAttentionParams;
-    FlashAttnWorkspaceParams& flashAttnWorkspaceParams = baseTiling.flashAttnWorkspaceParams;
-    FlashAttnS1OuterSplitCoreParams& flashAttnS1OuterSplitCoreParams = baseTiling.flashAttnS1OuterSplitCoreParams;
 
-    OP_LOGD(faInfo_->opName, "bSize:%d", flashAttnBaseParams.bSize);
-    OP_LOGD(faInfo_->opName, "t1Size:%d", flashAttnBaseParams.t1Size);
-    OP_LOGD(faInfo_->opName, "t2Size:%d", flashAttnBaseParams.t2Size);
-    OP_LOGD(faInfo_->opName, "n2Size:%d", flashAttnBaseParams.n2Size);
-    OP_LOGD(faInfo_->opName, "gSize:%d", flashAttnBaseParams.gSize);
-    OP_LOGD(faInfo_->opName, "s1Size:%d", flashAttnBaseParams.s1Size);
-    OP_LOGD(faInfo_->opName, "s2Size:%d", flashAttnBaseParams.s2Size);
-    OP_LOGD(faInfo_->opName, "dSize:%d", flashAttnBaseParams.dSize);
-    OP_LOGD(faInfo_->opName, "dSizeV:%d", flashAttnBaseParams.dSizeV);
-    OP_LOGD(faInfo_->opName, "dSizeRope:%d", flashAttnBaseParams.dSizeRope);
-    OP_LOGD(faInfo_->opName, "cuSeqLensQSize:%d", flashAttnBaseParams.cuSeqLensQSize);
-    OP_LOGD(faInfo_->opName, "cuSeqLensKVSize:%d", flashAttnBaseParams.cuSeqLensKVSize);
-    OP_LOGD(faInfo_->opName, "seqUsedQSize:%d", flashAttnBaseParams.seqUsedQSize);
-    OP_LOGD(faInfo_->opName, "seqUsedKvSize:%d", flashAttnBaseParams.seqUsedKvSize);
+    OP_LOGD(faInfo_->opName, "bSize:%u", flashAttnBaseParams.bSize);
+    OP_LOGD(faInfo_->opName, "t1Size:%u", flashAttnBaseParams.t1Size);
+    OP_LOGD(faInfo_->opName, "t2Size:%u", flashAttnBaseParams.t2Size);
+    OP_LOGD(faInfo_->opName, "n2Size:%u", flashAttnBaseParams.n2Size);
+    OP_LOGD(faInfo_->opName, "gSize:%u", flashAttnBaseParams.gSize);
+    OP_LOGD(faInfo_->opName, "s1Size:%u", flashAttnBaseParams.s1Size);
+    OP_LOGD(faInfo_->opName, "s2Size:%u", flashAttnBaseParams.s2Size);
+    OP_LOGD(faInfo_->opName, "dSize:%u", flashAttnBaseParams.dSize);
+    OP_LOGD(faInfo_->opName, "dSizeV:%u", flashAttnBaseParams.dSizeV);
+    OP_LOGD(faInfo_->opName, "dSizeRope:%u", flashAttnBaseParams.dSizeRope);
+    OP_LOGD(faInfo_->opName, "cuSeqLensQSize:%u", flashAttnBaseParams.cuSeqLensQSize);
+    OP_LOGD(faInfo_->opName, "cuSeqLensKVSize:%u", flashAttnBaseParams.cuSeqLensKVSize);
+    OP_LOGD(faInfo_->opName, "seqUsedQSize:%u", flashAttnBaseParams.seqUsedQSize);
+    OP_LOGD(faInfo_->opName, "seqUsedKvSize:%u", flashAttnBaseParams.seqUsedKvSize);
     OP_LOGD(faInfo_->opName, "scaleValue:%f", flashAttnBaseParams.scaleValue);
     OP_LOGD(faInfo_->opName, "iscuSeqLengthsNull:%d", flashAttnBaseParams.iscuSeqLengthsNull);
     OP_LOGD(faInfo_->opName, "iscuSeqLengthsKVNull:%d", flashAttnBaseParams.iscuSeqLengthsKVNull);
     OP_LOGD(faInfo_->opName, "isSoftMaxLseEnable:%d", flashAttnBaseParams.isSoftMaxLseEnable);
-    OP_LOGD(faInfo_->opName, "coreNum:%d", flashAttnBaseParams.coreNum);
+    OP_LOGD(faInfo_->opName, "coreNum:%u", flashAttnBaseParams.coreNum);
 
     OP_LOGD(faInfo_->opName, "maskMode:%d", flashAttnAttenMaskParams.maskMode);
     OP_LOGD(faInfo_->opName, "winLefts:%d", flashAttnAttenMaskParams.winLefts);
     OP_LOGD(faInfo_->opName, "winRights:%d", flashAttnAttenMaskParams.winRights);
-    OP_LOGD(faInfo_->opName, "attenMaskS2Size:%d", flashAttnAttenMaskParams.attenMaskS2Size);
+    OP_LOGD(faInfo_->opName, "attenMaskS2Size:%u", flashAttnAttenMaskParams.attenMaskS2Size);
 
     OP_LOGD(faInfo_->opName, "paLayoutType:%d", flashAttnPageAttentionParams.paLayoutType);
-    OP_LOGD(faInfo_->opName, "blockSize:%d", flashAttnPageAttentionParams.blockSize);
-    OP_LOGD(faInfo_->opName, "maxBlockNumPerBatch:%d", flashAttnPageAttentionParams.maxBlockNumPerBatch);
-
-    OP_LOGD(faInfo_->opName, "accumOutSize:%d", flashAttnWorkspaceParams.accumOutSize);
-    OP_LOGD(faInfo_->opName, "logSumExpSize:%d", flashAttnWorkspaceParams.logSumExpSize);
-
-    OP_LOGD(faInfo_->opName, "totalSize:%d", flashAttnS1OuterSplitCoreParams.totalSize);
-
-    int64_t cap = context_->GetRawTilingData()->GetCapacity();
-    OP_LOGD(faInfo_->opName, "Tiling Data context_ GetCapacity: %lu.", cap);
+    OP_LOGD(faInfo_->opName, "blockSize:%u", flashAttnPageAttentionParams.blockSize);
+    OP_LOGD(faInfo_->opName, "maxBlockNumPerBatch:%u", flashAttnPageAttentionParams.maxBlockNumPerBatch);
 }
 
 } // namespace flash_attn
