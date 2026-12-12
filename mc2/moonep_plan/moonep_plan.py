@@ -620,10 +620,10 @@ class _PlanKernel:
             mask8 = full_mask(8)
             mask16 = full_mask(16)
             mask32 = full_mask(32)
-            for group in range_constexpr(num_hist_groups):
+            for group in cannbotdsl.range(num_hist_groups):
                 acc0 = vdups(0, dtypes.uint16, mask=mask16)
                 acc1 = vdups(0, dtypes.uint16, mask=mask16)
-                for off in range_constexpr(0, chunk, _HISTOGRAM_U8_LANES):
+                for off in cannbotdsl.range(0, chunk, _HISTOGRAM_U8_LANES):
                     low0, group0 = vload_deinterleave(ub_topk, off, width="b8")
                     low1, group1 = vload_deinterleave(
                         ub_topk, off + _HISTOGRAM_BINS_PER_VL, width="b8"
