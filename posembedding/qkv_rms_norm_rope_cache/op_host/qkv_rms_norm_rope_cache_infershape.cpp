@@ -123,7 +123,8 @@ graphStatus InferShape4QkvRmsNormRopeCache(gert::InferShapeContext* context)
         // 非-2场景校验输入shape为2维
     } else {
         if (qOutDimSize != Q_EXPECT_DIM_NUM) {
-            OP_LOGE(context, "don't support q_out dimSize != 2 , infershape failed");
+            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context->GetNodeName(), "q_out", std::to_string(qOutDimSize),
+                                                     "the dim number of q_out must be 2");
             return ge::GRAPH_FAILED;
         }
     }

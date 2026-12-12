@@ -50,6 +50,7 @@ static ge::graphStatus InferShapeForStemOamPrepVarlenQ(gert::InferShapeContext* 
 {
     OP_LOGI(context, "Enter StemOamPrepVarlenQ runtime infershape impl.");
     if (context == nullptr) {
+        OP_LOGE("StemOamPrepVarlenQ", "context is nullptr, infershape cannot continue.");
         return ge::GRAPH_FAILED;
     }
 

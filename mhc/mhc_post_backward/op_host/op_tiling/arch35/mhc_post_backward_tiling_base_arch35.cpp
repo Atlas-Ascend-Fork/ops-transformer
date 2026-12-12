@@ -373,8 +373,10 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::CheckShapeConsistency()
         n_ = n_int;
         D_ = D_int;
         if (B_int > 0 && S_int > INT64_MAX / B_int) {
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "B * S", "overflows int64",
-                                                  "B and S product must not exceed INT64_MAX");
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                context_->GetNodeName(), "B * S",
+                ("overflows int64 (B=" + std::to_string(B_int) + ", S=" + std::to_string(S_int) + ")").c_str(),
+                "B and S product must not exceed INT64_MAX");
             return ge::GRAPH_FAILED;
         }
         totalItems_ = B_ * S_;
@@ -929,7 +931,7 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::ComputeOptimizedTiling()
                 decision.reason);
         for (uint32_t ci = 0; ci < decision.candidateCount; ++ci) {
             const auto& cand = decision.candidates[ci];
-            OP_LOGI(context_,
+            OP_LOGD(context_,
                     "ADAPT cand[%u]: tile=%u v1=%d legal=%d tiles=%u mmads=%u predNs=%ld "
                     "aivMte2=%ld aivVf=%ld aivMte3=%ld aicMte2=%ld aicMmad=%ld",
                     ci, cand.tileD, static_cast<int>(cand.isV1), static_cast<int>(cand.legal), cand.tiles, cand.mmads,

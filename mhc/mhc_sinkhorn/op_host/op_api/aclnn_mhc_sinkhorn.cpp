@@ -26,6 +26,7 @@
 #include "opdev/op_dfx.h"
 #include "opdev/op_executor.h"
 #include "opdev/op_log.h"
+#include "log/log.h"
 #include "opdev/platform.h"
 #include "opdev/shape_utils.h"
 #include "opdev/tensor_view_utils.h"
@@ -80,8 +81,10 @@ static bool CheckFormat(const aclTensor* x, int64_t outFlag, const aclTensor* ou
 {
     // 输入输出的格式需要一致
     if (x->GetStorageFormat() != output->GetStorageFormat()) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Format of input and output should be same. x [%s], output [%s].",
-                ToString(x->GetStorageFormat()).GetString(), ToString(output->GetStorageFormat()).GetString());
+        OP_LOGE_FOR_INVALID_FORMATS_WITH_REASON("MhcSinkhorn", "x and output",
+                                                std::string(ToString(x->GetStorageFormat()).GetString()) + " and " +
+                                                    ToString(output->GetStorageFormat()).GetString(),
+                                                "input and output format should be same");
         return false;
     }
     return true;
@@ -95,15 +98,13 @@ static bool CheckShape(const aclTensor* x, int64_t outFlag, const aclTensor* out
 
     // numIters在1~100范围内
     if (numIters <= MIN_NUMITERS || numIters > MAX_NUMITERS) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "numIters value error, numIters must in 1 to 100, but got numIters = %ld .",
-                numIters);
+        OP_LOGE_FOR_INVALID_VALUE("MhcSinkhorn", "numIters", std::to_string(numIters), "[1, 100]");
         return false;
     }
 
     // outFlag为0或1
     if (outFlag != 0 && outFlag != 1) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "outFlag value error, outFlag must be 0 or 1, but got outFlag = %ld .",
-                outFlag);
+        OP_LOGE_FOR_INVALID_VALUE("MhcSinkhorn", "outFlag", std::to_string(outFlag), "0 or 1");
         return false;
     }
 
@@ -111,7 +112,7 @@ static bool CheckShape(const aclTensor* x, int64_t outFlag, const aclTensor* out
     auto xShape = x->GetViewShape();
     auto xDim = xShape.GetDimNum();
     if (xDim != SUPPORT_DIM_NUM_3 && xDim != SUPPORT_DIM_NUM_4) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Dim value error, input dim must be 3 or 4, but got Dim = %ld .", xDim);
+        OP_LOGE_FOR_INVALID_SHAPEDIM("MhcSinkhorn", "x", std::to_string(xDim), "3 or 4");
         return false;
     }
 
@@ -126,9 +127,9 @@ static bool CheckShape(const aclTensor* x, int64_t outFlag, const aclTensor* out
         n1 = xShape.GetDim(DIM_THREE);
     }
     if ((n0 != n1) || (n0 != N_VALID_4 && n0 != N_VALID_6 && n0 != N_VALID_8)) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                "n0 must equal n1, and n must be %ld or %ld or %ld, but got n0 = %ld, n1 = %ld", N_VALID_4, N_VALID_6,
-                N_VALID_8, n0, n1);
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON("MhcSinkhorn", "n0, n1",
+                                               "n0=" + std::to_string(n0) + ", n1=" + std::to_string(n1),
+                                               "n0 must equal n1, and n must be 4, 6 or 8");
         return false;
     }
 
@@ -142,25 +143,36 @@ static bool CheckShape(const aclTensor* x, int64_t outFlag, const aclTensor* out
         int64_t expectNormSize = DOUBLE_SIZE * numIters * T * n * N_ALIGN;
         int64_t expectSumSize = DOUBLE_SIZE * numIters * T * N_ALIGN;
         if (normOut->GetViewShape().GetDimNum() != 1 || normOut->GetViewShape().GetShapeSize() != expectNormSize) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "normOut shape must be 1-dim and size %ld, but got dim=%ld size=%ld.",
-                    expectNormSize, normOut->GetViewShape().GetDimNum(), normOut->GetViewShape().GetShapeSize());
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                "MhcSinkhorn", "normOut",
+                "dim=" + std::to_string(normOut->GetViewShape().GetDimNum()) +
+                    ", size=" + std::to_string(normOut->GetViewShape().GetShapeSize()),
+                "normOut shape must be 1-dim and size " + std::to_string(expectNormSize));
             return false;
         }
         if (sumOut->GetViewShape().GetDimNum() != 1 || sumOut->GetViewShape().GetShapeSize() != expectSumSize) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "sumOut shape must be 1-dim and size %ld, but got dim=%ld size=%ld.",
-                    expectSumSize, sumOut->GetViewShape().GetDimNum(), sumOut->GetViewShape().GetShapeSize());
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                "MhcSinkhorn", "sumOut",
+                "dim=" + std::to_string(sumOut->GetViewShape().GetDimNum()) +
+                    ", size=" + std::to_string(sumOut->GetViewShape().GetShapeSize()),
+                "sumOut shape must be 1-dim and size " + std::to_string(expectSumSize));
             return false;
         }
     } else {
         // outFlag为0时，normOut和sumOut应为shape{1}的空输出
         if (normOut->GetViewShape().GetDimNum() != 1 || normOut->GetViewShape().GetShapeSize() != 1) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "outFlag is 0, normOut shape must be {1}, but got dim=%ld size=%ld.",
-                    normOut->GetViewShape().GetDimNum(), normOut->GetViewShape().GetShapeSize());
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                "MhcSinkhorn", "normOut",
+                "dim=" + std::to_string(normOut->GetViewShape().GetDimNum()) +
+                    ", size=" + std::to_string(normOut->GetViewShape().GetShapeSize()),
+                "outFlag is 0, normOut shape must be {1}");
             return false;
         }
         if (sumOut->GetViewShape().GetDimNum() != 1 || sumOut->GetViewShape().GetShapeSize() != 1) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "outFlag is 0, sumOut shape must be {1}, but got dim=%ld size=%ld.",
-                    sumOut->GetViewShape().GetDimNum(), sumOut->GetViewShape().GetShapeSize());
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("MhcSinkhorn", "sumOut",
+                                                  "dim=" + std::to_string(sumOut->GetViewShape().GetDimNum()) +
+                                                      ", size=" + std::to_string(sumOut->GetViewShape().GetShapeSize()),
+                                                  "outFlag is 0, sumOut shape must be {1}");
             return false;
         }
     }
@@ -214,11 +226,11 @@ aclnnStatus aclnnMhcSinkhornGetWorkspaceSize(const aclTensor* x, float eps, int6
     } else if (!normEmpty && !sumEmpty) {
         outFlag = 1;
     } else {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                "normOut and sumOut must both be valid (shape != {1}) or both be empty (shape {1} or nullptr), "
-                "but got normOut shape size %ld, sumOut shape size %ld.",
-                normOut ? normOut->GetViewShape().GetShapeSize() : 0,
-                sumOut ? sumOut->GetViewShape().GetShapeSize() : 0);
+        OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+            "MhcSinkhorn", "normOut, sumOut",
+            "normOut shape size=" + std::to_string(normOut ? normOut->GetViewShape().GetShapeSize() : 0) +
+                ", sumOut shape size=" + std::to_string(sumOut ? sumOut->GetViewShape().GetShapeSize() : 0),
+            "normOut and sumOut must both be valid (shape != {1}) or both be empty (shape {1} or nullptr)");
         return ACLNN_ERR_PARAM_INVALID;
     }
 
@@ -227,7 +239,7 @@ aclnnStatus aclnnMhcSinkhornGetWorkspaceSize(const aclTensor* x, float eps, int6
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
 
     if (x->IsEmpty()) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Do not support empty input tensor.");
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("MhcSinkhorn", "x", "empty tensor", "input tensor must not be empty");
         return ACLNN_ERR_PARAM_INVALID;
     }
 

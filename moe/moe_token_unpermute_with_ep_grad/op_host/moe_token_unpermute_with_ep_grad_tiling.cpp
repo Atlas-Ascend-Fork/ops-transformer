@@ -188,7 +188,7 @@ static bool CoreSplitInfoProbIsNone(MoeTokenUnpermuteWithEpGradTilingData& tilin
                                              static_cast<int64_t>(inputBlockAlignEleNum)); // hiddenSize很大，一定不为0
     }
     if (hiddenSizeAlign == 0) {
-        OP_LOGD("MoeTokenUnpermuteWithEpGradTiling tiling error, hiddenSizeAlign == 0");
+        OP_LOGE("MoeTokenUnpermuteWithEpGrad", "%s", "tiling error, hiddenSizeAlign == 0");
         return false;
     }
 
@@ -210,7 +210,7 @@ static bool CoreSplitInfoProbIsNotNoneHelper(int64_t indicesReserveNum, int64_t 
                                              MoeTokenUnpermuteWithEpGradTilingData& tiling)
 {
     if (indicesReserveNum == 0 || inputReserveNum == 0) {
-        OP_LOGD("MoeTokenUnpermuteWithEpGradTiling tiling error, indicesReserveNum == 0 or inputReserveNum == 0");
+        OP_LOGE("MoeTokenUnpermuteWithEpGrad", "%s", "tiling error, indicesReserveNum == 0 or inputReserveNum == 0");
         return false;
     }
     tiling.set_hiddenSizeAlign(hiddenSizeAlign);
@@ -252,7 +252,7 @@ static bool CoreSplitInfoProbIsNotNone(MoeTokenUnpermuteWithEpGradTilingData& ti
     int64_t hiddenSizeLoopTimes = 1;
     if (inputReserveNumMax < 1) {
         // 切hiddensize
-        OP_LOGD("MoeTokenUnpermuteWithEpGradTiling", "hiddensize need to be split.");
+        OP_LOGD("MoeTokenUnpermuteWithEpGradTiling", "hiddensize needs to be split.");
         int64_t hiddenSizeLoopMax =
             (totalUbSize - BUFFER_NUM * probTypeLength * indicesReserveNumAlign * 2 -
              indicesReserveNumAlign * fp32TypeLength * 3 - 256) /
@@ -260,7 +260,7 @@ static bool CoreSplitInfoProbIsNotNone(MoeTokenUnpermuteWithEpGradTilingData& ti
         hiddenSizeLoopMax = AlignDown<int64_t>(
             hiddenSizeLoopMax, static_cast<int64_t>(inputBlock512AlignEleNum)); // 512B能存放元素数量对齐
         if (hiddenSizeLoopMax == 0) {
-            OP_LOGD("MoeTokenUnpermuteWithEpGradTiling tiling error, hiddenSizeLoopMax == 0");
+            OP_LOGE("MoeTokenUnpermuteWithEpGrad", "%s", "tiling error, hiddenSizeLoopMax == 0");
             return false;
         }
         hiddenSizeLoopTimes = (hiddenSize + hiddenSizeLoopMax - 1) / hiddenSizeLoopMax; // 切几次
@@ -270,7 +270,7 @@ static bool CoreSplitInfoProbIsNotNone(MoeTokenUnpermuteWithEpGradTilingData& ti
         OP_LOGD("MoeTokenUnpermuteWithEpGradTiling, hiddensize is not split.");
         inputReserveNumMax = std::min(inputReserveNumMax, topK);
         if (inputReserveNumMax == 0) {
-            OP_LOGD("MoeTokenUnpermuteWithEpGradTiling tiling error, inputReserveNumMax == 0");
+            OP_LOGE("MoeTokenUnpermuteWithEpGrad", "%s", "tiling error, inputReserveNumMax == 0");
             return false;
         }
         inputReserveNum = GetGreatestDivisor(topK, inputReserveNumMax);
@@ -314,26 +314,20 @@ static ge::graphStatus MoeTokenUnpermuteWithEpGradCoreSplitInfo(const gert::Tili
 
     if (probTensor == nullptr) { // prob为None
         if (!CoreSplitInfoProbIsNone(tiling, tokensTypeLength, rowIdMapTypeLength, totalUbSize)) {
-            OP_LOGE_LIBOPAPI_REPORT(
-                context->GetNodeName(), "%s",
-                "[MoeTokenUnpermuteWithEpGrad] In this case prob is None, split in core operation illegal.");
-            REPORT_PREDEFINED_ERR_MSG(
-                "EZ1008", std::vector<const char*>({"opName", "reason"}),
-                std::vector<const char*>(
-                    {context->GetNodeName(),
-                     "[MoeTokenUnpermuteWithEpGrad] In this case prob is None, split in core operation illegal."}));
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                context->GetNodeName(), "probs",
+                "The probs input is None and the UB capacity cannot hold the per-loop buffers of the in-core split "
+                "for the current hidden size, topK and data types. Please reduce topK or the hidden size, or provide "
+                "the probs input.");
             return ge::GRAPH_FAILED;
         }
     } else { // prob非None
         if (!CoreSplitInfoProbIsNotNone(tiling, tokensTypeLength, probTypeLength, totalUbSize)) {
-            OP_LOGE_LIBOPAPI_REPORT(
-                context->GetNodeName(), "%s",
-                "[MoeTokenUnpermuteWithEpGrad] In this case prob is not None, split in core operation illegal.");
-            REPORT_PREDEFINED_ERR_MSG(
-                "EZ1008", std::vector<const char*>({"opName", "reason"}),
-                std::vector<const char*>(
-                    {context->GetNodeName(),
-                     "[MoeTokenUnpermuteWithEpGrad] In this case prob is not None, split in core operation illegal."}));
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                context->GetNodeName(), "probs",
+                "The probs input is not None and the UB capacity cannot hold the per-loop buffers of the in-core "
+                "split for the current hidden size, topK and data types. Please reduce topK or the hidden size, or "
+                "remove the probs input.");
             return ge::GRAPH_FAILED;
         }
     }
@@ -406,10 +400,12 @@ static bool SetStartEndInfoForTiling4MoeTokenUnpermuteWithEpGrad(gert::TilingCon
     int64_t start = 0;
     int64_t end = totalNum;
     if (epRangePtr != nullptr) {
-        OP_CHECK_IF(epRangePtr->GetSize() != EP_RANGE_SIZE,
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "range",
-                                                             "the size of range only support 2"),
-                    return false);
+        OP_CHECK_IF(
+            epRangePtr->GetSize() != EP_RANGE_SIZE,
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                context->GetNodeName(), "range",
+                ("the size of range only supports 2, but got " + std::to_string(epRangePtr->GetSize())).c_str()),
+            return false);
         const int64_t* epRangeList = static_cast<const int64_t*>(epRangePtr->GetData());
         const bool isRangeNone = isRegbase && (epRangeList[0] == -1 && epRangeList[1] == -1);
         if (!isRangeNone) {
@@ -422,14 +418,20 @@ static bool SetStartEndInfoForTiling4MoeTokenUnpermuteWithEpGrad(gert::TilingCon
             start = std::min(start, totalNum);
             start = std::max(start, static_cast<int64_t>(0));
             if (end < start) {
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "range",
+                                                         "rangeOptional[1] should not be less than rangeOptional[0]");
                 return false;
             }
         }
     }
     // Keep full buffers compatible; only admit matching EP-local buffers as an extension.
     OP_CHECK_IF(numOutTokens != totalNum && numOutTokens != end - start,
-                OP_LOGE(context->GetNodeName(), "permutedTokens rows must equal full rows (%ld) or EP rows (%ld).",
-                        totalNum, end - start),
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                    context->GetNodeName(), "permuted_tokens", std::to_string(numOutTokens).c_str(),
+                    ("The number of rows of permuted_tokens must equal the number of rows of sorted_indices (" +
+                     std::to_string(totalNum) + ") or the number of rows covered by range (" +
+                     std::to_string(end - start) + ").")
+                        .c_str()),
                 return false);
     if (start != 0) {
         numOutTokens = end;
@@ -468,26 +470,33 @@ static ge::graphStatus SetTilingForTiling4MoeTokenUnpermuteWithEpGrad(gert::Tili
         OP_LOGW(context->GetNodeName(), "[MoeTokenUnpermuteWithEpGrad] topkNum should be in [1, 512], but got %ld.",
                 topK);
     }
-    OP_CHECK_IF(probShape == nullptr && (topK < 1 || topK > MAX_TOPK),
-                OP_LOGE(context->GetNodeName(), "topkNum should be in [1, 512], but got %ld.", topK),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        probShape == nullptr && (topK < 1 || topK > MAX_TOPK),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "topk_num", std::to_string(topK).c_str(),
+                                              "topk_num must be in the range [1, 512] when probs is not provided."),
+        return ge::GRAPH_FAILED);
     int64_t totalNum = 0;
     int64_t numOutTokens = 0;
 
     if (isRegbase) {
         const auto& unpermutedOutputDStorageShape = unpermutedOutputDShape->GetStorageShape();
-        OP_CHECK_IF(unpermutedOutputDStorageShape.GetDimNum() != DIM_NUM_TWO,
-                    OP_LOGE(context->GetNodeName(),
-                            "[MoeTokenUnpermuteWithEpGrad] unpermutedTokensGrad dim number should be 2, but got %zu.",
-                            unpermutedOutputDStorageShape.GetDimNum()),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            unpermutedOutputDStorageShape.GetDimNum() != DIM_NUM_TWO,
+            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context->GetNodeName(), "unpermuted_tokens_grad",
+                                                     std::to_string(unpermutedOutputDStorageShape.GetDimNum()).c_str(),
+                                                     "The rank of unpermuted_tokens_grad must be 2."),
+            return ge::GRAPH_FAILED);
         tokensNum = unpermutedOutputDStorageShape.GetDim(DIM_0);
         hiddenSize = unpermutedOutputDStorageShape.GetDim(DIM_1);
 
         const bool* paddedModePtr = attrPtr->GetAttrPointer<bool>(ATTR_PADDEDMODE_IDX);
-        OP_CHECK_NULL_WITH_CONTEXT(context, paddedModePtr);
+        OP_CHECK_IF(paddedModePtr == nullptr,
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "padded_mode",
+                                                             "required parameter padded_mode is missing"),
+                    return ge::GRAPH_FAILED);
         OP_CHECK_IF(*paddedModePtr,
-                    OP_LOGE(context->GetNodeName(), "[MoeTokenUnpermuteWithEpGrad] paddedMode only support false."),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "padded_mode", "true",
+                                                          "Only padded_mode = false is supported."),
                     return ge::GRAPH_FAILED);
 
         const int64_t* topKPtr = attrPtr->GetAttrPointer<int64_t>(ATTR_TOPKNUM_IDX);
@@ -499,56 +508,69 @@ static ge::graphStatus SetTilingForTiling4MoeTokenUnpermuteWithEpGrad(gert::Tili
         const auto& rowMapStorageShape = rowMap->GetStorageShape();
         size_t rowMapDimNnum = rowMapStorageShape.GetDimNum();
         if (rowMapDimNnum != DIM_NUM_ONE) {
-            OP_LOGE(context->GetNodeName(), "The dim number of sort_indices should be 1.");
+            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context->GetNodeName(), "sorted_indices",
+                                                     std::to_string(rowMapDimNnum).c_str(),
+                                                     "The rank of sorted_indices must be 1.");
             return ge::GRAPH_FAILED;
         }
 
         if (probShape != nullptr) {
             const auto& probStorageShape = probShape->GetStorageShape();
             OP_CHECK_IF(probStorageShape.GetDimNum() != DIM_NUM_TWO,
-                        OP_LOGE(context->GetNodeName(),
-                                "[MoeTokenUnpermuteWithEpGrad] probs dim number should be 2, but got %zu.",
-                                probStorageShape.GetDimNum()),
+                        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context->GetNodeName(), "probs",
+                                                                 std::to_string(probStorageShape.GetDimNum()).c_str(),
+                                                                 "The rank of probs must be 2."),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(probStorageShape.GetDim(DIM_0) != tokensNum,
-                        OP_LOGE(context->GetNodeName(),
-                                "[MoeTokenUnpermuteWithEpGrad] probs dim0 should equal tokensNum, but got %ld and %ld.",
-                                probStorageShape.GetDim(DIM_0), tokensNum),
-                        return ge::GRAPH_FAILED);
+            OP_CHECK_IF(
+                probStorageShape.GetDim(DIM_0) != tokensNum,
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                    context->GetNodeName(), "probs, unpermuted_tokens_grad",
+                    (Ops::Base::ToString(probStorageShape) + ", " + Ops::Base::ToString(unpermutedOutputDStorageShape))
+                        .c_str(),
+                    "The first dimension of probs must equal the first dimension of unpermuted_tokens_grad."),
+                return ge::GRAPH_FAILED);
             topK = probStorageShape.GetDim(DIM_1);
             shouldCheckTotalNum = true;
         }
-        OP_CHECK_IF(topK <= 0 || topK > MAX_TOPK,
-                    OP_LOGE(context->GetNodeName(),
-                            "[MoeTokenUnpermuteWithEpGrad] topK should be in [1, 512], but got %ld.", topK),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            topK <= 0 || topK > MAX_TOPK,
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "topk_num", std::to_string(topK).c_str(),
+                                                  "topk_num must be in the range [1, 512]."),
+            return ge::GRAPH_FAILED);
 
         totalNum = rowMapStorageShape.GetDim(DIM_0);
         if (shouldCheckTotalNum) {
             OP_CHECK_IF(
                 tokensNum < 0 || tokensNum > std::numeric_limits<int64_t>::max() / topK || totalNum != tokensNum * topK,
-                OP_LOGE(context->GetNodeName(),
-                        "[MoeTokenUnpermuteWithEpGrad] sortedIndices dim0 should equal tokensNum * topK, but got "
-                        "%ld, %ld and %ld.",
-                        totalNum, tokensNum, topK),
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context->GetNodeName(), "sorted_indices, unpermuted_tokens_grad",
+                                                       (Ops::Base::ToString(rowMapStorageShape) + ", " +
+                                                        Ops::Base::ToString(unpermutedOutputDStorageShape))
+                                                           .c_str(),
+                                                       ("The first dimension of sorted_indices must equal the first "
+                                                        "dimension of unpermuted_tokens_grad multiplied by topk_num (" +
+                                                        std::to_string(topK) + ").")
+                                                           .c_str()),
                 return ge::GRAPH_FAILED);
         }
 
         numOutTokens = rowMapStorageShape.GetDim(DIM_0);
         if (permutedTokensShape != nullptr) {
             const auto& permutedTokensStorageShape = permutedTokensShape->GetStorageShape();
-            OP_CHECK_IF(permutedTokensStorageShape.GetDimNum() != DIM_NUM_TWO,
-                        OP_LOGE(context->GetNodeName(),
-                                "[MoeTokenUnpermuteWithEpGrad] permutedTokens dim number should be 2, but got %zu.",
-                                permutedTokensStorageShape.GetDimNum()),
-                        return ge::GRAPH_FAILED);
             OP_CHECK_IF(
-                permutedTokensStorageShape.GetDim(DIM_1) != hiddenSize,
-                OP_LOGE(context->GetNodeName(),
-                        "[MoeTokenUnpermuteWithEpGrad] permutedTokens dim1 should equal hiddenSize, but got %ld "
-                        "and %ld.",
-                        permutedTokensStorageShape.GetDim(DIM_1), hiddenSize),
+                permutedTokensStorageShape.GetDimNum() != DIM_NUM_TWO,
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context->GetNodeName(), "permuted_tokens",
+                                                         std::to_string(permutedTokensStorageShape.GetDimNum()).c_str(),
+                                                         "The rank of permuted_tokens must be 2."),
                 return ge::GRAPH_FAILED);
+            OP_CHECK_IF(permutedTokensStorageShape.GetDim(DIM_1) != hiddenSize,
+                        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context->GetNodeName(),
+                                                               "permuted_tokens, unpermuted_tokens_grad",
+                                                               (Ops::Base::ToString(permutedTokensStorageShape) + ", " +
+                                                                Ops::Base::ToString(unpermutedOutputDStorageShape))
+                                                                   .c_str(),
+                                                               "The second dimension of permuted_tokens must equal the "
+                                                               "second dimension of unpermuted_tokens_grad."),
+                        return ge::GRAPH_FAILED);
             numOutTokens = permutedTokensStorageShape.GetDim(DIM_0);
         }
     } else {
@@ -561,13 +583,17 @@ static ge::graphStatus SetTilingForTiling4MoeTokenUnpermuteWithEpGrad(gert::Tili
         const gert::StorageShape* rowMap = context->GetInputShape(INPUT_ROWIDMAP_IDX);
         size_t rowMapDimNnum = rowMap->GetStorageShape().GetDimNum();
         if (rowMapDimNnum != DIM_1) {
-            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "sorted_indices",
-                                                     "The dim number of sort_indices should be 1.");
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                context->GetNodeName(), "sorted_indices",
+                ("The dim number of sort_indices should be 1, but got " + std::to_string(rowMapDimNnum)).c_str());
             return ge::GRAPH_FAILED;
         }
         if (probShape != nullptr) {
             const auto& probs = probShape->GetStorageShape();
-            OP_CHECK_IF(probs.GetDimNum() != DIM_NUM_TWO, OP_LOGE(context->GetNodeName(), "probs must be a 2D tensor."),
+            OP_CHECK_IF(probs.GetDimNum() != DIM_NUM_TWO,
+                        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context->GetNodeName(), "probs",
+                                                                 std::to_string(probs.GetDimNum()).c_str(),
+                                                                 "The rank of probs must be 2."),
                         return ge::GRAPH_FAILED);
             const int64_t probsRows = probs.GetDim(DIM_0);
             if (probsRows != tokensNum) {
@@ -579,8 +605,10 @@ static ge::graphStatus SetTilingForTiling4MoeTokenUnpermuteWithEpGrad(gert::Tili
         if (topK > 0 &&
             (tokensNum < 0 || tokensNum > std::numeric_limits<int64_t>::max() / topK || totalNum != tokensNum * topK)) {
             OP_LOGW(context->GetNodeName(),
-                    "[MoeTokenUnpermuteWithEpGrad] sortedIndices length differs from tokensNum * topK. "
-                    "This is a warning only; execution continues and output correctness is not guaranteed.");
+                    "[MoeTokenUnpermuteWithEpGrad] sortedIndices length differs from tokensNum * topK "
+                    "(totalNum=%ld, tokensNum=%ld, topK=%ld). "
+                    "This is a warning only; execution continues and output correctness is not guaranteed.",
+                    totalNum, tokensNum, topK);
         }
         numOutTokens = (permutedTokensTensor == nullptr) ? rowMap->GetStorageShape().GetDim(DIM_0) :
                                                            permutedTokensShape->GetStorageShape().GetDim(DIM_0);
@@ -589,24 +617,36 @@ static ge::graphStatus SetTilingForTiling4MoeTokenUnpermuteWithEpGrad(gert::Tili
     if (permutedTokensShape != nullptr) {
         const auto& shape = permutedTokensShape->GetStorageShape();
         OP_CHECK_IF(shape.GetDimNum() != DIM_NUM_TWO || shape.GetDim(DIM_1) != hiddenSize,
-                    OP_LOGE(context->GetNodeName(), "permutedTokens must have rank 2 and hidden_size columns."),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        context->GetNodeName(), "permuted_tokens", Ops::Base::ToString(shape).c_str(),
+                        ("permuted_tokens must have rank 2 and its second dimension must equal the hidden size (" +
+                         std::to_string(hiddenSize) + ").")
+                            .c_str()),
                     return ge::GRAPH_FAILED);
     }
     // Output rows follow the supplied buffer; full/local input-output mixing is not supported.
     const auto* tokensGradShape = context->GetOutputShape(0);
     OP_CHECK_NULL_WITH_CONTEXT(context, tokensGradShape);
     const auto& tokensGrad = tokensGradShape->GetStorageShape();
-    OP_CHECK_IF(
-        numOutTokens < 0 || (numOutTokens == 0 && totalNum != 0) || tokensGrad.GetDimNum() != DIM_NUM_TWO ||
-            tokensGrad.GetDim(DIM_0) != numOutTokens || tokensGrad.GetDim(DIM_1) != hiddenSize,
-        OP_LOGE(context->GetNodeName(), "permutedTokensGradOut shape must be (%ld, %ld).", numOutTokens, hiddenSize),
-        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(numOutTokens < 0 || (numOutTokens == 0 && totalNum != 0) || tokensGrad.GetDimNum() != DIM_NUM_TWO ||
+                    tokensGrad.GetDim(DIM_0) != numOutTokens || tokensGrad.GetDim(DIM_1) != hiddenSize,
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                    context->GetNodeName(), "permuted_tokens_grad", Ops::Base::ToString(tokensGrad).c_str(),
+                    ("The shape of permuted_tokens_grad must be [" + std::to_string(numOutTokens) + ", " +
+                     std::to_string(hiddenSize) + "].")
+                        .c_str()),
+                return ge::GRAPH_FAILED);
     if (probShape != nullptr) {
         const auto* probsGradShape = context->GetOutputShape(1);
         OP_CHECK_NULL_WITH_CONTEXT(context, probsGradShape);
-        OP_CHECK_IF(probsGradShape->GetStorageShape() != probShape->GetStorageShape(),
-                    OP_LOGE(context->GetNodeName(), "probsGradOut shape must match probsOptional."),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            probsGradShape->GetStorageShape() != probShape->GetStorageShape(),
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context->GetNodeName(), "probs_grad",
+                                                   Ops::Base::ToString(probsGradShape->GetStorageShape()).c_str(),
+                                                   ("The shape of probs_grad must equal the shape of probs (" +
+                                                    Ops::Base::ToString(probShape->GetStorageShape()) + ").")
+                                                       .c_str()),
+            return ge::GRAPH_FAILED);
     }
 
     tiling.set_tokensNum(tokensNum);
@@ -629,14 +669,16 @@ static ge::graphStatus SetTilingForTiling4MoeTokenUnpermuteWithEpGrad(gert::Tili
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(
         topK < 1 || topK > MAX_TOPK,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-            context->GetNodeName(), "num_topk", "[MoeTokenUnpermuteWithEpGrad] topK only support no greater than 512."),
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "topk_num or probs.shape[1]",
+                                                 ("[MoeTokenUnpermuteWithEpGrad] topK only supports [1, " +
+                                                  std::to_string(MAX_TOPK) + "], but got " + std::to_string(topK))
+                                                     .c_str()),
         return ge::GRAPH_FAILED);
 
-    OP_CHECK_IF(!SetStartEndInfoForTiling4MoeTokenUnpermuteWithEpGrad(context, tiling, totalNum, numOutTokens),
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "range",
-                                                         "rangeOptional[1] should not less than rangeOptional[0]"),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        !SetStartEndInfoForTiling4MoeTokenUnpermuteWithEpGrad(context, tiling, totalNum, numOutTokens),
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "SetStartEndInfoForTiling4MoeTokenUnpermuteWithEpGrad failed"),
+        return ge::GRAPH_FAILED);
 
     return SetInfoForTiling4MoeTokenUnpermuteWithEpGrad(context, tiling);
 }
@@ -651,7 +693,7 @@ static ge::graphStatus Tiling4MoeTokenUnpermuteWithEpGrad(gert::TilingContext* c
         OP_CHECK_IF(permutedTokensDesc->GetDataType() != unpermutedOutputDDesc->GetDataType(),
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                         context->GetNodeName(), "unpermuted_tokens_grad",
-                        "input permutedTokens 's dtype should be same with unpermutedTokensGrad"),
+                        "the dtype of input permutedTokens should be the same as unpermutedTokensGrad"),
                     return ge::GRAPH_FAILED);
     }
 

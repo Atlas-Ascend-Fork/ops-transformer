@@ -70,9 +70,10 @@ static graphStatus MoeTokenUnpermuteWithEpGrad(gert::InferShapeContext* context)
         if (permutedTokensShape->GetDimNum() != DIM_NUM_TWO || unpermutedOutputDShape->GetDimNum() != DIM_NUM_TWO ||
             rowIdMapShape->GetDimNum() != DIM_NUM_ONE) {
             OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
-                context->GetNodeName(), "permuted_tokens", std::to_string(rowIdMapShape->GetDimNum()),
-                "The dim number of input must be 2, indices must be 1, but got: input " +
-                    std::to_string(permutedTokensShape->GetDimNum()) + ", indices " +
+                context->GetNodeName(), "permuted_tokens", std::to_string(permutedTokensShape->GetDimNum()),
+                "The dim number of input must be 2, grad input must be 2, indices must be 1, but got: input " +
+                    std::to_string(permutedTokensShape->GetDimNum()) + ", grad input " +
+                    std::to_string(unpermutedOutputDShape->GetDimNum()) + ", indices " +
                     std::to_string(rowIdMapShape->GetDimNum()));
             return ge::GRAPH_FAILED;
         }
@@ -97,7 +98,7 @@ static graphStatus MoeTokenUnpermuteWithEpGrad(gert::InferShapeContext* context)
 static ge::graphStatus InferDataType4MoeTokenUnpermuteWithEpGrad(gert::InferDataTypeContext* context)
 {
     OP_LOGD(context->GetNodeName(), "Begin to do InferDataType4MoeTokenUnpermuteGrad");
-    OP_LOGD(context->GetNodeName(), "input input dtype: %s",
+    OP_LOGD(context->GetNodeName(), "input dtype: %s",
             Ops::Base::ToString(context->GetInputDataType(INPUT_PERMUTED_TOKENS_IDX)).c_str());
     context->SetOutputDataType(OUTPUT_PERMUTEDTOKENSGRAD_IDX, context->GetInputDataType(INPUT_PERMUTED_TOKENS_IDX));
     context->SetOutputDataType(OUTPUT_PROBGRAD_IDX, context->GetInputDataType(INPUT_PERMUTED_TOKENS_IDX));

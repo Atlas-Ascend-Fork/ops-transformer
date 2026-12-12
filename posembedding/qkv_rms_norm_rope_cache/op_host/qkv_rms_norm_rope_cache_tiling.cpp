@@ -26,7 +26,13 @@ ge::graphStatus QkvRmsNormRopeCacheTilingDs::CheckQkvValid()
     bool isValid = true;
     isValid = isValid && (std::get<SHAPE_IDX_BS>(qkvShapeTuple) == batchSize_ * seqLength_);
     isValid = isValid && (std::get<SHAPE_IDX_ND>(qkvShapeTuple) == numHead_ * qkvDim_);
-    OP_CHECK_IF(!isValid, OP_LOGE(context_->GetNodeName(), "the shape of qkv is incorrect."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(!isValid,
+                OP_LOGE_FOR_INVALID_SHAPE(
+                    context_->GetNodeName(), "qkv",
+                    "[" + std::to_string(std::get<SHAPE_IDX_BS>(qkvShapeTuple)) + ", " +
+                        std::to_string(std::get<SHAPE_IDX_ND>(qkvShapeTuple)) + "]",
+                    "[" + std::to_string(batchSize_ * seqLength_) + ", " + std::to_string(numHead_ * qkvDim_) + "]"),
+                return ge::GRAPH_FAILED);
     auto qkvDesc = context_->GetInputDesc(QKV_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context_, qkvDesc);
     qkvDtype_ = qkvDesc->GetDataType();
@@ -166,11 +172,12 @@ ge::graphStatus QkvRmsNormRopeCacheTilingDs::CheckKCacheValid()
     auto kCacheDesc = context_->GetInputDesc(K_CACHE_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context_, kCacheDesc);
     auto kcacheDtype = kCacheDesc->GetDataType();
-    OP_CHECK_IF(
-        kcacheDtype != qkvDtype_ && kcacheDtype != ge::DataType::DT_INT8,
-        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context_->GetNodeName(), "k_cache", Ops::Base::ToString(kcacheDtype),
-                                              "k_cache dtype must be the same as qkv or DT_INT8"),
-        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(kcacheDtype != qkvDtype_ && kcacheDtype != ge::DataType::DT_INT8,
+                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                    context_->GetNodeName(), "k_cache",
+                    Ops::Base::ToString(kcacheDtype) + ", qkv=" + Ops::Base::ToString(qkvDtype_),
+                    "k_cache dtype must be the same as qkv or DT_INT8"),
+                return ge::GRAPH_FAILED);
     isKQuant_ = kcacheDtype == ge::DataType::DT_INT8 ? 1 : 0;
 
     bool isValid = true;
@@ -216,11 +223,12 @@ ge::graphStatus QkvRmsNormRopeCacheTilingDs::CheckVCacheValid()
     auto vCacheDesc = context_->GetInputDesc(V_CACHE_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context_, vCacheDesc);
     auto vcacheDtype = vCacheDesc->GetDataType();
-    OP_CHECK_IF(
-        vcacheDtype != qkvDtype_ && vcacheDtype != ge::DataType::DT_INT8,
-        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context_->GetNodeName(), "v_cache", Ops::Base::ToString(vcacheDtype),
-                                              "v_cache dtype must be the same as qkv or DT_INT8"),
-        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(vcacheDtype != qkvDtype_ && vcacheDtype != ge::DataType::DT_INT8,
+                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                    context_->GetNodeName(), "v_cache",
+                    Ops::Base::ToString(vcacheDtype) + ", qkv=" + Ops::Base::ToString(qkvDtype_),
+                    "v_cache dtype must be the same as qkv or DT_INT8"),
+                return ge::GRAPH_FAILED);
     isVQuant_ = vcacheDtype == ge::DataType::DT_INT8 ? 1 : 0;
 
     bool isValid = true;
@@ -278,16 +286,18 @@ ge::graphStatus QkvRmsNormRopeCacheTilingDs::CheckKScaleValid()
                         context_->GetNodeName(), "k_scale",
                         std::to_string(kScaleShapePtr->GetStorageShape().GetDimNum()), "k_scale must be a 2D tensor"),
                     return ge::GRAPH_FAILED);
-        OP_CHECK_IF(kScaleShapePtr->GetStorageShape().GetDim(0) != numHeadK_,
-                    OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
-                        context_->GetNodeName(), "k_scale", std::to_string(kScaleShapePtr->GetStorageShape().GetDim(0)),
-                        "the first dimension of k_scale must be numHeadK"),
-                    return ge::GRAPH_FAILED);
-        OP_CHECK_IF(kScaleShapePtr->GetStorageShape().GetDim(1) != qkvDim_,
-                    OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
-                        context_->GetNodeName(), "k_scale", std::to_string(kScaleShapePtr->GetStorageShape().GetDim(1)),
-                        "the second dimension of k_scale must be the head dim"),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            kScaleShapePtr->GetStorageShape().GetDim(0) != numHeadK_,
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                context_->GetNodeName(), "k_scale", std::to_string(kScaleShapePtr->GetStorageShape().GetDim(0)),
+                std::string("the first dimension of k_scale must be numHeadK (") + std::to_string(numHeadK_) + ")"),
+            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            kScaleShapePtr->GetStorageShape().GetDim(1) != qkvDim_,
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                context_->GetNodeName(), "k_scale", std::to_string(kScaleShapePtr->GetStorageShape().GetDim(1)),
+                std::string("the second dimension of k_scale must be the head dim (") + std::to_string(qkvDim_) + ")"),
+            return ge::GRAPH_FAILED);
         auto kScaleDesc = context_->GetOptionalInputDesc(K_SCALE_IDX);
         OP_CHECK_IF(kScaleDesc == nullptr,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
@@ -322,16 +332,18 @@ ge::graphStatus QkvRmsNormRopeCacheTilingDs::CheckVScaleValid()
                         context_->GetNodeName(), "v_scale",
                         std::to_string(vScaleShapePtr->GetStorageShape().GetDimNum()), "v_scale must be a 2D tensor"),
                     return ge::GRAPH_FAILED);
-        OP_CHECK_IF(vScaleShapePtr->GetStorageShape().GetDim(0) != numHeadV_,
-                    OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
-                        context_->GetNodeName(), "v_scale", std::to_string(vScaleShapePtr->GetStorageShape().GetDim(0)),
-                        "the first dimension of v_scale must be numHeadV"),
-                    return ge::GRAPH_FAILED);
-        OP_CHECK_IF(vScaleShapePtr->GetStorageShape().GetDim(1) != qkvDim_,
-                    OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
-                        context_->GetNodeName(), "v_scale", std::to_string(vScaleShapePtr->GetStorageShape().GetDim(1)),
-                        "the second dimension of v_scale must be the head dim"),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            vScaleShapePtr->GetStorageShape().GetDim(0) != numHeadV_,
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                context_->GetNodeName(), "v_scale", std::to_string(vScaleShapePtr->GetStorageShape().GetDim(0)),
+                std::string("the first dimension of v_scale must be numHeadV (") + std::to_string(numHeadV_) + ")"),
+            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            vScaleShapePtr->GetStorageShape().GetDim(1) != qkvDim_,
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                context_->GetNodeName(), "v_scale", std::to_string(vScaleShapePtr->GetStorageShape().GetDim(1)),
+                std::string("the second dimension of v_scale must be the head dim (") + std::to_string(qkvDim_) + ")"),
+            return ge::GRAPH_FAILED);
         auto vScaleDesc = context_->GetOptionalInputDesc(V_SCALE_IDX);
         OP_CHECK_IF(vScaleDesc == nullptr,
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
@@ -566,7 +578,10 @@ ge::graphStatus QkvRmsNormRopeCacheTilingDs::DoOpTiling()
 
     // 计算切分参数：两种切分策略，MTP一种，非MTP一种，先写非MTP：cos/sin[B*S, 1*D]
     CalUbTiling();
-    OP_CHECK_IF(ubFactor_ < 1, OP_LOGE(context_->GetNodeName(), "token shape is too big."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(ubFactor_ < 1,
+                OP_LOGE(context_->GetNodeName(), "token shape is too big, ubFactor is %ld, which should be at least 1.",
+                        static_cast<int64_t>(ubFactor_)),
+                return ge::GRAPH_FAILED);
     // 计算tilingkey
     tilingKey_ = (static_cast<int64_t>(currentCacheMode_) + NUM_ONE);
 

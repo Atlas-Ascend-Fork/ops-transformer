@@ -27,7 +27,7 @@ std::tuple<int64_t, int64_t, int64_t, int64_t> QkvRmsNormRopeCacheTilingBase::Ge
     const gert::TilingContext* context, const int64_t index)
 {
     const gert::StorageShape* shapePtr = context->GetInputShape(index);
-    OP_CHECK_IF(shapePtr == nullptr, OP_LOGE(context->GetNodeName(), "Shape is nullptr."),
+    OP_CHECK_IF(shapePtr == nullptr, OP_LOGE(context->GetNodeName(), "Shape of input %ld is nullptr.", index),
                 return std::make_tuple(0, 0, 0, 0));
     // check shape length is DIM_SIZE
     OP_CHECK_IF(shapePtr->GetStorageShape().GetDimNum() != DIM_SIZE,
@@ -43,7 +43,7 @@ std::tuple<int64_t, int64_t> QkvRmsNormRopeCacheTilingBase::GetShapeTupleOfTH(co
                                                                               const int64_t index)
 {
     const gert::StorageShape* shapePtr = context->GetInputShape(index);
-    OP_CHECK_IF(shapePtr == nullptr, OP_LOGE(context->GetNodeName(), "Shape is nullptr."),
+    OP_CHECK_IF(shapePtr == nullptr, OP_LOGE(context->GetNodeName(), "Shape of input %ld is nullptr.", index),
                 return std::make_tuple(0, 0));
     // check shape length is DIM_SIZE
     OP_CHECK_IF(shapePtr->GetStorageShape().GetDimNum() != DIM_TWO,
@@ -105,16 +105,21 @@ ge::graphStatus TilingPrepare4QkvRmsNormRopeCache(gert::TilingParseContext* cont
     // 本阶段 platformInfo 由上面 OP_CHECK_NULL 保证非空,是唯一能安全判定架构的时机
     compileInfo->isRegbase = IsRegbaseSocVersion(context);
     compileInfo->coreNum = ascendcPlatform.GetCoreNumAiv();
-    OP_CHECK_IF((compileInfo->coreNum <= 0), OP_LOGE(context->GetNodeName(), "coreNum must be greater than 0."),
+    OP_CHECK_IF((compileInfo->coreNum <= 0),
+                OP_LOGE(context->GetNodeName(), "coreNum must be greater than 0, but got %ld.",
+                        static_cast<int64_t>(compileInfo->coreNum)),
                 return ge::GRAPH_FAILED);
 
     uint64_t ubSize = 0;
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
     compileInfo->ubSize = ubSize;
-    OP_CHECK_IF((compileInfo->ubSize <= 0), OP_LOGE(context->GetNodeName(), "ubSize must be greater than 0."),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        (compileInfo->ubSize <= 0),
+        OP_LOGE(context->GetNodeName(), "ubSize must be greater than 0, but got %lu bytes.", compileInfo->ubSize),
+        return ge::GRAPH_FAILED);
 
-    OP_LOGD(context, "coreNum: %ld, ubSize: %ld", compileInfo->coreNum, compileInfo->ubSize);
+    OP_LOGD(context, "coreNum: %ld, ubSize: %lu bytes", static_cast<int64_t>(compileInfo->coreNum),
+            compileInfo->ubSize);
     OP_LOGD(context, "TilingPrepare4QkvRmsNormRopeCache success.");
     return ge::GRAPH_SUCCESS;
 }

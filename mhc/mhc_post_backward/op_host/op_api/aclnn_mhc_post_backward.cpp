@@ -389,9 +389,10 @@ static aclnnStatus CheckShape(const MhcPostBackwardParams& params)
         auto xDim1 = params.x->GetViewShape().GetDim(DIM_IDX_1);
         if (npuArch == Ops::Base::DAV_3510 || npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202) {
             CHECK_COND((xDim1 == 4) || (xDim1 == 6) || (xDim1 == 8), ACLNN_ERR_PARAM_INVALID,
-                       "the dim n should be 4 / 6 / 8 for 3D format");
+                       "the dim n should be 4 / 6 / 8 for 3D format, but got %ld", xDim1);
         } else {
-            CHECK_COND(xDim1 == N_VALUE, ACLNN_ERR_PARAM_INVALID, "the dim n should be %ld for 3D format", N_VALUE);
+            CHECK_COND(xDim1 == N_VALUE, ACLNN_ERR_PARAM_INVALID, "the dim n should be %ld for 3D format, but got %ld",
+                       N_VALUE, xDim1);
             auto xDimD = params.x->GetViewShape().GetDim(DIM_IDX_2);
             CHECK_COND(CheckDimD(xDimD) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID, "invalid dim D for 3D format");
         }
@@ -419,9 +420,10 @@ static aclnnStatus CheckShape(const MhcPostBackwardParams& params)
         auto xDim2 = params.x->GetViewShape().GetDim(DIM_IDX_2);
         if (npuArch == Ops::Base::DAV_3510 || npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202) {
             CHECK_COND((xDim2 == 4) || (xDim2 == 6) || (xDim2 == 8), ACLNN_ERR_PARAM_INVALID,
-                       "the dim n should be 4 / 6 / 8 for 4D format");
+                       "the dim n should be 4 / 6 / 8 for 4D format, but got %ld", xDim2);
         } else {
-            CHECK_COND(xDim2 == N_VALUE, ACLNN_ERR_PARAM_INVALID, "the dim n should be %ld for 4D format", N_VALUE);
+            CHECK_COND(xDim2 == N_VALUE, ACLNN_ERR_PARAM_INVALID, "the dim n should be %ld for 4D format, but got %ld",
+                       N_VALUE, xDim2);
             auto xDimD = params.x->GetViewShape().GetDim(DIM_IDX_3);
             CHECK_COND(CheckDimD(xDimD) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID, "invalid dim D for 4D format");
         }
@@ -562,9 +564,7 @@ aclnnStatus aclnnMhcPostBackward(void* workspace, uint64_t workspaceSize, aclOpE
     L2_DFX_PHASE_2(aclnnMhcPostBackward);
     auto ret = CommonOpExecutorRun(workspace, workspaceSize, executor, stream);
     if (ret != ACLNN_SUCCESS) {
-        REPORT_PREDEFINED_ERR_MSG(
-            "EZ1009", (std::vector<const char*>{"opName", "reason"}),
-            (std::vector<const char*>{"MhcPostBackward", "failed to launch the aicore execution"}));
+        OP_LOGE_WITHOUT_REPORT(ret, "MhcPostBackward CommonOpExecutorRun failed, rc=%d.", ret);
         return ACLNN_ERR_INNER;
     }
     return ACLNN_SUCCESS;

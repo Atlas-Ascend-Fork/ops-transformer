@@ -26,9 +26,150 @@
 #include "base/registry/op_impl_space_registry_v2.h"
 #include "platform/platform_infos_def.h"
 #include <nlohmann/json.hpp>
+#include <map>
+#include <string>
+#include "experiment/metadef/common/util/error_manager/error_manager.h"
 
 #include "exe_graph/runtime/storage_format.h"
 #include "exe_graph/runtime/storage_shape.h"
+#include <cstdarg>
+#include <cstdio>
+namespace errmsg_capture {
+struct ReportedError {
+    std::string code;
+    std::vector<std::string> keys;
+    std::vector<std::string> values;
+    std::string message;
+};
+
+inline bool& Enabled()
+{
+    static bool enabled = false;
+    return enabled;
+}
+
+inline std::vector<ReportedError>& Store()
+{
+    static std::vector<ReportedError> store;
+    return store;
+}
+} // namespace errmsg_capture
+
+// Test-side definitions that take precedence over the weak liberror_manager symbols. While a capture is enabled,
+// every report is recorded with its error code, keys, values and message, so assertions do not depend on the
+// toolkit error registry. Otherwise the report is passed to the real implementation unchanged.
+namespace error_message {
+__attribute__((weak)) int32_t ReportPredefinedErrMsg(const char* error_code, const std::vector<const char*>& key,
+                                                     const std::vector<const char*>& value)
+{
+    if (!errmsg_capture::Enabled()) {
+        std::map<std::string, std::string> argsMap;
+        for (size_t i = 0; i < key.size() && i < value.size(); ++i) {
+            argsMap.emplace(key[i] != nullptr ? key[i] : "", value[i] != nullptr ? value[i] : "");
+        }
+        return ErrorManager::GetInstance().ReportErrMessage(error_code != nullptr ? error_code : "", argsMap);
+    }
+    errmsg_capture::ReportedError error;
+    error.code = error_code != nullptr ? error_code : "";
+    for (const char* k : key) {
+        error.keys.emplace_back(k != nullptr ? k : "");
+    }
+    for (const char* v : value) {
+        error.values.emplace_back(v != nullptr ? v : "");
+    }
+    errmsg_capture::Store().push_back(std::move(error));
+    return 0;
+}
+
+__attribute__((weak)) int32_t ReportInnerErrMsg(const char* file_name, const char* func, uint32_t line,
+                                                const char* error_code, const char* format, ...)
+{
+    char message[2048] = {0};
+    va_list args;
+    va_start(args, format);
+    (void)vsnprintf(message, sizeof(message), format != nullptr ? format : "", args);
+    va_end(args);
+    if (!errmsg_capture::Enabled()) {
+        (void)func;
+        (void)line;
+        return ErrorManager::GetInstance().ReportInterErrMessage(error_code != nullptr ? error_code : "", message);
+    }
+    errmsg_capture::ReportedError error;
+    error.code = error_code != nullptr ? error_code : "";
+    error.message = message;
+    errmsg_capture::Store().push_back(std::move(error));
+    return 0;
+}
+} // namespace error_message
+
+namespace errmsg_test {
+class CaptureGuard {
+public:
+    CaptureGuard()
+    {
+        errmsg_capture::Store().clear();
+        errmsg_capture::Enabled() = true;
+    }
+
+    ~CaptureGuard()
+    {
+        errmsg_capture::Enabled() = false;
+        errmsg_capture::Store().clear();
+    }
+};
+
+inline void StopCapture()
+{
+    errmsg_capture::Enabled() = false;
+    errmsg_capture::Store().clear();
+}
+
+inline std::string Describe(const errmsg_capture::ReportedError& report)
+{
+    std::string text = report.code;
+    for (size_t i = 0; i < report.keys.size() && i < report.values.size(); ++i) {
+        text += " " + report.keys[i] + "=" + report.values[i];
+    }
+    return text + " " + report.message;
+}
+
+inline void ExpectReport(const std::string& expectedCode, const std::map<std::string, std::string>& expectedArgs = {},
+                         const std::vector<std::string>& expectedPhrases = {})
+{
+    const auto& reports = errmsg_capture::Store();
+    ASSERT_FALSE(reports.empty()) << "no error report was captured";
+    std::string captured;
+    for (const auto& report : reports) {
+        if (report.code == expectedCode) {
+            bool matched = true;
+            for (const auto& expected : expectedArgs) {
+                bool found = false;
+                for (size_t i = 0; i < report.keys.size() && i < report.values.size(); ++i) {
+                    if (report.keys[i] == expected.first) {
+                        found = true;
+                        if (report.values[i] != expected.second) {
+                            matched = false;
+                        }
+                    }
+                }
+                if (!found) {
+                    matched = false;
+                }
+            }
+            for (const auto& phrase : expectedPhrases) {
+                if (report.message.find(phrase) == std::string::npos) {
+                    matched = false;
+                }
+            }
+            if (matched) {
+                return;
+            }
+        }
+        captured += "[" + Describe(report) + "]";
+    }
+    FAIL() << "error " << expectedCode << " with the expected arguments was not reported, captured: " << captured;
+}
+} // namespace errmsg_test
 
 using namespace std;
 using namespace ge;
@@ -863,4 +1004,129 @@ TEST_F(MoeTokenUnpermuteWithEpGradTiling, probs_rows_compatibility)
             CheckEpShapeCase({"probs_rows", 30, 30, {0, 30}, 3, 64, 3, true, rows}, true, soc);
         }
     }
+}
+
+static constexpr uint64_t kUbWithoutCoreSplitProbsNone = 64;
+static constexpr uint64_t kUbWithoutCoreSplitProbsNotNone = 6000;
+
+TEST_F(MoeTokenUnpermuteWithEpGradTiling, errmsg_probs_none_without_ub_for_core_split_reports_ez0037)
+{
+    gert::StorageShape permuted_tokens_shape = {{30, 64}, {30, 64}};
+    gert::StorageShape sorted_indices_shape = {{30}, {30}};
+    gert::StorageShape unpermuted_output_d_shape = {{10, 64}, {10, 64}};
+    gert::StorageShape permuted_tokens_grad_shape = {{30, 64}, {30, 64}};
+    gert::StorageShape probs_grad_shape = {{10, 3}, {10, 3}};
+    struct MoeTokenUnpermuteWithEpGradCompileInfo {};
+    MoeTokenUnpermuteWithEpGradCompileInfo compileInfo;
+    gert::TilingContextPara tilingContextPara("MoeTokenUnpermuteWithEpGrad",
+                                              {
+                                                  {unpermuted_output_d_shape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {sorted_indices_shape, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {permuted_tokens_shape, ge::DT_BF16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {permuted_tokens_grad_shape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {probs_grad_shape, ge::DT_BF16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+                                                  {"topk_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+                                              },
+                                              &compileInfo, "Ascend950", 64, kUbWithoutCoreSplitProbsNone);
+    errmsg_test::CaptureGuard capture;
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+    errmsg_test::ExpectReport("EZ0037", {{"param_name", "probs"}});
+}
+
+TEST_F(MoeTokenUnpermuteWithEpGradTiling, errmsg_probs_not_none_without_ub_for_core_split_reports_ez0037)
+{
+    gert::StorageShape permuted_tokens_shape = {{30, 64}, {30, 64}};
+    gert::StorageShape sorted_indices_shape = {{30}, {30}};
+    gert::StorageShape unpermuted_output_d_shape = {{10, 64}, {10, 64}};
+    gert::StorageShape probs_shape = {{10, 3}, {10, 3}};
+    gert::StorageShape permuted_tokens_grad_shape = {{30, 64}, {30, 64}};
+    gert::StorageShape probs_grad_shape = {{10, 3}, {10, 3}};
+    struct MoeTokenUnpermuteWithEpGradCompileInfo {};
+    MoeTokenUnpermuteWithEpGradCompileInfo compileInfo;
+    gert::TilingContextPara tilingContextPara("MoeTokenUnpermuteWithEpGrad",
+                                              {
+                                                  {unpermuted_output_d_shape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {sorted_indices_shape, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {permuted_tokens_shape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {probs_shape, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {permuted_tokens_grad_shape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {probs_grad_shape, ge::DT_BF16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+                                                  {"topk_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+                                              },
+                                              &compileInfo, "Ascend950", 64, kUbWithoutCoreSplitProbsNotNone);
+    errmsg_test::CaptureGuard capture;
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+    errmsg_test::ExpectReport("EZ0037", {{"param_name", "probs"}});
+}
+
+TEST_F(MoeTokenUnpermuteWithEpGradTiling, errmsg_unpermuted_tokens_grad_rank_reports_ez0012)
+{
+    gert::StorageShape permuted_tokens_shape = {{30, 64}, {30, 64}};
+    gert::StorageShape sorted_indices_shape = {{30}, {30}};
+    gert::StorageShape unpermuted_output_d_shape = {{10}, {10}};
+    gert::StorageShape probs_shape = {{10, 3}, {10, 3}};
+    gert::StorageShape permuted_tokens_grad_shape = {{30, 64}, {30, 64}};
+    gert::StorageShape probs_grad_shape = {{10, 3}, {10, 3}};
+    struct MoeTokenUnpermuteWithEpGradCompileInfo {};
+    MoeTokenUnpermuteWithEpGradCompileInfo compileInfo;
+    gert::TilingContextPara tilingContextPara("MoeTokenUnpermuteWithEpGrad",
+                                              {
+                                                  {unpermuted_output_d_shape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {sorted_indices_shape, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {permuted_tokens_shape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {probs_shape, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {permuted_tokens_grad_shape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {probs_grad_shape, ge::DT_BF16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+                                                  {"topk_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+                                              },
+                                              &compileInfo, "Ascend950");
+    errmsg_test::CaptureGuard capture;
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+    errmsg_test::ExpectReport("EZ0012", {{"param_name", "unpermuted_tokens_grad"}});
+}
+
+TEST_F(MoeTokenUnpermuteWithEpGradTiling, errmsg_padded_mode_true_reports_ez0026)
+{
+    gert::StorageShape permuted_tokens_shape = {{30, 64}, {30, 64}};
+    gert::StorageShape sorted_indices_shape = {{30}, {30}};
+    gert::StorageShape unpermuted_output_d_shape = {{10, 64}, {10, 64}};
+    gert::StorageShape probs_shape = {{10, 3}, {10, 3}};
+    gert::StorageShape permuted_tokens_grad_shape = {{30, 64}, {30, 64}};
+    gert::StorageShape probs_grad_shape = {{10, 3}, {10, 3}};
+    struct MoeTokenUnpermuteWithEpGradCompileInfo {};
+    MoeTokenUnpermuteWithEpGradCompileInfo compileInfo;
+    gert::TilingContextPara tilingContextPara("MoeTokenUnpermuteWithEpGrad",
+                                              {
+                                                  {unpermuted_output_d_shape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {sorted_indices_shape, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {permuted_tokens_shape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {probs_shape, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {permuted_tokens_grad_shape, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {probs_grad_shape, ge::DT_BF16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+                                                  {"topk_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+                                              },
+                                              &compileInfo, "Ascend950");
+    errmsg_test::CaptureGuard capture;
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+    errmsg_test::ExpectReport("EZ0026", {{"param_name", "padded_mode"}});
 }

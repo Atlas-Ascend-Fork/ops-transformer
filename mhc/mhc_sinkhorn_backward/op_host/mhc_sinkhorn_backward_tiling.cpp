@@ -382,7 +382,7 @@ ge::graphStatus MhcSinkhornBackwardTiling::PostTiling()
 {
     context_->SetBlockDim(needCoreNum_);
     auto res = context_->SetLocalMemorySize(ubSize_);
-    OP_CHECK_IF((res != ge::GRAPH_SUCCESS), OP_LOGE(opName_, "SetLocalMemorySize ubSize = %ld failed.", ubSize_),
+    OP_CHECK_IF((res != ge::GRAPH_SUCCESS), OP_LOGE(opName_, "SetLocalMemorySize failed, ubSize = %ld bytes.", ubSize_),
                 return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }

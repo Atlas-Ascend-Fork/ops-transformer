@@ -301,15 +301,17 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckOutputIndicesAndToken(cons
 {
     size_t IndicesDimNnum = indicesShape.GetDimNum();
     if (IndicesDimNnum != DIM_ONE) {
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "indices",
-                                                 "The dim number of Output sort_indices should be 1");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            context_->GetNodeName(), "indices",
+            ("The dim number of Output sort_indices should be 1, but got " + std::to_string(IndicesDimNnum)).c_str());
         return ge::GRAPH_FAILED;
     }
 
     if (indicesShape.GetDim(0) != totalLength) {
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-            context_->GetNodeName(), "indices",
-            "The size of Output sort_indices should be [" + std::to_string(totalLength) + "]");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "indices",
+                                                 "The size of Output sort_indices is [" +
+                                                     std::to_string(indicesShape.GetDim(0)) + "], which should be [" +
+                                                     std::to_string(totalLength) + "].");
         return ge::GRAPH_FAILED;
     }
 
@@ -382,8 +384,9 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckOutputShape()
         const gert::Shape probsShape = probsOutput->GetStorageShape();
         size_t probsDimNum = probsShape.GetDimNum();
         if (probsDimNum != DIM_ONE) {
-            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "permute_probs",
-                                                     "The dim number of output permuteProbs should be 1");
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                context_->GetNodeName(), "permute_probs",
+                ("The dim number of output permuteProbs should be 1, but got " + std::to_string(probsDimNum)).c_str());
             return ge::GRAPH_FAILED;
         }
 
@@ -423,8 +426,9 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckAndGetAttrsInfo()
 
     if (rangePtr != nullptr) {
         if (rangePtr->GetSize() != RANGE_SIZE) {
-            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "range",
-                                                     "the size of range only support 2");
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                context_->GetNodeName(), "range",
+                ("the size of range only supports 2, but got " + std::to_string(rangePtr->GetSize())).c_str());
             return ge::GRAPH_FAILED;
         }
         const int64_t* rangeList = reinterpret_cast<const int64_t*>(rangePtr->GetData());
@@ -437,7 +441,7 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckAndGetAttrsInfo()
     paddedMode = *paddedModePtr;
     if (paddedMode == true) {
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "padded_mode",
-                                                 "Currently only support padded_mode is false");
+                                                 "Currently only padded_mode = false is supported");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -477,8 +481,8 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckInputShape()
     if (tokensShape.GetDim(0) != IndicesShape.GetDim(0)) {
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "tokens, indices",
                                                  "Input token's dim 0 [" + std::to_string(tokensShape.GetDim(0)) +
-                                                     "] should be same with indices' dim 0 [" +
-                                                     std::to_string(IndicesShape.GetDim(0)) + "]");
+                                                     "] should be the same as indices' dim 0 [" +
+                                                     std::to_string(IndicesShape.GetDim(0)) + "].");
         return ge::GRAPH_FAILED;
     }
 
@@ -503,16 +507,16 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::CheckInputShape()
         if (tokensShape.GetDim(0) != probsShape.GetDim(0)) {
             OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "tokens, probs",
                                                      "Input token's dim 0 [" + std::to_string(tokensShape.GetDim(0)) +
-                                                         "] should be same with probs' dim 0 [" +
-                                                         std::to_string(probsShape.GetDim(0)) + "]");
+                                                         "] should be the same as probs' dim 0 [" +
+                                                         std::to_string(probsShape.GetDim(0)) + "].");
             return ge::GRAPH_FAILED;
         }
 
         if ((probsDimNum == DIM_TWO) && (IndicesShape.GetDim(1) != probsShape.GetDim(1))) {
             OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "indices, probs",
                                                      "Input indices' dim 1 [" + std::to_string(IndicesShape.GetDim(1)) +
-                                                         "] should be same with probs' dim 1 [" +
-                                                         std::to_string(probsShape.GetDim(1)) + "]");
+                                                         "] should be the same as probs' dim 1 [" +
+                                                         std::to_string(probsShape.GetDim(1)) + "].");
             return ge::GRAPH_FAILED;
         }
     }
@@ -576,9 +580,10 @@ ge::graphStatus MoeTokenPermuteWithEpTilingBase::GetShapeAttrsInfo()
         cols *= dimValue;
     }
     if (cols > INT64_MAX / NUM_FOUR) {
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-            context_->GetNodeName(), "tokens",
-            "The hidden size of tokens [" + std::to_string(cols) + "] is too large to be processed");
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "tokens",
+                                                 "The hidden size of tokens [" + std::to_string(cols) +
+                                                     "] is too large to be processed, which should not exceed " +
+                                                     std::to_string(INT64_MAX / NUM_FOUR) + ".");
         return ge::GRAPH_FAILED;
     }
 

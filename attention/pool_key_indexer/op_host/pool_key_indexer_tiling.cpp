@@ -56,17 +56,18 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
     int64_t topkVal = *topkPtr;
     bool topkValid = (topkVal >= 1 && topkVal <= 2048) || topkVal == 3072 || topkVal == 4096 || topkVal == 5120 ||
                      topkVal == 6144 || topkVal == 7168 || topkVal == 8192;
-    OP_CHECK_IF(
-        !topkValid,
-        OP_LOGE(context_, "topk(%ld) must be in [1, 2048] or one of {3072, 4096, 5120, 6144, 7168, 8192}", topkVal),
-        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(!topkValid,
+                OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "topk", std::to_string(topkVal),
+                                          "in [1, 2048] or one of {3072, 4096, 5120, 6144, 7168, 8192}"),
+                return ge::GRAPH_FAILED);
     info.topk = static_cast<uint32_t>(topkVal);
 
     const int64_t* poolSizePtr = attrs->GetInt(PKI_ATTR_POOL_SIZE);
     OP_CHECK_NULL_WITH_CONTEXT(context_, poolSizePtr);
     int64_t poolSizeVal = *poolSizePtr;
     OP_CHECK_IF(poolSizeVal < 1 || poolSizeVal > PKI_POOL_SIZE_LIMIT,
-                OP_LOGE(context_, "pool_size(%ld) must be in [1, %u]", poolSizeVal, PKI_POOL_SIZE_LIMIT),
+                OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "pool_size", std::to_string(poolSizeVal),
+                                          "in [1, " + std::to_string(PKI_POOL_SIZE_LIMIT) + "]"),
                 return ge::GRAPH_FAILED);
     info.poolSize = static_cast<uint32_t>(poolSizeVal);
 
@@ -78,7 +79,7 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
     } else if (layoutQStr == "TND") {
         info.layoutQ = PkiDataLayout::TND;
     } else {
-        OP_LOGE(context_, "layout_q must be BSND or TND, got %s", layoutQStr.c_str());
+        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "layout_q", layoutQStr, "BSND or TND");
         return ge::GRAPH_FAILED;
     }
 
@@ -93,14 +94,15 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
         info.layoutK = PkiDataLayout::PA_BBND;
         info.pageAttention = true;
     } else {
-        OP_LOGE(context_, "layout_k must be BSND, TND or PA_BBND, got %s", layoutKStr.c_str());
+        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "layout_k", layoutKStr, "BSND, TND or PA_BBND");
         return ge::GRAPH_FAILED;
     }
 
     // ---- 1. layout_q and layout_k must match unless PA ----
     if (!info.pageAttention && info.layoutQ != info.layoutK) {
-        OP_LOGE(context_, "layout_q(%s) and layout_k(%s) must match in non-PA scenario", layoutQStr.c_str(),
-                layoutKStr.c_str());
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(context_->GetNodeName(), "layout_q and layout_k",
+                                               layoutQStr + " and " + layoutKStr,
+                                               "layout_q and layout_k must match in non-PA scenario");
         return ge::GRAPH_FAILED;
     }
 
@@ -147,7 +149,7 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
     OP_CHECK_NULL_WITH_CONTEXT(context_, maskModePtr);
     info.maskMode = static_cast<int32_t>(*maskModePtr);
     if (info.maskMode != 0 && info.maskMode != 3) {
-        OP_LOGE(context_, "mask_mode must be 0 or 3, got %d", info.maskMode);
+        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "mask_mode", std::to_string(info.maskMode), "0 or 3");
         return ge::GRAPH_FAILED;
     }
 
@@ -155,7 +157,8 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
     OP_CHECK_NULL_WITH_CONTEXT(context_, quantModePtr);
     info.quantMode = static_cast<int32_t>(*quantModePtr);
     if (info.quantMode != -1 && info.quantMode != 0 && info.quantMode != 1 && info.quantMode != PKI_QUANT_INT8) {
-        OP_LOGE(context_, "quant_mode must be -1, 0, 1 or 2, got %d", info.quantMode);
+        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "quant_mode", std::to_string(info.quantMode),
+                                  "-1, 0, 1 or 2");
         return ge::GRAPH_FAILED;
     }
 
@@ -172,8 +175,8 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
         if (modePtr != nullptr) {
             if (*modePtr != static_cast<int64_t>(PKI_SPARSE_INDICES_MODE_LEGACY) &&
                 *modePtr != static_cast<int64_t>(PKI_SPARSE_INDICES_MODE_COMPACT)) {
-                OP_LOGE(context_, "sparse_indices_mode must be 0 (legacy) or 1 (compact), got %ld",
-                        static_cast<long>(*modePtr));
+                OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "sparse_indices_mode",
+                                          std::to_string(static_cast<long>(*modePtr)), "0 (legacy) or 1 (compact)");
                 return ge::GRAPH_FAILED;
             }
             info.sparseIndicesMode = static_cast<uint32_t>(*modePtr);
@@ -182,7 +185,9 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
 
     // topk % poolSize == 0
     if (info.poolSize == 0 || info.topk % info.poolSize != 0) {
-        OP_LOGE(context_, "topk(%u) must be divisible by poolSize(%u)", info.topk, info.poolSize);
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(context_->GetNodeName(), "topk and pool_size",
+                                               std::to_string(info.topk) + " and " + std::to_string(info.poolSize),
+                                               "topk must be divisible by poolSize");
         return ge::GRAPH_FAILED;
     }
     info.sparseCount = info.topk / info.poolSize;
@@ -206,7 +211,10 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
     OP_CHECK_NULL_WITH_CONTEXT(context_, weightsTensor);
     const gert::Tensor* poolTailKTensor = context_->GetInputTensor(PKI_POOL_TAIL_K_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context_, poolTailKTensor);
-    OP_CHECK_IF(queryShape->GetStorageShape().GetShapeSize() == 0, OP_LOGE(context_, "query must not be empty tensor"),
+    OP_CHECK_IF(queryShape->GetStorageShape().GetShapeSize() == 0,
+                OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(context_->GetNodeName(), "query",
+                                                          std::to_string(queryShape->GetStorageShape().GetShapeSize()),
+                                                          "query must not be empty tensor"),
                 return ge::GRAPH_FAILED);
     // pool_key 允许"0 池"空张量(BSND dim1=0 / TND·PA dim0=0): 全部有效 token 经
     // pool_tail_k 表达(纯尾块), kernel 收尾通道不读 k 数据、只写 -1+尾索引。
@@ -222,7 +230,9 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
             zeroPool = (ks.GetDimNum() == 4) && (ks.GetDim(1) == 0);
         }
         OP_CHECK_IF(!zeroPool,
-                    OP_LOGE(context_, "empty pool_key must encode zero pools: BSND dim(1)=0 or TND/PA dim(0)=0"),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        context_->GetNodeName(), "pool_key", Ops::Base::ToString(keyShape->GetStorageShape()),
+                        "empty pool_key must encode zero pools: BSND dim(1)=0 or TND/PA dim(0)=0"),
                     return ge::GRAPH_FAILED);
         keyZeroPool_ = true;
     } else {
@@ -243,8 +253,10 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
         const int64_t* keyStride0Attr = attrs->GetAttrPointer<int64_t>(PKI_ATTR_KEY_STRIDE0);
         if (keyStride0Attr != nullptr && *keyStride0Attr >= 0 &&
             keyStridesVec_[0] != static_cast<uint32_t>(*keyStride0Attr)) {
-            OP_LOGE(context_, "key_stride0 attr(%ld) conflicts with runtime stride(%u)", *keyStride0Attr,
-                    keyStridesVec_[0]);
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                context_->GetNodeName(), "key_stride0 and key_stride",
+                std::to_string(*keyStride0Attr) + " and " + std::to_string(keyStridesVec_[0]),
+                "key_stride0 attr conflicts with runtime stride");
             return ge::GRAPH_FAILED;
         }
     }
@@ -261,19 +273,28 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
         const int64_t* kdsStride0Attr = attrs->GetAttrPointer<int64_t>(PKI_ATTR_K_DESCALE_STRIDE0);
         if (kdsStride0Attr != nullptr && *kdsStride0Attr >= 0 &&
             keyDequantScaleStridesVec_[0] != static_cast<uint32_t>(*kdsStride0Attr)) {
-            OP_LOGE(context_, "k_descale_stride0 attr(%ld) conflicts with runtime stride(%u)", *kdsStride0Attr,
-                    keyDequantScaleStridesVec_[0]);
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                context_->GetNodeName(), "k_descale_stride0 and k_descale_stride",
+                std::to_string(*kdsStride0Attr) + " and " + std::to_string(keyDequantScaleStridesVec_[0]),
+                "k_descale_stride0 attr conflicts with runtime stride");
             return ge::GRAPH_FAILED;
         }
     }
     const gert::StorageShape* weightsShape = context_->GetInputShape(PKI_WEIGHTS_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context_, weightsShape);
     OP_CHECK_IF(weightsShape->GetStorageShape().GetShapeSize() == 0,
-                OP_LOGE(context_, "weights must not be empty tensor"), return ge::GRAPH_FAILED);
+                OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                    context_->GetNodeName(), "weights", std::to_string(weightsShape->GetStorageShape().GetShapeSize()),
+                    "weights must not be empty tensor"),
+                return ge::GRAPH_FAILED);
     const gert::StorageShape* poolTailKShape = context_->GetInputShape(PKI_POOL_TAIL_K_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context_, poolTailKShape);
-    OP_CHECK_IF(poolTailKShape->GetStorageShape().GetShapeSize() == 0,
-                OP_LOGE(context_, "pool_tail_k must not be empty tensor"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        poolTailKShape->GetStorageShape().GetShapeSize() == 0,
+        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(context_->GetNodeName(), "pool_tail_k",
+                                                  std::to_string(poolTailKShape->GetStorageShape().GetShapeSize()),
+                                                  "pool_tail_k must not be empty tensor"),
+        return ge::GRAPH_FAILED);
 
     // ---- A2/A3 does not support FP8 (arch35 regbase family: 950 / 960DT / 960PR) ----
     if (info.npuArch != NpuArch::DAV_3510 && info.npuArch != NpuArch::DAV_9201 && info.npuArch != NpuArch::DAV_9202 &&
@@ -284,8 +305,10 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
 
     // ---- query / pool_key dtype must match ----
     if (info.queryDtype != info.keyDtype) {
-        OP_LOGE(context_, "query dtype(%d) must match pool_key dtype(%d)", static_cast<int32_t>(info.queryDtype),
-                static_cast<int32_t>(info.keyDtype));
+        OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+            context_->GetNodeName(), "query and pool_key",
+            Ops::Base::ToString(info.queryDtype) + " and " + Ops::Base::ToString(info.keyDtype),
+            "query dtype must match pool_key dtype");
         return ge::GRAPH_FAILED;
     }
 
@@ -313,12 +336,16 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
                     return ge::GRAPH_FAILED);
         // q/k must be FP16 or BF16
         OP_CHECK_IF(info.queryDtype != ge::DT_FLOAT16 && info.queryDtype != ge::DT_BF16,
-                    OP_LOGE(context_, "quant_mode=-1, query dtype must be FP16 or BF16, got %d",
-                            static_cast<int32_t>(info.queryDtype)),
+                    OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "query", Ops::Base::ToString(info.queryDtype),
+                                              "FP16 or BF16"),
                     return ge::GRAPH_FAILED);
         // weights must match query
         OP_CHECK_IF(info.weightsDtype != info.queryDtype,
-                    OP_LOGE(context_, "quant_mode=-1, weights dtype must match query dtype"), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+                        context_->GetNodeName(), "weights and query",
+                        Ops::Base::ToString(info.weightsDtype) + " and " + Ops::Base::ToString(info.queryDtype),
+                        "weights dtype must match query dtype"),
+                    return ge::GRAPH_FAILED);
     } else if (info.quantMode == PKI_QUANT_FP8_PER_TOKEN) {
         // quantMode=0: FP8 per-token-head
         // descale must be non-null
@@ -328,24 +355,24 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
                     return ge::GRAPH_FAILED);
         // q/k must be FP8_E4M3FN
         OP_CHECK_IF(info.queryDtype != ge::DT_FLOAT8_E4M3FN,
-                    OP_LOGE(context_, "quant_mode=0, query dtype must be FP8_E4M3FN, got %d",
-                            static_cast<int32_t>(info.queryDtype)),
+                    OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "query", Ops::Base::ToString(info.queryDtype),
+                                              "FP8_E4M3FN"),
                     return ge::GRAPH_FAILED);
         // descale must be FLOAT
         ge::DataType qScaleDtype = context_->GetOptionalInputDesc(PKI_Q_DESCALE_INDEX)->GetDataType();
         ge::DataType kScaleDtype = context_->GetOptionalInputDesc(PKI_K_DESCALE_INDEX)->GetDataType();
         OP_CHECK_IF(
             qScaleDtype != ge::DT_FLOAT,
-            OP_LOGE(context_, "quant_mode=0, q_descale dtype must be FLOAT, got %d", static_cast<int32_t>(qScaleDtype)),
+            OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "q_descale", Ops::Base::ToString(qScaleDtype), "FLOAT"),
             return ge::GRAPH_FAILED);
         OP_CHECK_IF(
             kScaleDtype != ge::DT_FLOAT,
-            OP_LOGE(context_, "quant_mode=0, k_descale dtype must be FLOAT, got %d", static_cast<int32_t>(kScaleDtype)),
+            OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "k_descale", Ops::Base::ToString(kScaleDtype), "FLOAT"),
             return ge::GRAPH_FAILED);
         // weights must be FP16 or BF16
         OP_CHECK_IF(info.weightsDtype != ge::DT_FLOAT16 && info.weightsDtype != ge::DT_BF16,
-                    OP_LOGE(context_, "quant_mode=0, weights must be FP16 or BF16, got %d",
-                            static_cast<int32_t>(info.weightsDtype)),
+                    OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "weights",
+                                              Ops::Base::ToString(info.weightsDtype), "FP16 or BF16"),
                     return ge::GRAPH_FAILED);
     } else if (info.quantMode == PKI_QUANT_MXFP8) {
         // quantMode=1: mxFP8
@@ -356,24 +383,24 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
                     return ge::GRAPH_FAILED);
         // q/k must be FP8_E4M3FN
         OP_CHECK_IF(info.queryDtype != ge::DT_FLOAT8_E4M3FN,
-                    OP_LOGE(context_, "quant_mode=1, query dtype must be FP8_E4M3FN, got %d",
-                            static_cast<int32_t>(info.queryDtype)),
+                    OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "query", Ops::Base::ToString(info.queryDtype),
+                                              "FP8_E4M3FN"),
                     return ge::GRAPH_FAILED);
         // descale must be FLOAT8_E8M0
         ge::DataType qScaleDtype = context_->GetOptionalInputDesc(PKI_Q_DESCALE_INDEX)->GetDataType();
         ge::DataType kScaleDtype = context_->GetOptionalInputDesc(PKI_K_DESCALE_INDEX)->GetDataType();
         OP_CHECK_IF(qScaleDtype != ge::DT_FLOAT8_E8M0,
-                    OP_LOGE(context_, "quant_mode=1, q_descale dtype must be FLOAT8_E8M0, got %d",
-                            static_cast<int32_t>(qScaleDtype)),
+                    OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "q_descale", Ops::Base::ToString(qScaleDtype),
+                                              "FLOAT8_E8M0"),
                     return ge::GRAPH_FAILED);
         OP_CHECK_IF(kScaleDtype != ge::DT_FLOAT8_E8M0,
-                    OP_LOGE(context_, "quant_mode=1, k_descale dtype must be FLOAT8_E8M0, got %d",
-                            static_cast<int32_t>(kScaleDtype)),
+                    OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "k_descale", Ops::Base::ToString(kScaleDtype),
+                                              "FLOAT8_E8M0"),
                     return ge::GRAPH_FAILED);
         // weights must be FP16 or BF16
         OP_CHECK_IF(info.weightsDtype != ge::DT_FLOAT16 && info.weightsDtype != ge::DT_BF16,
-                    OP_LOGE(context_, "quant_mode=1, weights must be FP16 or BF16, got %d",
-                            static_cast<int32_t>(info.weightsDtype)),
+                    OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "weights",
+                                              Ops::Base::ToString(info.weightsDtype), "FP16 or BF16"),
                     return ge::GRAPH_FAILED);
     } else if (info.quantMode == PKI_QUANT_INT8) {
         // quantMode=2: int8 对称量化(q/k=INT8, descale=FP16, weights 仅 FP16)
@@ -387,31 +414,32 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
                     OP_LOGE(context_, "quant_mode=2, k_descale must not be null"), return ge::GRAPH_FAILED);
         OP_CHECK_IF(
             info.queryDtype != ge::DT_INT8,
-            OP_LOGE(context_, "quant_mode=2, query dtype must be INT8, got %d", static_cast<int32_t>(info.queryDtype)),
+            OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "query", Ops::Base::ToString(info.queryDtype), "INT8"),
             return ge::GRAPH_FAILED);
         ge::DataType qScaleDtype = context_->GetOptionalInputDesc(PKI_Q_DESCALE_INDEX)->GetDataType();
         OP_CHECK_IF(qScaleDtype != ge::DT_FLOAT16,
-                    OP_LOGE(context_, "quant_mode=2, q_descale dtype must be FLOAT16, got %d",
-                            static_cast<int32_t>(qScaleDtype)),
+                    OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "q_descale", Ops::Base::ToString(qScaleDtype),
+                                              "FLOAT16"),
                     return ge::GRAPH_FAILED);
         // 0 池纯尾块时 k_descale 可为空张量(见上方放宽), 其 dtype 检查同步跳过
         if (kDescaleTensor != nullptr) {
             ge::DataType kScaleDtype = context_->GetOptionalInputDesc(PKI_K_DESCALE_INDEX)->GetDataType();
             OP_CHECK_IF(kScaleDtype != ge::DT_FLOAT16,
-                        OP_LOGE(context_, "quant_mode=2, k_descale dtype must be FLOAT16, got %d",
-                                static_cast<int32_t>(kScaleDtype)),
+                        OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "k_descale",
+                                                  Ops::Base::ToString(kScaleDtype), "FLOAT16"),
                         return ge::GRAPH_FAILED);
         }
-        OP_CHECK_IF(
-            info.weightsDtype != ge::DT_FLOAT16,
-            OP_LOGE(context_, "quant_mode=2, weights must be FLOAT16, got %d", static_cast<int32_t>(info.weightsDtype)),
-            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(info.weightsDtype != ge::DT_FLOAT16,
+                    OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "weights",
+                                              Ops::Base::ToString(info.weightsDtype), "FLOAT16"),
+                    return ge::GRAPH_FAILED);
     }
 
     // N1, N2, D from query shape
     if (info.layoutQ == PkiDataLayout::BSND) {
         OP_CHECK_IF(queryShape->GetStorageShape().GetDimNum() != 4,
-                    OP_LOGE(context_, "BSND query must be 4D, got %zu", queryShape->GetStorageShape().GetDimNum()),
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "query",
+                                                 std::to_string(queryShape->GetStorageShape().GetDimNum()), "4D"),
                     return ge::GRAPH_FAILED);
         info.bSize = queryShape->GetStorageShape().GetDim(0);
         info.s1Size = queryShape->GetStorageShape().GetDim(1);
@@ -419,7 +447,8 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
         info.headDim = queryShape->GetStorageShape().GetDim(3);
     } else {
         OP_CHECK_IF(queryShape->GetStorageShape().GetDimNum() != 3,
-                    OP_LOGE(context_, "TND query must be 3D, got %zu", queryShape->GetStorageShape().GetDimNum()),
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "query",
+                                                 std::to_string(queryShape->GetStorageShape().GetDimNum()), "3D"),
                     return ge::GRAPH_FAILED);
         info.bSize = 0;                                        // determined from actual_seq_q
         info.s1Size = queryShape->GetStorageShape().GetDim(0); // T1
@@ -429,17 +458,19 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
 
     info.n2Size = PKI_N2_FIXED;
     if (info.n1Size > PKI_N1_LIMIT) {
-        OP_LOGE(context_, "N1(%u) must be <= %u", info.n1Size, PKI_N1_LIMIT);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "N1", std::to_string(info.n1Size),
+                                              "N1 must be <= " + std::to_string(PKI_N1_LIMIT));
         return ge::GRAPH_FAILED;
     }
     if (info.headDim != PKI_HEAD_DIM) {
-        OP_LOGE(context_, "headDim(%u) must be 128", info.headDim);
+        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "headDim", std::to_string(info.headDim), "128");
         return ge::GRAPH_FAILED;
     }
     // mxFP8 尾维 [D/64, 2] 要求 headDim 是 64 的倍数
     if (info.quantMode == PKI_QUANT_MXFP8 && info.headDim % PKI_MX_SCALE_SHAPE_ALIGN != 0) {
-        OP_LOGE(context_, "quant_mode=1 (mxFP8) requires headDim %% %u == 0, got %u", PKI_MX_SCALE_SHAPE_ALIGN,
-                info.headDim);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            context_->GetNodeName(), "headDim", std::to_string(info.headDim),
+            "quant_mode=1 (mxFP8) requires headDim % " + std::to_string(PKI_MX_SCALE_SHAPE_ALIGN) + " == 0");
         return ge::GRAPH_FAILED;
     }
     info.gSize = info.n1Size / info.n2Size;
@@ -447,29 +478,36 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
     // S2 from key shape
     if (info.pageAttention) {
         OP_CHECK_IF(keyShape->GetStorageShape().GetDimNum() != 4,
-                    OP_LOGE(context_, "PA_BBND key must be 4D (blockNum, blockSize, N2, D)"), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "pool_key",
+                                                 std::to_string(keyShape->GetStorageShape().GetDimNum()), "4D"),
+                    return ge::GRAPH_FAILED);
         info.blockSize = keyShape->GetStorageShape().GetDim(1);
         if (info.blockSize == 0 || info.blockSize % PKI_BLOCK_SIZE_FACTOR != 0 ||
             info.blockSize > PKI_BLOCK_SIZE_LIMIT) {
-            OP_LOGE(context_, "blockSize(%u) must be multiple of %u and <= %u", info.blockSize, PKI_BLOCK_SIZE_FACTOR,
-                    PKI_BLOCK_SIZE_LIMIT);
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "blockSize", std::to_string(info.blockSize),
+                                                  "must be multiple of " + std::to_string(PKI_BLOCK_SIZE_FACTOR) +
+                                                      " and <= " + std::to_string(PKI_BLOCK_SIZE_LIMIT));
             return ge::GRAPH_FAILED;
         }
         OP_CHECK_IF(static_cast<uint32_t>(keyShape->GetStorageShape().GetDim(2)) != info.n2Size,
-                    OP_LOGE(context_, "PA key N2(%ld) must be %u", keyShape->GetStorageShape().GetDim(2), info.n2Size),
+                    OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "pool_key N2",
+                                              std::to_string(keyShape->GetStorageShape().GetDim(2)),
+                                              std::to_string(info.n2Size)),
                     return ge::GRAPH_FAILED);
-        OP_CHECK_IF(
-            static_cast<uint32_t>(keyShape->GetStorageShape().GetDim(3)) != info.headDim,
-            OP_LOGE(context_, "PA key D(%ld) must be %u(128)", keyShape->GetStorageShape().GetDim(3), info.headDim),
-            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(static_cast<uint32_t>(keyShape->GetStorageShape().GetDim(3)) != info.headDim,
+                    OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "pool_key D",
+                                              std::to_string(keyShape->GetStorageShape().GetDim(3)),
+                                              std::to_string(info.headDim)),
+                    return ge::GRAPH_FAILED);
         // keyStride0 优先级: 属性 key_stride0(eager 路径来源) >
         // 运行时 stride(图模式) > 连续推导 blockSize*N2*headDim
         const int64_t* keyStride0Attr = attrs->GetAttrPointer<int64_t>(PKI_ATTR_KEY_STRIDE0);
         if (keyStride0Attr != nullptr && *keyStride0Attr >= 0) {
             uint64_t contiguousStride0 = static_cast<uint64_t>(info.blockSize) * info.n2Size * info.headDim;
             OP_CHECK_IF(static_cast<uint64_t>(*keyStride0Attr) < contiguousStride0,
-                        OP_LOGE(context_, "key_stride0(%ld) must be >= contiguous stride(%lu)", *keyStride0Attr,
-                                contiguousStride0),
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                            context_->GetNodeName(), "key_stride0", std::to_string(*keyStride0Attr),
+                            "must be >= contiguous stride " + std::to_string(contiguousStride0)),
                         return ge::GRAPH_FAILED);
             info.keyStride0 = static_cast<uint32_t>(*keyStride0Attr);
         } else if (!keyStridesVec_.empty() && keyStridesVec_[0] != 0) {
@@ -492,8 +530,9 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
                         static_cast<uint64_t>(info.blockSize) * info.n2Size * (info.headDim / PKI_MX_SCALE_GROUP_SIZE) :
                         static_cast<uint64_t>(info.blockSize) * info.n2Size;
                 OP_CHECK_IF(static_cast<uint64_t>(*kdsStride0Attr) < contigKdsStride0,
-                            OP_LOGE(context_, "k_descale_stride0(%ld) must be >= contiguous stride(%lu)",
-                                    *kdsStride0Attr, contigKdsStride0),
+                            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                                context_->GetNodeName(), "k_descale_stride0", std::to_string(*kdsStride0Attr),
+                                "must be >= contiguous stride " + std::to_string(contigKdsStride0)),
                             return ge::GRAPH_FAILED);
                 info.keyDequantScaleStride0 = static_cast<uint32_t>(*kdsStride0Attr);
             } else if (!keyDequantScaleStridesVec_.empty() && keyDequantScaleStridesVec_[0] != 0) {
@@ -505,47 +544,55 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
             }
         }
     } else if (info.layoutK == PkiDataLayout::BSND) {
-        OP_CHECK_IF(keyShape->GetStorageShape().GetDimNum() != 4, OP_LOGE(context_, "BSND key must be 4D"),
+        OP_CHECK_IF(keyShape->GetStorageShape().GetDimNum() != 4,
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "pool_key",
+                                                 std::to_string(keyShape->GetStorageShape().GetDimNum()), "4D"),
                     return ge::GRAPH_FAILED);
         info.s2Size = keyShape->GetStorageShape().GetDim(1);
         if (info.n2Size != keyShape->GetStorageShape().GetDim(2)) {
-            OP_LOGE(context_, "N2 mismatch: query N2=%u, key N2=%ld", info.n2Size,
-                    keyShape->GetStorageShape().GetDim(2));
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                context_->GetNodeName(), "query N2 and pool_key N2",
+                std::to_string(info.n2Size) + " and " + std::to_string(keyShape->GetStorageShape().GetDim(2)),
+                "N2 mismatch between query and pool_key");
             return ge::GRAPH_FAILED;
         }
-        OP_CHECK_IF(
-            static_cast<uint32_t>(keyShape->GetStorageShape().GetDim(3)) != info.headDim,
-            OP_LOGE(context_, "BSND key D(%ld) must be %u(128)", keyShape->GetStorageShape().GetDim(3), info.headDim),
-            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(static_cast<uint32_t>(keyShape->GetStorageShape().GetDim(3)) != info.headDim,
+                    OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "pool_key D",
+                                              std::to_string(keyShape->GetStorageShape().GetDim(3)),
+                                              std::to_string(info.headDim)),
+                    return ge::GRAPH_FAILED);
         // BSND: kernel 按 tensorKeyOffset 连续寻址, stride0 属性仅 PA 分支消费;
         // 非 PA 下显式指定说明输入非连续, 显式拒绝
         {
             const int64_t* ks0Attr = attrs->GetAttrPointer<int64_t>(PKI_ATTR_KEY_STRIDE0);
             OP_CHECK_IF(ks0Attr != nullptr && *ks0Attr >= 0,
-                        OP_LOGE(context_,
-                                "key_stride0(%ld) is only supported with layout_k=PA_BBND, "
-                                "but layout_k is BSND; pass a contiguous pool_key",
-                                *ks0Attr),
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                            context_->GetNodeName(), "key_stride0", std::to_string(*ks0Attr),
+                            "key_stride0 is only supported with layout_k=PA_BBND, but layout_k is BSND"),
                         return ge::GRAPH_FAILED);
             const int64_t* kds0Attr = attrs->GetAttrPointer<int64_t>(PKI_ATTR_K_DESCALE_STRIDE0);
             OP_CHECK_IF(kds0Attr != nullptr && *kds0Attr >= 0,
-                        OP_LOGE(context_,
-                                "k_descale_stride0(%ld) is only supported with layout_k=PA_BBND, "
-                                "but layout_k is BSND; pass a contiguous k_descale",
-                                *kds0Attr),
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                            context_->GetNodeName(), "k_descale_stride0", std::to_string(*kds0Attr),
+                            "k_descale_stride0 is only supported with layout_k=PA_BBND, but layout_k is BSND"),
                         return ge::GRAPH_FAILED);
         }
         info.keyStride0 = 0;
     } else {
-        OP_CHECK_IF(keyShape->GetStorageShape().GetDimNum() != 3, OP_LOGE(context_, "TND key must be 3D"),
+        OP_CHECK_IF(keyShape->GetStorageShape().GetDimNum() != 3,
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "pool_key",
+                                                 std::to_string(keyShape->GetStorageShape().GetDimNum()), "3D"),
                     return ge::GRAPH_FAILED);
         OP_CHECK_IF(static_cast<uint32_t>(keyShape->GetStorageShape().GetDim(1)) != info.n2Size,
-                    OP_LOGE(context_, "TND key N2(%ld) must be %u", keyShape->GetStorageShape().GetDim(1), info.n2Size),
+                    OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "pool_key N2",
+                                              std::to_string(keyShape->GetStorageShape().GetDim(1)),
+                                              std::to_string(info.n2Size)),
                     return ge::GRAPH_FAILED);
-        OP_CHECK_IF(
-            static_cast<uint32_t>(keyShape->GetStorageShape().GetDim(2)) != info.headDim,
-            OP_LOGE(context_, "TND key D(%ld) must be %u(128)", keyShape->GetStorageShape().GetDim(2), info.headDim),
-            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(static_cast<uint32_t>(keyShape->GetStorageShape().GetDim(2)) != info.headDim,
+                    OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "pool_key D",
+                                              std::to_string(keyShape->GetStorageShape().GetDim(2)),
+                                              std::to_string(info.headDim)),
+                    return ge::GRAPH_FAILED);
         // T2 = 累计 pool 总数; kSeqSize 用作 scoreGm 行距, 取 0 会导致行间覆盖
         info.s2Size = static_cast<uint32_t>(keyShape->GetStorageShape().GetDim(0));
         // TND: kernel 按 tensorKeyOffset 连续寻址, stride0 属性仅 PA 分支消费;
@@ -553,17 +600,15 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
         {
             const int64_t* ks0Attr = attrs->GetAttrPointer<int64_t>(PKI_ATTR_KEY_STRIDE0);
             OP_CHECK_IF(ks0Attr != nullptr && *ks0Attr >= 0,
-                        OP_LOGE(context_,
-                                "key_stride0(%ld) is only supported with layout_k=PA_BBND, "
-                                "but layout_k is TND; pass a contiguous pool_key",
-                                *ks0Attr),
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                            context_->GetNodeName(), "key_stride0", std::to_string(*ks0Attr),
+                            "key_stride0 is only supported with layout_k=PA_BBND, but layout_k is TND"),
                         return ge::GRAPH_FAILED);
             const int64_t* kds0Attr = attrs->GetAttrPointer<int64_t>(PKI_ATTR_K_DESCALE_STRIDE0);
             OP_CHECK_IF(kds0Attr != nullptr && *kds0Attr >= 0,
-                        OP_LOGE(context_,
-                                "k_descale_stride0(%ld) is only supported with layout_k=PA_BBND, "
-                                "but layout_k is TND; pass a contiguous k_descale",
-                                *kds0Attr),
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                            context_->GetNodeName(), "k_descale_stride0", std::to_string(*kds0Attr),
+                            "k_descale_stride0 is only supported with layout_k=PA_BBND, but layout_k is TND"),
                         return ge::GRAPH_FAILED);
         }
         info.keyStride0 = 0;
@@ -575,7 +620,9 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
         const gert::StorageShape* btShape = context_->GetOptionalInputShape(PKI_BLOCK_TABLE_INDEX);
         OP_CHECK_NULL_WITH_CONTEXT(context_, btShape);
         OP_CHECK_IF(btShape->GetStorageShape().GetDimNum() != 2,
-                    OP_LOGE(context_, "block_table must be 2D (B, maxBlockNumPerSeq)"), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "block_table",
+                                                 std::to_string(btShape->GetStorageShape().GetDimNum()), "2D"),
+                    return ge::GRAPH_FAILED);
         info.maxBlockNumPerBatch = btShape->GetStorageShape().GetDim(1);
         // S2 = maxBlockNumPerBatch * blockSize(每 batch 最大 pool 数上界);
         // kSeqSize 用作 scoreGm 行距, 取 0 会导致行间覆盖
@@ -588,34 +635,39 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
     {
         const gert::StorageShape* wShape = context_->GetInputShape(PKI_WEIGHTS_INDEX);
         if (info.layoutQ == PkiDataLayout::BSND) {
-            OP_CHECK_IF(
-                wShape->GetStorageShape().GetDimNum() != 3,
-                OP_LOGE(context_, "BSND weights must be 3D (B,S1,N1), got %zu", wShape->GetStorageShape().GetDimNum()),
-                return ge::GRAPH_FAILED);
+            OP_CHECK_IF(wShape->GetStorageShape().GetDimNum() != 3,
+                        OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "weights",
+                                                     std::to_string(wShape->GetStorageShape().GetDimNum()), "3D"),
+                        return ge::GRAPH_FAILED);
             OP_CHECK_IF(wShape->GetStorageShape().GetDim(0) != info.bSize,
-                        OP_LOGE(context_, "weights B(%ld) must match query B(%u)", wShape->GetStorageShape().GetDim(0),
-                                info.bSize),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "weights B",
+                                                  std::to_string(wShape->GetStorageShape().GetDim(0)),
+                                                  std::to_string(info.bSize)),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(wShape->GetStorageShape().GetDim(1) != info.s1Size,
-                        OP_LOGE(context_, "weights S1(%ld) must match query S1(%u)",
-                                wShape->GetStorageShape().GetDim(1), info.s1Size),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "weights S1",
+                                                  std::to_string(wShape->GetStorageShape().GetDim(1)),
+                                                  std::to_string(info.s1Size)),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(wShape->GetStorageShape().GetDim(2) != info.n1Size,
-                        OP_LOGE(context_, "weights N1(%ld) must match query N1(%u)",
-                                wShape->GetStorageShape().GetDim(2), info.n1Size),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "weights N1",
+                                                  std::to_string(wShape->GetStorageShape().GetDim(2)),
+                                                  std::to_string(info.n1Size)),
                         return ge::GRAPH_FAILED);
         } else {
-            OP_CHECK_IF(
-                wShape->GetStorageShape().GetDimNum() != 2,
-                OP_LOGE(context_, "TND weights must be 2D (T1,N1), got %zu", wShape->GetStorageShape().GetDimNum()),
-                return ge::GRAPH_FAILED);
+            OP_CHECK_IF(wShape->GetStorageShape().GetDimNum() != 2,
+                        OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "weights",
+                                                     std::to_string(wShape->GetStorageShape().GetDimNum()), "2D"),
+                        return ge::GRAPH_FAILED);
             OP_CHECK_IF(wShape->GetStorageShape().GetDim(0) != info.s1Size,
-                        OP_LOGE(context_, "weights T1(%ld) must match query T1(%u)",
-                                wShape->GetStorageShape().GetDim(0), info.s1Size),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "weights T1",
+                                                  std::to_string(wShape->GetStorageShape().GetDim(0)),
+                                                  std::to_string(info.s1Size)),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(wShape->GetStorageShape().GetDim(1) != info.n1Size,
-                        OP_LOGE(context_, "weights N1(%ld) must match query N1(%u)",
-                                wShape->GetStorageShape().GetDim(1), info.n1Size),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "weights N1",
+                                                  std::to_string(wShape->GetStorageShape().GetDim(1)),
+                                                  std::to_string(info.n1Size)),
                         return ge::GRAPH_FAILED);
         }
     }
@@ -624,7 +676,8 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
     {
         const gert::StorageShape* ptkShape = context_->GetInputShape(PKI_POOL_TAIL_K_INDEX);
         OP_CHECK_IF(ptkShape->GetStorageShape().GetDimNum() != 1,
-                    OP_LOGE(context_, "pool_tail_k must be 1D (B,), got %zu", ptkShape->GetStorageShape().GetDimNum()),
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "pool_tail_k",
+                                                 std::to_string(ptkShape->GetStorageShape().GetDimNum()), "1D"),
                     return ge::GRAPH_FAILED);
         // B count checked in value-range validation below
     }
@@ -636,7 +689,8 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
             const gert::StorageShape* asqShape = context_->GetOptionalInputShape(PKI_ACTUAL_SEQ_Q_INDEX);
             OP_CHECK_NULL_WITH_CONTEXT(context_, asqShape);
             OP_CHECK_IF(asqShape->GetStorageShape().GetDimNum() != 1,
-                        OP_LOGE(context_, "actual_seq_q must be 1D, got %zu", asqShape->GetStorageShape().GetDimNum()),
+                        OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "actual_seq_q",
+                                                     std::to_string(asqShape->GetStorageShape().GetDimNum()), "1D"),
                         return ge::GRAPH_FAILED);
         }
     }
@@ -648,7 +702,8 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
             const gert::StorageShape* askShape = context_->GetOptionalInputShape(PKI_ACTUAL_SEQ_K_INDEX);
             OP_CHECK_NULL_WITH_CONTEXT(context_, askShape);
             OP_CHECK_IF(askShape->GetStorageShape().GetDimNum() != 1,
-                        OP_LOGE(context_, "actual_seq_k must be 1D, got %zu", askShape->GetStorageShape().GetDimNum()),
+                        OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "actual_seq_k",
+                                                     std::to_string(askShape->GetStorageShape().GetDimNum()), "1D"),
                         return ge::GRAPH_FAILED);
         }
     }
@@ -661,21 +716,26 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
         OP_CHECK_NULL_WITH_CONTEXT(context_, qdsShape);
         if (info.layoutQ == PkiDataLayout::BSND) {
             size_t expectDims = (info.quantMode == PKI_QUANT_MXFP8) ? 5 : 3;
-            OP_CHECK_IF(qdsShape->GetStorageShape().GetDimNum() != expectDims,
-                        OP_LOGE(context_, "BSND q_descale must be %zuD, got %zu (quant_mode=%d)", expectDims,
-                                qdsShape->GetStorageShape().GetDimNum(), info.quantMode),
-                        return ge::GRAPH_FAILED);
+            OP_CHECK_IF(
+                qdsShape->GetStorageShape().GetDimNum() != expectDims,
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "q_descale",
+                                                         std::to_string(qdsShape->GetStorageShape().GetDimNum()),
+                                                         "quant_mode=" + std::to_string(info.quantMode)),
+                return ge::GRAPH_FAILED);
             OP_CHECK_IF(qdsShape->GetStorageShape().GetDim(0) != info.bSize,
-                        OP_LOGE(context_, "q_descale B(%ld) must match query B(%u)",
-                                qdsShape->GetStorageShape().GetDim(0), info.bSize),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "q_descale B",
+                                                  std::to_string(qdsShape->GetStorageShape().GetDim(0)),
+                                                  std::to_string(info.bSize)),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(qdsShape->GetStorageShape().GetDim(1) != info.s1Size,
-                        OP_LOGE(context_, "q_descale S1(%ld) must match query S1(%u)",
-                                qdsShape->GetStorageShape().GetDim(1), info.s1Size),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "q_descale S1",
+                                                  std::to_string(qdsShape->GetStorageShape().GetDim(1)),
+                                                  std::to_string(info.s1Size)),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(qdsShape->GetStorageShape().GetDim(2) != info.n1Size,
-                        OP_LOGE(context_, "q_descale N1(%ld) must match query N1(%u)",
-                                qdsShape->GetStorageShape().GetDim(2), info.n1Size),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "q_descale N1",
+                                                  std::to_string(qdsShape->GetStorageShape().GetDim(2)),
+                                                  std::to_string(info.n1Size)),
                         return ge::GRAPH_FAILED);
             if (info.quantMode == PKI_QUANT_MXFP8) {
                 // mxFP8 尾维 [D/64, 2] 校验
@@ -683,31 +743,43 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
                 OP_CHECK_IF(
                     qdsShape->GetStorageShape().GetDim(3) != static_cast<int64_t>(expectScaleD) ||
                         qdsShape->GetStorageShape().GetDim(4) != static_cast<int64_t>(PKI_MX_E8M0_SCALE_PACK_NUM),
-                    OP_LOGE(context_, "mxFP8 q_descale last dims must be [%u, %u]", expectScaleD,
-                            PKI_MX_E8M0_SCALE_PACK_NUM),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        context_->GetNodeName(), "q_descale",
+                        "[" + std::to_string(qdsShape->GetStorageShape().GetDim(3)) + ", " +
+                            std::to_string(qdsShape->GetStorageShape().GetDim(4)) + "]",
+                        "last dims must be [" + std::to_string(expectScaleD) + ", " +
+                            std::to_string(PKI_MX_E8M0_SCALE_PACK_NUM) + "]"),
                     return ge::GRAPH_FAILED);
             }
         } else {
             size_t expectDims = (info.quantMode == PKI_QUANT_MXFP8) ? 4 : 2;
-            OP_CHECK_IF(qdsShape->GetStorageShape().GetDimNum() != expectDims,
-                        OP_LOGE(context_, "TND q_descale must be %zuD, got %zu (quant_mode=%d)", expectDims,
-                                qdsShape->GetStorageShape().GetDimNum(), info.quantMode),
-                        return ge::GRAPH_FAILED);
+            OP_CHECK_IF(
+                qdsShape->GetStorageShape().GetDimNum() != expectDims,
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "q_descale",
+                                                         std::to_string(qdsShape->GetStorageShape().GetDimNum()),
+                                                         "quant_mode=" + std::to_string(info.quantMode)),
+                return ge::GRAPH_FAILED);
             OP_CHECK_IF(qdsShape->GetStorageShape().GetDim(0) != info.s1Size,
-                        OP_LOGE(context_, "q_descale T1(%ld) must match query T1(%u)",
-                                qdsShape->GetStorageShape().GetDim(0), info.s1Size),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "q_descale T1",
+                                                  std::to_string(qdsShape->GetStorageShape().GetDim(0)),
+                                                  std::to_string(info.s1Size)),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(qdsShape->GetStorageShape().GetDim(1) != info.n1Size,
-                        OP_LOGE(context_, "q_descale N1(%ld) must match query N1(%u)",
-                                qdsShape->GetStorageShape().GetDim(1), info.n1Size),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "q_descale N1",
+                                                  std::to_string(qdsShape->GetStorageShape().GetDim(1)),
+                                                  std::to_string(info.n1Size)),
                         return ge::GRAPH_FAILED);
             if (info.quantMode == PKI_QUANT_MXFP8) {
                 uint32_t expectScaleD = info.headDim / PKI_MX_SCALE_SHAPE_ALIGN;
                 OP_CHECK_IF(
                     qdsShape->GetStorageShape().GetDim(2) != static_cast<int64_t>(expectScaleD) ||
                         qdsShape->GetStorageShape().GetDim(3) != static_cast<int64_t>(PKI_MX_E8M0_SCALE_PACK_NUM),
-                    OP_LOGE(context_, "mxFP8 q_descale last dims must be [%u, %u]", expectScaleD,
-                            PKI_MX_E8M0_SCALE_PACK_NUM),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        context_->GetNodeName(), "q_descale",
+                        "[" + std::to_string(qdsShape->GetStorageShape().GetDim(2)) + ", " +
+                            std::to_string(qdsShape->GetStorageShape().GetDim(3)) + "]",
+                        "last dims must be [" + std::to_string(expectScaleD) + ", " +
+                            std::to_string(PKI_MX_E8M0_SCALE_PACK_NUM) + "]"),
                     return ge::GRAPH_FAILED);
             }
         }
@@ -721,79 +793,110 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
         OP_CHECK_NULL_WITH_CONTEXT(context_, kdsShape);
         if (info.pageAttention) {
             size_t expectDims = (info.quantMode == PKI_QUANT_MXFP8) ? 5 : 3;
-            OP_CHECK_IF(kdsShape->GetStorageShape().GetDimNum() != expectDims,
-                        OP_LOGE(context_, "PA k_descale must be %zuD, got %zu (quant_mode=%d)", expectDims,
-                                kdsShape->GetStorageShape().GetDimNum(), info.quantMode),
-                        return ge::GRAPH_FAILED);
+            OP_CHECK_IF(
+                kdsShape->GetStorageShape().GetDimNum() != expectDims,
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "k_descale",
+                                                         std::to_string(kdsShape->GetStorageShape().GetDimNum()),
+                                                         "quant_mode=" + std::to_string(info.quantMode)),
+                return ge::GRAPH_FAILED);
             OP_CHECK_IF(kdsShape->GetStorageShape().GetDim(1) != info.blockSize,
-                        OP_LOGE(context_, "k_descale blockSize(%ld) must match key blockSize(%u)",
-                                kdsShape->GetStorageShape().GetDim(1), info.blockSize),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "k_descale blockSize",
+                                                  std::to_string(kdsShape->GetStorageShape().GetDim(1)),
+                                                  std::to_string(info.blockSize)),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(kdsShape->GetStorageShape().GetDim(2) != info.n2Size,
-                        OP_LOGE(context_, "k_descale N2(%ld) must match key N2(%u)",
-                                kdsShape->GetStorageShape().GetDim(2), info.n2Size),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "k_descale N2",
+                                                  std::to_string(kdsShape->GetStorageShape().GetDim(2)),
+                                                  std::to_string(info.n2Size)),
                         return ge::GRAPH_FAILED);
-            OP_CHECK_IF(kdsShape->GetStorageShape().GetDim(0) != keyShape->GetStorageShape().GetDim(0),
-                        OP_LOGE(context_, "PA k_descale blockNum(%ld) must match key blockNum(%ld)",
-                                kdsShape->GetStorageShape().GetDim(0), keyShape->GetStorageShape().GetDim(0)),
-                        return ge::GRAPH_FAILED);
+            OP_CHECK_IF(
+                kdsShape->GetStorageShape().GetDim(0) != keyShape->GetStorageShape().GetDim(0),
+                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(context_->GetNodeName(), "k_descale blockNum and key blockNum",
+                                                       std::to_string(kdsShape->GetStorageShape().GetDim(0)) + " and " +
+                                                           std::to_string(keyShape->GetStorageShape().GetDim(0)),
+                                                       "k_descale blockNum must match key blockNum"),
+                return ge::GRAPH_FAILED);
             if (info.quantMode == PKI_QUANT_MXFP8) {
                 uint32_t expectScaleD = info.headDim / PKI_MX_SCALE_SHAPE_ALIGN;
                 OP_CHECK_IF(
                     kdsShape->GetStorageShape().GetDim(3) != static_cast<int64_t>(expectScaleD) ||
                         kdsShape->GetStorageShape().GetDim(4) != static_cast<int64_t>(PKI_MX_E8M0_SCALE_PACK_NUM),
-                    OP_LOGE(context_, "mxFP8 k_descale last dims must be [%u, %u]", expectScaleD,
-                            PKI_MX_E8M0_SCALE_PACK_NUM),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        context_->GetNodeName(), "k_descale",
+                        "[" + std::to_string(kdsShape->GetStorageShape().GetDim(3)) + ", " +
+                            std::to_string(kdsShape->GetStorageShape().GetDim(4)) + "]",
+                        "last dims must be [" + std::to_string(expectScaleD) + ", " +
+                            std::to_string(PKI_MX_E8M0_SCALE_PACK_NUM) + "]"),
                     return ge::GRAPH_FAILED);
             }
         } else if (info.layoutK == PkiDataLayout::BSND) {
             size_t expectDims = (info.quantMode == PKI_QUANT_MXFP8) ? 5 : 3;
-            OP_CHECK_IF(kdsShape->GetStorageShape().GetDimNum() != expectDims,
-                        OP_LOGE(context_, "BSND k_descale must be %zuD, got %zu (quant_mode=%d)", expectDims,
-                                kdsShape->GetStorageShape().GetDimNum(), info.quantMode),
-                        return ge::GRAPH_FAILED);
+            OP_CHECK_IF(
+                kdsShape->GetStorageShape().GetDimNum() != expectDims,
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "k_descale",
+                                                         std::to_string(kdsShape->GetStorageShape().GetDimNum()),
+                                                         "quant_mode=" + std::to_string(info.quantMode)),
+                return ge::GRAPH_FAILED);
             OP_CHECK_IF(kdsShape->GetStorageShape().GetDim(0) != info.bSize,
-                        OP_LOGE(context_, "k_descale B(%ld) must match query B(%u)",
-                                kdsShape->GetStorageShape().GetDim(0), info.bSize),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "k_descale B",
+                                                  std::to_string(kdsShape->GetStorageShape().GetDim(0)),
+                                                  std::to_string(info.bSize)),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(kdsShape->GetStorageShape().GetDim(1) != info.s2Size,
-                        OP_LOGE(context_, "BSND k_descale S2(%ld) must match key S2(%ld)",
-                                kdsShape->GetStorageShape().GetDim(1), info.s2Size),
+                        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(context_->GetNodeName(), "k_descale S2 and key S2",
+                                                               std::to_string(kdsShape->GetStorageShape().GetDim(1)) +
+                                                                   " and " + std::to_string(info.s2Size),
+                                                               "k_descale S2 must match key S2"),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(kdsShape->GetStorageShape().GetDim(2) != info.n2Size,
-                        OP_LOGE(context_, "k_descale N2(%ld) must match key N2(%u)",
-                                kdsShape->GetStorageShape().GetDim(2), info.n2Size),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "k_descale N2",
+                                                  std::to_string(kdsShape->GetStorageShape().GetDim(2)),
+                                                  std::to_string(info.n2Size)),
                         return ge::GRAPH_FAILED);
             if (info.quantMode == PKI_QUANT_MXFP8) {
                 uint32_t expectScaleD = info.headDim / PKI_MX_SCALE_SHAPE_ALIGN;
                 OP_CHECK_IF(
                     kdsShape->GetStorageShape().GetDim(3) != static_cast<int64_t>(expectScaleD) ||
                         kdsShape->GetStorageShape().GetDim(4) != static_cast<int64_t>(PKI_MX_E8M0_SCALE_PACK_NUM),
-                    OP_LOGE(context_, "mxFP8 k_descale last dims must be [%u, %u]", expectScaleD,
-                            PKI_MX_E8M0_SCALE_PACK_NUM),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        context_->GetNodeName(), "k_descale",
+                        "[" + std::to_string(kdsShape->GetStorageShape().GetDim(3)) + ", " +
+                            std::to_string(kdsShape->GetStorageShape().GetDim(4)) + "]",
+                        "last dims must be [" + std::to_string(expectScaleD) + ", " +
+                            std::to_string(PKI_MX_E8M0_SCALE_PACK_NUM) + "]"),
                     return ge::GRAPH_FAILED);
             }
         } else {
             size_t expectDims = (info.quantMode == PKI_QUANT_MXFP8) ? 4 : 2;
-            OP_CHECK_IF(kdsShape->GetStorageShape().GetDimNum() != expectDims,
-                        OP_LOGE(context_, "TND k_descale must be %zuD, got %zu (quant_mode=%d)", expectDims,
-                                kdsShape->GetStorageShape().GetDimNum(), info.quantMode),
-                        return ge::GRAPH_FAILED);
-            OP_CHECK_IF(kdsShape->GetStorageShape().GetDim(0) != keyShape->GetStorageShape().GetDim(0),
-                        OP_LOGE(context_, "TND k_descale T2(%ld) must match key T2(%ld)",
-                                kdsShape->GetStorageShape().GetDim(0), keyShape->GetStorageShape().GetDim(0)),
-                        return ge::GRAPH_FAILED);
+            OP_CHECK_IF(
+                kdsShape->GetStorageShape().GetDimNum() != expectDims,
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "k_descale",
+                                                         std::to_string(kdsShape->GetStorageShape().GetDimNum()),
+                                                         "quant_mode=" + std::to_string(info.quantMode)),
+                return ge::GRAPH_FAILED);
+            OP_CHECK_IF(
+                kdsShape->GetStorageShape().GetDim(0) != keyShape->GetStorageShape().GetDim(0),
+                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(context_->GetNodeName(), "k_descale T2 and key T2",
+                                                       std::to_string(kdsShape->GetStorageShape().GetDim(0)) + " and " +
+                                                           std::to_string(keyShape->GetStorageShape().GetDim(0)),
+                                                       "k_descale T2 must match key T2"),
+                return ge::GRAPH_FAILED);
             OP_CHECK_IF(kdsShape->GetStorageShape().GetDim(1) != info.n2Size,
-                        OP_LOGE(context_, "k_descale N2(%ld) must match key N2(%u)",
-                                kdsShape->GetStorageShape().GetDim(1), info.n2Size),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "k_descale N2",
+                                                  std::to_string(kdsShape->GetStorageShape().GetDim(1)),
+                                                  std::to_string(info.n2Size)),
                         return ge::GRAPH_FAILED);
             if (info.quantMode == PKI_QUANT_MXFP8) {
                 uint32_t expectScaleD = info.headDim / PKI_MX_SCALE_SHAPE_ALIGN;
                 OP_CHECK_IF(
                     kdsShape->GetStorageShape().GetDim(2) != static_cast<int64_t>(expectScaleD) ||
                         kdsShape->GetStorageShape().GetDim(3) != static_cast<int64_t>(PKI_MX_E8M0_SCALE_PACK_NUM),
-                    OP_LOGE(context_, "mxFP8 k_descale last dims must be [%u, %u]", expectScaleD,
-                            PKI_MX_E8M0_SCALE_PACK_NUM),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        context_->GetNodeName(), "k_descale",
+                        "[" + std::to_string(kdsShape->GetStorageShape().GetDim(2)) + ", " +
+                            std::to_string(kdsShape->GetStorageShape().GetDim(3)) + "]",
+                        "last dims must be [" + std::to_string(expectScaleD) + ", " +
+                            std::to_string(PKI_MX_E8M0_SCALE_PACK_NUM) + "]"),
                     return ge::GRAPH_FAILED);
             }
         }
@@ -806,33 +909,38 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
         int64_t outLastDim = static_cast<int64_t>(info.topk) + info.poolSize - 1;
         if (info.layoutQ == PkiDataLayout::BSND) {
             OP_CHECK_IF(idxOutShape->GetStorageShape().GetDimNum() != 3,
-                        OP_LOGE(context_, "BSND sparse_indices_out must be 3D, got %zu",
-                                idxOutShape->GetStorageShape().GetDimNum()),
+                        OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "sparse_indices_out",
+                                                     std::to_string(idxOutShape->GetStorageShape().GetDimNum()), "3D"),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(idxOutShape->GetStorageShape().GetDim(0) != info.bSize,
-                        OP_LOGE(context_, "sparse_indices_out B(%ld) must match query B(%u)",
-                                idxOutShape->GetStorageShape().GetDim(0), info.bSize),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "sparse_indices_out B",
+                                                  std::to_string(idxOutShape->GetStorageShape().GetDim(0)),
+                                                  std::to_string(info.bSize)),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(idxOutShape->GetStorageShape().GetDim(1) != info.s1Size,
-                        OP_LOGE(context_, "sparse_indices_out S1(%ld) must match query S1(%u)",
-                                idxOutShape->GetStorageShape().GetDim(1), info.s1Size),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "sparse_indices_out S1",
+                                                  std::to_string(idxOutShape->GetStorageShape().GetDim(1)),
+                                                  std::to_string(info.s1Size)),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(idxOutShape->GetStorageShape().GetDim(2) != outLastDim,
-                        OP_LOGE(context_, "sparse_indices_out last dim(%ld) must be topk+poolSize-1(%ld)",
-                                idxOutShape->GetStorageShape().GetDim(2), outLastDim),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "sparse_indices_out last dim",
+                                                  std::to_string(idxOutShape->GetStorageShape().GetDim(2)),
+                                                  std::to_string(outLastDim)),
                         return ge::GRAPH_FAILED);
         } else {
             OP_CHECK_IF(idxOutShape->GetStorageShape().GetDimNum() != 2,
-                        OP_LOGE(context_, "TND sparse_indices_out must be 2D, got %zu",
-                                idxOutShape->GetStorageShape().GetDimNum()),
+                        OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "sparse_indices_out",
+                                                     std::to_string(idxOutShape->GetStorageShape().GetDimNum()), "2D"),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(idxOutShape->GetStorageShape().GetDim(0) != info.s1Size,
-                        OP_LOGE(context_, "sparse_indices_out T1(%ld) must match query T1(%u)",
-                                idxOutShape->GetStorageShape().GetDim(0), info.s1Size),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "sparse_indices_out T1",
+                                                  std::to_string(idxOutShape->GetStorageShape().GetDim(0)),
+                                                  std::to_string(info.s1Size)),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(idxOutShape->GetStorageShape().GetDim(1) != outLastDim,
-                        OP_LOGE(context_, "sparse_indices_out last dim(%ld) must be topk+poolSize-1(%ld)",
-                                idxOutShape->GetStorageShape().GetDim(1), outLastDim),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "sparse_indices_out last dim",
+                                                  std::to_string(idxOutShape->GetStorageShape().GetDim(1)),
+                                                  std::to_string(outLastDim)),
                         return ge::GRAPH_FAILED);
         }
     }
@@ -844,33 +952,38 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
         int64_t valLastDim = static_cast<int64_t>(info.sparseCount);
         if (info.layoutQ == PkiDataLayout::BSND) {
             OP_CHECK_IF(valOutShape->GetStorageShape().GetDimNum() != 3,
-                        OP_LOGE(context_, "BSND sparse_values_out must be 3D, got %zu",
-                                valOutShape->GetStorageShape().GetDimNum()),
+                        OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "sparse_values_out",
+                                                     std::to_string(valOutShape->GetStorageShape().GetDimNum()), "3D"),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(valOutShape->GetStorageShape().GetDim(0) != info.bSize,
-                        OP_LOGE(context_, "sparse_values_out B(%ld) must match query B(%u)",
-                                valOutShape->GetStorageShape().GetDim(0), info.bSize),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "sparse_values_out B",
+                                                  std::to_string(valOutShape->GetStorageShape().GetDim(0)),
+                                                  std::to_string(info.bSize)),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(valOutShape->GetStorageShape().GetDim(1) != info.s1Size,
-                        OP_LOGE(context_, "sparse_values_out S1(%ld) must match query S1(%u)",
-                                valOutShape->GetStorageShape().GetDim(1), info.s1Size),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "sparse_values_out S1",
+                                                  std::to_string(valOutShape->GetStorageShape().GetDim(1)),
+                                                  std::to_string(info.s1Size)),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(valOutShape->GetStorageShape().GetDim(2) != valLastDim,
-                        OP_LOGE(context_, "sparse_values_out last dim(%ld) must be topk/poolSize(%ld)",
-                                valOutShape->GetStorageShape().GetDim(2), valLastDim),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "sparse_values_out last dim",
+                                                  std::to_string(valOutShape->GetStorageShape().GetDim(2)),
+                                                  std::to_string(valLastDim)),
                         return ge::GRAPH_FAILED);
         } else {
             OP_CHECK_IF(valOutShape->GetStorageShape().GetDimNum() != 2,
-                        OP_LOGE(context_, "TND sparse_values_out must be 2D, got %zu",
-                                valOutShape->GetStorageShape().GetDimNum()),
+                        OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "sparse_values_out",
+                                                     std::to_string(valOutShape->GetStorageShape().GetDimNum()), "2D"),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(valOutShape->GetStorageShape().GetDim(0) != info.s1Size,
-                        OP_LOGE(context_, "sparse_values_out T1(%ld) must match query T1(%u)",
-                                valOutShape->GetStorageShape().GetDim(0), info.s1Size),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "sparse_values_out T1",
+                                                  std::to_string(valOutShape->GetStorageShape().GetDim(0)),
+                                                  std::to_string(info.s1Size)),
                         return ge::GRAPH_FAILED);
             OP_CHECK_IF(valOutShape->GetStorageShape().GetDim(1) != valLastDim,
-                        OP_LOGE(context_, "sparse_values_out last dim(%ld) must be topk/poolSize(%ld)",
-                                valOutShape->GetStorageShape().GetDim(1), valLastDim),
+                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "sparse_values_out last dim",
+                                                  std::to_string(valOutShape->GetStorageShape().GetDim(1)),
+                                                  std::to_string(valLastDim)),
                         return ge::GRAPH_FAILED);
         }
     }
@@ -893,19 +1006,24 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
         } else {
             int64_t prev = 0;
             for (int64_t i = 0; i < asqCount; ++i) {
-                OP_CHECK_IF(asqData[i] < 0, OP_LOGE(context_, "actual_seq_q[%ld]=%ld must be >= 0", i, asqData[i]),
+                OP_CHECK_IF(asqData[i] < 0,
+                            OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "actual_seq_q",
+                                                      std::to_string(asqData[i]), "must be >= 0"),
                             return ge::GRAPH_FAILED);
                 OP_CHECK_IF(
                     asqData[i] < prev,
-                    OP_LOGE(context_, "actual_seq_q must be non-decreasing, [%ld]=%ld < prev=%ld", i, asqData[i], prev),
+                    OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(context_->GetNodeName(), "actual_seq_q",
+                                                           std::to_string(asqData[i]) + " and " + std::to_string(prev),
+                                                           "actual_seq_q must be non-decreasing"),
                     return ge::GRAPH_FAILED);
                 prev = asqData[i];
             }
             if (asqCount > 0) {
-                OP_CHECK_IF(asqData[asqCount - 1] != static_cast<int64_t>(info.s1Size),
-                            OP_LOGE(context_, "actual_seq_q last(%ld) must equal query T1(%u)", asqData[asqCount - 1],
-                                    info.s1Size),
-                            return ge::GRAPH_FAILED);
+                OP_CHECK_IF(
+                    asqData[asqCount - 1] != static_cast<int64_t>(info.s1Size),
+                    OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "actual_seq_q last",
+                                              std::to_string(asqData[asqCount - 1]), std::to_string(info.s1Size)),
+                    return ge::GRAPH_FAILED);
             }
         }
     }
@@ -917,7 +1035,8 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
         const int64_t* askData = IsHostVisibleValue(askTensor) ? askTensor->GetData<int64_t>() : nullptr;
         int64_t askCount = askTensor->GetShapeSize();
         OP_CHECK_IF(static_cast<uint32_t>(askCount) != info.bSize,
-                    OP_LOGE(context_, "actual_seq_k count(%ld) must equal B(%u)", askCount, info.bSize),
+                    OP_LOGE_FOR_INVALID_SHAPESIZE(context_->GetNodeName(), "actual_seq_k", std::to_string(askCount),
+                                                  std::to_string(info.bSize)),
                     return ge::GRAPH_FAILED);
 
         if (askData == nullptr) {
@@ -927,25 +1046,32 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
         } else if (info.layoutK == PkiDataLayout::TND) {
             int64_t prev = 0;
             for (int64_t i = 0; i < askCount; ++i) {
-                OP_CHECK_IF(askData[i] < 0, OP_LOGE(context_, "actual_seq_k[%ld]=%ld must be >= 0", i, askData[i]),
+                OP_CHECK_IF(askData[i] < 0,
+                            OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "actual_seq_k",
+                                                      std::to_string(askData[i]), "must be >= 0"),
                             return ge::GRAPH_FAILED);
                 OP_CHECK_IF(
                     askData[i] < prev,
-                    OP_LOGE(context_, "actual_seq_k must be non-decreasing, [%ld]=%ld < prev=%ld", i, askData[i], prev),
+                    OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(context_->GetNodeName(), "actual_seq_k",
+                                                           std::to_string(askData[i]) + " and " + std::to_string(prev),
+                                                           "actual_seq_k must be non-decreasing"),
                     return ge::GRAPH_FAILED);
                 prev = askData[i];
             }
             if (askCount > 0) {
                 OP_CHECK_IF(askData[askCount - 1] != static_cast<int64_t>(keyShape->GetStorageShape().GetDim(0)),
-                            OP_LOGE(context_, "actual_seq_k last(%ld) must equal key T2(%ld)", askData[askCount - 1],
-                                    keyShape->GetStorageShape().GetDim(0)),
+                            OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "actual_seq_k last",
+                                                      std::to_string(askData[askCount - 1]),
+                                                      std::to_string(keyShape->GetStorageShape().GetDim(0))),
                             return ge::GRAPH_FAILED);
             }
         } else {
             // PA: non-prefix-sum, each value is current batch token count
             uint32_t maxTokens = 0;
             for (int64_t i = 0; i < askCount; ++i) {
-                OP_CHECK_IF(askData[i] < 0, OP_LOGE(context_, "actual_seq_k[%ld]=%ld must be >= 0", i, askData[i]),
+                OP_CHECK_IF(askData[i] < 0,
+                            OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "actual_seq_k",
+                                                      std::to_string(askData[i]), "must be >= 0"),
                             return ge::GRAPH_FAILED);
                 if (static_cast<uint32_t>(askData[i]) > maxTokens) {
                     maxTokens = static_cast<uint32_t>(askData[i]);
@@ -954,8 +1080,10 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
             // #3: block_table dim(1) >= maxBlockNumPerSeq
             uint32_t maxBlockNumPerSeq = CeilDiv(maxTokens, info.blockSize);
             OP_CHECK_IF(info.maxBlockNumPerBatch < maxBlockNumPerSeq,
-                        OP_LOGE(context_, "block_table dim(1)=%u must be >= maxBlockNumPerSeq=%u",
-                                info.maxBlockNumPerBatch, maxBlockNumPerSeq),
+                        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                            context_->GetNodeName(), "block_table dim(1) and maxBlockNumPerSeq",
+                            std::to_string(info.maxBlockNumPerBatch) + " and " + std::to_string(maxBlockNumPerSeq),
+                            "block_table dim(1) must be >= maxBlockNumPerSeq"),
                         return ge::GRAPH_FAILED);
         }
     }
@@ -964,28 +1092,30 @@ ge::graphStatus PoolKeyIndexerTiling::ParseAndCheckParams(PoolKeyIndexerTilingIn
     if (info.pageAttention) {
         const gert::StorageShape* btShape = context_->GetOptionalInputShape(PKI_BLOCK_TABLE_INDEX);
         OP_CHECK_NULL_WITH_CONTEXT(context_, btShape);
-        OP_CHECK_IF(static_cast<uint32_t>(btShape->GetStorageShape().GetDim(0)) != info.bSize,
-                    OP_LOGE(context_, "block_table dim(0)(%ld) must equal B(%u)", btShape->GetStorageShape().GetDim(0),
-                            info.bSize),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            static_cast<uint32_t>(btShape->GetStorageShape().GetDim(0)) != info.bSize,
+            OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "block_table dim(0)",
+                                      std::to_string(btShape->GetStorageShape().GetDim(0)), std::to_string(info.bSize)),
+            return ge::GRAPH_FAILED);
     }
 
     // #4: pool_tail_k values: each must be in [0, pool_size-1]
     {
         const gert::Tensor* ptkTensor = context_->GetInputTensor(PKI_POOL_TAIL_K_INDEX);
         OP_CHECK_NULL_WITH_CONTEXT(context_, ptkTensor);
-        OP_CHECK_IF(static_cast<uint32_t>(ptkTensor->GetShapeSize()) != info.bSize,
-                    OP_LOGE(context_,
-                            "pool_tail_k count(%ld) must equal B(%u) (B = query batch count in BSND, = element count "
-                            "of actual_seq_q in TND)",
-                            ptkTensor->GetShapeSize(), info.bSize),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            static_cast<uint32_t>(ptkTensor->GetShapeSize()) != info.bSize,
+            OP_LOGE_FOR_INVALID_SHAPESIZE(context_->GetNodeName(), "pool_tail_k",
+                                          std::to_string(ptkTensor->GetShapeSize()), std::to_string(info.bSize)),
+            return ge::GRAPH_FAILED);
         const int64_t* ptkData = IsHostVisibleValue(ptkTensor) ? ptkTensor->GetData<int64_t>() : nullptr;
         if (ptkData != nullptr) {
             int64_t ptkCount = ptkTensor->GetShapeSize();
             for (int64_t i = 0; i < ptkCount; ++i) {
                 OP_CHECK_IF(ptkData[i] < 0 || ptkData[i] >= static_cast<int64_t>(info.poolSize),
-                            OP_LOGE(context_, "pool_tail_k[%ld]=%ld must be in [0, %u)", i, ptkData[i], info.poolSize),
+                            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                                context_->GetNodeName(), "pool_tail_k", std::to_string(ptkData[i]),
+                                "must be in [0, " + std::to_string(info.poolSize) + ")"),
                             return ge::GRAPH_FAILED);
             }
         }
@@ -1254,12 +1384,13 @@ ge::graphStatus PoolKeyIndexerTiling::CalcWorkspaceSize(PoolKeyIndexerTilingInfo
     // 日志追加 npuArch 与两个 arch 公式的分项尺寸, 使"A5 是否欠配"可在
     // host 日志上直接对拍(scoreGm22=arch22 项 / scoreGm35=arch35 项 / scoreGm=实取)
     OP_LOGI(context_->GetNodeName(),
-            "PoolKeyIndexer workspace: npuArch=%u, scoreGm=%lu(scoreGm22=%lu, scoreGm35=%lu), ldScore=%lu, "
-            "ldIdx=%lu, total=%lu",
+            "PoolKeyIndexer workspace: npuArch=%u, scoreGm=%lu bytes (scoreGm22=%lu bytes, scoreGm35=%lu bytes), "
+            "ldScore=%lu bytes, ldIdx=%lu bytes, total=%lu bytes",
             static_cast<uint32_t>(info.npuArch), scoreGmSize, scoreGmSize22, scoreGmSize35, ldScoreSize, ldIdxSize,
             workspaceSize);
 #else
-    OP_LOGI(context_->GetNodeName(), "PoolKeyIndexer workspace: scoreGm=%lu, ldScore=%lu, ldIdx=%lu, total=%lu",
+    OP_LOGI(context_->GetNodeName(),
+            "PoolKeyIndexer workspace: scoreGm=%lu bytes, ldScore=%lu bytes, ldIdx=%lu bytes, total=%lu bytes",
             scoreGmSize, ldScoreSize, ldIdxSize, workspaceSize);
 #endif
     return ge::GRAPH_SUCCESS;
@@ -1368,7 +1499,7 @@ ge::graphStatus PoolKeyIndexerTiling::DoTiling(PoolKeyIndexerTilingInfo* tilingI
     // Set blockDim (1:2 AIC:AIV)
     uint32_t blockDim = ascendcPlatform.CalcTschBlockDim(info.aivNum, info.aicNum, info.aivNum);
     context_->SetBlockDim(blockDim);
-    OP_LOGI(info.opName, "PoolKeyIndexer DoTiling: tilingKey=%lu, blockDim=%u, aicNum=%u, aivNum=%u, wsSize=%lu",
+    OP_LOGI(info.opName, "PoolKeyIndexer DoTiling: tilingKey=%lu, blockDim=%u, aicNum=%u, aivNum=%u, wsSize=%lu bytes",
             tilingKey, blockDim, info.aicNum, info.aivNum, workspaceSize);
     if (info.pageAttention) {
         OP_LOGI(info.opName, "PoolKeyIndexer PA: keyStride0=%u, blockSize=%u, maxBlkPerBatch=%u, s2Size=%u",
@@ -1406,7 +1537,8 @@ static ge::graphStatus TilingPrepareForPoolKeyIndexer(gert::TilingParseContext* 
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, compileInfoPtr->ubSize);
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L1, compileInfoPtr->l1Size);
 
-    OP_LOGI(context->GetNodeName(), "TilingParse: soc=%d, npuArch=%d, aicNum=%lu, aivNum=%lu, ubSize=%lu, l1Size=%lu",
+    OP_LOGI(context->GetNodeName(),
+            "TilingParse: soc=%d, npuArch=%d, aicNum=%lu, aivNum=%lu, ubSize=%lu bytes, l1Size=%lu bytes",
             static_cast<int32_t>(compileInfoPtr->socVersion), static_cast<int32_t>(compileInfoPtr->npuArch),
             compileInfoPtr->aicNum, compileInfoPtr->aivNum, compileInfoPtr->ubSize, compileInfoPtr->l1Size);
     return ge::GRAPH_SUCCESS;
