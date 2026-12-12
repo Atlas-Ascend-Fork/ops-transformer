@@ -1051,14 +1051,14 @@ void GetUsrWorkSpaceSize(uint32_t elementSize, uint32_t numBlocks, uint64_t& use
     }
 }
 
-// 获取 scale 张量的数据类型；张量不存在时返回 false（X1/X2 校验共用）
+// 从描述符获取 scale 数据类型；可选输入不存在时返回 false（X1/X2 校验共用）
 static bool GetScaleDType(const gert::TilingContext* context, int32_t index, ge::DataType& dtype)
 {
-    const gert::Tensor* scaleTensor = context->GetInputTensor(index);
-    if (scaleTensor == nullptr) {
+    const auto* scaleDesc = context->GetOptionalInputDesc(index);
+    if (scaleDesc == nullptr) {
         return false;
     }
-    dtype = scaleTensor->GetDataType();
+    dtype = scaleDesc->GetDataType();
     return true;
 }
 
@@ -1181,9 +1181,9 @@ static uint32_t SetBlockDimAndDtypes(gert::TilingContext* context, MatmulReduceS
     uint32_t numBlocks = ascendcPlatform.CalcTschBlockDim(aivNum, aicNum, aivNum);
     context->SetBlockDim(numBlocks);
 
-    aType = context->GetInputTensor(A_INDEX)->GetDataType();
-    auto bType = context->GetInputTensor(B_INDEX)->GetDataType();
-    cType = context->GetOutputDesc(0)->GetDataType();
+    aType = context->GetInputDesc(A_INDEX)->GetDataType();
+    auto bType = context->GetInputDesc(B_INDEX)->GetDataType();
+    cType = context->GetOutputDesc(C_INDEX)->GetDataType();
     info.quantFlag =
         (aType == ge::DT_INT8) && (bType == ge::DT_INT8) && (cType == ge::DT_BF16 || cType == ge::DT_FLOAT16);
     const auto biasDesc = context->GetOptionalInputDesc(BIAS_INDEX);
@@ -1212,6 +1212,18 @@ static void SetPlatformInfoAndTilingKey(gert::TilingContext* context, MatmulRedu
     OP_LOGD("MatmulReduceScatterV2AivModeTiling", "tilingkey is %lu", tilingKey);
 }
 
+static bool CheckScaleSize(const gert::TilingContext* context, uint32_t index, const char* name, int64_t minSize)
+{
+    const auto* shape = context->GetOptionalInputShape(index);
+    OP_TILING_CHECK(shape == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), name), return false);
+    const int64_t size = shape->GetStorageShape().GetShapeSize();
+    OP_TILING_CHECK(size < minSize,
+                    OP_LOGE_FOR_INVALID_SHAPESIZE(context->GetNodeName(), name, std::to_string(size).c_str(),
+                                                  (">= " + std::to_string(minSize)).c_str()),
+                    return false);
+    return true;
+}
+
 static ge::graphStatus SetWorkspaceTiling(gert::TilingContext* context, MatmulReduceScatterV2AivModeInfo& info,
                                           MatmulReduceScatterV2AivModeTilingData* tilingData, int64_t rankSize,
                                           ge::DataType aType, ge::DataType cType, uint32_t numBlocks, bool needCastBias)
@@ -1225,8 +1237,14 @@ static ge::graphStatus SetWorkspaceTiling(gert::TilingContext* context, MatmulRe
             !CheckDtype_X2(context, info, cType),
             OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "MatmulReduceScatterV2 aivMode Invalid x2Scale."),
             return ge::GRAPH_FAILED);
+        if (!CheckScaleSize(context, X2_SCALE_INDEX, "x2_scale", info.N)) {
+            return ge::GRAPH_FAILED;
+        }
         info.dequant_type = DequantType::PER_CHANNEL;
         if (CheckDtype_X1(context)) {
+            if (!CheckScaleSize(context, X1_SCALE_INDEX, "x1_scale", info.M)) {
+                return ge::GRAPH_FAILED;
+            }
             info.dequant_type = DequantType::PER_TOKEN;
         }
     }
