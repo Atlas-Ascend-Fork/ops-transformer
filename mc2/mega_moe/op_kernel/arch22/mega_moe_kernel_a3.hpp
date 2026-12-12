@@ -567,6 +567,12 @@ private:
         }
     }
 
+    CATLASS_DEVICE static int64_t AlignedExpertCount(Params const& params)
+    {
+        constexpr int64_t countsPerBlock = BYTE_PER_BLK / sizeof(int32_t);
+        return AlignUp(static_cast<int64_t>(params.EP) * params.expertPerRank, countsPerBlock);
+    }
+
     CATLASS_DEVICE static bool SingleHistogram(Params const& params)
     {
         return UseA3SplitWindows(params) &&
@@ -603,11 +609,11 @@ private:
                 // W8A8 将多批计数表放在 winOut 的量化数据区之后，保留双份行索引与下一批总计数的空间。
                 const int64_t rows = min(params.problemShape.m(), GetPermuteChunk(params));
                 const int64_t indexBytes =
-                    AlignUp(rows * static_cast<int64_t>(params.topK) * 4, static_cast<int64_t>(32));
+                    AlignUp(rows * params.topK * ROW_INDEX_BYTES, static_cast<int64_t>(BYTE_PER_BLK));
                 const int64_t experts = params.EP * params.expertPerRank;
                 GM_ADDR routingScratch = A3DispatchWindowOut(shmem, shmem.Rank()) + peermemInfo.offsetPeerPerTokenScale;
-                workspaceInfo.expandedRowIdx =
-                    routingScratch + indexBytes + AlignUp(experts + 1, static_cast<int64_t>(128)) * sizeof(int32_t);
+                workspaceInfo.expandedRowIdx = routingScratch + indexBytes +
+                                               AlignUp(experts + 1, static_cast<int64_t>(ALIGN_128)) * sizeof(int32_t);
                 if (HistogramBanks(params) > 1) {
                     workspaceInfo.ptrPermuteCounts = workspaceInfo.expandedRowIdx + indexBytes;
                 }
@@ -2150,9 +2156,8 @@ private:
     CATLASS_DEVICE bool DeferOutput(Params const& params)
     {
         if constexpr (BatchedDispatch && !MASK_ROUTING && !DedupOn_ && std::is_same_v<ElementB, bfloat16_t>) {
-            const int64_t experts = params.EP * params.expertPerRank;
             const int64_t unused = (SingleHistogram(params) ? 0 : static_cast<int64_t>(PERMUTE_MAX_CORES) - coreNum) *
-                                   AlignUp(experts, int64_t(8));
+                                   AlignedExpertCount(params);
             return UseA3SplitWindows(params) && !params.decodeFastPath && params.sharedExpertNum == 0 &&
                    params.problemShape.m() > GetPermuteChunk(params) &&
                    unused >= GetPermuteChunk(params) * params.topK + paddedExpertNumAligned;
@@ -2161,7 +2166,7 @@ private:
                (std::is_same_v<ElementB, int8_t> || std::is_same_v<ElementB, AscendC::int4b_t>) &&
                UseA3SplitWindows(params) && !params.decodeFastPath && params.sharedExpertNum == 0 &&
                GetPermuteChunk(params) * params.topK *
-                       (params.problemShape.k() - static_cast<int64_t>(routingPadding_) - 4) >=
+                       (params.problemShape.k() - static_cast<int64_t>(routingPadding_) - ROW_INDEX_BYTES) >=
                    static_cast<int64_t>(paddedExpertNumAligned * sizeof(int32_t)) &&
                params.problemShape.m() > GetPermuteChunk(params);
     }
@@ -2170,8 +2175,7 @@ private:
     {
         if constexpr (std::is_same_v<ElementB, bfloat16_t>) {
             // 首份计数表中只有实际参与的 AIV 写入，后面未使用的行可暂存下一批的路由数据。
-            const int64_t experts = params.EP * params.expertPerRank;
-            return workspaceInfo.ptrPermuteCounts + coreNum * AlignUp(experts, int64_t(8)) * sizeof(int32_t);
+            return workspaceInfo.ptrPermuteCounts + coreNum * AlignedExpertCount(params) * sizeof(int32_t);
         }
         return A3DispatchWindowOut(shmem, shmem.Rank()) + peermemInfo.offsetPeerPerTokenScale;
     }
@@ -2618,8 +2622,7 @@ private:
             if (bs > window && !SingleHistogram(params)) {
                 MoePermute::A3BatchedPermutePrologue<Prologue, PrologueSrc, PrologueDst> prologue(resource,
                                                                                                   prologueParams);
-                const int64_t experts = params.expertPerRank * params.EP;
-                const int64_t stride = PERMUTE_MAX_CORES * ((experts + 7) / 8 * 8) * sizeof(int32_t);
+                const int64_t stride = PERMUTE_MAX_CORES * AlignedExpertCount(params) * sizeof(int32_t);
                 const int64_t bank = tokenBase % schedule / window;
                 if (bank == 0) {
                     for (int64_t delta = 0; delta < schedule && tokenBase + delta < bs; delta += window) {
@@ -2701,7 +2704,7 @@ private:
                         AscendC::GlobalTensor<int32_t> src, dst;
                         src.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(NextBatchExpertCounts(params)));
                         dst.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(localTokenPerExpert));
-                        CopyGMToGM<int32_t>(dst, src, AlignUp(params.EP * params.expertPerRank, 8), UB_MOVE_NUM);
+                        CopyGMToGM<int32_t>(dst, src, static_cast<int32_t>(AlignedExpertCount(params)), UB_MOVE_NUM);
                     }
                 } else if constexpr (kRoutingIsQuant) {
                     if (routingPadding_ == BYTE_PER_BLK)
@@ -3251,7 +3254,7 @@ private:
         void LayoutRoutedBuffers(Params const& params, uint64_t& workspaceOffset)
         {
             ptrPermuteCounts = params.ptrWorkspace;
-            const int64_t alignedE = (static_cast<int64_t>(params.expertPerRank) * params.EP + 7) / 8 * 8;
+            const int64_t alignedE = AlignedExpertCount(params);
             workspaceOffset +=
                 static_cast<uint64_t>(SingleHistogram(params) ? params.permuteCountCoreNum : PERMUTE_MAX_CORES) *
                 static_cast<uint64_t>(alignedE) * sizeof(int32_t) *
@@ -3521,6 +3524,7 @@ private:
     Layout3D tokenPerExpertLayout;
     HcclShmem<false> shmem;
     int32_t paddedExpertNumAligned;
+    static constexpr int64_t ROW_INDEX_BYTES = sizeof(int32_t);
     static constexpr uint32_t routingPadding_ =
         BatchedDispatch && std::is_same_v<ElementB, int8_t> ? BYTE_PER_BLK : ALIGN_512;
 

@@ -124,6 +124,8 @@ constexpr int64_t EXPANDED_ROW_IDX_ALIGN = 256;
 // 接收侧轮表区每 (chunk, round) 段数：[cumsumMM_r | tokenPerExpert_r | preSumBeforeRank_r]
 constexpr uint64_t ROUND_TABLE_SEGMENT_COUNT = 3UL;
 constexpr uint64_t A3_BF16_RECV_METADATA_RESERVE_DIVISOR = 16UL;
+constexpr uint64_t A3_BF16_STANDARD_BUFFER_COUNT = 2UL;
+constexpr uint64_t A3_PER_TOKEN_SCALE_COUNT = 2UL; // GMM1 和 GMM2 各一份。
 constexpr uint64_t A3_QUANT_RECV_ROW_GROWTH_LIMIT_DIVISOR = 16UL;
 // A2 SumBeforeRank 双视图数：ForDispatch / ForCombine
 constexpr uint64_t SUM_BEFORE_RANK_VIEW_COUNT = 2UL;
@@ -155,6 +157,11 @@ constexpr int64_t DISPATCH_QUANT_MODE_PASSTHROUGH = 0;
 constexpr int64_t DISPATCH_QUANT_MODE_PER_TENSOR = 2;
 
 constexpr int64_t MOE_PERMUTE_CHUNK = Mc2Tiling::MEGA_MOE_PERMUTE_CHUNK;
+
+static constexpr uint64_t A3QuantRowBytes(uint64_t inputWidth, uint64_t outputWidth, uint64_t inputElementBytes)
+{
+    return inputWidth * inputElementBytes + outputWidth * sizeof(int16_t) + A3_PER_TOKEN_SCALE_COUNT * sizeof(float);
+}
 
 // Convert host descriptors to the scalar policy shared with the device kernels.
 static bool CanUseBatchedDispatch(const gert::TilingContext* context, const MegaMoeA2A3TilingData& info,
@@ -1807,8 +1814,10 @@ static ge::graphStatus MegaMoeA2A3CheckHcclBuffSize(const gert::TilingContext* c
             const uint64_t i = info.N / 2;
             if (MegaMoeConfig::CompactBf16Rows(h, i)) {
                 // 按原先两块 H 列接收缓冲的字节预算换算可容纳的行数。
+                const uint64_t standardCols = A3_BF16_STANDARD_BUFFER_COUNT * h;
+                const uint64_t compactCols = h + MegaMoeConfig::A3_BF16_INTERMEDIATE_FACTOR * i;
                 info.recvRoundBudget =
-                    std::min<uint64_t>(info.maxRecvTokenNum, info.recvRoundBudget * (2 * h) / (h + 3 * i));
+                    std::min<uint64_t>(info.maxRecvTokenNum, info.recvRoundBudget * standardCols / compactCols);
             }
         }
         const uint64_t routes = static_cast<uint64_t>(epWorldSize) * std::min<int64_t>(info.topK, expertPerRank);
@@ -1817,7 +1826,7 @@ static ge::graphStatus MegaMoeA2A3CheckHcclBuffSize(const gert::TilingContext* c
         if (isQuantRouting) {
             const uint64_t inputWidth = std::max<uint64_t>(info.K, info.N / 2);
             const uint64_t outputWidth = std::max<uint64_t>(info.N, info.K);
-            const uint64_t liveRowBytes = inputWidth + 2 * outputWidth + 2 * sizeof(float);
+            const uint64_t liveRowBytes = A3QuantRowBytes(inputWidth, outputWidth, sizeof(int8_t));
             const uint64_t extra = std::min(info.recvRoundBudget / A3_QUANT_RECV_ROW_GROWTH_LIMIT_DIVISOR,
                                             info.recvRoundBudget * inputWidth / liveRowBytes);
             info.recvRoundBudget = std::min<uint64_t>(info.maxRecvTokenNum, info.recvRoundBudget + extra);
@@ -2052,17 +2061,18 @@ static void SetA3WorkspaceSize(const MegaMoeA2A3TilingData& info, uint32_t n2, u
          SUM_BEFORE_RANK_ALIGN_INT32 * sizeof(int32_t)) +               // SumBeforeRank
         info.worldSize * sizeof(int32_t) * SUM_BEFORE_RANK_ALIGN_INT32; // sync
     if (info.isQuantRouting == 1U) {
-        megeMoeWorkspace += recvBudget * sizeof(float) * 2; // perTokenScale GMM1&2
+        megeMoeWorkspace += recvBudget * sizeof(float) * A3_PER_TOKEN_SCALE_COUNT;
     }
     if (info.useBatchedDispatch && info.isQuantRouting && !info.isW4A8) {
         // The quantized kernel stores one byte per input element at its live round capacity.
         const uint64_t input = std::max(info.K, k2);
         const uint64_t output = std::max(info.N, n2);
-        megeMoeWorkspace -= recvBudget * (2 * input + 2 * output + 2 * sizeof(float));
-        megeMoeWorkspace += info.recvRoundBudget * (input + 2 * output + 2 * sizeof(float));
+        megeMoeWorkspace -= recvBudget * A3QuantRowBytes(input, output, sizeof(int16_t));
+        megeMoeWorkspace += info.recvRoundBudget * A3QuantRowBytes(input, output, sizeof(int8_t));
     }
     if (info.useBatchedDispatch && !info.isQuantRouting && MegaMoeConfig::CompactBf16Rows(info.K, k2)) {
-        megeMoeWorkspace -= recvBudget * (info.K - 3 * k2) * sizeof(int16_t);
+        const uint32_t savedCols = info.K - MegaMoeConfig::A3_BF16_INTERMEDIATE_FACTOR * k2;
+        megeMoeWorkspace -= recvBudget * savedCols * sizeof(int16_t);
     }
     if (info.useBatchedDispatch && info.isW4A8) {
         // Two packed MSD halves occupy one byte per input element in total.
