@@ -86,14 +86,6 @@ __aicore__ inline void GmmSwigluAswt(GM_ADDR x, GM_ADDR weight, GM_ADDR weightSc
         epilogueArgs.gluBias = swigluParams_.gluBias;
         epilogueArgs.scaleAlg = swigluParams_.scaleAlg;
         epilogueArgs.dstTypeMax = swigluParams_.dstTypeMax;
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-        if constexpr (AscendC::IsSameType<CType, fp8_e4m3fn_t>::value) {
-            GroupedMatmulDequantSwigluQuant::ClearUnprocessedMxScaleRows(
-                groupList, yScale, mmTilingData_.M,
-                mmTilingData_.N / GroupedMatmulDequantSwigluQuant::SWIGLU_REDUCE_FACTOR, gmmSwigluQuantParams_.groupNum,
-                gmmSwigluQuantParams_.groupListType, swigluParams_.swigluMode);
-        }
-#endif
     }
     Params params = {// template shape, gmm shape can not get now
                      {1, 1, 1, 1},
@@ -102,8 +94,20 @@ __aicore__ inline void GmmSwigluAswt(GM_ADDR x, GM_ADDR weight, GM_ADDR weightSc
                      epilogueArgs,
                      // gmm tiling data
                      gmmParams};
-    QGmmKernel op;
-    op(params);
+    // Scope QGmmKernel so all AIC Fixpipe tiles (CrossCoreWaitFlag) and per-tile
+    // epilogue WaitFlag<MTE3_V>(0) writes have drained before tail zeroing.
+    {
+        QGmmKernel op;
+        op(params);
+    }
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+    if constexpr (EnableSwigluAttrs && AscendC::IsSameType<CType, fp8_e4m3fn_t>::value) {
+        GroupedMatmulDequantSwigluQuant::ClearUnprocessedMxScaleRows(
+            groupList, yScale, mmTilingData_.M, mmTilingData_.N / GroupedMatmulDequantSwigluQuant::SWIGLU_REDUCE_FACTOR,
+            gmmSwigluQuantParams_.groupNum, gmmSwigluQuantParams_.groupListType,
+            static_cast<uint32_t>(epilogueArgs.swigluMode));
+    }
+#endif
 }
 
 #endif

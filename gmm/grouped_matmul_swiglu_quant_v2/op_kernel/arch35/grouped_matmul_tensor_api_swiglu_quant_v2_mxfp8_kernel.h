@@ -121,13 +121,6 @@ __aicore__ inline void GmmTensorApiSwigluQuantMxFp8Kernel(GM_ADDR x, GM_ADDR wei
         epilogueParams.gluBias = swigluParams_.gluBias;
         epilogueParams.scaleAlg = swigluParams_.scaleAlg;
         epilogueParams.dstTypeMax = swigluParams_.dstTypeMax;
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
-        if constexpr (AscendC::IsSameType<CType, fp8_e4m3fn_t>::value) {
-            GroupedMatmulDequantSwigluQuant::ClearUnprocessedMxScaleRows(
-                groupList, yScale, gmmParams.m, gmmParams.n / GroupedMatmulDequantSwigluQuant::SWIGLU_REDUCE_FACTOR,
-                gmmParams.groupNum, gmmParams.groupListType, swigluParams_.swigluMode);
-        }
-#endif
     }
     Params params = {{gmmParams.m, gmmParams.n, gmmParams.k, static_cast<int64_t>(1)},
                      blockMmadAddressParams,
@@ -135,8 +128,19 @@ __aicore__ inline void GmmTensorApiSwigluQuantMxFp8Kernel(GM_ADDR x, GM_ADDR wei
                      groupListDataAddr,
                      gmmParams};
 
-    SwigluKernel op;
-    op(params);
+    // Scope SwigluKernel so ~BlockEpilogueSwigluMxQuant() drains WaitFlag<MTE3_V>(0)
+    // and all AIC Fixpipe tiles have synchronized via CrossCoreWaitFlag before tail zeroing.
+    {
+        SwigluKernel op;
+        op(params);
+    }
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+    if constexpr (EnableSwigluAttrs && AscendC::IsSameType<CType, fp8_e4m3fn_t>::value) {
+        GroupedMatmulDequantSwigluQuant::ClearUnprocessedMxScaleRows(
+            groupList, yScale, gmmParams.m, gmmParams.n / GroupedMatmulDequantSwigluQuant::SWIGLU_REDUCE_FACTOR,
+            gmmParams.groupNum, gmmParams.groupListType, epilogueParams.swigluMode);
+    }
+#endif
 }
 
 #endif // GROUPED_MATMUL_SWIGLU_QUANT_V2_MXQUANT_TENSOR_API_H

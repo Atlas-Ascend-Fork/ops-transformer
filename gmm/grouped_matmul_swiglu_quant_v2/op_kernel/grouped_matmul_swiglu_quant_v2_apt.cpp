@@ -85,6 +85,12 @@ constexpr bool isMxFp8Input =
     (AscendC::IsSameType<DTYPE_WEIGHT, fp8_e4m3fn_t>::value || AscendC::IsSameType<DTYPE_WEIGHT, fp8_e5m2_t>::value);
 #endif
 #endif
+struct SocStateOnlyGuard {
+    __aicore__ inline SocStateOnlyGuard()
+    {
+        AscendC::InitSocState();
+    }
+};
 #endif
 } // namespace
 
@@ -157,10 +163,17 @@ __global__ __aicore__ void grouped_matmul_swiglu_quant_v2(GM_ADDR x, GM_ADDR xSc
     AscendC::InitSocState();
     REGISTER_TILING_DEFAULT(GMMSwigluQuantBasicApiTilingDataParams);
 #else
-#if ORIG_DTYPE_X_SCALE == DT_FLOAT8_E8M0 && defined(FORMAT_WEIGHT) && FORMAT_WEIGHT == FORMAT_FRACTAL_NZ && \
-    (ORIG_DTYPE_X == DT_FLOAT4_E2M1 || ORIG_DTYPE_X == DT_FLOAT4_E1M2) && \
-    (ORIG_DTYPE_WEIGHT == DT_FLOAT4_E2M1 || ORIG_DTYPE_WEIGHT == DT_FLOAT4_E1M2)
-    AscendC::InitSocState();
+#if ORIG_DTYPE_X_SCALE == DT_FLOAT8_E8M0
+#if GMM_SWIGLU_QUANT_TENSOR_API_ENABLED
+    constexpr bool useStaticUbWithoutPipe =
+        (GMM_SWIGLU_QUANT_V3_WEIGHT_NZ_ENABLED && KERNEL_TYPE == GMM_SWIGLU_QUANT_TENSOR_LEVEL_KERNEL_TYPE) ||
+        (weightFormat == CubeFormat::NZ && isMxFp4Input) ||
+        (weightFormat != CubeFormat::NZ && KERNEL_TYPE == GMM_SWIGLU_QUANT_TENSOR_LEVEL_KERNEL_TYPE && isMxFp8Input);
+#else
+    constexpr bool useStaticUbWithoutPipe = (weightFormat == CubeFormat::NZ && isMxFp4Input);
+#endif
+    AscendC::Std::conditional_t<useStaticUbWithoutPipe, SocStateOnlyGuard, TPipe> pipeGuard;
+    (void)pipeGuard;
 #else
     TPipe tPipe;
 #endif
