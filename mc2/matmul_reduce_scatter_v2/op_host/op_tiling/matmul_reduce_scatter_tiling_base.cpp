@@ -265,7 +265,11 @@ ge::graphStatus MatmulReduceScatterTilingBase::AdjustHCCLLimit(Mc2Tiling::RCSTil
     tileMValue_ = Ops::Base::CeilDiv(args_.mValue, minSplitPart);
     if (useAicpuCapacityCorrection) {
         const uint64_t maxTileM = mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT / sizeOfSingleM;
-        OP_TILING_CHECK(maxTileM == 0, OP_LOGE(opName_, "communication row exceeds 256 MiB"), return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            maxTileM == 0,
+            REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                      (std::vector<const char*>{opName_, "communication row exceeds 256 MiB"})),
+            return ge::GRAPH_FAILED);
         // 均分后的行数向上取整，仍可能超过单片容量。
         tileMValue_ = std::min(tileMValue_, maxTileM);
     }
@@ -361,7 +365,10 @@ void MatmulReduceScatterTilingBase::SetRcsTilingData(Mc2Tiling::RCSTiling& rcsCf
 ge::graphStatus MatmulReduceScatterTilingBase::GetWorkspaceSize()
 {
     size_t* workspaces = context_->GetWorkspaceSizes(1);
-    OP_TILING_CHECK(workspaces == nullptr, OP_LOGE(opName_, "get workspace failed"), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(workspaces == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "get workspace failed"})),
+                    return ge::GRAPH_FAILED);
 
     // 如果是 A2A 路径，需要额外的 recvBuf (mmResultLen_)，否则只需要 senBuf
     workspaceSize_ = libApiWorkSpaceSize_ + mmResultLen_ + (isA2APath_ ? mmResultLen_ : 0);
@@ -419,7 +426,10 @@ ge::graphStatus MatmulReduceScatterTilingBase::DoLibApiTiling()
 ge::graphStatus MatmulReduceScatterTilingBase::GetPlatformInfo()
 {
     auto platformInfo = context_->GetPlatformInfo();
-    OP_TILING_CHECK(platformInfo == nullptr, OP_LOGE(opName_, "fail to get platform info"), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(platformInfo == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "fail to get platform info"})),
+                    return ge::GRAPH_FAILED);
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     socVersion_ = ascendcPlatform.GetSocVersion();
     npuArch_ = ascendcPlatform.GetCurNpuArch();
@@ -525,8 +535,8 @@ bool MatmulReduceScatterTilingBase::CheckAttrInfoValid(uint64_t kValue)
                         return false);
     }
     auto group = context_->GetAttrs()->GetAttrPointer<char>(0);
-    OP_TILING_CHECK(!mc2tiling::GetRankSize(opName_, group, rankSize_), OP_LOGE(opName_, "GetRankSize failed."),
-                    return false);
+    OP_TILING_CHECK(!mc2tiling::GetRankSize(opName_, group, rankSize_),
+                    OP_LOGE_WITHOUT_REPORT(opName_, "GetRankSize failed."), return false);
     OP_TILING_CHECK(
         SUPPORT_RANK_SIZE.find(rankSize_) == SUPPORT_RANK_SIZE.end(),
         OP_LOGE_FOR_INVALID_VALUE(opName_, "world_size", std::to_string(rankSize_).c_str(), "2, 4, 8, 16, 32 or 64"),
@@ -725,7 +735,9 @@ ge::graphStatus MatmulReduceScatterTilingBase::GetShapeAttrsInfo()
                     return ge::GRAPH_FAILED);
     SetReduceScatterTilingArgs();
     OP_TILING_CHECK((SetReduceScatterTilingArgsCommAlgo() != ge::GRAPH_SUCCESS),
-                    OP_LOGE(opName_, "fail to set comm algo"), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "fail to set comm algo"})),
+                    return ge::GRAPH_FAILED);
     // 为通信而进行调整搬运
     OP_TILING_CHECK(
         (args_.rankDim <= 0) || (args_.orgMValue % args_.rankDim != 0),

@@ -302,8 +302,8 @@ ge::graphStatus GMMAllReduceTiling::Init(const gert::TilingContext* context)
     maxK = 0;                       // init maxK
     mmDType = ge::DT_UNDEFINED;     // init mmDType
     weightDtype = ge::DT_UNDEFINED; // init weightDtype
-    OP_TILING_CHECK(InitForLoop(context, groupNum) != ge::GRAPH_SUCCESS, OP_LOGE(opName, "InitForLoop failed."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(InitForLoop(context, groupNum) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(opName, "InitForLoop failed."), return ge::GRAPH_FAILED);
     auto biasPtr = context->GetDynamicInputTensor(BIAS_INDEX, 0); // 0: 获取tensorList中第一个tensor
     isBias = biasPtr != nullptr && biasPtr->GetStorageShape().GetDimNum() != 0;
     tilingData.aicoreTiling.baseParams.set_mList(mList);
@@ -362,12 +362,16 @@ ge::graphStatus GMMAllReduceTiling::RunFusionKernelTiling(gert::TilingContext* c
     OP_TILING_CHECK(
         (CORE_NUM == 0 || AIV_NUM == 0 || PLATFORM_SIZE.ubSize == 0 || PLATFORM_SIZE.l1Size == 0 ||
          PLATFORM_SIZE.l0CSize == 0 || PLATFORM_SIZE.l0ASize == 0 || PLATFORM_SIZE.l0BSize == 0),
-        OP_LOGE(
-            opName,
-            "platform[%d] info is invalid, coreNum=%u, aivNum=%u, ubSize=%lu, l1Size=%lu, l0CSize=%lu, l0ASize=%lu, "
-            "l0BSize=%lu",
-            static_cast<int>(SOC_VERSION), CORE_NUM, AIV_NUM, PLATFORM_SIZE.ubSize, PLATFORM_SIZE.l1Size,
-            PLATFORM_SIZE.l0CSize, PLATFORM_SIZE.l0ASize, PLATFORM_SIZE.l0BSize),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName, CreateErrorMsg("platform[%d] info is invalid, coreNum=%u, aivNum=%u, ubSize=%lu, l1Size=%lu, "
+                                       "l0CSize=%lu, l0ASize=%lu, "
+                                       "l0BSize=%lu",
+                                       static_cast<int>(SOC_VERSION), CORE_NUM, AIV_NUM, PLATFORM_SIZE.ubSize,
+                                       PLATFORM_SIZE.l1Size, PLATFORM_SIZE.l0CSize, PLATFORM_SIZE.l0ASize,
+                                       PLATFORM_SIZE.l0BSize)
+                            .data()})),
         return ge::GRAPH_FAILED);
     bool rankSizeSupported = (rankSize_ == 1 || rankSize_ == 2 || rankSize_ == 4 || rankSize_ == 8);
     OP_TILING_CHECK(!rankSizeSupported,
@@ -379,12 +383,13 @@ ge::graphStatus GMMAllReduceTiling::RunFusionKernelTiling(gert::TilingContext* c
     SetFusionArguments(AIC_NUM);
     // aicore tiling
     OP_TILING_CHECK(DoAiCoreTiling(context) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(opName, "GMM_All_Reduce DoAiCoreTiling failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(opName, "GMM_All_Reduce DoAiCoreTiling failed."), return ge::GRAPH_FAILED);
 
     context->SetBlockDim(ascendcPlatform.CalcTschBlockDim(CORE_NUM, AIC_NUM, AIV_NUM));
     // aicpu tiling
     OP_TILING_CHECK(DoAllReduceTiling() != ge::GRAPH_SUCCESS,
-                    OP_LOGE(opName, "GMM_All_Reduce DoAllReduceTiling failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(opName, "GMM_All_Reduce DoAllReduceTiling failed."),
+                    return ge::GRAPH_FAILED);
 
     // set workspsces
     size_t* workspaces = context->GetWorkspaceSizes(1); // 1: fixed value
@@ -513,16 +518,19 @@ ge::graphStatus GMMAllReduceTiling::DoAiCoreTiling(const gert::TilingContext* co
     OP_LOGD(opName, "begin DoAiCoreTiling.");
 
     // GMMAllReduceBaseParams baseParams
-    OP_TILING_CHECK(SetBaseParams() != ge::GRAPH_SUCCESS, OP_LOGE(opName, "GMM_All_Reduce SetBaseParams failed."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        SetBaseParams() != ge::GRAPH_SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName, "GMM_All_Reduce SetBaseParams failed."})),
+        return ge::GRAPH_FAILED);
 
     // TCubeTiling mmTilingData
-    OP_TILING_CHECK(CalMMTiling(context) != ge::GRAPH_SUCCESS, OP_LOGE(opName, "GMM_All_Reduce CalMMTiling failed."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CalMMTiling(context) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(opName, "GMM_All_Reduce CalMMTiling failed."), return ge::GRAPH_FAILED);
 
     OP_TILING_CHECK(
         GMMAllReduceSetMMTiling(context, static_cast<matmul_tiling::DataType>(mmDType)) != ge::GRAPH_SUCCESS,
-        OP_LOGE(opName, "GMM_All_Reduce GMMAllReduceSetMMTiling failed."), return ge::GRAPH_FAILED);
+        OP_LOGE_WITHOUT_REPORT(opName, "GMM_All_Reduce GMMAllReduceSetMMTiling failed."), return ge::GRAPH_FAILED);
 
     tilingData.aicoreTiling.set_notifyOff(sizeof(KFCMsgBody)); // used in kernel function
     uint32_t debugMode = mc2tiling::Mc2TilingUtils::GetDebugMode();
@@ -618,8 +626,10 @@ ge::graphStatus GMMAllReduceTiling::GMMAllReduceSetMMTiling(const gert::TilingCo
     mm.SetShape(maxM, baseN_, maxK);
     mm.SetFixSplit(std::min(baseM_, maxM), baseN_);
     mm.SetBufferSpace(PLATFORM_SIZE.l1Size, PLATFORM_SIZE.l0CSize, ubSize_);
-    OP_TILING_CHECK(mm.GetTiling(tilingData.aicoreTiling.mmTilingData) == -1,
-                    OP_LOGE(context->GetNodeName(), "matmul getTiling failed."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        mm.GetTiling(tilingData.aicoreTiling.mmTilingData) == -1,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "tiling", "invalid", "matmul getTiling failed."),
+        return ge::GRAPH_FAILED);
     // 计算开启dublebuffer之后搬运至L1是所需的参数
     uint32_t mmStepKa = (BEST_L1_PARTB >> 1) / (baseM_ * baseK_ * mmDataTypeSize);
     uint32_t mmStepKb = (BEST_L1_PARTA >> 1) / (baseN_ * baseK_ * mmDataTypeSize);
@@ -657,7 +667,7 @@ static ge::graphStatus TilingGMMAllReduce(gert::TilingContext* context)
 {
     GMMAllReduceTiling tiling;
     OP_TILING_CHECK(tiling.Init(context) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(context->GetNodeName(), "GMM tiling init failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "GMM tiling init failed."), return ge::GRAPH_FAILED);
     return tiling.RunFusionKernelTiling(context);
 }
 

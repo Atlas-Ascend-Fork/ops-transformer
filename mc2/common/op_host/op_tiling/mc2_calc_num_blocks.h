@@ -36,7 +36,10 @@ inline uint64_t GetNumBlocks(const uint64_t aicNum, const uint64_t aivNum, const
         const std::string reason = "GetNumBlocks: aic=" + std::to_string(aicNum) + ", aiv=" + std::to_string(aivNum) +
                                    ", ratio=" + std::to_string(ratio) +
                                    "; no logical core can be formed from the platform core counts";
-        OP_LOGE(opName, "%s", reason.c_str());
+        OP_LOGE_WITHOUT_REPORT(opName, "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {opName, reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return 0;
     }
     return numBlocks;

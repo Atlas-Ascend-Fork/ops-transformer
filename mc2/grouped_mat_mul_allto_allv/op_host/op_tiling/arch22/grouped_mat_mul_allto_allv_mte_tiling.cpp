@@ -635,7 +635,12 @@ ge::graphStatus GroupedMatmulAllToAllvMteTiling::FillCommTiling(
     }
     const char* ascendHome = std::getenv("ASCEND_HOME_PATH");
     if (ascendHome == nullptr || ascendHome[0] == '\0') {
-        OP_LOGE(opName_, "FillCommTiling failed: required environment variable ASCEND_HOME_PATH is absent or empty");
+        OP_LOGE_WITHOUT_REPORT(
+            opName_, "FillCommTiling failed: required environment variable ASCEND_HOME_PATH is absent or empty");
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName_, "FillCommTiling failed: required environment variable ASCEND_HOME_PATH is absent or empty"}));
         return ge::GRAPH_FAILED;
     }
     outData.isA3 = static_cast<uint32_t>(isA3_);

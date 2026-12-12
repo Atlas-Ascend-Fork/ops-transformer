@@ -146,10 +146,19 @@ bool CheckCcuFullmesh1DTopoAndForceAlgo(const char* opName, NpuArch arch, const 
     Mc2Hcom::Mc2TopoInfo topoInfo;
     uint64_t topoFlags = Mc2Hcom::TOPO_FLAG_NONE;
     if (!Mc2Hcom::Mc2CommAlgoSelector::GetTopoFlags(group.c_str(), topoInfo, topoFlags)) {
-        OP_LOGE(opName,
-                "Failed to get group topology info for group=%s, cannot verify CCU topology constraints on "
-                "ascend960dt. Please check the group topology or use ai_cpu engine.",
-                group.c_str());
+        OP_LOGE_WITHOUT_REPORT(
+            opName,
+            "Failed to get group topology info for group=%s, cannot verify CCU topology constraints on "
+            "ascend960dt. Please check the group topology or use ai_cpu engine.",
+            group.c_str());
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName,
+                CreateErrorMsg("Failed to get group topology info for group=%s, cannot verify CCU topology "
+                               "constraints on ascend960dt. Please check the group topology or use ai_cpu engine.",
+                               group.c_str())
+                    .data()}));
         return false;
     }
     constexpr uint64_t CCU_WHITELIST_FLAGS =

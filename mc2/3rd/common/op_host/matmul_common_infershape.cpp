@@ -608,7 +608,7 @@ bool InferRangeBias(const char* op_name, std::vector<std::pair<int64_t, int64_t>
         }
         std::vector<std::pair<int64_t, int64_t>> new_shape_range_bias;
         OP_CHECK_IF(!InitializeRange(num_dim_out, tmp_shape_range_bias, new_shape_range_bias),
-                    OP_LOGE(op_name, "[InferShapeRange] InitializeRange bias failed."), return false);
+                    OP_LOGE_WITHOUT_REPORT(op_name, "[InferShapeRange] InitializeRange bias failed."), return false);
         // 按bias的batch轴校验并扩充，除去最后的2维，继承原有rt1.0逻辑
         for (size_t i = 0; i < num_dim_out - 2; ++i) {
             OP_CHECK_IF(
@@ -715,9 +715,9 @@ bool InferShapeRangeBatchMatMul::InitializeBroadcastRanges(std::vector<std::pair
     }
     // 扩充x1和x2到一样的维度，用1在前面补充
     OP_CHECK_IF(!InitializeRange(num_dim_out, src_shape_range_x1, new_shape_range_x1),
-                OP_LOGE(op_name, "[InferShapeRange] InitializeRange x1 failed."), return false);
+                OP_LOGE_WITHOUT_REPORT(op_name, "[InferShapeRange] InitializeRange x1 failed."), return false);
     OP_CHECK_IF(!InitializeRange(num_dim_out, src_shape_range_x2, new_shape_range_x2),
-                OP_LOGE(op_name, "[InferShapeRange] InitializeRange x2 failed."), return false);
+                OP_LOGE_WITHOUT_REPORT(op_name, "[InferShapeRange] InitializeRange x2 failed."), return false);
     for (size_t i = 0; i < num_dim_out; ++i) {
         new_shape_range_out.emplace_back(NORMALIZE_FULL_RANGE);
     }
@@ -801,10 +801,12 @@ ge::graphStatus InferShapeRangeForBatchMatMul(gert::InferShapeRangeContext* cont
 {
     InferShapeRangeBatchMatMul batchMatMulInferRange(context, attr_adj_idx, input_bias_index);
     auto op_name = context->GetNodeName();
-    OP_CHECK_IF(!batchMatMulInferRange.Init(), OP_LOGE(op_name, "[InferShapeRange] Failed to init shape range"),
+    OP_CHECK_IF(!batchMatMulInferRange.Init(),
+                OP_LOGE_WITHOUT_REPORT(op_name, "[InferShapeRange] Failed to init shape range"),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(!batchMatMulInferRange.InferShapeRange(),
-                OP_LOGE(op_name, "[InferShapeRange] Failed to infer output shape range"), return ge::GRAPH_FAILED);
+                OP_LOGE_WITHOUT_REPORT(op_name, "[InferShapeRange] Failed to infer output shape range"),
+                return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 } // namespace Transformer

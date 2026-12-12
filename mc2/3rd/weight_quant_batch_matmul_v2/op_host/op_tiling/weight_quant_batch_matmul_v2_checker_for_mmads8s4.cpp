@@ -183,12 +183,24 @@ bool Mc2WeightQuantBatchMatmulV2Checker4MmadS8S4::CheckShape()
                                               "The shape of antiquant must be valid."),
         return false);
     // check quant scale, quant offset
-    OP_TILING_CHECK(quantScaleShape != nullptr, OP_LOGE_WITH_INVALID_INPUT(inputParams_.opName, "quant scale"),
+    OP_TILING_CHECK(quantScaleShape != nullptr,
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        inputParams_.opName, "quant_scale",
+                        "The C8 per-channel quant mode is not supported on the current platform, so quant_scale "
+                        "must be empty."),
                     return false);
-    OP_TILING_CHECK(quantOffsetShape != nullptr, OP_LOGE_WITH_INVALID_INPUT(inputParams_.opName, "quant offset"),
+    OP_TILING_CHECK(quantOffsetShape != nullptr,
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        inputParams_.opName, "quant_offset",
+                        "The C8 per-channel quant mode is not supported on the current platform, so quant_offset "
+                        "must be empty."),
                     return false);
     // check bias
-    OP_TILING_CHECK(biasShape != nullptr, OP_LOGE_WITH_INVALID_INPUT(inputParams_.opName, "bias"), return false);
+    OP_TILING_CHECK(
+        biasShape != nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            inputParams_.opName, "bias", "The mmadS8S4 tiling path does not support bias, so bias must be empty."),
+        return false);
     // check dim value
     OP_TILING_CHECK(inputParams_.kSize > MAX_SHAPE_DIM || inputParams_.nSize > MAX_SHAPE_DIM,
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
@@ -315,7 +327,10 @@ bool Mc2WeightQuantBatchMatmulV2Checker4MmadS8S4::CheckAntiQuantShape(const gert
     }
 
     OP_TILING_CHECK(antiQuantOffsetShape != nullptr,
-                    OP_LOGE_WITH_INVALID_INPUT(inputParams_.opName, "antiquant offset"), return false);
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        inputParams_.opName, "antiquant_offset",
+                        "The per-tensor antiquant mode does not support antiquant_offset, so it must be empty."),
+                    return false);
     return true;
 }
 

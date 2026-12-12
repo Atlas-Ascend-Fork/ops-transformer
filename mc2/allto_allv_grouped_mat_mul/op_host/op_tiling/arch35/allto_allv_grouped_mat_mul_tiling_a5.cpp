@@ -32,7 +32,9 @@ bool AlltoAllvGmmTilingA5::NeedToCheckCounts() const
 ge::graphStatus AlltoAllvGmmTilingFuncA5::AlltoAllvGmmOpTilingFunc(gert::TilingContext* context)
 {
     AlltoAllvGmmTilingA5 tiling(context);
-    OP_TILING_CHECK(tiling.Init(context) != ge::GRAPH_SUCCESS, OP_LOGE(A_INNER_DEBUG, "GMM tiling init failed."),
+    OP_TILING_CHECK(tiling.Init(context) != ge::GRAPH_SUCCESS,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{A_INNER_DEBUG, "GMM tiling init failed."})),
                     return ge::GRAPH_FAILED);
     return tiling.RunFusionKernelTiling(context);
 }

@@ -51,7 +51,8 @@ LegacyCommonMgr::~LegacyCommonMgr()
         int ret = dlclose(handle_);
         if (ret != 0) {
             const char* err = dlerror();
-            OP_LOGE("LegacyCommonMgr", "Fail to dlclose handle, reason: %s.", err ? err : "unknown error");
+            OP_LOGE_WITHOUT_REPORT("LegacyCommonMgr", "Fail to dlclose handle, reason: %s.",
+                                   err ? err : "unknown error");
         }
         handle_ = nullptr;
     }

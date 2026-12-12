@@ -210,7 +210,10 @@ ge::graphStatus CheckUrmaWinLayout(gert::TilingContext* context, AttentionToFfnV
                                   std::to_string(tilingData->attentionToFfnV2Info.aivNum).c_str(), "greater than zero"),
         return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckUrmaWinSlotCapacity(context, tilingData, tilingKeyQuantMode, outDtype) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(context->GetNodeName(), "URMA win slot capacity check failed"), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{context->GetNodeName(), "URMA win slot capacity check failed"})),
+                    return ge::GRAPH_FAILED);
 
     const auto& info = tilingData->attentionToFfnV2Info;
     const size_t expertNumPerToken =
@@ -399,7 +402,9 @@ ge::graphStatus TilingNewQuantMode(gert::TilingContext* context, uint32_t quantM
                         "Element 3 of ffn_token_data_shape must be equal to K + sharedExpertNum"),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(static_cast<int64_t>(ffnInfoShape[2]) != 2 + static_cast<int64_t>(info.BS) * kAndShared,
-                    OP_LOGE(nodeName, "ffn_token_info_table_shape[2] is inconsistent with inputs"),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        nodeName, "ffn_token_info_table_shape", std::to_string(ffnInfoShape[2]).c_str(),
+                        "Element 2 of ffn_token_info_table_shape must be equal to 2 + BS * (K + sharedExpertNum)"),
                     return ge::GRAPH_FAILED);
 
     uint32_t tilingKeyQuantMode = quantMode;
@@ -413,11 +418,17 @@ ge::graphStatus TilingNewQuantMode(gert::TilingContext* context, uint32_t quantM
                     return ge::GRAPH_FAILED);
 
     OP_TILING_CHECK(context->SetScheduleMode(BATCH_MODE_SCHEDULE) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "failed to enable batch schedule mode"), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "batchScheduleMode", "invalid",
+                                                          "failed to enable batch schedule mode"),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckUrmaWinLayout(context, tilingData, tilingKeyQuantMode, outDtype) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "failed to check URMA win layout"), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "failed to check URMA win layout"})),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckUrmaUbCapacity(context, tilingData, tilingKeyQuantMode, outDtype) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "failed to check URMA UB capacity"), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "failed to check URMA UB capacity"})),
+                    return ge::GRAPH_FAILED);
     ExtendWorkspaceForRankTables(context, tilingData);
     return SetV2TilingKey(context, tilingKeyQuantMode, outDtype, info.isScales, info.syncFlag == 1U, info.isActiveMask);
 }
@@ -430,7 +441,9 @@ ge::graphStatus AttentionToFfnV2TilingFunc(gert::TilingContext* context)
     OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "attrs"),
                     return ge::GRAPH_FAILED);
     auto quantModePtr = attrs->GetAttrPointer<int64_t>(ATTR_QUANT_MODE_INDEX);
-    OP_TILING_CHECK(quantModePtr == nullptr, OP_LOGE(context->GetNodeName(), "quant_mode is null"),
+    OP_TILING_CHECK(quantModePtr == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{context->GetNodeName(), "quant_mode is null"})),
                     return ge::GRAPH_FAILED);
     uint32_t quantMode = static_cast<uint32_t>(*quantModePtr);
 
@@ -458,13 +471,21 @@ ge::graphStatus AttentionToFfnV2TilingFunc(gert::TilingContext* context)
                     return ge::GRAPH_FAILED);
     auto& info = tilingData->attentionToFfnV2Info;
     OP_TILING_CHECK(context->SetScheduleMode(BATCH_MODE_SCHEDULE) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(context->GetNodeName(), "failed to enable batch schedule mode"), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "batchScheduleMode", "invalid",
+                                                          "failed to enable batch schedule mode"),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         CheckUrmaWinLayout(context, tilingData, info.quantMode, ATTN_FFN_TILINGKEY_OUT_INT8) != ge::GRAPH_SUCCESS,
-        OP_LOGE(context->GetNodeName(), "failed to check URMA win layout"), return ge::GRAPH_FAILED);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context->GetNodeName(), "failed to check URMA win layout"})),
+        return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         CheckUrmaUbCapacity(context, tilingData, info.quantMode, ATTN_FFN_TILINGKEY_OUT_INT8) != ge::GRAPH_SUCCESS,
-        OP_LOGE(context->GetNodeName(), "failed to check URMA UB capacity"), return ge::GRAPH_FAILED);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context->GetNodeName(), "failed to check URMA UB capacity"})),
+        return ge::GRAPH_FAILED);
     ExtendWorkspaceForRankTables(context, tilingData);
     return SetV2TilingKey(context, info.quantMode, ATTN_FFN_TILINGKEY_OUT_INT8, info.isScales, info.syncFlag == 1U,
                           info.isActiveMask);

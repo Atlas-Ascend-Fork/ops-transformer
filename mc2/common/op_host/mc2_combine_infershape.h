@@ -31,7 +31,10 @@ inline ge::graphStatus InferCombineOutputShape(gert::InferShapeContext* context,
     if (xShape == nullptr) {
         const std::string reason =
             "InferCombineOutputShape: output x shape holder is absent at index " + std::to_string(outputIndex);
-        OP_LOGE(context->GetNodeName(), "%s", reason.c_str());
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {context->GetNodeName(), reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
 

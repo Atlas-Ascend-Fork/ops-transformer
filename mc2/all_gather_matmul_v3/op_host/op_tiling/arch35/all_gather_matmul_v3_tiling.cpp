@@ -351,7 +351,7 @@ static ge::graphStatus CheckInputShape(const gert::TilingContext* context, Shape
     // rank_size: 直接读取外界传入的 attr
     int64_t rankSize = 0;
     OP_TILING_CHECK(ResolveRankSize(context, rankSize) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "resolve rank_size failed"), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "resolve rank_size failed"), return ge::GRAPH_FAILED);
 
     shapeInfo.mPerRank = mPerRank;
     shapeInfo.k = kX1;
@@ -468,7 +468,9 @@ static ge::graphStatus CheckTensor(const gert::TilingContext* context, ShapeInfo
     const char* nodeName = context->GetNodeName();
 
     OP_TILING_CHECK(CheckTensorPtrNullptr(context) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "check tensor nullptr failed"), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "check tensor nullptr failed"})),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         CheckTensorDataType(context) != ge::GRAPH_SUCCESS,
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(nodeName, "input tensors and output tensors",
@@ -498,7 +500,7 @@ static ge::graphStatus CheckRankSizeAttr(const gert::TilingContext* context)
     // rank_size: 仅校验外界传入的 attr，不做 group 反查
     int64_t rankSize = 0;
     OP_TILING_CHECK(ResolveRankSize(context, rankSize) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "resolve rank_size failed"), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "resolve rank_size failed"), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(rankSize != 2 && rankSize != 4 && rankSize != 8 && rankSize != 16,
                     OP_LOGE_FOR_INVALID_VALUE(nodeName, "rank_size", std::to_string(rankSize).c_str(), "2/4/8/16"),
                     return ge::GRAPH_FAILED);
@@ -694,16 +696,16 @@ static ge::graphStatus CheckAttrs(const gert::TilingContext* context, const Shap
     auto attrs = context->GetAttrs();
     OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "attrs"), return ge::GRAPH_FAILED);
 
-    OP_TILING_CHECK(CheckRankSizeAttr(context) != ge::GRAPH_SUCCESS, OP_LOGE(nodeName, "check rank_size attr failed"),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckIsTransBAttr(context) != ge::GRAPH_SUCCESS, OP_LOGE(nodeName, "check is_trans_b attr failed"),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckCommModeAttr(context) != ge::GRAPH_SUCCESS, OP_LOGE(nodeName, "check comm_mode attr failed"),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckGroupSizeAttr(context) != ge::GRAPH_SUCCESS, OP_LOGE(nodeName, "check group_size attr failed"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckRankSizeAttr(context) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "check rank_size attr failed"), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckIsTransBAttr(context) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "check is_trans_b attr failed"), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckCommModeAttr(context) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "check comm_mode attr failed"), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckGroupSizeAttr(context) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "check group_size attr failed"), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckHcclBufferSizeAttr(context, shapeInfo) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "check hccl_buffer_size attr failed"), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "check hccl_buffer_size attr failed"), return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -719,8 +721,12 @@ static ge::graphStatus SetTilingData(gert::TilingContext* context, const ShapeIn
     OP_TILING_CHECK(rawTilingData == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "rawTilingData"),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(rawTilingData->GetCapacity() < sizeof(AllGatherMxMatmulUrmaTilingData),
-                    OP_LOGE(nodeName, "rawTilingData capacity %zu < %zu", rawTilingData->GetCapacity(),
-                            sizeof(AllGatherMxMatmulUrmaTilingData)),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            nodeName, CreateErrorMsg("rawTilingData capacity %zu < %zu", rawTilingData->GetCapacity(),
+                                                     sizeof(AllGatherMxMatmulUrmaTilingData))
+                                          .data()})),
                     return ge::GRAPH_FAILED);
 
     memset_s(rawTilingData->GetData(), rawTilingData->GetCapacity(), 0,
@@ -940,8 +946,11 @@ static ge::graphStatus SetWorkSpace(gert::TilingContext* context)
     workspaceSize += Utils::STATE_DUMP_TOTAL_SIZE;
 #endif
     size_t* workSpaces = context->GetWorkspaceSizes(1);
-    OP_TILING_CHECK(workSpaces == nullptr, OP_LOGE(context->GetNodeName(), "workSpaces is nullptr"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        workSpaces == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{context->GetNodeName(), "workSpaces is nullptr"})),
+        return ge::GRAPH_FAILED);
     workSpaces[0] = workspaceSize;
     OP_LOGD(context->GetNodeName(), "workspace size is %lu", workspaceSize);
     return ge::GRAPH_SUCCESS;
@@ -952,8 +961,11 @@ static ge::graphStatus SetWorkSpace(gert::TilingContext* context)
  */
 static ge::graphStatus AllGatherMatmulV3TilingFunc(gert::TilingContext* context)
 {
-    OP_TILING_CHECK(context == nullptr, OP_LOGE("AllGatherMatmulV3", "failed to get tiling context"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        context == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{"AllGatherMatmulV3", "failed to get tiling context"})),
+        return ge::GRAPH_FAILED);
     const char* nodeName = context->GetNodeName();
     OP_TILING_CHECK(nodeName == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "nodeName"), return ge::GRAPH_FAILED);
 
@@ -962,22 +974,22 @@ static ge::graphStatus AllGatherMatmulV3TilingFunc(gert::TilingContext* context)
     // 1. tensor check (ptr + dtype + format + shape)
     ShapeInfo shapeInfo;
     OP_TILING_CHECK(CheckTensor(context, shapeInfo) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "check input/output failed"), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "check input/output failed"), return ge::GRAPH_FAILED);
 
     // 2. attr check
-    OP_TILING_CHECK(CheckAttrs(context, shapeInfo) != ge::GRAPH_SUCCESS, OP_LOGE(nodeName, "check attrs failed"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckAttrs(context, shapeInfo) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "check attrs failed"), return ge::GRAPH_FAILED);
 
     // 3. set tiling data
-    OP_TILING_CHECK(SetTilingData(context, shapeInfo) != ge::GRAPH_SUCCESS, OP_LOGE(nodeName, "set tiling data failed"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(SetTilingData(context, shapeInfo) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "set tiling data failed"), return ge::GRAPH_FAILED);
 
     // 4. set tiling key
     SetTilingKey(context);
 
     // 5. set workspace
-    OP_TILING_CHECK(SetWorkSpace(context) != ge::GRAPH_SUCCESS, OP_LOGE(nodeName, "set workspace failed"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(SetWorkSpace(context) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "set workspace failed"), return ge::GRAPH_FAILED);
 
     OP_LOGI(nodeName, "AllGatherMatmulV3 tiling end");
     return ge::GRAPH_SUCCESS;

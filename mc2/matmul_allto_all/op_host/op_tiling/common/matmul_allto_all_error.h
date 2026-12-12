@@ -18,7 +18,9 @@
 namespace MC2Tiling {
 inline void ReportMatmulAlltoAllTilingFailure(const char* opName, const std::string& reason)
 {
-    OP_LOGE(opName, "%s", reason.c_str());
+    OP_LOGE_WITHOUT_REPORT(opName, "%s", reason.c_str());
+    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                              (std::vector<const char*>{opName, reason.c_str()}));
 }
 
 template <typename Config, typename Init, typename Cc>
@@ -26,7 +28,11 @@ ge::graphStatus GetMatmulAlltoAllHcclTiling(Config& config, Init& init, Cc& cc, 
 {
     const char* ascendHome = std::getenv("ASCEND_HOME_PATH");
     if (ascendHome == nullptr || ascendHome[0] == '\0') {
-        OP_LOGE(opName, "Cannot initialize communication tiling: ASCEND_HOME_PATH is absent or empty");
+        OP_LOGE_WITHOUT_REPORT(opName, "Cannot initialize communication tiling: ASCEND_HOME_PATH is absent or empty");
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName,
+                                      "Cannot initialize communication tiling: ASCEND_HOME_PATH is absent or empty"}));
         return ge::GRAPH_FAILED;
     }
     const auto initRet = config.GetTiling(init);
@@ -40,6 +46,10 @@ ge::graphStatus GetMatmulAlltoAllHcclTiling(Config& config, Init& init, Cc& cc, 
     const auto ccRet = config.GetTiling(cc);
     if (ccRet != 0) {
         OP_LOGE_WITHOUT_REPORT(opName, "Validated communication tiling configuration failed, rc=%u", ccRet);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName, ("Validated communication tiling configuration failed, rc=" + std::to_string(ccRet)).c_str()}));
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;

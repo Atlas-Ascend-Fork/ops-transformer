@@ -27,7 +27,10 @@ void ReportInferTypeMetadata(const char* opName, const char* detail)
 {
     const std::string reason =
         std::string(detail) + "; actual=null, expected=materialized inference metadata. Rebuild the inference context";
-    OP_LOGE(opName, "%s: %s", opName, reason.c_str());
+    OP_LOGE_WITHOUT_REPORT(opName, "%s: %s", opName, reason.c_str());
+    REPORT_PREDEFINED_ERR_MSG(
+        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+        (std::vector<const char*>{opName, CreateErrorMsg("%s: %s", opName, reason.c_str()).data()}));
 }
 
 void ReportDispatchInferMetadata(const char* opName, const char* stage, const char* detail)
@@ -35,7 +38,9 @@ void ReportDispatchInferMetadata(const char* opName, const char* stage, const ch
     const char* name = opName == nullptr ? "MoeDistributeDispatch" : opName;
     const std::string reason =
         std::string(stage) + ": " + detail + "; rebuild the inference context with the required metadata";
-    OP_LOGE(name, "%s: %s", name, reason.c_str());
+    OP_LOGE_WITHOUT_REPORT(name, "%s: %s", name, reason.c_str());
+    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                              (std::vector<const char*>{name, CreateErrorMsg("%s: %s", name, reason.c_str()).data()}));
 }
 } // namespace
 

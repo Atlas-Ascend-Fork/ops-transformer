@@ -745,7 +745,7 @@ static ge::graphStatus CheckInputTensor(const gert::TilingContext* context, cons
     ge::DataType xDtype = context->GetInputDesc(X_INDEX)->GetDataType();
     bool isXFp8 = ((xDtype == ge::DT_FLOAT8_E5M2) || (xDtype == ge::DT_FLOAT8_E4M3FN));
     OP_TILING_CHECK(!CheckInputTensorScales(context, nodeName, info, isXFp8),
-                    OP_LOGE(nodeName, "Check scales input failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Check scales input failed."), return ge::GRAPH_FAILED);
 
     uint32_t xDtypeSize = isXFp8 ? FP8_DTYPE_SIZE : MAX_OUT_DTYPE_SIZE;
     uint32_t tokenSize = info.cfg.hidden * xDtypeSize;
@@ -792,7 +792,10 @@ static ge::graphStatus CheckCommAttr(const gert::TilingContext* context, const c
                                      uint32_t& commAlg)
 {
     auto attrs = context->GetAttrs();
-    OP_TILING_CHECK(attrs == nullptr, OP_LOGE(nodeName, "attrs is nullptr."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(attrs == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "attrs is nullptr."})),
+                    return ge::GRAPH_FAILED);
 
     auto epWorldSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_EP_WORLD_SIZE_INDEX);
     auto epRankIdPtr = attrs->GetAttrPointer<int64_t>(ATTR_EP_RANK_ID_INDEX);
@@ -800,13 +803,25 @@ static ge::graphStatus CheckCommAttr(const gert::TilingContext* context, const c
     auto requestedNetworkModePtr = attrs->GetAttrPointer<int64_t>(ATTR_TOPO_TYPE_INDEX);
     auto rankNumPerServerPtr = attrs->GetAttrPointer<int64_t>(ATTR_RANK_NUM_PER_SERVER_INDEX);
     auto commAlgPtr = attrs->GetAttrPointer<char>(ATTR_COMM_ALG_INDEX);
-    OP_TILING_CHECK(epWorldSizePtr == nullptr, OP_LOGE(nodeName, "epWorldSizePtr is null."), return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(epRankIdPtr == nullptr, OP_LOGE(nodeName, "epRankIdPtr is null."), return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(cclBufferSizePtr == nullptr, OP_LOGE(nodeName, "cclBufferSizePtr is null."),
+    OP_TILING_CHECK(epWorldSizePtr == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "epWorldSizePtr is null."})),
                     return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(requestedNetworkModePtr == nullptr, OP_LOGE(nodeName, "requestedNetworkModePtr is null."),
+    OP_TILING_CHECK(epRankIdPtr == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "epRankIdPtr is null."})),
                     return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(rankNumPerServerPtr == nullptr, OP_LOGE(nodeName, "rankNumPerServerPtr is null."),
+    OP_TILING_CHECK(cclBufferSizePtr == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "cclBufferSizePtr is null."})),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(requestedNetworkModePtr == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "requestedNetworkModePtr is null."})),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(rankNumPerServerPtr == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "rankNumPerServerPtr is null."})),
                     return ge::GRAPH_FAILED);
     int64_t epWorldSize = *epWorldSizePtr;
     int64_t requestedNetworkMode = *requestedNetworkModePtr;
@@ -861,19 +876,35 @@ static ge::graphStatus CheckComputeAttr(const gert::TilingContext* context, cons
                                         MoeEpDispatchInfo& info)
 {
     auto attrs = context->GetAttrs();
-    OP_TILING_CHECK(attrs == nullptr, OP_LOGE(nodeName, "attrs is nullptr."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(attrs == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "attrs is nullptr."})),
+                    return ge::GRAPH_FAILED);
     auto numExpertsPtr = attrs->GetAttrPointer<int64_t>(ATTR_NUM_EXPERTS_INDEX);
     auto nmtPtr = attrs->GetAttrPointer<int64_t>(ATTR_NUM_MAX_TPR_INDEX);
     auto expertAlignmentPtr = attrs->GetAttrPointer<int64_t>(ATTR_EXPERT_ALIGNMENT_INDEX);
     auto hpCounterAddrPtr = attrs->GetAttrPointer<int64_t>(ATTR_HOST_PINNED_COUNTER_ADDR_INDEX);
     auto doCpuSyncPtr = attrs->GetAttrPointer<bool>(ATTR_DO_CPU_SYNC_INDEX);
-    OP_TILING_CHECK(numExpertsPtr == nullptr, OP_LOGE(nodeName, "numExpertsPtr is null."), return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(nmtPtr == nullptr, OP_LOGE(nodeName, "numMaxTokensPerRankPtr is null."), return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(expertAlignmentPtr == nullptr, OP_LOGE(nodeName, "expertAlignmentPtr is null."),
+    OP_TILING_CHECK(numExpertsPtr == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "numExpertsPtr is null."})),
                     return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(hpCounterAddrPtr == nullptr, OP_LOGE(nodeName, "hpCounterAddrPtr is null."),
+    OP_TILING_CHECK(nmtPtr == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "numMaxTokensPerRankPtr is null."})),
                     return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(doCpuSyncPtr == nullptr, OP_LOGE(nodeName, "doCpuSyncPtr is null."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(expertAlignmentPtr == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "expertAlignmentPtr is null."})),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(hpCounterAddrPtr == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "hpCounterAddrPtr is null."})),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(doCpuSyncPtr == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "doCpuSyncPtr is null."})),
+                    return ge::GRAPH_FAILED);
 
     int64_t epWorldSize = static_cast<int64_t>(info.cfg.epWorldSize);
     OP_TILING_CHECK(
@@ -913,9 +944,9 @@ static ge::graphStatus CheckAttrParams(const gert::TilingContext* context, const
                                        MoeEpDispatchInfo& info, uint32_t& commAlg)
 {
     OP_TILING_CHECK(CheckCommAttr(context, nodeName, info, commAlg) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Check comm attr failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Check comm attr failed."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckComputeAttr(context, nodeName, info) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Check compute attr failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Check compute attr failed."), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -968,8 +999,12 @@ static ge::graphStatus SetMetaBatch(MoeEpDispatchInfo& info, const char* nodeNam
 
     uint64_t minMetaQueueBytes = static_cast<uint64_t>(META_BUFFER_NUM) * info.metaSlotBytes;
     OP_TILING_CHECK(fixedUbBytes + minMetaQueueBytes > totalUbSize,
-                    OP_LOGE(nodeName, "Insufficient UB: fixed=%lu, one-batch queue=%lu, available=%lu.", fixedUbBytes,
-                            minMetaQueueBytes, totalUbSize),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            nodeName, CreateErrorMsg("Insufficient UB: fixed=%lu, one-batch queue=%lu, available=%lu.",
+                                                     fixedUbBytes, minMetaQueueBytes, totalUbSize)
+                                          .data()})),
                     return ge::GRAPH_FAILED);
 
     uint64_t availableUbBytes = totalUbSize - fixedUbBytes;
@@ -1078,7 +1113,9 @@ static ge::graphStatus BuildAndCheckWindowLayout(const gert::TilingContext* cont
 {
     auto attrs = context->GetAttrs();
     auto cclBufferSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_CCL_BUFFER_SIZE_INDEX);
-    OP_TILING_CHECK(cclBufferSizePtr == nullptr, OP_LOGE(nodeName, "cclBufferSizePtr is null."),
+    OP_TILING_CHECK(cclBufferSizePtr == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "cclBufferSizePtr is null."})),
                     return ge::GRAPH_FAILED);
     const uint64_t maxWindowSize = static_cast<uint64_t>(*cclBufferSizePtr);
     uint32_t aivNum = info.aivNum;
@@ -1093,17 +1130,25 @@ static ge::graphStatus BuildAndCheckWindowLayout(const gert::TilingContext* cont
                                             commAlg};
     MoeEpWindowLayout layout{};
     OP_TILING_CHECK(CalcMoeEpWindowLayout(params, layout) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Calculate Moe EP window layout failed."), return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckMoeEpWindowCapacity(layout.requiredBytes, maxWindowSize, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Check Moe EP window capacity failed."), return ge::GRAPH_FAILED);
-    //  kernel 按 perSlotBytes 步长写接收区、按 align512(metaSlotBytes) 步长写 stash 区, 均不得超过窗口预留, 避免踩踏
-    OP_TILING_CHECK(static_cast<uint64_t>(info.perSlotBytes) > layout.dispatchReservedPerSlotBytes,
-                    OP_LOGE(nodeName, "perSlotBytes %u exceeds window reserved slot bytes %lu.", info.perSlotBytes,
-                            layout.dispatchReservedPerSlotBytes),
+                    OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(nodeName, "moeEpWindow", "invalid",
+                                                           "Calculate Moe EP window layout failed."),
                     return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckMoeEpWindowCapacity(layout.requiredBytes, maxWindowSize, nodeName) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Check Moe EP window capacity failed."), return ge::GRAPH_FAILED);
+    //  kernel 按 perSlotBytes 步长写接收区、按 align512(metaSlotBytes) 步长写 stash 区, 均不得超过窗口预留, 避免踩踏
+    OP_TILING_CHECK(
+        static_cast<uint64_t>(info.perSlotBytes) > layout.dispatchReservedPerSlotBytes,
+        OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(nodeName, "perSlotBytes", "invalid",
+                                               CreateErrorMsg("perSlotBytes %u exceeds window reserved slot bytes %lu.",
+                                                              info.perSlotBytes, layout.dispatchReservedPerSlotBytes)
+                                                   .data()),
+        return ge::GRAPH_FAILED);
     OP_TILING_CHECK(AlignUpWin(info.metaSlotBytes) > layout.dispatchMetaPerSlotBytes,
-                    OP_LOGE(nodeName, "metaSlotBytes %u exceeds window stash reserved bytes %lu.", info.metaSlotBytes,
-                            layout.dispatchMetaPerSlotBytes),
+                    OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(
+                        nodeName, "metaSlotBytes", "invalid",
+                        CreateErrorMsg("metaSlotBytes %u exceeds window stash reserved bytes %lu.", info.metaSlotBytes,
+                                       layout.dispatchMetaPerSlotBytes)
+                            .data()),
                     return ge::GRAPH_FAILED);
 
     info.dumpMetadata = BuildMoeEpDumpMetadata(params, layout, aivNum);
@@ -1125,7 +1170,10 @@ static ge::graphStatus SetWorkSpace(gert::TilingContext* context, MoeEpDispatchI
                                     const uint32_t commAlg)
 {
     size_t* workSpaces = context->GetWorkspaceSizes(1);
-    OP_TILING_CHECK(workSpaces == nullptr, OP_LOGE(nodeName, "workSpaces is nullptr."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(workSpaces == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "workSpaces is nullptr."})),
+                    return ge::GRAPH_FAILED);
     if (info.networkMode == NETWORK_DIRECT && commAlg == Mc2Tiling::MOE_EP_COMM_ALG_SHARED_JETTY) {
         workSpaces[0] = BuildClosOnlyDispatchWorkspaceLayout(info);
     } else {
@@ -1169,15 +1217,27 @@ static ge::graphStatus SetPlatformAndNetworkInfo(gert::TilingContext* context, M
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
     if (commAlg == Mc2Tiling::MOE_EP_COMM_ALG_SHARED_JETTY) {
         OP_TILING_CHECK(info.networkMode != NETWORK_DIRECT,
-                        OP_LOGE(nodeName, "Internal error: clos_only dispatch only supports direct topology."),
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{
+                                nodeName, "Internal error: clos_only dispatch only supports direct topology."})),
                         return ge::GRAPH_FAILED);
     }
-    OP_TILING_CHECK(aivNum == 0U, OP_LOGE(nodeName, "Platform reports aiv_num=0."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(aivNum == 0U,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "aivNum", "invalid", "Platform reports aiv_num=0."),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         aivNum > MOE_EP_PER_CORE_DIAG_SLOT_COUNT,
-        OP_LOGE(nodeName, "aiv_num=%u exceeds diagnostic slot capacity %lu.", aivNum, MOE_EP_PER_CORE_DIAG_SLOT_COUNT),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{nodeName, CreateErrorMsg("aiv_num=%u exceeds diagnostic slot capacity %lu.",
+                                                               aivNum, MOE_EP_PER_CORE_DIAG_SLOT_COUNT)
+                                                    .data()})),
         return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(ubSize == 0UL, OP_LOGE(nodeName, "Platform reports ub_size=0."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(ubSize == 0UL,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "Platform reports ub_size=0."})),
+                    return ge::GRAPH_FAILED);
     uint32_t blockDim = ascendcPlatform.CalcTschBlockDim(aivNum, 0, aivNum);
     info.aivNum = aivNum;
     info.totalUbSize = ubSize;
@@ -1215,24 +1275,35 @@ static ge::graphStatus SetPlatformAndNetworkInfo(gert::TilingContext* context, M
 static ge::graphStatus MoeEpDispatchTilingFunc(gert::TilingContext* context)
 {
     const char* nodeName = context->GetNodeName();
-    OP_TILING_CHECK(nodeName == nullptr, OP_LOGE("unKnownNodeName", "nodeName is nullptr."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(nodeName == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{"unKnownNodeName", "nodeName is nullptr."})),
+                    return ge::GRAPH_FAILED);
     MoeEpDispatchTilingData* tilingData = context->GetTilingData<MoeEpDispatchTilingData>();
-    OP_TILING_CHECK(tilingData == nullptr, OP_LOGE(nodeName, "tilingData is nullptr."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(tilingData == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "tilingData is nullptr."})),
+                    return ge::GRAPH_FAILED);
     OP_LOGI(nodeName, "Enter MoeEpDispatch tiling func.");
     MoeEpDispatchInfo& info = tilingData->moeEpDispatchInfo;
     uint32_t commAlg = Mc2Tiling::MOE_EP_COMM_ALG_AUTO;
 
     OP_TILING_CHECK(CheckAttrParams(context, nodeName, info, commAlg) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Check attr params failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Check attr params failed."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckInputTensor(context, nodeName, info, commAlg) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Check input tensor failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Check input tensor failed."), return ge::GRAPH_FAILED);
     SetDispatchSlotLayout(info);
     OP_TILING_CHECK(CheckOutputTensor(context, nodeName, info) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Check output tensor failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Check output tensor failed."), return ge::GRAPH_FAILED);
 
-    OP_TILING_CHECK(SetPlatformAndNetworkInfo(context, info, nodeName, commAlg) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Set platform and network info failed."), return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(SetMetaBatch(info, nodeName) != ge::GRAPH_SUCCESS, OP_LOGE(nodeName, "Set meta batch failed."),
+    OP_TILING_CHECK(
+        SetPlatformAndNetworkInfo(context, info, nodeName, commAlg) != ge::GRAPH_SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{nodeName, "Set platform and network info failed."})),
+        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(SetMetaBatch(info, nodeName) != ge::GRAPH_SUCCESS,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "Set meta batch failed."})),
                     return ge::GRAPH_FAILED);
 
     if (info.networkMode == NETWORK_HYBRID) {
@@ -1241,10 +1312,10 @@ static ge::graphStatus MoeEpDispatchTilingFunc(gert::TilingContext* context)
         info.workspace.sendEntryTokenRangeBytes = 0UL;
     }
     OP_TILING_CHECK(BuildAndCheckWindowLayout(context, info, nodeName, commAlg) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Check window size failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Check window size failed."), return ge::GRAPH_FAILED);
 
     OP_TILING_CHECK(SetWorkSpace(context, info, nodeName, commAlg) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Set workspace failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Set workspace failed."), return ge::GRAPH_FAILED);
 
     uint64_t tilingKey =
         CalTilingKey(info.doCpuSync, info.isCached, info.isTopkWeights, info.isMxQuant, info.networkMode, commAlg);

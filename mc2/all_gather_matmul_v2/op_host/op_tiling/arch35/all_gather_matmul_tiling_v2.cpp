@@ -69,7 +69,9 @@ bool AllGatherMatmulTilingV2::IsCapable()
 ge::graphStatus AllGatherMatmulTilingV2::SetRawTilingData()
 {
     auto rawTilingData = context_->GetRawTilingData();
-    OP_TILING_CHECK((rawTilingData == nullptr), OP_LOGE(opName_, "Fail to get rawTilingData."),
+    OP_TILING_CHECK((rawTilingData == nullptr),
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "Fail to get rawTilingData."})),
                     return ge::GRAPH_FAILED);
     allGatherMatmulTilingDataV2_ = context_->GetTilingData<AllGatherMatmulTilingDataV2>();
     return ge::GRAPH_SUCCESS;
@@ -109,10 +111,15 @@ ge::graphStatus AllGatherMatmulTilingV2::FitApaceMmTileToL1(uint32_t baseM, uint
     // L0 约束（不可达），报错拒绝（同 3rd gmm_qbmm_tiling "L1 space overflow" 处置）
     OP_TILING_CHECK(
         (l1Usage(baseM, baseN, stepK) > halfL1),
-        OP_LOGE(opName_,
-                "[APACE] L1 capacity overflow: baseM=%u, baseN=%u, baseK=%u, stepK=%u, usage=%lu, "
-                "halfL1=%lu, isBias=%d.",
-                baseM, baseN, baseK, stepK, l1Usage(baseM, baseN, stepK), halfL1, static_cast<int32_t>(args_.isBias)),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName_,
+                CreateErrorMsg("[APACE] L1 capacity overflow: baseM=%u, baseN=%u, baseK=%u, stepK=%u, usage=%lu, "
+                               "halfL1=%lu, isBias=%d.",
+                               baseM, baseN, baseK, stepK, l1Usage(baseM, baseN, stepK), halfL1,
+                               static_cast<int32_t>(args_.isBias))
+                    .data()})),
         return ge::GRAPH_FAILED);
     if (stepK != oriStepK) {
         OP_LOGW(opName_, "[APACE] L1 capacity fit: stepK %u->%u (baseM=%u, baseN=%u, baseK=%u, isBias=%d, halfL1=%lu).",
@@ -144,7 +151,9 @@ ge::graphStatus AllGatherMatmulTilingV2::FillApaceMmTile(const Mc2MatMulV3Tiling
     stepK = std::min(stepK, APACE_STEPK_THRESHOLD);
     // apace L1 半区(A|B|bias)容量复核：零余量档位叠加 bias 时 bias 槽会越界/重叠，超限仅降 stepK
     OP_TILING_CHECK((FitApaceMmTileToL1(mmTile.baseM, mmTile.baseN, mmTile.baseK, stepK) != ge::GRAPH_SUCCESS),
-                    OP_LOGE(opName_, "Fail to fit apace mm tile to L1."), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "Fail to fit apace mm tile to L1."})),
+                    return ge::GRAPH_FAILED);
     mmTile.stepK = static_cast<uint8_t>(stepK);
     mmTile.nBufferNum = APACE_L1_BUFFER_NUM;
     mmTile.dbL0c = static_cast<uint8_t>(tCube.dbL0C);
@@ -191,7 +200,9 @@ ge::graphStatus AllGatherMatmulTilingV2::DoApaceTiling()
     commTile.nonSplitAxisSize = args_.kValue;
 
     OP_TILING_CHECK((FillApaceMmTile(MutableMC2MatmulV3LocalTilingData()) != ge::GRAPH_SUCCESS),
-                    OP_LOGE(opName_, "Fail to fill apace mm tile."), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "Fail to fill apace mm tile."})),
+                    return ge::GRAPH_FAILED);
 
     hcommTilingDataSelf_.mc2InitTiling = allGatherMatmulTilingDataV2_->mc2InitTiling;
     hcommTilingDataSelf_.mc2CcTiling = allGatherMatmulTilingDataV2_->mc2CcTiling;
@@ -220,14 +231,16 @@ ge::graphStatus AllGatherMatmulTilingV2::DoOpTiling()
     OP_TILING_CHECK(DoSplitMTiling(MutableRCSTilingData()) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(opName_, "DoSplitMTiling failed"), return ge::FAILED);
     // 通信配置放在切分之后：单轮通信量依赖切分结果 tileMValue_（对齐 alltoall 先切分后配置的时序）
-    OP_TILING_CHECK(SetMc2Hcomm(MutableRCSTilingData()) != ge::GRAPH_SUCCESS, OP_LOGE(opName_, "Fail to set Mc2Hcomm."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(SetMc2Hcomm(MutableRCSTilingData()) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(opName_, "Fail to set Mc2Hcomm."), return ge::GRAPH_FAILED);
     MC2_CHECK_LOG_RET(opName_, DoVersion2Tiling());
     DoAllGatherTiling(MutableRCSTilingData(), MutableMC2MatmulV3TileTilingData().tCubeTiling,
                       MutableMC2MatmulV3TailTilingData().tCubeTiling, allGatherMatmulTilingDataV2_->debugMode,
                       allGatherMatmulTilingDataV2_->dataType);
     if (usingApaceImpl_) {
-        OP_TILING_CHECK(DoApaceTiling() != ge::GRAPH_SUCCESS, OP_LOGE(opName_, "Fail to do apace tiling."),
+        OP_TILING_CHECK(DoApaceTiling() != ge::GRAPH_SUCCESS,
+                        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                                  (std::vector<const char*>{opName_, "Fail to do apace tiling."})),
                         return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
@@ -281,7 +294,11 @@ ge::graphStatus AllGatherMatmulTilingV2::PostTilingForLegacy()
 
     OP_TILING_CHECK(
         sizeof(Mc2Tiling::AllGatherMatmulTilingDataV2) % sizeof(uint64_t) != 0,
-        OP_LOGE(opName_, "Tiling data size[%zu] not aligned to 8.", sizeof(Mc2Tiling::AllGatherMatmulTilingDataV2)),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, CreateErrorMsg("Tiling data size[%zu] not aligned to 8.",
+                                                              sizeof(Mc2Tiling::AllGatherMatmulTilingDataV2))
+                                                   .data()})),
         return ge::GRAPH_FAILED);
     PrintAllTilingData();
     context_->SetBlockDim(args_.aicCoreNum);
@@ -293,33 +310,57 @@ ge::graphStatus AllGatherMatmulTilingV2::PostTilingForLegacy()
 ge::graphStatus AllGatherMatmulTilingV2::PostTilingForHcomm()
 {
     auto* outTilingData = context_->GetTilingData<Apace::hcommAllGatherMatmulTilingData>();
-    OP_TILING_CHECK((outTilingData == nullptr), OP_LOGE(opName_, "Fail to get hcomm tiling data from context"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        (outTilingData == nullptr),
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName_, "Fail to get hcomm tiling data from context"})),
+        return ge::GRAPH_FAILED);
     size_t tilingBufCap = context_->GetRawTilingData()->GetCapacity();
     OP_TILING_CHECK((tilingBufCap < sizeof(hcommTilingDataSelf_)),
-                    OP_LOGE(opName_, "TilingBuffer capacity is too small, capacity = %zu, need = %zu.", tilingBufCap,
-                            sizeof(hcommTilingDataSelf_)),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            opName_, CreateErrorMsg("TilingBuffer capacity is too small, capacity = %zu, need = %zu.",
+                                                    tilingBufCap, sizeof(hcommTilingDataSelf_))
+                                         .data()})),
                     return ge::GRAPH_FAILED);
     errno_t ret = memcpy_s(outTilingData, tilingBufCap, &hcommTilingDataSelf_, sizeof(hcommTilingDataSelf_));
     if (ret != EOK) {
-        OP_LOGE(opName_, "PostTiling: memcpy_s hcomm tiling data failed, ret=%d.", ret);
+        OP_LOGE_WITHOUT_REPORT(opName_, "PostTiling: memcpy_s hcomm tiling data failed, ret=%d.", ret);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName_, CreateErrorMsg("PostTiling: memcpy_s hcomm tiling data failed, ret=%d.", ret).data()}));
         return ge::GRAPH_FAILED;
     }
     const size_t registeredMaxTilingSize = sizeof(Mc2Tiling::AllGatherMatmulTilingDataV2);
     const size_t apaceTilingSize = sizeof(Apace::hcommAllGatherMatmulTilingData);
     const size_t finalSize = (registeredMaxTilingSize > apaceTilingSize) ? registeredMaxTilingSize : apaceTilingSize;
     OP_TILING_CHECK((finalSize % sizeof(uint64_t) != 0),
-                    OP_LOGE(opName_, "Tiling data size[%zu] not aligned to 8.", finalSize), return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(
-        (tilingBufCap < finalSize),
-        OP_LOGE(opName_, "TilingBuffer capacity %zu is smaller than final tiling size %zu.", tilingBufCap, finalSize),
-        return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            opName_, CreateErrorMsg("Tiling data size[%zu] not aligned to 8.", finalSize).data()})),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK((tilingBufCap < finalSize),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            opName_, CreateErrorMsg("TilingBuffer capacity %zu is smaller than final tiling size %zu.",
+                                                    tilingBufCap, finalSize)
+                                         .data()})),
+                    return ge::GRAPH_FAILED);
     if ((tilingBufCap >= finalSize) && (finalSize > apaceTilingSize)) {
         auto* tilingBuf = static_cast<uint8_t*>(context_->GetRawTilingData()->GetData());
         errno_t zeroRet =
             memset_s(tilingBuf + apaceTilingSize, tilingBufCap - apaceTilingSize, 0, finalSize - apaceTilingSize);
         if (zeroRet != EOK) {
-            OP_LOGE(opName_, "PostTiling: memset_s hcomm tiling padding failed, ret=%d.", zeroRet);
+            OP_LOGE_WITHOUT_REPORT(opName_, "PostTiling: memset_s hcomm tiling padding failed, ret=%d.", zeroRet);
+            REPORT_PREDEFINED_ERR_MSG(
+                "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                (std::vector<const char*>{
+                    opName_,
+                    CreateErrorMsg("PostTiling: memset_s hcomm tiling padding failed, ret=%d.", zeroRet).data()}));
             return ge::GRAPH_FAILED;
         }
     }
@@ -346,7 +387,7 @@ ge::graphStatus AllGatherMatmulTilingV2::DoMatmulV3Tiling(Mc2MatmulHelper::Mc2Ma
     tilingCfg.SetMatMulV3TilingData(tilingData);
     if (args_.nValue != 0)
         if (Mc2MMTilingRegistry::GetInstance().DoTilingImpl(context_, tilingCfg, registerCfg) != ge::GRAPH_SUCCESS) {
-            OP_LOGE(opName_, "DoMatmulV3Tiling failed.");
+            OP_LOGE_WITHOUT_REPORT(opName_, "DoMatmulV3Tiling failed.");
             return ge::GRAPH_FAILED;
         }
 
@@ -357,11 +398,14 @@ ge::graphStatus AllGatherMatmulTilingV2::DoVersion2Tiling()
 {
     // 获取芯片平台信息
     auto platformInfo = context_->GetPlatformInfo();
-    OP_TILING_CHECK(platformInfo == nullptr, OP_LOGE(opName_, "Fail to get platformInfo."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(platformInfo == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "Fail to get platformInfo."})),
+                    return ge::GRAPH_FAILED);
 
     // 获取 compileInfo
     if (mc2_matmul_v3_advanced::InitCompileInfo(platformInfo, &compileInfo_) != ge::GRAPH_SUCCESS) {
-        OP_LOGE(opName_, "Fail to Init Compile Info!");
+        OP_LOGE_WITHOUT_REPORT(opName_, "Fail to Init Compile Info!");
         return ge::GRAPH_FAILED;
     }
 
@@ -427,12 +471,18 @@ ge::graphStatus AllGatherMatmulTilingV2::SetMc2Hcomm(Mc2Tiling::RCSTiling& rcsCf
                                        static_cast<uint8_t>(mc2tiling::MC2_BUFFER_TYPE::MC2_BUFFER_TYPE_DEFAULT) :
                                        static_cast<uint8_t>(mc2tiling::MC2_BUFFER_TYPE::MC2_BUFFER_TYPE_OUTPUT);
     mc2CcTilingConfig.SetSkipBufferWindowCopy(skipBufferWindowCopy);
-    OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(allGatherMatmulTilingDataV2_->mc2InitTiling) != 0,
-                    OP_LOGE(opName_, "mc2CcTilingConfig mc2tiling GetTiling mc2InitTiling failed"),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(allGatherMatmulTilingDataV2_->mc2CcTiling) != 0,
-                    OP_LOGE(opName_, "mc2CcTilingConfig mc2tiling GetTiling mc2CcTiling failed"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        mc2CcTilingConfig.GetTiling(allGatherMatmulTilingDataV2_->mc2InitTiling) != 0,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, "mc2CcTilingConfig mc2tiling GetTiling mc2InitTiling failed"})),
+        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        mc2CcTilingConfig.GetTiling(allGatherMatmulTilingDataV2_->mc2CcTiling) != 0,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, "mc2CcTilingConfig mc2tiling GetTiling mc2CcTiling failed"})),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -459,7 +509,10 @@ ge::graphStatus AllGatherMatmulTilingV2::GetWorkspaceSize()
         return AllGatherMatmulTilingBase::GetWorkspaceSize();
     }
     size_t* workspaces = context_->GetWorkspaceSizes(1);
-    OP_TILING_CHECK(workspaces == nullptr, OP_LOGE(opName_, "get workspace failed."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(workspaces == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "get workspace failed."})),
+                    return ge::GRAPH_FAILED);
     workspaceSize_ = libApiWorkSpaceSize_ + storageA_;
     workspaces[0] = workspaceSize_;
     OP_LOGD(opName_, "[APACE] workspaces[0] size=%zu, libApi=%u, gatherLen(storageA)=%u.", workspaces[0],

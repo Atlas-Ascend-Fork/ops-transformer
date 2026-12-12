@@ -223,7 +223,9 @@ namespace optiling {
 namespace {
 void ReportMatmulTilingFailure(const char* opName, const std::string& detail)
 {
-    OP_LOGE(opName, "%s", detail.c_str());
+    OP_LOGE_WITHOUT_REPORT(opName, "%s", detail.c_str());
+    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                              (std::vector<const char*>{opName, CreateErrorMsg("%s", detail.c_str()).data()}));
 }
 } // namespace
 
@@ -544,7 +546,9 @@ ge::graphStatus MatmulReduceScatterTilingFuncBase::SetMatmulTilingMatmulReduceSc
         }
         args.mValue /= args.rankDim; // 必须能够整数切分, 并且不能切K
     } else {
-        OP_LOGE(context->GetNodeName(), "args.cmdType error %d", static_cast<int>(args.cmdType));
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+            context->GetNodeName(), "cmdType", std::to_string(static_cast<int>(args.cmdType)).c_str(),
+            CreateErrorMsg("args.cmdType error %d", static_cast<int>(args.cmdType)).data());
         return ge::GRAPH_FAILED;
     }
 
@@ -634,8 +638,14 @@ ge::graphStatus MatmulReduceScatterTilingFuncBase::SetTilingData(const gert::Til
     }
     const char* ascendHome = std::getenv("ASCEND_HOME_PATH");
     if (ascendHome == nullptr || ascendHome[0] == '\0') {
-        OP_LOGE(context->GetNodeName(),
-                "Initialize MC2 tiling failed: required environment variable ASCEND_HOME_PATH is absent or empty");
+        OP_LOGE_WITHOUT_REPORT(
+            context->GetNodeName(),
+            "Initialize MC2 tiling failed: required environment variable ASCEND_HOME_PATH is absent or empty");
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                context->GetNodeName(),
+                "Initialize MC2 tiling failed: required environment variable ASCEND_HOME_PATH is absent or empty"}));
         return ge::GRAPH_FAILED;
     }
     const std::string rsConfig = GetRsConfig(tilingData);
@@ -756,8 +766,11 @@ ge::graphStatus MatmulReduceScatterTilingFuncBase::MatmulReduceScatterTilingFunc
     tilingData->socParam.isA3 = (commSets == COMM_MESH) ? 0 : 1;
     tilingData->socParam.isStep = 0U;
     tilingData->socParam.isND2NZ = 1U;
-    OP_TILING_CHECK(SetCommAlg(*tilingData) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(context->GetNodeName(), " Set comm algorithm failed."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        SetCommAlg(*tilingData) != ge::GRAPH_SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{context->GetNodeName(), " Set comm algorithm failed."})),
+        return ge::GRAPH_FAILED);
     OP_LOGI(context->GetNodeName(), " Communication algorithm is %u.", tilingData->socParam.commAlg);
     OP_LOGI(context->GetNodeName(), " Step comm flag is %u. ND2NZ flag is: %u", tilingData->socParam.isStep,
             tilingData->socParam.isND2NZ);

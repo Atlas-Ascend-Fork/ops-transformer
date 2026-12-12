@@ -631,8 +631,8 @@ static ge::graphStatus TilingCheckEngramFetchGrad(const gert::TilingContext* con
 
     OP_TILING_CHECK(CheckTensorPtrNullptr(context) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "params check nullptr failed."), return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckTensorDataType(context) != ge::GRAPH_SUCCESS, OP_LOGE(nodeName, "params dataType is invalid."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckTensorDataType(context) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "params dataType is invalid."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         CheckTensorDim(context, numTokens, rankSize, totalRecv, hiddenDim) != ge::GRAPH_SUCCESS,
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(nodeName, "input tensors and output tensors",
@@ -683,13 +683,22 @@ static ge::graphStatus SetPlatformInfo(gert::TilingContext* context, EngramFetch
     uint32_t aicNum = ascendcPlatform.GetCoreNumAic();
     // 平台信息异常时拦在 tiling 源头: a2a 死锁硬约束要求至少 2 个 v 核
     // (1 send + 1 recv 并发, credit 背压依赖对端 receiver 在场)
-    OP_TILING_CHECK(aivNum < 2U,
-                    OP_LOGE(nodeName, "EngramFetchGrad requires at least 2 AIV cores, got aivNum=%u", aivNum),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        aivNum < 2U,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName,
+                CreateErrorMsg("EngramFetchGrad requires at least 2 AIV cores, got aivNum=%u", aivNum).data()})),
+        return ge::GRAPH_FAILED);
     uint32_t numBlocks = ascendcPlatform.CalcTschNumBlocks(aivNum, 0, aivNum);
-    OP_TILING_CHECK(numBlocks > aivNum,
-                    OP_LOGE(nodeName, "blockNum(%u) exceeds AIV core capacity(%u)", numBlocks, aivNum),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        numBlocks > aivNum,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName, CreateErrorMsg("blockNum(%u) exceeds AIV core capacity(%u)", numBlocks, aivNum).data()})),
+        return ge::GRAPH_FAILED);
     context->SetBlockDim(numBlocks);
     tilingData.aivNum = aivNum;
     OP_LOGD(nodeName, "aicNum=%u, aivNum=%u, numBlocks=%u", aicNum, aivNum, numBlocks);
@@ -698,13 +707,21 @@ static ge::graphStatus SetPlatformInfo(gert::TilingContext* context, EngramFetch
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
     int64_t availUbSize = static_cast<int64_t>(ubSize) - SIMT_DCACHE_SIZE;
     OP_TILING_CHECK(availUbSize <= 0,
-                    OP_LOGE(nodeName, "availUbSize(%lld) <= 0, ubSize=%llu, SIMT_DCACHE_SIZE=%lld", availUbSize, ubSize,
-                            SIMT_DCACHE_SIZE),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            nodeName, CreateErrorMsg("availUbSize(%lld) <= 0, ubSize=%llu, SIMT_DCACHE_SIZE=%lld",
+                                                     availUbSize, ubSize, SIMT_DCACHE_SIZE)
+                                          .data()})),
                     return ge::GRAPH_FAILED);
     auto ret = context->SetLocalMemorySize(static_cast<size_t>(availUbSize));
-    OP_TILING_CHECK(ret != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "SetLocalMemorySize failed, availUbSize=%lld", availUbSize),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        ret != ge::GRAPH_SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName, CreateErrorMsg("SetLocalMemorySize failed, availUbSize=%lld", availUbSize).data()})),
+        return ge::GRAPH_FAILED);
     tilingData.ubSize = static_cast<uint64_t>(availUbSize);
     OP_LOGD(nodeName, "SetLocalMemorySize: ubSize=%llu, availUbSize=%lld, SIMT_DCACHE_SIZE=%lld", ubSize, availUbSize,
             SIMT_DCACHE_SIZE);
@@ -733,10 +750,15 @@ static ge::graphStatus CalcHiddenBytesLayout(const gert::TilingContext* context,
     OP_CHECK_NULL_WITH_CONTEXT(context, gradFetchedDesc);
     ge::DataType inputDtype = gradFetchedDesc->GetDataType();
     bytesPerElem = ge::GetSizeByDataType(inputDtype);
-    OP_TILING_CHECK(tilingData.hiddenDim > INT64_MAX / bytesPerElem,
-                    OP_LOGE(nodeName, "hiddenBytes overflow: hiddenDim=%lld * bytesPerElem=%lld exceeds INT64_MAX",
-                            tilingData.hiddenDim, bytesPerElem),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        tilingData.hiddenDim > INT64_MAX / bytesPerElem,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName, CreateErrorMsg("hiddenBytes overflow: hiddenDim=%lld * bytesPerElem=%lld exceeds INT64_MAX",
+                                         tilingData.hiddenDim, bytesPerElem)
+                              .data()})),
+        return ge::GRAPH_FAILED);
     tilingData.hiddenBytes = tilingData.hiddenDim * bytesPerElem;
     fullRowFits = tilingData.hiddenBytes <= static_cast<int64_t>(Mc2Kernel::GRAD_BUF_BYTES);
     tilingData.inputDtype = static_cast<int32_t>(inputDtype);
@@ -973,11 +995,15 @@ static ge::graphStatus SetTilingData(const gert::TilingContext* context, EngramF
     OP_CHECK_NULL_WITH_CONTEXT(context, numEntriesPerRankPtr);
     tilingData.numEntriesPerRank = static_cast<int32_t>(*numEntriesPerRankPtr);
     // entry id 空间为 int32（rankId*numEntriesPerRank + 局部序号），乘积不得越界（SEC-2.1）
-    OP_TILING_CHECK(tilingData.numEntriesPerRank < 0 ||
-                        (rankSize > 0 && static_cast<int64_t>(rankSize) * tilingData.numEntriesPerRank > INT32_MAX),
-                    OP_LOGE(nodeName, "numEntriesPerRank(%d) * rankSize(%u) exceeds INT32_MAX",
-                            tilingData.numEntriesPerRank, rankSize),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        tilingData.numEntriesPerRank < 0 ||
+            (rankSize > 0 && static_cast<int64_t>(rankSize) * tilingData.numEntriesPerRank > INT32_MAX),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{nodeName, CreateErrorMsg("numEntriesPerRank(%d) * rankSize(%u) exceeds INT32_MAX",
+                                                               tilingData.numEntriesPerRank, rankSize)
+                                                    .data()})),
+        return ge::GRAPH_FAILED);
 
     int64_t bytesPerElem = 0;
     bool fullRowFits = false;
@@ -1009,9 +1035,14 @@ static ge::graphStatus SetTilingData(const gert::TilingContext* context, EngramF
     uint32_t indicesBytes;
     uint64_t permanentUb;
     CalcUbPermanentLayout(rankSize, tilingData, statusBytes, tempBytes, indicesBytes, permanentUb);
-    OP_TILING_CHECK(permanentUb >= static_cast<uint64_t>(tilingData.ubSize),
-                    OP_LOGE(nodeName, "permanent UB (%llu) exceeds availUbSize (%llu)", permanentUb, tilingData.ubSize),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        permanentUb >= static_cast<uint64_t>(tilingData.ubSize),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{nodeName, CreateErrorMsg("permanent UB (%llu) exceeds availUbSize (%llu)",
+                                                               permanentUb, tilingData.ubSize)
+                                                    .data()})),
+        return ge::GRAPH_FAILED);
 
     UniquePoolLayout pool = CalcUniquePoolLayout(tilingData, permanentUb, fullRowFits);
     if (pool.fullRowFits) {
@@ -1051,18 +1082,36 @@ static void SetTilingKey(gert::TilingContext* context)
 static ge::graphStatus CheckWorkSpaceOverflow(const char* nodeName, int64_t numTokens, int64_t hiddenBytes,
                                               int64_t totalRecv, int64_t hiddenDim)
 {
-    OP_TILING_CHECK(numTokens > 0 && hiddenBytes > INT64_MAX / numTokens,
-                    OP_LOGE(nodeName, "workspace overflow: numTokens=%lld, hiddenBytes=%lld", numTokens, hiddenBytes),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(totalRecv > 0 && hiddenBytes > INT64_MAX / totalRecv,
-                    OP_LOGE(nodeName, "workspace overflow: totalRecv=%lld, hiddenBytes=%lld", totalRecv, hiddenBytes),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(totalRecv > 0 && hiddenDim > INT64_MAX / totalRecv,
-                    OP_LOGE(nodeName, "workspace overflow: totalRecv=%lld, hiddenDim=%lld", totalRecv, hiddenDim),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(totalRecv > 0 && hiddenDim > (INT64_MAX / static_cast<int64_t>(sizeof(float))) / totalRecv,
-                    OP_LOGE(nodeName, "workspace overflow: totalRecv=%lld, hiddenDim=%lld", totalRecv, hiddenDim),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        numTokens > 0 && hiddenBytes > INT64_MAX / numTokens,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            nodeName, "workspace", "invalid",
+            CreateErrorMsg("workspace overflow: numTokens=%lld, hiddenBytes=%lld", numTokens, hiddenBytes).data()),
+        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        totalRecv > 0 && hiddenBytes > INT64_MAX / totalRecv,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName, CreateErrorMsg("workspace overflow: totalRecv=%lld, hiddenBytes=%lld", totalRecv, hiddenBytes)
+                              .data()})),
+        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        totalRecv > 0 && hiddenDim > INT64_MAX / totalRecv,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName,
+                CreateErrorMsg("workspace overflow: totalRecv=%lld, hiddenDim=%lld", totalRecv, hiddenDim).data()})),
+        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        totalRecv > 0 && hiddenDim > (INT64_MAX / static_cast<int64_t>(sizeof(float))) / totalRecv,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName,
+                CreateErrorMsg("workspace overflow: totalRecv=%lld, hiddenDim=%lld", totalRecv, hiddenDim).data()})),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1071,7 +1120,8 @@ static ge::graphStatus CalcSortWorkspaceTotal(const char* nodeName, const Engram
                                               int64_t totalRecv, int64_t& sortTotal)
 {
     OP_TILING_CHECK(totalRecv > INT64_MAX / static_cast<int64_t>(sizeof(int32_t)),
-                    OP_LOGE(nodeName, "sort companion overflow: totalRecv=%lld", totalRecv), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "sort companion overflow: totalRecv=%lld", totalRecv),
+                    return ge::GRAPH_FAILED);
     int64_t wsSortCompanion = (totalRecv * static_cast<int64_t>(sizeof(int32_t)) + Mc2Kernel::UB_ALIGN - 1) /
                               Mc2Kernel::UB_ALIGN * Mc2Kernel::UB_ALIGN;
     // radix 常量：workspace 契约，与 kernel / train 侧同源（engram_rail_route.h）
@@ -1106,7 +1156,10 @@ static ge::graphStatus SetWorkSpace(gert::TilingContext* context, const EngramFe
 {
     const char* nodeName = context->GetNodeName();
     size_t* workSpaces = context->GetWorkspaceSizes(1);
-    OP_TILING_CHECK(workSpaces == nullptr, OP_LOGE(nodeName, "workSpaces is nullptr."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(workSpaces == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "workSpaces is nullptr."})),
+                    return ge::GRAPH_FAILED);
 
     int64_t numRanks = static_cast<int64_t>(tilingData.rankSize);
     int64_t numTokens = tilingData.numTokens;
@@ -1639,13 +1692,23 @@ static ge::graphStatus SetRailPlatformInfo(gert::TilingContext* context, EngramF
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     uint32_t aivNum = ascendcPlatform.GetCoreNumAiv();
     // 分轨硬要求：三组并发（S/F/O 常驻消费），至少 MIN_AIV_NUM 个 v 核
-    OP_TILING_CHECK(aivNum < MIN_AIV_NUM,
-                    OP_LOGE(nodeName, "rail requires at least %u AIV cores, got aivNum=%u", MIN_AIV_NUM, aivNum),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        aivNum < MIN_AIV_NUM,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName,
+                CreateErrorMsg("rail requires at least %u AIV cores, got aivNum=%u", MIN_AIV_NUM, aivNum).data()})),
+        return ge::GRAPH_FAILED);
     uint32_t numBlocks = ascendcPlatform.CalcTschNumBlocks(aivNum, 0, aivNum);
-    OP_TILING_CHECK(numBlocks > aivNum,
-                    OP_LOGE(nodeName, "rail blockNum(%u) exceeds AIV core capacity(%u)", numBlocks, aivNum),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        numBlocks > aivNum,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName,
+                CreateErrorMsg("rail blockNum(%u) exceeds AIV core capacity(%u)", numBlocks, aivNum).data()})),
+        return ge::GRAPH_FAILED);
     context->SetBlockDim(numBlocks);
     tilingData.aivNum = aivNum;
 
@@ -1653,13 +1716,21 @@ static ge::graphStatus SetRailPlatformInfo(gert::TilingContext* context, EngramF
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
     int64_t availUbSize = static_cast<int64_t>(ubSize) - SIMT_DCACHE_SIZE;
     OP_TILING_CHECK(availUbSize <= 0,
-                    OP_LOGE(nodeName, "availUbSize(%lld) <= 0, ubSize=%llu, SIMT_DCACHE_SIZE=%lld", availUbSize, ubSize,
-                            SIMT_DCACHE_SIZE),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            nodeName, CreateErrorMsg("availUbSize(%lld) <= 0, ubSize=%llu, SIMT_DCACHE_SIZE=%lld",
+                                                     availUbSize, ubSize, SIMT_DCACHE_SIZE)
+                                          .data()})),
                     return ge::GRAPH_FAILED);
     auto ret = context->SetLocalMemorySize(static_cast<size_t>(availUbSize));
-    OP_TILING_CHECK(ret != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "SetLocalMemorySize failed, availUbSize=%lld", availUbSize),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        ret != ge::GRAPH_SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName, CreateErrorMsg("SetLocalMemorySize failed, availUbSize=%lld", availUbSize).data()})),
+        return ge::GRAPH_FAILED);
     tilingData.ubSize = static_cast<uint64_t>(availUbSize);
     return ge::GRAPH_SUCCESS;
 }
@@ -1839,9 +1910,14 @@ static ge::graphStatus CalcRailPermanentUb(const char* nodeName, const EngramFet
         AlignTo(destsPerCore * static_cast<int64_t>(tilingData.aivNum) * sizeof(int32_t), Mc2Kernel::UB_ALIGN);
     permanentUb = Mc2Kernel::HCOMM_INIT_SIZE + statusBytes + tempBytes + indicesBytes + creditSpinBytes +
                   Mc2Kernel::RECV_AREA_HEAD + static_cast<uint64_t>(rowHeadBytes) + cursorBytes + flowBytes;
-    OP_TILING_CHECK(permanentUb >= tilingData.ubSize,
-                    OP_LOGE(nodeName, "permanent UB (%llu) exceeds availUbSize (%llu)", permanentUb, tilingData.ubSize),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        permanentUb >= tilingData.ubSize,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{nodeName, CreateErrorMsg("permanent UB (%llu) exceeds availUbSize (%llu)",
+                                                               permanentUb, tilingData.ubSize)
+                                                    .data()})),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1940,7 +2016,11 @@ static ge::graphStatus CalcRailCorePartition(const char* nodeName, EngramFetchGr
     OP_TILING_CHECK(
         sendCores < 1U || fwdCores < 1U || ownerCores < 1U ||
             static_cast<uint64_t>(sendCores) + fwdCores + ownerCores != aiv,
-        OP_LOGE(nodeName, "invalid core partition: S=%u, F=%u, O=%u, aiv=%u", sendCores, fwdCores, ownerCores, aiv),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{nodeName, CreateErrorMsg("invalid core partition: S=%u, F=%u, O=%u, aiv=%u",
+                                                               sendCores, fwdCores, ownerCores, aiv)
+                                                    .data()})),
         return ge::GRAPH_FAILED);
     tilingData.sendCoreCnt = sendCores;
     tilingData.fwdCoreCnt = fwdCores;
@@ -2194,7 +2274,10 @@ static ge::graphStatus SetRailWorkSpace(gert::TilingContext* context, const Engr
 {
     const char* nodeName = context->GetNodeName();
     size_t* workSpaces = context->GetWorkspaceSizes(1);
-    OP_TILING_CHECK(workSpaces == nullptr, OP_LOGE(nodeName, "workSpaces is nullptr."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(workSpaces == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "workSpaces is nullptr."})),
+                    return ge::GRAPH_FAILED);
 
     int64_t numTokens = tilingData.numTokens;
     int64_t hiddenBytes = tilingData.hiddenBytes;
@@ -2227,7 +2310,9 @@ static ge::graphStatus SetRailWorkSpace(gert::TilingContext* context, const Engr
 ge::graphStatus EngramFetchGradRailAlignedTilingFunc(gert::TilingContext* context)
 {
     OP_TILING_CHECK(context == nullptr,
-                    OP_LOGE("engram_fetch_grad_railaligned_tiling", "failed to get tiling context."),
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{"engram_fetch_grad_railaligned_tiling",
+                                                                        "failed to get tiling context."})),
                     return ge::GRAPH_FAILED);
     const char* nodeName = context->GetNodeName();
     // nodeName 为空时不可作 entityName 传入宏（宏内 std::string 构造空指针为 UB）——
@@ -2255,7 +2340,9 @@ ge::graphStatus EngramFetchGradRailAlignedTilingFunc(gert::TilingContext* contex
     OP_TILING_CHECK(SetRailPlatformInfo(context, *tilingData) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "rail set platform info failed."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(context->SetScheduleMode(SCHEDULE_MODE_BATCH) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "rail SetScheduleMode(1) failed"), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "rail SetScheduleMode(1) failed"})),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(SetRailTilingData(context, *tilingData, topoAttr, numTokens, worldSize, totalRecv, hiddenDim,
                                       gradUniqueRows) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "rail set tiling data failed."), return ge::GRAPH_FAILED);
@@ -2338,7 +2425,9 @@ static ge::graphStatus RunLegacyTiling(gert::TilingContext* context, const char*
     OP_TILING_CHECK(SetPlatformInfo(context, *tilingData) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "set platform info failed."), return ge::GRAPH_FAILED);
     auto schedRet = context->SetScheduleMode(SCHEDULE_MODE_BATCH);
-    OP_TILING_CHECK(schedRet != ge::GRAPH_SUCCESS, OP_LOGE(nodeName, "SetScheduleMode(1) failed"),
+    OP_TILING_CHECK(schedRet != ge::GRAPH_SUCCESS,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "SetScheduleMode(1) failed"})),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(SetTilingData(context, *tilingData, numTokens, rankSize, totalRecv, hiddenDim) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "set tiling data failed."), return ge::GRAPH_FAILED);
@@ -2353,7 +2442,10 @@ static ge::graphStatus RunLegacyTiling(gert::TilingContext* context, const char*
 // 总入口：分轨/老模板分发后串行调用
 static ge::graphStatus EngramFetchGradTilingFunc(gert::TilingContext* context)
 {
-    OP_TILING_CHECK(context == nullptr, OP_LOGE("engram_fetch_grad_tiling", "failed to get tiling context."),
+    OP_TILING_CHECK(context == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{"engram_fetch_grad_tiling", "failed to get tiling context."})),
                     return ge::GRAPH_FAILED);
     const char* nodeName = context->GetNodeName();
     OP_TILING_CHECK(nodeName == nullptr, OP_LOGE_WITH_INVALID_INPUT("engram_fetch_grad_tiling", "nodeName"),
@@ -2371,7 +2463,9 @@ static ge::graphStatus EngramFetchGradTilingFunc(gert::TilingContext* context)
         return EngramFetchGradRailAlignedTilingFunc(context);
     }
     OP_TILING_CHECK(CheckRailCtxMismatch(railInfo, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "rail ctx mismatch."), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "rail ctx mismatch."})),
+                    return ge::GRAPH_FAILED);
 
     return RunLegacyTiling(context, nodeName);
 }

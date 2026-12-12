@@ -96,10 +96,19 @@ bool CheckCommTopoAndForceAlgoNameA6(const char* opName, NpuArch arch, const std
     }
     // 组网查询失败：fail-closed拦截（根因为组网查询内部错误）
     if (!topoValid) {
-        OP_LOGE(opName,
-                "Failed to get group topology info for group=%s, CCU engine is not allowed on ascend960dt. "
-                "Please use ai_cpu engine or check the group topology.",
-                group.c_str());
+        OP_LOGE_WITHOUT_REPORT(
+            opName,
+            "Failed to get group topology info for group=%s, CCU engine is not allowed on ascend960dt. "
+            "Please use ai_cpu engine or check the group topology.",
+            group.c_str());
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName, CreateErrorMsg(
+                            "Failed to get group topology info for group=%s, CCU engine is not allowed on ascend960dt. "
+                            "Please use ai_cpu engine or check the group topology.",
+                            group.c_str())
+                            .data()}));
         return false;
     }
     // 组网白名单判定：按位与匹配——纯fullmesh 1D为单层+1DMESH实例存在+1DMESH覆盖（混联/纯CLOS天然缺位不命中）；

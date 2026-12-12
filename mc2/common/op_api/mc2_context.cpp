@@ -334,8 +334,9 @@ aclnnStatus Mc2Context::GetHcclCommChannel(const HcclComm& hcclHandle, uint32_t 
         (protocol == CommProtocol::COMM_PROTOCOL_UB_MEM ? rankSizePerServer_ - 1 : rankDim / rankSizePerServer_ - 1) *
         channelsPerPeer;
     if (channelNum > HCCL_MAX_RANK_SIZE) {
-        OP_LOGE_LIBOPAPI_REPORT("Mc2Context", "Channel count %u exceeds context handle capacity %u", channelNum,
-                                HCCL_MAX_RANK_SIZE);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            "Mc2Context", "channelNum", std::to_string(channelNum).c_str(),
+            "The value of channelNum derived from the rank topology must be less than or equal to HCCL_MAX_RANK_SIZE");
         return ACLNN_ERR_PARAM_INVALID;
     }
     channels.resize(channelNum);
@@ -390,7 +391,12 @@ aclnnStatus Mc2Context::CheckHcclBuffer(uint32_t srcRankId, uint32_t peer, const
     const uint64_t addr = reinterpret_cast<uint64_t>(buffer);
     if (peer >= epRankSize_ || buffer == nullptr || bufferSize == 0 || bufferSize % 2U != 0U ||
         bufferSize / 2U != hcclBuffSize_ || addr > std::numeric_limits<uint64_t>::max() - bufferSize) {
-        OP_LOGE_LIBOPAPI_REPORT("Mc2Context", "Invalid HCCL buffer, src: %u, dst: %u", srcRankId, peer);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            "Mc2Context", "peerRankId", std::to_string(peer).c_str(),
+            ("The dst rank must be less than the HCCL rank size " + std::to_string(epRankSize_) +
+             ", and its HCCL buffer from src rank " + std::to_string(srcRankId) +
+             " must be non-null with an even size equal to twice the local HCCL buffer size")
+                .c_str());
         return ACLNN_ERR_INNER;
     }
     return ACLNN_SUCCESS;
@@ -954,7 +960,11 @@ bool Mc2Context::SupportsDomainProtocolWithAllRanks(const HcclComm& hcclHandle, 
 {
     for (uint32_t dstRank : layer.ranks) {
         if (dstRank >= epRankSize_) {
-            OP_LOGE_LIBOPAPI_REPORT("Mc2Context", "Invalid rank %u in layer %u", dstRank, layer.layer);
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                "Mc2Context", "rankId", std::to_string(dstRank).c_str(),
+                ("The value of rankId in HCCL layer " + std::to_string(layer.layer) +
+                 " must be less than the HCCL rank size " + std::to_string(epRankSize_))
+                    .c_str());
             return false;
         }
         if (dstRank == srcRankId || rankLinkMap_.count(dstRank) > 0) {
@@ -1005,7 +1015,11 @@ bool Mc2Context::CheckCrossUbDomainProtocols(const HcclComm& hcclHandle, const u
         CHECK_RET(ret == ACLNN_SUCCESS, false);
         for (uint32_t dstRank : layer.ranks) {
             if (dstRank >= epRankSize_) {
-                OP_LOGE_LIBOPAPI_REPORT("Mc2Context", "Invalid rank %u in layer %u", dstRank, layer.layer);
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    "Mc2Context", "rankId", std::to_string(dstRank).c_str(),
+                    ("The value of rankId in HCCL layer " + std::to_string(layer.layer) +
+                     " must be less than the HCCL rank size " + std::to_string(epRankSize_))
+                        .c_str());
                 return false;
             }
             if (dstRank / rankSizePerServer_ == localServer || dstRank % rankSizePerServer_ != localIndex ||
@@ -1031,7 +1045,9 @@ bool Mc2Context::CheckCrossUbDomainProtocols(const HcclComm& hcclHandle, const u
 aclnnStatus Mc2Context::ValidateRankLinkMap(uint32_t rankSize, uint32_t srcRankId) const
 {
     if (srcRankId >= rankSize) {
-        OP_LOGE_LIBOPAPI_REPORT("Mc2Context", "Invalid local rank %u for rank size %u", srcRankId, rankSize);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            "Mc2Context", "localRankId", std::to_string(srcRankId).c_str(),
+            ("The value of localRankId must be less than the HCCL rank size " + std::to_string(rankSize)).c_str());
         return ACLNN_ERR_INNER;
     }
     for (const std::pair<const uint32_t, RankLinkInfo>& linkEntry : rankLinkMap_) {
@@ -1040,7 +1056,12 @@ aclnnStatus Mc2Context::ValidateRankLinkMap(uint32_t rankSize, uint32_t srcRankI
         const CommProtocol protocol = local ? CommProtocol::COMM_PROTOCOL_UB_MEM : CommProtocol::COMM_PROTOCOL_ROCE;
         if (peer >= rankSize || peer == srcRankId || linkEntry.second.protocol != protocol ||
             (!local && peer % rankSizePerServer_ != srcRankId % rankSizePerServer_)) {
-            OP_LOGE_LIBOPAPI_REPORT("Mc2Context", "Invalid topology rank %u for local rank %u", peer, srcRankId);
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                "Mc2Context", "topologyRankId", std::to_string(peer).c_str(),
+                ("The recorded topology peer of local rank " + std::to_string(srcRankId) +
+                 " must be less than the HCCL rank size " + std::to_string(rankSize) +
+                 " and use the protocol required by its server location")
+                    .c_str());
             return ACLNN_ERR_INNER;
         }
     }
@@ -1069,8 +1090,10 @@ aclnnStatus Mc2Context::CheckRoceProtocolSupport(const HcclComm& hcclHandle, con
     rankSizePerServer_ = static_cast<uint32_t>(ubDomain.ranks.size());
     if (rankSizePerServer_ == 0 || rankSizePerServer_ >= epRankSize_ || epRankSize_ % rankSizePerServer_ != 0 ||
         rankLinkMap_.size() != rankSizePerServer_ - 1) {
-        OP_LOGE_LIBOPAPI_REPORT("Mc2Context", "Invalid UB domain size %u for ROCE rank size %u", rankSizePerServer_,
-                                epRankSize_);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("Mc2Context", "ubDomainSize", std::to_string(rankSizePerServer_).c_str(),
+                                              ("The UB domain size must be positive, less than the ROCE rank size " +
+                                               std::to_string(epRankSize_) + ", and divide it evenly")
+                                                  .c_str());
         return ACLNN_ERR_INNER;
     }
     ret = ValidateRankLinkMap(epRankSize_, srcRankId);

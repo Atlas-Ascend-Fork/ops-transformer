@@ -49,7 +49,12 @@ int64_t Mc2GenTaskOpsUtils::GetAttachStreamIdByContext(const gert::ExeResGenerat
 #ifndef ASCEND_OPSPROTO_UT
     const auto stream_infos = context->GetAttachedStreamInfos();
     if (idx >= stream_infos.size()) {
-        OPS_LOG_E(context->GetNodeName(), "Invalid index %zu in streams count %zu.", idx, stream_infos.size());
+        const std::string reason =
+            "Invalid index " + std::to_string(idx) + " in streams count " + std::to_string(stream_infos.size()) + ".";
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {context->GetNodeName(), reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return INVALID_INT_VAL;
     }
 
@@ -65,7 +70,13 @@ ge::Status Mc2GenTaskOpsUtils::CommonKFCMc2CalcParamFunc(const gert::ExeResGener
                                                          const ge::AscendString& reuse_key)
 {
     if (context == nullptr) {
-        OPS_LOG_E("Mc2GenTaskOpsUtils::CommonKFCMc2CalcParamFunc", "Failed to get context.");
+        const char* opName = "Mc2GenTaskOpsUtils::CommonKFCMc2CalcParamFunc";
+        const std::string reason =
+            "CommonKFCMc2CalcParamFunc failed: the exe resource generation context is a null pointer.";
+        OP_LOGE_WITHOUT_REPORT(opName, "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {opName, reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
     gert::StreamInfo stream_info;
@@ -79,7 +90,12 @@ ge::Status Mc2GenTaskOpsUtils::CommonKFCMc2CalcParamFunc(const gert::ExeResGener
     stream_infos.push_back(stream_info);
     const auto ret = context->SetAttachedStreamInfos(stream_infos);
     if (ret != ge::GRAPH_SUCCESS) {
-        OPS_LOG_E(context->GetNodeName(), "Failed to set attached stream infos.");
+        const std::string reason =
+            "Failed to set the attached stream infos of the MC2 task; the runtime rejected the stream info list.";
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {context->GetNodeName(), reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
 
@@ -91,12 +107,23 @@ ge::Status Mc2GenTaskOpsUtils::InsertHiddenInputsForAicoreTask(
     size_t (*get_insert_idx)(const std::vector<ge::ArgDescInfo>&), size_t input_cnt)
 {
     if (context == nullptr) {
-        OPS_LOG_E(context->GetNodeName(), "Failed to get context.");
+        const char* opName = "Mc2GenTaskOpsUtils::InsertHiddenInputsForAicoreTask";
+        const std::string reason =
+            "InsertHiddenInputsForAicoreTask failed: the exe resource generation context is a null pointer.";
+        OP_LOGE_WITHOUT_REPORT(opName, "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {opName, reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
 
     if (get_insert_idx == nullptr) {
-        OPS_LOG_E(context->GetNodeName(), "Failed to get get_insert_idx.");
+        const std::string reason =
+            "InsertHiddenInputsForAicoreTask failed: the hidden input position callback is a null pointer.";
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {context->GetNodeName(), reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
 
@@ -104,7 +131,12 @@ ge::Status Mc2GenTaskOpsUtils::InsertHiddenInputsForAicoreTask(
 
     auto argsFormatStr = aicore_task.GetArgsFormat();
     if (argsFormatStr == nullptr) {
-        OPS_LOG_E(context->GetNodeName(), "Failed to get Args Format from aicore task.");
+        const std::string reason =
+            "Failed to get the args format from the aicore task; the serialized args format is empty.";
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {context->GetNodeName(), reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
     argDescInfos = ge::ArgsFormatSerializer::Deserialize(argsFormatStr);
@@ -118,7 +150,12 @@ ge::Status Mc2GenTaskOpsUtils::InsertHiddenInputsForAicoreTask(
 
     auto argDescInfosSerialize = ge::ArgsFormatSerializer::Serialize(argDescInfos);
     if (aicore_task.SetArgsFormat(argDescInfosSerialize.GetString()) != ge::GRAPH_SUCCESS) {
-        OPS_LOG_E(context->GetNodeName(), "Failed to set args format for aicore task.");
+        const std::string reason =
+            "Failed to set the args format for the aicore task after inserting the hidden inputs.";
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {context->GetNodeName(), reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
     OPS_LOG_I(context->GetNodeName(), "aicore ArgsFormat: %s", argDescInfosSerialize.GetString());
@@ -141,7 +178,12 @@ ge::Status Mc2GenTaskOpsUtils::InsertHiddenInputForAicoreV1(const gert::ExeResGe
 
     ge::KernelLaunchInfo aicore_task = ge::KernelLaunchInfo::LoadFromData(context, tasks.back());
     if (InsertHiddenInputsForAicoreTask(context, aicore_task, get_idx) != ge::GRAPH_SUCCESS) {
-        OPS_LOG_E(context->GetNodeName(), "Failed to insert hidden input for mix task.");
+        const std::string reason =
+            "Failed to insert the hidden input for the mix task; see the preceding log for details.";
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {context->GetNodeName(), reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
     tasks.back() = aicore_task.Serialize();
@@ -190,7 +232,12 @@ ge::Status Mc2GenTaskOpsUtils::CommonKFCMc2GenTask(const gert::ExeResGenerationC
                                                    std::vector<std::vector<uint8_t>>& tasks)
 {
     if (context == nullptr) {
-        OPS_LOG_E("Mc2GenTaskOpsUtils::CommonKFCMc2GenTask", "Failed to get context.");
+        const char* opName = "Mc2GenTaskOpsUtils::CommonKFCMc2GenTask";
+        const std::string reason = "CommonKFCMc2GenTask failed: the exe resource generation context is a null pointer.";
+        OP_LOGE_WITHOUT_REPORT(opName, "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {opName, reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
     int64_t aicore_idx = 0; // 新定义下aicoreTask的vector 成员变量数为1，有且仅有一个aicoreTask
@@ -217,7 +264,12 @@ ge::Status Mc2GenTaskOpsUtils::CommonKFCMc2GenTask(const gert::ExeResGenerationC
         ge::KernelLaunchInfo::CreateAicpuKfcTask(context, soName.c_str(), kernelName.c_str());
     aicpu_task.SetStreamId(static_cast<uint32_t>(attach_stream_id));
     if (CreateAicpuTaskV1(context, aicpu_task) != ge::GRAPH_SUCCESS) {
-        OPS_LOG_E(context->GetNodeName(), "Failed to get aicpu task.");
+        const std::string reason =
+            "Failed to create the aicpu task for the MC2 node; see the preceding log for details.";
+        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s", reason.c_str());
+        const std::vector<const char*> keys = {"opName", "reason"};
+        const std::vector<const char*> values = {context->GetNodeName(), reason.c_str()};
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
         return ge::GRAPH_FAILED;
     }
     tasks.insert(tasks.begin() + aicore_idx, aicpu_task.Serialize());

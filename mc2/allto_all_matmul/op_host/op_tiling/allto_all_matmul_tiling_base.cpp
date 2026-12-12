@@ -108,7 +108,10 @@ ge::graphStatus AllToAllMatmulTilingBase::DoLibApiTiling()
 ge::graphStatus AllToAllMatmulTilingBase::GetWorkspaceSize()
 {
     size_t* workspaces = context_->GetWorkspaceSizes(1);
-    OP_TILING_CHECK(workspaces == nullptr, OP_LOGE(opName_, "get workspace failed"), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(workspaces == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "get workspace failed"})),
+                    return ge::GRAPH_FAILED);
     SetUserWorkSpace();
     uint64_t workspaceSize =
         libApiWorkSpaceSize_ + inferredInfo_.commLen + inferredInfo_.permuteLen + inferredInfo_.biasLen;
@@ -207,10 +210,20 @@ ge::graphStatus AllToAllMatmulTilingBase::TileCommAndCompute()
         const ge::graphStatus ret =
             AdjustCutResultForCCU(cutRes, contextInfo_.args_.mValue, commSize, opName_, maxCommTasks);
         if (ret != ge::GRAPH_SUCCESS) {
-            OP_LOGE(opName_,
-                    "The communication data volume exceeds the HCCL CCU limit: single communication must not "
-                    "exceed 256MB, total tasks must not exceed %lu.",
-                    maxCommTasks);
+            OP_LOGE_WITHOUT_REPORT(
+                opName_,
+                "The communication data volume exceeds the HCCL CCU limit: single communication must not "
+                "exceed 256MB, total tasks must not exceed %lu.",
+                maxCommTasks);
+            REPORT_PREDEFINED_ERR_MSG(
+                "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                (std::vector<const char*>{
+                    opName_,
+                    CreateErrorMsg(
+                        "The communication data volume exceeds the HCCL CCU limit: single communication must not "
+                        "exceed 256MB, total tasks must not exceed %lu.",
+                        maxCommTasks)
+                        .data()}));
             return ge::GRAPH_FAILED;
         }
     }

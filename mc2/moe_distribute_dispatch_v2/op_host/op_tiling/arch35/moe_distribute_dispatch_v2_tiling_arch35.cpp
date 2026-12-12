@@ -236,9 +236,13 @@ bool MoeDistributeDispatchV2TilingFuncA5::CheckTensorDataType(const gert::Tiling
         return false);
     OP_TILING_CHECK(
         !CheckCommomOtherInputTensorDataType(context, nodeName, isActiveMask, hasElasticInfo, isPerformance, config),
-        OP_LOGE(nodeName, "CheckCommomOtherInputTensorDataType failed."), return false);
-    OP_TILING_CHECK(!CheckCommomOutputTensorDataType(context, nodeName),
-                    OP_LOGE(nodeName, "CheckCommomOutputTensorDataType failed."), return false);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "dtype", "invalid",
+                                              "CheckCommomOtherInputTensorDataType failed."),
+        return false);
+    OP_TILING_CHECK(
+        !CheckCommomOutputTensorDataType(context, nodeName),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "dtype", "invalid", "CheckCommomOutputTensorDataType failed."),
+        return false);
 
     return true;
 }
@@ -284,7 +288,10 @@ static ge::graphStatus CheckQuantModeAndScales(const gert::TilingContext* contex
                                                const uint32_t quantMode, DispatchV2Config& config)
 {
     OP_TILING_CHECK(CheckHif4QuantOnCurrentPlatform(context, nodeName, quantMode) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "HiF4 quant is not supported on the current platform."), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{nodeName, "HiF4 quant is not supported on the current platform."})),
+                    return ge::GRAPH_FAILED);
     if (isScales && ((quantMode == static_cast<uint32_t>(QuantModeA5::MX_QUANT)) ||
                      (quantMode == static_cast<uint32_t>(QuantModeA5::MX_QUANT_CLIP)) ||
                      (quantMode == static_cast<uint32_t>(QuantModeA5::HIF4_QUANT)))) {
@@ -326,8 +333,8 @@ ge::graphStatus MoeDistributeDispatchV2TilingFuncA5::CheckQuantModeMatchScales(g
                                                                                DispatchV2Config& config)
 {
     OP_TILING_CHECK(CheckQuantModeAndScales(context, nodeName, isScales, quantMode, config) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "quant mode and scales not match, isScales is %d,quantMode is %u.",
-                            static_cast<int32_t>(isScales), quantMode),
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "quant mode and scales not match, isScales is %d,quantMode is %u.",
+                                           static_cast<int32_t>(isScales), quantMode),
                     return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
@@ -367,9 +374,16 @@ static ge::graphStatus CheckDispatchV2CommAlg(const char* nodeName, const char* 
 
 ge::graphStatus MoeDistributeDispatchV2TilingFuncA5::MoeDistributeDispatchTilingFuncImpl(gert::TilingContext* context)
 {
-    OP_TILING_CHECK(context == nullptr, OP_LOGE(OP_NAME, "Fail to get tiling context."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        context == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{OP_NAME.c_str(), "Fail to get tiling context."})),
+        return ge::GRAPH_FAILED);
     const char* nodeName = context->GetNodeName();
-    OP_TILING_CHECK(nodeName == nullptr, OP_LOGE(OP_NAME, "Fail to get nodeName."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(nodeName == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{OP_NAME.c_str(), "Fail to get nodeName."})),
+                    return ge::GRAPH_FAILED);
     auto attrs = context->GetAttrs();
     OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "attrs"), return ge::GRAPH_FAILED);
 

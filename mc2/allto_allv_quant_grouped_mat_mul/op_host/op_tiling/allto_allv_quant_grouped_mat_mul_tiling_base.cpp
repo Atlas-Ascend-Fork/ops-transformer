@@ -26,8 +26,11 @@ namespace optiling {
 ge::graphStatus AlltoAllvQuantGmmTilingBase::GetCommonPlatformInfo()
 {
     auto platformInfo = context_->GetPlatformInfo();
-    OP_TILING_CHECK(platformInfo == nullptr, OP_LOGE(context_->GetNodeName(), "can not get platform info."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        platformInfo == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{context_->GetNodeName(), "can not get platform info."})),
+        return ge::GRAPH_FAILED);
 
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     socVersion_ = ascendcPlatform.GetSocVersion();
@@ -778,10 +781,19 @@ bool CheckCcuFullmesh1DTopoAndForceAlgo(const gert::TilingContext* context, cons
     Mc2Hcom::Mc2TopoInfo topoInfo;
     uint64_t topoFlags = Mc2Hcom::TOPO_FLAG_NONE;
     if (!Mc2Hcom::Mc2CommAlgoSelector::GetTopoFlags(group.c_str(), topoInfo, topoFlags)) {
-        OP_LOGE(opName,
-                "Failed to get group topology info for group=%s, CCU engine is not allowed on ascend960dt. "
-                "Please use ai_cpu engine or check the group topology.",
-                group.c_str());
+        OP_LOGE_WITHOUT_REPORT(
+            opName,
+            "Failed to get group topology info for group=%s, CCU engine is not allowed on ascend960dt. "
+            "Please use ai_cpu engine or check the group topology.",
+            group.c_str());
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName, CreateErrorMsg(
+                            "Failed to get group topology info for group=%s, CCU engine is not allowed on ascend960dt. "
+                            "Please use ai_cpu engine or check the group topology.",
+                            group.c_str())
+                            .data()}));
         return false;
     }
     constexpr uint64_t CCU_WHITELIST_FLAGS =

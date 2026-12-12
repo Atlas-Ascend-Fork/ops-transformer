@@ -62,17 +62,31 @@ public:
                                                std::vector<std::vector<uint8_t>>& tasks)
     {
         if (context == nullptr) {
-            OPS_LOG_E("Mc2Arch35GenTaskOpsUtils::Mc2Arch35GenTaskCallBack", "Failed to get context.");
+            const char* functionName = "Mc2Arch35GenTaskOpsUtils::Mc2Arch35GenTaskCallBack";
+            OP_LOGE_WITHOUT_REPORT(functionName, "%s cannot be a null pointer.", "context");
+            const std::vector<const char*> nullKeys = {"functionName", "paraName"};
+            const std::vector<const char*> nullValues = {functionName, "context"};
+            REPORT_PREDEFINED_ERR_MSG("EZ1011", nullKeys, nullValues);
             return ge::GRAPH_FAILED;
         }
 
         if (tasks.size() == 0U) {
-            OPS_LOG_E(context->GetNodeName(), "Empty task vector when generating task.");
+            const std::string reason =
+                "Empty task vector is passed in when generating the CCU fusion task of the operator.";
+            OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s", reason.c_str());
+            const std::vector<const char*> keys = {"opName", "reason"};
+            const std::vector<const char*> values = {context->GetNodeName(), reason.c_str()};
+            REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
             return ge::GRAPH_FAILED;
         }
 
         if (CreateCCUFusionTask(context, tasks) != ge::GRAPH_SUCCESS) {
-            OPS_LOG_E(context->GetNodeName(), "Failed to create CCU fusion task.");
+            const std::string reason =
+                "Failed to create the CCU fusion task of the operator; see the preceding log for details.";
+            OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s", reason.c_str());
+            const std::vector<const char*> keys = {"opName", "reason"};
+            const std::vector<const char*> values = {context->GetNodeName(), reason.c_str()};
+            REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
             return ge::GRAPH_FAILED;
         }
 
@@ -85,7 +99,11 @@ private:
     {
         const char* opType = context->GetNodeType();
         if (opType == nullptr) {
-            OPS_LOG_E(context->GetNodeName(), "Op type is nullptr.");
+            const std::string reason = "Failed to get the operator type of the node when creating the CCU fusion task.";
+            OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "%s", reason.c_str());
+            const std::vector<const char*> keys = {"opName", "reason"};
+            const std::vector<const char*> values = {context->GetNodeName(), reason.c_str()};
+            REPORT_PREDEFINED_ERR_MSG("EZ1008", keys, values);
             return false;
         }
         const std::string opTypeStr = opType;

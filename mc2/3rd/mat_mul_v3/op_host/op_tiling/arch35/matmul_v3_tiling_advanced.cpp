@@ -260,8 +260,10 @@ ge::graphStatus Mc2MatMulV3Tiling::GetShapeAttrsInfo() // 检查输入属性是�
     args_.opName = context_->GetNodeName();
     OP_TILING_CHECK(args_.opName == nullptr, OP_LOGE_WITH_INVALID_INPUT("matmul", "opName"), return ge::GRAPH_FAILED);
     OP_LOGI(args_.opName, "TilingContext: %s", Ops::Transformer::DebugTilingContext(context_).c_str());
-    OP_TILING_CHECK((CheckArgs() != ge::GRAPH_SUCCESS) || (GetArgs() != ge::GRAPH_SUCCESS),
-                    OP_LOGE(args_.opName, "invalid context."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        (CheckArgs() != ge::GRAPH_SUCCESS) || (GetArgs() != ge::GRAPH_SUCCESS),
+        OP_LOGE_WITHOUT_REPORT(args_.opName, "%s", "Failed to check the matmul arguments from the tiling context."),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 

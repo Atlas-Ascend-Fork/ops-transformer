@@ -88,15 +88,23 @@ ge::graphStatus QuantMatmulAllReduceTiling::PostTiling()
     size_t tilingDataSize = sizeof(QuantMatmulAllReduceTilingData);
     OP_LOGD(opName_, "final tiling data size: %zu and context capacity size: %zu ", tilingDataSize,
             context_->GetRawTilingData()->GetCapacity());
-    OP_TILING_CHECK(tilingDataSize % sizeof(uint64_t) != 0,
-                    OP_LOGE(opName_, "tiling data size[%zu] is not aligned to 8", tilingDataSize),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        tilingDataSize % sizeof(uint64_t) != 0,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName_, CreateErrorMsg("tiling data size[%zu] is not aligned to 8", tilingDataSize).data()})),
+        return ge::GRAPH_FAILED);
     context_->GetRawTilingData()->SetDataSize(tilingDataSize);
 
     errno_t memcpyRet = memcpy_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),
                                  reinterpret_cast<void*>(&quantMatmulAllReduceTilingData_), tilingDataSize);
     if (memcpyRet != EOK) {
-        OP_LOGE(context_->GetNodeName(), "memcpy_s failed, ret=%d", memcpyRet);
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "memcpy_s failed, ret=%d", memcpyRet);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context_->GetNodeName(),
+                                      CreateErrorMsg("memcpy_s failed, ret=%d", memcpyRet).data()}));
         return ge::GRAPH_FAILED;
     }
     PrintTilingData();

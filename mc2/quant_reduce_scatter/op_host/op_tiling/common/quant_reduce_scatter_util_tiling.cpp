@@ -69,8 +69,7 @@ static ge::graphStatus SetHcclBufferSize(const gert::TilingContext* context, Til
     const char* nodeName = context->GetNodeName();
     const gert::RuntimeAttrs* attrs = context->GetAttrs();
     const int64_t* hcclBufferSizePtr = attrs->GetAttrPointer<int64_t>(HCCL_BUFFER_SIZE_INDEX);
-    OP_TILING_CHECK(hcclBufferSizePtr == nullptr,
-                    OP_LOGE(nodeName, "Get hcclBufferSize failed, the hcclBufferSize is nullptr."),
+    OP_TILING_CHECK(hcclBufferSizePtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "hccl_buffer_size"),
                     return ge::GRAPH_FAILED);
     runInfo.hcclBufferSize = *hcclBufferSizePtr;
     return ge::GRAPH_SUCCESS;
@@ -88,9 +87,12 @@ static ge::graphStatus SetRankSize(const gert::TilingContext* context, TilingRun
     // attrs在函数CheckAttrsInfo中已做校验
     const gert::RuntimeAttrs* attrs = context->GetAttrs();
     const int64_t* rankSizePtr = attrs->GetAttrPointer<int64_t>(WORLD_SIZE_INDEX);
-    OP_TILING_CHECK(rankSizePtr == nullptr || *rankSizePtr == RANK_SIZE_DEFAULT,
-                    OP_LOGE(nodeName, "Get rankSize failed, the rankSize is nullptr or invalid value."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        rankSizePtr == nullptr || *rankSizePtr == RANK_SIZE_DEFAULT,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{nodeName, "Get rankSize failed, the rankSize is nullptr or invalid value."})),
+        return ge::GRAPH_FAILED);
     runInfo.rankSize = *rankSizePtr;
     OP_TILING_CHECK(std::find(RANK_SIZE_LIST.begin(), RANK_SIZE_LIST.end(), runInfo.rankSize) >= RANK_SIZE_LIST.end(),
                     OP_LOGE_FOR_INVALID_VALUE(nodeName, "rankSize", std::to_string(runInfo.rankSize).c_str(),
@@ -131,8 +133,12 @@ static bool SetQuantMode(const gert::TilingContext* context, TilingRunInfo& runI
                                                   .c_str(),
                                               "The value of quantMode must match a known quantization mode (TG/MX/PT)"),
         return false);
-    OP_TILING_CHECK(quantMode == PT_QUANT_MOD && opType != OpType::OP_QUANT_REDUCE_SCATTER,
-                    OP_LOGE(nodeName, "Only QuantReduceScatter support quantMode pertensor(PT)."), return false);
+    OP_TILING_CHECK(
+        quantMode == PT_QUANT_MOD && opType != OpType::OP_QUANT_REDUCE_SCATTER,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{nodeName, "Only QuantReduceScatter support quantMode pertensor(PT)."})),
+        return false);
     // 设置quantMode
     runInfo.quantMode = quantMode;
     return true;
@@ -175,7 +181,8 @@ static bool CheckTensorDataType(const gert::TilingContext* context, TilingRunInf
                                               "float16/bfloat16/float"),
                     return false);
     // 设置量化模式
-    OP_TILING_CHECK(!SetQuantMode(context, runInfo, opType), OP_LOGE(nodeName, "get quantMode error."), return false);
+    OP_TILING_CHECK(!SetQuantMode(context, runInfo, opType), OP_LOGE_WITHOUT_REPORT(nodeName, "get quantMode error."),
+                    return false);
     return true;
 }
 
@@ -672,10 +679,15 @@ static bool CheckWindowSize(const gert::TilingContext* context, const TilingRunI
     uint64_t maxWinSize = mc2tiling::Mc2TilingUtils::GetMaxWindowSize();
     OP_TILING_CHECK(
         HCCL_BUFFSIZE_FACTOR * actualWinSize > maxWinSize,
-        OP_LOGE(nodeName,
-                "The HCCL_BUFFSIZE is too small. The current HCCL_BUFFSIZE in the environment is [%lu] MB,"
-                "but the NEED HCCL_BUFFSIZE is [%lu] MB. Please check HCCL_BUFFSIZE config.",
-                ops::CeilDiv(maxWinSize, MB_SIZE), ops::CeilDiv(actualWinSize, MB_SIZE) * HCCL_BUFFSIZE_FACTOR),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName,
+                CreateErrorMsg(
+                    "The HCCL_BUFFSIZE is too small. The current HCCL_BUFFSIZE in the environment is [%lu] MB,"
+                    "but the NEED HCCL_BUFFSIZE is [%lu] MB. Please check HCCL_BUFFSIZE config.",
+                    ops::CeilDiv(maxWinSize, MB_SIZE), ops::CeilDiv(actualWinSize, MB_SIZE) * HCCL_BUFFSIZE_FACTOR)
+                    .data()})),
         return false);
     return true;
 }
@@ -727,14 +739,16 @@ ge::graphStatus QuantReduceScatterUtilTiling::CheckTilingFunc(gert::TilingContex
 {
     const char* nodeName = context->GetNodeName();
     if (CheckAttrsInfo(context) != ge::GRAPH_SUCCESS) {
-        OP_LOGE(nodeName, "CheckAttrsInfo failed");
+        OP_LOGE_WITHOUT_REPORT(nodeName, "CheckAttrsInfo failed");
         return ge::GRAPH_FAILED;
     }
     OP_TILING_CHECK(SetHcclBufferSize(context, runInfo) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "set hcclBufferSize failed."), return ge::GRAPH_FAILED);
-    // set rankSize
-    OP_TILING_CHECK(SetRankSize(context, runInfo) != ge::GRAPH_SUCCESS, OP_LOGE(nodeName, "set rankSize failed."),
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "set hcclBufferSize failed."})),
                     return ge::GRAPH_FAILED);
+    // set rankSize
+    OP_TILING_CHECK(SetRankSize(context, runInfo) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "set rankSize failed."), return ge::GRAPH_FAILED);
     // set quantMode
     if (!CheckTensorDataType(context, runInfo, opType)) {
         OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(nodeName, "tensor", "tensor_dtype_invalid", "check dtype failed");
@@ -754,10 +768,10 @@ ge::graphStatus QuantReduceScatterUtilTiling::CheckTilingFunc(gert::TilingContex
         OP_LOGE_FOR_INVALID_FORMATS_WITH_REASON(nodeName, "tensor", "tensor_format_invalid", "check format failed");
         return ge::GRAPH_FAILED;
     }
-    OP_TILING_CHECK(!CheckWindowSize(context, runInfo), OP_LOGE(nodeName, "HCCL_BUFFSIZE is too small."),
+    OP_TILING_CHECK(!CheckWindowSize(context, runInfo), OP_LOGE_WITHOUT_REPORT(nodeName, "HCCL_BUFFSIZE is too small."),
                     return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(SetWorkSpace(context) != ge::GRAPH_SUCCESS, OP_LOGE(nodeName, "set workspace failed."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(SetWorkSpace(context) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "set workspace failed."), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 

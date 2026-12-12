@@ -235,7 +235,8 @@ bool Mc2GroupedQbmmTiling::AnalyzeDtype()
     inputParams_.hasBias = !(biasStorageShape == nullptr || biasStorageShape->GetStorageShape().GetShapeSize() == 0);
     auto biasDesc = context_->GetDynamicInputDesc(BIAS_INDEX, 0);
     OP_CHECK_IF(inputParams_.hasBias && biasDesc == nullptr,
-                OP_LOGE(inputParams_.opName, "Bias from tensor is not nullptr, but bias from desc is nullptr."),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    inputParams_.opName, "bias", "Bias from tensor is not nullptr, but bias from desc is nullptr."),
                 return false);
     inputParams_.biasDtype = inputParams_.hasBias ? biasDesc->GetDataType() : inputParams_.biasDtype;
     auto scaleDesc = context_->GetDynamicInputDesc(SCALE_INDEX, 0);
@@ -246,13 +247,14 @@ bool Mc2GroupedQbmmTiling::AnalyzeDtype()
     isWeightNz_ = inputParams_.bFormat == ge::FORMAT_FRACTAL_NZ;
     if (isWeightNz_) {
         OP_CHECK_IF(!CheckDtypeForWeightNz(nullptr == pertokenScaleDesc),
-                    OP_LOGE(inputParams_.opName, "CheckDtypeForWeightNz failed."), return false);
+                    OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "CheckDtypeForWeightNz failed."), return false);
     }
     auto yDesc = context_->GetOutputDesc(Y_INDEX);
     OP_CHECK_IF(yDesc == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "y"), return false);
     inputParams_.cDtype = yDesc->GetDataType();
     if (inputParams_.hasBias) {
-        OP_CHECK_IF(!CheckBiasDtype(), OP_LOGE(inputParams_.opName, "CheckBiasDtype failed."), return false);
+        OP_CHECK_IF(!CheckBiasDtype(), OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "CheckBiasDtype failed."),
+                    return false);
     }
     return true;
 }
@@ -377,10 +379,13 @@ bool Mc2GroupedQbmmTiling::CheckQuantParamsForMxQuantMode(const gert::StorageSha
     auto& xScaleShape = xScaleStorageShape->GetStorageShape();
     if (inputParams_.groupType == SPLIT_M) {
         OP_CHECK_IF(!CheckQuantParamsForMXTypeM(xScaleShape, wScaleShape),
-                    OP_LOGE(inputParams_.opName, "CheckQuantParamsForMXTypeM failed."), return false);
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{inputParams_.opName, "CheckQuantParamsForMXTypeM failed."})),
+                    return false);
     } else {
         OP_CHECK_IF(!CheckQuantParamsForMXTypeK(xScaleShape, wScaleShape),
-                    OP_LOGE(inputParams_.opName, "CheckQuantParamsForMXTypeK failed."), return false);
+                    OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "CheckQuantParamsForMXTypeK failed."), return false);
     }
     return true;
 }
@@ -445,12 +450,16 @@ bool Mc2GroupedQbmmTiling::CheckQuantParams(const gert::StorageShape* xScaleStor
     if (inputParams_.bQuantMode != QuantMode::MX_PERGROUP_MODE && inputParams_.bQuantMode != QuantMode::PERGROUP_MODE &&
         inputParams_.bQuantMode != QuantMode::PERBLOCK_MODE) {
         OP_CHECK_IF(!CheckQuantParamsForNonKGroupQuantMode(wScaleShape),
-                    OP_LOGE(inputParams_.opName, "CheckQuantParamsForNonKGroupQuantMode failed."), return false);
+                    OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "CheckQuantParamsForNonKGroupQuantMode failed."),
+                    return false);
     }
     // mx量化校验
     if (inputParams_.bQuantMode == QuantMode::MX_PERGROUP_MODE) {
         OP_CHECK_IF(!CheckQuantParamsForMxQuantMode(xScaleStorageShape, wScaleShape),
-                    OP_LOGE(inputParams_.opName, "CheckParamsForMxQuantMode failed."), return false);
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{inputParams_.opName, "CheckParamsForMxQuantMode failed."})),
+                    return false);
     }
 
     return true;
@@ -580,7 +589,7 @@ bool Mc2GroupedQbmmTiling::CheckActiveMode(const gert::Shape& wScaleShape, const
                                   "only supports RELU/GELU_TANH/FASTGELU/SILU"),
         return false);
     OP_CHECK_IF(!CheckActiveModeDtype(xScaleStorageShape),
-                OP_LOGE(context_->GetNodeName(), "CheckActiveModeDtype failed."), return false);
+                OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "CheckActiveModeDtype failed."), return false);
     auto wScaleDims = wScaleShape.GetDimNum();
     if (xScaleStorageShape != nullptr) {
         auto& xScaleShape = xScaleStorageShape->GetStorageShape();
@@ -645,28 +654,37 @@ bool Mc2GroupedQbmmTiling::AnalyzeInputs()
                                                          "The shape dim of scale must be a positive integer."),
                 return false);
     auto xScaleStorageShape = context_->GetOptionalInputShape(PER_TOKEN_SCALE_INDEX);
-    OP_CHECK_IF(!SetGroupNum(GROUPLIST_INDEX), OP_LOGE(inputParams_.opName, "SetGroupNum failed."), return false);
-    OP_CHECK_IF(!SetMKN(xShape, wShape), OP_LOGE(inputParams_.opName, "SetMKN failed."), return false);
-    OP_CHECK_IF(!SetMKNList(), OP_LOGE(inputParams_.opName, "SetMKNList failed."), return false);
-    OP_CHECK_IF(!SetQuantMode(wScaleShape, xScaleStorageShape, wShape),
-                OP_LOGE(inputParams_.opName, "SetQuantMode failed."), return false);
+    OP_CHECK_IF(!SetGroupNum(GROUPLIST_INDEX),
+                REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                          (std::vector<const char*>{inputParams_.opName, "SetGroupNum failed."})),
+                return false);
+    OP_CHECK_IF(!SetMKN(xShape, wShape),
+                REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                          (std::vector<const char*>{inputParams_.opName, "SetMKN failed."})),
+                return false);
+    OP_CHECK_IF(!SetMKNList(), OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "SetMKNList failed."), return false);
+    OP_CHECK_IF(
+        !SetQuantMode(wScaleShape, xScaleStorageShape, wShape),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opName, "quantMode", "invalid", "SetQuantMode failed."),
+        return false);
     OP_CHECK_IF(!CheckQuantParams(xScaleStorageShape, wScaleShape),
-                OP_LOGE(inputParams_.opName, "CheckQuantParams failed."), return false);
+                OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "CheckQuantParams failed."), return false);
 
     if (isWeightNz_) {
         OP_CHECK_IF(!CheckShapeForWeightNz(weightNzStorageShape),
-                    OP_LOGE(context_->GetNodeName(), "CheckShapeForWeightNz failed."), return false);
+                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "CheckShapeForWeightNz failed."), return false);
     }
     if (inputParams_.actType != GMMActType::GMM_ACT_TYPE_NONE) {
         OP_CHECK_IF(!CheckActiveMode(wScaleShape, xScaleStorageShape),
-                    OP_LOGE(context_->GetNodeName(), "CheckActiveMode failed."), return false);
+                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "CheckActiveMode failed."), return false);
     }
     if (inputParams_.aDtype == ge::DT_FLOAT4_E2M1 || inputParams_.aDtype == ge::DT_FLOAT4_E1M2) {
-        OP_CHECK_IF(!CheckFp4Shape(), OP_LOGE(inputParams_.opName, "CheckFp4Shape failed."), return false);
+        OP_CHECK_IF(!CheckFp4Shape(), OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "CheckFp4Shape failed."),
+                    return false);
         if (inputParams_.hasBias) {
             auto biasStorageShape = context_->GetDynamicInputShape(BIAS_INDEX, 0);
-            OP_CHECK_IF(!CheckBiasShape(biasStorageShape), OP_LOGE(inputParams_.opName, "CheckBiasShape failed."),
-                        return false);
+            OP_CHECK_IF(!CheckBiasShape(biasStorageShape),
+                        OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "CheckBiasShape failed."), return false);
         }
     }
     SetKernelType();
@@ -832,7 +850,8 @@ ge::graphStatus Mc2GroupedQbmmTiling::GetShapeAttrsInfo()
 {
     inputParams_.opName = context_->GetNodeName();
     OP_CHECK_IF(!AnalyzeDtype() || !AnalyzeAttrs() || !AnalyzeInputs(),
-                OP_LOGE(inputParams_.opName, "Failed to analyze context_ info."), return ge::GRAPH_FAILED);
+                OP_LOGE_WITHOUT_REPORT(inputParams_.opName, "Failed to analyze context_ info."),
+                return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -850,17 +869,29 @@ ge::graphStatus Mc2GroupedQbmmTiling::DoOpTiling()
     tilingData_.gmmQuantParams.hasBias = static_cast<uint8_t>(inputParams_.hasBias);
     errno_t retM = memcpy_s(tilingData_.gmmArray.mList, sizeof(tilingData_.gmmArray.mList), mList_, sizeof(mList_));
     if (retM != EOK) {
-        OP_LOGE(context_->GetNodeName(), "memcpy_s failed, ret = %d", retM);
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "memcpy_s failed, ret = %d", retM);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context_->GetNodeName(),
+                                      ("memcpy_s failed, ret = " + std::to_string(retM)).c_str()}));
         return ge::GRAPH_FAILED;
     }
     errno_t retK = memcpy_s(tilingData_.gmmArray.kList, sizeof(tilingData_.gmmArray.kList), kList_, sizeof(kList_));
     if (retK != EOK) {
-        OP_LOGE(context_->GetNodeName(), "memcpy_s failed, ret = %d", retK);
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "memcpy_s failed, ret = %d", retK);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context_->GetNodeName(),
+                                      ("memcpy_s failed, ret = " + std::to_string(retK)).c_str()}));
         return ge::GRAPH_FAILED;
     }
     errno_t retN = memcpy_s(tilingData_.gmmArray.nList, sizeof(tilingData_.gmmArray.nList), nList_, sizeof(nList_));
     if (retN != EOK) {
-        OP_LOGE(context_->GetNodeName(), "memcpy_s failed, ret = %d", retN);
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "memcpy_s failed, ret = %d", retN);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context_->GetNodeName(),
+                                      ("memcpy_s failed, ret = " + std::to_string(retN)).c_str()}));
         return ge::GRAPH_FAILED;
     }
     PrintQuantParams();
@@ -870,7 +901,9 @@ ge::graphStatus Mc2GroupedQbmmTiling::DoOpTiling()
 ge::graphStatus Mc2GroupedQbmmTiling::DoLibApiTiling()
 {
     CalBasicBlock();
-    OP_CHECK_IF(CalL1Tiling() != ge::GRAPH_SUCCESS, OP_LOGE(context_->GetNodeName(), "CalL1Tiling failed"),
+    OP_CHECK_IF(CalL1Tiling() != ge::GRAPH_SUCCESS,
+                REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                          (std::vector<const char*>{context_->GetNodeName(), "CalL1Tiling failed"})),
                 return ge::GRAPH_FAILED);
     tilingData_.mmTilingData.M = inputParams_.mSize;
     tilingData_.mmTilingData.N = inputParams_.nSize;
@@ -956,13 +989,22 @@ ge::graphStatus Mc2GroupedQbmmTiling::GetWorkspaceSize()
 ge::graphStatus Mc2GroupedQbmmTiling::PostTiling()
 {
     context_->SetBlockDim(aicoreParams_.aicNum);
-    OP_CHECK_IF(sizeof(tilingData_) % sizeof(uint64_t) != 0,
-                OP_LOGE(context_->GetNodeName(), "tiling data size[%zu] is not aligned to 8", sizeof(tilingData_)),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        sizeof(tilingData_) % sizeof(uint64_t) != 0,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                context_->GetNodeName(),
+                ("tiling data size[" + std::to_string(sizeof(tilingData_)) + "] is not aligned to 8").c_str()})),
+        return ge::GRAPH_FAILED);
     errno_t ret = memcpy_s(context_->GetRawTilingData()->GetData(), context_->GetRawTilingData()->GetCapacity(),
                            reinterpret_cast<void*>(&tilingData_), sizeof(tilingData_));
     if (ret != EOK) {
-        OP_LOGE(context_->GetNodeName(), "memcpy_s failed, ret = %d", ret);
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "memcpy_s failed, ret = %d", ret);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context_->GetNodeName(),
+                                      ("memcpy_s failed, ret = " + std::to_string(ret)).c_str()}));
         return ge::GRAPH_FAILED;
     }
     context_->GetRawTilingData()->SetDataSize(sizeof(tilingData_));
@@ -1056,10 +1098,14 @@ ge::graphStatus Mc2GroupedQbmmTiling::CalL1Tiling()
             basicTiling_.baseN * scaleDtypeSize :
             0;
     uint64_t usedSize = singleCoreBiasSize + singleCoreScaleSize;
-    OP_CHECK_IF(
-        totalL1Size <= usedSize,
-        OP_LOGE(context_->GetNodeName(), "L1 space overflow. L1Size: %lu, used space: %lu", totalL1Size, usedSize),
-        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(totalL1Size <= usedSize,
+                REPORT_PREDEFINED_ERR_MSG(
+                    "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                    (std::vector<const char*>{context_->GetNodeName(),
+                                              ("L1 space overflow. L1Size: " + std::to_string(totalL1Size) +
+                                               ", used space: " + std::to_string(usedSize))
+                                                  .c_str()})),
+                return ge::GRAPH_FAILED);
     uint64_t leftL1Size = totalL1Size - usedSize;
     return CalL1Depth(leftL1Size);
 }
@@ -1092,8 +1138,12 @@ ge::graphStatus Mc2GroupedQbmmTiling::CalL1Depth(uint64_t leftL1Size)
     }
     uint64_t baseL1Size = baseASize + baseBSize + baseScaleASize + baseScaleBSize;
     OP_CHECK_IF(leftL1Size < baseL1Size,
-                OP_LOGE(context_->GetNodeName(), "L1 space overflow. Free L1Size : %lu, used space: %lu", leftL1Size,
-                        baseL1Size),
+                REPORT_PREDEFINED_ERR_MSG(
+                    "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                    (std::vector<const char*>{context_->GetNodeName(),
+                                              ("L1 space overflow. Free L1Size : " + std::to_string(leftL1Size) +
+                                               ", used space: " + std::to_string(baseL1Size))
+                                                  .c_str()})),
                 return ge::GRAPH_FAILED);
     uint64_t depthInit = GetDepthA1B1(leftL1Size, baseL1Size, 1UL);
     uint64_t leftL1SizeByDepthInit = leftL1Size - depthInit * (baseL1Size);

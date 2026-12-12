@@ -386,7 +386,10 @@ inline uint64_t CalcRSWDispatchDataSectionSize(const gert::TilingContext* contex
             mc2tiling::AlignUp<uint32_t>(winSizeData.h * MAX_OUT_DTYPE_SIZE, UB_ALIGN) + UB_ALIGN;
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
     uint32_t aivNum = ascendcPlatform.GetCoreNumAiv();
-    OP_TILING_CHECK(aivNum == 0U, OP_LOGE(nodeName, "AIV core count must be positive."), return 0U);
+    OP_TILING_CHECK(aivNum == 0U,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "AIV core count must be positive."})),
+                    return 0U);
     uint64_t ubRealSize = 0;
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubRealSize);
     uint32_t maxBs = winSizeData.globalBs / winSizeData.epWorldSize;

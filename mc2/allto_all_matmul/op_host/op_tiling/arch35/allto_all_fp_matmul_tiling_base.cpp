@@ -40,16 +40,28 @@ ge::graphStatus WriteTilingData(gert::TilingContext* context, const char* opName
     const size_t capacity = rawTilingData->GetCapacity();
     auto* output = context->GetTilingData<TilingData>();
     if (output == nullptr) {
-        OP_LOGE(opName, "Failed to get tiling data from context.");
+        OP_LOGE_WITHOUT_REPORT(opName, "Failed to get tiling data from context.");
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName, "Failed to get tiling data from context."}));
         return ge::GRAPH_FAILED;
     }
     if (capacity < sizeof(TilingData)) {
-        OP_LOGE(opName, "Tiling buffer capacity is too small, capacity=%zu, need=%zu.", capacity, sizeof(TilingData));
+        OP_LOGE_WITHOUT_REPORT(opName, "Tiling buffer capacity is too small, capacity=%zu, need=%zu.", capacity,
+                               sizeof(TilingData));
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName, CreateErrorMsg("Tiling buffer capacity is too small, capacity=%zu, need=%zu.", capacity,
+                                       sizeof(TilingData))
+                            .data()}));
         return ge::GRAPH_FAILED;
     }
     errno_t ret = memcpy_s(output, capacity, &tilingData, sizeof(TilingData));
     if (ret != EOK) {
-        OP_LOGE(opName, "Failed to copy tiling data, ret=%d.", ret);
+        OP_LOGE_WITHOUT_REPORT(opName, "Failed to copy tiling data, ret=%d.", ret);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName, CreateErrorMsg("Failed to copy tiling data, ret=%d.", ret).data()}));
         return ge::GRAPH_FAILED;
     }
 
@@ -58,7 +70,11 @@ ge::graphStatus WriteTilingData(gert::TilingContext* context, const char* opName
         ret = memset_s(reinterpret_cast<uint8_t*>(output) + dataSize, capacity - dataSize, 0,
                        registeredTilingSize - dataSize);
         if (ret != EOK) {
-            OP_LOGE(opName, "Failed to clear tiling padding, ret=%d.", ret);
+            OP_LOGE_WITHOUT_REPORT(opName, "Failed to clear tiling padding, ret=%d.", ret);
+            REPORT_PREDEFINED_ERR_MSG(
+                "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                (std::vector<const char*>{opName,
+                                          CreateErrorMsg("Failed to clear tiling padding, ret=%d.", ret).data()}));
             return ge::GRAPH_FAILED;
         }
         dataSize = registeredTilingSize;
@@ -94,9 +110,11 @@ ge::graphStatus AllToAllFpMatmulTilingBase::CheckOpInputInfo()
 {
     OP_TILING_CHECK(
         MatmulAlltoAllTilingUtil::CheckAttrsInfo(context_, opName_, ALLTOALL_MATMUL_INDEX_SCHEMA) != ge::GRAPH_SUCCESS,
-        OP_LOGE(opName_, "Tiling check Attrs failed."), return ge::GRAPH_FAILED);
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "attrs", "invalid", "Tiling check Attrs failed."),
+        return ge::GRAPH_FAILED);
     OP_TILING_CHECK(MatmulAlltoAllTilingUtil::CheckTensorFormat(context_, opName_) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(opName_, "Tiling check format failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(opName_, "format", "invalid", "Tiling check format failed."),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         MatmulAlltoAllTilingUtil::CheckNonQuantTensorDataType(context_, opName_) != ge::GRAPH_SUCCESS,
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName_, "input tensors and output tensors",
@@ -113,7 +131,9 @@ ge::graphStatus AllToAllFpMatmulTilingBase::CheckOpInputInfo()
                         "The shape relation between input tensors and output tensors is invalid"),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckAlltoAllOut(context_, opName_) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(opName_, "Tiling check allToAllOut failed."), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "Tiling check allToAllOut failed."})),
+                    return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -177,15 +197,25 @@ ge::graphStatus AllToAllFpMatmulTilingBase::DoOpTiling()
     OP_LOGD(opName_, "FP APACE platform gate: npuArch=%d, rankDim=%u, enabled=%d", static_cast<int32_t>(npuArch_),
             contextInfo_.args_.rankDim, usingApaceImpl_);
     if (usingApaceImpl_) {
-        OP_TILING_CHECK(inferredInfo_.tileCnt > HCOMM_REPEAT_MAX || inferredInfo_.tailCnt > HCOMM_REPEAT_MAX,
-                        OP_LOGE(opName_, "HCOMM tile count exceeds uint8 limit, tileCnt=%u, tailCnt=%u, max=%u.",
-                                inferredInfo_.tileCnt, inferredInfo_.tailCnt, HCOMM_REPEAT_MAX),
-                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            inferredInfo_.tileCnt > HCOMM_REPEAT_MAX || inferredInfo_.tailCnt > HCOMM_REPEAT_MAX,
+            REPORT_PREDEFINED_ERR_MSG(
+                "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                (std::vector<const char*>{
+                    opName_, CreateErrorMsg("HCOMM tile count exceeds uint8 limit, tileCnt=%u, tailCnt=%u, max=%u.",
+                                            inferredInfo_.tileCnt, inferredInfo_.tailCnt, HCOMM_REPEAT_MAX)
+                                 .data()})),
+            return ge::GRAPH_FAILED);
         int64_t groupRankDim = 0;
         OP_TILING_CHECK(!mc2tiling::GetRankSize(opName_, contextInfo_.group.c_str(), groupRankDim),
-                        OP_LOGE(opName_, "Failed to query communication group rank size."), return ge::GRAPH_FAILED);
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{opName_, "Failed to query communication group rank size."})),
+                        return ge::GRAPH_FAILED);
         OP_TILING_CHECK(groupRankDim != contextInfo_.args_.rankDim,
-                        OP_LOGE(opName_, "Communication group rank size differs from tiling."),
+                        REPORT_PREDEFINED_ERR_MSG(
+                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                            (std::vector<const char*>{opName_, "Communication group rank size differs from tiling."})),
                         return ge::GRAPH_FAILED);
     }
     MC2_CHECK_LOG_RET(opName_, DoMMTiling());
@@ -207,7 +237,9 @@ ge::graphStatus AllToAllFpMatmulTilingBase::DoMMTiling()
         platform_ascendc::PlatformAscendC platform(platformInfo);
         OP_TILING_CHECK(
             platform.GetCoreNumAic() == 0 || platform.GetCoreNumAiv() == 0 || contextInfo_.args_.inputDtypeSize == 0,
-            OP_LOGE(opName_, "Invalid APACE FP platform or dtype size."), return ge::GRAPH_FAILED);
+            REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                      (std::vector<const char*>{opName_, "Invalid APACE FP platform or dtype size."})),
+            return ge::GRAPH_FAILED);
         MatmulTilingSwat tilingSwat;
         tilingSwat.SetPlatformInfoPtr(platformInfo);
         auto& swatTilingData = hcommFpTilingData_.matmulTilingData;
@@ -215,14 +247,17 @@ ge::graphStatus AllToAllFpMatmulTilingBase::DoMMTiling()
         tilingSwat.GetTilingData(contextInfo_.args_.mValue, contextInfo_.args_.nValue, contextInfo_.args_.orgKValue,
                                  contextInfo_.args_.inputDtypeSize, false, contextInfo_.args_.isBTrans, swatTilingData,
                                  contextInfo_.args_.isBias);
-        OP_TILING_CHECK(swatTilingData.usedCoreNum == 0 || swatTilingData.baseM == 0 || swatTilingData.baseN == 0 ||
-                            swatTilingData.baseK == 0 || swatTilingData.mL1 == 0 || swatTilingData.nL1 == 0 ||
-                            swatTilingData.kL1 == 0,
-                        OP_LOGE(opName_, "Invalid APACE FP SWAT Matmul tiling."), return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            swatTilingData.usedCoreNum == 0 || swatTilingData.baseM == 0 || swatTilingData.baseN == 0 ||
+                swatTilingData.baseK == 0 || swatTilingData.mL1 == 0 || swatTilingData.nL1 == 0 ||
+                swatTilingData.kL1 == 0,
+            REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                      (std::vector<const char*>{opName_, "Invalid APACE FP SWAT Matmul tiling."})),
+            return ge::GRAPH_FAILED);
         return ge::GRAPH_SUCCESS;
     }
     if (mc2_matmul_v3_advanced::InitCompileInfo(platformInfo, &mmV3compileInfo_) != ge::GRAPH_SUCCESS) {
-        OP_LOGE(opName_, "Fail to Init CompileInfo!");
+        OP_LOGE_WITHOUT_REPORT(opName_, "Fail to Init CompileInfo!");
         return ge::GRAPH_FAILED;
     }
 
@@ -268,7 +303,7 @@ ge::graphStatus AllToAllFpMatmulTilingBase::DoMatmulV3Tiling(Mc2MatmulHelper::Mc
     tilingCfg.SetRankDim(contextInfo_.args_.rankDim);
     tilingCfg.SetMatMulV3TilingData(tilingData);
     if (Mc2MMTilingRegistry::GetInstance().DoTilingImpl(context_, tilingCfg, mmRegisterCfg) != ge::GRAPH_SUCCESS) {
-        OP_LOGE(opName_, "DoMatmulV3Tiling failed.");
+        OP_LOGE_WITHOUT_REPORT(opName_, "DoMatmulV3Tiling failed.");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -283,8 +318,11 @@ ge::graphStatus AllToAllFpMatmulTilingBase::SetHcclTiling()
 {
     OP_TILING_CHECK(mc2tiling::ConvertGeTypeToHcclType(opName_, contextInfo_.args_.geCType) ==
                         mc2tiling::HcclDataType::HCCL_DATA_TYPE_RESERVED,
-                    OP_LOGE(opName_, "Cannot find HcclDataType according to ge datatype = %d.",
-                            static_cast<int32_t>(contextInfo_.args_.geCType)),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        opName_, "dataType", std::to_string(static_cast<int32_t>(contextInfo_.args_.geCType)).c_str(),
+                        CreateErrorMsg("Cannot find HcclDataType according to ge datatype = %d.",
+                                       static_cast<int32_t>(contextInfo_.args_.geCType))
+                            .data()),
                     return ge::GRAPH_FAILED;);
 
     // 获取commMode

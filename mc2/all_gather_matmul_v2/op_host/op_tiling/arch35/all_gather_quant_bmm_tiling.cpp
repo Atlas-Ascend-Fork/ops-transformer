@@ -151,7 +151,9 @@ ge::graphStatus AllGatherQuantBmmTiling::CheckMxGroupSize(uint64_t groupSizeM, u
                                                opName_};
     shapeInfo.isMxfp = true;
     OP_TILING_CHECK(!mc2tiling::Mc2TilingUtils::InferGroupSize(shapeInfo, groupSizeM, groupSizeN, groupSizeK),
-                    OP_LOGE(opName_, "Failed to execute inferGroupSize in mx scene."), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "groupSize", "invalid",
+                                                          "Failed to execute inferGroupSize in mx scene."),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         (groupSizeM != MX_SCALE_BLOCK_M) || (groupSizeN != MX_SCALE_BLOCK_N) || (groupSizeK != MX_SCALE_BLOCK_K),
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "groupSize",
@@ -174,7 +176,9 @@ ge::graphStatus AllGatherQuantBmmTiling::CheckPerBlockGroupSize(uint64_t groupSi
                                                *context_->GetAttrs()->GetAttrPointer<bool>(IS_TRANS_B),
                                                opName_};
     OP_TILING_CHECK(!mc2tiling::Mc2TilingUtils::InferGroupSize(shapeInfo, groupSizeM, groupSizeN, groupSizeK),
-                    OP_LOGE(opName_, "Failed to execute inferGroupSize in perblock scene."), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "groupSize", "invalid",
+                                                          "Failed to execute inferGroupSize in perblock scene."),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         (groupSizeM != PERBLOCK_SCALE_SIZE) || (groupSizeN != PERBLOCK_SCALE_SIZE) ||
             (groupSizeK != PERBLOCK_SCALE_SIZE),
@@ -226,9 +230,12 @@ ge::graphStatus AllGatherQuantBmmTiling::CheckMXFP4Input()
 ge::graphStatus AllGatherQuantBmmTiling::HiF4SceneParamCheck(const gert::StorageShape* x1ScaleShape,
                                                              const gert::StorageShape* x2ScaleShape)
 {
-    OP_TILING_CHECK(npuArch_ != Ops::Base::DAV_9201,
-                    OP_LOGE(opName_, "HiFP4 requires A6 APACE, current arch does not support HiFP4"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        npuArch_ != Ops::Base::DAV_9201,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, "HiFP4 requires A6 APACE, current arch does not support HiFP4"})),
+        return ge::GRAPH_FAILED);
     OP_TILING_CHECK(args_.isATrans,
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "isTrans", std::to_string(args_.isATrans).c_str(),
                                                           "HiFP4 requires non-transposed x1"),
@@ -286,9 +293,10 @@ ge::graphStatus AllGatherQuantBmmTiling::CheckX1Input()
         return ge::GRAPH_FAILED);
     OP_TILING_CHECK((quantMmMode_ == mc2tiling::Mc2QuantMode::PERTENSOR_MODE) && (isFp4_) &&
                         (CheckMXFP4Input() != ge::GRAPH_SUCCESS),
-                    OP_LOGE(opName_, "Check mxfp4 input failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(opName_, "Check mxfp4 input failed."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK((quantMmMode_ == mc2tiling::Mc2QuantMode::PERBLOCK_MODE) && (isFp4_),
-                    OP_LOGE(opName_, "fp4 only support mx quant."), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName_, "quantMode", "fp4 only support mx quant."),
+                    return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -562,7 +570,7 @@ ge::graphStatus AllGatherQuantBmmTiling::CheckScaleInvShape()
     } else if (quantMmMode_ == mc2tiling::Mc2QuantMode::PERBLOCK_MODE) {
         OP_LOGI(opName_, "Check perblock scale input!");
         OP_TILING_CHECK(CheckPerBlockScaleInput() == ge::GRAPH_FAILED,
-                        OP_LOGE(opName_, "Check perblock scale input failed."), return ge::GRAPH_FAILED);
+                        OP_LOGE_WITHOUT_REPORT(opName_, "Check perblock scale input failed."), return ge::GRAPH_FAILED);
     } else {
         OP_LOGE_FOR_INVALID_VALUE(opName_, "quantMmMode", std::to_string(static_cast<int>(quantMmMode_)).c_str(),
                                   "pertensor, mxfp or perblock");
@@ -671,13 +679,13 @@ ge::graphStatus AllGatherQuantBmmTiling::CheckBiasInput()
 
 ge::graphStatus AllGatherQuantBmmTiling::CheckInput()
 {
-    OP_TILING_CHECK(CheckInputValid() == ge::GRAPH_FAILED, OP_LOGE(opName_, "Check input valid failed."),
+    OP_TILING_CHECK(CheckInputValid() == ge::GRAPH_FAILED, OP_LOGE_WITHOUT_REPORT(opName_, "Check input valid failed."),
                     return ge::GRAPH_FAILED);
 
-    OP_TILING_CHECK(SetQuantScene() == ge::GRAPH_FAILED, OP_LOGE(opName_, "Fail to set quant scene."),
+    OP_TILING_CHECK(SetQuantScene() == ge::GRAPH_FAILED, OP_LOGE_WITHOUT_REPORT(opName_, "Fail to set quant scene."),
                     return ge::GRAPH_FAILED);
 
-    OP_TILING_CHECK(CheckBiasInput() == ge::GRAPH_FAILED, OP_LOGE(opName_, "Check input bias failed."),
+    OP_TILING_CHECK(CheckBiasInput() == ge::GRAPH_FAILED, OP_LOGE_WITHOUT_REPORT(opName_, "Check input bias failed."),
                     return ge::GRAPH_FAILED);
 
     OP_TILING_CHECK(CheckScaleInvShape() == ge::GRAPH_FAILED,
@@ -685,11 +693,11 @@ ge::graphStatus AllGatherQuantBmmTiling::CheckInput()
                                                              "The shape of scale_inv1 or scale_inv2 is invalid"),
                     return ge::GRAPH_FAILED);
 
-    OP_TILING_CHECK(CheckX1Input() == ge::GRAPH_FAILED, OP_LOGE(opName_, "Check x1 input failed."),
+    OP_TILING_CHECK(CheckX1Input() == ge::GRAPH_FAILED, OP_LOGE_WITHOUT_REPORT(opName_, "Check x1 input failed."),
                     return ge::GRAPH_FAILED);
 
-    OP_TILING_CHECK(CheckGroupSize() == ge::GRAPH_FAILED, OP_LOGE(opName_, "Check block size and axis failed."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckGroupSize() == ge::GRAPH_FAILED,
+                    OP_LOGE_WITHOUT_REPORT(opName_, "Check block size and axis failed."), return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -724,12 +732,18 @@ ge::graphStatus AllGatherQuantBmmTiling::SetMc2Hcomm()
                                        static_cast<uint8_t>(mc2tiling::MC2_BUFFER_TYPE::MC2_BUFFER_TYPE_DEFAULT) :
                                        static_cast<uint8_t>(mc2tiling::MC2_BUFFER_TYPE::MC2_BUFFER_TYPE_OUTPUT);
     mc2CcTilingConfig.SetSkipBufferWindowCopy(skipBufferWindowCopy);
-    OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(allGatherMatmulTilingDataFp8_->mc2InitTiling) != 0,
-                    OP_LOGE(opName_, "mc2CcTilingConfig mc2tiling GetTiling mc2InitTiling failed"),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(mc2CcTilingConfig.GetTiling(allGatherMatmulTilingDataFp8_->mc2CcTiling) != 0,
-                    OP_LOGE(opName_, "mc2CcTilingConfig mc2tiling GetTiling mc2CcTiling failed"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        mc2CcTilingConfig.GetTiling(allGatherMatmulTilingDataFp8_->mc2InitTiling) != 0,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, "mc2CcTilingConfig mc2tiling GetTiling mc2InitTiling failed"})),
+        return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        mc2CcTilingConfig.GetTiling(allGatherMatmulTilingDataFp8_->mc2CcTiling) != 0,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, "mc2CcTilingConfig mc2tiling GetTiling mc2CcTiling failed"})),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -768,7 +782,7 @@ ge::graphStatus AllGatherQuantBmmTiling::DoOpTiling()
     DoAllGatherTiling(MutableRCSTilingDataA5(), MutableTCubeTileTilingData(), MutableTCubeTailTilingData(),
                       allGatherMatmulTilingDataFp8_->debugMode, allGatherMatmulTilingDataFp8_->dataType);
     // 通信配置放在切分之后：单轮通信量依赖切分结果 tileMValue_（对齐 alltoall 先切分后配置的时序）
-    OP_TILING_CHECK(SetMc2Hcomm() != ge::GRAPH_SUCCESS, OP_LOGE(opName_, "Tiling SetHcommCfg failed."),
+    OP_TILING_CHECK(SetMc2Hcomm() != ge::GRAPH_SUCCESS, OP_LOGE_WITHOUT_REPORT(opName_, "Tiling SetHcommCfg failed."),
                     return ge::GRAPH_FAILED);
     if (isMxScene_) {
         // qbmm kernel 地址表容量 MAX_RANK_SIZE=16，32/64 卡在 kernel 扩容前显式拒绝（防地址表越界写 GM）
@@ -860,7 +874,9 @@ ge::graphStatus AllGatherQuantBmmTiling::DoApaceMatmulTiling()
         FillSwatTiling<mm::DataType::DT_FLOAT4_E2M1, mm::DataType::DT_FLOAT4_E2M1, mm::BiasDataType::DT_FLOAT>(
             context_, hasBias, true, args_.isBTrans, args_.nValue, args_.kValue, totalLogicalM, hcommTilingData_);
         OP_TILING_CHECK(AdjustHiF4Tiling(hcommTilingData_.mmTile) == ge::GRAPH_FAILED,
-                        OP_LOGE(opName_, "Adjust HiF4 tiling failed."), return ge::GRAPH_FAILED);
+                        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                                  (std::vector<const char*>{opName_, "Adjust HiF4 tiling failed."})),
+                        return ge::GRAPH_FAILED);
     } else {
         FillSwatTiling<mm::DataType::DT_FLOAT8_E4M3FN, mm::DataType::DT_FLOAT8_E4M3FN, mm::BiasDataType::DT_FLOAT>(
             context_, hasBias, false, args_.isBTrans, args_.nValue, args_.kValue, totalLogicalM, hcommTilingData_);
@@ -914,9 +930,12 @@ void AllGatherQuantBmmTiling::AlignApaceCutResForKernel(CutResult& cutRes, uint6
 
 ge::graphStatus AllGatherQuantBmmTiling::AdjustHiF4Tiling(QuantMatmulTilingData& tiling) const
 {
-    OP_TILING_CHECK(tiling.baseM == 0 || tiling.baseN == 0 || tiling.baseK == 0 || tiling.stepK == 0 ||
-                        tiling.nBufferNum == 0 || tiling.baseK % HIF4_GROUP_SIZE != 0,
-                    OP_LOGE(opName_, "invalid HiFP4 APACE basic block or K step"), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        tiling.baseM == 0 || tiling.baseN == 0 || tiling.baseK == 0 || tiling.stepK == 0 || tiling.nBufferNum == 0 ||
+            tiling.baseK % HIF4_GROUP_SIZE != 0,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName_, "invalid HiFP4 APACE basic block or K step"})),
+        return ge::GRAPH_FAILED);
     // Reuse MXFP4 geometry, but budget native HiF4 scales locally: 4 bytes/64 K.
     auto platform = platform_ascendc::PlatformAscendC(context_->GetPlatformInfo());
     uint64_t l1Size = 0;
@@ -937,7 +956,10 @@ ge::graphStatus AllGatherQuantBmmTiling::AdjustHiF4Tiling(QuantMatmulTilingData&
         }
         --tiling.stepK;
     }
-    OP_LOGE(opName_, "HiFP4 APACE basic block and hierarchical scales exceed L1 capacity");
+    OP_LOGE_WITHOUT_REPORT(opName_, "HiFP4 APACE basic block and hierarchical scales exceed L1 capacity");
+    REPORT_PREDEFINED_ERR_MSG(
+        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+        (std::vector<const char*>{opName_, "HiFP4 APACE basic block and hierarchical scales exceed L1 capacity"}));
     return ge::GRAPH_FAILED;
 }
 
@@ -1117,7 +1139,11 @@ ge::graphStatus AllGatherQuantBmmTiling::PostTiling()
 
     OP_TILING_CHECK(
         sizeof(AllGatherMatmulTilingDataFp8) % sizeof(uint64_t) != 0,
-        OP_LOGE(opName_, "The tiling data size[%zu] is not aligned to 8.", sizeof(AllGatherMatmulTilingDataFp8)),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, CreateErrorMsg("The tiling data size[%zu] is not aligned to 8.",
+                                                              sizeof(AllGatherMatmulTilingDataFp8))
+                                                   .data()})),
         return ge::GRAPH_FAILED);
     if (MutableRCSTilingDataA5().rankID == 0) {
         PrintRCSTilingData(context_->GetNodeName(), MutableRCSTilingDataA5());
@@ -1159,19 +1185,33 @@ ge::graphStatus AllGatherQuantBmmTiling::PostTilingForHcomm()
     // workspace 使用与 BuildWorkspaceLayout 的旧路径段体系不一致，激活 DFX 会写坏收集数据
     Apace::hcommAllGatherMatmulTilingData* outTilingData =
         context_->GetTilingData<Apace::hcommAllGatherMatmulTilingData>();
-    OP_TILING_CHECK(outTilingData == nullptr, OP_LOGE(opName_, "Fail to get hcomm tiling data from context"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        outTilingData == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName_, "Fail to get hcomm tiling data from context"})),
+        return ge::GRAPH_FAILED);
     size_t tilingBufCap = context_->GetRawTilingData()->GetCapacity();
     OP_TILING_CHECK(tilingBufCap < sizeof(hcommTilingData_),
-                    OP_LOGE(opName_, "TilingBuffer capacity is too small, capacity = %zu, need = %zu.", tilingBufCap,
-                            sizeof(hcommTilingData_)),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            opName_, CreateErrorMsg("TilingBuffer capacity is too small, capacity = %zu, need = %zu.",
+                                                    tilingBufCap, sizeof(hcommTilingData_))
+                                         .data()})),
                     return ge::GRAPH_FAILED);
     errno_t ret = memcpy_s(outTilingData, tilingBufCap, &hcommTilingData_, sizeof(hcommTilingData_));
-    OP_TILING_CHECK(ret != EOK, OP_LOGE(opName_, "PostTiling: memcpy_s hcomm tiling data failed, ret=%d.", ret),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        ret != EOK,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName_, CreateErrorMsg("PostTiling: memcpy_s hcomm tiling data failed, ret=%d.", ret).data()})),
+        return ge::GRAPH_FAILED);
     context_->GetRawTilingData()->SetDataSize(sizeof(Apace::hcommAllGatherMatmulTilingData));
     context_->SetBlockDim(args_.aicCoreNum);
-    OP_TILING_CHECK(context_->SetScheduleMode(1) != ge::GRAPH_SUCCESS, OP_LOGE(opName_, "SetScheduleMode(1) failed."),
+    OP_TILING_CHECK(context_->SetScheduleMode(1) != ge::GRAPH_SUCCESS,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "SetScheduleMode(1) failed."})),
                     return ge::GRAPH_FAILED);
     OP_LOGI(opName_, "PostTiling: output hcommAllGatherMatmulTilingData, size=%zu.", sizeof(hcommTilingData_));
     return ge::GRAPH_SUCCESS;

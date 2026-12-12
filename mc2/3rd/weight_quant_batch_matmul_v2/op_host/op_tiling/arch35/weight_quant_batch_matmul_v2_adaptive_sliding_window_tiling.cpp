@@ -38,7 +38,7 @@ ge::graphStatus Mc2WeightQuantBatchMatmulV2TilingASW::DoOpTiling()
 {
     OP_LOGD(opName_, "DoOpTiling of adaptive sliding window tiling strategy.");
     OP_TILING_CHECK(InstantiateTilingData() == ge::GRAPH_FAILED,
-                    OP_LOGE(opName_, "unable to get pointer of tiling data"), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(opName_, "unable to get pointer of tiling data"), return ge::GRAPH_FAILED);
 
     AnalyseSlidingWinInfo();
     CalL1Tiling();
@@ -54,13 +54,19 @@ ge::graphStatus Mc2WeightQuantBatchMatmulV2TilingASW::InstantiateTilingData()
             // make_unique不会返回空指针，只会返回异常，无需在后面加空指针校验
             tilingData_ = std::make_unique<WeightQuantBatchMatmulV2ASWTilingData>();
         } catch (std::bad_alloc&) {
-            OP_LOGE(opName_, "tiling data memory allocation failed");
+            OP_LOGE_WITHOUT_REPORT(opName_, "tiling data memory allocation failed");
+            REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                      (std::vector<const char*>{opName_, "tiling data memory allocation failed"}));
             return ge::GRAPH_FAILED;
         }
     }
     OP_TILING_CHECK(context_->GetRawTilingData()->GetCapacity() < tilingDataSize,
-                    OP_LOGE(opName_, "tiling data capacity %zu < actual tiling data size %zu",
-                            context_->GetRawTilingData()->GetCapacity(), tilingDataSize),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            opName_, CreateErrorMsg("tiling data capacity %zu < actual tiling data size %zu",
+                                                    context_->GetRawTilingData()->GetCapacity(), tilingDataSize)
+                                         .data()})),
                     return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
@@ -312,7 +318,10 @@ ge::graphStatus Mc2WeightQuantBatchMatmulV2TilingASW::DoLibApiTiling()
 ge::graphStatus Mc2WeightQuantBatchMatmulV2TilingASW::GetWorkspaceSize()
 {
     size_t* workspaces = context_->GetWorkspaceSizes(1);
-    OP_TILING_CHECK(workspaces == nullptr, OP_LOGE(opName_, "failed to get workspace size"), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(workspaces == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "failed to get workspace size"})),
+                    return ge::GRAPH_FAILED);
     workspaces[0] = WORKSPACE_SIZE; // asc要求workspace最低需要16 * 1024 * 1024 Byte
     return ge::GRAPH_SUCCESS;
 }
@@ -321,14 +330,21 @@ ge::graphStatus Mc2WeightQuantBatchMatmulV2TilingASW::PostTiling()
 {
     size_t tilingDataSize = sizeof(WeightQuantBatchMatmulV2ASWTilingData);
     OP_LOGD(opName_, "final tiling data size: %zu", tilingDataSize);
-    OP_TILING_CHECK(tilingDataSize % sizeof(uint64_t) != 0,
-                    OP_LOGE(opName_, "tiling data size[%zu] is not aligned to 8.", tilingDataSize),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        tilingDataSize % sizeof(uint64_t) != 0,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName_, CreateErrorMsg("tiling data size[%zu] is not aligned to 8.", tilingDataSize).data()})),
+        return ge::GRAPH_FAILED);
     errno_t ret =
         memcpy_s(context_->GetTilingData<WeightQuantBatchMatmulV2ASWTilingData>(),
                  context_->GetRawTilingData()->GetCapacity(), reinterpret_cast<void*>(&tilingData_), tilingDataSize);
     if (ret != EOK) {
-        OP_LOGE(context_->GetNodeName(), "memcpy_s failed, ret=%d", ret);
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "memcpy_s failed, ret=%d", ret);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{context_->GetNodeName(), CreateErrorMsg("memcpy_s failed, ret=%d", ret).data()}));
         return ge::GRAPH_FAILED;
     }
     context_->SetBlockDim(basicTiling_.usedCoreNum);

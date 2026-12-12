@@ -149,15 +149,27 @@ ge::graphStatus AdjustCutResultForCCU(CutResult& cutRes, uint64_t mValue, const 
     OP_LOGD(opName.c_str(), "HCCL limit requires adjustment: maxTileM=%lu, tileM=%lu", maxTileM, tileM);
     ApplyTileSplit(cutRes, mValue, tileM, commSize, opName);
     if (cutRes.totalTileCnt > maxTotalTiles) {
-        OP_LOGE(opName.c_str(), "Adjusted totalTileCnt=%lu exceeds task limit=%lu", cutRes.totalTileCnt, maxTotalTiles);
+        OP_LOGE_WITHOUT_REPORT(opName.c_str(), "Adjusted totalTileCnt=%lu exceeds task limit=%lu", cutRes.totalTileCnt,
+                               maxTotalTiles);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName.c_str(), CreateErrorMsg("Adjusted totalTileCnt=%lu exceeds task limit=%lu",
+                                                                     cutRes.totalTileCnt, maxTotalTiles)
+                                                          .data()}));
         return ge::GRAPH_FAILED;
     }
 
     const uint64_t finalMaxTileLen = GetMaxTileLen(cutRes);
     const uint64_t finalCommBytes = CalcCommBytes(finalMaxTileLen, commSize);
     if (finalCommBytes > HCCL_MEM_LIMIT) {
-        OP_LOGE(opName.c_str(), "Adjusted comm size exceeds HCCL limit: tileLen=%lu, commSize=%.2fMB", finalMaxTileLen,
-                static_cast<double>(finalCommBytes) / BYTES_PER_MB);
+        OP_LOGE_WITHOUT_REPORT(opName.c_str(), "Adjusted comm size exceeds HCCL limit: tileLen=%lu, commSize=%.2fMB",
+                               finalMaxTileLen, static_cast<double>(finalCommBytes) / BYTES_PER_MB);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName.c_str(), CreateErrorMsg("Adjusted comm size exceeds HCCL limit: tileLen=%lu, commSize=%.2fMB",
+                                               finalMaxTileLen, static_cast<double>(finalCommBytes) / BYTES_PER_MB)
+                                    .data()}));
         return ge::GRAPH_FAILED;
     }
 

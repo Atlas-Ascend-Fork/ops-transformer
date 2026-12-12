@@ -51,7 +51,10 @@ static bool SetTilingData(gert::TilingContext* context, QuantReduceScatterTiling
     platform_ascendc::PlatformAscendC ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
     // set tilingData
     uint32_t aivNum = ascendcPlatform.GetCoreNumAiv();
-    OP_TILING_CHECK(aivNum == 0, OP_LOGE(nodeName, "aivNum is 0."), return false);
+    OP_TILING_CHECK(aivNum == 0,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "aivNum is 0."})),
+                    return false);
     context->SetBlockDim(ascendcPlatform.CalcTschBlockDim(aivNum, 0, aivNum));
     tilingData.quantReduceScatterTilingInfo.aivNum = aivNum;
     size_t xDimNum = context->GetInputShape(X_INDEX)->GetStorageShape().GetDimNum();
@@ -127,14 +130,20 @@ static ge::graphStatus QuantReduceScatterTilingFunc(gert::TilingContext* context
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "npuArch", "non-DAV_3510",
                                                           "The value of npuArch must be DAV_3510 or DAV_9201"),
                     return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(QuantReduceScatterUtilTiling::CheckTilingFunc(context, runInfo, OpType::OP_QUANT_REDUCE_SCATTER) !=
-                        ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "tiling check failed in quant_reduce_scatter."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        QuantReduceScatterUtilTiling::CheckTilingFunc(context, runInfo, OpType::OP_QUANT_REDUCE_SCATTER) !=
+            ge::GRAPH_SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{nodeName, "tiling check failed in quant_reduce_scatter."})),
+        return ge::GRAPH_FAILED);
 
     tilingData->quantReduceScatterTilingInfo.hcclBufferSize = runInfo.hcclBufferSize;
     tilingData->quantReduceScatterTilingInfo.quantMode = runInfo.quantMode;
     OP_TILING_CHECK(SetTilingData(context, *tilingData) == false,
-                    OP_LOGE(nodeName, "SetTilingData failed in quant_reduce_scatter."), return ge::GRAPH_FAILED);
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{nodeName, "SetTilingData failed in quant_reduce_scatter."})),
+                    return ge::GRAPH_FAILED);
     SetXPerBlock(*tilingData, runInfo);
     SetTilingKey(context);
     PrintTilingDataInfo(context, *tilingData);

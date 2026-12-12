@@ -51,7 +51,10 @@ static ge::graphStatus SetWorkSpace(gert::TilingContext* context)
 {
     const char* nodeName = context->GetNodeName();
     size_t* workSpaces = context->GetWorkspaceSizes(1);
-    OP_TILING_CHECK(workSpaces == nullptr, OP_LOGE(nodeName, "workSpaces is nullptr."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(workSpaces == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "workSpaces is nullptr."})),
+                    return ge::GRAPH_FAILED);
     workSpaces[0] = SYSTEM_NEED_WORKSPACE;
     return ge::GRAPH_SUCCESS;
 }
@@ -59,17 +62,26 @@ static ge::graphStatus SetWorkSpace(gert::TilingContext* context)
 static ge::graphStatus EngramFetchWaitTilingFunc(gert::TilingContext* context)
 {
     OP_LOGD("EngramFetchWait", "tiling start.");
-    OP_TILING_CHECK(context == nullptr, OP_LOGE("engram_fetch_wait_tiling", "failed to get tiling context."),
+    OP_TILING_CHECK(context == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{"engram_fetch_wait_tiling", "failed to get tiling context."})),
                     return ge::GRAPH_FAILED);
     const char* nodeName = context->GetNodeName();
-    OP_TILING_CHECK(nodeName == nullptr, OP_LOGE("engram_fetch_wait_tiling", "failed to get nodeName."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        nodeName == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{"engram_fetch_wait_tiling", "failed to get nodeName."})),
+        return ge::GRAPH_FAILED);
 
     EngramFetchWaitTilingData* tilingData = context->GetTilingData<EngramFetchWaitTilingData>();
-    OP_TILING_CHECK(tilingData == nullptr, OP_LOGE(nodeName, "tilingData is nullptr."), return ge::GRAPH_FAILED);
-
-    OP_TILING_CHECK(CheckInputDataType(context) != ge::GRAPH_SUCCESS, OP_LOGE(nodeName, "Check input dtype failed."),
+    OP_TILING_CHECK(tilingData == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "tilingData is nullptr."})),
                     return ge::GRAPH_FAILED);
+
+    OP_TILING_CHECK(CheckInputDataType(context) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Check input dtype failed."), return ge::GRAPH_FAILED);
 
     auto platformInfo = context->GetPlatformInfo();
     OPS_CHECK_NULL_WITH_CONTEXT(context, platformInfo);
@@ -80,8 +92,8 @@ static ge::graphStatus EngramFetchWaitTilingFunc(gert::TilingContext* context)
     context->SetBlockDim(numBlocks);
     OP_LOGD(nodeName, "aicNum=%u, aivNum=%u, numBlocks=%u", aicNum, aivNum, numBlocks);
 
-    OP_TILING_CHECK(SetWorkSpace(context) != ge::GRAPH_SUCCESS, OP_LOGE(nodeName, "SetWorkSpace failed."),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(SetWorkSpace(context) != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "SetWorkSpace failed."), return ge::GRAPH_FAILED);
     SetTilingKey(context);
 
     OP_LOGD(nodeName, "EngramFetchWait tiling end.");

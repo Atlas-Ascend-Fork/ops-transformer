@@ -53,11 +53,13 @@ static ge::graphStatus Mc2WeightQuantBatchMatmulV2TilingFunc(gert::TilingContext
 {
     platform_ascendc::SocVersion socVersion;
     bool supportMmadS8S4 = false;
-    OP_LOGE_IF(context == nullptr, ge::GRAPH_FAILED, "Mc2WeightQuantBatchMatmulV2", "tilingContext is null");
+    OP_CHECK_IF(context == nullptr, OP_LOGE_WITHOUT_REPORT("Mc2WeightQuantBatchMatmulV2", "tilingContext is null"),
+                return ge::GRAPH_FAILED);
     auto compileInfoPtr = reinterpret_cast<const Mc2WeightQuantBatchMatmulV2CompileInfo*>(context->GetCompileInfo());
     if (compileInfoPtr == nullptr) {
         auto platformInfoPtr = context->GetPlatformInfo();
-        OP_LOGE_IF(platformInfoPtr == nullptr, ge::GRAPH_FAILED, context->GetNodeName(), "platformInfoPtr is null");
+        OP_CHECK_IF(platformInfoPtr == nullptr,
+                    OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "platformInfoPtr is null"), return ge::GRAPH_FAILED);
         auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
         socVersion = ascendcPlatform.GetSocVersion();
         std::string mmad;
@@ -106,17 +108,21 @@ static ge::graphStatus Mc2WeightQuantBatchMatmulV2TilingFunc(gert::TilingContext
 
 static ge::graphStatus Mc2TilingParseForWeightQuantBatchMatmulV2(gert::TilingParseContext* context)
 {
-    OP_LOGE_IF(context == nullptr, ge::GRAPH_FAILED, "Mc2WeightQuantBatchMatmulV2", "tilingParseContext is null");
+    OP_CHECK_IF(context == nullptr, OP_LOGE_WITHOUT_REPORT("Mc2WeightQuantBatchMatmulV2", "tilingParseContext is null"),
+                return ge::GRAPH_FAILED);
     auto platformInfoPtr = context->GetPlatformInfo();
     // 在tilingParse获取不到GetPlatformInfo时，返回成功。会在之后的InitCompileInfo阶段设置compileInfo信息。
-    OP_LOGE_IF(platformInfoPtr == nullptr, ge::GRAPH_SUCCESS, context->GetNodeName(), "platformInfoPtr is null");
+    OP_CHECK_IF(platformInfoPtr == nullptr, OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "platformInfoPtr is null"),
+                return ge::GRAPH_SUCCESS);
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
     auto compileInfoPtr = context->GetCompiledInfo<Mc2WeightQuantBatchMatmulV2CompileInfo>();
-    OP_LOGE_IF(compileInfoPtr == nullptr, ge::GRAPH_FAILED, context->GetNodeName(), "compileInfoPtr is null");
+    OP_CHECK_IF(compileInfoPtr == nullptr, OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "compileInfoPtr is null"),
+                return ge::GRAPH_FAILED);
 
     compileInfoPtr->aivNum = ascendcPlatform.GetCoreNumAiv();
     compileInfoPtr->aicNum = ascendcPlatform.GetCoreNumAic();
-    OP_LOGE_IF(compileInfoPtr->aicNum == 0, ge::GRAPH_FAILED, context->GetNodeName(), "aicNum is 0");
+    OP_CHECK_IF(compileInfoPtr->aicNum == 0, OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "aicNum is 0"),
+                return ge::GRAPH_FAILED);
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, compileInfoPtr->ubSize);
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L1, compileInfoPtr->l1Size);
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_C, compileInfoPtr->l0cSize);

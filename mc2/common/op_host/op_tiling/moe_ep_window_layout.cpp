@@ -117,8 +117,10 @@ ge::graphStatus CalcMoeEpWindowLayout(const MoeEpWindowLayoutParams& params, Moe
 ge::graphStatus CheckMoeEpWindowCapacity(uint64_t requiredBytes, uint64_t cclBufferSize, const char* nodeName)
 {
     if (requiredBytes > cclBufferSize) {
-        OP_LOGE(nodeName, "ccl_buffer_size is not enough, need %lu bytes, but got %lu bytes.", requiredBytes,
-                cclBufferSize);
+        OP_LOGE_FOR_INVALID_CONFIG_WITH_REASON(
+            nodeName, "environment", "HCCL_BUFFSIZE", std::to_string(cclBufferSize) + " Byte",
+            "The MoE EP window layout requires at least " + std::to_string(requiredBytes) +
+                " bytes of CCL buffer; increase HCCL_BUFFSIZE accordingly.");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;

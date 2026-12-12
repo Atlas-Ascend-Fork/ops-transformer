@@ -53,7 +53,11 @@ static const string GetLibPath()
 {
     const char* ascendPath = std::getenv("ASCEND_HOME_PATH");
     if (ascendPath == nullptr) {
-        OP_LOGE("", "Ascend home path doesn't exist.");
+        const std::vector<const char*> keys = {"funcDesc", "envName"};
+        const std::vector<const char*> values = {"Loading the HCCL topology library", "ASCEND_HOME_PATH"};
+        OP_LOGE_WITHOUT_REPORT("", "Loading the HCCL topology library failed. "
+                                   "Environment variable ASCEND_HOME_PATH is not configured.");
+        REPORT_PREDEFINED_ERR_MSG("EZ1002", keys, values);
         return "";
     }
 #if defined(__x86_64__)
@@ -73,7 +77,7 @@ T GetHcclLibFunc(void* handle, const std::string& funcName)
 {
     T func = reinterpret_cast<T>(dlsym(handle, funcName.c_str()));
     if (func == nullptr) {
-        OP_LOGE("", "Load func=%s error=%s in lib hccl failed.", funcName.c_str(), dlerror());
+        OP_LOGE_WITHOUT_REPORT("", "Load func=%s error=%s in lib hccl failed.", funcName.c_str(), dlerror());
     }
     return func;
 }
@@ -217,13 +221,17 @@ MC2HcomTopology::MC2HcomTopology()
 {
     const std::string libPath = GetLibPath();
     if (libPath.empty()) {
-        OP_LOGE("", "Ascend home path doesn't exist.");
+        const std::vector<const char*> keys = {"funcDesc", "envName"};
+        const std::vector<const char*> values = {"Loading the HCCL topology library", "ASCEND_HOME_PATH"};
+        OP_LOGE_WITHOUT_REPORT("", "Loading the HCCL topology library failed. "
+                                   "Environment variable ASCEND_HOME_PATH is not configured.");
+        REPORT_PREDEFINED_ERR_MSG("EZ1002", keys, values);
         return;
     }
     handle_ = dlopen(libPath.c_str(), RTLD_NOW);
     if (handle_ == nullptr) {
         // dlopen失败≠文件不存在，RTLD_NOW下依赖缺失/符号未解析/架构不符同样报此错，带出dlerror定位
-        OP_LOGE("", "Load lib hccl failed, path=%s, error=%s.", libPath.c_str(), dlerror());
+        OP_LOGE_WITHOUT_REPORT("", "Load lib hccl failed, path=%s, error=%s.", libPath.c_str(), dlerror());
         return;
     }
 
@@ -244,7 +252,7 @@ MC2HcomTopology::MC2HcomTopology()
     getHcclBuffer_ = GetHcclLibFunc<FuncGetHcclBuffer>(handle_, COMM_GET_HCCL_BUFFER_NAME);
 
     if (getCommHandle_ == nullptr || getTopoTypeByLayer_ == nullptr || getHcclBuffer_ == nullptr) {
-        OP_LOGE("", "Lib load new topo functions failed.");
+        OP_LOGE_WITHOUT_REPORT("", "Lib load new topo functions failed.");
         getCommHandle_ = nullptr;
         getNetLayers_ = nullptr;
         getTopoTypeByLayer_ = nullptr;
@@ -290,7 +298,7 @@ MC2HcomTopology::~MC2HcomTopology()
 HcclResult MC2HcomTopology::CallHcomGetCommHandleByGroup(const char* group, HcclComm* commHandle) const
 {
     if (getCommHandle_ == nullptr) {
-        OP_LOGE("", "Failed to get comm handle, func load failed.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get comm handle, func load failed.");
         return HCCL_E_PTR;
     }
     return static_cast<HcclResult>(getCommHandle_(group, commHandle));
@@ -299,7 +307,7 @@ HcclResult MC2HcomTopology::CallHcomGetCommHandleByGroup(const char* group, Hccl
 HcclResult MC2HcomTopology::CallCommGetNetLayers(HcclComm comm, uint32_t** netLayer, uint32_t* netLayerNum) const
 {
     if (getNetLayers_ == nullptr) {
-        OP_LOGE("", "Failed to get net layers, func load failed.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get net layers, func load failed.");
         return HCCL_E_PTR;
     }
     return static_cast<HcclResult>(getNetLayers_(comm, netLayer, netLayerNum));
@@ -309,7 +317,7 @@ HcclResult MC2HcomTopology::CallCommGetInstTopoTypeByNetLayer(HcclComm comm, uin
                                                               uint32_t* topoType) const
 {
     if (getTopoTypeByLayer_ == nullptr) {
-        OP_LOGE("", "Failed to get topo type, func load failed.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get topo type, func load failed.");
         return HCCL_E_PTR;
     }
     CommTopo topoRet;
@@ -324,7 +332,7 @@ HcclResult MC2HcomTopology::CallCommGetRanksByLayer(HcclComm comm, uint32_t netL
                                                     uint32_t* rankNum) const
 {
     if (getRanksByLayer_ == nullptr) {
-        OP_LOGE("", "Failed to get ranks by layer, func load failed.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get ranks by layer, func load failed.");
         return HCCL_E_PTR;
     }
     return static_cast<HcclResult>(getRanksByLayer_(comm, netLayer, ranks, rankNum));
@@ -334,7 +342,7 @@ HcclResult MC2HcomTopology::CallCommGetLinks(HcclComm comm, uint32_t netLayer, u
                                              CommLink** links, uint32_t* linkNum) const
 {
     if (getLinks_ == nullptr) {
-        OP_LOGE("", "Failed to get links, func load failed.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get links, func load failed.");
         return HCCL_E_PTR;
     }
     return static_cast<HcclResult>(getLinks_(comm, netLayer, srcRankId, dstRankId, links, linkNum));
@@ -343,7 +351,7 @@ HcclResult MC2HcomTopology::CallCommGetLinks(HcclComm comm, uint32_t netLayer, u
 HcclResult MC2HcomTopology::CallCommGetRankId(HcclComm comm, uint32_t* rankId) const
 {
     if (getRankId_ == nullptr) {
-        OP_LOGE("", "Failed to get rank id, func load failed.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get rank id, func load failed.");
         return HCCL_E_PTR;
     }
     return static_cast<HcclResult>(getRankId_(comm, rankId));
@@ -352,7 +360,7 @@ HcclResult MC2HcomTopology::CallCommGetRankId(HcclComm comm, uint32_t* rankId) c
 HcclResult MC2HcomTopology::CallCommGetRankSize(HcclComm comm, uint32_t* rankSize) const
 {
     if (getRankSize_ == nullptr) {
-        OP_LOGE("", "Failed to get rank size, func load failed.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get rank size, func load failed.");
         return HCCL_E_PTR;
     }
     return static_cast<HcclResult>(getRankSize_(comm, rankSize));
@@ -362,7 +370,7 @@ HcclResult MC2HcomTopology::CallCommGetTopoInstsByLayer(HcclComm comm, uint32_t 
                                                         uint32_t* topoInstNum) const
 {
     if (getTopoInstsByLayer_ == nullptr) {
-        OP_LOGE("", "Failed to get topo insts, func load failed.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get topo insts, func load failed.");
         return HCCL_E_PTR;
     }
     return static_cast<HcclResult>(getTopoInstsByLayer_(comm, netLayer, topoInsts, topoInstNum));
@@ -372,7 +380,7 @@ HcclResult MC2HcomTopology::CallCommGetTopoTypeByInst(HcclComm comm, uint32_t ne
                                                       uint32_t* topoType) const
 {
     if (getTopoTypeByInst_ == nullptr) {
-        OP_LOGE("", "Failed to get topo type by inst, func load failed.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get topo type by inst, func load failed.");
         return HCCL_E_PTR;
     }
     CommTopo topoRet;
@@ -387,7 +395,7 @@ HcclResult MC2HcomTopology::CallCommGetRanksByTopoInst(HcclComm comm, uint32_t n
                                                        uint32_t** ranks, uint32_t* rankNum) const
 {
     if (getRanksByTopoInst_ == nullptr) {
-        OP_LOGE("", "Failed to get ranks by topo inst, func load failed.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get ranks by topo inst, func load failed.");
         return HCCL_E_PTR;
     }
     return static_cast<HcclResult>(getRanksByTopoInst_(comm, netLayer, topoInstId, ranks, rankNum));
@@ -397,7 +405,7 @@ HcclResult MC2HcomTopology::CallCommGetInstSizeListByLayer(HcclComm comm, uint32
                                                            uint32_t* listSize) const
 {
     if (getInstSizeList_ == nullptr) {
-        OP_LOGE("", "Failed to get inst size list, func load failed.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get inst size list, func load failed.");
         return HCCL_E_PTR;
     }
     return static_cast<HcclResult>(getInstSizeList_(comm, netLayer, instSizeList, listSize));
@@ -407,13 +415,13 @@ HcclResult MC2HcomTopology::CallCommGetInstSizeListByLayer(HcclComm comm, uint32
 HcclResult MC2HcomTopology::CallHcomGetRankSizeEx(const char* group, uint32_t* ranksize) const
 {
     if (getRankSize_ == nullptr) {
-        OP_LOGE("", "Failed to get rank size, func load failed.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get rank size, func load failed.");
         return HCCL_E_PTR;
     }
     HcclComm comm;
     HcclResult ret = CallHcomGetCommHandleByGroup(group, &comm);
     if (ret != HCCL_SUCCESS) {
-        OP_LOGE("", "Failed to get comm handle for rank size.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get comm handle for rank size.");
         return ret;
     }
     return static_cast<HcclResult>(getRankSize_(comm, ranksize));
@@ -422,7 +430,7 @@ HcclResult MC2HcomTopology::CallHcomGetRankSizeEx(const char* group, uint32_t* r
 HcclResult MC2HcomTopology::CallCommGetInstSizeByNetLayer(HcclComm comm, uint32_t netLayer, uint32_t* rankNum) const
 {
     if (getInstSize_ == nullptr) {
-        OP_LOGE("", "Failed to get inst size, func load failed.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get inst size, func load failed.");
         return HCCL_E_PTR;
     }
     return static_cast<HcclResult>(getInstSize_(comm, netLayer, rankNum));
@@ -432,7 +440,7 @@ HcclResult MC2HcomTopology::CallCommGetInstSizeByNetLayer(HcclComm comm, uint32_
 HcclResult MC2HcomTopology::CallCommGetCCLBufSizeCfg(HcclComm comm, uint64_t* cclBufferSize) const
 {
     if (getHcclBuffer_ == nullptr) {
-        OP_LOGE("", "Failed to get hccl buffer, func load failed.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get hccl buffer, func load failed.");
         return HCCL_E_PTR;
     }
     void* buffer = nullptr;
@@ -447,7 +455,7 @@ HcclResult MC2HcomTopology::CallCommGetCCLBufSizeCfg(HcclComm comm, uint64_t* cc
 HcclResult MC2HcomTopology::CallCommGetHcclBuffer(HcclComm comm, void** buffer, uint64_t* size) const
 {
     if (getHcclBuffer_ == nullptr) {
-        OP_LOGE("", "Failed to get inst size, func load failed.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get inst size, func load failed.");
         return HCCL_E_PTR;
     }
     return static_cast<HcclResult>(getHcclBuffer_(comm, buffer, size));
@@ -468,7 +476,7 @@ HcclResult MC2HcomTopology::CommGetCclBufferSizeByGroup(const char* group, uint6
     }
     ret = topo.CallCommGetCCLBufSizeCfg(*hcclComm, cclBufferSize);
     if (ret != HCCL_SUCCESS) {
-        OP_LOGE("", "Failed to get buffer size.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get buffer size.");
         return ret;
     }
     OP_LOGI("", "cclBufferSize is %lu", *cclBufferSize);
@@ -491,7 +499,7 @@ HcclResult MC2HcomTopology::CommGetHcclBufferByGroup(const char* group, void** b
     }
     ret = topo.CallCommGetHcclBuffer(hcclComm, buffer, size);
     if (ret != HCCL_SUCCESS) {
-        OP_LOGE("", "Failed to get buffer size.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get buffer size.");
         return ret;
     }
     OP_LOGI("", "localBufferSize is %lu", *size);
@@ -519,7 +527,7 @@ HcclResult MC2HcomTopology::CommGetInstSizeByGroup(const char* group, uint32_t* 
     MC2HcomTopology& topo = GetInstance();
     HcclResult ret = topo.CallHcomGetRankSizeEx(group, rankNum);
     if (ret != HCCL_SUCCESS) {
-        OP_LOGE("", "Failed to get rank size.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get rank size.");
         return ret;
     }
     return HCCL_SUCCESS;
@@ -535,7 +543,7 @@ HcclResult MC2HcomTopology::TryGetGroupTopoType(const char* group, uint32_t* top
     Mc2TopoInfo topoInfo;
     HcclResult ret = CommGetTopoInfoByGroup(group, topoInfo);
     if (ret != HCCL_SUCCESS) {
-        OP_LOGE("", "Failed to get topo info.");
+        OP_LOGE_WITHOUT_REPORT("", "Failed to get topo info.");
         return ret;
     }
     if (topoInfo.level0Topo == Mc2Level0Topo::UNKNOWN) {
@@ -553,7 +561,7 @@ HcclResult MC2HcomTopology::CommGetGroupLocalWindowSize(const char* group, uint6
 {
     uint32_t ret = ge::HcomTopoInfo::Instance().GetGroupLocalWindowSize(group, *cclBufferSize);
     if (ret != ge::GRAPH_SUCCESS) {
-        OP_LOGE("", "cclBufferSize not set.");
+        OP_LOGE_WITHOUT_REPORT("", "cclBufferSize not set.");
         return HCCL_E_NOT_FOUND;
     }
     return HCCL_SUCCESS;
@@ -602,8 +610,8 @@ HcclResult MC2HcomTopology::CommGetTopoInfoByGroup(const char* group, Mc2TopoInf
     HcclComm comm;
     HcclResult ret = topo.CallHcomGetCommHandleByGroup(group, &comm);
     if (ret != HCCL_SUCCESS) {
-        OP_LOGE("", "[CommGetTopoInfoByGroup] Failed to get comm handle for group=%s, ret=%d.", group,
-                static_cast<int>(ret));
+        OP_LOGE_WITHOUT_REPORT("", "[CommGetTopoInfoByGroup] Failed to get comm handle for group=%s, ret=%d.", group,
+                               static_cast<int>(ret));
         return ret;
     }
 
@@ -612,8 +620,9 @@ HcclResult MC2HcomTopology::CommGetTopoInfoByGroup(const char* group, Mc2TopoInf
     uint32_t layerNum = 0;
     ret = topo.CallCommGetNetLayers(comm, &layerList, &layerNum);
     if (ret != HCCL_SUCCESS || layerList == nullptr || layerNum == 0) {
-        OP_LOGE("", "[CommGetTopoInfoByGroup] Failed to get net layers for group=%s, ret=%d, layerNum=%u.", group,
-                static_cast<int>(ret), layerNum);
+        OP_LOGE_WITHOUT_REPORT("",
+                               "[CommGetTopoInfoByGroup] Failed to get net layers for group=%s, ret=%d, layerNum=%u.",
+                               group, static_cast<int>(ret), layerNum);
         return (ret == HCCL_SUCCESS) ? HCCL_E_PTR : ret;
     }
     topoInfo.netLayers.assign(layerList, layerList + layerNum);

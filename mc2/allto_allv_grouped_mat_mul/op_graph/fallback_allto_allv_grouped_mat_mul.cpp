@@ -146,8 +146,12 @@ static ge::graphStatus AlltoAllvGroupedMatMulExecuteFunc(gert::OpExecuteContext*
         EXEC_OPAPI_CMD(aclnnAlltoAllvGroupedMatMulV2, gmmX, gmmWeight, sendCountsTensor, recvCountsTensor, mmX,
                        mmWeight, group, commMode, *epWorldSize, actSendCountsSeqArray, actRecvCountsSeqArray,
                        *transGmmWeight, *transMmWeight, *permuteOutFlag, gmmY, mmY, permuteOut);
-    OPS_ERR_IF(apiRet != ge::GRAPH_SUCCESS,
-               OP_LOGE("AlltoAllvGroupedMatMulFallback", "Aclnn api error code %u", apiRet), return ge::GRAPH_FAILED);
+    OPS_ERR_IF(
+        apiRet != ge::GRAPH_SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{"AlltoAllvGroupedMatMulFallback",
+                                                            CreateErrorMsg("Aclnn api error code %u", apiRet).data()})),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 IMPL_OP(AlltoAllvGroupedMatMul).OpExecuteFunc(AlltoAllvGroupedMatMulExecuteFunc);

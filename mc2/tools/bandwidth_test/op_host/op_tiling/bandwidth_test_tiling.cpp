@@ -150,7 +150,7 @@ static ge::graphStatus GetAttrAndSetTilingData(gert::TilingContext* context, con
                     OP_LOGE_FOR_INVALID_VALUE(nodeName, "attr pointers", "null", "not null"), return ge::GRAPH_FAILED);
 
     OP_TILING_CHECK(CheckAttrValuesValid(context, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Check attr values valid failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Check attr values valid failed."), return ge::GRAPH_FAILED);
 
     auto groupPtr = attrs->GetAttrPointer<char>(static_cast<int>(ATTR_GROUP_INDEX));
     auto worldSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_WORLD_SIZE_INDEX);
@@ -304,7 +304,10 @@ static ge::graphStatus SetWorkSpace(gert::TilingContext* context, BandwidthTestT
                                     const char* nodeName)
 {
     size_t* workSpaces = context->GetWorkspaceSizes(1);
-    OP_TILING_CHECK(workSpaces == nullptr, OP_LOGE(nodeName, "workSpaces is nullptr."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(workSpaces == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "workSpaces is nullptr."})),
+                    return ge::GRAPH_FAILED);
 
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
     uint32_t aivNum = ascendcPlatform.GetCoreNumAiv();
@@ -323,7 +326,8 @@ static ge::graphStatus CheckWinSize(const gert::TilingContext* context, Bandwidt
 
     OP_TILING_CHECK(mc2tiling::GetEpWinSize(context, nodeName, hcclBufferSize, maxWindowSize, ATTR_GROUP_INDEX,
                                             false) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Get WinSize failed"), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "winSize", "invalid", "Get WinSize failed"),
+                    return ge::GRAPH_FAILED);
 
     uint64_t dataSize = static_cast<uint64_t>(tilingData->dataSize);
     uint64_t worldSize = static_cast<uint64_t>(tilingData->worldSize);
@@ -331,10 +335,18 @@ static ge::graphStatus CheckWinSize(const gert::TilingContext* context, Bandwidt
     uint64_t actualSize = worldSize * maxBs * dataSize * 2UL * 2UL;
 
     if (actualSize > maxWindowSize) {
-        OP_LOGE(nodeName,
-                "HCCL_BUFFSIZE is too SMALL, maxBs=%lu, dataSize=%lu, worldSize=%lu, "
-                "actualSize=%luMB, HCCL_BUFFSIZE=%luMB.",
-                maxBs, dataSize, worldSize, actualSize / MB_SIZE + 1UL, hcclBufferSize / MB_SIZE);
+        OP_LOGE_WITHOUT_REPORT(nodeName,
+                               "HCCL_BUFFSIZE is too SMALL, maxBs=%lu, dataSize=%lu, worldSize=%lu, "
+                               "actualSize=%luMB, HCCL_BUFFSIZE=%luMB.",
+                               maxBs, dataSize, worldSize, actualSize / MB_SIZE + 1UL, hcclBufferSize / MB_SIZE);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                nodeName,
+                CreateErrorMsg("HCCL_BUFFSIZE is too SMALL, maxBs=%lu, dataSize=%lu, worldSize=%lu, "
+                               "actualSize=%luMB, HCCL_BUFFSIZE=%luMB.",
+                               maxBs, dataSize, worldSize, actualSize / MB_SIZE + 1UL, hcclBufferSize / MB_SIZE)
+                    .data()}));
         return ge::GRAPH_FAILED;
     }
 
@@ -363,10 +375,10 @@ static ge::graphStatus BandwidthTestTilingCheckAttr(gert::TilingContext* context
         return ge::GRAPH_FAILED);
 
     OP_TILING_CHECK(CheckWinSize(context, tilingData, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Tiling check winsize failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Tiling check winsize failed."), return ge::GRAPH_FAILED);
 
     OP_TILING_CHECK(SetWorkSpace(context, tilingData, nodeName) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "Tiling set workspace failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "Tiling set workspace failed."), return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -380,11 +392,14 @@ static ge::graphStatus BandwidthTestTilingFuncImpl(gert::TilingContext* context)
 
     const char* nodeName = context->GetNodeName();
     BandwidthTestTilingData* tilingData = context->GetTilingData<BandwidthTestTilingData>();
-    OP_TILING_CHECK(tilingData == nullptr, OP_LOGE(nodeName, "tilingData is nullptr."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(tilingData == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "tilingData is nullptr."})),
+                    return ge::GRAPH_FAILED);
     OP_LOGI(nodeName, "Enter BandwidthTest tiling check func.");
 
     OP_TILING_CHECK(BandwidthTestTilingCheckAttr(context) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(nodeName, "BandwidthTest tiling check failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(nodeName, "BandwidthTest tiling check failed."), return ge::GRAPH_FAILED);
 
     uint64_t tilingKey = CalTilingKey();
     OP_LOGD(nodeName, "tilingKey is %lu", tilingKey);
@@ -397,7 +412,10 @@ static ge::graphStatus BandwidthTestTilingFuncImpl(gert::TilingContext* context)
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
 
     auto attrs = context->GetAttrs();
-    OP_TILING_CHECK(attrs == nullptr, OP_LOGE(nodeName, "attrs is nullptr."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(attrs == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{nodeName, "attrs is nullptr."})),
+                    return ge::GRAPH_FAILED);
     auto aivNumPtr = attrs->GetAttrPointer<int64_t>(ATTR_AIV_NUM_INDEX);
     uint32_t aivNum = platformAivNum;
     if (aivNumPtr != nullptr && *aivNumPtr > 0 && *aivNumPtr <= platformAivNum) {

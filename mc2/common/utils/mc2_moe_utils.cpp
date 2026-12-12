@@ -58,8 +58,11 @@ bool EpTpSizeCheck(const int64_t epSize, const int64_t tpSize)
 bool DimNumCheck(const char* nodeName, const gert::Shape* xShape, const gert::Shape* weightShape)
 {
     if ((xShape->GetDimNum() != SUPPORT_DIM_NUM) || (weightShape->GetDimNum() != SUPPORT_DIM_NUM)) {
-        OPS_LOG_E(nodeName, "Dim of input x and weight must be the same with %zu dims, but got dim x %zu, dim w %zu.",
-                  SUPPORT_DIM_NUM, xShape->GetDimNum(), weightShape->GetDimNum());
+        const std::string incorrectDims =
+            "x:" + std::to_string(xShape->GetDimNum()) + "D, weight:" + std::to_string(weightShape->GetDimNum()) + "D";
+        OP_LOGE_FOR_INVALID_SHAPEDIMS_WITH_REASON(
+            nodeName, "x, weight", incorrectDims.c_str(),
+            "The shape dims of x and weight must both be " + std::to_string(SUPPORT_DIM_NUM) + ".");
         return false;
     }
     return true;
@@ -69,17 +72,18 @@ bool GroupCheck(const char* nodeName, const char* groupEp, const char* groupTp)
 {
     const size_t maxGroupNameLength = 128UL;
     if ((groupEp == nullptr) || (strnlen(groupEp, maxGroupNameLength) == 0)) {
-        OPS_LOG_E(nodeName, "groupEp is nullptr or empty.");
+        OP_LOGE_WITH_INVALID_INPUT(nodeName, "groupEp");
         return false;
     }
 
     if ((groupTp == nullptr) || (strnlen(groupTp, maxGroupNameLength) == 0)) {
-        OPS_LOG_E(nodeName, "groupTp is nullptr or empty.");
+        OP_LOGE_WITH_INVALID_INPUT(nodeName, "groupTp");
         return false;
     }
 
     if (strncmp(groupEp, groupTp, maxGroupNameLength) == 0) {
-        OPS_LOG_E(nodeName, "groupEp and groupTp can't be consistent.");
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(nodeName, "groupTp", groupTp,
+                                              "The value of groupTp must be different from groupEp.");
         return false;
     }
     return true;
@@ -118,19 +122,22 @@ void EmptyShapeCheck(const gert::Shape* xShape, const gert::Shape* weightShape, 
 bool CheckBiasDtype(const char* nodeName, const ge::DataType xType, const ge::DataType biasType)
 {
     if (std::find(BIAS_DTYPE_SUPPORT.begin(), BIAS_DTYPE_SUPPORT.end(), biasType) == BIAS_DTYPE_SUPPORT.end()) {
-        OPS_LOG_E(nodeName, "input bias support dtype is fp16 fp32, but got %u", static_cast<uint32_t>(biasType));
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(nodeName, "bias", Ops::Base::ToString(biasType).c_str(),
+                                              "The dtype of bias must be FLOAT16 or FLOAT.");
         return false;
     }
 
     // 两种情况: x = fp16, bias = fp16; x = bf16, bias = fp32
     if (xType == ge::DataType::DT_FLOAT16) {
         if (biasType != ge::DataType::DT_FLOAT16) {
-            OPS_LOG_E(nodeName, "input x is fp16, bias must be fp16");
+            OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(nodeName, "bias", Ops::Base::ToString(biasType).c_str(),
+                                                  "The dtype of bias must be FLOAT16 when the dtype of x is FLOAT16.");
             return false;
         }
     } else if (xType == ge::DataType::DT_BF16) {
         if (biasType != ge::DataType::DT_FLOAT) {
-            OPS_LOG_E(nodeName, "input x is bf16, bias must be fp32");
+            OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(nodeName, "bias", Ops::Base::ToString(biasType).c_str(),
+                                                  "The dtype of bias must be FLOAT when the dtype of x is BF16.");
             return false;
         }
     }
@@ -142,15 +149,19 @@ bool CheckTensorDtype(const char* nodeName, const ge::DataType xType, const ge::
                       const ge::DataType biasType)
 {
     if (std::find(DTYPE_SUPPORT_LIST.begin(), DTYPE_SUPPORT_LIST.end(), xType) == DTYPE_SUPPORT_LIST.end()) {
-        OPS_LOG_E(nodeName, "input x support dtype is fp16 bf16, but got %u", static_cast<uint32_t>(xType));
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(nodeName, "x", Ops::Base::ToString(xType).c_str(),
+                                              "The dtype of x must be FLOAT16 or BF16.");
         return false;
     }
     if (std::find(DTYPE_SUPPORT_LIST.begin(), DTYPE_SUPPORT_LIST.end(), weightType) == DTYPE_SUPPORT_LIST.end()) {
-        OPS_LOG_E(nodeName, "input weight support dtype is fp16 bf16, but got %u", static_cast<uint32_t>(weightType));
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(nodeName, "weight", Ops::Base::ToString(weightType).c_str(),
+                                              "The dtype of weight must be FLOAT16 or BF16.");
         return false;
     }
     if (xType != weightType) {
-        OPS_LOG_E(nodeName, "input x and weight dtype not same");
+        const std::string incorrectDtypes = Ops::Base::ToString(xType) + ", " + Ops::Base::ToString(weightType);
+        OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(nodeName, "x, weight", incorrectDtypes.c_str(),
+                                               "The dtypes of x and weight must be the same.");
         return false;
     }
     if (biasType != ge::DT_UNDEFINED) {

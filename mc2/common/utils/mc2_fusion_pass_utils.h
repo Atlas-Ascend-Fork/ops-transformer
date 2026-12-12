@@ -58,7 +58,8 @@ inline bool GetCapturedMc2Node(const std::unique_ptr<ge::fusion::MatchResult>& m
                                int64_t captureIdx, const char* passName, const char* errMsg)
 {
     ge::fusion::NodeIo mc2NodeIo;
-    OP_LOGE_IF(matchResult->GetCapturedTensor(captureIdx, mc2NodeIo) != ge::SUCCESS, false, passName, "%s", errMsg);
+    OP_CHECK_IF(matchResult->GetCapturedTensor(captureIdx, mc2NodeIo) != ge::SUCCESS,
+                OP_LOGE_WITHOUT_REPORT(passName, "%s", errMsg), return false);
     mc2Node = mc2NodeIo.node;
     return true;
 }

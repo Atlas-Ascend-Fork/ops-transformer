@@ -69,7 +69,9 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::GetShapeAttrsInfo()
     if (status != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
-    OP_TILING_CHECK((opName_ == nullptr), OP_LOGE("QUANTGMMALLTOALLV", "The opName_ is null."),
+    OP_TILING_CHECK((opName_ == nullptr),
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{"QUANTGMMALLTOALLV", "The opName_ is null."})),
                     return ge::GRAPH_FAILED);
 
     localParams_.opName = opName_;
@@ -567,8 +569,8 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CheckParamsAttrEpAndSet
     OP_TILING_CHECK(epWorldSizePtr == nullptr, OP_LOGE_FOR_INVALID_VALUE(opName_, "epWorldSize", "null", "not null"),
                     return ge::GRAPH_FAILED);
     if (*epWorldSizePtr == RANK_DEFAULT_NUM) {
-        OP_TILING_CHECK(!mc2tiling::GetRankSize(opName_, group, rankDim), OP_LOGE(opName_, "GetRankSize failed."),
-                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(!mc2tiling::GetRankSize(opName_, group, rankDim),
+                        OP_LOGE_WITHOUT_REPORT(opName_, "GetRankSize failed."), return ge::GRAPH_FAILED);
     } else {
         rankDim = *epWorldSizePtr;
     }
@@ -1031,17 +1033,24 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::SetHcclTiling()
         if (ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9201) {
             // 960dt CCU: 组网白名单校验(仅单层纯fullmesh 1D放行)并强制算法名sole[mesh](见函数注释)
             std::string algoName = alltoAllvConfig;
-            OP_TILING_CHECK(!CheckCcuFullmesh1DTopoAndForceAlgo(opName_, ascendcPlatform.GetCurNpuArch(), groupEpPtr,
-                                                                mc2tiling::A5_CCU_ENGINE, algoName),
-                            OP_LOGE(opName_, "Tiling check comm topo and force algo name failed."),
-                            return ge::GRAPH_FAILED);
+            OP_TILING_CHECK(
+                !CheckCcuFullmesh1DTopoAndForceAlgo(opName_, ascendcPlatform.GetCurNpuArch(), groupEpPtr,
+                                                    mc2tiling::A5_CCU_ENGINE, algoName),
+                REPORT_PREDEFINED_ERR_MSG(
+                    "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                    (std::vector<const char*>{opName_, "Tiling check comm topo and force algo name failed."})),
+                return ge::GRAPH_FAILED);
             hcclCcTilingConfig.SetAlgConfig(algoName);
         }
     }
     OP_TILING_CHECK(hcclCcTilingConfig.GetTiling(localTilingData_.hcclA2avTiling.hcclInitTiling) != 0,
-                    OP_LOGE(opName_, "mc2CcTilingConfig GetTiling hcclInitTiling failed"), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "hcclTiling", "invalid",
+                                                          "mc2CcTilingConfig GetTiling hcclInitTiling failed"),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(hcclCcTilingConfig.GetTiling(localTilingData_.hcclA2avTiling.a2avCcTiling) != 0,
-                    OP_LOGE(opName_, "mc2CcTilingConfig GetTiling alltoAllvCcTiling failed"), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "hcclTiling", "invalid",
+                                                          "mc2CcTilingConfig GetTiling alltoAllvCcTiling failed"),
+                    return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1160,19 +1169,35 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::PostTiling()
     context_->SetBlockDim(localParams_.aicCoreNum);
     QuantGmmA2avTilingData* outTilingData = context_->GetTilingData<QuantGmmA2avTilingData>();
     size_t tilingBufCap = context_->GetRawTilingData()->GetCapacity();
-    OP_TILING_CHECK((outTilingData == nullptr), OP_LOGE(opName_, "Failed to get tiling data from context"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        (outTilingData == nullptr),
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName_, "Failed to get tiling data from context"})),
+        return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         (tilingBufCap < sizeof(localTilingData_)),
-        OP_LOGE(opName_, "TilingBuffer too small, capacity = %zu, need = %zu.", tilingBufCap, sizeof(localTilingData_)),
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_, CreateErrorMsg("TilingBuffer too small, capacity = %zu, need = %zu.",
+                                                              tilingBufCap, sizeof(localTilingData_))
+                                                   .data()})),
         return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(sizeof(localTilingData_) % sizeof(uint64_t) != 0,
-                    OP_LOGE(opName_, "Tiling data size[%zu] is not aligned to 8", sizeof(localTilingData_)),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        sizeof(localTilingData_) % sizeof(uint64_t) != 0,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{
+                opName_,
+                CreateErrorMsg("Tiling data size[%zu] is not aligned to 8", sizeof(localTilingData_)).data()})),
+        return ge::GRAPH_FAILED);
     errno_t ret =
         memcpy_s(outTilingData, tilingBufCap, reinterpret_cast<void*>(&localTilingData_), sizeof(localTilingData_));
     if (ret != EOK) {
-        OP_LOGE(opName_, "postTiling: memcpy_s failed with ret=%d.", ret);
+        OP_LOGE_WITHOUT_REPORT(opName_, "postTiling: memcpy_s failed with ret=%d.", ret);
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{opName_,
+                                      CreateErrorMsg("postTiling: memcpy_s failed with ret=%d.", ret).data()}));
         return ge::GRAPH_FAILED;
     }
     context_->GetRawTilingData()->SetDataSize(sizeof(localTilingData_));
@@ -1182,7 +1207,10 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::PostTiling()
 ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::GetWorkspaceSize()
 {
     size_t* workspaces = context_->GetWorkspaceSizes(1);
-    OP_TILING_CHECK(workspaces == nullptr, OP_LOGE(opName_, "Failed to get workspace."), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(workspaces == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "Failed to get workspace."})),
+                    return ge::GRAPH_FAILED);
     workspaces[0] = workSpaceSize_;
     OP_LOGD(opName_, "Workspaces[0] size=%ld", workspaces[0]);
 

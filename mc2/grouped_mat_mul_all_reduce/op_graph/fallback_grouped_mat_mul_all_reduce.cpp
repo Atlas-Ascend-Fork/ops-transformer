@@ -129,8 +129,12 @@ static graphStatus GroupedMatMulAllReduceExecuteFunc(OpExecuteContext* host_api_
     auto groupListIntArray = ConvertType(shape);
     auto api_ret = EXEC_OPAPI_CMD(aclnnGroupedMatMulAllReduce, geTensorListX, geTensorListWeight, geTensorListBias,
                                   groupListIntArray, *splitItem, group, op, comm_turn, stream_mode, geTensorListY);
-    OPS_ERR_IF(api_ret != GRAPH_SUCCESS, OP_LOGE("gmm_all_reduce_fallback", "api_ret failed:%u", api_ret),
-               return GRAPH_FAILED);
+    OPS_ERR_IF(
+        api_ret != GRAPH_SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{"gmm_all_reduce_fallback", CreateErrorMsg("api_ret failed:%u", api_ret).data()})),
+        return GRAPH_FAILED);
     return GRAPH_SUCCESS;
 }
 

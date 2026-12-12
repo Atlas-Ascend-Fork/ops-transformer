@@ -89,7 +89,10 @@ ge::graphStatus AlltoAllvMXQuantGmmTiling::PostTiling()
     }
 
     OP_TILING_CHECK(context_->SetScheduleMode(BATCH_MODE_SCHEDULE) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(context_->GetNodeName(), "Failed to set batch schedule mode for APACE implementation."),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{context_->GetNodeName(),
+                                                  "Failed to set batch schedule mode for APACE implementation."})),
                     return ge::GRAPH_FAILED);
     context_->SetBlockDim(aicCoreNum_);
     return ge::GRAPH_SUCCESS;

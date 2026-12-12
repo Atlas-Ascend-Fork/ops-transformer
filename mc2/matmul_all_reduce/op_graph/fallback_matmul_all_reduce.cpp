@@ -178,7 +178,10 @@ ge::graphStatus MatmulAllreduceExecuteFunc(gert::OpExecuteContext* host_api_ctx)
     ge::graphStatus retPara = GetMatmulPara(host_api_ctx, static_cast<size_t>(ops::MC2InputIdx::K_X1),
                                             static_cast<size_t>(ops::MC2InputIdx::K_X2),
                                             static_cast<size_t>(ops::MC2InputIdx::K_BIAS), mm_para);
-    OPS_CHECK(retPara != ge::SUCCESS, OP_LOGE(host_api_ctx->GetNodeName(), "Failed to get matmul paras."),
+    OPS_CHECK(retPara != ge::SUCCESS,
+              REPORT_PREDEFINED_ERR_MSG(
+                  "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                  (std::vector<const char*>{host_api_ctx->GetNodeName(), "Failed to get matmul paras."})),
               return ge::GRAPH_FAILED);
 
     QuantParas quant_para;
@@ -187,16 +190,25 @@ ge::graphStatus MatmulAllreduceExecuteFunc(gert::OpExecuteContext* host_api_ctx)
         static_cast<size_t>(ops::MC2InputIdx::K_DEQUANT), static_cast<size_t>(ops::MC2InputIdx::K_PERTOKEN),
         static_cast<size_t>(ops::MC2InputIdx::K_COMMQUANTSCALE1),
         static_cast<size_t>(ops::MC2InputIdx::K_COMMQUANTSCALE2), quant_para);
-    OPS_CHECK(retPara != ge::SUCCESS, OP_LOGE(host_api_ctx->GetNodeName(), "Failed to get quant paras."),
+    OPS_CHECK(retPara != ge::SUCCESS,
+              REPORT_PREDEFINED_ERR_MSG(
+                  "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                  (std::vector<const char*>{host_api_ctx->GetNodeName(), "Failed to get quant paras."})),
               return ge::GRAPH_FAILED);
 
     CommParas comm_para;
-    OPS_CHECK(GetCommParaBase(host_api_ctx, comm_para) != ge::SUCCESS,
-              OP_LOGE(host_api_ctx->GetNodeName(), "Failed to get comm paras."), return ge::GRAPH_FAILED);
+    OPS_CHECK(
+        GetCommParaBase(host_api_ctx, comm_para) != ge::SUCCESS,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{host_api_ctx->GetNodeName(), "Failed to get comm paras."})),
+        return ge::GRAPH_FAILED);
 
     AllReduceParas all_reduce_para;
     OPS_CHECK(GetAllReducePara(host_api_ctx, all_reduce_para) != ge::SUCCESS,
-              OP_LOGE(host_api_ctx->GetNodeName(), "Failed to get all reduce paras."), return ge::GRAPH_FAILED);
+              REPORT_PREDEFINED_ERR_MSG(
+                  "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                  (std::vector<const char*>{host_api_ctx->GetNodeName(), "Failed to get all reduce paras."})),
+              return ge::GRAPH_FAILED);
 
     const auto x3 = host_api_ctx->GetOptionalInputTensor(static_cast<size_t>(ops::MC2InputIdx::K_X3));
     const auto comm_quant_scale_1 =

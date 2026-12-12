@@ -263,7 +263,7 @@ uint32_t MatmulFormulaicTiling::GetRankSize(const char* group)
 {
     uint32_t rankSize = 8;
     if (Mc2Hcom::MC2HcomTopology::CommGetInstSizeByGroup(group, &rankSize) != HCCL_SUCCESS) {
-        OP_LOGE("", "Get rank size of group %s failed", group);
+        OP_LOGE_WITHOUT_REPORT("", "Get rank size of group %s failed", group);
         return 0;
     }
     return rankSize;

@@ -789,18 +789,23 @@ ge::graphStatus AlltoAllvGmmTiling::SetHcclTiling(const gert::TilingContext* con
         hcclCcTilingConfig.SetCommEngine(Mc2Comm::ENGINE_AICPU);
     } else if (commMode == Mc2Comm::COMM_MODE_CCU) {
         hcclCcTilingConfig.SetCommEngine(Mc2Comm::ENGINE_CCU_SCHED);
-        OP_TILING_CHECK(!CheckCcuFullmesh1DTopoAndForceAlgo(context, group_, Mc2Comm::ENGINE_CCU_SCHED, alltoAllvConfig,
-                                                            hcclCcTilingConfig),
-                        OP_LOGE(context->GetNodeName(), "Tiling check comm topo and force algo name failed."),
-                        return ge::GRAPH_FAILED);
+        OP_TILING_CHECK(
+            !CheckCcuFullmesh1DTopoAndForceAlgo(context, group_, Mc2Comm::ENGINE_CCU_SCHED, alltoAllvConfig,
+                                                hcclCcTilingConfig),
+            REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                      (std::vector<const char*>{context->GetNodeName(),
+                                                                "Tiling check comm topo and force algo name failed."})),
+            return ge::GRAPH_FAILED);
     } else if (commMode == Mc2Comm::COMM_MODE_AIV) {
         hcclCcTilingConfig.SetCommEngine(Mc2Comm::ENGINE_MTE);
     }
     OP_TILING_CHECK(hcclCcTilingConfig.GetTiling(tilingData->hcclA2avTilingInfo.hcclInitTiling) != 0,
-                    OP_LOGE(context_->GetNodeName(), "HCCL init tiling config failed, expected success."),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "hcclTiling", "invalid",
+                                                          "HCCL init tiling config failed, expected success."),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(hcclCcTilingConfig.GetTiling(tilingData->hcclA2avTilingInfo.a2avCcTiling) != 0,
-                    OP_LOGE(context_->GetNodeName(), "HCCL alltoallv tiling config failed, expected success."),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "hcclTiling", "invalid",
+                                                          "HCCL alltoallv tiling config failed, expected success."),
                     return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
@@ -809,11 +814,12 @@ ge::graphStatus AlltoAllvGmmTiling::SetHcclTiling(const gert::TilingContext* con
 ge::graphStatus AlltoAllvGmmTiling::setNumBlocks(gert::TilingContext* context)
 {
     if (GetCommonPlatformInfo() != ge::GRAPH_SUCCESS) {
-        OP_LOGE(context_->GetNodeName(), "Failed to get common platform info.");
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "Failed to get common platform info.");
         return ge::GRAPH_FAILED;
     }
     if (CheckCommonPlatformInfo() != ge::GRAPH_SUCCESS) {
-        OP_LOGE(context_->GetNodeName(), "Common platform info check failed, expected valid UB/L1/L0C sizes.");
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(),
+                               "Common platform info check failed, expected valid UB/L1/L0C sizes.");
         return ge::GRAPH_FAILED;
     }
 
@@ -842,7 +848,8 @@ ge::graphStatus AlltoAllvGmmTiling::Init(gert::TilingContext* context)
     context_ = context;
     tilingData = context_->GetTilingData<AlltoAllvGmmTilingData>();
     OP_TILING_CHECK(GetContextAttr(context_) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(context_->GetNodeName(), "Failed to get context attr."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "Failed to get context attr."),
+                    return ge::GRAPH_FAILED);
 
     if (IsShapePresent(context_->GetOptionalInputShape(NON_QUANT_MM_X_INDEX))) {
         OP_TILING_CHECK(!IsShapePresent(context_->GetOutputShape(OUTPUT_MM_Y_INDEX)),
@@ -864,7 +871,9 @@ ge::graphStatus AlltoAllvGmmTiling::Init(gert::TilingContext* context)
                         "The shape relation between input tensors and output tensors is invalid"),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(GetShapeAndFormat(context_) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(context_->GetNodeName(), "Failed to get shape and format."), return ge::GRAPH_FAILED);
+                    OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(context_->GetNodeName(), "shapeAndFormat", "invalid",
+                                                           "Failed to get shape and format."),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         CheckShapeSize(context_) != ge::GRAPH_SUCCESS,
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "input tensors and output tensors",
@@ -881,7 +890,8 @@ ge::graphStatus AlltoAllvGmmTiling::Init(gert::TilingContext* context)
                                                  "One or more shape list attributes have an invalid relation"),
         return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckSendRecvDataVolumn(context_) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(context_->GetNodeName(), "Send/recv data volume check failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "Send/recv data volume check failed."),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         CheckMKN(context_) != ge::GRAPH_SUCCESS,
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "input tensors and output tensors",
@@ -912,9 +922,10 @@ uint64_t AlltoAllvGmmTiling::GetTilingKey() const
 ge::graphStatus AlltoAllvGmmTiling::RunFusionKernelTiling(gert::TilingContext* context)
 {
     OP_TILING_CHECK(SetHcclTiling(context) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(context_->GetNodeName(), "HCCL tiling config failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "HCCL tiling config failed."),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(setNumBlocks(context) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(context_->GetNodeName(), "Set numBlocks failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "Set numBlocks failed."), return ge::GRAPH_FAILED);
 
     auto attrs = context->GetAttrs();
     OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "attrs"),
@@ -975,7 +986,7 @@ ge::graphStatus AlltoAllvGmmTiling::RunFusionKernelTiling(gert::TilingContext* c
     }
 
     OP_TILING_CHECK(DoAiCoreTiling(context) != ge::GRAPH_SUCCESS,
-                    OP_LOGE(context_->GetNodeName(), "AI core tiling failed."), return ge::GRAPH_FAILED);
+                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "AI core tiling failed."), return ge::GRAPH_FAILED);
 
     uint64_t tilingKey = GetTilingKey();
     context->SetTilingKey(tilingKey);
