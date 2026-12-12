@@ -15,6 +15,7 @@
 #include "log/log.h"
 #include <string>
 #include "moe_token_unpermute_with_ep_tiling.h"
+#include "arch35/moe_token_unpermute_with_ep_single_row_route.h"
 
 namespace optiling {
 
@@ -420,6 +421,7 @@ ge::graphStatus UnpermuteWithEpTilingCompute(gert::TilingContext* context, const
     ComputeRemainMemerySpace(param);
     TilingToken(param);
     SetTilingKey(context, isUnpermute, param);
+    RouteSingleRowUnpermuteWithEp(context, isUnpermute, param);
     SetTilingData(context, param);
     DebugPrint(context, param);
     size_t* workSpaces = context->GetWorkspaceSizes(1);

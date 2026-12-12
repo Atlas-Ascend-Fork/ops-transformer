@@ -14,6 +14,9 @@
  */
 #include "moe_token_unpermute_with_ep.h"
 #include "kernel_operator.h"
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 3510
+#include "arch35/moe_token_unpermute_with_ep_single_row.h"
+#endif
 
 #if !defined(DTYPE_PERMUTED_TOKENS)
 #define DTYPE_PERMUTED_TOKENS bfloat16_t
@@ -47,4 +50,19 @@ extern "C" __global__ __aicore__ void moe_token_unpermute_with_ep(GM_ADDR permut
         MOE_TOKEN_UNPERMUTE_WITH_EP_IMPL(DTYPE_PERMUTED_TOKENS, int32_t, bfloat16_t, true, true);
 #endif
     }
+#if defined(__NPU_ARCH__) && __NPU_ARCH__ == 3510
+    if (TILING_KEY_IS(MOE_TOKEN_UNPERMUTE_SINGLE_ROW_TILING_KEY)) {
+        if constexpr (IsSameType<DTYPE_PERMUTED_TOKENS, half>::value ||
+                      IsSameType<DTYPE_PERMUTED_TOKENS, bfloat16_t>::value ||
+                      IsSameType<DTYPE_PERMUTED_TOKENS, float>::value) {
+            NsMoeTokenUnpermuteWithEp::KernelMoeTokenUnpermuteWithEpSingleRow<DTYPE_PERMUTED_TOKENS, int32_t,
+                                                                              DTYPE_PROBS, false, true>
+                singleRowOp;
+            singleRowOp.Init(permuted_tokens, sorted_indices, probs, unpermuted_tokens, tiling_data, &t_pipe);
+            singleRowOp.Process();
+        } else {
+            MOE_TOKEN_UNPERMUTE_WITH_EP_IMPL(DTYPE_PERMUTED_TOKENS, int32_t, DTYPE_PROBS, false, true);
+        }
+    }
+#endif
 }
