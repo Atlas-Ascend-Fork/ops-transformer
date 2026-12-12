@@ -38,10 +38,11 @@ ge::graphStatus MaskedCausalConv1dBackwardTilingArch35::GetPlatformInfo()
     } else {
         auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
         totalCoreNum_ = static_cast<uint64_t>(ascendcPlatform.GetCoreNumAiv());
-        OP_CHECK_IF(totalCoreNum_ == 0UL, OP_LOGE(context_->GetNodeName(), "coreNum is 0"), return ge::GRAPH_FAILED);
+        OP_CHECK_IF(totalCoreNum_ == 0UL, OP_LOGE(context_, "coreNum is 0; expected > 0 cores."),
+                    return ge::GRAPH_FAILED);
         uint64_t ubSize = 0;
         ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
-        OP_CHECK_IF(ubSize == static_cast<uint64_t>(0), OP_LOGE(context_->GetNodeName(), "ubSize is 0"),
+        OP_CHECK_IF(ubSize == static_cast<uint64_t>(0), OP_LOGE(context_, "ubSize is 0 bytes; expected > 0 bytes."),
                     return ge::GRAPH_FAILED);
         ubSize_ = static_cast<uint64_t>(ubSize);
     }
@@ -256,36 +257,43 @@ ge::graphStatus MaskedCausalConv1dBackwardTilingArch35::ValidateMaskType()
 ge::graphStatus MaskedCausalConv1dBackwardTilingArch35::CheckInputParams()
 {
     // Shapes
-    OP_CHECK_IF(ValidateGradYShape() != ge::GRAPH_SUCCESS,
-                OP_LOGE(context_->GetNodeName(), "grad_y shape validation failed"), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(ValidateXShape() != ge::GRAPH_SUCCESS, OP_LOGE(context_->GetNodeName(), "x shape validation failed"),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(ValidateWeightShape() != ge::GRAPH_SUCCESS,
-                OP_LOGE(context_->GetNodeName(), "weight shape validation failed"), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(ValidateMaskShape() != ge::GRAPH_SUCCESS,
-                OP_LOGE(context_->GetNodeName(), "mask shape validation failed"), return ge::GRAPH_FAILED);
+    if (ValidateGradYShape() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (ValidateXShape() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (ValidateWeightShape() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (ValidateMaskShape() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
 
     // Types
-    OP_CHECK_IF(ValidateGradYType() != ge::GRAPH_SUCCESS,
-                OP_LOGE(context_->GetNodeName(), "grad_y type validation failed"), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(ValidateXType() != ge::GRAPH_SUCCESS, OP_LOGE(context_->GetNodeName(), "x type validation failed"),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(ValidateWeightType() != ge::GRAPH_SUCCESS,
-                OP_LOGE(context_->GetNodeName(), "weight type validation failed"), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(ValidateMaskType() != ge::GRAPH_SUCCESS,
-                OP_LOGE(context_->GetNodeName(), "mask type validation failed"), return ge::GRAPH_FAILED);
+    if (ValidateGradYType() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (ValidateXType() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (ValidateWeightType() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (ValidateMaskType() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
 
     return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus MaskedCausalConv1dBackwardTilingArch35::GetShapeAttrsInfo()
 {
-    OP_CHECK_IF(context_ == nullptr, OP_LOGE("MaskedCausalConv1dBackward", "context is null"), return ge::GRAPH_FAILED);
+    OP_CHECK_NULL_WITH_CONTEXT(context_, context_);
 
     // 收集形状和类型，并做完整校验
     OP_CHECK_IF(CheckInputParams() != ge::GRAPH_SUCCESS,
-                OP_LOGE(context_->GetNodeName(), "MaskedCausalConv1dBackward CheckInputParams FAILED."),
-                return ge::GRAPH_FAILED);
+                OP_LOGE(context_, "MaskedCausalConv1dBackward CheckInputParams FAILED."), return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -295,8 +303,7 @@ ge::graphStatus MaskedCausalConv1dBackwardTilingArch35::ComputeInterCoreSplit()
     // 沿 H 方向按 64-tile 切分，采用基于 tile 的平均分配：
     // 每个核心分到 q 或 (q+1) 个 64-tile，其中 q = tiles / usedCoreNum，r = tiles % usedCoreNum
     int64_t tiles = H_ / DIM_ALIGN_ELEMENT;
-    OP_CHECK_IF(tiles <= 0, OP_LOGE(context_->GetNodeName(), "H(%ld) < %ld", H_, DIM_ALIGN_ELEMENT),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(tiles <= 0, OP_LOGE(context_, "H(%ld) < %ld", H_, DIM_ALIGN_ELEMENT), return ge::GRAPH_FAILED);
 
     int64_t maxCores = static_cast<int64_t>(totalCoreNum_);
     usedCoreNum_ = std::min<int64_t>(tiles, std::max<int64_t>(1, maxCores));
@@ -364,8 +371,12 @@ ge::graphStatus MaskedCausalConv1dBackwardTilingArch35::ComputeIntraCoreUbTiling
     int64_t availableUbSize = static_cast<int64_t>(ubSize_) - SYSTEM_RESERVED_UB_SIZE;
     OP_LOGI(context_->GetNodeName(), "ubSize is %ld", ubSize_);
     OP_LOGI(context_->GetNodeName(), "availableUbSize is %ld", availableUbSize);
-    OP_CHECK_IF(availableUbSize <= 0, OP_LOGE(context_->GetNodeName(), "available UB size <= 0, ubSize=%lu", ubSize_),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        availableUbSize <= 0,
+        OP_LOGE(context_, "available UB size=%ld bytes must be > 0 (ubSize=%llu bytes, reservedUbSize=%llu bytes).",
+                availableUbSize, static_cast<unsigned long long>(ubSize_),
+                static_cast<unsigned long long>(SYSTEM_RESERVED_UB_SIZE)),
+        return ge::GRAPH_FAILED);
 
     // UB先按H=64(128B)，全载核内BS，核内仅切 S, sUB_ 存储的是有效输出行数（不包含重叠部分）
     int64_t minH = DIM_ALIGN_ELEMENT; // 64
@@ -440,11 +451,11 @@ ge::graphStatus MaskedCausalConv1dBackwardTilingArch35::ComputeIntraCoreUbTiling
 
 ge::graphStatus MaskedCausalConv1dBackwardTilingArch35::DoOpTiling()
 {
-    OP_CHECK_IF(ComputeInterCoreSplit() != ge::GRAPH_SUCCESS,
-                OP_LOGE(context_->GetNodeName(), "ComputeInterCoreSplit failed"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(ComputeInterCoreSplit() != ge::GRAPH_SUCCESS, OP_LOGE(context_, "ComputeInterCoreSplit failed"),
+                return ge::GRAPH_FAILED);
 
-    OP_CHECK_IF(ComputeIntraCoreUbTiling() != ge::GRAPH_SUCCESS,
-                OP_LOGE(context_->GetNodeName(), "ComputeIntraCoreUbTiling failed"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(ComputeIntraCoreUbTiling() != ge::GRAPH_SUCCESS, OP_LOGE(context_, "ComputeIntraCoreUbTiling failed"),
+                return ge::GRAPH_FAILED);
 
     tilingData_.hMainCoreCnt = hMainCoreCnt_;
     tilingData_.hTailCoreCnt = hTailCoreCnt_;
@@ -507,7 +518,7 @@ ge::graphStatus MaskedCausalConv1dBackwardTilingArch35::PostTiling()
     auto tilingDataSize = sizeof(MaskedCausalConv1dBackwardTilingDataV35);
     errno_t ret = memcpy_s(raw->GetData(), raw->GetCapacity(), reinterpret_cast<void*>(&tilingData_), tilingDataSize);
     if (ret != EOK) {
-        OP_LOGE(context_->GetNodeName(), "memcpy_s failed, ret=%d", ret);
+        OP_LOGE(context_, "memcpy_s failed, ret=%d", ret);
         return ge::GRAPH_FAILED;
     }
     raw->SetDataSize(tilingDataSize);

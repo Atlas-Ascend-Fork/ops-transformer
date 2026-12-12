@@ -74,7 +74,8 @@ ge::graphStatus MaskedCausalConv1dTilingArch35::GetPlatformInfo()
         return ge::GRAPH_FAILED;
     }
     if (ubSize <= SYSTEM_RESERVED_UB_SIZE) {
-        OP_LOGE(context_->GetNodeName(), "ubSize %lu too small", ubSize);
+        OP_LOGE(context_->GetNodeName(), "ubSize %llu bytes is too small; it must be greater than %llu bytes.",
+                static_cast<unsigned long long>(ubSize), static_cast<unsigned long long>(SYSTEM_RESERVED_UB_SIZE));
         return ge::GRAPH_FAILED;
     }
     ubSize_ = ubSize - SYSTEM_RESERVED_UB_SIZE;
@@ -257,7 +258,8 @@ ge::graphStatus MaskedCausalConv1dTilingArch35::CalcLoopParams(int64_t len, int6
                                                                int64_t& tailFactor)
 {
     if (factor == 0) {
-        OP_LOGE(context_->GetNodeName(), "CalcLoopParams: factor is 0");
+        OP_LOGE(context_->GetNodeName(), "CalcLoopParams failed: len=%lld, factor=%lld; expected factor > 0.",
+                static_cast<long long>(len), static_cast<long long>(factor));
         return ge::GRAPH_FAILED;
     }
     loopNum = (len + factor - 1) / factor;
