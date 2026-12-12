@@ -1628,16 +1628,6 @@ Ascend 950支持的算子分类和算子列表如下：
   </tr>
   <tr>
     <td>posembedding</td>
-    <td><a href="../../posembedding/dequant_rope_quant_kvcache/README.md">dequant_rope_quant_kvcache</a></td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>AI Core</td>
-    <td>融合反量化、Q/K/V拆分、旋转位置编码、量化和KV Cache更新。</td>
-  </tr>
-  <tr>
-    <td>posembedding</td>
     <td><a href="../../posembedding/inplace_partial_rotary_mul/README.md">inplace_partial_rotary_mul</a></td>
     <td>✓</td>
     <td>✓</td>

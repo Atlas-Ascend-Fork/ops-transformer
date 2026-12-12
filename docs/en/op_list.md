@@ -1880,16 +1880,6 @@ All operator categories and operators provided by the project are as follows:
   </tr>
   <tr>
     <td>posembedding</td>
-    <td><a href="../../posembedding/dequant_rope_quant_kvcache/README_en.md">dequant_rope_quant_kvcache</a></td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>✓</td>
-    <td>AI Core</td>
-    <td>After performing dequant (optional) on the input tensor (x), splits the tail axis according to `sizeSplits` (the split length) into q, k, and vOut. Performs rotary position encoding on q and k to generate qOut and kOut. Then quantizes kOut and vOut and updates them to kCacheRef and vCacheRef according to `indices`.</td>
-  </tr>
-  <tr>
-    <td>posembedding</td>
     <td><a href="../../posembedding/interleave_rope/README_en.md">interleave_rope</a></td>
     <td>✓</td>
     <td>✓</td>
