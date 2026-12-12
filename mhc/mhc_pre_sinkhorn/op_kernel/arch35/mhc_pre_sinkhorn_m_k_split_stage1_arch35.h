@@ -175,7 +175,8 @@ public:
                         if (isLastKL1) {
                             mmService_.CopyOut(
                                 mmGm[mBlkDimIdx * tilingData->mL1Size * singleCoreMaxRound * tilingData->hcMix +
-                                     kBlkDimIdx * tilingData->bs * tilingData->hcMix + roundIdx * tilingData->mL1Size]);
+                                     kBlkDimIdx * tilingData->bs * tilingData->hcMix +
+                                     roundIdx * tilingData->mL1Size * tilingData->hcMix]);
                         }
                         CrossCoreSetFlag<SYNC_MODE4, PIPE_MTE1>(
                             SYNC_AIC_AIV_FLAG); // 写出ub搬出，cv流水同步比较复杂，暂不讨论
