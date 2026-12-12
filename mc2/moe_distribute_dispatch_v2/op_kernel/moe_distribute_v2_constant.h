@@ -38,6 +38,8 @@ constexpr uint32_t UB_ALIGN = 32U;
 constexpr uint64_t DISPATCH_STATE_WIN_OFFSET = 768UL * 1024UL;
 constexpr uint64_t CUMSUM_CAL_OFFSET = 868UL * 1024UL;  // 768 + 100
 constexpr uint64_t CUMSUM_FLAG_OFFSET = 876UL * 1024UL; // 868 + 8
+constexpr uint32_t CUMSUM_CORE_STATE_SIZE = 512U;
+constexpr uint32_t CUMSUM_CORE_STATE_STRIDE = CUMSUM_CORE_STATE_SIZE / UB_ALIGN - 1U;
 constexpr uint32_t SPLIT_BLOCK_DATA_SIZE = 480U;
 constexpr uint32_t SIZE_ALIGN_256 = 256U;
 constexpr uint8_t UB_ALIGN_DATA_COUNT = 8U; // 8 = UB_ALIGN / sizeof(float) = UB_ALIGN / sizeof(int32_t)
