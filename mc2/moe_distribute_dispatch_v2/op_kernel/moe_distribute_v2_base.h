@@ -62,14 +62,26 @@ __aicore__ inline void ClearWindowRecords(LocalTensor<uint8_t> zeros, uint32_t c
     }
 }
 
+template <HardEvent event, bool staticEvents>
+__aicore__ inline void DispatchSync(TEventID eventId = EVENT_ID7)
+{
+    if constexpr (staticEvents) {
+        AscendC::SetFlag<event>(eventId);
+        AscendC::WaitFlag<event>(eventId);
+    } else {
+        SyncFunc<event>();
+    }
+}
+
+template <bool staticEvents>
 __aicore__ inline uint32_t InitWinState(GlobalTensor<uint32_t> selfDataStatusGMTensor, uint32_t epRankIdHccl,
                                         uint32_t epWorldSizeHccl, uint32_t epRankIdOriginal, uint32_t moeExpertNum,
-                                        uint32_t epWorldSizeOriginal, uint32_t globalBS, TBuf<> dataStateBuf)
+                                        uint32_t epWorldSizeOriginal, uint32_t globalBS,
+                                        LocalTensor<uint32_t> dataStateLocalTensor)
 {
-    LocalTensor<uint64_t> dataStateLocalTensor64 = dataStateBuf.Get<uint64_t>();
-    LocalTensor<uint32_t> dataStateLocalTensor = dataStateBuf.Get<uint32_t>();
+    LocalTensor<uint64_t> dataStateLocalTensor64 = dataStateLocalTensor.ReinterpretCast<uint64_t>();
     DataCopy(dataStateLocalTensor, selfDataStatusGMTensor, UB_ALIGN / sizeof(uint32_t));
-    SyncFunc<AscendC::HardEvent::MTE2_S>();
+    DispatchSync<HardEvent::MTE2_S, staticEvents>();
     uint32_t dataState = dataStateLocalTensor.GetValue(ZERONE_STATE_POS);
     dataStateLocalTensor.SetValue(ZERONE_STATE_POS, dataState == 0 ? 1 : 0);
     dataStateLocalTensor.SetValue(OPOSITION_POS, 1);
@@ -80,18 +92,26 @@ __aicore__ inline uint32_t InitWinState(GlobalTensor<uint32_t> selfDataStatusGMT
     uint64_t opCnt = dataStateLocalTensor64.GetValue(OP_CNT_POSUL);
     opCnt = opCnt + 1UL;
     dataStateLocalTensor64.SetValue(OP_CNT_POSUL, opCnt);
-    SyncFunc<AscendC::HardEvent::S_MTE3>();
+    DispatchSync<HardEvent::S_MTE3, staticEvents>();
     DataCopy(selfDataStatusGMTensor, dataStateLocalTensor, UB_ALIGN / sizeof(uint32_t));
 
     if ((epRankIdOriginal != epRankIdHccl) || (epWorldSizeOriginal != epWorldSizeHccl)) {
-        SyncFunc<AscendC::HardEvent::MTE3_S>();
+        DispatchSync<HardEvent::MTE3_S, staticEvents>();
         DataCopyParams hcclDatacopyParams{1U, HCCL_DFX_NUM * sizeof(uint32_t), 0U, 0U};
         dataStateLocalTensor.SetValue(HCCL_EPRANKId_POS, epRankIdHccl);
         dataStateLocalTensor.SetValue(HCCL_WORLDSIZE_POS, epWorldSizeHccl);
-        SyncFunc<AscendC::HardEvent::S_MTE3>();
+        DispatchSync<HardEvent::S_MTE3, staticEvents>();
         DataCopyPad(selfDataStatusGMTensor[HCCL_DFX_POS], dataStateLocalTensor, hcclDatacopyParams);
     }
     return dataState;
+}
+
+__aicore__ inline uint32_t InitWinState(GlobalTensor<uint32_t> selfDataStatusGMTensor, uint32_t epRankIdHccl,
+                                        uint32_t epWorldSizeHccl, uint32_t epRankIdOriginal, uint32_t moeExpertNum,
+                                        uint32_t epWorldSizeOriginal, uint32_t globalBS, TBuf<> dataStateBuf)
+{
+    return InitWinState<false>(selfDataStatusGMTensor, epRankIdHccl, epWorldSizeHccl, epRankIdOriginal, moeExpertNum,
+                               epWorldSizeOriginal, globalBS, dataStateBuf.Get<uint32_t>());
 }
 
 __aicore__ inline void AIVRDMAPostDoorBell(__gm__ HcclAiRMAWQ* qp_ctx_entry, uint64_t curHead,

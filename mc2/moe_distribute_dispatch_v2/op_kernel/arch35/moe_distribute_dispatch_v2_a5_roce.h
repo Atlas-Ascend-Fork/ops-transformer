@@ -45,28 +45,35 @@
 #endif
 
 namespace Mc2Kernel {
-constexpr uint32_t MAX_UB_SIZE_ROCE = 248U * 1024U; // UB大小
 constexpr uint64_t SERVER_STATE_ALIGN = 512UL;
 constexpr uint64_t SERVER_TOKEN_AREA_OFFSET = SERVER_STATE_ALIGN;
+constexpr uint32_t SERVER_ACTIVE_BS_OFFSET = sizeof(uint32_t);
+// The first word of the Combine assist header carries the tagged active token count.
+constexpr uint32_t ROCE_ASSIST_TOKEN_COUNT_TAG = 0xA5500000U;
 constexpr uint32_t INSERT_DATA_STRIDE = 1U;
 constexpr uint32_t COMM_COPY_BLOCK = 15U;
 constexpr uint32_t FLAG_COPY_BLOCK = 1U;
 constexpr uint32_t INSERT_FLAG_STRIDE = 15U;
 constexpr uint32_t COMM_FLAG_COPY_STRIDE = 504;
-constexpr uint32_t BUFPOOL_MAX_BUFFER_ID = 16;    // Tbufpool 最大buffer id
-constexpr uint32_t BUFPOLL_MAX_SIZE = 192 * 1024; // 为pool外常驻buffer预留至少56KB
 constexpr uint32_t MAX_LOCAL_SEND_BUFFERS = 8U;
 constexpr uint32_t ROCE_DATA_STATE_NUM = 2; // RoCE区按dataState_对半分区
 constexpr uint32_t ROCE_CHAN_TOKEN = 0U;
-constexpr uint32_t ROCE_COUNT_CORES = 8U;
+constexpr uint32_t ROCE_CHAN_MASK = 1U;
+constexpr uint32_t ROCE_COUNT_CORES = 4U;
 constexpr uint32_t MAX_ROCE_SENDER_CORES = 8U;
+constexpr uint32_t ROCE_MAX_GATHER_CORES = 32U;
 constexpr uint32_t MASK_TILE_BLOCKS = 32U;
+constexpr uint32_t MASK_TILE_BYTES = MASK_TILE_BLOCKS * SERVER_STATE_ALIGN;
 constexpr uint32_t MASK_COUNT_WORD = 1U;
 constexpr uint32_t MASK_HISTOGRAM_BINS = 256U;
 constexpr uint32_t MASK_EXPERTS_PER_HISTOGRAM = 254U;
 constexpr uint32_t ROCE_WQEBB_BYTES = 64U;
 constexpr uint32_t FLAG_COMPARE_ALIGN = 256U;
 #define FLOAT_OVERFLOW_MODE_CTRL 60
+constexpr uint32_t ROCE_VECTOR_COUNT_LIMIT = 128U;
+constexpr uint32_t GATHER_WIRE_PREFIX_BLOCKS = 7U;
+constexpr uint32_t GATHER_WIRE_FLAG_WORDS = GATHER_WIRE_PREFIX_BLOCKS * UB_ALIGN / sizeof(uint32_t);
+constexpr uint32_t GATHER_VECTOR_WORDS = 64U;
 
 #define RoceDispatchTypeClass \
     typename ContextHolder, typename XType, typename ExpandXOutType, int32_t QuantMode, bool IsSmoothScaleExist
@@ -79,7 +86,8 @@ using namespace Mc2Aclnn;
 struct RoceMaskWireTile {
     GM_ADDR source;
     GM_ADDR target;
-    uint32_t bytes, blocks;
+    uint32_t sourceBytes, blocks; // Per card when packing multiple cards in one tile.
+    uint32_t cards{1U};
 };
 
 struct RoceMaskCountTile {
@@ -89,7 +97,120 @@ struct RoceMaskCountTile {
 
 struct RoceCopyCursor {
     uint32_t nextPair, pairsRead, pair, ordinal, count, destination;
+    GM_ADDR sourceBase{nullptr};
 };
+
+static __aicore__ inline void CopyGatherWireTailVf(__local_mem__ uint32_t* destination, __local_mem__ uint32_t* source,
+                                                   uint32_t kLane, uint32_t scaleLane, uint32_t k, float scale)
+{
+    Reg::RegTensor<uint32_t> values, lanes, kValues;
+    Reg::RegTensor<float> scaleValues;
+    Reg::MaskReg full = Reg::CreateMask<uint32_t, Reg::MaskPattern::ALL>();
+    Reg::MaskReg kMask, scaleMask;
+    Reg::DataCopy(values, source);
+    Reg::DataCopy(destination, values, full);
+    Reg::DataCopy(values, source + GATHER_VECTOR_WORDS);
+    Reg::Arange(reinterpret_cast<Reg::RegTensor<int32_t>&>(lanes), int32_t(0));
+    Reg::Compares<uint32_t, CMPMODE::EQ>(kMask, lanes, kLane, full);
+    Reg::Compares<uint32_t, CMPMODE::EQ>(scaleMask, lanes, scaleLane, full);
+    Reg::Duplicate(kValues, k, full);
+    Reg::Duplicate(scaleValues, scale, full);
+    Reg::Select(values, kValues, values, kMask);
+    Reg::Select(values, reinterpret_cast<Reg::RegTensor<uint32_t>&>(scaleValues), values, scaleMask);
+    Reg::DataCopy(destination + GATHER_VECTOR_WORDS, values, full);
+}
+
+static __aicore__ inline void PrefixCountsVf(__local_mem__ uint32_t* status, uint32_t count, uint32_t base)
+{
+    Reg::RegTensor<uint32_t> values, laneIds, shiftedIds, shiftedValues, sum, zeros, carry;
+    Reg::MaskReg full = Reg::CreateMask<uint32_t, Reg::MaskPattern::ALL>();
+    Reg::MaskReg active;
+    Reg::Arange(reinterpret_cast<Reg::RegTensor<int32_t>&>(laneIds), int32_t(0));
+    Reg::Duplicate(zeros, 0U, full);
+    for (uint32_t offset = 0U; count != 0U; offset += 64U) {
+        const uint32_t blockCount = count < 64U ? count : 64U;
+        Reg::MaskReg tail = Reg::UpdateMask<uint32_t>(count);
+        Reg::DataCopy(values, status + offset);
+        for (uint32_t distance = 1U; distance < 64U; distance <<= 1U) {
+            Reg::Compares<uint32_t, CMPMODE::GE>(active, laneIds, distance, full);
+            Reg::Adds(shiftedIds, laneIds, uint32_t(0U - distance), full);
+            Reg::Select(shiftedIds, shiftedIds, zeros, active);
+            Reg::Gather(shiftedValues, values, shiftedIds);
+            Reg::Add(sum, values, shiftedValues, full);
+            Reg::Select(values, sum, values, active);
+        }
+        if (offset == 0U) {
+            Reg::Adds(values, values, base, full);
+        } else {
+            Reg::Add(values, values, carry, full);
+        }
+        Reg::DataCopy(status + offset, values, tail);
+        if (count != 0U) {
+            Reg::Duplicate(shiftedIds, blockCount - 1U, full);
+            Reg::Gather(carry, values, shiftedIds);
+        }
+    }
+}
+
+static __aicore__ inline void GatherCountRowsVf(__local_mem__ uint32_t* rows, __local_mem__ uint32_t* status,
+                                                uint32_t firstRow, uint32_t count)
+{
+    Reg::RegTensor<uint32_t> laneIds, indices, values;
+    Reg::MaskReg full = Reg::CreateMask<uint32_t, Reg::MaskPattern::ALL>();
+    Reg::Arange(reinterpret_cast<Reg::RegTensor<int32_t>&>(laneIds), int32_t(0));
+    // Reg Gather uses element indices; each received count header occupies eight words.
+    Reg::Add(indices, laneIds, laneIds, full);
+    Reg::Add(indices, indices, indices, full);
+    Reg::Add(indices, indices, indices, full);
+    Reg::Adds(indices, indices, firstRow * uint32_t(UB_ALIGN / sizeof(uint32_t)) + MASK_COUNT_WORD, full);
+    for (uint32_t offset = 0U; count != 0U; offset += 64U) {
+        Reg::MaskReg tail = Reg::UpdateMask<uint32_t>(count);
+        Reg::Gather(values, rows, indices, tail);
+        Reg::DataCopy(status + offset, values, tail);
+        Reg::Adds(indices, indices, 64U * uint32_t(UB_ALIGN / sizeof(uint32_t)), full);
+    }
+}
+
+static __aicore__ inline void SumCountValuesVf(__local_mem__ uint32_t* status, __local_mem__ uint32_t* output,
+                                               uint32_t count)
+{
+    Reg::RegTensor<uint32_t> values, sum, total;
+    uint32_t oneWord = 1U;
+    Reg::MaskReg one = Reg::UpdateMask<uint32_t>(oneWord);
+    Reg::Duplicate(total, 0U, one);
+    for (uint32_t offset = 0U; count != 0U; offset += 64U) {
+        Reg::MaskReg tail = Reg::UpdateMask<uint32_t>(count);
+        Reg::DataCopy(values, status + offset);
+        Reg::ReduceSum(sum, values, tail);
+        Reg::Add(total, total, sum, one);
+    }
+    Reg::DataCopy(output, total, one);
+}
+
+static __aicore__ inline void CheckFlagSequenceVf(__local_mem__ uint32_t* flags, __local_mem__ uint32_t* matches,
+                                                  uint32_t count, uint64_t sequence)
+{
+    Reg::RegTensor<uint32_t> values, laneIds, parity, ones, zeros, low, high, expected, selected, result;
+    Reg::MaskReg full = Reg::CreateMask<uint32_t, Reg::MaskPattern::ALL>();
+    uint32_t words = count * 2U;
+    Reg::MaskReg tail = Reg::UpdateMask<uint32_t>(words);
+    Reg::MaskReg even, equal;
+    Reg::DataCopy(values, flags);
+    Reg::Arange(reinterpret_cast<Reg::RegTensor<int32_t>&>(laneIds), int32_t(0));
+    Reg::Duplicate(ones, 1U, full);
+    Reg::Duplicate(zeros, 0U, full);
+    Reg::And(parity, laneIds, ones, full);
+    Reg::Compares<uint32_t, CMPMODE::EQ>(even, parity, 0U, full);
+    Reg::Duplicate(low, static_cast<uint32_t>(sequence), full);
+    Reg::Duplicate(high, static_cast<uint32_t>(sequence >> 32U), full);
+    Reg::Select(expected, low, high, even);
+    Reg::Compare<uint32_t, CMPMODE::EQ>(equal, values, expected, tail);
+    Reg::Select(selected, ones, zeros, equal);
+    Reg::ReduceSum(result, selected, tail);
+    uint32_t oneWord = 1U;
+    Reg::MaskReg output = Reg::UpdateMask<uint32_t>(oneWord);
+    Reg::DataCopy(matches, result, output);
+}
 
 template <RoceDispatchTypeClass>
 class MoeDistributeDispatchV2Roce {
@@ -105,19 +226,18 @@ public:
     __aicore__ inline void Init(GM_ADDR mc2Context, GM_ADDR x, GM_ADDR expertIds, GM_ADDR scales, GM_ADDR xActiveMask,
                                 GM_ADDR expertScales, GM_ADDR elasticInfo, GM_ADDR expandXOut, GM_ADDR dynamicScalesOut,
                                 GM_ADDR expandIdxOut, GM_ADDR expertTokenNumsOut, GM_ADDR sendCountsOut,
-                                GM_ADDR expandScalesOut, GM_ADDR workspaceGM, TPipe* pipe,
+                                GM_ADDR expandScalesOut, GM_ADDR workspaceGM,
                                 const MoeDistributeDispatchV2Info* dispatchV2Info);
     __aicore__ inline void Process();
 
 private:
-    __aicore__ inline void InitRecieveTilingContext(GM_ADDR expandXOut, TPipe* pipe,
-                                                    const MoeDistributeDispatchV2Info* dispatchV2Info);
+    __aicore__ inline void InitRecieveTilingContext(const MoeDistributeDispatchV2Info* dispatchV2Info);
     __aicore__ inline void InitCommInfo(GM_ADDR mc2Context);
+    __aicore__ inline void ConfigureRoleCores();
     __aicore__ inline void InitComputeInfo();
     __aicore__ inline void InitSetWindows(const MoeDistributeDispatchV2Info* dispatchV2Info);
     __aicore__ inline void InitExtraInfo();
     __aicore__ inline void InitMaskInfo();
-    __aicore__ inline void InitDispatchBetweenServerInfo();
     __aicore__ inline void CalcSplitRange(uint32_t totalCnt, uint32_t coreNum, uint32_t relativeId, uint32_t& startIdx,
                                           uint32_t& endIdx, uint32_t& perCnt);
     __aicore__ inline void SplitToCore(uint32_t curSendCnt, uint32_t startAivId, uint32_t curUseAivNum,
@@ -125,24 +245,36 @@ private:
     __aicore__ inline void InitMaskReSource();
     __aicore__ inline void TokenActiveMaskCal();
     __aicore__ inline void ExpertActiveMaskCal();
+    __aicore__ inline void ApplyExpertMask(LocalTensor<int32_t> expertIds, LocalTensor<bool> expertMask,
+                                           LocalTensor<half> halfMask, LocalTensor<int32_t> intMask, uint32_t count);
     __aicore__ inline void CalTokenMask();
     __aicore__ inline void CalExpertSendMask();
     __aicore__ inline void CountSourceExperts(uint32_t first, uint32_t count, LocalTensor<uint32_t>& rows);
-    __aicore__ inline void WriteSourceMasks(uint32_t first, uint32_t count, LocalTensor<uint32_t>& rows);
-    __aicore__ inline void PublishSourceMaskFlags();
-    __aicore__ inline void InitCalCumSumBuffer();
+    __aicore__ inline void InitCalCumSumBuffer(bool forward);
+    __aicore__ inline void ForwardMasksOnCopyCore(uint32_t relativeCore);
     __aicore__ inline uint32_t GetCumSum();
     __aicore__ inline void CalRecvAndSetFlag();
     __aicore__ inline void SetExpertTokenNums();
-    __aicore__ inline void PrepareMaskServer(uint32_t server);
+    __aicore__ inline void SetOwnedExpertTokenNums(uint32_t prefix);
+    __aicore__ inline bool OwnsCompleteExpertRows() const;
+    __aicore__ inline void PrepareMaskServer(uint32_t server, uint32_t cardsPerTile, uint32_t tilesPerCard,
+                                             uint32_t tiles);
+    __aicore__ inline void InitMaskFlagBuffer(uint32_t flagOffset);
+    __aicore__ inline void InitMaskWireFlags(uint32_t flagOffset);
+    __aicore__ inline void ReadSourceMaskTile(const RoceMaskWireTile& tile, LocalTensor<uint8_t>& wire);
+    __aicore__ inline RoceMaskWireTile GetSenderMaskTile(GM_ADDR source, GM_ADDR staging, uint32_t item,
+                                                         uint32_t cardsPerTile, uint32_t tilesPerCard);
     __aicore__ inline void ReadMaskRows(GM_ADDR wire, uint64_t offset, uint32_t bytes, LocalTensor<uint8_t>& rows);
-    __aicore__ inline void ForwardMaskTile(const RoceMaskWireTile& tile);
+    __aicore__ inline void ForwardMaskTile(const RoceMaskWireTile& tile, uint32_t slot);
     __aicore__ inline RoceMaskWireTile GetForwardMaskTile(uint32_t server, uint32_t firstRank, uint32_t item);
     __aicore__ inline void PrefetchMaskFlags(const RoceMaskWireTile& tile, uint32_t slot);
     __aicore__ inline RoceMaskCountTile GetCountTile(uint32_t item);
     __aicore__ inline RoceMaskWireTile GetCountWireTile(const RoceMaskCountTile& tile);
     __aicore__ inline bool IssueCountTile(uint32_t item, uint32_t total);
-    __aicore__ inline void IssueSenderMask(uint32_t server, uint64_t offset);
+    __aicore__ inline uint32_t GetCountRowFlagBlocks(const RoceMaskCountTile& tile, uint32_t& firstBlock);
+    __aicore__ inline void PrefetchCountFlags(const RoceMaskCountTile& tile, uint32_t slot);
+    __aicore__ inline bool TestCountFlags(const RoceMaskCountTile& tile, uint32_t slot);
+    __aicore__ inline void IssueSenderMask(const RoceMaskWireTile& tile, uint32_t slot);
     __aicore__ inline void ForwardMaskServer(uint32_t server, uint32_t firstRank, uint32_t endRank);
     __aicore__ inline bool IssueForwardMask(uint32_t server, uint32_t firstRank, uint32_t item, uint32_t total);
     __aicore__ inline void SplitRemoteMaskWork(uint32_t& firstServer, uint32_t& endServer, uint32_t& firstRank,
@@ -153,10 +285,9 @@ private:
     __aicore__ inline void PublishCountReady(uint32_t total);
     __aicore__ inline void CollectReceiveCounts();
     __aicore__ inline void CalCumSum();
-    template <typename T, bool disableL2 = false, bool queueOwnsBuffer = false>
+    template <typename T, bool disableL2 = false>
     __aicore__ inline void ReadDataFromWindows(GM_ADDR dataAddr, uint32_t blockCnt, LocalTensor<T>& xInTensor);
-    __aicore__ inline void FillQuadruple(LocalTensor<XCommInType>& xOutTensor, uint32_t tokenIndex);
-    template <typename T, bool disableL2 = false, bool queueOutput = true>
+    template <typename T, bool disableL2 = false>
     __aicore__ inline void WriteDataToWinOut(LocalTensor<T>& xOutTensor, LocalTensor<T>& xTempTensor, GM_ADDR rankGM,
                                              uint32_t blockCnt);
     template <bool isContinueWait>
@@ -168,50 +299,56 @@ private:
                                               uint32_t& startServerId, uint32_t& endServerId, uint32_t& useAivPerServer,
                                               uint32_t& firstAivId);
     __aicore__ inline void InitQuantBuffers();
-    __aicore__ inline void StoreTokenRoutes(uint32_t startTokenId, uint32_t endTokenId);
+    __aicore__ inline void FinishQuantMetadata(LocalTensor<XCommInType>& output, uint32_t token, uint32_t slot);
     __aicore__ inline void QuantAllTokens();
-    __aicore__ inline void InitGatherTokenBuffer();
+    __aicore__ inline LocalTensor<uint32_t> InitGatherTokenBuffer();
     __aicore__ inline void PrefetchGatherHeader(uint32_t server);
-    __aicore__ inline void WaitStatusFlag(uint32_t serverIdx, TBuf<>& serverFlagBuf, uint32_t& rcvTokenCnt);
+    __aicore__ inline uint32_t WaitStatusFlag(uint32_t serverIdx, LocalTensor<uint32_t>& tokenCntTensor);
     __aicore__ inline void FillKAndScale(LocalTensor<XOutType>& xOutTensor, uint32_t k, float expertScale);
     __aicore__ inline void ProcessToken(LocalTensor<XCommInType>& xInTensor, GM_ADDR rankGM, uint32_t topKIndex,
-                                        float expertScale);
+                                        float expertScale, uint32_t sourceRank, uint32_t tokenId);
     __aicore__ inline bool IsInSameServer(uint32_t targetRankId);
     __aicore__ inline void QuantCleanTensor(LocalTensor<XInType>& tokenData);
-    __aicore__ inline void InitQuantScratch(uint32_t bufferIndex);
     __aicore__ inline void StoreTokenBitmap(uint32_t serverIdx, uint32_t tokenId, uint32_t bitmap,
                                             uint32_t tokenStride);
+    template <bool FixedLayout>
+    __aicore__ inline void SendToExpertRoutes(LocalTensor<XCommInType>& recvTmpTensor, uint32_t serverIdx,
+                                              uint32_t tokenStride, uint32_t bufferIndex);
     __aicore__ inline void SendToExpert(LocalTensor<XCommInType>& recvTmpTensor, uint32_t serverIdx,
                                         uint32_t tokenStride, uint32_t bufferIndex);
     __aicore__ inline void WaitToken(uint32_t tokenCnt, uint32_t serverIdx, uint32_t startTokenIdx,
                                      uint32_t tokenStride);
-    __aicore__ inline void ClearOwnedBitmapTail(uint32_t serverIdx, uint32_t tokenCount, uint32_t firstToken,
-                                                uint32_t tokenStride);
+    __aicore__ inline uint64_t GetCombineServerInfoOffset(uint32_t serverIdx) const;
     __aicore__ inline void GatherServerTokens(uint32_t serverIdx, uint32_t firstAivId, uint32_t useAivPerServer,
-                                              TBuf<>& serverFlagBuf);
+                                              LocalTensor<uint32_t>& serverFlagTensor);
     __aicore__ inline void GatherTokenFrRemote();
+    __aicore__ inline void GatherBs32Pair(uint32_t lane);
+    __aicore__ inline uint32_t ReadGatherActiveTokens(GM_ADDR header);
+    __aicore__ inline void IssueGatherPairInput(GM_ADDR address, uint32_t slot);
+    __aicore__ inline void ConsumeGatherPairInput(uint32_t server, uint32_t slot);
     __aicore__ inline void HcclTokenDispatch();
-    __aicore__ inline void InitSenderBuffers(TBuf<>& batchBuf);
-    __aicore__ inline void FillServerHeader(LocalTensor<uint64_t> header, uint32_t elements);
-    __aicore__ inline void PublishLocalServerHeader(LocalTensor<uint64_t> header);
+    __aicore__ inline LocalTensor<uint8_t> InitSenderBuffers();
+    __aicore__ inline void PublishLocalServerHeader();
+    template <bool SendMask, bool SendToken>
     __aicore__ inline void SubmitServerBatch(uint32_t server, GM_ADDR source, LocalTensor<uint8_t> storage);
-    __aicore__ inline void ReadTokenData(uint32_t tokenIndex, LocalTensor<XInType>& tokenData);
-    __aicore__ inline void QuantToken(uint32_t tokenIndex, LocalTensor<XInType>& xInTensor,
-                                      LocalTensor<XCommInType>& xOutTensor, uint32_t bufferIndex);
-    __aicore__ inline void WriteToken(uint32_t tokenIndex, LocalTensor<XCommInType>& xOutTensor);
-    __aicore__ inline void InitLocalCopyBuffer(uint32_t firstPair, uint32_t endPair);
-    __aicore__ inline void WaitCumSumFlag();
+    __aicore__ inline void ReadTokenData(uint32_t tokenIndex, LocalTensor<XInType>& tokenData, bool reuse);
+    __aicore__ inline void QuantToken(LocalTensor<XInType>& xInTensor, LocalTensor<XCommInType>& xOutTensor,
+                                      uint32_t slot);
+    __aicore__ inline void WriteToken(uint32_t tokenIndex, LocalTensor<XCommInType>& xOutTensor, uint32_t slot);
+    __aicore__ inline uint32_t InitLocalCopyBuffer(uint32_t firstPair, uint32_t endPair);
+    __aicore__ inline void WaitCumSumFlag(uint32_t firstPair, uint32_t endPair);
     __aicore__ inline void WaitAndFormatOutput(RoceCopyCursor& cursor, uint32_t end, uint32_t active,
                                                uint32_t tokenCount);
     __aicore__ inline void InitCopyTokenIndices();
     __aicore__ inline void BuildCopyTokenIds(uint32_t slot);
     __aicore__ inline bool IssueCopyPair(uint32_t& pair, uint32_t end, uint32_t slot);
-    __aicore__ inline GM_ADDR GetCopyTokenAddr(uint32_t pair, uint32_t ordinal);
-    __aicore__ inline void SubmitCopyFlag(uint32_t pair, uint32_t ordinal, uint32_t destination, uint32_t slot);
+    __aicore__ inline GM_ADDR GetCopyPairBase(uint32_t pair);
+    __aicore__ inline void SubmitCopyFlag(GM_ADDR sourceBase, uint32_t ordinal, uint32_t destination, uint32_t slot);
     __aicore__ inline bool IssueCopyToken(uint32_t slot, uint32_t queueSlot);
     __aicore__ inline void LoadNextCopyPair(RoceCopyCursor& cursor, uint32_t end);
     __aicore__ inline void PrefetchCopyTokens(RoceCopyCursor& cursor, uint32_t end, uint32_t active, uint32_t slots);
-    __aicore__ inline void CopyExpertPairs(uint32_t first, uint32_t end, uint32_t active);
+    __aicore__ inline void PrefetchCurrentCopyTokens(RoceCopyCursor& cursor, uint32_t slots);
+    __aicore__ inline void CopyExpertPairs(uint32_t first, uint32_t end, uint32_t active, uint32_t tokens);
     __aicore__ inline void CopyOut(LocalTensor<XOutType> tokenTensor, uint32_t dstPosition, uint32_t tokenCount);
     __aicore__ inline void LocalWindowCopy();
     __aicore__ inline void InitMaskWorkspace(const MoeDistributeDispatchV2Info* dispatchV2Info);
@@ -257,21 +394,20 @@ private:
         return ctx_.GetWindStateAddrByRankId(rankId, epRankIdOriginal_) + dataState_ * WIN_STATE_OFFSET;
     }
 
-    __aicore__ inline void InitPrefetchBuffers(uint32_t depth, uint32_t slotBytes);
+    __aicore__ inline void InitPrefetchBuffers(uint32_t offset, uint32_t depth, uint32_t slotBytes);
     __aicore__ inline void ReleasePrefetchBuffers();
-    __aicore__ inline void SubmitPrefetchedFlag(uint32_t slot, GM_ADDR address, uint32_t stride, uint32_t count);
-    __aicore__ inline void ReloadPrefetchedFlag(uint32_t slot);
-    __aicore__ inline bool TestPrefetchedFlag(uint32_t slot);
-    __aicore__ inline void IssueQuantInput(uint32_t token, uint32_t slot);
+    template <uint32_t srcStride = COMM_FLAG_COPY_STRIDE>
+    __aicore__ inline void SubmitPrefetchedFlag(uint32_t slot, GM_ADDR address, uint32_t count);
+    template <uint32_t srcStride = COMM_FLAG_COPY_STRIDE>
+    __aicore__ inline bool TestPrefetchedFlag(uint32_t slot, GM_ADDR address, uint32_t count);
+    __aicore__ inline void IssueQuantInput(uint32_t token, uint32_t slot, bool reuse);
     __aicore__ inline bool IssueGatherInput(GM_ADDR source, uint32_t index, uint32_t total, uint32_t first,
                                             uint32_t stride, bool local);
-    TPipe* tpipe_{nullptr};
     GlobalTensor<XInType> xGMTensor_;
     GlobalTensor<int32_t> expertIdsGMTensor_;
     GlobalTensor<float> scalesGMTensor_;
     GlobalTensor<float> expertScalesGMTensor_;
     GlobalTensor<float> expandScalesOutGMTensor_;
-    GlobalTensor<uint8_t> dynamicScalesOutGMTensor_;
     GlobalTensor<int64_t> expertTokenNumsOutGMTensor_;
     GlobalTensor<bool> xActiveMaskGMTensor_;
     GlobalTensor<int32_t> expandIdxGMTensor_;
@@ -280,44 +416,32 @@ private:
 
     LocalTensor<int32_t> expertIdsTensor_;
     LocalTensor<int32_t> statusTensor_;
-    LocalTensor<float> statusFp32Tensor_;
+    LocalTensor<uint64_t> copyStatusTensor_;
     LocalTensor<uint32_t> combineBitmapTensor_;
     LocalTensor<bool> expertMaskInputTensor_;
     LocalTensor<uint64_t> commFlagTensor_;
     LocalTensor<int32_t> sendCntTensor_;
     LocalTensor<uint32_t> pendingTokenIds_;
 
-    TBuf<> expertIdsBuf_;
-    TBuf<> statusBuf_;
-    TBuf<> tokenNumBuf_;
-    TBuf<> sumCoreBuf_;
-    TBuf<> sumLocalBuf_;
-    TBuf<> scalarBuf_; // 辅助gather tensor定义
-    TBuf<> receiveDataCastFloatBuf_[MAX_LOCAL_SEND_BUFFERS];
-    TBuf<> smoothScalesBuf_[MAX_LOCAL_SEND_BUFFERS];
-    TBuf<> tokenDataBuf_;
-    TBuf<> dstExpBuf_;
-    TBuf<> expertMaskInputBuf_;
-    TBuf<> subExpBuf_;
-    TBuf<> gatherMaskTBuf_;
-    TBuf<> combineBitmapBuf_;
-    TBuf<> gatherPacketBuf_;
-    TBuf<> flagPrefetchBuf_;
-    TEventID flagReadyEvents_[MAX_LOCAL_SEND_BUFFERS];
-    TEventID flagFreeEvents_[MAX_LOCAL_SEND_BUFFERS];
-    TEventID payloadReadyEvents_[MAX_LOCAL_SEND_BUFFERS];
-    TEventID quantReadyEvents_[MAX_LOCAL_SEND_BUFFERS];
-    TEventID quantFreeEvents_[MAX_LOCAL_SEND_BUFFERS];
-    GM_ADDR flagAddresses_[MAX_LOCAL_SEND_BUFFERS];
-    uint32_t flagStrides_[MAX_LOCAL_SEND_BUFFERS];
-    uint32_t flagCounts_[MAX_LOCAL_SEND_BUFFERS];
-    bool flagPending_[MAX_LOCAL_SEND_BUFFERS];
+    LocalTensor<int64_t> tokenNumBuf_;
+    LocalTensor<uint64_t> sumCoreBuf_;
+    LocalTensor<uint64_t> sumLocalBuf_;
+    LocalTensor<uint64_t> countReadyBuf_;
+    LocalTensor<XCommInType> tokenDataBuf_;
+    LocalTensor<bool> quantExpertMaskBuf_;
+    LocalTensor<uint8_t> quantExpertMaskScratchBuf_;
+    LocalTensor<uint8_t> dstExpBuf_;
+    LocalTensor<uint8_t> subExpBuf_;
+    LocalTensor<uint8_t> gatherMaskBuf_;
+    LocalTensor<XCommInType> gatherPacketBuf_;
+    LocalTensor<uint64_t> flagPrefetchBuf_;
     uint32_t flagPrefetchDepth_{0};
     uint32_t flagSlotWords_{0};
-    TEventID gatherPacketFree_[MAX_LOCAL_SEND_BUFFERS];
     uint32_t gatherPacketSlot_{0};
-    uint32_t quantOutputBufferNum_{0};
-    uint32_t quantInputBufferNum_{0};
+    bool gatherBs32Pair_{false};
+    bool dedicatedMaskForward_{false};
+    bool fastGatherPack_{false};
+    uint32_t quantBufferNum_{0};
     uint32_t gatherPacketBufferNum_{0};
     uint32_t gatherInputBufferNum_{0};
     uint32_t copyBufferNum_{0};
@@ -328,21 +452,16 @@ private:
     bool copyFlagActive_[MAX_LOCAL_SEND_BUFFERS];
     uint32_t countMaskBufferNum_{0};
     uint32_t senderMaskBufferNum_{0};
-    TBuf<> flagBuf_;
-    TBuf<> pendingTokenBuf_;
-    TBuf<> localCopyPrefixBuf_;
-    TBuf<> localCopyStatusBuf_;
-    TBuf<> localCopyMaskBuf_;
-    TBuf<> localCopyIndexBuf_;
-    TBuf<> expertFreqBuf_;
-    TQueBind<QuePosition::VECIN, QuePosition::VECOUT, MAX_LOCAL_SEND_BUFFERS> localCopyQueue_;
+    LocalTensor<uint8_t> senderMaskBuf_;
+    LocalTensor<uint32_t> pendingTokenBuf_;
+    LocalTensor<uint8_t> localCopyMaskBuf_;
+    LocalTensor<uint32_t> localCopyIndexBuf_;
+    LocalTensor<uint16_t> expertFreqBuf_;
+    LocalTensor<XOutType> copyTokenBuf_;
 
-    TQue<QuePosition::VECIN, MAX_LOCAL_SEND_BUFFERS> tokenInQueue_;
-    TQue<QuePosition::VECIN, MAX_LOCAL_SEND_BUFFERS> xInQueue_;
-    TQueBind<QuePosition::VECIN, QuePosition::VECOUT, MAX_LOCAL_SEND_BUFFERS> countMaskQueue_;
-    TQueBind<QuePosition::VECIN, QuePosition::VECOUT, MAX_LOCAL_SEND_BUFFERS> senderMaskQueue_;
-    TQue<QuePosition::VECOUT, 1> xTempQueue_;                      // 用于填充flag
-    TBufPool<TPosition::VECCALC, BUFPOOL_MAX_BUFFER_ID> tbufPool_; // 用于存储tbuf的pool
+    LocalTensor<uint8_t> inputBuf_;
+    LocalTensor<uint8_t> countMaskBuf_;
+    LocalTensor<XCommInType> quantPacketBuf_;
 
     GM_ADDR expandXOutGM_;
     GM_ADDR sendCountsOutGM_;
@@ -353,9 +472,8 @@ private:
     GM_ADDR countReadyGM_;
     uint64_t maskAreaOffset_{0};
     GM_ADDR rawMaskGM_;
-    GM_ADDR tokenRouteGM_;
-    uint32_t tokenRouteBytes_{0};
     uint32_t maskBytes_{0};
+    uint32_t maskCardPayloadBytes_{0};
     uint32_t maskCardBytes_{0};
     uint32_t copyPrefixStart_{0};
     uint64_t expertTokenStride_{0};
@@ -416,7 +534,6 @@ private:
     uint32_t expertScaleAlign_{0};
     uint32_t scaleInBytes_{0};
     uint32_t scaleOutBytes_{0};
-    uint32_t scalesCount_{0};
     uint32_t aivUsedCumSum_{0};
     uint32_t aivUsedRemotComm_{0}; // 用于专门框间通信的aiv数
     uint32_t aivUsedGather_{0};
@@ -430,19 +547,16 @@ private:
 
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitRecieveTilingContext(
-    GM_ADDR expandXOut, TPipe* pipe, const MoeDistributeDispatchV2Info* dispatchV2Info)
+    const MoeDistributeDispatchV2Info* dispatchV2Info)
 {
     InitMaskWorkspace(dispatchV2Info);
 
-    tpipe_ = pipe;
     aivId_ = GetBlockIdx();
-    tpipe_->InitBufPool(tbufPool_, BUFPOLL_MAX_SIZE);
 
     totalWinSizeEp_ = static_cast<uint64_t>(dispatchV2Info->totalWinSizeEp);
     epRankId_ = dispatchV2Info->epRankId;
     epRankIdOriginal_ = dispatchV2Info->epRankId;
-    quantOutputBufferNum_ = dispatchV2Info->roceQuantBufferNum;
-    quantInputBufferNum_ = quantOutputBufferNum_;
+    quantBufferNum_ = dispatchV2Info->roceQuantBufferNum;
     gatherPacketBufferNum_ = dispatchV2Info->roceGatherBufferNum;
     gatherInputBufferNum_ = gatherPacketBufferNum_;
     copyBufferNum_ = dispatchV2Info->roceCopyBufferNum;
@@ -455,7 +569,6 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitRe
     moeExpertNum_ = dispatchV2Info->moeExpertNum;
     globalBS_ = dispatchV2Info->globalBs;
     scaleInBytes_ = dispatchV2Info->scalesCol * dispatchV2Info->scalesTypeSize; // 量化使用
-    scalesCount_ = dispatchV2Info->scalesCount;                                 // 量化使用
     isTokenMaskFlag_ = dispatchV2Info->isTokenMask;
     isExpertMaskFlag_ = dispatchV2Info->isExpertMask;
     expertTokenNumsType_ = dispatchV2Info->expertTokenNumsType;
@@ -477,13 +590,11 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitMa
     const MoeDistributeDispatchV2Info* dispatchV2Info)
 {
     const auto& info = *dispatchV2Info;
-    tokenRouteBytes_ = UB_ALIGN + Align32(info.k * sizeof(int32_t));
     maskBytes_ = Align32(Ceil(info.globalBs / info.epWorldSize * info.k, BITS_PER_BYTE));
-    maskCardBytes_ = Ceil(info.moeExpertNum / info.epWorldSize * (UB_ALIGN + maskBytes_), SPLIT_BLOCK_DATA_SIZE) *
-                     SERVER_STATE_ALIGN;
+    maskCardPayloadBytes_ = info.moeExpertNum / info.epWorldSize * (UB_ALIGN + maskBytes_);
+    maskCardBytes_ = Ceil(maskCardPayloadBytes_, SPLIT_BLOCK_DATA_SIZE) * SERVER_STATE_ALIGN;
     rawMaskGM_ = workspaceGM_;
-    countReadyGM_ = rawMaskGM_ + static_cast<uint64_t>(info.epWorldSize) * maskCardBytes_;
-    tokenRouteGM_ = countReadyGM_ + ROCE_COUNT_CORES * UB_ALIGN;
+    countReadyGM_ = rawMaskGM_ + static_cast<uint64_t>(info.moeExpertNum) * (UB_ALIGN + maskBytes_);
     const uint64_t rawTokenBytes = Align32(static_cast<uint64_t>(info.h) * sizeof(half));
     expertTokenStride_ =
         (rawTokenBytes + 2U * UB_ALIGN + SPLIT_BLOCK_DATA_SIZE - 1U) / SPLIT_BLOCK_DATA_SIZE * SERVER_STATE_ALIGN;
@@ -495,25 +606,31 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitMa
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitCommInfo(GM_ADDR mc2Context)
 {
-    ctx_.InitAndCheck(mc2Context, epWorldSize_, totalWinSizeEp_, tpipe_, expandXOutGM_);
+    ctx_.InitAndCheck(mc2Context, epWorldSize_, totalWinSizeEp_, nullptr, expandXOutGM_);
     uint32_t epRankIdHccl = ctx_.GetEpRankId();
     statusDataSpaceGm_ = ctx_.GetStatusDataSpaceGm();
     selfDataStatusGMTensor_.SetGlobalBuffer(
         reinterpret_cast<__gm__ uint32_t*>(statusDataSpaceGm_ + DISPATCH_STATE_WIN_OFFSET + aivId_ * WIN_ADDR_ALIGN));
-    TBuf<> dataStateBuf;
-    tbufPool_.InitBuffer(dataStateBuf, UB_ALIGN);
-    dataState_ = InitWinState(selfDataStatusGMTensor_, epRankIdHccl, ctx_.GetEpWorldSize(), epRankIdOriginal_,
-                              moeExpertNum_, epWorldSizeOriginal_, globalBS_, dataStateBuf);
-    SyncFunc<AscendC::HardEvent::MTE3_MTE2>();
-    LocalTensor<uint64_t> opCntTensor = dataStateBuf.Get<uint64_t>();
-    DataCopy(opCntTensor, selfDataStatusGMTensor_.template ReinterpretCast<uint64_t>(), UB_ALIGN / sizeof(uint64_t));
-    SyncFunc<AscendC::HardEvent::MTE2_S>();
-    opSequence_ = opCntTensor.GetValue(OP_CNT_POSUL);
+    LocalTensor<uint32_t> dataStateTensor(TPosition::VECCALC, 0U, UB_ALIGN / sizeof(uint32_t));
+    dataState_ = InitWinState<true>(selfDataStatusGMTensor_, epRankIdHccl, ctx_.GetEpWorldSize(), epRankIdOriginal_,
+                                    moeExpertNum_, epWorldSizeOriginal_, globalBS_, dataStateTensor);
+    // Protect the state writeback before MTE2 reuses the same UB address for expert IDs.
+    DispatchSync<HardEvent::MTE3_MTE2, true>();
+    opSequence_ = dataStateTensor.ReinterpretCast<uint64_t>().GetValue(OP_CNT_POSUL);
     rankSizePerServer_ = ctx_.GetRankNumPerUbDomain();
     serverNum_ = epWorldSize_ / rankSizePerServer_;
+    ConfigureRoleCores();
+}
+
+template <RoceDispatchTypeClass>
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ConfigureRoleCores()
+{
     aivUsedCumSum_ = ROCE_COUNT_CORES;
     aivUsedRemotComm_ = AscendC::Std::min(serverNum_, MAX_ROCE_SENDER_CORES);
     aivUsedGather_ = aivNum_ - aivUsedRemotComm_ - aivUsedCumSum_;
+    if constexpr (ROCE_MAX_GATHER_CORES != 0U) {
+        aivUsedGather_ = AscendC::Std::min(aivUsedGather_, ROCE_MAX_GATHER_CORES);
+    }
 }
 
 template <RoceDispatchTypeClass>
@@ -527,6 +644,9 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitCo
     expertNumInServer_ = rankSizePerServer_ * moeExpertNumPerRank_;
     expertIdsCnt_ = axisBS_ * axisK_;
     rscvStatusNum_ = epWorldSize_ * moeExpertNumPerRank_;
+    dedicatedMaskForward_ = serverNum_ == 2U && rankSizePerServer_ == 16U && axisMaxBS_ == 32U &&
+                            maskBytes_ == UB_ALIGN && moeExpertNumPerRank_ == 12U &&
+                            aivNum_ >= 2U * aivUsedCumSum_ + aivUsedRemotComm_ + aivUsedGather_;
 }
 
 template <RoceDispatchTypeClass>
@@ -588,34 +708,27 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitMa
     maxSize_ = AscendC::Std::max(idsBytes, Align32(axisBS_ * sizeof(half)));
     maxSize_ = AscendC::Std::max(maxSize_, GetFlagCheckBufferSize(aivNum_));
     maxSize_ = Ceil(maxSize_, ALIGNED_LEN_256) * ALIGNED_LEN_256;
-    tpipe_->InitBuffer(expertIdsBuf_, idsBytes);
-    tbufPool_.InitBuffer(gatherMaskTBuf_, maxSize_);
-    tbufPool_.InitBuffer(dstExpBuf_, maxSize_);
-    tbufPool_.InitBuffer(expertFreqBuf_, MASK_HISTOGRAM_BINS * sizeof(uint16_t));
-    const uint32_t maskBufferBytes = Ceil(moeExpertNum_, aivNum_) * (UB_ALIGN + maskBytes_);
-    const uint32_t routeBufferBytes = Ceil(axisBS_, aivNum_) * tokenRouteBytes_;
-    tbufPool_.InitBuffer(subExpBuf_, AscendC::Std::max(maxSize_, AscendC::Std::max(maskBufferBytes, routeBufferBytes)));
-    expertIdsTensor_ = expertIdsBuf_.Get<int32_t>();
+    const uint32_t dstExpOffset = idsBytes + maxSize_;
+    const uint32_t freqOffset = dstExpOffset + maxSize_;
+    const uint32_t maskRowsOffset = freqOffset + MASK_HISTOGRAM_BINS * sizeof(uint16_t);
+    const uint32_t maskRowsBytes =
+        Align32(AscendC::Std::max(maxSize_, Ceil(moeExpertNum_, aivNum_) * (UB_ALIGN + maskBytes_)));
+    expertIdsTensor_ = LocalTensor<int32_t>(TPosition::VECCALC, 0U, idsBytes / sizeof(int32_t));
+    gatherMaskBuf_ = LocalTensor<uint8_t>(TPosition::VECCALC, idsBytes, maxSize_);
+    dstExpBuf_ = LocalTensor<uint8_t>(TPosition::VECCALC, dstExpOffset, maxSize_);
+    expertFreqBuf_ = LocalTensor<uint16_t>(TPosition::VECCALC, freqOffset, MASK_HISTOGRAM_BINS);
+    subExpBuf_ = LocalTensor<uint8_t>(TPosition::VECCALC, maskRowsOffset, maskRowsBytes);
     if (isExpertMaskFlag_) {
-        tbufPool_.InitBuffer(expertMaskInputBuf_, expertIdsCnt_ * sizeof(bool));
-        expertMaskInputTensor_ = expertMaskInputBuf_.Get<bool>();
+        expertMaskInputTensor_ = LocalTensor<bool>(TPosition::VECCALC, maskRowsOffset + maskRowsBytes,
+                                                   Align32(expertIdsCnt_ * sizeof(bool)) / sizeof(bool));
     }
-}
-
-template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitDispatchBetweenServerInfo()
-{
-    const uint32_t commFlagSize = Ceil(maxBlockCnt_ * UB_ALIGN, SIZE_ALIGN_256) * SIZE_ALIGN_256;
-    tpipe_->InitBuffer(flagBuf_, commFlagSize);
-    commFlagTensor_ = flagBuf_.Get<uint64_t>();
-    Duplicate<uint64_t>(commFlagTensor_, opSequence_, commFlagSize / sizeof(uint64_t));
 }
 
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::Init(
     GM_ADDR mc2Context, GM_ADDR x, GM_ADDR expertIds, GM_ADDR scales, GM_ADDR xActiveMask, GM_ADDR expertScales,
     GM_ADDR elasticInfo, GM_ADDR expandXOut, GM_ADDR dynamicScalesOut, GM_ADDR expandIdxOut, GM_ADDR expertTokenNumsOut,
-    GM_ADDR sendCountsOut, GM_ADDR expandScalesOut, GM_ADDR workspaceGM, TPipe* pipe,
+    GM_ADDR sendCountsOut, GM_ADDR expandScalesOut, GM_ADDR workspaceGM,
     const MoeDistributeDispatchV2Info* dispatchV2Info)
 {
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
@@ -627,7 +740,7 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::Init(
     expertScalesGMTensor_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(expertScales));
     expandScalesOutGMTensor_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(expandScalesOut));
     expertIdsGMTensor_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(expertIds));
-    dynamicScalesOutGMTensor_.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(dynamicScalesOut));
+    quantInst_.dynamicScalesOutGMTensor_.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(dynamicScalesOut));
     expertTokenNumsOutGMTensor_.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t*>(expertTokenNumsOut));
     expandIdxGMTensor_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(expandIdxOut));
     combineServerInfoGMTensor_.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t*>(
@@ -638,13 +751,12 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::Init(
     if constexpr (IsSmoothScaleExist) {
         scalesGMTensor_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(scales));
     }
-    InitRecieveTilingContext(expandXOut, pipe, dispatchV2Info);
+    InitRecieveTilingContext(dispatchV2Info);
     InitCommInfo(mc2Context);
     InitComputeInfo();
     InitSetWindows(dispatchV2Info);
     InitExtraInfo();
     InitMaskInfo();
-    InitDispatchBetweenServerInfo();
 }
 
 template <RoceDispatchTypeClass>
@@ -682,44 +794,48 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitMa
     DataCopyExtParams expertIdsCntParams = {1U, static_cast<uint32_t>(expertIdsCnt_ * sizeof(int32_t)), 0U, 0U, 0U};
     DataCopyPadExtParams<int32_t> expertIdsCntCopyPadParams{false, 0U, 0U, 0U};
     DataCopyPad(expertIdsTensor_, expertIdsGMTensor_, expertIdsCntParams, expertIdsCntCopyPadParams); // copy expertid
-    SyncFunc<AscendC::HardEvent::MTE2_V>(); // 后续全部都需要依赖此数据，在这里全部一起等待
+    DispatchSync<HardEvent::MTE2_V, true>(); // 后续全部都需要依赖此数据，在这里全部一起等待
 }
 
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::TokenActiveMaskCal()
 {
     // 搬运x_active_mask, 当前仅用于计算有效token总数
-    LocalTensor<half> maskTmpTensor;
-    LocalTensor<half> sumOutTensor;
-    LocalTensor<bool> maskInputTensor;
     axisBsAlignSize_ = Ceil(axisBS_ * sizeof(bool), UB_ALIGN) * UB_ALIGN;
-    maskInputTensor = dstExpBuf_.Get<bool>();
-    maskTmpTensor = subExpBuf_.Get<half>();
-    sumOutTensor = gatherMaskTBuf_.Get<half>();
+    LocalTensor<bool> maskInputTensor = dstExpBuf_.ReinterpretCast<bool>();
+    LocalTensor<half> maskTmpTensor = subExpBuf_.ReinterpretCast<half>();
+    LocalTensor<half> sumOutTensor = gatherMaskBuf_.ReinterpretCast<half>();
     DataCopyExtParams maskParams = {1U, static_cast<uint32_t>(axisBS_ * sizeof(bool)), 0U, 0U, 0U};
     DataCopyPadExtParams<bool> maskCopyPadParams{false, 0U, 0U, 0U};
     DataCopyPad(maskInputTensor, xActiveMaskGMTensor_, maskParams, maskCopyPadParams);
-    SyncFunc<AscendC::HardEvent::MTE2_V>();
+    DispatchSync<HardEvent::MTE2_V, true>();
     LocalTensor<int8_t> maskInputInt8Tensor = maskInputTensor.ReinterpretCast<int8_t>();
     Cast(maskTmpTensor, maskInputInt8Tensor, RoundMode::CAST_NONE, axisBS_);
     SumParams params{1, axisBsAlignSize_, axisBS_};
-    Sum(sumOutTensor, maskTmpTensor, params);
-    SyncFunc<AscendC::HardEvent::V_S>();
+    // The raw mask is consumed by Cast before Sum reuses its UB on the V pipe.
+    Sum(sumOutTensor, maskTmpTensor, maskInputTensor.ReinterpretCast<uint8_t>(), params);
+    DispatchSync<HardEvent::V_S, true>();
     activeMaskBsCnt_ = static_cast<int32_t>(sumOutTensor.GetValue(0));
 }
 
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ExpertActiveMaskCal()
 {
-    LocalTensor<int8_t> input = expertMaskInputTensor_.ReinterpretCast<int8_t>();
-    LocalTensor<half> halfMask = subExpBuf_.Get<half>();
-    LocalTensor<int32_t> mask = gatherMaskTBuf_.Get<int32_t>();
-    Adds(expertIdsTensor_, expertIdsTensor_, moeExpertNum_, expertIdsCnt_);
-    Cast(halfMask, input, RoundMode::CAST_NONE, expertIdsCnt_);
-    Cast(mask, halfMask, RoundMode::CAST_RINT, expertIdsCnt_);
-    Mul(expertIdsTensor_, expertIdsTensor_, mask, expertIdsCnt_);
-    Adds(expertIdsTensor_, expertIdsTensor_, -moeExpertNum_, expertIdsCnt_);
-    Abs(expertIdsTensor_, expertIdsTensor_, expertIdsCnt_);
+    ApplyExpertMask(expertIdsTensor_, expertMaskInputTensor_, subExpBuf_.ReinterpretCast<half>(),
+                    gatherMaskBuf_.ReinterpretCast<int32_t>(), expertIdsCnt_);
+}
+
+template <RoceDispatchTypeClass>
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ApplyExpertMask(
+    LocalTensor<int32_t> expertIds, LocalTensor<bool> expertMask, LocalTensor<half> halfMask,
+    LocalTensor<int32_t> intMask, uint32_t count)
+{
+    Adds(expertIds, expertIds, moeExpertNum_, count);
+    Cast(halfMask, expertMask.ReinterpretCast<int8_t>(), RoundMode::CAST_NONE, count);
+    Cast(intMask, halfMask, RoundMode::CAST_RINT, count);
+    Mul(expertIds, expertIds, intMask, count);
+    Adds(expertIds, expertIds, -moeExpertNum_, count);
+    Abs(expertIds, expertIds, count);
 }
 
 template <RoceDispatchTypeClass>
@@ -742,7 +858,7 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::CalExp
     const uint32_t recordBytes = UB_ALIGN + maskBytes_;
     const uint32_t compareCount =
         Ceil(activeMaskBsCnt_ * axisK_ * sizeof(int32_t), ALIGNED_LEN_256) * ALIGNED_LEN_256 / sizeof(int32_t);
-    LocalTensor<uint32_t> expertMaskTensorU32 = subExpBuf_.Get<uint32_t>();
+    LocalTensor<uint32_t> expertMaskTensorU32 = subExpBuf_.ReinterpretCast<uint32_t>();
     if (expertCount != 0U) {
         CountSourceExperts(firstExpert, expertCount, expertMaskTensorU32);
         if (compareCount != 0U) {
@@ -752,95 +868,41 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::CalExp
                 CompareScalar(mask, expertIdsTensor_, static_cast<int32_t>(expertIndex), CMPMODE::EQ, compareCount);
             }
         }
-        SyncFunc<AscendC::HardEvent::S_MTE3>();
-        SyncFunc<AscendC::HardEvent::V_MTE3>();
-        WriteSourceMasks(firstExpert, expertCount, expertMaskTensorU32);
+        DispatchSync<HardEvent::S_MTE3, true>();
+        DispatchSync<HardEvent::V_MTE3, true>();
+        GlobalTensor<uint32_t> output;
+        output.SetGlobalBuffer(
+            reinterpret_cast<__gm__ uint32_t*>(rawMaskGM_ + static_cast<uint64_t>(firstExpert) * recordBytes));
+        DataCopy(output, expertMaskTensorU32, expertCount * recordBytes / sizeof(uint32_t));
+        DispatchSync<HardEvent::MTE3_V, true>();
     }
-    PublishSourceMaskFlags();
-    SyncFunc<AscendC::HardEvent::MTE3_V>();
 }
 
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::CountSourceExperts(
     uint32_t first, uint32_t count, LocalTensor<uint32_t>& rows)
 {
-    static_assert(AscendC::GetVecLen() == MASK_HISTOGRAM_BINS, "Mask histogram must match GetVecLen()");
-    LocalTensor<int32_t> shifted = dstExpBuf_.Get<int32_t>();
-    LocalTensor<uint8_t> bins = gatherMaskTBuf_.Get<uint8_t>();
-    LocalTensor<uint16_t> freq = expertFreqBuf_.Get<uint16_t>();
+    LocalTensor<int32_t> shifted = dstExpBuf_.ReinterpretCast<int32_t>();
+    LocalTensor<uint8_t>& bins = gatherMaskBuf_;
+    LocalTensor<uint16_t>& freq = expertFreqBuf_;
     const uint32_t valid = activeMaskBsCnt_ * axisK_;
     const uint32_t rowWords = (UB_ALIGN + maskBytes_) / sizeof(uint32_t);
     for (uint32_t begin = 0U; begin < count; begin += MASK_EXPERTS_PER_HISTOGRAM) {
         const uint32_t size = AscendC::Std::min(MASK_EXPERTS_PER_HISTOGRAM, count - begin);
         if (valid != 0U) {
             Subs(shifted, expertIdsTensor_, static_cast<int32_t>(first + begin) - 1, valid);
-            PipeBarrier<PIPE_V>();
             Mins(shifted, shifted, static_cast<int32_t>(size + 1U), valid);
-            PipeBarrier<PIPE_V>();
             Maxs(shifted, shifted, int32_t(0), valid);
-            PipeBarrier<PIPE_V>();
             Cast(bins, shifted, RoundMode::CAST_NONE, valid);
-            PipeBarrier<PIPE_V>();
             GetExpertFreq(freq, bins, valid);
-            SyncFunc<HardEvent::V_S>();
+            DispatchSync<HardEvent::V_S, true>();
         }
         for (uint32_t i = 0U; i < size; ++i) {
             const uint32_t word = (begin + i) * rowWords;
             rows.SetValue(word, activeMaskBsCnt_);
             rows.SetValue(word + MASK_COUNT_WORD, valid == 0U ? 0U : freq.GetValue(i + 1U));
         }
-        SyncFunc<HardEvent::S_V>();
-    }
-}
-
-template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::WriteSourceMasks(uint32_t first,
-                                                                                           uint32_t count,
-                                                                                           LocalTensor<uint32_t>& rows)
-{
-    const uint32_t rowBytes = UB_ALIGN + maskBytes_;
-    const uint32_t cardPayload = moeExpertNumPerRank_ * rowBytes;
-    uint32_t card = first / moeExpertNumPerRank_;
-    uint32_t logical = first % moeExpertNumPerRank_ * rowBytes;
-    uint32_t copied = 0U;
-    while (copied < count * rowBytes) {
-        const uint32_t within = logical % SPLIT_BLOCK_DATA_SIZE;
-        const uint32_t bytes = AscendC::Std::min(
-            count * rowBytes - copied, AscendC::Std::min(SPLIT_BLOCK_DATA_SIZE - within, cardPayload - logical));
-        GlobalTensor<uint64_t> output;
-        output.SetGlobalBuffer(
-            reinterpret_cast<__gm__ uint64_t*>(rawMaskGM_ + static_cast<uint64_t>(card) * maskCardBytes_ +
-                                               logical / SPLIT_BLOCK_DATA_SIZE * SERVER_STATE_ALIGN + within));
-        DataCopy(output, rows.ReinterpretCast<uint64_t>()[copied / sizeof(uint64_t)], bytes / sizeof(uint64_t));
-        copied += bytes;
-        logical += bytes;
-        if (logical == cardPayload) {
-            ++card;
-            logical = 0U;
-        }
-    }
-}
-
-template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::PublishSourceMaskFlags()
-{
-    const uint32_t cardBlocks = maskCardBytes_ / SERVER_STATE_ALIGN;
-    const uint32_t tail = moeExpertNumPerRank_ * (UB_ALIGN + maskBytes_) % SPLIT_BLOCK_DATA_SIZE;
-    uint32_t first, end, count;
-    SplitToCore(epWorldSize_ * cardBlocks, 0U, aivNum_, first, end, count);
-    LocalTensor<uint64_t> zeros = expertFreqBuf_.Get<uint64_t>();
-    Duplicate(zeros, uint64_t(0), SPLIT_BLOCK_DATA_SIZE / sizeof(uint64_t));
-    SyncFunc<HardEvent::V_MTE3>();
-    GlobalTensor<uint64_t> output;
-    output.SetGlobalBuffer(reinterpret_cast<__gm__ uint64_t*>(rawMaskGM_));
-    for (uint32_t block = first; block < end; ++block) {
-        const uint64_t offset = static_cast<uint64_t>(block) * SERVER_STATE_ALIGN;
-        if (tail != 0U && (block + 1U) % cardBlocks == 0U) {
-            DataCopy(output[(offset + tail) / sizeof(uint64_t)], zeros,
-                     (SPLIT_BLOCK_DATA_SIZE - tail) / sizeof(uint64_t));
-        }
-        DataCopy(output[(offset + SPLIT_BLOCK_DATA_SIZE) / sizeof(uint64_t)], commFlagTensor_,
-                 UB_ALIGN / sizeof(uint64_t));
+        DispatchSync<HardEvent::S_V, true>();
     }
 }
 
@@ -871,11 +933,18 @@ __aicore__ inline bool MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::CheckF
     LocalTensor<uint8_t> compareMaskTensor = flagBuffer[compareBufferSize + gatherBufferSize];
     LocalTensor<uint32_t> compareMaskU32Tensor = compareMaskTensor.ReinterpretCast<uint32_t>();
 
+    if (flagNum <= 32U) {
+        VF_CALL<CheckFlagSequenceVf>(reinterpret_cast<__local_mem__ uint32_t*>(flagTensor.GetPhyAddr()),
+                                     reinterpret_cast<__local_mem__ uint32_t*>(gatherOutTensor.GetPhyAddr()), flagNum,
+                                     opSequence_);
+        DispatchSync<HardEvent::V_S, true>();
+        return gatherOutTensor.GetValue(0U) == flagNum * 2U;
+    }
     Compares(compareMaskTensor, flagTensor, opSequence_, AscendC::CMPMODE::EQ, compareCount);
     uint64_t arrivedNum = 0;
     GatherMask(gatherOutTensor, flagTensor.ReinterpretCast<uint32_t>(), compareMaskU32Tensor, true, flagNum,
                {1, 1, 0, 0}, arrivedNum);
-    SyncFunc<AscendC::HardEvent::V_S>();
+    DispatchSync<HardEvent::V_S, true>();
     return arrivedNum == flagNum;
 }
 
@@ -901,9 +970,9 @@ __aicore__ inline bool MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::WaitFl
     bool isArrived = false;
     do {
         DataCopyPad<uint64_t, PaddingMode::Compact>(flagInLTTensor, flagInGMTensor, flagCopyParams, flagPadParams);
-        SyncFunc<AscendC::HardEvent::MTE2_V>();
+        DispatchSync<HardEvent::MTE2_V, true>();
         isArrived = CheckFlagBySequence(flagInLTTensor, waitNum);
-        SyncFunc<AscendC::HardEvent::V_MTE2>();
+        DispatchSync<HardEvent::V_MTE2, true>();
         if constexpr (isContinueWait) {
             if (isArrived) { // 循环等待直到全部到达
                 break;
@@ -916,7 +985,7 @@ __aicore__ inline bool MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::WaitFl
 }
 
 template <RoceDispatchTypeClass>
-template <typename T, bool disableL2, bool queueOwnsBuffer>
+template <typename T, bool disableL2>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ReadDataFromWindows(GM_ADDR dataAddr,
                                                                                               uint32_t blockCnt,
                                                                                               LocalTensor<T>& xInTensor)
@@ -929,22 +998,82 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ReadDa
     DataCopyParams srcTokenCopyParams{static_cast<uint16_t>(blockCnt), static_cast<uint32_t>(SPLIT_BLOCK_DATA_SIZE),
                                       static_cast<uint32_t>(SERVER_STATE_ALIGN - SPLIT_BLOCK_DATA_SIZE), 0};
     DataCopyPadParams srcTokenPadParams{false, 0U, 0U, 0U};
-    if constexpr (!queueOwnsBuffer) {
-        SyncFunc<AscendC::HardEvent::MTE3_MTE2>();
-    }
     DataCopyPad(xInTensor, dataFlagGlobal, srcTokenCopyParams, srcTokenPadParams);
 }
 
 template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::IssueSenderMask(uint32_t server,
-                                                                                          uint64_t offset)
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitMaskFlagBuffer(uint32_t flagOffset)
 {
-    const uint32_t bytes = AscendC::Std::min<uint64_t>(maskSlotBytes_ - offset, MASK_TILE_BLOCKS * SERVER_STATE_ALIGN);
-    LocalTensor<uint8_t> wire = senderMaskQueue_.AllocTensor<uint8_t>();
-    GlobalTensor<uint8_t> source;
-    source.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(rawMaskGM_ + server * maskSlotBytes_ + offset));
-    DataCopy(wire, source, bytes);
-    senderMaskQueue_.EnQue(wire);
+    constexpr uint32_t flagWords = MASK_TILE_BLOCKS * UB_ALIGN / sizeof(uint64_t);
+    commFlagTensor_ = LocalTensor<uint64_t>(TPosition::VECCALC, flagOffset, flagWords);
+    Duplicate(commFlagTensor_, opSequence_, flagWords);
+}
+
+template <RoceDispatchTypeClass>
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitMaskWireFlags(uint32_t flagOffset)
+{
+    InitMaskFlagBuffer(flagOffset);
+    const DataCopyParams flags{MASK_TILE_BLOCKS, FLAG_COPY_BLOCK, 0U, INSERT_FLAG_STRIDE};
+    LocalTensor<uint64_t> wire = countMaskBuf_.ReinterpretCast<uint64_t>();
+    for (uint32_t slot = 0U; slot < countMaskBufferNum_; ++slot) {
+        DataCopy(wire[(slot * MASK_TILE_BYTES + SPLIT_BLOCK_DATA_SIZE) / sizeof(uint64_t)], commFlagTensor_, flags);
+    }
+    DispatchSync<HardEvent::V_MTE3, true>();
+}
+
+template <RoceDispatchTypeClass>
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ReadSourceMaskTile(
+    const RoceMaskWireTile& tile, LocalTensor<uint8_t>& wire)
+{
+    GlobalTensor<uint8_t> input;
+    input.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(tile.source));
+    input.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
+    const uint32_t tail = tile.sourceBytes % SPLIT_BLOCK_DATA_SIZE;
+    if (tile.cards == 1U || tail == 0U) {
+        const uint32_t fullBlocks = tile.sourceBytes / SPLIT_BLOCK_DATA_SIZE * tile.cards;
+        if (fullBlocks != 0U) {
+            DataCopy(wire, input,
+                     DataCopyParams{static_cast<uint16_t>(fullBlocks), COMM_COPY_BLOCK, 0U, INSERT_DATA_STRIDE});
+        }
+        if (tail != 0U) {
+            DataCopy(wire[fullBlocks * SERVER_STATE_ALIGN], input[fullBlocks * SPLIT_BLOCK_DATA_SIZE], tail);
+        }
+        return;
+    }
+
+    // Group the same block of several short cards into one strided copy.
+    for (uint32_t block = 0U; block < tile.blocks; ++block) {
+        const uint32_t bytes = block + 1U == tile.blocks ? tail : SPLIT_BLOCK_DATA_SIZE;
+        const DataCopyParams copy{static_cast<uint16_t>(tile.cards), static_cast<uint16_t>(bytes / UB_ALIGN),
+                                  static_cast<uint16_t>((maskCardPayloadBytes_ - bytes) / UB_ALIGN),
+                                  static_cast<uint16_t>((maskCardBytes_ - bytes) / UB_ALIGN)};
+        DataCopy(wire[block * SERVER_STATE_ALIGN], input[block * SPLIT_BLOCK_DATA_SIZE], copy);
+    }
+}
+
+template <RoceDispatchTypeClass>
+__aicore__ inline RoceMaskWireTile MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::GetSenderMaskTile(
+    GM_ADDR source, GM_ADDR staging, uint32_t item, uint32_t cardsPerTile, uint32_t tilesPerCard)
+{
+    const uint32_t rank = item / tilesPerCard * cardsPerTile;
+    const uint32_t firstBlock = item % tilesPerCard * MASK_TILE_BLOCKS;
+    const uint32_t cards = AscendC::Std::min(cardsPerTile, rankSizePerServer_ - rank);
+    const uint32_t payloadOffset = firstBlock * SPLIT_BLOCK_DATA_SIZE;
+    const uint32_t bytes =
+        AscendC::Std::min(maskCardPayloadBytes_ - payloadOffset, MASK_TILE_BLOCKS * SPLIT_BLOCK_DATA_SIZE);
+    return {source + static_cast<uint64_t>(rank) * maskCardPayloadBytes_ + payloadOffset,
+            staging + static_cast<uint64_t>(rank) * maskCardBytes_ + firstBlock * SERVER_STATE_ALIGN, bytes,
+            Ceil(bytes, SPLIT_BLOCK_DATA_SIZE), cards};
+}
+
+template <RoceDispatchTypeClass>
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::IssueSenderMask(const RoceMaskWireTile& tile,
+                                                                                          uint32_t slot)
+{
+    AscendC::WaitFlag<HardEvent::MTE3_MTE2>(static_cast<TEventID>(slot));
+    LocalTensor<uint8_t> wire = senderMaskBuf_[slot * MASK_TILE_BYTES];
+    ReadSourceMaskTile(tile, wire);
+    AscendC::SetFlag<HardEvent::MTE2_MTE3>(static_cast<TEventID>(slot));
 }
 
 template <RoceDispatchTypeClass>
@@ -955,21 +1084,27 @@ __aicore__ inline RoceMaskWireTile MoeDistributeDispatchV2Roce<RoceDispatchTypeF
     const uint32_t rank = firstRank + item / tiles;
     const uint32_t offset = item % tiles * MASK_TILE_BLOCKS * SERVER_STATE_ALIGN;
     const uint32_t bytes = AscendC::Std::min(MASK_TILE_BLOCKS * SERVER_STATE_ALIGN, maskCardBytes_ - offset);
-    GM_ADDR source = server == static_cast<uint32_t>(serverId_) ?
-                         rawMaskGM_ + server * maskSlotBytes_ :
-                         GetRoceMaskReceiveAddr(GetRoceDispatchAddr(GetRoceBaseByServerId(serverId_)), server);
+    const uint32_t blocks = bytes / SERVER_STATE_ALIGN;
     const uint32_t sourceRank = server * rankSizePerServer_ + epRankId_ % rankSizePerServer_;
     GM_ADDR target = GetWindAddrByRankId(startRankId_ + rank) + maskAreaOffset_ +
                      static_cast<uint64_t>(sourceRank) * maskCardBytes_ + offset;
-    return {source + static_cast<uint64_t>(rank) * maskCardBytes_ + offset, target, bytes,
-            static_cast<uint32_t>(bytes / SERVER_STATE_ALIGN)};
+    if (server == static_cast<uint32_t>(serverId_)) {
+        const uint32_t targetRank = server * rankSizePerServer_ + rank;
+        const uint32_t payloadOffset = offset / SERVER_STATE_ALIGN * SPLIT_BLOCK_DATA_SIZE;
+        const uint32_t payload =
+            AscendC::Std::min(maskCardPayloadBytes_ - payloadOffset, blocks * SPLIT_BLOCK_DATA_SIZE);
+        GM_ADDR source = rawMaskGM_ + static_cast<uint64_t>(targetRank) * maskCardPayloadBytes_ + payloadOffset;
+        return {source, target, payload, blocks};
+    }
+    GM_ADDR source = GetRoceMaskReceiveAddr(GetRoceDispatchAddr(GetRoceBaseByServerId(serverId_)), server);
+    return {source + static_cast<uint64_t>(rank) * maskCardBytes_ + offset, target, bytes, blocks};
 }
 
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::PrefetchMaskFlags(
     const RoceMaskWireTile& tile, uint32_t slot)
 {
-    SubmitPrefetchedFlag(slot, tile.source + SPLIT_BLOCK_DATA_SIZE, COMM_FLAG_COPY_STRIDE, tile.blocks);
+    SubmitPrefetchedFlag(slot, tile.source + SPLIT_BLOCK_DATA_SIZE, tile.blocks);
 }
 
 template <RoceDispatchTypeClass>
@@ -985,7 +1120,11 @@ __aicore__ inline RoceMaskCountTile MoeDistributeDispatchV2Roce<RoceDispatchType
     const uint32_t ranks = full ? MASK_TILE_BLOCKS / blocks : 1U;
     const uint32_t rankTiles = Ceil(epWorldSize_, ranks);
     const uint32_t expert = first + item / rankTiles * experts;
-    const uint32_t rank = item % rankTiles * ranks;
+    uint32_t rankTile = item % rankTiles;
+    if (dedicatedMaskForward_ && rankTiles == 2U) {
+        rankTile ^= static_cast<uint32_t>(serverId_);
+    }
+    const uint32_t rank = rankTile * ranks;
     return {rank, AscendC::Std::min(ranks, epWorldSize_ - rank), expert, AscendC::Std::min(experts, end - expert),
             full};
 }
@@ -1004,46 +1143,116 @@ __aicore__ inline RoceMaskWireTile MoeDistributeDispatchV2Roce<RoceDispatchTypeF
 }
 
 template <RoceDispatchTypeClass>
+__aicore__ inline uint32_t MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::GetCountRowFlagBlocks(
+    const RoceMaskCountTile& tile, uint32_t& firstBlock)
+{
+    // Block-major compact groups must begin at a 32-byte UB boundary.
+    if (tile.fullCards && tile.ranks % (UB_ALIGN / sizeof(uint64_t)) == 0U) {
+        const uint32_t row = UB_ALIGN + maskBytes_;
+        firstBlock = tile.firstExpert * row / SPLIT_BLOCK_DATA_SIZE;
+        return Ceil((tile.firstExpert + tile.experts) * row, SPLIT_BLOCK_DATA_SIZE) - firstBlock;
+    }
+    return 0U;
+}
+
+template <RoceDispatchTypeClass>
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::PrefetchCountFlags(
+    const RoceMaskCountTile& tile, uint32_t slot)
+{
+    uint32_t firstBlock = 0U;
+    const uint32_t blocks = GetCountRowFlagBlocks(tile, firstBlock);
+    if (blocks == 0U) {
+        PrefetchMaskFlags(GetCountWireTile(tile), slot);
+        return;
+    }
+    AscendC::WaitFlag<HardEvent::V_MTE2>(static_cast<TEventID>(slot));
+    GlobalTensor<uint64_t> source;
+    source.SetGlobalBuffer(reinterpret_cast<__gm__ uint64_t*>(
+        windowGM_ + maskAreaOffset_ + static_cast<uint64_t>(tile.firstRank) * maskCardBytes_ +
+        static_cast<uint64_t>(firstBlock) * SERVER_STATE_ALIGN + SPLIT_BLOCK_DATA_SIZE));
+    source.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
+    LocalTensor<uint64_t> destination = flagPrefetchBuf_[slot * flagSlotWords_];
+    for (uint32_t block = 0U; block < blocks; ++block) {
+        DataCopyPad<uint64_t, PaddingMode::Compact>(
+            destination[block * tile.ranks], source[block * SERVER_STATE_ALIGN / sizeof(uint64_t)],
+            DataCopyExtParams{static_cast<uint16_t>(tile.ranks), uint32_t(sizeof(uint64_t)),
+                              static_cast<uint32_t>(maskCardBytes_ - sizeof(uint64_t)), 0U, 0U},
+            DataCopyPadExtParams<uint64_t>{false, 0U, 0U, 0U});
+    }
+    AscendC::SetFlag<HardEvent::MTE2_V>(static_cast<TEventID>(slot));
+}
+
+template <RoceDispatchTypeClass>
+__aicore__ inline bool MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::TestCountFlags(const RoceMaskCountTile& tile,
+                                                                                         uint32_t slot)
+{
+    uint32_t firstBlock = 0U;
+    const uint32_t blocks = GetCountRowFlagBlocks(tile, firstBlock);
+    if (blocks == 0U) {
+        const auto wire = GetCountWireTile(tile);
+        return TestPrefetchedFlag(slot, wire.source + SPLIT_BLOCK_DATA_SIZE, wire.blocks);
+    }
+    AscendC::WaitFlag<HardEvent::MTE2_V>(static_cast<TEventID>(slot));
+    const bool ready = CheckFlagBySequence(flagPrefetchBuf_[slot * flagSlotWords_], blocks * tile.ranks);
+    AscendC::SetFlag<HardEvent::V_MTE2>(static_cast<TEventID>(slot));
+    if (!ready) {
+        PrefetchCountFlags(tile, slot);
+    }
+    return ready;
+}
+
+template <RoceDispatchTypeClass>
 __aicore__ inline bool MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::IssueCountTile(uint32_t item, uint32_t total)
 {
     const uint32_t slot = item % countMaskBufferNum_;
-    const bool ready = TestPrefetchedFlag(slot);
-    if (!ready) {
+    const auto tile = GetCountTile(item);
+    if (!TestCountFlags(tile, slot)) {
         return false;
     }
-    LocalTensor<uint32_t> rows = countMaskQueue_.AllocTensor<uint32_t>();
-    ReadReceiveMaskTile(GetCountTile(item), rows);
-    AscendC::SetFlag<HardEvent::MTE2_S>(payloadReadyEvents_[slot]);
-    countMaskQueue_.EnQue(rows);
+    if (item >= countMaskBufferNum_) {
+        // Refill only after the scalar Count consumer has read this slot.
+        DispatchSync<HardEvent::S_MTE2, true>(static_cast<TEventID>(slot));
+    }
+    LocalTensor<uint32_t> rows = countMaskBuf_.ReinterpretCast<uint32_t>()[slot * MASK_TILE_BYTES / sizeof(uint32_t)];
+    ReadReceiveMaskTile(tile, rows);
+    AscendC::SetFlag<HardEvent::MTE2_S>(static_cast<TEventID>(slot));
     if (item + countMaskBufferNum_ < total) {
-        PrefetchMaskFlags(GetCountWireTile(GetCountTile(item + countMaskBufferNum_)), slot);
+        PrefetchCountFlags(GetCountTile(item + countMaskBufferNum_), slot);
     }
     return true;
 }
 
 template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitCalCumSumBuffer()
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitCalCumSumBuffer(bool forward)
 {
-    PipeBarrier<PIPE_ALL>();
-    tpipe_->Reset();
-    tpipe_->InitBuffer(countMaskQueue_, countMaskBufferNum_, MASK_TILE_BLOCKS * SERVER_STATE_ALIGN);
-    tpipe_->InitBuffer(flagBuf_, 32U * UB_ALIGN);
-    InitPrefetchBuffers(countMaskBufferNum_, GetFlagCheckBufferSize(32U));
-    tpipe_->InitBuffer(statusBuf_, Align32(rscvStatusNum_ * sizeof(int32_t)));
-    tpipe_->InitBuffer(tokenNumBuf_, Align32(moeExpertNumPerRank_ * sizeof(int64_t)));
-    tpipe_->InitBuffer(sumCoreBuf_, aivNum_ * UB_ALIGN);
-    tpipe_->InitBuffer(sumLocalBuf_,
-                       AscendC::Std::max(aivUsedCumSum_ * UB_ALIGN, GetFlagCheckBufferSize(aivUsedCumSum_)));
-    tpipe_->InitBuffer(scalarBuf_, UB_ALIGN);
-    commFlagTensor_ = flagBuf_.Get<uint64_t>();
-    statusTensor_ = statusBuf_.Get<int32_t>();
-    Duplicate(commFlagTensor_, opSequence_, 32U * UB_ALIGN / sizeof(uint64_t));
+    const uint32_t wireBytes = countMaskBufferNum_ * MASK_TILE_BYTES;
+    const uint32_t prefetchOffset = wireBytes + MASK_TILE_BLOCKS * UB_ALIGN;
+    const uint32_t prefetchSlotBytes = GetFlagCheckBufferSize(32U);
+    const uint32_t statusOffset = prefetchOffset + countMaskBufferNum_ * prefetchSlotBytes;
+    const uint32_t statusBytes = Align32(rscvStatusNum_ * sizeof(int32_t));
+    const uint32_t tokenNumOffset = statusOffset + statusBytes;
+    const uint32_t tokenNumBytes = Align32(moeExpertNumPerRank_ * sizeof(int64_t));
+    const uint32_t sumCoreOffset = tokenNumOffset + tokenNumBytes;
+    const uint32_t sumLocalOffset = sumCoreOffset + aivNum_ * UB_ALIGN;
+    const uint32_t sumLocalBytes = AscendC::Std::max(aivUsedCumSum_ * UB_ALIGN, GetFlagCheckBufferSize(aivUsedCumSum_));
+
+    countMaskBuf_ = LocalTensor<uint8_t>(TPosition::VECCALC, 0U, wireBytes);
+    if (forward) {
+        InitMaskWireFlags(wireBytes);
+    }
+    InitPrefetchBuffers(prefetchOffset, countMaskBufferNum_, prefetchSlotBytes);
+    statusTensor_ = LocalTensor<int32_t>(TPosition::VECCALC, statusOffset, statusBytes / sizeof(int32_t));
+    tokenNumBuf_ = LocalTensor<int64_t>(TPosition::VECCALC, tokenNumOffset, tokenNumBytes / sizeof(int64_t));
+    sumCoreBuf_ = LocalTensor<uint64_t>(TPosition::VECCALC, sumCoreOffset, aivNum_ * UB_ALIGN / sizeof(uint64_t));
+    sumLocalBuf_ = LocalTensor<uint64_t>(TPosition::VECCALC, sumLocalOffset, sumLocalBytes / sizeof(uint64_t));
+    countReadyBuf_ =
+        LocalTensor<uint64_t>(TPosition::VECCALC, sumLocalOffset + sumLocalBytes, UB_ALIGN / sizeof(uint64_t));
 }
 
 template <RoceDispatchTypeClass>
 __aicore__ inline uint32_t MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::GetCumSum()
 {
-    LocalTensor<uint64_t> rows = sumLocalBuf_.Get<uint64_t>();
+    LocalTensor<uint64_t>& rows = sumLocalBuf_;
     if (aivId_ == 0U) {
         return 0U;
     }
@@ -1052,7 +1261,7 @@ __aicore__ inline uint32_t MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::Ge
     global.SetGlobalBuffer(reinterpret_cast<__gm__ uint64_t*>(countReadyGM_));
     global.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
     DataCopy(rows, global, aivId_ * UB_ALIGN / sizeof(uint64_t));
-    SyncFunc<HardEvent::MTE2_S>();
+    DispatchSync<HardEvent::MTE2_S, true>();
     uint32_t base = 0U;
     LocalTensor<uint32_t> counts = rows.ReinterpretCast<uint32_t>();
     for (uint32_t core = 0U; core < aivId_; ++core) {
@@ -1062,37 +1271,85 @@ __aicore__ inline uint32_t MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::Ge
 }
 
 template <RoceDispatchTypeClass>
+__aicore__ inline bool MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::OwnsCompleteExpertRows() const
+{
+    return recStatusNumPerCore_ != 0U && recStatusNumPerCore_ <= ROCE_VECTOR_COUNT_LIMIT &&
+           startStatusIndex_ % epWorldSize_ == 0U && endStatusIndex_ % epWorldSize_ == 0U &&
+           moeExpertNumPerRank_ % aivUsedCumSum_ == 0U;
+}
+
+template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::CalRecvAndSetFlag()
 {
     uint32_t prefix = GetCumSum();
-    for (uint32_t index = 0U; index < recStatusNumPerCore_; ++index) {
-        prefix += statusTensor_.GetValue(index);
-        statusTensor_.SetValue(index, prefix);
+    const uint32_t initialPrefix = prefix;
+    const bool ownsExperts = OwnsCompleteExpertRows();
+    const bool vectorPrefix = recStatusNumPerCore_ != 0U && recStatusNumPerCore_ <= ROCE_VECTOR_COUNT_LIMIT;
+    if (vectorPrefix) {
+        DispatchSync<HardEvent::S_V, true>();
+        if (ownsExperts) {
+            if (prefix != 0U) {
+                Adds(statusTensor_, statusTensor_, static_cast<int32_t>(prefix), recStatusNumPerCore_);
+            }
+        } else {
+            VF_CALL<PrefixCountsVf>(reinterpret_cast<__local_mem__ uint32_t*>(statusTensor_.GetPhyAddr()),
+                                    recStatusNumPerCore_, prefix);
+        }
+    } else {
+        for (uint32_t index = 0U; index < recStatusNumPerCore_; ++index) {
+            prefix += statusTensor_.GetValue(index);
+            statusTensor_.SetValue(index, prefix);
+        }
     }
     GlobalTensor<int32_t> output;
     output.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(sendCountsOutGM_));
-    SyncFunc<HardEvent::S_MTE3>();
+    if (vectorPrefix) {
+        DispatchSync<HardEvent::V_MTE3, true>();
+    } else {
+        DispatchSync<HardEvent::S_MTE3, true>();
+    }
     if (recStatusNumPerCore_ != 0U) {
         DataCopyExtParams copy{1U, recStatusNumPerCore_ * uint32_t(sizeof(int32_t)), 0U, 0U, 0U};
         DataCopyPad(output[startStatusIndex_], statusTensor_, copy);
         PipeBarrier<PIPE_MTE3>(); // Complete this core's prefix write before publishing ready.
     }
-    if (aivId_ == 0U) {
-        if (aivUsedCumSum_ > 1U) {
-            SyncFunc<HardEvent::MTE3_MTE2>();
-            WaitFlag<true>(statusDataSpaceGm_ + CUMSUM_FLAG_OFFSET + UB_ALIGN, sumLocalBuf_.Get<uint64_t>(),
-                           UB_ALIGN - sizeof(uint64_t), aivUsedCumSum_ - 1U);
-        }
-        SetExpertTokenNums();
-    }
-    LocalTensor<uint64_t> ready = sumCoreBuf_.Get<uint64_t>();
+    LocalTensor<uint64_t>& ready = sumCoreBuf_;
     Duplicate(ready, opSequence_, aivNum_ * UB_ALIGN / sizeof(uint64_t));
     GlobalTensor<uint64_t> flags;
     flags.SetGlobalBuffer(reinterpret_cast<__gm__ uint64_t*>(statusDataSpaceGm_ + CUMSUM_FLAG_OFFSET +
                                                              static_cast<uint64_t>(aivId_) * UB_ALIGN));
-    SyncFunc<HardEvent::V_MTE3>();
+    DispatchSync<HardEvent::V_MTE3, true>();
     DataCopy(flags, ready,
              DataCopyParams{static_cast<uint16_t>(aivNum_), 1U, 0U, static_cast<uint16_t>(aivUsedCumSum_ - 1U)});
+    // Copy consumes prefixes and bitmaps; expert metadata remains a kernel completion dependency.
+    // The prefix MTE3 barrier above completes this writer's output before readiness is published.
+    if (ownsExperts) {
+        SetOwnedExpertTokenNums(initialPrefix);
+    } else if (aivId_ == 0U) {
+        if (aivUsedCumSum_ > 1U) {
+            DispatchSync<HardEvent::MTE3_MTE2, true>();
+            WaitFlag<true>(statusDataSpaceGm_ + CUMSUM_FLAG_OFFSET + UB_ALIGN, sumLocalBuf_,
+                           UB_ALIGN - sizeof(uint64_t), aivUsedCumSum_ - 1U);
+        }
+        SetExpertTokenNums();
+    }
+}
+
+template <RoceDispatchTypeClass>
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::SetOwnedExpertTokenNums(uint32_t prefix)
+{
+    const uint32_t begin = startStatusIndex_ / epWorldSize_;
+    const uint32_t count = recStatusNumPerCore_ / epWorldSize_;
+    int32_t previous = static_cast<int32_t>(prefix);
+    DispatchSync<HardEvent::V_S, true>();
+    for (uint32_t expert = 0U; expert < count; ++expert) {
+        const int32_t inclusive = statusTensor_.GetValue((expert + 1U) * epWorldSize_ - 1U);
+        tokenNumBuf_.SetValue(expert, expertTokenNumsType_ == 0U ? inclusive : inclusive - previous);
+        previous = inclusive;
+    }
+    DispatchSync<HardEvent::S_MTE3, true>();
+    DataCopyPad(expertTokenNumsOutGMTensor_[begin], tokenNumBuf_,
+                DataCopyExtParams{1U, count * uint32_t(sizeof(int64_t)), 0U, 0U, 0U});
 }
 
 template <RoceDispatchTypeClass>
@@ -1101,18 +1358,18 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::SetExp
     GlobalTensor<int32_t> prefixes;
     prefixes.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(sendCountsOutGM_));
     prefixes.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
-    SyncFunc<HardEvent::MTE3_MTE2>();
+    DispatchSync<HardEvent::MTE3_MTE2, true>();
     DataCopyPad(statusTensor_, prefixes, DataCopyExtParams{1U, rscvStatusNum_ * uint32_t(sizeof(int32_t)), 0U, 0U, 0U},
                 DataCopyPadExtParams<int32_t>{false, 0U, 0U, 0U});
-    SyncFunc<HardEvent::MTE2_S>();
-    LocalTensor<int64_t> expertCounts = tokenNumBuf_.Get<int64_t>();
+    DispatchSync<HardEvent::MTE2_S, true>();
+    LocalTensor<int64_t>& expertCounts = tokenNumBuf_;
     int32_t previous = 0;
     for (uint32_t expert = 0U; expert < moeExpertNumPerRank_; ++expert) {
         const int32_t inclusive = statusTensor_.GetValue((expert + 1U) * epWorldSize_ - 1U);
         expertCounts.SetValue(expert, expertTokenNumsType_ == 0U ? inclusive : inclusive - previous);
         previous = inclusive;
     }
-    SyncFunc<HardEvent::S_MTE3>();
+    DispatchSync<HardEvent::S_MTE3, true>();
     DataCopyPad(expertTokenNumsOutGMTensor_, expertCounts,
                 DataCopyExtParams{1U, moeExpertNumPerRank_ * uint32_t(sizeof(int64_t)), 0U, 0U, 0U});
 }
@@ -1120,37 +1377,54 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::SetExp
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::CalCumSum()
 {
-    InitCalCumSumBuffer();
-    uint32_t first, end, count;
-    SplitToCore(rankSizePerServer_, 0U, aivUsedCumSum_, first, end, count);
-    ForwardMaskServer(serverId_, first, end);
-    DistributeExpertMasks();
+    InitCalCumSumBuffer(!dedicatedMaskForward_);
+    if (!dedicatedMaskForward_) {
+        uint32_t first, end, count;
+        SplitToCore(rankSizePerServer_, 0U, aivUsedCumSum_, first, end, count);
+        ForwardMaskServer(serverId_, first, end);
+        DistributeExpertMasks();
+    }
     CollectReceiveCounts();
     PipeBarrier<PIPE_MTE3>();
-    countMaskQueue_.FreeAllEvent();
     ReleasePrefetchBuffers();
     CalRecvAndSetFlag();
 }
 
 template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::PrepareMaskServer(uint32_t server)
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ForwardMasksOnCopyCore(uint32_t relativeCore)
+{
+    InitCalCumSumBuffer(true);
+    uint32_t first, end, count;
+    CalcSplitRange(rankSizePerServer_, aivUsedCumSum_, relativeCore, first, end, count);
+    const uint32_t local = static_cast<uint32_t>(serverId_);
+    ForwardMaskServer(local, first, end);
+    ForwardMaskServer(local ^ 1U, first, end);
+    ReleasePrefetchBuffers();
+}
+
+template <RoceDispatchTypeClass>
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::PrepareMaskServer(uint32_t server,
+                                                                                            uint32_t cardsPerTile,
+                                                                                            uint32_t tilesPerCard,
+                                                                                            uint32_t tiles)
 {
     GM_ADDR staging = GetRoceMaskSendAddr(GetRoceDispatchAddr(GetRoceBaseByServerId(serverId_)), server);
-    const uint32_t tileBytes = MASK_TILE_BLOCKS * SERVER_STATE_ALIGN;
-    const uint32_t tiles = Ceil(maskSlotBytes_, tileBytes);
-    for (uint32_t item = 0U; item < AscendC::Std::min(tiles, senderMaskBufferNum_); ++item) {
-        IssueSenderMask(server, static_cast<uint64_t>(item) * tileBytes);
+    GM_ADDR source = rawMaskGM_ + static_cast<uint64_t>(server) * rankSizePerServer_ * maskCardPayloadBytes_;
+    for (uint32_t slot = 0U; slot < senderMaskBufferNum_; ++slot) {
+        IssueSenderMask(GetSenderMaskTile(source, staging, slot, cardsPerTile, tilesPerCard), slot);
     }
     for (uint32_t item = 0U; item < tiles; ++item) {
-        const uint64_t offset = static_cast<uint64_t>(item) * tileBytes;
-        const uint32_t bytes = AscendC::Std::min<uint64_t>(maskSlotBytes_ - offset, tileBytes);
-        LocalTensor<uint8_t> wire = senderMaskQueue_.DeQue<uint8_t>();
+        const uint32_t slot = item % senderMaskBufferNum_;
+        const auto tile = GetSenderMaskTile(source, staging, item, cardsPerTile, tilesPerCard);
+        AscendC::WaitFlag<HardEvent::MTE2_MTE3>(static_cast<TEventID>(slot));
+        LocalTensor<uint8_t> wire = senderMaskBuf_[slot * MASK_TILE_BYTES];
         GlobalTensor<uint8_t> target;
-        target.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(staging + offset));
-        DataCopy(target, wire, bytes);
-        senderMaskQueue_.FreeTensor(wire);
-        if (item + senderMaskBufferNum_ < tiles) {
-            IssueSenderMask(server, static_cast<uint64_t>(item + senderMaskBufferNum_) * tileBytes);
+        target.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(tile.target));
+        DataCopy(target, wire, tile.cards * tile.blocks * SERVER_STATE_ALIGN);
+        AscendC::SetFlag<HardEvent::MTE3_MTE2>(static_cast<TEventID>(slot));
+        const uint32_t next = item + senderMaskBufferNum_;
+        if (next < tiles) {
+            IssueSenderMask(GetSenderMaskTile(source, staging, next, cardsPerTile, tilesPerCard), slot);
         }
     }
 }
@@ -1179,14 +1453,16 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ReadMa
 }
 
 template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ForwardMaskTile(const RoceMaskWireTile& tile)
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ForwardMaskTile(const RoceMaskWireTile& tile,
+                                                                                          uint32_t slot)
 {
-    LocalTensor<uint8_t> wire = countMaskQueue_.DeQue<uint8_t>();
+    AscendC::WaitFlag<HardEvent::MTE2_MTE3>(static_cast<TEventID>(slot));
+    LocalTensor<uint8_t> wire = countMaskBuf_[slot * MASK_TILE_BYTES];
     GlobalTensor<uint8_t> output;
     output.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(tile.target));
     output.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
-    DataCopy(output, wire, tile.bytes);
-    countMaskQueue_.FreeTensor(wire);
+    DataCopy(output, wire, tile.blocks * SERVER_STATE_ALIGN);
+    AscendC::SetFlag<HardEvent::MTE3_MTE2>(static_cast<TEventID>(slot));
 }
 
 template <RoceDispatchTypeClass>
@@ -1197,19 +1473,21 @@ __aicore__ inline bool MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::IssueF
 {
     const bool local = server == static_cast<uint32_t>(serverId_);
     const uint32_t slot = item % countMaskBufferNum_;
-    if (!local) {
-        const bool ready = TestPrefetchedFlag(slot);
-        if (!ready) {
-            return false;
-        }
-    }
     const auto tile = GetForwardMaskTile(server, firstRank, item);
-    LocalTensor<uint8_t> wire = countMaskQueue_.AllocTensor<uint8_t>();
-    GlobalTensor<uint8_t> input;
-    input.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(tile.source));
-    input.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
-    DataCopy(wire, input, tile.bytes);
-    countMaskQueue_.EnQue(wire);
+    if (!local && !TestPrefetchedFlag(slot, tile.source + SPLIT_BLOCK_DATA_SIZE, tile.blocks)) {
+        return false;
+    }
+    AscendC::WaitFlag<HardEvent::MTE3_MTE2>(static_cast<TEventID>(slot));
+    LocalTensor<uint8_t> wire = countMaskBuf_[slot * MASK_TILE_BYTES];
+    if (local) {
+        ReadSourceMaskTile(tile, wire);
+    } else {
+        GlobalTensor<uint8_t> input;
+        input.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(tile.source));
+        input.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
+        DataCopy(wire, input, tile.sourceBytes);
+    }
+    AscendC::SetFlag<HardEvent::MTE2_MTE3>(static_cast<TEventID>(slot));
     if (!local && item + countMaskBufferNum_ < total) {
         PrefetchMaskFlags(GetForwardMaskTile(server, firstRank, item + countMaskBufferNum_), slot);
     }
@@ -1223,8 +1501,12 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::Forwar
 {
     const uint32_t total = (endRank - firstRank) * Ceil(maskCardBytes_, MASK_TILE_BLOCKS * SERVER_STATE_ALIGN);
     const bool local = server == static_cast<uint32_t>(serverId_);
-    for (uint32_t item = 0U; !local && item < AscendC::Std::min(total, countMaskBufferNum_); ++item) {
-        PrefetchMaskFlags(GetForwardMaskTile(server, firstRank, item), item);
+    const uint32_t slots = AscendC::Std::min(total, countMaskBufferNum_);
+    for (uint32_t slot = 0U; slot < slots; ++slot) {
+        AscendC::SetFlag<HardEvent::MTE3_MTE2>(static_cast<TEventID>(slot));
+        if (!local) {
+            PrefetchMaskFlags(GetForwardMaskTile(server, firstRank, slot), slot);
+        }
     }
     uint32_t issued = 0U;
     for (uint32_t done = 0U; done < total; ++done) {
@@ -1234,7 +1516,10 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::Forwar
                 ++issued;
             }
         } while (issued == done);
-        ForwardMaskTile(GetForwardMaskTile(server, firstRank, done));
+        ForwardMaskTile(GetForwardMaskTile(server, firstRank, done), done % countMaskBufferNum_);
+    }
+    for (uint32_t slot = 0U; slot < slots; ++slot) {
+        AscendC::WaitFlag<HardEvent::MTE3_MTE2>(static_cast<TEventID>(slot));
     }
 }
 
@@ -1284,6 +1569,41 @@ template <RoceDispatchTypeClass>
 __aicore__ inline uint32_t MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ReadReceiveCounts(
     const RoceMaskCountTile& tile, LocalTensor<uint32_t>& rows)
 {
+    if (recStatusNumPerCore_ != 0U && recStatusNumPerCore_ <= ROCE_VECTOR_COUNT_LIMIT) {
+        // MTE2_S is already consumed by the caller. Keep the flag-prefetch event IDs independent.
+        DispatchSync<HardEvent::S_V, true>();
+        for (uint32_t expert = 0U; expert < tile.experts; ++expert) {
+            const uint32_t base = (tile.firstExpert + expert) * epWorldSize_;
+            const uint32_t first =
+                AscendC::Std::max(tile.firstRank, startStatusIndex_ > base ? startStatusIndex_ - base : 0U);
+            if (base >= endStatusIndex_) {
+                continue;
+            }
+            const uint32_t end = AscendC::Std::min(tile.firstRank + tile.ranks, endStatusIndex_ - base);
+            if (first >= end) {
+                continue;
+            }
+            const uint32_t destination = base + first - startStatusIndex_;
+            const uint32_t source = expert * tile.ranks + first - tile.firstRank;
+            if (destination % (UB_ALIGN / sizeof(uint32_t)) == 0U) {
+                VF_CALL<GatherCountRowsVf>(
+                    reinterpret_cast<__local_mem__ uint32_t*>(rows.GetPhyAddr()),
+                    reinterpret_cast<__local_mem__ uint32_t*>(statusTensor_.GetPhyAddr()) + destination, source,
+                    end - first);
+            } else {
+                // Preserve arbitrary EP/core splits without unaligned vector stores.
+                for (uint32_t rank = first; rank < end; ++rank) {
+                    statusTensor_.SetValue(
+                        base + rank - startStatusIndex_,
+                        rows.GetValue((expert * tile.ranks + rank - tile.firstRank) * (UB_ALIGN / sizeof(uint32_t)) +
+                                      MASK_COUNT_WORD));
+                }
+            }
+        }
+        // A later S_MTE2 refill must wait for all vector reads of this wire slot.
+        DispatchSync<HardEvent::V_S, true>();
+        return 0U; // Reduce the complete per-core status array once after all tiles.
+    }
     uint32_t total = 0U;
     for (uint32_t expert = 0U; expert < tile.experts; ++expert) {
         for (uint32_t rank = 0U; rank < tile.ranks; ++rank) {
@@ -1297,7 +1617,6 @@ __aicore__ inline uint32_t MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::Re
             total += selected;
         }
     }
-    countMaskQueue_.FreeTensor(rows);
     return total;
 }
 
@@ -1306,7 +1625,8 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ReadRe
     const RoceMaskCountTile& tile, LocalTensor<uint32_t>& rows)
 {
     const uint32_t row = UB_ALIGN + maskBytes_;
-    // Keep the existing full mask flag gate: Copy relies on CumSum ready for bitmap visibility.
+    // Count flags cover the entire header and bitmap of each assigned expert/rank row.
+    // Copy waits for the writers of its assigned rows before reading their bitmaps.
     for (uint32_t expert = 0U; expert < tile.experts; ++expert) {
         const uint32_t base = (tile.firstExpert + expert) * epWorldSize_;
         const uint32_t first =
@@ -1332,14 +1652,14 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ReadRe
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::PublishCountReady(uint32_t total)
 {
-    LocalTensor<uint64_t> ready = scalarBuf_.Get<uint64_t>();
+    LocalTensor<uint64_t>& ready = countReadyBuf_;
     Duplicate(ready, opSequence_, UB_ALIGN / sizeof(uint64_t));
-    SyncFunc<HardEvent::V_S>();
+    DispatchSync<HardEvent::V_S, true>();
     ready.ReinterpretCast<uint32_t>().SetValue(2, total);
     GlobalTensor<uint64_t> global;
     global.SetGlobalBuffer(
         reinterpret_cast<__gm__ uint64_t*>(countReadyGM_ + static_cast<uint64_t>(aivId_) * UB_ALIGN));
-    SyncFunc<HardEvent::S_MTE3>();
+    DispatchSync<HardEvent::S_MTE3, true>();
     DataCopy(global, ready, UB_ALIGN / sizeof(uint64_t));
 }
 
@@ -1355,7 +1675,7 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::Collec
     const uint32_t expertTiles = Ceil(Ceil(endStatusIndex_, epWorldSize_) - first.firstExpert, first.experts);
     const uint32_t total = expertTiles * Ceil(epWorldSize_, first.ranks);
     for (uint32_t item = 0U; item < AscendC::Std::min(total, countMaskBufferNum_); ++item) {
-        PrefetchMaskFlags(GetCountWireTile(GetCountTile(item)), item);
+        PrefetchCountFlags(GetCountTile(item), item);
     }
     uint32_t issued = 0U;
     uint32_t sum = 0U;
@@ -1365,102 +1685,135 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::Collec
                 ++issued;
             }
         } while (issued == done);
-        LocalTensor<uint32_t> rows = countMaskQueue_.DeQue<uint32_t>();
-        AscendC::WaitFlag<HardEvent::MTE2_S>(payloadReadyEvents_[done % countMaskBufferNum_]);
+        const uint32_t slot = done % countMaskBufferNum_;
+        AscendC::WaitFlag<HardEvent::MTE2_S>(static_cast<TEventID>(slot));
+        LocalTensor<uint32_t> rows =
+            countMaskBuf_.ReinterpretCast<uint32_t>()[slot * MASK_TILE_BYTES / sizeof(uint32_t)];
         sum += ReadReceiveCounts(GetCountTile(done), rows);
+    }
+    if (recStatusNumPerCore_ != 0U && recStatusNumPerCore_ <= ROCE_VECTOR_COUNT_LIMIT) {
+        DispatchSync<HardEvent::S_V, true>();
+        if (OwnsCompleteExpertRows()) {
+            VF_CALL<PrefixCountsVf>(reinterpret_cast<__local_mem__ uint32_t*>(statusTensor_.GetPhyAddr()),
+                                    recStatusNumPerCore_, 0U);
+            DispatchSync<HardEvent::V_S, true>();
+            sum = statusTensor_.GetValue(recStatusNumPerCore_ - 1U);
+        } else {
+            VF_CALL<SumCountValuesVf>(reinterpret_cast<__local_mem__ uint32_t*>(statusTensor_.GetPhyAddr()),
+                                      reinterpret_cast<__local_mem__ uint32_t*>(countReadyBuf_.GetPhyAddr()),
+                                      recStatusNumPerCore_);
+            DispatchSync<HardEvent::V_S, true>();
+            sum = countReadyBuf_.ReinterpretCast<uint32_t>().GetValue(0U);
+        }
     }
     PublishCountReady(sum);
 }
 
 template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::FillQuadruple(
-    LocalTensor<XCommInType>& xOutTensor, uint32_t tokenIndex)
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::PublishLocalServerHeader()
 {
-    GlobalTensor<int32_t> routes;
-    routes.SetGlobalBuffer(
-        reinterpret_cast<__gm__ int32_t*>(tokenRouteGM_ + static_cast<uint64_t>(tokenIndex) * tokenRouteBytes_));
-    routes.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
-    LocalTensor<int32_t> metadata = xOutTensor.template ReinterpretCast<int32_t>();
-    DataCopyExtParams routeCopy{1U, tokenRouteBytes_, 0U, 0U, 0U};
-    DataCopyPadExtParams<int32_t> routePad{false, 0U, 0U, 0U};
-    DataCopyPad(metadata[serverTripleOffset_], routes, routeCopy, routePad);
-    DataCopyExtParams scaleCopy{1U, static_cast<uint32_t>(axisK_ * sizeof(float)), 0U, 0U, 0U};
-    DataCopyPadExtParams<float> scalePad{false, 0U, 0U, 0U};
-    DataCopyPad(xOutTensor.template ReinterpretCast<float>()[serverExpertScalesOffset_],
-                expertScalesGMTensor_[static_cast<uint64_t>(tokenIndex) * axisK_], scaleCopy, scalePad);
-}
-
-template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::FillServerHeader(LocalTensor<uint64_t> header,
-                                                                                           uint32_t elements)
-{
-    Duplicate(header, opSequence_, elements);
-    SyncFunc<HardEvent::V_S>();
-    LocalTensor<uint32_t> fields = header.ReinterpretCast<uint32_t>();
-    fields.SetValue(0, axisBS_);
-    fields.SetValue(1, activeMaskBsCnt_);
-    fields.SetValue(2, 1U);
-}
-
-template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::PublishLocalServerHeader(
-    LocalTensor<uint64_t> header)
-{
-    FillServerHeader(header, SERVER_STATE_ALIGN / sizeof(uint64_t));
     GM_ADDR base = GetRoceDispatchAddr(GetRoceBaseByServerId(serverId_));
-    GlobalTensor<uint64_t> output;
-    output.SetGlobalBuffer(reinterpret_cast<__gm__ uint64_t*>(GetRoceReceiveAddr(base, serverId_)));
-    SyncFunc<HardEvent::S_MTE3>();
-    DataCopy(output, header, SERVER_STATE_ALIGN / sizeof(uint64_t));
+    GM_ADDR header = GetRoceReceiveAddr(base, serverId_);
+    auto* activeBs = reinterpret_cast<__gm__ uint32_t*>(header + SERVER_ACTIVE_BS_OFFSET);
+    AscendC::WriteGmByPassDCache(activeBs, activeMaskBsCnt_);
+    AscendC::WriteGmByPassDCache(reinterpret_cast<__gm__ uint64_t*>(header + SPLIT_BLOCK_DATA_SIZE), opSequence_);
 }
 
 template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitSenderBuffers(TBuf<>& batchBuf)
+__aicore__ inline LocalTensor<uint8_t> MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitSenderBuffers()
 {
-    PipeBarrier<PIPE_ALL>();
-    tpipe_->Reset();
-    tpipe_->InitBuffer(senderMaskQueue_, senderMaskBufferNum_, MASK_TILE_BLOCKS * SERVER_STATE_ALIGN);
-    tpipe_->InitBuffer(batchBuf, 3U * ROCE_WQEBB_BYTES);
+    const uint32_t wireBytes = senderMaskBufferNum_ * MASK_TILE_BYTES;
+    const uint32_t batchOffset = wireBytes + MASK_TILE_BLOCKS * UB_ALIGN;
+    senderMaskBuf_ = LocalTensor<uint8_t>(TPosition::VECCALC, 0U, wireBytes);
+    InitMaskFlagBuffer(wireBytes);
+    LocalTensor<uint64_t> wire = senderMaskBuf_.ReinterpretCast<uint64_t>();
+    const DataCopyParams flags{MASK_TILE_BLOCKS, FLAG_COPY_BLOCK, 0U, INSERT_FLAG_STRIDE};
+    for (uint32_t slot = 0U; slot < senderMaskBufferNum_; ++slot) {
+        DataCopy(wire[(slot * MASK_TILE_BYTES + SPLIT_BLOCK_DATA_SIZE) / sizeof(uint64_t)], commFlagTensor_, flags);
+        AscendC::SetFlag<HardEvent::MTE3_MTE2>(static_cast<TEventID>(slot));
+    }
+    DispatchSync<HardEvent::V_MTE3, true>();
+    return LocalTensor<uint8_t>(TPosition::VECCALC, batchOffset, 3U * ROCE_WQEBB_BYTES);
 }
 
 template <RoceDispatchTypeClass>
+template <bool SendMask, bool SendToken>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::SubmitServerBatch(
     uint32_t server, GM_ADDR source, LocalTensor<uint8_t> storage)
 {
     const uint32_t localServer = static_cast<uint32_t>(serverId_);
     GM_ADDR base = GetRoceDispatchAddr(GetRoceBaseByServerId(localServer));
     GM_ADDR remote = GetRoceDispatchAddr(GetRoceBaseByServerId(server));
-    GM_ADDR target = GetRoceReceiveAddr(remote, localServer);
-    BufDesc mask = {GetRoceMaskSendAddr(base, server), static_cast<uint32_t>(maskSlotBytes_)};
-    BufDesc tokens = {source, static_cast<uint32_t>(SERVER_STATE_ALIGN +
-                                                    static_cast<uint64_t>(activeMaskBsCnt_) * serverRecordAlignLen_)};
-    auto batch = hcomm_.MakeBatchHandle(ctx_.GetRoceHandleByServerId(server, localServer, ROCE_CHAN_TOKEN), storage,
-                                        2U * ROCE_WQEBB_BYTES, remote, base);
-    hcomm_.WriteNbi(batch, GetRoceMaskReceiveAddr(remote, localServer), &mask, 1U);
-    hcomm_.WriteNbi(batch, target, &tokens, 1U);
-    hcomm_.BatchCommit(batch);
+    if constexpr (SendMask) {
+        auto maskBatch = hcomm_.MakeBatchHandle(ctx_.GetRoceHandleByServerId(server, localServer, ROCE_CHAN_MASK),
+                                                storage, ROCE_WQEBB_BYTES, remote, base);
+        hcomm_.WriteNbi(maskBatch, GetRoceMaskReceiveAddr(remote, localServer), GetRoceMaskSendAddr(base, server),
+                        static_cast<uint32_t>(maskSlotBytes_));
+        hcomm_.BatchCommit(maskBatch);
+    }
+    if constexpr (SendToken) {
+        const uint32_t tokenBytes = static_cast<uint32_t>(
+            SERVER_TOKEN_AREA_OFFSET + static_cast<uint64_t>(activeMaskBsCnt_) * serverRecordAlignLen_);
+        auto dataBatch =
+            hcomm_.MakeBatchHandle(ctx_.GetRoceHandleByServerId(server, localServer, ROCE_CHAN_TOKEN),
+                                   storage[SendMask ? ROCE_WQEBB_BYTES : 0U], ROCE_WQEBB_BYTES, remote, base);
+        hcomm_.WriteNbi(dataBatch, GetRoceReceiveAddr(remote, localServer), source, tokenBytes);
+        hcomm_.BatchCommit(dataBatch);
+    }
 }
 
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::HcclTokenDispatch()
 {
-    TBuf<> batchBuf;
-    InitSenderBuffers(batchBuf);
     uint32_t first, end, count;
     SplitToCore(serverNum_, aivUsedCumSum_, aivUsedRemotComm_, first, end, count);
     const uint32_t localServer = static_cast<uint32_t>(serverId_);
+    const bool parallelToken =
+        serverNum_ == 2U && aivUsedRemotComm_ == 2U && rankSizePerServer_ == 16U && epWorldSize_ == 32U &&
+        moeExpertNum_ == 384U && aivNum_ == 56U && aivUsedGather_ == 32U && axisBS_ == 32U && axisMaxBS_ == 32U &&
+        axisH_ == 3584U && axisK_ == 8U && serverRecordAlignLen_ == 4096U && !isTokenMaskFlag_ && !isExpertMaskFlag_;
+    if (count == 1U && first == localServer) {
+        if (parallelToken) {
+            // QuantAllTokens drained the local token writes before Process synchronized the AIVs.
+            // This AIV owns only the token QP. The peer-server AIV still prepares and sends the masks.
+            LocalTensor<uint8_t> storage(TPosition::VECCALC, 0U, 2U * ROCE_WQEBB_BYTES);
+            const uint32_t padding =
+                (ROCE_WQEBB_BYTES - reinterpret_cast<uintptr_t>(storage.GetPhyAddr()) % ROCE_WQEBB_BYTES) %
+                ROCE_WQEBB_BYTES;
+            GM_ADDR base = GetRoceDispatchAddr(GetRoceBaseByServerId(localServer));
+            SubmitServerBatch<false, true>(localServer ^ 1U, GetRoceReceiveAddr(base, localServer), storage[padding]);
+        }
+        return;
+    }
+    const uint32_t cardBlocks = maskCardBytes_ / SERVER_STATE_ALIGN;
+    const uint32_t ranksPerServer = static_cast<uint32_t>(rankSizePerServer_);
+    uint32_t cardsPerTile = AscendC::Std::max(1U, MASK_TILE_BLOCKS / cardBlocks);
+    if (senderMaskBufferNum_ > 1U && ranksPerServer > 1U && ranksPerServer <= cardsPerTile) {
+        // Let MTE2 prefetch the second tile while MTE3 writes the first.
+        cardsPerTile = Ceil(ranksPerServer, 2U);
+    }
+    const uint32_t tilesPerCard = Ceil(cardBlocks, MASK_TILE_BLOCKS);
+    const uint32_t tiles = Ceil(ranksPerServer, cardsPerTile) * tilesPerCard;
+    senderMaskBufferNum_ = AscendC::Std::min(senderMaskBufferNum_, tiles);
+    LocalTensor<uint8_t> storage = InitSenderBuffers();
     GM_ADDR base = GetRoceDispatchAddr(GetRoceBaseByServerId(localServer));
     GM_ADDR source = GetRoceReceiveAddr(base, localServer);
-    LocalTensor<uint8_t> storage = batchBuf.Get<uint8_t>();
     const uint32_t padding =
         (ROCE_WQEBB_BYTES - reinterpret_cast<uintptr_t>(storage.GetPhyAddr()) % ROCE_WQEBB_BYTES) % ROCE_WQEBB_BYTES;
     for (uint32_t server = first; server < end; ++server) {
         if (server == localServer) {
-            continue; // Local Gather already owns the metadata and prepared tokens after SyncAll.
+            continue; // CalCumSum forwards the local mask rows.
         }
-        PrepareMaskServer(server);
+        PrepareMaskServer(server, cardsPerTile, tilesPerCard, tiles);
         PipeBarrier<PIPE_MTE3>();
-        SubmitServerBatch(server, source, storage[padding]);
+        if (parallelToken) {
+            SubmitServerBatch<true, false>(server, source, storage[padding]);
+        } else {
+            SubmitServerBatch<true, true>(server, source, storage[padding]);
+        }
+    }
+    for (uint32_t slot = 0U; slot < senderMaskBufferNum_; ++slot) {
+        AscendC::WaitFlag<HardEvent::MTE3_MTE2>(static_cast<TEventID>(slot));
     }
 }
 
@@ -1490,22 +1843,15 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::CalSer
 }
 
 template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitPrefetchBuffers(uint32_t depth,
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitPrefetchBuffers(uint32_t offset,
+                                                                                              uint32_t depth,
                                                                                               uint32_t slotBytes)
 {
     flagPrefetchDepth_ = depth;
     flagSlotWords_ = slotBytes / sizeof(uint64_t);
-    tpipe_->InitBuffer(flagPrefetchBuf_, depth * slotBytes);
+    flagPrefetchBuf_ = LocalTensor<uint64_t>(TPosition::VECCALC, offset, depth * flagSlotWords_);
     for (uint32_t slot = 0U; slot < depth; ++slot) {
-        flagReadyEvents_[slot] = tpipe_->AllocEventID<HardEvent::MTE2_V>();
-        flagFreeEvents_[slot] = tpipe_->AllocEventID<HardEvent::V_MTE2>();
-        AscendC::SetFlag<HardEvent::V_MTE2>(flagFreeEvents_[slot]);
-    }
-    for (uint32_t slot = 0U; slot < depth; ++slot) {
-        flagPending_[slot] = false;
-    }
-    for (uint32_t slot = 0U; slot < depth; ++slot) {
-        payloadReadyEvents_[slot] = tpipe_->AllocEventID<HardEvent::MTE2_S>();
+        AscendC::SetFlag<HardEvent::V_MTE2>(static_cast<TEventID>(slot));
     }
 }
 
@@ -1513,73 +1859,64 @@ template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ReleasePrefetchBuffers()
 {
     for (uint32_t slot = 0U; slot < flagPrefetchDepth_; ++slot) {
-        if (flagPending_[slot]) {
-            AscendC::WaitFlag<HardEvent::MTE2_V>(flagReadyEvents_[slot]);
-            AscendC::SetFlag<HardEvent::V_MTE2>(flagFreeEvents_[slot]);
-        }
-    }
-    for (uint32_t slot = 0U; slot < flagPrefetchDepth_; ++slot) {
-        AscendC::WaitFlag<HardEvent::V_MTE2>(flagFreeEvents_[slot]);
-        tpipe_->ReleaseEventID<HardEvent::MTE2_V>(flagReadyEvents_[slot]);
-        tpipe_->ReleaseEventID<HardEvent::V_MTE2>(flagFreeEvents_[slot]);
-    }
-    for (uint32_t slot = 0U; slot < flagPrefetchDepth_; ++slot) {
-        tpipe_->ReleaseEventID<HardEvent::MTE2_S>(payloadReadyEvents_[slot]);
+        AscendC::WaitFlag<HardEvent::V_MTE2>(static_cast<TEventID>(slot));
     }
 }
 
 template <RoceDispatchTypeClass>
+template <uint32_t srcStride>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::SubmitPrefetchedFlag(uint32_t slot,
                                                                                                GM_ADDR address,
-                                                                                               uint32_t stride,
                                                                                                uint32_t count)
 {
-    flagAddresses_[slot] = address;
-    flagStrides_[slot] = stride;
-    flagCounts_[slot] = count;
-    ReloadPrefetchedFlag(slot);
-}
-
-template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ReloadPrefetchedFlag(uint32_t slot)
-{
-    AscendC::WaitFlag<HardEvent::V_MTE2>(flagFreeEvents_[slot]);
+    AscendC::WaitFlag<HardEvent::V_MTE2>(static_cast<TEventID>(slot));
     GlobalTensor<uint64_t> source;
-    source.SetGlobalBuffer(reinterpret_cast<__gm__ uint64_t*>(flagAddresses_[slot]));
+    source.SetGlobalBuffer(reinterpret_cast<__gm__ uint64_t*>(address));
     source.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
-    const uint32_t blocks = flagStrides_[slot] == 0U ? 1U : flagCounts_[slot];
-    const uint32_t bytes = flagStrides_[slot] == 0U ? flagCounts_[slot] * sizeof(uint64_t) : sizeof(uint64_t);
-    LocalTensor<uint64_t> destination = flagPrefetchBuf_.Get<uint64_t>()[slot * flagSlotWords_];
+    const uint32_t blocks = srcStride == 0U ? 1U : count;
+    const uint32_t bytes = srcStride == 0U ? count * sizeof(uint64_t) : sizeof(uint64_t);
+    LocalTensor<uint64_t> destination = flagPrefetchBuf_[slot * flagSlotWords_];
     DataCopyPadExtParams<uint64_t> pad{false, 0U, 0U, 0U};
     DataCopyPad<uint64_t, PaddingMode::Compact>(
-        destination, source, DataCopyExtParams{static_cast<uint16_t>(blocks), bytes, flagStrides_[slot], 0U, 0U}, pad);
-    AscendC::SetFlag<HardEvent::MTE2_V>(flagReadyEvents_[slot]);
-    flagPending_[slot] = true;
+        destination, source, DataCopyExtParams{static_cast<uint16_t>(blocks), bytes, srcStride, 0U, 0U}, pad);
+    AscendC::SetFlag<HardEvent::MTE2_V>(static_cast<TEventID>(slot));
 }
 
 template <RoceDispatchTypeClass>
-__aicore__ inline bool MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::TestPrefetchedFlag(uint32_t slot)
+template <uint32_t srcStride>
+__aicore__ inline bool MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::TestPrefetchedFlag(uint32_t slot,
+                                                                                             GM_ADDR address,
+                                                                                             uint32_t count)
 {
-    AscendC::WaitFlag<HardEvent::MTE2_V>(flagReadyEvents_[slot]);
-    LocalTensor<uint64_t> flags = flagPrefetchBuf_.Get<uint64_t>()[slot * flagSlotWords_];
-    const bool ready = CheckFlagBySequence(flags, flagCounts_[slot]);
-    AscendC::SetFlag<HardEvent::V_MTE2>(flagFreeEvents_[slot]);
-    flagPending_[slot] = false;
+    AscendC::WaitFlag<HardEvent::MTE2_V>(static_cast<TEventID>(slot));
+    LocalTensor<uint64_t> flags = flagPrefetchBuf_[slot * flagSlotWords_];
+    const bool ready = CheckFlagBySequence(flags, count);
+    AscendC::SetFlag<HardEvent::V_MTE2>(static_cast<TEventID>(slot));
     if (!ready) {
-        ReloadPrefetchedFlag(slot);
+        SubmitPrefetchedFlag<srcStride>(slot, address, count);
     }
     return ready;
 }
 
 template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::IssueQuantInput(uint32_t token, uint32_t slot)
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::IssueQuantInput(uint32_t token, uint32_t slot,
+                                                                                          bool reuse)
 {
-    AscendC::WaitFlag<HardEvent::V_MTE2>(quantFreeEvents_[slot]);
-    LocalTensor<XInType> input;
-    ReadTokenData(token, input);
-    LocalTensor<XCommInType> plain =
-        tokenDataBuf_.Get<XCommInType>()[slot * serverRecordAlignLen_ / sizeof(XCommInType)];
-    FillQuadruple(plain, token);
+    LocalTensor<XInType> input = inputBuf_.ReinterpretCast<XInType>()[slot * Align32(hAlignSize_) / sizeof(XInType)];
+    ReadTokenData(token, input, reuse);
+    AscendC::SetFlag<HardEvent::MTE2_V>(static_cast<TEventID>(slot));
+    LocalTensor<XCommInType> plain = tokenDataBuf_[slot * serverRecordAlignLen_ / sizeof(XCommInType)];
+    const uint64_t routeOffset = static_cast<uint64_t>(token) * axisK_;
+    DataCopyPad(plain.template ReinterpretCast<int32_t>()[serverExpertIdsOffset_], expertIdsGMTensor_[routeOffset],
+                DataCopyExtParams{1U, static_cast<uint32_t>(axisK_ * sizeof(int32_t)), 0U, 0U, 0U},
+                DataCopyPadExtParams<int32_t>{false, 0U, 0U, 0U});
+    DataCopyPad(plain.template ReinterpretCast<float>()[serverExpertScalesOffset_], expertScalesGMTensor_[routeOffset],
+                DataCopyExtParams{1U, static_cast<uint32_t>(axisK_ * sizeof(float)), 0U, 0U, 0U},
+                DataCopyPadExtParams<float>{false, 0U, 0U, 0U});
+    if (isExpertMaskFlag_) {
+        DataCopyPad(quantExpertMaskBuf_[slot * Align32(axisK_)], xActiveMaskGMTensor_[routeOffset],
+                    DataCopyExtParams{1U, axisK_, 0U, 0U, 0U}, DataCopyPadExtParams<bool>{false, 0U, 0U, 0U});
+    }
     if constexpr (QuantMode == UNQUANT && IsSmoothScaleExist) {
         DataCopyPadExtParams<uint8_t> pad{true, 0U, 0U, 0U};
         DataCopyExtParams copy{1U, scaleInBytes_, 0U, 0U, 0U};
@@ -1588,7 +1925,7 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::IssueQ
                     scalesGMTensor_.template ReinterpretCast<uint8_t>()[static_cast<uint64_t>(token) * scaleInBytes_],
                     copy, pad);
     }
-    AscendC::SetFlag<HardEvent::MTE2_V>(quantReadyEvents_[slot]);
+    AscendC::SetFlag<HardEvent::MTE2_V>(static_cast<TEventID>(slot + quantBufferNum_));
 }
 
 template <RoceDispatchTypeClass>
@@ -1596,18 +1933,21 @@ __aicore__ inline bool MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::IssueG
     GM_ADDR source, uint32_t index, uint32_t total, uint32_t first, uint32_t stride, bool local)
 {
     const uint32_t slot = index % gatherInputBufferNum_;
-    if (!local && !TestPrefetchedFlag(slot)) {
+    GM_ADDR token = source + static_cast<uint64_t>(first + index * stride) * serverRecordAlignLen_;
+    if (!local && !TestPrefetchedFlag(slot, token + SPLIT_BLOCK_DATA_SIZE, serverRecordBlockCnt_)) {
         return false;
     }
-    GM_ADDR token = source + static_cast<uint64_t>(first + index * stride) * serverRecordAlignLen_;
-    LocalTensor<XCommInType> input = tokenInQueue_.AllocTensor<XCommInType>();
-    ReadDataFromWindows<XCommInType, true, true>(token, serverRecordBlockCnt_, input);
-    tokenInQueue_.EnQue(input);
-    AscendC::SetFlag<HardEvent::MTE2_S>(payloadReadyEvents_[slot]);
+    if (index >= gatherInputBufferNum_) {
+        DispatchSync<HardEvent::S_MTE2, true>(static_cast<TEventID>(slot));
+    }
+    LocalTensor<XCommInType> input =
+        inputBuf_.ReinterpretCast<XCommInType>()[slot * serverRecordAlignLen_ / sizeof(XCommInType)];
+    ReadDataFromWindows<XCommInType, true>(token, serverRecordBlockCnt_, input);
+    AscendC::SetFlag<HardEvent::MTE2_S>(static_cast<TEventID>(slot));
     const uint32_t next = index + gatherInputBufferNum_;
     if (!local && next < total) {
         GM_ADDR flags = source + static_cast<uint64_t>(first + next * stride) * serverRecordAlignLen_;
-        SubmitPrefetchedFlag(slot, flags + SPLIT_BLOCK_DATA_SIZE, COMM_FLAG_COPY_STRIDE, serverRecordBlockCnt_);
+        SubmitPrefetchedFlag(slot, flags + SPLIT_BLOCK_DATA_SIZE, serverRecordBlockCnt_);
     }
     return true;
 }
@@ -1616,33 +1956,44 @@ template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitQuantBuffers()
 {
     PipeBarrier<PIPE_ALL>();
-    tpipe_->Reset();
-    // TPipe::Reset restores CTRL[60] to 1; quantization requires per-instruction saturation.
-    AscendC::SetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>(0);
-    tpipe_->InitBuffer(xInQueue_, quantInputBufferNum_, Align32(hAlignSize_));
-    tpipe_->InitBuffer(tokenDataBuf_, quantInputBufferNum_ * serverRecordAlignLen_);
-    tpipe_->InitBuffer(xTempQueue_, quantOutputBufferNum_, serverRecordAlignLen_);
-    for (uint32_t slot = 0U; slot < quantInputBufferNum_; ++slot) {
-        quantReadyEvents_[slot] = tpipe_->AllocEventID<HardEvent::MTE2_V>();
-        quantFreeEvents_[slot] = tpipe_->AllocEventID<HardEvent::V_MTE2>();
-        AscendC::SetFlag<HardEvent::V_MTE2>(quantFreeEvents_[slot]);
+    const uint32_t inputBytes = quantBufferNum_ * Align32(hAlignSize_);
+    const uint32_t recordBytes = quantBufferNum_ * serverRecordAlignLen_;
+    const uint32_t packetOffset = inputBytes + recordBytes;
+    const uint32_t maskOffset = packetOffset + recordBytes;
+    const uint32_t maskBytes = quantBufferNum_ * Align32(axisK_);
+    uint32_t flagOffset = maskOffset + maskBytes;
+    inputBuf_ = LocalTensor<uint8_t>(TPosition::VECCALC, 0U, inputBytes);
+    tokenDataBuf_ = LocalTensor<XCommInType>(TPosition::VECCALC, inputBytes, recordBytes / sizeof(XCommInType));
+    quantPacketBuf_ = LocalTensor<XCommInType>(TPosition::VECCALC, packetOffset, recordBytes / sizeof(XCommInType));
+    quantExpertMaskBuf_ = LocalTensor<bool>(TPosition::VECCALC, maskOffset, maskBytes / sizeof(bool));
+    if (isExpertMaskFlag_) {
+        const uint32_t maskScratchBytes = Align32(axisK_ * sizeof(half)) + Align32(axisK_ * sizeof(int32_t));
+        quantExpertMaskScratchBuf_ = LocalTensor<uint8_t>(TPosition::VECCALC, flagOffset, maskScratchBytes);
+        flagOffset += maskScratchBytes;
     }
-    for (uint32_t bufferIndex = 0U; bufferIndex < quantInputBufferNum_; ++bufferIndex) {
-        InitQuantScratch(bufferIndex);
+    if constexpr (QuantMode == MX_QUANT || QuantMode == MX_QUANT_CLIP || !Std::IsSame<ExpandXOutType, XType>::value) {
+        // Only the vector pipe uses this scratch. Input and record slots rotate independently.
+        const uint32_t scratchBytes = Align32(axisH_ * sizeof(float));
+        quantInst_.floatLocalTemp_ = LocalTensor<float>(TPosition::VECCALC, flagOffset, scratchBytes / sizeof(float));
+        flagOffset += scratchBytes;
+    }
+    for (uint32_t slot = 0U; slot < quantBufferNum_; ++slot) {
+        AscendC::SetFlag<HardEvent::MTE3_V>(static_cast<TEventID>(slot));
     }
     const uint32_t flagBytes = Ceil(serverRecordBlockCnt_ * UB_ALIGN, SIZE_ALIGN_256) * SIZE_ALIGN_256;
-    tpipe_->InitBuffer(flagBuf_, flagBytes);
-    commFlagTensor_ = flagBuf_.Get<uint64_t>();
+    commFlagTensor_ = LocalTensor<uint64_t>(TPosition::VECCALC, flagOffset, flagBytes / sizeof(uint64_t));
     Duplicate(commFlagTensor_, opSequence_, flagBytes / sizeof(uint64_t));
 }
 
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ReadTokenData(uint32_t tokenIndex,
-                                                                                        LocalTensor<XInType>& tokenData)
+                                                                                        LocalTensor<XInType>& tokenData,
+                                                                                        bool reuse)
 {
-    tokenData = xInQueue_.AllocTensor<XInType>();
-    if constexpr (QuantMode == MX_QUANT || QuantMode == MX_QUANT_CLIP || QuantMode == PERGROUP_DYNAMIC_QUANT) {
+    if constexpr (QuantMode == MX_QUANT || QuantMode == MX_QUANT_CLIP) {
         QuantCleanTensor(tokenData);
+    } else if (reuse) {
+        DispatchSync<HardEvent::V_MTE2, true>();
     }
     if constexpr (Std::IsSame<XInType, fp8_e5m2_t>::value || Std::IsSame<XInType, fp8_e4m3fn_t>::value ||
                   Std::IsSame<XInType, hifloat8_t>::value) {
@@ -1654,176 +2005,162 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ReadTo
         DataCopyExtParams copy{1U, static_cast<uint32_t>(copyInAxisH_ * sizeof(XInType)), 0U, 0U, 0U};
         DataCopyPad(tokenData, xGMTensor_[static_cast<uint64_t>(tokenIndex) * copyInAxisH_], copy, pad);
     }
-    xInQueue_.EnQue(tokenData);
 }
 
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::QuantToken(
-    uint32_t tokenIndex, LocalTensor<XInType>& xInTensor, LocalTensor<XCommInType>& xOutTensor, uint32_t bufferIndex)
+    LocalTensor<XInType>& xInTensor, LocalTensor<XCommInType>& xOutTensor, uint32_t slot)
 {
-    LocalTensor<float> floatLocalTemp;
-    if constexpr (QuantMode > UNQUANT || !Std::IsSame<ExpandXOutType, XType>::value) {
-        floatLocalTemp = receiveDataCastFloatBuf_[bufferIndex].Get<float>();
-        LocalTensor<float> smoothScalesTensor = smoothScalesBuf_[bufferIndex].Get<float>();
-        quantInst_.SetQuantInitParams(floatLocalTemp, smoothScalesTensor, smoothScalesBuf_[bufferIndex],
-                                      dynamicScalesOutGMTensor_);
-    }
-    xOutTensor = tokenDataBuf_.Get<XCommInType>()[bufferIndex * serverRecordAlignLen_ / sizeof(XCommInType)];
-    if constexpr (QuantMode > UNQUANT) {
-        quantInst_.QuantProcess(xOutTensor, xInTensor, 0U, scalesCount_, scalesGMTensor_);
-        if constexpr (QuantMode == PERTOKEN_DYNAMIC_QUANT) {
-            SyncFunc<HardEvent::S_V>();
-        }
+    xOutTensor = tokenDataBuf_[slot * serverRecordAlignLen_ / sizeof(XCommInType)];
+    if constexpr (QuantMode == MX_QUANT) {
+        quantInst_.QuantDynamicMx(xOutTensor, xInTensor);
+    } else if constexpr (QuantMode == MX_QUANT_CLIP) {
+        quantInst_.QuantDynamicMxClip(xOutTensor, xInTensor);
     } else if constexpr (!Std::IsSame<ExpandXOutType, XType>::value) {
+        LocalTensor<float> floatLocalTemp = quantInst_.floatLocalTemp_;
         Cast(floatLocalTemp, xInTensor, RoundMode::CAST_NONE, copyInAxisH_);
         Cast(xOutTensor, floatLocalTemp, RoundMode::CAST_ROUND, copyInAxisH_);
     } else {
         DataCopy(xOutTensor, xInTensor, Align32(copyInAxisH_ * sizeof(XInType)) / sizeof(XCommInType));
     }
-    xInQueue_.FreeTensor(xInTensor);
 }
 
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::WriteToken(
-    uint32_t tokenIndex, LocalTensor<XCommInType>& xOutTensor)
+    uint32_t tokenIndex, LocalTensor<XCommInType>& xOutTensor, uint32_t slot)
 {
     GM_ADDR sourceSlot =
         GetRoceReceiveAddr(GetRoceDispatchAddr(GetRoceBaseByServerId(static_cast<uint32_t>(serverId_))),
                            static_cast<uint32_t>(serverId_)) +
         SERVER_TOKEN_AREA_OFFSET + static_cast<uint64_t>(tokenIndex) * serverRecordAlignLen_;
-    LocalTensor<XCommInType> flagged = xTempQueue_.AllocTensor<XCommInType>();
+    AscendC::WaitFlag<HardEvent::MTE3_V>(static_cast<TEventID>(slot));
+    LocalTensor<XCommInType> flagged = quantPacketBuf_[slot * serverRecordAlignLen_ / sizeof(XCommInType)];
     WriteDataToWinOut<XCommInType, true>(xOutTensor, flagged, sourceSlot, serverRecordBlockCnt_);
-    xTempQueue_.FreeTensor(flagged);
+    AscendC::SetFlag<HardEvent::MTE3_V>(static_cast<TEventID>(slot));
 }
 
 template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::StoreTokenRoutes(uint32_t startTokenId,
-                                                                                           uint32_t endTokenId)
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::FinishQuantMetadata(
+    LocalTensor<XCommInType>& output, uint32_t token, uint32_t slot)
 {
-    LocalTensor<int32_t> route = subExpBuf_.Get<int32_t>();
-    LocalTensor<int32_t> offsets = dstExpBuf_.Get<int32_t>();
-    GlobalTensor<int32_t> routes;
-    routes.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(tokenRouteGM_));
-    SyncFunc<HardEvent::V_S>();
-    const uint32_t rowElements = tokenRouteBytes_ / sizeof(int32_t);
-    for (uint32_t tokenId = startTokenId; tokenId < endTokenId; ++tokenId) {
-        LocalTensor<int32_t> row = route[(tokenId - startTokenId) * rowElements];
-        CreateVecIndex(offsets, static_cast<int32_t>(tokenId * axisK_), axisK_);
-        Muls(offsets, offsets, static_cast<int32_t>(sizeof(int32_t)), axisK_);
-        Gather(row[UB_ALIGN / sizeof(int32_t)], expertIdsTensor_, offsets.ReinterpretCast<uint32_t>(), 0U, axisK_);
-        row.SetValue(0, epRankId_);
-        row.SetValue(1, tokenId);
+    const uint64_t route = (static_cast<uint64_t>(token) << 32U) | epRankId_;
+    LocalTensor<uint64_t> header = output.template ReinterpretCast<uint64_t>()[serverTripleOffset_ / 2U];
+    Duplicate(header, route, UB_ALIGN / sizeof(uint64_t));
+    AscendC::WaitFlag<HardEvent::MTE2_V>(static_cast<TEventID>(slot + quantBufferNum_));
+    if (isExpertMaskFlag_) {
+        LocalTensor<half> halfMask = quantExpertMaskScratchBuf_.ReinterpretCast<half>();
+        LocalTensor<int32_t> intMask =
+            quantExpertMaskScratchBuf_.ReinterpretCast<int32_t>()[Align32(axisK_ * sizeof(half)) / sizeof(int32_t)];
+        ApplyExpertMask(output.template ReinterpretCast<int32_t>()[serverExpertIdsOffset_],
+                        quantExpertMaskBuf_[slot * Align32(axisK_)], halfMask, intMask, axisK_);
     }
-    SyncFunc<HardEvent::V_MTE3>();
-    SyncFunc<HardEvent::S_MTE3>();
-    DataCopy(routes[static_cast<uint64_t>(startTokenId) * rowElements], route,
-             (endTokenId - startTokenId) * rowElements);
 }
 
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::QuantAllTokens()
 {
-    uint32_t first, end, count;
-    SplitToCore(activeMaskBsCnt_, 0U, aivNum_, first, end, count);
+    if (aivId_ + 1U == aivNum_) {
+        PublishLocalServerHeader();
+    }
+    const uint32_t count = aivId_ < activeMaskBsCnt_ ? Ceil(activeMaskBsCnt_ - aivId_, aivNum_) : 0U;
+    quantBufferNum_ = AscendC::Std::min(quantBufferNum_, count);
     if (count == 0U) {
-        PipeBarrier<PIPE_ALL>();
-        if (aivId_ == 0U) {
-            PublishLocalServerHeader(subExpBuf_.Get<uint64_t>());
-            PipeBarrier<PIPE_ALL>();
-        }
         return;
     }
-    StoreTokenRoutes(first, end);
     InitQuantBuffers();
-    for (uint32_t item = 0U; item < AscendC::Std::min(count, quantInputBufferNum_); ++item) {
-        IssueQuantInput(first + item, item);
+    for (uint32_t slot = 0U; slot < quantBufferNum_; ++slot) {
+        IssueQuantInput(aivId_ + slot * aivNum_, slot, false);
     }
     for (uint32_t item = 0U; item < count; ++item) {
-        const uint32_t slot = item % quantInputBufferNum_;
-        LocalTensor<XInType> input = xInQueue_.DeQue<XInType>();
-        AscendC::WaitFlag<HardEvent::MTE2_V>(quantReadyEvents_[slot]);
+        const uint32_t slot = item % quantBufferNum_;
+        const uint32_t token = aivId_ + item * aivNum_;
+        AscendC::WaitFlag<HardEvent::MTE2_V>(static_cast<TEventID>(slot));
+        LocalTensor<XInType> input =
+            inputBuf_.ReinterpretCast<XInType>()[slot * Align32(hAlignSize_) / sizeof(XInType)];
         LocalTensor<XCommInType> output;
-        QuantToken(first + item, input, output, slot);
-        WriteToken(first + item, output);
-        AscendC::SetFlag<HardEvent::V_MTE2>(quantFreeEvents_[slot]);
-        if (item + quantInputBufferNum_ < count) {
-            IssueQuantInput(first + item + quantInputBufferNum_, slot);
+        QuantToken(input, output, slot);
+        FinishQuantMetadata(output, token, slot);
+        WriteToken(token, output, slot);
+        if (item + quantBufferNum_ < count) {
+            IssueQuantInput(token + quantBufferNum_ * aivNum_, slot, true);
         }
     }
-    if (aivId_ == 0U) {
-        PublishLocalServerHeader(tokenDataBuf_.Get<uint64_t>());
-    }
-    PipeBarrier<PIPE_ALL>();
-    for (uint32_t slot = 0U; slot < quantInputBufferNum_; ++slot) {
-        AscendC::WaitFlag<HardEvent::V_MTE2>(quantFreeEvents_[slot]);
-        tpipe_->ReleaseEventID<HardEvent::MTE2_V>(quantReadyEvents_[slot]);
-        tpipe_->ReleaseEventID<HardEvent::V_MTE2>(quantFreeEvents_[slot]);
+    for (uint32_t slot = 0U; slot < quantBufferNum_; ++slot) {
+        AscendC::WaitFlag<HardEvent::MTE3_V>(static_cast<TEventID>(slot));
     }
 }
 
 template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitQuantScratch(uint32_t bufferIndex)
+__aicore__ inline LocalTensor<uint32_t> MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitGatherTokenBuffer()
 {
-    if constexpr (QuantMode > UNQUANT || !Std::IsSame<ExpandXOutType, XType>::value) {
-        const uint32_t scratchBytes = Align32(axisH_ * sizeof(float));
-        tpipe_->InitBuffer(receiveDataCastFloatBuf_[bufferIndex], scratchBytes);
-        tpipe_->InitBuffer(smoothScalesBuf_[bufferIndex], scratchBytes);
-    }
-}
-
-template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitGatherTokenBuffer()
-{
-    PipeBarrier<PIPE_ALL>();
-    tpipe_->Reset();
-    const uint32_t flagCheckSize = GetFlagCheckBufferSize(serverRecordBlockCnt_);
+    const uint32_t inputBytes = gatherInputBufferNum_ * serverRecordAlignLen_;
+    const uint32_t tokenBytes = gatherInputBufferNum_ * hCommuSize_;
+    const uint32_t packetOffset = inputBytes + tokenBytes;
+    const uint32_t packetBytes = gatherPacketBufferNum_ * hCommuSize_;
+    const uint32_t flagOffset = packetOffset + packetBytes;
     const uint32_t flagBytes = Ceil(maxBlockCnt_ * UB_ALIGN, SIZE_ALIGN_256) * SIZE_ALIGN_256;
-    tpipe_->InitBuffer(tokenInQueue_, gatherInputBufferNum_, serverRecordAlignLen_);
-    tpipe_->InitBuffer(tokenDataBuf_, gatherInputBufferNum_ * hCommuSize_);
-    tpipe_->InitBuffer(gatherPacketBuf_, gatherPacketBufferNum_ * hCommuSize_);
+    const uint32_t prefetchOffset = flagOffset + flagBytes;
+    const uint32_t flagCheckSize = GetFlagCheckBufferSize(serverRecordBlockCnt_);
+    const uint32_t bitmapOffset = prefetchOffset + gatherInputBufferNum_ * flagCheckSize;
+    const uint32_t minGroupCores = AscendC::Std::max(1U, aivUsedGather_ / (serverNum_ - 1U));
+    gatherBs32Pair_ = axisBS_ == 32U && axisMaxBS_ == 32U && axisH_ == 3584U && axisK_ == 8U && epWorldSize_ == 32U &&
+                      serverNum_ == 2U && aivUsedGather_ == 32U && gatherInputBufferNum_ >= 2U &&
+                      serverRecordAlignLen_ == 4096U && !isTokenMaskFlag_ && !isExpertMaskFlag_;
+    const uint32_t bitmapBytes = Ceil(combineBitmapTokenNum_, minGroupCores) * UB_ALIGN;
+
+    inputBuf_ = LocalTensor<uint8_t>(TPosition::VECCALC, 0U, inputBytes);
+    tokenDataBuf_ = LocalTensor<XCommInType>(TPosition::VECCALC, inputBytes, tokenBytes / sizeof(XCommInType));
+    gatherPacketBuf_ = LocalTensor<XCommInType>(TPosition::VECCALC, packetOffset, packetBytes / sizeof(XCommInType));
     gatherPacketSlot_ = 0U;
     for (uint32_t slot = 0U; slot < gatherPacketBufferNum_; ++slot) {
-        gatherPacketFree_[slot] = tpipe_->AllocEventID<HardEvent::MTE3_V>();
-        SetFlag<HardEvent::MTE3_V>(gatherPacketFree_[slot]);
+        SetFlag<HardEvent::MTE3_V>(static_cast<TEventID>(slot));
     }
-    tpipe_->InitBuffer(flagBuf_, flagBytes);
-    InitPrefetchBuffers(gatherInputBufferNum_, flagCheckSize);
-    const uint32_t minGroupCores = AscendC::Std::max(1U, aivUsedGather_ / (serverNum_ - 1U));
-    tpipe_->InitBuffer(combineBitmapBuf_, Ceil(combineBitmapTokenNum_, minGroupCores) * UB_ALIGN);
-    commFlagTensor_ = flagBuf_.Get<uint64_t>();
-    combineBitmapTensor_ = combineBitmapBuf_.Get<uint32_t>();
-    Duplicate<uint64_t>(commFlagTensor_, opSequence_, flagBytes / sizeof(uint64_t));
+    InitPrefetchBuffers(prefetchOffset, gatherInputBufferNum_, flagCheckSize);
+    commFlagTensor_ = LocalTensor<uint64_t>(TPosition::VECCALC, flagOffset, flagBytes / sizeof(uint64_t));
+    combineBitmapTensor_ = LocalTensor<uint32_t>(TPosition::VECCALC, bitmapOffset, bitmapBytes / sizeof(uint32_t));
+    fastGatherPack_ = axisBS_ == 32U && axisH_ == 3584U && axisK_ == 8U && epWorldSize_ == 32U && serverNum_ == 2U &&
+                      sizeof(XCommInType) == 1U && blockCntPerTokenToExpert_ == 8U &&
+                      tokenQuantAlign_ == 3712 / sizeof(uint32_t) && expertScaleAlign_ == 3744 / sizeof(uint32_t) &&
+                      gatherPacketBufferNum_ <= EVENT_ID7;
+    if (!gatherBs32Pair_ || !fastGatherPack_) {
+        Duplicate<uint64_t>(commFlagTensor_, opSequence_, flagBytes / sizeof(uint64_t));
+    }
+    if (fastGatherPack_ && !gatherBs32Pair_) {
+        const DataCopyParams flags{8U, FLAG_COPY_BLOCK, 0U, INSERT_FLAG_STRIDE};
+        auto packets = gatherPacketBuf_.template ReinterpretCast<uint64_t>();
+        for (uint32_t slot = 0U; slot < gatherPacketBufferNum_; ++slot) {
+            SetFlag<HardEvent::MTE3_S>(static_cast<TEventID>(slot));
+            DataCopy(packets[(slot * hCommuSize_ + SPLIT_BLOCK_DATA_SIZE) / sizeof(uint64_t)], commFlagTensor_, flags);
+        }
+    }
+    return LocalTensor<uint32_t>(TPosition::VECCALC, bitmapOffset + bitmapBytes,
+                                 GetFlagCheckBufferSize(1U) / sizeof(uint32_t));
 }
 
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::PrefetchGatherHeader(uint32_t server)
 {
     GM_ADDR header = GetRoceReceiveAddr(GetRoceDispatchAddr(GetRoceBaseByServerId(serverId_)), server);
-    SubmitPrefetchedFlag(0U, header + SPLIT_BLOCK_DATA_SIZE, 0U, 1U);
+    SubmitPrefetchedFlag<0U>(0U, header + SPLIT_BLOCK_DATA_SIZE, 1U);
 }
 
 template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::WaitStatusFlag(uint32_t serverIdx,
-                                                                                         TBuf<>& serverFlagBuf,
-                                                                                         uint32_t& rcvTokenCnt)
+__aicore__ inline uint32_t MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::WaitStatusFlag(
+    uint32_t serverIdx, LocalTensor<uint32_t>& tokenCntTensor)
 {
     if (serverIdx == static_cast<uint32_t>(serverId_)) {
-        FillServerHeader(serverFlagBuf.Get<uint64_t>(), UB_ALIGN / sizeof(uint64_t));
-        rcvTokenCnt = activeMaskBsCnt_;
-        return;
+        return activeMaskBsCnt_;
     }
-    LocalTensor<uint32_t> tokenCntTensor;
     GlobalTensor<uint32_t> statusCntGlobal;
-    // 源server写入本卡RoCE接收槽的头块（本卡注册区，按source server索引）
-    GM_ADDR wAddr =
+    GM_ADDR header =
         GetRoceReceiveAddr(GetRoceDispatchAddr(GetRoceBaseByServerId(static_cast<uint32_t>(serverId_))), serverIdx);
-    statusCntGlobal.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t*>(wAddr));
-    tokenCntTensor = serverFlagBuf.Get<uint32_t>();
-    while (!TestPrefetchedFlag(0U)) {
+    statusCntGlobal.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t*>(header + SERVER_ACTIVE_BS_OFFSET));
+    while (!TestPrefetchedFlag<0U>(0U, header + SPLIT_BLOCK_DATA_SIZE, 1U)) {
     }
-    DataCopy(tokenCntTensor, statusCntGlobal, UB_ALIGN / sizeof(uint32_t));
-    SyncFunc<AscendC::HardEvent::MTE2_S>();
-    rcvTokenCnt = tokenCntTensor.GetValue(1);
+    DataCopyPad(tokenCntTensor, statusCntGlobal, DataCopyExtParams{1U, sizeof(uint32_t), 0U, 0U, 0U},
+                DataCopyPadExtParams<uint32_t>{false, 0U, 0U, 0U});
+    DispatchSync<HardEvent::MTE2_S, true>();
+    return tokenCntTensor.GetValue(0);
 }
 
 template <RoceDispatchTypeClass>
@@ -1833,14 +2170,14 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::FillKA
     LocalTensor<int32_t> xOutTint32 = xOutTensor.template ReinterpretCast<int32_t>();
     LocalTensor<float> xOutTfloat = xOutTensor.template ReinterpretCast<float>();
     // 覆写 k/scale 前，等待首次 UB 搬运及上一专家的 Vector 读取完成。
-    SyncFunc<AscendC::HardEvent::V_S>();
+    DispatchSync<HardEvent::V_S, true>();
     xOutTint32(tokenQuantAlign_ + 2) = k;
     xOutTfloat(expertScaleAlign_) = expertScale;
-    SyncFunc<AscendC::HardEvent::S_V>();
+    DispatchSync<HardEvent::S_V, true>();
 }
 
 template <RoceDispatchTypeClass>
-template <typename T, bool disableL2, bool queueOutput>
+template <typename T, bool disableL2>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::WriteDataToWinOut(LocalTensor<T>& xOutTensor,
                                                                                             LocalTensor<T>& xTempTensor,
                                                                                             GM_ADDR rankGM,
@@ -1852,12 +2189,7 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::WriteD
     // A5 的 UB 到 UB 搬运走 V 管线。
     DataCopy(xTempTensor, xOutTensor, insertDataParams);
     DataCopy(xFlagTensor[SPLIT_BLOCK_DATA_SIZE / sizeof(uint64_t)], commFlagTensor_, insertFlagParams);
-    if constexpr (queueOutput) {
-        xTempQueue_.EnQue(xTempTensor);
-        xTempTensor = xTempQueue_.DeQue<T>();
-    } else {
-        SyncFunc<AscendC::HardEvent::V_MTE3>();
-    }
+    DispatchSync<HardEvent::V_MTE3, true>();
     uint32_t copyCount = blockCnt * SERVER_STATE_ALIGN / sizeof(T);
     GlobalTensor<T> dataDstWinGMTensor;
     dataDstWinGMTensor.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(rankGM));
@@ -1869,14 +2201,55 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::WriteD
 
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ProcessToken(
-    LocalTensor<XCommInType>& xInTensor, GM_ADDR rankGM, uint32_t topKIndex, float expertScale)
+    LocalTensor<XCommInType>& xInTensor, GM_ADDR rankGM, uint32_t topKIndex, float expertScale, uint32_t sourceRank,
+    uint32_t tokenId)
 {
-    AscendC::WaitFlag<HardEvent::MTE3_V>(gatherPacketFree_[gatherPacketSlot_]);
-    LocalTensor<XCommInType> flagged =
-        gatherPacketBuf_.Get<XCommInType>()[gatherPacketSlot_ * hCommuSize_ / sizeof(XCommInType)];
-    FillKAndScale(xInTensor, topKIndex, expertScale);
-    WriteDataToWinOut<XCommInType, true, false>(xInTensor, flagged, rankGM, blockCntPerTokenToExpert_);
-    SetFlag<HardEvent::MTE3_V>(gatherPacketFree_[gatherPacketSlot_]);
+    const auto event = static_cast<TEventID>(gatherPacketSlot_);
+    AscendC::WaitFlag<HardEvent::MTE3_V>(event);
+    LocalTensor<XCommInType> flagged = gatherPacketBuf_[gatherPacketSlot_ * hCommuSize_ / sizeof(XCommInType)];
+    if (fastGatherPack_) {
+        constexpr uint32_t fullBlocks = GATHER_WIRE_PREFIX_BLOCKS;
+        constexpr uint32_t prefixBytes = fullBlocks * SERVER_STATE_ALIGN;
+        constexpr uint32_t payloadTailBytes = 3712U - fullBlocks * SPLIT_BLOCK_DATA_SIZE;
+        constexpr uint32_t triple = (prefixBytes + payloadTailBytes) / sizeof(uint32_t);
+        constexpr uint32_t weight = triple + UB_ALIGN / sizeof(uint32_t);
+        if (gatherBs32Pair_) {
+            // The two fixed pair input slots keep the source record and its eight epoch flags.
+            // V writes disjoint output regions. The tail patches only the expert route and weight.
+            constexpr uint32_t topKLane = payloadTailBytes / sizeof(uint32_t) + 2U - GATHER_VECTOR_WORDS;
+            constexpr uint32_t weightLane = (payloadTailBytes + UB_ALIGN) / sizeof(uint32_t) - GATHER_VECTOR_WORDS;
+            DataCopy(flagged, xInTensor, prefixBytes);
+            LocalTensor<XCommInType> targetTail = flagged[prefixBytes];
+            LocalTensor<XCommInType> sourceTail = xInTensor[prefixBytes];
+            VF_CALL<CopyGatherWireTailVf>(reinterpret_cast<__local_mem__ uint32_t*>(targetTail.GetPhyAddr()),
+                                          reinterpret_cast<__local_mem__ uint32_t*>(sourceTail.GetPhyAddr()), topKLane,
+                                          weightLane, topKIndex, expertScale);
+        } else {
+            // V writes the quantized data and scales. S owns the disjoint per-route metadata.
+            const DataCopyParams payload{fullBlocks, COMM_COPY_BLOCK, 0U, INSERT_DATA_STRIDE};
+            DataCopy(flagged, xInTensor, payload);
+            DataCopy(flagged[prefixBytes], xInTensor[fullBlocks * SPLIT_BLOCK_DATA_SIZE], payloadTailBytes);
+            AscendC::WaitFlag<HardEvent::MTE3_S>(event);
+            auto route = flagged.template ReinterpretCast<uint32_t>();
+            route.SetValue(triple, sourceRank);
+            route.SetValue(triple + 1U, tokenId);
+            route.SetValue(triple + 2U, topKIndex);
+            flagged.template ReinterpretCast<float>().SetValue(weight, expertScale);
+            DispatchSync<HardEvent::S_MTE3, true>();
+        }
+        DispatchSync<HardEvent::V_MTE3, true>();
+        GlobalTensor<XCommInType> target;
+        target.SetGlobalBuffer(reinterpret_cast<__gm__ XCommInType*>(rankGM));
+        target.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
+        DataCopy(target, flagged, hCommuSize_ / sizeof(XCommInType));
+        if (!gatherBs32Pair_) {
+            SetFlag<HardEvent::MTE3_S>(event);
+        }
+    } else {
+        FillKAndScale(xInTensor, topKIndex, expertScale);
+        WriteDataToWinOut<XCommInType, true>(xInTensor, flagged, rankGM, blockCntPerTokenToExpert_);
+    }
+    SetFlag<HardEvent::MTE3_V>(event);
     if (++gatherPacketSlot_ == gatherPacketBufferNum_) {
         gatherPacketSlot_ = 0U;
     }
@@ -1894,7 +2267,14 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::QuantC
 {
     LocalTensor<uint8_t> singleByteTok = tokenData.template ReinterpretCast<uint8_t>();
     Duplicate(singleByteTok, QUANT_PADDING_VALUE, hAlignSize_);
-    SyncFunc<AscendC::HardEvent::V_MTE2>();
+    DispatchSync<HardEvent::V_MTE2, true>();
+}
+
+template <RoceDispatchTypeClass>
+__aicore__ inline uint64_t MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::GetCombineServerInfoOffset(
+    uint32_t serverIdx) const
+{
+    return static_cast<uint64_t>(serverIdx) * (combineBitmapTokenNum_ + UB_ALIGN / sizeof(uint32_t));
 }
 
 template <RoceDispatchTypeClass>
@@ -1903,11 +2283,15 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::StoreT
                                                                                            uint32_t bitmap,
                                                                                            uint32_t tokenStride)
 {
-    const uint64_t offset = static_cast<uint64_t>(serverIdx) * (combineBitmapTokenNum_ + UB_ALIGN / sizeof(uint32_t)) +
-                            UB_ALIGN / sizeof(uint32_t) + tokenId;
+    const uint64_t offset = GetCombineServerInfoOffset(serverIdx) + UB_ALIGN / sizeof(uint32_t) + tokenId;
+    if (gatherBs32Pair_) {
+        // Each lane owns one word per source server. Combine starts after this kernel ends.
+        AscendC::WriteGmByPassDCache(combineServerInfoGMTensor_.GetPhyAddr(offset), bitmap);
+        return;
+    }
     const uint32_t source = tokenId / tokenStride * (UB_ALIGN / sizeof(uint32_t));
     combineBitmapTensor_.SetValue(source, bitmap);
-    SyncFunc<HardEvent::S_MTE3>();
+    DispatchSync<HardEvent::S_MTE3, true>();
     DataCopyPad(combineServerInfoGMTensor_[offset], combineBitmapTensor_[source],
                 DataCopyExtParams{1U, uint32_t(sizeof(uint32_t)), 0U, 0U, 0U});
 }
@@ -1916,33 +2300,66 @@ template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::SendToExpert(
     LocalTensor<XCommInType>& recvTmpTensor, uint32_t serverIdx, uint32_t tokenStride, uint32_t bufferIndex)
 {
+    if (gatherBs32Pair_ && rankSizePerServer_ == 16U && moeExpertNum_ == 384U) {
+        SendToExpertRoutes<true>(recvTmpTensor, serverIdx, tokenStride, bufferIndex);
+    } else {
+        SendToExpertRoutes<false>(recvTmpTensor, serverIdx, tokenStride, bufferIndex);
+    }
+}
+
+template <RoceDispatchTypeClass>
+template <bool FixedLayout>
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::SendToExpertRoutes(
+    LocalTensor<XCommInType>& recvTmpTensor, uint32_t serverIdx, uint32_t tokenStride, uint32_t bufferIndex)
+{
     LocalTensor<XCommInType> tokenData;
     LocalTensor<uint32_t> routing = recvTmpTensor.template ReinterpretCast<uint32_t>();
     LocalTensor<float> weights = recvTmpTensor.template ReinterpretCast<float>();
-    const uint32_t sourceRank = routing.GetValue(serverTripleOffset_);
-    const uint32_t tokenId = routing.GetValue(serverTripleOffset_ + 1U);
+    const bool forwardWire = gatherBs32Pair_ && fastGatherPack_;
+    const uint32_t flagWords = forwardWire ? GATHER_WIRE_FLAG_WORDS : 0U;
+    const uint32_t sourceRank = routing.GetValue(serverTripleOffset_ + flagWords);
+    const uint32_t tokenId = routing.GetValue(serverTripleOffset_ + flagWords + 1U);
+    const uint32_t expertsPerRank = FixedLayout ? 12U : moeExpertNumPerRank_;
+    const uint32_t routes = FixedLayout ? 8U : axisK_;
     uint32_t bitmap = 0U;
-    for (uint32_t k = 0U; k < axisK_; ++k) {
-        const uint32_t expertId = routing.GetValue(serverExpertIdsOffset_ + k);
-        if (expertId >= moeExpertNum_) {
-            continue;
-        }
-        const uint32_t targetRank = expertId / moeExpertNumPerRank_;
-        if (!IsInSameServer(targetRank)) {
-            continue;
+    for (uint32_t k = 0U; k < routes; ++k) {
+        const uint32_t expertId = routing.GetValue(serverExpertIdsOffset_ + flagWords + k);
+        uint32_t targetRank;
+        uint32_t localExpert;
+        if constexpr (FixedLayout) {
+            // Each server owns one continuous range of 16 ranks with 12 experts each.
+            const uint32_t inServer = expertId - startRankId_ * 12U;
+            if (inServer >= 16U * 12U) {
+                continue;
+            }
+            const uint32_t rankInServer = inServer / 12U;
+            targetRank = startRankId_ + rankInServer;
+            localExpert = inServer - rankInServer * 12U;
+        } else {
+            if (expertId >= moeExpertNum_) {
+                continue;
+            }
+            targetRank = expertId / expertsPerRank;
+            if (!IsInSameServer(targetRank)) {
+                continue;
+            }
+            localExpert = expertId % expertsPerRank;
         }
         if (bitmap == 0U) {
-            tokenData = tokenDataBuf_.Get<XCommInType>()[bufferIndex * hCommuSize_ / sizeof(XCommInType)];
-            DataCopy(tokenData, recvTmpTensor, hScaleIdxSize_ / sizeof(XCommInType));
+            if (forwardWire) {
+                tokenData = recvTmpTensor;
+            } else {
+                tokenData = tokenDataBuf_[bufferIndex * hCommuSize_ / sizeof(XCommInType)];
+                DataCopy(tokenData, recvTmpTensor, hScaleIdxSize_ / sizeof(XCommInType));
+            }
         }
         bitmap |= 1U << k;
-        const uint64_t pair =
-            static_cast<uint64_t>(sourceRank) * moeExpertNumPerRank_ + expertId % moeExpertNumPerRank_;
+        const uint64_t pair = static_cast<uint64_t>(sourceRank) * expertsPerRank + localExpert;
         GM_ADDR target = GetWindAddrByRankId(targetRank) + (pair * axisMaxBS_ + tokenId) * expertTokenStride_;
-        ProcessToken(tokenData, target, k, weights.GetValue(serverExpertScalesOffset_ + k));
+        ProcessToken(tokenData, target, k, weights.GetValue(serverExpertScalesOffset_ + flagWords + k), sourceRank,
+                     tokenId);
     }
     StoreTokenBitmap(serverIdx, tokenId, bitmap, tokenStride);
-    tokenInQueue_.FreeTensor(recvTmpTensor);
 }
 
 template <RoceDispatchTypeClass>
@@ -1956,7 +2373,7 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::WaitTo
     const bool local = serverIdx == static_cast<uint32_t>(serverId_);
     for (uint32_t item = 0U; !local && item < AscendC::Std::min(tokenCnt, gatherInputBufferNum_); ++item) {
         GM_ADDR token = source + static_cast<uint64_t>(startTokenIdx + item * tokenStride) * serverRecordAlignLen_;
-        SubmitPrefetchedFlag(item, token + SPLIT_BLOCK_DATA_SIZE, COMM_FLAG_COPY_STRIDE, serverRecordBlockCnt_);
+        SubmitPrefetchedFlag(item, token + SPLIT_BLOCK_DATA_SIZE, serverRecordBlockCnt_);
     }
     uint32_t issued = 0U;
     for (uint32_t done = 0U; done < tokenCnt; ++done) {
@@ -1967,78 +2384,138 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::WaitTo
             }
         } while (issued == done);
         const uint32_t slot = done % gatherInputBufferNum_;
-        LocalTensor<XCommInType> input = tokenInQueue_.DeQue<XCommInType>();
-        AscendC::WaitFlag<HardEvent::MTE2_S>(payloadReadyEvents_[slot]);
+        AscendC::WaitFlag<HardEvent::MTE2_S>(static_cast<TEventID>(slot));
+        LocalTensor<XCommInType> input =
+            inputBuf_.ReinterpretCast<XCommInType>()[slot * serverRecordAlignLen_ / sizeof(XCommInType)];
         SendToExpert(input, serverIdx, tokenStride, slot);
     }
 }
 
 template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ClearOwnedBitmapTail(uint32_t serverIdx,
-                                                                                               uint32_t tokenCount,
-                                                                                               uint32_t firstToken,
-                                                                                               uint32_t tokenStride)
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::GatherServerTokens(
+    uint32_t serverIdx, uint32_t firstAivId, uint32_t useAivPerServer, LocalTensor<uint32_t>& serverFlagTensor)
 {
-    const uint32_t firstTail =
-        firstToken < tokenCount ? firstToken + Ceil(tokenCount - firstToken, tokenStride) * tokenStride : firstToken;
-    for (uint32_t tokenId = firstTail; tokenId < combineBitmapTokenNum_; tokenId += tokenStride) {
-        StoreTokenBitmap(serverIdx, tokenId, 0U, tokenStride);
+    const uint32_t tokenCount = WaitStatusFlag(serverIdx, serverFlagTensor);
+    const uint32_t firstToken = aivId_ - firstAivId;
+    if (firstToken == 0U) {
+        AscendC::WriteGmByPassDCache(combineServerInfoGMTensor_.GetPhyAddr(GetCombineServerInfoOffset(serverIdx)),
+                                     ROCE_ASSIST_TOKEN_COUNT_TAG ^ tokenCount);
     }
+    const uint32_t count = firstToken < tokenCount ? Ceil(tokenCount - firstToken, useAivPerServer) : 0U;
+    WaitToken(count, serverIdx, firstToken, useAivPerServer);
 }
 
 template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::GatherServerTokens(uint32_t serverIdx,
-                                                                                             uint32_t firstAivId,
-                                                                                             uint32_t useAivPerServer,
-                                                                                             TBuf<>& serverFlagBuf)
+__aicore__ inline uint32_t MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ReadGatherActiveTokens(GM_ADDR header)
 {
-    uint32_t tokenCount;
-    WaitStatusFlag(serverIdx, serverFlagBuf, tokenCount);
-    if (aivId_ == firstAivId) {
-        const uint64_t offset =
-            static_cast<uint64_t>(serverIdx) * (combineBitmapTokenNum_ + UB_ALIGN / sizeof(uint32_t));
-        if (serverIdx == static_cast<uint32_t>(serverId_)) {
-            SyncFunc<HardEvent::S_MTE3>();
-        } else {
-            SyncFunc<HardEvent::MTE2_MTE3>();
-        }
-        DataCopyPad(combineServerInfoGMTensor_[offset], serverFlagBuf.Get<uint32_t>(),
-                    DataCopyExtParams{1U, UB_ALIGN, 0U, 0U, 0U});
+    auto* epoch = reinterpret_cast<__gm__ uint64_t*>(header + SPLIT_BLOCK_DATA_SIZE);
+    if (AscendC::ReadGmByPassDCache(epoch) != opSequence_) {
+        return ~uint32_t{0};
     }
-    const uint32_t firstToken = aivId_ - firstAivId;
-    const uint32_t count = firstToken < tokenCount ? Ceil(tokenCount - firstToken, useAivPerServer) : 0U;
-    WaitToken(count, serverIdx, firstToken, useAivPerServer);
-    ClearOwnedBitmapTail(serverIdx, tokenCount, firstToken, useAivPerServer);
+    return AscendC::ReadGmByPassDCache(reinterpret_cast<__gm__ uint32_t*>(header + SERVER_ACTIVE_BS_OFFSET));
+}
+
+template <RoceDispatchTypeClass>
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::IssueGatherPairInput(GM_ADDR address,
+                                                                                               uint32_t slot)
+{
+    auto input = inputBuf_.template ReinterpretCast<XCommInType>()[slot * serverRecordAlignLen_ / sizeof(XCommInType)];
+    if (fastGatherPack_) {
+        GlobalTensor<XCommInType> source;
+        source.SetGlobalBuffer(reinterpret_cast<__gm__ XCommInType*>(address));
+        source.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
+        DataCopy(input, source, serverRecordAlignLen_ / sizeof(XCommInType));
+    } else {
+        ReadDataFromWindows<XCommInType, true>(address, serverRecordBlockCnt_, input);
+    }
+    AscendC::SetFlag<HardEvent::MTE2_S>(static_cast<TEventID>(slot));
+}
+
+template <RoceDispatchTypeClass>
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::ConsumeGatherPairInput(uint32_t server,
+                                                                                                 uint32_t slot)
+{
+    AscendC::WaitFlag<HardEvent::MTE2_S>(static_cast<TEventID>(slot));
+    auto input = inputBuf_.template ReinterpretCast<XCommInType>()[slot * serverRecordAlignLen_ / sizeof(XCommInType)];
+    SendToExpert(input, server, aivUsedGather_, slot);
+}
+
+template <RoceDispatchTypeClass>
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::GatherBs32Pair(uint32_t lane)
+{
+    constexpr uint32_t unset = ~uint32_t{0};
+    const uint32_t local = static_cast<uint32_t>(serverId_);
+    const uint32_t peer = local ^ 1U;
+    GM_ADDR base = GetRoceDispatchAddr(GetRoceBaseByServerId(local));
+    GM_ADDR localHeader = GetRoceReceiveAddr(base, local);
+    GM_ADDR peerHeader = GetRoceReceiveAddr(base, peer);
+    const auto tokenOffset = SERVER_TOKEN_AREA_OFFSET + static_cast<uint64_t>(lane) * serverRecordAlignLen_;
+    GM_ADDR peerToken = peerHeader + tokenOffset;
+    GM_ADDR peerFlags = peerToken + SPLIT_BLOCK_DATA_SIZE;
+    IssueGatherPairInput(localHeader + tokenOffset, 0U);
+    uint32_t peerCount = ReadGatherActiveTokens(peerHeader);
+    const bool prefetched = peerCount != unset && lane < peerCount;
+    if (prefetched) {
+        SubmitPrefetchedFlag(1U, peerFlags, serverRecordBlockCnt_);
+    }
+    const bool remoteReady = prefetched && TestPrefetchedFlag(1U, peerFlags, serverRecordBlockCnt_);
+    if (remoteReady) {
+        IssueGatherPairInput(peerToken, 1U);
+        ConsumeGatherPairInput(peer, 1U);
+    }
+    ConsumeGatherPairInput(local, 0U);
+    while (peerCount == unset) {
+        peerCount = ReadGatherActiveTokens(peerHeader);
+    }
+    if (!remoteReady && lane < peerCount) {
+        if (!prefetched) {
+            SubmitPrefetchedFlag(1U, peerFlags, serverRecordBlockCnt_);
+        }
+        while (!TestPrefetchedFlag(1U, peerFlags, serverRecordBlockCnt_)) {
+        }
+        IssueGatherPairInput(peerToken, 1U);
+        ConsumeGatherPairInput(peer, 1U);
+    }
+    if (lane == 0U) {
+        AscendC::WriteGmByPassDCache(combineServerInfoGMTensor_.GetPhyAddr(GetCombineServerInfoOffset(local)),
+                                     ROCE_ASSIST_TOKEN_COUNT_TAG ^ activeMaskBsCnt_);
+        AscendC::WriteGmByPassDCache(combineServerInfoGMTensor_.GetPhyAddr(GetCombineServerInfoOffset(peer)),
+                                     ROCE_ASSIST_TOKEN_COUNT_TAG ^ peerCount);
+    }
 }
 
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::GatherTokenFrRemote()
 {
-    InitGatherTokenBuffer();
-    TBuf<> serverFlagBuf;
-    tpipe_->InitBuffer(serverFlagBuf, GetFlagCheckBufferSize(1U));
+    LocalTensor<uint32_t> serverFlagTensor = InitGatherTokenBuffer();
     const uint32_t firstGather = aivUsedCumSum_ + aivUsedRemotComm_;
-    uint32_t first, end, groupSize, groupBegin;
-    CalServerSplitCore(serverNum_ - 1U, firstGather, aivUsedGather_, first, end, groupSize, groupBegin);
-    if (first < end) {
-        PrefetchGatherHeader(first < static_cast<uint32_t>(serverId_) ? first : first + 1U);
-    }
-    GatherServerTokens(serverId_, firstGather, aivUsedGather_, serverFlagBuf);
-    SyncFunc<HardEvent::MTE3_S>();
-    SyncFunc<HardEvent::MTE3_MTE2>();
-    for (uint32_t index = first; index < end; ++index) {
-        const uint32_t server = index < static_cast<uint32_t>(serverId_) ? index : index + 1U;
-        GatherServerTokens(server, groupBegin, groupSize, serverFlagBuf);
-        if (index + 1U < end) {
-            PrefetchGatherHeader(index + 1U < static_cast<uint32_t>(serverId_) ? index + 1U : index + 2U);
+    if (gatherBs32Pair_) {
+        GatherBs32Pair(aivId_ - firstGather);
+    } else {
+        uint32_t first, end, groupSize, groupBegin;
+        CalServerSplitCore(serverNum_ - 1U, firstGather, aivUsedGather_, first, end, groupSize, groupBegin);
+        if (first < end) {
+            PrefetchGatherHeader(first < static_cast<uint32_t>(serverId_) ? first : first + 1U);
         }
-        SyncFunc<HardEvent::MTE3_S>();
-        SyncFunc<HardEvent::MTE3_MTE2>();
+        GatherServerTokens(serverId_, firstGather, aivUsedGather_, serverFlagTensor);
+        DispatchSync<HardEvent::MTE3_S, true>();
+        DispatchSync<HardEvent::MTE3_MTE2, true>();
+        for (uint32_t index = first; index < end; ++index) {
+            const uint32_t server = index < static_cast<uint32_t>(serverId_) ? index : index + 1U;
+            GatherServerTokens(server, groupBegin, groupSize, serverFlagTensor);
+            if (index + 1U < end) {
+                PrefetchGatherHeader(index + 1U < static_cast<uint32_t>(serverId_) ? index + 1U : index + 2U);
+            }
+            DispatchSync<HardEvent::MTE3_S, true>();
+            DispatchSync<HardEvent::MTE3_MTE2, true>();
+        }
     }
     ReleasePrefetchBuffers();
     for (uint32_t slot = 0U; slot < gatherPacketBufferNum_; ++slot) {
-        AscendC::WaitFlag<HardEvent::MTE3_V>(gatherPacketFree_[slot]);
-        tpipe_->ReleaseEventID<HardEvent::MTE3_V>(gatherPacketFree_[slot]);
+        AscendC::WaitFlag<HardEvent::MTE3_V>(static_cast<TEventID>(slot));
+        if (fastGatherPack_ && !gatherBs32Pair_) {
+            AscendC::WaitFlag<HardEvent::MTE3_S>(static_cast<TEventID>(slot));
+        }
     }
 }
 
@@ -2054,9 +2531,9 @@ __aicore__ inline bool MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::IssueC
         }
         const uint32_t rowBytes = UB_ALIGN + maskBytes_;
         GM_ADDR card = windowGM_ + maskAreaOffset_ + static_cast<uint64_t>(current % epWorldSize_) * maskCardBytes_;
-        LocalTensor<uint8_t> mask = localCopyMaskBuf_.Get<uint8_t>()[slot * rowBytes];
+        LocalTensor<uint8_t> mask = localCopyMaskBuf_[slot * rowBytes];
         ReadMaskRows(card, current / epWorldSize_ * rowBytes, rowBytes, mask);
-        AscendC::SetFlag<HardEvent::MTE2_S>(payloadReadyEvents_[slot]);
+        AscendC::SetFlag<HardEvent::MTE2_S>(static_cast<TEventID>(slot));
         copyPairs_[slot] = current;
         return true;
     }
@@ -2064,36 +2541,43 @@ __aicore__ inline bool MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::IssueC
 }
 
 template <RoceDispatchTypeClass>
-__aicore__ inline GM_ADDR MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::GetCopyTokenAddr(uint32_t pair,
-                                                                                              uint32_t ordinal)
+__aicore__ inline GM_ADDR MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::GetCopyPairBase(uint32_t pair)
 {
-    const uint64_t expert = static_cast<uint64_t>(pair % epWorldSize_) * moeExpertNumPerRank_ + pair / epWorldSize_;
-    return windowGM_ + (expert * axisMaxBS_ + pendingTokenIds_.GetValue(ordinal)) * expertTokenStride_;
+    const uint32_t rank = epWorldSize_ == 32U ? pair & 31U : pair % epWorldSize_;
+    const uint32_t localExpert = epWorldSize_ == 32U ? pair >> 5U : pair / epWorldSize_;
+    const uint64_t expert = static_cast<uint64_t>(rank) * moeExpertNumPerRank_ + localExpert;
+    return windowGM_ + expert * axisMaxBS_ * expertTokenStride_;
 }
 
 template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::SubmitCopyFlag(uint32_t pair,
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::SubmitCopyFlag(GM_ADDR sourceBase,
                                                                                          uint32_t ordinal,
                                                                                          uint32_t destination,
                                                                                          uint32_t slot)
 {
-    copyTokenSources_[slot] = GetCopyTokenAddr(pair, ordinal);
+    GM_ADDR source = sourceBase + static_cast<uint64_t>(pendingTokenIds_.GetValue(ordinal)) * expertTokenStride_;
+    copyTokenSources_[slot] = source;
     copyFlagPositions_[slot] = destination + ordinal;
     copyFlagActive_[slot] = true;
-    SubmitPrefetchedFlag(slot, copyTokenSources_[slot] + SPLIT_BLOCK_DATA_SIZE, COMM_FLAG_COPY_STRIDE,
-                         blockCntPerTokenToExpert_);
+    SubmitPrefetchedFlag(slot, source + SPLIT_BLOCK_DATA_SIZE, blockCntPerTokenToExpert_);
 }
 
 template <RoceDispatchTypeClass>
 __aicore__ inline bool MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::IssueCopyToken(uint32_t slot,
                                                                                          uint32_t queueSlot)
 {
-    if (!copyFlagActive_[slot] || !TestPrefetchedFlag(slot)) {
+    if (!copyFlagActive_[slot]) {
         return false;
     }
-    LocalTensor<XOutType> token = localCopyQueue_.AllocTensor<XOutType>();
-    ReadDataFromWindows<XOutType, true, true>(copyTokenSources_[slot], blockCntPerTokenToExpert_, token);
-    localCopyQueue_.EnQue(token);
+    GM_ADDR source = copyTokenSources_[slot];
+    if (!TestPrefetchedFlag(slot, source + SPLIT_BLOCK_DATA_SIZE, blockCntPerTokenToExpert_)) {
+        return false;
+    }
+    AscendC::WaitFlag<HardEvent::MTE3_MTE2>(static_cast<TEventID>(queueSlot));
+    const uint32_t slotBytes = blockCntPerTokenToExpert_ * SPLIT_BLOCK_DATA_SIZE;
+    LocalTensor<XOutType> token = copyTokenBuf_[queueSlot * slotBytes / sizeof(XOutType)];
+    ReadDataFromWindows<XOutType, true>(source, blockCntPerTokenToExpert_, token);
+    AscendC::SetFlag<HardEvent::MTE2_MTE3>(static_cast<TEventID>(queueSlot));
     copyPayloadPositions_[queueSlot] = copyFlagPositions_[slot];
     copyFlagActive_[slot] = false;
     return true;
@@ -2108,6 +2592,7 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::LoadNe
     cursor.destination = cursor.pair == 0U ? 0U : sendCntTensor_.GetValue(cursor.pair - 1U - copyPrefixStart_);
     cursor.count = sendCntTensor_.GetValue(cursor.pair - copyPrefixStart_) - cursor.destination;
     cursor.ordinal = 0U;
+    cursor.sourceBase = GetCopyPairBase(cursor.pair);
     BuildCopyTokenIds(slot);
     IssueCopyPair(cursor.nextPair, end, slot);
 }
@@ -2118,66 +2603,103 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::Prefet
                                                                                              uint32_t active,
                                                                                              uint32_t slots)
 {
-    bool loadedPair = false;
     for (uint32_t slot = 0U; slot < slots; ++slot) {
         if (copyFlagActive_[slot]) {
             continue;
         }
         if (cursor.ordinal == cursor.count) {
-            if (loadedPair || cursor.pairsRead == active) {
+            if (cursor.pairsRead == active) {
                 break;
             }
             LoadNextCopyPair(cursor, end);
-            loadedPair = true;
         }
-        SubmitCopyFlag(cursor.pair, cursor.ordinal++, cursor.destination, slot);
+        SubmitCopyFlag(cursor.sourceBase, cursor.ordinal++, cursor.destination, slot);
+    }
+}
+
+template <RoceDispatchTypeClass>
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::PrefetchCurrentCopyTokens(
+    RoceCopyCursor& cursor, uint32_t slots)
+{
+    for (uint32_t slot = 0U; slot < slots && cursor.ordinal < cursor.count; ++slot) {
+        if (!copyFlagActive_[slot]) {
+            SubmitCopyFlag(cursor.sourceBase, cursor.ordinal++, cursor.destination, slot);
+        }
     }
 }
 
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::CopyExpertPairs(uint32_t first, uint32_t end,
-                                                                                          uint32_t active)
+                                                                                          uint32_t active,
+                                                                                          uint32_t tokens)
 {
     uint32_t next = first;
     for (uint32_t slot = 0U; slot < AscendC::Std::min(active, copyBufferNum_); ++slot) {
         IssueCopyPair(next, end, slot);
     }
-    const uint32_t previous = first == 0U ? 0U : sendCntTensor_.GetValue(first - 1U - copyPrefixStart_);
-    const uint32_t tokens = sendCntTensor_.GetValue(end - 1U - copyPrefixStart_) - previous;
     RoceCopyCursor cursor{next, 0U, 0U, 0U, 0U, 0U};
     WaitAndFormatOutput(cursor, end, active, tokens);
 }
 
 template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitLocalCopyBuffer(uint32_t firstPair,
-                                                                                              uint32_t endPair)
+__aicore__ inline uint32_t MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitLocalCopyBuffer(uint32_t firstPair,
+                                                                                                  uint32_t endPair)
 {
     PipeBarrier<PIPE_ALL>();
-    tpipe_->Reset();
-    quantInst_.dynamicScalesOutGMTensor_ = dynamicScalesOutGMTensor_;
     copyPrefixStart_ =
         (firstPair == 0U ? 0U : firstPair - 1U) / (UB_ALIGN / sizeof(int32_t)) * (UB_ALIGN / sizeof(int32_t));
+    const uint32_t prefixOffset = GetFlagCheckBufferSize(aivUsedCumSum_);
     const uint32_t prefixBytes = Align32((endPair - copyPrefixStart_) * sizeof(int32_t));
-    const uint32_t tokenBytes = blockCntPerTokenToExpert_ * SPLIT_BLOCK_DATA_SIZE;
+    const uint32_t pendingOffset = prefixOffset + prefixBytes;
     const uint32_t routeBytes = Align32(axisMaxBS_ * axisK_ * sizeof(uint32_t));
-    tpipe_->InitBuffer(localCopyStatusBuf_, GetFlagCheckBufferSize(aivUsedCumSum_));
-    tpipe_->InitBuffer(localCopyPrefixBuf_, prefixBytes);
-    tpipe_->InitBuffer(pendingTokenBuf_, copyBufferNum_ * routeBytes);
-    tpipe_->InitBuffer(localCopyIndexBuf_, routeBytes);
-    tpipe_->InitBuffer(localCopyMaskBuf_, copyBufferNum_ * (UB_ALIGN + maskBytes_));
-    tpipe_->InitBuffer(localCopyQueue_, copyBufferNum_, tokenBytes);
-    statusFp32Tensor_ = localCopyStatusBuf_.Get<float>();
-    sendCntTensor_ = localCopyPrefixBuf_.Get<int32_t>();
-    pendingTokenIds_ = pendingTokenBuf_.Get<uint32_t>();
+    const uint32_t pendingBytes = copyBufferNum_ * routeBytes;
+    const uint32_t indexOffset = pendingOffset + pendingBytes;
+    const uint32_t maskOffset = indexOffset + routeBytes;
+    const uint32_t maskBytes = copyBufferNum_ * (UB_ALIGN + maskBytes_);
+    const uint32_t tokenOffset = maskOffset + maskBytes;
+    const uint32_t tokenBytes = copyBufferNum_ * blockCntPerTokenToExpert_ * SPLIT_BLOCK_DATA_SIZE;
+
+    copyStatusTensor_ = LocalTensor<uint64_t>(TPosition::VECCALC, 0U, prefixOffset / sizeof(uint64_t));
+    sendCntTensor_ = LocalTensor<int32_t>(TPosition::VECCALC, prefixOffset, prefixBytes / sizeof(int32_t));
+    pendingTokenBuf_ = LocalTensor<uint32_t>(TPosition::VECCALC, pendingOffset, pendingBytes / sizeof(uint32_t));
+    localCopyIndexBuf_ = LocalTensor<uint32_t>(TPosition::VECCALC, indexOffset, routeBytes / sizeof(uint32_t));
+    localCopyMaskBuf_ = LocalTensor<uint8_t>(TPosition::VECCALC, maskOffset, maskBytes);
+    copyTokenBuf_ = LocalTensor<XOutType>(TPosition::VECCALC, tokenOffset, tokenBytes / sizeof(XOutType));
+    pendingTokenIds_ = pendingTokenBuf_;
+    return tokenOffset + tokenBytes;
 }
 
 template <RoceDispatchTypeClass>
-__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::WaitCumSumFlag()
+__aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::WaitCumSumFlag(uint32_t firstPair,
+                                                                                         uint32_t endPair)
 {
-    LocalTensor<uint64_t> statusU64Tensor = statusFp32Tensor_.ReinterpretCast<uint64_t>();
     GM_ADDR flagAddr =
         statusDataSpaceGm_ + CUMSUM_FLAG_OFFSET + static_cast<uint64_t>(aivId_) * aivUsedCumSum_ * UB_ALIGN;
-    WaitFlag<true>(flagAddr, statusU64Tensor, UB_ALIGN - sizeof(uint64_t), aivUsedCumSum_);
+    // Output offsets use the predecessor prefix as well as every assigned pair.
+    // A count core publishes only after its complete mask rows and prefixes are visible.
+    // Core 0 still completes expertTokenNums before the kernel can finish.
+    const uint32_t predecessor = firstPair == 0U ? 0U : firstPair - 1U;
+    uint32_t firstCore;
+    uint32_t endCore;
+    if (axisMaxBS_ == 32U && axisK_ == 8U && epWorldSize_ == 32U && moeExpertNum_ == 384U && aivUsedCumSum_ == 4U) {
+        // Four equal 96-entry slices. Include the predecessor's owner at each boundary.
+        constexpr uint32_t entriesPerCore = 384U / 4U;
+        firstCore = predecessor / entriesPerCore;
+        endCore = (endPair - 1U) / entriesPerCore + 1U;
+    } else {
+        firstCore = aivUsedCumSum_;
+        endCore = 0U;
+        for (uint32_t core = 0U; core < aivUsedCumSum_; ++core) {
+            uint32_t first, end, count;
+            CalcSplitRange(rscvStatusNum_, aivUsedCumSum_, core, first, end, count);
+            if (count != 0U && first < endPair && end > predecessor) {
+                firstCore = AscendC::Std::min(firstCore, core);
+                endCore = core + 1U;
+            }
+        }
+    }
+    flagAddr += static_cast<uint64_t>(firstCore) * UB_ALIGN;
+    WaitFlag<true>(flagAddr, copyStatusTensor_, UB_ALIGN - sizeof(uint64_t), endCore - firstCore);
 }
 
 template <RoceDispatchTypeClass>
@@ -2215,28 +2737,30 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::CopyOu
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::InitCopyTokenIndices()
 {
-    LocalTensor<uint32_t> tokenIds = localCopyIndexBuf_.Get<uint32_t>();
+    LocalTensor<uint32_t>& tokenIds = localCopyIndexBuf_;
     const uint32_t routes = axisMaxBS_ * axisK_;
     CreateVecIndex(tokenIds.ReinterpretCast<int32_t>(), int32_t(0), routes);
-    Duplicate(pendingTokenIds_, axisK_, routes);
-    Div(tokenIds, tokenIds, pendingTokenIds_, routes);
-    PipeBarrier<PIPE_V>();
+    if (axisK_ == 8U) {
+        ShiftRight(tokenIds, tokenIds, 3U, routes);
+    } else {
+        Duplicate(pendingTokenIds_, axisK_, routes);
+        Div(tokenIds, tokenIds, pendingTokenIds_, routes);
+    }
 }
 
 template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::BuildCopyTokenIds(uint32_t slot)
 {
     const uint32_t rowBytes = UB_ALIGN + maskBytes_;
-    AscendC::WaitFlag<HardEvent::MTE2_S>(payloadReadyEvents_[slot]);
-    LocalTensor<uint32_t> words = localCopyMaskBuf_.Get<uint8_t>()[slot * rowBytes].ReinterpretCast<uint32_t>();
-    pendingTokenIds_ =
-        pendingTokenBuf_.Get<uint32_t>()[slot * Align32(axisMaxBS_ * axisK_ * sizeof(uint32_t)) / sizeof(uint32_t)];
-    LocalTensor<uint32_t> tokenIds = localCopyIndexBuf_.Get<uint32_t>();
+    AscendC::WaitFlag<HardEvent::MTE2_S>(static_cast<TEventID>(slot));
+    LocalTensor<uint32_t> words = localCopyMaskBuf_[slot * rowBytes].ReinterpretCast<uint32_t>();
+    pendingTokenIds_ = pendingTokenBuf_[slot * Align32(axisMaxBS_ * axisK_ * sizeof(uint32_t)) / sizeof(uint32_t)];
+    LocalTensor<uint32_t>& tokenIds = localCopyIndexBuf_;
     const uint32_t routes = words.GetValue(0U) * axisK_;
     uint64_t selected = 0U;
-    SyncFunc<HardEvent::S_V>();
+    DispatchSync<HardEvent::S_V, true>();
     GatherMask(pendingTokenIds_, tokenIds, words[UB_ALIGN / sizeof(uint32_t)], true, routes, {1, 1, 0, 0}, selected);
-    SyncFunc<HardEvent::V_S>();
+    DispatchSync<HardEvent::V_S, true>();
 }
 
 template <RoceDispatchTypeClass>
@@ -2248,10 +2772,12 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::WaitAn
     const uint32_t slots = AscendC::Std::min(tokenCount, copyBufferNum_);
     for (uint32_t slot = 0U; slot < slots; ++slot) {
         copyFlagActive_[slot] = false;
+        AscendC::SetFlag<HardEvent::MTE3_MTE2>(static_cast<TEventID>(slot));
     }
     PrefetchCopyTokens(cursor, end, active, slots);
     uint32_t issued = 0U;
-    for (uint32_t done = 0U; done < tokenCount; ++done) {
+    uint32_t done = 0U;
+    while (done < tokenCount) {
         do {
             for (uint32_t slot = 0U; slot < slots && issued < done + copyBufferNum_; ++slot) {
                 if (IssueCopyToken(slot, issued % copyBufferNum_)) {
@@ -2262,13 +2788,33 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::WaitAn
                 PrefetchCopyTokens(cursor, end, active, slots);
             }
         } while (issued == done);
-        LocalTensor<XOutType> token = localCopyQueue_.DeQue<XOutType>();
-        CopyOut(token, copyPayloadPositions_[done % copyBufferNum_], 1U);
-        localCopyQueue_.FreeTensor(token);
+        const uint32_t slot = done % copyBufferNum_;
+        // Coalesce only consecutive payload slots with consecutive output positions.
+        // Stop at the physical UB ring boundary and keep every slot's event balanced.
+        const uint32_t available = AscendC::Std::min(issued - done, copyBufferNum_ - slot);
+        uint32_t run = 1U;
+        while (run < available && copyPayloadPositions_[slot + run] == copyPayloadPositions_[slot] + run) {
+            ++run;
+        }
+        for (uint32_t offset = 0U; offset < run; ++offset) {
+            AscendC::WaitFlag<HardEvent::MTE2_MTE3>(static_cast<TEventID>(slot + offset));
+        }
+        const uint32_t slotBytes = blockCntPerTokenToExpert_ * SPLIT_BLOCK_DATA_SIZE;
+        LocalTensor<XOutType> token = copyTokenBuf_[slot * slotBytes / sizeof(XOutType)];
+        CopyOut(token, copyPayloadPositions_[slot], run);
+        for (uint32_t offset = 0U; offset < run; ++offset) {
+            AscendC::SetFlag<HardEvent::MTE3_MTE2>(static_cast<TEventID>(slot + offset));
+        }
+        done += run;
+        // Refill flags while MTE3 drains payloads, without waiting for another pair's mask.
+        PrefetchCurrentCopyTokens(cursor, slots);
         // Only wait for another pair's mask when no ready payload remains in the FIFO.
-        if (issued == done + 1U) {
+        if (issued == done) {
             PrefetchCopyTokens(cursor, end, active, slots);
         }
+    }
+    for (uint32_t slot = 0U; slot < slots; ++slot) {
+        AscendC::WaitFlag<HardEvent::MTE3_MTE2>(static_cast<TEventID>(slot));
     }
 }
 
@@ -2276,29 +2822,35 @@ template <RoceDispatchTypeClass>
 __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::LocalWindowCopy()
 {
     uint32_t startProcessId, endProcessId, processNum;
-    SplitToCore(rscvStatusNum_, 0, aivNum_, startProcessId, endProcessId, processNum);
+    CalcSplitRange(rscvStatusNum_, aivNum_, aivId_, startProcessId, endProcessId, processNum);
     if (processNum == 0) {
         return;
     }
-    InitLocalCopyBuffer(startProcessId, endProcessId);
-    WaitCumSumFlag();
+    const uint32_t prefetchOffset = InitLocalCopyBuffer(startProcessId, endProcessId);
+    WaitCumSumFlag(startProcessId, endProcessId);
     GlobalTensor<int32_t> workspaceGlobal;
     workspaceGlobal.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(sendCountsOutGM_));
     workspaceGlobal.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
     DataCopyExtParams copy{1U, static_cast<uint32_t>((endProcessId - copyPrefixStart_) * sizeof(int32_t)), 0U, 0U, 0U};
     DataCopyPadExtParams<int32_t> pad{false, 0U, 0U, 0U};
     DataCopyPad(sendCntTensor_, workspaceGlobal[copyPrefixStart_], copy, pad);
-    SyncFunc<AscendC::HardEvent::MTE2_S>();
+    DispatchSync<HardEvent::MTE2_S, true>();
+    const uint32_t initial = startProcessId == 0U ?
+                                 0U :
+                                 static_cast<uint32_t>(sendCntTensor_.GetValue(startProcessId - 1U - copyPrefixStart_));
+    uint32_t previous = initial;
     uint32_t active = 0U;
     for (uint32_t index = startProcessId; index < endProcessId; ++index) {
-        const uint32_t previous = index == 0U ? 0U : sendCntTensor_.GetValue(index - 1U - copyPrefixStart_);
-        active += static_cast<uint32_t>(sendCntTensor_.GetValue(index - copyPrefixStart_)) != previous;
+        const uint32_t current = static_cast<uint32_t>(sendCntTensor_.GetValue(index - copyPrefixStart_));
+        active += current != previous;
+        previous = current;
     }
+    const uint32_t tokens = previous - initial;
     if (active != 0U) {
         InitCopyTokenIndices();
     }
-    InitPrefetchBuffers(copyBufferNum_, GetFlagCheckBufferSize(blockCntPerTokenToExpert_));
-    CopyExpertPairs(startProcessId, endProcessId, active);
+    InitPrefetchBuffers(prefetchOffset, copyBufferNum_, GetFlagCheckBufferSize(blockCntPerTokenToExpert_));
+    CopyExpertPairs(startProcessId, endProcessId, active, tokens);
     PipeBarrier<PIPE_ALL>();
     ReleasePrefetchBuffers();
 }
@@ -2311,12 +2863,16 @@ __aicore__ inline void MoeDistributeDispatchV2Roce<RoceDispatchTypeFunc>::Proces
         CalExpertSendMask();
         QuantAllTokens();
         SyncAll<true>();
+        AscendC::SetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>(1);
+        const uint32_t firstCopyOnly = aivUsedCumSum_ + aivUsedRemotComm_ + aivUsedGather_;
         if (aivId_ < aivUsedCumSum_) {
             CalCumSum();
         } else if (aivId_ < aivUsedCumSum_ + aivUsedRemotComm_) {
             HcclTokenDispatch();
-        } else {
+        } else if (aivId_ < firstCopyOnly) {
             GatherTokenFrRemote();
+        } else if (dedicatedMaskForward_ && aivId_ - firstCopyOnly < aivUsedCumSum_) {
+            ForwardMasksOnCopyCore(aivId_ - firstCopyOnly);
         }
         LocalWindowCopy();
     }

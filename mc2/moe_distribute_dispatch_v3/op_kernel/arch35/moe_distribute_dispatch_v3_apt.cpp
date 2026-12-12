@@ -38,8 +38,13 @@ __global__ __aicore__ void moe_distribute_dispatch_v3(GM_ADDR mc2Context, GM_ADD
                                                       GM_ADDR workspaceGM, GM_ADDR tilingGM)
 {
     REGISTER_TILING_DEFAULT(MoeDistributeDispatchV2TilingData);
-    TPipe pipe;
-    int64_t oriOverflowMode = AscendC::GetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>();
+    struct NoPipe {};
+    using Pipe = AscendC::Std::conditional_t<CommMode == TILINGKEY_TPL_ROCE, NoPipe, TPipe>;
+    [[maybe_unused]] Pipe pipe;
+    if constexpr (CommMode == TILINGKEY_TPL_ROCE) {
+        AscendC::InitSocState();
+    }
+    const int64_t oriOverflowMode = AscendC::GetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>();
 #if ((ORIG_DTYPE_EXPAND_X == DT_BF16) || (ORIG_DTYPE_EXPAND_X == DT_FLOAT16))
     if constexpr (ArchTag == TILINGKEY_TPL_A5) {
         if constexpr (CommMode == TILINGKEY_TPL_MTE) {
@@ -72,7 +77,7 @@ __global__ __aicore__ void moe_distribute_dispatch_v3(GM_ADDR mc2Context, GM_ADD
                     op;
                 op.Init(mc2Context, x, expertIds, scales, xActiveMask, expertScales, elasticInfo, expandXOut,
                         dynamicScalesOut, assistInfoOut, expertTokenNumsOut, epSendCountsOut, expandScalesOut,
-                        workspaceGM, &pipe, &dispatchV2Info);
+                        workspaceGM, &dispatchV2Info);
                 op.Process();
             }
         }
@@ -114,7 +119,7 @@ __global__ __aicore__ void moe_distribute_dispatch_v3(GM_ADDR mc2Context, GM_ADD
                     op;
                 op.Init(mc2Context, x, expertIds, scales, xActiveMask, expertScales, elasticInfo, expandXOut,
                         dynamicScalesOut, assistInfoOut, expertTokenNumsOut, epSendCountsOut, expandScalesOut,
-                        workspaceGM, &pipe, &dispatchV2Info);
+                        workspaceGM, &dispatchV2Info);
                 op.Process();
             }
         }
@@ -156,7 +161,7 @@ __global__ __aicore__ void moe_distribute_dispatch_v3(GM_ADDR mc2Context, GM_ADD
                         op;
                     op.Init(mc2Context, x, expertIds, scales, xActiveMask, expertScales, elasticInfo, expandXOut,
                             dynamicScalesOut, assistInfoOut, expertTokenNumsOut, epSendCountsOut, expandScalesOut,
-                            workspaceGM, &pipe, &dispatchV2Info);
+                            workspaceGM, &dispatchV2Info);
                     op.Process();
                 }
             }
@@ -195,7 +200,7 @@ __global__ __aicore__ void moe_distribute_dispatch_v3(GM_ADDR mc2Context, GM_ADD
                     op;
                 op.Init(mc2Context, x, expertIds, scales, xActiveMask, expertScales, elasticInfo, expandXOut,
                         dynamicScalesOut, assistInfoOut, expertTokenNumsOut, epSendCountsOut, expandScalesOut,
-                        workspaceGM, &pipe, &dispatchV2Info);
+                        workspaceGM, &dispatchV2Info);
                 op.Process();
             }
         }
