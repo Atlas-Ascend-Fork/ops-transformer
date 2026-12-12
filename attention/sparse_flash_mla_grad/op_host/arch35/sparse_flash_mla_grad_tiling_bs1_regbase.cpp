@@ -76,15 +76,13 @@ ge::graphStatus CheckSinks(gert::TilingContext* context, int64_t n1, bool& hasSi
 
     auto sinksDesc = context->GetOptionalInputDesc(sinksIndex);
     auto gradDesc = context->GetOutputDesc(GetOutputInstanceIndex(context, gradIndex));
-    OP_CHECK_IF(sinksDesc == nullptr,
-                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "Missing sinks tensor descriptor."),
+    OP_CHECK_IF(sinksDesc == nullptr, ReportTilingError(context->GetNodeName(), "Missing sinks tensor descriptor."),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(sinksDesc->GetDataType() != ge::DT_FLOAT,
                 OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context->GetNodeName(), "sinks",
                                                       std::to_string(sinksDesc->GetDataType()), "Expected FP32."),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF(gradDesc == nullptr,
-                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "Missing d_sinks tensor descriptor."),
+    OP_CHECK_IF(gradDesc == nullptr, ReportTilingError(context->GetNodeName(), "Missing d_sinks tensor descriptor."),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(gradDesc->GetDataType() != ge::DT_FLOAT,
                 OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context->GetNodeName(), "d_sinks",
@@ -115,94 +113,9 @@ ge::graphStatus CheckUsedSeq(gert::TilingContext* context, InputIndex index, con
 }
 } // namespace
 
-ge::graphStatus CheckAttentionInShape(gert::TilingContext* context)
-{
-    auto attentionInShape = context->GetInputShape(static_cast<size_t>(InputIndex::ATTENTION_OUT));
-    if (attentionInShape == nullptr) {
-        return ge::GRAPH_SUCCESS;
-    }
-    auto queryShape = context->GetInputShape(static_cast<size_t>(InputIndex::QUERY));
-    auto attentionInShapeDim = attentionInShape->GetStorageShape().GetDimNum();
-    auto queryShapeDim = queryShape->GetStorageShape().GetDimNum();
-    if (attentionInShapeDim != queryShapeDim) {
-        OP_LOGE(context, "The dimnum of attentionIn %zu should be equal to query %zu", attentionInShapeDim,
-                queryShapeDim);
-        return ge::GRAPH_FAILED;
-    }
-    for (size_t i = 0; i < queryShapeDim - 1; i++) {
-        if (attentionInShape->GetStorageShape().GetDim(i) != queryShape->GetStorageShape().GetDim(i)) {
-            OP_LOGE(context, "The dim %zu of attentionIn shape is invalid, got %ld, should be %ld", i,
-                    attentionInShape->GetStorageShape().GetDim(i), queryShape->GetStorageShape().GetDim(i));
-            return ge::GRAPH_FAILED;
-        }
-    }
-
-    auto oriKVShape = context->GetOptionalInputShape(static_cast<size_t>(InputIndex::ORI_KV));
-    auto cmpKVShape = context->GetOptionalInputShape(static_cast<size_t>(InputIndex::CMP_KV));
-    if (oriKVShape != nullptr) {
-        auto oriKVShapeDim = oriKVShape->GetStorageShape().GetDimNum();
-        if (attentionInShapeDim != oriKVShapeDim) {
-            OP_LOGE(context, "The dimnum of attentionIn %zu should be equal to ori_kv %zu", attentionInShapeDim,
-                    oriKVShapeDim);
-            return ge::GRAPH_FAILED;
-        }
-        // check head_dim, attention D == value D
-        if (attentionInShape->GetStorageShape().GetDim(queryShapeDim - 1) !=
-            oriKVShape->GetStorageShape().GetDim(queryShapeDim - 1)) {
-            OP_LOGE(context, "The head_dim of attentionIn shape is invalid, got %ld, should be %ld",
-                    attentionInShape->GetStorageShape().GetDim(queryShapeDim - 1),
-                    oriKVShape->GetStorageShape().GetDim(queryShapeDim - 1));
-            return ge::GRAPH_FAILED;
-        }
-    }
-    if (HasCmpKv(cmpKVShape)) {
-        auto cmpKVShapeDim = cmpKVShape->GetStorageShape().GetDimNum();
-        if (attentionInShapeDim != cmpKVShapeDim) {
-            OP_LOGE(context, "The dimnum of attentionIn %zu should be equal to cmp_kv %zu", attentionInShapeDim,
-                    cmpKVShapeDim);
-            return ge::GRAPH_FAILED;
-        }
-        // check head_dim, attention D == value D
-        if (attentionInShape->GetStorageShape().GetDim(queryShapeDim - 1) !=
-            cmpKVShape->GetStorageShape().GetDim(queryShapeDim - 1)) {
-            OP_LOGE(context, "The head_dim of attentionIn shape is invalid, got %ld, should be %ld",
-                    attentionInShape->GetStorageShape().GetDim(queryShapeDim - 1),
-                    cmpKVShape->GetStorageShape().GetDim(queryShapeDim - 1));
-            return ge::GRAPH_FAILED;
-        }
-    }
-
-    return ge::GRAPH_SUCCESS;
-}
-
-ge::graphStatus CheckAttentionInDtype(gert::TilingContext* context)
-{
-    auto query = context->GetInputDesc(static_cast<size_t>(InputIndex::QUERY));
-    auto attentionIn = context->GetInputDesc(static_cast<size_t>(InputIndex::ATTENTION_OUT));
-    OP_CHECK_IF(query == nullptr || attentionIn == nullptr,
-                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "query or attentionIn is nullptr."),
-                return ge::GRAPH_FAILED);
-
-    auto queryType = static_cast<uint32_t>(query->GetDataType());
-    auto attentionInType = static_cast<uint32_t>(attentionIn->GetDataType());
-
-    OP_CHECK_IF(queryType != attentionInType,
-                OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
-                    context->GetNodeName(), "out, query",
-                    std::to_string(attentionInType) + ", " + std::to_string(queryType), "Both dtypes must match."),
-                return ge::GRAPH_FAILED);
-
-    return ge::GRAPH_SUCCESS;
-}
-
 ge::graphStatus CheckTndShapeValid(gert::TilingContext* context, int64_t t1, int64_t n1, int64_t d, int64_t d2,
                                    int64_t n2)
 {
-    if (context == nullptr) {
-        OP_LOGE("SparseFlashMlaGrad", "context is nullptr");
-        return ge::GRAPH_FAILED;
-    }
-
     auto isShapeInValid = (t1 == 0 || n1 == 0 || d == 0 || d2 == 0 || n2 == 0);
     OP_CHECK_IF(isShapeInValid,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context->GetNodeName(), "query, out, kv",
@@ -212,27 +125,6 @@ ge::graphStatus CheckTndShapeValid(gert::TilingContext* context, int64_t t1, int
                                                       "TND dimensions must be nonzero."),
                 return ge::GRAPH_FAILED);
 
-    auto g = n1 / n2;
-    auto ret = CheckAttentionInShape(context);
-    if (ret != ge::GRAPH_SUCCESS) {
-        return ret;
-    }
-
-    return ge::GRAPH_SUCCESS;
-}
-
-ge::graphStatus CheckDtypeValid(gert::TilingContext* context)
-{
-    if (context == nullptr) {
-        OP_LOGE("SparseFlashMlaGrad", "context is nullptr");
-        return ge::GRAPH_FAILED;
-    }
-
-    auto ret = CheckAttentionInDtype(context);
-    if (ret != ge::GRAPH_SUCCESS) {
-        return ret;
-    }
-
     return ge::GRAPH_SUCCESS;
 }
 
@@ -241,10 +133,10 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetShapeAttrsInfo()
     /*
     Get all shape info and attr
     */
-    OP_CHECK_IF(context_ == nullptr, OPS_REPORT_VECTOR_INNER_ERR("SparseFlashMlaGrad", "context is nullptr."),
+    OP_CHECK_IF(context_ == nullptr, ReportTilingError("SparseFlashMlaGrad", "context is nullptr."),
                 return ge::GRAPH_FAILED);
     opName = context_->GetNodeName();
-    OP_CHECK_IF(context_->GetAttrs() == nullptr, OPS_REPORT_VECTOR_INNER_ERR(opName, "GetAttrs is nullptr."),
+    OP_CHECK_IF(context_->GetAttrs() == nullptr, ReportTilingError(opName, "GetAttrs is nullptr."),
                 return ge::GRAPH_FAILED);
 
     auto status = GetBaseShapeInfo();
@@ -264,7 +156,7 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetPlatformInfo()
     uint64_t l2CacheSize;
     if (platformInfoPtr == nullptr) {
         auto compileInfoPtr = reinterpret_cast<const SparseFlashMlaGradCompileInfo*>(context_->GetCompileInfo());
-        OP_CHECK_IF(compileInfoPtr == nullptr, OPS_REPORT_VECTOR_INNER_ERR(opName, "compile_info is null."),
+        OP_CHECK_IF(compileInfoPtr == nullptr, ReportTilingError(opName, "compile_info is null."),
                     return ge::GRAPH_FAILED);
         aicoreParams_.numBlocks = compileInfoPtr->aivNum;
         aicoreParams_.aicNum = compileInfoPtr->aicNum;
@@ -287,12 +179,14 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetPlatformInfo()
     }
 
     OP_CHECK_IF((aicoreParams_.numBlocks == 0) || (aicoreParams_.aicNum == 0),
-                OPS_REPORT_VECTOR_INNER_ERR(opName, "num of coreNum(aivNum) is %lu, num of aicNum is %lu.",
-                                            aicoreParams_.numBlocks, aicoreParams_.aicNum),
+                ReportTilingError(opName, "Invalid core counts: AIV=" + std::to_string(aicoreParams_.numBlocks) +
+                                              ", AIC=" + std::to_string(aicoreParams_.aicNum)),
                 return ge::GRAPH_FAILED);
 
     OP_CHECK_IF(aicoreParams_.ubSize <= 0 || l2CacheSize <= 0,
-                OPS_REPORT_VECTOR_INNER_ERR(opName, "ubSize or l2CacheSize is invalid."), return ge::GRAPH_FAILED);
+                ReportTilingError(opName, "Invalid memory sizes: UB=" + std::to_string(aicoreParams_.ubSize) +
+                                              ", L2=" + std::to_string(l2CacheSize)),
+                return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -363,10 +257,11 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetWorkspaceSize()
 
     // Tiling传递的内存大小、起始地址，统一为字节数，单位为B
     auto blockdim = CalcTschBlockDim(launchBlockDims, aicoreParams_.aicNum, aicoreParams_.numBlocks);
-    OP_CHECK_IF(blockdim == 0,
-                OPS_REPORT_VECTOR_INNER_ERR(opName, "blockdim is 0, aicNum is %lu, aivNum is %lu.",
-                                            aicoreParams_.aicNum, aicoreParams_.numBlocks),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        blockdim == 0,
+        ReportTilingError(opName, "Calculated block dimension is zero: AIC=" + std::to_string(aicoreParams_.aicNum) +
+                                      ", AIV=" + std::to_string(aicoreParams_.numBlocks)),
+        return ge::GRAPH_FAILED);
     context_->SetBlockDim(blockdim);
 
     // 使用SyncAll，需要设置为batch mode模式，所有核同时启动，否则在多流方式下执行可能会卡死
@@ -622,9 +517,8 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::DoCastTiling()
     qPostBaseNum = 128 * 128;
     OP_LOGI(context_, "DoCastTiling qPostBaseNum: %ld.", qPostBaseNum);
 
-    OP_CHECK_IF(qPostBaseNum == 0, OPS_REPORT_VECTOR_INNER_ERR(opName, "qPostBaseNum is 0."), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(usedCoreNum == 0, OPS_REPORT_VECTOR_INNER_ERR(opName, "castUsedCoreNum is 0."),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(qPostBaseNum == 0, ReportTilingError(opName, "qPostBaseNum is 0."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(usedCoreNum == 0, ReportTilingError(opName, "castUsedCoreNum is 0."), return ge::GRAPH_FAILED);
 
     int64_t qPreBlockFactor = (allNumQuery + usedCoreNum - 1) / usedCoreNum;
     int64_t qPreBlockTotal = (allNumQuery + qPreBlockFactor - 1) / qPreBlockFactor;
@@ -700,8 +594,7 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::DoCastTiling()
     int64_t qPostBlockFactor = (qPostBlockOuterTotal + usedCoreNum - 1) / usedCoreNum;
 
     int64_t oriKVPostBaseNum = qPostBaseNum;
-    OP_CHECK_IF(oriKVPostBaseNum == 0, OPS_REPORT_VECTOR_INNER_ERR(opName, "oriKVPostBaseNum is 0."),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(oriKVPostBaseNum == 0, ReportTilingError(opName, "oriKVPostBaseNum is 0."), return ge::GRAPH_FAILED);
     int64_t oriKVPostBlockTotal = allNumOriKV / dAlign * (baseParams_->get_d());
     int64_t oriKVPostTailNumTmp = oriKVPostBlockTotal % oriKVPostBaseNum;
     int64_t oriKVPostTailNum = oriKVPostTailNumTmp == 0 ? oriKVPostBaseNum : oriKVPostTailNumTmp;
@@ -709,8 +602,7 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::DoCastTiling()
     int64_t oriKVPostBlockFactor = (oriKVPostBlockOuterTotal + usedCoreNum - 1) / usedCoreNum;
 
     int64_t cmpKVPostBaseNum = qPostBaseNum;
-    OP_CHECK_IF(cmpKVPostBaseNum == 0, OPS_REPORT_VECTOR_INNER_ERR(opName, "cmpKVPostBaseNum is 0."),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(cmpKVPostBaseNum == 0, ReportTilingError(opName, "cmpKVPostBaseNum is 0."), return ge::GRAPH_FAILED);
     int64_t cmpKVPostBlockTotal = allNumCmpKV / d1Align * baseParams_->get_d1();
     int64_t cmpKVPostTailNumTmp = cmpKVPostBlockTotal % cmpKVPostBaseNum;
     int64_t cmpKVPostTailNum = cmpKVPostTailNumTmp == 0 ? cmpKVPostBaseNum : cmpKVPostTailNumTmp;
@@ -791,8 +683,8 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetBaseShapeInfo()
 {
     auto query = context_->GetInputShape(static_cast<size_t>(InputIndex::QUERY));
     auto queryDesc = context_->GetInputDesc(static_cast<size_t>(InputIndex::QUERY));
-    OP_CHECK_IF(query == nullptr || queryDesc == nullptr,
-                OPS_REPORT_VECTOR_INNER_ERR(opName, "InputShape of q is nullptr."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(query == nullptr || queryDesc == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "query"),
+                return ge::GRAPH_FAILED);
 
     // attrs
     const char* layoutQ = context_->GetAttrs()->GetAttrPointer<char>(static_cast<size_t>(AttrIndex::LAYOUT_Q));
@@ -827,7 +719,7 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetBaseShapeInfo()
     auto dout = context_->GetInputShape(static_cast<size_t>(InputIndex::ATTENTION_OUT_GRAD));
     auto out = context_->GetInputShape(static_cast<size_t>(InputIndex::ATTENTION_OUT));
     if (dout == nullptr || out == nullptr) {
-        OPS_REPORT_VECTOR_INNER_ERR(opName, "Missing d_out or out shape.");
+        OP_LOGE_WITH_INVALID_INPUT(opName, dout == nullptr ? "d_out" : "out");
         return ge::GRAPH_FAILED;
     }
     if (dout->GetStorageShape() != qShape || out->GetStorageShape() != qShape) {
@@ -860,14 +752,14 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetBaseShapeInfo()
             return ge::GRAPH_FAILED;
         }
         auto oriDesc = context_->GetOptionalInputDesc(oriKvIndex);
-        OP_CHECK_IF(oriDesc == nullptr, OPS_REPORT_VECTOR_INNER_ERR(opName, "Missing ori_kv tensor descriptor."),
+        OP_CHECK_IF(oriDesc == nullptr, ReportTilingError(opName, "Missing ori_kv tensor descriptor."),
                     return ge::GRAPH_FAILED);
         OP_CHECK_IF((oriDesc->GetDataType() != ge::DT_BF16 && oriDesc->GetDataType() != ge::DT_FLOAT16),
                     OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(opName, "ori_kv", std::to_string(oriDesc->GetDataType()),
                                                           "Expected FP16 or BF16."),
                     return ge::GRAPH_FAILED);
         auto gradDesc = context_->GetOutputDesc(GetOutputInstanceIndex(context_, gradIndex));
-        OP_CHECK_IF(gradDesc == nullptr, OPS_REPORT_VECTOR_INNER_ERR(opName, "Missing d_ori_kv tensor descriptor."),
+        OP_CHECK_IF(gradDesc == nullptr, ReportTilingError(opName, "Missing d_ori_kv tensor descriptor."),
                     return ge::GRAPH_FAILED);
         OP_CHECK_IF(gradDesc->GetDataType() != queryType || (queryType != ge::DT_BF16 && queryType != ge::DT_FLOAT16),
                     OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(opName, "d_ori_kv", std::to_string(gradDesc->GetDataType()),
@@ -877,10 +769,6 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetBaseShapeInfo()
         if (dimDorikv != D_SIZE) {
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "ori_kv", std::to_string(dimDorikv),
                                                   "Head dimension must be 512.");
-            return ge::GRAPH_FAILED;
-        }
-        if (dimDq < dimDorikv) {
-            OP_LOGE(context_, "head_dim of Query[%ld] cannot be less than head_dim of ori_kv[%ld].", dimDq, dimDorikv);
             return ge::GRAPH_FAILED;
         }
         OP_CHECK_IF(oriKVShape.GetDim(dimSize - 2) != 1,
@@ -914,7 +802,7 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetBaseShapeInfo()
             return ge::GRAPH_FAILED;
         }
         auto cmpDesc = context_->GetOptionalInputDesc(cmpKvIndex);
-        OP_CHECK_IF(cmpDesc == nullptr, OPS_REPORT_VECTOR_INNER_ERR(opName, "Missing cmp_kv tensor descriptor."),
+        OP_CHECK_IF(cmpDesc == nullptr, ReportTilingError(opName, "Missing cmp_kv tensor descriptor."),
                     return ge::GRAPH_FAILED);
         OP_CHECK_IF(cmpDesc->GetDataType() != queryType || (queryType != ge::DT_BF16 && queryType != ge::DT_FLOAT16),
                     OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(opName, "cmp_kv", std::to_string(cmpDesc->GetDataType()),
@@ -924,10 +812,6 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetBaseShapeInfo()
         if (dimDcmpkv != D_SIZE) {
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "cmp_kv", std::to_string(dimDcmpkv),
                                                   "Head dimension must be 512.");
-            return ge::GRAPH_FAILED;
-        }
-        if (dimDq < dimDcmpkv) {
-            OP_LOGE(context_, "head_dim of Query[%ld] cannot be less than head_dim of cmp_kv[%ld].", dimDq, dimDcmpkv);
             return ge::GRAPH_FAILED;
         }
         if (strcmp(layoutQ, TND_STR) == 0) {
@@ -1038,13 +922,6 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetBaseShapeInfo()
         return ge::GRAPH_FAILED;
     }
 
-    auto selected_block_size = SELECTED_BLOCK_SIZE;
-    if (selected_block_size != 1) {
-        OP_LOGE(context_, "SparseFlashMlaGrad only support sparse_block_size [1] now, but got sparse_block_size=%ld.",
-                selected_block_size);
-        return ge::GRAPH_FAILED;
-    }
-
     tmpData.deterministic = (context_->GetDeterministic() == 1);
 
     if (strcmp(layoutQ, TND_STR) == 0) {
@@ -1086,7 +963,6 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetBaseShapeInfo()
 
     baseParams_->set_b(tmpData.b);
     baseParams_->set_g(tmpData.g);
-    OP_CHECK_IF(baseParams_->get_g() == 0, OP_LOGE(context_, "g is 0"), return ge::GRAPH_FAILED);
     baseParams_->set_n2(tmpData.n2);
     baseParams_->set_s1(tmpData.s1);
     baseParams_->set_s2(tmpData.s2);
@@ -1103,9 +979,9 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetBaseShapeInfo()
     tmpData.d1 = baseParams_->get_d1();
     tmpData.dataTypeSize = B32;
     tmpData.queryType = static_cast<uint32_t>(queryType);
-    tmpData.selected_block_size = selected_block_size;
+    tmpData.selected_block_size = SELECTED_BLOCK_SIZE;
 
-    auto ret = CheckDtypeValid(context_);
+    auto ret = CheckAttentionInDtype(context_);
     if (ret != ge::GRAPH_SUCCESS) {
         return ret;
     }

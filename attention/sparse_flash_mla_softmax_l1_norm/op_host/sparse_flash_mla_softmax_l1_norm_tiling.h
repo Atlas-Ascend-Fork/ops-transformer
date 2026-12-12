@@ -56,15 +56,6 @@ struct SparseFlashMlaSoftmaxL1NormCompileInfo {
     int64_t coreNum;
 };
 
-struct AiCoreParams {
-    uint64_t ubSize = 0;
-    uint64_t numBlocks = 0;
-    uint64_t aicNum = 0;
-    uint64_t l1Size = 0;
-    uint64_t l0aSize = 0;
-    uint64_t l0bSize = 0;
-    uint64_t l0cSize = 0;
-};
 } // namespace smlasoftmaxl1norm
 } // namespace optiling
 

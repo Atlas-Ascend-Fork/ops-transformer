@@ -16,7 +16,6 @@
 #include <register/op_impl_registry.h>
 #include "err/ops_err.h"
 #include "log/log.h"
-#include "platform/platform_info.h"
 
 using namespace ge;
 
@@ -28,46 +27,41 @@ constexpr uint32_t SOFTMAX_L1_NORM_INDEX = 0;
 constexpr uint32_t ATTR_MAX_SEQLEN_K_INDEX = 1;
 constexpr uint32_t ATTR_LAYOUT_Q_INDEX = 4;
 
-static bool UseDetailedInferShapeErrors()
-{
-    fe::PlatFormInfos platformInfo;
-    fe::OptionalInfos optionalInfo;
-    std::string arch;
-    return fe::PlatformInfoManager::Instance().GetPlatformInfoWithOutSocVersion(platformInfo, optionalInfo) ==
-               ge::GRAPH_SUCCESS &&
-           platformInfo.GetPlatformRes("version", "NpuArch", arch) &&
-           (arch == "3510" || arch == "9201" || arch == "9202");
-}
-
 static ge::graphStatus InferShapeSparseFlashMlaSoftmaxL1Norm(gert::InferShapeContext* context)
 {
-    OP_CHECK_IF(context == nullptr, OP_LOGE("SparseFlashMlaSoftmaxL1Norm", "InferShapeContext is nullptr!"),
+    OP_CHECK_IF(context == nullptr,
+                REPORT_PREDEFINED_ERR_MSG(
+                    "EZ1014", (std::vector<const char*>{"opName", "reason"}),
+                    (std::vector<const char*>{"SparseFlashMlaSoftmaxL1Norm", "InferShape context is null."})),
                 return ge::GRAPH_FAILED);
+    const char* opName = context->GetNodeName() ? context->GetNodeName() : "SparseFlashMlaSoftmaxL1Norm";
     OP_LOGD(context->GetNodeName(), "Enter SparseFlashMlaSoftmaxL1Norm InferShape impl.");
     const gert::Shape* queryShape = context->GetInputShape(QUERY_INDEX);
-    OP_CHECK_NULL_WITH_CONTEXT(context, queryShape);
+    OP_CHECK_IF(queryShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "query"), return ge::GRAPH_FAILED);
     const gert::Shape* keyShape = context->GetInputShape(KEY_INDEX);
-    OP_CHECK_NULL_WITH_CONTEXT(context, keyShape);
+    OP_CHECK_IF(keyShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "key"), return ge::GRAPH_FAILED);
 
     auto attrs = context->GetAttrs();
-    OP_CHECK_NULL_WITH_CONTEXT(context, attrs);
+    OP_CHECK_IF(attrs == nullptr,
+                REPORT_PREDEFINED_ERR_MSG("EZ1014", (std::vector<const char*>{"opName", "reason"}),
+                                          (std::vector<const char*>{opName, "InferShape attributes are missing."})),
+                return ge::GRAPH_FAILED);
     const char* layoutQPtr = attrs->GetAttrPointer<char>(ATTR_LAYOUT_Q_INDEX);
-    OP_CHECK_NULL_WITH_CONTEXT(context, layoutQPtr);
+    OP_CHECK_IF(layoutQPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "layout_q"), return ge::GRAPH_FAILED);
     std::string layoutQStr(layoutQPtr);
-    const char* opName = context->GetNodeName() ? context->GetNodeName() : "SparseFlashMlaSoftmaxL1Norm";
     if (layoutQStr != "BSND" && layoutQStr != "TND") {
-        if (UseDetailedInferShapeErrors()) {
-            OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(opName, "layout_q", layoutQStr, "Expected BSND or TND");
-        } else {
-            OP_LOGE(context, "layout_q only supports BSND or TND, but got %s.", layoutQStr.c_str());
-        }
+        OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(opName, "layout_q", layoutQStr, "Expected BSND or TND");
         return ge::GRAPH_FAILED;
     }
     const int64_t* maxSeqlenKPtr = attrs->GetAttrPointer<int64_t>(ATTR_MAX_SEQLEN_K_INDEX);
     int64_t maxSeqlenK = (maxSeqlenKPtr != nullptr) ? *maxSeqlenKPtr : 0;
 
     gert::Shape* outShape = context->GetOutputShape(SOFTMAX_L1_NORM_INDEX);
-    OP_CHECK_NULL_WITH_CONTEXT(context, outShape);
+    OP_CHECK_IF(
+        outShape == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1014", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName, "The softmax_l1_norm output shape is missing."})),
+        return ge::GRAPH_FAILED);
 
     const gert::Shape* sparseIndiceShape = context->GetOptionalInputShape(static_cast<size_t>(SPARSE_INDICES_INDEX));
     const size_t expectedRank = layoutQStr == "BSND" ? 4 : 3;
@@ -75,13 +69,16 @@ static ge::graphStatus InferShapeSparseFlashMlaSoftmaxL1Norm(gert::InferShapeCon
         const bool invalidQuery = queryShape->GetDimNum() != expectedRank;
         const char* name = invalidQuery ? "query" : "key";
         const size_t rank = (invalidQuery ? queryShape : keyShape)->GetDimNum();
-        if (UseDetailedInferShapeErrors()) {
-            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
-                opName, name, std::to_string(rank),
-                "Expected rank " + std::to_string(expectedRank) + " for " + layoutQStr + " layout");
-        } else {
-            OP_LOGE(context, "%s layout, %s dim num (%zu) must be %zu!", layoutQPtr, name, rank, expectedRank);
-        }
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+            opName, name, std::to_string(rank),
+            "Expected rank " + std::to_string(expectedRank) + " for " + layoutQStr + " layout");
+        return ge::GRAPH_FAILED;
+    }
+    if (sparseIndiceShape != nullptr && sparseIndiceShape->GetShapeSize() != 0 &&
+        sparseIndiceShape->GetDimNum() != expectedRank) {
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+            opName, "sparseIndices", std::to_string(sparseIndiceShape->GetDimNum()),
+            "Expected rank " + std::to_string(expectedRank) + " for " + layoutQStr + " layout");
         return ge::GRAPH_FAILED;
     }
     if (layoutQStr == "BSND") {
@@ -112,7 +109,10 @@ static ge::graphStatus InferShapeSparseFlashMlaSoftmaxL1Norm(gert::InferShapeCon
 
 static ge::graphStatus InferDataTypeSparseFlashMlaSoftmaxL1Norm(gert::InferDataTypeContext* context)
 {
-    OP_CHECK_IF(context == nullptr, OP_LOGE("SparseFlashMlaSoftmaxL1Norm", "InferDataTypeContext is nullptr!"),
+    OP_CHECK_IF(context == nullptr,
+                REPORT_PREDEFINED_ERR_MSG(
+                    "EZ1014", (std::vector<const char*>{"opName", "reason"}),
+                    (std::vector<const char*>{"SparseFlashMlaSoftmaxL1Norm", "InferDataType context is null."})),
                 return ge::GRAPH_FAILED);
     OP_LOGD(context->GetNodeName(), "Enter SparseFlashMlaSoftmaxL1Norm InferDataType impl.");
     context->SetOutputDataType(SOFTMAX_L1_NORM_INDEX, ge::DT_FLOAT);

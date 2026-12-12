@@ -49,7 +49,9 @@ const aclTensor* SparseFlashMlaSoftmaxL1NormMetadata(
         OP_ATTR(batchSize, maxSeqLenQ, maxSeqLenK, numHeadsQ, numHeadsK, headDim, topk, cmpRatio, maskMode, layoutQ,
                 layoutK, socVersion, aicCoreNum));
     OP_CHECK(ret == ACL_SUCCESS,
-             OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "SparseFlashMlaSoftmaxL1NormMetadata ADD_TO_LAUNCHER_LIST_AICPU failed."),
+             OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR,
+                                    "SparseFlashMlaSoftmaxL1NormMetadata ADD_TO_LAUNCHER_LIST_AICPU failed, ret=%d.",
+                                    static_cast<int>(ret)),
              return nullptr);
     return metadata;
 }

@@ -133,6 +133,7 @@ ge::graphStatus CheckValueDtype(gert::TilingContext* context);
 ge::graphStatus CheckAttentionInShape(gert::TilingContext* context);
 ge::graphStatus CheckSoftmaxDtype(gert::TilingContext* context);
 ge::graphStatus CheckAttentionInDtype(gert::TilingContext* context);
+ge::graphStatus CheckTndSeqLengths(gert::TilingContext* context, int64_t& batchSize);
 ge::graphStatus CheckTndShapeValid(gert::TilingContext* context, int64_t t1, int64_t n1, int64_t d, int64_t d2,
                                    int64_t n2);
 ge::graphStatus CheckDtypeValid(gert::TilingContext* context);

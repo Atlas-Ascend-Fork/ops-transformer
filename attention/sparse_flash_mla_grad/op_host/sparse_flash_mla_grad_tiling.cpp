@@ -27,7 +27,11 @@ namespace smlag {
 
 ASCENDC_EXTERN_C ge::graphStatus TilingSparseFlashMlaGrad(gert::TilingContext* context)
 {
+    OP_CHECK_IF(context == nullptr, ReportTilingError("SparseFlashMlaGrad", "Tiling context is null."),
+                return ge::GRAPH_FAILED);
     auto platform = context->GetPlatformInfo();
+    OP_CHECK_IF(platform == nullptr, ReportTilingError("SparseFlashMlaGrad", "Platform info is null."),
+                return ge::GRAPH_FAILED);
     auto sasgPlatform = platform_ascendc::PlatformAscendC(platform);
     if (sasgPlatform.GetCurNpuArch() == Ops::Base::DAV_3510) {
         OP_LOGD(context, "Current npu arch is dav-3510.");

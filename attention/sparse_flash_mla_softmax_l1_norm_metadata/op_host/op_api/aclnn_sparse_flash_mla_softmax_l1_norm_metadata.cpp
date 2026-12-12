@@ -38,21 +38,14 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1NormMetadataGetWorkspaceSize(
 {
     const op::PlatformInfo& npuInfo = op::GetCurrentPlatformInfo();
     const auto arch = npuInfo.GetCurNpuArch();
-    const bool useDetailedErrors = arch == NpuArch::DAV_3510 || arch == NpuArch::DAV_9201 || arch == NpuArch::DAV_9202;
+    const bool useExplicitBatchSize =
+        arch == NpuArch::DAV_3510 || arch == NpuArch::DAV_9201 || arch == NpuArch::DAV_9202;
     if (workspaceSize == nullptr) {
-        if (useDetailedErrors) {
-            OP_LOGE_WITH_INVALID_INPUT(SMLA_ACLNN_OP_NAME, "workspaceSize");
-        } else {
-            OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "workspaceSize is nullptr");
-        }
+        OP_LOGE_WITH_INVALID_INPUT(SMLA_ACLNN_OP_NAME, "workspaceSize");
         return ACLNN_ERR_INNER_NULLPTR;
     }
     if (executor == nullptr) {
-        if (useDetailedErrors) {
-            OP_LOGE_WITH_INVALID_INPUT(SMLA_ACLNN_OP_NAME, "executor");
-        } else {
-            OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "executor is nullptr");
-        }
+        OP_LOGE_WITH_INVALID_INPUT(SMLA_ACLNN_OP_NAME, "executor");
         return ACLNN_ERR_INNER_NULLPTR;
     }
     L2_DFX_PHASE_1(aclnnSparseFlashMlaSoftmaxL1NormMetadata,
@@ -62,7 +55,6 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1NormMetadataGetWorkspaceSize(
                    DFX_OUT(metadata));
 
     auto uniqueExecutor = CREATE_EXECUTOR();
-    CHECK_RET(uniqueExecutor.get() != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
 
     int64_t aicCoreNum = static_cast<int64_t>(npuInfo.GetCubeCoreNum());
     std::string socVersionStr = npuInfo.GetSocLongVersion();
@@ -71,45 +63,45 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1NormMetadataGetWorkspaceSize(
     auto ret = ParamsCheckSmlaL1Norm(cuSeqLensQOptional, cuSeqLensKOptional, seqUsedQOptional, seqUsedKOptional,
                                      cmpResidualKOptional, topkLengthOptional, batchSize, maxSeqLenQ, maxSeqLenK,
                                      numHeadsQ, numHeadsK, headDim, topk, maskMode, cmpRatio, layoutQ, layoutK,
-                                     metadata, aicCoreNum, useDetailedErrors);
-    CHECK_RET(ret == ACLNN_SUCCESS, ret);
+                                     metadata, aicCoreNum, useExplicitBatchSize);
+    if (ret != ACLNN_SUCCESS) {
+        return ret;
+    }
 
+    auto makeContiguous = [&](const aclTensor* input, const char* name, const aclTensor*& output) {
+        if (input == nullptr) {
+            return true;
+        }
+        output = l0op::Contiguous(input, uniqueExecutor.get());
+        if (output == nullptr) {
+            OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "Failed to make %s contiguous for %s.", name,
+                                   SMLA_ACLNN_OP_NAME);
+            return false;
+        }
+        return true;
+    };
     const aclTensor* cuSeqLensQContiguous = nullptr;
-    if (cuSeqLensQOptional != nullptr) {
-        cuSeqLensQContiguous = l0op::Contiguous(cuSeqLensQOptional, uniqueExecutor.get());
-        CHECK_RET(cuSeqLensQContiguous != nullptr, ACLNN_ERR_INNER_NULLPTR);
-    }
     const aclTensor* cuSeqLensKContiguous = nullptr;
-    if (cuSeqLensKOptional != nullptr) {
-        cuSeqLensKContiguous = l0op::Contiguous(cuSeqLensKOptional, uniqueExecutor.get());
-        CHECK_RET(cuSeqLensKContiguous != nullptr, ACLNN_ERR_INNER_NULLPTR);
-    }
     const aclTensor* seqUsedQContiguous = nullptr;
-    if (seqUsedQOptional != nullptr) {
-        seqUsedQContiguous = l0op::Contiguous(seqUsedQOptional, uniqueExecutor.get());
-        CHECK_RET(seqUsedQContiguous != nullptr, ACLNN_ERR_INNER_NULLPTR);
-    }
     const aclTensor* seqUsedKContiguous = nullptr;
-    if (seqUsedKOptional != nullptr) {
-        seqUsedKContiguous = l0op::Contiguous(seqUsedKOptional, uniqueExecutor.get());
-        CHECK_RET(seqUsedKContiguous != nullptr, ACLNN_ERR_INNER_NULLPTR);
-    }
     const aclTensor* cmpResidualKContiguous = nullptr;
-    if (cmpResidualKOptional != nullptr) {
-        cmpResidualKContiguous = l0op::Contiguous(cmpResidualKOptional, uniqueExecutor.get());
-        CHECK_RET(cmpResidualKContiguous != nullptr, ACLNN_ERR_INNER_NULLPTR);
-    }
     const aclTensor* topkLengthContiguous = nullptr;
-    if (topkLengthOptional != nullptr) {
-        topkLengthContiguous = l0op::Contiguous(topkLengthOptional, uniqueExecutor.get());
-        CHECK_RET(topkLengthContiguous != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    if (!makeContiguous(cuSeqLensQOptional, "cu_seqlens_q", cuSeqLensQContiguous) ||
+        !makeContiguous(cuSeqLensKOptional, "cu_seqlens_k", cuSeqLensKContiguous) ||
+        !makeContiguous(seqUsedQOptional, "seq_used_q", seqUsedQContiguous) ||
+        !makeContiguous(seqUsedKOptional, "seq_used_k", seqUsedKContiguous) ||
+        !makeContiguous(cmpResidualKOptional, "cmp_residual_k", cmpResidualKContiguous) ||
+        !makeContiguous(topkLengthOptional, "topk_length", topkLengthContiguous)) {
+        return ACLNN_ERR_INNER_NULLPTR;
     }
 
     auto output = l0op::SparseFlashMlaSoftmaxL1NormMetadata(
         cuSeqLensQContiguous, cuSeqLensKContiguous, seqUsedQContiguous, seqUsedKContiguous, cmpResidualKContiguous,
         topkLengthContiguous, batchSize, maxSeqLenQ, maxSeqLenK, numHeadsQ, numHeadsK, headDim, topk, cmpRatio,
         maskMode, layoutQ, layoutK, socVersion, aicCoreNum, metadata, uniqueExecutor.get());
-    CHECK_RET(output != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    if (output == nullptr) {
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
 
     *workspaceSize = uniqueExecutor->GetWorkspaceSize();
     uniqueExecutor.ReleaseTo(executor);

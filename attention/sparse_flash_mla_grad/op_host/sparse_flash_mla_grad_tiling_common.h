@@ -38,6 +38,13 @@ constexpr size_t DIM_2 = 2;
 constexpr size_t DIM_3 = 3;
 constexpr size_t DIM_4 = 4;
 
+inline void ReportTilingError(const char* opName, const std::string& reason)
+{
+    OP_LOGE_WITHOUT_REPORT(opName, "%s", reason.c_str());
+    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                              (std::vector<const char*>{opName, reason.c_str()}));
+}
+
 inline size_t GetOutputInstanceIndex(const gert::ExtendedKernelContext* context, size_t irIndex)
 {
     const auto* instance = context->GetIrOutputInstanceInfo(irIndex);
@@ -94,6 +101,23 @@ enum class InputIndex : uint32_t {
     SINKS,
     METADATA
 };
+
+inline ge::graphStatus CheckAttentionInDtype(gert::TilingContext* context)
+{
+    const auto* query = context->GetInputDesc(static_cast<size_t>(InputIndex::QUERY));
+    const auto* out = context->GetInputDesc(static_cast<size_t>(InputIndex::ATTENTION_OUT));
+    OP_CHECK_IF(query == nullptr || out == nullptr,
+                OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), query == nullptr ? "query" : "out"),
+                return ge::GRAPH_FAILED);
+    if (query->GetDataType() != out->GetDataType()) {
+        OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+            context->GetNodeName(), "out, query",
+            std::to_string(out->GetDataType()) + ", " + std::to_string(query->GetDataType()),
+            "Both dtypes must match.");
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
 
 enum class OutputIndex : uint32_t {
     DQ = 0,

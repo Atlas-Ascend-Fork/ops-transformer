@@ -195,15 +195,40 @@ ge::graphStatus CheckAttentionInDtype(gert::TilingContext* context)
     return ge::GRAPH_SUCCESS;
 }
 
+ge::graphStatus CheckTndSeqLengths(gert::TilingContext* context, int64_t& batchSize)
+{
+    const char* opName = context->GetNodeName();
+    auto actSeqQLen = context->GetOptionalInputTensor(static_cast<size_t>(InputIndex::ACTUAL_SEQ_Q_LEN));
+    auto actSeqKVLen = context->GetOptionalInputTensor(static_cast<size_t>(InputIndex::ACTUAL_SEQ_KV_LEN));
+    if (actSeqQLen == nullptr || actSeqKVLen == nullptr) {
+        const char* missing = actSeqQLen == nullptr ? "actual_seq_lengths_query" : "actual_seq_lengths_kv";
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, missing, "Both sequence length tensors are required for TND");
+        return ge::GRAPH_FAILED;
+    }
+    if (actSeqQLen->GetDataType() != ge::DT_INT32 || actSeqKVLen->GetDataType() != ge::DT_INT32) {
+        const bool invalidQuery = actSeqQLen->GetDataType() != ge::DT_INT32;
+        const char* name = invalidQuery ? "actual_seq_lengths_query" : "actual_seq_lengths_kv";
+        auto dtype = invalidQuery ? actSeqQLen->GetDataType() : actSeqKVLen->GetDataType();
+        OP_LOGE_FOR_INVALID_DTYPE(opName, name, Ops::Base::ToString(dtype).c_str(), "INT32");
+        return ge::GRAPH_FAILED;
+    }
+    const auto& qLenShape = actSeqQLen->GetStorageShape();
+    const auto& kvLenShape = actSeqKVLen->GetStorageShape();
+    if (qLenShape.GetDimNum() != 1 || kvLenShape != qLenShape || qLenShape.GetDim(DIM_0) <= 0) {
+        const auto shapes = Ops::Base::ToString(qLenShape) + " and " + Ops::Base::ToString(kvLenShape);
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(opName, "actual_seq_lengths_query, actual_seq_lengths_kv",
+                                               shapes.c_str(), "TND requires two nonempty 1D tensors of equal length");
+        return ge::GRAPH_FAILED;
+    }
+    batchSize = qLenShape.GetDim(DIM_0);
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus CheckTndShapeValid(gert::TilingContext* context, int64_t t1, int64_t n1, int64_t d, int64_t d2,
                                    int64_t n2)
 {
-    if (context == nullptr) {
-        REPORT_PREDEFINED_ERR_MSG(
-            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-            (std::vector<const char*>{Ops::Base::GetOpInfo(context).c_str(), "context is nullptr"}));
-        return ge::GRAPH_FAILED;
-    }
+    OP_CHECK_IF(context == nullptr, ReportTilingError("SparseFlashAttentionGrad", "Tiling context is null."),
+                return ge::GRAPH_FAILED);
 
     auto isShapeInValid = (t1 == 0 || n1 == 0 || d == 0 || d2 == 0 || n2 == 0);
     OP_CHECK_IF(isShapeInValid,
@@ -238,12 +263,8 @@ ge::graphStatus CheckTndShapeValid(gert::TilingContext* context, int64_t t1, int
 
 ge::graphStatus CheckDtypeValid(gert::TilingContext* context)
 {
-    if (context == nullptr) {
-        REPORT_PREDEFINED_ERR_MSG(
-            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-            (std::vector<const char*>{Ops::Base::GetOpInfo(context).c_str(), "context is nullptr"}));
-        return ge::GRAPH_FAILED;
-    }
+    OP_CHECK_IF(context == nullptr, ReportTilingError("SparseFlashAttentionGrad", "Tiling context is null."),
+                return ge::GRAPH_FAILED);
 
     auto ret = CheckSoftmaxDtype(context);
     if (ret != ge::GRAPH_SUCCESS) {

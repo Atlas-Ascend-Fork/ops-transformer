@@ -32,6 +32,8 @@ ASCENDC_EXTERN_C ge::graphStatus TilingSparseFlashAttentionGrad(gert::TilingCont
     OP_CHECK_IF(context == nullptr, ReportTilingError("SparseFlashAttentionGrad", "Tiling context is null"),
                 return ge::GRAPH_FAILED);
     auto platform = context->GetPlatformInfo();
+    OP_CHECK_IF(platform == nullptr, ReportTilingError("SparseFlashAttentionGrad", "Platform info is null."),
+                return ge::GRAPH_FAILED);
     auto sfagPlatform = platform_ascendc::PlatformAscendC(platform);
     if (sfagPlatform.GetCurNpuArch() == Ops::Base::DAV_3510) {
         OP_LOGW(context, "Current npu arch is dav-3510.");

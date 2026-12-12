@@ -76,6 +76,13 @@ struct TilingShapeInfo {
     int64_t t2 = 0;
 };
 
+static void ReportTilingError(const std::string& opName, const std::string& reason)
+{
+    OP_LOGE_WITHOUT_REPORT(opName.c_str(), "%s", reason.c_str());
+    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                              (std::vector<const char*>{opName.c_str(), reason.c_str()}));
+}
+
 static string DataTypeToStr(ge::DataType dtype)
 {
     switch (dtype) {
@@ -115,10 +122,11 @@ static ge::graphStatus WriteArch22Tiling(gert::TilingContext* context, const Til
 {
     auto raw = context->GetRawTilingData();
     OP_CHECK_IF(raw == nullptr || raw->GetData() == nullptr,
-                OP_LOGE(context->GetNodeName(), "raw tiling data is null."), return ge::GRAPH_FAILED);
+                ReportTilingError(context->GetNodeName(), "Missing arch22 tiling buffer."), return ge::GRAPH_FAILED);
     OP_CHECK_IF(raw->GetCapacity() < ARCH22_TILING_WORDS * sizeof(int32_t),
-                OP_LOGE(context->GetNodeName(), "raw tiling capacity(%zu) is smaller than %zu.", raw->GetCapacity(),
-                        ARCH22_TILING_WORDS * sizeof(int32_t)),
+                ReportTilingError(context->GetNodeName(),
+                                  "Insufficient arch22 tiling buffer: capacity=" + std::to_string(raw->GetCapacity()) +
+                                      ", required=" + std::to_string(ARCH22_TILING_WORDS * sizeof(int32_t))),
                 return ge::GRAPH_FAILED);
 
     int32_t* words = reinterpret_cast<int32_t*>(raw->GetData());
@@ -161,7 +169,8 @@ static ge::graphStatus ParseAttrs(gert::TilingContext* context, float& scaleValu
                                   int64_t& cmpRatio, int64_t& maskMode, string& layoutQ, string& layoutK)
 {
     auto attrs = context->GetAttrs();
-    OP_CHECK_NULL_WITH_CONTEXT(context, attrs);
+    OP_CHECK_IF(attrs == nullptr, ReportTilingError(context->GetNodeName(), "Tiling attributes are missing."),
+                return ge::GRAPH_FAILED);
 
     const float* scaleValuePtr = attrs->GetAttrPointer<float>(SCALE_VALUE_ATTR_IDX);
     const int64_t* maxSeqlenKPtr = attrs->GetAttrPointer<int64_t>(MAX_SEQLEN_K_ATTR_IDX);
@@ -179,110 +188,57 @@ static ge::graphStatus ParseAttrs(gert::TilingContext* context, float& scaleValu
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus ValidateRequiredInputs(gert::TilingContext* context, const string& opName,
-                                              bool useDetailedErrors)
+static ge::graphStatus ValidateRequiredInputs(gert::TilingContext* context, const string& opName)
 {
     auto queryDesc = context->GetInputDesc(QUERY_IDX);
     auto keyDesc = context->GetInputDesc(KEY_IDX);
     auto lseDesc = context->GetInputDesc(LSE_IDX);
     auto outputDesc = context->GetOutputDesc(SOFTMAX_L1_NORM_IDX);
 
-    OP_CHECK_IF(queryDesc == nullptr, OP_LOGE(opName, "query must be provided."), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(keyDesc == nullptr, OP_LOGE(opName, "key must be provided."), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(lseDesc == nullptr, OP_LOGE(opName, "lse must be provided."), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(outputDesc == nullptr, OP_LOGE(opName, "softmaxL1Norm must be provided."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(queryDesc == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "query"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(keyDesc == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "key"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(lseDesc == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "lse"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(outputDesc == nullptr, ReportTilingError(opName, "Missing softmax_l1_norm output descriptor."),
+                return ge::GRAPH_FAILED);
 
-    auto metadataTensor = context->GetOptionalInputTensor(METADATA_IDX);
-    auto metadataDesc = context->GetOptionalInputDesc(METADATA_IDX);
-    if (metadataTensor == nullptr) {
-        if (useDetailedErrors) {
-            OP_LOGE_WITH_INVALID_INPUT(opName, "metadata");
-        } else {
-            OP_LOGE(opName, "metadata must be provided.");
-        }
+    if (context->GetOptionalInputDesc(METADATA_IDX) == nullptr ||
+        context->GetOptionalInputShape(METADATA_IDX) == nullptr) {
+        OP_LOGE_WITH_INVALID_INPUT(opName, "metadata");
         return ge::GRAPH_FAILED;
     }
-    OP_CHECK_IF(metadataDesc == nullptr, OP_LOGE(opName, "metadata desc must be provided."), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus ValidateLayout(const string& layoutQ, const string& layoutK, bool& isTnd, const string& opName,
-                                      bool useDetailedErrors)
+static ge::graphStatus ValidateLayout(const string& layoutQ, const string& layoutK, bool& isTnd, const string& opName)
 {
     const set<string> validLayouts = {"BSND", "TND"};
     if (validLayouts.find(layoutQ) == validLayouts.end()) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(opName, "layout_q", layoutQ, "Expected BSND or TND");
-        } else {
-            OP_LOGE(opName, "layoutQ only supports BSND/TND, but got %s.", layoutQ.c_str());
-        }
+        OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(opName, "layout_q", layoutQ, "Expected BSND or TND");
         return ge::GRAPH_FAILED;
     }
     if (validLayouts.find(layoutK) == validLayouts.end()) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(opName, "layout_k", layoutK, "Expected BSND or TND");
-        } else {
-            OP_LOGE(opName, "layoutK only supports BSND/TND, but got %s.", layoutK.c_str());
-        }
+        OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(opName, "layout_k", layoutK, "Expected BSND or TND");
         return ge::GRAPH_FAILED;
     }
     if (layoutQ != layoutK) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_FORMATS_WITH_REASON(opName, "layout_q, layout_k", layoutQ + ", " + layoutK,
-                                                    "Expected the same layout for query and key");
-        } else {
-            OP_LOGE(opName, "layoutQ(%s) must be the same as layoutK(%s).", layoutQ.c_str(), layoutK.c_str());
-        }
+        OP_LOGE_FOR_INVALID_FORMATS_WITH_REASON(opName, "layout_q, layout_k", layoutQ + ", " + layoutK,
+                                                "Expected the same layout for query and key");
         return ge::GRAPH_FAILED;
     }
     isTnd = (layoutQ == "TND");
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus ValidateDtypes(gert::TilingContext* context, const string& opName, bool useDetailedErrors)
+static ge::graphStatus ValidateDtypes(gert::TilingContext* context, const string& opName)
 {
-    auto queryDesc = context->GetInputDesc(QUERY_IDX);
-    auto keyDesc = context->GetInputDesc(KEY_IDX);
-    auto lseDesc = context->GetInputDesc(LSE_IDX);
-    auto outputDesc = context->GetOutputDesc(SOFTMAX_L1_NORM_IDX);
+    // OpDef checks the required input/output dtype combinations before tiling.
     auto metadataDesc = context->GetOptionalInputDesc(METADATA_IDX);
-
-    auto queryDtype = queryDesc->GetDataType();
-    auto keyDtype = keyDesc->GetDataType();
-    auto lseDtype = lseDesc->GetDataType();
-    auto outputDtype = outputDesc->GetDataType();
-
-    const set<ge::DataType> validQKDtypes = {ge::DT_FLOAT16, ge::DT_BF16};
-    OP_CHECK_IF(
-        validQKDtypes.find(queryDtype) == validQKDtypes.end(),
-        OP_LOGE(opName, "query dtype only supports FLOAT16/BFLOAT16, but got %s.", DataTypeToStr(queryDtype).c_str()),
-        return ge::GRAPH_FAILED);
-    OP_CHECK_IF(
-        validQKDtypes.find(keyDtype) == validQKDtypes.end(),
-        OP_LOGE(opName, "key dtype only supports FLOAT16/BFLOAT16, but got %s.", DataTypeToStr(keyDtype).c_str()),
-        return ge::GRAPH_FAILED);
-    OP_CHECK_IF(queryDtype != keyDtype,
-                OP_LOGE(opName, "query and key must have the same dtype, but got %s and %s.",
-                        DataTypeToStr(queryDtype).c_str(), DataTypeToStr(keyDtype).c_str()),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(lseDtype != ge::DT_FLOAT,
-                OP_LOGE(opName, "lse dtype must be FLOAT32, but got %s.", DataTypeToStr(lseDtype).c_str()),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(outputDtype != ge::DT_FLOAT,
-                OP_LOGE(opName, "softmaxL1Norm dtype must be FLOAT32, but got %s.", DataTypeToStr(outputDtype).c_str()),
-                return ge::GRAPH_FAILED);
-
     auto checkInt32OptionalInput = [&](uint32_t idx, const string& name) -> ge::graphStatus {
         auto desc = context->GetOptionalInputDesc(idx);
         if (desc != nullptr) {
             if (desc->GetDataType() != ge::DT_INT32) {
-                if (useDetailedErrors) {
-                    OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(opName, name, DataTypeToStr(desc->GetDataType()),
-                                                          "Expected INT32");
-                } else {
-                    OP_LOGE(opName, "%s dtype must be INT32, but got %s.", name.c_str(),
-                            DataTypeToStr(desc->GetDataType()).c_str());
-                }
+                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(opName, name, DataTypeToStr(desc->GetDataType()),
+                                                      "Expected INT32");
                 return ge::GRAPH_FAILED;
             }
         }
@@ -299,102 +255,69 @@ static ge::graphStatus ValidateDtypes(gert::TilingContext* context, const string
         return ge::GRAPH_FAILED;
     }
     if (metadataDesc->GetDataType() != ge::DT_INT32) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(opName, "metadata", DataTypeToStr(metadataDesc->GetDataType()),
-                                                  "Expected INT32");
-        } else {
-            OP_LOGE(opName, "metadata dtype must be INT32, but got %s.",
-                    DataTypeToStr(metadataDesc->GetDataType()).c_str());
-        }
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(opName, "metadata", DataTypeToStr(metadataDesc->GetDataType()),
+                                              "Expected INT32");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
 }
 
 static ge::graphStatus ValidateInputDims(gert::TilingContext* context, const string& layoutQ, const string& layoutK,
-                                         bool isTnd, const string& opName, bool useDetailedErrors)
+                                         bool isTnd, const string& opName)
 {
     auto queryShape = context->GetInputShape(QUERY_IDX);
     auto keyShape = context->GetInputShape(KEY_IDX);
     auto lseShape = context->GetInputShape(LSE_IDX);
-    OP_CHECK_NULL_WITH_CONTEXT(context, queryShape);
-    OP_CHECK_NULL_WITH_CONTEXT(context, keyShape);
-    OP_CHECK_NULL_WITH_CONTEXT(context, lseShape);
+    OP_CHECK_IF(queryShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "query"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(keyShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "key"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(lseShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "lse"), return ge::GRAPH_FAILED);
 
     size_t expectedDim = isTnd ? DIM_NUM_THREE : DIM_NUM_FOUR;
     if (queryShape->GetStorageShape().GetDimNum() != expectedDim) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
-                opName, "query", std::to_string(queryShape->GetStorageShape().GetDimNum()),
-                "Expected rank " + std::to_string(expectedDim) + " for " + layoutQ + " layout");
-        } else {
-            OP_LOGE(opName, "query dim num must be %zu when layout is %s, but got %zu.", expectedDim, layoutQ.c_str(),
-                    queryShape->GetStorageShape().GetDimNum());
-        }
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+            opName, "query", std::to_string(queryShape->GetStorageShape().GetDimNum()),
+            "Expected rank " + std::to_string(expectedDim) + " for " + layoutQ + " layout");
         return ge::GRAPH_FAILED;
     }
     if (keyShape->GetStorageShape().GetDimNum() != expectedDim) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
-                opName, "key", std::to_string(keyShape->GetStorageShape().GetDimNum()),
-                "Expected rank " + std::to_string(expectedDim) + " for " + layoutK + " layout");
-        } else {
-            OP_LOGE(opName, "key dim num must be %zu when layout is %s, but got %zu.", expectedDim, layoutK.c_str(),
-                    keyShape->GetStorageShape().GetDimNum());
-        }
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+            opName, "key", std::to_string(keyShape->GetStorageShape().GetDimNum()),
+            "Expected rank " + std::to_string(expectedDim) + " for " + layoutK + " layout");
         return ge::GRAPH_FAILED;
     }
     if (lseShape->GetStorageShape().GetDimNum() != expectedDim) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
-                opName, "lse", std::to_string(lseShape->GetStorageShape().GetDimNum()),
-                "Expected rank " + std::to_string(expectedDim) + " for " + layoutQ + " layout");
-        } else {
-            OP_LOGE(opName, "lse dim num must be %zu when layout is %s, but got %zu.", expectedDim, layoutQ.c_str(),
-                    lseShape->GetStorageShape().GetDimNum());
-        }
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+            opName, "lse", std::to_string(lseShape->GetStorageShape().GetDimNum()),
+            "Expected rank " + std::to_string(expectedDim) + " for " + layoutQ + " layout");
         return ge::GRAPH_FAILED;
     }
 
-    auto metadataTensor = context->GetOptionalInputTensor(METADATA_IDX);
-    if (metadataTensor->GetStorageShape().GetDimNum() != DIM_NUM_ONE) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
-                opName, "metadata", std::to_string(metadataTensor->GetStorageShape().GetDimNum()), "Expected rank 1");
-        } else {
-            OP_LOGE(opName, "metadata dim num must be 1, but got %zu.", metadataTensor->GetStorageShape().GetDimNum());
-        }
+    const auto& metadataShape = context->GetOptionalInputShape(METADATA_IDX)->GetStorageShape();
+    if (metadataShape.GetDimNum() != DIM_NUM_ONE) {
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(opName, "metadata", std::to_string(metadataShape.GetDimNum()),
+                                                 "Expected rank 1");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus ValidateAttrRanges(int64_t cmpRatio, int64_t maskMode, const string& opName,
-                                          bool useDetailedErrors)
+static ge::graphStatus ValidateAttrRanges(int64_t cmpRatio, int64_t maskMode, const string& opName)
 {
     if (cmpRatio < CMP_RATIO_MIN || cmpRatio > CMP_RATIO_MAX) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "cmpRatio", std::to_string(cmpRatio),
-                                                  "Expected a value in [1, 128]");
-        } else {
-            OP_LOGE(opName, "cmpRatio must be in [1, 128], but got %lld.", cmpRatio);
-        }
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "cmpRatio", std::to_string(cmpRatio),
+                                              "Expected a value in [1, 128]");
         return ge::GRAPH_FAILED;
     }
     if (maskMode != 0 && maskMode != 3) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "maskMode", std::to_string(maskMode),
-                                                  "Supported modes are 0 and 3");
-        } else {
-            OP_LOGE(opName, "maskMode only supports 0 or 3, but got %lld.", maskMode);
-        }
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "maskMode", std::to_string(maskMode),
+                                              "Supported modes are 0 and 3");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
 }
 
 static ge::graphStatus ValidateAndExtractShapesTnd(gert::TilingContext* context, TilingShapeInfo& info,
-                                                   const string& opName, bool useDetailedErrors)
+                                                   const string& opName)
 {
     auto queryShape = context->GetInputShape(QUERY_IDX);
     auto keyShape = context->GetInputShape(KEY_IDX);
@@ -407,117 +330,69 @@ static ge::graphStatus ValidateAndExtractShapesTnd(gert::TilingContext* context,
     int64_t keyN2Size = keyShape->GetStorageShape().GetDim(1);
     int64_t keyDSize = keyShape->GetStorageShape().GetDim(2);
     if (keyDSize != info.dSize) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "query.D, key.D",
-                                                       std::to_string(info.dSize) + ", " + std::to_string(keyDSize),
-                                                       "The two dimensions must be equal");
-        } else {
-            OP_LOGE(opName, "query D(%lld) must be equal to key D(%lld).", info.dSize, keyDSize);
-        }
+        OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "query.D, key.D",
+                                                   std::to_string(info.dSize) + ", " + std::to_string(keyDSize),
+                                                   "The two dimensions must be equal");
         return ge::GRAPH_FAILED;
     }
     if (keyN2Size != N2_VALUE) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "key.N2", std::to_string(keyN2Size), "Expected one key head");
-        } else {
-            OP_LOGE(opName, "key N2 must be 1, but got %lld.", keyN2Size);
-        }
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "key.N2", std::to_string(keyN2Size), "Expected one key head");
         return ge::GRAPH_FAILED;
     }
     if (!IsSupportedHeadDim(keyDSize)) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "key.D", std::to_string(keyDSize),
-                                                  "Supported head dimensions are 256 and 512");
-        } else {
-            OP_LOGE(opName, "key D must be 256 or 512, but got %lld.", keyDSize);
-        }
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "key.D", std::to_string(keyDSize),
+                                              "Supported head dimensions are 256 and 512");
         return ge::GRAPH_FAILED;
     }
 
-    auto cuSeqQInput = context->GetOptionalInputTensor(CU_SEQLENS_Q_IDX);
-    auto cuSeqKInput = context->GetOptionalInputTensor(CU_SEQLENS_K_IDX);
-    if (cuSeqQInput == nullptr) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "cuSeqlensQ", "Required for TND layout");
-        } else {
-            OP_LOGE(opName, "cuSeqlensQ must be provided when layout is TND.");
-        }
-        return ge::GRAPH_FAILED;
-    }
-    if (cuSeqKInput == nullptr) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "cuSeqlensK", "Required for TND layout");
-        } else {
-            OP_LOGE(opName, "cuSeqlensK must be provided when layout is TND.");
-        }
-        return ge::GRAPH_FAILED;
-    }
-
-    // cu_seqlens are optional API slots.  GetInputShape() indexes the compact
-    // required-input list on some CANN releases and therefore can read the
-    // preceding sparse slot when it is absent.  Use the optional accessor so
-    // TND remains correct with any combination of optional inputs.
+    // Optional slots must be addressed by IR index even when sparse_indices is absent.
     auto cuSeqQShape = context->GetOptionalInputShape(CU_SEQLENS_Q_IDX);
     auto cuSeqKShape = context->GetOptionalInputShape(CU_SEQLENS_K_IDX);
-    OP_CHECK_IF(cuSeqQShape == nullptr || cuSeqKShape == nullptr,
-                OP_LOGE(opName, "cuSeqlens shapes must be provided when layout is TND."), return ge::GRAPH_FAILED);
+    if (cuSeqQShape == nullptr) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "cuSeqlensQ", "Required for TND layout");
+        return ge::GRAPH_FAILED;
+    }
+    if (cuSeqKShape == nullptr) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "cuSeqlensK", "Required for TND layout");
+        return ge::GRAPH_FAILED;
+    }
     if (cuSeqQShape->GetStorageShape().GetDimNum() != DIM_NUM_ONE) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
-                opName, "cuSeqlensQ", std::to_string(cuSeqQShape->GetStorageShape().GetDimNum()), "Expected rank 1");
-        } else {
-            OP_LOGE(opName, "cuSeqlensQ dim num must be 1, but got %zu.", cuSeqQShape->GetStorageShape().GetDimNum());
-        }
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+            opName, "cuSeqlensQ", std::to_string(cuSeqQShape->GetStorageShape().GetDimNum()), "Expected rank 1");
         return ge::GRAPH_FAILED;
     }
     if (cuSeqKShape->GetStorageShape().GetDimNum() != DIM_NUM_ONE) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
-                opName, "cuSeqlensK", std::to_string(cuSeqKShape->GetStorageShape().GetDimNum()), "Expected rank 1");
-        } else {
-            OP_LOGE(opName, "cuSeqlensK dim num must be 1, but got %zu.", cuSeqKShape->GetStorageShape().GetDimNum());
-        }
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+            opName, "cuSeqlensK", std::to_string(cuSeqKShape->GetStorageShape().GetDimNum()), "Expected rank 1");
         return ge::GRAPH_FAILED;
     }
 
     if (cuSeqQShape->GetStorageShape().GetDim(0) < B_ADD_ONE) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "cuSeqlensQ",
-                                                  "[" + std::to_string(cuSeqQShape->GetStorageShape().GetDim(0)) + "]",
-                                                  "Expected at least one cumulative sequence offset");
-        } else {
-            OP_LOGE(opName, "cuSeqlensQ dim[0](%lld) must be >= 1.", cuSeqQShape->GetStorageShape().GetDim(0));
-        }
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "cuSeqlensQ",
+                                              "[" + std::to_string(cuSeqQShape->GetStorageShape().GetDim(0)) + "]",
+                                              "Expected at least one cumulative sequence offset");
         return ge::GRAPH_FAILED;
     }
     info.bSize = cuSeqQShape->GetStorageShape().GetDim(0) - B_ADD_ONE;
 
     if (cuSeqKShape->GetStorageShape().GetDim(0) < B_ADD_ONE) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "cuSeqlensK",
-                                                  "[" + std::to_string(cuSeqKShape->GetStorageShape().GetDim(0)) + "]",
-                                                  "Expected at least one cumulative sequence offset");
-        } else {
-            OP_LOGE(opName, "cuSeqlensK dim[0](%lld) must be >= 1.", cuSeqKShape->GetStorageShape().GetDim(0));
-        }
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "cuSeqlensK",
+                                              "[" + std::to_string(cuSeqKShape->GetStorageShape().GetDim(0)) + "]",
+                                              "Expected at least one cumulative sequence offset");
         return ge::GRAPH_FAILED;
     }
     int64_t cuSeqKBSize = cuSeqKShape->GetStorageShape().GetDim(0) - B_ADD_ONE;
     if (info.bSize != cuSeqKBSize) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "cuSeqlensQ.B, cuSeqlensK.B",
-                                                       std::to_string(info.bSize) + ", " + std::to_string(cuSeqKBSize),
-                                                       "The two dimensions must be equal");
-        } else {
-            OP_LOGE(opName, "cuSeqlensQ B(%lld) must be equal to cuSeqlensK B(%lld).", info.bSize, cuSeqKBSize);
-        }
+        OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "cuSeqlensQ.B, cuSeqlensK.B",
+                                                   std::to_string(info.bSize) + ", " + std::to_string(cuSeqKBSize),
+                                                   "The two dimensions must be equal");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
 }
 
 static ge::graphStatus ValidateAndExtractShapesBsnd(gert::TilingContext* context, TilingShapeInfo& info,
-                                                    const string& opName, bool useDetailedErrors)
+                                                    const string& opName)
 {
     auto queryShape = context->GetInputShape(QUERY_IDX);
     auto keyShape = context->GetInputShape(KEY_IDX);
@@ -533,89 +408,52 @@ static ge::graphStatus ValidateAndExtractShapesBsnd(gert::TilingContext* context
     int64_t keyDSize = keyShape->GetStorageShape().GetDim(3);
 
     if (info.bSize != keyBSize) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "query.B, key.B",
-                                                       std::to_string(info.bSize) + ", " + std::to_string(keyBSize),
-                                                       "The two dimensions must be equal");
-        } else {
-            OP_LOGE(opName, "query B(%lld) must be equal to key B(%lld).", info.bSize, keyBSize);
-        }
+        OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "query.B, key.B",
+                                                   std::to_string(info.bSize) + ", " + std::to_string(keyBSize),
+                                                   "The two dimensions must be equal");
         return ge::GRAPH_FAILED;
     }
     if (keyN2Size != N2_VALUE) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "key.N2", std::to_string(keyN2Size), "Expected one key head");
-        } else {
-            OP_LOGE(opName, "key N2 must be 1, but got %lld.", keyN2Size);
-        }
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "key.N2", std::to_string(keyN2Size), "Expected one key head");
         return ge::GRAPH_FAILED;
     }
     if (keyDSize != info.dSize) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "query.D, key.D",
-                                                       std::to_string(info.dSize) + ", " + std::to_string(keyDSize),
-                                                       "The two dimensions must be equal");
-        } else {
-            OP_LOGE(opName, "query D(%lld) must be equal to key D(%lld).", info.dSize, keyDSize);
-        }
+        OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "query.D, key.D",
+                                                   std::to_string(info.dSize) + ", " + std::to_string(keyDSize),
+                                                   "The two dimensions must be equal");
         return ge::GRAPH_FAILED;
     }
     if (!IsSupportedHeadDim(keyDSize)) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "key.D", std::to_string(keyDSize),
-                                                  "Supported head dimensions are 256 and 512");
-        } else {
-            OP_LOGE(opName, "key D must be 256 or 512, but got %lld.", keyDSize);
-        }
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "key.D", std::to_string(keyDSize),
+                                              "Supported head dimensions are 256 and 512");
         return ge::GRAPH_FAILED;
     }
 
     auto cuSeqQInput = context->GetOptionalInputTensor(CU_SEQLENS_Q_IDX);
     auto cuSeqKInput = context->GetOptionalInputTensor(CU_SEQLENS_K_IDX);
     if (cuSeqQInput != nullptr) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "cuSeqlensQ", "Must be omitted for BSND layout");
-        } else {
-            OP_LOGE(opName, "cuSeqlensQ should be null when layout is BSND.");
-        }
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "cuSeqlensQ", "Must be omitted for BSND layout");
         return ge::GRAPH_FAILED;
     }
     if (cuSeqKInput != nullptr) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "cuSeqlensK", "Must be omitted for BSND layout");
-        } else {
-            OP_LOGE(opName, "cuSeqlensK should be null when layout is BSND.");
-        }
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "cuSeqlensK", "Must be omitted for BSND layout");
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus ValidateShapeRanges(gert::TilingContext* context, const TilingShapeInfo& info, bool isTnd,
-                                           const string& opName, bool useDetailedErrors)
+static ge::graphStatus ValidateHeadCount(int64_t n1Size, const string& opName)
 {
-    auto keyShape = context->GetInputShape(KEY_IDX);
-    int64_t n1Size = info.gSize;
-    int64_t n2SizeFromKey = isTnd ? keyShape->GetStorageShape().GetDim(1) : keyShape->GetStorageShape().GetDim(2);
-
     if (n1Size < N1_MIN || n1Size > N1_MAX) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "query.N1", std::to_string(n1Size),
-                                                  "Expected a head count in [1, 128]");
-        } else {
-            OP_LOGE(opName, "N1 must be in [1, 128], but got %lld.", n1Size);
-        }
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "query.N1", std::to_string(n1Size),
+                                              "Expected a head count in [1, 128]");
         return ge::GRAPH_FAILED;
     }
-    OP_CHECK_IF(n2SizeFromKey != N2_VALUE, OP_LOGE(opName, "N2 must be 1, but got %lld.", n2SizeFromKey),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(!IsSupportedHeadDim(info.dSize), OP_LOGE(opName, "D must be 256 or 512, but got %lld.", info.dSize),
-                return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
 static ge::graphStatus ValidateLseShape(gert::TilingContext* context, const TilingShapeInfo& info, bool isTnd,
-                                        const string& opName, bool useDetailedErrors)
+                                        const string& opName)
 {
     auto lseShape = context->GetInputShape(LSE_IDX);
     if (isTnd) {
@@ -623,31 +461,19 @@ static ge::graphStatus ValidateLseShape(gert::TilingContext* context, const Tili
         int64_t lseT1 = lseShape->GetStorageShape().GetDim(1);
         int64_t lseG = lseShape->GetStorageShape().GetDim(2);
         if (lseN2 != N2_VALUE) {
-            if (useDetailedErrors) {
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "lse.N2", std::to_string(lseN2), "Expected one key head");
-            } else {
-                OP_LOGE(opName, "lse N2 must be 1, but got %lld.", lseN2);
-            }
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "lse.N2", std::to_string(lseN2), "Expected one key head");
             return ge::GRAPH_FAILED;
         }
         if (lseT1 != info.t1) {
-            if (useDetailedErrors) {
-                OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "lse.T1, query.T1",
-                                                           std::to_string(lseT1) + ", " + std::to_string(info.t1),
-                                                           "The two dimensions must be equal");
-            } else {
-                OP_LOGE(opName, "lse T1(%lld) must be equal to query T1(%lld).", lseT1, info.t1);
-            }
+            OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "lse.T1, query.T1",
+                                                       std::to_string(lseT1) + ", " + std::to_string(info.t1),
+                                                       "The two dimensions must be equal");
             return ge::GRAPH_FAILED;
         }
         if (lseG != info.gSize) {
-            if (useDetailedErrors) {
-                OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "lse.G, query.G",
-                                                           std::to_string(lseG) + ", " + std::to_string(info.gSize),
-                                                           "The two dimensions must be equal");
-            } else {
-                OP_LOGE(opName, "lse G(%lld) must be equal to query G(%lld).", lseG, info.gSize);
-            }
+            OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "lse.G, query.G",
+                                                       std::to_string(lseG) + ", " + std::to_string(info.gSize),
+                                                       "The two dimensions must be equal");
             return ge::GRAPH_FAILED;
         }
     } else {
@@ -656,41 +482,25 @@ static ge::graphStatus ValidateLseShape(gert::TilingContext* context, const Tili
         int64_t lseS1 = lseShape->GetStorageShape().GetDim(2);
         int64_t lseG = lseShape->GetStorageShape().GetDim(3);
         if (lseB != info.bSize) {
-            if (useDetailedErrors) {
-                OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "lse.B, query.B",
-                                                           std::to_string(lseB) + ", " + std::to_string(info.bSize),
-                                                           "The two dimensions must be equal");
-            } else {
-                OP_LOGE(opName, "lse B(%lld) must be equal to query B(%lld).", lseB, info.bSize);
-            }
+            OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "lse.B, query.B",
+                                                       std::to_string(lseB) + ", " + std::to_string(info.bSize),
+                                                       "The two dimensions must be equal");
             return ge::GRAPH_FAILED;
         }
         if (lseN2 != N2_VALUE) {
-            if (useDetailedErrors) {
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "lse.N2", std::to_string(lseN2), "Expected one key head");
-            } else {
-                OP_LOGE(opName, "lse N2 must be 1, but got %lld.", lseN2);
-            }
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "lse.N2", std::to_string(lseN2), "Expected one key head");
             return ge::GRAPH_FAILED;
         }
         if (lseS1 != info.sqSize) {
-            if (useDetailedErrors) {
-                OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "lse.S1, query.S1",
-                                                           std::to_string(lseS1) + ", " + std::to_string(info.sqSize),
-                                                           "The two dimensions must be equal");
-            } else {
-                OP_LOGE(opName, "lse S1(%lld) must be equal to query S1(%lld).", lseS1, info.sqSize);
-            }
+            OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "lse.S1, query.S1",
+                                                       std::to_string(lseS1) + ", " + std::to_string(info.sqSize),
+                                                       "The two dimensions must be equal");
             return ge::GRAPH_FAILED;
         }
         if (lseG != info.gSize) {
-            if (useDetailedErrors) {
-                OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "lse.G, query.G",
-                                                           std::to_string(lseG) + ", " + std::to_string(info.gSize),
-                                                           "The two dimensions must be equal");
-            } else {
-                OP_LOGE(opName, "lse G(%lld) must be equal to query G(%lld).", lseG, info.gSize);
-            }
+            OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "lse.G, query.G",
+                                                       std::to_string(lseG) + ", " + std::to_string(info.gSize),
+                                                       "The two dimensions must be equal");
             return ge::GRAPH_FAILED;
         }
     }
@@ -698,41 +508,27 @@ static ge::graphStatus ValidateLseShape(gert::TilingContext* context, const Tili
 }
 
 static ge::graphStatus ValidateOptionalShapeInputs(gert::TilingContext* context, int64_t bSize, int64_t maskMode,
-                                                   int64_t cmpRatio, const string& opName, bool useDetailedErrors)
+                                                   int64_t cmpRatio, const string& opName)
 {
     auto cmpResidualKInput = context->GetOptionalInputTensor(CMP_RESIDUAL_K_IDX);
     if (maskMode == 3 && cmpRatio > 1) {
         if (cmpResidualKInput == nullptr) {
-            if (useDetailedErrors) {
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "cmpResidualK",
-                                                         "Required when maskMode is 3 and cmpRatio exceeds 1");
-            } else {
-                OP_LOGE(opName, "cmpResidualK must be provided when maskMode is 3.");
-            }
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "cmpResidualK",
+                                                     "Required when maskMode is 3 and cmpRatio exceeds 1");
             return ge::GRAPH_FAILED;
         }
     }
     if (cmpResidualKInput != nullptr) {
         if (cmpResidualKInput->GetStorageShape().GetDimNum() != DIM_NUM_ONE) {
-            if (useDetailedErrors) {
-                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
-                    opName, "cmpResidualK", std::to_string(cmpResidualKInput->GetStorageShape().GetDimNum()),
-                    "Expected rank 1");
-            } else {
-                OP_LOGE(opName, "cmpResidualK dim num must be 1, but got %zu.",
-                        cmpResidualKInput->GetStorageShape().GetDimNum());
-            }
+            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(opName, "cmpResidualK",
+                                                     std::to_string(cmpResidualKInput->GetStorageShape().GetDimNum()),
+                                                     "Expected rank 1");
             return ge::GRAPH_FAILED;
         }
         if (cmpResidualKInput->GetStorageShape().GetDim(0) != bSize) {
-            if (useDetailedErrors) {
-                OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
-                    opName, "cmpResidualK", std::to_string(cmpResidualKInput->GetStorageShape().GetDim(0)),
-                    "Expected length equal to batch size " + std::to_string(bSize));
-            } else {
-                OP_LOGE(opName, "cmpResidualK shape[0](%lld) must be equal to B(%lld).",
-                        cmpResidualKInput->GetStorageShape().GetDim(0), bSize);
-            }
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(opName, "cmpResidualK",
+                                                      std::to_string(cmpResidualKInput->GetStorageShape().GetDim(0)),
+                                                      "Expected length equal to batch size " + std::to_string(bSize));
             return ge::GRAPH_FAILED;
         }
     }
@@ -740,25 +536,14 @@ static ge::graphStatus ValidateOptionalShapeInputs(gert::TilingContext* context,
     auto sequsedQInput = context->GetOptionalInputTensor(SEQUSED_Q_IDX);
     if (sequsedQInput != nullptr) {
         if (sequsedQInput->GetStorageShape().GetDimNum() != DIM_NUM_ONE) {
-            if (useDetailedErrors) {
-                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(opName, "sequsedQ",
-                                                         std::to_string(sequsedQInput->GetStorageShape().GetDimNum()),
-                                                         "Expected rank 1");
-            } else {
-                OP_LOGE(opName, "sequsedQ dim num must be 1, but got %zu.",
-                        sequsedQInput->GetStorageShape().GetDimNum());
-            }
+            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                opName, "sequsedQ", std::to_string(sequsedQInput->GetStorageShape().GetDimNum()), "Expected rank 1");
             return ge::GRAPH_FAILED;
         }
         if (sequsedQInput->GetStorageShape().GetDim(0) != bSize) {
-            if (useDetailedErrors) {
-                OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
-                    opName, "sequsedQ", std::to_string(sequsedQInput->GetStorageShape().GetDim(0)),
-                    "Expected length equal to batch size " + std::to_string(bSize));
-            } else {
-                OP_LOGE(opName, "sequsedQ length(%lld) must equal B(%lld); in TND cuSeqlensQ length must be B+1.",
-                        sequsedQInput->GetStorageShape().GetDim(0), bSize);
-            }
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(opName, "sequsedQ",
+                                                      std::to_string(sequsedQInput->GetStorageShape().GetDim(0)),
+                                                      "Expected length equal to batch size " + std::to_string(bSize));
             return ge::GRAPH_FAILED;
         }
     }
@@ -766,25 +551,14 @@ static ge::graphStatus ValidateOptionalShapeInputs(gert::TilingContext* context,
     auto sequsedKInput = context->GetOptionalInputTensor(SEQUSED_K_IDX);
     if (sequsedKInput != nullptr) {
         if (sequsedKInput->GetStorageShape().GetDimNum() != DIM_NUM_ONE) {
-            if (useDetailedErrors) {
-                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(opName, "sequsedK",
-                                                         std::to_string(sequsedKInput->GetStorageShape().GetDimNum()),
-                                                         "Expected rank 1");
-            } else {
-                OP_LOGE(opName, "sequsedK dim num must be 1, but got %zu.",
-                        sequsedKInput->GetStorageShape().GetDimNum());
-            }
+            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                opName, "sequsedK", std::to_string(sequsedKInput->GetStorageShape().GetDimNum()), "Expected rank 1");
             return ge::GRAPH_FAILED;
         }
         if (sequsedKInput->GetStorageShape().GetDim(0) != bSize) {
-            if (useDetailedErrors) {
-                OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
-                    opName, "sequsedK", std::to_string(sequsedKInput->GetStorageShape().GetDim(0)),
-                    "Expected length equal to batch size " + std::to_string(bSize));
-            } else {
-                OP_LOGE(opName, "sequsedK length(%lld) must equal B(%lld); in TND cuSeqlensK length must be B+1.",
-                        sequsedKInput->GetStorageShape().GetDim(0), bSize);
-            }
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(opName, "sequsedK",
+                                                      std::to_string(sequsedKInput->GetStorageShape().GetDim(0)),
+                                                      "Expected length equal to batch size " + std::to_string(bSize));
             return ge::GRAPH_FAILED;
         }
     }
@@ -792,8 +566,7 @@ static ge::graphStatus ValidateOptionalShapeInputs(gert::TilingContext* context,
 }
 
 static ge::graphStatus ValidateSparseInfo(gert::TilingContext* context, int64_t maskMode, bool isTnd,
-                                          const string& layoutQ, const string& opName, bool& isSparse, int64_t& kLength,
-                                          bool useDetailedErrors)
+                                          const string& layoutQ, const string& opName, bool& isSparse, int64_t& kLength)
 {
     auto sparseIndicesInput = context->GetOptionalInputTensor(SPARSE_INDICES_IDX);
     isSparse = (sparseIndicesInput != nullptr);
@@ -804,14 +577,9 @@ static ge::graphStatus ValidateSparseInfo(gert::TilingContext* context, int64_t 
         size_t sparseDimNum = sparseShape->GetStorageShape().GetDimNum();
         size_t expectedSparseDim = isTnd ? DIM_NUM_THREE : DIM_NUM_FOUR;
         if (sparseDimNum != expectedSparseDim) {
-            if (useDetailedErrors) {
-                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
-                    opName, "sparseIndices", std::to_string(sparseDimNum),
-                    "Expected rank " + std::to_string(expectedSparseDim) + " for " + layoutQ + " layout");
-            } else {
-                OP_LOGE(opName, "sparseIndices dim num must be %zu when layout is %s, but got %zu.", expectedSparseDim,
-                        layoutQ.c_str(), sparseDimNum);
-            }
+            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                opName, "sparseIndices", std::to_string(sparseDimNum),
+                "Expected rank " + std::to_string(expectedSparseDim) + " for " + layoutQ + " layout");
             return ge::GRAPH_FAILED;
         }
         kLength = sparseShape->GetStorageShape().GetDim(sparseDimNum - 1);
@@ -819,24 +587,15 @@ static ge::graphStatus ValidateSparseInfo(gert::TilingContext* context, int64_t 
         auto topkLengthInput = context->GetOptionalInputTensor(TOPK_LENGTH_IDX);
         if (maskMode == 0) {
             if (topkLengthInput == nullptr) {
-                if (useDetailedErrors) {
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "topkLength",
-                                                             "Required for sparse input when maskMode is 0");
-                } else {
-                    OP_LOGE(opName, "topkLength must be provided when maskMode is 0 and sparseIndices exists.");
-                }
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "topkLength",
+                                                         "Required for sparse input when maskMode is 0");
                 return ge::GRAPH_FAILED;
             }
             size_t expectedTopkDim = isTnd ? DIM_NUM_TWO : DIM_NUM_THREE;
             if (topkLengthInput->GetStorageShape().GetDimNum() != expectedTopkDim) {
-                if (useDetailedErrors) {
-                    OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
-                        opName, "topkLength", std::to_string(topkLengthInput->GetStorageShape().GetDimNum()),
-                        "Expected rank " + std::to_string(expectedTopkDim) + " for " + layoutQ + " layout");
-                } else {
-                    OP_LOGE(opName, "topkLength dim num must be %zu when layout is %s, but got %zu.", expectedTopkDim,
-                            layoutQ.c_str(), topkLengthInput->GetStorageShape().GetDimNum());
-                }
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                    opName, "topkLength", std::to_string(topkLengthInput->GetStorageShape().GetDimNum()),
+                    "Expected rank " + std::to_string(expectedTopkDim) + " for " + layoutQ + " layout");
                 return ge::GRAPH_FAILED;
             }
         }
@@ -844,60 +603,34 @@ static ge::graphStatus ValidateSparseInfo(gert::TilingContext* context, int64_t 
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus GetPlatformInfo(gert::TilingContext* context, const string& opName, AiCoreParams& aicoreParams_)
-{
-    auto platformInfoPtr = context->GetPlatformInfo();
-    uint64_t l2CacheSize;
-    if (platformInfoPtr == nullptr) {
-        auto compileInfoPtr =
-            reinterpret_cast<const SparseFlashMlaSoftmaxL1NormCompileInfo*>(context->GetCompileInfo());
-        OP_CHECK_IF(compileInfoPtr == nullptr, OPS_REPORT_VECTOR_INNER_ERR(opName, "compile_info is null."),
-                    return ge::GRAPH_FAILED);
-        aicoreParams_.numBlocks = compileInfoPtr->aivNum;
-        aicoreParams_.aicNum = compileInfoPtr->aicNum;
-        aicoreParams_.ubSize = compileInfoPtr->ubSize;
-        aicoreParams_.l1Size = compileInfoPtr->l1Size;
-        aicoreParams_.l0aSize = compileInfoPtr->l0aSize;
-        aicoreParams_.l0bSize = compileInfoPtr->l0bSize;
-        aicoreParams_.l0cSize = compileInfoPtr->l0cSize;
-        l2CacheSize = compileInfoPtr->l2CacheSize;
-    } else {
-        auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
-        aicoreParams_.numBlocks = ascendcPlatform.GetCoreNumAiv();
-        aicoreParams_.aicNum = ascendcPlatform.GetCoreNumAic();
-        ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, aicoreParams_.ubSize);
-        ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L1, aicoreParams_.l1Size);
-        ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L2, l2CacheSize);
-        ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_A, aicoreParams_.l0aSize);
-        ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_B, aicoreParams_.l0bSize);
-        ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_C, aicoreParams_.l0cSize);
-    }
-
-    OP_CHECK_IF((aicoreParams_.numBlocks == 0) || (aicoreParams_.aicNum == 0),
-                OPS_REPORT_VECTOR_INNER_ERR(opName, "num of coreNum(aivNum) is %lu, num of aicNum is %lu.",
-                                            aicoreParams_.numBlocks, aicoreParams_.aicNum),
-                return ge::GRAPH_FAILED);
-
-    OP_CHECK_IF(aicoreParams_.ubSize <= 0 || l2CacheSize <= 0,
-                OPS_REPORT_VECTOR_INNER_ERR(opName, "ubSize or l2CacheSize is invalid."), return ge::GRAPH_FAILED);
-
-    return ge::GRAPH_SUCCESS;
-}
-
 static ge::graphStatus SparseFlashMlaSoftmaxL1NormTilingFunc(gert::TilingContext* context)
 {
+    OP_CHECK_IF(context == nullptr || context->GetPlatformInfo() == nullptr,
+                ReportTilingError("SparseFlashMlaSoftmaxL1Norm", "Missing tiling context or platform info."),
+                return ge::GRAPH_FAILED);
+    const char* opName = context->GetNodeName() ? context->GetNodeName() : "SparseFlashMlaSoftmaxL1Norm";
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
     const auto socVersion = ascendcPlatform.GetSocVersion();
     const bool isArch22 = socVersion == platform_ascendc::SocVersion::ASCEND910B ||
                           socVersion == platform_ascendc::SocVersion::ASCEND910_93;
-    const bool useDetailedErrors = socVersion == platform_ascendc::SocVersion::ASCEND950 ||
-                                   socVersion == platform_ascendc::SocVersion::ASCEND960DT ||
-                                   socVersion == platform_ascendc::SocVersion::ASCEND960PR;
     uint32_t aivNum = ascendcPlatform.GetCoreNumAiv();
     uint32_t aicNum = ascendcPlatform.GetCoreNumAic();
+    OP_CHECK_IF(aivNum == 0 || aicNum == 0,
+                ReportTilingError(
+                    opName, "Invalid core counts: AIV=" + std::to_string(aivNum) + ", AIC=" + std::to_string(aicNum)),
+                return ge::GRAPH_FAILED);
+    uint64_t ubSize = 0;
+    uint64_t l2CacheSize = 0;
+    ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
+    ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L2, l2CacheSize);
+    // On arch22 the reserved UB space can underflow the reported size for an invalid platform config.
+    OP_CHECK_IF(ubSize == 0 || ubSize > INT64_MAX || l2CacheSize == 0,
+                ReportTilingError(opName, "Invalid memory sizes: UB=" + std::to_string(ubSize) +
+                                              ", L2=" + std::to_string(l2CacheSize)),
+                return ge::GRAPH_FAILED);
     uint32_t blockDim = ascendcPlatform.CalcTschBlockDim(aivNum, aicNum, aivNum);
     if (isArch22) {
-        if (aicNum > 0 && blockDim > aicNum) {
+        if (blockDim > aicNum) {
             blockDim = aicNum;
         }
         if (blockDim == 0) {
@@ -915,44 +648,39 @@ static ge::graphStatus SparseFlashMlaSoftmaxL1NormTilingFunc(gert::TilingContext
     if (ParseAttrs(context, scaleValue, maxSeqlenK, cmpRatio, maskMode, layoutQ, layoutK)) {
         return ge::GRAPH_FAILED;
     }
-    auto opName = context->GetNodeName();
-    if (ValidateRequiredInputs(context, opName, useDetailedErrors) != ge::GRAPH_SUCCESS) {
+    if (ValidateRequiredInputs(context, opName) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
 
     bool isTnd = false;
-    if (ValidateLayout(layoutQ, layoutK, isTnd, opName, useDetailedErrors) != ge::GRAPH_SUCCESS) {
+    if (ValidateLayout(layoutQ, layoutK, isTnd, opName) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
 
-    if (ValidateDtypes(context, opName, useDetailedErrors) != ge::GRAPH_SUCCESS) {
+    if (ValidateDtypes(context, opName) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
-    if (ValidateInputDims(context, layoutQ, layoutK, isTnd, opName, useDetailedErrors) != ge::GRAPH_SUCCESS) {
+    if (ValidateInputDims(context, layoutQ, layoutK, isTnd, opName) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
-    if (ValidateAttrRanges(cmpRatio, maskMode, opName, useDetailedErrors) != ge::GRAPH_SUCCESS) {
+    if (ValidateAttrRanges(cmpRatio, maskMode, opName) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
 
     TilingShapeInfo info;
     if (isTnd) {
-        if (ValidateAndExtractShapesTnd(context, info, opName, useDetailedErrors) != ge::GRAPH_SUCCESS) {
+        if (ValidateAndExtractShapesTnd(context, info, opName) != ge::GRAPH_SUCCESS) {
             return ge::GRAPH_FAILED;
         }
     } else {
-        if (ValidateAndExtractShapesBsnd(context, info, opName, useDetailedErrors) != ge::GRAPH_SUCCESS) {
+        if (ValidateAndExtractShapesBsnd(context, info, opName) != ge::GRAPH_SUCCESS) {
             return ge::GRAPH_FAILED;
         }
     }
-    if (ValidateShapeRanges(context, info, isTnd, opName, useDetailedErrors) != ge::GRAPH_SUCCESS) {
+    if (ValidateHeadCount(info.gSize, opName) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
     if (!isArch22 && info.dSize != DIM_512) {
-        if (!useDetailedErrors) {
-            OP_LOGE(opName, "D=256 is only supported on A2/A3, but got D=%lld.", info.dSize);
-            return ge::GRAPH_FAILED;
-        }
         const std::string reason = "Head dimension " + std::to_string(info.dSize) + " is unsupported for SoC " +
                                    std::to_string(static_cast<int>(socVersion)) +
                                    ". This platform supports 512. Only A2/A3 supports 256.";
@@ -961,27 +689,21 @@ static ge::graphStatus SparseFlashMlaSoftmaxL1NormTilingFunc(gert::TilingContext
                                   (std::vector<const char*>{opName, reason.c_str()}));
         return ge::GRAPH_FAILED;
     }
-    if (ValidateLseShape(context, info, isTnd, opName, useDetailedErrors) != ge::GRAPH_SUCCESS) {
+    if (ValidateLseShape(context, info, isTnd, opName) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
-    if (ValidateOptionalShapeInputs(context, info.bSize, maskMode, cmpRatio, opName, useDetailedErrors) !=
-        ge::GRAPH_SUCCESS) {
+    if (ValidateOptionalShapeInputs(context, info.bSize, maskMode, cmpRatio, opName) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
 
     bool isSparse = false;
     int64_t kLength = 0;
-    if (ValidateSparseInfo(context, maskMode, isTnd, layoutQ, opName, isSparse, kLength, useDetailedErrors) !=
-        ge::GRAPH_SUCCESS) {
+    if (ValidateSparseInfo(context, maskMode, isTnd, layoutQ, opName, isSparse, kLength) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
     if (isTnd && !isSparse && maxSeqlenK <= 0) {
-        if (useDetailedErrors) {
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "maxSeqlenK", std::to_string(maxSeqlenK),
-                                                  "Expected a positive value for dense TND layout");
-        } else {
-            OP_LOGE(opName, "maxSeqlenK must be greater than 0 for dense TND layout.");
-        }
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "maxSeqlenK", std::to_string(maxSeqlenK),
+                                              "Expected a positive value for dense TND layout");
         return ge::GRAPH_FAILED;
     }
 
@@ -998,8 +720,7 @@ static ge::graphStatus SparseFlashMlaSoftmaxL1NormTilingFunc(gert::TilingContext
     const int64_t tallPackRows = canPackDense ? (128 / info.gSize) : 1;
     const int64_t wideTasks = info.bSize * AlignData(info.sqSize, widePackRows) / widePackRows;
     const int64_t tallTasks = info.bSize * AlignData(info.sqSize, tallPackRows) / tallPackRows;
-    const bool tallRoundsFit =
-        aicNum > 0 && 2 * ((tallTasks + aicNum - 1) / aicNum) <= (wideTasks + aicNum - 1) / aicNum;
+    const bool tallRoundsFit = 2 * ((tallTasks + aicNum - 1) / aicNum) <= (wideTasks + aicNum - 1) / aicNum;
     const bool useTallTile = canPackDense && (info.gSize >= 16 || (info.gSize == 8 && tallRoundsFit));
     const bool useWideTile = canPackDense && !useTallTile;
     const int64_t packRows = useTallTile ? tallPackRows : (useWideTile ? widePackRows : 1);
@@ -1011,6 +732,7 @@ static ge::graphStatus SparseFlashMlaSoftmaxL1NormTilingFunc(gert::TilingContext
                                                      info.bSize * info.sqSize * (isSparse ? kLength : info.skSize));
 #ifdef GET_TPL_TILING_KEY
     OpTiling* tilingData = context->GetTilingData<OpTiling>();
+    OP_CHECK_IF(tilingData == nullptr, ReportTilingError(opName, "Missing tiling data."), return ge::GRAPH_FAILED);
     tilingData->b = info.bSize;
     tilingData->sq = info.sqSize;
     tilingData->sk = info.skSize;
@@ -1028,12 +750,7 @@ static ge::graphStatus SparseFlashMlaSoftmaxL1NormTilingFunc(gert::TilingContext
 
     tilingData->init_total_num = initTotalNum;
 #endif
-    AiCoreParams aicoreParams_;
-    if (GetPlatformInfo(context, opName, aicoreParams_) != ge::GRAPH_SUCCESS) {
-        return ge::GRAPH_FAILED;
-    }
-    int64_t perCoreNum = AlignData(initTotalNum, static_cast<int64_t>(aicoreParams_.numBlocks)) /
-                         static_cast<int64_t>(aicoreParams_.numBlocks);
+    int64_t perCoreNum = AlignData(initTotalNum, static_cast<int64_t>(aivNum)) / static_cast<int64_t>(aivNum);
 #ifdef GET_TPL_TILING_KEY
     tilingData->init_per_core_num = AlignData(perCoreNum, 8 * 1024);
 

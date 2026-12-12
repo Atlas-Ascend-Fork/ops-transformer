@@ -21,7 +21,7 @@ void ReportMissingOutput(const char* api, const char* name);
 aclnnStatus CheckOutputShape(const aclTensor* output, const char* name, const aclTensor* input, const char* inputName);
 aclnnStatus CheckOptionalOutputs(const char* api, const aclTensor* value, const aclTensor* dValue,
                                  const aclTensor* queryRope, const aclTensor* keyRope, const aclTensor* dQueryRope,
-                                 const aclTensor* dKeyRope, bool checkTensorTypes);
+                                 const aclTensor* dKeyRope);
 } // namespace sfag
 
 #ifdef __cplusplus
@@ -83,10 +83,9 @@ aclnnStatus aclnnSparseFlashAttentionGradV2GetWorkspaceSize(
             return status;
         }
     }
-    const bool checkTensorTypes = isArch35 || arch == Ops::Base::DAV_9201 || arch == Ops::Base::DAV_9202;
-    auto status = sfag::CheckOptionalOutputs("aclnnSparseFlashAttentionGradV2GetWorkspaceSize", value, dValueOut,
-                                             queryRopeOptional, keyRopeOptional, dQueryRopeOutOptional,
-                                             dKeyRopeOutOptional, checkTensorTypes);
+    auto status =
+        sfag::CheckOptionalOutputs("aclnnSparseFlashAttentionGradV2GetWorkspaceSize", value, dValueOut,
+                                   queryRopeOptional, keyRopeOptional, dQueryRopeOutOptional, dKeyRopeOutOptional);
     if (status != ACLNN_SUCCESS) {
         return status;
     }

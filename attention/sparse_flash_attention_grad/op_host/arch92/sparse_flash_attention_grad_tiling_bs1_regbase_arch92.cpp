@@ -50,10 +50,10 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::GetShapeAttrsInfo()
     Get all shape info and attr
     */
 
-    OP_CHECK_IF(context_ == nullptr, OPS_REPORT_VECTOR_INNER_ERR("SparseFlashAttentionGrad", "context is nullptr."),
+    OP_CHECK_IF(context_ == nullptr, ReportTilingError("SparseFlashAttentionGrad", "context is nullptr."),
                 return ge::GRAPH_FAILED);
     opName = context_->GetNodeName();
-    OP_CHECK_IF(context_->GetAttrs() == nullptr, OPS_REPORT_VECTOR_INNER_ERR(opName, "GetAttrs is nullptr."),
+    OP_CHECK_IF(context_->GetAttrs() == nullptr, ReportTilingError(opName, "GetAttrs is nullptr."),
                 return ge::GRAPH_FAILED);
 
     auto status = GetBaseShapeInfo();
@@ -73,7 +73,7 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::GetPlatformInfo()
     uint64_t l2CacheSize;
     if (platformInfoPtr == nullptr) {
         auto compileInfoPtr = reinterpret_cast<const SparseFlashAttentionGradCompileInfo*>(context_->GetCompileInfo());
-        OP_CHECK_IF(compileInfoPtr == nullptr, OPS_REPORT_VECTOR_INNER_ERR(opName, "compile_info is null."),
+        OP_CHECK_IF(compileInfoPtr == nullptr, ReportTilingError(opName, "compile_info is null."),
                     return ge::GRAPH_FAILED);
         aicoreParams_.numBlocks = compileInfoPtr->aivNum;
         aicoreParams_.aicNum = compileInfoPtr->aicNum;
@@ -96,12 +96,14 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::GetPlatformInfo()
     }
 
     OP_CHECK_IF((aicoreParams_.numBlocks == 0) || (aicoreParams_.aicNum == 0),
-                OPS_REPORT_VECTOR_INNER_ERR(opName, "num of coreNum(aivNum) is %lu, num of aicNum is %lu.",
-                                            aicoreParams_.numBlocks, aicoreParams_.aicNum),
+                ReportTilingError(opName, "Invalid core counts: AIV=" + std::to_string(aicoreParams_.numBlocks) +
+                                              ", AIC=" + std::to_string(aicoreParams_.aicNum)),
                 return ge::GRAPH_FAILED);
 
     OP_CHECK_IF(aicoreParams_.ubSize <= 0 || l2CacheSize <= 0,
-                OPS_REPORT_VECTOR_INNER_ERR(opName, "ubSize or l2CacheSize is invalid."), return ge::GRAPH_FAILED);
+                ReportTilingError(opName, "Invalid memory sizes: UB=" + std::to_string(aicoreParams_.ubSize) +
+                                              ", L2=" + std::to_string(l2CacheSize)),
+                return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -145,10 +147,11 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::GetWorkspaceSize()
 
     // Tiling传递的内存大小、起始地址，统一为字节数，单位为B
     auto blockdim = CalcTschBlockDim(launchBlockDims, aicoreParams_.aicNum, aicoreParams_.numBlocks);
-    OP_CHECK_IF(blockdim == 0,
-                OPS_REPORT_VECTOR_INNER_ERR(opName, "blockdim is 0, aicNum is %lu, aivNum is %lu.",
-                                            aicoreParams_.aicNum, aicoreParams_.numBlocks),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        blockdim == 0,
+        ReportTilingError(opName, "Calculated block dimension is zero: AIC=" + std::to_string(aicoreParams_.aicNum) +
+                                      ", AIV=" + std::to_string(aicoreParams_.numBlocks)),
+        return ge::GRAPH_FAILED);
     context_->SetBlockDim(blockdim);
 
     // kernel 使用 CrossCoreSetFlag/CrossCoreWaitFlag 做全核 rendezvous（deterministic scatter 的
@@ -323,8 +326,8 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::DoCastTiling()
     qPostBaseNum = postUbBaseSize / typeSize / dAlign * (baseParams_->get_d());
     OP_LOGI(context_, "DoCastTiling qPostBaseNum: %ld.", qPostBaseNum);
 
-    OP_CHECK_IF(qPostBaseNum == 0, OPS_REPORT_VECTOR_INNER_ERR(opName, "qPostBaseNum is 0."), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(aivNum == 0, OPS_REPORT_VECTOR_INNER_ERR(opName, "castUsedCoreNum is 0."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(qPostBaseNum == 0, ReportTilingError(opName, "qPostBaseNum is 0."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(aivNum == 0, ReportTilingError(opName, "castUsedCoreNum is 0."), return ge::GRAPH_FAILED);
 
     // softmaxGrad(D_i)：一行 = 一个 (t1, n1)，对 d1=512 做 reduce。UB/分核对齐 FAG DoPreSfmgTiling。
     int64_t sfmgRowsTotal = allNumQuery / dAlign;
@@ -337,8 +340,9 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::DoCastTiling()
     int64_t denom = valueDAlign * (static_cast<int64_t>(typeSize) * 2 + static_cast<int64_t>(typeSize) * 2) +
                     SFMG_DOUBLE_BUFFER_NUM * SFMG_FP32_ACCUMULATOR_SIZE * B32;
     OP_CHECK_IF(availUbSize < denom,
-                OPS_REPORT_VECTOR_INNER_ERR(opName, "pre UB too small: ubSize=%ld avail=%ld denom=%ld aiv=%u.", ubSize,
-                                            availUbSize, denom, aivNum),
+                ReportTilingError(opName, "Insufficient pre-processing UB: available=" + std::to_string(availUbSize) +
+                                              ", required=" + std::to_string(denom) +
+                                              ", total=" + std::to_string(ubSize) + ", AIV=" + std::to_string(aivNum)),
                 return ge::GRAPH_FAILED);
     int64_t sfmgDyBufferLen = availUbSize / denom * valueDAlign * typeSize;
     int64_t sfmgYBufferLen = availUbSize / denom * valueDAlign * typeSize;
@@ -435,7 +439,7 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::DoCastTiling()
     int64_t qPostBlockFactor = (qPostBlockOuterTotal + aivNum - 1) / aivNum;
 
     int64_t kPostBaseNum = qPostBaseNum;
-    OP_CHECK_IF(kPostBaseNum == 0, OPS_REPORT_VECTOR_INNER_ERR(opName, "kPostBaseNum is 0."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(kPostBaseNum == 0, ReportTilingError(opName, "kPostBaseNum is 0."), return ge::GRAPH_FAILED);
     int64_t kPostBlockTotal = allNumKey / dAlign * (baseParams_->get_d());
     int64_t kPostTailNumTmp = kPostBlockTotal % kPostBaseNum;
     int64_t kPostTailNum = kPostTailNumTmp == 0 ? kPostBaseNum : kPostTailNumTmp;
@@ -443,7 +447,7 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::DoCastTiling()
     int64_t kPostBlockFactor = (kPostBlockOuterTotal + aivNum - 1) / aivNum;
 
     int64_t vPostBaseNum = postUbBaseSize / typeSize / d1Align * baseParams_->get_d1();
-    OP_CHECK_IF(vPostBaseNum == 0, OPS_REPORT_VECTOR_INNER_ERR(opName, "vPostBaseNum is 0."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(vPostBaseNum == 0, ReportTilingError(opName, "vPostBaseNum is 0."), return ge::GRAPH_FAILED);
     int64_t vPostBlockTotal = allNumValue / d1Align * baseParams_->get_d1();
     int64_t vPostTailNumTmp = vPostBlockTotal % vPostBaseNum;
     int64_t vPostTailNum = vPostTailNumTmp == 0 ? vPostBaseNum : vPostTailNumTmp;
@@ -476,20 +480,22 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::DoCastTiling()
 
 ge::graphStatus SparseFlashAttentionGradBs1Regbase::GetBaseShapeInfo()
 {
-    OP_CHECK_IF(((context_->GetInputShape(static_cast<size_t>(InputIndex::QUERY)) == nullptr) ||
-                 (context_->GetInputShape(static_cast<size_t>(InputIndex::KEY)) == nullptr)),
-                OPS_REPORT_VECTOR_INNER_ERR(opName, "InputShape of query or key is nullptr."), return ge::GRAPH_FAILED);
+    const auto* query = context_->GetInputShape(static_cast<size_t>(InputIndex::QUERY));
+    const auto* key = context_->GetInputShape(static_cast<size_t>(InputIndex::KEY));
+    OP_CHECK_IF(query == nullptr || key == nullptr,
+                OP_LOGE_WITH_INVALID_INPUT(opName, query == nullptr ? "query" : "key"), return ge::GRAPH_FAILED);
     // input
     // TND: query [t1, n1, d]   k [t2, n2, d]  v [t2, n2, d1]   dy/attentionIn [t1, n1, d1]
     // BSND: query [b, s1, n1, d]   k [b, s2, n2, d]  v [b, s2, n2, d1]   dy/attentionIn [b, s1, n1, d1]
-    const gert::Shape& queryShape = context_->GetInputShape(static_cast<size_t>(InputIndex::QUERY))->GetStorageShape();
-    const gert::Shape& keyShape = context_->GetInputShape(static_cast<size_t>(InputIndex::KEY))->GetStorageShape();
+    const gert::Shape& queryShape = query->GetStorageShape();
+    const gert::Shape& keyShape = key->GetStorageShape();
     const gert::StorageShape* valueStorageShape =
         context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::VALUE));
     tmpData.kvMerge = (valueStorageShape == nullptr);
     const gert::Shape& valueShape = tmpData.kvMerge ? keyShape : valueStorageShape->GetStorageShape();
-    const gert::Shape& indicesShape =
-        context_->GetInputShape(static_cast<size_t>(InputIndex::TOPK_INDICES))->GetStorageShape();
+    const auto* indices = context_->GetInputShape(static_cast<size_t>(InputIndex::TOPK_INDICES));
+    OP_CHECK_IF(indices == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "sparse_indices"), return ge::GRAPH_FAILED);
+    const gert::Shape& indicesShape = indices->GetStorageShape();
     auto qRopeTensor = context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::Q_ROPE));
     auto kRopeTensor = context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::K_ROPE));
     // sinks 输入（OPTIONAL, FP32, [N1]）：判空只在这一处，编入 tiling key bit35 HasSinks
@@ -509,8 +515,9 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::GetBaseShapeInfo()
     uint32_t dimSize = queryShape.GetDimNum();
     // attrs
     const char* inputLayout = context_->GetAttrs()->GetAttrPointer<char>(static_cast<size_t>(AttrIndex::INPUT_LAYOUT));
-    if (strcmp(inputLayout, TND_STR) != 0 && strcmp(inputLayout, BSND_STR) != 0) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "layout", inputLayout, "Supported layouts are TND and BSND");
+    if (inputLayout == nullptr || (strcmp(inputLayout, TND_STR) != 0 && strcmp(inputLayout, BSND_STR) != 0)) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "layout", inputLayout == nullptr ? "null" : inputLayout,
+                                              "Supported layouts are TND and BSND");
         return ge::GRAPH_FAILED;
     }
     const size_t expectedRank = strlen(inputLayout);
@@ -638,31 +645,9 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::GetBaseShapeInfo()
     }
 
     if (strcmp(inputLayout, TND_STR) == 0) {
-        auto actSeqQLen = context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::ACTUAL_SEQ_Q_LEN));
-        auto actSeqKVLen = context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::ACTUAL_SEQ_KV_LEN));
-        if (actSeqQLen == nullptr || actSeqKVLen == nullptr) {
-            const char* missing = actSeqQLen == nullptr ? "actual_seq_lengths_query" : "actual_seq_lengths_kv";
-            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, missing,
-                                                     "Both sequence length tensors are required for TND");
+        if (CheckTndSeqLengths(context_, tmpData.b) != ge::GRAPH_SUCCESS) {
             return ge::GRAPH_FAILED;
         }
-        if (actSeqQLen->GetDataType() != ge::DT_INT32 || actSeqKVLen->GetDataType() != ge::DT_INT32) {
-            const bool invalidQuery = actSeqQLen->GetDataType() != ge::DT_INT32;
-            const char* name = invalidQuery ? "actual_seq_lengths_query" : "actual_seq_lengths_kv";
-            auto dtype = invalidQuery ? actSeqQLen->GetDataType() : actSeqKVLen->GetDataType();
-            OP_LOGE_FOR_INVALID_DTYPE(opName, name, Ops::Base::ToString(dtype).c_str(), "INT32");
-            return ge::GRAPH_FAILED;
-        }
-        const auto& qLenShape = actSeqQLen->GetStorageShape();
-        const auto& kvLenShape = actSeqKVLen->GetStorageShape();
-        if (qLenShape.GetDimNum() != 1 || kvLenShape != qLenShape || qLenShape.GetDim(DIM_0) <= 0) {
-            const auto shapes = Ops::Base::ToString(qLenShape) + " and " + Ops::Base::ToString(kvLenShape);
-            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(opName, "actual_seq_lengths_query, actual_seq_lengths_kv",
-                                                   shapes.c_str(),
-                                                   "TND requires two nonempty 1D tensors of equal length");
-            return ge::GRAPH_FAILED;
-        }
-        tmpData.b = qLenShape.GetDim(DIM_0);
         tmpData.t1 = queryShape.GetDim(DIM_0);
         tmpData.t2 = keyShape.GetDim(DIM_0);
         tmpData.s1 = tmpData.t1;
@@ -724,7 +709,6 @@ ge::graphStatus SparseFlashAttentionGradBs1Regbase::GetBaseShapeInfo()
 
     baseParams_->set_b(tmpData.b);
     baseParams_->set_g(tmpData.g);
-    OP_CHECK_IF(baseParams_->get_g() == 0, OP_LOGE(context_, "g is 0"), return ge::GRAPH_FAILED);
     baseParams_->set_isHeadNLe64(tmpData.g <= SFAG_HEAD_N_L1_RESIDENT ? 1 : 0);
     baseParams_->set_n2(tmpData.n2);
     baseParams_->set_s1(tmpData.s1);

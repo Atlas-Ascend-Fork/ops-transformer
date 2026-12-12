@@ -13,8 +13,6 @@
 #include "opdev/op_dfx.h"
 #include "opdev/op_executor.h"
 #include "opdev/op_log.h"
-#include "opdev/platform.h"
-#include "op_host/util/op_const_def.h"
 
 namespace sfag {
 void ReportMissingOutput(const char* api, const char* name)
@@ -53,7 +51,7 @@ static aclnnStatus CheckRopeOutput(const aclTensor* input, const char* inputName
 
 aclnnStatus CheckOptionalOutputs(const char* api, const aclTensor* value, const aclTensor* dValue,
                                  const aclTensor* queryRope, const aclTensor* keyRope, const aclTensor* dQueryRope,
-                                 const aclTensor* dKeyRope, bool checkTensorTypes)
+                                 const aclTensor* dKeyRope)
 {
     if (value != nullptr && dValue == nullptr) {
         ReportMissingOutput(api, "dValueOut");
@@ -64,18 +62,16 @@ aclnnStatus CheckOptionalOutputs(const char* api, const aclTensor* value, const 
             ReportMissingOutput(api, dQueryRope == nullptr ? "dQueryRopeOutOptional" : "dKeyRopeOutOptional");
             return ACLNN_ERR_PARAM_NULLPTR;
         }
-        if (checkTensorTypes) {
-            auto status = CheckRopeOutput(queryRope, "queryRopeOptional", dQueryRope, "dQueryRopeOutOptional");
-            if (status != ACLNN_SUCCESS) {
-                return status;
-            }
-            status = CheckRopeOutput(keyRope, "keyRopeOptional", dKeyRope, "dKeyRopeOutOptional");
-            if (status != ACLNN_SUCCESS) {
-                return status;
-            }
+        auto status = CheckRopeOutput(queryRope, "queryRopeOptional", dQueryRope, "dQueryRopeOutOptional");
+        if (status != ACLNN_SUCCESS) {
+            return status;
+        }
+        status = CheckRopeOutput(keyRope, "keyRopeOptional", dKeyRope, "dKeyRopeOutOptional");
+        if (status != ACLNN_SUCCESS) {
+            return status;
         }
     }
-    if (checkTensorTypes && value != nullptr) {
+    if (value != nullptr) {
         const auto dtype = dValue->GetDataType();
         if ((dtype != ge::DT_FLOAT16 && dtype != ge::DT_BF16) || dtype != value->GetDataType()) {
             const auto reason = std::string("Expected the same FP16 or BF16 dtype as value, which has dtype ") +
@@ -118,14 +114,11 @@ aclnnStatus aclnnSparseFlashAttentionGradGetWorkspaceSize(
     const aclTensor* dQueryRopeOutOptional, const aclTensor* dKeyRopeOutOptional, uint64_t* workspaceSize,
     aclOpExecutor** executor)
 {
-    const auto arch = op::GetCurrentPlatformInfo().GetCurNpuArch();
-    if (arch == Ops::Base::DAV_3510 || arch == Ops::Base::DAV_9201 || arch == Ops::Base::DAV_9202) {
-        auto status = sfag::CheckOptionalOutputs("aclnnSparseFlashAttentionGradGetWorkspaceSize", value, dValueOut,
-                                                 queryRopeOptional, keyRopeOptional, dQueryRopeOutOptional,
-                                                 dKeyRopeOutOptional, true);
-        if (status != ACLNN_SUCCESS) {
-            return status;
-        }
+    auto status =
+        sfag::CheckOptionalOutputs("aclnnSparseFlashAttentionGradGetWorkspaceSize", value, dValueOut, queryRopeOptional,
+                                   keyRopeOptional, dQueryRopeOutOptional, dKeyRopeOutOptional);
+    if (status != ACLNN_SUCCESS) {
+        return status;
     }
     return aclnnInnerSparseFlashAttentionGradGetWorkspaceSize(
         query, key, sparseIndices, dOut, out, softmaxMax, softmaxSum, nullptr /*sinks*/, value,

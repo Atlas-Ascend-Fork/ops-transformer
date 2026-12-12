@@ -33,40 +33,6 @@ constexpr uint32_t PING_PONG_BUFFER = 2;
 constexpr uint32_t SINGLE_M = 128;
 
 namespace {
-ge::graphStatus CheckAttentionInDtype(gert::TilingContext* context)
-{
-    auto query = context->GetInputDesc(static_cast<size_t>(InputIndex::QUERY));
-    auto attentionIn = context->GetInputDesc(static_cast<size_t>(InputIndex::ATTENTION_OUT));
-    OP_CHECK_IF(query == nullptr || attentionIn == nullptr,
-                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(), "query or attentionIn is nullptr."),
-                return ge::GRAPH_FAILED);
-
-    auto queryType = static_cast<uint32_t>(query->GetDataType());
-    auto attentionInType = static_cast<uint32_t>(attentionIn->GetDataType());
-
-    OP_CHECK_IF(queryType != attentionInType,
-                OPS_REPORT_VECTOR_INNER_ERR(context->GetNodeName(),
-                                            "invalid attentionIn dtype should be same with query's dtype"),
-                return ge::GRAPH_FAILED);
-
-    return ge::GRAPH_SUCCESS;
-}
-
-ge::graphStatus CheckDtypeValid(gert::TilingContext* context)
-{
-    if (context == nullptr) {
-        OP_LOGE(context, "context is nullptr");
-        return ge::GRAPH_FAILED;
-    }
-
-    auto ret = CheckAttentionInDtype(context);
-    if (ret != ge::GRAPH_SUCCESS) {
-        return ret;
-    }
-
-    return ge::GRAPH_SUCCESS;
-}
-
 ge::graphStatus CheckLseShape(gert::TilingContext* context)
 {
     auto lseShape = context->GetInputShape(static_cast<size_t>(InputIndex::LSE));
@@ -84,11 +50,11 @@ ge::graphStatus SparseFlashMlaGradBasicTiling::GetShapeAttrsInfo()
     /*
     Get all shape info and attr
     */
-    opName = context_->GetNodeName();
     OP_CHECK_IF(context_ == nullptr,
                 REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                                          (std::vector<const char*>{opName, "context is nullptr."})),
+                                          (std::vector<const char*>{"SparseFlashMlaGrad", "context is nullptr."})),
                 return ge::GRAPH_FAILED);
+    opName = context_->GetNodeName();
     OP_CHECK_IF(context_->GetAttrs() == nullptr,
                 REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
                                           (std::vector<const char*>{opName, "GetAttrs is nullptr."})),
@@ -105,7 +71,7 @@ ge::graphStatus SparseFlashMlaGradBasicTiling::GetShapeAttrsInfo()
 ge::graphStatus SparseFlashMlaGradBasicTiling::GetPlatformInfo()
 {
     auto platformInfoPtr = context_->GetPlatformInfo();
-    uint64_t l2CacheSize;
+    uint64_t l2CacheSize = 0;
     if (platformInfoPtr == nullptr) {
         auto compileInfoPtr = reinterpret_cast<const SparseFlashMlaGradCompileInfo*>(context_->GetCompileInfo());
         OP_CHECK_IF(compileInfoPtr == nullptr,
@@ -141,7 +107,8 @@ ge::graphStatus SparseFlashMlaGradBasicTiling::GetPlatformInfo()
                                                           .c_str()})),
                 return ge::GRAPH_FAILED);
 
-    OP_CHECK_IF(aicoreParams_.ubSize <= 0 || l2CacheSize <= 0,
+    // On arch22 the reserved UB space can underflow the reported size for an invalid platform config.
+    OP_CHECK_IF(aicoreParams_.ubSize == 0 || aicoreParams_.ubSize > INT64_MAX || l2CacheSize == 0,
                 REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
                                           (std::vector<const char*>{opName, "ubSize or l2CacheSize is invalid."})),
                 return ge::GRAPH_FAILED);
@@ -932,9 +899,9 @@ ge::graphStatus SparseFlashMlaGradBasicTiling::GetBaseShapeInfo()
     bool hasSinks = sinksTensor != nullptr && !isZeroElement(sinksTensor->GetStorageShape());
     bool hasDSinks = dSinksStorage != nullptr && !isZeroElement(dSinksStorage->GetStorageShape());
     if (hasSinks != hasDSinks) {
-        OP_LOGE(context_,
-                "sinks and d_sinks must both be provided or both be omitted, but got hasSinks=%d, hasDSinks=%d.",
-                static_cast<int>(hasSinks), static_cast<int>(hasDSinks));
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            opName, "sinks, d_sinks",
+            hasSinks ? "d_sinks is required when sinks is provided." : "d_sinks must be empty when sinks is omitted.");
         return ge::GRAPH_FAILED;
     }
     tmpData.sinks = hasSinks;
@@ -945,13 +912,7 @@ ge::graphStatus SparseFlashMlaGradBasicTiling::GetBaseShapeInfo()
     tilingData.opInfo.set_isSink(static_cast<uint8_t>(tmpData.sinks));
     tilingData.opInfo.set_selectedBlockSize(1);
 
-    auto ret = CheckDtypeValid(context_);
-    if (ret != ge::GRAPH_SUCCESS) {
-        OP_LOGE(context_, "SparseFlashMlaGrad the dtype of input is invalid.");
-        return ge::GRAPH_FAILED;
-    }
-
-    return ge::GRAPH_SUCCESS;
+    return CheckAttentionInDtype(context_);
 }
 
 REGISTER_TILING_TEMPLATE_WITH_ARCH(SparseFlashMlaGrad, SparseFlashMlaGradBasicTiling,

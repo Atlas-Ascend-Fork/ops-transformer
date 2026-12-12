@@ -168,7 +168,7 @@ ge::graphStatus SparseFlashAttentionGradBasicTiling::GetShapeAttrsInfo()
 ge::graphStatus SparseFlashAttentionGradBasicTiling::GetPlatformInfo()
 {
     auto platformInfoPtr = context_->GetPlatformInfo();
-    uint64_t l2CacheSize;
+    uint64_t l2CacheSize = 0;
     if (platformInfoPtr == nullptr) {
         auto compileInfoPtr = reinterpret_cast<const SparseFlashAttentionGradCompileInfo*>(context_->GetCompileInfo());
         OP_CHECK_IF(compileInfoPtr == nullptr,
@@ -204,7 +204,8 @@ ge::graphStatus SparseFlashAttentionGradBasicTiling::GetPlatformInfo()
                                                           .c_str()})),
                 return ge::GRAPH_FAILED);
 
-    OP_CHECK_IF(aicoreParams_.ubSize <= 0 || l2CacheSize <= 0,
+    // On arch22 the reserved UB space can underflow the reported size for an invalid platform config.
+    OP_CHECK_IF(aicoreParams_.ubSize == 0 || aicoreParams_.ubSize > INT64_MAX || l2CacheSize == 0,
                 REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
                                           (std::vector<const char*>{opName, "ubSize or l2CacheSize is invalid."})),
                 return ge::GRAPH_FAILED);
@@ -713,40 +714,45 @@ ge::graphStatus SparseFlashAttentionGradBasicTiling::DoCastTiling()
 
 ge::graphStatus SparseFlashAttentionGradBasicTiling::GetBaseShapeInfo()
 {
-    OP_CHECK_IF(
-        ((context_->GetInputShape(static_cast<size_t>(InputIndex::QUERY)) == nullptr) ||
-         (context_->GetInputShape(static_cast<size_t>(InputIndex::KEY)) == nullptr)),
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "query, key", "InputShape of query, key or value is nullptr."),
-        return ge::GRAPH_FAILED);
-    // input
-    // TND: query [t1, n1, d]   k [t2, n2, d]  v [t2, n2, d2]   dy/attentionIn [t1, n1, d2]
-    // BSND: query [b, s1, n1, d]   k [b, s2, n2, d]  v [b, s2, n2, d2]   dy/attentionIn [b, s1, n1, d2]
-    const gert::Shape& queryShape = context_->GetInputShape(static_cast<size_t>(InputIndex::QUERY))->GetStorageShape();
-    const gert::Shape& keyShape = context_->GetInputShape(static_cast<size_t>(InputIndex::KEY))->GetStorageShape();
+    const auto* query = context_->GetInputShape(static_cast<size_t>(InputIndex::QUERY));
+    const auto* key = context_->GetInputShape(static_cast<size_t>(InputIndex::KEY));
+    OP_CHECK_IF(query == nullptr || key == nullptr,
+                OP_LOGE_WITH_INVALID_INPUT(opName, query == nullptr ? "query" : "key"), return ge::GRAPH_FAILED);
+    const gert::Shape& queryShape = query->GetStorageShape();
+    const gert::Shape& keyShape = key->GetStorageShape();
     const gert::StorageShape* valueStorageShape =
         context_->GetOptionalInputShape(static_cast<size_t>(InputIndex::VALUE));
     tmpData.kvMerge = (valueStorageShape == nullptr);
     const gert::Shape& valueShape = (valueStorageShape == nullptr) ? keyShape : valueStorageShape->GetStorageShape();
-    const gert::Shape& indicesShape =
-        context_->GetInputShape(static_cast<size_t>(InputIndex::TOPK_INDICES))->GetStorageShape();
+    const auto* indices = context_->GetInputShape(static_cast<size_t>(InputIndex::TOPK_INDICES));
+    OP_CHECK_IF(indices == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "sparse_indices"), return ge::GRAPH_FAILED);
+    const gert::Shape& indicesShape = indices->GetStorageShape();
     auto qRopeTensor = context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::Q_ROPE));
     auto kRopeTensor = context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::K_ROPE));
-    uint32_t dimSize = queryShape.GetDimNum();
+    const char* inputLayout = context_->GetAttrs()->GetAttrPointer<char>(static_cast<size_t>(AttrIndex::INPUT_LAYOUT));
+    if (inputLayout == nullptr || (strcmp(inputLayout, TND_STR) != 0 && strcmp(inputLayout, BSND_STR) != 0)) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "layout", inputLayout == nullptr ? "null" : inputLayout,
+                                              "Supported layouts are TND and BSND");
+        return ge::GRAPH_FAILED;
+    }
+    const size_t dimSize = strlen(inputLayout);
+    if (!MatchesLayoutRank(opName, "query", queryShape, dimSize) ||
+        !MatchesLayoutRank(opName, "key", keyShape, dimSize) ||
+        !MatchesLayoutRank(opName, "sparse_indices", indicesShape, dimSize) ||
+        (!tmpData.kvMerge && !MatchesLayoutRank(opName, "value", valueShape, dimSize))) {
+        return ge::GRAPH_FAILED;
+    }
     int64_t dimDq = queryShape.GetDim(dimSize - 1);
     int64_t dimDk = keyShape.GetDim(dimSize - 1);
     int64_t dimDv = valueShape.GetDim(dimSize - 1);
-
-    // attrs
-    const char* inputLayout = context_->GetAttrs()->GetAttrPointer<char>(static_cast<size_t>(AttrIndex::INPUT_LAYOUT));
     auto selected_block_count = indicesShape.GetDim(dimSize - 1);
 
     auto selected_block_size =
         *context_->GetAttrs()->GetAttrPointer<int64_t>(static_cast<size_t>(AttrIndex::SELECTED_BLOCK_SIZE));
     if (selected_block_size != 1 && selected_block_size != 8 && selected_block_size != 16 &&
         selected_block_size != 32 && selected_block_size != 64) {
-        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-            Ops::Base::GetOpInfo(context_).c_str(), "sparse_block_size", std::to_string(selected_block_size).c_str(),
-            "SparseFlashAttentionGrad only supports sparse_block_size in {1, 8, 16, 32, 64}.");
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "sparse_block_size", std::to_string(selected_block_size),
+                                              "Expected one of 1, 8, 16, 32 or 64");
         return ge::GRAPH_FAILED;
     }
     auto sparse_mode = *context_->GetAttrs()->GetAttrPointer<int>(static_cast<size_t>(AttrIndex::SPARSE_MODE));
@@ -756,11 +762,7 @@ ge::graphStatus SparseFlashAttentionGradBasicTiling::GetBaseShapeInfo()
         OP_LOGI(context_, "SparseFlashAttentionGrad AttenMask enable.");
         tmpData.attenEnable = true;
     } else {
-        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-            Ops::Base::GetOpInfo(context_).c_str(), "attributes", (std::string() + std::to_string(sparse_mode)).c_str(),
-            (std::string() + "SparseFlashAttentionGrad only support sparse_mode=0 or 3, now sparse_mode=" +
-             std::to_string(sparse_mode) + ".")
-                .c_str());
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "sparse_mode", std::to_string(sparse_mode), "Expected 0 or 3");
         return ge::GRAPH_FAILED;
     }
 
@@ -782,37 +784,24 @@ ge::graphStatus SparseFlashAttentionGradBasicTiling::GetBaseShapeInfo()
                 .c_str());
         return ge::GRAPH_FAILED;
     }
-    if (strcmp(inputLayout, TND_STR) != 0 && strcmp(inputLayout, BSND_STR) != 0) {
-        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-            Ops::Base::GetOpInfo(context_).c_str(), "attributes", (std::string() + std::string(inputLayout)).c_str(),
-            (std::string() + "SparseFlashAttentionGrad only support TND or BSND layout, now layout is " +
-             std::string(inputLayout) + ".")
-                .c_str());
-        return ge::GRAPH_FAILED;
-    }
-    if (static_cast<size_t>(dimSize) != strlen(inputLayout)) {
-        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-            Ops::Base::GetOpInfo(context_).c_str(), "query", (std::string() + std::to_string(dimSize)).c_str(),
-            (std::string() +
-             "SparseFlashAttentionGrad layout dims is not equal to the input's dim, now the query of dim is " +
-             std::to_string(dimSize) + ".")
-                .c_str());
-        return ge::GRAPH_FAILED;
-    }
-
-    if (qRopeTensor != nullptr && kRopeTensor != nullptr) {
-        OP_LOGD(context_, "SparseFlashAttentionGrad qRope and kRope is not nullptr, rope is enabled.");
+    OP_CHECK_IF((qRopeTensor == nullptr) != (kRopeTensor == nullptr),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "query_rope, key_rope",
+                                                         "query_rope and key_rope must be provided together."),
+                return ge::GRAPH_FAILED);
+    if (qRopeTensor != nullptr) {
         tmpData.ropeEnable = true;
-        const gert::Shape& qRopeShape =
-            context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::Q_ROPE))->GetStorageShape();
-        const gert::Shape& kRopeShape =
-            context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::K_ROPE))->GetStorageShape();
+        const auto& qRopeShape = qRopeTensor->GetStorageShape();
+        const auto& kRopeShape = kRopeTensor->GetStorageShape();
+        if (!MatchesLayoutRank(opName, "query_rope", qRopeShape, dimSize) ||
+            !MatchesLayoutRank(opName, "key_rope", kRopeShape, dimSize)) {
+            return ge::GRAPH_FAILED;
+        }
         auto qRopeDim = qRopeShape.GetDim(dimSize - 1);
         auto kRopeDim = kRopeShape.GetDim(dimSize - 1);
         if (qRopeDim != kRopeDim) {
-            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                Ops::Base::GetOpInfo(context_).c_str(), "query, key, sparse_indices, d_out, out",
-                "SparseFlashAttentionGrad headDim of qRope and kRope should be equal.");
+            OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(opName, "query_rope, key_rope",
+                                                       std::to_string(qRopeDim) + ", " + std::to_string(kRopeDim),
+                                                       "RoPE head dimensions must match.");
             return ge::GRAPH_FAILED;
         }
         tmpData.ropeDim = kRopeDim;
@@ -822,22 +811,9 @@ ge::graphStatus SparseFlashAttentionGradBasicTiling::GetBaseShapeInfo()
     }
 
     if (strcmp(inputLayout, TND_STR) == 0) {
-        auto actSeqQLen = context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::ACTUAL_SEQ_Q_LEN));
-        auto actSeqKVLen = context_->GetOptionalInputTensor(static_cast<size_t>(InputIndex::ACTUAL_SEQ_KV_LEN));
-        OP_CHECK_IF(actSeqQLen == nullptr || actSeqKVLen == nullptr,
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                        opName, "attributes", "When layout is TND, actSeqQLen / actSeqKVLen can not be nullptr"),
-                    return ge::GRAPH_FAILED);
-        OP_CHECK_IF(actSeqQLen->GetDataType() != ge::DT_INT32 || actSeqKVLen->GetDataType() != ge::DT_INT32,
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "actual_seq_lengths_query, actual_seq_lengths_kv",
-                                                             "Sequence lengths must have INT32 dtype."),
-                    return ge::GRAPH_FAILED);
-        const gert::Shape& actSeqQLenShape = actSeqQLen->GetStorageShape();
-        tmpData.b = actSeqQLenShape.GetDim(DIM_0);
-        OP_CHECK_IF(tmpData.b == 0,
-                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(context_).c_str(),
-                                                             "query, key, sparse_indices, d_out, out", "batchNum is 0"),
-                    return ge::GRAPH_FAILED);
+        if (CheckTndSeqLengths(context_, tmpData.b) != ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
+        }
         tmpData.t1 = queryShape.GetDim(DIM_0);
         tmpData.t2 = keyShape.GetDim(DIM_0);
         tmpData.s1 = tmpData.t1;
@@ -894,10 +870,6 @@ ge::graphStatus SparseFlashAttentionGradBasicTiling::GetBaseShapeInfo()
 
     tilingData.opInfo.set_B(tmpData.b);
     tilingData.opInfo.set_G(tmpData.g);
-    OP_CHECK_IF(tilingData.opInfo.get_G() == 0,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(context_).c_str(),
-                                                         "query, key, sparse_indices, d_out, out", "g is 0"),
-                return ge::GRAPH_FAILED);
     tilingData.opInfo.set_N2(tmpData.n2);
     tilingData.opInfo.set_S1(tmpData.s1);
     tilingData.opInfo.set_S2(tmpData.s2);
@@ -935,21 +907,12 @@ ge::graphStatus SparseFlashAttentionGradBasicTiling::GetBaseShapeInfo()
             static_cast<int32_t>(tmpData.attenEnable));
 
     auto ret = CheckDtypeValid(context_);
-
     if (ret != ge::GRAPH_SUCCESS) {
-        OP_LOGE_WITHOUT_REPORT(context_, "SparseFlashAttentionGrad the dtype of input is invalid.");
-        return ge::GRAPH_FAILED;
+        return ret;
     }
-
     if (tmpData.layout == static_cast<uint32_t>(InputLayout::TND)) {
-        ret = CheckTndShapeValid(context_, tmpData.t1, tmpData.n2 * tmpData.g, tmpData.d, tmpData.d2, tmpData.n2);
+        return CheckTndShapeValid(context_, tmpData.t1, tmpData.n2 * tmpData.g, tmpData.d, tmpData.d2, tmpData.n2);
     }
-
-    if (ret != ge::GRAPH_SUCCESS) {
-        OP_LOGE_WITHOUT_REPORT(context_, "SparseFlashAttentionGrad the input shpae of TND Layout is invalid.");
-        return ge::GRAPH_FAILED;
-    }
-
     return ge::GRAPH_SUCCESS;
 }
 
