@@ -216,7 +216,7 @@ aclnnStatus aclnnBlockAttnResUpdate(
         <td style="white-space: nowrap;">eps（double）</td>
         <td>输入</td>
         <td>RMSNorm数值稳定项。</td>
-        <td>必须为有限正数。非空计算时，转换为FLOAT32后的值也必须有限且大于0。</td>
+        <td>取值范围为<code>[FLT_MIN, FLT_MAX]</code>。</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -294,7 +294,7 @@ aclnnStatus aclnnBlockAttnResUpdate(
             <li><code>T &lt; 0</code>，或者<code>D</code>不在<code>[0, 8192]</code>范围内。</li>
             <li>非空场景下<code>T * D</code>超出<code>int64_t</code>可表示范围。</li>
             <li>任一Tensor输入或输出为非连续Tensor。</li>
-            <li><code>eps</code>不是有限正数。</li>
+            <li><code>eps</code>不在<code>[FLT_MIN, FLT_MAX]</code>范围内。</li>
           </ul>
         </td>
       </tr>
@@ -364,7 +364,7 @@ aclnnStatus aclnnBlockAttnResUpdate(
 ## 约束说明
 
 - 空Tensor场景下，各参数仍须满足对应的shape关系，不能单独任意置空；必选Tensor不可用空指针代替。
-- 非空计算时，`T * D`不能超出`int64_t`可表示范围，`eps`转换为FLOAT32后的值必须有限且大于0。每核token数须能用`uint32_t`表示，完整D维的数据须能放入统一缓冲区（Unified Buffer，UB）。
+- 非空计算时，`T * D`不能超出`int64_t`可表示范围。每核token数须能用`uint32_t`表示。
 - 非空计算时，调用者须保证每个token的历史在线Softmax状态非空：`numerator`和`logitMax`中的元素有限，`expSum`中的元素有限且严格大于0，且三者来自同一份历史状态。Host不校验这些Tensor的元素值。
 - 确定性计算：
 

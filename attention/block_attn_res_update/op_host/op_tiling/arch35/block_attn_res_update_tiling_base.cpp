@@ -361,9 +361,9 @@ ge::graphStatus BlockAttnResUpdateTilingBase::GetShapeAttrsInfo()
     const auto* attrs = context_->GetAttrs();
     const float* eps = attrs == nullptr ? nullptr : attrs->GetAttrPointer<float>(ATTR_EPS);
     const float epsValue = eps == nullptr ? DEFAULT_EPS : *eps;
-    OP_CHECK_IF(!std::isfinite(epsValue) || epsValue <= 0.0F,
+    OP_CHECK_IF(!std::isfinite(epsValue) || epsValue < std::numeric_limits<float>::min(),
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "eps", std::to_string(epsValue).c_str(),
-                                                      "The value of eps must be finite and greater than 0"),
+                                                      "The value of eps must be in [FLT_MIN, FLT_MAX]"),
                 return ge::GRAPH_FAILED);
     eps_ = epsValue;
     if (applyOutputNorm_) {

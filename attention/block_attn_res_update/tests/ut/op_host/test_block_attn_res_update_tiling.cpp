@@ -84,7 +84,8 @@ struct BlockAttnResUpdateTilingCase {
     {
         std::vector<gert::TilingContextPara::OpAttr> attrs;
         if (eps != "DEFAULT") {
-            attrs.emplace_back("eps", Ops::Transformer::AnyValue::CreateFrom<float>(std::stof(eps)));
+            attrs.emplace_back("eps",
+                               Ops::Transformer::AnyValue::CreateFrom<float>(static_cast<float>(std::stod(eps))));
         }
         if (outputNormEps != "DEFAULT") {
             if (attrs.empty()) {

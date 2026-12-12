@@ -244,7 +244,7 @@ aclnnStatus aclnnBlockAttnResUpdateV2(
         <td style="white-space: nowrap;">eps (double)</td>
         <td>Input</td>
         <td>The numerical stability term for the RMS score of the current residual; ε in the formulas.</td>
-        <td>Must be finite and positive. For non-empty workloads, the value after conversion to FLOAT32 must also be finite and greater than 0.</td>
+        <td>The value must be in <code>[FLT_MIN, FLT_MAX]</code>.</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -254,7 +254,7 @@ aclnnStatus aclnnBlockAttnResUpdateV2(
         <td style="white-space: nowrap;">outputNormEps (double)</td>
         <td>Input</td>
         <td>The independent numerical stability term for output RMSNorm; ε_out in the formulas.</td>
-        <td>When outputNormWeightOptional is non-null, the value before conversion to FLOAT32 must be in <code>[FLT_MIN, FLT_MAX]</code>. When outputNormWeightOptional is nullptr, this parameter is ignored and its value is not validated.</td>
+        <td>When outputNormWeightOptional is non-null, the value must be in <code>[FLT_MIN, FLT_MAX]</code>. When outputNormWeightOptional is nullptr, this parameter is ignored.</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -332,8 +332,8 @@ aclnnStatus aclnnBlockAttnResUpdateV2(
             <li>A tensor rank or a shape relationship does not meet the parameter requirements, including the requirement that a non-null outputNormWeightOptional have shape [D].</li>
             <li>T is less than 0, D is outside [0, 8192], or T * D exceeds the range of int64_t for a non-empty workload.</li>
             <li>A required tensor or a non-null outputNormWeightOptional is non-contiguous.</li>
-            <li>eps is not a finite positive number.</li>
-            <li>outputNormWeightOptional is non-null and outputNormEps is outside <code>[FLT_MIN, FLT_MAX]</code> before conversion to FLOAT32.</li>
+            <li>eps is outside <code>[FLT_MIN, FLT_MAX]</code>.</li>
+            <li>outputNormWeightOptional is non-null and outputNormEps is outside <code>[FLT_MIN, FLT_MAX]</code>.</li>
           </ul>
         </td>
       </tr>
@@ -404,9 +404,9 @@ aclnnStatus aclnnBlockAttnResUpdateV2(
 
 - **Shape relationships**: `partialBlockRef`, `delta`, `numerator`, and `h` must have shape `[T, D]`; `pseudoQuery` and a non-null `outputNormWeightOptional` must have shape `[D]`; `logitMax` and `expSum` must have shape `[T]`.
 - **Empty tensors**: When `T == 0` or `D == 0`, the API returns an empty output of the corresponding shape after first-phase argument validation, without launching the computation kernel. Required tensors cannot be replaced with `nullptr`. If a weight is supplied, it must still satisfy the `[D]` shape, data type, ND format, and contiguity requirements, and `outputNormEps` is still validated.
-- **Non-empty workloads**: `T > 0`, `1 <= D <= 8192`, and `T * D` must fit in `int64_t`. The per-core T extent must fit in `uint32_t`. The full-D data and optional weight must fit within the unified buffer (UB) budget; otherwise, tiling fails.
+- **Non-empty workloads**: `T > 0`, `1 <= D <= 8192`, and `T * D` must fit in `int64_t`. The per-core T extent must fit in `uint32_t`.
 - **Historical state**: For non-empty workloads, the caller must provide a non-empty historical set for each token. Elements of `numerator` and `logitMax` must be finite, and elements of `expSum` must be finite and strictly positive. All three inputs must describe the same historical online Softmax state. This API does not update these inputs or read their elements for host validation. An empty historical state represented by `logitMax=-inf`, `expSum=0`, and a zero `numerator` is not supported.
-- **Output normalization epsilon**: When output RMSNorm is enabled, validate `outputNormEps` against `[FLT_MIN, FLT_MAX]` before FLOAT32 conversion, where `FLT_MIN = 2^-126 ≈ 1.1754943508222875e-38` and `FLT_MAX ≈ 3.4028234663852886e38`. The default Sqrt uses FTZ, so subnormal epsilon values cannot ensure a nonzero denominator for an all-zero mixture.
+- **Output normalization epsilon**: When output RMSNorm is enabled, `outputNormEps` must be in `[FLT_MIN, FLT_MAX]`, where `FLT_MIN = 2^-126 ≈ 1.1754943508222875e-38` and `FLT_MAX ≈ 3.4028234663852886e38`.
 - **Precision and numerical behavior**: `eps` and, when enabled, `outputNormEps` are converted to FLOAT32 for computation and serve independent purposes. Output RMSNorm consumes the mixture after it has been rounded to BFLOAT16; this rounding step is retained. Input elements containing zero, extreme values, NaN, or Inf receive no additional handling. Overflow in squaring, multiplication, or accumulation may produce non-finite results.
 - **Deterministic computation**:
 

@@ -279,9 +279,10 @@ aclnnStatus CheckParams(const aclTensor* blockRes, const aclTensor* validBlocks,
                         const aclTensor* numerator, const aclTensor* logitMax, const aclTensor* expSum, double eps,
                         uint64_t* workspaceSize, aclOpExecutor** executor)
 {
-    CHECK_RET(CheckNotNull(blockRes, validBlocks, pseudoQuery, numerator, logitMax, expSum, workspaceSize, executor) ==
-                  ACLNN_SUCCESS,
-              ACLNN_ERR_PARAM_NULLPTR);
+    OP_CHECK(CheckNotNull(blockRes, validBlocks, pseudoQuery, numerator, logitMax, expSum, workspaceSize, executor) ==
+                 ACLNN_SUCCESS,
+             OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_PARAM_NULLPTR, "CheckNotNull failed in %s.", __func__),
+             return ACLNN_ERR_PARAM_NULLPTR);
     // Validate before narrowing the public double attribute to the float used by the kernel.
     const double minEps = static_cast<double>(std::numeric_limits<float>::min());
     const double maxEps = static_cast<double>(std::numeric_limits<float>::max());
@@ -293,10 +294,12 @@ aclnnStatus CheckParams(const aclTensor* blockRes, const aclTensor* validBlocks,
                                               "[1.1754943508222875e-38, 3.4028234663852886e+38]");
         return ACLNN_ERR_PARAM_INVALID;
     }
-    CHECK_RET(CheckDtype(blockRes, validBlocks, pseudoQuery, numerator, logitMax, expSum) == ACLNN_SUCCESS,
-              ACLNN_ERR_PARAM_INVALID);
-    CHECK_RET(CheckContiguous(blockRes, validBlocks, pseudoQuery, numerator, logitMax, expSum) == ACLNN_SUCCESS,
-              ACLNN_ERR_PARAM_INVALID);
+    OP_CHECK(CheckDtype(blockRes, validBlocks, pseudoQuery, numerator, logitMax, expSum) == ACLNN_SUCCESS,
+             OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_PARAM_INVALID, "CheckDtype failed in %s.", __func__),
+             return ACLNN_ERR_PARAM_INVALID);
+    OP_CHECK(CheckContiguous(blockRes, validBlocks, pseudoQuery, numerator, logitMax, expSum) == ACLNN_SUCCESS,
+             OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_PARAM_INVALID, "CheckContiguous failed in %s.", __func__),
+             return ACLNN_ERR_PARAM_INVALID);
     return CheckShape(blockRes, validBlocks, pseudoQuery, numerator, logitMax, expSum);
 }
 
@@ -311,9 +314,10 @@ aclnnStatus aclnnBlockAttnResPrepareGetWorkspaceSize(const aclTensor* blockRes, 
     L2_DFX_PHASE_1(aclnnBlockAttnResPrepare, DFX_IN(blockRes, validBlocks, pseudoQuery, eps),
                    DFX_OUT(numerator, logitMax, expSum));
 
-    CHECK_RET(CheckNotNull(blockRes, validBlocks, pseudoQuery, numerator, logitMax, expSum, workspaceSize, executor) ==
-                  ACLNN_SUCCESS,
-              ACLNN_ERR_PARAM_NULLPTR);
+    OP_CHECK(CheckNotNull(blockRes, validBlocks, pseudoQuery, numerator, logitMax, expSum, workspaceSize, executor) ==
+                 ACLNN_SUCCESS,
+             OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_PARAM_NULLPTR, "CheckNotNull failed in %s.", __func__),
+             return ACLNN_ERR_PARAM_NULLPTR);
     const auto npuArch = GetCurrentPlatformInfo().GetCurNpuArch();
     if (npuArch != NpuArch::DAV_3510 && npuArch != NpuArch::DAV_9201) {
         OP_LOGE(ACLNN_ERR_RUNTIME_ERROR,
@@ -323,27 +327,41 @@ aclnnStatus aclnnBlockAttnResPrepareGetWorkspaceSize(const aclTensor* blockRes, 
     }
 
     auto uniqueExecutor = CREATE_EXECUTOR();
-    CHECK_RET(uniqueExecutor.get() != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
+    OP_CHECK(
+        uniqueExecutor.get() != nullptr,
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_CREATE_EXECUTOR, "CREATE_EXECUTOR returned nullptr in %s.", __func__),
+        return ACLNN_ERR_INNER_CREATE_EXECUTOR);
     auto* executorImpl = uniqueExecutor.get();
 
     const aclnnStatus checkRet =
         CheckParams(blockRes, validBlocks, pseudoQuery, numerator, logitMax, expSum, eps, workspaceSize, executor);
-    CHECK_RET(checkRet == ACLNN_SUCCESS, checkRet);
+    OP_CHECK(checkRet == ACLNN_SUCCESS, OP_LOGE_WITHOUT_REPORT(checkRet, "CheckParams failed in %s.", __func__),
+             return checkRet);
 
     blockRes = l0op::Contiguous(blockRes, executorImpl);
     validBlocks = l0op::Contiguous(validBlocks, executorImpl);
     pseudoQuery = l0op::Contiguous(pseudoQuery, executorImpl);
-    CHECK_RET(blockRes != nullptr && validBlocks != nullptr && pseudoQuery != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    OP_CHECK(blockRes != nullptr && validBlocks != nullptr && pseudoQuery != nullptr,
+             OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR,
+                                    "l0op::Contiguous returned nullptr for blockRes, validBlocks or pseudoQuery in %s.",
+                                    __func__),
+             return ACLNN_ERR_INNER_NULLPTR);
 
     const auto outputs = l0op::BlockAttnResPrepare(blockRes, validBlocks, pseudoQuery, eps, executorImpl);
-    CHECK_RET(outputs[NUMERATOR_OUTPUT_INDEX] != nullptr && outputs[LOGIT_MAX_OUTPUT_INDEX] != nullptr &&
-                  outputs[EXP_SUM_OUTPUT_INDEX] != nullptr,
-              ACLNN_ERR_INNER_NULLPTR);
-    CHECK_RET(l0op::ViewCopy(outputs[NUMERATOR_OUTPUT_INDEX], numerator, executorImpl) != nullptr,
-              ACLNN_ERR_INNER_NULLPTR);
-    CHECK_RET(l0op::ViewCopy(outputs[LOGIT_MAX_OUTPUT_INDEX], logitMax, executorImpl) != nullptr,
-              ACLNN_ERR_INNER_NULLPTR);
-    CHECK_RET(l0op::ViewCopy(outputs[EXP_SUM_OUTPUT_INDEX], expSum, executorImpl) != nullptr, ACLNN_ERR_INNER_NULLPTR);
+    OP_CHECK(outputs[NUMERATOR_OUTPUT_INDEX] != nullptr && outputs[LOGIT_MAX_OUTPUT_INDEX] != nullptr &&
+                 outputs[EXP_SUM_OUTPUT_INDEX] != nullptr,
+             OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "l0op::BlockAttnResPrepare returned a null output in %s.",
+                                    __func__),
+             return ACLNN_ERR_INNER_NULLPTR);
+    OP_CHECK(l0op::ViewCopy(outputs[NUMERATOR_OUTPUT_INDEX], numerator, executorImpl) != nullptr,
+             OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "l0op::ViewCopy failed for numerator in %s.", __func__),
+             return ACLNN_ERR_INNER_NULLPTR);
+    OP_CHECK(l0op::ViewCopy(outputs[LOGIT_MAX_OUTPUT_INDEX], logitMax, executorImpl) != nullptr,
+             OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "l0op::ViewCopy failed for logitMax in %s.", __func__),
+             return ACLNN_ERR_INNER_NULLPTR);
+    OP_CHECK(l0op::ViewCopy(outputs[EXP_SUM_OUTPUT_INDEX], expSum, executorImpl) != nullptr,
+             OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "l0op::ViewCopy failed for expSum in %s.", __func__),
+             return ACLNN_ERR_INNER_NULLPTR);
 
     *workspaceSize = executorImpl->GetWorkspaceSize();
     uniqueExecutor.ReleaseTo(executor);

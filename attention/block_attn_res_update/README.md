@@ -160,7 +160,7 @@
       <td>可选属性</td>
       <td>
         <ul>
-          <li>残差RMS score计算的稳定项，必须为有限正数。</li>
+          <li>残差RMS score计算的稳定项，取值范围为<code>[FLT_MIN, FLT_MAX]</code>。</li>
           <li>默认值为<code>1e-6</code>。</li>
         </ul>
       </td>
@@ -184,12 +184,11 @@
 
 ## 约束说明
 
-- 启用输出RMSNorm时，`output_norm_eps`须在`[FLT_MIN, FLT_MAX]`范围内；`FLT_MIN = 2^-126 ≈ 1.1754943508222875e-38`，`FLT_MAX ≈ 3.4028234663852886e38`。不支持次正规epsilon，以免默认Sqrt的FTZ模式将其清零。
+- 启用输出RMSNorm时，`output_norm_eps`须在`[FLT_MIN, FLT_MAX]`范围内；`FLT_MIN = 2^-126 ≈ 1.1754943508222875e-38`，`FLT_MAX ≈ 3.4028234663852886e38`。
 - 非空计算时，`T`和`D`必须为已知正整数，且`1 <= D <= 8192`。空Tensor行为请参见[aclnnBlockAttnResUpdate](docs/aclnnBlockAttnResUpdate.md#约束说明)、[aclnnBlockAttnResUpdateV2](docs/aclnnBlockAttnResUpdateV2.md#约束说明)和[PyTorch接口](docs/torchapi_block_attn_res_update.md#约束说明)。
 - `partial_block`、`delta`、`numerator`及输出`partial_block`、`h`的shape必须为`[T, D]`；`pseudo_query`和非空`output_norm_weight`为`[D]`；`logit_max`、`exp_sum`为`[T]`。
 - 非空计算时，调用者须保证每个token的历史状态非空：`logit_max`和`numerator`中的元素有限，`exp_sum`中的元素有限且严格大于0，且三者来自同一份历史在线Softmax状态。Host不读取或校验这些运行时元素，不支持以`logit_max=-inf`、`exp_sum=0`和零`numerator`表示的空历史状态。
 - `T * D`不能超出有符号64位元素偏移的表示范围；按核切分后的`T`大小不能超出`uint32_t`的表示范围。
-- 完整D维数据、可选归一化权重及双缓冲区必须满足统一缓冲区（Unified Buffer，UB）预算，否则Tiling失败。
 - 输出RMSNorm只作用于注意力混合结果；`partial_block`始终原地保存FP32残差累加值。输入中的零值、极值、NaN或Inf不做额外处理。
 
 ## 调用说明

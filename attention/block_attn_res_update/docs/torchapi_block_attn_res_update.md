@@ -99,7 +99,7 @@ cann_ops_transformer.block_attn_res_update(
 | `numerator` | Tensor | 必选 | 历史在线Softmax状态的加权分子 $O$，只读。 | `torch.float32` | `[T, D]` |
 | `logit_max` | Tensor | 必选 | 每个token的历史最大logit $M$，只读。 | `torch.float32` | `[T]` |
 | `exp_sum` | Tensor | 必选 | 每个token的历史指数和 $L$，只读。 | `torch.float32` | `[T]` |
-| `eps` | float | 可选 | 残差打分的稳定项 $\epsilon$，须为有限正数，默认值为`1e-6`。 | float64 | - |
+| `eps` | float | 可选 | 残差打分的稳定项 $\epsilon$，默认值为`1e-6`。取值范围为`[FLT_MIN, FLT_MAX]`。 | float64 | - |
 | `output_norm_weight` | Optional[Tensor] | 可选 | 输出RMSNorm的缩放权重 $W$，默认值为`None`，表示禁用输出RMSNorm。 | `torch.bfloat16`、`torch.float32` | `[D]` |
 | `output_norm_eps` | float | 可选 | 输出RMSNorm的稳定项 $\epsilon_{\mathrm{out}}$，默认值为`1e-6`。传入权重时取值范围为`[FLT_MIN, FLT_MAX]`，否则忽略。 | float64 | - |
 
@@ -116,8 +116,8 @@ cann_ops_transformer.block_attn_res_update(
 - 所有Tensor输入和输出必须连续，且位于同一设备。
 - `T >= 0`，`0 <= D <= 8192`。`partial_block`、`delta`、`numerator`、`h`的shape必须为`[T, D]`；`pseudo_query`和非空`output_norm_weight`为`[D]`；`logit_max`、`exp_sum`为`[T]`。
 - `T == 0`或`D == 0`时，完成参数校验后返回对应shape的空输出；传入权重时，仍须满足其dtype、shape、布局及epsilon约束。
-- `eps`以double传入ACLNN，再转换为`float32`参与计算；它必须为有限正数，非空计算时转换后的值也必须有限且大于0。
-- 传入`output_norm_weight`时，`output_norm_eps`转换为`float32`前的值必须在`[FLT_MIN, FLT_MAX]`范围内；权重为`None`时，禁用输出RMSNorm并忽略`output_norm_eps`。`FLT_MIN = 2^-126 ≈ 1.1754943508222875e-38`，`FLT_MAX ≈ 3.4028234663852886e38`；不支持次正规epsilon，以免默认Sqrt的FTZ模式将其清零。
+- `eps`以double传入ACLNN，再转换为`float32`参与计算；转换前必须位于`[FLT_MIN, FLT_MAX]`范围内。
+- 传入`output_norm_weight`时，`output_norm_eps`转换为`float32`前的值必须在`[FLT_MIN, FLT_MAX]`范围内；权重为`None`时，禁用输出RMSNorm并忽略`output_norm_eps`。`FLT_MIN = 2^-126 ≈ 1.1754943508222875e-38`，`FLT_MAX ≈ 3.4028234663852886e38`。
 - 非空计算时，调用者须保证每个token的历史在线Softmax状态非空：`numerator`和`logit_max`中的元素有限，`exp_sum`中的元素有限且严格大于0，且三者来自同一份历史状态。这三个输入只读，不支持以零`numerator`、`logit_max=-inf`和`exp_sum=0`表示的空历史状态。
 - 其他底层约束请参见[aclnnBlockAttnResUpdateV2](aclnnBlockAttnResUpdateV2.md)。
 
