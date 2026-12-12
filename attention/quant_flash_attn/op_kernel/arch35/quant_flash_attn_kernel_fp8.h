@@ -73,7 +73,7 @@ public:
     __gm__ uint8_t* keyPtr_ = nullptr;
     __gm__ uint8_t* valuePtr_ = nullptr;
 
-    ConstInfoX constInfo_;
+    ConstInfoX constInfoFp8_;
     CubeBlockType cubeBlock_;
     VecFaBlockType vecFaBlock_;
     VecFdBlockType vecFdBlock_;
@@ -81,8 +81,8 @@ public:
     uint32_t createdTaskCount_ = 0U;
 
     // schduler params
-    uint64_t actSeqLensKv_ = 0;
-    uint64_t actSeqLensQ_ = 0;
+    uint64_t actSeqLensKvFp8_ = 0;
+    uint64_t actSeqLensQFp8_ = 0;
     uint32_t curS2Start_ = 0;
     uint32_t curS2End_ = 0;
     uint32_t prevBIdx_ = 0;
@@ -120,9 +120,9 @@ public:
 
     // ==============================fuction=======================================================
     __aicore__ inline QuantFlashAttnKernelFp8()
-        : cubeBlock_(constInfo_),
-          vecFaBlock_(constInfo_),
-          vecFdBlock_(constInfo_){};
+        : cubeBlock_(constInfoFp8_),
+          vecFaBlock_(constInfoFp8_),
+          vecFdBlock_(constInfoFp8_){};
 
     __aicore__ inline void Init(__gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* value,
                                 __gm__ uint8_t* sinks, __gm__ uint8_t* cuSeqLensQ, __gm__ uint8_t* cuSeqLensKv,
@@ -135,20 +135,20 @@ public:
         sectionNum_ = ((__gm__ uint32_t*)metadata)[METADATA_HEADER_SECTION_NUM_INDEX];
         metadataAicNum_ = ((__gm__ uint32_t*)metadata)[METADATA_HEADER_AIC_NUM_INDEX];
         metadataAivNum_ = ((__gm__ uint32_t*)metadata)[METADATA_HEADER_AIV_NUM_INDEX];
-        constInfo_.enableFlashDecode =
+        constInfoFp8_.enableFlashDecode =
             FLASH_DECODE && (((__gm__ uint32_t*)metadata)[METADATA_HEADER_IS_FD_INDEX] != 0U);
 
         faMetaDataGm_.SetGlobalBuffer((__gm__ uint32_t*)(metadata + METADATA_HEADER_OFFSET),
                                       sectionNum_ * metadataAicNum_ * METADATA_STRIDE);
 
         InitConstInfo(tiling);
-        constInfo_.needInitOutput = ((__gm__ uint32_t*)metadata)[QFA_HEAD_NEED_INIT_OUTPUT_INDEX] != 0;
+        constInfoFp8_.needInitOutput = ((__gm__ uint32_t*)metadata)[QFA_HEAD_NEED_INIT_OUTPUT_INDEX] != 0;
 
         keyPtr_ = key;
         valuePtr_ = value;
 
-        cuSeqLensGmQ_.SetGlobalBuffer((__gm__ int32_t*)cuSeqLensQ, constInfo_.cuSeqLensQSize + 1);
-        seqUsedGmKv_.SetGlobalBuffer((__gm__ int32_t*)sequsedKv, constInfo_.seqUsedKvSize);
+        cuSeqLensGmQ_.SetGlobalBuffer((__gm__ int32_t*)cuSeqLensQ, constInfoFp8_.cuSeqLensQSize + 1);
+        seqUsedGmKv_.SetGlobalBuffer((__gm__ int32_t*)sequsedKv, constInfoFp8_.seqUsedKvSize);
 
         InitQCuSeqLensParser(cuSeqLensQ, sequsedQ);
         InitKvCuSeqLensParser(cuSeqLensKv, sequsedKv);
@@ -174,7 +174,7 @@ public:
                                              this->vecFaBlock_.accumOutGm_, this->vecFaBlock_.attentionOutGm_,
                                              this->actualSeqLengthsGmQ_, this->actualSeqLengthsGm, keyPtr_, nullptr,
                                              nullptr);
-                if (constInfo_.isSoftmaxLseEnable) {
+                if (constInfoFp8_.isSoftmaxLseEnable) {
                     softmaxLseGm_.SetGlobalBuffer((__gm__ float*)softmaxLse);
                     vecFdBlock_.InitSoftmaxLseGm(softmaxLseGm_);
                 }
@@ -185,11 +185,11 @@ public:
     __aicore__ inline void InitConstInfo(const QuantFlashAttnTilingData& tiling)
     {
         if ASCEND_IS_AIC {
-            constInfo_.aicIdx = GetBlockIdx();
+            constInfoFp8_.aicIdx = GetBlockIdx();
         } else {
-            constInfo_.aivIdx = GetBlockIdx();
-            constInfo_.aicIdx = GetBlockIdx() / GetSubBlockNum();
-            constInfo_.subBlockIdx = GetSubBlockIdx();
+            constInfoFp8_.aivIdx = GetBlockIdx();
+            constInfoFp8_.aicIdx = GetBlockIdx() / GetSubBlockNum();
+            constInfoFp8_.subBlockIdx = GetSubBlockIdx();
         }
 
         const auto& qfaBaseParams = tiling.baseTiling.quantFlashAttnBaseParams;
@@ -197,79 +197,80 @@ public:
         const auto& qfaPageAttentionParams = tiling.baseTiling.quantFlashAttnPageAttentionParams;
         const auto& qfaWorkspaceParams = tiling.baseTiling.quantFlashAttnWorkspaceParams;
 
-        constInfo_.bSize = qfaBaseParams.bSize;
-        constInfo_.t1Size = qfaBaseParams.t1Size;
-        constInfo_.t2Size = qfaBaseParams.t2Size;
-        constInfo_.n2Size = qfaBaseParams.n2Size;
-        constInfo_.gSize = qfaBaseParams.gSize;
-        constInfo_.s1Size = qfaBaseParams.s1Size;
-        constInfo_.s2Size = qfaBaseParams.s2Size;
-        constInfo_.dSize = qfaBaseParams.dSize;
-        constInfo_.dSizeV = qfaBaseParams.dSizeV;
+        constInfoFp8_.bSize = qfaBaseParams.bSize;
+        constInfoFp8_.t1Size = qfaBaseParams.t1Size;
+        constInfoFp8_.t2Size = qfaBaseParams.t2Size;
+        constInfoFp8_.n2Size = qfaBaseParams.n2Size;
+        constInfoFp8_.gSize = qfaBaseParams.gSize;
+        constInfoFp8_.s1Size = qfaBaseParams.s1Size;
+        constInfoFp8_.s2Size = qfaBaseParams.s2Size;
+        constInfoFp8_.dSize = qfaBaseParams.dSize;
+        constInfoFp8_.dSizeV = qfaBaseParams.dSizeV;
         if constexpr (USE_DN) { // GQA prefill不合轴
-            constInfo_.realN2Size = constInfo_.n2Size * constInfo_.gSize;
-            constInfo_.realGSize = 1;
+            constInfoFp8_.realN2Size = constInfoFp8_.n2Size * constInfoFp8_.gSize;
+            constInfoFp8_.realGSize = 1;
         } else {
-            constInfo_.realN2Size = constInfo_.n2Size;
-            constInfo_.realGSize = constInfo_.gSize;
+            constInfoFp8_.realN2Size = constInfoFp8_.n2Size;
+            constInfoFp8_.realGSize = constInfoFp8_.gSize;
         }
-        constInfo_.cuSeqLensQSize = qfaBaseParams.cuSeqLensQSize;
-        constInfo_.cuSeqLensKVSize = qfaBaseParams.cuSeqLensKVSize;
-        constInfo_.seqUsedQSize = qfaBaseParams.seqUsedQSize;
-        constInfo_.seqUsedKvSize = qfaBaseParams.seqUsedKvSize;
-        constInfo_.scaleValue = static_cast<float>(qfaBaseParams.scaleValue);
-        constInfo_.coreNum = qfaBaseParams.coreNum;
-        constInfo_.outputLayout = static_cast<FA_LAYOUT>(qfaBaseParams.outputLayout);
+        constInfoFp8_.cuSeqLensQSize = qfaBaseParams.cuSeqLensQSize;
+        constInfoFp8_.cuSeqLensKVSize = qfaBaseParams.cuSeqLensKVSize;
+        constInfoFp8_.seqUsedQSize = qfaBaseParams.seqUsedQSize;
+        constInfoFp8_.seqUsedKvSize = qfaBaseParams.seqUsedKvSize;
+        constInfoFp8_.scaleValue = static_cast<float>(qfaBaseParams.scaleValue);
+        constInfoFp8_.coreNum = qfaBaseParams.coreNum;
+        constInfoFp8_.outputLayout = static_cast<FA_LAYOUT>(qfaBaseParams.outputLayout);
         // strides
-        constInfo_.keyStrides.bnStride = qfaBaseParams.keyStrides.bnStride;
-        constInfo_.keyStrides.n2Stride = qfaBaseParams.keyStrides.n2Stride;
-        constInfo_.valueStrides.bnStride = qfaBaseParams.valueStrides.bnStride;
-        constInfo_.valueStrides.n2Stride = qfaBaseParams.valueStrides.n2Stride;
-        constInfo_.kDescaleStrides.bnStride = qfaBaseParams.kDescaleStrides.bnStride;
-        constInfo_.kDescaleStrides.n2Stride = qfaBaseParams.kDescaleStrides.n2Stride;
-        constInfo_.vDescaleStrides.bnStride = qfaBaseParams.vDescaleStrides.bnStride;
-        constInfo_.vDescaleStrides.n2Stride = qfaBaseParams.vDescaleStrides.n2Stride;
+        constInfoFp8_.keyStrides.bnStride = qfaBaseParams.keyStrides.bnStride;
+        constInfoFp8_.keyStrides.n2Stride = qfaBaseParams.keyStrides.n2Stride;
+        constInfoFp8_.valueStrides.bnStride = qfaBaseParams.valueStrides.bnStride;
+        constInfoFp8_.valueStrides.n2Stride = qfaBaseParams.valueStrides.n2Stride;
+        constInfoFp8_.kDescaleStrides.bnStride = qfaBaseParams.kDescaleStrides.bnStride;
+        constInfoFp8_.kDescaleStrides.n2Stride = qfaBaseParams.kDescaleStrides.n2Stride;
+        constInfoFp8_.vDescaleStrides.bnStride = qfaBaseParams.vDescaleStrides.bnStride;
+        constInfoFp8_.vDescaleStrides.n2Stride = qfaBaseParams.vDescaleStrides.n2Stride;
 
-        constInfo_.sparseMode = qfaAttenMaskParams.sparseMode;
-        constInfo_.preTokens = qfaAttenMaskParams.winLefts;
-        constInfo_.nextTokens = qfaAttenMaskParams.winRights;
-        constInfo_.attenMaskBatch = qfaAttenMaskParams.attenMaskBatch;
-        constInfo_.attenMaskS1Size = qfaAttenMaskParams.attenMaskS1Size;
-        constInfo_.attenMaskS2Size = qfaAttenMaskParams.attenMaskS2Size;
+        constInfoFp8_.sparseMode = qfaAttenMaskParams.sparseMode;
+        constInfoFp8_.preTokens = qfaAttenMaskParams.winLefts;
+        constInfoFp8_.nextTokens = qfaAttenMaskParams.winRights;
+        constInfoFp8_.attenMaskBatch = qfaAttenMaskParams.attenMaskBatch;
+        constInfoFp8_.attenMaskS1Size = qfaAttenMaskParams.attenMaskS1Size;
+        constInfoFp8_.attenMaskS2Size = qfaAttenMaskParams.attenMaskS2Size;
 
-        constInfo_.accumOutSize = qfaWorkspaceParams.accumOutSize;
-        constInfo_.logSumExpSize = qfaWorkspaceParams.logSumExpSize;
+        constInfoFp8_.accumOutSize = qfaWorkspaceParams.accumOutSize;
+        constInfoFp8_.logSumExpSize = qfaWorkspaceParams.logSumExpSize;
 
         // pageAttention
         if constexpr (PAGE_ATTENTION) {
-            constInfo_.maxBlockNumPerBatch = qfaPageAttentionParams.maxBlockNumPerBatch;
-            constInfo_.blockSize = qfaPageAttentionParams.blockSize;
-            constInfo_.paLayoutType = qfaPageAttentionParams.paLayoutType;
+            constInfoFp8_.maxBlockNumPerBatch = qfaPageAttentionParams.maxBlockNumPerBatch;
+            constInfoFp8_.blockSize = qfaPageAttentionParams.blockSize;
+            constInfoFp8_.paLayoutType = qfaPageAttentionParams.paLayoutType;
         }
         // LSE
-        constInfo_.isSoftmaxLseEnable = qfaBaseParams.isSoftMaxLseEnable;
+        constInfoFp8_.isSoftmaxLseEnable = qfaBaseParams.isSoftMaxLseEnable;
 
-        constInfo_.dBasicBlock = Align64Func((uint16_t)constInfo_.dSizeV);
+        constInfoFp8_.dBasicBlock = Align64Func((uint16_t)constInfoFp8_.dSizeV);
     }
 
     __aicore__ inline void InitQCuSeqLensParser(__gm__ uint8_t* cuSeqLensQPtr, __gm__ uint8_t* sequsedQPtr)
     {
         if constexpr (LAYOUT_Q == LayOutTypeEnum::LAYOUT_TND || LAYOUT_Q == LayOutTypeEnum::LAYOUT_NTD) {
-            qCuSeqLensParser_.Init(cuSeqLensQPtr, constInfo_.cuSeqLensQSize + 1, sequsedQPtr, constInfo_.seqUsedQSize);
+            qCuSeqLensParser_.Init(cuSeqLensQPtr, constInfoFp8_.cuSeqLensQSize + 1, sequsedQPtr,
+                                   constInfoFp8_.seqUsedQSize);
         } else {
-            qSeqUsedParser_.Init(seqUsedGmQ_, constInfo_.seqUsedQSize, constInfo_.s1Size);
+            qSeqUsedParser_.Init(seqUsedGmQ_, constInfoFp8_.seqUsedQSize, constInfoFp8_.s1Size);
         }
     }
 
     __aicore__ inline void InitKvCuSeqLensParser(__gm__ uint8_t* cuSeqLensKvPtr, __gm__ uint8_t* sequsedKvPtr)
     {
         if constexpr (!PAGE_ATTENTION && LAYOUT_KV == LayOutTypeEnum::LAYOUT_TND) {
-            kvCuSeqLensParser_.Init(cuSeqLensKvPtr, constInfo_.cuSeqLensKVSize + 1, sequsedKvPtr,
-                                    constInfo_.seqUsedKvSize);
+            kvCuSeqLensParser_.Init(cuSeqLensKvPtr, constInfoFp8_.cuSeqLensKVSize + 1, sequsedKvPtr,
+                                    constInfoFp8_.seqUsedKvSize);
         } else if constexpr (PAGE_ATTENTION && LAYOUT_KV == LayOutTypeEnum::LAYOUT_TND) {
-            kvCuSeqLensParser_.Init(sequsedKvPtr, constInfo_.seqUsedKvSize, constInfo_.s2Size);
+            kvCuSeqLensParser_.Init(sequsedKvPtr, constInfoFp8_.seqUsedKvSize, constInfoFp8_.s2Size);
         } else {
-            kvSeqUsedParser_.Init(seqUsedGmKv_, constInfo_.seqUsedKvSize, constInfo_.s2Size);
+            kvSeqUsedParser_.Init(seqUsedGmKv_, constInfoFp8_.seqUsedKvSize, constInfoFp8_.s2Size);
         }
     }
 
@@ -303,7 +304,7 @@ public:
 
     __aicore__ inline void FlashAttention(uint32_t sectionIdx)
     {
-        if (constInfo_.aicIdx >= constInfo_.coreNum) {
+        if (constInfoFp8_.aicIdx >= constInfoFp8_.coreNum) {
             return;
         }
 
@@ -316,28 +317,28 @@ public:
         headS2Split_ = false;
         tailS2Split_ = false;
 
-        uint32_t bN2Cur = bN2Start_;
-        uint32_t gS1Cur = gS1OStart_;
-        uint32_t s2Cur = s2OStart_;
-        prevBN2Idx_ = bN2Cur;
-        prevGS1Idx_ = gS1Cur;
+        uint32_t bN2CurFp8 = bN2Start_;
+        uint32_t gS1CurFp8 = gS1OStart_;
+        uint32_t s2CurFp8 = s2OStart_;
+        prevBN2Idx_ = bN2CurFp8;
+        prevGS1Idx_ = gS1CurFp8;
 
         bool shouldDispatchTask = true;
         uint32_t validTaskCount = 0;
         while (shouldDispatchTask || validTaskCount) {
-            shouldDispatchTask = ShouldDispatchTask(bN2Cur, gS1Cur, s2Cur);
+            shouldDispatchTask = ShouldDispatchTask(bN2CurFp8, gS1CurFp8, s2CurFp8);
             if (shouldDispatchTask) {
-                TASK_DEAL_MODE taskDealMode = GetTaskDealMode(bN2Cur, gS1Cur, s2Cur);
+                TASK_DEAL_MODE taskDealMode = GetTaskDealMode(bN2CurFp8, gS1CurFp8, s2CurFp8);
                 if (taskDealMode == TASK_DEAL_MODE::CREATE_TASK) {
-                    CreateTask(createdTaskCount_, bN2Cur, gS1Cur, s2Cur, taskRunInfo);
+                    CreateTask(createdTaskCount_, bN2CurFp8, gS1CurFp8, s2CurFp8, taskRunInfo);
                     createdTaskCount_++;
                     validTaskCount++;
-                    UpdateAxisInfo(taskDealMode, bN2Cur, gS1Cur, s2Cur);
+                    UpdateAxisInfo(taskDealMode, bN2CurFp8, gS1CurFp8, s2CurFp8);
                 } else if (taskDealMode == TASK_DEAL_MODE::DEAL_ZERO) {
-                    UpdateAxisInfo(taskDealMode, bN2Cur, gS1Cur, s2Cur);
+                    UpdateAxisInfo(taskDealMode, bN2CurFp8, gS1CurFp8, s2CurFp8);
                     continue;
                 } else {
-                    UpdateAxisInfo(taskDealMode, bN2Cur, gS1Cur, s2Cur);
+                    UpdateAxisInfo(taskDealMode, bN2CurFp8, gS1CurFp8, s2CurFp8);
                     continue;
                 }
             }
@@ -351,130 +352,131 @@ public:
         }
     }
 
-    __aicore__ inline bool ShouldDispatchTask(uint32_t bN2Cur, uint32_t gS1Cur, uint32_t s2Cur)
+    __aicore__ inline bool ShouldDispatchTask(uint32_t bN2CurFp8, uint32_t gS1CurFp8, uint32_t s2CurFp8)
     {
-        if (bN2Cur != bN2End_) {
-            return bN2Cur < bN2End_;
+        if (bN2CurFp8 != bN2End_) {
+            return bN2CurFp8 < bN2End_;
         }
-        if (gS1Cur != gS1OEnd_) {
-            return gS1Cur < gS1OEnd_;
+        if (gS1CurFp8 != gS1OEnd_) {
+            return gS1CurFp8 < gS1OEnd_;
         }
-        return s2Cur < s2OEnd_;
+        return s2CurFp8 < s2OEnd_;
     }
 
-    __aicore__ inline TASK_DEAL_MODE GetTaskDealMode(uint32_t bN2Cur, uint32_t gS1Cur, uint32_t s2Cur)
+    __aicore__ inline TASK_DEAL_MODE GetTaskDealMode(uint32_t bN2CurFp8, uint32_t gS1CurFp8, uint32_t s2CurFp8)
     {
-        bool isFirstTask = (bN2Cur == bN2Start_) && (gS1Cur == gS1OStart_) && (s2Cur == s2OStart_);
-        uint32_t bIdx = bN2Cur / constInfo_.realN2Size;
+        bool isFirstTask = (bN2CurFp8 == bN2Start_) && (gS1CurFp8 == gS1OStart_) && (s2CurFp8 == s2OStart_);
+        uint32_t bIdx = bN2CurFp8 / constInfoFp8_.realN2Size;
         if (isFirstTask || prevBIdx_ != bIdx) {
             prevBIdx_ = bIdx;
             if constexpr (!PAGE_ATTENTION &&
                           (LAYOUT_KV == LayOutTypeEnum::LAYOUT_TND || LAYOUT_KV == LayOutTypeEnum::LAYOUT_NTD)) {
-                actSeqLensKv_ = kvCuSeqLensParser_.GetActualSeqLength(bIdx);
+                actSeqLensKvFp8_ = kvCuSeqLensParser_.GetActualSeqLength(bIdx);
             } else {
-                actSeqLensKv_ = kvSeqUsedParser_.GetActualSeqLength(bIdx);
+                actSeqLensKvFp8_ = kvSeqUsedParser_.GetActualSeqLength(bIdx);
             }
             if constexpr (LAYOUT_Q == LayOutTypeEnum::LAYOUT_TND || LAYOUT_Q == LayOutTypeEnum::LAYOUT_NTD) {
-                actSeqLensQ_ = qCuSeqLensParser_.GetActualSeqLength(bIdx);
+                actSeqLensQFp8_ = qCuSeqLensParser_.GetActualSeqLength(bIdx);
             } else {
-                actSeqLensQ_ = qSeqUsedParser_.GetActualSeqLength(bIdx);
+                actSeqLensQFp8_ = qSeqUsedParser_.GetActualSeqLength(bIdx);
             }
         }
-        uint64_t s2LoopTimes = (actSeqLensKv_ + s2BaseSize - 1) / s2BaseSize;
-        uint64_t gS1Size = actSeqLensQ_ * constInfo_.realGSize;
+        uint64_t s2LoopTimes = (actSeqLensKvFp8_ + s2BaseSize - 1) / s2BaseSize;
+        uint64_t gS1Size = actSeqLensQFp8_ * constInfoFp8_.realGSize;
         uint64_t gS1LoopTimes = (gS1Size + mBaseSize - 1) / mBaseSize;
         if (s2LoopTimes == 0 || gS1LoopTimes == 0) {
-            if (gS1Cur == 0 && s2Cur == 0) {
+            if (gS1CurFp8 == 0 && s2CurFp8 == 0) {
                 return TASK_DEAL_MODE::DEAL_ZERO;
             }
             return TASK_DEAL_MODE::SKIP_ZERO;
         }
 
-        if (isFirstTask || bN2Cur != prevBN2Idx_ || gS1Cur != prevGS1Idx_) {
+        if (isFirstTask || bN2CurFp8 != prevBN2Idx_ || gS1CurFp8 != prevGS1Idx_) {
             if constexpr (!HAS_MASK) {
-                CalcCurS2StartEndNoSparse(bN2Cur, gS1Cur);
+                CalcCurS2StartEndNoSparse(bN2CurFp8, gS1CurFp8);
             } else {
-                CalcCurS2StartEndWithSparse(bN2Cur, gS1Cur);
+                CalcCurS2StartEndWithSparse(bN2CurFp8, gS1CurFp8);
             }
-            prevBN2Idx_ = bN2Cur;
-            prevGS1Idx_ = gS1Cur;
+            prevBN2Idx_ = bN2CurFp8;
+            prevGS1Idx_ = gS1CurFp8;
         }
 
-        if (s2Cur < curS2Start_ && curS2Start_ < curS2End_) {
+        if (s2CurFp8 < curS2Start_ && curS2Start_ < curS2End_) {
             return TASK_DEAL_MODE::NOT_START;
         }
-        if (s2Cur < curS2Start_ || s2Cur >= curS2End_) {
+        if (s2CurFp8 < curS2Start_ || s2CurFp8 >= curS2End_) {
             return TASK_DEAL_MODE::SKIP_REMAINING_S2;
         }
 
-        if (s2Cur == curS2Start_) {
+        if (s2CurFp8 == curS2Start_) {
             mloop_++;
         }
 
         return TASK_DEAL_MODE::CREATE_TASK;
     }
 
-    __aicore__ inline void GetPreNextTokenLeftUp(int64_t actSeqLensQ_, int64_t actSeqLensKv_, int64_t& preTokenLeftUp,
-                                                 int64_t& nextTokenLeftUp)
+    __aicore__ inline void GetPreNextTokenLeftUp(int64_t actSeqLensQFp8_, int64_t actSeqLensKvFp8_,
+                                                 int64_t& preTokenLeftUp, int64_t& nextTokenLeftUp)
     {
-        preTokenLeftUp = constInfo_.preTokens;
-        nextTokenLeftUp = constInfo_.nextTokens;
-        fa_base_vector::GetSafeActToken(actSeqLensQ_, actSeqLensKv_, preTokenLeftUp, nextTokenLeftUp,
-                                        constInfo_.sparseMode);
+        preTokenLeftUp = constInfoFp8_.preTokens;
+        nextTokenLeftUp = constInfoFp8_.nextTokens;
+        fa_base_vector::GetSafeActToken(actSeqLensQFp8_, actSeqLensKvFp8_, preTokenLeftUp, nextTokenLeftUp,
+                                        constInfoFp8_.sparseMode);
 
-        if (constInfo_.sparseMode == fa_base_vector::BAND) {
-            preTokenLeftUp = static_cast<int64_t>(actSeqLensQ_) - static_cast<int64_t>(actSeqLensKv_) + preTokenLeftUp;
+        if (constInfoFp8_.sparseMode == fa_base_vector::BAND) {
+            preTokenLeftUp =
+                static_cast<int64_t>(actSeqLensQFp8_) - static_cast<int64_t>(actSeqLensKvFp8_) + preTokenLeftUp;
         }
 
-        if (constInfo_.sparseMode == fa_base_vector::RIGHT_DOWN_CAUSAL ||
-            constInfo_.sparseMode == fa_base_vector::TREE) {
-            nextTokenLeftUp = static_cast<int64_t>(actSeqLensKv_) - static_cast<int64_t>(actSeqLensQ_);
-        } else if (constInfo_.sparseMode == fa_base_vector::BAND) {
+        if (constInfoFp8_.sparseMode == fa_base_vector::RIGHT_DOWN_CAUSAL ||
+            constInfoFp8_.sparseMode == fa_base_vector::TREE) {
+            nextTokenLeftUp = static_cast<int64_t>(actSeqLensKvFp8_) - static_cast<int64_t>(actSeqLensQFp8_);
+        } else if (constInfoFp8_.sparseMode == fa_base_vector::BAND) {
             nextTokenLeftUp =
-                static_cast<int64_t>(actSeqLensKv_) - static_cast<int64_t>(actSeqLensQ_) + nextTokenLeftUp;
+                static_cast<int64_t>(actSeqLensKvFp8_) - static_cast<int64_t>(actSeqLensQFp8_) + nextTokenLeftUp;
         }
     }
 
-    __aicore__ inline void CalcCurS2StartEndNoSparse(uint32_t bN2Cur, uint32_t gS1Cur)
+    __aicore__ inline void CalcCurS2StartEndNoSparse(uint32_t bN2CurFp8, uint32_t gS1CurFp8)
     {
         curS2Start_ = 0U;
-        curS2End_ = (static_cast<uint32_t>(actSeqLensKv_) + s2BaseSize - 1) / s2BaseSize;
-        if ((bN2Cur == bN2Start_) && (gS1Cur == gS1OStart_)) {
+        curS2End_ = (static_cast<uint32_t>(actSeqLensKvFp8_) + s2BaseSize - 1) / s2BaseSize;
+        if ((bN2CurFp8 == bN2Start_) && (gS1CurFp8 == gS1OStart_)) {
             headS2Split_ = s2OStart_ != 0U;
             curS2Start_ = s2OStart_;
         }
 
-        if ((bN2Cur == bN2End_) && (gS1Cur == gS1OEnd_)) {
+        if ((bN2CurFp8 == bN2End_) && (gS1CurFp8 == gS1OEnd_)) {
             tailS2Split_ = s2OEnd_ != 0U;
             curS2End_ = s2OEnd_;
         }
     }
 
-    __aicore__ inline void CalcCurS2StartEndWithSparse(uint32_t bN2Cur, uint32_t gS1Cur)
+    __aicore__ inline void CalcCurS2StartEndWithSparse(uint32_t bN2CurFp8, uint32_t gS1CurFp8)
     {
         int64_t preTokenLeftUp = 0;
         int64_t nextTokenLeftUp = 0;
-        GetPreNextTokenLeftUp(actSeqLensQ_, actSeqLensKv_, preTokenLeftUp, nextTokenLeftUp);
+        GetPreNextTokenLeftUp(actSeqLensQFp8_, actSeqLensKvFp8_, preTokenLeftUp, nextTokenLeftUp);
 
-        int64_t s1GFirstToken = static_cast<int64_t>(gS1Cur) * static_cast<int64_t>(mBaseSize);
-        int64_t s1GLastToken =
-            AttentionCommon::Min(s1GFirstToken + static_cast<int64_t>(mBaseSize),
-                                 static_cast<int64_t>(actSeqLensQ_) * static_cast<int64_t>(constInfo_.realGSize)) -
-            1;
+        int64_t s1GFirstToken = static_cast<int64_t>(gS1CurFp8) * static_cast<int64_t>(mBaseSize);
+        int64_t s1GLastToken = AttentionCommon::Min(s1GFirstToken + static_cast<int64_t>(mBaseSize),
+                                                    static_cast<int64_t>(actSeqLensQFp8_) *
+                                                        static_cast<int64_t>(constInfoFp8_.realGSize)) -
+                               1;
 
         int64_t s1FirstToken = 0;
         int64_t s1LastToken = 0;
         if constexpr (GetOutUbFormat<LAYOUT_Q>() == UbFormat::S1G) {
-            s1FirstToken = static_cast<int64_t>(s1GFirstToken / constInfo_.realGSize);
-            s1LastToken = static_cast<int64_t>(s1GLastToken / constInfo_.realGSize);
+            s1FirstToken = static_cast<int64_t>(s1GFirstToken / constInfoFp8_.realGSize);
+            s1LastToken = static_cast<int64_t>(s1GLastToken / constInfoFp8_.realGSize);
         } else {
-            if (s1GFirstToken / static_cast<int64_t>(actSeqLensQ_) ==
-                s1GLastToken / static_cast<int64_t>(actSeqLensQ_)) {
-                s1FirstToken = s1GFirstToken % static_cast<int64_t>(actSeqLensQ_);
-                s1LastToken = s1GLastToken % static_cast<int64_t>(actSeqLensQ_);
+            if (s1GFirstToken / static_cast<int64_t>(actSeqLensQFp8_) ==
+                s1GLastToken / static_cast<int64_t>(actSeqLensQFp8_)) {
+                s1FirstToken = s1GFirstToken % static_cast<int64_t>(actSeqLensQFp8_);
+                s1LastToken = s1GLastToken % static_cast<int64_t>(actSeqLensQFp8_);
             } else {
                 s1FirstToken = 0;
-                s1LastToken = static_cast<int64_t>(actSeqLensQ_);
+                s1LastToken = static_cast<int64_t>(actSeqLensQFp8_);
             }
         }
 
@@ -482,13 +484,13 @@ public:
         uint32_t s2EndWithSparse = 0U;
         int64_t s2FirstToken = s1FirstToken - preTokenLeftUp;
         int64_t s2LastToken = s1LastToken + nextTokenLeftUp;
-        if (s2FirstToken >= static_cast<int64_t>(actSeqLensKv_) || s2LastToken < 0 || s2LastToken < s2FirstToken) {
+        if (s2FirstToken >= static_cast<int64_t>(actSeqLensKvFp8_) || s2LastToken < 0 || s2LastToken < s2FirstToken) {
             curS2Start_ = 0U;
             curS2End_ = 0U;
             return;
         }
-        s2FirstToken = ClipSInnerToken(s2FirstToken, 0, static_cast<int64_t>(actSeqLensKv_ - 1));
-        s2LastToken = ClipSInnerToken(s2LastToken, 0, static_cast<int64_t>(actSeqLensKv_ - 1));
+        s2FirstToken = ClipSInnerToken(s2FirstToken, 0, static_cast<int64_t>(actSeqLensKvFp8_ - 1));
+        s2LastToken = ClipSInnerToken(s2LastToken, 0, static_cast<int64_t>(actSeqLensKvFp8_ - 1));
 
         s2StartWithSparse = static_cast<uint32_t>(s2FirstToken) / s2BaseSize;
         s2EndWithSparse = static_cast<uint32_t>(s2LastToken) / s2BaseSize + 1U;
@@ -496,11 +498,11 @@ public:
         curS2Start_ = s2StartWithSparse;
         curS2End_ = s2EndWithSparse;
 
-        if (bN2Cur == bN2Start_ && gS1Cur == gS1OStart_) {
+        if (bN2CurFp8 == bN2Start_ && gS1CurFp8 == gS1OStart_) {
             headS2Split_ = s2OStart_ > s2StartWithSparse ? true : false;
             curS2Start_ = AttentionCommon::Max(s2StartWithSparse, s2OStart_);
         }
-        if (bN2Cur == bN2End_ && gS1Cur == gS1OEnd_) {
+        if (bN2CurFp8 == bN2End_ && gS1CurFp8 == gS1OEnd_) {
             tailS2Split_ = s2OEnd_ > 0U ? true : false;
             curS2End_ = s2OEnd_ > 0U ? AttentionCommon::Min(s2EndWithSparse, s2OEnd_) : s2EndWithSparse;
         }
@@ -551,111 +553,114 @@ public:
         this->vecFaBlock_.ProcessVec2(runInfo);
     }
 
-    __aicore__ inline void CreateTask(uint64_t loop, uint32_t bN2Cur, uint32_t gS1Cur, uint32_t s2Cur,
+    __aicore__ inline void CreateTask(uint64_t loop, uint32_t bN2CurFp8, uint32_t gS1CurFp8, uint32_t s2CurFp8,
                                       RunInfoX taskRunInfo[PRELOAD_TASK_CACHE_SIZE])
     {
         RunInfoX& runInfo = taskRunInfo[loop % PRELOAD_TASK_CACHE_SIZE];
-        CalcParams(loop, bN2Cur, gS1Cur, s2Cur, runInfo);
+        CalcParams(loop, bN2CurFp8, gS1CurFp8, s2CurFp8, runInfo);
         runInfo.isValid = true;
     }
 
-    __aicore__ inline void CalcParams(uint64_t loop, uint32_t bN2Cur, uint32_t gS1Cur, uint32_t s2Cur, RunInfoX& info)
+    __aicore__ inline void CalcParams(uint64_t loop, uint32_t bN2CurFp8, uint32_t gS1CurFp8, uint32_t s2CurFp8,
+                                      RunInfoX& runInfoFp8)
     {
-        info.loop = loop;
-        info.mloop = mloop_;
-        info.bIdx = bN2Cur / (constInfo_.realN2Size);
-        info.n2Idx = (bN2Cur / (constInfo_.realN2Size / constInfo_.n2Size)) % constInfo_.n2Size;
-        info.realN2Idx = bN2Cur % constInfo_.realN2Size;
-        info.gS1Idx = gS1Cur * mBaseSize;
+        runInfoFp8.loop = loop;
+        runInfoFp8.mloop = mloop_;
+        runInfoFp8.bIdx = bN2CurFp8 / (constInfoFp8_.realN2Size);
+        runInfoFp8.n2Idx = (bN2CurFp8 / (constInfoFp8_.realN2Size / constInfoFp8_.n2Size)) % constInfoFp8_.n2Size;
+        runInfoFp8.realN2Idx = bN2CurFp8 % constInfoFp8_.realN2Size;
+        runInfoFp8.gS1Idx = gS1CurFp8 * mBaseSize;
         if constexpr (LAYOUT_Q == LayOutTypeEnum::LAYOUT_BSH || LAYOUT_Q == LayOutTypeEnum::LAYOUT_SBH ||
                       LAYOUT_Q == LayOutTypeEnum::LAYOUT_TND) {
             // S1G layout
-            info.s1Idx = info.gS1Idx / constInfo_.realGSize;
+            runInfoFp8.s1Idx = runInfoFp8.gS1Idx / constInfoFp8_.realGSize;
         } else {
             // GS1 layout (NTD)
-            info.s1Idx = info.gS1Idx % actSeqLensQ_;
+            runInfoFp8.s1Idx = runInfoFp8.gS1Idx % actSeqLensQFp8_;
         }
-        info.s2Idx = s2Cur * s2BaseSize;
-        info.actS1Size = actSeqLensQ_;
-        info.actS2Size = actSeqLensKv_;
+        runInfoFp8.s2Idx = s2CurFp8 * s2BaseSize;
+        runInfoFp8.actS1Size = actSeqLensQFp8_;
+        runInfoFp8.actS2Size = actSeqLensKvFp8_;
 
-        info.actMSize = mBaseSize;
-        uint64_t gS1Size = info.actS1Size * constInfo_.realGSize;
-        if (((gS1Cur + 1) * mBaseSize) > gS1Size) {
-            info.actMSize = gS1Size - gS1Cur * mBaseSize;
+        runInfoFp8.actMSize = mBaseSize;
+        uint64_t gS1Size = runInfoFp8.actS1Size * constInfoFp8_.realGSize;
+        if (((gS1CurFp8 + 1) * mBaseSize) > gS1Size) {
+            runInfoFp8.actMSize = gS1Size - gS1CurFp8 * mBaseSize;
         }
-        info.actSingleLoopS2Size = s2BaseSize;
-        if (((s2Cur + 1) * s2BaseSize) > info.actS2Size) {
-            info.actSingleLoopS2Size = info.actS2Size - s2Cur * s2BaseSize;
+        runInfoFp8.actSingleLoopS2Size = s2BaseSize;
+        if (((s2CurFp8 + 1) * s2BaseSize) > runInfoFp8.actS2Size) {
+            runInfoFp8.actSingleLoopS2Size = runInfoFp8.actS2Size - s2CurFp8 * s2BaseSize;
         }
-        info.actSingleLoopS2SizeAlign =
-            AttentionCommon::Align((uint32_t)info.actSingleLoopS2Size, (uint32_t)(FA_BYTE_BLOCK / sizeof(INPUT_T)));
+        runInfoFp8.actSingleLoopS2SizeAlign = AttentionCommon::Align((uint32_t)runInfoFp8.actSingleLoopS2Size,
+                                                                     (uint32_t)(FA_BYTE_BLOCK / sizeof(INPUT_T)));
 
-        info.isChangeBatch = false;
+        runInfoFp8.isChangeBatch = false;
 
-        GetPreNextTokenLeftUp(actSeqLensQ_, actSeqLensKv_, info.preTokensLeftUp, info.nextTokensLeftUp);
+        GetPreNextTokenLeftUp(actSeqLensQFp8_, actSeqLensKvFp8_, runInfoFp8.preTokensLeftUp,
+                              runInfoFp8.nextTokensLeftUp);
 
-        info.isFirstS2Loop = ((loop == 0) || (s2Cur == curS2Start_));
-        info.isS2SplitCore = false;
-        info.faTmpOutWsPos = coreFirstTmpOutWsPos_;
-        info.isLastS2Loop = (s2Cur + 1 == curS2End_);
+        runInfoFp8.isFirstS2Loop = ((loop == 0) || (s2CurFp8 == curS2Start_));
+        runInfoFp8.isS2SplitCore = false;
+        runInfoFp8.faTmpOutWsPos = coreFirstTmpOutWsPos_;
+        runInfoFp8.isLastS2Loop = (s2CurFp8 + 1 == curS2End_);
 
         if constexpr (USE_DN) {
-            info.actMSizeAlign32 = (info.actMSize + 31) >> 5 << 5;
-            info.actVecMSize = info.actMSize <= 16 ? info.actMSize : (info.actMSizeAlign32 >> 1);
+            runInfoFp8.actMSizeAlign32 = (runInfoFp8.actMSize + 31) >> 5 << 5;
+            runInfoFp8.actVecMSize =
+                runInfoFp8.actMSize <= 16 ? runInfoFp8.actMSize : (runInfoFp8.actMSizeAlign32 >> 1);
         } else {
-            info.actVecMSize = (info.actMSize + 1) >> 1;
+            runInfoFp8.actVecMSize = (runInfoFp8.actMSize + 1) >> 1;
         }
-        info.vecMbaseIdx = 0;
-        if (constInfo_.subBlockIdx == 1) {
-            info.vecMbaseIdx = info.actVecMSize;
-            info.actVecMSize = info.actMSize - info.actVecMSize;
+        runInfoFp8.vecMbaseIdx = 0;
+        if (constInfoFp8_.subBlockIdx == 1) {
+            runInfoFp8.vecMbaseIdx = runInfoFp8.actVecMSize;
+            runInfoFp8.actVecMSize = runInfoFp8.actMSize - runInfoFp8.actVecMSize;
         }
 
         if ((bN2Start_ == bN2End_ && gS1OStart_ == gS1OEnd_)) {
-            info.isS2SplitCore = true;
+            runInfoFp8.isS2SplitCore = true;
         } else {
-            if (headS2Split_ && (bN2Cur == bN2Start_) && (gS1Cur == gS1OStart_)) {
-                info.isS2SplitCore = true;
-            } else if (tailS2Split_ && (bN2Cur == bN2End_) && (gS1Cur == gS1OEnd_)) {
-                info.isS2SplitCore = true;
-                info.faTmpOutWsPos = headS2Split_ ? (info.faTmpOutWsPos + 1) : info.faTmpOutWsPos;
+            if (headS2Split_ && (bN2CurFp8 == bN2Start_) && (gS1CurFp8 == gS1OStart_)) {
+                runInfoFp8.isS2SplitCore = true;
+            } else if (tailS2Split_ && (bN2CurFp8 == bN2End_) && (gS1CurFp8 == gS1OEnd_)) {
+                runInfoFp8.isS2SplitCore = true;
+                runInfoFp8.faTmpOutWsPos = headS2Split_ ? (runInfoFp8.faTmpOutWsPos + 1) : runInfoFp8.faTmpOutWsPos;
             }
         }
     }
 
-    __aicore__ inline void UpdateAxisInfo(TASK_DEAL_MODE taskDealMode, uint32_t& bN2Cur, uint32_t& gS1Cur,
-                                          uint32_t& s2Cur)
+    __aicore__ inline void UpdateAxisInfo(TASK_DEAL_MODE taskDealMode, uint32_t& bN2CurFp8, uint32_t& gS1CurFp8,
+                                          uint32_t& s2CurFp8)
     {
-        uint64_t s2LoopTimes = (actSeqLensKv_ + s2BaseSize - 1) / s2BaseSize;
-        uint64_t gS1Size = actSeqLensQ_ * constInfo_.realGSize;
+        uint64_t s2LoopTimes = (actSeqLensKvFp8_ + s2BaseSize - 1) / s2BaseSize;
+        uint64_t gS1Size = actSeqLensQFp8_ * constInfoFp8_.realGSize;
         uint64_t gS1LoopTimes = (gS1Size + mBaseSize - 1) / mBaseSize;
         if (taskDealMode == TASK_DEAL_MODE::NOT_START) {
-            s2Cur = curS2Start_;
+            s2CurFp8 = curS2Start_;
             return;
         }
         if (taskDealMode != TASK_DEAL_MODE::SKIP_REMAINING_S2) {
-            if (s2Cur + 1 < s2LoopTimes) {
-                s2Cur++;
+            if (s2CurFp8 + 1 < s2LoopTimes) {
+                s2CurFp8++;
                 return;
             }
         }
 
-        s2Cur = 0;
-        if (gS1Cur + 1 < gS1LoopTimes) {
-            gS1Cur++;
+        s2CurFp8 = 0;
+        if (gS1CurFp8 + 1 < gS1LoopTimes) {
+            gS1CurFp8++;
             return;
         }
 
-        gS1Cur = 0;
-        bN2Cur++;
+        gS1CurFp8 = 0;
+        bN2CurFp8++;
     }
     __aicore__ inline void FlashDecode(uint32_t sectionIdx)
     {
         // FD静态Tensor业务区必须完全落在FA瞬态区内, 编译期校验布局容量
         static_assert(VecFdBlockType::GetFdTotalUbSize() <= VecFaBlockType::GetTransientUbSize(),
                       "FD static UB region exceeds FA transient region");
-        if (!constInfo_.enableFlashDecode) {
+        if (!constInfoFp8_.enableFlashDecode) {
             return;
         }
         GetFDSectionInfo(sectionIdx);
@@ -675,38 +680,39 @@ public:
 
     __aicore__ inline void GetFDSectionInfo(uint32_t sectionIdx)
     {
-        fdParams_.mLen = fdMetaDataGm_.GetValue(GetFDMetaDataIndex(constInfo_.aivIdx, QFA_FD_M_NUM_INDEX, sectionIdx));
+        fdParams_.mLen =
+            fdMetaDataGm_.GetValue(GetFDMetaDataIndex(constInfoFp8_.aivIdx, QFA_FD_M_NUM_INDEX, sectionIdx));
         fdParams_.fdCoreEnable = fdParams_.mLen > 0 ? 1U : 0U;
         if (!fdParams_.fdCoreEnable) {
             return;
         }
         fdParams_.fdBN2Idx =
-            fdMetaDataGm_.GetValue(GetFDMetaDataIndex(constInfo_.aivIdx, QFA_FD_BN2_IDX_INDEX, sectionIdx));
+            fdMetaDataGm_.GetValue(GetFDMetaDataIndex(constInfoFp8_.aivIdx, QFA_FD_BN2_IDX_INDEX, sectionIdx));
         fdParams_.fdMIdx =
-            fdMetaDataGm_.GetValue(GetFDMetaDataIndex(constInfo_.aivIdx, QFA_FD_M_IDX_INDEX, sectionIdx));
+            fdMetaDataGm_.GetValue(GetFDMetaDataIndex(constInfoFp8_.aivIdx, QFA_FD_M_IDX_INDEX, sectionIdx));
         fdParams_.fdWorkspaceIdx =
-            fdMetaDataGm_.GetValue(GetFDMetaDataIndex(constInfo_.aivIdx, QFA_FD_WORKSPACE_IDX_INDEX, sectionIdx));
+            fdMetaDataGm_.GetValue(GetFDMetaDataIndex(constInfoFp8_.aivIdx, QFA_FD_WORKSPACE_IDX_INDEX, sectionIdx));
         fdParams_.fdS2SplitNum =
-            fdMetaDataGm_.GetValue(GetFDMetaDataIndex(constInfo_.aivIdx, QFA_FD_WORKSPACE_NUM_INDEX, sectionIdx));
+            fdMetaDataGm_.GetValue(GetFDMetaDataIndex(constInfoFp8_.aivIdx, QFA_FD_WORKSPACE_NUM_INDEX, sectionIdx));
         fdParams_.mStart =
-            fdMetaDataGm_.GetValue(GetFDMetaDataIndex(constInfo_.aivIdx, QFA_FD_M_START_INDEX, sectionIdx));
+            fdMetaDataGm_.GetValue(GetFDMetaDataIndex(constInfoFp8_.aivIdx, QFA_FD_M_START_INDEX, sectionIdx));
     }
 
     __aicore__ inline void GetFASectionInfo(uint32_t sectionIdx)
     {
-        bN2Start_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfo_.aicIdx, QFA_BN2_START_INDEX, sectionIdx));
-        gS1OStart_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfo_.aicIdx, QFA_M_START_INDEX, sectionIdx));
-        s2OStart_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfo_.aicIdx, QFA_S2_START_INDEX, sectionIdx));
-        bN2End_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfo_.aicIdx, QFA_BN2_END_INDEX, sectionIdx));
-        gS1OEnd_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfo_.aicIdx, QFA_M_END_INDEX, sectionIdx));
-        s2OEnd_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfo_.aicIdx, QFA_S2_END_INDEX, sectionIdx));
+        bN2Start_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfoFp8_.aicIdx, QFA_BN2_START_INDEX, sectionIdx));
+        gS1OStart_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfoFp8_.aicIdx, QFA_M_START_INDEX, sectionIdx));
+        s2OStart_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfoFp8_.aicIdx, QFA_S2_START_INDEX, sectionIdx));
+        bN2End_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfoFp8_.aicIdx, QFA_BN2_END_INDEX, sectionIdx));
+        gS1OEnd_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfoFp8_.aicIdx, QFA_M_END_INDEX, sectionIdx));
+        s2OEnd_ = faMetaDataGm_.GetValue(GetFAMetaDataIndex(constInfoFp8_.aicIdx, QFA_S2_END_INDEX, sectionIdx));
         coreFirstTmpOutWsPos_ = faMetaDataGm_.GetValue(
-            GetFAMetaDataIndex(constInfo_.aicIdx, QFA_FIRST_FD_DATA_WORKSPACE_IDX_INDEX, sectionIdx));
+            GetFAMetaDataIndex(constInfoFp8_.aicIdx, QFA_FIRST_FD_DATA_WORKSPACE_IDX_INDEX, sectionIdx));
     }
 
     __aicore__ inline void Process()
     {
-        if (constInfo_.aicIdx < constInfo_.coreNum) {
+        if (constInfoFp8_.aicIdx < constInfoFp8_.coreNum) {
             if ASCEND_IS_AIV {
                 vecFaBlock_.InitBuffers();
                 vecFaBlock_.AllocEventID();
@@ -717,7 +723,7 @@ public:
             CrossCoreBufferInit();
         }
         for (uint32_t sectionIdx = 0; sectionIdx < sectionNum_; sectionIdx++) {
-            if (constInfo_.aicIdx < constInfo_.coreNum) {
+            if (constInfoFp8_.aicIdx < constInfoFp8_.coreNum) {
                 FlashAttention(sectionIdx);
             }
             if constexpr (FLASH_DECODE) {
@@ -727,7 +733,7 @@ public:
             }
         }
 
-        if (constInfo_.aicIdx < constInfo_.coreNum) {
+        if (constInfoFp8_.aicIdx < constInfoFp8_.coreNum) {
             if ASCEND_IS_AIV {
                 vecFaBlock_.FreeEventID();
             } else {
