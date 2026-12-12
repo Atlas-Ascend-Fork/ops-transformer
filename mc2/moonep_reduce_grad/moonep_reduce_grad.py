@@ -73,24 +73,32 @@ def _acc_depth(rank_size):
 
 def _normalize_grad_views(context, local_grads, epn):
     """归一化 full-dW 组列表并推导 (groups, widths, dtype)。"""
-    local_grads, widths = normalize_group_list(context, local_grads, "reduce_grad")
+    if isinstance(local_grads, torch.Tensor):
+        local_grads = [local_grads]
     if len(local_grads) == 3:
         grad_names = ("local_gate_grad", "local_up_grad", "local_down_grad")
     else:
         grad_names = ("local_gate_up_grad", "local_down_grad")
+    local_grads, widths = normalize_group_list(
+        context, local_grads, "reduce_grad", names=grad_names
+    )
     grad_dtype = local_grads[0].dtype
     if grad_dtype not in (torch.float32, torch.bfloat16, torch.float16):
         raise TypeError(
             _moonep_error(
-                f"local_grads must be fp32/bf16/fp16 (16-bit halves the transfer, fp32 accumulation during merge preserves precision, write-back in original dtype), got {grad_dtype}",
-                "Cast the gradients to bf16/fp16 (or fp32) matching the Buffer's grad_dtype",
+                f"the {grad_names[0]} argument dtype {grad_dtype} is not "
+                f"supported; local_grads must be fp32/bf16/fp16 (16-bit halves "
+                f"the transfer, fp32 accumulation during merge preserves "
+                f"precision, write-back in original dtype)",
+                f"Cast {grad_names[0]} to bf16/fp16 (or fp32) matching the "
+                f"Buffer's grad_dtype",
             ),
         )
     frozen = getattr(context, "grad_dtype", None)
     if frozen is not None and frozen != grad_dtype:
         raise TypeError(
             _moonep_error(
-                f"local_grads dtype does not match the construction-time fixed value (fixed {frozen}, this call {grad_dtype})—the gradient receive region is reserved by the fixed dtype (fp32 is 2× bf16), so it cannot drift at runtime; please rebuild with grad_dtype=... or convert local_grads",
+                f"local_grads dtype should be {frozen}, but got {grad_dtype}",
                 "Create the Buffer with grad_dtype=... or convert local_grads",
             ),
         )
@@ -99,19 +107,14 @@ def _normalize_grad_views(context, local_grads, epn):
         if t.dtype != grad_dtype:
             raise TypeError(
                 _moonep_error(
-                    f"all tensors in local_grads must have the same dtype: "
-                    f"{grad_names[g]} is {t.dtype}, but earlier tensors are "
-                    f"{grad_dtype}",
+                    f"all tensors in local_grads should share one dtype: {grad_names[g]} is {t.dtype}, but earlier tensors are {grad_dtype}",
                     "Cast every gradient argument to one dtype (the Buffer grad_dtype)",
                 ),
             )
         if int(t.shape[0]) != 2 * int(epn):
             raise ValueError(
                 _moonep_error(
-                    f"the {grad_names[g]} argument must have 2 * "
-                    f"experts_per_rank = {2 * int(epn)} rows (one row per local "
-                    f"expert plus one per replicated expert), got shape "
-                    f"{tuple(t.shape)}",
+                    f"the {grad_names[g]} argument should have 2 * experts_per_rank = {2 * int(epn)} rows, but got shape {tuple(t.shape)}",
                     f"Reshape {grad_names[g]} to [2 * experts_per_rank, ...] "
                     "before calling reduce_grad()",
                 ),
@@ -500,7 +503,7 @@ def reduce_grad(
     if ws_entry is None:
         raise RuntimeError(
             _moonep_error(
-                "experts_to_copy must be the view returned by moonep_plan on the same context (plan-workspace direct-read binding) — produce the copy list via moonep_plan before entering reduce_grad",
+                "experts_to_copy should be the view returned by moonep_plan on the same context, but got a different tensor",
                 "Pass plan.experts_to_copy from moonep_plan on the same context",
             ),
         )

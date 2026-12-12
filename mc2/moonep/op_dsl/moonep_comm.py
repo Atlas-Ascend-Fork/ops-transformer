@@ -50,6 +50,7 @@ from moonep_layout import (
     MAX_R,
     PACK_TABLE_MAIN_OFF,
     PACK_TABLE_MAX_RANKS,
+    _URMA_PACK_WORDS,
     pack_table_mesh_off,
 )
 
@@ -114,8 +115,6 @@ URMA_FLAG_SOLO = 0x2D
 _URMA_BATCH_MARGIN = 64  # SQ 空闲槽低于该值时提前封批回收
 # 共享连接的 jetty 数上限：block i 独占 jetty i，越界会取到未分配队列而挂死。
 _URMA_MAX_BLOCKS = 64
-# 每 peer 的 SQE 不变字个数：word1、eid_l、eid_h、token_value、rmt_base。
-_URMA_PACK_WORDS = 5
 # 单笔 WQE（单 SGE）搬运上限；行宽超限时按该值行内切片，切片数再受下一常量约束。
 URMA_MAX_WRITE_BYTES = 1 << 28
 # 行内切片的编译期展开上限；超出时构造期直接报错，避免发射超限 WQE。
@@ -403,7 +402,11 @@ def make_urma_pack_table():
 
 @jit
 def load_urma_pack_table_ub(pack_table, ws_addr, rank_size, mesh):
-    """构造期打包表 GM→UB 一次装载（MTE2——主/mesh 平面同式）。"""
+    """构造期打包表 GM→UB 一次装载（MTE2——主/mesh 平面同式）。
+
+    每行 40B，rank_size 非 4 的倍数时总搬运量不是 32B 的整倍，
+    须用 pad_val=0 显式补齐；补齐字节落在行号 >= rank_size 的区域，消费方不读。
+    """
     ws_base = dtypes.uint64(ws_addr)
     if const_expr(mesh):
         off = int(pack_table_mesh_off(rank_size))
@@ -420,6 +423,7 @@ def load_urma_pack_table_ub(pack_table, ws_addr, rank_size, mesh):
     mem_copy(
         tile_slice(pack_table, (int(rank_size), _URMA_PACK_WORDS), (0, 0)),
         tile_slice(src, (int(rank_size), _URMA_PACK_WORDS), (0, 0)),
+        options=cbd.copy_options(pad_val=0),
     )
 
 

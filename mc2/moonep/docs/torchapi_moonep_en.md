@@ -139,61 +139,37 @@ Buffer(
 
 **Parameters**:
 
-| Parameter Name | Parameter Type | Required/Optional | Description | Data Type | Shape |
-|:-----------|:--------------|:-------------|:-----------|:-----------|:-------------|
-| `S` | `int` | Required | Number of tokens per rank; `S >= 1`. | `int` | - |
-| `H` | `int` | Required | Hidden size and expert FFN input dimension; `1 <= H <= 8192`. | `int` | - |
-| `Hp` | `int` | Required | Expert FFN intermediate dimension; `Hp >= 1`. Together with `H`, determines `W = H × Hp`, which must be a multiple of 512. | `int` | - |
-| `K` | `int` | Required | Top-k per token; `1 <= K <= 32` and `K <= E`. | `int` | - |
-| `E` | `int` | Required | Total number of experts in the EP group; `E <= 1024` and `E % num_ep_ranks == 0`. | `int` | - |
-| `num_ep_ranks` | `int` | Required | Number of EP ranks, in `[2, 128]`; must equal the `group` world size. | `int` | - |
-| `group` | `torch.distributed.ProcessGroup` | Required | Communication group shared by the MoonEP context and ElasticBuffer. | `ProcessGroup` | - |
-| `num_sms` | `Optional[int]` | Optional | Reserved; only `None` is supported, and other values raise an error. | `int` | - |
-| `token_padding` | `int` | Optional | Reserved and currently has no effect. Must be a positive integer; default `128`. | `int` | - |
-| `weight_dtype` | `Union[str, torch.dtype]` | Optional | Weight data type. Determines the weight dtype and whether FP8 scales are required; supports `bf16`, `fp16`, `e4m3fn` (corresponding to `FLOAT8_E4M3FN`), and `e5m2`. Default `bf16`. Weight scales are always `torch.float8_e8m0fnu`. | `str` or `torch.dtype` | - |
-| `grad_dtype` | `Union[str, torch.dtype]` | Optional | Gradient data type for the inputs and merged result of `reduce_grad`; supports `bf16`, `fp16`, and `fp32`. Default `bf16`. Input gradients must use this dtype. | `str` or `torch.dtype` | - |
-| `comm_alg` | `str` | Optional | Communication port strategy. Only `"auto"` / `"clos_only"` are supported, defaulting to `"auto"`. `"auto"` uses both the FullMesh and Clos ports (shared Clos main plane plus per-pair mesh second plane, dual-plane form); `"clos_only"` uses only the Clos port and never the FullMesh port. All EP ranks must use the same value. | `str` | - |
+| Parameter Name | Required/Optional | Description | Data Type | Shape |
+|:-----------|:-------------|:-----------|:-----------|:-------------|
+| `S` | Required | Number of tokens per rank; `S >= 1`. | `int` | - |
+| `H` | Required | Hidden size and expert FFN input dimension; `1 <= H <= 8192`. | `int` | - |
+| `Hp` | Required | Expert FFN intermediate dimension; `Hp >= 1`. Together with `H`, determines `W = H × Hp`, which must be a multiple of 512. | `int` | - |
+| `K` | Required | Top-k per token; `1 <= K <= 32` and `K <= E`. | `int` | - |
+| `E` | Required | Total number of experts in the EP group; `E <= 1024` and `E % num_ep_ranks == 0`. | `int` | - |
+| `num_ep_ranks` | Required | Number of EP ranks, in `[2, 128]`; must equal the `group` world size. | `int` | - |
+| `group` | Required | Communication group shared by the MoonEP context and ElasticBuffer. | `ProcessGroup` | - |
+| `num_sms` | Optional | Reserved; only `None` is supported, and other values raise an error. | `int` | - |
+| `token_padding` | Optional | Reserved and currently has no effect. Must be a positive integer; default `128`. | `int` | - |
+| `weight_dtype` | Optional | Weight data type. Determines the weight dtype and whether FP8 scales are required; supports `bf16`, `fp16`, `e4m3fn` (corresponding to `FLOAT8_E4M3FN`), and `e5m2`. Default `bf16`. Weight scales are always `torch.float8_e8m0fnu`. | `str` or `torch.dtype` | - |
+| `grad_dtype` | Optional | Gradient data type for the inputs and merged result of `reduce_grad`; supports `bf16`, `fp16`, and `fp32`. Default `bf16`. Input gradients must use this dtype. | `str` or `torch.dtype` | - |
+| `comm_alg` | Optional | Communication port strategy. Only `auto`/`clos_only` are supported; default `auto`. `auto` uses both FullMesh and Clos ports; `clos_only` uses only the Clos port. All EP ranks must use the same value. | `str` | - |
 
-**Return Values**: None. The `Buffer` instance is constructed. Construction registers the workspace and creates the URMA connection according to the `comm_alg` port strategy. The ElasticBuffer is created lazily on the first `dispatch` or `combine`.
+**Return Values**: None. The `Buffer` instance is constructed. Construction registers the workspace and creates the URMA connection according to `comm_alg`. The ElasticBuffer is created lazily on the first `dispatch` or `combine`.
 
 In the following interfaces, `Wg` is the flattened row width of the corresponding weight or gradient group, and `Sg` is the flattened row width of the corresponding mxfp8 scale group. For equal-width three-group layouts, `Wg=W`; the W13 gate_up group has width `2W`.
-
-**Query Properties**:
-
-`Buffer` provides the following read-only properties:
-
-| Property | Type | Description |
-|:----------|:------|:-------------|
-| `rank` | `int` | Current rank ID |
-| `rank_size` | `int` | Number of ranks in the EP communication domain |
-| `epn` | `int` | Number of experts per rank, `E / R` |
-| `H` | `int` | Hidden size |
-| `Hp` | `int` | Expert FFN intermediate dimension |
-| `weight_dtype` | `torch.dtype` | Weight dtype |
-| `grad_dtype` | `torch.dtype` | Gradient dtype |
-| `layout_groups` | `Optional[int]` | Weight group form |
-| `heap_required_bytes` | `int` | Theoretical workspace requirement in bytes |
-| `heap_bytes` | `int` | Actual workspace allocation in bytes |
-| `destroyed` | `bool` | Whether the instance has been destroyed |
-| `num_sms` | `Optional[int]` | Current value of the reserved parameter |
-| `token_padding` | `int` | Current value of the reserved parameter |
 
 ### dispatch
 
 **Description**: Performs forward token dispatch or backward gradient redistribution.
 
 - First forward: pass `topk_experts_sk` and `tokens_per_expert`; planning is performed internally.
-- Cached forward: pass `plan` and `route_weights_sk` to redispatch with the same routing; do not pass `topk_experts_sk`/`tokens_per_expert`.
-- Backward: pass the output gradient as `hidden_sh` and pass `plan=plan` to reuse the planning result. Do not pass `topk_experts_sk`, `tokens_per_expert`, or `route_weights_sk`.
-- For FP8 passthrough, pass `hidden_sh` as `(x_fp8, scales)`.
+- Backward: pass the MoE layer output gradient `grad_output_sh` (shape `(S, H)`) as `hidden_sh`, and pass `plan=plan` to reuse the planning result. Do not pass `topk_experts_sk`, `tokens_per_expert`, or `route_weights_sk`.
+- For FP8 passthrough, pass `hidden_sh` as the `(x_fp8, scales)` tuple; `hidden_sh` remains the same parameter rather than an extra parameter.
 
 | Mode | `topk_experts_sk` | `tokens_per_expert` | `plan` | `route_weights_sk` |
 |:-----|:------------------|:--------------------|:-------|:-------------------|
 | First forward | Required | Required | Not passed | Optional |
-| Cached forward | Forbidden | Forbidden | Required | Required |
 | Backward | Forbidden | Forbidden | Required | Forbidden |
-
-`plan` is mutually exclusive only with the re-planning inputs `topk_experts_sk`/`tokens_per_expert`; cached forward still requires `route_weights_sk`.
 
 **Formula**:
 
@@ -230,28 +206,28 @@ Buffer.dispatch(
 
 **Parameters**:
 
-| Parameter Name | Parameter Type | Required/Optional | Description | Data Type | Shape |
-|:-----------|:--------------|:-------------|:-----------|:-----------|:-------------|
-| `hidden_sh` | `Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]` | Required | Token data to dispatch or backward output gradients. Supports `bfloat16`/`float16`; for FP8 passthrough, pass `(x_fp8, scales)`, where `x_fp8` supports `e4m3fn`/`e5m2`. The tensor must be contiguous. | `bfloat16`/`float16`/`float8_e4m3fn`/`float8_e5m2` | `(S, H)`; for FP8, `(S, H)` and `(S, H1)` |
-| `route_weights_sk` | `Optional[torch.Tensor]` | Optional | Forward routing weights. Optional for first forward, required for cached forward, and forbidden for backward. | `float32` | `(S, K)` |
-| `topk_experts_sk` | `Optional[torch.Tensor]` | Optional | Forward top-k expert indices with values in `[0, E)`. Required for first forward; forbidden for cached forward and backward. | `int32` | `(S, K)` |
-| `tokens_per_expert` | `Optional[torch.Tensor]` | Optional | Forward per-expert token counts, consistent with the histogram of `topk_experts_sk`. Required for first forward; forbidden for cached forward and backward. | `int32` | `(E,)` |
-| `plan` | `Optional[MoonepPlan]` | Optional | Not passed for first forward; required for cached forward and backward. When set, only `topk_experts_sk`/`tokens_per_expert` are forbidden; cached forward still requires `route_weights_sk`. | `MoonepPlan` | - |
-| `do_cpu_sync` | `bool` | Optional | `True` (default) allocates exactly with `cap = S × K`; `False` allocates the worst-case capacity to avoid host synchronization. | `bool` | - |
+| Parameter Name | Required/Optional | Description | Data Type | Shape |
+|:-----------|:-------------|:-----------|:-----------|:-------------|
+| `hidden_sh` | Required | Forward token data or backward output gradient `grad_output_sh`.<br>Pass an `(S,H)` tensor in normal mode, or an `(x_fp8, scales)` tuple for FP8 passthrough. The tensor must be contiguous. | Normal: `bfloat16`/`float16`<br>FP8: `float8_e4m3fn`/`float8_e5m2` plus scales `float32`/`float8_e8m0fnu` | Normal: `(S,H)`<br>FP8: `((S,H),(S,H1))` |
+| `route_weights_sk` | Optional | Forward routing weights. Optional for first forward and forbidden for backward. | `float32` | `(S, K)` |
+| `topk_experts_sk` | Optional | Forward top-k expert indices with values in `[0, E)`. Required for first forward and forbidden for backward. | `int32` | `(S, K)` |
+| `tokens_per_expert` | Optional | Forward per-expert token counts, consistent with the histogram of `topk_experts_sk`. Required for first forward and forbidden for backward. | `int32` | `(E,)` |
+| `plan` | Optional | Not passed for first forward; required for backward. When set, `topk_experts_sk`/`tokens_per_expert` are forbidden. | `MoonepPlan` | - |
+| `do_cpu_sync` | Optional | `True` (default) allocates exactly with `cap = S × K`; `False` allocates the worst-case capacity to avoid host synchronization. | `bool` | - |
 
 **Return Values**:
 
-| Parameter Name | Parameter Type | Required/Optional | Description | Data Type | Shape |
-|:-----------|:--------------|:-------------|:-----------|:-----------|:-------------|
-| `hidden_nvsh` | `Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]` | Required | Forward receive area with the same dtype as the input. For FP8, returns `(hidden_nvsh, scales)`. | `bfloat16`/`float16`/`float8_e4m3fn`/`float8_e5m2` | `(cap, H)`; for FP8, `scales` is `(cap, H1)` |
-| `route_weights_nvs` | `Optional[torch.Tensor]` | Required | Forward receive-row routing weights. It is `None` when `route_weights_sk` is not passed. | `float32` | `(cap,)` |
-| `cu_seqlens` | `torch.Tensor` | Required | Segment offsets of the forward plan. Backward returns `plan.cu_seqlens`. | `int32` | `(2*epn,)` |
-| `plan` | `MoonepPlan` | Required | Newly created only for the first forward. Cached forward and backward return the input `plan` unchanged. | `MoonepPlan` | - |
-| `grad_expert_output_nvsh` | `Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]` | Required | Backward gradient receive area. For FP8, returns `(grad_expert_output_nvsh, scales)`. | `bfloat16`/`float16`/`float8_e4m3fn`/`float8_e5m2` | `(cap, H)` |
+| Parameter Name | Description | Data Type | Shape |
+|:-----------|:-----------|:-----------|:-------------|
+| `hidden_nvsh` | Forward receive area with the same dtype as the input. For FP8, returns `(hidden_nvsh, scales)`. | `bfloat16`/`float16`/`float8_e4m3fn`/`float8_e5m2` | `(cap, H)`<br>For FP8, `scales` is `(cap, H1)` |
+| `route_weights_nvs` | Forward receive-row routing weights. It is `None` when `route_weights_sk` is not passed. | `float32` | `(cap,)` |
+| `cu_seqlens` | Segment offsets of the forward plan. Backward returns `plan.cu_seqlens`. | `int32` | `(2*epn,)` |
+| `plan` | Newly created for the first forward. Backward returns the input `plan` unchanged. | `MoonepPlan` | - |
+| `grad_expert_output_nvsh` | Backward gradient receive area. For FP8, returns `(grad_expert_output_nvsh, scales)`. | `bfloat16`/`float16`/`float8_e4m3fn`/`float8_e5m2` | `(cap, H)` |
 
 **Planning result fields**:
 
-The `plan` returned by `dispatch` is the internal planning result `MoonepPlan`, with the following fields:
+The `plan` returned by `dispatch` is the internal planning result `MoonepPlan`, where `N = S × K`. Its fields are as follows:
 
 | Field | Type | Shape | Description |
 |:-------|:------|:-------|:-------------|
@@ -287,26 +263,25 @@ Buffer.prefetch_weight(
 
 All parameters are keyword arguments.
 
-| Parameter Name | Parameter Type | Required/Optional | Description | Data Type | Shape |
-|:-----------|:--------------|:-------------|:-----------|:-----------|:-------------|
-| `plan` | `MoonepPlan` | Required | Planning result returned by forward `dispatch`. Provides `experts_to_copy` to determine the target prefetch slots. | `MoonepPlan` | - |
-| `local_gate_weight` | `Optional[torch.Tensor]` | Optional | Three-group only. Gate home weight. | `bfloat16`/`float16`/`float8_e4m3fn`/`float8_e5m2` | `(epn, Wg)` or `(epn, Hp, H)` |
-| `local_up_weight` | `Optional[torch.Tensor]` | Optional | Three-group only. Up home weight. | `bfloat16`/`float16`/`float8_e4m3fn`/`float8_e5m2` | `(epn, Wg)` or `(epn, Hp, H)` |
-| `local_down_weight` | `Optional[torch.Tensor]` | Optional | Down home weight. Used by both the three-group and W13 forms. | `bfloat16`/`float16`/`float8_e4m3fn`/`float8_e5m2` | `(epn, Wg)` or `(epn, Hp, H)` |
-| `local_gate_up_weight` | `Optional[torch.Tensor]` | Optional | W13 only. W13-interleaved weight. Mutually exclusive with separate gate/up parameters. | `bfloat16`/`float16`/`float8_e4m3fn`/`float8_e5m2` | `(epn, 2W)` or an equivalent form |
-| `local_gate_scales` | `Optional[torch.Tensor]` | Optional | Gate mxfp8 scale. Used by the three-group form. | `float8_e8m0fnu` | `(epn, Sg)` or an equivalent form with at least 2 dimensions |
-| `local_up_scales` | `Optional[torch.Tensor]` | Optional | Up mxfp8 scale with the same shape rules as `local_gate_scales`. Used by the three-group form. | `float8_e8m0fnu` | `(epn, Sg)` or an equivalent form |
-| `local_down_scales` | `Optional[torch.Tensor]` | Optional | Down mxfp8 scale with the same shape rules as `local_gate_scales`. Used by both the three-group and W13 forms. | `float8_e8m0fnu` | `(epn, Sg)` or an equivalent form |
-| `local_gate_up_scales` | `Optional[torch.Tensor]` | Optional | W13-interleaved scale. Used only by the W13 form. | `float8_e8m0fnu` | `(epn, 2Sg)` or an equivalent form with at least 2 dimensions |
-| `async_finish` | `bool` | Optional | `False` (default) returns `(views, scales)` without an event; `True` returns `((views, scales), event)`. `False` does not guarantee host-side completion. | `bool` | - |
+| Parameter Name | Required/Optional | Description | Data Type | Shape |
+|:-----------|:-------------|:-----------|:-----------|:-------------|
+| `plan` | Required | Planning result returned by forward `dispatch`. Provides `experts_to_copy` to determine the target prefetch slots. | `MoonepPlan` | - |
+| `local_gate_weight` | Required for 3-group | Three-group only. Gate home weight. | `bfloat16`/`float16`/`float8_e4m3fn`/`float8_e5m2` | `(epn, Wg)` or `(epn, Hp, H)` |
+| `local_up_weight` | Required for 3-group | Three-group only. Up home weight. | `bfloat16`/`float16`/`float8_e4m3fn`/`float8_e5m2` | `(epn, Wg)` or `(epn, Hp, H)` |
+| `local_down_weight` | Required | Down home weight. Used by both the three-group and W13 forms. | `bfloat16`/`float16`/`float8_e4m3fn`/`float8_e5m2` | `(epn, Wg)` or `(epn, Hp, H)` |
+| `local_gate_up_weight` | Required for W13 | W13 only. W13-interleaved weight. | `bfloat16`/`float16`/`float8_e4m3fn`/`float8_e5m2` | `(epn, 2W)` or an equivalent form |
+| `local_gate_scales` | Required for FP8 3-group | Gate mxfp8 scale. Used by the three-group form. | `float8_e8m0fnu` | `(epn, Sg)` or an equivalent form with at least 2 dimensions |
+| `local_up_scales` | Required for FP8 3-group | Up mxfp8 scale with the same shape rules as `local_gate_scales`. Used by the three-group form. | `float8_e8m0fnu` | `(epn, Sg)` or an equivalent form |
+| `local_down_scales` | Required for FP8 | Down mxfp8 scale with the same shape rules as `local_gate_scales`. Used by both the three-group and W13 forms. | `float8_e8m0fnu` | `(epn, Sg)` or an equivalent form |
+| `local_gate_up_scales` | Required for FP8 W13 | W13-interleaved scale. Used only by the W13 form. | `float8_e8m0fnu` | `(epn, 2Sg)` or an equivalent form with at least 2 dimensions |
+| `async_finish` | Optional | Whether to finish asynchronously; default `False`. When enabled, the caller must establish dependencies before consuming outputs or reusing inputs. | `bool` | - |
 
 **Return Values**:
 
-| Parameter Name | Parameter Type | Required/Optional | Description | Data Type | Shape |
-|:-----------|:--------------|:-------------|:-----------|:-----------|:-------------|
-| `views` | `Tuple[torch.Tensor, ...]` | Required | Tuple of weight prefetch views: `(gate_pb, up_pb, down_pb)` for the three-group form, or `(gate_up_pb, down_pb)` for W13. The first `epn` rows are home rows and the last `epn` rows are replica rows. | `bfloat16`/`float16`/`float8_e4m3fn`/`float8_e5m2` | Each view is `(2*epn, corresponding weight row width)` |
-| `scales` | `Tuple[torch.Tensor, ...]` | Required | Tuple of scale prefetch views: `(gate_sb, up_sb, down_sb)` for the three-group form, or `(gate_up_sb, down_sb)` for W13. The row order follows the weight views; `()` when unquantized. | `float8_e8m0fnu` | Each view is `(2*epn, corresponding scale row width)` |
-| `event` | `Optional[torch.npu.Event]` | Optional | Returned only when `async_finish=True`. The returned `torch.npu.Event` records completion on the current stream; use `wait_event` or an equivalent dependency before cross-stream consumption or input reuse. | `torch.npu.Event` | - |
+| Parameter Name | Description | Data Type | Shape |
+|:-----------|:-----------|:-----------|:-------------|
+| `views` | Tuple of weight prefetch views: `(gate_pb, up_pb, down_pb)` for the three-group form, or `(gate_up_pb, down_pb)` for W13. The first `epn` rows are home rows and the last `epn` rows are replica rows. | `bfloat16`/`float16`/`float8_e4m3fn`/`float8_e5m2` | Each view is `(2*epn, corresponding weight row width)` |
+| `scales` | Tuple of scale prefetch views: `(gate_sb, up_sb, down_sb)` for the three-group form, or `(gate_up_sb, down_sb)` for W13. The row order follows the weight views; `()` when unquantized. | `float8_e8m0fnu` | Each view is `(2*epn, corresponding scale row width)` |
 
 ### combine
 
@@ -333,18 +308,18 @@ Buffer.combine(
 
 All parameters are keyword arguments.
 
-| Parameter Name | Parameter Type | Required/Optional | Description | Data Type | Shape |
-|:-----------|:--------------|:-------------|:-----------|:-----------|:-------------|
-| `plan` | `MoonepPlan` | Required | Planning result bound to the selected dispatch. Provides routing and segment information and must be the same object as that dispatch's plan. | `MoonepPlan` | - |
-| `hidden_nvsh` | `torch.Tensor` | Required | Expert output. Determines the data to gather; supports `bfloat16`/`float16`, and tail rows must be zero-padded to `cap`. The tensor must be contiguous. | `bfloat16`/`float16` | `(cap, H)` |
-| `route_weights_nvs` | `Optional[torch.Tensor]` | Optional | Receive-row weights returned by forward `dispatch`. Passing this parameter selects forward weighted reduction; do not pass it for backward. | `float32` | `(cap,)` |
+| Parameter Name | Required/Optional | Description | Data Type | Shape |
+|:-----------|:-------------|:-----------|:-----------|:-------------|
+| `plan` | Required | Planning result bound to the selected dispatch. Provides routing and segment information and must be the same object as that dispatch's plan. | `MoonepPlan` | - |
+| `hidden_nvsh` | Required | Expert output. Determines the data to gather; supports `bfloat16`/`float16`, and tail rows must be zero-padded to `cap`. The tensor must be contiguous. | `bfloat16`/`float16` | `(cap, H)` |
+| `route_weights_nvs` | Optional | Receive-row weights returned by forward `dispatch`. Passing this parameter selects forward weighted reduction; do not pass it for backward. | `float32` | `(cap,)` |
 
 **Return Values**:
 
-| Parameter Name | Parameter Type | Required/Optional | Description | Data Type | Shape |
-|:-----------|:--------------|:-------------|:-----------|:-----------|:-------------|
-| `output_sh` | `torch.Tensor` | Required | Forward token-major gathered result with the same dtype as the input. | `bfloat16`/`float16` | `(S, H)` |
-| `gathered_route_weights_sk` | `Optional[torch.Tensor]` | Required | Forward gathered weights. It is `None` in the backward pass or when `route_weights_nvs` is not passed. | `float32` | `(S, K)` |
+| Parameter Name | Description | Data Type | Shape |
+|:-----------|:-----------|:-----------|:-------------|
+| `output_sh` | Forward token-major gathered result with the same dtype as the input. | `bfloat16`/`float16` | `(S, H)` |
+| `gathered_route_weights_sk` | Forward gathered weights. It is `None` in the backward pass or when `route_weights_nvs` is not passed. | `float32` | `(S, K)` |
 
 ### reduce_grad
 
@@ -368,22 +343,21 @@ Buffer.reduce_grad(
 
 All parameters are keyword arguments.
 
-| Parameter Name | Parameter Type | Required/Optional | Description | Data Type | Shape |
-|:-----------|:--------------|:-------------|:-----------|:-----------|:-------------|
-| `plan` | `MoonepPlan` | Required | Planning result returned by `dispatch`. Provides `experts_to_copy` to determine replica-gradient merge targets. | `MoonepPlan` | - |
-| `local_gate_grad` | `Optional[torch.Tensor]` | Optional | Three-group only. Gate full-dW. The first `epn` rows are home seeds and the last `epn` rows are replica gradients. | `bfloat16`/`float16`/`float32` | `(2*epn, Wg)` or `(2*epn, Hp, H)` |
-| `local_up_grad` | `Optional[torch.Tensor]` | Optional | Three-group only. Up full-dW. Row order matches gate. | `bfloat16`/`float16`/`float32` | `(2*epn, Wg)` or `(2*epn, Hp, H)` |
-| `local_down_grad` | `Optional[torch.Tensor]` | Optional | Down full-dW. Used by both the three-group and W13 forms. | `bfloat16`/`float16`/`float32` | `(2*epn, Wg)` or `(2*epn, Hp, H)` |
-| `local_gate_up_grad` | `Optional[torch.Tensor]` | Optional | W13 only. W13-interleaved full-dW. Mutually exclusive with separate gate/up gradients. | `bfloat16`/`float16`/`float32` | `(2*epn, 2W)` |
-| `async_finish` | `bool` | Optional | `False` (default) returns home-gradient views without an event; `True` returns `(home_views, event)`. `False` does not guarantee host-side completion. | `bool` | - |
+| Parameter Name | Required/Optional | Description | Data Type | Shape |
+|:-----------|:-------------|:-----------|:-----------|:-------------|
+| `plan` | Required | Planning result returned by `dispatch`. Provides `experts_to_copy` to determine replica-gradient merge targets. | `MoonepPlan` | - |
+| `local_gate_grad` | Required for 3-group | Three-group only. Gate full-dW. The first `epn` rows are home seeds and the last `epn` rows are replica gradients. | `bfloat16`/`float16`/`float32` | `(2*epn, Wg)` or `(2*epn, Hp, H)` |
+| `local_up_grad` | Required for 3-group | Three-group only. Up full-dW. Row order matches gate. | `bfloat16`/`float16`/`float32` | `(2*epn, Wg)` or `(2*epn, Hp, H)` |
+| `local_down_grad` | Required | Down full-dW. Used by both the three-group and W13 forms. | `bfloat16`/`float16`/`float32` | `(2*epn, Wg)` or `(2*epn, Hp, H)` |
+| `local_gate_up_grad` | Required for W13 | W13 only. W13-interleaved full-dW. | `bfloat16`/`float16`/`float32` | `(2*epn, 2W)` |
+| `async_finish` | Optional | Whether to finish asynchronously; default `False`. When enabled, the caller must establish dependencies before consuming outputs or reusing inputs. | `bool` | - |
 
 **Return Values**:
 
-| Parameter Name | Parameter Type | Required/Optional | Description | Data Type | Shape |
-|:-----------|:--------------|:-------------|:-----------|:-----------|:-------------|
-| `gate_rb`/`up_rb`/`down_rb` | `Tuple[torch.Tensor, ...]` | Required | Three-group merged results. The returned views share storage with the corresponding inputs. | `bfloat16`/`float16`/`float32` | `(epn, Wg)` |
-| `gate_up_rb`/`down_rb` | `Tuple[torch.Tensor, ...]` | Required | W13 merged results. The returned views share storage with the corresponding inputs. | `bfloat16`/`float16`/`float32` | `gate_up_rb` is `(epn, 2W)`, `down_rb` is `(epn, Wg)` |
-| `event` | `Optional[torch.npu.Event]` | Optional | Returned only when `async_finish=True`. The returned `torch.npu.Event` records completion on the current stream; use `wait_event` or an equivalent dependency before cross-stream consumption or input reuse. | `torch.npu.Event` | - |
+| Parameter Name | Description | Data Type | Shape |
+|:-----------|:-----------|:-----------|:-------------|
+| `gate_rb`/`up_rb`/`down_rb` | Three-group merged results. The returned views share storage with the corresponding inputs. | `bfloat16`/`float16`/`float32` | `(epn, Wg)` |
+| `gate_up_rb`/`down_rb` | W13 merged results. The returned views share storage with the corresponding inputs. | `bfloat16`/`float16`/`float32` | `gate_up_rb` is `(epn, 2W)`, `down_rb` is `(epn, Wg)` |
 
 ### barrier
 
@@ -411,24 +385,12 @@ Buffer.destroy(*, release_group=False, release_eb=False) -> None
 
 **Parameters**:
 
-| Parameter Name | Parameter Type | Required/Optional | Description | Data Type | Shape |
-|:-----------|:--------------|:-------------|:-----------|:-----------|:-------------|
-| `release_group` | `bool` | Optional | Retained only for compatibility; default `False`. The communication group is still destroyed by the caller. | `bool` | - |
-| `release_eb` | `bool` | Optional | Whether to release the ElasticBuffer explicitly; default `False`. | `bool` | - |
+| Parameter Name | Required/Optional | Description | Data Type | Shape |
+|:-----------|:-------------|:-----------|:-----------|:-------------|
+| `release_group` | Optional | Retained only for compatibility; default `False`. The communication group is still destroyed by the caller. | `bool` | - |
+| `release_eb` | Optional | Whether to release the ElasticBuffer explicitly; default `False`. | `bool` | - |
 
 **Return Values**: None.
-
-## Return Values
-
-| API | Return values |
-|:-----|:---------------|
-| `Buffer` | None; constructs a `Buffer` instance. |
-| `dispatch` | Forward: `(hidden_nvsh, route_weights_nvs, cu_seqlens, plan)`; backward: `(grad_expert_output_nvsh, None, plan.cu_seqlens, plan)`. |
-| `prefetch_weight` | Without event: `(views, scales)`; with event: `((views, scales), event)`. |
-| `combine` | `(output_sh, gathered_route_weights_sk, None)`. |
-| `reduce_grad` | Three-group: `(gate_rb, up_rb, down_rb)`; W13: `(gate_up_rb, down_rb)`; with event: `((gate_rb, up_rb, down_rb), event)` or `((gate_up_rb, down_rb), event)`. |
-| `barrier` | None. |
-| `destroy` | None. |
 
 ## Constraints
 
@@ -440,7 +402,7 @@ Buffer.destroy(*, release_group=False, release_eb=False) -> None
   - `E % R == 0`; all ranks must use the same `S`. All other ranges are listed in the parameter table.
   - The two `R × E` int32 matrices `dem` and `order` used by the greedy balancing inside plan (resident in UB) must satisfy `2 × R × E × 4 <= 192 KiB` (that is, `R × E <= 24576`).
   - The weight row width `W = H × Hp` must be a multiple of 512; the `Wg` of `reduce_grad` must also be a multiple of 512.
-  - Weights and gradients support the three-group form or the W13-interleaved form, with total width at most `3W`. The two forms are mutually exclusive; W13 does not accept separate gate/up parameters.
+  - Weights and gradients support the three-group form or the W13-interleaved form, with total width at most `3W`.
   - The three-group form requires all gate/up/down inputs, while W13 requires gate_up/down. `prefetch_weight` scales must be supplied for the whole selected layout or omitted as a whole.
   - Weight, scale, and gradient inputs must be contiguous. All weight groups must use the same dtype; all gradient groups must use the same dtype as each other and the constructor `grad_dtype`.
   - `prefetch_weight` and `reduce_grad` share the group-count and row-width layout. Once fixed by the first prefetch or reduce call, later calls are prohibited from using an incompatible layout.
@@ -457,13 +419,15 @@ Buffer.destroy(*, release_group=False, release_eb=False) -> None
   - `prefetch_weight`/`combine`/`reduce_grad` must be called after `dispatch`; another dispatch in the same direction cannot be inserted between a dispatch and its combine.
   - The planning result can be reused across calls and between forward and backward passes. `combine` must consume the handle for the selected direction. If both forward and backward handles are pending and `route_weights_nvs` is omitted, the call fails because the direction is ambiguous.
 
-## Deterministic Computation
-
-MoonEP planning, dispatch, prefetch_weight, combine, and reduce_grad are deterministic. For fixed inputs, fixed routing, and a fixed communication domain, the outputs are bit-exact.
-
 ## Example
 
-The following example is a schematic flow showing the call order for communication setup, Buffer construction, forward, backward, and cleanup. Inputs, weights, and intermediate results must be provided by the model.
+The following example runs on two cards in a single node and demonstrates the complete MoonEP forward, backward, and cleanup flow.
+
+Save the code as `moonep_example.py`, and then run:
+
+```bash
+torchrun --nproc_per_node=2 moonep_example.py
+```
 
 ```python
 import os
@@ -473,64 +437,70 @@ import torch.distributed as dist
 import torch_npu
 from cann_ops_transformer.ops.mc2.moonep import Buffer
 
-# ==================== Communication domain initialization ====================
-local_rank = int(os.environ.get("LOCAL_RANK", 0))
-torch.npu.set_device(local_rank)
-dist.init_process_group(backend="hccl")
 
-group = dist.new_group(
-    ranks=list(range(dist.get_world_size())),
-    backend="hccl",
-    use_local_synchronization=True,
-)
+def main():
+    local_rank = int(os.environ["LOCAL_RANK"])
+    torch.npu.set_device(local_rank)
+    dist.init_process_group(backend="hccl")
+    rank = dist.get_rank()
+    world_size = dist.get_world_size()
+    assert world_size == 2
 
-# ==================== Buffer construction ====================
-S, H, Hp, K, E = 4096, 7168, 2048, 8, 64
-buf = Buffer(
-    S, H, Hp, K, E,
-    num_ep_ranks=dist.get_world_size(),
-    group=group,
-)
+    S, H, Hp, K, E = 1, 512, 1, 1, 2
+    W = H * Hp
+    epn = E // world_size
+    buf = Buffer(S, H, Hp, K, E, world_size, dist.group.WORLD)
 
-# ==================== Forward ====================
-hidden_nvsh, route_weights_nvs, cu_seqlens, plan = buf.dispatch(
-    hidden_sh,
-    route_weights_sk,
-    topk_experts_sk,
-    tokens_per_expert,
-)
+    hidden_sh = torch.full((S, H), float(rank + 1), dtype=torch.bfloat16, device="npu")
+    route_weights_sk = torch.ones((S, K), dtype=torch.float32, device="npu")
+    topk_experts_sk = torch.tensor([[1 - rank]], dtype=torch.int32, device="npu")
+    tokens_per_expert = torch.bincount(topk_experts_sk.flatten().cpu(), minlength=E).to(
+        dtype=torch.int32, device="npu"
+    )
 
-(gate_pb, up_pb, down_pb), _ = buf.prefetch_weight(
-    plan=plan,
-    local_gate_weight=w1,
-    local_up_weight=w3,
-    local_down_weight=w2,
-)
+    hidden_nvsh, route_weights_nvs, _, plan = buf.dispatch(
+        hidden_sh,
+        route_weights_sk,
+        topk_experts_sk,
+        tokens_per_expert,
+    )
 
-output_sh, gathered_route_weights_sk, _ = buf.combine(
-    plan=plan,
-    hidden_nvsh=expert_output_nvsh,
-    route_weights_nvs=route_weights_nvs,
-)
+    local_gate_weight = torch.ones((epn, W), dtype=torch.bfloat16, device="npu")
+    local_up_weight = torch.ones_like(local_gate_weight)
+    local_down_weight = torch.ones_like(local_gate_weight)
+    (gate_view, up_view, down_view), _ = buf.prefetch_weight(
+        plan=plan,
+        local_gate_weight=local_gate_weight,
+        local_up_weight=local_up_weight,
+        local_down_weight=local_down_weight,
+    )
 
-# ==================== Backward ====================
-grad_expert_output_nvsh, _, _, _ = buf.dispatch(
-    grad_output_sh,
-    plan=plan,
-)
-grad_hidden_sh, _, _ = buf.combine(
-    plan=plan,
-    hidden_nvsh=grad_hidden_nvsh,
-)
+    # Use the identity expert to keep the example focused on MoonEP calls.
+    expert_output_nvsh = hidden_nvsh.clone()
+    output_sh, _, _ = buf.combine(
+        plan=plan,
+        hidden_nvsh=expert_output_nvsh,
+        route_weights_nvs=route_weights_nvs,
+    )
 
-gate_rb, up_rb, down_rb = buf.reduce_grad(
-    plan=plan,
-    local_gate_grad=dw1,
-    local_up_grad=dw3,
-    local_down_grad=dw2,
-)
+    grad_expert_output_nvsh, _, _, _ = buf.dispatch(
+        torch.ones_like(output_sh),
+        plan=plan,
+    )
+    buf.combine(plan=plan, hidden_nvsh=grad_expert_output_nvsh)
+    buf.reduce_grad(
+        plan=plan,
+        local_gate_grad=torch.ones_like(gate_view),
+        local_up_grad=torch.ones_like(up_view),
+        local_down_grad=torch.ones_like(down_view),
+    )
 
-# ==================== Cleanup ====================
-buf.destroy()
-dist.destroy_process_group()
+    torch.npu.synchronize()
+    print(f"MoonEP 2-card example passed on rank {rank}", flush=True)
+    buf.destroy()
+    dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main()
 ```

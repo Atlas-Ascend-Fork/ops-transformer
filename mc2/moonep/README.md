@@ -90,7 +90,7 @@ $$G_{\mathrm{out}}[e,:] = \operatorname{Cast}_{dtype}\left(G_{\mathrm{home}}[e,:
 | `E` | 输入 | EP组专家总数 | `int` | - |
 | `num_ep_ranks` | 输入 | EP组rank数，须等于`group`的world size | `int` | - |
 | `group` | 输入 | MoonEP上下文与ElasticBuffer共用的通信组 | `torch.distributed.ProcessGroup` | - |
-| `num_sms` | 输入 | 预留参数，当前仅支持`None` | `Optional[int]` | - |
+| `num_sms` | 输入 | 预留参数，当前仅支持`None` | `int` | - |
 | `token_padding` | 输入 | 预留参数，当前不生效 | `int` | - |
 | `weight_dtype` | 输入 | 权重数据类型，支持`bf16`、`fp16`、`e4m3fn`、`e5m2` | `str`或`torch.dtype` | - |
 | `grad_dtype` | 输入 | 梯度数据类型，支持`bf16`、`fp16`、`fp32` | `str`或`torch.dtype` | - |
@@ -136,13 +136,18 @@ $$G_{\mathrm{out}}[e,:] = \operatorname{Cast}_{dtype}\left(G_{\mathrm{home}}[e,:
 - `comm_alg`仅支持`"auto"` / `"clos_only"`（默认`"auto"`），构造期绑定；同一EP通信域中的所有rank必须使用相同取值，同一实例的`dispatch`、`prefetch_weight`、`combine`、`reduce_grad`使用同一种端口策略。
 - `2 <= num_ep_ranks <= 128`，且等于通信组world size；`E <= 1024`、`E % R == 0`、各rank的`S`一致。
 - `S >= 1`、`Hp >= 1`、`1 <= K <= 32`且`K <= E`、`1 <= H <= 8192`；`W = H × Hp`须为512的倍数。
-- 权重/梯度支持3组形态或W13交织形态，总宽不超过`3W`；两种形态二选一，W13不接受gate/up独立参数。
+- 权重/梯度支持3组形态或W13交织形态，总宽不超过`3W`。
 - `prefetch_weight`的FP8权重必须传scales；权重scale类型固定为`float8_e8m0fnu`，首维为`epn`，尾部展平后行宽须为32字节倍数。
 - 规划结果可跨调用、跨前向/反向复用；同方向`dispatch → combine`之间不能再插入同方向dispatch。
 
 完整参数、返回值和调用示例见[API文档](docs/torchapi_moonep.md)。
 
 ## 快速开始
+以下示例可在单机 2 卡上运行。将代码保存为 `moonep_example.py`，然后执行：
+
+```bash
+torchrun --nproc_per_node=2 moonep_example.py
+```
 
 ```python
 import os
@@ -152,65 +157,73 @@ import torch.distributed as dist
 import torch_npu
 from cann_ops_transformer.ops.mc2.moonep import Buffer
 
-local_rank = int(os.environ.get("LOCAL_RANK", 0))
-torch.npu.set_device(local_rank)
-dist.init_process_group(backend="hccl")
 
-group = dist.new_group(
-    ranks=list(range(dist.get_world_size())),
-    backend="hccl",
-    use_local_synchronization=True,
-)
+def main():
+    local_rank = int(os.environ["LOCAL_RANK"])
+    torch.npu.set_device(local_rank)
+    dist.init_process_group(backend="hccl")
+    rank = dist.get_rank()
+    world_size = dist.get_world_size()
+    assert world_size == 2
 
-S, H, Hp, K, E = 4096, 7168, 2048, 8, 64
-buf = Buffer(
-    S, H, Hp, K, E,
-    num_ep_ranks=dist.get_world_size(),
-    group=group,
-)
+    S, H, Hp, K, E = 1, 512, 1, 1, 2
+    W = H * Hp
+    epn = E // world_size
+    buf = Buffer(S, H, Hp, K, E, world_size, dist.group.WORLD)
 
-# 前向：dispatch内部建plan
-hidden_nvsh, route_weights_nvs, cu_seqlens, plan = buf.dispatch(
-    hidden_sh,
-    route_weights_sk,
-    topk_experts_sk,
-    tokens_per_expert,
-)
+    hidden_sh = torch.full((S, H), float(rank + 1), dtype=torch.bfloat16, device="npu")
+    route_weights_sk = torch.ones((S, K), dtype=torch.float32, device="npu")
+    topk_experts_sk = torch.tensor([[1 - rank]], dtype=torch.int32, device="npu")
+    tokens_per_expert = torch.bincount(topk_experts_sk.flatten().cpu(), minlength=E).to(
+        dtype=torch.int32, device="npu"
+    )
 
-(gate_pb, up_pb, down_pb), _ = buf.prefetch_weight(
-    plan=plan,
-    local_gate_weight=w1,
-    local_up_weight=w3,
-    local_down_weight=w2,
-)
+    hidden_nvsh, route_weights_nvs, _, plan = buf.dispatch(
+        hidden_sh,
+        route_weights_sk,
+        topk_experts_sk,
+        tokens_per_expert,
+    )
 
-output_sh, gathered_route_weights_sk, _ = buf.combine(
-    plan=plan,
-    hidden_nvsh=expert_output_nvsh,
-    route_weights_nvs=route_weights_nvs,
-)
+    local_gate_weight = torch.ones((epn, W), dtype=torch.bfloat16, device="npu")
+    local_up_weight = torch.ones_like(local_gate_weight)
+    local_down_weight = torch.ones_like(local_gate_weight)
+    (gate_view, up_view, down_view), _ = buf.prefetch_weight(
+        plan=plan,
+        local_gate_weight=local_gate_weight,
+        local_up_weight=local_up_weight,
+        local_down_weight=local_down_weight,
+    )
 
-# 反向：复用前向plan
-grad_expert_output_nvsh, _, _, _ = buf.dispatch(
-    grad_output_sh,
-    plan=plan,
-)
-grad_hidden_sh, _, _ = buf.combine(
-    plan=plan,
-    hidden_nvsh=grad_hidden_nvsh,
-)
+    # Use the identity expert to keep the example focused on MoonEP calls.
+    expert_output_nvsh = hidden_nvsh.clone()
+    output_sh, _, _ = buf.combine(
+        plan=plan,
+        hidden_nvsh=expert_output_nvsh,
+        route_weights_nvs=route_weights_nvs,
+    )
 
-gate_rb, up_rb, down_rb = buf.reduce_grad(
-    plan=plan,
-    local_gate_grad=dw1,
-    local_up_grad=dw3,
-    local_down_grad=dw2,
-)
+    grad_expert_output_nvsh, _, _, _ = buf.dispatch(
+        torch.ones_like(output_sh),
+        plan=plan,
+    )
+    buf.combine(plan=plan, hidden_nvsh=grad_expert_output_nvsh)
+    buf.reduce_grad(
+        plan=plan,
+        local_gate_grad=torch.ones_like(gate_view),
+        local_up_grad=torch.ones_like(up_view),
+        local_down_grad=torch.ones_like(down_view),
+    )
 
-buf.destroy()
-dist.destroy_process_group()
+    torch.npu.synchronize()
+    print(f"MoonEP 2-card example passed on rank {rank}", flush=True)
+    buf.destroy()
+    dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main()
 ```
-
 ## 调用说明
 
 | 调用方式 | 样例代码 | 说明 |

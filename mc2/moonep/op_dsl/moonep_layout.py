@@ -34,13 +34,15 @@ from _moonep_errors import _moonep_error
 NOTIFY_STRIDE = 64  # per-sender 到达槽步长：64B = 1 条 cache line
 MAX_E = 1024
 MAX_R = 128
+# 每 peer 的 SQE 不变字个数：word1、eid_l、eid_h、token_value、rmt_base。
+_URMA_PACK_WORDS = 8
 HEAP_BASE = max(
     4096, MAX_R * NOTIFY_STRIDE
 )  # 到达槽区上界：MAX_R 个 sender 槽不得侵入堆区
 DEM_ALL_OFF = 0
 READY_OFF = MAX_R * MAX_E * 4
 BAR_FLAGS_OFF = READY_OFF + MAX_R * 4
-LAYOUT_TAIL_BYTES = 16384  # 尾部余量：承载全部固定 flag 区与打包表
+LAYOUT_TAIL_BYTES = 17408  # 尾部余量：承载全部固定 flag 区与打包表（128 rank 双表）
 PREFETCH_BLOCK_FLAGS_OFF = BAR_FLAGS_OFF + MAX_R * 4
 # epoch 双槽：本 rank 私有，消费侧读当前槽，block 0 预推进配偶槽。
 EPOCH_OFF = PREFETCH_BLOCK_FLAGS_OFF + 256
@@ -52,18 +54,18 @@ PLAN_REGION_END = PREFETCH_BLOCK_FLAGS_OFF + LAYOUT_TAIL_BYTES
 PACK_TABLE_MAIN_OFF = REDUCE_BLK_DONE_OFF + REDUCE_BLK_DONE_SLOTS * 4
 # 打包表行数上限：取尾部余量可容纳值与 MAX_R 的较小者，保证表不越界。
 PACK_TABLE_MAX_RANKS = min(
-    (PLAN_REGION_END - PACK_TABLE_MAIN_OFF) // (5 * 8 * 2), MAX_R
+    (PLAN_REGION_END - PACK_TABLE_MAIN_OFF) // (_URMA_PACK_WORDS * 8 * 2), MAX_R
 )
 
 
 def pack_table_mesh_off(rank_size) -> int:
     """mesh 平面打包表基址（主平面表之后；偏移随 rank_size——全 rank"""
-    return PACK_TABLE_MAIN_OFF + int(rank_size) * 5 * 8
+    return PACK_TABLE_MAIN_OFF + int(rank_size) * _URMA_PACK_WORDS * 8
 
 
 def pack_table_region_end(rank_size) -> int:
     """两表合计上界（须 ≤ LAYOUT_TAIL_BYTES——超限由调用方守卫回退）。"""
-    return pack_table_mesh_off(rank_size) + int(rank_size) * 5 * 8
+    return pack_table_mesh_off(rank_size) + int(rank_size) * _URMA_PACK_WORDS * 8
 
 
 # 末区（打包表）不得越过 PLAN_REGION_END，否则会与后续区域写叠。

@@ -90,7 +90,7 @@ The `Buffer` constructor defines the input size, communication domain, and weigh
 | `E` | Input | Total number of experts in the EP group | `int` | - |
 | `num_ep_ranks` | Input | Number of EP ranks; must equal the `group` world size | `int` | - |
 | `group` | Input | Communication group shared by the MoonEP context and ElasticBuffer | `torch.distributed.ProcessGroup` | - |
-| `num_sms` | Input | Reserved; currently only `None` is supported | `Optional[int]` | - |
+| `num_sms` | Input | Reserved; currently only `None` is supported | `int` | - |
 | `token_padding` | Input | Reserved and currently has no effect | `int` | - |
 | `weight_dtype` | Input | Weight data type: `bf16`, `fp16`, `e4m3fn`, or `e5m2` | `str` or `torch.dtype` | - |
 | `grad_dtype` | Input | Gradient data type: `bf16`, `fp16`, or `fp32` | `str` or `torch.dtype` | - |
@@ -136,13 +136,18 @@ The `Buffer` constructor defines the input size, communication domain, and weigh
 - `comm_alg` only supports `"auto"` / `"clos_only"` (default `"auto"`) and is bound at construction. All ranks in the same EP communication group must use the same value, and the same instance's `dispatch`, `prefetch_weight`, `combine`, and `reduce_grad` use one port strategy.
 - `2 <= num_ep_ranks <= 128`, and it must equal the communication group world size; `E <= 1024`, `E % R == 0`, and all ranks must use the same `S`.
 - `S >= 1`, `Hp >= 1`, `1 <= K <= 32`, `K <= E`, and `1 <= H <= 8192`; `W = H × Hp` must be a multiple of 512.
-- Weights and gradients support the three-group form or the W13-interleaved form, with total width at most `3W`. The two forms are mutually exclusive; W13 does not accept separate gate/up parameters.
+- Weights and gradients support the three-group form or the W13-interleaved form, with total width at most `3W`.
 - `prefetch_weight` FP8 weights must be accompanied by scales. Weight scale dtype is `float8_e8m0fnu`; the first dimension is `epn`, and the flattened row width must be a multiple of 32 bytes.
 - The planning result can be reused across calls and between forward and backward passes. Another dispatch in the same direction cannot be inserted between a dispatch and its combine.
 
 For complete parameters, return values, and examples, see the [API reference](docs/torchapi_moonep_en.md).
 
 ## Quick Start
+The following example runs on two cards in a single node. Save the code as `moonep_example.py`, and then run:
+
+```bash
+torchrun --nproc_per_node=2 moonep_example.py
+```
 
 ```python
 import os
@@ -152,65 +157,73 @@ import torch.distributed as dist
 import torch_npu
 from cann_ops_transformer.ops.mc2.moonep import Buffer
 
-local_rank = int(os.environ.get("LOCAL_RANK", 0))
-torch.npu.set_device(local_rank)
-dist.init_process_group(backend="hccl")
 
-group = dist.new_group(
-    ranks=list(range(dist.get_world_size())),
-    backend="hccl",
-    use_local_synchronization=True,
-)
+def main():
+    local_rank = int(os.environ["LOCAL_RANK"])
+    torch.npu.set_device(local_rank)
+    dist.init_process_group(backend="hccl")
+    rank = dist.get_rank()
+    world_size = dist.get_world_size()
+    assert world_size == 2
 
-S, H, Hp, K, E = 4096, 7168, 2048, 8, 64
-buf = Buffer(
-    S, H, Hp, K, E,
-    num_ep_ranks=dist.get_world_size(),
-    group=group,
-)
+    S, H, Hp, K, E = 1, 512, 1, 1, 2
+    W = H * Hp
+    epn = E // world_size
+    buf = Buffer(S, H, Hp, K, E, world_size, dist.group.WORLD)
 
-# Forward: dispatch builds the plan internally.
-hidden_nvsh, route_weights_nvs, cu_seqlens, plan = buf.dispatch(
-    hidden_sh,
-    route_weights_sk,
-    topk_experts_sk,
-    tokens_per_expert,
-)
+    hidden_sh = torch.full((S, H), float(rank + 1), dtype=torch.bfloat16, device="npu")
+    route_weights_sk = torch.ones((S, K), dtype=torch.float32, device="npu")
+    topk_experts_sk = torch.tensor([[1 - rank]], dtype=torch.int32, device="npu")
+    tokens_per_expert = torch.bincount(topk_experts_sk.flatten().cpu(), minlength=E).to(
+        dtype=torch.int32, device="npu"
+    )
 
-(gate_pb, up_pb, down_pb), _ = buf.prefetch_weight(
-    plan=plan,
-    local_gate_weight=w1,
-    local_up_weight=w3,
-    local_down_weight=w2,
-)
+    hidden_nvsh, route_weights_nvs, _, plan = buf.dispatch(
+        hidden_sh,
+        route_weights_sk,
+        topk_experts_sk,
+        tokens_per_expert,
+    )
 
-output_sh, gathered_route_weights_sk, _ = buf.combine(
-    plan=plan,
-    hidden_nvsh=expert_output_nvsh,
-    route_weights_nvs=route_weights_nvs,
-)
+    local_gate_weight = torch.ones((epn, W), dtype=torch.bfloat16, device="npu")
+    local_up_weight = torch.ones_like(local_gate_weight)
+    local_down_weight = torch.ones_like(local_gate_weight)
+    (gate_view, up_view, down_view), _ = buf.prefetch_weight(
+        plan=plan,
+        local_gate_weight=local_gate_weight,
+        local_up_weight=local_up_weight,
+        local_down_weight=local_down_weight,
+    )
 
-# Backward: reuse the forward plan.
-grad_expert_output_nvsh, _, _, _ = buf.dispatch(
-    grad_output_sh,
-    plan=plan,
-)
-grad_hidden_sh, _, _ = buf.combine(
-    plan=plan,
-    hidden_nvsh=grad_hidden_nvsh,
-)
+    # Use the identity expert to keep the example focused on MoonEP calls.
+    expert_output_nvsh = hidden_nvsh.clone()
+    output_sh, _, _ = buf.combine(
+        plan=plan,
+        hidden_nvsh=expert_output_nvsh,
+        route_weights_nvs=route_weights_nvs,
+    )
 
-gate_rb, up_rb, down_rb = buf.reduce_grad(
-    plan=plan,
-    local_gate_grad=dw1,
-    local_up_grad=dw3,
-    local_down_grad=dw2,
-)
+    grad_expert_output_nvsh, _, _, _ = buf.dispatch(
+        torch.ones_like(output_sh),
+        plan=plan,
+    )
+    buf.combine(plan=plan, hidden_nvsh=grad_expert_output_nvsh)
+    buf.reduce_grad(
+        plan=plan,
+        local_gate_grad=torch.ones_like(gate_view),
+        local_up_grad=torch.ones_like(up_view),
+        local_down_grad=torch.ones_like(down_view),
+    )
 
-buf.destroy()
-dist.destroy_process_group()
+    torch.npu.synchronize()
+    print(f"MoonEP 2-card example passed on rank {rank}", flush=True)
+    buf.destroy()
+    dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main()
 ```
-
 ## Calling Instructions
 
 | Calling Method | Example | Description |

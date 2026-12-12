@@ -277,9 +277,7 @@ def _freeze_layout(context, widths, scale_widths, *, what):
     elif context.layout_groups != len(widths):
         raise RuntimeError(
             _moonep_error(
-                f"the number of weight tensors you pass changed from "
-                f"{context.layout_groups} to {len(widths)}; the input layout "
-                "must stay the same for the life of the Buffer",
+                f"the number of weight tensors should be {context.layout_groups}, but got {len(widths)}",
                 "Pass the same set of weight arguments (same count) on every "
                 "call; re-create the Buffer if the model structure changes",
             ),
@@ -289,9 +287,7 @@ def _freeze_layout(context, widths, scale_widths, *, what):
     elif tuple(int(w) for w in widths) != context.layout_widths:
         raise RuntimeError(
             _moonep_error(
-                f"the row widths of the tensors you pass changed from "
-                f"{context.layout_widths} to {tuple(widths)}; the input shapes "
-                "must stay the same for the life of the Buffer",
+                f"the row widths of the weight tensors should be {context.layout_widths}, but got {tuple(widths)}",
                 "Pass tensors with the same shapes on every call, or "
                 "re-create the Buffer",
             ),
@@ -302,9 +298,7 @@ def _freeze_layout(context, widths, scale_widths, *, what):
     elif scale_widths != context.layout_scale_widths:
         raise RuntimeError(
             _moonep_error(
-                f"the scale row widths you pass changed from "
-                f"{context.layout_scale_widths} to {scale_widths}; the input "
-                "shapes must stay the same for the life of the Buffer",
+                f"the scale row widths should be {context.layout_scale_widths}, but got {scale_widths}",
                 "Pass local_*_scales with the same shapes on every call, or "
                 "re-create the Buffer",
             ),
@@ -411,7 +405,7 @@ def _normalize_groups(local_weights, epn, context=None):
     if epn <= 0:
         raise ValueError(
             _moonep_error(
-                f"experts_per_rank must be positive, got {epn}",
+                f"experts_per_rank should be positive, but got {epn}",
                 "Pass experts_per_rank = E // R for the current Buffer",
             ),
         )
@@ -444,8 +438,7 @@ def _normalize_groups(local_weights, epn, context=None):
         if not isinstance(weight, torch.Tensor):
             raise TypeError(
                 _moonep_error(
-                    f"the {weight_names[g]} argument must be a torch.Tensor, "
-                    f"got {type(weight).__name__}",
+                    f"the {weight_names[g]} argument should be a torch.Tensor, but got {type(weight).__name__}",
                     "Pass each weight projection as a tensor shaped "
                     "[experts_per_rank, ...]",
                 ),
@@ -453,9 +446,7 @@ def _normalize_groups(local_weights, epn, context=None):
         if weight.dim() < 2 or int(weight.shape[0]) != int(epn):
             raise ValueError(
                 _moonep_error(
-                    f"the {weight_names[g]} argument must have at least 2 dimensions "
-                    f"with shape[0] == experts_per_rank ({epn}), got shape "
-                    f"{tuple(weight.shape)}",
+                    f"the {weight_names[g]} argument should have at least 2 dimensions with shape[0] == experts_per_rank ({epn}), but got shape {tuple(weight.shape)}",
                     f"Reshape {weight_names[g]} to "
                     "[experts_per_rank, ...] (flatten the remaining dimensions)",
                 ),
@@ -473,11 +464,20 @@ def _normalize_groups(local_weights, epn, context=None):
         elif weight.dtype != dtype:
             raise TypeError(
                 _moonep_error(
-                    f"all weight arguments must share one dtype: "
-                    f"{weight_names[g]} is {weight.dtype}, but earlier "
-                    f"arguments are {dtype}",
+                    f"all weight arguments should share one dtype: {weight_names[g]} is {weight.dtype}, but earlier arguments are {dtype}",
                     "Cast local_gate_weight/local_up_weight/local_down_weight "
                     "(or local_gate_up_weight/local_down_weight) to one dtype",
+                ),
+            )
+        if weight.dtype not in _WEIGHT_DTYPES:
+            raise TypeError(
+                _moonep_error(
+                    f"the {weight_names[g]} argument dtype {weight.dtype} is "
+                    f"not supported; weight dtype supports only bf16 / fp16 / "
+                    f"float8_e4m3fn / float8_e5m2 (dtype is final, uint8 not "
+                    f"supported)",
+                    f"Cast {weight_names[g]} to bf16/fp16, or to "
+                    f"float8_e4m3fn/e5m2 for mxfp8 weights",
                 ),
             )
         w = int(weight.numel() // int(epn))
@@ -487,13 +487,6 @@ def _normalize_groups(local_weights, epn, context=None):
         else:
             flats.append(weight.reshape(int(epn), w))
         sizes.append(w)
-    if dtype not in _WEIGHT_DTYPES:
-        raise TypeError(
-            _moonep_error(
-                f"weight dtype supports only bf16 / fp16 / float8_e4m3fn / float8_e5m2 (dtype is final, uint8 not supported), got {dtype}",
-                "Cast the weights to bf16/fp16, or to float8_e4m3fn/e5m2 for mxfp8 weights",
-            ),
-        )
     if context is not None:
         frozen = getattr(context, "weight_dtype", None)
         if frozen is None:
@@ -501,7 +494,7 @@ def _normalize_groups(local_weights, epn, context=None):
         elif frozen != dtype:
             raise TypeError(
                 _moonep_error(
-                    f"weight dtype does not match the frozen value (construction/first call {frozen}, this time {dtype}) — dtype goes into the compile key and views and must not drift at runtime; please rebuild or convert the weights with a consistent dtype",
+                    f"{weight_names[0]} dtype mismatch: expected {frozen}, got {dtype}",
                     "Create the Buffer with the intended weight dtype, or convert the weights to it",
                 ),
             )
@@ -514,7 +507,7 @@ def _normalize_scales(local_scales, epn, num_weight_groups, weight_dtype):
         if _is_fp8_weight(weight_dtype):
             raise ValueError(
                 _moonep_error(
-                    "mxfp8 contract: fp8 weights (e4m3fn/e5m2) => must pass local_scales (ue8m0 block scale pushed along with the weights; bf16/fp16 shapes pass no scale)",
+                    "fp8 weights (e4m3fn/e5m2) should be paired with local_scales (ue8m0 block scale), but got none",
                     "Pass local_scales (one float8_e8m0fnu tensor per weight group, same order as the weights)",
                 ),
             )
@@ -522,16 +515,14 @@ def _normalize_scales(local_scales, epn, num_weight_groups, weight_dtype):
     if not _is_fp8_weight(weight_dtype):
         raise ValueError(
             _moonep_error(
-                f"mxfp8 contract: local_scales supports only fp8 weights (e4m3fn/e5m2), bf16/fp16 weights cannot pass them, got weight dtype {weight_dtype}",
+                f"local_scales should be used with fp8 weights (e4m3fn/e5m2), but got weight dtype {weight_dtype}",
                 "Remove local_scales for bf16/fp16 weights, or use fp8 weights with mxfp8 scales",
             ),
         )
     if isinstance(local_scales, torch.Tensor):
         raise TypeError(
             _moonep_error(
-                f"local_scales must be a list/tuple with one float8_e8m0fnu "
-                f"tensor per weight argument ({num_weight_groups} in total), "
-                f"not a single tensor",
+                f"local_scales should be a list/tuple of {num_weight_groups} float8_e8m0fnu tensors, but got a single tensor",
                 "Pass scales in the same order and count as the weight arguments",
             ),
         )
@@ -539,8 +530,7 @@ def _normalize_scales(local_scales, epn, num_weight_groups, weight_dtype):
     if len(local_scales) != num_weight_groups:
         raise ValueError(
             _moonep_error(
-                f"local_scales must contain one tensor per weight argument "
-                f"({num_weight_groups}), got {len(local_scales)}",
+                f"local_scales should contain one tensor per weight argument ({num_weight_groups}), but got {len(local_scales)}",
                 "Pass one scale tensor per weight argument, in the same order",
             ),
         )
@@ -553,9 +543,7 @@ def _normalize_scales(local_scales, epn, num_weight_groups, weight_dtype):
         if sc.dim() < 2 or int(sc.shape[0]) != int(epn):
             raise ValueError(
                 _moonep_error(
-                    f"the {scale_names[g]} argument must have at least 2 dimensions "
-                    f"with shape[0] == experts_per_rank ({epn}), got shape "
-                    f"{tuple(sc.shape)}",
+                    f"the {scale_names[g]} argument should have at least 2 dimensions with shape[0] == experts_per_rank ({epn}), but got shape {tuple(sc.shape)}",
                     f"Reshape {scale_names[g]} to [experts_per_rank, ...]",
                 ),
             )
@@ -582,8 +570,7 @@ def _normalize_scales(local_scales, epn, num_weight_groups, weight_dtype):
             )
             raise ValueError(
                 _moonep_error(
-                    f"the {scale_names[g]} argument has row width {s}, which must "
-                    f"be positive and a multiple of {SCALE_ALIGN_BYTES} bytes",
+                    f"the {scale_names[g]} argument row width should be a positive multiple of {SCALE_ALIGN_BYTES} bytes, but got {s}",
                     f"Pad the row width of {scale_names[g]} to {padded}",
                 ),
             )
@@ -615,7 +602,7 @@ def _require_npu(tensors, name):
             label = names[g] if g < len(names) else f"{name}[{g}]"
             raise ValueError(
                 _moonep_error(
-                    f"the {label} argument must be on the NPU, got {t.device}",
+                    f"the {label} argument should be on the NPU, but got {t.device}",
                     f"Move {label} to the NPU with .npu()",
                 ),
             )
@@ -632,7 +619,7 @@ def _validate_etc(context, experts_to_copy, epn):
     if experts_to_copy.dtype != torch.int32:
         raise TypeError(
             _moonep_error(
-                f"experts_to_copy must be int32, got {experts_to_copy.dtype}",
+                f"experts_to_copy should be int32, but got {experts_to_copy.dtype}",
                 "Pass plan.experts_to_copy unchanged; do not cast the plan tensors",
             ),
         )

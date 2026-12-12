@@ -185,7 +185,7 @@ def _validate_group(group, num_ep_ranks):
     if not isinstance(group, torch.distributed.ProcessGroup):
         raise TypeError(
             _moonep_error(
-                f"group must be a torch.distributed.ProcessGroup, got {type(group).__name__}",
+                f"group should be a torch.distributed.ProcessGroup, but got {type(group).__name__}",
                 "Create the EP process group with torch.distributed.new_group(...) and pass it to Buffer",
             ),
         )
@@ -204,14 +204,14 @@ def _validate_group(group, num_ep_ranks):
     ):
         raise ValueError(
             _moonep_error(
-                f"num_ep_ranks must be an integer in 2–{MAX_R}, got {num_ep_ranks!r}",
+                f"num_ep_ranks should be an integer in 2–{MAX_R}, but got {num_ep_ranks!r}",
                 "Pass num_ep_ranks as an integer in [2, MAX_R]",
             ),
         )
     if num_ep_ranks != rank_size:
         raise ValueError(
             _moonep_error(
-                f"num_ep_ranks={num_ep_ranks} does not match group world size={rank_size}",
+                f"num_ep_ranks should be {rank_size}, but got {num_ep_ranks}",
                 "Pass num_ep_ranks equal to the group world size, or pass the matching ProcessGroup",
             ),
         )
@@ -223,30 +223,29 @@ def _validate_shape(S, H, Hp, K, E, rank_size):
     if S < 1:
         raise ValueError(
             _moonep_error(
-                f"S must be >= 1, got {S}",
+                f"S should be >= 1, but got {S}",
                 "Pass S >= 1: the number of tokens processed per rank",
             ),
         )
     if not 1 <= K <= MAX_K:
         raise ValueError(
             _moonep_error(
-                f"K must be in [1, {MAX_K}] (the moe_ep operator topK limit), got {K}",
+                f"K should be in [1, {MAX_K}] (the moe_ep operator topK limit), but got {K}",
                 "Pass K in [1, MAX_K]; K must not exceed the moe_ep topK limit",
             ),
         )
     if not 1 <= E <= MAX_E:
         raise ValueError(
             _moonep_error(
-                f"E must be in [1, {MAX_E}] (MoonEP uses a 2E virtual expert space), got {E}",
+                f"E should be in [1, {MAX_E}] (MoonEP uses a 2E virtual expert space), but got {E}",
                 "Pass E in [1, MAX_E] (MoonEP uses a 2E virtual expert space)",
             ),
         )
     if E % rank_size != 0:
         raise ValueError(
             _moonep_error(
-                f"E={E} must be divisible by the number of ranks "
-                f"({rank_size}) so that every rank owns the same number of "
-                "experts",
+                f"E should be divisible by the number of ranks ({rank_size}), "
+                f"but got E={E}",
                 "Choose E as a multiple of the group world size so that E // R experts are assigned per rank",
             ),
         )
@@ -260,14 +259,14 @@ def _validate_shape(S, H, Hp, K, E, rank_size):
     if not 1 <= H <= MAX_H:
         raise ValueError(
             _moonep_error(
-                f"H must be in [1, {MAX_H}] (the moe_ep operator H_MAX), got {H}",
+                f"H should be in [1, {MAX_H}] (the moe_ep operator H_MAX), but got {H}",
                 "Pass H in [1, MAX_H] (the moe_ep H_MAX limit)",
             ),
         )
     if Hp < 1:
         raise ValueError(
             _moonep_error(
-                f"Hp must be >= 1, got {Hp}",
+                f"Hp should be >= 1, but got {Hp}",
                 "Pass Hp >= 1: the expert FFN intermediate size",
             ),
         )
@@ -346,6 +345,12 @@ class Buffer:
         comm_alg: str = "auto",
     ) -> None:
         """构造（集体调用）。"""
+        for var, name in zip(
+            (S, H, Hp, K, E, num_ep_ranks), ("S", "H", "Hp", "K", "E", "num_ep_ranks")
+        ):
+            if not isinstance(var, int) or isinstance(var, bool):
+                raise TypeError(f"{name} should be an integer, but got a {type(var)}.")
+
         rank_size = _validate_group(group, num_ep_ranks)
         if num_sms is not None:
             raise NotImplementedError(
@@ -361,7 +366,7 @@ class Buffer:
         ):
             raise ValueError(
                 _moonep_error(
-                    f"token_padding must be a positive integer, got {token_padding!r}",
+                    f"token_padding should be a positive integer, but got {token_padding!r}",
                     "Leave token_padding at its default (128); it is reserved and currently has no effect",
                 ),
             )
@@ -510,14 +515,14 @@ class Buffer:
         if tokens_per_expert.shape[0] != self._E:
             raise ValueError(
                 _moonep_error(
-                    f"tokens_per_expert.shape[0]={tokens_per_expert.shape[0]} != construction-time E={self._E}",
+                    f"the first dimension of tokens_per_expert should be E={self._E}, but got {tokens_per_expert.shape[0]}",
                     "Pass tokens_per_expert of length E (the bincount of routed experts for this rank)",
                 ),
             )
         if tuple(topk_experts_sk.shape) != (self._S, self._K):
             raise ValueError(
                 _moonep_error(
-                    f"topk_experts_sk.shape={tuple(topk_experts_sk.shape)} != construction-time (S, K)=({self._S}, {self._K})",
+                    f"the shape of topk_experts_sk should be (S, K)=({self._S}, {self._K}), but got {tuple(topk_experts_sk.shape)}",
                     "Pass topk_experts_sk of shape (S, K) matching the Buffer construction",
                 ),
             )
@@ -546,8 +551,8 @@ class Buffer:
             ):
                 raise TypeError(
                     _moonep_error(
-                        "hidden_sh must be a Tensor or an (x_fp8, scales) tuple",
-                        "Pass either a bf16/fp16 tensor, or an (x_fp8, scales) tuple of tensors",
+                        "hidden_sh must be a Tensor or a (float8_e4m3fn/float8_e5m2, scales) tuple",
+                        "Pass hidden_sh as either a bf16/fp16 tensor, or a (float8_e4m3fn/float8_e5m2, scales) tuple of tensors",
                     ),
                 )
             hidden_tensor, hidden_scales = hidden_sh
@@ -557,7 +562,7 @@ class Buffer:
             ):
                 raise TypeError(
                     _moonep_error(
-                        f"the first element of the hidden_sh tuple must be float8_e4m3fn/float8_e5m2,got {hidden_tensor.dtype}",
+                        f"the first element of hidden_sh should be float8_e4m3fn/float8_e5m2, but got {hidden_tensor.dtype}",
                         "Cast the hidden states to float8_e4m3fn/e5m2, or pass a plain bf16/fp16 tensor",
                     ),
                 )
@@ -568,36 +573,36 @@ class Buffer:
             ):
                 raise TypeError(
                     _moonep_error(
-                        f"hidden_sh scales must be float32/float8_e8m0/uint8,got {hidden_scales.dtype}",
+                        f"the scales element of hidden_sh should be float32/float8_e8m0fnu/uint8, but got {hidden_scales.dtype}",
                         "Pass the FP8 block scales as float32, float8_e8m0fnu or uint8",
                     ),
                 )
             if not hidden_tensor.is_contiguous():
                 raise ValueError(
                     _moonep_error(
-                        "hidden_sh x_fp8 must be a contiguous tensor",
-                        "Call .contiguous() on x_fp8 before dispatch()",
+                        "the first element of hidden_sh must be a contiguous tensor",
+                        "Call .contiguous() on the first element of hidden_sh before dispatch()",
                     ),
                 )
             if not hidden_scales.is_contiguous():
                 raise ValueError(
                     _moonep_error(
-                        "hidden_sh scales must be a contiguous tensor",
-                        "Call .contiguous() on the scales tensor before dispatch()",
+                        "the scales element of hidden_sh must be a contiguous tensor",
+                        "Call .contiguous() on the scales element of hidden_sh before dispatch()",
                     ),
                 )
             if tuple(hidden_tensor.shape) != (self._S, self._H):
                 raise ValueError(
                     _moonep_error(
-                        f"hidden_sh x_fp8.shape={tuple(hidden_tensor.shape)} must be (S, H)=({self._S}, {self._H})",
-                        "Reshape x_fp8 to (S, H), or construct Buffer with the matching S and H",
+                        f"the first element of hidden_sh should have shape (S, H)=({self._S}, {self._H}), but got {tuple(hidden_tensor.shape)}",
+                        "Reshape the first element of hidden_sh to (S, H), or construct Buffer with the matching S and H",
                     ),
                 )
             expected_h1 = _fp8_scale_width(self._H, hidden_scales.dtype)
             if tuple(hidden_scales.shape) != (self._S, expected_h1):
                 raise ValueError(
                     _moonep_error(
-                        f"hidden_sh scales.shape={tuple(hidden_scales.shape)} must be (S, H1)=({self._S}, {expected_h1})",
+                        f"the scales element of hidden_sh should have shape (S, H1)=({self._S}, {expected_h1}), but got {tuple(hidden_scales.shape)}",
                         "Pass one block scale per 32 hidden elements (padded for the scale dtype), shaped (S, H1)",
                     ),
                 )
@@ -605,8 +610,8 @@ class Buffer:
             if hidden_sh.dtype not in (torch.bfloat16, torch.float16):
                 raise TypeError(
                     _moonep_error(
-                        f"hidden_sh dtype must be bfloat16/float16, or an FP8 tuple,got {hidden_sh.dtype}",
-                        "Cast hidden_sh to bfloat16/float16, or pass an (x_fp8, scales) tuple",
+                        f"hidden_sh dtype should be bfloat16/float16, or a (float8_e4m3fn/float8_e5m2, scales) tuple, but got {hidden_sh.dtype}",
+                        "Cast hidden_sh to bfloat16/float16, or pass a (float8_e4m3fn/float8_e5m2, scales) tuple",
                     ),
                 )
             if not hidden_sh.is_contiguous():
@@ -619,7 +624,7 @@ class Buffer:
             if tuple(hidden_sh.shape) != (self._S, self._H):
                 raise ValueError(
                     _moonep_error(
-                        f"hidden_sh.shape={tuple(hidden_sh.shape)} must be (S, H)=({self._S}, {self._H})",
+                        f"the shape of hidden_sh should be (S, H)=({self._S}, {self._H}), but got {tuple(hidden_sh.shape)}",
                         "Reshape hidden_sh to (S, H), or construct Buffer with the matching S and H",
                     ),
                 )
@@ -634,7 +639,7 @@ class Buffer:
             if not isinstance(plan, MoonepPlan):
                 raise TypeError(
                     _moonep_error(
-                        f"plan must be a MoonepPlan, got {type(plan).__name__}",
+                        f"plan should be a MoonepPlan, but got {type(plan).__name__}",
                         "Pass the MoonepPlan object returned by dispatch()",
                     ),
                 )
@@ -646,23 +651,31 @@ class Buffer:
                 forward=route_weights_sk is not None,
             )
         if topk_experts_sk is None or tokens_per_expert is None:
+            missing = [
+                name
+                for name, value in (
+                    ("topk_experts_sk", topk_experts_sk),
+                    ("tokens_per_expert", tokens_per_expert),
+                )
+                if value is None
+            ]
             raise ValueError(
                 _moonep_error(
-                    "forward dispatch requires topk_experts_sk and tokens_per_expert",
+                    f"forward dispatch requires topk_experts_sk and tokens_per_expert; missing: {', '.join(missing)}",
                     "Pass topk_experts_sk and tokens_per_expert for the forward dispatch",
                 ),
             )
         if tokens_per_expert.shape[0] != self._E:
             raise ValueError(
                 _moonep_error(
-                    f"tokens_per_expert.shape[0]={tokens_per_expert.shape[0]} != construction-time E={self._E}",
+                    f"the first dimension of tokens_per_expert should be E={self._E}, but got {tokens_per_expert.shape[0]}",
                     "Pass tokens_per_expert of length E (the bincount of routed experts for this rank)",
                 ),
             )
         if tuple(topk_experts_sk.shape) != (self._S, self._K):
             raise ValueError(
                 _moonep_error(
-                    f"topk_experts_sk.shape={tuple(topk_experts_sk.shape)} != construction-time (S, K)=({self._S}, {self._K})",
+                    f"the shape of topk_experts_sk should be (S, K)=({self._S}, {self._K}), but got {tuple(topk_experts_sk.shape)}",
                     "Pass topk_experts_sk of shape (S, K) matching the Buffer construction",
                 ),
             )
@@ -672,7 +685,7 @@ class Buffer:
         ):
             raise ValueError(
                 _moonep_error(
-                    f"route_weights_sk.shape={tuple(route_weights_sk.shape)} != construction-time (S, K)=({self._S}, {self._K})",
+                    f"the shape of route_weights_sk should be (S, K)=({self._S}, {self._K}), but got {tuple(route_weights_sk.shape)}",
                     "Pass route_weights_sk of shape (S, K)",
                 ),
             )
@@ -682,14 +695,21 @@ class Buffer:
         )
 
     def _dispatch_and_return(self, x, plan, do_cpu_sync, topk_weights, forward):
+        if topk_weights is not None:
+            if not isinstance(topk_weights, torch.Tensor):
+                raise TypeError(
+                    f"topk_weights should be a torch.Tensor, but got {type(topk_weights)}"
+                )
+            if topk_weights.dtype != torch.float32:
+                raise TypeError(
+                    f"topk_weights should be a torch.float32 tensor, but got {topk_weights.dtype}"
+                )
         expected_epn = self._E // self._rank_size
         etc_shape = tuple(plan.experts_to_copy.shape)
         if etc_shape != (self._rank_size, expected_epn):
             raise ValueError(
                 _moonep_error(
-                    f"the plan you passed does not match this Buffer: its "
-                    f"routing table has shape {etc_shape}, expected "
-                    f"({self._rank_size}, {expected_epn})",
+                    f"the routing table of the plan you passed should be ({self._rank_size}, {expected_epn}), but got {etc_shape}",
                     "Pass the plan returned by dispatch() on this Buffer; do "
                     "not reuse a plan from a Buffer with a different E or EP "
                     "group size",
@@ -698,9 +718,7 @@ class Buffer:
         if plan.cu_seqlens.numel() != 2 * expected_epn:
             raise ValueError(
                 _moonep_error(
-                    f"the plan you passed was built for a different expert layout "
-                    f"(expected {2 * expected_epn} row offsets, got "
-                    f"{plan.cu_seqlens.numel()})",
+                    f"the plan you passed should have {2 * expected_epn} row offsets, but got {plan.cu_seqlens.numel()}",
                     "Pass the plan returned by dispatch() on this Buffer; do "
                     "not reuse a plan from a Buffer with a different E or EP "
                     "group size",
@@ -709,10 +727,7 @@ class Buffer:
         if tuple(plan.vtopk.shape) != (self._S, self._K):
             raise ValueError(
                 _moonep_error(
-                    f"the plan you passed does not match this Buffer: its "
-                    f"virtual expert ids have shape "
-                    f"{tuple(plan.vtopk.shape)}, expected (S, K) = "
-                    f"({self._S}, {self._K})",
+                    f"the virtual expert ids of the plan you passed should have shape (S, K)=({self._S}, {self._K}), but got {tuple(plan.vtopk.shape)}",
                     "Pass the plan returned by dispatch() on this Buffer; do "
                     "not reuse a plan from a Buffer with a different S or K",
                 ),
@@ -755,7 +770,7 @@ class Buffer:
         if hidden_sh.dtype not in (torch.bfloat16, torch.float16):
             raise TypeError(
                 _moonep_error(
-                    f"hidden_sh dtype must be bfloat16/float16, got {hidden_sh.dtype}",
+                    f"hidden_sh dtype should be bfloat16/float16, but got {hidden_sh.dtype}",
                     "Cast hidden_sh to bfloat16/float16 before re-dispatching",
                 ),
             )
@@ -769,14 +784,14 @@ class Buffer:
         if tuple(hidden_sh.shape) != (self._S, self._H):
             raise ValueError(
                 _moonep_error(
-                    f"hidden_sh.shape={tuple(hidden_sh.shape)} must be (S, H)=({self._S}, {self._H})",
+                    f"the shape of hidden_sh should be (S, H)=({self._S}, {self._H}), but got {tuple(hidden_sh.shape)}",
                     "Reshape hidden_sh to (S, H), or construct Buffer with the matching S and H",
                 ),
             )
         if not isinstance(plan, MoonepPlan):
             raise TypeError(
                 _moonep_error(
-                    f"plan must be a MoonepPlan, got {type(plan).__name__}",
+                    f"plan should be a MoonepPlan, but got {type(plan).__name__}",
                     "Pass the MoonepPlan object returned by dispatch()",
                 ),
             )
@@ -786,7 +801,7 @@ class Buffer:
         ):
             raise ValueError(
                 _moonep_error(
-                    f"route_weights_sk.shape={tuple(route_weights_sk.shape)} != construction-time (S, K)=({self._S}, {self._K})",
+                    f"the shape of route_weights_sk should be (S, K)=({self._S}, {self._K}), but got {tuple(route_weights_sk.shape)}",
                     "Pass route_weights_sk of shape (S, K)",
                 ),
             )
@@ -815,25 +830,33 @@ class Buffer:
         async_finish: bool = False,
     ):
         """将本家权重推送到各 rank 的 prefetch 槽位。"""
+        if not isinstance(async_finish, bool):
+            raise TypeError(
+                f"async_finish should be a bool, but got a {type(async_finish)} with value {async_finish}."
+            )
+
         ctx = self._require_alive()
         if not isinstance(plan, MoonepPlan):
             raise TypeError(
                 _moonep_error(
-                    f"prefetch_weight requires a MoonepPlan, got {type(plan).__name__}",
+                    f"plan should be a MoonepPlan, but got {type(plan).__name__}",
                     "Pass the MoonepPlan object returned by dispatch()",
                 ),
             )
         if local_gate_up_weight is None:
-            if any(
-                x is None
-                for x in (local_gate_weight, local_up_weight, local_down_weight)
-            ):
+            weight_args = (
+                ("local_gate_weight", local_gate_weight),
+                ("local_up_weight", local_up_weight),
+                ("local_down_weight", local_down_weight),
+            )
+            missing = [name for name, value in weight_args if value is None]
+            if missing:
                 raise ValueError(
                     _moonep_error(
-                        "prefetch_weight() requires local_gate_weight, "
-                        "local_up_weight and local_down_weight when "
-                        "local_gate_up_weight is not given; one of them is "
-                        "missing",
+                        f"prefetch_weight() requires local_gate_weight, "
+                        f"local_up_weight and local_down_weight when "
+                        f"local_gate_up_weight is not given; missing: "
+                        f"{', '.join(missing)}",
                         "Pass all three separate weights, or pass "
                         "local_gate_up_weight together with local_down_weight",
                     ),
@@ -924,14 +947,14 @@ class Buffer:
         if not isinstance(plan, MoonepPlan):
             raise TypeError(
                 _moonep_error(
-                    f"combine requires a MoonepPlan, got {type(plan).__name__}",
+                    f"plan should be a MoonepPlan, but got {type(plan).__name__}",
                     "Pass the MoonepPlan used for the matching dispatch()",
                 ),
             )
         if not isinstance(hidden_nvsh, torch.Tensor):
             raise TypeError(
                 _moonep_error(
-                    f"hidden_nvsh must be a torch.Tensor, got {type(hidden_nvsh).__name__}",
+                    f"hidden_nvsh should be a torch.Tensor, but got {type(hidden_nvsh).__name__}",
                     "Pass the expert-output tensor returned by the corresponding dispatch()",
                 ),
             )
@@ -940,21 +963,21 @@ class Buffer:
         ):
             raise TypeError(
                 _moonep_error(
-                    f"route_weights_nvs must be a torch.Tensor or None, got {type(route_weights_nvs).__name__}",
+                    f"route_weights_nvs should be a torch.Tensor or None, but got {type(route_weights_nvs).__name__}",
                     "Pass the float32 routing weights returned by the forward dispatch(), or None",
                 ),
             )
         if hidden_nvsh.dim() != 2 or hidden_nvsh.shape[1] != self._H:
             raise ValueError(
                 _moonep_error(
-                    f"hidden_nvsh.shape={tuple(hidden_nvsh.shape)} must be [cap, H={self._H}]",
+                    f"hidden_nvsh.shape should be [cap, H={self._H}], but got {tuple(hidden_nvsh.shape)}",
                     "Pass a 2-D tensor of shape [num_recv_rows, H]",
                 ),
             )
         if hidden_nvsh.dtype not in (torch.bfloat16, torch.float16):
             raise TypeError(
                 _moonep_error(
-                    f"hidden_nvsh dtype must be bfloat16/float16, got {hidden_nvsh.dtype}",
+                    f"hidden_nvsh dtype should be bfloat16/float16, but got {hidden_nvsh.dtype}",
                     "Cast hidden_nvsh to bfloat16/float16 before combine()",
                 ),
             )
@@ -973,14 +996,14 @@ class Buffer:
             ):
                 raise ValueError(
                     _moonep_error(
-                        "route_weights_nvs must be a contiguous 1D float32 tensor whose row count equals the recv row count of the corresponding dispatch",
+                        "route_weights_nvs must be a contiguous 1D float32 tensor",
                         "Pass a contiguous 1-D float32 routing-weight vector",
                     ),
                 )
             if route_weights_nvs.numel() != hidden_nvsh.shape[0]:
                 raise ValueError(
                     _moonep_error(
-                        f"route_weights_nvs.numel()={route_weights_nvs.numel()} != hidden_nvsh.shape[0]={hidden_nvsh.shape[0]}",
+                        f"route_weights_nvs.numel() should be {hidden_nvsh.shape[0]}, but got {route_weights_nvs.numel()}",
                         "Pass exactly one routing weight per expert-output row",
                     ),
                 )
@@ -1047,14 +1070,14 @@ class Buffer:
         if not isinstance(plan, MoonepPlan):
             raise TypeError(
                 _moonep_error(
-                    f"combine requires a MoonepPlan, got {type(plan).__name__}",
+                    f"plan should be a MoonepPlan, but got {type(plan).__name__}",
                     "Pass the MoonepPlan used for the matching dispatch()",
                 ),
             )
         if not isinstance(hidden_nvsh, torch.Tensor):
             raise TypeError(
                 _moonep_error(
-                    f"hidden_nvsh must be a torch.Tensor, got {type(hidden_nvsh).__name__}",
+                    f"hidden_nvsh should be a torch.Tensor, but got {type(hidden_nvsh).__name__}",
                     "Pass the expert-output tensor returned by the corresponding dispatch()",
                 ),
             )
@@ -1063,21 +1086,21 @@ class Buffer:
         ):
             raise TypeError(
                 _moonep_error(
-                    f"route_weights_nvs must be a torch.Tensor or None, got {type(route_weights_nvs).__name__}",
+                    f"route_weights_nvs should be a torch.Tensor or None, but got {type(route_weights_nvs).__name__}",
                     "Pass the float32 routing weights returned by the forward dispatch(), or None",
                 ),
             )
         if hidden_nvsh.dim() != 2 or hidden_nvsh.shape[1] != self._H:
             raise ValueError(
                 _moonep_error(
-                    f"hidden_nvsh.shape={tuple(hidden_nvsh.shape)} must be [cap, H={self._H}]",
+                    f"hidden_nvsh.shape should be [cap, H={self._H}], but got {tuple(hidden_nvsh.shape)}",
                     "Pass a 2-D tensor of shape [num_recv_rows, H]",
                 ),
             )
         if hidden_nvsh.dtype not in (torch.bfloat16, torch.float16):
             raise TypeError(
                 _moonep_error(
-                    f"hidden_nvsh dtype must be bfloat16/float16, got {hidden_nvsh.dtype}",
+                    f"hidden_nvsh dtype should be bfloat16/float16, but got {hidden_nvsh.dtype}",
                     "Cast hidden_nvsh to bfloat16/float16 before combine()",
                 ),
             )
@@ -1096,14 +1119,14 @@ class Buffer:
             ):
                 raise ValueError(
                     _moonep_error(
-                        "route_weights_nvs must be a contiguous 1D float32 tensor whose row count equals the recv row count of the corresponding dispatch",
+                        "route_weights_nvs must be a contiguous 1D float32 tensor",
                         "Pass a contiguous 1-D float32 routing-weight vector",
                     ),
                 )
             if route_weights_nvs.numel() != hidden_nvsh.shape[0]:
                 raise ValueError(
                     _moonep_error(
-                        f"route_weights_nvs.numel()={route_weights_nvs.numel()} != hidden_nvsh.shape[0]={hidden_nvsh.shape[0]}",
+                        f"route_weights_nvs.numel() should be {hidden_nvsh.shape[0]}, but got {route_weights_nvs.numel()}",
                         "Pass exactly one routing weight per expert-output row",
                     ),
                 )
@@ -1123,23 +1146,32 @@ class Buffer:
         async_finish: bool = False,
     ):
         """将副本梯度归并回本家。"""
+        if not isinstance(async_finish, bool):
+            raise TypeError(
+                f"async_finish should be a bool, but got a {type(async_finish)} with value {async_finish}."
+            )
+
         ctx = self._require_alive()
         if not isinstance(plan, MoonepPlan):
             raise TypeError(
                 _moonep_error(
-                    f"reduce_grad requires a MoonepPlan, got {type(plan).__name__}",
+                    f"plan should be a MoonepPlan, but got {type(plan).__name__}",
                     "Pass the MoonepPlan used for the matching forward dispatch()",
                 ),
             )
         if local_gate_up_grad is None:
-            if any(
-                x is None for x in (local_gate_grad, local_up_grad, local_down_grad)
-            ):
+            grad_args = (
+                ("local_gate_grad", local_gate_grad),
+                ("local_up_grad", local_up_grad),
+                ("local_down_grad", local_down_grad),
+            )
+            missing = [name for name, value in grad_args if value is None]
+            if missing:
                 raise ValueError(
                     _moonep_error(
-                        "reduce_grad() requires local_gate_grad, local_up_grad "
-                        "and local_down_grad when local_gate_up_grad is not "
-                        "given; one of them is missing",
+                        f"reduce_grad() requires local_gate_grad, local_up_grad "
+                        f"and local_down_grad when local_gate_up_grad is not "
+                        f"given; missing: {', '.join(missing)}",
                         "Pass all three separate gradients, or pass "
                         "local_gate_up_grad together with local_down_grad",
                     ),

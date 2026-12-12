@@ -22,11 +22,11 @@ CommError) are preserved, so existing ``except`` clauses keep working.
 from __future__ import annotations
 
 
-def _moonep_error(problem: str, fix: str) -> str:
+def _moonep_error(problem: str, fix: str = "") -> str:
     problem = str(problem).strip()
     if not problem.endswith("."):
         problem += "."
     fix = str(fix).strip()
     if not fix.endswith("."):
         fix += "."
-    return f"{problem} How to fix: {fix}"
+    return f"{problem}"

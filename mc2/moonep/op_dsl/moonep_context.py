@@ -168,8 +168,27 @@ def finish_op(context, async_finish=False, stream=None):
     return event
 
 
-def normalize_group_list(context, tensors, op_name, *, min_groups=2, max_groups=3):
-    """将 Tensor、list 或 tuple 归一化为列表，并检查组数、形状和布局元数据。"""
+def _grad_arg_label(g, names):
+    """形状校验报错用的参数标签：有参数名时同时给出名称与列表下标。"""
+    if names is not None and g < len(names):
+        return f"{names[g]} tensor"
+    return f"tensor at local_grads[{g}]"
+
+
+def normalize_group_list(
+    context,
+    tensors,
+    op_name,
+    *,
+    min_groups=2,
+    max_groups=3,
+    names=None,
+):
+    """将 Tensor、list 或 tuple 归一化为列表，并检查组数、形状和布局元数据。
+
+    ``names`` 给出各组对应的参数名（如 ``("local_gate_grad", "local_up_grad",
+    "local_down_grad")``）；提供后形状报错会同时指明具体是哪个参数。
+    """
     if isinstance(tensors, torch.Tensor):
         tensors = [tensors]
     if not tensors:
@@ -184,7 +203,7 @@ def normalize_group_list(context, tensors, op_name, *, min_groups=2, max_groups=
     if not (min_groups <= len(tensors) <= max_groups):
         raise ValueError(
             _moonep_error(
-                f"local_grads must contain 2 or 3 tensors, got {len(tensors)}",
+                f"local_grads should contain 2 or 3 tensors, but got {len(tensors)}",
                 "Pass (local_gate_grad, local_up_grad, local_down_grad) or "
                 "(local_gate_up_grad, local_down_grad)",
             ),
@@ -194,9 +213,7 @@ def normalize_group_list(context, tensors, op_name, *, min_groups=2, max_groups=
     elif context.layout_groups != len(tensors):
         raise RuntimeError(
             _moonep_error(
-                f"the number of tensors in local_grads changed from "
-                f"{context.layout_groups} to {len(tensors)}; the input layout "
-                "must stay the same for the life of the Buffer",
+                f"the number of tensors in local_grads should be {context.layout_groups}, but got {len(tensors)}",
                 "Pass the same set of gradient arguments on every call, or "
                 "re-create the Buffer",
             ),
@@ -206,7 +223,7 @@ def normalize_group_list(context, tensors, op_name, *, min_groups=2, max_groups=
         if t.dim() < 2 or t.shape[0] == 0:
             raise ValueError(
                 _moonep_error(
-                    f"the tensor at local_grads[{g}] must have at least 2 "
+                    f"the {_grad_arg_label(g, names)} must have at least 2 "
                     f"dimensions with a non-empty first dimension, got shape "
                     f"{tuple(t.shape)}",
                     "Pass each gradient tensor as [rows, ...] where rows = "
@@ -217,8 +234,7 @@ def normalize_group_list(context, tensors, op_name, *, min_groups=2, max_groups=
         if w <= 0:
             raise ValueError(
                 _moonep_error(
-                    f"the tensor at local_grads[{g}] has no positive row width "
-                    f"(elements per row = {w}, shape {tuple(t.shape)})",
+                    f"the {_grad_arg_label(g, names)} should have a positive row width, but got {w}",
                     "Make sure every tensor in local_grads is non-empty, e.g. "
                     "[2 * experts_per_rank, H, Hp]",
                 ),
@@ -230,9 +246,7 @@ def normalize_group_list(context, tensors, op_name, *, min_groups=2, max_groups=
     elif widths != context.layout_widths:
         raise RuntimeError(
             _moonep_error(
-                f"the shapes of the tensors in local_grads changed from "
-                f"{context.layout_widths} to {widths}; the input shapes must "
-                "stay the same for the life of the Buffer",
+                f"the shapes of the tensors in local_grads should be {context.layout_widths}, but got {widths}",
                 "Pass gradients with the same shapes on every call, or "
                 "re-create the Buffer",
             ),
@@ -621,7 +635,7 @@ def _barrier_blocks(world_size):
     if count < 1:
         raise ValueError(
             _moonep_error(
-                f"the EP group size must be >= 1; got {world_size}",
+                f"the EP group size should be >= 1, but got {world_size}",
                 "Create the EP group with at least one rank",
             ),
         )
