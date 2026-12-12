@@ -82,6 +82,27 @@ TEST_F(MhcPostBackwardTilingTest, case_normal_typical_t4k_n4_d2560_fp16)
     TestMhcPostBackwardTND("case_normal_typical_t4k_n4_d2560_fp16", 4096, 4, 2560, ge::DT_FLOAT16, kSocVersion950);
 }
 
+// ======================== 大shape int64 回归（issue #9524） ===========================
+// B*S = 3*2^31 exceeds 2^32: must not wrap when computed in int64.
+// Beyond the merge-batch upper bound, so the general (high-level) path is expected.
+TEST_F(MhcPostBackwardTilingTest, case_large_shape_b2p31_s3_n4_d5120_bf16)
+{
+    TestMhcPostBackwardBSND("case_large_shape_b2p31_s3_n4_d5120_bf16", 1LL << 31, 3, 4, 5120, ge::DT_BF16,
+                            kSocVersion950, ErrorType::NONE);
+}
+
+TEST_F(MhcPostBackwardTilingTest, case_large_shape_t_2p32_add_100_n4_d5120_bf16)
+{
+    TestMhcPostBackwardTND("case_large_shape_t_2p32_add_100_n4_d5120_bf16", (1LL << 32) + 100, 4, 5120, ge::DT_BF16,
+                           kSocVersion950, ErrorType::NONE);
+}
+
+TEST_F(MhcPostBackwardTilingTest, case_error_bs_product_exceeds_int64)
+{
+    auto context = BuildTilingContextBSND(1LL << 40, 1LL << 30, 4, 5120, ge::DT_BF16, kSocVersion950);
+    ExecuteTestCase(context, ge::GRAPH_FAILED, 0, "", {0});
+}
+
 // ======================== 异常用例 ===========================
 // ======================== 空指针/空tensor ===========================
 TEST_F(MhcPostBackwardTilingTest, case_error_wrong_shape_grad_output_null_desc)
