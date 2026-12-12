@@ -752,10 +752,16 @@ __aicore__ inline void MoeDistributeCombineV2Layered<TemplateMC2TypeV2LayeredFun
         }
     }
     PipeBarrier<PIPE_ALL>();
-    rdmaFlagLocal(0) = RDMA_TOKEN_END_FLAG + magicValue_;
+    // Each core proposes its next slot as END. Keep the first unused slot, even for a full batch.
+    // Later slots beyond maxLocalBs_ can overlap the next server's ARRIVED flags.
+    static_assert((MAX_LOCAL_BS + 1U) * B64_PER_BLOCK <= SUM_WINDOW_FLAG, "Missing space for the END flag");
     tokenOffset = coreNumPerServer * processTokenNum + coreIdx_ % coreNumPerServer;
-    DataCopy(shareFlagGlobal_[(serverId + 1) * SUM_WINDOW_FLAG + tokenOffset * B64_PER_BLOCK], rdmaFlagLocal,
-             B64_PER_BLOCK);
+    if (tokenOffset <= maxLocalBs_) {
+        rdmaFlagLocal(0) = RDMA_TOKEN_END_FLAG + magicValue_;
+        SyncFunc<AscendC::HardEvent::S_MTE3>();
+        DataCopy(shareFlagGlobal_[(serverId + 1) * SUM_WINDOW_FLAG + tokenOffset * B64_PER_BLOCK], rdmaFlagLocal,
+                 B64_PER_BLOCK);
+    }
 }
 
 template <TemplateMC2TypeV2LayeredClass>
