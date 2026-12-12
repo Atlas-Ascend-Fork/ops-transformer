@@ -43,8 +43,13 @@ __global__ __aicore__ void moe_distribute_combine_v3(GM_ADDR mc2Context, GM_ADDR
     REGISTER_TILING_DEFAULT(MoeDistributeCombineV2TilingData);
     GET_TILING_DATA_MEMBER(MoeDistributeCombineV2TilingData, moeDistributeCombineV2Info, combineV2Info, tilingGM);
 
-    TPipe pipe;
-    int64_t oriOverflowMode = AscendC::GetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>();
+    struct NoPipe {};
+    using Pipe = AscendC::Std::conditional_t<CommMode == TILINGKEY_TPL_ROCE, NoPipe, TPipe>;
+    [[maybe_unused]] Pipe pipe;
+    if constexpr (CommMode == TILINGKEY_TPL_ROCE) {
+        AscendC::InitSocState();
+    }
+    const int64_t oriOverflowMode = AscendC::GetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>();
 #if (ORIG_DTYPE_EXPAND_X == DT_BF16 || ORIG_DTYPE_EXPAND_X == DT_FLOAT16)
     if constexpr (ArchTag == TILINGKEY_TPL_A5) {
         if constexpr (CommMode == TILINGKEY_TPL_ROCE) {
@@ -54,7 +59,7 @@ __global__ __aicore__ void moe_distribute_combine_v3(GM_ADDR mc2Context, GM_ADDR
                 op;
             op.Init(mc2Context, expandX, expertIds, assistInfoForCombine, epSendCount, nullptr, nullptr, scales,
                     expandScales, xActiveMask, sharedExpertX, elasticInfo, oriX, constExpertAlpha1, constExpertAlpha2,
-                    constExpertV, performanceInfo, nullptr, nullptr, XOut, workspaceGM, &pipe, &combineV2Info);
+                    constExpertV, performanceInfo, nullptr, nullptr, XOut, workspaceGM, &combineV2Info);
             op.Process();
 #endif
         } else {

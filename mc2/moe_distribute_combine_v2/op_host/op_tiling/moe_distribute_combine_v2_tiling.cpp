@@ -422,6 +422,8 @@ static ge::graphStatus GetAttrAndSetTilingData(const gert::TilingContext* contex
                     return ge::GRAPH_FAILED);
     tilingData.moeDistributeCombineV2Info.enablePreReduce = true;
     if (config.isRoce) {
+        OP_TILING_CHECK(*commQuantModePtr == static_cast<int64_t>(CommQuantMode::INT8_QUANT),
+                        OP_LOGE(nodeName, "ROCE does not support INT8 commQuantMode (2)"), return ge::GRAPH_FAILED);
         auto enablePreReduce = attrs->GetAttrPointer<bool>(config.attrEnablePreReduceIndex);
         if (enablePreReduce != nullptr) {
             tilingData.moeDistributeCombineV2Info.enablePreReduce = *enablePreReduce;
@@ -2057,24 +2059,21 @@ static uint64_t GetRoceReceiveUbBytes(const RoceTokenLayout& layout, uint64_t bl
 static uint64_t GetRoceScatterUbBytes(const MoeDistributeCombineV2Info& tiling, const RoceTokenLayout& layout,
                                       uint64_t serverNum)
 {
-    constexpr uint32_t scatterCardStateWords = 5U;
     const uint64_t inputBytes = tiling.roceScatterInputBufferNum * layout.inputStrideBytes;
     const uint64_t packetBytes = tiling.roceScatterBufferNum * layout.scatterBlocks * 512U;
     const uint64_t phaseCards = std::max<uint64_t>(serverNum - 1U, 1U) * (tiling.epWorldSize / serverNum);
     // One metadata allocation is reused across all experts and both source-server phases.
     const uint64_t cardsPerCore = phaseCards;
     const uint64_t cachedRows = cardsPerCore * 8U;
-    const uint64_t prefixBytes = AlignRoceBytes((tiling.epWorldSize + 8U) * sizeof(int32_t));
-    const uint64_t stateBytes = AlignRoceBytes(cardsPerCore * scatterCardStateWords * sizeof(uint32_t));
-    const uint64_t baseBytes = AlignRoceBytes(cardsPerCore * sizeof(uint64_t));
+    const uint64_t prefixBytes =
+        AlignRoceBytes(static_cast<uint64_t>(tiling.moeExpertPerRankNum) * tiling.epWorldSize * sizeof(int32_t));
     const uint64_t routeBytes = cachedRows * (TRIPLE + 1U) * sizeof(int32_t);
     const uint64_t vectorScratchBytes = 32U;
     const auto sendExpertScales = tiling.enablePreReduce && tiling.hasExpertScales;
     const uint64_t weightBytes =
         sendExpertScales ? cachedRows * sizeof(float) + tiling.roceScatterInputBufferNum * 8U * 32U : 0U;
     const uint64_t quantBytes = tiling.enablePreReduce ? 0U : layout.quantUbBytes;
-    return quantBytes + inputBytes + packetBytes + prefixBytes + stateBytes + baseBytes + routeBytes +
-           vectorScratchBytes + weightBytes;
+    return quantBytes + inputBytes + packetBytes + prefixBytes + routeBytes + vectorScratchBytes + weightBytes;
 }
 
 static uint64_t GetRoceGatherUbBytes(const MoeDistributeCombineV2Info& tiling, const RoceTokenLayout& layout,
@@ -2135,9 +2134,11 @@ static uint64_t GetRoceFinalUbBytes(const MoeDistributeCombineV2Info& tiling, co
            specialMasksBytes + originalTokenBytes + constMixBytes + localPartialBytes + localMasksBytes;
 }
 
-static uint32_t GetRocePipelineBufferNum(uint64_t available, uint64_t baseline, uint64_t slotBytes, uint32_t limit)
+static uint32_t GetRocePipelineBufferNum(uint64_t available, uint64_t baseline, uint64_t slotBytes, uint32_t limit,
+                                         uint32_t step = 1U)
 {
-    return std::min<uint64_t>(limit, BUFFER_NUM + (available - baseline) / slotBytes / 2U * 2U);
+    const uint64_t extraSlots = (available - baseline) / slotBytes;
+    return std::min<uint64_t>(limit, BUFFER_NUM + extraSlots / step * step);
 }
 
 static uint32_t GetRoceReceiveBufferNum(uint64_t available, uint64_t baseline, uint64_t payloadBytes,
@@ -2175,13 +2176,13 @@ static void SetRocePipelineBuffers(MoeDistributeCombineV2Info& tiling, const Roc
     tiling.roceScatterInputBufferNum = GetRocePipelineBufferNum(
         available, scatterBytes + (tiling.roceScatterBufferNum - BUFFER_NUM) * scatterPacket, scatterInput, 6U);
     tiling.roceGatherBufferNum =
-        GetRocePipelineBufferNum(available, gatherBytes, gatherPacket, tiling.enablePreReduce ? 6U : 8U);
+        GetRocePipelineBufferNum(available, gatherBytes, gatherPacket, tiling.enablePreReduce ? 6U : 8U, 2U);
     tiling.roceGatherInputBufferNum =
         tiling.enablePreReduce ?
             GetRoceReceiveBufferNum(available, gatherBytes + (tiling.roceGatherBufferNum - BUFFER_NUM) * gatherPacket,
                                     gatherInput, GetRoceReceiveFlagSlotBytes(tiling, layout.scatterBlocks), maps) :
             0U;
-    tiling.bufferNum = GetRocePipelineBufferNum(available, finalBytes, finalOutput, 8U);
+    tiling.bufferNum = GetRocePipelineBufferNum(available, finalBytes, finalOutput, 8U, 2U);
     tiling.roceFinalInputBufferNum = GetRoceReceiveBufferNum(
         available, finalBytes + (tiling.bufferNum - BUFFER_NUM) * finalOutput, finalInput,
         GetRoceReceiveFlagSlotBytes(tiling, std::max(layout.scatterBlocks, layout.interServerBlocks)), tokens);

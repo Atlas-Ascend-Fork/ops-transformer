@@ -85,9 +85,16 @@ void RunRoceCombineCase(bool preReduce, int64_t quantMode, int64_t ranksPerServe
 TEST(MoeDistributeCombineV3RoceTiling, PreReduceAndForwardQuantModes)
 {
     for (bool preReduce : {true, false}) {
-        for (int64_t quantMode : {0, 2, 3, 4}) {
+        for (int64_t quantMode : {0, 3, 4}) {
             RunRoceCombineCase(preReduce, quantMode, 4, MIN_ASSIST_INFO_SIZE, 256, ge::GRAPH_SUCCESS);
         }
+    }
+}
+
+TEST(MoeDistributeCombineV3RoceTiling, RejectsInt8InPreReduceAndForward)
+{
+    for (bool preReduce : {true, false}) {
+        RunRoceCombineCase(preReduce, 2, 4, MIN_ASSIST_INFO_SIZE, 256, ge::GRAPH_FAILED);
     }
 }
 

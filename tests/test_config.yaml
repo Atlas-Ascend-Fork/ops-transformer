@@ -2262,6 +2262,7 @@ mc2:
       ut_cov_exclude:
         - mc2/moe_distribute_combine_v3/op_graph
         - mc2/moe_distribute_combine_v3/op_kernel
+        - mc2/moe_distribute_combine_v3/tests
       test:
         examples: False
         ut: True

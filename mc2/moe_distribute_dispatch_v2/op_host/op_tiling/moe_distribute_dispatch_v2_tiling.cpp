@@ -3270,7 +3270,7 @@ static uint64_t GetRoceFlagBufferBytes(uint64_t flagCount)
 
 static uint64_t GetRoceCumsumCores()
 {
-    return 8U;
+    return 4U;
 }
 
 static uint64_t GetRoceSenderCores(uint64_t serverNum)
@@ -3345,10 +3345,8 @@ static uint64_t GetRocePreprocessUbBytes(const MoeDistributeDispatchV2Info& info
     const uint64_t expertRows = (static_cast<uint64_t>(info.moeExpertNum) + info.aivNum - 1U) / info.aivNum;
     const uint64_t sourceMaskBytes =
         expertRows * (UB_ALIGN + GetRoceMaskBytes(info.globalBs / info.epWorldSize, info.k));
-    const uint64_t routeRows = (static_cast<uint64_t>(info.bs) + info.aivNum - 1U) / info.aivNum;
-    const uint64_t routeBytes = routeRows * (UB_ALIGN + AlignRoceBytes(info.k * sizeof(int32_t)));
-    return 2U * layout.scratchBytes + std::max({layout.scratchBytes, sourceMaskBytes, routeBytes}) + maskBytes +
-           UB_ALIGN + 256U * sizeof(uint16_t);
+    return 2U * layout.scratchBytes + std::max(layout.scratchBytes, sourceMaskBytes) + maskBytes + UB_ALIGN +
+           256U * sizeof(uint16_t);
 }
 
 static uint64_t GetRoceCumsumUbBytes(const MoeDistributeDispatchV2Info& info)
@@ -3363,7 +3361,9 @@ static uint64_t GetRoceCumsumUbBytes(const MoeDistributeDispatchV2Info& info)
 
 static uint64_t GetRoceDispatchGatherCores(const MoeDistributeDispatchV2Info& info, uint64_t serverNum)
 {
-    return info.aivNum - GetRoceCumsumCores() - GetRoceSenderCores(serverNum);
+    // Match the role partition in MoeDistributeDispatchV2Roce::ConfigureRoleCores.
+    constexpr uint64_t maxGatherCores = 32U;
+    return std::min(info.aivNum - GetRoceCumsumCores() - GetRoceSenderCores(serverNum), maxGatherCores);
 }
 
 static uint32_t GetRocePipelineBufferNum(uint64_t available, uint64_t fixed, uint64_t slot,
@@ -3388,10 +3388,12 @@ static bool CheckRoceDispatchUb(const gert::TilingContext* context, MoeDistribut
     const uint64_t tokensPerRank = info.globalBs / info.epWorldSize;
     const uint64_t idsBytes = AlignRoceBytes(static_cast<uint64_t>(info.bs) * info.k * sizeof(int32_t), 256U);
     const uint64_t bitmapTokens = AlignRoceBytes(tokensPerRank * sizeof(uint32_t)) / sizeof(uint32_t);
-    const uint64_t residentBytes = idsBytes + layout.flagBytes;
     const uint64_t preprocessBytes = GetRocePreprocessUbBytes(info, layout);
     const uint64_t sourceFlagBytes = AlignRoceBytes(layout.serverPacketBytes / SPLIT_BLOCK_SIZE * UB_ALIGN, 256U);
-    const uint64_t sourceSlot = layout.inputBytes + 2U * layout.serverPacketBytes + layout.quantScratchBytes;
+    const uint64_t sourceMaskScratch =
+        info.isExpertMask ? AlignRoceBytes(info.k * sizeof(uint16_t)) + AlignRoceBytes(info.k * sizeof(int32_t)) : 0U;
+    const uint64_t sourceSlot =
+        layout.inputBytes + 2U * layout.serverPacketBytes + layout.quantScratchBytes + AlignRoceBytes(info.k);
     const uint64_t receiveFlagBytes = GetRoceFlagBufferBytes(layout.serverPacketBytes / SPLIT_BLOCK_SIZE);
     const uint64_t gatherCores = GetRoceDispatchGatherCores(info, config.roceServerNum);
     const uint64_t minGroupCores = std::max<uint64_t>(1U, gatherCores / (config.roceServerNum - 1U));
@@ -3401,19 +3403,18 @@ static bool CheckRoceDispatchUb(const gert::TilingContext* context, MoeDistribut
     const uint64_t maskTileBytes = 32U * SPLIT_BLOCK_SIZE;
     const uint64_t countFixed = GetRoceCumsumUbBytes(info) - 2U * maskTileBytes - GetRoceFlagBufferBytes(32U);
     constexpr uint64_t wqeBytes = 64U;
-    const uint64_t senderFixed = 3U * wqeBytes;
+    const uint64_t senderFixed = 3U * wqeBytes + 32U * UB_ALIGN;
     const uint64_t available = std::min(info.totalUbSize, kernelUbBytes);
-    const bool needsQuantEvent =
-        info.quantMode >= 3U ||
-        (info.quantMode == static_cast<uint32_t>(QuantModeA5::STATIC_QUANT) && info.scalesCount != 1U);
-    const uint32_t quantEventLimit = needsQuantEvent ? ROCE_MAX_PIPELINE_DEPTH : ROCE_MAX_PIPELINE_SLOTS;
-    info.roceQuantBufferNum = GetRocePipelineBufferNum(available, sourceFlagBytes, sourceSlot, quantEventLimit);
+    // Each prefetched token holds a queue-ready event and a metadata-ready event.
+    constexpr uint32_t quantEventLimit = ROCE_MAX_PIPELINE_SLOTS / 2U;
+    info.roceQuantBufferNum =
+        GetRocePipelineBufferNum(available, sourceFlagBytes + sourceMaskScratch, sourceSlot, quantEventLimit);
     info.roceGatherBufferNum = GetRocePipelineBufferNum(available, gatherFixed, gatherSlot, ROCE_MAX_PIPELINE_DEPTH);
     info.roceCountMaskBufferNum =
         GetRocePipelineBufferNum(available, countFixed, maskTileBytes + GetRoceFlagBufferBytes(32U));
     info.roceSenderMaskBufferNum = GetRocePipelineBufferNum(available, senderFixed, maskTileBytes);
     OP_TILING_CHECK(
-        preprocessBytes > poolBytes || poolBytes + residentBytes > available || info.roceQuantBufferNum == 0U ||
+        preprocessBytes > poolBytes || poolBytes + idsBytes > available || info.roceQuantBufferNum == 0U ||
             info.roceGatherBufferNum == 0U || info.roceCountMaskBufferNum == 0U || info.roceSenderMaskBufferNum == 0U,
         REPORT_PREDEFINED_ERR_MSG(
             "EZ1008", (std::vector<const char*>{"opName", "reason"}),
@@ -3432,7 +3433,7 @@ static ge::graphStatus CheckRoceDispatchInputs(const gert::TilingContext* contex
             "EZ1008", (std::vector<const char*>{"opName", "reason"}),
             (std::vector<const char*>{
                 nodeName,
-                "ROCE requires 8 Count cores, min(serverNum, 8) token senders, and at least two gather cores"})),
+                "ROCE requires 4 Count cores, min(serverNum, 8) token senders, and at least two gather cores"})),
         return ge::GRAPH_FAILED);
     OP_TILING_CHECK(info.globalBs / info.epWorldSize > BS_UPPER_BOUND,
                     REPORT_PREDEFINED_ERR_MSG(
@@ -3524,12 +3525,8 @@ static void SetRoceDispatchWorkspace(gert::TilingContext* context, const MoeDist
 {
     const uint64_t tokens = info.globalBs / info.epWorldSize;
     const uint64_t maskBytes = GetRoceMaskBytes(tokens, info.k);
-    const uint64_t experts = info.moeExpertNum / info.epWorldSize;
-    const uint64_t cardBytes = AlignRoceBytes(experts * (UB_ALIGN + maskBytes), SPLIT_BLOCK_DATA_SIZE) /
-                               SPLIT_BLOCK_DATA_SIZE * SPLIT_BLOCK_SIZE;
-    const uint64_t tokenRouteOffset = info.epWorldSize * cardBytes + GetRoceCumsumCores() * UB_ALIGN;
-    context->GetWorkspaceSizes(1)[0] =
-        SYSTEM_NEED_WORKSPACE + tokenRouteOffset + tokens * (UB_ALIGN + AlignRoceBytes(info.k * sizeof(int32_t)));
+    const uint64_t sourceMaskBytes = static_cast<uint64_t>(info.moeExpertNum) * (UB_ALIGN + maskBytes);
+    context->GetWorkspaceSizes(1)[0] = SYSTEM_NEED_WORKSPACE + sourceMaskBytes + GetRoceCumsumCores() * UB_ALIGN;
 }
 
 static ge::graphStatus CheckRoceDispatchTiling(gert::TilingContext* context, MoeDistributeDispatchV2Info& info,
