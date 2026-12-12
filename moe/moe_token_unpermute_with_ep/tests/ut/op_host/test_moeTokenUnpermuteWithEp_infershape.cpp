@@ -44,6 +44,31 @@ static std::vector<int64_t> ToVector(const gert::Shape& shape)
     return shapeVec;
 }
 
+TEST_F(MoeTokenUnpermuteWithEp, test_infershape_tokens_not_2d)
+{
+    gert::StorageShape permuted_tokens_shape = {{49152, 5120, 2}, {49152, 5120, 2}};
+    gert::StorageShape sorted_indices_shape = {{49152}, {49152}};
+    gert::StorageShape probs_shape = {{6144, 8}, {6144, 8}};
+    gert::InfershapeContextPara infershapeContextPara(
+        "MoeTokenUnpermuteWithEp",
+        {// input info
+         {permuted_tokens_shape, ge::DT_BF16, ge::FORMAT_ND},
+         {sorted_indices_shape, ge::DT_INT32, ge::FORMAT_ND},
+         {probs_shape, ge::DT_BF16, ge::FORMAT_ND}},
+        {
+            // output info
+            {{{}, {}}, ge::DT_BF16, ge::FORMAT_ND},
+        },
+        {
+            // attr
+            {"num_topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+            {"range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({0, 49152})},
+            {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+            {"restore_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({})},
+        });
+    ExecuteTestCase(infershapeContextPara, ge::GRAPH_FAILED, {});
+}
+
 TEST_F(MoeTokenUnpermuteWithEp, test_infershape_bf16)
 {
     std::vector<int64_t> range({0, 49152});
