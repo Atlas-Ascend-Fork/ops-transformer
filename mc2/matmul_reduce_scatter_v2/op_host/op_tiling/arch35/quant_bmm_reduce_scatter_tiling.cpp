@@ -688,6 +688,28 @@ bool QuantBmmReduceScatterTiling::CheckPerblockM()
     return args_.orgMValue % (PERBLOCK_SIZE * args_.rankDim) == 0;
 }
 
+ge::graphStatus QuantBmmReduceScatterTiling::AlignPerblockMTileToGroup()
+{
+    auto& rcsCfg = MutableRCSTilingDataA5();
+    // 对切分后的tileM/tailM进行额外128对齐检查
+    // 避免kernel读取scale指针时，tileM/tailM不满足128对齐导致的多tile累计指针偏移精度问题
+    // 不满足条件时直接回退到不切分的通算串行场景
+    if ((tileMValue_ % PERBLOCK_SIZE == 0U) && (tailMValue_ % PERBLOCK_SIZE == 0U)) {
+        return ge::GRAPH_SUCCESS;
+    }
+    OP_LOGI(opName_,
+            "perblock M tile not aligned to %lu after formulatic tiling, fallback to serial. "
+            "Current tiling info: tileM=%lu, tailM=%lu.",
+            PERBLOCK_SIZE, tileMValue_, tailMValue_);
+    tileMValue_ = 0U; // 在DoAdaptSlidWindowTiling中映射0→rankM
+    tailMValue_ = 0U;
+    longTileLen_ = 0U;
+    rcsCfg.tileCnt = 1U;
+    rcsCfg.tailM = 0U;
+    rcsCfg.tailCnt = 0U;
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus QuantBmmReduceScatterTiling::DoOpTiling()
 {
     MC2_CHECK_LOG_RET(opName_, CheckInput());
@@ -713,6 +735,9 @@ ge::graphStatus QuantBmmReduceScatterTiling::DoOpTiling()
     if ((quantMode_ == mc2tiling::Mc2QuantMode::PERTENSOR_MODE) || (quantMode_ == mc2tiling::Mc2QuantMode::MXFP_MODE) ||
         (quantMode_ == mc2tiling::Mc2QuantMode::PERBLOCK_MODE && CheckPerblockM())) {
         MC2_CHECK_LOG_RET(opName_, DoSplitMTiling(MutableRCSTilingDataA5()));
+    }
+    if ((quantMode_ == mc2tiling::Mc2QuantMode::PERBLOCK_MODE) && CheckPerblockM()) {
+        MC2_CHECK_LOG_RET(opName_, AlignPerblockMTileToGroup());
     }
     MC2_CHECK_LOG_RET(opName_, AdjustHCCLLimit(MutableRCSTilingDataA5(), GetQuantMode()));
     if (usingApaceImpl_) {
@@ -1007,10 +1032,12 @@ ge::graphStatus QuantBmmReduceScatterTiling::DoAdaptSlidWindowTiling()
 #if MC2_DFX_ENABLE
     myWorkSpaceSize_ = 0U;
 #endif
-    // MXFP4 非转置：自适应滑窗的 N 向尾切（nTailTile>1）会导致 mm 库读取非转置 B 的 scale 出错（精度 bug，
-    // 实测 nTailTile=1（不切 N）时 MXFP4 全量用例通过；M 向尾切观察无问题，故保留）。
-    // 此处对"MXFP4 且非转置"强制 nTailTile=1（Tile/Tail 两套），其余量化/转置场景不受影响。
-    const bool forceMxNNoSplit = isMxfp4_ && !args_.isBTrans;
+    // MXFP 非转置：自适应滑窗的 N 向尾切（nTailTile>1）会导致 mm 库读取非转置 B 的 scale 出错
+    // （精度 bug，实测 nTailTile=1（不切 N）时 MXFP4 全量用例通过；M 向尾切观察无问题，故保留）
+    // MXFP8 与 MXFP4 使用同一套非转置 B scale 偏移公式，根因未修复前同样按全场景规避，
+    // 对"MXFP（MXFP4/MXFP8）且非转置"强制 nTailTile=1（Tile/Tail 两套），其余量化/转置场景不受影响
+    const bool isMxfp = (quantMode_ == mc2tiling::Mc2QuantMode::MXFP_MODE) && !isHiF4_;
+    const bool forceMxNNoSplit = isMxfp && !args_.isBTrans;
 
     // 主块切分
     uint32_t tempMValue = tileMValue_ == 0 ? MutableRCSTilingDataA5().rankM : tileMValue_;

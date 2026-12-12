@@ -94,6 +94,7 @@ protected:
     bool MxfpSceneParamCheck(const gert::StorageShape* x1ScaleShape, const gert::StorageShape* x2ScaleShape);
     void SetScene();
     bool CheckPerblockM();
+    ge::graphStatus AlignPerblockMTileToGroup();
     ge::graphStatus CheckGroupSize() const;
     ge::graphStatus CheckScale() const;
     ge::graphStatus CheckMxScaleDim(const gert::StorageShape* x1ScaleShape,
