@@ -737,7 +737,7 @@ def flash_attn_metadata(
     batch_size = -1 if batch_size is None else batch_size
     head_dim_v = -1 if head_dim_v is None else head_dim_v
     max_seqlen_kv = -1 if max_seqlen_kv is None else max_seqlen_kv
-    mask_mode = 1 if mask_mode is None else mask_mode
+    mask_mode = 0 if mask_mode is None else mask_mode
     win_left = -1 if win_left is None else win_left
     win_right = -1 if win_right is None else win_right
     layout_q = "BSND" if layout_q is None else layout_q
