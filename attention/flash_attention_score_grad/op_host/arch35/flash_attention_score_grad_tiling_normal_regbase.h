@@ -74,6 +74,7 @@ protected:
     ge::graphStatus PostTiling() override;
 
     ge::graphStatus InitTilingData();
+    ge::graphStatus CheckTilingDataMembers() const;
     void DoSplit();
     void DetermineBlockSchedule();
     ge::graphStatus DoSparse();

@@ -12,6 +12,9 @@
 
 #include <algorithm>
 #include <limits>
+#include <string>
+#include <vector>
+#include "log/log.h"
 
 namespace optiling {
 namespace {
@@ -293,6 +296,57 @@ bool BuildWorkspacePlan(const FagParsedInfo& info, const FagKernelPlan& kernel, 
 
     plan.totalSize = cursor;
     return true;
+}
+
+// Diagnose only a failed plan. Do not charge alignment, scratch space or the platform prefix to the inputs.
+void ReportWorkspacePlanError(const char* opName, const FagParsedInfo& info, const FagKernelPlan& kernel)
+{
+    const std::string dims =
+        "B=" + std::to_string(info.b) + ", S1=" + std::to_string(info.s1) + ", S2=" + std::to_string(info.s2) +
+        ", T1=" + std::to_string(info.t1) + ", T2=" + std::to_string(info.t2) + ", N1=" + std::to_string(info.n1) +
+        ", N2=" + std::to_string(info.n2) + ", D=" + std::to_string(info.d) + ", Dv=" + std::to_string(info.dv);
+    if (info.b < 0 || info.s1 < 0 || info.s2 < 0 || info.n1 < 0 || info.n2 < 0 || info.d < 0 || info.dv < 0 ||
+        (info.isTnd && (info.t1 < 0 || info.t2 < 0))) {
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(opName, "q, k, v", dims, "All input dimensions must be non-negative");
+        return;
+    }
+
+    // Lower bound in bytes, using the same checked arithmetic as the planner.
+    const std::string limit = std::to_string(MAX_WORKSPACE_SIZE);
+    size_t qRows = static_cast<size_t>(info.t1);
+    size_t kvRows = static_cast<size_t>(info.t2);
+    if ((info.isArch92 || !info.isTnd) &&
+        (!CheckedMul(info.b, info.s1, qRows) || !CheckedMul(info.b, info.s2, kvRows))) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "q, k",
+                                                 "Reduce B*S1 and B*S2 to at most " + limit + ". " + dims);
+        return;
+    }
+    size_t bytes = 0;
+    FagWorkspaceSegment segment{};
+    if (!AppendSegment(qRows, info.n1, info.d, bytes, segment)) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "q",
+                                                 "Reduce q dimensions. dQ requires " + std::to_string(qRows) + " * " +
+                                                     std::to_string(info.n1) + " * " + std::to_string(info.d) + " * " +
+                                                     std::to_string(FP32_SIZE) + " bytes, exceeding " + limit);
+        return;
+    }
+    if ((info.isArch92 || info.isTnd || kernel.tmpl != TMPL_BN2S2) &&
+        (!AppendSegment(kvRows, info.n2, info.d, bytes, segment) ||
+         !AppendSegment(kvRows, info.n2, info.dv, bytes, segment))) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            opName, "q, k, v", "Reduce dimensions. FP32 dQ, dK and dV together exceed " + limit + " bytes. " + dims);
+        return;
+    }
+
+    const std::string reason =
+        "BuildWorkspacePlan returned false before tiling key generation. Check workspace alignment and platform "
+        "overhead. Limit=" +
+        limit + ", unpadded gradient bytes=" + std::to_string(bytes) +
+        ", libapiWorkspaceSize=" + std::to_string(info.libapiWorkspaceSize) + ", AIV=" + std::to_string(info.aivNum) +
+        ", template=" + std::to_string(kernel.tmpl) + ", layout=" + info.layoutQ + ", " + dims;
+    OP_LOGE_WITHOUT_REPORT(opName, "%s", reason.c_str());
+    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                              (std::vector<const char*>{opName, reason.c_str()}));
 }
 
 } // namespace optiling

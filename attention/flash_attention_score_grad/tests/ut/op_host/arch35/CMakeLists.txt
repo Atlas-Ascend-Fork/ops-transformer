@@ -10,4 +10,14 @@
 
 if(UT_TEST_ALL OR OP_HOST_UT)
     add_modules_ut_sources(UT_NAME ${OP_TILING_MODULE_NAME} MODE PRIVATE DIR ${CMAKE_CURRENT_SOURCE_DIR})
+    if(TARGET ${OPHOST_NAME}_tiling_obj AND TARGET ${OP_TILING_MODULE_NAME}_cases_obj AND
+       "arch35" IN_LIST ARCH_DIRECTORY AND
+       (ASCEND_OP_NAME STREQUAL "ALL" OR "flash_attention_score_grad" IN_LIST ASCEND_OP_NAME))
+        # Only this Host UT needs the internal member check and the EZ1008 registration from nnopbase.
+        set_property(SOURCE
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../../../op_host/arch35/flash_attention_score_grad_tiling_normal_regbase.cpp
+            TARGET_DIRECTORY ${OPHOST_NAME}_tiling_obj APPEND PROPERTY COMPILE_OPTIONS -fvisibility=default)
+        target_link_libraries(${OP_TILING_MODULE_NAME}_cases_obj INTERFACE
+            -Wl,--push-state,--no-as-needed nnopbase -Wl,--pop-state)
+    endif()
 endif()

@@ -100,7 +100,7 @@ ge::graphStatus BuildTilingPlan(gert::TilingContext* context, const FagParsedInf
         plan.kernel.enablePreSfmg = DecidePreSfmg(info, plan.kernel, plan.schedule) ? 1 : 0;
         DecideNzOut(info, plan.kernel, trace);
         OP_CHECK_IF(!BuildWorkspacePlan(info, plan.kernel, plan.workspace),
-                    OP_LOGE(context->GetNodeName(), "workspace dimensions exceed the addressable range."),
+                    ReportWorkspacePlanError(context->GetNodeName(), info, plan.kernel),
                     return ge::GRAPH_PARAM_INVALID);
     }
     plan.tilingKey = EncodeTilingKey(info, plan.kernel, plan.schedule);

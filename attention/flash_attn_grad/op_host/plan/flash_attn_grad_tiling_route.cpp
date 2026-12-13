@@ -205,8 +205,8 @@ static_assert(kRouteNum <= FAG_TRACE_SLOT_NUM, "trace slots must cover all route
 ge::graphStatus SelectDBucket(gert::TilingContext* context, const FagParsedInfo& p, FagKernelPlan& plan)
 {
     OP_CHECK_IF(p.d > MAX_HEAD_DIM,
-                OP_LOGE(context->GetNodeName(), "head dim of q (%ld) is not supported; only D <= %ld is implemented.",
-                        p.d, MAX_HEAD_DIM),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "q D", std::to_string(p.d),
+                                                      "The head dimension must be <= " + std::to_string(MAX_HEAD_DIM)),
                 return ge::GRAPH_PARAM_INVALID);
 
     if (p.d <= 64) {
