@@ -2849,9 +2849,22 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::InitTilingData()
             BASE_TILING_DATA_COMMON_ASSIGN(tilingData);
         }
     }
+    return CheckTilingDataMembers();
+}
+
+ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::CheckTilingDataMembers() const
+{
     if (s1s2BNGS1S2BaseParams_ == nullptr || s1s2BNGS1S2SplitCoreParams_ == nullptr ||
         s1s2BNGS1S2BlockNumList_ == nullptr || preTilingData_ == nullptr || postTilingData_ == nullptr) {
-        OP_LOGE("InitTilingData", "InitTilingData failed.");
+        std::string reason = "InitTilingData returned GRAPH_FAILED. Check null tiling data members:";
+        reason += s1s2BNGS1S2BaseParams_ == nullptr ? " s1s2BNGS1S2BaseParams_" : "";
+        reason += s1s2BNGS1S2SplitCoreParams_ == nullptr ? " s1s2BNGS1S2SplitCoreParams_" : "";
+        reason += s1s2BNGS1S2BlockNumList_ == nullptr ? " s1s2BNGS1S2BlockNumList_" : "";
+        reason += preTilingData_ == nullptr ? " preTilingData_" : "";
+        reason += postTilingData_ == nullptr ? " postTilingData_" : "";
+        OP_LOGE_WITHOUT_REPORT("FlashAttentionScoreGrad", "%s", reason.c_str());
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{"FlashAttentionScoreGrad", reason.c_str()}));
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;

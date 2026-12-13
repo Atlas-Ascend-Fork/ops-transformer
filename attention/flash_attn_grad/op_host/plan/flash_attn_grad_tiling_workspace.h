@@ -25,6 +25,7 @@ namespace optiling {
 
 // Returns false if a dimension is negative or the byte offsets overflow int64.
 bool BuildWorkspacePlan(const FagParsedInfo& info, const FagKernelPlan& kernel, FagWorkspacePlan& plan);
+void ReportWorkspacePlanError(const char* opName, const FagParsedInfo& info, const FagKernelPlan& kernel);
 
 } // namespace optiling
 

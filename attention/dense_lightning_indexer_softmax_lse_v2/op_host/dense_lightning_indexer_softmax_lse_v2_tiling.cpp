@@ -14,6 +14,7 @@
  */
 
 #include "dense_lightning_indexer_softmax_lse_v2_tiling.h"
+#include "dense_lightning_indexer_softmax_lse_v2_tiling_check.h"
 #include "log/log.h"
 #include "op_host/tiling_util.h"
 #include "op_host/util/op_const_def.h"
@@ -233,9 +234,9 @@ static ge::graphStatus DenseLightningIndexerSoftmaxLseV2TilingFunc(gert::TilingC
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     uint32_t aivNum = ascendcPlatform.GetCoreNumAiv();
     uint32_t aicNum = ascendcPlatform.GetCoreNumAic();
-    OP_CHECK_IF(aicNum == 0 || aivNum == 0,
-                OP_LOGE(context->GetNodeName(), "num of core obtained is 0, aicNum=%u, aivNum=%u.", aicNum, aivNum),
-                return ge::GRAPH_PARAM_INVALID);
+    if (DenseLILseV2::CheckCoreCounts(context->GetNodeName(), aicNum, aivNum) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_PARAM_INVALID;
+    }
 
     auto socVersion = ascendcPlatform.GetSocVersion();
     if (!Ops::Transformer::OpTiling::IsRegbaseSocVersion(context)) {
@@ -352,8 +353,10 @@ static ge::graphStatus DenseLightningIndexerSoftmaxLseV2TilingFunc(gert::TilingC
             continue;
         }
         auto optDesc = context->GetOptionalInputDesc(i);
-        OP_CHECK_IF(optDesc == nullptr, OP_LOGE(context->GetNodeName(), "%s desc is null.", optInputNames[i - 3]),
-                    return ge::GRAPH_PARAM_INVALID);
+        if (DenseLILseV2::CheckOptionalInputDesc(context->GetNodeName(), optInputNames[i - 3], *optShape, optDesc) !=
+            ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_PARAM_INVALID;
+        }
         OP_CHECK_IF(optDesc->GetDataType() != ge::DT_INT32,
                     OP_LOGE_FOR_INVALID_DTYPE(context->GetNodeName(), optInputNames[i - 3],
                                               Ops::Base::ToString(optDesc->GetDataType()), "int32"),

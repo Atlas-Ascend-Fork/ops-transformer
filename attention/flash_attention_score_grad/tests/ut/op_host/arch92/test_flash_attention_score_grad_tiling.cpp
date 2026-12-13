@@ -1479,6 +1479,23 @@ TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_tiling_9)
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
 
+static void ExpectInvalidAttenMask(gert::TilingContextPara& context, int64_t rows, int64_t cols, const char* code,
+                                   const char* actual, const char* expected)
+{
+    auto& mask = context.inputTensorDesc_[optiling::fag::INPUT_IDX_ATTEN_MASK];
+    mask.shape_ = gert::StorageShape({rows, cols}, {rows, cols});
+    auto& manager = ErrorManager::GetInstance();
+    (void)manager.GetRawErrorMessages();
+    ExecuteTestCase(context, ge::GRAPH_FAILED);
+    const auto errors = manager.GetRawErrorMessages();
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors.front().error_id, code);
+    const auto& message = errors.front().error_message;
+    EXPECT_NE(message.find("atten_mask"), std::string::npos);
+    EXPECT_NE(message.find(actual), std::string::npos);
+    EXPECT_NE(message.find(expected), std::string::npos);
+}
+
 TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_tiling_10)
 {
     int64_t actual_seq_qlist[3] = {13, 14, 81};
@@ -1581,6 +1598,7 @@ TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_tiling_10)
     std::string expectTilingData = "";
     std::vector<size_t> expectWorkspaces = {63010816};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
+    ExpectInvalidAttenMask(tilingContextPara, 3071, 2048, "EZ0009", "[3071, 2048]", "[3072, 2048]");
 }
 
 TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_tiling_11_tnd_same_as_input)
@@ -3749,6 +3767,7 @@ TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_tiling_31_
         "16384 4096 1 4096 16384 4096 1 4096 16384 4096 65536 0 0 0 0 0 0 0 0 0 0 0 0 0 ";
     std::vector<size_t> expectWorkspaces = {23396864};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey);
+    ExpectInvalidAttenMask(tilingContextPara, 32, 64, "EZ0015", "2048 (32 * 64)", "at least 64 * 64");
 }
 
 TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_tiling_32_pad_right_down_causal)

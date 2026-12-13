@@ -26,6 +26,7 @@
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
 #include "../../../../op_host/arch35/flash_attention_score_grad_tiling_common_regbase.h"
+#include "../../../../op_host/arch35/flash_attention_score_grad_tiling_normal_regbase.h"
 #include "../../../../op_kernel/arch35/deter_gqa_band_common.h"
 
 using namespace std;
@@ -84,6 +85,29 @@ protected:
         std::cout << "FlashAttentionScoreGradTiling TearDown" << std::endl;
     }
 };
+
+TEST_F(FlashAttentionScoreGradTiling, ReportsMissingPostTilingData)
+{
+    using Base = optiling::fag::FlashAttentionScoreGradTilingNormalRegbase;
+    struct Probe : Base {
+        using Base::Base;
+        using Base::CheckTilingDataMembers;
+    };
+    Probe tiling(nullptr);
+    FagTilingWithTemplateFFFF data{};
+    tiling.s1s2BNGS1S2BaseParams_ = &data.s1s2BNGS1S2BaseParams;
+    tiling.s1s2BNGS1S2SplitCoreParams_ = &data.s1s2BNGS1S2SplitCoreParams;
+    tiling.s1s2BNGS1S2BlockNumList_ = &data.s1s2BNGS1S2BlockNumList;
+    tiling.preTilingData_ = &data.preTilingData;
+
+    auto& manager = ErrorManager::GetInstance();
+    (void)manager.GetRawErrorMessages();
+    EXPECT_EQ(tiling.CheckTilingDataMembers(), ge::GRAPH_FAILED);
+    const auto errors = manager.GetRawErrorMessages();
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors.front().error_id, "EZ1008");
+    EXPECT_NE(errors.front().args_map.at("reason").find("postTilingData_"), std::string::npos);
+}
 
 TEST_F(FlashAttentionScoreGradTiling, DeterGqaCausalGroupedPreservesTilingLayout)
 {
