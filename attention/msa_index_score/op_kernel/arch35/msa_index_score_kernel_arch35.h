@@ -27,6 +27,9 @@
 
 #include "c_api/asc_simd.h"
 #include "kernel_operator.h"
+#if !defined(__DAV_C310_CUBE__) && !defined(__DAV_310R6_CUBE__)
+#include "fp8_block128_topk/msa_fp8_block128_topk_select.hpp"
+#endif
 
 #include "../catlass/msa_catlass.hpp"
 #include "../catlass/arch/msa_arch.hpp"
@@ -68,7 +71,7 @@ struct MsaTopkPrefixState<true> {
 template <class ElementQ_, bool IS_QUANT, bool IS_BLOCK16 = false, bool USE_C2UB_IN = (MSA_A5_USE_C2UB != 0),
           bool IS_MXFP4 = false, bool MXFP4_N512 = false, bool ENABLE_TOPK = false, bool MX_FUSED_STAGE = false,
           bool MX_LATENCY_TND = false, bool COMPRESSED_PAGES = false, bool DIRECT_FLOAT = false,
-          bool MX_GROUPED_PAGES = false>
+          bool MX_GROUPED_PAGES = false, bool FP8_BLOCK128_DECODE = false>
 class MsaIndexScoreKernel : private MsaTopkPrefixState<MX_GROUPED_PAGES> {
 public:
     static constexpr bool IS_TND_TND = MX_LATENCY_TND;
@@ -96,6 +99,7 @@ public:
     static constexpr bool FP8_FP32_PAGE =
         USE_C2UB_IN && !IS_QUANT && !IS_MXFP4 && !IS_BLOCK16 &&
         (std::is_same_v<ElementQ, fp8_e4m3fn_t> || std::is_same_v<ElementQ, fp8_e5m2_t>);
+    static_assert(!FP8_BLOCK128_DECODE || FP8_FP32_PAGE);
     using ElementS = std::conditional_t<IS_QUANT || BLOCK16_FP32_MAX || FP8_FP32_PAGE, float, half>;
     using SType = Catlass::Gemm::GemmType<ElementS, LayoutS>;
 
@@ -152,6 +156,13 @@ public:
             gKeyInt8_.SetGlobalBuffer(reinterpret_cast<__gm__ int8_t*>(key));
         } else {
             gKeyFp_.SetGlobalBuffer(reinterpret_cast<__gm__ ElementQ*>(key));
+            if constexpr (FP8_BLOCK128_DECODE) {
+                constexpr uint64_t l2Bytes = 128ULL * 1024U * 1024U;
+                const uint64_t keyBytes = static_cast<uint64_t>(tiling_->numPages) * tiling_->strideKvBlock;
+                if (keyBytes >= l2Bytes) {
+                    gKeyFp_.template SetL2CacheHint<AscendC::CacheRwMode::READ>(AscendC::CacheMode::CACHE_MODE_DISABLE);
+                }
+            }
         }
         if (IS_QUANT_V || IS_TND_TND || MsaIsSeqKeyLayout(tiling_->keyLayout) || IS_BLOCK16) {
             gKeyScratch_.SetGlobalBuffer(reinterpret_cast<__gm__ ElementQ*>(reinterpret_cast<__gm__ float*>(workspace) +
@@ -205,7 +216,7 @@ public:
                 tiling_->maxBlocksPerBatch;
         scheduler_.Init(tiling_->batch, tiling_->numQHeads, scoreBlockCap, runtimeScoreStride_, tiling_->sparseMode,
                         tiling_->initBlocks, tiling_->localBlocks, IS_TND_TND ? MSA_KEY_LAYOUT_TND : tiling_->keyLayout,
-                        tiling_->kvChunks, gActualSeqQlen_, gActualSeqKlen_, gStartLoc_, false,
+                        tiling_->kvChunks, gActualSeqQlen_, gActualSeqKlen_, gStartLoc_, FP8_BLOCK128_DECODE,
                         IS_TND_TND ? 0U : tiling_->qMaxSeq, tiling_->kMaxSeq, tiling_->tableWidth, tiling_->chunkBudget,
                         tiling_->pageSize, tiling_->totalQ, IS_BLOCK16 ? tiling_->compressFactor : 1U,
                         IS_BLOCK16 ? tiling_->totalTasks : 0U);
@@ -304,6 +315,18 @@ public:
                 AscendC::SyncAll<false>();
             }
 #if !defined(__DAV_C310_CUBE__) && !defined(__DAV_310R6_CUBE__)
+            if constexpr (FP8_BLOCK128_DECODE) {
+                if (tiling_->topk == 16U) {
+                    AscendC::TPipe pipe;
+                    MsaFp8Block128Topk::Run(
+                        reinterpret_cast<GM_ADDR>(const_cast<__gm__ float*>(gScore_.GetPhyAddr())), nullptr, nullptr,
+                        reinterpret_cast<GM_ADDR>(const_cast<__gm__ int32_t*>(gTopkIdx_.GetPhyAddr())),
+                        tiling_->numQHeads, tiling_->totalQ, tiling_->strideOutHead, tiling_->strideOutToken,
+                        tiling_->strideOutToken, tiling_->strideOutToken, tiling_->topk, 0U, tiling_->pageSize, 0U,
+                        tiling_->usedCoreNum, &pipe, false, 0U, 0U, sparseCount_);
+                    return;
+                }
+            }
             Catlass::Arch::Resource<ArchTag> resource;
             auto ubTrunk = resource.ubBuf.template GetBufferByByte<float>(0);
             MsaIndexScoreTopk topk;
@@ -713,25 +736,50 @@ private:
                 // 四页或两页合成一次 MMAD。页在 GM 上不连续，按页搬进同一块 L1 的相邻 N。
                 // 顺序布局尾块继续逐页（可能要 K scratch）。
                 if (!MsaIsSeqKeyLayout(tiling_->keyLayout) && task.sBlkBegin < task.sBlkEnd) {
-                    for (uint32_t blk = task.sBlkBegin; blk < task.sBlkEnd;) {
-                        const uint32_t nPages = Fp8PageGroup(task, blk);
-                        const uint32_t headDim = tiling_->headDim;
-                        const LayoutK layoutPage(headDim, MSA_BLOCK_SIZE, tiling_->strideKvToken);
-                        for (uint32_t i = 0; i < nPages; ++i) {
-                            const uint64_t kOffset = KeyBlockGmOffset(task, blk + i);
-                            blockMmad.AppendBPage(gKeyFp_[kOffset], layoutPage, i * MSA_BLOCK_SIZE, i == 0U,
-                                                  i + 1U == nPages);
+                    if constexpr (FP8_BLOCK128_DECODE) {
+                        // 下一槽的 ND2NZ 在本槽 MMAD 之前发出，MTE2 盖住本槽的 MTE1 和 Cube。
+                        for (uint32_t blk = task.sBlkBegin; blk < task.sBlkEnd;) {
+                            const uint32_t nPages = Fp8PageGroup(task, blk);
+                            const uint32_t nextBlk = blk + nPages;
+                            if (needLoadQ) {
+                                LoadFp8KGroup(blockMmad, task, blk, nPages, blockMmad.PeekL1Slot());
+                            }
+                            if (nextBlk < task.sBlkEnd) {
+                                LoadFp8KGroup(blockMmad, task, nextBlk, Fp8PageGroup(task, nextBlk),
+                                              blockMmad.PeekNextL1Slot());
+                            }
+                            const uint32_t ping = pageSeq % MSA_A5_S_STAGES;
+                            MmadGroupedToL0C(blockMmad, task, needLoadQ, nPages);
+                            needLoadQ = false;
+                            auto ubS = resource.ubBuf.template GetBufferByByte<float>(ping * Epilogue::S_PING_BYTES);
+                            blockMmad.FlushStoreToUb(ubS, ping, false, static_cast<int32_t>(ping));
+                            AscendC::CrossCoreSetFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_CV + ping);
+                            AscendC::CrossCoreSetFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_CV + ping +
+                                                                                   MSA_A5_AIV_FLAG_OFFSET);
+                            ++pageSeq;
+                            blk = nextBlk;
                         }
-                        const uint32_t ping = pageSeq % MSA_A5_S_STAGES;
-                        MmadGroupedToL0C(blockMmad, task, needLoadQ, nPages);
-                        needLoadQ = false;
-                        auto ubS = resource.ubBuf.template GetBufferByByte<float>(ping * Epilogue::S_PING_BYTES);
-                        blockMmad.FlushStoreToUb(ubS, ping, false, static_cast<int32_t>(ping));
-                        AscendC::CrossCoreSetFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_CV + ping);
-                        AscendC::CrossCoreSetFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_CV + ping +
-                                                                               MSA_A5_AIV_FLAG_OFFSET);
-                        ++pageSeq;
-                        blk += nPages;
+                    } else {
+                        for (uint32_t blk = task.sBlkBegin; blk < task.sBlkEnd;) {
+                            const uint32_t nPages = Fp8PageGroup(task, blk);
+                            const uint32_t headDim = tiling_->headDim;
+                            const LayoutK layoutPage(headDim, MSA_BLOCK_SIZE, tiling_->strideKvToken);
+                            for (uint32_t i = 0; i < nPages; ++i) {
+                                const uint64_t kOffset = KeyBlockGmOffset(task, blk + i);
+                                blockMmad.AppendBPage(gKeyFp_[kOffset], layoutPage, i * MSA_BLOCK_SIZE, i == 0U,
+                                                      i + 1U == nPages);
+                            }
+                            const uint32_t ping = pageSeq % MSA_A5_S_STAGES;
+                            MmadGroupedToL0C(blockMmad, task, needLoadQ, nPages);
+                            needLoadQ = false;
+                            auto ubS = resource.ubBuf.template GetBufferByByte<float>(ping * Epilogue::S_PING_BYTES);
+                            blockMmad.FlushStoreToUb(ubS, ping, false, static_cast<int32_t>(ping));
+                            AscendC::CrossCoreSetFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_CV + ping);
+                            AscendC::CrossCoreSetFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_CV + ping +
+                                                                                   MSA_A5_AIV_FLAG_OFFSET);
+                            ++pageSeq;
+                            blk += nPages;
+                        }
                     }
                 } else {
                     for (uint32_t blk = task.sBlkBegin; blk < task.sBlkEnd; ++blk) {
@@ -785,6 +833,27 @@ private:
         AscendC::CrossCoreWaitFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_VC + 1);
         if (!DedicatedRankers()) {
             AscendC::CrossCoreWaitFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_VC + 1 + MSA_A5_AIV_FLAG_OFFSET);
+        }
+    }
+#endif
+
+#if defined(__DAV_C310_CUBE__) || defined(__DAV_310R6_CUBE__)
+    // 一组连续页一次 ND2NZ，否则逐页追加到当前 L1 槽。槽由随后的 MMAD 推进。
+    __aicore__ inline void LoadFp8KGroup(BlockMmad& blockMmad, const MsaTask& task, uint32_t blk, uint32_t nPages,
+                                         uint32_t slot)
+    {
+        const uint32_t headDim = tiling_->headDim;
+        const uint32_t strideKvToken = tiling_->strideKvToken;
+        if (nPages > 1U && DirectPageRun(task, blk, nPages) == nPages &&
+            strideKvToken == tiling_->numKvHeads * headDim) {
+            blockMmad.LoadContiguousBPagesAt(slot, gKeyFp_[KeyBlockGmOffset(task, blk)], nPages, headDim,
+                                             strideKvToken);
+            return;
+        }
+        const LayoutK layoutPage(headDim, MSA_BLOCK_SIZE, strideKvToken);
+        for (uint32_t i = 0; i < nPages; ++i) {
+            const uint64_t kOffset = KeyBlockGmOffset(task, blk + i);
+            blockMmad.AppendBPageAt(slot, gKeyFp_[kOffset], layoutPage, i * MSA_BLOCK_SIZE, i == 0U, i + 1U == nPages);
         }
     }
 #endif

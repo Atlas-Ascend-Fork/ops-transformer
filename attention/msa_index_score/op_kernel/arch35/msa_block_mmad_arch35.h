@@ -680,6 +680,16 @@ public:
         AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1BEventList_[l1ListId_]);
     }
 
+    __aicore__ inline uint32_t PeekL1Slot() const
+    {
+        return l1ListId_;
+    }
+
+    __aicore__ inline uint32_t PeekNextL1Slot() const
+    {
+        return (l1ListId_ + 1U < STAGES) ? (l1ListId_ + 1U) : 0U;
+    }
+
     // 把一页 K 追加到当前 L1B 槽的 nOffset 列。first 申请槽，last 才发布 MTE2_MTE1。
     // 随后 bLoaded 的 MMAD 一次消费这一组，槽号由 MMAD 推进。
     __aicore__ inline void AppendBPage(const AscendC::GlobalTensor<ElementB>& gmB, const LayoutB& layoutPage,
@@ -695,6 +705,33 @@ public:
         if (last) {
             AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1BEventList_[l1ListId_]);
         }
+    }
+
+    __aicore__ inline void AppendBPageAt(uint32_t slot, const AscendC::GlobalTensor<ElementB>& gmB,
+                                         const LayoutB& layoutPage, uint32_t nOffset, bool first, bool last)
+    {
+        if (first) {
+            AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(l1BEventList_[slot]);
+        }
+        auto layoutBInL1 = LayoutBInL1::template MakeLayout<ElementB>(L1_K, L1_N);
+        const Catlass::MatrixCoord coord{0U, nOffset};
+        auto dstB = l1BTensorList_[slot][layoutBInL1.GetOffset(coord)];
+        copyGmToL1B_(dstB, gmB, layoutBInL1, layoutPage);
+        if (last) {
+            AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1BEventList_[slot]);
+        }
+    }
+
+    // Contiguous PA pages form one column-major ND matrix. A single ND2NZ fills the same
+    // L1 columns as one AppendBPage per page, because page boundaries sit on fractal columns.
+    __aicore__ inline void LoadContiguousBPagesAt(uint32_t slot, const AscendC::GlobalTensor<ElementB>& gmB,
+                                                  uint32_t pages, uint32_t headDim, uint32_t strideKvToken)
+    {
+        auto layoutBInL1 = LayoutBInL1::template MakeLayout<ElementB>(L1_K, L1_N);
+        const LayoutB layoutSrc(headDim, pages * MSA_BLOCK_SIZE, strideKvToken);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(l1BEventList_[slot]);
+        copyGmToL1B_(l1BTensorList_[slot], gmB, layoutBInL1, layoutSrc);
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1BEventList_[slot]);
     }
 
     template <bool stridedScale = false>

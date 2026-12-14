@@ -2092,6 +2092,20 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
     if (info.isQueryQuant && info.returnChoice != MSA_RETURN_SCORE) {
         tilingKey += MSA_TILING_KEY_INT8_INT8_FIXED_TOPK - MSA_TILING_KEY_INT8_INT8_FIXED;
     }
+    // Select an independent Block128 binary so the original FP8 kernels need no extra device-side checks.
+    if (c2ub && !info.isQuant && !info.isMxFp4 &&
+        (info.queryDtype == ge::DT_FLOAT8_E4M3FN || info.queryDtype == ge::DT_FLOAT8_E5M2) &&
+        (info.returnChoice == MSA_RETURN_SCORE || info.returnChoice == MSA_RETURN_INDICES) &&
+        info.keyLayout == MSA_KEY_LAYOUT_BBND && info.pageSize == MSA_BLOCK_SIZE &&
+        info.poolBlockSize == MSA_BLOCK_SIZE && info.headDim == MSA_K_TILE && info.numQHeads == 1U &&
+        info.numKvHeads == 1U && info.maxBlocksPerBatch >= 128U &&
+        info.totalQ <= static_cast<uint64_t>(info.batch) * 8U) {
+        const bool e4m3 = info.queryDtype == ge::DT_FLOAT8_E4M3FN;
+        tilingKey =
+            info.returnChoice == MSA_RETURN_SCORE ?
+                (e4m3 ? MSA_TILING_KEY_FP8_E4M3FN_BLOCK128_DECODE : MSA_TILING_KEY_FP8_E5M2_BLOCK128_DECODE) :
+                (e4m3 ? MSA_TILING_KEY_FP8_E4M3FN_BLOCK128_DECODE_TOPK : MSA_TILING_KEY_FP8_E5M2_BLOCK128_DECODE_TOPK);
+    }
     if (tilingKey == MSA_TILING_KEY_MXFP4_TOPK || tilingKey == MSA_TILING_KEY_MXFP4_GROUPED_TOPK) {
         // Both kernels can wait for all participating cores, including the grouped fallback.
         constexpr uint32_t batchScheduleMode = 1U;

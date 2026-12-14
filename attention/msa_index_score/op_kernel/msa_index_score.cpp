@@ -65,6 +65,18 @@ using namespace MsaIndexScoreNs;
         op.Process(); \
     } while (0)
 
+#if (__CCE_AICORE__ == 310)
+#define MSA_INVOKE_KERNEL_FP8_BLOCK128_DECODE(ElementQ, Fused) \
+    do { \
+        MsaIndexScoreKernel<ElementQ, false, false, (MSA_A5_USE_C2UB != 0), false, false, Fused, false, false, false, \
+                            false, false, (MSA_A5_USE_C2UB != 0)> \
+            op; \
+        op.Init(query, key, blockTable, keyScale, actualSeqQlen, actualSeqKlen, startLoc, score, sparseIndices, \
+                sparseValues, sparseCount, userWs, tilingData); \
+        op.Process(); \
+    } while (0)
+#endif
+
 #define MSA_INVOKE_KERNEL_FP8_PIPELINED(ElementQ, Fused, Balanced, Bypass) \
     do { \
         if (!RunNativeFp8Pipeline<ElementQ, Fused, Balanced, Bypass>(query, key, blockTable, actualSeqQlen, \
@@ -227,6 +239,14 @@ __global__ __aicore__ void msa_index_score(GM_ADDR query, GM_ADDR key, GM_ADDR s
         MSA_INVOKE_KERNEL_TOPK(fp8_e5m2_t);
     } else if constexpr (schMode == MSA_TILING_KEY_FP8_E4M3FN_TOPK) {
         MSA_INVOKE_KERNEL_TOPK(fp8_e4m3fn_t);
+    } else if constexpr (schMode == MSA_TILING_KEY_FP8_E4M3FN_BLOCK128_DECODE) {
+        MSA_INVOKE_KERNEL_FP8_BLOCK128_DECODE(fp8_e4m3fn_t, false);
+    } else if constexpr (schMode == MSA_TILING_KEY_FP8_E5M2_BLOCK128_DECODE) {
+        MSA_INVOKE_KERNEL_FP8_BLOCK128_DECODE(fp8_e5m2_t, false);
+    } else if constexpr (schMode == MSA_TILING_KEY_FP8_E4M3FN_BLOCK128_DECODE_TOPK) {
+        MSA_INVOKE_KERNEL_FP8_BLOCK128_DECODE(fp8_e4m3fn_t, true);
+    } else if constexpr (schMode == MSA_TILING_KEY_FP8_E5M2_BLOCK128_DECODE_TOPK) {
+        MSA_INVOKE_KERNEL_FP8_BLOCK128_DECODE(fp8_e5m2_t, true);
 #if MSA_A5_USE_C2UB
     } else if constexpr (schMode == MSA_TILING_KEY_MXFP4_GROUPED_TOPK) {
         MsaMxFp4Kernel<true> op;
