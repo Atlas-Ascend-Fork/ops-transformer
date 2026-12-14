@@ -928,7 +928,7 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::ComputeOptimizedTiling()
                 decision.reason);
         for (uint32_t ci = 0; ci < decision.candidateCount; ++ci) {
             const auto& cand = decision.candidates[ci];
-            OP_LOGI(context_,
+            OP_LOGD(context_,
                     "ADAPT cand[%u]: tile=%u v1=%d legal=%d tiles=%u mmads=%u predNs=%ld "
                     "aivMte2=%ld aivVf=%ld aivMte3=%ld aicMte2=%ld aicMmad=%ld",
                     ci, cand.tileD, static_cast<int>(cand.isV1), static_cast<int>(cand.legal), cand.tiles, cand.mmads,

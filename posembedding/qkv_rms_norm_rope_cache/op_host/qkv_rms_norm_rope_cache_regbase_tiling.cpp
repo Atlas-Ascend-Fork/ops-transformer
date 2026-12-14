@@ -35,12 +35,20 @@ ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::CheckQkvValid()
     bool isValid = true;
     isValid = isValid && (std::get<SHAPE_IDX_BS>(qkvShapeTuple) == batchSize_ * seqLength_);
     isValid = isValid && (std::get<SHAPE_IDX_ND>(qkvShapeTuple) == numHead_ * qkvDim_);
-    OP_CHECK_IF(!isValid, OP_LOGE(context_->GetNodeName(), "the shape of qkv is incorrect."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(!isValid,
+                OP_LOGE_FOR_INVALID_SHAPE(
+                    context_->GetNodeName(), "qkv",
+                    "[" + std::to_string(std::get<SHAPE_IDX_BS>(qkvShapeTuple)) + ", " +
+                        std::to_string(std::get<SHAPE_IDX_ND>(qkvShapeTuple)) + "]",
+                    "[" + std::to_string(batchSize_ * seqLength_) + ", " + std::to_string(numHead_ * qkvDim_) + "]"),
+                return ge::GRAPH_FAILED);
     auto qkvDesc = context_->GetInputDesc(QKV_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context_, qkvDesc);
     qkvDtype_ = qkvDesc->GetDataType();
     OP_CHECK_IF(qkvDtype_ != ge::DataType::DT_FLOAT16 && qkvDtype_ != ge::DataType::DT_BF16,
-                OP_LOGE(context_->GetNodeName(), "qkv only support float16 and bfloat16 now"), return ge::GRAPH_FAILED);
+                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context_->GetNodeName(), "qkv", Ops::Base::ToString(qkvDtype_),
+                                                      "qkv only supports DT_FLOAT16 and DT_BF16"),
+                return ge::GRAPH_FAILED);
     qkvDtypeSize_ = FLOAT16_BYTES;
     return ge::GRAPH_SUCCESS;
 }
@@ -175,7 +183,10 @@ ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::CheckKCacheValid()
     OP_CHECK_NULL_WITH_CONTEXT(context_, kCacheDesc);
     auto kcacheDtype = kCacheDesc->GetDataType();
     OP_CHECK_IF(kcacheDtype != qkvDtype_ && kcacheDtype != ge::DataType::DT_INT8,
-                OP_LOGE(context_->GetNodeName(), "k_cache dtype must either be the same with qkv, or be int8."),
+                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                    context_->GetNodeName(), "k_cache",
+                    Ops::Base::ToString(kcacheDtype) + ", qkv=" + Ops::Base::ToString(qkvDtype_),
+                    "k_cache dtype must be the same as qkv or DT_INT8"),
                 return ge::GRAPH_FAILED);
     isKQuant_ = kcacheDtype == ge::DataType::DT_INT8 ? 1 : 0;
 
@@ -183,7 +194,11 @@ ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::CheckKCacheValid()
     const gert::StorageShape* kCacheShapePtr = context_->GetInputShape(K_CACHE_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context_, kCacheShapePtr);
     isValid = isValid && (kCacheShapePtr->GetStorageShape().GetDimNum() == NUM_FOUR);
-    OP_CHECK_IF(!isValid, OP_LOGE(context_->GetNodeName(), "k_cache must be 4D tensor."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(!isValid,
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "k_cache",
+                                                         std::to_string(kCacheShapePtr->GetStorageShape().GetDimNum()),
+                                                         "k_cache must be a 4D tensor"),
+                return ge::GRAPH_FAILED);
     blockNum_ = kCacheShapePtr->GetStorageShape().GetDim(0);
     blockSize_ = kCacheShapePtr->GetStorageShape().GetDim(2);
     // blockSize_ 下文要作除数(算 blockNum 下界),必须先拒 0/负值:
@@ -202,11 +217,16 @@ ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::CheckKCacheValid()
             isValid && (kCacheShapePtr->GetStorageShape().GetDim(1) == numHeadK_ * qkvDim_ / FP16_BLOCK_ALIGN_NUM);
         isValid = isValid && (kCacheShapePtr->GetStorageShape().GetDim(3) == FP16_BLOCK_ALIGN_NUM);
     }
-    OP_CHECK_IF(
-        blockNum_ < ((seqLength_ + blockSize_ - 1) / blockSize_ * batchSize_),
-        OP_LOGE(context_->GetNodeName(), "blockNum must be greater than or equal to Ceil(Sqkv / blockSize) * Bqkv."),
-        return ge::GRAPH_FAILED);
-    OP_CHECK_IF(!isValid, OP_LOGE(context_->GetNodeName(), "the shape of k_cache is invalid."),
+    OP_CHECK_IF(blockNum_ < ((seqLength_ + blockSize_ - 1) / blockSize_ * batchSize_),
+                OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                    context_->GetNodeName(), "k_cache",
+                    "blockNum=" + std::to_string(blockNum_) + ", blockSize=" + std::to_string(blockSize_),
+                    "blockNum must be greater than or equal to Ceil(Sqkv / blockSize) * Bqkv"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(!isValid,
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "k_cache",
+                                                       Ops::Base::ToString(kCacheShapePtr->GetStorageShape()),
+                                                       "the head-dim/block-size layout of k_cache is invalid"),
                 return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
@@ -217,7 +237,10 @@ ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::CheckVCacheValid()
     OP_CHECK_NULL_WITH_CONTEXT(context_, vCacheDesc);
     auto vcacheDtype = vCacheDesc->GetDataType();
     OP_CHECK_IF(vcacheDtype != qkvDtype_ && vcacheDtype != ge::DataType::DT_INT8,
-                OP_LOGE(context_->GetNodeName(), "v_cache dtype must either be the same with qkv, or be int8."),
+                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                    context_->GetNodeName(), "v_cache",
+                    Ops::Base::ToString(vcacheDtype) + ", qkv=" + Ops::Base::ToString(qkvDtype_),
+                    "v_cache dtype must be the same as qkv or DT_INT8"),
                 return ge::GRAPH_FAILED);
     isVQuant_ = vcacheDtype == ge::DataType::DT_INT8 ? 1 : 0;
 
@@ -225,12 +248,22 @@ ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::CheckVCacheValid()
     const gert::StorageShape* vCacheShapePtr = context_->GetInputShape(V_CACHE_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context_, vCacheShapePtr);
     isValid = isValid && (vCacheShapePtr->GetStorageShape().GetDimNum() == NUM_FOUR);
-    OP_CHECK_IF(!isValid, OP_LOGE(context_->GetNodeName(), "v_cache must be 4D tensor."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(!isValid,
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context_->GetNodeName(), "v_cache",
+                                                         std::to_string(vCacheShapePtr->GetStorageShape().GetDimNum()),
+                                                         "v_cache must be a 4D tensor"),
+                return ge::GRAPH_FAILED);
     OP_CHECK_IF(vCacheShapePtr->GetStorageShape().GetDim(0) != blockNum_,
-                OP_LOGE(context_->GetNodeName(), "the blockNums of v_cache must be equal to that of k_cache."),
+                OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                    context_->GetNodeName(), "v_cache, k_cache",
+                    std::to_string(vCacheShapePtr->GetStorageShape().GetDim(0)) + ", " + std::to_string(blockNum_),
+                    "the blockNums of v_cache must be equal to that of k_cache"),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(vCacheShapePtr->GetStorageShape().GetDim(2) != blockSize_,
-                OP_LOGE(context_->GetNodeName(), "the blockSize of v_cache must be equal to that of k_cache."),
+                OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                    context_->GetNodeName(), "v_cache, k_cache",
+                    std::to_string(vCacheShapePtr->GetStorageShape().GetDim(2)) + ", " + std::to_string(blockSize_),
+                    "the blockSize of v_cache must be equal to that of k_cache"),
                 return ge::GRAPH_FAILED);
     if (isVQuant_) {
         isValid =
@@ -241,7 +274,10 @@ ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::CheckVCacheValid()
             isValid && (vCacheShapePtr->GetStorageShape().GetDim(1) == numHeadV_ * qkvDim_ / FP16_BLOCK_ALIGN_NUM);
         isValid = isValid && (vCacheShapePtr->GetStorageShape().GetDim(3) == FP16_BLOCK_ALIGN_NUM);
     }
-    OP_CHECK_IF(!isValid, OP_LOGE(context_->GetNodeName(), "the shape of v_cache is invalid."),
+    OP_CHECK_IF(!isValid,
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context_->GetNodeName(), "v_cache",
+                                                       Ops::Base::ToString(vCacheShapePtr->GetStorageShape()),
+                                                       "the head-dim/block-size layout of v_cache is invalid"),
                 return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
@@ -264,16 +300,18 @@ ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::CheckKScaleValid()
                         context_->GetNodeName(), "k_scale",
                         std::to_string(kScaleShapePtr->GetStorageShape().GetDimNum()), "k_scale must be a 2D tensor"),
                     return ge::GRAPH_FAILED);
-        OP_CHECK_IF(kScaleShapePtr->GetStorageShape().GetDim(0) != numHeadK_,
-                    OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
-                        context_->GetNodeName(), "k_scale", std::to_string(kScaleShapePtr->GetStorageShape().GetDim(0)),
-                        "the first dimension of k_scale must be numHeadK"),
-                    return ge::GRAPH_FAILED);
-        OP_CHECK_IF(kScaleShapePtr->GetStorageShape().GetDim(1) != qkvDim_,
-                    OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
-                        context_->GetNodeName(), "k_scale", std::to_string(kScaleShapePtr->GetStorageShape().GetDim(1)),
-                        "the second dimension of k_scale must be the head dim"),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            kScaleShapePtr->GetStorageShape().GetDim(0) != numHeadK_,
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                context_->GetNodeName(), "k_scale", std::to_string(kScaleShapePtr->GetStorageShape().GetDim(0)),
+                std::string("the first dimension of k_scale must be numHeadK (") + std::to_string(numHeadK_) + ")"),
+            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            kScaleShapePtr->GetStorageShape().GetDim(1) != qkvDim_,
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                context_->GetNodeName(), "k_scale", std::to_string(kScaleShapePtr->GetStorageShape().GetDim(1)),
+                std::string("the second dimension of k_scale must be the head dim (") + std::to_string(qkvDim_) + ")"),
+            return ge::GRAPH_FAILED);
         auto kScaleDesc = context_->GetOptionalInputDesc(K_SCALE_IDX);
         OP_CHECK_NULL_WITH_CONTEXT(context_, kScaleDesc);
         auto kscaleDtype = kScaleDesc->GetDataType();
@@ -303,16 +341,18 @@ ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::CheckVScaleValid()
                         context_->GetNodeName(), "v_scale",
                         std::to_string(vScaleShapePtr->GetStorageShape().GetDimNum()), "v_scale must be a 2D tensor"),
                     return ge::GRAPH_FAILED);
-        OP_CHECK_IF(vScaleShapePtr->GetStorageShape().GetDim(0) != numHeadV_,
-                    OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
-                        context_->GetNodeName(), "v_scale", std::to_string(vScaleShapePtr->GetStorageShape().GetDim(0)),
-                        "the first dimension of v_scale must be numHeadV"),
-                    return ge::GRAPH_FAILED);
-        OP_CHECK_IF(vScaleShapePtr->GetStorageShape().GetDim(1) != qkvDim_,
-                    OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
-                        context_->GetNodeName(), "v_scale", std::to_string(vScaleShapePtr->GetStorageShape().GetDim(1)),
-                        "the second dimension of v_scale must be the head dim"),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            vScaleShapePtr->GetStorageShape().GetDim(0) != numHeadV_,
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                context_->GetNodeName(), "v_scale", std::to_string(vScaleShapePtr->GetStorageShape().GetDim(0)),
+                std::string("the first dimension of v_scale must be numHeadV (") + std::to_string(numHeadV_) + ")"),
+            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            vScaleShapePtr->GetStorageShape().GetDim(1) != qkvDim_,
+            OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                context_->GetNodeName(), "v_scale", std::to_string(vScaleShapePtr->GetStorageShape().GetDim(1)),
+                std::string("the second dimension of v_scale must be the head dim (") + std::to_string(qkvDim_) + ")"),
+            return ge::GRAPH_FAILED);
         auto vScaleDesc = context_->GetOptionalInputDesc(V_SCALE_IDX);
         OP_CHECK_NULL_WITH_CONTEXT(context_, vScaleDesc);
         auto vscaleDtype = vScaleDesc->GetDataType();
@@ -449,16 +489,21 @@ ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::GetShapeAttrsInfoInner()
     OP_CHECK_NULL_WITH_CONTEXT(context_, attrs);
     auto qkvSizePtr = attrs->GetListInt(QKV_SIZE_IDX); // 获取qkv_size
     OP_CHECK_NULL_WITH_CONTEXT(context_, qkvSizePtr);
-    OP_CHECK_IF(qkvSizePtr->GetSize() != NUM_FOUR,
-                OP_LOGE(context_->GetNodeName(), "Check qkv_size failed, the size of qkv_size must be 4."),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        qkvSizePtr->GetSize() != NUM_FOUR,
+        OP_LOGE_FOR_INVALID_LISTSIZE(context_->GetNodeName(), "qkv_size", std::to_string(qkvSizePtr->GetSize()), "4"),
+        return ge::GRAPH_FAILED);
     batchSize_ = qkvSizePtr->GetData()[SHAPE_IDX_B];
     seqLength_ = qkvSizePtr->GetData()[SHAPE_IDX_S];
     numHead_ = qkvSizePtr->GetData()[SHAPE_IDX_N];
     qkvDim_ = qkvSizePtr->GetData()[SHAPE_IDX_D];
-    OP_CHECK_IF(batchSize_ <= 0 || seqLength_ <= 0 || numHead_ <= 0 || qkvDim_ <= 0,
-                OP_LOGE(context_->GetNodeName(), "Check qkv_size failed, the value of qkv_size must > 0."),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        batchSize_ <= 0 || seqLength_ <= 0 || numHead_ <= 0 || qkvDim_ <= 0,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "qkv_size",
+                                              "B=" + std::to_string(batchSize_) + ", S=" + std::to_string(seqLength_) +
+                                                  ", N=" + std::to_string(numHead_) + ", D=" + std::to_string(qkvDim_),
+                                              "each value of qkv_size must be greater than 0"),
+        return ge::GRAPH_FAILED);
     // int64 上界保护:下文要算 B*S(qkv/q_out 形状校验、切核)与 N*D(缓存形状校验),
     // 单维限制在 INT32_MAX 内即可保证这些乘积不溢出 int64(2^62 量级以内)。
     constexpr int64_t DIM_VALUE_UPPER_BOUND = 2147483647LL; // INT32_MAX
@@ -471,19 +516,27 @@ ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::GetShapeAttrsInfoInner()
                                                   .c_str(),
                                               "each dim of qkv_size must be <= INT32_MAX to avoid int64 overflow"),
         return ge::GRAPH_FAILED);
-    OP_CHECK_IF(qkvDim_ != 128, OP_LOGE(context_->GetNodeName(), "Dqkv must be 128."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(qkvDim_ != 128,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "qkv_size", std::to_string(qkvDim_),
+                                                      "Dqkv must be 128"),
+                return ge::GRAPH_FAILED);
     reciprocal_ = 1.0 / static_cast<float>(qkvDim_);
     auto headNumsPtr = attrs->GetListInt(HEAD_NUMS_IDX); // 获取Nq、Nk、Nv
     OP_CHECK_NULL_WITH_CONTEXT(context_, headNumsPtr);
-    OP_CHECK_IF(headNumsPtr->GetSize() != 3,
-                OP_LOGE(context_->GetNodeName(), "Check headNums failed, the size of headNums must be 3."),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        headNumsPtr->GetSize() != 3,
+        OP_LOGE_FOR_INVALID_LISTSIZE(context_->GetNodeName(), "head_nums", std::to_string(headNumsPtr->GetSize()), "3"),
+        return ge::GRAPH_FAILED);
     numHeadQ_ = headNumsPtr->GetData()[DIM_ZERO];
     numHeadK_ = headNumsPtr->GetData()[DIM_ONE];
     numHeadV_ = headNumsPtr->GetData()[DIM_TWO];
-    OP_CHECK_IF(numHeadQ_ <= 0 || numHeadK_ <= 0 || numHeadV_ <= 0,
-                OP_LOGE(context_->GetNodeName(), "Check headNums failed, the value of headNums must > 0."),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        numHeadQ_ <= 0 || numHeadK_ <= 0 || numHeadV_ <= 0,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "head_nums",
+                                              "Nq=" + std::to_string(numHeadQ_) + ", Nk=" + std::to_string(numHeadK_) +
+                                                  ", Nv=" + std::to_string(numHeadV_),
+                                              "each value of head_nums must be greater than 0"),
+        return ge::GRAPH_FAILED);
     // 与 qkv_size 同口径:Nk/Nv 会与 Dqkv 相乘(缓存形状校验),先限上界防溢出。
     OP_CHECK_IF(
         numHeadQ_ > DIM_VALUE_UPPER_BOUND || numHeadK_ > DIM_VALUE_UPPER_BOUND || numHeadV_ > DIM_VALUE_UPPER_BOUND,
@@ -493,10 +546,16 @@ ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::GetShapeAttrsInfoInner()
             "each head num must be <= INT32_MAX to avoid int64 overflow"),
         return ge::GRAPH_FAILED);
     OP_CHECK_IF(numHead_ != numHeadQ_ + numHeadK_ + numHeadV_,
-                OP_LOGE(context_->GetNodeName(), "Check headNums failed, N is not equal to Nq + Nk + Nv."),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    context_->GetNodeName(), "head_nums",
+                    "N=" + std::to_string(numHead_) + ", Nq=" + std::to_string(numHeadQ_) +
+                        ", Nk=" + std::to_string(numHeadK_) + ", Nv=" + std::to_string(numHeadV_),
+                    "N must equal Nq + Nk + Nv"),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(numHeadK_ != numHeadV_,
-                OP_LOGE(context_->GetNodeName(), "Check headNums failed, Nk is not equal to Nv."),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    context_->GetNodeName(), "head_nums",
+                    "Nk=" + std::to_string(numHeadK_) + ", Nv=" + std::to_string(numHeadV_), "Nk must equal Nv"),
                 return ge::GRAPH_FAILED);
     ropeRange_ = qkvDim_; // 获取ropeRange
     const float* epsilon = attrs->GetFloat(EPSILON_IDX);
@@ -510,7 +569,8 @@ ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::GetShapeAttrsInfoInner()
         if (cacheModeMap.find(cacheMode) != cacheModeMap.end()) {
             currentCacheMode_ = cacheModeMap[cacheMode];
         } else {
-            OP_LOGE(context_->GetNodeName(), "Check CacheMode failed, CacheMode only support PA_NZ now.");
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "cache_mode", cacheMode,
+                                                  "cache_mode only supports PA_NZ now");
             return ge::GRAPH_FAILED;
         }
     }
@@ -562,12 +622,12 @@ ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::CheckBlockSizeAlign()
     const int64_t alignBytes = BASE_BLOCK_SIZE; // 32 Byte
     const int64_t kCacheBytes = static_cast<int64_t>(ge::GetSizeByDataType(kCacheDesc->GetDataType()));
     const int64_t vCacheBytes = static_cast<int64_t>(ge::GetSizeByDataType(vCacheDesc->GetDataType()));
-    OP_CHECK_IF(
-        blockSize_ * kCacheBytes % alignBytes != 0 || blockSize_ * vCacheBytes % alignBytes != 0,
-        OP_LOGE(context_->GetNodeName(),
-                "blockSize must be 32-Byte aligned per cache dtype, but blockSize=%ld, k_cache=%ldB, v_cache=%ldB.",
-                blockSize_, kCacheBytes, vCacheBytes),
-        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(blockSize_ * kCacheBytes % alignBytes != 0 || blockSize_ * vCacheBytes % alignBytes != 0,
+                OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
+                    context_->GetNodeName(), "k_cache, v_cache", std::to_string(blockSize_),
+                    "blockSize must be 32-Byte aligned per cache dtype (k_cache=" + std::to_string(kCacheBytes) +
+                        "B, v_cache=" + std::to_string(vCacheBytes) + "B)"),
+                return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -694,9 +754,13 @@ ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::CheckCosSinExact()
 
 ge::graphStatus QkvRmsNormRopeCacheTilingRegbase::DoOpTiling()
 {
-    OP_CHECK_IF(coreNum_ == 0 || ubSize_ == 0,
-                OP_LOGE(context_->GetNodeName(), "coreNum and ubSize got from platform must be greater than 0"),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        coreNum_ == 0 || ubSize_ == 0,
+        OP_LOGE(
+            context_->GetNodeName(),
+            "coreNum and ubSize got from platform must be greater than 0, but got coreNum = %ld, ubSize = %lu bytes",
+            static_cast<int64_t>(coreNum_), static_cast<uint64_t>(ubSize_)),
+        return ge::GRAPH_FAILED);
     // A5 私有校验入口(实现见本文件上半部分)
     OP_CHECK_IF(GetShapeAttrsInfoInner() == ge::GRAPH_FAILED,
                 OP_LOGE(context_->GetNodeName(), "GetShapeAttrsInfoInner failed."), return ge::GRAPH_FAILED);

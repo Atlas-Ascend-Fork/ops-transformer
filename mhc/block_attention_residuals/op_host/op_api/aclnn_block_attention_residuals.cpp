@@ -12,6 +12,7 @@
  * \file aclnn_block_attention_residuals.cpp
  * \brief BlockAttentionResiduals ACLNN 两段式接口
  */
+#include "log/log.h"
 #include "aclnn_block_attention_residuals.h"
 #include "block_attention_residuals.h"
 
@@ -102,7 +103,12 @@ static inline bool CheckShapeValid(BlockAttentionResidualsParams& params)
     if (partialBlockShape.GetDimNum() != PARTIAL_BLOCK_DIM_NUM || blockShape.GetDimNum() != BLOCK_RES_DIM_NUM ||
         (projShape.GetDimNum() != WEIGHT_1D_DIM_NUM && projShape.GetDimNum() != WEIGHT_2D_DIM_NUM) ||
         normShape.GetDimNum() != WEIGHT_1D_DIM_NUM || hiddenShape.GetDimNum() != HIDDEN_STATES_DIM_NUM) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "invalid tensor rank");
+        OP_LOGE_FOR_INVALID_SHAPEDIMS_WITH_REASON(
+            "aclnnBlockAttentionResiduals", "partial_block, block_res, proj_weight, norm_weight and hidden_states",
+            std::to_string(partialBlockShape.GetDimNum()) + ", " + std::to_string(blockShape.GetDimNum()) + ", " +
+                std::to_string(projShape.GetDimNum()) + ", " + std::to_string(normShape.GetDimNum()) + " and " +
+                std::to_string(hiddenShape.GetDimNum()),
+            "rank must be 2, 3, 1 or 2, 1 and 2 respectively");
         return false;
     }
     const int64_t T = partialBlockShape.GetDim(DIM_INDEX_ZERO);
@@ -114,16 +120,24 @@ static inline bool CheckShapeValid(BlockAttentionResidualsParams& params)
         params.validBlockNum = N;
     }
     if (params.validBlockNum != N) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "validBlockNum must be -1 (default, use N) or equal to N(%ld), got %ld", N,
-                inputValidBlockNum);
+        OP_LOGE_FOR_INVALID_VALUE("aclnnBlockAttentionResiduals", "validBlockNum", std::to_string(inputValidBlockNum),
+                                  "-1 (default, use N) or " + std::to_string(N));
         return false;
     }
     if (T < 0 || H <= 0 || N < 1 || N > MAX_NUM_BLOCKS) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "shape range requires T>=0, H>=1 and 1<=N<=%ld", MAX_NUM_BLOCKS);
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+            "aclnnBlockAttentionResiduals", "T, H and N",
+            std::to_string(T) + ", " + std::to_string(H) + " and " + std::to_string(N),
+            "shape range requires T>=0, H>=1 and 1<=N<=" + std::to_string(MAX_NUM_BLOCKS));
         return false;
     }
     if (blockShape.GetDim(DIM_INDEX_ZERO) != T || blockShape.GetDim(DIM_INDEX_TWO) != H) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "block_res shape must be [T,N,H]");
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("aclnnBlockAttentionResiduals", "block_res",
+                                              "[" + std::to_string(blockShape.GetDim(DIM_INDEX_ZERO)) + ", " +
+                                                  std::to_string(blockShape.GetDim(DIM_INDEX_ONE)) + ", " +
+                                                  std::to_string(blockShape.GetDim(DIM_INDEX_TWO)) + "]",
+                                              "block_res must be [T,N,H] with T=" + std::to_string(T) +
+                                                  ", N=" + std::to_string(N) + " and H=" + std::to_string(H));
         return false;
     }
     const bool projShapeOk =
@@ -131,11 +145,19 @@ static inline bool CheckShapeValid(BlockAttentionResidualsParams& params)
         (projShape.GetDimNum() == WEIGHT_2D_DIM_NUM && projShape.GetDim(DIM_INDEX_ZERO) == PROJ_WEIGHT_LEADING_ONES &&
          projShape.GetDim(DIM_INDEX_ONE) == H);
     if (!projShapeOk || normShape.GetDim(DIM_INDEX_ZERO) != H) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "proj_weight must be [H] or [1,H], and norm_weight must be [H]");
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+            "aclnnBlockAttentionResiduals", "proj_weight and norm_weight",
+            "proj_weight [" + std::to_string(projShape.GetDimNum()) + "D] and norm_weight [" +
+                std::to_string(normShape.GetDimNum()) + "D]",
+            "proj_weight must be [H] or [1,H] and norm_weight must be [H] with H=" + std::to_string(H));
         return false;
     }
     if (hiddenShape.GetDim(DIM_INDEX_ZERO) != T || hiddenShape.GetDim(DIM_INDEX_ONE) != H) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "hidden_states shape must be [T,H]");
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            "aclnnBlockAttentionResiduals", "hidden_states",
+            "[" + std::to_string(hiddenShape.GetDim(DIM_INDEX_ZERO)) + ", " +
+                std::to_string(hiddenShape.GetDim(DIM_INDEX_ONE)) + "]",
+            "hidden_states must be [T,H] with T=" + std::to_string(T) + " and H=" + std::to_string(H));
         return false;
     }
     if (!params.needBackward) {
@@ -144,12 +166,21 @@ static inline bool CheckShapeValid(BlockAttentionResidualsParams& params)
     const auto& invShape = params.invNorm->GetViewShape();
     const auto& probsShape = params.probs->GetViewShape();
     if (invShape.GetDimNum() != INV_PROBS_DIM_NUM || probsShape.GetDimNum() != INV_PROBS_DIM_NUM) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "inv_norm/probs must be 2D [T,B]");
+        OP_LOGE_FOR_INVALID_SHAPEDIMS_WITH_REASON(
+            "aclnnBlockAttentionResiduals", "inv_norm and probs",
+            std::to_string(invShape.GetDimNum()) + " and " + std::to_string(probsShape.GetDimNum()),
+            "inv_norm and probs must be 2D [T,B] with T=" + std::to_string(T) + " and B=" + std::to_string(B));
         return false;
     }
     if (invShape.GetDim(DIM_INDEX_ZERO) != T || invShape.GetDim(DIM_INDEX_ONE) != B ||
         probsShape.GetDim(DIM_INDEX_ZERO) != T || probsShape.GetDim(DIM_INDEX_ONE) != B) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "inv_norm/probs shape must be [%ld,%ld]", T, B);
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+            "aclnnBlockAttentionResiduals", "inv_norm and probs",
+            "[" + std::to_string(invShape.GetDim(DIM_INDEX_ZERO)) + ", " +
+                std::to_string(invShape.GetDim(DIM_INDEX_ONE)) + "] and [" +
+                std::to_string(probsShape.GetDim(DIM_INDEX_ZERO)) + ", " +
+                std::to_string(probsShape.GetDim(DIM_INDEX_ONE)) + "]",
+            "inv_norm and probs must be [T,B]=[" + std::to_string(T) + "," + std::to_string(B) + "]");
         return false;
     }
     return true;
@@ -160,7 +191,8 @@ static aclnnStatus CheckParams(BlockAttentionResidualsParams& params)
     CHECK_RET(CheckDtypeValid(params), ACLNN_ERR_PARAM_INVALID);
     CHECK_RET(CheckShapeValid(params), ACLNN_ERR_PARAM_INVALID);
     if (params.normEps <= 0.0) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "normEps must be > 0");
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("aclnnBlockAttentionResiduals", "normEps", std::to_string(params.normEps),
+                                              "must be > 0");
         return ACLNN_ERR_PARAM_INVALID;
     }
     OP_LOGD("BlockAttentionResiduals check params success.");

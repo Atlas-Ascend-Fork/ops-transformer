@@ -21,6 +21,7 @@
 #include "aclnn/aclnn_base.h"
 #include "aclnn_kernels/common/op_error_check.h"
 #include "opdev/op_log.h"
+#include "log/log.h"
 #include "opdev/op_dfx.h"
 #include "opdev/common_types.h"
 #include "opdev/data_type_utils.h"
@@ -79,26 +80,54 @@ static bool CheckA5DtypeValid(const aclTensor* qkv, const aclTensor* qGamma, con
     OP_CHECK_DTYPE_NOT_MATCH(qOut, qkvDtype, return false);
     OP_CHECK_DTYPE_NOT_MATCH(index, DataType::DT_INT64, return false);
 
-    OP_CHECK(kCache->GetDataType() == qkvDtype || kCache->GetDataType() == DataType::DT_INT8,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "kCache dtype must be int8 or the same as qkv."), return false);
-    OP_CHECK(vCache->GetDataType() == qkvDtype || vCache->GetDataType() == DataType::DT_INT8,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "vCache dtype must be int8 or the same as qkv."), return false);
+    OP_CHECK(
+        kCache->GetDataType() == qkvDtype || kCache->GetDataType() == DataType::DT_INT8,
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+            "QkvRmsNormRopeCache", "kCache", op::ToString(kCache->GetDataType()).GetString(),
+            std::string("kCache dtype must be int8 or the same as qkv (") + op::ToString(qkvDtype).GetString() + ")"),
+        return false);
+    OP_CHECK(
+        vCache->GetDataType() == qkvDtype || vCache->GetDataType() == DataType::DT_INT8,
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+            "QkvRmsNormRopeCache", "vCache", op::ToString(vCache->GetDataType()).GetString(),
+            std::string("vCache dtype must be int8 or the same as qkv (") + op::ToString(qkvDtype).GetString() + ")"),
+        return false);
 
     OP_CHECK(kScaleOptional == nullptr || kScaleOptional->GetDataType() == DataType::DT_FLOAT,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "kScale dtype must be float32."), return false);
+             OP_LOGE_FOR_INVALID_DTYPE("QkvRmsNormRopeCache", "kScale",
+                                       op::ToString(kScaleOptional->GetDataType()).GetString(), "float32"),
+             return false);
     OP_CHECK(vScaleOptional == nullptr || vScaleOptional->GetDataType() == DataType::DT_FLOAT,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "vScale dtype must be float32."), return false);
+             OP_LOGE_FOR_INVALID_DTYPE("QkvRmsNormRopeCache", "vScale",
+                                       op::ToString(vScaleOptional->GetDataType()).GetString(), "float32"),
+             return false);
     OP_CHECK(kOffsetOptional == nullptr || kOffsetOptional->GetDataType() == DataType::DT_FLOAT,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "kOffset dtype must be float32."), return false);
+             OP_LOGE_FOR_INVALID_DTYPE("QkvRmsNormRopeCache", "kOffset",
+                                       op::ToString(kOffsetOptional->GetDataType()).GetString(), "float32"),
+             return false);
     OP_CHECK(vOffsetOptional == nullptr || vOffsetOptional->GetDataType() == DataType::DT_FLOAT,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "vOffset dtype must be float32."), return false);
+             OP_LOGE_FOR_INVALID_DTYPE("QkvRmsNormRopeCache", "vOffset",
+                                       op::ToString(vOffsetOptional->GetDataType()).GetString(), "float32"),
+             return false);
 
-    OP_CHECK(qOutBeforeQuant == nullptr || qOutBeforeQuant->GetDataType() == qkvDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "qOutBeforeQuant dtype must be the same as qkv."), return false);
-    OP_CHECK(kOutBeforeQuant == nullptr || kOutBeforeQuant->GetDataType() == qkvDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "kOutBeforeQuant dtype must be the same as qkv."), return false);
-    OP_CHECK(vOutBeforeQuant == nullptr || vOutBeforeQuant->GetDataType() == qkvDtype,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "vOutBeforeQuant dtype must be the same as qkv."), return false);
+    OP_CHECK(
+        qOutBeforeQuant == nullptr || qOutBeforeQuant->GetDataType() == qkvDtype,
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+            "QkvRmsNormRopeCache", "qOutBeforeQuant", op::ToString(qOutBeforeQuant->GetDataType()).GetString(),
+            std::string("qOutBeforeQuant dtype must be the same as qkv (") + op::ToString(qkvDtype).GetString() + ")"),
+        return false);
+    OP_CHECK(
+        kOutBeforeQuant == nullptr || kOutBeforeQuant->GetDataType() == qkvDtype,
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+            "QkvRmsNormRopeCache", "kOutBeforeQuant", op::ToString(kOutBeforeQuant->GetDataType()).GetString(),
+            std::string("kOutBeforeQuant dtype must be the same as qkv (") + op::ToString(qkvDtype).GetString() + ")"),
+        return false);
+    OP_CHECK(
+        vOutBeforeQuant == nullptr || vOutBeforeQuant->GetDataType() == qkvDtype,
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+            "QkvRmsNormRopeCache", "vOutBeforeQuant", op::ToString(vOutBeforeQuant->GetDataType()).GetString(),
+            std::string("vOutBeforeQuant dtype must be the same as qkv (") + op::ToString(qkvDtype).GetString() + ")"),
+        return false);
     return true;
 }
 
@@ -108,7 +137,10 @@ static bool CheckSizeValid(const aclTensor* tensor, const char* name)
     if (tensor == nullptr) {
         return true;
     }
-    OP_CHECK(tensor->Numel() > 0, OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Tensor %s must not be empty.", name), return false);
+    OP_CHECK(tensor->Numel() > 0,
+             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("QkvRmsNormRopeCache", name, "empty tensor",
+                                                   std::string("Tensor ") + name + " must not be empty"),
+             return false);
     return true;
 }
 
@@ -120,10 +152,10 @@ static bool CheckA5FormatAndSizeValid(const aclTensor* qkv, const aclTensor* qGa
                                       const aclTensor* qOutBeforeQuant, const aclTensor* kOutBeforeQuant,
                                       const aclTensor* vOutBeforeQuant)
 {
-    OP_CHECK(
-        qkv->GetViewShape().GetDimNum() == 2U,
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "qkv must be 2-D tensor, but got %zu dims.", qkv->GetViewShape().GetDimNum()),
-        return false);
+    OP_CHECK(qkv->GetViewShape().GetDimNum() == 2U,
+             OP_LOGE_FOR_INVALID_SHAPEDIM("QkvRmsNormRopeCache", "qkv", std::to_string(qkv->GetViewShape().GetDimNum()),
+                                          "2D"),
+             return false);
     // clang-format off
     const aclTensor* tensors[] = {qkv, qGamma, kGamma, cos, sin, index, qOut, kCache, vCache,
                                   kScaleOptional, vScaleOptional, kOffsetOptional, vOffsetOptional,
@@ -147,9 +179,10 @@ static bool CheckA5AttrSizeValid(const aclIntArray* qkvSize, const aclIntArray* 
     aclGetIntArraySize(qkvSize, &qkvSizeLen);
     aclGetIntArraySize(headNums, &headNumsLen);
     OP_CHECK(qkvSizeLen == 4U,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "qkvSize must have 4 elements, but got %lu.", qkvSizeLen), return false);
+             OP_LOGE_FOR_INVALID_LISTSIZE("QkvRmsNormRopeCache", "qkvSize", std::to_string(qkvSizeLen), "4"),
+             return false);
     OP_CHECK(headNumsLen == 3U,
-             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "headNums must have 3 elements, but got %lu.", headNumsLen),
+             OP_LOGE_FOR_INVALID_LISTSIZE("QkvRmsNormRopeCache", "headNums", std::to_string(headNumsLen), "3"),
              return false);
     return true;
 }

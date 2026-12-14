@@ -92,7 +92,7 @@ ge::graphStatus StemOamPrepVarlenQTiling::GetPlatformInfo()
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize_);
 
-    OP_LOGI(context_, "GetPlatformInfo: coreNum=%u ubSize=%lu", coreNum_, ubSize_);
+    OP_LOGI(context_, "GetPlatformInfo: coreNum=%u ubSize=%lu bytes", coreNum_, ubSize_);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -244,7 +244,7 @@ ge::graphStatus StemOamPrepVarlenQTiling::ValidateInputShapes()
     auto qSeqLensShape = context_->GetInputShape(INPUT_QSEQLENS);
     auto cuSeqLensQShape = context_->GetInputShape(INPUT_CUSEQLENS);
     if (qShape == nullptr || qSeqLensShape == nullptr || cuSeqLensQShape == nullptr) {
-        OP_LOGE_WITH_INVALID_INPUT(opName_, "q/qSeqLens/cuSeqLensQ");
+        OP_LOGE_WITH_INVALID_INPUT(opName_, "shape of q/qSeqLens/cuSeqLensQ");
         return ge::GRAPH_FAILED;
     }
 
@@ -304,7 +304,7 @@ ge::graphStatus StemOamPrepVarlenQTiling::ValidateDtypes()
     auto qSeqLensDesc = context_->GetInputDesc(INPUT_QSEQLENS);
     auto cuSeqLensQDesc = context_->GetInputDesc(INPUT_CUSEQLENS);
     if (qDesc == nullptr || qSeqLensDesc == nullptr || cuSeqLensQDesc == nullptr) {
-        OP_LOGE_WITH_INVALID_INPUT(opName_, "q/qSeqLens/cuSeqLensQ");
+        OP_LOGE_WITH_INVALID_INPUT(opName_, "desc of q/qSeqLens/cuSeqLensQ");
         return ge::GRAPH_FAILED;
     }
 
@@ -480,7 +480,8 @@ ge::graphStatus StemOamPrepVarlenQTiling::ValidateOutputShape()
         const char* inputStr = (qDtype_ == ge::DT_FLOAT8_E4M3FN) ? "FP8" : (qDtype_ == ge::DT_BF16 ? "BF16" : "FP16");
         const char* outputStr = (expected == ge::DT_BF16) ? "BF16" : "FP16";
         std::string reason = std::string(inputStr) + " input requires " + std::string(outputStr) + " output";
-        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(opName_, "qFlat", outputStr, reason.c_str());
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+            opName_, "qFlat", ge::TypeUtils::DataTypeToSerialString(qFlatDesc->GetDataType()).c_str(), reason.c_str());
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;

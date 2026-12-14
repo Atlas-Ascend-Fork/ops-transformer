@@ -64,7 +64,7 @@ ge::graphStatus MhcSinkhornTiling::GetPlatformInfo()
     totalCoreNum_ = compileInfo->coreNum;
     ubSize_ = compileInfo->ubSize;
     if (ubSize_ <= 0) {
-        OP_LOGE(opName_, "ub size less than 0");
+        OP_LOGE(opName_, "ub size is %ld bytes, which should be greater than 0", static_cast<int64_t>(ubSize_));
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -326,7 +326,7 @@ ge::graphStatus MhcSinkhornTiling::PostTiling()
     context_->SetBlockDim(usedCoreNum_);
     auto res = context_->SetLocalMemorySize(ubSize_);
     if (res != ge::GRAPH_SUCCESS) {
-        OP_LOGE(opName_, "SetLocalMemorySize ubSize = %ld failed.", ubSize_);
+        OP_LOGE(opName_, "SetLocalMemorySize failed, ubSize = %ld bytes.", ubSize_);
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;

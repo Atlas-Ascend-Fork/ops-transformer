@@ -86,7 +86,8 @@ void BlockAttentionResidualsTiling::InitCompileInfo()
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, compileInfo_.ubSize);
     compileInfo_.aivNum = ascendcPlatform.GetCoreNumAiv();
     if (compileInfo_.aivNum <= 0) {
-        OP_LOGE(context_->GetNodeName(), "aivNum <= 0");
+        OP_LOGE(context_->GetNodeName(), "aivNum is %ld, which should be greater than 0",
+                static_cast<int64_t>(compileInfo_.aivNum));
         return;
     }
     tilingData_.usedCoreNum = static_cast<uint32_t>(compileInfo_.aivNum);
@@ -376,7 +377,12 @@ ge::graphStatus BlockAttentionResidualsTiling::AnalyzeDtype()
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(partialBlockDtype != blockDtype || partialBlockDtype != projDtype || partialBlockDtype != normDtype ||
                     partialBlockDtype != outDtype,
-                OP_LOGE(context_->GetNodeName(), "all inputs and hidden_states must share the same dtype"),
+                OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+                    context_->GetNodeName(), "partial_block, block_res, proj_weight, norm_weight and hidden_states",
+                    Ops::Base::ToString(partialBlockDtype) + ", " + Ops::Base::ToString(blockDtype) + ", " +
+                        Ops::Base::ToString(projDtype) + ", " + Ops::Base::ToString(normDtype) + " and " +
+                        Ops::Base::ToString(outDtype),
+                    "dtypes must be the same"),
                 return ge::GRAPH_FAILED);
     inputDtype_ = partialBlockDtype;
     return ge::GRAPH_SUCCESS;
@@ -415,7 +421,10 @@ ge::graphStatus BlockAttentionResidualsTiling::AnalyzeShapes()
     const int64_t hiddenSize = partialBlockShape.GetDim(1);
     const int64_t numBlocks = blockShape.GetDim(1);
     OP_CHECK_IF(numTokens < 0 || hiddenSize <= 0 || numBlocks < 1 || numBlocks > static_cast<int64_t>(MAX_NUM_BLOCKS),
-                OP_LOGE(context_->GetNodeName(), "shape range requires T>=0, H>=1, and 1<=N<=%u", MAX_NUM_BLOCKS),
+                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                    context_->GetNodeName(), "T, H and N",
+                    std::to_string(numTokens) + ", " + std::to_string(hiddenSize) + " and " + std::to_string(numBlocks),
+                    "shape range requires T>=0, H>=1 and 1<=N<=" + std::to_string(MAX_NUM_BLOCKS)),
                 return ge::GRAPH_FAILED);
 
     tilingData_.numTokens = numTokens;

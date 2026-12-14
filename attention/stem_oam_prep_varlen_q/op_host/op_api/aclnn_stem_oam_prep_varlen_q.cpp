@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include "log/log.h"
 #include "aclnn_stem_oam_prep_varlen_q.h"
 #include "stem_oam_prep_varlen_q.h"
 
@@ -48,55 +49,59 @@ static aclnnStatus CheckShape(const aclTensor* q, const aclIntArray* qSeqLens, c
 {
     auto qShape = q->GetViewShape();
     if (qShape.GetDimNum() != 3) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "q dim num must be 3, but got %ld.", qShape.GetDimNum());
+        OP_LOGE_FOR_INVALID_SHAPEDIM("aclnnStemOamPrepVarlenQ", "q", std::to_string(qShape.GetDimNum()), "3D");
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (qShape.GetDim(2) != DIM_QK) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "q last dim must be 128, but got %ld.", qShape.GetDim(2));
+        OP_LOGE_FOR_INVALID_VALUE("aclnnStemOamPrepVarlenQ", "q last dim", std::to_string(qShape.GetDim(2)), "128");
         return ACLNN_ERR_PARAM_INVALID;
     }
 
     uint64_t batchSize = qSeqLens->Size();
     if (batchSize > MAX_BATCH_SIZE) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "qSeqLens size must be in (0, %ld], but got %lu.", MAX_BATCH_SIZE, batchSize);
+        OP_LOGE_FOR_INVALID_LISTSIZE("aclnnStemOamPrepVarlenQ", "qSeqLens", std::to_string(batchSize),
+                                     "no more than " + std::to_string(MAX_BATCH_SIZE));
         return ACLNN_ERR_PARAM_INVALID;
     }
 
     uint64_t cuSeqLensQSize = cuSeqLensQ->Size();
     if (cuSeqLensQSize != batchSize + 1) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "cuSeqLensQ size must be batch+1=%lu, but got %lu.", batchSize + 1,
-                cuSeqLensQSize);
+        OP_LOGE_FOR_INVALID_LISTSIZE("aclnnStemOamPrepVarlenQ", "cuSeqLensQ", std::to_string(cuSeqLensQSize),
+                                     std::to_string(batchSize + 1));
         return ACLNN_ERR_PARAM_INVALID;
     }
 
     const int64_t* cuData = cuSeqLensQ->GetData();
     if (cuData[0] != 0) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "cuSeqLensQ[0] must be 0, but got %ld.", cuData[0]);
+        OP_LOGE_FOR_INVALID_VALUE("aclnnStemOamPrepVarlenQ", "cuSeqLensQ[0]", std::to_string(cuData[0]), "0");
         return ACLNN_ERR_PARAM_INVALID;
     }
     for (uint64_t i = 1; i < cuSeqLensQSize; i++) {
         if (cuData[i] < cuData[i - 1]) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "cuSeqLensQ must be monotonically increasing.");
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON("aclnnStemOamPrepVarlenQ", "cuSeqLensQ",
+                                                   std::to_string(cuData[i]) + " and " + std::to_string(cuData[i - 1]),
+                                                   "cuSeqLensQ must be monotonically increasing");
             return ACLNN_ERR_PARAM_INVALID;
         }
     }
     if (cuData[batchSize] != qShape.GetDim(0)) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "cuSeqLensQ[batch] must equal total_tokens, but got %ld vs %ld.",
-                cuData[batchSize], qShape.GetDim(0));
+        OP_LOGE_FOR_INVALID_VALUE("aclnnStemOamPrepVarlenQ", "cuSeqLensQ[batch]", std::to_string(cuData[batchSize]),
+                                  std::to_string(qShape.GetDim(0)));
         return ACLNN_ERR_PARAM_INVALID;
     }
 
     if (qScale != nullptr) {
         auto qScaleShape = qScale->GetViewShape();
         if (qScaleShape.GetDimNum() != 2) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "qScale dim num must be 2, but got %ld.", qScaleShape.GetDimNum());
+            OP_LOGE_FOR_INVALID_SHAPEDIM("aclnnStemOamPrepVarlenQ", "qScale", std::to_string(qScaleShape.GetDimNum()),
+                                         "2D");
             return ACLNN_ERR_PARAM_INVALID;
         }
     }
 
     auto qFlatShape = qFlat->GetViewShape();
     if (qFlatShape.GetDimNum() != 4) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "qFlat dim num must be 4, but got %ld.", qFlatShape.GetDimNum());
+        OP_LOGE_FOR_INVALID_SHAPEDIM("aclnnStemOamPrepVarlenQ", "qFlat", std::to_string(qFlatShape.GetDimNum()), "4D");
         return ACLNN_ERR_PARAM_INVALID;
     }
 
@@ -107,8 +112,7 @@ static aclnnStatus CheckDtype(const aclTensor* q, const aclTensor* qScale, const
 {
     auto qDtype = q->GetDataType();
     if (qDtype != DataType::DT_FLOAT8_E4M3FN) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "q dtype must be FLOAT8_E4M3FN, but got %s.",
-                op::ToString(qDtype).GetString());
+        OP_LOGE_FOR_INVALID_DTYPE("aclnnStemOamPrepVarlenQ", "q", op::ToString(qDtype).GetString(), "FLOAT8_E4M3FN");
         return ACLNN_ERR_PARAM_INVALID;
     }
 
@@ -119,14 +123,13 @@ static aclnnStatus CheckDtype(const aclTensor* q, const aclTensor* qScale, const
 
     auto qScaleDtype = qScale->GetDataType();
     if (qScaleDtype != DataType::DT_FLOAT) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "qScale dtype must be FLOAT, but got %s.",
-                op::ToString(qScaleDtype).GetString());
+        OP_LOGE_FOR_INVALID_DTYPE("aclnnStemOamPrepVarlenQ", "qScale", op::ToString(qScaleDtype).GetString(), "FLOAT");
         return ACLNN_ERR_PARAM_INVALID;
     }
 
     auto qFlatDtype = qFlat->GetDataType();
     if (qFlatDtype != DataType::DT_BF16) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "qFlat dtype must be BF16, but got %s.", op::ToString(qFlatDtype).GetString());
+        OP_LOGE_FOR_INVALID_DTYPE("aclnnStemOamPrepVarlenQ", "qFlat", op::ToString(qFlatDtype).GetString(), "BF16");
         return ACLNN_ERR_PARAM_INVALID;
     }
 
@@ -139,13 +142,13 @@ static constexpr int64_t SUPPORTED_STEM_STRIDE = 16;
 static aclnnStatus CheckAttr(int64_t stemBlockSize, int64_t stemStride)
 {
     if (stemBlockSize != SUPPORTED_STEM_BLOCK_SIZE) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "stemBlockSize only supports %ld, but got %ld.", SUPPORTED_STEM_BLOCK_SIZE,
-                stemBlockSize);
+        OP_LOGE_FOR_INVALID_VALUE("aclnnStemOamPrepVarlenQ", "stemBlockSize", std::to_string(stemBlockSize),
+                                  std::to_string(SUPPORTED_STEM_BLOCK_SIZE));
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (stemStride != SUPPORTED_STEM_STRIDE) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "stemStride only supports %ld, but got %ld.", SUPPORTED_STEM_STRIDE,
-                stemStride);
+        OP_LOGE_FOR_INVALID_VALUE("aclnnStemOamPrepVarlenQ", "stemStride", std::to_string(stemStride),
+                                  std::to_string(SUPPORTED_STEM_STRIDE));
         return ACLNN_ERR_PARAM_INVALID;
     }
     return ACLNN_SUCCESS;

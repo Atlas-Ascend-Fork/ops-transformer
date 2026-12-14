@@ -111,8 +111,9 @@ static ge::graphStatus InferShapePoolKeyIndexer(gert::InferShapeContext* context
 
     // topk must be divisible by poolSize
     OP_CHECK_IF(poolSize == 0 || topk % poolSize != 0,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("PoolKeyIndexer", "topk", std::to_string(topk).c_str(),
-                                                      "topk must be divisible by pool_size"),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    "PoolKeyIndexer", "topk", std::to_string(topk).c_str(),
+                    ("topk must be divisible by pool_size, pool_size is " + std::to_string(poolSize)).c_str()),
                 return ge::GRAPH_FAILED);
 
     // sparse_indices_mode(索引输出布局模式): 仅支持 0(legacy) / 1(compact)。
@@ -131,7 +132,8 @@ static ge::graphStatus InferShapePoolKeyIndexer(gert::InferShapeContext* context
 
     if (layoutQ == "BSND") {
         OP_CHECK_IF(queryShape->GetDimNum() != 4,
-                    OP_LOGE(context, "Layout BSND, queryDims (%zu) must be 4!", queryShape->GetDimNum()),
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "query",
+                                                 std::to_string(queryShape->GetDimNum()), "4D"),
                     return ge::GRAPH_FAILED);
         sparseIndicesShape->SetDimNum(3);
         sparseIndicesShape->SetDim(0, queryShape->GetDim(0));
@@ -139,7 +141,8 @@ static ge::graphStatus InferShapePoolKeyIndexer(gert::InferShapeContext* context
         sparseIndicesShape->SetDim(2, outLastDim);
     } else {
         OP_CHECK_IF(queryShape->GetDimNum() != 3,
-                    OP_LOGE(context, "Layout TND, queryDims (%zu) must be 3!", queryShape->GetDimNum()),
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "query",
+                                                 std::to_string(queryShape->GetDimNum()), "3D"),
                     return ge::GRAPH_FAILED);
         sparseIndicesShape->SetDimNum(2);
         sparseIndicesShape->SetDim(0, queryShape->GetDim(0));

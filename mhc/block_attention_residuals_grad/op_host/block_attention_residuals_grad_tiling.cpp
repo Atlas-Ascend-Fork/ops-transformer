@@ -345,15 +345,15 @@ static ge::graphStatus CheckShapeBlockAttentionResidualsGrad(gert::TilingContext
         return ge::GRAPH_FAILED;
     }
     if (B != blockResBatch) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "blockRes.shape[0]",
-                                              std::to_string(blockResBatch).c_str(),
-                                              "blockRes.shape[0] must be same as partialBlock.shape[0]");
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            context->GetNodeName(), "blockRes.shape[0]", std::to_string(blockResBatch).c_str(),
+            ("blockRes.shape[0] must be the same as partialBlock.shape[0] (" + std::to_string(B) + ")").c_str());
         return ge::GRAPH_FAILED;
     }
     if (H != blockResHidden) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "blockRes.shape[2]",
-                                              std::to_string(blockResHidden).c_str(),
-                                              "blockRes.shape[2] must be same as partialBlock.shape[1]");
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            context->GetNodeName(), "blockRes.shape[2]", std::to_string(blockResHidden).c_str(),
+            ("blockRes.shape[2] must be the same as partialBlock.shape[1] (" + std::to_string(H) + ")").c_str());
         return ge::GRAPH_FAILED;
     }
     // K 轴 meta Buffer 按 totalBlocks = N + 1 驻留 UB，N > MAX_NUM_BLOCKS 时超出设计上限。
@@ -402,24 +402,27 @@ static ge::graphStatus CheckInputDtypeBlockAttentionResidualsGrad(gert::TilingCo
     const ge::DataType normWeightDtype = context->GetInputDesc(INPUT_NORM_WEIGHT)->GetDataType();
     const ge::DataType gradHiddenStatesDtype = context->GetInputDesc(INPUT_GRAD_HIDDEN_STATES)->GetDataType();
     if (blockResDtype != partialBlockDtype) {
-        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context->GetNodeName(), "block_res", DtypeName(blockResDtype),
-                                              "main input dtype must be same as partial_block");
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+            context->GetNodeName(), "block_res", DtypeName(blockResDtype),
+            std::string("main input dtype must be same as partial_block (") + DtypeName(partialBlockDtype) + ")");
         return ge::GRAPH_FAILED;
     }
     if (projWeightDtype != partialBlockDtype) {
-        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context->GetNodeName(), "proj_weight", DtypeName(projWeightDtype),
-                                              "main input dtype must be same as partial_block");
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+            context->GetNodeName(), "proj_weight", DtypeName(projWeightDtype),
+            std::string("main input dtype must be same as partial_block (") + DtypeName(partialBlockDtype) + ")");
         return ge::GRAPH_FAILED;
     }
     if (normWeightDtype != partialBlockDtype) {
-        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context->GetNodeName(), "norm_weight", DtypeName(normWeightDtype),
-                                              "main input dtype must be same as partial_block");
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+            context->GetNodeName(), "norm_weight", DtypeName(normWeightDtype),
+            std::string("main input dtype must be same as partial_block (") + DtypeName(partialBlockDtype) + ")");
         return ge::GRAPH_FAILED;
     }
     if (gradHiddenStatesDtype != partialBlockDtype) {
-        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(context->GetNodeName(), "grad_hidden_states",
-                                              DtypeName(gradHiddenStatesDtype),
-                                              "main input dtype must be same as partial_block");
+        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+            context->GetNodeName(), "grad_hidden_states", DtypeName(gradHiddenStatesDtype),
+            std::string("main input dtype must be same as partial_block (") + DtypeName(partialBlockDtype) + ")");
         return ge::GRAPH_FAILED;
     }
 
@@ -536,9 +539,17 @@ static ge::graphStatus TilingBlockAttentionResidualsGrad(gert::TilingContext* co
             hiddenTiling.splitH ? "SPLIT_H" : "FULL_H", hiddenTiling.archName, H, totalBlocks, dtypeBytes,
             hiddenTiling.requiredFull, availableUb, hiddenTiling.hiddenTileSize);
 
-    OP_CHECK_IF(DoTiling(context, partialBlockShape.GetDim(0), blockResShape.GetDim(1), H, coreNum,
-                         hiddenTiling.hiddenTileSize, hiddenTiling.splitH) != ge::GRAPH_SUCCESS,
-                OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "tiling failed"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        DoTiling(context, partialBlockShape.GetDim(0), blockResShape.GetDim(1), H, coreNum, hiddenTiling.hiddenTileSize,
+                 hiddenTiling.splitH) != ge::GRAPH_SUCCESS,
+        OP_LOGE_WITHOUT_REPORT(
+            context->GetNodeName(),
+            "BlockAttentionResidualsGrad DoTiling failed, B=%ld, N=%ld, H=%ld, coreNum=%ld, hiddenTileSize=%ld, "
+            "splitH=%ld, please check the error log above.",
+            static_cast<int64_t>(partialBlockShape.GetDim(0)), static_cast<int64_t>(blockResShape.GetDim(1)),
+            static_cast<int64_t>(H), static_cast<int64_t>(coreNum), static_cast<int64_t>(hiddenTiling.hiddenTileSize),
+            static_cast<int64_t>(hiddenTiling.splitH)),
+        return ge::GRAPH_FAILED);
     if (CalcWorkspaceSize(context, hiddenTiling.splitH, coreNum) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }

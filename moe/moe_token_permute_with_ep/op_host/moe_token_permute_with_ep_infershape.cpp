@@ -110,8 +110,9 @@ static ge::graphStatus InferShape4MoeTokenPermuteWithEp(gert::InferShapeContext*
     int64_t end;
     if (rangePtr != nullptr) {
         if (rangePtr->GetSize() != DIM_TWO) {
-            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "range",
-                                                     "the size of range only support 2");
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                context->GetNodeName(), "range",
+                ("the size of range only supports 2, but got " + std::to_string(rangePtr->GetSize())).c_str());
             return ge::GRAPH_FAILED;
         }
         const int64_t* RangeList = reinterpret_cast<const int64_t*>(rangePtr->GetData());

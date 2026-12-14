@@ -54,7 +54,12 @@ static ge::graphStatus InferShapeBlockAttentionResiduals(InferShapeContext* cont
     auto outShape = context->GetOutputShape(HIDDEN_STATES_INDEX);
     if (partialBlockShape == nullptr || blockShape == nullptr || projShape == nullptr || normShape == nullptr ||
         outShape == nullptr) {
-        OP_LOGE(opName, "[InferShape] shape is null");
+        OP_LOGE(opName,
+                "[InferShape] shape is null: partial_block=%s, block_res=%s, proj_weight=%s, norm_weight=%s, "
+                "hidden_states=%s",
+                partialBlockShape == nullptr ? "null" : "ok", blockShape == nullptr ? "null" : "ok",
+                projShape == nullptr ? "null" : "ok", normShape == nullptr ? "null" : "ok",
+                outShape == nullptr ? "null" : "ok");
         return ge::GRAPH_FAILED;
     }
 
@@ -81,7 +86,10 @@ static ge::graphStatus InferShapeBlockAttentionResiduals(InferShapeContext* cont
     const int64_t blockCount = numBlocks + 1;
 
     OP_CHECK_IF(numTokens < 0 || hiddenSize <= 0 || numBlocks < 1 || numBlocks > MAX_NUM_BLOCKS,
-                OP_LOGE(opName, "shape range requires T>=0, H>=1 and 1<=N<=%ld", MAX_NUM_BLOCKS),
+                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                    opName, "T, H and N",
+                    std::to_string(numTokens) + ", " + std::to_string(hiddenSize) + " and " + std::to_string(numBlocks),
+                    "shape range requires T>=0, H>=1 and 1<=N<=" + std::to_string(MAX_NUM_BLOCKS)),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(blockShape->GetDim(0) != numTokens || blockShape->GetDim(2) != hiddenSize,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "block_res", Ops::Base::ToString(*blockShape).c_str(),
