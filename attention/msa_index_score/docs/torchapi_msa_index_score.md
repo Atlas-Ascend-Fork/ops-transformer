@@ -48,9 +48,9 @@ $$
 
   1. 将每个query token的$Q_{idx}$与KV sparse block内因果可见的$K_{idx}$做矩阵乘，得到token级相关性。
   2. 按`sparse_mode`叠加$atten\_mask$：`sparse_mode=0`不做因果截断，`sparse_mode=3`按rightDownCausal屏蔽不可见位置。
-  3. 在每个长度为$block\_size$的sparse block上做Maxpool，得到逐block的重要性分数。
+  3. 在每个逻辑块内做Maxpool，得到该块的重要性分数。逻辑块长固定为128个token。
   4. 用`start_loc`、`init_blocks`、`local_blocks`生成$local\_mask$，对强制保留的block写入高分，得到输出`score`。
-  5. `return_choice`为1或2时做TopK。前缀列号从小到大写出，尾块列号接在后面。尾块是有效列数按1024取余。不足k的索引为-1，值为`-inf`。`pool_block_size=128`时支持输出TopK：Ascend 950PR&950DT系列产品支持FLOAT16、BFLOAT16、fp8与MXFP4；Atlas A2/A3系列产品只支持FLOAT16和BFLOAT16。
+  5. `return_choice`为1或2时做TopK。前缀列号从小到大写出，尾块列号接在后面。尾块是有效列数按1024取余。不足k的索引为-1，值为`-inf`。输出TopK结果时，Ascend 950PR&950DT系列产品支持FLOAT16、BFLOAT16、fp8与MXFP4；Atlas A2/A3系列产品只支持FLOAT16和BFLOAT16。
 
 ## 函数原型
 
@@ -139,8 +139,8 @@ cann_ops_transformer.msa_index_score(
   </tr>
   <tr>
     <td>atten_mask</td>
-    <td>mode=3必选</td>
-    <td>占位张量；固定右下因果规则决定可见性，与张量内容无关，不支持自定义掩码。mode=0时传None。</td>
+    <td>sparse_mode=3时必选</td>
+    <td>占位张量；固定右下因果规则决定可见性，与张量内容无关，不支持自定义掩码。sparse_mode=0时传None。</td>
     <td>int8</td>
     <td>[2048,2048]</td>
   </tr>
@@ -222,8 +222,8 @@ cann_ops_transformer.msa_index_score(
 - `actual_seq_qlen` 和 `actual_seq_klen` 可在 CPU 或 query 所在 NPU；CPU 长度会复制到设备，并在调用返回前等待当前 NPU 流完成；该路径不支持外部流或 NPU 图捕获。其他已传入的 Tensor 必须位于 query 所在 NPU。
 
 - query固定TND，逻辑块长128。BSND / BNSD的$S2$是定长槽，`actual_seq_klen[b+1] - actual_seq_klen[b]`不超过$S2$，且不传`block_table`。
-- `q_len` / `kv_len`允许为0。空KV的score为`-inf`。
-- `return_choice`默认0，返回score。为1时返回`(sparse_indices, sparse_count)`，为2时返回`(sparse_indices, sparse_values, sparse_count)`。`sparse_count`是该行大于等于0的块号个数。`topk`默认16，范围1到128。`pool_block_size=128`时支持输出TopK。Ascend 950PR&950DT系列产品支持FLOAT16、BFLOAT16、fp8与MXFP4；Atlas A2/A3系列产品只支持FLOAT16和BFLOAT16。
+- 每条请求的有效 query 长度（`actual_seq_qlen`）和有效 KV 长度（`actual_seq_klen`）均可为 0。使用前缀和时，相邻元素相等表示对应请求的长度为 0。KV 长度为 0 时，该请求的 `score` 填充为 `-inf`。
+- `return_choice`默认0，返回score。为1时返回`(sparse_indices, sparse_count)`，为2时返回`(sparse_indices, sparse_values, sparse_count)`。`sparse_count`是该行大于等于0的块号个数。`topk`默认16，范围1到128。输出TopK结果时，Ascend 950PR&950DT系列产品支持FLOAT16、BFLOAT16、fp8与MXFP4；Atlas A2/A3系列产品只支持FLOAT16和BFLOAT16。
 
 ## 确定性计算
 

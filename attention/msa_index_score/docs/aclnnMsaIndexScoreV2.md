@@ -481,7 +481,8 @@ aclnnStatus aclnnMsaIndexScoreV2(
 
 - `poolBlockSize` 只支持16或128。块长16要求 $N1$ 整除128。
 - TND key只支持TND query。BSND / BNSD key在块长128时只支持TND query，在块长16时只支持同布局的query。BBND / BNBD key支持平台允许的三种query布局。
-- BSND / BNSD布局下，每条请求的query长度和按 $\lceil n_k/c\rceil$ 换算的key行数须分别在对应张量的容量内。允许单条请求或整批的有效长度为0。没有可见KV时按计算公式填充score或TopK输出。
+- BSND / BNSD布局下，每条请求的query长度和按 $\lceil n_k/c\rceil$ 换算的key行数须分别在对应张量的容量内。
+- 单条请求或整批请求的有效 query 长度（`actualSeqQlenOptional`）和有效 KV 长度（`actualSeqKlenOptional`）均可为 0。使用前缀和时，相邻元素相等表示对应请求的长度为 0。没有可见的 KV 时，按计算公式填充 `score` 或 TopK 输出。
 - 同型浮点输入的两个缩放系数均传 `nullptr`。A8C8通过本V2接口调用，Qscale和Kscale均为FP32，Kscale连续存储。FLOAT16 query配INT8 key为预留组合。MXFP4×MXFP4仅支持 $N2=1$、$D=64$ 或128，两个E8M0缩放系数均必选，禁止传入 `nullptr`。
 - 分页key的物理页轴允许非连续，其余长度大于1的轴须为紧凑步长。分页key的缩放系数须按物理页紧凑存储。非分页key须连续。
 - 分页时，`blockTableOptional` 的第二维 $MB$ 可以大于实际使用的页数。每个物理页包含 $block\_size/(L/c)$ 个逻辑块，按页表容量分配时，score末维为 $\mathrm{RoundUp}(MB\times block\_size/(L/c),16)$。非分页按各请求逻辑块数的最大值分配，并向上对齐到16。整批无KV时，仍分配至少16列。

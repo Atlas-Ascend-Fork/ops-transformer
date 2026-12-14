@@ -25,7 +25,7 @@
 
 ## Function
 
-- **Description**: Wraps `aclnnMsaIndexScore`. Query stays TND. `return_choice=0` returns score. `return_choice=1` returns `sparse_indices`. `return_choice=2` returns indices and values. TopK requires `pool_block_size=128`. Ascend 950PR&950DT supports fp16, bf16, fp8 and MXFP4. Atlas A2/A3 supports fp16 and bf16 only. Prefix column indices come first, in ascending order; tail-segment indices follow.
+- **Description**: Wraps `aclnnMsaIndexScore`. Query stays TND. `return_choice=0` returns score. `return_choice=1` returns `sparse_indices`. `return_choice=2` returns indices and values. For TopK output, Ascend 950PR&950DT products support fp16, bf16, fp8 and MXFP4. Atlas A2/A3 products support only fp16 and bf16. Prefix column indices come first, in ascending order; tail-segment indices follow.
 - **Formula**:
 
 $$
@@ -136,8 +136,8 @@ cann_ops_transformer.msa_index_score(
   </tr>
   <tr>
     <td>atten_mask</td>
-    <td>Required for mode=3</td>
-    <td>Placeholder tensor. Fixed right-down causal rules determine visibility independently of its contents; custom masks are unsupported. Pass None for mode=0.</td>
+    <td>Required when sparse_mode=3</td>
+    <td>Placeholder tensor. Fixed right-down causal rules determine visibility independently of its contents; custom masks are unsupported. Pass None when sparse_mode=0.</td>
     <td>int8</td>
     <td>[2048,2048]</td>
   </tr>
@@ -210,8 +210,8 @@ cann_ops_transformer.msa_index_score(
 - `actual_seq_qlen` and `actual_seq_klen` may be on the CPU or on the query NPU. CPU lengths are copied to the device, and the current NPU stream is synchronized before returning. This path does not support external streams or NPU graph capture. Other supplied tensors must be on the query NPU.
 
 - `query` is fixed to TND with a logical block length of 128. For BSND / BNSD, $S2$ is a fixed-size slot, `actual_seq_klen[b+1] - actual_seq_klen[b]` must not exceed $S2$, and `block_table` is not passed.
-- `q_len` / `kv_len` may be 0. The score for an empty KV is `-inf`.
-- `return_choice` defaults to 0 and returns `score`. When it is 1, `(sparse_indices, sparse_count)` is returned; when it is 2, `(sparse_indices, sparse_values, sparse_count)` is returned. `sparse_count` is the number of block indices greater than or equal to 0 in that row. `topk` defaults to 16 and ranges from 1 to 128. TopK output is supported when `pool_block_size=128`. Ascend 950PR&950DT products support fp16, bf16, fp8 and MXFP4; Atlas A2/A3 products support only fp16 and bf16.
+- The query length encoded by `actual_seq_qlen` and the KV length encoded by `actual_seq_klen` can each be zero for any request. In a prefix sum, equal adjacent entries indicate a zero length for the corresponding request. If the KV length is zero, the operator fills `score` for that request with `-inf`.
+- `return_choice` defaults to 0 and returns `score`. When it is 1, `(sparse_indices, sparse_count)` is returned; when it is 2, `(sparse_indices, sparse_values, sparse_count)` is returned. `sparse_count` is the number of block indices greater than or equal to 0 in that row. `topk` defaults to 16 and ranges from 1 to 128. For TopK output, Ascend 950PR&950DT products support fp16, bf16, fp8 and MXFP4. Atlas A2/A3 products support only fp16 and bf16.
 
 ## Deterministic Computation
 
