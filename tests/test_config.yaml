@@ -101,6 +101,7 @@ attention:
       - attention/block_attn_res_prepare/tests
       - attention/block_attn_res_prepare/examples
       - attention/block_attn_res_prepare/op_kernel
+      - attention/block_attn_res_prepare/torch_extension
     test:
       examples: False
       ut: True
@@ -118,6 +119,7 @@ attention:
       - attention/block_attn_res_update/tests
       - attention/block_attn_res_update/examples
       - attention/block_attn_res_update/op_kernel
+      - attention/block_attn_res_update/torch_extension
     test:
       examples: False
       ut: True

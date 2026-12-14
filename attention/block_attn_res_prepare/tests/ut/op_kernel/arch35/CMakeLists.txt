@@ -29,6 +29,8 @@ function(add_block_attn_res_prepare_kernel_ut block_attn_res_prepare_soc_version
 
     set(block_attn_res_prepare_kernel_file
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../../op_kernel/block_attn_res_prepare_apt.cpp)
+    # Only the standalone kernel source needs a default. The test instantiates both FP32 and BF16.
+    set_source_files_properties(${block_attn_res_prepare_kernel_file} PROPERTIES COMPILE_DEFINITIONS DTYPE_BLOCK_RES=float)
     AddOpTestCase(block_attn_res_prepare "${block_attn_res_prepare_soc_version}" ""
                   "${block_attn_res_prepare_tiling_files}" "${block_attn_res_prepare_kernel_file}")
 
@@ -49,17 +51,15 @@ function(add_block_attn_res_prepare_kernel_ut block_attn_res_prepare_soc_version
         target_link_libraries(${block_attn_res_prepare_tiling_tmp} PRIVATE
             -Wl,--whole-archive rt2_registry_static -Wl,--no-whole-archive register)
 
+        # Use the SDK simulator. The ops-tensor PV stubs discard register and memory writes.
         set(ops_tensor_kernel_ut_dir "${OPTENSOR_SOURCE_PATH}/tests/ut/op_kernel")
         if(NOT EXISTS "${ops_tensor_kernel_ut_dir}/blaze_kernel_stub.h" OR
-           NOT EXISTS "${ops_tensor_kernel_ut_dir}/kernel_ut_runner.h" OR
-           NOT EXISTS "${ops_tensor_kernel_ut_dir}/k3_pvwrap.cpp")
+           NOT EXISTS "${ops_tensor_kernel_ut_dir}/kernel_ut_runner.h")
             message(FATAL_ERROR "ops-tensor kernel UT support files are unavailable: ${ops_tensor_kernel_ut_dir}")
         endif()
 
         target_include_directories(${block_attn_res_prepare_cases_obj} PRIVATE
             "${ops_tensor_kernel_ut_dir}" "${OPTENSOR_SOURCE_PATH}/include" ${TENSOR_API} ${TENSOR_API}/include)
-        target_sources(${OP_KERNEL_MODULE_NAME}_${block_attn_res_prepare_soc_version}_cases_obj
-                       PRIVATE "${ops_tensor_kernel_ut_dir}/k3_pvwrap.cpp")
     endif()
 endfunction()
 
@@ -79,12 +79,19 @@ if(UT_TEST_ALL OR OP_KERNEL_UT)
         set(block_attn_res_prepare_960dt_soc "")
         foreach(soc IN ITEMS Ascend960DT_968B7 ascend960DT_968B7 Ascend960DT_96887 ascend960DT_96887)
             if(TARGET tikicpulib::${soc})
+                # CANN can export a product alias even when its CPU debug target is absent.
+                get_target_property(sdk_backend tikicpulib::${soc} INTERFACE_LINK_LIBRARIES)
+                if(sdk_backend MATCHES "^tikicpulib_[A-Za-z0-9_]+$" AND NOT TARGET "${sdk_backend}")
+                    continue()
+                endif()
                 set(block_attn_res_prepare_960dt_soc "${soc}")
                 break()
             endif()
         endforeach()
         if(NOT block_attn_res_prepare_960dt_soc)
-            message(FATAL_ERROR "BlockAttnResPrepare kernel UT requires a CANN SDK with a 960DT tikicpulib target")
+            message(FATAL_ERROR
+                "BlockAttnResPrepare kernel UT requires the Ascend960DT tikicpulib backend. "
+                "Install CANN with Ascend960DT CPU debug support or use --soc=ascend950 for Ascend950 tests.")
         endif()
         list(APPEND block_attn_res_prepare_soc_versions "${block_attn_res_prepare_960dt_soc}")
     endif()

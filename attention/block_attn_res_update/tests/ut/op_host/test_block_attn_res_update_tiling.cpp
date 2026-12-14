@@ -279,7 +279,7 @@ TilingCsvLoadResult LoadTilingCases()
                 testCase.expectLastTPerCore = static_cast<uint32_t>(std::stoul(ops::ut::Trim(items[index++])));
                 testCase.expectTileT = static_cast<uint32_t>(std::stoul(ops::ut::Trim(items[index++])));
                 testCase.expectStatsTStride = static_cast<uint32_t>(std::stoul(ops::ut::Trim(items[index++])));
-                testCase.expectEps = std::stof(ops::ut::Trim(items[index++]));
+                testCase.expectEps = static_cast<float>(std::stod(ops::ut::Trim(items[index++])));
                 testCase.expectInvD = std::stof(ops::ut::Trim(items[index++]));
                 testCase.expectUsedCoreNum = static_cast<uint16_t>(std::stoul(ops::ut::Trim(items[index++])));
             }

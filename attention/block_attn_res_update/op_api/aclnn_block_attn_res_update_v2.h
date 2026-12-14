@@ -31,7 +31,7 @@ extern "C" {
  * @param logitMax [in] 必选连续 FLOAT [T]。
  * @param expSum [in] 必选连续 FLOAT [T]。
  * @param outputNormWeightOptional [in] 可选连续 ND gamma [D]，FLOAT 或 BFLOAT16；nullptr 禁用输出 RMSNorm。
- * @param eps [in] 残差 RMS score 的 epsilon，必须为有限正数，非空计算时转换为 FLOAT32 后仍须为有限正数。
+ * @param eps [in] 残差 RMS score 的 epsilon，转换为 FLOAT32 前须位于 [FLT_MIN, FLT_MAX]，空输入也适用。
  * @param outputNormEps [in] 输出 RMSNorm 的独立 epsilon。传入权重时须在 [FLT_MIN, FLT_MAX] 范围内，权重为空指针时忽略。
  * @param h [out] 必选连续 BFLOAT16 [T, D]；RMSNorm 使用舍入后的 BFLOAT16 注意力混合结果。
  * @param workspaceSize [out] 返回所需 workspace 大小。

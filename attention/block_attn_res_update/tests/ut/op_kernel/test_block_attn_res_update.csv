@@ -15,7 +15,7 @@ Ascend950,output_norm_bf16_t3_d128,BLOCK_ATTN_RES_UPDATE_FLOW,kernel,,3,128,24,T
 Ascend950,output_norm_float_t3_d129,BLOCK_ATTN_RES_UPDATE_FLOW,kernel,,3,129,25,TRUE,1,6,129 3 3 897988541 1006502904 953267991 524290 1,FLOAT,trailing RMSNorm with independent epsilon
 Ascend950,output_norm_bf16_t2_d192,BLOCK_ATTN_RES_UPDATE_FLOW,kernel,,2,192,26,TRUE,1,2,192 2 2 897988541 1001040555 953267991 524289 1,BF16,trailing RMSNorm with independent epsilon
 Ascend950,output_norm_float_t5_d193,BLOCK_ATTN_RES_UPDATE_FLOW,kernel,,5,193,27,TRUE,2,6,193 3 2 897988541 1000982602 953267991 524290 2,FLOAT,trailing RMSNorm with independent epsilon
-Ascend950,output_norm_bf16_t3_d7168,BLOCK_ATTN_RES_UPDATE_FLOW,kernel,,3,7168,28,TRUE,1,2,7168 3 3 897988541 957499685 953267991 524290 1,BF16,trailing RMSNorm with independent epsilon
+Ascend950,output_norm_bf16_t3_d7168,BLOCK_ATTN_RES_UPDATE_FLOW,kernel,,3,7168,28,TRUE,1,2,7168 3 3 897988541 957499685 953267991 524289 1,BF16,trailing RMSNorm with independent epsilon and one T row per tile to fit UB
 Ascend950,output_norm_float_t1_d8192,BLOCK_ATTN_RES_UPDATE_FLOW,kernel,,1,8192,29,TRUE,1,7,8192 1 1 897988541 956301312 953267991 524289 1,FLOAT,trailing RMSNorm with independent epsilon
 Ascend950,output_norm_bf16_t1_d8192,BLOCK_ATTN_RES_UPDATE_FLOW,kernel,,1,8192,30,TRUE,1,3,8192 1 1 897988541 956301312 953267991 524289 1,BF16,trailing RMSNorm with independent epsilon
 Ascend950,output_norm_float_t3_d769,BLOCK_ATTN_RES_UPDATE_FLOW,kernel,,3,769,31,TRUE,1,6,769 3 3 897988541 984248794 953267991 524290 1,FLOAT,RMSNorm accumulator-group tail; per-core rows split 2+1

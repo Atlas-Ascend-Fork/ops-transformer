@@ -8,7 +8,6 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-import math
 from typing import Optional
 
 import torch
@@ -22,8 +21,15 @@ TOKEN_DIM_INDEX = 0
 HIDDEN_DIM_INDEX = 1
 MAX_HIDDEN_SIZE = 8192
 DEFAULT_EPS = 1.0e-6
-MIN_OUTPUT_NORM_EPS = torch.finfo(torch.float32).tiny
-MAX_OUTPUT_NORM_EPS = torch.finfo(torch.float32).max
+FLOAT32_MIN_NORMAL = torch.finfo(torch.float32).tiny
+FLOAT32_MAX = torch.finfo(torch.float32).max
+
+
+def _check_eps(value: float, name: str) -> None:
+    torch._check(
+        FLOAT32_MIN_NORMAL <= value <= FLOAT32_MAX,
+        lambda: f"{name} must be in [FLT_MIN, FLT_MAX] before conversion to float32, but got {value}.",
+    )
 
 
 class BlockAttnResUpdateOpBuilder(OpBuilder):
@@ -99,10 +105,7 @@ class BlockAttnResUpdateOpBuilder(OpBuilder):
                     lambda name=name: f"{name} must be contiguous.",
                 )
 
-            torch._check(
-                math.isfinite(eps) and eps > 0.0,
-                lambda: f"eps must be finite and greater than 0, but got {eps}.",
-            )
+            _check_eps(eps, "eps")
 
             torch._check(
                 partial_block.dim() == MATRIX_DIM_NUM,
@@ -248,13 +251,7 @@ class BlockAttnResUpdateOpBuilder(OpBuilder):
                         f"{output_norm_weight.shape} with D={partial_block.shape[HIDDEN_DIM_INDEX]}."
                     ),
                 )
-                torch._check(
-                    MIN_OUTPUT_NORM_EPS <= output_norm_eps <= MAX_OUTPUT_NORM_EPS,
-                    lambda: (
-                        "output_norm_eps must be in [FLT_MIN, FLT_MAX] before conversion to float32, but got "
-                        f"{output_norm_eps}."
-                    ),
-                )
+                _check_eps(output_norm_eps, "output_norm_eps")
             h = torch.empty(delta.shape, dtype=delta.dtype, device="meta")
             return h
 
@@ -326,8 +323,8 @@ def block_attn_res_update(
             shape ``(T,)``，dtype 为 ``torch.float32``，且必须连续。
         exp_sum (Tensor): ``block_attn_res_prepare`` 输出的历史 softmax
             分母累积值，shape ``(T,)``，dtype 为 ``torch.float32``，且必须连续。
-        eps (float64, optional): RMSNorm 数值稳定项，必须为有限正数，
-            默认值为 ``1e-6``。以 double 传入 ACLNN，非空计算时转换为 float32 后仍须为有限正数。
+        eps (float64, optional): RMSNorm 数值稳定项，默认值为 ``1e-6``。
+            转换为 float32 前必须在 ``[FLT_MIN, FLT_MAX]`` 范围内，空输入也适用。
         output_norm_weight (Tensor, optional): 下一子层 RMSNorm 的 gamma，shape ``(D,)``，
             dtype 为 BF16 或 FP32，必须连续且与其他输入在同一设备。``None`` 表示不启用输出 RMSNorm。
         output_norm_eps (float64, optional): 输出 RMSNorm 独立的 epsilon，默认 ``1e-6``；

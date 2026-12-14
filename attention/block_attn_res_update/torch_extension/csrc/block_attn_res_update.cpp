@@ -12,7 +12,6 @@
 
 #include <c10/core/DeviceGuard.h>
 
-#include <cmath>
 #include <limits>
 
 #include "aclnn_common.h"
@@ -37,9 +36,10 @@ void CheckTensorContiguous(const at::Tensor& tensor, const char* name)
                 tensor.strides(), ".");
 }
 
-void CheckEps(double eps)
+void CheckEps(double eps, const char* name)
 {
-    TORCH_CHECK(std::isfinite(eps) && eps > 0.0, "eps must be finite and greater than 0, but got ", eps, ".");
+    TORCH_CHECK(eps >= std::numeric_limits<float>::min() && eps <= std::numeric_limits<float>::max(), name,
+                " must be in [FLT_MIN, FLT_MAX] before conversion to float32, but got ", eps, ".");
 }
 
 void CheckInputs(const at::Tensor& partialBlock, const at::Tensor& delta, const at::Tensor& pseudoQuery,
@@ -69,7 +69,7 @@ void CheckInputs(const at::Tensor& partialBlock, const at::Tensor& delta, const 
     CheckTensorDevice(logitMax, expectedDevice, "logit_max");
     CheckTensorDevice(expSum, expectedDevice, "exp_sum");
 
-    CheckEps(eps);
+    CheckEps(eps, "eps");
 
     TORCH_CHECK(partialBlock.dim() == MATRIX_DIM_NUM, "partial_block must be ", MATRIX_DIM_NUM, "D, but got ",
                 partialBlock.dim(), "D.");
@@ -120,9 +120,7 @@ at::Tensor BlockAttnResUpdate(at::Tensor& partialBlock, const at::Tensor& delta,
         CheckTensorContiguous(weight, "output_norm_weight");
         TORCH_CHECK(weight.dim() == VECTOR_DIM_NUM && weight.size(0) == partialBlock.size(HIDDEN_DIM_INDEX),
                     "output_norm_weight must have shape [D], but got ", weight.sizes(), ".");
-        TORCH_CHECK(
-            outputNormEps >= std::numeric_limits<float>::min() && outputNormEps <= std::numeric_limits<float>::max(),
-            "output_norm_eps must be in [FLT_MIN, FLT_MAX] before conversion to float32, but got ", outputNormEps, ".");
+        CheckEps(outputNormEps, "output_norm_eps");
     }
 
     at::Tensor h{nullptr};

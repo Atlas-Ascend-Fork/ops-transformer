@@ -11,54 +11,56 @@
 #ifndef BLOCK_ATTN_RES_UPDATE_CPU_DEBUG_STUB_H
 #define BLOCK_ATTN_RES_UPDATE_CPU_DEBUG_STUB_H
 
+#include <cassert>
 #include <cstdint>
+#include <cstring>
+#include <type_traits>
 
 #include "tikicpulib.h"
 #include "blaze_kernel_stub.h"
-
-// CANN 9.2 tikicpulib declares the legacy eight-argument intrinsic, while the
-// Ascend950 Tensor API calls the current nine-argument form.
-inline void copy_gm_to_cbuf_v2(__cbuf__ void* dst, __gm__ void* src, uint8_t sid, uint32_t nBurst, uint32_t lenBurst,
-                               uint8_t padFuncMode, uint64_t l2CacheCtl, uint64_t srcStride, uint32_t dstStride)
-{
-    (void)l2CacheCtl;
-    copy_gm_to_cbuf_v2(dst, src, sid, nBurst, lenBurst, padFuncMode, srcStride, dstStride);
-}
-
 #include "kernel_operator.h"
 #include "tensor_api/tensor.h"
 
-namespace BlockAttnResUpdateOps::CpuDebug {
+// Both operator stubs can be included in one translation unit.
+#ifndef BLOCK_ATTN_RES_UT_UB_PTR_OVERLOADS
+#define BLOCK_ATTN_RES_UT_UB_PTR_OVERLOADS
+namespace asc::te {
 
-template <typename T>
-__ubuf__ T* ToPhysicalUbAddress(uint64_t byteOffset)
+// Device code addresses UB by byte offset. CPU debug needs a pointer into the current core's UB.
+// Limit these overloads to UB so GM pointers and other memory spaces keep SDK semantics.
+template <typename Location, typename T, std::enable_if_t<std::is_same_v<Location, location::ub>, int> = 0>
+__aicore__ inline auto make_mem_ptr(uint64_t byteOffset)
 {
-    const uint32_t offset = static_cast<uint32_t>(byteOffset);
-    AscendC::LocalTensor<uint8_t> localTensor(AscendC::TPosition::VECCALC, offset, AscendC::TOTAL_UB_SIZE - offset);
-    return reinterpret_cast<__ubuf__ T*>(localTensor.GetPhyAddr());
+    assert(byteOffset < AscendC::TOTAL_UB_SIZE);
+    AscendC::LocalTensor<uint8_t> ub(AscendC::TPosition::VECCALC, 0, AscendC::TOTAL_UB_SIZE);
+    return make_mem_ptr<Location>(reinterpret_cast<__ubuf__ T*>(ub.GetPhyAddr(static_cast<uint32_t>(byteOffset))));
 }
 
-} // namespace BlockAttnResUpdateOps::CpuDebug
-
-namespace AscendC::Te {
-
-template <typename PtrPattern, typename DataType, typename Addr, EnableMakePtrByTrait<PtrPattern, Addr> = 0>
-__aicore__ inline auto BlockAttnResUpdateMakeMemPtr(Addr byteOffset)
+// A literal 0 otherwise selects the SDK's generic integer overload.
+template <typename Location, typename T, std::enable_if_t<std::is_same_v<Location, location::ub>, int> = 0>
+__aicore__ inline auto make_mem_ptr(int byteOffset)
 {
-    auto* physicalAddress = BlockAttnResUpdateOps::CpuDebug::ToPhysicalUbAddress<DataType>(byteOffset);
-    return MakeMemPtr<PtrPattern>(physicalAddress);
+    return make_mem_ptr<Location, T>(static_cast<uint64_t>(byteOffset));
 }
 
-template <typename PtrPattern, typename Iterator, EnableMakeHardwarePtr<PtrPattern, Iterator> = 0>
-__aicore__ inline constexpr auto BlockAttnResUpdateMakeMemPtr(Iterator iterator)
-{
-    return MakeMemPtr<PtrPattern>(iterator);
-}
+} // namespace asc::te
+#endif // BLOCK_ATTN_RES_UT_UB_PTR_OVERLOADS
 
-} // namespace AscendC::Te
+#ifndef __tiling_data_ptr__
+#define __tiling_data_ptr__
+#endif
 
-// The production kernel keeps using logical UB byte offsets. Redirect only this
-// forced-include UT translation unit to the physical-address adapter above.
-#define MakeMemPtr BlockAttnResUpdateMakeMemPtr
+#ifndef GET_TILING_DATA_WITH_STRUCT
+#define GET_TILING_DATA_WITH_STRUCT(tilingStruct, tilingData, tilingArg) \
+    tilingStruct tilingData; \
+    std::memcpy(&tilingData, tilingArg, sizeof(tilingStruct))
+#endif
+
+// The pointer must refer to an aligned object that lives for the duration of the kernel call.
+#ifndef GET_TILING_DATA_PTR_WITH_STRUCT
+#define GET_TILING_DATA_PTR_WITH_STRUCT(tilingStruct, tilingData, tilingArg) \
+    GET_TILING_DATA_WITH_STRUCT(tilingStruct, tilingData##Storage, tilingArg); \
+    auto* tilingData = &tilingData##Storage
+#endif
 
 #endif // BLOCK_ATTN_RES_UPDATE_CPU_DEBUG_STUB_H

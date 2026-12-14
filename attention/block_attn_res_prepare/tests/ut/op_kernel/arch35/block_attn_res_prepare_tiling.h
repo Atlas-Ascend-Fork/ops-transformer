@@ -11,27 +11,10 @@
 #ifndef TEST_BLOCK_ATTN_RES_PREPARE_TILING_H
 #define TEST_BLOCK_ATTN_RES_PREPARE_TILING_H
 
-#include <cstdint>
-#include <cstring>
+#include "../../../../op_kernel/arch35/block_attn_res_prepare_tiling_data.h"
 
 #ifdef __CCE_KT_TEST__
 #include "block_attn_res_prepare_cpu_debug_stub.h"
 #endif
-
-#include "../../../../op_kernel/arch35/block_attn_res_prepare_tiling_data.h"
-
-template <typename T>
-inline void InitBlockAttnResPrepareTilingData(const uint8_t* tiling, T* tilingData)
-{
-    std::memcpy(tilingData, tiling, sizeof(T));
-}
-
-#ifdef GET_TILING_DATA_WITH_STRUCT
-#undef GET_TILING_DATA_WITH_STRUCT
-#endif
-
-#define GET_TILING_DATA_WITH_STRUCT(tilingStruct, tilingData, tilingArg) \
-    tilingStruct tilingData; \
-    InitBlockAttnResPrepareTilingData(reinterpret_cast<const uint8_t*>(tilingArg), &tilingData)
 
 #endif // TEST_BLOCK_ATTN_RES_PREPARE_TILING_H
