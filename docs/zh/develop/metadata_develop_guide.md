@@ -44,7 +44,7 @@ Metadata算子是一类运行于AI CPU的前置算子。其执行过程为：读
 
 ## Kernel实现
 
-Kernel实现与AI CPU算子一致，详情请参考《[AI CPU算子开发指南](./aicpu_develop_guide.md)》的[Kernel实现](./aicpu_develop_guide.md#Kernel实现)章节。
+Kernel实现与AI CPU算子一致，详情请参考《[AI CPU算子开发指南](./aicpu_develop_guide.md)》的[Kernel实现](./aicpu_develop_guide.md#kernel实现)章节。
 
 ## aclnn适配
 
