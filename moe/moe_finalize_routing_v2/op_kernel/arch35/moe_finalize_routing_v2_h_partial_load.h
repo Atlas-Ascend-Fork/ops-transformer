@@ -346,14 +346,14 @@ public:
 
     __aicore__ inline void Process()
     {
-        const int64_t start = GetBlockIdx() * this->d_->rowOfFormerBlock;
-        const int64_t count =
-            GetBlockIdx() == GetBlockNum() - 1 ? this->d_->rowOfTailBlock : this->d_->rowOfFormerBlock;
-        for (int64_t row = start; row < start + count; ++row) {
-            for (int64_t h = 0; h < this->d_->h; h += this->d_->hFactor) {
-                const uint32_t length = static_cast<uint32_t>(this->Min(this->d_->h - h, this->d_->hFactor));
-                this->ComputeMx4BatchTile(row, h, length);
-            }
+        // Each task owns disjoint output columns and accumulates all K routes in order.
+        const int64_t tiles = this->d_->hLoop;
+        const int64_t tasks = this->d_->row * tiles;
+        for (int64_t task = GetBlockIdx(); task < tasks; task += GetBlockNum()) {
+            const int64_t row = task / tiles;
+            const int64_t h = (task % tiles) * this->d_->hFactor;
+            const uint32_t length = static_cast<uint32_t>(this->Min(this->d_->h - h, this->d_->hFactor));
+            this->ComputeMx4BatchTile(row, h, length);
         }
     }
 };
@@ -378,7 +378,6 @@ public:
         data_ = data;
         coreIdx_ = GetBlockIdx();
         coreNum_ = GetBlockNum();
-        isTailCore_ = (coreIdx_ == coreNum_ - 1);
         this->InitMx8Optional(data, pipe, expandedRowIdx, expertIdx, bias, scales, 1);
         hasX1_ = x1 != nullptr;
         hasX2_ = x2 != nullptr;
@@ -391,15 +390,12 @@ public:
         yGm_.SetGlobalBuffer((__gm__ bfloat16_t*)y);
 
         scalesRowElemNum_ = Mx8ScaleStride(data_->h);
-        auto hFactor = static_cast<uint32_t>(data_->hFactor);
-        scaleNumAligned_ = CeilAlign(hFactor / MX8_SCALE_BLOCK_SIZE, MX8_UB_F32_PER_BLOCK);
+        // Size every queue for the full final vector. GM transfers still use the logical tile length.
+        const uint32_t hFactor = CeilAlign(static_cast<uint32_t>(data_->hFactor), static_cast<uint32_t>(VL_FP32));
         auto scaleTileLen = static_cast<uint32_t>(
             CeilAlign(static_cast<int64_t>(hFactor / MX8_SCALE_BLOCK_SIZE), static_cast<int64_t>(UBBLOCKSIZE)));
         auto rowsBf16Len = hFactor * sizeof(bfloat16_t);
         auto yLen = hFactor * sizeof(float);
-        auto scratchLen = static_cast<uint32_t>(
-            CeilAlign(Mx8ScratchBytes(hFactor, scaleNumAligned_), static_cast<uint32_t>(UBBLOCKSIZE)));
-
         pipe_->InitBuffer(expandedXQue_, 1, hFactor);
         pipe_->InitBuffer(scalesQue_, 1, scaleTileLen);
         if (hasX1_) {
@@ -412,56 +408,40 @@ public:
             pipe_->InitBuffer(biasQue_, 1, rowsBf16Len);
         }
         pipe_->InitBuffer(yQue_, 1, yLen);
-        pipe_->InitBuffer(scratchBuf_, scratchLen);
-        InitScaleIndex();
     }
 
     __aicore__ void Process()
     {
-        int64_t rowOuterLoop = isTailCore_ ? data_->rowLoopOfTailBlock : data_->rowLoopOfFormerBlock;
-        for (int64_t rowOuterIdx = 0; rowOuterIdx < rowOuterLoop; ++rowOuterIdx) {
-            for (int64_t hIdx = 0; hIdx < data_->hLoop; hIdx += 1) {
-                int64_t curHFactor = (hIdx == data_->hLoop - 1) ? data_->tailHFactor : data_->hFactor;
-                int64_t elemOffset =
-                    (coreIdx_ * data_->rowOfFormerBlock) * data_->h + rowOuterIdx * data_->h + hIdx * data_->hFactor;
-                int64_t elemLen = curHFactor;
-
-                if (hasX1_) {
-                    LocalTensor<bfloat16_t> x1Local = x1Que_.AllocTensor<bfloat16_t>();
-                    CopyIn<bfloat16_t>(x1Gm_[elemOffset], x1Local, 1, elemLen);
-                    x1Que_.EnQue(x1Local);
-                }
-                if (hasX2_) {
-                    LocalTensor<bfloat16_t> x2Local = x2Que_.AllocTensor<bfloat16_t>();
-                    CopyIn<bfloat16_t>(x2Gm_[elemOffset], x2Local, 1, elemLen);
-                    x2Que_.EnQue(x2Local);
-                }
-
-                LocalTensor<float> yLocal = yQue_.AllocTensor<float>();
-                ProcessX1AndX2Input(yLocal, static_cast<uint32_t>(elemLen));
-                PipeBarrier<PIPE_V>();
-                ProcessInput(yLocal, rowOuterIdx, hIdx, curHFactor);
-                Cast(yLocal.template ReinterpretCast<bfloat16_t>(), yLocal, RoundMode::CAST_RINT, elemLen);
-                yQue_.EnQue(yLocal);
-
-                yLocal = yQue_.DeQue<float>();
-                CopyOut<bfloat16_t>(yLocal.template ReinterpretCast<bfloat16_t>(), yGm_[elemOffset], 1, elemLen);
-                yQue_.FreeTensor(yLocal);
+        // Tiles are disjoint in Y. Keep the route reduction local to each tile.
+        const int64_t tasks = data_->row * data_->hLoop;
+        for (int64_t task = coreIdx_; task < tasks; task += coreNum_) {
+            const int64_t row = task / data_->hLoop;
+            const int64_t hIdx = task % data_->hLoop;
+            const int64_t elemLen = (hIdx == data_->hLoop - 1) ? data_->tailHFactor : data_->hFactor;
+            const int64_t elemOffset = row * data_->h + hIdx * data_->hFactor;
+            if (hasX1_) {
+                LocalTensor<bfloat16_t> x1Local = x1Que_.AllocTensor<bfloat16_t>();
+                CopyIn<bfloat16_t>(x1Gm_[elemOffset], x1Local, 1, elemLen);
+                x1Que_.EnQue(x1Local);
             }
+            if (hasX2_) {
+                LocalTensor<bfloat16_t> x2Local = x2Que_.AllocTensor<bfloat16_t>();
+                CopyIn<bfloat16_t>(x2Gm_[elemOffset], x2Local, 1, elemLen);
+                x2Que_.EnQue(x2Local);
+            }
+            LocalTensor<float> yLocal = yQue_.AllocTensor<float>();
+            ProcessX1AndX2Input(yLocal, static_cast<uint32_t>(elemLen));
+            PipeBarrier<PIPE_V>();
+            ProcessInput(yLocal, row, hIdx, elemLen);
+            Cast(yLocal.template ReinterpretCast<bfloat16_t>(), yLocal, RoundMode::CAST_RINT, elemLen);
+            yQue_.EnQue(yLocal);
+            yLocal = yQue_.DeQue<float>();
+            CopyOut<bfloat16_t>(yLocal.template ReinterpretCast<bfloat16_t>(), yGm_[elemOffset], 1, elemLen);
+            yQue_.FreeTensor(yLocal);
         }
     }
 
 private:
-    __aicore__ void InitScaleIndex()
-    {
-        LocalTensor<float> scratch = scratchBuf_.Get<float>();
-        LocalTensor<float> values, biasValues, scaleExpanded, scaleF32;
-        LocalTensor<uint32_t> scaleIndex;
-        Mx8GetScratchTensors(scratch, static_cast<uint32_t>(data_->hFactor), scaleNumAligned_, values, biasValues,
-                             scaleExpanded, scaleF32, scaleIndex);
-        Mx8BuildScaleIndex(scaleIndex, static_cast<uint32_t>(data_->hFactor));
-    }
-
     __aicore__ void ProcessX1AndX2Input(const LocalTensor<float>& yLocal, uint32_t elemNum)
     {
         LocalTensor<bfloat16_t> x1Local, x2Local;
@@ -480,13 +460,11 @@ private:
         }
     }
 
-    __aicore__ void ProcessInput(const LocalTensor<float>& yLocal, int64_t rowOuterIdx, int64_t hIdx,
-                                 int64_t curHFactor)
+    __aicore__ void ProcessInput(const LocalTensor<float>& yLocal, int64_t rowIndex, int64_t hIdx, int64_t curHFactor)
     {
         // 尾块不足 32 个元素也占一个 scale，按向上取整拷入
         uint32_t numScales =
             static_cast<uint32_t>(Ops::Base::CeilDiv(curHFactor, static_cast<int64_t>(MX8_SCALE_BLOCK_SIZE)));
-        const int64_t rowIndex = coreIdx_ * data_->rowOfFormerBlock + rowOuterIdx;
         for (int64_t kIdx = 0; kIdx < data_->k; ++kIdx) {
             int64_t gatherRowIdx, expert;
             if (!this->Route(rowIndex, kIdx, gatherRowIdx, expert)) {
@@ -516,24 +494,59 @@ private:
         }
     }
 
+    // Split-H buffers start at aligned UB addresses. Decode, scale and reduce directly
+    // into the FP32 accumulator, without a per-column scale-index scratch tensor.
+    template <bool HAS_BIAS>
+    __aicore__ inline void Accumulate(__ubuf__ float* dst, __ubuf__ T* x, __ubuf__ uint8_t* scales,
+                                      __ubuf__ bfloat16_t* bias, uint32_t length, float weight)
+    {
+        __VEC_SCOPE__
+        {
+            RegTensor<T> raw;
+            RegTensor<uint8_t> scaleBytes;
+            RegTensor<uint32_t> scaleIndex;
+            RegTensor<float> value, acc, biasValue;
+            MaskReg all = CreateMask<uint32_t, MaskPattern::ALL>();
+            Arange((RegTensor<int32_t>&)scaleIndex, 0);
+            ShiftRights(scaleIndex, scaleIndex, MX_SCALE_GROUP_SHIFT, all);
+            UnalignRegForLoad scaleState;
+            LoadUnAlignPre<uint8_t>(scaleState, scales);
+            uint32_t remaining = length;
+            const uint16_t loops = (length + VL_FP32 - 1) / VL_FP32;
+            for (uint16_t i = 0; i < loops; ++i) {
+                MaskReg mask = UpdateMask<float>(remaining);
+                LoadAlign<T, LoadDist::DIST_UNPACK4_B8>(raw, x + i * VL_FP32);
+                Cast<float, T, castTraitB162B32Even>(value, raw, mask);
+                LoadUnAlign(scaleBytes, scaleState, scales, VL_FP32 / MX8_SCALE_BLOCK_SIZE);
+                ApplyMxScale(value, scaleBytes, scaleIndex, mask);
+                if constexpr (HAS_BIAS) {
+                    LoadInputData<bfloat16_t>(biasValue, bias, mask, i * VL_FP32);
+                    Add(value, value, biasValue, mask);
+                }
+                Muls(value, value, weight, mask);
+                LoadAlign(acc, dst + i * VL_FP32);
+                Add(acc, acc, value, mask);
+                StoreAlign(dst + i * VL_FP32, acc, mask);
+            }
+        }
+    }
+
     __aicore__ void ComputeDequantize(const LocalTensor<float>& yLocal, uint32_t elemNum)
     {
         LocalTensor<uint8_t> expandedXLocal = expandedXQue_.DeQue<uint8_t>();
         LocalTensor<uint8_t> scalesLocal = scalesQue_.DeQue<uint8_t>();
-        Mx8WaitScaleCopyReady();
+        auto dst = (__ubuf__ float*)yLocal.GetPhyAddr();
+        auto x = (__ubuf__ T*)expandedXLocal.GetPhyAddr();
+        auto scales = (__ubuf__ uint8_t*)scalesLocal.GetPhyAddr();
         LocalTensor<bfloat16_t> biasLocal;
         if (hasBiasAndExpertIdx_) {
             biasLocal = biasQue_.DeQue<bfloat16_t>();
+            Accumulate<true>(dst, x, scales, (__ubuf__ bfloat16_t*)biasLocal.GetPhyAddr(), elemNum,
+                             this->SlotWeight(0));
+        } else {
+            Accumulate<false>(dst, x, scales, nullptr, elemNum, this->SlotWeight(0));
         }
-        LocalTensor<float> scratch = scratchBuf_.Get<float>();
-        LocalTensor<float> values, biasValues, scaleExpanded, scaleF32;
-        LocalTensor<uint32_t> scaleIndex;
-        Mx8GetScratchTensors(scratch, static_cast<uint32_t>(data_->hFactor), scaleNumAligned_, values, biasValues,
-                             scaleExpanded, scaleF32, scaleIndex);
-
-        Mx8DequantizeRow<T>(yLocal, expandedXLocal, scalesLocal, biasLocal, values, biasValues, scaleExpanded, scaleF32,
-                            scaleIndex, elemNum, hasBiasAndExpertIdx_, this->SlotWeight(0));
-
+        PipeBarrier<PIPE_V>();
         expandedXQue_.FreeTensor(expandedXLocal);
         scalesQue_.FreeTensor(scalesLocal);
         if (hasBiasAndExpertIdx_) {
@@ -545,7 +558,6 @@ private:
     const MoeFinalizeRoutingV2RegbaseTilingData* data_{nullptr};
     int64_t coreIdx_{0};
     int64_t coreNum_{0};
-    bool isTailCore_{false};
 
     GlobalTensor<uint8_t> expandedXGm_;
     GlobalTensor<bfloat16_t> x1Gm_;
@@ -560,14 +572,12 @@ private:
     TQue<QuePosition::VECIN, 1> x2Que_;
     TQue<QuePosition::VECIN, 1> scalesQue_;
     TQue<QuePosition::VECOUT, 1> yQue_;
-    TBuf<TPosition::VECCALC> scratchBuf_;
 
     bool hasX1_{false};
     bool hasX2_{false};
     bool hasBiasAndExpertIdx_{false};
 
     int64_t scalesRowElemNum_{0};
-    uint32_t scaleNumAligned_{0};
 };
 
 template <int32_t DROP_PAD_MODE>

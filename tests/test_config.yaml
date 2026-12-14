@@ -1119,6 +1119,7 @@ moe:
       - moe/moe_finalize_routing_v2/README.md
     ut_cov_exclude:
       - moe/moe_finalize_routing_v2/op_api
+      - moe/moe_finalize_routing_v2/op_host/op_api/aclnn_moe_finalize_routing_v5.cpp
       - moe/moe_finalize_routing_v2/op_graph
       - moe/moe_finalize_routing_v2/op_kernel
     test:

@@ -68,7 +68,7 @@ static aclnnStatus CheckMx8BufferShapes(const aclTensor* expandedX, const aclTen
     constexpr int64_t blockSize = 32;
     constexpr int64_t scaleAlign = 2;
     CHECK_RET(h > 0 && indexCount >= 0 && indexCount % k == 0, ACLNN_ERR_PARAM_INVALID);
-    const int64_t blocks = h / blockSize;
+    const int64_t blocks = h / blockSize + (h % blockSize != 0);
     const int64_t stride = (blocks + scaleAlign - 1) / scaleAlign * scaleAlign;
     const int64_t rows =
         expandedShape.GetDimNum() == 2 ? expandedShape.GetDim(0) : expandedShape.GetDim(0) * expandedShape.GetDim(1);
