@@ -108,6 +108,11 @@ __aicore__ inline void GetSingleCoreParam(RunParamStr<isInfer>& runParam, const 
         } else {
             actualS1Size =
                 (constInfo.actualSeqLenSize == actualSeqMin) ? actualSeqQlenAddr[0] : actualSeqQlenAddr[sIdx];
+            // The actual length input counts query tokens.  IFA and short-query
+            // PFA merge the G heads into S1 for the kernel's task loop.
+            if (constInfo.isGqa) {
+                actualS1Size *= constInfo.gSize;
+            }
         }
     }
     if (constInfo.isActualLenDimsKVNull) {

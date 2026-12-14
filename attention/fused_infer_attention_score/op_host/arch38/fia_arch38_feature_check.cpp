@@ -742,6 +742,10 @@ bool FiaArch38PromptTiling::ParseActualSeqLengthsQueryNonTnd(FiaArch38ContextPar
     } else {
         actualSeqLengths[i] = (actSeqLenDims > 1) ? static_cast<uint32_t>(actSeqLenData->GetData<int64_t>()[i]) :
                                                     static_cast<uint32_t>(actSeqLenData->GetData<int64_t>()[0]);
+        // The input is measured in query tokens; the task loop uses merged G/S1 rows.
+        if (IsGS1Merged()) {
+            actualSeqLengths[i] *= gSize;
+        }
         if (actualSeqLengths[i] != queryShapeInfo.s) {
             needInit = 1;
             OP_CHECK_IF((sparseNextTokens < 0) &&

@@ -94,7 +94,7 @@ bool FiaArch38PromptTiling::CheckArch38ScenarioSupported(const FiaArch38ContextP
                                                "band mask is not supported on this platform"),
         return false);
 
-    // IFA / 合轴在调用点前已按 gSize 改写 queryShapeInfo.n/.s，下面 qs == kvs、qs > 1 等
+    // IFA / 合轴在调用点前已按 gSize 改写 queryShapeInfo.n/.s，下面 qs 与 kvs 的关系、qs > 1 等
     // PFA 原始形状约束不适用，因此这里只跳过形状相关检查（平台级约束已在上方执行）。
     if (enableIFA || enablePFAMerge) {
         return true;
@@ -107,7 +107,7 @@ bool FiaArch38PromptTiling::CheckArch38ScenarioSupported(const FiaArch38ContextP
     if (!enableMask) {
         return true;
     }
-    return CheckArch38MaskConstraints(contextKeyParams);
+    return CheckArch38MaskConstraints(contextKeyParams, queryShapeInfo);
 }
 
 bool FiaArch38PromptTiling::CheckArch38UnsupportedFeatures(const FiaArch38ContextParams& contextKeyParams) const
@@ -170,27 +170,26 @@ bool FiaArch38PromptTiling::CheckArch38ShapeConstraints(const FiaArch38ContextPa
                                                       "batch size must be in [1, 740] on this platform"),
                 return false);
 
-    // 矩形 Prefill（Sq != Skv）暂不开放：D=32/D=96 与其他 D 一样要求 Sq == Skv。
-    // 矩形分块下的 mask 窗口与 head 偏移尚未验证通过，放行会静默算错，故在 Host 阶段拒绝。
-    const uint64_t kvSeqLen = static_cast<uint64_t>(S2);
-    OP_CHECK_IF((queryShapeInfo.s != kvSeqLen),
-                OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
-                    contextKeyParams.opName, "query, key/value",
-                    (std::to_string(queryShapeInfo.s) + ", " + std::to_string(kvSeqLen)).c_str(),
-                    "query seq length must equal kv seq length on this platform"),
-                return false);
-
-    OP_CHECK_IF(((queryShapeInfo.s <= 1UL) || (S2 <= 1U)),
+    // Q and KV are independently bounded; the main loop tiles Q and walks KV
+    // using their respective lengths. A one-token KV is a valid PFA tail.
+    OP_CHECK_IF(((queryShapeInfo.s <= 1UL) || (S2 == 0U)),
                 OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
                     contextKeyParams.opName, "query, key/value",
                     (std::to_string(queryShapeInfo.s) + ", " + std::to_string(S2)).c_str(),
-                    "query and kv seq length must be greater than 1 on this platform"),
+                    "query seq length must be greater than 1 and kv seq length must be positive on this platform"),
                 return false);
 
-    OP_CHECK_IF((kvSeqLen > static_cast<uint64_t>(ARCH38_SUPPORTED_MAX_SEQ)),
+    OP_CHECK_IF((queryShapeInfo.s > static_cast<uint64_t>(ARCH38_SUPPORTED_MAX_SEQ)),
                 OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
-                    contextKeyParams.opName, "key/value", std::to_string(kvSeqLen).c_str(),
+                    contextKeyParams.opName, "query", std::to_string(queryShapeInfo.s).c_str(),
                     "seq length must be less than or equal to ARCH38_SUPPORTED_MAX_SEQ on this platform"),
+                return false);
+
+    // The former equality constraint also limited KV length to 4096.
+    OP_CHECK_IF((S2 > static_cast<uint32_t>(ARCH38_SUPPORTED_MAX_SEQ)),
+                OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+                    contextKeyParams.opName, "key/value", std::to_string(S2).c_str(),
+                    "kv seq length must be less than or equal to ARCH38_SUPPORTED_MAX_SEQ on this platform"),
                 return false);
 
     return CheckArch38HeadAndSparse(contextKeyParams);
@@ -223,13 +222,18 @@ bool FiaArch38PromptTiling::CheckArch38HeadAndSparse(const FiaArch38ContextParam
     return true;
 }
 
-bool FiaArch38PromptTiling::CheckArch38MaskConstraints(const FiaArch38ContextParams& contextKeyParams) const
+bool FiaArch38PromptTiling::CheckArch38MaskConstraints(const FiaArch38ContextParams& contextKeyParams,
+                                                       const PFAShapeInfo& queryShapeInfo) const
 {
-    // With sparseMode = 0, nextTokensPerbatch always equals this attribute, no per-batch conversion needed.
-    OP_CHECK_IF((sparseNextTokens != 0),
+    // For rectangular attention, a full KV window also permits a rectangular mask.
+    const bool isCrossAttention = queryShapeInfo.s != static_cast<uint64_t>(S2);
+    const bool fullKvWindow = isCrossAttention && (sparsePreTokens >= static_cast<int64_t>(queryShapeInfo.s)) &&
+                              (sparseNextTokens >= static_cast<int64_t>(S2));
+    OP_CHECK_IF((sparseNextTokens != 0 && !fullKvWindow),
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(contextKeyParams.opName, "next_tokens",
                                                       std::to_string(sparseNextTokens).c_str(),
-                                                      "attention mask requires nextTokens = 0"),
+                                                      "attention mask requires nextTokens = 0 or a full KV window "
+                                                      "for cross attention"),
                 return false);
 
     OP_CHECK_IF((sparsePreTokens <= 0),

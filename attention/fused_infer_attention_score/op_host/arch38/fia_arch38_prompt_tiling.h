@@ -368,7 +368,8 @@ protected:
     bool CheckArch38ShapeConstraints(const FiaArch38ContextParams& contextKeyParams,
                                      const PFAShapeInfo& queryShapeInfo) const;
     bool CheckArch38HeadAndSparse(const FiaArch38ContextParams& contextKeyParams) const;
-    bool CheckArch38MaskConstraints(const FiaArch38ContextParams& contextKeyParams) const;
+    bool CheckArch38MaskConstraints(const FiaArch38ContextParams& contextKeyParams,
+                                    const PFAShapeInfo& queryShapeInfo) const;
 
 protected:
     gert::TilingContext* context_ = nullptr;
