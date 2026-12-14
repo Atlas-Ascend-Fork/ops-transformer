@@ -707,7 +707,7 @@ TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, UnionNeverBuildsFdSched
     EXPECT_EQ(result.fdScheduleFlags, FD_ACTUAL_BLOCK_PREFIX);
 }
 
-// Runtime AICPU feeds unionSize as blockShapeX (currently 8). Signature must
+// Runtime AICPU feeds unionSize as blockShapeX. Signature must
 // accept X=8 and differ from maskType=0 (X=1) so kernel ValidateMetadata can
 // match tiling->blockShapeX without colliding with non-causal metadata.
 TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, UnionRuntimeBlockShapeXAccepted)
@@ -732,9 +732,22 @@ TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, UnionRuntimeBlockShapeX
     EXPECT_EQ(unionResult.fdActiveCoreNum, 0);
     EXPECT_EQ(unionResult.combineTaskNum, 0);
 
-    input.blockShapeX = 4; // unsupported unionSize
-    ScheduleResult rejected;
-    EXPECT_EQ(BuildSchedule(input, rejected), BSAScheduleStatus::BSA_INVALID_PARAM);
+    for (int64_t blockShapeX : {2, 4, 6, 8, 10, 12, 14, 16}) {
+        input.blockShapeX = blockShapeX;
+        ScheduleResult accepted;
+        ASSERT_EQ(BuildSchedule(input, accepted), BSAScheduleStatus::BSA_SUCCESS);
+        EXPECT_EQ(accepted.saTotalTaskNum, unionResult.saTotalTaskNum);
+        EXPECT_EQ(accepted.fdActiveCoreNum, 0);
+        if (blockShapeX != kUnionSize) {
+            EXPECT_NE(accepted.configSignature, unionResult.configSignature);
+        }
+    }
+
+    for (int64_t blockShapeX : {0, 1, 3, 15, 17, 18}) {
+        input.blockShapeX = blockShapeX;
+        ScheduleResult rejected;
+        EXPECT_EQ(BuildSchedule(input, rejected), BSAScheduleStatus::BSA_INVALID_PARAM);
+    }
 }
 
 // Union sparse dim1 is capacity: qBlockStorageNum may exceed actual group count.

@@ -18,6 +18,11 @@ namespace generic_block_sparse_attention_metadata {
 
 using MetadataType = int32_t;
 
+constexpr bool IsSupportedUnionSize(int64_t size)
+{
+    return size >= 2 && size <= 16 && size % 2 == 0;
+}
+
 constexpr uint32_t METADATA_TOTAL_SIZE = 1024U;
 constexpr uint32_t MAX_AIC_CORE_NUM = 36U;
 constexpr uint32_t MAX_DECODE_CORE_NUM = 32U;

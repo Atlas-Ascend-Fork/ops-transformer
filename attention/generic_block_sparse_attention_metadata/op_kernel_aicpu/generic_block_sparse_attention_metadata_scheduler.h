@@ -257,13 +257,13 @@ inline bool IsUnionQuantTypeSupported(int64_t quantType)
 inline bool IsScheduleInputValid(const ScheduleInput& input)
 {
     using namespace optiling::generic_block_sparse_attention_metadata;
-    // Regular modes keep X=1. Union (maskType=3) feeds the real unionSize (currently 8) so
+    // Regular modes keep X=1. Union (maskType=3) feeds the runtime union size so
     // CalculateConfigSignature stays aligned with the attention kernel's tiling->blockShapeX.
     // qSeqLens are already converted to group counts before BuildSchedule for Union.
-    constexpr int64_t kSupportedUnionSize = 8;
-    const bool blockShapeXOk = (input.maskType == 3 && input.blockShapeX == kSupportedUnionSize) ||
-                               (input.maskType != 3 && input.blockShapeX == 1);
-    return input.batchSize >= 0 && input.numQHeads > 0 && input.numKvHeads > 0 && input.headDim > 0 && blockShapeXOk &&
+    const bool isValidBlockShapeX =
+        input.maskType == 3 ? IsSupportedUnionSize(input.blockShapeX) : input.blockShapeX == 1;
+    return input.batchSize >= 0 && input.numQHeads > 0 && input.numKvHeads > 0 && input.headDim > 0 &&
+           isValidBlockShapeX &&
            (input.quantType != 6 ||
             (input.numQHeads % input.numKvHeads == 0 &&
              input.numQHeads / input.numKvHeads <= GbsaKernelArch35::Mxfp8Descriptor::MAX_GROUP_SIZE)) &&

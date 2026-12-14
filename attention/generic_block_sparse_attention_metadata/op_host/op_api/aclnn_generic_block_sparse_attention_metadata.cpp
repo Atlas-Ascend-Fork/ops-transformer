@@ -49,8 +49,6 @@ constexpr int64_t GBSA_HEAD_DIM_192 = 192;
 constexpr int64_t GBSA_HEAD_DIM_256 = 256;
 constexpr int64_t GBSA_CURRENT_MAX_GROUP_SIZE = 128;
 constexpr int64_t GBSA_CURRENT_BLOCK_SHAPE_X = 1;
-// Union mode reads unionSize from blockShapeX; only 8 is supported today.
-constexpr int64_t GBSA_SUPPORTED_UNION_SIZE = 8;
 constexpr int64_t GBSA_MASK_TYPE_UNION = 3;
 constexpr int64_t GBSA_CURRENT_BLOCK_SHAPE_Y = 128;
 constexpr int64_t GBSA_MAX_BLOCK_SHAPE_Y = 128;
@@ -173,13 +171,15 @@ aclnnStatus CheckGbsaBlockAttrs(int64_t blockShapeX, int64_t blockShapeY, int64_
                                 bool arch35NonQuant = false, bool arch22GeneralizedY = false,
                                 bool arch22PagedGeneralizedY = false, bool mxfp8 = false)
 {
-    // Regular: X=1. Union (maskType=3): X is unionSize, currently only 8.
-    const int64_t expectedBlockShapeX =
-        maskType == GBSA_MASK_TYPE_UNION ? GBSA_SUPPORTED_UNION_SIZE : GBSA_CURRENT_BLOCK_SHAPE_X;
-    if (blockShapeX != expectedBlockShapeX) {
+    const bool validBlockShapeX =
+        maskType == GBSA_MASK_TYPE_UNION ?
+            optiling::generic_block_sparse_attention_metadata::IsSupportedUnionSize(blockShapeX) :
+            blockShapeX == GBSA_CURRENT_BLOCK_SHAPE_X;
+    if (!validBlockShapeX) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                "blockShapeX=%lld is invalid for maskType=%lld (expected %lld; union uses X as unionSize).",
-                blockShapeX, maskType, expectedBlockShapeX);
+                "blockShapeX=%lld is invalid for maskType=%lld; expected 1 for regular mode or an even value"
+                " in [2, 16] for Union.",
+                blockShapeX, maskType);
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (mxfp8 && blockShapeY != 4 && blockShapeY != 8 && blockShapeY != 16 && blockShapeY != 32 && blockShapeY != 64 &&
@@ -256,7 +256,7 @@ aclnnStatus CheckGbsaScalarAttrs(int64_t numQHeads, int64_t numKvHeads, int64_t 
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "A2/A3 headDim must be in [1, 256], got %lld.", headDim);
         return ACLNN_ERR_PARAM_INVALID;
     }
-    // Union needs maskType for X=8; MXFP8 needs the mxfp8 Y=4/8/16/32/64/128 gate. Arch35
+    // Union needs maskType to validate its group size; MXFP8 needs the mxfp8 Y=4/8/16/32/64/128 gate. Arch35
     // non-quant/FP8/Union may use Y in [1, 128] when mxfp8 is false.
     return CheckGbsaBlockAttrs(blockShapeX, blockShapeY, layoutSparsePattern, maskType, isArch35 || mxfp8,
                                arch22GeneralizedY, arch22PagedGeneralizedY, mxfp8);

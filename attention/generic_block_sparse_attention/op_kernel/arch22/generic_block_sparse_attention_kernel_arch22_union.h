@@ -54,7 +54,6 @@ public:
     static constexpr uint32_t QK_READY_ID = 1;
     static constexpr uint32_t SOFTMAX_READY_ID = 2;
     static constexpr uint32_t PV_READY_ID = 3;
-    static constexpr uint32_t UNION_SIZE = 8U;
 
     __aicore__ inline GbsaUnionKernelArch22() {}
 
@@ -233,7 +232,7 @@ public:
 #endif
 
         for (uint32_t taskIdx = coreIdx; taskIdx < totalTaskNum_; taskIdx += coreNum) {
-            // One task covers a group of UNION_SIZE Q tokens; qBlockNum_/topK_
+            // One task covers a group of blockShapeX_ Q tokens; qBlockNum_/topK_
             // carry G (total groups) / U (union capacity).
             uint32_t qUnit = taskIdx / kvHeads_;
             uint32_t kvHeadIdx = taskIdx % kvHeads_;
@@ -246,7 +245,7 @@ public:
                                                             gCuSeqLengths.GetValue(static_cast<int64_t>(b)));
                 uint32_t batchLen =
                     hasSequsedQ ? static_cast<uint32_t>(gSequsedQ.GetValue(static_cast<int64_t>(b))) : storageLen;
-                const uint32_t unitLen = (batchLen + UNION_SIZE - 1U) / UNION_SIZE;
+                const uint32_t unitLen = (batchLen + blockShapeX_ - 1U) / blockShapeX_;
                 if (qUnit < accum + unitLen) {
                     batchIdx = b;
                     unitInBatch = qUnit - accum;
@@ -272,8 +271,8 @@ public:
             }
             uint32_t qSeqlen =
                 hasSequsedQ ? static_cast<uint32_t>(gSequsedQ.GetValue(static_cast<int64_t>(batchIdx))) : qStorageLen;
-            const uint32_t qTokenInBatch = unitInBatch * UNION_SIZE;
-            const uint32_t rowsInUnit = min(UNION_SIZE, qSeqlen > qTokenInBatch ? qSeqlen - qTokenInBatch : 0U);
+            const uint32_t qTokenInBatch = unitInBatch * blockShapeX_;
+            const uint32_t rowsInUnit = min(blockShapeX_, qSeqlen > qTokenInBatch ? qSeqlen - qTokenInBatch : 0U);
             const uint32_t taskRows = rowsInUnit * groupSize;
             const uint64_t qStorageToken =
                 static_cast<uint64_t>(gCuSeqLengths.GetValue(static_cast<int64_t>(batchIdx))) + qTokenInBatch;

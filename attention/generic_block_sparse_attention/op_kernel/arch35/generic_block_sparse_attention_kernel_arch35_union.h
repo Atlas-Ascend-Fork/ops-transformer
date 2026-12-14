@@ -49,7 +49,7 @@ public:
 
     static constexpr uint32_t PRE_LAUNCH = 2;
     static constexpr uint32_t KV_OFFSET_PRE_LAUNCH = 2;
-    static constexpr uint32_t UNION_SIZE = 8U;
+    static constexpr uint32_t MAX_UNION_SIZE = 16U;
     static constexpr uint32_t MAX_CROSS_CORE_BUF_STAGES = PRE_LAUNCH + 1;
     static constexpr uint32_t UB_S_OTMP_BUF_STAGES = 2;
 
@@ -182,7 +182,7 @@ public:
 #endif
 
         for (uint32_t taskIdx = coreIdx; taskIdx < totalTaskNum_; taskIdx += coreNum) {
-            // In union mode one task covers a group of UNION_SIZE Q tokens and
+            // In union mode one task covers a group of blockShapeX_ Q tokens and
             // qBlockNum_/topK_ carry G (total groups) / U (union capacity).
             uint32_t qUnit = taskIdx / kvHeads_;
             uint32_t kvHeadIdx = taskIdx % kvHeads_;
@@ -194,7 +194,7 @@ public:
             uint32_t accum = 0;
             for (uint32_t b = 0; b < batch_; ++b) {
                 ReadUnionBatch(gCuSeqLengths, gSequsedQ, hasSequsedQ, b, qSeqCapacity_, qSeq);
-                const uint32_t unitLen = CeilDiv(qSeq.actualLen, UNION_SIZE);
+                const uint32_t unitLen = CeilDiv(qSeq.actualLen, blockShapeX_);
                 if (qUnit < accum + unitLen) {
                     batchIdx = b;
                     unitInBatch = qUnit - accum;
@@ -214,8 +214,8 @@ public:
             // First Q token of this task and how many tokens it covers.
             // Batched layouts scatter LSE in [B,N,S,1] order. TND can write
             // O/LSE directly when the packed Q rows are contiguous.
-            const uint32_t qTokenInBatch = unitInBatch * UNION_SIZE;
-            const uint32_t rowsInUnit = min(UNION_SIZE, qSeqlen - qTokenInBatch);
+            const uint32_t qTokenInBatch = unitInBatch * blockShapeX_;
+            const uint32_t rowsInUnit = min(blockShapeX_, qSeqlen - qTokenInBatch);
             const uint32_t taskRows = rowsInUnit * groupSize;
             const bool contiguousIo = qFormat == Format::TND && (kvHeads_ == 1U || rowsInUnit <= 1U);
             uint64_t gmOffsetQ = UnionTensorOffset(qSeq, qTokenInBatch, qHeadStart, qHeads_, embed_);
@@ -343,7 +343,7 @@ public:
                     gQ[gmOffsetQ], tla::MakeLayout<ElementQ, LayoutQ>(strideQHead, qBaseTile_), Arch::PositionGM{});
                 blockMmadQK.loadQGM(gmQTensorTla, actualBlockShapeQ);
             } else {
-                uint64_t tokenOffsets[UNION_SIZE];
+                uint64_t tokenOffsets[MAX_UNION_SIZE];
                 for (uint32_t t = 0; t < rowsInUnit; ++t) {
                     tokenOffsets[t] = UnionTensorOffset(qSeq, qTokenInBatch + t, qHeadStart, qHeads_, embed_);
                 }

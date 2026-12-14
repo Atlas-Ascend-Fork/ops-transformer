@@ -21,8 +21,6 @@ constexpr uint32_t KERNEL_STATUS_PARAM_INVALID = 1U;
 constexpr int32_t TND_SPARSE_BLOCK_IDX_DIM_NUM = 3;
 constexpr int32_t TND_SPARSE_BLOCK_COUNT_DIM_NUM = 2;
 constexpr int32_t TND_BLOCK_CAPACITY_DIM_INDEX = 2;
-// Union size is read from block_shape_x; only 8 is supported today.
-constexpr int64_t GBSA_SUPPORTED_UNION_SIZE = 8;
 constexpr int64_t GBSA_UNION_MAX_ROWS = 128;
 constexpr int64_t GBSA_QUANT_TYPE_A8C4 = 8;
 constexpr uint32_t GBSA_A8C4_MAX_Q_SEQ_LEN = 16U;
@@ -134,11 +132,11 @@ bool GenericBlockSparseAttentionMetadataAicpu::CheckInputs()
         KERNEL_LOG_ERROR("Union mode only supports quantType=0 or 5, got %lld.", quantType_);
         return false;
     }
-    // Regular: blockShapeX=1. Union: blockShapeX is unionSize (only 8 supported).
-    const int64_t expectedBlockShapeX = maskType_ == 3 ? GBSA_SUPPORTED_UNION_SIZE : 1;
-    if (blockShapeX_ != expectedBlockShapeX) {
-        KERNEL_LOG_ERROR("block_shape_x=%lld invalid for mask_type=%lld (expected %lld).", blockShapeX_, maskType_,
-                         expectedBlockShapeX);
+    const bool isValidBlockShapeX = maskType_ == 3 ? IsSupportedUnionSize(blockShapeX_) : blockShapeX_ == 1;
+    if (!isValidBlockShapeX) {
+        KERNEL_LOG_ERROR("block_shape_x=%lld invalid for mask_type=%lld; expected 1 for regular mode or an even"
+                         " value in [2, 16] for Union.",
+                         blockShapeX_, maskType_);
         return false;
     }
 

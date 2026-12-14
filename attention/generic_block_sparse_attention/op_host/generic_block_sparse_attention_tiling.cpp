@@ -147,8 +147,6 @@ constexpr uint32_t GBSA_TILE_SIZE_512 = 512U;
 constexpr int64_t GBSA_QUANT_TYPE_NONE = 0;
 constexpr int64_t GBSA_QUANT_TYPE_FULL = 5;
 constexpr int64_t GBSA_MASK_TYPE_UNION = 3;
-// Union size is taken from blockShapeX; only 8 is supported today.
-constexpr uint32_t GBSA_SUPPORTED_UNION_SIZE = 8U;
 // Union and MXFP8 share the 2e9 field but are mutually exclusive (maskType=3 vs quantType=6).
 constexpr uint64_t GBSA_UNION_MODE_TILING_OFFSET = 2000000000ULL;
 constexpr int64_t GBSA_QUANT_TYPE_MXFP8 = 6;
@@ -241,7 +239,7 @@ ge::graphStatus ParseBlockShapeAttr(gert::TilingContext* context,
         return ge::GRAPH_FAILED;
     }
     // X is validated against maskType later: non-union requires X=1; union mode
-    // takes unionSize from blockShapeX and currently only supports X=8.
+    // takes unionSize from blockShapeX.
     if (data[0] <= 0 || data[1] <= 0 || data[1] > 128) {
         OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
             context->GetNodeName(), "blockShape",
@@ -258,12 +256,10 @@ ge::graphStatus ValidateBlockShapeForMaskType(gert::TilingContext* context, int6
 {
     if (maskType == GBSA_MASK_TYPE_UNION) {
         // Union mode: blockShapeX is the unionSize (Q tokens per group).
-        if (blockShapeX != GBSA_SUPPORTED_UNION_SIZE) {
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                context->GetNodeName(), "blockShapeX", std::to_string(blockShapeX).c_str(),
-                ("Union mode (maskType=3) reads unionSize from blockShapeX; currently only " +
-                 std::to_string(GBSA_SUPPORTED_UNION_SIZE) + " is supported")
-                    .c_str());
+        if (blockShapeX < 2U || blockShapeX > 16U || blockShapeX % 2U != 0U) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "blockShapeX",
+                                                  std::to_string(blockShapeX).c_str(),
+                                                  "Union mode requires an even blockShapeX in [2, 16]");
             return ge::GRAPH_FAILED;
         }
         return ge::GRAPH_SUCCESS;

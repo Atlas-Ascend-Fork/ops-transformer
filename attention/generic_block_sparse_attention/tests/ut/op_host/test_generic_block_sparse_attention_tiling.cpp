@@ -48,7 +48,7 @@ constexpr int64_t kD = 128;
 constexpr int64_t kTopK = 2;
 constexpr int64_t kBlockSize = 128;
 constexpr int64_t kBlockShapeX = 1;
-constexpr int64_t kUnionBlockShapeX = 8; // unionSize == blockShapeX; only 8 supported
+constexpr int64_t kUnionBlockShapeX = 8;
 constexpr uint64_t kUnionLseKeyOffset = 100000000ULL;
 constexpr int64_t kT = kBatch * kS1;
 constexpr int64_t kMaxBlocks = (kS2 + kBlockSize - 1) / kBlockSize;
@@ -2182,7 +2182,7 @@ TEST_F(generic_block_sparse_attention_tiling_ut, union_mode_rejects_block_shape_
     inputs[4] = {{{kN2, kUnionG}, {kN2, kUnionG}}, ge::DT_INT32, ge::FORMAT_ND};
     inputs[6] = {
         {{kN2, kUnionG, kUnionU * kBlockSize}, {kN2, kUnionG, kUnionU * kBlockSize}}, ge::DT_INT32, ge::FORMAT_ND};
-    // Legacy [1, Y] is no longer accepted in union mode; unionSize must come from X=8.
+    // Regular-mode [1, Y] is invalid in Union mode.
     gert::TilingContextPara tilingContextPara(
         "GenericBlockSparseAttention", inputs, MakeOutputs(ge::DT_FLOAT16, false),
         MakeAttrs(3, 0, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, kBlockShape), &compileInfo, "Ascend910B", 40,
@@ -3278,6 +3278,32 @@ TEST_F(generic_block_sparse_attention_tiling_ut, union_sparse_pattern_bounds)
     // Union group count (dim1) and capacity (dim2) must be positive.
     EXPECT_FALSE(RunUnion(MakeUnionCase(ge::DT_FLOAT16, kD, kN1, kBlockSize, 0, kTopK), outputs, kUnionBlockShape));
     EXPECT_FALSE(RunUnion(MakeUnionCase(ge::DT_FLOAT16, kD, kN1, kBlockSize, 1, 0), outputs, kUnionBlockShape));
+}
+
+TEST_F(generic_block_sparse_attention_tiling_ut, union_block_shape_x_and_packed_row_limit)
+{
+    for (const auto* soc : {"Ascend910B", "Ascend950"}) {
+        for (int64_t blockX : {2, 4, 6, 8, 10, 12, 14, 16}) {
+            SCOPED_TRACE(soc);
+            SCOPED_TRACE(blockX);
+            const int64_t maxGroup = 128 / blockX;
+            const int64_t heads = maxGroup * kN2;
+            const auto inputs = MakeUnionCase(ge::DT_FLOAT16, kD, heads, kBlockSize, 2, kTopK);
+            const auto outputs = MakeOutputs(ge::DT_FLOAT16, false, kD, heads);
+            EXPECT_TRUE(RunUnion(inputs, outputs, {blockX, kBlockSize}, 0, soc));
+
+            const int64_t tooManyHeads = (maxGroup + 1) * kN2;
+            EXPECT_FALSE(RunUnion(MakeUnionCase(ge::DT_FLOAT16, kD, tooManyHeads, kBlockSize, 2, kTopK),
+                                  MakeOutputs(ge::DT_FLOAT16, false, kD, tooManyHeads), {blockX, kBlockSize}, 0, soc));
+        }
+
+        const auto inputs = MakeUnionCase(ge::DT_FLOAT16, kD, kN1, kBlockSize, 2, kTopK);
+        const auto outputs = MakeOutputs(ge::DT_FLOAT16, false);
+        for (int64_t invalidX : {0, 1, 3, 15, 17, 18}) {
+            SCOPED_TRACE(invalidX);
+            EXPECT_FALSE(RunUnion(inputs, outputs, {invalidX, kBlockSize}, 0, soc));
+        }
+    }
 }
 
 TEST_F(generic_block_sparse_attention_tiling_ut, union_exact_mask_value_contract)
