@@ -74,10 +74,7 @@ static constexpr int64_t MX8_SCALE_BLOCK_SIZE = 32;
 static constexpr int64_t MX8_SCALE_ALIGN = 2;
 static constexpr int64_t MX8_SCALE_INDEX_ALIGN = 8;
 static constexpr int64_t MX8_SCRATCH_FP32_ROWS = 3;
-static constexpr int64_t MX8_SCRATCH_INDEX_ROWS = 1; // scratch 中 scaleIndex（uint32）行数
-static constexpr int64_t MX8_X_BYTES_PER_ELEM = 1;   // expandedX 为 FP8，每元素 1 字节
-// scaleF32 对齐余量折算到每元素的上界（mAligned * sizeof(float) / h < 1B，h 为 32 的倍数时恒成立）
-static constexpr int64_t MX8_SCALE_MARGIN_BYTES_PER_ELEM = 1;
+static constexpr int64_t MX8_X_BYTES_PER_ELEM = 1; // expandedX 为 FP8，每元素 1 字节
 
 static inline int64_t GetMx8ScaleStride(int64_t h)
 {
@@ -1069,6 +1066,13 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::TileMx4()
     tilingData->rowOfFormerBlock = rowOfFormerBlock;
     tilingData->rowOfTailBlock = row - (usedCoreNum_ - 1) * rowOfFormerBlock;
     tilingData->rowFactor = 1;
+    // Spread a long row over idle cores. Keep packed data and scale pairs aligned.
+    if (mx4Key_ == MX4_SPLIT_H_BASE_TILING_KEY && row < coreNum_) {
+        const int64_t parts = coreNum_ / row;
+        const int64_t blocks = Ops::Base::CeilDiv(h, MX4_BLOCK_SIZE);
+        hFactor = std::min(hFactor, Ops::Base::CeilDiv(blocks, parts) * MX4_BLOCK_SIZE);
+        usedCoreNum_ = std::min<int64_t>(coreNum_, row * Ops::Base::CeilDiv(h, hFactor));
+    }
     tilingData->hFactor = hFactor;
     tilingData->hLoop = Ops::Base::CeilDiv(h, hFactor);
     tilingData->tailHFactor = h - (tilingData->hLoop - 1) * hFactor;
@@ -1137,27 +1141,29 @@ ge::graphStatus MoeFinalizeRoutingV2Regbase::DoOpTilingMx8HFullLoad(int64_t rowO
 
 ge::graphStatus MoeFinalizeRoutingV2Regbase::DoOpTilingMx8SplitH(int64_t rowOfFormerBlock, int64_t rowOfTailBlock)
 {
-    // SplitH 的 hFactor 按 32 元素块对齐，tile 内 scratch 按对齐宽度布局；hAligned 同步进 tilingData
     hAligned = GetMx8HAligned();
-    // expandedX 为FP8（MX8_X_BYTES_PER_ELEM），x1/x2/bias 为BF16，y 为FP32，
-    // 反量化 scratch 布局见 GetMx8ScratchBytes（MX8_SCRATCH_FP32_ROWS 个 fp32 行 + scaleIndex 行 + scaleF32 余量）
-    const int64_t scratchBytesPerElem =
-        (MX8_SCRATCH_FP32_ROWS + MX8_SCRATCH_INDEX_ROWS) * static_cast<int64_t>(sizeof(float)) +
-        MX8_SCALE_MARGIN_BYTES_PER_ELEM;
-    int64_t bytesPerH = MX8_X_BYTES_PER_ELEM + static_cast<int64_t>(hasX1_) * SIZEOF_B16 +
-                        static_cast<int64_t>(hasX2_) * SIZEOF_B16 + static_cast<int64_t>(hasBias_) * SIZEOF_B16 +
-                        static_cast<int64_t>(sizeof(float)) + scratchBytesPerElem;
-    // 路由权重 1 个槽位为常驻缓存，从总 UB 扣除后再做双 buffer 切分
-    int64_t ubSizeForH = ubSize_ - GetMx8RouteWeightBytes(1);
-    int64_t hFactor = ubSizeForH / DOUBLE_BUFFER / bytesPerH;
-    int64_t scaleBlockSize = MX8_SCALE_BLOCK_SIZE;
-    hFactor = hFactor / scaleBlockSize * scaleBlockSize;
-    if (hFactor < scaleBlockSize) {
-        hFactor = scaleBlockSize;
+    // Split-H uses single-buffered input queues and one FP32 accumulator. Each 32-column
+    // group has one E8M0 byte. Reserve a UB block for the scale queue's alignment.
+    const int64_t bytesPerColumn =
+        MX8_X_BYTES_PER_ELEM + sizeof(float) + (static_cast<int64_t>(hasX1_) + hasX2_ + hasBias_) * SIZEOF_B16;
+    const int64_t available = ubSize_ - GetMx8RouteWeightBytes(1) - static_cast<int64_t>(blockSize_);
+    // LoadAlign reads a whole vector even on the masked tail. Budget complete vectors
+    // (including their E8M0 bytes) before clipping to the UB and uint16_t length limits.
+    const int64_t lanes = static_cast<int64_t>(vlFp32_);
+    if (lanes % MX8_SCALE_BLOCK_SIZE != 0) {
+        return ge::GRAPH_FAILED;
     }
-    int64_t hLoop = Ops::Base::CeilDiv(h, hFactor);
-    hFactor = Ops::Base::CeilAlign<int64_t>(Ops::Base::CeilDiv(h, hLoop), scaleBlockSize);
-    int64_t tailHFactor = h - (hLoop - 1) * hFactor;
+    const int64_t bytesPerVector = lanes * bytesPerColumn + lanes / MX8_SCALE_BLOCK_SIZE;
+    const int64_t maxVectors = std::min(available / bytesPerVector, std::numeric_limits<uint16_t>::max() / lanes);
+    if (maxVectors <= 0) {
+        return ge::GRAPH_FAILED;
+    }
+    const int64_t parts = std::max<int64_t>(1, coreNum_ / row);
+    const int64_t vectors = Ops::Base::CeilDiv(h, lanes);
+    const int64_t hFactor = std::min(maxVectors, Ops::Base::CeilDiv(vectors, parts)) * lanes;
+    const int64_t hLoop = Ops::Base::CeilDiv(h, hFactor);
+    const int64_t tailHFactor = h - (hLoop - 1) * hFactor;
+    usedCoreNum_ = std::min<int64_t>(coreNum_, row * hLoop);
     tilingData->rowLoopOfFormerBlock = rowOfFormerBlock;
     tilingData->rowLoopOfTailBlock = rowOfTailBlock;
     tilingData->rowFactor = 1;

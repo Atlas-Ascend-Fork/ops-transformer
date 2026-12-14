@@ -650,35 +650,31 @@ __simd_vf__ void VFComputeDequantizeWithBias(__ubuf__ bfloat16_t* yAddr, __ubuf_
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510 || __NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
 #define MOE_FINALIZE_ROUTING_HAS_MXFP4
 constexpr uint32_t MX4_SCALE_GROUP_SIZE = 32;
+constexpr int16_t MX_SCALE_GROUP_SHIFT = 5;
 constexpr uint32_t MX4_QUEUE_DEPTH = 1;
 constexpr uint8_t E8M0_NAN_CODE = 255;
 constexpr uint32_t E8M0_MIN_SCALE_FP32_BITS = 0x00400000U;
 constexpr uint32_t FP32_QUIET_NAN_BITS = 0x7fc00000U;
 constexpr uint32_t FP32_EXPONENT_SHIFT = 23;
-constexpr uint8_t E2M1_BITS = 4;
-constexpr uint8_t E2M1_CODE_MASK = 0xF;
-constexpr uint8_t E2M1_MAGNITUDE_MASK = 0x7;
-constexpr uint8_t E2M1_SIGN_MASK = 0x8;
-constexpr uint8_t E2M1_MANTISSA_BITS = 1;
-constexpr uint8_t E2M1_MANTISSA_MASK = 0x1;
-constexpr int32_t E2M1_EXPONENT_BIAS = 1;
-constexpr float E2M1_MANTISSA_UNIT = 0.5f;
 
-// Decode E8M0 as bits: zero is 2^-127, 255 is a quiet NaN.
-__aicore__ inline float Mx4Scale(uint8_t exponent)
+// Broadcast one E8M0 byte per 32 lanes and construct FP32 scale bits in registers.
+__simd_callee__ inline void ApplyMxScale(RegTensor<float>& result, RegTensor<uint8_t>& scales,
+                                         RegTensor<uint32_t>& scaleIndex, MaskReg mask)
 {
-    union {
-        uint32_t bits;
-        float value;
-    } scale;
-    if (exponent == 0) {
-        scale.bits = E8M0_MIN_SCALE_FP32_BITS;
-    } else if (exponent == E8M0_NAN_CODE) {
-        scale.bits = FP32_QUIET_NAN_BITS;
-    } else {
-        scale.bits = static_cast<uint32_t>(exponent) << FP32_EXPONENT_SHIFT;
-    }
-    return scale.value;
+    RegTensor<uint32_t> exponent, bits, minScale, nanScale, byteMask;
+    MaskReg all = CreateMask<uint32_t, MaskPattern::ALL>();
+    MaskReg isZero, isNan;
+    Duplicate(byteMask, static_cast<uint32_t>(0xff));
+    Duplicate(minScale, E8M0_MIN_SCALE_FP32_BITS);
+    Duplicate(nanScale, FP32_QUIET_NAN_BITS);
+    Gather((RegTensor<uint8_t>&)exponent, scales, (RegTensor<uint8_t>&)scaleIndex);
+    And(exponent, exponent, byteMask, all);
+    Compares<uint32_t, CMPMODE::EQ>(isZero, exponent, 0U, all);
+    Compares<uint32_t, CMPMODE::EQ>(isNan, exponent, static_cast<uint32_t>(E8M0_NAN_CODE), all);
+    ShiftLefts(bits, exponent, static_cast<int16_t>(FP32_EXPONENT_SHIFT), all);
+    Select(bits, minScale, bits, isZero);
+    Select(bits, nanScale, bits, isNan);
+    Mul(result, result, (RegTensor<float>&)bits, mask);
 }
 
 // Common MXFP4 data access, E2M1/E8M0 decoding and FP32 arithmetic.
@@ -859,33 +855,48 @@ protected:
         Accumulate(acc, values, packedLocal_[slot * packedStride_], scaleLocal_[slot * scaleStride_],
                    hasBias_ ? biasLocal_[slot * auxStride_] : LocalTensor<TYPE>(), length, weight);
     }
-    __aicore__ inline void Decode(LocalTensor<float> values, LocalTensor<uint8_t> packed, uint32_t length)
+    // Each FP32 lane consumes one logical E2M1 and shares its E8M0 with 31 neighbours.
+    // Resident rows are tightly packed, so both input addresses may be unaligned.
+    __aicore__ inline void Decode(LocalTensor<float> values, LocalTensor<uint8_t> packed, LocalTensor<uint8_t> scale,
+                                  uint32_t length)
     {
-        // Portable E2M1 decoding. Preserve the packed row convention on all supported architectures.
-        const event_t vs = static_cast<event_t>(pipe_->FetchEventID(HardEvent::V_S));
-        SetFlag<HardEvent::V_S>(vs);
-        WaitFlag<HardEvent::V_S>(vs);
-        for (uint32_t j = 0; j < length; ++j) {
-            const uint8_t code =
-                (packed.GetValue(j / NUM_FP4_IN_BYTE) >> (E2M1_BITS * (j % NUM_FP4_IN_BYTE))) & E2M1_CODE_MASK;
-            const uint8_t magnitude = code & E2M1_MAGNITUDE_MASK;
-            const uint8_t exponent = magnitude >> E2M1_MANTISSA_BITS;
-            const float mantissa = (magnitude & E2M1_MANTISSA_MASK) * E2M1_MANTISSA_UNIT;
-            const float v = exponent == 0 ? mantissa : (1.0f + mantissa) * (1U << (exponent - E2M1_EXPONENT_BIAS));
-            values.SetValue(j, (code & E2M1_SIGN_MASK) ? -v : v);
+        auto xPtr = (__ubuf__ uint8_t*)packed.GetPhyAddr();
+        auto scalePtr = (__ubuf__ uint8_t*)scale.GetPhyAddr();
+        auto dst = (__ubuf__ float*)values.GetPhyAddr();
+        __VEC_SCOPE__
+        {
+            RegTensor<uint32_t> lanes, scaleIndex;
+            RegTensor<uint8_t> raw, codes, scales;
+            RegTensor<bfloat16_t> decoded, widened;
+            RegTensor<float> result;
+            MaskReg all = CreateMask<uint32_t, MaskPattern::ALL>();
+            MaskReg all16 = CreateMask<uint16_t, MaskPattern::ALL>();
+            Arange((RegTensor<int32_t>&)lanes, 0);
+            ShiftRights(scaleIndex, lanes, MX_SCALE_GROUP_SHIFT, all);
+            UnalignRegForLoad xState, scaleState;
+            LoadUnAlignPre<uint8_t>(xState, xPtr);
+            LoadUnAlignPre<uint8_t>(scaleState, scalePtr);
+            uint32_t remaining = length;
+            const uint16_t loops = (length + VL_FP32 - 1) / VL_FP32;
+            for (uint16_t i = 0; i < loops; ++i) {
+                MaskReg mask = UpdateMask<float>(remaining);
+                LoadUnAlign(raw, xState, xPtr, VL_FP32 / NUM_FP4_IN_BYTE);
+                LoadUnAlign(scales, scaleState, scalePtr, VL_FP32 / MX4_SCALE_GROUP_SIZE);
+                // The native cast takes one packed pair in the low byte of each word.
+                Gather(codes, raw, (RegTensor<uint8_t>&)lanes);
+                Cast<bfloat16_t, fp4x2_e2m1_t, castTraitB4ToB16>(decoded, (RegTensor<fp4x2_e2m1_t>&)codes, all16);
+                UnPack((RegTensor<uint32_t>&)widened, (RegTensor<uint16_t>&)decoded);
+                Cast<float, bfloat16_t, castTraitB162B32Even>(result, widened, mask);
+
+                ApplyMxScale(result, scales, scaleIndex, mask);
+                StoreAlign(dst + i * VL_FP32, result, mask);
+            }
         }
-        const event_t sv = static_cast<event_t>(pipe_->FetchEventID(HardEvent::S_V));
-        SetFlag<HardEvent::S_V>(sv);
-        WaitFlag<HardEvent::S_V>(sv);
     }
     __aicore__ inline void Accumulate(LocalTensor<float> acc, LocalTensor<float> values, LocalTensor<uint8_t> packed,
                                       LocalTensor<uint8_t> scale, LocalTensor<TYPE> bias, uint32_t length, float weight)
     {
-        Decode(values, packed, length);
-        for (uint32_t group = 0; group < length; group += MX4_SCALE_GROUP_SIZE) {
-            const uint32_t valid = static_cast<uint32_t>(Min(length - group, MX4_SCALE_GROUP_SIZE));
-            Muls(values[group], values[group], Mx4Scale(scale.GetValue(group / MX4_SCALE_GROUP_SIZE)), valid);
-        }
+        Decode(values, packed, scale, length);
         PipeBarrier<PIPE_V>();
         if (hasBias_) {
             // Keep the accumulator intact: add bias to decoded values in a dedicated VF.

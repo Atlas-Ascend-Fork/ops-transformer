@@ -570,8 +570,12 @@ TEST(MoeFinalizeRoutingMx4Tiling, SelectsStrategiesAndRoutingModes)
                 const auto* data =
                     reinterpret_cast<const MoeFinalizeRoutingV2RegbaseTilingData*>(info.tilingData.get());
                 EXPECT_LT(data->hFactor, c.h);
-                EXPECT_GT(data->hFactor, 0);
+                ASSERT_GT(data->hFactor, 0);
                 EXPECT_EQ(data->hFactor % BLOCK_SIZE, 0);
+                EXPECT_EQ(data->hLoop, (c.h + data->hFactor - 1) / data->hFactor);
+                EXPECT_EQ((data->hLoop - 1) * data->hFactor + data->tailHFactor, c.h);
+                EXPECT_GT(info.blockNum, static_cast<size_t>(tokenCount));
+                EXPECT_EQ(info.blockNum, std::min<size_t>(kMx4AivCount, tokenCount * data->hLoop));
             } else {
                 ExecuteTestCase(para, ge::GRAPH_SUCCESS, c.key + mode * dropPadKeyStep, "", std::vector<size_t>{0});
             }
@@ -743,6 +747,9 @@ TEST(MoeFinalizeRoutingMx8Tiling, SelectsStrategiesAndRoutingModes)
     constexpr uint64_t fullRowKHKey = 120000;
     constexpr uint64_t dropPadKeyStep = 10;
     constexpr int64_t alignedSplitWidth = 16448;
+    constexpr int64_t fp32Lanes = 256 / sizeof(float); // Ascend950 vector register
+    // With 40 AIVs and 5 rows the old tiler assigned 125 scale groups (4000 columns).
+    constexpr int64_t oddGroupWidth = 32000;
     struct Case {
         int64_t r, h, k, tokens;
         uint64_t key;
@@ -751,9 +758,11 @@ TEST(MoeFinalizeRoutingMx8Tiling, SelectsStrategiesAndRoutingModes)
     // budget so the K-H strategy (not Row-K-H) is selected.
     // h=33 is not a multiple of 32: the whole-tensor Row-K-H strategy is gated by its
     // alignment requirement and the K-H strategy (aligned per-route slots) is selected.
-    for (const auto& c : {Case{7, 64, 3, 3, fullRowKHKey}, Case{7, 33, 3, 3, fullKHKey},
-                          Case{1024, 512, 4, 128, fullKHKey}, Case{5000, 2048, 64, 3, hFullLoadKey},
-                          Case{7, 65536, 3, 3, splitHKey}, Case{7, alignedSplitWidth, 3, 3, splitHKey}}) {
+    for (const auto& c :
+         {Case{7, 64, 3, 3, fullRowKHKey}, Case{7, 33, 3, 3, fullKHKey}, Case{1024, 512, 4, 128, fullKHKey},
+          Case{5000, 2048, 64, 3, hFullLoadKey}, Case{16, 810784, 8, 1, splitHKey}, Case{7, 65536, 3, 3, splitHKey},
+          Case{7, alignedSplitWidth, 3, 3, splitHKey}, Case{15, oddGroupWidth, 3, 5, splitHKey},
+          Case{7, 131073, 3, 39, splitHKey}}) {
         for (int64_t mode = DROP_LESS_COL; mode <= DROP_PAD_ROW; ++mode) {
             SCOPED_TRACE(testing::Message()
                          << "r=" << c.r << " h=" << c.h << " k=" << c.k << " tokens=" << c.tokens << " mode=" << mode);
@@ -783,7 +792,7 @@ TEST(MoeFinalizeRoutingMx8Tiling, SelectsStrategiesAndRoutingModes)
             const int64_t stride = Mx8ScaleStride(c.h);
             // scale rows follow expanded_x physical rows: 2D dropless R=r, 3D drop/pad R=E*C=r*1
             para.inputTensorDesc_.push_back({{{c.r, stride}, {c.r, stride}}, ge::DT_FLOAT8_E8M0, ge::FORMAT_ND});
-            if (c.h == alignedSplitWidth) {
+            if (c.key == splitHKey) {
                 TilingInfo info;
                 ASSERT_TRUE(ExecuteTiling(para, info));
                 ASSERT_EQ(info.tilingKey, c.key + mode * dropPadKeyStep);
@@ -791,8 +800,19 @@ TEST(MoeFinalizeRoutingMx8Tiling, SelectsStrategiesAndRoutingModes)
                 const auto* data =
                     reinterpret_cast<const MoeFinalizeRoutingV2RegbaseTilingData*>(info.tilingData.get());
                 EXPECT_LT(data->hFactor, c.h);
-                EXPECT_GT(data->hFactor, 0);
+                ASSERT_GT(data->hFactor, 0);
                 EXPECT_EQ(data->hFactor % MX8_SCALE_BLOCK_SIZE, 0);
+                EXPECT_EQ(data->hFactor % fp32Lanes, 0);
+                EXPECT_LE(data->tailHFactor, data->hFactor);
+                // FP8, FP32 accumulator, three BF16 inputs, aligned scales and one weight slot.
+                const int64_t scaleBytes = (data->hFactor / MX8_SCALE_BLOCK_SIZE + 31) / 32 * 32;
+                constexpr int64_t bytesPerColumn = sizeof(uint8_t) + sizeof(float) + 3 * sizeof(uint16_t);
+                EXPECT_LE(data->hFactor * bytesPerColumn + scaleBytes + 32, static_cast<int64_t>(kMx8UbSize));
+                EXPECT_EQ(data->hLoop, (c.h + data->hFactor - 1) / data->hFactor);
+                EXPECT_GT(data->tailHFactor, 0);
+                EXPECT_EQ((data->hLoop - 1) * data->hFactor + data->tailHFactor, c.h);
+                EXPECT_GT(info.blockNum, static_cast<size_t>(c.tokens));
+                EXPECT_EQ(info.blockNum, std::min<size_t>(kMx8AivCount, c.tokens * data->hLoop));
             } else {
                 ExecuteTestCase(para, ge::GRAPH_SUCCESS, c.key + mode * dropPadKeyStep, "", std::vector<size_t>{0});
             }

@@ -133,7 +133,7 @@ def _mxfp8_output_shape(expanded_x, expanded_row_idx, expanded_x_scale, mode, k)
     # expanded_x (dim0 for 2D, E*C for 3D), matching the MXFP8 scale output of
     # moe_init_routing_v3. R may be smaller than NUM_ROWS * K; routes beyond R
     # are skipped.
-    blocks = h // _MXFP8_SCALE_BLOCK_SIZE
+    blocks = (h + _MXFP8_SCALE_BLOCK_SIZE - 1) // _MXFP8_SCALE_BLOCK_SIZE
     stride = (
         (blocks + _MXFP8_SCALE_ALIGN - 1) // _MXFP8_SCALE_ALIGN * _MXFP8_SCALE_ALIGN
     )
