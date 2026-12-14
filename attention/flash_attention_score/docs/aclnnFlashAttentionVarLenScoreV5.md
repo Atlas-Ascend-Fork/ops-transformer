@@ -578,6 +578,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
 #include <vector>
 #include "acl/acl.h"
 #include "aclnn/opdev/fp16_t.h"
+#include "aclnn/opdev/bfloat16.h"
 #include "aclnnop/aclnn_flash_attention_score.h"
 
 #define CHECK_RET(cond, return_expr) \
@@ -656,6 +657,8 @@ int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& 
   return 0;
 }
 
+using op::bfloat16;
+
 int main() {
   // 1.（固定写法）device/stream初始化，参考acl API手册
   // 根据自己的实际device填写deviceId
@@ -703,32 +706,32 @@ int main() {
   aclTensor* softmaxSum = nullptr;
   aclTensor* softmaxOut = nullptr;
 
-  std::vector<op::fp16_t> qHostData(32768, 1);
-  std::vector<op::fp16_t> qRopeHostData(16384, 1);
-  std::vector<op::fp16_t> kHostData(32768, 1);
-  std::vector<op::fp16_t> kRopeHostData(16384, 1);
-  std::vector<op::fp16_t> vHostData(32768, 1);
+  std::vector<op::bfloat16> qHostData(32768, op::bfloat16(1.0f));
+  std::vector<op::bfloat16> qRopeHostData(16384, op::bfloat16(1.0f));
+  std::vector<op::bfloat16> kHostData(32768, op::bfloat16(1.0f));
+  std::vector<op::bfloat16> kRopeHostData(16384, op::bfloat16(1.0f));
+  std::vector<op::bfloat16> vHostData(32768, op::bfloat16(1.0f));
   std::vector<uint8_t> attenmaskHostData(65536, 0);
   std::vector<float> sinkHostData(1, 3.0);
-  std::vector<op::fp16_t> attentionOutHostData(32768, 0);
+  std::vector<op::bfloat16> attentionOutHostData(32768, op::bfloat16(0.0f));
   std::vector<float> softmaxMaxHostData(2048, 3.0);
   std::vector<float> softmaxSumHostData(2048, 3.0);
 
-  ret = CreateAclTensor(qHostData, qShape, &qDeviceAddr, aclDataType::ACL_FLOAT16, &q);
+  ret = CreateAclTensor(qHostData, qShape, &qDeviceAddr, aclDataType::ACL_BF16, &q);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(qRopeHostData, qRopeShape, &qRopeDeviceAddr, aclDataType::ACL_FLOAT16, &qRope);
+  ret = CreateAclTensor(qRopeHostData, qRopeShape, &qRopeDeviceAddr, aclDataType::ACL_BF16, &qRope);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(kHostData, kShape, &kDeviceAddr, aclDataType::ACL_FLOAT16, &k);
+  ret = CreateAclTensor(kHostData, kShape, &kDeviceAddr, aclDataType::ACL_BF16, &k);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(kRopeHostData, kRopeShape, &kRopeDeviceAddr, aclDataType::ACL_FLOAT16, &kRope);
+  ret = CreateAclTensor(kRopeHostData, kRopeShape, &kRopeDeviceAddr, aclDataType::ACL_BF16, &kRope);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(vHostData, vShape, &vDeviceAddr, aclDataType::ACL_FLOAT16, &v);
+  ret = CreateAclTensor(vHostData, vShape, &vDeviceAddr, aclDataType::ACL_BF16, &v);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
   ret = CreateAclTensor(attenmaskHostData, attenmaskShape, &attenmaskDeviceAddr, aclDataType::ACL_UINT8, &attenmask);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
   ret = CreateAclTensor(sinkHostData, sinkShape, &sinkDeviceAddr, aclDataType::ACL_FLOAT, &sink);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(attentionOutHostData, attentionOutShape, &attentionOutDeviceAddr, aclDataType::ACL_FLOAT16, &attentionOut);
+  ret = CreateAclTensor(attentionOutHostData, attentionOutShape, &attentionOutDeviceAddr, aclDataType::ACL_BF16, &attentionOut);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
   ret = CreateAclTensor(softmaxMaxHostData, softmaxMaxShape, &softmaxMaxDeviceAddr, aclDataType::ACL_FLOAT, &softmaxMax);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
