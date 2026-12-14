@@ -345,7 +345,31 @@ def generate_qfa_arch92_inputs(
         max_seqlen_q=max_seqlen_q,
         max_seqlen_kv=max_seqlen_kv,
     )
-    geo = layout.geo_from_attrs(attrs, where="INPUTS-arch92 CSV attributes")
+    _slots = [
+        q,
+        k,
+        v,
+        dequant_scale_q,
+        dequant_scale_k,
+        dequant_scale_v,
+        block_table,
+        p_scale,
+        cu_seqlens_q_t,
+        cu_seqlens_kv_t,
+        seqused_q_t,
+        seqused_kv_t,
+        sinks_t,
+        attn_mask_t,
+        metadata_t,
+        v_tail,
+        block_table_tail,
+        seqused_v_tail,
+    ]
+    geo = layout.geo_from_attrs(
+        attrs,
+        where="INPUTS-arch92 CSV attributes",
+        slot_shapes=layout.slot_shapes_from_args(_slots),
+    )
     # CSV 的 layout 属性必须与算子实参一致（否则说明表格/插件口径不一致）
     if (
         str(layout_q).upper() != geo["layout"]

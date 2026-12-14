@@ -298,7 +298,31 @@ def cpu_qfa_arch92(
         max_seqlen_q=max_seqlen_q,
         max_seqlen_kv=max_seqlen_kv,
     )
-    geo = layout.geo_from_attrs(attrs, where="GOLDEN-arch92 CSV attributes")
+    _slots = [
+        q,
+        k,
+        v,
+        dequant_scale_q,
+        dequant_scale_k,
+        dequant_scale_v,
+        block_table,
+        p_scale,
+        cu_seqlens_q_t,
+        cu_seqlens_kv_t,
+        seqused_q_t,
+        seqused_kv_t,
+        sinks_t,
+        attn_mask_t,
+        metadata_t,
+        v_tail,
+        block_table_tail,
+        seqused_v_tail,
+    ]
+    geo = layout.geo_from_attrs(
+        attrs,
+        where="GOLDEN-arch92 CSV attributes",
+        slot_shapes=layout.slot_shapes_from_args(_slots),
+    )
 
     _read_causal_mask(attn_mask_t, geo["mask_mode"])
 

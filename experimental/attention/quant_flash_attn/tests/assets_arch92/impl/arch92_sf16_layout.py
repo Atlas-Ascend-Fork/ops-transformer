@@ -147,8 +147,10 @@ def normalize_case(case):
             )
 
     layout_kv = kv_layout if enable_pa else layout
-    seqused_absent_q = case.get("seqused_q") is None
-    seqused_absent_kv = case.get("seqused_kv") is None
+    seqused_absent_q = bool(case.get("seqused_q_absent", case.get("seqused_q") is None))
+    seqused_absent_kv = bool(
+        case.get("seqused_kv_absent", case.get("seqused_kv") is None)
+    )
 
     def _used_lens(side, seqused, max_len, side_layout):
         """seqused 缺省时的每 batch 有效长度，与 host seq_len_checker 规则一致。"""
@@ -480,16 +482,6 @@ def pad_seq_dims(geo):
 # golden/customize_inputs 的形参（如 layout_q / mask_mode / softmax_scale）按 Python 规则
 # 不落在 **kwargs 里，只看 kwargs 会误判“attributes 缺 [layout_q]”。因此先把形参合并回
 # 属性表，再由属性表还原几何；两个 hook 共用这一份。
-REQUIRED_ATTRS = (
-    "N_q",
-    "N_kv",
-    "D",
-    "seqused_q_values",
-    "seqused_kv_values",
-    "layout_q",
-)
-
-
 def attrs_from_call(
     kwargs,
     quant_mode,
@@ -519,45 +511,123 @@ def attrs_from_call(
     return attrs
 
 
-def geo_from_attrs(attrs, where="CSV attributes"):
-    """按属性表还原用例几何；缺关键属性直接报错（不做猜测）。"""
-    optional_in_decode = {"seqused_q_values", "seqused_kv_values"}
+def slot_shapes_from_args(slots):
+    """从算子实参提取 slot 形状（None 保持 None），供 geo_from_attrs 回退推导。"""
+    out = []
+    for slot in slots:
+        shape = getattr(slot, "shape", None)
+        out.append(None if shape is None else tuple(int(x) for x in shape))
+    return out
+
+
+def geo_from_attrs(attrs, where="CSV attributes", slot_shapes=None):
+    """按属性表还原用例几何。
+
+    与 attention 主线 assets 口径对齐：seqused_q_values / seqused_kv_values 允许缺省，
+    回退顺序为 cu_seqlens 差分 -> max_seqlen -> slot 形状；B / N_q / N_kv / D 缺失时
+    也可从 slot 形状推导，避免同一份 CSV 在 mode3 插件下被拒。
+    """
+    shapes = list(slot_shapes) if slot_shapes is not None else [None] * 18
     layout = str(attrs.get("layout_q") or "").upper()
-    kv_layout = str(attrs.get("kv_cache_layout") or "").upper()
+    kv_raw = attrs.get("kv_cache_layout") or attrs.get("layout_kv") or ""
+    kv_layout = str(kv_raw).upper()
     enable_pa = kv_layout.startswith("PA_")
+    layout_kv = kv_layout if enable_pa else layout
     cu_q = attrs.get("cu_seqlens_q_values")
     cu_kv = attrs.get("cu_seqlens_kv_values")
-    tnd_optional = set()
-    if layout == "TND" and cu_q:
-        tnd_optional.add("seqused_q_values")
-    if (kv_layout if enable_pa else layout) == "TND" and cu_kv:
-        tnd_optional.add("seqused_kv_values")
+    seq_q_raw = attrs.get("seqused_q_values")
+    seq_kv_raw = attrs.get("seqused_kv_values")
+    max_q = attrs.get("max_seqlen_q")
+    max_kv = attrs.get("max_seqlen_kv")
+
+    # B：batch_size -> cu_seqlens_q -> seqused_q -> q slot B 维 -> 1
+    if attrs.get("batch_size"):
+        B = int(attrs["batch_size"])
+    elif cu_q and len(cu_q) >= 2:
+        B = len(cu_q) - 1
+    elif seq_q_raw:
+        B = len(seq_q_raw)
+    elif shapes and shapes[0] is not None:
+        B = int(shapes[0][0])
+    else:
+        B = 1
+
+    def _seq_fallback(side, side_layout, pa_side):
+        raw = seq_q_raw if side == "q" else seq_kv_raw
+        if raw is not None:
+            return [int(x) for x in raw], False
+        cu = cu_q if side == "q" else cu_kv
+        if side_layout == "TND" and cu and len(cu) >= 2:
+            return [int(cu[i + 1]) - int(cu[i]) for i in range(len(cu) - 1)], True
+        mx = max_q if side == "q" else max_kv
+        if mx is not None and int(mx) > 0:
+            return [int(mx)] * B, True
+        shp = shapes[0] if side == "q" else shapes[1]
+        if shp is not None and not pa_side:
+            if side_layout == "TND":
+                if B == 1:
+                    return [int(shp[0])], True
+            elif side_layout == "BSND":
+                return [int(shp[1])] * B, True
+            else:
+                return [int(shp[2])] * B, True
+        return None, True
+
+    def _positive_or_slot(name, slot_index, axis):
+        value = attrs.get(name)
+        if value is not None and int(value) > 0:
+            return int(value)
+        shp = shapes[slot_index] if slot_index < len(shapes) else None
+        if shp is not None and -len(shp) <= axis < len(shp):
+            return int(shp[axis])
+        return value
+
+    q_head_axis = {"BNSD": 1, "BSND": 2, "TND": 1}.get(layout, 1)
+    if enable_pa:
+        kv_head_axis = 2 if kv_layout == "PA_BBND" else 1
+    else:
+        kv_head_axis = {"BNSD": 1, "BSND": 2, "TND": 1}.get(layout_kv, 1)
+    N_q = _positive_or_slot("N_q", 0, q_head_axis)
+    N_kv = _positive_or_slot("N_kv", 1, kv_head_axis)
+    D = _positive_or_slot("D", 0, -1)
+
+    seq_q, absent_q = _seq_fallback("q", layout, False)
+    seq_kv, absent_kv = _seq_fallback("kv", layout_kv, enable_pa)
+    if enable_pa and seq_kv_raw is None and not (max_kv and int(max_kv) > 0):
+        raise ValueError(
+            f"[{where}] PA 场景 seqused_kv 必传（缺省时需给 max_seqlen_kv 或可推导的 slot 形状）"
+        )
     missing = [
-        key
-        for key in REQUIRED_ATTRS
-        if attrs.get(key) is None
-        and not (key in optional_in_decode and (attrs.get("max_seqlen_q") or 0) > 0)
-        and key not in tnd_optional
+        name
+        for name, value in (
+            ("seqused_q_values", seq_q),
+            ("seqused_kv_values", seq_kv),
+            ("N_q", N_q),
+            ("N_kv", N_kv),
+            ("D", D),
+            ("layout_q", layout),
+        )
+        if value is None or value == ""
     ]
     if missing:
         raise ValueError(
-            f"[{where}] 缺少 {missing}；mode 3 的入参形状必须由用例表"
-            "（B/N_q/N_kv/D/seqused/layout/PA/mask）唯一确定，请用 "
+            f"[{where}] 缺少 {missing}；请提供 seqused/max_seqlen/slot 形状，或使用 "
             "paramset_to_csv_arch92.py 生成用例。"
         )
-    seq_q = list(attrs.get("seqused_q_values") or [])
-    seq_kv = list(attrs.get("seqused_kv_values") or [])
     case = {
         "name": attrs.get("testcase_name"),
-        "B": int(attrs.get("batch_size") or (len(cu_q) - 1 if cu_q else len(seq_q))),
-        "N_q": attrs["N_q"],
-        "N_kv": attrs["N_kv"],
-        "D": attrs["D"],
-        "seqused_q": None if attrs.get("seqused_q_values") is None else seq_q,
-        "seqused_kv": None if attrs.get("seqused_kv_values") is None else seq_kv,
+        "B": B,
+        "N_q": N_q,
+        "N_kv": N_kv,
+        "D": D,
+        "seqused_q": seq_q,
+        "seqused_kv": seq_kv,
+        "seqused_q_absent": absent_q,
+        "seqused_kv_absent": absent_kv,
         "input_layout": attrs["layout_q"],
-        "enable_pa": bool(attrs.get("enable_pa", False)),
-        "kv_cache_layout": attrs.get("kv_cache_layout"),
+        "enable_pa": bool(enable_pa or attrs.get("enable_pa", False)),
+        "kv_cache_layout": attrs.get("kv_cache_layout")
+        or (kv_layout if enable_pa else None),
         "block_size": attrs.get("block_size"),
         "mask_mode": attrs.get("mask_mode", 0),
         "p_scale": attrs.get("p_scale_value", 1.0),
