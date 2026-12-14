@@ -196,10 +196,13 @@ __aicore__ inline void ScheduleContextParse(GM_ADDR schedule_context, const Tili
 
     ctx.bufferPtr.tokenDataBuf =
         val[FFN_WB_CTX_OFFSET(ffn.token_data_buf)].template ReinterpretCast<uint64_t>().GetValue(0);
+    // 内嵌二级缓冲是设备地址，host tiling 无法读其内容，只能在 kernel 解引用前拦截空指针。
+    ASSERT_MSG(ctx.bufferPtr.tokenDataBuf != 0, "ffn.token_data_buf must be a valid device address, got 0");
 
     if constexpr (isRecv) {
         ctx.bufferPtr.tokenInfoBuf =
             val[FFN_WB_CTX_OFFSET(ffn.token_info_buf)].template ReinterpretCast<uint64_t>().GetValue(0);
+        ASSERT_MSG(ctx.bufferPtr.tokenInfoBuf != 0, "ffn.token_info_buf must be a valid device address, got 0");
         ctx.curMicroBatchID =
             val[FFN_WB_CTX_OFFSET(ffn.polling_index)].template ReinterpretCast<uint64_t>().GetValue(0);
         ASSERT_MSG(ctx.curMicroBatchID < ctx.M, "curMicroBatchID:%lu should be less than micro_batch_num:%u",
@@ -213,6 +216,10 @@ __aicore__ inline void ScheduleContextParse(GM_ADDR schedule_context, const Tili
             val[FFN_WB_CTX_OFFSET(ffn.micro_batch_ids_buf)].template ReinterpretCast<uint64_t>().GetValue(0);
         ctx.bufferPtr.expertIdsBuf =
             val[FFN_WB_CTX_OFFSET(ffn.expert_ids_buf)].template ReinterpretCast<uint64_t>().GetValue(0);
+        ASSERT_MSG(ctx.bufferPtr.sessionIdsBuf != 0, "ffn.session_ids_buf must be a valid device address, got 0");
+        ASSERT_MSG(ctx.bufferPtr.microBatchIdsBuf != 0,
+                   "ffn.micro_batch_ids_buf must be a valid device address, got 0");
+        ASSERT_MSG(ctx.bufferPtr.expertIdsBuf != 0, "ffn.expert_ids_buf must be a valid device address, got 0");
         ctx.outNum = val[FFN_WB_CTX_OFFSET(ffn.out_num)].template ReinterpretCast<uint32_t>().GetValue(0);
     }
 }

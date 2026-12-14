@@ -28,14 +28,16 @@ namespace ge {
  * @li schedule_context: A tensor, support INT8.
  *
  * @par Outputs:
- * @li y: A tensor, support INT8, FP16, BF16, shape [Y, H], Y=A*BS*(topk+1).
+ * @li y: A tensor, support INT8, FP16, BF16 (Ascend950 additionally supports FLOAT8_E5M2, FLOAT8_E4M3FN and
+ * FLOAT4_E2M1), shape [Y, H], Y=A*BS*(topk+1).
  * @li group_list: A tensor list, support INT64, formatted as [expert_id, expert_token_num]. Example: [[1,20], [10,40],
  * [22,15], …].
  * @li session_ids: A tensor, support INT32, the attention_worker_id to which the data is sent.
  * @li micro_batch_ids: A tensor, support INT32, the micro_batch_id that each token belongs to.
  * @li token_ids: A tensor, support INT32, the batch-wise offset of each token within its micro_batch.
  * @li expert_offsets: A tensor, support INT32, the index within the top-k selection.
- * @li dynamic_scale: A tensor, support FP32, dynamic_scale[i] = token_data[session_id, micro_batch_id, bs, k, H].
+ * @li dynamic_scale: A tensor, support FP32 (Ascend950 MXFP additionally supports FLOAT8_E8M0), dynamic_scale[i] =
+ * token_data[session_id, micro_batch_id, bs, k, H].
  * @li actual_token_num: A tensor, support INT64, the actual number of tokens processed.
  *
  * @par Attributes:

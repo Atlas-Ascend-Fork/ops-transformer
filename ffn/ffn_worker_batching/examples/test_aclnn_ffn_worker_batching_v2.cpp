@@ -47,12 +47,52 @@ int Init(int32_t deviceId, aclrtStream* stream)
     return 0;
 }
 
-void Finalize(int32_t deviceId, aclrtStream stream)
-{
-    aclrtDestroyStream(stream);
-    aclrtResetDevice(deviceId);
-    aclFinalize();
-}
+// 失败路径提前 return 时同样要释放已申请的资源：设备内存、aclTensor 与 stream
+// 统一登记到该守卫，由析构一次性回收，避免 CHECK_RET 直接 return 造成泄漏。
+struct ExampleCleanup {
+    ~ExampleCleanup()
+    {
+        for (aclTensor* tensor : tensors) {
+            aclDestroyTensor(tensor);
+        }
+        for (aclIntArray* array : arrays) {
+            aclDestroyIntArray(array);
+        }
+        for (void* buffer : deviceBuffers) {
+            aclrtFree(buffer);
+        }
+        if (stream != nullptr) {
+            aclrtDestroyStream(stream);
+        }
+        if (deviceId >= 0) {
+            aclrtResetDevice(deviceId);
+            aclFinalize();
+        }
+    }
+    void Track(void* buffer)
+    {
+        if (buffer != nullptr) {
+            deviceBuffers.push_back(buffer);
+        }
+    }
+    void Track(aclTensor* tensor)
+    {
+        if (tensor != nullptr) {
+            tensors.push_back(tensor);
+        }
+    }
+    void Track(aclIntArray* array)
+    {
+        if (array != nullptr) {
+            arrays.push_back(array);
+        }
+    }
+    std::vector<void*> deviceBuffers;
+    std::vector<aclTensor*> tensors;
+    std::vector<aclIntArray*> arrays;
+    aclrtStream stream = nullptr;
+    int32_t deviceId = -1;
+};
 
 template <typename T>
 int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& shape, void** deviceAddr,
@@ -167,9 +207,14 @@ static_assert(sizeof(ScheduleContext) == 1024, "ScheduleContext size must be 102
 int main()
 {
     int32_t deviceId = 0;
-    aclrtStream stream;
+    aclrtStream stream = nullptr;
     auto ret = Init(deviceId, &stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
+
+    // 此后的所有 return（含失败路径）都经由该守卫完成释放。
+    ExampleCleanup cleanup;
+    cleanup.deviceId = deviceId;
+    cleanup.stream = stream;
 
     // 2. 构造输入与输出，需要根据API的接口自定义构造
     ScheduleContext scheduleContext = {};
@@ -206,6 +251,7 @@ int main()
     void* tokenInfoBuf = nullptr;
     ret = aclrtMalloc(&tokenInfoBuf, tokenInfoSize, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("malloc token info buf failed. ERROR: %d\n", ret); return ret);
+    cleanup.Track(tokenInfoBuf);
     scheduleContext.ffn.token_info_buf = reinterpret_cast<uint64_t>(tokenInfoBuf);
 
     // 填充token_info_buf：flag=1，layer_id，expert_ids
@@ -229,6 +275,7 @@ int main()
     void* tokenDataBuf = nullptr;
     ret = aclrtMalloc(&tokenDataBuf, tokenDataSize, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("malloc token data buf failed. ERROR: %d\n", ret); return ret);
+    cleanup.Track(tokenDataBuf);
     scheduleContext.ffn.token_data_buf = reinterpret_cast<uint64_t>(tokenDataBuf);
     std::vector<int16_t> hostTokenData(Y * H, 1);
     ret = aclrtMemcpy(tokenDataBuf, tokenDataSize, hostTokenData.data(), tokenDataSize, ACL_MEMCPY_HOST_TO_DEVICE);
@@ -249,6 +296,7 @@ int main()
     void* expertIdsBuf = nullptr;
     ret = aclrtMalloc(&expertIdsBuf, hostExpertIds.size() * sizeof(int32_t), ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("malloc expert ids buf failed. ERROR: %d\n", ret); return ret);
+    cleanup.Track(expertIdsBuf);
     ret = aclrtMemcpy(expertIdsBuf, hostExpertIds.size() * sizeof(int32_t), hostExpertIds.data(),
                       hostExpertIds.size() * sizeof(int32_t), ACL_MEMCPY_HOST_TO_DEVICE);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("cpy expert ids buf failed. ERROR: %d\n", ret); return ret);
@@ -264,10 +312,13 @@ int main()
     void* layerIdsBuf = nullptr;
     ret = aclrtMalloc(&sessionIdsBuf, idsBufSize, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("malloc session ids buf failed. ERROR: %d\n", ret); return ret);
+    cleanup.Track(sessionIdsBuf);
     ret = aclrtMalloc(&microBatchIdsBuf, idsBufSize, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("malloc micro batch ids buf failed. ERROR: %d\n", ret); return ret);
+    cleanup.Track(microBatchIdsBuf);
     ret = aclrtMalloc(&layerIdsBuf, idsBufSize, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("malloc layer ids buf failed. ERROR: %d\n", ret); return ret);
+    cleanup.Track(layerIdsBuf);
     ret = aclrtMemcpy(sessionIdsBuf, idsBufSize, hostSessionIds.data(), idsBufSize, ACL_MEMCPY_HOST_TO_DEVICE);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("cpy session ids buf failed. ERROR: %d\n", ret); return ret);
     ret = aclrtMemcpy(microBatchIdsBuf, idsBufSize, hostMicroBatchIds.data(), idsBufSize, ACL_MEMCPY_HOST_TO_DEVICE);
@@ -285,6 +336,9 @@ int main()
     std::memcpy(hostCtxData.data(), &scheduleContext, sizeof(ScheduleContext));
     ret = CreateAclTensor(hostCtxData, scheduleContextShape, &scheduleContextDeviceAddr, aclDataType::ACL_INT8,
                           &scheduleContextRef);
+    // helper 内部 malloc 成功后 memcpy 仍可能失败，先登记再判返回值。
+    cleanup.Track(scheduleContextDeviceAddr);
+    cleanup.Track(scheduleContextRef);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
     // 创建输出 aclTensor
@@ -292,48 +346,65 @@ int main()
     void* yDeviceAddr = nullptr;
     aclTensor* yRef = nullptr;
     ret = CreateAclTensorNoData(yShape, &yDeviceAddr, aclDataType::ACL_FLOAT16, &yRef);
+    cleanup.Track(yDeviceAddr);
+    cleanup.Track(yRef);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
     std::vector<int64_t> groupListShape = {expertNum, 2};
     void* groupListDeviceAddr = nullptr;
     aclTensor* groupListRef = nullptr;
     ret = CreateAclTensorNoData(groupListShape, &groupListDeviceAddr, aclDataType::ACL_INT64, &groupListRef);
+    cleanup.Track(groupListDeviceAddr);
+    cleanup.Track(groupListRef);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
     std::vector<int64_t> oneDimShape = {Y};
     void* sessionIdsAddr = nullptr;
     aclTensor* sessionIdsRef = nullptr;
     ret = CreateAclTensorNoData(oneDimShape, &sessionIdsAddr, aclDataType::ACL_INT32, &sessionIdsRef);
+    cleanup.Track(sessionIdsAddr);
+    cleanup.Track(sessionIdsRef);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
     void* microBatchIdsAddr = nullptr;
     aclTensor* microBatchIdsRef = nullptr;
     ret = CreateAclTensorNoData(oneDimShape, &microBatchIdsAddr, aclDataType::ACL_INT32, &microBatchIdsRef);
+    cleanup.Track(microBatchIdsAddr);
+    cleanup.Track(microBatchIdsRef);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
     void* tokenIdsAddr = nullptr;
     aclTensor* tokenIdsRef = nullptr;
     ret = CreateAclTensorNoData(oneDimShape, &tokenIdsAddr, aclDataType::ACL_INT32, &tokenIdsRef);
+    cleanup.Track(tokenIdsAddr);
+    cleanup.Track(tokenIdsRef);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
     void* expertOffsetsAddr = nullptr;
     aclTensor* expertOffsetsRef = nullptr;
     ret = CreateAclTensorNoData(oneDimShape, &expertOffsetsAddr, aclDataType::ACL_INT32, &expertOffsetsRef);
+    cleanup.Track(expertOffsetsAddr);
+    cleanup.Track(expertOffsetsRef);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
     void* dynamicScaleAddr = nullptr;
     aclTensor* dynamicScaleRef = nullptr;
     ret = CreateAclTensorNoData(oneDimShape, &dynamicScaleAddr, aclDataType::ACL_FLOAT, &dynamicScaleRef);
+    cleanup.Track(dynamicScaleAddr);
+    cleanup.Track(dynamicScaleRef);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
     std::vector<int64_t> actualTokenNumShape = {1};
     void* actualTokenNumAddr = nullptr;
     aclTensor* actualTokenNumRef = nullptr;
     ret = CreateAclTensorNoData(actualTokenNumShape, &actualTokenNumAddr, aclDataType::ACL_INT64, &actualTokenNumRef);
+    cleanup.Track(actualTokenNumAddr);
+    cleanup.Track(actualTokenNumRef);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
     // 创建maxOutShape aclIntArray
     aclIntArray* maxOutShapeArray = aclCreateIntArray(maxOutShapeValue.data(), maxOutShapeValue.size());
+    cleanup.Track(maxOutShapeArray);
 
     // 3. 调用CANN算子库API
     uint64_t workspaceSize = 0;
@@ -349,6 +420,7 @@ int main()
     if (workspaceSize > 0) {
         ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret); return ret);
+        cleanup.Track(workspaceAddr);
     }
 
     ret = aclnnFfnWorkerBatchingV2(workspaceAddr, workspaceSize, executor, stream);
@@ -385,38 +457,6 @@ int main()
     CHECK_RET(yHost == hostTokenData, LOG_PRINT("unexpected token data\n"); return 1);
     LOG_PRINT("PASS: token count, expert groups and token data\n");
 
-    // 6. 释放aclTensor与aclIntArray
-    aclDestroyTensor(scheduleContextRef);
-    aclDestroyTensor(yRef);
-    aclDestroyTensor(groupListRef);
-    aclDestroyTensor(sessionIdsRef);
-    aclDestroyTensor(microBatchIdsRef);
-    aclDestroyTensor(tokenIdsRef);
-    aclDestroyTensor(expertOffsetsRef);
-    aclDestroyTensor(dynamicScaleRef);
-    aclDestroyTensor(actualTokenNumRef);
-    aclDestroyIntArray(maxOutShapeArray);
-
-    // 7. 释放device资源
-    aclrtFree(scheduleContextDeviceAddr);
-    aclrtFree(yDeviceAddr);
-    aclrtFree(groupListDeviceAddr);
-    aclrtFree(sessionIdsAddr);
-    aclrtFree(microBatchIdsAddr);
-    aclrtFree(tokenIdsAddr);
-    aclrtFree(expertOffsetsAddr);
-    aclrtFree(dynamicScaleAddr);
-    aclrtFree(actualTokenNumAddr);
-    aclrtFree(tokenInfoBuf);
-    aclrtFree(tokenDataBuf);
-    aclrtFree(expertIdsBuf);
-    aclrtFree(sessionIdsBuf);
-    aclrtFree(microBatchIdsBuf);
-    aclrtFree(layerIdsBuf);
-    if (workspaceSize > 0) {
-        aclrtFree(workspaceAddr);
-    }
-
-    Finalize(deviceId, stream);
+    // 6. 张量、设备内存与 stream 由 ExampleCleanup 在 return 时统一回收。
     return 0;
 }
