@@ -862,7 +862,7 @@
   <tr>
    <td>topoType</td>
    <td>可选属性</td>
-   <td>通信拓扑类型，由通信域上下文自动推导。0表示MTE拓扑，1表示URMA跨超拓扑，2表示域内URMA、域间RoCE的混合拓扑。默认值为0。</td>
+   <td>通信拓扑类型，由通信域上下文自动推导。0表示MTE拓扑，1表示URMA跨超拓扑，2表示域内URMA、域间RoCE的混合拓扑，3表示域内URMA、域间UBoE的混合拓扑。默认值为0。</td>
    <td>INT64</td>
    <td></td>
   </tr>
@@ -883,7 +883,7 @@
   <tr>
    <td>combineCommMode</td>
    <td>可选属性</td>
-   <td>combine阶段通信去重开关。0表示关闭，1表示开启（同一token在本卡命中的多个专家，其combine结果先在本卡合并为一行再发回源卡，combine阶段通信量从组内行数降为1）。取值支持0、1或2：1为MTE拓扑下的卡内去重，2为Layered拓扑（topoType = 1或2）下的Server内归约及域间二级回传，两者按拓扑分流、不可互换。Atlas A3系列产品开启后算子内部仍有能力校验与收益门控（不可行配置报错或自动回退、低收益形状静默回退，详见约束说明）；<term>Ascend 950PR&950DT系列产品</term>是否开启完全由调用方按形状决定，算子内部不做收益裁决。开启会改变通信记录布局，所有Rank必须配置相同取值。默认值为0。各产品与通信拓扑对该开关的支持范围详见约束说明。</td>
+   <td>combine阶段通信去重开关。0表示关闭，1表示开启（同一token在本卡命中的多个专家，其combine结果先在本卡合并为一行再发回源卡，combine阶段通信量从组内行数降为1）。取值支持0、1或2：1为MTE拓扑下的卡内去重，2为Layered拓扑（topoType = 1、2或3）下的Server内归约及域间二级回传，两者按拓扑分流、不可互换。Atlas A3系列产品开启后算子内部仍有能力校验与收益门控（不可行配置报错或自动回退、低收益形状静默回退，详见约束说明）；<term>Ascend 950PR&950DT系列产品</term>是否开启完全由调用方按形状决定，算子内部不做收益裁决。开启会改变通信记录布局，所有Rank必须配置相同取值。默认值为0。各产品与通信拓扑对该开关的支持范围详见约束说明。</td>
    <td>INT64</td>
    <td></td>
   </tr>
@@ -923,7 +923,7 @@
   - <term>Atlas A2系列产品</term>：多机通信域要求交换机组网，不支持双机直连组网。
   - <term>Atlas A3系列产品</term>：多机通信域要求在一个超节点内，不支持双机直连组网和跨超节点组网。
   - <term>Ascend 950PR&950DT系列产品</term>：`topoType` = 0、1时仅使用UB Memory通信协议；`topoType` = 2（URMA与RoCE混合拓扑）下UB域内使用UB Memory通信协议、UB域之间使用RoCE。
-  - <term>Ascend 950PR&950DT系列产品</term>：`topoType` = 2（URMA与RoCE混合拓扑）要求算子包构建时配套的算子编程开发工具包与通信基础库版本均不低于9.3.0，Layered拓扑（`topoType` = 1或2）整体要求均不低于9.2.0。低于该版本的算子包不包含对应拓扑的执行分支，此时tiling阶段不会拦截、kernel不执行任何计算，`y`与`expertTokenNums`不会被写入，算子也不会主动报错或回退；使用这两类拓扑前请先确认算子包的配套组件版本。
+  - <term>Ascend 950PR&950DT系列产品</term>：`topoType` = 2（URMA与RoCE混合拓扑）与`topoType` = 3（URMA与UBoE混合拓扑）要求算子包构建时配套的算子编程开发工具包与通信基础库版本均不低于9.3.0，Layered拓扑（`topoType` = 1、2或3）整体要求均不低于9.2.0。低于该版本的算子包不包含对应拓扑的执行分支，此时tiling阶段不会拦截、kernel不执行任何计算，`y`与`expertTokenNums`不会被写入，算子也不会主动报错或回退；使用这三类拓扑前请先确认算子包的配套组件版本。
 
 - **参数约束**：
   - **<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>**：
@@ -965,9 +965,9 @@
     - `activation`支持"swiglu"、"swiglustep"、"swigluoai"、"situglu"和"gelu"；其中"situglu"的`activation_params`必须显式给出，仅支持[beta]或[beta, linear_beta]，不支持空列表；"gelu"的`activation_params`也必须显式给出，仅支持长度为1且元素为float最大值的占位列表，不支持空列表，也不支持配置截断值。其余激活的参数配套关系见参数说明。
     - `BS`为本Rank本次调用的`x`.dim0，支持[1, +∞)，且不得超过创建`sym_buffer`时设置的`numMaxTokensPerRank`。不同Rank的实际`BS`可以不同，同一`sym_buffer`可以复用于多次不同`BS`的调用。
     - `numMaxTokensPerRank`取值范围[1, UINT32_MAX]且所有Rank配置一致，建议设置为`sym_buffer`复用期间所有Rank可能出现的最大单卡`BS`。设置越大，内部申请的通信内存越多。
-    - `H`（`x`.dim1）范围[1024, 8192]，且各量化场景、各通信拓扑均要求`H`为64的倍数（`topoType` = 0的MTE拓扑与`topoType` = 1、2的Layered拓扑口径一致）。A4W4-FP场景仅支持`weight1`为FRACTAL_NZ格式。
+    - `H`（`x`.dim1）范围[1024, 8192]，且各量化场景、各通信拓扑均要求`H`为64的倍数（`topoType` = 0的MTE拓扑与`topoType` = 1、2、3的Layered拓扑口径一致）。A4W4-FP场景仅支持`weight1`为FRACTAL_NZ格式。
     - `topK`（`topkIds`.dim1）支持[1, 32]。
-    - `topkIds`的元素除[0, `moeExpertNum`)外还支持-1，表示该位置的路由被关闭：该位置不参与dispatch发送、也不参与combine加权累加，`topkWeights`中对应位置的权重不参与计算、取值任意（建议填0），无需对剩余有效权重重新归一化；某个token的topK个位置全为-1时该token的输出为全0，且不叠加共享专家输出。`topkWeightsType` = 1（topkWeights前移）下同样不发送关闭位置。仅`topoType` = 0（MTE拓扑）支持-1，Layered拓扑（`topoType` = 1或2）不支持。算子不校验`topkIds`的元素值，取值合法性由调用方保证。
+    - `topkIds`的元素除[0, `moeExpertNum`)外还支持-1，表示该位置的路由被关闭：该位置不参与dispatch发送、也不参与combine加权累加，`topkWeights`中对应位置的权重不参与计算、取值任意（建议填0），无需对剩余有效权重重新归一化；某个token的topK个位置全为-1时该token的输出为全0，且不叠加共享专家输出。`topkWeightsType` = 1（topkWeights前移）下同样不发送关闭位置。仅`topoType` = 0（MTE拓扑）支持-1，Layered拓扑（`topoType` = 1、2或3）不支持。算子不校验`topkIds`的元素值，取值合法性由调用方保证。
     - `localMoeExpertNum`（= `moeExpertNum` / `epWorldSize`）范围 [1, 1024]；共享专家数`sharedExpertNumPerRank`另按 [0, 4] 单独约束，不计入该上限。
     - `intermediateHidden`为`weight1`的Linear1输出宽度的一半，范围[256, 4096]且128对齐（即该输出宽度为 2 × `intermediateHidden`，范围[512, 8192]且256对齐），取值范围与`activation`无关。门控激活（"swiglu"、"swiglustep"、"swigluoai"、"situglu"）将该宽度按gate、up各分一半，激活输出宽度为`intermediateHidden`；"gelu"为逐元素激活、不拆分，激活输出宽度即 2 × `intermediateHidden`。
     - `epWorldSize`范围 [2, 1024]。
@@ -983,16 +983,16 @@
     - 门控激活下`weight1`的Linear1输出维等于 2 × `intermediateHidden`、`weight2`的输入维等于`intermediateHidden`；"gelu"下`weight1`的Linear1输出维等于 2 × `intermediateHidden`、`weight2`的输入维等于 2 × `intermediateHidden`。不满足时算子在tiling阶段报错。
     - `localMoeExpertNum` = `moeExpertNum` / `epWorldSize`；`sharedExpertNumPerRank` = `sharedWeight1`.dim0（未启用共享专家时为0）；`expertPerRank` = `sharedExpertNumPerRank` + `localMoeExpertNum`。
     - `sharedExpertNumPerRank`范围 [0, 4]。
-    - `topoType`由通信域上下文自动推导。0表示MTE拓扑，1表示URMA跨超拓扑，2表示域内URMA、域间RoCE的混合拓扑；1与2统称Layered拓扑，本节中针对URMA拓扑的约束对两者同时生效。
+    - `topoType`由通信域上下文自动推导。0表示MTE拓扑，1表示URMA跨超拓扑，2表示域内URMA、域间RoCE的混合拓扑，3表示域内URMA、域间UBoE的混合拓扑；1、2与3统称Layered拓扑，本节中针对URMA拓扑的约束对三者同时生效。
     - URMA与RoCE混合拓扑（`topoType` = 2）要求各UB域等宽且域内的group rank连续，`rankNumPerServer`表示每个UB域的rank数；域内走UB Memory通道、域间走RoCE，由通信域上下文查询拓扑信息决定，不按物理主机数推断。
-    - Layered拓扑（`topoType` = 1或2）下`rankNumPerServer`取值范围[1, `epWorldSize`]且必须整除`epWorldSize`，不满足时算子在tiling阶段报错。
+    - Layered拓扑（`topoType` = 1、2或3）下`rankNumPerServer`取值范围[1, `epWorldSize`]且必须整除`epWorldSize`，不满足时算子在tiling阶段报错。
     - MTE拓扑（`topoType` = 0）下`rankNumPerServer`不生效，算子内部按`epWorldSize`处理。
-    - Layered拓扑（`topoType` = 1或2）下，`activation`仅支持"swiglu"、"situglu"和"gelu"，不支持"swiglustep"和"swigluoai"。
+    - Layered拓扑（`topoType` = 1、2或3）下，`activation`支持"swiglu"、"swiglustep"、"swigluoai"、"situglu"和"gelu"。
     - `topkWeightsType`取值为0或1，0表示关闭topkWeights前移，1表示开启。
     - `combineCommMode`取值为0、1或2，0表示关闭combine阶段通信去重，1表示开启MTE拓扑下的卡内去重，2表示开启Layered拓扑下的Server内归约及域间二级回传。两种开启方式按拓扑分流：MTE拓扑只接受0或1，Layered拓扑只接受0或2，配错一律在tiling阶段报错。是否开启完全由调用方决定，算子内部不做收益裁决；所有Rank必须配置相同取值，否则跨卡的通信记录布局不一致会导致读写错位。适用场景：`topK`较大、同一token命中同卡多个专家的比例较高、性能瓶颈在通信的形状，开启后收益明显；专家数多且瓶颈在计算的形状可能没有收益甚至变慢，建议按实际形状实测后再决定。
-    - `combineCommMode` = 1时的能力约束（不满足时算子在tiling阶段直接报错，不做静默回退；报错会指出越界的参数并给出可执行的改法）：仅支持`topoType` = 0（MTE拓扑），Layered拓扑（`topoType` = 1或2）的去重请改用`combineCommMode` = 2；`combineQuantMode`必须为0（combine不量化），不支持与combine侧MX量化（`combineQuantMode` = 3或4）叠加；`combineCommMode` = 1、`topkWeightsType` = 0、预量化`x`这三者不能同时成立，开启卡内去重又要用预量化`x`时把`topkWeightsType`置为1即可（`topkWeightsType` = 1叠加预量化`x`是支持的，被拦截的只有`topkWeightsType` = 0这一种组合）；`numMaxTokensPerRank`需满足 `numMaxTokensPerRank` ≤ 128 × min(512, ⌊4608 / `topK`⌋)，该上限来自去重预处理在片上缓冲的分块容量、`topK`越大上限越小（常用取值：`topK` ≤ 9时上限65536，`topK` = 16时上限36864，`topK` = 32时上限18432），超限时报错会直接给出当前`topK`下的具体上限值。
+    - `combineCommMode` = 1时的能力约束（不满足时算子在tiling阶段直接报错，不做静默回退；报错会指出越界的参数并给出可执行的改法）：仅支持`topoType` = 0（MTE拓扑），Layered拓扑（`topoType` = 1、2或3）的去重请改用`combineCommMode` = 2；`combineQuantMode`必须为0（combine不量化），不支持与combine侧MX量化（`combineQuantMode` = 3或4）叠加；`combineCommMode` = 1、`topkWeightsType` = 0、预量化`x`这三者不能同时成立，开启卡内去重又要用预量化`x`时把`topkWeightsType`置为1即可（`topkWeightsType` = 1叠加预量化`x`是支持的，被拦截的只有`topkWeightsType` = 0这一种组合）；`numMaxTokensPerRank`需满足 `numMaxTokensPerRank` ≤ 128 × min(512, ⌊4608 / `topK`⌋)，该上限来自去重预处理在片上缓冲的分块容量、`topK`越大上限越小（常用取值：`topK` ≤ 9时上限65536，`topK` = 16时上限36864，`topK` = 32时上限18432），超限时报错会直接给出当前`topK`下的具体上限值。
     - `combineCommMode` = 1时，同一token在同一张卡上的多个专家输出改为在该卡按FP32累加后一次转BF16发送，累加顺序与中间取整次数与关闭态不同，因此`y`与`combineCommMode` = 0的结果不逐位相同；在存在数值抵消的元素上相对偏差可能明显放大。需要与关闭态逐位一致时请使用`combineCommMode` = 0；切换该开关后请按目标形状重新做精度验证。
-    - `combineCommMode` = 2时的能力约束（不满足时算子在tiling阶段直接报错，不做静默回退）：仅支持Layered拓扑（`topoType` = 1或2）；`combineQuantMode`必须为0（combine不量化）。该模式下同一域内各Rank的贡献先发往本域中继Rank归约，再由域间同编号中继回传聚合结果，累加路径与`combineCommMode` = 0不同，因此`y`与关闭态不逐位相同。
+    - `combineCommMode` = 2时的能力约束（不满足时算子在tiling阶段直接报错，不做静默回退）：仅支持Layered拓扑（`topoType` = 1、2或3）；`combineQuantMode`必须为0（combine不量化）。该模式下同一域内各Rank的贡献先发往本域中继Rank归约，再由域间同编号中继回传聚合结果，累加路径与`combineCommMode` = 0不同，因此`y`与关闭态不逐位相同。
     - A8W8-FP、A8W4-FP、A4W4-FP场景下`weightScales1`和`weightScales2`为必选输入，数据类型必须为FLOAT8_E8M0；A16W16场景下两者必须传入空指针，传入非空张量时算子在tiling阶段报错。
     - `weight1`和`weight2`的数据类型必须一致，且仅支持BF16、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1，其中BF16对应A16W16场景。此处的「一致」指同一专家组内部一致，MoE专家与共享专家之间可以采用不同的权重类型与量化类型。
     - MoE专家与共享专家的量化配置不同时，仅`topoType` = 0（MTE拓扑）支持；A16W16场景不允许两组配置不同，MoE专家与共享专家必须同时为A16W16。

@@ -164,9 +164,11 @@ static ge::graphStatus CheckGeluActivationParams(const float* activationParams, 
 
 /*
  * 校验激活类型、参数个数与取值，并检查激活类型和通信拓扑的兼容性。
+ * Layered 拓扑是否放开 swiglustep/swigluoai 由调用点按平台能力传入；缺省保持不放开。
  */
 static ge::graphStatus CheckActivationParams(const gert::TilingContext* context, const MegaMoeConfig& config,
-                                             int64_t topoType, const char* nodeName)
+                                             int64_t topoType, const char* nodeName,
+                                             bool allowLayeredNewActivations = false)
 {
     auto attrs = context->GetAttrs();
     auto activationPtr = attrs->GetAttrPointer<char>(static_cast<int>(config.attrActivationIndex));
@@ -185,9 +187,9 @@ static ge::graphStatus CheckActivationParams(const gert::TilingContext* context,
                     return ge::GRAPH_FAILED);
 
     // Layered 拓扑（URMA/UBX/UBoE）共用同一执行模板，激活实现无拓扑差异。
-    OP_TILING_CHECK(IsLayeredTopology(topoType) && !isSwiGlu && !isSwiGluStep && !isSituGlu && !isGelu,
+    OP_TILING_CHECK(IsLayeredTopology(topoType) && (isSwiGluStep || isSwiGluOai) && !allowLayeredNewActivations,
                     OP_LOGE_FOR_INVALID_VALUE(nodeName, "activation", activationPtr,
-                                              "'swiglu', 'swiglustep', 'situglu' or 'gelu' for the Layered topology"),
+                                              "'swiglu', 'situglu' or 'gelu' for the Layered topology"),
                     return ge::GRAPH_FAILED);
 
     if (isSwiGlu || isSwiGluStep) {
@@ -843,6 +845,10 @@ static void SetActivationAttrParams(const gert::TilingContext* context, const Me
     tilingData->clampLimit = DEFAULT_ACTIVATION_CLAMP;
     if (!isGelu && !isSituGlu && paramCount != 0U) {
         tilingData->clampLimit = activationParams[0];
+    }
+    // 文档约定 clamp 为 0 表示不截断，与未配置保持一致。
+    if (tilingData->clampLimit == 0.0F) {
+        tilingData->clampLimit = DEFAULT_ACTIVATION_CLAMP;
     }
     tilingData->actMode = static_cast<uint8_t>(MegaMoeImpl::MegaMoeActMode::SWIGLU);
     tilingData->actSubMode = static_cast<uint8_t>(MegaMoeImpl::MegaMoeActSubMode::DEFAULT);

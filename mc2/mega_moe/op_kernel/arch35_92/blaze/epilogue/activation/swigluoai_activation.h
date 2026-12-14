@@ -30,6 +30,9 @@ struct SwiGluOaiParams {
     float beta = 0.0F;
 };
 
+// BF16 最大有限值：激活结果超过该值后写回 BF16 会变成 Inf，进而使后续 MX 量化出现 NaN。
+constexpr float MAX_FINITE_BF16 = 3.38953139e38F;
+
 #if (__NPU_ARCH__ != 3510) || !defined(__ASC_FTZ__)
 template <typename InputType>
 __simd_callee__ inline void LoadSwiGluOaiInputAsFp32(AscendC::Reg::RegTensor<float>& dstReg,
@@ -45,6 +48,8 @@ __simd_callee__ inline void StoreSwiGluOaiFp32AsBf16(__ubuf__ bfloat16_t* dst,
                                                      AscendC::Reg::RegTensor<float>& srcReg,
                                                      AscendC::Reg::MaskReg computeMask, AscendC::Reg::MaskReg storeMask)
 {
+    AscendC::Reg::Mins(srcReg, srcReg, MAX_FINITE_BF16, computeMask);
+    AscendC::Reg::Maxs(srcReg, srcReg, -MAX_FINITE_BF16, computeMask);
     AscendC::Reg::Cast<bfloat16_t, float, CAST_FP32_TO_BF16>(outputReg, srcReg, computeMask);
     AscendC::Reg::StoreAlign<bfloat16_t, AscendC::Reg::StoreDist::DIST_PACK_B32>(dst, outputReg, storeMask);
 }
@@ -177,6 +182,8 @@ __simd_callee__ inline void ComputeSwiGluOai(__ubuf__ uint32_t*& output, __ubuf_
     if constexpr (TopkWeightsPrefetch) {
         asc_mul(resultReg, resultReg, weight, computeMask);
     }
+    asc_min_scalar(resultReg, resultReg, MAX_FINITE_BF16, computeMask);
+    asc_max_scalar(resultReg, resultReg, -MAX_FINITE_BF16, computeMask);
     StoreActivationOutput(output, resultReg, computeMask, storeMask);
 }
 

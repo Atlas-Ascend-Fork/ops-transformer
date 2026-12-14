@@ -989,6 +989,18 @@ static void RunUrmaTilingCase(int64_t xBs, int64_t topkIdsBs, int64_t topkWeight
         EXPECT_EQ(tilingData.actMode, static_cast<uint8_t>(MegaMoeImpl::MegaMoeActMode::SWIGLU_STEP));
         return;
     }
+    if (activation == "swigluoai") {
+        ASSERT_TRUE(activationParams.empty() || activationParams.size() == 3U);
+        // clamp 为 0 与未配置同义，算子内部会归一为 float 最大值。
+        const float expectedClamp = (activationParams.empty() || activationParams[0] == 0.0f) ?
+                                        std::numeric_limits<float>::max() :
+                                        activationParams[0];
+        EXPECT_EQ(tilingData.actMode, static_cast<uint8_t>(MegaMoeImpl::MegaMoeActMode::SWIGLU_OAI));
+        EXPECT_FLOAT_EQ(tilingData.clampLimit, expectedClamp);
+        EXPECT_FLOAT_EQ(tilingData.activationAlpha, activationParams.empty() ? 1.702f : activationParams[1]);
+        EXPECT_FLOAT_EQ(tilingData.activationBeta, activationParams.empty() ? 1.0f : activationParams[2]);
+        return;
+    }
     if (activation != "situglu") {
         return;
     }
@@ -1199,6 +1211,53 @@ TEST_F(MegaMoeArch35TilingTest, H4096_BS128_N2048_SwiGluStep_URMA_2Servers)
     MegaMoeTilingData result{};
     RunUrmaActivationCase(2048, "swiglustep", {}, ge::GRAPH_SUCCESS, MegaMoeImpl::TOPO_TYPE_URMA, &result);
     EXPECT_EQ(result.actMode, static_cast<uint8_t>(MegaMoeImpl::MegaMoeActMode::SWIGLU_STEP));
+}
+
+TEST_F(MegaMoeArch35TilingTest, H4096_BS128_N2048_SwiGluOai_URMA_2Servers)
+{
+    MegaMoeTilingData result{};
+    RunUrmaActivationCase(2048, "swigluoai", {}, ge::GRAPH_SUCCESS, MegaMoeImpl::TOPO_TYPE_URMA, &result);
+    EXPECT_EQ(result.actMode, static_cast<uint8_t>(MegaMoeImpl::MegaMoeActMode::SWIGLU_OAI));
+    EXPECT_FLOAT_EQ(result.clampLimit, std::numeric_limits<float>::max());
+    EXPECT_FLOAT_EQ(result.activationAlpha, 1.702f);
+    EXPECT_FLOAT_EQ(result.activationBeta, 1.0f);
+}
+
+TEST_F(MegaMoeArch35TilingTest, H4096_BS128_N2048_SwiGluOaiExplicitParams_URMA_2Servers)
+{
+    MegaMoeTilingData result{};
+    RunUrmaActivationCase(2048, "swigluoai", {1.0f, 1.702f, 1.0f}, ge::GRAPH_SUCCESS, MegaMoeImpl::TOPO_TYPE_URMA,
+                          &result);
+    EXPECT_EQ(result.actMode, static_cast<uint8_t>(MegaMoeImpl::MegaMoeActMode::SWIGLU_OAI));
+    EXPECT_FLOAT_EQ(result.clampLimit, 1.0f);
+    EXPECT_FLOAT_EQ(result.activationAlpha, 1.702f);
+    EXPECT_FLOAT_EQ(result.activationBeta, 1.0f);
+}
+
+TEST_F(MegaMoeArch35TilingTest, H4096_BS128_N2048_SwiGluOaiZeroClamp_URMA_2Servers)
+{
+    MegaMoeTilingData result{};
+    RunUrmaActivationCase(2048, "swigluoai", {0.0f, 1.702f, 1.0f}, ge::GRAPH_SUCCESS, MegaMoeImpl::TOPO_TYPE_URMA,
+                          &result);
+    EXPECT_FLOAT_EQ(result.clampLimit, std::numeric_limits<float>::max());
+}
+
+TEST_F(MegaMoeArch35TilingTest, H4096_BS128_N2048_SwiGluZeroClamp_URMA_2Servers)
+{
+    MegaMoeTilingData result{};
+    RunUrmaActivationCase(2048, "swiglu", {0.0f}, ge::GRAPH_SUCCESS, MegaMoeImpl::TOPO_TYPE_URMA, &result);
+    EXPECT_FLOAT_EQ(result.clampLimit, std::numeric_limits<float>::max());
+}
+
+TEST_F(MegaMoeArch35TilingTest, UbxSupportsSwiGluOai)
+{
+    RunUrmaTilingCase(17, 17, 17, 33, 0, 2048, "swigluoai", {}, ge::GRAPH_SUCCESS, 0, 0,
+                      MegaMoeImpl::TOPO_TYPE_URMA_ROCE);
+}
+
+TEST_F(MegaMoeArch35TilingTest, UboeSupportsSwiGluOai)
+{
+    RunUrmaTilingCase(17, 17, 17, 33, 0, 2048, "swigluoai", {}, ge::GRAPH_SUCCESS, 0, 0, MegaMoeImpl::TOPO_TYPE_UBOE);
 }
 
 TEST_F(MegaMoeArch35TilingTest, H4096_BS128_N2048_SITU_MissingBeta_URMA_2Servers)
