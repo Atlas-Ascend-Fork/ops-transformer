@@ -927,8 +927,10 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::GetKeyScaleHalf(const P
             copyInParams.blockLen = firstPartLen * sizeof(half);
             int32_t blockId = blockTableGm.GetValue(blockTableBatchOffset + startBlockTableIdx);
             SetWaitFlag<HardEvent::S_MTE2>(HardEvent::S_MTE2);
-            AscendC::DataCopyPad(resUb, kScaleGm[blockId * constInfo_.keyDequantScaleStride0 + startBlockTableOffset],
-                                 copyInParams, padParams);
+            AscendC::DataCopyPad(
+                resUb,
+                kScaleGm[static_cast<uint64_t>(blockId) * constInfo_.keyDequantScaleStride0 + startBlockTableOffset],
+                copyInParams, padParams);
             startBlockTableIdx++;
             getLen = getLen - firstPartLen;
             resUbBaseOffset = firstPartLen;
@@ -978,7 +980,7 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::GetKeyScaleHalf(const P
                         copyInParams.blockLen = (getLen - i * kCacheBlockSize_) * sizeof(half);
                     }
                     int32_t blockId = btTabUb_.GetValue(static_cast<uint32_t>(i));
-                    uint64_t kScaleOffset = blockId * constInfo_.keyDequantScaleStride0;
+                    uint64_t kScaleOffset = static_cast<uint64_t>(blockId) * constInfo_.keyDequantScaleStride0;
                     AscendC::DataCopyPad(resUb[resUbBaseOffset + i * kCacheBlockSize_], kScaleGm[kScaleOffset],
                                          copyInParams, padParams);
                 }
@@ -993,7 +995,7 @@ __aicore__ inline void PoolKeyIndexerServiceVector<LIT>::GetKeyScaleHalf(const P
                 }
                 int32_t blockId = blockTableGm.GetValue(blockTableBatchOffset + startBlockTableIdx + i);
                 SetWaitFlag<HardEvent::S_MTE2>(HardEvent::S_MTE2);
-                uint64_t kScaleOffset = blockId * constInfo_.keyDequantScaleStride0;
+                uint64_t kScaleOffset = static_cast<uint64_t>(blockId) * constInfo_.keyDequantScaleStride0;
                 AscendC::DataCopyPad(resUb[resUbBaseOffset + i * kCacheBlockSize_], kScaleGm[kScaleOffset],
                                      copyInParams, padParams);
             }
