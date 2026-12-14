@@ -511,14 +511,6 @@ ge::graphStatus CompressorGradTilingA3::CalcWorkSpace()
     apePartElems_ = scatterCoreNum_ * baseParams_.cmpRatio * cSize;
     constexpr int64_t wsAlign = 512;
     apePartWsOff_ = (dnScWsOff_ + dnBytes + wsAlign - 1) / wsAlign * wsAlign;
-    // bf16-io 范围探测 partials（fp32）：每 cast 核 6 个全张量最大绝对值
-    // （x / wkv / wgate / d_cmp_kv / softmax_score / kv），供全部相位归并出
-    // 全局 2 的幂缩放指数。fp16-io 恒写 0（不启用缩放）。
-    // 每 cast 核 8 个槽（32B 对齐）+ 末尾发布槽（cast 相位写最终倍率）。
-    constexpr int64_t scaleStride = 8;
-    const int64_t scaleElems = scaleStride * castCoreNum_ + 16;
-    scaleWsOff_ =
-        (apePartWsOff_ + apePartElems_ * static_cast<int64_t>(sizeof(float)) + wsAlign - 1) / wsAlign * wsAlign;
     // dn 预清零可跳过：BSH、无 seqused/start_pos、T 无 padding、S 为 cr 整数倍时，
     // scatter 覆盖全部 (token, column)，预清零纯属冗余写。
     dnZeroSkip_ =
@@ -526,6 +518,13 @@ ge::graphStatus CompressorGradTilingA3::CalcWorkSpace()
          tPad_ == baseParams_.tokenSize && (baseParams_.seqSize % baseParams_.cmpRatio) == 0) ?
             1 :
             0;
+    // scale/探测区预留：旧版（fp16+全域缩放）kernel 需要的 partials/发布槽区。本版 kernel 不再
+    // 读写，但必须保留分配并填写 scaleWsOff，保证 tiling data ABI 与旧预编译 kernel 兼容
+    // （字段只增不删；布局与本 PR 之前的版本逐字段一致）。
+    constexpr int64_t scaleStride = 8;
+    const int64_t scaleElems = scaleStride * castCoreNum_ + 16;
+    scaleWsOff_ =
+        (apePartWsOff_ + apePartElems_ * static_cast<int64_t>(sizeof(float)) + wsAlign - 1) / wsAlign * wsAlign;
     const int64_t userWsBytes = scaleWsOff_ + scaleElems * static_cast<int64_t>(sizeof(float));
 
     workspaceSize_ = libapiSize_ + static_cast<size_t>(userWsBytes);
@@ -533,10 +532,8 @@ ge::graphStatus CompressorGradTilingA3::CalcWorkSpace()
         context_->workSpaces[0] = workspaceSize_;
     }
 
-    OP_LOGI(context_->opName,
-            "[TILING][arch22] workspaceSize = %zu (x=%ld w=2x%ld dn=2x%ld planes=%ld apePart=%ld scale=%ld)",
-            workspaceSize_, xBytes, wBytes, dnBytes, dnPlanes_, apePartElems_ * static_cast<int64_t>(sizeof(float)),
-            scaleElems * static_cast<int64_t>(sizeof(float)));
+    OP_LOGI(context_->opName, "[TILING][arch22] workspaceSize = %zu (x=%ld w=2x%ld dn=2x%ld planes=%ld apePart=%ld)",
+            workspaceSize_, xBytes, wBytes, dnBytes, dnPlanes_, apePartElems_ * static_cast<int64_t>(sizeof(float)));
     return ge::GRAPH_SUCCESS;
 }
 
@@ -959,6 +956,17 @@ ge::graphStatus CompressorGradTilingA3::CheckA3Constraints() const
     // TH min(T, T//cmp_ratio+B)。A3 允许额外 padding 行（kernel 不读取），但不允许
     // 少于文档形状——否则会静默丢弃尾部块（A5 直接拒绝）。
     const int64_t cmpRatio = baseParams_.cmpRatio;
+    // kernel 侧 token/序列计数与块索引为 32 位：S 与 T 必须落在 uint32 内，否则
+    // kernel Init 的窄化会静默截断（评审意见）。越界形状一律拒绝兜底；当前规格
+    // （S/T 最大到 65536 量级）远达不到该界。
+    constexpr int64_t kMaxU32 = static_cast<int64_t>(0xFFFFFFFFLL);
+    OP_CHECK_IF(baseParams_.seqSize < 0 || baseParams_.seqSize > kMaxU32 || baseParams_.tokenSize < 0 ||
+                    baseParams_.tokenSize > kMaxU32,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    context_->opName, "seqSize/tokenSize",
+                    std::to_string(baseParams_.seqSize) + "/" + std::to_string(baseParams_.tokenSize),
+                    "must fit in uint32 (kernel uses 32-bit token/block indices)"),
+                return ge::GRAPH_FAILED);
     if (context_->layout == LayoutType::LAYOUT_TH) {
         const int64_t requiredRows =
             baseParams_.batchSize >= 1 ?

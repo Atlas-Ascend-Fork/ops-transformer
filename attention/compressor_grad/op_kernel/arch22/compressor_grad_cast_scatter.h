@@ -32,178 +32,6 @@
 using namespace AscendC;
 
 // =========================================================================
-// Phase -1 (AIV): bf16-io 范围探测（见 common header 的缩放说明）
-//   对 x / wkv / wgate / d_cmp_kv / softmax_score / kv 求全张量最大绝对值，按核
-//   分片写入 userWs 的 scale 区（每核 6 个 f32）。下游相位用同一数组、同一归并
-//   顺序得到一致的全局指数；fp16-io 恒写 0（不启用缩放）。
-// =========================================================================
-template <typename ioT>
-class CompressorGradProbeKernel {
-public:
-    __aicore__ inline CompressorGradProbeKernel() {}
-
-    __aicore__ inline void Init(GM_ADDR x, GM_ADDR wkv, GM_ADDR wgate, GM_ADDR dCmpKv, GM_ADDR smScore, GM_ADDR kvIn,
-                                GM_ADDR userWs, const optiling::CompressorGradTilingDataA3* tilingData, TPipe* pipe)
-    {
-        xGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(x));
-        wkvGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(wkv));
-        wgateGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(wgate));
-        dCkGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(dCmpKv));
-        smGM_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(smScore));
-        kvGM_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(kvIn));
-        scaleGM_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(userWs + tilingData->scaleWsOff));
-        coreNum_ = static_cast<uint32_t>(tilingData->castCoreNum);
-        tLen_ = static_cast<uint32_t>(tilingData->tLen);
-        hSize_ = static_cast<uint32_t>(tilingData->hiddenSize);
-        dSize_ = static_cast<uint32_t>(tilingData->headDim);
-        cSize_ = static_cast<uint32_t>(tilingData->totalHeadDim);
-        bSize_ = static_cast<uint32_t>(tilingData->batchSize);
-        nRows_ = static_cast<uint32_t>(tilingData->cmpRowCnt);
-        nblkIn_ = static_cast<uint32_t>(tilingData->nblkIn);
-        crSize_ = static_cast<uint32_t>(tilingData->cmpRatio);
-        isTh_ = (tilingData->layout == 1);
-        pipe->InitBuffer(ioQue_, 2U, CG_PROBE_VEC * sizeof(ioT));
-        pipe->InitBuffer(f32Que_, 2U, CG_PROBE_VEC * sizeof(float));
-        pipe->InitBuffer(f32Buf_, 2U * CG_PROBE_VEC * sizeof(float));
-    }
-
-    __aicore__ inline void Process()
-    {
-        const uint32_t cid = GetBlockIdx();
-        if (cid >= coreNum_) {
-            return;
-        }
-        float out[CG_SCALE_SLOTS] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-        if constexpr (std::is_same_v<ioT, bfloat16_t>) {
-            // 块行数：d_cmp_kv = dim0（BSH: B*nblk；TH: dim0）；sm/kv 的 dim0 在
-            // TH 下是 min(T, T//cr+B)（<= d_cmp_kv 行数），分开取以免越界读。
-            const uint64_t bshRows = static_cast<uint64_t>(bSize_) * static_cast<uint64_t>(nblkIn_);
-            const uint64_t dcRows = isTh_ ? static_cast<uint64_t>(nblkIn_) : bshRows;
-            const uint64_t smRows = isTh_ ? MinU64(static_cast<uint64_t>(tLen_) / crSize_ + bSize_, tLen_) : bshRows;
-            // x/wkv/wgate 的最大值由 cast 相位在搬入 tile 时顺带统计（免二次读大张量），
-            // 本相位只读较小的 d_cmp_kv / softmax_score / kv。
-            out[0] = 0.0f;
-            out[1] = 0.0f;
-            out[2] = 0.0f;
-            out[3] = MaxAbsIo(dCkGM_, dcRows * dSize_, cid);
-            out[4] = MaxAbsF(smGM_, smRows * nRows_ * dSize_, cid);
-            out[5] = MaxAbsF(kvGM_, smRows * nRows_ * dSize_, cid);
-        }
-        // 本核 8 槽一次 32B MTE3 写出（标量 GM 写跨核不可见，统一走数据通路）
-        LocalTensor<float> ub = f32Buf_.Get<float>();
-        SetWaitFlag<HardEvent::V_S>();
-        Duplicate(ub, 0.0f, static_cast<int32_t>(CG_SCALE_STRIDE));
-        for (uint32_t k = 0; k < CG_SCALE_SLOTS; k++) {
-            ub.SetValue(k, out[k]);
-        }
-        SetWaitFlag<HardEvent::V_MTE3>();
-        DataCopyExtParams cpOut{1, CG_SCALE_STRIDE * static_cast<uint32_t>(sizeof(float)), 0, 0, 0};
-        DataCopyPad(scaleGM_[cid * CG_SCALE_STRIDE], ub, cpOut);
-        SetWaitFlag<HardEvent::MTE3_V>();
-    }
-
-private:
-    // 本核分片（CG_PROBE_VEC 对齐起点）内的张量最大绝对值
-    __aicore__ inline uint64_t SliceLo(uint64_t total, uint32_t cid) const
-    {
-        const uint64_t per = ((total + coreNum_ - 1U) / coreNum_ + CG_PROBE_VEC - 1U) / CG_PROBE_VEC * CG_PROBE_VEC;
-        return static_cast<uint64_t>(cid) * per;
-    }
-
-    __aicore__ inline float MaxAbsIo(const GlobalTensor<ioT>& src, uint64_t total, uint32_t cid)
-    {
-        if (total == 0U) {
-            return 0.0f;
-        }
-        const uint64_t per = ((total + coreNum_ - 1U) / coreNum_ + CG_PROBE_VEC - 1U) / CG_PROBE_VEC * CG_PROBE_VEC;
-        const uint64_t lo = SliceLo(total, cid);
-        const uint64_t hi = MinU64(lo + per, total);
-        if (lo >= hi) {
-            return 0.0f;
-        }
-        LocalTensor<float> acc = f32Buf_.Get<float>();
-        LocalTensor<float> tmp = f32Buf_.Get<float>()[CG_PROBE_VEC];
-        Duplicate(acc, 0.0f, static_cast<int32_t>(CG_PROBE_VEC));
-        for (uint64_t off = lo; off < hi; off += CG_PROBE_VEC) {
-            const uint32_t cnt = static_cast<uint32_t>(MinU64(CG_PROBE_VEC, hi - off));
-            LocalTensor<ioT> in = ioQue_.AllocTensor<ioT>();
-            DataCopyExtParams cp{1, cnt * static_cast<uint32_t>(sizeof(ioT)), 0, 0, 0};
-            DataCopyPadExtParams<ioT> pp{false, 0, 0, static_cast<ioT>(0)};
-            DataCopyPad(in, src[off], cp, pp);
-            ioQue_.EnQue(in);
-            in = ioQue_.DeQue<ioT>();
-            Cast(tmp, in, RoundMode::CAST_NONE, static_cast<int32_t>(cnt));
-            ioQue_.FreeTensor(in);
-            Abs(tmp, tmp, static_cast<int32_t>(cnt));
-            Max(acc, acc, tmp, static_cast<int32_t>(cnt));
-        }
-        // 向量树归约到 8 lane，再标量归并（避免 8192 次 UB 标量读）
-        uint32_t n = CG_PROBE_VEC;
-        while (n > 8U) {
-            n >>= 1;
-            Max(acc, acc, acc[n], static_cast<int32_t>(n));
-        }
-        SetWaitFlag<HardEvent::V_S>();
-        float m = 0.0f;
-        for (uint32_t i = 0; i < n; i++) {
-            const float v = acc.GetValue(i);
-            m = (v > m) ? v : m;
-        }
-        return m;
-    }
-
-    __aicore__ inline float MaxAbsF(const GlobalTensor<float>& src, uint64_t total, uint32_t cid)
-    {
-        if (total == 0U) {
-            return 0.0f;
-        }
-        const uint64_t per = ((total + coreNum_ - 1U) / coreNum_ + CG_PROBE_VEC - 1U) / CG_PROBE_VEC * CG_PROBE_VEC;
-        const uint64_t lo = SliceLo(total, cid);
-        const uint64_t hi = MinU64(lo + per, total);
-        if (lo >= hi) {
-            return 0.0f;
-        }
-        LocalTensor<float> acc = f32Buf_.Get<float>();
-        LocalTensor<float> tmp = f32Buf_.Get<float>()[CG_PROBE_VEC];
-        Duplicate(acc, 0.0f, static_cast<int32_t>(CG_PROBE_VEC));
-        for (uint64_t off = lo; off < hi; off += CG_PROBE_VEC) {
-            const uint32_t cnt = static_cast<uint32_t>(MinU64(CG_PROBE_VEC, hi - off));
-            LocalTensor<float> in = f32Que_.AllocTensor<float>();
-            DataCopyExtParams cp{1, cnt * static_cast<uint32_t>(sizeof(float)), 0, 0, 0};
-            DataCopyPadExtParams<float> pp{false, 0, 0, 0.0f};
-            DataCopyPad(in, src[off], cp, pp);
-            f32Que_.EnQue(in);
-            in = f32Que_.DeQue<float>();
-            Abs(tmp, in, static_cast<int32_t>(cnt));
-            f32Que_.FreeTensor(in);
-            Max(acc, acc, tmp, static_cast<int32_t>(cnt));
-        }
-        // 向量树归约到 8 lane，再标量归并（避免 8192 次 UB 标量读）
-        uint32_t n = CG_PROBE_VEC;
-        while (n > 8U) {
-            n >>= 1;
-            Max(acc, acc, acc[n], static_cast<int32_t>(n));
-        }
-        SetWaitFlag<HardEvent::V_S>();
-        float m = 0.0f;
-        for (uint32_t i = 0; i < n; i++) {
-            const float v = acc.GetValue(i);
-            m = (v > m) ? v : m;
-        }
-        return m;
-    }
-
-    GlobalTensor<ioT> xGM_, wkvGM_, wgateGM_, dCkGM_;
-    GlobalTensor<float> smGM_, kvGM_, scaleGM_;
-    uint32_t coreNum_ = 0, tLen_ = 0, hSize_ = 0, dSize_ = 0, cSize_ = 0, bSize_ = 0, nRows_ = 0, nblkIn_ = 0,
-             crSize_ = 0;
-    bool isTh_ = false;
-    TQue<TPosition::VECIN, 2> ioQue_;
-    TQue<TPosition::VECIN, 2> f32Que_;
-    TBuf<TPosition::VECCALC> f32Buf_;
-};
-
-// =========================================================================
 // Phase 0 (AIV): cast + zero fill
 //   x(T,H) -> f16 blocked-NZ：tile (kb,nb) 于 GM 索引 nb*tTiles+kb，
 //     128*128 元素连续，tile 内 (c/16)*2048 + r*16 + c%16（Nd2Nz L1 镜像）
@@ -212,7 +40,6 @@ private:
 // ========================================================================
 constexpr uint32_t CG_CAST_VEC = 2048; // elements per vector chunk
 constexpr uint32_t CG_X_TILE = 128;    // blocked-NZ tile edge (rows and cols)
-constexpr uint32_t MAX_ACC = 8192;     // x/w 最大绝对值累加器元素数 (CG_X_TILE^2 % MAX_ACC == 0)
 
 template <typename ioT>
 class CompressorGradCastKernel {
@@ -225,14 +52,13 @@ public:
         xGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(x));
         wkvGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(wkv));
         wgateGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(wgate));
-        xF16GM_.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(userWs + tilingData->xF16WsOff));
-        wkvF16GM_.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(userWs + tilingData->wkvF16WsOff));
-        wgateF16GM_.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(userWs + tilingData->wgateF16WsOff));
-        dnKvGM_.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(userWs + tilingData->dnKvWsOff));
-        dnScGM_.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(userWs + tilingData->dnScWsOff));
-        scalePartGM_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(userWs + tilingData->scaleWsOff));
+        xF16GM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(userWs + tilingData->xF16WsOff));
+        wkvF16GM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(userWs + tilingData->wkvF16WsOff));
+        wgateF16GM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(userWs + tilingData->wgateF16WsOff));
+        dnKvGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(userWs + tilingData->dnKvWsOff));
+        dnScGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(userWs + tilingData->dnScWsOff));
         dApeGM_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(dApe));
-        tLen_ = static_cast<uint32_t>(tilingData->tLen);
+        tLen_ = tilingData->tLen;
         hSize_ = static_cast<uint32_t>(tilingData->hiddenSize);
         cSize_ = static_cast<uint32_t>(tilingData->totalHeadDim);
         crSize_ = static_cast<uint32_t>(tilingData->cmpRatio);
@@ -245,75 +71,21 @@ public:
         assert(tilingData->dnPlanes == (std::is_same_v<ioT, half> ? 2 : 1), "dnPlanes != dtype-derived plane count");
         pipe->InitBuffer(inBuf_, CG_X_TILE * CG_X_TILE * sizeof(ioT));
         pipe->InitBuffer(f32Buf_, CG_X_TILE * CG_X_TILE * sizeof(float));
-        pipe->InitBuffer(f16Buf_, CG_X_TILE * CG_X_TILE * sizeof(half));
-        pipe->InitBuffer(maxBuf_, MAX_ACC * sizeof(float));
+        pipe->InitBuffer(f16Buf_, CG_X_TILE * CG_X_TILE * sizeof(ioT));
     }
 
     __aicore__ inline void Process()
     {
         uint32_t cid = GetBlockIdx();
-        // 先按未缩放写出 x/w（普通数据下即为最终值），同时统计本核 x/w 最大绝对值
-        if (cid < coreNum_) {
-            if constexpr (std::is_same_v<ioT, bfloat16_t>) {
-                Duplicate(maxBuf_.Get<float>(), 0.0f, static_cast<int32_t>(MAX_ACC));
-            }
-            CastXNz(cid);
-            CastWeightNz(cid);
-            ZeroDn(cid);
-            if (cid == 0) {
-                ZeroApe();
-            }
-            if constexpr (std::is_same_v<ioT, bfloat16_t>) {
-                PublishXwMax(cid);
-            }
-        }
-        // 内部屏障：全核 x/w 最大值 partials 可见后才能判定是否重做
-        AscendC::SyncAll<false>();
         if (cid >= coreNum_) {
             return;
         }
-        if constexpr (std::is_same_v<ioT, bfloat16_t>) {
-            // 全局指数：dn（probe partials）与 x/w（本相位统计）一并归并并发布
-            float scaleDn = 1.0f;
-            float scaleXw = 1.0f;
-            int32_t expA = 0;
-            int32_t expB = 0;
-            CgProbeScales(scalePartGM_, coreNum_, f32Buf_.Get<float>(), nRows_, scaleDn, scaleXw, expA, expB);
-            if (cid == 0) {
-                CgPublishScales(scalePartGM_, coreNum_, f32Buf_.Get<float>(), scaleDn, scaleXw, expA + expB);
-            }
-            if (expB == 0) {
-                return; // 普通数据（<= 2^15）：一次写定，逐位等于原实现
-            }
-            // 超 fp16 范围：按全局指数重写 x/w（仅大值数据走到这里）
-            scaleXw_ = scaleXw;
-            CastXNz(cid);
-            CastWeightNz(cid);
+        CastXNz(cid);
+        CastWeightNz(cid);
+        ZeroDn(cid);
+        if (cid == 0) {
+            ZeroApe();
         }
-    }
-
-    // 本核 x/w 最大绝对值写入 scale 区第 cid 槽（32B 一次 MTE3）
-    __aicore__ inline void PublishXwMax(uint32_t cid)
-    {
-        LocalTensor<float> acc = maxBuf_.Get<float>();
-        LocalTensor<float> pub = f32Buf_.Get<float>();
-        uint32_t n = MAX_ACC;
-        while (n > 8U) {
-            n >>= 1;
-            Max(acc, acc, acc[n], static_cast<int32_t>(n));
-        }
-        SetWaitFlag<HardEvent::V_S>();
-        float m = 0.0f;
-        for (uint32_t i = 0; i < n; i++) {
-            const float v = acc.GetValue(i);
-            m = (v > m) ? v : m;
-        }
-        Duplicate(pub, 0.0f, static_cast<int32_t>(CG_SCALE_STRIDE));
-        pub.SetValue(0, m);
-        SetWaitFlag<HardEvent::V_MTE3>();
-        DataCopyExtParams cp{1, CG_SCALE_STRIDE * static_cast<uint32_t>(sizeof(float)), 0, 0, 0};
-        DataCopyPad(scalePartGM_[cid * CG_SCALE_STRIDE], pub, cp);
-        SetWaitFlag<HardEvent::MTE3_V>();
     }
 
 private:
@@ -331,12 +103,14 @@ private:
         uint32_t t1 = MinU32(t0 + tilesPerCore, totalTiles);
         LocalTensor<ioT> inLocal = inBuf_.Get<ioT>();
         LocalTensor<float> f32Local = f32Buf_.Get<float>();
-        LocalTensor<half> nzLocal = f16Buf_.Get<half>();
+        LocalTensor<ioT> nzLocal = f16Buf_.Get<ioT>();
         for (uint32_t t = t0; t < t1; t++) {
             uint32_t nb = t / tTiles;
             uint32_t kb = t - nb * tTiles;
             uint32_t rowBase = kb * CG_X_TILE;
-            uint32_t validRows = (rowBase < tLen_) ? MinU32(CG_X_TILE, tLen_ - rowBase) : 0;
+            const int64_t remain64 =
+                (static_cast<int64_t>(rowBase) < tLen_) ? (tLen_ - static_cast<int64_t>(rowBase)) : 0;
+            uint32_t validRows = static_cast<uint32_t>(MinU64(CG_X_TILE, static_cast<uint64_t>(remain64)));
             SetWaitFlag<HardEvent::V_MTE2>(); // prior tile's casts done reading inLocal
             if (validRows < CG_X_TILE) {
                 Duplicate(inLocal, static_cast<ioT>(0), static_cast<int32_t>(CG_X_TILE * CG_X_TILE));
@@ -351,24 +125,11 @@ private:
             SetWaitFlag<HardEvent::MTE2_V>();
             SetWaitFlag<HardEvent::MTE3_V>(); // prior tile's GM write of nzLocal drained
             Cast(f32Local, inLocal, RoundMode::CAST_NONE, static_cast<int32_t>(CG_X_TILE * CG_X_TILE));
-            // bf16-io 超范围输入：f16 落盘前先按全局指数缩放（2 的幂，无舍入；
-            // 普通数据 scaleXw_ == 1.0 时跳过，逐位不变）
-            if (scaleXw_ != 1.0f) {
-                Muls(f32Local, f32Local, scaleXw_, static_cast<int32_t>(CG_X_TILE * CG_X_TILE));
-            }
             // f32 tile (row-major 128x128) -> NZ slots: group g (cols 16g..)
             // lands at g*2048 with its 128 rows packed contiguously.
             UnaryRepeatParams gather{1, 1, 1, static_cast<uint8_t>(CG_X_TILE / 8)};
             for (uint32_t g = 0; g < CG_X_TILE / 16; g++) {
-                Cast(nzLocal[g * CG_X_TILE * 16], f32Local[g * 16], RoundMode::CAST_NONE, 16, CG_X_TILE, gather);
-            }
-            // 顺带统计 |x| 最大值（tile 数据已在 UB；仅缩放判定用，不参与写出）
-            if constexpr (std::is_same_v<ioT, bfloat16_t>) {
-                LocalTensor<float> acc = maxBuf_.Get<float>();
-                Abs(f32Local, f32Local, static_cast<int32_t>(CG_X_TILE * CG_X_TILE));
-                for (uint32_t k = 0; k < CG_X_TILE * CG_X_TILE / MAX_ACC; k++) {
-                    Max(acc, acc, f32Local[k * MAX_ACC], static_cast<int32_t>(MAX_ACC));
-                }
+                Cast(nzLocal[g * CG_X_TILE * 16], f32Local[g * 16], CastF32ToIoRoundMode<ioT>(), 16, CG_X_TILE, gather);
             }
             SetWaitFlag<HardEvent::V_MTE3>();
             DataCopy(xF16GM_[static_cast<uint64_t>(t) * CG_X_TILE * CG_X_TILE], nzLocal,
@@ -393,14 +154,14 @@ private:
         uint32_t t1 = MinU32(t0 + tilesPerCore, totalTiles);
         LocalTensor<ioT> inLocal = inBuf_.Get<ioT>();
         LocalTensor<float> f32Local = f32Buf_.Get<float>();
-        LocalTensor<half> nzLocal = f16Buf_.Get<half>();
+        LocalTensor<ioT> nzLocal = f16Buf_.Get<ioT>();
         for (uint32_t t = t0; t < t1; t++) {
             bool gate = (t >= perTensor);
             uint32_t tIn = gate ? (t - perTensor) : t;
             uint32_t nb = tIn / cTiles;
             uint32_t kb = tIn - nb * cTiles;
             const GlobalTensor<ioT>& src = gate ? wgateGM_ : wkvGM_;
-            const GlobalTensor<half>& dst = gate ? wgateF16GM_ : wkvF16GM_;
+            const GlobalTensor<ioT>& dst = gate ? wgateF16GM_ : wkvF16GM_;
             SetWaitFlag<HardEvent::V_MTE2>(); // prior tile's casts done reading inLocal
             DataCopyExtParams cp{static_cast<uint16_t>(CG_X_TILE), static_cast<uint32_t>(CG_X_TILE * sizeof(ioT)),
                                  static_cast<uint32_t>((hSize_ - CG_X_TILE) * sizeof(ioT)), 0, 0};
@@ -409,21 +170,9 @@ private:
             SetWaitFlag<HardEvent::MTE2_V>();
             SetWaitFlag<HardEvent::MTE3_V>(); // prior tile's GM write of nzLocal drained
             Cast(f32Local, inLocal, RoundMode::CAST_NONE, static_cast<int32_t>(CG_X_TILE * CG_X_TILE));
-            // bf16-io 超范围输入：f16 落盘前先按全局指数缩放（2 的幂，无舍入；
-            // 普通数据 scaleXw_ == 1.0 时跳过，逐位不变）
-            if (scaleXw_ != 1.0f) {
-                Muls(f32Local, f32Local, scaleXw_, static_cast<int32_t>(CG_X_TILE * CG_X_TILE));
-            }
             UnaryRepeatParams gather{1, 1, 1, static_cast<uint8_t>(CG_X_TILE / 8)};
             for (uint32_t g = 0; g < CG_X_TILE / 16; g++) {
-                Cast(nzLocal[g * CG_X_TILE * 16], f32Local[g * 16], RoundMode::CAST_NONE, 16, CG_X_TILE, gather);
-            }
-            if constexpr (std::is_same_v<ioT, bfloat16_t>) {
-                LocalTensor<float> acc = maxBuf_.Get<float>();
-                Abs(f32Local, f32Local, static_cast<int32_t>(CG_X_TILE * CG_X_TILE));
-                for (uint32_t k = 0; k < CG_X_TILE * CG_X_TILE / MAX_ACC; k++) {
-                    Max(acc, acc, f32Local[k * MAX_ACC], static_cast<int32_t>(MAX_ACC));
-                }
+                Cast(nzLocal[g * CG_X_TILE * 16], f32Local[g * 16], CastF32ToIoRoundMode<ioT>(), 16, CG_X_TILE, gather);
             }
             SetWaitFlag<HardEvent::V_MTE3>();
             DataCopy(dst[static_cast<uint64_t>(tIn) * CG_X_TILE * CG_X_TILE], nzLocal,
@@ -448,7 +197,7 @@ private:
         const uint64_t hTiles = (planeElems + CG_CAST_VEC - 1) / CG_CAST_VEC;
         uint64_t totalTiles = 2ULL * planes * hTiles;
         uint32_t perCore = CeilDivU32(static_cast<uint32_t>(totalTiles), coreNum_);
-        LocalTensor<half> f16Local = f16Buf_.Get<half>();
+        LocalTensor<ioT> f16Local = f16Buf_.Get<ioT>();
         for (uint32_t v = 0; v < perCore; v++) {
             uint64_t tile = static_cast<uint64_t>(cid) * perCore + v;
             if (tile >= totalTiles) {
@@ -457,9 +206,9 @@ private:
             uint32_t idx = static_cast<uint32_t>(tile / hTiles);
             uint64_t elem = (tile % hTiles) * CG_CAST_VEC;
             uint32_t cnt = static_cast<uint32_t>(MinU64(CG_CAST_VEC, planeElems - elem));
-            Duplicate(f16Local, static_cast<half>(0), cnt);
+            Duplicate(f16Local, static_cast<ioT>(0), cnt);
             SetWaitFlag<HardEvent::V_MTE3>();
-            DataCopyExtParams outCp{1, static_cast<uint32_t>(cnt * sizeof(half)), 0, 0, 0};
+            DataCopyExtParams outCp{1, static_cast<uint32_t>(cnt * sizeof(ioT)), 0, 0, 0};
             uint64_t base = static_cast<uint64_t>(idx % planes) * planeElems + elem;
             if (idx < planes) {
                 DataCopyPad(dnKvGM_[base], f16Local, outCp);
@@ -484,15 +233,13 @@ private:
     }
 
     GlobalTensor<ioT> xGM_, wkvGM_, wgateGM_;
-    GlobalTensor<half> xF16GM_, wkvF16GM_, wgateF16GM_, dnKvGM_, dnScGM_;
+    GlobalTensor<ioT> xF16GM_, wkvF16GM_, wgateF16GM_, dnKvGM_, dnScGM_;
     GlobalTensor<float> dApeGM_;
-    GlobalTensor<float> scalePartGM_;
-    uint32_t tLen_, hSize_, cSize_, crSize_, tPad_, coreNum_, nRows_, zeroSkip_ = 0;
-    float scaleXw_ = 1.0f;
+    int64_t tLen_ = 0;
+    uint32_t hSize_, cSize_, crSize_, tPad_, coreNum_, nRows_, zeroSkip_ = 0;
     TBuf<TPosition::VECCALC> inBuf_;
     TBuf<TPosition::VECCALC> f32Buf_;
     TBuf<TPosition::VECCALC> f16Buf_;
-    TBuf<TPosition::VECCALC> maxBuf_;
 };
 
 // =========================================================================
@@ -514,14 +261,13 @@ public:
         dCkGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(dCmpKv));
         smGM_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(smScore));
         kvGM_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(kvIn));
-        dnKvGM_.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(userWs + tilingData->dnKvWsOff));
-        dnScGM_.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(userWs + tilingData->dnScWsOff));
+        dnKvGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(userWs + tilingData->dnKvWsOff));
+        dnScGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(userWs + tilingData->dnScWsOff));
         apePartGM_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(userWs + tilingData->apePartWsOff));
-        scalePartGM_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(userWs + tilingData->scaleWsOff));
         castCoreNum_ = static_cast<uint32_t>(tilingData->castCoreNum);
         bSize_ = static_cast<uint32_t>(tilingData->batchSize);
-        sSize_ = static_cast<uint32_t>(tilingData->seqSize);
-        tLen_ = static_cast<uint32_t>(tilingData->tLen);
+        sSize_ = tilingData->seqSize;
+        tLen_ = tilingData->tLen;
         dSize_ = static_cast<uint32_t>(tilingData->headDim);
         crSize_ = static_cast<uint32_t>(tilingData->cmpRatio);
         coff_ = static_cast<uint32_t>(tilingData->coff);
@@ -567,8 +313,7 @@ public:
         // fp32 region: ape 2*cr + sm/kv/dkv 3*N + colAcc 4 + dC32 1
         // [+ hBTile cr, fp16 HiLo roundtrip only]
         uint32_t f32Elems = (2U * crSize_ + 3U * nRows_ + 5U) * seg + (planes - 1U) * crSize_ * seg;
-        uint32_t bufBytes =
-            f32Elems * sizeof(float) + seg * sizeof(ioT) + slots * planes * crSize_ * seg * sizeof(half);
+        uint32_t bufBytes = f32Elems * sizeof(float) + seg * sizeof(ioT) + slots * planes * crSize_ * seg * sizeof(ioT);
         pipe->InitBuffer(buf_, bufBytes);
         apeCur_ = buf_.Get<float>();
         apePrev_ = buf_.Get<float>()[crSize_ * seg];
@@ -586,12 +331,12 @@ public:
         }
         uint32_t byteOff = off * sizeof(float);
         dCIn_ = buf_.Get<uint8_t>().ReinterpretCast<ioT>()[byteOff / sizeof(ioT)];
-        uint32_t halfOff = (byteOff + seg * sizeof(ioT)) / sizeof(half);
+        uint32_t halfOff = (byteOff + seg * sizeof(ioT)) / sizeof(ioT);
         // tiles laid out plane-major: [hi cur][hi prev?] then [lo cur][lo prev?]
-        stageHiCur_ = buf_.Get<half>()[halfOff];
-        stageHiPrev_ = buf_.Get<half>()[halfOff + crSize_ * seg];
-        stageLoCur_ = buf_.Get<half>()[halfOff + slots * crSize_ * seg];
-        stageLoPrev_ = buf_.Get<half>()[halfOff + (slots + 1) * crSize_ * seg];
+        stageHiCur_ = buf_.Get<ioT>()[halfOff];
+        stageHiPrev_ = buf_.Get<ioT>()[halfOff + crSize_ * seg];
+        stageLoCur_ = buf_.Get<ioT>()[halfOff + slots * crSize_ * seg];
+        stageLoPrev_ = buf_.Get<ioT>()[halfOff + (slots + 1) * crSize_ * seg];
         if (isTh_) {
             // TH 逐 batch 走查元数据：cu_seqlens(B+1) + seqused(B) + start_pos(B)
             // int32，一次 MTE2 搬入 UB（走查标量读 UB）；
@@ -613,13 +358,6 @@ public:
         uint32_t cid = GetBlockIdx();
         if (cid >= scatterCoreNum_) {
             return;
-        }
-        // bf16-io：dn 缩放倍率（cast 相位归并 probe 与 x/w 统计后发布，[+0] = 2^-expA）
-        if constexpr (std::is_same_v<ioT, bfloat16_t>) {
-            float scaleXwPub = 1.0f;
-            float scaleOutPub = 1.0f;
-            int32_t expTotal = 0;
-            CgReadPubScales(scalePartGM_, castCoreNum_, buf_.Get<float>(), scaleDn_, scaleXwPub, scaleOutPub, expTotal);
         }
         if (isTh_) {
             LoadBatchMeta();
@@ -654,8 +392,9 @@ public:
                     const uint32_t fc = (j == 0U) ? sp : 0U;
                     const uint32_t pfc = (j == 1U) ? sp : 0U;
                     const uint32_t tokOff = (j == 0U) ? 0U : j * crSize_ - sp;
-                    ProcessBlockSegment(d0, static_cast<uint64_t>(b) * nblkIn_ + j, static_cast<uint64_t>(b) * sSize_,
-                                        tokOff, fc, pfc, j >= 1U);
+                    ProcessBlockSegment(d0, static_cast<uint64_t>(b) * nblkIn_ + j,
+                                        static_cast<uint64_t>(b) * static_cast<uint64_t>(sSize_), tokOff, fc, pfc,
+                                        j >= 1U);
                 }
             }
             // store this segment's d_ape partials into the core's private slot
@@ -713,27 +452,27 @@ private:
         for (uint32_t b = 0; b < bSize_ && rowBase < blkHi; b++) {
             const int64_t cuBaseI = static_cast<int64_t>(cuMeta_.GetValue(b));
             const int64_t cuNextI = static_cast<int64_t>(cuMeta_.GetValue(b + 1));
-            if (cuBaseI < 0 || cuBaseI > static_cast<int64_t>(tLen_) || cuNextI < cuBaseI ||
-                cuNextI > static_cast<int64_t>(tLen_)) {
+            if (cuBaseI < 0 || cuBaseI > tLen_ || cuNextI < cuBaseI || cuNextI > tLen_) {
                 continue; // 违规 batch：0 块（dn 保持 Phase0 全零），rowBase 不增
             }
-            const uint32_t cuBase = static_cast<uint32_t>(cuBaseI);
-            const uint32_t spanRaw = static_cast<uint32_t>(cuNextI - cuBaseI);
-            int64_t usedI = hasSq_ ? static_cast<int64_t>(sqMeta_.GetValue(b)) : static_cast<int64_t>(spanRaw);
-            usedI = (usedI < 0) ? 0 : ((usedI > static_cast<int64_t>(spanRaw)) ? static_cast<int64_t>(spanRaw) : usedI);
+            const int64_t cuBase = cuBaseI;
+            const int64_t spanRaw = cuNextI - cuBaseI;
+            int64_t usedI = hasSq_ ? static_cast<int64_t>(sqMeta_.GetValue(b)) : spanRaw;
+            usedI = (usedI < 0) ? 0 : ((usedI > spanRaw) ? spanRaw : usedI);
             int64_t spI = hasSp_ ? static_cast<int64_t>(spMeta_.GetValue(b)) : 0;
             spI = (spI < 0) ? 0 : spI; // 负值按 0；正值不 clamp（合法可远大于 span）
-            const uint32_t used = static_cast<uint32_t>(usedI);
-            const uint32_t sp = static_cast<uint32_t>(spI);
-            const uint32_t cmpEnd = (sp + used) / crSize_;
-            const uint32_t cmpStart = sp / crSize_;
-            const uint32_t nblkB = (cmpEnd > cmpStart) ? (cmpEnd - cmpStart) : 0U;
+            const int64_t used = usedI;
+            const int64_t sp = spI;
+            const int64_t cmpEnd = (sp + used) / static_cast<int64_t>(crSize_);
+            const int64_t cmpStart = sp / static_cast<int64_t>(crSize_);
+            const int64_t nblkB64 = (cmpEnd > cmpStart) ? (cmpEnd - cmpStart) : 0;
+            const uint32_t nblkB = static_cast<uint32_t>(MinU64(static_cast<uint64_t>(nblkB64), 0xFFFFFFFFULL));
             if (nblkB > 0U && rowBase + nblkB > blkLo) {
                 const uint32_t j0 = (rowBase > blkLo ? rowBase : blkLo) - rowBase;
                 const uint32_t jCap = (rowBase < nblkIn_) ? (nblkIn_ - rowBase) : 0U;
                 const uint32_t j1 = MinU32(MinU32(blkHi - rowBase, nblkB), jCap);
-                const uint32_t fc0 = sp - cmpStart * crSize_; // sp % cr：首块 cache 行数
-                const uint32_t head = crSize_ - fc0;          // 首块实际路由 token 数
+                const uint32_t fc0 = static_cast<uint32_t>(sp - cmpStart * static_cast<int64_t>(crSize_)); // sp % cr
+                const uint32_t head = crSize_ - fc0; // 首块实际路由 token 数
                 for (uint32_t j = j0; j < j1; j++) {
                     const uint32_t fc = (j == 0U) ? fc0 : 0U;
                     const uint32_t tokOff = (j == 0U) ? 0U : head + (j - 1U) * crSize_;
@@ -763,9 +502,8 @@ private:
     // d_x/d_wkv/d_wgate 全零。
     __aicore__ inline uint32_t UsedBlocks(uint32_t b, uint32_t sp) const
     {
-        const int64_t sqRaw = hasSq_ ? static_cast<int64_t>(sqGm_.GetValue(b)) : static_cast<int64_t>(sSize_);
-        const int64_t sq =
-            (sqRaw < 0) ? 0 : ((sqRaw > static_cast<int64_t>(sSize_)) ? static_cast<int64_t>(sSize_) : sqRaw);
+        const int64_t sqRaw = hasSq_ ? static_cast<int64_t>(sqGm_.GetValue(b)) : sSize_;
+        const int64_t sq = (sqRaw < 0) ? 0 : ((sqRaw > sSize_) ? sSize_ : sqRaw);
         return static_cast<uint32_t>((static_cast<int64_t>(sp) + sq) / crSize_);
     }
 
@@ -814,10 +552,6 @@ private:
                 Mul(dkvBlk_[r0 * seg], sm_[r0 * seg], dC32_, seg, reps, bcast);
             }
         }
-        // bf16-io 超范围：dn 落盘前按全局指数缩放（2 的幂，无舍入；普通数据跳过）
-        if (scaleDn_ != 1.0f) {
-            Muls(dkvBlk_, dkvBlk_, scaleDn_, static_cast<int32_t>(n * seg));
-        }
         StageTiles(dkvBlk_);
         FlushDn(dnKvGM_, dnBase, tokOff, d0, fc, pfc, hasPrev);
         // colsum finalize + pass 2 block math overlap the dn_kv flush
@@ -858,10 +592,6 @@ private:
             }
         }
         SetWaitFlag<HardEvent::MTE3_V>(); // dn_kv flush drained (staging free for pass 2)
-        // d_ape 已吃未缩放的 d_score；dn_sc 落盘前按同一全局指数缩放
-        if (scaleDn_ != 1.0f) {
-            Muls(kvBlk_, kvBlk_, scaleDn_, static_cast<int32_t>(n * seg));
-        }
         StageTiles(kvBlk_);
         FlushDn(dnScGM_, dnBase, tokOff, d0, fc, pfc, hasPrev);
         // no trailing MTE3_V: the dn_sc flush drains under the next block's
@@ -883,7 +613,7 @@ private:
         UnaryRepeatParams roundtrip{1, 1, rowBlk, 1};             // f16 NZ rows -> f32 rows
         if (coff_ == 1) {
             for (uint32_t g = 0; g < seg / 16; g++) {
-                Cast(stageHiCur_[g * crSize_ * 16], blk[g * 16], RoundMode::CAST_NONE, 16, crSize_, gather);
+                Cast(stageHiCur_[g * crSize_ * 16], blk[g * 16], CastF32ToIoRoundMode<ioT>(), 16, crSize_, gather);
             }
             if constexpr (std::is_same_v<ioT, half>) {
                 for (uint32_t g = 0; g < seg / 16; g++) {
@@ -895,13 +625,15 @@ private:
                 Maxs(hBTile_, hBTile_, -65504.0f, static_cast<int32_t>(crSize_ * seg));
                 Sub(hBTile_, blk, hBTile_, static_cast<int32_t>(crSize_ * seg));
                 for (uint32_t g = 0; g < seg / 16; g++) {
-                    Cast(stageLoCur_[g * crSize_ * 16], hBTile_[g * 16], RoundMode::CAST_NONE, 16, crSize_, gather);
+                    Cast(stageLoCur_[g * crSize_ * 16], hBTile_[g * 16], CastF32ToIoRoundMode<ioT>(), 16, crSize_,
+                         gather);
                 }
             }
         } else {
             for (uint32_t g = 0; g < seg / 16; g++) {
-                Cast(stageHiCur_[g * crSize_ * 16], blk[seg + g * 16], RoundMode::CAST_NONE, 16, crSize_, gatherOdd);
-                Cast(stageHiPrev_[g * crSize_ * 16], blk[g * 16], RoundMode::CAST_NONE, 16, crSize_, gatherOdd);
+                Cast(stageHiCur_[g * crSize_ * 16], blk[seg + g * 16], CastF32ToIoRoundMode<ioT>(), 16, crSize_,
+                     gatherOdd);
+                Cast(stageHiPrev_[g * crSize_ * 16], blk[g * 16], CastF32ToIoRoundMode<ioT>(), 16, crSize_, gatherOdd);
             }
             if constexpr (std::is_same_v<ioT, half>) {
                 BinaryRepeatParams subPrm{1, 1, 1, rowBlk, row2Blk, rowBlk};
@@ -912,7 +644,8 @@ private:
                 Maxs(hBTile_, hBTile_, -65504.0f, static_cast<int32_t>(crSize_ * seg));
                 Sub(hBTile_, blk[seg], hBTile_, seg, crSize_, subPrm);
                 for (uint32_t g = 0; g < seg / 16; g++) {
-                    Cast(stageLoCur_[g * crSize_ * 16], hBTile_[g * 16], RoundMode::CAST_NONE, 16, crSize_, gather);
+                    Cast(stageLoCur_[g * crSize_ * 16], hBTile_[g * 16], CastF32ToIoRoundMode<ioT>(), 16, crSize_,
+                         gather);
                 }
                 for (uint32_t g = 0; g < seg / 16; g++) {
                     Cast(hBTile_[g * 16], stageHiPrev_[g * crSize_ * 16], RoundMode::CAST_NONE, 16, crSize_, roundtrip);
@@ -921,7 +654,8 @@ private:
                 Maxs(hBTile_, hBTile_, -65504.0f, static_cast<int32_t>(crSize_ * seg));
                 Sub(hBTile_, blk, hBTile_, seg, crSize_, subPrm);
                 for (uint32_t g = 0; g < seg / 16; g++) {
-                    Cast(stageLoPrev_[g * crSize_ * 16], hBTile_[g * 16], RoundMode::CAST_NONE, 16, crSize_, gather);
+                    Cast(stageLoPrev_[g * crSize_ * 16], hBTile_[g * 16], CastF32ToIoRoundMode<ioT>(), 16, crSize_,
+                         gather);
                 }
             }
         }
@@ -932,7 +666,7 @@ private:
     // 覆盖 tile (rt,ct) 的 NZ group g0..g0+seg/16-1。组内目的行连续（行距 16 元素），
     // 常规情形为一次 2D DataCopyPad（seg/16 个 burst，源连续，目的 4KB 行距）。
     // Tile 单元 [hi|lo]（fp16 64KB）或仅 hi（bf16 32KB），单元 stride 随平面数。
-    __aicore__ inline void FlushSlotPlane(const GlobalTensor<half>& dn, const LocalTensor<half>& stage, uint32_t plane,
+    __aicore__ inline void FlushSlotPlane(const GlobalTensor<ioT>& dn, const LocalTensor<ioT>& stage, uint32_t plane,
                                           uint64_t r0, uint64_t c0, uint32_t rowOff, uint32_t nRFlush)
     {
         const uint32_t seg = segLen_;
@@ -972,7 +706,7 @@ private:
     // dn token [dnBase+tokOff-cr+pfc, dnBase+tokOff) 列 [d0, +seg)。
     // 每 slot 每 HiLo 平面一次 FlushSlotPlane（bf16 仅 hi）。
     // BSH: dnBase=b*S, tokOff=j*cr, fc=pfc=0；TH: dnBase=cu[b], tokOff/fc/pfc 由 sp 决定。
-    __aicore__ inline void FlushDn(const GlobalTensor<half>& dn, uint64_t dnBase, uint32_t tokOff, uint32_t d0,
+    __aicore__ inline void FlushDn(const GlobalTensor<ioT>& dn, uint64_t dnBase, uint32_t tokOff, uint32_t d0,
                                    uint32_t fc, uint32_t pfc, bool hasPrev)
     {
         uint64_t curRow = dnBase + tokOff;
@@ -993,12 +727,11 @@ private:
 
     GlobalTensor<ioT> dCkGM_;
     GlobalTensor<float> smGM_, kvGM_, apePartGM_;
-    GlobalTensor<float> scalePartGM_;
     GlobalTensor<int32_t> cuGm_, sqGm_, spGm_;
-    GlobalTensor<half> dnKvGM_, dnScGM_;
-    uint32_t bSize_, sSize_, tLen_, dSize_, crSize_, coff_, nblk_, nblkIn_, nRows_, cSize_, segLen_;
+    GlobalTensor<ioT> dnKvGM_, dnScGM_;
+    int64_t sSize_ = 0, tLen_ = 0;
+    uint32_t bSize_, dSize_, crSize_, coff_, nblk_, nblkIn_, nRows_, cSize_, segLen_;
     uint32_t blocksPerCore_, scatterCoreNum_, dnTilesT_, castCoreNum_;
-    float scaleDn_ = 1.0f;
     bool isTh_ = false;
     bool hasSq_ = false;
     bool hasSp_ = false;
@@ -1006,7 +739,7 @@ private:
     TBuf<TPosition::VECCALC> metaBuf_;
     LocalTensor<float> apeCur_, apePrev_, sm_, kvBlk_, dkvBlk_, colAcc_, dC32_, hBTile_;
     LocalTensor<ioT> dCIn_;
-    LocalTensor<half> stageHiCur_, stageHiPrev_, stageLoCur_, stageLoPrev_;
+    LocalTensor<ioT> stageHiCur_, stageHiPrev_, stageLoCur_, stageLoPrev_;
     LocalTensor<int32_t> cuMeta_, sqMeta_, spMeta_;
 };
 
@@ -1029,19 +762,6 @@ public:
                                 const optiling::CompressorGradTilingDataA3* tilingData, TPipe* pipe)
     {
         partGM_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(userWs + tilingData->apePartWsOff));
-        // 输出缩放还原（仅 bf16-io）：并入本相位，省一次相位建立与 TPipe
-        if constexpr (std::is_same_v<ioT, bfloat16_t>) {
-            dXGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(dX));
-            dWkvGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(dWkv));
-            dWgateGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(dWgate));
-            scalePartGM_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(userWs + tilingData->scaleWsOff));
-            outCoreNum_ = static_cast<uint32_t>(tilingData->castCoreNum);
-            outTLen_ = static_cast<uint32_t>(tilingData->tLen);
-            outHSize_ = static_cast<uint32_t>(tilingData->hiddenSize);
-            outCSize_ = static_cast<uint32_t>(tilingData->totalHeadDim);
-            pipe->InitBuffer(rescF_, CG_PROBE_VEC * sizeof(float));
-            pipe->InitBuffer(rescIo_, CG_PROBE_VEC * sizeof(ioT));
-        }
         dApeGM_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(dApe));
         crSize_ = static_cast<uint32_t>(tilingData->cmpRatio);
         cSize_ = static_cast<uint32_t>(tilingData->totalHeadDim);
@@ -1063,50 +783,6 @@ public:
         const uint32_t cid = GetBlockIdx();
         if (cid < coreNum_) {
             ApeReduceBody(cid);
-        }
-        if constexpr (std::is_same_v<ioT, bfloat16_t>) {
-            // 相位屏障：等 AIC 的 gemm 输出落盘后做缩放还原（普通数据整段空跑）
-            AscendC::SyncAll<false>();
-            float scaleDnUnused = 1.0f;
-            float scaleXwUnused = 1.0f;
-            float s = 1.0f;
-            int32_t expTotal = 0;
-            CgReadPubScales(scalePartGM_, outCoreNum_, rescF_.Get<float>(), scaleDnUnused, scaleXwUnused, s, expTotal);
-            if (s != 1.0f && cid < outCoreNum_) {
-                ScaleOut(dXGM_, static_cast<uint64_t>(outTLen_) * outHSize_, cid, s);
-                ScaleOut(dWkvGM_, static_cast<uint64_t>(outCSize_) * outHSize_, cid, s);
-                ScaleOut(dWgateGM_, static_cast<uint64_t>(outCSize_) * outHSize_, cid, s);
-            }
-        }
-    }
-
-    __aicore__ inline void ScaleOut(const GlobalTensor<ioT>& g, uint64_t total, uint32_t cid, float s)
-    {
-        if (total == 0U) {
-            return;
-        }
-        const uint64_t per =
-            ((total + outCoreNum_ - 1U) / outCoreNum_ + CG_PROBE_VEC - 1U) / CG_PROBE_VEC * CG_PROBE_VEC;
-        const uint64_t lo = static_cast<uint64_t>(cid) * per;
-        const uint64_t hi = MinU64(lo + per, total);
-        if (lo >= hi) {
-            return;
-        }
-        LocalTensor<ioT> io = rescIo_.Get<ioT>();
-        LocalTensor<float> tmp = rescF_.Get<float>();
-        for (uint64_t off = lo; off < hi; off += CG_PROBE_VEC) {
-            const uint32_t cnt = static_cast<uint32_t>(MinU64(CG_PROBE_VEC, hi - off));
-            SetWaitFlag<HardEvent::V_MTE2>();
-            DataCopyExtParams cp{1, cnt * static_cast<uint32_t>(sizeof(ioT)), 0, 0, 0};
-            DataCopyPadExtParams<ioT> pp{false, 0, 0, static_cast<ioT>(0)};
-            DataCopyPad(io, g[off], cp, pp);
-            SetWaitFlag<HardEvent::MTE2_V>();
-            Cast(tmp, io, RoundMode::CAST_NONE, static_cast<int32_t>(cnt));
-            Muls(tmp, tmp, s, static_cast<int32_t>(cnt));
-            Cast(io, tmp, CastF32ToIoRoundMode<ioT>(), static_cast<int32_t>(cnt));
-            SetWaitFlag<HardEvent::V_MTE3>();
-            DataCopyPad(g[off], io, cp);
-            SetWaitFlag<HardEvent::MTE3_V>();
         }
     }
 
@@ -1153,11 +829,6 @@ private:
     uint32_t crSize_ = 0, cSize_ = 0, coreNum_ = 0, chunkLen_ = 0;
     TBuf<TPosition::VECCALC> buf_;
     LocalTensor<float> acc_, comp_, xbuf_;
-    GlobalTensor<ioT> dXGM_, dWkvGM_, dWgateGM_;
-    GlobalTensor<float> scalePartGM_;
-    uint32_t outCoreNum_ = 0, outTLen_ = 0, outHSize_ = 0, outCSize_ = 0;
-    TBuf<TPosition::VECCALC> rescF_;
-    TBuf<TPosition::VECCALC> rescIo_;
 };
 
 #endif // COMPRESSOR_GRAD_CAST_SCATTER_H
