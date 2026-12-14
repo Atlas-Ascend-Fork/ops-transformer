@@ -381,7 +381,8 @@ aclnnStatus aclnnMoeTokenUnpermuteWithRoutingMapGetWorkspaceSize(
             bool useNewOp = (GetCurrentPlatformInfo().GetSocVersion() == SocVersion::ASCEND910B ||
                              GetCurrentPlatformInfo().GetSocVersion() == SocVersion::ASCEND910_93 ||
                              (GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510 ||
-                              GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9201)) &&
+                              GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9201 ||
+                              GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9202)) &&
                             unpermutedTokens->GetViewShape().GetDim(0) < MAX_SORT_SHAPE_DIM &&
                             (unpermutedTokensOut->GetDataType() == op::DataType::DT_BF16 ||
                              unpermutedTokensOut->GetDataType() == op::DataType::DT_FLOAT16 || is910Deterministic);

@@ -36,7 +36,8 @@ const aclTensor* MoeInplaceIndexAddAiCore(const aclTensor* self, const int64_t d
     auto indexAddOut = const_cast<aclTensor*>(self);
     auto ret = ACLNN_SUCCESS;
     if (op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510 ||
-        op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) {
+        op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+        op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) {
         ret = ADD_TO_LAUNCHER_LIST_AICORE(MoeInplaceIndexAdd, OP_INPUT(self, index, source, alphaTensor),
                                           OP_OUTPUT(indexAddOut), OP_ATTR(dim));
     } else {

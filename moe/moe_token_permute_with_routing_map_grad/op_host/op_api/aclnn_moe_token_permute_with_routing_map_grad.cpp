@@ -419,7 +419,8 @@ aclnnStatus ProcessDropAndPadTokensGrad(aclOpExecutor* executor, const aclTensor
     bool useNewOp = (GetCurrentPlatformInfo().GetSocVersion() == SocVersion::ASCEND910B ||
                      GetCurrentPlatformInfo().GetSocVersion() == SocVersion::ASCEND910_93 ||
                      (GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510 ||
-                      GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9201)) &&
+                      GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9201 ||
+                      GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9202)) &&
                     tokensNum < MAX_SORT_SHAPE_DIM &&
                     (zeroTokensGradOut->GetDataType() == op::DataType::DT_BF16 ||
                      zeroTokensGradOut->GetDataType() == op::DataType::DT_FLOAT16 || deterministicValue);
