@@ -293,7 +293,7 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
         <td>
             Communication affinity memory layout algorithm. Set "fullmesh_v1" or "fullmesh_v2" to enable the corresponding template. The default value is "", which selects a template based on the platform.
             <ul>
-                <li>On Ascend 950PR and 950DT, select "fullmesh_v2" when the communication window has enough capacity for it, or "fullmesh_v1" otherwise.</li>
+                <li>On Ascend 950PR&950DT products, select "fullmesh_v2" when the communication window has enough capacity for it, or "fullmesh_v1" otherwise.</li>
                 <li>On other platforms, select "fullmesh_v1".</li>
             </ul>
         </td>

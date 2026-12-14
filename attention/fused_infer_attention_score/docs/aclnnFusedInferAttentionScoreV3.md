@@ -1120,7 +1120,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV3(
     - <term>Atlas A2系列产品</term>：该入参中每个batch的有效Sequence Length应该不大于key/value中对应batch的Sequence Length。seqlenKv的传入长度为1时，每个Batch使用相同seqlenKv；传入长度大于等于Batch时取seqlenKv的前Batch个数。其他长度不支持。当key/value的inputLayout为TND/NTD_TND时，该入参必须按累积长度传入。
     <!-- end id22 -->
 
-  - 参数sparseMode当前仅支持值为0、1、2、3、4的场景，取其它值时会报错。
+  - 参数sparseMode当前仅支持值为0、1、2、3、4的场景，取其他值时会报错。
 
     - sparseMode = 0时，attenMask如果为空指针，或者在左padding场景传入attenMask，则忽略入参preTokens、nextTokens。
     - sparseMode = 2、3、4时，attenMask的shape需要为S,S或1,S,S或1,1,S,S，其中S的值需要固定为2048，且需要用户保证传入的attenMask为下三角，attenMask为nullptr或者传入的shape不正确时会报错。

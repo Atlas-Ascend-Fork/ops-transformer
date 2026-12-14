@@ -452,7 +452,7 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
   - <term>Atlas A2系列产品</term>：不支持任何非连续tensor。
   <!-- end id11 -->
   <!-- npu="950" id12 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2为非连续tensor，其它非连续tensor均不支持。
+  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2为非连续tensor，其他非连续tensor均不支持。
   <!-- end id12 -->
 
 * 传入的x1、x2、x1Scale、x2Scale与output均不为空指针。

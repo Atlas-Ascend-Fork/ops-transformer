@@ -683,7 +683,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
     <!-- end id8 -->
     - OSS Sink：传入sinksOptional时未提供dSinksOptional会返回ACLNN_ERR_PARAM_INVALID。
     <!-- npu="950" id9 -->
-    - OSS Sink：sinksOptional 仅支持 <term>Ascend 950PR&950DT系列产品</term>，其它平台传入sinksOptional返回ACLNN_ERR_RUNTIME_ERROR。
+    - OSS Sink：sinksOptional 仅支持 <term>Ascend 950PR&950DT系列产品</term>，其他平台传入sinksOptional返回ACLNN_ERR_RUNTIME_ERROR。
     <!-- end id9 -->
 
 - sparseIndices取值约束
@@ -820,8 +820,12 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
         </tbody>
     </table>
 
+<!-- npu="A3,910b" id16 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：N1支持1~128。
+<!-- end id16 -->
+<!-- npu="950" id17 -->
   - <term>Ascend 950PR&950DT系列产品</term>：N1支持1、2、3、4、6、8、12、16、24、32、48、64、128。
+<!-- end id17 -->
 
 ## 调用示例
 

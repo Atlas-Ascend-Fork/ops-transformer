@@ -1046,7 +1046,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
 
       <!-- end id23 -->
 
-  - 参数sparseMode当前仅支持值为0、1、2、3、4的场景，取其它值时会报错。
+  - 参数sparseMode当前仅支持值为0、1、2、3、4的场景，取其他值时会报错。
 
     - sparseMode = 0时，attenMask如果为空指针，或者在左padding场景传入attenMask，则忽略入参preTokens、nextTokens。
     - sparseMode = 2、3、4时，attenMask的shape需要为S,S或1,S,S或1,1,S,S,其中S的值需要固定为2048，且需要用户保证传入的attenMask为下三角，attenMask为nullptr或者传入的shape不正确时会报错。

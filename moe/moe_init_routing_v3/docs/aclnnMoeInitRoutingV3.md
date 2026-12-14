@@ -303,7 +303,7 @@ aclnnStatus aclnnMoeInitRoutingV3(
       <td>expertNum（int64_t）</td>
       <td>输入</td>
       <td>表示专家数</td>
-      <td>expertTokensNumType为key_value模式时，取值范围为[1, 5120]，其它模式取值范围为[1, 10240]</td>
+      <td>expertTokensNumType为key_value模式时，取值范围为[1, 5120]，其他模式取值范围为[1, 10240]</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -648,9 +648,13 @@ aclnnStatus aclnnMoeInitRoutingV3(
       </tr>
       <tr>
         <td align="center"><br>全载性能模板</td>
-        <td>在算子输入shape较小的场景，操作间的多核同步时间占比较高，成为性能瓶颈。因此，针对这种特化场景，添加性能模板。该模板中，搬入、排序、计算都在同一个kernel内完成。需要满足如下条件：<ul style="list-style-type: circle;"><li>属性要求：dropPadMode=0；Ascend 950PR&950DT系列产品非量化场景还支持dropPadMode=1，此时quantMode=-1、rowIdxType=0、activeExpertRange=[0, expertNum]</li></ul></td>
+        <td>在算子输入shape较小的场景，操作间的多核同步时间占比较高，成为性能瓶颈。因此，针对这种特化场景，添加性能模板。该模板中，搬入、排序、计算都在同一个kernel内完成。需要满足如下条件：<ul style="list-style-type: circle;"><li>属性要求：dropPadMode=0</li></ul></td>
       </tr>
     </table>
+
+<!-- npu="950" id21 -->
+- <term>Ascend 950PR&950DT系列产品</term>：全载性能模板非量化场景还支持dropPadMode=1，此时quantMode=-1、rowIdxType=0、activeExpertRange=[0, expertNum]。
+<!-- end id21 -->
 
 - 空Tensor处理：
   <!-- npu="A3,910b" id19 -->

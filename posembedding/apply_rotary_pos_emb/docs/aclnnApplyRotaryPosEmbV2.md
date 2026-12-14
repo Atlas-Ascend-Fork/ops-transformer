@@ -201,20 +201,7 @@ aclnnStatus aclnnApplyRotaryPosEmbV2(
       <td>queryRef（aclTensor）</td>
       <td>输入输出</td>
       <td>表示要执行旋转位置编码的第一个张量，公式中的query，计算结果原地更新。</td>
-      <td>
-        <ul>
-          <li><term>Atlas推理系列产品</term>、<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：</li>
-            <ul>
-              <li>不支持空Tensor。</li>
-              <li>shape最后一维（D）必须等于128或者64。</li>
-            </ul>
-          <li><term>Ascend 950PR&950DT系列产品</term>：</li>
-            <ul>
-              <li>支持空Tensor。</li>
-              <li>shape最后一维（D）小于等于1024。</li>
-            </ul>
-        </ul>
-      </td>
+      <td>-</td>
       <td>BFLOAT16、FLOAT16、FLOAT</td>
       <td>ND</td>
       <td>layout=4时，维度为3，其他layout场景下为4</td>
@@ -224,20 +211,7 @@ aclnnStatus aclnnApplyRotaryPosEmbV2(
       <td>keyRef（aclTensor）</td>
       <td>输入输出</td>
       <td>表示要执行旋转位置编码的第二个张量，公式中的key，计算结果原地更新。</td>
-      <td>
-        <ul>
-          <li><term>Atlas推理系列产品</term>、<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：</li>
-            <ul>
-              <li>不支持空Tensor。</li>
-              <li>shape最后一维（D）必须等于128或者64。</li>
-            </ul>
-          <li><term>Ascend 950PR&950DT系列产品</term>：</li>
-            <ul>
-              <li>支持空Tensor。</li>
-              <li>shape最后一维（D）小于等于1024。</li>
-            </ul>
-        </ul>
-      </td>
+      <td>-</td>
       <td>BFLOAT16、FLOAT16、FLOAT</td>
       <td>ND</td>
       <td>layout=4时，维度为3，其他layout场景下为4</td>
@@ -247,24 +221,7 @@ aclnnStatus aclnnApplyRotaryPosEmbV2(
       <td>cos（aclTensor）</td>
       <td>输入</td>
       <td>表示参与计算的位置编码张量，公式中的cos。</td>
-      <td>
-        <ul>
-          <li><term>Atlas推理系列产品</term>、<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：</li>
-            <ul>
-              <li>不支持空Tensor。</li>
-              <li>shape中B维度与queryRef、keyRef的B维度一致。</li>
-              <li>shape第3维（N）必须等于1。</li>
-              <li>shape最后一维（D）必须等于128或者64。</li>
-            </ul>
-          <li><term>Ascend 950PR&950DT系列产品</term>：</li>
-            <ul>
-              <li>支持空Tensor。</li>
-              <li>shape中B维度与queryRef、keyRef的B维度一致，或者等于1。</li>
-              <li>shape中N维度必须等于1。</li>
-              <li>shape最后一维（D）小于等于1024。</li>
-            </ul>
-        </ul>
-      </td>
+      <td>-</td>
       <td>BFLOAT16、FLOAT16、FLOAT</td>
       <td>ND</td>
       <td>layout=4时，维度为3，其他layout场景下为4</td>
@@ -274,24 +231,7 @@ aclnnStatus aclnnApplyRotaryPosEmbV2(
       <td>sin（aclTensor）</td>
       <td>输入</td>
       <td>表示参与计算的位置编码张量，公式中的sin。</td>
-      <td>
-        <ul>
-          <li><term>Atlas推理系列产品</term>、<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：</li>
-            <ul>
-              <li>不支持空Tensor。</li>
-              <li>shape中B维度与queryRef、keyRef的B维度一致。</li>
-              <li>shape第3维（N）必须等于1。</li>
-              <li>shape最后一维（D）必须等于128或者64。</li>
-            </ul>
-          <li><term>Ascend 950PR&950DT系列产品</term>：</li>
-            <ul>
-              <li>支持空Tensor。</li>
-              <li>shape中B维度与queryRef、keyRef的B维度一致，或者等于1。</li>
-              <li>shape中N维度必须等于1。</li>
-              <li>shape最后一维（D）小于等于1024。</li>
-            </ul>
-        </ul>
-      </td>
+      <td>-</td>
       <td>BFLOAT16、FLOAT16、FLOAT</td>
       <td>ND</td>
       <td>layout=4时，维度为3，其他layout场景下为4</td>
@@ -301,13 +241,7 @@ aclnnStatus aclnnApplyRotaryPosEmbV2(
       <td>layout（int64_t）</td>
       <td>输入</td>
       <td>表示输入Tensor的布局格式。</td>
-      <td>
-        <ul>
-          <li>取值范围：1-BSND、2-SBND、3-BNSD、4-TND。</li>
-          <li><term>Atlas推理系列产品</term>、<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：支持1-BSND的4维Tensor、4-TND的3维Tensor。</li>
-          <li><term>Ascend 950PR&950DT系列产品</term>：支持1-BSND、2-SBND、3-BNSD的4维Tensor，4-TND的3维Tensor。</li>
-        </ul>
-      </td>
+      <td>取值范围：1-BSND、2-SBND、3-BNSD、4-TND。</td>
       <td>int64</td>
       <td>-</td>
       <td>-</td>
@@ -317,13 +251,7 @@ aclnnStatus aclnnApplyRotaryPosEmbV2(
       <td>rotaryMode（char）</td>
       <td>输入</td>
       <td>表示公式中的旋转模式。</td>
-      <td>
-        <ul>
-          <li>取值范围："half"、"interleave"、"quarter"。</li>
-          <li><term>Atlas推理系列产品</term>、<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：支持"half"模式。</li>
-          <li><term>Ascend 950PR&950DT系列产品</term>：支持"half"、"interleave"、"quarter"模式。</li>
-        </ul>
-      </td>
+      <td>取值范围："half"、"interleave"、"quarter"。</td>
       <td>char</td>
       <td>-</td>
       <td>-</td>
@@ -352,7 +280,24 @@ aclnnStatus aclnnApplyRotaryPosEmbV2(
   </tbody>
   </table>
 
+  <!-- npu="310p,910b,A3" id11 -->
+  - <term>Atlas推理系列产品</term>、<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+    - queryRef、keyRef：不支持空Tensor；shape最后一维（D）必须等于128或者64。
+    - cos、sin：不支持空Tensor；shape中B维度与queryRef、keyRef的B维度一致；shape第3维（N）必须等于1；shape最后一维（D）必须等于128或者64。
+    - layout：支持1-BSND的4维Tensor、4-TND的3维Tensor。
+    - rotaryMode：支持"half"模式。
+  <!-- end id11 -->
+  <!-- npu="950" id12 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：
+    - queryRef、keyRef：支持空Tensor；shape最后一维（D）小于等于1024。
+    - cos、sin：支持空Tensor；shape中B维度与queryRef、keyRef的B维度一致，或者等于1；shape中N维度必须等于1；shape最后一维（D）小于等于1024。
+    - layout：支持1-BSND、2-SBND、3-BNSD的4维Tensor，4-TND的3维Tensor。
+    - rotaryMode：支持"half"、"interleave"、"quarter"模式。
+  <!-- end id12 -->
+
+  <!-- npu="A3,910b,310p" id10 -->
   - 兼容性说明：在 <term>Atlas推理系列产品</term>、<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term> 上传入 `"interleave"` 或 `"quarter"` 时，接口**不返回错误码**，而是打印 **warning** 日志，并按 `"half"` 语义计算。
+  <!-- end id10 -->
 
   <!-- npu="310p" id7 -->
   - <term>Atlas推理系列产品</term>：不支持BFLOAT16

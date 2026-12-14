@@ -543,7 +543,7 @@ aclnnStatus aclnnMhcPreBackward(
   - aclnnMhcPreBackward默认采用确定性实现。
 
 - 规格约束
-  <!-- npu="950" id7 -->
+  <!-- npu="950" id9 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
     <table style="undefined;table-layout: fixed; width: 600px"><colgroup>
         <col style="width: 100px">
@@ -592,7 +592,7 @@ aclnnStatus aclnnMhcPreBackward(
         </tr>
         </tbody>
     </table>
-  <!-- end id7 -->
+  <!-- end id9 -->
 
   <!-- npu="A3,910b" id8 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：

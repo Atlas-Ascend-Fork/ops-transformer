@@ -1307,9 +1307,9 @@ By default, `SymmBuffer` does not create `mask_buffer`. Therefore, in all produc
   <!-- npu="950" id21 -->
   - <term>Ascend 950PR&950DT products</term>: the A16W16 and MXFP use cases support two TensorList layouts. For `l1_weights`, `l2_weights`, `l1_weights_sf`, and `l2_weights_sf`, in the per-expert layout, all four TensorLists have a length of `local_moe_expert_num`, and each element is one weight or scale factor of that expert; in the stacked layout, all four TensorLists have a length of 1, and the first dimension of the single element is `local_moe_expert_num`. Which layout is used is determined by the dimension of the Tensor in `l1_weights`. **When the shared expert is enabled, `shared_l1_weights`, `shared_l2_weights`, `shared_l1_weights_sf`, and `shared_l2_weights_sf` must use the same layout as the MoE expert side**, and cannot be per-expert on one side and stacked on the other; the weight formats of the two groups can still differ. The A16W16 use case does not require scale factors and involves only the two weight TensorLists.
   <!-- end id21 -->
-  <!-- npu="A3,910b" id29 -->
+  <!-- npu="A3,910b" id37 -->
   - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: `l1_weights`, `l2_weights`, `l1_weights_sf`, and `l2_weights_sf` support only the per-expert layout, and all four TensorLists have a length of `num_experts_per_rank` (= `num_experts` / `ep_world_size`, the same value as `local_moe_expert_num`).
-  <!-- end id29 -->
+  <!-- end id37 -->
 
 - **Parameter Consistency Constraints**:
   - All input parameters of the mega_moe API and their corresponding tensor dimensions must be consistent with the parameters of the same names in get_symm_buffer_for_mega_moe (for example, `num_experts`, `hidden`, `intermediate_hidden`, etc.).

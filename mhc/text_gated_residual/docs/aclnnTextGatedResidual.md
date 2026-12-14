@@ -254,7 +254,7 @@ aclnnStatus aclnnTextGatedResidual(
 <tr>
   <td>downPreActOptional（aclTensor*）</td>
   <td>可选输出</td>
-  <td>下投影的 SiLU 输入，用于重建 SiLU 导数。</td>
+  <td>下投影的SiLU输入，用于重构SiLU 导数。</td>
   <td>needBackward=true 时保存；shape 为 [B,S,R]。</td>
   <td>FLOAT16、BFLOAT16</td>
   <td>ND</td>
@@ -264,7 +264,7 @@ aclnnStatus aclnnTextGatedResidual(
 <tr>
   <td>upPreActOptional（aclTensor*）</td>
   <td>可选输出</td>
-  <td>混合分支上投影的输出，即 sigmoid 输入，用于反向重建混合门控。</td>
+  <td>混合分支上投影的输出，即sigmoid输入，用于反向重构混合门控。</td>
   <td>needBackward=true 时必须提供；shape 为 [B,S,C×H]，dtype 与 x 相同，支持 FLOAT16、BFLOAT16；false 时可为空指针。</td>
   <td>FLOAT16、BFLOAT16</td>
   <td>ND</td>

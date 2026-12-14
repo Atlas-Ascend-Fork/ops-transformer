@@ -369,7 +369,7 @@ aclnnStatus aclnnApplyRotaryPosEmbGrad(
   - 输入输出Tensor的layout必须相同。
   - 输入输出Tensor的D轴必须相同，在half模式下必须≤1024且能被2整除。
   - `gradQueryEmbed`、`gradQueryOut`的shape必须相同，`gradKeyEmbed`、`gradKeyOut`的shape必须相同。
-  - 对于任意`layout`，`gradQueryEmbed`和`gradKeyEmbed`除N维度外其它维度必须相同。
+  - 对于任意`layout`，`gradQueryEmbed`和`gradKeyEmbed`除N维度外其他维度必须相同。
   - `cos`、`sin`的N维度必须等于1；`layout`为1（BSND）或2（SBND）时，`cos`、`sin`的B维度可以等于1，也可以和`gradQueryEmbed`的B维度一致；`layout`为4（TND）时，`cos`、`sin`的T维度必须和`gradQueryEmbed`的T维度一致；除N（及BSND、SBND布局下可选广播的B）维度外，其余维度需与`gradQueryEmbed`一致。
   - `cos`、`sin`、`gradCosOut`、`gradSinOut`的shape必须相同。
   - `query`维度需与`gradQueryEmbed`一致，`key`维度需与`gradKeyEmbed`一致，且`query`和`key`必须同时传入或同时不传入。

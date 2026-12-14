@@ -391,7 +391,7 @@ aclnnStatus aclnnGroupedMatmulV4(
   - <term>Ascend 950PR&950DT系列产品</term>：
     - x支持FLOAT8_E4M3FN、FLOAT8_E5M2、INT8、HIFLOAT8、FLOAT16、BFLOAT16、FLOAT32、FLOAT4_E2M1
     - weight支持FLOAT8_E4M3FN、FLOAT8_E5M2、INT8、INT4、HIFLOAT8、FLOAT16、BFLOAT16、FLOAT32、FLOAT4_E2M1，格式仅支持ND格式，不支持FRACTAL_NZ格式
-    - biasOptional支持INT32、BFLOAT16、FLOAT16、FLOAT32，在输入x为INT8、FLOAT16、BFLOAT16、FLOAT32时支持INT32、BFLOAT16、FLOAT16、FLOAT32，在输入x为FLOAT4_E2M1时仅支持FLOAT32，其它类型输入需传空指针
+    - biasOptional支持INT32、BFLOAT16、FLOAT16、FLOAT32，在输入x为INT8、FLOAT16、BFLOAT16、FLOAT32时支持INT32、BFLOAT16、FLOAT16、FLOAT32，在输入x为FLOAT4_E2M1时仅支持FLOAT32，其他类型输入需传空指针
     - scaleOptional支持UINT64、INT64、BFLOAT16、FLOAT32、FLOAT8_E8M0
     - perTokenScaleOptional支持FLOAT32、FLOAT8_E8M0
     - 全量化和非量化场景下groupListType支持取2，仅groupType=0（M轴分组）时可用
@@ -665,7 +665,7 @@ aclnnStatus aclnnGroupedMatmulV4(
       - offset不为空时
         - scale为pergroup与perchannel离线融合后的结果，shape要求为$[E, quantGroupNum, N]$。其中 $quantGroupNum = k \div quantGroupSize$，当前支持quantGroupSize=64/128/256。
         - 该场景下offsetOptional不为空。非对称量化offsetOptional为计算过程中离线计算辅助结果，即$antiquantOffset \times scale$，shape要求为$[E, quantGroupNum, N]$，dtype为FLOAT32。
-        - 该场景不支持使能tuningConfigOptional第二位。
+        - 该场景不支持启用tuningConfigOptional第二位。
       - tuningConfigOptional数组第二个元素可置1，以开启A8W4场景中weight的特殊格式模板，以优化算子性能（性能优势的shape范围参考：K >= 2048 && N >= 2048）。需要说明的是，该模板要求weight的shape为（E，N，K），然后再对其进行ND2NZ转换后作为算子输入。
     </details>
 
@@ -800,9 +800,9 @@ aclnnStatus aclnnGroupedMatmulV4(
 
     - shape信息：
       M = 789、K=4096、N=7168、E = 9（0,2,5个专家有需要处理的token，0处理123个token，2/5处理333个token）
-      X的shape是[[789, 4096]]
-      W的shape是[[9, 4096, 7168]]
-      Y的shape是[[789, 7168]]
+      X的shape是[[789,4096]]
+      W的shape是[[9,4096,7168]]
+      Y的shape是[[789,7168]]
 
     - groupListType为0时groupList配置如下：
       - groupListOptional：`[123, 123, 456, 456, 456, 789, 789, 789, 789]`

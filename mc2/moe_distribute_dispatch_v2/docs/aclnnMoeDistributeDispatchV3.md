@@ -524,7 +524,7 @@ aclnnStatus aclnnMoeDistributeDispatchV3(
     - dynamicScalesOut quantMode取值为2、3、4、5时有输出；quantMode取值为0且`x`的数据类型为`HIFLOAT8`、`FLOAT8_E5M2`、`FLOAT8_E4M3FN`、`FLOAT4_E2M1`、`FLOAT4_E1M2`时也有输出。
     - commAlg支持""、"fullmesh_v1"、"fullmesh_v2"和"hierarchy"。""为默认值。通信窗口满足`fullmesh_v2`的容量要求时选择`fullmesh_v2`，否则选择`fullmesh_v1`。"hierarchy"使用域内UB Memory、域间RoCE通信。
     - xActiveMaskOptional要求为1D或2D Tensor（1D时shape为(BS, )，2D时shape为(BS, K)）；1D时true需排在false前，2D时token对应K个值全为false则不参与通信。
-    - expertScalesOptional可传有效Tensor或空指针。传有效Tensor时使能expertScales专家权重功能，有效Tensor为2D Tensor，shape为(BS, K)；传空指针时不使能expertScales专家权重功能。不支持空Tensor。
+    - expertScalesOptional可传有效Tensor或空指针。传有效Tensor时启用expertScales专家权重功能，有效Tensor为2D Tensor，shape为(BS, K)；传空指针时不启用expertScales专家权重功能。不支持空Tensor。
     - epWorldSize取值范围[2, 1024]。
     - `moeExpertNum`取值范围(0, 2048]，仅统计MoE专家数，不与共享专家数相加后判断上限。
     - RoCE（`commAlg="hierarchy"`）不支持共享专家，`sharedExpertRankNum > 0`直接报错；`sharedExpertRankNum=0`时，`sharedExpertNum=0`或默认值1均表示未启用共享专家。
@@ -539,7 +539,7 @@ aclnnStatus aclnnMoeDistributeDispatchV3(
     - sharedExpertRankNum取值范围[0, epWorldSize)；为0时需满足sharedExpertNum为0或1，不为0时需满足sharedExpertRankNum % sharedExpertNum = 0。
     - epRecvCountsOut的shape为(epWorldSize \* localExpertNum,)。
     - tpRecvCountsOut（预留输出，当前版本不支持，传空指针即可）。
-    - expandScalesOut当使能expertScales专家权重功能时，输出有效；不使能时，该输出无效。
+    - expandScalesOut当启用expertScales专家权重功能时，输出有效；不启用时，该输出无效。
     - quantMode支持0（非量化）、1（静态量化）、2（pertoken动态量化）、3（pergroup动态量化）、4（MX_QUANT）、5（MX_QUANT_CLIP）。
     - elasticInfoOptional当前版本不支持，传空指针即可。
     - zeroExpertNum取值范围：[0, MAX_INT32)，MAX_INT32 = 2^31 - 1,合法的零专家的ID的值是<code>[moeExpertNum, moeExpertNum + zeroExpertNum)</code>。

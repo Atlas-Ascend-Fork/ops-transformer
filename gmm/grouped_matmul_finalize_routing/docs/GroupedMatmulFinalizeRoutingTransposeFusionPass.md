@@ -83,5 +83,5 @@ MXFP8 不由上述 TorchAir MXFP4 专用逻辑接管。weight 交换逻辑 N、K
 ## 支持的型号
 
 <!-- npu="950" id1 -->
-Ascend 950PR/Ascend 950DT
+Ascend 950PR&950DT系列产品
 <!-- end id1 -->

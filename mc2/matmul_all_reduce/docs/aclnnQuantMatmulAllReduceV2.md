@@ -114,8 +114,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
           <td>MatMul计算的右矩阵，即计算公式中的x2。</td>
           <td><ul><li>支持转置/不转置场景。</li><li>ND格式下支持最后两轴转置情况下的非连续的tensor，其他非连续tensor不支持。</li></ul></td>
           <td>INT8</td>
-          <td>ND。<term>Atlas A2系列产品</term>还支持FRACTAL_NZ。</td>
-          <td>逻辑shape为2维。ND存储shape为2维。<term>Atlas A2系列产品</term>的FRACTAL_NZ存储shape为4维。</td>
+          <td>ND</td>
+          <td>逻辑shape为2维。ND存储shape为2维。</td>
           <td>×</td>
         </tr>
         <tr>
@@ -230,6 +230,10 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
         </tr>
       </tbody>
     </table>
+
+    <!-- npu="910b" id15 -->
+    - <term>Atlas A2系列产品</term>：x2数据格式还支持FRACTAL_NZ，FRACTAL_NZ存储shape为4维。
+    <!-- end id15 -->
 
     <!-- npu="910b" id7 -->
     - <term>Atlas A2系列产品</term>：

@@ -437,10 +437,16 @@ aclnnStatus aclnnKvRmsNormRopeCache(
   * cache的数据类型支持：
 
     * 非量化模式：cache类型必须与kv保持一致。
+      <!-- npu="950,A3,910b" id9 -->
       * <term>Ascend 950PR&950DT系列产品</term>、<term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：可支持BFLOAT16、FLOAT16。
+      <!-- end id9 -->
     * 量化模式：
+      <!-- npu="950" id7 -->
       * <term>Ascend 950PR&950DT系列产品</term>：可支持INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN。
+      <!-- end id7 -->
+      <!-- npu="A3,910b" id8 -->
       * <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：仅支持INT8。
+      <!-- end id8 -->
 
 ## 调用示例
 

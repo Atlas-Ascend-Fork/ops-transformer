@@ -428,13 +428,10 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>metadataOptional（aclTensor*）</td>
             <td>输入</td>
             <td>表示Tiling下沉的AI CPU算子输出结果。</td>
-            <td>
-            -
-            </td>
+            <td>- </td>
             <td>INT32</td>
             <td>ND</td>
-            <td>(x)<br>
-            </td>
+            <td>(x)</td>
             <td>√</td>
         </tr>
         <tr>
@@ -444,7 +441,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>
             建议值：公式中d开根号的倒数。
             </td>
-            <td>FLOAT32</td>
+            <td>DOUBLE </td>
             <td>N/A</td>
             <td>-</td>
             <td>-</td>
@@ -492,7 +489,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
         <tr>
         <td>oriWinLeft（int64_t）</td>
             <td>输入</td>
-            <td>表示query和oriKvOptional计算中query对过去token计算的数量。</td>
+            <td>表示query和oriKvOptional计算中，query涉及的过去token的数量。</td>
             <td>
             <ul>
                 <li>SWA、CFA、SCFA仅支持取值127。</li>
@@ -507,7 +504,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
         <tr>
         <td>oriWinRight（int64_t）</td>
             <td>输入</td>
-            <td>表示query和oriKvOptional计算中query对未来token计算的数量。</td>
+            <td>表示query和oriKvOptional计算中，query涉及的未来token的数量。</td>
             <td>
             <ul>
                 <li>SWA、CFA、SCFA仅支持取值0。</li>

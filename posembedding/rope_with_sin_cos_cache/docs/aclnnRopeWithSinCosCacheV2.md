@@ -23,10 +23,10 @@
 
 ## 功能说明
 
-* 接口功能：推理网络为了提升性能，将sin和cos输入通过cache传入，执行旋转位置编码计算。**该接口相较于[aclnnRopeWithSinCosCache](./aclnnRopeWithSinCosCache.md)接口，新增cacheMode参数，指示拼接cos和sin的方式**：
+- 接口功能：推理网络为了提升性能，将sin和cos输入通过cache传入，执行旋转位置编码计算。**该接口相较于[aclnnRopeWithSinCosCache](./aclnnRopeWithSinCosCache.md)接口，新增cacheMode参数，指示拼接cos和sin的方式**：
   - cacheMode=0时，与[aclnnRopeWithSinCosCache](./aclnnRopeWithSinCosCache.md)实现相同，为分段式拼接cos和sin。
   - cacheMode=1时，为交错式拼接cos和sin。
-* 计算公式：
+- 计算公式：
 
     计算分为获取旋转系数和执行旋转两步。mrope模式与rope模式仅在获取cos、sin的方式上不同，旋转计算相同。
 
@@ -172,7 +172,7 @@
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnRopeWithSinCosCacheV2GetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnRopeWithSinCosCacheV2”接口执行计算。
 
-```c++
+```cpp
 aclnnStatus aclnnRopeWithSinCosCacheV2GetWorkspaceSize(
     const aclTensor   *positions,
     const aclTensor   *queryIn,
@@ -188,7 +188,7 @@ aclnnStatus aclnnRopeWithSinCosCacheV2GetWorkspaceSize(
     aclOpExecutor     **executor)
 ```
 
-```c++
+```cpp
 aclnnStatus aclnnRopeWithSinCosCacheV2(
     void          *workspace,
     uint64_t       workspaceSize,

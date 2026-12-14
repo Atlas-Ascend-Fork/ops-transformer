@@ -32,7 +32,7 @@
   score(b,i,:) &= \mathrm{DoReduce}(W \odot ReLU(Q_{index} @ K_{index}^{T})) \in \R^{S_2} \\
   score'(b,i,p) &= \begin{cases}
       score(b,i,p) & p < vl(b,i) \text{ 且 } \lfloor p / blockSize \rfloor \in candSet(b,i) \\
-      -\infty      & \text{其它（} p \geq vl(b,i) \text{，或可达但不在候选内）}
+      -\infty      & \text{其他（} p \geq vl(b,i) \text{，或可达但不在候选内）}
   \end{cases} \\
   nvalid(b,i) &= \left|\{\, p : score'(b,i,p) > -\infty \,\}\right| \\
   sparseIndices(b,i,k) &= \begin{cases}
@@ -325,7 +325,7 @@ aclnnStatus aclnnSparseLightningIndexer(
     <td>returnValue（int64_t）</td>
     <td>输入</td>
     <td>是否输出TopK分数。</td>
-    <td><ul><li>取值∈{0,1}，其它值报错拒绝。</li><li>0：sparseValuesOut恒空(0,)，Kernel不写入。</li><li>1：sparseValuesOut输出入选位置真实TopK分数（与sparseIndicesOut同shape，dtype FLOAT32，无效槽value=0）。</li></ul></td>
+    <td><ul><li>取值∈{0,1}，其他值报错拒绝。</li><li>0：sparseValuesOut恒空(0,)，Kernel不写入。</li><li>1：sparseValuesOut输出入选位置真实TopK分数（与sparseIndicesOut同shape，dtype FLOAT32，无效槽value=0）。</li></ul></td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -471,7 +471,7 @@ aclnnStatus aclnnSparseLightningIndexer(
     "candidate_block_length is reserved and only empty tensor is supported yet"。
 - 属性限制：
   - topk ∈ (0, 2048]，恒校验（>2048报错）。
-  - returnValue ∈ {0,1}，其它值报错拒绝（"Return_value only supports 0 or 1"）。
+  - returnValue ∈ {0,1}，其他值报错拒绝（"Return_value only supports 0 or 1"）。
   - maskMode仅支持0或3。
   - cmpRatio由本算子 host 强校验 (0, 128] 且 2 的幂；上游 source 算子（aclnnLightningIndexerV3）host 仅校验 (0, 128]，两侧配置需保持一致。
   - maxSeqlenQ仅支持-1；seqused_q / output_idx_offset / metadata 由 arch22 host 侧校验拒绝（接口对齐保留位，传 nullptr 即可）。
@@ -906,7 +906,7 @@ int main()
         return ret;
     }
 
-    // 本算子仅注册 ascend910b/ascend910_93（框架级不支持其它 arch）。平台信息须在设备初始化
+    // 本算子仅注册 ascend910b/ascend910_93（框架级不支持其他 arch）。平台信息须在设备初始化
     // 后读取（设备初始化前 GetCurNpuArch() 返回无效值，门控将恒命中早退导致示例空跑）。
     if (op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_2201) {
         LOG_PRINT("skip: requires ascend910b/ascend910_93 (arch22), current arch = %u.\n",

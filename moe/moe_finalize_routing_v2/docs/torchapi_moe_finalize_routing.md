@@ -2,12 +2,24 @@
 
 ## 产品支持情况
 
+<!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- end id1 -->
+<!-- npu="A3" id2 -->
 - <term>Atlas A3系列产品</term>：支持
+<!-- end id2 -->
+<!-- npu="910b" id3 -->
 - <term>Atlas A2系列产品</term>：支持
+<!-- end id3 -->
+<!-- npu="310b" id4 -->
 - <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- end id4 -->
+<!-- npu="310p" id5 -->
 - <term>Atlas推理系列产品</term>：支持
+<!-- end id5 -->
+<!-- npu="910" id6 -->
 - <term>Atlas训练系列产品</term>：不支持
+<!-- end id6 -->
 
 ## 功能说明
 
@@ -116,7 +128,9 @@ cann_ops_transformer.ops.moe_finalize_routing(
   - `drop_pad_mode`仅支持0或1（列排列模式），不支持2或3（行排列模式）。
   - 仅计算`grad_expanded_x`和`grad_scales`；`x1`、`x2`、`bias`的梯度不会被计算（返回`None`）。如需对`x1`/`x2`求梯度，建议使用外部残差加法替代，而非将其作为正向输入。
   - 正向`expanded_row_idx`采用一维布局，元素个数为`NUM_ROWS * K`，反向算子采用`(R, K)`布局，自动反向时框架会自动转置。
+  <!-- npu="310p" id7 -->
   - **产品支持差异**：`aclnnMoeFinalizeRoutingV2Grad`在<term>Atlas推理系列产品</term>上不支持，尽管正向`moe_finalize_routing`在该产品上支持。因此在<term>Atlas推理系列产品</term>上，`moe_finalize_routing`不支持自动反向。
+  <!-- end id7 -->
 
 - 普通浮点输入调用 `aclnnMoeFinalizeRoutingV4`，FLOAT4_E2M1和FLOAT8_E4M3FN/FLOAT8_E5M2输入调用 `aclnnMoeFinalizeRoutingV5`。
 - 输入为 `FLOAT4_E2M1` 时，expanded_x使用 `torch.float4_e2m1fn_x2` 或存储E2M1编码的 `torch.uint8`，每个Torch元素存两个E2M1值，最后一维为打包宽度H/2；H为逻辑输出宽度，必须为正偶数。expanded_x_scale使用 `torch.float8_e8m0fnu` 或存储E8M0编码的 `torch.uint8`。uint8输入沿用FLOAT4_E2M1的形状、输出及可选输入约束；已有量化张量可使用 `.view(torch.uint8)` 保留编码，不能使用 `.to(torch.uint8)` 进行数值转换。所有张量使用ND；expanded_x和expanded_x_scale必须连续。

@@ -274,13 +274,6 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
       <td>161002</td>
       <td>The data types and formats of the input x, cos, sin, rotate, and out are not supported.</td>
     </tr>
-    <!-- npu="950" id16 -->
-    <tr>
-      <td>ACLNN_ERR_PARAM_INVALID</td>
-      <td>161002</td>
-      <td>The input rotate is a valid tensor (the rotate parameter is not supported on this platform).</td>
-    </tr>
-    <!-- end id16 -->
     <tr>
       <td rowspan="2">ACLNN_ERR_INNER_TILING_ERROR</td>
       <td rowspan="2">561002</td>
@@ -291,6 +284,10 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
     </tr>
   </tbody>
   </table>
+
+<!-- npu="950" id16 -->
+- <term>Ascend 950PR&950DT products</term>: The rotate parameter is not supported. Passing a valid rotate returns 161002.
+<!-- end id16 -->
 
 ## aclnnRotaryPositionEmbeddingV2
 

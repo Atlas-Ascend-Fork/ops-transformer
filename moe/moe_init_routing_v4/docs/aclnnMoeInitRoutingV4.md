@@ -301,7 +301,7 @@ aclnnStatus aclnnMoeInitRoutingV4(
       <td>expertNum（int64_t）</td>
       <td>输入</td>
       <td>表示专家数</td>
-      <td>expertTokensNumType为key_value模式时，取值范围为[1, 5120]，其它模式取值范围为[1, 10240]</td>
+      <td>expertTokensNumType为key_value模式时，取值范围为[1, 5120]，其他模式取值范围为[1, 10240]</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -608,8 +608,10 @@ aclnnStatus aclnnMoeInitRoutingV4(
 - quantMode为9或13的MXFP4/INT4动态量化场景，以及quantMode为-1且x数据类型为FLOAT4_E2M1的非量化透传场景，H要求为偶数。quantMode为13的INT4动态量化场景还需满足：x数据类型为FLOAT32或BFLOAT16，dropPadMode为0，offsetOptional不输入。
 
 - 空Tensor处理：
+  <!-- npu="950" id8 -->
   - <term>Ascend 950PR&950DT系列产品</term>：NUM_ROWS=0或K=0时没有路由元素，进入空Tensor处理路径，专家计数为0；输出shape仍需满足相应模式的约束。
   - <term>Ascend 950PR&950DT系列产品</term>：NUM_ROWS*K&gt;0且H=0时仍走正常路由流程，生成expandedRowIdxOut和expertTokensCountOrCumsumOut。
+  <!-- end id8 -->
 
 ## 调用示例
 

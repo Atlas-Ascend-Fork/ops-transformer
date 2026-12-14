@@ -510,7 +510,7 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
   - <term>Atlas A2系列产品</term>：不支持任何非连续tensor。
   <!-- end id13 -->
   <!-- npu="950" id14 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2为非连续tensor，其它非连续tensor均不支持。
+  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2为非连续tensor，其他非连续tensor均不支持。
   <!-- end id14 -->
 
 * 传入的x1、x2、x2Scale和output不为空指针，且：
@@ -586,7 +586,7 @@ aclnnStatus aclnnAlltoAllQuantMatmulV2(
       * 目前支持：K-C动态量化，左矩阵perToken动态量化，x1QuantMode=7，右矩阵perChannel量化，x2QuantMode=2；mx量化，左矩阵mx量化，x1QuantMode=6，右矩阵mx量化，x2QuantMode=6。
     * 类型约束：
       * x1、alltoAllOutOptional的数据类型必须一致。
-      * x1QuantDtype在K-C动态量化场景下配置生效，支持配置35（表示aclDataType.ACL_FLOAT8_E5M2）和36（表示aclDataType.ACL_FLOAT8_E4M3FN）。其它量化场景配置不生效。
+      * x1QuantDtype在K-C动态量化场景下配置生效，支持配置35（表示aclDataType.ACL_FLOAT8_E5M2）和36（表示aclDataType.ACL_FLOAT8_E4M3FN）。其他量化场景配置不生效。
       * biasOptional可以为空。
       * 输入输出支持的数据类型组合有：
         * K-C动态量化：

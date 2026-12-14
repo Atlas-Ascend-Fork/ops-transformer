@@ -371,7 +371,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
   - <term>Ascend 950PR&950DT系列产品</term>：`aclnnQuantMatmulAllReduceV5`默认确定性实现。
   <!-- end id10 -->
 
-- 增量场景不使能MC2，全量场景使能MC2。
+- 增量场景不启用MC2，全量场景启用MC2。
 - 输入x1可为2维或者3维，其shape为(b, s, k)或者(m, k)。x2必须是2维。其shape为(k, n)，k轴满足mm算子入参要求，k轴相等。
 - 量化场景下，x2的n轴不支持为1；x2Scale数据类型为FLOAT8_E8M0时，shape [n, ceilDiv(k, 64), 2]中的ceilDiv(k, 64)轴不支持为1，pertensor场景shape (1)不受该约束影响。
 - m大小不超过2147483647，x1与x2的最后一维大小不超过65535，x1的最后一维指k，x2的最后一维指转置时的k或非转置时的n。
@@ -388,7 +388,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
     <!-- end id12 -->
 
 - 一个模型中的通算融合MC2算子，仅支持相同通信域。
-- INT8和FP8低比特通信仅在通信bound的情况下存在性能收益，计算bound的情况不建议使能INT8或FP8低比特通信，即不建议输入commQuantScale1和commQuantScale2，且commQuantMode输入0。（注：INT8低比特通信指输入为int8且使能commQuantScale1Optional、commQuantScale2Optional；FP8低比特通信指输入为FLOAT8_E4M3FN/FLOAT8_E5M2且使能commQuantMode=1。）
+- INT8和FP8低比特通信仅在通信bound的情况下存在性能收益，计算bound的情况不建议启用INT8或FP8低比特通信，即不建议输入commQuantScale1和commQuantScale2，且commQuantMode输入0。（注：INT8低比特通信指输入为int8且启用commQuantScale1Optional、commQuantScale2Optional；FP8低比特通信指输入为FLOAT8_E4M3FN/FLOAT8_E5M2且启用commQuantMode=1。）
 - 空tensor支持度：
   - 不支持空tensor。
 - groupSize相关约束：

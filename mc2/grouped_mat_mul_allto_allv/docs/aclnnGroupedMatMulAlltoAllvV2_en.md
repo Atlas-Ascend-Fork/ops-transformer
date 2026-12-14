@@ -408,11 +408,11 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
   - A: the number of tokens sent by the current card, which is the cumulative sum of the sendCounts parameter.
   - The sum of the A parameter of all devices in the ep communicator equals the sum of the BSK parameter of all devices.
 
-<!-- npu="950" id16 -->
+<!-- npu="950" id19 -->
 - CCU communication volume constraints (<term>Ascend 950PR&950DT products</term>):
   - When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication (each batch holds an even share of CeilDiv(e, 8) experts, with the tail batch absorbing the remainder). In each AlltoAllv round, the send and recv volumes between the current card and each peer card must not exceed 256MB; otherwise an error is reported. The total per-rank AllToAllv(y) volume is calculated as max(A, BSK) \* N1 \* sizeof(y_dtype) and must not exceed the number of communication rounds \* epWorldSize \* 256MB, where the number of communication rounds is at most 8. Due to uneven token distribution across experts, the actually supported total volume may be less than this limit.
 
-<!-- end id16 -->
+<!-- end id19 -->
 
 <!-- npu="910b" id13 -->
 - <term>Atlas A2 products</term>:

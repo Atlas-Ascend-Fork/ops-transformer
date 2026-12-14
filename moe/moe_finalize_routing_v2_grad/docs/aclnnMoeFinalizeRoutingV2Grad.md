@@ -132,7 +132,7 @@ aclnnStatus aclnnMoeFinalizeRoutingV2Grad(
       <td>expandedRowIdx（aclTensor）</td>
       <td>输入</td>
       <td>表示token按照专家序排序的索引。</td>
-      <td>当scalesOptional传入空指针的时候，K必须为1。当dropPadMode是0时，取值范围是[0, R * K - 1]，且没有重复索引；当dropPadMode是1时，取值范围是[-1, expertNum * expertCapacity - 1]，且除-1外，不允许有其它重复索引。</td>
+      <td>当scalesOptional传入空指针的时候，K必须为1。当dropPadMode是0时，取值范围是[0, R * K - 1]，且没有重复索引；当dropPadMode是1时，取值范围是[-1, expertNum * expertCapacity - 1]，且除-1外，不允许有其他重复索引。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>(R * K)</td>

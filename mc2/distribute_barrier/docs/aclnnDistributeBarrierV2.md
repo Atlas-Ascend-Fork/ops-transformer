@@ -103,7 +103,7 @@ aclnnStatus aclnnDistributeBarrierV2(
     <td>elasticInfo</td>
     <td>输入</td>
     <td>EP通信域动态缩容信息。</td>
-    <td>可选择传入有效数据或填空指针。空指针或第0个元素为0表示不开启动态缩容，值为1表示开启。shape必须为(4 + 2 * worldSize,)。第[0, 4)个元素依次为缩容使能标志、缩容后有效rank数、缩容后共享专家rank数、缩容后MoE专家数。第[4, 4 + worldSize)个元素为原EP rank到缩容后EP rank的映射，退出的rank填-1；第[4 + worldSize, 4 + 2 * worldSize)个元素为反向映射，未使用的位置填-1。缩容后rank从0开始连续编号，正反映射需保持一致。</td>
+    <td>可选择传入有效数据或填空指针。空指针或第0个元素为0表示不开启动态缩容，值为1表示开启。shape必须为(4 + 2 * worldSize,)。第[0, 4)个元素依次为缩容启用标志、缩容后有效rank数、缩容后共享专家rank数、缩容后MoE专家数。第[4, 4 + worldSize)个元素为原EP rank到缩容后EP rank的映射，退出的rank填-1；第[4 + worldSize, 4 + 2 * worldSize)个元素为反向映射，未使用的位置填-1。缩容后rank从0开始连续编号，正反映射需保持一致。</td>
     <td>INT32</td>
     <td>ND</td>
     <td>1</td>

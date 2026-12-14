@@ -106,7 +106,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
           <td><ul><li>支持转置/不转置场景。</li><li>ND格式下支持最后两轴转置情况下的非连续的tensor，其他非连续tensor不支持。</li></ul></td>
           <td>参见<a href="#约束说明">约束说明</a>。</td>
           <td>ND、FRACTAL_NZ。各产品支持的格式参见<a href="#约束说明">约束说明</a>。</td>
-          <td>逻辑shape为2维。ND存储shape为2维。<term>Atlas A2系列产品</term>的FRACTAL_NZ存储shape为4维。</td>
+          <td>逻辑shape为2维。ND存储shape为2维。</td>
           <td>×</td>
         </tr>
         <tr>
@@ -242,6 +242,10 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
       </tbody>
     </table>
 
+<!-- npu="910b" id18 -->
+- <term>Atlas A2系列产品</term>：x2数据格式还支持FRACTAL_NZ，FRACTAL_NZ存储shape为4维。
+<!-- end id18 -->
+
 - **返回值**
 
   返回aclnnStatus状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
@@ -345,7 +349,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
   - <term>Ascend 950PR&950DT系列产品</term>：`aclnnWeightQuantMatmulAllReduceV2`默认确定性实现。
   <!-- end id10 -->
 
-- 增量场景不使能MC2，全量场景使能MC2。
+- 增量场景不启用MC2，全量场景启用MC2。
 - 输入x1可为二维或者三维，其shape为(b, s, k)或者(m, k)。
 - x2的逻辑shape为(k, n)，k轴满足mm算子入参要求，k轴相等，m的范围为[1, 2147483647]，k、n的范围为[1, 65535]。
 - 传入的x1、x2、antiquantScale或者output不为空指针。
@@ -427,6 +431,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
   </table>
 
 <!-- end id15 -->
+<!-- npu="950" id17 -->
 - Ascend 950PR&950DT系列产品
   <table style="undefined;table-layout: fixed; width: 600px">
     <col style="width: 90px">
@@ -492,6 +497,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
       </tr>
     </tbody>
   </table>
+<!-- end id17 -->
 
 ## 调用示例
 
