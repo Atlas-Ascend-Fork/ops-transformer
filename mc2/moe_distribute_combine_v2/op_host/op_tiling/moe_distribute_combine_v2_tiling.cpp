@@ -422,8 +422,6 @@ static ge::graphStatus GetAttrAndSetTilingData(const gert::TilingContext* contex
                     return ge::GRAPH_FAILED);
     tilingData.moeDistributeCombineV2Info.enablePreReduce = true;
     if (config.isRoce) {
-        OP_TILING_CHECK(*commQuantModePtr == static_cast<int64_t>(CommQuantMode::INT8_QUANT),
-                        OP_LOGE(nodeName, "ROCE does not support INT8 commQuantMode (2)"), return ge::GRAPH_FAILED);
         auto enablePreReduce = attrs->GetAttrPointer<bool>(config.attrEnablePreReduceIndex);
         if (enablePreReduce != nullptr) {
             tilingData.moeDistributeCombineV2Info.enablePreReduce = *enablePreReduce;

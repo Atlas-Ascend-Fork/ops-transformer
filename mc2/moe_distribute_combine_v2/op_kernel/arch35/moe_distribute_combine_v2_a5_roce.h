@@ -696,7 +696,22 @@ __aicore__ inline void MoeDistributeCombineV2Roce<RoceCombineTypeFunc>::InitComm
     if constexpr (QuantMode > UNQUANT) {
         LocalTensor<float> floatWork(TPosition::VECCALC, ubOffset, commQuantFloatBytes_ / sizeof(float));
         ubOffset += commQuantFloatBytes_;
-        commQuant_.SetQuantInitParams(floatWork, floatWork.ReinterpretCast<half>(), floatWork, floatWork, floatWork);
+        if constexpr (QuantMode == INT8_COMM_QUANT) {
+            // Preserve signed input until division and keep the reduction tail zero.
+            const uint32_t floatCount = commQuantFloatBytes_ / sizeof(float);
+            LocalTensor<float> absolute(TPosition::VECCALC, ubOffset, floatCount);
+            ubOffset += commQuantFloatBytes_;
+            LocalTensor<float> maximum(TPosition::VECCALC, ubOffset, commQuant_.quantScaleNum_);
+            ubOffset += commQuant_.quantScaleNum_ * sizeof(float);
+            LocalTensor<float> broadcastScale(TPosition::VECCALC, ubOffset, floatCount);
+            ubOffset += commQuantFloatBytes_;
+            Duplicate(absolute, 0.0f, floatCount);
+            commQuant_.SetQuantInitParams(floatWork, absolute.ReinterpretCast<half>(), absolute, maximum,
+                                          broadcastScale);
+        } else {
+            commQuant_.SetQuantInitParams(floatWork, floatWork.ReinterpretCast<half>(), floatWork, floatWork,
+                                          floatWork);
+        }
         const uint32_t quantResultBytes = Ceil(interServerDataBytes_, PAYLOAD_DATA_BYTES) * PAYLOAD_DATA_BYTES;
         commQuantResultBuf_ = LocalTensor<uint8_t>(TPosition::VECCALC, ubOffset, quantResultBytes);
         ubOffset += quantResultBytes;
@@ -2679,7 +2694,12 @@ __aicore__ inline void MoeDistributeCombineV2Roce<RoceCombineTypeFunc>::InitFina
         ubOffset += commQuantFloatBytes_;
         LocalTensor<half> halfWork = floatWork.ReinterpretCast<half>();
         commQuant_.SetQuantInitParams(floatWork, halfWork, floatWork, floatWork, floatWork);
-        commQuant_.SetDeQuantInitParams(halfWork, floatWork, floatWork, floatWork);
+        LocalTensor<float> scaleValues = floatWork;
+        if constexpr (QuantMode == INT8_COMM_QUANT) {
+            scaleValues = LocalTensor<float>(TPosition::VECCALC, ubOffset, commQuant_.quantScaleNum_);
+            ubOffset += Align32(commQuant_.quantScaleNum_ * sizeof(float));
+        }
+        commQuant_.SetDeQuantInitParams(halfWork, floatWork, floatWork, scaleValues);
     }
 }
 
@@ -2696,6 +2716,13 @@ __aicore__ inline void MoeDistributeCombineV2Roce<RoceCombineTypeFunc>::InitLoca
         ubOffset += receiveFloatBytes_;
     }
     if (constExpertNum_ > 0U) {
+        if constexpr (QuantMode == INT8_COMM_QUANT) {
+            if (enablePreReduce_) {
+                // All communication slots are reduced before constant experts in this mode.
+                constMix_ = commQuant_.scaleDupLocalTensor_;
+                return;
+            }
+        }
         constMix_ = LocalTensor<float>(TPosition::VECCALC, ubOffset, receiveFloatBytes_ / sizeof(float));
         ubOffset += receiveFloatBytes_;
     }
