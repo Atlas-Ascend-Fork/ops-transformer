@@ -45,20 +45,20 @@
   P_{ij}=\exp(S_{ij}-softmax\_lse_i)
   $$
 
-  Here $M$ is the zero/one keep mask. Internal generation replays PTO forward’s Philox sequence. Within each KV head, BSND/TND order query positions before group heads, while BNSD orders group heads before query positions. The retention probability in the formula is the FP32 value $1-\mathrm{dropout\_p}$. With dropout disabled, $R=1$.
+  When dropout is enabled, the backward operator regenerates the binary keep mask `dropout_mask` internally by replaying the forward Philox sequence with the same `seed` and `offset` and applying the same `dropout_p`. Within each KV head, BSND/TND order query positions before group heads, while BNSD orders group heads before query positions. The retention probability in the formula is the FP32 value $1-\mathrm{dropout\_p}$. With dropout disabled, the formulas use `dropout_p=0` and an all-ones mask.
 
   $$
-  R=M/\mathrm{keep\_prob},\quad Y=(P\odot R)V
+  Y = \left(P \odot dropout\_mask / (1 - dropout\_p)\right)V
   $$
 
   The backward computation is:
 
   $$
-  dV=(P\odot R)^TdY
+  dV = \left(P \odot dropout\_mask / (1 - dropout\_p)\right)^T dY
   $$
 
   $$
-  dP=(dYV^T)\odot R
+  dP = (dY V^T) \odot dropout\_mask / (1 - dropout\_p)
   $$
 
   $$
@@ -211,11 +211,11 @@ The above conditions are all intersected with `0 <= i < Lq` and `0 <= j < Lkv`. 
 - `softmax_lse` and `attn_out` must come from a forward call with the same configuration as this backward computation. In particular, `softmax_scale` and layout must be consistent.
 - Currently, only the single-operator mode is supported.
 
-### Migration constraints for the legacy API
+### Migrating from the legacy API
 
-When migrating from `flash_attention_score_grad`, the following features and parameters are unavailable in `flash_attn_grad`. Availability in the legacy API depends on its version and the product.
+The following API differences apply when migrating from `flash_attention_score_grad` to `flash_attn_grad`. Availability in the legacy API depends on its version and the product.
 
-- **Dropout**. The backward API has no `keepProb`, `dropMaskOptional`, or `seed` and `offset` for reconstructing the dropout mask. It supports backward computation without dropout (`keepProb=1.0`).
+- **Dropout**. When dropout is enabled, the backward operator regenerates the mask internally using the same `dropout_p`, `seed`, and `offset` as the forward pass.
 - **PSE and separate RoPE inputs**. The API has no `pseShiftOptional`, `pseType`, `queryRopeOptional`, or `keyRopeOptional`, and returns no PSE or separate RoPE gradients.
 - **Masks and position offsets**. The API has no `prefixOptional`, `qStartIdxOptional`, or `kvStartIdxOptional`. It accepts only `mask_mode=0/3/4`. Legacy `sparseMode` values 1, 2, 5, 6, 7, and 8 and arbitrary custom attention masks are unsupported. See “Mask Modes” for the compressed mask format.
 - **Layouts and data types**. BSH and SBH layouts and float32 Q/K/V, upstream gradients, and forward attention outputs are unsupported. The API has no legacy dequantization scales (`dScaleQOptional`, `dScaleKOptional`, `dScaleVOptional`, `dScaleDyOptional`, `dScaleOOptional`) or `outDtype` selector.

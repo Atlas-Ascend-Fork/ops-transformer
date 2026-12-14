@@ -18,31 +18,31 @@ English | [简体中文](./README.md)
 - Operator function: Computes the gradients of Q/K/V (dq/dk/dv) based on the intermediate results of the forward attention computation (softmax_lse, attn_out) and the upstream gradient (do). When `sinks` is provided, the gradient of the sink (`dsink`) is also computed.
 - Computation formula:
 
-where $P = \exp(scale \cdot QK^T - softmax\_lse)$. The backward computation formulas are:
+  Here $P = \exp(scale \cdot QK^T - softmax\_lse)$. When dropout is enabled, the backward operator regenerates the binary keep mask `dropout_mask` internally using the same `dropout_p`, `seed`, and `offset` as the forward pass. With dropout disabled, the formulas use `dropout_p=0` and an all-ones mask.
 
-$$
-R=M/\mathrm{keep\_prob},\quad dV=(P\odot R)^TdO
-$$
+  $$
+  dV = \left(P \odot dropout\_mask / (1 - dropout\_p)\right)^T dO
+  $$
 
-$$
-dQ=scale \cdot (dS \cdot K)
-$$
+  $$
+  dQ=scale \cdot (dS \cdot K)
+  $$
 
-$$
-dK=scale \cdot (dS^T \cdot Q)
-$$
+  $$
+  dK=scale \cdot (dS^T \cdot Q)
+  $$
 
-When `sinks` is provided, the forward softmax denominator additionally contains the sink term (this contribution is already included in `lse`),
-and its gradient is reduced over batch / S1 / S2:
+  When `sinks` is provided, the forward softmax denominator additionally contains the sink term (this contribution is already included in `lse`),
+  and its gradient is reduced over batch / S1 / S2:
 
-$$
-dSink=-\sum_{b,s1,s2} P \cdot dP \cdot \exp(sink-softmax\_lse)
-$$
+  $$
+  dSink=-\sum_{b,s1,s2} P \cdot dP \cdot \exp(sink-softmax\_lse)
+  $$
 
-where `dP=(dO \cdot V^T) \odot R`. The kernel processes each task (an s2 block). Within the block, it multiplies `P \cdot dP` row by row by
-`\exp(sink-softmax\_lse)` and reduces the result, then further reduces it into `dsink`: each AIV sub-core accumulates the partial sums of its task
-into its own exclusive slot row in the workspace using fp32 `atomicAdd` (one row per AIV; each row is written only by its own AIV, so no cross-core contention exists; the pre-stage zeroes the row before the main loop); after
-`sync_all`, AIV0 reduces the rows into `dsink` in a fixed row order (aiv 0..aivCount-1).
+  where $dP = (dO \cdot V^T) \odot dropout\_mask / (1 - dropout\_p)$. The kernel processes each task (an s2 block). Within the block, it multiplies `P \cdot dP` row by row by
+  `\exp(sink-softmax\_lse)` and reduces the result, then further reduces it into `dsink`: each AIV sub-core accumulates the partial sums of its task
+  into its own exclusive slot row in the workspace using fp32 `atomicAdd` (one row per AIV; each row is written only by its own AIV, so no cross-core contention exists; the pre-stage zeroes the row before the main loop); after
+  `sync_all`, AIV0 reduces the rows into `dsink` in a fixed row order (aiv 0..aivCount-1).
 
 ## Parameters
 
