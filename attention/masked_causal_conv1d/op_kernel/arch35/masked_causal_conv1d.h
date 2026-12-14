@@ -50,15 +50,15 @@ public:
 
 private:
     __aicore__ inline void ParseTilingData(const MaskedCausalConv1dTilingData* tiling);
-    __aicore__ inline void CopyIn(uint32_t s0, uint32_t sCur, uint32_t b0, uint32_t bUbCur, uint32_t h0,
-                                  uint32_t ubFactorHCur);
-    __aicore__ inline void Compute(uint32_t s0, uint32_t sCur, uint32_t b0, uint32_t bUbCur, uint32_t ubFactorHCur,
+    __aicore__ inline void CopyIn(uint64_t s0, uint64_t sCur, uint64_t b0, uint64_t bUbCur, uint64_t h0,
+                                  uint64_t ubFactorHCur);
+    __aicore__ inline void Compute(uint64_t s0, uint64_t sCur, uint64_t b0, uint64_t bUbCur, uint64_t ubFactorHCur,
                                    LocalTensor<T>& wBuf, int32_t eventIdToMTE2);
-    __aicore__ inline void CopyOut(uint32_t s0, uint32_t sCur, uint32_t b0, uint32_t bUbCur, uint32_t h0,
-                                   uint32_t ubFactorHCur);
+    __aicore__ inline void CopyOut(uint64_t s0, uint64_t sCur, uint64_t b0, uint64_t bUbCur, uint64_t h0,
+                                   uint64_t ubFactorHCur);
 
     // Helper: align up to align bytes
-    static __aicore__ inline uint32_t AlignUp(uint32_t n, uint32_t align)
+    static __aicore__ inline uint64_t AlignUp(uint64_t n, uint64_t align)
     {
         return (n + align - 1) / align * align;
     }
@@ -67,48 +67,48 @@ private:
     // -------------------------------------------------------------------------
     // Tiling parameters
     // -------------------------------------------------------------------------
-    uint32_t S_, B_, H_;
+    uint64_t S_, B_, H_;
 
     // H-dim inter-core
-    uint32_t hCoreCnt_, hMainCnt_, hBlockFactor_, hBlockTailFactor_;
+    uint64_t hCoreCnt_, hMainCnt_, hBlockFactor_, hBlockTailFactor_;
     // B-dim inter-core
-    uint32_t bCoreCnt_, bMainCnt_, bBlockFactor_, bBlockTailFactor_;
+    uint64_t bCoreCnt_, bMainCnt_, bBlockFactor_, bBlockTailFactor_;
     // S-dim inter-core
-    uint32_t sCoreCnt_, sMainCnt_, sBlockFactor_, sBlockTailFactor_;
+    uint64_t sCoreCnt_, sMainCnt_, sBlockFactor_, sBlockTailFactor_;
 
     // UB tile
-    uint32_t ubFactorH_; // = ubFactorH = k * H_REG
-    uint32_t ubFactorB_;
-    uint32_t ubFactorS_;
+    uint64_t ubFactorH_; // = ubFactorH = k * H_REG
+    uint64_t ubFactorB_;
+    uint64_t ubFactorS_;
 
     // Main-core loop params
-    uint32_t loopNumH_, ubTailFactorH_;
-    uint32_t loopNumB_, ubTailFactorB_;
-    uint32_t loopNumS_, ubTailFactorS_;
+    uint64_t loopNumH_, ubTailFactorH_;
+    uint64_t loopNumB_, ubTailFactorB_;
+    uint64_t loopNumS_, ubTailFactorS_;
 
     // Tail-core loop params
-    uint32_t tailBlockLoopNumH_, tailBlockUbTailFactorH_;
-    uint32_t tailBlockLoopNumB_, tailBlockUbTailFactorB_;
-    uint32_t tailBlockLoopNumS_, tailBlockUbTailFactorS_;
+    uint64_t tailBlockLoopNumH_, tailBlockUbTailFactorH_;
+    uint64_t tailBlockLoopNumB_, tailBlockUbTailFactorB_;
+    uint64_t tailBlockLoopNumS_, tailBlockUbTailFactorS_;
 
-    uint32_t realCoreNum_;
-    uint32_t isMaskNone_; // 1 = skip mask application; 0 = apply mask
-    uint32_t xSStride_;   // = B_ * H_, pre-computed to avoid repeated multiply in CopyIn/CopyOut
+    uint64_t realCoreNum_;
+    uint64_t isMaskNone_; // 1 = skip mask application; 0 = apply mask
+    uint64_t xSStride_;   // = B_ * H_, pre-computed to avoid repeated multiply in CopyIn/CopyOut
 
     // Core 3D index (decoded from blockIdx)
-    uint32_t hCoreIdx_;
-    uint32_t bCoreIdx_;
-    uint32_t sCoreIdx_;
+    uint64_t hCoreIdx_;
+    uint64_t bCoreIdx_;
+    uint64_t sCoreIdx_;
 
     // Current core's assigned ranges
-    uint32_t hStart_, hLen_;
-    uint32_t bStart_, bLen_;
-    uint32_t sStart_, sLen_;
+    uint64_t hStart_, hLen_;
+    uint64_t bStart_, bLen_;
+    uint64_t sStart_, sLen_;
 
     // Loop params selected for this core (main vs tail)
-    uint32_t myLoopNumH_, myUbTailFactorH_;
-    uint32_t myLoopNumB_, myUbTailFactorB_;
-    uint32_t myLoopNumS_, myUbTailFactorS_;
+    uint64_t myLoopNumH_, myUbTailFactorH_;
+    uint64_t myLoopNumB_, myUbTailFactorB_;
+    uint64_t myLoopNumS_, myUbTailFactorS_;
 
     // -------------------------------------------------------------------------
     // Pipeline & Global Tensors
@@ -193,7 +193,7 @@ __aicore__ inline void MaskedCausalConv1d<T>::Init(GM_ADDR x, GM_ADDR weight, GM
     ParseTilingData(tiling);
 
     // Decode 3D core index: blockIdx = hCoreIdx + bCoreIdx*hCoreCnt + sCoreIdx*(hCoreCnt*bCoreCnt)
-    uint32_t blockIdx = GetBlockIdx();
+    uint64_t blockIdx = GetBlockIdx();
 
     hCoreIdx_ = blockIdx - (blockIdx / hCoreCnt_) * hCoreCnt_;
     bCoreIdx_ = (blockIdx / hCoreCnt_) - ((blockIdx / hCoreCnt_) / bCoreCnt_) * bCoreCnt_;
@@ -245,23 +245,27 @@ __aicore__ inline void MaskedCausalConv1d<T>::Init(GM_ADDR x, GM_ADDR weight, GM
     yGM_.SetGlobalBuffer((__gm__ T*)y, (uint64_t)S_ * B_ * H_);
 
     // ioQueue: [bUb][sUb+2][ubFactorH] T — 2 prefix rows + sCur data rows, each row ubFactorH wide
-    uint32_t ioBufBytes = AlignUp(ubFactorB_ * (ubFactorS_ + PREFIX_NUM) * ubFactorH_ * sizeof(T), ALIGN_BYTES);
+    uint32_t ioBufBytes =
+        static_cast<uint32_t>(AlignUp(ubFactorB_ * (ubFactorS_ + PREFIX_NUM) * ubFactorH_ * sizeof(T), ALIGN_BYTES));
     // weightQueue: [3][ubFactorH] T — tap-major layout
-    uint32_t weightBufBytes = AlignUp(3 * ubFactorH_ * sizeof(T), ALIGN_BYTES);
+    uint32_t weightBufBytes = static_cast<uint32_t>(AlignUp(3 * ubFactorH_ * sizeof(T), ALIGN_BYTES));
 
     pipe_.InitBuffer(ioQueue_, BUFFER_NUM, ioBufBytes);
     pipe_.InitBuffer(weightQueue_, BUFFER_NUM, weightBufBytes);
 
     if (isMaskNone_ == 0) {
-        uint32_t sPadAligned = AlignUp(ubFactorS_, ALIGN_BYTES);
+        uint32_t sPadAligned = static_cast<uint32_t>(AlignUp(ubFactorS_, ALIGN_BYTES));
 
         // maskRowQueue_: uint8 DMA landing (step1), then T mask values (step3)
-        uint32_t maskRowBytes = AlignUp(ubFactorB_ * sPadAligned * static_cast<uint32_t>(sizeof(T)), ALIGN_BYTES);
+        uint32_t maskRowBytes =
+            static_cast<uint32_t>(AlignUp(ubFactorB_ * sPadAligned * static_cast<uint64_t>(sizeof(T)), ALIGN_BYTES));
         pipe_.InitBuffer(maskRowQueue_, BUFFER_NUM, maskRowBytes);
 
-        // maskCastQueue_: half Cast result (step2), then reused as T Broadcast dst (step4)
-        uint32_t castHalfBytes = AlignUp(ubFactorB_ * sPadAligned * static_cast<uint32_t>(sizeof(half)), ALIGN_BYTES);
-        uint32_t broadcastBytes = AlignUp(sPadAligned * ubFactorH_ * static_cast<uint32_t>(sizeof(T)), ALIGN_BYTES);
+        // maskCastQueue_: half Cast result (step2), then reused as [sPad][ubFactorH] T Broadcast dst (step4)
+        uint32_t castHalfBytes =
+            static_cast<uint32_t>(AlignUp(ubFactorB_ * sPadAligned * static_cast<uint64_t>(sizeof(half)), ALIGN_BYTES));
+        uint32_t broadcastBytes =
+            static_cast<uint32_t>(AlignUp(sPadAligned * ubFactorH_ * static_cast<uint64_t>(sizeof(T)), ALIGN_BYTES));
         pipe_.InitBuffer(maskCastQueue_, BUFFER_NUM, castHalfBytes > broadcastBytes ? castHalfBytes : broadcastBytes);
     }
 }
@@ -281,8 +285,8 @@ __aicore__ inline void MaskedCausalConv1d<T>::Init(GM_ADDR x, GM_ADDR weight, GM
 //   s0 >= 2: DataCopy all sCur+2 rows from GM[s0-2, b0+b, h0]
 // ============================================================================
 template <typename T>
-__aicore__ inline void MaskedCausalConv1d<T>::CopyIn(uint32_t s0, uint32_t sCur, uint32_t b0, uint32_t bUbCur,
-                                                     uint32_t h0, uint32_t ubFactorHCur)
+__aicore__ inline void MaskedCausalConv1d<T>::CopyIn(uint64_t s0, uint64_t sCur, uint64_t b0, uint64_t bUbCur,
+                                                     uint64_t h0, uint64_t ubFactorHCur)
 {
     int32_t eventIdToMTE3 = static_cast<int32_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_V));
     SetFlag<HardEvent::MTE3_V>(eventIdToMTE3);
@@ -291,31 +295,31 @@ __aicore__ inline void MaskedCausalConv1d<T>::CopyIn(uint32_t s0, uint32_t sCur,
     DataCopyPadExtParams<T> padParams{false, 0, 0, 0};
 
     // x is contiguous [S][B][H]: S-stride = xSStride_, B-stride = H_
-    uint32_t rowElems = ubFactorHCur;
-    uint32_t bRowStride = (sCur + PREFIX_NUM) * rowElems; // element stride per batch in ioQueue
-    uint32_t srcSkipBytes = (xSStride_ - ubFactorHCur) * static_cast<uint32_t>(sizeof(T));
-    for (uint32_t b = 0; b < bUbCur; ++b) {
-        uint32_t dstBase = b * bRowStride;
+    uint64_t rowElems = ubFactorHCur;
+    uint64_t bRowStride = (sCur + PREFIX_NUM) * rowElems; // element stride per batch in ioQueue
+    uint64_t srcSkipBytes = (xSStride_ - ubFactorHCur) * static_cast<uint64_t>(sizeof(T));
+    for (uint64_t b = 0; b < bUbCur; ++b) {
+        uint64_t dstBase = b * bRowStride;
 
         if (s0 >= 2) {
             // Common case: load sCur+2 rows starting at x[s0-2, b0+b, h0]
-            uint64_t gmOff = (uint64_t)(s0 - 2) * xSStride_ + (uint64_t)(b0 + b) * H_ + h0;
+            uint64_t gmOff = (s0 - 2) * xSStride_ + (b0 + b) * H_ + h0;
             DataCopyExtParams xcp{static_cast<uint16_t>(sCur + PREFIX_NUM), static_cast<uint16_t>(rowElems * sizeof(T)),
-                                  srcSkipBytes, 0, 0};
+                                  static_cast<int64_t>(srcSkipBytes), 0, 0};
             DataCopyPad(ioBuf[dstBase], xGM_[gmOff], xcp, padParams);
         } else if (s0 == 0) {
             // Prefix rows 0,1 = zero; load sCur rows at rows 2..sCur+1
             Duplicate(ioBuf[dstBase], static_cast<T>(0), 2 * rowElems);
-            uint64_t gmOff = (uint64_t)(b0 + b) * H_ + h0;
+            uint64_t gmOff = (b0 + b) * H_ + h0;
             DataCopyExtParams xcp{static_cast<uint16_t>(sCur), static_cast<uint16_t>(rowElems * sizeof(T)),
-                                  srcSkipBytes, 0, 0};
+                                  static_cast<int64_t>(srcSkipBytes), 0, 0};
             DataCopyPad(ioBuf[dstBase + PREFIX_NUM * rowElems], xGM_[gmOff], xcp, padParams);
         } else {
             // s0 == 1: row 0 = zero; load sCur+1 rows from GM[0, b0+b, h0] into rows 1..sCur+1
             Duplicate(ioBuf[dstBase], static_cast<T>(0), rowElems);
-            uint64_t gmOff = (uint64_t)(b0 + b) * H_ + h0;
+            uint64_t gmOff = (b0 + b) * H_ + h0;
             DataCopyExtParams xcp{static_cast<uint16_t>(sCur + 1), static_cast<uint16_t>(rowElems * sizeof(T)),
-                                  srcSkipBytes, 0, 0};
+                                  static_cast<int64_t>(srcSkipBytes), 0, 0};
             DataCopyPad(ioBuf[dstBase + rowElems], xGM_[gmOff], xcp, padParams);
         }
     }
@@ -336,8 +340,8 @@ __aicore__ inline void MaskedCausalConv1d<T>::CopyIn(uint32_t s0, uint32_t sCur,
 // Mask (isMaskNone_==1): skip mask — result written directly to CopyOut.
 // ============================================================================
 template <typename T>
-__aicore__ inline void MaskedCausalConv1d<T>::Compute(uint32_t s0, uint32_t sCur, uint32_t b0, uint32_t bUbCur,
-                                                      uint32_t ubFactorHCur, LocalTensor<T>& wBuf,
+__aicore__ inline void MaskedCausalConv1d<T>::Compute(uint64_t s0, uint64_t sCur, uint64_t b0, uint64_t bUbCur,
+                                                      uint64_t ubFactorHCur, LocalTensor<T>& wBuf,
                                                       int32_t eventIdToMTE2)
 {
     WaitFlag<HardEvent::MTE2_V>(eventIdToMTE2);
@@ -348,7 +352,7 @@ __aicore__ inline void MaskedCausalConv1d<T>::Compute(uint32_t s0, uint32_t sCur
 
     if (isMaskNone_ == 0) {
         // ---- Mask application: 2-step Cast (uint8→half→T) + Broadcast + Mul ----
-        uint32_t sPad = AlignUp(sCur, ALIGN_BYTES);
+        uint32_t sPad = static_cast<uint32_t>(AlignUp(sCur, ALIGN_BYTES));
 
         // Alloc from double-buffered queues
         LocalTensor<T> maskRowBuf = maskRowQueue_.AllocTensor<T>();
@@ -387,11 +391,11 @@ __aicore__ inline void MaskedCausalConv1d<T>::Compute(uint32_t s0, uint32_t sCur
         // Step4: Per-batch Broadcast + Mul (maskCastBuf reused as Broadcast dst)
         for (uint32_t b = 0; b < bUbCur; ++b) {
             uint32_t srcShape[2] = {sPad, 1u};
-            uint32_t dstShape[2] = {sPad, ubFactorHCur};
+            uint32_t dstShape[2] = {sPad, static_cast<uint32_t>(ubFactorHCur)};
             Broadcast<T, 2, 1>(maskCastBuf, maskRowBuf[b * sPad], dstShape, srcShape);
 
-            uint32_t ioOff = b * (sCur + PREFIX_NUM) * ubFactorHCur;
-            Mul(ioBuf[ioOff], ioBuf[ioOff], maskCastBuf, sCur * ubFactorHCur);
+            uint64_t ioOff = b * (sCur + PREFIX_NUM) * ubFactorHCur;
+            Mul(ioBuf[ioOff], ioBuf[ioOff], maskCastBuf, static_cast<uint32_t>(sCur * ubFactorHCur));
             PipeBarrier<PIPE_V>();
         }
 
@@ -409,22 +413,22 @@ __aicore__ inline void MaskedCausalConv1d<T>::Compute(uint32_t s0, uint32_t sCur
 // Output y GM layout: [S][B][H] contiguous; S-stride = B*H, B-stride = H.
 // ============================================================================
 template <typename T>
-__aicore__ inline void MaskedCausalConv1d<T>::CopyOut(uint32_t s0, uint32_t sCur, uint32_t b0, uint32_t bUbCur,
-                                                      uint32_t h0, uint32_t ubFactorHCur)
+__aicore__ inline void MaskedCausalConv1d<T>::CopyOut(uint64_t s0, uint64_t sCur, uint64_t b0, uint64_t bUbCur,
+                                                      uint64_t h0, uint64_t ubFactorHCur)
 {
     LocalTensor<T> ioBuf = ioQueue_.DeQue<AscendC::TPosition::VECOUT, AscendC::TPosition::GM, T>();
 
     // dstJumpStride: bytes to skip in y GM between consecutive S rows
-    uint32_t dstSkipBytes = (xSStride_ - ubFactorHCur) * static_cast<uint32_t>(sizeof(T));
-    uint32_t bIoStride = (sCur + PREFIX_NUM) * ubFactorHCur;
+    uint64_t dstSkipBytes = (xSStride_ - ubFactorHCur) * static_cast<uint64_t>(sizeof(T));
+    uint64_t bIoStride = (sCur + PREFIX_NUM) * ubFactorHCur;
 
-    for (uint32_t b = 0; b < bUbCur; ++b) {
+    for (uint64_t b = 0; b < bUbCur; ++b) {
         // y[0..sCur-1] are at rows 0..sCur-1 of this batch's region
-        uint32_t ioOff = b * bIoStride;
+        uint64_t ioOff = b * bIoStride;
 
-        uint64_t dstOff = (uint64_t)s0 * xSStride_ + (uint64_t)(b0 + b) * H_ + h0;
+        uint64_t dstOff = s0 * xSStride_ + (b0 + b) * H_ + h0;
         DataCopyExtParams ycp{static_cast<uint16_t>(sCur), static_cast<uint16_t>(ubFactorHCur * sizeof(T)), 0,
-                              dstSkipBytes, 0};
+                              static_cast<int64_t>(dstSkipBytes), 0};
         DataCopyPad(yGM_[dstOff], ioBuf[ioOff], ycp);
     }
     ioQueue_.FreeTensor(ioBuf);
@@ -439,21 +443,22 @@ __aicore__ inline void MaskedCausalConv1d<T>::CopyOut(uint32_t s0, uint32_t sCur
 template <typename T>
 __aicore__ inline void MaskedCausalConv1d<T>::Process()
 {
-    uint32_t blockIdx = GetBlockIdx();
+    uint64_t blockIdx = GetBlockIdx();
     if (blockIdx >= realCoreNum_) {
         return;
     }
 
     // ---- H outer loop ----
-    uint32_t h0 = hStart_;
-    for (uint32_t hIter = 0; hIter < myLoopNumH_; ++hIter, h0 += ubFactorH_) {
-        uint32_t ubFactorHCur = (hIter < myLoopNumH_ - 1) ? ubFactorH_ : myUbTailFactorH_;
+    uint64_t h0 = hStart_;
+    for (uint64_t hIter = 0; hIter < myLoopNumH_; ++hIter, h0 += ubFactorH_) {
+        uint64_t ubFactorHCur = (hIter < myLoopNumH_ - 1) ? ubFactorH_ : myUbTailFactorH_;
         // Load weight once per H-tile: [3][ubFactorHCur] from weightGM_[h0]
         {
             LocalTensor<T> wBufTmp = weightQueue_.AllocTensor<T>();
             DataCopyPadExtParams<T> padParams{false, 0, 0, 0};
-            uint32_t wSkipBytes = (H_ - ubFactorHCur) * static_cast<uint32_t>(sizeof(T));
-            DataCopyExtParams wcp{3, static_cast<uint16_t>(ubFactorHCur * sizeof(T)), wSkipBytes, 0, 0};
+            uint64_t wSkipBytes = (H_ - ubFactorHCur) * static_cast<uint64_t>(sizeof(T));
+            DataCopyExtParams wcp{3, static_cast<uint16_t>(ubFactorHCur * sizeof(T)), static_cast<int64_t>(wSkipBytes),
+                                  0, 0};
             DataCopyPad(wBufTmp[0], weightGM_[h0], wcp, padParams);
             weightQueue_.EnQue(wBufTmp);
         }
@@ -461,14 +466,14 @@ __aicore__ inline void MaskedCausalConv1d<T>::Process()
         LocalTensor<T> wBuf = weightQueue_.DeQue<T>();
 
         // ---- B middle loop ----
-        for (uint32_t bIter = 0; bIter < myLoopNumB_; ++bIter) {
-            uint32_t bUbCur = (bIter < myLoopNumB_ - 1) ? ubFactorB_ : myUbTailFactorB_;
-            uint32_t b0 = bStart_ + bIter * ubFactorB_;
+        for (uint64_t bIter = 0; bIter < myLoopNumB_; ++bIter) {
+            uint64_t bUbCur = (bIter < myLoopNumB_ - 1) ? ubFactorB_ : myUbTailFactorB_;
+            uint64_t b0 = bStart_ + bIter * ubFactorB_;
 
             // ---- S inner loop ----
-            for (uint32_t sIter = 0; sIter < myLoopNumS_; ++sIter) {
-                uint32_t sCur = (sIter < myLoopNumS_ - 1) ? ubFactorS_ : myUbTailFactorS_;
-                uint32_t s0 = sStart_ + sIter * ubFactorS_;
+            for (uint64_t sIter = 0; sIter < myLoopNumS_; ++sIter) {
+                uint64_t sCur = (sIter < myLoopNumS_ - 1) ? ubFactorS_ : myUbTailFactorS_;
+                uint64_t s0 = sStart_ + sIter * ubFactorS_;
 
                 // CopyIn loads sCur+2 rows per batch (rows 0,1=prefix; rows 2..=x[s0..])
                 CopyIn(s0, sCur, b0, bUbCur, h0, ubFactorHCur);
