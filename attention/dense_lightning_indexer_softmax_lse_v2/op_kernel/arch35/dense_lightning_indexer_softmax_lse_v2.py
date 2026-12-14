@@ -882,6 +882,12 @@ def dense_lightning_indexer_softmax_lse_v2_inner(
                 # 两个子核使用同一份归并结果，每个 query 只需写出一次。
                 if sub_id == 0:
                     pl.store(lse_out, lse_vec_tile, [prev_q_offset, 0])
+            elif j > 0 and sub_id == 0:
+                # Each previous task is a used query, even when it has no visible keys.
+                lse_vec_tile = lse_vec.next()
+                write_neg_inf_vf(lse_vec_tile)
+                pl.set_validshape(lse_vec_tile, [1, 1])
+                pl.store(lse_out, lse_vec_tile, [prev_q_offset, 0])
 
             prev_s2_tiles = s2_tiles
             prev_is_s1_valid = is_s1_valid
