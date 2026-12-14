@@ -19,9 +19,18 @@ namespace NpuArch::Gemm::Tile {
 // registers and write it only after its length and optional second matrix are
 // known. The descriptor format and selected-token order remain unchanged.
 struct KvRecordsOnly {
+    struct FullBlockCopy {};
     __aicore__ inline void Record(uint64_t, uint32_t, uint64_t, uint32_t) {}
     template <uint32_t BlockRows>
     __aicore__ inline void Record(uint64_t, uint32_t, uint64_t, uint32_t)
+    {}
+    template <uint32_t BlockRows>
+    __aicore__ inline FullBlockCopy CalcFullBlockCopy() const
+    {
+        return {};
+    }
+    template <uint32_t BlockRows>
+    __aicore__ inline void RecordFullBlocks(uint64_t, uint32_t, uint64_t, uint32_t, const FullBlockCopy&)
     {}
     __aicore__ inline void BeginGroup(uint32_t, uint32_t) {}
     template <class Records>
@@ -122,6 +131,7 @@ __aicore__ inline uint32_t BuildFullPagedKvRecords(Indices indices, Pages pages,
     uint64_t pageBase = 0, offset = 0;
     uint32_t page = 0, rows = 0, previousPage = 0, previousEnd = 0;
     uint32_t count = 0;
+    const uint64_t blockSpan = static_cast<uint64_t>(blockRows) * tokenStride;
     for (uint32_t index = 0; index < blocks; ++index) {
         const uint64_t token = static_cast<uint64_t>(indices[index]) * blockRows;
         const uint64_t logicalPage = token / PageRows;
@@ -137,7 +147,7 @@ __aicore__ inline uint32_t BuildFullPagedKvRecords(Indices indices, Pages pages,
         } else {
             const bool reverse = next < offset;
             const uint64_t stride = reverse ? offset - next : next - offset;
-            if (rows == blockRows && stride <= 0xFFFFFFFFULL && stride % 16U == 0U) {
+            if (rows == blockRows && stride >= blockSpan && stride <= 0xFFFFFFFFULL && stride % 16U == 0U) {
                 const uint32_t word = 8U + count * 2U;
                 const uint64_t first = reverse ? next : offset;
                 records[word] = first;

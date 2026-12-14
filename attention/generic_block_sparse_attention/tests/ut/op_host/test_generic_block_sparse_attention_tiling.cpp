@@ -297,10 +297,26 @@ TEST_F(generic_block_sparse_attention_tiling_ut, mxfp4_paged_independent_strides
         EXPECT_EQ(compactInfo.tilingKey, compactKey);
         EXPECT_EQ(ReadTilingU64(compactInfo, pitchOffsets[0]), page);
         EXPECT_EQ(ReadTilingU64(compactInfo, pitchOffsets[1]), page);
-        EXPECT_EQ(ReadTilingU64(compactInfo, pitchOffsets[2]), 0U);
-        EXPECT_EQ(ReadTilingU64(compactInfo, pitchOffsets[3]), 0U);
+        EXPECT_EQ(ReadTilingU64(compactInfo, pitchOffsets[2]), scalePage);
+        EXPECT_EQ(ReadTilingU64(compactInfo, pitchOffsets[3]), scalePage);
         const uint32_t compactWords = ReadTilingU32(compactInfo, wordsOffset);
         ASSERT_GT(compactWords, 0U);
+        // Shared proportional padding and independent page strides both reuse the same PA tiling key.
+        {
+            auto sharedInputs = dense;
+            const std::array<int64_t, 4> shared{2 * page, 2 * page, 2 * scalePage, 2 * scalePage};
+            for (size_t i = 0; i < kMxfp4PageInputs.size(); ++i) {
+                SetPageStride(sharedInputs[kMxfp4PageInputs[i]], shared[i]);
+            }
+            TilingInfo sharedInfo;
+            ASSERT_TRUE(RunMxfp4PagedTiling(sharedInputs, bnbd, dim, sharedInfo));
+            EXPECT_EQ(sharedInfo.tilingKey, compactKey);
+            for (size_t i = 0; i < shared.size(); ++i) {
+                EXPECT_EQ(ReadTilingU64(sharedInfo, pitchOffsets[i]), shared[i])
+                    << "Tensor slot " << kMxfp4PageInputs[i];
+            }
+            EXPECT_EQ(ReadTilingU32(sharedInfo, wordsOffset), compactWords);
+        }
         for (const unsigned gaps : {1U, 2U, 4U, 8U, 15U}) {
             SCOPED_TRACE(gaps);
             auto inputs = dense;
@@ -314,11 +330,11 @@ TEST_F(generic_block_sparse_attention_tiling_ut, mxfp4_paged_independent_strides
             TilingInfo info;
             ASSERT_TRUE(RunMxfp4PagedTiling(inputs, bnbd, dim, info));
             ASSERT_GE(info.tilingDataSize, pitchOffsets.back() + sizeof(uint64_t));
-            EXPECT_EQ(info.tilingKey, compactKey + 1000000ULL);
+            EXPECT_EQ(info.tilingKey, compactKey);
             for (size_t i = 0; i < expected.size(); ++i) {
                 EXPECT_EQ(ReadTilingU64(info, pitchOffsets[i]), expected[i]) << "Tensor slot " << kMxfp4PageInputs[i];
             }
-            EXPECT_EQ(ReadTilingU32(info, wordsOffset), 2U * compactWords);
+            EXPECT_EQ(ReadTilingU32(info, wordsOffset), compactWords);
         }
     }
 }

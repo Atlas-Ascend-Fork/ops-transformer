@@ -209,15 +209,22 @@ __aicore__ inline void PreloadMxfp4DescriptorHeader(const AscendC::GlobalTensor<
     AscendC::DataCachePreload(descriptor[8], static_cast<int64_t>(0));
 }
 
-template <bool Paged = false, bool HeaderReady = false, uint32_t RecordWords = 2U>
+template <bool Paged = false, bool HeaderReady = false>
 __aicore__ inline void RefreshMxfp4Descriptor(const AscendC::GlobalTensor<uint64_t>& descriptor, uint32_t groupWords)
 {
     if constexpr (!HeaderReady) {
         PreloadMxfp4DescriptorHeader(descriptor);
     }
     const __gm__ uint64_t* records = descriptor.GetPhyAddr();
-    // Strided PA uses four words per K/V pair; compact formats use two.
-    const uint32_t end = min(groupWords, 8U + static_cast<uint32_t>(records[0]) * RecordWords);
+    const uint32_t count = static_cast<uint32_t>(records[0]);
+    // Compact records store 2 words [offset, meta]; strided PA records store 4 words.
+    uint32_t words = count << 1U;
+    if constexpr (Paged) {
+        if (static_cast<uint32_t>(records[1]) != 2U) {
+            words = count << 2U;
+        }
+    }
+    const uint32_t end = min(groupWords, 8U + words);
     for (uint32_t word = 16; word < end; word += 8) {
         AscendC::DataCacheCleanAndInvalid<uint64_t, AscendC::CacheLine::SINGLE_CACHE_LINE,
                                           AscendC::DcciDst::CACHELINE_OUT>(descriptor[word]);
@@ -274,7 +281,7 @@ struct CopyQueryScaleGmToL1Mxfp4 {
     }
 };
 
-template <bool Paged, bool SeparateKv = false>
+template <bool Paged>
 struct CopySparsePackedGmToL1Mxfp4 {
     uint32_t D, KV_ROWS, GroupRows;
     __aicore__ CopySparsePackedGmToL1Mxfp4(const GbsaKernelArch35::Mxfp4::L1TileHelper& l1Info,
@@ -309,6 +316,34 @@ struct CopySparsePackedGmToL1Mxfp4 {
     }
 
 private:
+    template <uint32_t RecordWords, bool Value, class L1Layout>
+    __aicore__ inline void CopyRecordsLoop(const AscendC::LocalTensor<uint8_t>& dstData,
+                                           const AscendC::GlobalTensor<uint8_t>& src, const __gm__ uint64_t* records,
+                                           uint32_t count, uint32_t dstRow, const L1Layout& l1Layout,
+                                           AscendC::Nd2NzParams& copyParams) const
+    {
+        // Shared records use [offset, meta]; independent PA pitches use [kOffset, kMeta, vOffset, vMeta]
+        // so offset and meta stay adjacent for pair loads (LDP.b64) with compile-time stride.
+        constexpr uint32_t operand = (RecordWords == 4U && Value) ? 2U : 0U;
+        const __gm__ uint64_t* record = records + 8U + operand;
+        for (uint32_t index = 0; index < count; ++index, record += RecordWords) {
+            const uint64_t offset = record[0];
+            const uint64_t meta = record[1];
+            const uint32_t rows = static_cast<uint32_t>(meta) >> 1;
+            const uint32_t matrices = 1 + static_cast<uint32_t>(meta & 1);
+            const uint32_t stride = static_cast<uint32_t>(meta >> 32);
+            // Paired records use one ND2NZ, preserving compact destination order.
+            copyParams.ndNum = matrices;
+            copyParams.nValue = rows;
+            copyParams.srcNdMatrixStride = stride;
+            copyParams.dstNzMatrixStride = rows * BYTE_PER_C0;
+            // The producer emits only positive-length records; an empty
+            // group has count == 0 and never enters this loop.
+            AscendC::DataCopy(dstData[l1Layout(tla::MakeCoord(dstRow, 0))], src[offset], copyParams);
+            dstRow += rows * matrices;
+        }
+    }
+
     template <bool Value, bool WithScale, bool HeaderReady = false>
     __aicore__ inline void Copy(const AscendC::LocalTensor<uint8_t>& dst, const AscendC::GlobalTensor<uint8_t>& src,
                                 const AscendC::GlobalTensor<uint64_t>& descriptors, uint32_t groupWords,
@@ -316,7 +351,6 @@ private:
                                 const AscendC::LocalTensor<uint8_t>& dstScale,
                                 const AscendC::GlobalTensor<uint8_t>& srcScale, uint32_t firstToken = 0U) const
     {
-        constexpr uint32_t recordWords = SeparateKv ? 4U : 2U;
         // Fix the logical position before the descriptor loop, as in the
         // non-quantized Block. DataCopy can then select L1 at compile time.
         const AscendC::LocalTensor<uint8_t> l1Base(AscendC::TPosition::A1, 0, Arch::AtlasA5::L1_SIZE);
@@ -334,7 +368,7 @@ private:
             if constexpr (!Value) {
                 // Start this group's DMA before refreshing the next group.
                 // PV reuses the immutable descriptor until it releases the slot.
-                RefreshMxfp4Descriptor<Paged, HeaderReady, recordWords>(descriptor, groupWords);
+                RefreshMxfp4Descriptor<Paged, HeaderReady>(descriptor, groupWords);
             }
             const __gm__ uint64_t* records = descriptor.GetPhyAddr();
             const uint32_t count = records[0];
@@ -345,22 +379,14 @@ private:
                     copyScale(dstScale, srcScale[records[8] / 16], 0, dstRow, GroupRows, D);
                 }
             }
-            const __gm__ uint64_t* record = records + 8U + (SeparateKv && Value ? 2U : 0U);
-            for (uint32_t index = 0; index < count; ++index, record += recordWords) {
-                const uint64_t offset = record[0];
-                const uint64_t meta = record[1];
-                const uint32_t rows = static_cast<uint32_t>(meta) >> 1;
-                const uint32_t matrices = 1 + static_cast<uint32_t>(meta & 1);
-                const uint32_t stride = static_cast<uint32_t>(meta >> 32);
-                // Paired records use one ND2NZ, preserving compact destination order.
-                copyParams.ndNum = matrices;
-                copyParams.nValue = rows;
-                copyParams.srcNdMatrixStride = stride;
-                copyParams.dstNzMatrixStride = rows * BYTE_PER_C0;
-                // The producer emits only positive-length records; an empty
-                // group has count == 0 and never enters this loop.
-                AscendC::DataCopy(dstData[l1Layout(tla::MakeCoord(dstRow, 0))], src[offset], copyParams);
-                dstRow += rows * matrices;
+            if constexpr (Paged) {
+                if (static_cast<uint32_t>(records[1]) == 2U) {
+                    CopyRecordsLoop<2U, Value>(dstData, src, records, count, dstRow, l1Layout, copyParams);
+                } else {
+                    CopyRecordsLoop<4U, Value>(dstData, src, records, count, dstRow, l1Layout, copyParams);
+                }
+            } else {
+                CopyRecordsLoop<2U, Value>(dstData, src, records, count, dstRow, l1Layout, copyParams);
             }
         }
     }

@@ -30,10 +30,8 @@ namespace GbsaKernelArch35 {
 
 template <class BlockMmadQK, class BlockMmadPV, class EpilogueOnlineSoftmax, class EpilogueComputePScale,
           class EpilogueRescaleO, class EpiloguePrepareOffsets, class EpiloguePrepareKvScale, Format QFormat,
-          Format KvFormat, bool IsCausal, bool HasResidualBlock>
+          Format KvFormat, bool IsCausal, bool HasResidualBlock, bool StridedPages = false>
 class GbsaMxfp4FullQuantKernelArch35 {
-    static constexpr bool StridedPages = GBSA_MXFP4_STRIDED_PA;
-
 public:
     using ArchTag = typename BlockMmadQK::ArchTag;
     using Resource = NpuArch::Arch::Resource<ArchTag>;
@@ -365,7 +363,8 @@ private:
         // QK and delayed PV retain the separately protected GM descriptor slots.
         offsetsLayout.kvOffsetUbBufNum = descriptor.LOCAL_DESC_SLOTS;
         EpiloguePrepareOffsets prepareOffsets(resource, offsetsLayout, KV, descriptor.ROWS, tiling.blockShapeY,
-                                              tiling.blockSize, tokenStrideBytes, tiling.kStride0 / 2U, HeadDim / 2U);
+                                              tiling.blockSize, tokenStrideBytes, tiling.kStride0 / 2U,
+                                              tiling.vStride0 / 2U, tiling.kScaleStride0, HeadDim / 2U);
         AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(EVENT_ID5);
         AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(EVENT_ID6);
         InitializeVectorMailboxes();
@@ -800,14 +799,8 @@ private:
             task.vScalePairs = tiling.blockSize / 64U;
             if (kvSeq.actualLen != 0U) {
                 const uint64_t page = blockTable.GetValue(static_cast<uint64_t>(task.batch) * tiling.maxBlocksPerBatch);
-                if constexpr (StridedPages) {
-                    task.vScaleOffset = page * tiling.vScaleStride0 +
-                                        task.kvHead * (KvFormat == Format::BNSD ? task.vScalePairs : 1U) * HeadDim * 2U;
-                } else {
-                    task.vScaleOffset = (page * task.vScalePairs * tiling.kvHeads +
-                                         task.kvHead * (KvFormat == Format::BNSD ? task.vScalePairs : 1U)) *
-                                        HeadDim * 2U;
-                }
+                task.vScaleOffset = page * tiling.vScaleStride0 +
+                                    task.kvHead * (KvFormat == Format::BNSD ? task.vScalePairs : 1U) * HeadDim * 2U;
             }
         } else {
             task.kvByteOffset = GetTensorOffset<KvFormat>(kvSeq, 0, task.kvHead, tiling.kvHeads, HeadDim) / 2;
@@ -887,25 +880,11 @@ private:
         prepareScale.BeginTile(keyScale[task.kvByteOffset / 16U], taskBegin + tileId, tiling.blockShapeY,
                                IsPaged ? tiling.blockSize : tiling.kvSeqCapacity,
                                GbsaLayoutHelper<KvFormat>::TokenStride(tiling.kvHeads, HeadDim / 2U));
-        if constexpr (StridedPages) {
-            auto keys = descriptors[static_cast<uint64_t>(slot) * tiling.kvOffsetTileWords];
-            auto indices = sparseIndices[task.sparseOffset].GetPhyAddr();
-            auto pages = IsPaged ?
-                             blockTable[static_cast<uint64_t>(task.batch) * tiling.maxBlocksPerBatch].GetPhyAddr() :
-                             nullptr;
-            typename EpiloguePrepareOffsets::template PagePitchWriter<EpiloguePrepareKvScale, KvFormat == Format::BSND>
-                writer{prepareScale, tiling.kStride0 / 2U, tiling.vStride0 / 2U, tiling.kScaleStride0 * 16U,
-                       GbsaLayoutHelper<KvFormat>::TokenStride(tiling.kvHeads, HeadDim / 2U)};
-            prepareOffsets.template operator()<true>(keys, indices, pages, tileId, tokens, task.explicitBlocks,
-                                                     task.residualBlock, writer);
-        } else {
-            prepareOffsets(descriptors[static_cast<uint64_t>(slot) * tiling.kvOffsetTileWords],
-                           sparseIndices[task.sparseOffset].GetPhyAddr(),
-                           IsPaged ?
-                               blockTable[static_cast<uint64_t>(task.batch) * tiling.maxBlocksPerBatch].GetPhyAddr() :
-                               nullptr,
-                           tileId, tokens, task.explicitBlocks, task.residualBlock, prepareScale);
-        }
+        prepareOffsets.template operator()<StridedPages>(
+            descriptors[static_cast<uint64_t>(slot) * tiling.kvOffsetTileWords],
+            sparseIndices[task.sparseOffset].GetPhyAddr(),
+            IsPaged ? blockTable[static_cast<uint64_t>(task.batch) * tiling.maxBlocksPerBatch].GetPhyAddr() : nullptr,
+            tileId, tokens, task.explicitBlocks, task.residualBlock, prepareScale);
         AscendC::CrossCoreSetFlag<4, PIPE_MTE3>(static_cast<uint32_t>(Mxfp4::Flag::DESCRIPTOR_BASE) + slot);
     }
 

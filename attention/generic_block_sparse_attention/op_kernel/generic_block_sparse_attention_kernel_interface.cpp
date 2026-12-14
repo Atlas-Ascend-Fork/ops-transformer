@@ -13,12 +13,6 @@
  * \brief Generic Sparse Attention Kernel Interface
  */
 // The including entry file has already included the tiling-key definitions.
-// Keep strided PA implementations and the entry point in a separate section
-// so the linked image keeps compact Cube and Vector code together.
-// Keep this active through the compiler-generated Cube and Vector entry points.
-#if defined(TILING_KEY_VAR) && GBSA_IS_MXFP4_KEY && GBSA_MXFP4_STRIDED_PA
-#pragma clang section text = ".gbsa_mxfp4_pa_strided"
-#endif
 
 #include "kernel_operator.h"
 #include "generic_block_sparse_attention_tilingkey.h"
@@ -227,17 +221,15 @@ using namespace GbsaKernelArch35;
 #if defined(ORIG_DTYPE_QUERY) && defined(ORIG_DTYPE_KEY) && (ORIG_DTYPE_QUERY == DT_FLOAT4_E2M1) && \
     (ORIG_DTYPE_KEY == DT_FLOAT4_E2M1)
 template <uint32_t D, class OutputT, Format QFormat, Format KvFormat, bool IsPaged, bool IsCausal, bool HasResidual,
-          uint32_t FixedQueryTile = 0U>
+          bool StridedPages = false>
 __aicore__ __attribute__((noinline)) static void GbsaInferMxfp4Head(const GbsaKernelArch35::Mxfp4::KernelParams& params)
 {
     GET_TILING_DATA_WITH_STRUCT(GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData, data, params.tiling);
-    const uint32_t Q = FixedQueryTile != 0U ? FixedQueryTile : data.baseTileInfo.qBaseTile;
+    constexpr uint32_t Q = 16U;
     const uint32_t KV = data.baseTileInfo.kvBaseTile;
-    static_assert(D == 0U || D == 64U || D == 128U || D == 192U || D == 256U, "Unsupported MXFP4 head size");
-    // Validate the host-selected tile pair before constructing any device layout.
-    const bool validTile =
-        ((Q == 16U || Q == 32U) && KV == 512U) || (Q == 64U && KV == 256U) || (Q == 128U && KV == 128U);
-    if (data.groupSize == 0U || data.groupSize > 128U || !validTile) {
+    static_assert(D == 192U || D == 256U, "Unsupported MXFP4 head size");
+    // Host validation guarantees groupSize in [1, 16], Q=16, KV=512.
+    if (data.groupSize == 0U || data.groupSize > 16U || KV != 512U) {
         return;
     }
     using ArchTag = Arch::AtlasA5;
@@ -258,8 +250,8 @@ __aicore__ __attribute__((noinline)) static void GbsaInferMxfp4Head(const GbsaKe
     using L0TileShapePV = tla::Shape<uint32_t, uint32_t, uint32_t>;
     using DispatchPolicyQK = Gemm::MmadAtlasA5GbsaQKMxfp4<IsPaged>;
     using DispatchPolicyPV = Gemm::MmadAtlasA5GbsaPVMxfp4<IsPaged>;
-    using TileCopyQK = Gemm::Tile::PackedTileCopyMxfp4<IsPaged, false, GBSA_MXFP4_STRIDED_PA>;
-    using TileCopyPV = Gemm::Tile::PackedTileCopyMxfp4<IsPaged, true, GBSA_MXFP4_STRIDED_PA>;
+    using TileCopyQK = Gemm::Tile::PackedTileCopyMxfp4<IsPaged, false>;
+    using TileCopyPV = Gemm::Tile::PackedTileCopyMxfp4<IsPaged, true>;
     using TileMmadQK = Gemm::Tile::TileMmadTla<ArchTag, ElementQ, typename TileCopyQK::LayoutTagL1A>;
     using TileMmadPV = Gemm::Tile::TileMmadTla<ArchTag, ElementP, LayoutP>;
     using BlockMmadQK = Gemm::Block::BlockMmadTla<DispatchPolicyQK, L1TileShapeQK, L0TileShapeQK, ElementQ, ElementK,
@@ -276,48 +268,40 @@ __aicore__ __attribute__((noinline)) static void GbsaInferMxfp4Head(const GbsaKe
     using EpiloguePrepareKvScale = Epilogue::Block::BlockEpilogue<DispatchPolicyPrepareKvScale>;
     using DispatchPolicyPrepareOffsets = Epilogue::EpilogueAtlasA5PrepareKvOffsetsMxfp4<IsPaged, HasResidual>;
     using EpiloguePrepareOffsets = Epilogue::Block::BlockEpilogue<DispatchPolicyPrepareOffsets>;
-    using Kernel = GbsaMxfp4FullQuantKernelArch35<BlockMmadQK, BlockMmadPV, EpilogueOnlineSoftmax,
-                                                  EpilogueComputePScale, EpilogueRescaleO, EpiloguePrepareOffsets,
-                                                  EpiloguePrepareKvScale, QFormat, KvFormat, IsCausal, HasResidual>;
-    Kernel kernel(D == 0U ? data.embeddingSize : D, Q, KV);
-    // Keep the straight-through body only for the minimum query-tile family.
-    kernel(params, FixedQueryTile == 16U);
+    using Kernel =
+        GbsaMxfp4FullQuantKernelArch35<BlockMmadQK, BlockMmadPV, EpilogueOnlineSoftmax, EpilogueComputePScale,
+                                       EpilogueRescaleO, EpiloguePrepareOffsets, EpiloguePrepareKvScale, QFormat,
+                                       KvFormat, IsCausal, HasResidual, StridedPages>;
+    Kernel kernel(D, Q, KV);
+    kernel(params, true);
 }
 
 template <uint32_t D, class OutputT, Format QFormat, Format KvFormat, bool IsPaged, bool IsCausal, bool HasResidual>
-__aicore__ inline void GbsaInferMxfp4Dimension(
-    const Mxfp4::KernelParams& params, const GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData& data)
+__aicore__ inline void GbsaDispatchMxfp4Head(const Mxfp4::KernelParams& params,
+                                             const GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData& data)
 {
-    if (data.groupSize <= 16U) {
-        // Every minimum query tile keeps its address arithmetic constant.
-        GbsaInferMxfp4Head<D, OutputT, QFormat, KvFormat, IsPaged, IsCausal, HasResidual, 16U>(params);
-    } else {
-        GbsaInferMxfp4Head<D, OutputT, QFormat, KvFormat, IsPaged, IsCausal, HasResidual>(params);
+#ifdef __DAV_VEC__
+    if constexpr (IsPaged) {
+        // Dispatch once per launch on AIV so compact/shared PA and independent-stride PA keep separate
+        // noinline bodies (full SROA, constant propagation, and I-cache locality) under one PA tiling key.
+        if (data.kStride0 != data.vStride0 || data.kStride0 / 32U != data.kScaleStride0) {
+            GbsaInferMxfp4Head<D, OutputT, QFormat, KvFormat, IsPaged, IsCausal, HasResidual, true>(params);
+            return;
+        }
     }
+#endif
+    GbsaInferMxfp4Head<D, OutputT, QFormat, KvFormat, IsPaged, IsCausal, HasResidual, false>(params);
 }
 
 template <class OutputT, Format QFormat, Format KvFormat, bool IsPaged, bool IsCausal, bool HasResidual>
 __aicore__ inline void GbsaInferInterfaceMxfp4(const Mxfp4::KernelParams& params)
 {
-#if GBSA_MXFP4_STRIDED_PA
     GET_TILING_DATA_WITH_STRUCT(GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData, data, params.tiling);
     if (data.embeddingSize == 192U) {
-        GbsaInferMxfp4Head<192U, OutputT, QFormat, KvFormat, IsPaged, IsCausal, HasResidual, 16U>(params);
+        GbsaDispatchMxfp4Head<192U, OutputT, QFormat, KvFormat, IsPaged, IsCausal, HasResidual>(params, data);
     } else {
-        GbsaInferMxfp4Head<256U, OutputT, QFormat, KvFormat, IsPaged, IsCausal, HasResidual, 16U>(params);
+        GbsaDispatchMxfp4Head<256U, OutputT, QFormat, KvFormat, IsPaged, IsCausal, HasResidual>(params, data);
     }
-#else
-    GET_TILING_DATA_WITH_STRUCT(GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData, data, params.tiling);
-    if (data.embeddingSize == 64U) {
-        GbsaInferMxfp4Dimension<64, OutputT, QFormat, KvFormat, IsPaged, IsCausal, HasResidual>(params, data);
-    } else if (data.embeddingSize == 128U) {
-        GbsaInferMxfp4Dimension<128, OutputT, QFormat, KvFormat, IsPaged, IsCausal, HasResidual>(params, data);
-    } else if (data.embeddingSize == 192U) {
-        GbsaInferMxfp4Dimension<192, OutputT, QFormat, KvFormat, IsPaged, IsCausal, HasResidual>(params, data);
-    } else if (data.embeddingSize == 256U) {
-        GbsaInferMxfp4Dimension<256, OutputT, QFormat, KvFormat, IsPaged, IsCausal, HasResidual>(params, data);
-    }
-#endif
 }
 
 #endif // MXFP4-only entry helpers

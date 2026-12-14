@@ -140,7 +140,7 @@ public:
         AscendC::DataCopyExtParams params;
         params.blockCount = rows / BlockRows * matrices;
         params.blockLen = copy.span;
-        params.srcStride = matrices == 1U ? copy.sourceGap : stride / 16U - copy.span;
+        params.srcStride = matrices == 1U ? copy.sourceGap : static_cast<uint32_t>(stride / 16U - copy.span);
         params.dstStride = 0;
         const uint64_t first = offset / 16U;
         if (matrices == 2U && tokenStrideBytes == D / 2U && copy.span < copy.ubPitch && stride / 16U == copy.ubPitch &&

@@ -42,13 +42,16 @@ public:
 
     __aicore__ inline BlockEpilogue(Arch::Resource<ArchTag>& resource, UBufTileHelper& uBufTileHelper,
                                     uint32_t tileSize, uint32_t l1TileN, uint32_t blockY, uint32_t pageSize,
-                                    uint64_t tokenStride, uint64_t kPageStride, uint32_t runtimeTokenBytes)
+                                    uint64_t tokenStride, uint64_t kPageStride, uint64_t vPageStride,
+                                    uint64_t kScalePageStride, uint32_t runtimeTokenBytes)
         : tileSize_(tileSize),
           l1TileN_(l1TileN),
           blockY_(blockY),
           pageSize_(pageSize),
           tokenStride_(tokenStride),
           kPageStride_(kPageStride),
+          vPageStride_(vPageStride),
+          kScalePageStride_(kScalePageStride),
           tokenBytes_(runtimeTokenBytes)
     {
         // The mask reservation is unused by the current sparse softmax path.
@@ -69,11 +72,36 @@ public:
         (*this)(info, sparseIdx, blockTable, tileIdx, tileTokens, explicitCount, residualId, consumer);
     }
 
-    // Resolve each selected span directly against the independent PA page pitches.
-    // K/V records share the destination order, while each has its own DMA stride.
-    template <class Scale, bool PrecomputeKScale>
+    template <bool SeparatePages = false, class Consumer>
+    __aicore__ inline void operator()(AscendC::GlobalTensor<uint64_t> info,
+                                      const __gm__ int32_t* __restrict__ sparseIdx,
+                                      const __gm__ int32_t* __restrict__ blockTable, uint32_t tileIdx,
+                                      uint32_t tileTokens, uint32_t explicitCount, uint32_t residualId,
+                                      Consumer& consumer)
+    {
+        if constexpr (PAGED_CACHE_FLAG && SeparatePages) {
+            BuildStridedPaged(info, sparseIdx, blockTable, tileIdx, tileTokens, explicitCount, residualId, consumer);
+        } else {
+            BuildCompact(info, sparseIdx, blockTable, tileIdx, tileTokens, explicitCount, residualId, consumer);
+        }
+    }
+
+    // The most recently produced local group stays valid until this producer
+    // reuses its slot. Consumers may read it while MTE3 publishes the same data.
+    __aicore__ inline AscendC::LocalTensor<uint64_t> GetLocalRecords(uint32_t previous = 0) const
+    {
+        return recordsBuf_[(recordsBufIdx_ ^ recordsBufMask_) ^ (previous & recordsBufMask_)];
+    }
+
+private:
+    static constexpr uint32_t COMPACT_RECORD_WORDS = 2U;
+    static constexpr uint32_t STRIDED_RECORD_WORDS = 4U;
+
+    // Resolve each selected span against independent PA page pitches.
+    // Records use [K offset, K meta, V offset, V meta] so offset and meta stay
+    // adjacent for AIC pair loads (LDP.b64), while K-scale retains paired DMA.
+    template <class Scale>
     struct PagePitchWriter {
-        static constexpr bool PRECOMPUTE_KSCALE = PrecomputeKScale;
         struct Address {
             uint64_t key, value, scale;
         };
@@ -116,17 +144,15 @@ public:
         {
             if constexpr (BlockRows == 0U) {
                 scale.Record(offset, rows, stride, matrices);
-            } else if constexpr (PrecomputeKScale) {
-                scale.template RecordFullBlocks<BlockRows>(offset, rows, stride, matrices, fullBlockCopy);
             } else {
-                scale.template Record<BlockRows>(offset, rows, stride, matrices);
+                scale.template RecordFullBlocks<BlockRows>(offset, rows, stride, matrices, fullBlockCopy);
             }
         }
 
         __aicore__ inline void Write(const Address& source, uint32_t rows, uint64_t keyStride, uint64_t valueStride,
                                      uint32_t matrices)
         {
-            const uint32_t word = 8U + 4U * count++;
+            const uint32_t word = 8U + STRIDED_RECORD_WORDS * count++;
             const uint64_t meta = (static_cast<uint64_t>(rows) << 1U) | (matrices - 1U);
             keyRecords[word] = source.key;
             keyRecords[word + 1U] = (keyStride << 32U) | meta;
@@ -150,51 +176,27 @@ public:
                 previousEnd = inner + rows;
                 return;
             }
-            const uint64_t offset = inner * tokenStride;
+            const uint64_t offset = static_cast<uint64_t>(inner) * tokenStride;
             const Address next{pageBase.key + offset, pageBase.value + offset, pageBase.scale + offset};
             if (pendingRows == blockY && rows == blockY) {
-                if constexpr (PrecomputeKScale) {
-                    const bool reverse = next.key < pending.key;
-                    const Address& first = reverse ? next : pending;
-                    const Address& second = reverse ? pending : next;
+                const bool reverse = next.key < pending.key;
+                const Address& first = reverse ? next : pending;
+                const Address& second = reverse ? pending : next;
+                const uint64_t span = static_cast<uint64_t>(rows) * tokenStride;
+                if (second.value >= first.value && second.scale >= first.scale) {
                     const uint64_t keyStride = second.key - first.key;
                     const uint64_t valueStride = second.value - first.value;
-                    const uint64_t scaleStride = second.scale - first.scale;
-                    const uint64_t span = rows * tokenStride;
                     if (keyStride >= span && keyStride <= 0xFFFFFFFFULL && valueStride >= span &&
                         valueStride <= 0xFFFFFFFFULL &&
                         ((keyStride | valueStride) % DispatchPolicy::COPY_ALIGNMENT) == 0U) {
                         Write(first, rows, keyStride, valueStride, 2U);
-                        // Scale has an independent pitch. Fall back to two copies
-                        // when its source gap cannot use the two-span DMA format.
-                        if (scaleStride >= span && scaleStride <= 0xFFFFFFFFULL && scaleStride % 16U == 0U) {
+                        const uint64_t scaleStride = second.scale - first.scale;
+                        // Scale has an independent pitch; fall back to two copies if its gap exceeds DMA range.
+                        if (scaleStride >= span && (scaleStride / 16U) <= 0xFFFFFFFFULL) {
                             RecordScale<BlockRows>(first.scale, rows, scaleStride, 2U);
                         } else {
                             RecordScale<BlockRows>(first.scale, rows, 0U, 1U);
                             RecordScale<BlockRows>(second.scale, rows, 0U, 1U);
-                        }
-                        pendingRows = 0;
-                        return;
-                    }
-                } else {
-                    const bool reverse = next.key < pending.key;
-                    const uint64_t keyStride = reverse ? pending.key - next.key : next.key - pending.key;
-                    const uint64_t valueStride = reverse ? pending.value - next.value : next.value - pending.value;
-                    const uint64_t span = rows * tokenStride;
-                    // Validated page pitches are 16-byte aligned and cover a full page.
-                    // Two spans in different pages cannot overlap. In one page
-                    // the K, V and packed-scale offsets have the same difference.
-                    if (keyStride >= span && keyStride <= 0xFFFFFFFFULL && valueStride <= 0xFFFFFFFFULL) {
-                        const Address first{reverse ? next.key : pending.key, reverse ? next.value : pending.value,
-                                            reverse ? next.scale : pending.scale};
-                        Write(first, rows, keyStride, valueStride, 2U);
-                        const uint64_t secondScale = reverse ? pending.scale : next.scale;
-                        const uint64_t scaleStride = secondScale - first.scale;
-                        if (scaleStride <= 0xFFFFFFFFULL) {
-                            RecordScale<BlockRows>(first.scale, rows, scaleStride, 2U);
-                        } else {
-                            RecordScale<BlockRows>(first.scale, rows, 0U, 1U);
-                            RecordScale<BlockRows>(secondScale, rows, 0U, 1U);
                         }
                         pendingRows = 0;
                         return;
@@ -220,10 +222,33 @@ public:
         }
     };
 
+    __aicore__ inline void PublishGroup(AscendC::GlobalTensor<uint64_t>& groupInfo,
+                                        AscendC::LocalTensor<uint64_t>& recordsTensor, __ubuf__ uint64_t* records,
+                                        uint32_t count, uint32_t recordWords, uint32_t tileIdx, uint32_t groupIdx,
+                                        event_t eventId)
+    {
+        records[0] = count;
+        if constexpr (PAGED_CACHE_FLAG) {
+            records[1] = recordWords;
+        }
+        const uint32_t copyWords = (8U + count * recordWords + 3U) / 4U * 4U;
+        if constexpr (PAGED_CACHE_FLAG) {
+            if (tileSize_ <= 2U * l1TileN_ || (tileIdx == 0U && groupIdx < 2U)) {
+                AscendC::DataSyncBarrier<AscendC::MemDsbT::DDR>();
+            }
+        }
+        AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(eventId);
+        AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(eventId);
+        AscendC::DataCopy(groupInfo, recordsTensor, copyWords);
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(eventId);
+        recordsBufIdx_ ^= recordsBufMask_;
+    }
+
     template <uint32_t BlockRows, class Writer>
     __aicore__ inline void BuildFullStridedPagedGroup(const __gm__ int32_t* indices, const __gm__ int32_t* pages,
                                                       uint32_t blocks, Writer& writer)
     {
+        writer.fullBlockCopy = writer.scale.template CalcFullBlockCopy<BlockRows>();
         constexpr uint32_t blocksPerPage = 128U / BlockRows;
         if (blocks == blocksPerPage) {
             const uint32_t first = static_cast<uint32_t>(indices[0]);
@@ -238,25 +263,18 @@ public:
                 }
                 if (contiguous) {
                     writer.ResolvePage(first / blocksPerPage, pages);
-                    if constexpr (Writer::PRECOMPUTE_KSCALE) {
-                        writer.Write(writer.pageBase, 128U, 0U, 0U, 1U);
-                        writer.scale.template Record<BlockRows>(writer.pageBase.scale, 128U, 0U, 1U);
-                        writer.scale.EndGroup(writer.keyRecords, writer.count, true);
-                    } else {
-                        writer.template Append<BlockRows>(0U, 128U, BlockRows);
-                        writer.template Finish<BlockRows>();
-                    }
+                    writer.Write(writer.pageBase, 128U, 0U, 0U, 1U);
+                    writer.scale.template RecordFullBlocks<BlockRows>(writer.pageBase.scale, 128U, 0U, 1U,
+                                                                      writer.fullBlockCopy);
+                    writer.scale.EndGroup(writer.keyRecords, writer.count, true);
                     return;
                 }
             }
         }
-        if constexpr (Writer::PRECOMPUTE_KSCALE) {
-            writer.fullBlockCopy = writer.scale.template CalcFullBlockCopy<BlockRows>();
-        }
         for (uint32_t i = 0; i < blocks; ++i) {
             const uint64_t token = static_cast<uint64_t>(indices[i]) * BlockRows;
             writer.ResolvePage(token / 128U, pages);
-            writer.template Append<BlockRows>(token % 128U, BlockRows, BlockRows);
+            writer.template Append<BlockRows>(static_cast<uint32_t>(token % 128U), BlockRows, BlockRows);
         }
         writer.template Finish<BlockRows>();
     }
@@ -289,13 +307,13 @@ public:
             const uint32_t rows = min(blockY_ - inner, tokens - dealt);
             uint32_t blockId;
             if constexpr (RESIDUAL_BLOCK_FLAG) {
-                blockId = index == explicitCount ? residualId : indices[index];
+                blockId = index == explicitCount ? residualId : static_cast<uint32_t>(indices[index]);
             } else {
-                blockId = indices[index];
+                blockId = static_cast<uint32_t>(indices[index]);
             }
             const uint64_t source = static_cast<uint64_t>(blockId) * blockY_ + inner;
             uint64_t page = source / pageSize_;
-            uint32_t pageInner = source % pageSize_;
+            uint32_t pageInner = static_cast<uint32_t>(source % pageSize_);
             for (uint32_t remaining = rows; remaining != 0U; ++page, pageInner = 0U) {
                 const uint32_t span = min(remaining, pageSize_ - pageInner);
                 writer.ResolvePage(page, pages);
@@ -309,77 +327,93 @@ public:
         return writer.count;
     }
 
-    template <bool SeparatePages = false, class Consumer>
-    __aicore__ inline void operator()(AscendC::GlobalTensor<uint64_t> info,
-                                      const __gm__ int32_t* __restrict__ sparseIdx,
-                                      const __gm__ int32_t* __restrict__ blockTable, uint32_t tileIdx,
-                                      uint32_t tileTokens, uint32_t explicitCount, uint32_t residualId,
-                                      Consumer& consumer)
+    template <class Consumer>
+    __aicore__ inline void BuildStridedPaged(AscendC::GlobalTensor<uint64_t> info,
+                                             const __gm__ int32_t* __restrict__ sparseIdx,
+                                             const __gm__ int32_t* __restrict__ blockTable, uint32_t tileIdx,
+                                             uint32_t tileTokens, uint32_t explicitCount, uint32_t residualId,
+                                             Consumer& consumer)
     {
-        // Meta packs (sourceStride << 32) | (length << 1) | (ndNum - 1).
-        // Compact records share [offset, meta]. Strided PA records use
-        // [K offset, K meta, V offset, V meta] under the same group header.
-        constexpr uint32_t recordWords = SeparatePages ? 4U : 2U;
+        PagePitchWriter<Consumer> writer{consumer, kPageStride_, vPageStride_, kScalePageStride_ * 16U, tokenStride_};
+        const uint32_t groupNum = (tileTokens + l1TileN_ - 1U) / l1TileN_;
+        for (uint32_t groupIdx = AscendC::GetSubBlockIdx(); groupIdx < groupNum; groupIdx += 2U) {
+            const auto eventId = static_cast<event_t>(EVENT_ID5 + recordsBufIdx_);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(eventId);
+            auto recordsTensor = recordsBuf_[recordsBufIdx_];
+            auto records = reinterpret_cast<__ubuf__ uint64_t*>(recordsTensor.GetPhyAddr());
+            auto groupInfo = info[groupIdx * groupWords_];
+            const uint32_t groupBegin = groupIdx * l1TileN_;
+            const uint32_t groupTokens = min(l1TileN_, tileTokens - groupBegin);
+            const uint32_t compactBegin = tileIdx * tileSize_ + groupBegin;
+            writer.BeginGroup(groupIdx, groupTokens, records);
+            const uint32_t count = BuildStridedPagedGroup(sparseIdx, blockTable, compactBegin, groupTokens,
+                                                          explicitCount, residualId, writer);
+            PublishGroup(groupInfo, recordsTensor, records, count, STRIDED_RECORD_WORDS, tileIdx, groupIdx, eventId);
+        }
+    }
+
+    template <class Consumer>
+    __aicore__ inline void BuildCompact(AscendC::GlobalTensor<uint64_t> info,
+                                        const __gm__ int32_t* __restrict__ sparseIdx,
+                                        const __gm__ int32_t* __restrict__ blockTable, uint32_t tileIdx,
+                                        uint32_t tileTokens, uint32_t explicitCount, uint32_t residualId,
+                                        Consumer& consumer)
+    {
         const uint32_t groupNum = (tileTokens + l1TileN_ - 1U) / l1TileN_;
         for (uint32_t groupIdx = AscendC::GetSubBlockIdx(); groupIdx < groupNum; groupIdx += 2U) {
             // Alternate across actual groups, including groups in successive tiles/tasks.
             // Only wait when reusing this half; the other half may still be copying.
             const auto eventId = static_cast<event_t>(EVENT_ID5 + recordsBufIdx_);
             AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(eventId);
-            auto records_ = recordsBuf_[recordsBufIdx_];
+            auto recordsTensor = recordsBuf_[recordsBufIdx_];
             // This UB region is private to V0. Events 5/6 protect each half
             // explicitly; direct stores avoid a conservative tensor-wide
             // auto-sync dependency on the other half's outstanding MTE3 copy.
-            auto records = reinterpret_cast<__ubuf__ uint64_t*>(records_.GetPhyAddr());
+            auto records = reinterpret_cast<__ubuf__ uint64_t*>(recordsTensor.GetPhyAddr());
             auto groupInfo = info[groupIdx * groupWords_];
             const uint32_t groupBegin = groupIdx * l1TileN_;
             const uint32_t groupTokens = min(l1TileN_, tileTokens - groupBegin);
             const uint32_t compactBegin = tileIdx * tileSize_ + groupBegin;
-            uint32_t count;
-            if constexpr (SeparatePages) {
-                consumer.BeginGroup(groupIdx, groupTokens, records);
-                count = BuildStridedPagedGroup(sparseIdx, blockTable, compactBegin, groupTokens, explicitCount,
-                                               residualId, consumer);
-            } else {
-                consumer.BeginGroup(groupIdx, groupTokens);
-                bool fullRecords = false;
-                uint32_t inner = compactBegin % blockY_;
-                count = 0;
-                uint32_t dealtLenAccum = 0;
-                uint32_t previousLen = 0;
-                uint32_t previousPage = 0;
-                uint32_t previousPageEnd = 0;
-                uint64_t previousOffset = 0;
-                if constexpr (!PAGED_CACHE_FLAG) {
-                    const uint32_t firstBlock = compactBegin / blockY_;
-                    const uint32_t blocks = groupTokens / blockY_;
-                    if (tokenStride_ == tokenBytes_ && inner == 0 && blocks * blockY_ == groupTokens &&
-                        firstBlock + blocks <= explicitCount) {
-                        if (blockY_ == 4U) {
-                            count = Gemm::Tile::BuildFullKvRecordsRuntime<4U>(
-                                sparseIdx + firstBlock, records, groupTokens / 4U, 4U, consumer, tokenBytes_);
-                        } else if (blockY_ == 8U) {
-                            count = Gemm::Tile::BuildFullKvRecordsRuntime<8U>(
-                                sparseIdx + firstBlock, records, groupTokens / 8U, 8U, consumer, tokenBytes_);
-                        } else if (blockY_ == 16U) {
-                            count = Gemm::Tile::BuildFullKvRecordsRuntime<16U>(
-                                sparseIdx + firstBlock, records, groupTokens / 16U, 16U, consumer, tokenBytes_);
-                        } else {
-                            count = Gemm::Tile::BuildFullKvRecordsRuntime<>(sparseIdx + firstBlock, records, blocks,
-                                                                            blockY_, consumer, tokenBytes_);
-                        }
-                        fullRecords = true;
-                        dealtLenAccum = groupTokens;
-                    } else if (tokenStride_ != tokenBytes_ && inner == 0U && blocks != 0U &&
-                               blocks * blockY_ == groupTokens && firstBlock + blocks <= explicitCount &&
-                               (blockY_ == 4U || blockY_ == 8U)) {
+            consumer.BeginGroup(groupIdx, groupTokens);
+            bool fullRecords = false;
+            uint32_t inner = compactBegin % blockY_;
+            uint32_t count = 0;
+            uint32_t dealtLenAccum = 0;
+            uint32_t previousLen = 0;
+            uint32_t previousPage = 0;
+            uint32_t previousPageEnd = 0;
+            uint64_t previousOffset = 0;
+            if constexpr (!PAGED_CACHE_FLAG) {
+                const uint32_t firstBlock = compactBegin / blockY_;
+                const uint32_t blocks = groupTokens / blockY_;
+                if (tokenStride_ == tokenBytes_ && inner == 0U && blocks * blockY_ == groupTokens &&
+                    firstBlock + blocks <= explicitCount) {
+                    if (blockY_ == 4U) {
+                        count = Gemm::Tile::BuildFullKvRecordsRuntime<4U>(sparseIdx + firstBlock, records,
+                                                                          groupTokens / 4U, 4U, consumer, tokenBytes_);
+                    } else if (blockY_ == 8U) {
+                        count = Gemm::Tile::BuildFullKvRecordsRuntime<8U>(sparseIdx + firstBlock, records,
+                                                                          groupTokens / 8U, 8U, consumer, tokenBytes_);
+                    } else if (blockY_ == 16U) {
+                        count = Gemm::Tile::BuildFullKvRecordsRuntime<16U>(
+                            sparseIdx + firstBlock, records, groupTokens / 16U, 16U, consumer, tokenBytes_);
+                    } else {
                         count = Gemm::Tile::BuildFullKvRecordsRuntime<>(sparseIdx + firstBlock, records, blocks,
-                                                                        blockY_, consumer, tokenStride_);
-                        dealtLenAccum = groupTokens;
-                        fullRecords = true;
+                                                                        blockY_, consumer, tokenBytes_);
                     }
+                    fullRecords = true;
+                    dealtLenAccum = groupTokens;
+                } else if (tokenStride_ != tokenBytes_ && inner == 0U && blocks != 0U &&
+                           blocks * blockY_ == groupTokens && firstBlock + blocks <= explicitCount &&
+                           (blockY_ == 4U || blockY_ == 8U)) {
+                    count = Gemm::Tile::BuildFullKvRecordsRuntime<>(sparseIdx + firstBlock, records, blocks, blockY_,
+                                                                    consumer, tokenStride_);
+                    dealtLenAccum = groupTokens;
+                    fullRecords = true;
                 }
-                if (PAGED_CACHE_FLAG && (tokenBytes_ == 96U || tokenBytes_ == 128U)) {
+            }
+            if constexpr (PAGED_CACHE_FLAG) {
+                if (tokenBytes_ == 96U || tokenBytes_ == 128U) {
                     const uint32_t firstBlock = compactBegin / blockY_;
                     const uint32_t blocks = groupTokens / blockY_;
                     if (pageSize_ == 128U && (blockY_ == 2U || blockY_ == 4U || blockY_ == 8U || blockY_ == 16U) &&
@@ -405,116 +439,98 @@ public:
                         dealtLenAccum = groupTokens;
                     }
                 }
-                for (uint32_t blockIdx = compactBegin / blockY_; dealtLenAccum < groupTokens; ++blockIdx) {
-                    const uint32_t rows = min(blockY_ - inner, groupTokens - dealtLenAccum);
-                    // These read-only inputs never alias the descriptor workspace.
-                    int32_t blockId;
-                    if constexpr (RESIDUAL_BLOCK_FLAG) {
-                        blockId = blockIdx == explicitCount ? static_cast<int32_t>(residualId) : sparseIdx[blockIdx];
-                    } else {
-                        blockId = sparseIdx[blockIdx];
+            }
+            for (uint32_t blockIdx = compactBegin / blockY_; dealtLenAccum < groupTokens; ++blockIdx) {
+                const uint32_t rows = min(blockY_ - inner, groupTokens - dealtLenAccum);
+                // These read-only inputs never alias the descriptor workspace.
+                int32_t blockId;
+                if constexpr (RESIDUAL_BLOCK_FLAG) {
+                    blockId = blockIdx == explicitCount ? static_cast<int32_t>(residualId) : sparseIdx[blockIdx];
+                } else {
+                    blockId = sparseIdx[blockIdx];
+                }
+                const uint64_t sourceToken = static_cast<uint64_t>(blockId) * blockY_ + inner;
+                // A page split produces ordinary entries; Cube never parses pages.
+                for (uint32_t copied = 0; copied < rows;) {
+                    uint32_t len = rows - copied;
+                    uint64_t token = sourceToken + copied;
+                    uint64_t kOffset = 0;
+                    uint32_t pageInner = 0;
+                    uint32_t page = 0;
+                    if constexpr (PAGED_CACHE_FLAG) {
+                        pageInner = token % pageSize_;
+                        page = blockTable[token / pageSize_];
+                        len = min(len, pageSize_ - pageInner);
+                        kOffset = static_cast<uint64_t>(page) * kPageStride_;
+                        token = pageInner;
                     }
-                    const uint64_t sourceToken = static_cast<uint64_t>(blockId) * blockY_ + inner;
-                    // A page split produces ordinary entries; Cube never parses pages.
-                    for (uint32_t copied = 0; copied < rows;) {
-                        uint32_t len = rows - copied;
-                        uint64_t token = sourceToken + copied;
-                        uint64_t kOffset = 0;
-                        uint32_t pageInner = 0;
-                        uint32_t page = 0;
-                        if constexpr (PAGED_CACHE_FLAG) {
-                            pageInner = token % pageSize_;
-                            page = blockTable[token / pageSize_];
-                            len = min(len, pageSize_ - pageInner);
-                            kOffset = static_cast<uint64_t>(page) * kPageStride_;
-                            token = pageInner;
-                        }
-                        kOffset += token * tokenStride_;
-                        const uint32_t word = 8U + count * recordWords;
-                        if constexpr (PAGED_CACHE_FLAG) {
-                            const bool reverse = kOffset < previousOffset;
-                            const uint64_t kStride = reverse ? previousOffset - kOffset : kOffset - previousOffset;
-                            if (previousLen != 0U && page == previousPage && pageInner == previousPageEnd) {
-                                // Within one physical page both K and V use tokenStride_.
-                                // Extend an unpaired run without changing valid token order.
-                                previousLen += len;
-                                records[word - 1U] = static_cast<uint64_t>(previousLen) << 1U;
-                            } else if (previousLen == blockY_ && len == blockY_ && kStride <= 0xFFFFFFFFULL &&
-                                       kStride % DispatchPolicy::COPY_ALIGNMENT == 0U) {
-                                // Reorder K and V together, only within this group. Short page/tail
-                                // fragments stay single, so valid tokens never move into padded columns.
-                                if (reverse) {
-                                    records[word - recordWords] = kOffset;
-                                }
-                                records[word - 1U] = (kStride << 32U) | (static_cast<uint64_t>(len) << 1U) | 1U;
-                                consumer.Record(reverse ? kOffset : previousOffset, len, kStride, 2U);
-                                previousLen = 0;
-                            } else {
-                                if (previousLen != 0U) {
-                                    consumer.Record(previousOffset, previousLen, 0U, 1U);
-                                }
-                                records[word] = kOffset;
-                                records[word + 1U] = static_cast<uint64_t>(len) << 1U;
-                                ++count;
-                                previousLen = len;
-                                previousOffset = kOffset;
+                    kOffset += token * tokenStride_;
+                    const uint32_t word = 8U + count * COMPACT_RECORD_WORDS;
+                    if constexpr (PAGED_CACHE_FLAG) {
+                        const bool reverse = kOffset < previousOffset;
+                        const uint64_t kStride = reverse ? previousOffset - kOffset : kOffset - previousOffset;
+                        if (previousLen != 0U && page == previousPage && pageInner == previousPageEnd) {
+                            // Within one physical page both K and V use tokenStride_.
+                            // Extend an unpaired run without changing valid token order.
+                            previousLen += len;
+                            records[word - 1U] = static_cast<uint64_t>(previousLen) << 1U;
+                        } else if (previousLen == blockY_ && len == blockY_ &&
+                                   kStride >= static_cast<uint64_t>(len) * tokenStride_ && kStride <= 0xFFFFFFFFULL &&
+                                   kStride % DispatchPolicy::COPY_ALIGNMENT == 0U) {
+                            // Reorder K and V together, only within this group. Short page/tail
+                            // fragments stay single, so valid tokens never move into padded columns.
+                            if (reverse) {
+                                records[word - COMPACT_RECORD_WORDS] = kOffset;
                             }
-                            previousPage = page;
-                            previousPageEnd = pageInner + len;
+                            records[word - 1U] = (kStride << 32U) | (static_cast<uint64_t>(len) << 1U) | 1U;
+                            consumer.Record(reverse ? kOffset : previousOffset, len, kStride, 2U);
+                            previousLen = 0;
                         } else {
-                            const uint64_t stride = kOffset - previousOffset;
-                            if (previousLen != 0U && kOffset == previousOffset + previousLen * tokenStride_) {
-                                // Adjacent blocks share the token stride and need only one copy.
-                                previousLen += len;
-                                records[word - 1U] = static_cast<uint64_t>(previousLen) << 1U;
-                            } else if (previousLen == blockY_ && len == blockY_ && stride <= 0xFFFFFFFFULL &&
-                                       stride % DispatchPolicy::COPY_ALIGNMENT == 0U) {
-                                records[word - 1U] = (stride << 32U) | (static_cast<uint64_t>(len) << 1U) | 1U;
-                                previousLen = 0;
-                            } else {
-                                records[word] = kOffset;
-                                records[word + 1U] = static_cast<uint64_t>(len) << 1U;
-                                ++count;
-                                previousLen = len;
-                                previousOffset = kOffset;
+                            if (previousLen != 0U) {
+                                consumer.Record(previousOffset, previousLen, 0U, 1U);
                             }
+                            records[word] = kOffset;
+                            records[word + 1U] = static_cast<uint64_t>(len) << 1U;
+                            ++count;
+                            previousLen = len;
+                            previousOffset = kOffset;
                         }
-                        copied += len;
+                        previousPage = page;
+                        previousPageEnd = pageInner + len;
+                    } else {
+                        const uint64_t stride = kOffset - previousOffset;
+                        if (previousLen != 0U && kOffset == previousOffset + previousLen * tokenStride_) {
+                            // Adjacent blocks share the token stride and need only one copy.
+                            previousLen += len;
+                            records[word - 1U] = static_cast<uint64_t>(previousLen) << 1U;
+                        } else if (previousLen == blockY_ && len == blockY_ && stride <= 0xFFFFFFFFULL &&
+                                   stride % DispatchPolicy::COPY_ALIGNMENT == 0U) {
+                            records[word - 1U] = (stride << 32U) | (static_cast<uint64_t>(len) << 1U) | 1U;
+                            previousLen = 0;
+                        } else {
+                            records[word] = kOffset;
+                            records[word + 1U] = static_cast<uint64_t>(len) << 1U;
+                            ++count;
+                            previousLen = len;
+                            previousOffset = kOffset;
+                        }
                     }
-                    dealtLenAccum += rows;
-                    inner = 0;
+                    copied += len;
                 }
-                if constexpr (PAGED_CACHE_FLAG) {
-                    if (previousLen != 0U) {
-                        consumer.Record(previousOffset, previousLen, 0U, 1U);
-                    }
-                    fullRecords = true; // Every finalized K record has already issued its scale copy.
-                }
-                consumer.EndGroup(records, count, fullRecords);
+                dealtLenAccum += rows;
+                inner = 0;
             }
-            records[0] = count;
-            const uint32_t copyWords = (8U + count * recordWords + 3U) / 4U * 4U;
             if constexpr (PAGED_CACHE_FLAG) {
-                if (tileSize_ <= 2U * l1TileN_ || (tileIdx == 0U && groupIdx < 2U)) {
-                    AscendC::DataSyncBarrier<AscendC::MemDsbT::DDR>();
+                if (previousLen != 0U) {
+                    consumer.Record(previousOffset, previousLen, 0U, 1U);
                 }
+                fullRecords = true; // Every finalized K record has already issued its scale copy.
             }
-            AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(eventId);
-            AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(eventId);
-            AscendC::DataCopy(groupInfo, records_, copyWords);
-            AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(eventId);
-            recordsBufIdx_ ^= recordsBufMask_;
+            consumer.EndGroup(records, count, fullRecords);
+            PublishGroup(groupInfo, recordsTensor, records, count, COMPACT_RECORD_WORDS, tileIdx, groupIdx, eventId);
         }
     }
 
-    // The most recently produced local group stays valid until this producer
-    // reuses its slot. Consumers may read it while MTE3 publishes the same data.
-    __aicore__ inline AscendC::LocalTensor<uint64_t> GetLocalRecords(uint32_t previous = 0) const
-    {
-        return recordsBuf_[(recordsBufIdx_ ^ recordsBufMask_) ^ (previous & recordsBufMask_)];
-    }
-
-private:
     AscendC::LocalTensor<uint64_t> recordsBuf_[2];
     uint32_t recordsBufIdx_ = 0;
     uint32_t recordsBufMask_;
@@ -525,6 +541,8 @@ private:
     uint32_t groupWords_;
     uint64_t tokenStride_;
     uint64_t kPageStride_;
+    uint64_t vPageStride_;
+    uint64_t kScalePageStride_;
     uint32_t tokenBytes_;
 };
 

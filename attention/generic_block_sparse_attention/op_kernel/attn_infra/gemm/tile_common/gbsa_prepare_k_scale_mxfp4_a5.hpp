@@ -57,16 +57,19 @@ struct CopyKScaleGmToUbMxfp4 {
         // with the same per-block UB padding as the two original CopyRun calls.
         if (BlockRows > 1U && matrices == 2U && rows == BlockRows && tokenStrideBytes > D / 2U) {
             const uint32_t span = (BlockRows - 1U) * (tokenStrideBytes / 16U) + D / 32U;
-            const uint32_t ubPitch = (span + 31U) / 32U * 32U;
-            AscendC::DataCopyExtParams params;
-            params.blockCount = 2;
-            params.blockLen = span;
-            params.srcStride = stride / 16U - span;
-            params.dstStride = 0;
-            AscendC::DataCopyPadExtParams<uint8_t> padding;
-            padding.isPad = false;
-            AscendC::DataCopyPad(scratch[dstRow / BlockRows * ubPitch], keyScale[offset / 16U], params, padding);
-            return;
+            const uint64_t pairDist = stride / 16U;
+            if (pairDist >= span && pairDist - span <= 0xFFFFFFFFULL) {
+                const uint32_t ubPitch = (span + 31U) / 32U * 32U;
+                AscendC::DataCopyExtParams params;
+                params.blockCount = 2;
+                params.blockLen = span;
+                params.srcStride = static_cast<uint32_t>(pairDist - span);
+                params.dstStride = 0;
+                AscendC::DataCopyPadExtParams<uint8_t> padding;
+                padding.isPad = false;
+                AscendC::DataCopyPad(scratch[dstRow / BlockRows * ubPitch], keyScale[offset / 16U], params, padding);
+                return;
+            }
         }
 
         if (BlockRows != 1 && matrices == 2 && tokenStrideBytes == D / 2U) {
