@@ -25,14 +25,16 @@
 
 ## Function
 
-- **Description**: Wraps `aclnnMsaIndexScore`. Query stays TND. `return_choice=0` returns score. `return_choice=1` returns `sparse_indices`. `return_choice=2` returns indices and values. For TopK output, Ascend 950PR&950DT products support fp16, bf16, fp8 and MXFP4. Atlas A2/A3 products support only fp16 and bf16. Prefix column indices come first, in ascending order; tail-segment indices follow.
+- **Description**: Wraps `aclnnMsaIndexScore`. The query layout is TND. The block size is fixed at 128 tokens. This interface does not accept `pool_block_size`. Set `return_choice` to 1 or 2 to enable TopK output. For TopK output, Ascend 950PR&950DT products support fp16, bf16, fp8 and MXFP4. Atlas A2/A3 products support only fp16 and bf16. Prefix column indices come first, in ascending order; tail-segment indices follow.
 - **Formula**:
 
 $$
 score = Maxpool[(scale\cdot)Q_{idx}@K_{idx}^{T}+atten\_mask]+local\_mask
 $$
 
-`return_choice=0` returns `score` only. When `return_choice` is 1 or 2, TopK continues on the valid columns of each $(h,t)$. For `sparse_mode=3`, $visibleEnd=\mathrm{clamp}(kv-q+t_{off}+1,0,kv)$. For `sparse_mode=0`, $visibleEnd=kv$. Under PageAttention, $BlockCap$ is the smaller of the `block_table` width and the logical-block limit; otherwise it is the logical-block limit.
+`return_choice=0` returns `score` only. When `return_choice` is 1 or 2, TopK continues on the valid columns of each $(h,t)$.
+
+For each request, $kv$ and $q$ are the effective KV and query lengths, respectively. $t_{off}$ is the zero-based position of the current query token within that request. The number of visible KV tokens is $visibleEnd$. For `sparse_mode=3`, $visibleEnd=\mathrm{clamp}(kv-q+t_{off}+1,0,kv)$. For `sparse_mode=0`, $visibleEnd=kv$. Under PageAttention, $BlockCap$ is the smaller of the `block_table` width and the logical-block limit; otherwise it is the logical-block limit.
 
 $$
 validBlocks=\min(\lceil visibleEnd/128\rceil,BlockCap),\quad m=\min(topk,validBlocks),\quad tailStart=\lfloor validBlocks/1024\rfloor\times 1024
@@ -184,6 +186,20 @@ cann_ops_transformer.msa_index_score(
     <td>-</td>
   </tr>
   <tr>
+    <td>return_choice</td>
+    <td>optional</td>
+    <td>Output mode. 0 (default) returns all scores. 1 returns TopK block indices and valid counts. 2 also returns the corresponding scores.</td>
+    <td>int</td>
+    <td>-</td>
+  </tr>
+  <tr>
+    <td>topk</td>
+    <td>optional</td>
+    <td>Number of blocks to select per query token and head. Applies when return_choice is 1 or 2. Range [1, 128], default 16.</td>
+    <td>int</td>
+    <td>-</td>
+  </tr>
+  <tr>
     <td>compress_factor</td>
     <td>optional</td>
     <td>Key compression factor, default 1. Currently only 1 is supported</td>
@@ -225,6 +241,11 @@ Deterministic computation is supported by default.
 | sparse_indices (`return_choice=1` or `2`) | int32 | `[N1, T1, topk]` |
 | sparse_values (`return_choice=2`) | float32 | `[N1, T1, topk]` |
 | sparse_count (`return_choice=1` or `2`) | int32 | `[N1, T1]` |
+
+For `score`, `maxBlockNumPerSeq` is the number of block columns allocated per sequence before alignment. `RoundUp(x, 16)` rounds up to the nearest multiple of 16.
+
+- **BBND / BNBD**: `maxBlockNumPerSeq = block_table.size(1)`.
+- **TND / BSND / BNSD**: `maxBlockNumPerSeq = max(1, ceil(L / 128))`. By default, `L` is the largest difference between consecutive entries in `actual_seq_klen` across the batch. For BSND / BNSD, use the sequence dimension `S2` of `key` instead if `actual_seq_klen` is on the NPU or the input is MXFP4.
 
 ## Example
 
