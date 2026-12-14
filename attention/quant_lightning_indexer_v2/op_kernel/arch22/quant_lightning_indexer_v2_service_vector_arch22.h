@@ -106,8 +106,10 @@ private:
                                        int64_t batchId, int64_t startS2, int64_t getLen);
     // candidate (two-level topk)
     __aicore__ inline int32_t CountGE(const LocalTensor<float>& sortedDesc, int32_t n, float x);
-    // candidate（两级 TopK source 模式）：每行有效候选块数 = min(ceil(压缩后 K 长度 / 块大小), 容量)
-    __aicore__ inline int32_t GetCandidateLength(uint32_t actS2Size) const;
+    // candidate（两级 TopK source 模式）：每行有效候选块数 = min(ceil(可见 K 长度 / 块大小), 容量)
+    __aicore__ inline int32_t CalcCandBlockLen(int32_t actS1Size, int32_t actS2Size, int32_t actS2SizeOrig,
+                                               int32_t rowInBatch) const;
+    __aicore__ inline void WriteCandBlockLen(uint64_t lenOffset, int32_t len);
     __aicore__ inline void ProcessCandBlockTopk(const QLIV2Common::RunInfo& info, int32_t cuS1Idx, int32_t cuS2Len,
                                                 int32_t cuS2LenVecAlign, int32_t cuRealAcSeq, int32_t innerS1Idx);
     __aicore__ inline void CopyOutCandTopkIndex(const QLIV2Common::RunInfo& info, int32_t cuS1Idx, int32_t innerS1Idx);
@@ -147,7 +149,6 @@ private:
 
     // tmp buff for candidate (two-level topk)
     TBuf<TPosition::VECCALC> blockSortOutBuf_; // candidate 开启: 块级 topk 累加器 [CeilDiv(s1BaseSize,2), 2048, 2]
-    TBuf<TPosition::VECCALC> candidateLenBuf_; // candidate_block_length 单元素搬出槽（与候选索引 UB 分离）
 
     LocalTensor<int32_t> globalTopkIndice_;
     LocalTensor<float> globalTopkUb_;
@@ -270,7 +271,6 @@ __aicore__ inline void QLIV2Vector<QLIV2T>::InitBuffers(TPipe* pipe)
 
     if (constInfo_.candidateOn) {
         pipe->InitBuffer(blockSortOutBuf_, CeilDiv(s1BaseSize_, 2) * BASE_TOPK_VALUE_IDX_SIZE * sizeof(float)); // 32KB
-        pipe->InitBuffer(candidateLenBuf_, 32); // 32B: candidate_block_length 单元素独立搬出槽
         globalBlockTopkUb_ = blockSortOutBuf_.Get<float>();
         InitSortOutBuf(globalBlockTopkUb_, CeilDiv(s1BaseSize_, 2) * BASE_TOPK_VALUE_IDX_SIZE);
     }
@@ -408,8 +408,8 @@ __aicore__ inline void QLIV2Vector<QLIV2T>::CleanInvalidOutput(int64_t invalidS1
         candULocal = outQueue_.DeQue<float>();
         QLIV2ServiceVec::CopyOut(candidateTopkIndexOutGm[candOffset], candIdxLocal, constInfo_.candidateTopkBlocks);
         outQueue_.FreeTensor(candULocal);
-        // 无效行没有有效候选块
-        candidateBlockLengthGm.SetValue(candOffset / constInfo_.candidateTopkBlocks, 0);
+        // 无效行没有有效候选块；与正常行共用 VECOUT DMA 写回，保证时序一致
+        WriteCandBlockLen(candOffset / constInfo_.candidateTopkBlocks, 0);
     }
 }
 
@@ -578,16 +578,40 @@ __aicore__ inline int32_t QLIV2Vector<QLIV2T>::CountGE(const LocalTensor<float>&
 }
 
 template <typename QLIV2T>
-__aicore__ inline int32_t QLIV2Vector<QLIV2T>::GetCandidateLength(uint32_t actS2Size) const
+__aicore__ inline int32_t QLIV2Vector<QLIV2T>::CalcCandBlockLen(int32_t actS1Size, int32_t actS2Size,
+                                                                int32_t actS2SizeOrig, int32_t rowInBatch) const
 {
-    if (actS2Size == 0U || constInfo_.candidateBlockSize == 0U) {
+    int32_t visible = actS2Size;
+    if (constInfo_.attenMaskFlag) {
+        visible = (actS2SizeOrig - actS1Size + rowInBatch + 1) / static_cast<int32_t>(constInfo_.cmpRatio);
+    }
+    if (visible <= 0) {
         return 0;
     }
-    uint32_t blockNum = (actS2Size + constInfo_.candidateBlockSize - 1U) / constInfo_.candidateBlockSize;
-    if (blockNum > constInfo_.candidateTopkBlocks) {
-        blockNum = constInfo_.candidateTopkBlocks;
+    if (visible > actS2Size) {
+        visible = actS2Size;
     }
-    return static_cast<int32_t>(blockNum);
+    int32_t blockSize = static_cast<int32_t>(constInfo_.candidateBlockSize);
+    if (blockSize <= 0) {
+        blockSize = 8;
+    }
+    int32_t len = (visible + blockSize - 1) / blockSize;
+    const int32_t cap = static_cast<int32_t>(constInfo_.candidateTopkBlocks);
+    return (len > cap) ? cap : len;
+}
+
+// 候选长度走 VECOUT 队列 DMA 回写：Alloc/EnQue/Free 提供完成同步，避免单元素
+// scalar SetValue + 裸 DataCopyPad 在最后几行被后续写覆盖或 kernel 结束时未落地。
+template <typename QLIV2T>
+__aicore__ inline void QLIV2Vector<QLIV2T>::WriteCandBlockLen(uint64_t lenOffset, int32_t len)
+{
+    LocalTensor<int32_t> lenUb = outQueue_.AllocTensor<int32_t>();
+    Duplicate(lenUb, len, B32_VEC_ELM_NUM);
+    PipeBarrier<PIPE_V>();
+    outQueue_.EnQue<int32_t>(lenUb);
+    lenUb = outQueue_.DeQue<int32_t>();
+    QLIV2ServiceVec::CopyOut(candidateBlockLengthGm[lenOffset], lenUb, 1);
+    outQueue_.FreeTensor(lenUb);
 }
 
 // candidate 开启: 块内 amax (log2(blockSize) 轮 Max 树) + pin 尾块 + 块级排序/归并
@@ -776,22 +800,12 @@ __aicore__ inline void QLIV2Vector<QLIV2T>::CopyOutCandTopkIndex(const QLIV2Comm
     QLIV2ServiceVec::CopyOut(
         candidateTopkIndexOutGm[info.candidateOutOffset + cuS1Idx * constInfo_.candidateTopkBlocks],
         candIdxULocal.template ReinterpretCast<int32_t>(), constInfo_.candidateTopkBlocks);
-    // 每行有效候选数：candidate 输出行布局为 [..., N2]，行偏移 = 候选块偏移 / 候选容量。
-    // 必须使用独立 UB 槽：复用候选索引 UB 会在 MTE3 尚未搬完时改写首元素，
-    // 导致 candidate_block_indices[0] 被长度值覆盖（表现为首块 = 块数）。
-    LocalTensor<int32_t> lenUb = candidateLenBuf_.Get<int32_t>();
-    lenUb.SetValue(0, GetCandidateLength(info.actS2Size));
-    SetWaitFlag<HardEvent::S_MTE3>(HardEvent::S_MTE3);
-    uint64_t lengthRowOffset =
-        info.candidateOutOffset / constInfo_.candidateTopkBlocks + static_cast<uint64_t>(cuS1Idx) * constInfo_.kHeadNum;
-    AscendC::DataCopyParams lengthParams;
-    lengthParams.blockCount = 1;
-    lengthParams.blockLen = sizeof(int32_t);
-    lengthParams.srcStride = 0;
-    lengthParams.dstStride = 0;
-    AscendC::DataCopyPad(candidateBlockLengthGm[lengthRowOffset], lenUb, lengthParams);
-    SetWaitFlag<HardEvent::MTE3_V>(HardEvent::MTE3_V);
     outQueue_.FreeTensor(candIdxULocal);
+    const uint64_t lengthRowOffset =
+        info.candidateOutOffset / constInfo_.candidateTopkBlocks + static_cast<uint64_t>(cuS1Idx) * constInfo_.kHeadNum;
+    WriteCandBlockLen(lengthRowOffset,
+                      CalcCandBlockLen(static_cast<int32_t>(info.actS1Size), static_cast<int32_t>(info.actS2Size),
+                                       static_cast<int32_t>(info.actS2SizeOrig), cuS1Idx));
 }
 
 template <typename QLIV2T>
@@ -1422,17 +1436,15 @@ __aicore__ inline void QLIV2Vector<QLIV2T>::ProcessLDCand()
         uint64_t outOffset = ldInfo_.candidateOutCoreOffset + static_cast<uint64_t>(ldInfo_.mStart + j) *
                                                                   constInfo_.kHeadNum * constInfo_.candidateTopkBlocks;
         AscendC::DataCopyPad(candidateTopkIndexOutGm[outOffset], idxULocal, copyOutParams);
-        uint64_t lengthRowOffset = ldInfo_.candidateOutCoreOffset / constInfo_.candidateTopkBlocks +
-                                   static_cast<uint64_t>(ldInfo_.mStart + j) * constInfo_.kHeadNum;
-        LocalTensor<int32_t> lenUb = candidateLenBuf_.Get<int32_t>();
-        lenUb.SetValue(0, GetCandidateLength(ldInfo_.actS2Size));
-        SetWaitFlag<HardEvent::S_MTE3>(HardEvent::S_MTE3);
-        AscendC::DataCopyParams lengthParams;
-        lengthParams.blockCount = 1;
-        lengthParams.blockLen = sizeof(int32_t);
-        lengthParams.srcStride = 0;
-        lengthParams.dstStride = 0;
-        AscendC::DataCopyPad(candidateBlockLengthGm[lengthRowOffset], lenUb, lengthParams);
+        const uint64_t lengthRowOffset = ldInfo_.candidateOutCoreOffset / constInfo_.candidateTopkBlocks +
+                                         static_cast<uint64_t>(ldInfo_.mStart + j) * constInfo_.kHeadNum;
+        // causal 可见长度需要 batch 内的绝对行号：mStart 是 m 块内相对行号，
+        // 必须补上块起点 mIdx × s1BaseSize（与 candidateOutCoreOffset 的行布局一致）。
+        const int32_t globalRow = static_cast<int32_t>(ldInfo_.mIdx * s1BaseSize_ + ldInfo_.mStart + j);
+        WriteCandBlockLen(lengthRowOffset, CalcCandBlockLen(static_cast<int32_t>(ldInfo_.actS1Size),
+                                                            static_cast<int32_t>(ldInfo_.actS2Size),
+                                                            static_cast<int32_t>(ldInfo_.actS2SizeOrig), globalRow));
+        // 每行的候选索引与长度搬出完成后再处理下一行，避免归约/输出缓冲提前复用。
         SetWaitFlag<HardEvent::MTE3_V>(HardEvent::MTE3_V);
     }
     SetWaitFlag<HardEvent::MTE3_V>(HardEvent::MTE3_V);
