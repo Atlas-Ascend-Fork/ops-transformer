@@ -119,15 +119,15 @@ public:
     __aicore__ inline void Init(GM_ADDR dX, GM_ADDR dWkv, GM_ADDR dWgate, GM_ADDR userWs,
                                 const optiling::CompressorGradTilingDataA3* tilingData, TPipe* pipe)
     {
-        xF16GM_.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(userWs + tilingData->xF16WsOff));
-        wkvF16GM_.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(userWs + tilingData->wkvF16WsOff));
-        wgateF16GM_.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(userWs + tilingData->wgateF16WsOff));
-        dnKvGM_.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(userWs + tilingData->dnKvWsOff));
-        dnScGM_.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(userWs + tilingData->dnScWsOff));
+        xF16GM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(userWs + tilingData->xF16WsOff));
+        wkvF16GM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(userWs + tilingData->wkvF16WsOff));
+        wgateF16GM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(userWs + tilingData->wgateF16WsOff));
+        dnKvGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(userWs + tilingData->dnKvWsOff));
+        dnScGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(userWs + tilingData->dnScWsOff));
         dXGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(dX));
         dWkvGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(dWkv));
         dWgateGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(dWgate));
-        tLen_ = static_cast<uint32_t>(tilingData->tLen);
+        tLen_ = tilingData->tLen;
         hSize_ = static_cast<uint32_t>(tilingData->hiddenSize);
         cSize_ = static_cast<uint32_t>(tilingData->totalHeadDim);
         tPad_ = static_cast<uint32_t>(tilingData->tPad);
@@ -141,13 +141,13 @@ public:
         // bf16 = 1），否则 dnUnit 平面步长与 scatter 写侧布局脱节会错读 GM。
         assert(tilingData->dnPlanes == (hilo_ ? 2 : 1), "dnPlanes != dtype-derived plane count");
         dnTilesT_ = CeilDivU32(tPad_, CG_GEMM_BK); // T-tiles per C-strip
-        pipe->InitBuffer(queA1_, CG_L1_A_DEPTH, CG_GEMM_BM * CG_GEMM_BK * sizeof(half));
-        pipe->InitBuffer(queB1_, CG_L1_B_DEPTH, CG_GEMM_BK * CG_GEMM_BN * sizeof(half));
+        pipe->InitBuffer(queA1_, CG_L1_A_DEPTH, CG_GEMM_BM * CG_GEMM_BK * sizeof(ioT));
+        pipe->InitBuffer(queB1_, CG_L1_B_DEPTH, CG_GEMM_BK * CG_GEMM_BN * sizeof(ioT));
         // L0 double buffering: 2x32KB fills L0A/L0B (64KB each), 2x64KB fills
         // L0C (128KB); the pair unit keeps both L0C slots alive (cA/cB resp.
         // cW/cG) across the k-loop.
-        pipe->InitBuffer(queL0A_, 2, CG_GEMM_BM * CG_GEMM_BK * sizeof(half));
-        pipe->InitBuffer(queL0B_, 2, CG_GEMM_BK * CG_GEMM_BN * sizeof(half));
+        pipe->InitBuffer(queL0A_, 2, CG_GEMM_BM * CG_GEMM_BK * sizeof(ioT));
+        pipe->InitBuffer(queL0B_, 2, CG_GEMM_BK * CG_GEMM_BN * sizeof(ioT));
         pipe->InitBuffer(queL0C_, 2, CG_GEMM_BM * CG_GEMM_BN * sizeof(float));
         // One-time fmatrix setup for the natural-B load3dv2 path (official
         // Prepare semantic; constant params: K=N=128, zero padding).
@@ -186,8 +186,8 @@ private:
     // before taking the MTE1_M wait at the consume side.
     __aicore__ inline void EnQueAToL0A()
     {
-        LocalTensor<half> aL1 = queA1_.DeQue<half>();
-        LocalTensor<half> aL0 = queL0A_.AllocTensor<half>();
+        LocalTensor<ioT> aL1 = queA1_.DeQue<ioT>();
+        LocalTensor<ioT> aL0 = queL0A_.AllocTensor<ioT>();
         LoadNzL1ToZzL0A(aL0, aL1, CG_GEMM_BM, CG_GEMM_BK, CG_GEMM_BM);
         queL0A_.EnQue(aL0);
         queA1_.FreeTensor(aL1);
@@ -196,36 +196,36 @@ private:
     // DeQue the head of queA1_ and copy it to an L0A ZZ tile (non-transposed);
     // the L1 slot is freed once the MTE1 copy is queued, and the L0A tensor is
     // handed back already waited (MTE1_M) for immediate-Mmad callers.
-    __aicore__ inline LocalTensor<half> DeQueAToL0A()
+    __aicore__ inline LocalTensor<ioT> DeQueAToL0A()
     {
         EnQueAToL0A();
-        return queL0A_.DeQue<half>();
+        return queL0A_.DeQue<ioT>();
     }
 
     // Same for the transposed x tile (NZ of (K,M)) -> L0A ZZ of (M,K).
-    __aicore__ inline LocalTensor<half> DeQueAToL0ATranspose()
+    __aicore__ inline LocalTensor<ioT> DeQueAToL0ATranspose()
     {
-        LocalTensor<half> aL1 = queA1_.DeQue<half>();
-        LocalTensor<half> aL0 = queL0A_.AllocTensor<half>();
+        LocalTensor<ioT> aL1 = queA1_.DeQue<ioT>();
+        LocalTensor<ioT> aL0 = queL0A_.AllocTensor<ioT>();
         LoadNzL1ToZzL0ATranspose(aL0, aL1, CG_GEMM_BM, CG_GEMM_BK);
         queL0A_.EnQue(aL0);
         queA1_.FreeTensor(aL1);
-        return queL0A_.DeQue<half>();
+        return queL0A_.DeQue<ioT>();
     }
 
     // DeQue the head of queB1_ and copy it to an L0B ZN tile via the
     // natural-(K,N) load3dv2+fmatrix path (dx w tiles and dw x tiles).
-    __aicore__ inline LocalTensor<half> DeQueBToL0Natural()
+    __aicore__ inline LocalTensor<ioT> DeQueBToL0Natural()
     {
-        LocalTensor<half> bL1 = queB1_.DeQue<half>();
-        LocalTensor<half> bL0 = queL0B_.AllocTensor<half>();
+        LocalTensor<ioT> bL1 = queB1_.DeQue<ioT>();
+        LocalTensor<ioT> bL0 = queL0B_.AllocTensor<ioT>();
         LoadNzL1ToZnL0BNatural(bL0, bL1, CG_GEMM_BK, CG_GEMM_BN);
         queL0B_.EnQue(bL0);
         queB1_.FreeTensor(bL1);
-        return queL0B_.DeQue<half>();
+        return queL0B_.DeQue<ioT>();
     }
 
-    __aicore__ inline void DoMmad(LocalTensor<float>& cL0, const LocalTensor<half>& aL0, const LocalTensor<half>& bL0,
+    __aicore__ inline void DoMmad(LocalTensor<float>& cL0, const LocalTensor<ioT>& aL0, const LocalTensor<ioT>& bL0,
                                   bool init)
     {
         MmadParams mp;
@@ -266,25 +266,25 @@ private:
     {
         // ---- stage 1: L1 -> L0 issue
         EnQueAToL0A();
-        LocalTensor<half> b0L1 = queB1_.DeQue<half>();
-        LocalTensor<half> b0L0 = queL0B_.AllocTensor<half>();
+        LocalTensor<ioT> b0L1 = queB1_.DeQue<ioT>();
+        LocalTensor<ioT> b0L0 = queL0B_.AllocTensor<ioT>();
         LoadNzL1ToZnL0BNatural(b0L0, b0L1, CG_GEMM_BK, CG_GEMM_BN);
         queL0B_.EnQue(b0L0);
         queB1_.FreeTensor(b0L1);
-        LocalTensor<half> b1L1 = queB1_.DeQue<half>();
-        LocalTensor<half> b1L0 = queL0B_.AllocTensor<half>();
+        LocalTensor<ioT> b1L1 = queB1_.DeQue<ioT>();
+        LocalTensor<ioT> b1L0 = queL0B_.AllocTensor<ioT>();
         LoadNzL1ToZnL0BNatural(b1L0, b1L1, CG_GEMM_BK, CG_GEMM_BN);
         queL0B_.EnQue(b1L0);
         queB1_.FreeTensor(b1L1);
         // ---- stage 2: wait + Mmad (kv hi[, lo] order unchanged)
-        LocalTensor<half> aL0d = queL0A_.DeQue<half>();
-        LocalTensor<half> b0L0d = queL0B_.DeQue<half>();
-        LocalTensor<half> b1L0d = queL0B_.DeQue<half>();
+        LocalTensor<ioT> aL0d = queL0A_.DeQue<ioT>();
+        LocalTensor<ioT> b0L0d = queL0B_.DeQue<ioT>();
+        LocalTensor<ioT> b1L0d = queL0B_.DeQue<ioT>();
         DoMmad(cA, aL0d, b0L0d, init);
         DoMmad(cB, aL0d, b1L0d, init);
         queL0A_.FreeTensor(aL0d);
         if (hilo_) {
-            LocalTensor<half> aL0LoD = DeQueAToL0A();
+            LocalTensor<ioT> aL0LoD = DeQueAToL0A();
             DoMmad(cA, aL0LoD, b0L0d, false);
             DoMmad(cB, aL0LoD, b1L0d, false);
             queL0A_.FreeTensor(aL0LoD);
@@ -300,30 +300,30 @@ private:
     // even and every unit carries both N tiles.
     __aicore__ inline void DxEnqueueTerm(uint32_t m0, uint32_t n0, uint32_t k, bool isSc, uint32_t cTiles)
     {
-        const GlobalTensor<half>& dn = isSc ? dnScGM_ : dnKvGM_;
+        const GlobalTensor<ioT>& dn = isSc ? dnScGM_ : dnKvGM_;
         // dn is blocked-NZ from the scatter kernel: tile (m0/128, k) is
         // one contiguous 32KB burst at C-strip-major index
         // k*dnTilesT_ + m0/128, with the lo tile 32KB behind the hi tile
         // (fp16 dual-plane units; bf16 units are the hi tile alone).
         const uint64_t dnUnit = static_cast<uint64_t>(hilo_ ? 2U : 1U) * CG_GEMM_BM * CG_GEMM_BK;
         uint64_t aUnit = (static_cast<uint64_t>(k) * dnTilesT_ + m0 / CG_GEMM_BM) * dnUnit;
-        LocalTensor<half> a = queA1_.AllocTensor<half>();
+        LocalTensor<ioT> a = queA1_.AllocTensor<ioT>();
         DataCopy(a, dn[aUnit], CG_GEMM_BM * CG_GEMM_BK);
         queA1_.EnQue(a);
         if (hilo_) {
-            LocalTensor<half> aLo = queA1_.AllocTensor<half>();
+            LocalTensor<ioT> aLo = queA1_.AllocTensor<ioT>();
             DataCopy(aLo, dn[aUnit + CG_GEMM_BM * CG_GEMM_BK], CG_GEMM_BM * CG_GEMM_BK);
             queA1_.EnQue(aLo);
         }
         // wkv/wgate are blocked-NZ from the cast kernel: tile
         // (k, n0/128) is one contiguous 32KB burst at strip-major index
         // nb*cTiles + k (cTiles = C/128).
-        const GlobalTensor<half>& w = isSc ? wgateF16GM_ : wkvF16GM_;
+        const GlobalTensor<ioT>& w = isSc ? wgateF16GM_ : wkvF16GM_;
         uint64_t b0Tile = (static_cast<uint64_t>(n0) / CG_GEMM_BN) * cTiles + k;
-        LocalTensor<half> b0w = queB1_.AllocTensor<half>();
+        LocalTensor<ioT> b0w = queB1_.AllocTensor<ioT>();
         DataCopy(b0w, w[b0Tile * (CG_GEMM_BK * CG_GEMM_BN)], CG_GEMM_BK * CG_GEMM_BN);
         queB1_.EnQue(b0w);
-        LocalTensor<half> b1w = queB1_.AllocTensor<half>();
+        LocalTensor<ioT> b1w = queB1_.AllocTensor<ioT>();
         DataCopy(b1w, w[(b0Tile + cTiles) * (CG_GEMM_BK * CG_GEMM_BN)], CG_GEMM_BK * CG_GEMM_BN);
         queB1_.EnQue(b1w);
     }
@@ -346,23 +346,23 @@ private:
             // hi+lo units (64KB fp16 / 32KB bf16) within one C-strip.
             const uint64_t dnUnit = static_cast<uint64_t>(hilo_ ? 2U : 1U) * CG_GEMM_BM * CG_GEMM_BK;
             uint64_t aUnit = (static_cast<uint64_t>(m0) / CG_GEMM_BM * tTiles + k) * dnUnit;
-            LocalTensor<half> aW = queA1_.AllocTensor<half>();
+            LocalTensor<ioT> aW = queA1_.AllocTensor<ioT>();
             DataCopy(aW, dnKvGM_[aUnit], CG_GEMM_BK * CG_GEMM_BM);
             queA1_.EnQue(aW);
             if (hilo_) {
-                LocalTensor<half> aWLo = queA1_.AllocTensor<half>();
+                LocalTensor<ioT> aWLo = queA1_.AllocTensor<ioT>();
                 DataCopy(aWLo, dnKvGM_[aUnit + CG_GEMM_BK * CG_GEMM_BM], CG_GEMM_BK * CG_GEMM_BM);
                 queA1_.EnQue(aWLo);
             }
-            LocalTensor<half> aG = queA1_.AllocTensor<half>();
+            LocalTensor<ioT> aG = queA1_.AllocTensor<ioT>();
             DataCopy(aG, dnScGM_[aUnit], CG_GEMM_BK * CG_GEMM_BM);
             queA1_.EnQue(aG);
             if (hilo_) {
-                LocalTensor<half> aGLo = queA1_.AllocTensor<half>();
+                LocalTensor<ioT> aGLo = queA1_.AllocTensor<ioT>();
                 DataCopy(aGLo, dnScGM_[aUnit + CG_GEMM_BK * CG_GEMM_BM], CG_GEMM_BK * CG_GEMM_BM);
                 queA1_.EnQue(aGLo);
             }
-            LocalTensor<half> bX = queB1_.AllocTensor<half>();
+            LocalTensor<ioT> bX = queB1_.AllocTensor<ioT>();
             // x is blocked-NZ from the cast kernel: tile (k, n0/128) is one
             // contiguous 32KB burst (strip-major: nb*tTiles + k).
             uint64_t bTile = static_cast<uint64_t>(n0 / CG_GEMM_BN) * tTiles + k;
@@ -370,20 +370,20 @@ private:
             queB1_.EnQue(bX);
             // ---- L1 -> L0 -> Mmad. x L0B tile feeds every Mmad of this step;
             // A queue pops kv hi[, kv lo, sc hi, sc lo] matching enqueue order.
-            LocalTensor<half> xL0 = DeQueBToL0Natural();
-            LocalTensor<half> aWL0 = DeQueAToL0ATranspose();
+            LocalTensor<ioT> xL0 = DeQueBToL0Natural();
+            LocalTensor<ioT> aWL0 = DeQueAToL0ATranspose();
             DoMmad(cW, aWL0, xL0, init);
             queL0A_.FreeTensor(aWL0);
             if (hilo_) {
-                LocalTensor<half> aWLoL0 = DeQueAToL0ATranspose();
+                LocalTensor<ioT> aWLoL0 = DeQueAToL0ATranspose();
                 DoMmad(cW, aWLoL0, xL0, false);
                 queL0A_.FreeTensor(aWLoL0);
             }
-            LocalTensor<half> aGL0 = DeQueAToL0ATranspose();
+            LocalTensor<ioT> aGL0 = DeQueAToL0ATranspose();
             DoMmad(cG, aGL0, xL0, init);
             queL0A_.FreeTensor(aGL0);
             if (hilo_) {
-                LocalTensor<half> aGLoL0 = DeQueAToL0ATranspose();
+                LocalTensor<ioT> aGLoL0 = DeQueAToL0ATranspose();
                 DoMmad(cG, aGLoL0, xL0, false);
                 queL0A_.FreeTensor(aGLoL0);
             }
@@ -406,7 +406,7 @@ private:
     // 每 unit 的累加器轮转 / Mmad 次序 / FixOut 次序不变。
     __aicore__ inline void ProcessDx(uint32_t cid)
     {
-        uint32_t nM = CeilDivU32(tLen_, CG_GEMM_BM);
+        uint32_t nM = CeilDivU32(static_cast<uint32_t>(tLen_), CG_GEMM_BM);
         uint32_t nH = CeilDivU32(hSize_, CG_GEMM_BN);
         uint32_t nPairRow = CeilDivU32(nH, 2); // tile pairs per m-row (nH always even)
         uint32_t total = nM * nPairRow;
@@ -450,7 +450,7 @@ private:
             cT++;
             if (cT == tpu) { // unit done: drain + FixOut, rotate accumulators
                 cT = 0;
-                uint32_t mValid = MinU32(CG_GEMM_BM, tLen_ - cM0);
+                uint32_t mValid = MinU32(CG_GEMM_BM, static_cast<uint32_t>(tLen_) - cM0);
                 queL0C_.EnQue(cA);
                 cA = queL0C_.DeQue<float>();
                 FixOut(dXGM_, static_cast<uint64_t>(cM0) * hSize_ + cN0, cA, mValid, hSize_);
@@ -487,9 +487,10 @@ private:
         }
     }
 
-    GlobalTensor<half> xF16GM_, wkvF16GM_, wgateF16GM_, dnKvGM_, dnScGM_;
+    GlobalTensor<ioT> xF16GM_, wkvF16GM_, wgateF16GM_, dnKvGM_, dnScGM_;
     GlobalTensor<ioT> dXGM_, dWkvGM_, dWgateGM_;
-    uint32_t tLen_, hSize_, cSize_, tPad_, gDx_, dnTilesT_;
+    int64_t tLen_ = 0; // 64-bit
+    uint32_t hSize_, cSize_, tPad_, gDx_, dnTilesT_;
     bool hilo_;
     TQue<TPosition::A1, CG_L1_A_DEPTH> queA1_;
     TQue<TPosition::B1, CG_L1_B_DEPTH> queB1_;

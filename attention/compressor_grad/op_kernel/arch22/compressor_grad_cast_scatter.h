@@ -52,13 +52,13 @@ public:
         xGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(x));
         wkvGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(wkv));
         wgateGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(wgate));
-        xF16GM_.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(userWs + tilingData->xF16WsOff));
-        wkvF16GM_.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(userWs + tilingData->wkvF16WsOff));
-        wgateF16GM_.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(userWs + tilingData->wgateF16WsOff));
-        dnKvGM_.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(userWs + tilingData->dnKvWsOff));
-        dnScGM_.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(userWs + tilingData->dnScWsOff));
+        xF16GM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(userWs + tilingData->xF16WsOff));
+        wkvF16GM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(userWs + tilingData->wkvF16WsOff));
+        wgateF16GM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(userWs + tilingData->wgateF16WsOff));
+        dnKvGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(userWs + tilingData->dnKvWsOff));
+        dnScGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(userWs + tilingData->dnScWsOff));
         dApeGM_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(dApe));
-        tLen_ = static_cast<uint32_t>(tilingData->tLen);
+        tLen_ = tilingData->tLen;
         hSize_ = static_cast<uint32_t>(tilingData->hiddenSize);
         cSize_ = static_cast<uint32_t>(tilingData->totalHeadDim);
         crSize_ = static_cast<uint32_t>(tilingData->cmpRatio);
@@ -69,7 +69,7 @@ public:
         assert(tilingData->dnPlanes == (std::is_same_v<ioT, half> ? 2 : 1), "dnPlanes != dtype-derived plane count");
         pipe->InitBuffer(inBuf_, CG_X_TILE * CG_X_TILE * sizeof(ioT));
         pipe->InitBuffer(f32Buf_, CG_X_TILE * CG_X_TILE * sizeof(float));
-        pipe->InitBuffer(f16Buf_, CG_X_TILE * CG_X_TILE * sizeof(half));
+        pipe->InitBuffer(f16Buf_, CG_X_TILE * CG_X_TILE * sizeof(ioT));
     }
 
     __aicore__ inline void Process()
@@ -101,12 +101,14 @@ private:
         uint32_t t1 = MinU32(t0 + tilesPerCore, totalTiles);
         LocalTensor<ioT> inLocal = inBuf_.Get<ioT>();
         LocalTensor<float> f32Local = f32Buf_.Get<float>();
-        LocalTensor<half> nzLocal = f16Buf_.Get<half>();
+        LocalTensor<ioT> nzLocal = f16Buf_.Get<ioT>();
         for (uint32_t t = t0; t < t1; t++) {
             uint32_t nb = t / tTiles;
             uint32_t kb = t - nb * tTiles;
             uint32_t rowBase = kb * CG_X_TILE;
-            uint32_t validRows = (rowBase < tLen_) ? MinU32(CG_X_TILE, tLen_ - rowBase) : 0;
+            const int64_t remain64 =
+                (static_cast<int64_t>(rowBase) < tLen_) ? (tLen_ - static_cast<int64_t>(rowBase)) : 0;
+            uint32_t validRows = static_cast<uint32_t>(MinU64(CG_X_TILE, static_cast<uint64_t>(remain64)));
             SetWaitFlag<HardEvent::V_MTE2>(); // prior tile's casts done reading inLocal
             if (validRows < CG_X_TILE) {
                 Duplicate(inLocal, static_cast<ioT>(0), static_cast<int32_t>(CG_X_TILE * CG_X_TILE));
@@ -125,7 +127,7 @@ private:
             // lands at g*2048 with its 128 rows packed contiguously.
             UnaryRepeatParams gather{1, 1, 1, static_cast<uint8_t>(CG_X_TILE / 8)};
             for (uint32_t g = 0; g < CG_X_TILE / 16; g++) {
-                Cast(nzLocal[g * CG_X_TILE * 16], f32Local[g * 16], RoundMode::CAST_NONE, 16, CG_X_TILE, gather);
+                Cast(nzLocal[g * CG_X_TILE * 16], f32Local[g * 16], CastF32ToIoRoundMode<ioT>(), 16, CG_X_TILE, gather);
             }
             SetWaitFlag<HardEvent::V_MTE3>();
             DataCopy(xF16GM_[static_cast<uint64_t>(t) * CG_X_TILE * CG_X_TILE], nzLocal,
@@ -150,14 +152,14 @@ private:
         uint32_t t1 = MinU32(t0 + tilesPerCore, totalTiles);
         LocalTensor<ioT> inLocal = inBuf_.Get<ioT>();
         LocalTensor<float> f32Local = f32Buf_.Get<float>();
-        LocalTensor<half> nzLocal = f16Buf_.Get<half>();
+        LocalTensor<ioT> nzLocal = f16Buf_.Get<ioT>();
         for (uint32_t t = t0; t < t1; t++) {
             bool gate = (t >= perTensor);
             uint32_t tIn = gate ? (t - perTensor) : t;
             uint32_t nb = tIn / cTiles;
             uint32_t kb = tIn - nb * cTiles;
             const GlobalTensor<ioT>& src = gate ? wgateGM_ : wkvGM_;
-            const GlobalTensor<half>& dst = gate ? wgateF16GM_ : wkvF16GM_;
+            const GlobalTensor<ioT>& dst = gate ? wgateF16GM_ : wkvF16GM_;
             SetWaitFlag<HardEvent::V_MTE2>(); // prior tile's casts done reading inLocal
             DataCopyExtParams cp{static_cast<uint16_t>(CG_X_TILE), static_cast<uint32_t>(CG_X_TILE * sizeof(ioT)),
                                  static_cast<uint32_t>((hSize_ - CG_X_TILE) * sizeof(ioT)), 0, 0};
@@ -168,7 +170,7 @@ private:
             Cast(f32Local, inLocal, RoundMode::CAST_NONE, static_cast<int32_t>(CG_X_TILE * CG_X_TILE));
             UnaryRepeatParams gather{1, 1, 1, static_cast<uint8_t>(CG_X_TILE / 8)};
             for (uint32_t g = 0; g < CG_X_TILE / 16; g++) {
-                Cast(nzLocal[g * CG_X_TILE * 16], f32Local[g * 16], RoundMode::CAST_NONE, 16, CG_X_TILE, gather);
+                Cast(nzLocal[g * CG_X_TILE * 16], f32Local[g * 16], CastF32ToIoRoundMode<ioT>(), 16, CG_X_TILE, gather);
             }
             SetWaitFlag<HardEvent::V_MTE3>();
             DataCopy(dst[static_cast<uint64_t>(tIn) * CG_X_TILE * CG_X_TILE], nzLocal,
@@ -189,7 +191,7 @@ private:
         const uint64_t hTiles = (planeElems + CG_CAST_VEC - 1) / CG_CAST_VEC;
         uint64_t totalTiles = 2ULL * planes * hTiles;
         uint32_t perCore = CeilDivU32(static_cast<uint32_t>(totalTiles), coreNum_);
-        LocalTensor<half> f16Local = f16Buf_.Get<half>();
+        LocalTensor<ioT> f16Local = f16Buf_.Get<ioT>();
         for (uint32_t v = 0; v < perCore; v++) {
             uint64_t tile = static_cast<uint64_t>(cid) * perCore + v;
             if (tile >= totalTiles) {
@@ -198,9 +200,9 @@ private:
             uint32_t idx = static_cast<uint32_t>(tile / hTiles);
             uint64_t elem = (tile % hTiles) * CG_CAST_VEC;
             uint32_t cnt = static_cast<uint32_t>(MinU64(CG_CAST_VEC, planeElems - elem));
-            Duplicate(f16Local, static_cast<half>(0), cnt);
+            Duplicate(f16Local, static_cast<ioT>(0), cnt);
             SetWaitFlag<HardEvent::V_MTE3>();
-            DataCopyExtParams outCp{1, static_cast<uint32_t>(cnt * sizeof(half)), 0, 0, 0};
+            DataCopyExtParams outCp{1, static_cast<uint32_t>(cnt * sizeof(ioT)), 0, 0, 0};
             uint64_t base = static_cast<uint64_t>(idx % planes) * planeElems + elem;
             if (idx < planes) {
                 DataCopyPad(dnKvGM_[base], f16Local, outCp);
@@ -225,9 +227,10 @@ private:
     }
 
     GlobalTensor<ioT> xGM_, wkvGM_, wgateGM_;
-    GlobalTensor<half> xF16GM_, wkvF16GM_, wgateF16GM_, dnKvGM_, dnScGM_;
+    GlobalTensor<ioT> xF16GM_, wkvF16GM_, wgateF16GM_, dnKvGM_, dnScGM_;
     GlobalTensor<float> dApeGM_;
-    uint32_t tLen_, hSize_, cSize_, crSize_, tPad_, coreNum_;
+    int64_t tLen_ = 0; // 64-bit：避免长序列在 Init 处被窄化截断
+    uint32_t hSize_, cSize_, crSize_, tPad_, coreNum_;
     TBuf<TPosition::VECCALC> inBuf_;
     TBuf<TPosition::VECCALC> f32Buf_;
     TBuf<TPosition::VECCALC> f16Buf_;
@@ -252,12 +255,12 @@ public:
         dCkGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(dCmpKv));
         smGM_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(smScore));
         kvGM_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(kvIn));
-        dnKvGM_.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(userWs + tilingData->dnKvWsOff));
-        dnScGM_.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(userWs + tilingData->dnScWsOff));
+        dnKvGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(userWs + tilingData->dnKvWsOff));
+        dnScGM_.SetGlobalBuffer(reinterpret_cast<__gm__ ioT*>(userWs + tilingData->dnScWsOff));
         apePartGM_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(userWs + tilingData->apePartWsOff));
         bSize_ = static_cast<uint32_t>(tilingData->batchSize);
-        sSize_ = static_cast<uint32_t>(tilingData->seqSize);
-        tLen_ = static_cast<uint32_t>(tilingData->tLen);
+        sSize_ = tilingData->seqSize;
+        tLen_ = tilingData->tLen;
         dSize_ = static_cast<uint32_t>(tilingData->headDim);
         crSize_ = static_cast<uint32_t>(tilingData->cmpRatio);
         coff_ = static_cast<uint32_t>(tilingData->coff);
@@ -303,8 +306,7 @@ public:
         // fp32 region: ape 2*cr + sm/kv/dkv 3*N + colAcc 4 + dC32 1
         // [+ hBTile cr, fp16 HiLo roundtrip only]
         uint32_t f32Elems = (2U * crSize_ + 3U * nRows_ + 5U) * seg + (planes - 1U) * crSize_ * seg;
-        uint32_t bufBytes =
-            f32Elems * sizeof(float) + seg * sizeof(ioT) + slots * planes * crSize_ * seg * sizeof(half);
+        uint32_t bufBytes = f32Elems * sizeof(float) + seg * sizeof(ioT) + slots * planes * crSize_ * seg * sizeof(ioT);
         pipe->InitBuffer(buf_, bufBytes);
         apeCur_ = buf_.Get<float>();
         apePrev_ = buf_.Get<float>()[crSize_ * seg];
@@ -322,12 +324,12 @@ public:
         }
         uint32_t byteOff = off * sizeof(float);
         dCIn_ = buf_.Get<uint8_t>().ReinterpretCast<ioT>()[byteOff / sizeof(ioT)];
-        uint32_t halfOff = (byteOff + seg * sizeof(ioT)) / sizeof(half);
+        uint32_t halfOff = (byteOff + seg * sizeof(ioT)) / sizeof(ioT);
         // tiles laid out plane-major: [hi cur][hi prev?] then [lo cur][lo prev?]
-        stageHiCur_ = buf_.Get<half>()[halfOff];
-        stageHiPrev_ = buf_.Get<half>()[halfOff + crSize_ * seg];
-        stageLoCur_ = buf_.Get<half>()[halfOff + slots * crSize_ * seg];
-        stageLoPrev_ = buf_.Get<half>()[halfOff + (slots + 1) * crSize_ * seg];
+        stageHiCur_ = buf_.Get<ioT>()[halfOff];
+        stageHiPrev_ = buf_.Get<ioT>()[halfOff + crSize_ * seg];
+        stageLoCur_ = buf_.Get<ioT>()[halfOff + slots * crSize_ * seg];
+        stageLoPrev_ = buf_.Get<ioT>()[halfOff + (slots + 1) * crSize_ * seg];
         if (isTh_) {
             // TH 逐 batch 走查元数据：cu_seqlens(B+1) + seqused(B) + start_pos(B)
             // int32，一次 MTE2 搬入 UB（走查标量读 UB）；
@@ -383,8 +385,9 @@ public:
                     const uint32_t fc = (j == 0U) ? sp : 0U;
                     const uint32_t pfc = (j == 1U) ? sp : 0U;
                     const uint32_t tokOff = (j == 0U) ? 0U : j * crSize_ - sp;
-                    ProcessBlockSegment(d0, static_cast<uint64_t>(b) * nblkIn_ + j, static_cast<uint64_t>(b) * sSize_,
-                                        tokOff, fc, pfc, j >= 1U);
+                    ProcessBlockSegment(d0, static_cast<uint64_t>(b) * nblkIn_ + j,
+                                        static_cast<uint64_t>(b) * static_cast<uint64_t>(sSize_), tokOff, fc, pfc,
+                                        j >= 1U);
                 }
             }
             // store this segment's d_ape partials into the core's private slot
@@ -442,27 +445,27 @@ private:
         for (uint32_t b = 0; b < bSize_ && rowBase < blkHi; b++) {
             const int64_t cuBaseI = static_cast<int64_t>(cuMeta_.GetValue(b));
             const int64_t cuNextI = static_cast<int64_t>(cuMeta_.GetValue(b + 1));
-            if (cuBaseI < 0 || cuBaseI > static_cast<int64_t>(tLen_) || cuNextI < cuBaseI ||
-                cuNextI > static_cast<int64_t>(tLen_)) {
+            if (cuBaseI < 0 || cuBaseI > tLen_ || cuNextI < cuBaseI || cuNextI > tLen_) {
                 continue; // 违规 batch：0 块（dn 保持 Phase0 全零），rowBase 不增
             }
-            const uint32_t cuBase = static_cast<uint32_t>(cuBaseI);
-            const uint32_t spanRaw = static_cast<uint32_t>(cuNextI - cuBaseI);
-            int64_t usedI = hasSq_ ? static_cast<int64_t>(sqMeta_.GetValue(b)) : static_cast<int64_t>(spanRaw);
-            usedI = (usedI < 0) ? 0 : ((usedI > static_cast<int64_t>(spanRaw)) ? static_cast<int64_t>(spanRaw) : usedI);
+            const int64_t cuBase = cuBaseI;
+            const int64_t spanRaw = cuNextI - cuBaseI;
+            int64_t usedI = hasSq_ ? static_cast<int64_t>(sqMeta_.GetValue(b)) : spanRaw;
+            usedI = (usedI < 0) ? 0 : ((usedI > spanRaw) ? spanRaw : usedI);
             int64_t spI = hasSp_ ? static_cast<int64_t>(spMeta_.GetValue(b)) : 0;
             spI = (spI < 0) ? 0 : spI; // 负值按 0；正值不 clamp（合法可远大于 span）
-            const uint32_t used = static_cast<uint32_t>(usedI);
-            const uint32_t sp = static_cast<uint32_t>(spI);
-            const uint32_t cmpEnd = (sp + used) / crSize_;
-            const uint32_t cmpStart = sp / crSize_;
-            const uint32_t nblkB = (cmpEnd > cmpStart) ? (cmpEnd - cmpStart) : 0U;
+            const int64_t used = usedI;
+            const int64_t sp = spI;
+            const int64_t cmpEnd = (sp + used) / static_cast<int64_t>(crSize_);
+            const int64_t cmpStart = sp / static_cast<int64_t>(crSize_);
+            const int64_t nblkB64 = (cmpEnd > cmpStart) ? (cmpEnd - cmpStart) : 0;
+            const uint32_t nblkB = static_cast<uint32_t>(MinU64(static_cast<uint64_t>(nblkB64), 0xFFFFFFFFULL));
             if (nblkB > 0U && rowBase + nblkB > blkLo) {
                 const uint32_t j0 = (rowBase > blkLo ? rowBase : blkLo) - rowBase;
                 const uint32_t jCap = (rowBase < nblkIn_) ? (nblkIn_ - rowBase) : 0U;
                 const uint32_t j1 = MinU32(MinU32(blkHi - rowBase, nblkB), jCap);
-                const uint32_t fc0 = sp - cmpStart * crSize_; // sp % cr：首块 cache 行数
-                const uint32_t head = crSize_ - fc0;          // 首块实际路由 token 数
+                const uint32_t fc0 = static_cast<uint32_t>(sp - cmpStart * static_cast<int64_t>(crSize_)); // sp % cr
+                const uint32_t head = crSize_ - fc0; // 首块实际路由 token 数
                 for (uint32_t j = j0; j < j1; j++) {
                     const uint32_t fc = (j == 0U) ? fc0 : 0U;
                     const uint32_t tokOff = (j == 0U) ? 0U : head + (j - 1U) * crSize_;
@@ -492,9 +495,8 @@ private:
     // d_x/d_wkv/d_wgate 全零。
     __aicore__ inline uint32_t UsedBlocks(uint32_t b, uint32_t sp) const
     {
-        const int64_t sqRaw = hasSq_ ? static_cast<int64_t>(sqGm_.GetValue(b)) : static_cast<int64_t>(sSize_);
-        const int64_t sq =
-            (sqRaw < 0) ? 0 : ((sqRaw > static_cast<int64_t>(sSize_)) ? static_cast<int64_t>(sSize_) : sqRaw);
+        const int64_t sqRaw = hasSq_ ? static_cast<int64_t>(sqGm_.GetValue(b)) : sSize_;
+        const int64_t sq = (sqRaw < 0) ? 0 : ((sqRaw > sSize_) ? sSize_ : sqRaw);
         return static_cast<uint32_t>((static_cast<int64_t>(sp) + sq) / crSize_);
     }
 
@@ -604,7 +606,7 @@ private:
         UnaryRepeatParams roundtrip{1, 1, rowBlk, 1};             // f16 NZ rows -> f32 rows
         if (coff_ == 1) {
             for (uint32_t g = 0; g < seg / 16; g++) {
-                Cast(stageHiCur_[g * crSize_ * 16], blk[g * 16], RoundMode::CAST_NONE, 16, crSize_, gather);
+                Cast(stageHiCur_[g * crSize_ * 16], blk[g * 16], CastF32ToIoRoundMode<ioT>(), 16, crSize_, gather);
             }
             if constexpr (std::is_same_v<ioT, half>) {
                 for (uint32_t g = 0; g < seg / 16; g++) {
@@ -612,13 +614,15 @@ private:
                 }
                 Sub(hBTile_, blk, hBTile_, static_cast<int32_t>(crSize_ * seg));
                 for (uint32_t g = 0; g < seg / 16; g++) {
-                    Cast(stageLoCur_[g * crSize_ * 16], hBTile_[g * 16], RoundMode::CAST_NONE, 16, crSize_, gather);
+                    Cast(stageLoCur_[g * crSize_ * 16], hBTile_[g * 16], CastF32ToIoRoundMode<ioT>(), 16, crSize_,
+                         gather);
                 }
             }
         } else {
             for (uint32_t g = 0; g < seg / 16; g++) {
-                Cast(stageHiCur_[g * crSize_ * 16], blk[seg + g * 16], RoundMode::CAST_NONE, 16, crSize_, gatherOdd);
-                Cast(stageHiPrev_[g * crSize_ * 16], blk[g * 16], RoundMode::CAST_NONE, 16, crSize_, gatherOdd);
+                Cast(stageHiCur_[g * crSize_ * 16], blk[seg + g * 16], CastF32ToIoRoundMode<ioT>(), 16, crSize_,
+                     gatherOdd);
+                Cast(stageHiPrev_[g * crSize_ * 16], blk[g * 16], CastF32ToIoRoundMode<ioT>(), 16, crSize_, gatherOdd);
             }
             if constexpr (std::is_same_v<ioT, half>) {
                 BinaryRepeatParams subPrm{1, 1, 1, rowBlk, row2Blk, rowBlk};
@@ -627,14 +631,16 @@ private:
                 }
                 Sub(hBTile_, blk[seg], hBTile_, seg, crSize_, subPrm);
                 for (uint32_t g = 0; g < seg / 16; g++) {
-                    Cast(stageLoCur_[g * crSize_ * 16], hBTile_[g * 16], RoundMode::CAST_NONE, 16, crSize_, gather);
+                    Cast(stageLoCur_[g * crSize_ * 16], hBTile_[g * 16], CastF32ToIoRoundMode<ioT>(), 16, crSize_,
+                         gather);
                 }
                 for (uint32_t g = 0; g < seg / 16; g++) {
                     Cast(hBTile_[g * 16], stageHiPrev_[g * crSize_ * 16], RoundMode::CAST_NONE, 16, crSize_, roundtrip);
                 }
                 Sub(hBTile_, blk, hBTile_, seg, crSize_, subPrm);
                 for (uint32_t g = 0; g < seg / 16; g++) {
-                    Cast(stageLoPrev_[g * crSize_ * 16], hBTile_[g * 16], RoundMode::CAST_NONE, 16, crSize_, gather);
+                    Cast(stageLoPrev_[g * crSize_ * 16], hBTile_[g * 16], CastF32ToIoRoundMode<ioT>(), 16, crSize_,
+                         gather);
                 }
             }
         }
@@ -645,7 +651,7 @@ private:
     // 覆盖 tile (rt,ct) 的 NZ group g0..g0+seg/16-1。组内目的行连续（行距 16 元素），
     // 常规情形为一次 2D DataCopyPad（seg/16 个 burst，源连续，目的 4KB 行距）。
     // Tile 单元 [hi|lo]（fp16 64KB）或仅 hi（bf16 32KB），单元 stride 随平面数。
-    __aicore__ inline void FlushSlotPlane(const GlobalTensor<half>& dn, const LocalTensor<half>& stage, uint32_t plane,
+    __aicore__ inline void FlushSlotPlane(const GlobalTensor<ioT>& dn, const LocalTensor<ioT>& stage, uint32_t plane,
                                           uint64_t r0, uint64_t c0, uint32_t rowOff, uint32_t nRFlush)
     {
         const uint32_t seg = segLen_;
@@ -685,7 +691,7 @@ private:
     // dn token [dnBase+tokOff-cr+pfc, dnBase+tokOff) 列 [d0, +seg)。
     // 每 slot 每 HiLo 平面一次 FlushSlotPlane（bf16 仅 hi）。
     // BSH: dnBase=b*S, tokOff=j*cr, fc=pfc=0；TH: dnBase=cu[b], tokOff/fc/pfc 由 sp 决定。
-    __aicore__ inline void FlushDn(const GlobalTensor<half>& dn, uint64_t dnBase, uint32_t tokOff, uint32_t d0,
+    __aicore__ inline void FlushDn(const GlobalTensor<ioT>& dn, uint64_t dnBase, uint32_t tokOff, uint32_t d0,
                                    uint32_t fc, uint32_t pfc, bool hasPrev)
     {
         uint64_t curRow = dnBase + tokOff;
@@ -707,8 +713,9 @@ private:
     GlobalTensor<ioT> dCkGM_;
     GlobalTensor<float> smGM_, kvGM_, apePartGM_;
     GlobalTensor<int32_t> cuGm_, sqGm_, spGm_;
-    GlobalTensor<half> dnKvGM_, dnScGM_;
-    uint32_t bSize_, sSize_, tLen_, dSize_, crSize_, coff_, nblk_, nblkIn_, nRows_, cSize_, segLen_;
+    GlobalTensor<ioT> dnKvGM_, dnScGM_;
+    int64_t sSize_ = 0, tLen_ = 0; // 64-bit：同 cast
+    uint32_t bSize_, dSize_, crSize_, coff_, nblk_, nblkIn_, nRows_, cSize_, segLen_;
     uint32_t blocksPerCore_, scatterCoreNum_, dnTilesT_;
     bool isTh_ = false;
     bool hasSq_ = false;
@@ -717,7 +724,7 @@ private:
     TBuf<TPosition::VECCALC> metaBuf_;
     LocalTensor<float> apeCur_, apePrev_, sm_, kvBlk_, dkvBlk_, colAcc_, dC32_, hBTile_;
     LocalTensor<ioT> dCIn_;
-    LocalTensor<half> stageHiCur_, stageHiPrev_, stageLoCur_, stageLoPrev_;
+    LocalTensor<ioT> stageHiCur_, stageHiPrev_, stageLoCur_, stageLoPrev_;
     LocalTensor<int32_t> cuMeta_, sqMeta_, spMeta_;
 };
 

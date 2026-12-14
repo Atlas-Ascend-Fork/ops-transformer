@@ -47,4 +47,13 @@ __aicore__ inline void SetWaitFlag()
     AscendC::WaitFlag<evt>(eventId);
 }
 
+// f32 -> ioT cast 的 round mode。arch22(910_93) vconv 对 float->bfloat16_t 仅支持
+// RINT/FLOOR/CEIL/ROUND/TRUNC（不支持 CAST_NONE）；RINT 为就近偶数舍入，与
+// fp16 路径 CAST_NONE 的语义一致。
+template <typename T>
+__aicore__ inline constexpr RoundMode CastF32ToIoRoundMode()
+{
+    return std::is_same_v<T, bfloat16_t> ? RoundMode::CAST_RINT : RoundMode::CAST_NONE;
+}
+
 #endif // COMPRESSOR_GRAD_COMMON_ARCH22_H

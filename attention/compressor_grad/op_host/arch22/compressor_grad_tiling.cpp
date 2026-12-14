@@ -936,6 +936,16 @@ ge::graphStatus CompressorGradTilingA3::CheckBlockDimConstrain() const
 
 ge::graphStatus CompressorGradTilingA3::CheckA3Constraints() const
 {
+    // kernel 侧 token/序列计数与块索引为 32 位：S 与 T 必须落在 uint32 内，否则
+    // kernel Init 的窄化会静默截断。越界形状一律拒绝兜底；当前规格远达不到该界。
+    constexpr int64_t kMaxU32 = static_cast<int64_t>(0xFFFFFFFFLL);
+    OP_CHECK_IF(baseParams_.seqSize < 0 || baseParams_.seqSize > kMaxU32 || baseParams_.tokenSize < 0 ||
+                    baseParams_.tokenSize > kMaxU32,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    context_->opName, "seqSize/tokenSize",
+                    std::to_string(baseParams_.seqSize) + "/" + std::to_string(baseParams_.tokenSize),
+                    "must fit in uint32 (kernel uses 32-bit token/block indices)"),
+                return ge::GRAPH_FAILED);
     if (context_->layout == LayoutType::LAYOUT_TH) {
         // TH：块数由 cu_seqlens/seqused 值决定（kernel 运行时判定），合法 0 块
         // （全 batch 不足一个完整块时 dn 全零、gemm 输出全 0，与 A5/golden 一致）；
