@@ -447,6 +447,140 @@ TEST_F(L2MoeDistributeCombineAddRmsNormTest, TestMoeDistributeCombineAddRmsNormV
     EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
 }
 
+// 回归：V1 入口对非连续 rstdOut 应在第一阶段拒绝，同形状连续输出作为对照
+TEST_F(L2MoeDistributeCombineAddRmsNormTest, TestMoeDistributeCombineAddRmsNorm_NonContiguousRstdOut)
+{
+    TensorDesc expandX = TensorDesc({32, 7168}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc expertIds = TensorDesc({32, 8}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc expandIdx = TensorDesc({32 * 8}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc epSendCounts = TensorDesc({8}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc expertScales = TensorDesc({32, 8}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc residualX = TensorDesc({32, 1, 7168}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc gamma = TensorDesc({7168}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc tpSendCounts = TensorDesc({1}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc xActiveMask = TensorDesc({}, ACL_BOOL, ACL_FORMAT_ND);
+    TensorDesc activationScale = TensorDesc({32, 8}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc weightScale = TensorDesc({32, 8}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc groupList = TensorDesc({8}, ACL_INT64, ACL_FORMAT_ND);
+    TensorDesc expandScales = TensorDesc({32}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc sharedExpertX = TensorDesc({32, 1, 7168}, ACL_BF16, ACL_FORMAT_ND);
+
+    char groupEp[] = "test_moe_distribute_combine_add_rms_norm_ep";
+    int64_t epWorldSize = 8;
+    int64_t epRankId = 0;
+    int64_t moeExpertNum = 256;
+    char groupTp[] = "test_moe_distribute_combine_add_rms_norm_tp";
+    int64_t tpWorldSize = 1;
+    int64_t tpRankId = 0;
+    int64_t expertShardType = 0;
+    int64_t sharedExpertNum = 1;
+    int64_t sharedExpertRankNum = 0;
+    int64_t globalBs = 0;
+    int64_t outDtype = 0;
+    int64_t commQuantMode = 0;
+    int64_t groupListType = 0;
+    float normEps = 1e-6;
+    char commAlg[] = "";
+
+    TensorDesc y = TensorDesc({32, 1, 7168}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc x = TensorDesc({32, 1, 7168}, ACL_BF16, ACL_FORMAT_ND);
+    // 形状正确但非连续：view (32,1,1)，strides {2,1,1}，storage (64,1,1)
+    TensorDesc rstdOutNonContig = TensorDesc({32, 1, 1}, ACL_FLOAT, ACL_FORMAT_ND, {2, 1, 1}, 0, {64, 1, 1});
+    // 对照：相同 storage (64,1,1)，仅 strides 为连续 {1,1,1}，确保校验只依据 stride 而非 storage 形状
+    TensorDesc rstdOutContig = TensorDesc({32, 1, 1}, ACL_FLOAT, ACL_FORMAT_ND, {1, 1, 1}, 0, {64, 1, 1});
+
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    auto utNonContig = OP_API_UT(
+        aclnnMoeDistributeCombineAddRmsNorm,
+        INPUT(expandX, expertIds, expandIdx, epSendCounts, expertScales, residualX, gamma, tpSendCounts, xActiveMask,
+              activationScale, weightScale, groupList, expandScales, sharedExpertX, groupEp, epWorldSize, epRankId,
+              moeExpertNum, groupTp, tpWorldSize, tpRankId, expertShardType, sharedExpertNum, sharedExpertRankNum,
+              globalBs, outDtype, commQuantMode, groupListType, commAlg, normEps),
+        OUTPUT(y, rstdOutNonContig, x));
+    EXPECT_EQ(utNonContig.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+
+    workspaceSize = 0;
+    executor = nullptr;
+    auto utContig = OP_API_UT(
+        aclnnMoeDistributeCombineAddRmsNorm,
+        INPUT(expandX, expertIds, expandIdx, epSendCounts, expertScales, residualX, gamma, tpSendCounts, xActiveMask,
+              activationScale, weightScale, groupList, expandScales, sharedExpertX, groupEp, epWorldSize, epRankId,
+              moeExpertNum, groupTp, tpWorldSize, tpRankId, expertShardType, sharedExpertNum, sharedExpertRankNum,
+              globalBs, outDtype, commQuantMode, groupListType, commAlg, normEps),
+        OUTPUT(y, rstdOutContig, x));
+    // op_api UT 无 NPU/HCCL 通信域，连续 rstdOut 通过连续性校验后，inner 在 tiling/runtime 阶段返回
+    // ACLNN_ERR_RUNTIME_ERROR(361001)；断言精确错误码，避免其他错误码误通过。
+    EXPECT_EQ(utContig.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_RUNTIME_ERROR);
+}
+
+// 回归：V2 入口对非连续 rstdOut 应在第一阶段拒绝，同形状连续输出作为对照
+TEST_F(L2MoeDistributeCombineAddRmsNormTest, TestMoeDistributeCombineAddRmsNormV2_NonContiguousRstdOut)
+{
+    TensorDesc expandX = TensorDesc({32, 7168}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc expertIds = TensorDesc({32, 8}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc expandIdx = TensorDesc({32 * 8}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc epSendCounts = TensorDesc({8}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc expertScales = TensorDesc({32, 8}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc residualX = TensorDesc({32, 1, 7168}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc gamma = TensorDesc({7168}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc tpSendCounts = TensorDesc({1}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc sharedExpertX = TensorDesc({32, 1, 7168}, ACL_BF16, ACL_FORMAT_ND);
+
+    char groupEp[] = "test_moe_distribute_combine_add_rms_norm_ep";
+    int64_t epWorldSize = 8;
+    int64_t epRankId = 0;
+    int64_t moeExpertNum = 256;
+    char groupTp[] = "test_moe_distribute_combine_add_rms_norm_tp";
+    int64_t tpWorldSize = 1;
+    int64_t tpRankId = 0;
+    int64_t expertShardType = 0;
+    int64_t sharedExpertNum = 1;
+    int64_t sharedExpertRankNum = 0;
+    int64_t globalBs = 0;
+    int64_t outDtype = 0;
+    int64_t commQuantMode = 0;
+    int64_t groupListType = 0;
+    float normEps = 1e-6;
+    char commAlg[] = "";
+    int64_t zeroExpertNum = 0;
+    int64_t copyExpertNum = 0;
+    int64_t constExpertNum = 0;
+
+    TensorDesc y = TensorDesc({32, 1, 7168}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc xOut = TensorDesc({32, 1, 7168}, ACL_BF16, ACL_FORMAT_ND);
+    // 形状正确但非连续：view (32,1,1)，strides {2,1,1}，storage (64,1,1)
+    TensorDesc rstdOutNonContig = TensorDesc({32, 1, 1}, ACL_FLOAT, ACL_FORMAT_ND, {2, 1, 1}, 0, {64, 1, 1});
+    // 对照：相同 storage (64,1,1)，仅 strides 为连续 {1,1,1}，确保校验只依据 stride 而非 storage 形状
+    TensorDesc rstdOutContig = TensorDesc({32, 1, 1}, ACL_FLOAT, ACL_FORMAT_ND, {1, 1, 1}, 0, {64, 1, 1});
+
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    auto utNonContig =
+        OP_API_UT(aclnnMoeDistributeCombineAddRmsNormV2,
+                  INPUT(expandX, expertIds, expandIdx, epSendCounts, expertScales, residualX, gamma, tpSendCounts,
+                        nullptr, nullptr, nullptr, nullptr, nullptr, sharedExpertX, nullptr, nullptr, nullptr, nullptr,
+                        nullptr, groupEp, epWorldSize, epRankId, moeExpertNum, groupTp, tpWorldSize, tpRankId,
+                        expertShardType, sharedExpertNum, sharedExpertRankNum, globalBs, outDtype, commQuantMode,
+                        groupListType, commAlg, normEps, zeroExpertNum, copyExpertNum, constExpertNum),
+                  OUTPUT(y, rstdOutNonContig, xOut));
+    EXPECT_EQ(utNonContig.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+
+    workspaceSize = 0;
+    executor = nullptr;
+    auto utContig =
+        OP_API_UT(aclnnMoeDistributeCombineAddRmsNormV2,
+                  INPUT(expandX, expertIds, expandIdx, epSendCounts, expertScales, residualX, gamma, tpSendCounts,
+                        nullptr, nullptr, nullptr, nullptr, nullptr, sharedExpertX, nullptr, nullptr, nullptr, nullptr,
+                        nullptr, groupEp, epWorldSize, epRankId, moeExpertNum, groupTp, tpWorldSize, tpRankId,
+                        expertShardType, sharedExpertNum, sharedExpertRankNum, globalBs, outDtype, commQuantMode,
+                        groupListType, commAlg, normEps, zeroExpertNum, copyExpertNum, constExpertNum),
+                  OUTPUT(y, rstdOutContig, xOut));
+    // op_api UT 无 NPU/HCCL 通信域，连续 rstdOut 通过连续性校验后，inner 在 tiling/runtime 阶段返回
+    // ACLNN_ERR_RUNTIME_ERROR(361001)；断言精确错误码，避免其他错误码误通过。
+    EXPECT_EQ(utContig.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_RUNTIME_ERROR);
+}
+
 TEST_F(L2MoeDistributeCombineAddRmsNormTest, TestMoeDistributeCombineAddRmsNorm_NullExpandX)
 {
     TensorDesc expertIds = TensorDesc({32, 8}, ACL_INT32, ACL_FORMAT_ND);
@@ -705,6 +839,50 @@ TEST_F(L2MoeDistributeCombineAddRmsNormTest, TestMoeDistributeCombineAddRmsNorm_
                               epRankId, moeExpertNum, groupTp, tpWorldSize, tpRankId, expertShardType, sharedExpertNum,
                               sharedExpertRankNum, globalBs, outDtype, commQuantMode, groupListType, commAlg, normEps),
                         OUTPUT(y, rstdOut, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_NULLPTR);
+}
+
+TEST_F(L2MoeDistributeCombineAddRmsNormTest, TestMoeDistributeCombineAddRmsNorm_NullRstdOut)
+{
+    TensorDesc expandX = TensorDesc({32, 7168}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc expertIds = TensorDesc({32, 8}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc expandIdx = TensorDesc({32 * 8}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc epSendCounts = TensorDesc({8}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc expertScales = TensorDesc({32, 8}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc residualX = TensorDesc({32, 1, 7168}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc gamma = TensorDesc({7168}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc tpSendCounts = TensorDesc({1}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc sharedExpertX = TensorDesc({32, 1, 7168}, ACL_BF16, ACL_FORMAT_ND);
+
+    char groupEp[] = "test_moe_distribute_combine_add_rms_norm_ep";
+    int64_t epWorldSize = 8;
+    int64_t epRankId = 0;
+    int64_t moeExpertNum = 256;
+    char groupTp[] = "test_moe_distribute_combine_add_rms_norm_tp";
+    int64_t tpWorldSize = 1;
+    int64_t tpRankId = 0;
+    int64_t expertShardType = 0;
+    int64_t sharedExpertNum = 1;
+    int64_t sharedExpertRankNum = 0;
+    int64_t globalBs = 0;
+    int64_t outDtype = 0;
+    int64_t commQuantMode = 0;
+    int64_t groupListType = 0;
+    float normEps = 1e-6;
+    char commAlg[] = "";
+
+    TensorDesc y = TensorDesc({32, 1, 7168}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc xOut = TensorDesc({32, 1, 7168}, ACL_BF16, ACL_FORMAT_ND);
+
+    auto ut = OP_API_UT(aclnnMoeDistributeCombineAddRmsNorm,
+                        INPUT(expandX, expertIds, expandIdx, epSendCounts, expertScales, residualX, gamma, tpSendCounts,
+                              nullptr, nullptr, nullptr, nullptr, nullptr, sharedExpertX, groupEp, epWorldSize,
+                              epRankId, moeExpertNum, groupTp, tpWorldSize, tpRankId, expertShardType, sharedExpertNum,
+                              sharedExpertRankNum, globalBs, outDtype, commQuantMode, groupListType, commAlg, normEps),
+                        OUTPUT(y, nullptr, xOut));
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
     aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);

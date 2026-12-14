@@ -371,7 +371,7 @@ Note that this interface must be used together with aclnnMoeDistributeDispatchV2
 <td>FLOAT32</td>
 <td>ND</td>
 <td>3</td>
-<td>√</td>
+<td>-</td>
 </tr>
 <tr>
 <td>xOut</td>

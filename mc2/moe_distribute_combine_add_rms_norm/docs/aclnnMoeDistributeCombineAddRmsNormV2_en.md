@@ -545,7 +545,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
     <td>FLOAT32</td>
     <td>ND</td>
     <td>3</td>
-    <td>√</td>
+    <td>-</td>
     </tr>
     <tr>
     <td>xOut</td>
@@ -627,7 +627,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
     <tr>
     <td>ACLNN_ERR_PARAM_INVALID</td>
     <td>161002</td>
-    <td>1. The data type of inputs or outputs is not supported.</td>
+    <td>1. The data type of inputs or outputs is not supported;<br>2. Non-contiguous rstdOut is not supported.</td>
     </tr>
     <tr>
     <td class="merged-cell" rowspan="2">ACLNN_ERR_INNER_TILING_ERROR</td>

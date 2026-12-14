@@ -369,7 +369,7 @@ $$
 <td>FLOAT32</td>
 <td>ND</td>
 <td>3</td>
-<td>√</td>
+<td>-</td>
 </tr>
 <tr>
 <td>xOut</td>

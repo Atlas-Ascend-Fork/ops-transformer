@@ -543,7 +543,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
     <td>FLOAT32</td>
     <td>ND</td>
     <td>3</td>
-    <td>√</td>
+    <td>-</td>
     </tr>
     <tr>
     <td>xOut</td>
@@ -625,7 +625,7 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormV2(
     <tr>
     <td>ACLNN_ERR_PARAM_INVALID</td>
     <td>161002</td>
-    <td>1. 输入和输出的数据类型不在支持的范围内。</td>
+    <td>1. 输入和输出的数据类型不在支持的范围内；<br>2. rstdOut不支持非连续。</td>
     </tr>
     <tr>
     <td class="merged-cell" rowspan="2">ACLNN_ERR_INNER_TILING_ERROR</td>

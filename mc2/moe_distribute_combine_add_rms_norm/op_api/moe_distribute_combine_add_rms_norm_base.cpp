@@ -19,6 +19,7 @@
 #include "aclnn_kernels/common/op_error_check.h"
 #include "opdev/op_log.h"
 #include "opdev/common_types.h"
+#include "opdev/tensor_view_utils.h"
 #include "aclnn_moe_distribute_combine_add_rms_norm_v2.h"
 #include "mc2_log_compat.h"
 #include "moe_distribute_combine_add_rms_norm_base.h"
@@ -111,6 +112,13 @@ aclnnStatus aclnnMoeDistributeCombineAddRmsNormGetWorkspaceSizeBase(
     auto retParam = CombineArnCheckParams(expandX, expertIds, assistInfoForCombine, epSendCounts, tpSendCountsOptional,
                                           expertScales, groupEp, groupTp, xOut, is910B);
     CHECK_RET(retParam == ACLNN_SUCCESS, retParam);
+    OP_CHECK_NULL(rstdOut, return ACLNN_ERR_PARAM_NULLPTR);
+    // kernel按线性地址写rstdOut，非连续视图会漏写视图内元素并覆盖视图外storage，此处直接拒绝
+    if (!rstdOut->IsEmpty() && !op::IsContiguous(rstdOut)) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("aclnnMoeDistributeCombineAddRmsNorm", "rstdOut", "non-contiguous",
+                                              "rstdOut must be contiguous.");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     aclnnStatus ret;
     char groupEpBuf[HCCL_GROUP_NAME_MAX] = {0};
     SafeCopyGroupBuf(groupEpBuf, HCCL_GROUP_NAME_MAX, groupEp, HCCL_GROUP_NAME_MAX - 1);
