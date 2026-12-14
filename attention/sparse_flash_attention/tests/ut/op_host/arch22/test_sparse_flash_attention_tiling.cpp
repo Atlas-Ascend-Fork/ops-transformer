@@ -332,14 +332,17 @@ TEST_F(SparseFlashAttentionTiling, SparseFlashAttention_910b_tiling_7)
          {"return_softmax_lse", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}},
         &compileInfo, "Ascend910B", 64, 262144, 16384);
     int64_t expectTilingKey = 50306; // 17538 | HAS_ROPE(bit15)
-    // The framework compares tiling data as packed int64 words. The page stride
-    // is the high uint32 in this word; derive its value from the 128-row page.
+    // Each pitch occupies the upper 32 bits of a serialized word.
+    // The RoPE pitch shares its word with qSeqSize, which is 128 in this case.
     constexpr uint32_t pageSize = 128;
-    const auto packedPageStride = static_cast<uint64_t>(pageSize) << 32;
-    std::string expectTilingData = "549755813889 128 128 4407522836751581185 4294967424 1 3 "
+    constexpr uint32_t querySize = 128;
+    constexpr uint64_t packedPageStride = static_cast<uint64_t>(pageSize) << 32;
+    std::string expectTilingData = "549755813889 " + std::to_string(packedPageStride | querySize) +
+                                   " 128 4407522836751581185 4294967424 1 3 "
                                    "9223372036854775807 9223372036854775807 2 1 2048 " +
                                    std::to_string(packedPageStride) +
-                                   " 36028797018963968 262144 197525504 64 281474976727040 549755814016 ";
+                                   " 36028797018963968 262144 197525504 64"
+                                   " 281474976727040 549755814016 ";
     std::vector<size_t> expectWorkspaces = {214302720};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData);
 
@@ -349,24 +352,37 @@ TEST_F(SparseFlashAttentionTiling, SparseFlashAttention_910b_tiling_7)
     std::vector<uint8_t> before(schema.GetDataSize());
     std::vector<uint8_t> after(schema.GetDataSize());
     schema.baseParams.set_keyStride0(0);
+    schema.baseParams.set_keyRopeStride0(0);
     schema.SaveToBuffer(before.data(), before.size());
+    auto findOffset = [&]() {
+        schema.SaveToBuffer(after.data(), after.size());
+        size_t offset = 0;
+        while (offset < before.size() && before[offset] == after[offset]) {
+            ++offset;
+        }
+        return offset;
+    };
     schema.baseParams.set_keyStride0(0x01010101);
-    schema.SaveToBuffer(after.data(), after.size());
-    size_t strideOffset = 0;
-    while (strideOffset < before.size() && before[strideOffset] == after[strideOffset]) {
-        ++strideOffset;
-    }
-    ASSERT_LT(strideOffset + sizeof(uint32_t), before.size());
+    const size_t strideOffset = findOffset();
+    schema.baseParams.set_keyStride0(0);
+    schema.baseParams.set_keyRopeStride0(0x01010101);
+    const size_t ropeStrideOffset = findOffset();
+    ASSERT_LT(strideOffset, before.size());
+    ASSERT_LT(ropeStrideOffset, before.size());
+    ASSERT_NE(strideOffset, ropeStrideOffset);
 
-    auto expectPagePitch = [&](const gert::TilingContextPara& params, uint32_t expected) {
+    auto expectPagePitch = [&](const gert::TilingContextPara& params, uint32_t expected, uint32_t expectedRope) {
         TilingInfo result;
         ASSERT_TRUE(ExecuteTiling(params, result));
         ASSERT_GE(result.tilingDataSize, strideOffset + sizeof(uint32_t));
+        ASSERT_GE(result.tilingDataSize, ropeStrideOffset + sizeof(uint32_t));
         uint32_t actual = 0;
         std::memcpy(&actual, result.tilingData.get() + strideOffset, sizeof(actual));
         EXPECT_EQ(actual, expected);
+        std::memcpy(&actual, result.tilingData.get() + ropeStrideOffset, sizeof(actual));
+        EXPECT_EQ(actual, expectedRope);
     };
-    expectPagePitch(tilingContextPara, pageSize);
+    expectPagePitch(tilingContextPara, pageSize, pageSize);
 
     // PA pages contain 128 rows but their physical starts are 160 rows apart.
     auto padded = tilingContextPara;
@@ -376,20 +392,23 @@ TEST_F(SparseFlashAttentionTiling, SparseFlashAttention_910b_tiling_7)
     for (auto index : {1, 2, 8}) {
         padded.inputTensorDesc_[index].hasStride_ = true;
     }
-    expectPagePitch(padded, 160);
+    expectPagePitch(padded, 160, 160);
 
     // LSE enabled also accepts the padded PA layout and retains its page pitch.
     auto paddedLse = padded;
     paddedLse.attrs_[8].attr_ = Ops::Transformer::AnyValue::CreateFrom<bool>(true);
     paddedLse.outputTensorDesc_[1] = {{{1, 1, 128, 128}, {1, 1, 128, 128}}, ge::DT_FLOAT, ge::FORMAT_ND};
     paddedLse.outputTensorDesc_[2] = {{{1, 1, 128, 128}, {1, 1, 128, 128}}, ge::DT_FLOAT, ge::FORMAT_ND};
-    expectPagePitch(paddedLse, 160);
+    expectPagePitch(paddedLse, 160, 160);
 
     // RoPE tensors may both be omitted, including with LSE and PA stride.
     auto noRope = paddedLse;
     noRope.inputTensorDesc_[7] = {{{}, {}}, ge::DT_BF16, ge::FORMAT_ND};
     noRope.inputTensorDesc_[8] = {{{}, {}}, ge::DT_BF16, ge::FORMAT_ND};
-    expectPagePitch(noRope, 160);
+    expectPagePitch(noRope, 160, 0);
+    noRope.inputTensorDesc_[1].hasStride_ = false;
+    noRope.inputTensorDesc_[2].hasStride_ = false;
+    expectPagePitch(noRope, pageSize, 0);
 
     // Passing only one RoPE tensor is invalid.
     auto oneRope = padded;
@@ -407,16 +426,16 @@ TEST_F(SparseFlashAttentionTiling, SparseFlashAttention_910b_tiling_7)
     }
     contiguousCaches.inputTensorDesc_[8].stride_ = gert::Stride({128 * 64, 64, 64, 1});
     contiguousCaches.inputTensorDesc_[8].hasStride_ = true;
-    expectPagePitch(contiguousCaches, pageSize);
+    expectPagePitch(contiguousCaches, pageSize, pageSize);
 
-    // A contiguous K must not hide a padded V or K_rope with a different pitch.
+    // K and V must agree even when K has no padding.
     auto valueOnlyPadded = contiguousCaches;
     valueOnlyPadded.inputTensorDesc_[2].stride_ = gert::Stride({160 * 512, 512, 512, 1});
     ExecuteTestCase(valueOnlyPadded, ge::GRAPH_FAILED);
 
     auto ropeOnlyPadded = contiguousCaches;
     ropeOnlyPadded.inputTensorDesc_[8].stride_ = gert::Stride({160 * 64, 64, 64, 1});
-    ExecuteTestCase(ropeOnlyPadded, ge::GRAPH_FAILED);
+    expectPagePitch(ropeOnlyPadded, pageSize, 160);
 
     auto valueAndRopePadded = valueOnlyPadded;
     valueAndRopePadded.inputTensorDesc_[8].stride_ = gert::Stride({160 * 64, 64, 64, 1});
@@ -442,10 +461,14 @@ TEST_F(SparseFlashAttentionTiling, SparseFlashAttention_910b_tiling_7)
     partialRow.inputTensorDesc_[1].stride_ = gert::Stride({160 * 512 + 1, 512, 512, 1});
     ExecuteTestCase(partialRow, ge::GRAPH_FAILED);
 
-    // RoPE cache must use the same page pitch as K and V.
-    auto mismatchRope = padded;
-    mismatchRope.inputTensorDesc_[8].stride_ = gert::Stride({161 * 64, 64, 64, 1});
-    ExecuteTestCase(mismatchRope, ge::GRAPH_FAILED);
+    // RoPE may have a different physical pitch from K/V.
+    auto independentRope = padded;
+    independentRope.inputTensorDesc_[8].stride_ = gert::Stride({161 * 64, 64, 64, 1});
+    expectPagePitch(independentRope, 160, 161);
+    independentRope.inputTensorDesc_[8].stride_ = gert::Stride({128 * 64, 64, 64, 1});
+    expectPagePitch(independentRope, 160, pageSize);
+    independentRope.inputTensorDesc_[8].stride_ = gert::Stride({128 * 64 + 1, 64, 64, 1});
+    ExecuteTestCase(independentRope, ge::GRAPH_FAILED);
 }
 
 // the layout_kv is PA_BSND, blockTable must be provided.

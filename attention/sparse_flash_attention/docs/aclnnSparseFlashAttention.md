@@ -538,7 +538,7 @@ aclnnStatus aclnnSparseFlashAttention(
   - N1支持1~128。
   - sparseBlockSizeOptional支持[1,128]，且要求是2的幂次方，在PageAttention场景下要求sparseBlockSizeOptional整除blockSize。
   - 仅在layoutKvOptional为PA_BSND时，key、value和keyRopeOptional支持首轴非连续，其余轴必须连续。
-  - A2/A3的PA_BSND场景下，key、value和传入的keyRopeOptional的首轴stride须为各自每个token元素数的整数倍，换算成token行数后的物理页间距必须一致且不小于逻辑页大小。
+  - A2/A3的PA_BSND场景下，key、value和传入的keyRopeOptional的首轴stride须为各自每个token元素数的整数倍，换算成token行数后的物理页间距不得小于逻辑页大小。key和value的物理页间距必须一致，RoPE缓存可使用独立的物理页间距。
   - returnSoftmaxLse为True时，支持layoutKvOptional为PA_BSND，返回softmaxMax和softmaxSum；默认值仍为False。
 
 ## 调用示例

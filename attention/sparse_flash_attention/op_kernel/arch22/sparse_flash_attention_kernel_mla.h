@@ -243,6 +243,7 @@ __aicore__ inline void SparseFlashAttentionMla<SFAT>::InitTilingData()
     sfaKernelConstInfo.maxBlockNumPerBatch = tilingData->baseParams.maxBlockNumPerBatch;
     sfaKernelConstInfo.kvCacheBlockSize = tilingData->baseParams.blockSize;
     sfaKernelConstInfo.keyStride0 = tilingData->baseParams.keyStride0;
+    sfaKernelConstInfo.keyRopeStride0 = tilingData->baseParams.keyRopeStride0;
     sfaKernelConstInfo.outputLayout = static_cast<SFA_LAYOUT>(tilingData->baseParams.outputLayout);
     sfaKernelConstInfo.mBaseSize = tilingData->innerSplitParams.mBaseSize;
     sfaKernelConstInfo.s2BaseSize = tilingData->innerSplitParams.s2BaseSize;

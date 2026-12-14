@@ -211,7 +211,7 @@ aclnnStatus aclnnSparseFlashAttentionV3(
 - key, value, and keyRopeOptional support axis-0 non-contiguity only when layoutKvOptional is PA_BSND. All other axes must be contiguous.
 
   <!-- npu="A3,910b" id15 -->
-  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: In the PA_BSND scenario, the axis-0 stride of key, value, and the passed keyRopeOptional must be an integer multiple of the number of elements per token of each. The physical page pitches after conversion to token rows must be consistent and no smaller than the logical page size.
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: In the PA_BSND scenario, the axis-0 stride of key, value, and the passed keyRopeOptional must be an integer multiple of the number of elements per token of each. The physical page pitches after conversion to token rows must be at least the logical page size. The pitches of key and value must match. The RoPE cache can use a different pitch.
   <!-- end id15 -->
 
 - The sinksOptional parameter does not support being passed.

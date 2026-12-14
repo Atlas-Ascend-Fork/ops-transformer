@@ -209,7 +209,7 @@ aclnnStatus aclnnSparseFlashAttentionV3(
 - 仅在layoutKvOptional为PA_BSND时，key、value和keyRopeOptional支持首轴非连续，其余轴必须连续。
 
   <!-- npu="A3,910b" id15 -->
-  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：PA_BSND场景下，key、value和传入的keyRopeOptional的首轴stride须为各自每个token元素数的整数倍，换算成token行数后的物理页间距必须一致且不小于逻辑页大小。
+  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：PA_BSND场景下，key、value和传入的keyRopeOptional的首轴stride须为各自每个token元素数的整数倍，换算成token行数后的物理页间距不得小于逻辑页大小。key和value的物理页间距必须一致，RoPE缓存可使用独立的物理页间距。
   <!-- end id15 -->
 
 - 参数sinksOptional不支持传入。

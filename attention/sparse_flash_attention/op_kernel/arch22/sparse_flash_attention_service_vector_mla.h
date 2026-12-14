@@ -73,8 +73,13 @@ public:
                                    uint32_t sfaDealRows, uint32_t sfaColumns, uint32_t sfaActualColumns);
     // ================================Vector0==========================================
     __aicore__ inline void MergeKv(const RunInfo& sfaVecRunInfo);
-    __aicore__ inline int64_t GetKeyGmOffset(int64_t realS2Idx, const RunInfo& sfaVecRunInfo, int64_t s2IdLimit);
-    __aicore__ inline int64_t GetKeyRopeGmOffset(int64_t realS2Idx, const RunInfo& sfaVecRunInfo, int64_t s2IdLimit);
+    struct KeyRowOffsets {
+        int64_t nope = -1;
+        int64_t rope = -1;
+    };
+    __aicore__ inline void GetKeyRowOffsets(int64_t realS2Idx, const RunInfo& sfaVecRunInfo, int64_t s2IdLimit,
+                                            KeyRowOffsets& offsets);
+    __aicore__ inline int64_t GetCopyStrideBytes(int64_t srcRowOffset1, int64_t srcRowOffset2, int64_t headDim);
     __aicore__ inline void GetRealS2Idx(int64_t s2GmOffset, int64_t& realS2Idx, int64_t topkGmBaseOffset,
                                         const RunInfo& sfaVecRunInfo);
     __aicore__ inline void CopyInKv(int64_t& mte2Size, int64_t mte3Size, int64_t mergeMte3Idx, int64_t realS2Idx1,
@@ -82,7 +87,7 @@ public:
     __aicore__ inline void CopyOutMrgeResult(int64_t mte2Size, int64_t mte3Size, int64_t s2StartGmOffset,
                                              int64_t mergeMte3Idx, const RunInfo& sfaVecRunInfo);
     __aicore__ inline void CopyInSingleKv(int64_t& mte2Size, int64_t mte3Size, int64_t mergeMte3Idx, int64_t realS2Idx,
-                                          int64_t keyBNBOffset, int64_t s2IdLimit, const RunInfo& sfaVecRunInfo);
+                                          const KeyRowOffsets& offsets, int64_t s2IdLimit);
     __aicore__ inline void SetInfInBlk(const LocalTensor<T>& mmResUb, uint32_t sfaDealRows, uint32_t sfaColumns,
                                        uint64_t startId, uint64_t endId);
     __aicore__ inline void SetMidInf(const LocalTensor<T>& mmResUb, uint32_t sfaDealRows, uint32_t sfaColumns,
@@ -890,51 +895,57 @@ __aicore__ inline void SFAVectorService<SFAT>::GetRealS2Idx(int64_t s2GmOffset, 
 }
 
 template <typename SFAT>
-__aicore__ inline int64_t SFAVectorService<SFAT>::GetKeyGmOffset(int64_t realS2Idx, const RunInfo& sfaVecRunInfo,
-                                                                 int64_t s2IdLimit)
+__aicore__ inline void SFAVectorService<SFAT>::GetKeyRowOffsets(int64_t realS2Idx, const RunInfo& sfaVecRunInfo,
+                                                                int64_t s2IdLimit, KeyRowOffsets& offsets)
 {
     if (realS2Idx < 0 || realS2Idx >= s2IdLimit) {
-        return -1;
+        offsets = {};
+        return;
     }
-    int64_t realKeyGmOffset = 0;
+
     if constexpr (PAGE_ATTENTION) {
         int64_t blkTableIdx = realS2Idx / sfaVecConstInfo.kvCacheBlockSize;
         int64_t blkTableOffset = realS2Idx % sfaVecConstInfo.kvCacheBlockSize;
-        realKeyGmOffset = blkTableGm_.GetValue(sfaVecRunInfo.bIdx * sfaVecConstInfo.maxBlockNumPerBatch + blkTableIdx) *
-                              static_cast<int64_t>(sfaVecConstInfo.keyStride0) *
-                              static_cast<int64_t>(sfaVecConstInfo.kvHeadNum) +
-                          blkTableOffset;
+        const int64_t pageId =
+            blkTableGm_.GetValue(sfaVecRunInfo.bIdx * sfaVecConstInfo.maxBlockNumPerBatch + blkTableIdx);
+        offsets.nope =
+            pageId * sfaVecConstInfo.keyStride0 * static_cast<int64_t>(sfaVecConstInfo.kvHeadNum) + blkTableOffset;
+        if constexpr (SFAT::hasRope) {
+            offsets.rope = pageId * sfaVecConstInfo.keyRopeStride0 * static_cast<int64_t>(sfaVecConstInfo.kvHeadNum) +
+                           blkTableOffset;
+        }
     } else {
-        realKeyGmOffset =
-            (sfaVecRunInfo.tensorBOffset + realS2Idx * sfaVecConstInfo.kvHeadNum * sfaVecConstInfo.headDim) /
-            sfaVecConstInfo.headDim;
+        offsets.nope = (sfaVecRunInfo.tensorBOffset + realS2Idx * sfaVecConstInfo.kvHeadNum * sfaVecConstInfo.headDim) /
+                       sfaVecConstInfo.headDim;
+        if constexpr (SFAT::hasRope) {
+            offsets.rope = (sfaVecRunInfo.tensorBRopeOffset +
+                            realS2Idx * sfaVecConstInfo.kvHeadNum * sfaVecConstInfo.headDimRope) /
+                           sfaVecConstInfo.headDimRope;
+        }
     }
-    return realKeyGmOffset;
 }
 
 template <typename SFAT>
-__aicore__ inline int64_t SFAVectorService<SFAT>::GetKeyRopeGmOffset(int64_t realS2Idx, const RunInfo& sfaVecRunInfo,
-                                                                     int64_t s2IdLimit)
+__aicore__ inline int64_t SFAVectorService<SFAT>::GetCopyStrideBytes(int64_t srcRowOffset1, int64_t srcRowOffset2,
+                                                                     int64_t headDim)
 {
-    if (realS2Idx < 0 || realS2Idx >= s2IdLimit) {
+    const int64_t blockStartDistanceRows =
+        srcRowOffset1 > srcRowOffset2 ? srcRowOffset1 - srcRowOffset2 : srcRowOffset2 - srcRowOffset1;
+    const int64_t interBlockGapRows = blockStartDistanceRows - sfaVecConstInfo.sparseBlockSize;
+    // Overlapping blocks or an unrepresentable byte gap require separate copies.
+    if (interBlockGapRows < 0 || interBlockGapRows >= INT32_MAX) {
         return -1;
     }
-    if constexpr (!SFAT::hasRope) {
-        return -1;
-    }
-    int64_t realKeyRopeGmOffset = 0;
-    realKeyRopeGmOffset =
-        (sfaVecRunInfo.tensorBRopeOffset + realS2Idx * sfaVecConstInfo.kvHeadNum * sfaVecConstInfo.headDimRope) /
-        sfaVecConstInfo.headDimRope;
-    return realKeyRopeGmOffset;
+    const int64_t bytes = interBlockGapRows * headDim * static_cast<int64_t>(sizeof(KV_T));
+    return bytes < INT32_MAX ? bytes : -1;
 }
 
 template <typename SFAT>
 __aicore__ inline void SFAVectorService<SFAT>::CopyInSingleKv(int64_t& mte2Size, int64_t mte3Size, int64_t mergeMte3Idx,
-                                                              int64_t realS2Idx, int64_t keyBNBOffset,
-                                                              int64_t s2IdLimit, const RunInfo& sfaVecRunInfo)
+                                                              int64_t realS2Idx, const KeyRowOffsets& offsets,
+                                                              int64_t s2IdLimit)
 {
-    if (keyBNBOffset < 0) {
+    if (offsets.nope < 0) {
         return;
     }
     int64_t validS2Count = (realS2Idx + sfaVecConstInfo.sparseBlockSize > s2IdLimit ? s2IdLimit - realS2Idx :
@@ -946,7 +957,7 @@ __aicore__ inline void SFAVectorService<SFAT>::CopyInSingleKv(int64_t& mte2Size,
     intriParams.srcStride = 0;
     DataCopyPadExtParams<KV_T> padParams;
     DataCopyPad(kvMergUb_[mergeMte3Idx % 2 * 32 * 512 + (mte2Size - mte3Size) * sfaVecConstInfo.headDim],
-                keyGm_[keyBNBOffset * sfaVecConstInfo.headDim], intriParams, padParams);
+                keyGm_[offsets.nope * sfaVecConstInfo.headDim], intriParams, padParams);
     if constexpr (!SFAT::hasRope) {
         mte2Size += validS2Count;
         return;
@@ -954,7 +965,7 @@ __aicore__ inline void SFAVectorService<SFAT>::CopyInSingleKv(int64_t& mte2Size,
     intriParams.blockLen = validS2Count * sfaVecConstInfo.headDimRope * sizeof(KV_T);
 
     DataCopyPad(ropeMergUb_[mergeMte3Idx % 2 * 32 * 64 + (mte2Size - mte3Size) * sfaVecConstInfo.headDimRope],
-                keyRopeGm_[keyBNBOffset * sfaVecConstInfo.headDimRope], intriParams, padParams);
+                keyRopeGm_[offsets.rope * sfaVecConstInfo.headDimRope], intriParams, padParams);
     mte2Size += validS2Count;
 }
 
@@ -969,61 +980,48 @@ __aicore__ inline void SFAVectorService<SFAT>::CopyInKv(int64_t& mte2Size, int64
                     sfaVecRunInfo.gS1Idx / sfaVecConstInfo.gSize + 1;
     }
 
-    int64_t keyOffset1 = GetKeyGmOffset(realS2Idx1, sfaVecRunInfo, s2IdLimit);
-    int64_t keyOffset2 = GetKeyGmOffset(realS2Idx2, sfaVecRunInfo, s2IdLimit);
-    if (unlikely(keyOffset1 < 0 && keyOffset2 < 0)) {
+    KeyRowOffsets keyOffsets1;
+    KeyRowOffsets keyOffsets2;
+    GetKeyRowOffsets(realS2Idx1, sfaVecRunInfo, s2IdLimit, keyOffsets1);
+    GetKeyRowOffsets(realS2Idx2, sfaVecRunInfo, s2IdLimit, keyOffsets2);
+    if (unlikely(keyOffsets1.nope < 0 && keyOffsets2.nope < 0)) {
         return;
     }
 
-    int64_t keySrcStride = 0;
+    const int64_t keySrcStride = GetCopyStrideBytes(keyOffsets1.nope, keyOffsets2.nope, sfaVecConstInfo.headDim);
     int64_t keyRopeSrcStride = 0;
-    if constexpr (PAGE_ATTENTION) {
-        int64_t blkTableSrcStride = ((keyOffset1 > keyOffset2 ? (keyOffset1 - keyOffset2) : (keyOffset2 - keyOffset1)) -
-                                     sfaVecConstInfo.sparseBlockSize);
-        keySrcStride = blkTableSrcStride * sfaVecConstInfo.headDim * sizeof(KV_T);
-        keyRopeSrcStride = blkTableSrcStride * sfaVecConstInfo.headDimRope * sizeof(KV_T);
-    } else {
-        int64_t keyRopeOffset1 = GetKeyRopeGmOffset(realS2Idx1, sfaVecRunInfo, s2IdLimit);
-        int64_t keyRopeOffset2 = GetKeyRopeGmOffset(realS2Idx2, sfaVecRunInfo, s2IdLimit);
-        keySrcStride = ((keyOffset1 > keyOffset2 ? (keyOffset1 - keyOffset2) : (keyOffset2 - keyOffset1)) -
-                        sfaVecConstInfo.sparseBlockSize) *
-                       sfaVecConstInfo.headDim * sizeof(KV_T);
-        keyRopeSrcStride =
-            ((keyRopeOffset1 > keyRopeOffset2 ? (keyRopeOffset1 - keyRopeOffset2) : (keyRopeOffset2 - keyRopeOffset1)) -
-             sfaVecConstInfo.sparseBlockSize) *
-            sfaVecConstInfo.headDimRope * sizeof(KV_T);
+    if constexpr (SFAT::hasRope) {
+        keyRopeSrcStride = GetCopyStrideBytes(keyOffsets1.rope, keyOffsets2.rope, sfaVecConstInfo.headDimRope);
     }
 
-    if (unlikely(keySrcStride >= INT32_MAX || keySrcStride < 0 ||
-                 (!PAGE_ATTENTION && (keyRopeSrcStride >= INT32_MAX || keyRopeSrcStride < 0)) ||
+    if (unlikely(keySrcStride < 0 || keyRopeSrcStride < 0 ||
                  realS2Idx1 + sfaVecConstInfo.sparseBlockSize >= s2IdLimit ||
                  realS2Idx2 + sfaVecConstInfo.sparseBlockSize >= s2IdLimit)) {
-        // stride溢出、stride为负数、s2超长等异常场景，还原成2条搬运指令
-        CopyInSingleKv(mte2Size, mte3Size, mergeMte3Idx, realS2Idx1, keyOffset1, s2IdLimit, sfaVecRunInfo);
-        CopyInSingleKv(mte2Size, mte3Size, mergeMte3Idx, realS2Idx2, keyOffset2, s2IdLimit, sfaVecRunInfo);
+        CopyInSingleKv(mte2Size, mte3Size, mergeMte3Idx, realS2Idx1, keyOffsets1, s2IdLimit);
+        CopyInSingleKv(mte2Size, mte3Size, mergeMte3Idx, realS2Idx2, keyOffsets2, s2IdLimit);
     } else {
         DataCopyExtParams intriParams;
         intriParams.blockLen = sfaVecConstInfo.sparseBlockSize * sfaVecConstInfo.headDim * sizeof(KV_T);
-        intriParams.blockCount = (keyOffset1 >= 0) + (keyOffset2 >= 0);
+        intriParams.blockCount = (keyOffsets1.nope >= 0) + (keyOffsets2.nope >= 0);
         intriParams.dstStride = 0;
         intriParams.srcStride = keySrcStride;
         DataCopyPadExtParams<KV_T> padParams;
 
-        int64_t startGmOffset = keyOffset1 > -1 ? keyOffset1 : keyOffset2;
-        if (keyOffset2 > -1 && keyOffset2 < keyOffset1) {
-            startGmOffset = keyOffset2;
-        }
+        // Both caches use the same page order. Keep the two starting rows paired.
+        const bool startFromBlock2 =
+            keyOffsets1.nope < 0 || (keyOffsets2.nope >= 0 && keyOffsets2.nope < keyOffsets1.nope);
+        const KeyRowOffsets& copyStartOffsets = startFromBlock2 ? keyOffsets2 : keyOffsets1;
         DataCopyPad(kvMergUb_[mergeMte3Idx % 2 * 32 * 512 + (mte2Size - mte3Size) * sfaVecConstInfo.headDim],
-                    keyGm_[startGmOffset * sfaVecConstInfo.headDim], intriParams, padParams);
+                    keyGm_[copyStartOffsets.nope * sfaVecConstInfo.headDim], intriParams, padParams);
 
         if constexpr (SFAT::hasRope) {
             intriParams.blockLen = sfaVecConstInfo.sparseBlockSize * sfaVecConstInfo.headDimRope * sizeof(KV_T);
             intriParams.dstStride = 0;
             intriParams.srcStride = keyRopeSrcStride;
             DataCopyPad(ropeMergUb_[mergeMte3Idx % 2 * 32 * 64 + (mte2Size - mte3Size) * sfaVecConstInfo.headDimRope],
-                        keyRopeGm_[startGmOffset * sfaVecConstInfo.headDimRope], intriParams, padParams);
+                        keyRopeGm_[copyStartOffsets.rope * sfaVecConstInfo.headDimRope], intriParams, padParams);
         }
-        mte2Size += ((keyOffset1 > -1) + (keyOffset2 > -1)) * sfaVecConstInfo.sparseBlockSize;
+        mte2Size += ((keyOffsets1.nope > -1) + (keyOffsets2.nope > -1)) * sfaVecConstInfo.sparseBlockSize;
     }
 }
 

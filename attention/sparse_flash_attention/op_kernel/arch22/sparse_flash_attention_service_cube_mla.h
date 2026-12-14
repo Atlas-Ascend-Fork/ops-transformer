@@ -946,6 +946,7 @@ __aicore__ inline void SFAMatmulService<SFAT>::ComputeMm1(const RunInfo& sfaCube
                         shape.copyRowNum = copyRowCnt;
                         shape.copyRowNumAlign = nL1SizeAlign;
                         PAShape ropeShape = shape;
+                        ropeShape.pageStride = sfaCubeConstInfo.keyRopeStride0;
                         ropeShape.headDim = sfaCubeConstInfo.headDimRope;
                         ropeShape.actHeadDim = 32;
                         if (kL1 == 0) {

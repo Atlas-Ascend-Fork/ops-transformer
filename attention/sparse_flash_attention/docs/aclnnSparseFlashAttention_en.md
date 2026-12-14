@@ -521,7 +521,7 @@ aclnnStatus aclnnSparseFlashAttention(
   - N1 supports any integer from 1 to 128.
   - sparseBlockSizeOptional supports [1,128] and must be a power of 2. In the PageAttention use case, sparseBlockSizeOptional must be divisible by blockSize.
   - On Atlas A2/A3 products, key, value, and keyRopeOptional support axis-0 non-contiguity only when layoutKvOptional is PA_BSND; all other axes must be contiguous.
-  - For PA_BSND on Atlas A2/A3 products, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be equal across key, value, and a provided keyRopeOptional, and no smaller than the logical page size.
+  - For PA_BSND on Atlas A2/A3 products, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be at least the logical page size. The pitches of key and value must match. The pitch of keyRopeOptional may differ.
   - On Atlas A2/A3 products, returnSoftmaxLse=true supports PA_BSND and returns softmaxMax and softmaxSum for both contiguous and supported axis-0 non-contiguous inputs. The default remains false.
 
 ## Example

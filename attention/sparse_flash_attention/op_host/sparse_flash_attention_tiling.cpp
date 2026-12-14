@@ -474,6 +474,9 @@ void SFAMlaTiling::FillTilingBaseParamsMla()
     tilingData_.baseParams.set_isActualLenDimsNull(sfaInfo_->actualQSeqLenFlag ? 0U : 1U);
     tilingData_.baseParams.set_isActualLenDimsKVNull(sfaInfo_->actualSeqLenFlag ? 0U : 1U);
     tilingData_.baseParams.set_keyStride0(sfaInfo_->keyStride0);
+    if (!sfaInfo_->isA5 && !sfaInfo_->isA6) {
+        tilingData_.baseParams.set_keyRopeStride0(sfaInfo_->keyRopeStride0);
+    }
 }
 
 // for flash decode
@@ -2436,7 +2439,7 @@ ge::graphStatus SFAInfoParser::CheckCacheStride(uint32_t inputIndex, const gert:
 
         if (pagePitch > std::numeric_limits<uint32_t>::max() ||
             (sharedPagePitch != 0 && pagePitch != sharedPagePitch)) {
-            OP_LOGE(opName_, "K/V/K_rope must share a uint32 token-row page pitch");
+            OP_LOGE(opName_, "%s has an incompatible or oversized page pitch", name);
             return ge::GRAPH_FAILED;
         }
 
@@ -2470,21 +2473,21 @@ ge::graphStatus SFAInfoParser::CheckContiguous() const
 {
     if (!isA5_ && !isA6_) {
         if (kvLayout_ == SFALayout::PA_BSND) {
+            const bool hasRope = IsOptionalRopePresent(opParamInfo_.keyRope);
             const bool keyNonContiguous = IsAxis0NonContiguous(KEY_INPUT_INDEX, qkHeadDim_);
             const bool valueNonContiguous = IsAxis0NonContiguous(VALUE_INPUT_INDEX, vHeadDim_);
-            const bool keyRopeNonContiguous =
-                IsOptionalRopePresent(opParamInfo_.keyRope) && IsAxis0NonContiguous(KEY_ROPE_INPUT_INDEX, ropeHeadDim_);
+            const bool keyRopeNonContiguous = hasRope && IsAxis0NonContiguous(KEY_ROPE_INPUT_INDEX, ropeHeadDim_);
             if (keyNonContiguous || valueNonContiguous || keyRopeNonContiguous) {
-                uint64_t sharedPagePitch = 0;
+                uint64_t keyPitch = 0;
+                uint64_t ropePitch = 0;
 
-                if (CheckCacheStride(KEY_INPUT_INDEX, keyShape_, "key", sharedPagePitch) != ge::GRAPH_SUCCESS ||
-                    CheckCacheStride(VALUE_INPUT_INDEX, valueShape_, "value", sharedPagePitch) != ge::GRAPH_SUCCESS) {
+                if (CheckCacheStride(KEY_INPUT_INDEX, keyShape_, "key", keyPitch) != ge::GRAPH_SUCCESS ||
+                    CheckCacheStride(VALUE_INPUT_INDEX, valueShape_, "value", keyPitch) != ge::GRAPH_SUCCESS) {
                     return ge::GRAPH_FAILED;
                 }
 
-                if (IsOptionalRopePresent(opParamInfo_.keyRope) &&
-                    CheckCacheStride(KEY_ROPE_INPUT_INDEX, opParamInfo_.keyRope.tensor->GetStorageShape(), "key_rope",
-                                     sharedPagePitch) != ge::GRAPH_SUCCESS) {
+                if (hasRope && CheckCacheStride(KEY_ROPE_INPUT_INDEX, opParamInfo_.keyRope.tensor->GetStorageShape(),
+                                                "key_rope", ropePitch) != ge::GRAPH_SUCCESS) {
                     return ge::GRAPH_FAILED;
                 }
             }
@@ -2516,6 +2519,18 @@ ge::graphStatus SFAInfoParser::CheckContiguous() const
                 return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
+}
+
+uint32_t SFAInfoParser::GetPageStride(uint32_t inputIndex, uint64_t headDim) const
+{
+    const auto* strides = context_->GetDynamicInputStride(inputIndex, 0);
+    const uint64_t stride0 = strides != nullptr ? strides->GetStride(0) : 0;
+    const uint64_t elementsPerToken = static_cast<uint64_t>(n2Size_) * headDim;
+    if (stride0 == 0 || elementsPerToken == 0) {
+        return static_cast<uint32_t>(blockSize_);
+    }
+    // Convert the element stride to token rows before narrowing to 32 bits.
+    return static_cast<uint32_t>(stride0 / elementsPerToken);
 }
 
 void SFAInfoParser::GenerateInfo(SFATilingInfo& sfaInfo)
@@ -2559,15 +2574,11 @@ void SFAInfoParser::GenerateInfo(SFATilingInfo& sfaInfo)
 
     if (npuArch_ != NpuArch::DAV_3510 && npuArch_ != NpuArch::DAV_9201 && npuArch_ != NpuArch::DAV_9202) {
         sfaInfo.keyStride0 = 0;
+        sfaInfo.keyRopeStride0 = 0;
         if (kvLayout_ == SFALayout::PA_BSND) {
-            // Convert the element stride into a page pitch in token rows.
-            // CheckContiguous() has checked the shared page-pitch constraints.
-            if ((keyStride0_ != 0) && (n2Size_ != 0) && (qkHeadDim_ != 0)) {
-                const uint64_t elementsPerToken = static_cast<uint64_t>(n2Size_) * qkHeadDim_;
-                sfaInfo.keyStride0 = static_cast<uint32_t>(keyStride0_ / elementsPerToken);
-            } else {
-                // No explicit stride metadata: use the contiguous page pitch.
-                sfaInfo.keyStride0 = static_cast<uint32_t>(blockSize_);
+            sfaInfo.keyStride0 = GetPageStride(KEY_INPUT_INDEX, qkHeadDim_);
+            if (IsOptionalRopePresent(opParamInfo_.keyRope)) {
+                sfaInfo.keyRopeStride0 = GetPageStride(KEY_ROPE_INPUT_INDEX, ropeHeadDim_);
             }
         }
     } else {

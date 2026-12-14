@@ -163,6 +163,8 @@ BEGIN_TILING_DATA_DEF(SparseFlashAttentionBaseParamsMla)
 TILING_DATA_FIELD_DEF(uint32_t, batchSize)
 TILING_DATA_FIELD_DEF(uint32_t, seqSize)
 TILING_DATA_FIELD_DEF(uint32_t, qSeqSize)
+// Arch22 RoPE page pitch in token rows. Reuse the alignment gap before blockSize.
+TILING_DATA_FIELD_DEF(uint32_t, keyRopeStride0)
 TILING_DATA_FIELD_DEF(int64_t, blockSize)
 TILING_DATA_FIELD_DEF(uint32_t, maxBlockNumPerBatch)
 TILING_DATA_FIELD_DEF(float, scaleValue)
@@ -179,7 +181,7 @@ TILING_DATA_FIELD_DEF(int64_t, sparseBlockSize)
 TILING_DATA_FIELD_DEF(uint32_t, sparseBlockCount)
 TILING_DATA_FIELD_DEF(uint32_t, isActualLenDimsNull)
 TILING_DATA_FIELD_DEF(uint32_t, isActualLenDimsKVNull)
-TILING_DATA_FIELD_DEF(uint32_t, keyStride0) // PA mode non-contiguous stride
+TILING_DATA_FIELD_DEF(uint32_t, keyStride0) // NoPE page pitch in token rows
 END_TILING_DATA_DEF
 REGISTER_TILING_DATA_CLASS(SparseFlashAttentionBaseParamsMlaOp, SparseFlashAttentionBaseParamsMla)
 
@@ -261,7 +263,8 @@ struct SFATilingInfo {
     uint32_t blockTypeSize = 0;
     uint32_t maxBlockNumPerBatch = 0;
     uint32_t totalBlockNum = 0;
-    uint32_t keyStride0 = 0; // PA mode non-contiguous stride on 0-axis
+    uint32_t keyStride0 = 0;     // NoPE page pitch in token rows
+    uint32_t keyRopeStride0 = 0; // RoPE page pitch in token rows
 
     uint32_t actualLenDimsQ = 0;
     uint32_t maxActualseq = 0;
@@ -571,6 +574,7 @@ public:
     ge::graphStatus GetGSize();
     ge::graphStatus GetSparseBlockCount();
     ge::graphStatus GetActualseqInfo();
+    uint32_t GetPageStride(uint32_t inputIndex, uint64_t headDim) const;
     void GenerateInfo(SFATilingInfo& sfaInfo);
     void FillTilingInfoAttrsAndLayouts(SFATilingInfo& sfaInfo);
     ge::graphStatus Parse(SFATilingInfo& sfaInfo);
