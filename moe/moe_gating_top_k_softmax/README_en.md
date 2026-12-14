@@ -97,6 +97,9 @@ English | [简体中文](./README.md)
 
 - 1 <= k <= the size of the last dimension of x, and k is not greater than 1024.
 - The size of each dimension of x and finishedOptional must not be greater than the maximum value of int32, 2147483647.
+- <term>Ascend 950PR&950DT products</term>:
+  - The product of all dimensions of x except the last must not be greater than the maximum value of int32, 2147483647.
+  - The product of k and the product of all dimensions of x except the last must not be greater than the maximum value of int32, 2147483647, because rowIdxOut is int32.
 
 ## Calling Instructions
 

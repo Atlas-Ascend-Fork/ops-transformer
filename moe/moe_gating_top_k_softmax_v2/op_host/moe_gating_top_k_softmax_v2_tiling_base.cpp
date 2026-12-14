@@ -17,6 +17,7 @@
 #include "log/log.h"
 #include "platform/platform_info.h"
 #include "op_host/tiling_templates_registry.h"
+#include "op_host/tiling_util.h"
 using namespace Ops::Transformer::OpTiling;
 using namespace AscendC;
 using namespace ge;
@@ -171,11 +172,19 @@ ge::graphStatus MoeGatingTopKSoftmaxV2BaseTiling::CheckOptionalAttr(gert::Shape&
     const int64_t* renormPtr = attrs->GetAttrPointer<int64_t>(1);
     renorm = 0;
     if (renormPtr) {
-        renorm = *renormPtr;
-        OP_CHECK_IF((renorm < 0 || renorm > 1),
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "renorm",
-                                                          std::to_string(renorm).c_str(), "must be 0 or 1"),
-                    return ge::GRAPH_FAILED);
+        const int64_t renormRaw = *renormPtr;
+        renorm = static_cast<int32_t>(renormRaw);
+        if (Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_)) {
+            OP_CHECK_IF((renormRaw < 0 || renormRaw > 1),
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "renorm",
+                                                              std::to_string(renormRaw).c_str(), "must be 0 or 1"),
+                        return ge::GRAPH_FAILED);
+        } else {
+            OP_CHECK_IF((renorm < 0 || renorm > 1),
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "renorm",
+                                                              std::to_string(renorm).c_str(), "must be 0 or 1"),
+                        return ge::GRAPH_FAILED);
+        }
     }
 
     const bool* softmaxFlagPtr = attrs->GetAttrPointer<bool>(2);
@@ -222,13 +231,21 @@ ge::graphStatus MoeGatingTopKSoftmaxV2BaseTiling::GetShapeAttrsInfo()
         return ret;
     }
 
+    int64_t rows = 0;
     if (gatingShape.GetDimNum() == 2U) {
-        row = gatingShape.GetDim(0);
+        rows = gatingShape.GetDim(0);
         col = gatingShape.GetDim(1);
     } else {
-        row = gatingShape.GetDim(0) * gatingShape.GetDim(1);
+        rows = gatingShape.GetDim(0) * gatingShape.GetDim(1);
         col = gatingShape.GetDim(2U);
     }
+    OP_CHECK_IF(
+        (Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_) && rows > static_cast<int64_t>(MAX_INT32)),
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            context_->GetNodeName(), "x", Ops::Base::ToString(gatingShape).c_str(),
+            ("The product of dims except the last dim should be no greater than " + std::to_string(MAX_INT32)).c_str()),
+        return ge::GRAPH_FAILED);
+    row = static_cast<uint32_t>(rows);
 
     auto attrs = context_->GetAttrs();
     OP_CHECK_IF(attrs == nullptr,

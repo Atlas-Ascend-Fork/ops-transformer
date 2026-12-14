@@ -232,7 +232,7 @@ inline uint32_t CeilDiv(uint32_t value, uint32_t factor)
     if (factor == 0) {
         return value;
     }
-    return (value + factor - 1) / factor;
+    return static_cast<uint32_t>((static_cast<uint64_t>(value) + factor - 1) / factor);
 }
 
 inline int64_t calcUbAlignBufferSize(const uint32_t curRowInUb, const uint32_t col, const int typeSize)

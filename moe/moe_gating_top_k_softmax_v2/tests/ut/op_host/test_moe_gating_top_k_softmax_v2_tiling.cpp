@@ -606,3 +606,113 @@ TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_tiling_fail_out
     ASSERT_NE(opImpl->tiling, nullptr);
     EXPECT_EQ(opImpl->tiling(context), ge::GRAPH_FAILED);
 }
+
+TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_regbase_attr_k_over_int32_rejected)
+{
+    optiling::MoeGatingTopKSoftmaxV2CompileInfo compileInfo = {48, 196608};
+    gert::TilingContextPara tilingContextPara(
+        "MoeGatingTopKSoftmaxV2",
+        {
+            {{{4, 16}, {4, 16}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{{4, 1}, {4, 1}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{4, 1}, {4, 1}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{4, 16}, {4, 16}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4294967297LL)},
+            {"renorm", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"output_softmax_result_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        },
+        &compileInfo, "Ascend950", 48ULL, 196608ULL);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0, "", {});
+}
+
+TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_regbase_attr_renorm_over_int32_rejected)
+{
+    optiling::MoeGatingTopKSoftmaxV2CompileInfo compileInfo = {48, 196608};
+    gert::TilingContextPara tilingContextPara(
+        "MoeGatingTopKSoftmaxV2",
+        {
+            {{{4, 16}, {4, 16}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{{4, 2}, {4, 2}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{4, 2}, {4, 2}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{4, 16}, {4, 16}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+            {"renorm", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4294967297LL)},
+            {"output_softmax_result_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        },
+        &compileInfo, "Ascend950", 48ULL, 196608ULL);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0, "", {});
+}
+
+TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_regbase_rows_over_int32_rejected)
+{
+    optiling::MoeGatingTopKSoftmaxV2CompileInfo compileInfo = {48, 196608};
+    gert::TilingContextPara tilingContextPara(
+        "MoeGatingTopKSoftmaxV2",
+        {
+            {{{65536, 65536, 1}, {65536, 65536, 1}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{{65536, 65536, 1}, {65536, 65536, 1}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{65536, 65536, 1}, {65536, 65536, 1}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{65536, 65536, 1}, {65536, 65536, 1}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"renorm", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"output_softmax_result_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        },
+        &compileInfo, "Ascend950", 48ULL, 196608ULL);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0, "", {});
+}
+
+TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_910b_rows_over_int32_accepted)
+{
+    optiling::MoeGatingTopKSoftmaxV2CompileInfo compileInfo = {48, 196608};
+    gert::TilingContextPara tilingContextPara(
+        "MoeGatingTopKSoftmaxV2",
+        {
+            {{{65537, 65536, 1}, {65537, 65536, 1}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{{65537, 65536, 1}, {65537, 65536, 1}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{65537, 65536, 1}, {65537, 65536, 1}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{65537, 65536, 1}, {65537, 65536, 1}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"renorm", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"output_softmax_result_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        },
+        &compileInfo, "Ascend910B", 48ULL, 196608ULL);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, UINT64_MAX, "", {});
+}
+
+TEST_F(MoeGatingTopKSoftmaxV2Tiling, moe_gating_top_k_softmax_v2_910b_renorm_invalid_rejected)
+{
+    optiling::MoeGatingTopKSoftmaxV2CompileInfo compileInfo = {48, 196608};
+    gert::TilingContextPara tilingContextPara(
+        "MoeGatingTopKSoftmaxV2",
+        {
+            {{{4, 16}, {4, 16}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{{4, 2}, {4, 2}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{4, 2}, {4, 2}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{4, 16}, {4, 16}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+            {"renorm", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+            {"output_softmax_result_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        },
+        &compileInfo, "Ascend910B", 48ULL, 196608ULL);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0, "", {});
+}

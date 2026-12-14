@@ -52,22 +52,25 @@ public:
                                 const MoeGatingTopKSoftmaxV2PerfRegbaseTilingData* __restrict tilingData)
     {
         // init gm inputs
-        int64_t formerblockLength = tilingData->blockFormer * tilingData->col;
+        int64_t formerblockLength = static_cast<int64_t>(tilingData->blockFormer) * tilingData->col;
         this->softmaxFlag = tilingData->softmaxFlag;
-        int64_t blockLength =
-            (GetBlockIdx() != tilingData->blockNum - 1) ? formerblockLength : tilingData->blockTail * tilingData->col;
+        int64_t blockLength = (GetBlockIdx() != tilingData->blockNum - 1) ?
+                                  formerblockLength :
+                                  static_cast<int64_t>(tilingData->blockTail) * tilingData->col;
         gatingTensorGM.SetGlobalBuffer((__gm__ T*)gating + formerblockLength * GetBlockIdx(), blockLength);
         if (finished != nullptr) {
             exitFinished = true;
             int64_t blockLengthFinished =
                 (GetBlockIdx() != tilingData->blockNum - 1) ? tilingData->blockFormer : tilingData->blockTail;
-            finishedTensorGM.SetGlobalBuffer((__gm__ bool*)finished + tilingData->blockFormer * GetBlockIdx(),
-                                             blockLengthFinished);
+            finishedTensorGM.SetGlobalBuffer(
+                (__gm__ bool*)finished + static_cast<int64_t>(tilingData->blockFormer) * GetBlockIdx(),
+                blockLengthFinished);
         }
         // init gm outputs
-        int64_t outFormerBlockLength = tilingData->blockFormer * tilingData->k;
-        int64_t outBlockLength =
-            (GetBlockIdx() != tilingData->blockNum - 1) ? outFormerBlockLength : tilingData->blockTail * tilingData->k;
+        int64_t outFormerBlockLength = static_cast<int64_t>(tilingData->blockFormer) * tilingData->k;
+        int64_t outBlockLength = (GetBlockIdx() != tilingData->blockNum - 1) ?
+                                     outFormerBlockLength :
+                                     static_cast<int64_t>(tilingData->blockTail) * tilingData->k;
         outTensorGM.SetGlobalBuffer((__gm__ T*)out + outFormerBlockLength * GetBlockIdx(), outBlockLength);
         indicesOutTensorGM.SetGlobalBuffer((__gm__ int32_t*)indicesOut + outFormerBlockLength * GetBlockIdx(),
                                            outBlockLength);
@@ -115,8 +118,9 @@ private:
         }
         intriParams.srcStride = 0;
         intriParams.dstStride = 0;
-        DataCopyPad(gatingLocal, gatingTensorGM[tilingData->ubFormer * tilingData->col * OuterIdx], intriParams,
-                    padParams);
+        DataCopyPad(gatingLocal,
+                    gatingTensorGM[static_cast<int64_t>(tilingData->ubFormer) * tilingData->col * OuterIdx],
+                    intriParams, padParams);
         gatingQueue.EnQue(gatingLocal);
 
         if (exitFinished) {
@@ -126,8 +130,8 @@ private:
             intriParamsFinished.blockLen = curRowsNum * sizeof(bool);
             intriParamsFinished.srcStride = 0;
             intriParamsFinished.dstStride = 0;
-            DataCopyPad(finishedLocal, finishedTensorGM[tilingData->ubFormer * OuterIdx], intriParamsFinished,
-                        padParams);
+            DataCopyPad(finishedLocal, finishedTensorGM[static_cast<int64_t>(tilingData->ubFormer) * OuterIdx],
+                        intriParamsFinished, padParams);
             finishedQueue.EnQue(finishedLocal);
         }
     }
@@ -421,8 +425,8 @@ private:
             intriParams.blockCount = 1;
             intriParams.blockLen = curRowsNum * tilingData->col * sizeof(float);
         }
-        DataCopyPad(softmaxResultGM[tilingData->ubFormer * tilingData->col * outerIdx], softmaxResultOutLocal,
-                    intriParams);
+        DataCopyPad(softmaxResultGM[static_cast<int64_t>(tilingData->ubFormer) * tilingData->col * outerIdx],
+                    softmaxResultOutLocal, intriParams);
         auto eventID = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_V));
         SetFlag<HardEvent::MTE3_V>(eventID);
         WaitFlag<HardEvent::MTE3_V>(eventID);
@@ -540,7 +544,7 @@ private:
                                          const MoeGatingTopKSoftmaxV2PerfRegbaseTilingData* __restrict tilingData)
     {
         LocalTensor<int32_t> topKOutsLocal = topKOutsQueue.DeQue<int32_t>();
-        int64_t gmIndex = tilingData->ubFormer * tilingData->k * OuterIdx;
+        int64_t gmIndex = static_cast<int64_t>(tilingData->ubFormer) * tilingData->k * OuterIdx;
         DataCopyParams intriParams;
         intriParams.srcStride = 0;
         intriParams.dstStride = 0;

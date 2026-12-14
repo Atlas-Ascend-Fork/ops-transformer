@@ -192,7 +192,7 @@ bool MoeGatingTopKSoftmaxV2EKFullLoadTiling::isBufferSizeEnough(const uint32_t c
     int typeSize = ge::GetSizeByDataType(dtypeLocal);
     if (renorm == 0 || dtypeLocal == ge::DataType::DT_BF16) {
         // 1.bf16场景gating复用缓存softmax输出结果，按fp32分配内存
-        uint64_t gatingBufferSize = curRowInUb * gatingAlignColLocal;
+        uint64_t gatingBufferSize = static_cast<uint64_t>(curRowInUb) * gatingAlignColLocal;
         gatingBufferSize = gatingBufferSize * FP32_SIZE;
         if (gatingBufferSize > tmpUbSize) {
             return false;
@@ -210,15 +210,14 @@ bool MoeGatingTopKSoftmaxV2EKFullLoadTiling::isBufferSizeEnough(const uint32_t c
         GetTopKMaxMinTmpSize(ascendcPlatform, gatingAlignColLocal, curRowInUb, IS_TOP_K_REUSE_SOURCE, true,
                              TopKMode::TOPK_NORMAL, true, FP32_SIZE, maxValue, minValue);
 
-        maxValue = maxValue > softMaxMaxTmpSize ? maxValue : softMaxMaxTmpSize;
-
         uint64_t finishedUbBufferSize = CeilDiv(BOOL_SIZE * curRowInUb, BLOCK_SIZE) * BLOCK_SIZE;
 
         // sourceRowOut用来复用缓存softmax输出，按r*E分配大小
-        uint64_t softmaxOutAlignBufferSize = curRowInUb * gatingAlignColLocal * INT32_SIZE;
+        uint64_t softmaxOutAlignBufferSize = static_cast<uint64_t>(curRowInUb) * gatingAlignColLocal * INT32_SIZE;
 
+        uint64_t maxTmpSize = maxValue > softMaxMaxTmpSize ? static_cast<uint64_t>(maxValue) : softMaxMaxTmpSize;
         if (gatingAlignColLocal * INT32_SIZE + gatingBufferSize + topKUbOutBufferSize + topKIndicesBufferSize +
-                maxValue + finishedUbBufferSize + softmaxOutAlignBufferSize >
+                maxTmpSize + finishedUbBufferSize + softmaxOutAlignBufferSize >
             tmpUbSize) {
             return false;
         }
@@ -226,7 +225,7 @@ bool MoeGatingTopKSoftmaxV2EKFullLoadTiling::isBufferSizeEnough(const uint32_t c
     }
 
     // 1.搬入gating
-    uint64_t gatingAlignBufferSize = curRowInUb * gatingAlignColLocal;
+    uint64_t gatingAlignBufferSize = static_cast<uint64_t>(curRowInUb) * gatingAlignColLocal;
     gatingAlignBufferSize = gatingAlignBufferSize * typeSize;
     if (gatingAlignBufferSize > tmpUbSize) {
         return false;
@@ -242,18 +241,17 @@ bool MoeGatingTopKSoftmaxV2EKFullLoadTiling::isBufferSizeEnough(const uint32_t c
     GetTopKMaxMinTmpSize(ascendcPlatform, gatingAlignColLocal, curRowInUb, IS_TOP_K_REUSE_SOURCE, true,
                          TopKMode::TOPK_NORMAL, true, typeSize, maxValue, minValue);
 
-    maxValue = maxValue > softMaxMaxTmpSize ? maxValue : softMaxMaxTmpSize;
-
     uint64_t topKOutAlignBufferSize = calcUbAlignBufferSize(curRowInUb, kLocal, typeSize);
     uint64_t topKIndicesAlignBufferSize = calcUbAlignBufferSize(curRowInUb, kLocal, INT32_SIZE);
 
     uint64_t finishedUbBufferSize = CeilDiv(BOOL_SIZE * curRowInUb, BLOCK_SIZE) * BLOCK_SIZE;
 
     // sourceRowOut用来复用缓存softmax输出，按r*E分配大小
-    uint64_t softmaxOutAlignBufferSize = curRowInUb * gatingAlignColLocal * INT32_SIZE;
+    uint64_t softmaxOutAlignBufferSize = static_cast<uint64_t>(curRowInUb) * gatingAlignColLocal * INT32_SIZE;
 
+    uint64_t maxTmpSize = maxValue > softMaxMaxTmpSize ? static_cast<uint64_t>(maxValue) : softMaxMaxTmpSize;
     if (gatingAlignColLocal * INT32_SIZE + gatingAlignBufferSize + topKOutAlignBufferSize + topKIndicesAlignBufferSize +
-            softmaxOutAlignBufferSize + maxValue + finishedUbBufferSize >
+            softmaxOutAlignBufferSize + maxTmpSize + finishedUbBufferSize >
         tmpUbSize) {
         return false;
     }

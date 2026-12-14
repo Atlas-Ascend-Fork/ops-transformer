@@ -277,6 +277,8 @@ aclnnStatus aclnnMoeGatingTopKSoftmax(
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
   - x最后一维的大小（即专家数）取值范围为[1, 2048]。
+  - x除最后一维外各维乘积应不大于int32的最大值2147483647。
+  - k与x除最后一维外各维乘积的乘积应不大于int32的最大值2147483647（保证int32的rowIdxOut不溢出）。
 
 <!-- end id7 -->
 <!-- npu="310p" id8 -->

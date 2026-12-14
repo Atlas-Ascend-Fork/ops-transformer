@@ -84,9 +84,9 @@ uint64_t MoeGatingTopKSoftmaxV2KRenormTiling::GetTotalTmpSizeInUb(uint32_t kAlig
     uint32_t minValue = 0;
     (void)GetTopKMaxMinTmpSize(ascendcPlatform, kAlign + ubFormerAlign, 1, false, true, TopKMode::TOPK_NORMAL, true,
                                dataTypeSize, maxValue, minValue);
-    maxValue = maxValue > softmaxUbTmpSize ? maxValue : softmaxUbTmpSize;
+    uint64_t maxTmpSize = maxValue > softmaxUbTmpSize ? static_cast<uint64_t>(maxValue) : softmaxUbTmpSize;
 
-    uint64_t totalSize = gatingUbTmpSize + topkOutUbTmpSize + topkIndicesOutUbTmpSize + finishUbTmpSize + maxValue;
+    uint64_t totalSize = gatingUbTmpSize + topkOutUbTmpSize + topkIndicesOutUbTmpSize + finishUbTmpSize + maxTmpSize;
     return totalSize;
 }
 

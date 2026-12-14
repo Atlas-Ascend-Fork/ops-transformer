@@ -166,37 +166,39 @@ bool MoeGatingTopKSoftmaxV2PerfRegbaseTiling::isBufferSizeEnough(const uint32_t 
 {
     // 1.搬入gating
     uint32_t typeSize = ge::GetSizeByDataType(dtype);
-    uint32_t gatingAlignBufferSize = curRowInUb * gatingAlignCol * typeSize;
+    uint64_t gatingAlignBufferSize = static_cast<uint64_t>(curRowInUb) * gatingAlignCol * typeSize;
     if (gatingAlignBufferSize > tmpUbSize) {
         return false;
     }
 
-    uint32_t topkSoftmaxUbBuffer = 0;
+    uint64_t topkSoftmaxUbBuffer = 0;
     if (renorm == 1) {
         // 2.计算topk
-        uint32_t finishedUbBufferSize = CeilDiv(BOOL_SIZE * curRowInUb, ONE_BLOCK_SIZE) * ONE_BLOCK_SIZE;
+        uint64_t finishedUbBufferSize =
+            static_cast<uint64_t>(CeilDiv(BOOL_SIZE * curRowInUb, ONE_BLOCK_SIZE)) * ONE_BLOCK_SIZE;
 
         uint32_t kAlignBlock =
             CeilDiv(static_cast<uint32_t>(k) * FP32_SIZE, ONE_BLOCK_SIZE) * ONE_BLOCK_SIZE / FP32_SIZE;
         // 3.执行softmax
         auto shape = ge::Shape({curRowInUb, kAlignBlock});
-        uint32_t softMaxMaxTmpSize = GetSoftMaxMaxTmpSize(shape, FP32_SIZE, true);
+        uint64_t softMaxMaxTmpSize = GetSoftMaxMaxTmpSize(shape, FP32_SIZE, true);
         topkSoftmaxUbBuffer = finishedUbBufferSize * TWO + softMaxMaxTmpSize;
     } else {
         // softmax
         uint32_t kAlignBlock = CeilDiv(col * FP32_SIZE, ONE_BLOCK_SIZE) * ONE_BLOCK_SIZE / FP32_SIZE;
         auto shape = ge::Shape({curRowInUb, kAlignBlock});
-        uint32_t softMaxMaxTmpSize = GetSoftMaxMaxTmpSize(shape, FP32_SIZE, true);
+        uint64_t softMaxMaxTmpSize = GetSoftMaxMaxTmpSize(shape, FP32_SIZE, true);
 
         // topk
-        uint32_t finishedUbBufferSize = CeilDiv(BOOL_SIZE * curRowInUb, ONE_BLOCK_SIZE) * ONE_BLOCK_SIZE;
+        uint64_t finishedUbBufferSize =
+            static_cast<uint64_t>(CeilDiv(BOOL_SIZE * curRowInUb, ONE_BLOCK_SIZE)) * ONE_BLOCK_SIZE;
         topkSoftmaxUbBuffer = finishedUbBufferSize * TWO + softMaxMaxTmpSize;
     }
 
     // sourceRowOut用来复用缓存softmax输出，按r*E分配大小
-    uint32_t sourceRowOutAlignBufferSize = curRowInUb * gatingAlignCol * INT32_SIZE;
+    uint64_t sourceRowOutAlignBufferSize = static_cast<uint64_t>(curRowInUb) * gatingAlignCol * INT32_SIZE;
 
-    uint32_t tempBufferSize = sourceRowOutAlignBufferSize * SIX;
+    uint64_t tempBufferSize = sourceRowOutAlignBufferSize * SIX;
     if (dtype == ge::DataType::DT_FLOAT) {
         tempBufferSize += sourceRowOutAlignBufferSize;
     }

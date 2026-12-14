@@ -116,6 +116,8 @@ English | [简体中文](./README.md)
 - The value range of k is `1 <= k <= min(1024, the size of the last dimension of x)`.
 - renorm supports only the values 0 and 1.
 - The size of each dimension of x and finishedOptional must not be greater than the maximum value of int32, 2147483647.
+- <term>Ascend 950PR&950DT products</term>:
+  - The product of all dimensions of x except the last must not be greater than the maximum value of int32, 2147483647.
 
 ## Calling Instructions
 
