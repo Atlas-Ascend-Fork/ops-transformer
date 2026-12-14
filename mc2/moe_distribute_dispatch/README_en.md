@@ -249,7 +249,7 @@ English | [简体中文](./README.md)
 
 * <term>Ascend 950DT products</term>:
     * `expandScales` is not supported.
-    * TP domain communication is currently not supported, and the `groupTp`, `tpWorldSize`, and `tpRankId` attributes are not supported. `tpSendCounts` is invalid.
+    * TP domain communication is currently not supported, and the `groupTp`, `tpWorldSize`, and `tpRankId` attributes are not supported. `tpRecvCounts` is invalid.
 
 ## Constraints
 

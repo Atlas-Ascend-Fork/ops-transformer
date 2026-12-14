@@ -648,7 +648,8 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
 
 - **接口配套约束**：
 
-  - `aclnnMoeDistributeDispatchV4`与CombineV4系列算子必须配套使用，前者输出的`assistInfoForCombineOut`、`epRecvCountsOut`、`tpRecvCountsOut`、`expandScalesOut`需直接传入后者对应参数，业务逻辑不可依赖这些Tensor的具体值。
+  - `aclnnMoeDistributeDispatchV4`与CombineV4系列算子必须配套使用，前者输出的`assistInfoForCombineOut`、`epRecvCountsOut`、`tpRecvCountsOut`需直接传入后者对应参数，业务逻辑不可依赖这些Tensor的具体值。
+  - 前者输出的`expandScalesOut`为有条件传入：仅RoCE预聚合使用专家权重时需传入后者的`expandScalesOptional`（要求FLOAT32 ND一维、长度至少为A）；默认UB Memory模式不支持该输出，传空指针即可。
 
 - **参数一致性约束**：
 
@@ -767,7 +768,7 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
       - <term>Atlas A2系列产品</term>：
           - commAlg配置为""或nullptr：依照HCCL_INTRA_PCIE_ENABLE和HCCL_INTRA_ROCE_ENABLE环境变量配置，选择"fullmesh"或"hierarchy"公式。
           - commAlg配置为"fullmesh"：当`x`的数据类型为`INT32`时，要求 >= 2 \* (BS \* epWorldSize \* min(localExpertNum, K) \* (H \* sizeof(int32) + 32Byte) + 2MB)；其他数据类型要求 >= 2 \* (BS \* epWorldSize \* min(localExpertNum, K) \* H \* sizeof(uint16) + 2MB)。
-          - commAlg配置为"hierarchy"：要求 >= (`moeExpertNum` + `epWorldSize` / 4) \* Align512(`maxBS` \* (`H` \* 2 + 16 \* Align8(`K`))) \* 1Byte + 8MB，其中Align8(x) = ((x + 8 - 1) / 8) \* 8，Align512(x) = ((x + 512 - 1) / 512) \* 512。
+          - commAlg配置为"hierarchy"：要求 >= (`moeExpertNum` + `epWorldSize` / 4) \* Align512(`maxBS` \* (`H` \* 2 + 16 \* Align8(`K`))) \* 1 Byte + 8MB，其中Align8(x) = ((x + 8 - 1) / 8) \* 8，Align512(x) = ((x + 512 - 1) / 512) \* 512。
       <!-- end id16 -->
       <!-- npu="A3" id17 -->
       - <term>Atlas A3系列产品</term>：
@@ -1018,7 +1019,7 @@ aclnnStatus aclnnMoeDistributeDispatchV4(
             // 定义当前场景下各变量维度
             std::vector<int64_t> xShape{BS, H};
             std::vector<int64_t> expertIdsShape{BS, K};
-            std::vector<int64_t> scalesShape{moeExpertNum + 1, H};
+            std::vector<int64_t> scalesShape{moeExpertNum, H};
             std::vector<int64_t> expertScalesShape{BS, K};
 
             std::vector<int64_t> expandXShape{A, H};

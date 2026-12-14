@@ -58,7 +58,7 @@
 ## 函数原型
 
 ```python
-MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_for_combine, ep_send_counts, *, num_experts=0, comm_alg="", comm_quant_mode=0, x_active_mask=None, expand_scales=None, shared_expert_x=None, elastic_info=None, ori_x=None, const_expert_alpha_1=None, const_expert_alpha_2=None, const_expert_v=None, zero_expert_num=0, copy_expert_num=0, const_expert_num=0, expert_shared_type=0, shared_expert_num=1, shared_expert_rank_num=0, num_max_dispatch_tokens_per_rank=0) -> Tensor
+MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_for_combine, ep_send_counts, *, num_experts=0, comm_alg="", comm_quant_mode=0, x_active_mask=None, expand_scales=None, shared_expert_x=None, elastic_info=None, ori_x=None, const_expert_alpha_1=None, const_expert_alpha_2=None, const_expert_v=None, zero_expert_num=0, copy_expert_num=0, const_expert_num=0, expert_shared_type=0, shared_expert_num=1, shared_expert_rank_num=0, num_max_dispatch_tokens_per_rank=0, enable_pre_reduce=None) -> Tensor
 ```
 
 ## 参数说明
@@ -274,6 +274,14 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
         <td>可选</td>
         <td>表示每张卡上的token数量。当每个rank的BS不同时，最大的BS大小，当每个rank上BS相同时，默认值为0。</td>
         <td>int</td>
+        <td>-</td>
+    </tr>
+    <tr>
+        <td>enable_pre_reduce</td>
+        <td>bool</td>
+        <td>可选</td>
+        <td>表示是否使能通信前pre-reduce。默认值为None，等价于True（使能）。当前版本仅支持None或True，传入False会报错。</td>
+        <td>bool</td>
         <td>-</td>
     </tr>
 </tbody>

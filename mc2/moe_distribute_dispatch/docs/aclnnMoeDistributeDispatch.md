@@ -576,7 +576,7 @@ aclnnStatus aclnnMoeDistributeDispatch(
         - `BS`：表示batch sequence size，即本卡最终输出的token数量，取值范围为[1, 512]。
         - `K`：表示选取topK个专家，取值范围为[1, 8]，且需要满足0 < `K` ≤ moeExpertNum。
     - `epWorldSize`：取值支持2、4、8、16、32、64、128、144、256、288。
-    - `HCCL_BUFFSIZE`：调用本算子前需检查`HCCL_BUFFSIZE`环境变量取值是否合理，该环境变量表示单个通信域占用内存大小，单位MB，不配置时默认为200MB，要求 >= 2且满足1024 ^ 2 \* (`HCCL_BUFFSIZE` - 2) / 2 >= `BS` \* 2 \* (`H` + 128) \* (`epWorldSize` \* `localExpertNum` + `K` + 1)，`localExpertNum`需使用MoE专家卡的本卡专家数。
+    - `HCCL_BUFFSIZE`：调用本算子前需检查`HCCL_BUFFSIZE`环境变量取值是否合理，该环境变量表示单个通信域占用内存大小，单位MB，不配置时默认为200MB。要求 >= 2MB，且EP通信域数据窗口大小需满足 >= `epWorldSize` \* `maxBS` \* `H` \* 2 \* 2 \* `localExpertNum`（单位字节）。其中`maxBS`为各rank BS的最大值，`localExpertNum`需使用MoE专家卡的本卡专家数。
     - `quantMode`相关约束：
         - `quantMode`取值为0时，表示非量化场景，`expandX`的数据类型支持`FLOAT16`、`BFLOAT16`。
             - `expandX`的数据类型为`FLOAT16`、`BFLOAT16`时，输入`scales`必须传入空指针。
@@ -815,7 +815,7 @@ aclnnStatus aclnnMoeDistributeDispatch(
         std::vector<int64_t> expandIdxShape{BS * K};
         std::vector<int64_t> expertTokenNumsShape{localExpertNum};
         std::vector<int64_t> epRecvCountsShape{localExpertNum * EP_WORLD_SIZE};
-        std::vector<int64_t> tpRecvCountsShape{1};
+        // tpRecvCounts为预留输出（TP域通信当前版本不支持），传空指针即可
         std::vector<int64_t> expandScalesShape{A};
 
         long long xShapeSize = GetShapeSize(xShape);
@@ -827,7 +827,6 @@ aclnnStatus aclnnMoeDistributeDispatch(
         long long expandIdxShapeSize = GetShapeSize(expandIdxShape);
         long long expertTokenNumsShapeSize = GetShapeSize(expertTokenNumsShape);
         long long epRecvCountsShapeSize = GetShapeSize(epRecvCountsShape);
-        long long tpRecvCountsShapeSize = GetShapeSize(tpRecvCountsShape);
         long long expandScalesShapeSize = GetShapeSize(expandScalesShape);
 
         // 构造host侧变量
@@ -846,7 +845,6 @@ aclnnStatus aclnnMoeDistributeDispatch(
         std::vector<int32_t> expandIdxHostData(expandIdxShapeSize, 0);
         std::vector<int64_t> expertTokenNumsHostData(expertTokenNumsShapeSize, 0);
         std::vector<int32_t> epRecvCountsHostData(epRecvCountsShapeSize, 0);
-        std::vector<int32_t> tpRecvCountsHostData(tpRecvCountsShapeSize, 0);
         std::vector<float> expandScalesHostData(expandScalesShapeSize, 0);
 
         // 构造device侧变量
@@ -867,8 +865,6 @@ aclnnStatus aclnnMoeDistributeDispatch(
         ret = CreateAclTensor(expertTokenNumsHostData, expertTokenNumsShape, &expertTokenNumsDeviceAddr, aclDataType::ACL_INT64, &expertTokenNums);
         CHECK_RET(ret == ACL_SUCCESS, return ret);
         ret = CreateAclTensor(epRecvCountsHostData, epRecvCountsShape, &epRecvCountsDeviceAddr, aclDataType::ACL_INT32, &epRecvCounts);
-        CHECK_RET(ret == ACL_SUCCESS, return ret);
-        ret = CreateAclTensor(tpRecvCountsHostData, tpRecvCountsShape, &tpRecvCountsDeviceAddr, aclDataType::ACL_INT32, &tpRecvCounts);
         CHECK_RET(ret == ACL_SUCCESS, return ret);
         ret = CreateAclTensor(expandScalesHostData, expandScalesShape, &expandScalesDeviceAddr, aclDataType::ACL_FLOAT, &expandScales);
         CHECK_RET(ret == ACL_SUCCESS, return ret);

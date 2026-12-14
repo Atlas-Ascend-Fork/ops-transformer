@@ -23,7 +23,8 @@ extern "C" {
  * 算子功能：实现MoeDistributeDispatch功能，对Token数据先进行量化，再进行EP域的alltoallv通信，再进行TP域的allgatherv通信。
  * @brief aclnnMoeDistributeDispatch的第一段接口，根据具体的计算流程，计算workspace大小。
  * @domain aclnn_ops_infer
- * @param [in] x: 计算输入，Tensor，数据类型float16，bfloat16，必须为2维，数据格式支持ND。输入的token数据。
+ * @param [in] x:
+ 计算输入，Tensor，数据类型float16、bfloat16、float8_e5m2、float8_e4m3fn、hifloat8、float4_e2m1、float4_e1m2、int32，必须为2维，数据格式支持ND。输入的token数据。
  * @param [in] expertIds: 计算输入，Tensor，数据类型int32，必须为2维，数据格式支持ND。每个token的topK个专家索引。
  * @param [in] scalesOptional: 计算可选输入，Tensor，数据类型float32，必须为2维，数据格式支持ND。每个专家的smooth权重。
  * @param [in] xActiveMaskOptional: 计算输入，Tensor，数据类型Bool，必须为1维，数据格式支持ND。
@@ -49,7 +50,7 @@ extern "C" {
  * @param [out] expandXOut: 计算输出，Tensor，必选输出，数据类型支持float16, bfloat16,
  int8，仅支持2维，数据格式支持ND。根据 expertIdx进行扩展过的token特征。
  * @param [out] dynamicScalesOut:
- 计算输出，Tensor，必选输出，数据类型float32，仅支持1维，数据格式支持ND。quantMode为0时输出为空。
+ 计算输出，Tensor，必选输出，数据类型float32、float8_e8m0，仅支持1维或2维，数据格式支持ND。quantMode取值为2、3、4、5时有输出；quantMode取值为0且x的数据类型为HIFLOAT8、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1、FLOAT4_E1M2、INT32时也有输出。
  * @param [out] assistInfoForCombineOut:
  计算输出，Tensor，必选输出，数据类型int32，仅支持1维，数据格式支持ND,传输给combine算子的辅助信息。
  * @param [out] expertTokenNumsOut:

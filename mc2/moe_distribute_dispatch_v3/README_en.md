@@ -40,7 +40,7 @@ Here, $emax$ indicates the value of the exponent part corresponding to the maxim
 
 - <term>Atlas A3 products</term>: This operator must be used together with `MoeDistributeCombineV3`.
 
-Compared with the `MoeDistributeDispatchV3` operator, this operator has the following changes:
+Compared with the `MoeDistributeDispatchV2` operator, this operator has the following changes:
 
 - Adds the `context` input, which stores the communicator-related information;
 - Adds the `ccl_buffer_size` input, which specifies the size of the current communicator;

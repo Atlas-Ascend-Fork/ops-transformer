@@ -45,7 +45,7 @@ expandXOut = AllToAllV(quantOut) \\
 dynamicScalesOut = allToAllDynamicScalesOut
 $$
 
-- Scenario 4: If quantMode=3 (pertile dynamic quantization scenario):
+- Scenario 4: If quantMode=3 (pergroup dynamic quantization scenario):
 
 $$
 xFp32 = CastToFp32(X) \times scales \\
@@ -67,7 +67,6 @@ allToAllXOut = AllToAllV(quantOut) \\
 allToAllDynamicScalesOut = AllToAllV(1.0 / dynamicScales) \\
 expandXOut = AllToAllV(quantOut) \\
 dynamicScalesOut = allToAllDynamicScalesOut
-\end{cases}
 $$
 
 Here, $emax$ indicates the exponent value corresponding to the largest normal number of the type.
@@ -85,6 +84,8 @@ Compared with the `MoeDistributeDispatch` operator, changes in this operator are
 For details, see the following parameter description.
 
 ## Parameter Description
+
+> Note: `zeroExpertNum`, `copyExpertNum`, and `constExpertNum` described in this section are graph operator attributes. They are not exposed by the `aclnnMoeDistributeDispatchV2` API; use the `aclnnMoeDistributeDispatchV3` or `aclnnMoeDistributeDispatchV4` API to configure them. `yDtype` is constructed automatically by the API wrapper based on the data type of `expandXOut`, and `rankSizePerServer` (an attribute of the `MoeDistributeDispatchV3` graph operator) is obtained automatically by the wrapper from the communication context. Neither needs to be configured by the user.
 
 <table style="undefined;table-layout: fixed; width: 1392px"> <colgroup>
  <col style="width: 120px">
@@ -348,7 +349,7 @@ For details, see the following parameter description.
 
 - Across different product models, communication algorithms, or versions, the element values in the `assistInfoForCombineOut`, `epRecvCountsOut`, `tpRecvCountsOut`, and `expandScalesOut` tensor outputs of `MoeDistributeDispatchV2` may differ. When using them, pass these tensors directly to the corresponding parameters of the `CombineV2` series operators. Other business logic in the model should not depend on them.
 
-- The values of the `groupEp`, `epWorldSize`, `moeExpertNum`, `groupTp`, `tpWorldSize`, `expertShardType`, `sharedExpertNum`, `sharedExpertRankNum`, `globalBs`, and `commAlg` parameters and the `HCCL_BUFFSIZE` value used when calling the operator must be the same on all devices and must remain the same across different layers in the network. They must also match the corresponding parameters of the `CombineV2` series operators.
+- The values of the `groupEp`, `epWorldSize`, `moeExpertNum`, `groupTp`, `tpWorldSize`, `expertShardType`, `sharedExpertNum`, `sharedExpertRankNum`, `globalBs`, and `commAlg` parameters and the `HCCL_BUFFSIZE` value used when calling the operator must be the same on all devices and must remain the same across different layers in the network. They must also match the corresponding parameters of the CombineV2 series operators. Exception: for Ascend 950DT products with K > 16, the Dispatch side must set `commAlg` to "fullmesh_v2" while the Combine side uses the default empty `commAlg` (ordinary MTE path); the different values on the two sides are the pairing convention for this scenario.
 
 - Shape format description in the parameter description:
     - `A`: Maximum number of tokens that the current device may receive. The value ranges are as follows:
@@ -356,7 +357,7 @@ For details, see the following parameter description.
         - For MoE experts, if `globalBs` is 0, `A` >= `BS` *`epWorldSize`* min(`localExpertNum`, `K`) must be satisfied; if `globalBs` is not 0, `A` >= `globalBs` * min(`localExpertNum`, `K`) must be satisfied.
     - `K`: Number of selected topK experts. The value range is 0 < `K` ≤ 16, and 0 < `K` ≤ `moeExpertNum` + `zeroExpertNum` + `copyExpertNum` + `constExpertNum`. See the product-specific constraints below.
         - K: <term>Atlas A3 products</term>: When `commAlg` is "fullmesh_v2", the value range is 0 < K ≤ 12.
-        - K: <term>Ascend 950PR&950DT products</term>: The ordinary fullmesh_v2 path (`commAlg` is "fullmesh_v2", non-hierarchical and non-RoCE) supports 0 < K ≤ 32; other paths retain 0 < K ≤ 16. For K > 16, the paired Combine operator must not use AddRmsNorm fusion.
+        - K: <term>Ascend 950PR&950DT products</term>: The ordinary fullmesh_v2 path (`commAlg` is "fullmesh_v2", non-hierarchical and non-RoCE) supports 0 < K ≤ 32; other paths retain 0 < K ≤ 16. For K > 16, `commAlg` must remain "fullmesh_v2", the paired Combine operator must use the default empty `commAlg` (ordinary MTE path), and AddRmsNorm fusion must not be used for the paired Combine.
     - `localExpertNum`: Number of experts on the current device.
         - For a shared expert device, `localExpertNum` = 1
         - For a MoE expert device, `localExpertNum` = `moeExpertNum` / (`epWorldSize` - `sharedExpertRankNum`); TP domain communication is not supported in the current version.

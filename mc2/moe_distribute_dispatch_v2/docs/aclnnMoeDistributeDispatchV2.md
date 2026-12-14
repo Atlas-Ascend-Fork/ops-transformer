@@ -618,6 +618,9 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
 
 - **参数一致性约束**：
   - 调用接口过程中使用的`groupEp`、`epWorldSize`、`moeExpertNum`、`groupTp`、`tpWorldSize`、`expertShardType`、`sharedExpertNum`、`sharedExpertRankNum`、`globalBs`、`commAlg`参数及`HCCL_BUFFSIZE`取值所有卡需保持一致，网络中不同层中也需保持一致，且和CombineV2系列算子对应参数也保持一致。
+  <!-- npu="950" id36 -->
+  - 例外：<term>Ascend 950DT系列产品</term>K > 16时，Dispatch侧须配置`commAlg`为"fullmesh_v2"，Combine侧使用默认空`commAlg`（普通MTE路径），两侧取值不同为该场景的配套约定。
+  <!-- end id36 -->
 
 - **产品特定约束**：
 
@@ -640,7 +643,7 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
   - K：<term>Atlas A3系列产品</term>：当commAlg为"fullmesh_v2"时，取值范围为0 < K ≤ 12。
   <!-- end id34 -->
   <!-- npu="950" id35 -->
-  - K：<term>Ascend 950DT系列产品</term>：普通fullmesh_v2路径（commAlg为"fullmesh_v2"，非分层且非RoCE）支持0 < K ≤ 32；其他路径仍为0 < K ≤ 16。K > 16时，不支持与AddRmsNorm融合Combine配套。
+  - K：<term>Ascend 950DT系列产品</term>：普通fullmesh_v2路径（commAlg为"fullmesh_v2"，非分层且非RoCE）支持0 < K ≤ 32；其他路径仍为0 < K ≤ 16。K > 16时，须保持commAlg为"fullmesh_v2"，配套Combine接口使用默认空commAlg（普通MTE路径），且不支持与AddRmsNorm融合Combine配套。
   <!-- end id35 -->
 
   <!-- npu="910b" id27 -->
@@ -725,7 +728,7 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
           - <term>Atlas A2系列产品</term>：
               - commAlg为""或nullptr：依HCCL环境变量选择"fullmesh"或"hierarchy"公式。
               - commAlg为"fullmesh"：当`x`的数据类型为`INT32`时，设置大小要求(≥ 2 \* (BS \* epWorldSize \* min(localExpertNum, K) \* (H \* sizeof(int32) + 32Byte) + 2MB))；其他数据类型设置大小要求(≥ 2 \* (BS \* epWorldSize \* min(localExpertNum, K) \* H \* sizeof(uint16) + 2MB))。
-              - commAlg为"hierarchy"：设置大小要求(≥ (`moeExpertNum` + `epWorldSize` / 4) \* Align512(`maxBS` \* (`H` \* 2 + 16 \* Align8  (`K`))) \* 1Byte + 8MB，其中Align8(x) = ((x + 8 - 1) / 8) \* 8，Align512(x) = ((x + 512 - 1) / 512) \* 512)。
+              - commAlg为"hierarchy"：设置大小要求(≥ (`moeExpertNum` + `epWorldSize` / 4) \* Align512(`maxBS` \* (`H` \* 2 + 16 \* Align8  (`K`))) \* 1 Byte + 8MB，其中Align8(x) = ((x + 8 - 1) / 8) \* 8，Align512(x) = ((x + 512 - 1) / 512) \* 512)。
           <!-- end id16 -->
           <!-- npu="A3" id17 -->
           - <term>Atlas A3系列产品</term>：
@@ -1241,7 +1244,7 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
         // 定义当前场景下各变量维度
         std::vector<int64_t> xShape{BS, H};
         std::vector<int64_t> expertIdsShape{BS, K};
-        std::vector<int64_t> scalesShape{moeExpertNum + 1, H};
+        std::vector<int64_t> scalesShape{moeExpertNum, H};
         std::vector<int64_t> expertScalesShape{BS, K};
 
         std::vector<int64_t> expandXShape{A, H};

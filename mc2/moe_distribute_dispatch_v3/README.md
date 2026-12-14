@@ -38,7 +38,7 @@ $$
 
 - <term>Atlas A3系列产品</term>  ：该算子必须与`MoeDistributeCombineV3`一起使用。
 
-相较于`MoeDistributeDispatchV3`算子，该算子变更如下：
+相较于`MoeDistributeDispatchV2`算子，该算子变更如下：
 
 - 新增`context`入参，存入通信域相关信息；
 - 新增`ccl_buffer_size`入参，指定当前通信域大小；
