@@ -1,0 +1,3 @@
+testcase_name,api_name,tensor_view_shapes,tensor_dtypes,attributes,input_data_ranges,output_tensor_indexes,output_inplace_indexes
+inplace_partial_rotary_mul_rotate,aclnnInplacePartialRotaryMul,"((1, 1, 1, 8), (1, 1, 1, 8), (1, 1, 1, 8))","('float32', 'float32', 'float32')","{'rotary_mode': 1, 'partialSlice': [0, 8]}","((-1, 1), (-1, 1), (-1, 1))","(0,)","(0,)"
+inplace_partial_rotary_mul_empty_slice,aclnnInplacePartialRotaryMul,"((1, 1, 1, 8), (1, 1, 1, 8), (1, 1, 1, 8))","('float32', 'float32', 'float32')","{'rotary_mode': 1, 'partialSlice': [0, 0]}","((-1, 1), (-1, 1), (-1, 1))","(0,)","(0,)"

@@ -48,6 +48,10 @@ ops-test-kit 仓库目录下执行，插件路径按仓库相对位置调整）�
 
 __spec__ = {
     "inplace_partial_rotary_mul": "InplacePartialRotaryMulTestSpec",
+    "aclnnInplacePartialRotaryMul": "AclnnInplacePartialRotaryMulTestSpec",
+    "cann_ops_transformer.inplace_partial_rotary_mul": "TorchInplacePartialRotaryMulTestSpec",
+    "cann_ops_transformer.ops.inplace_partial_rotary_mul": "TorchInplacePartialRotaryMulTestSpec",
+    "torch.ops.cann_ops_transformer.inplace_partial_rotary_mul": "TorchInplacePartialRotaryMulTestSpec",
 }
 
 import numpy as np
@@ -164,3 +168,34 @@ class InplacePartialRotaryMulTestSpec:
             x_tensor[..., start:end], cos_tensor, sin_tensor, rotary_mode
         )
         return [y.numpy().astype(out_dtype, copy=False)]
+
+
+def _torch_rotary_golden(x, cos, sin, mode, partial_slice):
+    # The public torch API returns void; TTK compares its single inplace readback.
+    import torch
+
+    start, end = (0, 0) if partial_slice is None else partial_slice
+    y = x.clone()
+    if start == end:
+        return [y]
+    dtype = (
+        torch.float64 if x.dtype in (torch.bfloat16, torch.float64) else torch.float32
+    )
+    value = x.to(dtype)[..., start:end]
+    rotated = apply_rotary(value, cos.to(dtype), sin.to(dtype), mode)
+    y[..., start:end] = rotated.to(x.dtype)
+    return [y]
+
+
+class AclnnInplacePartialRotaryMulTestSpec:
+    @staticmethod
+    def golden(xRef, cos, sin, rotary_mode=0, partialSlice=None, **kwargs):
+        return _torch_rotary_golden(xRef, cos, sin, int(rotary_mode), partialSlice)
+
+
+class TorchInplacePartialRotaryMulTestSpec:
+    @staticmethod
+    def golden(x, r1, r2, *, rotary_mode="interleave", partial_slice=None, **kwargs):
+        if rotary_mode != "interleave":
+            raise ValueError("rotary_mode only supports interleave")
+        return _torch_rotary_golden(x, r1, r2, 1, partial_slice)

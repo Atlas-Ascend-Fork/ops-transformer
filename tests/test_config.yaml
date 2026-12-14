@@ -1618,7 +1618,7 @@ posembedding:
       - posembedding/inplace_partial_rotary_mul
     test:
       examples: False
-      ut: False
+      ut: True
     options:
       - inplace_partial_rotary_mul
 

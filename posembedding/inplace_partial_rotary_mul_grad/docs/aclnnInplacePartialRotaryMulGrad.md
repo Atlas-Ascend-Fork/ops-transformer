@@ -128,7 +128,7 @@ aclnnStatus aclnnInplacePartialRotaryMulGradGetWorkspaceSize(
     const aclTensor  *cos,
     const aclTensor  *sin,
     int64_t           rotaryMode,
-    const aclIntArray *partialSlice,
+    const aclIntArray *partialSliceOptional,
     uint64_t         *workspaceSize,
     aclOpExecutor    **executor)
 ```
@@ -209,7 +209,7 @@ aclnnStatus aclnnInplacePartialRotaryMulGrad(
       <td>-</td>
     </tr>
     <tr>
-      <td>partialSlice</td>
+      <td>partialSliceOptional</td>
       <td>输入</td>
       <td>dyRef最后一维（D维）上的切片范围，为[start, end)，表示对dyRef[..., start:end]执行旋转位置编码梯度计算。必须为2个元素。</td>
       <td>-</td>
@@ -279,12 +279,12 @@ aclnnStatus aclnnInplacePartialRotaryMulGrad(
       <td>传入的rotaryMode参数不在支持范围内（当前支持0和1，即half和interleave模式）。</td>
     </tr>
     <tr>
-      <td>传入的partialSlice元素个数不为2（必须为[start, end)两个元素）。</td>
+      <td>传入的partialSliceOptional元素个数不为2（必须为[start, end)两个元素）。</td>
     </tr>
     <tr>
       <td>ACLNN_ERR_INNER_NULLPTR</td>
       <td>561103</td>
-      <td>传入的partialSlice是空数组（0个元素），框架层拒绝空数组属性。</td>
+      <td>传入的partialSliceOptional是空数组（0个元素），框架层拒绝空数组属性。</td>
     </tr>
   </tbody>
   </table>
@@ -464,13 +464,13 @@ int main()
     // 创建sin aclTensor
     ret = CreateAclTensor(sinHostData, sinShape, &sinDeviceAddr, aclDataType::ACL_FLOAT, &sin);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    // 创建partialSlice aclIntArray
-    aclIntArray* partialSlice = aclCreateIntArray(partialSliceData.data(), partialSliceData.size());
+    // 创建partialSliceOptional aclIntArray
+    aclIntArray* partialSliceOptional = aclCreateIntArray(partialSliceData.data(), partialSliceData.size());
 
     // 调用aclnnInplacePartialRotaryMulGrad第一段接口
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor;
-    ret = aclnnInplacePartialRotaryMulGradGetWorkspaceSize(dyRef, cos, sin, rotaryMode,partialSlice,&workspaceSize, &executor);
+    ret = aclnnInplacePartialRotaryMulGradGetWorkspaceSize(dyRef, cos, sin, rotaryMode,partialSliceOptional,&workspaceSize, &executor);
     CHECK_RET(ret == ACL_SUCCESS,
               LOG_PRINT("aclnnInplacePartialRotaryMulGradGetWorkspaceSize failed. ERROR: %d\n", ret);
               return ret);
@@ -500,7 +500,7 @@ int main()
     }
 
     // 释放资源
-    aclDestroyIntArray(partialSlice);
+    aclDestroyIntArray(partialSliceOptional);
     aclDestroyTensor(dyRef);
     aclDestroyTensor(cos);
     aclDestroyTensor(sin);

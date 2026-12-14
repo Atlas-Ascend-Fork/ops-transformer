@@ -31,6 +31,8 @@ __spec__ = {
     "inplace_partial_rotary_mul_grad": "InplacePartialRotaryMulGradTestSpec",
     "aclnnInplacePartialRotaryMulGrad": "AclnnInplacePartialRotaryMulGradTestSpec",
     "cann_ops_transformer.ops.inplace_partial_rotary_mul_backward": "CannOpsInplacePartialRotaryMulBackwardTestSpec",
+    "cann_ops_transformer.inplace_partial_rotary_mul_backward": "CannOpsInplacePartialRotaryMulBackwardTestSpec",
+    "torch.ops.cann_ops_transformer.inplace_partial_rotary_mul_backward": "CannOpsInplacePartialRotaryMulBackwardTestSpec",
 }
 
 import sys
@@ -240,7 +242,7 @@ class CannOpsInplacePartialRotaryMulBackwardTestSpec:
     Tensor r2, *, str rotary_mode, (int, int) partial_slice) -> ().
 
     torch 前端语义：grad_output 原地修改，API 无返回值，TTK 回读 grad_output 与 golden 比对。
-    返回值首位补 None 对齐 TTK e2e 侧的 [None, grad_output] 输出结构。
+    返回单个张量，对齐 TTK void API 的 grad_output 原地回读输出。
     """
 
     def golden(
@@ -269,7 +271,7 @@ class CannOpsInplacePartialRotaryMulBackwardTestSpec:
             result_f32 = result_f32.to(torch.bfloat16)
         elif grad_output.dtype == torch.float16:
             result_f32 = result_f32.half()
-        return [None, result_f32]
+        return [result_f32]
 
     class ThirdPartyImpl:
         def __init__(self, grad_output, **kwargs):
@@ -307,7 +309,7 @@ class CannOpsInplacePartialRotaryMulBackwardTestSpec:
                 result_f32 = result_f32.to(torch.bfloat16)
             elif self.out_dtype == torch.float16:
                 result_f32 = result_f32.half()
-            return [None, result_f32]
+            return [result_f32]
 
     third_party = {"torch": ThirdPartyImpl}
     tolerance = {
