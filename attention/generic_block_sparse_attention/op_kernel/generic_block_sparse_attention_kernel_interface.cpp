@@ -330,8 +330,8 @@ __aicore__ inline void GbsaInferInterfaceMxfp4(const Mxfp4::KernelParams& params
     (GBSA_MXFP8_LAYOUT_KEY >= 9250002900000040ULL && GBSA_MXFP8_LAYOUT_KEY <= 9250002900000047ULL) || \
     (GBSA_MXFP8_LAYOUT_KEY >= 9250002900000050ULL && GBSA_MXFP8_LAYOUT_KEY <= 9250002900000055ULL)
 template <uint32_t D, class OutputT, Format QFormat, Format KvFormat, bool Paged, bool Residual, uint32_t Q,
-          bool OutputLse>
-__aicore__ inline void GbsaInferMxfp8FullTile(const Mxfp8Full::KernelParams& params)
+          bool OutputLse, bool StridedPages = false>
+__aicore__ __attribute__((noinline)) static void GbsaInferMxfp8FullTile(const Mxfp8Full::KernelParams& params)
 {
     using QK = Gemm::Block::BlockQKMxfp8Full<Paged>;
     using PV = Gemm::Block::BlockPVMxfp8Full<Paged>;
@@ -339,18 +339,38 @@ __aicore__ inline void GbsaInferMxfp8FullTile(const Mxfp8Full::KernelParams& par
     using Rescale = Epilogue::Block::RescaleOMxfp8Full<OutputT, Q>;
     using Scale = Epilogue::Block::PrepareKScaleMxfp8Full<Paged, Q == 64U ? 256U : 512U>;
     using Offsets = Epilogue::Block::PrepareMxfp8FullOffsets<Paged, Residual>;
-    GbsaMxfp8FullTileKernelArch35<QK, PV, Softmax, Rescale, Offsets, Scale, QFormat, KvFormat, Residual, OutputLse, Q>
+    GbsaMxfp8FullTileKernelArch35<QK, PV, Softmax, Rescale, Offsets, Scale, QFormat, KvFormat, Residual, OutputLse, Q,
+                                  StridedPages>
         kernel(D);
     kernel(params);
 }
 
-template <class OutputT, Format QFormat, Format KvFormat, bool Paged, bool Residual, uint32_t Q, bool OutputLse>
-__aicore__ inline void GbsaInferMxfp8FullHead(const Mxfp8Full::KernelParams& params, uint32_t dim)
+template <uint32_t D, class OutputT, Format QFormat, Format KvFormat, bool Paged, bool Residual, uint32_t Q,
+          bool OutputLse>
+__aicore__ inline void GbsaDispatchMxfp8FullTile(
+    const Mxfp8Full::KernelParams& params, const GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData& data)
 {
-    if (dim == 192U) {
-        GbsaInferMxfp8FullTile<192U, OutputT, QFormat, KvFormat, Paged, Residual, Q, OutputLse>(params);
+#ifdef __DAV_VEC__
+    if constexpr (Paged) {
+        // Dispatch once per launch on AIV so compact/shared PA and independent-stride PA keep separate
+        // noinline bodies (full SROA, constant propagation, and I-cache locality) without adding tiling keys.
+        if (data.kStride0 != data.vStride0 || data.kStride0 / 32U != data.kScaleStride0) {
+            GbsaInferMxfp8FullTile<D, OutputT, QFormat, KvFormat, Paged, Residual, Q, OutputLse, true>(params);
+            return;
+        }
+    }
+#endif
+    GbsaInferMxfp8FullTile<D, OutputT, QFormat, KvFormat, Paged, Residual, Q, OutputLse, false>(params);
+}
+
+template <class OutputT, Format QFormat, Format KvFormat, bool Paged, bool Residual, uint32_t Q, bool OutputLse>
+__aicore__ inline void GbsaInferMxfp8FullHead(const Mxfp8Full::KernelParams& params,
+                                              const GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData& data)
+{
+    if (data.embeddingSize == 192U) {
+        GbsaDispatchMxfp8FullTile<192U, OutputT, QFormat, KvFormat, Paged, Residual, Q, OutputLse>(params, data);
     } else {
-        GbsaInferMxfp8FullTile<256U, OutputT, QFormat, KvFormat, Paged, Residual, Q, OutputLse>(params);
+        GbsaDispatchMxfp8FullTile<256U, OutputT, QFormat, KvFormat, Paged, Residual, Q, OutputLse>(params, data);
     }
 }
 
@@ -386,8 +406,8 @@ __aicore__ inline void GbsaInferInterfaceMxfp8Full(GM_ADDR q, GM_ADDR k, GM_ADDR
 #ifdef __DAV_CUBE__
     // LSE is written by the paired vector cores. Sharing the cube body avoids
     // compiling duplicate QK/PV pipelines for the same physical tiling key.
-    GbsaInferMxfp8FullHead<OutDtype, QFormat, KvFormat, IsPaged, GBSA_MXFP8_HAS_RESIDUAL, queryCapacity, false>(
-        params, data.embeddingSize);
+    GbsaInferMxfp8FullHead<OutDtype, QFormat, KvFormat, IsPaged, GBSA_MXFP8_HAS_RESIDUAL, queryCapacity, false>(params,
+                                                                                                                data);
 #else
     // The physical key is shared by both outputs. Decode the logical LSE field
     // without runtime division: the arch/MXFP8/residual prefix is fixed for this
@@ -398,10 +418,10 @@ __aicore__ inline void GbsaInferInterfaceMxfp8Full(GM_ADDR q, GM_ADDR k, GM_ADDR
         GBSA_OP_ARCH35_BASE + mxfp8Field + (GBSA_MXFP8_HAS_RESIDUAL ? GBSA_RESIDUAL_BLOCK_MODE_OFFSET : 0ULL);
     if (data.tilingKey < logicalPrefix + lseField) {
         GbsaInferMxfp8FullHead<OutDtype, QFormat, KvFormat, IsPaged, GBSA_MXFP8_HAS_RESIDUAL, queryCapacity, false>(
-            params, data.embeddingSize);
+            params, data);
     } else {
         GbsaInferMxfp8FullHead<OutDtype, QFormat, KvFormat, IsPaged, GBSA_MXFP8_HAS_RESIDUAL, queryCapacity, true>(
-            params, data.embeddingSize);
+            params, data);
     }
 #endif
 }

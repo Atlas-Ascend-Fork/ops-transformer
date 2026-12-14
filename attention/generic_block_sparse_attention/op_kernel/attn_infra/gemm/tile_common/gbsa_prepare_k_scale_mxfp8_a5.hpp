@@ -43,37 +43,73 @@ struct CopyKScaleGmToUbMxfp8Full {
         return CopyRecords(scratch, keyScale, records, tokenStrideBytes, blockRows, sourceBytes);
     }
 
+    struct FullBlockCopy {
+        uint32_t span;
+        uint32_t ubPitch;
+        uint32_t sourceGap;
+    };
+
+    template <uint32_t BlockRows>
+    __aicore__ inline FullBlockCopy CalcFullBlockCopy(uint64_t tokenStrideBytes) const
+    {
+        const uint32_t scaleStride = static_cast<uint32_t>(tokenStrideBytes / 32U);
+        const uint32_t span = (BlockRows - 1U) * scaleStride + D / 32U;
+        return {span, (span + 31U) / 32U * 32U, BlockRows * scaleStride - span};
+    }
+
     // The descriptor builder already has these fields in scalar registers.
     // Issue the same padded copies without encoding and reading a record back.
+    // Offsets and strides are in K-byte units (1 E8M0 scale byte per 32 K bytes).
     template <uint32_t BlockRows>
     __aicore__ inline void CopyRecord(const AscendC::LocalTensor<uint8_t>& scratch,
-                                      const AscendC::GlobalTensor<uint8_t>& keyScale, uint64_t offset, uint32_t rows,
-                                      uint64_t stride, uint32_t matrices, uint32_t dstRow, uint64_t sourceBytes,
-                                      uint64_t tokenStrideBytes) const
+                                      const AscendC::GlobalTensor<uint8_t>& keyScale, uint64_t keyByteOffset,
+                                      uint32_t rows, uint64_t keyByteStride, uint32_t matrices, uint32_t dstRow,
+                                      uint64_t sourceBytes, uint64_t tokenStrideBytes) const
     {
-        const uint32_t blockBytes = BlockRows * (D / 32);
-        const uint32_t blockStride = (blockBytes + 31) / 32 * 32;
-        if (BlockRows != 1 && matrices == 2 && tokenStrideBytes == D) {
-            AscendC::DataCopyExtParams params;
-            params.blockCount = 2;
-            params.blockLen = rows * (D / 32);
-            params.srcStride = stride / 32 - params.blockLen;
-            params.dstStride = 0;
-            AscendC::DataCopyPadExtParams<uint8_t> padding;
-            padding.isPad = false;
-            if (blockBytes < blockStride) {
-                if (rows == BlockRows && stride / 32 == blockStride && offset / 32 + 2 * blockStride <= sourceBytes) {
-                    params.blockCount = 1;
-                    params.blockLen = 2 * blockStride;
-                    params.srcStride = 0;
+        const uint32_t scaleBytesPerToken = D / 32U;
+        if constexpr (BlockRows != 1U) {
+            if (matrices == 2U) {
+                if (tokenStrideBytes == D) {
+                    const uint32_t span = BlockRows * scaleBytesPerToken;
+                    const uint32_t ubPitch = (span + 31U) / 32U * 32U;
+                    AscendC::DataCopyExtParams params;
+                    params.blockCount = 2;
+                    params.blockLen = rows * scaleBytesPerToken;
+                    params.srcStride = static_cast<uint32_t>(keyByteStride / 32U - params.blockLen);
+                    params.dstStride = 0;
+                    AscendC::DataCopyPadExtParams<uint8_t> padding;
+                    padding.isPad = false;
+                    if (span < ubPitch && rows == BlockRows && keyByteStride / 32U == ubPitch &&
+                        keyByteOffset / 32U + 2U * ubPitch <= sourceBytes) {
+                        params.blockCount = 1;
+                        params.blockLen = 2U * ubPitch;
+                        params.srcStride = 0;
+                    }
+                    AscendC::DataCopyPad(scratch[dstRow / BlockRows * ubPitch], keyScale[keyByteOffset / 32U], params,
+                                         padding);
+                    return;
+                }
+                if (rows == BlockRows) {
+                    const auto copy = CalcFullBlockCopy<BlockRows>(tokenStrideBytes);
+                    const uint64_t pairDist = keyByteStride / 32U;
+                    if (pairDist >= copy.span && pairDist - copy.span <= 0xFFFFFFFFULL) {
+                        AscendC::DataCopyExtParams params;
+                        params.blockCount = 2;
+                        params.blockLen = copy.span;
+                        params.srcStride = static_cast<uint32_t>(pairDist - copy.span);
+                        params.dstStride = 0;
+                        AscendC::DataCopyPadExtParams<uint8_t> padding;
+                        padding.isPad = false;
+                        AscendC::DataCopyPad(scratch[dstRow / BlockRows * copy.ubPitch], keyScale[keyByteOffset / 32U],
+                                             params, padding);
+                        return;
+                    }
                 }
             }
-            AscendC::DataCopyPad(scratch[dstRow / BlockRows * blockStride], keyScale[offset / 32], params, padding);
-        } else {
-            for (uint32_t matrix = 0; matrix < matrices; ++matrix) {
-                CopyRun<BlockRows>(scratch, keyScale, offset + matrix * stride, dstRow + matrix * rows, rows,
-                                   tokenStrideBytes);
-            }
+        }
+        for (uint32_t matrix = 0; matrix < matrices; ++matrix) {
+            CopyRun<BlockRows>(scratch, keyScale, keyByteOffset + matrix * keyByteStride, dstRow + matrix * rows, rows,
+                               tokenStrideBytes);
         }
     }
 

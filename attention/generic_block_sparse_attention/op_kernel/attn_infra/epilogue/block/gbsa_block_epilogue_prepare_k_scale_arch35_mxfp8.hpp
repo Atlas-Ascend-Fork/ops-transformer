@@ -293,8 +293,7 @@ public:
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(static_cast<event_t>(inputSlot));
     }
 
-    __aicore__ inline void Record(uint64_t offset, uint32_t rows, uint64_t stride, uint32_t matrices,
-                                  uint64_t scalePageOffset = 0U)
+    __aicore__ inline void Record(uint64_t offset, uint32_t rows, uint64_t stride, uint32_t matrices)
     {
         if (!Paged && tokenStrideBytes == D && rows == descriptor.ROWS && matrices == 1 && offset % 32 == 0 &&
             (reinterpret_cast<uint64_t>(gScale.GetPhyAddr()) + offset / 32) % 32 == 0) {
@@ -302,20 +301,52 @@ public:
             return;
         }
         auto input = inputScaleUBTensor[RawOffset(inputSlot)];
-        auto scale = gScale[scalePageOffset];
         if (blockRows == 4) {
-            copyKScale.template CopyRecord<4>(input, scale, offset, rows, stride, matrices, copiedRows, sourceBytes,
+            copyKScale.template CopyRecord<4>(input, gScale, offset, rows, stride, matrices, copiedRows, sourceBytes,
                                               tokenStrideBytes);
         } else if (blockRows == 8) {
-            copyKScale.template CopyRecord<8>(input, scale, offset, rows, stride, matrices, copiedRows, sourceBytes,
+            copyKScale.template CopyRecord<8>(input, gScale, offset, rows, stride, matrices, copiedRows, sourceBytes,
                                               tokenStrideBytes);
         } else if (blockRows == 16) {
-            copyKScale.template CopyRecord<16>(input, scale, offset, rows, stride, matrices, copiedRows, sourceBytes,
+            copyKScale.template CopyRecord<16>(input, gScale, offset, rows, stride, matrices, copiedRows, sourceBytes,
                                                tokenStrideBytes);
         } else {
-            copyKScale.template CopyRecord<1>(input, scale, offset, rows, stride, matrices, copiedRows, sourceBytes,
+            copyKScale.template CopyRecord<1>(input, gScale, offset, rows, stride, matrices, copiedRows, sourceBytes,
                                               tokenStrideBytes);
         }
+        copiedRows += rows * matrices;
+    }
+
+    using FullBlockCopy = typename Gemm::Tile::CopyKScaleGmToUbMxfp8Full<Paged>::FullBlockCopy;
+
+    template <uint32_t BlockRows>
+    __aicore__ inline FullBlockCopy CalcFullBlockCopy() const
+    {
+        return copyKScale.template CalcFullBlockCopy<BlockRows>(tokenStrideBytes);
+    }
+
+    // Complete sparse blocks with bounded span stride share invariant copy
+    // geometry across the entire descriptor group. Offsets/strides are in K-byte units.
+    template <uint32_t BlockRows>
+    __aicore__ inline void RecordFullBlocks(uint64_t keyByteOffset, uint32_t rows, uint64_t keyByteStride,
+                                            uint32_t matrices, const FullBlockCopy& copy)
+    {
+        AscendC::DataCopyExtParams params;
+        params.blockCount = rows / BlockRows * matrices;
+        params.blockLen = copy.span;
+        params.srcStride = matrices == 1U ? copy.sourceGap : static_cast<uint32_t>(keyByteStride / 32U - copy.span);
+        params.dstStride = 0;
+        const uint64_t first = keyByteOffset / 32U;
+        if (matrices == 2U && tokenStrideBytes == D && copy.span < copy.ubPitch &&
+            keyByteStride / 32U == copy.ubPitch && first + 2U * copy.ubPitch <= sourceBytes) {
+            params.blockCount = 1U;
+            params.blockLen = 2U * copy.ubPitch;
+            params.srcStride = 0U;
+        }
+        AscendC::DataCopyPadExtParams<uint8_t> padding;
+        padding.isPad = false;
+        AscendC::DataCopyPad(inputScaleUBTensor[RawOffset(inputSlot) + copiedRows / BlockRows * copy.ubPitch],
+                             gScale[first], params, padding);
         copiedRows += rows * matrices;
     }
 
@@ -324,7 +355,7 @@ public:
     template <uint32_t BlockRows>
     __aicore__ inline void Record(uint64_t offset, uint32_t rows, uint64_t stride, uint32_t matrices)
     {
-        if (!Paged && rows == descriptor.ROWS && matrices == 1U && offset % 32U == 0U &&
+        if (!Paged && tokenStrideBytes == D && rows == descriptor.ROWS && matrices == 1U && offset % 32U == 0U &&
             (reinterpret_cast<uint64_t>(gScale.GetPhyAddr()) + offset / 32U) % 32U == 0U) {
             direct = true;
             return;

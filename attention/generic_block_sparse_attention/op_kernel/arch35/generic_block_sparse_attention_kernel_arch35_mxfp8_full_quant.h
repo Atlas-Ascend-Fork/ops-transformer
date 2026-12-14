@@ -22,7 +22,7 @@ namespace GbsaKernelArch35 {
 
 template <class BlockMmadQK, class BlockMmadPV, class EpilogueOnlineSoftmax, class EpilogueRescaleO,
           class EpiloguePrepareOffsets, class EpiloguePrepareKScale, Format QFormat, Format KvFormat,
-          bool HasResidualBlock, bool OutputLse, uint32_t QueryCapacity = 32U>
+          bool HasResidualBlock, bool OutputLse, uint32_t QueryCapacity = 32U, bool StridedPages = false>
 class GbsaMxfp8FullTileKernelArch35 {
 private:
     // Overall allocation and cross-component aliasing belong to the Kernel.
@@ -912,7 +912,7 @@ private:
         prepareScale.BeginTile(keyScale[task.kvByteOffset / 32U], taskBegin + tileId, tiling.blockShapeY,
                                IsPaged ? tiling.blockSize : tiling.kvSeqCapacity,
                                GbsaLayoutHelper<KvFormat>::TokenStride(tiling.kvHeads, HeadDim));
-        prepareOffsets(
+        prepareOffsets.template operator()<StridedPages>(
             descriptors[static_cast<uint64_t>(slot) * tiling.kvOffsetTileWords],
             sparseIndices[task.sparseOffset].GetPhyAddr(),
             IsPaged ? blockTable[static_cast<uint64_t>(task.batch) * tiling.maxBlocksPerBatch].GetPhyAddr() : nullptr,

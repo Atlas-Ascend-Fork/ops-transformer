@@ -27,12 +27,6 @@ __aicore__ inline void PreloadMxfp8FullDescriptorHeader(const AscendC::GlobalTen
     AscendC::DataCachePreload(descriptor[8], static_cast<int64_t>(0));
 }
 
-template <bool Paged>
-__aicore__ inline uint32_t Mxfp8RecordWords(const __gm__ uint64_t* header)
-{
-    return Paged ? static_cast<uint32_t>(header[1]) : GbsaKernelArch35::Mxfp8Descriptor::RECORD_WORDS;
-}
-
 template <bool Paged = false, bool HeaderReady = false>
 __aicore__ inline void RefreshMxfp8FullDescriptor(const AscendC::GlobalTensor<uint64_t>& descriptor,
                                                   uint32_t groupWords)
@@ -41,9 +35,15 @@ __aicore__ inline void RefreshMxfp8FullDescriptor(const AscendC::GlobalTensor<ui
         PreloadMxfp8FullDescriptorHeader(descriptor);
     }
     const __gm__ uint64_t* records = descriptor.GetPhyAddr();
+    const uint32_t count = static_cast<uint32_t>(records[0]);
     // Refresh every cache line occupied by this generation, including separate K/V records.
-    const uint32_t end = min(groupWords, GbsaKernelArch35::Mxfp8Descriptor::HEADER_WORDS +
-                                             static_cast<uint32_t>(records[0]) * Mxfp8RecordWords<Paged>(records));
+    uint32_t words = count << 1U;
+    if constexpr (Paged) {
+        if (static_cast<uint32_t>(records[1]) != GbsaKernelArch35::Mxfp8Descriptor::RECORD_WORDS) {
+            words = count << 2U;
+        }
+    }
+    const uint32_t end = min(groupWords, GbsaKernelArch35::Mxfp8Descriptor::HEADER_WORDS + words);
     for (uint32_t word = 16; word < end; word += 8) {
         AscendC::DataCacheCleanAndInvalid<uint64_t, AscendC::CacheLine::SINGLE_CACHE_LINE,
                                           AscendC::DcciDst::CACHELINE_OUT>(descriptor[word]);
@@ -156,6 +156,37 @@ struct CopySparsePackedGmToL1Mxfp8Full {
     }
 
 private:
+    template <uint32_t RecordWords, bool Value, class L1Layout>
+    __aicore__ inline void CopyRecordsLoop(const AscendC::LocalTensor<uint8_t>& dstData,
+                                           const AscendC::GlobalTensor<uint8_t>& src, const __gm__ uint64_t* records,
+                                           uint32_t count, uint32_t dstRow, const L1Layout& l1Layout,
+                                           AscendC::Nd2NzParams& copyParams) const
+    {
+        // Shared records use [offset, meta]; independent pitches use [kOffset, kMeta, vOffset, vMeta]
+        // so offset and meta remain adjacent for pair loads (LDP.b64) with compile-time record stride.
+        constexpr uint32_t operand =
+            (RecordWords == GbsaKernelArch35::Mxfp8Descriptor::CAPACITY_RECORD_WORDS && Value) ?
+                GbsaKernelArch35::Mxfp8Descriptor::RECORD_WORDS :
+                0U;
+        const __gm__ uint64_t* record = records + GbsaKernelArch35::Mxfp8Descriptor::HEADER_WORDS + operand;
+        for (uint32_t index = 0; index < count; ++index, record += RecordWords) {
+            const uint64_t offset = record[0];
+            const uint64_t meta = record[1];
+            const uint32_t rows = static_cast<uint32_t>(meta) >> 1;
+            const uint32_t matrices = 1 + static_cast<uint32_t>(meta & 1);
+            const uint32_t stride = static_cast<uint32_t>(meta >> 32);
+            // Paired records use one ND2NZ, preserving compact destination order.
+            copyParams.ndNum = matrices;
+            copyParams.nValue = rows;
+            copyParams.srcNdMatrixStride = stride;
+            copyParams.dstNzMatrixStride = rows * BYTE_PER_C0;
+            // The producer emits only positive-length records; an empty
+            // group has count == 0 and never enters this loop.
+            AscendC::DataCopy(dstData[l1Layout(tla::MakeCoord(dstRow, 0))], src[offset], copyParams);
+            dstRow += rows * matrices;
+        }
+    }
+
     template <bool Value, bool WithScale, bool HeaderReady = false>
     __aicore__ inline void Copy(const AscendC::LocalTensor<uint8_t>& dst, const AscendC::GlobalTensor<uint8_t>& src,
                                 const AscendC::GlobalTensor<uint64_t>& descriptors, uint32_t groupWords,
@@ -192,26 +223,17 @@ private:
                               dstRow, GroupRows, D);
                 }
             }
-            const uint32_t recordWords = Mxfp8RecordWords<Paged>(records);
-            // A shared record is [offset, meta]. Independent pitches use [kOffset, vOffset, kMeta, vMeta].
-            const uint32_t metaWord = recordWords / 2U;
-            const uint32_t operand = Value ? metaWord - 1U : 0U;
-            const __gm__ uint64_t* record = records + GbsaKernelArch35::Mxfp8Descriptor::HEADER_WORDS + operand;
-            for (uint32_t index = 0; index < count; ++index, record += recordWords) {
-                const uint64_t offset = record[0];
-                const uint64_t meta = record[metaWord];
-                const uint32_t rows = static_cast<uint32_t>(meta) >> 1;
-                const uint32_t matrices = 1 + static_cast<uint32_t>(meta & 1);
-                const uint32_t stride = static_cast<uint32_t>(meta >> 32);
-                // Paired records use one ND2NZ, preserving compact destination order.
-                copyParams.ndNum = matrices;
-                copyParams.nValue = rows;
-                copyParams.srcNdMatrixStride = stride;
-                copyParams.dstNzMatrixStride = rows * BYTE_PER_C0;
-                // The producer emits only positive-length records; an empty
-                // group has count == 0 and never enters this loop.
-                AscendC::DataCopy(dstData[l1Layout(tla::MakeCoord(dstRow, 0))], src[offset], copyParams);
-                dstRow += rows * matrices;
+            if constexpr (Paged) {
+                if (static_cast<uint32_t>(records[1]) == GbsaKernelArch35::Mxfp8Descriptor::RECORD_WORDS) {
+                    CopyRecordsLoop<GbsaKernelArch35::Mxfp8Descriptor::RECORD_WORDS, Value>(
+                        dstData, src, records, count, dstRow, l1Layout, copyParams);
+                } else {
+                    CopyRecordsLoop<GbsaKernelArch35::Mxfp8Descriptor::CAPACITY_RECORD_WORDS, Value>(
+                        dstData, src, records, count, dstRow, l1Layout, copyParams);
+                }
+            } else {
+                CopyRecordsLoop<GbsaKernelArch35::Mxfp8Descriptor::RECORD_WORDS, Value>(dstData, src, records, count,
+                                                                                        dstRow, l1Layout, copyParams);
             }
         }
     }
