@@ -102,35 +102,35 @@ TEST_F(QuantCompressorProto, quant_compressor_inferdtype)
 {
     auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
     ASSERT_NE(spaceRegistry, nullptr);
-    auto data_type_func = spaceRegistry->GetOpImpl("QuantCompressor")->infer_datatype;
-    ASSERT_NE(data_type_func, nullptr);
+    auto dataTypeFunc = spaceRegistry->GetOpImpl("QuantCompressor")->infer_datatype;
+    ASSERT_NE(dataTypeFunc, nullptr);
     ge::DataType dtHif8 = ge::DT_HIFLOAT8;
     ge::DataType dtFp32 = ge::DT_FLOAT;
     ge::DataType dtInt32 = ge::DT_INT32;
     ge::DataType dtBf16 = ge::DT_BF16;
-    auto context_holder = gert::InferDataTypeContextFaker()
-                              .IrInputNum(12)
-                              .NodeIoNum(12, 2)
-                              .NodeInputTd(0, ge::DT_HIFLOAT8, ge::FORMAT_ND, ge::FORMAT_ND)
-                              .NodeInputTd(1, ge::DT_HIFLOAT8, ge::FORMAT_ND, ge::FORMAT_ND)
-                              .NodeInputTd(2, ge::DT_HIFLOAT8, ge::FORMAT_ND, ge::FORMAT_ND)
-                              .NodeInputTd(3, ge::DT_FLOAT, ge::FORMAT_ND, ge::FORMAT_ND)
-                              .NodeInputTd(4, ge::DT_FLOAT, ge::FORMAT_ND, ge::FORMAT_ND)
-                              .NodeInputTd(5, ge::DT_FLOAT, ge::FORMAT_ND, ge::FORMAT_ND)
-                              .NodeInputTd(6, ge::DT_FLOAT, ge::FORMAT_ND, ge::FORMAT_ND)
-                              .NodeInputTd(7, ge::DT_FLOAT, ge::FORMAT_ND, ge::FORMAT_ND)
-                              .NodeInputTd(8, ge::DT_INT32, ge::FORMAT_ND, ge::FORMAT_ND)
-                              .NodeInputTd(9, ge::DT_INT32, ge::FORMAT_ND, ge::FORMAT_ND)
-                              .NodeInputTd(10, ge::DT_INT32, ge::FORMAT_ND, ge::FORMAT_ND)
-                              .NodeInputTd(11, ge::DT_INT32, ge::FORMAT_ND, ge::FORMAT_ND)
-                              .NodeOutputTd(0, ge::FORMAT_ND, ge::FORMAT_ND)
-                              .NodeOutputTd(1, ge::FORMAT_ND, ge::FORMAT_ND)
-                              .InputDataTypes({&dtHif8, &dtHif8, &dtHif8, &dtFp32, &dtFp32, &dtFp32, &dtFp32, &dtFp32,
-                                               &dtInt32, &dtInt32, &dtInt32, &dtInt32})
-                              .OutputDataTypes({&dtBf16, &dtFp32})
-                              .Build();
-    auto context = context_holder.GetContext<gert::InferDataTypeContext>();
-    EXPECT_EQ(data_type_func(context), ge::GRAPH_SUCCESS);
+    auto contextHolder = gert::InferDataTypeContextFaker()
+                             .IrInputNum(12)
+                             .NodeIoNum(12, 2)
+                             .NodeInputTd(0, ge::DT_HIFLOAT8, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeInputTd(1, ge::DT_HIFLOAT8, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeInputTd(2, ge::DT_HIFLOAT8, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeInputTd(3, ge::DT_FLOAT, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeInputTd(4, ge::DT_FLOAT, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeInputTd(5, ge::DT_FLOAT, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeInputTd(6, ge::DT_FLOAT, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeInputTd(7, ge::DT_FLOAT, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeInputTd(8, ge::DT_INT32, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeInputTd(9, ge::DT_INT32, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeInputTd(10, ge::DT_INT32, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeInputTd(11, ge::DT_INT32, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeOutputTd(0, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .NodeOutputTd(1, ge::FORMAT_ND, ge::FORMAT_ND)
+                             .InputDataTypes({&dtHif8, &dtHif8, &dtHif8, &dtFp32, &dtFp32, &dtFp32, &dtFp32, &dtFp32,
+                                              &dtInt32, &dtInt32, &dtInt32, &dtInt32})
+                             .OutputDataTypes({&dtBf16, &dtFp32})
+                             .Build();
+    auto context = contextHolder.GetContext<gert::InferDataTypeContext>();
+    EXPECT_EQ(dataTypeFunc(context), ge::GRAPH_SUCCESS);
     ASSERT_NE(context, nullptr);
     EXPECT_EQ(context->GetOutputDataType(0), ge::DT_BF16);
 }

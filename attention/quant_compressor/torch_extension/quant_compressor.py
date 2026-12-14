@@ -137,3 +137,5 @@ def quant_compressor(
 
 quant_compressor.QuantMode = QuantMode
 quant_compressor.CacheMode = CacheMode
+torch.ops.cann_ops_transformer.quant_compressor.QuantMode = QuantMode
+torch.ops.cann_ops_transformer.quant_compressor.CacheMode = CacheMode

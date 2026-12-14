@@ -309,12 +309,12 @@ TEST_F(CompressorInfershape, inferdatatype_bf16)
 {
     auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
     ASSERT_NE(spaceRegistry, nullptr);
-    auto data_type_func = spaceRegistry->GetOpImpl("Compressor")->infer_datatype;
-    ASSERT_NE(data_type_func, nullptr);
+    auto dataTypeFunc = spaceRegistry->GetOpImpl("Compressor")->infer_datatype;
+    ASSERT_NE(dataTypeFunc, nullptr);
     ge::DataType dtBf16 = ge::DT_BF16;
     ge::DataType dtFp32 = ge::DT_FLOAT;
     ge::DataType dtInt32 = ge::DT_INT32;
-    auto context_holder =
+    auto contextHolder =
         gert::InferDataTypeContextFaker()
             .IrInputNum(9)
             .NodeIoNum(9, 2)
@@ -332,8 +332,8 @@ TEST_F(CompressorInfershape, inferdatatype_bf16)
             .InputDataTypes({&dtBf16, &dtBf16, &dtBf16, &dtFp32, &dtFp32, &dtInt32, &dtInt32, &dtInt32, &dtInt32})
             .OutputDataTypes({&dtBf16, &dtFp32})
             .Build();
-    auto context = context_holder.GetContext<gert::InferDataTypeContext>();
-    EXPECT_EQ(data_type_func(context), ge::GRAPH_SUCCESS);
+    auto context = contextHolder.GetContext<gert::InferDataTypeContext>();
+    EXPECT_EQ(dataTypeFunc(context), ge::GRAPH_SUCCESS);
     ASSERT_NE(context, nullptr);
     // cmp_kv output dtype should follow x (DT_BF16)
     EXPECT_EQ(context->GetOutputDataType(0), ge::DT_BF16);

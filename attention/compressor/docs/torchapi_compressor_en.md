@@ -210,7 +210,6 @@ cann_ops_transformer.compressor(
     import torch_npu
     import numpy as np
     import cann_ops_transformer
-    from cann_ops_transformer.ops.attention.compressor.compressor import CacheMode
 
     # Set parameters
     B = 1
@@ -219,7 +218,7 @@ cann_ops_transformer.compressor(
     D = 512
     coff = 1  # 1: no overlap  2: overlap
     cmp_ratio = 128
-    cache_mode = CacheMode.LINEAR_BUFFER
+    cache_mode = cann_ops_transformer.compressor.CacheMode.LINEAR_BUFFER
     block_size = 128
 
     # block_table construction: when cache_mode=1, the shape is [B, ceil(Smax/block_size)]
@@ -266,7 +265,6 @@ cann_ops_transformer.compressor(
     import torch_npu
     import numpy as np
     import cann_ops_transformer
-    from cann_ops_transformer.ops.attention.compressor.compressor import CacheMode
 
     # Set parameters
     B = 1
@@ -275,7 +273,7 @@ cann_ops_transformer.compressor(
     D = 512
     coff = 1
     cmp_ratio = 128
-    cache_mode = CacheMode.LINEAR_BUFFER
+    cache_mode = cann_ops_transformer.compressor.CacheMode.LINEAR_BUFFER
     block_size = 128
 
     block_num = (S + block_size - 1) // block_size
@@ -301,7 +299,7 @@ cann_ops_transformer.compressor(
             super().__init__()
 
         def forward(self, x, wkv, wgate, state_cache, ape, block_table, start_pos):
-            return torch.ops.cann_ops_transformer.compressor(
+            return cann_ops_transformer.compressor(
                 x, wkv, wgate, state_cache, ape,
                 cmp_ratio=cmp_ratio,
                 state_block_table=block_table,

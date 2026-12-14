@@ -157,28 +157,28 @@
     <td>cmp_ratio</td>
     <td>属性</td>
     <td>用于稀疏计算，表示数据压缩率，取值范围为[2, 128]内的整数。</td>
-    <td>INT32</td>
+    <td>INT64</td>
     <td>-</td>
   </tr>
   <tr>
     <td>coff</td>
     <td>可选属性</td>
     <td>表示是否进行overlap数据重排。coff=1：无需进行overlap数据重排，coff=2：需要进行overlap数据重排。默认值为1。</td>
-    <td>INT32</td>
+    <td>INT64</td>
     <td>-</td>
   </tr>
   <tr>
     <td>cache_mode</td>
     <td>可选属性</td>
     <td>表示state_cache的存储模式。cache_mode=1：连续buffer，cache_mode=2：循环buffer。默认值为1。</td>
-    <td>INT32</td>
+    <td>INT64</td>
     <td>-</td>
   </tr>
   <tr>
     <td>state_cache_stride_dim0</td>
     <td>可选属性</td>
     <td>表示state_cache的0轴stride。默认值为0。</td>
-    <td>INT32</td>
+    <td>INT64</td>
     <td>-</td>
   </tr>
   <tr>

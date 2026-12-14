@@ -70,8 +70,8 @@ English | [简体中文](./README.md)
 | cu\_seqlens | Optional input | Number of valid tokens in different batches.<br>Required when the shape of x is [T,H]; must be empty when the shape of x is [B,S,H]. | INT32 | ND         |
 | seqused | Optional input | Number of tokens that actually participate in compression in different batches.<br>If set to None, the value is the same as the Sequence Length of each batch. | INT32          | ND         |
 | start\_pos | Optional input | Starting position of the computation.<br>If set to None, the computation starts from 0. | INT32          | ND         |
-| cmp\_ratio | Attribute | Used for sparse computation. Indicates the data compression ratio. The value is an integer in the range [2, 128]. | INT32          | -         |
-| coff | Optional attribute | Indicates whether to perform overlap data rearrangement. <br>coff=1: overlap data rearrangement is not required; coff=2: overlap data rearrangement is required.<br>The default value is 1. | INT32          | -         |
+| cmp\_ratio | Attribute | Used for sparse computation. Indicates the data compression ratio. The value is an integer in the range [2, 128]. | INT64          | -         |
+| coff | Optional attribute | Indicates whether to perform overlap data rearrangement. <br>coff=1: overlap data rearrangement is not required; coff=2: overlap data rearrangement is required.<br>The default value is 1. | INT64          | -         |
 | enable\_ape | Optional attribute | Indicates whether to compute the dApe gradient.<br>The default value is true. When it is false, the dApe computation is skipped and the content of dApe is invalid. | BOOL          | -         |
 | d\_x | Output | $dX$ in the formulas. The gradient of the input x. | FLOAT16, BFLOAT16         | ND          |
 | d\_wkv | Output | $dW^{KV}$ in the formulas. The gradient of the weight wkv. | FLOAT16, BFLOAT16         | ND          |

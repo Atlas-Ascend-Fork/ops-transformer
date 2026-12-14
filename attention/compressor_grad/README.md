@@ -68,8 +68,8 @@
 | cu\_seqlens | 可选输入 | 表示不同Batch中的有效token数。<br>当x的shape为[T,H]时必传；当x的shape为[B,S,H]时，参数必须为空。 | INT32 | ND         |
 | seqused | 可选输入 | 表示不同Batch中实际参与压缩的token数。<br>如果指定为None时，表示和每个Batch上的Sequence Length长度相同。 | INT32          | ND         |
 | start\_pos | 可选输入 | 表示计算起始位置。<br>如果指定为None时，表示从0开始进行计算。 | INT32          | ND         |
-| cmp\_ratio | 属性 | 用于稀疏计算，表示数据压缩率，取值范围为[2, 128]内的整数。 | INT32          | -         |
-| coff | 可选属性 | 表示是否进行overlap数据重排。 <br>coff=1：无需进行overlap数据重排，coff=2：需要进行overlap数据重排。<br>默认值为1。 | INT32          | -         |
+| cmp\_ratio | 属性 | 用于稀疏计算，表示数据压缩率，取值范围为[2, 128]内的整数。 | INT64          | -         |
+| coff | 可选属性 | 表示是否进行overlap数据重排。 <br>coff=1：无需进行overlap数据重排，coff=2：需要进行overlap数据重排。<br>默认值为1。 | INT64          | -         |
 | enable\_ape | 可选属性 | 表示是否计算dApe梯度。<br>默认值为true；false时跳过dApe计算，dApe输出内容无效。 | BOOL          | -         |
 | d\_x | 输出 | 公式中的$dX$，输入x的梯度。 | FLOAT16、BFLOAT16         | ND          |
 | d\_wkv | 输出 | 公式中的$dW^{KV}$，权重wkv的梯度。 | FLOAT16、BFLOAT16         | ND          |

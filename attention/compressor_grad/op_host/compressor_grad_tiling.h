@@ -16,6 +16,7 @@
 #ifndef COMPRESSOR_GRAD_TILING_H_
 #define COMPRESSOR_GRAD_TILING_H_
 
+#include <string>
 #include "exe_graph/runtime/tiling_context.h"
 #include "register/op_def_registry.h"
 #include "register/tilingdata_base.h"
@@ -192,7 +193,8 @@ enum class TemplateId : uint8_t {
 };
 
 struct CompressorGradContext {
-    const char* opName;
+    // Retained for the existing arch22 implementation; arch35/arch92 use the class-owned name.
+    const char* opName = nullptr;
     const char* opType;
     fe::PlatFormInfos* platformInfo;
 
@@ -286,8 +288,9 @@ struct CompressorGradCompileInfo {
 // 保证本头文件在无 pypto 生成头的 arch22-only 环境下可独立编译。
 class CompressorGradTilingImpl {
 public:
-    explicit CompressorGradTilingImpl(CompressorGradContext* context)
-        : context_(context)
+    explicit CompressorGradTilingImpl(CompressorGradContext* context, const std::string& opName)
+        : context_(context),
+          opName_(opName)
     {}
     ~CompressorGradTilingImpl() = default;
 
@@ -299,8 +302,7 @@ public:
 #endif
 
 private:
-    static ge::graphStatus ConvertRequiredParams(gert::TilingContext& context,
-                                                 CompressorGradContext& compressorGradContext);
+    ge::graphStatus ConvertRequiredParams(gert::TilingContext& context, CompressorGradContext& compressorGradContext);
     static void ConvertOptionalParams(gert::TilingContext& context, CompressorGradContext& compressorGradContext);
     ge::graphStatus GetNpuInfo();
     ge::graphStatus SetBaseInfo();
@@ -351,6 +353,7 @@ private:
     uint8_t coff_ = 1;
     CompressorGradBaseParams baseParams_;
     CompressorGradContext* context_ = nullptr;
+    const std::string opName_;
 };
 
 } // namespace optiling

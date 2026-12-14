@@ -31,7 +31,7 @@ namespace optiling {
 
 CMP_GRAD_EXTERN_C ge::graphStatus TilingCompressorGradArch22(gert::TilingContext* context);
 #ifdef COMPRESSOR_GRAD_HAS_ARCH35
-CMP_GRAD_EXTERN_C ge::graphStatus TilingCompressorGradArch35(gert::TilingContext* context);
+CMP_GRAD_EXTERN_C ge::graphStatus TilingCompressorGradArch35(gert::TilingContext* context, const char* opName);
 #endif
 
 CMP_GRAD_EXTERN_C ge::graphStatus TilingCompressorGrad(gert::TilingContext* context)
@@ -42,13 +42,14 @@ CMP_GRAD_EXTERN_C ge::graphStatus TilingCompressorGrad(gert::TilingContext* cont
     // GetNodeName() 可能返回 nullptr（ComputeNodeInfo 缺失时框架直接给 nullptr）；后续日志要把算子名
     // 传给预定义错误码宏，而宏内部用 std::string 构造 entityName，nullptr 会抛异常，故先判空拦截。
     // 该分支拿不到算子名，按注册名硬编码（日志规范 LOG-2 判空豁免）
-    if (context->GetNodeName() == nullptr) {
+    const char* opName = context->GetNodeName();
+    if (opName == nullptr) {
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("CompressorGrad", "opName", "got from TilingContext is nullptr");
         return ge::GRAPH_FAILED;
     }
     auto platformInfoPtr = context->GetPlatformInfo();
     OP_CHECK_IF(platformInfoPtr == nullptr,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "platformInfo", "is nullptr"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "platformInfo", "is nullptr"),
                 return ge::GRAPH_FAILED);
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
 #ifdef COMPRESSOR_GRAD_HAS_ARCH35
@@ -57,7 +58,7 @@ CMP_GRAD_EXTERN_C ge::graphStatus TilingCompressorGrad(gert::TilingContext* cont
     // tiling 结构体由对应 arch 的 PyPTO codegen 生成头 force-include 提供
     auto npuArch = ascendcPlatform.GetCurNpuArch();
     if (npuArch == NpuArch::DAV_3510 || npuArch == NpuArch::DAV_9201 || npuArch == NpuArch::DAV_9202) {
-        return TilingCompressorGradArch35(context);
+        return TilingCompressorGradArch35(context, opName);
     }
 #endif
     return TilingCompressorGradArch22(context);

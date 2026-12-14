@@ -119,8 +119,8 @@ aclnnStatus aclnnCompressorGrad(
     | cuSeqlensOptional | Optional input | Number of valid tokens in each Batch. | Required when the shape of x is [T,H]; the input shape is [B+1,]. Must be empty when the shape of x is [B,S,H]. Empty tensors are not supported.| INT32 | ND |[B+1,] when the shape of x is [T,H]|×|
     | sequsedOptional | Optional input | Number of tokens actually participating in compression in each Batch. | When set to None, the value is the same as the Sequence Length of each Batch; seqused[n] must not exceed the corresponding Sequence Length and must be greater than or equal to 0.| INT32 | ND |[B,]|×|
     | startPosOptional | Optional input | Start position of the computation. | When set to None, the computation starts from 0.| INT32 | ND |[B,]|×|
-    | cmpRatio | Input | Data compression ratio used for sparse computation, consistent with the forward pass. |An integer in the range [2, 128].| INT32 | - |-|-|
-    | coff | Optional input | Whether to perform overlap data rearrangement, consistent with the forward pass. |A value in the range [1, 2]. If coff=1, overlap data rearrangement is not required. If coff=2, overlap data rearrangement is required.| INT32 | - |-|-|
+    | cmpRatio | Input | Data compression ratio used for sparse computation, consistent with the forward pass. |An integer in the range [2, 128].| INT64 | - |-|-|
+    | coff | Optional input | Whether to perform overlap data rearrangement, consistent with the forward pass. |A value in the range [1, 2]. If coff=1, overlap data rearrangement is not required. If coff=2, overlap data rearrangement is required.| INT64 | - |-|-|
     | enableApe | Optional input | Whether to compute the dApe gradient. |Default: true. When false, dApe computation is skipped (the contents of dApeOut are invalid). This is used when the forward pass does not use ape or ape does not require gradients.| BOOL | - |-|-|
     | dXOut | Output | $dX$ in the formula, gradient of input x. | Empty tensors are not supported.| FLOAT16, BFLOAT16 | ND |Same as x: BS merged: [T,H], BS non-merged: [B,S,H]|×|
     | dWkvOut | Output | $dW^{KV}$ in the formula, gradient of weight wkv. | Empty tensors are not supported.| FLOAT16, BFLOAT16 | ND |[coff* D,H]|×|
@@ -283,10 +283,13 @@ The following sample code is for reference only. For details about compilation a
 #include "aclnnop/aclnn_compressor_grad.h"
 #include "opdev/bfloat16.h"
 
-#define CHECK_RET(cond, return_expr) \
+#define CHECK_RET(cond, msg, ret) \
     do { \
         if (!(cond)) { \
-            return_expr; \
+            if ((msg) != nullptr) { \
+                LOG_PRINT("%s failed. ERROR: %d\n", static_cast<const char*>(msg), (ret)); \
+            } \
+            return (ret); \
         } \
     } while (0)
 
@@ -299,7 +302,7 @@ namespace {
 
 using op::bfloat16;
 
-int64_t GetShapeSize(const std::vector<int64_t> &shape)
+int64_t GetShapeSize(const std::vector<int64_t>& shape)
 {
     int64_t shapeSize = 1;
     for (auto i : shape) {
@@ -308,31 +311,31 @@ int64_t GetShapeSize(const std::vector<int64_t> &shape)
     return shapeSize;
 }
 
-int Init(int32_t deviceId, aclrtContext *context, aclrtStream *stream)
+int Init(int32_t deviceId, aclrtContext* context, aclrtStream* stream)
 {
     auto ret = aclInit(nullptr);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclInit failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclInit", ret);
     ret = aclrtSetDevice(deviceId);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetDevice failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclrtSetDevice", ret);
     ret = aclrtCreateContext(context, deviceId);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtCreateContext failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclrtCreateContext", ret);
     ret = aclrtSetCurrentContext(*context);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetCurrentContext failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclrtSetCurrentContext", ret);
     ret = aclrtCreateStream(stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtCreateStream failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclrtCreateStream", ret);
     return 0;
 }
 
 template <typename T>
-int CreateAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &shape, void **deviceAddr,
-                    aclDataType dataType, aclTensor **tensor)
+int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& shape, void** deviceAddr,
+                    aclDataType dataType, aclTensor** tensor)
 {
     auto size = GetShapeSize(shape) * sizeof(T);
     if (size > 0) {
         auto ret = aclrtMalloc(deviceAddr, size, ACL_MEM_MALLOC_HUGE_FIRST);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed. ERROR: %d\n", ret); return ret);
+        CHECK_RET(ret == ACL_SUCCESS, "aclrtMalloc", ret);
         ret = aclrtMemcpy(*deviceAddr, size, hostData.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", ret); return ret);
+        CHECK_RET(ret == ACL_SUCCESS, "aclrtMemcpy", ret);
     } else {
         *deviceAddr = nullptr;
     }
@@ -344,28 +347,35 @@ int CreateAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &
 
     *tensor = aclCreateTensor(shape.data(), shape.size(), dataType, strides.data(), 0, aclFormat::ACL_FORMAT_ND,
                               shape.data(), shape.size(), *deviceAddr);
+    CHECK_RET(*tensor != nullptr, "aclCreateTensor", ACL_ERROR_FAILURE);
     return 0;
 }
 
-void PrintBf16Result(const std::vector<int64_t> &shape, void **deviceAddr)
+void PrintBf16Result(const std::vector<int64_t>& shape, void** deviceAddr)
 {
     auto size = GetShapeSize(shape);
     std::vector<bfloat16> resultData(size, bfloat16(0.0f));
     auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), *deviceAddr,
                            size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
+    if (!(ret == ACL_SUCCESS)) {
+        LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret);
+        return;
+    }
     for (int64_t i = 0; i < size && i < 10; i++) { // 10: max print
         LOG_PRINT("result[%ld] is: %f\n", i, static_cast<float>(resultData[i]));
     }
 }
 
-void PrintF32Result(const std::vector<int64_t> &shape, void **deviceAddr)
+void PrintF32Result(const std::vector<int64_t>& shape, void** deviceAddr)
 {
     auto size = GetShapeSize(shape);
     std::vector<float_t> resultData(size, 0.0f);
     auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), *deviceAddr,
                            size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
+    if (!(ret == ACL_SUCCESS)) {
+        LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret);
+        return;
+    }
     for (int64_t i = 0; i < size && i < 10; i++) { // 10: max print
         LOG_PRINT("result[%ld] is: %f\n", i, resultData[i]);
     }
@@ -380,7 +390,7 @@ int main()
     aclrtContext context = nullptr;
     aclrtStream stream = nullptr;
     auto ret = Init(deviceId, &context, &stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "Init acl", ret);
 
     // Use case parameters: C4A (D=512, coff=2, cmp_ratio=4, BSH layout, BF16)
     int64_t B = 1;
@@ -389,6 +399,7 @@ int main()
     int64_t headDim = 512;
     int64_t coff = 2;
     int64_t cmpRatio = 4;
+    bool enableApe = true;
 
     int64_t coffD = coff * headDim;
     int64_t Sr = (S + cmpRatio - 1) / cmpRatio;
@@ -431,77 +442,78 @@ int main()
     std::vector<float_t> dApeHostData(dApeSize, 0.0f);
 
     // 4. Create an aclTensor.
-    void *xDeviceAddr = nullptr;
-    void *wkvDeviceAddr = nullptr;
-    void *wgateDeviceAddr = nullptr;
-    void *dCmpKvDeviceAddr = nullptr;
-    void *softmaxScoreDeviceAddr = nullptr;
-    void *kvDeviceAddr = nullptr;
-    void *startPosDeviceAddr = nullptr;
-    void *dXDeviceAddr = nullptr;
-    void *dWkvDeviceAddr = nullptr;
-    void *dWgateDeviceAddr = nullptr;
-    void *dApeDeviceAddr = nullptr;
+    void* xDeviceAddr = nullptr;
+    void* wkvDeviceAddr = nullptr;
+    void* wgateDeviceAddr = nullptr;
+    void* dCmpKvDeviceAddr = nullptr;
+    void* softmaxScoreDeviceAddr = nullptr;
+    void* kvDeviceAddr = nullptr;
+    void* startPosDeviceAddr = nullptr;
+    void* dXDeviceAddr = nullptr;
+    void* dWkvDeviceAddr = nullptr;
+    void* dWgateDeviceAddr = nullptr;
+    void* dApeDeviceAddr = nullptr;
 
-    aclTensor *x = nullptr;
-    aclTensor *wkv = nullptr;
-    aclTensor *wgate = nullptr;
-    aclTensor *dCmpKv = nullptr;
-    aclTensor *softmaxScore = nullptr;
-    aclTensor *kv = nullptr;
-    aclTensor *startPos = nullptr;
-    aclTensor *dX = nullptr;
-    aclTensor *dWkv = nullptr;
-    aclTensor *dWgate = nullptr;
-    aclTensor *dApe = nullptr;
+    aclTensor* x = nullptr;
+    aclTensor* wkv = nullptr;
+    aclTensor* wgate = nullptr;
+    aclTensor* dCmpKv = nullptr;
+    aclTensor* softmaxScore = nullptr;
+    aclTensor* kv = nullptr;
+    aclTensor* startPos = nullptr;
+    aclTensor* dX = nullptr;
+    aclTensor* dWkv = nullptr;
+    aclTensor* dWgate = nullptr;
+    aclTensor* dApe = nullptr;
 
     ret = CreateAclTensor(xHostData, xShape, &xDeviceAddr, aclDataType::ACL_BF16, &x);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(wkvHostData, wkvShape, &wkvDeviceAddr, aclDataType::ACL_BF16, &wkv);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(wgateHostData, wgateShape, &wgateDeviceAddr, aclDataType::ACL_BF16, &wgate);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(dCmpKvHostData, dCmpKvShape, &dCmpKvDeviceAddr, aclDataType::ACL_BF16, &dCmpKv);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(softmaxScoreHostData, softmaxScoreShape, &softmaxScoreDeviceAddr, aclDataType::ACL_FLOAT,
                           &softmaxScore);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(kvHostData, kvShape, &kvDeviceAddr, aclDataType::ACL_FLOAT, &kv);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(startPosHostData, startPosShape, &startPosDeviceAddr, aclDataType::ACL_INT32, &startPos);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(dXHostData, dXShape, &dXDeviceAddr, aclDataType::ACL_BF16, &dX);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(dWkvHostData, dWkvShape, &dWkvDeviceAddr, aclDataType::ACL_BF16, &dWkv);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(dWgateHostData, dWgateShape, &dWgateDeviceAddr, aclDataType::ACL_BF16, &dWgate);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(dApeHostData, dApeShape, &dApeDeviceAddr, aclDataType::ACL_FLOAT, &dApe);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
 
     // 5. Call aclnnCompressorGradGetWorkspaceSize.
     uint64_t workspaceSize = 0;
-    aclOpExecutor *executor = nullptr;
+    aclOpExecutor* executor = nullptr;
 
     ret = aclnnCompressorGradGetWorkspaceSize(x, wkv, wgate, dCmpKv, softmaxScore, kv, nullptr, nullptr, startPos,
-                                              cmpRatio, coff, true, dX, dWkv, dWgate, dApe, &workspaceSize, &executor);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnCompressorGradGetWorkspaceSize failed. ERROR: %d\n", ret);
-              return ret);
+                                              cmpRatio, coff, enableApe, dX, dWkv, dWgate, dApe, &workspaceSize,
+                                              &executor);
+    CHECK_RET(ret == ACL_SUCCESS, "aclnnCompressorGradGetWorkspaceSize", ret);
 
     // 6. Allocate workspace.
-    void *workspaceAddr = nullptr;
+    void* workspaceAddr = nullptr;
     if (workspaceSize > 0) {
         ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret); return ret);
+        CHECK_RET(ret == ACL_SUCCESS && workspaceAddr != nullptr, "allocate workspace",
+                  ret == ACL_SUCCESS ? -1 : ret);
     }
 
     // 7. Call aclnnCompressorGrad.
     ret = aclnnCompressorGrad(workspaceAddr, workspaceSize, executor, stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnCompressorGrad failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclnnCompressorGrad", ret);
 
     // 8. Wait for synchronization.
     ret = aclrtSynchronizeStream(stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclrtSynchronizeStream", ret);
 
     // 9. Obtain the output.
     LOG_PRINT("CompressorGrad execution succeeded.\n");

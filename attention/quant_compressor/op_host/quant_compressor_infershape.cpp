@@ -67,23 +67,31 @@ struct QuantCompressorProtoShapeParam {
 
 static ge::graphStatus GetQuantCompressorAttrs(const gert::InferShapeContext* context, int64_t& cmpRatio, int64_t& coff)
 {
+    OP_CHECK_IF(context == nullptr,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("QuantCompressor", "context", "is nullptr"),
+                return ge::GRAPH_FAILED);
+    const char* opName = context->GetNodeName();
+    OP_CHECK_IF(
+        opName == nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("QuantCompressor", "opName", "got from InferShapeContext is nullptr"),
+        return ge::GRAPH_FAILED);
+
     auto attr = context->GetAttrs();
     OP_CHECK_NULL_WITH_CONTEXT(context, attr);
     const int64_t* cmpRatioPtr = attr->GetAttrPointer<int64_t>(CMP_RATIO_ATTR_INDEX);
     OP_CHECK_IF((cmpRatioPtr == nullptr),
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "cmp_ratio", "attr is required"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "cmp_ratio", "attr is required"),
                 return ge::GRAPH_FAILED);
     cmpRatio = *cmpRatioPtr;
     OP_CHECK_IF((cmpRatio < CMP_RATIO_MIN || cmpRatio > CMP_RATIO_MAX),
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "cmp_ratio", std::to_string(cmpRatio),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "cmp_ratio", std::to_string(cmpRatio),
                                                       "cmp_ratio should be within [" + std::to_string(CMP_RATIO_MIN) +
                                                           ", " + std::to_string(CMP_RATIO_MAX) + "]"),
                 return ge::GRAPH_FAILED);
     const int64_t* coffPtr = attr->GetAttrPointer<int64_t>(COFF_ATTR_INDEX);
     coff = (coffPtr != nullptr) ? *coffPtr : COFF_DEFAULT;
     OP_CHECK_IF((coff != COFF_VALUE_1 && coff != COFF_VALUE_2),
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "coff", std::to_string(coff),
-                                                      "coff should be 1 or 2"),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "coff", std::to_string(coff), "coff should be 1 or 2"),
                 return ge::GRAPH_FAILED);
     return GRAPH_SUCCESS;
 }
@@ -103,18 +111,26 @@ static void GetQuantCompressorBshShape(const gert::Shape* xShape, int64_t cmpRat
 static ge::graphStatus GetQuantCompressorThShape(const gert::InferShapeContext* context, const gert::Shape* xShape,
                                                  int64_t cmpRatio, QuantCompressorProtoShapeParam& shapeParam)
 {
+    OP_CHECK_IF(context == nullptr,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("QuantCompressor", "context", "is nullptr"),
+                return ge::GRAPH_FAILED);
+    const char* opName = context->GetNodeName();
+    OP_CHECK_IF(
+        opName == nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("QuantCompressor", "opName", "got from InferShapeContext is nullptr"),
+        return ge::GRAPH_FAILED);
+
     shapeParam.isBsMerge = true;
     shapeParam.T = xShape->GetDim(DIM_INDEX_0);
     shapeParam.H = xShape->GetDim(DIM_INDEX_1);
     auto cuSeqlensShape = context->GetOptionalInputShape(CU_SEQ_LEN_INPUT_INDEX);
     OP_CHECK_IF((cuSeqlensShape == nullptr),
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "cu_seqlens",
-                                                         "is null but required for TH layout"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "cu_seqlens", "is null but required for TH layout"),
                 return ge::GRAPH_FAILED);
     int64_t cuSeqLenDim0 = cuSeqlensShape->GetDim(DIM_INDEX_0);
     OP_CHECK_IF((cuSeqLenDim0 < DIM_NUM_1),
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "cu_seqlens",
-                                                      std::to_string(cuSeqLenDim0), "dim0 must be positive"),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "cu_seqlens", std::to_string(cuSeqLenDim0),
+                                                      "dim0 must be positive"),
                 return ge::GRAPH_FAILED);
     int64_t Bsize = cuSeqLenDim0 - DIM_NUM_1;
     int64_t tDivR = shapeParam.T / cmpRatio;
@@ -130,6 +146,15 @@ static ge::graphStatus GetQuantCompressorThShape(const gert::InferShapeContext* 
 ge::graphStatus GetQuantCompressorShapeDim(const gert::InferShapeContext* context,
                                            QuantCompressorProtoShapeParam& shapeParam)
 {
+    OP_CHECK_IF(context == nullptr,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("QuantCompressor", "context", "is nullptr"),
+                return ge::GRAPH_FAILED);
+    const char* opName = context->GetNodeName();
+    OP_CHECK_IF(
+        opName == nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("QuantCompressor", "opName", "got from InferShapeContext is nullptr"),
+        return ge::GRAPH_FAILED);
+
     auto xShape = context->GetRequiredInputShape(TOKEN_X_INPUT_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context, xShape);
     auto wkvShape = context->GetRequiredInputShape(WEIGHT_KV_INPUT_INDEX);
@@ -137,7 +162,7 @@ ge::graphStatus GetQuantCompressorShapeDim(const gert::InferShapeContext* contex
 
     auto xDim = xShape->GetDimNum();
     OP_CHECK_IF((xDim != DIM_NUM_2 && xDim != DIM_NUM_3),
-                OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "x", std::to_string(xDim) + "D", "2D or 3D"),
+                OP_LOGE_FOR_INVALID_SHAPEDIM(opName, "x", std::to_string(xDim) + "D", "2D or 3D"),
                 return ge::GRAPH_FAILED);
 
     int64_t cmpRatio = 0;
@@ -153,8 +178,8 @@ ge::graphStatus GetQuantCompressorShapeDim(const gert::InferShapeContext* contex
 
     shapeParam.D = wkvShape->GetDim(DIM_INDEX_0) / coff;
     OP_CHECK_IF((shapeParam.D <= 0),
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "headDim (wkv.dim0 / coff)",
-                                                      std::to_string(shapeParam.D), "must be positive"),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "headDim (wkv.dim0 / coff)", std::to_string(shapeParam.D),
+                                                      "must be positive"),
                 return ge::GRAPH_FAILED);
     return GRAPH_SUCCESS;
 }
@@ -162,6 +187,15 @@ ge::graphStatus GetQuantCompressorShapeDim(const gert::InferShapeContext* contex
 ge::graphStatus SetQuantCompressorShapeDim(const QuantCompressorProtoShapeParam& shapeParam,
                                            gert::InferShapeContext* context)
 {
+    OP_CHECK_IF(context == nullptr,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("QuantCompressor", "context", "is nullptr"),
+                return ge::GRAPH_FAILED);
+    const char* opName = context->GetNodeName();
+    OP_CHECK_IF(
+        opName == nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("QuantCompressor", "opName", "got from InferShapeContext is nullptr"),
+        return ge::GRAPH_FAILED);
+
     auto cmpKvShape = context->GetOutputShape(CMP_KV_OUTPUT_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context, cmpKvShape);
     if (!shapeParam.isBsMerge) {
@@ -182,7 +216,12 @@ ge::graphStatus InferDataTypeQuantCompressor(gert::InferDataTypeContext* context
     OP_CHECK_IF(context == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("QuantCompressor", "context", "is nullptr"),
                 return ge::GRAPH_FAILED);
-    OP_LOGI(context->GetNodeName(), "Enter QuantCompressor inferDataType impl.");
+    const char* opName = context->GetNodeName();
+    OP_CHECK_IF(opName == nullptr,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("QuantCompressor", "opName",
+                                                         "got from InferDataTypeContext is nullptr"),
+                return ge::GRAPH_FAILED);
+    OP_LOGI(opName, "Enter QuantCompressor inferDataType impl.");
     context->SetOutputDataType(CMP_KV_OUTPUT_INDEX, ge::DT_BF16);
     return GRAPH_SUCCESS;
 }
@@ -192,17 +231,22 @@ ge::graphStatus InferShapeQuantCompressor(gert::InferShapeContext* context)
     OP_CHECK_IF(context == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("QuantCompressor", "context", "is nullptr"),
                 return ge::GRAPH_FAILED);
-    OP_LOGI(context->GetNodeName(), "Enter QuantCompressor infershape impl.");
+    const char* opName = context->GetNodeName();
+    OP_CHECK_IF(
+        opName == nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("QuantCompressor", "opName", "got from InferShapeContext is nullptr"),
+        return ge::GRAPH_FAILED);
+    OP_LOGI(opName, "Enter QuantCompressor infershape impl.");
 
     QuantCompressorProtoShapeParam shapeParam{};
     auto apiRet = GetQuantCompressorShapeDim(context, shapeParam);
     OP_CHECK_IF((apiRet != GRAPH_SUCCESS),
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "context", "get input shape failed"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "context", "get input shape failed"),
                 return ge::GRAPH_FAILED);
 
     apiRet = SetQuantCompressorShapeDim(shapeParam, context);
     OP_CHECK_IF((apiRet != GRAPH_SUCCESS),
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "context", "set output shape failed"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "context", "set output shape failed"),
                 return ge::GRAPH_FAILED);
     return GRAPH_SUCCESS;
 }

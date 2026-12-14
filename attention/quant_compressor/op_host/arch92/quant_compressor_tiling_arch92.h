@@ -149,7 +149,6 @@ struct DimExpectation {
 };
 
 struct QuantCompressorContext {
-    const char* opName = nullptr;
     const char* opType = nullptr;
     fe::PlatFormInfos* platformInfo = nullptr;
     int batchConsistency = 0;
@@ -186,18 +185,18 @@ struct QuantCompressorContext {
 
 class QuantCompressorTiling {
 public:
-    explicit QuantCompressorTiling(QuantCompressorContext* context)
-        : context_(context)
+    explicit QuantCompressorTiling(QuantCompressorContext* context, const std::string& opName)
+        : context_(context),
+          opName_(opName)
     {}
     ~QuantCompressorTiling() = default;
 
-    static ge::graphStatus ConvertContext(gert::TilingContext& context, QuantCompressorContext& quantCompressorContext);
+    ge::graphStatus ConvertContext(gert::TilingContext& context, QuantCompressorContext& quantCompressorContext);
     ge::graphStatus SetAttrInfo();
     ge::graphStatus RunBigKernelTiling(QuantCompressorTilingData* tilingData);
 
 private:
-    static ge::graphStatus ConvertRequiredParams(gert::TilingContext& context,
-                                                 QuantCompressorContext& quantCompressorContext);
+    ge::graphStatus ConvertRequiredParams(gert::TilingContext& context, QuantCompressorContext& quantCompressorContext);
 
     static void ConvertOptionalParams(gert::TilingContext& context, QuantCompressorContext& quantCompressorContext);
     ge::graphStatus GetNpuInfo();
@@ -263,6 +262,7 @@ private:
     int32_t quantMode_ = 0;
 
     QuantCompressorContext* context_ = nullptr;
+    const std::string opName_;
     QuantCompressorBaseParams* baseParams_ = nullptr;
     QuantCompressorPageAttentionParams* pageAttentionParams_ = nullptr;
     QuantCompressorInnerSplitParams* innerSplitParams_ = nullptr;

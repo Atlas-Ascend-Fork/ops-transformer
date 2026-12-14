@@ -14,7 +14,7 @@
 #include "tiling_case_executor.h"
 
 struct QuantCompressorUtCompileInfo {
-    int64_t core_num;
+    int64_t coreNum;
 };
 
 // A6 (Ascend960DT/Ascend960PR) SoC info.

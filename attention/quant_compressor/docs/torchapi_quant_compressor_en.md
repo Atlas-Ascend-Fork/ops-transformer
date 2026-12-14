@@ -212,8 +212,7 @@ cann_ops_transformer.quant_compressor(
     import torch
     import torch_npu
     import numpy as np
-    from cann_ops_transformer import quant_compressor
-    from cann_ops_transformer.ops.attention.quant_compressor.quant_compressor import CacheMode, QuantMode
+    import cann_ops_transformer
 
     # Parameter settings
     B = 1
@@ -222,9 +221,11 @@ cann_ops_transformer.quant_compressor(
     D = 512
     coff = 1  # 1: no overlap  2: overlap
     cmp_ratio = 128
-    cache_mode = CacheMode.LINEAR_BUFFER
+    cache_mode = cann_ops_transformer.quant_compressor.CacheMode.LINEAR_BUFFER
     block_size = 128
-    quant_mode = QuantMode.A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL
+    quant_mode = (
+        cann_ops_transformer.quant_compressor.QuantMode.A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL
+    )
 
     # block_table construction: when cache_mode=1, the shape is [B, ceil(Smax/block_size)]
     block_num = (S + block_size - 1) // block_size
@@ -235,10 +236,10 @@ cann_ops_transformer.quant_compressor(
             block_table[i][j] = next_block_id
             next_block_id = next_block_id + 1
 
-    # Construct the input (HIFLOAT8 is carried as uint8 in torch)
-    x = torch.randint(0, 256, (B, S, H), dtype=torch.uint8).npu()
-    wkv = torch.randint(0, 256, (coff * D, H), dtype=torch.uint8).npu()
-    wgate = torch.randint(0, 256, (coff * D, H), dtype=torch.uint8).npu()
+    hifloat8_value = 0x52  # 0.1 rounded to HIFLOAT8 (0.09375), stored as uint8.
+    x = torch.full((B, S, H), hifloat8_value, dtype=torch.uint8).npu()
+    wkv = torch.full((coff * D, H), hifloat8_value, dtype=torch.uint8).npu()
+    wgate = torch.full((coff * D, H), hifloat8_value, dtype=torch.uint8).npu()
     ape = torch.randn((cmp_ratio, coff * D), dtype=torch.float32).npu()
     state_cache = torch.zeros((torch.max(block_table).item() + 1, block_size, 2 * coff * D),
                               dtype=torch.float32).npu()
@@ -249,7 +250,7 @@ cann_ops_transformer.quant_compressor(
     block_table = block_table.npu()
 
     # Call quant_compressor to perform the compression computation
-    cmp_kv = quant_compressor(
+    cmp_kv = cann_ops_transformer.quant_compressor(
         x,
         wkv,
         wgate,
@@ -276,8 +277,7 @@ cann_ops_transformer.quant_compressor(
     import torch
     import torch_npu
     import numpy as np
-    from cann_ops_transformer import quant_compressor
-    from cann_ops_transformer.ops.attention.quant_compressor.quant_compressor import CacheMode, QuantMode
+    import cann_ops_transformer
 
     # Parameter settings
     B = 1
@@ -286,9 +286,11 @@ cann_ops_transformer.quant_compressor(
     D = 512
     coff = 1
     cmp_ratio = 128
-    cache_mode = CacheMode.LINEAR_BUFFER
+    cache_mode = cann_ops_transformer.quant_compressor.CacheMode.LINEAR_BUFFER
     block_size = 128
-    quant_mode = QuantMode.A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL
+    quant_mode = (
+        cann_ops_transformer.quant_compressor.QuantMode.A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL
+    )
 
     block_num = (S + block_size - 1) // block_size
     block_table = torch.zeros(size=(B, block_num), dtype=torch.int32)
@@ -298,9 +300,10 @@ cann_ops_transformer.quant_compressor(
             block_table[i][j] = next_block_id
             next_block_id = next_block_id + 1
 
-    x = torch.randint(0, 256, (B, S, H), dtype=torch.uint8).npu()
-    wkv = torch.randint(0, 256, (coff * D, H), dtype=torch.uint8).npu()
-    wgate = torch.randint(0, 256, (coff * D, H), dtype=torch.uint8).npu()
+    hifloat8_value = 0x52  # 0.1 rounded to HIFLOAT8 (0.09375), stored as uint8.
+    x = torch.full((B, S, H), hifloat8_value, dtype=torch.uint8).npu()
+    wkv = torch.full((coff * D, H), hifloat8_value, dtype=torch.uint8).npu()
+    wgate = torch.full((coff * D, H), hifloat8_value, dtype=torch.uint8).npu()
     ape = torch.randn((cmp_ratio, coff * D), dtype=torch.float32).npu()
     state_cache = torch.zeros((torch.max(block_table).item() + 1, block_size, 2 * coff * D),
                               dtype=torch.float32).npu()
@@ -317,7 +320,7 @@ cann_ops_transformer.quant_compressor(
 
         def forward(self, x, wkv, wgate, state_cache, ape, block_table,
                     x_descale, wkv_descale, wgate_descale, start_pos):
-            return torch.ops.cann_ops_transformer.quant_compressor(
+            return cann_ops_transformer.quant_compressor(
                 x, wkv, wgate, state_cache, ape,
                 quant_mode=quant_mode,
                 cmp_ratio=cmp_ratio,

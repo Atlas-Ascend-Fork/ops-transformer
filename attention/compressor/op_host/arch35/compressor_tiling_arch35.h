@@ -144,7 +144,6 @@ struct DimExpectation {
 };
 
 struct CompressorContext {
-    const char* opName = nullptr;
     const char* opType = nullptr;
     fe::PlatFormInfos* platformInfo = nullptr;
     int batchConsistency = 0;
@@ -181,17 +180,18 @@ struct CompressorContext {
 
 class CompressorTiling {
 public:
-    explicit CompressorTiling(CompressorContext* context)
-        : context_(context)
+    explicit CompressorTiling(CompressorContext* context, const std::string& opName)
+        : context_(context),
+          opName_(opName)
     {}
     ~CompressorTiling() = default;
 
-    static ge::graphStatus ConvertContext(gert::TilingContext& context, CompressorContext& compressorContext);
+    ge::graphStatus ConvertContext(gert::TilingContext& context, CompressorContext& compressorContext);
     ge::graphStatus SetAttrInfo();
     ge::graphStatus RunBigKernelTiling(CompressorTilingData* tilingData);
 
 private:
-    static ge::graphStatus ConvertRequiredParams(gert::TilingContext& context, CompressorContext& compressorContext);
+    ge::graphStatus ConvertRequiredParams(gert::TilingContext& context, CompressorContext& compressorContext);
 
     static void ConvertOptionalParams(gert::TilingContext& context, CompressorContext& compressorContext);
     ge::graphStatus GetNpuInfo();
@@ -250,6 +250,7 @@ private:
     bool gradEnabled_ = false;
 
     CompressorContext* context_ = nullptr;
+    const std::string opName_;
     CompressorBaseParams* baseParams_ = nullptr;
     CompressorPageAttentionParams* pageAttentionParams_ = nullptr;
     CompressorInnerSplitParams* innerSplitParams_ = nullptr;

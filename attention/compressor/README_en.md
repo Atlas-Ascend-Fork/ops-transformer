@@ -159,28 +159,28 @@ English | [简体中文](./README.md)
     <td>cmp_ratio</td>
     <td>Attribute</td>
     <td>Used for sparse computation. It indicates the data compression ratio, and the value is an integer in the range [2, 128].</td>
-    <td>INT32</td>
+    <td>INT64</td>
     <td>-</td>
   </tr>
   <tr>
     <td>coff</td>
     <td>Optional attribute</td>
     <td>Indicates whether overlap data rearrangement is performed. coff=1: no overlap data rearrangement is required; coff=2: overlap data rearrangement is required. The default value is 1.</td>
-    <td>INT32</td>
+    <td>INT64</td>
     <td>-</td>
   </tr>
   <tr>
     <td>cache_mode</td>
     <td>Optional attribute</td>
     <td>Indicates the storage mode of state_cache. cache_mode=1: continuous buffer; cache_mode=2: circular buffer. The default value is 1.</td>
-    <td>INT32</td>
+    <td>INT64</td>
     <td>-</td>
   </tr>
   <tr>
     <td>state_cache_stride_dim0</td>
     <td>Optional attribute</td>
     <td>Indicates the stride of axis 0 of state_cache. The default value is 0.</td>
-    <td>INT32</td>
+    <td>INT64</td>
     <td>-</td>
   </tr>
   <tr>

@@ -239,7 +239,7 @@ int main()
     void* workspaceAddr = nullptr;
     if (workspaceSize > 0) {
         ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
-        CHECK_RET(ret == ACL_SUCCESS, "allocate workspace", ret);
+        CHECK_RET(ret == ACL_SUCCESS && workspaceAddr != nullptr, "allocate workspace", ret == ACL_SUCCESS ? -1 : ret);
     }
 
     // 7. 调用 aclnnQuantCompressor

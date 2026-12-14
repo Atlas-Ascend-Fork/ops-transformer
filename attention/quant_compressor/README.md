@@ -182,35 +182,35 @@
       <td>quant_mode</td>
       <td>属性</td>
       <td>量化模式。取值范围为[1]，1表示A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL（HIFLOAT8输入，x按per-tensor缩放、wkv/wgate按per-channel缩放反量化）。</td>
-      <td>INT32</td>
+      <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>cmp_ratio</td>
       <td>属性</td>
       <td>用于稀疏计算，表示数据压缩率，取值范围为[2, 128]内的整数。</td>
-      <td>INT32</td>
+      <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>coff</td>
       <td>可选属性</td>
       <td>表示是否进行overlap数据重排。<br>coff=1：无需进行overlap数据重排，coff=2：需要进行overlap数据重排。<br>默认值为1。</td>
-      <td>INT32</td>
+      <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>cache_mode</td>
       <td>可选属性</td>
       <td>表示state_cache的存储模式。<br>cache_mode=1：连续buffer，cache_mode=2：循环buffer。<br>默认值1。</td>
-      <td>INT32</td>
+      <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>state_cache_stride_dim0</td>
       <td>可选属性</td>
       <td>表示state_cache的0轴stride。默认值为0。</td>
-      <td>INT32</td>
+      <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>

@@ -402,6 +402,7 @@ __aicore__ inline void CompressorBlockVectorFullLoad<COMP>::ComputeVec1(uint32_t
 
             if (COMP::hasApe) {
                 AddApeToScore(scoreUb, sliceInfo, splitInfo.dBaseSize, splitInfo.dBaseSize, baseOffset, isApeFullLoad);
+                PipeBarrier<PIPE_V>();
             }
             this->SaveState(scoreUb, this->stateCacheGm_, this->stateBlockTableGm_, sliceInfo, baseOffset,
                             splitInfo.dBaseSize, splitInfo.dBaseSize, scoreStateIdx_);

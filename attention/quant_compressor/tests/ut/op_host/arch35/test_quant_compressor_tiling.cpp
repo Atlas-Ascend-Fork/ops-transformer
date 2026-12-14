@@ -15,7 +15,7 @@
 #include "tiling_case_executor.h"
 
 struct QuantCompressorUtCompileInfo {
-    int64_t core_num;
+    int64_t coreNum;
 };
 
 class QuantCompressorTiling : public testing::Test {
@@ -62,7 +62,7 @@ TEST_F(QuantCompressorTiling, quant_compressor_tiling_bsh_c4li)
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(65536)},
         },
-        &compileInfo, "Ascend950");
+        &compileInfo, "Ascend950", 32);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, std::numeric_limits<uint64_t>::max());
 
     // Cover Arch92 dispatch through the registered tiling entry.
@@ -104,7 +104,7 @@ TEST_F(QuantCompressorTiling, quant_compressor_tiling_bsh_c128a)
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(262144)},
         },
-        &compileInfo, "Ascend950");
+        &compileInfo, "Ascend950", 32);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, std::numeric_limits<uint64_t>::max());
 }
 
@@ -175,7 +175,7 @@ TEST_F(QuantCompressorTiling, quant_compressor_tiling_th_c4li)
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
             {"state_cache_stride_dim0", Ops::Transformer::AnyValue::CreateFrom<int64_t>(65536)},
         },
-        &compileInfo, "Ascend950");
+        &compileInfo, "Ascend950", 32);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, std::numeric_limits<uint64_t>::max());
 }
 

@@ -10,26 +10,67 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
+from typing import Optional, Tuple
+
 import torch
 
 
-_GRAPH_OP = None
+def _ensure_graph_op_registered():
+    from cann_ops_transformer.ops.attention import compressor as _real  # noqa: F401
 
+    if hasattr(torch.ops.cann_ops_transformer, "_compressor_forward_graph"):
+        return
 
-def _graph_op():
-    global _GRAPH_OP
-    if _GRAPH_OP is None:
-        from cann_ops_transformer.ops.attention import (
-            compressor as _real,  # noqa: F401
+    # 9.2.0 only registers the functional forward. Graph capture needs an explicit
+    # state_cache mutation and the same argument order as the native graph op.
+    from cann_ops_transformer.ops.attention.compressor.compressor import (
+        _compressor_forward_fake,
+        compressor_op_builder,
+    )
+
+    @torch.library.custom_op(
+        "cann_ops_transformer::_compressor_forward_graph",
+        mutates_args=("state_cache",),
+        device_types="npu",
+    )
+    def _compressor_forward_graph(
+        x: torch.Tensor,
+        wkv: torch.Tensor,
+        wgate: torch.Tensor,
+        state_cache: torch.Tensor,
+        ape: torch.Tensor,
+        cmp_ratio: int,
+        state_block_table: Optional[torch.Tensor] = None,
+        cu_seqlens: Optional[torch.Tensor] = None,
+        seqused: Optional[torch.Tensor] = None,
+        start_pos: Optional[torch.Tensor] = None,
+        coff: Optional[int] = 1,
+        cache_mode: Optional[int] = 1,
+        grad_enabled: Optional[bool] = False,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        return compressor_op_builder.load().compressor(
+            x,
+            wkv,
+            wgate,
+            state_cache,
+            ape,
+            cmp_ratio,
+            state_block_table,
+            cu_seqlens,
+            seqused,
+            start_pos,
+            coff,
+            cache_mode,
+            grad_enabled,
         )
 
-        _GRAPH_OP = torch.ops.cann_ops_transformer._compressor_forward_graph
-    return _GRAPH_OP
+    _compressor_forward_graph.register_fake(_compressor_forward_fake)
 
 
 class CompressorGraphNetwork(torch.nn.Module):
     def __init__(self):
         super().__init__()
+        _ensure_graph_op_registered()
 
     def forward(
         self,
@@ -46,7 +87,7 @@ class CompressorGraphNetwork(torch.nn.Module):
         coff=1,
         cache_mode=1,
     ):
-        cmp_kv, softmax_score, kv = _graph_op()(
+        cmp_kv, _, _ = torch.ops.cann_ops_transformer._compressor_forward_graph(
             x,
             wkv,
             wgate,

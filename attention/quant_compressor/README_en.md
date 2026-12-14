@@ -184,35 +184,35 @@ English | [简体中文](./README.md)
       <td>quant_mode</td>
       <td>Attribute</td>
       <td>Quantization mode. The value range is [1]. 1 indicates A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL (HIFLOAT8 input; x is dequantized with per-tensor scale, and wkv/wgate with per-channel scale).</td>
-      <td>INT32</td>
+      <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>cmp_ratio</td>
       <td>Attribute</td>
       <td>Used for sparse computation. It indicates the data compression ratio, which is an integer in the range [2, 128].</td>
-      <td>INT32</td>
+      <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>coff</td>
       <td>Optional attribute</td>
       <td>Indicates whether to perform overlap data rearrangement.<br>coff=1: no overlap data rearrangement is required; coff=2: overlap data rearrangement is required.<br>The default value is 1.</td>
-      <td>INT32</td>
+      <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>cache_mode</td>
       <td>Optional attribute</td>
       <td>Indicates the storage mode of state_cache.<br>cache_mode=1: continuous buffer; cache_mode=2: circular buffer.<br>The default value is 1.</td>
-      <td>INT32</td>
+      <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>state_cache_stride_dim0</td>
       <td>Optional attribute</td>
       <td>Indicates the stride of axis 0 of state_cache. The default value is 0.</td>
-      <td>INT32</td>
+      <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>

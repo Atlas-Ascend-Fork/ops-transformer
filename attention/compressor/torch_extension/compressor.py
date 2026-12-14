@@ -789,3 +789,4 @@ def compressor_v2(
 
 compressor.CacheMode = CacheMode
 compressor_v2.CacheMode = CacheMode
+torch.ops.cann_ops_transformer.compressor.CacheMode = CacheMode

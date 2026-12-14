@@ -64,35 +64,40 @@ struct CompressorGradProtoShapeParam {
 ge::graphStatus GetCompressorGradShapeDim(const gert::InferShapeContext* context,
                                           CompressorGradProtoShapeParam& shapeParam)
 {
-    auto xShape = context->GetRequiredInputShape(TOKEN_X_INPUT_INDEX);
+    OP_CHECK_IF(context == nullptr, OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("CompressorGrad", "context", "is nullptr"),
+                return ge::GRAPH_FAILED);
+    const char* opName = context->GetNodeName();
     OP_CHECK_IF(
-        xShape == nullptr,
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "x", "required parameter metadata is missing"),
+        opName == nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("CompressorGrad", "opName", "got from InferShapeContext is nullptr"),
         return ge::GRAPH_FAILED);
+
+    auto xShape = context->GetRequiredInputShape(TOKEN_X_INPUT_INDEX);
+    OP_CHECK_IF(xShape == nullptr,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "x", "required parameter metadata is missing"),
+                return ge::GRAPH_FAILED);
     auto wkvShape = context->GetRequiredInputShape(WEIGHT_KV_INPUT_INDEX);
     OP_CHECK_IF(wkvShape == nullptr,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "wkv",
-                                                         "required parameter metadata is missing"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "wkv", "required parameter metadata is missing"),
                 return ge::GRAPH_FAILED);
 
     auto xDim = xShape->GetDimNum();
     OP_CHECK_IF((xDim != DIM_NUM_2 && xDim != DIM_NUM_3),
-                OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "x", std::to_string(xDim) + "D", "2D or 3D"),
+                OP_LOGE_FOR_INVALID_SHAPEDIM(opName, "x", std::to_string(xDim) + "D", "2D or 3D"),
                 return ge::GRAPH_FAILED);
 
     auto attr = context->GetAttrs();
     OP_CHECK_IF(attr == nullptr,
-                REPORT_PREDEFINED_ERR_MSG(
-                    "EZ1014", (std::vector<const char*>{"opName", "reason"}),
-                    (std::vector<const char*>{context->GetNodeName(), "attr is unavailable during InferShape"})),
+                REPORT_PREDEFINED_ERR_MSG("EZ1014", (std::vector<const char*>{"opName", "reason"}),
+                                          (std::vector<const char*>{opName, "attr is unavailable during InferShape"})),
                 return ge::GRAPH_FAILED);
     const int64_t* cmpRatioPtr = attr->GetAttrPointer<int64_t>(CMP_RATIO_ATTR_INDEX);
     OP_CHECK_IF((cmpRatioPtr == nullptr),
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "cmp_ratio", "attr is required"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "cmp_ratio", "attr is required"),
                 return ge::GRAPH_FAILED);
     int64_t cmpRatio = *cmpRatioPtr;
     OP_CHECK_IF((cmpRatio < CMP_RATIO_MIN || cmpRatio > CMP_RATIO_MAX),
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "cmp_ratio", std::to_string(cmpRatio),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "cmp_ratio", std::to_string(cmpRatio),
                                                       "cmp_ratio should be within [" + std::to_string(CMP_RATIO_MIN) +
                                                           ", " + std::to_string(CMP_RATIO_MAX) + "]"),
                 return ge::GRAPH_FAILED);
@@ -116,30 +121,38 @@ ge::graphStatus GetCompressorGradShapeDim(const gert::InferShapeContext* context
 ge::graphStatus SetCompressorGradShapeDim(const CompressorGradProtoShapeParam& shapeParam,
                                           gert::InferShapeContext* context)
 {
+    OP_CHECK_IF(context == nullptr, OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("CompressorGrad", "context", "is nullptr"),
+                return ge::GRAPH_FAILED);
+    const char* opName = context->GetNodeName();
+    OP_CHECK_IF(
+        opName == nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("CompressorGrad", "opName", "got from InferShapeContext is nullptr"),
+        return ge::GRAPH_FAILED);
+
     auto dxShape = context->GetOutputShape(D_X_OUTPUT_INDEX);
-    OP_CHECK_IF(dxShape == nullptr,
-                REPORT_PREDEFINED_ERR_MSG(
-                    "EZ1014", (std::vector<const char*>{"opName", "reason"}),
-                    (std::vector<const char*>{context->GetNodeName(), "dxShape is unavailable during InferShape"})),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        dxShape == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1014", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName, "dxShape is unavailable during InferShape"})),
+        return ge::GRAPH_FAILED);
     auto dWkvShape = context->GetOutputShape(D_WKV_OUTPUT_INDEX);
-    OP_CHECK_IF(dWkvShape == nullptr,
-                REPORT_PREDEFINED_ERR_MSG(
-                    "EZ1014", (std::vector<const char*>{"opName", "reason"}),
-                    (std::vector<const char*>{context->GetNodeName(), "dWkvShape is unavailable during InferShape"})),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        dWkvShape == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1014", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName, "dWkvShape is unavailable during InferShape"})),
+        return ge::GRAPH_FAILED);
     auto dWgateShape = context->GetOutputShape(D_WGATE_OUTPUT_INDEX);
-    OP_CHECK_IF(dWgateShape == nullptr,
-                REPORT_PREDEFINED_ERR_MSG(
-                    "EZ1014", (std::vector<const char*>{"opName", "reason"}),
-                    (std::vector<const char*>{context->GetNodeName(), "dWgateShape is unavailable during InferShape"})),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        dWgateShape == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1014", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName, "dWgateShape is unavailable during InferShape"})),
+        return ge::GRAPH_FAILED);
     auto dApeShape = context->GetOutputShape(D_APE_OUTPUT_INDEX);
-    OP_CHECK_IF(dApeShape == nullptr,
-                REPORT_PREDEFINED_ERR_MSG(
-                    "EZ1014", (std::vector<const char*>{"opName", "reason"}),
-                    (std::vector<const char*>{context->GetNodeName(), "dApeShape is unavailable during InferShape"})),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        dApeShape == nullptr,
+        REPORT_PREDEFINED_ERR_MSG("EZ1014", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName, "dApeShape is unavailable during InferShape"})),
+        return ge::GRAPH_FAILED);
 
     if (!shapeParam.isBsMerge) {
         dxShape->SetDimNum(DIM_NUM_3);
@@ -174,7 +187,12 @@ ge::graphStatus InferDataTypeCompressorGrad(gert::InferDataTypeContext* context)
         REPORT_PREDEFINED_ERR_MSG("EZ1014", (std::vector<const char*>{"opName", "reason"}),
                                   (std::vector<const char*>{"CompressorGrad", "InferDataType context is unavailable"})),
         return ge::GRAPH_FAILED);
-    OP_LOGI(context->GetNodeName(), "Enter CompressorGrad inferDataType impl.");
+    const char* opName = context->GetNodeName();
+    OP_CHECK_IF(opName == nullptr,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("CompressorGrad", "opName",
+                                                         "got from InferDataTypeContext is nullptr"),
+                return ge::GRAPH_FAILED);
+    OP_LOGI(opName, "Enter CompressorGrad inferDataType impl.");
     context->SetOutputDataType(D_X_OUTPUT_INDEX, context->GetRequiredInputDataType(TOKEN_X_INPUT_INDEX));
     context->SetOutputDataType(D_WKV_OUTPUT_INDEX, context->GetRequiredInputDataType(TOKEN_X_INPUT_INDEX));
     context->SetOutputDataType(D_WGATE_OUTPUT_INDEX, context->GetRequiredInputDataType(TOKEN_X_INPUT_INDEX));
@@ -189,15 +207,20 @@ ge::graphStatus InferShapeCompressorGrad(gert::InferShapeContext* context)
         REPORT_PREDEFINED_ERR_MSG("EZ1014", (std::vector<const char*>{"opName", "reason"}),
                                   (std::vector<const char*>{"CompressorGrad", "InferShape context is unavailable"})),
         return ge::GRAPH_FAILED);
-    OP_LOGI(context->GetNodeName(), "Enter CompressorGrad infershape impl.");
+    const char* opName = context->GetNodeName();
+    OP_CHECK_IF(
+        opName == nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("CompressorGrad", "opName", "got from InferShapeContext is nullptr"),
+        return ge::GRAPH_FAILED);
+    OP_LOGI(opName, "Enter CompressorGrad infershape impl.");
 
     CompressorGradProtoShapeParam shapeParam{};
     auto apiRet = GetCompressorGradShapeDim(context, shapeParam);
-    OP_CHECK_IF((apiRet != GRAPH_SUCCESS), OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "get input shape failed"),
+    OP_CHECK_IF((apiRet != GRAPH_SUCCESS), OP_LOGE_WITHOUT_REPORT(opName, "get input shape failed"),
                 return ge::GRAPH_FAILED);
 
     apiRet = SetCompressorGradShapeDim(shapeParam, context);
-    OP_CHECK_IF((apiRet != GRAPH_SUCCESS), OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "set output shape failed"),
+    OP_CHECK_IF((apiRet != GRAPH_SUCCESS), OP_LOGE_WITHOUT_REPORT(opName, "set output shape failed"),
                 return ge::GRAPH_FAILED);
     return GRAPH_SUCCESS;
 }

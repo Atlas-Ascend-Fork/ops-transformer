@@ -72,30 +72,36 @@ struct CompressorProtoShapeParam {
 
 static ge::graphStatus GetCompressorAttrs(const gert::InferShapeContext* context, int64_t& cmpRatio, int64_t& coff)
 {
+    OP_CHECK_IF(context == nullptr, OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("Compressor", "context", "is nullptr"),
+                return ge::GRAPH_FAILED);
+    const char* opName = context->GetNodeName();
+    OP_CHECK_IF(
+        opName == nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("Compressor", "opName", "got from InferShapeContext is nullptr"),
+        return ge::GRAPH_FAILED);
+
     auto attr = context->GetAttrs();
     OP_CHECK_IF(
         attr == nullptr,
         REPORT_PREDEFINED_ERR_MSG(
             "EZ1014", (std::vector<const char*>{"opName", "reason"}),
-            (std::vector<const char*>{(context->GetNodeName() == nullptr ? "Compressor" : context->GetNodeName()),
-                                      "InferShape framework object attr is unavailable; check the operator "
-                                      "registration and context construction."})),
+            (std::vector<const char*>{opName, "InferShape framework object attr is unavailable; check the operator "
+                                              "registration and context construction."})),
         return ge::GRAPH_FAILED);
     const int64_t* cmpRatioPtr = attr->GetAttrPointer<int64_t>(CMP_RATIO_ATTR_INDEX);
     OP_CHECK_IF((cmpRatioPtr == nullptr),
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "cmp_ratio", "attr is required"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "cmp_ratio", "attr is required"),
                 return ge::GRAPH_FAILED);
     cmpRatio = *cmpRatioPtr;
     OP_CHECK_IF((cmpRatio < CMP_RATIO_MIN || cmpRatio > CMP_RATIO_MAX),
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "cmp_ratio", std::to_string(cmpRatio),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "cmp_ratio", std::to_string(cmpRatio),
                                                       "cmp_ratio should be within [" + std::to_string(CMP_RATIO_MIN) +
                                                           ", " + std::to_string(CMP_RATIO_MAX) + "]"),
                 return ge::GRAPH_FAILED);
     const int64_t* coffPtr = attr->GetAttrPointer<int64_t>(COFF_ATTR_INDEX);
     coff = (coffPtr != nullptr) ? *coffPtr : COFF_DEFAULT;
     OP_CHECK_IF((coff != COFF_VALUE_1 && coff != COFF_VALUE_2),
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "coff", std::to_string(coff),
-                                                      "coff should be 1 or 2"),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "coff", std::to_string(coff), "coff should be 1 or 2"),
                 return ge::GRAPH_FAILED);
     return GRAPH_SUCCESS;
 }
@@ -114,18 +120,25 @@ static void GetCompressorBshShape(const gert::Shape* xShape, int64_t cmpRatio, C
 static ge::graphStatus GetCompressorThShape(const gert::InferShapeContext* context, const gert::Shape* xShape,
                                             int64_t cmpRatio, CompressorProtoShapeParam& shapeParam)
 {
+    OP_CHECK_IF(context == nullptr, OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("Compressor", "context", "is nullptr"),
+                return ge::GRAPH_FAILED);
+    const char* opName = context->GetNodeName();
+    OP_CHECK_IF(
+        opName == nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("Compressor", "opName", "got from InferShapeContext is nullptr"),
+        return ge::GRAPH_FAILED);
+
     shapeParam.isBsMerge = true;
     shapeParam.T = xShape->GetDim(DIM_INDEX_0);
     shapeParam.H = xShape->GetDim(DIM_INDEX_1);
     auto cuSeqlensShape = context->GetOptionalInputShape(CU_SEQ_LEN_INPUT_INDEX);
     OP_CHECK_IF((cuSeqlensShape == nullptr),
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "cu_seqlens",
-                                                         "is null but required for TH layout"),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "cu_seqlens", "is null but required for TH layout"),
                 return ge::GRAPH_FAILED);
     int64_t cuSeqLenDim0 = cuSeqlensShape->GetDim(DIM_INDEX_0);
     OP_CHECK_IF((cuSeqLenDim0 < DIM_NUM_1),
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "cu_seqlens",
-                                                      std::to_string(cuSeqLenDim0), "dim0 must be positive"),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "cu_seqlens", std::to_string(cuSeqLenDim0),
+                                                      "dim0 must be positive"),
                 return ge::GRAPH_FAILED);
     int64_t Bsize = cuSeqLenDim0 - DIM_NUM_1;
     int64_t tDivR = shapeParam.T / cmpRatio;
@@ -140,20 +153,22 @@ static ge::graphStatus GetCompressorThShape(const gert::InferShapeContext* conte
 
 ge::graphStatus GetCompressorShapeDim(const gert::InferShapeContext* context, CompressorProtoShapeParam& shapeParam)
 {
+    OP_CHECK_IF(context == nullptr, OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("Compressor", "context", "is nullptr"),
+                return ge::GRAPH_FAILED);
+    const char* opName = context->GetNodeName();
+    OP_CHECK_IF(
+        opName == nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("Compressor", "opName", "got from InferShapeContext is nullptr"),
+        return ge::GRAPH_FAILED);
+
     auto xShape = context->GetRequiredInputShape(TOKEN_X_INPUT_INDEX);
-    OP_CHECK_IF(
-        xShape == nullptr,
-        OP_LOGE_WITH_INVALID_INPUT((context->GetNodeName() == nullptr ? "Compressor" : context->GetNodeName()), "x"),
-        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(xShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "x"), return ge::GRAPH_FAILED);
     auto wkvShape = context->GetRequiredInputShape(WEIGHT_KV_INPUT_INDEX);
-    OP_CHECK_IF(
-        wkvShape == nullptr,
-        OP_LOGE_WITH_INVALID_INPUT((context->GetNodeName() == nullptr ? "Compressor" : context->GetNodeName()), "wkv"),
-        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(wkvShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName, "wkv"), return ge::GRAPH_FAILED);
 
     auto xDim = xShape->GetDimNum();
     OP_CHECK_IF((xDim != DIM_NUM_2 && xDim != DIM_NUM_3),
-                OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "x", std::to_string(xDim) + "D", "2D or 3D"),
+                OP_LOGE_FOR_INVALID_SHAPEDIM(opName, "x", std::to_string(xDim) + "D", "2D or 3D"),
                 return ge::GRAPH_FAILED);
 
     int64_t cmpRatio = 0;
@@ -169,8 +184,8 @@ ge::graphStatus GetCompressorShapeDim(const gert::InferShapeContext* context, Co
 
     shapeParam.D = wkvShape->GetDim(DIM_INDEX_0) / coff;
     OP_CHECK_IF((shapeParam.D <= 0),
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "headDim (wkv.dim0 / coff)",
-                                                      std::to_string(shapeParam.D), "must be positive"),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "headDim (wkv.dim0 / coff)", std::to_string(shapeParam.D),
+                                                      "must be positive"),
                 return ge::GRAPH_FAILED);
     shapeParam.compressDim = coff * cmpRatio;
     return GRAPH_SUCCESS;
@@ -178,15 +193,22 @@ ge::graphStatus GetCompressorShapeDim(const gert::InferShapeContext* context, Co
 
 ge::graphStatus SetCompressorShapeDim(const CompressorProtoShapeParam& shapeParam, gert::InferShapeContext* context)
 {
-    auto cmpKvShape = context->GetOutputShape(CMP_KV_OUTPUT_INDEX);
+    OP_CHECK_IF(context == nullptr, OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("Compressor", "context", "is nullptr"),
+                return ge::GRAPH_FAILED);
+    const char* opName = context->GetNodeName();
     OP_CHECK_IF(
-        cmpKvShape == nullptr,
-        REPORT_PREDEFINED_ERR_MSG(
-            "EZ1014", (std::vector<const char*>{"opName", "reason"}),
-            (std::vector<const char*>{(context->GetNodeName() == nullptr ? "Compressor" : context->GetNodeName()),
-                                      "InferShape framework object cmpKvShape is unavailable; check the operator "
-                                      "registration and context construction."})),
+        opName == nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("Compressor", "opName", "got from InferShapeContext is nullptr"),
         return ge::GRAPH_FAILED);
+
+    auto cmpKvShape = context->GetOutputShape(CMP_KV_OUTPUT_INDEX);
+    OP_CHECK_IF(cmpKvShape == nullptr,
+                REPORT_PREDEFINED_ERR_MSG(
+                    "EZ1014", (std::vector<const char*>{"opName", "reason"}),
+                    (std::vector<const char*>{
+                        opName, "InferShape framework object cmpKvShape is unavailable; check the operator "
+                                "registration and context construction."})),
+                return ge::GRAPH_FAILED);
 
     if (!shapeParam.isBsMerge) {
         cmpKvShape->SetDimNum(DIM_NUM_3);
@@ -195,14 +217,13 @@ ge::graphStatus SetCompressorShapeDim(const CompressorProtoShapeParam& shapePara
         cmpKvShape->SetDim(DIM_INDEX_2, shapeParam.D);
 
         auto softmaxScoreShape = context->GetOutputShape(SOFTMAX_SCORE_OUTPUT_INDEX);
-        OP_CHECK_IF(
-            softmaxScoreShape == nullptr,
-            REPORT_PREDEFINED_ERR_MSG(
-                "EZ1014", (std::vector<const char*>{"opName", "reason"}),
-                (std::vector<const char*>{(context->GetNodeName() == nullptr ? "Compressor" : context->GetNodeName()),
-                                          "InferShape framework object softmaxScoreShape is unavailable; check the "
-                                          "operator registration and context construction."})),
-            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(softmaxScoreShape == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1014", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            opName, "InferShape framework object softmaxScoreShape is unavailable; check the "
+                                    "operator registration and context construction."})),
+                    return ge::GRAPH_FAILED);
         softmaxScoreShape->SetDimNum(DIM_NUM_4);
         softmaxScoreShape->SetDim(DIM_INDEX_0, shapeParam.B);
         softmaxScoreShape->SetDim(DIM_INDEX_1, shapeParam.Sr);
@@ -210,14 +231,13 @@ ge::graphStatus SetCompressorShapeDim(const CompressorProtoShapeParam& shapePara
         softmaxScoreShape->SetDim(DIM_INDEX_3, shapeParam.D);
 
         auto kvShape = context->GetOutputShape(KV_OUTPUT_INDEX);
-        OP_CHECK_IF(
-            kvShape == nullptr,
-            REPORT_PREDEFINED_ERR_MSG(
-                "EZ1014", (std::vector<const char*>{"opName", "reason"}),
-                (std::vector<const char*>{(context->GetNodeName() == nullptr ? "Compressor" : context->GetNodeName()),
-                                          "InferShape framework object kvShape is unavailable; check the operator "
-                                          "registration and context construction."})),
-            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(kvShape == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1014", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            opName, "InferShape framework object kvShape is unavailable; check the operator "
+                                    "registration and context construction."})),
+                    return ge::GRAPH_FAILED);
         kvShape->SetDimNum(DIM_NUM_4);
         kvShape->SetDim(DIM_INDEX_0, shapeParam.B);
         kvShape->SetDim(DIM_INDEX_1, shapeParam.Sr);
@@ -229,28 +249,26 @@ ge::graphStatus SetCompressorShapeDim(const CompressorProtoShapeParam& shapePara
         cmpKvShape->SetDim(DIM_INDEX_1, shapeParam.D);
 
         auto softmaxScoreShape = context->GetOutputShape(SOFTMAX_SCORE_OUTPUT_INDEX);
-        OP_CHECK_IF(
-            softmaxScoreShape == nullptr,
-            REPORT_PREDEFINED_ERR_MSG(
-                "EZ1014", (std::vector<const char*>{"opName", "reason"}),
-                (std::vector<const char*>{(context->GetNodeName() == nullptr ? "Compressor" : context->GetNodeName()),
-                                          "InferShape framework object softmaxScoreShape is unavailable; check the "
-                                          "operator registration and context construction."})),
-            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(softmaxScoreShape == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1014", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            opName, "InferShape framework object softmaxScoreShape is unavailable; check the "
+                                    "operator registration and context construction."})),
+                    return ge::GRAPH_FAILED);
         softmaxScoreShape->SetDimNum(DIM_NUM_3);
         softmaxScoreShape->SetDim(DIM_INDEX_0, shapeParam.Sr);
         softmaxScoreShape->SetDim(DIM_INDEX_1, shapeParam.compressDim);
         softmaxScoreShape->SetDim(DIM_INDEX_2, shapeParam.D);
 
         auto kvShape = context->GetOutputShape(KV_OUTPUT_INDEX);
-        OP_CHECK_IF(
-            kvShape == nullptr,
-            REPORT_PREDEFINED_ERR_MSG(
-                "EZ1014", (std::vector<const char*>{"opName", "reason"}),
-                (std::vector<const char*>{(context->GetNodeName() == nullptr ? "Compressor" : context->GetNodeName()),
-                                          "InferShape framework object kvShape is unavailable; check the operator "
-                                          "registration and context construction."})),
-            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(kvShape == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1014", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            opName, "InferShape framework object kvShape is unavailable; check the operator "
+                                    "registration and context construction."})),
+                    return ge::GRAPH_FAILED);
         kvShape->SetDimNum(DIM_NUM_3);
         kvShape->SetDim(DIM_INDEX_0, shapeParam.Sr);
         kvShape->SetDim(DIM_INDEX_1, shapeParam.compressDim);
@@ -263,7 +281,12 @@ ge::graphStatus InferDataTypeCompressor(gert::InferDataTypeContext* context)
 {
     OP_CHECK_IF(context == nullptr, OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("Compressor", "context", "is nullptr"),
                 return ge::GRAPH_FAILED);
-    OP_LOGI(context->GetNodeName(), "Enter Compressor inferDataType impl.");
+    const char* opName = context->GetNodeName();
+    OP_CHECK_IF(
+        opName == nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("Compressor", "opName", "got from InferDataTypeContext is nullptr"),
+        return ge::GRAPH_FAILED);
+    OP_LOGI(opName, "Enter Compressor inferDataType impl.");
     context->SetOutputDataType(CMP_KV_OUTPUT_INDEX, context->GetRequiredInputDataType(TOKEN_X_INPUT_INDEX));
     context->SetOutputDataType(SOFTMAX_SCORE_OUTPUT_INDEX, ge::DT_FLOAT);
     context->SetOutputDataType(KV_OUTPUT_INDEX, ge::DT_FLOAT);
@@ -274,17 +297,22 @@ ge::graphStatus InferShapeCompressor(gert::InferShapeContext* context)
 {
     OP_CHECK_IF(context == nullptr, OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("Compressor", "context", "is nullptr"),
                 return ge::GRAPH_FAILED);
-    OP_LOGI(context->GetNodeName(), "Enter Compressor infershape impl.");
+    const char* opName = context->GetNodeName();
+    OP_CHECK_IF(
+        opName == nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON("Compressor", "opName", "got from InferShapeContext is nullptr"),
+        return ge::GRAPH_FAILED);
+    OP_LOGI(opName, "Enter Compressor infershape impl.");
 
     CompressorProtoShapeParam shapeParam{};
     auto apiRet = GetCompressorShapeDim(context, shapeParam);
     OP_CHECK_IF((apiRet != GRAPH_SUCCESS),
-                OP_LOGE_WITHOUT_REPORT("Compressor", "GetCompressorShapeDim failed; retain its first error."),
+                OP_LOGE_WITHOUT_REPORT(opName, "GetCompressorShapeDim failed; retain its first error."),
                 return ge::GRAPH_FAILED);
 
     apiRet = SetCompressorShapeDim(shapeParam, context);
     OP_CHECK_IF((apiRet != GRAPH_SUCCESS),
-                OP_LOGE_WITHOUT_REPORT("Compressor", "SetCompressorShapeDim failed; retain its first error."),
+                OP_LOGE_WITHOUT_REPORT(opName, "SetCompressorShapeDim failed; retain its first error."),
                 return ge::GRAPH_FAILED);
     return GRAPH_SUCCESS;
 }

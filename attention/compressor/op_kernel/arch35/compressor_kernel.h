@@ -106,8 +106,8 @@ private:
     GlobalTensor<MM1_OUT_T> mm1ScoreResGm;
     GlobalTensor<MM1_OUT_T> vec1KvCacheGm;
     GlobalTensor<MM1_OUT_T> vec1ScoreCacheGm;
-    GlobalTensor<MM1_OUT_T> Vec1InputKvGm;
-    GlobalTensor<MM1_OUT_T> Vec1InputScoreGm;
+    GlobalTensor<MM1_OUT_T> vec1InputKvGm_;
+    GlobalTensor<MM1_OUT_T> vec1InputScoreGm_;
     GlobalTensor<VEC1_OUT_T> tempStateCacheGm; // cache_mode=2 一轮 state 写暂存
     // ================================Task Info====================================
     CompressorTools<COMP> tools_;
@@ -185,7 +185,7 @@ __aicore__ inline void CompressorKernel<COMP, IS_FULL_LOAD>::Init(
         blockVec_.Init(x, wKv, wGate, stateCache, ape, stateBlockTable, cuSeqlens, seqUsed, startPos, cmpKvOut,
                        softmaxScoreOut, kvOut);
         blockVec_.InitBuffers(pipe_);
-        blockVec_.InitVec1GlobalTensor(Vec1InputKvGm, Vec1InputScoreGm, vec1KvCacheGm, vec1ScoreCacheGm,
+        blockVec_.InitVec1GlobalTensor(vec1InputKvGm_, vec1InputScoreGm_, vec1KvCacheGm, vec1ScoreCacheGm,
                                        tempStateCacheGm);
         CalcNeedStateConflictScan();
     }
@@ -525,9 +525,9 @@ __aicore__ inline void CompressorKernel<COMP, IS_FULL_LOAD>::InitWorkspace(__gm_
     offset += static_cast<uint64_t>(constInfo.dbWorkspaceRatio) * constInfo.coreGroupNum * constInfo.mm1ScoreResSize *
               sizeof(MM1_OUT_T);
 
-    Vec1InputKvGm.SetGlobalBuffer((__gm__ MM1_OUT_T*)(workspace + mm1KvResStartOffset));
+    vec1InputKvGm_.SetGlobalBuffer((__gm__ MM1_OUT_T*)(workspace + mm1KvResStartOffset));
 
-    Vec1InputScoreGm.SetGlobalBuffer((__gm__ MM1_OUT_T*)(workspace + mm1ScoreResStartOffset));
+    vec1InputScoreGm_.SetGlobalBuffer((__gm__ MM1_OUT_T*)(workspace + mm1ScoreResStartOffset));
 
     vec1KvCacheGm.SetGlobalBuffer((__gm__ MM1_OUT_T*)(workspace + offset));
     offset += static_cast<uint64_t>(constInfo.dbWorkspaceRatio) * constInfo.vec1TailCacheSize * sizeof(MM1_OUT_T);

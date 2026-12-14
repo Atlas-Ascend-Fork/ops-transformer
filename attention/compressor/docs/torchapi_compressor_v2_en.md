@@ -204,7 +204,6 @@ cann_ops_transformer.compressor_v2(
     import torch
     import torch_npu
     import cann_ops_transformer
-    from cann_ops_transformer.ops.attention.compressor.compressor import CacheMode
 
     # Parameter settings
     B = 1
@@ -213,7 +212,7 @@ cann_ops_transformer.compressor_v2(
     D = 512
     coff = 1
     cmp_ratio = 128
-    cache_mode = CacheMode.LINEAR_BUFFER
+    cache_mode = cann_ops_transformer.compressor_v2.CacheMode.LINEAR_BUFFER
     block_size = 128
 
     block_num = (S + block_size - 1) // block_size
@@ -254,11 +253,10 @@ cann_ops_transformer.compressor_v2(
     import torch
     import torch_npu
     import cann_ops_transformer
-    from cann_ops_transformer.ops.attention.compressor.compressor import CacheMode
 
     B, S, H, D = 1, 128, 4096, 512
     coff, cmp_ratio, block_size = 1, 128, 128
-    cache_mode = CacheMode.LINEAR_BUFFER
+    cache_mode = cann_ops_transformer.compressor_v2.CacheMode.LINEAR_BUFFER
     block_num = (S + block_size - 1) // block_size
 
     x = torch.randn((B, S, H), dtype=torch.bfloat16).npu()
