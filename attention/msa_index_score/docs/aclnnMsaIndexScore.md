@@ -58,10 +58,10 @@
 - **主要计算过程**：
 
     1. 将每个query token的$Q_{idx}$与KV sparse block内因果可见的$K_{idx}$做矩阵乘，得到token级相关性。
-    2. 按`sparse_mode`叠加$atten\_mask$：`sparse_mode=0`不做因果截断，`sparse_mode=3`按rightDownCausal屏蔽不可见位置。
-    3. 在每个长度为$block\_size$的sparse block上做Maxpool，得到逐block的重要性分数。
-    4. 用`start_loc`、`init_blocks`、`local_blocks`生成$local\_mask$，对强制保留的block写入高分，得到输出`score`。
-    5. `returnChoice`为1或2时继续做TopK。入选按分数从高到低，分数相同则列号更小者优先。写出时前缀列号从小到大，尾块列号放在该行有效结果的最后。尾块是有效列数按1024对齐后的余数。不足k的索引为-1。同一轮写出`sparseCount`，值为该行非`-1`块号的个数。`pool_block_size=128`时支持输出TopK：
+    2. 按`sparseMode`叠加$atten\_mask$：`sparseMode=0`不做因果截断，`sparseMode=3`按rightDownCausal屏蔽不可见位置。
+    3. 在每个逻辑块内做Maxpool，得到该块的重要性分数。逻辑块长固定为128个token。
+    4. 用`startLoc`、`initBlocks`、`localBlocks`生成$local\_mask$，对强制保留的block写入高分，得到输出`score`。
+    5. `returnChoice`为1或2时继续做TopK。入选按分数从高到低，分数相同则列号更小者优先。写出时前缀列号从小到大，尾块列号放在该行有效结果的最后。尾块是有效列数按1024对齐后的余数。不足k的索引为-1。同一轮写出`sparseCount`，值为该行非`-1`块号的个数。TopK支持的数据类型因产品而异。
       <!-- npu="950" id9 -->
       - Ascend 950PR&950DT系列产品支持fp16、bf16、fp8与MXFP4；Atlas A2/A3系列产品只支持fp16和bf16。
       <!-- end id9 -->
@@ -262,7 +262,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>topk</td>
       <td>输入</td>
       <td>每行的TopK输出槽数。</td>
-      <td>默认16，范围1到128，只在returnChoice非0时生效。pool_block_size=128时支持输出TopK。</td>
+      <td>默认16，范围1到128，只在returnChoice非0时生效。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -465,10 +465,10 @@ aclnnStatus aclnnMsaIndexScore(
     - 为0时，代表defaultMask模式，`attenMaskOptional`传入`nullptr`。
     - 为3时，代表rightDownCausal模式，`attenMaskOptional`必须传入shape为$[2048, 2048]$的占位张量；固定右下因果规则决定可见性，与张量内容无关，不支持自定义掩码。
 - `initBlocks`、`localBlocks`必须$\ge 0$且不超过逻辑block数（PA为`blockTableOptional`第二维；TND为score末维对齐宽度）。两者均为0时跳过$local\_mask$。
-- `q_len` / `kv_len`允许为0。空KV的score填$-inf$。
+- 每条请求的有效 query 长度（`actualSeqQlenOptional`）和有效 KV 长度（`actualSeqKlenOptional`）均可为 0。使用前缀和时，相邻元素相等表示对应请求的长度为 0。KV 长度为 0 时，该请求的 `score` 填充为 $-\infty$。
 - `returnChoice`默认0，与原先只输出score一致。为1时写`sparseIndicesOptional`和`sparseCountOptional`，为2时再写`sparseValuesOptional`。`topk`默认16，范围是1到128，只在非0时生效。
 <!-- npu="950" id10 -->
-- `pool_block_size=128`时支持输出TopK。Ascend 950PR&950DT系列产品支持fp16、bf16、fp8与MXFP4。Atlas A2/A3系列产品只支持fp16和bf16，score经GM workspace。索引是逻辑block列号，从0开始。不足k为-1。尾块列号位于该行其他入选列号之后。
+- 输出TopK结果时，Ascend 950PR&950DT系列产品支持fp16、bf16、fp8与MXFP4。Atlas A2/A3系列产品只支持fp16和bf16，score经GM workspace。索引是逻辑block列号，从0开始。不足k为-1。尾块列号位于该行其他入选列号之后。
 <!-- end id10 -->
 - 确定性计算：相同输入下输出确定。
 
@@ -583,7 +583,7 @@ struct TestCase {
     int fp8Kind = 0;
     // PA key dim0 间隔：1=紧凑；>1 时 storage 为 key|gap|key|...（A2/A3 与 950）。
     int64_t keyDim0Gap = 1;
-    // PA block_table 第二维；0 表示按 kv_len 取 maxBlocks。>256 覆盖 950 C2UB 滑窗 flush。
+    // PA 页表宽度。为 0 时根据 kvLen 计算 maxBlocks。>256 覆盖 950 C2UB 滑窗 flush。
     int64_t tableWidth = 0;
 };
 

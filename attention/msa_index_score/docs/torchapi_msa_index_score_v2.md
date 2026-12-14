@@ -125,7 +125,8 @@ cann_ops_transformer.msa_index_score_v2(
 - `actual_seq_qlen` 和 `actual_seq_klen` 可在 CPU 或 query 所在的 NPU 上。CPU 长度会复制到设备，调用返回前等待当前 NPU 流完成。NPU 图捕获须使用设备侧长度。其余输入张量须位于 query 所在的 NPU。
 - TorchAir 构图时，若输出形状取决于长度值，请将对应长度作为 Python 整数列表或元组传入。长度值变化时可能重新编译。
 - TND key 只支持 TND query。BSND / BNSD key 在块长 128 时搭配 TND query，在块长 16 时搭配同布局的 query。分页 key 可搭配平台支持的任一种 query 布局。
-- 单条请求或整批的有效 query / KV 长度可以为 0。BSND / BNSD 的有效 query 长度不能超过 `S1`，每条请求的压缩 key 行数不能超过 `S2`。分页的物理页长须是 `pool_block_size / compress_factor` 的正整数倍。
+- 单条请求或整批请求的有效 query 长度（`actual_seq_qlen`）和有效 KV 长度（`actual_seq_klen`）均可为 0。使用前缀和时，相邻元素相等表示对应请求的长度为 0。
+- BSND / BNSD 的有效 query 长度不能超过 `S1`，每条请求的压缩 key 行数不能超过 `S2`。分页的物理页长须是 `pool_block_size / compress_factor` 的正整数倍。
 - `N2` 只支持 1。query 和 key 的逻辑 `D` 必须相同，支持 16 到 128 之间的 16 倍数。MXFP4 只支持 `D=64` 或 128。块长 16 要求 `N1` 整除 128。
 - `init_blocks` 和 `local_blocks` 须为非负整数，且各自不超过逻辑块上限。块长 16 的 TopK 中，如果有 token 可以看到超过 128 个逻辑块，两者之和不得超过 128。
 - Atlas A2/A3 和 Ascend 950 都支持 `return_choice=1` 和 `return_choice=2`。TorchAir 构图支持模式 0 和 1，模式 2 用于单算子调用。

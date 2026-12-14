@@ -33,7 +33,7 @@
     score = Maxpool[(scale \cdot) Q_{idx}@K_{idx}^{T} + atten\_mask] + local\_mask
     $$
 
-    There is no $scale$ in the non-quantized scenario. When `sparse_mode=3`, $atten\_mask$ is right-down causal. When `sparse_mode=0`, it is not applied. $local\_mask$ is generated from `start_loc`, `init_blocks`, and `local_blocks`, and writes high scores to blocks that must be kept.
+    There is no $scale$ in the non-quantized scenario. When `sparseMode=3`, $atten\_mask$ is right-down causal. When `sparseMode=0`, it is not applied. $local\_mask$ is generated from `startLoc`, `initBlocks`, and `localBlocks`, and writes high scores to blocks that must be kept.
 
     `returnChoice=0` writes `score` only. When `returnChoice` is 1 or 2, TopK continues on the valid columns of each $(h,t)$. For `sparseMode=3`, $visibleEnd=\mathrm{clamp}(kv-q+t_{off}+1,0,kv)$. For `sparseMode=0`, $visibleEnd=kv$. Under PageAttention, $BlockCap$ is the smaller of the `blockTable` width and the logical-block limit; otherwise it is the logical-block limit.
 
@@ -58,10 +58,10 @@
 - **Computation**:
 
     1. Multiply $Q_{idx}$ of each query token by the causally visible $K_{idx}$ in the KV sparse block to obtain token-level relevance.
-    2. Apply $atten\_mask$ according to `sparse_mode`: `sparse_mode=0` does not truncate causally, and `sparse_mode=3` masks invisible positions with rightDownCausal.
-    3. Maxpool over each sparse block of length $block\_size$ to obtain the per-block importance score.
-    4. Generate $local\_mask$ from `start_loc`, `init_blocks`, and `local_blocks`, write high scores to blocks that must be kept, and produce `score`.
-    5. When `returnChoice` is 1 or 2, continue with TopK. Higher scores are selected first; equal scores keep the smaller column index. Prefix column indices are written in ascending order, and indices from the tail segment follow them. The tail is the remainder of the valid column count modulo 1024. Slots past the valid count are -1. The same step writes `sparseCount`, the number of non-`-1` block indices in that row. TopK requires `pool_block_size=128`. Ascend 950PR&950DT supports fp16, bf16, fp8 and MXFP4. Atlas A2/A3 supports fp16 and bf16 only.
+    2. When `sparseMode=0`, no causal mask is applied. When `sparseMode=3`, apply $atten\_mask$ to exclude positions hidden by the rightDownCausal rule.
+    3. Apply max pooling to each logical block of 128 tokens to obtain its importance score.
+    4. Generate $local\_mask$ from `startLoc`, `initBlocks`, and `localBlocks`, write high scores to blocks that must be kept, and produce `score`.
+    5. When `returnChoice` is 1 or 2, continue with TopK. Higher scores are selected first; equal scores keep the smaller column index. Prefix column indices are written in ascending order, and indices from the tail segment follow them. The tail is the remainder of the valid column count modulo 1024. Slots past the valid count are -1. The same step writes `sparseCount`, the number of non-`-1` block indices in that row. For TopK output, Ascend 950PR&950DT products support fp16, bf16, fp8 and MXFP4. Atlas A2/A3 products support only fp16 and bf16.
 
 - **Parameters**:
 
@@ -259,7 +259,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>topk</td>
       <td>Input</td>
       <td>Number of TopK output slots per row.</td>
-      <td>Defaults to 16 and must be in [1, 128]. It takes effect only when returnChoice is not 0. TopK requires pool_block_size=128.</td>
+      <td>Defaults to 16 and must be in [1, 128]. It takes effect only when returnChoice is not 0.</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -461,8 +461,8 @@ aclnnStatus aclnnMsaIndexScore(
     - 0 is defaultMask. Pass `attenMaskOptional` as `nullptr`.
     - 3 is rightDownCausal. `attenMaskOptional` is a required placeholder with shape $[2048, 2048]$. Fixed right-down causal rules determine visibility independently of its contents; custom masks are unsupported.
 - `initBlocks` and `localBlocks` must be $\ge 0$ and must not exceed the number of logical blocks (the second dimension of `blockTableOptional` for PageAttention; the aligned last dimension of score for TND). When both are 0, $local\_mask$ is skipped.
-- `q_len` / `kv_len` may be 0. The score of an empty KV request is $-inf$.
-- `returnChoice` defaults to 0 and keeps the score-only behavior. 1 writes `sparseIndicesOptional` and `sparseCountOptional`. 2 also writes `sparseValuesOptional`. `topk` defaults to 16 and must be in [1, 128]. TopK requires `pool_block_size=128`. Ascend 950PR&950DT supports fp16, bf16, fp8 and MXFP4. Atlas A2/A3 supports fp16 and bf16 only, with the score kept in GM workspace.
+- The query length encoded by `actualSeqQlenOptional` and the KV length encoded by `actualSeqKlenOptional` can each be zero for any request. In a prefix sum, equal adjacent entries indicate a zero length for the corresponding request. If the KV length is zero, the operator fills `score` for that request with $-\infty$.
+- `returnChoice` defaults to 0 and keeps the score-only behavior. 1 writes `sparseIndicesOptional` and `sparseCountOptional`. 2 also writes `sparseValuesOptional`. `topk` defaults to 16 and must be in [1, 128]. For TopK output, Ascend 950PR&950DT products support fp16, bf16, fp8 and MXFP4. Atlas A2/A3 products support only fp16 and bf16, with the score kept in GM workspace.
 - Deterministic computation: the same inputs produce the same output.
 
 ## Example
@@ -576,7 +576,7 @@ struct TestCase {
     int fp8Kind = 0;
     // PA key dim0 间隔：1=紧凑；>1 时 storage 为 key|gap|key|...（A2/A3 与 950）。
     int64_t keyDim0Gap = 1;
-    // PA block_table 第二维；0 表示按 kv_len 取 maxBlocks。>256 覆盖 950 C2UB 滑窗 flush。
+    // PA 页表宽度。为 0 时根据 kvLen 计算 maxBlocks。>256 覆盖 950 C2UB 滑窗 flush。
     int64_t tableWidth = 0;
 };
 
