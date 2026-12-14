@@ -163,10 +163,11 @@ bool FiaArch38PromptTiling::CheckArch38UnsupportedFeatures(const FiaArch38Contex
 bool FiaArch38PromptTiling::CheckArch38ShapeConstraints(const FiaArch38ContextParams& contextKeyParams,
                                                         const PFAShapeInfo& queryShapeInfo) const
 {
-    OP_CHECK_IF((queryShapeInfo.b != 1U && queryShapeInfo.b != 9U),
+    constexpr uint64_t MAX_BATCH_SIZE = 740U;
+    OP_CHECK_IF((queryShapeInfo.b < 1U || queryShapeInfo.b > MAX_BATCH_SIZE),
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(contextKeyParams.opName, "query batch",
                                                       std::to_string(queryShapeInfo.b).c_str(),
-                                                      "batch size must be 1 or 9 on this platform"),
+                                                      "batch size must be in [1, 740] on this platform"),
                 return false);
 
     // 矩形 Prefill（Sq != Skv）暂不开放：D=32/D=96 与其他 D 一样要求 Sq == Skv。
