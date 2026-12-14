@@ -57,7 +57,7 @@ def get_graph_info(graph_path_dict_func):
         try:
             file = Path(file_path)
             if not file.exists():
-                logging.warning("%s文件不存在", file_path)
+                logging.warning("file %s does not exist", file_path)
                 continue
 
             # 读取文本（不用json.load，避免JSON结构复杂/嵌套深导致漏匹配）
@@ -68,7 +68,7 @@ def get_graph_info(graph_path_dict_func):
             current_matches = matches
 
         except Exception as e:
-            logging.error("处理文件%s出错: %s", file_path, str(e))
+            logging.error("error processing file %s: %s", file_path, str(e))
             graph_info_func[idx] = current_matches
             continue
 
@@ -89,18 +89,30 @@ def compare_graph_info(graph_info_func):
         for _, card_b in enumerate(card_ids[idx_a + 1 :], start=idx_a + 1):
             list_b = graph_info_func[card_b]
 
-            logging.info("开始对比 卡%s <-> 卡%s 的算子执行顺序、次数", card_a, card_b)
+            logging.info(
+                "Start comparing the operator execution order and counts of card %s <-> card %s",
+                card_a,
+                card_b,
+            )
 
             if list_a == list_b:
                 logging.info(
-                    "卡%s <-> 卡%s完全一致(顺序+内容+次数相同)", card_a, card_b
+                    "card %s <-> card %s are fully identical (same order + content + count)",
+                    card_a,
+                    card_b,
                 )
             elif sorted(list_a) == sorted(list_b):
                 logging.error(
-                    "卡%s <-> 卡%s的算子执行顺序不同,但执行次数相同", card_a, card_b
+                    "card %s <-> card %s have different operator execution orders, but the same execution counts",
+                    card_a,
+                    card_b,
                 )
             else:
-                logging.error("卡%s <-> 卡%s的算子执行次数不同", card_a, card_b)
+                logging.error(
+                    "card %s <-> card %s have different operator execution counts",
+                    card_a,
+                    card_b,
+                )
 
 
 def get_plog_error(log_path_list_func):
@@ -123,7 +135,7 @@ def get_plog_error(log_path_list_func):
             classify_error_lines(lines, result)
 
         except Exception as e:
-            logging.error("读取文件失败 %s,原因：%s", log_path, str(e))
+            logging.error("failed to read file %s, reason: %s", log_path, str(e))
             continue
 
     return result
@@ -172,13 +184,15 @@ def print_error_result(result):
     # error1 处理
     error1_count = len(result.get("error1", []))
     if error1_count > 0:
-        logging.info("检测到总线错误:0x800000错误: %d个", error1_count)
+        logging.info(
+            "bus error detected: 0x800000 error: %d occurrence(s)", error1_count
+        )
 
     # error2 处理
     error2_count = len(result.get("error2", []))
     if error2_count > 0:
         logging.info(
-            "检测到 GE错误:%d个,请前往该网址,搜索GE Errors查询对应报错信息及解决方法: "
+            "GE error detected: %d, please visit the URL below and search for GE Errors to find the error details and solutions: "
             "https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/900beta2/index/index.html",
             error2_count,
         )
@@ -198,7 +212,7 @@ def handle_error3(result, patterns_error3):
 
     if error3_count > 0:
         logging.info(
-            "检测到 Aicore kernel execute failed类报错:%d个,下列为前10条报错的具体信息",
+            "Aicore kernel execute failed errors detected: %d, details of the first 10 errors below",
             error3_count,
         )
 
@@ -209,7 +223,7 @@ def handle_error3(result, patterns_error3):
                 fields[key] = match.group(1) if match else "NA"
 
             logging.error(
-                "device_id=%s,stream_id=%s,report_id=%s,task_id=%s,报错算子:%s",
+                "device_id=%s,stream_id=%s,report_id=%s,task_id=%s,failed kernel:%s",
                 fields.get("device_id", "NA"),
                 fields.get("stream_id", "NA"),
                 fields.get("report_stream_id", "NA"),
@@ -231,7 +245,7 @@ def handle_error4(result, patterns_error4):
 
     if error4_count > 0:
         logging.info(
-            "检测到 Error happened, origin_op_name类报错:%d个,下列为前10条报错的具体信息",
+            "Error happened, origin_op_name errors detected: %d, details of the first 10 errors below",
             error4_count,
         )
 
@@ -242,7 +256,7 @@ def handle_error4(result, patterns_error4):
                 fields[key] = match.group(1) if match else "NA"
 
             logging.error(
-                "stream_id=%s,task_id=%s,报错算子及执行次数:%s",
+                "stream_id=%s,task_id=%s,failed operator and execution count:%s",
                 fields.get("stream_id", "NA"),
                 fields.get("task_id", "NA"),
                 fields.get("origin_op_name", "NA"),
@@ -255,7 +269,7 @@ def handle_ras_code(result):
     total_cnt = len(ras_list)
     if total_cnt > 0:
         logging.info(
-            "检测到 ras_code=0x81b18603 全日志匹配记录:%d个,该类报错通常为UB链路问题,下列为前10条内容",
+            "ras_code=0x81b18603 matches detected across all logs: %d, this type of error usually indicates a UB link problem, the first 10 entries below",
             total_cnt,
         )
         # 控制台仅展示前10条
@@ -266,7 +280,9 @@ def handle_ras_code(result):
 def check_error3_kernel(error3_dict_func):
     # 允许的算子白名单
     allowed_kernels = {"dispatch", "combine"}
-    logging.info("开始检测是否所有卡都在dispatch or combine 算子上执行失败")
+    logging.info(
+        "Start checking whether all cards failed on the dispatch or combine operator"
+    )
     has_error = False
     for device_id, kernel_list in error3_dict_func.items():
         for kernel in kernel_list:
@@ -275,13 +291,13 @@ def check_error3_kernel(error3_dict_func):
             # 只要 kernel 包含 白名单任意一个关键字，就合法
             if not any(key in kernel for key in allowed_kernels):
                 logging.error(
-                    "卡%s没有在 dispatch 或 combine 算子上执行失败，在了%s算子上执行失败",
+                    "card %s did not fail on the dispatch or combine operator, it failed on the %s operator",
                     device_id,
                     kernel,
                 )
                 has_error = True
     if not has_error:
-        logging.info("所有卡均在 dispatch or combine 算子上执行失败")
+        logging.info("all cards failed on the dispatch or combine operator")
 
 
 def dict_to_csv(error_dict_func):
@@ -304,7 +320,7 @@ def dict_to_csv(error_dict_func):
 
     # 全部为空：打印提示
     if not filtered_rows:
-        logging.info("所有错误类型均为空,不写入errors_plog.csv")
+        logging.info("all error types are empty, not writing errors_plog.csv")
         return
 
     # 写入CSV
@@ -312,7 +328,9 @@ def dict_to_csv(error_dict_func):
         writer = csv.writer(f)
         writer.writerow(["错误类型", "错误信息"])
         writer.writerows(filtered_rows)
-    logging.info("所有检测到的plog日志中的错误类型均写入errors_plog.csv")
+    logging.info(
+        "all error types detected in the plog logs have been written to errors_plog.csv"
+    )
 
 
 if __name__ == "__main__":
@@ -323,24 +341,24 @@ if __name__ == "__main__":
     graph_info = {}
     error3_dict = {}
     if log_path != "NA":
-        logging.info("开始进行错误日志分析")
+        logging.info("Start error log analysis")
         log_path_list = get_log_path(log_path)
         if log_path_list != []:
             error_dict = get_plog_error(log_path_list)
             error3_dict = print_error_result(error_dict)
             check_error3_kernel(error3_dict)
             dict_to_csv(error_dict)
-            logging.info("错误日志分析完成")
+            logging.info("error log analysis completed")
         else:
-            logging.warning("未在指定路径下搜索到plog日志")
+            logging.warning("no plog logs found under the specified path")
     if graph_path != "NA":
-        logging.info("开始进行graph图文件分析")
+        logging.info("Start graph file analysis")
         graph_path_dict = get_graph_path(graph_path)
         if graph_path_dict != {}:
             for num, path in graph_path_dict.items():
-                logging.info("卡%s graph文件:%s", num, path)
+                logging.info("card %s graph file: %s", num, path)
             graph_info = get_graph_info(graph_path_dict)
             compare_graph_info(graph_info)
-            logging.info("graph图文件分析完成")
+            logging.info("graph file analysis completed")
         else:
-            logging.warning("未在指定路径下搜索到graph图文件")
+            logging.warning("no graph files found under the specified path")

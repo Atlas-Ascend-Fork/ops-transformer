@@ -102,10 +102,10 @@ def read_region_file(target_path: str, suffix: str, log_filename: bool = False):
         if filename.endswith(suffix):
             file_path = os.path.join(target_path, filename)
             if log_filename:
-                logging.info("读取 %s 文件数据", filename)
+                logging.info("Reading data from file %s", filename)
             with open(file_path, "rb") as f:
                 return np.frombuffer(f.read(), dtype=np.uint8)
-    logging.warning("未找到 %s 文件", suffix)
+    logging.warning("File %s not found", suffix)
     return np.array([], dtype=np.uint8)
 
 
@@ -117,7 +117,7 @@ def parse_metadata(target_path: str):
         metadata_dict[name] = [0, 0]
     raw = read_region_file(target_path, REGION_FILE_SUFFIX["METADATA"])
     if raw.shape[0] < 512:
-        logging.warning("metadata.bin 文件大小不足 512 字节, 无法解析 Metadata")
+        logging.warning("metadata.bin is smaller than 512 bytes, cannot parse Metadata")
         return metadata_dict, False
     metadata_raw = raw[:512].view(np.uint32)
     # 解析 10 个 uint32 字段
@@ -137,11 +137,18 @@ def collect_all_metadata(card_dirs: list):
     all_metadata = {name: [] for name in METADATA_FIELD_NAMES + REGION_NAMES}
     for card_num, card_path in enumerate(card_dirs):
         if not os.path.isdir(card_path):
-            logging.error("卡%d 路径不存在: %s, 跳过该卡", card_num, card_path)
+            logging.error(
+                "Card %d path does not exist: %s, skipping this card",
+                card_num,
+                card_path,
+            )
             continue
         metadata_dict, ok = parse_metadata(card_path)
         if not ok:
-            logging.error("卡%d Metadata 解析失败, 使用默认值填充", card_num)
+            logging.error(
+                "Failed to parse Metadata of card %d, filling with default values",
+                card_num,
+            )
             for name in METADATA_FIELD_NAMES:
                 all_metadata[name].append(0)
             for name in REGION_NAMES:
@@ -154,10 +161,10 @@ def collect_all_metadata(card_dirs: list):
 
 # 打印单卡 Metadata
 def print_card_metadata(card_num: int, card_metadata: dict):
-    logging.info("===== 卡%d Metadata 数据 =====", card_num)
+    logging.info("===== Card %d Metadata =====", card_num)
     for name in METADATA_FIELD_NAMES + REGION_NAMES:
-        logging.info("卡%d %s: %s", card_num, name, card_metadata.get(name))
-    logging.info("===== 卡%d Metadata 打印结束 =====", card_num)
+        logging.info("Card %d %s: %s", card_num, name, card_metadata.get(name))
+    logging.info("===== Card %d Metadata print end =====", card_num)
 
 
 # 从 exception_info 解析后的 input.0.bin 中读取 context 数据
@@ -172,7 +179,7 @@ def get_context(target_path: str):
         if "input.0" in filename and filename.endswith("bin"):
             file_path = os.path.join(target_path, filename)
             context = np.fromfile(file_path, dtype=np.int32)
-            logging.info("===== context 数据 =====")
+            logging.info("===== context data =====")
             logging.info("context dtype: %s, size: %d", context.dtype, context.shape[0])
             raw = context.tobytes()
             # 前 2 个 uint32: epRankId, rankSizePerServer
@@ -183,20 +190,26 @@ def get_context(target_path: str):
             offset = 8
             end = offset + rank_size * 8
             win_addrs = np.frombuffer(raw[offset:end], dtype=np.uint64)
-            logging.info("epHcclBuffer(Win区地址)前%d个: %s", rank_size, win_addrs)
+            logging.info(
+                "epHcclBuffer (Win-region addresses), first %d: %s",
+                rank_size,
+                win_addrs,
+            )
             # hcommHandle: 1024 个 uint64, 打印 rankSize 个 (Handle地址)
             offset = 8 + 1024 * 8
             end = offset + rank_size * 8
             handle_addrs = np.frombuffer(raw[offset:end], dtype=np.uint64)
-            logging.info("hcommHandle(Handle地址)前%d个: %s", rank_size, handle_addrs)
+            logging.info(
+                "hcommHandle (Handle addresses), first %d: %s", rank_size, handle_addrs
+            )
             # channelsPerRank: 前面共 2 + 1024*2*2 = 4098 个 uint32
             chan_offset = (2 + 1024 * 4) * 4
             chan_end = chan_offset + 4
             channels = int.from_bytes(raw[chan_offset:chan_end], "little")
             logging.info("channelsPerRank=%d", channels)
-            logging.info("===== context 打印结束 =====")
+            logging.info("===== context print end =====")
             return context
-    logging.warning("未找到 input.0*bin 文件, 无法获取 context 数据")
+    logging.warning("input.0*bin file not found, cannot get context data")
     return None
 
 
@@ -210,36 +223,39 @@ def get_topk_idx(target_path: str, topk: int, global_expert_num: int):
             bs = topk_idx.shape[0] // topk if topk > 0 else 0
             if topk > 0 and bs * topk != topk_idx.shape[0]:
                 logging.warning(
-                    "topk_idx 数据大小 %d 不能被 topK %d 整除, 截断为 %d",
+                    "topk_idx size %d is not divisible by topK %d, truncating to %d",
                     topk_idx.shape[0],
                     topk,
                     bs,
                 )
                 topk_idx = topk_idx[: bs * topk]
             return topk_idx.reshape(bs, topk), bs
-    logging.warning("未找到 input.2*bin 文件, 无法获取 topk_idx 数据")
+    logging.warning("input.2*bin file not found, cannot get topk_idx data")
     return None, 0
 
 
 # 校验 topk_idx 值范围: 每个值应 >= 0 且 < global_expert_num, 异常项逐个打印
 def check_topk_idx(topk_idx_reshape, global_expert_num: int):
-    logging.info("===== topk_idx 数据 =====")
-    logging.info("topk_idx 全部数据(bs, k):\n%s", topk_idx_reshape)
+    logging.info("===== topk_idx data =====")
+    logging.info("topk_idx full data (bs, k):\n%s", topk_idx_reshape)
     mask = (topk_idx_reshape < 0) | (topk_idx_reshape >= global_expert_num)
     if np.any(mask):
         row_func, col_func = np.where(mask)
         logging.error(
-            "检测到topk_idx中有%d个异常输入, 值应 >= 0 且 < 全局专家数%d",
+            "Detected %d out-of-range entries in topk_idx, values must be >= 0 and < global expert num %d",
             len(row_func),
             global_expert_num,
         )
         for r, c in zip(row_func, col_func):
             logging.error(
-                "topk_idx下标[%d,%d]的值:%d超范围", r, c, topk_idx_reshape[r][c]
+                "topk_idx value at index [%d,%d] is out of range: %d",
+                r,
+                c,
+                topk_idx_reshape[r][c],
             )
     else:
-        logging.info("未检测到topk_idx中有超范围的异常输入")
-    logging.info("===== topk_idx 打印结束 =====")
+        logging.info("No out-of-range entries detected in topk_idx")
+    logging.info("===== topk_idx print end =====")
 
 
 # 分析 Per-core 诊断区: 从 .per_core_diag.bin 读取
@@ -249,7 +265,7 @@ def check_topk_idx(topk_idx_reshape, global_expert_num: int):
 def analyze_per_core(target_path: str):
     raw_data = read_region_file(target_path, REGION_FILE_SUFFIX["PER_CORE_DIAG"])
     if raw_data.shape[0] == 0:
-        logging.warning("Per-core 诊断区大小为0")
+        logging.warning("Per-core diagnostic region size is 0")
         return 0, []
     max_cores = raw_data.shape[0] // PER_CORE_SLOT_SIZE
     per_core_data = []
@@ -280,7 +296,7 @@ def analyze_per_core(target_path: str):
 
 # 打印 Per-core 分析结果: 按 op 分组, 每个 op 输出各核的 op_count/run_pos/epRankId/aivId 数组
 def print_per_core(core_count: int, per_core_data: list):
-    logging.info("使用核数: %d", core_count)
+    logging.info("Cores in use: %d", core_count)
     for op_idx in range(PER_CORE_RECORDS_PER_SLOT):
         op_counts = [per_core_data[i][op_idx][0] for i in range(core_count)]
         run_poses = [per_core_data[i][op_idx][1] for i in range(core_count)]
@@ -301,13 +317,15 @@ def analyze_count_notify(target_path: str, ep_world_size: int):
         target_path, REGION_FILE_SUFFIX["COUNT_NOTIFY"], log_filename=True
     )
     if raw_data.shape[0] == 0:
-        logging.warning("Count Notify 区大小为0")
+        logging.warning("Count Notify region size is 0")
         return []
     counts = []
     for i in range(ep_world_size):
         if (i + 1) * 512 > raw_data.shape[0]:
             logging.warning(
-                "Count Notify 数据不足 %d 个 512B 块, 实际只有 %d 块", ep_world_size, i
+                "Count Notify data has fewer than %d 512B blocks, only %d blocks available",
+                ep_world_size,
+                i,
             )
             break
         start = i * 512
@@ -315,7 +333,7 @@ def analyze_count_notify(target_path: str, ep_world_size: int):
         block = raw_data[start:end].view(np.uint32)
         counts.append(int(block[0]))
     logging.info(
-        "数据(epWorldSize=%d, 每 rank 一个 512B 块, 取第一个 uint32): %s",
+        "Data (epWorldSize=%d, one 512B block per rank, take the first uint32): %s",
         ep_world_size,
         counts,
     )
@@ -329,13 +347,15 @@ def analyze_expert_count(target_path: str, ep_world_size: int, local_expert_num:
         target_path, REGION_FILE_SUFFIX["EXPERT_COUNT"], log_filename=True
     )
     if raw_data.shape[0] == 0:
-        logging.warning("Expert Count 区大小为0")
+        logging.warning("Expert Count region size is 0")
         return []
     expert_counts = []
     for i in range(ep_world_size):
         if (i + 1) * 512 > raw_data.shape[0]:
             logging.warning(
-                "Expert Count 数据不足 %d 个 512B 块, 实际只有 %d 块", ep_world_size, i
+                "Expert Count data has fewer than %d 512B blocks, only %d blocks available",
+                ep_world_size,
+                i,
             )
             break
         start = i * 512
@@ -344,7 +364,7 @@ def analyze_expert_count(target_path: str, ep_world_size: int, local_expert_num:
         per_rank = [int(block[j]) for j in range(min(local_expert_num, 128))]
         expert_counts.append(per_rank)
     logging.info(
-        "数据(epWorldSize=%d, 每 rank 一个 512B 块, 每 block 取 localExpertNum=%d 个 uint32): %s",
+        "Data (epWorldSize=%d, one 512B block per rank, localExpertNum=%d uint32 per block): %s",
         ep_world_size,
         local_expert_num,
         expert_counts,
@@ -359,14 +379,16 @@ def analyze_combine_token_state(target_path: str, nmt: int, topk: int):
         target_path, REGION_FILE_SUFFIX["COMBINE_TOKEN_STATE"], log_filename=True
     )
     if raw_data.shape[0] == 0:
-        logging.warning("Combine Token State 区大小为0")
+        logging.warning("Combine Token State region size is 0")
         return []
     total = nmt * topk
     states = []
     for i in range(total):
         if (i + 1) * 512 > raw_data.shape[0]:
             logging.warning(
-                "Combine Token State 数据不足 %d 个 512B 块, 实际只有 %d 块", total, i
+                "Combine Token State data has fewer than %d 512B blocks, only %d blocks available",
+                total,
+                i,
             )
             break
         start = i * 512
@@ -374,7 +396,7 @@ def analyze_combine_token_state(target_path: str, nmt: int, topk: int):
         block = raw_data[start:end].view(np.uint32)
         states.append(int(block[0]))
     logging.info(
-        "数据(nmt=%d * topK=%d = %d 个 512B 块, 取每块第一个 uint32): %s",
+        "Data (nmt=%d * topK=%d = %d 512B blocks, take the first uint32 of each block): %s",
         nmt,
         topk,
         total,
@@ -388,9 +410,11 @@ def analyze_combine_token_state(target_path: str, nmt: int, topk: int):
 def analyze_single_card(
     card_path: str, card_num: int, card_metadata: dict, global_expert_num: int
 ):
-    logging.info("开始分析卡%d数据, dump数据路径: %s", card_num, card_path)
+    logging.info(
+        "Start analyzing data of card %d, dump data path: %s", card_num, card_path
+    )
     print_card_metadata(card_num, card_metadata)
-    logging.info("全局专家数: %d", global_expert_num)
+    logging.info("Global expert num: %d", global_expert_num)
 
     context = get_context(card_path)
     context_data = context.tolist() if context is not None else []
@@ -606,7 +630,9 @@ def save_to_excel(result: AllAnalysisResult):
     write_expert_count_sheet(wb, result.all_expert_count, result.all_metadata)
     write_combine_token_state_sheet(wb, result.all_combine_token_state)
     wb.save("moe_ep_dump_analysis_result.xlsx")
-    logging.info("全卡分析结果已归档至 moe_ep_dump_analysis_result.xlsx")
+    logging.info(
+        "All-card analysis results have been archived to moe_ep_dump_analysis_result.xlsx"
+    )
 
 
 # ===== 主流程 =====
@@ -614,7 +640,7 @@ if __name__ == "__main__":
     # 1. 解析参数, 构建 card_dirs 列表
     if len(sys.argv) < 4:
         logging.error(
-            "用法: python %s <dump_data_path> <file_num> <is_multi> [card_names]",
+            "Usage: python %s <dump_data_path> <file_num> <is_multi> [card_names]",
             sys.argv[0],
         )
         sys.exit(1)
@@ -628,11 +654,11 @@ if __name__ == "__main__":
         else []
     )
     if not os.path.isdir(target_dir):
-        logging.error("路径不存在: %s", target_dir)
+        logging.error("Path does not exist: %s", target_dir)
         sys.exit(1)
 
     logging.info(
-        "开始解析 dump 数据, 总卡数:%d, is_multi:%d, dump数据路径: %s",
+        "Start parsing dump data, total cards: %d, is_multi: %d, dump data path: %s",
         file_num,
         is_multi,
         target_dir,
@@ -648,10 +674,10 @@ if __name__ == "__main__":
 
     # 2. 收集所有卡 Metadata, 计算全局专家数
     all_metadata = collect_all_metadata(card_dirs)
-    logging.info("所有卡 Metadata 收集完成")
+    logging.info("Metadata of all cards collected")
 
     global_expert_num = sum(all_metadata["localExpertNum"])
-    logging.info("全局专家数: %d", global_expert_num)
+    logging.info("Global expert num: %d", global_expert_num)
 
     # 3. 逐卡执行单卡分析, 收集结果
     all_bs = []
@@ -666,7 +692,11 @@ if __name__ == "__main__":
     for card_num, card_path in enumerate(card_dirs):
         logging.info("--------------------------------------------")
         if not os.path.isdir(card_path):
-            logging.error("卡%d 路径不存在: %s, 跳过该卡", card_num, card_path)
+            logging.error(
+                "Card %d path does not exist: %s, skipping this card",
+                card_num,
+                card_path,
+            )
             all_bs.append(0)
             all_core_count.append(0)
             all_context.append([])
@@ -711,4 +741,4 @@ if __name__ == "__main__":
     save_to_excel(all_result)
 
     logging.info("--------------------------------------------")
-    logging.info("所有卡数据解析完成, 多卡分析待实现")
+    logging.info("Data of all cards parsed, multi-card analysis not yet implemented")

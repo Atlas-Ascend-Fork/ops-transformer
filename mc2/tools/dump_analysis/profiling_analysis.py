@@ -39,9 +39,16 @@ def find_device_and_csv_by_num(profiling_path_func, card_num_func):
             if os.path.isdir(dir_full_path) and "ascend_pt" in entry:
                 ascend_pt_dirs.append(dir_full_path)
     except PermissionError:
-        logging.error("访问路径{%s}权限不足，无法读取目录", profiling_path_func)
+        logging.error(
+            "insufficient permission to access path {%s}, cannot read the directory",
+            profiling_path_func,
+        )
     except Exception as e:
-        logging.error("读取目录 {%s} 失败，异常信息:{%s}", profiling_path_func, str(e))
+        logging.error(
+            "failed to read directory {%s}, exception info: {%s}",
+            profiling_path_func,
+            str(e),
+        )
 
     # 2. 按卡数量取前 N 个
     target_dirs = ascend_pt_dirs[:card_num_func]
@@ -56,7 +63,7 @@ def find_device_and_csv_by_num(profiling_path_func, card_num_func):
                 break  # 找到第一个就停止
 
         csv_path_list_func[idx] = csv_path
-        logging.info("%s卡 profiling数据:%s", idx, csv_path)
+        logging.info("card %s profiling data: %s", idx, csv_path)
 
     return csv_path_list_func
 
@@ -76,15 +83,15 @@ def is_numeric(value_func):
 def get_card_data_by_cprofiling(csv_path_list_func):
     card_num_func = len(csv_path_list_func)
     if csv_path_list_func[0] is None or not os.path.exists(csv_path_list_func[0]):
-        logging.error("0 卡文件不存在，无法建立基准")
+        logging.error("card 0 file does not exist, cannot establish the baseline")
         return {}
     try:
         df_0 = pd.read_csv(csv_path_list_func[0])
         for col in ["Type", "Duration(us)"]:
             if col not in df_0.columns:
-                logging.error("0卡文件缺少列%s", col)
+                logging.error("card 0 file is missing column %s", col)
     except Exception as e:
-        logging.error("读取0 卡文件失败:%s", e)
+        logging.error("failed to read the card 0 file: %s", e)
         return {}
     base_mapping = {}  # 核心基准 {(type, 次数)：0卡duration}
     type_count = {}  # 统计每个type的出现次数
@@ -101,7 +108,7 @@ def get_card_data_by_cprofiling(csv_path_list_func):
         card_path = csv_path_list_func[card_num]
         if card_path is None or not os.path.exists(card_path):
             logging.error(
-                "%d卡的profiling数据文件不存在,对应数据用NA替代,跳过该卡的分析",
+                "profiling data file of card %d does not exist, corresponding data replaced with NA, skipping analysis of this card",
                 card_num,
             )
             continue
@@ -109,14 +116,14 @@ def get_card_data_by_cprofiling(csv_path_list_func):
             df_card = pd.read_csv(card_path)
         except Exception:
             logging.error(
-                "%d卡的profiling数据文件读取失败,对应数据用NA替代,跳过该卡的分析",
+                "failed to read the profiling data file of card %d, corresponding data replaced with NA, skipping analysis of this card",
                 card_num,
             )
             continue
         for col in ["Type", "Duration(us)"]:
             if col not in df_card.columns:
                 logging.error(
-                    "%d卡的profiling数据文件缺少列%s,对应数据用NA替代,跳过该卡的分析",
+                    "profiling data file of card %d is missing column %s, corresponding data replaced with NA, skipping analysis of this card",
                     card_num,
                     col,
                 )
@@ -142,7 +149,7 @@ def get_all_data(result_dict):
     csv_abs_path = os.path.dirname(os.path.join(script_path, csv_filename))
     rows_func = []
     if not result_dict:
-        logging.warning("无数据可导出")
+        logging.warning("no data to export")
         return
     max_card_num = len(next(iter(result_dict.values())))
     for (type_name, count), dur_list in result_dict.items():
@@ -165,7 +172,7 @@ def get_all_data(result_dict):
         rows_func.append(row)
     df_all_data = pd.DataFrame(rows_func)
     df_all_data.to_csv("profiling_all_data.csv", index=False, encoding="gbk")
-    logging.info("profiling详细数据已存储至%s", csv_abs_path)
+    logging.info("detailed profiling data has been saved to %s", csv_abs_path)
 
 
 # 计算每种type算子的平均抖动
@@ -173,9 +180,11 @@ def calculate_avg(result_dict):
     script_path = os.path.abspath(__file__)
     csv_filename = "profiling_avg_data.csv"
     csv_abs_path = os.path.dirname(os.path.join(script_path, csv_filename))
-    logging.info("开始计算所有算子的平均抖动")
+    logging.info("Start computing the average jitter of all operators")
     type_total_count = {}
-    logging.info("计算算子平均抖动时, 不计算算子第0次调用时的抖动值")
+    logging.info(
+        "when computing the average operator jitter, the jitter of the 0th invocation of each operator is excluded"
+    )
     for type_name, _ in result_dict.keys():
         if type_name not in type_total_count:
             type_total_count[type_name] = 0
@@ -211,7 +220,9 @@ def calculate_avg(result_dict):
     df_avg = df_avg.sort_values(by="排序", ascending=False, na_position="last")
     df_avg = df_avg.drop(columns="排序")
     df_avg.to_csv("profiling_avg_data.csv", index=False, encoding="gbk")
-    logging.info("所有算子的平均抖动已存储至%s", csv_abs_path)
+    logging.info(
+        "the average jitter of all operators has been saved to %s", csv_abs_path
+    )
 
 
 # 检测指定算子的四项数据
@@ -223,22 +234,33 @@ def check_aiv_num(csv_path_list_func):
         "aiv_mte3_time(us)",
     ]
     target_types = ["MoeDistributeDispatch", "MoeDistributeCombine"]
-    logging.info("默认对 %s 算子进行上述四项数据分析", target_types)
-    logging.info("跳过第0层进行检测")
+    logging.info(
+        "performing the above four-item data analysis on the %s operators by default",
+        target_types,
+    )
+    logging.info("skipping occurrence 0 during the check")
     for card_id, csv_path in enumerate(csv_path_list_func):
         if csv_path_list_func[card_id] is None or not os.path.exists(
             csv_path_list_func[card_id]
         ):
-            logging.error("%d 卡profiling数据不存在,跳过分析该卡数据", card_id)
+            logging.error(
+                "profiling data of card %d does not exist, skipping analysis of this card",
+                card_id,
+            )
             continue
         df = pd.read_csv(csv_path)
         if "Type" not in df.columns:
-            logging.error("%d 卡profiling数据没有Type列,跳过该卡数据", card_id)
+            logging.error(
+                "profiling data of card %d has no Type column, skipping this card",
+                card_id,
+            )
             continue
         df = df[df["Type"].isin(target_types)].copy()
         if df.empty:
             logging.error(
-                "%d 卡profiling数据中没有%s类型,跳过该卡数据", card_id, target_types
+                "profiling data of card %d contains no %s types, skipping this card",
+                card_id,
+                target_types,
             )
             continue
         df["第几次出现"] = df.groupby("Type").cumcount()
@@ -260,7 +282,7 @@ def calc_type_avg(df, aiv_cols, card_id, type_avg):
             )
             if valid_vals.empty:
                 logging.error(
-                    "%d 卡| Type=%s| 列名=%s| 无有效数据,平均值计算得到为NA",
+                    "card %d | Type=%s| column=%s| no valid data, average computed as NA",
                     card_id,
                     typ,
                     col,
@@ -278,12 +300,16 @@ def check_data_range(df, aiv_cols, card_id, type_avg):
             continue
         for col in aiv_cols:
             if col not in df.columns:
-                logging.error("%d 卡数据中未找到%s列,跳过该列分析", card_id, col)
+                logging.error(
+                    "card %d data: column %s not found, skipping analysis of this column",
+                    card_id,
+                    col,
+                )
                 continue
             value = row[col]
             if pd.isna(value):
                 logging.error(
-                    "%d 卡| Type=%s| 第%d次出现| 列名=%s| 值=NA",
+                    "card %d | Type=%s| occurrence %d| column=%s| value=NA",
                     card_id,
                     current_type,
                     seq_num,
@@ -292,7 +318,7 @@ def check_data_range(df, aiv_cols, card_id, type_avg):
                 continue
             if not isinstance(value, (int, float)) or value <= 0:
                 logging.error(
-                    "%d 卡| Type=%s| 第%d次出现| 列名=%s| 值=%s | 非正数",
+                    "card %d | Type=%s| occurrence %d| column=%s| value=%s | not a positive number",
                     card_id,
                     current_type,
                     seq_num,
@@ -308,8 +334,8 @@ def check_data_range(df, aiv_cols, card_id, type_avg):
             lower, upper = avg_val * 0.5, avg_val * 1.5
             if not (lower <= value <= upper):
                 logging.error(
-                    "%d 卡| Type=%s| 第%d次出现| 列名=%s| 值=%.2f| "
-                    "平均值=%.2f| 超出范围 %.2f - %.2f(平均值的±50%%)",
+                    "card %d | Type=%s| occurrence %d| column=%s| value=%.2f| "
+                    "average=%.2f| out of range %.2f - %.2f(±50%% of the average)",
                     card_id,
                     current_type,
                     seq_num,
@@ -324,13 +350,15 @@ def check_data_range(df, aiv_cols, card_id, type_avg):
 if __name__ == "__main__":
     profiling_path = sys.argv[1]
     card_num = int(sys.argv[2])
-    logging.info("开始进行profiling数据分析,指定profiling数据路径%s", profiling_path)
+    logging.info(
+        "Start profiling data analysis, profiling data path: %s", profiling_path
+    )
     csv_path_list = find_device_and_csv_by_num(profiling_path, card_num)
     result_profiling = get_card_data_by_cprofiling(csv_path_list)
     get_all_data(result_profiling)
     calculate_avg(result_profiling)
     logging.info(
-        "开始对每张卡的profiling数据进行aiv_vec_time, aiv_scalar_time, aiv_mte2_time, aiv_mte3_time数据分析"
+        "Start analyzing aiv_vec_time, aiv_scalar_time, aiv_mte2_time and aiv_mte3_time of the profiling data of each card"
     )
     check_aiv_num(csv_path_list)
-    logging.info("profiling数据分析完成")
+    logging.info("profiling data analysis completed")
