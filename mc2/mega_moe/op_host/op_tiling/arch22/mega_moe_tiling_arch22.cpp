@@ -174,27 +174,6 @@ static bool CanUseBatchedDispatch(const gert::TilingContext* context, const Mega
         yDesc != nullptr && yDesc->GetDataType() == ge::DT_BF16);
 }
 
-// Sender-side permute chunk in tokens. Only the Atlas A2 W4A8 batched path takes a host-selected
-// chunk (1024 / 4096 / 8192, see MegaMoeConfig::ResolveA2W4A8PermuteChunk: the smallest chunk that
-// covers the batch, or MEGA_MOE_PERMUTE_CHUNK); every other platform or quant path keeps the
-// compile-time default of GetPermuteChunk().
-static int64_t SelectPermuteChunkTokens(bool useBatchedDispatch, bool isA3, bool isW4A8, int64_t tokensPerRank)
-{
-    if (!isA3 && isW4A8 && useBatchedDispatch) {
-        return MegaMoeConfig::ResolveA2W4A8PermuteChunk(tokensPerRank);
-    }
-    return MegaMoeConfig::GetPermuteChunk(useBatchedDispatch);
-}
-
-// Fallback for callers that build the workspace before the buffer check has stored the chunk.
-static int64_t GetStoredPermuteChunk(const MegaMoeA2A3TilingData& info)
-{
-    if (info.permuteChunkTokens > 0U) {
-        return static_cast<int64_t>(info.permuteChunkTokens);
-    }
-    return MegaMoeConfig::GetPermuteChunk(info.useBatchedDispatch != 0U);
-}
-
 // prologue 每核计数区的核数上限（与 kernel 侧 const_args.hpp PERMUTE_MAX_CORES=128 一致）
 constexpr int64_t PERMUTE_MAX_CORES = 128;
 
@@ -1865,14 +1844,13 @@ static ge::graphStatus MegaMoeA2A3CheckHcclBuffSize(const gert::TilingContext* c
         useBatchedDispatch = false;
     }
     info.useBatchedDispatch = useBatchedDispatch ? 1U : 0U;
-    info.permuteChunkTokens =
-        static_cast<uint32_t>(SelectPermuteChunkTokens(useBatchedDispatch, isA3, isW4A8, static_cast<int64_t>(info.M)));
-    OP_LOGD(nodeName, "useBatchedDispatch=%u permuteChunkTokens=%u", info.useBatchedDispatch, info.permuteChunkTokens);
-
     const bool useA3SplitWindows = isA3 && info.useBatchedDispatch;
     // A2 按内核的发送批长校验，A3 双窗口按独立的 2K 通信批长校验。
-    const int64_t permuteChunk =
-        isA3 ? (useA3SplitWindows ? MegaMoeConfig::A3_COMM_CHUNK : MOE_PERMUTE_CHUNK) : GetStoredPermuteChunk(info);
+    const int64_t permuteChunk = isA3 ? (useA3SplitWindows ? MegaMoeConfig::A3_COMM_CHUNK : MOE_PERMUTE_CHUNK) :
+                                        MegaMoeConfig::GetPermuteChunk(info.useBatchedDispatch != 0U);
+    // The dispatch policy is selected per call (MEGA_MOE_DISABLE_BATCHED_DISPATCH is read every time),
+    // so log it with the chunk it implies; the workspace and the window check below both follow them.
+    OP_LOGD(nodeName, "useBatchedDispatch=%u permuteChunk=%ld", info.useBatchedDispatch, permuteChunk);
     if (useA3SplitWindows) {
         SetA3SplitWindowRecvBudget(info, socVersion, permuteChunk);
     }
@@ -2178,7 +2156,7 @@ static void SetA2WorkspaceSize(const MegaMoeA2A3TilingData& info, uint32_t n2, u
 static void SetA2BatchedWorkspaceSize(const MegaMoeA2A3TilingData& info, uint32_t n2, uint32_t k2,
                                       uint64_t& megeMoeWorkspace)
 {
-    SetA2WorkspaceSize(info, n2, k2, megeMoeWorkspace, GetStoredPermuteChunk(info));
+    SetA2WorkspaceSize(info, n2, k2, megeMoeWorkspace, MegaMoeConfig::BATCHED_PERMUTE_CHUNK_TOKENS);
     // GMM1 可从通信窗口读入，复用缓冲只需覆盖 GMM2 的 I 列输入；若 H <= I，原缓冲已按 I 列预留。
     const uint64_t elementBytes = info.isQuantRouting ? 1UL : 2UL;
     megeMoeWorkspace -= info.recvRoundBudget * (std::max(info.K, k2) - k2) * elementBytes;
@@ -2389,7 +2367,7 @@ static RoutedWorkspaceResult CalcRoutedWorkspace(const MegaMoeA2A3TilingData& in
         if (info.useBatchedDispatch) {
             SetA2BatchedWorkspaceSize(info, n2, k2, megeMoeWorkspace);
         } else {
-            SetA2WorkspaceSize(info, n2, k2, megeMoeWorkspace, GetStoredPermuteChunk(info));
+            SetA2WorkspaceSize(info, n2, k2, megeMoeWorkspace, MOE_PERMUTE_CHUNK);
         }
     }
 
@@ -2489,9 +2467,6 @@ static ge::graphStatus MegaMoeA2A3TilingFuncImpl(gert::TilingContext* context)
     if (info.useBatchedDispatch) {
         auto standardDispatchInfo = info;
         standardDispatchInfo.useBatchedDispatch = 0;
-        if (archCode == SOC_ASCEND910B) {
-            standardDispatchInfo.permuteChunkTokens = MOE_PERMUTE_CHUNK;
-        }
         standardDispatchInfo.compactIndexLayout = {};
         if (archCode == SOC_ASCEND910_93) {
             SetRecvRoundBudget(standardDispatchInfo, "Ascend910_93", MOE_PERMUTE_CHUNK);

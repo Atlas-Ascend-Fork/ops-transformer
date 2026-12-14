@@ -88,9 +88,6 @@ public:
     struct Params {
         uint32_t dispatchExpertBatch{DISPATCH_EXPERT_BATCH};
         bool decodeFastPath{false};
-        // Sender-side permute chunk in tokens for the batched path (host selected: 1024 / 4096 / 8192).
-        // 0 keeps the compile-time default, see PermuteChunk().
-        uint32_t permuteChunkTokens{0};
         // Data members
         GemmCoord problemShape;
         __gm__ ElementABefore* ptrA;
@@ -209,18 +206,8 @@ public:
     };
 
     // Batched dispatch preserves the arithmetic and row layout for each weight dtype.
-    // Chunk size: the batched path takes the host-selected sender-side chunk (1024 / 4096 / 8192,
-    // MegaMoeConfig::ResolveA2W4A8PermuteChunk). The batched prologue in RunChunkPrologue is
-    // instantiated with an 8192-token capacity, which covers every selectable chunk. Anything else
-    // (legacy dispatch, or 0 = not supplied) keeps the compile-time default.
     CATLASS_DEVICE static int64_t PermuteChunk(Params const& params)
     {
-        if constexpr (BatchedDispatch) {
-            if (params.permuteChunkTokens > 0 &&
-                params.permuteChunkTokens <= static_cast<uint32_t>(MegaMoeConfig::BATCHED_PERMUTE_CHUNK_TOKENS)) {
-                return static_cast<int64_t>(params.permuteChunkTokens);
-            }
-        }
         return MegaMoeConfig::GetPermuteChunk(BatchedDispatch);
     }
     CATLASS_DEVICE static uint32_t RoutingPadding(Params const& params)
@@ -389,8 +376,10 @@ private:
     {
         if (BatchedDispatch && hiddenSize == kBatchHiddenSize && routingPadding_ == BYTE_PER_BLK &&
             aStride >= static_cast<uint32_t>(hiddenSize) && aStride % BYTE_PER_BLK == 0) {
+            // Same UB budget as CopyTokensWithinServer: the UB below the route-table cache.
             Detail::FetchAndPreprocessInt8ToInt4BatchedShared<ArchTag>(resource, gmA1I4_I8, gmOffsetA, dstScale, src,
-                                                                       rows, hiddenSize, aStride, routingPadding_);
+                                                                       rows, hiddenSize, aStride, routingPadding_,
+                                                                       routeCacheUbOffset_);
             return;
         }
         Detail::FetchAndPreprocessInt8ToInt4Shared<ArchTag>(resource, gmA1I4_I8, gmOffsetA, dstScale, src, rows,

@@ -8,6 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <iostream>
 #include <map>
@@ -1361,7 +1363,7 @@ TEST_F(MegaMoeArch22TilingTest, BatchedDispatch4096IsA3Only)
 }
 
 // DeepSeek-V4.1-Flash W4A8 on Atlas A2: hidden 5120, gate/up 2 * 2304 = 4608, 384 experts, topK 6, EP8.
-TEST_F(MegaMoeArch22TilingTest, A2W4A8LargeHiddenBatchedDispatchChunk)
+TEST_F(MegaMoeArch22TilingTest, A2W4A8LargeHiddenBatchedDispatch)
 {
     using MegaMoeConfig::Platform;
     EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 5120, 4608, 384, 6, 8, true));
@@ -1371,75 +1373,110 @@ TEST_F(MegaMoeArch22TilingTest, A2W4A8LargeHiddenBatchedDispatchChunk)
     EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 5120, 4608, 384, 6, 4, true));
     EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 4608, 384, 6, 8, true));
 
-    const std::vector<float> params{std::numeric_limits<float>::max()};
-    ScopedEnv clearPin("MEGA_MOE_PERMUTE_CHUNK", "0");
     ScopedEnv clearSwitch("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "0");
-    // The sender-side chunk is the smallest of 1024 / 4096 / 8192 that covers the batch in one chunk.
-    const std::vector<std::pair<int64_t, uint32_t>> cases{{512, 1024},  {1024, 1024}, {1025, 4096},
-                                                          {2048, 4096}, {4096, 4096}, {8192, 8192}};
-    for (const auto& item : cases) {
-        SCOPED_TRACE(testing::Message() << "tokens=" << item.first);
-        TilingInfo info;
-        ASSERT_TRUE(ExecuteW4A8Tiling(info, "Ascend910B", 5120, 2304, 48, 8, 6, "swiglu", params, 0, item.first));
-        ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
-        const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
-        EXPECT_TRUE(data->useBatchedDispatch);
-        EXPECT_EQ(data->permuteChunkTokens, item.second);
-        ASSERT_EQ(info.workspaceSizes.size(), 1U);
-        EXPECT_GT(info.workspaceSizes[0], 0U);
-    }
-}
-
-TEST_F(MegaMoeArch22TilingTest, A2W4A8PermuteChunkSwitches)
-{
-    using namespace MegaMoeConfig;
-    ScopedEnv clearPin("MEGA_MOE_PERMUTE_CHUNK", "0");
-    ScopedEnv clearSwitch("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "0");
-    EXPECT_EQ(ResolveA2W4A8PermuteChunk(1), DEFAULT_PERMUTE_CHUNK_TOKENS);
-    EXPECT_EQ(ResolveA2W4A8PermuteChunk(1025), MID_PERMUTE_CHUNK_TOKENS);
-    EXPECT_EQ(ResolveA2W4A8PermuteChunk(8193), BATCHED_PERMUTE_CHUNK_TOKENS);
-    EXPECT_FALSE(BatchedDispatchDisabledByEnv());
-
     const std::vector<float> params{std::numeric_limits<float>::max()};
-    {
-        // A pinned chunk replaces the automatic choice, even when it is larger than the batch.
-        ScopedEnv pin("MEGA_MOE_PERMUTE_CHUNK", "8192");
-        TilingInfo info;
-        ASSERT_TRUE(ExecuteW4A8Tiling(info, "Ascend910B", 5120, 2304, 48, 8, 6, "swiglu", params, 0, 1024));
-        ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
-        const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
-        EXPECT_TRUE(data->useBatchedDispatch);
-        EXPECT_EQ(data->permuteChunkTokens, 8192U);
-    }
-    {
-        // A value outside 1024 / 4096 / 8192 is ignored.
-        ScopedEnv pin("MEGA_MOE_PERMUTE_CHUNK", "2048");
-        EXPECT_EQ(ResolveA2W4A8PermuteChunk(2048), MID_PERMUTE_CHUNK_TOKENS);
-    }
-    {
-        // The rollback switch keeps the legacy dispatch with its compile-time 1024-token chunk.
-        ScopedEnv disable("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "1");
-        TilingInfo info;
-        ASSERT_TRUE(ExecuteW4A8Tiling(info, "Ascend910B", 5120, 2304, 48, 8, 6, "swiglu", params, 0, 8192));
-        ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
-        const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
-        EXPECT_FALSE(data->useBatchedDispatch);
-        EXPECT_EQ(data->permuteChunkTokens, static_cast<uint32_t>(DEFAULT_PERMUTE_CHUNK_TOKENS));
-    }
-}
-
-TEST_F(MegaMoeArch22TilingTest, PermuteChunkTokensIgnoresSwitchesOutsideA2W4A8)
-{
-    const std::vector<float> params{std::numeric_limits<float>::max()};
-    ScopedEnv pin("MEGA_MOE_PERMUTE_CHUNK", "1024");
-    ScopedEnv disable("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "1");
-    // The batched path of A3 keeps its compile-time 8192-token chunk and is not rolled back.
     TilingInfo info;
-    ASSERT_TRUE(ExecuteW4A8Tiling(info, "Ascend910_93", 2048, 512, 128, 2, 8, "swiglu", params));
+    ASSERT_TRUE(ExecuteW4A8Tiling(info, "Ascend910B", 5120, 2304, 48, 8, 6, "swiglu", params));
     ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
     const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
     EXPECT_TRUE(data->useBatchedDispatch);
-    EXPECT_EQ(data->permuteChunkTokens, static_cast<uint32_t>(MegaMoeConfig::BATCHED_PERMUTE_CHUNK_TOKENS));
+    ASSERT_EQ(info.workspaceSizes.size(), 1U);
+    EXPECT_GT(info.workspaceSizes[0], 0U);
+
+    // The batched layout is sized for chunks of BATCHED_PERMUTE_CHUNK_TOKENS (8192): 8192 tokens are one
+    // chunk and 8193 are two, so the two token counts below make the tiling check the batched layout on
+    // both sides of that chunk boundary. The expected values are the workspace sizes the tiling reports
+    // for this shape at these two token counts.
+    struct WorkspaceAtTokens {
+        int64_t tokens;
+        uint64_t workspaceBytes;
+    };
+    constexpr WorkspaceAtTokens kExpected[]{{8192, 10086609408ULL}, {8193, 10087854976ULL}};
+    for (const auto& expected : kExpected) {
+        SCOPED_TRACE(expected.tokens);
+        TilingInfo batchedInfo;
+        ASSERT_TRUE(
+            ExecuteW4A8Tiling(batchedInfo, "Ascend910B", 5120, 2304, 48, 8, 6, "swiglu", params, 0, expected.tokens));
+        ASSERT_EQ(batchedInfo.workspaceSizes.size(), 1U);
+        EXPECT_EQ(batchedInfo.workspaceSizes[0], expected.workspaceBytes);
+
+        // With the rollback switch the same shape takes the standard dispatch. With the batched dispatch
+        // on, the host also sizes the workspace for the standard dispatch and reports that size; the
+        // batched layout has to fit into it, otherwise the tiling fails. The reported workspace is
+        // therefore the same with and without the switch.
+        ScopedEnv on("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "1");
+        TilingInfo legacyInfo;
+        ASSERT_TRUE(
+            ExecuteW4A8Tiling(legacyInfo, "Ascend910B", 5120, 2304, 48, 8, 6, "swiglu", params, 0, expected.tokens));
+        ASSERT_EQ(legacyInfo.workspaceSizes.size(), 1U);
+        EXPECT_EQ(legacyInfo.workspaceSizes[0], batchedInfo.workspaceSizes[0]);
+    }
+}
+
+// A MoE shape in the terms used by the tiling: hidden size, gate/up output width per expert divided by two,
+// experts per rank, EP world size and topK.
+struct Shape {
+    int64_t hidden;
+    int64_t intermediate;
+    uint32_t expertsPerRank;
+    int64_t ep;
+    int64_t topK;
+};
+
+// One batch row of the sender-MSD int8 -> int4 preprocess takes 10 * hidden + 64 bytes, plus a fixed
+// 320 bytes: for hidden 2048 one row needs 20,864 bytes and four rows 82,496; for hidden 5120 three rows
+// need 154,112 bytes and four rows 205,376, more than the 192 KB UB of an Atlas A2 vector core.
+TEST_F(MegaMoeArch22TilingTest, MsdBatchRowsFitTheUbBudget)
+{
+    EXPECT_EQ(MegaMoeConfig::SelectMsdBatchRows(2048U, 20863U), 0U);
+    EXPECT_EQ(MegaMoeConfig::SelectMsdBatchRows(2048U, 20864U), 1U);
+    EXPECT_EQ(MegaMoeConfig::SelectMsdBatchRows(2048U, 82495U), 3U);
+    EXPECT_EQ(MegaMoeConfig::SelectMsdBatchRows(2048U, 82496U), 4U);
+    EXPECT_EQ(MegaMoeConfig::SelectMsdBatchRows(5120U, 154111U), 2U);
+    EXPECT_EQ(MegaMoeConfig::SelectMsdBatchRows(5120U, 154112U), 3U);
+    EXPECT_EQ(MegaMoeConfig::SelectMsdBatchRows(5120U, 205375U), 3U);
+    EXPECT_EQ(MegaMoeConfig::SelectMsdBatchRows(5120U, 205376U), 4U);
+}
+
+TEST_F(MegaMoeArch22TilingTest, A2W4A8BatchedDispatchRollbackSwitch)
+{
+    const std::vector<float> params{std::numeric_limits<float>::max()};
+    auto batched = [&params](const char* soc, const Shape& shape) {
+        TilingInfo info;
+        // A failed tiling leaves info.tilingData empty, so return before reading it.
+        if (!ExecuteW4A8Tiling(info, soc, shape.hidden, shape.intermediate, shape.expertsPerRank, shape.ep, shape.topK,
+                               "swiglu", params)) {
+            ADD_FAILURE() << "tiling failed: soc=" << soc << " hidden=" << shape.hidden;
+            return false;
+        }
+        EXPECT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+        if (info.tilingDataSize != sizeof(MegaMoeA2A3TilingData) || info.tilingData == nullptr) {
+            ADD_FAILURE() << "unexpected tiling data: soc=" << soc << " hidden=" << shape.hidden;
+            return false;
+        }
+        return reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get())->useBatchedDispatch != 0U;
+    };
+    // DeepSeek-V4.1-Flash W4A8 and the already supported Qwen3.6 shape, both A2 + W4A8.
+    constexpr Shape kA2Shapes[]{{5120, 2304, 48, 8, 6}, {2048, 512, 32, 8, 8}};
+    {
+        ScopedEnv off("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "0");
+        for (const auto& shape : kA2Shapes) {
+            EXPECT_TRUE(batched("Ascend910B", shape)) << "hidden=" << shape.hidden;
+        }
+    }
+    {
+        // =1 keeps the legacy dispatch for every A2 W4A8 shape; A3 is not affected.
+        ScopedEnv on("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "1");
+        for (const auto& shape : kA2Shapes) {
+            EXPECT_FALSE(batched("Ascend910B", shape)) << "hidden=" << shape.hidden;
+        }
+        EXPECT_TRUE(batched("Ascend910_93", {2048, 512, 128, 2, 8}));
+    }
+    {
+        // Any other value leaves the batched dispatch on.
+        ScopedEnv other("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "true");
+        EXPECT_TRUE(batched("Ascend910B", kA2Shapes[0]));
+    }
 }
 
 TEST_F(MegaMoeArch22TilingTest, BatchedDispatchActivationSelection)

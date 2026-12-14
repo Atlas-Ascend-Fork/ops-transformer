@@ -30,8 +30,6 @@
 
 namespace MegaMoeConfig {
 constexpr int64_t DEFAULT_PERMUTE_CHUNK_TOKENS = 1024;
-// Middle sender-side chunk (tokens) that the Atlas A2 W4A8 batched dispatch may select.
-constexpr int64_t MID_PERMUTE_CHUNK_TOKENS = 4096;
 constexpr int64_t BATCHED_PERMUTE_CHUNK_TOKENS = 8192;
 constexpr uint64_t A3_SINGLE_HISTOGRAM_MAX_RECV_ROWS = 4096;
 constexpr uint32_t A3_BF16_INTERMEDIATE_FACTOR = 3; // GMM1 输出占 2I 列，激活结果占 I 列。
@@ -86,55 +84,14 @@ MEGA_MOE_POLICY_HOST_DEVICE constexpr bool MatchesBatchedDispatchShape(Platform 
     return small || large || ds41W4A8A2;
 }
 
-// Host-only switches of the Atlas A2 W4A8 batched dispatch path. Both are read on every tiling call and
-// only matter for A2 + W4A8 + batched dispatch:
-//   MEGA_MOE_DISABLE_BATCHED_DISPATCH=1 : fall back to the legacy (non-batched) dispatch on the same build.
-//   MEGA_MOE_PERMUTE_CHUNK=1024|4096|8192 : pin the sender-side permute chunk (tokens) of the batched path.
+// Rollback switch of the Atlas A2 W4A8 batched dispatch: MEGA_MOE_DISABLE_BATCHED_DISPATCH=1 keeps the
+// legacy (non-batched) dispatch on the same build. It is read on every tiling call and only matters for
+// the A2 + W4A8 shapes that the whitelist above admits to the batched dispatch.
 #ifndef __CCE__
 inline bool BatchedDispatchDisabledByEnv()
 {
     const char* env = std::getenv("MEGA_MOE_DISABLE_BATCHED_DISPATCH");
     return env != nullptr && env[0] == '1' && env[1] == '\0';
-}
-
-// Sender-side chunk pinned by MEGA_MOE_PERMUTE_CHUNK; 0 when it is unset, empty, 0 or not one of the
-// three selectable chunks.
-inline int64_t PinnedA2W4A8PermuteChunk()
-{
-    const char* env = std::getenv("MEGA_MOE_PERMUTE_CHUNK");
-    if (env == nullptr) {
-        return 0;
-    }
-    const int64_t chunk = std::atoll(env);
-    const bool selectable = chunk == DEFAULT_PERMUTE_CHUNK_TOKENS || chunk == MID_PERMUTE_CHUNK_TOKENS ||
-                            chunk == BATCHED_PERMUTE_CHUNK_TOKENS;
-    return selectable ? chunk : 0;
-}
-
-// Sender-side permute chunk (tokens) of the Atlas A2 W4A8 batched path.
-// Every chunk holds min(tokensPerRank, chunk) * topK rows of the send window at once, so all chunks
-// >= tokensPerRank cost the same window memory and differ only in the chunk count. The default is
-// therefore the smallest chunk that covers the batch in one chunk. Measured on Atlas A2 (EP8,
-// DeepSeek-V4.1-Flash W4A8, uniform routing, time of one MoE layer call with all 8 ranks aligned):
-// 1024 and 4096 are within run-to-run noise at 1024 tokens per rank (3.59~3.77 ms vs 3.69~3.98 ms),
-// 4096 matches 8192 up to 4096 tokens per rank, and 8192 is about 3% faster at 8192 tokens per
-// rank (14.86 ms vs 15.31 ms). The batched path takes 2.9 / 4.5 / 8.1 / 14.7 ms at 1024 / 2048 /
-// 4096 / 8192 tokens per rank; the legacy dispatch, which always chunks by 1024 tokens, takes
-// 4.1 / 7.5 / 14.4 / 28.0 ms.
-// MEGA_MOE_PERMUTE_CHUNK overrides the choice (experiments / memory-constrained window sizes).
-inline int64_t ResolveA2W4A8PermuteChunk(int64_t tokensPerRank)
-{
-    const int64_t pinned = PinnedA2W4A8PermuteChunk();
-    if (pinned > 0) {
-        return pinned;
-    }
-    if (tokensPerRank <= DEFAULT_PERMUTE_CHUNK_TOKENS) {
-        return DEFAULT_PERMUTE_CHUNK_TOKENS;
-    }
-    if (tokensPerRank <= MID_PERMUTE_CHUNK_TOKENS) {
-        return MID_PERMUTE_CHUNK_TOKENS;
-    }
-    return BATCHED_PERMUTE_CHUNK_TOKENS;
 }
 #endif
 
@@ -149,6 +106,20 @@ MEGA_MOE_POLICY_HOST_DEVICE constexpr bool SupportsBatchedDispatch(Platform plat
 MEGA_MOE_POLICY_HOST_DEVICE constexpr int64_t GetPermuteChunk(bool useBatchedDispatch)
 {
     return useBatchedDispatch ? BATCHED_PERMUTE_CHUNK_TOKENS : DEFAULT_PERMUTE_CHUNK_TOKENS;
+}
+
+// Largest batch in [0, 4] of the sender-MSD int8 -> int4 preprocess that fits ubBudgetBytes. One layout
+// takes 10 * batchRows * hiddenSize + 64 * batchRows + 320 bytes. 0 means that not even one row fits; the
+// caller then uses the row-wise preprocess.
+MEGA_MOE_POLICY_HOST_DEVICE constexpr uint32_t SelectMsdBatchRows(uint32_t hiddenSize, uint32_t ubBudgetBytes)
+{
+    for (uint32_t rows = 4; rows > 0; --rows) {
+        const uint64_t bytes = 10ULL * rows * hiddenSize + 64ULL * rows + 320ULL;
+        if (bytes <= ubBudgetBytes) {
+            return rows;
+        }
+    }
+    return 0;
 }
 MEGA_MOE_POLICY_HOST_DEVICE constexpr int64_t GetA3CompactIndexMaxTokens(bool batched, int64_t topK)
 {
@@ -312,10 +283,6 @@ struct MegaMoeA2A3TilingData {
     // Independent shared intermediate width (2 * I_s).
     uint32_t sharedN;
     uint32_t useBatchedDispatch; // Final host-selected execution policy.
-    // Sender-side permute chunk in tokens, selected by the host for the A2 W4A8 batched path
-    // (1024 / 4096 / 8192). 0 keeps the compile-time default GetPermuteChunk(useBatchedDispatch);
-    // every other platform / quant path ignores this field and keeps its compile-time chunk.
-    uint32_t permuteChunkTokens;
     MegaMoeConfig::A3CompactIndexWindowLayout compactIndexLayout;
 };
 

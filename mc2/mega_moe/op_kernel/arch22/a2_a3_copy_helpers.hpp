@@ -16,6 +16,7 @@
 #include "catlass/epilogue/tile/tile_copy.hpp"
 #include "catlass/gemm/gemm_type.hpp"
 #include "utils/const_args.hpp"
+#include "mega_moe_tiling_a2a3.h"
 
 namespace Catlass::Gemm::Kernel::Detail {
 using namespace AscendC;
@@ -385,27 +386,45 @@ void WriteBatchedMsdRows(BatchedMsdBuffers& buffers, uint32_t stage, uint32_t fi
     SetFlag<HardEvent::MTE3_MTE2>(event);
 }
 
+// Defined below; declared here for the fallback in FetchAndPreprocessInt8ToInt4BatchedShared.
+// inputPadding has no default on purpose: every caller passes the padding of its own input layout.
+template <class ArchTag>
+CATLASS_DEVICE void FetchAndPreprocessInt8ToInt4Shared(Arch::Resource<ArchTag>& resource,
+                                                       AscendC::GlobalTensor<int8_t> gmA1I4_I8, uint64_t gmOffsetA,
+                                                       AscendC::GlobalTensor<float> dstScale,
+                                                       AscendC::GlobalTensor<int8_t> src, int32_t rows,
+                                                       int32_t hiddenSize, uint32_t outputStride,
+                                                       uint32_t inputPadding);
+
 // Batch rows of the sender-MSD int8 -> int4 preprocess, picked from the UB budget.
 // InitBatchedMsdBuffers lays out 2 stages of [input(cap) + scaleSlab(32B/row) + compactScale(32B) +
 // high(cap/2) + low(cap/2)], then highHalf/lowHalf/lowHalf2 (2*cap each) and a 256B mask, i.e.
 //     bytes = 10 * batchRows * hiddenSize + 64 * batchRows + 320,   cap = batchRows * hiddenSize.
 // With batchRows fixed at 4, hidden = 5120 needs 205,376 B, which exceeds the 192 KB UB of one
 // Atlas A2 vector core and shows up as a VEC read/write out of UB bounds (AICore error 507015).
-// Take the largest batch in [1, 4] that fits: hidden <= 2560 keeps 4 (bit-identical to the previous
-// behaviour), hidden = 5120 on A2 gets 3. hidden is 512-aligned on A2/A3, so batchRows * hiddenSize
-// stays a multiple of the 256-byte And block used by WriteBatchedMsdRows for every batch in [1, 4].
+// Returns the largest batch in [0, 4] that fits ubBudgetBytes: hidden <= 2560 keeps 4 (bit-identical
+// to the previous behaviour), hidden = 5120 gets 3. 0 means that not even one row fits; the
+// caller must then use the row-wise preprocess instead of laying out a batch beyond the budget.
+// Every shape admitted to the batched dispatch fits at least 3 rows, so 0 is a safety net.
+// The two callers do not reach this function for the same shapes: CopyTokensWithinServer (rows sent
+// to the other ranks of the same server) uses the batched preprocess for every batched-dispatch shape,
+// so hidden = 5120 gets 3 there, while FetchAndPreprocessInt8ToInt4 (rows of the local rank) takes its
+// batched branch only when hiddenSize == kBatchHiddenSize (2048) and otherwise keeps the row-wise
+// preprocess. Both write the same nibble layout, so the outputs agree.
+// The And in WriteBatchedMsdRows covers count * hiddenSize bytes, and the last batch has
+// count < batchRows, so the alignment can only come from hiddenSize: it must be a multiple of the
+// 256-byte And block. The host tiling requires hidden to be 512-aligned; the check below turns a
+// violation into a visible failure instead of a silently truncated And.
+// The budget itself is evaluated by MegaMoeConfig::SelectMsdBatchRows, which the host unit tests cover at
+// its boundaries; this wrapper only adds the check that needs device facilities.
 CATLASS_DEVICE uint32_t SelectMsdBatchRows(uint32_t hiddenSize, uint32_t ubBudgetBytes)
 {
-    constexpr uint32_t kMaxBatchRows = 4;
-    uint32_t rows = kMaxBatchRows;
-    while (rows > 1) {
-        const uint64_t bytes = 10ULL * rows * hiddenSize + 64ULL * rows + 320ULL;
-        if (bytes <= ubBudgetBytes) {
-            break;
-        }
-        --rows;
+    if (hiddenSize % INT4_MASK_BYTES_PER_REPEAT != 0U) {
+        AscendC::printf("MegaMoe: the batched MSD preprocess needs a hidden size that is a multiple of %u bytes\n",
+                        static_cast<uint32_t>(INT4_MASK_BYTES_PER_REPEAT));
+        AscendC::Trap();
     }
-    return rows;
+    return MegaMoeConfig::SelectMsdBatchRows(hiddenSize, ubBudgetBytes);
 }
 
 template <class ArchTag>
@@ -417,6 +436,20 @@ CATLASS_DEVICE void FetchAndPreprocessInt8ToInt4BatchedShared(
     if (rows <= 0)
         return;
     const uint32_t batchRows = SelectMsdBatchRows(static_cast<uint32_t>(hiddenSize), ubBudgetBytes);
+    if (batchRows == 0) {
+        // Not even one batch row fits in ubBudgetBytes. The row-wise preprocess lays out less
+        // (InitInt4PreprocessBuffers: 9 * hiddenSize + 2 * inputPadding + 256 bytes), so its size is
+        // checked against the same budget rather than assumed to fit. No admitted shape comes here.
+        const uint64_t rowWiseBytes = 9ULL * static_cast<uint32_t>(hiddenSize) + 2ULL * inputPadding + 256ULL;
+        if (rowWiseBytes > ubBudgetBytes) {
+            AscendC::printf("MegaMoe: the int8 -> int4 preprocess needs %u bytes of UB for hidden %d\n",
+                            static_cast<uint32_t>(rowWiseBytes), hiddenSize);
+            AscendC::Trap();
+        }
+        FetchAndPreprocessInt8ToInt4Shared<ArchTag>(resource, gmOutput, gmOffsetA, dstScale, src, rows, hiddenSize,
+                                                    outputStride, inputPadding);
+        return;
+    }
     const uint32_t inputStride = hiddenSize + inputPadding;
     BatchedMsdBuffers buffers;
     InitBatchedMsdBuffers(resource, hiddenSize, batchRows, buffers);
@@ -598,8 +631,7 @@ CATLASS_DEVICE void FetchAndPreprocessInt8ToInt4Shared(Arch::Resource<ArchTag>& 
                                                        AscendC::GlobalTensor<int8_t> gmA1I4_I8, uint64_t gmOffsetA,
                                                        AscendC::GlobalTensor<float> dstScale,
                                                        AscendC::GlobalTensor<int8_t> src, int32_t rows,
-                                                       int32_t hiddenSize, uint32_t outputStride,
-                                                       uint32_t inputPadding = ALIGN_512)
+                                                       int32_t hiddenSize, uint32_t outputStride, uint32_t inputPadding)
 {
     auto buffers = InitInt4PreprocessBuffers(resource, hiddenSize, inputPadding);
 
