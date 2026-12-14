@@ -31,6 +31,7 @@ ge::graphStatus CheckArch38IncreInputs(const gert::TilingContext& context);
 
 // arch38 已验证的 head size 白名单，PFA 与 IFA 两条场景门禁共用
 constexpr int64_t ARCH38_SUPPORTED_D_32 = 32;
+constexpr int64_t ARCH38_SUPPORTED_D_48 = 48;
 constexpr int64_t ARCH38_SUPPORTED_D_64 = 64;
 constexpr int64_t ARCH38_SUPPORTED_D_80 = 80;
 constexpr int64_t ARCH38_SUPPORTED_D_96 = 96;
@@ -48,12 +49,13 @@ constexpr uint32_t FROM_FUSED_FLAG = 71;
 
 inline bool IsArch38SupportedHeadSize(int64_t d)
 {
-    return (d == ARCH38_SUPPORTED_D_32) || (d == ARCH38_SUPPORTED_D_64) || (d == ARCH38_SUPPORTED_D_80) ||
-           (d == ARCH38_SUPPORTED_D_96) || (d == ARCH38_SUPPORTED_D_128) || (d == ARCH38_SUPPORTED_D_256);
+    return (d == ARCH38_SUPPORTED_D_32) || (d == ARCH38_SUPPORTED_D_48) || (d == ARCH38_SUPPORTED_D_64) ||
+           (d == ARCH38_SUPPORTED_D_80) || (d == ARCH38_SUPPORTED_D_96) || (d == ARCH38_SUPPORTED_D_128) ||
+           (d == ARCH38_SUPPORTED_D_256);
 }
 
 // arch38 已注册模板覆盖的 dtype 组合，PFA 与 IFA 两条场景门禁共用：
-// Q/K/V 需同为 FP16 或同为 INT8；输出可以是 FP16 或 INT8，D32/D96 与其它 D 档一致，
+// Q/K/V 需同为 FP16 或同为 INT8；输出可以是 FP16 或 INT8，D32/D48/D96 与其它 D 档一致，
 // 仅 D256 限制为 FP16→FP16。
 inline bool IsArch38SupportedDataType(ge::DataType queryDtype, ge::DataType kvDtype, ge::DataType outputDtype,
                                       int64_t d)

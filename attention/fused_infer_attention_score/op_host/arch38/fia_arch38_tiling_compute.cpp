@@ -1164,12 +1164,12 @@ ge::graphStatus FiaArch38PromptTiling::CheckFp16TilingKeySupport(const FiaArch38
     const bool isFp16Input = (inputType == ge::DT_FLOAT16);
     const bool isSmallSOuter = (sOuterFactor == 64U);
     const int64_t dSize = static_cast<int64_t>(queryShapeInfo.d);
-    // D≤64 的 FP16 无 mask 组合共用 Aligned64 无 mask key（1001311000000001012）：
-    // D=32 与 D=64 都编码进 64 桶，运行时 dSize 由 tiling 下发，D=64 时有效宽度等于模板宽度。
-    // 因此 D=64 无 mask 不再单独拒绝，与 D=32 一样命中该无 mask 实例。
-    // fp16 -> int8：只注册了小 s（64/256）模板，且 Aligned64 桶（D=32/64）带 mask 的组合没有注册 key。
-    OP_CHECK_IF((isFp16Input && (outputType == ge::DT_INT8) &&
-                 ((!isSmallSOuter) || ((dSize <= ARCH38_SUPPORTED_D_64) && enableMask))),
+    // D≤64 的 FP16 组合统一编码进 Aligned64 桶，运行时 dSize 由 tiling 下发，D=64 时有效宽度等于模板宽度。
+    // fp16 -> int8：只注册了小 s（64/256）模板；Aligned64 桶中仅 D=48 注册了带 mask 的小 s key
+    // （1001121000100021012），D=32/D=64 的带 mask 组合仍未注册，继续在此拒绝。
+    const bool isMaskedAligned64Unsupported =
+        (dSize <= ARCH38_SUPPORTED_D_64) && (dSize != ARCH38_SUPPORTED_D_48) && enableMask;
+    OP_CHECK_IF((isFp16Input && (outputType == ge::DT_INT8) && ((!isSmallSOuter) || isMaskedAligned64Unsupported)),
                 OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
                     contextKeyParams.opName, "output_dtype, sOuter, head_size, atten_mask",
                     (std::string(GetPfaDataTypeStr(outputType)) + ", " + std::to_string(sOuterFactor) + ", " +

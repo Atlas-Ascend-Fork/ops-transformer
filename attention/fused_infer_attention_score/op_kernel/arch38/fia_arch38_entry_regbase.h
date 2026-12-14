@@ -81,6 +81,7 @@ inline __aicore__ void fia_arch38_regbase(
     TILING_KEY_IS(1001311000100001212);
     TILING_KEY_IS(1001311000100021212);
     TILING_KEY_IS(1002122000100021012);
+    TILING_KEY_IS(1001121000100021012);
 
     TILING_KEY_IS(1002312000040001012);
     TILING_KEY_IS(1002312000100001012);
@@ -103,13 +104,13 @@ inline __aicore__ void fia_arch38_regbase(
         LayOutTypeEnum::LAYOUT_BNSD, S1TemplateType::Aligned128, S2TemplateType::Aligned128, DTemplateType::Aligned128,
         DTemplateType::Aligned128, PseTypeEnum::PSE_NONE_TYPE, false, false, false, true, false, false);
 #elif TILING_KEY_VAR == 1001311000000001212
-    // BNSD layout HighPerformance, No mask, No pse, 常量化, D128
+    // BNSD layout HighPerformance, No mask, No pse, 常量化, D32/D48/D64
     INVOKE_FIA_GENERAL_OP_IMPL_REGBASE_V2_FA_BASEAPI(
         BaseApi::FlashAttentionScoreKernelInferRegbaseV2, int8_t, half, half, ImplModeEnum::AA_HIGH_PERFORMANCE,
         LayOutTypeEnum::LAYOUT_BNSD, S1TemplateType::Aligned128, S2TemplateType::Aligned128, DTemplateType::Aligned64,
         DTemplateType::Aligned64, PseTypeEnum::PSE_NONE_TYPE, false, false, false, true, false, false);
 #elif TILING_KEY_VAR == 1001311000000021212
-    // BNSD layout HighPerformance, No mask, No pse, 常量化, D64
+    // BNSD layout HighPerformance, No mask, No pse, 常量化, D32/D48/D64
     INVOKE_FIA_GENERAL_OP_IMPL_REGBASE_V2_FA_BASEAPI(
         BaseApi::FlashAttentionScoreKernelInferRegbaseV2, int8_t, half, int8_t, ImplModeEnum::AA_HIGH_PERFORMANCE,
         LayOutTypeEnum::LAYOUT_BNSD, S1TemplateType::Aligned128, S2TemplateType::Aligned128, DTemplateType::Aligned64,
@@ -121,11 +122,18 @@ inline __aicore__ void fia_arch38_regbase(
         LayOutTypeEnum::LAYOUT_BNSD, S1TemplateType::Aligned64, S2TemplateType::Aligned256, DTemplateType::Aligned128,
         DTemplateType::Aligned128, PseTypeEnum::PSE_NONE_TYPE, false, false, false, true, false, false);
 #elif TILING_KEY_VAR == 1001121000000021012
-    // BNSD layout HighPerformance, No mask, No pse, 常量化, D64, S1Base=64, S2Base=256, int8输出
+    // BNSD layout HighPerformance, No mask, No pse, 常量化, D32/D48/D64, S1Base=64, S2Base=256, int8输出
     INVOKE_FIA_GENERAL_OP_IMPL_REGBASE_V2_FA_BASEAPI(
         BaseApi::FlashAttentionScoreKernelInferRegbaseV2, half, half, int8_t, ImplModeEnum::AA_HIGH_PERFORMANCE,
         LayOutTypeEnum::LAYOUT_BNSD, S1TemplateType::Aligned64, S2TemplateType::Aligned256, DTemplateType::Aligned64,
         DTemplateType::Aligned64, PseTypeEnum::PSE_NONE_TYPE, false, false, false, true, false, false);
+#elif TILING_KEY_VAR == 1001121000100021012
+    // BNSD layout HighPerformance, With mask, ND, No pse, 常量化, D48 (Aligned64 桶), S1Base=64, S2Base=256,
+    // int8输出
+    INVOKE_FIA_GENERAL_OP_IMPL_REGBASE_V2_FA_BASEAPI(
+        BaseApi::FlashAttentionScoreKernelInferRegbaseV2, half, half, int8_t, ImplModeEnum::AA_HIGH_PERFORMANCE,
+        LayOutTypeEnum::LAYOUT_BNSD, S1TemplateType::Aligned64, S2TemplateType::Aligned256, DTemplateType::Aligned64,
+        DTemplateType::Aligned64, PseTypeEnum::PSE_NONE_TYPE, true, false, false, true, false, false);
 #elif TILING_KEY_VAR == 1002312000100001212
     // BNSD layout HighPerformance, With mask, ND, No pse, 常量化, D128
     INVOKE_FIA_GENERAL_OP_IMPL_REGBASE_V2_FA_BASEAPI(
@@ -139,13 +147,13 @@ inline __aicore__ void fia_arch38_regbase(
         LayOutTypeEnum::LAYOUT_BNSD, S1TemplateType::Aligned128, S2TemplateType::Aligned128, DTemplateType::Aligned128,
         DTemplateType::Aligned128, PseTypeEnum::PSE_NONE_TYPE, true, false, false, true, false, false);
 #elif TILING_KEY_VAR == 1001311000100001212
-    // BNSD layout HighPerformance, With mask, ND, No pse, 常量化, D64
+    // BNSD layout HighPerformance, With mask, ND, No pse, 常量化, D32/D48/D64
     INVOKE_FIA_GENERAL_OP_IMPL_REGBASE_V2_FA_BASEAPI(
         BaseApi::FlashAttentionScoreKernelInferRegbaseV2, int8_t, half, half, ImplModeEnum::AA_HIGH_PERFORMANCE,
         LayOutTypeEnum::LAYOUT_BNSD, S1TemplateType::Aligned128, S2TemplateType::Aligned128, DTemplateType::Aligned64,
         DTemplateType::Aligned64, PseTypeEnum::PSE_NONE_TYPE, true, false, false, true, false, false);
 #elif TILING_KEY_VAR == 1001311000100021212
-    // BNSD layout HighPerformance, With mask, ND, No pse, 常量化, D64, out int8
+    // BNSD layout HighPerformance, With mask, ND, No pse, 常量化, D32/D48/D64, out int8
     INVOKE_FIA_GENERAL_OP_IMPL_REGBASE_V2_FA_BASEAPI(
         BaseApi::FlashAttentionScoreKernelInferRegbaseV2, int8_t, half, int8_t, ImplModeEnum::AA_HIGH_PERFORMANCE,
         LayOutTypeEnum::LAYOUT_BNSD, S1TemplateType::Aligned128, S2TemplateType::Aligned128, DTemplateType::Aligned64,
@@ -175,13 +183,13 @@ inline __aicore__ void fia_arch38_regbase(
         LayOutTypeEnum::LAYOUT_BNSD, S1TemplateType::Aligned64, S2TemplateType::Aligned128, DTemplateType::Aligned256,
         DTemplateType::Aligned256, PseTypeEnum::PSE_NONE_TYPE, true, false, false, true, false, false);
 #elif TILING_KEY_VAR == 1001311000100001012
-    // BNSD FP16, with mask, D32/D64, S1=128/S2=128.
+    // BNSD FP16, with mask, D32/D48/D64, S1=128/S2=128.
     INVOKE_FIA_GENERAL_OP_IMPL_REGBASE_V2_FA_BASEAPI(
         BaseApi::FlashAttentionScoreKernelInferRegbaseV2, half, half, half, ImplModeEnum::AA_HIGH_PERFORMANCE,
         LayOutTypeEnum::LAYOUT_BNSD, S1TemplateType::Aligned128, S2TemplateType::Aligned128, DTemplateType::Aligned64,
         DTemplateType::Aligned64, PseTypeEnum::PSE_NONE_TYPE, true, false, false, true, false, false);
 #elif TILING_KEY_VAR == 1001311000000001012
-    // BNSD FP16, no mask, D32/D64. Runtime dSize/dSizeV come from tiling and are not fixed to 32
+    // BNSD FP16, no mask, D32/D48/D64. Runtime dSize/dSizeV come from tiling and are not fixed to 32
     // in the shared Aligned64 template.
     INVOKE_FIA_GENERAL_OP_IMPL_REGBASE_V2_FA_BASEAPI(
         BaseApi::FlashAttentionScoreKernelInferRegbaseV2, half, half, half, ImplModeEnum::AA_HIGH_PERFORMANCE,

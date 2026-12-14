@@ -38,7 +38,7 @@ bool FiaArch38PromptTiling::CheckArch38PlatformSupported(const FiaArch38ContextP
                 OP_LOGE_FOR_INVALID_SHAPESIZES_WITH_REASON(
                     contextKeyParams.opName, "query, value",
                     (std::to_string(queryShapeInfo.d) + ", " + std::to_string(valueShapeInfo.d)).c_str(),
-                    "head size only supports 32, 64, 80, 96, 128 or 256 on this platform"),
+                    "head size only supports 32, 48, 64, 80, 96, 128 or 256 on this platform"),
                 return false);
 
     // 本平台注册的模板中 query d 恒等于 value d。
