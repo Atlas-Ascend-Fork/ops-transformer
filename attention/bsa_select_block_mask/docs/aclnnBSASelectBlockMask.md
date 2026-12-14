@@ -382,7 +382,7 @@ aclnnStatus aclnnBSASelectBlockMask(
       <td>输入key传入的是空指针。</td>
     </tr>
     <tr>
-      <td>ut传入的是空指针。</td>
+      <td>out传入的是空指针。</td>
     </tr>
     <tr>
       <td rowspan="2">ACLNN_ERR_PARAM_INVALID</td>

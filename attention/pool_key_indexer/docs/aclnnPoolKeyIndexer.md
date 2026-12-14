@@ -149,9 +149,9 @@ aclnnStatus aclnnPoolKeyIndexerTensorGetWorkspaceSize(
     const aclTensor   *query,
     const aclTensor   *poolKey,
     const aclTensor   *weights,
-    const aclIntArray *poolTailK,
-    const aclIntArray *actualSeqQOptional,
-    const aclIntArray *actualSeqKOptional,
+    const aclTensor   *poolTailK,
+    const aclTensor   *actualSeqQOptional,
+    const aclTensor   *actualSeqKOptional,
     const aclTensor   *blockTableOptional,
     const aclTensor   *qDescaleOptional,
     const aclTensor   *kDescaleOptional,
@@ -618,7 +618,7 @@ aclnnStatus aclnnPoolKeyIndexer(
   > - query、poolKey、weights参数维度含义：B（Batch Size）表示输入样本批量大小、S（Sequence Length）表示输入样本序列长度、N（Head Num）表示多头数、D（Head Dim）表示每个头的维度、T表示所有Batch输入样本序列长度的累加和。
   > - S1表示query shape中的S，S2表示poolKey shape中的S，T1表示query shape中的T，T2表示poolKey shape中的T，N1表示query shape中的N，N2表示poolKey shape中的N。
   > - block_num为PageAttention时block总数，block_size为一个block的pool数。
-  > - poolTailK、actualSeqQOptional、actualSeqKOptional为Host侧取值输入（ValueDepend），接口层以aclTensor类型传入（元素类型INT64），非aclTensor。
+  > - poolTailK、actualSeqQOptional、actualSeqKOptional为Host侧取值输入（ValueDepend），接口层以aclTensor类型传入（元素类型INT64）。
 
   <table style="undefined;table-layout: fixed; width: 1601px"><colgroup>
   <col style="width: 264px">

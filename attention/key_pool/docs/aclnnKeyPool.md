@@ -453,6 +453,10 @@ aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/co
 </tbody>
 </table>
 
+- **返回值：**
+
+  aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
+
 ## 约束说明
 
 - `D`仅支持`128/512`；`H`必须在`[1024,10240]`范围内且为`512`的整数倍。
