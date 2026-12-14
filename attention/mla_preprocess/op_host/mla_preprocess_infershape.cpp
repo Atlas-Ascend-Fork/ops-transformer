@@ -285,9 +285,7 @@ static ge::graphStatus CheckRopeInputShapes(gert::InferShapeContext* context, in
 static ge::graphStatus InferShapeMlaPreprocess(gert::InferShapeContext* context)
 {
     OP_LOGD(context->GetNodeName(), "Begin to do InferShapeMlaPreprocess.");
-    if (CheckMlaPreprocessInferParams(context) != ge::GRAPH_SUCCESS) {
-        return ge::GRAPH_FAILED;
-    }
+
     auto attrs = context->GetAttrs();
     OP_CHECK_NULL_WITH_CONTEXT(context, attrs);
 
