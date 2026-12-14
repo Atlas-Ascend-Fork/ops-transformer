@@ -833,13 +833,15 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::ComputeOptimizedTiling()
     auto align = [](uint64_t value, uint64_t unit) { return (value + unit - 1) / unit * unit; };
 
     constexpr uint64_t FLOAT_BLOCK_ELEMENTS = 32 / sizeof(float);
-    constexpr uint64_t GRAD_H_POST_ACCUMULATOR_ELEMENTS = 128;
+    constexpr uint64_t GRAD_H_POST_ACCUMULATOR_ELEMENTS = 192;
     const bool increaseParallelism = totalItems_ <= cores / 2 && (totalItems_ > 1 || D_ >= 4096);
-    const int64_t group = increaseParallelism ? 2 : 16 / n_ / 2 * 2;
+    const bool smallBatch = totalItems_ == 2048;
+    const bool fullSmallTile = useA5CostModel && (smallBatch || totalItems_ == 3072) && n_ == 4 && D_ == 2560;
+    const int64_t group = (increaseParallelism || (fullSmallTile && smallBatch)) ? 2 : 16 / n_ / 2 * 2;
     const uint64_t batchPerAiv = static_cast<uint64_t>(group) / 2;
     const uint64_t weights = align(n_ * n_, FLOAT_BLOCK_ELEMENTS) + align(n_, FLOAT_BLOCK_ELEMENTS);
     // Preserve the previous AIC K chunk as the initial control value.
-    const uint64_t previousFixedUb = (2 * weights + 2 * n_ * 128) * sizeof(float);
+    const uint64_t previousFixedUb = (2 * weights + 2 * n_ * GRAD_H_POST_ACCUMULATOR_ELEMENTS) * sizeof(float);
     if (cores == 0 || aicoreParams_.ubSize <= previousFixedUb || l0c < 2 * 16 * 16 * 4) {
         return ge::GRAPH_FAILED;
     }
@@ -939,6 +941,9 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::ComputeOptimizedTiling()
                 !useA5CostModel ? "unsupported-platform" :
                                   (!precisionPartition ? "dtype-or-n-or-D-domain" : "precisionPartition"));
     }
+    if (fullSmallTile && fixedUb + 2560 * bytesPerK <= aicoreParams_.ubSize && 4 * 16 * 2560 * sizeof(uint16_t) <= l1) {
+        tile = 2560;
+    }
     const uint32_t kL1 = static_cast<uint32_t>(tile);
     // Only small-BS precision candidates use K-partitioned result writes.
     const int64_t kPartitionSize = precisionPartition ? maxAccumK : static_cast<int64_t>(align(maxAccumK, kL1));
@@ -1017,6 +1022,12 @@ ge::graphStatus MhcPostBackwardTilingBaseArch35::PostTiling()
 uint64_t MhcPostBackwardTilingBaseArch35::GetTilingKey() const
 {
     if (useOptimized_) {
+        const auto* t = context_->GetTilingData<MhcPostBackwardOptimizedTilingDataArch35>();
+        if (totalItems_ == 2048 && n_ == 4 && D_ == 2560 &&
+            (t->tileD == 2560 ||
+             (t->tileD == 1280 && context_->GetInputDesc(X_INPUT_INDEX)->GetDataType() == ge::DT_BF16))) {
+            return GET_TPL_TILING_KEY(MHC_POST_BACKWARD_LOAD_FIRST_MATMUL, true);
+        }
         return GET_TPL_TILING_KEY(MHC_POST_BACKWARD_MERGE_BATCH_MATMUL, true);
     }
     return GET_TPL_TILING_KEY(MHC_POST_BACKWARD_HIGH_LEVEL_MATMUL, isHResActive_);

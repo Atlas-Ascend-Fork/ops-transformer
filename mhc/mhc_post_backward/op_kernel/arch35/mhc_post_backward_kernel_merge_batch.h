@@ -18,10 +18,10 @@
 namespace MhcPostBackward {
 using namespace AscendC;
 
-template <typename T, bool IS_HRES, bool IS_SEGMENTED, bool USE_RESULT_WORKSPACE>
+template <typename T, bool IS_HRES, bool IS_SEGMENTED, bool USE_RESULT_WORKSPACE, bool LOAD_FIRST = false>
 class MhcPostBackwardKernelOptimized {
     // Retain 64 sums and their 64 corrections across the complete hidden dimension.
-    static constexpr uint32_t GRAD_H_POST_ACCUMULATOR_ELEMENTS = 2 * 64;
+    static constexpr uint32_t GRAD_H_POST_ACCUMULATOR_ELEMENTS = 3 * 64;
     static constexpr uint32_t GRAD_H_POST_BUFFER_NUM = 2;
     // Split FP32 values into high significand bits and an explicitly retained residual.
     static constexpr uint32_t GRAD_H_POST_HIGH_BITS_MASK = 0xffff0000U;
@@ -447,7 +447,8 @@ private:
     __simd_vf__ static inline void ReduceGradHPostVF(__ubuf__ float* sourceAddress, __ubuf__ float* destinationAddress,
                                                      uint32_t heads)
     {
-        Reg::RegTensor<float> sum, correction, highPart;
+        Reg::RegTensor<float> sum, correction, highPart, ordinarySum, absoluteSum;
+        Reg::MaskReg finite;
         Reg::RegTensor<uint32_t> highBitsMask;
         uint32_t length = 64;
         auto mask = Reg::UpdateMask<float>(length);
@@ -457,6 +458,7 @@ private:
         for (uint16_t row = 0; row < heads; ++row) {
             Reg::LoadAlign(sum, sourceAddress + row * GRAD_H_POST_ACCUMULATOR_ELEMENTS);
             Reg::LoadAlign(correction, sourceAddress + row * GRAD_H_POST_ACCUMULATOR_ELEMENTS + 64);
+            Reg::LoadAlign(ordinarySum, sourceAddress + row * GRAD_H_POST_ACCUMULATOR_ELEMENTS + 128);
             Reg::And(reinterpret_cast<Reg::RegTensor<uint32_t>&>(highPart),
                      reinterpret_cast<Reg::RegTensor<uint32_t>&>(sum), highBitsMask, mask);
             Reg::Sub(sum, sum, highPart, mask);
@@ -464,6 +466,11 @@ private:
             Reg::Reduce<Reg::ReduceType::SUM>(highPart, highPart, mask);
             Reg::Reduce<Reg::ReduceType::SUM>(sum, sum, mask);
             Reg::Add(sum, sum, highPart, scalarMask);
+            // Test abs(sum): unlike RMS squares, this dot product can be negative.
+            Reg::Reduce<Reg::ReduceType::SUM>(ordinarySum, ordinarySum, mask);
+            Reg::Abs(absoluteSum, sum, scalarMask);
+            Reg::CompareScalar<float, CMPMODE::LE>(finite, absoluteSum, 3.402823466e+38f, scalarMask);
+            Reg::Select(sum, sum, ordinarySum, finite);
             Reg::StoreAlign<float, Reg::StoreDist::DIST_FIRST_ELEMENT_B32>(destinationAddress + row, sum, scalarMask);
         }
     }
@@ -527,9 +534,10 @@ private:
     TQue<QuePosition::VECOUT, 1> packedGradYQueue_;
 };
 
-template <typename T, bool IS_HRES, bool IS_SEGMENTED, bool USE_RESULT_WORKSPACE>
+template <typename T, bool IS_HRES, bool IS_SEGMENTED, bool USE_RESULT_WORKSPACE, bool LOAD_FIRST>
 template <uint32_t HEADS>
-__aicore__ inline void MhcPostBackwardKernelOptimized<T, IS_HRES, IS_SEGMENTED, USE_RESULT_WORKSPACE>::ComputeVec(
+__aicore__ inline void
+MhcPostBackwardKernelOptimized<T, IS_HRES, IS_SEGMENTED, USE_RESULT_WORKSPACE, LOAD_FIRST>::ComputeVec(
     LocalTensor<T> gradY, LocalTensor<T> hOut, LocalTensor<float> hResWeights, LocalTensor<float> hPostWeights,
     LocalTensor<T> gradX, LocalTensor<T> gradHOut, LocalTensor<float> gradHPostAccumulators, LocalTensor<T> packedGradY,
     uint32_t size)
@@ -554,9 +562,10 @@ __aicore__ inline void MhcPostBackwardKernelOptimized<T, IS_HRES, IS_SEGMENTED, 
                                      gradHOutAddress, accumulatorAddress, packedGradYAddress, stride, size, blockCount);
 }
 
-template <typename T, bool IS_HRES, bool IS_SEGMENTED, bool USE_RESULT_WORKSPACE>
+template <typename T, bool IS_HRES, bool IS_SEGMENTED, bool USE_RESULT_WORKSPACE, bool LOAD_FIRST>
 template <uint32_t HEADS>
-__simd_vf__ inline void MhcPostBackwardKernelOptimized<T, IS_HRES, IS_SEGMENTED, USE_RESULT_WORKSPACE>::ComputeVecVF(
+__simd_vf__ inline void
+MhcPostBackwardKernelOptimized<T, IS_HRES, IS_SEGMENTED, USE_RESULT_WORKSPACE, LOAD_FIRST>::ComputeVecVF(
     __ubuf__ T* gradYAddress, __ubuf__ T* hOutAddress, __ubuf__ float* hResAddress, __ubuf__ float* hPostAddress,
     __ubuf__ T* gradXAddress, __ubuf__ T* gradHOutAddress, __ubuf__ float* accumulatorAddress,
     __ubuf__ uint16_t* packedGradYAddress, uint32_t stride, uint32_t size, uint16_t blockCount)
@@ -566,6 +575,7 @@ __simd_vf__ inline void MhcPostBackwardKernelOptimized<T, IS_HRES, IS_SEGMENTED,
     Reg::RegTensor<float> gradYReg[HEADS];
     Reg::RegTensor<float> gradHPostAccumulator[HEADS];
     Reg::RegTensor<float> gradHPostCorrection[HEADS];
+    Reg::RegTensor<float> gradHPostOrdinary[HEADS], gradHPostProduct;
     Reg::RegTensor<float> sumDifference, nextGradHPostSum;
     Reg::RegTensor<float> hPostWeight[HEADS];
 
@@ -579,23 +589,41 @@ __simd_vf__ inline void MhcPostBackwardKernelOptimized<T, IS_HRES, IS_SEGMENTED,
     for (uint16_t head = 0; head < HEADS; ++head) {
         Reg::LoadAlign(gradHPostAccumulator[head], accumulatorAddress + head * GRAD_H_POST_ACCUMULATOR_ELEMENTS);
         Reg::LoadAlign(gradHPostCorrection[head], accumulatorAddress + head * GRAD_H_POST_ACCUMULATOR_ELEMENTS + 64);
+        Reg::LoadAlign(gradHPostOrdinary[head], accumulatorAddress + head * GRAD_H_POST_ACCUMULATOR_ELEMENTS + 128);
         Reg::LoadAlign<float, Reg::LoadDist::DIST_BRC_B32>(hPostWeight[head], hPostAddress + head);
     }
 
     for (uint16_t block = 0; block < blockCount; ++block) {
         uint32_t length = size - block * 64;
         auto mask = Reg::UpdateMask<float>(length);
+        // BF16: issue the independent ordinary chain alongside input loads.
+        if constexpr (LOAD_FIRST) {
+            Reg::LoadAlign<T, Reg::LoadDist::DIST_UNPACK_B16>(valueB16Reg, hOutAddress + block * 64);
+            Reg::Cast<float, T, UP>(hOutReg, valueB16Reg, mask);
+        }
 #pragma unroll
         for (uint16_t head = 0; head < HEADS; ++head) {
             Reg::LoadAlign<T, Reg::LoadDist::DIST_UNPACK_B16>(valueB16Reg, gradYAddress + head * stride + block * 64);
             Reg::Cast<float, T, UP>(gradYReg[head], valueB16Reg, mask);
+            if constexpr (LOAD_FIRST) {
+                // This scratch is overwritten before grad_h_out is computed.
+                if constexpr (std::is_same<T, half>::value) {
+                    // Every finite FP16 product is exact and normal in FP32.
+                    Reg::MulAddDst(gradHPostOrdinary[head], gradYReg[head], hOutReg, accumulatorMask);
+                } else {
+                    Reg::Mul(gradHOutReg, gradYReg[head], hOutReg, accumulatorMask);
+                    Reg::Add(gradHPostOrdinary[head], gradHPostOrdinary[head], gradHOutReg, accumulatorMask);
+                }
+            }
             Reg::Pack<uint16_t, uint32_t>(gradYBitsReg, reinterpret_cast<Reg::RegTensor<uint32_t>&>(valueB16Reg));
             Reg::StoreAlign<uint16_t, Reg::DataCopyMode::DATA_BLOCK_COPY>(
                 packedGradYAddress + block * HEADS * 64 + head * 16, gradYBitsReg, HEADS, bitsMask);
         }
 
-        Reg::LoadAlign<T, Reg::LoadDist::DIST_UNPACK_B16>(valueB16Reg, hOutAddress + block * 64);
-        Reg::Cast<float, T, UP>(hOutReg, valueB16Reg, mask);
+        if constexpr (!LOAD_FIRST) {
+            Reg::LoadAlign<T, Reg::LoadDist::DIST_UNPACK_B16>(valueB16Reg, hOutAddress + block * 64);
+            Reg::Cast<float, T, UP>(hOutReg, valueB16Reg, mask);
+        }
 
         Reg::Mul(gradHOutReg, gradYReg[0], hPostWeight[0], mask);
 #pragma unroll
@@ -607,6 +635,10 @@ __simd_vf__ inline void MhcPostBackwardKernelOptimized<T, IS_HRES, IS_SEGMENTED,
 
 #pragma unroll
         for (uint16_t row = 0; row < HEADS; ++row) {
+            if constexpr (!LOAD_FIRST) {
+                Reg::Mul(gradHPostProduct, gradYReg[row], hOutReg, accumulatorMask);
+                Reg::Add(gradHPostOrdinary[row], gradHPostOrdinary[row], gradHPostProduct, accumulatorMask);
+            }
             Reg::MulAddDst(gradHPostCorrection[row], gradYReg[row], hOutReg, accumulatorMask);
             Reg::Add(nextGradHPostSum, gradHPostAccumulator[row], gradHPostCorrection[row], accumulatorMask);
             Reg::Sub(sumDifference, gradHPostAccumulator[row], nextGradHPostSum, accumulatorMask);
@@ -637,6 +669,8 @@ __simd_vf__ inline void MhcPostBackwardKernelOptimized<T, IS_HRES, IS_SEGMENTED,
 #pragma unroll
     for (uint16_t head = 0; head < HEADS; ++head) {
         Reg::StoreAlign(accumulatorAddress + head * GRAD_H_POST_ACCUMULATOR_ELEMENTS, gradHPostAccumulator[head],
+                        accumulatorMask);
+        Reg::StoreAlign(accumulatorAddress + head * GRAD_H_POST_ACCUMULATOR_ELEMENTS + 128, gradHPostOrdinary[head],
                         accumulatorMask);
         Reg::StoreAlign(accumulatorAddress + head * GRAD_H_POST_ACCUMULATOR_ELEMENTS + 64, gradHPostCorrection[head],
                         accumulatorMask);

@@ -32,9 +32,12 @@ __global__ __aicore__ void mhc_post_backward(GM_ADDR gradOutput, GM_ADDR x, GM_A
     REGISTER_TILING_DEFAULT(MhcPostBackwardTilingDataArch35);
     REGISTER_TILING_FOR_TILINGKEY(MHC_POST_BACKWARD_MERGE_BATCH_KEY_PATTERN, MhcPostBackwardOptimizedTilingDataArch35);
     TPipe pipe;
-    if constexpr (MATMUL_IMPL == MHC_POST_BACKWARD_MERGE_BATCH_MATMUL) {
+    if constexpr (MATMUL_IMPL == MHC_POST_BACKWARD_MERGE_BATCH_MATMUL ||
+                  MATMUL_IMPL == MHC_POST_BACKWARD_LOAD_FIRST_MATMUL) {
         GET_TILING_DATA_WITH_STRUCT(MhcPostBackwardOptimizedTilingDataArch35, tilingData, tiling);
-        MhcPostBackwardKernelOptimized<DTYPE_GRAD_Y, IS_HRES, false, false> op;
+        MhcPostBackwardKernelOptimized<DTYPE_GRAD_Y, IS_HRES, false, false,
+                                       MATMUL_IMPL == MHC_POST_BACKWARD_LOAD_FIRST_MATMUL>
+            op;
         op.Init(gradOutput, x, hRes, hOut, hPost, gradX, gradHRes, gradHOut, gradHPost, nullptr, &tilingData, &pipe);
         op.Process();
     } else {
