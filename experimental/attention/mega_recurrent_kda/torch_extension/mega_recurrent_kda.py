@@ -18,7 +18,10 @@ from cann_ops_transformer.op_builder import get_as_library
 
 def _implementation_for_device(hidden_states):
     arch = "arch35"
-    if hidden_states.device.type in ("npu", "privateuseone"):
+    if isinstance(hidden_states, torch.Tensor) and hidden_states.device.type in (
+        "npu",
+        "privateuseone",
+    ):
         import cannbotdsl
 
         stream = torch.npu.current_stream(hidden_states.device)

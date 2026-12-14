@@ -6,19 +6,210 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""Runtime compatibility checks and explicit stream quotas for PA/TH TTK."""
+"""Shared MegaRecurrentKDA pytest and TTK adapters and local XPU lifecycle."""
 
+import atexit
+import csv
+import http.client
 import json
 import logging
 import os
 import re
+import signal
+import socket
+import subprocess
 import sys
+import tempfile
+import time
 import traceback
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+import yaml
 import torch
 
-__all__ = []
+from . import golden, inputs as fixtures, npu_peer
+
+
+_XPU_LOG_CHUNK = 64 * 1024
+_XPU_LOG_TAIL = 4096
+
+
+def _xpu_log_tail(log):
+    # Read at most four UTF-8 bytes per character without moving the child's cursor.
+    size = os.fstat(log.fileno()).st_size
+    count = min(size, 4 * _XPU_LOG_TAIL)
+    data = os.pread(log.fileno(), count, size - count)
+    return data.decode("utf-8", errors="replace")[-_XPU_LOG_TAIL:]
+
+
+def _heartbeat_error(port):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+    try:
+        connection.request("GET", "/v1/heartbeat")
+        response = connection.getresponse()
+        if response.status != 200:
+            return f"Heartbeat returned HTTP {response.status}"
+        info = json.loads(response.read())
+        if not isinstance(info, dict) or info.get("hardware") != "npu":
+            return "Heartbeat did not report NPU hardware"
+        providers = info.get("providers")
+        if not isinstance(providers, list) or "torch" not in providers:
+            return "Heartbeat did not report a torch provider"
+        return None
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        return f"Heartbeat failed with {type(error).__name__}: {error}"
+    finally:
+        connection.close()
+
+
+def wait_ready(process, port, log):
+    deadline = time.monotonic() + 90
+    marker = f"xpu_server listening on 127.0.0.1:{port} ".encode()
+    offset = 0
+    pending = b""
+    listening = False
+    reason = "No listening message from the local XPU server"
+    while process.poll() is None and time.monotonic() < deadline:
+        # Confirm our child owns the port. The marker may span two reads.
+        if not listening:
+            chunk = os.pread(log.fileno(), _XPU_LOG_CHUNK, offset)
+            offset += len(chunk)
+            data = pending + chunk
+            listening = marker in data
+            if not listening:
+                pending = data[-(len(marker) - 1) :]
+                if not chunk:
+                    time.sleep(0.3)
+                continue
+        reason = _heartbeat_error(port)
+        if reason is None:
+            return
+        time.sleep(0.3)
+    code = process.poll()
+    state = "timed out after 90 seconds" if code is None else f"exited with code {code}"
+    raise RuntimeError(
+        f"Local XPU server failed to start ({state}): {reason}\n{_xpu_log_tail(log)}"
+    )
+
+
+@contextmanager
+def _local_client(switches, config, client, port):
+    # Workers load the YAML. The parent reads the live dict returned by get_config().
+    old_path = switches.config_path
+    had_remote = "remote" in config
+    old_remote = config.get("remote")
+    remote = dict(
+        old_remote or {},
+        endpoints=[dict(host="127.0.0.1", port=port)],
+        xpu_overlap=False,
+    )
+    client.write_text(yaml.safe_dump(dict(config, remote=remote)), encoding="utf-8")
+    try:
+        switches.config_path = str(client)
+        config["remote"] = remote
+        yield
+    finally:
+        switches.config_path = old_path
+        if had_remote:
+            config["remote"] = old_remote
+        else:
+            config.pop("remote", None)
+
+
+@contextmanager
+def local_xpu(switches):
+    from ttk.config.loader import get_config
+
+    config = get_config()
+    remote = config.get("remote") or {}
+    if switches.validate_only or switches.no_prof or remote.get("endpoints"):
+        yield
+        return
+
+    with (
+        tempfile.TemporaryDirectory(prefix="mkda-") as tmp,
+        tempfile.TemporaryFile() as log,
+    ):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        server = Path(tmp) / "server.yaml"
+        profile = dict(
+            dev_prefix="davinci",
+            torch_lib="npu",
+            tf_device_type="NPU",
+            visible_env="ASCEND_RT_VISIBLE_DEVICES",
+            torch_profiler=dict(module="torch_npu.profiler", activities=["CPU", "NPU"]),
+        )
+        server.write_text(
+            yaml.safe_dump(
+                dict(
+                    hardware={"npu": profile},
+                    providers=["torch"],
+                    server={"max_concurrent": 1},
+                    # Let concurrent TTK workers queue while the single NPU peer starts.
+                    execution={"gate_wait_s": 120.0},
+                    storage=dict(sync_dir=tmp + "/sync", tmp_dir=tmp + "/tmp"),
+                )
+            ),
+            encoding="utf-8",
+        )
+        device = 0
+        while device in switches.device_blacklist:
+            device += 1
+        if 0 < switches.device_count <= device:
+            raise ValueError("No permitted NPU device for the local XPU server")
+        command = [
+            sys.executable,
+            "-m",
+            "ttk.remote.server.xpu_server",
+            "--config",
+            str(server),
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--devices",
+            str(device),
+        ]
+        process = subprocess.Popen(
+            command, start_new_session=True, stdout=log, stderr=subprocess.STDOUT
+        )
+        try:
+            wait_ready(process, port, log)
+            with _local_client(switches, config, Path(tmp) / "client.yaml", port):
+                print(f"MegaKDA local XPU ready on 127.0.0.1:{port}", flush=True)
+                yield
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+
+
+def configure_e2e(architecture):
+    """TTK resolves the CSV API in the parent before creating heartbeat and workers."""
+    if os.environ.get("TTK_PARENT_PID") != str(os.getpid()):
+        return
+    from ttk.config.loader import get_config
+    from ttk.switches import get_global_storage
+
+    switches = get_global_storage()
+    if switches.test_mode != "framework-api":
+        return
+    os.environ["KDA_ARCH"] = architecture
+    if switches.validate_only or switches.no_prof:
+        return
+    if (get_config().get("remote") or {}).get("endpoints"):
+        return
+    resources = ExitStack()
+    resources.enter_context(local_xpu(switches))
+    atexit.register(resources.close)
+
 
 _QUOTA_POLICY = {
     "arch35": ("dav-3510", 2),
@@ -52,7 +243,7 @@ def _assert_environment(require_npu: bool) -> None:
         )
 
 
-def _available_core_quota():
+def _available_core_quota(architecture=None):
     """Return the largest paired AIC quota available to the current stream."""
     import cannbotdsl  # noqa: PLC0415
 
@@ -60,7 +251,7 @@ def _available_core_quota():
     hardware = torch.npu.get_device_properties(device_id)
     stream = torch.npu.current_stream(device_id)
     platform = cannbotdsl.get_platform_info(stream=stream)
-    arch, ratio = _QUOTA_POLICY[fixtures.selected_architecture()]
+    arch, ratio = _QUOTA_POLICY[architecture or fixtures.selected_architecture()]
     if platform.npu_arch != arch:
         raise RuntimeError(
             f"TTK architecture {arch} does not match device {platform.npu_arch}"
@@ -70,17 +261,21 @@ def _available_core_quota():
     return min(cube, vector // ratio)
 
 
-def _call_with_quota(sample, tensors, scalars, cores: int):
-    """Invoke the sample inside a stream whose AIC/AIV quota matches the designed stream quota.
-
-    ``cores == 0`` means "max available" (``max``/``auto``); every invocation
-    sets the stream quota explicitly, for each call.
-    """
-    _, ratio = _QUOTA_POLICY[fixtures.selected_architecture()]
-    available = _available_core_quota()
+def _call_with_quota(sample, tensors, scalars, cores: int, *, architecture=None):
+    """Use the current stream for automatic quotas and limit explicit requests."""
+    available = _available_core_quota(architecture)
     if available < 1:
         raise RuntimeError("Device/stream exposes no usable AIC/AIV core pair")
-    quota = int(cores) if cores else available
+    if cores == 0:
+        # A pooled stream can alias the caller. Resetting it would clear its quota.
+        torch.npu.synchronize()
+        try:
+            return sample(*tensors, *scalars)
+        finally:
+            torch.npu.synchronize()
+
+    _, ratio = _QUOTA_POLICY[architecture or fixtures.selected_architecture()]
+    quota = int(cores)
     if not 1 <= quota <= available:
         raise ValueError(
             f"Requested AIC quota {quota} is outside the current device/stream range [1, {available}]"
@@ -99,26 +294,19 @@ def _call_with_quota(sample, tensors, scalars, cores: int):
     return out
 
 
-# Real-input adapters and strict TTK specification.
-"""TTK adapter builds real PA tensors deterministically and records their hashes.
-
-The scalar marker only selects TTK's device. Actual inputs are generated from
-the same frozen case on NPU/golden/peer; references never consume captured NPU
-values. The adapter also checks inplace/alias contracts.
-"""
-if __package__:
-    from .assets import inputs as cases
-    from .assets import inputs as fixtures
-    from .assets import golden, npu_peer
-else:
-    from assets import inputs as cases
-    from assets import inputs as fixtures
-    from assets import golden, npu_peer
+def _case_architecture(config):
+    # The original arch35 tables omit this field in case_config.
+    architecture = config.get("architecture", "arch35")
+    if architecture not in _QUOTA_POLICY:
+        raise ValueError(f"Unsupported MegaKDA architecture: {architecture}")
+    return architecture
 
 
 def _case_configuration(case_id, case_config):
-    config = json.loads(case_config) if case_config is not None else cases.get(case_id)
-    arch = config.get("architecture", "arch35")
+    config = (
+        json.loads(case_config) if case_config is not None else fixtures.get(case_id)
+    )
+    arch = _case_architecture(config)
     if arch != fixtures.selected_architecture():
         raise ValueError(f"Use KDA_ARCH={arch} for case {config['case_id']}")
     return config
@@ -134,7 +322,7 @@ def save(kind, case_id, value):
     if not os.environ.get("MKDA_RUN_DIR"):
         return
     root = Path(os.environ["MKDA_RUN_DIR"]).resolve()
-    if root.is_relative_to(Path(__file__).resolve().parents[3]):
+    if root.is_relative_to(Path(__file__).resolve().parents[5]):
         raise ValueError("Keep validation evidence outside repository")
     dest = root / kind
     dest.mkdir(parents=True, exist_ok=True)
@@ -380,23 +568,34 @@ def verify(marker: torch.Tensor, *, case_id: str):
 def verify_hp(marker: torch.Tensor, *, case_id: str):
     assert marker.device.type == "cpu", "CPU FP32 golden requires a CPU marker"
     arguments, config = prepare(case_id)
-    return golden.run_fp32(**arguments, reference_cores=config["cores"])
+    return golden.run_fp32(
+        **arguments,
+        architecture=_case_architecture(config),
+        reference_cores=config["cores"],
+    )
+
+
+def _run_peer(arguments, config):
+    architecture = _case_architecture(config)
+    if architecture == "arch92":
+        return npu_peer.run(**arguments, architecture=architecture)
+    return _call_with_quota(
+        lambda: npu_peer.run(
+            **arguments,
+            architecture=architecture,
+            reference_cores=config["cores"] or _available_core_quota(architecture),
+        ),
+        (),
+        (),
+        config["cores"],
+        architecture=architecture,
+    )
 
 
 def verify_peer(marker: torch.Tensor, *, case_id: str):
     arguments, config = prepare(case_id)
     before = fixtures.manifest(arguments)
-    if fixtures.selected_architecture() == "arch35":
-        outputs = _call_with_quota(
-            lambda: npu_peer.run(
-                **arguments, reference_cores=config["cores"] or _available_core_quota()
-            ),
-            (),
-            (),
-            config["cores"],
-        )
-    else:
-        outputs = npu_peer.run(**arguments)
+    outputs = _run_peer(arguments, config)
     assert all(t.device.type in ("npu", "privateuseone") for t in outputs)
     assert fixtures.manifest(arguments) == before
     save(
@@ -417,20 +616,67 @@ def expected(marker: torch.Tensor, *, case_id: str = None, case_config: str = No
     return torch.ones(3, dtype=torch.float32, device="cpu")
 
 
-def reject(marker: torch.Tensor, *, case_id: str = None, case_config: str = None):
+def _binding_detail(error, target, arguments):
+    """Explain PyTorch argument binding failures without changing the recorded exception."""
+    if type(error) is not RuntimeError or not hasattr(target, "_schema"):
+        return None
+    schema = target._schema
+    message = str(error)
+    if not message.startswith(f"{schema.name}() "):
+        return None
+    parameters = {item.name: item for item in schema.arguments}
+    missing = re.search(r"is missing value for argument '([^']+)'", message)
+    if missing:
+        name = missing.group(1)
+        if name not in parameters or name in arguments:
+            return None
+        kind = {"Tensor": "tensor", "float": "floating-point scalar"}.get(
+            str(parameters[name].type), str(parameters[name].type)
+        )
+        return f"Missing required {kind} argument '{name}'"
+    if "expected at most" in message or "Unknown keyword argument" in message:
+        for name, value in arguments.items():
+            if name not in parameters:
+                label = (
+                    f"{name}={value!r}"
+                    if isinstance(value, (int, float, bool))
+                    else name
+                )
+                return f"Unexpected argument {label}. Remove {name} from the call"
+    return None
+
+
+def reject(marker: torch.Tensor, *, case_id=None, case_config=None, device_inputs=None):
     if marker.device.type not in ("npu", "privateuseone"):
         return expected(marker, case_id=case_id)
     _assert_environment(True)
     c = _case_configuration(case_id, case_config)
     case_id = c["case_id"]
     assert c["expected"] == "REJECT_ATOMIC"
-    if c["cores"] > _available_core_quota():
-        raise RuntimeError(
-            "Required designed stream quota is unavailable; environment blocked, not an operator contract result"
+    if device_inputs is None:
+        a, _ = prepare(case_id, case_config)
+        device = fixtures.to_npu(a)
+        fixtures.mutate(device, c["mutation"], c.get("mutation_args"))
+    else:
+        device = device_inputs
+    argument_states = {
+        name: (
+            "omitted"
+            if name not in device
+            else "none"
+            if device[name] is None
+            else "tensor"
+            if isinstance(device[name], torch.Tensor)
+            else "scalar"
         )
-    a, _ = prepare(case_id, case_config)
-    device = fixtures.to_npu(a)
-    fixtures.mutate(device, c["mutation"], c.get("mutation_args"))
+        for name in (*fixtures.NAMES, "cu_seqlens")
+    }
+    mutation_args = c.get("mutation_args") or {}
+    if c["mutation"] == "generic" and mutation_args.get("op") == "set_none":
+        target_name = mutation_args["target"]
+        assert target_name in device and device[target_name] is None, (
+            f"Explicit None was not preserved for {target_name}"
+        )
     save(
         "input_manifests",
         case_id,
@@ -438,6 +684,7 @@ def reject(marker: torch.Tensor, *, case_id: str = None, case_config: str = None
             case_id=case_id,
             configuration=c,
             actual_inputs=fixtures.manifest(device),
+            argument_states=argument_states,
             check_type="CONTRACT_NOT_NUMERICAL",
         ),
     )
@@ -445,20 +692,25 @@ def reject(marker: torch.Tensor, *, case_id: str = None, case_config: str = None
     caught = None
     trace = None
     target = fixtures.load_operator().mega_recurrent_kda
+    operator_invoked = False
 
     def invoke():
-        return target(**device)
+        nonlocal operator_invoked, caught, trace
+        operator_invoked = True
+        try:
+            return target(**device)
+        except Exception as error:
+            caught = error
+            trace = traceback.format_exc()
 
-    try:
-        _call_with_quota(
-            invoke,
-            (),
-            (),
-            c["cores"],
-        )
-    except Exception as error:
-        caught = error
-        trace = traceback.format_exc()
+    _call_with_quota(invoke, (), (), c["cores"])
+    if caught is not None:
+        detail = _binding_detail(caught, target, device)
+        if detail:
+            logging.info(
+                "Argument check for %s: %s: %s", case_id, type(caught).__name__, detail
+            )
+        logging.info("Operator exception for %s:\n%s", case_id, trace)
     atomic = True
     atomic_errors = []
     for key, value in watched.items():
@@ -477,7 +729,9 @@ def reject(marker: torch.Tensor, *, case_id: str = None, case_config: str = None
             atomic = False
             atomic_errors.append(str(error))
     flags = [
-        caught is not None and type(caught).__name__ in c["exception_types"],
+        operator_invoked
+        and caught is not None
+        and type(caught).__name__ in c["exception_types"],
         caught is not None
         and all(re.search(p, str(caught)) is not None for p in c["match_all"]),
         atomic,
@@ -488,6 +742,8 @@ def reject(marker: torch.Tensor, *, case_id: str = None, case_config: str = None
         check_type="CONTRACT_NOT_NUMERICAL",
         actual_exception=type(caught).__name__ if caught else None,
         actual_message=str(caught),
+        operator_invoked=operator_invoked,
+        argument_states=argument_states,
         atomic_errors=atomic_errors,
         flags=flags,
         status="PASS" if all(flags) else "FAIL",
@@ -498,14 +754,20 @@ def reject(marker: torch.Tensor, *, case_id: str = None, case_config: str = None
     return torch.tensor(flags, dtype=torch.float32, device=marker.device)
 
 
-def capture(marker: torch.Tensor, *, case_id: str = None, case_config: str = None):
+def capture(
+    marker: torch.Tensor, *, case_id=None, case_config=None, device_inputs=None
+):
     if marker.device.type not in ("npu", "privateuseone"):
         return expected(marker, case_id=case_id)
     _assert_environment(True)
     c = _case_configuration(case_id, case_config)
     case_id = c["case_id"]
-    cpu, _ = prepare(case_id, case_config)
-    device = fixtures.to_npu(cpu)
+    if device_inputs is None:
+        cpu, _ = prepare(case_id, case_config)
+        device = fixtures.to_npu(cpu)
+    else:
+        device = device_inputs
+        cpu = {"state_indices": device["state_indices"].cpu().clone()}
     target = fixtures.load_operator().mega_recurrent_kda
     writable = ("conv_state", *fixtures.REPLAY_POOLS)
 
@@ -538,7 +800,11 @@ def capture(marker: torch.Tensor, *, case_id: str = None, case_config: str = Non
             )
         graph.reset()
 
-    _call_with_quota(check, (), (), c["cores"])
+    # NPU graphs cannot be captured on the default stream.
+    cores = c["cores"]
+    if cores == 0 and torch.npu.current_stream() == torch.npu.default_stream():
+        cores = _available_core_quota()
+    _call_with_quota(check, (), (), cores)
     save(
         "capture_rows",
         case_id,
@@ -555,14 +821,18 @@ def capture(marker: torch.Tensor, *, case_id: str = None, case_config: str = Non
 
 
 def run_pytest_case(case_id):
-    c = cases.get(case_id)
+    c = fixtures.get(case_id)
     marker = torch.empty(1, device="npu")
     if c["expected"] == "REJECT_ATOMIC":
         return reject(marker, case_id=case_id)
     if c["expected"] == "PASS_CAPTURE":
         return capture(marker, case_id=case_id)
     a, _ = prepare(case_id)
-    wanted = golden.run_fp32(**a, reference_cores=c["cores"] or _available_core_quota())
+    wanted = golden.run_fp32(
+        **a,
+        architecture=_case_architecture(c),
+        reference_cores=c["cores"] or _available_core_quota(),
+    )
     actual = verify(marker, case_id=case_id)
     for i, (value, reference) in enumerate(zip(actual, wanted, strict=True)):
         atol = (
@@ -576,38 +846,6 @@ def run_pytest_case(case_id):
     save(
         "pytest_rows", case_id, dict(status="PASS", framework="pytest", configuration=c)
     )
-
-
-"""Unchanged strict cross_check/L2, including FP32 U under the new ABI."""
-__spec__ = {
-    "kda_ttk_ops.verify": "VerifySpec",
-    "kda_ttk_ops.reject": "RejectSpec",
-    "kda_ttk_ops.capture": "RejectSpec",
-    "kda_ttk_ops.verify_csv": "CsvVerifySpec",
-}
-
-
-class Base:
-    tolerance = {
-        dtype: {"standard": "cross_check", "level": "L2"}
-        for dtype in ("bfloat16", "float16", "float32")
-    }
-
-    @staticmethod
-    def describe(params):
-        cases.get(params["case_id"])
-        return dict(shapes=((1,),), dtypes=("float32",))
-
-
-class VerifySpec(Base):
-    golden = staticmethod(verify_hp)
-    third_party = {"torch": "kda_ttk_ops.verify_peer"}
-
-
-class RejectSpec:
-    tolerance = Base.tolerance
-    golden = staticmethod(expected)
-    third_party = {"torch": "kda_ttk_ops.expected"}
 
 
 # Observe an invalid internal-format tensor without changing the operator input.
@@ -762,11 +1000,11 @@ fixtures.to_npu = _portable_empty_transfer
 _negative_before_observation = reject
 
 
-def reject(marker: torch.Tensor, *, case_id: str = None, case_config: str = None):
+def reject(marker: torch.Tensor, *, case_id=None, case_config=None, device_inputs=None):
     config = _case_configuration(case_id, case_config)
     os.environ["MKDA_ACTIVE_CASE"] = config["case_id"]
     return _negative_before_observation(
-        marker, case_id=case_id, case_config=case_config
+        marker, case_id=case_id, case_config=case_config, device_inputs=device_inputs
     )
 
 
@@ -865,20 +1103,35 @@ fixtures.mutate = _rank4_negative_format
 
 def _csv_arguments(tensors, config):
     args = dict(zip((*fixtures.NAMES, "cu_seqlens"), tensors, strict=True))
-    args.update(
-        scale=config["scale"],
-        lower_bound=config["lower_bound"],
-        rms_norm_eps=config["rms_norm_eps"],
-    )
+    # The CSV stores non-finite floats as JSON strings. Keep explicit None
+    # and other invalid argument types intact for the dispatcher.
+    for name in ("scale", "lower_bound", "rms_norm_eps"):
+        value = config[name]
+        if isinstance(value, str) and value.lower() in ("nan", "inf", "-inf"):
+            value = float(value)
+        args[name] = value
     return args
 
 
-def _customize_csv_inputs(*tensors, case_config, **_):
+def _customize_csv_inputs(*tensors, case_config, input_ranges=None, **_):
     """Populate framework-allocated views with the original seed and PA data."""
     config = _case_configuration(None, case_config)
+    if config["expected"] == "REJECT_ATOMIC":
+        config["_empty_slots"] = [
+            name
+            for name, value in zip(
+                (*fixtures.NAMES, "cu_seqlens"), tensors, strict=True
+            )
+            if value is None
+        ]
+    fixtures.apply_input_ranges(config, input_ranges)
     expected, _, _ = fixtures.make(config)
     for name, target in zip((*fixtures.NAMES, "cu_seqlens"), tensors, strict=True):
         source = expected[name]
+        if target is None:
+            if source is not None and config["expected"] != "REJECT_ATOMIC":
+                raise ValueError(f"Unexpected None for {name}")
+            continue
         if source is None:
             if target is not None:
                 raise ValueError(f"{name}: expected an absent tensor slot")
@@ -974,26 +1227,23 @@ def verify_csv(
 
 def verify_csv_hp(*tensors, case_config, **_):
     config = _case_configuration(None, case_config)
+    if config["expected"] != "PASS_NUMERIC":
+        return torch.ones(3, dtype=torch.float32)
     return golden.run_fp32(
-        **_csv_arguments(tensors, config), reference_cores=config["cores"]
+        **_csv_arguments(tensors, config),
+        architecture=_case_architecture(config),
+        reference_cores=config["cores"],
     )
 
 
 def verify_csv_peer(*tensors, case_config):
-    config = _case_configuration(None, case_config)
+    # An independent XPU may serve both architectures in the same process.
+    config = json.loads(case_config)
+    if config["expected"] != "PASS_NUMERIC":
+        return torch.ones(3, dtype=torch.float32)
     args = _csv_arguments(tensors, config)
     before = fixtures.manifest(args)
-    if fixtures.selected_architecture() == "arch35":
-        outputs = _call_with_quota(
-            lambda: npu_peer.run(
-                **args, reference_cores=config["cores"] or _available_core_quota()
-            ),
-            (),
-            (),
-            config["cores"],
-        )
-    else:
-        outputs = npu_peer.run(**args)
+    outputs = _run_peer(args, config)
     assert all(t.device.type in ("npu", "privateuseone") for t in outputs)
     assert fixtures.manifest(args) == before
     save(
@@ -1009,8 +1259,98 @@ def verify_csv_peer(*tensors, case_config):
     return outputs
 
 
-class CsvVerifySpec:
-    tolerance = Base.tolerance
+def _run_csv(*tensors, case_config):
+    # Dispatcher elides trailing arguments equal to their default.
+    tensors = (*tensors, *((None,) * (len(fixtures.NAMES) + 1 - len(tensors))))
+    config = _case_configuration(None, case_config)
+    if config["expected"] == "PASS_NUMERIC":
+        return verify_csv(*tensors, case_config=case_config)
+    device = _csv_arguments(tensors, config)
+    for key in fixtures.PA_POOLS:
+        value = device[key]
+        if value is not None:
+            device[key] = (
+                _span(value)
+                .clone()
+                .as_strided(value.shape, value.stride(), value.storage_offset())
+            )
+    reference = next(t for t in tensors if t is not None)
+    if config["expected"] == "PASS_CAPTURE":
+        return capture(reference, case_config=case_config, device_inputs=device)
+    mutation = config.get("mutation")
+    details = config.get("mutation_args") or {}
+    if mutation:
+        fixtures.mutate(device, mutation, details)
+    return reject(reference, case_config=case_config, device_inputs=device)
+
+
+_TTK_LIBRARY = None
+
+
+def _only_megakda(path):
+    """Leave namespace discovery intact for mixed or non-CSV inputs."""
+    if Path(path).suffix.lower() != ".csv":
+        return False
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as stream:
+            rows = csv.DictReader(stream)
+            expected = "torch.ops.cann_ops_transformer.mega_recurrent_kda"
+            if next(rows, {}).get("api_name") != expected:
+                return False
+            return all(row.get("api_name") == expected for row in rows)
+    except (OSError, UnicodeError, csv.Error):
+        return False
+
+
+def _reuse_ttk_extension(extension, input_files):
+    # TTK imports the torch.ops namespace to register the op. The custom
+    # wheel already did that. Importing CANN's full package builds other ops.
+    if not os.environ.get("TTK_PARENT_PID") or sys.argv[1:2] != ["e2e"]:
+        return
+    if extension.__name__ != "cann_ops_transformer_custom" or not input_files:
+        return
+    if all(_only_megakda(path) for path in input_files):
+        sys.modules.setdefault("cann_ops_transformer", extension)
+
+
+def register_ttk_api():
+    """Test-only overload for case metadata. The installed default schema stays unchanged."""
+    global _TTK_LIBRARY
+    if _TTK_LIBRARY is not None:
+        return
+    from ttk.switches import get_global_storage
+
+    operator = fixtures.load_operator()
+    library = torch.library.Library("cann_ops_transformer", "FRAGMENT")
+    fields = ", ".join(
+        f"Tensor? {name}=None" for name in (*fixtures.NAMES, "cu_seqlens")
+    )
+    library.define(f"mega_recurrent_kda.ttk({fields}, *, str case_config) -> Any")
+    library.impl("mega_recurrent_kda.ttk", _run_csv, "PrivateUse1")
+    _TTK_LIBRARY = library
+    _reuse_ttk_extension(
+        operator.extension, getattr(get_global_storage(), "input_files", None)
+    )
+
+
+class MegaRecurrentKdaThirdParty:
+    """Let TTK sync the spec together with the reference implementation."""
+
+    def __call__(self, *, case_config, **inputs):
+        ordered = tuple(inputs[name] for name in (*fixtures.NAMES, "cu_seqlens"))
+        return verify_csv_peer(*ordered, case_config=case_config)
+
+
+class MegaRecurrentKdaTestSpec:
+    tolerance = {
+        dtype: {"standard": "cross_check", "level": "L2"}
+        for dtype in ("bfloat16", "float16", "float32")
+    }
     golden = staticmethod(verify_csv_hp)
     customize_inputs = staticmethod(_customize_csv_inputs)
-    third_party = {"torch": "kda_ttk_ops.verify_csv_peer"}
+    third_party = {"torch": MegaRecurrentKdaThirdParty}
+
+    @staticmethod
+    def describe(params):
+        configure_e2e(params["architecture"])
+        return {"dtypes": params["input_dtypes"]}

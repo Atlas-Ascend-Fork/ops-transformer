@@ -60,16 +60,18 @@ def run(
     cu_seqlens=None,
     *,
     reference_cores=0,
+    architecture=None,
 ):
     """Return five NPU outputs, preserving caller inputs and unselected PA rows."""
-    if os.environ.get("KDA_ARCH", "arch35") in ("arch35", "arch92"):
+    if architecture is None:
+        architecture = os.environ.get("KDA_ARCH", "arch35")
+    if architecture in ("arch35", "arch92"):
         arguments = locals().copy()
         from ._step_aligned import run_aligned
 
         return run_aligned(
             **arguments,
             device_kind="npu",
-            architecture=os.environ.get("KDA_ARCH", "arch35"),
         )
     device = (
         hidden_states.device
