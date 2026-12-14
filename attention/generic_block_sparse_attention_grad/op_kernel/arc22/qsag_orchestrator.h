@@ -152,6 +152,9 @@ public:
             AscendC::WaitEvent(KV_FREE);
 #endif
         }
+#ifdef __DAV_C220_CUBE__
+        cube_.Destroy(pipe);
+#endif
 #ifndef __DAV_C220_CUBE__
         PipeBarrier<PIPE_ALL>();
         AscendC::SyncAll<true>();
