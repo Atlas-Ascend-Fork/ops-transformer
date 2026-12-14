@@ -103,7 +103,7 @@ class BlockSparseAttentionGradOpBuilder(OpBuilder):
 
 
 _op_builder = BlockSparseAttentionGradOpBuilder()
-_op_module = _op_builder.load()
+_op_builder.ensure_initialized()
 
 
 @impl(get_as_library(), _op_builder.name, "PrivateUse1")
@@ -141,7 +141,8 @@ def block_sparse_attention_grad(
     返回 (dq, dk, dv)。
     """
     _check_quant_mode(query, quant_mode)
-    return _op_module.npu_block_sparse_attention_backward(
+    op_module = _op_builder.load()
+    return op_module.npu_block_sparse_attention_backward(
         d_out,
         query,
         key,
