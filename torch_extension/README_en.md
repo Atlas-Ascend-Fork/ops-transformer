@@ -9,11 +9,15 @@ English | [简体中文](./README.md)
 ### Prerequisites
 
 - OS: Linux
-- Python: 3.8+
-- Compiler: GCC 9.4.0+
+- Python:
+  - PyTorch < 2.9.0: 3.9+
+  - PyTorch >= 2.9.0: 3.10+
+- Compiler:
+  - PyTorch < 2.12.0: GCC 9.4.0+
+  - PyTorch >= 2.12.0: GCC with C++20 support (GCC 11.3.0+ recommended)
 - Frameworks:
   - PyTorch>=2.6.0
-  - torch_npu (matching your PyTorch version)
+  - torch_npu (matching your PyTorch version and CANN version)
 - Toolkit: Ascend CANN Toolkit
 
 ### Building the Wheel Package
