@@ -32,6 +32,8 @@ using namespace AscendC;
 using namespace arch35FIA;
 
 namespace {
+constexpr uint32_t TND_NO_ROPE_MAX_HEAD_DIM = 256;
+
 const char* GetOrdinalSuffix(uint32_t num)
 {
     uint32_t mod100 = num % 100U;
@@ -1277,14 +1279,15 @@ ge::graphStatus CommonChecker::ValidateNoRopeLayoutDim(const FiaTilingInfo& fiaI
 
     if (std::find(noRopeLayoutSupportListD.begin(), noRopeLayoutSupportListD.end(), inputLayout) !=
         noRopeLayoutSupportListD.end()) {
-        OP_CHECK_IF(
-            fiaInfo.vHeadDim != 64 && fiaInfo.vHeadDim != 128 && fiaInfo.vHeadDim != 192 && fiaInfo.vHeadDim != 256,
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(fiaInfo.opName, "vHeadDim", std::to_string(fiaInfo.vHeadDim),
-                                                  "In " + QuantModeToSerialString(fiaInfo.quantMode) + " " +
-                                                      SituationToSerialString(fiaInfo.ropeMode) +
-                                                      " situation, when input_layout is TND, only query|key|value "
-                                                      "headDim = 64/128/192/256 are supported"),
-            return ge::GRAPH_FAILED);
+        const bool isAlignedHeadDim = (fiaInfo.vHeadDim != 0U) && (fiaInfo.vHeadDim <= TND_NO_ROPE_MAX_HEAD_DIM) &&
+                                      (fiaInfo.vHeadDim % BLOCK_SIZE_ALIGN_SIZE_16 == 0U);
+        OP_CHECK_IF(!isAlignedHeadDim,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(fiaInfo.opName, "vHeadDim", std::to_string(fiaInfo.vHeadDim),
+                                                          "In " + QuantModeToSerialString(fiaInfo.quantMode) + " " +
+                                                              SituationToSerialString(fiaInfo.ropeMode) +
+                                                              " situation, when input_layout is TND, query|key|value "
+                                                              "headDim should be 16-aligned and within [1, 256]"),
+                    return ge::GRAPH_FAILED);
     }
 
     return ge::GRAPH_SUCCESS;

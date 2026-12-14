@@ -1388,14 +1388,24 @@ bool RouteToFia(gert::TilingContext* context)
     // the original route, so cases that already passed continue to run on their previous path (no
     // route/performance change).
     const int64_t sparseMode = *(attrs->GetAttrPointer<int64_t>(ATTR_SPARSE_MODE_INDEX));
-    const bool isTndNoRopeD256 = (inputLayoutStr == "TND" && queryRopeD == 0 && queryD == valueD && queryD == 256);
-    if (isTndNoRopeD256 && sparseMode != 1) {
+    const bool isTndNoRopeSameD = (inputLayoutStr == "TND") && (queryRopeD == 0) && (queryD == valueD);
+    if (isTndNoRopeSameD && queryD == 256 && sparseMode != 1) {
         return false;
     }
 
-    // TND without rope only supports headDim 64/128/192/256 in FIA V3 (see CommonChecker::ValidateNoRopeLayoutDim);
-    // other headDim values are handled by the original route (FAI), which supports D up to 256.
-    if (inputLayoutStr == "TND" && queryRopeD == 0 && queryD == valueD && queryD != 64 && queryD != 128 &&
+    // SplitFuse aligns the KV row to 64 elements. Head dims that are 16-aligned but not 64-aligned
+    // (e.g. 80/96/112/144/...) fall into its strided-copy slow path, so route them to FIA V3 whose
+    // alignment-aware pipeline keeps every 16-aligned dim on the same high-performance template.
+    constexpr int64_t HEAD_DIM_ALIGN_16 = 16;
+    constexpr int64_t SPLIT_FUSE_ALIGN_64 = 64;
+    constexpr int64_t MAX_FAI_HEAD_DIM = 256;
+    const bool isTndNonNativeAlignedD = isTndNoRopeSameD && (queryD > 0) && (queryD <= MAX_FAI_HEAD_DIM) &&
+                                        (queryD % HEAD_DIM_ALIGN_16 == 0) && (queryD % SPLIT_FUSE_ALIGN_64 != 0);
+
+    // Non-16-aligned dims within [1, MAX_FAI_HEAD_DIM] keep the original FAI route, which supports arbitrary
+    // headDim up to 256. Dims above MAX_FAI_HEAD_DIM are invalid in every route, so let them fall through to
+    // FIA V3 whose checker (CommonChecker::ValidateNoRopeLayoutDim) rejects them with an explicit error.
+    if (isTndNoRopeSameD && queryD <= MAX_FAI_HEAD_DIM && !isTndNonNativeAlignedD && queryD != 64 && queryD != 128 &&
         queryD != 192 && queryD != 256) {
         return false;
     }
@@ -1404,7 +1414,7 @@ bool RouteToFia(gert::TilingContext* context)
                                   isPageAttention)) {
         return false;
     }
-    if (!isRopeSplit) {
+    if (!isRopeSplit && !isTndNonNativeAlignedD) {
         if (CheckSpecConditions(context)) {
             return false;
         }

@@ -41,6 +41,8 @@ constexpr uint32_t QK_HEAD_DIM_64 = 64;
 constexpr uint32_t QK_HEAD_DIM_128 = 128;
 constexpr uint32_t QK_HEAD_DIM_192 = 192;
 
+constexpr uint32_t HEAD_DIM_ALIGN_16 = 16;
+
 constexpr uint32_t ROPE_HEAD_DIM_0 = 0;
 constexpr uint32_t ROPE_HEAD_DIM_64 = 64;
 
@@ -241,14 +243,19 @@ void FiaTilingNonQuant::EmptyTensorProcess() const
 
 bool FiaTilingNonQuant::IsHighPerformanceTemplate() const
 {
-    if ((fiaInfo_->qkHeadDim == QK_HEAD_DIM_128 && fiaInfo_->ropeHeadDim == ROPE_HEAD_DIM_0 &&
-         fiaInfo_->vHeadDim == V_HEAD_DIM_128) ||
-        (fiaInfo_->qkHeadDim == QK_HEAD_DIM_64 && fiaInfo_->ropeHeadDim == ROPE_HEAD_DIM_0 &&
-         fiaInfo_->vHeadDim == V_HEAD_DIM_64) ||
+    // FiaBlockCubeNonQuantGqa (the high-performance pipeline) requires
+    // align(nopeDim, 16) + align(ropeDim, 16) <= 192 and align(nopeDim, 16) <= 128.
+    // Without rope the nope dim equals qkHeadDim, so every 16-aligned D up to 128 fits.
+    const bool gqaCubeDimSupported = (fiaInfo_->ropeMode == RopeMode::NO_ROPE) &&
+                                     (fiaInfo_->qkHeadDim == fiaInfo_->vHeadDim) && (fiaInfo_->qkHeadDim != 0U) &&
+                                     (fiaInfo_->qkHeadDim % HEAD_DIM_ALIGN_16 == 0U) &&
+                                     (fiaInfo_->qkHeadDim <= QK_HEAD_DIM_128);
+    const bool ropeHighPerformanceDim =
         (fiaInfo_->qkHeadDim == QK_HEAD_DIM_192 && fiaInfo_->ropeHeadDim == ROPE_HEAD_DIM_64 &&
          fiaInfo_->vHeadDim == V_HEAD_DIM_128) ||
         (fiaInfo_->qkHeadDim == QK_HEAD_DIM_128 && fiaInfo_->ropeHeadDim == ROPE_HEAD_DIM_64 &&
-         fiaInfo_->vHeadDim == V_HEAD_DIM_128)) {
+         fiaInfo_->vHeadDim == V_HEAD_DIM_128);
+    if (gqaCubeDimSupported || ropeHighPerformanceDim) {
         if (!(fiaInfo_->sysPrefixFlag || fiaInfo_->pseShiftFlag || fiaInfo_->kvPaddingSizeFlag ||
               fiaInfo_->qPaddingSizeFlag)) {
             return true;
