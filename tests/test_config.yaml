@@ -1367,6 +1367,7 @@ moe:
       - moe/moe_token_permute_grad/op_api
       - moe/moe_token_permute_grad/op_graph
       - moe/moe_token_permute_grad/op_kernel
+      - moe/moe_token_permute_grad/tests
     options:
       - moe_token_permute_grad
 

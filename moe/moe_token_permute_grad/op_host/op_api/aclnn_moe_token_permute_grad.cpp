@@ -168,6 +168,10 @@ aclnnStatus aclnnMoeTokenPermuteGradGetWorkspaceSize(const aclTensor* permutedOu
 
     // 获取activeNum
     auto permutedOutputGradShape = permutedOutputGrad->GetViewShape();
+    if (permutedOutputGradShape.GetDimNum() == 0) {
+        OP_LOGE_FOR_INVALID_SHAPEDIM("MoeTokenPermuteGrad", "permutedOutputGrad",
+                                     std::to_string(permutedOutputGradShape.GetDimNum()), ">= 1");
+    }
     CHECK_RET(permutedOutputGradShape.GetDimNum() > 0, ACLNN_ERR_PARAM_INVALID);
     int64_t activeNum = permutedOutputGradShape.GetDim(0);
 

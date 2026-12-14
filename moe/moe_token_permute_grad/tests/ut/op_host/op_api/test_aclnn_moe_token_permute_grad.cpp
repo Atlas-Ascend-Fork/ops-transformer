@@ -16,6 +16,7 @@
 #include <gmock/gmock.h>
 #include "experiment/metadef/common/util/error_manager/error_manager.h"
 #include "gtest/gtest.h"
+#include "base/err_msg.h"
 #include "../../../../op_host/op_api/aclnn_moe_token_permute_grad.h"
 #include "opdev/platform.h"
 #include "op_api_ut_common/tensor_desc.h"
@@ -23,6 +24,14 @@
 #include "op_api_ut_common/op_api_ut.h"
 
 using namespace std;
+
+constexpr const char kEz0011ErrorMessage[] = R"json({"error_info_list":[
+    {"errClass":"Operator Errors","errTitle":"Invalid_Argument_Tensor_Shape_Dim",
+     "ErrCode":"EZ0011",
+     "ErrMessage":"Parameter %s of %s has incorrect shape dim %s. It should be %s.",
+     "Arglist":"param_name, op_name, incorrect_dim, correct_dim",
+     "suggestion":{"Possible Cause":"N/A","Solution":"Check whether the shape dimension of input/output tensor is correct."}}
+]})json";
 
 class l2_moe_token_permute_grad_test : public testing::Test {
 protected:
@@ -149,6 +158,35 @@ TEST_F(l2_moe_token_permute_grad_test, Ascend950_moe_token_permute_grad_padded_m
     aclOpExecutor* executor = nullptr;
     aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
     EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(l2_moe_token_permute_grad_test, Ascend950_moe_token_permute_grad_permuted_output_grad_dim_zero)
+{
+    ASSERT_EQ(error_message::RegisterFormatErrorMessage(kEz0011ErrorMessage, sizeof(kEz0011ErrorMessage) - 1), 0);
+    auto permutedOutputGrad = TensorDesc({}, ACL_FLOAT16, ACL_FORMAT_ND).ValueRange(-10, 10);
+    auto sortedIndices = TensorDesc({6}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 2);
+    auto out = TensorDesc({2, 5}, ACL_FLOAT16, ACL_FORMAT_ND);
+    int64_t numTopk = 3;
+    bool paddedMode = false;
+
+    auto ut =
+        OP_API_UT(aclnnMoeTokenPermuteGrad, INPUT(permutedOutputGrad, sortedIndices, numTopk, paddedMode), OUTPUT(out));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    (void)ErrorManager::GetInstance().GetRawErrorMessages();
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
+
+    int32_t shapeDimReports = 0;
+    for (const auto& item : ErrorManager::GetInstance().GetRawErrorMessages()) {
+        SCOPED_TRACE(item.error_id + " (" + item.error_message + ")");
+        EXPECT_NE(item.error_id, "EZ9999");
+        if (item.error_id == "EZ0011") {
+            shapeDimReports++;
+            EXPECT_NE(item.error_message.find("permutedOutputGrad"), std::string::npos);
+        }
+    }
+    EXPECT_EQ(shapeDimReports, 1);
 }
 
 TEST_F(l2_moe_token_permute_grad_test, Ascend950_moe_token_permute_grad_permuted_output_grad_dtype_invalid)
