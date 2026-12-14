@@ -1704,6 +1704,12 @@ bool MatmulAllReduceTilingBase::SetA6CcuAlgo(const char* group, AscendC::Mc2CcTi
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "comm_mode", "ccu", reason.str().c_str());
         return false;
     }
+    constexpr uint32_t CCU_MESH1D_MAX_RANK_SIZE = 16U;
+    if (topoInfo.userRankSize > CCU_MESH1D_MAX_RANK_SIZE) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "rankSize", std::to_string(topoInfo.userRankSize).c_str(),
+                                              "Ascend 960dt CCU supports at most 16 ranks. Please use ai_cpu.");
+        return false;
+    }
     config.SetAlgConfig(A6_CCU_MESH_ALGO_NAME);
     return true;
 }

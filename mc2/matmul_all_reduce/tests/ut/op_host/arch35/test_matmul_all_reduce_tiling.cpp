@@ -139,10 +139,14 @@ TEST_P(MatmulAllReduceArch35TilingTest, param)
         Mc2Hcom::MC2HcomTopologyMocker::GetInstance().Reset();
         ASSERT_TRUE(tilingOk);
         ASSERT_NE(tilingInfo.tilingData, nullptr);
-        if (param.case_name == "A6Ccu_a8w8_comm_quant_m3000_ranksize_4_fullmesh") {
+        if (param.case_name == "A6Ccu_a8w8_comm_quant_m3000_ranksize_4_fullmesh" ||
+            param.case_name == "A6Ccu_a8w8_comm_quant_m3000_ranksize_16_fullmesh") {
             Mc2Tiling::QuantMatmulAllReduceTilingDataA5 tilingData{};
             ASSERT_GE(tilingInfo.tilingDataSize, sizeof(tilingData));
             std::memcpy(&tilingData, tilingInfo.tilingData.get(), sizeof(tilingData));
+            if (param.ranksize == 16) {
+                EXPECT_EQ(tilingData.param.isInputCommQuantScale, 1U);
+            }
             ExpectCcuCommTiling(tilingData.mc2CcTiling, HCCL_CMD_ALLTOALL);
             ExpectCcuCommTiling(tilingData.mc2CcTilingComm, HCCL_CMD_ALLGATHER);
             return;
