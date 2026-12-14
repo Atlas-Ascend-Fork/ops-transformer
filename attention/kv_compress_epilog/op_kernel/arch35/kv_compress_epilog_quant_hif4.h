@@ -142,7 +142,7 @@ private:
 
     int64_t groupsPerRow_ = 0;     // 单行 group 数 = d / 64（ValidateShapes 保证 d % 64 == 0）
     int64_t rowFactor_ = 0;        // 批内行数（tiling group 容量公式得出）
-    int64_t scaleSegOffBytes_ = 0; // 输出槽内 scale 段字节偏移 = alignGroupNum*32
+    int64_t scaleSegOffBytes_ = 0; // 输出槽内 scale 段字节偏移 = 每行 data 段字节数 = d/2
     int64_t scaleRowBytes_ = 0;    // 单行 scale 字节数 = (d/64)*4 = d/16
     int64_t scaleRowStride_ = 0;   // scale 行在 UB 中的占用 = RoundUp(scaleRowBytes_, 32)
     constexpr static Reg::CastTrait castTrait_ = {Reg::RegLayout::ZERO, Reg::SatMode::UNKNOWN,

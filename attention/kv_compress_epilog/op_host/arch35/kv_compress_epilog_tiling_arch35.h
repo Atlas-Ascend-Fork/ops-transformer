@@ -56,7 +56,7 @@ constexpr int64_t HIF_SCALE_ROW_ALIGN = 32;
 // ---------- mode 5 (HiF4) Constants ----------
 // 每 group data 输出字节数（64 元素 x 0.5B）
 constexpr int64_t HIF4_GROUP_DATA_BYTES = 32;
-// kernel 批 group 数的 256 对齐粒度（alignGroupNum / tailAlignGroupNumOf*；256 对齐蕴含 128 对齐）
+// kernel 批 group 数的 256 对齐粒度（alignGroupNum；256 对齐蕴含 128 对齐）
 constexpr int64_t HIF4_GROUP_ALIGN = 256;
 // 紧凑 scale 暂存尾部预留（RepackScale 非对齐读的越界预读，见 kernel 侧同名常量）
 constexpr int64_t HIF4_SCALE_PACK_SLACK_BYTES = 512;
@@ -159,9 +159,7 @@ private:
     int64_t tailRowFactorOfFormerBlock_ = 0;
     int64_t tailRowFactorOfTailBlock_ = 0;
     // mode 5 (HiF4) 专用：group 容量公式产出
-    int64_t alignGroupNum_ = 0;                  // 整批 group 数 = RoundUp(rowUbCap, 256)
-    int64_t tailAlignGroupNumOfFormerBlock_ = 0; // 满载核尾批 group 数（尾批行数 x groupsPerRow 向上 256 取整）
-    int64_t tailAlignGroupNumOfTailBlock_ = 0; // 尾核尾批 group 数，同上
+    int64_t alignGroupNum_ = 0; // 整批 group 数 = RoundUp(rowUbCap, 256)
 
     // mode 3/4/5/6 (MXFP8/MXFP4/HiF4/HiF8) 路径专用
     int64_t layout_ = 0;                 // 0=legacy(不写) 1=layout1(2D) 2=layout2(4D)

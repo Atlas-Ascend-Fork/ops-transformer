@@ -121,7 +121,7 @@ TILING_DATA_FIELD_DEF(int64_t, rowFactor);
 TILING_DATA_FIELD_DEF(int64_t, tailRowFactorOfFormerBlock);
 TILING_DATA_FIELD_DEF(int64_t, tailRowFactorOfTailBlock);
 TILING_DATA_FIELD_DEF(float, scalesAttr);
-// ===== 以下 6 字段仅 mode 3/4/5 路径（TilingKey 2xxx/21xx/3xxx）写入并读取；=====
+// ===== 以下 6 字段仅 mode 3/4/5/6 路径（TilingKey 2xxx/21xx/3xxx/4xxx）写入并读取；=====
 // ===== legacy 路径（key 0）不读不写，其值无意义。=====
 TILING_DATA_FIELD_DEF(int64_t, layout);
 // cache 布局标记，由 cache rank 派生：1 = layout1 平铺 2D [N, kvCacheCol]；
@@ -147,16 +147,13 @@ TILING_DATA_FIELD_DEF(int64_t, layout2TokenBundleSize);
 TILING_DATA_FIELD_DEF(int64_t, layout2CacheCol);
 // 【仅 layout2】cache dim3 的物理列宽（storage shape 最后一维），单位：字节。
 // 约束：layout2CacheCol >= layout2TokenBundleSize；块尾间隙不写。
-// ===== 以下 4 字段仅 mode 5（HiF4，TilingKey 3xxx）写入并读取；legacy/mxfp 路径不读不写。=====
+// ===== 以下 2 字段仅全行量化路径（mode 5/6，TilingKey 3xxx/4xxx）写入并读取；
+//       legacy/mxfp 路径不读不写。=====
 TILING_DATA_FIELD_DEF(int64_t, usedCoreNum);
+// 实际启用核数，kernel 按 blockIdx >= usedCoreNum 直接返回。
 TILING_DATA_FIELD_DEF(int64_t, alignGroupNum);
-// 整批 group 数 = RoundUp(rowUbCap, 256)（rowUbCap = rowFactor * groupsPerRow），
+// 【仅 mode 5】整批 group 数 = RoundUp(rowUbCap, 256)（rowUbCap = rowFactor * groupsPerRow），
 // kernel 各 UB 缓冲（x 槽/输出槽/中间结果缓冲）均按该 group 数申请。
-TILING_DATA_FIELD_DEF(int64_t, tailAlignGroupNumOfFormerBlock);
-// 满载核尾批 group 数 = RoundUp(tailRowFactorOfFormerBlock * groupsPerRow, 256)。
-// 尾批行数整除时 tailRowFactorOfFormerBlock 记满批 rowFactor，此时该值即 alignGroupNum。
-TILING_DATA_FIELD_DEF(int64_t, tailAlignGroupNumOfTailBlock);
-// 尾核尾批 group 数，同上。
 END_TILING_DATA_DEF;
 
 REGISTER_TILING_DATA_CLASS(KvCompressEpilog, KvCompressEpilogTilingData)

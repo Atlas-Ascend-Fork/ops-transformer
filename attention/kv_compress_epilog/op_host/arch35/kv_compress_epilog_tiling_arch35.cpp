@@ -760,8 +760,6 @@ void KvCompressEpilogTilingArch35::DumpTilingInfo()
     }
     if (tilingData_.get_quantMode() == QUANT_MODE_HIF4) {
         info << ", alignGroupNum: " << tilingData_.get_alignGroupNum();
-        info << ", tailAlignGroupNumOfFormerBlock: " << tilingData_.get_tailAlignGroupNumOfFormerBlock();
-        info << ", tailAlignGroupNumOfTailBlock: " << tilingData_.get_tailAlignGroupNumOfTailBlock();
     }
 
     OP_LOGI(context_->GetNodeName(), "%s", info.str().c_str());
@@ -893,8 +891,6 @@ ge::graphStatus KvCompressEpilogTilingArch35::DoHif4Tiling()
     // 尾批行数：整除记满批 rowFactor，非整除为余数（kernel RowsInLoop 据此取最后一批的实际行数）
     tailRowFactorOfFormerBlock_ = rowOfFormerBlock_ % rowFactor_ == 0 ? rowFactor_ : rowOfFormerBlock_ % rowFactor_;
     tailRowFactorOfTailBlock_ = rowOfTailBlock_ % rowFactor_ == 0 ? rowFactor_ : rowOfTailBlock_ % rowFactor_;
-    tailAlignGroupNumOfFormerBlock_ = RoundUp(tailRowFactorOfFormerBlock_ * groupsPerRow, HIF4_GROUP_ALIGN);
-    tailAlignGroupNumOfTailBlock_ = RoundUp(tailRowFactorOfTailBlock_ * groupsPerRow, HIF4_GROUP_ALIGN);
 
     tilingData_.set_bs(bs_);
     tilingData_.set_d(d_);
@@ -917,8 +913,6 @@ ge::graphStatus KvCompressEpilogTilingArch35::DoHif4Tiling()
     tilingData_.set_tailRowFactorOfTailBlock(tailRowFactorOfTailBlock_);
     tilingData_.set_usedCoreNum(static_cast<int64_t>(usedCoreNums_));
     tilingData_.set_alignGroupNum(alignGroupNum_);
-    tilingData_.set_tailAlignGroupNumOfFormerBlock(tailAlignGroupNumOfFormerBlock_);
-    tilingData_.set_tailAlignGroupNumOfTailBlock(tailAlignGroupNumOfTailBlock_);
     tilingData_.set_scalesAttr(scalesAttr_);
     tilingData_.set_layout(layout_);
     tilingData_.set_cacheRows(cacheRows_);
@@ -1060,7 +1054,7 @@ ge::graphStatus KvCompressEpilogTilingArch35::DoHif8Tiling()
 
 uint64_t KvCompressEpilogTilingArch35::GetHif8TilingKey() const
 {
-    // 百位区分布局（30xx=layout1 2D，31xx=layout2 4D）；个位预留。
+    // 百位区分布局（40xx=layout1 2D，41xx=layout2 4D）；个位预留。
     return layout_ == MXFP_LAYOUT_2 ? 4100UL : 4000UL;
 }
 
