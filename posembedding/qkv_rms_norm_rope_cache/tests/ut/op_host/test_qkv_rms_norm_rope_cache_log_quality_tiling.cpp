@@ -76,9 +76,15 @@ __attribute__((weak)) int32_t ReportInnerErrMsg(const char* file_name, const cha
     (void)vsnprintf(message, sizeof(message), format != nullptr ? format : "", args);
     va_end(args);
     if (!errmsg_capture::Enabled()) {
-        (void)func;
-        (void)line;
-        return ErrorManager::GetInstance().ReportInterErrMessage(error_code != nullptr ? error_code : "", message);
+        std::string fullMessage = message;
+        fullMessage.append("[FUNC:")
+            .append(func != nullptr ? func : "")
+            .append("][FILE:")
+            .append(error_message::TrimPath(file_name != nullptr ? file_name : ""))
+            .append("][LINE:")
+            .append(std::to_string(line))
+            .append("]");
+        return ErrorManager::GetInstance().ReportInterErrMessage(error_code != nullptr ? error_code : "", fullMessage);
     }
     errmsg_capture::ReportedError error;
     error.code = error_code != nullptr ? error_code : "";
