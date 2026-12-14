@@ -137,6 +137,10 @@ protected:
     bool IsCcuCommEngine() const;
     // CCU 引擎下逐轮校验单卡 AlltoAllV 发送量与接收量均不超过 256MB，超限报错拦截
     ge::graphStatus CheckCcuCommSizeLimit(uint32_t expertNum);
+    ge::graphStatus CheckCcuCommTotalLoopCount(uint32_t expertNum);
+    uint64_t CalcCcuRowBytes() const;
+    ge::graphStatus CheckCcuSingleCommBytes(uint32_t expertNum, uint64_t xRowBytes);
+    ge::graphStatus CheckCcuTotalCommBytes(uint64_t xRowBytes);
     void PrintGMMQuantTilingData(const Mc2GroupedMatmulTilingData::GMMQuantTilingData& data) const;
     void PrintTaskTilingInfo(const MC2KernelTemplate::TaskTilingInfo& taskTilingInfo) const;
     uint64_t permuteScaleOutSize_{0};

@@ -90,6 +90,20 @@ protected:
 
     bool usingApaceImpl_ = false;
 
+    ge::graphStatus GetGroupAndEpWorldSize(const gert::RuntimeAttrs* attrs);
+    ge::graphStatus CheckPerExpertCountRange(const gert::TilingContext* context, const int64_t* sendCountsLocal,
+                                             const int64_t* recvCountsLocal, uint64_t epWorldSize, uint64_t eExpert,
+                                             uint64_t bsk, uint64_t a) const;
+    ge::graphStatus CheckCommonShapeRelation(const gert::TilingContext* context, uint64_t h1) const;
+    ge::graphStatus CheckPermuteOutRelation(const gert::TilingContext* context, uint64_t h1) const;
+    ge::graphStatus CheckSharedExpertShapeRelation(const gert::TilingContext* context) const;
+    ge::graphStatus CheckSharedExpertOutputRelation(const gert::TilingContext* context) const;
+    ge::graphStatus CheckGmmDims(const gert::TilingContext* context);
+    ge::graphStatus CheckMmDims(const gert::TilingContext* context);
+    ge::graphStatus GetCommCountsInfo(gert::TilingContext* context, const gert::RuntimeAttrs* attrs);
+    ge::graphStatus GetFusionShapeInfo(const gert::TilingContext* context, const gert::RuntimeAttrs* attrs);
+    ge::graphStatus RunShapeAndAttrChecks();
+
 private:
     int32_t maxM_ = 0;
     int32_t maxN_ = 0;
@@ -135,6 +149,8 @@ public:
     ge::graphStatus Process();
 
 private:
+    void SetInputBasicParams(uint64_t M, uint64_t N, uint64_t K, bool transB, ge::DataType aDtype, ge::DataType bDtype,
+                             ge::DataType cDtype, uint32_t groupNum);
     AlltoAllvGmmTiling& parent_;
 };
 } // namespace optiling

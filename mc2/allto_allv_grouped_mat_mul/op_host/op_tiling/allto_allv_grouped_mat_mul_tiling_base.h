@@ -67,7 +67,16 @@ protected:
     bool IsCcuCommEngine() const;
     // CCU 引擎下逐轮校验单卡 AlltoAllV 发送量与接收量均不超过 256MB，超限报错拦截
     ge::graphStatus CheckCcuCommSizeLimit(uint32_t expertNum);
+    ge::graphStatus CheckCcuCommTotalLoopCount(uint32_t expertNum);
+    uint64_t CalcCcuRowBytes() const;
+    ge::graphStatus CheckCcuSingleCommBytes(uint32_t expertNum, uint64_t xRowBytes);
+    ge::graphStatus CheckCcuTotalCommBytes(uint64_t xRowBytes);
     bool IsApaceImplPlatform() const;
+    ge::graphStatus GetCommAttrs(const gert::RuntimeAttrs* attrs);
+    ge::graphStatus GetTransPermuteAndMmAttrs(const gert::RuntimeAttrs* attrs);
+    ge::graphStatus CheckDescFormat(const gert::CompileTimeTensorDesc* desc, const char* name, bool required) const;
+    ge::graphStatus CheckInputDescsFormat() const;
+    ge::graphStatus CheckOutputDescsFormat() const;
 };
 
 class AlltoAllvGmmTilingCommon {

@@ -207,7 +207,10 @@ ge::graphStatus AlltoAllvMXQuantGmmTiling::DoGmmTiling(uint64_t gmmxMSzie)
 ge::graphStatus AlltoAllvMXQuantGmmTiling::CheckQuantGroupSize() const
 {
     OP_LOGD(context_->GetNodeName(), "start CheckQuantGroupSize.");
-    auto groupSizePtr = context_->GetAttrs()->GetAttrPointer<int64_t>(ATTR_GROUP_SIZE_INDEX);
+    auto attrs = context_->GetAttrs();
+    OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "attrs"),
+                    return ge::GRAPH_FAILED);
+    auto groupSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_GROUP_SIZE_INDEX);
     OP_TILING_CHECK(groupSizePtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "groupSize"),
                     return ge::GRAPH_FAILED);
     uint64_t groupSizeK = static_cast<uint64_t>(*groupSizePtr) & GROUP_MNK_BIT_SIZE;

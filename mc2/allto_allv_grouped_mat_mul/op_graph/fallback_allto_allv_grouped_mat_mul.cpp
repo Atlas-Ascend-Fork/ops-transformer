@@ -79,6 +79,67 @@ static ge::graphStatus CheckOutputTensors(const gert::Tensor* gmmY, const gert::
     return ge::GRAPH_SUCCESS;
 }
 
+struct AlltoAllvGmmFallbackParams {
+    const gert::Tensor* gmmX = nullptr;
+    const gert::Tensor* gmmWeight = nullptr;
+    const gert::Tensor* sendCountsTensor = nullptr;
+    const gert::Tensor* recvCountsTensor = nullptr;
+    const gert::Tensor* mmX = nullptr;
+    const gert::Tensor* mmWeight = nullptr;
+    const gert::Tensor* gmmY = nullptr;
+    const gert::Tensor* mmY = nullptr;
+    const gert::Tensor* permuteOut = nullptr;
+    const char* group = nullptr;
+    const int64_t* epWorldSize = nullptr;
+    const gert::TypedContinuousVector<int64_t>* sendCounts = nullptr;
+    const gert::TypedContinuousVector<int64_t>* recvCounts = nullptr;
+    const bool* transGmmWeight = nullptr;
+    const bool* transMmWeight = nullptr;
+    const bool* permuteOutFlag = nullptr;
+    const char* commMode = nullptr;
+};
+
+// 获取输入参数
+static void GetInputTensors(gert::OpExecuteContext* host_api_ctx, AlltoAllvGmmFallbackParams& params)
+{
+    params.gmmX = host_api_ctx->GetInputTensor(static_cast<size_t>(ops::AlltoAllvGroupedMatMulInputIdx::K_GMM_X));
+    params.gmmWeight =
+        host_api_ctx->GetInputTensor(static_cast<size_t>(ops::AlltoAllvGroupedMatMulInputIdx::K_GMM_WEIGHT));
+    params.sendCountsTensor = host_api_ctx->GetOptionalInputTensor(
+        static_cast<size_t>(ops::AlltoAllvGroupedMatMulInputIdx::K_SEND_COUNTS_TENSOR));
+    params.recvCountsTensor = host_api_ctx->GetOptionalInputTensor(
+        static_cast<size_t>(ops::AlltoAllvGroupedMatMulInputIdx::K_RECV_COUNTS_TENSOR));
+    params.mmX = host_api_ctx->GetOptionalInputTensor(static_cast<size_t>(ops::AlltoAllvGroupedMatMulInputIdx::K_MM_X));
+    params.mmWeight =
+        host_api_ctx->GetOptionalInputTensor(static_cast<size_t>(ops::AlltoAllvGroupedMatMulInputIdx::K_MM_WEIGHT));
+}
+
+// 获取属性
+static ge::graphStatus GetAttrs(gert::OpExecuteContext* host_api_ctx, AlltoAllvGmmFallbackParams& params)
+{
+    const gert::RuntimeAttrs* attrs = host_api_ctx->GetAttrs();
+    OPS_ERR_IF(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT("AlltoAllvGroupedMatMulFallback", "attrs"),
+               return ge::GRAPH_FAILED);
+    params.group = attrs->GetStr(static_cast<size_t>(ops::AlltoAllvGroupedMatMulAttrIdx::K_GROUP));
+    params.epWorldSize = attrs->GetInt(static_cast<size_t>(ops::AlltoAllvGroupedMatMulAttrIdx::K_EP_WORLD_SIZE));
+    params.sendCounts = attrs->GetListInt(static_cast<size_t>(ops::AlltoAllvGroupedMatMulAttrIdx::K_SEND_COUNTS));
+    params.recvCounts = attrs->GetListInt(static_cast<size_t>(ops::AlltoAllvGroupedMatMulAttrIdx::K_RECV_COUNTS));
+    params.transGmmWeight = attrs->GetBool(static_cast<size_t>(ops::AlltoAllvGroupedMatMulAttrIdx::K_TRANS_GMM_WEIGHT));
+    params.transMmWeight = attrs->GetBool(static_cast<size_t>(ops::AlltoAllvGroupedMatMulAttrIdx::K_TRANS_MM_WEIGHT));
+    params.permuteOutFlag = attrs->GetBool(static_cast<size_t>(ops::AlltoAllvGroupedMatMulAttrIdx::K_PERMUTE_OUT_FLAG));
+    params.commMode = attrs->GetStr(static_cast<size_t>(K_COMM_MODE));
+    return ge::GRAPH_SUCCESS;
+}
+
+// 获取输出参数
+static void GetOutputTensors(gert::OpExecuteContext* host_api_ctx, AlltoAllvGmmFallbackParams& params)
+{
+    params.gmmY = host_api_ctx->GetOutputTensor(static_cast<size_t>(ops::AlltoAllvGroupedMatMulOutputIdx::K_GMM_Y));
+    params.mmY = host_api_ctx->GetOutputTensor(static_cast<size_t>(ops::AlltoAllvGroupedMatMulOutputIdx::K_MM_Y));
+    params.permuteOut =
+        host_api_ctx->GetOutputTensor(static_cast<size_t>(ops::AlltoAllvGroupedMatMulOutputIdx::K_PERMUTE_OUT));
+}
+
 // 主执行函数
 static ge::graphStatus AlltoAllvGroupedMatMulExecuteFunc(gert::OpExecuteContext* host_api_ctx)
 {
@@ -86,41 +147,16 @@ static ge::graphStatus AlltoAllvGroupedMatMulExecuteFunc(gert::OpExecuteContext*
     OPS_ERR_IF(host_api_ctx == nullptr, OP_LOGE_WITH_INVALID_INPUT("AlltoAllvGroupedMatMulFallback", "host_api_ctx"),
                return ge::GRAPH_FAILED);
 
-    // 获取输入参数
-    const gert::Tensor* gmmX =
-        host_api_ctx->GetInputTensor(static_cast<size_t>(ops::AlltoAllvGroupedMatMulInputIdx::K_GMM_X));
-    const gert::Tensor* gmmWeight =
-        host_api_ctx->GetInputTensor(static_cast<size_t>(ops::AlltoAllvGroupedMatMulInputIdx::K_GMM_WEIGHT));
-    const gert::Tensor* sendCountsTensor = host_api_ctx->GetOptionalInputTensor(
-        static_cast<size_t>(ops::AlltoAllvGroupedMatMulInputIdx::K_SEND_COUNTS_TENSOR));
-    const gert::Tensor* recvCountsTensor = host_api_ctx->GetOptionalInputTensor(
-        static_cast<size_t>(ops::AlltoAllvGroupedMatMulInputIdx::K_RECV_COUNTS_TENSOR));
-    const gert::Tensor* mmX =
-        host_api_ctx->GetOptionalInputTensor(static_cast<size_t>(ops::AlltoAllvGroupedMatMulInputIdx::K_MM_X));
-    const gert::Tensor* mmWeight =
-        host_api_ctx->GetOptionalInputTensor(static_cast<size_t>(ops::AlltoAllvGroupedMatMulInputIdx::K_MM_WEIGHT));
-
-    // 获取属性
-    const gert::RuntimeAttrs* attrs = host_api_ctx->GetAttrs();
-    OPS_ERR_IF(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT("AlltoAllvGroupedMatMulFallback", "attrs"),
-               return ge::GRAPH_FAILED);
-    const char* group = attrs->GetStr(static_cast<size_t>(ops::AlltoAllvGroupedMatMulAttrIdx::K_GROUP));
-    const int64_t* epWorldSize =
-        attrs->GetInt(static_cast<size_t>(ops::AlltoAllvGroupedMatMulAttrIdx::K_EP_WORLD_SIZE));
-    const gert::TypedContinuousVector<int64_t>* sendCounts =
-        attrs->GetListInt(static_cast<size_t>(ops::AlltoAllvGroupedMatMulAttrIdx::K_SEND_COUNTS));
-    const gert::TypedContinuousVector<int64_t>* recvCounts =
-        attrs->GetListInt(static_cast<size_t>(ops::AlltoAllvGroupedMatMulAttrIdx::K_RECV_COUNTS));
-    const bool* transGmmWeight =
-        attrs->GetBool(static_cast<size_t>(ops::AlltoAllvGroupedMatMulAttrIdx::K_TRANS_GMM_WEIGHT));
-    const bool* transMmWeight =
-        attrs->GetBool(static_cast<size_t>(ops::AlltoAllvGroupedMatMulAttrIdx::K_TRANS_MM_WEIGHT));
-    const bool* permuteOutFlag =
-        attrs->GetBool(static_cast<size_t>(ops::AlltoAllvGroupedMatMulAttrIdx::K_PERMUTE_OUT_FLAG));
-    const char* commMode = attrs->GetStr(static_cast<size_t>(K_COMM_MODE));
+    AlltoAllvGmmFallbackParams params;
+    GetInputTensors(host_api_ctx, params);
+    ge::graphStatus ret = GetAttrs(host_api_ctx, params);
+    if (ret != ge::GRAPH_SUCCESS) {
+        return ret;
+    }
 
     // 输入参数和属性的校验
-    ge::graphStatus ret = CheckInputsAndAttrs(gmmX, gmmWeight, group, epWorldSize, transGmmWeight, commMode);
+    ret = CheckInputsAndAttrs(params.gmmX, params.gmmWeight, params.group, params.epWorldSize, params.transGmmWeight,
+                              params.commMode);
     if (ret != ge::GRAPH_SUCCESS) {
         return ret;
     }
@@ -128,24 +164,22 @@ static ge::graphStatus AlltoAllvGroupedMatMulExecuteFunc(gert::OpExecuteContext*
     // 解析 sendCounts 和 recvCounts
     std::vector<int64_t> actSendCountsSeqArray;
     std::vector<int64_t> actRecvCountsSeqArray;
-    ret = ParseSendRecvCounts(sendCounts, recvCounts, actSendCountsSeqArray, actRecvCountsSeqArray);
+    ret = ParseSendRecvCounts(params.sendCounts, params.recvCounts, actSendCountsSeqArray, actRecvCountsSeqArray);
     if (ret != ge::GRAPH_SUCCESS) {
         return ret;
     }
 
     // 获取并校验输出参数
-    auto gmmY = host_api_ctx->GetOutputTensor(static_cast<size_t>(ops::AlltoAllvGroupedMatMulOutputIdx::K_GMM_Y));
-    auto mmY = host_api_ctx->GetOutputTensor(static_cast<size_t>(ops::AlltoAllvGroupedMatMulOutputIdx::K_MM_Y));
-    auto permuteOut =
-        host_api_ctx->GetOutputTensor(static_cast<size_t>(ops::AlltoAllvGroupedMatMulOutputIdx::K_PERMUTE_OUT));
-    ret = CheckOutputTensors(gmmY, mmY, permuteOut);
+    GetOutputTensors(host_api_ctx, params);
+    ret = CheckOutputTensors(params.gmmY, params.mmY, params.permuteOut);
     if (ret != ge::GRAPH_SUCCESS) {
         return ret;
     }
     const auto apiRet =
-        EXEC_OPAPI_CMD(aclnnAlltoAllvGroupedMatMulV2, gmmX, gmmWeight, sendCountsTensor, recvCountsTensor, mmX,
-                       mmWeight, group, commMode, *epWorldSize, actSendCountsSeqArray, actRecvCountsSeqArray,
-                       *transGmmWeight, *transMmWeight, *permuteOutFlag, gmmY, mmY, permuteOut);
+        EXEC_OPAPI_CMD(aclnnAlltoAllvGroupedMatMulV2, params.gmmX, params.gmmWeight, params.sendCountsTensor,
+                       params.recvCountsTensor, params.mmX, params.mmWeight, params.group, params.commMode,
+                       *params.epWorldSize, actSendCountsSeqArray, actRecvCountsSeqArray, *params.transGmmWeight,
+                       *params.transMmWeight, *params.permuteOutFlag, params.gmmY, params.mmY, params.permuteOut);
     OPS_ERR_IF(
         apiRet != ge::GRAPH_SUCCESS,
         REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),

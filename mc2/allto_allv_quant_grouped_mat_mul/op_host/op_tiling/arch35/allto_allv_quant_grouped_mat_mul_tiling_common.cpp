@@ -287,7 +287,22 @@ ge::graphStatus AlltoAllvQuantGmmTilingCommon::CheckCcuCommSizeLimit(uint32_t ex
     if (!IsCcuCommEngine()) {
         return ge::GRAPH_SUCCESS;
     }
-    // ① CCU 总轮数上限：totalLoopCount = CeilDiv(e, expertNum) ≤ 8（最便宜，先拦）
+    if (CheckCcuCommTotalLoopCount(expertNum) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    const uint64_t xRowBytes = CalcCcuRowBytes();
+    if (CheckCcuSingleCommBytes(expertNum, xRowBytes) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (CheckCcuTotalCommBytes(xRowBytes) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+// ① CCU 总轮数上限：totalLoopCount = CeilDiv(e, expertNum) ≤ 8（最便宜，先拦）
+ge::graphStatus AlltoAllvQuantGmmTilingCommon::CheckCcuCommTotalLoopCount(uint32_t expertNum)
+{
     const uint64_t totalLoopCount = (e_ + expertNum - 1) / expertNum;
     if (totalLoopCount > A2AV_GMM_CCU_TARGET_COMM_ROUNDS) {
         OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
@@ -298,13 +313,21 @@ ge::graphStatus AlltoAllvQuantGmmTilingCommon::CheckCcuCommSizeLimit(uint32_t ex
             "or use the ai_cpu comm mode.");
         return ge::GRAPH_FAILED;
     }
-    // 通信的是输入 gmmX，行宽 = H1；fp4 打包为 uint8（2 元素/字节），其余按 dtype 字节数
-    uint64_t xRowBytes = 0;
+    return ge::GRAPH_SUCCESS;
+}
+
+// 通信的是输入 gmmX，行宽 = H1；fp4 打包为 uint8（2 元素/字节），其余按 dtype 字节数
+uint64_t AlltoAllvQuantGmmTilingCommon::CalcCcuRowBytes() const
+{
     if (gmmXDataType_ == ge::DT_FLOAT4_E2M1) {
-        xRowBytes = (h1_ + 1UL) / 2UL; // fp4 打包为 uint8，2 元素/字节
-    } else {
-        xRowBytes = h1_ * mc2tiling::GetDataTypeSize(context_->GetNodeName(), gmmXDataType_);
+        return (h1_ + 1UL) / 2UL;
     }
+    return h1_ * mc2tiling::GetDataTypeSize(context_->GetNodeName(), gmmXDataType_);
+}
+
+// ② 单次(卡对卡)通信量校验：逐轮、逐 peer 取最大值，任一个 peer 超过 256MB 即拦截（覆盖不均分场景）
+ge::graphStatus AlltoAllvQuantGmmTilingCommon::CheckCcuSingleCommBytes(uint32_t expertNum, uint64_t xRowBytes)
+{
     // 逐 peer（目标卡）维护按专家序号累加的行数前缀和，供按批切片计算每个 peer 的单次通信量
     std::vector<std::vector<uint64_t>> sendRowPrefix(epWorldSize_, std::vector<uint64_t>(e_ + 1, 0));
     std::vector<std::vector<uint64_t>> recvRowPrefix(epWorldSize_, std::vector<uint64_t>(e_ + 1, 0));
@@ -316,7 +339,6 @@ ge::graphStatus AlltoAllvQuantGmmTilingCommon::CheckCcuCommSizeLimit(uint32_t ex
                 recvRowPrefix[peerIdx][expertIdx] + static_cast<uint64_t>(recvCounts[peerIdx * e_ + expertIdx]);
         }
     }
-    // ② 单次(卡对卡)通信量校验：逐轮、逐 peer 取最大值，任一个 peer 超过 256MB 即拦截（覆盖不均分场景）
     uint64_t maxPeerSendBytes = 0;
     uint64_t maxPeerRecvBytes = 0;
     for (uint64_t start = 0; start < e_; start += expertNum) {
@@ -338,7 +360,12 @@ ge::graphStatus AlltoAllvQuantGmmTilingCommon::CheckCcuCommSizeLimit(uint32_t ex
             "Reduce the token counts or H1, or use the ai_cpu comm mode.");
         return ge::GRAPH_FAILED;
     }
-    // ③ 总数据量校验：本卡全程(所有 peer、所有轮)收发总量 ≤ 8 × 256MB
+    return ge::GRAPH_SUCCESS;
+}
+
+// ③ 总数据量校验：本卡全程(所有 peer、所有轮)收发总量 ≤ 8 × 256MB
+ge::graphStatus AlltoAllvQuantGmmTilingCommon::CheckCcuTotalCommBytes(uint64_t xRowBytes)
+{
     const uint64_t totalBytesLimit =
         static_cast<uint64_t>(A2AV_GMM_CCU_TARGET_COMM_ROUNDS) * A2AV_GMM_CCU_SINGLE_COMM_BYTES_LIMIT;
     const uint64_t totalSendBytes = bsk_ * xRowBytes;

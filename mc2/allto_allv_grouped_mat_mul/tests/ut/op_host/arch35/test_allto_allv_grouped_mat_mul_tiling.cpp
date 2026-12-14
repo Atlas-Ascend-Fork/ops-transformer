@@ -662,6 +662,8 @@ static TestParam testParams[] = {
     {"Test_BSK_1", {{"BSK", "52428800"}, {"permuteOutFlag", "true"}}, {}, {}, ge::GRAPH_FAILED},
     // BS 过大
     {"Test_BS_1", {{"BS", "52428800"}, {"permuteOutFlag", "true"}}, {}, {}, ge::GRAPH_FAILED},
+    // BS 为 0 除零
+    {"Test_BS_zero", {{"BS", "0"}, {"permuteOutFlag", "true"}}, {}, {}, ge::GRAPH_FAILED},
     // H1 过大
     {"Test_H1", {{"H1", "65536"}, {"permuteOutFlag", "true"}}, {}, {}, ge::GRAPH_FAILED},
     // H2 + mmWeightDim0 不匹配

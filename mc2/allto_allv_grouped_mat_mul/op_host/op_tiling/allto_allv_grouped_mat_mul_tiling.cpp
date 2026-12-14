@@ -107,18 +107,45 @@ ge::graphStatus AlltoAllvGmmTiling::GetContextAttr(const gert::TilingContext* co
     auto attrs = context->GetAttrs();
     OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "attrs"),
                     return ge::GRAPH_FAILED);
+    if (GetGroupAndEpWorldSize(attrs) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
 
-    auto groupEpPtr = attrs->GetAttrPointer<char>(ATTR_GROUP_INDEX);
-    auto epWorldSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_EP_WORLD_SIZE_INDEX);
-    OP_TILING_CHECK((groupEpPtr == nullptr) || (epWorldSizePtr == nullptr),
+    hasSharedExpertFlag_ = IsShapePresent(context->GetOptionalInputShape(NON_QUANT_MM_X_INDEX));
+
+    auto permuteOutFlagPtr = attrs->GetAttrPointer<bool>(NON_QUANT_ATTR_PERMUTE_OUT_FLAG_INDEX);
+    OP_TILING_CHECK(permuteOutFlagPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "permuteOutFlag"),
+                    return ge::GRAPH_FAILED);
+    permuteOutFlag_ = *permuteOutFlagPtr;
+    tilingData->isPermuteOut = permuteOutFlag_;
+
+    auto transGmmWeightPtr = attrs->GetAttrPointer<bool>(NON_QUANT_ATTR_TRANS_GMM_WEIGHT_INDEX);
+    OP_TILING_CHECK(transGmmWeightPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "transGmmWeight"),
+                    return ge::GRAPH_FAILED);
+    transGmmWeight_ = *transGmmWeightPtr;
+    auto transMmWeightPtr = attrs->GetAttrPointer<bool>(NON_QUANT_ATTR_TRANS_MM_WEIGHT_INDEX);
+    OP_TILING_CHECK(transMmWeightPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "transMmWeight"),
+                    return ge::GRAPH_FAILED);
+    transMmWeight_ = hasSharedExpertFlag_ ? *transMmWeightPtr : false;
+
+    OP_LOGI(context_->GetNodeName(), "EpGroup is %s, epWorldSize is %lld.", groupPtr_, *epWorldSizePtr_);
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus AlltoAllvGmmTiling::GetGroupAndEpWorldSize(const gert::RuntimeAttrs* attrs)
+{
+    groupPtr_ = attrs->GetAttrPointer<char>(ATTR_GROUP_INDEX);
+    epWorldSizePtr_ = attrs->GetAttrPointer<int64_t>(ATTR_EP_WORLD_SIZE_INDEX);
+    OP_TILING_CHECK((groupPtr_ == nullptr) || (epWorldSizePtr_ == nullptr),
                     OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "group or epWorldSize"),
                     return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(*epWorldSizePtr == 0,
+    group_ = groupPtr_;
+    OP_TILING_CHECK(*epWorldSizePtr_ == 0,
                     OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "epWorldSize",
-                                              std::to_string(*epWorldSizePtr).c_str(), "positive value"),
+                                              std::to_string(*epWorldSizePtr_).c_str(), "positive value"),
                     return ge::GRAPH_FAILED);
 
-    auto platformInfo = context->GetPlatformInfo();
+    auto platformInfo = context_->GetPlatformInfo();
     platform_ascendc::PlatformAscendC ascendcPlatform(platformInfo);
     std::vector<int64_t> validEpWorldSizeValues;
     if (ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_3510 ||
@@ -128,36 +155,11 @@ ge::graphStatus AlltoAllvGmmTiling::GetContextAttr(const gert::TilingContext* co
     } else {
         validEpWorldSizeValues = {8, 16, 32, 64, 128};
     }
-    OP_TILING_CHECK(std::find(validEpWorldSizeValues.begin(), validEpWorldSizeValues.end(), *epWorldSizePtr) ==
+    OP_TILING_CHECK(std::find(validEpWorldSizeValues.begin(), validEpWorldSizeValues.end(), *epWorldSizePtr_) ==
                         validEpWorldSizeValues.end(),
                     OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "epWorldSize",
-                                              std::to_string(*epWorldSizePtr).c_str(), "valid set for this platform"),
+                                              std::to_string(*epWorldSizePtr_).c_str(), "valid set for this platform"),
                     return ge::GRAPH_FAILED);
-
-    auto mmXStorageShape = context->GetOptionalInputShape(NON_QUANT_MM_X_INDEX);
-    hasSharedExpertFlag_ = IsShapePresent(mmXStorageShape);
-
-    auto permuteOutFlagPtr = attrs->GetAttrPointer<bool>(NON_QUANT_ATTR_PERMUTE_OUT_FLAG_INDEX);
-    OP_TILING_CHECK(permuteOutFlagPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "permuteOutFlag"),
-                    return ge::GRAPH_FAILED);
-    permuteOutFlag_ = *permuteOutFlagPtr;
-    tilingData->isPermuteOut = permuteOutFlag_;
-
-    groupPtr_ = groupEpPtr;
-    group_ = groupEpPtr;
-    epWorldSizePtr_ = epWorldSizePtr;
-
-    auto transGmmWeightPtr = attrs->GetAttrPointer<bool>(NON_QUANT_ATTR_TRANS_GMM_WEIGHT_INDEX);
-    OP_TILING_CHECK(transGmmWeightPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "transGmmWeight"),
-                    return ge::GRAPH_FAILED);
-    transGmmWeight_ = *transGmmWeightPtr;
-
-    auto transMmWeightPtr = attrs->GetAttrPointer<bool>(NON_QUANT_ATTR_TRANS_MM_WEIGHT_INDEX);
-    OP_TILING_CHECK(transMmWeightPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "transMmWeight"),
-                    return ge::GRAPH_FAILED);
-    transMmWeight_ = hasSharedExpertFlag_ ? *transMmWeightPtr : false;
-
-    OP_LOGI(context_->GetNodeName(), "EpGroup is %s, epWorldSize is %lld.", groupPtr_, *epWorldSizePtr_);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -237,9 +239,6 @@ ge::graphStatus AlltoAllvGmmTiling::CheckMKN(const gert::TilingContext* context)
 
 ge::graphStatus AlltoAllvGmmTiling::CheckSendRecvDataVolumn(const gert::TilingContext* context) const
 {
-    uint64_t eExpert = tilingData->taskTilingInfo.e;
-    uint64_t epWorldSize = tilingData->taskTilingInfo.epWorldSize;
-
     auto attrs = context->GetAttrs();
     OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "attrs"),
                     return ge::GRAPH_FAILED);
@@ -252,40 +251,17 @@ ge::graphStatus AlltoAllvGmmTiling::CheckSendRecvDataVolumn(const gert::TilingCo
 
     const int64_t* sendCountsLocal = static_cast<const int64_t*>(sendCountsPtr->GetData());
     const int64_t* recvCountsLocal = static_cast<const int64_t*>(recvCountsPtr->GetData());
-    uint64_t recvSum = 0U;
-    uint64_t sendSum = 0U;
-    uint64_t H1 = tilingData->taskTilingInfo.H1;
     uint64_t bsk = context->GetInputShape(GMM_X_INDEX)->GetStorageShape().GetDim(0);
     uint64_t a = context->GetOutputShape(OUTPUT_GMM_Y_INDEX)->GetStorageShape().GetDim(0);
     uint64_t sendCountsSize = sendCountsPtr->GetSize();
     uint64_t recvCountsSize = recvCountsPtr->GetSize();
-    auto platformInfo = context->GetPlatformInfo();
-    platform_ascendc::PlatformAscendC ascendcPlatform(platformInfo);
-    if (NeedToCheckCounts()) {
-        for (uint64_t i = 1U; i <= epWorldSize; i++) {
-            recvSum = 0U;
-            sendSum = 0U;
-            for (uint64_t j = (i - 1U) * eExpert; j <= i * eExpert - 1U; j++) {
-                OP_TILING_CHECK(
-                    (sendCountsLocal[j] < NUM_ZERO) || (sendCountsLocal[j] > static_cast<int64_t>(bsk)),
-                    OP_LOGE_FOR_INVALID_VALUE(
-                        context_->GetNodeName(), "sendCounts",
-                        (std::string("sendCounts[") + std::to_string(j) + "]=" + std::to_string(sendCountsLocal[j]))
-                            .c_str(),
-                        (std::string("in range [0, ") + std::to_string(bsk) + "]").c_str()),
-                    return ge::GRAPH_FAILED);
-                OP_TILING_CHECK(
-                    (recvCountsLocal[j] < NUM_ZERO) || (recvCountsLocal[j] > static_cast<int64_t>(a)),
-                    OP_LOGE_FOR_INVALID_VALUE(
-                        context_->GetNodeName(), "recvCounts",
-                        (std::string("recvCounts[") + std::to_string(j) + "]=" + std::to_string(recvCountsLocal[j]))
-                            .c_str(),
-                        (std::string("in range [0, ") + std::to_string(a) + "]").c_str()),
-                    return ge::GRAPH_FAILED);
-                recvSum += static_cast<uint64_t>(recvCountsLocal[j]) * H1 * 2U;
-                sendSum += static_cast<uint64_t>(sendCountsLocal[j]) * H1 * 2U;
-            }
-        }
+
+    uint64_t eExpert = e_;
+    uint64_t epWorldSize = static_cast<uint64_t>(*epWorldSizePtr_);
+
+    if (CheckPerExpertCountRange(context, sendCountsLocal, recvCountsLocal, epWorldSize, eExpert, bsk, a) !=
+        ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
     }
 
     uint64_t sendCountsSum = std::accumulate(sendCountsLocal, sendCountsLocal + sendCountsSize, 0ULL);
@@ -300,7 +276,36 @@ ge::graphStatus AlltoAllvGmmTiling::CheckSendRecvDataVolumn(const gert::TilingCo
                                               (std::string("sum=") + std::to_string(recvCountsSum)).c_str(),
                                               (std::string("A=") + std::to_string(a)).c_str()),
                     return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
 
+ge::graphStatus AlltoAllvGmmTiling::CheckPerExpertCountRange(const gert::TilingContext* context,
+                                                             const int64_t* sendCountsLocal,
+                                                             const int64_t* recvCountsLocal, uint64_t epWorldSize,
+                                                             uint64_t eExpert, uint64_t bsk, uint64_t a) const
+{
+    if (!NeedToCheckCounts()) {
+        return ge::GRAPH_SUCCESS;
+    }
+    for (uint64_t i = 1U; i <= epWorldSize; i++) {
+        for (uint64_t j = (i - 1U) * eExpert; j <= i * eExpert - 1U; j++) {
+            OP_TILING_CHECK(
+                (sendCountsLocal[j] < NUM_ZERO) || (sendCountsLocal[j] > static_cast<int64_t>(bsk)),
+                OP_LOGE_FOR_INVALID_VALUE(
+                    context->GetNodeName(), "sendCounts",
+                    (std::string("sendCounts[") + std::to_string(j) + "]=" + std::to_string(sendCountsLocal[j]))
+                        .c_str(),
+                    (std::string("in range [0, ") + std::to_string(bsk) + "]").c_str()),
+                return ge::GRAPH_FAILED);
+            OP_TILING_CHECK((recvCountsLocal[j] < NUM_ZERO) || (recvCountsLocal[j] > static_cast<int64_t>(a)),
+                            OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "recvCounts",
+                                                      (std::string("recvCounts[") + std::to_string(j) +
+                                                       "]=" + std::to_string(recvCountsLocal[j]))
+                                                          .c_str(),
+                                                      (std::string("in range [0, ") + std::to_string(a) + "]").c_str()),
+                            return ge::GRAPH_FAILED);
+        }
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -316,21 +321,18 @@ ge::graphStatus AlltoAllvGmmTiling::CheckShapeSize(const gert::TilingContext* co
                                   (std::string("[1, ") + std::to_string(MAX_BSK) + ")").c_str());
         return ge::GRAPH_FAILED;
     }
-
     uint64_t H1 = context->GetInputShape(GMM_X_INDEX)->GetStorageShape().GetDim(1);
     if (H1 <= NUM_ZERO || H1 >= MAX_SHAPE_SIZE) {
         OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "H1", std::to_string(H1).c_str(),
                                   (std::string("[1, ") + std::to_string(MAX_SHAPE_SIZE) + ")").c_str());
         return ge::GRAPH_FAILED;
     }
-
     uint64_t N1 = context->GetInputShape(GMM_WEIGHT_INDEX)->GetStorageShape().GetDim(1);
     if (N1 <= NUM_ZERO || N1 >= MAX_SHAPE_SIZE) {
         OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "N1", std::to_string(N1).c_str(),
                                   (std::string("[1, ") + std::to_string(MAX_SHAPE_SIZE) + ")").c_str());
         return ge::GRAPH_FAILED;
     }
-
     if (IsShapePresent(context->GetOptionalInputShape(NON_QUANT_MM_X_INDEX))) {
         uint64_t BS = context->GetOptionalInputShape(NON_QUANT_MM_X_INDEX)->GetStorageShape().GetDim(0);
         if (BS <= NUM_ZERO || BS >= MAX_BSK) {
@@ -439,8 +441,27 @@ ge::graphStatus AlltoAllvGmmTiling::CheckAttrsShapeRelation(const gert::TilingCo
 ge::graphStatus AlltoAllvGmmTiling::CheckShapeRelation(const gert::TilingContext* context) const
 {
     auto gmmXShape = context->GetInputShape(GMM_X_INDEX)->GetStorageShape();
-    auto gmmWeightShape = context->GetInputShape(GMM_WEIGHT_INDEX)->GetStorageShape();
     uint64_t H1 = gmmXShape.GetDim(1);
+    if (CheckCommonShapeRelation(context, H1) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (CheckPermuteOutRelation(context, H1) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (hasSharedExpertFlag_) {
+        if (CheckSharedExpertShapeRelation(context) != ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
+        }
+        if (CheckSharedExpertOutputRelation(context) != ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
+        }
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus AlltoAllvGmmTiling::CheckCommonShapeRelation(const gert::TilingContext* context, uint64_t H1) const
+{
+    auto gmmWeightShape = context->GetInputShape(GMM_WEIGHT_INDEX)->GetStorageShape();
     uint64_t h1DimIndex = transGmmWeight_ ? DIM_TWO : DIM_ONE;
     uint64_t H2 = gmmWeightShape.GetDim(h1DimIndex);
     if (H1 != H2) {
@@ -451,19 +472,16 @@ ge::graphStatus AlltoAllvGmmTiling::CheckShapeRelation(const gert::TilingContext
         return ge::GRAPH_FAILED;
     }
 
-    // Check mmX/mmWeight/mmY consistency
+    // If mmY is present, mmX and mmWeight must also be present
     auto mmXStorageShape = context->GetOptionalInputShape(NON_QUANT_MM_X_INDEX);
     auto mmWeightStorageShape = context->GetOptionalInputShape(NON_QUANT_MM_WEIGHT_INDEX);
-    auto outputMmYStorageShape = context->GetOutputShape(OUTPUT_MM_Y_INDEX);
-    // If mmY is present, mmX and mmWeight must also be present
-    if (IsShapePresent(outputMmYStorageShape)) {
+    if (IsShapePresent(context->GetOutputShape(OUTPUT_MM_Y_INDEX))) {
         OP_TILING_CHECK(!IsShapePresent(mmXStorageShape), OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "mmX"),
                         return ge::GRAPH_FAILED);
         OP_TILING_CHECK(!IsShapePresent(mmWeightStorageShape),
                         OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "mmWeight"), return ge::GRAPH_FAILED);
     }
 
-    // Check gmmY output: N1 dimension should match gmmWeight
     OP_TILING_CHECK(context->GetOutputShape(OUTPUT_GMM_Y_INDEX) == nullptr,
                     OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "gmmY"), return ge::GRAPH_FAILED);
     auto gmmYShape = context->GetOutputShape(OUTPUT_GMM_Y_INDEX)->GetStorageShape();
@@ -477,8 +495,11 @@ ge::graphStatus AlltoAllvGmmTiling::CheckShapeRelation(const gert::TilingContext
             "N1 should be equal");
         return ge::GRAPH_FAILED;
     }
+    return ge::GRAPH_SUCCESS;
+}
 
-    // Check permuteOut output when permuteOutFlag is true
+ge::graphStatus AlltoAllvGmmTiling::CheckPermuteOutRelation(const gert::TilingContext* context, uint64_t H1) const
+{
     auto attrs = context->GetAttrs();
     OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "attrs"),
                     return ge::GRAPH_FAILED);
@@ -488,6 +509,7 @@ ge::graphStatus AlltoAllvGmmTiling::CheckShapeRelation(const gert::TilingContext
         OP_TILING_CHECK(!IsShapePresent(permuteOutStorageShape),
                         OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "permuteOut"), return ge::GRAPH_FAILED);
         auto permuteOutShape = permuteOutStorageShape->GetStorageShape();
+        auto gmmYShape = context->GetOutputShape(OUTPUT_GMM_Y_INDEX)->GetStorageShape();
         uint64_t permuteOutA = permuteOutShape.GetDim(DIM_ZERO);
         uint64_t gmmYA = gmmYShape.GetDim(DIM_ZERO);
         if (permuteOutA != gmmYA) {
@@ -512,66 +534,93 @@ ge::graphStatus AlltoAllvGmmTiling::CheckShapeRelation(const gert::TilingContext
                                                               "The value of permuteOut must be nullptr."),
                         return ge::GRAPH_FAILED);
     }
+    return ge::GRAPH_SUCCESS;
+}
 
-    if (hasSharedExpertFlag_) {
-        auto mmXShape = context->GetOptionalInputShape(NON_QUANT_MM_X_INDEX)->GetStorageShape();
-        auto mmWeightShape = context->GetOptionalInputShape(NON_QUANT_MM_WEIGHT_INDEX)->GetStorageShape();
-        uint64_t BS = mmXShape.GetDim(DIM_ZERO);
-        uint64_t H = mmXShape.GetDim(1);
-        uint64_t h2DimIndex = transMmWeight_ ? DIM_ONE : DIM_ZERO;
-        uint64_t H2MM = mmWeightShape.GetDim(h2DimIndex);
-        if (H != H2MM) {
-            OP_LOGE_FOR_INVALID_VALUE(
-                context_->GetNodeName(), "mmX and mmWeight",
-                (std::string("H2=") + std::to_string(H) + ", mmWeight_H2=" + std::to_string(H2MM)).c_str(),
-                "H2 should be equal");
-            return ge::GRAPH_FAILED;
-        }
-
-        uint64_t BSK = gmmXShape.GetDim(0);
-        if (BSK % BS != 0) {
-            OP_LOGE_FOR_INVALID_VALUE(
-                context_->GetNodeName(), "BSK and BS",
-                (std::string("BSK=") + std::to_string(BSK) + ", BS=" + std::to_string(BS)).c_str(),
-                "BSK should be divisible by BS");
-            return ge::GRAPH_FAILED;
-        }
-        uint64_t K = BSK / BS;
-        if (K < K_MIN_VALUE || K > K_MAX_VALUE) {
-            OP_LOGE_FOR_INVALID_VALUE(
-                context_->GetNodeName(), "K", std::to_string(K).c_str(),
-                (std::string("[") + std::to_string(K_MIN_VALUE) + ", " + std::to_string(K_MAX_VALUE) + "]").c_str());
-            return ge::GRAPH_FAILED;
-        }
-
-        // Check mmY output when mmX is present
-        OP_TILING_CHECK(!IsShapePresent(context->GetOutputShape(OUTPUT_MM_Y_INDEX)),
-                        OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "mmY"), return ge::GRAPH_FAILED);
-        auto mmYShape = context->GetOutputShape(OUTPUT_MM_Y_INDEX)->GetStorageShape();
-        uint64_t mmYBS = mmYShape.GetDim(DIM_ZERO);
-        if (mmYBS != BS) {
-            OP_LOGE_FOR_INVALID_VALUE(
-                context_->GetNodeName(), "mmY and mmX",
-                (std::string("BS=") + std::to_string(mmYBS) + ", mmX_BS=" + std::to_string(BS)).c_str(),
-                "BS should be equal");
-            return ge::GRAPH_FAILED;
-        }
-        uint64_t n2DimIndex = transMmWeight_ ? DIM_ZERO : DIM_ONE;
-        uint64_t N2 = mmWeightShape.GetDim(n2DimIndex);
-        uint64_t mmYDim1 = mmYShape.GetDim(DIM_ONE);
-        if (mmYDim1 != N2) {
-            OP_LOGE_FOR_INVALID_VALUE(
-                context_->GetNodeName(), "mmY and mmWeight",
-                (std::string("N2=") + std::to_string(mmYDim1) + ", mmWeight_N2=" + std::to_string(N2)).c_str(),
-                "N2 should be equal");
-            return ge::GRAPH_FAILED;
-        }
+ge::graphStatus AlltoAllvGmmTiling::CheckSharedExpertShapeRelation(const gert::TilingContext* context) const
+{
+    auto gmmXShape = context->GetInputShape(GMM_X_INDEX)->GetStorageShape();
+    auto mmXShape = context->GetOptionalInputShape(NON_QUANT_MM_X_INDEX)->GetStorageShape();
+    auto mmWeightShape = context->GetOptionalInputShape(NON_QUANT_MM_WEIGHT_INDEX)->GetStorageShape();
+    uint64_t BS = mmXShape.GetDim(DIM_ZERO);
+    if (BS == 0) {
+        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "BS", std::to_string(BS).c_str(), "positive value");
+        return ge::GRAPH_FAILED;
     }
+    uint64_t H = mmXShape.GetDim(1);
+    uint64_t h2DimIndex = transMmWeight_ ? DIM_ONE : DIM_ZERO;
+    uint64_t H2MM = mmWeightShape.GetDim(h2DimIndex);
+    if (H != H2MM) {
+        OP_LOGE_FOR_INVALID_VALUE(
+            context_->GetNodeName(), "mmX and mmWeight",
+            (std::string("H2=") + std::to_string(H) + ", mmWeight_H2=" + std::to_string(H2MM)).c_str(),
+            "H2 should be equal");
+        return ge::GRAPH_FAILED;
+    }
+    uint64_t BSK = gmmXShape.GetDim(0);
+    if (BSK % BS != 0) {
+        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "BSK and BS",
+                                  (std::string("BSK=") + std::to_string(BSK) + ", BS=" + std::to_string(BS)).c_str(),
+                                  "BSK should be divisible by BS");
+        return ge::GRAPH_FAILED;
+    }
+    uint64_t K = BSK / BS;
+    if (K < K_MIN_VALUE || K > K_MAX_VALUE) {
+        OP_LOGE_FOR_INVALID_VALUE(
+            context_->GetNodeName(), "K", std::to_string(K).c_str(),
+            (std::string("[") + std::to_string(K_MIN_VALUE) + ", " + std::to_string(K_MAX_VALUE) + "]").c_str());
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
 
+ge::graphStatus AlltoAllvGmmTiling::CheckSharedExpertOutputRelation(const gert::TilingContext* context) const
+{
+    auto mmXShape = context->GetOptionalInputShape(NON_QUANT_MM_X_INDEX)->GetStorageShape();
+    auto mmWeightShape = context->GetOptionalInputShape(NON_QUANT_MM_WEIGHT_INDEX)->GetStorageShape();
+    uint64_t BS = mmXShape.GetDim(DIM_ZERO);
+    OP_TILING_CHECK(!IsShapePresent(context->GetOutputShape(OUTPUT_MM_Y_INDEX)),
+                    OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "mmY"), return ge::GRAPH_FAILED);
+    auto mmYShape = context->GetOutputShape(OUTPUT_MM_Y_INDEX)->GetStorageShape();
+    uint64_t mmYBS = mmYShape.GetDim(DIM_ZERO);
+    if (mmYBS != BS) {
+        OP_LOGE_FOR_INVALID_VALUE(
+            context_->GetNodeName(), "mmY and mmX",
+            (std::string("BS=") + std::to_string(mmYBS) + ", mmX_BS=" + std::to_string(BS)).c_str(),
+            "BS should be equal");
+        return ge::GRAPH_FAILED;
+    }
+    uint64_t n2DimIndex = transMmWeight_ ? DIM_ZERO : DIM_ONE;
+    uint64_t N2 = mmWeightShape.GetDim(n2DimIndex);
+    uint64_t mmYDim1 = mmYShape.GetDim(DIM_ONE);
+    if (mmYDim1 != N2) {
+        OP_LOGE_FOR_INVALID_VALUE(
+            context_->GetNodeName(), "mmY and mmWeight",
+            (std::string("N2=") + std::to_string(mmYDim1) + ", mmWeight_N2=" + std::to_string(N2)).c_str(),
+            "N2 should be equal");
+        return ge::GRAPH_FAILED;
+    }
     return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus AlltoAllvGmmTiling::CheckShapeDims(const gert::TilingContext* context)
+{
+    if (CheckGmmDims(context) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+
+    mmXDataType_ = context->GetInputDesc(GMM_X_INDEX)->GetDataType();
+    gmmXDataType_ = context->GetInputDesc(GMM_X_INDEX)->GetDataType();
+    gmmWeightDataType_ = context->GetInputDesc(GMM_WEIGHT_INDEX)->GetDataType();
+    mmDataTypeSize = GetSizeByDataType(mmXDataType_);
+
+    if (CheckMmDims(context) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus AlltoAllvGmmTiling::CheckGmmDims(const gert::TilingContext* context)
 {
     auto gmmXShape = context->GetInputShape(GMM_X_INDEX)->GetStorageShape();
     OP_TILING_CHECK(gmmXShape.GetDimNum() != DIM_TWO,
@@ -584,8 +633,6 @@ ge::graphStatus AlltoAllvGmmTiling::CheckShapeDims(const gert::TilingContext* co
                                               "less than 2147483647"),
                     return ge::GRAPH_FAILED);
     maxM_ = static_cast<int32_t>(gmmXDim0);
-    uint64_t gmmXDim1 = gmmXShape.GetDim(1);
-    maxK_ = static_cast<int32_t>(gmmXDim1);
 
     auto gmmWeightShape = context->GetInputShape(GMM_WEIGHT_INDEX)->GetStorageShape();
     OP_TILING_CHECK(gmmWeightShape.GetDimNum() != DIM_THREE,
@@ -597,54 +644,53 @@ ge::graphStatus AlltoAllvGmmTiling::CheckShapeDims(const gert::TilingContext* co
     uint64_t n1DimIndex = transGmmWeight_ ? DIM_ONE : DIM_TWO;
     maxK_ = static_cast<int32_t>(gmmWeightShape.GetDim(h1DimIndex));
     maxN_ = static_cast<int32_t>(gmmWeightShape.GetDim(n1DimIndex));
+    return ge::GRAPH_SUCCESS;
+}
 
-    mmXDataType_ = context->GetInputDesc(GMM_X_INDEX)->GetDataType();
-    gmmXDataType_ = context->GetInputDesc(GMM_X_INDEX)->GetDataType();
-    gmmWeightDataType_ = context->GetInputDesc(GMM_WEIGHT_INDEX)->GetDataType();
-    mmDataTypeSize = GetSizeByDataType(mmXDataType_);
-
-    if (IsShapePresent(context->GetOptionalInputShape(NON_QUANT_MM_X_INDEX))) {
-        auto mmXShape = context->GetOptionalInputShape(NON_QUANT_MM_X_INDEX)->GetStorageShape();
-        OP_TILING_CHECK(mmXShape.GetDimNum() != DIM_TWO,
-                        OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "mmX",
-                                                     (std::to_string(mmXShape.GetDimNum()) + "D").c_str(), "2D"),
-                        return ge::GRAPH_FAILED);
-        uint64_t mmXDim0 = mmXShape.GetDim(0);
-        uint64_t mmXDim1 = mmXShape.GetDim(1);
-        OP_TILING_CHECK(mmXDim0 > static_cast<uint64_t>(INT32_MAX),
-                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "mmX", std::to_string(mmXDim0).c_str(),
-                                                  "less than 2147483647"),
-                        return ge::GRAPH_FAILED);
-        OP_TILING_CHECK(mmXDim1 > static_cast<uint64_t>(INT32_MAX),
-                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "mmX", std::to_string(mmXDim1).c_str(),
-                                                  "less than 2147483647"),
-                        return ge::GRAPH_FAILED);
-        maxMForMM_ = static_cast<int32_t>(mmXDim0);
-        maxKForMM_ = static_cast<int32_t>(mmXDim1);
-        mmXDataType_ = context->GetOptionalInputDesc(NON_QUANT_MM_X_INDEX)->GetDataType();
-        mmWeightDataType_ = context->GetOptionalInputDesc(NON_QUANT_MM_WEIGHT_INDEX)->GetDataType();
-
-        auto mmWeightShape = context->GetOptionalInputShape(NON_QUANT_MM_WEIGHT_INDEX)->GetStorageShape();
-        OP_TILING_CHECK(mmWeightShape.GetDimNum() != DIM_TWO,
-                        OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "mmWeight",
-                                                     (std::to_string(mmWeightShape.GetDimNum()) + "D").c_str(), "2D"),
-                        return ge::GRAPH_FAILED);
-        uint64_t kDimIndex = transMmWeight_ ? DIM_ONE : DIM_ZERO;
-        uint64_t nDimIndex = transMmWeight_ ? DIM_ZERO : DIM_ONE;
-        uint64_t mmKDim = mmWeightShape.GetDim(kDimIndex);
-        uint64_t mmNDim = mmWeightShape.GetDim(nDimIndex);
-        OP_TILING_CHECK(mmKDim > static_cast<uint64_t>(INT32_MAX),
-                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "mmWeight", std::to_string(mmKDim).c_str(),
-                                                  "less than 2147483647"),
-                        return ge::GRAPH_FAILED);
-        OP_TILING_CHECK(mmNDim > static_cast<uint64_t>(INT32_MAX),
-                        OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "mmWeight", std::to_string(mmNDim).c_str(),
-                                                  "less than 2147483647"),
-                        return ge::GRAPH_FAILED);
-        maxKForMM_ = static_cast<int32_t>(mmKDim);
-        maxNForMM_ = static_cast<int32_t>(mmNDim);
+ge::graphStatus AlltoAllvGmmTiling::CheckMmDims(const gert::TilingContext* context)
+{
+    if (!IsShapePresent(context->GetOptionalInputShape(NON_QUANT_MM_X_INDEX))) {
+        return ge::GRAPH_SUCCESS;
     }
+    auto mmXShape = context->GetOptionalInputShape(NON_QUANT_MM_X_INDEX)->GetStorageShape();
+    OP_TILING_CHECK(mmXShape.GetDimNum() != DIM_TWO,
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "mmX",
+                                                 (std::to_string(mmXShape.GetDimNum()) + "D").c_str(), "2D"),
+                    return ge::GRAPH_FAILED);
+    uint64_t mmXDim0 = mmXShape.GetDim(0);
+    uint64_t mmXDim1 = mmXShape.GetDim(1);
+    OP_TILING_CHECK(mmXDim0 > static_cast<uint64_t>(INT32_MAX),
+                    OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "mmX", std::to_string(mmXDim0).c_str(),
+                                              "less than 2147483647"),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(mmXDim1 > static_cast<uint64_t>(INT32_MAX),
+                    OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "mmX", std::to_string(mmXDim1).c_str(),
+                                              "less than 2147483647"),
+                    return ge::GRAPH_FAILED);
+    maxMForMM_ = static_cast<int32_t>(mmXDim0);
+    maxKForMM_ = static_cast<int32_t>(mmXDim1);
+    mmXDataType_ = context->GetOptionalInputDesc(NON_QUANT_MM_X_INDEX)->GetDataType();
+    mmWeightDataType_ = context->GetOptionalInputDesc(NON_QUANT_MM_WEIGHT_INDEX)->GetDataType();
 
+    auto mmWeightShape = context->GetOptionalInputShape(NON_QUANT_MM_WEIGHT_INDEX)->GetStorageShape();
+    OP_TILING_CHECK(mmWeightShape.GetDimNum() != DIM_TWO,
+                    OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "mmWeight",
+                                                 (std::to_string(mmWeightShape.GetDimNum()) + "D").c_str(), "2D"),
+                    return ge::GRAPH_FAILED);
+    uint64_t kDimIndex = transMmWeight_ ? DIM_ONE : DIM_ZERO;
+    uint64_t nDimIndex = transMmWeight_ ? DIM_ZERO : DIM_ONE;
+    uint64_t mmKDim = mmWeightShape.GetDim(kDimIndex);
+    uint64_t mmNDim = mmWeightShape.GetDim(nDimIndex);
+    OP_TILING_CHECK(mmKDim > static_cast<uint64_t>(INT32_MAX),
+                    OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "mmWeight", std::to_string(mmKDim).c_str(),
+                                              "less than 2147483647"),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(mmNDim > static_cast<uint64_t>(INT32_MAX),
+                    OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "mmWeight", std::to_string(mmNDim).c_str(),
+                                              "less than 2147483647"),
+                    return ge::GRAPH_FAILED);
+    maxKForMM_ = static_cast<int32_t>(mmKDim);
+    maxNForMM_ = static_cast<int32_t>(mmNDim);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -751,7 +797,22 @@ ge::graphStatus AlltoAllvGmmTilingBase::CheckCcuCommSizeLimit(uint32_t expertNum
     if (!IsCcuCommEngine()) {
         return ge::GRAPH_SUCCESS;
     }
-    // ① CCU 总轮数上限：totalLoopCount = CeilDiv(e, expertNum) ≤ 8（最便宜，先拦）
+    if (CheckCcuCommTotalLoopCount(expertNum) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    const uint64_t xRowBytes = CalcCcuRowBytes();
+    if (CheckCcuSingleCommBytes(expertNum, xRowBytes) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (CheckCcuTotalCommBytes(xRowBytes) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+// ① CCU 总轮数上限：totalLoopCount = CeilDiv(e, expertNum) ≤ 8（最便宜，先拦）
+ge::graphStatus AlltoAllvGmmTilingBase::CheckCcuCommTotalLoopCount(uint32_t expertNum)
+{
     const uint64_t totalLoopCount = (e_ + expertNum - 1) / expertNum;
     if (totalLoopCount > A2AV_GMM_CCU_TARGET_COMM_ROUNDS) {
         OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
@@ -762,8 +823,18 @@ ge::graphStatus AlltoAllvGmmTilingBase::CheckCcuCommSizeLimit(uint32_t expertNum
             "or use the ai_cpu comm mode.");
         return ge::GRAPH_FAILED;
     }
-    // 通信的是输入 gmmX，行宽 = H1；非量化 fp16/bf16 均为 2 字节
-    const uint64_t xRowBytes = h1_ * mc2tiling::GetDataTypeSize(context_->GetNodeName(), gmmXDataType_);
+    return ge::GRAPH_SUCCESS;
+}
+
+// 通信的是输入 gmmX，行宽 = H1；非量化 fp16/bf16 均为 2 字节
+uint64_t AlltoAllvGmmTilingBase::CalcCcuRowBytes() const
+{
+    return h1_ * mc2tiling::GetDataTypeSize(context_->GetNodeName(), gmmXDataType_);
+}
+
+// ② 单次(卡对卡)通信量校验：逐轮、逐 peer 取最大值，任一个 peer 超过 256MB 即拦截（覆盖不均分场景）
+ge::graphStatus AlltoAllvGmmTilingBase::CheckCcuSingleCommBytes(uint32_t expertNum, uint64_t xRowBytes)
+{
     // 逐 peer（目标卡）维护按专家序号累加的行数前缀和，供按批切片计算每个 peer 的单次通信量
     std::vector<std::vector<uint64_t>> sendRowPrefix(epWorldSize_, std::vector<uint64_t>(e_ + 1, 0));
     std::vector<std::vector<uint64_t>> recvRowPrefix(epWorldSize_, std::vector<uint64_t>(e_ + 1, 0));
@@ -775,7 +846,6 @@ ge::graphStatus AlltoAllvGmmTilingBase::CheckCcuCommSizeLimit(uint32_t expertNum
                 recvRowPrefix[peerIdx][expertIdx] + static_cast<uint64_t>(recvCounts[peerIdx * e_ + expertIdx]);
         }
     }
-    // ② 单次(卡对卡)通信量校验：逐轮、逐 peer 取最大值，任一个 peer 超过 256MB 即拦截（覆盖不均分场景）
     uint64_t maxPeerSendBytes = 0;
     uint64_t maxPeerRecvBytes = 0;
     for (uint64_t start = 0; start < e_; start += expertNum) {
@@ -797,7 +867,12 @@ ge::graphStatus AlltoAllvGmmTilingBase::CheckCcuCommSizeLimit(uint32_t expertNum
             "Reduce the token counts or H1, or use the ai_cpu comm mode.");
         return ge::GRAPH_FAILED;
     }
-    // ③ 总数据量校验：本卡全程(所有 peer、所有轮)收发总量 ≤ 8 × 256MB
+    return ge::GRAPH_SUCCESS;
+}
+
+// ③ 总数据量校验：本卡全程(所有 peer、所有轮)收发总量 ≤ 8 × 256MB
+ge::graphStatus AlltoAllvGmmTilingBase::CheckCcuTotalCommBytes(uint64_t xRowBytes)
+{
     const uint64_t totalBytesLimit =
         static_cast<uint64_t>(A2AV_GMM_CCU_TARGET_COMM_ROUNDS) * A2AV_GMM_CCU_SINGLE_COMM_BYTES_LIMIT;
     const uint64_t totalSendBytes = bsk_ * xRowBytes;
@@ -871,15 +946,13 @@ ge::graphStatus AlltoAllvGmmTiling::SetHcclTiling(const gert::TilingContext* con
 
 ge::graphStatus AlltoAllvGmmTiling::setNumBlocks(gert::TilingContext* context)
 {
-    if (GetCommonPlatformInfo() != ge::GRAPH_SUCCESS) {
-        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "Failed to get common platform info.");
-        return ge::GRAPH_FAILED;
-    }
-    if (CheckCommonPlatformInfo() != ge::GRAPH_SUCCESS) {
-        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(),
-                               "Common platform info check failed, expected valid UB/L1/L0C sizes.");
-        return ge::GRAPH_FAILED;
-    }
+    OP_TILING_CHECK(GetCommonPlatformInfo() != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "Failed to get common platform info."),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckCommonPlatformInfo() != ge::GRAPH_SUCCESS,
+                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(),
+                                           "Common platform info check failed, expected valid UB/L1/L0C sizes."),
+                    return ge::GRAPH_FAILED);
 
     auto platformInfo = context->GetPlatformInfo();
     OPS_CHECK_NULL_WITH_CONTEXT(context, platformInfo);
@@ -921,6 +994,14 @@ ge::graphStatus AlltoAllvGmmTiling::Init(gert::TilingContext* context)
         OP_TILING_CHECK(!IsShapePresent(context_->GetOutputShape(OUTPUT_MM_Y_INDEX)),
                         OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "mmY"), return ge::GRAPH_FAILED);
     }
+    if (RunShapeAndAttrChecks() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus AlltoAllvGmmTiling::RunShapeAndAttrChecks()
+{
     OP_TILING_CHECK(
         CheckShapeDims(context_) != ge::GRAPH_SUCCESS,
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(), "input tensors and output tensors",
@@ -1002,11 +1083,27 @@ ge::graphStatus AlltoAllvGmmTiling::RunFusionKernelTiling(gert::TilingContext* c
     OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "attrs"),
                     return ge::GRAPH_FAILED);
 
+    if (GetCommCountsInfo(context, attrs) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (GetFusionShapeInfo(context, attrs) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+
+    OP_TILING_CHECK(DoAiCoreTiling(context) != ge::GRAPH_SUCCESS,
+                    OP_LOGE(context_->GetNodeName(), "AI core tiling failed."), return ge::GRAPH_FAILED);
+    context->SetTilingKey(GetTilingKey());
+
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus AlltoAllvGmmTiling::GetCommCountsInfo(gert::TilingContext* context, const gert::RuntimeAttrs* attrs)
+{
     auto epWorldSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_EP_WORLD_SIZE_INDEX);
-    OP_TILING_CHECK(epWorldSizePtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "epWorldSize"),
+    OP_TILING_CHECK(epWorldSizePtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "epWorldSize"),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(*epWorldSizePtr == 0,
-                    OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "epWorldSize",
+                    OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "epWorldSize",
                                               std::to_string(*epWorldSizePtr).c_str(), "positive value"),
                     return ge::GRAPH_FAILED);
     epWorldSize_ = *epWorldSizePtr;
@@ -1014,18 +1111,22 @@ ge::graphStatus AlltoAllvGmmTiling::RunFusionKernelTiling(gert::TilingContext* c
     auto sendCountsPtr = attrs->GetAttrPointer<gert::ContinuousVector>(ATTR_SEND_COUNTS_INDEX);
     auto recvCountsPtr = attrs->GetAttrPointer<gert::ContinuousVector>(ATTR_RECV_COUNTS_INDEX);
     OP_TILING_CHECK((sendCountsPtr == nullptr) || (recvCountsPtr == nullptr),
-                    OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "sendCounts or recvCounts"),
+                    OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "sendCounts or recvCounts"),
                     return ge::GRAPH_FAILED);
 
     sendCounts = static_cast<const int64_t*>(sendCountsPtr->GetData());
-    OP_TILING_CHECK(sendCounts == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "sendCounts data"),
+    OP_TILING_CHECK(sendCounts == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "sendCounts data"),
                     return ge::GRAPH_FAILED);
     recvCounts = static_cast<const int64_t*>(recvCountsPtr->GetData());
-    OP_TILING_CHECK(recvCounts == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "recvCounts data"),
+    OP_TILING_CHECK(recvCounts == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "recvCounts data"),
                     return ge::GRAPH_FAILED);
-    uint64_t sendCountsSize = sendCountsPtr->GetSize();
-    e_ = sendCountsSize / epWorldSize_;
 
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus AlltoAllvGmmTiling::GetFusionShapeInfo(const gert::TilingContext* context,
+                                                       const gert::RuntimeAttrs* attrs)
+{
     auto gmmXShape = context->GetInputShape(GMM_X_INDEX)->GetStorageShape();
     bsk_ = gmmXShape.GetDim(0);
     h1_ = gmmXShape.GetDim(1);
@@ -1055,12 +1156,6 @@ ge::graphStatus AlltoAllvGmmTiling::RunFusionKernelTiling(gert::TilingContext* c
         uint64_t n2DimIndex = transMmWeight_ ? DIM_ZERO : DIM_ONE;
         n2_ = mmWeightShape.GetDim(n2DimIndex);
     }
-
-    OP_TILING_CHECK(DoAiCoreTiling(context) != ge::GRAPH_SUCCESS,
-                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "AI core tiling failed."), return ge::GRAPH_FAILED);
-
-    uint64_t tilingKey = GetTilingKey();
-    context->SetTilingKey(tilingKey);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -1134,6 +1229,38 @@ ge::graphStatus AlltoAllvGmmTilingHelper::SetInputParams(uint64_t M, uint64_t N,
                                                          uint32_t groupNum)
 {
     GetPlatformInfo();
+    SetInputBasicParams(M, N, K, transB, aDtype, bDtype, cDtype, groupNum);
+
+    OP_TILING_CHECK(M > static_cast<uint64_t>(INT32_MAX),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "M", std::to_string(M).c_str(),
+                                                          "should be less than 2147483647"),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(K > static_cast<uint64_t>(INT32_MAX),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "K", std::to_string(K).c_str(),
+                                                          "should be less than 2147483647"),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(N > static_cast<uint64_t>(INT32_MAX),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "N", std::to_string(N).c_str(),
+                                                          "should be less than 2147483647"),
+                    return ge::GRAPH_FAILED);
+    constexpr uint32_t MAX_TENSOR_CONT = 128U;
+    OP_TILING_CHECK(groupNum > MAX_TENSOR_CONT,
+                    OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "groupNum", std::to_string(groupNum).c_str(),
+                                              (std::string("<=") + std::to_string(MAX_TENSOR_CONT)).c_str()),
+                    return ge::GRAPH_FAILED);
+
+    for (uint32_t i = 0; i < groupNum; i++) {
+        mList_[i] = static_cast<int32_t>(M);
+    }
+    kList_[0] = static_cast<int32_t>(K);
+    nList_[0] = static_cast<int32_t>(N);
+    SetKernelType();
+    return ge::GRAPH_SUCCESS;
+}
+
+void AlltoAllvGmmTilingHelper::SetInputBasicParams(uint64_t M, uint64_t N, uint64_t K, bool transB, ge::DataType aDtype,
+                                                   ge::DataType bDtype, ge::DataType cDtype, uint32_t groupNum)
+{
     inputParams_.opName = context_->GetNodeName();
     inputParams_.kernelType = 0UL;
     inputParams_.splitItem = 0;
@@ -1163,31 +1290,6 @@ ge::graphStatus AlltoAllvGmmTilingHelper::SetInputParams(uint64_t M, uint64_t N,
     inputParams_.biasDtype = ge::DT_INT32;
     inputParams_.scaleDtype = ge::DT_FLOAT;
     inputParams_.perTokenScaleDtype = ge::DT_FLOAT;
-
-    OP_TILING_CHECK(M > static_cast<uint64_t>(INT32_MAX),
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "M", std::to_string(M).c_str(),
-                                                          "should be less than 2147483647"),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(K > static_cast<uint64_t>(INT32_MAX),
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "K", std::to_string(K).c_str(),
-                                                          "should be less than 2147483647"),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(N > static_cast<uint64_t>(INT32_MAX),
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "N", std::to_string(N).c_str(),
-                                                          "should be less than 2147483647"),
-                    return ge::GRAPH_FAILED);
-    constexpr uint32_t MAX_TENSOR_CONT = 128U;
-    OP_TILING_CHECK(groupNum > MAX_TENSOR_CONT,
-                    OP_LOGE_FOR_INVALID_VALUE(context_->GetNodeName(), "groupNum", std::to_string(groupNum).c_str(),
-                                              (std::string("<=") + std::to_string(MAX_TENSOR_CONT)).c_str()),
-                    return ge::GRAPH_FAILED);
-    for (uint32_t i = 0; i < groupNum; i++) {
-        mList_[i] = static_cast<int32_t>(M);
-    }
-    kList_[0] = static_cast<int32_t>(K);
-    nList_[0] = static_cast<int32_t>(N);
-    SetKernelType();
-    return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus AlltoAllvGmmTilingHelper::Process()
@@ -1225,6 +1327,35 @@ ge::graphStatus AlltoAllvGmmTilingBase::GetShapeAttrsInfo()
     auto attrs = context_->GetAttrs();
     OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "attrs"),
                     return ge::GRAPH_FAILED);
+    if (GetCommAttrs(attrs) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (GetTransPermuteAndMmAttrs(attrs) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+
+    constexpr uint32_t SEND_COUNTS_TENSOR_INDEX = 2U;
+    constexpr uint32_t RECV_COUNTS_TENSOR_INDEX = 3U;
+    OP_TILING_CHECK(IsShapePresent(context_->GetOptionalInputShape(SEND_COUNTS_TENSOR_INDEX)),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "sendCounts input", "present",
+                                                          "The value of sendCounts input must be nullptr."),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(IsShapePresent(context_->GetOptionalInputShape(RECV_COUNTS_TENSOR_INDEX)),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "recvCounts input", "present",
+                                                          "The value of recvCounts input must be nullptr."),
+                    return ge::GRAPH_FAILED);
+
+    if (CheckInputDescsFormat() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (CheckOutputDescsFormat() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus AlltoAllvGmmTilingBase::GetCommAttrs(const gert::RuntimeAttrs* attrs)
+{
     groupPtr_ = attrs->GetAttrPointer<char>(ATTR_GROUP_INDEX);
     OP_TILING_CHECK(groupPtr_ == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "group"),
                     return ge::GRAPH_FAILED);
@@ -1249,6 +1380,11 @@ ge::graphStatus AlltoAllvGmmTilingBase::GetShapeAttrsInfo()
     recvCounts = static_cast<const int64_t*>(recvCountsPtr_->GetData());
     OP_TILING_CHECK(recvCounts == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "recvCounts data"),
                     return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus AlltoAllvGmmTilingBase::GetTransPermuteAndMmAttrs(const gert::RuntimeAttrs* attrs)
+{
     transGmmWeightPtr_ = attrs->GetAttrPointer<bool>(NON_QUANT_ATTR_TRANS_GMM_WEIGHT_INDEX);
     if (transGmmWeightPtr_ != nullptr) {
         transGmmWeight_ = *transGmmWeightPtr_;
@@ -1257,94 +1393,78 @@ ge::graphStatus AlltoAllvGmmTilingBase::GetShapeAttrsInfo()
     if (transMmWeightPtr_ != nullptr) {
         transMmWeight_ = *transMmWeightPtr_;
     }
-    if (!IsShapePresent(context_->GetOptionalInputShape(NON_QUANT_MM_X_INDEX))) {
-        transMmWeight_ = false;
-    }
     permuteOutFlagPtr_ = attrs->GetAttrPointer<bool>(NON_QUANT_ATTR_PERMUTE_OUT_FLAG_INDEX);
     if (permuteOutFlagPtr_ != nullptr) {
         permuteOutFlag_ = *permuteOutFlagPtr_;
     }
 
-    if (IsShapePresent(context_->GetOptionalInputShape(NON_QUANT_MM_X_INDEX))) {
-        auto mmXShape = context_->GetOptionalInputShape(NON_QUANT_MM_X_INDEX)->GetStorageShape();
-        bs_ = mmXShape.GetDim(0);
-        h2_ = mmXShape.GetDim(1);
-        hasSharedExpertFlag_ = true;
-        mmXDataType_ = context_->GetOptionalInputDesc(NON_QUANT_MM_X_INDEX)->GetDataType();
-        mmWeightDataType_ = context_->GetOptionalInputDesc(NON_QUANT_MM_WEIGHT_INDEX)->GetDataType();
-        auto mmWeightShape = context_->GetOptionalInputShape(NON_QUANT_MM_WEIGHT_INDEX)->GetStorageShape();
-        uint64_t n2DimIndex = transMmWeight_ ? DIM_ZERO : DIM_ONE;
-        n2_ = mmWeightShape.GetDim(n2DimIndex);
-    } else {
+    if (!IsShapePresent(context_->GetOptionalInputShape(NON_QUANT_MM_X_INDEX))) {
         transMmWeight_ = false;
+        return ge::GRAPH_SUCCESS;
     }
+    auto mmXShape = context_->GetOptionalInputShape(NON_QUANT_MM_X_INDEX)->GetStorageShape();
+    bs_ = mmXShape.GetDim(0);
+    h2_ = mmXShape.GetDim(1);
+    hasSharedExpertFlag_ = true;
+    mmXDataType_ = context_->GetOptionalInputDesc(NON_QUANT_MM_X_INDEX)->GetDataType();
+    mmWeightDataType_ = context_->GetOptionalInputDesc(NON_QUANT_MM_WEIGHT_INDEX)->GetDataType();
+    auto mmWeightShape = context_->GetOptionalInputShape(NON_QUANT_MM_WEIGHT_INDEX)->GetStorageShape();
+    uint64_t n2DimIndex = transMmWeight_ ? DIM_ZERO : DIM_ONE;
+    n2_ = mmWeightShape.GetDim(n2DimIndex);
+    return ge::GRAPH_SUCCESS;
+}
 
-    constexpr uint32_t SEND_COUNTS_TENSOR_INDEX = 2U;
-    constexpr uint32_t RECV_COUNTS_TENSOR_INDEX = 3U;
-    OP_TILING_CHECK(IsShapePresent(context_->GetOptionalInputShape(SEND_COUNTS_TENSOR_INDEX)),
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "sendCounts input", "present",
-                                                          "The value of sendCounts input must be nullptr."),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(IsShapePresent(context_->GetOptionalInputShape(RECV_COUNTS_TENSOR_INDEX)),
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "recvCounts input", "present",
-                                                          "The value of recvCounts input must be nullptr."),
-                    return ge::GRAPH_FAILED);
-
-    auto gmmXDesc = context_->GetInputDesc(GMM_X_INDEX);
-    OP_TILING_CHECK(gmmXDesc == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "gmmX"),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(gmmXDesc->GetStorageFormat() != ge::FORMAT_ND,
-                    OP_LOGE_FOR_INVALID_FORMAT(context_->GetNodeName(), "gmmX",
-                                               Ops::Base::ToString(gmmXDesc->GetStorageFormat()).c_str(), "ND"),
-                    return ge::GRAPH_FAILED);
-    auto gmmWeightDesc = context_->GetInputDesc(GMM_WEIGHT_INDEX);
-    OP_TILING_CHECK(gmmWeightDesc == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "gmmWeight"),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(gmmWeightDesc->GetStorageFormat() != ge::FORMAT_ND,
-                    OP_LOGE_FOR_INVALID_FORMAT(context_->GetNodeName(), "gmmWeight",
-                                               Ops::Base::ToString(gmmWeightDesc->GetStorageFormat()).c_str(), "ND"),
-                    return ge::GRAPH_FAILED);
-    auto mmXDesc = context_->GetOptionalInputDesc(NON_QUANT_MM_X_INDEX);
-    if (mmXDesc != nullptr) {
-        OP_TILING_CHECK(mmXDesc->GetStorageFormat() != ge::FORMAT_ND,
-                        OP_LOGE_FOR_INVALID_FORMAT(context_->GetNodeName(), "mmX",
-                                                   Ops::Base::ToString(mmXDesc->GetStorageFormat()).c_str(), "ND"),
+ge::graphStatus AlltoAllvGmmTilingBase::CheckDescFormat(const gert::CompileTimeTensorDesc* desc, const char* name,
+                                                        bool required) const
+{
+    if (required) {
+        OP_TILING_CHECK(desc == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), name),
                         return ge::GRAPH_FAILED);
     }
-    auto mmWeightDesc = context_->GetOptionalInputDesc(NON_QUANT_MM_WEIGHT_INDEX);
-    if (mmWeightDesc != nullptr) {
-        OP_TILING_CHECK(mmWeightDesc->GetStorageFormat() != ge::FORMAT_ND,
-                        OP_LOGE_FOR_INVALID_FORMAT(context_->GetNodeName(), "mmWeight",
-                                                   Ops::Base::ToString(mmWeightDesc->GetStorageFormat()).c_str(), "ND"),
-                        return ge::GRAPH_FAILED);
+    if (desc == nullptr) {
+        return ge::GRAPH_SUCCESS;
     }
-    auto gmmYDesc = context_->GetOutputDesc(OUTPUT_GMM_Y_INDEX);
-    OP_TILING_CHECK(gmmYDesc == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "gmmY"),
+    OP_TILING_CHECK(desc->GetStorageFormat() != ge::FORMAT_ND,
+                    OP_LOGE_FOR_INVALID_FORMAT(context_->GetNodeName(), name,
+                                               Ops::Base::ToString(desc->GetStorageFormat()).c_str(), "ND"),
                     return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(gmmYDesc->GetStorageFormat() != ge::FORMAT_ND,
-                    OP_LOGE_FOR_INVALID_FORMAT(context_->GetNodeName(), "gmmY",
-                                               Ops::Base::ToString(gmmYDesc->GetStorageFormat()).c_str(), "ND"),
-                    return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus AlltoAllvGmmTilingBase::CheckInputDescsFormat() const
+{
+    if (CheckDescFormat(context_->GetInputDesc(GMM_X_INDEX), "gmmX", true) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (CheckDescFormat(context_->GetInputDesc(GMM_WEIGHT_INDEX), "gmmWeight", true) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (CheckDescFormat(context_->GetOptionalInputDesc(NON_QUANT_MM_X_INDEX), "mmX", false) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    if (CheckDescFormat(context_->GetOptionalInputDesc(NON_QUANT_MM_WEIGHT_INDEX), "mmWeight", false) !=
+        ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus AlltoAllvGmmTilingBase::CheckOutputDescsFormat() const
+{
+    if (CheckDescFormat(context_->GetOutputDesc(OUTPUT_GMM_Y_INDEX), "gmmY", true) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
     if (hasSharedExpertFlag_) {
-        auto mmYDesc = context_->GetOutputDesc(OUTPUT_MM_Y_INDEX);
-        if (mmYDesc != nullptr) {
-            OP_TILING_CHECK(mmYDesc->GetStorageFormat() != ge::FORMAT_ND,
-                            OP_LOGE_FOR_INVALID_FORMAT(context_->GetNodeName(), "mmY",
-                                                       Ops::Base::ToString(mmYDesc->GetStorageFormat()).c_str(), "ND"),
-                            return ge::GRAPH_FAILED);
+        if (CheckDescFormat(context_->GetOutputDesc(OUTPUT_MM_Y_INDEX), "mmY", false) != ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
         }
     }
     if (permuteOutFlag_) {
-        auto permuteOutDesc = context_->GetOutputDesc(OUTPUT_PERMUTE_OUT_INDEX);
-        if (permuteOutDesc != nullptr) {
-            OP_TILING_CHECK(
-                permuteOutDesc->GetStorageFormat() != ge::FORMAT_ND,
-                OP_LOGE_FOR_INVALID_FORMAT(context_->GetNodeName(), "permuteOut",
-                                           Ops::Base::ToString(permuteOutDesc->GetStorageFormat()).c_str(), "ND"),
-                return ge::GRAPH_FAILED);
+        if (CheckDescFormat(context_->GetOutputDesc(OUTPUT_PERMUTE_OUT_INDEX), "permuteOut", false) !=
+            ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
         }
     }
-
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1416,7 +1536,6 @@ ge::graphStatus AlltoAllvGmmTilingBase::PostTiling()
 {
     auto tilingData = context_->GetTilingData<AlltoAllvGmmTilingData>();
     OPS_CHECK_NULL_WITH_CONTEXT(context_, tilingData);
-
     tilingData->taskTilingInfo.BSK = bsk_;
     tilingData->taskTilingInfo.BS = bs_;
     tilingData->taskTilingInfo.H1 = h1_;
@@ -1437,7 +1556,6 @@ ge::graphStatus AlltoAllvGmmTilingBase::PostTiling()
     tilingData->taskTilingInfo.mainLoopExpertNum = expertNum;
     tilingData->taskTilingInfo.tailLoopExpertNum = (e_ % expertNum == 0) ? 0 : static_cast<uint32_t>(e_ % expertNum);
     tilingData->taskTilingInfo.totalLoopCount = static_cast<uint32_t>((e_ + expertNum - 1U) / expertNum);
-
     auto attrs = context_->GetAttrs();
     OP_TILING_CHECK(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "attrs"),
                     return ge::GRAPH_FAILED);
@@ -1453,15 +1571,12 @@ ge::graphStatus AlltoAllvGmmTilingBase::PostTiling()
     const int64_t* recvCountsData = static_cast<const int64_t*>(recvCountsPtr->GetData());
     OP_TILING_CHECK(recvCountsData == nullptr, OP_LOGE_WITH_INVALID_INPUT(context_->GetNodeName(), "recvCounts data"),
                     return ge::GRAPH_FAILED);
-
     for (uint32_t i = 0; i < e_ * epWorldSize_; i++) {
         tilingData->taskTilingInfo.sendCnt[i] = sendCountsData[i];
         tilingData->taskTilingInfo.recvCnt[i] = recvCountsData[i];
     }
-
     tilingData->isPermuteOut = permuteOutFlag_;
     tilingData->isNeedMM = hasSharedExpertFlag_;
-
     return ge::GRAPH_SUCCESS;
 }
 
