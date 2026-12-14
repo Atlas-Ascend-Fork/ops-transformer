@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -30,10 +33,10 @@
 
     Taking the list of broadcast axes in the forward computation of rotary position embedding as `dims`, the formula can be expressed as follows:
 
-    <!-- npu="A3,910b" id7 -->
+    <!-- npu="A3,910b" id8 -->
     - <term>Atlas A3 series products</term> and <term>Atlas A2 series products</term>:
 
-    <!-- end id7 -->
+    <!-- end id8 -->
 
     (1) half mode (mode equals 0):
 
@@ -314,13 +317,13 @@ aclnnStatus aclnnRotaryPositionEmbeddingGrad(
   - dy supports empty tensors; cos and sin do not support empty tensors.
   - Constraints on the mode parameter:
 
-    <!-- npu="A3,910b" id8 -->
+    <!-- npu="A3,910b" id9 -->
     - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: 0=half, 1=interleave.
-    <!-- end id8 -->
-    <!-- npu="950" id9 -->
+    <!-- end id9 -->
+    <!-- npu="950" id10 -->
     - <term>Ascend 950PR&950DT products</term>: 0=half, 1=interleave, 2=quarter, 3=interleave-half.
 
-    <!-- end id9 -->
+    <!-- end id10 -->
 
 - **Return Value**
 
@@ -412,15 +415,15 @@ aclnnStatus aclnnRotaryPositionEmbeddingGrad(
 - Deterministic computation:
   - aclnnRotaryPositionEmbeddingGrad defaults to a deterministic implementation.
 
-  <!-- npu="950" id11 -->
+  <!-- npu="950" id12 -->
   - <term>Ascend 950PR&950DT products</term> specific constraints (the input tensor dy supports BNSD, BSND, SBND, and TND layouts; the shape constraints of the parameters are described as follows):
     - The last dimension size of input tensors dy, cos, and sin and output tensor dx must be the same and less than or equal to 1024. For the half, interleave, and interleave-half modes, the last dimension must be divisible by 2; for the quarter mode, the last dimension must be divisible by 4.
     - The shapes of input tensor dy and output tensor dx must be exactly the same.
     - The shapes of input tensors cos and sin must be exactly the same. The shapes of cos and sin must satisfy the [broadcast relationship](../../../docs/en/context/broadcast_relationship.md) with dy, and the shape after broadcasting must be equal to the shape of dy.
     - When dy is TND, cos and sin support T1D and TND.
-  <!-- end id11 -->
+  <!-- end id12 -->
 
-  <!-- npu="A3,910b" id10 -->
+  <!-- npu="A3,910b" id11 -->
   - <term>Atlas A3 series products</term> and <term>Atlas A2 series products</term>:
 
     - Input tensor dy supports BNSD, BSND, SBND, and TND layouts.
@@ -440,7 +443,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingGrad(
       - When dy is SBND, cos and sin support S11D.
       - When dy is TND, cos and sin support T1D.
 
-  <!-- end id10 -->
+  <!-- end id11 -->
 
 ## Example
 

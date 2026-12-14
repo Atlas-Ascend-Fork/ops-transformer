@@ -2,24 +2,27 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
@@ -27,9 +30,9 @@
 
   基于一系列计算得到MHC架构中hidden层的$\mathbf{{H}'_{\text{res}}}$和$\mathbf{{H}_{\text{post}}}$投影矩阵以及Attention或MLP层的输入矩阵$\mathbf{{h}_{\text{in}}}$。对$\mathbf{{H}'_{\text{res}}}$矩阵执行Sinkhorn迭代归一化变换，最终得到近似双随机矩阵$\mathbf{{H}_{\text{res}}}$；自动保存中间计算结果，用于反向梯度计算。其中，该接口在Cube中默认使用HF32计算模式。
 
-  <!-- npu="A3,910b" id13 -->
+  <!-- npu="A3,910b" id14 -->
   <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：HF32模式由全局开关`torch_npu.npu.aclnn.allow_hf32`控制（缺省true），python封装不单独暴露该参数，每次调用自动读取并随调用下发，传入false语义时切换为FP32计算模式。
-  <!-- end id13 -->
+  <!-- end id14 -->
 
 - **计算公式**：
 
@@ -282,10 +285,10 @@ def mhc_pre_sinkhorn(
   - 输入x支持4维BSND格式和3维TND格式，shape分别为(B, S, N, C)和(T, N, C)。
   - TND格式下，T表示所有Batch序列长度的累加和；对应输出shape按参数说明中的T轴展开。
   - 尾轴C需为128的倍数且取值范围为[1, 100000]。
-  <!-- npu="950" id8 -->
+  <!-- npu="950" id9 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
     - 输入phi的数据范围限定在$\pm \frac{1}{\sqrt{NC}}$范围内；hc_eps和norm_eps取值均为1e-6时，在此范围内具有较好的数值稳定性。
-  <!-- end id8 -->
+  <!-- end id9 -->
 
 ## 确定性/Batch一致性
 
@@ -293,14 +296,14 @@ def mhc_pre_sinkhorn(
   - 默认支持确定性计算。
 
 - Batch一致性：
-  <!-- npu="A3,910b" id9 -->
+  <!-- npu="A3,910b" id10 -->
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
     - 默认不支持Batch一致性。
-  <!-- end id9 -->
-  <!-- npu="950" id10 -->
+  <!-- end id10 -->
+  <!-- npu="950" id11 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
     - 默认不支持Batch一致性，可通过PyTorch开关（[《TorchNPU自定义API》](https://www.hiascend.com/document/detail/zh/Pytorch/latest/apiref/customapi/docs/zh/custom_APIs/overview.md)中torch_npu.npu.set_deterministic_level）支持。开启Batch一致性后性能可能会有一定程度的劣化。
-  <!-- end id10 -->
+  <!-- end id11 -->
 
 ## 调用说明
 

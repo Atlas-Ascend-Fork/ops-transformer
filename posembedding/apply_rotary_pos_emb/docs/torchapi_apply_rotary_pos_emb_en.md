@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -71,9 +74,9 @@ cann_ops_transformer.apply_rotary_pos_emb(query, key, cos, sin, layout="BSND", r
 - **query_out** (`Tensor`): Output tensor of query after rotary position embedding. It is a newly allocated tensor, and its shape and data type are consistent with the input `query`. The input `query` is not modified.
 - **key_out** (`Tensor`): Output tensor of key after rotary position embedding. It is a newly allocated tensor, and its shape and data type are consistent with the input `key`. The input `key` is not modified.
 
-<!-- npu="950" id7 -->
+<!-- npu="950" id8 -->
 > **Automatic differentiation note**: Supported only on <term>Ascend 950PR&950DT products</term>. When any of the inputs `query`, `key`, `cos`, and `sin` has `requires_grad=True` and `rotary_mode="half"`, this interface supports automatic differentiation. When `.backward()` is executed on the loss, `apply_rotary_pos_emb_grad` is automatically called to compute the four gradients of `query`, `key`, `cos`, and `sin`. Automatic differentiation is not supported when `rotary_mode` is `"quarter"` or `"interleave"`.
-<!-- end id7 -->
+<!-- end id8 -->
 
 ## Constraints
 
@@ -83,23 +86,23 @@ cann_ops_transformer.apply_rotary_pos_emb(query, key, cos, sin, layout="BSND", r
 - The input tensors `query`, `key`, `cos`, and `sin` must have the same data type.
 - The shapes of `cos` and `sin` must be the same, and the N dimension must be equal to 1.
 - When `rotary_mode` is "half" or "interleave", the last dimension (D) of the input shape must be divisible by 2. When `rotary_mode` is "quarter", the last dimension (D) of the input shape must be divisible by 4.
-<!-- npu="A3,910b,310p" id8 -->
+<!-- npu="A3,910b,310p" id9 -->
 - <term>Atlas inference products</term>, <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
   - `layout` only supports 4D Tensors of "BSND" and 3D Tensors of "TND".
   - When `layout` is "BSND", the first 2 dimensions (B, S) of the input shapes of `query`, `key`, `cos`, and `sin` must be equal; when `layout` is "TND", the first dimension (T) must be equal.
   - The last dimension (D) of the input shapes of `query` and `key` must be equal to 128 or 64, and the last dimension (D) of the input shapes of `cos` and `sin` must be equal to it.
-<!-- end id8 -->
-<!-- npu="950" id9 -->
+<!-- end id9 -->
+<!-- npu="950" id10 -->
 - <term>Ascend 950PR&950DT products</term>:
   - In training use cases, automatic differentiation only supports `rotary_mode="half"`.
   - `layout` supports 4D Tensors of "BSND", "SBND", and "BNSD", and 3D Tensors of "TND".
   - For any `layout`, all dimensions of `query` and `key` except N must be the same.
   - The last dimension (D) of the input shapes of `query` and `key` must be equal and less than or equal to 1024; the last dimension (D) of the input shapes of `cos` and `sin` must be equal to and less than or equal to the last dimension (D) of the input shapes of `query` and `key`.
   - When `layout` is "BSND", the B dimension of `cos` and `sin` can be equal to 1 or consistent with the B dimension of `query`.
-<!-- end id9 -->
-<!-- npu="310p" id10 -->
-- <term>Atlas inference products</term>: `bfloat16` is not supported.
 <!-- end id10 -->
+<!-- npu="310p" id11 -->
+- <term>Atlas inference products</term>: `bfloat16` is not supported.
+<!-- end id11 -->
 
 ## Deterministic Computation
 
@@ -138,7 +141,7 @@ Defaults to a deterministic implementation.
     print(f"Output query shape: {query_out.shape}")
     print(f"Output key shape: {key_out.shape}")
     ```
-<!-- npu="950" id11 -->
+<!-- npu="950" id12 -->
 - Call in <term>Ascend 950PR&950DT products</term> training mode (automatic differentiation)
 
     ```python
@@ -173,7 +176,7 @@ Defaults to a deterministic implementation.
     print(cos.grad.shape)    # gradient of cos
     print(sin.grad.shape)    # gradient of sin
     ```
-<!-- end id11 -->
+<!-- end id12 -->
 
 - Graph mode call
 

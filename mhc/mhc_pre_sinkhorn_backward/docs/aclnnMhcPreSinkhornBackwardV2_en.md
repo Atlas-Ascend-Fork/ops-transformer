@@ -4,36 +4,39 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
 - **Description**: aclnnMhcPreSinkhornBackwardV2 is the backward API of [aclnnMhcPreSinkhornV2](../../mhc_pre_sinkhorn/docs/aclnnMhcPreSinkhornV2.md). It computes the corresponding gradient backward propagation.
 
   - **Cube computation mode**: This API uses the HF32 computation mode in Cube by default (consistent with the behavior before the premix capability was merged).
-    <!-- npu="A3,910b" id7 -->
+    <!-- npu="A3,910b" id8 -->
     - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: Controlled via the optional attribute `enableHf32` (passed in through the V2 API, default true). When false is passed in, it switches to the FP32 computation mode.
-    <!-- end id7 -->
-    <!-- npu="950" id8 -->
-    - <term>Ascend 950PR&950DT products</term>: Supports switching the Cube computation mode via the optional attribute `enableHf32`. The default value is `true`, which uses HF32 computation. When `false` is passed in, the FP32 computation mode is used.
     <!-- end id8 -->
+    <!-- npu="950" id9 -->
+    - <term>Ascend 950PR&950DT products</term>: Supports switching the Cube computation mode via the optional attribute `enableHf32`. The default value is `true`, which uses HF32 computation. When `false` is passed in, the FP32 computation mode is used.
+    <!-- end id9 -->
 
 - **Formula**:
 
@@ -696,26 +699,26 @@ aclnnStatus aclnnMhcPreSinkhornBackwardV2(
   - C: Greater than 0, less than 100000, and divisible by 128.
   - sk_iter_count: Currently, only 20 Sinkhorn iterations are supported.
 
-  <!-- npu="950" id9 -->
+  <!-- npu="950" id10 -->
   - <term>Ascend 950PR&950DT products</term>:
     - The N dimension supports values greater than 0 and not exceeding 8.
     - hcEps must be finite and greater than 0.
-  <!-- end id9 -->
+  <!-- end id10 -->
 
-  <!-- npu="A3,910b" id10 -->
+  <!-- npu="A3,910b" id11 -->
   - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>:
     - The N dimension only supports 4.
-  <!-- end id10 -->
+  <!-- end id11 -->
 
 - Deterministic computation:
 
-  <!-- npu="950" id11 -->
-  - <term>Ascend 950PR&950DT products</term>: aclnnMhcPreSinkhornBackwardV2 defaults to a deterministic implementation.
-  <!-- end id11 -->
-
-  <!-- npu="A3,910b" id12 -->
-  - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: aclnnMhcPreSinkhornBackwardV2 defaults to a non-deterministic implementation. Determinism is supported via `aclrtSetSysParamOpt`.
+  <!-- npu="950,960" id12 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: aclnnMhcPreSinkhornBackwardV2 defaults to a deterministic implementation.
   <!-- end id12 -->
+
+  <!-- npu="A3,910b" id13 -->
+  - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: aclnnMhcPreSinkhornBackwardV2 defaults to a non-deterministic implementation. Determinism is supported via `aclrtSetSysParamOpt`.
+  <!-- end id13 -->
 
 ## Examples
 

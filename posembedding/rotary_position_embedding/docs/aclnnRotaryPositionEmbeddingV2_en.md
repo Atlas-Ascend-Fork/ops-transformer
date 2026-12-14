@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -38,7 +41,7 @@
 
 - Formula:
 
-  <!-- npu="A3,910b" id7 -->
+  <!-- npu="A3,910b" id8 -->
   - x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
 
     - Without the rotate parameter (recommended for half mode 1D):
@@ -89,7 +92,7 @@
       y = x * cos + x\_rotate * sin
       $$
 
-  <!-- end id7 -->
+  <!-- end id8 -->
 
 ## Function Prototype
 
@@ -227,23 +230,23 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
 
   - Constraints on the mode parameter:
 
-    <!-- npu="A3,910b" id8 -->
+    <!-- npu="A3,910b" id9 -->
     - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: 0=half, 1=interleave. The mode parameter constraints for the V2 API are the same as those for the V1 API. Developers can select an appropriate rotate generation method in the auxiliary matrix rotate generation in the Example based on the mode.
-    <!-- end id8 -->
-    <!-- npu="950" id9 -->
+    <!-- end id9 -->
+    <!-- npu="950" id10 -->
     - <term>Ascend 950PR&950DT products</term>: 0=half, 1=interleave, 2=quarter, and 3=interleave-half.
 
-    <!-- end id9 -->
+    <!-- end id10 -->
     - Compatibility note: On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, if `2=quarter` or `3=interleave-half` is passed in, the API does **not** return an error code. A **warning** is logged to indicate that the mode is supported only on <term>Ascend 950PR&950DT products</term>, and the computation follows half semantics.
 
   - Constraints on rotate:
 
-    <!-- npu="A3,910b" id14 -->
+    <!-- npu="A3,910b" id15 -->
     - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: Supports passing a valid tensor, whose data type must be consistent with that of x. When a valid rotate tensor is passed, x/cos/sin support only 4-D layouts (BNSD/BSND/SBND); TND is not supported.
-    <!-- end id14 -->
-    <!-- npu="950" id15 -->
-    - <term>Ascend 950PR&950DT products</term>: Not supported passing a valid tensor. Currently, only a null pointer can be passed in.
     <!-- end id15 -->
+    <!-- npu="950" id16 -->
+    - <term>Ascend 950PR&950DT products</term>: Not supported passing a valid tensor. Currently, only a null pointer can be passed in.
+    <!-- end id16 -->
 
 - **Return value**
 
@@ -274,13 +277,13 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
       <td>161002</td>
       <td>The data types and formats of the input x, cos, sin, rotate, and out are not supported.</td>
     </tr>
-    <!-- npu="950" id16 -->
+    <!-- npu="950" id17 -->
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
       <td>The input rotate is a valid tensor (the rotate parameter is not supported on this platform).</td>
     </tr>
-    <!-- end id16 -->
+    <!-- end id17 -->
     <tr>
       <td rowspan="2">ACLNN_ERR_INNER_TILING_ERROR</td>
       <td rowspan="2">561002</td>
@@ -337,7 +340,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
 
 ## Constraints
 
-<!-- npu="A3,910b" id10 -->
+<!-- npu="A3,910b" id11 -->
 - x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
 
   The input tensor x supports BNSD, BSND, SBND, and TND layouts.
@@ -360,8 +363,8 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
     - When x is in BSND format, cos and sin support 1S1D.
     - When x is in SBND format, cos and sin support S11D.
     - When x is TND, cos and sin support T1D.
-<!-- end id10 -->
-<!-- npu="950" id11 -->
+<!-- end id11 -->
+<!-- npu="950" id12 -->
 - <term>Ascend 950PR&950DT products</term>:
 
   Input tensor x supports the BNSD, BSND, SBND, and TND layouts. The rotate parameter currently supports only a null pointer, and passing a valid tensor causes an error. The shape constraints of the parameters are described as follows:
@@ -370,13 +373,13 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
   - The shapes of input tensors cos and sin must be exactly the same. The shapes of cos and sin must satisfy the [broadcast relationship](../../../docs/en/context/broadcast_relationship.md) with x, and the shape after broadcasting must be the same as the shape of x.
   - When x is TND, cos and sin support T1D and TND.
 
-<!-- end id11 -->
+<!-- end id12 -->
 
 ## Example
 
 The following sample code is for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-<!-- npu="A3,910b" id17 -->
+<!-- npu="A3,910b" id18 -->
 - x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
 
   ```Cpp
@@ -569,9 +572,9 @@ The following sample code is for reference only. For details about compilation a
       return 0;
   }
   ```
-<!-- end id17 -->
+<!-- end id18 -->
 
-<!-- npu="950" id18 -->
+<!-- npu="950" id19 -->
 - <term>Ascend 950PR&950DT products</term>:
 
   ```Cpp
@@ -743,7 +746,7 @@ The following sample code is for reference only. For details about compilation a
       return 0;
   }
   ```
-<!-- end id18 -->
+<!-- end id19 -->
 
 - Example of generating the auxiliary matrix rotate (used only on <term>Atlas A3 products</term> and <term>Atlas A2 products</term>):
 

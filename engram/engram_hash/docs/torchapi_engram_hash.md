@@ -2,24 +2,27 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：不支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：不支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：不支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：不支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
@@ -142,14 +145,14 @@ cann_ops_transformer.engram_hash(ngram_token_ids, multipliers, vocab_sizes, offs
 - 该接口支持单算子模式和图模式调用。
 - 参数约束：输入输出支持空Tensor。不为空Tensor时，各个维度需要按照规格约束执行。
 - 规格约束：
-  <!-- npu="950" id7 -->
+  <!-- npu="950" id8 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
     - ngram_token_ids仅支持2维格式，N不能小于2。
     - vocab_sizes仅支持3维格式，且第2维必须为N-1，L与tables不能小于1。
     - multipliers的shape必须为(L, N)，offsets的shape必须为(L, C)。
     - N有上限，需要能满足全载 SIMT 的 UB 窗口。
     - T无规模限制。
-  <!-- end id7 -->
+  <!-- end id8 -->
 
 ## 确定性计算
 

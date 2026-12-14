@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -614,13 +617,13 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
 
 - **Dimension Format Constraints**
 
-  <!-- npu="950" id9 -->
+  <!-- npu="950" id10 -->
   - <term>Ascend 950PR&950DT products</term>: Inputs support two dimension formats: BSND (4D) and TND (3D), where T = B × S, indicating the cumulative sum of the sequence lengths of all batches. All inputs with B/S dimensions must use the same dimension format (all 4D BSND or all 3D TND).
-  <!-- end id9 -->
-
-  <!-- npu="A3,910b" id10 -->
-  - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: Inputs support only the BSND (4D) format.
   <!-- end id10 -->
+
+  <!-- npu="A3,910b" id11 -->
+  - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: Inputs support only the BSND (4D) format.
+  <!-- end id11 -->
 
 - **Specification constraints**
 
@@ -629,16 +632,16 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
   - The value range of the input phi is recommended to be within $\pm \frac{1}{\sqrt{nc}}$, and hcEps is recommended to be 1e-6. Within this range, better numerical stability is achieved.
   - hPre, hcBeforeNorm, invRms, sumOut, and normOut must maintain the correct forward derivation relationship with the forward parameters x, phi, alpha, bias, and hcEps to obtain correct backward results and stable numerical output.
 
-  <!-- npu="950" id11 -->
+  <!-- npu="950" id12 -->
   - <term>Ascend 950PR&950DT products</term>:
     - The N dimension supports values greater than 0 and no more than 8.
     - hcEps must be finite and greater than 0.
-  <!-- end id11 -->
+  <!-- end id12 -->
 
-  <!-- npu="A3,910b" id12 -->
+  <!-- npu="A3,910b" id13 -->
   - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
     - The N dimension supports only 4.
-  <!-- end id12 -->
+  <!-- end id13 -->
 
 - **Data Type and Shape Constraints**
 
@@ -649,13 +652,13 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
 
 - Deterministic computation
 
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT products</term>: defaults to a deterministic implementation. Multiple calls with the same input produce the same result.
-  <!-- end id7 -->
-
-  <!-- npu="A3,910b" id8 -->
-  - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: default to a nondeterministic implementation. Determinism can be enabled through `aclrtSetSysParamOpt`.
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: defaults to a deterministic implementation. Multiple calls with the same input produce the same result.
   <!-- end id8 -->
+
+  <!-- npu="A3,910b" id9 -->
+  - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: default to a nondeterministic implementation. Determinism can be enabled through `aclrtSetSysParamOpt`.
+  <!-- end id9 -->
 
 ## Example
 

@@ -6,6 +6,7 @@
 
 | Product                                                         | Supported |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT products</term> | √ |
 | <term>Ascend 950PR/Ascend 950DT</term>                             |    √     |
 | <term>Atlas A3 training products/Atlas A3 inference products</term>     |    x    |
 | <term>Atlas A2 training products/Atlas A2 inference products</term> |    x    |

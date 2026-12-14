@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Not supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Not supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Not supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Not supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -183,13 +186,13 @@ Returns a tuple that contains five items:
 - This API supports single-operator mode and graph mode invocation.
 - Parameter constraints: hidden_states and kv can be empty Tensors only when T=0. All inputs must always meet the corresponding dimension specifications, and weight_fused must be a non-empty Tensor.
 - Specification constraints:
-  <!-- npu="950" id7 -->
+  <!-- npu="950" id8 -->
   - <term>Ascend 950PR&950DT products</term>:
     - T is greater than or equal to 0. hidden_states supports only the 3-dimensional format with the shape (T, 4, D).
     - kv supports only the 2-dimensional format with the shape (T, 5×D).
     - weight_fused supports only the 2-dimensional format with the shape (4, D).
     - D must be a positive integer multiple of 64.
-  <!-- end id7 -->
+  <!-- end id8 -->
 - hidden_states, kv, and weight_fused must be on the same NPU device.
 - Both Eager and TorchAir graph modes support non-contiguous inputs, which the framework converts to contiguous Tensors before execution.
 - The same block of device memory used by both the input and the output is not supported, and in-place update is not supported.

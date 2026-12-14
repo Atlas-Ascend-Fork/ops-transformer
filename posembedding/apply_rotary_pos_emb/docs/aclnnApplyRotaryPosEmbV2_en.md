@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -350,10 +353,10 @@ aclnnStatus aclnnApplyRotaryPosEmbV2(
 
   - Compatibility note: On <term>Atlas inference products</term>, <term>Atlas A2 products</term>, and <term>Atlas A3 products</term>, if `"interleave"` or `"quarter"` is passed in, the API does **not** return an error code. A **warning** is logged, and the computation follows `"half"` semantics.
 
-  <!-- npu="310p" id7 -->
+  <!-- npu="310p" id8 -->
   - <term>Atlas inference products</term>: Do not support BFLOAT16
 
-  <!-- end id7 -->
+  <!-- end id8 -->
 
 - **Return Value**
 
@@ -433,7 +436,7 @@ aclnnStatus aclnnApplyRotaryPosEmbV2(
 - Deterministic computation:
   - aclnnApplyRotaryPosEmbV2 defaults to a deterministic implementation.
 
-<!-- npu="A3,910b,310p" id8 -->
+<!-- npu="A3,910b,310p" id9 -->
 - <term>Atlas inference products</term>, <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
   - When layout is 1, the first two dimensions (B, S) of the input shapes of queryRef, keyRef, cos, and sin must be equal; when layout is 4, the first dimension (T) must be equal.
   - The last dimension (D) of the input shapes of queryRef and keyRef must be equal, and the last dimension (D) of the input shapes of cos and sin must be equal.
@@ -447,14 +450,14 @@ aclnnStatus aclnnApplyRotaryPosEmbV2(
     `ub_required = (q_n + k_n) * lastDim * castSize * 2 + lastDim * DtypeSize * 4 + (q_n + k_n) * lastDim * castSize + (q_n + k_n) * lastDim * castSize * 2 + cast * (lastDim * 4 * 2)`.
     When the calculated `ub_required` size exceeds the total UB space size of the current AI processor, this fused operator is not supported.
 
-<!-- end id8 -->
-<!-- npu="950" id9 -->
+<!-- end id9 -->
+<!-- npu="950" id10 -->
 - <term>Ascend 950PR&950DT products</term>:
   - For any layout, queryRef and keyRef must have the same dimensions except the N dimension; the last dimension (D) of the queryRef and keyRef input shapes must be equal, and the last dimension (D) of the cos and sin input shapes must be equal and less than or equal to the last dimension (D) of the queryRef and keyRef input shapes.
   - The input tensors queryRef, keyRef, cos, and sin must have the same dtype.
   - When rotaryMode is "half" or "interleave", the last dimension of the input shape must be divisible by 2; when rotaryMode is "quarter", the last dimension of the input shape must be divisible by 4.
 
-<!-- end id9 -->
+<!-- end id10 -->
 
 ## Example
 

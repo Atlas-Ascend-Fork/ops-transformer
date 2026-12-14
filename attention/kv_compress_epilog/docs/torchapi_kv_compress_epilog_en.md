@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -30,9 +33,9 @@
     Updates the cache in place through quantization compression in the Epilog phase of the KV Cache. Encapsulates aclnnKvCompressEpilog. Quantizes and compresses bfloat16 activation values x, and scatters them into cache based on slot_mapping. Tokens with a value of -1 in slot_mapping are skipped, and tokens with out-of-range values are silently skipped. Under quant_mode=0/1/2, the last 64 columns of the trailing axis d of x form the rope segment, and the first d-64 columns form the nope segment; quant_mode=3/4 quantizes the entire row (without rope/nope split). Supports five quantization modes:
   - `"fp8_bf16"`/`"fp8_e8m0"` (internal 0/1): per-group dynamic quantization and compression to FP8 (packed as uint8), with the rope segment remaining bfloat16; the two modes differ only in the representation of each group's scale (bf16 / e8m0);
   - `"hifloat8_fp4"` (internal 2): the rope segment uses hifloat8 **static** quantization (multiplied by x_scale and then cast to hifloat8); the nope segment uses per-group **float4_E2M1 dynamic** quantization (scale = in-group amax/6, written out in bfloat16).
-<!-- npu="A3,910b" id9 -->
+<!-- npu="A3,910b" id10 -->
   - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: `"int8_bf16"` (internal 1): the nope segment (first 448 columns, 7 groups of 64 elements each) uses INT8 **symmetric dynamic** quantization (scale = in-group amax/127, written out in bfloat16), and the rope segment remains bfloat16; requires d=512.
-<!-- end id9 -->
+<!-- end id10 -->
   - `"nope_rope_fp8_bf16"` (internal 3, enumeration NOPE_ROPE_FP8_BF16): performs **MXFP8 full-row** dynamic quantization on the entire row x by quant_group_size (only 32 supported) (cache is float8_e4m3fn/float8_e5m2, scale = in-group amax/FP8_MAX written out in bf16, and when round_scale=True the scale is rounded up to a power of 2), without rope/nope split;
   - `"nope_rope_fp4_bf16"` (internal 4, enumeration NOPE_ROPE_FP4_BF16): performs **MXFP4 packed full-row** quantization on the entire row x (every two elements share one E2M1 byte, the shared exponent scale is bit-encoded as bf16, quant_group_size supports 16/32, and 16 is the primary scenario).
 
@@ -135,15 +138,15 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
 </tbody>
 </table>
 
-<!-- npu="950" id10 -->
+<!-- npu="950" id11 -->
 - <term>Ascend 950PR&950DT products</term>:
   - cache data type: uint8 when quant_mode=0/1/2/4, and float8_e4m3fn or float8_e5m2 when quant_mode=3.
-<!-- end id10 -->
-<!-- npu="A3,910b" id11 -->
+<!-- end id11 -->
+<!-- npu="A3,910b" id12 -->
 - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>:
   - cache data type supports only uint8.
   - When quant_mode=1, the last dimension d of x must be 512.
-<!-- end id11 -->
+<!-- end id12 -->
 
 ## Returns
 
@@ -165,12 +168,12 @@ This API has no return value. The computation result is written back to the inpu
 - The last dimension of x (the d axis) must satisfy d % 64 == 0 and 64 < d ≤ 8192. Per-group quantization is performed with every 64 elements as a group.
 - When quant_mode=3/4, the last dimension of x (the d axis) must satisfy 0 < d ≤ 8192, d % quant_group_size == 0, and d % 128 == 0 (whole-row quantization, without rope/nope split).
 - When quant_mode=2, quant_group_size supports only 16/32/64, and the length of the nope segment (d-64) must be divisible by quant_group_size.
-<!-- npu="950" id7 -->
+<!-- npu="950" id8 -->
 - On <term>Ascend 950PR&950DT products</term>, quant_mode=1 is group (e8m0) quantization, and quant_mode supports 0/1/2/3/4.
-<!-- end id7 -->
-<!-- npu="A3,910b" id8 -->
-- On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, quant_mode supports only 1 (INT8 quantization): d must be 512, quant_group_size must be 64, and headDim must be ≥ 608; round_scale/x_scale are not effective, and other values report an error.
 <!-- end id8 -->
+<!-- npu="A3,910b" id9 -->
+- On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, quant_mode supports only 1 (INT8 quantization): d must be 512, quant_group_size must be 64, and headDim must be ≥ 608; round_scale/x_scale are not effective, and other values report an error.
+<!-- end id9 -->
 - Tokens with a value of -1 in slot_mapping are skipped and not processed. Other valid elements take values in the range [0, num_slots - 1], and the element values must be unique. The correctness of results is not guaranteed when values are duplicated.
 
 ## Deterministic Computation

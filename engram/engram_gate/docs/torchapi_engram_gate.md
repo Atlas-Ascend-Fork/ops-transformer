@@ -2,24 +2,27 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：不支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：不支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：不支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：不支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
@@ -181,13 +184,13 @@ cann_ops_transformer.engram_gate(
 - 该接口支持单算子模式和图模式调用。
 - 参数约束：仅当T=0时，hidden_states和kv可为空Tensor；所有输入始终须满足对应的维度规格，weight_fused必须为非空Tensor。
 - 规格约束：
-  <!-- npu="950" id7 -->
+  <!-- npu="950" id8 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
     - T大于等于0，hidden_states仅支持3维格式，shape为(T, 4, D)。
     - kv仅支持2维格式，shape为(T, 5×D)。
     - weight_fused仅支持2维格式，shape为(4, D)。
     - D必须为64的正整数倍。
-  <!-- end id7 -->
+  <!-- end id8 -->
 - hidden_states、kv和weight_fused必须位于同一NPU设备。
 - Eager和TorchAir图模式均支持非连续输入，由框架执行前转为连续Tensor。
 - 不支持输入与输出使用同一块Device内存，不支持原地更新。

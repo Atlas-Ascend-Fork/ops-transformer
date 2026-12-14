@@ -2,24 +2,27 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
@@ -36,7 +39,7 @@
 
 - 计算公式：
 
-  <!-- npu="A3,910b" id7 -->
+  <!-- npu="A3,910b" id8 -->
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
 
     - 不传入rotate参数（推荐half模式1D使用）：
@@ -87,7 +90,7 @@
       y = x * cos + x\_rotate * sin
       $$
 
-  <!-- end id7 -->
+  <!-- end id8 -->
 
 ## 函数原型
 
@@ -225,23 +228,23 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
 
   - 参数mode约束：
 
-    <!-- npu="A3,910b" id8 -->
+    <!-- npu="A3,910b" id9 -->
     - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：0=half，1=interleave。V2接口不同mode参数约束和V1接口相同，开发者可以根据mode在调用示例的辅助矩阵rotate生成中选择合适的rotate生成方式。
-    <!-- end id8 -->
-    <!-- npu="950" id9 -->
+    <!-- end id9 -->
+    <!-- npu="950" id10 -->
     - <term>Ascend 950PR&950DT系列产品</term>：0=half，1=interleave，2=quarter，3=interleave-half。
 
-    <!-- end id9 -->
+    <!-- end id10 -->
     - 兼容性说明：在 <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term> 上传入 `2=quarter` 或 `3=interleave-half` 时，接口**不返回错误码**，而是打印 **warning** 日志，提示该mode仅 <term>Ascend 950PR&950DT系列产品</term> 支持，并按照half语义计算。
 
   - 参数rotate约束：
 
-    <!-- npu="A3,910b" id14 -->
+    <!-- npu="A3,910b" id15 -->
     - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：支持传入有效Tensor，数据类型与x一致；传入有效Tensor时，x/cos/sin仅支持4维（BNSD/BSND/SBND），不支持TND。
-    <!-- end id14 -->
-    <!-- npu="950" id15 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：不支持传入有效Tensor，当前仅支持传入空指针。
     <!-- end id15 -->
+    <!-- npu="950" id16 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：不支持传入有效Tensor，当前仅支持传入空指针。
+    <!-- end id16 -->
 
 - **返回值：**
 
@@ -295,13 +298,13 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
   </tbody>
   </table>
 
-  <!-- npu="950" id16 -->
+  <!-- npu="950" id17 -->
   - <term>Ascend 950PR&950DT系列产品</term>：第一段接口完成空指针、数据类型、数据格式、shape 与 mode 校验；数据类型/格式/shape 失败返回 161002，mode 越界返回 561002；传入非空 rotate 时返回 161002（该平台不支持 rotate 参数）。
-  <!-- end id16 -->
+  <!-- end id17 -->
 
-  <!-- npu="A3,910b" id19 -->
+  <!-- npu="A3,910b" id20 -->
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：第一段接口校验空指针与 shape（返回 161001/161002）；数据类型由框架 OpDef 校验（失败返回 161002）；数据格式、其余 shape 约束及 mode 等约束在 tiling 等后续阶段校验（失败返回 561103），其中 mode 为 2/3 时打印 warning 并按 half 语义计算。
-  <!-- end id19 -->
+  <!-- end id20 -->
 
 ## aclnnRotaryPositionEmbeddingV2
 
@@ -348,7 +351,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
 
 ## 约束说明
 
-<!-- npu="A3,910b" id10 -->
+<!-- npu="A3,910b" id11 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
 
   输入张量x支持BNSD、BSND、SBND、TND排布。
@@ -371,8 +374,8 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
     - 当x为BSND时，cos、sin支持1S1D。
     - 当x为SBND时，cos、sin支持S11D。
     - 当x为TND时，cos、sin支持T1D。
-<!-- end id10 -->
-<!-- npu="950" id11 -->
+<!-- end id11 -->
+<!-- npu="950" id12 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
 
   输入张量x支持BNSD、BSND、SBND、TND排布，rotate参数当前仅支持传入空指针，传入有效Tensor将报错。各参数的shape约束可以描述如下：
@@ -381,13 +384,13 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
   - 输入张量cos和sin的shape必须完全相同，cos和sin的shape需要与x满足[broadcast关系](../../../docs/zh/context/broadcast_relationship.md)，且广播后的shape必须等于x的shape。
   - 当x为TND时，cos、sin支持T1D、TND。
 
-<!-- end id11 -->
+<!-- end id12 -->
 
 ## 调用示例
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-<!-- npu="A3,910b" id17 -->
+<!-- npu="A3,910b" id18 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
 
   ```cpp
@@ -581,9 +584,9 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
   }
   ```
 
-<!-- end id17 -->
+<!-- end id18 -->
 
-<!-- npu="950" id18 -->
+<!-- npu="950" id19 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
 
   ```cpp
@@ -756,7 +759,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
   }
   ```
 
-<!-- end id18 -->
+<!-- end id19 -->
 
 - 辅助矩阵rotate生成示例（仅在<term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>上使用）：
 

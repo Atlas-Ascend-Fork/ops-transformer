@@ -2,24 +2,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not Supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not Supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not Supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not Supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not Supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not Supported
+<!-- end id7 -->
 
 ## Function
 
@@ -27,9 +30,9 @@
 
   Computes the $\mathbf{H}'_{\text{res}}$ and $\mathbf{H}_{\text{post}}$ projection matrices of the hidden layer in the MHC architecture, as well as the input matrix $\mathbf{h}_{\text{in}}$ of the Attention or MLP layer. Performs Sinkhorn iterative normalization on the $\mathbf{H}'_{\text{res}}$ matrix to obtain the approximately doubly stochastic matrix $\mathbf{H}_{\text{res}}$. Automatically saves intermediate computation results for backward gradient computation. The computation mode used in the Cube is HF32 by default.
 
-  <!-- npu="A3,910b" id13 -->
+  <!-- npu="A3,910b" id14 -->
   <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: The HF32 mode is controlled by the global switch `torch_npu.npu.aclnn.allow_hf32` (default true). The Python wrapper does not expose this parameter separately; it reads it automatically on each call and passes it along with the call. When false semantics are passed in, the mode switches to FP32 computation.
-  <!-- end id13 -->
+  <!-- end id14 -->
 
 - **Formula**:
 
@@ -285,10 +288,10 @@ Import this public Python wrapper with `from cann_ops_transformer.ops import mhc
   - Input x supports the 4D BSND format and the 3D TND format, with shapes (B, S, N, C) and (T, N, C) respectively.
   - In TND format, T indicates the cumulative sum of all batch sequence lengths. The corresponding output shape expands along the T axis as described in the parameter description.
   - The tail axis C must be a multiple of 128, with a value range of [1, 100000].
-  <!-- npu="950" id8 -->
+  <!-- npu="950" id9 -->
   - <term>Ascend 950PR&950DT products</term>:
     - The data range of input phi is limited to within $\pm \frac{1}{\sqrt{NC}}$. Good numerical stability is achieved within this range when both hc_eps and norm_eps are set to 1e-6.
-  <!-- end id8 -->
+  <!-- end id9 -->
 
 ## Deterministic Computation/Batch Consistency
 
@@ -296,14 +299,14 @@ Import this public Python wrapper with `from cann_ops_transformer.ops import mhc
     - Deterministic computation is supported by default.
 
 - Batch consistency:
-    <!-- npu="A3,910b" id9 -->
+    <!-- npu="A3,910b" id10 -->
     - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
         - Batch consistency is not supported by default.
-    <!-- end id9 -->
-    <!-- npu="950" id10 -->
+    <!-- end id10 -->
+    <!-- npu="950" id11 -->
     - <term>Ascend 950PR&950DT products</term>:
         - Batch consistency is not supported by default. It can be enabled via the PyTorch switch (see `torch_npu.npu.set_deterministic_level` in [TorchNPU Custom APIs](https://www.hiascend.com/document/detail/en/Pytorch/latest/apiref/customapi/docs/en/custom_APIs/overview.md)). Performance may degrade to some extent after enabling batch consistency.
-    <!-- end id10 -->
+    <!-- end id11 -->
 
 ## Example
 

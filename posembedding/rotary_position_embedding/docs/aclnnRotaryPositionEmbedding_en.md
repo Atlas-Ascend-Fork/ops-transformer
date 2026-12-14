@@ -4,34 +4,37 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
 - Description: Performs single-path rotary position embedding computation.
 - Formula:
 
-    <!-- npu="A3,910b" id7 -->
+    <!-- npu="A3,910b" id8 -->
     - x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
 
-    <!-- end id7 -->
+    <!-- end id8 -->
 
     (1) half mode (mode equals 0):
 
@@ -242,22 +245,22 @@ aclnnStatus aclnnRotaryPositionEmbedding(
 
   - x, cos, and sin do not support empty tensors.
 
-  <!-- npu="310p" id8 -->
+  <!-- npu="310p" id9 -->
   - <term>Atlas inference products</term>: The BFLOAT16 data type is not supported.
 
-  <!-- end id8 -->
+  <!-- end id9 -->
   - Constraints on the mode parameter:
 
-    <!-- npu="A3,910b" id9 -->
+    <!-- npu="A3,910b" id10 -->
     - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: 0=half, 1=interleave.
-    <!-- end id9 -->
-    <!-- npu="950" id10 -->
-    - <term>Ascend 950PR&950DT products</term>: 0=half, 1=interleave, 2=quarter, 3=interleave-half.
     <!-- end id10 -->
-    <!-- npu="310p" id11 -->
+    <!-- npu="950" id11 -->
+    - <term>Ascend 950PR&950DT products</term>: 0=half, 1=interleave, 2=quarter, 3=interleave-half.
+    <!-- end id11 -->
+    <!-- npu="310p" id12 -->
     - <term>Atlas inference products</term>: 0=half.
 
-    <!-- end id11 -->
+    <!-- end id12 -->
     - On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, if these values are passed in, the API does **not** return an error code. A **warning** is logged to indicate that the mode is supported only on <term>Ascend 950PR&950DT products</term>. The computation runs with `0=half` semantics, so the output does not match quarter / interleave-half.
 
 - **Return value**
@@ -349,7 +352,7 @@ aclnnStatus aclnnRotaryPositionEmbedding(
 - Deterministic computation:
   - aclnnRotaryPositionEmbedding defaults to a deterministic implementation.
 
-<!-- npu="950" id12 -->
+<!-- npu="950" id13 -->
 - <term>Ascend 950PR&950DT products</term>:
 
   The input tensor x supports the BNSD, BSND, SBND, and TND layouts. The shape constraints of each parameter are described as follows:
@@ -357,8 +360,8 @@ aclnnStatus aclnnRotaryPositionEmbedding(
   - The shapes of input tensor x and output tensor y must be completely identical.
   - The shapes of input tensors cos and sin must be exactly the same, with the same rank as x; the size of each dimension except the last must be 1 or equal to the corresponding dimension of x.
   - When x is TND, cos and sin support T1D and TND.
-<!-- end id12 -->
-<!-- npu="A3,910b" id13 -->
+<!-- end id13 -->
+<!-- npu="A3,910b" id14 -->
 - x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
 
   The input tensor x supports BNSD, BSND, SBND, and TND layouts.
@@ -381,8 +384,8 @@ aclnnStatus aclnnRotaryPositionEmbedding(
     - When x is in SBND format, cos and sin support S11D.
     - When x is TND, cos and sin support T1D.
 
-<!-- end id13 -->
-<!-- npu="310p" id14 -->
+<!-- end id14 -->
+<!-- npu="310p" id15 -->
 - <term>Atlas inference products</term>:
 
   The input tensor x supports BNSD, BSND, SBND, and TND layouts.
@@ -399,7 +402,7 @@ aclnnStatus aclnnRotaryPositionEmbedding(
       - (B *N - 1)* D * BytePerData / 32 < UINT16\_MAX, where BytePerData is 2 when the input data type is FLOAT16 and 4 when the data type is FLOAT32.
     - When x is TND, cos and sin support T1D and TND.
 
-<!-- end id14 -->
+<!-- end id15 -->
 
 ## Example
 

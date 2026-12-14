@@ -2,36 +2,39 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
 - **接口功能**：aclnnMhcPreSinkhornBackwardV2是[aclnnMhcPreSinkhornV2](../../mhc_pre_sinkhorn/docs/aclnnMhcPreSinkhornV2.md)的反向接口。计算对应的梯度反向传播。
 
   - **Cube计算模式**：该接口在Cube中默认使用HF32计算模式（与premix能力合入前一致）。
-    <!-- npu="A3,910b" id7 -->
+    <!-- npu="A3,910b" id8 -->
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：可通过可选属性`enableHf32`（V2接口传入，默认true）控制，传入false时切换为FLOAT32计算模式。
-    <!-- end id7 -->
-    <!-- npu="950" id8 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：支持通过可选属性`enableHf32`切换Cube计算模式，默认值为`true`，使用HF32计算。传入`false`时使用FLOAT32计算模式。
     <!-- end id8 -->
+    <!-- npu="950" id9 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：支持通过可选属性`enableHf32`切换Cube计算模式，默认值为`true`，使用HF32计算。传入`false`时使用FLOAT32计算模式。
+    <!-- end id9 -->
 
 - **计算公式**：
 
@@ -694,26 +697,26 @@ aclnnStatus aclnnMhcPreSinkhornBackwardV2(
   - C：大于0、小于100000且可以被128整除。
   - sk_iter_count：Sinkhorn迭代次数当前仅支持20。
 
-  <!-- npu="950" id9 -->
+  <!-- npu="950" id10 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
     - N维度支持大于0且不超过8。
     - hcEps须有限且大于0。
-  <!-- end id9 -->
+  <!-- end id10 -->
 
-  <!-- npu="A3,910b" id10 -->
+  <!-- npu="A3,910b" id11 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
     - N维度仅支持4。
-  <!-- end id10 -->
+  <!-- end id11 -->
 
 - 确定性计算：
 
-  <!-- npu="950" id11 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：aclnnMhcPreSinkhornBackwardV2默认确定性实现。
-  <!-- end id11 -->
-
-  <!-- npu="A3,910b" id12 -->
-  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：aclnnMhcPreSinkhornBackwardV2默认非确定性实现，支持通过`aclrtSetSysParamOpt`开启确定性。
+  <!-- npu="950,960" id12 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：aclnnMhcPreSinkhornBackwardV2默认确定性实现。
   <!-- end id12 -->
+
+  <!-- npu="A3,910b" id13 -->
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：aclnnMhcPreSinkhornBackwardV2默认非确定性实现，支持通过`aclrtSetSysParamOpt`开启确定性。
+  <!-- end id13 -->
 
 ## 调用示例
 

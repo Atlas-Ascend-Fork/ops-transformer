@@ -2,32 +2,35 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
 - 接口功能：基于一系列计算得到mHC架构中hidden层的$\mathbf{H'_{res}}$和$\mathbf{H_{post}}$投影矩阵以及Attention或MLP层的输入矩阵$h_{in}$。对$\mathbf{H}'_{\text{res}}$矩阵执行Sinkhorn迭代归一化变换，最终得到双随机矩阵$\mathbf{H}_{\text{res}}$；支持输出中间计算结果，用于反向梯度计算，包括sigmoid计算之后的$\mathbf{H^{pre}_l}$矩阵、输入x经RmsNorm归一化后的向量$\hat{z}$及其与$\mathbf{\varphi}$矩阵乘的结果、迭代过程中的中间归一化结果$normOut$和求和结果$sumOut$。其中，该接口在Cube中默认使用HF32计算模式（与premix能力合入前一致）。
 
-  <!-- npu="A3,910b" id12 -->
+  <!-- npu="A3,910b" id13 -->
   <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：可通过可选属性`enableHf32`控制，传入false时切换为FLOAT32计算模式（默认true）。
-  <!-- end id12 -->
+  <!-- end id13 -->
 
 - 计算公式
 
@@ -375,9 +378,9 @@ aclnnStatus aclnnMhcPreSinkhornV2(
     </tbody>
   </table>
 
-  <!-- npu="950" id11 -->
+  <!-- npu="950" id12 -->
   - <term>Ascend 950PR&950DT系列产品</term>：参数`enableHf32`在当前产品使用场景下无效。
-  <!-- end id11 -->
+  <!-- end id12 -->
 
   > 说明：
   >
@@ -475,14 +478,14 @@ aclnnStatus aclnnMhcPreSinkhornV2(
   - aclnnMhcPreSinkhornV2默认确定性实现。
 
 - Batch一致性说明：
-  <!-- npu="A3,910b" id7 -->
+  <!-- npu="A3,910b" id8 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
     - 默认非Batch一致性实现，不支持通过aclrtSetSysParamOpt开启Batch一致性。
-  <!-- end id7 -->
-  <!-- npu="950" id8 -->
+  <!-- end id8 -->
+  <!-- npu="950" id9 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
     - 默认非Batch一致性实现，支持通过aclrtSetSysParamOpt开启Batch一致性。开启Batch一致性后性能可能会有一定程度的劣化。
-  <!-- end id8 -->
+  <!-- end id9 -->
 
 - 规格约束
 
@@ -491,18 +494,18 @@ aclnnStatus aclnnMhcPreSinkhornV2(
   | numIters      | 20   | 目前只支持20。                        |
   | hcMult        | 4    | 目前只支持4。                         |
 
-  <!-- npu="A3,910b" id9 -->
+  <!-- npu="A3,910b" id10 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
     - 输入x仅支持4维BSND格式，shape为(bs, seq_len, n, c)。
     - 尾轴c需为128的倍数且取值范围为[1, 100000]；c非128对齐时，第一段接口返回ACLNN_ERR_PARAM_INVALID(161002)。
-  <!-- end id9 -->
-  <!-- npu="950" id10 -->
+  <!-- end id10 -->
+  <!-- npu="950" id11 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
     - 输入x支持4维BSND格式和3维TND格式，shape分别为(bs, seq_len, n, c)和(t, n, c)。
     - TND格式下，t表示所有Batch序列长度的累加和；对应输出shape按参数说明中的t轴展开。
     - 尾轴c需为128的倍数且取值范围为[1, 100000]；不满足时，tiling阶段校验失败，第一段接口返回ACLNN_ERR_INNER_NULLPTR(561103)。
     - 输入phi的数据范围限定在$\pm \frac{1}{\sqrt{nc}}$范围内，eps限定在1e-6，此范围内具有较好的数值稳定性。
-  <!-- end id10 -->
+  <!-- end id11 -->
 
 ## 调用示例
 

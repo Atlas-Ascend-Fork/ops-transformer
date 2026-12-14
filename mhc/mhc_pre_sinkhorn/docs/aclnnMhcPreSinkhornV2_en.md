@@ -4,32 +4,35 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
 - Description: Obtains the $\mathbf{H'_{res}}$ and $\mathbf{H_{post}}$ projection matrices of the hidden layer in the MHC architecture, as well as the input matrix $h_{in}$ of the Attention or MLP layer, through a series of computations. Performs Sinkhorn iterative normalization on the $\mathbf{H}'_{\text{res}}$ matrix to obtain the doubly stochastic matrix $\mathbf{H}_{\text{res}}$; supports outputting intermediate computation results for backward gradient computation, including the $\mathbf{H^{pre}_l}$ matrix after the sigmoid computation, the RmsNorm-normalized vector $\hat{z}$ of input x and its matrix multiplication result with $\mathbf{\varphi}$, the intermediate normalization result $normOut$ and sum result $sumOut$ during the iteration. The computation mode used in the Cube is HF32 by default (the same as before the premix capability was merged).
 
-  <!-- npu="A3,910b" id12 -->
+  <!-- npu="A3,910b" id13 -->
   <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: Controlled by the optional attribute `enableHf32`. When false is passed in, the mode switches to FP32 computation (default true).
-  <!-- end id12 -->
+  <!-- end id13 -->
 
 - Formula:
 
@@ -377,9 +380,9 @@ aclnnStatus aclnnMhcPreSinkhornV2(
     </tbody>
   </table>
 
-  <!-- npu="950" id11 -->
+  <!-- npu="950" id12 -->
   - <term>Ascend 950PR&950DT products</term>: The parameter `enableHf32` is invalid in the current product usage scenario.
-  <!-- end id11 -->
+  <!-- end id12 -->
 
   > Note:
   >
@@ -477,14 +480,14 @@ aclnnStatus aclnnMhcPreSinkhornV2(
   - aclnnMhcPreSinkhornV2 uses a deterministic implementation by default.
 
 - Batch consistency:
-  <!-- npu="A3,910b" id7 -->
+  <!-- npu="A3,910b" id8 -->
   - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
     - Defaults to a non-Batch-consistent implementation. Batch consistency cannot be enabled through aclrtSetSysParamOpt.
-  <!-- end id7 -->
-  <!-- npu="950" id8 -->
+  <!-- end id8 -->
+  <!-- npu="950" id9 -->
   - <term>Ascend 950PR&950DT products</term>:
     - Defaults to a non-Batch-consistent implementation, and supports enabling Batch consistency through aclrtSetSysParamOpt. After Batch consistency is enabled, performance may degrade to some extent.
-  <!-- end id8 -->
+  <!-- end id9 -->
 
 - Specification constraints
 
@@ -493,18 +496,18 @@ aclnnStatus aclnnMhcPreSinkhornV2(
   | numIters           | 20    | Only 20 is supported.               |
   | hcMult             | 4     | Only 4 is supported.                |
 
-  <!-- npu="A3,910b" id9 -->
+  <!-- npu="A3,910b" id10 -->
   - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
     - The input x supports only the 4D BSND format, with shape (bs, seq_len, n, c).
     - The trailing axis c must be a multiple of 128, with a value range of [1, 100000]. If c is not 128-aligned, the first-phase API returns ACLNN_ERR_PARAM_INVALID (161002).
-  <!-- end id9 -->
-  <!-- npu="950" id10 -->
+  <!-- end id10 -->
+  <!-- npu="950" id11 -->
   - <term>Ascend 950PR&950DT products</term>:
     - The input x supports the 4D BSND format and 3D TND format, with shapes (bs, seq_len, n, c) and (t, n, c) respectively.
     - In the TND format, t indicates the cumulative sum of sequence lengths of all batches; the corresponding output shape is expanded along the t axis as described in Parameters.
     - The trailing axis c must be a multiple of 128, with a value range of [1, 100000]. If the constraint is not satisfied, tiling validation fails and the first-phase API returns ACLNN_ERR_INNER_NULLPTR (561103).
     - The data range of input phi is limited to $\pm \frac{1}{\sqrt{nc}}$, and eps is limited to 1e-6. This range provides good numerical stability.
-  <!-- end id10 -->
+  <!-- end id11 -->
 
 ## Example
 

@@ -4,31 +4,34 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
 - Description: In the epilog phase of the KV Cache, performs in-place compressed updates on the KV Cache. Quantizes and compresses the `bfloat16` activations, and then scatters them into the cache based on `slotMapping`. Tokens with the value -1 are skipped and not processed, and tokens with out-of-range values are silently skipped. For `quantMode=0/1/2`, the last 64 columns of the last dimension `d` of `x` form the rope segment and the first `d-64` columns form the nope segment; `quantMode=3/4` quantizes the entire row (without rope/nope split). Supports five quantization modes: group(bf16 scale), group(e8m0 scale), rope hifloat8 static + nope FLOAT4_E2M1 dynamic, MXFP8 full-row, and MXFP4 packed full-row.
-<!-- npu="A3,910b" id9 -->
+<!-- npu="A3,910b" id10 -->
 - On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, `quantMode=1` carries nope INT8 symmetric dynamic quantization (rope remains bfloat16).
-<!-- end id9 -->
+<!-- end id10 -->
 
 - Formula:
 
@@ -245,16 +248,16 @@ aclnnStatus aclnnKvCompressEpilog(
     </tr>
   </tbody></table>
 
-<!-- npu="950" id10 -->
+<!-- npu="950" id11 -->
 - <term>Ascend 950PR&950DT products</term>:
   - cache data type: UINT8 for quantMode=0/1/2/4, and FLOAT8_E4M3FN or FLOAT8_E5M2 for quantMode=3.
   - quantMode supports 0/1/2/3/4, where quantMode=1 indicates group quantization (scale stored as float8_e8m0).
-<!-- end id10 -->
-<!-- npu="A3,910b" id11 -->
+<!-- end id11 -->
+<!-- npu="A3,910b" id12 -->
 - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
   - cache data type supports only UINT8.
   - quantMode supports only 1, indicating nope-segment INT8 symmetric dynamic quantization + rope segment remains bfloat16 (scale stored as bfloat16, requiring d=512); other values report an error.
-<!-- end id11 -->
+<!-- end id12 -->
 
 - **Return Value**
 
@@ -287,14 +290,14 @@ aclnnStatus aclnnKvCompressEpilog(
     </tr>
   </tbody></table>
 
-<!-- npu="A3,910b" id14 -->
+<!-- npu="A3,910b" id15 -->
 - On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, the following additional scenarios return 161002:
   - quantMode≠1, or quantGroupSize≠64.
   - x is not 2D, or d≠512, or the data type is not BFLOAT16.
   - cacheRef is not 4D, or dim2≠1, or the data type is not UINT8.
   - blockNum≤0, or headDim&lt;608, or blockStride is smaller than blockSize×headDim.
   - the slotMapping data type is not INT32/INT64, or its dimension is not equal to the dimension of x minus 1.
-<!-- end id14 -->
+<!-- end id15 -->
 
 ## aclnnKvCompressEpilog
 
@@ -333,18 +336,18 @@ aclnnStatus aclnnKvCompressEpilog(
 - **cache shape constraint**: quantMode=0/1/2 supports only the four-dimension `[blockNum, blockSize, 1, headDim]` (num_slots = blockNum × blockSize); the second-to-last dimension is fixed to 1, and non-contiguous is supported only along the blockNum dimension. quantMode=3/4 supports the two-dimension flattened `[N, concatCol]` (slot is the row index, the last axis must be ≥ concatCol, and no 32B alignment is required) or the four-dimension paged `[blockNum, blockSize, 1, cacheCol]` (each token interleaves a `[data|scale]` bundle, the last axis must be ≥ concatCol, the block tail / stride gaps are not written, and the block stride is derived from the cache view stride, which is blockSize×cacheCol when contiguous; 32B alignment is a recommended value and is no longer mandatory).
 - **Non-contiguous blocks (quantMode=3/4)**: for the four-dimension paged cache, gaps are allowed between blocks; the block stride is taken from the cache view stride(0) and must be no smaller than `blockSize × cacheCol`; 32B alignment is a recommended value and is no longer mandatory. Tokens within a block are compactly arranged as `[data|scale]` bundles, and gaps between blocks are not written.
 - **headDim constraint**: the last dimension of cache, headDim, must be ≥ the number of bytes written per row. quantMode=3/4: row width = concatCol (no padding), headDim ≥ concatCol. quantMode=0/1/2: headDim ≥ kvCacheCol = alignment(concatCol); concatCol: (d-64)+128+⌈(d-64)/64⌉×scaleBytes for quantMode=0/1 (mode0=2, mode1=1); 64+(d-64)/2+((d-64)/quantGroupSize)×2 for quantMode=2. Alignment: no padding for quantMode=1, and 32B alignment for quantMode=0/2. Example: d=256, quantMode=1 → kvCacheCol=323 → headDim ≥ 323.
-<!-- npu="A3,910b" id12 -->
+<!-- npu="A3,910b" id13 -->
 - On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, the kvCacheCol of quantMode=1 is always 608, and headDim ≥ 608.
-<!-- end id12 -->
+<!-- end id13 -->
 - The dimension of slotMapping must be the dimension of x minus 1, indicating that slotMapping is obtained by flattening all dimensions of x except the last one.
 - The last dimension of x (d axis): quantMode=0/1/2 must satisfy d % 64 == 0 and 64 < d ≤ 8192; quantMode=3/4 must satisfy 0 < d ≤ 8192, d % quantGroupSize == 0, and d % 128 == 0 (no rope/nope split).
 - When quantMode=2, quantGroupSize supports only 16/32/64, the length of the nope segment (d-64) must be divisible by quantGroupSize, and x must be bfloat16.
-<!-- npu="950" id7 -->
+<!-- npu="950" id8 -->
 - On <term>Ascend 950PR&950DT products</term>, quantMode=1 is group (e8m0) quantization, and quantMode supports 0/1/2/3/4.
-<!-- end id7 -->
-<!-- npu="A3,910b" id8 -->
-- On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, quantMode supports only 1 (INT8 quantization): d must be 512 (448 columns of nope + 64 columns of rope), quantGroupSize must be 64, and headDim must be ≥ 608; roundScale/xScale do not take effect, and other values report an error.
 <!-- end id8 -->
+<!-- npu="A3,910b" id9 -->
+- On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, quantMode supports only 1 (INT8 quantization): d must be 512 (448 columns of nope + 64 columns of rope), quantGroupSize must be 64, and headDim must be ≥ 608; roundScale/xScale do not take effect, and other values report an error.
+<!-- end id9 -->
 - Tokens with a value of -1 in slotMapping are skipped and not processed. Other valid elements must be in the range [0, num_slots - 1] and must not be duplicated; otherwise, result correctness is not guaranteed.
 
 ## Example

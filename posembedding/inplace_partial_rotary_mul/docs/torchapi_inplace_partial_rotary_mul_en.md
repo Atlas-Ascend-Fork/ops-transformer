@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -84,12 +87,12 @@ This API has no return value (`None`). The computation result is written in plac
 - The slice length of `partial_slice` (that is, `end - start`) must be a multiple of 2. When `end` equals `start` (the slice length is zero), both forward and backward computation execute no-op and return directly.
 - The last dimension of `r1` and `r2` must be the same and must equal the slice length of `partial_slice` (that is, `end - start`).
 - The shapes of `r1` and `r2` must satisfy the broadcasting relationship with `x[..., start:end]`. The following constraints apply:
-  <!-- npu="950" id7 -->
+  <!-- npu="950" id8 -->
   - <term>Ascend 950PR&950DT products</term>: Currently, the shapes of `r1` and `r2` support only BSND, B1ND, B11D, and 111D layouts.
-  <!-- end id7 -->
-  <!-- npu="A3,910b" id8 -->
-  - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: Currently, the shapes of `r1` and `r2` support only BS1D and B11D layouts.
   <!-- end id8 -->
+  <!-- npu="A3,910b" id9 -->
+  - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: Currently, the shapes of `r1` and `r2` support only BS1D and B11D layouts.
+  <!-- end id9 -->
 - Each dimension value of `x` must be greater than 0. If `partial_slice` is not an empty slice, the dimension values of `r1` and `r2` that participate in the computation must be greater than 0.
 - **Automatic differentiation constraint**: Only the gradient of `x` is computed. The gradients of `r1` and `r2` are not computed and are always None. Because the input and output of the operator are at the same address, `x` cannot be a leaf tensor with `requires_grad=True`.
 

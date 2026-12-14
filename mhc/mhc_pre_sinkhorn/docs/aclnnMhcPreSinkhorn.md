@@ -2,24 +2,27 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
@@ -443,14 +446,14 @@ aclnnStatus aclnnMhcPreSinkhorn(
   - aclnnMhcPreSinkhorn默认采用确定性实现，相同输入多次调用结果一致。
 
 - Batch一致性说明：
-  <!-- npu="A3,910b" id7 -->
+  <!-- npu="A3,910b" id8 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
     - 默认非Batch一致性实现，不支持通过aclrtSetSysParamOpt开启Batch一致性。
-  <!-- end id7 -->
-  <!-- npu="950" id8 -->
+  <!-- end id8 -->
+  <!-- npu="950" id9 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
     - 默认非Batch一致性实现，支持通过aclrtSetSysParamOpt开启Batch一致性。开启Batch一致性后性能可能会有一定程度的劣化。
-  <!-- end id8 -->
+  <!-- end id9 -->
 
 - 规格约束
 
@@ -459,18 +462,18 @@ aclnnStatus aclnnMhcPreSinkhorn(
   | numIters      | 20   | 目前只支持20。                        |
   | n             | 4    | 目前只支持4。                         |
 
-  <!-- npu="A3,910b" id9 -->
+  <!-- npu="A3,910b" id10 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
     - 输入x仅支持4维BSND格式，shape为(bs, seq_len, n, c)。
     - 尾轴c需为128的倍数且取值范围为[1, 100000]；c非128对齐时，第一段接口返回ACLNN_ERR_PARAM_INVALID(161002)。
-  <!-- end id9 -->
-  <!-- npu="950" id10 -->
+  <!-- end id10 -->
+  <!-- npu="950" id11 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
     - 输入x支持4维BSND格式和3维TND格式，shape分别为(bs, seq_len, n, c)和(t, n, c)。
     - TND格式下，t表示所有Batch序列长度的累加和；对应输出shape按参数说明中的t轴展开。
     - 尾轴c需为128的倍数且取值范围为[1, 100000]；不满足时，tiling阶段校验失败，第一段接口返回ACLNN_ERR_INNER_NULLPTR(561103)。
     - 输入phi的数据范围限定在$\pm \frac{1}{\sqrt{nc}}$范围内；hcEps和normEps取值均为1e-6时，在此范围内具有较好的数值稳定性。
-  <!-- end id10 -->
+  <!-- end id11 -->
 
 ## 调用示例
 

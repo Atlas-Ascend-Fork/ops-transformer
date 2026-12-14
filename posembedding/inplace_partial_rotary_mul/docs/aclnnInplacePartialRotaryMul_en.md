@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -253,12 +256,12 @@ aclnnStatus aclnnInplacePartialRotaryMul(
   - The size of the last dimension of the input tensors cos and sin must be the same and must equal the partialSlice slice length (that is, partialSlice[1] - partialSlice[0]).
   - The shape of cos/sin must satisfy the [broadcast relationship](../../../docs/en/context/broadcast_relationship.md) with xRef. The following constraints apply:
 
-    <!-- npu="950" id7 -->
+    <!-- npu="950" id8 -->
     - <term>Ascend 950PR&950DT products</term>: Currently, only BSND, B1ND, B11D, and 111D layouts are supported for the shape of cos/sin.
-    <!-- end id7 -->
-    <!-- npu="A3,910b" id8 -->
-    - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: Currently, only BS1D and B11D layouts are supported for the shape of cos/sin, which requires the B axis to be the same.
     <!-- end id8 -->
+    <!-- npu="A3,910b" id9 -->
+    - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: Currently, only BS1D and B11D layouts are supported for the shape of cos/sin, which requires the B axis to be the same.
+    <!-- end id9 -->
 
   - partialSlice constraints: sliceStart ≥ 0, sliceEnd ≥ 0, sliceEnd ≤ the size of the last dimension (D) of xRef, and sliceLength = sliceEnd - sliceStart >= 0. When sliceEnd is equal to sliceStart, no rotary position encoding is performed and the function returns directly.
 

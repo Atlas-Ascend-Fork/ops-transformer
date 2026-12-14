@@ -2,24 +2,27 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
@@ -612,13 +615,13 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
 
 - **维度格式约束**
 
-  <!-- npu="950" id9 -->
+  <!-- npu="950" id10 -->
   - <term>Ascend 950PR&950DT系列产品</term>：输入支持两种维度格式：BSND（4维）和TND（3维）。其中T = B × S，表示所有Batch序列长度的累加和。所有带B/S维度的输入需保持维度格式一致（同为4维BSND或同为3维TND）。
-  <!-- end id9 -->
-
-  <!-- npu="A3,910b" id10 -->
-  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：输入仅支持BSND（4维）格式。
   <!-- end id10 -->
+
+  <!-- npu="A3,910b" id11 -->
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：输入仅支持BSND（4维）格式。
+  <!-- end id11 -->
 
 - **规格约束**
 
@@ -627,16 +630,16 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
   - 输入phi的数据范围建议在$\pm \frac{1}{\sqrt{nc}}$范围内，hcEps建议在1e-6，此范围内具有较好的数值稳定性。
   - hPre、hcBeforeNorm、invRms、sumOut、normOut须与前向参数x、phi、alpha、bias、hcEps保持正确的前向推导关系，以获得正确反向结果和稳定数值输出。
 
-  <!-- npu="950" id11 -->
+  <!-- npu="950" id12 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
     - N维度支持大于0且不超过8。
     - hcEps须有限且大于0。
-  <!-- end id11 -->
+  <!-- end id12 -->
 
-  <!-- npu="A3,910b" id12 -->
+  <!-- npu="A3,910b" id13 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
     - N维度仅支持4。
-  <!-- end id12 -->
+  <!-- end id13 -->
 
 - **数据类型与shape约束**
 
@@ -647,13 +650,13 @@ aclnnStatus aclnnMhcPreSinkhornBackward(
 
 - 确定性计算
 
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：默认采用确定性实现，相同输入多次调用结果一致。
-  <!-- end id7 -->
-
-  <!-- npu="A3,910b" id8 -->
-  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：默认非确定性实现，支持通过`aclrtSetSysParamOpt`开启确定性。
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：默认采用确定性实现，相同输入多次调用结果一致。
   <!-- end id8 -->
+
+  <!-- npu="A3,910b" id9 -->
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：默认非确定性实现，支持通过`aclrtSetSysParamOpt`开启确定性。
+  <!-- end id9 -->
 
 ## 调用示例
 

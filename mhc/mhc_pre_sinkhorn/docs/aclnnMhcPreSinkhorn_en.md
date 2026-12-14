@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -445,14 +448,14 @@ aclnnStatus aclnnMhcPreSinkhorn(
   - aclnnMhcPreSinkhorn defaults to a deterministic implementation. Multiple calls with the same input return the same result.
 
 - Batch consistency:
-  <!-- npu="A3,910b" id7 -->
+  <!-- npu="A3,910b" id8 -->
   - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
     - Defaults to a non-Batch-consistent implementation. Batch consistency cannot be enabled through aclrtSetSysParamOpt.
-  <!-- end id7 -->
-  <!-- npu="950" id8 -->
+  <!-- end id8 -->
+  <!-- npu="950" id9 -->
   - <term>Ascend 950PR&950DT products</term>:
     - Defaults to a non-Batch-consistent implementation, and supports enabling Batch consistency through aclrtSetSysParamOpt. After Batch consistency is enabled, performance may degrade to some extent.
-  <!-- end id8 -->
+  <!-- end id9 -->
 
 - Specification constraints
 
@@ -461,18 +464,18 @@ aclnnStatus aclnnMhcPreSinkhorn(
   | numIters           | 20    | Only 20 is supported.               |
   | n                  | 4     | Only 4 is supported.                |
 
-  <!-- npu="A3,910b" id9 -->
+  <!-- npu="A3,910b" id10 -->
   - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
     - The input x supports only the 4D BSND format, with shape (bs, seq_len, n, c).
     - The trailing axis c must be a multiple of 128, with a value range of [1, 100000]. If c is not 128-aligned, the first-phase API returns ACLNN_ERR_PARAM_INVALID (161002).
-  <!-- end id9 -->
-  <!-- npu="950" id10 -->
+  <!-- end id10 -->
+  <!-- npu="950" id11 -->
   - <term>Ascend 950PR&950DT products</term>:
     - The input x supports the 4D BSND format and 3D TND format, with shapes (bs, seq_len, n, c) and (t, n, c) respectively.
     - In the TND format, t indicates the cumulative sum of sequence lengths of all batches; the corresponding output shape is expanded along the t axis as described in Parameters.
     - The trailing axis c must be a multiple of 128, with a value range of [1, 100000]. If the constraint is not satisfied, tiling validation fails and the first-phase API returns ACLNN_ERR_INNER_NULLPTR (561103).
     - The data range of input phi is limited to $\pm \frac{1}{\sqrt{nc}}$. Good numerical stability is achieved within this range when both hcEps and normEps are set to 1e-6.
-  <!-- end id10 -->
+  <!-- end id11 -->
 
 ## Example
 
