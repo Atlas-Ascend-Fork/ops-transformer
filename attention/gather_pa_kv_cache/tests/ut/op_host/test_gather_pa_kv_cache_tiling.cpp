@@ -10,6 +10,7 @@
 
 #include <iostream>
 #include <gtest/gtest.h>
+#include "experiment/metadef/common/util/error_manager/error_manager.h"
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
 #include "../../../op_host/gather_pa_kv_cache_tiling.h"
@@ -58,11 +59,9 @@ TEST_F(GatherPaKvCacheTiling, GatherPaKvCacheTiling_test_case0)
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey);
 }
 
-TEST_F(GatherPaKvCacheTiling, GatherPaKvCacheTiling_test_case1)
+static gert::TilingContextPara MakeNdFp16Context(void* compileInfo, const char* socVersion)
 {
-    struct AddExampleCompileInfo {
-    } compileInfo;
-    gert::TilingContextPara tilingContextPara(
+    return gert::TilingContextPara(
         "GatherPaKvCache",
         {
             {{{128, 128, 16, 144}, {128, 128, 16, 144}}, ge::DT_FLOAT16, ge::FORMAT_ND}, // keyCache
@@ -82,9 +81,44 @@ TEST_F(GatherPaKvCacheTiling, GatherPaKvCacheTiling_test_case1)
             {"cache_mode", Ops::Transformer::AnyValue::CreateFrom<std::string>("Norm")},
             {"is_seq_lens_cumsum", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
         },
-        &compileInfo);
+        compileInfo, socVersion);
+}
+
+TEST_F(GatherPaKvCacheTiling, GatherPaKvCacheTiling_test_case1)
+{
+    struct AddExampleCompileInfo {
+    } compileInfo;
+    const auto tilingContextPara = MakeNdFp16Context(&compileInfo, "Ascend910B");
     uint64_t expectTilingKey = 619;
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey);
+}
+
+TEST_F(GatherPaKvCacheTiling, nd_fp16_tiling_on_ascend950)
+{
+    optiling::GatherPaKvCacheCompileInfo compileInfo{};
+    const auto tilingContextPara = MakeNdFp16Context(&compileInfo, "Ascend950");
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 1101);
+}
+
+TEST_F(GatherPaKvCacheTiling, seq_lens_mismatch_reports_one_external_error_on_ascend950)
+{
+    constexpr size_t seqLensIndex = 3;
+    optiling::GatherPaKvCacheCompileInfo compileInfo{};
+    auto tilingContextPara = MakeNdFp16Context(&compileInfo, "Ascend950");
+    tilingContextPara.inputTensorDesc_[seqLensIndex].shape_ = {{15}, {15}};
+    auto& errorManager = ErrorManager::GetInstance();
+    ASSERT_EQ(errorManager.Init(), 0);
+    (void)errorManager.GetRawErrorMessages();
+
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+
+    const auto errors = errorManager.GetRawErrorMessages();
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors[0].error_id, "EZ0010");
+    EXPECT_EQ(errors[0].args_map.at("param_names"), "seq_lens, block_tables");
+    EXPECT_NE(
+        errors[0].args_map.at("reason").find("seq_lens.shape[0] must be 16 for block_tables.shape[0]=16, but got 15"),
+        std::string::npos);
 }
 
 TEST_F(GatherPaKvCacheTiling, GatherPaKvCacheTiling_test_case2)

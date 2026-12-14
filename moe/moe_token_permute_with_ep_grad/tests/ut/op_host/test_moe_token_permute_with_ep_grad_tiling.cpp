@@ -12,6 +12,7 @@
 #include <fstream>
 #include <vector>
 #include <gtest/gtest.h>
+#include "experiment/metadef/common/util/error_manager/error_manager.h"
 #include "../../../op_host/moe_token_permute_with_ep_grad_tiling.h"
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
@@ -210,7 +211,17 @@ TEST_F(MoeTokenPermuteWithEpGradTiling, test_tiling_tokens_not_2d)
          {"range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>(range)},
          {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}},
         &compileInfo);
+    auto& errorManager = ErrorManager::GetInstance();
+    ASSERT_EQ(errorManager.Init(), 0);
+    (void)errorManager.GetRawErrorMessages();
+
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+
+    const auto errors = errorManager.GetRawErrorMessages();
+    ASSERT_EQ(errors.size(), 1U);
+    EXPECT_EQ(errors[0].error_id, "EZ0012");
+    EXPECT_EQ(errors[0].args_map.at("param_name"), "permuted_tokens_output_grad");
+    EXPECT_EQ(errors[0].args_map.at("incorrect_dim"), "1");
 }
 
 TEST_F(MoeTokenPermuteWithEpGradTiling, test_tiling_probs_not_1d)

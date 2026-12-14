@@ -67,12 +67,43 @@ static const std::set<ge::DataType> KV_SUPPORT_DTYPE_96 = {
 
 static const std::set<ge::DataType> INDEX_SUPPORT_DTYPE = {ge::DT_INT32, ge::DT_INT64};
 
-#define FORMAT_KEY_VALUE_NOT_SUPPORTED \
-    "%s dtype only support [float32, float16, bf16, hf8, fp8_e5m2, fp8_e4m3fn, int32, uint32, int16, uint16, int8, " \
-    "uint8], please check."
-#define FORMAT_KEY_VALUE_NOT_SUPPORTED_96 \
-    "%s dtype only support [float32, float16, bf16, hf8, fp8_e5m2, fp8_e4m3fn, int32, uint32, int16, uint16, int8, " \
-    "uint8, fp4_e1m2, fp4_e2m1, hifloat4], please check."
+static ge::graphStatus CheckKvDtype(const char* opName, const char* inputName, ge::DataType dtype, bool isAscend96)
+{
+    constexpr const char* supported = "float32, float16, bf16, hf8, fp8_e5m2, fp8_e4m3fn, int32, uint32, "
+                                      "int16, uint16, int8, uint8";
+    const auto& types = isAscend96 ? KV_SUPPORT_DTYPE_96 : KV_SUPPORT_DTYPE;
+    if (types.find(dtype) == types.end()) {
+        OP_LOGE_FOR_INVALID_DTYPE(opName, inputName, Ops::Base::ToString(dtype),
+                                  isAscend96 ? std::string(supported) + ", fp4_e1m2, fp4_e2m1, hifloat4" : supported);
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+static ge::graphStatus CheckPositiveDims(const char* opName, const char* inputName, const gert::Shape& shape)
+{
+    for (size_t axis = 0; axis < shape.GetDimNum(); ++axis) {
+        const int64_t dim = shape.GetDim(axis);
+        if (dim <= 0) {
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                opName, inputName, Ops::Base::ToString(shape),
+                "Dimension " + std::to_string(axis) + " must be positive, but got " + std::to_string(dim));
+            return ge::GRAPH_FAILED;
+        }
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+static ge::graphStatus CheckFp4TailDim(const char* opName, const char* inputName, const gert::Shape& shape)
+{
+    const int64_t lastDim = shape.GetDim(shape.GetDimNum() - 1);
+    OP_CHECK_IF(lastDim % DIM_TWO != 0,
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                    opName, inputName, Ops::Base::ToString(shape),
+                    "FP4 requires an even last dimension, but got " + std::to_string(lastDim)),
+                return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
 
 ge::graphStatus GatherPaKvCacheTiling::GetPlatformInfo()
 {
@@ -95,15 +126,13 @@ ge::graphStatus GatherPaKvCacheTiling::GetPlatformInfo()
 ge::graphStatus GatherPaKvCacheTiling::GetAttrs()
 {
     auto* attrs = context_->GetAttrs();
-    cacheMode_ = std::string(attrs->GetAttrPointer<char>(INDEX_ATTR_CACHE_MODE));
-    if (cacheMode_.empty()) {
-        cacheMode_ = "Norm";
-    } else {
-        std::set<std::string> checkList = {"Norm", "PA_NZ"};
-        OP_CHECK_IF(checkList.find(cacheMode_) == checkList.end(),
-                    OP_LOGE(context_, "[attr]cache_mode only support ['Norm', 'PA_NZ'], please check."),
-                    return ge::GRAPH_FAILED);
-    }
+    OP_CHECK_NULL_WITH_CONTEXT(context_, attrs);
+    const char* cacheMode = attrs->GetAttrPointer<char>(INDEX_ATTR_CACHE_MODE);
+    cacheMode_ = (cacheMode == nullptr || cacheMode[0] == '\0') ? "Norm" : cacheMode;
+    OP_CHECK_IF(cacheMode_ != "Norm" && cacheMode_ != "PA_NZ",
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "cache_mode", cacheMode_,
+                                                      "Expected Norm or PA_NZ"),
+                return ge::GRAPH_FAILED);
     isCacheModeNorm_ = (cacheMode_ == "Norm");
 
     const bool* isSeqLensCumsumPtr = attrs->GetAttrPointer<bool>(INDEX_ATTR_IS_SEQ_LENS_CUMSUM);
@@ -122,13 +151,8 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputKeyCache()
     OP_CHECK_NULL_WITH_CONTEXT(context_, kCacheDesc);
     ge::DataType kCacheDType = kCacheDesc->GetDataType();
 
-    // 校验数据类型是否合法
-    if (isAscend96_) {
-        OP_CHECK_IF((KV_SUPPORT_DTYPE_96.find(kCacheDType) == KV_SUPPORT_DTYPE_96.end()),
-                    OP_LOGE(context_, FORMAT_KEY_VALUE_NOT_SUPPORTED_96, "key_cache"), return ge::GRAPH_FAILED);
-    } else {
-        OP_CHECK_IF((KV_SUPPORT_DTYPE.find(kCacheDType) == KV_SUPPORT_DTYPE.end()),
-                    OP_LOGE(context_, FORMAT_KEY_VALUE_NOT_SUPPORTED, "key_cache"), return ge::GRAPH_FAILED);
+    if (CheckKvDtype(context_->GetNodeName(), "key_cache", kCacheDType, isAscend96_) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
     }
 
     isKeyFp4_ = (kCacheDType == ge::DT_FLOAT4_E2M1 || kCacheDType == ge::DT_FLOAT4_E1M2 ||
@@ -139,19 +163,18 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputKeyCache()
 
     // 非连续场景下输入可能为view，必须通过GetTensorInfo获取逻辑shape与stride。
     // 不能直接用GetStorageShape：view的物理shape会退化(如降为1维)，导致维度校验误判。
-    OP_CHECK_IF(GetTensorInfo(kCacheShape_, kCacheStride_, INDEX_INPUT_KEY_CACHE) != ge::GRAPH_SUCCESS,
-                OP_LOGE(context_, "get key_cache tensor info failed."), return ge::GRAPH_FAILED);
+    if (GetTensorInfo(kCacheShape_, kCacheStride_, INDEX_INPUT_KEY_CACHE, "key_cache") != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
     kCacheShape_ = EnsureNotScalar(kCacheShape_);
     kCacheDimNum_ = kCacheShape_.GetDimNum();
     // 检查形状是否合法
     OP_CHECK_IF(kCacheDimNum_ != 4,
-                OP_LOGE(context_, "key_cache dimension must be 4, but got %zu. Please check.", kCacheDimNum_),
+                OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "key_cache", std::to_string(kCacheDimNum_), "4"),
                 return ge::GRAPH_FAILED);
 
-    for (size_t i = 0; i < kCacheDimNum_; i++) {
-        OP_CHECK_IF(kCacheShape_.GetDim(i) <= 0,
-                    OP_LOGE(context_, "key_cache.shape[%zu] must be positive, Please check.", i),
-                    return ge::GRAPH_FAILED);
+    if (CheckPositiveDims(context_->GetNodeName(), "key_cache", kCacheShape_) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
     }
 
     numBlocks_ = kCacheShape_.GetDim(0);
@@ -161,14 +184,16 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputKeyCache()
         int64_t lastDimKSize = kCacheShape_.GetDim(kCacheDimNum_ - 1) * keyByteSize_;
         if (kCacheDType == ge::DT_FLOAT4_E2M1 || kCacheDType == ge::DT_FLOAT4_E1M2 ||
             kCacheDType == Ops::Transformer::DT_HIFLOAT4) {
-            OP_CHECK_IF(kCacheShape_.GetDim(kCacheDimNum_ - 1) % DIM_TWO != 0,
-                        OP_LOGE(context_, "The last axis of key_cache must be an even number when input dtype is fp4."),
-                        return ge::GRAPH_FAILED);
+            if (CheckFp4TailDim(context_->GetNodeName(), "key_cache", kCacheShape_) != ge::GRAPH_SUCCESS) {
+                return ge::GRAPH_FAILED;
+            }
             lastDimKSize /= DIM_TWO;
         }
         OP_CHECK_IF(lastDimKSize != BLOCK_SIZE,
-                    OP_LOGE(context_, "key_cache.shape[3](%ld) must align and equal to 32B, please check.",
-                            kCacheShape_.GetDim(kCacheDimNum_ - 1)),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        context_->GetNodeName(), "key_cache", Ops::Base::ToString(kCacheShape_),
+                        "In PA_NZ mode the last dimension must occupy " + std::to_string(BLOCK_SIZE) +
+                            " bytes, but occupies " + std::to_string(lastDimKSize) + " bytes"),
                     return ge::GRAPH_FAILED);
         // 2 is blockSize_ dim
         blockSize_ = kCacheShape_.GetDim(2);
@@ -212,13 +237,8 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputValueCache()
     OP_CHECK_NULL_WITH_CONTEXT(context_, vCacheDesc);
     ge::DataType vCacheDType = vCacheDesc->GetDataType();
 
-    // 校验数据类型是否合法
-    if (isAscend96_) {
-        OP_CHECK_IF((KV_SUPPORT_DTYPE_96.find(vCacheDType) == KV_SUPPORT_DTYPE_96.end()),
-                    OP_LOGE(context_, FORMAT_KEY_VALUE_NOT_SUPPORTED_96, "value_cache"), return ge::GRAPH_FAILED);
-    } else {
-        OP_CHECK_IF((KV_SUPPORT_DTYPE.find(vCacheDType) == KV_SUPPORT_DTYPE.end()),
-                    OP_LOGE(context_, FORMAT_KEY_VALUE_NOT_SUPPORTED, "value_cache"), return ge::GRAPH_FAILED);
+    if (CheckKvDtype(context_->GetNodeName(), "value_cache", vCacheDType, isAscend96_) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
     }
 
     isValueFp4_ = (vCacheDType == ge::DT_FLOAT4_E2M1 || vCacheDType == ge::DT_FLOAT4_E1M2 ||
@@ -228,14 +248,16 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputValueCache()
     valueByteSize_ = vCacheDTypeByteSize;
 
     // 非连续场景下value_cache可能为view，必须通过GetTensorInfo获取逻辑shape与stride。
-    OP_CHECK_IF(GetTensorInfo(vCacheShape_, vCacheStride_, INDEX_INPUT_VALUE_CACHE) != ge::GRAPH_SUCCESS,
-                OP_LOGE(context_, "get value_cache tensor info failed."), return ge::GRAPH_FAILED);
+    if (GetTensorInfo(vCacheShape_, vCacheStride_, INDEX_INPUT_VALUE_CACHE, "value_cache") != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
     vCacheShape_ = EnsureNotScalar(vCacheShape_);
     vCacheDimNum_ = vCacheShape_.GetDimNum();
     // 检查形状是否合法
-    OP_CHECK_IF(vCacheDimNum_ != 4,
-                OP_LOGE(context_, "value_cache dimension must be 4, but got %zu. Please check.", vCacheDimNum_),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        vCacheDimNum_ != 4,
+        OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "value_cache", std::to_string(vCacheDimNum_), "4"),
+        return ge::GRAPH_FAILED);
 
     // 当数据格式为NZ时，需要检查尾轴是否与32B对齐。kcache和vcache除第1维，其他轴必须相等。
     // 当数据格式为ND时，kcache和vcache的shape的非尾轴必须相等。
@@ -246,7 +268,10 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputValueCache()
             lastDimVSize /= DIM_TWO;
         }
         OP_CHECK_IF(lastDimVSize != BLOCK_SIZE,
-                    OP_LOGE(context_, "value_cache last dimension must align and equal to 32B, please check."),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        context_->GetNodeName(), "value_cache", Ops::Base::ToString(vCacheShape_),
+                        "In PA_NZ mode the last dimension must occupy " + std::to_string(BLOCK_SIZE) +
+                            " bytes, but occupies " + std::to_string(lastDimVSize) + " bytes"),
                     return ge::GRAPH_FAILED);
     }
     // key_cache与value_cache的num_blocks(dim0)数值无需相等: kernel用同一blockId分别乘
@@ -257,10 +282,10 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputValueCache()
             continue;
         }
         OP_CHECK_IF(vCacheShape_.GetDim(i) != kCacheShape_.GetDim(i),
-                    OP_LOGE(context_,
-                            "value_cache.shape[%zu] %ld is not equal to key_cache.shape[%zu] %ld, "
-                            "please check.",
-                            i, vCacheShape_.GetDim(i), i, kCacheShape_.GetDim(i)),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        context_->GetNodeName(), "value_cache", Ops::Base::ToString(vCacheShape_),
+                        "Dimension " + std::to_string(i) + " must match key_cache dimension " + std::to_string(i) +
+                            " (" + std::to_string(kCacheShape_.GetDim(i)) + ")"),
                     return ge::GRAPH_FAILED);
     }
 
@@ -302,7 +327,8 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputBlockTables()
 
     // 校验数据类型是否合法
     OP_CHECK_IF((INDEX_SUPPORT_DTYPE.find(blockTablesDType) == INDEX_SUPPORT_DTYPE.end()),
-                OP_LOGE(context_, "block_tables dtype only support [int32, int64], please check."),
+                OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "block_tables",
+                                          Ops::Base::ToString(blockTablesDType), "int32 or int64"),
                 return ge::GRAPH_FAILED);
     indexByteSize_ = tilingDataTypeByteTable.find(blockTablesDType)->second;
 
@@ -311,13 +337,12 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputBlockTables()
     blockTableShape_ = EnsureNotScalar(blockTableStoreShape->GetStorageShape());
     size_t blockTableDimNum = blockTableShape_.GetDimNum();
     // 检查形状是否合法
-    OP_CHECK_IF(blockTableDimNum != 2,
-                OP_LOGE(context_, "block_tables dimension must be 2, but got %zu. Please check.", blockTableDimNum),
-                return ge::GRAPH_FAILED);
-    for (size_t i = 0; i < blockTableDimNum; i++) {
-        OP_CHECK_IF(blockTableShape_.GetDim(i) <= 0,
-                    OP_LOGE(context_, "block_tables.shape[%zu] must be positive, please check.", i),
-                    return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        blockTableDimNum != 2,
+        OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "block_tables", std::to_string(blockTableDimNum), "2"),
+        return ge::GRAPH_FAILED);
+    if (CheckPositiveDims(context_->GetNodeName(), "block_tables", blockTableShape_) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
     }
     batchCount_ = blockTableShape_.GetDim(0);
     blockTableWidth_ = blockTableShape_.GetDim(1);
@@ -332,7 +357,8 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputSeqLens()
 
     // 校验数据类型是否合法
     OP_CHECK_IF((INDEX_SUPPORT_DTYPE.find(seqLensDType) == INDEX_SUPPORT_DTYPE.end()),
-                OP_LOGE(context_, "seq_lens dtype only support [int32, int64], please check."),
+                OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "seq_lens", Ops::Base::ToString(seqLensDType),
+                                          "int32 or int64"),
                 return ge::GRAPH_FAILED);
 
     auto seqLenStoreShape = context_->GetInputShape(INDEX_INPUT_SEQ_LENS);
@@ -342,25 +368,22 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputSeqLens()
 
     // 检查形状是否合法
     OP_CHECK_IF(seqLenDimNum != 1,
-                OP_LOGE(context_, "seq_lens dimension must be 1, but got %u. Please check.", seqLenDimNum),
+                OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "seq_lens", std::to_string(seqLenDimNum), "1"),
                 return ge::GRAPH_FAILED);
-    for (size_t i = 0; i < seqLenDimNum; i++) {
-        OP_CHECK_IF(seqLenShape_.GetDim(i) <= 0,
-                    OP_LOGE(context_, "seq_lens.shape[%zu] must be positive, please check.", i),
-                    return ge::GRAPH_FAILED);
+    if (CheckPositiveDims(context_->GetNodeName(), "seq_lens", seqLenShape_) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
     }
-    // seq_lens的第0维要和block_tables的第0维相等
-    if (isSeqLenCumSum_) {
-        OP_CHECK_IF(seqLenShape_.GetDim(0) != (blockTableShape_.GetDim(0) + 1),
-                    OP_LOGE(context_, "When [attr]is_seq_lens_cumsum is true, seq_lens.shape[0] must equal "
-                                      "block_tables.shape[0] + 1, please check."),
-                    return ge::GRAPH_FAILED);
-    } else {
-        OP_CHECK_IF(seqLenShape_.GetDim(0) != blockTableShape_.GetDim(0),
-                    OP_LOGE(context_, "When [attr]is_seq_lens_cumsum is false, seq_lens.shape[0] must equal "
-                                      "block_tables.shape[0], please check."),
-                    return ge::GRAPH_FAILED);
-    }
+    const int64_t blockTableRows = blockTableShape_.GetDim(0);
+    const int64_t expectedSeqLen = isSeqLenCumSum_ ? blockTableRows + 1 : blockTableRows;
+    OP_CHECK_IF(seqLenShape_.GetDim(0) != expectedSeqLen,
+                OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                    context_->GetNodeName(), "seq_lens, block_tables",
+                    Ops::Base::ToString(seqLenShape_) + ", " + Ops::Base::ToString(blockTableShape_),
+                    std::string("With is_seq_lens_cumsum=") + (isSeqLenCumSum_ ? "true" : "false") +
+                        ", seq_lens.shape[0] must be " + std::to_string(expectedSeqLen) +
+                        " for block_tables.shape[0]=" + std::to_string(blockTableRows) + ", but got " +
+                        std::to_string(seqLenShape_.GetDim(0))),
+                return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -370,33 +393,29 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputOutputKey()
     OP_CHECK_NULL_WITH_CONTEXT(context_, keyDesc);
     ge::DataType keyDType = keyDesc->GetDataType();
 
-    // 校验数据类型是否合法
-    if (isAscend96_) {
-        OP_CHECK_IF((KV_SUPPORT_DTYPE_96.find(keyDType) == KV_SUPPORT_DTYPE_96.end()),
-                    OP_LOGE(context_, FORMAT_KEY_VALUE_NOT_SUPPORTED_96, "key"), return ge::GRAPH_FAILED);
-    } else {
-        OP_CHECK_IF((KV_SUPPORT_DTYPE.find(keyDType) == KV_SUPPORT_DTYPE.end()),
-                    OP_LOGE(context_, FORMAT_KEY_VALUE_NOT_SUPPORTED, "key"), return ge::GRAPH_FAILED);
+    if (CheckKvDtype(context_->GetNodeName(), "key", keyDType, isAscend96_) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
     }
 
     // 非连续场景下key可能为view，必须通过GetTensorInfo获取逻辑shape与stride。
-    OP_CHECK_IF(GetTensorInfo(keyShape_, keyOutStride_, INDEX_INPUT_KEY) != ge::GRAPH_SUCCESS,
-                OP_LOGE(context_, "get key tensor info failed."), return ge::GRAPH_FAILED);
+    if (GetTensorInfo(keyShape_, keyOutStride_, INDEX_INPUT_KEY, "key") != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
     keyShape_ = EnsureNotScalar(keyShape_);
     size_t keyDimNum = keyShape_.GetDimNum();
 
     uint32_t keyDimExpect = (isCacheModeNorm_) ? uint32_t(DIM_THREE) : uint32_t(DIM_TWO);
     OP_CHECK_IF(keyDimNum != keyDimExpect,
-                OP_LOGE(context_, "key dimension must be %u, but got %zu. Please check.", keyDimExpect, keyDimNum),
+                OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "key", std::to_string(keyDimNum),
+                                             std::to_string(keyDimExpect)),
                 return ge::GRAPH_FAILED);
-    for (size_t i = 0; i < keyDimNum; i++) {
-        OP_CHECK_IF(keyShape_.GetDim(i) <= 0, OP_LOGE(context_, "key.shape[%zu] must be positive, please check.", i),
-                    return ge::GRAPH_FAILED);
+    if (CheckPositiveDims(context_->GetNodeName(), "key", keyShape_) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
     }
     if (keyDType == ge::DT_FLOAT4_E2M1 || keyDType == ge::DT_FLOAT4_E1M2 || keyDType == Ops::Transformer::DT_HIFLOAT4) {
-        OP_CHECK_IF(keyShape_.GetDim(keyDimNum - 1) % DIM_TWO != 0,
-                    OP_LOGE(context_, "The last axis of key must be an even number when input dtype is fp4."),
-                    return ge::GRAPH_FAILED);
+        if (CheckFp4TailDim(context_->GetNodeName(), "key", keyShape_) != ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
+        }
     }
 
     numTokens_ = keyShape_.GetDim(0);
@@ -413,10 +432,10 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputOutputKey()
         }
         for (size_t i = 1; i < keyDimNum; i++) {
             OP_CHECK_IF(keyShape_.GetDim(i) != kCacheShape_.GetDim(i + 1),
-                        OP_LOGE(context_,
-                                "key.shape[%zu] %ld is not equal to key_cache.shape[%zu] %ld, "
-                                "please check.",
-                                i, keyShape_.GetDim(i), i + 1, kCacheShape_.GetDim(i)),
+                        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                            context_->GetNodeName(), "key", Ops::Base::ToString(keyShape_),
+                            "Dimension " + std::to_string(i) + " must match key_cache dimension " +
+                                std::to_string(i + 1) + " (" + std::to_string(kCacheShape_.GetDim(i + 1)) + ")"),
                         return ge::GRAPH_FAILED);
         }
     } else {
@@ -432,11 +451,10 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputOutputKey()
         }
         uint64_t hiddenSizeKCache = kCacheShape1 * kCacheShape3;
         OP_CHECK_IF(hiddenSizeK_ != hiddenSizeKCache,
-                    OP_LOGE(context_,
-                            "key.shape[1] (%lu) is not equal to "
-                            "the product of key_cache.shape[1] and key_cache.shape[3] (%lu * %lu = %lu), "
-                            "please check.",
-                            hiddenSizeK_, kCacheShape1, kCacheShape3, hiddenSizeKCache),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        context_->GetNodeName(), "key", Ops::Base::ToString(keyShape_),
+                        "Hidden size is " + std::to_string(hiddenSizeK_) + " bytes but must match key_cache's " +
+                            std::to_string(hiddenSizeKCache) + " bytes"),
                     return ge::GRAPH_FAILED);
     }
 
@@ -469,38 +487,36 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputOutputValue()
     OP_CHECK_NULL_WITH_CONTEXT(context_, valueDesc);
     ge::DataType valueDType = valueDesc->GetDataType();
 
-    // 校验数据类型是否合法
-    if (isAscend96_) {
-        OP_CHECK_IF((KV_SUPPORT_DTYPE_96.find(valueDType) == KV_SUPPORT_DTYPE_96.end()),
-                    OP_LOGE(context_, FORMAT_KEY_VALUE_NOT_SUPPORTED_96, "value"), return ge::GRAPH_FAILED);
-    } else {
-        OP_CHECK_IF((KV_SUPPORT_DTYPE.find(valueDType) == KV_SUPPORT_DTYPE.end()),
-                    OP_LOGE(context_, FORMAT_KEY_VALUE_NOT_SUPPORTED, "value"), return ge::GRAPH_FAILED);
+    if (CheckKvDtype(context_->GetNodeName(), "value", valueDType, isAscend96_) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
     }
 
     // 非连续场景下value可能为view，必须通过GetTensorInfo获取逻辑shape与stride。
-    OP_CHECK_IF(GetTensorInfo(valueShape_, valueOutStride_, INDEX_INPUT_VALUE) != ge::GRAPH_SUCCESS,
-                OP_LOGE(context_, "get value tensor info failed."), return ge::GRAPH_FAILED);
+    if (GetTensorInfo(valueShape_, valueOutStride_, INDEX_INPUT_VALUE, "value") != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
     valueShape_ = EnsureNotScalar(valueShape_);
     size_t valueDimNum = valueShape_.GetDimNum();
 
     // 检查形状是否合法
     uint32_t valueDimExpect = (isCacheModeNorm_) ? uint32_t(DIM_THREE) : uint32_t(DIM_TWO);
-    OP_CHECK_IF(
-        valueDimNum != valueDimExpect,
-        OP_LOGE(context_, "value dimension must be %u, but got %zu. Please check.", valueDimExpect, valueDimNum),
-        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(valueDimNum != valueDimExpect,
+                OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "value", std::to_string(valueDimNum),
+                                             std::to_string(valueDimExpect)),
+                return ge::GRAPH_FAILED);
     for (size_t i = 0; i < valueDimNum - 1; i++) {
         OP_CHECK_IF(valueShape_.GetDim(i) != keyShape_.GetDim(i),
-                    OP_LOGE(context_, "value.shape[%zu] %ld is not equal to key.shape[%zu] %ld, please check.", i,
-                            valueShape_.GetDim(i), i, keyShape_.GetDim(i)),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        context_->GetNodeName(), "value", Ops::Base::ToString(valueShape_),
+                        "Dimension " + std::to_string(i) + " must match key dimension " + std::to_string(i) + " (" +
+                            std::to_string(keyShape_.GetDim(i)) + ")"),
                     return ge::GRAPH_FAILED);
     }
     if (valueDType == ge::DT_FLOAT4_E2M1 || valueDType == ge::DT_FLOAT4_E1M2 ||
         valueDType == Ops::Transformer::DT_HIFLOAT4) {
-        OP_CHECK_IF(valueShape_.GetDim(valueDimNum - 1) % DIM_TWO != 0,
-                    OP_LOGE(context_, "The last axis of value must be an even number when input dtype is fp4."),
-                    return ge::GRAPH_FAILED);
+        if (CheckFp4TailDim(context_->GetNodeName(), "value", valueShape_) != ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
+        }
     }
 
     if (isCacheModeNorm_) {
@@ -513,10 +529,10 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputOutputValue()
         }
         for (size_t i = 1; i < valueDimNum; i++) {
             OP_CHECK_IF(valueShape_.GetDim(i) != vCacheShape_.GetDim(i + 1),
-                        OP_LOGE(context_,
-                                "value.shape[%zu] %ld is not equal to value_cache.shape[%zu] %ld, "
-                                "please check.",
-                                i, valueShape_.GetDim(i), i + 1, vCacheShape_.GetDim(i)),
+                        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                            context_->GetNodeName(), "value", Ops::Base::ToString(valueShape_),
+                            "Dimension " + std::to_string(i) + " must match value_cache dimension " +
+                                std::to_string(i + 1) + " (" + std::to_string(vCacheShape_.GetDim(i + 1)) + ")"),
                         return ge::GRAPH_FAILED);
         }
     } else {
@@ -532,11 +548,10 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputOutputValue()
         }
         uint64_t hiddenSizeVCache = vCacheShape1 * vCacheShape3;
         OP_CHECK_IF(hiddenSizeV_ != hiddenSizeVCache,
-                    OP_LOGE(context_,
-                            "value.shape[1] (%lu) is not equal to "
-                            "the product of value_cache.shape[1] and value_cache.shape[3] (%lu * %lu = %lu), "
-                            "please check.",
-                            hiddenSizeV_, vCacheShape1, vCacheShape3, hiddenSizeVCache),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        context_->GetNodeName(), "value", Ops::Base::ToString(valueShape_),
+                        "Hidden size is " + std::to_string(hiddenSizeV_) + " bytes but must match value_cache's " +
+                            std::to_string(hiddenSizeVCache) + " bytes"),
                     return ge::GRAPH_FAILED);
     }
 
@@ -565,7 +580,7 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputSeqOffset()
 {
     auto seqOffsetDesc = context_->GetOptionalInputDesc(INDEX_OPT_INPUT_SEQ_OFFSETS);
     if (seqOffsetDesc == nullptr) {
-        OP_LOGD(context_, "[attr]seq_offset is not been set.");
+        OP_LOGD(context_, "Optional input seq_offset is absent.");
         hasSeqOffset_ = false;
         return ge::GRAPH_SUCCESS;
     }
@@ -574,7 +589,8 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputSeqOffset()
 
     // 校验数据类型是否合法
     OP_CHECK_IF((INDEX_SUPPORT_DTYPE.find(seqOffsetDType) == INDEX_SUPPORT_DTYPE.end()),
-                OP_LOGE(context_, "seq_offset dtype only support [int64, int32], please check."),
+                OP_LOGE_FOR_INVALID_DTYPE(context_->GetNodeName(), "seq_offset", Ops::Base::ToString(seqOffsetDType),
+                                          "int32 or int64"),
                 return ge::GRAPH_FAILED);
 
     auto seqOffsetStoreShape = context_->GetOptionalInputShape(INDEX_OPT_INPUT_SEQ_OFFSETS);
@@ -582,41 +598,36 @@ ge::graphStatus GatherPaKvCacheTiling::GetInputSeqOffset()
     seqOffsetShape_ = EnsureNotScalar(seqOffsetStoreShape->GetStorageShape());
     uint32_t seqOffsetDimNum = seqOffsetShape_.GetDimNum();
     // 检查形状是否合法
-    OP_CHECK_IF(seqOffsetDimNum != 1,
-                OP_LOGE(context_, "seq_offset dimension must be 1, but got %u. Please check.", seqOffsetDimNum),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        seqOffsetDimNum != 1,
+        OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "seq_offset", std::to_string(seqOffsetDimNum), "1"),
+        return ge::GRAPH_FAILED);
 
-    OP_CHECK_IF(seqOffsetShape_.GetDim(0) != blockTableShape_.GetDim(0),
-                OP_LOGE(context_, "seqOffset.shape[%zu] %ld is not equal to block_tables.shape[%zu] %ld, please check.",
-                        size_t(0), seqOffsetShape_.GetDim(0), size_t(0), blockTableShape_.GetDim(0)),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        seqOffsetShape_.GetDim(0) != blockTableShape_.GetDim(0),
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            context_->GetNodeName(), "seq_offset", Ops::Base::ToString(seqOffsetShape_),
+            "Dimension 0 must match block_tables dimension 0 (" + std::to_string(blockTableShape_.GetDim(0)) + ")"),
+        return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus GatherPaKvCacheTiling::GetShapeAttrsInfo()
 {
+    OP_CHECK_IF(context_ == nullptr, OP_LOGE("GatherPaKvCacheTiling", "Tiling context is null."),
+                return ge::GRAPH_FAILED);
     auto platformInfo = context_->GetPlatformInfo();
-    OP_CHECK_IF(platformInfo == nullptr, OP_LOGE(context_, "platformInfo is nullptr."), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(platformInfo == nullptr, OP_LOGE(context_, "Platform information is null."), return ge::GRAPH_FAILED);
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     isAscend96_ =
         ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_9201 || ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_9202;
-    OP_CHECK_IF(context_ == nullptr, OP_LOGE("GatherPaKvCacheTiling", "context is null."), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(GetAttrs() != ge::GRAPH_SUCCESS, OP_LOGE(context_, "get attrs failed."), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(GetInputKeyCache() != ge::GRAPH_SUCCESS, OP_LOGE(context_, "get input key_cache failed."),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(GetInputValueCache() != ge::GRAPH_SUCCESS, OP_LOGE(context_, "get input value_cache failed."),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(GetInputBlockTables() != ge::GRAPH_SUCCESS, OP_LOGE(context_, "get input block_tables failed."),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(GetInputSeqLens() != ge::GRAPH_SUCCESS, OP_LOGE(context_, "get input seq_lens failed."),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(GetInputOutputKey() != ge::GRAPH_SUCCESS, OP_LOGE(context_, "get input/output key failed."),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(GetInputOutputValue() != ge::GRAPH_SUCCESS, OP_LOGE(context_, "get input/output value failed."),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(GetInputSeqOffset() != ge::GRAPH_SUCCESS, OP_LOGE(context_, "get optional input seq_offset failed."),
-                return ge::GRAPH_FAILED);
+    if (GetAttrs() != ge::GRAPH_SUCCESS || GetInputKeyCache() != ge::GRAPH_SUCCESS ||
+        GetInputValueCache() != ge::GRAPH_SUCCESS || GetInputBlockTables() != ge::GRAPH_SUCCESS ||
+        GetInputSeqLens() != ge::GRAPH_SUCCESS || GetInputOutputKey() != ge::GRAPH_SUCCESS ||
+        GetInputOutputValue() != ge::GRAPH_SUCCESS || GetInputSeqOffset() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
 
     return ge::GRAPH_SUCCESS;
 }
@@ -799,8 +810,15 @@ ge::graphStatus GatherPaKvCacheTiling::GetWorkspaceSize()
 
 ge::graphStatus GatherPaKvCacheTiling::PostTiling()
 {
-    context_->SetTilingKey(GetTilingKey());
-    context_->SetBlockDim(needCoreNum_);
+    if (const auto status = context_->SetTilingKey(GetTilingKey()); status != ge::GRAPH_SUCCESS) {
+        OP_LOGE(context_, "SetTilingKey(%lu) failed with status %u.", static_cast<unsigned long>(GetTilingKey()),
+                status);
+        return status;
+    }
+    if (const auto status = context_->SetBlockDim(needCoreNum_); status != ge::GRAPH_SUCCESS) {
+        OP_LOGE(context_, "SetBlockDim(%u) failed with status %u.", static_cast<unsigned int>(needCoreNum_), status);
+        return status;
+    }
     size_t* workspaces = context_->GetWorkspaceSizes(1);
     OP_CHECK_NULL_WITH_CONTEXT(context_, workspaces);
     workspaces[0] = workspaceSize_;
@@ -809,10 +827,12 @@ ge::graphStatus GatherPaKvCacheTiling::PostTiling()
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus GatherPaKvCacheTiling::GetContiguousTensorInfo(gert::Shape& shape, gert::Stride& stride, size_t idx)
+ge::graphStatus GatherPaKvCacheTiling::GetContiguousTensorInfo(gert::Shape& shape, gert::Stride& stride, size_t idx,
+                                                               const char* inputName)
 {
     auto xStorageShape = context_->GetInputShape(idx);
-    OP_CHECK_NULL_WITH_CONTEXT(context_, xStorageShape);
+    OP_CHECK_IF(xStorageShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(Ops::Base::GetOpInfo(context_), inputName),
+                return ge::GRAPH_FAILED);
     shape = xStorageShape->GetStorageShape();
     stride.SetDimNum(shape.GetDimNum());
     int32_t maxDim = static_cast<int32_t>(shape.GetDimNum()) - 1;
@@ -824,19 +844,23 @@ ge::graphStatus GatherPaKvCacheTiling::GetContiguousTensorInfo(gert::Shape& shap
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus GatherPaKvCacheTiling::GetTensorInfo(gert::Shape& shape, gert::Stride& stride, size_t idx)
+ge::graphStatus GatherPaKvCacheTiling::GetTensorInfo(gert::Shape& shape, gert::Stride& stride, size_t idx,
+                                                     const char* inputName)
 {
     bool isView = context_->InputIsView(idx);
     if (isView) {
         auto* inputStride = context_->GetInputStride(idx);
         if (inputStride == nullptr || inputStride->GetDimNum() == 0) {
-            return GetContiguousTensorInfo(shape, stride, idx);
+            return GetContiguousTensorInfo(shape, stride, idx, inputName);
         } else {
+            const auto* inputShape = context_->GetInputShape(idx);
+            OP_CHECK_IF(inputShape == nullptr, OP_LOGE_WITH_INVALID_INPUT(Ops::Base::GetOpInfo(context_), inputName),
+                        return ge::GRAPH_FAILED);
             stride = *inputStride;
-            shape = context_->GetInputShape(idx)->GetShape();
+            shape = inputShape->GetShape();
         }
     } else {
-        return GetContiguousTensorInfo(shape, stride, idx);
+        return GetContiguousTensorInfo(shape, stride, idx, inputName);
     }
     return ge::GRAPH_SUCCESS;
 }

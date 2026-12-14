@@ -117,17 +117,17 @@ static void GetTensorInfo(gert::TilingContext* ctx, size_t idx, int64_t* shape, 
 static ge::graphStatus GetPlatformInfo(gert::TilingContext* context, uint64_t& ubSize, int64_t& coreNum)
 {
     fe::PlatFormInfos* platformInfoPtr = context->GetPlatformInfo();
-    OP_CHECK_IF(platformInfoPtr == nullptr, OP_LOGE_WITH_INVALID_INPUT("ScatterPaKvCacheWithKScale", "platformInfo"),
+    OP_CHECK_IF(platformInfoPtr == nullptr, OP_LOGE(context, "Platform information is unavailable."),
                 return ge::GRAPH_FAILED);
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
     coreNum = ascendcPlatform.GetCoreNumAiv();
     if (coreNum == 0) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("ScatterPaKvCacheWithKScale", "coreNum", "0", "coreNum must be > 0");
+        OP_LOGE(context, "Expected a positive platform AIV core count, but got %ld.", coreNum);
         return ge::GRAPH_FAILED;
     }
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
     if (ubSize == 0) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("ScatterPaKvCacheWithKScale", "ubSize", "0", "ubSize must be > 0");
+        OP_LOGE(context, "Expected a positive platform UB size, but got %lu bytes.", ubSize);
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -139,8 +139,8 @@ static ge::graphStatus GetWorkspaceSize(gert::TilingContext* context)
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
     uint64_t sysWorkspaceSize = ascendcPlatform.GetLibApiWorkSpaceSize();
     size_t* currentWorkspace = context->GetWorkspaceSizes(1);
-    OP_CHECK_IF(currentWorkspace == nullptr,
-                OP_LOGE_WITH_INVALID_INPUT("ScatterPaKvCacheWithKScale", "workspace sizes"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(currentWorkspace == nullptr, OP_LOGE(context, "Tiling workspace size slot 0 is unavailable."),
+                return ge::GRAPH_FAILED);
     currentWorkspace[0] = static_cast<size_t>(userWorkspaceSize + static_cast<int64_t>(sysWorkspaceSize));
     return ge::GRAPH_SUCCESS;
 }
@@ -287,9 +287,10 @@ static ge::graphStatus ValidateShape(gert::TilingContext* context, int64_t numTo
                                      std::to_string(vcShape.GetDimNum()).c_str(), "4");
         return ge::GRAPH_FAILED;
     }
-    if (vcShape.GetDim(DIM_CACHE_HEAD_SIZE) == 0) {
-        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON("ScatterPaKvCacheWithKScale", "value_cache", "value_cache_head_size",
-                                                  "shape[3] cannot be 0");
+    const auto cacheHeadSize = vcShape.GetDim(DIM_CACHE_HEAD_SIZE);
+    if (cacheHeadSize == 0) {
+        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON("ScatterPaKvCacheWithKScale", "value_cache",
+                                                  std::to_string(cacheHeadSize), "shape[3] cannot be 0");
         return ge::GRAPH_FAILED;
     }
     if (vcShape.GetDim(DIM_CACHE_HEAD) != numHead) {
@@ -307,41 +308,33 @@ static ge::graphStatus ValidateShape(gert::TilingContext* context, int64_t numTo
 
     auto smShape = GetTensorShape(context, INPUT_SLOT_MAPPING_IDX);
     if (smShape.GetDimNum() == 0) {
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("ScatterPaKvCacheWithKScale", "slot_mapping", "null", "shape is invalid");
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON("ScatterPaKvCacheWithKScale", "slot_mapping",
+                                                 std::to_string(smShape.GetDimNum()),
+                                                 "Expected at least one dimension");
         return ge::GRAPH_FAILED;
     }
-    if (smShape.GetDim(DIM_SLOT_TOKEN) != numTokens) {
-        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON("ScatterPaKvCacheWithKScale", "slot_mapping", "slot_mapping_shape_0",
-                                                  "shape[0] must be numTokens");
+    const int64_t slotMappingTokens = smShape.GetDim(DIM_SLOT_TOKEN);
+    if (slotMappingTokens != numTokens) {
+        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(
+            "ScatterPaKvCacheWithKScale", "slot_mapping", std::to_string(slotMappingTokens),
+            "Dimension 0 must match the key token count " + std::to_string(numTokens));
         return ge::GRAPH_FAILED;
     }
 
     auto ksShape = GetTensorShape(context, INPUT_KEY_SCALE_IDX);
-    if (ksShape.GetDimNum() == 0) {
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("ScatterPaKvCacheWithKScale", "key_scale", "null", "shape is invalid");
-        return ge::GRAPH_FAILED;
-    }
     if (ksShape.GetDimNum() != KEY_SCALE_DIM_NUM || ksShape.GetDim(DIM_SCALE_TOKEN) != numTokens ||
         ksShape.GetDim(DIM_SCALE_HEAD) != numHead) {
-        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-            "ScatterPaKvCacheWithKScale", "key_scale", "key_scale_shape",
-            "shape[0] must be numTokens, shape[1] must be numHead, and num dimensions must be 2");
+        OP_LOGE_FOR_INVALID_SHAPE("ScatterPaKvCacheWithKScale", "key_scale", Ops::Base::ToString(ksShape),
+                                  Ops::Base::ToString(gert::Shape{numTokens, numHead}));
         return ge::GRAPH_FAILED;
     }
 
     auto kscShape = GetTensorShape(context, INPUT_KEY_SCALE_CACHE_IDX);
-    if (kscShape.GetDimNum() == 0) {
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("ScatterPaKvCacheWithKScale", "key_scale_cache", "null",
-                                              "shape is invalid");
-        return ge::GRAPH_FAILED;
-    }
     if (kscShape.GetDimNum() != KEY_SCALE_CACHE_DIM_NUM || kscShape.GetDim(DIM_SCALE_CACHE_BLOCK) != numBlocks ||
         kscShape.GetDim(DIM_SCALE_CACHE_HEAD) != numHead || kscShape.GetDim(DIM_SCALE_CACHE_BLOCK_SIZE) != blockSize ||
         kscShape.GetDim(DIM_SCALE_CACHE_SIZE) != 1) {
-        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-            "ScatterPaKvCacheWithKScale", "key_scale_cache", "key_scale_cache_shape",
-            "shape[0] must be numBlocks, shape[1] must be numHead, shape[2] must be blockSize, shape[3] must be 1, "
-            "and num dimensions must be 4");
+        OP_LOGE_FOR_INVALID_SHAPE("ScatterPaKvCacheWithKScale", "key_scale_cache", Ops::Base::ToString(kscShape),
+                                  Ops::Base::ToString(gert::Shape{numBlocks, numHead, blockSize, 1}));
         return ge::GRAPH_FAILED;
     }
 
@@ -605,42 +598,34 @@ static bool IsSimdCapable(gert::TilingContext* context, const TensorParams& para
 
 // ==================== set tiling key ====================
 
-static void SetTilingKeyByScene(gert::TilingContext* context, int64_t kHeadSize, int64_t vHeadSize, int64_t tplMode)
+static ge::graphStatus SetTilingKeyByScene(gert::TilingContext* context, int64_t kHeadSize, int64_t vHeadSize,
+                                           int64_t tplMode)
 {
     uint64_t schMode =
         (kHeadSize == vHeadSize) ? SCATTER_KV_CACHE_SCENE_SPECIALIZED : SCATTER_KV_CACHE_SCENE_GENERALIZED;
     uint64_t tilingKey = GET_TPL_TILING_KEY(schMode, static_cast<uint64_t>(tplMode));
-    context->SetTilingKey(tilingKey);
+    const auto status = context->SetTilingKey(tilingKey);
+    if (status != ge::GRAPH_SUCCESS) {
+        OP_LOGE(context, "SetTilingKey(%lu) failed with status %u.", tilingKey, status);
+    }
+    return status;
 }
 
 // ==================== main tiling ====================
 
 static ge::graphStatus ScatterPaKvCacheWithKScaleTilingFunc(gert::TilingContext* context)
 {
-    uint64_t ubSize;
+    uint64_t ubSize = 0;
     int64_t coreNum;
-    if (GetPlatformInfo(context, ubSize, coreNum) != ge::GRAPH_SUCCESS) {
-        OP_LOGE_WITHOUT_REPORT(context, "GetPlatformInfo error");
-        return ge::GRAPH_FAILED;
-    }
-    if (GetWorkspaceSize(context) != ge::GRAPH_SUCCESS) {
-        OP_LOGE_WITHOUT_REPORT(context, "GetWorkspaceSize error");
-        return ge::GRAPH_FAILED;
-    }
-    if (ValidateDtype(context) != ge::GRAPH_SUCCESS) {
-        OP_LOGE_WITHOUT_REPORT(context, "ValidateDtype error");
+    if (GetPlatformInfo(context, ubSize, coreNum) != ge::GRAPH_SUCCESS ||
+        GetWorkspaceSize(context) != ge::GRAPH_SUCCESS || ValidateDtype(context) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
 
     TensorParams params;
-    if (ExtractTensorParams(context, params) != ge::GRAPH_SUCCESS) {
-        OP_LOGE_WITHOUT_REPORT(context, "ExtractTensorParams error");
-        return ge::GRAPH_FAILED;
-    }
-
-    if (ValidateShape(context, params.numTokens, params.numHead, params.kHeadSize, params.vHeadSize, params.numBlocks,
+    if (ExtractTensorParams(context, params) != ge::GRAPH_SUCCESS ||
+        ValidateShape(context, params.numTokens, params.numHead, params.kHeadSize, params.vHeadSize, params.numBlocks,
                       params.blockSize) != ge::GRAPH_SUCCESS) {
-        OP_LOGE_WITHOUT_REPORT(context, "ValidateShape error");
         return ge::GRAPH_FAILED;
     }
 
@@ -650,43 +635,41 @@ static ge::graphStatus ScatterPaKvCacheWithKScaleTilingFunc(gert::TilingContext*
 
     ScatterPaKvCacheWithKScaleTilingData* tiling = context->GetTilingData<ScatterPaKvCacheWithKScaleTilingData>();
     OP_CHECK_IF(tiling == nullptr,
-                REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                                          (std::vector<const char*>{Ops::Base::GetOpInfo(context).c_str(),
-                                                                    "GetTilingData is null; Tiling cannot continue"})),
+                OP_LOGE(context, "Cannot obtain the tiling data buffer for %zu bytes.",
+                        sizeof(ScatterPaKvCacheWithKScaleTilingData)),
                 return ge::GRAPH_FAILED);
     auto memsetRet =
         memset_s(tiling, sizeof(ScatterPaKvCacheWithKScaleTilingData), 0, sizeof(ScatterPaKvCacheWithKScaleTilingData));
     if (memsetRet != EOK) {
-        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                                  (std::vector<const char*>{Ops::Base::GetOpInfo(context).c_str(),
-                                                            (std::string("Failed to memset tiling data, ret is ") +
-                                                             std::to_string(memsetRet) + "; Tiling cannot continue")
-                                                                .c_str()}));
+        OP_LOGE(context, "Failed to initialize %zu bytes of tiling data. memset_s returned %d.",
+                sizeof(ScatterPaKvCacheWithKScaleTilingData), memsetRet);
         return ge::GRAPH_FAILED;
     }
 
     FillTilingData(tiling, params, coreNum, ubSize, tplMode);
-    context->SetBlockDim((tplMode == SCATTER_KV_CACHE_TPL_SIMD) ? tiling->usedCoreNum : tiling->needCoreNum);
+    const uint32_t blockDim = tplMode == SCATTER_KV_CACHE_TPL_SIMD ? tiling->usedCoreNum : tiling->needCoreNum;
+    const auto blockStatus = context->SetBlockDim(blockDim);
+    if (blockStatus != ge::GRAPH_SUCCESS) {
+        OP_LOGE(context, "SetBlockDim(%u) failed with status %u.", blockDim, blockStatus);
+        return blockStatus;
+    }
 
     DumpTilingInfo(context, tiling, tplMode);
 
-    if (ubSize <= DCACHE_SIZE + STATIC_UB_ESTIMATE) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("ScatterPaKvCacheWithKScale", "ubSize", std::to_string(ubSize).c_str(),
-                                              "ubSize must be > DCACHE_SIZE + STATIC_UB_ESTIMATE");
+    constexpr uint64_t reservedUbSize = DCACHE_SIZE + STATIC_UB_ESTIMATE;
+    if (ubSize <= reservedUbSize) {
+        OP_LOGE(context, "The platform UB size must exceed %lu reserved bytes, but got %lu bytes.", reservedUbSize,
+                ubSize);
         return ge::GRAPH_FAILED;
     }
-    auto res = context->SetLocalMemorySize(static_cast<uint32_t>(ubSize - DCACHE_SIZE - STATIC_UB_ESTIMATE));
-    if (res != ge::GRAPH_SUCCESS) {
-        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                                  (std::vector<const char*>{Ops::Base::GetOpInfo(context).c_str(),
-                                                            (std::string("SetLocalMemorySize failed, ret is ") +
-                                                             std::to_string(res) + "; Tiling cannot continue")
-                                                                .c_str()}));
-        return ge::GRAPH_FAILED;
+    const uint32_t localMemorySize = static_cast<uint32_t>(ubSize - reservedUbSize);
+    const auto status = context->SetLocalMemorySize(localMemorySize);
+    if (status != ge::GRAPH_SUCCESS) {
+        OP_LOGE(context, "Failed to set local memory size to %u bytes. Status: %u.", localMemorySize, status);
+        return status;
     }
 
-    SetTilingKeyByScene(context, params.kHeadSize, params.vHeadSize, tplMode);
-    return ge::GRAPH_SUCCESS;
+    return SetTilingKeyByScene(context, params.kHeadSize, params.vHeadSize, tplMode);
 }
 
 static ge::graphStatus TilingParseForScatterPaKvCacheWithKScale([[maybe_unused]] gert::TilingParseContext* context)
