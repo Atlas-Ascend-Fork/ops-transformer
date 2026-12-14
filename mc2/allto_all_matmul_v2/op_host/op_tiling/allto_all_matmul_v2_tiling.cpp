@@ -38,9 +38,10 @@ static ge::graphStatus AlltoAllMatmulV2TilingFunc(gert::TilingContext* context)
     }
     platform_ascendc::PlatformAscendC ascendcPlatform(platformInfo);
     NpuArch npuArch = ascendcPlatform.GetCurNpuArch();
-    if (npuArch != Ops::Base::DAV_3510) {
-        OP_LOGE_WITHOUT_REPORT(context->GetNodeName(),
-                               "[platform] AlltoAllMatmulV2 only supports DAV_3510, current arch is not supported");
+    if (npuArch != Ops::Base::DAV_3510 && npuArch != Ops::Base::DAV_9201) {
+        OP_LOGE_WITHOUT_REPORT(
+            context->GetNodeName(),
+            "[platform] AlltoAllMatmulV2 only supports DAV_3510 and DAV_9201, current arch is not supported.");
         return ge::GRAPH_FAILED;
     }
     return TilingRegistryArch::GetInstance().DoTilingImpl(context);
@@ -62,7 +63,7 @@ IMPL_OP_OPTILING(AlltoAllMatmulV2)
 inline void AlltoAllMatmulV2ExceptionImplWrapper(aclrtExceptionInfo* args, void* userdata)
 {
     const char* socName = aclrtGetSocName();
-    if (std::strstr(socName, "Ascend950") == nullptr) {
+    if (!socName || (!std::strstr(socName, "Ascend950") && !std::strstr(socName, "Ascend960"))) {
         return;
     }
     Mc2Exception::Mc2DumpTilingAndWorkspace(args, "AlltoAllMatmulV2",

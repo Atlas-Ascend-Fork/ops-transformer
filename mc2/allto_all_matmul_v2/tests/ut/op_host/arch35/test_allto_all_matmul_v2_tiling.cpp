@@ -260,3 +260,15 @@ TEST(AlltoAllMatmulV2TilingParseTest, CallTilingParse)
 }
 
 } // namespace AlltoAllMatmulV2UT
+
+// 经 op impl registry 间接调用异常回调入口（异常回调由 RegisterAlltoAllMatmulV2ExceptionFunc 注册），
+// 避免直接链接 tiling 内部的 inline 符号；args 为空时 Mc2Dump* 内部会提前返回。
+TEST(AlltoAllMatmulV2ExceptionWrapperTest, RegisteredEntryCoverage)
+{
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto opImpl = spaceRegistry->GetOpImpl("AlltoAllMatmulV2");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->exception_func, nullptr);
+    opImpl->exception_func(nullptr, nullptr);
+}

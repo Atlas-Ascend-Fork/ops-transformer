@@ -856,4 +856,6 @@ ge::graphStatus AlltoAllMatmulV2TilingClass::PostTiling()
 
 using AlltoAllMatmulV2TilingClass = MC2Tiling::AlltoAllMatmulV2TilingClass;
 REGISTER_TILING_TEMPLATE_WITH_ARCH(AlltoAllMatmulV2, AlltoAllMatmulV2TilingClass,
-                                   static_cast<int32_t>(Ops::Base::DAV_3510), 1);
+                                   (std::vector<int32_t>{static_cast<int32_t>(Ops::Base::DAV_3510),
+                                                         static_cast<int32_t>(Ops::Base::DAV_9201)}),
+                                   1);

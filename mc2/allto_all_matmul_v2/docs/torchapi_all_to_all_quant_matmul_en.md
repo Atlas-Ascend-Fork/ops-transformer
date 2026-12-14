@@ -4,41 +4,47 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
+<!-- npu="960" id1 -->
 
-- <term>Ascend 950PR&950DT products</term>: Supported
+- <term>Ascend 960DT products</term>: Supported
 
 <!-- end id1 -->
 
-<!-- npu="A3" id2 -->
+<!-- npu="950" id2 -->
 
-- <term>Atlas A3 products</term>: Not supported
+- <term>Ascend 950PR&950DT products</term>: Supported
 
 <!-- end id2 -->
 
-<!-- npu="910b" id3 -->
+<!-- npu="A3" id3 -->
 
-- <term>Atlas A2 products</term>: Not supported
+- <term>Atlas A3 products</term>: Not supported
 
 <!-- end id3 -->
 
-<!-- npu="310b" id4 -->
+<!-- npu="910b" id4 -->
 
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+- <term>Atlas A2 products</term>: Not supported
 
 <!-- end id4 -->
 
-<!-- npu="310p" id5 -->
+<!-- npu="310b" id5 -->
 
-- <term>Atlas inference products</term>: Not supported
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 
 <!-- end id5 -->
 
-<!-- npu="910" id6 -->
+<!-- npu="310p" id6 -->
+
+- <term>Atlas inference products</term>: Not supported
+
+<!-- end id6 -->
+
+<!-- npu="910" id7 -->
 
 - <term>Atlas training products</term>: Not supported
 
-<!-- end id6 -->
+<!-- end id7 -->
 
 ## Function
 
@@ -110,7 +116,7 @@ cann_ops_transformer.all_to_all_quant_matmul(
 
 - Applicable use cases: This API supports both training and inference.
 - Call mode: This API supports single-operator mode and must be used in a multi-device communicator.
-- Only Ascend 950PR&950DT products are supported.
+- Only Ascend 950PR&950DT and Ascend 960DT products are supported.
 - `world_size` must be 2, 4, 8, or 16.
 - `BS` must be divisible by `world_size`.
 - `H` must be divisible by 64.

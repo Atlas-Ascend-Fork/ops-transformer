@@ -146,6 +146,14 @@ extern "C" aclnnStatus AlltoAllMatmulV2GetWorkspaceSize(
         return ACLNN_ERR_PARAM_NULLPTR;
     }
 
+    // 仅支持 Ascend950(DAV_3510) 与 Ascend960DT(DAV_9201)，其余平台直接拦截
+    auto npuArch = GetCurrentPlatformInfo().GetCurNpuArch();
+    if (npuArch != Ops::Base::DAV_3510 && npuArch != Ops::Base::DAV_9201) {
+        OP_LOGE_FOR_INVALID_VALUE("AlltoAllMatmulV2", "npuArch", std::to_string(static_cast<int>(npuArch)).c_str(),
+                                  "DAV_3510 or DAV_9201");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+
     // x1 仅支持 [BS, H] 行主序视图
     if (IsTransposeLastTwoDims(x1)) {
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
@@ -156,14 +164,12 @@ extern "C" aclnnStatus AlltoAllMatmulV2GetWorkspaceSize(
 
     bool transposeX2 = true; // required by tiling
     auto transX2 = x2;
-    if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510) {
-        bool notContiguous = IsTransposeLastTwoDims(x2);
-        if (notContiguous) {
-            transX2 = TransX2Tensor(x2);
-            if (transX2 == nullptr) {
-                OP_LOGE_WITH_INVALID_INPUT("AlltoAllMatmulV2", "transX2");
-                return ACLNN_ERR_INNER_NULLPTR;
-            }
+    bool notContiguous = IsTransposeLastTwoDims(x2);
+    if (notContiguous) {
+        transX2 = TransX2Tensor(x2);
+        if (transX2 == nullptr) {
+            OP_LOGE_WITH_INVALID_INPUT("AlltoAllMatmulV2", "transX2");
+            return ACLNN_ERR_INNER_NULLPTR;
         }
     }
 

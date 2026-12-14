@@ -2,41 +2,47 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
+<!-- npu="960" id1 -->
 
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+- <term>Ascend 960DT系列产品</term>：支持
 
 <!-- end id1 -->
 
-<!-- npu="A3" id2 -->
+<!-- npu="950" id2 -->
 
-- <term>Atlas A3系列产品</term>：不支持
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 
 <!-- end id2 -->
 
-<!-- npu="910b" id3 -->
+<!-- npu="A3" id3 -->
 
-- <term>Atlas A2系列产品</term>：不支持
+- <term>Atlas A3系列产品</term>：不支持
 
 <!-- end id3 -->
 
-<!-- npu="310b" id4 -->
+<!-- npu="910b" id4 -->
 
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+- <term>Atlas A2系列产品</term>：不支持
 
 <!-- end id4 -->
 
-<!-- npu="310p" id5 -->
+<!-- npu="310b" id5 -->
 
-- <term>Atlas推理系列产品</term>：不支持
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 
 <!-- end id5 -->
 
-<!-- npu="910" id6 -->
+<!-- npu="310p" id6 -->
+
+- <term>Atlas推理系列产品</term>：不支持
+
+<!-- end id6 -->
+
+<!-- npu="910" id7 -->
 
 - <term>Atlas训练系列产品</term>：不支持
 
-<!-- end id6 -->
+<!-- end id7 -->
 
 ## 功能说明
 
@@ -109,7 +115,7 @@ cann_ops_transformer.all_to_all_quant_matmul(
 
 - 适用场景：该接口支持训练、推理场景下使用。
 - 调用方式：该接口支持单算子模式调用，需要在多卡通信域下使用。
-- 仅支持Ascend 950系列产品。
+- 仅支持Ascend 950系列、Ascend 960DT系列产品。
 - `world_size`需为2、4、8、16之一。
 - `BS`需能被`world_size`整除。
 - `H`需能被64整除。
