@@ -73,24 +73,19 @@ ge::graphStatus QkvRmsNormRopeCacheTilingDs::CheckCosSinValid()
 {
     auto cosShapeTuple = GetShapeTupleOfTH(context_, COS_INDEX);
     auto sinShapeTuple = GetShapeTupleOfTH(context_, SIN_INDEX);
-    bool isValid = true;
-    isValid = isValid && ((std::get<SHAPE_IDX_BS>(cosShapeTuple) == batchSize_ * seqLength_) ||
-                          (std::get<SHAPE_IDX_BS>(cosShapeTuple) == batchSize_ * NUM_ONE));
-    isValid = isValid && (std::get<SHAPE_IDX_ND>(cosShapeTuple) == NUM_ONE * ropeRange_);
-    isValid = isValid && ((std::get<SHAPE_IDX_BS>(sinShapeTuple) == batchSize_ * seqLength_) ||
-                          (std::get<SHAPE_IDX_BS>(sinShapeTuple) == batchSize_ * NUM_ONE));
-    isValid = isValid && (std::get<SHAPE_IDX_ND>(sinShapeTuple) == NUM_ONE * ropeRange_);
-    auto cosSeq = std::get<SHAPE_IDX_BS>(cosShapeTuple);
-    auto sinSeq = std::get<SHAPE_IDX_BS>(sinShapeTuple);
-    isValid = isValid && (cosSeq == sinSeq);
+    const auto tokenCount = batchSize_ * seqLength_;
+    const auto cosSeq = std::get<SHAPE_IDX_BS>(cosShapeTuple);
+    const auto sinSeq = std::get<SHAPE_IDX_BS>(sinShapeTuple);
+    const bool isValid = cosSeq == tokenCount && sinSeq == tokenCount &&
+                         std::get<SHAPE_IDX_ND>(cosShapeTuple) == ropeRange_ &&
+                         std::get<SHAPE_IDX_ND>(sinShapeTuple) == ropeRange_;
     OP_CHECK_IF(!isValid,
                 OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
                     context_->GetNodeName(), "cos, sin",
                     "T=" + std::to_string(cosSeq) + ", D=" + std::to_string(std::get<SHAPE_IDX_ND>(cosShapeTuple)),
-                    "cos/sin must be [B*S, ropeRange] (or [B, ropeRange] broadcast form) and cos.shape[0] must "
-                    "equal sin.shape[0]"),
+                    "cos/sin must be [B*S, ropeRange]"),
                 return ge::GRAPH_FAILED);
-    rope_seq_ = std::get<SHAPE_IDX_BS>(cosShapeTuple) / batchSize_;
+    rope_seq_ = seqLength_;
 
     auto cosDesc = context_->GetInputDesc(COS_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context_, cosDesc);

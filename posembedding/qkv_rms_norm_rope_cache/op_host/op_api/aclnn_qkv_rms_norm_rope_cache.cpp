@@ -208,8 +208,13 @@ aclnnStatus aclnnQkvRmsNormRopeCacheGetWorkspaceSize(
 
     CHECK_RET(ret, ACLNN_ERR_PARAM_NULLPTR);
 
+    const bool isOutputQkv = qOutBeforeQuant != nullptr;
+    if (isOutputQkv != (kOutBeforeQuant != nullptr) || isOutputQkv != (vOutBeforeQuant != nullptr)) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Before-quant outputs must all be provided or all be null.");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+
     // arch35 regbase 家族(A5/950 与 960DT/960PR 同内核):dtype 非法在 GetWorkspaceSize 阶段直接返回 161002;
-    // A2/A3 维持原行为
     const auto curNpuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
     const bool isRegbase =
         curNpuArch == NpuArch::DAV_3510 || curNpuArch == NpuArch::DAV_9201 || curNpuArch == NpuArch::DAV_9202;
@@ -223,6 +228,15 @@ aclnnStatus aclnnQkvRmsNormRopeCacheGetWorkspaceSize(
                 kOffsetOptional, vOffsetOptional, qOutBeforeQuant, kOutBeforeQuant, vOutBeforeQuant) &&
             qkv_rms_norm_rope_cache::CheckA5AttrSizeValid(qkvSize, headNums);
         if (!paramValid) {
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+    } else {
+        const auto& qkvShape = qkv->GetViewShape();
+        const auto& cosShape = cos->GetViewShape();
+        const auto& sinShape = sin->GetViewShape();
+        if (qkvShape.GetDimNum() != 2 || cosShape.GetDimNum() != 2 || sinShape.GetDimNum() != 2 ||
+            cosShape.GetDim(0) != qkvShape.GetDim(0) || sinShape.GetDim(0) != qkvShape.GetDim(0)) {
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Cos and sin must be rank-2 tensors with one row per QKV token.");
             return ACLNN_ERR_PARAM_INVALID;
         }
     }
@@ -281,9 +295,6 @@ aclnnStatus aclnnQkvRmsNormRopeCacheGetWorkspaceSize(
         vOffsetContiguous = l0op::Contiguous(vOffsetOptional, uniqueExecutor.get());
         CHECK_RET(vOffsetContiguous != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
     }
-
-    // 设置isOutputQkv
-    bool isOutputQkv = qOutBeforeQuant == nullptr ? false : true;
 
     auto qkvRmsNormRopeCacheResult = std::tuple<aclTensor*, aclTensor*, aclTensor*>(nullptr, nullptr, nullptr);
 
