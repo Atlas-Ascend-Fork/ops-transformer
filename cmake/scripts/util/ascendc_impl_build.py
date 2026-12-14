@@ -265,6 +265,8 @@ def {}({}, kernel_name="{}"{}):
     custom_all_compile_options_soc = get_shortsoc_compile_option(custom_all_compile_options[0], soc_short)
     options += custom_all_compile_options_soc
     options += custom_compile_options_soc
+    # Keep the deprecation exemption last so it also covers -Werror set by the op itself.
+    options.append("-Wno-error=deprecated-declarations")
 
     origin_func_name = "{}"
     ascendc_src_dir_ex = "{}"
