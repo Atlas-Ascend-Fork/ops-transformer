@@ -27,7 +27,10 @@ bool PartialRotaryMulQuantNoRopeTiling::IsCapable()
 
 ge::graphStatus PartialRotaryMulQuantNoRopeTiling::DoOpTiling()
 {
-    uint64_t elements = static_cast<uint64_t>(context_->GetInputShape(0)->GetStorageShape().GetShapeSize());
+    const auto* xShape = context_->GetInputShape(0);
+    OP_CHECK_IF(xShape == nullptr, OP_LOGE(context_->GetNodeName(), "input 0 shape is nullptr."),
+                return ge::GRAPH_FAILED);
+    uint64_t elements = static_cast<uint64_t>(xShape->GetStorageShape().GetShapeSize());
     OP_CHECK_IF(elements == 0 || aicoreParams_.blockDim == 0,
                 OP_LOGE(context_->GetNodeName(), "Empty input or no vector cores"), return ge::GRAPH_FAILED);
 
