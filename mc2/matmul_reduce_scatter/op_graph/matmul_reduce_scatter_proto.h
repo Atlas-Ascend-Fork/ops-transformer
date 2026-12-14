@@ -33,7 +33,7 @@ support the scenario where bias is not 0.\n
 *
 * @par Attributes:
 * @li group: A string. A required string identifying the group of ranks participating in the op.
-* @li reduce_op: A string. A required string identifying the reduction operation to perform. Default: "sum".
+* @li reduce_op: A string. An optional string identifying the reduction operation to perform. Default: "sum".
 * @li is_trans_a: A bool. If True, changes the shape of "x1" from [K, M] to [M, K] before multiplication. Default:
 false.
 * @li is_trans_b: A bool. If True, changes the shape of "x2" from [N, K] to [K, N] before multiplication. Default:
