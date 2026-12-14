@@ -281,13 +281,24 @@ static ge::graphStatus CheckRopeInputShapes(gert::InferShapeContext* context, in
     return ge::GRAPH_SUCCESS;
 }
 
+static ge::graphStatus GetQLoraRank(gert::InferShapeContext* context, int64_t& qLoraRank)
+{
+    constexpr int64_t kKvLastMerged = 576;
+    const gert::Shape* deScale0Shape = InputOriginShape(context, INPUT_DESCALE0);
+    OP_CHECK_IF(deScale0Shape == nullptr || deScale0Shape->GetDimNum() < 1,
+                OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "deScale0"), return ge::GRAPH_FAILED);
+    qLoraRank = deScale0Shape->GetDim(0) - kKvLastMerged;
+    return ge::GRAPH_SUCCESS;
+}
+
 static ge::graphStatus InferShapeMlaPreprocessV2(gert::InferShapeContext* context)
 {
     OP_LOGD(context->GetNodeName(), "Begin to do InferShapeMlaPreprocessV2.");
     int64_t qLoraRank = 0;
-    if (CheckMlaPreprocessInferParams(context, qLoraRank) != ge::GRAPH_SUCCESS) {
+    if (GetQLoraRank(context, qLoraRank) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
+
     auto attrs = context->GetAttrs();
     OP_CHECK_IF(attrs == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "attrs"), return ge::GRAPH_FAILED);
 

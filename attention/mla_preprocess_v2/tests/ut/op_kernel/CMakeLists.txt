@@ -11,6 +11,7 @@
 if (UT_TEST_ALL OR OP_KERNEL_UT)
     set(mla_preprocess_v2_tiling_files
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../../mla_preprocess/op_host/mla_preprocess_tiling.cpp
+        ${PROJECT_SOURCE_DIR}/third_party/opbase/src/op_common/log/log.cpp
     )
 
     AddOpTestCase(mla_preprocess_v2 "ascend910B1" "-DORIG_DTYPE_INPUT=DT_FLOAT16" "${mla_preprocess_v2_tiling_files}")
