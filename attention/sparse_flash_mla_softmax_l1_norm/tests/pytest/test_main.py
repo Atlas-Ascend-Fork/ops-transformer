@@ -39,3 +39,41 @@ def test_npu_sparse_flash_mla_softmax_l1_norm():
         ratio, max_abs = check_result(actual, ctx.golden)
         print(f"{test_name}: matched={ratio:.6f}, max_abs={max_abs:.9e}")
         assert ratio == 1.0, f"{test_name}: NPU result is outside tolerance"
+
+
+@pytest.mark.parametrize(
+    "layout, sparse_width, expected",
+    [
+        ("BSND", None, (2, 3, 1, 9)),
+        ("BSND", 3, (2, 3, 1, 3)),
+        ("TND", None, (6, 1, 9)),
+        ("TND", 3, (6, 1, 3)),
+    ],
+)
+def test_sparse_flash_mla_softmax_l1_norm_meta(layout, sparse_width, expected):
+    if torch_npu is None:
+        pytest.skip("torch_npu is required to register the operator")
+    import cann_ops_transformer
+
+    # Two sequences with 9 and 5 keys distinguish T2 from max_seqlen_k.
+    is_tnd = layout == "TND"
+    q_shape = (6, 8, 512) if is_tnd else (2, 3, 8, 512)
+    k_shape = (14, 1, 512) if is_tnd else (2, 9, 1, 512)
+    lse_shape = (1, 6, 8) if is_tnd else (2, 1, 3, 8)
+    indices = None
+    if sparse_width is not None:
+        indices = torch.empty(
+            (*q_shape[:-2], 1, sparse_width), device="meta", dtype=torch.int32
+        )
+
+    result = cann_ops_transformer.sparse_flash_mla_softmax_l1_norm(
+        torch.empty(q_shape, device="meta", dtype=torch.float16),
+        torch.empty(k_shape, device="meta", dtype=torch.float16),
+        torch.empty(lse_shape, device="meta", dtype=torch.float32),
+        sparse_indices=indices,
+        max_seqlen_k=9 if is_tnd else 0,
+        layout_q=layout,
+        layout_k=layout,
+    )
+    assert result.shape == expected
+    assert result.dtype == torch.float32

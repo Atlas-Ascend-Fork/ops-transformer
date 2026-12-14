@@ -86,13 +86,17 @@ extern "C" __global__ __aicore__ void sparse_flash_mla_softmax_l1_norm(
         const int32_t qEnd = qOffsets.GetValue(tilingData.b);
         const int32_t kEnd = kOffsets.GetValue(tilingData.b);
         if (qEnd != tilingData.t1 || kEnd != tilingData.t2) {
-            if (qEnd != tilingData.t1) {
-                AscendC::printf("SFMLA invalid cuSeqlensQ endpoint: actual=%d, expected T1=%ld\n", qEnd, tilingData.t1);
+            if ASCEND_IS_AIV {
+                if (GetBlockIdx() == 0) {
+                    if (qEnd != tilingData.t1) {
+                        AscendC::printf("SparseFlashMLASoftmaxL1Norm input cuSeqlensQ[-1] is not equal to T1\n");
+                    }
+                    if (kEnd != tilingData.t2) {
+                        AscendC::printf("SparseFlashMLASoftmaxL1Norm input cuSeqlensK[-1] is not equal to T2\n");
+                    }
+                    AscendC::Trap();
+                }
             }
-            if (kEnd != tilingData.t2) {
-                AscendC::printf("SFMLA invalid cuSeqlensK endpoint: actual=%d, expected T2=%ld\n", kEnd, tilingData.t2);
-            }
-            AscendC::Trap();
             return;
         }
     }

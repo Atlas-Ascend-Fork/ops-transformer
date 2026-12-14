@@ -93,15 +93,12 @@ class SparseFlashMlaSoftmaxL1NormOpBuilder(OpBuilder):
             layout_q="BSND",
             layout_k="BSND",
         ):
-            if layout_q == "BSND":
-                b = q.size(0)
-                s1 = q.size(1)
-                s2 = k.size(1)
-                out_shape = (b, s1, s2)
+            if sparse_indices is not None:
+                out_shape = sparse_indices.shape
+            elif layout_q == "BSND":
+                out_shape = (q.size(0), q.size(1), 1, k.size(1))
             else:
-                s1 = q.size(0)
-                s2 = k.size(0)
-                out_shape = (s1, s2)
+                out_shape = (q.size(0), 1, max_seqlen_k)
             return torch.empty(out_shape, dtype=torch.float32, device="meta")
 
 
