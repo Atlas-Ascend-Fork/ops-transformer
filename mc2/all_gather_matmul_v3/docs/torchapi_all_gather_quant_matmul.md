@@ -2,41 +2,47 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
+<!-- npu="960" id1 -->
 
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+- <term>Ascend 960DT系列产品</term>：支持
 
 <!-- end id1 -->
 
-<!-- npu="A3" id2 -->
+<!-- npu="950" id2 -->
 
-- <term>Atlas A3系列产品</term>：不支持
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 
 <!-- end id2 -->
 
-<!-- npu="910b" id3 -->
+<!-- npu="A3" id3 -->
 
-- <term>Atlas A2系列产品</term>：不支持
+- <term>Atlas A3系列产品</term>：不支持
 
 <!-- end id3 -->
 
-<!-- npu="310b" id4 -->
+<!-- npu="910b" id4 -->
 
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+- <term>Atlas A2系列产品</term>：不支持
 
 <!-- end id4 -->
 
-<!-- npu="310p" id5 -->
+<!-- npu="310b" id5 -->
 
-- <term>Atlas推理系列产品</term>：不支持
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 
 <!-- end id5 -->
 
-<!-- npu="910" id6 -->
+<!-- npu="310p" id6 -->
+
+- <term>Atlas推理系列产品</term>：不支持
+
+<!-- end id6 -->
+
+<!-- npu="910" id7 -->
 
 - <term>Atlas训练系列产品</term>：不支持
 
-<!-- end id6 -->
+<!-- end id7 -->
 
 ## 功能说明
 
@@ -105,7 +111,7 @@ cann_ops_transformer.all_gather_quant_matmul(
 
 - 适用场景：该接口支持训练、推理场景下使用。
 - 调用方式：该接口支持单算子模式调用，需要在多卡通信域下使用。
-- 仅支持Ascend 950系列产品。
+- 支持Ascend 950系列、Ascend 960DT系列产品。
 - 输入输出Tensor的数据格式仅支持ND。
 - 输入`x1`为2维，shape为`(M, K)`，仅支持行主序视图，不支持`.t()`等转置视图传入；输入`x2`为2维，须传入`[N, K]`存储的`.t()`转置视图。`x1`与`x2`的K轴相等，`K`取值范围为[256, 65535)；FP4场景`K`须为偶数。
 - `M`（单卡M轴长度）、`N`取值范围为[1, 2147483647]（INT32_MAX）。

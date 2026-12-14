@@ -1011,7 +1011,7 @@ IMPL_OP_OPTILING(AllGatherMatmulV3)
 inline void AllGatherMatmulV3ExceptionImplWrapper(aclrtExceptionInfo* args, void* userdata)
 {
     const char* socName = aclrtGetSocName();
-    if (std::strstr(socName, "Ascend950") == nullptr) {
+    if (!socName || (!std::strstr(socName, "Ascend950") && !std::strstr(socName, "Ascend960"))) {
         return;
     }
     Mc2Exception::Mc2DumpTilingAndWorkspace(args, "AllGatherMatmulV3",

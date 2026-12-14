@@ -96,6 +96,19 @@ public:
             .ExtendCfgInfo("multiKernelSupportDynamicGraph.value", "multi_kernel")
             .ExtendCfgInfo("opFile.value", "all_gather_matmul_v3_apt");
         this->AICore().AddConfig("ascend950", aicoreConfig_a5);
+
+        OpAICoreConfig aicoreConfig_960dt;
+        aicoreConfig_960dt.DynamicCompileStaticFlag(true)
+            .DynamicFormatFlag(true)
+            .DynamicRankSupportFlag(true)
+            .DynamicShapeSupportFlag(true)
+            .NeedCheckSupportFlag(false)
+            .PrecisionReduceFlag(true)
+            .ExtendCfgInfo("aclnnSupport.value", "support_aclnn")
+            .ExtendCfgInfo("jitCompile.flag", "static_false") // 动态shape,复用二进制,后续图支持后修改
+            .ExtendCfgInfo("multiKernelSupportDynamicGraph.value", "multi_kernel")
+            .ExtendCfgInfo("opFile.value", "all_gather_matmul_v3_apt");
+        this->AICore().AddConfig("ascend960dt", aicoreConfig_960dt);
     }
 };
 

@@ -16,6 +16,7 @@
 #include <gtest/gtest.h>
 #include "../all_gather_matmul_v3_host_ut_param.h"
 #include "mc2_tiling_case_executor.h"
+#include "base/registry/op_impl_space_registry_v2.h"
 
 namespace AllGatherMatmulV3UT {
 
@@ -72,3 +73,13 @@ INSTANTIATE_TEST_SUITE_P(
     PrintCaseInfoString<AllGatherMatmulV3TilingUtParam>);
 
 } // namespace AllGatherMatmulV3UT
+
+TEST(AllGatherMatmulV3ExceptionWrapperTest, RegisteredEntryCoverage)
+{
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto opImpl = spaceRegistry->GetOpImpl("AllGatherMatmulV3");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->exception_func, nullptr);
+    opImpl->exception_func(nullptr, nullptr);
+}

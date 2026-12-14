@@ -37,6 +37,15 @@ if (BUILD_OPEN_PROJECT)
                     -I${CMAKE_SOURCE_DIR}/mc2/common/op_kernel
                     -I${CMAKE_SOURCE_DIR}/mc2/common/op_kernel/apace/tests/st/.third_party/ops-tensor/include
         )
+    elseif("${CONDITION_UNIT}" STREQUAL "ascend960dt")
+        add_ops_compile_options(
+            OP_NAME AllGatherMatmulV3
+            OPTIONS --cce-auto-sync=off
+                    -mllvm
+                    -cce-aicore-dcci-before-kernel-end=false
+                    -I${CMAKE_SOURCE_DIR}/mc2/common/op_kernel
+                    -I${CMAKE_SOURCE_DIR}/mc2/common/op_kernel/apace/tests/st/.third_party/ops-tensor/include
+        )
     endif()
     target_include_directories(op_host_aclnnInner PRIVATE
         ${CMAKE_SOURCE_DIR}/mc2/common/op_kernel
