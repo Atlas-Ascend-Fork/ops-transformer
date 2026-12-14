@@ -202,19 +202,16 @@ std::tuple<at::Tensor, at::Tensor> NpuQuantMatmulReduceScatter(
     char* groupPtr = const_cast<char*>(groupStr.c_str());
     char* commModePtr = const_cast<char*>(commMode.c_str());
 
-    // x1/x2 原始 dtype 校验：fp8 支持原生 e4m3fn/e5m2，或 uint8（bitcast，搭配 291=e5m2/292=e4m3 枚举）
-    auto isSupportedXStorageDtype = [](const at::Tensor& t) {
-        auto st = t.scalar_type();
-        return st == at::ScalarType::Float8_e4m3fn || st == at::ScalarType::Float8_e5m2 || st == at::kByte;
-    };
-    TORCH_CHECK(isSupportedXStorageDtype(x1),
-                "x1 only supports torch.float8_e4m3fn, torch.float8_e5m2 or torch.uint8 "
-                "(fp8 bitcast: pass x1_dtype=291/292), but got tensor dtype ",
-                x1.scalar_type(), ". Dtype enum cannot override an unsupported storage dtype.");
-    TORCH_CHECK(isSupportedXStorageDtype(x2),
-                "x2 only supports torch.float8_e4m3fn, torch.float8_e5m2 or torch.uint8 "
-                "(fp8 bitcast: pass x2_dtype=291/292), but got tensor dtype ",
-                x2.scalar_type(), ". Dtype enum cannot override an unsupported storage dtype.");
+    // x1/x2 原始 dtype 校验：fp8 原生只允许 e4m3，或 uint8（bitcast，搭配 292=e4m3 枚举）。
+    // 原生 e5m2 一律拒绝：枚举只是重新解释存储类型，不能把 e5m2 位模式转换成 e4m3。
+    TORCH_CHECK(x1.scalar_type() == at::ScalarType::Float8_e4m3fn || x1.scalar_type() == at::kByte,
+                "x1 only supports torch.float8_e4m3fn or torch.uint8 "
+                "(fp8 bitcast: pass x1_dtype=292); e5m2 x1 is not supported in this version, but got tensor dtype ",
+                x1.scalar_type(), ".");
+    TORCH_CHECK(x2.scalar_type() == at::ScalarType::Float8_e4m3fn || x2.scalar_type() == at::kByte,
+                "x2 only supports torch.float8_e4m3fn or torch.uint8 "
+                "(fp8 bitcast: pass x2_dtype=292); e5m2 x2 is not supported in this version, but got tensor dtype ",
+                x2.scalar_type(), ".");
 
     aclDataType x1AclDtype =
         x1Dtype.has_value() ? GetAclDataType(x1Dtype.value()) : ConvertToAclDataType(x1.scalar_type());
@@ -224,6 +221,10 @@ std::tuple<at::Tensor, at::Tensor> NpuQuantMatmulReduceScatter(
     TORCH_CHECK(x1AclDtype != ACL_FLOAT4_E2M1 && x2AclDtype != ACL_FLOAT4_E2M1,
                 "fp4 input is not supported in this version (x1_dtype/x2_dtype=296), but got x1 acl dtype ",
                 static_cast<int>(x1AclDtype), ", x2 acl dtype ", static_cast<int>(x2AclDtype), ".");
+    TORCH_CHECK(x1AclDtype == ACL_FLOAT8_E4M3FN,
+                "x1 only supports e4m3 (x1_dtype=292; e5m2 x1 is not supported in this version), "
+                "but got x1 acl dtype ",
+                static_cast<int>(x1AclDtype), ".");
     TORCH_CHECK(x2AclDtype == ACL_FLOAT8_E4M3FN,
                 "x2 only supports e4m3 (x2_dtype=292; e5m2 x2 is not supported in this version), but got x2 acl "
                 "dtype ",

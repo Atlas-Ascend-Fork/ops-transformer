@@ -15,10 +15,10 @@
 #   3) source <自定义算子包>/bin/set_env.bash（隔离安装时使用实际安装目录）
 #
 # 用法：
-#   未指定输入/输出 dtype、B 格式或转置时，按当前支持的 8 组组合批跑：
-#     x1 ∈ {e4m3, e5m2}，x2 固定 e4m3 + NZ，y ∈ {bf16, fp16}，B 方向 ∈ {trans, non-trans}。
-#   bash run_test.sh                                                  # 四卡精度，8 组
-#   bash run_test.sh --world-size 8                                    # 八卡精度，8 组
+#   未指定输入/输出 dtype、B 格式或转置时，按当前支持的 4 组组合批跑：
+#     x1 固定 e4m3，x2 固定 e4m3 + NZ，y ∈ {bf16, fp16}，B 方向 ∈ {trans, non-trans}。
+#   bash run_test.sh                                                  # 四卡精度，4 组
+#   bash run_test.sh --world-size 8                                    # 八卡精度，4 组
 #   bash run_test.sh --mode precision --world-size 4                    # 四卡精度
 #   bash run_test.sh --mode perf --world-size 4                         # 四卡性能
 #   bash run_test.sh --mode perf --world-size 4 --with-baseline         # 性能及小算子对照
@@ -54,12 +54,12 @@ if "$run_matrix"; then
     }
     for out in bf16 fp16; do
         for orient in trans non-trans; do
-            for x1 in e4m3 e5m2; do
+            for x1 in e4m3; do
                 run_one "$x1" e4m3 "$out" nz "$orient" "$@"
             done
         done
     done
-    echo "[MATRIX] $((8 - failed))/8 passed"
+    echo "[MATRIX] $((4 - failed))/4 passed"
     exit "$((failed != 0))"
 fi
 

@@ -18,8 +18,9 @@
   --y-dtype 选择 bf16/fp16；--x2-format 选择 nd/nz；--x2-orient 选择 trans/non-trans。
   默认 e4m3×e4m3→bf16、NZ/non-trans；显式选择 ND 时默认 trans。
   FP4 仅支持两输入同为 FP4、ND；打包轴须为偶数。
-  这些是脚本能力：脚本可以构造上述全部组合的输入；算子接口当前只接受 x2 为 NZ + e4m3
-  的 fp8 场景，其余组合（fp4、x2=e5m2、x2 ND 等）会在接口层被拦截，可据此验证拦截行为。
+  这些是脚本能力：脚本可以构造上述全部组合的输入；算子接口当前只接受 x1、x2 均为 e4m3
+  且 x2 为 NZ 的 fp8 场景，其余组合（fp4、x1=e5m2、x2=e5m2、x2 ND 等）会在接口层被拦截，
+  可据此验证拦截行为。
   trans：B 物理存 [N,K] 后传 .t() 视图（ND 与 NZ 一致：NZ 为 format_cast(29) 后 .t()）；
   non-trans：B 物理存 [K,N]。scale 由方向决定，与 ND/NZ 独立。
   方向由 aclnn 入口按 x2 逻辑 view 的 stride 判定（方阵无歧义）；
@@ -34,8 +35,8 @@
   python3 matmul_reduce_scatter_v3_test.py --mode precision --m 64 --k 2048 --n 3584
   # 普通性能：原 profile 的 50 轮、1 轮 warmup，保留 Max/Exp 干扰负载
   python3 matmul_reduce_scatter_v3_test.py --mode perf --world-size 4
-  # x1=e5m2 / y=fp16（x2 固定 e4m3 + NZ）：
-  python3 matmul_reduce_scatter_v3_test.py --x1-dtype e5m2 --x2-dtype e4m3 --y-dtype fp16 --x2-orient trans
+  # fp16 输出 / 转置 B（x1 为 e4m3/ND，x2 为 e4m3/FRACTAL_NZ）：
+  python3 matmul_reduce_scatter_v3_test.py --x2-dtype e4m3 --y-dtype fp16 --x2-orient trans
   # 可选小算子级联对照：QuantMatmul + HCCL ReduceScatter，额外报告掩盖率
   python3 matmul_reduce_scatter_v3_test.py --mode perf --world-size 4 --with-baseline
   python3 matmul_reduce_scatter_v3_test.py --list-cases

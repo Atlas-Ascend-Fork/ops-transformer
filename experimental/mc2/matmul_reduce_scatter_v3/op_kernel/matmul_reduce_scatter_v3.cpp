@@ -27,8 +27,8 @@
  * DTYPE:
  *   TypeA/TypeB/TypeC 取框架按 def 的 DataType 组合逐份编译时注入的
  *   DTYPE_X1/DTYPE_X2/DTYPE_Y 宏（opc 机制，非 TPL）：
- *     DT_FLOAT8_E4M3FN -> fp8_e4m3fn_t, DT_FLOAT8_E5M2 -> fp8_e5m2_t, DT_BF16 -> bfloat16_t
- *   x1 为 e4m3/e5m2，x2 为 e4m3，y 为 bf16/fp16
+ *     DT_FLOAT8_E4M3FN -> fp8_e4m3fn_t, DT_BF16 -> bfloat16_t
+ *   x1/x2 均为 e4m3，y 为 bf16/fp16
  */
 
 #include "basic_api/kernel_basic_intf.h"

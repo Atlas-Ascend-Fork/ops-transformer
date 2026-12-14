@@ -274,11 +274,10 @@ def _check_params(
             f"but got x1_dtype={x1_dtype}, x2_dtype={x2_dtype}."
         )
     x_dtype_enum_list = (fp8_e4m3_dtype_enum, fp8_e5m2_dtype_enum)
-    if x1.dtype == torch.uint8 and x1_dtype not in x_dtype_enum_list:
+    if x1.dtype == torch.uint8 and x1_dtype != fp8_e4m3_dtype_enum:
         raise ValueError(
             f"x1 is uint8 tensor (fp8 bitcast) but x1_dtype={x1_dtype} "
-            f"is not a valid enum (291=fp8_e5m2, 292=fp8_e4m3fn). "
-            f"Please pass the matching x1_dtype."
+            f"is not the supported enum 292 (fp8_e4m3fn); e5m2 x1 is not supported."
         )
     if x2.dtype == torch.uint8 and x2_dtype not in x_dtype_enum_list:
         raise ValueError(
@@ -286,7 +285,12 @@ def _check_params(
             f"is not a valid enum (291=fp8_e5m2, 292=fp8_e4m3fn). "
             f"Please pass the matching x2_dtype."
         )
-    # x2 只支持 e4m3
+    # x1/x2 只支持 e4m3
+    if x1_dtype is not None and x1_dtype != fp8_e4m3_dtype_enum:
+        raise ValueError(
+            f"x1 only supports e4m3 (x1_dtype=292); e5m2 x1 is not supported in this version, "
+            f"but got x1_dtype={x1_dtype}."
+        )
     if x2_dtype is not None and x2_dtype != fp8_e4m3_dtype_enum:
         raise ValueError(
             f"x2 only supports e4m3 (x2_dtype=292); e5m2 x2 is not supported in this version, "
@@ -395,7 +399,7 @@ def quant_matmul_reduce_scatter(
 
     Args:
         x1 (Tensor): Left matrix (per-rank A), shape ``(M, K)``, dtype
-            float8_e4m3fn / float8_e5m2. ``M`` must be
+            float8_e4m3fn only. ``M`` must be
             divisible by ``rank_size`` and x1 must be non-transposed.
         x2 (Tensor): Right matrix, dtype float8_e4m3fn only. 2D view 恒为
             ``(K, N)``，仅支持 FRACTAL_NZ 存储（ND 会被算子拦截）：
@@ -423,7 +427,7 @@ def quant_matmul_reduce_scatter(
             The effective grouping must resolve to [1, 1, 32]; K not divisible by 64
             requires an explicit [1, 1, 32]. Validated only, not used for computation.
         x1_dtype (int, optional): x1 dtype enum for bitcast, None means use tensor dtype.
-            291=fp8_e5m2, 292=fp8_e4m3fn.
+            292=fp8_e4m3fn only (e5m2 x1 is not supported).
         x2_dtype (int, optional): x2 dtype enum for bitcast, None means use tensor dtype.
             292=fp8_e4m3fn.
         x1_scale_dtype (int, optional): x1_scale dtype enum for bitcast, None means use tensor dtype.

@@ -112,17 +112,15 @@ static const aclTensor* CopyTensor(const aclTensor* x2)
 
 static constexpr const char* K_QMMRS_OP_NAME = "aclnnQuantMatmulReduceScatterV3";
 
-// dtype/format 校验：x1 支持 e4m3/e5m2，x2 只支持 e4m3 + NZ，scale 恒为 e8m0/ND
+// dtype/format 校验：x1/x2 均只支持 e4m3，x2 恒为 NZ，scale 恒为 e8m0/ND
 static aclnnStatus CheckDtypeAndFormat(const aclTensor* x1, const aclTensor* x2, const aclTensor* x1Scale,
                                        const aclTensor* x2Scale, const aclTensor* y)
 {
-    auto isSupportedX1 = [](op::DataType dt) {
-        return dt == op::DataType::DT_FLOAT8_E4M3FN || dt == op::DataType::DT_FLOAT8_E5M2;
-    };
+    auto isSupportedX1 = [](op::DataType dt) { return dt == op::DataType::DT_FLOAT8_E4M3FN; };
     if (!isSupportedX1(x1->GetDataType())) {
         OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(K_QMMRS_OP_NAME, "x1",
                                               std::to_string(static_cast<int>(x1->GetDataType())),
-                                              "expect FP8_E4M3FN or FP8_E5M2 (fp4 is not supported)");
+                                              "expect FP8_E4M3FN only (fp4 and e5m2 x1 are not supported)");
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (x2->GetDataType() != op::DataType::DT_FLOAT8_E4M3FN) {

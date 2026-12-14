@@ -76,15 +76,15 @@ constexpr uint64_t C_TYPE_BYTES = 2UL;      // CType（bf16/fp16）元素字节�
 constexpr uint64_t UB_ALIGN_UNIT = 32UL;    // UB/DMA 搬运 32 字节对齐单位
 constexpr uint64_t M_SPLIT_HALVES = 2UL;    // M 对半切分（L0C2UB DUAL_DST 双半区 / baseM 回退取半）
 
-// x1 支持 e4m3/e5m2，x2 只支持 e4m3
+// x1/x2 均只支持 e4m3
 static bool IsSupportedX1Dtype(ge::DataType dtype)
 {
-    return dtype == ge::DT_FLOAT8_E4M3FN || dtype == ge::DT_FLOAT8_E5M2;
+    return dtype == ge::DT_FLOAT8_E4M3FN;
 }
 
 /**
  * @brief 校验 x1/x2/scale/y 的 dtype 与 format：
- *        x1 为 e4m3/e5m2 + ND，x2 为 e4m3 + NZ，scale 为 e8m0 + 稠密 ND，y 为 bf16/fp16
+ *        x1 为 e4m3 + ND，x2 为 e4m3 + NZ，scale 为 e8m0 + 稠密 ND，y 为 bf16/fp16
  */
 static ge::graphStatus CheckDtypeAndFormat(gert::TilingContext* context)
 {
@@ -97,7 +97,7 @@ static ge::graphStatus CheckDtypeAndFormat(gert::TilingContext* context)
     ge::DataType x2Dtype = x2Desc->GetDataType();
     OP_TILING_CHECK(!IsSupportedX1Dtype(x1Dtype),
                     OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(nodeName, "x1", std::to_string(static_cast<int>(x1Dtype)),
-                                                          "expect FP8_E4M3FN or FP8_E5M2 (fp4 is not supported)"),
+                                                          "expect FP8_E4M3FN only (fp4 and e5m2 x1 are not supported)"),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(x2Dtype != ge::DT_FLOAT8_E4M3FN,
                     OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(nodeName, "x2", std::to_string(static_cast<int>(x2Dtype)),
