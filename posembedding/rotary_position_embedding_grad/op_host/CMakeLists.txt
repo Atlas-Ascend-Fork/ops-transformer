@@ -9,10 +9,10 @@
 # -----------------------------------------------------------------------------------------------------------
 
 if (BUILD_OPEN_PROJECT)
-    target_sources(op_host_aclnnExc PRIVATE
+    target_sources(op_host_aclnn PRIVATE
         rotary_position_embedding_grad_def.cpp
     )
-    add_modules_sources(OPTYPE rotary_position_embedding_grad ACLNNTYPE aclnn_exclude)
+    add_modules_sources(OPTYPE rotary_position_embedding_grad ACLNNTYPE aclnn)
 endif()
 
 foreach(_soc IN LISTS ASCEND_COMPUTE_UNIT)
@@ -33,5 +33,5 @@ if (BUILD_OPS_RTY_KERNEL)
                     -Werror
     )
 else()
-    add_modules_sources(OPTYPE rotary_position_embedding_grad ACLNNTYPE aclnn_exclude)
+    add_modules_sources(OPTYPE rotary_position_embedding_grad ACLNNTYPE aclnn)
 endif()
