@@ -27,6 +27,8 @@ using namespace op;
 namespace MoeTokenPermuteGradCheck {
 
 constexpr size_t HIDDEN_DIM_INDEX = 1;
+constexpr size_t GRAD_OUT_RANK = 2;
+constexpr size_t INDICES_RANK = 1;
 
 static const std::initializer_list<op::DataType> MOE_GRAD_DTYPE_SUPPORT_LIST_X = {
     DataType::DT_FLOAT16, DataType::DT_BF16, DataType::DT_FLOAT};
@@ -52,7 +54,9 @@ static inline bool CheckDtypeValid(const aclTensor* permutedOutputGrad, const ac
     }
     if (out != nullptr && out->GetViewShape().GetShapeSize() != 0) {
         OP_CHECK_DTYPE_NOT_SUPPORT(out, MOE_GRAD_DTYPE_SUPPORT_LIST_X, return false);
-        OP_CHECK_DTYPE_NOT_SAME(permutedOutputGrad, out, return false);
+        if (permutedOutputGrad != nullptr && permutedOutputGrad->GetViewShape().GetShapeSize() != 0) {
+            OP_CHECK_DTYPE_NOT_SAME(permutedOutputGrad, out, return false);
+        }
     }
     return true;
 }
@@ -63,23 +67,23 @@ static void CheckShape(const aclTensor* permutedOutputGrad, const aclTensor* sor
     const bool hasGrad = (permutedOutputGrad != nullptr);
     const bool hasIndices = (sortedIndices != nullptr);
     const bool hasOut = (out != nullptr);
-    if (hasGrad && permutedOutputGrad->GetViewShape().GetDimNum() != 2) {
+    if (hasGrad && permutedOutputGrad->GetViewShape().GetDimNum() != GRAD_OUT_RANK) {
         OP_LOGW("Parameter permutedOutputGrad has rank %lu, expected 2D; execution may produce incorrect results or "
                 "fail on device. Please pass a 2D permutedOutputGrad tensor.",
                 static_cast<unsigned long>(permutedOutputGrad->GetViewShape().GetDimNum()));
     }
-    if (hasIndices && sortedIndices->GetViewShape().GetDimNum() != 1) {
+    if (hasIndices && sortedIndices->GetViewShape().GetDimNum() != INDICES_RANK) {
         OP_LOGW("Parameter sortedIndices has rank %lu, expected 1D; execution may produce incorrect results or fail "
                 "on device. Please pass a 1D sortedIndices tensor.",
                 static_cast<unsigned long>(sortedIndices->GetViewShape().GetDimNum()));
     }
-    if (hasOut && out->GetViewShape().GetDimNum() != 2) {
+    if (hasOut && out->GetViewShape().GetDimNum() != GRAD_OUT_RANK) {
         OP_LOGW("Parameter out has rank %lu, expected 2D; execution may write beyond the declared output shape or "
                 "fail on device. Please pass a 2D out tensor.",
                 static_cast<unsigned long>(out->GetViewShape().GetDimNum()));
     }
 
-    if (hasIndices && sortedIndices->GetViewShape().GetDimNum() == 1) {
+    if (hasIndices && sortedIndices->GetViewShape().GetDimNum() == INDICES_RANK) {
         const int64_t topK = numTopk == -1 ? 1 : numTopk;
         if (topK > 0) {
             const int64_t indicesLen = sortedIndices->GetViewShape().GetDim(0);
@@ -88,7 +92,7 @@ static void CheckShape(const aclTensor* permutedOutputGrad, const aclTensor* sor
                         "token count may cause incorrect results or out-of-bounds access. Please align sortedIndices "
                         "length with a multiple of numTopk.",
                         indicesLen, topK);
-            } else if (hasOut && out->GetViewShape().GetDimNum() == 2) {
+            } else if (hasOut && out->GetViewShape().GetDimNum() == GRAD_OUT_RANK) {
                 // sortedIndices retains the full mapping even when the forward output was sliced.
                 const int64_t expectedRows = indicesLen / topK;
                 const int64_t actualRows = out->GetViewShape().GetDim(0);
