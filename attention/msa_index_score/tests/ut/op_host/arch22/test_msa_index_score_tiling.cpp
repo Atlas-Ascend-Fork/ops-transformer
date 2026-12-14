@@ -93,9 +93,11 @@ struct MsaTilingSpec {
     std::vector<int64_t> scoreShape{8, 32, 16};
     ge::DataType queryDtype{ge::DT_FLOAT16};
     ge::DataType keyDtype{ge::DT_FLOAT16};
+    ge::DataType scoreDtype{ge::DT_FLOAT};
     std::string layout{"BBND"};
     std::string layoutQuery{"TND"};
     int64_t poolBlockSize{128};
+    int64_t compressFactor{1};
     int64_t sparseMode{0};
     int64_t initBlocks{0};
     int64_t localBlocks{1};
@@ -129,7 +131,7 @@ gert::TilingContextPara MakeTilingPara(const MsaTilingSpec& spec, const MsaSocPa
 
     std::vector<gert::TilingContextPara::TensorDescription> outputs;
     if (spec.hasIndices || spec.hasValues || !spec.hasScore) {
-        outputs.push_back(spec.hasScore ? Present(spec.scoreShape, ge::DT_FLOAT) : Absent(ge::DT_FLOAT));
+        outputs.push_back(spec.hasScore ? Present(spec.scoreShape, spec.scoreDtype) : Absent(spec.scoreDtype));
         outputs.push_back(spec.hasIndices ? Present(spec.indicesShape, ge::DT_INT32) : Absent(ge::DT_INT32));
         outputs.push_back(spec.hasValues ? Present(spec.valuesShape, ge::DT_FLOAT) : Absent(ge::DT_FLOAT));
         std::vector<int64_t> countShape = spec.indicesShape.size() >= 2 ?
@@ -138,7 +140,7 @@ gert::TilingContextPara MakeTilingPara(const MsaTilingSpec& spec, const MsaSocPa
         outputs.push_back(spec.returnChoice != 0 && !countShape.empty() ? Present(countShape, ge::DT_INT32) :
                                                                           Absent(ge::DT_INT32));
     } else {
-        outputs.push_back(Present(spec.scoreShape, ge::DT_FLOAT));
+        outputs.push_back(Present(spec.scoreShape, spec.scoreDtype));
     }
 
     std::vector<gert::TilingContextPara::OpAttr> attrs = {
@@ -149,7 +151,8 @@ gert::TilingContextPara MakeTilingPara(const MsaTilingSpec& spec, const MsaSocPa
         {"layout_query", Ops::Transformer::AnyValue::CreateFrom<std::string>(spec.layoutQuery)},
         {"pool_block_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(spec.poolBlockSize)},
         {"return_choice", Ops::Transformer::AnyValue::CreateFrom<int64_t>(spec.returnChoice)},
-        {"topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(spec.topk)}};
+        {"topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(spec.topk)},
+        {"compress_factor", Ops::Transformer::AnyValue::CreateFrom<int64_t>(spec.compressFactor)}};
 
     return gert::TilingContextPara("MsaIndexScore", inputs, outputs, attrs, compileInfo, soc.socVersion, soc.coreNum,
                                    soc.ubSize, MSA_TILING_CAP);
@@ -543,6 +546,243 @@ TEST_P(MsaIndexScoreTilingArch22, a8c8_supported_layouts_and_dimensions)
     RunTiling(A8C8Spec(), kSoc950, ge::GRAPH_FAILED);
 }
 
+TEST_P(MsaIndexScoreTilingArch22, a8c8_pool16_uses_fp32_single_head_score)
+{
+    auto spec = A8C8Spec();
+    spec.poolBlockSize = 16;
+    spec.scoreShape = {1, 32, 16};
+    spec.scoreDtype = ge::DT_FLOAT;
+    RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS, MSA_TILING_KEY_INT8_INT8_BLK16);
+
+    spec.layout = "BNBD";
+    spec.keyShape = {2, 1, 16, 128};
+    spec.scaleShape = {2, 1, 16};
+    RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS, MSA_TILING_KEY_INT8_INT8_BLK16);
+
+    spec.layout = "TND";
+    spec.hasBlockTable = false;
+    spec.keyShape = {257, 1, 128};
+    spec.scaleShape = {257};
+    spec.klenShape = {2};
+    spec.scoreShape = {1, 32, 32};
+    RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS, MSA_TILING_KEY_INT8_INT8_BLK16);
+    RunTiling(spec, kSoc950, ge::GRAPH_FAILED);
+
+    spec.scoreDtype = ge::DT_FLOAT16;
+    RunTiling(spec, GetParam(), ge::GRAPH_FAILED);
+}
+
+TEST_P(MsaIndexScoreTilingArch22, a8c8_pool16_nz_page_and_depth_dispatch)
+{
+    for (int64_t page : {16, 32, 128}) {
+        for (int64_t dim : {32, 48, 64, 80, 96, 112, 128}) {
+            const int64_t pages = 32768 / page;
+            auto spec = PagedA8C8ScoreSpec(128, 8, pages, dim, 16);
+            spec.poolBlockSize = 16;
+            spec.compressFactor = 4;
+            spec.keyShape = {16 * pages, page, 1, dim};
+            spec.scaleShape = {16 * pages, 1, page};
+            spec.klenData.assign(16, 131072);
+            spec.scoreShape = {1, 128, 8192};
+            const bool nz = page >= 32 && (dim == 32 || dim == 128);
+            RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS,
+                      nz ? MSA_TILING_KEY_INT8_INT8_BLK16_NZ : MSA_TILING_KEY_INT8_INT8_BLK16);
+        }
+    }
+}
+
+TEST_P(MsaIndexScoreTilingArch22, a8c8_pool16_nz_small_heads)
+{
+    for (int64_t heads : {1, 2, 4}) {
+        for (int64_t rows : {8, 16, 128}) {
+            auto spec = PagedA8C8ScoreSpec(rows / heads, heads, 16);
+            spec.poolBlockSize = 16;
+            spec.compressFactor = 4;
+            spec.klenData = {8192};
+            spec.scoreShape = {1, rows / heads, 512};
+            RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS,
+                      rows >= 16 ? MSA_TILING_KEY_INT8_INT8_BLK16_NZ : MSA_TILING_KEY_INT8_INT8_BLK16);
+        }
+    }
+}
+
+TEST_P(MsaIndexScoreTilingArch22, a8c8_pool16_nz_small_head_workload_gate)
+{
+    // Both mocked arch22 platforms have 24 AICs, so half-card capacity is 1536 rows.
+    ASSERT_EQ(GetParam().coreNum, 24U);
+    struct Route {
+        int64_t tokens, heads, batch;
+        uint64_t key;
+    };
+    for (const auto& route : std::vector<Route>{{512, 4, 1, MSA_TILING_KEY_INT8_INT8_BLK16},
+                                                {512, 2, 1, MSA_TILING_KEY_INT8_INT8_BLK16_NZ},
+                                                {128, 4, 16, MSA_TILING_KEY_INT8_INT8_BLK16_NZ},
+                                                {384, 4, 1, MSA_TILING_KEY_INT8_INT8_BLK16_NZ},
+                                                {385, 4, 1, MSA_TILING_KEY_INT8_INT8_BLK16}}) {
+        auto spec = PagedA8C8ScoreSpec(route.tokens, route.heads, 16, 128, route.batch);
+        spec.poolBlockSize = 16;
+        spec.compressFactor = 4;
+        spec.klenData.assign(route.batch, 8192);
+        spec.scoreShape = {1, route.tokens, 512};
+        RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS, route.key);
+    }
+}
+
+TEST_P(MsaIndexScoreTilingArch22, a8c8_pool16_compressed_model_shape)
+{
+    auto spec = PagedA8C8ScoreSpec(128, 16, 1025, 128, 16);
+    spec.poolBlockSize = 16;
+    spec.compressFactor = 4;
+    spec.keyShape = {16400, 32, 1, 128};
+    spec.scaleShape = {16400, 1, 32};
+    spec.klenData.assign(16, 131080);
+    spec.scoreShape = {1, 128, 8208};
+    spec.scoreDtype = ge::DT_FLOAT;
+    RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS, MSA_TILING_KEY_INT8_INT8_BLK16_NZ);
+
+    spec.layout = "BNBD";
+    spec.keyShape = {16400, 1, 32, 128};
+    RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS, MSA_TILING_KEY_INT8_INT8_BLK16_NZ);
+
+    spec.returnChoice = 1;
+    spec.topk = MSA_BLOCK16_TOPK;
+    spec.hasScore = false;
+    spec.hasIndices = true;
+    spec.indicesShape = {1, 128, MSA_BLOCK16_TOPK};
+    RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS, MSA_TILING_KEY_INT8_INT8_BLK16_NZ);
+    spec.returnChoice = 2;
+    spec.hasValues = true;
+    spec.valuesShape = spec.indicesShape;
+    RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS, MSA_TILING_KEY_INT8_INT8_BLK16_NZ);
+}
+
+TEST_P(MsaIndexScoreTilingArch22, a8c8_pool16_compressed_topk_direct_workspace)
+{
+    auto spec = A8C8Spec();
+    spec.poolBlockSize = 16;
+    spec.compressFactor = 4;
+    spec.keyShape = {2, 32, 1, 128};
+    spec.scaleShape = {2, 1, 32};
+    spec.topk = MSA_BLOCK16_TOPK;
+    spec.returnChoice = 1;
+    spec.hasScore = false;
+    spec.hasIndices = true;
+    spec.indicesShape = {1, 32, MSA_BLOCK16_TOPK};
+    RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS, MSA_TILING_KEY_INT8_INT8_BLK16);
+    TilingInfo direct;
+    ASSERT_TRUE(RunTilingForInfo(spec, GetParam(), direct));
+
+    spec.returnChoice = 2;
+    spec.hasValues = true;
+    spec.valuesShape = spec.indicesShape;
+    RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS, MSA_TILING_KEY_INT8_INT8_BLK16);
+    TilingInfo withValues;
+    ASSERT_TRUE(RunTilingForInfo(spec, GetParam(), withValues));
+    ASSERT_EQ(direct.workspaceSizes.size(), 1U);
+    ASSERT_EQ(withValues.workspaceSizes.size(), 1U);
+    EXPECT_LT(direct.workspaceSizes[0], withValues.workspaceSizes[0]);
+}
+
+TEST_P(MsaIndexScoreTilingArch22, a8c8_pool16_topk_routes_and_workspace)
+{
+    auto spec = A8C8Spec();
+    spec.poolBlockSize = 16;
+    spec.topk = MSA_BLOCK16_TOPK;
+    spec.returnChoice = 1;
+    spec.hasScore = false;
+    spec.hasIndices = true;
+    spec.indicesShape = {1, 32, MSA_BLOCK16_TOPK};
+    RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS, MSA_TILING_KEY_INT8_INT8_BLK16);
+    TilingInfo direct;
+    ASSERT_TRUE(RunTilingForInfo(spec, GetParam(), direct));
+
+    spec.returnChoice = 2;
+    spec.hasValues = true;
+    spec.valuesShape = spec.indicesShape;
+    RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS, MSA_TILING_KEY_INT8_INT8_BLK16);
+    TilingInfo withValues;
+    ASSERT_TRUE(RunTilingForInfo(spec, GetParam(), withValues));
+    ASSERT_EQ(direct.workspaceSizes.size(), 1U);
+    ASSERT_EQ(withValues.workspaceSizes.size(), 1U);
+    EXPECT_LT(direct.workspaceSizes[0], withValues.workspaceSizes[0]);
+
+    spec.keyShape = {17, 128, 1, 128};
+    spec.blockTableShape = {1, 17};
+    spec.scaleShape = {17, 1, 128};
+    spec.returnChoice = 1;
+    spec.hasValues = false;
+    RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS, MSA_TILING_KEY_INT8_INT8_BLK16);
+    TilingInfo longHistory;
+    ASSERT_TRUE(RunTilingForInfo(spec, GetParam(), longHistory));
+    ASSERT_EQ(longHistory.workspaceSizes.size(), 1U);
+    EXPECT_LT(direct.workspaceSizes[0], longHistory.workspaceSizes[0]);
+
+    spec.topk = 64;
+    spec.indicesShape[2] = spec.topk;
+    RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS, MSA_TILING_KEY_INT8_INT8_BLK16);
+    spec.indicesShape[2] = 128;
+    RunTiling(spec, GetParam(), ge::GRAPH_FAILED);
+}
+
+TEST_P(MsaIndexScoreTilingArch22, a8c8_pool16_all_compression_and_topk_values)
+{
+    for (int64_t compression : {1, 2, 4, 8, 16}) {
+        for (int64_t page : std::vector<int64_t>{16, 128, 128 / compression}) {
+            auto spec = A8C8Spec();
+            spec.poolBlockSize = 16;
+            spec.compressFactor = compression;
+            spec.keyShape = {2, page, 1, 128};
+            spec.scaleShape = {2, 1, page};
+            spec.localBlocks = 0;
+            spec.scoreShape = {1, 32, ((2 * page * compression / 16 + 15) / 16) * 16};
+            const uint64_t scoreKey = MSA_TILING_KEY_INT8_INT8_BLK16;
+            RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS, scoreKey);
+            for (int64_t k = 1; k <= 128; ++k) {
+                for (int64_t choice : {1, 2}) {
+                    SCOPED_TRACE(testing::Message()
+                                 << "C=" << compression << " P=" << page << " K=" << k << " RC=" << choice);
+                    spec.topk = k;
+                    spec.returnChoice = choice;
+                    spec.hasScore = false;
+                    spec.hasIndices = true;
+                    spec.hasValues = choice == 2;
+                    spec.indicesShape = {1, 32, k};
+                    spec.valuesShape = spec.indicesShape;
+                    TilingInfo info;
+                    ASSERT_TRUE(RunTilingForInfo(spec, GetParam(), info));
+                    EXPECT_EQ(info.tilingKey, scoreKey);
+                    const auto* words = reinterpret_cast<const uint32_t*>(info.tilingData.get());
+                    size_t base = 0;
+                    ASSERT_TRUE(FindTilingBase(words, info.tilingDataSize / sizeof(uint32_t), 1, 32, 8, 1, 128, base));
+                    EXPECT_EQ(words[base + 23], 32U * k);
+                    EXPECT_EQ(words[base + 24], k);
+                }
+            }
+        }
+    }
+}
+
+TEST_P(MsaIndexScoreTilingArch22, a8c8_pool16_forced_window_uses_requested_topk)
+{
+    auto spec = A8C8Spec();
+    spec.poolBlockSize = 16;
+    spec.topk = 7;
+    spec.returnChoice = 2;
+    spec.hasScore = false;
+    spec.hasIndices = true;
+    spec.hasValues = true;
+    spec.indicesShape = {1, 32, 7};
+    spec.valuesShape = spec.indicesShape;
+    spec.initBlocks = 3;
+    spec.localBlocks = 4;
+    RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS, MSA_TILING_KEY_INT8_INT8_BLK16);
+    spec.localBlocks = 5;
+    RunTiling(spec, GetParam(), ge::GRAPH_FAILED);
+    // Host-visible lengths can prove all six actual blocks fit K despite 16-block capacity.
+    spec.klenData = {96};
+    RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS, MSA_TILING_KEY_INT8_INT8_BLK16);
+}
+
 TEST_P(MsaIndexScoreTilingArch22, a8c8_key_routes_and_boundaries)
 {
     struct Route {
@@ -658,6 +898,54 @@ TEST_P(MsaIndexScoreTilingArch22, a8c8_owner_count_and_pool_exclusion)
     RunTiling(spec, GetParam(), ge::GRAPH_SUCCESS, MSA_TILING_KEY_INT8_INT8_FIXED);
 }
 
+TEST_P(MsaIndexScoreTilingArch22, a8c8_short_prefill_balances_score_and_topk_owners)
+{
+    for (uint64_t cores : {20U, 24U}) {
+        auto soc = GetParam();
+        soc.coreNum = cores;
+        for (int64_t pool : {16, 128}) {
+            for (int64_t tokens : {256, 512}) {
+                for (int64_t choice : {0, 2}) {
+                    SCOPED_TRACE("cores=" + std::to_string(cores) + " pool=" + std::to_string(pool) +
+                                 " T=" + std::to_string(tokens) + " RC=" + std::to_string(choice));
+                    const int64_t heads = pool == 16 ? 16 : 1;
+                    auto spec = PagedA8C8ScoreSpec(tokens, heads, 64);
+                    spec.poolBlockSize = pool;
+                    if (pool == 16) {
+                        spec.compressFactor = 4;
+                        spec.keyShape = {64, 32, 1, 128};
+                        spec.scaleShape = {64, 1, 32};
+                        spec.scoreShape = {1, tokens, 512};
+                        spec.topk = 128;
+                        spec.initBlocks = 1;
+                        spec.localBlocks = 9;
+                    }
+                    spec.klenData = {8192};
+                    spec.returnChoice = choice;
+                    spec.hasScore = choice == 0;
+                    spec.hasIndices = choice != 0;
+                    spec.hasValues = choice == 2;
+                    spec.indicesShape = {1, tokens, spec.topk};
+                    spec.valuesShape = spec.indicesShape;
+                    TilingInfo info;
+                    ASSERT_TRUE(RunTilingForInfo(spec, soc, info));
+                    EXPECT_EQ(info.tilingKey,
+                              pool == 16 ? MSA_TILING_KEY_INT8_INT8_BLK16_NZ :
+                                           (choice == 0 ? MSA_TILING_KEY_INT8_INT8_FIXED_PAIRED_GROUP_MASK :
+                                                          MSA_TILING_KEY_INT8_INT8_FIXED_PAIRED_GROUP_MASK_TOPK));
+                    const auto* words = reinterpret_cast<const uint32_t*>(info.tilingData.get());
+                    size_t base = 0;
+                    ASSERT_TRUE(
+                        FindTilingBase(words, info.tilingDataSize / sizeof(uint32_t), 1, tokens, heads, 1, 128, base));
+                    EXPECT_EQ(words[base + 11],
+                              pool == 16 ? (tokens == 256 ? 12U : 16U) : (choice == 0 && tokens == 256 ? 4U : 8U));
+                    EXPECT_EQ(words[base + 28], pool == 16 ? 1U : (choice == 2 && tokens == 256 ? 4U : 2U));
+                }
+            }
+        }
+    }
+}
+
 TEST_P(MsaIndexScoreTilingArch22, a8c8_short_chunks_cover_unequal_queries)
 {
     auto spec = PagedA8C8ScoreSpec(1024, 1, 64, 128, 2);
@@ -707,6 +995,8 @@ TEST_P(MsaIndexScoreTilingArch22, a8c8_dtype_layout_and_pool_restrictions)
     RunTiling(spec, GetParam(), ge::GRAPH_FAILED);
     spec = A8C8Spec();
     spec.poolBlockSize = 16;
+    spec.scoreShape[0] = 1;
+    spec.scoreDtype = ge::DT_FLOAT16;
     RunTiling(spec, GetParam(), ge::GRAPH_FAILED);
     spec = A8C8Spec();
     spec.keyShape[2] = 2;

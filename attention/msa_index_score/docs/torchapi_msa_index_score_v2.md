@@ -38,8 +38,8 @@ $S_h$ 是第 $h$ 个 query head 的块内最大分数。常规浮点输入直接
 
   1. 按 `sparse_mode` 确定可见范围。取 0 时不做因果截断，取 3 时按右下对齐的因果掩码屏蔽不可见位置。
   2. 在每个逻辑块内对可见 key 行取最大值。key 由调用方压缩。每个逻辑块覆盖 `pool_block_size` 个原始 token，对应 `pool_block_size / compress_factor` 行 key。例如块长 16、压缩倍数 4 时，每块最多归约 4 行。因果模式按每行覆盖的第一个 token 判断该行是否可见。
-  3. 块长 128 按 head 输出分数，并对前缀块和局部块写入高分。块长 16 继续做跨 head 最大值归约，输出 $D^{-1/2}\log_2(e)\cdot\max_h S_h$，转换为 FLOAT16，前缀块和局部块保留真实分数。
-  4. `return_choice` 为 1 或 2 时，对可见块做 TopK，同分优先选块号较小的块。块长 128 按 head 选取，按块号升序写出。块长 16 在跨 head 归约后选取，可见块不超过 128 时按块号升序全部写出，否则优先保留可见前缀和局部块，并将最大入选块号移至最后一个有效槽。
+  3. 块长 128 按 head 输出分数，并对前缀块和局部块写入高分。块长 16 继续做跨 head 最大值归约，输出 $D^{-1/2}\log_2(e)\cdot\max_h S_h$，A2/A3 A8C8 保留 float32 输出，Ascend 950 转换为 float16，前缀块和局部块保留真实分数。
+  4. `return_choice` 为 1 或 2 时，对可见块做 TopK，同分优先选块号较小的块。块长 128 按 head 选取，按块号升序写出。块长 16 在跨 head 归约后选取，可见块不超过 `topk` 时按块号升序全部写出，否则优先保留可见前缀和局部块，并将最大入选块号移至最后一个有效槽。Ascend 950 的 `topk` 固定为 128。
 
 ## 函数原型
 
@@ -78,7 +78,7 @@ cann_ops_transformer.msa_index_score_v2(
 | start_loc | 必选 | 每条请求当前 query 所在的逻辑打分块号。token 位置129、块长128时传入1。块长 128 用它定位局部窗口。 | int32 | `[B]` |
 | block_table | 分页必选 | 逻辑页到物理页的映射，值为 key 第 0 维的下标。非分页传 `None`。 | int32 | `[B, MB]` |
 | query_scale | A8C8、MXFP4 必选 | A8C8 为逐 token、逐 head 的 Q 反量化系数，MXFP4 为每 32 个元素一组的缩放系数，其他类型传 `None`。 | A8C8 为 float32，MXFP4 为 `torch.float8_e8m0fnu` 或 `torch.uint8`（E8M0 编码） | A8C8 为 `[Tq,Hq]`；MXFP4 与 query 同布局，末维为 `D/32` |
-| key_scale | A8C8、MXFP4 必选 | A8C8 为逐 K token 的反量化系数，MXFP4 为每 32 个元素一组的缩放系数，其他类型传 `None`。分页时按物理页紧凑存储。 | A8C8 为 float32，MXFP4 为 `torch.float8_e8m0fnu` 或 `torch.uint8`（E8M0 编码） | A8C8 分页为 `[NP,1,128]`，TND 为 `[Tk,1]` 或 `[Tk]`；MXFP4 与 key 同布局，末维为 `D/32` |
+| key_scale | A8C8、MXFP4 必选 | A8C8 为逐 K token 的反量化系数，MXFP4 为每 32 个元素一组的缩放系数，其他类型传 `None`。分页时按物理页紧凑存储。 | A8C8 为 float32，MXFP4 为 `torch.float8_e8m0fnu` 或 `torch.uint8`（E8M0 编码） | A8C8 分页为 `[NP,1,P]`，其中 `P` 为物理页长，TND 为 `[Tk,1]` 或 `[Tk]`；MXFP4 与 key 同布局，末维为 `D/32` |
 | atten_mask | `sparse_mode=3` 必选 | 占位张量；固定右下因果规则决定可见性，与张量内容无关，不支持自定义掩码。取 `sparse_mode=0` 时传 `None`。 | int8 | `[2048, 2048]` |
 | actual_seq_qlen | 必选 | query 有效长度的前缀和，从 0 开始，单调不减。 | int32 张量或 Python 整数列表、元组 | `[B+1]` |
 | actual_seq_klen | 必选 | 按压缩前的 KV token 数计。分页传各请求的可见长度，非分页传从 0 开始且单调不减的前缀和。 | int32 张量或 Python 整数列表、元组 | 分页 `[B]`；非分页 `[B+1]` |
@@ -88,15 +88,17 @@ cann_ops_transformer.msa_index_score_v2(
 | local_blocks | 可选 | 局部窗口的块数，默认 1。块长 128 时窗口右端为 `start_loc`，块长 16 时为当前 token 的最后一个可见块。 | int | - |
 | layout_query | 可选 | 支持 `TND` / `BSND` / `BNSD`，默认 `TND`。 | str | - |
 | pool_block_size | 可选 | 逻辑打分块长，单位为原始 token。支持 16 或 128，默认 128。 | int | - |
-| return_choice | 可选 | 支持 0、1、2，默认 0。取 0 返回 score，取 1 返回块号，取 2 返回块号和分数。 | int | - |
-| topk | 可选 | 默认 16。取 `return_choice=1` 或 2 时，块长 128 支持 1 到 128，块长 16 须显式传入 128。 | int | - |
-| compress_factor | 可选 | 每行 key 覆盖的原始 token 数，默认 1。Ascend 950 的块长 16 支持 1、2、4、8、16，其余场景只支持 1。 | int | - |
+| return_choice | 可选 | 支持 0、1、2，默认 0。取 0 返回 score，取 1 返回块号和有效块数，取 2 返回块号、分数和有效块数。 | int | - |
+| topk | 可选 | 默认 16。取 `return_choice=1` 或 2 时，块长 128 和 A2/A3 A8C8 块长 16 支持 1 到 128，Ascend 950 块长 16 须显式传入 128。 | int | - |
+| compress_factor | 可选 | 每行 key 覆盖的原始 token 数，默认 1。Ascend 950 的块长 16 支持 1、2、4、8、16。A2/A3 的 A8C8 在块长 16 时同样支持 1、2、4、8、16，其余场景只支持 1。 | int | - |
 
 `B` 为请求数，`N1` / `N2` 为 query / key 的 head 数，`T1` 为有效 query token 总数，`T2` 为 TND key 的总存储行数，`S1` / `S2` 分别为 query / key 的序列容量。`NP` 为物理页数，`P` 为每页存储行数，`MB` 为每条请求的页表宽度。
 
 <!-- npu="A3,910b" id8 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
-    - query 和 key 支持 FLOAT16 / bf16，以及同型 int8 的 A8C8。query 仅支持 TND，逻辑块长与物理页长均只支持 128，`return_choice` 支持 0、1、2。A8C8 TopK 在打分阶段结束并同步后执行，按 head 选出逻辑块。
+    - query 和 key 支持 fp16 / bf16，以及同型 int8 的 A8C8。query 仅支持 TND。块长 128 的物理页长为 128，`return_choice` 支持 0、1、2。A8C8 TopK 在打分阶段结束并同步后执行，按 head 选出逻辑块。
+    - A8C8 另支持 `pool_block_size=16`、`return_choice=0/1/2`。key 布局支持 TND、BBND、BNBD。反量化后依次进行块内和跨 head max，取 0 时输出 float32 的单 head score，取 1 或 2 时直接按 float32 分数选择最多 `topk` 个逻辑块并返回 `sparse_count`，取 2 时同时返回 float32 入选分数。`topk` 支持 1 到 128 的任意整数。
+    - A8C8 的块长 16 支持 `compress_factor=1/2/4/8/16`，`return_choice` 支持 0、1、2。每个逻辑块归约 `16/compress_factor` 行压缩 key，分页支持 16、128 或 `128/compress_factor` 行物理页。`key_scale` 对应压缩后的物理 key 行，`actual_seq_klen` 按压缩前 token 数传入。
 <!-- end id8 -->
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
@@ -108,7 +110,7 @@ cann_ops_transformer.msa_index_score_v2(
 
 | 返回值 | dtype | shape |
 | --- | --- | --- |
-| score（`return_choice=0`） | 块长 128 为 float32，块长 16 为 FLOAT16 | `[H, T1, RoundUp(M, 16)]` |
+| score（`return_choice=0`） | 块长 128 和 A2/A3 A8C8 块长 16 为 float32，Ascend 950 块长 16 为 float16 | `[H, T1, RoundUp(M, 16)]` |
 | sparse_indices（`return_choice=1` 或 2） | int32 | `[H, T1, topk]` |
 | sparse_values（`return_choice=2`） | float32 | `[H, T1, topk]` |
 | sparse_count（`return_choice=1`或`2`） | int32 | 块长128为`[N1, T1]`，块长16为`[1, T1]` |
@@ -128,8 +130,9 @@ cann_ops_transformer.msa_index_score_v2(
 - 单条请求或整批请求的有效 query 长度（`actual_seq_qlen`）和有效 KV 长度（`actual_seq_klen`）均可为 0。使用前缀和时，相邻元素相等表示对应请求的长度为 0。
 - BSND / BNSD 的有效 query 长度不能超过 `S1`，每条请求的压缩 key 行数不能超过 `S2`。分页的物理页长须是 `pool_block_size / compress_factor` 的正整数倍。
 - `N2` 只支持 1。query 和 key 的逻辑 `D` 必须相同，支持 16 到 128 之间的 16 倍数。MXFP4 只支持 `D=64` 或 128。块长 16 要求 `N1` 整除 128。
-- `init_blocks` 和 `local_blocks` 须为非负整数，且各自不超过逻辑块上限。块长 16 的 TopK 中，如果有 token 可以看到超过 128 个逻辑块，两者之和不得超过 128。
-- Atlas A2/A3 和 Ascend 950 都支持 `return_choice=1` 和 `return_choice=2`。TorchAir 构图支持模式 0 和 1，模式 2 用于单算子调用。
+- `init_blocks` 和 `local_blocks` 须为非负整数，且各自不超过逻辑块上限。块长 16 的 TopK 中，如果有 token 可以看到超过 `topk` 个逻辑块，两者之和不得超过 `topk`。Ascend 950 的 `topk` 固定为 128。
+- 期望 Host Tiling 可读取 `actual_seq_klen` 的值。不可读取时，按逻辑块容量估算可见块数上界。
+- Atlas A2/A3 的块长 128、A8C8 块长 16，以及 Ascend 950 支持 `return_choice=1` 和 `return_choice=2`。TorchAir 构图支持模式 0 和 1，模式 2 用于单算子调用。
 
 ## 确定性计算
 
@@ -194,7 +197,7 @@ start16 = torch.zeros(1, dtype=torch.int32).npu()
 qlen16 = torch.tensor([0, 4], dtype=torch.int32).npu()
 klen16 = torch.tensor([0, 64], dtype=torch.int32).npu()
 
-indices, values = cann_ops_transformer.msa_index_score_v2(
+indices, values, count = cann_ops_transformer.msa_index_score_v2(
     query16, key16, start16,
     actual_seq_qlen=qlen16,
     actual_seq_klen=klen16,
@@ -209,6 +212,7 @@ indices, values = cann_ops_transformer.msa_index_score_v2(
 )
 # indices: [1, 4, 128], int32
 # values:  [1, 4, 128], float32
+# count:   [1, 4], int32
 ```
 
 ### MXFP4（A4C4）

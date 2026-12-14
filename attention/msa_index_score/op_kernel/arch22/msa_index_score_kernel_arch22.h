@@ -158,16 +158,24 @@ public:
             }
         }
         bool checkBatchPacketRows = false;
+        bool checkShortBatchPacketRows = false;
         if constexpr (ENABLE_BATCH_PACKET) {
             if ASCEND_IS_AIC {
                 checkBatchPacketRows = allPagedKeysDirect_ && (tiling_->gqaGroup & MSA_PACKET_CANDIDATE) != 0U;
+                // Keep the L0C credit protocol uniform across all tasks on each AIC.
+                checkShortBatchPacketRows = !checkBatchPacketRows && allPagedKeysDirect_ && tiling_->batch > 1U &&
+                                            tiling_->queryLayout == MSA_QUERY_LAYOUT_TND && tiling_->numQHeads == 1U &&
+                                            tiling_->headDim == MSA_K_TILE &&
+                                            tiling_->tableWidth >= MSA_SHORT_PACKET_MIN_PAGES &&
+                                            tiling_->totalQ <= static_cast<uint64_t>(tiling_->batch) * MSA_M_ALIGN;
             }
         }
         scheduler_.template Init<REQUEST_PLAN>(
             tiling_->batch, tiling_->numQHeads, tiling_->maxBlocksPerBatch, tiling_->scoreBlockStride,
             tiling_->sparseMode, tiling_->initBlocks, tiling_->localBlocks, tiling_->keyLayout, tiling_->kvChunks,
             gActualSeqQlen_, gActualSeqKlen_, gStartLoc_, true, tiling_->qMaxSeq, tiling_->kMaxSeq, tiling_->tableWidth,
-            0U, MSA_BLOCK_SIZE, tiling_->totalQ, 1U, 0U, requestPlanCores, requestPlanTaskIdx, checkBatchPacketRows);
+            0U, MSA_BLOCK_SIZE, tiling_->totalQ, 1U, 0U, requestPlanCores, requestPlanTaskIdx, checkBatchPacketRows,
+            false, 0U, checkShortBatchPacketRows);
         if constexpr (ENABLE_BATCH_PACKET) {
             batchPacket_ = scheduler_.BatchPacketRows();
         }

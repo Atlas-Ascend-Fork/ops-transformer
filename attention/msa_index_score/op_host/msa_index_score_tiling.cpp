@@ -638,10 +638,9 @@ inline uint32_t EstKvChunks(const MsaIndexScoreInfo& info, uint32_t aicNum, uint
     return chunks;
 }
 
-// 950：M-task 填不满 AIC 且可见 KV stile 足够时，沿 S 切开打满核。
-// 取 2 的幂里 makespan 最小的 chunks，上限 32，独立于最终选择器。
-// A2/A3 仍走 EstKvChunksA2。
-inline uint32_t EstBlock16KvChunks(const MsaIndexScoreInfo& info, uint32_t aicNum, uint32_t packedM, uint32_t visBlocks)
+// M-task 填不满 AIC 时沿 S 切分，按可写出完整 score 段的粒度估计并行任务数。
+inline uint32_t EstBlock16KvChunks(const MsaIndexScoreInfo& info, uint32_t aicNum, uint32_t packedM, uint32_t visBlocks,
+                                   uint32_t blocksPerUnit)
 {
     if (packedM == 0U || aicNum == 0U) {
         return 1U;
@@ -650,7 +649,7 @@ inline uint32_t EstBlock16KvChunks(const MsaIndexScoreInfo& info, uint32_t aicNu
     if (packedM >= aicNum && !oneTilePerReq) {
         return 1U;
     }
-    const uint32_t nStiles = (visBlocks + MSA_BLOCKS_PER_STILE - 1U) / MSA_BLOCKS_PER_STILE;
+    const uint32_t nStiles = (visBlocks + blocksPerUnit - 1U) / blocksPerUnit;
     if (nStiles <= 1U) {
         return 1U;
     }
@@ -667,6 +666,12 @@ inline uint32_t EstBlock16KvChunks(const MsaIndexScoreInfo& info, uint32_t aicNu
             bestSpan = span;
             bestChunks = chunks;
         }
+    }
+    // Distribute every long request across all Cube cores. The host only knows
+    // a static length bound, so keep at least the original per-request parallelism.
+    if (!info.isAscend950 && info.isQueryQuant && info.compressFactor == 4U && oneTilePerReq && nStiles >= 128U &&
+        aicNum <= 32U && aicNum >= bestChunks && ChunkSpan(mTasks, aicNum, aicNum, nStiles) < bestSpan) {
+        return aicNum;
     }
     return bestChunks;
 }
@@ -688,6 +693,33 @@ inline uint32_t EstLaunchAic(uint32_t aicNum, uint32_t packedM, uint32_t kvChunk
         est = aicNum;
     }
     return est;
+}
+
+inline uint32_t EstNzPrefillAic(const MsaIndexScoreInfo& info, uint32_t aicNum, uint32_t visBlocks)
+{
+    const uint64_t rows = static_cast<uint64_t>(info.totalQ) * info.numQHeads;
+    const uint64_t groupsPerM =
+        (static_cast<uint64_t>(visBlocks) * info.rowsPerBlock + MSA_BLOCK_SIZE * MSA_A8C8_C4_GROUP_SIZE - 1U) /
+        (MSA_BLOCK_SIZE * MSA_A8C8_C4_GROUP_SIZE);
+    // Restrict the calibrated startup/transport balance to short single-request prefill.
+    if (info.batch != 1U || info.totalQ <= MSA_ROW_TILE_M || groupsPerM == 0U ||
+        groupsPerM > MSA_A8C8_C4_FAST_PACKET_GROUPS) {
+        return aicNum;
+    }
+    const uint64_t groups = ((rows + MSA_ROW_TILE_M - 1U) / MSA_ROW_TILE_M) * groupsPerM;
+    // More owners shorten each stream, but increase concurrent paged DMA and stream startup.
+    // The measured four-core sweep uses two group-equivalents per owner
+    // to model that overhead for the short-KV NZ pipeline.
+    uint32_t best = aicNum;
+    uint64_t bestCost = (groups + aicNum - 1U) / aicNum + 2U * aicNum;
+    for (uint32_t cores = 4U; cores < aicNum; cores += 4U) {
+        const uint64_t cost = (groups + cores - 1U) / cores + 2U * cores;
+        if (cost < bestCost) {
+            best = cores;
+            bestCost = cost;
+        }
+    }
+    return best;
 }
 
 inline uint64_t GetDefaultStride0(const gert::Shape& shape)
@@ -1000,7 +1032,7 @@ ge::graphStatus ParseAndCheck(gert::TilingContext* context, MsaIndexScoreInfo& i
         const int64_t topkVal = (topkPtr == nullptr) ? static_cast<int64_t>(MSA_TOPK_DEFAULT) : *topkPtr;
         OP_CHECK_IF(topkVal < 1 || topkVal > static_cast<int64_t>(MSA_TOPK_MAX),
                     OP_LOGE(context, "topk must be in [1, 128], got %ld.", topkVal), return ge::GRAPH_FAILED);
-        OP_CHECK_IF(logicalBlock16 && topkVal != MSA_BLOCK16_TOPK,
+        OP_CHECK_IF(logicalBlock16 && info.isAscend950 && topkVal != MSA_BLOCK16_TOPK,
                     OP_LOGE(context, "pool_block_size=16 requires topk=%u.", MSA_BLOCK16_TOPK),
                     return ge::GRAPH_FAILED);
         info.topk = static_cast<uint32_t>(topkVal);
@@ -1291,8 +1323,11 @@ ge::graphStatus ParseAndCheck(gert::TilingContext* context, MsaIndexScoreInfo& i
         OP_CHECK_IF(hasIndices || hasValues || hasCount,
                     OP_LOGE(context, "outputs do not match return_choice=%u.", info.returnChoice),
                     return ge::GRAPH_FAILED);
-        OP_CHECK_IF(logicalBlock16 && (scoreOutIr.desc == nullptr || scoreOutIr.desc->GetDataType() != ge::DT_FLOAT16),
-                    OP_LOGE(context, "pool_block_size=16 score dtype must be float16."), return ge::GRAPH_FAILED);
+        const ge::DataType block16ScoreType = info.isAscend950 ? ge::DT_FLOAT16 : ge::DT_FLOAT;
+        OP_CHECK_IF(
+            logicalBlock16 && (scoreOutIr.desc == nullptr || scoreOutIr.desc->GetDataType() != block16ScoreType),
+            OP_LOGE(context, "pool_block_size=16 score dtype does not match the platform contract."),
+            return ge::GRAPH_FAILED);
         const gert::Shape& scOut = scoreShape->GetStorageShape();
         OP_CHECK_IF(scOut.GetDimNum() != MSA_QUERY_DIM_NUM,
                     OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context->GetNodeName(), "score",
@@ -1379,11 +1414,6 @@ ge::graphStatus ParseAndCheck(gert::TilingContext* context, MsaIndexScoreInfo& i
                     return ge::GRAPH_FAILED);
         info.maxBlocksPerBatch = DeriveAlignedMaxBlocks(context, info);
     }
-    // 块长 16：TND 16、BSND/BNSD，以及 BBND/BNBD 页长 16，仅 Ascend 950。
-    // 取值白名单与 BSND/BNSD 组合已在 attr 解析处校验，PA 页长已与 attr 交叉校验。
-    OP_CHECK_IF(logicalBlock16 && !info.isAscend950,
-                OP_LOGE(context, "pool_block_size=%u is only supported on Ascend 950.", MSA_BLOCK16_SIZE),
-                return ge::GRAPH_FAILED);
     OP_CHECK_IF(logicalBlock16 && (info.numQHeads == 0 || (MSA_ROW_TILE_M % info.numQHeads) != 0),
                 OP_LOGE(context, "pool_block_size=%u requires numQHeads(%u) to divide %u.", MSA_BLOCK16_SIZE,
                         info.numQHeads, MSA_ROW_TILE_M),
@@ -1422,6 +1452,9 @@ ge::graphStatus ParseAndCheck(gert::TilingContext* context, MsaIndexScoreInfo& i
     const auto* queryDesc = context->GetInputDesc(MSA_IDX_QUERY);
     OP_CHECK_NULL_WITH_CONTEXT(context, queryDesc);
     info.queryDtype = queryDesc->GetDataType();
+    OP_CHECK_IF(logicalBlock16 && !info.isAscend950 && info.queryDtype != ge::DT_INT8,
+                OP_LOGE(context, "pool_block_size=16 requires INT8 query and key on Atlas A2/A3."),
+                return ge::GRAPH_FAILED);
     if (info.queryDtype == ge::DT_INT8) {
         if (CheckMsaIndexScoreQuantInputs(context, info) != ge::GRAPH_SUCCESS) {
             return ge::GRAPH_FAILED;
@@ -1453,7 +1486,6 @@ ge::graphStatus ParseAndCheck(gert::TilingContext* context, MsaIndexScoreInfo& i
                                                       .c_str(),
                                                   "hifloat8 query with hifloat8 key is not supported yet"),
             return ge::GRAPH_FAILED);
-        // Block16 keeps upstream FP16/BF16/FP8/MXFP4 support; native A8C8 remains block128.
         OP_CHECK_IF(
             info.poolBlockSize == MSA_BLOCK16_SIZE && !info.isMxFp4 &&
                 (info.isQuant || info.queryDtype == ge::DT_HIFLOAT8 || info.keyDtype == ge::DT_HIFLOAT8),
@@ -1623,15 +1655,15 @@ ge::graphStatus ParseAndCheck(gert::TilingContext* context, MsaIndexScoreInfo& i
     OP_CHECK_IF(info.initBlocks > logicalBlocks || info.localBlocks > logicalBlocks,
                 OP_LOGE(context, "init_blocks/local_blocks must be <= logical blocks(%u).", logicalBlocks),
                 return ge::GRAPH_FAILED);
-    // 参考 select_blocks：可见块超过 topk 时，前缀加局部必须放进 128，否则报错。
-    if (logicalBlock16 && info.returnChoice != MSA_RETURN_SCORE &&
-        info.initBlocks + info.localBlocks > MSA_BLOCK16_TOPK) {
+    // A2/A3 uses the requested K. The 950 block16 contract still fixes K=128.
+    const uint32_t block16Topk = info.isAscend950 ? MSA_BLOCK16_TOPK : info.topk;
+    if (logicalBlock16 && info.returnChoice != MSA_RETURN_SCORE && info.initBlocks + info.localBlocks > block16Topk) {
         const uint32_t vis = EstMaxVisibleBlocks(context, info);
         OP_CHECK_IF(
-            vis > MSA_BLOCK16_TOPK,
+            vis > block16Topk,
             OP_LOGE(context,
                     "init_blocks(%u)+local_blocks(%u) exceed topk %u while some token can see more than %u blocks.",
-                    info.initBlocks, info.localBlocks, MSA_BLOCK16_TOPK, MSA_BLOCK16_TOPK),
+                    info.initBlocks, info.localBlocks, block16Topk, block16Topk),
             return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
@@ -1649,7 +1681,10 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
 
     const bool logicalBlock16 = info.poolBlockSize == MSA_BLOCK16_SIZE;
     const bool block16Mx = logicalBlock16 && info.isMxFp4;
-    const bool fixedScale = info.isQueryQuant && !info.isAscend950;
+    const bool block16A8c8 = logicalBlock16 && info.isQueryQuant && !info.isAscend950;
+    const bool directBlock16Indices =
+        block16A8c8 && info.returnChoice == MSA_RETURN_INDICES && LogicalBlockLimit(info) <= info.topk;
+    const bool fixedScale = info.isQueryQuant && !info.isAscend950 && !block16A8c8;
     if (info.isQueryQuant) {
         uint64_t ubBytes = 0, l1Bytes = 0, l0aBytes = 0, l0bBytes = 0, l0cBytes = 0;
         ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubBytes);
@@ -1668,14 +1703,38 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
     // 950 C_to_UB：S 不进 GM；int8/TND 尾页仍要一页 K scratch。A2 与 950 回退（MSA_A5_USE_C2UB=0）走 8-stage S。
     const uint32_t sElemBytes = (logicalBlock16 || (info.isQuant && !fixedScale)) ? sizeof(float) : sizeof(uint16_t);
     const bool c2ub = info.isAscend950 && (MSA_A5_USE_C2UB != 0);
-    const uint64_t sWsBytes =
-        c2ub ? 0U : (static_cast<uint64_t>(aicNum) * MSA_WORKSPACE_STAGES * MSA_STILE_ELEM_NUM * sElemBytes);
+    // A C4 tile uses at most four page transfers. Keep ND for smaller pages
+    // and intermediate MMAD depths where the NZ packing cost dominates.
+    // A small-head request needs at least one 8-row broadcast per vector lane.
+    // Keep small-head NZ for short requests or at most half a card of M tiles.
+    // The device checks each task separately for ragged batches.
+    const uint64_t queryRows = static_cast<uint64_t>(info.totalQ) * info.numQHeads;
+    const bool nzHeads = info.numQHeads <= 16U &&
+                         (info.numQHeads >= 8U || (queryRows >= static_cast<uint64_t>(info.batch) * 16U &&
+                                                   (queryRows <= static_cast<uint64_t>(info.batch) * MSA_ROW_TILE_M ||
+                                                    queryRows <= static_cast<uint64_t>(aicNum) * MSA_ROW_TILE_M / 2U)));
+    const bool nzC4Shape = block16A8c8 && info.compressFactor == 4U && !directBlock16Indices && info.numKvHeads == 1U &&
+                           (info.headDim == 32U || info.headDim == MSA_K_TILE) && nzHeads &&
+                           MsaIsPaKeyLayout(info.keyLayout) && info.pageSize >= MSA_BLOCK_SIZE / 4U &&
+                           info.maxBlocksPerBatch >= MSA_A8C8_C4_GROUP_MIN_SCORE_BLOCKS;
+    const auto* keyStride = nzC4Shape ? GetKeyStrideDesc(context) : nullptr;
+    const bool alignedPages = keyStride == nullptr || keyStride->GetDimNum() == 0U ||
+                              keyStride->GetStride(MSA_DIM_0) % MSA_DATABLOCK_BYTES == 0;
+    const bool fastC4Score = nzC4Shape && alignedPages;
+    const uint32_t block16SStages =
+        fastC4Score ? MSA_A8C8_C4_GROUP_SIZE * MSA_A8C8_C4_GROUP_STAGES * MSA_A8C8_C4_FAST_PACKET_GROUPS :
+                      MSA_A8C8_BLOCK16_STAGES;
+    const uint64_t sBytesPerCore =
+        block16A8c8 ? static_cast<uint64_t>(block16SStages) * MSA_ROW_TILE_M * MSA_BLOCK_SIZE * sizeof(uint16_t) :
+                      static_cast<uint64_t>(MSA_WORKSPACE_STAGES) * MSA_STILE_ELEM_NUM * sElemBytes;
+    const uint64_t sWsBytes = c2ub || directBlock16Indices ? 0U : static_cast<uint64_t>(aicNum) * sBytesPerCore;
     // BSND 的尾窗可能越过 key 末尾（仅最后一个 batch），与 TND 尾页一样走 scratch 补零。
     const bool paBlock16 = (info.keyLayout == MSA_KEY_LAYOUT_BBND || info.keyLayout == MSA_KEY_LAYOUT_BNBD) &&
                            info.poolBlockSize == MSA_BLOCK16_SIZE;
     // 非 MX 块长 16 的 8 个 page 不连续，先收到 scratch 再做 128 列 GEMM。
     const bool useKScratch =
-        block16Mx || (!info.isMxFp4 && (info.isQuant || MsaIsSeqKeyLayout(info.keyLayout) || paBlock16));
+        !directBlock16Indices &&
+        (block16Mx || (!info.isMxFp4 && (info.isQuant || MsaIsSeqKeyLayout(info.keyLayout) || paBlock16)));
     uint32_t scratchElemBytes = info.isQueryQuant ? sizeof(int8_t) : sizeof(uint16_t);
     if (info.isMxFp4 || (info.isAscend950 && !info.isQuant && IsFp8ComputeDtype(info.queryDtype))) {
         scratchElemBytes = 1U;
@@ -1683,13 +1742,17 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
     uint32_t kScratchElems = c2ub ? MSA_A5_K_SCRATCH_ELEM_NUM : MSA_K_SCRATCH_ELEM_NUM;
     // A2/A3 int8 四槽 K scratch；950 C2UB / 非量化 TND 尾页保持单槽。
     // 块长 16 的 C2UB 用两槽：Cube 读当前窗时 Vector 预取下一窗。
-    if (!info.isAscend950 && info.isQuant) {
+    if (block16A8c8) {
+        kScratchElems = MSA_A8C8_BLOCK16_STAGES * MSA_BLOCK_SIZE * paddedHeadDim;
+    } else if (!info.isAscend950 && info.isQuant) {
         kScratchElems *= MSA_K_SCRATCH_STAGES_A2;
     }
     const uint64_t kScratchBytes =
         useKScratch ? (static_cast<uint64_t>(aicNum) * kScratchElems * scratchElemBytes) : 0U;
     const uint32_t qScratchBytesPerCore =
-        info.isQueryQuant && paddedHeadDim != info.headDim ? MSA_ROW_TILE_M * paddedHeadDim : 0U;
+        !directBlock16Indices && (block16A8c8 || (info.isQueryQuant && paddedHeadDim != info.headDim)) ?
+            MSA_ROW_TILE_M * paddedHeadDim :
+            0U;
     // Native Q padding and legacy layout gathering use disjoint, explicitly sized regions.
     const uint64_t qScratchBytes =
         info.isQueryQuant ? static_cast<uint64_t>(aicNum) * qScratchBytesPerCore :
@@ -1711,13 +1774,19 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
     uint32_t launchAic = aicNum;
     uint32_t kvChunks = 1U;
     uint32_t chunkBudget = 0U;
+    uint32_t visBlocks = 0U;
     if (info.totalQ == 0U) {
         launchAic = 1U;
+    } else if (directBlock16Indices) {
+        launchAic = std::min(aicNum, 1U + (info.totalQ - 1U) / MSA_AIV_PER_AIC);
     } else {
         const uint32_t packedM = EstPackedMTasks(info, aicNum);
-        const uint32_t visBlocks = EstMaxVisibleBlocks(context, info);
+        visBlocks = EstMaxVisibleBlocks(context, info);
         if (logicalBlock16) {
-            kvChunks = EstBlock16KvChunks(info, aicNum, packedM, visBlocks);
+            const uint32_t blocksPerUnit = block16A8c8 ?
+                                               std::max(MSA_SCORE_STRIDE_ALIGN, MSA_BLOCK_SIZE / info.rowsPerBlock) :
+                                               MSA_BLOCKS_PER_STILE;
+            kvChunks = EstBlock16KvChunks(info, aicNum, packedM, visBlocks, blocksPerUnit);
         } else {
             kvChunks = info.isMxFp4 ? EstMxFp4KvChunks(info, aicNum, packedM, visBlocks) :
                                       EstKvChunks(info, aicNum, packedM, visBlocks);
@@ -1754,7 +1823,7 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
         // Use the shape-level average to identify small batched requests.
         // Device-only per-request lengths can still differ within that bound.
         const uint64_t packedRows = static_cast<uint64_t>(info.totalQ) * info.numQHeads;
-        if (info.isQueryQuant && !info.isAscend950 && info.batch > 1U && aicNum > 0U && chunkBudget == 0U &&
+        if (fixedScale && info.batch > 1U && aicNum > 0U && chunkBudget == 0U &&
             packedRows <= static_cast<uint64_t>(info.batch) * 32U) {
             const uint32_t nStiles = (visBlocks + MSA_BLOCKS_PER_STILE - 1U) / MSA_BLOCKS_PER_STILE;
             kvChunks = EstStartupAwareKvChunks(aicNum, info.batch, nStiles);
@@ -1786,12 +1855,19 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
                              (info.headDim == 64U || info.headDim == 96U || info.headDim == MSA_K_TILE) &&
                              packedRows > 0U && packedRows <= mixOneRowLimit;
 
-    constexpr uint32_t shortChunks = 2U;
     // Each TND request contributes at most M-1 rows to the sum of rounded M tiles.
-    const uint64_t taskUpper =
-        (packedRows + static_cast<uint64_t>(info.batch) * (MSA_ROW_TILE_M - 1U)) / MSA_ROW_TILE_M * shortChunks;
+    const uint64_t mTaskUpper =
+        (packedRows + static_cast<uint64_t>(info.batch) * (MSA_ROW_TILE_M - 1U)) / MSA_ROW_TILE_M;
+    const bool shortSinglePrefill = pagedA8c8Score && info.batch == 1U && info.totalQ > MSA_ROW_TILE_M;
+    // Target eight owners for TopK, without increasing the original KV split.
+    constexpr uint32_t topkOwners = 8U;
+    const uint32_t shortChunks = !shortSinglePrefill || info.returnChoice == MSA_RETURN_SCORE ?
+                                     2U :
+                                     std::max(2U, static_cast<uint32_t>((topkOwners + mTaskUpper - 1U) / mTaskUpper));
+    const uint64_t taskUpper = mTaskUpper * shortChunks;
     const bool shortC2 = pagedA8c8Score && info.batch > 0U && info.tableWidth > MSA_BLOCKS_PER_STILE &&
-                         info.tableWidth <= shortMaxPages && launchAic == aicNum && aicNum == 24U &&
+                         info.tableWidth <= shortMaxPages &&
+                         (shortSinglePrefill ? shortChunks <= kvChunks : (launchAic == aicNum && aicNum == 24U)) &&
                          chunkBudget == 0U && packedRows > static_cast<uint64_t>(info.batch) * MSA_ROW_TILE_M &&
                          taskUpper < aicNum;
     if (shortC2) {
@@ -1823,6 +1899,11 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
         launchAic = 16U;
     }
     const bool mixOne = mixOneDecode || mixOneBatch || reduceOwners || lowDimOwners;
+    if (fastC4Score) {
+        // The device divides request-major tile groups using the live sequence lengths.
+        kvChunks = 1U;
+        launchAic = EstNzPrefillAic(info, aicNum, visBlocks);
+    }
 
     MsaIndexScoreTilingData tilingData;
     tilingData.set_batch(info.batch);
@@ -1894,8 +1975,7 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
         return ge::GRAPH_FAILED;
     }
     tilingData.set_strideKvBlock(strideKvBlock);
-    const uint32_t outStride =
-        logicalBlock16 && info.returnChoice != MSA_RETURN_SCORE ? MSA_BLOCK16_TOPK : scoreBlockStride;
+    const uint32_t outStride = logicalBlock16 && info.returnChoice != MSA_RETURN_SCORE ? info.topk : scoreBlockStride;
     tilingData.set_strideOutHead(info.totalQ * outStride);
     tilingData.set_strideOutToken(outStride);
     tilingData.set_kScratchOffsetElems(kScratchOffsetElems);
@@ -1910,7 +1990,7 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
     }
     uint32_t scoreWorkspaceElems = 0;
     size_t scoreBytes = 0;
-    if (info.returnChoice != MSA_RETURN_SCORE) {
+    if (info.returnChoice != MSA_RETURN_SCORE && !directBlock16Indices) {
         constexpr size_t align = 256U;
         const size_t maxSize = std::numeric_limits<size_t>::max();
         OP_CHECK_IF(userBytes > maxSize - (align - 1U), OP_LOGE(context, "TopK workspace alignment overflows."),
@@ -1971,6 +2051,8 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
         } else {
             tilingKey = MSA_TILING_KEY_MXFP4;
         }
+    } else if (block16A8c8) {
+        tilingKey = fastC4Score ? MSA_TILING_KEY_INT8_INT8_BLK16_NZ : MSA_TILING_KEY_INT8_INT8_BLK16;
     } else if (info.poolBlockSize == MSA_BLOCK16_SIZE) {
         // 块长 16（TND 16 / BSND/BNSD / 页长 16，两级 maxpool）独占 TilingKey，128 路径保持原样。
         if (info.queryDtype == ge::DT_FLOAT8_E4M3FN) {
@@ -2089,7 +2171,7 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
     } else if (shortC2 || (tilingKey == MSA_TILING_KEY_INT8_INT8_FIXED_PAIRED && batchedPrefill)) {
         tilingKey = MSA_TILING_KEY_INT8_INT8_FIXED_PAIRED_GROUP_MASK;
     }
-    if (info.isQueryQuant && info.returnChoice != MSA_RETURN_SCORE) {
+    if (fixedScale && info.returnChoice != MSA_RETURN_SCORE) {
         tilingKey += MSA_TILING_KEY_INT8_INT8_FIXED_TOPK - MSA_TILING_KEY_INT8_INT8_FIXED;
     }
     // Select an independent Block128 binary so the original FP8 kernels need no extra device-side checks.
@@ -2106,8 +2188,10 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
                 (e4m3 ? MSA_TILING_KEY_FP8_E4M3FN_BLOCK128_DECODE : MSA_TILING_KEY_FP8_E5M2_BLOCK128_DECODE) :
                 (e4m3 ? MSA_TILING_KEY_FP8_E4M3FN_BLOCK128_DECODE_TOPK : MSA_TILING_KEY_FP8_E5M2_BLOCK128_DECODE_TOPK);
     }
-    if (tilingKey == MSA_TILING_KEY_MXFP4_TOPK || tilingKey == MSA_TILING_KEY_MXFP4_GROUPED_TOPK) {
-        // Both kernels can wait for all participating cores, including the grouped fallback.
+    const bool a8c8TopkSync =
+        (fixedScale || block16A8c8) && info.returnChoice != MSA_RETURN_SCORE && !directBlock16Indices;
+    if (a8c8TopkSync || tilingKey == MSA_TILING_KEY_MXFP4_TOPK || tilingKey == MSA_TILING_KEY_MXFP4_GROUPED_TOPK) {
+        // Cross-core barriers require all participating cores to be scheduled together.
         constexpr uint32_t batchScheduleMode = 1U;
         const auto status = context->SetScheduleMode(batchScheduleMode);
         if (status != ge::GRAPH_SUCCESS) {
@@ -2139,9 +2223,8 @@ ge::graphStatus CheckMsaIndexScoreQuantInputs(gert::TilingContext* context, MsaI
     if (info.isQueryQuant) {
         OP_CHECK_IF(info.isAscend950 || !info.isQuant, OP_LOGE(context, "int8 query requires int8 key on A2/A3."),
                     return ge::GRAPH_FAILED);
-        OP_CHECK_IF(
-            info.queryLayout != MSA_QUERY_LAYOUT_TND || info.poolBlockSize != MSA_BLOCK_SIZE || info.numKvHeads != 1,
-            OP_LOGE(context, "int8 query requires TND query, pool_block_size=128 and N2=1."), return ge::GRAPH_FAILED);
+        OP_CHECK_IF(info.queryLayout != MSA_QUERY_LAYOUT_TND || info.numKvHeads != 1,
+                    OP_LOGE(context, "int8 query requires TND query and N2=1."), return ge::GRAPH_FAILED);
         OP_CHECK_IF(info.keyLayout != MSA_KEY_LAYOUT_TND && info.keyLayout != MSA_KEY_LAYOUT_BBND &&
                         info.keyLayout != MSA_KEY_LAYOUT_BNBD,
                     OP_LOGE(context, "native int8 query/key requires TND, BBND or BNBD key layout."),
@@ -2161,19 +2244,6 @@ ge::graphStatus CheckMsaIndexScoreQuantInputs(gert::TilingContext* context, MsaI
         OP_CHECK_IF(IsOptionalProvided(queryScaleShape),
                     OP_LOGE(context, "query_scale is only supported for int8 query."), return ge::GRAPH_FAILED);
     }
-    // Block16 keeps upstream FP16/BF16/FP8/MXFP4 support; native A8C8 remains block128.
-    OP_CHECK_IF(info.poolBlockSize == MSA_BLOCK16_SIZE &&
-                    (info.isQuant || info.queryDtype == ge::DT_HIFLOAT8 || info.keyDtype == ge::DT_HIFLOAT8),
-                OP_LOGE(context, "pool_block_size=%u supports fp16 / bf16 / float8_e4m3fn / float8_e5m2 / MXFP4 only.",
-                        MSA_BLOCK16_SIZE),
-                return ge::GRAPH_FAILED);
-    // PA 存储页长 16（M3 短页存储）同样仅 950 上的 fp16 / bf16。
-    OP_CHECK_IF(
-        info.pageSize == MSA_BLOCK16_SIZE &&
-            (info.isQuant || info.queryDtype == ge::DT_HIFLOAT8 || info.keyDtype == ge::DT_HIFLOAT8),
-        OP_LOGE(context, "BBND/BNBD page size %u supports fp16 / bf16 / float8_e4m3fn / float8_e5m2 / MXFP4 only.",
-                MSA_BLOCK16_SIZE),
-        return ge::GRAPH_FAILED);
     if (info.isQuant) {
         OP_CHECK_IF(info.queryDtype != ge::DT_FLOAT16 && !info.isQueryQuant,
                     OP_LOGE(context, "ND int8 key requires fp16 or int8 query."), return ge::GRAPH_FAILED);

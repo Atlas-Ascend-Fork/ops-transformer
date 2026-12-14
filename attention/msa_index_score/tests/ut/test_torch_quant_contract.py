@@ -124,7 +124,7 @@ def test_extension_receives_query_scale(modules, name):
     module = modules[name]
     previous = module._op_module
     module._op_module = types.SimpleNamespace(
-        **{name: lambda *args: (args, None, None)}
+        **{name: lambda *args: (args, None, None, None)}
     )
     try:
         args = inputs()
@@ -172,10 +172,14 @@ def test_sparse_public_api_preserves_master_topk_arguments(modules):
     module = modules["msa_index_score"]
     previous = module._op_module
     captured = []
-    module._op_module = types.SimpleNamespace(
-        msa_index_score_sparse=lambda *args: captured.append(args)
-        or ("indices", "values", "count")
-    )
+
+    def sparse_outputs(*args):
+        captured.append(args)
+        if args[-3] == 1:
+            return "indices", "count"
+        return "indices", "values", "count"
+
+    module._op_module = types.SimpleNamespace(msa_index_score_sparse=sparse_outputs)
     try:
         args = inputs(dtype=torch.bfloat16)
         assert module.msa_index_score(**args, return_choice=1, topk=32) == (
@@ -223,6 +227,170 @@ def test_a8c8_key_layout_scales(modules, name, layout):
     assert getattr(modules[name], name)(**args).shape == (2, 3, 16)
 
 
+@pytest.mark.parametrize(
+    "layout,page",
+    [("TND", 16), ("BBND", 16), ("BBND", 128), ("BNBD", 16), ("BNBD", 128)],
+)
+def test_a8c8_block16_meta_pool_and_head_dimensions(modules, layout, page):
+    args = inputs()
+    args.update(layout_key=layout, pool_block_size=16)
+    if layout == "TND":
+        args.update(
+            key=torch.empty((257, 1, 128), dtype=torch.int8, device="meta"),
+            key_scale=torch.ones((257,), device="meta"),
+            block_table=None,
+            actual_seq_klen=torch.tensor([0, 257], dtype=torch.int32),
+        )
+    else:
+        args.update(
+            key=torch.empty((17, page, 1, 128), dtype=torch.int8, device="meta"),
+            key_scale=torch.ones((17, 1, page), device="meta"),
+            block_table=torch.empty((1, 17), dtype=torch.int32, device="meta"),
+        )
+        if layout == "BNBD":
+            args["key"] = args["key"].transpose(1, 2)
+    output = modules["msa_index_score_v2"].msa_index_score_v2(**args)
+    expected_stride = 144 if layout != "TND" and page == 128 else 32
+    assert output.shape == (1, 3, expected_stride)
+    assert output.dtype == torch.float32
+
+
+@pytest.mark.parametrize("return_choice", [1, 2])
+def test_a8c8_block16_compressed_topk_meta(modules, return_choice):
+    args = inputs()
+    args.update(
+        pool_block_size=16,
+        return_choice=return_choice,
+        compress_factor=4,
+        topk=128,
+    )
+    output = torch.ops.cann_ops_transformer._msa_index_score_v2(**args)
+    assert output.shape == (1, 3, 128)
+    assert output.dtype == (torch.int32 if return_choice == 1 else torch.float32)
+
+
+@pytest.mark.parametrize("layout", ["BBND", "BNBD"])
+def test_a8c8_block16_c4_model_score_shape(modules, layout):
+    args = inputs(total_q=128)
+    args.update(
+        query=torch.empty((128, 16, 128), dtype=torch.int8, device="meta"),
+        query_scale=torch.ones((128, 16), device="meta"),
+        key=torch.empty((16400, 32, 1, 128), dtype=torch.int8, device="meta"),
+        key_scale=torch.ones((16400, 1, 32), device="meta"),
+        start_loc=torch.full((16,), 8192, dtype=torch.int32),
+        block_table=torch.empty((16, 1025), dtype=torch.int32, device="meta"),
+        actual_seq_qlen=torch.arange(0, 129, 8, dtype=torch.int32),
+        actual_seq_klen=torch.full((16,), 131080, dtype=torch.int32),
+        layout_key=layout,
+        pool_block_size=16,
+        compress_factor=4,
+        return_choice=0,
+    )
+    if layout == "BNBD":
+        args["key"] = args["key"].transpose(1, 2)
+    score = modules["msa_index_score_v2"].msa_index_score_v2(**args)
+    assert score.shape == (1, 128, 8208)
+    assert score.dtype == torch.float32
+
+
+def test_a8c8_block16_c4_tnd_uses_original_token_lengths(modules):
+    args = inputs()
+    args.update(
+        key=torch.empty((65, 1, 128), dtype=torch.int8, device="meta"),
+        key_scale=torch.ones((65,), device="meta"),
+        block_table=None,
+        actual_seq_klen=torch.tensor([0, 257], dtype=torch.int32),
+        layout_key="TND",
+        pool_block_size=16,
+        compress_factor=4,
+    )
+    score = modules["msa_index_score_v2"].msa_index_score_v2(**args)
+    assert score.shape == (1, 3, 32)
+    assert score.dtype == torch.float32
+
+
+@pytest.mark.parametrize("compress_factor", [1, 2, 4, 8, 16])
+def test_a8c8_block16_compressed_pages(modules, compress_factor):
+    args = inputs()
+    page = 128 // compress_factor
+    args.update(
+        key=torch.empty((2, page, 1, 128), dtype=torch.int8, device="meta"),
+        key_scale=torch.ones((2, 1, page), device="meta"),
+    )
+    op = torch.ops.cann_ops_transformer._msa_index_score_v2
+    for k in range(1, 129):
+        output = op(
+            **args,
+            pool_block_size=16,
+            compress_factor=compress_factor,
+            return_choice=1,
+            topk=k,
+        )
+        assert output.shape == (1, 3, k)
+    assert (
+        op(**args, pool_block_size=16, compress_factor=compress_factor).dtype
+        == torch.float32
+    )
+
+
+@pytest.mark.parametrize("layout", ["TND", "BBND", "BNBD"])
+@pytest.mark.parametrize("return_choice", [1, 2])
+@pytest.mark.parametrize("compress_factor", [1, 2, 4, 8, 16])
+def test_a8c8_block16_topk_preserves_count_and_value_outputs(
+    modules, layout, return_choice, compress_factor
+):
+    module = modules["msa_index_score_v2"]
+    args = inputs()
+    args.update(
+        layout_key=layout,
+        pool_block_size=16,
+        return_choice=return_choice,
+        topk=128,
+        compress_factor=compress_factor,
+    )
+    if layout == "TND":
+        args.update(
+            key=torch.empty((257, 1, 128), dtype=torch.int8, device="meta"),
+            key_scale=torch.ones((257,), device="meta"),
+            block_table=None,
+            actual_seq_klen=torch.tensor([0, 257], dtype=torch.int32),
+        )
+    elif layout == "BNBD":
+        args["key"] = args["key"].transpose(1, 2)
+    indices = torch.empty((1, 3, 128), dtype=torch.int32, device="meta")
+    values = torch.empty((1, 3, 128), dtype=torch.float32, device="meta")
+    count = torch.empty((1, 3), dtype=torch.int32, device="meta")
+    previous = module._op_module
+    captured = []
+
+    def topk_outputs(*forwarded):
+        captured.append(forwarded)
+        return None, indices, values, count
+
+    module._op_module = types.SimpleNamespace(msa_index_score_v2=topk_outputs)
+    try:
+        output = module.msa_index_score_v2(**args)
+        assert output[0] is indices
+        assert output[-1] is count
+        assert len(output) == return_choice + 1
+        if return_choice == 2:
+            assert output[1] is values
+        assert captured[-1][-4:] == (16, return_choice, 128, compress_factor)
+        assert captured[-1][4] is args["query_scale"]
+        assert captured[-1][5] is args["key_scale"]
+    finally:
+        module._op_module = previous
+
+
+@pytest.mark.parametrize("topk", [0, 129])
+def test_a8c8_block16_meta_topk_range(modules, topk):
+    args = inputs()
+    with pytest.raises(RuntimeError, match="Invalid topk"):
+        torch.ops.cann_ops_transformer._msa_index_score_v2(
+            **args, pool_block_size=16, return_choice=1, topk=topk
+        )
+
+
 @pytest.mark.parametrize("name", ["msa_index_score", "msa_index_score_v2"])
 def test_graph_converter_preserves_master_ir_and_native_scales(
     modules, monkeypatch, name
@@ -242,7 +410,7 @@ def test_graph_converter_preserves_master_ir_and_native_scales(
 
     def ge_op(**kwargs):
         captured.update(kwargs)
-        return ["score"] * len(kwargs["outputs"])
+        return list(kwargs["outputs"])
 
     def get_default_ge_graph():
         return None
@@ -322,6 +490,20 @@ def test_graph_converter_preserves_master_ir_and_native_scales(
         "ir_entries"
     ]
     if name == "msa_index_score_v2":
+        convert(**args, pool_block_size=16)
+        assert captured["attrs"]["pool_block_size"] == 16
+        assert ("output", ("score", "DT_FLOAT16, DT_FLOAT")) in captured["ir_entries"]
+        assert convert(**args, pool_block_size=16, return_choice=1, topk=128) == (
+            "sparse_indices",
+            "sparse_count",
+        )
+        assert captured["outputs"] == ["sparse_indices", "sparse_count"]
+        assert convert(**args, pool_block_size=16, return_choice=2, topk=128) == (
+            "sparse_indices",
+            "sparse_values",
+            "sparse_count",
+        )
+        assert ("output", ("sparse_count", "DT_INT32")) in captured["ir_entries"]
         convert(**args, compress_factor=4)
         assert captured["attrs"]["compress_factor"] == 4
     else:

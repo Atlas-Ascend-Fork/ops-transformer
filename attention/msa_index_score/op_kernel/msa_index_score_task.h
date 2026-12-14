@@ -151,7 +151,7 @@ public:
         uint32_t kMaxSeq = 0U, uint32_t tableWidth = 0U, uint32_t chunkBudget = 0U, uint32_t pageSize = MSA_BLOCK_SIZE,
         uint32_t totalQ = ~0U, uint32_t compressFactor = 1U, uint32_t hostTotalTasks = 0U,
         uint32_t requestPlanCores = 0U, uint32_t requestPlanTaskIdx = 0U, bool checkBatchPacketRows = false,
-        bool allowFixedSlots = false, uint32_t linearCores = 0U)
+        bool allowFixedSlots = false, uint32_t linearCores = 0U, bool checkShortBatchPacketRows = false)
     {
         // actual_seq_klen 是压缩前的 token 数。compress_factor>1 时 key 行数 = ceil(token / cf)，
         // 一个逻辑 block 仍是 BLOCK_SIZE 个 token，落到 key 上是 rowsPerBlock_ 行。
@@ -208,7 +208,8 @@ public:
         tailWaveFactor_ = 1U;
         tailWaveStart_ = 0U;
         useRequestPlan_ = false;
-        batchPacketRows_ = checkBatchPacketRows;
+        checkShortBatchPacketRows_ = checkShortBatchPacketRows;
+        batchPacketRows_ = checkBatchPacketRows || checkShortBatchPacketRows;
         if constexpr (REQUEST_PLAN) {
             if (batch_ > 1U && batch_ <= requestPlanCores && requestPlanCores <= 24U && chunkBudget == 0U &&
                 keyLayout_ == MSA_KEY_LAYOUT_BBND && kvChunks_ > 1U && sparseMode_ == MSA_SPARSE_MODE_RIGHT_DOWN &&
@@ -225,7 +226,7 @@ public:
         }
         // A rejected planner may have left its sweep before EOF. Reuse the full
         // legacy task-count loop in that case, including empty requests.
-        batchPacketRows_ = checkBatchPacketRows;
+        batchPacketRows_ = checkBatchPacketRows || checkShortBatchPacketRows;
 #endif
         totalTasks_ = 0;
         if constexpr (LINEAR_DECODE) {
@@ -560,7 +561,12 @@ private:
     {
         if (batchPacketRows_ && qLen_ != 0) {
             const uint64_t rows = static_cast<uint64_t>(qLen_) * numQHeads_;
-            batchPacketRows_ = rows >= MSA_PACKET_MIN_M && rows <= MSA_PACKET_MAX_M;
+            if (checkShortBatchPacketRows_) {
+                constexpr int32_t minKvLength = (MSA_SHORT_PACKET_MIN_PAGES - 1U) * MSA_BLOCK_SIZE + 1U;
+                batchPacketRows_ = rows > 0U && rows <= MSA_M_ALIGN && kvLen_ >= minKvLength;
+            } else {
+                batchPacketRows_ = rows >= MSA_PACKET_MIN_M && rows <= MSA_PACKET_MAX_M;
+            }
         }
     }
 
@@ -961,6 +967,7 @@ private:
     uint32_t tailWaveFactor_ = 1U;
     bool useRequestPlan_ = false;
     bool batchPacketRows_ = false;
+    bool checkShortBatchPacketRows_ = false;
     uint32_t totalTasks_ = 0;
     uint32_t curBatch_ = 0;
     uint32_t taskBase_ = 0;

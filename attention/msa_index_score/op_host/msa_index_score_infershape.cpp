@@ -119,7 +119,10 @@ static ge::graphStatus InferShapeMsaIndexScore(gert::InferShapeContext* context)
         OP_CHECK_IF(compressFactor < 1 || compressFactor > MSA_BLOCK16_SIZE || MSA_BLOCK16_SIZE % compressFactor != 0,
                     OP_LOGE(context, "compress_factor(%ld) must divide pool_block_size=16.", compressFactor),
                     return ge::GRAPH_FAILED);
-        OP_CHECK_IF(topkOut && topk != MSA_BLOCK16_TOPK,
+        // INT8 query is registered only on A2/A3. Keep the 950 block16 contract.
+        const auto* queryDesc = context->GetInputDesc(MSA_QUERY_INDEX);
+        const bool a8c8 = queryDesc != nullptr && queryDesc->GetDataType() == ge::DT_INT8;
+        OP_CHECK_IF(!a8c8 && topkOut && topk != MSA_BLOCK16_TOPK,
                     OP_LOGE(context, "pool_block_size=16 requires topk=%u, got %ld.", MSA_BLOCK16_TOPK, topk),
                     return ge::GRAPH_FAILED);
     } else {
@@ -312,7 +315,7 @@ static ge::graphStatus InferDataTypeMsaIndexScore(gert::InferDataTypeContext* co
 {
     OP_CHECK_IF(context == nullptr, OP_LOGE("MsaIndexScore", "InferDataTypeContext is nullptr!"),
                 return ge::GRAPH_FAILED);
-    // 块长 16 的 score 写出为 fp16。块长 128 仍是 fp32。TopK 的 sparse_values 保持 fp32。
+    // A2/A3 A8C8 uses FP32 scores for both block sizes. The 950 contract stays FP16 for block16.
     ge::DataType scoreType = ge::DT_FLOAT;
     const auto* attrs = context->GetAttrs();
     if (attrs != nullptr) {
@@ -321,7 +324,8 @@ static ge::graphStatus InferDataTypeMsaIndexScore(gert::InferDataTypeContext* co
             return context->SetOutputDataType(0, ge::DT_INT32);
         }
         const int64_t* pool = attrs->GetInt(MSA_ATTR_POOL_BLOCK_SIZE);
-        if (pool != nullptr && *pool == static_cast<int64_t>(MSA_BLOCK16_SIZE)) {
+        const bool a8c8 = context->GetInputDataType(MSA_QUERY_INDEX) == ge::DT_INT8;
+        if (pool != nullptr && *pool == static_cast<int64_t>(MSA_BLOCK16_SIZE) && !a8c8) {
             scoreType = ge::DT_FLOAT16;
         }
     }

@@ -22,6 +22,7 @@
 
 #include "kernel_operator.h"
 #include "../msa_index_score_common.h"
+#include "msa_topk_compact_arch22.h"
 
 namespace MsaIndexScoreNs {
 
@@ -66,7 +67,7 @@ public:
             commonBlocks_ = ValidBlocks(tiling, kvLen, qLen, tOff);
         }
         if (!uniformBlocks_) {
-            BuildRowMeta(tiling, qlen, klen);
+            BuildRowMeta(tiling, qlen, klen, NATIVE_A8C8 ? vid : 0U, NATIVE_A8C8 ? aivNum : 1U);
         }
         const uint32_t rows = tiling->numQHeads * tiling->totalQ;
         if (tiling->topk == MSA_TOPK_MAX && rowMetaReady_) {
@@ -160,7 +161,7 @@ private:
     // 每个 token 的请求长度只算一次。行循环里不再按 batch 重扫。
     __aicore__ inline void BuildRowMeta(const MsaIndexScoreTilingData* __restrict tiling,
                                         const AscendC::GlobalTensor<int32_t>& qlen,
-                                        const AscendC::GlobalTensor<int32_t>& klen)
+                                        const AscendC::GlobalTensor<int32_t>& klen, uint32_t vid, uint32_t aivNum)
     {
         rowMetaReady_ = false;
         if (!lensReady_ || tiling->totalQ == 0U || tiling->totalQ > MSA_TOPK_META_CAP) {
@@ -171,7 +172,20 @@ private:
         tOffMeta_ = qMeta_[MSA_TOPK_META_CAP * 2U];
         const bool pa = MsaIsPaKeyLayout(tiling->keyLayout);
         uint32_t b = 0;
-        for (uint32_t token = 0; token < tiling->totalQ; ++token) {
+        // Rows advance by aivNum. Wrapping at a head boundary preserves
+        // token modulo gcd(totalQ, aivNum). Visit that class in token order.
+        uint32_t step = aivNum;
+        uint32_t start = vid;
+        if (tiling->numQHeads > 1U) {
+            uint32_t n = tiling->totalQ;
+            while (n != 0U) {
+                const uint32_t rem = step % n;
+                step = n;
+                n = rem;
+            }
+            start %= step;
+        }
+        for (uint32_t token = start; token < tiling->totalQ; token += step) {
             int32_t qLen = 0;
             int32_t kvLen = 0;
             int32_t tOff = 0;
@@ -379,23 +393,25 @@ private:
         auto tmp = ubTrunk_[nAlign * MSA_TOPK_SORT_PAIR * 2U];
         AscendC::SetFlag<AscendC::HardEvent::S_V>(EVENT_ID3);
         AscendC::WaitFlag<AscendC::HardEvent::S_V>(EVENT_ID3);
-        AscendC::Sort<float, true>(sorted, srcScore, srcIndex, tmp, static_cast<int32_t>(nAlign / MSA_TOPK_SORT32_LEN));
+        MsaTopkSort(sorted, srcScore, srcIndex, tmp, nAlign);
         AscendC::SetFlag<AscendC::HardEvent::V_S>(EVENT_ID3);
         AscendC::WaitFlag<AscendC::HardEvent::V_S>(EVENT_ID3);
+    }
+
+    __aicore__ inline uint32_t ColumnSortLength(uint32_t count)
+    {
+        // Native threshold compaction compares full FP32 vector repeats. Pad in UB only,
+        // retaining the original GM read length for rows whose score stride is shorter.
+        constexpr uint32_t alignment = NATIVE_A8C8 ? MSA_FP32_PER_REPEAT : MSA_TOPK_SORT32_LEN;
+        return MsaAlignUpPow2(count == 0U ? 1U : count, alignment);
     }
 
     __aicore__ inline void SortColumns(uint32_t begin, uint32_t count, const AscendC::GlobalTensor<float>& score,
                                        uint64_t rowBase)
     {
-        uint32_t nAlign = MsaAlignUpPow2(count, MSA_TOPK_SORT32_LEN);
-        if (nAlign < MSA_TOPK_SORT32_LEN) {
-            nAlign = MSA_TOPK_SORT32_LEN;
-        }
+        const uint32_t nAlign = ColumnSortLength(count);
         auto srcScore = ubTrunk_;
-        uint32_t copyCount = MsaAlignUpPow2(count, MSA_FP32_PER_BLOCK);
-        if (copyCount > nAlign) {
-            copyCount = nAlign;
-        }
+        const uint32_t copyCount = MsaAlignUpPow2(count, MSA_FP32_PER_BLOCK);
         AscendC::DataCopy(srcScore, score[rowBase + begin], copyCount);
         auto srcIndexI = ubTrunk_[nAlign].ReinterpretCast<int32_t>();
         AscendC::CreateVecIndex(srcIndexI, static_cast<int32_t>(begin), nAlign);
@@ -440,6 +456,60 @@ private:
         const uint32_t copyCount = MsaAlignUpPow2(count, MSA_FP32_PER_BLOCK);
         const uint32_t room = (begin < rowStride) ? (rowStride - begin) : 0U;
         return copyCount >= count && copyCount <= room;
+    }
+
+    __aicore__ inline bool NativeScoresNeedFallback(uint32_t nAlign)
+    {
+        auto scores = ubTrunk_;
+        auto scratch = ubTrunk_[4U * nAlign].ReinterpretCast<uint32_t>();
+        auto mask = ubTrunk_[6U * nAlign].ReinterpretCast<uint8_t>();
+        AscendC::SetFlag<AscendC::HardEvent::S_V>(EVENT_ID3);
+        AscendC::WaitFlag<AscendC::HardEvent::S_V>(EVENT_ID3);
+        return MsaTopkCompact(scratch, scores.ReinterpretCast<uint32_t>(), scores, mask, nAlign, MSA_FILL_VALUE,
+                              AscendC::CMPMODE::GE) != nAlign;
+    }
+
+    // Native score chunks retain their original ID order in the Sort input buffers.
+    // Compact strict winners and then the first equal-score IDs instead of scanning
+    // every sorted score or inserting a large equal-score run one element at a time.
+    __aicore__ inline bool TakeNativeChunk(uint32_t count, uint32_t nAlign, uint32_t limit, MsaTopkCand* out,
+                                           uint32_t& nout)
+    {
+        if (limit >= count || (nAlign % MSA_FP32_PER_REPEAT) != 0U) {
+            return false;
+        }
+        auto sorted = ubTrunk_[nAlign * MSA_TOPK_SORT_PAIR];
+        const float threshold = sorted.GetValue((limit - 1U) * MSA_TOPK_SORT_PAIR);
+        const float next = sorted.GetValue(limit * MSA_TOPK_SORT_PAIR);
+        const float maximum = sorted.GetValue(0U);
+        // Distinct boundaries already require only O(k) scalar reads. Dense ties
+        // benefit from compaction. Preserve the legacy score bits for mixed +/-0.
+        if (!(threshold >= MSA_FILL_VALUE) || threshold != next || (threshold <= 0.0F && !(maximum < 0.0F)) ||
+            NativeScoresNeedFallback(nAlign)) {
+            return false;
+        }
+        auto scores = ubTrunk_;
+        auto sourceIds = ubTrunk_[nAlign].ReinterpretCast<uint32_t>();
+        auto greaterIds = ubTrunk_[4U * nAlign].ReinterpretCast<uint32_t>();
+        auto equalIds = ubTrunk_[5U * nAlign].ReinterpretCast<uint32_t>();
+        auto mask = ubTrunk_[6U * nAlign].ReinterpretCast<uint8_t>();
+        const uint32_t greater =
+            MsaTopkCompact(greaterIds, sourceIds, scores, mask, nAlign, threshold, AscendC::CMPMODE::GT);
+        if (greater >= limit) {
+            return false;
+        }
+        const uint32_t equal =
+            MsaTopkCompact(equalIds, sourceIds, scores, mask, nAlign, threshold, AscendC::CMPMODE::EQ);
+        if (equal < limit - greater) {
+            return false;
+        }
+        const uint32_t begin = sourceIds.GetValue(0U);
+        for (uint32_t i = 0U; i < limit; ++i) {
+            const uint32_t id = i < greater ? greaterIds.GetValue(i) : equalIds.GetValue(i - greater);
+            out[i] = {scores.GetValue(id - begin), static_cast<int32_t>(id)};
+        }
+        nout = limit;
+        return true;
     }
 
     // 256 列、k=128。A2 上把多行拼进一次 Sort32/MrgSort 会把向量地址打出 192KB UB，
@@ -519,7 +589,7 @@ private:
         AscendC::CreateVecIndex(srcIndexI, static_cast<int32_t>(0), n);
         AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
-        AscendC::Sort<float, true>(sorted, srcScore, srcIndex, sortTmp, static_cast<int32_t>(n / MSA_TOPK_SORT32_LEN));
+        MsaTopkSort(sorted, srcScore, srcIndex, sortTmp, n);
         AscendC::SetFlag<AscendC::HardEvent::V_S>(EVENT_ID3);
         AscendC::WaitFlag<AscendC::HardEvent::V_S>(EVENT_ID3);
         const float boundary = sorted.GetValue((k - 1U) * MSA_TOPK_SORT_PAIR);
@@ -540,8 +610,7 @@ private:
         AscendC::CreateVecIndex(slotI, static_cast<int32_t>(0), k);
         auto sorted2 = ubTrunk_[n * MSA_TOPK_SORT_PAIR];
         auto tmp2 = ubTrunk_[n * MSA_TOPK_SORT_PAIR * 2U];
-        AscendC::Sort<float, true>(sorted2, key, slotI.ReinterpretCast<uint32_t>(), tmp2,
-                                   static_cast<int32_t>(k / MSA_TOPK_SORT32_LEN));
+        MsaTopkSort(sorted2, key, slotI.ReinterpretCast<uint32_t>(), tmp2, k);
         auto slotOut = ubTrunk_.ReinterpretCast<uint32_t>();
         auto dummy = ubTrunk_[k];
         AscendC::PipeBarrier<PIPE_V>();
@@ -579,25 +648,27 @@ private:
         return false;
     }
 
-    // tailStart==0 时入选集合按列号升序即可。分数排序后用向量重排，不再逐个标量读。
+    // Prefix IDs precede all tail IDs, so sorting the selected IDs also preserves
+    // the native prefix/tail output order for every chunk-sized row.
     __aicore__ inline bool EmitIndexOrder(const AscendC::GlobalTensor<float>& score,
                                           AscendC::GlobalTensor<int32_t>& indices, AscendC::GlobalTensor<float>& values,
                                           uint64_t rowBase, uint64_t outBase, uint32_t valid, uint32_t limit,
-                                          uint32_t k, uint32_t rowStride, bool writeValues)
+                                          uint32_t k, uint32_t rowStride, bool writeValues, bool& firstChunkSorted)
     {
+        firstChunkSorted = false;
         uint32_t mAlign = MsaAlignUpPow2(limit, MSA_TOPK_SORT32_LEN);
         if (mAlign < MSA_TOPK_SORT32_LEN) {
             mAlign = MSA_TOPK_SORT32_LEN;
         }
-        if (valid == 0U || valid > MSA_TOPK_SORT_CHUNK || k > mAlign || (k % MSA_FP32_PER_BLOCK) != 0U ||
-            !ChunkCopyFits(0U, valid, rowStride)) {
+        if (valid == 0U || valid > MSA_TOPK_SORT_CHUNK ||
+            (!NATIVE_A8C8 && (k > mAlign || (k % MSA_FP32_PER_BLOCK) != 0U)) || !ChunkCopyFits(0U, valid, rowStride)) {
             return false;
         }
+        const uint32_t nAlign = ColumnSortLength(valid);
+        const bool legacyVector = valid < MSA_TOPK_TRUNK && k <= mAlign && (k % MSA_FP32_PER_BLOCK) == 0U;
         SortColumns(0U, valid, score, rowBase);
-        uint32_t nAlign = MsaAlignUpPow2(valid, MSA_TOPK_SORT32_LEN);
-        if (nAlign < MSA_TOPK_SORT32_LEN) {
-            nAlign = MSA_TOPK_SORT32_LEN;
-        }
+        // Every failure below precedes Extract and preserves the sorted chunk for SelectBySort.
+        firstChunkSorted = true;
         auto sorted = ubTrunk_[nAlign * MSA_TOPK_SORT_PAIR];
         // Sort padding can tie with a valid native score clamped to MSA_FILL_VALUE.
         if (limit < (NATIVE_A8C8 ? nAlign : valid)) {
@@ -607,6 +678,17 @@ private:
             AscendC::WaitFlag<AscendC::HardEvent::S_V>(EVENT_ID3);
             if (boundary == next) {
                 return false;
+            }
+        }
+        if constexpr (NATIVE_A8C8) {
+            if (!legacyVector) {
+                const float boundary = sorted.GetValue((limit - 1U) * MSA_TOPK_SORT_PAIR);
+                const float maximum = sorted.GetValue(0U);
+                // TakeTop broadcasts one score bit pattern across each equal run.
+                // Retain that path when the selected interval may contain +/-0.
+                if (!(boundary > 0.0F || maximum < 0.0F) || NativeScoresNeedFallback(nAlign)) {
+                    return false;
+                }
             }
         }
         auto extScore = ubTrunk_;
@@ -639,8 +721,7 @@ private:
         auto sorted2 = ubTrunk_[sort2];
         auto tmp = ubTrunk_[tmp2];
         AscendC::PipeBarrier<PIPE_V>();
-        AscendC::Sort<float, true>(sorted2, key, slotI.ReinterpretCast<uint32_t>(), tmp,
-                                   static_cast<int32_t>(mAlign / MSA_TOPK_SORT32_LEN));
+        MsaTopkSort(sorted2, key, slotI.ReinterpretCast<uint32_t>(), tmp, mAlign);
         auto slotOut = ubTrunk_[keyBase].ReinterpretCast<uint32_t>();
         auto dummy = ubTrunk_[keyBase + mAlign];
         AscendC::PipeBarrier<PIPE_V>();
@@ -670,7 +751,7 @@ private:
     }
 
     __aicore__ inline void SelectBySort(const AscendC::GlobalTensor<float>& score, uint64_t rowBase, uint32_t valid,
-                                        uint32_t limit, uint32_t rowStride)
+                                        uint32_t limit, uint32_t rowStride, bool firstChunkSorted)
     {
         nsel_ = 0;
         for (uint32_t begin = 0; begin < valid; begin += MSA_TOPK_SORT_CHUNK) {
@@ -686,15 +767,20 @@ private:
                 }
                 return;
             }
-            SortColumns(begin, count, score, rowBase);
-            uint32_t nAlign = MsaAlignUpPow2(count, MSA_TOPK_SORT32_LEN);
-            if (nAlign < MSA_TOPK_SORT32_LEN) {
-                nAlign = MSA_TOPK_SORT32_LEN;
+            if (begin != 0U || !firstChunkSorted) {
+                SortColumns(begin, count, score, rowBase);
             }
+            const uint32_t nAlign = ColumnSortLength(count);
             auto sorted = ubTrunk_[nAlign * MSA_TOPK_SORT_PAIR];
             uint32_t nChunk = 0;
-            TakeTop(sorted, nAlign, static_cast<int32_t>(begin), static_cast<int32_t>(begin + count), limit, cand_,
-                    nChunk);
+            bool compacted = false;
+            if constexpr (NATIVE_A8C8) {
+                compacted = TakeNativeChunk(count, nAlign, MsaMinU32(count, limit), cand_, nChunk);
+            }
+            if (!compacted) {
+                TakeTop(sorted, nAlign, static_cast<int32_t>(begin), static_cast<int32_t>(begin + count), limit, cand_,
+                        nChunk);
+            }
             if (nsel_ == 0U) {
                 for (uint32_t i = 0; i < nChunk; ++i) {
                     sel_[i] = cand_[i];
@@ -912,13 +998,14 @@ private:
                                       tailStart, writeValues)) {
             return;
         }
-        if (limit > 0U && tailStart == 0U &&
+        bool firstChunkSorted = false;
+        if (limit > 0U && (NATIVE_A8C8 || tailStart == 0U) &&
             EmitIndexOrder(score, indices, values, rowBase, outBase, valid, limit, k, tiling->strideOutToken,
-                           writeValues)) {
+                           writeValues, firstChunkSorted)) {
             return;
         }
         if (limit > 0U) {
-            SelectBySort(score, rowBase, valid, limit, tiling->strideOutToken);
+            SelectBySort(score, rowBase, valid, limit, tiling->strideOutToken, firstChunkSorted);
         }
         WriteOutputs(indices, values, outBase, k, tailStart, writeValues);
     }

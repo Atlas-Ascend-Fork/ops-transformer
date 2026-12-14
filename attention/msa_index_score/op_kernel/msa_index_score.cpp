@@ -27,6 +27,8 @@
 #include "arch35/fp8_pipeline/msa_fp8_pipeline_adapter.h"
 #else
 #include "arch22/msa_index_score_kernel_arch22.h"
+#include "arch22/msa_index_score_a8c8_block16_arch22.h"
+#include "arch22/msa_index_score_a8c8_block16_topk_arch22.h"
 #endif
 
 using namespace MsaIndexScoreNs;
@@ -179,6 +181,61 @@ __global__ __aicore__ void msa_index_score(GM_ADDR query, GM_ADDR key, GM_ADDR s
     } else if constexpr (schMode == MSA_TILING_KEY_FP16_INT8) {
         MSA_INVOKE_KERNEL(half, true);
 #if (__CCE_AICORE__ != 310)
+    } else if constexpr (schMode == MSA_TILING_KEY_INT8_INT8_BLK16 || schMode == MSA_TILING_KEY_INT8_INT8_BLK16_NZ) {
+        const bool topkOutput = tilingDataIn.returnChoice != MSA_RETURN_SCORE;
+        if (topkOutput) {
+            // Indices-only requests that fit in K do not need a score workspace.
+            score = tilingDataIn.scoreWorkspaceElems == 0U ?
+                        nullptr :
+                        reinterpret_cast<GM_ADDR>(reinterpret_cast<__gm__ float*>(userWs) +
+                                                  tilingDataIn.scoreWorkspaceElems);
+        }
+        if (!topkOutput || score != nullptr) {
+#define MSA_RUN_POOL16(C, Fast) \
+    do { \
+        MsaA8c8Block16<C, Fast> op; \
+        op.Init(query, key, blockTable, queryScale, keyScale, actualSeqQlen, actualSeqKlen, startLoc, score, userWs, \
+                tilingData); \
+        op.Process(); \
+    } while (0)
+            if constexpr (schMode == MSA_TILING_KEY_INT8_INT8_BLK16_NZ) {
+                if (reinterpret_cast<uint64_t>(query) % MSA_DATABLOCK_BYTES == 0U &&
+                    reinterpret_cast<uint64_t>(key) % MSA_DATABLOCK_BYTES == 0U &&
+                    tilingDataIn.strideKvBlock % MSA_DATABLOCK_BYTES == 0U) {
+                    MSA_RUN_POOL16(4U, true);
+                } else {
+                    MSA_RUN_POOL16(4U, false);
+                }
+            } else {
+                switch (tilingDataIn.compressFactor) {
+                    case 2U:
+                        MSA_RUN_POOL16(2U, false);
+                        break;
+                    case 4U:
+                        MSA_RUN_POOL16(4U, false);
+                        break;
+                    case 8U:
+                        MSA_RUN_POOL16(8U, false);
+                        break;
+                    case 16U:
+                        MSA_RUN_POOL16(16U, false);
+                        break;
+                    default:
+                        MSA_RUN_POOL16(1U, false);
+                        break;
+                }
+            }
+#undef MSA_RUN_POOL16
+        }
+        if (topkOutput) {
+            if (score != nullptr) {
+                AscendC::SyncAll<false>();
+            }
+            if ASCEND_IS_AIV {
+                MsaA8c8Block16Topk topk;
+                topk.Run(tilingData, score, sparseIndices, sparseValues, sparseCount, actualSeqQlen, actualSeqKlen);
+            }
+        }
     } else if constexpr (scoreMode == MSA_TILING_KEY_INT8_INT8_FIXED) {
         constexpr bool MIX_ONE_WIDE = false;
         constexpr bool PLAN_REQUESTS = true;

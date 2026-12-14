@@ -38,8 +38,7 @@ constexpr int64_t SCALE_TND_DIM = 2;
 constexpr int64_t ATTEN_MASK_DIM = 2;
 constexpr int64_t SCORE_STRIDE_ALIGN = 16;
 constexpr int64_t SUPPORTED_BLOCK_SIZE = 128;
-constexpr int64_t BLOCK16_SIZE = 16; // BSND/BNSD，以及 BBND/BNBD 页长 16。TND 固定 128
-constexpr int64_t BLOCK16_TOPK = 128;
+constexpr int64_t BLOCK16_SIZE = 16; // 逻辑 pooling 块长，与分页 key 的物理页长独立。
 constexpr int64_t HEAD_DIM_ALIGN = 16;
 constexpr int64_t MAX_HEAD_DIM = 128;
 constexpr int64_t MXFP4_PACKED_HEAD_DIM_FOR_D64 = 32;
@@ -337,6 +336,11 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> msa_index_score_v2(
     const int64_t poolBlockSize = pool_block_size;
     TORCH_CHECK(poolBlockSize == SUPPORTED_BLOCK_SIZE || poolBlockSize == BLOCK16_SIZE,
                 "pool_block_size must be 16 or 128, got ", poolBlockSize);
+    if (query.scalar_type() == at::kChar && poolBlockSize == BLOCK16_SIZE) {
+        TORCH_CHECK(
+            layoutQueryStr == "TND" && (layoutKeyStr == "TND" || layoutKeyStr == "BBND" || layoutKeyStr == "BNBD"),
+            "A8C8 block16 requires TND query and TND, BBND or BNBD key.");
+    }
     if (layoutKeyStr == "BSND" || layoutKeyStr == "BNSD") {
         TORCH_CHECK(poolBlockSize == BLOCK16_SIZE || batchKey128,
                     "BSND/BNSD requires block16, or block128 with TND query, got ", poolBlockSize);
@@ -402,10 +406,10 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> msa_index_score_v2(
     const int64_t score_heads = (poolBlockSize == BLOCK16_SIZE) ? 1 : num_q_heads;
     TORCH_CHECK(return_choice >= 0 && return_choice <= 2, "return_choice must be 0, 1 or 2, got ", return_choice);
     const bool topk = return_choice != 0;
-    TORCH_CHECK(!topk || (topk_count >= 1 && topk_count <= 128 && (poolBlockSize != BLOCK16_SIZE || topk_count == 128)),
+    const bool fixedBlock16 = poolBlockSize == BLOCK16_SIZE && query.scalar_type() != at::kChar;
+    TORCH_CHECK(!topk || (topk_count >= 1 && topk_count <= 128 && (!fixedBlock16 || topk_count == 128)),
                 "Invalid topk");
-    // 块长 16 且 return_choice=0 时用户可见 score 是 FLOAT16。块长 128 仍是 FLOAT。
-    const auto scoreDtype = (!topk && poolBlockSize == BLOCK16_SIZE) ? at::kHalf : at::kFloat;
+    const auto scoreDtype = (!topk && fixedBlock16) ? at::kHalf : at::kFloat;
     at::Tensor score = topk ? at::empty({0}, query.options().dtype(at::kFloat)) :
                               at::empty({score_heads, total_q, score_stride}, query.options().dtype(scoreDtype));
     at::Tensor sparse_indices = topk ? at::empty({score_heads, total_q, topk_count}, query.options().dtype(at::kInt)) :

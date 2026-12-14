@@ -32,6 +32,7 @@ constexpr uint32_t MSA_ROW_TILE_M = 128;
 // Cube L0A fractal / 向量归约对齐行数。末尾短 tile 不足该值时向前重叠。
 constexpr uint32_t MSA_M_ALIGN = 16;
 constexpr uint32_t MSA_PACKET_MIN_M = MSA_M_ALIGN + 1U;
+constexpr uint32_t MSA_SHORT_PACKET_MIN_PAGES = 1024U;
 // Two rounded page accumulators share one 64 KiB L0C bank.
 constexpr uint32_t MSA_PACKET_MAX_M = 4U * MSA_M_ALIGN;
 // Reserved upper gqaGroup bit; the lower bits retain the actual GQA ratio.
@@ -166,6 +167,12 @@ MSA_FN bool MsaIsSeqKeyLayout(uint32_t keyLayout)
 // BBND/BNBD 页长 16。MSA_BLOCK_SIZE 仍是 Cube 的 N：一次 GEMM 的 128 列
 // 恰好是 MSA_BLOCKS_PER_STILE 个逻辑 page。
 constexpr uint32_t MSA_BLOCK16_SIZE = 16;
+constexpr uint32_t MSA_A8C8_BLOCK16_STAGES = 2;
+constexpr uint32_t MSA_A8C8_C4_GROUP_SIZE = 2;
+constexpr uint32_t MSA_A8C8_C4_GROUP_STAGES = 2;
+constexpr uint32_t MSA_A8C8_C4_FAST_PACKET_GROUPS = 8;
+constexpr uint32_t MSA_A8C8_C4_GROUP_MIN_SCORE_BLOCKS = 512;
+
 static_assert(MSA_BLOCK16_SIZE * MSA_BLOCKS_PER_STILE == MSA_BLOCK_SIZE,
               "16-token pages must pack into one Cube N tile");
 
@@ -180,6 +187,8 @@ constexpr uint16_t MSA_FLAG_K_READY = 3;
 constexpr uint16_t MSA_FLAG_K_READY_REVERSE = 4;
 constexpr uint16_t MSA_FLAG_K_READY_2 = 5;
 constexpr uint16_t MSA_FLAG_K_READY_3 = 6;
+// The fast C4 schedule uses four consecutive notification counters.
+constexpr uint16_t MSA_FLAG_FIRST_S_READY = 7;
 
 // Mode 0 grouped TopK runs only on arch35. The overlapping arch22 K flags are
 // architecture-exclusive, and the grouped Cube uses internal L1B (no L1B_FREE flag).
@@ -347,6 +356,8 @@ MSA_FN constexpr uint32_t MsaAlignUpPow2(uint32_t value, uint32_t align)
 #define MSA_TILING_KEY_INT8_INT8_FIXED_PAIRED_GROUP_MASK_TOPK 32
 #define MSA_TILING_KEY_INT8_INT8_FIXED_WIDE_SCORE_TOPK 33
 #define MSA_TILING_KEY_INT8_INT8_FIXED_MIX_ONE 36
+#define MSA_TILING_KEY_INT8_INT8_BLK16 73
+#define MSA_TILING_KEY_INT8_INT8_BLK16_NZ 74
 
 // Native scale metadata is appended after the existing K/Q scratch region.
 // Public tensor arguments and the tiling POD retain their current layout.

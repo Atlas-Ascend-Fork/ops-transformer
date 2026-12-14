@@ -21,7 +21,7 @@ DEFAULT_LOCAL_BLOCKS = 1
 DEFAULT_LAYOUT_KEY = "BBND"
 SUPPORTED_LAYOUT_KEYS = ("TND", "BSND", "BNSD", "BBND", "BNBD")
 SEQ_LAYOUT_KEYS = ("TND", "BSND", "BNSD")
-# BSND/BNSD，以及 BBND/BNBD 页长 16。TND 固定 128，每个 head 只做一次块内 maxpool。
+# 块长 16 做块内及跨 head 两级 maxpool，物理页长与逻辑块长独立。
 BLOCK16_SIZE = 16
 BLOCK16_TOPK = 128
 PA_BLOCK_SIZE = 128
@@ -170,6 +170,22 @@ def _round_up(value: int, align: int) -> int:
     return (value + align - 1) // align * align
 
 
+def _check_a8c8_block16(
+    query, key, layout_query, layout_key, pool_block_size, compress_factor
+):
+    if query.dtype != torch.int8 or int(pool_block_size) != BLOCK16_SIZE:
+        return
+    torch._check(key.dtype == torch.int8, lambda: "A8C8 requires int8 query and key")
+    torch._check(
+        layout_query == "TND" and layout_key in ("TND", "BBND", "BNBD"),
+        lambda: "A8C8 block16 requires TND query and TND, BBND or BNBD key",
+    )
+    torch._check(
+        int(compress_factor) in (1, 2, 4, 8, 16),
+        lambda: "A8C8 block16 supports compress_factor in (1, 2, 4, 8, 16)",
+    )
+
+
 def _normalize_layout_query(layout_query: Optional[str]) -> str:
     layout = (
         "TND"
@@ -300,10 +316,15 @@ class MsaIndexScoreV2OpBuilder(OpBuilder):
                 layout_query,
                 compress_factor=compress_factor,
             )
+            _check_a8c8_block16(query, key, layout_query, layout, blk, compress_factor)
             if int(return_choice) in (1, 2):
                 torch._check(
                     1 <= int(topk) <= 128
-                    and (blk != BLOCK16_SIZE or int(topk) == BLOCK16_TOPK),
+                    and (
+                        blk != BLOCK16_SIZE
+                        or query.dtype == torch.int8
+                        or int(topk) == BLOCK16_TOPK
+                    ),
                     lambda: "Invalid topk for the selected pool_block_size",
                 )
                 return torch.empty(
@@ -340,7 +361,11 @@ class MsaIndexScoreV2OpBuilder(OpBuilder):
                     )
             score_stride = _round_up(int(max_blocks), SCORE_STRIDE_ALIGN)
             score_heads = 1 if blk == BLOCK16_SIZE else num_q_heads
-            score_dtype = torch.float16 if blk == BLOCK16_SIZE else torch.float32
+            score_dtype = (
+                torch.float16
+                if blk == BLOCK16_SIZE and query.dtype != torch.int8
+                else torch.float32
+            )
             return torch.empty(
                 (score_heads, total_q, score_stride),
                 dtype=score_dtype,
@@ -395,6 +420,9 @@ def _msa_index_score_v2(
     )
     if layout == "BBND" and key.dim() == 3 and int(key.size(1)) == 128:
         key = key.unsqueeze(2)
+    _check_a8c8_block16(
+        query, key, layout_query, layout, pool_block_size, compress_factor
+    )
     # The C++ wrapper follows the PR15456 tensor order.
     score, indices, _values, _count = _get_op_module().msa_index_score_v2(
         query,
@@ -442,24 +470,24 @@ def msa_index_score_v2(
 ):
     """调用 aclnnMsaIndexScoreV2，计算每个逻辑块的分数或返回 TopK。
 
-    Atlas A2/A3 的 A8C8 输入为 INT8 Q/K，query_scale 为 FP32 [Tq,Hq]，
-    key_scale 为 FP32 逐 K token 系数。
-    start_loc 是逻辑打分块索引，例如 token 位置129、块长128时传入1。
-    A8C8 使用 TND query、块长128和 compress_factor=1。
+    Atlas A2/A3 的 A8C8 使用 INT8 Q/K，query 为 TND，key 支持 TND、BBND、BNBD。
+    query_scale 为 FP32 [Tq,Hq]，key_scale 为每个压缩后 key 行的 FP32 系数。
+    块长 16 支持 compress_factor=1、2、4、8、16，物理页长可为 16、128 或 128/compress_factor。
+    start_loc 是逻辑打分块索引，例如 token 位置 129、块长 128 时传入 1。
 
     query 支持 TND、BSND、BNSD。非分页 key 与 query 布局一致，
     块长 128 也支持 TND query 配 BSND/BNSD key。分页 key 支持 BBND、BNBD，
     需要传入 block_table。长度张量可放在 CPU 或 NPU，图捕获时使用 NPU 长度张量。
 
-    块长 128 按 head 取块内最大值。Ascend 950 支持块长 16，先取块内最大值，
+    块长 128 按 head 取块内最大值。A2/A3 的 A8C8 和 Ascend 950 的块长 16 均先取块内最大值，
     再取跨 head 最大值并缩放。FP8 的 query 与 key 类型相同，query_scale 和 key_scale 均传 None。
     MXFP4 则需要分别传入 query_scale 和 key_scale（每 32 个元素一组 E8M0）。
-    块长 16 支持 compress_factor > 1，实际序列长度仍按压缩前的 token 数传入。
+    压缩 key 的实际序列长度仍按压缩前的 token 数传入。
 
-    return_choice 为 0 时返回 score，块长 128 为 float32，块长 16 为 float16。
-    Atlas A2/A3 的 fp16、bf16、A8C8 及 Ascend 950 支持为 1 时返回 int32 索引和每行有效块数，
+    return_choice 为 0 时返回 score，A8C8 和块长 128 为 float32，Ascend 950 块长 16 为 float16。
+    return_choice 为 1 时返回 int32 索引和每行有效块数，
     为 2 时再返回 float32 分值。有效块数 shape 为 ``[H, T1]``，H 在块长 16 时为 1。
-    块长 128 的 topk 支持 1 到 128，块长 16 的 topk 固定为 128。
+    A8C8 和块长 128 的 topk 支持 1 到 128，Ascend 950 块长 16 的 topk 固定为 128。
     """
     layout_query = _normalize_layout_query(layout_query)
     layout_key = _normalize_layout_key(layout_key)
@@ -477,6 +505,9 @@ def msa_index_score_v2(
         pool_block_size,
         layout_query,
         compress_factor=compress_factor,
+    )
+    _check_a8c8_block16(
+        query, key, layout_query, layout_key, pool_block_size, compress_factor
     )
     host_qlen = _host_lengths(actual_seq_qlen, start_loc, query, layout_query)
     host_klen = _host_lengths(

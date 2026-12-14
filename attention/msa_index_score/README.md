@@ -71,10 +71,10 @@
 | layout_query | 属性 | `TND` / `BSND` / `BNSD`。默认`TND`。（aclnnMsaIndexScore接口不支持设置，固定为`TND`；aclnnMsaIndexScoreV2接口支持设置） | STRING | - |
 | pool_block_size | 属性 | 每个score归约的token数，只允许16 / 128，默认128。（aclnnMsaIndexScore接口不支持设置，固定为128；aclnnMsaIndexScoreV2接口支持设置） | INT64 | - |
 | return_choice | 属性 | 默认0，只输出`score`。1输出`sparse_indices`和`sparse_count`。2再输出`sparse_values`。 | INT64 | - |
-| topk | 属性 | 每行TopK输出槽数。仅`return_choice`为1或2时生效。块长128时默认16，范围1到128。块长16时必须为128。 | INT64 | - |
-| compress_factor | 属性 | key的压缩倍数。1表示不压缩，默认1。4表示输入时已把4个token压成一行，当前仅预留。 | INT64 | - |
-| score | 输出 | 逐block重要性分数。仅`return_choice=0`时输出。块长128的shape为$[N1, T1, RoundUp(maxBlockNumPerSeq, 16)]$；块长16做完head间max后head维为1，shape为$[1, T1, RoundUp(maxBlockNumPerSeq, 16)]$。 | FLOAT（块长128）、FLOAT16（块长16） | ND |
-| sparse_indices | 输出 | TopK选中的逻辑block列号。`return_choice`为1或2时输出。块长128的shape为$[N1, T1, topk]$，块长16的shape为$[1, T1, 128]$。未用槽位填`-1`。 | INT32 | ND |
+| topk | 属性 | 每行TopK输出槽数。仅`return_choice`为1或2时生效。块长128时默认16，范围1到128。A2/A3 A8C8的块长16同样支持1到128，Ascend 950的块长16仍必须为128。 | INT64 | - |
+| compress_factor | 属性 | key的压缩倍数。默认1，表示不压缩。A2/A3 A8C8和Ascend 950的块长16支持1、2、4、8、16，key由调用方提前压缩。其余场景只支持1。 | INT64 | - |
+| score | 输出 | 逐block重要性分数。仅`return_choice=0`时输出。块长128的shape为$[N1, T1, RoundUp(maxBlockNumPerSeq, 16)]$；块长16做完head间max后head维为1，shape为$[1, T1, RoundUp(maxBlockNumPerSeq, 16)]$。 | FLOAT（块长128及A2/A3 A8C8块长16）、FLOAT16（Ascend 950块长16） | ND |
+| sparse_indices | 输出 | TopK选中的逻辑block列号。`return_choice`为1或2时输出。块长128的shape为$[N1, T1, topk]$，块长16的shape为$[1, T1, topk]$，其中Ascend 950要求topk为128。未用槽位填`-1`。 | INT32 | ND |
 | sparse_values | 输出 | 与`sparse_indices`对应的分数。仅`return_choice=2`。shape与indices相同。不足k为`-inf`。 | FLOAT | ND |
 | sparse_count | 输出 | 每行有效块个数，等于该行`sparse_indices`中大于等于0的个数。`return_choice`为1或2时输出。块长128的shape为$[N1, T1]$，块长16的shape为$[1, T1]$。 | INT32 | ND |
 

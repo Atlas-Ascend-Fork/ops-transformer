@@ -20,12 +20,31 @@ public:
     struct Params {};
     using LayoutSrc = Catlass::layout::zN;
     using LayoutDst = Catlass::layout::RowMajor;
+    static constexpr float RESTORE_SCALE = 1024.0F;
 
     __aicore__ inline MsaNativeHalfCopy() = default;
     __aicore__ inline explicit MsaNativeHalfCopy(const Params&) {}
 
     __aicore__ inline void operator()(const AscendC::GlobalTensor<half>& dst, const AscendC::LocalTensor<int32_t>& src,
                                       const LayoutDst& dstLayout, const LayoutSrc& srcLayout, uint8_t unitFlag = 0)
+    {
+        auto params = MakeParams(dstLayout, srcLayout, unitFlag);
+        AscendC::Fixpipe<half, int32_t, AscendC::CFG_ROW_MAJOR>(dst, src, params);
+    }
+
+    __aicore__ inline void FixedScaledNz(const AscendC::GlobalTensor<half>& dst,
+                                         const AscendC::LocalTensor<int32_t>& src, const LayoutDst& dstLayout,
+                                         const LayoutSrc& srcLayout, uint8_t unitFlag)
+    {
+        auto params = MakeParams(dstLayout, srcLayout, unitFlag);
+        // One FP16 C0 row is a 32-byte destination datablock.
+        params.dstStride = params.mSize;
+        AscendC::Fixpipe<half, int32_t, AscendC::CFG_NZ>(dst, src, params);
+    }
+
+private:
+    __aicore__ inline static AscendC::FixpipeParamsV220 MakeParams(const LayoutDst& dstLayout,
+                                                                   const LayoutSrc& srcLayout, uint8_t unitFlag)
     {
         AscendC::FixpipeParamsV220 params;
         params.mSize = dstLayout.shape(0);
@@ -36,7 +55,7 @@ public:
         params.unitFlag = unitFlag;
         params.quantPre = QuantMode_t::DEQF16;
         params.deqScalar = 0x3a800000ULL; // FP32 encoding of 2^-10.
-        AscendC::Fixpipe<half, int32_t, AscendC::CFG_ROW_MAJOR>(dst, src, params);
+        return params;
     }
 };
 

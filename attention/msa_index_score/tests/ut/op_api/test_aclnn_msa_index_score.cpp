@@ -16,6 +16,7 @@
 #include "gtest/gtest.h"
 #include "base/err_mgr.h"
 #include "../../../op_api/aclnn_msa_index_score.h"
+#include "../../../op_api/aclnn_msa_index_score_v2.h"
 #include "op_api_ut_common/tensor_desc.h"
 #include "opdev/op_dfx.h"
 #include "opdev/op_errno.h"
@@ -243,6 +244,35 @@ TEST_F(MsaIndexScoreOpapiUt, V1RejectsInt8Query)
 {
     query = TensorDesc({QUERY_TOKENS, QUERY_HEADS, HEAD_DIM}, ACL_INT8, ACL_FORMAT_ND).ToAclType();
     ExpectInvalid(Workspace(0, nullptr));
+}
+
+TEST_F(MsaIndexScoreOpapiUt, V2ForwardsA8c8Pool16VariableCompressionAndTopk)
+{
+    query = TensorDesc({QUERY_TOKENS, QUERY_HEADS, HEAD_DIM}, ACL_INT8, ACL_FORMAT_ND).ToAclType();
+    qlen = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND).ToAclType();
+    auto queryScale = TensorDesc({QUERY_TOKENS, QUERY_HEADS}, ACL_FLOAT, ACL_FORMAT_ND).ToAclType();
+    for (const int64_t compression : {1, 2, 4, 8, 16}) {
+        const int64_t page = 128 / compression;
+        key = TensorDesc({PAGED_LOGICAL_BLOCKS, page, 1, HEAD_DIM}, ACL_INT8, ACL_FORMAT_ND).ToAclType();
+        auto keyScale = TensorDesc({PAGED_LOGICAL_BLOCKS, 1, page}, ACL_FLOAT, ACL_FORMAT_ND).ToAclType();
+        score = TensorDesc({1, QUERY_TOKENS, ALIGNED_SCORE_BLOCKS}, ACL_FLOAT, ACL_FORMAT_ND).ToAclType();
+        for (const int64_t k : {1, 7, 16, 127, 128}) {
+            indices = TensorDesc({1, QUERY_TOKENS, k}, ACL_INT32, ACL_FORMAT_ND).ToAclType();
+            values = TensorDesc({1, QUERY_TOKENS, k}, ACL_FLOAT, ACL_FORMAT_ND).ToAclType();
+            count = TensorDesc({1, QUERY_TOKENS}, ACL_INT32, ACL_FORMAT_ND).ToAclType();
+            for (const int64_t choice : {0, 1, 2}) {
+                SCOPED_TRACE(testing::Message() << "C=" << compression << " K=" << k << " RC=" << choice);
+                char keyLayout[] = "BBND", queryLayout[] = "TND";
+                // The mocked inner operator tests forwarding. Host tiling UTs validate these contracts.
+                ExpectSuccess(aclnnMsaIndexScoreV2GetWorkspaceSize(
+                    query.get(), key.get(), startLoc.get(), table.get(), queryScale.get(), keyScale.get(), nullptr,
+                    qlen.get(), klen.get(), keyLayout, 0, 0, 0, queryLayout, 16, choice, k, compression,
+                    choice == 0 ? score.get() : nullptr, choice == 0 ? nullptr : indices.get(),
+                    choice == 2 ? values.get() : nullptr, choice == 0 ? nullptr : count.get(), &workspaceSize,
+                    &executor));
+            }
+        }
+    }
 }
 
 TEST_F(MsaIndexScoreOpapiUt, PagedBlockLimitsUseTableWidth)

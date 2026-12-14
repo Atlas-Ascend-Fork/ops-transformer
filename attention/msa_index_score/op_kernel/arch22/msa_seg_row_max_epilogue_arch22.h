@@ -22,6 +22,7 @@
 #define MSA_SEG_ROW_MAX_EPILOGUE_ARCH22_H
 
 #include "kernel_operator.h"
+#include "msa_score_ops_arch22.h"
 
 #include "../catlass/arch/msa_arch.hpp"
 #include "../catlass/arch/msa_resource.hpp"
@@ -131,8 +132,12 @@ public:
 
         if constexpr (FIXED_SCALE) {
             for (uint32_t i = 0; i < SCALE_STAGES; ++i) {
-                ubScalePing_[i] =
-                    resource.ubBuf.template GetBufferByByte<float>(UB_OFF_DEQ + i * SCALE_STILE_ELEMS * sizeof(float));
+                // The FP16-only reduction scratch is idle on the fixed-scale path.
+                // Put the two 64-lane FP32 sources eight UB bank groups apart.
+                constexpr uint32_t scaleSkew = PREFILL_OPT && GROUP_MASK ? 256U : 0U;
+                static_assert(scaleSkew <= UB_SIZE_RED16);
+                ubScalePing_[i] = resource.ubBuf.template GetBufferByByte<float>(UB_OFF_DEQ + scaleSkew +
+                                                                                 i * SCALE_STILE_ELEMS * sizeof(float));
             }
             fixedQuery_ = resource.ubBuf.template GetBufferByByte<float>(UB_OFF_QUERY_SCALE);
             fixedQueryBroadcast_ = resource.ubBuf.template GetBufferByByte<float>(UB_OFF_QUERY_BROADCAST);

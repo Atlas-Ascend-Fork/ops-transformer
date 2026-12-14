@@ -86,8 +86,12 @@ __aicore__ inline void ComputeNativePairedSTile(BlockMmad& blockMmad, const MsaT
     const uint32_t pageStride = MSA_BLOCK_SIZE * MSA_K_TILE;
     uint64_t pairPageOff[MSA_BLOCKS_PER_STILE];
     uint8_t pairPageScratch[MSA_BLOCKS_PER_STILE];
-    uint32_t pairPageCount = 0;
-    for (uint32_t j = 0; j < MSA_BLOCKS_PER_STILE; ++j) {
+    // Carry one direct page across S tiles of this task only. The previous
+    // iteration issued it in the spare L1 slot before consuming its last pair.
+    const bool direct = allPagedKeysDirect_ && BlockMmad::STAGES >= 3 && tiling_->pageSize == MSA_BLOCK_SIZE;
+    const uint32_t carried = direct && !needLoadL1 ? 1U : 0U;
+    uint32_t pairPageCount = carried;
+    for (uint32_t j = carried; j < MSA_BLOCKS_PER_STILE; ++j) {
         const uint32_t blk = blkBase + j;
         if (blk >= task.visibleEndBlk) {
             break;
@@ -104,15 +108,19 @@ __aicore__ inline void ComputeNativePairedSTile(BlockMmad& blockMmad, const MsaT
         blockMmad.LoadQ(queryTile, layoutQ, shape);
     }
     const uint32_t pairDepth = pairPageCount < BlockMmad::STAGES ? pairPageCount : BlockMmad::STAGES;
-    uint32_t pairIssued = 0;
+    uint32_t pairIssued = carried;
     for (; pairIssued < pairDepth; ++pairIssued) {
         IssuePageK(blockMmad, pairPageScratch[pairIssued], pairPageOff[pairIssued], shape, layoutKScratch, layoutKGm);
     }
     uint32_t pairConsumed = 0;
     while (pairConsumed < pairPageCount) {
-        uint32_t batch = 1U;
-        if (pairConsumed + 1U < pairPageCount && blockMmad.CanConsumePair()) {
-            batch = 2U;
+        const uint32_t batch = pairConsumed + 1U < pairPageCount && blockMmad.CanConsumePair() ? 2U : 1U;
+        if (direct && pairConsumed + batch == MSA_BLOCKS_PER_STILE &&
+            blkBase / MSA_BLOCKS_PER_STILE + 1U < task.sStileEnd &&
+            blkBase + MSA_BLOCKS_PER_STILE < task.visibleEndBlk) {
+            blockMmad.IssueK(gKeyInt8_[KeyBlockGmOffset(task, blkBase + MSA_BLOCKS_PER_STILE)], layoutKGm, shape);
+        }
+        if (batch == 2U) {
             blockMmad.ConsumePair(gWorkspace_[sBase + static_cast<uint64_t>(pairConsumed) * MSA_BLOCK_SIZE], layoutS,
                                   shape);
         } else {

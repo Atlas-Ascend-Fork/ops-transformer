@@ -319,7 +319,76 @@ public:
         ++kInflight_;
     }
 
+    // Put several physically separate N segments in one L1B tile. The caller
+    // appends in aligned N order and consumes the assembled tile only once.
+    __aicore__ inline void AppendKSegment(const AscendC::GlobalTensor<ElementB>& gmB, const LayoutB& segment,
+                                          uint32_t nOffset, bool last)
+    {
+        static_assert(std::is_same_v<ElementB, int8_t>);
+        const uint32_t slot = l1ListId_;
+        if (nOffset == 0U) {
+            AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(l1BEventList_[slot]);
+        }
+        const auto layoutB = LayoutBInL1::template MakeLayout<ElementB>(L1_K, L1_N);
+        const uint32_t offset = layoutB.GetOffset(Catlass::MatrixCoord{0U, nOffset});
+        copyGmToL1B_(l1BTensorList_[slot][offset], gmB, layoutB, segment);
+        if (last) {
+            AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1BEventList_[slot]);
+            l1ListId_ = (slot + 1U < STAGES) ? (slot + 1U) : 0U;
+            ++kInflight_;
+        }
+    }
+
     // A paired zN rectangle must begin at physical C0; C1 followed by C0 wraps.
+    __aicore__ inline static AscendC::Nd2NzParams PrepareResidueKTileCopy(uint32_t dim, uint32_t tokenStride,
+                                                                          uint32_t phases)
+    {
+        static_assert(std::is_same_v<ElementB, int8_t>);
+        constexpr uint32_t elementsPerC0 = MSA_DATABLOCK_BYTES / sizeof(ElementB);
+        const auto layoutB = LayoutBInL1::template MakeLayout<ElementB>(L1_K, L1_N);
+        const uint32_t rowsPerPhase = L1_N / phases;
+        AscendC::Nd2NzParams copy;
+        copy.ndNum = phases;
+        copy.nValue = rowsPerPhase;
+        copy.dValue = dim;
+        copy.srcNdMatrixStride = tokenStride;
+        copy.srcDValue = phases * tokenStride;
+        copy.dstNzC0Stride = layoutB.stride(1) / elementsPerC0;
+        copy.dstNzNStride = layoutB.stride(2) / elementsPerC0;
+        copy.dstNzMatrixStride = layoutB.GetOffset(Catlass::MatrixCoord{0U, rowsPerPhase});
+        return copy;
+    }
+
+    __aicore__ inline void IssuePreparedResidueKTile(const AscendC::GlobalTensor<ElementB>& gmB,
+                                                     const AscendC::Nd2NzParams& copy)
+    {
+        const uint32_t slot = l1ListId_;
+        AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(l1BEventList_[slot]);
+        AscendC::DataCopy(l1BTensorList_[slot], gmB, copy);
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1BEventList_[slot]);
+        l1ListId_ = (slot + 1U < STAGES) ? (slot + 1U) : 0U;
+        ++kInflight_;
+    }
+
+    // Each physical page contributes a slice of every phase in the same L1 tile.
+    __aicore__ inline void AppendResiduePage(const AscendC::GlobalTensor<ElementB>& gmB, AscendC::Nd2NzParams copy,
+                                             uint32_t page, uint32_t pages)
+    {
+        const uint32_t slot = l1ListId_;
+        if (page == 0U) {
+            AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(l1BEventList_[slot]);
+        }
+        copy.nValue /= pages;
+        const auto layout = LayoutBInL1::template MakeLayout<ElementB>(L1_K, L1_N);
+        const uint32_t offset = layout.GetOffset(Catlass::MatrixCoord{0U, page * copy.nValue});
+        AscendC::DataCopy(l1BTensorList_[slot][offset], gmB, copy);
+        if (page + 1U == pages) {
+            AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1BEventList_[slot]);
+            l1ListId_ = (slot + 1U < STAGES) ? (slot + 1U) : 0U;
+            ++kInflight_;
+        }
+    }
+
     __aicore__ inline bool CanConsumePair() const
     {
         return l0CListId_ == 0U;
@@ -350,7 +419,7 @@ public:
 
     // 等最早发出的那页 K 进 L1，再做 L1→L0、MMA、fixpipe。Q 已在 L0A。
     __aicore__ inline void ConsumeK(const AscendC::GlobalTensor<ElementC>& gmC, const LayoutC& layoutC,
-                                    const Catlass::GemmCoord& actualShape)
+                                    const Catlass::GemmCoord& actualShape, bool keepNz = false)
     {
         const uint32_t slot = (l1ListId_ + STAGES - kInflight_) % STAGES;
         const uint32_t mRound = RoundUp<L1AAlignHelper::M_ALIGNED>(actualShape.m());
@@ -381,7 +450,15 @@ public:
 
         LayoutC layoutBlock = layoutC.GetTileLayout(actualShape.GetCoordMN());
         if constexpr (USE_UNIT_FLAG) {
-            copyL0CToGm_(gmC, l0CTensorList_[l0CListId_], layoutBlock, layoutInL0C, 0b11);
+            if constexpr (FIXED_SCALE_) {
+                if (keepNz) {
+                    copyL0CToGm_.FixedScaledNz(gmC, l0CTensorList_[l0CListId_], layoutBlock, layoutInL0C, 0b11);
+                } else {
+                    copyL0CToGm_(gmC, l0CTensorList_[l0CListId_], layoutBlock, layoutInL0C, 0b11);
+                }
+            } else {
+                copyL0CToGm_(gmC, l0CTensorList_[l0CListId_], layoutBlock, layoutInL0C, 0b11);
+            }
         } else {
             AscendC::SetFlag<AscendC::HardEvent::M_FIX>(l0CEventList_[l0CListId_]);
             AscendC::WaitFlag<AscendC::HardEvent::M_FIX>(l0CEventList_[l0CListId_]);

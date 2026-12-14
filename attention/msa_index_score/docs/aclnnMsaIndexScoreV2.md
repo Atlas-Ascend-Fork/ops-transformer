@@ -37,11 +37,11 @@
     $S$ 是每个query head的块内最大分数。`sparseMode=0` 时不加因果掩码，取3时按右下对齐的因果掩码将不可见位置置为 $-\infty$。同型浮点输入直接做点积，MXFP4的query和key用各自的E8M0系数逐32元素组缩放。
 
     - **块长128**：按head输出 $S$。由 `initBlocks` 标出的前缀块写入 $10^{30}$，由 `startLoc` 和 `localBlocks` 标出的局部块写入 $10^{29}$，两者重叠时取局部块的值。
-    - **块长16**：在块内max后再取head间max，$score=D^{-1/2}\log_2(e)\cdot\max_h S_h$，输出head维为1，dtype为FLOAT16。前缀块和局部块保留原分数。
+    - **块长 16**：在块内 max 后再取 head 间 max，$score=D^{-1/2}\log_2(e)\cdot\max_h S_h$，输出 head 维为 1。A2/A3 的 A8C8 输出 FLOAT，Ascend 950 输出 FLOAT16。前缀块和局部块保留原分数。
     - **压缩key**：每个逻辑块仍覆盖 `poolBlockSize` 个原始token，最多对 `poolBlockSize / compressFactor` 行key取max。例如块长16、压缩倍数4时，每块最多归约4行。有效KV长度仍按原始token计；在因果模式下，以每行覆盖的第一个token判断该行是否可见。
     - **融合TopK和输出顺序**：`returnChoice=0` 输出完整score。取1时输出 `sparseIndices` 和 `sparseCount`，取2时再输出 `sparseValues`。TopK按可见块的分数选取，同分优先取较小块号。
 
-      块长128每个head最多选 `topk` 个块，按块号升序写出。块长16在跨head归约后最多选128个块。可见块不超过128时按块号升序全部写出，否则优先保留可见前缀和局部块，并将最大入选块号移至最后一个有效槽。
+      块长 128 每个 head 最多选 `topk` 个块，按块号升序写出。块长 16 在跨 head 归约后最多选 `topk` 个块，A2/A3 A8C8 支持 1 到 128，Ascend 950 固定为 128。可见块不超过 `topk` 时按块号升序全部写出，否则优先保留可见前缀和局部块，并将最大入选块号移至最后一个有效槽。
 
       TopK不足的槽位填块号 `-1`。对应分数与score的对齐补位使用相同的填充值，块长128为FLOAT最小有限值，块长16为 $-\infty$。
 
@@ -179,7 +179,7 @@ aclnnStatus aclnnMsaIndexScoreV2(
       <td>A8C8和MXFP4 key时必选，禁止传入nullptr。其他场景传nullptr。</td>
       <td>A8C8为FLOAT，MXFP4为FLOAT8_E8M0</td>
       <td>ND</td>
-      <td>A8C8分页为 [NP,1,128]，TND为 [Tk,1] 或 [Tk]；MXFP4与key同布局，末维为D/32。</td>
+      <td>A8C8 分页为 [NP,1,P]，P 为物理页长，TND 为 [Tk,1] 或 [Tk]；MXFP4 与 key 同布局，末维为 D/32。</td>
       <td>-</td>
     </tr>
     <tr>
@@ -276,7 +276,7 @@ aclnnStatus aclnnMsaIndexScoreV2(
       <td>returnChoice</td>
       <td>输入</td>
       <td>输出模式。</td>
-      <td>各平台支持的输入类型均支持0、1、2。取0时输出完整score，取1时输出TopK块号和每行有效块数，取2时再输出对应分数。</td>
+      <td>支持 0、1、2。取 0 时输出完整 score，取 1 时输出 TopK 块号和每行有效块数，取 2 时再输出对应分数。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -286,7 +286,7 @@ aclnnStatus aclnnMsaIndexScoreV2(
       <td>topk</td>
       <td>输入</td>
       <td>每行的TopK输出槽数。</td>
-      <td>returnChoice=1 或2时，块长128支持1到128的整数，块长16只支持128。returnChoice=0 时不参与计算，仍须传入实参。</td>
+      <td>returnChoice=1 或 2 时，块长 128 和 A2/A3 A8C8 块长 16 支持 1 到 128 的整数，Ascend 950 块长 16 只支持 128。returnChoice=0 时不参与计算，仍须传入实参。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -296,7 +296,7 @@ aclnnStatus aclnnMsaIndexScoreV2(
       <td>compressFactor</td>
       <td>输入</td>
       <td>key的压缩倍数。</td>
-      <td>Ascend 950 且poolBlockSize=16时只支持1、2、4、8、16，其余场景只支持1。1表示未压缩。有效KV长度仍按原始token计，物理页长按key行计。</td>
+      <td>Ascend 950 且poolBlockSize=16时支持 1、2、4、8、16。A2/A3 的 A8C8 在 poolBlockSize=16 时同样支持 1、2、4、8、16，其余场景只支持 1。1 表示未压缩。有效 KV 长度仍按原始 token 计，物理页长按 key 行计。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -307,7 +307,7 @@ aclnnStatus aclnnMsaIndexScoreV2(
       <td>输出</td>
       <td>公式中的score。</td>
       <td>returnChoice=0 时必选，禁止传入nullptr。returnChoice=1 或2时传nullptr。末维按16对齐。</td>
-      <td>块长128为FLOAT，块长16为FLOAT16</td>
+      <td>块长 128 和 A2/A3 A8C8 块长 16 为 FLOAT，Ascend 950 块长 16 为 FLOAT16</td>
       <td>ND</td>
       <td>3（块长16为[1, T1, RoundUp(maxBlockNumPerSeq, 16)]，块长128为[N1, T1, RoundUp(maxBlockNumPerSeq, 16)]）</td>
       <td>-</td>
@@ -319,7 +319,7 @@ aclnnStatus aclnnMsaIndexScoreV2(
       <td>returnChoice=1 或2时必选，禁止传入nullptr。returnChoice=0 时传nullptr。</td>
       <td>INT32</td>
       <td>ND</td>
-      <td>3（块长128为 [N1,T1,topk]，块长16为 [1,T1,128]）</td>
+      <td>3（块长 128 为 [N1,T1,topk]，块长 16 为 [1,T1,topk]（Ascend 950 的 topk 为 128））</td>
       <td>-</td>
     </tr>
     <tr>
@@ -486,13 +486,17 @@ aclnnStatus aclnnMsaIndexScoreV2(
 - 同型浮点输入的两个缩放系数均传 `nullptr`。A8C8通过本V2接口调用，Qscale和Kscale均为FP32，Kscale连续存储。FLOAT16 query配INT8 key为预留组合。MXFP4×MXFP4仅支持 $N2=1$、$D=64$ 或128，两个E8M0缩放系数均必选，禁止传入 `nullptr`。
 - 分页key的物理页轴允许非连续，其余长度大于1的轴须为紧凑步长。分页key的缩放系数须按物理页紧凑存储。非分页key须连续。
 - 分页时，`blockTableOptional` 的第二维 $MB$ 可以大于实际使用的页数。每个物理页包含 $block\_size/(L/c)$ 个逻辑块，按页表容量分配时，score末维为 $\mathrm{RoundUp}(MB\times block\_size/(L/c),16)$。非分页按各请求逻辑块数的最大值分配，并向上对齐到16。整批无KV时，仍分配至少16列。
-- `initBlocks` 和 `localBlocks` 须为非负整数，且各自不超过逻辑块上限。块长16的TopK模式下，如果任何token可能看到超过128个逻辑块，两者之和不得超过128。
+- `initBlocks` 和 `localBlocks` 须为非负整数，且各自不超过逻辑块上限。块长 16 的 TopK 模式下，如果任何 token 可能看到超过 `topk` 个逻辑块，两者之和不得超过 `topk`。Ascend 950 的 `topk` 固定为 128。
+- 期望 Host Tiling 可读取 `actualSeqKlenOptional` 的值。不可读取时，按逻辑块容量估算可见块数上界。
 
 <!-- npu="A3, 910b" id8 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
     - query和key支持BFLOAT16、FLOAT16，以及同型INT8的A8C8。
     - `layoutQueryOptional`：仅支持`"TND"`。
-    - `poolBlockSize` 只支持128，BBND / BNBD的物理页长只支持128行。`compressFactor` 只支持1，`returnChoice` 支持0、1、2。
+    - 块长 128 的 BBND / BNBD 物理页长为 128 行，`returnChoice` 支持 0、1、2。`compressFactor` 只支持 1。
+    - A8C8 另支持 `poolBlockSize=16`，`returnChoice` 支持 0、1、2。key 布局支持 TND、BBND、BNBD，反量化后依次进行块内和跨 head max，取 0 时输出 FLOAT32 的单 head score，取 1 或 2 时直接按 FLOAT32 分数选出最多 `topk` 个逻辑块并输出 `sparseCount`，取 2 时同时输出 FLOAT32 入选分数。`topk` 支持 1 到 128 的任意整数。
+    - 块长 16 的 A8C8 score 路径将 INT32 点积乘固定倍率 `2⁻¹⁰` 并舍入到 FLOAT16。在 FLOAT32 中用 `2¹⁰` 恢复倍率后，再应用逐行 K scale 和逐 head Q scale。只返回 indices 且所有可见块都能直接入选时，无需计算 score。
+    - A8C8 的块长 16 支持 `compressFactor=1/2/4/8/16`，`returnChoice` 支持 0、1、2。每个逻辑块归约 `16/compressFactor` 行压缩 key，分页支持 16、128 或 `128/compressFactor` 行物理页。Kscale 对应压缩后的物理 key 行，`actualSeqKlenOptional` 按压缩前 token 数传入。
 <!-- end id8 -->
 <!-- npu="950" id9 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
@@ -529,11 +533,11 @@ int64_t GetShapeSize(const std::vector<int64_t>& shape) {
     shapeSize *= i;
   }
   return shapeSize;
-}
+  }
 
 int64_t RoundUp(int64_t value, int64_t align) {
   return (value + align - 1) / align * align;
-}
+  }
 
 int Init(int32_t deviceId, aclrtStream* stream) {
   auto ret = aclInit(nullptr);
@@ -552,7 +556,7 @@ int Init(int32_t deviceId, aclrtStream* stream) {
     return ret;
   }
   return 0;
-}
+  }
 
 template <typename T>
 int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& shape, void** deviceAddr,
@@ -578,7 +582,7 @@ int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& 
   *tensor = aclCreateTensor(shape.data(), shape.size(), dataType, strides.data(), 0, aclFormat::ACL_FORMAT_ND,
                             shape.data(), shape.size(), *deviceAddr);
   return 0;
-}
+  }
 
 struct TensorResources {
   void* queryDeviceAddr = nullptr;
@@ -675,7 +679,7 @@ int InitializeTensors(TensorResources& resources) {
     return ret;
   }
   return ACL_SUCCESS;
-}
+  }
 
 int ExecuteMsaIndexScore(TensorResources& resources, aclrtStream stream,
                          void** workspaceAddr, uint64_t* workspaceSize) {
@@ -720,10 +724,10 @@ int ExecuteMsaIndexScore(TensorResources& resources, aclrtStream stream,
 
   if (*workspaceSize > 0ULL) {
     ret = aclrtMalloc(workspaceAddr, *workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
-    if (!CHECK_RET(ret == ACL_SUCCESS)) {
+  if (!CHECK_RET(ret == ACL_SUCCESS)) {
       LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret);
-      return ret;
-    }
+    return ret;
+  }
   }
 
   ret = aclnnMsaIndexScoreV2(*workspaceAddr, *workspaceSize, executor, stream);
@@ -732,7 +736,7 @@ int ExecuteMsaIndexScore(TensorResources& resources, aclrtStream stream,
     return ret;
   }
   return ACL_SUCCESS;
-}
+  }
 
 int PrintScoreOutResult(const std::vector<int64_t>& shape, void** deviceAddr) {
   auto size = GetShapeSize(shape);
@@ -747,7 +751,7 @@ int PrintScoreOutResult(const std::vector<int64_t>& shape, void** deviceAddr) {
     LOG_PRINT("score result[%ld] is: %f\n", i, resultData[i]);
   }
   return ACL_SUCCESS;
-}
+  }
 
 void CleanupResources(TensorResources& resources, void* workspaceAddr,
                       aclrtStream stream, int32_t deviceId) {
@@ -809,7 +813,7 @@ void CleanupResources(TensorResources& resources, void* workspaceAddr,
   }
   aclrtResetDevice(deviceId);
   aclFinalize();
-}
+  }
 
 }  // namespace
 
@@ -854,9 +858,9 @@ int main() {
 
   PrintScoreOutResult(scoreShape, &resources.scoreDeviceAddr);
 
-  CleanupResources(resources, workspaceAddr, stream, deviceId);
+    CleanupResources(resources, workspaceAddr, stream, deviceId);
   return 0;
-}
+  }
 ```
 
 TND/BNBD与上面BBND示例的差异如下：
@@ -889,4 +893,4 @@ std::vector<int64_t> queryShapeBnsd = {B, N1, S1, D};
 std::vector<int64_t> keyShapeBnsd = {B, N2, S2, D};
 ```
 
-调用融合TopK时，显式传入 `returnChoice=1` 或2及所需的 `topk`（块长16时传128），并将 `score` 设为 `nullptr`。按参数表创建 `sparseIndices` 和 `sparseCount`，在 `returnChoice=2` 时同时创建 `sparseValues`。压缩key时还须显式传入对应的 `compressFactor`，例如4。
+调用融合 TopK 时，显式传入 `returnChoice=1` 或 2 及所需的 `topk`（A2/A3 A8C8 块长 16 支持 1 到 128，Ascend 950 块长 16 传 128），并将 `score` 设为 `nullptr`。按参数表创建 `sparseIndices` 和 `sparseCount`，在 `returnChoice=2` 时同时创建 `sparseValues`。压缩 key 时还须显式传入对应的 `compressFactor`，例如 4。

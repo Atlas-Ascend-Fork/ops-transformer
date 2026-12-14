@@ -17,9 +17,7 @@ __aicore__ inline void LoadQueryScale(const MsaTask& task)
         return;
     }
     const uint64_t row = static_cast<uint64_t>(task.cuQStart) * numQHeads_ + task.mStart + mOff_;
-    AscendC::DataCopyExtParams copy{1U, mSub_ * static_cast<uint32_t>(sizeof(float)), 0U, 0U, 0U};
-    AscendC::DataCopyPadExtParams<float> pad{};
-    AscendC::DataCopyPad(fixedQuery_, gQueryScale_[row], copy, pad);
+    MsaCopyScoreScales(fixedQuery_, gQueryScale_[row], mSub_);
 
     AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID3);
     AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID3);
@@ -51,7 +49,7 @@ __aicore__ inline void LoadQueryScale(const MsaTask& task)
 __aicore__ inline void RestoreFixedScale(uint32_t rowOff, uint32_t rows)
 {
     if (!scaleBeforeReduce_) {
-        AscendC::Muls(ubRowMax_, ubRowMax_, 1024.0F, MSA_REDUCE_ROWS);
+        MsaMultiplyScore(ubRowMax_, 1024.0F, MSA_REDUCE_ROWS);
         AscendC::PipeBarrier<PIPE_V>();
         uint32_t scaleOffset = (rowOff - mOff_) * MSA_BLOCKS_PER_STILE;
         if constexpr (MIX_ONE_WIDE_POLICY) {
@@ -102,17 +100,7 @@ __aicore__ inline void IssueNativeScales(const MsaTask& task, uint32_t blkBase, 
             const int32_t page = gBlockTable_.GetValue(task.batchIdx * rowStride + blk);
             scaleOff = static_cast<uint64_t>(page) * strideScalePage_;
         }
-        AscendC::DataCopyExtParams copy;
-        copy.blockCount = 1;
-        copy.blockLen = count * sizeof(float);
-        copy.srcStride = 0;
-        copy.dstStride = 0;
-        AscendC::DataCopyPadExtParams<float> pad{};
-        pad.isPad = false;
-        pad.leftPadding = 0;
-        pad.rightPadding = 0;
-        pad.paddingValue = 0;
-        AscendC::DataCopyPad(dst[j * MSA_BLOCK_SIZE], gScale_[scaleOff], copy, pad);
+        MsaCopyScoreScales(dst[j * MSA_BLOCK_SIZE], gScale_[scaleOff], count);
     }
     AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(event);
     nativeScaleBlk_[stage] = blkBase;
@@ -162,6 +150,18 @@ __aicore__ inline void IssueCompactRows(const AscendC::GlobalTensor<ElementS>& g
 
 __aicore__ inline void ReduceShortCausal(uint32_t pages, uint32_t rows)
 {
+    if (pages == 8U && rows == 16U) {
+        // Reduce contiguous 8-lane groups before pairing the halves of each page.
+        for (uint32_t i = 0; i < 2; ++i) {
+            AscendC::BlockReduceMax<float, true>(ubT64_[i * 1024U], ubS_[i * 8192U], 128, 64, 1, 1, 8);
+        }
+        AscendC::PipeBarrier<PIPE_V>();
+        AscendC::Max<float>(ubT8_, ubT64_, ubT64_[8], 64, 16, AscendC::BinaryRepeatParams(1, 2, 2, 8, 16, 16));
+        AscendC::PipeBarrier<PIPE_V>();
+        AscendC::BlockReduceMax<float, true>(ubRowMax_, ubT8_, 16, 64, 1, 1, 8);
+        AscendC::PipeBarrier<PIPE_V>();
+        return;
+    }
     constexpr uint32_t halfPage = MSA_BLOCK_SIZE / 2U;
     constexpr uint8_t srcStride = MSA_BLOCK_SIZE / MSA_FP32_PER_BLOCK;
     constexpr uint8_t pairStride = halfPage / MSA_FP32_PER_BLOCK;
@@ -184,19 +184,11 @@ __aicore__ inline void ConsumeCompactRows(const AscendC::GlobalTensor<ElementS>&
                                           uint32_t pages, uint32_t columns)
 {
     WaitS16(stage);
-    AscendC::Cast(ubS_, ubS16_, AscendC::RoundMode::CAST_NONE, rows * columns);
+    MsaCastScore(ubS_, ubS16_, rows * columns);
     AscendC::PipeBarrier<PIPE_V>();
     ReleaseS16(stage);
     const auto scale = ubScalePing_[nativeScaleStage_];
-    const uint8_t stride = static_cast<uint8_t>(columns / MSA_FP32_PER_BLOCK);
-    const AscendC::BinaryRepeatParams broadcast(1, 1, 1, stride, stride, 0);
-    AscendC::SetVectorMask<float, AscendC::MaskMode::NORMAL>(MSA_FP32_PER_REPEAT);
-    for (uint32_t c = 0; c < columns; c += MSA_FP32_PER_REPEAT) {
-        AscendC::Mul<float, false>(ubS_[c], ubS_[c], scale[c], MSA_FP32_PER_REPEAT, static_cast<uint8_t>(rows),
-                                   broadcast);
-    }
-    AscendC::PipeBarrier<PIPE_V>();
-    AscendC::ResetMask();
+    MsaMultiplyScoreColumns<true>(ubS_, scale, rows, columns, columns);
     ApplyQueryScaleBeforeReduce(rowOff, rows, columns, columns);
     ApplyFixedMaskByToken(task, blkBase, rowOff, rows, columns);
     ReduceShortCausal(pages, rows);
@@ -214,9 +206,9 @@ __aicore__ inline void ApplyQueryScaleBeforeReduce(uint32_t rowOff, uint32_t row
         if (queryScale == 0.0F) {
             AscendC::Duplicate(ubS_[base], 0.0F, columns);
         } else {
-            AscendC::Muls(ubS_[base], ubS_[base], 1024.0F, columns);
+            MsaMultiplyScore(ubS_[base], 1024.0F, columns);
             AscendC::PipeBarrier<PIPE_V>();
-            AscendC::Muls(ubS_[base], ubS_[base], queryScale, columns);
+            MsaMultiplyScore(ubS_[base], queryScale, columns);
         }
     }
     AscendC::PipeBarrier<PIPE_V>();
@@ -259,23 +251,15 @@ __aicore__ inline void ConsumeFixedPass(const AscendC::GlobalTensor<ElementS>& g
     if (columns == STILE_WIDTH) {
         // Both buffers have contiguous rows when every page is present.
         // The active S16 slot is selected by WaitS16(stage).
-        AscendC::Cast(ubS_, ubS16_, AscendC::RoundMode::CAST_NONE, rows * STILE_WIDTH);
+        MsaCastScore(ubS_, ubS16_, rows * STILE_WIDTH);
     } else {
         for (uint32_t r = 0; r < rows; ++r) {
-            AscendC::Cast(ubS_[r * STILE_WIDTH], ubS16_[r * STILE_WIDTH], AscendC::RoundMode::CAST_NONE, columns);
+            MsaCastScore(ubS_[r * STILE_WIDTH], ubS16_[r * STILE_WIDTH], columns);
         }
     }
     AscendC::PipeBarrier<PIPE_V>();
     ReleaseS16(stage);
-    AscendC::SetVectorMask<float, AscendC::MaskMode::NORMAL>(MSA_FP32_PER_REPEAT);
-    const AscendC::BinaryRepeatParams broadcast(1, 1, 1, STILE_WIDTH / MSA_FP32_PER_BLOCK,
-                                                STILE_WIDTH / MSA_FP32_PER_BLOCK, 0);
-    for (uint32_t c = 0; c < columns; c += MSA_FP32_PER_REPEAT) {
-        AscendC::Mul<float, false>(ubS_[c], ubS_[c], scale[c], MSA_FP32_PER_REPEAT, static_cast<uint8_t>(rows),
-                                   broadcast);
-    }
-    AscendC::PipeBarrier<PIPE_V>();
-    AscendC::ResetMask();
+    MsaMultiplyScoreColumns<true>(ubS_, scale, rows, columns, STILE_WIDTH);
     ApplyQueryScaleBeforeReduce(rowOff, rows, columns, STILE_WIDTH);
     ProcessPass(gS, task, blkBase, rowOff, rows, true);
 }

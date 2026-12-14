@@ -372,3 +372,77 @@ TEST_F(MsaIndexScoreProto, MsaIndexScore_infershape_optional_outputs)
         }
     }
 }
+
+TEST_F(MsaIndexScoreProto, a8c8_pool16_compression_and_variable_topk_shapes)
+{
+    using Description = gert::InfershapeContextPara::TensorDescription;
+    using Ops::Transformer::AnyValue;
+    for (int64_t compression : {1, 2, 4, 8, 16}) {
+        const int64_t page = 128 / compression;
+        const std::vector<Description> inputs = {{{{32, 8, 128}, {32, 8, 128}}, ge::DT_INT8, ge::FORMAT_ND},
+                                                 {{{2, page, 1, 128}, {2, page, 1, 128}}, ge::DT_INT8, ge::FORMAT_ND},
+                                                 {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                 {{{1, 2}, {1, 2}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                 {{{32, 8}, {32, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                 {{{2, 1, page}, {2, 1, page}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                 {{{0}, {0}}, ge::DT_INT8, ge::FORMAT_ND},
+                                                 {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                 {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND}};
+        const std::vector<Description> outputs = {{{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND}};
+        for (int64_t k : {1, 7, 16, 127, 128}) {
+            for (int64_t choice : {0, 1, 2}) {
+                SCOPED_TRACE(testing::Message() << "C=" << compression << " K=" << k << " RC=" << choice);
+                const std::vector<gert::InfershapeContextPara::OpAttr> attrs = {
+                    {"layout_key", AnyValue::CreateFrom<std::string>("BBND")},
+                    {"sparse_mode", AnyValue::CreateFrom<int64_t>(0)},
+                    {"init_blocks", AnyValue::CreateFrom<int64_t>(0)},
+                    {"local_blocks", AnyValue::CreateFrom<int64_t>(0)},
+                    {"layout_query", AnyValue::CreateFrom<std::string>("TND")},
+                    {"pool_block_size", AnyValue::CreateFrom<int64_t>(16)},
+                    {"return_choice", AnyValue::CreateFrom<int64_t>(choice)},
+                    {"topk", AnyValue::CreateFrom<int64_t>(k)},
+                    {"compress_factor", AnyValue::CreateFrom<int64_t>(compression)}};
+                const std::vector<int64_t> empty{0}, score{1, 32, 16}, selected{1, 32, k}, count{1, 32};
+                gert::InfershapeContextPara para("MsaIndexScore", inputs, outputs, attrs);
+                ExecuteTestCase(para, ge::GRAPH_SUCCESS,
+                                {choice == 0 ? score : empty, choice == 0 ? empty : selected,
+                                 choice == 2 ? selected : empty, choice == 0 ? empty : count});
+            }
+        }
+    }
+}
+
+TEST_F(MsaIndexScoreProto, pool16_dtype_preserves_float_contract_and_uses_fp32_for_a8c8)
+{
+    auto registry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(registry, nullptr);
+    auto infer = registry->GetOpImpl("MsaIndexScore")->infer_datatype;
+    ASSERT_NE(infer, nullptr);
+    for (ge::DataType queryType : {ge::DT_INT8, ge::DT_FLOAT16, ge::DT_BF16}) {
+        ge::DataType i32 = ge::DT_INT32, f32 = ge::DT_FLOAT, mask = ge::DT_INT8;
+        auto holder = gert::InferDataTypeContextFaker()
+                          .NodeIoNum(9, 4)
+                          .NodeOutputTd(0, ge::FORMAT_ND, ge::FORMAT_ND)
+                          .NodeOutputTd(1, ge::FORMAT_ND, ge::FORMAT_ND)
+                          .NodeOutputTd(2, ge::FORMAT_ND, ge::FORMAT_ND)
+                          .NodeOutputTd(3, ge::FORMAT_ND, ge::FORMAT_ND)
+                          .InputDataTypes({&queryType, &queryType, &i32, &i32, &f32, &f32, &mask, &i32, &i32})
+                          .NodeAttrs({{"layout_key", Ops::Transformer::AnyValue::CreateFrom<std::string>("BBND")},
+                                      {"sparse_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                      {"init_blocks", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                      {"local_blocks", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+                                      {"layout_query", Ops::Transformer::AnyValue::CreateFrom<std::string>("TND")},
+                                      {"pool_block_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(16)}})
+                          .Build();
+        auto* context = holder.GetContext<gert::InferDataTypeContext>();
+        ASSERT_NE(context, nullptr);
+        ASSERT_EQ(infer(context), ge::GRAPH_SUCCESS);
+        EXPECT_EQ(context->GetOutputDataType(0), queryType == ge::DT_INT8 ? ge::DT_FLOAT : ge::DT_FLOAT16);
+        EXPECT_EQ(context->GetOutputDataType(1), ge::DT_INT32);
+        EXPECT_EQ(context->GetOutputDataType(2), ge::DT_FLOAT);
+        EXPECT_EQ(context->GetOutputDataType(3), ge::DT_INT32);
+    }
+}
