@@ -6,10 +6,10 @@
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
 <!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+- <term>Atlas A3系列产品</term>：不支持
 <!-- end id2 -->
 <!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+- <term>Atlas A2系列产品</term>：不支持
 <!-- end id3 -->
 <!-- npu="310b" id4 -->
 - <term>Atlas 200I/500 A2推理产品</term>：不支持
@@ -35,16 +35,6 @@
   - **输出 attn_out**：数据类型为 bfloat16。
 
   其中Q的量化参数`q_descale`数据类型为FP32，shape取决于`layout_q`；K的量化参数`k_descale`为per-tensor静态量化，shape为(1,)，数据类型为FP32。
-
-  <!-- npu="A3,910b" id8 -->
-  Atlas A2系列产品/Atlas A3系列产品仅支持 **int8全量化** 场景，量化形式与A5不同：
-
-  - **Q**：per-token-head 动态量化，数据类型为 int8（nope 维度 D=512）；
-  - **K（KV cache）/V**：per-tensor 静态量化，数据类型为 int8（nope 维度 D=512），K/V 共用 cache；
-  - **Q_rope / K_rope**：rope与nope分离输入（`q_rope`/`k_rope` 必传），数据类型为 bfloat16，D=64；
-  - **KV descale**：由 `k_descale` 承载（K/V 反量化 scale 统一），per-tensor 静态量化，shape 为 (1,)，数据类型为 FP32；
-  - **输出 attn_out**：数据类型为 bfloat16。
-<!-- end id8 -->
 
   `quant_flash_mla_metadata`是`quant_flash_mla`的元数据生成接口，用于在主算子执行前生成metadata。metadata记录AICore/AIVCore的任务切分结果，主算子传入该metadata以优化调度。典型调用流程如下：
 
@@ -249,18 +239,6 @@ cann_ops_transformer.quant_flash_mla(
 - quant_flash_mla_metadata和quant_flash_mla的入参在调用时应该保持一致。由于算子分为两个接口分段调用，算子无法自行校验，正确性需要由客户自行保证。若接口传入参数不一致，会发生未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
 - 该接口仅支持Paged Attention（PA）场景，不传入block_table将被拦截。
 - 当 layout_q 不为 TND 且未传入 seqused_q 时，max_seqlen_q 必须等于 q 张量 shape 中 S 维的长度。
-<!-- npu="A3,910b" id7 -->
-- （Atlas A2系列产品/Atlas A3系列产品）约束：
-<!-- end id7 -->
-  - q/k_cache 数据类型必须为 int8，q_rope/k_rope 必传且为 bfloat16，q_descale/k_descale 为 float32（KV descale 统一由 k_descale 承载）；
-  - layout_q 仅支持 BSH/TND，layout_kv 仅支持 PA_NZ，layout_out 仅支持 BSH/TND；
-  - q/k_cache 的 head_dim 为 512（nope），rope 维度为 64，通过 q_rope/k_rope 分离传入；
-  - quant_mode 仅支持 2；
-  - Q_S 序列长度范围为 [1, 32]；
-  - max_seqlen_q：layout_q 为 TND 时完全忽略（不传、-1 或任意正整数均不影响结果与性能）；layout_q 为 BSH 时需传入 [1, 32] 的每 batch Q 长度；
-  - block_size 由 k_cache shape 推导，固定为 128（PA_NZ）；
-  - 不支持 return_softmax_lse（必须为 False）；
-  - cache_seqlens/cu_seqlens_q/seqused_q 仅支持 int32。
 
 ### 特性参数组
 
@@ -672,13 +650,6 @@ mask_mode参数解释
         </tr>
     </tbody>
 </table>
-
-<!-- npu="A3,910b" id9 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：seqused_q当layout_q不为TND时，必须传入max_seqlen_q且取值[1,32]，seqused_q可选、不可替代。
-<!-- end id9 -->
-<!-- npu="A3,910b" id10 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：max_seqlen_q在int8全量化下，layout_q为BSH时必须为[1,32]的整数、不允许-1，layout_q为TND时忽略该参数。
-<!-- end id10 -->
 
 > [!NOTE]
 >

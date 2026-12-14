@@ -11,7 +11,7 @@
 - <term>Atlas A3 products</term>: Not support
 <!-- end id2 -->
 <!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Support (int8 full quantization scenario only, quant_mode=2)
+- <term>Atlas A2 products</term>: Not supported
 <!-- end id3 -->
 <!-- npu="310b" id4 -->
 - <term>Atlas 200I/500 A2 inference products</term>: Not supported
@@ -37,14 +37,6 @@
   - **Output attn_out**: the data type is bfloat16.
 
   The quantization parameter `q_descale` of Q has the data type FP32, and its shape depends on `layout_q`. The quantization parameter `k_descale` of K uses per-tensor static quantization, with shape (1,) and data type FP32.
-
-  Atlas A2 products (arch22) support the **int8 full quantization** scenario (`quant_mode=2`). The quantization form differs from Ascend 950PR&950DT products:
-
-  - **Q**: per-token-head dynamic quantization, with data type int8 (nope dimension D=512).
-  - **K (KV cache)/V**: per-tensor static quantization, with data type int8 (nope dimension D=512). K/V share the cache.
-  - **Q_rope / K_rope**: rope and nope are passed in separately (`q_rope`/`k_rope` are mandatory), with data type bfloat16 and D=64.
-  - **KV descale**: carried by `k_descale` (the K/V dequantization scale is unified), per-tensor static quantization, with shape (1,) and data type FP32.
-  - **Output attn_out**: the data type is bfloat16.
 
   In the arch22 scenario, the `head_dim_qk` attribute means the nope dimension 512 (576 is no longer passed after rope separation).
 
@@ -250,14 +242,6 @@ Common fields in the documentation constraints are defined as follows:
 - The parameters cu_seqlens_q, seqused_q, block_table, cache_seqlens, and attn_mask are tensors. Because the operator cannot obtain the specific values of tensors during the Tiling phase, the tiling side does not validate the values, and correctness requires the user to ensure it by themselves. If illegal values are passed in for the above parameters, undefined behavior is triggered (precision issues, program crashes caused by illegal memory access, etc.).
 - The input parameters of quant_flash_mla_metadata and quant_flash_mla should be consistent when called. Because the operator is called in two phases through two APIs, the operator cannot validate by itself, and correctness requires the customer to ensure it by themselves. If inconsistent parameters are passed in, undefined behavior occurs (precision issues, program crashes caused by illegal memory access, etc.).
 - This API supports only the Paged Attention (PA) scenario. Not passing in block_table will be intercepted.
-- Constraints of int8 mode (quant_mode=2, Atlas A2 products only):
-  - The data type of q/k_cache must be int8. q_rope/k_rope are mandatory and must be bfloat16. q_descale/k_descale are float32 (the KV descale is carried uniformly by k_descale).
-  - layout_q supports only BSH/TND, layout_kv supports only PA_NZ, and layout_out supports only BSH/TND.
-  - The head_dim of q/k_cache is 512 (nope), and the rope dimension is 64, passed in separately through q_rope/k_rope.
-  - The Q_S sequence length range is [1, 32].
-  - block_size is derived from the k_cache shape and is fixed to 128 (PA_NZ).
-  - return_softmax_lse is not supported (must be False).
-  - cache_seqlens/cu_seqlens_q/seqused_q support both int32 and int64 types.
 
 ### Feature Parameter Group
 
