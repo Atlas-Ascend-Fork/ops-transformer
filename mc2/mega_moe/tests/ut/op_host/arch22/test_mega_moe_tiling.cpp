@@ -607,12 +607,11 @@ TEST_F(MegaMoeArch22TilingTest, ActivationParamValidationWithLargeIntermediateHi
     }
 }
 
-static std::vector<gert::TilingContextPara::TensorDescription> BuildBf16SharedExpertInputs(
-    int64_t kBs, int64_t kHiddenSize, uint32_t kExpertPerRank, uint32_t kSharedExpertNum, int64_t sharedIntermediate,
-    bool withRankMask)
+static std::vector<gert::TilingContextPara::TensorDescription> BuildBf16Inputs(
+    int64_t kBs, int64_t kHiddenSize, int64_t kIntermediateHidden, uint32_t kExpertPerRank,
+    uint32_t kSharedExpertNum = 0, int64_t sharedIntermediate = 0, bool withRankMask = false)
 {
-    constexpr int64_t kN = 6144;
-    const int64_t kIntermediateHidden = kN / 2;
+    const int64_t kN = 2 * kIntermediateHidden;
     const int64_t sharedN = sharedIntermediate > 0 ? sharedIntermediate * 2 : kN;
 
     std::vector<gert::TilingContextPara::TensorDescription> inputs;
@@ -637,6 +636,11 @@ static std::vector<gert::TilingContextPara::TensorDescription> BuildBf16SharedEx
     for (uint32_t i = 0; i < kSharedExpertNum; ++i) {
         inputs.push_back({{{sharedN / 2, kHiddenSize}, {sharedN / 2, kHiddenSize}}, ge::DT_BF16, ge::FORMAT_ND});
     }
+    if (kSharedExpertNum == 0) {
+        // aclnn keeps one shape-{0} placeholder per omitted dynamic weight group.
+        inputs.push_back({{{0}, {0}}, ge::DT_BF16, ge::FORMAT_ND}); // shared_weight1
+        inputs.push_back({{{0}, {0}}, ge::DT_BF16, ge::FORMAT_ND}); // shared_weight2
+    }
     inputs.push_back({{{0}, {0}}, ge::DT_UINT64, ge::FORMAT_ND}); // shared_weight_scales1 placeholder
     inputs.push_back({{{0}, {0}}, ge::DT_UINT64, ge::FORMAT_ND}); // shared_weight_scales2 placeholder
     inputs.push_back({{{0}, {0}}, ge::DT_FLOAT, ge::FORMAT_ND});  // shared_bias1 placeholder
@@ -658,8 +662,8 @@ static void RunBf16SharedExpertCase(int64_t kBs, bool withRankMask = false, cons
     constexpr uint32_t kExpertPerRank = 8;
     constexpr uint32_t kSharedExpertNum = 2;
 
-    auto inputs = BuildBf16SharedExpertInputs(kBs, kHiddenSize, kExpertPerRank, kSharedExpertNum, sharedIntermediate,
-                                              withRankMask);
+    auto inputs =
+        BuildBf16Inputs(kBs, kHiddenSize, 3072, kExpertPerRank, kSharedExpertNum, sharedIntermediate, withRankMask);
 
     gert::TilingContextPara tilingContextPara(
         "MegaMoe", inputs,
@@ -725,54 +729,25 @@ TEST_F(MegaMoeArch22TilingTest, MixedSharedExpertsWithIndependentIntermediate)
     }
 }
 
-TEST_F(MegaMoeArch22TilingTest, Bf16NoSharedExpertsWithAclnnPlaceholdersOnAscend910_93)
+static bool ExecuteA3Bf16Tiling(TilingInfo& info, int64_t bs, int64_t hidden, int64_t intermediate,
+                                uint32_t expertsPerRank, int64_t maxRecvTokens)
 {
     struct MegaMoeCompileInfo {};
     MegaMoeCompileInfo compileInfo;
     constexpr uint64_t coreNum = 24;
     constexpr uint64_t ubSize = 196608;
-    constexpr int64_t kBs = 32;
-    constexpr int64_t kHiddenSize = 7168;
-    constexpr int64_t kN = 6144;
-    constexpr int64_t kIntermediateHidden = kN / 2;
-    constexpr uint32_t kExpertPerRank = 8;
-
-    std::vector<gert::TilingContextPara::TensorDescription> inputs;
-    inputs.push_back({{{64}, {64}}, ge::DT_INT32, ge::FORMAT_ND});
-    inputs.push_back({{{kBs, kHiddenSize}, {kBs, kHiddenSize}}, ge::DT_BF16, ge::FORMAT_ND});
-    inputs.push_back({{{kBs, 8}, {kBs, 8}}, ge::DT_INT32, ge::FORMAT_ND});
-    inputs.push_back({{{kBs, 8}, {kBs, 8}}, ge::DT_FLOAT, ge::FORMAT_ND});
-    for (uint32_t i = 0; i < kExpertPerRank; ++i) {
-        inputs.push_back({{{kHiddenSize, kN}, {kHiddenSize, kN}}, ge::DT_BF16, ge::FORMAT_ND});
-    }
-    for (uint32_t i = 0; i < kExpertPerRank; ++i) {
-        inputs.push_back(
-            {{{kIntermediateHidden, kHiddenSize}, {kIntermediateHidden, kHiddenSize}}, ge::DT_BF16, ge::FORMAT_ND});
-    }
-
-    // aclnn uses one shape={0} tensor for every omitted DynamicInput so the inner op can
-    // preserve the input group and its supported dtype/format.
-    inputs.push_back({{{0}, {0}}, ge::DT_UINT64, ge::FORMAT_ND}); // weight_scales1
-    inputs.push_back({{{0}, {0}}, ge::DT_UINT64, ge::FORMAT_ND}); // weight_scales2
-    inputs.push_back({{{0}, {0}}, ge::DT_FLOAT, ge::FORMAT_ND});  // bias1
-    inputs.push_back({{{0}, {0}}, ge::DT_FLOAT, ge::FORMAT_ND});  // bias2
-    inputs.push_back({{{0}, {0}}, ge::DT_BF16, ge::FORMAT_ND});   // shared_weight1
-    inputs.push_back({{{0}, {0}}, ge::DT_BF16, ge::FORMAT_ND});   // shared_weight2
-    inputs.push_back({{{0}, {0}}, ge::DT_UINT64, ge::FORMAT_ND}); // shared_weight_scales1
-    inputs.push_back({{{0}, {0}}, ge::DT_UINT64, ge::FORMAT_ND}); // shared_weight_scales2
-    inputs.push_back({{{0}, {0}}, ge::DT_FLOAT, ge::FORMAT_ND});  // shared_bias1
-    inputs.push_back({{{0}, {0}}, ge::DT_FLOAT, ge::FORMAT_ND});  // shared_bias2
-
+    constexpr int64_t ep = 8;
+    auto inputs = BuildBf16Inputs(bs, hidden, intermediate, expertsPerRank);
     gert::TilingContextPara tilingContextPara(
         "MegaMoe", inputs,
         {
-            {{{kBs, kHiddenSize}, {kBs, kHiddenSize}}, ge::DT_BF16, ge::FORMAT_ND},
-            {{{kExpertPerRank}, {kExpertPerRank}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{bs, hidden}, {bs, hidden}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{expertsPerRank}, {expertsPerRank}}, ge::DT_INT32, ge::FORMAT_ND},
         },
-        {{"moe_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(64)},
-         {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+        {{"moe_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(expertsPerRank * ep)},
+         {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(ep)},
          {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2LL * 1024 * 1024 * 1024)},
-         {"max_recv_token_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(64)},
+         {"max_recv_token_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(maxRecvTokens)},
          {"dispatch_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
          {"dispatch_quant_out_dtype",
           Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
@@ -787,11 +762,55 @@ TEST_F(MegaMoeArch22TilingTest, Bf16NoSharedExpertsWithAclnnPlaceholdersOnAscend
          {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
          {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
          {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}},
-        {1, 1, 1, 1, kExpertPerRank, kExpertPerRank, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1}, {1, 1}, &compileInfo,
+        {1, 1, 1, 1, expertsPerRank, expertsPerRank, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1}, {1, 1}, &compileInfo,
         "Ascend910_93", coreNum, ubSize);
 
-    Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}};
-    Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, ge::GRAPH_SUCCESS, UINT64_MAX);
+    Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues({{"rankNum", ep}});
+    return ExecuteTiling(tilingContextPara, info);
+}
+
+TEST_F(MegaMoeArch22TilingTest, Bf16NoSharedExpertsWithAclnnPlaceholdersOnAscend910_93)
+{
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteA3Bf16Tiling(info, 32, 7168, 3072, 8, 64));
+    ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeTilingDataNonQuant));
+    const auto& data = reinterpret_cast<const MegaMoeTilingDataNonQuant*>(info.tilingData.get())->common;
+    EXPECT_EQ(data.sharedExpertNum, 0U);
+}
+
+TEST_F(MegaMoeArch22TilingTest, A3Bf16CompactReceiveBudgetAndWorkspace)
+{
+    constexpr int64_t tokens = 2048;
+    constexpr int64_t hidden = 2048;
+    constexpr uint32_t expertsPerRank = 32;
+    // With EP8 and topK 8 a full batch can receive 131072 rows. After the metadata reserve,
+    // 61440 rows of width 2H fit 70217 rows of width H + 3I (I = 512).
+    struct ReceiveCase {
+        int64_t maxRecvTokens;
+        uint64_t budget;
+        uint64_t rounds;
+    };
+    constexpr ReceiveCase cases[] = {{0, 70217, 2}, {4096, 4096, 32}};
+    for (const auto& test : cases) {
+        SCOPED_TRACE(testing::Message() << "max_recv_token_num=" << test.maxRecvTokens);
+        TilingInfo batched;
+        ASSERT_TRUE(ExecuteA3Bf16Tiling(batched, tokens, hidden, 512, expertsPerRank, test.maxRecvTokens));
+        ASSERT_EQ(batched.tilingDataSize, sizeof(MegaMoeTilingDataNonQuant));
+        const auto& data = reinterpret_cast<const MegaMoeTilingDataNonQuant*>(batched.tilingData.get())->common;
+        EXPECT_EQ(data.useBatchedDispatch, 1U);
+        EXPECT_EQ(data.isQuantRouting, 0U);
+        EXPECT_EQ(data.recvRoundBudget, test.budget);
+        EXPECT_EQ(data.recvRoundsMax, test.rounds);
+
+        // I = 1024 selects standard dispatch with the same two H-wide GMM buffers.
+        TilingInfo standard;
+        ASSERT_TRUE(ExecuteA3Bf16Tiling(standard, tokens, hidden, 1024, expertsPerRank, test.maxRecvTokens));
+        ASSERT_EQ(standard.tilingDataSize, sizeof(MegaMoeTilingDataNonQuant));
+        const auto& ref = reinterpret_cast<const MegaMoeTilingDataNonQuant*>(standard.tilingData.get())->common;
+        EXPECT_EQ(ref.useBatchedDispatch, 0U);
+        ASSERT_EQ(batched.workspaceSizes.size(), 1U);
+        EXPECT_EQ(batched.workspaceSizes, standard.workspaceSizes);
+    }
 }
 
 TEST_F(MegaMoeArch22TilingTest, SharedExpertsRejectAscend910B)

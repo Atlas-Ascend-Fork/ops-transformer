@@ -78,6 +78,13 @@ CATLASS_DEVICE bool CopyCompactIndexPair(AscendC::GlobalTensor<T> const& dst, As
 
 namespace detail {
 
+CATLASS_DEVICE int32_t TokenScaleRepeats(int32_t columns)
+{
+    constexpr int32_t SCALE_REPEAT_GROUP_ELEMENTS = 128;
+    constexpr int32_t SCALE_REPEATS_PER_GROUP = 2;
+    return (columns + (SCALE_REPEAT_GROUP_ELEMENTS - 1)) / SCALE_REPEAT_GROUP_ELEMENTS * SCALE_REPEATS_PER_GROUP;
+}
+
 // Only A2 routes cross-server output through a separate window.
 // An empty base keeps this state out of A3 Params.
 template <bool IS_A2>
@@ -409,10 +416,10 @@ public:
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(event_id_2);
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(event_id_2);
         AscendC::PipeBarrier<PIPE_V>();
+        const auto scaleRepeats = TokenScaleRepeats(actualBlockShape.n());
         for (int32_t row = 0; row < actualBlockShape.m(); ++row) {
             float scale = scaleUb(row);
-            Muls<float, false>(ubCFp32[n0 * row], ubCFp32[n0 * row], scale, -1, (actualBlockShape.n() + 127) / 128 * 2,
-                               {1, 1, 8, 8});
+            Muls<float, false>(ubCFp32[n0 * row], ubCFp32[n0 * row], scale, -1, scaleRepeats, {1, 1, 8, 8});
         }
         AscendC::PipeBarrier<PIPE_V>();
     }
@@ -636,9 +643,10 @@ class A3BatchedCombine : public Base {
         AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(tileEvent);
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(scaleEvent);
         AscendC::PipeBarrier<PIPE_V>();
+        const auto scaleRepeats = detail::TokenScaleRepeats(pendingShape.n());
         for (int32_t r = 0; r < pendingShape.m(); ++r) {
             float scale = scales(r);
-            Muls<float, false>(fp[n0 * r], fp[n0 * r], scale, -1, (pendingShape.n() + 127) / 128 * 2, {1, 1, 8, 8});
+            Muls<float, false>(fp[n0 * r], fp[n0 * r], scale, -1, scaleRepeats, {1, 1, 8, 8});
         }
         AscendC::PipeBarrier<PIPE_V>();
         // 上次写回已读完该槽的输出 UB，才允许覆盖它。

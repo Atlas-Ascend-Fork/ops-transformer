@@ -575,6 +575,12 @@ private:
         }
     }
 
+    CATLASS_DEVICE static int64_t AlignedExpertCount(Params const& params)
+    {
+        constexpr int64_t countsPerBlock = BYTE_PER_BLK / sizeof(int32_t);
+        return AlignUp(static_cast<int64_t>(params.EP) * params.expertPerRank, countsPerBlock);
+    }
+
     CATLASS_DEVICE static bool SingleHistogram(Params const& params)
     {
         return UseA3SplitWindows(params) &&
@@ -619,11 +625,11 @@ private:
                 // W8A8 将多批计数表放在 winOut 的量化数据区之后，保留双份行索引与下一批总计数的空间。
                 const int64_t rows = min(params.problemShape.m(), GetPermuteChunk(params));
                 const int64_t indexBytes =
-                    AlignUp(rows * static_cast<int64_t>(params.topK) * 4, static_cast<int64_t>(32));
+                    AlignUp(rows * params.topK * ROW_INDEX_BYTES, static_cast<int64_t>(BYTE_PER_BLK));
                 const int64_t experts = params.EP * params.expertPerRank;
                 GM_ADDR routingScratch = A3DispatchWindowOut(shmem, shmem.Rank()) + peermemInfo.offsetPeerPerTokenScale;
-                workspaceInfo.expandedRowIdx =
-                    routingScratch + indexBytes + AlignUp(experts + 1, static_cast<int64_t>(128)) * sizeof(int32_t);
+                workspaceInfo.expandedRowIdx = routingScratch + indexBytes +
+                                               AlignUp(experts + 1, static_cast<int64_t>(ALIGN_128)) * sizeof(int32_t);
                 if (HistogramBanks(params) > 1) {
                     workspaceInfo.ptrPermuteCounts = workspaceInfo.expandedRowIdx + indexBytes;
                 }
@@ -1341,15 +1347,20 @@ private:
     // Dispatch 用前半组进度槽，子块握手借用后半组槽内的空闲缓存行。
     static constexpr bool kSupportsAivBatchOverlap =
         BatchedDispatch && !COMPACT_INDEX_ROUTING && !DedupOn_ && std::is_same_v<ElementB, bfloat16_t>;
+    static constexpr uint32_t OVERLAP_AIV_GROUP_COUNT = 2;
     static constexpr uint32_t OVERLAP_AIV_COUNT = 20;
     static constexpr uint32_t OVERLAP_CACHELINE_WORDS = 16;
-    static_assert(MegaMoeConfig::DISPATCH_PROGRESS_STRIDE_BYTES >= 4 * OVERLAP_CACHELINE_WORDS * sizeof(uint32_t));
+    static constexpr uint32_t OVERLAP_ARRIVAL_LINE = 1;
+    static constexpr uint32_t OVERLAP_RELEASE_LINE = 2;
+    static constexpr uint32_t OVERLAP_READY_LINE = 3;
+    static_assert(MegaMoeConfig::DISPATCH_PROGRESS_STRIDE_BYTES >=
+                  (OVERLAP_READY_LINE + 1) * OVERLAP_CACHELINE_WORDS * sizeof(uint32_t));
 
     CATLASS_DEVICE bool UseAivBatchOverlap(Params const& params)
     {
         if constexpr (kSupportsAivBatchOverlap) {
-            return params.dispatchProducerCount == 2 * OVERLAP_AIV_COUNT && maskBufferAddr == nullptr &&
-                   CanPrepareNextPermute(params);
+            return params.dispatchProducerCount == OVERLAP_AIV_GROUP_COUNT * OVERLAP_AIV_COUNT &&
+                   maskBufferAddr == nullptr && CanPrepareNextPermute(params);
         }
         return false;
     }
@@ -1358,17 +1369,17 @@ private:
     // 轮表就绪槽单独供 AIC 等待，状态值为通信批编号。
     CATLASS_DEVICE __gm__ uint32_t* OverlapArrivalWord(uint32_t aiv)
     {
-        return DispatchProgressSlot(OVERLAP_AIV_COUNT + aiv) + OVERLAP_CACHELINE_WORDS;
+        return DispatchProgressSlot(OVERLAP_AIV_COUNT + aiv) + OVERLAP_ARRIVAL_LINE * OVERLAP_CACHELINE_WORDS;
     }
 
     CATLASS_DEVICE __gm__ uint32_t* OverlapReleaseWord()
     {
-        return DispatchProgressSlot(OVERLAP_AIV_COUNT) + 2 * OVERLAP_CACHELINE_WORDS;
+        return DispatchProgressSlot(OVERLAP_AIV_COUNT) + OVERLAP_RELEASE_LINE * OVERLAP_CACHELINE_WORDS;
     }
 
     CATLASS_DEVICE __gm__ uint32_t* OverlapReadyWord()
     {
-        return DispatchProgressSlot(OVERLAP_AIV_COUNT) + 3 * OVERLAP_CACHELINE_WORDS;
+        return DispatchProgressSlot(OVERLAP_AIV_COUNT) + OVERLAP_READY_LINE * OVERLAP_CACHELINE_WORDS;
     }
 
     CATLASS_DEVICE void StoreOverlapWord(__gm__ uint32_t* word, uint32_t value)
@@ -1426,9 +1437,12 @@ private:
     // while the vectors are still dispatching. Shared experts own flag 11 on their path.
     CATLASS_DEVICE uint32_t ActivationRows(Params const& params) const
     {
-        return params.problemShape.m() >= 1024 ? 1024U : 256U;
+        constexpr int32_t largeSegmentRows = 1024;
+        constexpr int32_t smallSegmentRows = 256;
+        return params.problemShape.m() >= largeSegmentRows ? largeSegmentRows : smallSegmentRows;
     }
     static constexpr uint32_t ACTIVATION_CREDIT_BATCH = 8;
+    static constexpr uint32_t ACTIVATION_CREDIT_RETURN_STEP = ACTIVATION_CREDIT_BATCH / 2;
     static constexpr uint16_t ACTIVATION_CREDIT_FLAG = SYNCFLAG_SHARED_GMM1_C2V;
 
     CATLASS_DEVICE bool UseRowActivation(Params const& params) const
@@ -1481,7 +1495,7 @@ private:
         // Only eight segment-ready flags can be outstanding. AIV returns credit four at a time.
         if (issued - acknowledged == ACTIVATION_CREDIT_BATCH) {
             AscendC::CrossCoreWaitFlag<0x2>(ACTIVATION_CREDIT_FLAG);
-            acknowledged += ACTIVATION_CREDIT_BATCH / 2;
+            acknowledged += ACTIVATION_CREDIT_RETURN_STEP;
         }
         AscendC::CrossCoreSetFlag<0x2, PIPE_FIX>(SYNCFLAGC2V);
         ++issued;
@@ -1652,9 +1666,9 @@ private:
             }
             startCoreIdx = (startCoreIdx + coreLoops) % coreNum;
         }
-        while (issued - acknowledged >= ACTIVATION_CREDIT_BATCH / 2) {
+        while (issued - acknowledged >= ACTIVATION_CREDIT_RETURN_STEP) {
             AscendC::CrossCoreWaitFlag<0x2>(ACTIVATION_CREDIT_FLAG);
-            acknowledged += ACTIVATION_CREDIT_BATCH / 2;
+            acknowledged += ACTIVATION_CREDIT_RETURN_STEP;
         }
     }
 
@@ -2295,12 +2309,12 @@ private:
         }
         const int64_t indexRows = commChunk * params.topK;
         if constexpr (std::is_same_v<ElementB, bfloat16_t>) {
-            const int64_t experts = params.EP * params.expertPerRank;
             const int64_t unusedRows = SingleHistogram(params) ? 0 : static_cast<int64_t>(PERMUTE_MAX_CORES) - coreNum;
-            const int64_t availableCountSlots = unusedRows * AlignUp(experts, int64_t(8));
+            const int64_t availableCountSlots = unusedRows * AlignedExpertCount(params);
             return availableCountSlots >= indexRows + paddedExpertNumAligned;
         } else if constexpr (std::is_same_v<ElementB, int8_t> || std::is_same_v<ElementB, AscendC::int4b_t>) {
-            const int64_t availableRowBytes = params.problemShape.k() - static_cast<int64_t>(routingPadding_) - 4;
+            const int64_t availableRowBytes =
+                params.problemShape.k() - static_cast<int64_t>(routingPadding_) - ROW_INDEX_BYTES;
             return indexRows * availableRowBytes >= static_cast<int64_t>(paddedExpertNumAligned * sizeof(int32_t));
         }
         return false;
@@ -2310,8 +2324,7 @@ private:
     {
         if constexpr (std::is_same_v<ElementB, bfloat16_t>) {
             // 首份计数表中只有实际参与的 AIV 写入，后面未使用的行可暂存下一批的路由数据。
-            const int64_t experts = params.EP * params.expertPerRank;
-            return workspaceInfo.ptrPermuteCounts + coreNum * AlignUp(experts, int64_t(8)) * sizeof(int32_t);
+            return workspaceInfo.ptrPermuteCounts + coreNum * AlignedExpertCount(params) * sizeof(int32_t);
         }
         return A3DispatchWindowOut(shmem, shmem.Rank()) + peermemInfo.offsetPeerPerTokenScale;
     }
@@ -2538,7 +2551,7 @@ private:
                 AscendC::CrossCoreWaitFlag<0x2>(SYNCFLAGC2V);
                 // The ready event has been consumed on all AIVs. Return event capacity before quantization.
                 AscendC::SyncAll<true>();
-                if (++consumed % (ACTIVATION_CREDIT_BATCH / 2) == 0) {
+                if (++consumed % ACTIVATION_CREDIT_RETURN_STEP == 0) {
                     AscendC::CrossCoreSetFlag<0x2, PIPE_MTE3>(ACTIVATION_CREDIT_FLAG);
                 }
                 RunNonW4A8ActivationPass(params, rows, row, coreNum, epilogue);
@@ -2802,8 +2815,7 @@ private:
             if (bs > window && !SingleHistogram(params)) {
                 MoePermute::A3BatchedPermutePrologue<Prologue, PrologueSrc, PrologueDst> prologue(resource,
                                                                                                   prologueParams);
-                const int64_t experts = params.expertPerRank * params.EP;
-                const int64_t stride = PERMUTE_MAX_CORES * ((experts + 7) / 8 * 8) * sizeof(int32_t);
+                const int64_t stride = PERMUTE_MAX_CORES * AlignedExpertCount(params) * sizeof(int32_t);
                 const int64_t bank = tokenBase % schedule / window;
                 if (bank == 0) {
                     // 进入一个 8K 调度块时一次准备各 2K 批的计数，后续批直接读对应的表。
@@ -2872,7 +2884,7 @@ private:
             AscendC::GlobalTensor<int32_t> dst;
             src.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(NextBatchExpertCounts(params)));
             dst.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(localTokenPerExpert));
-            CopyGMToGM<int32_t>(dst, src, AlignUp(params.EP * params.expertPerRank, 8), UB_MOVE_NUM);
+            CopyGMToGM<int32_t>(dst, src, static_cast<int32_t>(AlignedExpertCount(params)), UB_MOVE_NUM);
         }
     }
 
@@ -3465,7 +3477,7 @@ private:
         void LayoutRoutedBuffers(Params const& params, uint64_t& workspaceOffset)
         {
             ptrPermuteCounts = params.ptrWorkspace;
-            const int64_t alignedE = (static_cast<int64_t>(params.expertPerRank) * params.EP + 7) / 8 * 8;
+            const int64_t alignedE = AlignedExpertCount(params);
             workspaceOffset +=
                 static_cast<uint64_t>(SingleHistogram(params) ? params.permuteCountCoreNum : PERMUTE_MAX_CORES) *
                 static_cast<uint64_t>(alignedE) * sizeof(int32_t) *
@@ -3760,6 +3772,7 @@ private:
     Layout3D tokenPerExpertLayout;
     HcclShmem<false> shmem;
     int32_t paddedExpertNumAligned;
+    static constexpr int64_t ROW_INDEX_BYTES = sizeof(int32_t);
     static constexpr uint32_t routingPadding_ =
         BatchedDispatch && !COMPACT_INDEX_ROUTING && std::is_same_v<ElementB, int8_t> ? BYTE_PER_BLK : ALIGN_512;
 

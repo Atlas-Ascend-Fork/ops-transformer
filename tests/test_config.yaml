@@ -2028,6 +2028,7 @@ mc2:
         - mc2/mega_moe/docs
         - mc2/mega_moe/README.md
       ut_cov_exclude:
+        - mc2/mega_moe/tests
         - mc2/mega_moe/op_graph
         - mc2/mega_moe/op_kernel
       test:

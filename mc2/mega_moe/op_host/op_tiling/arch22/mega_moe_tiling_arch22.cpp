@@ -122,6 +122,8 @@ constexpr int64_t EXPANDED_ROW_IDX_ALIGN = 256;
 // 接收侧轮表区每 (chunk, round) 段数：[cumsumMM_r | tokenPerExpert_r | preSumBeforeRank_r]
 constexpr uint64_t ROUND_TABLE_SEGMENT_COUNT = 3UL;
 constexpr uint64_t A3_BF16_RECV_METADATA_RESERVE_DIVISOR = 16UL;
+constexpr uint64_t A3_BF16_STANDARD_BUFFER_COUNT = 2UL;
+constexpr uint64_t A3_PER_TOKEN_SCALE_COUNT = 2UL; // GMM1 和 GMM2 各一份。
 constexpr uint64_t A3_QUANT_RECV_ROW_GROWTH_LIMIT_DIVISOR = 16UL;
 // A2 SumBeforeRank 双视图数：ForDispatch / ForCombine
 constexpr uint64_t SUM_BEFORE_RANK_VIEW_COUNT = 2UL;
@@ -776,15 +778,18 @@ static void SetA3SplitWindowRecvBudget(MegaMoeA2A3TilingData& info, const std::s
         const uint64_t i = info.N / 2;
         if (MegaMoeConfig::CompactBf16Rows(h, i)) {
             // 按原先两块 H 列接收缓冲的字节预算换算可容纳的行数。
+            const uint64_t standardCols = A3_BF16_STANDARD_BUFFER_COUNT * h;
+            const uint64_t compactCols = h + MegaMoeConfig::A3_BF16_INTERMEDIATE_FACTOR * i;
             info.recvRoundBudget =
-                std::min<uint64_t>(info.maxRecvTokenNum, info.recvRoundBudget * (2 * h) / (h + 3 * i));
+                std::min<uint64_t>(info.maxRecvTokenNum, info.recvRoundBudget * standardCols / compactCols);
         }
     } else {
         // 量化输入的行宽缩小后，用节省的空间容纳更多行，减少小尾轮。
         // 调整后的单轮接收行数仍受显式或自动接收上限约束。
         const uint64_t inputWidth = std::max<uint64_t>(info.K, info.N / 2);
         const uint64_t outputWidth = std::max<uint64_t>(info.N, info.K);
-        const uint64_t liveRowBytes = inputWidth + 2 * outputWidth + 2 * sizeof(float);
+        const uint64_t liveRowBytes =
+            inputWidth * sizeof(int8_t) + outputWidth * sizeof(int16_t) + A3_PER_TOKEN_SCALE_COUNT * sizeof(float);
         const uint64_t extra = std::min(info.recvRoundBudget / A3_QUANT_RECV_ROW_GROWTH_LIMIT_DIVISOR,
                                         info.recvRoundBudget * inputWidth / liveRowBytes);
         info.recvRoundBudget = std::min<uint64_t>(info.maxRecvTokenNum, info.recvRoundBudget + extra);
@@ -2127,11 +2132,12 @@ static void SetA3WorkspaceSize(const MegaMoeA2A3TilingData& info, uint32_t n2, u
         megeMoeWorkspace += static_cast<uint64_t>(info.aivNum) * MegaMoeConfig::DISPATCH_PROGRESS_STRIDE_BYTES;
     }
     if (info.isQuantRouting == 1U) {
-        megeMoeWorkspace += recvBudget * sizeof(float) * 2; // perTokenScale GMM1&2
+        megeMoeWorkspace += recvBudget * sizeof(float) * A3_PER_TOKEN_SCALE_COUNT;
     }
     if (info.useBatchedDispatch && !info.isQuantRouting && MegaMoeConfig::CompactBf16Rows(info.K, k2)) {
         // GMM2 输出复用已用完的 GMM1 输入，缓冲行宽从 2H 个元素减为 H + 3I。
-        megeMoeWorkspace -= recvBudget * (info.K - 3 * k2) * sizeof(int16_t);
+        const uint32_t savedCols = info.K - MegaMoeConfig::A3_BF16_INTERMEDIATE_FACTOR * k2;
+        megeMoeWorkspace -= recvBudget * savedCols * sizeof(int16_t);
     }
     if (info.isW4A8) {
         // when W4A8 matrix_A need int8->int4, M->2*M

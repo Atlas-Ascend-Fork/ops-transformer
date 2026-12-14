@@ -33,11 +33,13 @@ constexpr int64_t DEFAULT_PERMUTE_CHUNK_TOKENS = 1024;
 // Middle sender-side chunk (tokens) that the Atlas A2 W4A8 batched dispatch may select.
 constexpr int64_t MID_PERMUTE_CHUNK_TOKENS = 4096;
 constexpr int64_t BATCHED_PERMUTE_CHUNK_TOKENS = 8192;
+constexpr uint64_t A3_SINGLE_HISTOGRAM_MAX_RECV_ROWS = 4096;
+constexpr uint32_t A3_BF16_INTERMEDIATE_FACTOR = 3; // GMM1 输出占 2I 列，激活结果占 I 列。
 
 // 接收预算较小时，BF16/W4A8 逐批复用一份专家计数表，减少 workspace 开销。
 MEGA_MOE_POLICY_HOST_DEVICE constexpr bool UseSingleA3Histogram(uint64_t recvRoundBudget, bool isW8A8)
 {
-    return !isW8A8 && recvRoundBudget <= 4096;
+    return !isW8A8 && recvRoundBudget <= A3_SINGLE_HISTOGRAM_MAX_RECV_ROWS;
 }
 
 constexpr int64_t A3_COMM_CHUNK = 2048;
@@ -45,7 +47,7 @@ constexpr int64_t A3_COMM_CHUNK = 2048;
 // GMM2 复用 H 列的输入区，GMM1 输出和激活结果另占 3I 列。
 MEGA_MOE_POLICY_HOST_DEVICE constexpr bool CompactBf16Rows(uint64_t hidden, uint64_t intermediate)
 {
-    return intermediate > 0 && hidden > 3 * intermediate;
+    return intermediate > 0 && hidden > A3_BF16_INTERMEDIATE_FACTOR * intermediate;
 }
 
 // 完整通信批按单批最大轮数预留，尾批按实际 token 数对应的最坏接收行数计算。
