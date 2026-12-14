@@ -152,7 +152,7 @@ __aicore__ inline void KernelFfnWBGroupListing::Process(int64_t groupListingDeal
         ComputeOneCore(validGatherIdxLength);
 
         // 更新最后一个expertId和tokenCnt，并且需要在groupList后面添加一个[0， 0]
-        if (curExpertIdOffset < expertNum) {
+        if (lastExpertId != -1 && curExpertIdOffset < expertNum) {
             groupListOutLocal.SetValue(curExpertIdOffset * NUM_TWO, lastExpertId);
             groupListOutLocal.SetValue(curExpertIdOffset * NUM_TWO + 1, tokenCount);
             curExpertIdOffset += 1;
@@ -300,7 +300,7 @@ __aicore__ inline void KernelFfnWBGroupListing::ComputeOneCore(int64_t inputNum)
 {
     LocalTensor<int32_t> inLocal = sortedExpertIdxInQueue.DeQue<int32_t>();
     SetWaitFlag<HardEvent::MTE2_S>(HardEvent::MTE2_S);
-    if (lastExpertId == -1) {
+    if (lastExpertId == -1 && inputNum > 0) {
         lastExpertId = inLocal.GetValue(0);
         firstExpertId = lastExpertId;
     }

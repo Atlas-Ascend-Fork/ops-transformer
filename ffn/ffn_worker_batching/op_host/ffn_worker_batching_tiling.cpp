@@ -15,6 +15,7 @@
 #include "ffn_worker_batching_tiling.h"
 #include "op_host/tiling_util.h"
 #include "context_util.h"
+#include "op_common/op_host/util/platform_util.h"
 #include "../../../common/include/op_kernel/attention_ffn_schedule.h"
 #include <string>
 
@@ -40,6 +41,8 @@ constexpr int64_t TILING_KEY_RECV = 101;
 
 constexpr int64_t NUM_TWO = 2;
 constexpr int64_t NUM_FOUR = 4;
+// 非 BsK 多核排序区：sorted_ids(1T) + sorted_row_ids(1T) + ws0(2T) + ws1(2T)。
+constexpr int64_t NON_BSK_WS_SEGMENTS = 6;
 constexpr int64_t EXPERT_IDX_MAX = 8192;
 constexpr int64_t MAX_SESSION_NUM = 1024;
 constexpr int64_t MAX_K_NUM = 64;
@@ -57,8 +60,39 @@ ge::graphStatus FfnWorkerBatchingTiling::SetBatchingWorkspaceSize(int64_t expert
     // 前128个int32: 总的有效专家数以及recv功能遍历的micro_batch_id
     // Y: 记录每个核、每次loop排序后的有效专家个数
     // 剩下的是排序需要占用的空间，并且需要记录排序后的 expert_ids以及专家序号expert_idx
-    currentWorkspace[0] = MAX_RESERVE_WK_NUM * sizeof(int32_t) + Y_ * sizeof(int32_t) +
-                          Y_ * sizeof(int32_t) * NUM_TWO * NUM_FOUR + expertNum * sizeof(int32_t) + sysWorkspaceSize;
+    int64_t sortAreaBytes = Y_ * sizeof(int32_t) * NUM_TWO * NUM_FOUR;
+    const int64_t sortLoop = tilingData_.get_sortLoopMaxElement();
+    const int64_t bsK = BS_ * K_;
+    if (needSchedule_ == 1 && sortLoop > 0 && tilingData_.get_coreNum() > 0) {
+        // 与kernel侧Align(elementNum, sizeof(int32_t))保持一致：按数据块大小对齐。
+        const int64_t blockBytes = static_cast<int64_t>(ubBlockSize_);
+        const int64_t bsKLenWithPad = (bsK * static_cast<int64_t>(sizeof(int32_t)) + blockBytes - 1) / blockBytes *
+                                      blockBytes / static_cast<int64_t>(sizeof(int32_t));
+        const int64_t totalLength = A_ * bsKLenWithPad;
+        if (bsKLenWithPad > sortLoop) {
+            // BsK路径下bsKLenWithPad>sortLoop；每块乒乓buffer按完整per-core布局预留。
+            const int64_t coreNum = tilingData_.get_coreNum();
+            // 以下(x + y - 1) / y均为向上取整，与kernel侧TilingScanMultiCoreSort保持一致。
+            const int64_t perCoreLeftSessionNum = (A_ + coreNum - 1) / coreNum;
+            const int64_t needCoreNum =
+                std::min<int64_t>((A_ + perCoreLeftSessionNum - 1) / perCoreLeftSessionNum, coreNum);
+            const int64_t perCoreSessionNum = (A_ + needCoreNum - 1) / needCoreNum;
+            const int64_t splitNum = (bsK + sortLoop - 1) / sortLoop;
+            const int64_t perCoreSortNum = perCoreSessionNum * splitNum * sortLoop;
+            // NUM_TWO: Sort<float,true>每个元素占value/index两个float，与GetSortLen一致。
+            const int64_t perBufferWords = NUM_TWO * needCoreNum * perCoreSortNum;
+            sortAreaBytes =
+                std::max<int64_t>(sortAreaBytes, (NUM_TWO * totalLength + NUM_TWO * perBufferWords) * sizeof(int32_t));
+        } else if (totalLength > sortLoop) {
+            // 非 BsK 多核：除 sorted_ids/row_ids 外还有两块 totalLength*2 的乒乓 buffer。
+            sortAreaBytes = std::max<int64_t>(sortAreaBytes, NON_BSK_WS_SEGMENTS * totalLength * sizeof(int32_t));
+        } else {
+            // 单核：仅 sorted_ids + sorted_row_ids 两块 totalLength。
+            sortAreaBytes = std::max<int64_t>(sortAreaBytes, NUM_TWO * totalLength * sizeof(int32_t));
+        }
+    }
+    currentWorkspace[0] = MAX_RESERVE_WK_NUM * sizeof(int32_t) + Y_ * sizeof(int32_t) + sortAreaBytes +
+                          expertNum * sizeof(int32_t) + sysWorkspaceSize;
     OP_LOGI(context_->GetNodeName(), "total workspace size:%lu", currentWorkspace[0]);
     return ge::GRAPH_SUCCESS;
 }
@@ -76,6 +110,10 @@ ge::graphStatus FfnWorkerBatchingTiling::GetPlatformInfo()
     uint64_t ubSize = 0;
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSize);
     OP_CHECK_IF(ubSize == 0, OP_LOGE(context_->GetNodeName(), "Get ubSize:%lu failed.", ubSize),
+                return ge::GRAPH_FAILED);
+
+    ubBlockSize_ = Ops::Base::GetUbBlockSize(context_);
+    OP_CHECK_IF(ubBlockSize_ == 0, OP_LOGE(context_->GetNodeName(), "Get ubBlockSize:%u failed.", ubBlockSize_),
                 return ge::GRAPH_FAILED);
 
     context_->SetBlockDim(aivNum);

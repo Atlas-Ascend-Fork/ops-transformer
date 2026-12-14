@@ -33,6 +33,7 @@ private:
     __aicore__ inline void VBSProcess();
     __aicore__ inline void UBSortProcess(int64_t progress, int64_t size, int64_t sortNum, int64_t loopSessionCnt);
     __aicore__ inline void OneCoreVMSProcess(int64_t listNum, int64_t perListElements, int64_t lastListElements);
+    __aicore__ inline int64_t MergeRounds(int64_t listNum);
     __aicore__ inline void VMSProcess();
     __aicore__ inline void SortOutProcess();
     __aicore__ inline void VBSCopyInAndClear(int64_t progress, int64_t size, int64_t sortNum, int64_t loopSessionCnt);
@@ -271,6 +272,16 @@ __aicore__ inline void KernelScanSortMaskMultiCoreBsK::InitSortMaskMrgSortOut(So
     sortDataCopyOutQueue.FreeTensor(outLocal);
 }
 
+__aicore__ inline int64_t KernelScanSortMaskMultiCoreBsK::MergeRounds(int64_t listNum)
+{
+    int64_t rounds = 0;
+    while (listNum > 1) {
+        listNum = CeilDiv(listNum, MAX_MRGSORT_LIST);
+        ++rounds;
+    }
+    return rounds;
+}
+
 __aicore__ inline void KernelScanSortMaskMultiCoreBsK::OneCoreVMSProcess(int64_t listNum, int64_t perListElements,
                                                                          int64_t lastListElements)
 {
@@ -312,31 +323,34 @@ __aicore__ inline void KernelScanSortMaskMultiCoreBsK::OneCoreVMSProcess(int64_t
     }
 
     if (blockIdx_ == tilingData_->needCoreNum - 1) {
-        int64_t perCoreGmIdx = CeilDiv(tilingData_->perCoreSessionNum * splitNum_, NUM_FOUR) % NUM_TWO == 1 ? 1 : 0;
-        int64_t lastCoreGmIdx = CeilDiv(tilingData_->lastCoreSessionNum * splitNum_, NUM_FOUR) % NUM_TWO == 1 ? 1 : 0;
+        int64_t perCoreGmIdx = MergeRounds(tilingData_->perCoreSessionNum * splitNum_) % NUM_TWO;
+        int64_t lastCoreGmIdx = MergeRounds(tilingData_->lastCoreSessionNum * splitNum_) % NUM_TWO;
         if (lastCoreGmIdx != perCoreGmIdx) {
             GlobalTensor<float> srcWsGm = workspaceGms[lastCoreGmIdx][blockIdx_ * coreOffset];
             GlobalTensor<float> dstWsGm = workspaceGms[perCoreGmIdx][blockIdx_ * coreOffset];
-            LocalTensor<float> inLocal = sortDataCopyInQueue.AllocTensor<float>();
+            const int64_t totalFloats = GetSortLen<float>(static_cast<int64_t>(this->totalValidCnt_));
+            const int64_t chunkFloats = bufferSize_ / static_cast<int64_t>(sizeof(float));
+            if (totalFloats > 0 && chunkFloats > 0) {
+                LocalTensor<float> inLocal = sortDataCopyInQueue.AllocTensor<float>();
+                for (int64_t offset = 0; offset < totalFloats; offset += chunkFloats) {
+                    const int64_t curFloats = Min(chunkFloats, totalFloats - offset);
+                    SetWaitFlag<HardEvent::MTE3_MTE2>(HardEvent::MTE3_MTE2);
 
-            // 搬入
-            SetWaitFlag<HardEvent::MTE3_MTE2>(HardEvent::MTE3_MTE2);
+                    DataCopyParams intriParamsIn;
+                    intriParamsIn.blockCount = 1;
+                    intriParamsIn.blockLen = static_cast<uint32_t>(curFloats * sizeof(float));
+                    DataCopyPadParams intriPadParamsIn{true, 0, 0, 0};
+                    DataCopyPad(inLocal, srcWsGm[offset], intriParamsIn, intriPadParamsIn);
 
-            DataCopyParams intriParamsIn;
-            intriParamsIn.blockCount = 1;
-            intriParamsIn.blockLen = GetSortLen<float>(this->totalValidCnt_ * NUM_TWO) * sizeof(float);
-            DataCopyPadParams intriPadParamsIn{true, 0, 0, 0};
-            DataCopyPad(inLocal, srcWsGm, intriParamsIn, intriPadParamsIn);
+                    SetWaitFlag<HardEvent::MTE2_MTE3>(HardEvent::MTE2_MTE3);
 
-            // 搬出
-            SetWaitFlag<HardEvent::MTE2_MTE3>(HardEvent::MTE2_MTE3);
-
-            DataCopyParams intriParamsOut;
-            intriParamsOut.blockCount = 1;
-            intriParamsOut.blockLen = GetSortLen<float>(this->totalValidCnt_ * NUM_TWO) * sizeof(float);
-            DataCopyPad(dstWsGm, inLocal, intriParamsOut);
-
-            sortDataCopyInQueue.FreeTensor(inLocal);
+                    DataCopyParams intriParamsOut;
+                    intriParamsOut.blockCount = 1;
+                    intriParamsOut.blockLen = static_cast<uint32_t>(curFloats * sizeof(float));
+                    DataCopyPad(dstWsGm[offset], inLocal, intriParamsOut);
+                }
+                sortDataCopyInQueue.FreeTensor(inLocal);
+            }
         }
     }
 }
@@ -509,12 +523,18 @@ __aicore__ inline void KernelScanSortMaskMultiCoreBsK::Init(GM_ADDR tokenInfoGm,
                                        contextInfo_->sortNumWorkSpace + this->totalLength,
                                    this->totalLength);
 
+    // 每块乒乓buffer按完整的per-core布局预留，ws1从ws0之后整体开始，两块严格不重叠。
+    // N 个核的区域之和 N*PCS 可能大于 totalLength：session 数按核数向上取整、
+    // BS*K 按 sortLoop 向上取整都会放大 per-core 布局。若 ws1 紧贴 totalLength*2 的
+    // 标称边界，任一核的源/目的区域都可能跨入另一块，造成跨核读写竞争。
+    // GetSortLen<float>(perCoreSortNum)=NUM_TWO*perCoreSortNum（value/index各一个float）。
+    int64_t wsFloats = Max(this->totalLength * NUM_TWO, tilingData_->needCoreNum * GetSortLen<float>(perCoreSortNum));
     workspaceGms[0].SetGlobalBuffer((__gm__ float*)workspace + OFFSET_SORTED_EXPERT_IDS +
                                         contextInfo_->sortNumWorkSpace + this->totalLength * NUM_TWO,
-                                    this->totalLength * NUM_TWO);
+                                    wsFloats);
     workspaceGms[1].SetGlobalBuffer((__gm__ float*)workspace + OFFSET_SORTED_EXPERT_IDS +
-                                        contextInfo_->sortNumWorkSpace + this->totalLength * (NUM_TWO + NUM_TWO),
-                                    this->totalLength * NUM_TWO);
+                                        contextInfo_->sortNumWorkSpace + this->totalLength * NUM_TWO + wsFloats,
+                                    wsFloats);
 
     bufferSize_ = Ceil(Max(tilingData_->oneLoopMaxElementsMrg * MAX_MRGSORT_LIST, perCoreBsKLen), ONE_REPEAT_SORT_NUM) *
                   ONE_REPEAT_SORT_NUM * sizeof(int32_t) * NUM_TWO;
