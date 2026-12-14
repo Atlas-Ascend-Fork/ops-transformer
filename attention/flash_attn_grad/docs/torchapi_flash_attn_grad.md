@@ -35,11 +35,11 @@
 
   调用本接口前，需要调用`flash_attn_metadata`生成反向计算所需的`metadata`。生成时必须设置`is_grad_enabled=True`，并保证两个接口的shape、layout、mask和序列长度相关参数一致。
 
-  本接口显式返回梯度。`flash_attn` 已注册 PyTorch 自动反向，使用方式见「与PyTorch自动求导的关系」。
+  本接口显式返回梯度。`flash_attn`已注册PyTorch自动反向，使用方式见「与PyTorch自动求导的关系」。
 
-  创建 metadata、正向和独立反向时传入相同的 `dropout_p`。autograd 直接复用正向的概率和设备 RNG 张量。正向和独立反向使用相同的可选 `seed` 和 `offset` 张量。每个张量位于 Q 所在设备，类型为 `uint64`，形状为 `[1]`。省略其中任意一个时，其值取 0。`dropout_p=0` 时须同时省略这两个张量。
+  创建metadata、正向和独立反向时传入相同的`dropout_p`。autograd直接复用正向的概率和设备RNG张量。正向和独立反向使用相同的可选`seed`和`offset`张量。每个张量位于Q所在设备，类型为`uint64`，形状为`[1]`。省略其中任意一个时，其值取0。`dropout_p=0`时须同时省略这两个张量。
 
-  `attn_out` 须为应用 dropout 后的前向输出，`softmax_lse` 来自应用 dropout 前的 softmax。
+  `attn_out`须为应用dropout后的前向输出，`softmax_lse`来自应用dropout前的softmax。
 
 - **计算公式**：
 
@@ -55,20 +55,20 @@
   P_{ij}=\exp(S_{ij}-softmax\_lse_i)
   $$
 
-  $M$ 是 0/1 保留掩码。内部生成重放 PTO 正向的 Philox 序列。在每个 KV 头内，BSND/TND 按 Q 行再按组内头编号，BNSD 按组内头再按 Q 行。下式的保留概率等于 FP32 的 $1-\mathrm{dropout\_p}$。关闭 dropout 时，$R=1$。
+  开启dropout时，反向算子用正向的`seed`和`offset`重放Philox序列，并按相同的`dropout_p`在内部重建0/1保留掩码`dropout_mask`。在每个KV头内，BSND/TND按Q行再按组内头编号，BNSD按组内头再按Q行。下式中的保留概率（$1-\mathrm{dropout\_p}$）用FP32表示。关闭dropout时，公式中`dropout_p=0`，掩码全为1。
 
   $$
-  R=M/\mathrm{keep\_prob},\quad Y=(P\odot R)V
+  Y = \left(P \odot dropout\_mask / (1 - dropout\_p)\right)V
   $$
 
   反向计算为：
 
   $$
-  dV=(P\odot R)^TdY
+  dV = \left(P \odot dropout\_mask / (1 - dropout\_p)\right)^T dY
   $$
 
   $$
-  dP=(dYV^T)\odot R
+  dP = (dY V^T) \odot dropout\_mask / (1 - dropout\_p)
   $$
 
   $$
@@ -190,9 +190,9 @@ attn_mask = torch.triu(
 | layout_q | string | 可选 | q的布局。当前支持BSND、BNSD、TND。默认值为"BSND" | string | - | - |
 | layout_kv | string | 可选 | k和v的布局，必须与`layout_q`相同。默认值为"BSND" | string | - | - |
 | layout_out | string | 可选 | `dout`和`attn_out`的布局，必须与`layout_q`相同。默认值为"BSND" | string | - | - |
-| dropout_p | float | 可选 | 丢弃概率，范围 [0, 1)，默认 0。创建 metadata、正向和反向使用相同的值。 | float | - | - |
-| seed | Tensor | 可选 | Q 所在设备上的 Philox 种子，省略时使用 0。 | uint64 | ND | (1,) |
-| offset | Tensor | 可选 | Q 所在设备上的 Philox 偏移，省略时使用 0。 | uint64 | ND | (1,) |
+| dropout_p | float | 可选 | 丢弃概率，范围[0, 1)，默认0。创建metadata、正向和反向使用相同的值。 | float | - | - |
+| seed | Tensor | 可选 | Q所在设备上的Philox种子，省略时使用0。 | uint64 | ND | (1,) |
+| offset | Tensor | 可选 | Q所在设备上的Philox偏移，省略时使用0。 | uint64 | ND | (1,) |
 
 > [!NOTE]
 >
@@ -281,7 +281,7 @@ cann_ops_transformer.flash_attn_metadata(
 | layout_kv | string | 可选 | 必须与`flash_attn_grad`一致 | string | - | - |
 | layout_out | string | 可选 | 必须与`flash_attn_grad`一致 | string | - | - |
 | is_grad_enabled | bool | 可选 | 是否生成反向算子所需的metadata。调用`flash_attn_grad`前必须设置为True。默认值为False | bool | - | - |
-| dropout_p | float | 可选 | 丢弃概率，范围 [0, 1)，默认 0。创建 metadata、正向和反向使用相同的值。 | float | - | - |
+| dropout_p | float | 可选 | 丢弃概率，范围[0, 1)，默认0。创建metadata、正向和反向使用相同的值。 | float | - | - |
 
 返回的`metadata`为int32、ND格式的一维Tensor。其长度由接口确定，调用方应直接传递返回的Tensor。
 
@@ -304,9 +304,9 @@ torch_npu.npu.set_deterministic_level(1)
 
 ## 与PyTorch自动求导的关系
 
-`flash_attn_grad` 是显式反向接口。调用者提供 `dout`、前向输出和 LSE，直接从返回值取得 `dq`、`dk`、`dv`，以及传入 `sinks` 时的有效梯度 `dsink`。下文示例演示这种用法。
+`flash_attn_grad`是显式反向接口。调用者提供`dout`、前向输出和LSE，直接从返回值取得`dq`、`dk`、`dv`，以及传入`sinks`时的有效梯度`dsink`。下文示例演示这种用法。
 
-使用自动反向时，用 `is_grad_enabled=True` 生成 metadata。在 PyTorch 启用梯度记录且 `q`、`k`、`v` 或 `sinks` 至少一个输入需要梯度时，调用 `flash_attn` 得到 `attn_out`，再调用 `attn_out.backward(dout)` 或 `torch.autograd.grad()`。`flash_attn` 已注册的反向函数会调用 `flash_attn_grad`，并在开启 dropout 时复用正向的概率、seed 和 offset。
+使用自动反向时，用`is_grad_enabled=True`生成metadata。在PyTorch启用梯度记录且`q`、`k`、`v`或`sinks`至少一个输入需要梯度时，调用`flash_attn`得到`attn_out`，再调用`attn_out.backward(dout)`或`torch.autograd.grad()`。`flash_attn`已注册的反向函数会调用`flash_attn_grad`，并在开启dropout时复用正向的概率、seed和offset。
 
 ## 调用示例
 
@@ -394,7 +394,7 @@ torch_npu.npu.set_deterministic_level(1)
     assert dq.shape == q.shape
     assert dk.shape == k.shape
     assert dv.shape == v.shape
-    # 未传 sinks 时 dsink 内容未定义，仅在传入 sinks 时才有意义
+    # 未传sinks时dsink内容未定义，仅在传入sinks时才有意义
     assert dsink.shape == (N1,)
     assert dsink.dtype == torch.float32
     ```
