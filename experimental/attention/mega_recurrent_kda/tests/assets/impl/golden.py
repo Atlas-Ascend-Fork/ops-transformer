@@ -331,15 +331,17 @@ def _run_fp32(
     return torch.cat(out).view(hidden_states.shape), conv, u, k, decay
 
 
-def run_fp32(*args, **kwargs):
+def run_fp32(*args, architecture=None, **kwargs):
+    if architecture is None:
+        architecture = os.environ.get("KDA_ARCH", "arch35")
     with torch.device("cpu"):
-        if os.environ.get("KDA_ARCH", "arch35") in ("arch35", "arch92"):
+        if architecture in ("arch35", "arch92"):
             from ._step_aligned import run_aligned
 
             return run_aligned(
                 *args,
                 **kwargs,
                 device_kind="cpu",
-                architecture=os.environ.get("KDA_ARCH", "arch35"),
+                architecture=architecture,
             )
         return _run_fp32(*args, **kwargs)

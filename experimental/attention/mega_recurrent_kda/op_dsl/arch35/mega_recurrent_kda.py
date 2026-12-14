@@ -262,68 +262,103 @@ class InputValidation:
     def require(condition, message):
         if isinstance(condition, bool):
             if not condition:
-                raise ValueError(message)
+                raise ValueError(message() if callable(message) else message)
         else:
-            torch._check(condition, lambda: message)
+            torch._check(condition, message if callable(message) else lambda: message)
+
+    @staticmethod
+    def require_tensor(name, value):
+        if not isinstance(value, torch.Tensor):
+            actual = "None" if value is None else type(value).__name__
+            raise TypeError(f"Expected {name} to be a torch.Tensor, but got {actual}")
+
+    @staticmethod
+    def require_rank(name, tensor, *ranks):
+        if tensor.ndim not in ranks:
+            expected = " or ".join(
+                filter(None, (", ".join(map(str, ranks[:-1])), str(ranks[-1])))
+            )
+            raise ValueError(
+                f"Expected {name} to have rank {expected}, but got rank {tensor.ndim} "
+                f"with shape {list(tensor.shape)}"
+            )
+
+    @staticmethod
+    def require_dtype(name, tensor, *dtypes):
+        if tensor.dtype not in dtypes:
+            expected = " or ".join(map(str, dtypes))
+            raise ValueError(
+                f"Expected {name} to have dtype {expected}, but got {tensor.dtype}"
+            )
+
+    @staticmethod
+    def _check_shape(name, tensor, shape):
+        InputValidation.require_rank(name, tensor, len(shape))
+        for axis, (actual, expected) in enumerate(zip(tensor.shape, shape)):
+            if expected is None:
+                continue
+            InputValidation.require(
+                actual == expected,
+                lambda axis=axis, actual=actual, expected=expected: (
+                    f"Expected {name} to have shape "
+                    f"{[v if v is not None else tensor.size(i) for i, v in enumerate(shape)]}, "
+                    f"but got {list(tensor.shape)}. Axis {axis} must have size {expected}, got {actual}"
+                ),
+            )
+
+    @staticmethod
+    def _check_storage(name, tensor, device):
+        InputValidation.require(
+            tensor.layout == torch.strided,
+            f"Expected {name} to use torch.strided layout, but got {tensor.layout}",
+        )
+        InputValidation.require(
+            tensor.device == device,
+            f"Expected {name} on the same device as hidden_states ({device}), but got {tensor.device}",
+        )
+        InputValidation.require(
+            not tensor.is_neg() and not tensor.is_conj(),
+            f"Expected {name} to have resolved view bits, but got "
+            f"is_neg={tensor.is_neg()}, is_conj={tensor.is_conj()}",
+        )
+
+    @staticmethod
+    def _check_strides(name, tensor, *, paged):
+        expected = 1
+        for axis in range(tensor.ndim - 1, -1, -1):
+            actual = tensor.stride(axis)
+            if paged and axis == 0:
+                InputValidation.require(
+                    actual >= expected,
+                    lambda axis=axis, actual=actual, expected=expected: (
+                        f"Expected {name} to have stride at least {expected} on axis 0, "
+                        f"but got {actual}. Adjacent blocks would overlap by "
+                        f"{expected - actual} element{'s' if expected - actual != 1 else ''}"
+                    ),
+                )
+                return
+            if paged or tensor.shape[axis] != 1:
+                InputValidation.require(
+                    actual == expected,
+                    lambda axis=axis, actual=actual, expected=expected: (
+                        f"Expected {name} to have stride {expected} on axis {axis}, "
+                        f"but got stride {actual} for shape {list(tensor.shape)}"
+                    ),
+                )
+            expected *= tensor.shape[axis]
 
     @staticmethod
     def tensor_metadata(name, tensor, shape, dtype, device):
-        if not isinstance(tensor, torch.Tensor):
-            raise TypeError(f"{name} must be a torch.Tensor")
-        shape_label = {
-            "hidden_states": "[B,seq_len,H] or [total_tokens,H]",
-            "qkv_projection_weight": "[3*P,H]",
-            "decay_projection_a_weight": "[D,H]",
-            "decay_projection_b_weight": "[P,D]",
-            "beta_projection_weight": "[N,H]",
-            "output_gate_projection_weight": "[P,H]",
-            "output_norm_weight": "[D]",
-            "output_projection_weight": "[H,P]",
-            "state_indices": "[B]",
-            "conv_num_accepted_tokens": "[B]",
-            "num_accepted_tokens": "[B]",
-            "A_log": "[N]",
-            "dt_bias": "[N,D]",
-            "cu_seqlens": "[B+1]",
-            "conv1d_weight": "[4,3*P], [3,N,4,D], or [3,4,D]",
-            "replay_u": "[block_num,N,S,D]",
-            "replay_k": "[block_num,N,S,D]",
-            "replay_decay": "[block_num,N,S,D]",
-        }.get(name, str(shape))
-        InputValidation.require(
-            tensor.ndim == len(shape), f"{name} must have shape {shape_label}"
-        )
-        for actual, expected in zip(tensor.shape, shape):
-            if expected is not None:
-                InputValidation.require(
-                    actual == expected, f"{name} must have shape {shape_label}"
-                )
-        label = {
-            torch.float16: "FP16",
-            torch.float32: "FP32",
-            torch.bfloat16: "BF16",
-            torch.int32: "int32",
-            torch.int64: "int64",
-        }[dtype]
-        if name == "hidden_states":
-            InputValidation.require(
-                tensor.dtype == torch.bfloat16 and tensor.is_contiguous(),
-                "hidden_states must be contiguous BF16",
+        InputValidation.require_tensor(name, tensor)
+        InputValidation._check_shape(name, tensor, shape)
+        InputValidation.require_dtype(name, tensor, dtype)
+        InputValidation._check_storage(name, tensor, device)
+        if not tensor.is_contiguous():
+            InputValidation._check_strides(name, tensor, paged=False)
+            raise ValueError(
+                f"Expected contiguous {name}, but got shape {list(tensor.shape)} "
+                f"and strides {list(tensor.stride())}"
             )
-        InputValidation.require(
-            tensor.dtype == dtype, f"{name} must have dtype {label}"
-        )
-        InputValidation.require(
-            tensor.layout == torch.strided, f"{name} must have strided layout"
-        )
-        InputValidation.require(tensor.is_contiguous(), f"{name} must be contiguous")
-        InputValidation.require(
-            tensor.device == device, f"{name} must share the input device"
-        )
-        InputValidation.require(
-            not tensor.is_neg() and (not tensor.is_conj()),
-            f"{name} must resolve negative/conjugate view bits",
-        )
 
     @staticmethod
     def runtime_scalars(scale, lower_bound, rms_norm_eps):
@@ -335,79 +370,52 @@ class InputValidation:
         ):
             value = float(value)
             narrowed = ctypes.c_float(value).value
-            InputValidation.require(
-                math.isfinite(value) and math.isfinite(narrowed),
-                f"{name} must be finite and representable as FP32",
-            )
+            if not math.isfinite(value) or not math.isfinite(narrowed):
+                actual = (
+                    str(value)
+                    if math.isfinite(value)
+                    else ("NaN" if math.isnan(value) else f"{value:+}")
+                )
+                detail = f" (FP32: {narrowed:+})" if math.isfinite(value) else ""
+                raise ValueError(
+                    f"Expected {name} to be finite after conversion to FP32, but got {actual}{detail}"
+                )
             values.append(narrowed)
         InputValidation.require(
-            -5.0 <= float(lower_bound) <= 0.0, "lower_bound must be in [-5,0]"
+            -5.0 <= float(lower_bound) <= 0.0,
+            f"Expected lower_bound to be in [-5, 0], but got {lower_bound}",
         )
         InputValidation.require(
-            float(rms_norm_eps) > 0.0 and values[2] > 0.0,
-            "rms_norm_eps must be finite and positive after FP32 conversion",
-        )
-        InputValidation.require(
-            values[2] >= float.fromhex("0x1.0p-126"),
-            "rms_norm_eps must be a normal FP32 value (>= 2**-126); subnormal epsilon is flushed to zero",
+            float(rms_norm_eps) > 0.0 and values[2] >= float.fromhex("0x1.0p-126"),
+            f"Expected rms_norm_eps to be at least 2**-126 after conversion to FP32, "
+            f"but got {rms_norm_eps} (FP32: {values[2]})",
         )
         return tuple(values)
 
     @staticmethod
     def state_pool_metadata(name, tensor, shape, dtype, device):
-        if not isinstance(tensor, torch.Tensor):
-            raise TypeError(f"{name} must be a torch.Tensor")
-        shape_label = (
-            "[block_num,L,3*P]"
-            if name == "conv_state"
-            else "[block_num,N,D,D]"
-            if name == "checkpoint_state"
-            else "[block_num,N,S,D]"
-        )
-        InputValidation.require(
-            tensor.ndim == len(shape), f"{name} must have shape {shape_label}"
-        )
-        for actual, expected in zip(tensor.shape, shape):
-            if expected is not None:
-                InputValidation.require(
-                    actual == expected, f"{name} must have shape {shape_label}"
-                )
-        InputValidation.require(
-            tensor.dtype == dtype, f"{name} must have dtype {dtype}"
-        )
-        InputValidation.require(
-            tensor.layout == torch.strided and tensor.device == device,
-            f"{name} must share input device and strided layout",
-        )
-        expected = 1
-        for axis in range(tensor.ndim - 1, 0, -1):
-            InputValidation.require(
-                tensor.stride(axis) == expected,
-                f"{name} only axis 0 may be non-contiguous",
-            )
-            expected = expected * tensor.shape[axis]
-        InputValidation.require(
-            tensor.stride(0) >= expected,
-            f"{name} axis-0 stride must not overlap paged-state blocks",
-        )
-        InputValidation.require(
-            not tensor.is_neg() and (not tensor.is_conj()),
-            f"{name} must resolve view bits",
-        )
+        InputValidation.require_tensor(name, tensor)
+        InputValidation._check_shape(name, tensor, shape)
+        InputValidation.require_dtype(name, tensor, dtype)
+        InputValidation._check_storage(name, tensor, device)
+        InputValidation._check_strides(name, tensor, paged=True)
 
     @staticmethod
     def _records(a, batch, heads, device):
         u = a["replay_u"]
-        if not isinstance(u, torch.Tensor):
-            raise TypeError("replay_u must be a torch.Tensor")
-        InputValidation.require(u.ndim == 4, "replay_u must be [block_num,N,S,D]")
+        InputValidation.require_tensor("replay_u", u)
+        InputValidation.require_rank("replay_u", u, 4)
         blocks = a["checkpoint_state"].shape[0]
         InputValidation.require(
             batch <= blocks,
-            f"Batch must not exceed paged-state block count; got batch={batch}, block_num={blocks}",
+            f"Expected batch size to be at most checkpoint_state.shape[0] "
+            f"(block count={blocks}), but got batch={batch}",
         )
         capacity = u.shape[2]
-        InputValidation.require(capacity > 0, "record S capacity must be positive")
+        InputValidation.require(
+            capacity > 0,
+            f"Expected replay_u.shape[2] (record capacity) to be positive, but got {capacity}",
+        )
         for name, dtype in (
             ("replay_u", torch.float32),
             ("replay_k", torch.float16),
@@ -421,43 +429,57 @@ class InputValidation:
     @staticmethod
     def mega_metadata(a):
         x = a["hidden_states"]
-        if not isinstance(x, torch.Tensor):
-            raise TypeError("hidden_states must be a torch.Tensor")
-        InputValidation.require(x.ndim in (2, 3), "hidden_states must be BSH or TH")
+        InputValidation.require_tensor("hidden_states", x)
+        InputValidation.require_rank("hidden_states", x, 2, 3)
         cu = a.get("cu_seqlens")
         if x.ndim == 3:
-            InputValidation.require(cu is None, "cu_seqlens must be None for BSH input")
+            InputValidation.require(
+                cu is None,
+                f"Expected cu_seqlens to be None for BSH layout, but got {type(cu).__name__}",
+            )
             batch, sequence, width = x.shape
-            InputValidation.require(sequence > 0, "BSH seq_len must be positive")
+            InputValidation.require(
+                sequence > 0,
+                f"Expected hidden_states.shape[1] (sequence length) to be positive for BSH layout, but got {sequence}",
+            )
         else:
-            if not isinstance(cu, torch.Tensor):
-                raise TypeError("cu_seqlens is required for TH input")
+            if cu is None:
+                raise TypeError("Expected cu_seqlens for TH layout, but got None")
+            InputValidation.require_tensor("cu_seqlens", cu)
+            InputValidation.require_rank("cu_seqlens", cu, 1)
             InputValidation.require(
-                cu.ndim == 1 and cu.shape[0] >= 2, "cu_seqlens must be [B+1]"
+                cu.shape[0] >= 2,
+                f"Expected cu_seqlens to contain at least two offsets for TH layout, but got {cu.shape[0]}",
             )
-            InputValidation.require(
-                cu.dtype in (torch.int32, torch.int64),
-                "cu_seqlens must be int32 or int64",
-            )
+            InputValidation.require_dtype("cu_seqlens", cu, torch.int32, torch.int64)
             InputValidation.tensor_metadata(
                 "cu_seqlens", cu, cu.shape, cu.dtype, x.device
             )
             batch = cu.shape[0] - 1
             width = x.shape[1]
-            InputValidation.require(x.shape[0] > 0, "TH token count must be positive")
-        InputValidation.require(batch > 0, f"Batch must be positive; got batch={batch}")
-        InputValidation.require(width == HIDDEN_SIZE, "hidden_states requires H=7168")
+            InputValidation.require(
+                x.shape[0] > 0,
+                f"Expected hidden_states.shape[0] (token count) to be positive for TH layout, but got {x.shape[0]}",
+            )
+        InputValidation.require(
+            batch > 0,
+            f"Expected hidden_states.shape[0] (batch) to be positive for BSH layout, but got {batch}",
+        )
+        InputValidation.require(
+            width == HIDDEN_SIZE,
+            f"Expected hidden_states.shape[{x.ndim - 1}] (H) to be {HIDDEN_SIZE}, but got {width}",
+        )
         InputValidation.tensor_metadata(
             "hidden_states", x, x.shape, torch.bfloat16, x.device
         )
         beta = a["beta_projection_weight"]
-        if not isinstance(beta, torch.Tensor):
-            raise TypeError("beta_projection_weight must be a torch.Tensor")
-        InputValidation.require(beta.ndim == 2, "beta_projection_weight must be [N,H]")
+        InputValidation.require_tensor("beta_projection_weight", beta)
+        InputValidation.require_rank("beta_projection_weight", beta, 2)
         n = beta.shape[0]
         InputValidation.require(
             (n == TP16_HEADS) | (n == TP8_HEADS) | (n == TP4_HEADS),
-            "TP4/8/16 requires N=24/12/6",
+            f"Expected beta_projection_weight.shape[0] (N) to be {TP4_HEADS} for TP4, "
+            f"{TP8_HEADS} for TP8 or {TP16_HEADS} for TP16, but got {n}",
         )
         p = n * D
         device = x.device
@@ -490,45 +512,66 @@ class InputValidation:
         )
         InputValidation.require(
             conv.shape[0] > 0,
-            f"Paged-state block count must be positive; got block_num={conv.shape[0]}",
+            f"Expected conv_state.shape[0] (block count) to be positive, but got {conv.shape[0]}",
         )
         InputValidation.require(
             conv.shape[1] >= 3,
-            f"Conv_state L must be >= 3; got L={conv.shape[1]}",
+            f"Expected conv_state.shape[1] (L) to be at least 3, but got {conv.shape[1]}",
         )
         capacity = InputValidation._records(a, batch, n, device)
         if x.ndim == 3:
-            InputValidation.require(
-                capacity >= x.shape[1], "replay S capacity must cover BSH seq_len"
-            )
-            InputValidation.require(
-                conv.shape[1] >= x.shape[1] + 2, "conv_state L must be >= seq_len+2"
+            InputValidation._check_capacity(
+                capacity,
+                conv.shape[1],
+                sequence,
+                f"the BSH sequence length is {sequence}",
             )
         w = a["conv1d_weight"]
-        if not isinstance(w, torch.Tensor):
-            raise TypeError("conv1d_weight must be a torch.Tensor")
-        InputValidation.require(
-            tuple(w.shape)
-            in ((CONV_KERNEL, 3 * p), (3, n, CONV_KERNEL, D), (3, CONV_KERNEL, D)),
-            "invalid conv1d_weight shape",
-        )
+        InputValidation.require_tensor("conv1d_weight", w)
+        InputValidation.require_rank("conv1d_weight", w, 2, 3, 4)
+        weight_shape = {
+            2: (CONV_KERNEL, 3 * p),
+            3: (3, CONV_KERNEL, D),
+            4: (3, n, CONV_KERNEL, D),
+        }[w.ndim]
         InputValidation.tensor_metadata(
-            "conv1d_weight", w, w.shape, torch.bfloat16, device
+            "conv1d_weight", w, weight_shape, torch.bfloat16, device
         )
         InputValidation.runtime_scalars(a["scale"], a["lower_bound"], a["rms_norm_eps"])
         for name in ("conv_state", "replay_u", "replay_k", "replay_decay"):
             InputValidation.require(
                 not a[name].requires_grad,
-                f"{name} is an inference-only writable buffer",
+                f"Expected requires_grad=False for writable inference buffer {name}, but got True",
             )
         return {
             name: value for name, value in a.items() if isinstance(value, torch.Tensor)
         }
 
     @staticmethod
-    def _bounded(values, low, high, name, message=None):
-        if any((v < low or v > high for v in values)):
-            raise ValueError(message or f"{name} values must be in [{low},{high}]")
+    def _check_capacity(capacity, length, required, reason):
+        InputValidation.require(
+            capacity >= required,
+            f"Expected replay_u.shape[2] to be at least {required} because {reason}, but got {capacity}",
+        )
+        InputValidation.require(
+            length >= required + 2,
+            f"Expected conv_state.shape[1] (L) to be at least {required + 2} because {reason} "
+            f"and two extra positions are required, but got {length}",
+        )
+
+    @staticmethod
+    def _bounded(values, low, high, name):
+        for index, value in enumerate(values):
+            if low <= value <= high:
+                continue
+            if len(values) > 1 and values.count(value) == len(values):
+                raise ValueError(
+                    f"Expected each value in {name} to be in [{low}, {high}], "
+                    f"but all {len(values)} entries are {value}"
+                )
+            raise ValueError(
+                f"Expected {name}[{index}] in [{low}, {high}], but got {value}"
+            )
 
     @staticmethod
     def validate_mega_values(a):
@@ -542,33 +585,44 @@ class InputValidation:
             return prefix
         tokens = x.numel() // HIDDEN_SIZE
         InputValidation.require(
-            prefix[0] == 0 and prefix[-1] == tokens,
-            "cu_seqlens must start at 0 and end at T",
+            prefix[0] == 0, f"Expected cu_seqlens[0] to be 0, but got {prefix[0]}"
         )
         InputValidation.require(
-            all((x < y for x, y in zip(prefix, prefix[1:]))),
-            "cu_seqlens must be strictly increasing; every sequence length must be positive",
+            prefix[-1] == tokens,
+            f"Expected cu_seqlens[{batch}] to equal hidden_states.shape[0] ({tokens} tokens), "
+            f"but got {prefix[-1]}",
         )
         InputValidation.require(
-            tokens < 2**31, "token count exceeds int32 cu_seqlens capacity"
+            tokens < 2**31, f"Expected token count to fit in int32, but got {tokens}"
         )
-        lengths = [y - x for x, y in zip(prefix, prefix[1:])]
-        InputValidation.require(
-            max(lengths) <= a["replay_u"].shape[2],
-            "replay S capacity must cover every sequence length",
-        )
-        InputValidation.require(
-            max(lengths) + 2 <= a["conv_state"].shape[1],
-            "conv_state L must cover every sequence length + 2",
-        )
+        if x.ndim == 2:
+            lengths = []
+            for index, (start, end) in enumerate(zip(prefix, prefix[1:])):
+                if end <= start:
+                    raise ValueError(
+                        f"Expected cu_seqlens[{index + 1}] to exceed cu_seqlens[{index}] "
+                        f"({start}), but got {end}. TH batch entry {index} has length {end - start}"
+                    )
+                lengths.append(end - start)
+            longest = max(lengths)
+            InputValidation._check_capacity(
+                a["replay_u"].shape[2],
+                a["conv_state"].shape[1],
+                longest,
+                f"TH batch entry {lengths.index(longest)} has length {longest}",
+            )
         indices = a["state_indices"].detach().cpu().tolist()
         InputValidation._bounded(
             indices, 0, a["conv_state"].shape[0] - 1, "state_indices"
         )
-        InputValidation.require(
-            len(indices) == len(set(indices)),
-            "state_indices must be distinct across batch, including slot 0",
-        )
+        seen = {}
+        for index, slot in enumerate(indices):
+            if slot in seen:
+                raise ValueError(
+                    f"Expected distinct state_indices, but state_indices[{seen[slot]}] "
+                    f"and state_indices[{index}] both refer to slot {slot}"
+                )
+            seen[slot] = index
         counts = a["conv_num_accepted_tokens"].detach().cpu().tolist()
         InputValidation._bounded(
             counts, 0, a["conv_state"].shape[1] - 2, "conv_num_accepted_tokens"
@@ -581,7 +635,7 @@ class InputValidation:
         for name, tensor in tensors.items():
             InputValidation.require(
                 tensor.device.type != "meta",
-                "physical alias validation requires real tensors",
+                f"Expected {name} to have physical storage for alias validation, but got a meta tensor",
             )
             start = tensor.data_ptr()
             size = tensor.numel() * tensor.element_size()
@@ -623,7 +677,9 @@ class InputValidation:
                 b = spans[right]
                 while x < len(a) and y < len(b):
                     if a[x][0] < b[y][1] and b[y][0] < a[x][1]:
-                        raise ValueError(f"writable buffer overlap: {left} and {right}")
+                        raise ValueError(
+                            f"Tensors {left} and {right} overlap in memory. Use separate buffers"
+                        )
                     if a[x][1] <= b[y][0]:
                         x += 1
                     else:
@@ -634,12 +690,15 @@ class InputValidation:
         for name, tensor in tensors.items():
             InputValidation.require(
                 tensor.device.type in ("npu", "privateuseone"),
-                f"{name} requires NPU inputs",
+                f"Expected {name} on an NPU, but got {tensor.device}",
             )
-            InputValidation.require(
-                type(tensor) is torch.Tensor,
-                f"{name} must be an exact Tensor; detach Parameter inputs",
-            )
+            if type(tensor) is not torch.Tensor:
+                parameter = isinstance(tensor, torch.nn.Parameter)
+                actual = "torch.nn.Parameter" if parameter else type(tensor).__name__
+                hint = f". Pass {name}.detach() instead" if parameter else ""
+                raise ValueError(
+                    f"Expected {name} to be a plain torch.Tensor, but got {actual}{hint}"
+                )
         InputValidation.validate_aliases(tensors, writable)
         import torch_npu
 
@@ -651,25 +710,23 @@ class InputValidation:
             "output_gate_projection_weight",
             "output_projection_weight",
         )
-        for name, tensor in tensors.items():
+
+        def check_format(name, expected, formats):
+            code = torch_npu.get_npu_format(tensors[name])
+            if code not in formats:
+                actual = {0: "NCHW", 2: "ND", 29: "FRACTAL_NZ"}.get(
+                    code, f"format {code}"
+                )
+                raise ValueError(
+                    f"Expected {name} to use {expected} storage, but got {actual}"
+                )
+
+        for name in tensors:
             if name not in nz_weights:
-                InputValidation.require(
-                    torch_npu.get_npu_format(tensor) in (0, 2),
-                    f"{name} requires ND storage; paged-state addressing does not support blocked physical formats",
-                )
+                check_format(name, "ND", (0, 2))
         if "hidden_states" in tensors:
-            for name in (
-                "qkv_projection_weight",
-                "decay_projection_a_weight",
-                "decay_projection_b_weight",
-                "beta_projection_weight",
-                "output_gate_projection_weight",
-                "output_projection_weight",
-            ):
-                InputValidation.require(
-                    torch_npu.get_npu_format(tensors[name]) == 29,
-                    f"{name} requires BF16 FRACTAL_NZ storage",
-                )
+            for name in nz_weights:
+                check_format(name, "FRACTAL_NZ", (29,))
             return resolve_core_count(tensors["hidden_states"])
 
 
@@ -6203,7 +6260,9 @@ def _make_implementation_lookup():
                     TP16VariableLengthKDAKernel,
                 )
             else:
-                raise ValueError("TP4/8/16 requires N=24/12/6")
+                raise ValueError(
+                    f"Expected 24, 12 or 6 heads for TP4, TP8 or TP16, but got {heads}"
+                )
             instances[heads] = impl
             return impl
 

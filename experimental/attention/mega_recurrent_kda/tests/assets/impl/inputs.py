@@ -19,17 +19,30 @@ from pathlib import Path
 
 import torch
 
-_CASE_DIR = Path(__file__).resolve().parents[1] / "ttk"
+_CASE_DIR = Path(__file__).resolve().parents[1] / "cases"
 _CASE_SUITES = ("interception", "redline", "generalization", "stc", "performance")
 
 
 def _row_configuration(row):
     config = json.loads(ast.literal_eval(row["attributes"])["case_config"])
     ranges = ast.literal_eval(row["input_data_ranges"])
-    if "input_specs" in config and len(ranges) == len(NAMES) + 1:
+    # Standalone Python tests also consume the explicit empty slots in the row.
+    if config["expected"] == "REJECT_ATOMIC" and not config["mutation"]:
+        slots = ast.literal_eval(row["tensor_view_shapes"])
+        for name, shape in zip((*NAMES, "cu_seqlens"), slots, strict=True):
+            if shape is None and (name != "cu_seqlens" or config["layout"] == "TH"):
+                config["mutation"] = "generic"
+                config["mutation_args"] = {"op": "set_none", "target": name}
+                break
+    return apply_input_ranges(config, ranges)
+
+
+def apply_input_ranges(config, ranges):
+    """Use the original CSV ranges for both TTK callbacks and catalogue reads."""
+    if "input_specs" in config and ranges and len(ranges) == len(NAMES) + 1:
         for name, limits in zip((*NAMES, "cu_seqlens"), ranges, strict=True):
             spec = config["input_specs"][name]
-            if spec is not None:
+            if spec is not None and limits and limits[0] is not None:
                 spec["low"], spec["high"] = limits
     return config
 
@@ -115,20 +128,6 @@ def write_csv(path, rows, *, for_ttk=False):
     records.sort(key=lambda row: _row_configuration(row)["ordinal"])
     if {row["testcase_name"] for row in records} != selected:
         raise ValueError("Selection contains an unknown case")
-    if for_ttk:
-        entrypoints = {
-            "PASS_NUMERIC": "kda_ttk_ops.verify_csv",
-            "REJECT_ATOMIC": "kda_ttk_ops.reject",
-            "PASS_CAPTURE": "kda_ttk_ops.capture",
-        }
-        for row in records:
-            config = _row_configuration(row)
-            row["api_name"] = entrypoints[config["expected"]]
-            attributes = ast.literal_eval(row["attributes"])
-            attributes["case_config"] = json.dumps(
-                config, ensure_ascii=False, separators=(",", ":")
-            )
-            row["attributes"] = repr(attributes)
     with Path(path).open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
@@ -141,12 +140,21 @@ def load_operator():
     import importlib
     from types import SimpleNamespace
 
-    package = os.environ.get("MKDA_TORCH_PACKAGE", "cann_ops_transformer")
+    import importlib.util
+
+    package = os.environ.get("MKDA_TORCH_PACKAGE")
+    if not package:
+        package = (
+            "cann_ops_transformer_custom"
+            if importlib.util.find_spec("cann_ops_transformer_custom") is not None
+            else "cann_ops_transformer"
+        )
     adapter = importlib.import_module(
         package + ".ops.attention.mega_recurrent_kda.mega_recurrent_kda"
     )
     return SimpleNamespace(
         mega_recurrent_kda=torch.ops.cann_ops_transformer.mega_recurrent_kda.default,
+        extension=importlib.import_module(package),
         InputValidation=adapter.InputValidation,
         _implementation_for_device=adapter._implementation_for_device,
     )
@@ -200,6 +208,8 @@ def _make(config=None, *, device="cpu", poison=False):
     def rand(name, shape, dt=torch.bfloat16, scale=0.02):
         if device == "meta":
             return torch.empty(shape, dtype=dt, device="meta")
+        if name in c.get("_empty_slots", ()):
+            return None
         spec = c.get("input_specs", {}).get(name)
         std = float(spec["std"]) if spec else scale
         value = torch.randn(shape, generator=g) * std
@@ -222,18 +232,20 @@ def _make(config=None, *, device="cpu", poison=False):
         rand("conv1d_weight", (4, 3 * p)),
     ]
     conv_backing = rand("conv_state", (blocks * c["conv_step"], length, 3 * p))
-    conv = conv_backing[:: c["conv_step"]]
+    conv = None if conv_backing is None else conv_backing[:: c["conv_step"]]
     cp_backing = rand(
         "checkpoint_state",
         (blocks * c["checkpoint_step"], n, 128, 128),
         torch.float32,
         0.002,
     )
-    cp = cp_backing[:: c["checkpoint_step"]]
+    cp = None if cp_backing is None else cp_backing[:: c["checkpoint_step"]]
     # 按 PA 块数分配记录池。常规精度用例将未写入区域初始化为零。
     fill = float("nan") if poison else float(c.get("records_fill", 0.0))
     records = [
-        _replay_pool(
+        None
+        if name in c.get("_empty_slots", ())
+        else _replay_pool(
             torch.full(
                 (blocks * c.get(name + "_step", 1), n, capacity, 128),
                 fill
@@ -247,13 +259,21 @@ def _make(config=None, *, device="cpu", poison=False):
         )
         for name, dt in zip(REPLAY_POOLS, (torch.float32, torch.float16, torch.float32))
     ]
-    indices = torch.tensor(
-        c.get("state_indices", list(range(b - 1, -1, -1))),
-        dtype=torch.int32,
-        device=device,
+    indices = (
+        None
+        if "state_indices" in c.get("_empty_slots", ())
+        else torch.tensor(
+            c.get("state_indices", list(range(b - 1, -1, -1))),
+            dtype=torch.int32,
+            device=device,
+        )
     )
-    counts = torch.tensor(
-        c.get("conv_accepted", [0] * b), dtype=torch.int32, device=device
+    counts = (
+        None
+        if "conv_num_accepted_tokens" in c.get("_empty_slots", ())
+        else torch.tensor(
+            c.get("conv_accepted", [0] * b), dtype=torch.int32, device=device
+        )
     )
     tensors += [
         conv,
@@ -267,7 +287,7 @@ def _make(config=None, *, device="cpu", poison=False):
     if device == "meta":
         cu = (
             torch.empty(b + 1, dtype=torch.int32, device="meta")
-            if c["layout"] == "TH"
+            if c["layout"] == "TH" and "cu_seqlens" not in c.get("_empty_slots", ())
             else None
         )
     else:
@@ -275,7 +295,7 @@ def _make(config=None, *, device="cpu", poison=False):
             torch.tensor(
                 [0, *torch.tensor(lengths).cumsum(0).tolist()], dtype=torch.int32
             )
-            if c["layout"] == "TH"
+            if c["layout"] == "TH" and "cu_seqlens" not in c.get("_empty_slots", ())
             else None
         )
     args = dict(zip(NAMES, tensors))
@@ -290,7 +310,7 @@ def _make(config=None, *, device="cpu", poison=False):
     if cu is not None and c.get("cu_dtype") == "int64":
         args["cu_seqlens"] = cu.long()
     form = c.get("conv_weight_layout", "flat")
-    if form != "flat":
+    if form != "flat" and args["conv1d_weight"] is not None:
         grouped = args["conv1d_weight"].reshape(4, 3, n, 128).permute(1, 2, 0, 3)
         args["conv1d_weight"] = (
             grouped if form == "per_head" else grouped[:, 0]
@@ -398,11 +418,16 @@ def mutate(args, kind, details=None):
     elif kind == "cu_start":
         args["cu_seqlens"][0] = 1
     elif kind == "cu_end":
+        # TTK reuses the CSV tensors for each eager round.
+        args["cu_seqlens"] = args["cu_seqlens"].clone()
         args["cu_seqlens"][-1] -= 1
     elif kind == "cu_empty":
         args["cu_seqlens"][1] = args["cu_seqlens"][0]
     elif kind == "cu_descending":
-        args["cu_seqlens"][1] = -1
+        index = (details or {}).get("index", 1)
+        offsets = args["cu_seqlens"].clone()
+        offsets[index] = offsets[index - 1] - 1
+        args["cu_seqlens"] = offsets
     elif kind == "cu_dtype":
         args["cu_seqlens"] = args["cu_seqlens"].float()
     elif kind == "cu_shape":
@@ -462,7 +487,16 @@ def _generic_mutation(args, d):
     op = d["op"]
     key = d.get("target")
     t = args.get(key)
-    if op == "dtype":
+    if op == "set_none":
+        if key not in args:
+            raise KeyError(f"Cannot set an absent argument to None: {key}")
+        args[key] = None
+    elif op == "omit":
+        args.pop(key)
+    elif op == "bad_rank":
+        shape = (1, 1) if t.ndim == 1 else (1,)
+        args[key] = torch.zeros(shape, dtype=t.dtype, device=t.device)
+    elif op == "dtype":
         args[key] = t.to(getattr(torch, d["dtype"]))
     elif op == "scalar":
         args[key] = d["value"]
