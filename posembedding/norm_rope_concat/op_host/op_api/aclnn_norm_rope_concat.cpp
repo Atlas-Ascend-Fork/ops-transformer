@@ -23,10 +23,38 @@ using namespace op;
 namespace {
 constexpr int64_t NORM_TYPE_LAYER_NORM = 1;
 constexpr int64_t NORM_TYPE_LAYER_NORM_AFFINE = 2;
+constexpr int64_t NORM_TYPE_RMS_NORM_AFFINE = 4;
 
 static bool IsLayerNormType(int64_t normType)
 {
     return normType == NORM_TYPE_LAYER_NORM || normType == NORM_TYPE_LAYER_NORM_AFFINE;
+}
+
+static aclnnStatus CheckRmsNormAffineWeights(int64_t normType, int64_t normAddedType, const aclTensor* encoderQuery,
+                                             const aclTensor* encoderKey, const aclTensor* normQueryWeight,
+                                             const aclTensor* normKeyWeight, const aclTensor* normAddedQueryWeight,
+                                             const aclTensor* normAddedKeyWeight)
+{
+    if (normType == NORM_TYPE_RMS_NORM_AFFINE) {
+        if (normQueryWeight == nullptr || normKeyWeight == nullptr) {
+            OP_LOGE(ACLNN_ERR_PARAM_NULLPTR,
+                    "aclnnNormRopeConcat: normType=%ld (RMS_NORM_AFFINE) requires normQueryWeight and normKeyWeight, "
+                    "but at least one of them is nullptr.",
+                    normType);
+            return ACLNN_ERR_PARAM_NULLPTR;
+        }
+    }
+    if (normAddedType == NORM_TYPE_RMS_NORM_AFFINE) {
+        if ((encoderQuery != nullptr || encoderKey != nullptr) &&
+            (normAddedQueryWeight == nullptr || normAddedKeyWeight == nullptr)) {
+            OP_LOGE(ACLNN_ERR_PARAM_NULLPTR,
+                    "aclnnNormRopeConcat: normAddedType=%ld (RMS_NORM_AFFINE) with encoder input requires "
+                    "normAddedQueryWeight and normAddedKeyWeight, but at least one of them is nullptr.",
+                    normAddedType);
+            return ACLNN_ERR_PARAM_NULLPTR;
+        }
+    }
+    return ACLNN_SUCCESS;
 }
 
 static aclnnStatus CheckTrainingStatsOutputs(bool isTraining, int64_t normType, int64_t normAddedType,
@@ -115,6 +143,11 @@ aclnnStatus aclnnNormRopeConcatGetWorkspaceSize(
     aclnnStatus checkRet = CheckTrainingStatsOutputs(isTraining, normType, normAddedType, normQueryMean, normQueryRstd,
                                                      normKeyMean, normKeyRstd, normAddedQueryMean, normAddedQueryRstd,
                                                      normAddedKeyMean, normAddedKeyRstd);
+    if (checkRet != ACLNN_SUCCESS) {
+        return checkRet;
+    }
+    checkRet = CheckRmsNormAffineWeights(normType, normAddedType, encoderQuery, encoderKey, normQueryWeight,
+                                         normKeyWeight, normAddedQueryWeight, normAddedKeyWeight);
     if (checkRet != ACLNN_SUCCESS) {
         return checkRet;
     }

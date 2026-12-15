@@ -112,3 +112,36 @@ TEST_F(l2_norm_rope_concat, Ascend910B2_norm_rope_concat_fp32)
     aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
     EXPECT_EQ(getWorkspaceResult, ACLNN_SUCCESS);
 }
+
+// normAddedType=4 且 encoder 输入存在时，缺少 normAddedQueryWeight 返回 161001
+TEST_F(l2_norm_rope_concat, Ascend910B2_norm_rope_concat_added_query_weight_nullptr)
+{
+    auto query = TensorDesc({1, 8, 8, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-5, 5);
+    auto key = TensorDesc({1, 8, 8, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-5, 5);
+    auto value = TensorDesc({1, 8, 8, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-5, 5);
+    auto encoderQuery = TensorDesc({1, 8, 8, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-5, 5);
+    auto encoderKey = TensorDesc({1, 8, 8, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-5, 5);
+    auto encoderValue = TensorDesc({1, 8, 8, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-5, 5);
+    auto normQueryWeight = TensorDesc({64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-1, 1);
+    auto normQueryBias = TensorDesc({64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-1, 1);
+    auto normKeyWeight = TensorDesc({64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-1, 1);
+    auto normKeyBias = TensorDesc({64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-1, 1);
+    auto normAddedQueryBias = TensorDesc({64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-1, 1);
+    auto normAddedKeyWeight = TensorDesc({64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-1, 1);
+    auto normAddedKeyBias = TensorDesc({64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-1, 1);
+    auto ropeSin = TensorDesc({16, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-1, 1);
+    auto ropeCos = TensorDesc({16, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(-1, 1);
+    auto queryOutput = TensorDesc({1, 8, 16, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto keyOutput = TensorDesc({1, 8, 16, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto valueOutput = TensorDesc({1, 8, 16, 64}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnNormRopeConcat,
+                        INPUT(query, key, value, encoderQuery, encoderKey, encoderValue, normQueryWeight, normQueryBias,
+                              normKeyWeight, normKeyBias, nullptr, normAddedQueryBias, normAddedKeyWeight,
+                              normAddedKeyBias, ropeSin, ropeCos, 4, 4, 1, 0, 1e-5, false),
+                        OUTPUT(queryOutput, keyOutput, valueOutput, nullptr, nullptr, nullptr, nullptr, nullptr,
+                               nullptr, nullptr, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_NULLPTR);
+}
