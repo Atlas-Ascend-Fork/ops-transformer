@@ -373,6 +373,11 @@ private:
             auto gP = probability_[static_cast<uint64_t>(core) * FullQuantLayout::STAGES * pBytes];
             auto gOTmp = temporary_[static_cast<uint64_t>(core) * FullQuantLayout::STAGES * oBytes / sizeof(int32_t)];
 #ifdef __DAV_C220_VEC__
+            // For an empty task, QK_READY tells Vector it can write back.
+            // Cube sends it after consuming any pending TASK_DONE.
+            if (rounds == 0U) {
+                AscendC::CrossCoreWaitFlag(QK_READY);
+            }
             vector.Init(localRows, qScale_[scaleOffset], vScale_[head * tiling.vScaleStride0], pScale_,
                         tiling.embeddingSize, scaleHeadStride, head);
             auto taskKScale = kScale_;
@@ -394,6 +399,14 @@ private:
                                  taskKScale, source, batch, tiling.kScaleStride0, head, kvLength, scaleKvStart,
                                  scaleKvTokens, tiling.blockShapeY, reuseKScale);
 #else
+            if (rounds == 0U) {
+                if (taskDonePending) {
+                    AscendC::CrossCoreWaitFlag(TASK_DONE);
+                }
+                AscendC::CrossCoreSetFlag<0x2, PIPE_FIX>(QK_READY);
+                taskDonePending = true;
+                continue;
+            }
             qk.LoadQuery(query_[queryOffset], localRows, head, qHeadStride);
 #endif
             Tile tiles[FullQuantLayout::STAGES];
@@ -499,10 +512,6 @@ private:
             vector.Finish();
             AscendC::CrossCoreSetFlag<0x2, PIPE_MTE3>(TASK_DONE);
 #else
-            // An empty query has no PV at which to consume the preceding done event.
-            if (taskDonePending) {
-                AscendC::CrossCoreWaitFlag(TASK_DONE);
-            }
             qk.ReleaseQuery();
             taskDonePending = true;
 #endif
