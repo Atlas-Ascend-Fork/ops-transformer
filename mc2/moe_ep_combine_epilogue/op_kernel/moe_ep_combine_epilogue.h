@@ -110,7 +110,6 @@ private:
     uint32_t rankId_{0};
     uint32_t epWorldSize_{0};
     uint32_t combineChannelCount_{1};
-    uint32_t numMaxTokensPerRank_{0};
     uint32_t numTokens_{0};
     uint32_t topK_{0};
     uint32_t axisH_{0};
@@ -172,7 +171,6 @@ __aicore__ inline void MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc
     (void)workspace;
     aivId_ = GetBlockIdx();
     epWorldSize_ = tilingData_->cfg.epWorldSize;
-    numMaxTokensPerRank_ = tilingData_->cfg.numMaxTokensPerRank;
     numTokens_ = tilingData_->cfg.numTokens;
     topK_ = tilingData_->cfg.topK;
     axisH_ = tilingData_->cfg.hidden;
@@ -265,9 +263,8 @@ __aicore__ inline void MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc
         uint32_t maxBatchFlags = WAIT_STATUS_RANKS_PER_BATCH * combineChannelCount_;
         waitBatchFlagCount_ = waitFlagCount_ < maxBatchFlags ? waitFlagCount_ : maxBatchFlags;
     }
-    uint64_t flagOffset = static_cast<uint64_t>(numMaxTokensPerRank_) * topK_ * WIN_ADDR_ALIGN;
     uint64_t rankOffset = static_cast<uint64_t>(startRank) * combineChannelCount_ * WIN_ADDR_ALIGN;
-    localStateWinAddr_ = GetUrmaStateAddrByRankId(rankId_, combineStateWinOffset_) + flagOffset + rankOffset;
+    localStateWinAddr_ = GetUrmaStateAddrByRankId(rankId_, combineStateWinOffset_) + rankOffset;
 }
 
 template <TemplateMoeEpCombineEpilogueTypeClass>

@@ -31,7 +31,6 @@ _ENGRAM_INT_TO_DTYPE = {v: k for k, v in _ENGRAM_DTYPE_TO_INT.items()}
 _ENGRAM_SF_DTYPES = (torch.float32, torch.float8_e8m0fnu)
 _ENGRAM_GRAD_DTYPES = (torch.bfloat16, torch.float16, torch.float32)
 _MOE_EP_METADATA_FIELDS = 4
-_MOE_SHARED_JETTY_NUM = 64
 _MOE_COMM_ALG_AUTO = "auto"
 _MOE_COMM_ALG_CLOS_ONLY = "clos_only"
 _MOE_COMM_ALGS = (_MOE_COMM_ALG_AUTO, _MOE_COMM_ALG_CLOS_ONLY)
@@ -430,10 +429,6 @@ def engram_fetch_grad(
     )
 
 
-def _inline_align(value: int, base: int) -> int:
-    return (value + base - 1) // base * base
-
-
 def _check_moe_comm_alg(comm_alg: str) -> None:
     torch._check(
         comm_alg in _MOE_COMM_ALGS,
@@ -441,113 +436,13 @@ def _check_moe_comm_alg(comm_alg: str) -> None:
     )
 
 
-@dataclass(frozen=True)
-class _MoeEpWindowLayout:
-    state_buffer_bytes: int
-    dispatch_slot_bytes: int
-    combine_slot_bytes: int
-    scaleup_receive_buffer_bytes: int
-    dispatch_stash_buffer_bytes: int
-
-
-def _get_moe_ep_window_layout(
+def _check_moe_ep_args(
     world_size: int,
     num_max_tokens_per_rank: int,
     hidden: int,
     num_experts: int,
     topk: int,
-    comm_alg: str,
-) -> _MoeEpWindowLayout:
-    _check_moe_comm_alg(comm_alg)
-    win_addr_align = 512
-    ub_align = 32
-    max_out_dtype_size = 2
-    metadata_dtype_size = 4
-    state_dtype_size = 4
-    dump_metadata_bytes = 64 * 1024
-    per_core_diag_bytes = 100 * win_addr_align
-    local_experts_num = num_experts // world_size
-
-    dispatch_count_size = world_size * _inline_align(
-        local_experts_num * state_dtype_size, win_addr_align
-    )
-    if comm_alg == _MOE_COMM_ALG_CLOS_ONLY:
-        dispatch_notify_count = _MOE_SHARED_JETTY_NUM
-        combine_flag_count = world_size * _MOE_SHARED_JETTY_NUM
-    else:
-        dispatch_notify_count = min(8, 56 // (world_size - 1))
-        dispatch_notify_count = max(dispatch_notify_count, 1)
-        combine_flag_count = max(world_size, 64)
-
-    dispatch_notify_size = (
-        world_size * win_addr_align
-        + world_size * dispatch_notify_count * win_addr_align
-    )
-    combine_state_size = (
-        num_max_tokens_per_rank * topk * win_addr_align
-        + combine_flag_count * win_addr_align
-        + win_addr_align  # Persistent constant source for asynchronous combine completion flags.
-    )
-    # payload 发送状态位区: 按每对端预留 notify 槽位数预留
-    state_buffer_size = (
-        dump_metadata_bytes
-        + per_core_diag_bytes
-        + dispatch_count_size
-        + dispatch_notify_size
-        + dispatch_notify_count * win_addr_align
-        + combine_state_size
-    )
-
-    metadata_bytes = _inline_align(topk * metadata_dtype_size, ub_align)
-    hidden_align = _inline_align(hidden * max_out_dtype_size, ub_align)
-    # stash 仅存元数据（scales+topk+topkWeights），scales 信息按 AlignUb(hidden) 做上界预留
-    dispatch_stash_per_slot_bytes = _inline_align(
-        _inline_align(hidden, ub_align) + metadata_bytes * 2 + ub_align, win_addr_align
-    )
-    dispatch_per_slot_bytes = _inline_align(
-        hidden_align + dispatch_stash_per_slot_bytes, win_addr_align
-    )
-    combine_per_slot_bytes = _inline_align(hidden_align + ub_align, win_addr_align)
-
-    scaleup_receive_buffer_bytes = (
-        world_size * num_max_tokens_per_rank * dispatch_per_slot_bytes
-    )
-    dispatch_stash_buffer_bytes = (
-        num_max_tokens_per_rank * dispatch_stash_per_slot_bytes
-    )
-    return _MoeEpWindowLayout(
-        state_buffer_bytes=state_buffer_size,
-        dispatch_slot_bytes=dispatch_per_slot_bytes,
-        combine_slot_bytes=combine_per_slot_bytes,
-        scaleup_receive_buffer_bytes=scaleup_receive_buffer_bytes,
-        dispatch_stash_buffer_bytes=dispatch_stash_buffer_bytes,
-    )
-
-
-def _get_moe_ep_direct_window_bytes(
-    layout: _MoeEpWindowLayout,
-    num_max_tokens_per_rank: int,
-    topk: int,
-) -> int:
-    combine_receive_buffer_bytes = (
-        num_max_tokens_per_rank * layout.combine_slot_bytes * topk
-    )
-    return (
-        layout.state_buffer_bytes
-        + layout.scaleup_receive_buffer_bytes
-        + combine_receive_buffer_bytes
-        + layout.dispatch_stash_buffer_bytes
-    )
-
-
-def _get_moe_ep_window_bytes(
-    world_size: int,
-    num_max_tokens_per_rank: int,
-    hidden: int,
-    num_experts: int,
-    topk: int,
-    comm_alg: str,
-) -> int:
+) -> None:
     torch._check(
         2 <= num_experts <= 2048,
         lambda: f"num_experts only support in [2, 2048], but got {num_experts=}.",
@@ -557,67 +452,27 @@ def _get_moe_ep_window_bytes(
         lambda: f"topk only support in [1, 32], but got {topk=}.",
     )
     torch._check(
-        world_size > 1,
-        lambda: f"world_size mast be greater than 1, but got {world_size=}.",
+        2 <= world_size <= 1024,
+        lambda: f"world_size must be in [2, 1024], but got {world_size=}.",
     )
-
-    mb_conversion = 1024 * 1024
-    window_layout = _get_moe_ep_window_layout(
-        world_size,
-        num_max_tokens_per_rank,
-        hidden,
-        num_experts,
-        topk,
-        comm_alg,
+    torch._check(
+        num_experts % world_size == 0,
+        lambda: (
+            "num_experts must be divisible by world_size, "
+            f"but got {num_experts=} and {world_size=}."
+        ),
     )
-    direct_minimum_window_bytes = _get_moe_ep_direct_window_bytes(
-        window_layout,
-        num_max_tokens_per_rank,
-        topk,
+    torch._check(
+        1 <= hidden <= 8192,
+        lambda: f"hidden must be in [1, 8192], but got {hidden=}.",
     )
-    if comm_alg == _MOE_COMM_ALG_CLOS_ONLY:
-        return _inline_align(direct_minimum_window_bytes, 2 * mb_conversion)
-
-    win_addr_align = 512
-    state_dtype_size = 4
-
-    def get_dispatch_buffer_size(rank_num_per_server):
-        scaleout_rank_count = world_size // rank_num_per_server
-        scaleout_per_slot_bytes = _inline_align(
-            window_layout.dispatch_slot_bytes + topk * state_dtype_size,
-            win_addr_align,
-        )
-        scaleout_recv_data_size = (
-            scaleout_rank_count * num_max_tokens_per_rank * scaleout_per_slot_bytes
-        )
-        scaleout_recv_status_size = (
-            scaleout_rank_count * num_max_tokens_per_rank * win_addr_align
-        )
-        payload_stash_size = num_max_tokens_per_rank * scaleout_per_slot_bytes
-        return (
-            scaleout_recv_data_size
-            + window_layout.scaleup_receive_buffer_bytes
-            + scaleout_recv_status_size
-            + payload_stash_size
-        )
-
-    rank_num_per_server_candidates = [
-        candidate
-        for candidate in range(1, world_size + 1)
-        if world_size % candidate == 0
-    ]
-    dispatch_buffer_size = max(
-        get_dispatch_buffer_size(candidate)
-        for candidate in rank_num_per_server_candidates
+    torch._check(
+        1 <= num_max_tokens_per_rank <= 2**32 - 1,
+        lambda: (
+            "num_max_tokens_per_rank must be in [1, UINT32_MAX], "
+            f"but got {num_max_tokens_per_rank=}."
+        ),
     )
-    combine_buffer_size = (
-        num_max_tokens_per_rank * window_layout.combine_slot_bytes * topk
-    )
-    hybrid_minimum_window_bytes = (
-        window_layout.state_buffer_bytes + dispatch_buffer_size + combine_buffer_size
-    )
-    minimum_window_bytes = max(direct_minimum_window_bytes, hybrid_minimum_window_bytes)
-    return _inline_align(minimum_window_bytes, 2 * mb_conversion)
 
 
 @dataclass
@@ -1362,17 +1217,14 @@ class ElasticBuffer:
                 f"got {args.topk_idx.shape[1]} and {self._num_topk}"
             ),
         )
-        hp_addr = self._prepare_host_counter(args.do_cpu_sync)
-        # 首次调用时按算子参数计算CCL通信buffer大小(MB)，由C++ EnsureMoeContext内部申请注册
-        ccl_buffer_size = _get_moe_ep_window_bytes(
+        _check_moe_ep_args(
             self._ep_world_size,
             args.num_max_tokens_per_rank,
-            self._hidden,
+            args.x.shape[1],
             args.num_experts,
-            self._num_topk,
-            self._comm_alg,
+            args.topk_idx.shape[1],
         )
-
+        hp_addr = self._prepare_host_counter(args.do_cpu_sync)
         event = self._reserve_moe_epilogue(
             async_with_compute_stream, (args, topk_weights, handle)
         )
@@ -1399,7 +1251,6 @@ class ElasticBuffer:
             args.expert_alignment,
             args.do_cpu_sync,
             hp_addr,
-            ccl_buffer_size,
         )
         if args.cached_output_capacity is not None:
             # cache 模式 kernel 跳过路由计算，输出直接复用 handle 携带的上一步值
@@ -1434,7 +1285,6 @@ class ElasticBuffer:
                 self._rank_id,
                 args.num_experts,
                 args.num_max_tokens_per_rank,
-                ccl_buffer_size,
                 recv_x,
                 recv_src_meta,
                 recv_topk_weights,
@@ -1499,22 +1349,19 @@ class ElasticBuffer:
         num_tokens = handle.topk_idx.shape[0]
         hidden = x.shape[1]
         topk = handle.topk_idx.shape[1]
+        _check_moe_ep_args(
+            self._ep_world_size,
+            handle.num_max_tokens_per_rank,
+            hidden,
+            handle.num_experts,
+            topk,
+        )
         combined_x = torch.empty((num_tokens, hidden), dtype=x.dtype, device=x.device)
         combined_topk_weights = (
             None
             if topk_weights is None
             else torch.empty((num_tokens, topk), dtype=torch.float32, device=x.device)
         )
-        # 首次调用时按算子参数计算CCL通信buffer大小(MB)，由C++ EnsureMoeContext内部申请注册
-        ccl_buffer_size = _get_moe_ep_window_bytes(
-            self._ep_world_size,
-            handle.num_max_tokens_per_rank,
-            self._hidden,
-            handle.num_experts,
-            self._num_topk,
-            self._comm_alg,
-        )
-
         metadata = _checked_handle_metadata_buffer(
             handle,
             x.shape[0],
@@ -1537,7 +1384,6 @@ class ElasticBuffer:
             self._rank_id,
             handle.num_experts,
             handle.num_max_tokens_per_rank,
-            ccl_buffer_size,
         )
 
         def epilogue():
@@ -1550,7 +1396,6 @@ class ElasticBuffer:
                 self._rank_id,
                 handle.num_experts,
                 handle.num_max_tokens_per_rank,
-                ccl_buffer_size,
                 combined_x,
                 combined_topk_weights,
             )

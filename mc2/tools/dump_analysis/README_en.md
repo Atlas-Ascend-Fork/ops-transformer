@@ -4,7 +4,7 @@ English | [简体中文](./README.md)
 
 ## Background
 
-- exception dump: After an aic error occurs in an operator, the exception dump function is triggered, and the input and output tensors of the operator are dumped into bin files. The dispatchv2&combinev2 operators additionally register an exception handling callback, which dumps the Windows memory (or win-area memory) that stores the status bits during communication into a bin file. The last 1M of data in this bin file is called the win-area data. It contains the data required for locating common problems such as hangs and aic errors.
+- exception dump: After an aic error occurs in an operator, the exception dump function is triggered, and the input and output tensors of the operator are dumped into bin files. The dispatchv2&combinev2 operators additionally register an exception handling callback, which dumps the communication window memory (or win-area memory) that stores the status bits during communication into a bin file. The last 1M of data in this bin file is called the win-area data. It contains the data required for locating common problems such as hangs and aic errors.
 
 - profiling data: In an end-to-end network run, multiple operators are usually invoked together, and some devices may take too long. This symptom is usually the fast-slow device problem caused by abnormal time consumption of an operator on a device. A profiling data analysis tool is required to identify the operators with possible abnormal time consumption and the corresponding device IDs. After the analysis is complete, the tool needs to output a CSV file and print the corresponding abnormal points to the screen.
 
@@ -159,7 +159,7 @@ aiv_mte3_time: Time consumed by AI CORE -> on-chip memory data movement instruct
   <tr>
    <td>win_all_card_expandidx</td>
    <td>Output</td>
-   <td>Stores the parsed input expertids of each device, expandidx read from the dump data (only for devices running the combine operator; otherwise, empty), epsendcnt read from the dump data (only for devices running the combine operator; otherwise, empty), local expert count, and the operator on which the device runs,<br>For example, local expert count of device 0: 8.</td>
+   <td>Stores the parsed input expertids of each device, expandidx read from the dump data (only for devices whose execution flow hangs on the combine operator; otherwise, empty), epsendcnt read from the dump data (only for devices whose execution flow hangs on the combine operator; otherwise, empty), local expert count, and the operator on which the device's execution flow hangs,<br>For example, local expert count of device 0: 8.</td>
    <td>CSV table</td>
   </tr>
   <tr>
@@ -292,7 +292,7 @@ aiv_mte3_time: Time consumed by AI CORE -> on-chip memory data movement instruct
 [INFO] 7. The operator execution flow of device 1 does not hang on the combine operator, so abnormality analysis is not performed<br>
 [INFO] 7. The expertids, expandidx read from the dump data, local expert count, and the operator on which the execution flow of each device hangs have been archived to win_all_card_expandidx.csv<br>
 [INFO] 7. The expandidx comparison of all devices is complete<br>
-<b>The preceding result is the input check of expandidx and epsendcnt of dispatch&combine across devices. This function calculates the expertidx of all experts and the epsendcnt of each device. When the device runs the combine operator, the input expertidx and epsendcnt of the device are compared with the calculated expertidx and epsendcnt. If they are different, the abnormality is output in ERROR form. The input expertids, expandidx read from the dump data, epsendcnt (only for devices running the combine operator; otherwise, empty), local expert count, and the operator on which the device runs of each device are stored in win_all_card_expandidx.csv.</b>
+<b>The preceding result is the input check of expandidx and epsendcnt of dispatch&combine across devices. This function calculates the expertidx of all experts and the epsendcnt of each device. When the device's execution flow hangs on the combine operator, the input expertidx and epsendcnt of the device are compared with the calculated expertidx and epsendcnt. If they are different, the abnormality is output in ERROR form. The input expertids, expandidx read from the dump data, epsendcnt (only for devices whose execution flow hangs on the combine operator; otherwise, empty), local expert count, and the operator on which each device's execution flow hangs are stored in win_all_card_expandidx.csv.</b>
 
 -----------------------<br>
 The profiling data of 16 devices is found in the specified path: xxxxxx/xxx/xxx/xx<br>
@@ -381,7 +381,7 @@ Single device: TARGET_DIR directly contains the exception_info file. Multiple de
 ### dump File Description
 
 - `exception_info.*` — CANN framework dump. After being parsed by the CANN parsing script, input and output files such as `input.0*bin` (context) and `input.2*bin` (topk_idx) are generated
-- `*.metadata.bin` — Metadata area, containing the `MoeEpDumpMetadata` structure (10 uint32 fields + the offset/size of 6 Regions, where offset/size is uint64)
+- `*.metadata.bin` — Metadata area, containing the `MoeEpDumpMetadata` structure (11 uint32 fields + the offset/size of 6 Regions, where offset/size is uint64)
 - `*.per_core_diag.bin` — Per-core diagnosis area, 100 cores x 512B. The 512B slot of each core contains 4 MoeEpCoreDiagRecord entries (64B each), with a fixed mapping by byte offset:
 
   | byte offset | op_index | Operator |
@@ -392,9 +392,10 @@ Single device: TARGET_DIR directly contains the exception_info file. Multiple de
   | 192         | 3        | combine_epilogue |
 
   record layout: uint64 opCnt + uint32 runPosition + uint32 epRankId + uint32 aivId
-- `*.count_notify.bin` — Count Notify area, epWorldSize 512B blocks, with the first uint32 of each block being the token count
-- `*.expert_count.bin` — Expert Count area, epWorldSize 512B blocks, with localExpertNum uint32 values taken from each block
-- `*.combine_token_state.bin` — Combine Token State area, nmt*topK 512B blocks, with the first uint32 of each block being the state
+- `*.count_notify.bin` — Count Notify area, epWorldSize 512B blocks, preserving the first two raw uint32 values: state (ready) and count (token count)
+- `*.expert_count.bin` — Expert Count area, epWorldSize blocks aligned to 512B, with localExpertNum uint32 values taken from each block
+- `*.dispatch_slot_state.bin` — Dispatch notification state area, taking the first uint32 notification value of each 512B block
+- `*.combine_completion_state.bin` — Combine completion flag reservation, taking the first uint32 state value of each 512B block
 
 ### dump File Data Structure Description
 
@@ -416,6 +417,7 @@ struct MoeEpDumpMetadata {
     uint32_t epWorldSize;          // Total number of EP devices
     uint32_t localExpertNum;       // Number of local experts
     uint32_t aivNum;               // Number of AIV cores
+    uint32_t commAlg;              // 0=auto, 1=clos_only
     uint32_t networkMode;          // 0=direct, 1=hybrid
     uint32_t serverNum;            // Number of servers
     uint32_t rankNumPerServer;     // Number of devices per server
@@ -431,7 +433,7 @@ Region index definition:
 | 1 | COUNT_NOTIFY | Dispatch token count of each source rank |
 | 2 | EXPERT_COUNT | Token count of each expert on each device |
 | 3 | DISPATCH_SLOT_STATE | Dispatch communication completion status |
-| 4 | COMBINE_TOKEN_STATE | Combine status of each (token, topk) |
+| 4 | COMBINE_COMPLETION_STATE | Combine communication completion status |
 | 5 | HYBRID_SCALEOUT_STATUS | Hybrid scaleout status ({0,0} is filled in direct mode) |
 
 #### Per-core diagnosis record (`per_core_diag.bin`)
@@ -466,83 +468,100 @@ Field offsets:
 |----|----------|-------------------|---------|------------------|
 | 0 | Init not completed | Init not completed | Init not completed | Init not completed |
 | 1 | Init completed | Init completed | Init completed | Init completed |
-| 2 | Count wait and receive completed | Waits until all Dispatch statuses arrive | URMA initiation completed | Waits until all Combine statuses arrive |
+| 2 | Count wait and receive completed | All Dispatch statuses have arrived | URMA initiation completed | All Combine statuses have arrived |
 | 3 | URMA initiation completed | Output processing completed | - | Output processing completed |
 
 #### Count Notify (`count_notify.bin`)
 
-Layout: `epWorldSize` 512B blocks. The first uint32 of each block is the token count sent by the source rank.
+Layout: `epWorldSize` 512B blocks. In the first uint64 of each block, the low 32 bits hold state (ready), and the high 32 bits represent the token count sent by the source rank to this device only in non-cached mode. The analysis preserves the raw `(state, count)` values.
+
+`state=1` only indicates that the notification has arrived. Both state and count are cleared after consumption.
 
 | Offset | Size | Field |
 |------|------|------|
-| rank_id * 512B | 4B | Token count sent by the rank (uint32) |
-| rank_id * 512B + 4B | 508B | Reserved |
+| rank_id * 512B | 4B | state (ready) (uint32) |
+| rank_id * 512B + 4B | 4B | Token count sent by the source rank to this device (non-cached mode) (uint32) |
+| rank_id * 512B + 8B | 504B | Reserved |
 
 #### Expert Count (`expert_count.bin`)
 
-Layout: `epWorldSize` 512B blocks. Each block contains `localExpertNum` uint32 values, which are the token counts received by each expert of the rank.
+Layout: `epWorldSize` blocks, each with a size of `rank_stride = Align512(localExpertNum * 4)` bytes. Each block contains `localExpertNum` uint32 values, which are the token counts received by each expert of the rank. `Align512` rounds up to a multiple of 512B.
 
 | Offset | Size | Field |
 |------|------|------|
-| rank_id * 512B + expert_id * 4B | 4B | Token count received by the expert (uint32) |
-| rank_id * 512B + localExpertNum * 4B | 512 - localExpertNum*4 B | Reserved |
+| rank_id * rank_stride + expert_id * 4B | 4B | Token count received by the expert (uint32) |
+| rank_id * rank_stride + localExpertNum * 4B | rank_stride - localExpertNum * 4B | Reserved |
 
 #### Dispatch Slot State (`dispatch_slot_state.bin`)
 
-Layout: `dispatchNotifyCount * epWorldSize` 512B blocks. The first uint32 of each block is the communication completion status of the (source rank, notify batch).
+Layout: `dispatchNotifyCount * epWorldSize` 512B blocks, ordered by (source rank, notification slot index). The first uint32 of each block is the raw notification value, which may exceed 1.
 
-#### Combine Token State (`combine_token_state.bin`)
+#### Combine Completion State (`combine_completion_state.bin`)
 
-Layout: `nmt * topK` 512B blocks. The first uint32 of each block is the return completion status of the (token, topk).
-
-| Offset | Size | Field |
-|------|------|------|
-| (token_id * topK + topk_id) * 512B | 4B | Return completion status (uint32) |
-| ... + 4B | 508B | Reserved |
+Layout: `combineFlagCount` 512B blocks, arranged as reserved notification slots. The first uint32 of each block is the raw notification value.
 
 #### Hybrid Scaleout Status (`hybrid_scaleout_status.bin`)
 
 Layout: `serverNum * nmt` 512B blocks. Each block is the scaleout status in hybrid mode. In direct mode, the Region is `{0, 0}` and no data is output.
 
-### MoeCommContext structure (context / input.0)
+### Context structures (context / input.0)
+
+Select the structure using `commAlg` from Metadata.
+
+`auto` (`commAlg=0`):
 
 ```cpp
 struct MoeCommContext {
     uint32_t epRankId;              // Device ID
     uint32_t rankSizePerServer;    // Number of ranks per server (epWorldSize = rankSizePerServer * serverNum)
-    uint64_t epHcclBuffer[1024];   // Win-area address, print the first rankSize entries
-    uint64_t hcommHandle[1024];    // Handle address, print the first rankSize entries
-    uint32_t channelsPerRank;       // Number of channels per device
+    uint64_t epHcclBuffer[1024];   // Win-area addresses
+    uint64_t hcommHandle[1024];    // Communication channel handles
+    uint32_t channelsPerRank;       // Number of channels per rank pair
+};
+```
+
+`clos_only` (`commAlg=1`):
+
+```cpp
+struct MoeSharedJettyContext {
+    uint32_t epRankId;                 // Device ID
+    uint32_t epRankSize;               // Total number of EP devices
+    uint64_t epHcclBuffer[1024];        // Win-area addresses
+    uint32_t sharedJettyNum;           // Number of shared Jetties, currently 64
+    uint32_t reserved;
+    uint64_t multiChannelHandles[64];  // One handle per Jetty
 };
 ```
 
 ### Analysis Flow
 
 1. **Parses parameters and builds the device directory list** — Receives `target_dir`, `file_num`, and `is_multi`. For a single device, target_dir is used directly. For multiple devices, directories are built as `target_dir/0` to `target_dir/(N-1)`
-2. **Collects the Metadata of all devices** — Traverses each device to read `.metadata.bin`, parses 10 uint32 fields + 6 Regions (offset/size is uint64), and calculates the global expert count = sum of localExpertNum of all devices
+2. **Collects the Metadata of all devices** — Traverses each device to read `.metadata.bin`, parses 11 uint32 fields and 6 Regions (offset/size is uint64), and calculates the global expert count as epWorldSize * localExpertNum
 3. **Performs single-device analysis device by device**:
    - Prints the Metadata of the device (including start/end prompts)
-   - Parses the context (MoeCommContext structure): epRankId, rankSizePerServer, win-area address, Handle address, and channelsPerRank
+   - Parses the context according to commAlg: MoeCommContext for `auto`, MoeSharedJettyContext for `clos_only`
    - Parses topk_idx (input.2): reshapes the data to (bs, k) based on topK in the Metadata, checks that the value range is 0 <= val < global expert count, and prints all data
    - Analyzes the per-core diagnosis area: reads 4 op records (dispatch/dispatch_epilogue/combine/combine_epilogue), determines the core count (stops when all 4 records are 0), and prints opCnt/runPosition/epRankId/aivId core by core and op by op
-   - Analyzes Count Notify/Expert Count/Combine Token State: parses the data of each Region and prints the data with shape descriptions
-4. **Writes to Excel** — Outputs `moe_ep_dump_analysis_result.xlsx` with 7 sheets in total
+   - Analyzes Count Notify/Expert Count/Dispatch Slot State/Combine Completion State: parses the data of each Region and prints the data with shape descriptions
+4. **Writes to Excel** — Outputs `moe_ep_dump_analysis_result.xlsx` with 8 sheets in total
 
 ### Excel Output Sheet Description
 
 | Sheet | Columns | Description |
 |-------|----|----|
-| `metadata` | card_num + 10 fields + 6 Regions (offset/size alternating) + bs + core_count | One row per device |
-| `context` | card_num, epRankId, rankSizePerServer, win-area address_0~N, Handle address_0~N, channelsPerRank | Flattened based on the MoeCommContext structure, one row per device, and N is the maximum rankSizePerServer of all devices |
+| `metadata` | card_num + 11 fields in structure order + 6 Regions (offset/size alternating) + bs + core_count | One row per device |
+| `context` | auto: card_num, epRankId, rankSizePerServer, epHcclBuffer_i, hcommHandle_i, channelsPerRank<br>clos_only: card_num, epRankId, epRankSize, sharedJettyNum, epHcclBuffer_i, multiChannelHandles_i | Selects one column set by commAlg; one row per device. For auto, the window count is epWorldSize from Metadata, and the handle count is epWorldSize * channelsPerRank |
 | `topk_idx` | card_num, token_id, topk_id, expert_id | One row per (token, topk) |
 | `per_card_per_core` | card_num, core_count, core_id, op_index, op_name, op_count, run_pos, ep_rank_id, aiv_id | One row per core per op |
-| `count_notify` | card_num, epWorldSize, rank_id, count | One row per device per rank |
+| `count_notify` | card_num, epWorldSize, rank_id, state, count | One row per device per rank |
 | `expert_count` | card_num, localExpertNum, rank_id, expert_id, count | One row per device per rank per expert |
-| `combine_token_state` | card_num, idx, token_state | One row per device per (token, topk) |
+| `dispatch_slot_state` | card_num, src_rank, notify_index, notify_value | One row per notification slot per source rank per device |
+| `combine_completion_state` | card_num, slot_index, completion_state | One row per notification slot per device |
 
 ### Boundary Protection
 
-- Region data reading: breaks with a warning when `(i+1)*512 > raw_data.shape[0]`
+- Count Notify/Expert Count checks the file length using the respective per-rank block size, and breaks with a warning if a complete block is unavailable
+- Dispatch/Combine state parsing reads complete 512B slots within both the state area size and the actual file length. Missing slots in truncated files are not filled with zeros
 - `collect_all_metadata` failed device: appends default values (field 0, Region [0, 0]) to ensure that indexes are not misaligned
 - `get_topk_idx`: uses `//` for integer division, truncates with a warning when the division is not exact
 - `read_region_file`: returns the empty array `np.array([], dtype=np.uint8)` when the file is not found, avoiding IndexError

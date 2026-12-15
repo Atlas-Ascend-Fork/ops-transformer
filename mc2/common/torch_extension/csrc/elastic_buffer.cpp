@@ -76,6 +76,17 @@ constexpr uint32_t MEM_HANDLE_NUM = 1U;
 constexpr int64_t SEND_COUNTS_ALIGN_FACTOR = 8;
 constexpr int64_t MOE_EP_METADATA_FIELDS = 4;
 constexpr int64_t MOE_EP_METADATA_ALIGN_BYTES = 512;
+constexpr int64_t MOE_EP_MAX_EXPERT_NUM = 2048;
+constexpr uint64_t MOE_EP_WIN_ADDR_ALIGN = 512;
+constexpr uint64_t MOE_EP_UB_ALIGN = 32;
+constexpr uint64_t MOE_EP_MAX_OUT_DTYPE_SIZE = 2;
+constexpr uint64_t MOE_EP_METADATA_DTYPE_SIZE = 4;
+constexpr uint64_t MOE_EP_STATE_DTYPE_SIZE = 4;
+constexpr uint64_t MOE_EP_SHARED_JETTY_NUM = 64;
+constexpr uint64_t MOE_EP_FULLMESH_CHANNEL_BUDGET = 56;
+constexpr uint64_t MOE_EP_FULLMESH_DISPATCH_NOTIFY_COUNT = 8;
+constexpr uint64_t dumpMetadataBytes = 64 * 1024;
+constexpr uint64_t perCoreDiagBytes = 100 * MOE_EP_WIN_ADDR_ALIGN;
 constexpr uint32_t MIX_LAYERED = 2U;
 constexpr uint32_t MIX_CLOS_SLOT = 0U;
 constexpr uint32_t MIX_MESH_SLOT = 1U;
@@ -203,6 +214,73 @@ static inline void NpuStreamWait(aclrtStream waitStream, aclrtStream recordStrea
     TORCH_CHECK(ret == ACL_SUCCESS, "aclrtStreamWaitEvent failed, ret: ", ret);
     ret = aclrtDestroyEvent(event);
     TORCH_CHECK(ret == ACL_SUCCESS, "aclrtDestroyEvent failed, ret: ", ret);
+}
+
+struct MoeEpWindowParams {
+    int64_t epWorldSize;
+    int64_t numMaxTokensPerRank;
+    int64_t hidden;
+    int64_t numExperts;
+    int64_t topK;
+};
+
+static void CheckMoeEpWindowParams(const MoeEpWindowParams& params)
+{
+    const int64_t worldSize = params.epWorldSize;
+    const int64_t numMaxTokensPerRank = params.numMaxTokensPerRank;
+    const int64_t numExperts = params.numExperts;
+    TORCH_CHECK(worldSize >= HCCL_MIN_RANK_SIZE, "ep_world_size must be at least ", HCCL_MIN_RANK_SIZE, ", but got ",
+                worldSize);
+    TORCH_CHECK(numMaxTokensPerRank >= 1 && numMaxTokensPerRank <= UINT32_MAX,
+                "num_max_tokens_per_rank must be in [1, UINT32_MAX], but got ", numMaxTokensPerRank);
+    TORCH_CHECK(numExperts > 1 && numExperts <= MOE_EP_MAX_EXPERT_NUM, "num_experts must be in (1, ",
+                MOE_EP_MAX_EXPERT_NUM, "], but got ", numExperts);
+    TORCH_CHECK(numExperts % worldSize == 0, "num_experts must be divisible by ep_world_size, but got ", numExperts,
+                " and ", worldSize);
+}
+
+static int64_t CalcMoeCommBufferBytes(const MoeEpWindowParams& params, int64_t rankNumPerServer, bool closOnly)
+{
+    const uint64_t worldSize = static_cast<uint64_t>(params.epWorldSize);
+    const uint64_t numTokens = static_cast<uint64_t>(params.numMaxTokensPerRank);
+    const uint64_t hidden = static_cast<uint64_t>(params.hidden);
+    const uint64_t numExperts = static_cast<uint64_t>(params.numExperts);
+    const uint64_t topK = static_cast<uint64_t>(params.topK);
+
+    const uint64_t dispatchCountSize =
+        worldSize * AlignTo(numExperts / worldSize * MOE_EP_STATE_DTYPE_SIZE, MOE_EP_WIN_ADDR_ALIGN);
+    const uint64_t dispatchNotifyCount =
+        closOnly ? MOE_EP_SHARED_JETTY_NUM :
+                   std::max<uint64_t>(1, std::min(MOE_EP_FULLMESH_DISPATCH_NOTIFY_COUNT,
+                                                  MOE_EP_FULLMESH_CHANNEL_BUDGET / (worldSize - 1)));
+    const uint64_t combineFlagCount =
+        closOnly ? worldSize * MOE_EP_SHARED_JETTY_NUM : std::max<uint64_t>(worldSize, MOE_CHANNEL_HANDLE_NUM);
+    const uint64_t dispatchNotifySize =
+        worldSize * MOE_EP_WIN_ADDR_ALIGN + worldSize * dispatchNotifyCount * MOE_EP_WIN_ADDR_ALIGN;
+    const uint64_t combineStateSize = combineFlagCount * MOE_EP_WIN_ADDR_ALIGN + MOE_EP_WIN_ADDR_ALIGN;
+    const uint64_t stateBufferSize = dumpMetadataBytes + perCoreDiagBytes + dispatchCountSize + dispatchNotifySize +
+                                     dispatchNotifyCount * MOE_EP_WIN_ADDR_ALIGN + combineStateSize;
+
+    const uint64_t metadataBytes = AlignTo(topK * MOE_EP_METADATA_DTYPE_SIZE, MOE_EP_UB_ALIGN);
+    const uint64_t hiddenAlign = AlignTo(hidden * MOE_EP_MAX_OUT_DTYPE_SIZE, MOE_EP_UB_ALIGN);
+    const uint64_t dispatchStashPerSlotBytes =
+        AlignTo(AlignTo(hidden, MOE_EP_UB_ALIGN) + metadataBytes * 2 + MOE_EP_UB_ALIGN, MOE_EP_WIN_ADDR_ALIGN);
+    const uint64_t dispatchPerSlotBytes = AlignTo(hiddenAlign + dispatchStashPerSlotBytes, MOE_EP_WIN_ADDR_ALIGN);
+    const uint64_t combinePerSlotBytes = AlignTo(hiddenAlign + MOE_EP_UB_ALIGN, MOE_EP_WIN_ADDR_ALIGN);
+    const uint64_t scaleupReceiveBufferBytes = worldSize * numTokens * dispatchPerSlotBytes;
+    const uint64_t combineReceiveBufferBytes = numTokens * topK * combinePerSlotBytes;
+    uint64_t windowBytes = stateBufferSize + scaleupReceiveBufferBytes + combineReceiveBufferBytes;
+
+    if (rankNumPerServer == params.epWorldSize) {
+        windowBytes += numTokens * dispatchStashPerSlotBytes;
+    } else {
+        const uint64_t scaleoutRankCount = worldSize / static_cast<uint64_t>(rankNumPerServer);
+        const uint64_t scaleoutPerSlotBytes =
+            AlignTo(dispatchPerSlotBytes + topK * MOE_EP_STATE_DTYPE_SIZE, MOE_EP_WIN_ADDR_ALIGN);
+        windowBytes += scaleoutRankCount * numTokens * scaleoutPerSlotBytes +
+                       scaleoutRankCount * numTokens * MOE_EP_WIN_ADDR_ALIGN + numTokens * scaleoutPerSlotBytes;
+    }
+    return AlignTo(windowBytes, BUFFER_ALIGNMENT);
 }
 
 // CommContext structure for HCCL communication
@@ -2646,7 +2724,7 @@ public:
     MoeContextBuilder(const MoeContextBuilder&) = delete;
     MoeContextBuilder& operator=(const MoeContextBuilder&) = delete;
 
-    MoeContextResources Build(const std::string& groupName, int64_t customCclBufferSize)
+    MoeContextResources Build(const std::string& groupName, const MoeEpWindowParams& windowParams)
     {
         ASCEND_LOGI("start build");
         InitHcclEngineCtxFunctions();
@@ -2659,14 +2737,14 @@ public:
         rankNumPerServer_ = rankNumPerUbDomain_;
         CheckIsMixLayered(hcclComm);
 
-        // 所需实际总字节数需要大于0，且2MB对齐
-        TORCH_CHECK(customCclBufferSize > 0, "ccl buffer size must be greater than 0, got ", customCclBufferSize);
-        TORCH_CHECK(customCclBufferSize % (2 * MB_SIZE) == 0, "ccl buffer size must be divisible by 2MB, got ",
-                    customCclBufferSize);
-        cclBufferSize_ = customCclBufferSize;
+        TORCH_CHECK(rankNumPerServer_ > 0, "rank_num_per_server must be positive after resolving MoE topology");
+        TORCH_CHECK(windowParams.epWorldSize % rankNumPerServer_ == 0,
+                    "ep_world_size must be divisible by rank_num_per_server, got ", windowParams.epWorldSize, " and ",
+                    rankNumPerServer_);
+        // Size the complete window for the discovered topology before allocation and registration.
+        cclBufferSize_ = CalcMoeCommBufferBytes(windowParams, rankNumPerServer_, false);
 
         MoeCommContext context;
-        TORCH_CHECK(rankNumPerServer_ > 0, "rank_num_per_server must be positive after resolving MoE topology");
         context.rankSizePerServer = rankNumPerServer_;
         const std::string opName = "moe_dispatch_combine_multi_channel";
 
@@ -3365,34 +3443,35 @@ public:
         std::tuple<at::Tensor, at::Tensor, c10::optional<at::Tensor>, c10::optional<at::Tensor>>;
     using CombineEpilogueTensorList = std::tuple<at::Tensor, c10::optional<at::Tensor>>;
 
-    DispatchTensorList MoeEpDispatch(
-        const at::Tensor& x, const at::Tensor& topkIdx, const c10::optional<at::Tensor>& topkWeights,
-        const c10::optional<at::Tensor>& scales, const c10::optional<at::Tensor>& cachedDstSlotIdx,
-        const c10::optional<at::Tensor>& cachedRouteCount, const c10::optional<at::Tensor>& cachedRouteDstScaleout,
-        const c10::optional<at::Tensor>& cachedRouteScaleoutSlot, int64_t epWorldSize, int64_t epRankId,
-        int64_t numExperts, int64_t numMaxTokensPerRank, int64_t expertAlignment, bool doCpuSync,
-        int64_t hostPinnedCounterAddr, int64_t cclBufferSize);
+    DispatchTensorList MoeEpDispatch(const at::Tensor& x, const at::Tensor& topkIdx,
+                                     const c10::optional<at::Tensor>& topkWeights,
+                                     const c10::optional<at::Tensor>& scales,
+                                     const c10::optional<at::Tensor>& cachedDstSlotIdx,
+                                     const c10::optional<at::Tensor>& cachedRouteCount,
+                                     const c10::optional<at::Tensor>& cachedRouteDstScaleout,
+                                     const c10::optional<at::Tensor>& cachedRouteScaleoutSlot, int64_t epWorldSize,
+                                     int64_t epRankId, int64_t numExperts, int64_t numMaxTokensPerRank,
+                                     int64_t expertAlignment, bool doCpuSync, int64_t hostPinnedCounterAddr);
     DispatchEpilogueTensorList MoeEpDispatchEpilogue(
         const at::Tensor& x, const at::Tensor& topkIdx, const at::Tensor& numRecvPerRank,
         const at::Tensor& numRecvPerExpert, const c10::optional<at::Tensor>& cachedRecvSrcMetadata, int64_t epWorldSize,
-        int64_t epRankId, int64_t numExperts, int64_t numMaxTokensPerRank, int64_t cclBufferSize, at::Tensor& recvX,
+        int64_t epRankId, int64_t numExperts, int64_t numMaxTokensPerRank, at::Tensor& recvX,
         at::Tensor& recvSrcMetadata, const c10::optional<at::Tensor>& recvTopkWeightsOpt,
         const c10::optional<at::Tensor>& recvScalesOpt);
     void MoeEpCombine(const at::Tensor& x, const at::Tensor& topkIdx, const at::Tensor& recvSrcMetadata,
                       const at::Tensor& numRecvTokensPerExpert, const c10::optional<at::Tensor>& topkWeights,
-                      int64_t epWorldSize, int64_t epRankId, int64_t numExperts, int64_t numMaxTokensPerRank,
-                      int64_t cclBufferSize);
+                      int64_t epWorldSize, int64_t epRankId, int64_t numExperts, int64_t numMaxTokensPerRank);
     CombineEpilogueTensorList MoeEpCombineEpilogue(const at::Tensor& x, const at::Tensor& topkIdx,
                                                    const at::Tensor& recvSrcMetadata,
                                                    const c10::optional<at::Tensor>& topkWeights, int64_t epWorldSize,
                                                    int64_t epRankId, int64_t numExperts, int64_t numMaxTokensPerRank,
-                                                   int64_t cclBufferSize, at::Tensor& combinedX,
+                                                   at::Tensor& combinedX,
                                                    const c10::optional<at::Tensor>& combinedTopkWeightsOpt);
 
 private:
     void EnsureEngramContext(void* externalHostPtr = nullptr, int64_t externalBytes = 0, void* sfHostPtr = nullptr,
                              int64_t sfBytes = 0);
-    void EnsureMoeContext(int64_t cclBufferSize, int64_t epWorldSize);
+    void EnsureMoeContext(const MoeEpWindowParams& windowParams);
     int64_t ResolveRankNumPerServer(int64_t epWorldSize) const;
     int64_t ResolveTopoType(int64_t epWorldSize, int64_t rankNumPerServer) const;
     void CheckExternalStorageUnchanged(const at::Tensor& storage, bool zeroCopy, bool localMode) const;
@@ -3596,28 +3675,30 @@ void ElasticBuffer::EnsureEngramContext(void* externalHostPtr, int64_t externalB
     engramContextInitialized_ = true;
 }
 
-// Lazy-initialize the MoE comm context on the first MoE kernel invocation (four entry points
-// keep equal triggering rights, same as the original pattern). The CCL buffer size is computed
-// by Python from the actual operator arguments and passed in; it is internally allocated as
-// 2M-hugepage pinned physical memory and registered to the comm domain.
-void ElasticBuffer::EnsureMoeContext(int64_t cclBufferSize, int64_t epWorldSize)
+// Any MoE entry point may initialize the complete window. Resolve its capacity from the
+// operator arguments and actual topology, then check later calls against that logical capacity.
+void ElasticBuffer::EnsureMoeContext(const MoeEpWindowParams& windowParams)
 {
     TORCH_CHECK(!destroyed_, "ElasticBuffer cannot be used after destroy, please create a new ElasticBuffer instance");
     TORCH_CHECK(!localFullVocab_, "MoE operations are not supported when group is None");
+    CheckMoeEpWindowParams(windowParams);
+    const int64_t epWorldSize = windowParams.epWorldSize;
+    const bool closOnly = moeCommAlg_ == MOE_COMM_ALG_CLOS_ONLY;
     if (moeContextInitialized_) {
-        TORCH_CHECK(cclBufferSize <= moeCclBufferSize_,
-                    "MoE communication buffer cannot grow after context initialization, requested ", cclBufferSize,
+        const int64_t requiredBytes =
+            CalcMoeCommBufferBytes(windowParams, ResolveRankNumPerServer(epWorldSize), closOnly);
+        TORCH_CHECK(requiredBytes <= moeCclBufferSize_,
+                    "MoE communication buffer cannot grow after context initialization, requested ", requiredBytes,
                     ", allocated ", moeCclBufferSize_, "; use a new communication group");
         return;
     }
-    TORCH_CHECK(epWorldSize >= HCCL_MIN_RANK_SIZE, "MoE requires at least ", HCCL_MIN_RANK_SIZE, " ranks, but got ",
-                epWorldSize);
-    if (moeCommAlg_ == MOE_COMM_ALG_CLOS_ONLY) {
+    if (closOnly) {
+        const int64_t cclBufferSize = CalcMoeCommBufferBytes(windowParams, epWorldSize, true);
         moeContextTensor_ = BuildMoeSharedJettyContext(*groupName_, static_cast<uint64_t>(cclBufferSize));
         moeCclBufferSize_ = cclBufferSize;
     } else {
         MoeContextBuilder builder;
-        MoeContextResources resources = builder.Build(*groupName_, cclBufferSize);
+        MoeContextResources resources = builder.Build(*groupName_, windowParams);
         moeContextTensor_ = resources.contextTensor;
         moeCclBufferSize_ = resources.cclBufferSize;
         moeRankSizePerServer_ = resources.rankSizePerServer;
@@ -4105,13 +4186,12 @@ Mc2Api::ElasticBuffer::DispatchTensorList Mc2Api::ElasticBuffer::MoeEpDispatch(
     const c10::optional<at::Tensor>& scales, const c10::optional<at::Tensor>& cachedDstSlotIdx,
     const c10::optional<at::Tensor>& cachedRouteCount, const c10::optional<at::Tensor>& cachedRouteDstScaleout,
     const c10::optional<at::Tensor>& cachedRouteScaleoutSlot, int64_t epWorldSize, int64_t epRankId, int64_t numExperts,
-    int64_t numMaxTokensPerRank, int64_t expertAlignment, bool doCpuSync, int64_t hostPinnedCounterAddr,
-    int64_t cclBufferSize)
+    int64_t numMaxTokensPerRank, int64_t expertAlignment, bool doCpuSync, int64_t hostPinnedCounterAddr)
 {
     TORCH_CHECK(x.dim() == DIM_TWO, "x dims must be 2, but got ", x.dim());
     TORCH_CHECK(topkIdx.dim() == DIM_TWO, "topk_idx dims must be 2, but got ", topkIdx.dim());
     TORCH_CHECK(epWorldSize > 0, "ep_world_size must be positive, got ", epWorldSize);
-    EnsureMoeContext(cclBufferSize, epWorldSize);
+    EnsureMoeContext({epWorldSize, numMaxTokensPerRank, x.size(1), numExperts, topkIdx.size(1)});
     int64_t rankNumPerServer = ResolveRankNumPerServer(epWorldSize);
     int64_t topoType = ResolveTopoType(epWorldSize, rankNumPerServer);
 
@@ -4165,11 +4245,11 @@ Mc2Api::ElasticBuffer::DispatchTensorList Mc2Api::ElasticBuffer::MoeEpDispatch(
 Mc2Api::ElasticBuffer::DispatchEpilogueTensorList Mc2Api::ElasticBuffer::MoeEpDispatchEpilogue(
     const at::Tensor& x, const at::Tensor& topkIdx, const at::Tensor& numRecvPerRank,
     const at::Tensor& numRecvPerExpert, const c10::optional<at::Tensor>& cachedRecvSrcMetadata, int64_t epWorldSize,
-    int64_t epRankId, int64_t numExperts, int64_t numMaxTokensPerRank, int64_t cclBufferSize, at::Tensor& recvX,
-    at::Tensor& recvSrcMetadata, const c10::optional<at::Tensor>& recvTopkWeightsOpt,
-    const c10::optional<at::Tensor>& recvScalesOpt)
+    int64_t epRankId, int64_t numExperts, int64_t numMaxTokensPerRank, at::Tensor& recvX, at::Tensor& recvSrcMetadata,
+    const c10::optional<at::Tensor>& recvTopkWeightsOpt, const c10::optional<at::Tensor>& recvScalesOpt)
 {
     TORCH_CHECK(x.dim() == DIM_TWO, "x dims must be 2, but got ", x.dim());
+    TORCH_CHECK(topkIdx.dim() == DIM_TWO, "topk_idx dims must be 2, but got ", topkIdx.dim());
     TORCH_CHECK(recvX.dim() == DIM_TWO, "recv_x dims must be 2, but got ", recvX.dim());
     CheckMoeEpMetadataTensor(recvSrcMetadata, "recv_src_metadata", recvX.size(0), epWorldSize, topkIdx.numel(),
                              recvX.device());
@@ -4178,7 +4258,7 @@ Mc2Api::ElasticBuffer::DispatchEpilogueTensorList Mc2Api::ElasticBuffer::MoeEpDi
                                  topkIdx.numel(), recvX.device());
     }
 
-    EnsureMoeContext(cclBufferSize, epWorldSize);
+    EnsureMoeContext({epWorldSize, numMaxTokensPerRank, x.size(1), numExperts, topkIdx.size(1)});
     int64_t rankNumPerServer = ResolveRankNumPerServer(epWorldSize);
     int64_t topoType = ResolveTopoType(epWorldSize, rankNumPerServer);
 
@@ -4215,13 +4295,12 @@ Mc2Api::ElasticBuffer::DispatchEpilogueTensorList Mc2Api::ElasticBuffer::MoeEpDi
 void Mc2Api::ElasticBuffer::MoeEpCombine(const at::Tensor& x, const at::Tensor& topkIdx,
                                          const at::Tensor& recvSrcMetadata, const at::Tensor& numRecvTokensPerExpert,
                                          const c10::optional<at::Tensor>& topkWeights, int64_t epWorldSize,
-                                         int64_t epRankId, int64_t numExperts, int64_t numMaxTokensPerRank,
-                                         int64_t cclBufferSize)
+                                         int64_t epRankId, int64_t numExperts, int64_t numMaxTokensPerRank)
 {
     TORCH_CHECK(x.dim() == DIM_TWO, "x dims must be 2, but got ", x.dim());
     TORCH_CHECK(topkIdx.dim() == DIM_TWO, "topk_idx dims must be 2, but got ", topkIdx.dim());
     CheckMoeEpMetadataTensor(recvSrcMetadata, "recv_src_metadata", x.size(0), epWorldSize, topkIdx.numel(), x.device());
-    EnsureMoeContext(cclBufferSize, epWorldSize);
+    EnsureMoeContext({epWorldSize, numMaxTokensPerRank, x.size(1), numExperts, topkIdx.size(1)});
     int64_t rankNumPerServer = ResolveRankNumPerServer(epWorldSize);
     int64_t topoType = ResolveTopoType(epWorldSize, rankNumPerServer);
 
@@ -4234,13 +4313,12 @@ void Mc2Api::ElasticBuffer::MoeEpCombine(const at::Tensor& x, const at::Tensor& 
 Mc2Api::ElasticBuffer::CombineEpilogueTensorList Mc2Api::ElasticBuffer::MoeEpCombineEpilogue(
     const at::Tensor& x, const at::Tensor& topkIdx, const at::Tensor& recvSrcMetadata,
     const c10::optional<at::Tensor>& topkWeights, int64_t epWorldSize, int64_t epRankId, int64_t numExperts,
-    int64_t numMaxTokensPerRank, int64_t cclBufferSize, at::Tensor& combinedX,
-    const c10::optional<at::Tensor>& combinedTopkWeightsOpt)
+    int64_t numMaxTokensPerRank, at::Tensor& combinedX, const c10::optional<at::Tensor>& combinedTopkWeightsOpt)
 {
     TORCH_CHECK(x.dim() == DIM_TWO, "x dims must be 2, but got ", x.dim());
     TORCH_CHECK(topkIdx.dim() == DIM_TWO, "topk_idx dims must be 2, but got ", topkIdx.dim());
     CheckMoeEpMetadataTensor(recvSrcMetadata, "recv_src_metadata", x.size(0), epWorldSize, topkIdx.numel(), x.device());
-    EnsureMoeContext(cclBufferSize, epWorldSize);
+    EnsureMoeContext({epWorldSize, numMaxTokensPerRank, x.size(1), numExperts, topkIdx.size(1)});
     int64_t rankNumPerServer = ResolveRankNumPerServer(epWorldSize);
     int64_t topoType = ResolveTopoType(epWorldSize, rankNumPerServer);
 
