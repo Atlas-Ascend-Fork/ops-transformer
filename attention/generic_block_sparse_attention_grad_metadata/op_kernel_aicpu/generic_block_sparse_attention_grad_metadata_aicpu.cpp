@@ -15,6 +15,8 @@
 
 #include "generic_block_sparse_attention_grad_metadata_aicpu.h"
 #include "arch22/generic_block_sparse_attention_grad_metadata_aicpu_arch22.h"
+#include "arch92/generic_block_sparse_attention_grad_metadata_aicpu_arch92.h"
+#include "../op_kernel/arch92/gsag_metadata_soc.h"
 
 using namespace optiling;
 
@@ -406,6 +408,9 @@ public:
         if (!GetAttrValue(ctx, "soc_version", socVersion)) {
             KERNEL_LOG_ERROR("Get soc_version failed!");
             return KERNEL_STATUS_PARAM_INVALID;
+        }
+        if (gsag::arch92::IsArch92Soc(socVersion.c_str())) {
+            return gsag_meta_arch92::Compute(ctx);
         }
         if (socVersion.find("Ascend950") != std::string::npos) {
             return arch35Kernel_.Compute(ctx);

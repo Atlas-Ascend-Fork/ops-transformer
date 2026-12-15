@@ -104,6 +104,8 @@ public:
         this->Attr("is_consistent_topk").AttrType(OPTIONAL).Bool(false);
 
         this->AICore().AddConfig("ascend950");
+        this->AICore().AddConfig("ascend960dt");
+        this->AICore().AddConfig("ascend960pr");
         this->AICore().AddConfig("ascend910b");
         this->AICore().AddConfig("ascend910_93");
     }

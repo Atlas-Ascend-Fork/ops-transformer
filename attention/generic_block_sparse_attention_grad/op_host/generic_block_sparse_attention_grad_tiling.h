@@ -141,6 +141,37 @@ TILING_DATA_FIELD_DEF(int32_t, winRight);
 TILING_DATA_FIELD_DEF_STRUCT(SoftMaxTiling, softmaxGradFrontTilingData);
 END_TILING_DATA_DEF;
 
+BEGIN_TILING_DATA_DEF(GenericBlockSparseAttentionGradTilingDataArch92)
+TILING_DATA_FIELD_DEF(uint64_t, cubeCoreNum);
+TILING_DATA_FIELD_DEF(uint64_t, batchNum);
+TILING_DATA_FIELD_DEF(uint64_t, qSeqLen);
+TILING_DATA_FIELD_DEF(uint64_t, kvSeqLen);
+TILING_DATA_FIELD_DEF(uint64_t, qGroup);
+TILING_DATA_FIELD_DEF(uint64_t, qHeadNum);
+TILING_DATA_FIELD_DEF(uint64_t, kvHeadNum);
+TILING_DATA_FIELD_DEF(uint64_t, headDim);
+TILING_DATA_FIELD_DEF(uint64_t, baseM);
+TILING_DATA_FIELD_DEF(uint64_t, baseN);
+TILING_DATA_FIELD_DEF(uint64_t, maxS1);
+TILING_DATA_FIELD_DEF(uint64_t, numJ);
+TILING_DATA_FIELD_DEF(uint64_t, dqSize);
+TILING_DATA_FIELD_DEF(uint64_t, dkSize);
+TILING_DATA_FIELD_DEF(uint64_t, dqWorkspaceOffset);
+TILING_DATA_FIELD_DEF(uint64_t, dkWorkspaceOffset);
+TILING_DATA_FIELD_DEF(uint64_t, dvWorkspaceOffset);
+TILING_DATA_FIELD_DEF(uint64_t, sftgWorkspaceOffset);
+TILING_DATA_FIELD_DEF(uint64_t, metadataWords);
+TILING_DATA_FIELD_DEF(float, softmaxScale);
+TILING_DATA_FIELD_DEF(uint32_t, BlockX);
+TILING_DATA_FIELD_DEF(uint32_t, BlockY);
+END_TILING_DATA_DEF;
+REGISTER_TILING_DATA_CLASS(GenericBlockSparseAttentionGrad_9200, GenericBlockSparseAttentionGradTilingDataArch92)
+REGISTER_TILING_DATA_CLASS(GenericBlockSparseAttentionGrad_9201, GenericBlockSparseAttentionGradTilingDataArch92)
+REGISTER_TILING_DATA_CLASS(GenericBlockSparseAttentionGrad_9202, GenericBlockSparseAttentionGradTilingDataArch92)
+REGISTER_TILING_DATA_CLASS(GenericBlockSparseAttentionGrad_9203, GenericBlockSparseAttentionGradTilingDataArch92)
+REGISTER_TILING_DATA_CLASS(GenericBlockSparseAttentionGrad_9204, GenericBlockSparseAttentionGradTilingDataArch92)
+REGISTER_TILING_DATA_CLASS(GenericBlockSparseAttentionGrad_9205, GenericBlockSparseAttentionGradTilingDataArch92)
+
 BEGIN_TILING_DATA_DEF(GenericBlockSparseAttentionGradTilingData)
 // 基础参数
 TILING_DATA_FIELD_DEF(uint32_t, batch);

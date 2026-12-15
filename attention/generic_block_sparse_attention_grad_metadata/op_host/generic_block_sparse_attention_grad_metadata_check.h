@@ -20,6 +20,8 @@
 #include "opdev/data_type_utils.h"
 #include "opdev/tensor_view_utils.h"
 #include "../op_kernel/generic_block_sparse_attention_grad_metadata_kernel.h"
+#include "../../generic_block_sparse_attention_grad/op_kernel/arch92/gsag_metadata_layout.h"
+#include "../op_kernel/arch92/gsag_metadata_soc.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -56,7 +58,7 @@ aclnnStatus CheckSingleParam(int64_t maxQSeqlen, int64_t maxKvSeqlen, int64_t nu
                              int64_t headDim, int64_t blockShapeX, int64_t blockShapeY, const char* layoutQ,
                              const char* layoutKv, int64_t layoutSparsePattern, int64_t maskType,
                              int64_t softmaxPrecision, int64_t winLeft, int64_t winRight, int64_t residualBlockMode,
-                             bool isConsistentTopk, uint32_t aicCoreNum, uint32_t aivCoreNum)
+                             bool isConsistentTopk, uint32_t aicCoreNum, uint32_t aivCoreNum, bool isArch92)
 {
     if (maxQSeqlen <= 0) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(GSAG_ACLNN_OP_NAME, "max_q_seqlen", std::to_string(maxQSeqlen),
@@ -96,10 +98,15 @@ aclnnStatus CheckSingleParam(int64_t maxQSeqlen, int64_t maxKvSeqlen, int64_t nu
             (std::string("incorrect value ") + std::to_string(softmaxPrecision) + ". It should be 0.").c_str());
         return ACLNN_ERR_PARAM_INVALID;
     }
-    if (headDim != GSAG_SUPPORTED_HEAD_DIM) {
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-            GSAG_ACLNN_OP_NAME, "head_dim",
-            (std::string("incorrect value ") + std::to_string(headDim) + ". It should be 128.").c_str());
+    if (headDim <= 0 || headDim > GSAG_SUPPORTED_HEAD_DIM || (!isArch92 && headDim != GSAG_SUPPORTED_HEAD_DIM)) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(GSAG_ACLNN_OP_NAME, "head_dim",
+                                                 (std::string("incorrect value ") + std::to_string(headDim) +
+                                                  (isArch92 ? ". It should be in [1, 128]." : ". It should be 128."))
+                                                     .c_str());
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (isArch92 && (maxQSeqlen > INT32_MAX || maxKvSeqlen > INT32_MAX || blockShapeY > INT32_MAX)) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "arch92 requires int32 sequence and block sizes.");
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (blockShapeX != 1) {
@@ -193,7 +200,7 @@ aclnnStatus CheckExistence(const aclTensor* sparseBlockIdx, const aclTensor* spa
 
 aclnnStatus CheckConsistency(const aclTensor* sparseBlockIdx, const aclTensor* sparseBlockCount, int64_t maxQSeqlen,
                              int64_t maxKvSeqlen, int64_t numQHeads, int64_t numKvHeads, int64_t blockShapeY,
-                             const aclTensor* metadata, const char* socVersion)
+                             const aclTensor* metadata, const char* socVersion, uint32_t aicCoreNum, bool isTnd)
 {
     aclDataType dataType = aclDataType::ACL_DT_UNDEFINED;
     if (sparseBlockIdx->GetViewShape().GetDimNum() != SPARSE_BLOCK_IDX_DIM_NUM) {
@@ -234,35 +241,43 @@ aclnnStatus CheckConsistency(const aclTensor* sparseBlockIdx, const aclTensor* s
                                               "sparse_block_idx dims [B, N2, J, maxS1] must all be > 0");
         return ACLNN_ERR_PARAM_INVALID;
     }
-    if (maxS1 < maxQSeqlen) {
+    const bool isArch92 = gsag::arch92::IsArch92Soc(socVersion);
+    if (isArch92 && maxS1 > INT32_MAX) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "arch92 sparse index capacity must fit in int32.");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    if ((!isArch92 || !isTnd) && maxS1 < maxQSeqlen) {
         OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(GSAG_ACLNN_OP_NAME, "sparse_block_idx maxS1", std::to_string(maxS1),
                                                   "last dim of sparse_block_idx must be >= max_q_seqlen");
         return ACLNN_ERR_PARAM_INVALID;
     }
 
-    int64_t expectedJ = (maxKvSeqlen + blockShapeY - 1) / blockShapeY;
+    int64_t expectedJ = 1 + (maxKvSeqlen - 1) / blockShapeY;
     if (j != expectedJ) {
         OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(GSAG_ACLNN_OP_NAME, "sparse_block_idx J", std::to_string(j),
                                                   "J must equal ceilDiv(max_kv_seqlen, block_shape[1])");
         return ACLNN_ERR_PARAM_INVALID;
     }
 
-    const uint64_t maxPossibleTasks = optiling::CalcGsagMetadataMaxTasks(
-        static_cast<uint64_t>(batchSize), static_cast<uint64_t>(numQHeads), static_cast<uint64_t>(j));
-    if (maxPossibleTasks > optiling::GSAG_METADATA_ABSOLUTE_MAX_TASKS) {
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(GSAG_ACLNN_OP_NAME, "task_count_upper_bound",
-                                              std::to_string(maxPossibleTasks),
-                                              "task count upper bound B * num_q_heads * J exceeds absolute max " +
-                                                  std::to_string(optiling::GSAG_METADATA_ABSOLUTE_MAX_TASKS));
-        return ACLNN_ERR_PARAM_INVALID;
-    }
-
     const bool isArch35 =
         (socVersion != nullptr) && (std::string(socVersion).find(GSAG_ARCH35_SOC_MARK) != std::string::npos);
-    const int64_t requiredMetadataSize =
-        isArch35 ? static_cast<int64_t>(optiling::CalcGsagMetadataSize(
-                       static_cast<uint64_t>(batchSize), static_cast<uint64_t>(numQHeads), static_cast<uint64_t>(j))) :
-                   GSAG_ARCH22_METADATA_MIN_WORDS;
+    int64_t requiredMetadataSize = GSAG_ARCH22_METADATA_MIN_WORDS;
+    if (isArch92) {
+        requiredMetadataSize = gsag::arch92::RequiredWords(batchSize, n2, j, blockShapeY, aicCoreNum);
+        if (requiredMetadataSize < 0) {
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "arch92 KV subtile task count exceeds the metadata ABI.");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+    } else {
+        const uint64_t maxPossibleTasks = optiling::CalcGsagMetadataMaxTasks(batchSize, numQHeads, j);
+        if (maxPossibleTasks > optiling::GSAG_METADATA_ABSOLUTE_MAX_TASKS) {
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "B * num_q_heads * J exceeds the metadata task limit.");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        if (isArch35) {
+            requiredMetadataSize = static_cast<int64_t>(optiling::CalcGsagMetadataSize(batchSize, numQHeads, j));
+        }
+    }
 
     aclGetDataType(sparseBlockIdx, &dataType);
     if (dataType != aclDataType::ACL_INT32) {
@@ -280,10 +295,7 @@ aclnnStatus CheckConsistency(const aclTensor* sparseBlockIdx, const aclTensor* s
     if (metadata->GetViewShape().GetDimNum() != 1 || metadata->GetViewShape().GetDim(0) < requiredMetadataSize) {
         OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(GSAG_ACLNN_OP_NAME, "metadata",
                                                   std::to_string(metadata->GetViewShape().GetDim(0)),
-                                                  "metadata length must be >= " + std::to_string(requiredMetadataSize) +
-                                                      (isArch35 ? " (TASK_LIST_OFFSET + B * num_q_heads * J * "
-                                                                  "TASK_ENTRY_SIZE)" :
-                                                                  " (arch22: 6 + 64 * 3)"));
+                                                  "metadata length must be >= " + std::to_string(requiredMetadataSize));
         return ACLNN_ERR_PARAM_INVALID;
     }
     aclGetDataType(metadata, &dataType);
@@ -354,15 +366,18 @@ static aclnnStatus ParamsCheck(const aclTensor* sparseBlockIdx, const aclTensor*
 {
     if (CheckSingleParam(maxQSeqlen, maxKvSeqlen, numQHeads, numKvHeads, headDim, blockShapeX, blockShapeY, layoutQ,
                          layoutKv, layoutSparsePattern, maskType, softmaxPrecision, winLeft, winRight,
-                         residualBlockMode, isConsistentTopk, aicCoreNum, aivCoreNum) != ACLNN_SUCCESS) {
+                         residualBlockMode, isConsistentTopk, aicCoreNum, aivCoreNum,
+                         gsag::arch92::IsArch92Soc(socVersion)) != ACLNN_SUCCESS) {
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (CheckExistence(sparseBlockIdx, sparseBlockCount, cuSeqLengthsQOptional, cuSeqLengthsKvOptional, layoutQ,
                        layoutKv, metadata) != ACLNN_SUCCESS) {
         return ACLNN_ERR_PARAM_INVALID;
     }
+    const uint32_t scheduleCores =
+        gsag::arch92::IsArch92Soc(socVersion) ? gsag::arch92::LogicalCoreCount(aicCoreNum, aivCoreNum) : aicCoreNum;
     if (CheckConsistency(sparseBlockIdx, sparseBlockCount, maxQSeqlen, maxKvSeqlen, numQHeads, numKvHeads, blockShapeY,
-                         metadata, socVersion) != ACLNN_SUCCESS) {
+                         metadata, socVersion, scheduleCores, std::strcmp(layoutQ, "TND") == 0) != ACLNN_SUCCESS) {
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (CheckSeqLengthTensors(sparseBlockIdx, cuSeqLengthsQOptional, cuSeqLengthsKvOptional, sequsedQOptional,

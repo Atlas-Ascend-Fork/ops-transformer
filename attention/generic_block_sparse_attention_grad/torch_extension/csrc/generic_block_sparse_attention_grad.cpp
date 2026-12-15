@@ -14,6 +14,7 @@
  */
 
 #include <cstring>
+#include <limits>
 
 #include <torch/extension.h>
 
@@ -40,10 +41,25 @@ inline int64_t CalcGsagMetadataSizeForSoc(const char* socName, int64_t batchSize
     return ARC22_GBSAG_TASK_LIST_SIZE;
 }
 
-inline int64_t CalcGsagMetadataSize(int64_t batchSize, int64_t numQHeads, int64_t numJ)
+inline int64_t CalcGsagMetadataSize(int64_t batchSize, int64_t numQHeads, int64_t numKvHeads, int64_t numJ,
+                                    at::IntArrayRef blockShape)
 {
-    // 不缓存：同进程多代 SoC 时 static 会判错；aclrtGetSocName 仅返回内部指针，开销可忽略
-    return CalcGsagMetadataSizeForSoc(aclrtGetSocName(), batchSize, numQHeads, numJ);
+    const char* soc = aclrtGetSocName();
+    if (soc != nullptr && (std::strncmp(soc, "Ascend960", 9) == 0 || std::strncmp(soc, "ascend960", 9) == 0)) {
+        TORCH_CHECK(blockShape.size() == 2 && blockShape[0] == 1 && blockShape[1] >= 128 &&
+                        blockShape[1] <= std::numeric_limits<int32_t>::max() && blockShape[1] % 64 == 0,
+                    "A6 MSA requires block_shape=[1, By], By >= 128 and divisible by 64");
+        constexpr int64_t maxHeaderWords = 8 + 2 * 64;
+        const int64_t tiles = (blockShape[1] - 1) / 128 + 1;
+        int64_t entries = 1;
+        for (int64_t extent : {batchSize, numKvHeads, numJ, tiles}) {
+            TORCH_CHECK(extent > 0 && entries <= std::numeric_limits<int32_t>::max() / extent,
+                        "invalid A6 MSA metadata size");
+            entries *= extent;
+        }
+        return maxHeaderWords + entries * GSAG_TASK_ENTRY_SIZE;
+    }
+    return CalcGsagMetadataSizeForSoc(soc, batchSize, numQHeads, numJ);
 }
 } // namespace
 
@@ -59,7 +75,7 @@ at::Tensor GenericBlockSparseAttentionGradMetadata(
     TORCH_CHECK(numQHeads > 0, "num_heads_q must be > 0");
     const int64_t batchSize = sparseBlockIdx.size(0);
     const int64_t numJ = sparseBlockIdx.size(2);
-    const int64_t metadataSize = CalcGsagMetadataSize(batchSize, numQHeads, numJ);
+    const int64_t metadataSize = CalcGsagMetadataSize(batchSize, numQHeads, numKvHeads, numJ, blockShape);
 
     at::Tensor metadata =
         torch::empty({metadataSize}, torch::TensorOptions().dtype(torch::kInt32).device(sparseBlockIdx.device()));

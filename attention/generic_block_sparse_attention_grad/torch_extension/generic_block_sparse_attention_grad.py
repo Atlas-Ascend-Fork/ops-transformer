@@ -90,6 +90,7 @@ def _resolve_residual_block_mode(
 def _check_sparse_attributes(
     layout_sparse_pattern: int, residual_block_mode: int
 ) -> None:
+    _check_a6_pattern(layout_sparse_pattern)
     if layout_sparse_pattern not in (0, 1):
         raise ValueError(
             f"{_OP_PREFIX}: layout_sparse_pattern currently only supports "
@@ -143,6 +144,7 @@ def _check_qsag(
     right,
 ):
     """Descriptor checks only: preserve asynchronous execution and FakeTensor support."""
+    _check_a6_pattern(0)
     if residual_block_mode != 1:
         raise ValueError("QSAG requires residual_block_mode=1")
     if layout_q != layout_kv or layout_q not in ("TND", "BNSD", "BSND"):
@@ -241,29 +243,44 @@ def _check_qsag(
             raise ValueError("all QSAG tensors must be on the same device")
 
 
-def _is_arch35_soc() -> bool:
-    """当前 SoC 是否 arch35（Ascend950）。
-
-    与 csrc CalcGsagMetadataSizeForSoc 的 aclrtGetSocName() + strstr 判定保持一致；
-    异常时回退 arch22（固定容量），与 csrc socName == nullptr 的回退一致，
-    避免 fake/meta 与真实分配 shape 分叉。
-    """
+def _soc_name() -> str:
     try:
-        return GSAG_ARCH35_SOC_MARK in torch.npu.get_device_name()
+        return torch.npu.get_device_name()
     except Exception:
-        return False
+        return ""
+
+
+def _check_a6_pattern(layout_sparse_pattern: int) -> None:
+    if layout_sparse_pattern != 1 and _soc_name().lower().startswith("ascend960"):
+        raise ValueError("A6 GBSAG requires layout_sparse_pattern=1")
 
 
 def calc_gsag_metadata_size(
-    batch_size: int, num_heads_q: int, num_j: int, is_arch35: Optional[bool] = None
+    batch_size: int,
+    num_heads_q: int,
+    num_j: int,
+    is_arch35: Optional[bool] = None,
+    *,
+    num_heads_kv: Optional[int] = None,
+    block_y: int = 128,
 ) -> int:
-    """metadata int32 长度（必须与 csrc CalcGsagMetadataSize 逐平台一致）:
-    A5/arch35  : TASK_LIST_OFFSET + B * N1 * J * TASK_ENTRY_SIZE
-    A2/A3/arch22: ARC22_GBSAG_TASK_LIST_SIZE（6 + 64 * 3 = 198）
-    is_arch35 仅供单测显式指定；缺省按当前 SoC 自动判定。
-    """
+    """Return the metadata allocation in int32 words, matching the native binding."""
     if is_arch35 is None:
-        is_arch35 = _is_arch35_soc()
+        soc_name = _soc_name()
+        if soc_name.lower().startswith("ascend960"):
+            if (
+                num_heads_kv is None
+                or min(batch_size, num_heads_kv, num_j) < 1
+                or not 128 <= block_y <= 2**31 - 1
+                or block_y % 64
+            ):
+                raise ValueError("invalid A6 MSA metadata dimensions")
+            tiles = (block_y + 127) // 128
+            entries = batch_size * num_heads_kv * num_j * tiles
+            if entries > 2**31 - 1:
+                raise ValueError("A6 MSA task count exceeds int32 indexing")
+            return 8 + 2 * 64 + GSAG_TASK_ENTRY_SIZE * entries
+        is_arch35 = GSAG_ARCH35_SOC_MARK in soc_name
     if is_arch35:
         return (
             GSAG_TASK_LIST_OFFSET
@@ -400,7 +417,6 @@ class GenericBlockSparseAttentionGradOpBuilder(OpBuilder):
             del (
                 is_consistent_topk,
                 sparse_block_count,
-                num_heads_kv,
                 head_dim,
                 layout_q,
                 layout_kv,
@@ -432,7 +448,13 @@ class GenericBlockSparseAttentionGradOpBuilder(OpBuilder):
             )
             if num_j <= 0 and resolved_max_kv > 0:
                 num_j = (resolved_max_kv + block_y - 1) // block_y
-            meta_size = calc_gsag_metadata_size(batch, int(num_heads_q), max(num_j, 0))
+            meta_size = calc_gsag_metadata_size(
+                batch,
+                int(num_heads_q),
+                max(num_j, 0),
+                num_heads_kv=int(num_heads_kv),
+                block_y=block_y,
+            )
             return torch.empty(
                 (meta_size,), dtype=torch.int32, device=sparse_block_idx.device
             )

@@ -15,7 +15,8 @@
 
 #include "aclnn_generic_block_sparse_attention_grad.h"
 #include "../qsag_validation.h"
-#include "../qsag_validation.h"
+#include "../../op_kernel/arch92/gsag_metadata_layout.h"
+#include "../../../generic_block_sparse_attention_grad_metadata/op_kernel/arch92/gsag_metadata_soc.h"
 #include "generic_block_sparse_attention_grad.h"
 #include "aclnn_kernels/contiguous.h"
 #include "aclnn_kernels/common/op_error_check.h"
@@ -49,6 +50,11 @@ struct LayoutDims {
     int64_t head;
     int64_t headDim;
 };
+
+bool IsArch92Platform()
+{
+    return gsag::arch92::IsArch92Soc(op::GetCurrentPlatformInfo().GetSocLongVersion().c_str());
+}
 
 aclnnStatus CheckRequiredTensor(const aclTensor* t, const char* name)
 {
@@ -198,10 +204,12 @@ aclnnStatus CheckCrossTensorShapes(const aclTensor* query, const aclTensor* key,
         return ACLNN_ERR_PARAM_INVALID;
     }
     const int64_t qHeadDim = qShape.GetDim(dims.headDim);
-    if (qHeadDim != kShape.GetDim(dims.headDim) || qHeadDim != GSAG_HEAD_DIM) {
+    const bool arch92 = IsArch92Platform();
+    if (qHeadDim != kShape.GetDim(dims.headDim) || qHeadDim <= 0 || qHeadDim > GSAG_HEAD_DIM ||
+        (!arch92 && qHeadDim != GSAG_HEAD_DIM)) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                "GenericBlockSparseAttentionGrad: query/key headDim must both be %ld, got %ld and %ld.", GSAG_HEAD_DIM,
-                qHeadDim, kShape.GetDim(dims.headDim));
+                "GenericBlockSparseAttentionGrad: query/key headDim must agree and satisfy %s, got %ld and %ld.",
+                arch92 ? "1 <= D <= 128" : "D == 128", qHeadDim, kShape.GetDim(dims.headDim));
         return ACLNN_ERR_PARAM_INVALID;
     }
     return ACLNN_SUCCESS;
@@ -221,7 +229,7 @@ aclnnStatus CheckLseShape(const aclTensor* lse, const aclTensor* query, const ch
     const auto& lseShape = lse->GetViewShape();
     const bool isTnd = IsTndLayout(layout);
     const bool isBsnd = (strcmp(layout, "BSND") == 0);
-    const bool isA5 = IsArch35Platform();
+    const bool requireBns = IsArch35Platform() || IsArch92Platform();
     const size_t rank = lseShape.GetDimNum();
     const bool isBns =
         (rank == 3 && lseShape.GetDim(0) == batch && lseShape.GetDim(1) == qHeadNum && lseShape.GetDim(2) == qSeqLen) ||
@@ -235,15 +243,15 @@ aclnnStatus CheckLseShape(const aclTensor* lse, const aclTensor* query, const ch
     if (isTnd) {
         ok = (rank == 2 && lseShape.GetDim(0) == qSeqLen && lseShape.GetDim(1) == qHeadNum) ||
              (rank == 3 && lseShape.GetDim(0) == qSeqLen && lseShape.GetDim(1) == qHeadNum && lseShape.GetDim(2) == 1);
-    } else if (isA5 || !isBsnd) {
+    } else if (requireBns || !isBsnd) {
         ok = isBns;
     } else {
         ok = isBns || isBsn;
     }
     if (!ok) {
-        if (isA5) {
+        if (requireBns) {
             OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                    "GenericBlockSparseAttentionGrad: on Ascend950/A5, GSAG lse shape[%s] must be "
+                    "GenericBlockSparseAttentionGrad: GSAG lse shape[%s] must be "
                     "[T1,N1](/[T1,N1,1]) for TND or [B,N1,S1](/[B,N1,S1,1]) for BNSD/BSND "
                     "(BSND query must not use [B,S1,N1]); query shape[%s] layout=%s.",
                     op::ToString(lseShape).GetString(), op::ToString(qShape).GetString(), layout);
@@ -262,7 +270,8 @@ aclnnStatus CheckLseShape(const aclTensor* lse, const aclTensor* query, const ch
 aclnnStatus CheckSparseAndSeqShapes(const aclTensor* query, const aclTensor* sparseBlockIdx,
                                     const aclTensor* sparseBlockCount, const aclTensor* metadata,
                                     const aclTensor* cuSeqLengthsQ, const aclTensor* cuSeqLengthsKv,
-                                    const aclTensor* sequsedQ, const aclTensor* sequsedKv, const char* layout)
+                                    const aclTensor* sequsedQ, const aclTensor* sequsedKv, const char* layout,
+                                    int64_t blockY)
 {
     const auto& idxShape = sparseBlockIdx->GetViewShape();
     const auto& cntShape = sparseBlockCount->GetViewShape();
@@ -290,10 +299,18 @@ aclnnStatus CheckSparseAndSeqShapes(const aclTensor* query, const aclTensor* spa
         }
     }
 
-    const bool isArch35 = op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510;
-    const int64_t minMetaElems = isArch35 ? GSAG_METADATA_HEADER_SIZE : GSAG_ARCH22_METADATA_MIN_ELEMS;
+    int64_t minMetaElems = IsArch35Platform() ? GSAG_METADATA_HEADER_SIZE : GSAG_ARCH22_METADATA_MIN_ELEMS;
+    if (IsArch92Platform()) {
+        // The producer can use a different resource limit from this invocation. Its core count is in the header.
+        if (metadata->GetViewShape().GetDimNum() != 1) {
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "GenericBlockSparseAttentionGrad: arch92 metadata must be a 1-D tensor.");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        minMetaElems =
+            gsag::arch92::RequiredWords(idxShape.GetDim(0), idxShape.GetDim(1), idxShape.GetDim(2), blockY, 1);
+    }
     const int64_t metaElems = metadata->GetViewShape().GetShapeSize();
-    if (metaElems < minMetaElems) {
+    if (minMetaElems < 0 || metaElems < minMetaElems) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID,
                 "GenericBlockSparseAttentionGrad: metadata must hold at least %ld int32 elements, got %ld.",
                 minMetaElems, metaElems);
@@ -476,7 +493,8 @@ aclnnStatus Validate(const aclTensor* query, const aclTensor* key, const aclTens
             return st;
         }
         st = CheckSparseAndSeqShapes(query, sparseBlockIdx, sparseBlockCount, metadataOptional, cuSeqLengthsQOptional,
-                                     cuSeqLengthsKvOptional, sequsedQOptional, sequsedKvOptional, layoutQ);
+                                     cuSeqLengthsKvOptional, sequsedQOptional, sequsedKvOptional, layoutQ,
+                                     blockShape == nullptr ? 128 : (*blockShape)[1]);
         if (st != ACLNN_SUCCESS) {
             return st;
         }
@@ -614,6 +632,10 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradGetWorkspaceSize(
         return ACLNN_ERR_PARAM_INVALID;
     }
 
+    if (IsArch92Platform() && layoutSparsePattern != 1) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "GenericBlockSparseAttentionGrad: arch92 requires layoutSparsePattern=1.");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
     auto ret =
         layoutSparsePattern == 0 ?
             ValidateQsag({query, key, value, dout, out, lse, sparseBlockIdx, sparseBlockCount, metadataOptional,

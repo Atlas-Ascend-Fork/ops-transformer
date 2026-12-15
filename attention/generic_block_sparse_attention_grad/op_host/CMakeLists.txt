@@ -25,6 +25,18 @@ if("${CONDITION_UNIT}" STREQUAL "ascend950")
         COMPUTE_UNIT Ascend950PR_9599
         OPTIONS -DENABLE_CV_COMM_VIA_SSBUF=true
     )
+elseif("${CONDITION_UNIT}" STREQUAL "ascend960dt")
+    add_ops_compile_options(
+        OP_NAME GenericBlockSparseAttentionGrad
+        COMPUTE_UNIT ascend960dt_968B7
+        OPTIONS -DENABLE_CV_COMM_VIA_SSBUF=true
+    )
+elseif("${CONDITION_UNIT}" STREQUAL "ascend960pr")
+    add_ops_compile_options(
+        OP_NAME GenericBlockSparseAttentionGrad
+        COMPUTE_UNIT Ascend960PR_969A1
+        OPTIONS -DENABLE_CV_COMM_VIA_SSBUF=true
+    )
 endif()
 
 if (BUILD_OPS_RTY_KERNEL)
@@ -42,6 +54,7 @@ endif()
 if(NOT BUILD_OPS_RTY_KERNEL)
     add_tiling_modules()
     target_sources(${OPHOST_NAME}_tiling_obj PRIVATE
+        ./arch92/generic_block_sparse_attention_grad_tiling_arch92.cpp
         ./arch35/generic_block_sparse_attention_grad_tiling_arch35.cpp
         ./arch35/qsag_tiling.cpp
         ./arch22/generic_block_sparse_attention_grad_tiling_arch22.cpp

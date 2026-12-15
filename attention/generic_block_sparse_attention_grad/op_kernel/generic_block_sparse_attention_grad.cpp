@@ -10,7 +10,9 @@
 
 #include "kernel_operator.h"
 #include "kernel_operator_list_tensor_intf.h"
-#if __CCE_AICORE__ == 310
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
+#include "arch92/gsag_kernel.h"
+#elif __CCE_AICORE__ == 310
 #include "arc35/generic_block_sparse_attention_grad_kernel.h"
 #include "arc35/qsag_kernel.h"
 #else
@@ -34,7 +36,36 @@ extern "C" __global__ __aicore__ void generic_block_sparse_attention_grad(
 {
     __gm__ uint8_t* user = AscendC::GetUserWorkspace(workspace);
 
-#if __CCE_AICORE__ == 310
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
+    GET_TILING_DATA_WITH_STRUCT(GenericBlockSparseAttentionGradTilingDataArch92, data, tiling);
+    AscendC::TPipe pipe;
+    if (TILING_KEY_IS(9200)) {
+        Gsag92::Kernel<bfloat16_t, Gsag92::BSND, GenericBlockSparseAttentionGradTilingDataArch92> op;
+        op.Run(query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, metadata, cuSeqLengthsQ,
+               cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, &data, pipe);
+    } else if (TILING_KEY_IS(9201)) {
+        Gsag92::Kernel<half, Gsag92::BSND, GenericBlockSparseAttentionGradTilingDataArch92> op;
+        op.Run(query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, metadata, cuSeqLengthsQ,
+               cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, &data, pipe);
+    } else if (TILING_KEY_IS(9202)) {
+        Gsag92::Kernel<bfloat16_t, Gsag92::BNSD, GenericBlockSparseAttentionGradTilingDataArch92> op;
+        op.Run(query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, metadata, cuSeqLengthsQ,
+               cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, &data, pipe);
+    } else if (TILING_KEY_IS(9203)) {
+        Gsag92::Kernel<half, Gsag92::BNSD, GenericBlockSparseAttentionGradTilingDataArch92> op;
+        op.Run(query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, metadata, cuSeqLengthsQ,
+               cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, &data, pipe);
+    } else if (TILING_KEY_IS(9204)) {
+        Gsag92::Kernel<bfloat16_t, Gsag92::TND, GenericBlockSparseAttentionGradTilingDataArch92> op;
+        op.Run(query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, metadata, cuSeqLengthsQ,
+               cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, &data, pipe);
+    } else if (TILING_KEY_IS(9205)) {
+        Gsag92::Kernel<half, Gsag92::TND, GenericBlockSparseAttentionGradTilingDataArch92> op;
+        op.Run(query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, metadata, cuSeqLengthsQ,
+               cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, &data, pipe);
+    }
+#elif __CCE_AICORE__ == 310
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
     // QSAG: 2000/2001 non-deterministic; 2010/2011 unified deterministic.
     if (TILING_KEY_IS(2000)) {
