@@ -587,19 +587,18 @@ __aicore__ inline void QLIV2Vector<QLIV2T>::ProcessVec1(const QLIV2Common::RunIn
         auto qScaleBase = qScaleUB_[qScalepingpong * (UB_BANK_STRIDE / sizeof(WEIGHT_T))];
         auto kScaleBase =
             kScaleUB_[kScalepingpong * 16 * s2BaseSize_ + ((info.s2Idx - info.s2Start) % 16) * s2BaseSize_];
-        vector1::BatchMulWeightAndReduceSum(outBase, UB_BANK_DEPTH_STRIDE / sizeof(SCORE_T), qkBase, qkVLstride,
-                                            (uint32_t)(gSize_ * UB_BANK_DEPTH_STRIDE / sizeof(QK_T)), weightBase,
-                                            UB_BANK_DEPTH_STRIDE / sizeof(WEIGHT_T), weightTempBase, kScaleBase,
-                                            (uint32_t)0, qScaleBase, UB_BANK_DEPTH_STRIDE / sizeof(SCALE_T), gSize_,
-                                            curAivS1ProcNum);
+        vector1::BatchMulWeightAndReduceSum(
+            outBase, UB_BANK_DEPTH_STRIDE / sizeof(SCORE_T), qkBase, qkVLstride, static_cast<uint32_t>(qkStride),
+            weightBase, UB_BANK_DEPTH_STRIDE / sizeof(WEIGHT_T), weightTempBase, kScaleBase, static_cast<uint32_t>(0),
+            qScaleBase, UB_BANK_DEPTH_STRIDE / sizeof(SCALE_T), gSize_, curAivS1ProcNum);
     } else if constexpr (QLIV2T::quantMode == QUANT_MODE_HIFLOAT8) { // 4: per_tensor量化
         // quantMode为4时不适用sacle的UB
         float kScaleValue = globalKScale_;
         float qScaleValue = globalQScale_;
-        vector1::BatchMulWeightAndReduceSumPerTensor(
-            outBase, UB_BANK_DEPTH_STRIDE / sizeof(SCORE_T), qkBase, qkVLstride,
-            (uint32_t)(gSize_ * UB_BANK_DEPTH_STRIDE / sizeof(QK_T)), weightBase,
-            UB_BANK_DEPTH_STRIDE / sizeof(WEIGHT_T), weightTempBase, kScaleValue, qScaleValue, gSize_, curAivS1ProcNum);
+        vector1::BatchMulWeightAndReduceSumPerTensor(outBase, UB_BANK_DEPTH_STRIDE / sizeof(SCORE_T), qkBase,
+                                                     qkVLstride, static_cast<uint32_t>(qkStride), weightBase,
+                                                     UB_BANK_DEPTH_STRIDE / sizeof(WEIGHT_T), weightTempBase,
+                                                     kScaleValue, qScaleValue, gSize_, curAivS1ProcNum);
     } else if constexpr (QLIV2T::quantMode == QUANT_MODE_FP8) {
         auto qScaleBase = qScaleUB_[qScalepingpong * (UB_BANK_STRIDE / sizeof(float))];
         auto kScaleBase =

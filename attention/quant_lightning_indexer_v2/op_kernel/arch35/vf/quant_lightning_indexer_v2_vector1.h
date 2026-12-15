@@ -180,8 +180,9 @@ __simd_vf__ void MulWeightAndReduceSumInt32GSizeOddVF(__ubuf__ uint16_t* qliI32O
     LoadKScaleFP16(qliI32OddRegKScaleFP16, qliI32OddRegKScale, qliI32OddMaskAllB16, qliI32OddKScale);
     // unroll2
     for (uint16_t qliI32OddI = (uint16_t)(0); (uint16_t)(qliI32OddI + 1) < qliI32OddGSize; qliI32OddI += 2) {
-        Reg::LoadAlign<int32_t>(qliI32OddRegQKInt32[0], qliI32OddQk + 128 * qliI32OddI);
-        Reg::LoadAlign<int32_t>(qliI32OddRegQKInt32[1], qliI32OddQk + 128 * qliI32OddI + qliI32OddQkVLStride);
+        Reg::LoadAlign<int32_t>(qliI32OddRegQKInt32[0], qliI32OddQk + FP32_QK_ROW_STRIDE * qliI32OddI);
+        Reg::LoadAlign<int32_t>(qliI32OddRegQKInt32[1],
+                                qliI32OddQk + FP32_QK_ROW_STRIDE * qliI32OddI + qliI32OddQkVLStride);
         Reg::Cast<float, int32_t, qliI32OddCastTraitInt32ToFP32>(qliI32OddRegQK[0], qliI32OddRegQKInt32[0],
                                                                  qliI32OddMaskAllB32);
         Reg::Cast<float, int32_t, qliI32OddCastTraitInt32ToFP32>(qliI32OddRegQK[1], qliI32OddRegQKInt32[1],
@@ -192,8 +193,10 @@ __simd_vf__ void MulWeightAndReduceSumInt32GSizeOddVF(__ubuf__ uint16_t* qliI32O
         liV2Vector1::BroadcastLane(qliI32OddRegwBrc, qliI32OddRegW, qliI32OddI);
         liV2Vector1::WeightedAccum(qliI32OddRegSum0, qliI32OddRegQK, qliI32OddRegwBrc, qliI32OddMaskAllB32);
 
-        Reg::LoadAlign<int32_t>(qliI32OddRegQKInt32[0], qliI32OddQk + 128 * qliI32OddI + 128);
-        Reg::LoadAlign<int32_t>(qliI32OddRegQKInt32[1], qliI32OddQk + 128 * qliI32OddI + 128 + qliI32OddQkVLStride);
+        Reg::LoadAlign<int32_t>(qliI32OddRegQKInt32[0],
+                                qliI32OddQk + FP32_QK_ROW_STRIDE * qliI32OddI + FP32_QK_ROW_STRIDE);
+        Reg::LoadAlign<int32_t>(qliI32OddRegQKInt32[1], qliI32OddQk + FP32_QK_ROW_STRIDE * qliI32OddI +
+                                                            FP32_QK_ROW_STRIDE + qliI32OddQkVLStride);
         Reg::Cast<float, int32_t, qliI32OddCastTraitInt32ToFP32>(qliI32OddRegQK[0], qliI32OddRegQKInt32[0],
                                                                  qliI32OddMaskAllB32);
         Reg::Cast<float, int32_t, qliI32OddCastTraitInt32ToFP32>(qliI32OddRegQK[1], qliI32OddRegQKInt32[1],
@@ -205,8 +208,9 @@ __simd_vf__ void MulWeightAndReduceSumInt32GSizeOddVF(__ubuf__ uint16_t* qliI32O
         liV2Vector1::WeightedAccum(qliI32OddRegSum1, qliI32OddRegQK, qliI32OddRegwBrc, qliI32OddMaskAllB32);
     }
 
-    Reg::LoadAlign<int32_t>(qliI32OddRegQKInt32[0], qliI32OddQk + 128 * (qliI32OddGSize - 1));
-    Reg::LoadAlign<int32_t>(qliI32OddRegQKInt32[1], qliI32OddQk + 128 * (qliI32OddGSize - 1) + qliI32OddQkVLStride);
+    Reg::LoadAlign<int32_t>(qliI32OddRegQKInt32[0], qliI32OddQk + FP32_QK_ROW_STRIDE * (qliI32OddGSize - 1));
+    Reg::LoadAlign<int32_t>(qliI32OddRegQKInt32[1],
+                            qliI32OddQk + FP32_QK_ROW_STRIDE * (qliI32OddGSize - 1) + qliI32OddQkVLStride);
     Reg::Cast<float, int32_t, qliI32OddCastTraitInt32ToFP32>(qliI32OddRegQK[0], qliI32OddRegQKInt32[0],
                                                              qliI32OddMaskAllB32);
     Reg::Cast<float, int32_t, qliI32OddCastTraitInt32ToFP32>(qliI32OddRegQK[1], qliI32OddRegQKInt32[1],
@@ -366,8 +370,9 @@ __simd_vf__ void MulWeightAndReduceSumInt32GSizeEvenVF(__ubuf__ uint16_t* qliI32
     LoadKScaleFP16(qliI32EvenRegKScaleFP16, qliI32EvenRegKScale, qliI32EvenMaskAllB16, qliI32EvenKScale);
     // unroll2
     for (uint16_t qliI32EvenI = (uint16_t)(0); qliI32EvenI < qliI32EvenGSize; qliI32EvenI += 2) {
-        Reg::LoadAlign<int32_t>(qliI32EvenRegQKInt32[0], qliI32EvenQk + 128 * qliI32EvenI);
-        Reg::LoadAlign<int32_t>(qliI32EvenRegQKInt32[1], qliI32EvenQk + 128 * qliI32EvenI + qliI32EvenQkVLStride);
+        Reg::LoadAlign<int32_t>(qliI32EvenRegQKInt32[0], qliI32EvenQk + FP32_QK_ROW_STRIDE * qliI32EvenI);
+        Reg::LoadAlign<int32_t>(qliI32EvenRegQKInt32[1],
+                                qliI32EvenQk + FP32_QK_ROW_STRIDE * qliI32EvenI + qliI32EvenQkVLStride);
         Reg::Cast<float, int32_t, qliI32EvenCastTraitInt32ToFP32>(qliI32EvenRegQK[0], qliI32EvenRegQKInt32[0],
                                                                   qliI32EvenMaskAllB32);
         Reg::Cast<float, int32_t, qliI32EvenCastTraitInt32ToFP32>(qliI32EvenRegQK[1], qliI32EvenRegQKInt32[1],
@@ -378,8 +383,10 @@ __simd_vf__ void MulWeightAndReduceSumInt32GSizeEvenVF(__ubuf__ uint16_t* qliI32
         liV2Vector1::BroadcastLane(qliI32EvenRegwBrc, qliI32EvenRegW, qliI32EvenI);
         liV2Vector1::WeightedAccum(qliI32EvenRegSum0, qliI32EvenRegQK, qliI32EvenRegwBrc, qliI32EvenMaskAllB32);
 
-        Reg::LoadAlign<int32_t>(qliI32EvenRegQKInt32[0], qliI32EvenQk + 128 * qliI32EvenI + 128);
-        Reg::LoadAlign<int32_t>(qliI32EvenRegQKInt32[1], qliI32EvenQk + 128 * qliI32EvenI + 128 + qliI32EvenQkVLStride);
+        Reg::LoadAlign<int32_t>(qliI32EvenRegQKInt32[0],
+                                qliI32EvenQk + FP32_QK_ROW_STRIDE * qliI32EvenI + FP32_QK_ROW_STRIDE);
+        Reg::LoadAlign<int32_t>(qliI32EvenRegQKInt32[1], qliI32EvenQk + FP32_QK_ROW_STRIDE * qliI32EvenI +
+                                                             FP32_QK_ROW_STRIDE + qliI32EvenQkVLStride);
         Reg::Cast<float, int32_t, qliI32EvenCastTraitInt32ToFP32>(qliI32EvenRegQK[0], qliI32EvenRegQKInt32[0],
                                                                   qliI32EvenMaskAllB32);
         Reg::Cast<float, int32_t, qliI32EvenCastTraitInt32ToFP32>(qliI32EvenRegQK[1], qliI32EvenRegQKInt32[1],
@@ -785,16 +792,18 @@ __simd_vf__ void MulWeightAndReduceSum2Int32VF(__ubuf__ uint16_t* qliTwoI32Out0,
     LoadKScaleFP16(qliTwoI32RegKScaleFP16, qliTwoI32RegKScale, qliTwoI32MaskAllB16, qliTwoI32KScale0);
 
     for (uint16_t qliTwoI32I = (uint16_t)(0); qliTwoI32I < qliTwoI32GSize; qliTwoI32I++) {
-        Reg::LoadAlign<int32_t>(qliTwoI32RegQK0Int32[0], qliTwoI32Qk0 + 128 * qliTwoI32I);
+        Reg::LoadAlign<int32_t>(qliTwoI32RegQK0Int32[0], qliTwoI32Qk0 + FP32_QK_ROW_STRIDE * qliTwoI32I);
         Reg::Cast<float, int32_t, qliTwoI32CastTraitInt32ToFP32>(qliTwoI32RegQK0[0], qliTwoI32RegQK0Int32[0],
                                                                  qliTwoI32MaskAllB32);
-        Reg::LoadAlign<int32_t>(qliTwoI32RegQK0Int32[1], qliTwoI32Qk0 + 128 * qliTwoI32I + qliTwoI32QkVLStride);
+        Reg::LoadAlign<int32_t>(qliTwoI32RegQK0Int32[1],
+                                qliTwoI32Qk0 + FP32_QK_ROW_STRIDE * qliTwoI32I + qliTwoI32QkVLStride);
         Reg::Cast<float, int32_t, qliTwoI32CastTraitInt32ToFP32>(qliTwoI32RegQK0[1], qliTwoI32RegQK0Int32[1],
                                                                  qliTwoI32MaskAllB32);
-        Reg::LoadAlign<int32_t>(qliTwoI32RegQK1Int32[0], qliTwoI32Qk1 + 128 * qliTwoI32I);
+        Reg::LoadAlign<int32_t>(qliTwoI32RegQK1Int32[0], qliTwoI32Qk1 + FP32_QK_ROW_STRIDE * qliTwoI32I);
         Reg::Cast<float, int32_t, qliTwoI32CastTraitInt32ToFP32>(qliTwoI32RegQK1[0], qliTwoI32RegQK1Int32[0],
                                                                  qliTwoI32MaskAllB32);
-        Reg::LoadAlign<int32_t>(qliTwoI32RegQK1Int32[1], qliTwoI32Qk1 + 128 * qliTwoI32I + qliTwoI32QkVLStride);
+        Reg::LoadAlign<int32_t>(qliTwoI32RegQK1Int32[1],
+                                qliTwoI32Qk1 + FP32_QK_ROW_STRIDE * qliTwoI32I + qliTwoI32QkVLStride);
         Reg::Cast<float, int32_t, qliTwoI32CastTraitInt32ToFP32>(qliTwoI32RegQK1[1], qliTwoI32RegQK1Int32[1],
                                                                  qliTwoI32MaskAllB32);
         // 混合使用对整体性能更好
@@ -1224,7 +1233,35 @@ __aicore__ inline void MulWeightAndReduceSum4(const LocalTensor<uint16_t>& out_,
                                               const LocalTensor<half>& qScale_, // qScale [2, G]          [64    ]
                                               uint32_t qScaleStride,
                                               const int gSize) // G 64
-{}
+{
+    __ubuf__ int32_t* qk0 = (__ubuf__ int32_t*)qk_.GetPhyAddr();
+    __ubuf__ int32_t* qk1 = qk0 + qkStride;
+    __ubuf__ int32_t* qk2 = qk1 + qkStride;
+    __ubuf__ int32_t* qk3 = qk2 + qkStride;
+
+    __ubuf__ uint16_t* out0 = (__ubuf__ uint16_t*)out_.GetPhyAddr();
+    __ubuf__ uint16_t* out1 = out0 + outStride;
+    __ubuf__ uint16_t* out2 = out1 + outStride;
+    __ubuf__ uint16_t* out3 = out2 + outStride;
+
+    __ubuf__ half* weight0 = (__ubuf__ half*)weight_.GetPhyAddr();
+    __ubuf__ half* weight1 = weight0 + weightStride;
+    __ubuf__ half* weight2 = weight1 + weightStride;
+    __ubuf__ half* weight3 = weight2 + weightStride;
+
+    __ubuf__ half* qScale0 = (__ubuf__ half*)qScale_.GetPhyAddr();
+    __ubuf__ half* qScale1 = qScale0 + qScaleStride;
+    __ubuf__ half* qScale2 = qScale1 + qScaleStride;
+    __ubuf__ half* qScale3 = qScale2 + qScaleStride;
+
+    __ubuf__ float* weightTemp = (__ubuf__ float*)weightTemp_.GetPhyAddr();
+    __ubuf__ half* kScale0 = (__ubuf__ half*)kScale_.GetPhyAddr();
+
+    MulWeightAndReduceSum2Int32VF(out0, out1, qk0, qk1, qkVLStride, weight0, weight1, weightTemp, qScale0, qScale1,
+                                  kScale0, (uint16_t)gSize);
+    MulWeightAndReduceSum2Int32VF(out2, out3, qk2, qk3, qkVLStride, weight2, weight3, weightTemp, qScale2, qScale3,
+                                  kScale0, (uint16_t)gSize);
+}
 
 __aicore__ inline void MulWeightAndReduceSum3(const LocalTensor<uint16_t>& out_, // out    [2, S2Base]     [128   ]
                                               uint32_t outStride,
@@ -1237,7 +1274,34 @@ __aicore__ inline void MulWeightAndReduceSum3(const LocalTensor<uint16_t>& out_,
                                               const LocalTensor<half>& qScale_, // qScale [2, G]          [64    ]
                                               uint32_t qScaleStride,
                                               const int gSize) // G 64
-{}
+{
+    __ubuf__ int32_t* qk0 = (__ubuf__ int32_t*)qk_.GetPhyAddr();
+    __ubuf__ int32_t* qk1 = qk0 + qkStride;
+    __ubuf__ int32_t* qk2 = qk1 + qkStride;
+
+    __ubuf__ uint16_t* out0 = (__ubuf__ uint16_t*)out_.GetPhyAddr();
+    __ubuf__ uint16_t* out1 = out0 + outStride;
+    __ubuf__ uint16_t* out2 = out1 + outStride;
+
+    __ubuf__ half* weight0 = (__ubuf__ half*)weight_.GetPhyAddr();
+    __ubuf__ half* weight1 = weight0 + weightStride;
+    __ubuf__ half* weight2 = weight1 + weightStride;
+
+    __ubuf__ half* qScale0 = (__ubuf__ half*)qScale_.GetPhyAddr();
+    __ubuf__ half* qScale1 = qScale0 + qScaleStride;
+    __ubuf__ half* qScale2 = qScale1 + qScaleStride;
+
+    __ubuf__ float* weightTemp = (__ubuf__ float*)weightTemp_.GetPhyAddr();
+    __ubuf__ half* kScale0 = (__ubuf__ half*)kScale_.GetPhyAddr();
+
+    MulWeightAndReduceSum2Int32VF(out0, out1, qk0, qk1, qkVLStride, weight0, weight1, weightTemp, qScale0, qScale1,
+                                  kScale0, (uint16_t)gSize);
+    if (gSize % 2 != 0) { // 2：判断奇偶性
+        MulWeightAndReduceSumInt32GSizeOddVF(out2, qk2, qkVLStride, weight2, kScale0, qScale2, (uint16_t)gSize);
+    } else {
+        MulWeightAndReduceSumInt32GSizeEvenVF(out2, qk2, qkVLStride, weight2, kScale0, qScale2, (uint16_t)gSize);
+    }
+}
 
 __aicore__ inline void MulWeightAndReduceSum2(const LocalTensor<uint16_t>& out_, // out    [2, S2Base]     [128   ]
                                               uint32_t outStride,

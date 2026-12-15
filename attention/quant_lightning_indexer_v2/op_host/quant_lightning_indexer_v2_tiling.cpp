@@ -468,13 +468,11 @@ ge::graphStatus QLIV2InfoParser::CheckAttrParaInfo()
                                                           "Quant_mode only supports 1, 2, 3, 4 and 5"),
                     return ge::GRAPH_FAILED);
     } else if (npuArch_ == NpuArch::DAV_9201 || npuArch_ == NpuArch::DAV_9202) {
-        OP_CHECK_IF((*qliV2Params_.quantMode != QUANT_MODE_FP8) && (*qliV2Params_.quantMode != QUANT_MODE_MXFP8) &&
-                        (*qliV2Params_.quantMode != QUANT_MODE_MXFP4) &&
-                        (*qliV2Params_.quantMode != QUANT_MODE_HIFLOAT4),
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "quant_mode",
-                                                          std::to_string(*qliV2Params_.quantMode).c_str(),
-                                                          "Quant_mode only supports 1, 3, 5 and 6"),
-                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            !((*qliV2Params_.quantMode >= QUANT_MODE_FP8) && (*qliV2Params_.quantMode <= QUANT_MODE_HIFLOAT4)),
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                opName_, "quant_mode", std::to_string(*qliV2Params_.quantMode).c_str(), "Quant_mode must be in [1, 6]"),
+            return ge::GRAPH_FAILED);
     }
 
     if (npuArch_ == NpuArch::DAV_2201) {

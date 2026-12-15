@@ -206,11 +206,9 @@ aclnnStatus CheckSingleParamQliV2(int64_t numHeadsQ, int64_t numHeadsK, int64_t 
                    "For Ascend 960PR/Ascend 960DT, topk should be [%lld, %lld], but got %lld", QLI_V2_TOPK_LOWER_BOUND,
                    QLI_V2_A5_TOPK_UPPER_BOUND, topk);
         // quant_mode 校验
-        CHECK_COND((quantMode == QLI_V2_QUANT_MODE_1) || (quantMode == QLI_V2_QUANT_MODE_3) ||
-                       (quantMode == QLI_V2_QUANT_MODE_5) || (quantMode == QLI_V2_QUANT_MODE_6),
-                   ACLNN_ERR_PARAM_INVALID,
-                   "For Ascend 960PR/Ascend 960DT, quant_mode should be %lld/%lld/%lld/%lld, but got %lld",
-                   QLI_V2_QUANT_MODE_1, QLI_V2_QUANT_MODE_3, QLI_V2_QUANT_MODE_5, QLI_V2_QUANT_MODE_6, quantMode);
+        CHECK_COND(quantMode >= QLI_V2_QUANT_MODE_1 && quantMode <= QLI_V2_QUANT_MODE_6, ACLNN_ERR_PARAM_INVALID,
+                   "For Ascend 960PR/Ascend 960DT, quant_mode should be [%lld, %lld], but got %lld",
+                   QLI_V2_QUANT_MODE_1, QLI_V2_QUANT_MODE_6, quantMode);
         // cmp_ratio 校验
         CHECK_COND((cmpRatio >= QLI_V2_CMP_RATIO_LOWER_BOUND) && (cmpRatio <= QLI_V2_CMP_RATIO_UPPER_BOUND),
                    ACLNN_ERR_PARAM_INVALID,
