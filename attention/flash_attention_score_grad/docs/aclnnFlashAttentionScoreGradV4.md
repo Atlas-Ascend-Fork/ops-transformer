@@ -83,7 +83,7 @@
   $$
 
   $$
-  Attention = \frac{e^{S - m} @ V}{\sum e^{S-m} + S^{sink - m}}
+  Attention = \frac{e^{S - m} @ V}{\sum e^{S-m} + e^{sink - m}}
   $$
 
   $$
@@ -541,7 +541,7 @@ aclnnStatus aclnnFlashAttentionScoreGradV4(
     <tr>
       <td>seed</td>
       <td>输入</td>
-      <td>keepProbOptional小于1.0时，根据seedOptional和offsetOptional生成DropoutMask。</td>
+      <td>keepProb小于1.0且dropMaskOptional为nullptr时，与offset配合生成DropoutMask。</td>
       <td>-</td>
       <td>INT64</td>
       <td>-</td>
@@ -551,7 +551,7 @@ aclnnStatus aclnnFlashAttentionScoreGradV4(
     <tr>
       <td>offset</td>
       <td>输入</td>
-      <td>Host侧的整型。</td>
+      <td>Host侧整型，keepProb小于1.0且dropMaskOptional为nullptr时，与seed配合生成DropoutMask。</td>
       <td>-</td>
       <td>INT64</td>
       <td>-</td>
@@ -776,16 +776,16 @@ aclnnStatus aclnnFlashAttentionScoreGradV4(
 - <term>Ascend 960DT系列产品</term>：
 
     - queryRopeOptional和keyRopeOptional非空时，query和keyIn的每头D必须为128，value和dy的每头D必须为128，queryRopeOptional和keyRopeOptional的每头D必须为64。
-    - seedOptional和offsetOptional只在keepProbOptional小于1.0时生效，否则不生效。
-    - keepProbOptional小于1.0时，若dropMaskOptional非nullptr，则使用输入的dropMask；否则使用seed和offset生成的dropMask。
+    - seed和offset只在keepProb小于1.0时生效，否则不生效。
+    - keepProb小于1.0时，若dropMaskOptional非nullptr，则使用输入的dropMask；否则使用seed和offset生成的dropMask。
 <!-- end id10 -->
 
 <!-- npu="950" id11 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
 
     - queryRopeOptional和keyRopeOptional非空时，query和keyIn的每头D必须为128，value和dy的每头D必须为128，queryRopeOptional和keyRopeOptional的每头D必须为64。
-    - seedOptional和offsetOptional只在keepProbOptional小于1.0时生效，否则不生效。
-    - keepProbOptional小于1.0时，若dropMaskOptional非nullptr，则使用输入的dropMask；否则使用seed和offset生成的dropMask。
+    - seed和offset只在keepProb小于1.0时生效，否则不生效。
+    - keepProb小于1.0时，若dropMaskOptional非nullptr，则使用输入的dropMask；否则使用seed和offset生成的dropMask。
 <!-- end id11 -->
 - TND格式下，支持尾部部分Batch不参与计算，此时actual_seq_q_len和actual_seq_kv_len尾部传入对应个数的0即可。假设真实S长度为[2, 3, 4, 5, 6]，若希望最后两个Batch不参与计算，则传入的actual_seq_q_len为[2, 3, 4, 0, 0]。此时若需要传入prefixOptional，其尾部也需要传入同等数量的0，例如[1, 1, 1, 0, 0]。
 - TND场景下，每个batch段内部仍按[N, Sq_i, Skv_i]生成，但存储与传参时统一flatten。若第i个batch段的真实query长度为Sq_i、真实key/value长度为Skv_i，则该段PSE元素个数为N *Sq_i* Skv_i，整段PSE总长度pseTotalLen为sum_i(N *Sq_i* Skv_i)。

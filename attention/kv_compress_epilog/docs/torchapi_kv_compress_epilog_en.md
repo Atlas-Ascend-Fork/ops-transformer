@@ -106,7 +106,7 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
         <td>quant_mode</td>
         <td>str</td>
         <td>Optional</td>
-        <td>Quantization mode (string, case-insensitive; TorchNPU internally maps it to the operator-side int via enumeration). The default value is <code>"fp8_e8m0"</code>. Among these modes, <code>"fp8_bf16"</code> and <code>"fp8_e8m0"</code> use the same per-group FP8 quantization method (nope/rope as a whole is per-group dynamically quantized to FP8(e4m3) and packed into uint8), and differ only in the scale representation. Optional values and meanings:
+        <td>Quantization mode (string, case-insensitive; TorchNPU internally maps it to the operator-side int via enumeration). The default value is <code>"fp8_e8m0"</code>. Among these modes, <code>"fp8_bf16"</code> and <code>"fp8_e8m0"</code> use the same per-group FP8 quantization method (the nope segment is dynamically quantized per group to FP8(e4m3) and packed into uint8, while the rope segment remains bfloat16), and differ only in the scale representation. Optional values and meanings:
             <ul>
                 <li><code>"fp8_bf16"</code> (internal 0): per-group FP8 quantization. The group size is determined by quant_group_size (fixed to 64 in the kernel). Each group has one <b>bf16</b> scale.</li>
                 <li><code>"fp8_e8m0"</code> (internal 1): per-group FP8 quantization. Each group has one <b>e8m0</b> (power-of-2 exponent) scale, that is, MX-FP8 microscaling.</li>

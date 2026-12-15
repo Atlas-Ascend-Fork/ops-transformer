@@ -40,7 +40,7 @@ P_{slc}[j] = \sum_{m=0}^{l'/d-1}\sum_{n=0}^{l/d-1}P_{cmp} [l'/d*j-m-n],
 $$
 
 $$
-P_{slc'} = \sum_{h=1}^{H}P_{slc}^{h}
+P_{slc'} = \sum_{h=1}^{G}P_{slc}^{h}
 $$
 
 $$
@@ -50,6 +50,8 @@ $$
 $$
 topkIndices = topk(P_{slc'})
 $$
+
+对于每个KV头，上式沿对应的G个query头求和，其中G = N1 / N2，N1、N2分别为query和KV的头数。
 
 NsaCompressAttention输入query、key、value的数据排布格式支持从多种维度解读，可通过inputLayout传入，当前仅支持TND。
 
@@ -166,7 +168,7 @@ aclnnStatus aclnnNsaCompressAttention(
             <li>TND场景只支持SS格式，SS分别是max(Sq)和max(CmpSkv)。</li>
           </ul>
         </td>
-        <td>BOOL</td>
+        <td>BOOL、UINT8</td>
         <td>ND</td>
         <td>2</td>
         <td>√</td>
@@ -174,7 +176,7 @@ aclnnStatus aclnnNsaCompressAttention(
       <tr>
         <td>actualSeqQLenOptional</td>
         <td>输入</td>
-        <td>描述每个Batch对应的query S大小(Sq)。</td>
+        <td>描述截至每个Batch的query序列长度累积和(Sq)。</td>
         <td>-</td>
         <td>INT64</td>
         <td>-</td>
@@ -184,7 +186,7 @@ aclnnStatus aclnnNsaCompressAttention(
       <tr>
         <td>actualCmpSeqKvLenOptional</td>
         <td>输入</td>
-        <td>描述compress attention的每个Batch对应的key/value S大小(CmpSkv)。</td>
+        <td>描述compress attention截至每个Batch的key/value序列长度累积和(CmpSkv)。</td>
         <td>-</td>
         <td>INT64</td>
         <td>-</td>
@@ -194,7 +196,7 @@ aclnnStatus aclnnNsaCompressAttention(
       <tr>
         <td>actualSelSeqKvLenOptional</td>
         <td>输入</td>
-        <td>描述经importance score计算压缩后的每个Batch对应的key/value S大小(SelSkv)。</td>
+        <td>描述经importance score计算压缩后截至每个Batch的key/value序列长度累积和(SelSkv)。</td>
         <td>-</td>
         <td>INT64</td>
         <td>-</td>
@@ -212,7 +214,7 @@ aclnnStatus aclnnNsaCompressAttention(
             <li>如不使用可传nullptr。</li>
           </ul>
         </td>
-        <td>BOOL</td>
+        <td>BOOL、UINT8</td>
         <td>ND</td>
         <td>2</td>
         <td>√</td>
@@ -509,14 +511,19 @@ int Init(int32_t deviceId, aclrtStream* stream) {
     return 0;
 }
 
+void PrintValue(int64_t i, float value) { LOG_PRINT("result[%ld] is: %f\n", i, value); }
+void PrintValue(int64_t i, op::fp16_t value) { LOG_PRINT("result[%ld] is: %f\n", i, static_cast<float>(value)); }
+void PrintValue(int64_t i, int32_t value) { LOG_PRINT("result[%ld] is: %d\n", i, value); }
+
+template <typename T>
 void PrintOutResult(std::vector<int64_t> &shape, void** deviceAddr) {
     auto size = GetShapeSize(shape);
-    std::vector<float> resultData(size, 0);
-    auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]),
-                           *deviceAddr, size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
+    std::vector<T> resultData(size, 0);
+    auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(T),
+                           *deviceAddr, size * sizeof(T), ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
     for (int64_t i = 0; i < size; i++) {
-        LOG_PRINT("mean result[%ld] is: %f\n", i, resultData[i]);
+        PrintValue(i, resultData[i]);
     }
 }
 
@@ -659,10 +666,10 @@ int main() {
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
 
     // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧，需要根据具体API的接口定义修改
-    PrintOutResult(attenOutShape, &attentionOutDeviceAddr);
-    PrintOutResult(softmaxMaxShape, &softmaxMaxDeviceAddr);
-    PrintOutResult(softmaxSumShape, &softmaxSumDeviceAddr);
-    PrintOutResult(topkIndicesOutShape, &topkIndicesOutDeviceAddr);
+    PrintOutResult<op::fp16_t>(attenOutShape, &attentionOutDeviceAddr);
+    PrintOutResult<float>(softmaxMaxShape, &softmaxMaxDeviceAddr);
+    PrintOutResult<float>(softmaxSumShape, &softmaxSumDeviceAddr);
+    PrintOutResult<int32_t>(topkIndicesOutShape, &topkIndicesOutDeviceAddr);
 
     // 6. 释放资源
     aclDestroyTensor(q);

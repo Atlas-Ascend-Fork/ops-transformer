@@ -45,19 +45,19 @@
     actualK = \min(ori\_topk\_length,\ K,\ usedS2)
     $$
 
-  - 当cmp_ratio = 1 (SWA)：
+  - SWA（`ori_sparse_indices`、`cmp_kv`和`cmp_sparse_indices`均为None）：
 
     $$
     selectedKv\text{ }=\text{ }orikv
     $$
 
-  - 当cmp_ratio = 4 (SCFA)：
+  - SCFA（`cmp_kv`和`cmp_sparse_indices`均已传入）：
 
     $$
     selectedKv\text{ }=concat(oriKv, \text{ }Gather \left( cmpkv,topkIndices \left[ i \left]  \left)) ,\text{ }0\text{ } < =i < \text{ }selectBlockCount\right. \right. \right. \right.
     $$
 
-  - else (CFA):
+  - CFA（已传入`cmp_kv`，`cmp_sparse_indices`为None）：
 
     $$
     selectedKv\text{ }=concat(oriKv, \text{ }cmpkv)
@@ -253,7 +253,7 @@ cann_ops_transformer.sparse_flash_mla_grad(
 | has_cmp_kv | bool | 可选 | 表示是否传入cmp_kv，默认值为true。 | bool | - |
 
 <!-- npu="A3,910b" id7 -->
-- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：暂不支持seqused_q、seqused_ori_kv、seqused_cmp_kv、cmp_topk_length。SWA、CFA、SCFA 的 ori_mask_mode 仅支持 4，ori_win_left 仅支持 127，ori_win_right 仅支持 0；ori sparse 的 ori_mask_mode 仅支持 0，不校验滑窗。cmp_mask_mode 仅支持 3。
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：暂不支持seqused_q、seqused_ori_kv、seqused_cmp_kv、cmp_topk_length。SWA、CFA、SCFA 的 ori_mask_mode 仅支持 4，ori_win_left 仅支持 127，ori_win_right 仅支持 0，调用时应显式设置这两个滑窗值；ori sparse 的 ori_mask_mode 仅支持 0，不校验滑窗。cmp_mask_mode 仅支持 3。
 <!-- end id7 -->
 
 ## 返回值说明
@@ -270,7 +270,7 @@ cann_ops_transformer.sparse_flash_mla_grad(
 
 - **ori_softmax_l1norm**（`Tensor`）：可选输出，表示q与ori_kv计算得出的softmax的L1Norm结果，公式为reduceG(softmax)/G；不支持非连续，数据格式支持ND，数据类型为`float32`。`layout_q`为BSND时shape为`[B,S1,N2,K1]`，当`layout_q`为TND时shape为`[T1,N2,K1]`。当ori_sparse_indices不为None且不是 Atlas A2/A3 的 ori sparse 路径时该输出不为空。Atlas A2/A3 ori sparse 不产出该输出，需传 None。其他场景下输出为None。
 
-- **cmp_softmax_l1norm**（`Tensor`）：可选输出，表示q与cmp_kv计算得出的softmax的L1Norm结果，公式为reduceG(softmax)/G；不支持非连续，数据格式支持ND。当cmp_sparse_indices不为None时该输出不为空，其他场景下输出为None。
+- **cmp_softmax_l1norm**（`Tensor`）：可选输出，表示q与cmp_kv计算得出的softmax的L1Norm结果，公式为reduceG(softmax)/G；不支持非连续，数据格式为ND，数据类型为`float32`。当cmp_sparse_indices不为None时，shape与cmp_sparse_indices一致；其他场景返回shape为`[0]`的空Tensor。
 
 ### sparse_flash_mla_grad_metadata
 
@@ -473,7 +473,28 @@ cann_ops_transformer.sparse_flash_mla_grad(
     cu_seq_cmp_kvlen = None if input_layout != "TND" else torch.tensor(cu_seq_cmp_kvlen).to(torch.int32).npu()
     cmp_residual_kv = torch.tensor(cmp_residual).to(torch.int32).npu() if cmp_residual != None else None
 
-    metadata = cann_ops_transformer.ops.sparse_flash_mla_grad_metadata(N1, N2, D)
+    metadata = cann_ops_transformer.ops.sparse_flash_mla_grad_metadata(
+        N1, N2, D,
+        cu_seqlens_q=cu_seq_qlen,
+        cu_seqlens_ori_kv=cu_seq_ori_kvlen,
+        cu_seqlens_cmp_kv=cu_seq_cmp_kvlen,
+        cmp_residual_kv=cmp_residual_kv,
+        batch_size=B,
+        max_seqlen_q=S1,
+        max_seqlen_ori_kv=S2,
+        max_seqlen_cmp_kv=S2 // cmp_ratio,
+        ori_topk=0,
+        cmp_topk=K if cmp_sparse_indices_npu is not None else 0,
+        cmp_ratio=cmp_ratio,
+        ori_mask_mode=4,
+        cmp_mask_mode=3,
+        ori_win_left=127,
+        ori_win_right=0,
+        layout_q=input_layout,
+        layout_kv=input_layout,
+        has_ori_kv=True,
+        has_cmp_kv=cmp_kv_npu is not None,
+    )
     npu_out = cann_ops_transformer.ops.sparse_flash_mla_grad(
             q.npu(), dy.npu(), out.npu(), lse.npu(),
             ori_kv=ori_kv.npu(), cmp_kv=cmp_kv_npu,

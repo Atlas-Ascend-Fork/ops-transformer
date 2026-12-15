@@ -316,7 +316,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>maxSeqlenQ</td>
       <td>Input</td>
       <td>Maximum sequence length of Query.</td>
-      <td>-</td>
+      <td>The value must be at least -1; -1 represents any possible length.</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -713,6 +713,7 @@ int InitializeTensors(TensorResources& resources) {
     int64_t sparseIndicesShapeSize = GetShapeSize(sparseIndicesShape);
     int64_t sparseValuesShapeSize = GetShapeSize(sparseValuesShape);
 
+    // 0x38 is the FLOAT8_E4M3FN encoding of 1.0.
     std::vector<uint8_t> queryHostData(queryShapeSize, 0x38);
     std::vector<uint8_t> keyHostData(keyShapeSize, 0x38);
     std::vector<float> weightsHostData(weightsShapeSize, 0.01f);

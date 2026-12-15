@@ -127,9 +127,9 @@ dense_lightning_indexer_kl_loss_grad(
     seqused_k=None,
     cmp_residual_k=None,
     metadata=None,
-    layout_q="TND",
-    layout_k="TND",
-    mask_mode=3,
+    layout_q="BSND",
+    layout_k="BSND",
+    mask_mode=0,
     cmp_ratio=1
 ) -> (Tensor, Tensor, Tensor, Tensor)
 ```

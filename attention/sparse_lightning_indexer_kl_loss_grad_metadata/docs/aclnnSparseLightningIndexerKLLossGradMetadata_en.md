@@ -490,7 +490,7 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
       - numHeadsQ must be divisible by numHeadsK.
     - sparse constraints
       - topk must be positive.
-      - The value range of cmpRatio is [0, 128].
+      - The value range of cmpRatio is [1, 128].
       - maskMode currently only supports 0 and 3.
   <!-- end id18 -->
   <!-- npu="910b" id19 -->
@@ -510,7 +510,7 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
       - numHeadsQ must be divisible by numHeadsK.
     - sparse constraints
       - topk must be positive.
-      - The value range of cmpRatio is [0, 128].
+      - The value range of cmpRatio is [1, 128].
       - maskMode currently only supports 0 and 3.
   <!-- end id19 -->
 

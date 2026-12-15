@@ -105,7 +105,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
       <td>取值须为合法KV块索引（TND按cu存储长度、BSND/BNSD按shape容量分块）；无效位置可用-1填充，有效值须落在前sparseBlockCount个位置。详细参考<a href="../../generic_block_sparse_attention/docs/aclnnGenericBlockSparseAttention.md#layout对应关系说明">layout对应关系说明</a>。</td>
       <td>INT32</td>
       <td>ND</td>
-      <td>[numKeyValueHeads, totalQBlocks, maxSparseBlockCount]</td>
+      <td>[numKvHeads, totalQBlocks, maxSparseBlockCount]</td>
       <td>×</td>
     </tr>
     <tr>
@@ -115,7 +115,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
       <td>详细参考<a href="../../generic_block_sparse_attention/docs/aclnnGenericBlockSparseAttention.md#layout对应关系说明">layout对应关系说明</a>。</td>
       <td>INT32</td>
       <td>ND</td>
-      <td>[numKeyValueHeads, totalQBlocks]</td>
+      <td>[numKvHeads, totalQBlocks]</td>
       <td>×</td>
     </tr>
     <tr>
@@ -126,7 +126,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
         可选输入，用于变长序列场景。
         <ul>
           <li>layoutQ为TND时必须传入。</li>
-          <li>layoutQ为BNSD/BSND时：不使用该输入，建议传入nullptr；实际长度由必传的sequsedQ指定。</li>
+          <li>layoutQ为BNSD/BSND时：不使用该输入，建议传入nullptr；实际长度由必传的sequsedQOptional指定。</li>
           <li>TND布局下，元素为存储长度前缀和：第0个元素为0，最后一个元素等于totalQTokens，后一个元素须≥前一个元素；相邻差分得到各batch的<strong>存储长度</strong> qStorageLen_i，且满足 Σ qStorageLen_i = totalQTokens。</li>
         </ul>
       </td>
@@ -159,7 +159,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
       <td>各batch中query的实际序列长度。</td>
       <td>
         <ul>
-          <li>TND下不指定实际长度可传入nullptr，表示与cuSeqLengthsQOptional差分得到的存储长度相同；BSND/BNSD下必须传入sequsedQ，不使用cu差分。</li>
+          <li>TND下不指定实际长度可传入nullptr，表示与cuSeqLengthsQOptional差分得到的存储长度相同；BSND/BNSD下必须传入sequsedQOptional，不使用cu差分。</li>
           <li>传入时shape为(B,)，每个元素须≥0；TND下须≤对应batch的cu存储长度，BSND/BNSD下须≤Sq。与cu并存时的双长度语义见<a href="#其他约束">其他约束</a>。</li>
         </ul>
       </td>
@@ -573,7 +573,7 @@ A8C8的 `residualBlockMode=1` 要求显式count只统计可见完整块；Metada
 <!-- npu="A3,910b" id16 -->
 - <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>在maskType=1时，第q个有效Q token的KV可见长度为`kvLen-qLen+q+1`，q从0开始；maskType=0时可见长度为`kvLen`。residualBlockMode=1时显式列表只包含可见范围内的完整KV块，尾部不完整块由主算子隐式加入，不计入sparseBlockCount及maxSparseBlockCount容量。Metadata与主算子的maskType、residualBlockMode、序列长度和有效计数须一致。
 <!-- end id16 -->
-- TND布局下，`cuSeqLengthsQOptional`必须传入；`sequsedQOptional`可传入`nullptr`。传入sequsedQ时，每个元素须位于`[0, 对应Batch存储长度]`范围内。分核按有效长度累加。非Union（`maskType=0/1`）的稀疏槽位按Q存储长度计算，Q的padding仍占用稀疏槽位。
+- TND布局下，`cuSeqLengthsQOptional`必须传入；`sequsedQOptional`可传入`nullptr`。传入sequsedQOptional时，每个元素须位于`[0, 对应Batch存储长度]`范围内。分核按有效长度累加。非Union（`maskType=0/1`）的稀疏槽位按Q存储长度计算，Q的padding仍占用稀疏槽位。
 - Union（`maskType=3`）按batch顺序拼接各batch的组。TND优先用 `sequsedQOptional` 作为有效Q长度，未传时取 `cuSeqLengthsQOptional` 的相邻差值。`cuSeqLengthsQOptional` 仍用于确定各batch的Q存储起点。有效Q长度为0的batch不产生组。有有效Q但未选中任何KV块的组仍保留，`sparseBlockCount=0`。要求总组数 `G > 0`，即至少一个batch有有效Q。稀疏张量第二维可为容量：`dim1 >= G`，仅前 `G` 组参与调度。`exactMask` 第二维须与稀疏张量第二维（容量）一致。
 - layoutKv为PA_BBND/PA_BNBD时须传`sequsedKvOptional`，不传`cuSeqLengthsKvOptional`。layoutKv为TND时，`sequsedKvOptional`可与`cuSeqLengthsKvOptional`并存，双长度语义同Q侧。
 - `numQHeads >= numKvHeads`且`numQHeads % numKvHeads == 0`，`groupSize = numQHeads / numKvHeads`不超过128。

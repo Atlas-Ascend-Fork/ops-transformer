@@ -32,13 +32,13 @@
   - pseType=其他取值时，需要先mul再add。
 
 $$
-Y=Dropout(Softmax(Mask(\frac{QK^T}{\sqrt{d}}+pse),atten\_mask),keep\_prob)V
+Y=Dropout(Softmax(Mask(\frac{QK^T}{\sqrt{d}}+pse,atten\_mask)),keep\_prob)V
 $$
 
 为方便表达，以变量$S$和$P$表示计算公式：
 
 $$
-S=Mask(\frac{QK^T}{\sqrt{d}}+pse),atten\_mask
+S=Mask(\frac{QK^T}{\sqrt{d}}+pse,atten\_mask)
 $$
 
 $$
@@ -199,7 +199,7 @@ aclnnStatus aclnnFlashAttentionScoreGradV3(
         <td>pseShiftOptional</td>
         <td>可选输入</td>
         <td>公式中的pse。</td>
-        <td>数据类型与query的数据类型一致，该参数需要与pseType配套使用。</td>
+        <td>该参数需要与pseType配套使用；pseType为2或3时，数据类型必须为FLOAT32。</td>
         <td>FLOAT16、BFLOAT16、FLOAT32</td>
         <td>ND</td>
         <td>[B,N,Sq,Skv]、[B,N,1,Skv]、[1,N,Sq,Skv]、[B,N,1024,Skv]、[1,N,1024,Skv]、[B,N]、[N]</td>
@@ -837,6 +837,9 @@ int main() {
   PrintOutResult(dsinkShape, &dsinkDeviceAddr);
 
   // 6. 释放aclTensor和aclScalar，需要根据具体API的接口定义修改
+  aclDestroyIntArray(prefix);
+  aclDestroyIntArray(qStartIdx);
+  aclDestroyIntArray(kvStartIdx);
   aclDestroyTensor(q);
   aclDestroyTensor(k);
   aclDestroyTensor(v);

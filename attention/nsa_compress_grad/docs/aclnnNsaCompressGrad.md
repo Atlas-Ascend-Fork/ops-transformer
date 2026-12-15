@@ -510,10 +510,10 @@ int main() {
     ret = CreateAclTensor(outputGradHostData, outputGradShape, &outputGradDeviceAddr, aclDataType::ACL_FLOAT16,
                           &outputGrad);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    // 创建x aclTensor
+    // 创建inputKV aclTensor
     ret = CreateAclTensor(inputKVHostData, inputKVShape, &inputKVDeviceAddr, aclDataType::ACL_FLOAT16, &inputKV);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    // 创建gelu aclTensor
+    // 创建weight aclTensor
     ret = CreateAclTensor(weightHostData, weightShape, &weightDeviceAddr, aclDataType::ACL_FLOAT16, &weight);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 

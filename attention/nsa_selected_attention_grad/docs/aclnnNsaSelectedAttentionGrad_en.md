@@ -133,7 +133,7 @@ aclnnStatus aclnnNsaSelectedAttentionGrad(
       <td>-</td>
       <td>BFLOAT16, FLOAT16</td>
       <td>ND</td>
-      <td>3-4</td>
+      <td>3</td>
       <td>√</td>
     </tr>
     <tr>
@@ -293,7 +293,7 @@ aclnnStatus aclnnNsaSelectedAttentionGrad(
       <td>-</td>
       <td>FLOAT16, BFLOAT16, FLOAT32</td>
       <td>ND</td>
-      <td>[BNSD], [BSND], [BSH], [SBH]</td>
+      <td>3</td>
       <td>√</td>
     </tr>
     <tr>
@@ -303,7 +303,7 @@ aclnnStatus aclnnNsaSelectedAttentionGrad(
       <td>-</td>
       <td>FLOAT16, BFLOAT16, FLOAT32</td>
       <td>ND</td>
-      <td>[BNSD], [BSND], [BSH], [SBH]</td>
+      <td>3</td>
       <td>√</td>
     </tr>
     <tr>
@@ -313,7 +313,7 @@ aclnnStatus aclnnNsaSelectedAttentionGrad(
       <td>-</td>
       <td>FLOAT16, BFLOAT16, FLOAT32</td>
       <td>ND</td>
-      <td>[BNSD], [BSND], [BSH], [SBH]</td>
+      <td>3</td>
       <td>√</td>
     </tr>
     <tr>
@@ -433,7 +433,7 @@ aclnnStatus aclnnNsaSelectedAttentionGrad(
 - For constraints on data shape, take TND of inputLayout as an example, where:
   - T1: Value range: 1 to 2M. T1 represents the sum of S across all batches of query.
   - T2: Value range: 1 to 2M. T2 represents the sum of S across all batches of key and value.
-  - B: Value range: 1 to 2M.
+  - B: Batch size, with a value range of 1 to 2M.
   - N1: Value range: 1 to 128. Represents the headNum of query. N1 must be an integer multiple of N2.
   - N2: Value range: 1 to 128. Represents the headNum of key and value.
   - G: value range is 1 to 32. G = N1 / N2
@@ -523,7 +523,7 @@ int main() {
     // 2. Construct the input and output based on the API
     int64_t b = 1;
     int64_t s1 = 1;
-    int64_t s2 = 1024;
+    int64_t s2 = 2048;
     int64_t t1 = b * s1;
     int64_t t2 = b * s2;
     int64_t n1 = 1;
@@ -616,7 +616,7 @@ int main() {
     ret = CreateAclTensor(topkIndicesHostData, topkIndicesShape, &topkIndicesDeviceAddr, aclDataType::ACL_INT32, &topkIndices);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     int64_t tempQ[1] = {1};
-    int64_t tempK[1] = {1024};
+    int64_t tempK[1] = {s2};
     aclIntArray* actualSeqQLenOptional = aclCreateIntArray(tempQ, static_cast<uint64_t>(1));
     aclIntArray* actualSeqKvLenOptional = aclCreateIntArray(tempK, static_cast<uint64_t>(1));
     // Create dq aclTensor.

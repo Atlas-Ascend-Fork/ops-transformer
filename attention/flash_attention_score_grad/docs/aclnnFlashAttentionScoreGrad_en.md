@@ -496,6 +496,7 @@ aclnnStatus aclnnFlashAttentionScoreGrad(
     - S: range 1-1M.
     - D: range 1-768.
 - The data layout formats of query, keyIn, and value can be interpreted from multiple dimensions, where B (Batch) indicates the batch size of input samples, S (Seq-Length) indicates the sequence length of input samples, H (Head-Size) indicates the hidden layer size, N (Head-Num) indicates the number of heads, and D (Head-Dim) indicates the size of the smallest unit in the hidden layer, with D=H/N.
+- Sq and Skv are the sequence lengths of query and key/value, respectively; Nq and Nkv are their respective head counts.
 - pseShiftOptional: If Sq is greater than 1024, the Sq of each batch is equal to Skv, and the use case is the lower-triangular mask with sparseMode set to 0, 2, or 3, the alibi positional encoding can be compressed. In this case, only the last 1024 rows of the original PSE need to be input for memory optimization, that is, alibi_compress = ori_pse[:, :, -1024:, :]. The details are as follows:
   - When the parameter differs for each batch, the shape is BNHSkv (H = 1024).
   - When the parameter is the same for each batch, the shape is 1NHSkv (H = 1024).
@@ -724,6 +725,7 @@ int main() {
   PrintOutResult(dvShape, &dvDeviceAddr);
 
   // 6. Release aclTensor and aclScalar. Modify it based on the actual API definition.
+  aclDestroyIntArray(prefix);
   aclDestroyTensor(q);
   aclDestroyTensor(k);
   aclDestroyTensor(v);

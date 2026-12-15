@@ -13,6 +13,7 @@
  * \brief GenericBlockSparseAttentionGradMetadata 独立调用示例 (BNSD Layout)
  */
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -119,7 +120,7 @@ int main()
     const int64_t softmaxPrecision = 0;
     const int64_t windowLeft = -1;
     const int64_t windowRight = -1;
-    const int64_t metaSize = 80 + B * N1 * J * 4;
+    const int64_t metaSize = std::max<int64_t>(198, 80 + B * N1 * J * 4);
 
     std::vector<int64_t> idxShape = {B, N2, J, S1};
     std::vector<int64_t> cntShape = {B, N2, J};

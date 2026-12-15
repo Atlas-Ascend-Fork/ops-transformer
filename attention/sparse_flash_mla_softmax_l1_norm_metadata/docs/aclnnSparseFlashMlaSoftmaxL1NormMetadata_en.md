@@ -496,6 +496,7 @@ The following sample code is for reference only. For details about compilation a
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <iostream>
@@ -671,8 +672,9 @@ aclnnStatus CreateArgs(const ArgScenario &scenario, ArgContext &context)
     int64_t batchSize = 1;
     context.maxSeqLenQ = 16;
     context.maxSeqLenK = 4;
-    context.layoutQ = (char *)malloc(sizeof(char) * 16);
-    context.layoutK = (char *)malloc(sizeof(char) * 16);
+    context.layoutQ = (char *)malloc(sizeof("BSND"));
+    context.layoutK = (char *)malloc(sizeof("BSND"));
+    CHECK_LOG_RET(context.layoutQ != nullptr && context.layoutK != nullptr, static_cast<aclnnStatus>(1), "Layout allocation failed");
     strcpy(context.layoutQ, scenario.hasCuSeq ? "TND" : "BSND");
     strcpy(context.layoutK, scenario.hasCuSeq ? "TND" : "BSND");
 

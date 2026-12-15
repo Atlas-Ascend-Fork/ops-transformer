@@ -336,7 +336,7 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>allowNegEigval（bool）</td>
       <td>输入</td>
-      <td>beta sigmoid后是否乘2。</td>
+      <td>useBetaSigmoidInKernel为true时，beta sigmoid 后是否乘 2；为false时此参数不影响结果。</td>
       <td>-</td>
       <td>BOOL</td>
       <td>-</td>

@@ -111,7 +111,7 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradGetWorkspaceSize(
     const aclTensor     *dw,
     const aclTensor     *softmaxOut,
     uint64_t            *workspaceSize,
-    aclOpExecutor       **executor)
+    aclOpExecutor       **executor);
 ```
 
 ```c++
@@ -119,7 +119,7 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGrad(
     void             *workspace,
     uint64_t          workspaceSize,
     aclOpExecutor    *executor,
-    aclrtStream stream)
+    aclrtStream stream);
 ```
 
 ## aclnnSparseLightningIndexerKLLossGradGetWorkspaceSize

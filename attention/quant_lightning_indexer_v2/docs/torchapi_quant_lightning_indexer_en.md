@@ -374,8 +374,8 @@ When both candidate parameters are provided, four tensors are returned: `(sparse
         <td>sparse_values</td>
         <td rowspan="1">            <ul>
                 <li>tensor_type supports BFLOAT16</li>
-                <li>If layout_q is BSND, the shape of sparse_values is (b, q_s, k_n, topk)</li>
-                <li>If layout_q is TND, the shape of sparse_values is (q_t, k_n, topk)</li>
+                <li>When return_value=1 and layout_q is BSND, the shape of sparse_values is (b, q_s, k_n, topk)</li>
+                <li>When return_value=1 and layout_q is TND, the shape of sparse_values is (q_t, k_n, topk); when return_value=0, it is (0,)</li>
             </ul>
         </td>
     </tr>
@@ -596,7 +596,7 @@ Paged Attention is enabled when block_table is not empty.
             <td>                <ul>
                     <li>tensor_type only supports INT32</li>
                     <li>tensor_shape is (b, max_num_blocks_per_seq)</li>
-                    <li>The value must be a positive integer</li>
+                    <li>Valid block indices are non-negative and must be less than the number of physical key blocks.</li>
                 </ul>
             </td>
             <td>Optional parameter</td>

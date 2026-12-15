@@ -789,7 +789,7 @@ int main() {
   auto actualSeqLengths = aclCreateIntArray(actualSeqlenVector.data(), actualSeqlenVector.size());
   int64_t numHeads=2; // N
   int64_t numKeyValueHeads = numHeads;
-  double scaleValue= 1 / sqrt(2); // 1/sqrt(d)
+  double scaleValue = 1.0 / sqrt(static_cast<double>(queryShape.back())); // 1/sqrt(d)
   int64_t preTokens = 2147483647;
   int64_t nextTokens = 0;
   char layerOut[] = "BNSD";

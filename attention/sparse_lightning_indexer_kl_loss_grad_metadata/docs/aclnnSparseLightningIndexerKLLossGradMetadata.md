@@ -492,7 +492,7 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
       - numHeadsQ必须能被numHeadsK整除。
     - sparse约束：
       - topk必须为正数。
-      - cmpRatio取值范围为[0, 128]。
+      - cmpRatio取值范围为[1, 128]。
       - maskMode当前仅支持0和3。
   <!-- end id18 -->
   <!-- npu="910b" id19 -->
@@ -513,7 +513,7 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
       - numHeadsQ必须能被numHeadsK整除。
     - sparse约束：
       - topk必须为正数。
-      - cmpRatio取值范围为[0, 128]。
+      - cmpRatio取值范围为[1, 128]。
       - maskMode当前仅支持0和3。
   <!-- end id19 -->
 

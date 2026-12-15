@@ -171,8 +171,8 @@ The above conditions are all intersected with `0 <= i < Lq` and `0 <= j < Lkv`. 
 | mask_mode | int/MaskMode | Optional | Mask mode. Supports passing in the enumeration or the corresponding int value. For the enumeration definition, see "mask_mode Enumeration". Default value is 0. | int32 | - | - |
 | win_left | int | Optional | Left window of the window mask. The value must be greater than or equal to -1, and -1 indicates positive infinity. Default value is -1. | int32 | - | - |
 | win_right | int | Optional | Right window of the window mask. The value must be greater than or equal to -1, and -1 indicates positive infinity. Default value is -1. | int32 | - | - |
-| max_seqlen_q | int | Optional | Maximum sequence length of Q. Must be greater than or equal to -1. In BSND/BNSD use cases, keep the default value -1, and S1 is inferred from the input shape. | int32 | - | - |
-| max_seqlen_kv | int | Optional | Maximum sequence length of KV. Must be greater than or equal to -1. In BSND/BNSD use cases, keep the default value -1, and S2 is inferred from the input shape. | int32 | - | - |
+| max_seqlen_q | int | Optional | Maximum sequence length of Q. Must be greater than or equal to -1. In BSND/BNSD use cases, -1 infers S1 from the input shape; when seqused is provided, a positive value must equal the physical S1. | int32 | - | - |
+| max_seqlen_kv | int | Optional | Maximum sequence length of KV. Must be greater than or equal to -1. In BSND/BNSD use cases, -1 infers S2 from the input shape; when seqused is provided, a positive value must equal the physical S2. | int32 | - | - |
 | layout_q | string | Optional | Layout of q. Currently supports BSND, BNSD, and TND. Default value is "BSND". | string | - | - |
 | layout_kv | string | Optional | Layout of k and v. Must be the same as `layout_q`. Default value is "BSND". | string | - | - |
 | layout_out | string | Optional | Layout of `dout` and `attn_out`. Must be the same as `layout_q`. Default value is "BSND". | string | - | - |

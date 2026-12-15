@@ -162,7 +162,7 @@ aclnnStatus aclnnKdaInputProj(
       <td>qkvOut</td>
       <td>输出</td>
       <td>qkv投影输出。</td>
-      <td></td>
+      <td>调用方预分配。</td>
       <td>BFLOAT16</td>
       <td>ND</td>
       <td>[T, N_qkv]</td>

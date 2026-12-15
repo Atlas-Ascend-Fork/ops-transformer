@@ -72,7 +72,7 @@
     k^R = Cache(ROPE(RmsNormQuant(x)))
     $$
 
-    `cos`和`sin`同时传入空指针时跳过Q-RoPE和K-RoPE数学运算，$q^R$和$k^R$分别保存未经旋转的原始Q-rope和K-rope分量；二者均为非空Tensor时保持原RoPE行为，禁止仅传入一个空指针。其他计算、输出形状、`q_down_out`语义和Cache布局不变。
+    `cos`和`sin`同时传入空指针时跳过Q-RoPE和K-RoPE数学运算，$q^R$和$k^R$分别保存未经旋转的原始Q-rope和K-rope分量；二者均为非空Tensor时保持原RoPE行为，禁止仅传入一个空指针。其他计算、输出形状、`qDownOut`语义和Cache布局不变。
 
 ## 函数原型
 
@@ -1013,14 +1013,14 @@ int main() {
   std::vector<int64_t> cosShape = {tokenNum, 64};
   std::vector<int64_t> sinShape = {tokenNum, 64};
   std::vector<int64_t> wukShape = {headNum, 128, 512};
-  std::vector<int64_t> kvCacheShape = {blockNum, blockSize, 1, 576};
+  std::vector<int64_t> kvCacheShape = {blockNum, blockSize, 1, 512};
   std::vector<int64_t> kvCacheRopeShape = {blockNum, blockSize, 1, 64};
   std::vector<int64_t> slotmappingShape = {tokenNum};
   std::vector<int64_t> ctkvScaleShape = {1};
   std::vector<int64_t> qNopeScaleShape = {1};
 
-  std::vector<int64_t> qOutShape = {tokenNum, headNum, 576};
-  std::vector<int64_t>  kvCacheOutShape = {blockNum, blockSize, 1, 576};
+  std::vector<int64_t> qOutShape = {tokenNum, headNum, 512};
+  std::vector<int64_t>  kvCacheOutShape = {blockNum, blockSize, 1, 512};
   std::vector<int64_t> qRopeOutShape = {tokenNum, headNum, 64};
   std::vector<int64_t>  krCacheOutShape = {blockNum, blockSize, 1, 64};
   std::vector<int64_t>  qDownOutShape = {tokenNum, 1536};
@@ -1115,7 +1115,7 @@ int main() {
   aclTensor* krCacheOut = nullptr;
   aclTensor* qDownOut = nullptr;
 
-  // 转换三个NZ格式变量的shape
+  // 转换两个NZ格式变量的shape
   ret = TransToNZShape(wdqkvShape, sizeof(int8_t));
   CHECK_RET(ret == 0, LOG_PRINT("trans NZ shape failed. \n"); return ret);
   ret = TransToNZShape(wuqShape, sizeof(int8_t));

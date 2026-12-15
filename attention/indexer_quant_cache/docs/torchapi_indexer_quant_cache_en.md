@@ -30,7 +30,7 @@
 
 - **Description**:
 
-    Performs in-place dynamic quantization and compression updates on the KV Cache in the Epilog phase of the Indexer attention mechanism, encapsulating aclnnIndexerQuantCache. Dynamically quantizes float16/bfloat16 activation values x into FP8 (E4M3/E5M2) or MX-FP4 based on the quantization granularity (32 elements per group in mxfp8/mxfp4 mode, and an entire row per group in fp8/hifloat8 mode), and scatters the quantization results and corresponding scales to cache/cache_scale based on slot_mapping. Tokens with a value of -1 in slot_mapping are skipped. Supports four quantization modes: mxfp8, fp8, hifloat8, and mxfp4 (see quant_mode in Parameters for the meaning of each mode).
+    Performs in-place quantization and compression updates on the KV Cache in the Epilog phase of the Indexer attention mechanism, encapsulating aclnnIndexerQuantCache. Quantizes float16/bfloat16 activation values x into FP8 (E4M3/E5M2), HiFloat8, or MX-FP4 based on the quantization granularity (32 elements per group in mxfp8/mxfp4 mode, and an entire row per group in fp8/hifloat8 mode), and scatters the quantization results and corresponding scales to cache/cache_scale based on slot_mapping. Tokens with a value of -1 in slot_mapping are skipped. Supports four quantization modes: mxfp8, fp8, hifloat8, and mxfp4 (see quant_mode in Parameters for the meaning of each mode).
 
 - Semantics:
 

@@ -366,16 +366,6 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV4(
         <td>-</td>
       </tr>
       <tr>
-        <td>softmaxInLayout</td>
-        <td>可选输入</td>
-        <td>控制softmaxMax、softmaxSum的实际数据排布。</td>
-        <td>shape为TND，实际数据排布需要NTD时传"same_as_input"，TND时传""。</td>
-        <td>String</td>
-        <td>-</td>
-        <td>-</td>
-        <td>-</td>
-      </tr>
-      <tr>
         <td>dqOut</td>
         <td>输出</td>
         <td>公式中的dQ，Query梯度。</td>
@@ -411,6 +401,16 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV4(
         <td>d(pse)梯度。</td>
         <td>预留参数。Arch22（Atlas A2/A3）暂不支持dpse输出，输出内容未定义，请勿使用。</td>
         <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>softmaxInLayout</td>
+        <td>可选输入</td>
+        <td>控制softmaxMax、softmaxSum的实际数据排布。</td>
+        <td>shape为TND，实际数据排布需要NTD时传"same_as_input"，TND时传""。</td>
+        <td>String</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -719,8 +719,7 @@ int main() {
   ret = CreateAclTensor(dvHostData, dvShape, &dvDeviceAddr, aclDataType::ACL_FLOAT, &dv);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-  std::vector<int64_t> prefixOp = {0};
-  aclIntArray* prefix = aclCreateIntArray(prefixOp.data(), 1);
+  aclIntArray* prefix = nullptr;
   std::vector<int64_t>  acSeqQLenOp = {256};
   std::vector<int64_t>  acSeqKvLenOp = {256};
   aclIntArray* acSeqQLen = aclCreateIntArray(acSeqQLenOp.data(), acSeqQLenOp.size());

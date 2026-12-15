@@ -169,7 +169,7 @@ aclnnStatus aclnnSparseFlashMlaGradMetadata(
       <td>cmpResidualKvOptional（aclTensor*）</td>
       <td>输入</td>
       <td>表示不同Batch中cmpKvOptional压缩后Sequence Length的余数，配合cmpRatio实现cmpKvOptional部分的mask和负载计算。</td>
-      <td><ul><li>支持空Tensor。</li><li>cmpRatio不为1，且mask为3场景下必传。</li><li>shape固定为(B, )。</li></ul></td>
+      <td><ul><li>支持空Tensor。</li><li>hasCmpKv为true、cmpRatio不为1且cmpMaskMode为3时必传。</li><li>shape固定为(B, )。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>1维</td>
@@ -842,16 +842,13 @@ int main() {
     ret = aclrtMemcpy(&result, sizeof(result), context.metadata.deviceAddr, sizeof(result), ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtMemcpy failed. ERROR: %d\n", ret);
 
-    for (uint32_t i = 0; i < GRAD_METADATA_SIZE; ++i) {
-        printf("AIC Core%u\n", i);
-        printf("    Total Num                 : %u\n", result.gradMetadata[TOTAL_NUM]);
-        printf("    Former Core Process Num   : %u\n", result.gradMetadata[FORMER_CORE_PROCESS_NUM]);
-        printf("    Remain Core Process Num   : %u\n", result.gradMetadata[REMAIN_CORE_PROCESS_NUM]);
-        printf("    Remain Core Num           : %u\n", result.gradMetadata[REMAIN_CORE_NUM]);
-        printf("    Used Core Num             : %u\n", result.gradMetadata[USED_CORE_NUM]);
-        printf("    Max Ori Kv Size           : %u\n", result.gradMetadata[MAX_ORI_KV_SIZE]);
-        printf("    Max Cmp Kv Size           : %u\n", result.gradMetadata[MAX_CMP_KV_SIZE]);
-    }
+    printf("    Total Num                 : %u\n", result.gradMetadata[TOTAL_NUM]);
+    printf("    Former Core Process Num   : %u\n", result.gradMetadata[FORMER_CORE_PROCESS_NUM]);
+    printf("    Remain Core Process Num   : %u\n", result.gradMetadata[REMAIN_CORE_PROCESS_NUM]);
+    printf("    Remain Core Num           : %u\n", result.gradMetadata[REMAIN_CORE_NUM]);
+    printf("    Used Core Num             : %u\n", result.gradMetadata[USED_CORE_NUM]);
+    printf("    Max Ori Kv Size           : %u\n", result.gradMetadata[MAX_ORI_KV_SIZE]);
+    printf("    Max Cmp Kv Size           : %u\n", result.gradMetadata[MAX_CMP_KV_SIZE]);
 
     return 0;
 }

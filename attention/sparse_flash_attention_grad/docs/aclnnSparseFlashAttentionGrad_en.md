@@ -365,7 +365,6 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>Input</td>
             <td>Start position of the sliding window for the S matrix in the Attention operator.</td>
             <td>            <ul>
-                Delete the mode 4 related description and replace it with a statement consistent with the supported range (for example, when sparseMode is 0 or 3, it is a placeholder parameter and only supports the value 2147483647), and uniformly write the parameter name as preTokens.
                 <li>Only value 2147483647 is supported.</li>
             </ul>
             </td>
@@ -379,7 +378,6 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>Input</td>
             <td>End position of the sliding window on the S matrix in the Attention operator.</td>
             <td>            <ul>
-                Delete the mode 4 related description and replace it with a statement consistent with the supported range (for example, when sparseMode is 0 or 3, it is a placeholder parameter and only supports the value 2147483647), and uniformly write the parameter name as nextTokens.
                 <li>Only value 2147483647 is supported.</li>
             </ul>
             </td>
@@ -400,7 +398,7 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>-</td>
         </tr>
         <tr>
-            <td>dQuery</td>
+            <td>dQueryOut</td>
             <td>Output</td>
             <td>Indicates the gradient of query.</td>
             <td>            Empty tensors are not supported.<br>
@@ -413,7 +411,7 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>x</td>
         </tr>
         <tr>
-            <td>dKey</td>
+            <td>dKeyOut</td>
             <td>Output</td>
             <td>Indicates the gradient of key.</td>
             <td>            Empty tensors are not supported.<br>
@@ -426,7 +424,7 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>x</td>
         </tr>
         <tr>
-            <td>dValue</td>
+            <td>dValueOut</td>
             <td>Output</td>
             <td>Indicates the gradient of value.</td>
             <td>            Empty tensors are not supported.<br>
@@ -438,13 +436,13 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>x</td>
         </tr>
           <tr>
-            <td>dQueryRopeOptional</td>
+            <td>dQueryRopeOutOptional</td>
             <td>Output</td>
             <td>Indicates the gradient of queryRope.</td>
             <td>            Empty tensors are not supported.<br>
             <ul>
                 <li>This variable is output only when input queryRope exists.</li>
-                <li>Keep consistent with the Shape dimensions of input query.</li>
+                <li>Keep consistent with the shape of input queryRopeOptional.</li>
             </ul>
             </td>
             <td>BFLOAT16, FLOAT16</td>
@@ -454,7 +452,7 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>x</td>
         </tr>
         <tr>
-            <td>dKeyRopeOptional</td>
+            <td>dKeyRopeOutOptional</td>
             <td>Output</td>
             <td>Indicates the gradient of keyRope.</td>
             <td>            Empty tensors are not supported.<br>

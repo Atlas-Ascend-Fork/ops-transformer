@@ -54,15 +54,29 @@ int Init(int32_t deviceId, aclrtStream* stream)
     return 0;
 }
 
+void PrintValue(int64_t i, float value)
+{
+    LOG_PRINT("result[%ld] is: %f\n", i, value);
+}
+void PrintValue(int64_t i, op::fp16_t value)
+{
+    LOG_PRINT("result[%ld] is: %f\n", i, static_cast<float>(value));
+}
+void PrintValue(int64_t i, int32_t value)
+{
+    LOG_PRINT("result[%ld] is: %d\n", i, value);
+}
+
+template <typename T>
 void PrintOutResult(std::vector<int64_t>& shape, void** deviceAddr)
 {
     auto size = GetShapeSize(shape);
-    std::vector<float> resultData(size, 0);
-    auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), *deviceAddr,
-                           size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
+    std::vector<T> resultData(size, 0);
+    auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(T), *deviceAddr, size * sizeof(T),
+                           ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
     for (int64_t i = 0; i < size; i++) {
-        LOG_PRINT("mean result[%ld] is: %f\n", i, resultData[i]);
+        PrintValue(i, resultData[i]);
     }
 }
 
@@ -213,10 +227,10 @@ int main()
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
 
     // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧，需要根据具体API的接口定义修改
-    PrintOutResult(attenOutShape, &attentionOutDeviceAddr);
-    PrintOutResult(softmaxMaxShape, &softmaxMaxDeviceAddr);
-    PrintOutResult(softmaxSumShape, &softmaxSumDeviceAddr);
-    PrintOutResult(topkIndicesOutShape, &topkIndicesOutDeviceAddr);
+    PrintOutResult<op::fp16_t>(attenOutShape, &attentionOutDeviceAddr);
+    PrintOutResult<float>(softmaxMaxShape, &softmaxMaxDeviceAddr);
+    PrintOutResult<float>(softmaxSumShape, &softmaxSumDeviceAddr);
+    PrintOutResult<int32_t>(topkIndicesOutShape, &topkIndicesOutDeviceAddr);
 
     // 6. 释放资源
     aclDestroyTensor(q);

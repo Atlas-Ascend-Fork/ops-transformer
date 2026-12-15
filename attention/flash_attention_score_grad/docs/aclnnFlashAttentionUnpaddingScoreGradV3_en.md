@@ -428,7 +428,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV3(
       <tr>
         <td>pseType</td>
         <td>Optional input</td>
-        <td>Data type: INT64.</td>
+        <td>Specifies how positional encoding participates in the attention computation.</td>
         <td>Only the value 1 is supported.</td>
         <td>INT64</td>
         <td>-</td>
@@ -638,6 +638,7 @@ The sample code is as follows and is for reference only. For details about compi
 #include <iostream>
 #include <vector>
 #include "acl/acl.h"
+#include "opdev/bfloat16.h"
 #include "aclnnop/aclnn_flash_attention_score_grad.h"
 
 #define CHECK_RET(cond, return_expr) \
@@ -662,12 +663,12 @@ int64_t GetShapeSize(const std::vector<int64_t>& shape) {
 
 void PrintOutResult(std::vector<int64_t> &shape, void** deviceAddr) {
   auto size = GetShapeSize(shape);
-  std::vector<float> resultData(size, 0);
+  std::vector<op::bfloat16> resultData(size, op::bfloat16(0.0f));
   auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]),
                          *deviceAddr, size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
   for (int64_t i = 0; i < size; i++) {
-    LOG_PRINT("mean result[%ld] is: %f\n", i, resultData[i]);
+    LOG_PRINT("mean result[%lld] is: %f\n", static_cast<long long>(i), static_cast<float>(resultData[i]));
   }
 }
 
@@ -768,21 +769,21 @@ int main() {
   aclTensor* dv = nullptr;
   aclTensor* dpse = nullptr;
 
-  std::vector<float> qHostData(32768, 1);
-  std::vector<float> qRopeHostData(16384, 1);
-  std::vector<float> kHostData(32768, 1);
-  std::vector<float> kRopeHostData(16384, 1);
-  std::vector<float> vHostData(32768, 1);
-  std::vector<float> dxHostData(32768, 1);
+  std::vector<op::bfloat16> qHostData(32768, op::bfloat16(1.0f));
+  std::vector<op::bfloat16> qRopeHostData(16384, op::bfloat16(1.0f));
+  std::vector<op::bfloat16> kHostData(32768, op::bfloat16(1.0f));
+  std::vector<op::bfloat16> kRopeHostData(16384, op::bfloat16(1.0f));
+  std::vector<op::bfloat16> vHostData(32768, op::bfloat16(1.0f));
+  std::vector<op::bfloat16> dxHostData(32768, op::bfloat16(1.0f));
   std::vector<uint8_t> attenmaskHostData(65536, 0);
   std::vector<float> softmaxMaxHostData(2048, 3.0);
   std::vector<float> softmaxSumHostData(2048, 3.0);
-  std::vector<float> attentionInHostData(32768, 1);
-  std::vector<float> dqHostData(32768, 0);
-  std::vector<float> dqRopeHostData(16384, 0);
-  std::vector<float> dkHostData(32768, 0);
-  std::vector<float> dkRopeHostData(16384, 0);
-  std::vector<float> dvHostData(32768, 0);
+  std::vector<op::bfloat16> attentionInHostData(32768, op::bfloat16(1.0f));
+  std::vector<op::bfloat16> dqHostData(32768, op::bfloat16(0.0f));
+  std::vector<op::bfloat16> dqRopeHostData(16384, op::bfloat16(0.0f));
+  std::vector<op::bfloat16> dkHostData(32768, op::bfloat16(0.0f));
+  std::vector<op::bfloat16> dkRopeHostData(16384, op::bfloat16(0.0f));
+  std::vector<op::bfloat16> dvHostData(32768, op::bfloat16(0.0f));
 
   ret = CreateAclTensor(qHostData, qShape, &qDeviceAddr, aclDataType::ACL_BF16, &q);
   CHECK_RET(ret == ACL_SUCCESS, return ret);

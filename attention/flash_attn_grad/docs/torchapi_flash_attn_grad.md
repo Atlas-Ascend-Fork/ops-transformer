@@ -185,8 +185,8 @@ attn_mask = torch.triu(
 | mask_mode | int | 可选 | 掩码模式，支持0、3、4，具体规则见「掩码模式」。默认值为0 | int32 | - | - |
 | win_left | int | 可选 | Window mask左窗口，值需大于等于-1，-1表示正无穷。默认值为-1 | int32 | - | - |
 | win_right | int | 可选 | Window mask右窗口，值需大于等于-1，-1表示正无穷。默认值为-1 | int32 | - | - |
-| max_seqlen_q | int | 可选 | 指定查询q序列的长度上限，必须大于等于-1；传入时必须等于实际的最大序列长度，否则行为未定义。须与`flash_attn_metadata`（`is_grad_enabled=True`）调用中的`max_seqlen_q`保持一致 | int32 | - | - |
-| max_seqlen_kv | int | 可选 | 指定键k和值v序列的长度上限，必须大于等于-1；传入时必须等于实际的最大序列长度，否则行为未定义。须与`flash_attn_metadata`（`is_grad_enabled=True`）调用中的`max_seqlen_kv`保持一致 | int32 | - | - |
+| max_seqlen_q | int | 可选 | 指定查询q序列的长度上限，必须大于等于-1；BSND/BNSD布局下提供seqused时，传入的正数必须等于输入shape中的物理序列长度，具体限制见约束说明。须与`flash_attn_metadata`（`is_grad_enabled=True`）调用中的`max_seqlen_q`保持一致 | int32 | - | - |
+| max_seqlen_kv | int | 可选 | 指定键k和值v序列的长度上限，必须大于等于-1；BSND/BNSD布局下提供seqused时，传入的正数必须等于输入shape中的物理序列长度，具体限制见约束说明。须与`flash_attn_metadata`（`is_grad_enabled=True`）调用中的`max_seqlen_kv`保持一致 | int32 | - | - |
 | layout_q | string | 可选 | q的布局。当前支持BSND、BNSD、TND。默认值为"BSND" | string | - | - |
 | layout_kv | string | 可选 | k和v的布局，必须与`layout_q`相同。默认值为"BSND" | string | - | - |
 | layout_out | string | 可选 | `dout`和`attn_out`的布局，必须与`layout_q`相同。默认值为"BSND" | string | - | - |

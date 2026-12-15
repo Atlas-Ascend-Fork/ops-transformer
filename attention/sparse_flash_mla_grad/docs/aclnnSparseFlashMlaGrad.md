@@ -554,7 +554,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>×</td>
         </tr>
         <tr>
-            <td>dCmpKvOptional（aclTensor*）</td>
+            <td>dCmpKvOutOptional（aclTensor*）</td>
             <td>输出</td>
             <td>表示cmpKvOptional的梯度。</td>
             <td>

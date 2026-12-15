@@ -532,7 +532,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
             <td>×</td>
         </tr>
         <tr>
-            <td>dCmpKvOptional (aclTensor*)</td>
+            <td>dCmpKvOutOptional (aclTensor*)</td>
             <td>Output</td>
             <td>Indicates the gradient of cmpKvOptional.</td>
             <td>            The shape dimensions are the same as those of input cmpKvOptional.

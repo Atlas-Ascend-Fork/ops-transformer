@@ -343,22 +343,22 @@ aclnnStatus aclnnRingAttentionUpdate(
 
 - 确定性计算：
   - aclnnRingAttentionUpdate默认确定性实现。
-  - 当inputLayoutOptional为“TND”时，actualSeqQlenOptional为必填。
-  - 当inputLayoutOptional为“TND”时，其中：
-    - N：
+- 当inputLayoutOptional为“TND”时，actualSeqQlenOptional为必填。
+- 当inputLayoutOptional为“TND”时，其中：
+  - N：
 
-      <!-- npu="A3,910b,950" id8 -->
-      - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：N<=256。
-      <!-- end id8 -->
+    <!-- npu="A3,910b,950" id8 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：N<=256。
+    <!-- end id8 -->
 
-    - D：
+  - D：
 
-      <!-- npu="A3,910b" id9 -->
-      - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：D<=768且D为64的倍数。
-      <!-- end id9 -->
-      <!-- npu="950" id10 -->
-      - <term>Ascend 950PR&950DT系列产品</term>：D<=768。
-      <!-- end id10 -->
+    <!-- npu="A3,910b" id9 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：D<=768且D为64的倍数。
+    <!-- end id9 -->
+    <!-- npu="950" id10 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：D<=768。
+    <!-- end id10 -->
 
 ## 调用示例
 
@@ -446,7 +446,7 @@ int main() {
   std::vector<int64_t> curAttnOutShape = {seqSize, batchNum, headSize};
   std::vector<int64_t> curSoftmaxMaxShape = {batchNum, headNum, seqSize, 8};
   std::vector<int64_t> curSoftmaxSumShape = {batchNum, headNum, seqSize, 8};
-  std::vector<int64_t> actualSeqQlenOptionalShape = {batchNum, headNum};
+  std::vector<int64_t> actualSeqQlenOptionalShape = {batchNum + 1};
 
   std::vector<int64_t> attnOutShape = {seqSize, batchNum, headSize};
   std::vector<int64_t> softmaxMaxShape = {batchNum, headNum, seqSize, 8};
@@ -482,13 +482,16 @@ int main() {
   std::vector<float> curAttnOutHostData(seqSize * batchNum * headSize, 1);
   std::vector<float> curSoftmaxMaxHostData(batchNum * headNum * seqSize * 8, 1);
   std::vector<float> curSoftmaxSumHostData(batchNum * headNum * seqSize * 8, 1);
-  std::vector<float> actualSeqQlenOptionalHostData(batchNum * headNum, 1);
+  std::vector<int64_t> actualSeqQlenOptionalHostData(batchNum + 1);
+  for (int64_t i = 0; i <= batchNum; ++i) {
+    actualSeqQlenOptionalHostData[i] = i * seqSize;
+  }
 
   std::vector<float> attnOutHostData(seqSize * batchNum * headSize, 1);
   std::vector<float> softmaxMaxHostData(batchNum * headNum * seqSize * 8, 1);
   std::vector<float> softmaxSumHostData(batchNum * headNum * seqSize * 8, 1);
 
-  char* inputLayoutOptional = "SBH";
+  char inputLayoutOptional[] = "SBH";
   // 创建prevAttnOut aclTensor
   ret = CreateAclTensor(prevAttnOutHostData, prevAttnOutShape, &prevAttnOutDeviceAddr, aclDataType::ACL_FLOAT, &prevAttnOut);
   CHECK_RET(ret == ACL_SUCCESS, return ret);

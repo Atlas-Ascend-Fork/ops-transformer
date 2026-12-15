@@ -814,7 +814,7 @@ mask_mode参数解释见「mask_mode 枚举」。
                 <ul>
                     <li>tensor_type仅支持INT32</li>
                     <li>tensor_shape为(B, max_num_blocks_per_seq)</li>
-                    <li>值只能为正整数</li>
+                    <li>参与计算的页号须为有效物理页索引，范围为[0, 物理页数)；允许0</li>
                 </ul>
             </td>
             <td>PA_BBND/PA_BNBD必须传入；TND/BSND/BNSD必须为None</td>

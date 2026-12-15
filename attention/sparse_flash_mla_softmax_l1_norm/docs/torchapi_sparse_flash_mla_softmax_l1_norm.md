@@ -37,7 +37,7 @@
     * 当为sparse时：
 
     $$
-    selectedKv\text{ }=\text{ }Gather \left( K, sparseIndices \left[ i \left]  \left) ,\text{ }0\text{ } < =i < \text{ }selectBlockCount\right. \right. \right. \right.
+    selectedKv\text{ }=\text{ }Gather \left( K, sparseIndices \left[ i \right]\right) ,\text{ }0\text{ } \le i < \text{ }selectBlockCount
     $$
 
     * else：
@@ -126,7 +126,7 @@ cann_ops_transformer.sparse_flash_mla_softmax_l1_norm(
 | seqused_k | Tensor | 可选 | 表示不同batch中k实际参与运算的token数。 | int32 | (B,) |
 | cmp_residual_k | Tensor | 可选 | 表示每个batch S2 // cmp_ratio后的余数。当k不为空且mask_mode=3时必须传入。 | int32 | (B,) |
 | topk_length | Tensor | 可选 | 表示每行q对应的k实际可选的topk长度。mask_mode=0且sparse_indices不为空时需要传，且必须为准确值。 | int32 | (B,S1,N2)、(T1,N2) |
-| metadata | Tensor | 必选 | 表示tiling下沉的AI CPU算子输出结果，由`sparse_flash_mla_softmax_l1_norm_metadata`算子生成。 | int32 | (x) |
+| metadata | Tensor | 必选 | 表示tiling下沉的AI CPU算子输出结果，由`sparse_flash_mla_softmax_l1_norm_metadata`算子生成。 | int32 | (64,) |
 | softmax_scale | float | 可选 | 表示缩放系数，默认值为1.0。推荐值：sqrt(head_dim)的倒数。 | float32 | - |
 | max_seqlen_k | int | 可选 | 表示k的最大序列长度，TND dense场景用于输出shape推导，默认值为0。 | int | - |
 | cmp_ratio | int | 可选 | 表示对k的压缩率，取值范围1~128，默认值为1。 | int | - |
@@ -162,7 +162,7 @@ cann_ops_transformer.sparse_flash_mla_softmax_l1_norm(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 |--------|----------|-----------|------|----------|-------------|
-| softmax_l1_norm | Tensor | 必选 | q与k计算得出的softmax L1Norm结果，公式为reduceG(softmax)/G。若存在sparse_indices则该输出不为空，其他场景下输出为空。 | float32 | (B,S1,N2,S2)、(T1,N2,T2) |
+| softmax_l1_norm | Tensor | 必选 | q与k计算得出的softmax L1Norm结果，公式为reduceG(softmax)/G。存在sparse_indices时，输出shape与其相同；否则BSND为(B,S1,N2,S2)，TND为(T1,N2,max_seqlen_k)。 | float32 | 与sparse_indices相同，或稠密输出shape（见描述） |
 
 ### sparse_flash_mla_softmax_l1_norm_metadata
 

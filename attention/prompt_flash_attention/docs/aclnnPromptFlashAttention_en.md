@@ -422,8 +422,7 @@ aclnnStatus aclnnPromptFlashAttention(
         - N is 8/16/32/64/128, and Q_N, K_N, and V_N are the same;
         - Q_D and K_D are 192, and V_D is 128/192;
         - Only the BFLOAT16 data type is supported;
-        - The sparse mode supports only sparse=0 without mask or sparse=3 with mask;
-        - When sparse=3, actualSeqLengths of each batch must be less than actualSeqLengthsKv.
+        - This API does not expose sparseMode or actualSeqLengthsKv parameters.
     <!-- end id7 -->
     - <term>Atlas inference products</term>:
         - When inputLayout is BSH, the B axis must be less than or equal to 300; in other cases, the B axis must be less than or equal to 128.
@@ -632,7 +631,7 @@ int main() {
   ret = CreateAclTensor(outHostData, outShape, &outDeviceAddr, aclDataType::ACL_FLOAT16, &outTensor);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-  std::vector<int64_t> actualSeqlenVector = {sequenceLengthKV};
+  std::vector<int64_t> actualSeqlenVector = {sequenceLengthQ};
   auto actualSeqLengths = aclCreateIntArray(actualSeqlenVector.data(), actualSeqlenVector.size());
 
   int64_t numKeyValueHeads = numHeads;

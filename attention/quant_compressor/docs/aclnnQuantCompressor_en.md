@@ -314,8 +314,8 @@ aclnnStatus aclnnQuantCompressor(
     <tr>
       <td>stateCacheStrideDim0 (int64_t)</td>
       <td>Input</td>
-      <td>Indicates the stride of state_cache on dim 0.</td>
-      <td>-</td>
+      <td>Stride of state_cache on dimension 0, in tensor elements.</td>
+      <td>Must be at least block_size * 2 * coff * D. For a contiguous tensor, pass block_size * 2 * coff * D.</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -445,18 +445,18 @@ aclnnStatus aclnnQuantCompressor(
   - batch consistency: Enable batch consistency by setting ACL_OPT_DETERMINISTIC to 3 through aclrtSetSysParamOpt(). Then computation results are independent of the batch size and position.
 - Meanings of x dimensions: B (Batch Size) indicates the batch size of input samples, S (Sequence Length) indicates the sequence length of input samples, H (Head Size) indicates the size of the hidden layer, D (Head Dim) indicates the size of the minimum unit of the hidden layer, and T indicates the cumulative sum of sequence lengths of input samples across all batches.
 - Input shape constraints:
-    - stateCache supports input shape[block_num,block_size,2\*coff\*D]. Requirement: blockNum>0. When cacheMode=2, blockSize >= coff * cmp_ratio + S - 1 must be met.
+    - stateCacheRef supports input shape[block_num,block_size,2\*coff\*D]. Requirement: blockNum>0. When cacheMode=2, blockSize >= coff * cmp_ratio + S - 1 must be met.
     - If the dimensions of x use BS axis combination, that is, the input shape of x is [T,H]
         - cuSeqlensOptional: the input shape must be [B+1,]. Each element indicates the total number of tokens in the current batch and all preceding batches, that is, the prefix sum. Therefore, the value of each element must be greater than or equal to that of the preceding element, the first element must be 0, and the last element must be T.
         - sequsedOptional: supports input shape[B,]. Requirement: the number of valid tokens in each batch must be less than or equal to the corresponding Sequence Length, that is, sequsedOptional[n] <= cuSeqlensOptional[n+1] - cuSeqlensOptional[n], and not less than 0.
         - When cacheMode=1, stateBlockTableOptional supports input shape[B,ceil(Smax/block_size)]. Smax is the maximum Sequence Length among all batches, that is, Smax=max(startPosOptional)+max(cuSeqlensOptional[n+1] - cuSeqlensOptional[n]). When cacheMode=2, stateBlockTableOptional supports input shape[B].
-        - cmpKv: the output shape is [min(T,T//cmp_ratio+B),D]: compressed_tokens + compressed_tokens + ... + compressed_tokens + pad.
+        - cmpKvOut: the output shape is [min(T,T//cmp_ratio+B),D]: compressed_tokens + compressed_tokens + ... + compressed_tokens + pad.
     - If the dimensions of x do not use BS axis combination, that is, the input shape of x is [B,S,H]
         - cuSeqlensOptional: this parameter must be empty.
         - sequsedOptional: supports input shape[B,]. Requirement: the number of valid tokens in each batch must be less than or equal to the corresponding Sequence Length, that is, sequsedOptional[n] <= S, and not less than 0.
-        - When cacheMode=1, stateBlockTable supports input shape [B,ceil(Smax/block_size)]. Smax indicates the maximum Sequence Length in each batch, that is, Smax=max(startPosOptional)+S. When cacheMode=2, stateBlockTable supports input shape [B].
-        - cmpKv, output shape is [B,ceil(S/cmp_ratio),D]: (compressed_tokens+pad0) + (compressed_tokens+pad1) + ...  + (compressed_tokens+padN).
-- Valid output range: compressed_tokens[n]=(start_pos[n]+Seqlen[n])/cmp_ratio-start_pos[n]/cmp_ratio, where Seqlen indicates the number of valid tokens in each batch. For the BSH layout, the valid results of each batch occupy the first compressed_tokens[n] rows; for the TH layout, valid results are concatenated in batch order and the total valid range is the first sum(compressed_tokens[n]) rows. The remaining tail rows in the allocated capacity are not written by the operator.
+        - When cacheMode=1, stateBlockTableOptional supports input shape [B,ceil(Smax/block_size)]. Smax indicates the maximum Sequence Length in each batch, that is, Smax=max(startPosOptional)+S. When cacheMode=2, stateBlockTableOptional supports input shape [B].
+        - cmpKvOut, output shape is [B,ceil(S/cmp_ratio),D]: (compressed_tokens+pad0) + (compressed_tokens+pad1) + ...  + (compressed_tokens+padN).
+- Valid output range: compressed_tokens[n]=(start_pos[n]+Seqlen[n])//cmp_ratio-start_pos[n]//cmp_ratio, where // denotes integer division and Seqlen indicates the number of valid tokens in each batch. For the BSH layout, the valid results of each batch occupy the first compressed_tokens[n] rows; for the TH layout, valid results are concatenated in batch order and the total valid range is the first sum(compressed_tokens[n]) rows. The remaining tail rows in the allocated capacity are not written by the operator.
 - Input value range restrictions:
   - This API supports generalization of B and S and has the following use case constraints:
       - In some long-sequence use cases, an excessively large computation amount may cause an NPU out-of-memory error. Note: the computation amount is affected by the x input shape. A larger value indicates a larger computation amount. Typical long-sequence use cases (that is, a large product of B and S or a large T) include but are not limited to:
@@ -495,7 +495,7 @@ aclnnStatus aclnnQuantCompressor(
       </tbody>
       </table>
       </div>
-- This API supports B, S, and T values of 0. That is, input parameters whose shapes depend on the B, S, and T values can be empty tensors, while other input parameters do not support empty tensors. In this case, stateCache is not updated, and the output cmpKv is an empty tensor.
+- This API supports B, S, and T values of 0. That is, input parameters whose shapes depend on the B, S, and T values can be empty tensors, while other input parameters do not support empty tensors. In this case, stateCacheRef is not updated, and the output cmpKvOut is an empty tensor.
 - The value range of stateBlockTableOptional elements is [0, block_num), where block_num is the size of dimension 0 of stateCacheRef. Element values are directly used as block indexes of state_cache, and out-of-bounds values cause invalid memory access. When the element value is 0: for cacheMode=1 (continuous buffer), the state_cache write operation skips the position; for cacheMode=2 (circular buffer), neither read nor write operations skip it. The operator does not perform duplicate checks, so the caller must ensure element value uniqueness: for cacheMode=1, the element value 0 is a sentinel value indicating "unallocated" and can appear repeatedly, while non-zero values must be globally unique; for cacheMode=2, 0 is a valid physical block ID and all element values must be globally unique. Duplicates cause multiple logical blocks/batches to write to the same physical block area, overwriting data in state_cache.
 - Input attribute constraints:
   - quantMode is 1 (A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL). In this case, xDescale, wkvDescale, and wgateDescale are mandatory inputs.

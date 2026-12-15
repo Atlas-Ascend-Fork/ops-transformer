@@ -368,16 +368,6 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV4(
         <td>-</td>
       </tr>
       <tr>
-        <td>softmaxInLayout</td>
-        <td>Optional input</td>
-        <td>Controls the actual data layout of softmaxMax and softmaxSum.</td>
-        <td>Set it to "same_as_input" if the shape is TND but the actual data layout needs to be NTD, and to "" if the actual data layout is TND.</td>
-        <td>String</td>
-        <td>-</td>
-        <td>-</td>
-        <td>-</td>
-      </tr>
-      <tr>
         <td>dqOut</td>
         <td>Output</td>
         <td>dQ in the formula, the gradient of Query.</td>
@@ -413,6 +403,16 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV4(
         <td>d(pse) gradient.</td>
         <td>Reserved parameter. dpse output is not supported on Arch22 (Atlas A2/A3); the content is undefined and must not be used.</td>
         <td>-</td>
+        <td>-</td>
+        <td>-</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>softmaxInLayout</td>
+        <td>Optional input</td>
+        <td>Controls the actual data layout of softmaxMax and softmaxSum.</td>
+        <td>Set it to "same_as_input" if the shape is TND but the actual data layout needs to be NTD, and to "" if the actual data layout is TND.</td>
+        <td>String</td>
         <td>-</td>
         <td>-</td>
         <td>-</td>
@@ -720,8 +720,7 @@ int main() {
   ret = CreateAclTensor(dvHostData, dvShape, &dvDeviceAddr, aclDataType::ACL_FLOAT, &dv);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-  std::vector<int64_t> prefixOp = {0};
-  aclIntArray* prefix = aclCreateIntArray(prefixOp.data(), 1);
+  aclIntArray* prefix = nullptr;
   std::vector<int64_t>  acSeqQLenOp = {256};
   std::vector<int64_t>  acSeqKvLenOp = {256};
   aclIntArray* acSeqQLen = aclCreateIntArray(acSeqQLenOp.data(), acSeqQLenOp.size());

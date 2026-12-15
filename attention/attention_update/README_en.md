@@ -74,6 +74,20 @@ $$
     <td class="tg-0pky">FLOAT32, FLOAT16, BFLOAT16</td>
     <td class="tg-0pky">ND</td>
   </tr>
+  <tr>
+    <td class="tg-0pky">update_type</td>
+    <td class="tg-0pky">Attribute</td>
+    <td class="tg-0pky">Controls whether lse_m is output: 0 disables it and 1 enables it.</td>
+    <td class="tg-0pky">INT64</td>
+    <td class="tg-0pky">-</td>
+  </tr>
+  <tr>
+    <td class="tg-0pky">sp</td>
+    <td class="tg-0pky">Attribute</td>
+    <td class="tg-0pky">Sequence parallelism degree; see Constraints for the supported range.</td>
+    <td class="tg-0pky">INT64</td>
+    <td class="tg-0pky">-</td>
+  </tr>
 </tbody></table>
 
 ## Constraint Description

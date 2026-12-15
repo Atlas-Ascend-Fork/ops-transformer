@@ -164,7 +164,7 @@ aclnnStatus aclnnKdaInputProj(
       <td>qkvOut</td>
       <td>Output</td>
       <td>qkv projection output.</td>
-      <td></td>
+      <td>Preallocated by the caller.</td>
       <td>BFLOAT16</td>
       <td>ND</td>
       <td>[T, N_qkv]</td>

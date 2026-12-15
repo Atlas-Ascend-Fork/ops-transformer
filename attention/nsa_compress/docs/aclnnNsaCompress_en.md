@@ -425,7 +425,7 @@ int main()
     int64_t compressBlockSize = 32;
     int64_t compressStride = 32;
     int64_t actSeqLenType = 0; // 0: prefix sum mode.
-    char *layout = "TND";
+    char layout[] = "TND";
     int32_t batchSize = 1;
     int32_t sampleLen = 64;
     int32_t headNum = 4;
@@ -471,7 +471,7 @@ int main()
     ret = CreateAclTensor(outputHostData, outputShape, &outputDeviceAddr, aclDataType::ACL_FLOAT16, &output);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-    // 3. Call the CANN operator library API. Replace the API name with the actual one.
+    // 3. Call the CANN operator library API.
     uint64_t workspaceSize = 0;
     aclOpExecutor *executor;
 
@@ -508,7 +508,6 @@ int main()
     // 7. Release device resources.
     aclrtFree(inputDeviceAddr);
     aclrtFree(weightDeviceAddr);
-    // aclrtFree(actSeqDeviceAddr);
     aclrtFree(outputDeviceAddr);
     if (workspaceSize > 0)
     {

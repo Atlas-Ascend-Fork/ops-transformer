@@ -421,8 +421,7 @@ aclnnStatus aclnnPromptFlashAttention(
         - N等于8/16/32/64/128，且Q_N、K_N、V_N相等。
         - Q_D、K_D等于192，V_D等于128/192。
         - 数据类型仅支持BFLOAT16。
-        - sparse模式仅支持sparse=0且不传mask，或sparse=3且传入mask。
-        - 当sparse=3时，要求每个batch单独的actualSeqLengths < actualSeqLengthsKv。
+        - 本接口不提供sparseMode和actualSeqLengthsKv参数。
     <!-- end id7 -->
     - <term>Atlas推理系列产品</term>：
         - 在inputLayout为BSH时，支持B轴小于等于300，其余情况B轴小于等于128。
@@ -632,7 +631,7 @@ int main() {
   ret = CreateAclTensor(outHostData, outShape, &outDeviceAddr, aclDataType::ACL_FLOAT16, &outTensor);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-  std::vector<int64_t> actualSeqlenVector = {sequenceLengthKV};
+  std::vector<int64_t> actualSeqlenVector = {sequenceLengthQ};
   auto actualSeqLengths = aclCreateIntArray(actualSeqlenVector.data(), actualSeqlenVector.size());
 
   int64_t numKeyValueHeads = numHeads;

@@ -132,7 +132,7 @@ lse作为输出传递给算子DenseLightningIndexerGradKlLoss作为输入计算S
      <tr>
       <td>cmpRatio</td>
       <td>属性</td>
-      <td>表示key的压缩倍数。取值范围[1, 128]，表示无压缩。</td>
+      <td>表示key的压缩倍数。取值范围[1, 128]，1表示无压缩。</td>
       <td>INT64</td>
       <td>-</td>
      </tr>

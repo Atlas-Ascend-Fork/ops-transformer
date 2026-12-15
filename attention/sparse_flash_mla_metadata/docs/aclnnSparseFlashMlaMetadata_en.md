@@ -60,6 +60,7 @@
     | 4 | workspace_num, number of S2 splits across cores. |
     | 5 | m_start, M axis start. |
     | 6 | m_num, number of rows in the M axis. |
+    | 7 | Unused by the current implementation; initialized to 0. |
 
 - Symbol Description
 
@@ -451,10 +452,10 @@ aclnnStatus aclnnSparseFlashMlaMetadata(
 
   <ul>
     <!-- npu="A3" id7 -->
-    <li><term>Atlas A3 products</term>: sequsedQOptional and cmpTopkLengthOptional are not supported; numHeadsQ/numHeadsKv support any integer in [1, 128]; the SWA sparse ori_kv use case supports oriTopkLengthOptional, oriTopk greater than 0, and oriMaskMode of 0, and oriWinLeft and oriWinRight each support -1 or a non-negative value; in other SWA use cases, oriTopk is 0, oriMaskMode is 4, oriWinLeft is 127, and oriWinRight is 0; cmpTopk supports [0, 8192], where 0 indicates non-sparse compressed KV, cmpMaskMode supports only 3, cmpKv is not passed in for SWA, cmpRatio does not participate in the computation, CSA supports 1, 2, or 4, and HCA supports 128.</li>
+    <li><term>Atlas A3 products</term>: sequsedQOptional and cmpTopkLengthOptional are not supported; numHeadsQ supports any integer in [1, 128], and numHeadsKv supports only 1; the SWA sparse ori_kv use case supports oriTopkLengthOptional, oriTopk greater than 0, and oriMaskMode of 0, and oriWinLeft and oriWinRight each support -1 or a non-negative value; in other SWA use cases, oriTopk is 0, oriMaskMode is 4, oriWinLeft is 127, and oriWinRight is 0; cmpTopk supports [0, 8192], where 0 indicates non-sparse compressed KV, cmpMaskMode supports only 3, cmpKv is not passed in for SWA, cmpRatio does not participate in the computation, CSA supports 1, 2, or 4, and HCA supports 128.</li>
     <!-- end id7 -->
     <!-- npu="910b" id8 -->
-    <li><term>Atlas A2 products</term>: sequsedQOptional and cmpTopkLengthOptional are not supported; numHeadsQ/numHeadsKv support any integer in [1, 128]; the SWA sparse ori_kv use case supports oriTopkLengthOptional, oriTopk greater than 0, and oriMaskMode of 0, and oriWinLeft and oriWinRight each support -1 or a non-negative value; in other SWA use cases, oriTopk is 0, oriMaskMode is 4, oriWinLeft is 127, and oriWinRight is 0; cmpTopk supports [0, 8192], where 0 indicates non-sparse compressed KV, cmpMaskMode supports only 3, cmpKv is not passed in for SWA, cmpRatio does not participate in the computation, CSA supports 1, 2, or 4, and HCA supports 128.</li>
+    <li><term>Atlas A2 products</term>: sequsedQOptional and cmpTopkLengthOptional are not supported; numHeadsQ supports any integer in [1, 128], and numHeadsKv supports only 1; the SWA sparse ori_kv use case supports oriTopkLengthOptional, oriTopk greater than 0, and oriMaskMode of 0, and oriWinLeft and oriWinRight each support -1 or a non-negative value; in other SWA use cases, oriTopk is 0, oriMaskMode is 4, oriWinLeft is 127, and oriWinRight is 0; cmpTopk supports [0, 8192], where 0 indicates non-sparse compressed KV, cmpMaskMode supports only 3, cmpKv is not passed in for SWA, cmpRatio does not participate in the computation, CSA supports 1, 2, or 4, and HCA supports 128.</li>
     <!-- end id8 -->
   </ul>
 

@@ -198,8 +198,6 @@ dense_lightning_indexer_softmax_lse(
   - In TND use cases: seqused_q ≤ cu_seqlens_q[i+1] - cu_seqlens_q[i] and seqused_k ≤ cu_seqlens_k[i+1] - cu_seqlens_k[i].
 - Parameter `cmp_residual_k` must satisfy cmp_residual_k[i] < cmp_ratio.
 - When cmp_ratio > 1 and mask_mode = 3, cmp_residual_k must be passed in; otherwise, it is not required.
-- x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
-  - The seqused_q, seqused_k, and metadata functions are currently not supported. It is not recommended to pass in these parameters.
 - <term>Ascend 960DT products</term>:
   - When layout_q is BSND, passing in cu_seqlens_q is not supported; when layout_k is BSND, passing in cu_seqlens_k is not supported.
   - When layout_q is TND, cu_seqlens_q must be passed in. If seqused_q is also passed in, ensure that the query length of each batch specified by seqused_q does not exceed the query length of each batch calculated based on cu_seqlens_q. When the seqused_q of a batch is smaller than the actual length, the TND Padding function is enabled and the excess part of the batch output is filled with invalid values.

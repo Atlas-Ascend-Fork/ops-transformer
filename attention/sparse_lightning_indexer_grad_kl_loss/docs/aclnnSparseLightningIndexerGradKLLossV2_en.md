@@ -306,6 +306,22 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
             <td>√</td>
         </tr>
         <tr>
+        <td>sinksOptional</td>
+        <td>Input</td>
+        <td>Additional softmax term used to correct the normalization factor of the target distribution (p).</td>
+        <td>              <ul>
+                <li>Must be 1D and its length must equal the N dimension of query.</li>
+                <li>This parameter is optional. If not passed, the behavior is the same as that of the aclnnSparseLightningIndexerGradKLLoss API.</li>
+                <li>Supported on Ascend 950PR&950DT products.</li>
+                <li>Supported on Ascend 960DT products.</li>
+              </ul>
+        </td>
+        <td>FLOAT32</td>
+        <td>ND</td>
+        <td>(N1,)</td>
+        <td>√</td>
+        </tr>
+        <tr>
             <td>scaleValue</td>
             <td>Input</td>
             <td>Scaling factor.</td>
@@ -361,22 +377,6 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
             <td>-</td>
             <td>-</td>
             <td>-</td>
-        </tr>
-        <tr>
-        <td>sinksOptional</td>
-        <td>Input</td>
-        <td>Additional softmax term used to correct the normalization factor of the target distribution (p).</td>
-        <td>              <ul>
-                <li>Must be 1D and its length must equal the N dimension of query.</li>
-                <li>This parameter is optional. If not passed, the behavior is the same as that of the aclnnSparseLightningIndexerGradKLLoss API.</li>
-                <li>Supported on Ascend 950PR&950DT products.</li>
-                <li>Supported on Ascend 960DT products.</li>
-              </ul>
-        </td>
-        <td>FLOAT32</td>
-        <td>ND</td>
-        <td>(N1,)</td>
-        <td>√</td>
         </tr>
         <tr>
         <td>deterministic</td>

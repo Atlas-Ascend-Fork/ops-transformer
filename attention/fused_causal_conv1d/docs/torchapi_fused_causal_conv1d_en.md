@@ -175,8 +175,8 @@
 ## Function Prototype
 
 ```python
-cann_ops_transformer.fused_causal_conv1d(
-    x, weight, conv_states, *, query_start_loc=None, cache_indices=None, initial_state_mode=None, bias=None, num_accepted_tokens=None, num_computed_tokens=None, block_idx_first_scheduled_token=None, block_idx_last_scheduled_token=None, initial_state_idx=None, activation="None", pad_slot_id=-1, max_query_len=-1, residual_connection=1, block_size=128, conv_mode=1, max_draft_tokens=7
+cann_ops_transformer.ops.fused_causal_conv1d(
+    x, weight, conv_states, *, query_start_loc=None, cache_indices=None, initial_state_mode=None, bias, num_accepted_tokens=None, num_computed_tokens=None, block_idx_first_scheduled_token=None, block_idx_last_scheduled_token=None, initial_state_idx=None, activation="None", pad_slot_id=-1, max_query_len=-1, residual_connection=1, block_size=128, conv_mode=1, max_draft_tokens=7
 ) -> Tensor
 ```
 
@@ -186,11 +186,11 @@ cann_ops_transformer.fused_causal_conv1d(
 |--------|----------|-----------|------|----------|-------------|
 | x | Tensor | Required | Input sequence. | float16, bfloat16 | [batch, seq_len, dim] (fixed batch) or [cu_seq_len, dim] (variable length) |
 | weight | Tensor | Required | Convolution weight. | Same as x | [kW, dim], kW∈{2, 3, 4} |
-| conv_states | Tensor | Required | Convolution state cache, updated in place after computation. | Same as x | [num_cache_lines, state_len, dim], state_len ≥ kW-1 |
+| conv_states | Tensor | Required | Convolution state cache, updated in place after computation. | Same as x | [num_cache_lines, state_len, dim]; the required state_len depends on the scenario. See Constraints. |
 | query_start_loc | Tensor | Optional | Start position index of variable-length sequences. This parameter must be provided in variable-length scenarios; an empty Tensor can be passed in fixed-batch scenarios. | int32 | [batch+1] |
-| cache_indices | Tensor | Optional | Cache index. Specifies the index of the cache state corresponding to each sequence in conv_states. If None, the identity mapping is used by default. | int32 | [batch] |
+| cache_indices | Tensor | Optional | Cache index. Specifies the index of the cache state corresponding to each sequence in conv_states. If None, the identity mapping is used by default. | int32 | [batch] or [batch, max_num_blocks]. See Constraints. |
 | initial_state_mode | Tensor | Optional | Initial state flag. 1 = use cached history, 0 = zero initialization (cold start). If None, all states are zero-initialized by default. | int32 | [batch] |
-| bias | Tensor | Required | Convolution bias. None indicates it is not used. | Same as x | [dim] |
+| bias | Tensor | Required | Pass `bias=None` explicitly if no convolution bias is used. | Same as x | [dim] |
 | num_accepted_tokens | Tensor | Optional | Number of randomly speculated tokens in the current batch. | int32 | [batch] |
 | num_computed_tokens | Tensor | Optional | Total number of tokens already processed in the current batch, used to determine the initial state. | int32 | [batch] |
 | block_idx_first_scheduled_token | Tensor | Optional | Block index corresponding to the start position of the current batch. | int32 | [batch] |
@@ -281,7 +281,7 @@ Defaults to a deterministic implementation.
     torch_npu.npu.set_device(0)
 
     B = 2
-    S = 16
+    S = 8
     D = 512
     kW = 3
 
@@ -299,7 +299,7 @@ Defaults to a deterministic implementation.
     initial_state_idx = None
     activation = "None"
     pad_slot_id = -1
-    max_query_len = 16
+    max_query_len = S
     residual_connection = 1
     block_size = 128
     conv_mode = 0
@@ -323,7 +323,7 @@ Defaults to a deterministic implementation.
     torch_npu.npu.set_device(0)
 
     B = 2
-    S = 16
+    S = 8
     D = 512
     kW = 3
 

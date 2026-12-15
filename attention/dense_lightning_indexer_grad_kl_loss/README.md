@@ -125,7 +125,7 @@
           <td>weights</td>
           <td>输入</td>
           <td>权重。</td>
-          <td>FLOAT16、BFLOAT16</td>
+          <td>FLOAT16、BFLOAT16、FLOAT32</td>
           <td>ND</td>
       </tr>
       <tr>
@@ -237,7 +237,7 @@
           <td>dWeights</td>
           <td>输出</td>
           <td>Weights的梯度。</td>
-          <td>FLOAT16、BFLOAT16</td>
+          <td>FLOAT16、BFLOAT16、FLOAT32</td>
           <td>ND</td>
       </tr>
       <tr>

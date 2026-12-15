@@ -175,7 +175,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
         <td>realShiftOptional</td>
         <td>Optional input</td>
         <td>pse in the formula.</td>
-        <td>The data type must be the same as that of attentionOut. When pseType is 2 or 3, the data type must be FLOAT32.</td>
+        <td>When pseType is 2 or 3, the data type must be FLOAT32. Otherwise, it must match the data type of attentionOut.</td>
         <td>FLOAT16, BFLOAT16, FLOAT32</td>
         <td>ND</td>
         <td>[B,N,Sq,Skv], [B,N,1,Skv], [1,N,Sq,Skv], [B,N,1024,Skv], [1,N,1024,Skv], [pseTotalLen], [B,N], [N]</td>

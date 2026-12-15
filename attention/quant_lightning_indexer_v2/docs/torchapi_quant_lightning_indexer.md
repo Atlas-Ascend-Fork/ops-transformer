@@ -351,8 +351,8 @@ cann_ops_transformer.quant_lightning_indexer(
         <td rowspan="1">
             <ul>
                 <li>tensor_type支持BFLOAT16</li>
-                <li>layout_q为BSND时，sparse_indices的shape为(b, q_s, k_n, topk)</li>
-                <li>layout_q为TND时，sparse_indices的shape为(q_t, k_n, topk)</li>
+                <li>return_value=1且layout_q为BSND时，sparse_values的shape为(b, q_s, k_n, topk)</li>
+                <li>return_value=1且layout_q为TND时，sparse_values的shape为(q_t, k_n, topk)；return_value=0时shape为(0,)</li>
             </ul>
         </td>
     </tr>
@@ -586,7 +586,7 @@ mask_mode参数解释：
                 <ul>
                     <li>tensor_type仅支持INT32</li>
                     <li>tensor_shape为(b, max_num_blocks_per_seq)</li>
-                    <li>值只能为正整数</li>
+                    <li>有效块索引为非负整数，且小于key的物理块数。</li>
                 </ul>
             </td>
             <td>可选参数</td>

@@ -131,7 +131,7 @@ aclnnStatus aclnnNsaSelectedAttentionGrad(
       <td>-</td>
       <td>BFLOAT16、FLOAT16</td>
       <td>ND</td>
-      <td>3-4</td>
+      <td>3</td>
       <td>√</td>
     </tr>
     <tr>
@@ -291,7 +291,7 @@ aclnnStatus aclnnNsaSelectedAttentionGrad(
       <td>数据类型需要与query一致。</td>
       <td>BFLOAT16、FLOAT16</td>
       <td>ND</td>
-      <td>[BNSD]、[BSND]、[BSH]、[SBH]</td>
+      <td>3</td>
       <td>√</td>
     </tr>
     <tr>
@@ -301,7 +301,7 @@ aclnnStatus aclnnNsaSelectedAttentionGrad(
       <td>数据类型需要与query一致。</td>
       <td>BFLOAT16、FLOAT16</td>
       <td>ND</td>
-      <td>[BNSD]、[BSND]、[BSH]、[SBH]</td>
+      <td>3</td>
       <td>√</td>
     </tr>
     <tr>
@@ -311,7 +311,7 @@ aclnnStatus aclnnNsaSelectedAttentionGrad(
       <td>数据类型需要与query一致。</td>
       <td>BFLOAT16、FLOAT16</td>
       <td>ND</td>
-      <td>[BNSD]、[BSND]、[BSH]、[SBH]</td>
+      <td>3</td>
       <td>√</td>
     </tr>
     <tr>
@@ -431,7 +431,7 @@ aclnnStatus aclnnNsaSelectedAttentionGrad(
 - 关于数据shape的约束，以inputLayout的TND举例，其中：
   - T1：取值范围为1\~2M。T1表示query所有batch下S的和。
   - T2：取值范围为1\~2M。T2表示key、value所有batch下S的和。
-  - B：取值范围为1\~2M。
+  - B：batch大小，取值范围为1\~2M。
   - N1：取值范围为1\~128，表示query的headNum。N1必须为N2的整数倍。
   - N2：取值范围为1\~128，表示key、value的headNum。
   - G：取值范围为1\~32。G = N1 / N2。
@@ -521,7 +521,7 @@ int main() {
     // 2. 构造输入与输出，需要根据API的接口自定义构造
     int64_t b = 1;
     int64_t s1 = 1;
-    int64_t s2 = 1024;
+    int64_t s2 = 2048;
     int64_t t1 = b * s1;
     int64_t t2 = b * s2;
     int64_t n1 = 1;
@@ -614,7 +614,7 @@ int main() {
     ret = CreateAclTensor(topkIndicesHostData, topkIndicesShape, &topkIndicesDeviceAddr, aclDataType::ACL_INT32, &topkIndices);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     int64_t tempQ[1] = {1};
-    int64_t tempK[1] = {1024};
+    int64_t tempK[1] = {s2};
     aclIntArray* actualSeqQLenOptional = aclCreateIntArray(tempQ, static_cast<uint64_t>(1));
     aclIntArray* actualSeqKvLenOptional = aclCreateIntArray(tempK, static_cast<uint64_t>(1));
     // 创建dq aclTensor

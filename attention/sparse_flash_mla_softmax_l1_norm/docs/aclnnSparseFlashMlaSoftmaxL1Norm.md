@@ -134,7 +134,7 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
             <td>BFLOAT16、FLOAT16</td>
             <td>ND</td>
             <td>(B,S1,N1,D)、(T1,N1,D)<br>
-            B：支持泛化；S1：支持泛化；N1：支持1~128；D：A2/A3支持256或512，A5仅支持512；T1：B × S1
+            B：支持泛化；S1：支持泛化；N1：支持1~128；D：A2/A3支持256或512，A5仅支持512；T1：各batch的Query序列长度之和
             </td>
             <td>√</td>
         </tr>
@@ -148,7 +148,7 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
             <td>BFLOAT16、FLOAT16</td>
             <td>ND</td>
             <td>(B,S2,N2,D)、(T2,N2,D)<br>
-            B：与q的B保持一致；S2：支持泛化；N2：1；D：A2/A3支持256或512，A5仅支持512；T2：B × S2
+            B：与q的B保持一致；S2：支持泛化；N2：1；D：A2/A3支持256或512，A5仅支持512；T2：各batch的Key序列长度之和
             </td>
             <td>√</td>
         </tr>
@@ -162,7 +162,7 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
             <td>FLOAT32</td>
             <td>ND</td>
             <td>(B,N2,S1,G)、(N2,T1,G)<br>
-            B：与q的B保持一致；N2：1；S1：与q的S1保持一致；G：N1/N2；T1：B × S1
+            B：与q的B保持一致；N2：1；S1：与q的S1保持一致；G：N1/N2；T1：各batch的Query序列长度之和
             </td>
             <td>√</td>
         </tr>
@@ -183,12 +183,12 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
         <tr>
             <td>cuSeqlensQOptional（aclTensor*）</td>
             <td>输入</td>
-            <td>每个Batch中，Query的有效token数。</td>
+            <td>Query各batch序列长度的前缀和。</td>
             <td>
             <ul>
                 <li>可选项：当layout为TND，该变量存在。</li>
                 <li>长度与B+1保持一致。</li>
-                <li>累加和与T1保持一致。</li>
+                <li>最后一个元素等于T1。</li>
             </ul>
             </td>
             <td>INT32</td>
@@ -199,12 +199,12 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
         <tr>
             <td>cuSeqlensKOptional（aclTensor*）</td>
             <td>输入</td>
-            <td>每个Batch中，Key的有效token数。</td>
+            <td>Key各batch序列长度的前缀和。</td>
             <td>
             <ul>
                 <li>可选项：当layout为TND，该变量存在。</li>
                 <li>长度与B+1保持一致。</li>
-                <li>累加和与T2保持一致。</li>
+                <li>最后一个元素等于T2。</li>
             </ul>
             </td>
             <td>INT32</td>
@@ -354,12 +354,12 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
             <td>输出</td>
             <td>表示q与k计算得出的softmax L1Norm结果，公式为reduceG(softmax)/G。</td>
             <td>
-            若存在稀疏索引，则该输出不为空；其他场景下该参数输出为空。
+            存在稀疏索引时输出shape与索引相同；无稀疏索引时输出使用稠密key维度。
             </td>
             <td>FLOAT32</td>
             <td>ND</td>
-            <td>(B,S1,N2,S2)、(T1,N2,T2)<br>
-            B：与q的B保持一致；S1：与q的S1保持一致；N2：1；S2：与k的S2保持一致；T1：B × S1；T2：B × S2
+            <td>有稀疏索引时：与sparseIndicesOptional的shape相同。<br>无稀疏索引时：BSND为(B,S1,N2,S2)，TND为(T1,N2,maxSeqlenK)。<br>
+            B：与q的B保持一致；S1：与q的S1保持一致；N2：1；S2：与k的S2保持一致；T1：各batch的Query序列长度之和；T2：各batch的Key序列长度之和
             </td>
             <td>√</td>
         </tr>

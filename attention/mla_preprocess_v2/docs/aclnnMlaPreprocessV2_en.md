@@ -74,7 +74,7 @@
     k^R = Cache(ROPE(RmsNormQuant(x)))
     $$
 
-    When `cos` and `sin` are simultaneously passed as null pointers, the Q-RoPE and K-RoPE math operations are skipped, and $q^R$ and $k^R$ store the unrotated original Q-rope and K-rope components, respectively; when both are non-null Tensors, the original RoPE behavior is kept, and passing only one null pointer is prohibited. Other calculations, output shapes, `q_down_out` semantics, and Cache layout remain unchanged.
+    When `cos` and `sin` are simultaneously passed as null pointers, the Q-RoPE and K-RoPE math operations are skipped, and $q^R$ and $k^R$ store the unrotated original Q-rope and K-rope components, respectively; when both are non-null Tensors, the original RoPE behavior is kept, and passing only one null pointer is prohibited. Other calculations, output shapes, `qDownOut` semantics, and Cache layout remain unchanged.
 
 ## Function Prototype
 
@@ -1013,14 +1013,14 @@ int main() {
   std::vector<int64_t> cosShape = {tokenNum, 64};
   std::vector<int64_t> sinShape = {tokenNum, 64};
   std::vector<int64_t> wukShape = {headNum, 128, 512};
-  std::vector<int64_t> kvCacheShape = {blockNum, blockSize, 1, 576};
+  std::vector<int64_t> kvCacheShape = {blockNum, blockSize, 1, 512};
   std::vector<int64_t> kvCacheRopeShape = {blockNum, blockSize, 1, 64};
   std::vector<int64_t> slotmappingShape = {tokenNum};
   std::vector<int64_t> ctkvScaleShape = {1};
   std::vector<int64_t> qNopeScaleShape = {1};
 
-  std::vector<int64_t> qOutShape = {tokenNum, headNum, 576};
-  std::vector<int64_t>  kvCacheOutShape = {blockNum, blockSize, 1, 576};
+  std::vector<int64_t> qOutShape = {tokenNum, headNum, 512};
+  std::vector<int64_t>  kvCacheOutShape = {blockNum, blockSize, 1, 512};
   std::vector<int64_t> qRopeOutShape = {tokenNum, headNum, 64};
   std::vector<int64_t>  krCacheOutShape = {blockNum, blockSize, 1, 64};
   std::vector<int64_t>  qDownOutShape = {tokenNum, 1536};
@@ -1115,7 +1115,7 @@ int main() {
   aclTensor* krCacheOut = nullptr;
   aclTensor* qDownOut = nullptr;
 
-  // Convert the shapes of the three NZ format variables.
+  // Convert the shapes of the two NZ format variables.
   ret = TransToNZShape(wdqkvShape, sizeof(int8_t));
   CHECK_RET(ret == 0, LOG_PRINT("trans NZ shape failed. \n"); return ret);
   ret = TransToNZShape(wuqShape, sizeof  (int8_t));

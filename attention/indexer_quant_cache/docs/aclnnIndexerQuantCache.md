@@ -43,7 +43,7 @@
 
 - 示例：
 
-  ```python
+  ```text
   # cache/cache_scale 均为 4D [blockNum, blockSize, 1, headDim]; num_slots = blockNum*blockSize = 2048
   cache shape:        [128, 16, 1, 128]   # headDim=128 >= d(128)
   cache_scale shape:  [128, 16, 1, 1]     # mode1 scaleCol=1
@@ -199,7 +199,7 @@ aclnnStatus aclnnIndexerQuantCache(
     </tr>
   </tbody></table>
 
-  - 数据类型组合需匹配量化模式：quantMode=0，cache为FP8且scale为FLOAT8_E8M0；quantMode=1/2时，cache为FP8/UINT8且scale为FLOAT；quantMode=3，cache为FP4且scale为FLOAT8_E8M0。
+  - 数据类型组合需匹配量化模式：quantMode=0，cache为FP8且scale为FLOAT8_E8M0；quantMode=1/2时，cache为FP8/UINT8且scale为FLOAT；quantMode=2时FP8/UINT8仅作为HiFloat8编码的字节载体；quantMode=3，cache为FP4且scale为FLOAT8_E8M0。
 
 - **返回值**
 

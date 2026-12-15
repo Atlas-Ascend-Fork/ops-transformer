@@ -134,7 +134,7 @@ lse is passed as an output to the DenseLightningIndexerGradKlLoss operator and u
      <tr>
       <td>cmpRatio</td>
       <td>Attribute</td>
-      <td>Represents the compression multiple of keys. Value range: [1, 128], indicating no compression.</td>
+      <td>Represents the compression multiple of keys. Value range: [1, 128], where 1 indicates no compression.</td>
       <td>INT64</td>
       <td>-</td>
      </tr>

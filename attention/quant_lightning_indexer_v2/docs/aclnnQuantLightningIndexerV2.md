@@ -326,7 +326,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>maxSeqlenQ</td>
       <td>输入</td>
       <td>Query的最大序列长度。</td>
-      <td>-</td>
+      <td>取值不能小于-1；-1表示任意可能长度。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -730,6 +730,7 @@ int InitializeTensors(TensorResources& resources) {
     int64_t sparseIndicesShapeSize = GetShapeSize(sparseIndicesShape);
     int64_t sparseValuesShapeSize = GetShapeSize(sparseValuesShape);
 
+    // 0x38是1.0的FLOAT8_E4M3FN编码。
     std::vector<uint8_t> queryHostData(queryShapeSize, 0x38);
     std::vector<uint8_t> keyHostData(keyShapeSize, 0x38);
     std::vector<float> weightsHostData(weightsShapeSize, 0.01f);

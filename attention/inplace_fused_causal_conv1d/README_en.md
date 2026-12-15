@@ -386,49 +386,49 @@ English | [简体中文](./README.md)
     </tr>
     <tr>
       <td>activationMode</td>
-      <td>Optional input</td>
+      <td>Attribute</td>
       <td>Type of the activation function.</td>
-      <td>STR</td>
+      <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>padSlotId</td>
-      <td>Optional input</td>
+      <td>Attribute</td>
       <td>Used to specify variable-length sequences that do not participate in the computation (batches with cacheIndices[i]==padSlotId do not participate in the computation); the output region corresponding to non-participating batches is undefined, and its content should not be read or relied upon.</td>
       <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>runMode</td>
-      <td>Optional input</td>
+      <td>Attribute</td>
       <td>Indicates the prefill or decode scenario. This is a legacy field and is not supported currently.</td>
       <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>maxQueryLen</td>
-      <td>Optional input</td>
+      <td>Attribute</td>
       <td>Maximum seqLen among all batches. Only the decode scenario (fixed batch) supports -1.</td>
       <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>residualConnection</td>
-      <td>Optional input</td>
+      <td>Attribute</td>
       <td>Used for the residual connection.</td>
       <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>blockSize</td>
-      <td>Optional input</td>
+      <td>Attribute</td>
       <td>Size of a block.</td>
       <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>convMode</td>
-      <td>Optional input</td>
+      <td>Attribute</td>
       <td>convMode in the formula. Two implementations are supported: Qwen3-Next and Pangu V2.</td>
       <td>INT64</td>
       <td>-</td>

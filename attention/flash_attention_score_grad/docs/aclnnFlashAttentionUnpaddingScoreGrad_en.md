@@ -627,7 +627,7 @@ int main() {
   std::vector<int64_t> qShape = {256, 1, 128};
   std::vector<int64_t> kShape = {256, 1, 128};
   std::vector<int64_t> vShape = {256, 1, 128};
-  std::vector<int64_t> dxShape = {256, 1, 128};
+  std::vector<int64_t> dyShape = {256, 1, 128};
   std::vector<int64_t> attenmaskShape = {256, 256};
   std::vector<int64_t> softmaxMaxShape = {256, 1, 8};
   std::vector<int64_t> softmaxSumShape = {256, 1, 8};
@@ -640,7 +640,7 @@ int main() {
   void* qDeviceAddr = nullptr;
   void* kDeviceAddr = nullptr;
   void* vDeviceAddr = nullptr;
-  void* dxDeviceAddr = nullptr;
+  void* dyDeviceAddr = nullptr;
   void* attenmaskDeviceAddr = nullptr;
   void* softmaxMaxDeviceAddr = nullptr;
   void* softmaxSumDeviceAddr = nullptr;
@@ -652,7 +652,7 @@ int main() {
   aclTensor* q = nullptr;
   aclTensor* k = nullptr;
   aclTensor* v = nullptr;
-  aclTensor* dx = nullptr;
+  aclTensor* dy = nullptr;
   aclTensor* pse = nullptr;
   aclTensor* dropMask = nullptr;
   aclTensor* padding = nullptr;
@@ -669,7 +669,7 @@ int main() {
   std::vector<float> qHostData(32768, 1);
   std::vector<float> kHostData(32768, 1);
   std::vector<float> vHostData(32768, 1);
-  std::vector<float> dxHostData(32768, 1);
+  std::vector<float> dyHostData(32768, 1);
   std::vector<uint8_t> attenmaskHostData(65536, 0);
   std::vector<float> softmaxMaxHostData(2048, 3.0);
   std::vector<float> softmaxSumHostData(2048, 3.0);
@@ -684,7 +684,7 @@ int main() {
   CHECK_RET(ret == ACL_SUCCESS, return ret);
   ret = CreateAclTensor(vHostData, vShape, &vDeviceAddr, aclDataType::ACL_FLOAT, &v);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(dxHostData, dxShape, &dxDeviceAddr, aclDataType::ACL_FLOAT, &dx);
+  ret = CreateAclTensor(dyHostData, dyShape, &dyDeviceAddr, aclDataType::ACL_FLOAT, &dy);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
   ret = CreateAclTensor(attenmaskHostData, attenmaskShape, &attenmaskDeviceAddr, aclDataType::ACL_UINT8, &attenmask);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
@@ -701,8 +701,7 @@ int main() {
   ret = CreateAclTensor(dvHostData, dvShape, &dvDeviceAddr, aclDataType::ACL_FLOAT, &dv);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-  std::vector<int64_t> prefixOp = {0};
-  aclIntArray* prefix = aclCreateIntArray(prefixOp.data(), 1);
+  aclIntArray* prefix = nullptr;
   std::vector<int64_t>  acSeqQLenOp = {256};
   std::vector<int64_t>  acSeqKvLenOp = {256};
   aclIntArray* acSeqQLen = aclCreateIntArray(acSeqQLenOp.data(), acSeqQLenOp.size());
@@ -722,7 +721,7 @@ int main() {
   aclOpExecutor* executor;
 
   // Call the first-phase API of aclnnFlashAttentionUnpaddingScoreGrad.
-  ret = aclnnFlashAttentionUnpaddingScoreGradGetWorkspaceSize(q, k, v, dx, pse, dropMask, padding,
+  ret = aclnnFlashAttentionUnpaddingScoreGradGetWorkspaceSize(q, k, v, dy, pse, dropMask, padding,
               attenmask, softmaxMax, softmaxSum, softmaxIn, attentionIn, prefix, acSeqQLen, acSeqKvLen,
               scaleValue, keepProb, preTokens, nextTokens, headNum, layOut, innerPrecise, sparseMode,
               dq, dk, dv, dpse, &workspaceSize, &executor);
@@ -752,7 +751,7 @@ int main() {
   aclDestroyTensor(q);
   aclDestroyTensor(k);
   aclDestroyTensor(v);
-  aclDestroyTensor(dx);
+  aclDestroyTensor(dy);
   aclDestroyTensor(attenmask);
   aclDestroyTensor(softmaxMax);
   aclDestroyTensor(softmaxSum);
@@ -765,7 +764,7 @@ int main() {
   aclrtFree(qDeviceAddr);
   aclrtFree(kDeviceAddr);
   aclrtFree(vDeviceAddr);
-  aclrtFree(dxDeviceAddr);
+  aclrtFree(dyDeviceAddr);
   aclrtFree(attenmaskDeviceAddr);
   aclrtFree(softmaxMaxDeviceAddr);
   aclrtFree(softmaxSumDeviceAddr);

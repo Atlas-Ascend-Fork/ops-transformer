@@ -352,7 +352,7 @@ aclnnStatus aclnnDenseLightningIndexerKLLossGrad(
                 <td>shape与attnSoftmaxL1Norm一致。</td>
                 <td>FLOAT32</td>
                 <td>ND</td>
-                <td>(B,S1,N2,S2)、(T1,N2,S2)</td>
+                <td>(B,S1,N2,S2)、(T1,N2,maxSeqLenK)</td>
                 <td>x</td>
             </tr>
             <tr>

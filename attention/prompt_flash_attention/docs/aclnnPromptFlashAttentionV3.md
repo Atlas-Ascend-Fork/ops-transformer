@@ -316,7 +316,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
         <td>输入</td>
         <td>表示高精度或者高性能选择。</td>
         <td>综合约束请见<a href="#约束说明">约束说明</a>。</td>
-        <td>INT8</td>
+        <td>INT64</td>
         <td>-</td>
         <td>1</td>
         <td>-</td>

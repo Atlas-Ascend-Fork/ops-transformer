@@ -42,7 +42,7 @@ P_{slc}[j] = \sum_{m=0}^{l'/d-1}\sum_{n=0}^{l/d-1}P_{cmp} [l'/d*j-m-n],
 $$
 
 $$
-P_{slc'} = \sum_{h=1}^{H}P_{slc}^{h}
+P_{slc'} = \sum_{h=1}^{G}P_{slc}^{h}
 $$
 
 $$
@@ -52,6 +52,8 @@ $$
 $$
 topkIndices = topk(P_{slc'})
 $$
+
+For each KV head, the sum is over its G corresponding query heads, where G = N1 / N2 and N1 and N2 are the numbers of query and KV heads.
 
 The data layout format of the query, key, and value inputs for NsaCompressAttention supports interpretation from multiple dimension layouts, which can be specified through inputLayout. Currently, only TND is supported.
 
@@ -167,7 +169,7 @@ aclnnStatus aclnnNsaCompressAttention(
             <li>Only the SS format is supported in TND use cases. SS is max(Sq) and max(CmpSkv), respectively.</li>
           </ul>
         </td>
-        <td>BOOL</td>
+        <td>BOOL, UINT8</td>
         <td>ND</td>
         <td>2</td>
         <td>√</td>
@@ -175,7 +177,7 @@ aclnnStatus aclnnNsaCompressAttention(
       <tr>
         <td>actualSeqQLenOptional</td>
         <td>Input</td>
-        <td>Describes the query S size (Sq) corresponding to each batch.</td>
+        <td>Describes the cumulative query sequence lengths through each batch (Sq).</td>
         <td>-</td>
         <td>INT64</td>
         <td>-</td>
@@ -185,7 +187,7 @@ aclnnStatus aclnnNsaCompressAttention(
       <tr>
         <td>actualCmpSeqKvLenOptional</td>
         <td>Input</td>
-        <td>Describes the key/value S size (CmpSkv) of each Batch in compress attention.</td>
+        <td>Describes the cumulative key/value sequence lengths through each batch in compress attention (CmpSkv).</td>
         <td>-</td>
         <td>INT64</td>
         <td>-</td>
@@ -195,7 +197,7 @@ aclnnStatus aclnnNsaCompressAttention(
       <tr>
         <td>actualSelSeqKvLenOptional</td>
         <td>Input</td>
-        <td>Describes the key/value S size (SelSkv) of each Batch after compression based on the importance score.</td>
+        <td>Describes the cumulative key/value sequence lengths through each batch after compression based on the importance score (SelSkv).</td>
         <td>-</td>
         <td>INT64</td>
         <td>-</td>
@@ -212,7 +214,7 @@ aclnnStatus aclnnNsaCompressAttention(
             <li>If not used, pass nullptr.</li>
           </ul>
         </td>
-        <td>BOOL</td>
+        <td>BOOL, UINT8</td>
         <td>ND</td>
         <td>2</td>
         <td>√</td>
@@ -509,14 +511,19 @@ int Init(int32_t deviceId, aclrtStream* stream) {
     return 0;
 }
 
+void PrintValue(int64_t i, float value) { LOG_PRINT("result[%ld] is: %f\n", i, value); }
+void PrintValue(int64_t i, op::fp16_t value) { LOG_PRINT("result[%ld] is: %f\n", i, static_cast<float>(value)); }
+void PrintValue(int64_t i, int32_t value) { LOG_PRINT("result[%ld] is: %d\n", i, value); }
+
+template <typename T>
 void PrintOutResult(std::vector<int64_t> &shape, void** deviceAddr) {
     auto size = GetShapeSize(shape);
-    std::vector<float> resultData(size, 0);
-    auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]),
-                           *deviceAddr, size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
+    std::vector<T> resultData(size, 0);
+    auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(T),
+                           *deviceAddr, size * sizeof(T), ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
     for (int64_t i = 0; i < size; i++) {
-        LOG_PRINT("mean result[%ld] is: %f\n", i, resultData[i]);
+        PrintValue(i, resultData[i]);
     }
 }
 
@@ -659,10 +666,10 @@ int main() {
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
 
     // 5. Obtain the output values, copy the results on the device side to the host side, and modify the code based on the specific API definition.
-    PrintOutResult(attenOutShape, &attentionOutDeviceAddr);
-    PrintOutResult(softmaxMaxShape, &softmaxMaxDeviceAddr);
-    PrintOutResult(softmaxSumShape, &softmaxSumDeviceAddr);
-    PrintOutResult(topkIndicesOutShape, &topkIndicesOutDeviceAddr);
+    PrintOutResult<op::fp16_t>(attenOutShape, &attentionOutDeviceAddr);
+    PrintOutResult<float>(softmaxMaxShape, &softmaxMaxDeviceAddr);
+    PrintOutResult<float>(softmaxSumShape, &softmaxSumDeviceAddr);
+    PrintOutResult<int32_t>(topkIndicesOutShape, &topkIndicesOutDeviceAddr);
 
     // 6. Release resources.
     aclDestroyTensor(q);

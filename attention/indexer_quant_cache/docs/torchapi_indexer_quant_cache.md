@@ -28,7 +28,7 @@
 
 - **接口功能**：
 
-    在Indexer注意力机制的Epilog阶段对KV Cache进行原地动态量化压缩更新，封装aclnnIndexerQuantCache。将float16/bfloat16激活值x按量化粒度（mxfp8/mxfp4 模式每32个元素一组，fp8/hifloat8 模式整行一组）量化为FP8（E4M3/E5M2）、HiFloat8、MX-FP4，并按slot_mapping将量化结果与对应scale散写到cache/cache_scale，slot_mapping中值为-1的token跳过不处理。支持mxfp8、fp8、hifloat8、mxfp4 四种量化模式（各模式含义见参数说明quant_mode）。
+    在Indexer注意力机制的Epilog阶段对KV Cache进行原地量化压缩更新，封装aclnnIndexerQuantCache。将float16/bfloat16激活值x按量化粒度（mxfp8/mxfp4 模式每32个元素一组，fp8/hifloat8 模式整行一组）量化为FP8（E4M3/E5M2）、HiFloat8、MX-FP4，并按slot_mapping将量化结果与对应scale散写到cache/cache_scale，slot_mapping中值为-1的token跳过不处理。支持mxfp8、fp8、hifloat8、mxfp4 四种量化模式（各模式含义见参数说明quant_mode）。
 
 - **语义说明**：
 

@@ -127,7 +127,7 @@ English | [简体中文](./README.md)
           <td>weights</td>
           <td>Input</td>
           <td>Weights.</td>
-          <td>FLOAT16, BFLOAT16</td>
+          <td>FLOAT16, BFLOAT16, FLOAT32</td>
           <td>ND</td>
       </tr>
       <tr>
@@ -239,7 +239,7 @@ English | [简体中文](./README.md)
           <td>dWeights</td>
           <td>Output</td>
           <td>Gradient of Weights.</td>
-          <td>FLOAT16, BFLOAT16</td>
+          <td>FLOAT16, BFLOAT16, FLOAT32</td>
           <td>ND</td>
       </tr>
       <tr>

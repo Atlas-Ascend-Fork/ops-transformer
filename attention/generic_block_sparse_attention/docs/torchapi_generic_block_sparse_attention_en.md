@@ -788,7 +788,7 @@ When block_table is not empty, Paged Attention is enabled.
             <td>                <ul>
                     <li>tensor_type only supports int32.</li>
                     <li>tensor_shape is (B, max_num_blocks_per_seq).</li>
-                    <li>The value must be a positive integer.</li>
+                    <li>Page indices used in computation must be valid physical page indices in [0, number of physical pages); 0 is allowed.</li>
                 </ul>
             </td>
             <td>Required for PA_BBND/PA_BNBD; must be None for TND/BSND/BNSD</td>

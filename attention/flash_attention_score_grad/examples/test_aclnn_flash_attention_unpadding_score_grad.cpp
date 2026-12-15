@@ -195,8 +195,7 @@ int main()
     ret = CreateAclTensor(dvHostData, dvShape, &dvDeviceAddr, aclDataType::ACL_FLOAT, &dv);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-    std::vector<int64_t> prefixOp = {0};
-    aclIntArray* prefix = aclCreateIntArray(prefixOp.data(), 1);
+    aclIntArray* prefix = nullptr;
     std::vector<int64_t> acSeqQLenOp = {256};
     std::vector<int64_t> acSeqKvLenOp = {256};
     aclIntArray* acSeqQLen = aclCreateIntArray(acSeqQLenOp.data(), acSeqQLenOp.size());
@@ -258,7 +257,6 @@ int main()
     aclDestroyTensor(dq);
     aclDestroyTensor(dk);
     aclDestroyTensor(dv);
-    aclDestroyIntArray(prefix);
     aclDestroyIntArray(acSeqQLen);
     aclDestroyIntArray(acSeqKvLen);
 

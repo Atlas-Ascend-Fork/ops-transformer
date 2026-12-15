@@ -47,19 +47,19 @@
     actualK = \min(ori\_topk\_length,\ K,\ usedS2)
     $$
 
-  - When cmp_ratio = 1 (SWA):
+  - SWA (`ori_sparse_indices`, `cmp_kv`, and `cmp_sparse_indices` are None):
 
     $$
     selectedKv\text{ }=\text{ }orikv
     $$
 
-  - When cmp_ratio = 4 (SCFA):
+  - SCFA (`cmp_kv` and `cmp_sparse_indices` are provided):
 
     $$
     selectedKv\text{ }=concat(oriKv, \text{ }Gather \left( cmpkv,topkIndices \left[ i \left]  \left)) ,\text{ }0\text{ } < =i < \text{ }selectBlockCount\right. \right. \right. \right.
     $$
 
-  - else (CFA):
+  - CFA (`cmp_kv` is provided and `cmp_sparse_indices` is None):
 
     $$
     selectedKv\text{ }=concat(oriKv, \text{ }cmpkv)
@@ -255,7 +255,7 @@ cann_ops_transformer.sparse_flash_mla_grad(
 | has_cmp_kv | bool | Optional | Indicates whether cmp_kv is passed in. Default value is true. | bool | - |
 
 <!-- npu="A3,910b" id7 -->
-- <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: seqused_q, seqused_ori_kv, seqused_cmp_kv, and cmp_topk_length are not supported. For SWA, CFA, and SCFA, ori_mask_mode only supports 4, ori_win_left only supports 127, and ori_win_right only supports 0; for ori sparse, ori_mask_mode only supports 0 and the sliding window is not checked. cmp_mask_mode only supports 3.
+- <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: seqused_q, seqused_ori_kv, seqused_cmp_kv, and cmp_topk_length are not supported. For SWA, CFA, and SCFA, ori_mask_mode only supports 4, ori_win_left only supports 127, and ori_win_right only supports 0, so both window values must be set explicitly; for ori sparse, ori_mask_mode only supports 0 and the sliding window is not checked. cmp_mask_mode only supports 3.
 <!-- end id7 -->
 
 ## Return Values
@@ -272,7 +272,7 @@ cann_ops_transformer.sparse_flash_mla_grad(
 
 - **ori_softmax_l1norm** (`Tensor`): Optional output. Indicates the L1Norm result of the softmax computed from q and ori_kv. The formula is reduceG(softmax)/G. Non-contiguous tensors are not supported. The data format supports ND. The data type is `float32`. The shape is `[B,S1,N2,K1]` when `layout_q` is BSND, and `[T1,N2,K1]` when `layout_q` is TND. This output is not empty when ori_sparse_indices is not None and the path is not the Atlas A2/A3 ori sparse path. The Atlas A2/A3 ori sparse path does not produce this output and None must be passed. This output is None in other use cases.
 
-- **cmp_softmax_l1norm** (`Tensor`): Optional output. Indicates the L1Norm result of the softmax computed from q and cmp_kv. The formula is reduceG(softmax)/G. Non-contiguous tensors are not supported. The data format supports ND. This output is not empty when cmp_sparse_indices is not None, and is None in other use cases.
+- **cmp_softmax_l1norm** (`Tensor`): Optional output. Indicates the L1Norm result of the softmax computed from q and cmp_kv. The formula is reduceG(softmax)/G. Non-contiguous tensors are not supported. The data format is ND and the data type is `float32`. When cmp_sparse_indices is not None, the shape is the same as cmp_sparse_indices; otherwise an empty tensor of shape `[0]` is returned.
 
 ### sparse_flash_mla_grad_metadata
 
@@ -475,7 +475,28 @@ Deterministic computation is supported by default.
     cu_seq_cmp_kvlen = None if input_layout != "TND" else torch.tensor(cu_seq_cmp_kvlen).to(torch.int32).npu()
     cmp_residual_kv = torch.tensor(cmp_residual).to(torch.int32).npu() if cmp_residual != None else None
 
-    metadata = cann_ops_transformer.ops.sparse_flash_mla_grad_metadata(N1, N2, D)
+    metadata = cann_ops_transformer.ops.sparse_flash_mla_grad_metadata(
+        N1, N2, D,
+        cu_seqlens_q=cu_seq_qlen,
+        cu_seqlens_ori_kv=cu_seq_ori_kvlen,
+        cu_seqlens_cmp_kv=cu_seq_cmp_kvlen,
+        cmp_residual_kv=cmp_residual_kv,
+        batch_size=B,
+        max_seqlen_q=S1,
+        max_seqlen_ori_kv=S2,
+        max_seqlen_cmp_kv=S2 // cmp_ratio,
+        ori_topk=0,
+        cmp_topk=K if cmp_sparse_indices_npu is not None else 0,
+        cmp_ratio=cmp_ratio,
+        ori_mask_mode=4,
+        cmp_mask_mode=3,
+        ori_win_left=127,
+        ori_win_right=0,
+        layout_q=input_layout,
+        layout_kv=input_layout,
+        has_ori_kv=True,
+        has_cmp_kv=cmp_kv_npu is not None,
+    )
     npu_out = cann_ops_transformer.ops.sparse_flash_mla_grad(
             q.npu(), dy.npu(), out.npu(), lse.npu(),
             ori_kv=ori_kv.npu(), cmp_kv=cmp_kv_npu,

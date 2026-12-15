@@ -190,7 +190,7 @@ aclnnStatus aclnnChunkGatedDeltaRule(
       <td>BFLOAT16</td>
       <td>ND</td>
       <td>(T, Nv, Dv)</td>
-      <td>x</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>finalState</td>
@@ -200,7 +200,7 @@ aclnnStatus aclnnChunkGatedDeltaRule(
       <td>BFLOAT16、FLOAT32</td>
       <td>ND</td>
       <td>(B, Nv, Dv, Dk)</td>
-      <td>x</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>workspaceSize</td>

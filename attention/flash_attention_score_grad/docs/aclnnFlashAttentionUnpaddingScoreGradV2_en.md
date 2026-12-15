@@ -210,26 +210,6 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV2(
       <td>-</td>
     </tr>
     <tr>
-      <td>qStartIdxOptional</td>
-      <td>Optional input</td>
-      <td>Represents the start index of the query sequence of the current chunk in the global sequence in the extrapolation use case.</td>
-      <td>-</td>
-      <td>INT64</td>
-      <td>ND</td>
-      <td>0, 1</td>
-      <td>-</td>
-    </tr>
-    <tr>
-      <td>kvStartIdxOptional</td>
-      <td>Optional input</td>
-      <td>Represents the start index of the key and value sequences of the current chunk in the global sequence in the unpadding scenario.</td>
-      <td>-</td>
-      <td>INT64</td>
-      <td>ND</td>
-      <td>0, 1</td>
-      <td>-</td>
-    </tr>
-    <tr>
       <td>attenMaskOptional</td>
       <td>Optional input</td>
       <td>atten_mask in the formula.</td>
@@ -307,6 +287,26 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV2(
       <td>INT64</td>
       <td>ND</td>
       <td>1</td>
+      <td>-</td>
+    </tr>
+    <tr>
+      <td>qStartIdxOptional</td>
+      <td>Optional input</td>
+      <td>Represents the start index of the query sequence of the current chunk in the global sequence in the extrapolation use case.</td>
+      <td>-</td>
+      <td>INT64</td>
+      <td>ND</td>
+      <td>0, 1</td>
+      <td>-</td>
+    </tr>
+    <tr>
+      <td>kvStartIdxOptional</td>
+      <td>Optional input</td>
+      <td>Represents the start index of the key and value sequences of the current chunk in the global sequence in the unpadding scenario.</td>
+      <td>-</td>
+      <td>INT64</td>
+      <td>ND</td>
+      <td>0, 1</td>
       <td>-</td>
     </tr>
     <tr>
@@ -392,7 +392,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV2(
     <tr>
       <td>pseType</td>
       <td>Optional input</td>
-      <td>The data type must be INT64.</td>
+      <td>Specifies how positional encoding participates in the attention computation.</td>
       <td>The supported values are 0, 1, 2, and 3.</td>
       <td>INT64</td>
       <td>-</td>
@@ -554,7 +554,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV2(
     - D: ranges from 1 to 768.
     - KeepProb: value range: (0, 1].
 - The data layout format of query, key, and value only supports TND, where T is the tightly packed data of the B and S axes (SeqLenQ and SeqLenKV of each batch). B (Batch) indicates the input sample batch size, S (Seq-Length) indicates the input sample sequence length, H (Head-Size) indicates the hidden size, N (Head-Num) indicates the number of heads, and D (Head-Dim) indicates the smallest unit dimension of the hidden layer, satisfying D = H/N.
-- In TND format, some trailing batches can be not involved in calculation. In this case, pass the corresponding number of zeros at the end of actual_seq_qlen and actual_seq_kv_len. Suppose the actual length of S is [2, 3, 4, 5, 6] and the last two batches are not involved in calculation, the passed-in actual_seq_qlen is [2, 5, 9, 0, 0].
+- In TND format, some trailing batches can be not involved in calculation. In this case, pass the corresponding number of zeros at the end of actualSeqQLenOptional and actualSeqKvLenOptional. Suppose the actual length of S is [2, 3, 4, 5, 6] and the last two batches are not involved in calculation, the passed-in actualSeqQLenOptional is [2, 5, 9, 0, 0].
 - In TND use cases, each batch segment is still generated as [N, Sq_i, Skv_i] internally, but is uniformly flattened for storage and parameter passing. If the actual query length of the i-th batch segment is Sq_i and the actual key/value length is Skv_i, the number of PSE elements in this segment is N *Sq_i* Skv_i, and the total length pseTotalLen of the entire PSE is sum_i(N *Sq_i* Skv_i).
 - pseShiftOptional: If Sq is greater than 1024, Sq of each batch has the same length as Skv, and the mask is a lower triangular mask with sparseMode set to 0, 2, or 3, alibi position encoding compression can be enabled. In this case, only the last 1024 rows of the original PSE need to be input, that is, alibi_compress = ori_pse[:, :, -1024:, :], to achieve memory optimization. Details are as follows:
   - When the parameter differs for each batch, the shape is BNHSkv (H = 1024).
@@ -745,8 +745,7 @@ int main() {
   ret = CreateAclTensor(dvHostData, dvShape, &dvDeviceAddr, aclDataType::ACL_FLOAT, &dv);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-  std::vector<int64_t> prefixOp = {0};
-  aclIntArray* prefix = aclCreateIntArray(prefixOp.data(), 1);
+  aclIntArray* prefix = nullptr;
   std::vector<int64_t>  acSeqQLenOp = {256};
   std::vector<int64_t>  acSeqKvLenOp = {256};
   aclIntArray* acSeqQLen = aclCreateIntArray(acSeqQLenOp.data(), acSeqQLenOp.size());

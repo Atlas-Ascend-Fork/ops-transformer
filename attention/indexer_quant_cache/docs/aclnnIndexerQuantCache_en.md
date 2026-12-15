@@ -45,7 +45,7 @@
 
 - Example:
 
-  ```python
+  ```text
   # cache/cache_scale are both 4D [blockNum, blockSize, 1, headDim]; num_slots = blockNum*blockSize = 2048
   cache shape:        [128, 16, 1, 128]   # headDim=128 >= d(128)
   cache_scale shape:  [128, 16, 1, 1]     # mode1 scaleCol=1
@@ -201,7 +201,7 @@ aclnnStatus aclnnIndexerQuantCache(
     </tr>
   </tbody></table>
 
-  - The data type combination must match the quantization mode: for quantMode=0, cache is FP8 and scale is FLOAT8_E8M0; for quantMode=1/2, cache is FP8/UINT8 and scale is FLOAT; for quantMode=3, cache is FP4 and scale is FLOAT8_E8M0.
+  - The data type combination must match the quantization mode: for quantMode=0, cache is FP8 and scale is FLOAT8_E8M0; for quantMode=1/2, cache is FP8/UINT8 and scale is FLOAT; for quantMode=2, FP8/UINT8 is a byte carrier for HiFloat8-encoded output; for quantMode=3, cache is FP4 and scale is FLOAT8_E8M0.
 
 - **Return Value**
 

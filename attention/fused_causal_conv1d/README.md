@@ -288,7 +288,7 @@
   <tbody>
     <tr>
       <td>x</td>
-      <td>输入/输出</td>
+      <td>输入</td>
       <td>公式中的输入序列x。</td>
       <td>BFLOAT16、FLOAT16</td>
       <td>ND</td>
@@ -382,49 +382,49 @@
     </tr>
     <tr>
       <td>activationMode</td>
-      <td>可选输入</td>
+      <td>属性</td>
       <td>激活函数类型。</td>
-      <td>STR</td>
+      <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>padSlotId</td>
-      <td>可选输入</td>
+      <td>属性</td>
       <td>用于指定不参与计算的变长序列（cacheIndices[i]==padSlotId的batch不参与计算）；不参与计算的batch对应的输出区域为未定义值，不应读取或依赖其内容。</td>
       <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>runMode</td>
-      <td>可选输入</td>
+      <td>属性</td>
       <td>表示prefill或者decode场景。历史遗留接口，暂不支持此字段。</td>
       <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>maxQueryLen</td>
-      <td>可选输入</td>
+      <td>属性</td>
       <td>所有batch中的最大seqLen，仅decode场景（固定batch）支持为-1。</td>
       <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>residualConnection</td>
-      <td>可选输入</td>
+      <td>属性</td>
       <td>用于残差连接。</td>
       <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>blockSize</td>
-      <td>可选输入</td>
+      <td>属性</td>
       <td>block的大小。</td>
       <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>convMode</td>
-      <td>可选输入</td>
+      <td>属性</td>
       <td>公式中的convMode，支持Qwen3-Next和Pangu V2两种实现。</td>
       <td>INT64</td>
       <td>-</td>

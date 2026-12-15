@@ -333,22 +333,22 @@ aclnnStatus aclnnRingAttentionUpdate(
 
 - Deterministic computation:
   - aclnnRingAttentionUpdate defaults to a deterministic implementation.
-  - When inputLayoutOptional is set to "TND", actualSeqQlenOptional is mandatory.
-  - When inputLayoutOptional is set to "TND":
-    - N:
+- When inputLayoutOptional is set to "TND", actualSeqQlenOptional is mandatory.
+- When inputLayoutOptional is set to "TND":
+  - N:
 
-      <!-- npu="A3,910b,950" id8 -->
-      - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>: N<=256.
-      <!-- end id8 -->
+    <!-- npu="A3,910b,950" id8 -->
+    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>: N<=256.
+    <!-- end id8 -->
 
-    - D:
+  - D:
 
-      <!-- npu="A3,910b" id9 -->
-      - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: D<=768 and D is a multiple of 64.
-      <!-- end id9 -->
-      <!-- npu="950" id10 -->
-      - <term>Ascend 950PR&950DT products</term>: D<=768.
-      <!-- end id10 -->
+    <!-- npu="A3,910b" id9 -->
+    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: D<=768 and D is a multiple of 64.
+    <!-- end id9 -->
+    <!-- npu="950" id10 -->
+    - <term>Ascend 950PR&950DT products</term>: D<=768.
+    <!-- end id10 -->
 
 ## Example
 
@@ -436,7 +436,7 @@ int main() {
   std::vector<int64_t> curAttnOutShape = {seqSize, batchNum, headSize};
   std::vector<int64_t> curSoftmaxMaxShape = {batchNum, headNum, seqSize, 8};
   std::vector<int64_t> curSoftmaxSumShape = {batchNum, headNum, seqSize, 8};
-  std::vector<int64_t> actualSeqQlenOptionalShape = {batchNum, headNum};
+  std::vector<int64_t> actualSeqQlenOptionalShape = {batchNum + 1};
 
   std::vector<int64_t> attnOutShape = {seqSize, batchNum, headSize};
   std::vector<int64_t> softmaxMaxShape = {batchNum, headNum, seqSize, 8};
@@ -472,13 +472,16 @@ int main() {
   std::vector<float> curAttnOutHostData(seqSize * batchNum * headSize, 1);
   std::vector<float> curSoftmaxMaxHostData(batchNum * headNum * seqSize * 8, 1);
   std::vector<float> curSoftmaxSumHostData(batchNum * headNum * seqSize * 8, 1);
-  std::vector<float> actualSeqQlenOptionalHostData(batchNum * headNum, 1);
+  std::vector<int64_t> actualSeqQlenOptionalHostData(batchNum + 1);
+  for (int64_t i = 0; i <= batchNum; ++i) {
+    actualSeqQlenOptionalHostData[i] = i * seqSize;
+  }
 
   std::vector<float> attnOutHostData(seqSize * batchNum * headSize, 1);
   std::vector<float> softmaxMaxHostData(batchNum * headNum * seqSize * 8, 1);
   std::vector<float> softmaxSumHostData(batchNum * headNum * seqSize * 8, 1);
 
-  char* inputLayoutOptional = "SBH";
+  char inputLayoutOptional[] = "SBH";
   // Create prevAttnOut aclTensor.
   ret = CreateAclTensor(prevAttnOutHostData, prevAttnOutShape, &prevAttnOutDeviceAddr, aclDataType::ACL_FLOAT, &prevAttnOut);
   CHECK_RET(ret == ACL_SUCCESS, return ret);

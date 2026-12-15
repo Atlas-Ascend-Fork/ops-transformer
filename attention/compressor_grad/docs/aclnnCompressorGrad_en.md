@@ -369,7 +369,7 @@ void PrintBf16Result(const std::vector<int64_t>& shape, void** deviceAddr)
 void PrintF32Result(const std::vector<int64_t>& shape, void** deviceAddr)
 {
     auto size = GetShapeSize(shape);
-    std::vector<float_t> resultData(size, 0.0f);
+    std::vector<float> resultData(size, 0.0f);
     auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), *deviceAddr,
                            size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
     if (!(ret == ACL_SUCCESS)) {
@@ -433,13 +433,13 @@ int main()
     std::vector<bfloat16> wkvHostData(wkvSize, bfloat16(0.1f));
     std::vector<bfloat16> wgateHostData(wgateSize, bfloat16(0.1f));
     std::vector<bfloat16> dCmpKvHostData(dCmpKvSize, bfloat16(0.1f));
-    std::vector<float_t> softmaxScoreHostData(softmaxScoreSize, 0.1f);
-    std::vector<float_t> kvHostData(kvSize, 0.1f);
+    std::vector<float> softmaxScoreHostData(softmaxScoreSize, 0.1f);
+    std::vector<float> kvHostData(kvSize, 0.1f);
     std::vector<int32_t> startPosHostData(B, 0);
     std::vector<bfloat16> dXHostData(dXSize, bfloat16(0.0f));
     std::vector<bfloat16> dWkvHostData(dWkvSize, bfloat16(0.0f));
     std::vector<bfloat16> dWgateHostData(dWgateSize, bfloat16(0.0f));
-    std::vector<float_t> dApeHostData(dApeSize, 0.0f);
+    std::vector<float> dApeHostData(dApeSize, 0.0f);
 
     // 4. Create an aclTensor.
     void* xDeviceAddr = nullptr;

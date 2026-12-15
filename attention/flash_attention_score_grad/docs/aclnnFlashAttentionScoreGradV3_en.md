@@ -34,13 +34,13 @@ Computes the backward output of attention during training, that is, the backward
   - When pseType is set to other values, mul is performed first, followed by add.
 
 $$
-Y=Dropout(Softmax(Mask(\frac{QK^T}{\sqrt{d}}+pse),atten\_mask),keep\_prob)V
+Y=Dropout(Softmax(Mask(\frac{QK^T}{\sqrt{d}}+pse,atten\_mask)),keep\_prob)V
 $$
 
 For ease of expression, variables $S$ and $P$ are used to represent the formulas:
 
 $$
-S=Mask(\frac{QK^T}{\sqrt{d}}+pse),atten\_mask
+S=Mask(\frac{QK^T}{\sqrt{d}}+pse,atten\_mask)
 $$
 
 $$
@@ -202,7 +202,7 @@ aclnnStatus aclnnFlashAttentionScoreGradV3(
         <td>pseShiftOptional</td>
         <td>Optional input</td>
         <td>pse in the formula.</td>
-        <td>Data type is the same as that of query. This parameter must be used together with pseType.</td>
+        <td>This parameter must be used together with pseType. Its data type must be FLOAT32 when pseType is 2 or 3.</td>
         <td>FLOAT16, BFLOAT16, FLOAT32</td>
         <td>ND</td>
         <td>[B,N,Sq,Skv], [B,N,1,Skv], [1,N,Sq,Skv], [B,N,1024,Skv], [1,N,1024,Skv], [B,N], [N]</td>
@@ -841,6 +841,9 @@ int main() {
   PrintOutResult(dsinkShape, &dsinkDeviceAddr);
 
   // 6. Release aclTensor and aclScalar. Modify as required by the specific API definition.
+  aclDestroyIntArray(prefix);
+  aclDestroyIntArray(qStartIdx);
+  aclDestroyIntArray(kvStartIdx);
   aclDestroyTensor(q);
   aclDestroyTensor(k);
   aclDestroyTensor(v);

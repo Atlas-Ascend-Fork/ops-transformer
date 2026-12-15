@@ -208,26 +208,6 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV2(
       <td>-</td>
     </tr>
     <tr>
-      <td>qStartIdxOptional</td>
-      <td>可选输入</td>
-      <td>代表外切场景，当前分块的query的sequence在全局中的起始索引。</td>
-      <td>-</td>
-      <td>INT64</td>
-      <td>ND</td>
-      <td>0、1</td>
-      <td>-</td>
-    </tr>
-    <tr>
-      <td>kvStartIdxOptional</td>
-      <td>可选输入</td>
-      <td>代表外切场景，当前分块的key和value的sequence在全局中的起始索引。</td>
-      <td>-</td>
-      <td>INT64</td>
-      <td>ND</td>
-      <td>0、1</td>
-      <td>-</td>
-    </tr>
-    <tr>
       <td>attenMaskOptional</td>
       <td>可选输入</td>
       <td>公式中的atten_mask。</td>
@@ -305,6 +285,26 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV2(
       <td>INT64</td>
       <td>ND</td>
       <td>1</td>
+      <td>-</td>
+    </tr>
+    <tr>
+      <td>qStartIdxOptional</td>
+      <td>可选输入</td>
+      <td>代表外切场景，当前分块的query的sequence在全局中的起始索引。</td>
+      <td>-</td>
+      <td>INT64</td>
+      <td>ND</td>
+      <td>0、1</td>
+      <td>-</td>
+    </tr>
+    <tr>
+      <td>kvStartIdxOptional</td>
+      <td>可选输入</td>
+      <td>代表外切场景，当前分块的key和value的sequence在全局中的起始索引。</td>
+      <td>-</td>
+      <td>INT64</td>
+      <td>ND</td>
+      <td>0、1</td>
       <td>-</td>
     </tr>
     <tr>
@@ -390,7 +390,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV2(
     <tr>
       <td>pseType</td>
       <td>可选输入</td>
-      <td>数据类型支持INT64。</td>
+      <td>指定位置编码参与注意力计算的方式。</td>
       <td>支持配置值为0、1、2、3。</td>
       <td>INT64</td>
       <td>-</td>
@@ -552,7 +552,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV2(
     - D：取值范围为1\~768。
     - KeepProb：取值范围为(0, 1]。
 - query、key、value数据排布格式仅支持TND，T是B和S合轴紧密排列的数据（每个batch的SeqLenQ和SeqLenKV），其中B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、H（Head-Size）表示隐藏层的大小、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸，且满足D=H/N。
-- TND格式下，支持尾部部分Batch不参与计算，此时actual_seq_qlen和actual_seq_kv_len尾部传入对应个数的0即可。假设真实的S长度为[2, 3, 4, 5, 6]，此时后两个Batch不参与计算，则传入的actual_seq_qlen为[2, 5, 9, 0, 0]。
+- TND格式下，支持尾部部分Batch不参与计算，此时actualSeqQLenOptional和actualSeqKvLenOptional尾部传入对应个数的0即可。假设真实的S长度为[2, 3, 4, 5, 6]，此时后两个Batch不参与计算，则传入的actualSeqQLenOptional为[2, 5, 9, 0, 0]。
 - TND场景下，每个batch段内部仍按[N, Sq_i, Skv_i]生成，但存储与传参时统一flatten。若第i个batch段的真实query长度为Sq_i、真实key/value长度为Skv_i，则该段PSE元素个数为N *Sq_i* Skv_i，整段PSE总长度pseTotalLen为sum_i(N *Sq_i* Skv_i)。
 - pseShiftOptional：如果Sq大于1024且每个batch的Sq与Skv等长且是sparseMode为0、2、3的下三角掩码场景，可开启alibi位置编码压缩，此时只需要输入原始PSE最后1024行，实现内存优化，即alibi_compress = ori_pse[:, :, -1024:, :]，具体如下：
   - 参数每个batch不相同时，shape为BNHSkv(H=1024)。
@@ -743,8 +743,7 @@ int main() {
   ret = CreateAclTensor(dvHostData, dvShape, &dvDeviceAddr, aclDataType::ACL_FLOAT, &dv);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-  std::vector<int64_t> prefixOp = {0};
-  aclIntArray* prefix = aclCreateIntArray(prefixOp.data(), 1);
+  aclIntArray* prefix = nullptr;
   std::vector<int64_t>  acSeqQLenOp = {256};
   std::vector<int64_t>  acSeqKvLenOp = {256};
   aclIntArray* acSeqQLen = aclCreateIntArray(acSeqQLenOp.data(), acSeqQLenOp.size());

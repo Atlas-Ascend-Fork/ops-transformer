@@ -107,7 +107,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
       <td>The value must be a valid KV block index (blocked by cu storage length); invalid positions can be filled with -1, and valid values must fall within the first sparseBlockCount positions. Detailed reference: <a href="../../generic_block_sparse_attention/docs/aclnnGenericBlockSparseAttention_en.md#layout-correspondence-description">Layout Correspondence Description</a>.</td>
       <td>INT32</td>
       <td>ND</td>
-      <td>[numKeyValueHeads, totalQBlocks, maxSparseBlockCount]</td>
+      <td>[numKvHeads, totalQBlocks, maxSparseBlockCount]</td>
       <td>×</td>
     </tr>
     <tr>
@@ -117,7 +117,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
       <td>For a detailed reference, see <a href="../../generic_block_sparse_attention/docs/aclnnGenericBlockSparseAttention_en.md#layout-correspondence-description">layout correspondence</a>.</td>
       <td>INT32</td>
       <td>ND</td>
-      <td>[numKeyValueHeads, totalQBlocks]</td>
+      <td>[numKvHeads, totalQBlocks]</td>
       <td>×</td>
     </tr>
     <tr>
@@ -127,7 +127,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
       <td>        Optional input, used for variable-length sequence use cases.
         <ul>
           <li>Must be passed in when layoutQ is TND.</li>
-          <li>When layoutQ is BNSD/BSND: this input is not used, and it is recommended to pass in nullptr; the actual length is specified by the mandatory sequsedQ.</li>
+          <li>When layoutQ is BNSD/BSND: this input is not used, and it is recommended to pass in nullptr; the actual length is specified by the mandatory sequsedQOptional.</li>
           <li>Elements are prefix sums: the 0th element is 0, the last element equals totalQTokens, and each element must be ≥ the previous element; differences between adjacent elements give the <strong>storage length</strong> qStorageLen_i of each batch, and Σ qStorageLen_i = totalQTokens.</li>
         </ul>
       </td>
@@ -159,7 +159,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
       <td>Actual sequence length of the query in each batch.</td>
       <td>
         <ul>
-          <li>If the actual length is not specified, nullptr can be passed in, indicating that the storage length is the same as that obtained by differencing cuSeqLengthsQOptional. BSND/BNSD must pass sequsedQ and does not use the cu difference.</li>
+          <li>If the actual length is not specified, nullptr can be passed in, indicating that the storage length is the same as that obtained by differencing cuSeqLengthsQOptional. BSND/BNSD must pass sequsedQOptional and does not use the cu difference.</li>
           <li>When passed in, the shape is (B,), and each element must be ≥0 and ≤ the cu storage length of the corresponding batch for TND, or ≤Sq for BSND/BNSD. For the dual-length semantics when coexisting with cu, see <a href="#other-constraints">Other Constraints</a>.</li>
         </ul>
       </td>
@@ -570,7 +570,7 @@ For A8C8 `residualBlockMode=1`, the explicit count only counts visible complete 
 <!-- npu="A3,910b" id16 -->
 - On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, when maskType=1, the KV visible length of the q-th effective Q token is `kvLen-qLen+q+1`, where q starts from 0; when maskType=0, the visible length is `kvLen`. When residualBlockMode=1, the explicit list contains only the complete KV blocks within the visible range, and the trailing incomplete block is implicitly added by the primary operator and is not counted in the sparseBlockCount or maxSparseBlockCount capacity. The maskType, residualBlockMode, sequence length, and effective count of Metadata and the primary operator must be consistent.
 <!-- end id16 -->
-- For TND, `cuSeqLengthsQOptional` must be passed in; `sequsedQOptional` can be nullptr. When sequsedQ is passed in, each element must be within the range `[0, corresponding batch storage length]`. Non-Union (`maskType=0/1`) sparse slots are based on the Q storage length. Q padding still occupies sparse slots.
+- For TND, `cuSeqLengthsQOptional` must be passed in; `sequsedQOptional` can be nullptr. When sequsedQOptional is passed in, each element must be within the range `[0, corresponding batch storage length]`. Non-Union (`maskType=0/1`) sparse slots are based on the Q storage length. Q padding still occupies sparse slots.
 - Union (`maskType=3`) concatenates groups in batch order. For TND, use `sequsedQOptional` as the effective Q length when provided, or the difference between adjacent elements of `cuSeqLengthsQOptional` otherwise. `cuSeqLengthsQOptional` still determines where each batch starts in Q storage. A batch with zero effective Q length contributes no groups. A group with effective Q tokens and no selected KV blocks retains its slot with `sparseBlockCount=0`. The total group count `G` must be greater than zero, so at least one batch must have effective Q tokens. Sparse dim1 may be a capacity with `dim1 >= G`; only the first `G` groups are scheduled. `exactMask` dim1 must match the sparse capacity dim1.
 - When layoutKv is PA_BBND/PA_BNBD, `sequsedKvOptional` must be passed in and `cuSeqLengthsKvOptional` must not be passed in. When layoutKv is TND, `sequsedKvOptional` can be used together with `cuSeqLengthsKvOptional`, and the dual-length semantics are the same as those on the Q side.
 - `numQHeads >= numKvHeads` and `numQHeads % numKvHeads == 0` must be satisfied, and `groupSize = numQHeads / numKvHeads` must not exceed 128.

@@ -171,7 +171,7 @@ aclnnStatus aclnnSparseFlashMlaGradMetadata(
       <td>cmpResidualKvOptional (aclTensor*)</td>
       <td>Input</td>
       <td>Indicates the remainder of the compressed Sequence Length of cmpKvOptional in different Batches. Used together with cmpRatio to implement the mask and load calculation for the cmpKvOptional part.</td>
-      <td><ul><li>Supports empty tensor.</li><li>Must be passed in when cmpRatio is not 1 and mask is 3.</li><li>Shape is fixed to (B, ).</li></ul></td>
+      <td><ul><li>Supports empty tensor.</li><li>Must be passed in when hasCmpKv is true, cmpRatio is not 1, and cmpMaskMode is 3.</li><li>Shape is fixed to (B, ).</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>1D</td>
@@ -844,16 +844,13 @@ int main() {
     ret = aclrtMemcpy(&result, sizeof(result), context.metadata.deviceAddr, sizeof(result), ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtMemcpy failed. ERROR: %d\n", ret);
 
-    for (uint32_t i = 0; i < GRAD_METADATA_SIZE; ++i) {
-        printf("AIC Core%u\n", i);
-        printf("    Total Num                 : %u\n", result.gradMetadata[TOTAL_NUM]);
-        printf("    Former Core Process Num   : %u\n", result.gradMetadata[FORMER_CORE_PROCESS_NUM]);
-        printf("    Remain Core Process Num   : %u\n", result.gradMetadata[REMAIN_CORE_PROCESS_NUM]);
-        printf("    Remain Core Num           : %u\n", result.gradMetadata[REMAIN_CORE_NUM]);
-        printf("    Used Core Num             : %u\n", result.gradMetadata[USED_CORE_NUM]);
-        printf("    Max Ori Kv Size           : %u\n", result.gradMetadata[MAX_ORI_KV_SIZE]);
-        printf("    Max Cmp Kv Size           : %u\n", result.gradMetadata[MAX_CMP_KV_SIZE]);
-    }
+    printf("    Total Num                 : %u\n", result.gradMetadata[TOTAL_NUM]);
+    printf("    Former Core Process Num   : %u\n", result.gradMetadata[FORMER_CORE_PROCESS_NUM]);
+    printf("    Remain Core Process Num   : %u\n", result.gradMetadata[REMAIN_CORE_PROCESS_NUM]);
+    printf("    Remain Core Num           : %u\n", result.gradMetadata[REMAIN_CORE_NUM]);
+    printf("    Used Core Num             : %u\n", result.gradMetadata[USED_CORE_NUM]);
+    printf("    Max Ori Kv Size           : %u\n", result.gradMetadata[MAX_ORI_KV_SIZE]);
+    printf("    Max Cmp Kv Size           : %u\n", result.gradMetadata[MAX_CMP_KV_SIZE]);
 
     return 0;
 }

@@ -210,7 +210,7 @@ cann_ops_transformer.sparse_lightning_indexer_kl_loss_grad(
 - The data types of `q` and `k` must be the same. `float16` and `bfloat16` are supported.
 - The data types of `w`, `attn_softmax_l1_norm`, `dw`, and `softmax_out` must be `float32`.
 - The data types of `sparse_indices`, `cu_seqlens_q`, `cu_seqlens_k`, `seqused_q`, `seqused_k`, `cmp_residual_k`, and `metadata` must be `int32`.
-- `layout_q` and `layout_k` support `BSND` and `TND`.
+- `layout_q` and `layout_k` support `BSND` and `TND`. When generating matching metadata, explicitly pass consistent `layout_q`, `layout_k`, and `mask_mode` to both calls: metadata defaults to `BSND` and 0, while the main API defaults to `TND` and 3.
 - If `layout_q="TND"`, `cu_seqlens_q` must be passed in; if `layout_k="TND"`, `cu_seqlens_k` must be passed in.
 - Currently, only 1 is supported for `num_heads_k`.
 - The internal value constraints of `sparse_indices`, `cu_seqlens_q`, `cu_seqlens_k`, `seqused_q`, `seqused_k`, and `cmp_residual_k` cannot be verified. The caller must ensure that the passed values meet the constraints. If invalid values are passed in, the operator behavior is undefined, and neither an error code nor a correct result is guaranteed.

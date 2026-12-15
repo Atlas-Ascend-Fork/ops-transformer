@@ -24,8 +24,8 @@
 ## 功能说明
 
 - **接口功能**：根据topkIndices从key和value中选取大小为selectedBlockSize的数据重排，接着在训练场景下进行计算注意力的反向输出。
-- **与V1接口的关系**：V2在V1（aclnnSparseFlashAttentionGrad，商发兼容、5输出）基础上，仅新增可选的可学习OSS Sink输入 `sinksOptional` 与对应梯度输出 `dSinksOptional`（6 输出），其余参数与V1完全一致。V1/V2共用同一OpDef与inner实现。
-- **OSS Sink（可选）**：V2支持可学习OSS Sink输入（`sinksOptional`）与对应梯度输出（`dSinksOptional`），传入`sinksOptional`时必须同时提供`dSinksOptional`输出。`sinksOptional` 仅支持 <term>Ascend 950PR&950DT系列产品</term>。
+- **与V1接口的关系**：V2在V1（aclnnSparseFlashAttentionGrad，商发兼容、5输出）基础上，仅新增可选的可学习OSS Sink输入 `sinks` 与对应梯度输出 `dSinksOptional`（6 输出），其余参数与V1完全一致。V1/V2共用同一OpDef与inner实现。
+- **OSS Sink（可选）**：V2支持可学习OSS Sink输入（`sinks`）与对应梯度输出（`dSinksOptional`），传入`sinks`时必须同时提供`dSinksOptional`输出。`sinks` 仅支持 <term>Ascend 950PR&950DT系列产品</term>。
 
 - **计算公式**：根据传入的topkIndices对key和value选取数量为selectedBlockCount个大小为selectedBlockSize的数据重排，公式如下：
 
@@ -83,7 +83,7 @@
 
 <div style="padding-left:40px;">
 
-  阶段4：计算$dSink$（仅当提供sinksOptional输入时）：
+  阶段4：计算$dSink$（仅当提供sinks输入时）：
 
 </div>
 
@@ -126,12 +126,12 @@
 | :--- | :--- | :--- |
 | 接口定位 | 商发兼容接口，位置参数与商发 `npu_sparse_flash_attention_grad` 严格对齐 | 新增接口，支持OSS Sink |
 | 输出个数 | 5（dQuery、dKey、dValue、dQueryRope、dKeyRope） | 6（在V1基础上新增dSinks） |
-| sinksOptional输入 | 无 | 新增（可选，仅 <term>Ascend 950PR&950DT系列产品</term> 支持） |
-| dSinksOptional输出 | 无 | 新增（可选，与sinksOptional成对出现） |
+| sinks输入 | 无 | 新增（可选，仅 <term>Ascend 950PR&950DT系列产品</term> 支持） |
+| dSinksOptional输出 | 无 | sinks为非空指针时必传。sinks为nullptr时可传nullptr或形状为(0,)的空Tensor。 |
 | 其余参数 | - | 与V1完全一致（参数顺序、类型、含义均不变） |
 | OpDef | SparseFlashAttentionGrad | 与V1共用同一OpDef与inner aclnn |
 
-> 综上，V2相比V1仅新增了可选的sinksOptional输入与对应的dSinksOptional输出，其余参数与V1完全一致。不提供sinksOptional/dSinksOptional时，V2的输入输出与V1行为保持一致。
+> 综上，V2相比V1仅新增了可选的sinks输入与对应的dSinksOptional输出，其余参数与V1完全一致。不提供sinks/dSinksOptional时，V2的输入输出与V1行为保持一致。
 
 ```c++
 aclnnStatus aclnnSparseFlashAttentionGradV2GetWorkspaceSize(
@@ -143,7 +143,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2GetWorkspaceSize(
     const aclTensor     *out,
     const aclTensor     *softmaxMax,
     const aclTensor     *softmaxSum,
-    const aclTensor     *sinks,            // OSS Sink 输入 [N1]，OPTIONAL，与 dSinksOptional 成对出现
+    const aclTensor     *sinks,            // OSS Sink输入[N1]。传入非空指针时，必须提供dSinksOptional。
     const aclTensor     *actualSeqLengthsQueryOptional,
     const aclTensor     *actualSeqLengthsKvOptional,
     const aclTensor     *queryRopeOptional,
@@ -160,7 +160,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2GetWorkspaceSize(
     const aclTensor     *dValueOut,
     const aclTensor     *dQueryRopeOutOptional,
     const aclTensor     *dKeyRopeOutOptional,
-    const aclTensor     *dSinksOptional,           // Sink 梯度 [N1]，OPTIONAL，与 sinksOptional 成对出现
+    const aclTensor     *dSinksOptional,           // Sink梯度。sinks为nullptr时可传nullptr或形状为(0,)的空Tensor。
     uint64_t            *workspaceSize,
     aclOpExecutor      **executor)
 ```
@@ -206,7 +206,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>attention结构的输入Q。</td>
             <td>
             不支持空Tensor。<br>
-            query、key、value、sparseIndices、dOut、out、softmaxMax、softmaxSum的Shape维度保持一致。
+            各输入的shape及维度关系请参见对应参数说明。
             </td>
             <td>BFLOAT16、FLOAT16</td>
             <td>ND</td>
@@ -306,13 +306,13 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>√</td>
         </tr>
         <tr>
-            <td>sinksOptional</td>
+            <td>sinks</td>
             <td>输入</td>
             <td>可学习OSS Sink输入。</td>
             <td>
             <ul>
                 <li>可选项，默认值为空指针，未提供时不参与计算；仅 <term>Ascend 950PR&950DT系列产品</term> 支持。</li>
-                <li>传入sinksOptional时必须同时提供dSinksOptional输出。</li>
+                <li>传入sinks时必须同时提供dSinksOptional输出。</li>
                 <li>Sink参与前向softmax的max/sum计算，具体公式请参见<a href="#功能说明">功能说明</a>阶段4。</li>
             </ul>
             </td>
@@ -525,7 +525,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             不支持空Tensor。<br>
             <ul>
                 <li>当输入queryRope存在，此变量才会输出。</li>
-                <li>与输入query的Shape维度保持一致。</li>
+                <li>与输入queryRopeOptional的Shape维度保持一致。</li>
             </ul>
             </td>
             <td>BFLOAT16、FLOAT16</td>
@@ -551,11 +551,11 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
         <tr>
             <td>dSinksOptional</td>
             <td>输出</td>
-            <td>表示sinksOptional的梯度。</td>
+            <td>表示sinks的梯度。</td>
             <td>
             <ul>
-                <li>当输入sinksOptional存在，此变量才会输出。</li>
-                <li>shape与sinksOptional保持一致。</li>
+                <li>sinks为非空指针时必传。sinks为nullptr时可传nullptr或形状为(0,)的空占位Tensor。</li>
+                <li>sinks为非空Tensor时，shape必须与sinks一致。</li>
             </ul>
             </td>
             <td>FLOAT32</td>
@@ -660,8 +660,8 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
 - 公共约束
     - 当前只支持value和key完全一致的场景。
     - KV merge场景下（Ascend 950PR&950DT系列产品与Atlas A2系列产品支持），value和dValueOut需传入空指针，dKeyOut返回dK+dV，不再单独返回dValue。
-    - OSS Sink：传入sinksOptional时未提供dSinksOptional会返回ACLNN_ERR_PARAM_INVALID。
-    - OSS Sink：sinksOptional仅支持 <term>Ascend 950PR&950DT系列产品</term>，其它平台传入sinksOptional返回ACLNN_ERR_RUNTIME_ERROR。
+    - OSS Sink：传入sinks时未提供dSinksOptional会返回ACLNN_ERR_PARAM_INVALID。
+    - OSS Sink：sinks仅支持 <term>Ascend 950PR&950DT系列产品</term>，其它平台传入sinks返回ACLNN_ERR_RUNTIME_ERROR。
 
 - sparseIndices取值约束
     - 元素取值范围为`[0, ceil(Lkv / sparseBlockSize))`，其中Lkv为该Query所属Batch的有效KV token数，块数向上取整；Lkv能被sparseBlockSize整除时，上界为Lkv / sparseBlockSize。
@@ -829,14 +829,25 @@ int64_t GetShapeSize(const std::vector<int64_t>& shape) {
   return shapeSize;
 }
 
-void PrintOutResult(std::vector<int64_t> &shape, void** deviceAddr) {
+void PrintOutResultFp16(std::vector<int64_t> &shape, void** deviceAddr) {
   auto size = GetShapeSize(shape);
-  std::vector<short> resultData(size, 0);
+  std::vector<aclFloat16> resultData(size, aclFloatToFloat16(0.0f));
   auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]),
                          *deviceAddr, size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
   for (int64_t i = 0; i < size; i++) {
-    LOG_PRINT("mean result[%ld] is: %e\n", i, resultData[i]);
+    LOG_PRINT("result[%lld] is: %e\n", static_cast<long long>(i), aclFloat16ToFloat(resultData[i]));
+  }
+}
+
+void PrintOutResultFloat(std::vector<int64_t> &shape, void** deviceAddr) {
+  auto size = GetShapeSize(shape);
+  std::vector<float> resultData(size, 0.0f);
+  auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]),
+                         *deviceAddr, size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
+  CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
+  for (int64_t i = 0; i < size; i++) {
+    LOG_PRINT("result[%lld] is: %e\n", static_cast<long long>(i), resultData[i]);
   }
 }
 
@@ -1037,12 +1048,12 @@ int main() {
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
 
   // 5. 获取输出的值，将device侧内存上的结果拷贝至host侧，需要根据具体API的接口定义修改
-  PrintOutResult(qShape, &dqDeviceAddr);
-  PrintOutResult(kShape, &dkDeviceAddr);
-  PrintOutResult(vShape, &dvDeviceAddr);
-  PrintOutResult(qRopeShape, &dqRopeDeviceAddr);
-  PrintOutResult(kRopeShape, &dkRopeDeviceAddr);
-  PrintOutResult(sinksShape, &dSinksDeviceAddr);
+  PrintOutResultFp16(qShape, &dqDeviceAddr);
+  PrintOutResultFp16(kShape, &dkDeviceAddr);
+  PrintOutResultFp16(vShape, &dvDeviceAddr);
+  PrintOutResultFp16(qRopeShape, &dqRopeDeviceAddr);
+  PrintOutResultFp16(kRopeShape, &dkRopeDeviceAddr);
+  PrintOutResultFloat(sinksShape, &dSinksDeviceAddr);
 
   // 6. 释放aclTensor和aclScalar，需要根据具体API的接口定义修改
   aclDestroyTensor(q);

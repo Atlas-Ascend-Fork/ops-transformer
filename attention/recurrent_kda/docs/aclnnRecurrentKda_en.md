@@ -338,7 +338,7 @@ aclnnStatus aclnnRecurrentKda(
     <tr>
       <td>allowNegEigval (bool)</td>
       <td>Input</td>
-      <td>Whether to multiply by 2 after beta sigmoid.</td>
+      <td>Whether to multiply by 2 after beta sigmoid when useBetaSigmoidInKernel is true. This parameter does not affect the result when it is false.</td>
       <td>-</td>
       <td>BOOL</td>
       <td>-</td>

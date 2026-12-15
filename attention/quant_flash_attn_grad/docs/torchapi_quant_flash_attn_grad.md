@@ -483,7 +483,7 @@ cann_ops_transformer.quant_flash_attn_grad(
   - 触发空Tensor的用例将全部拦截报错。
 
 - 参数cu_seqlens_q、cu_seqlens_kv、seqused_q、seqused_kv、attn_mask属于tensor。由于算子在Tiling阶段无法获取tensor的具体数值，Tiling侧不对值进行校验，正确性需要用户自行保证。若上述参数传入非法值，会触发未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
-- quant_flash_attn_metadata和quant_flash_attn_grad的入参在调用时应该保持一致。由于算子分为两个接口分段调用，算子无法自行校验，正确性需要由客户自行保证。若接口传入参数不一致，会发生未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
+- quant_flash_attn_metadata和quant_flash_attn_grad中表示相同配置的入参在调用时应保持一致。非TND排布下，metadata接口需要使用max_seqlen或seqused指定序列长度，而grad接口的max_seqlen参数须保持默认值-1；应确保metadata中的长度与grad实际输入形状一致。由于算子分为两个接口分段调用，算子无法自行校验，正确性需要由客户自行保证。若接口传入参数不一致，会发生未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
 
 - q、k、v、dout、attn_out校验：
 
@@ -721,7 +721,7 @@ cann_ops_transformer.quant_flash_attn_grad(
                 <td>
                     <ul>
                         <li>tensor_type仅支持float32</li>
-                        <li>shape为(B, Q_N, Q_S)</li>
+                        <li>BSND/BNSD排布时shape为(B, Q_N, Q_S)；TND排布时shape为(Q_N, Q_T)</li>
                     </ul>
                 </td>
             </tr>

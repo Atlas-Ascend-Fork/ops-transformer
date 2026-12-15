@@ -26,8 +26,8 @@
 ## Function
 
 - **Description**: Rearranges data of size selectedBlockSize selected from key and value based on topkIndices, and then computes the backward output of attention in training scenarios.
-- **Relationship with the V1 API**: Based on V1 (aclnnSparseFlashAttentionGrad, compatible with commercial releases, 5 outputs), V2 only adds the optional learnable OSS Sink input `sinksOptional` and the corresponding gradient output `dSinksOptional` (6 outputs). The other parameters are exactly the same as those of V1. V1/V2 share the same OpDef and inner implementation.
-- **OSS Sink (optional)**: V2 supports the learnable OSS Sink input (`sinksOptional`) and the corresponding gradient output (`dSinksOptional`). When `sinksOptional` is passed in, the `dSinksOptional` output must be provided at the same time. `sinksOptional` is supported only on <term>Ascend 950PR&950DT products</term>.
+- **Relationship with the V1 API**: Based on V1 (aclnnSparseFlashAttentionGrad, compatible with commercial releases, 5 outputs), V2 only adds the optional learnable OSS Sink input `sinks` and the corresponding gradient output `dSinksOptional` (6 outputs). The other parameters are exactly the same as those of V1. V1/V2 share the same OpDef and inner implementation.
+- **OSS Sink (optional)**: V2 supports the learnable OSS Sink input (`sinks`) and the corresponding gradient output (`dSinksOptional`). When `sinks` is passed in, the `dSinksOptional` output must be provided at the same time. `sinks` is supported only on <term>Ascend 950PR&950DT products</term>.
 
 - **Formula**: Rearranges data of selectedBlockCount blocks, each of size selectedBlockSize, selected from keyIn and value based on the input topkIndices. The formula is as follows:
 
@@ -85,7 +85,7 @@
 
 <div style="padding-left:40px;">
 
-  Stage 4: Compute $dSink$ (only when the sinksOptional input is provided):
+  Stage 4: Compute $dSink$ (only when the sinks input is provided):
 
 </div>
 
@@ -128,12 +128,12 @@ Each operator uses a [two-phase API](../../../docs/en/context/two_phase_api.md).
 | :--- | :--- | :--- |
 | API positioning | Commercial-release compatibility API. Positional parameters are strictly aligned with the commercial `npu_sparse_flash_attention_grad` | New API that supports OSS Sink |
 | Number of outputs | 5 (dQuery, dKey, dValue, dQueryRope, dKeyRope) | 6 (adds dSinks based on V1) |
-| sinksOptional input | None. | New (optional; supported only on <term>Ascend 950PR&950DT products</term>) |
-| dSinksOptional output | None. | New (optional; provided in pair with sinksOptional) |
+| sinks input | None. | New (optional; supported only on <term>Ascend 950PR&950DT products</term>) |
+| dSinksOptional output | None. | Required when `sinks` is non-null. When `sinks` is `nullptr`, pass `nullptr` or an empty tensor of shape `(0,)`. |
 | Other parameters | - | Exactly the same as V1 (parameter order, types, and meanings unchanged) |
 | OpDef | SparseFlashAttentionGrad | Shares the same OpDef and inner aclnn as V1 |
 
-> In summary, compared with V1, V2 only adds the optional sinksOptional input and the corresponding dSinksOptional output. Other parameters are exactly the same as those of V1. If sinksOptional/dSinksOptional are not provided, the inputs and outputs of V2 remain consistent with the V1 behavior.
+> In summary, compared with V1, V2 only adds the optional sinks input and the corresponding dSinksOptional output. Other parameters are exactly the same as those of V1. If sinks/dSinksOptional are not provided, the inputs and outputs of V2 remain consistent with the V1 behavior.
 
 ```c++
 aclnnStatus aclnnSparseFlashAttentionGradV2GetWorkspaceSize(
@@ -145,7 +145,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2GetWorkspaceSize(
     const aclTensor     *out,
     const aclTensor     *softmaxMax,
     const aclTensor     *softmaxSum,
-    const aclTensor     *sinksOptional,            // OSS Sink input [N1], OPTIONAL, paired with dSinksOptional
+    const aclTensor     *sinks,            // OSS Sink input [N1]. If non-null, dSinksOptional is required.
     const aclTensor     *actualSeqLengthsQueryOptional,
     const aclTensor     *actualSeqLengthsKvOptional,
     const aclTensor     *queryRopeOptional,
@@ -162,7 +162,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2GetWorkspaceSize(
     const aclTensor     *dValueOut,
     const aclTensor     *dQueryRopeOutOptional,
     const aclTensor     *dKeyRopeOutOptional,
-    const aclTensor     *dSinksOptional,           // Sink gradient [N1], OPTIONAL, paired with sinksOptional
+    const aclTensor     *dSinksOptional,           // Sink gradient. When sinks is nullptr, pass nullptr or an empty tensor of shape (0,).
     uint64_t            *workspaceSize,
     aclOpExecutor      **executor)
 ```
@@ -207,7 +207,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>Input</td>
             <td>Input Q of the attention structure.</td>
             <td>Empty tensors are not supported.<br>
-            The shape dimensions of query, key, value, sparseIndices, dOut, out, softmaxMax, and softmaxSum must remain consistent.
+            See the corresponding parameter descriptions for input shapes and dimension relationships.
             </td>
             <td>BFLOAT16, FLOAT16</td>
             <td>ND</td>
@@ -304,12 +304,12 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>√</td>
         </tr>
         <tr>
-            <td>sinksOptional</td>
+            <td>sinks</td>
             <td>Input</td>
             <td>Learnable OSS Sink input.</td>
             <td>            <ul>
                 <li>Optional item. Defaults to a null pointer. Not involved in the computation if not provided. Supported only on <term>Ascend 950PR&950DT products</term>.</li>
-                <li>When sinksOptional is passed in, the dSinksOptional output must also be provided.</li>
+                <li>When sinks is passed in, the dSinksOptional output must also be provided.</li>
                 <li>Sink is involved in the max/sum computation of forward softmax. For details, see stage 4 in <a href="#function">Function</a>.</li>
             </ul>
             </td>
@@ -508,7 +508,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
             <td>Empty tensors are not supported.<br>
             <ul>
                 <li>This variable is output only when the input queryRope exists.</li>
-                <li>The shape dimensions remain consistent with the input query.</li>
+                <li>The shape dimensions remain consistent with the input queryRopeOptional.</li>
             </ul>
             </td>
             <td>BFLOAT16, FLOAT16</td>
@@ -533,10 +533,10 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
         <tr>
             <td>dSinksOptional</td>
             <td>Output</td>
-            <td>Indicates the gradient of sinksOptional.</td>
+            <td>Indicates the gradient of sinks.</td>
             <td>            <ul>
-                <li>This variable is output only when the input sinksOptional exists.</li>
-                <li>The shape is consistent with sinksOptional.</li>
+                <li>Required when sinks is non-null. When sinks is nullptr, pass nullptr or an empty placeholder tensor of shape (0,).</li>
+                <li>When sinks is non-empty, the shape must match sinks.</li>
             </ul>
             </td>
             <td>FLOAT32</td>
@@ -641,8 +641,8 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
 - General constraints:
     - Currently, only the scenario where value and key are identical is supported.
     - In the KV merge use case (supported by Ascend 950PR&950DT products and Atlas A2 training/inference products), null pointers must be passed in for value and dValueOut. dKeyOut returns dK+dV, and dValue is no longer returned separately.
-    - OSS Sink: If sinksOptional is passed in but dSinksOptional is not provided, ACLNN_ERR_PARAM_INVALID is returned.
-    - OSS Sink: sinksOptional is supported only on <term>Ascend 950PR&950DT products</term>. Passing in sinksOptional on other platforms returns ACLNN_ERR_RUNTIME_ERROR.
+    - OSS Sink: If sinks is passed in but dSinksOptional is not provided, ACLNN_ERR_PARAM_INVALID is returned.
+    - OSS Sink: sinks is supported only on <term>Ascend 950PR&950DT products</term>. Passing in sinks on other platforms returns ACLNN_ERR_RUNTIME_ERROR.
 
 - sparseIndices value constraints
     - Each element must be in `[0, ceil(Lkv / sparseBlockSize))`, where Lkv is the effective number of KV tokens in the batch containing the query. The block count is rounded up; if Lkv is divisible by sparseBlockSize, the upper bound is Lkv / sparseBlockSize.
@@ -809,14 +809,25 @@ int64_t GetShapeSize(const std::vector<int64_t>& shape) {
   return shapeSize;
 }
 
-void PrintOutResult(std::vector<int64_t> &shape, void** deviceAddr) {
+void PrintOutResultFp16(std::vector<int64_t> &shape, void** deviceAddr) {
   auto size = GetShapeSize(shape);
-  std::vector<short> resultData(size, 0);
+  std::vector<aclFloat16> resultData(size, aclFloatToFloat16(0.0f));
   auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]),
                          *deviceAddr, size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
   for (int64_t i = 0; i < size; i++) {
-    LOG_PRINT("mean result[%ld] is: %e\n", i, resultData[i]);
+    LOG_PRINT("result[%lld] is: %e\n", static_cast<long long>(i), aclFloat16ToFloat(resultData[i]));
+  }
+}
+
+void PrintOutResultFloat(std::vector<int64_t> &shape, void** deviceAddr) {
+  auto size = GetShapeSize(shape);
+  std::vector<float> resultData(size, 0.0f);
+  auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]),
+                         *deviceAddr, size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
+  CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
+  for (int64_t i = 0; i < size; i++) {
+    LOG_PRINT("result[%lld] is: %e\n", static_cast<long long>(i), resultData[i]);
   }
 }
 
@@ -1017,12 +1028,12 @@ int main() {
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
 
   // 5. Obtain the output value. Copy the result from the device memory to the host memory. Modify the code based on the specific API definition.
-  PrintOutResult(qShape, &dqDeviceAddr);
-  PrintOutResult(kShape, &dkDeviceAddr);
-  PrintOutResult(vShape, &dvDeviceAddr);
-  PrintOutResult(qRopeShape, &dqRopeDeviceAddr);
-  PrintOutResult(kRopeShape, &dkRopeDeviceAddr);
-  PrintOutResult(sinksShape, &dSinksDeviceAddr);
+  PrintOutResultFp16(qShape, &dqDeviceAddr);
+  PrintOutResultFp16(kShape, &dkDeviceAddr);
+  PrintOutResultFp16(vShape, &dvDeviceAddr);
+  PrintOutResultFp16(qRopeShape, &dqRopeDeviceAddr);
+  PrintOutResultFp16(kRopeShape, &dkRopeDeviceAddr);
+  PrintOutResultFloat(sinksShape, &dSinksDeviceAddr);
 
   // 6. Release aclTensor and aclScalar. Modify the code based on the specific API definition.
   aclDestroyTensor(q);

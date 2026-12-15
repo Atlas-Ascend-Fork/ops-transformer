@@ -377,7 +377,6 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>Attention算子里，对S矩阵的滑窗起始位置。</td>
             <td>
             <ul>
-                删除该条模式4相关说明，改为与支持范围一致的表述（如：sparseMode取0、3时为占位参数，仅支持取值2147483647），并将参数名统一写作preTokens。
                 <li>仅支持取值：2147483647</li>
             </ul>
             </td>
@@ -392,7 +391,6 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>Attention算子里，对S矩阵的滑窗终止位置。</td>
             <td>
             <ul>
-                删除该条模式4相关说明，改为与支持范围一致的表述（如：sparseMode取0、3时为占位参数，仅支持取值2147483647），并将参数名统一写作nextTokens。
                 <li>仅支持取值：2147483647</li>
             </ul>
             </td>
@@ -414,7 +412,7 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>-</td>
         </tr>
         <tr>
-            <td>dQuery</td>
+            <td>dQueryOut</td>
             <td>输出</td>
             <td>表示query的梯度。</td>
             <td>
@@ -428,7 +426,7 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>x</td>
         </tr>
         <tr>
-            <td>dKey</td>
+            <td>dKeyOut</td>
             <td>输出</td>
             <td>表示key的梯度。</td>
             <td>
@@ -442,7 +440,7 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>x</td>
         </tr>
         <tr>
-            <td>dValue</td>
+            <td>dValueOut</td>
             <td>输出</td>
             <td>表示value的梯度。</td>
             <td>
@@ -455,14 +453,14 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>x</td>
         </tr>
           <tr>
-            <td>dQueryRopeOptional</td>
+            <td>dQueryRopeOutOptional</td>
             <td>输出</td>
             <td>表示queryRope的梯度。</td>
             <td>
             不支持空Tensor。<br>
             <ul>
                 <li>当输入queryRope存在时，此变量才会输出。</li>
-                <li>与输入query的Shape维度保持一致。</li>
+                <li>与输入queryRopeOptional的Shape维度保持一致。</li>
             </ul>
             </td>
             <td>BFLOAT16、FLOAT16</td>
@@ -472,7 +470,7 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>x</td>
         </tr>
         <tr>
-            <td>dKeyRopeOptional</td>
+            <td>dKeyRopeOutOptional</td>
             <td>输出</td>
             <td>表示keyRope的梯度。</td>
             <td>

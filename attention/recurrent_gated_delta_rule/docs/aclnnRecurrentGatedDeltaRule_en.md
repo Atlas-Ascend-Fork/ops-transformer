@@ -164,7 +164,7 @@ aclnnStatus aclnnRecurrentGatedDeltaRule(
       <td>ssmStateIndices</td>
       <td>Input</td>
       <td>Mapping indices from input sequences to the state matrix.</td>
-      <td><ul><li>Does not support null Tensor.</li><li>state[ssmStateIndices[i]] indicates the state matrix of the i-th token.</li></ul></td>
+      <td><ul><li>Does not support null Tensor.</li><li>stateRef[ssmStateIndices[i]] indicates the state matrix of the i-th token.</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>(T,)</td>
@@ -224,6 +224,16 @@ aclnnStatus aclnnRecurrentGatedDeltaRule(
       <td>workspaceSize</td>
       <td>Output</td>
       <td>Returns the workspace size that needs to be applied on the Device side.</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+    </tr>
+    <tr>
+      <td>executor</td>
+      <td>Output</td>
+      <td>Returns the executor containing the operator execution plan.</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>

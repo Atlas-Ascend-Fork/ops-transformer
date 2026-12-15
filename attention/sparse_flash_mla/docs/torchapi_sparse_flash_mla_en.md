@@ -209,7 +209,7 @@ cann_ops_transformer.sparse_flash_mla(
 | ori_win_right | int32 | Optional | Right boundary of the `ori_kv` sliding window, indicating the number of future tokens computed by `q` in the computation between `q` and `ori_kv`. Value: -1 or not less than 0. -1 indicates no limit. The default value is -1. | int32 | - | - |
 | layout_q | string | Optional | Data layout of `q`. Options: `BSND` and `TND`. The default value is `BSND`. | string | - | - |
 | layout_kv | string | Optional | Data layout of KV. Options: `BSND`, `TND`, and `PA_BBND`. The default value is `BSND`. | string | - | - |
-| topk_value_mode | int32 | Optional | TopK index value mode. Only 1 is supported. The default value is 1. | int32 | - | - |
+| topk_value_mode | int32 | Optional | TopK index value mode. Valid values are 1 and 2. The default is 1. | int32 | - | - |
 | return_softmax_lse | bool | Optional | Whether to return the log-sum-exp result of softmax. The default value is False. | bool | - | - |
 | attention_out | Tensor | Required | Attention computation output. Its shape and data type are the same as those of `q`. | bfloat16/float16 | ND | Same as `q` |
 | softmax_lse | Tensor | Optional | Returns the log-sum-exp result of softmax when `return_softmax_lse=True`. Returns an empty tensor when `False`. | float32 | ND | When `True`, the shape is `(b, kv_n, q_s, q_n/kv_n)` for `BSND` or `(kv_n, q_t, q_n/kv_n)` for `TND`.<br>When `False`, the shape is `[0]`. |
@@ -244,6 +244,13 @@ cann_ops_transformer.sparse_flash_mla(
   - `cu_seqlens_q`, `cu_seqlens_ori_kv`, and `cu_seqlens_cmp_kv` must satisfy: the first element is 0, and the entire sequence is monotonically non-decreasing, that is, each element is not less than its previous element.
   - `sparse_flash_mla_metadata` and `sparse_flash_mla` are called in two phases. The input parameters that participate in task splitting must be consistent between the two calls. Otherwise, undefined behavior may occur.
   - This API supports the single-operator mode and TorchAir graph mode, and can be used for training and inference use cases.
+
+  <!-- npu="A3,910b" id5 -->
+  - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: `topk_value_mode` supports only 1.
+  <!-- end id5 -->
+  <!-- npu="950" id6 -->
+  - <term>Ascend 950PR&950DT products</term>: `topk_value_mode` supports 1 and 2.
+  <!-- end id6 -->
 
 ### Feature Parameter Group
 
@@ -284,7 +291,7 @@ Parameters involved in task splitting in `sparse_flash_mla_metadata` and `sparse
 | ori_win_right | int32; -1 or non-negative in the interface definition. | Optional. | Must be consistent with the main API. | <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: -1 or non-negative values are supported for DSpark; only 0 is supported for other use cases. <term>Ascend 950PR&950DT products</term>: Blocked if the value is less than -1. Applies only to the `ori_kv` side. |
 | layout_q | string; only `BSND` and `TND` are supported. | Optional, default `BSND`. | Must be consistent with the dimensions of q, the main API, and length-related tensors. | Only the following combinations with `layout_kv` are supported: `BSND`/`BSND`, `TND`/`TND`, `BSND`/`PA_BBND`, and `TND`/`PA_BBND`. DSpark on Atlas A2/A3 does not support `BSND`/`PA_BBND`. |
 | layout_kv | string; only `BSND`, `TND`, and `PA_BBND` are supported. | Optional, default `BSND`. | Must be consistent with the dimensions of `ori_kv` and `cmp_kv` and with the main API. | Must be the same as `layout_q` in non-PA scenarios; Block Table and `seqused_ori_kv` are required in the PA scenario. |
-| has_ori_kv | bool. | Required; must be consistent with the actual passed-in state of the main API. | Must be equivalent to `ori_kv is not None`. | Must be True in all three supported scenarios. |
+| has_ori_kv | bool. | Optional; None is interpreted as True. The effective value must be consistent with the actual passed-in state of the main API. | Must be equivalent to `ori_kv is not None`. | Must be True in all three supported scenarios. |
 | has_cmp_kv | bool. | Required; must be consistent with the actual passed-in state of the main API. | Must be equivalent to `cmp_kv is not None`. | False for SWA; True for CSA/HCA. |
 | metadata (output) | Tensor; `int32`, ND, shape (ceil((9 × AIC + 8 × AIV) / 1024) × 1024,). | Always output. | Must be used as the `metadata` input of the main API with the same set of parameters. | Reusing `metadata` generated with different layout, length, or mode parameters is not allowed. |
 
@@ -299,8 +306,8 @@ Length and optional tensor checks:
 | seqused_ori_kv | `int32`, ND, shape (b,); each item is non-negative and does not exceed the corresponding `ori_kv` length. | Required in the PA scenario; optional in other scenarios. | b must be consistent with `ori_kv` and the Block Table. | Determines the effective kv prefix of each sequence in the PA scenario. Tensor values are guaranteed by the user. |
 | seqused_cmp_kv | `int32`, ND, shape (b,); each item is non-negative and does not exceed the corresponding `cmp_kv` length. | Optional. | b must be consistent with `cmp_kv`. | Overrides the effective length logic on the cmp side when explicitly passed in. Tensor values are guaranteed by the user. |
 | cmp_residual_kv | `int32`, ND, shape (b,); each item satisfies `0 <= value < cmp_ratio`. | Required for CSA/HCA; not passed for SWA. | Must be passed to both the `metadata` API and the main API. | Must satisfy `cmp_len * cmp_ratio + residual = ori_len_for_cmp_mask`. Tensor values are guaranteed by the user. |
-| ori_topk_length | `int32`, ND, shape (b, q_s, kv_n) or (q_t, kv_n). | Must be passed in when ori_mask_mode=0 and `ori_sparse_indices` is not empty; passing it in is not supported in other scenarios. | Must be consistent with `ori_topk=0` and `ori_sparse_indices=None`. | Passing it in is not supported when ori_mask_mode is not 0. |
-| cmp_topk_length | `int32`, ND, shape (b, q_s, kv_n) or (q_t, kv_n). | Checked only when `cmp_kv` is passed in; must be passed in when cmp_mask_mode=0 and `cmp_sparse_indices` is not empty; passing it in is not supported in other scenarios. | Must be consistent with the state of `cmp_topk` and `cmp_sparse_indices`. | None. |
+| ori_topk_length | `int32`, ND, shape (b, q_s, kv_n) or (q_t, kv_n). | Required when `has_ori_kv=True`, `ori_topk != 0` and `ori_mask_mode=0`. | Use the same input for the main API. | - |
+| cmp_topk_length | `int32`, ND, shape (b, q_s, kv_n) or (q_t, kv_n). | Required when `has_cmp_kv=True`, `cmp_topk != 0` and `cmp_mask_mode=0`. | Use the same input for the main API. | - |
 
 #### Common Parameter Group
 
@@ -308,7 +315,7 @@ Length and optional tensor checks:
 - `layout_q` and `layout_kv` support only the `BSND`/`BSND`, `TND`/`TND`, `BSND`/`PA_BBND`, and `TND`/`PA_BBND` combinations. In use cases not involving `PA_BBND`, the two must be the same. DSpark on Atlas A2/A3 does not support `BSND`/`PA_BBND`.
 - When `layout_q="BSND"`, `q` must be a 4D tensor. When `layout_q="TND"`, `q` must be a 3D tensor and `cu_seqlens_q` must be passed in.
 - When `layout_kv="BSND"` or `layout_kv="PA_BBND"`, kv must be a 4D tensor. When `layout_kv="TND"`, kv must be a 3D tensor. When `layout_kv="TND"`, `cu_seqlens_ori_kv` must be passed in. If `cmp_kv` is passed in, `cu_seqlens_cmp_kv` must also be passed in.
-- `metadata` must contain at least `ceil((9 × AIC + 8 × AIV) / 1024) × 1024` `int32` elements. `topk_value_mode` supports only 1.
+- `metadata` must contain at least `ceil((9 × AIC + 8 × AIV) / 1024) × 1024` `int32` elements.
 - `ori_kv` and `cmp_kv` allow non-contiguous memory with inter-row padding. The API obtains stride information through aclNN and passes it to the underlying operator.
 
 | Parameter | Single-Parameter Check | Existence Check | Consistency Check | Feature Cross-Check |
@@ -342,12 +349,19 @@ Layout matching relationship table:
 
 | Parameter | Single-Parameter Check | Existence Check | Consistency Check | Feature Cross-Check |
 | :--- | :--- | :--- | :--- | :--- |
-| ori_sparse_indices | `int32`, ND; (b, q_s, kv_n, ori_kv_k) for BSND, (q_t, kv_n, ori_kv_k) for TND. | Required for DSpark on Atlas A2/A3. | Must be consistent with `ori_topk=0` and `ori_topk_length=None`. | When mask mode != 0, the valid length must be consistent with the sequence length actually participating in computation, and topk_length cannot be passed in. When mask mode == 0, ori_kv_k needs to be greater than or equal to the corresponding topklength. |
+| ori_sparse_indices | `int32`, ND; (b, q_s, kv_n, ori_kv_k) for BSND, (q_t, kv_n, ori_kv_k) for TND. | See the DSpark requirement below. | Must match the `ori_topk` and `ori_topk_length` configuration. | When mask mode != 0, the valid length must be consistent with the sequence length actually participating in computation, and support for passing topk_length depends on the platform. When mask mode == 0, ori_kv_k needs to be greater than or equal to the corresponding topklength. |
 | cmp_sparse_indices | `int32`, ND; (b, q_s, kv_n, cmp_kv_k) for `BSND`, (q_t, kv_n, cmp_kv_k) for `TND`; values must be -1 or valid cmp token indices. | Required for CSA only; must not be passed in for SWA/HCA. | b/q_t and kv_n must be consistent with `q`, and cmp_kv_k must be consistent with `cmp_topk`. | <term>Atlas A3 products</term>: intercepted when cmp_kv_k is greater than 8192 or less than or equal to 0; <term>Ascend 950PR&950DT products</term>: intercepted when cmp_kv_k is less than or equal to 0. Invalid positions are filled with -1, and users must ensure the actual index values. |
-| ori_topk_length | `int32`, ND, shape (b, q_s, kv_n) or (q_t, kv_n). | Required for DSpark on Atlas A2/A3. | Must be consistent with `ori_sparse_indices=None` and `ori_topk=0`. | If passed in, `seqused_ori_kv` is not required. |
-| cmp_topk_length | `int32`, ND, shape (b, q_s, kv_n) or (q_t, kv_n). | `cmp_topk_length` must be passed in for ori+cmp sparsity. | Must be consistent with the states of `cmp_sparse_indices` and `cmp_topk`. | Optional for CSA/ALL_CSA use cases; cannot be passed in for other use cases. If passed in, `seqused_cmp_kv` is not required. |
+| ori_topk_length | `int32`, ND, shape (b, q_s, kv_n) or (q_t, kv_n). | Required when `ori_mask_mode=0` and `ori_sparse_indices` is present. | Must match the `ori_sparse_indices` and `ori_topk` configuration. | If provided, `seqused_ori_kv` is not required. |
+| cmp_topk_length | `int32`, ND, shape (b, q_s, kv_n) or (q_t, kv_n). | Required when `cmp_mask_mode=0` and `cmp_sparse_indices` is present. | Must be consistent with the states of `cmp_sparse_indices` and `cmp_topk`. | If provided, `seqused_cmp_kv` is not required. |
 | cmp_ratio | int32; 1 for the SWA use case, range 1-128 for CSA/HCA use cases. | Optional, default 1. | Must be consistent with `metadata`, the length of `cmp_kv`, and `cmp_residual_kv`. | <term>Atlas A3 products</term>: no restriction for SWA; intercepted when the CSA value is not 1, 2, or 4 or the HCA value is not 128; <term>Ascend 950PR&950DT products</term>: intercepted when the SWA value is not 1 or the CSA/HCA value is out of 1-128. |
-| topk_value_mode | int32; only 1 is supported. | Optional, default 1. | Must be consistent with the index value convention of `cmp_sparse_indices`. | Not involved in `metadata` generation; values other than 1 should be intercepted. |
+| topk_value_mode | int32; 1 or 2. | Optional, default 1. | Must be consistent with the index value convention of `cmp_sparse_indices`. | Not involved in `metadata` generation. Mode 2 additionally requires `layout_kv=PA_BBND` and at least one of `ori_sparse_indices` or `cmp_sparse_indices`. |
+
+<!-- npu="A3,910b" id10 -->
+- <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: DSpark requires `ori_sparse_indices`. The presence check does not reject `ori_topk_length` or `cmp_topk_length` in other scenarios.
+<!-- end id10 -->
+<!-- npu="950" id11 -->
+- <term>Ascend 950PR&950DT products</term>: Pass `ori_topk_length` or `cmp_topk_length` only when the corresponding mask mode is 0 and the corresponding sparse indices are provided.
+<!-- end id11 -->
 
 #### SeqLengths and Mask Parameter Group
 

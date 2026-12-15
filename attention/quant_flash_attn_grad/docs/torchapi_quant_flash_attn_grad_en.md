@@ -485,7 +485,7 @@ Common fields in the documentation constraints are defined as follows:
   - All use cases that trigger an empty Tensor will be intercepted and report errors.
 
 - The parameters cu_seqlens_q, cu_seqlens_kv, seqused_q, seqused_kv, and attn_mask are tensors. Since the operator cannot obtain the specific values of the tensors during the Tiling phase, the tiling side does not validate the values, and users must ensure correctness. If invalid values are passed for the preceding parameters, undefined behavior (such as precision issues and program crashes caused by illegal memory access) will be triggered.
-- The input parameters of quant_flash_attn_metadata and quant_flash_attn_grad must be consistent during the call. Since the operator is called through two APIs in phases, the operator cannot validate them itself, and customers must ensure correctness. If the parameters passed to the APIs are inconsistent, undefined behavior (such as precision issues and program crashes caused by illegal memory access) occurs.
+- Parameters representing the same configuration in quant_flash_attn_metadata and quant_flash_attn_grad must be consistent during the call. For non-TND layouts, the metadata API requires max_seqlen or seqused to specify sequence lengths, while the grad API max_seqlen parameters must remain at the default -1; ensure the metadata lengths match the grad input shapes. Since the operator is called through two APIs in phases, the operator cannot validate them itself, and customers must ensure correctness. If the parameters passed to the APIs are inconsistent, undefined behavior (such as precision issues and program crashes caused by illegal memory access) occurs.
 
 - Validation of q, k, v, dout, and attn_out:
 
@@ -703,7 +703,7 @@ Common fields in the documentation constraints are defined as follows:
                 <td>softmax_lse</td>
                 <td>                    <ul>
                         <li>tensor_type only supports float32.</li>
-                        <li>shape is (B, Q_N, Q_S).</li>
+                        <li>For BSND/BNSD the shape is (B, Q_N, Q_S); for TND it is (Q_N, Q_T).</li>
                     </ul>
                 </td>
             </tr>

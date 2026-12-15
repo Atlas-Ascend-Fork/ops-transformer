@@ -134,7 +134,7 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
             <td>BFLOAT16, FLOAT16</td>
             <td>ND</td>
             <td>(B,S1,N1,D), (T1,N1,D)<br>
-            B: Support Generalization; S1: Support Generalization; N1: Support 1-128; D: A2/A3 supports 256 or 512, and A5 supports only 512; T1: B × S1
+            B: Support Generalization; S1: Support Generalization; N1: Support 1-128; D: A2/A3 supports 256 or 512, and A5 supports only 512; T1: sum of Query sequence lengths across batches
             </td>
             <td>√</td>
         </tr>
@@ -147,7 +147,7 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
             <td>BFLOAT16, FLOAT16</td>
             <td>ND</td>
             <td>(B,S2,N2,D), (T2,N2,D)<br>
-            B: Keep Consistent with the B of q; S2: supports generalization; N2: 1; D: A2/A3 supports 256 or 512, and A5 supports only 512; T2: B × S2
+            B: Keep Consistent with the B of q; S2: supports generalization; N2: 1; D: A2/A3 supports 256 or 512, and A5 supports only 512; T2: sum of Key sequence lengths across batches
             </td>
             <td>√</td>
         </tr>
@@ -160,7 +160,7 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
             <td>FLOAT32</td>
             <td>ND</td>
             <td>(B,N2,S1,G) or (N2,T1,G)<br>
-            B: Keep consistent with B of q; N2: 1; S1: Keep consistent with S1 of q; G: N1/N2; T1: B × S1
+            B: Keep consistent with B of q; N2: 1; S1: Keep consistent with S1 of q; G: N1/N2; T1: sum of Query sequence lengths across batches
             </td>
             <td>√</td>
         </tr>
@@ -180,11 +180,11 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
         <tr>
             <td>cuSeqlensQOptional (aclTensor*)</td>
             <td>Input</td>
-            <td>Number of valid Query tokens in each batch.</td>
+            <td>Prefix sums of Query sequence lengths across batches.</td>
             <td>            <ul>
                 <li>Optional: this parameter exists when layout is TND.</li>
                 <li>The length is consistent with B+1.</li>
-                <li>The cumulative sum is consistent with T1.</li>
+                <li>The final element equals T1.</li>
             </ul>
             </td>
             <td>INT32</td>
@@ -195,11 +195,11 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
         <tr>
             <td>cuSeqlensKOptional (aclTensor*)</td>
             <td>Input</td>
-            <td>Number of valid Key tokens in each batch.</td>
+            <td>Prefix sums of Key sequence lengths across batches.</td>
             <td>            <ul>
                 <li>Optional: Available when layout is TND.</li>
                 <li>The length is consistent with B+1.</li>
-                <li>The cumulative sum is consistent with T2.</li>
+                <li>The final element equals T2.</li>
             </ul>
             </td>
             <td>INT32</td>
@@ -336,12 +336,12 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
             <td>softmaxL1Norm (aclTensor*)</td>
             <td>Output</td>
             <td>Indicates the softmax L1Norm result computed from q and k. The formula is reduceG(softmax)/G.</td>
-            <td>            If sparse indices exist, this output is not empty; otherwise, this output is empty.
+            <td>            With sparse indices, the output shape matches the indices. Without sparse indices, the output uses the dense key dimension.
             </td>
             <td>FLOAT32</td>
             <td>ND</td>
-            <td>(B,S1,N2,S2), (T1,N2,T2)<br>
-            B: consistent with the B of q; S1: consistent with the S1 of q; N2: 1; S2: consistent with the S2 of k; T1: B × S1; T2: B × S2
+            <td>With sparse indices: same shape as sparseIndicesOptional.<br>Without sparse indices: BSND (B,S1,N2,S2); TND (T1,N2,maxSeqlenK).<br>
+            B: consistent with the B of q; S1: consistent with the S1 of q; N2: 1; S2: consistent with the S2 of k; T1: sum of Query sequence lengths across batches; T2: sum of Key sequence lengths across batches
             </td>
             <td>√</td>
         </tr>

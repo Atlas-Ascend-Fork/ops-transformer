@@ -30,10 +30,10 @@
     - Non-quantized scenario:
 
     $$
-    score = Maxpool[(scale \cdot) Q_{idx}@K_{idx}^{T} + atten\_mask] + local\_mask
+    score = \operatorname{ApplyLocalMask}(Maxpool[(scale \cdot) Q_{idx}@K_{idx}^{T} + atten\_mask])
     $$
 
-    There is no $scale$ in the non-quantized scenario. When `sparseMode=3`, $atten\_mask$ is right-down causal. When `sparseMode=0`, it is not applied. $local\_mask$ is generated from `startLoc`, `initBlocks`, and `localBlocks`, and writes high scores to blocks that must be kept.
+    There is no $scale$ in the non-quantized scenario. When `sparseMode=3`, $atten\_mask$ is right-down causal. When `sparseMode=0`, it is not applied. $local\_mask$ is generated from `startLoc`, `initBlocks`, and `localBlocks`. It overwrites the scores of blocks that must be kept with high values and leaves all other scores unchanged.
 
     `returnChoice=0` writes `score` only. When `returnChoice` is 1 or 2, TopK continues on the valid columns of each $(h,t)$. For `sparseMode=3`, $visibleEnd=\mathrm{clamp}(kv-q+t_{off}+1,0,kv)$. For `sparseMode=0`, $visibleEnd=kv$. Under PageAttention, $BlockCap$ is the smaller of the `blockTable` width and the logical-block limit; otherwise it is the logical-block limit.
 
@@ -760,7 +760,7 @@ private:
     std::vector<aclTensor*> tensors_;
 };
 
-/// CPU 参考：score = Maxpool[(scale·)Q@Kᵀ + atten_mask] + local_mask
+/// CPU 参考：Maxpool 后用 local_mask 覆盖强制保留 block 的分数
 void ComputeGolden(const TestCase& tc, const std::vector<int32_t>& actualSeqQlen,
                    const std::vector<int32_t>& actualSeqKlen, const std::vector<int32_t>& blockTable, int64_t maxBlocks,
                    int64_t scoreStride, int64_t totalQ, const std::vector<float>& queryF,

@@ -500,6 +500,7 @@ The following sample code is for reference only. For details about compilation a
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <iostream>

@@ -230,7 +230,7 @@ aclnnStatus aclnnDenseLightningIndexerSoftmaxLseV2(
       <td>cmpRatio (int64_t)</td>
       <td>Input</td>
       <td>Indicates the compression ratio of the key.</td>
-      <td>Value range: [1, 128], indicating no compression.</td>
+      <td>Value range: [1, 128], where 1 indicates no compression.</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -582,7 +582,7 @@ int main() {
   ret = CreateAclTensor(metadataHostData, metadataShape, &metadataDeviceAddr, aclDataType::ACL_INT32, &metadata);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-  // BSND layout, maskMode=0 (defaultMask), cmpRatio=1
+  // BSND layout, maskMode=0 (No mask), cmpRatio=1
   constexpr const char layoutQStr[] = "BSND";
   constexpr const char layoutKStr[] = "BSND";
   constexpr size_t layoutQLen = sizeof(layoutQStr);

@@ -175,7 +175,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
                   <td>注意力输出矩阵的梯度。</td>
                   <td>
                       <ul>
-                          <li>B、S1、N1与query保持一致；D为128。</li>
+                          <li>B、S1、N1、D与query保持一致；D的取值范围见对应layoutSparsePattern的约束。</li>
                           <li>不支持空Tensor。</li>
                       </ul>
                   </td>
@@ -217,11 +217,11 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
               <tr>
                   <td>sparseBlockIdx</td>
                   <td>输入</td>
-                  <td>稀疏块索引数组，指定每个KV块选择的Q块/token索引。</td>
+                  <td>稀疏块索引数组。layoutSparsePattern为0时指定每个Q token选择的KV块索引；为1时指定每个KV块选择的Q块/token索引。</td>
                   <td>
                       <ul>
                           <li>详细参考<a href="#layout对应关系说明">layout对应关系说明</a>。</li>
-                          <li>第4维maxS1应≥sparseBlockCount中所有元素的最大值。</li>
+                          <li>第4维容量须≥sparseBlockCount中所有元素的最大值；layoutSparsePattern为0时对应maxKvBlockCount，为1时对应maxS1，具体限制见约束说明。</li>
                           <li>不支持空Tensor。</li>
                       </ul>
                   </td>
@@ -233,7 +233,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
               <tr>
                   <td>sparseBlockCount</td>
                   <td>输入</td>
-                  <td>指定每个KV块实际选择的Q数量。</td>
+                  <td>layoutSparsePattern为0时表示每个Q token选择的KV块数量；为1时表示每个KV块实际选择的Q数量。</td>
                   <td>详细参考<a href="#layout对应关系说明">layout对应关系说明</a>。不支持空Tensor。</td>
                   <td>INT32</td>
                   <td>ND</td>
@@ -313,7 +313,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
                       <ul>
                           <li>含两个元素[blockShapeX, blockShapeY]。</li>
                           <li>blockShapeX当前仅支持1。</li>
-                          <li>blockShapeY须≥128且按64对齐。</li>
+                          <li>blockShapeY的取值由layoutSparsePattern决定，详见约束说明。</li>
                       </ul>
                   </td>
                   <td>INT64</td>
@@ -410,7 +410,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
                   <td>residualBlockMode</td>
                   <td>输入</td>
                   <td>表示KV序列以blockShapeY为单位进行稀疏后，尾部不完整块的状态。</td>
-                  <td>当前仅支持取0，表示尾部不完整块是否参与运算由sparseBlockIdx传入的值决定。1表示尾部不完整块必定参与运算，但必定不包含在sparseBlockIdx中，当前不支持。</td>
+                  <td>layoutSparsePattern为1时取0，尾部不完整块是否参与运算由sparseBlockIdx决定；layoutSparsePattern为0时取1，尾部不完整块自动参与运算且不包含在sparseBlockIdx中。</td>
                   <td>INT64</td>
                   <td>-</td>
                   <td>-</td>

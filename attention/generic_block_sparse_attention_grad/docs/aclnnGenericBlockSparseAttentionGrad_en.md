@@ -173,7 +173,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
                   <td>Input</td>
                   <td>Gradient of the attention output matrix.</td>
                   <td>                      <ul>
-                          <li>B, S1, and N1 are consistent with query; D is 128.</li>
+                          <li>B, S1, N1, and D match query; see the constraints for the selected layoutSparsePattern for the supported D range.</li>
                           <li>Empty Tensor Not Supported.</li>
                       </ul>
                   </td>

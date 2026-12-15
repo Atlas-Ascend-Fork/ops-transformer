@@ -179,8 +179,8 @@
 ## 函数原型
 
 ```python
-cann_ops_transformer.fused_causal_conv1d_.inplace_fused_causal_conv1d(
-    x, weight, conv_states, *, query_start_loc=None, cache_indices=None, initial_state_mode=None, bias=None, num_accepted_tokens=None, num_computed_tokens=None, block_idx_first_scheduled_token=None, block_idx_last_scheduled_token=None, initial_state_idx=None, activation="None", pad_slot_id=-1, max_query_len=-1, residual_connection=1, block_size=128, conv_mode=1, max_draft_tokens=7
+cann_ops_transformer.ops.fused_causal_conv1d_.inplace_fused_causal_conv1d(
+    x, weight, conv_states, *, query_start_loc=None, cache_indices=None, initial_state_mode=None, bias, num_accepted_tokens=None, num_computed_tokens=None, block_idx_first_scheduled_token=None, block_idx_last_scheduled_token=None, initial_state_idx=None, activation="None", pad_slot_id=-1, max_query_len=-1, residual_connection=1, block_size=128, conv_mode=1, max_draft_tokens=7
 ) -> None
 ```
 
@@ -194,7 +194,7 @@ cann_ops_transformer.fused_causal_conv1d_.inplace_fused_causal_conv1d(
 | query_start_loc | Tensor | 可选 | 变长序列起始位置索引。变长场景必须提供，固定batch场景可传空Tensor。默认值为None。 | int32 | [batch+1] |
 | cache_indices | Tensor | 可选 | 缓存索引，指定每个序列对应的缓存状态在conv_states中的索引。默认None使用恒等映射。 | int32 | [batch] |
 | initial_state_mode | Tensor | 可选 | 初始状态标志。1=使用缓存历史，0=零初始化（冷启动）。默认None全部零初始化。 | int32 | [batch] |
-| bias | Tensor | 可选 | 卷积偏置，默认None表示不使用。 | 同x | [dim] |
+| bias | Tensor | 必选 | 卷积偏置。若不使用偏置，请显式传入 `bias=None`。 | 同x | [dim] |
 | num_accepted_tokens | Tensor | 可选 | 当前batch的投机数。 | int32 | [batch] |
 | num_computed_tokens | Tensor | 可选 | 当前batch已经处理的token总数，用于判断初始状态。 | int32 | [batch] |
 | block_idx_first_scheduled_token | Tensor | 可选 | 当前batch的起始位置对应的block索引。 | int32 | [batch] |

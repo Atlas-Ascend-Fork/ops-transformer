@@ -30,10 +30,10 @@
     - 完整公式（含因果mask与local_mask）：
 
     $$
-    score = Maxpool[(scale \cdot) Q_{idx}@K_{idx}^{T} + atten\_mask] + local\_mask
+    score = \operatorname{ApplyLocalMask}(Maxpool[(scale \cdot) Q_{idx}@K_{idx}^{T} + atten\_mask])
     $$
 
-    非量化时没有$scale$。`sparseMode=3`时$atten\_mask$为右下因果；`sparseMode=0`时不叠加。$local\_mask$由`startLoc`、`initBlocks`、`localBlocks`生成，对强制保留的block写入高分。
+    非量化时没有$scale$。`sparseMode=3`时$atten\_mask$为右下因果；`sparseMode=0`时不叠加。$local\_mask$由`startLoc`、`initBlocks`、`localBlocks`生成，将强制保留的block的分数覆盖为高分，其余block的分数保持不变。
 
     `returnChoice=0`时只输出上面的`score`。`returnChoice`为1或2时，对每个$(h,t)$在有效列上继续取TopK。`sparseMode=3`时$visibleEnd=\mathrm{clamp}(kv-q+t_{off}+1,0,kv)$，`sparseMode=0`时$visibleEnd=kv$。$BlockCap$在PageAttention下取`blockTable`宽度与逻辑块上限的较小值，否则为逻辑块上限。
 
@@ -762,7 +762,7 @@ private:
     std::vector<aclTensor*> tensors_;
 };
 
-/// CPU 参考：score = Maxpool[(scale·)Q@Kᵀ + atten_mask] + local_mask
+/// CPU 参考：Maxpool 后用 local_mask 覆盖强制保留 block 的分数
 void ComputeGolden(const TestCase& tc, const std::vector<int32_t>& actualSeqQlen,
                    const std::vector<int32_t>& actualSeqKlen, const std::vector<int32_t>& blockTable, int64_t maxBlocks,
                    int64_t scoreStride, int64_t totalQ, const std::vector<float>& queryF,

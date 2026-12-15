@@ -318,7 +318,7 @@ aclnnStatus aclnnPromptFlashAttentionV3(
         <td>Input</td>
         <td>Indicates high-precision or high-performance selection.</td>
         <td>For comprehensive constraints, see <a href="#constraints">Constraints</a>.</td>
-        <td>INT8</td>
+        <td>INT64</td>
         <td>-</td>
         <td>1</td>
         <td>-</td>

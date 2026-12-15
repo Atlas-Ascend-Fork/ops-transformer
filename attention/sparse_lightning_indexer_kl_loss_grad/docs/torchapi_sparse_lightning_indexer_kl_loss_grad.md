@@ -208,7 +208,7 @@ cann_ops_transformer.sparse_lightning_indexer_kl_loss_grad(
 - `q`、`k` 的数据类型必须保持一致，支持 `float16` 和 `bfloat16`。
 - `w`、`attn_softmax_l1_norm`、`dw`、`softmax_out` 的数据类型应为 `float32`。
 - `sparse_indices`、`cu_seqlens_q`、`cu_seqlens_k`、`seqused_q`、`seqused_k`、`cmp_residual_k`、`metadata` 的数据类型应为 `int32`。
-- `layout_q` 和 `layout_k` 支持 `BSND` 和 `TND`。
+- `layout_q` 和 `layout_k` 支持 `BSND` 和 `TND`。生成配套 metadata 时，两次调用的 `layout_q`、`layout_k` 和 `mask_mode` 应显式传入一致的值：metadata 默认布局为 `BSND`、mask_mode 为 0，主接口默认布局为 `TND`、mask_mode 为 3。
 - `layout_q="TND"` 时需要传入 `cu_seqlens_q`；`layout_k="TND"` 时需要传入 `cu_seqlens_k`。
 - 当前 `num_heads_k` 仅支持1。
 - `sparse_indices`、`cu_seqlens_q`、`cu_seqlens_k`、`seqused_q`、`seqused_k`、`cmp_residual_k` 的内部值约束无法进行校验，调用者须保证传入值满足约束；若传入非法值，算子行为未定义，不保证返回参数错误码或得到正确结果。

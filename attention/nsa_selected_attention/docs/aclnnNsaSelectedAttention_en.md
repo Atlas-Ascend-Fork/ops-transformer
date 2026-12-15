@@ -434,7 +434,7 @@ template <typename T> void CopyOutResult(int64_t outIndex, std::vector<int64_t> 
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
     if(outIndex == 2) {
         for (int64_t i = 0; i < size; i++) {
-            LOG_PRINT("attention out result is: %f\n", i, resultData[i]);
+            LOG_PRINT("attention out result[%lld] is: %f\n", static_cast<long long>(i), aclFloat16ToFloat(static_cast<aclFloat16>(resultData[i])));
         }
     }
 }
@@ -486,9 +486,13 @@ int CreateAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &
 void FreeResource(aclTensor *q, aclTensor *k, aclTensor *v, aclTensor *attentionOut, aclTensor *softmaxMax,
     aclTensor *softmaxSum, void *qDeviceAddr, void *kDeviceAddr, void *vDeviceAddr, void *attentionOutDeviceAddr,
     void *softmaxMaxDeviceAddr, void *softmaxSumDeviceAddr, uint64_t workspaceSize, void *workspaceAddr,
-    int32_t deviceId, aclrtContext *context, aclrtStream *stream)
+    int32_t deviceId, aclrtContext *context, aclrtStream *stream, aclTensor *topKIndices,
+    void *topKIndicesDeviceAddr, aclIntArray *actualSeqQLenOptional, aclIntArray *actualSeqKvLenOptional)
 {
     // Release aclTensor and aclScalar. Modify the code according to the specific API definition.
+    if (topKIndices != nullptr) { aclDestroyTensor(topKIndices); }
+    if (actualSeqQLenOptional != nullptr) { aclDestroyIntArray(actualSeqQLenOptional); }
+    if (actualSeqKvLenOptional != nullptr) { aclDestroyIntArray(actualSeqKvLenOptional); }
     if (q != nullptr) {
         aclDestroyTensor(q);
     }
@@ -509,6 +513,7 @@ void FreeResource(aclTensor *q, aclTensor *k, aclTensor *v, aclTensor *attention
     }
 
     // Release device resources.
+    if (topKIndicesDeviceAddr != nullptr) { aclrtFree(topKIndicesDeviceAddr); }
     if (qDeviceAddr != nullptr) {
         aclrtFree(qDeviceAddr);
     }
@@ -602,7 +607,7 @@ int main()
     std::vector<aclFloat16> kHostData(GetShapeSize(kShape), fp16One);
     std::vector<aclFloat16> vHostData(GetShapeSize(vShape), fp16One);
     std::vector<int32_t> topkIndicesHostData(GetShapeSize(topKIndicesShape), 2);
-    std::vector<float> attentionOutHostData(GetShapeSize(attentionOutShape), 0.0);
+    std::vector<aclFloat16> attentionOutHostData(GetShapeSize(attentionOutShape), aclFloatToFloat16(0.0));
     std::vector<float> softmaxMaxHostData(GetShapeSize(softmaxMaxShape), 0.0);
     std::vector<float> softmaxSumHostData(GetShapeSize(softmaxSumShape), 0.0);
     uint64_t workspaceSize = 0;
@@ -613,39 +618,39 @@ int main()
     CHECK_RET(ret == ACL_SUCCESS,
               FreeResource(q, k, v, attentionOut, softmaxMax, softmaxSum, qDeviceAddr, kDeviceAddr, vDeviceAddr,
                   attentionOutDeviceAddr, softmaxMaxDeviceAddr, softmaxSumDeviceAddr, workspaceSize, workspaceAddr,
-                  deviceId, &context, &stream);
+                  deviceId, &context, &stream, topKIndices, topKIndicesDeviceAddr, actualSeqQLenOptional, actualSeqKvLenOptional);
               return ret);
     ret = CreateAclTensor(kHostData, kShape, &kDeviceAddr, aclDataType::ACL_FLOAT16, &k);
     CHECK_RET(ret == ACL_SUCCESS,
               FreeResource(q, k, v, attentionOut, softmaxMax, softmaxSum, qDeviceAddr, kDeviceAddr, vDeviceAddr,
                   attentionOutDeviceAddr, softmaxMaxDeviceAddr, softmaxSumDeviceAddr, workspaceSize, workspaceAddr,
-                  deviceId, &context, &stream);
+                  deviceId, &context, &stream, topKIndices, topKIndicesDeviceAddr, actualSeqQLenOptional, actualSeqKvLenOptional);
               return ret);
     ret = CreateAclTensor(vHostData, vShape, &vDeviceAddr, aclDataType::ACL_FLOAT16, &v);
     CHECK_RET(ret == ACL_SUCCESS,
               FreeResource(q, k, v, attentionOut, softmaxMax, softmaxSum, qDeviceAddr, kDeviceAddr, vDeviceAddr,
                   attentionOutDeviceAddr, softmaxMaxDeviceAddr, softmaxSumDeviceAddr, workspaceSize, workspaceAddr,
-                  deviceId, &context, &stream);
+                  deviceId, &context, &stream, topKIndices, topKIndicesDeviceAddr, actualSeqQLenOptional, actualSeqKvLenOptional);
               return ret);
     ret = CreateAclTensor(topkIndicesHostData, topKIndicesShape, &topKIndicesDeviceAddr, aclDataType::ACL_INT32, &topKIndices);
     CHECK_RET(ret == ACL_SUCCESS,
               FreeResource(q, k, v, attentionOut, softmaxMax, softmaxSum, qDeviceAddr, kDeviceAddr, vDeviceAddr,
                   attentionOutDeviceAddr, softmaxMaxDeviceAddr, softmaxSumDeviceAddr, workspaceSize, workspaceAddr,
-                  deviceId, &context, &stream);
+                  deviceId, &context, &stream, topKIndices, topKIndicesDeviceAddr, actualSeqQLenOptional, actualSeqKvLenOptional);
               return ret);
     ret = CreateAclTensor(attentionOutHostData, attentionOutShape, &attentionOutDeviceAddr, aclDataType::ACL_FLOAT16,
                           &attentionOut);
     CHECK_RET(ret == ACL_SUCCESS,
               FreeResource(q, k, v, attentionOut, softmaxMax, softmaxSum, qDeviceAddr, kDeviceAddr, vDeviceAddr,
                   attentionOutDeviceAddr, softmaxMaxDeviceAddr, softmaxSumDeviceAddr, workspaceSize, workspaceAddr,
-                  deviceId, &context, &stream);
+                  deviceId, &context, &stream, topKIndices, topKIndicesDeviceAddr, actualSeqQLenOptional, actualSeqKvLenOptional);
               return ret);
     ret = CreateAclTensor(softmaxMaxHostData, softmaxMaxShape, &softmaxMaxDeviceAddr, aclDataType::ACL_FLOAT,
                           &softmaxMax);
     CHECK_RET(ret == ACL_SUCCESS,
               FreeResource(q, k, v, attentionOut, softmaxMax, softmaxSum, qDeviceAddr, kDeviceAddr, vDeviceAddr,
                   attentionOutDeviceAddr, softmaxMaxDeviceAddr, softmaxSumDeviceAddr, workspaceSize, workspaceAddr,
-                  deviceId, &context, &stream);
+                  deviceId, &context, &stream, topKIndices, topKIndicesDeviceAddr, actualSeqQLenOptional, actualSeqKvLenOptional);
               return ret);
 
     ret = CreateAclTensor(softmaxSumHostData, softmaxSumShape, &softmaxSumDeviceAddr, aclDataType::ACL_FLOAT,
@@ -653,7 +658,7 @@ int main()
     CHECK_RET(ret == ACL_SUCCESS,
               FreeResource(q, k, v, attentionOut, softmaxMax, softmaxSum, qDeviceAddr, kDeviceAddr, vDeviceAddr,
                   attentionOutDeviceAddr, softmaxMaxDeviceAddr, softmaxSumDeviceAddr, workspaceSize, workspaceAddr,
-                  deviceId, &context, &stream);
+                  deviceId, &context, &stream, topKIndices, topKIndicesDeviceAddr, actualSeqQLenOptional, actualSeqKvLenOptional);
               return ret);
 
     // 3. Call the CANN operator library API. Replace it with the specific API name.
@@ -666,7 +671,7 @@ int main()
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnNsaSelectedAttentionGetWorkspaceSize failed. ERROR: %d\n", ret);
               FreeResource(q, k, v, attentionOut, softmaxMax, softmaxSum, qDeviceAddr, kDeviceAddr, vDeviceAddr,
                   attentionOutDeviceAddr, softmaxMaxDeviceAddr, softmaxSumDeviceAddr, workspaceSize, workspaceAddr,
-                  deviceId, &context, &stream);
+                  deviceId, &context, &stream, topKIndices, topKIndicesDeviceAddr, actualSeqQLenOptional, actualSeqKvLenOptional);
               return ret);
 
     // Allocate device memory based on the workspaceSize calculated by the first-phase API.
@@ -675,7 +680,7 @@ int main()
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret);
             FreeResource(q, k, v, attentionOut, softmaxMax, softmaxSum, qDeviceAddr, kDeviceAddr, vDeviceAddr,
                 attentionOutDeviceAddr, softmaxMaxDeviceAddr, softmaxSumDeviceAddr, workspaceSize, workspaceAddr,
-                deviceId, &context, &stream);
+                deviceId, &context, &stream, topKIndices, topKIndicesDeviceAddr, actualSeqQLenOptional, actualSeqKvLenOptional);
             return ret);
     }
 
@@ -684,7 +689,7 @@ int main()
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnNsaSelectedAttention failed. ERROR: %d\n", ret);
               FreeResource(q, k, v, attentionOut, softmaxMax, softmaxSum, qDeviceAddr, kDeviceAddr, vDeviceAddr,
                   attentionOutDeviceAddr, softmaxMaxDeviceAddr, softmaxSumDeviceAddr, workspaceSize, workspaceAddr,
-                  deviceId, &context, &stream);
+                  deviceId, &context, &stream, topKIndices, topKIndicesDeviceAddr, actualSeqQLenOptional, actualSeqKvLenOptional);
               return ret);
 
     // 4. (Boilerplate) Synchronize and wait for the task execution to complete.
@@ -692,7 +697,7 @@ int main()
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret);
               FreeResource(q, k, v, attentionOut, softmaxMax, softmaxSum, qDeviceAddr, kDeviceAddr, vDeviceAddr,
                   attentionOutDeviceAddr, softmaxMaxDeviceAddr, softmaxSumDeviceAddr, workspaceSize, workspaceAddr,
-                  deviceId, &context, &stream);
+                  deviceId, &context, &stream, topKIndices, topKIndicesDeviceAddr, actualSeqQLenOptional, actualSeqKvLenOptional);
               return ret);
 
     // 5. Obtain the output values. Copy the results from the device memory to the host side. Modify based on the specific API definition.
@@ -703,7 +708,7 @@ int main()
     // 6. Release aclTensor and aclScalar. Modify the code based on the specific API definition; release device resources.
     FreeResource(q, k, v, attentionOut, softmaxMax, softmaxSum, qDeviceAddr, kDeviceAddr, vDeviceAddr,
         attentionOutDeviceAddr, softmaxMaxDeviceAddr, softmaxSumDeviceAddr, workspaceSize, workspaceAddr,
-        deviceId, &context, &stream);
+        deviceId, &context, &stream, topKIndices, topKIndicesDeviceAddr, actualSeqQLenOptional, actualSeqKvLenOptional);
 
     return 0;
 }

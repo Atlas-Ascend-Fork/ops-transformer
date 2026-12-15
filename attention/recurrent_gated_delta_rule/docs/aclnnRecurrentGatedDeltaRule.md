@@ -162,7 +162,7 @@ aclnnStatus aclnnRecurrentGatedDeltaRule(
       <td>ssmStateIndices</td>
       <td>输入</td>
       <td>输入序列到状态矩阵的映射索引。</td>
-      <td><ul><li>不支持空Tensor。</li><li>state[ssmStateIndices[i]]表示第i个token的状态矩阵。</li></ul></td>
+      <td><ul><li>不支持空Tensor。</li><li>stateRef[ssmStateIndices[i]]表示第i个token的状态矩阵。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>
       <td>(T,)</td>
@@ -222,6 +222,16 @@ aclnnStatus aclnnRecurrentGatedDeltaRule(
       <td>workspaceSize</td>
       <td>输出</td>
       <td>返回需要在Device侧申请的workspace大小。</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+      <td>-</td>
+    </tr>
+    <tr>
+      <td>executor</td>
+      <td>输出</td>
+      <td>返回包含算子计算流程的执行器。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
