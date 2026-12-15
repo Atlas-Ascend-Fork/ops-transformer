@@ -237,6 +237,14 @@ private:
                                         static_cast<uint16_t>(realK_ * sizeof(stateType)), 0,
                                         static_cast<uint16_t>(dstStride), 0};
         DataCopyPadExtParams<stateType> padParams{true, 0, static_cast<uint8_t>(alignKState - realK_), 0};
+        if constexpr (std::is_same_v<stateType, float>) {
+            if (dstStride != 0) {
+                Duplicate<float>(stateLocal, 0.0f, alignK_ * curSingleV);
+                TEventID eventId = GetTPipePtr()->FetchEventID(HardEvent::V_MTE2);
+                SetFlag<HardEvent::V_MTE2>(eventId);
+                WaitFlag<HardEvent::V_MTE2>(eventId);
+            }
+        }
         DataCopyPad(stateLocal, initStateGm_[stateOffest], stateInParams, padParams);
         stateInQueue_.EnQue<stateType>(stateLocal);
         stateLocal = stateInQueue_.DeQue<stateType>();

@@ -229,6 +229,15 @@ private:
         uint64_t srcRowStride = DK_;
         uint64_t dstRowStride = alignDK_;
         LocalTensor<stateType> stateInUb = inputQueue1_.AllocTensor<stateType>();
+        if constexpr (std::is_same_v<stateType, float>) {
+            // The row copy skips a full FP32 block when the 8- and 16-element alignments differ.
+            if (alignDK_ - DK_ >= BLOCK_SIZE_32B / sizeof(float)) {
+                Duplicate<float>(stateInUb, 0.0f, alignDK_ * curSingleV);
+                TEventID eventId = GetTPipePtr()->FetchEventID(HardEvent::V_MTE2);
+                SetFlag<HardEvent::V_MTE2>(eventId);
+                WaitFlag<HardEvent::V_MTE2>(eventId);
+            }
+        }
         CopySingleMatrixNDToND(stateInUb, initStateGm_[stateGmOffset], dealRowCount, actDataLen, srcRowStride,
                                dstRowStride);
         inputQueue1_.EnQue<stateType>(stateInUb);
