@@ -11,53 +11,63 @@
 attention_update golden
 """
 
-__golden__ = {"kernel": {"attention_update": "attention_update_golden"}}
+__golden__ = {
+    "kernel": {"attention_update": "attention_update_golden"},
+    "aclnn": {"aclnnAttentionUpdate": "aclnn_attention_update_golden"},
+    "e2e": {"torch_npu.npu_attention_update": "torch_attention_update_golden"},
+}
 
 
-def attention_update_golden(lse, go, *, update_type=0, **kwargs):
-    """
-    Golden function for attention_update.
-    All the parameters (names and order) follow @attention_update_def.cpp without outputs.
-    lse / go are TensorList (ParamType=DYNAMIC) inputs: nested sequences of numpy.ndarray.
-    update_type / sp are attributes.
-
-    Args:
-        lse: TensorList of lse numpy.ndarray, shape (total_length,), float32
-        go: TensorList of localOut numpy.ndarray, shape (total_length, hd), float32/float16/bfloat16
-        **kwargs: {input,output}_{dtypes,ori_shapes,formats,ori_formats},
-                  full_soc_version, short_soc_version, testcase_name, sp
-
-    Returns:
-        (output, lse_m)
-    """
+def _to_torch_tensor(x):
     import torch
+
+    if isinstance(x, torch.Tensor):
+        return x.detach().cpu()
     from ttk.utilities import numpy_to_torch_tensor
+
+    return numpy_to_torch_tensor(x)
+
+
+def _to_numpy_tensor(x):
+    if x is None:
+        return None
     from ttk.utilities import torch_to_numpy_tensor
+
+    return torch_to_numpy_tensor(x)
+
+
+def _compute_attention_update(lse, go, *, update_type=0):
+    """Shared reference computation for kernel, aclnn, and e2e golden functions."""
+    import torch
 
     torch.set_printoptions(threshold=torch.inf)
 
-    dtype = go[0].dtype
-    dtype_str = str(dtype)
-
-    all_lse = []
-    all_localOut = []
-
-    for x_lse in lse:
-        lse_t = numpy_to_torch_tensor(x_lse)
-        all_lse.append(lse_t)
+    all_lse = [_to_torch_tensor(x_lse) for x_lse in lse]
+    all_local_out = []
+    out_dtype = None
 
     for x_out in go:
-        localOut = numpy_to_torch_tensor(x_out)
-        if dtype_str != "float32":
-            localOut = localOut.to(torch.float32)
-        all_localOut.append(localOut)
+        local_out = _to_torch_tensor(x_out)
+        if out_dtype is None:
+            out_dtype = local_out.dtype
+        if local_out.dtype in (torch.float16, torch.bfloat16):
+            local_out = local_out.to(torch.float32)
+        all_local_out.append(local_out)
 
-    all_lse = torch.stack(all_lse)
-    all_out = torch.stack(all_localOut)
+    if (
+        len(all_lse) == 1
+        and len(all_local_out) == 1
+        and all_lse[0].ndim == 2
+        and all_local_out[0].ndim == 3
+    ):
+        all_lse = all_lse[0]
+        all_out = all_local_out[0]
+    else:
+        all_lse = torch.stack(all_lse)
+        all_out = torch.stack(all_local_out)
 
     sp = all_out.shape[0]
     hd = all_out.shape[-1]
-
     total_length = all_out.shape[1]
 
     lse_max, _ = torch.max(all_lse, dim=0)
@@ -79,12 +89,60 @@ def attention_update_golden(lse, go, *, update_type=0, **kwargs):
 
     if update_type == 0:
         lse_out = torch.ones(0)
-    if dtype_str == "float16":
-        all_out = all_out.to(torch.float16)
-    elif dtype_str == "bfloat16":
-        all_out = all_out.to(torch.bfloat16)
-
-    all_out = torch_to_numpy_tensor(all_out)
-    lse_out = torch_to_numpy_tensor(lse_out)
+    if out_dtype in (torch.float16, torch.bfloat16):
+        all_out = all_out.to(out_dtype)
 
     return all_out, lse_out
+
+
+def attention_update_golden(lse, go, *, update_type=0, **kwargs):
+    """
+    Golden function for attention_update (kernel).
+    All the parameters (names and order) follow @attention_update_def.cpp without outputs.
+    lse / go are TensorList (ParamType=DYNAMIC) inputs: nested sequences of numpy.ndarray.
+    update_type / sp are attributes.
+
+    Args:
+        lse: TensorList of lse numpy.ndarray, shape (total_length,), float32
+        go: TensorList of localOut numpy.ndarray, shape (total_length, hd), float32/float16/bfloat16
+        **kwargs: {input,output}_{dtypes,ori_shapes,formats,ori_formats},
+                  full_soc_version, short_soc_version, testcase_name, sp
+
+    Returns:
+        (output, lse_m)
+    """
+    all_out, lse_out = _compute_attention_update(lse, go, update_type=update_type)
+    return _to_numpy_tensor(all_out), _to_numpy_tensor(lse_out)
+
+
+def aclnn_attention_update_golden(
+    lse, localOut, updateType=0, out=None, lseOut=None, **kwargs
+):
+    """
+    Golden function for aclnnAttentionUpdate.
+    Parameters follow aclnnAttentionUpdateGetWorkspaceSize (excluding workspaceSize and executor).
+    """
+    import torch
+
+    all_out, lse_out = _compute_attention_update(lse, localOut, update_type=updateType)
+    if updateType == 0 and lseOut is None:
+        lse_out = None
+
+    use_torch = bool(
+        kwargs.get(
+            "use_torch",
+            (len(localOut) > 0 and isinstance(localOut[0], torch.Tensor))
+            or isinstance(out, torch.Tensor),
+        )
+    )
+    if use_torch:
+        return all_out, lse_out
+    return _to_numpy_tensor(all_out), _to_numpy_tensor(lse_out)
+
+
+def torch_attention_update_golden(lse, local_out, update_type=0, **kwargs):
+    """
+    Golden function for torch_npu.npu_attention_update (e2e).
+    Parameters follow torch_npu.npu_attention_update(lse, local_out, update_type).
+    """
+    return _compute_attention_update(lse, local_out, update_type=update_type)
