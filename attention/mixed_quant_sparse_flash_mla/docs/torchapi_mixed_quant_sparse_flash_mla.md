@@ -37,7 +37,7 @@
   <!-- end id10 -->
 
   <!-- npu="950" id11 -->
-  <term>Ascend 950PR&950DT系列产品</term>：使用`quant_mode=1`和`quant_mode=2`量化模式。
+  <term>Ascend 950PR&950DT系列产品</term>：支持 `quant_mode=1/2` 以及 `quant_mode=4`量化模式。
   <!-- end id11 -->
 
   <!-- npu="A3,910b" id12 -->
@@ -170,7 +170,7 @@ torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
 | num_heads_q | int | 必选 | 表示q头数 | INT32 | - | - |
 | num_heads_kv | int | 必选 | 表示ori_kv/cmp_kv头数 | INT32 | - | - |
 | head_dim | int | 必选 | 表示每个注意力头的维度 | INT32 | - | - |
-| quant_mode | int | 必选 | 量化模式。Ascend 950PR&950DT系列产品的模式1/2对应FP8记录；Atlas A2/A3系列产品的INT8场景使用模式1。模式3表示融合TQ4反量化的TurboQuant路径。具体产品支持的量化模式见约束说明。 | INT32 | - | - |
+| quant_mode | int | 必选 | 量化模式。支持1、2、3、4，模式3表示融合TQ4反量化的TurboQuant路径。具体产品支持的量化模式见约束说明。 | INT32 | - | - |
 | cu_seqlens_q | tensor | 可选 | 表示输入q处理的变长序列的累积序列长度 | INT32 | ND | <ul><li>(b+1,)</li></ul> |
 | cu_seqlens_ori_kv | tensor | 可选 | 表示输入ori_kv处理变长序列的累积序列长度 | INT32 | ND | <ul><li>(b+1,)</li></ul> |
 | cu_seqlens_cmp_kv | tensor | 可选 | 表示输入cmp_kv处理变长序列的累积序列长度 | INT32 | ND | <ul><li>(b+1,)</li></ul> |
@@ -202,9 +202,9 @@ torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | q | tensor | 必选 | 表示公式中的q | FLOAT16、BFLOAT16 | ND | <ul><li>(b, q_s, q_n, q_d)</li><li>(q_t, q_n, q_d)</li></ul> |
-| quant_mode | int | 必选 | 量化模式。支持1、2、3，Q不量化。以下模式1/2的FP8说明适用于Ascend 950PR&950DT系列产品。Atlas A2/A3系列产品的INT8模式1见[INT8 CSA使用说明](#int8-csa使用说明)。<ul><li>quant_mode=1：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token依次由rope（64个BFLOAT16）、nope（448个FLOAT8_E4M3FN）、scale（7个BFLOAT16）、pad（18字节）拼接，kv_d=608。</li><li>quant_mode=2：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token包含nope（448个FLOAT8_E4M3FN）、rope（64个BFLOAT16）、scale（7个FLOAT8_E8M0）、pad（1字节），kv_d=584；仅支持layout_kv为PA_BBND，块内按block_size*(nope+rope)+block_size*(scale+pad)组织。</li><li>quant_mode=1或quant_mode=2时，ori_kv和cmp_kv支持使用UINT8或FLOAT8_E4M3FN作为单字节存储视图，底层字节内容保持不变；各字段的实际类型如上所述。</li><li>quant_mode=3：表示融合TQ4反量化的TurboQuant路径，仅支持CSA场景。q使用FLOAT16或BFLOAT16；ori_kv保持非量化，数据类型与q一致，kv_d=512；cmp_kv使用UINT8存储TQ4数据，每个token的512维数据编码为256字节的4比特（bit）码本索引，再拼接2字节FLOAT16逐token scale，共258字节，kv_d=258。两路KV均使用PA_BBND布局，shape分别为(block_num, block_size, 1, 512)和(block_num, block_size, 1, 258)。码本与TurboQuant量化端约定一致，不新增外部码本或scale参数。</li></ul> | INT32 | - | - |
-| ori_kv | tensor | 可选 | 原始KV。Atlas A2/A3的INT8模式1使用torch.int8记录，kv_d=608；Ascend 950PR&950DT的模式1/2使用FP8记录；quant_mode=3时必须传入且dtype与q一致、kv_d=512。 | fp8_e4m3、FLOAT16、BFLOAT16、INT8 | ND | <ul><li>(b, ori_kv_s, kv_n, kv_d)</li><li>(ori_kv_t, kv_n, kv_d)</li><li>(ori_kv_block_nums, ori_kv_block_size, kv_n, kv_d)</li></ul> |
-| cmp_kv | tensor | 可选 | 压缩KV。Atlas A2/A3的INT8模式1使用torch.int8记录，kv_d=608；Ascend 950PR&950DT的模式1/2使用FP8记录；quant_mode=3时必须传入UINT8 TQ4数据、kv_d=258。 | fp8_e4m3、UINT8、INT8 | ND | <ul><li>(b, cmp_kv_s, kv_n, kv_d)</li><li>(cmp_kv_t, kv_n, kv_d)</li><li>(cmp_kv_block_nums, cmp_kv_block_size, kv_n, kv_d)</li></ul> |
+| quant_mode | int | 必选 | 量化模式。支持1、2、3、4，Q不量化。<ul><li>quant_mode=1：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token依次由rope（64个BFLOAT16）、nope（448个FLOAT8_E4M3FN）、scale（7个BFLOAT16）、pad（18字节）拼接，kv_d=608。Atlas A2/A3系列产品的INT8模式1见[INT8 CSA使用说明](#int8-csa使用说明)。</li><li>quant_mode=2：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token包含nope（448个FLOAT8_E4M3FN）、rope（64个BFLOAT16）、scale（7个FLOAT8_E8M0）、pad（1字节），kv_d=584；仅支持layout_kv为PA_BBND，块内按block_size*(nope+rope)+block_size*(scale+pad)组织。</li><li>quant_mode=1或quant_mode=2时，ori_kv和cmp_kv支持使用UINT8或FLOAT8_E4M3FN作为单字节存储视图，底层字节内容保持不变；各字段的实际类型如上所述。</li><li>quant_mode=3：表示融合TQ4反量化的TurboQuant路径，仅支持CSA场景。q使用FLOAT16或BFLOAT16；ori_kv保持非量化，数据类型与q一致，kv_d=512；cmp_kv使用UINT8存储TQ4数据，每个token的512维数据编码为256字节的4比特（bit）码本索引，再拼接2字节FLOAT16逐token scale，共258字节，kv_d=258。两路KV均使用PA_BBND布局，shape分别为(block_num, block_size, 1, 512)和(block_num, block_size, 1, 258)。码本与TurboQuant量化端约定一致，不新增外部码本或scale参数。</li><li>quant_mode=4：q使用BFLOAT16，ori_kv使用FP8 E4M3FN，cmp_kv使用FP4 E2M1。两路均以UINT8存储打包数据。每个token依次拼接nope（448个值）、rope（64个值）和BFLOAT16 scale。ori_kv的nope和rope使用FP8 E4M3FN，每组32个值，共512字节量化数据和16个BFLOAT16 scale，kv_d=544。cmp_kv的nope和rope使用FP4 E2M1，每组16个值，共256字节量化数据和32个BFLOAT16 scale，kv_d=320。FP4每字节存两个值，偶数下标在低4位，奇数下标在高4位。</li></ul> | INT32 | - | - |
+| ori_kv | tensor | 可选 | 原始KV。quant_mode=1时支持int8和fp8_e4m3; quant_mode=2时使用fp8_e4m3；quant_mode=3时必须传入且dtype与q一致、kv_d=512；quant_mode=4时使用UINT8存储float8_e4m3记录，`kv_d=544`。 | fp8_e4m3、FLOAT16、BFLOAT16、INT8、UINT8 | ND | <ul><li>(b, ori_kv_s, kv_n, kv_d)</li><li>(ori_kv_t, kv_n, kv_d)</li><li>(ori_kv_block_nums, ori_kv_block_size, kv_n, kv_d)</li></ul> |
+| cmp_kv | tensor | 可选 | 压缩KV。quant_mode=1时支持int8和fp8_e4m3; quant_mode=2时使用fp8_e4m3；quant_mode=3时必须传入UINT8 TQ4数据、kv_d=258；quant_mode=4时使用UINT8存储fp4_e2m1类型，`kv_d=320`。 | fp8_e4m3、UINT8、INT8 | ND | <ul><li>(b, cmp_kv_s, kv_n, kv_d)</li><li>(cmp_kv_t, kv_n, kv_d)</li><li>(cmp_kv_block_nums, cmp_kv_block_size, kv_n, kv_d)</li></ul> |
 | ori_sparse_indices | tensor | 可选 | 表示原始KV topK索引，无效位置填-1 | INT32 | ND | <ul><li>(q_t, kv_n, ori_kv_k)</li><li>(b, q_s, kv_n, ori_kv_k)</li></ul> |
 | cmp_sparse_indices | tensor | 可选 | 表示压缩KV topK索引，无效位置填-1；quant_mode=3时必须传入且cmp_kv_k仅支持512或1024。 | INT32 | ND | <ul><li>(q_t, kv_n, cmp_kv_k)</li><li>(b, q_s, kv_n, cmp_kv_k)</li></ul> |
 | ori_block_table | tensor | 可选 | 表示PagedAttention场景下ori_kv使用的block映射表 | INT32 | ND | <ul><li>(b, ceil(ori_kv_s_max/ori_kv_block_size))</li></ul> |
@@ -215,11 +215,11 @@ torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
 | seqused_q | tensor | 可选 | 表示输入q每batch中实际参与运算的序列长度 | INT32 | ND | <ul><li>(b,)</li></ul> |
 | seqused_ori_kv | tensor | 可选 | 表示输入ori_kv每batch中实际参与运算的序列长度 | INT32 | ND | <ul><li>(b,)</li></ul> |
 | seqused_cmp_kv | tensor | 可选 | 表示输入cmp_kv每batch中实际参与运算的序列长度 | INT32 | ND | <ul><li>(b,)</li></ul> |
-| cmp_residual_kv | tensor | 可选 | 表示每batch中cmp_kv压缩后序列长度的余数。quant_mode=1/2时，当cmp_mask_mode=3且cmp_ratio!=1时必传；当cmp_mask_mode=0或cmp_ratio=1时不允许传入。quant_mode=3时不支持传入。 | INT32 | ND | <ul><li>(b,)</li></ul> |
+| cmp_residual_kv | tensor | 可选 | 表示每batch中cmp_kv压缩后序列长度的余数。quant_mode=1/2时，当cmp_mask_mode=3且cmp_ratio!=1时必传；当cmp_mask_mode=0或cmp_ratio=1时不允许传入。 | INT32 | ND | <ul><li>(b,)</li></ul> |
 | ori_topk_length | tensor | 可选 | 表示ori_sparse_indices实际参与计算的长度 | INT32 | ND | <ul><li>(b, q_s, kv_n)</li><li>(q_t, kv_n)</li></ul> |
 | cmp_topk_length | tensor | 可选 | 表示cmp_sparse_indices实际参与计算的长度 | INT32 | ND | <ul><li>(b, q_s, kv_n)</li><li>(q_t, kv_n)</li></ul> |
-| sinks | tensor | 必选 | 表示各注意力头设置独立可学习虚拟偏移项，用于维持长文本推理时的稳定性。当前版本必传 | float32 | ND | <ul><li>(q_n,)</li></ul> |
-| metadata | tensor | 必选 | 表示mixed_quant_sparse_flash_mla_metadata生成的分核信息。当前版本必传，需使用相同输入属性的mixed_quant_sparse_flash_mla_metadata接口生成 | INT32 | ND | <ul><li>(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)</li></ul> |
+| sinks | tensor | 可选 | 每个注意力头的可学习虚拟偏移项，用于维持长文本推理时的稳定性。`quant_mode=1/2/3`时必传，`quant_mode=4`时可省略。 | float32 | ND | <ul><li>(q_n,)</li></ul> |
+| metadata | tensor | 可选 | 默认值为`None`。执行前，使用与主算子相同的`quant_mode`及其他输入属性调用`mixed_quant_sparse_flash_mla_metadata`，将生成的分核信息作为`metadata`传入主算子。 | INT32 | ND | <ul><li>(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)</li></ul> |
 | rope_head_dim | int | 可选 | 表示rope头的维度。默认值为None | INT32 | - | - |
 | softmax_scale | float | 可选 | 表示可显式设置缩放因子。默认值为None | float32 | - | - |
 | cmp_ratio | int | 可选 | 表示cmp_kv相对于压缩前KV长度的压缩倍率，可恢复cmp侧mask使用的压缩前KV长度。默认值为1，取值范围1-128。| INT32 | - | - |
@@ -267,9 +267,11 @@ torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
 
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
-  - 仅支持`quant_mode=1/2`。q、attention_out的数据类型为BFLOAT16，ori_kv、cmp_kv的数据类型为fp8_e4m3。
-  - 下文参数组约束适用于`quant_mode=1/2`场景。
-  - topk_value_mode默认值为1，支持1和2。
+  - 仅支持`quant_mode=1/2/4`。
+  - `quant_mode=1/2`时，q、attention_out的数据类型为BFLOAT16，ori_kv、cmp_kv的数据类型为fp8_e4m3。
+  - `quant_mode=1/2`时，`topk_value_mode`默认值为1，支持1和2。
+  - `quant_mode=4`时，q和attention_out的数据类型为BFLOAT16。传入的ori_kv和cmp_kv的dtype只能为`UINT8`。ori_kv存储FP8_E4M3FN量化数据，cmp_kv存储FP4_E2M1量化数据。
+   - 下文参数组约束适用于`quant_mode=1/2/4`场景。
 <!-- end id7 -->
 
 <!-- npu="A3,910b" id8 -->
@@ -304,6 +306,8 @@ torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
 |      HCA      | ori_kv、cmp_kv|-|
 |      CSA      | ori_kv、cmp_kv、cmp_sparse_indices| ori_kv、ori_sparse_indices、cmp_kv、cmp_sparse_indices|
 
+`quant_mode=4` 时，ori_kv和cmp_kv至少需要传入一个，传入时需要传入对应的sparse_indices。
+
 ### 参数组约束
 
 #### 公共参数组
@@ -336,6 +340,7 @@ torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
         <td>
             <ul>
                 <li>dtype支持FLOAT16、BFLOAT16，其中quant_mode=1/2仅支持BFLOAT16</li>
+                <li><code>quant_mode=4</code>时，Query的dtype仅支持<code>BFLOAT16</code>。</li>
                 <li>layout_q为BSND时，q的shape为(b, q_s, q_n, q_d)</li>
                 <li>layout_q为TND时，q的shape为(q_t, q_n, q_d)</li>
             </ul>
@@ -357,6 +362,7 @@ torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
                 <li>b > 0</li>
                 <li>q_s > 0</li>
                 <li>0 < q_n <= 128</li>
+                <li><code>quant_mode=4</code>时，Query头数<code>q_n</code>（N1）为1到64</li>
                 <li>q_d = 512</li>
                 <li>quant_mode=1/2时q_t > 0，quant_mode=3时q_t >= 0</li>
                 <li>ori_kv_s > 0</li>
@@ -375,14 +381,18 @@ torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
         <td>ori_kv</td>
         <td>
             <ul>
-                <li>dtype支持fp8_e4m3、FLOAT16、BFLOAT16；quant_mode=3时支持FLOAT16、BFLOAT16且与q一致</li>
+                <li>quant_mode=1/2支持float8_e4m3fn或UINT8；quant_mode=3时支持FLOAT16、BFLOAT16且与q一致</li>
+                <li><code>quant_mode=4</code>时，dtype仅支持<code>UINT8</code></li>
                 <li>layout_kv为BSND时，ori_kv的shape为(b, ori_kv_s, kv_n, kv_d)</li>
                 <li>layout_kv为TND时，ori_kv的shape为(ori_kv_t, kv_n, kv_d)</li>
                 <li>layout_kv为PA_BBND时，ori_kv的shape为(ori_kv_block_nums, ori_kv_block_size, kv_n, kv_d)</li>
             </ul>
         </td>
         <td>
-            当前版本必传
+            <ul>
+                <li><code>quant_mode=1/2</code> 时，当前版本必传</li>
+                <li><code>quant_mode=4</code> 时，<code>ori_kv</code> 和 <code>cmp_kv</code> 至少传入一路。传入 <code>ori_kv</code> 时，须同时传入 <code>ori_sparse_indices</code></li>
+            </ul>
         </td>
     </tr>
     <tr>
@@ -402,14 +412,15 @@ torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
         <td>cmp_kv</td>
         <td>
             <ul>
-                <li>dtype支持fp8_e4m3、UINT8；quant_mode=3时固定为UINT8</li>
+                <li>quant_mode=1/2支持float8_e4m3fn或UINT8；quant_mode=3时固定为UINT8</li>
+                <li><code>quant_mode=4</code>时，dtype仅支持<code>UINT8</code>。</li>
                 <li>layout_kv为BSND时，cmp_kv的shape为(b, cmp_kv_s, kv_n, kv_d)</li>
                 <li>layout_kv为TND时，cmp_kv的shape为(cmp_kv_t, kv_n, kv_d)</li>
                 <li>layout_kv为PA_BBND时，cmp_kv的shape为(cmp_kv_block_nums, cmp_kv_block_size, kv_n, kv_d)</li>
             </ul>
         </td>
         <td>
-            可选输入
+            可选输入。<code>quant_mode=4</code> 时，传入 <code>cmp_kv</code> 须同时传入 <code>cmp_sparse_indices</code>。
         </td>
     </tr>
 </tbody>
@@ -514,6 +525,7 @@ metadata校验：
                 <ul>
                     <li>dtype支持INT32</li>
                     <li>支持输入范围仅为0、3、4，默认值为0</li>
+                    <li><code>quant_mode=4</code> 时，仅支持 <code>0</code>。</li>
                 </ul>
             </td>
             <td>
@@ -536,6 +548,7 @@ metadata校验：
                  <ul>
                      <li>dtype支持INT32</li>
                      <li>支持输入范围仅为0、3，默认值为0</li>
+                     <li><code>quant_mode=4</code> 时，仅支持 <code>0</code>。</li>
                  </ul>
              </td>
              <td>
@@ -558,6 +571,7 @@ metadata校验：
                 <ul>
                     <li>dtype支持INT32</li>
                     <li>支持输入范围仅为-1或非负整数</li>
+                    <li><code>quant_mode=4</code> 时，<code>ori_win_left</code> 和 <code>ori_win_right</code> 均仅支持 <code>-1</code>。</li>
                 </ul>
             </td>
             <td>
@@ -767,6 +781,7 @@ metadata校验：
                     <li>可选</li>
                     <li>当cmp_mask_mode=3且cmp_ratio!=1时，必传</li>
                     <li>当cmp_mask_mode=0或cmp_ratio=1时，不允许传入</li>
+                    <li><code>quant_mode=4</code> 时，须省略 <code>cmp_residual_kv</code> 或传入 <code>None</code>。</li>
                 </ul>
             </td>
             <td>无</td>
@@ -873,6 +888,7 @@ metadata校验：
                 <ul>
                     <li>dtype支持INT32</li>
                     <li>topK索引取值模式</li>
+                    <li><code>quant_mode=4</code> 时，仅支持 <code>1</code>。</li>
                 </ul>
             </td>
             <td>可选属性，默认值为1</td>
@@ -975,7 +991,12 @@ metadata校验：
                     <li>shape为(q_n, )</li>
                 </ul>
             </td>
-            <td> 当前版本必传 </td>
+            <td>
+                <ul>
+                    <li><code>quant_mode=1/2/3</code>时必传。</li>
+                    <li><code>quant_mode=4</code>时可省略，默认值为<code>None</code>。</li>
+                </ul>
+            </td>
             <td> 无 </td>
             <td> 无 </td>
         </tr>
