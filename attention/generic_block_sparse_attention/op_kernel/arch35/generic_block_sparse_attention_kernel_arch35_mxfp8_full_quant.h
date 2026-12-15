@@ -14,7 +14,7 @@
 #include "kernel_utils.hpp"
 #include "../generic_block_sparse_attention_fd_utils.h"
 #include "gbsa_layout_utils.hpp"
-#include "generic_block_sparse_attention_fd_combine_arch35.h"
+#include "gbsa_fd_combine_arch35.h"
 
 #include "../tla/gbsa_tla_tensor.hpp"
 
@@ -22,7 +22,8 @@ namespace GbsaKernelArch35 {
 
 template <class BlockMmadQK, class BlockMmadPV, class EpilogueOnlineSoftmax, class EpilogueRescaleO,
           class EpiloguePrepareOffsets, class EpiloguePrepareKScale, Format QFormat, Format KvFormat,
-          bool HasResidualBlock, bool OutputLse, uint32_t QueryCapacity = 32U, bool StridedPages = false>
+          bool HasResidualBlock, bool OutputLse, uint32_t HeadDim, uint32_t QueryCapacity = 32U,
+          bool StridedPages = false>
 class GbsaMxfp8FullTileKernelArch35 {
 private:
     // Overall allocation and cross-component aliasing belong to the Kernel.
@@ -193,18 +194,17 @@ public:
     using ElementOTmp = typename BlockMmadPV::ElementC;
     using ElementO = typename EpilogueRescaleO::ElementO;
     using ElementLse = typename EpilogueRescaleO::ElementLse;
-    uint32_t HeadDim, VecRows, QueryTile, KV;
+    uint32_t VecRows, QueryTile, KV;
     static constexpr bool IsPaged = BlockMmadQK::DispatchPolicy::PAGED_CACHE_FLAG;
     static constexpr uint32_t QUERY_TILE = CubeLayout::QUERY_TILE;
     Ub ub;
     CubeLayout l1;
     Descriptor descriptor;
-    __aicore__ GbsaMxfp8FullTileKernelArch35(uint32_t d, uint32_t q = QUERY_TILE)
-        : HeadDim(d),
-          VecRows(Ub::R),
-          QueryTile(q),
+    __aicore__ GbsaMxfp8FullTileKernelArch35()
+        : VecRows(Ub::R),
+          QueryTile(QUERY_TILE),
           KV(CubeLayout::KV_ROWS),
-          descriptor(d)
+          descriptor(HeadDim)
     {}
 
     __aicore__ inline void operator()(const Mxfp8Full::KernelParams& params)
@@ -238,7 +238,7 @@ public:
             AscendC::PipeBarrier<PIPE_ALL>();
             AscendC::SyncAll<false>();
 #ifdef __DAV_VEC__
-            GenericBlockSparseAttentionFdCombineArch35<ElementO, Resource, OutputLse, QFormat> combine(resource);
+            GbsaFdCombineArch35<ElementO, Resource, OutputLse, QFormat, false, HeadDim> combine(resource);
             AscendC::GlobalTensor<float> partialO, partialLse, lse;
             AscendC::GlobalTensor<ElementO> output;
             AscendC::GlobalTensor<int64_t> cuQ;
@@ -249,7 +249,8 @@ public:
             lse.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(params.softmaxLse));
             cuQ.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t*>(params.cuSeqLengths));
             usedQ.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(params.sequsedQ));
-            combine(meta, &tiling, partialLse, partialO, output, lse, cuQ, usedQ, params.sequsedQ != nullptr);
+            combine.Run(meta->combineSchedules, static_cast<uint32_t>(meta->combineTaskNum), &tiling, partialLse,
+                        partialO, output, lse, cuQ, usedQ, params.sequsedQ != nullptr);
 #endif
         }
     }

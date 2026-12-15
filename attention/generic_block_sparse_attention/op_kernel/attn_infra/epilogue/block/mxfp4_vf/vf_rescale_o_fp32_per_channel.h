@@ -145,72 +145,93 @@ __simd_vf__ inline void ComputeLse(__ubuf__ float* lse, __ubuf__ float* outG, __
     StoreAlign(lse, g, all);
 }
 
-template <uint16_t D, uint16_t R, typename OutputT>
-__simd_vf__ inline void StaticNormalizeOutput(__ubuf__ OutputT* output, __ubuf__ float* accumulator,
-                                              __ubuf__ float* outL, uint16_t firstRow, uint16_t rowCount)
+template <typename OutputT>
+__simd_vf__ inline void NormalizeOutput(__ubuf__ OutputT* output, __ubuf__ float* accumulator, __ubuf__ float* outL,
+                                        uint32_t firstRow, uint32_t rowCount, uint32_t dim)
 {
     LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
     MaskReg all = CreateMask<float, MaskPattern::ALL>();
     MaskReg valid;
-    RegTensor<float> denominator, zero, unit;
-    RegTensor<float> value0, value1, value2, value3;
-    RegTensor<OutputT> converted0, converted1, converted2, converted3;
+    RegTensor<float> denominator, value, zero, unit;
+    RegTensor<OutputT> converted;
     Duplicate(zero, 0.0f);
     Duplicate(unit, 1.0f);
-    for (uint16_t localRow = 0; localRow < rowCount; ++localRow) {
-        const uint16_t row = firstRow + localRow;
+    for (uint32_t localRow = 0; localRow < rowCount; ++localRow) {
+        const uint32_t row = firstRow + localRow;
         LoadAlign<float, LoadDist::DIST_BRC_B32>(denominator, outL + row);
         Compares<float, CMPMODE::GT>(valid, denominator, 0.0f, all);
         Select(denominator, denominator, unit, valid);
-        LoadAlign(value0, accumulator + row * D + 0);
-        if constexpr (D >= 128) {
-            LoadAlign(value1, accumulator + row * D + 64);
+        for (uint32_t col = 0; col < dim; col += 64U) {
+            LoadAlign(value, accumulator + row * dim + col);
+            Div(value, value, denominator, all);
+            Select(value, value, zero, valid);
+            Cast<OutputT, float, OUTPUT_RINT>(converted, value, all);
+            StoreAlign<OutputT, StoreDist::DIST_PACK_B32>(output + localRow * dim + col, converted, all);
         }
-        if constexpr (D >= 192) {
-            LoadAlign(value2, accumulator + row * D + 128);
+    }
+}
+
+// Compute natural-log LSE and normalize the FP32 partial accumulator in place with one vector reciprocal.
+template <uint16_t D>
+__simd_vf__ inline void StaticPreparePartial(__ubuf__ float* accumulator, __ubuf__ float* lse, __ubuf__ float* outG,
+                                             __ubuf__ float* outL, uint32_t validRows, float log2CxCeil)
+{
+    LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
+    MaskReg all = CreateMask<float, MaskPattern::ALL>();
+    uint32_t maskRows = validRows;
+    MaskReg rowMask = UpdateMask<float>(maskRows);
+    MaskReg valid;
+    RegTensor<float> g, l, logarithm, invL, zero, unit, empty;
+    Duplicate(zero, 0.0f);
+    Duplicate(unit, 1.0f);
+    Duplicate(empty, EMPTY_LSE);
+    LoadAlign(g, outG);
+    LoadAlign(l, outL);
+    Compares<float, CMPMODE::GT>(valid, l, 0.0f, rowMask);
+    Select(l, l, unit, valid);
+    Ln(logarithm, l, rowMask);
+    Adds(g, g, log2CxCeil, rowMask);
+    Muls(g, g, LN2, rowMask);
+    Adds(g, g, LN1P5, rowMask);
+    Add(g, g, logarithm, rowMask);
+    Select(g, g, empty, valid);
+    StoreAlign(lse, g, rowMask);
+    Div(invL, unit, l, rowMask);
+    Select(invL, invL, zero, valid);
+    StoreAlign(outL, invL, rowMask);
+    LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
+    RegTensor<float> scale, v0, v1, v2, v3;
+    for (uint32_t row = 0U; row < validRows; ++row) {
+        LoadAlign<float, LoadDist::DIST_BRC_B32>(scale, outL + row);
+        LoadAlign(v0, accumulator + row * D + 0U);
+        if constexpr (D >= 128U) {
+            LoadAlign(v1, accumulator + row * D + 64U);
         }
-        if constexpr (D >= 256) {
-            LoadAlign(value3, accumulator + row * D + 192);
+        if constexpr (D >= 192U) {
+            LoadAlign(v2, accumulator + row * D + 128U);
         }
-        Div(value0, value0, denominator, all);
-        if constexpr (D >= 128) {
-            Div(value1, value1, denominator, all);
+        if constexpr (D >= 256U) {
+            LoadAlign(v3, accumulator + row * D + 192U);
         }
-        if constexpr (D >= 192) {
-            Div(value2, value2, denominator, all);
+        Mul(v0, v0, scale, all);
+        if constexpr (D >= 128U) {
+            Mul(v1, v1, scale, all);
         }
-        if constexpr (D >= 256) {
-            Div(value3, value3, denominator, all);
+        if constexpr (D >= 192U) {
+            Mul(v2, v2, scale, all);
         }
-        Select(value0, value0, zero, valid);
-        if constexpr (D >= 128) {
-            Select(value1, value1, zero, valid);
+        if constexpr (D >= 256U) {
+            Mul(v3, v3, scale, all);
         }
-        if constexpr (D >= 192) {
-            Select(value2, value2, zero, valid);
+        StoreAlign(accumulator + row * D + 0U, v0, all);
+        if constexpr (D >= 128U) {
+            StoreAlign(accumulator + row * D + 64U, v1, all);
         }
-        if constexpr (D >= 256) {
-            Select(value3, value3, zero, valid);
+        if constexpr (D >= 192U) {
+            StoreAlign(accumulator + row * D + 128U, v2, all);
         }
-        Cast<OutputT, float, OUTPUT_RINT>(converted0, value0, all);
-        if constexpr (D >= 128) {
-            Cast<OutputT, float, OUTPUT_RINT>(converted1, value1, all);
-        }
-        if constexpr (D >= 192) {
-            Cast<OutputT, float, OUTPUT_RINT>(converted2, value2, all);
-        }
-        if constexpr (D >= 256) {
-            Cast<OutputT, float, OUTPUT_RINT>(converted3, value3, all);
-        }
-        StoreAlign<OutputT, StoreDist::DIST_PACK_B32>(output + localRow * D + 0, converted0, all);
-        if constexpr (D >= 128) {
-            StoreAlign<OutputT, StoreDist::DIST_PACK_B32>(output + localRow * D + 64, converted1, all);
-        }
-        if constexpr (D >= 192) {
-            StoreAlign<OutputT, StoreDist::DIST_PACK_B32>(output + localRow * D + 128, converted2, all);
-        }
-        if constexpr (D >= 256) {
-            StoreAlign<OutputT, StoreDist::DIST_PACK_B32>(output + localRow * D + 192, converted3, all);
+        if constexpr (D >= 256U) {
+            StoreAlign(accumulator + row * D + 192U, v3, all);
         }
     }
 }
@@ -244,15 +265,6 @@ __aicore__ inline void StaticRescaleCallVF(const LocalTensor<float>& output, con
         reinterpret_cast<__ubuf__ float*>(dm.GetPhyAddr()), rows);
 }
 
-template <uint16_t D, uint16_t R, class OutputT>
-__aicore__ inline void StaticNormalizeCallVF(const LocalTensor<OutputT>& result, const LocalTensor<float>& output,
-                                             const LocalTensor<float>& sum, uint16_t first, uint16_t rows)
-{
-    StaticNormalizeOutput<D, R, OutputT>(reinterpret_cast<__ubuf__ OutputT*>(result.GetPhyAddr()),
-                                         reinterpret_cast<__ubuf__ float*>(output.GetPhyAddr()),
-                                         reinterpret_cast<__ubuf__ float*>(sum.GetPhyAddr()), first, rows);
-}
-
 __aicore__ inline void LseCallVF(const LocalTensor<float>& result, const LocalTensor<float>& maximum,
                                  const LocalTensor<float>& sum, uint32_t rows, float log2CxCeil)
 {
@@ -278,17 +290,29 @@ __aicore__ inline void RescaleCallVF(const LocalTensor<float>& output, const Loc
 
 template <class OutputT>
 __aicore__ inline void NormalizeCallVF(const LocalTensor<OutputT>& result, const LocalTensor<float>& output,
-                                       const LocalTensor<float>& sum, uint16_t first, uint16_t rows, uint16_t D,
-                                       uint16_t R)
+                                       const LocalTensor<float>& sum, uint32_t first, uint32_t rows, uint32_t dim)
 {
-    if (D == 64) {
-        StaticNormalizeCallVF<64, 64, OutputT>(result, output, sum, first, rows);
-    } else if (D == 128) {
-        StaticNormalizeCallVF<128, 64, OutputT>(result, output, sum, first, rows);
-    } else if (D == 192) {
-        StaticNormalizeCallVF<192, 64, OutputT>(result, output, sum, first, rows);
-    } else if (D == 256) {
-        StaticNormalizeCallVF<256, 64, OutputT>(result, output, sum, first, rows);
+    NormalizeOutput<OutputT>(reinterpret_cast<__ubuf__ OutputT*>(result.GetPhyAddr()),
+                             reinterpret_cast<__ubuf__ float*>(output.GetPhyAddr()),
+                             reinterpret_cast<__ubuf__ float*>(sum.GetPhyAddr()), first, rows, dim);
+}
+
+__aicore__ inline void PreparePartialCallVF(const LocalTensor<float>& accumulator, const LocalTensor<float>& lse,
+                                            const LocalTensor<float>& maximum, const LocalTensor<float>& sum,
+                                            uint32_t rows, float log2CxCeil, uint16_t D)
+{
+    auto* accPtr = reinterpret_cast<__ubuf__ float*>(accumulator.GetPhyAddr());
+    auto* lsePtr = reinterpret_cast<__ubuf__ float*>(lse.GetPhyAddr());
+    auto* maxPtr = reinterpret_cast<__ubuf__ float*>(maximum.GetPhyAddr());
+    auto* sumPtr = reinterpret_cast<__ubuf__ float*>(sum.GetPhyAddr());
+    if (D == 64U) {
+        StaticPreparePartial<64U>(accPtr, lsePtr, maxPtr, sumPtr, rows, log2CxCeil);
+    } else if (D == 128U) {
+        StaticPreparePartial<128U>(accPtr, lsePtr, maxPtr, sumPtr, rows, log2CxCeil);
+    } else if (D == 192U) {
+        StaticPreparePartial<192U>(accPtr, lsePtr, maxPtr, sumPtr, rows, log2CxCeil);
+    } else if (D == 256U) {
+        StaticPreparePartial<256U>(accPtr, lsePtr, maxPtr, sumPtr, rows, log2CxCeil);
     }
 }
 

@@ -1123,8 +1123,8 @@ ge::graphStatus GBSATiling::CalculateWorkSpace(gert::TilingContext* context)
         const uint32_t lseRows = (groupSize_ + subBlocks - 1U) / subBlocks;
         fdLseSubStride_ = AlignUp(lseRows, 8U);
         fdPartialLseOffset_ = AlignUp(pipelineWorkspaceSize, GSA_FD_WORKSPACE_ALIGNMENT);
-        const uint64_t partialLseSize = static_cast<uint64_t>(fdPartialCapacity_) * subBlocks * fdLseSubStride_ *
-                                        sizeof(float) * (IsMxfp4() ? 2U : 1U);
+        const uint64_t partialLseSize =
+            static_cast<uint64_t>(fdPartialCapacity_) * subBlocks * fdLseSubStride_ * sizeof(float);
         fdPartialOOffset_ = AlignUp(fdPartialLseOffset_ + partialLseSize, GSA_FD_WORKSPACE_ALIGNMENT);
         const uint64_t fdPartialOStride = AlignUp(embeddingSize_, 16U);
         const uint64_t partialOSize =

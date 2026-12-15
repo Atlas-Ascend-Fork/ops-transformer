@@ -12,7 +12,7 @@
 #include "../kernel_common.hpp"
 #include "../generic_block_sparse_attention_metadata_kernel.h"
 #include "../generic_block_sparse_attention_fd_utils.h"
-#include "generic_block_sparse_attention_fd_combine_arch35.h"
+#include "gbsa_fd_combine_arch35.h"
 #include "../attn_infra/epilogue/block/gbsa_block_epilogue_online_softmax_arch35_reg_a8c4.hpp"
 #include "../attn_infra/epilogue/block/gbsa_block_epilogue_kv_dequant_arch35_a8c4.hpp"
 
@@ -501,9 +501,9 @@ public:
 #ifdef __DAV_VEC__
             using RescaleDispatchPolicy = typename EpilogueRescaleO::DispatchPolicy;
             constexpr bool OUTPUT_LSE = RescaleDispatchPolicy::LSE_MODE == Epilogue::LseMode::OUT_ONLY;
-            GenericBlockSparseAttentionFdCombineArch35<ElementO, Arch::Resource<ArchTag>, OUTPUT_LSE, qFormat> combine(
-                resource);
-            combine(meta, tilingData, gPartialLse, gPartialO, gO, gLse, gCuSeqLengths, gSequsedQ, hasSequsedQ);
+            GbsaFdCombineArch35<ElementO, Arch::Resource<ArchTag>, OUTPUT_LSE, qFormat, false, 128U> combine(resource);
+            combine.Run(meta->combineSchedules, static_cast<uint32_t>(meta->combineTaskNum), tilingData, gPartialLse,
+                        gPartialO, gO, gLse, gCuSeqLengths, gSequsedQ, hasSequsedQ);
 #endif
         }
     }

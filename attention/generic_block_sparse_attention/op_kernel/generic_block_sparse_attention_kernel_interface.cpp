@@ -271,8 +271,8 @@ __aicore__ __attribute__((noinline)) static void GbsaInferMxfp4Head(const GbsaKe
     using Kernel =
         GbsaMxfp4FullQuantKernelArch35<BlockMmadQK, BlockMmadPV, EpilogueOnlineSoftmax, EpilogueComputePScale,
                                        EpilogueRescaleO, EpiloguePrepareOffsets, EpiloguePrepareKvScale, QFormat,
-                                       KvFormat, IsCausal, HasResidual, StridedPages>;
-    Kernel kernel(D, Q, KV);
+                                       KvFormat, IsCausal, HasResidual, D, StridedPages>;
+    Kernel kernel(Q, KV);
     kernel(params, true);
 }
 
@@ -323,9 +323,9 @@ __aicore__ __attribute__((noinline)) static void GbsaInferMxfp8FullTile(const Mx
     using Rescale = Epilogue::Block::RescaleOMxfp8Full<OutputT, Q>;
     using Scale = Epilogue::Block::PrepareKScaleMxfp8Full<Paged, Q == 64U ? 256U : 512U>;
     using Offsets = Epilogue::Block::PrepareMxfp8FullOffsets<Paged, Residual>;
-    GbsaMxfp8FullTileKernelArch35<QK, PV, Softmax, Rescale, Offsets, Scale, QFormat, KvFormat, Residual, OutputLse, Q,
-                                  StridedPages>
-        kernel(D);
+    GbsaMxfp8FullTileKernelArch35<QK, PV, Softmax, Rescale, Offsets, Scale, QFormat, KvFormat, Residual, OutputLse, D,
+                                  Q, StridedPages>
+        kernel;
     kernel(params);
 }
 
@@ -353,7 +353,7 @@ __aicore__ inline void GbsaInferMxfp8FullHead(const Mxfp8Full::KernelParams& par
 {
     if (data.embeddingSize == 192U) {
         GbsaDispatchMxfp8FullTile<192U, OutputT, QFormat, KvFormat, Paged, Residual, Q, OutputLse>(params, data);
-    } else {
+    } else if (data.embeddingSize == 256U) {
         GbsaDispatchMxfp8FullTile<256U, OutputT, QFormat, KvFormat, Paged, Residual, Q, OutputLse>(params, data);
     }
 }

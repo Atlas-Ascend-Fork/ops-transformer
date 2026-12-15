@@ -79,21 +79,21 @@ public:
             AscendC::PipeBarrier<PIPE_V>();
         }
     }
-    __aicore__ inline void StorePartial(const AscendC::GlobalTensor<float>& numerator,
-                                        const AscendC::GlobalTensor<float>& stats, uint32_t validRows,
-                                        uint32_t subStride)
+    __aicore__ inline void StorePartial(const AscendC::GlobalTensor<float>& partialO,
+                                        const AscendC::GlobalTensor<float>& partialLse, uint32_t validRows)
     {
         if (validRows == 0U) {
             return;
         }
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(3);
+        GbsaMxfp4VF::PreparePartialCallVF(outputUBTensor, lseUBTensor, maxUBTensor, sumUBTensor, validRows, log2CxCeil_,
+                                          D);
         AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(3);
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(3);
         AscendC::DataCopyExtParams copy = {1, validRows * D * static_cast<uint32_t>(sizeof(float)), 0, 0, 0};
-        AscendC::DataCopyPad(numerator, outputUBTensor, copy);
-        copy.blockLen = validRows * sizeof(float);
-        AscendC::DataCopyPad(stats, maxUBTensor, copy);
-        AscendC::DataCopyPad(stats[2U * subStride], sumUBTensor, copy);
+        AscendC::DataCopyPad(partialO, outputUBTensor, copy);
+        copy.blockLen = validRows * static_cast<uint32_t>(sizeof(float));
+        AscendC::DataCopyPad(partialLse, lseUBTensor, copy);
         AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(3);
     }
 
@@ -180,7 +180,7 @@ private:
         for (uint32_t first = 0; first < validRows; first += CHUNK_ROWS) {
             const uint32_t rows = validRows - first < CHUNK_ROWS ? validRows - first : CHUNK_ROWS;
             AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(3);
-            GbsaMxfp4VF::NormalizeCallVF<OutputT>(scratch, numerator, denominator, first, rows, D, R);
+            GbsaMxfp4VF::NormalizeCallVF<OutputT>(scratch, numerator, denominator, first, rows, D);
             AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(3);
             AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(3);
             AscendC::DataCopyExtParams copy = {

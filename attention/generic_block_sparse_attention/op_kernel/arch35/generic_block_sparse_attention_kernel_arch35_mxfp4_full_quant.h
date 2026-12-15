@@ -21,7 +21,7 @@
 #include "../attn_infra/epilogue/block/gbsa_block_epilogue_prepare_kv_offsets_arch35_mxfp4.hpp"
 #include "gbsa_mxfp4_kernel_utils.hpp"
 #include "gbsa_layout_utils.hpp"
-#include "gbsa_mxfp4_fd_combine_arch35.h"
+#include "gbsa_fd_combine_arch35.h"
 #include "../attn_infra/gemm/block/gbsa_block_mmad_arch35_mxfp4_utils.hpp"
 #include "../attn_infra/epilogue/block/gbsa_block_epilogue_arch35_mxfp4_utils.hpp"
 #include "../tla/gbsa_tla_tensor.hpp"
@@ -30,7 +30,7 @@ namespace GbsaKernelArch35 {
 
 template <class BlockMmadQK, class BlockMmadPV, class EpilogueOnlineSoftmax, class EpilogueComputePScale,
           class EpilogueRescaleO, class EpiloguePrepareOffsets, class EpiloguePrepareKvScale, Format QFormat,
-          Format KvFormat, bool IsCausal, bool HasResidualBlock, bool StridedPages = false>
+          Format KvFormat, bool IsCausal, bool HasResidualBlock, uint32_t HeadDim, bool StridedPages = false>
 class GbsaMxfp4FullQuantKernelArch35 {
 public:
     using ArchTag = typename BlockMmadQK::ArchTag;
@@ -45,7 +45,7 @@ public:
     using ElementOTmp = typename BlockMmadPV::ElementC;
     using ElementO = typename EpilogueRescaleO::ElementO;
     using ElementLse = typename EpilogueRescaleO::ElementLse;
-    uint32_t HeadDim, VecRows, QueryTile, KV;
+    uint32_t VecRows, QueryTile, KV;
     static constexpr bool IsPaged = BlockMmadQK::DispatchPolicy::PAGED_CACHE_FLAG;
     using Ub = Mxfp4::UBufTileHelper;
     using Descriptor = Mxfp4::DescriptorTileHelper<IsPaged>;
@@ -54,9 +54,8 @@ public:
     Ub ub;
     L1 l1;
     Descriptor descriptor;
-    __aicore__ GbsaMxfp4FullQuantKernelArch35(uint32_t d, uint32_t q, uint32_t kv)
-        : HeadDim(d),
-          VecRows(((q / 2U + 15U) / 16U) * 16U),
+    __aicore__ GbsaMxfp4FullQuantKernelArch35(uint32_t q, uint32_t kv)
+        : VecRows(((q / 2U + 15U) / 16U) * 16U),
           QueryTile(q),
           KV(kv)
     {
@@ -109,8 +108,7 @@ public:
             AscendC::PipeBarrier<PIPE_ALL>();
             AscendC::SyncAll<false>();
 #ifdef __DAV_VEC__
-            GbsaMxfp4FdCombineArch35<ElementO, QFormat> combine(resource, HeadDim);
-            combine(params, tiling, meta);
+            FinishCombine(params, tiling, meta);
 #endif
         }
     }
@@ -246,6 +244,25 @@ private:
         }
         AscendC::PipeBarrier<PIPE_ALL>();
     }
+
+    __aicore__ inline void FinishCombine(const Mxfp4::KernelParams& params,
+                                         const GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData& tiling,
+                                         __gm__ const GbsaMetadata::Metadata* meta)
+    {
+        GbsaFdCombineArch35<ElementO, Resource, true, QFormat, false, HeadDim> combine(resource);
+        AscendC::GlobalTensor<float> partialO, partialLse, lse;
+        AscendC::GlobalTensor<ElementO> output;
+        AscendC::GlobalTensor<int64_t> cuQ;
+        AscendC::GlobalTensor<int32_t> usedQ;
+        partialO.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(params.workspace + tiling.fdPartialOOffset));
+        partialLse.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(params.workspace + tiling.fdPartialLseOffset));
+        output.SetGlobalBuffer(reinterpret_cast<__gm__ ElementO*>(params.o));
+        lse.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(params.softmaxLse));
+        cuQ.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t*>(params.cuSeqLengths));
+        usedQ.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(params.sequsedQ));
+        combine.Run(meta->combineSchedules, static_cast<uint32_t>(meta->combineTaskNum), &tiling, partialLse, partialO,
+                    output, lse, cuQ, usedQ, params.sequsedQ != nullptr, writeLse);
+    }
 #endif
 
     struct FdPipelineTile {
@@ -326,11 +343,10 @@ private:
         gSparseIdx.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(params.sparseBlockIdx));
         gSparseCount.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(params.sparseBlockCount));
         gBlockTable.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(params.blockTable));
-        AscendC::GlobalTensor<float> gPartialN, gPartialStats;
+        AscendC::GlobalTensor<float> gPartialO, gPartialLse;
         if (flashDecode) {
-            gPartialN.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(params.workspace + tiling.fdPartialOOffset));
-            gPartialStats.SetGlobalBuffer(
-                reinterpret_cast<__gm__ float*>(params.workspace + tiling.fdPartialLseOffset));
+            gPartialO.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(params.workspace + tiling.fdPartialOOffset));
+            gPartialLse.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(params.workspace + tiling.fdPartialLseOffset));
         }
         AscendC::GlobalTensor<uint64_t> gKvOffsets;
         gKvOffsets.SetGlobalBuffer(reinterpret_cast<__gm__ uint64_t*>(params.workspace + tiling.kvOffsetInfoOffset) +
@@ -531,8 +547,8 @@ private:
                     ConsumeTile(item, 0U, blockMmadPV, gV, gVScale, gKvOffsets, tiling, groupWords, ubPVLayout);
 #endif
 #ifdef __DAV_VEC__
-                    ConsumeTile(item, 0U, epilogueRescaleO, epilogueOnlineSoftmax, prepareKvScale, gO, gLse, gPartialN,
-                                gPartialStats, tiling, validRows, rowOffset, false);
+                    ConsumeTile(item, 0U, epilogueRescaleO, epilogueOnlineSoftmax, prepareKvScale, gO, gLse, gPartialO,
+                                gPartialLse, tiling, validRows, rowOffset, false);
 #endif
                     break;
                 }
@@ -551,7 +567,7 @@ private:
 #endif
 #ifdef __DAV_VEC__
                     ConsumeTile(pending[consumer % Mxfp4::P_STAGES], consumer, epilogueRescaleO, epilogueOnlineSoftmax,
-                                prepareKvScale, gO, gLse, gPartialN, gPartialStats, tiling, validRows, rowOffset,
+                                prepareKvScale, gO, gLse, gPartialO, gPartialLse, tiling, validRows, rowOffset,
                                 flashDecode);
 #endif
                 }
@@ -584,7 +600,7 @@ private:
 #endif
 #ifdef __DAV_VEC__
             ConsumeTile(pending[consumer % Mxfp4::P_STAGES], consumer, epilogueRescaleO, epilogueOnlineSoftmax,
-                        prepareKvScale, gO, gLse, gPartialN, gPartialStats, tiling, validRows, rowOffset, flashDecode);
+                        prepareKvScale, gO, gLse, gPartialO, gPartialLse, tiling, validRows, rowOffset, flashDecode);
 #endif
         }
 #ifdef __DAV_CUBE__
@@ -664,8 +680,8 @@ private:
                                        EpilogueOnlineSoftmax& frontend, EpiloguePrepareKvScale& prepareScale,
                                        const AscendC::GlobalTensor<ElementO>& output,
                                        const AscendC::GlobalTensor<ElementLse>& lse,
-                                       const AscendC::GlobalTensor<float>& partialN,
-                                       const AscendC::GlobalTensor<float>& partialStats,
+                                       const AscendC::GlobalTensor<float>& partialO,
+                                       const AscendC::GlobalTensor<float>& partialLse,
                                        const GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData& tiling,
                                        uint32_t rows, uint32_t rowOffset, bool flashDecode)
     {
@@ -708,9 +724,8 @@ private:
                 if (item.partialId >= 0) {
                     const uint64_t partial = static_cast<uint32_t>(item.partialId);
                     const uint32_t bank = AscendC::GetSubBlockIdx();
-                    epilogue.StorePartial(partialN[(partial * tiling.groupSize + rowOffset) * HeadDim],
-                                          partialStats[(partial * 4U + bank) * tiling.fdLseSubStride], rows,
-                                          tiling.fdLseSubStride);
+                    epilogue.StorePartial(partialO[(partial * tiling.groupSize + rowOffset) * HeadDim],
+                                          partialLse[(partial * 2U + bank) * tiling.fdLseSubStride], rows);
                     return;
                 }
             }
