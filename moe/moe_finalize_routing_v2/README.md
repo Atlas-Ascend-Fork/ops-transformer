@@ -212,6 +212,7 @@
 - <term>Ascend 950PR&950DT系列产品</term>的非量化输入支持零计算专家、拷贝专家和常量专家。
 - 三个专家区间均为左闭右开的`[start, end)`，要求`0 <= start < end`，且彼此不能重叠。当E可确定时，还要求`end <= E`。传入bias时，E取其第0维。drop pad模式下，E取expandedX的第0维，与bias的第0维一致（若传入bias）。
 - 启用常量专家计算时，传入`constant_expert_range`、`expert_idx`、`x`、`alpha1`、`alpha2`和`v`。后三项的第0维均为区间长度`end - start`。未设置该区间时，省略这三个张量，或在非量化输入场景下传入形状为`(0, H)`的空张量。
+- 非量化输入时，若`NUM_ROWS`或`H`为0，直接执行时返回形状为`(NUM_ROWS, H)`的空张量。
 - ACLNN 接口中，`FLOAT4_E2M1`、`FLOAT8_E4M3FN` 和 `FLOAT8_E5M2` 输入仅支持 V5。
 - 输入为 `FLOAT4_E2M1` 时，H 为逻辑宽度，必须为正偶数；R 为 expandedX 的物理行数（2D 即 dim0，3D 为 E*C），裁剪后可小于 NUM_ROWS*K。dropPadMode 为 0/2 时 expandedX 为 `[R,H]`，为 1/3 时为 `[E,C,H]`。expandedXScaleOptional 的 shape 为 `[R,ceil(H/64),2]`，与 expandedX 的物理行对齐，每个反量化系数对应 32 个元素。
 - 量化输入（`FLOAT4_E2M1`、`FLOAT8_E4M3FN`、`FLOAT8_E5M2`）时：expandedRowIdx 为 `[NUM_ROWS*K]`，k 为必填项且必须大于 0，索引长度必须能被 k 整除；NUM_ROWS 由索引长度除以 k 得到，k 不从 scale 形状推导。x1/x2/bias 仅支持 BFLOAT16；x2 依赖 x1，bias 依赖 expertIdx。无效路由整路跳过，包括 bias。不支持输出再量化。

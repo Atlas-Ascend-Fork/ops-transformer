@@ -108,8 +108,7 @@ cann_ops_transformer.ops.moe_finalize_routing(
 - `bias`存在时，`expert_idx`必须同时存在。
 - `expanded_x` 为非量化类型且 `scales`不为空时，若显式传入`k`，则`k`必须与`scales`的第二维一致。
 - `scales`为空时，则必须传入`k`。
-- `zero_expert_range`、`copy_expert_range`、`constant_expert_range`三个范围不能重叠。
-- 三个专家区间均为左闭右开的`[start, end)`，要求`0 <= start < end`。当E可确定时，还要求`end <= E`。传入bias时，E取其第0维。drop pad模式下，E取`expanded_x`的第0维，与bias的第0维一致（若传入bias）。
+- `zero_expert_range`、`copy_expert_range`和`constant_expert_range`均为左闭右开的`[start, end)`，要求`0 <= start < end`，且彼此不能重叠。当E可确定时，还要求`end <= E`。传入bias时，E取其第0维。drop pad模式下，E取`expanded_x`的第0维，与bias的第0维一致（若传入bias）。
 - 启用常量专家计算时，传入`constant_expert_range`、`expert_idx`、`x`、`alpha1`、`alpha2`和`v`。后三项的第0维均为区间长度`end - start`。未设置该区间时，省略这三个张量，或在非量化输入场景下传入形状为`(0, H)`的空张量。
 - **自动反向（autograd）**：输入为FLOAT16、BFLOAT16、FLOAT32时，当`expanded_x`、`scales`等可微输入的`requires_grad`为True时支持自动反向，反向算子为[moe\_finalize\_routing\_grad](../../moe_finalize_routing_v2_grad/docs/torchapi_moe_finalize_routing_grad.md)（封装`aclnnMoeFinalizeRoutingV2Grad`）。自动反向约束如下：
   - 仅在正向退化为aclnnMoeFinalizeRoutingV2场景时支持，即不传入特殊专家相关输入`x`、`alpha1`、`alpha2`、`v`，且`zero_expert_range`、`copy_expert_range`、`constant_expert_range`均为None或无效（如`[-1, -1]`）。当使用了上述特殊专家相关特性时，调用自动反向会抛出`NotImplementedError`。
