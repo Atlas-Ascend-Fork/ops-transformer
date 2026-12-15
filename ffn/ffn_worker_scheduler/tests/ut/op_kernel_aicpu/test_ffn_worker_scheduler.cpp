@@ -112,21 +112,21 @@ uint64_t CalcFfnTokenInfoSize(aicpu::ScheduleContext& schedule_context)
     uint64_t token_info_size = sizeof(int32_t) * static_cast<uint64_t>(schedule_context.common.selected_expert_num);
     if (MulOverflow(token_info_size, static_cast<uint64_t>(schedule_context.common.micro_batch_size),
                     token_info_size)) {
-        std::cout << "check mul with micro_batch_size over flow failed." << std::endl;
+        std::cout << "check mul with micro_batch_size overflow failed." << std::endl;
         return 0UL;
     }
     uint64_t flag_and_layer_id_size = sizeof(int32_t) * 2;
     if (AddOverflow(token_info_size, flag_and_layer_id_size, token_info_size)) {
-        std::cout << "check add flag and layer id over flow failed." << std::endl;
+        std::cout << "check add flag and layer id overflow failed." << std::endl;
         return 0UL;
     }
 
     if (MulOverflow(token_info_size, static_cast<uint64_t>(schedule_context.common.micro_batch_num), token_info_size)) {
-        std::cout << "check mul with micro_batch_num over flow failed." << std::endl;
+        std::cout << "check mul with micro_batch_num overflow failed." << std::endl;
         return 0UL;
     }
     if (MulOverflow(token_info_size, static_cast<uint64_t>(schedule_context.common.session_num), token_info_size)) {
-        std::cout << "check mul with session_num over flow failed." << std::endl;
+        std::cout << "check mul with session_num overflow failed." << std::endl;
         return 0UL;
     }
     return token_info_size;
@@ -136,8 +136,8 @@ uint32_t InitFfnTokenInfoBuf(aicpu::ScheduleContext& schedule_context)
 {
     std::unique_ptr<uint8_t[]> tmp_buf(new (std::nothrow) uint8_t[schedule_context.ffn.token_info_buf_size]);
     if (tmp_buf == nullptr) {
-        std::cout << "alloc token info host tmp buf failed, buf_size= " << schedule_context.ffn.token_info_buf_size
-                  << std::endl;
+        std::cout << "alloc token info host tmp buf failed, buffer size in bytes: "
+                  << schedule_context.ffn.token_info_buf_size << std::endl;
         return kFailure;
     }
     auto tmp_buf_int = reinterpret_cast<int32_t*>(tmp_buf.get());
@@ -161,8 +161,8 @@ uint32_t InitFfnTokenInfoBuf(aicpu::ScheduleContext& schedule_context)
     auto ret = memcpy_s(token_info_buf, schedule_context.ffn.token_info_buf_size, token_buf_int,
                         schedule_context.ffn.token_info_buf_size);
     if (ret != EOK) {
-        std::cout << "memory copy token info buf failed, size_= " << schedule_context.ffn.token_info_buf_size
-                  << " token_info_buf ptr is ." << token_buf_int << std::endl;
+        std::cout << "memory copy token info buf failed, size in bytes: " << schedule_context.ffn.token_info_buf_size
+                  << " token_info_buf pointer: " << token_info_buf << std::endl;
         return kFailure;
     }
     return kSuccess;
@@ -177,8 +177,8 @@ uint32_t InitFfn(aicpu::ScheduleContext& schedule_context)
 
     uint64_t token_info_aligned_size = AlignUp(token_info_size, kBufAlignSize);
     if (token_info_aligned_size < token_info_size) {
-        std::cout << "token_info_size=" << token_info_size << " overflow after align with " << kBufAlignSize << "."
-                  << std::endl;
+        std::cout << "token_info_size=" << token_info_size << " bytes overflows when aligned to " << kBufAlignSize
+                  << " bytes." << std::endl;
         return kFailure;
     }
 
@@ -206,9 +206,10 @@ uint32_t InitFfn(aicpu::ScheduleContext& schedule_context)
         reinterpret_cast<uint64_t>(malloc(sizeof(uint8_t) * schedule_context.ffn.micro_batch_ids_buf_size));
     schedule_context.ffn.expert_ids_buf =
         reinterpret_cast<uint64_t>(malloc(sizeof(uint8_t) * schedule_context.ffn.expert_ids_buf_size));
-    std::cout << "Init ffn success, token_info_buf= " << schedule_context.ffn.token_info_buf << "token_info_buf_size=, "
-              << schedule_context.ffn.token_info_buf_size << "token_data_buf= " << schedule_context.ffn.token_data_buf
-              << "token_data_buf_size= ." << schedule_context.ffn.token_data_buf_size << std::endl;
+    std::cout << "Initialized FFN, token_info_buf=" << schedule_context.ffn.token_info_buf
+              << ", token_info_buf_size=" << schedule_context.ffn.token_info_buf_size
+              << " bytes, token_data_buf=" << schedule_context.ffn.token_data_buf
+              << ", token_data_buf_size=" << schedule_context.ffn.token_data_buf_size << " bytes." << std::endl;
     return kSuccess;
 }
 
@@ -278,24 +279,25 @@ TEST_F(TEST_FfnWorkerScheduler_UTest, INPUT_COMPUTE_ALL_SYNC_SUCCESS)
     int32_t* layer_ids_buf =
         reinterpret_cast<int32_t*>(static_cast<uintptr_t>(out_schedule_context->ffn.layer_ids_buf));
     for (int i = 0; i < out_schedule_context->ffn.layer_ids_buf_size / sizeof(int32_t); i++) {
-        std::cout << "out_schedule_context layer_ids index = ," << i << "layer_ids = " << layer_ids_buf[i] << std::endl;
+        std::cout << "out_schedule_context layer_ids index = " << i << ", layer_ids = " << layer_ids_buf[i]
+                  << std::endl;
     }
     int32_t* session_ids_buf =
         reinterpret_cast<int32_t*>(static_cast<uintptr_t>(out_schedule_context->ffn.session_ids_buf));
     for (int i = 0; i < out_schedule_context->ffn.session_ids_buf_size / sizeof(int32_t); i++) {
-        std::cout << "out_schedule_context session_ids index = ," << i << "session_ids = " << session_ids_buf[i]
+        std::cout << "out_schedule_context session_ids index = " << i << ", session_ids = " << session_ids_buf[i]
                   << std::endl;
     }
     int32_t* micro_batch_ids_buf =
         reinterpret_cast<int32_t*>(static_cast<uintptr_t>(out_schedule_context->ffn.micro_batch_ids_buf));
     for (int i = 0; i < out_schedule_context->ffn.micro_batch_ids_buf_size / sizeof(int32_t); i++) {
-        std::cout << "out_schedule_context micro_batch_ids_buf index = ," << i
-                  << "micro_batch_ids_buf = " << micro_batch_ids_buf[i] << std::endl;
+        std::cout << "out_schedule_context micro_batch_ids_buf index = " << i
+                  << ", micro_batch_ids_buf = " << micro_batch_ids_buf[i] << std::endl;
     }
     int32_t* expert_ids_buf =
         reinterpret_cast<int32_t*>(static_cast<uintptr_t>(out_schedule_context->ffn.expert_ids_buf));
     for (int i = 0; i < out_schedule_context->ffn.expert_ids_buf_size / sizeof(int32_t); i++) {
-        std::cout << "out_schedule_context expert_ids_buf index = ," << i << "expert_ids_buf = " << expert_ids_buf[i]
+        std::cout << "out_schedule_context expert_ids_buf index = " << i << ", expert_ids_buf = " << expert_ids_buf[i]
                   << std::endl;
     }
     UninitFfn(schedule_context);
@@ -327,24 +329,25 @@ TEST_F(TEST_FfnWorkerScheduler_UTest, INPUT_COMPUTE_SUCCESS)
     int32_t* layer_ids_buf =
         reinterpret_cast<int32_t*>(static_cast<uintptr_t>(out_schedule_context->ffn.layer_ids_buf));
     for (int i = 0; i < out_schedule_context->ffn.layer_ids_buf_size / sizeof(int32_t); i++) {
-        std::cout << "out_schedule_context layer_ids index = ," << i << "layer_ids = " << layer_ids_buf[i] << std::endl;
+        std::cout << "out_schedule_context layer_ids index = " << i << ", layer_ids = " << layer_ids_buf[i]
+                  << std::endl;
     }
     int32_t* session_ids_buf =
         reinterpret_cast<int32_t*>(static_cast<uintptr_t>(out_schedule_context->ffn.session_ids_buf));
     for (int i = 0; i < out_schedule_context->ffn.session_ids_buf_size / sizeof(int32_t); i++) {
-        std::cout << "out_schedule_context session_ids index = ," << i << "session_ids = " << session_ids_buf[i]
+        std::cout << "out_schedule_context session_ids index = " << i << ", session_ids = " << session_ids_buf[i]
                   << std::endl;
     }
     int32_t* micro_batch_ids_buf =
         reinterpret_cast<int32_t*>(static_cast<uintptr_t>(out_schedule_context->ffn.micro_batch_ids_buf));
     for (int i = 0; i < out_schedule_context->ffn.micro_batch_ids_buf_size / sizeof(int32_t); i++) {
-        std::cout << "out_schedule_context micro_batch_ids_buf index = ," << i
-                  << "micro_batch_ids_buf = " << micro_batch_ids_buf[i] << std::endl;
+        std::cout << "out_schedule_context micro_batch_ids_buf index = " << i
+                  << ", micro_batch_ids_buf = " << micro_batch_ids_buf[i] << std::endl;
     }
     int32_t* expert_ids_buf =
         reinterpret_cast<int32_t*>(static_cast<uintptr_t>(out_schedule_context->ffn.expert_ids_buf));
     for (int i = 0; i < out_schedule_context->ffn.expert_ids_buf_size / sizeof(int32_t); i++) {
-        std::cout << "out_schedule_context expert_ids_buf index = ," << i << "expert_ids_buf = " << expert_ids_buf[i]
+        std::cout << "out_schedule_context expert_ids_buf index = " << i << ", expert_ids_buf = " << expert_ids_buf[i]
                   << std::endl;
     }
     UninitFfn(schedule_context);

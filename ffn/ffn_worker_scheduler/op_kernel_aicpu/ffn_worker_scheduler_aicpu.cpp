@@ -65,12 +65,17 @@ uint32_t FfnWorkerSchedulerKernel::InitAndCheckScheduleContextFfnInput()
                        "expert ids buf[%u] can not be nullptr", schedule_context_->ffn.expert_ids_buf);
 
     KERNEL_CHECK_FALSE(CheckUint64MulOverflow(sizeof(int32_t) * micro_batch_size_, selected_expert_num_),
-                       KERNEL_STATUS_INNER_ERROR, "uint64 mul over flow");
+                       KERNEL_STATUS_INNER_ERROR,
+                       "Token size exceeds uint64 range: index bytes=%zu, micro batch size=%u, selected experts=%u.",
+                       sizeof(int32_t), micro_batch_size_, selected_expert_num_);
     // check buf size
     per_ffn_data_desc_size_ = sizeof(FfnDataDesc) + sizeof(int32_t) * micro_batch_size_ * selected_expert_num_;
 
-    KERNEL_CHECK_FALSE(CheckUint64MulOverflow(session_num_ * micro_batch_num_, per_ffn_data_desc_size_),
-                       KERNEL_STATUS_INNER_ERROR, "uint64 mul over flow");
+    KERNEL_CHECK_FALSE(
+        CheckUint64MulOverflow(static_cast<uint64_t>(session_num_) * micro_batch_num_, per_ffn_data_desc_size_),
+        KERNEL_STATUS_INNER_ERROR,
+        "Descriptor buffer exceeds uint64 range: sessions=%u, micro batches=%u, descriptor bytes=%lu.", session_num_,
+        micro_batch_num_, per_ffn_data_desc_size_);
 
     uint64_t expect_token_info_buf_size =
         static_cast<uint64_t>(session_num_) * micro_batch_num_ * per_ffn_data_desc_size_;
@@ -95,8 +100,11 @@ uint32_t FfnWorkerSchedulerKernel::InitAndCheckScheduleContextFfn()
     KERNEL_CHECK_FALSE((schedule_context_->ffn.micro_batch_ids_buf_size >= expect_buf_size),
                        aicpu::KERNEL_STATUS_PARAM_INVALID, "micro batch ids buf size[%lu] must be at least %lu",
                        schedule_context_->ffn.micro_batch_ids_buf_size, expect_buf_size);
-    KERNEL_CHECK_FALSE(CheckUint64MulOverflow(session_num_ * micro_batch_num_, selected_expert_num_ * sizeof(int32_t)),
-                       KERNEL_STATUS_INNER_ERROR, "uint64 mul over flow");
+    KERNEL_CHECK_FALSE(
+        CheckUint64MulOverflow(session_num_ * micro_batch_num_, selected_expert_num_ * sizeof(int32_t)),
+        KERNEL_STATUS_INNER_ERROR,
+        "Product of %u sessions, %u micro batches, %u selected experts and %zu bytes per index exceeds uint64 range.",
+        session_num_, micro_batch_num_, selected_expert_num_, sizeof(int32_t));
     uint64_t expect_expert_id_buf_size =
         static_cast<uint64_t>(session_num_) * micro_batch_size_ * selected_expert_num_ * sizeof(int32_t);
     KERNEL_CHECK_FALSE((schedule_context_->ffn.expert_ids_buf_size >= expect_expert_id_buf_size),
