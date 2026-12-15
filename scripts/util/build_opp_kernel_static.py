@@ -30,25 +30,37 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict
 
+from shell_exec_utils import shell_exec, terminate_active_processes
+
 
 class Const:
     x86 = "x86_64"
     arm = "aarch64"
 
 
-def shell_exec(cmd, shell=False):
+def _abort_executor(executor, futures):
+    """Cancel queued tasks and kill running shell_exec children."""
     try:
-        ps = subprocess.Popen(cmd, shell)
-        ps.communicate(timeout=180)
+        terminate_active_processes()
+        for future in futures:
+            future.cancel()
+        executor.shutdown(wait=False)
     except BaseException as e:
-        log.error(f"shell_exec error: {e}")
-        sys.exit(1)
+        log.error(f"abort executor failed: {e}")
 
 
 def shell_checkout_key_func(symbol_file, key_str):
     process = subprocess.Popen(("cat", symbol_file), stdout=subprocess.PIPE)
-    awk_out = subprocess.check_output(("awk", "{print $8}"), stdin=process.stdout)
-    process.wait()
+    try:
+        awk_out = subprocess.check_output(("awk", "{print $8}"), stdin=process.stdout)
+    finally:
+        process.stdout.close()
+        returncode = process.wait()
+    if returncode != 0:
+        raise RuntimeError(
+            f"failed to read symbol file <{symbol_file}>: "
+            f"'cat' exited with {returncode}."
+        )
     cppfilt = subprocess.check_output(("c++filt",), input=awk_out)
     if key_str not in cppfilt.decode("utf-8"):
         return "".encode("utf-8")
@@ -237,20 +249,43 @@ class CompileOpStaticLib:
             op_out_path = os.path.join(self.out_path, op)
             if not os.path.exists(op_out_path):
                 os.makedirs(op_out_path, exist_ok=True)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=job_num) as executor:
+            executor = concurrent.futures.ThreadPoolExecutor(max_workers=job_num)
+            futures = []
+            try:
                 for file in compile_files:
-                    executor.submit(self.compile_link_o, op_out_path, file.resolve())
+                    futures.append(
+                        executor.submit(
+                            self.compile_link_o, op_out_path, file.resolve()
+                        )
+                    )
                 for file in json_files:
-                    executor.submit(
-                        self.compile_link_o, op_out_path, file.resolve(), False
+                    futures.append(
+                        executor.submit(
+                            self.compile_link_o, op_out_path, file.resolve(), False
+                        )
                     )
                 for file in runtime_kb_files:
-                    executor.submit(
-                        self.compile_link_o, op_out_path, file.resolve(), False
+                    futures.append(
+                        executor.submit(
+                            self.compile_link_o, op_out_path, file.resolve(), False
+                        )
                     )
+                for future in futures:
+                    future.result()
+                executor.shutdown(wait=True)
+            except BaseException:
+                _abort_executor(executor, futures)
+                raise
 
-            with concurrent.futures.ThreadPoolExecutor(max_workers=job_num) as executor:
-                executor.submit(self.compile_ops_part_o, op_out_path)
+            executor = concurrent.futures.ThreadPoolExecutor(max_workers=job_num)
+            futures = []
+            try:
+                futures.append(executor.submit(self.compile_ops_part_o, op_out_path))
+                futures[0].result()
+                executor.shutdown(wait=True)
+            except BaseException:
+                _abort_executor(executor, futures)
+                raise
         return 0
 
 
@@ -919,9 +954,17 @@ def execute_argus_parse_func():
 
     """ 执行函数功能 """
     args = parser.parse_args()
-    args.func(args)
+    return args.func(args)
 
 
 if __name__ == "__main__":
-    execute_argus_parse_func()
-    exit(0)
+    try:
+        ret = execute_argus_parse_func()
+    except KeyboardInterrupt:
+        log.error("build interrupted, terminate active processes")
+        terminate_active_processes()
+        sys.exit(130)
+    except RuntimeError as e:
+        log.error(f"build failed: {e}")
+        sys.exit(1)
+    sys.exit(ret if isinstance(ret, int) else 0)

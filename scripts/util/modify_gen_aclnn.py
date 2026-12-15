@@ -12,18 +12,9 @@
 
 import sys
 import os
+import shutil
+import tempfile
 from pathlib import Path
-import subprocess
-import logging as log
-
-
-def shell_exec(cmd, shell=False):
-    try:
-        ps = subprocess.Popen(cmd, shell)
-        ps.communicate(timeout=180)
-    except BaseException as e:
-        log.error(f"shell_exec error: {e}")
-        sys.exit(1)
 
 
 def search_file(aclnn_cpp):
@@ -43,35 +34,48 @@ def search_file(aclnn_cpp):
     return (op_type, index)
 
 
+def _rewrite_aclnn_cpp(aclnn_cpp, op_type, index):
+    with open(aclnn_cpp, "r", encoding="utf-8", newline="") as f:
+        lines = f.readlines()
+    if index < 1 or index > len(lines):
+        raise ValueError(f"invalid insertion line {index} for {aclnn_cpp}")
+    newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+    rewritten = []
+    for line in lines:
+        line = line.replace(f"{op_type}_op_resource.h", "op_resource.h")
+        line = line.replace(f"{op_type}_RESOURCES", f"AUTO_GEN_OP_RESOURCE({op_type})")
+        rewritten.append(line)
+    rewritten.insert(index - 1, f"EXTERN_OP_RESOURCE({op_type}){newline}")
+
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            dir=str(aclnn_cpp.parent),
+            prefix=f".{aclnn_cpp.name}.",
+            delete=False,
+        ) as tmp:
+            tmp_path = tmp.name
+            tmp.writelines(rewritten)
+        shutil.copymode(aclnn_cpp, tmp_path)
+        os.replace(tmp_path, aclnn_cpp)
+    except BaseException:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
+
+
 def modify_gen_aclnn(build_path):
     auto_gen_cpps = Path(os.path.join(build_path, "autogen")).rglob("aclnn*.cpp")
     for aclnn_cpp in auto_gen_cpps:
         (op_type, index) = search_file(aclnn_cpp)
         if op_type:
-            shell_exec(
-                [
-                    "bash",
-                    "-c",
-                    f"""sed -i 's/{op_type}_op_resource.h/op_resource.h/g' {aclnn_cpp}""",
-                ],
-                shell=False,
-            )
-            shell_exec(
-                [
-                    "bash",
-                    "-c",
-                    f"""sed -i 's/{op_type}_RESOURCES/AUTO_GEN_OP_RESOURCE({op_type})/g' {aclnn_cpp}""",
-                ],
-                shell=False,
-            )
-            shell_exec(
-                [
-                    "bash",
-                    "-c",
-                    f"sed -i '{index}i\\EXTERN_OP_RESOURCE({op_type})' {aclnn_cpp}",
-                ],
-                shell=False,
-            )
+            _rewrite_aclnn_cpp(aclnn_cpp, op_type, index)
     return
 
 
