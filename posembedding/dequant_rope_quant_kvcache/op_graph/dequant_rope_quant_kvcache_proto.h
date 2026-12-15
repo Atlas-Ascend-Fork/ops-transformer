@@ -31,20 +31,23 @@ namespace ge {
 * The type support int8, format support ND.
 * @li v_cache: A Tensor with shape (C_1, C_2, Nkv, D) indicates vcache for in-place updates.
 * The type support int8, format support ND.
-* @li indices: A Tensor with shape (B) when cache_mode is contiguous with shape (B * S) when cache_mode is page.
+* @li indices: A Tensor with shape (B * S) when cache_mode is "page" and x is 3D, otherwise with shape (B).
 * The type support int32, format support ND.
-* @li scale_k: A Tensor with shape (Nkv, D). The type support float32, format support ND.
-* @li scale_v: A Tensor with shape (Nkv, D). The type support float32, format support ND.
-* @li offset_k: A Tensor with shape (Nkv, D). An optional input parameter. The type support float32.
+* @li scale_k: A Tensor with Nkv * D elements, recommended shape (Nkv, D), also supporting 1D flattened shape
+* (Nkv * D). The type support float32, format support ND.
+* @li scale_v: A Tensor with Nkv * D elements, recommended shape (Nkv, D), also supporting 1D flattened shape
+* (Nkv * D). The type support float32, format support ND.
+* @li offset_k: An optional Tensor with Nkv * D elements, recommended shape (Nkv, D), also supporting 1D flattened
+* shape (Nkv * D). The type support float32, format support ND.
+* @li offset_v: An optional Tensor with Nkv * D elements, recommended shape (Nkv, D), also supporting 1D flattened
+* shape (Nkv * D). The type support float32, format support ND.
+* @li weight_scale: An optional Tensor with shape (H) indicates the weight scale factor for dequantization
+* (required when x is int32, unused when x is float16 or bf16). The type support float32, format support ND.
+* @li activation_scale: An optional Tensor with shape (B * S) when x is 3D or (B) when x is 2D, indicating the
+* activation scale factor for dequantization (only takes effect when x is int32). The type support float32,
 * format support ND.
-* @li offset_v: A Tensor with shape (Nkv, D). An optional input parameter. The type support float32.
-* format support ND.
-* @li weight_scale: A Tensor with shape (D) indicates the weight scale factor of the dequantization parameter.
-* An optional input parameter. The type support float32.
-* @li activation_scale: A Tensor with shape (B * S) or (B) indicates the activation scale factor of the dequantization
-parameter.
-* An optional input parameter. The type support float32.
-* @li bias: A Tensor with shape (D). An optional input parameter. The type support float32, bf16, float16, int32.
+* @li bias: An optional Tensor with shape (H) for dequantization (only takes effect when x is int32).
+* The type support float32, bf16, float16, int32, format support ND.
 
 * @par Attributes:
 * @li size_splits: A list of int. Specifies the size of spliting qkv.
@@ -56,8 +59,10 @@ parameter.
 
 * @par Outputs:
 * @li q: A Tensor with shape (B, S, Nq, D) or (B, Nq, D). The type support float16, bf16.
-* @li k: A Tensor with shape (B, S, Nkv, D) or (B, Nkv, D). The type support float16, bf16.
-* @li v: A Tensor with shape (B, S, Nkv, D) or (B, Nkv, D). The type support float16, bf16.
+* @li k: A Tensor with shape (B, S, Nkv, D) or (B, Nkv, D) when kv_output is true, or an empty Tensor when
+* kv_output is false. The type support float16, bf16.
+* @li v: A Tensor with shape (B, S, Nkv, D) or (B, Nkv, D) when kv_output is true, or an empty Tensor when
+* kv_output is false. The type support float16, bf16.
 * @li k_cache: A Tensor with shape (C_1, C_2, Nkv, D). The type support int8, format support ND.
 * @li v_cache: A Tensor with shape (C_1, C_2, Nkv, D). The type support int8, format support ND.
 */
