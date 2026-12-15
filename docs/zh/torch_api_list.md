@@ -44,8 +44,8 @@
 |[fused_qkv_proj_norm_rope_cache](../../experimental/attention/fused_qkv_proj_norm_rope_cache/docs/torchapi_fused_qkv_proj_norm_rope_cache.md)|WeLMv4 QKV投影全融合，融合QKV投影、K RMSNorm、Q/K RoPE、BF16转换与KV cache散写，支持N=2048/2560。|-|沿用DSL算子实现|-|
 |[all_gather_quant_matmul](../../mc2/all_gather_matmul_v3/docs/torchapi_all_gather_quant_matmul.md)|完成AllGather通信与MX量化矩阵乘法的融合计算。|-|默认支持确定性计算|默认支持确定性计算|
 |[all_to_all_quant_matmul](../../mc2/allto_all_matmul_v2/docs/torchapi_all_to_all_quant_matmul.md)|完成All-to-All通信与MX量化矩阵乘法的融合计算。|-|默认支持确定性计算|默认支持确定性计算|
-|[causal_conv1d_fn](../../mamba/causal_conv1d/docs/torchapi_causal_conv1d_fn.md)| 因果一维卷积前向计算（prefill/chunk-prefill），封装aclnnCausalConv1dFn。| - | 默认支持确定性计算 |-|
-|[causal_conv1d_update](../../mamba/causal_conv1d/docs/torchapi_causal_conv1d_update.md)| 因果一维卷积状态更新（decode/update），封装aclnnCausalConv1dUpdate。 | - | 默认支持确定性计算 |-|
+|[causal_conv1d_fn](../../mamba/causal_conv1d/docs/torchapi_causal_conv1d_fn.md)| 因果一维卷积前向计算（prefill/chunk-prefill），封装aclnnCausalConv1dFn。| - | 默认支持确定性计算 | 默认支持确定性计算 |
+|[causal_conv1d_update](../../mamba/causal_conv1d/docs/torchapi_causal_conv1d_update.md)| 因果一维卷积状态更新（decode/update），封装aclnnCausalConv1dUpdate。 | - | 默认支持确定性计算 | 默认支持确定性计算 |
 |[compressor](../../attention/compressor/docs/torchapi_compressor.md)| 将每cmp_ratio个token的KV cache压缩成一个，然后每个token与这些压缩的KV cache进行DSA计算。| 默认支持确定性计算 | 默认支持确定性计算  | 默认支持确定性计算 |
 |[compressor_v2](../../attention/compressor/docs/torchapi_compressor_v2.md)| 将每cmp_ratio个token的KV cache压缩成一个，然后每个token与这些压缩的KV cache进行DSA计算，支持不传ape。| 默认支持确定性计算 | 默认支持确定性计算  | 默认支持确定性计算  |
 |[engram_fused_weight](../../engram/engram_fused_weight/docs/torchapi_engram_fused_weight.md)| 实现Engram门控的权重融合。 | - | 默认支持确定性计算 |-|
@@ -60,8 +60,8 @@
 |[ffn_to_attention](../../mc2/ffn_to_attention_v2/docs/torchapi_ffn_to_attention.md)| 一个通信域内的FFN节点对Attention节点发送数据并写状态位，以检测通信链路是否正常。 | - | 默认支持确定性计算  |-|
 |[flash_kda](../../attention/flash_kda/docs/torchapi_flash_kda.md)|计算Kimi Delta Attention（KDA）前向输出及可选状态；先通过`flash_kda_metadata`生成调度信息，再调用`flash_kda`，支持自动求导。|-|默认支持确定性计算|-|
 |[flash_kda_grad](../../attention/flash_kda_grad/docs/torchapi_flash_kda_grad.md)|计算Kimi Delta Attention（KDA）的训练反向，支持保存缓存与重算；先通过`flash_kda_grad_metadata`生成反向调度信息，再调用`flash_kda_grad`。|-|默认支持反向确定性计算；端到端训练还受前向确定性约束。|-|
-|[fused_causal_conv1d](../../attention/fused_causal_conv1d/docs/torchapi_fused_causal_conv1d.md)|对序列执行因果一维卷积，沿序列维度使用缓存数据（长度为卷积核宽减1）对各序列头部进行padding，确保输出依赖当前及历史输入；卷积完成后，将当前序列部分数据更新到缓存；在因果一维卷积输出的基础上，将原始输入加到输出上以实现残差连接。支持APC（Automatic Prefix Caching）、MTP（Multi-Token Prediction，多Token预测，可用于投机解码）、残差连接等特性。| - | 默认支持确定性计算 |-|
-|[fused_causal_conv1d_](../../attention/inplace_fused_causal_conv1d/docs/torchapi_fused_causal_conv1d_.md)|对序列执行因果一维卷积，沿序列维度使用缓存数据（长度为卷积核宽减1）对各序列头部进行padding，确保输出依赖当前及历史输入；卷积完成后，将当前序列部分数据更新到缓存；在因果一维卷积输出的基础上，将原始输入加到输出上以实现残差连接。支持APC（Automatic Prefix Caching）、MTP（Multi-Token Prediction，多Token预测，可用于投机解码）、残差连接等特性，且支持原地更新。| - | 默认支持确定性计算 |-|
+|[fused_causal_conv1d](../../attention/fused_causal_conv1d/docs/torchapi_fused_causal_conv1d.md)|对序列执行因果一维卷积，沿序列维度使用缓存数据（长度为卷积核宽减1）对各序列头部进行padding，确保输出依赖当前及历史输入；卷积完成后，将当前序列部分数据更新到缓存；在因果一维卷积输出的基础上，将原始输入加到输出上以实现残差连接。支持APC（Automatic Prefix Caching）、MTP（Multi-Token Prediction，多Token预测，可用于投机解码）、残差连接等特性。| - | 默认支持确定性计算 | 默认支持确定性计算 |
+|[fused_causal_conv1d_](../../attention/inplace_fused_causal_conv1d/docs/torchapi_fused_causal_conv1d_.md)|对序列执行因果一维卷积，沿序列维度使用缓存数据（长度为卷积核宽减1）对各序列头部进行padding，确保输出依赖当前及历史输入；卷积完成后，将当前序列部分数据更新到缓存；在因果一维卷积输出的基础上，将原始输入加到输出上以实现残差连接。支持APC（Automatic Prefix Caching）、MTP（Multi-Token Prediction，多Token预测，可用于投机解码）、残差连接等特性，且支持原地更新。| - | 默认支持确定性计算 | 默认支持确定性计算 |
 |[get_low_latency_ccl_buffer_size](../../mc2/common/docs/torchapi_get_low_latency_ccl_buffer_size.md)|计算low_latency_dispatch/low_latency_combine所需的HCCL通信buffer_size（单位MB），为MoeDistributeBuffer的静态方法，可在初始化前调用。|默认支持确定性计算|默认支持确定性计算|-|
 |[generic_block_sparse_attention](../../attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md)|调用`GenericBlockSparseAttention`完成任意粒度块稀疏注意力计算。|-|-|-|
 |[generic_block_sparse_attention_grad](../../attention/generic_block_sparse_attention_grad/docs/torchapi_generic_block_sparse_attention_grad.md)|调用`GenericBlockSparseAttentionGrad`完成通用块稀疏注意力反向计算。|-|-|-|
