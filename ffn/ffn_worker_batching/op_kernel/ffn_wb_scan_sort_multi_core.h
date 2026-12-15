@@ -39,6 +39,7 @@ private:
     __aicore__ inline void VBSProcess();
     __aicore__ inline void UBSortProcess(int64_t progress, int64_t size, int64_t sortNum, int64_t loopSessionCnt);
     __aicore__ inline void OneCoreVMSProcess(int64_t listNum, int64_t perListElements, int64_t lastListElements);
+    __aicore__ inline int64_t MergeRounds(int64_t listNum);
     __aicore__ inline void VMSProcess();
     __aicore__ inline void SortOutProcess();
     __aicore__ inline void VBSCopyInAndClear(int64_t progress, int64_t size, int64_t sortNum, int64_t loopSessionCnt);
@@ -202,8 +203,9 @@ __aicore__ inline void KernelScanSortMaskMultiCore::VBSCopyOut(int64_t progress,
         int64_t wkOffset =
             blockIdx_ * GetSortLen<float>(perCoreSortNum) + GetSortLen<float>(progress * perLoopElements);
 
+        int64_t perCoreGmIdx = MergeRounds(perCoreLoop) % NUM_TWO;
         if (perCoreLoop != lastCoreLoop && blockIdx_ == tilingData_->needCoreNum - 1 && lastCoreLoop == 1) {
-            DataCopyPad(workspaceGms[1][wkOffset], outLocal, copyParams);
+            DataCopyPad(workspaceGms[perCoreGmIdx][wkOffset], outLocal, copyParams);
         } else {
             DataCopyPad(workspaceGms[0][wkOffset], outLocal, copyParams);
         }
@@ -263,6 +265,16 @@ __aicore__ inline void KernelScanSortMaskMultiCore::InitSortMaskMrgSortOut(SortC
     sortDataCopyOutQueue.FreeTensor(outLocal);
 }
 
+__aicore__ inline int64_t KernelScanSortMaskMultiCore::MergeRounds(int64_t listNum)
+{
+    int64_t rounds = 0;
+    while (listNum > 1) {
+        listNum = CeilDiv(listNum, MAX_MRGSORT_LIST);
+        ++rounds;
+    }
+    return rounds;
+}
+
 __aicore__ inline void KernelScanSortMaskMultiCore::OneCoreVMSProcess(int64_t listNum, int64_t perListElements,
                                                                       int64_t lastListElements)
 {
@@ -299,6 +311,39 @@ __aicore__ inline void KernelScanSortMaskMultiCore::OneCoreVMSProcess(int64_t li
         srcWsIndex = (srcWsIndex + 1) % WORK_GM_NUM;
         if (loops == 1) {
             break;
+        }
+    }
+
+    if (blockIdx_ == tilingData_->needCoreNum - 1) {
+        int64_t perCoreLoop =
+            CeilDiv(tilingData_->perCoreSessionNum, contextInfo_->sortLoopMaxElement / BsKLenWithPading);
+        int64_t perCoreGmIdx = MergeRounds(perCoreLoop) % NUM_TWO;
+        if (srcWsIndex != perCoreGmIdx) {
+            GlobalTensor<float> srcWsGm = workspaceGms[srcWsIndex][blockIdx_ * coreOffset];
+            GlobalTensor<float> dstWsGm = workspaceGms[perCoreGmIdx][blockIdx_ * coreOffset];
+            const int64_t totalFloats = GetSortLen<float>(static_cast<int64_t>(this->totalValidCnt_));
+            const int64_t chunkFloats = bufferSize_ / static_cast<int64_t>(sizeof(float));
+            if (totalFloats > 0 && chunkFloats > 0) {
+                LocalTensor<float> inLocal = sortDataCopyInQueue.AllocTensor<float>();
+                for (int64_t offset = 0; offset < totalFloats; offset += chunkFloats) {
+                    const int64_t curFloats = Min(chunkFloats, totalFloats - offset);
+                    SetWaitFlag<HardEvent::MTE3_MTE2>(HardEvent::MTE3_MTE2);
+
+                    DataCopyParams intriParamsIn;
+                    intriParamsIn.blockCount = 1;
+                    intriParamsIn.blockLen = static_cast<uint32_t>(curFloats * sizeof(float));
+                    DataCopyPadParams intriPadParamsIn{true, 0, 0, 0};
+                    DataCopyPad(inLocal, srcWsGm[offset], intriParamsIn, intriPadParamsIn);
+
+                    SetWaitFlag<HardEvent::MTE2_MTE3>(HardEvent::MTE2_MTE3);
+
+                    DataCopyParams intriParamsOut;
+                    intriParamsOut.blockCount = 1;
+                    intriParamsOut.blockLen = static_cast<uint32_t>(curFloats * sizeof(float));
+                    DataCopyPad(dstWsGm[offset], inLocal, intriParamsOut);
+                }
+                sortDataCopyInQueue.FreeTensor(inLocal);
+            }
         }
     }
 }

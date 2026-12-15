@@ -186,7 +186,7 @@ aclnnStatus aclnnFfnWorkerBatching(
     <tr>
       <td>groupList</td>
       <td>输出</td>
-      <td>每个专家处理的token数。每行格式为 [expert_id, expert_token_num]，未使用的专家填 [0, 0]。</td>
+      <td>每个专家处理的token数。每行格式为 [expert_id, expert_token_num]；未使用行的填充规则见表格下方说明。</td>
       <td>-</td>
       <td>INT64</td>
       <td>ND</td>
@@ -276,6 +276,12 @@ aclnnStatus aclnnFfnWorkerBatching(
   </tbody>
   </table>
 
+  <!-- npu="A3,910b" id10 -->
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：`groupList`仅在第一个未使用行写`[0, 0]`作为结束标记，结束标记之后各行的内容未定义，调用方不得依赖其取值。若所有专家均非空（非空专家数等于expert_num），则所有行均有效，不写结束标记，调用方读取的行数不得超过expert_num。
+  <!-- end id10 -->
+  <!-- npu="950" id11 -->
+- <term>Ascend 950PR&950DT系列产品</term>：`groupList`的未使用行全部填`[0, 0]`。
+  <!-- end id11 -->
 - **返回值：**
 
   aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。

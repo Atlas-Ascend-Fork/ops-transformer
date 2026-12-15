@@ -33,7 +33,7 @@ public:
     __aicore__ inline KernelFfnWBScanGroupListingOneCore(){};
     __aicore__ inline void Init(GM_ADDR x, GM_ADDR groupList, ScheduleContextInfo* scheduleContext, TPipe* tPipe)
     {
-        int64_t outQueSize = 1024 * NUM_TWO * sizeof(int64_t) * NUM_TWO; // 1024个数, key & value, doblebuffer
+        int64_t outQueSize = COPY_OUT_ROWS * NUM_TWO * sizeof(int64_t) * NUM_TWO; // key & value, double buffer
         int64_t ubMaxRows = Align((scheduleContext->ubSize - outQueSize) / sizeof(int32_t) / NUM_TWO, sizeof(int32_t));
         int64_t validGatherIdxLength = scheduleContext->validGatherIdxLength;
 
@@ -51,7 +51,7 @@ public:
 
         pipe->InitBuffer(copyInQueue, 1, perLoopRows * sizeof(int32_t));
         pipe->InitBuffer(copyOutQueue, 1,
-                         1024 * NUM_TWO * sizeof(int64_t) + 32); // 1024个数, 多留32Bytes给最后的输出加上[0, 0]
+                         COPY_OUT_ROWS * NUM_TWO * sizeof(int64_t) + 32); // 多留32Bytes给最后的输出加上[0, 0]
         pipe->InitBuffer(maskBuf, perLoopRows * sizeof(int32_t));
         pipe->InitBuffer(expertIdsBuf, perLoopRows * sizeof(int32_t));
     }
@@ -71,7 +71,7 @@ public:
                 Compute(lastLoopRows, -1);
             }
             // 更新最后一个expertId和tokenCnt，并且需要在groupList后面添加一个[0， 0]
-            if (lastExpertId != -1) {
+            if (lastExpertId != -1 && totalOutExpertIdNum + curExpertIdOffset < expertNum) {
                 groupListOutLocal.SetValue(curExpertIdOffset * NUM_TWO, lastExpertId);
                 groupListOutLocal.SetValue(curExpertIdOffset * NUM_TWO + 1, tokenCount);
                 curExpertIdOffset += 1;
@@ -82,18 +82,35 @@ public:
                 groupListOutLocal.SetValue(curExpertIdOffset * NUM_TWO + 1, 0);
                 curExpertIdOffset += 1;
             }
-
-            DataCopyExtParams copyParams{static_cast<uint16_t>(1),
-                                         static_cast<uint32_t>(curExpertIdOffset * NUM_TWO * sizeof(int64_t)), 0, 0, 0};
-            SetWaitFlag<HardEvent::S_MTE3>(HardEvent::S_MTE3);
-            DataCopyPad(groupListGm[totalOutExpertIdNum * NUM_TWO], groupListOutLocal, copyParams);
-            totalOutExpertIdNum += curExpertIdOffset;
+            Flush();
 
             copyOutQueue.FreeTensor(groupListOutLocal);
         }
     }
 
 private:
+    __aicore__ inline void Flush()
+    {
+        if (curExpertIdOffset <= 0) {
+            return;
+        }
+        DataCopyExtParams copyParams{static_cast<uint16_t>(1),
+                                     static_cast<uint32_t>(curExpertIdOffset * NUM_TWO * sizeof(int64_t)), 0, 0, 0};
+        SetWaitFlag<HardEvent::S_MTE3>(HardEvent::S_MTE3);
+        DataCopyPad(groupListGm[totalOutExpertIdNum * NUM_TWO], groupListOutLocal, copyParams);
+        // 下一批标量写会复用同一块 UB，需等本次 MTE3 读完。
+        SetWaitFlag<HardEvent::MTE3_S>(HardEvent::MTE3_S);
+        totalOutExpertIdNum += curExpertIdOffset;
+        curExpertIdOffset = 0;
+    }
+
+    __aicore__ inline void MaybeFlush()
+    {
+        if (curExpertIdOffset >= COPY_OUT_ROWS) {
+            Flush();
+        }
+    }
+
     __aicore__ inline void CopyIn(int64_t progress, int64_t inputNum)
     {
         LocalTensor<int32_t> inLocal = copyInQueue.AllocTensor<int32_t>();
@@ -116,14 +133,21 @@ private:
         SetWaitFlag<HardEvent::MTE2_S>(HardEvent::MTE2_S);
         int32_t firstExpertId = inLocal.GetValue(inLocalIndex);
         // 专家在上一loop结尾处截止的场景
-        if (firstExpertId != lastExpertId && lastExpertId != -1 && curExpertIdOffset < expertNum) {
+        if (firstExpertId != lastExpertId && lastExpertId != -1 &&
+            totalOutExpertIdNum + curExpertIdOffset < expertNum) {
             groupListOutLocal.SetValue(curExpertIdOffset * NUM_TWO, lastExpertId);
             groupListOutLocal.SetValue(curExpertIdOffset * NUM_TWO + 1, tokenCount);
             curExpertIdOffset += 1;
             tokenCount = 0;
+            MaybeFlush();
         }
 
         while (inLocalIndex < inputNum) {
+            if (totalOutExpertIdNum + curExpertIdOffset >= expertNum) {
+                // 游程数超过 expert_num 说明输入未按专家号升序；显式报错，避免旧实现的静默截断和空转。
+                ASSERT_MSG(false, "group_list rows exceed expert_num:%ld", expertNum);
+                break;
+            }
             curExpertId = inLocal.GetValue(inLocalIndex);
             SetWaitFlag<HardEvent::S_V>(HardEvent::S_V);
             LocalTensor<uint32_t> maskLocalUInt32 = maskBuf.Get<uint32_t>();
@@ -143,11 +167,12 @@ private:
             if (inLocalIndex + rsvdCnt >= inputNum) {
                 lastExpertId = curExpertId;
                 break;
-            } else if (inLocalIndex + rsvdCnt < inputNum && curExpertIdOffset < expertNum) {
+            } else if (inLocalIndex + rsvdCnt < inputNum && totalOutExpertIdNum + curExpertIdOffset < expertNum) {
                 groupListOutLocal.SetValue(curExpertIdOffset * NUM_TWO, curExpertId);
                 groupListOutLocal.SetValue(curExpertIdOffset * NUM_TWO + 1, tokenCount);
                 tokenCount = 0;
                 curExpertIdOffset += 1;
+                MaybeFlush();
                 inLocalIndex += rsvdCnt;
             }
             processExpertCount++;
@@ -159,6 +184,8 @@ private:
     }
 
 private:
+    static constexpr int64_t COPY_OUT_ROWS = 1024;
+
     TPipe* pipe;
     TQue<QuePosition::VECIN, 1> copyInQueue;
     TQue<QuePosition::VECOUT, 1> copyOutQueue;

@@ -234,6 +234,125 @@ TEST_F(FfnWorkerBatchingTilingTest, ffn_worker_batching_tiling_ascend910_93_recv
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// BsK 尾块、非 BsK 多核与单核 workspace 白盒用例（A2/A3 monolithic 路径）。
+// 覆盖 SetBatchingWorkspaceSize 的新分支：needSchedule=1、sortLoop>0、bsK 对齐后 > sortLoop。
+// 每个用例独立核对 tilingData 与 workspaceSizes[0]，workspace 期望值由公式手算，不复用生产实现。
+// ---------------------------------------------------------------------------------------------------------------------
+namespace {
+void CheckA2A3SortWorkspace(const char* socVersion, int64_t a, int64_t bs, int64_t k, int64_t expertNum, int64_t h,
+                            int64_t needSchedule, uint64_t baseCoreNum, uint64_t expectedCoreNum,
+                            size_t expectedWorkspace)
+{
+    gert::StorageShape scheduleContextShape = {{1024}, {1024}};
+    FfnWorkerBatchingCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingContextPara(
+        "FfnWorkerBatching", {{scheduleContextShape, ge::DT_INT8, ge::FORMAT_ND}},
+        MakeA5OutputDesc(a, bs, k, h, expertNum, 0),
+        {{"expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(expertNum)},
+         {"max_out_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({a, bs, k, h})},
+         {"token_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"need_schedule", Ops::Transformer::AnyValue::CreateFrom<int64_t>(needSchedule)},
+         {"layer_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)}},
+        &compileInfo, socVersion, baseCoreNum, 262144);
+
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteTiling(tilingContextPara, info));
+    // A2/A3 TilingData 仅落盘 8 个 int64 字段，sizeof(TilingDataDef) 还含注册元数据，不能直接比较。
+    ASSERT_EQ(info.tilingDataSize, 8U * sizeof(int64_t));
+    // 落盘缓冲是扁平 8×int64 字段，不能用含注册元数据的 TilingDataDef 类直接强转。
+    const int64_t* d = reinterpret_cast<const int64_t*>(info.tilingData.get());
+    enum TilingField : size_t {
+        kY = 0,
+        kH,
+        kTokenDtype,
+        kExpertNum,
+        kCoreNum,
+        kUbSize,
+        kSortLoop,
+        kSortNumWorkSpace
+    };
+    EXPECT_EQ(info.tilingKey, needSchedule == 1 ? 101 : 100);
+    EXPECT_EQ(info.blockNum, expectedCoreNum);
+    EXPECT_EQ(d[kY], a * bs * k);
+    EXPECT_EQ(d[kH], h);
+    EXPECT_EQ(d[kTokenDtype], 0);
+    EXPECT_EQ(d[kExpertNum], expertNum);
+    EXPECT_EQ(d[kCoreNum], static_cast<int64_t>(expectedCoreNum));
+    EXPECT_EQ(d[kUbSize], 261888);
+    EXPECT_EQ(d[kSortLoop], 8160);
+    EXPECT_EQ(d[kSortNumWorkSpace], a * bs * k);
+    ASSERT_EQ(info.workspaceSizes.size(), 1U);
+    EXPECT_EQ(info.workspaceSizes[0], expectedWorkspace);
+}
+} // namespace
+
+// A3 / A=3 / bsK=8161：尾块只有 1 个有效元素，per-core 布局（2*8160）大于 totalLength，触发扩容。
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_a3_bsk_tail_expand)
+{
+    CheckA2A3SortWorkspace("Ascend910_93", 3, 8161, 1, 7, 128, 1, 32, 32, 17855080);
+}
+
+// A3 / A=3 / bsK=8160：对齐后等于 sortLoop，不进入 BsK 分支，workspace 保持原值。
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_a3_bsk_exact_sortloop_no_expand)
+{
+    CheckA2A3SortWorkspace("Ascend910_93", 3, 8160, 1, 7, 128, 1, 32, 32, 17659036);
+}
+
+// A3 / A=3 / bsK=8163：对齐到 8168，验证非 8 对齐尾数会进入 BsK 分支。
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_a3_bsk_unaligned_tail)
+{
+    CheckA2A3SortWorkspace("Ascend910_93", 3, 8163, 1, 7, 1, 1, 32, 32, 17855104);
+}
+
+// A3 / A=1：needCoreNum=1，单核也走 per-core 布局预留。
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_a3_bsk_single_session)
+{
+    CheckA2A3SortWorkspace("Ascend910_93", 1, 8161, 1, 1, 1, 1, 32, 32, 17136840);
+}
+
+// A3 / A=33：needCoreNum=17、lastCoreSessionNum=1，覆盖尾核 session 数小于主核的分支。
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_a3_bsk_last_core_partial)
+{
+    CheckA2A3SortWorkspace("Ascend910_93", 33, 8161, 1, 8, 1, 1, 32, 32, 28889444);
+}
+
+// A3 / bsK=16319：splitNum=2 且尾块接近满块，新公式小于基线，验证 max 取基线。
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_a3_bsk_baseline_wins)
+{
+    CheckA2A3SortWorkspace("Ascend910_93", 3, 16319, 1, 7, 1, 1, 32, 32, 18540208);
+}
+
+// A2 / A=65：Y 超过 200000，保持 64 核；needCoreNum=33、lastCoreSessionNum=1。
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_a2_bsk_64core)
+{
+    CheckA2A3SortWorkspace("Ascend910B", 65, 8161, 1, 8, 1, 1, 64, 64, 40380900);
+}
+
+// A2 / A=17：Y 未超过 200000，coreNum 被限制到 32，验证扩容公式使用限制后的核数。
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_a2_bsk_small_y_corelimit)
+{
+    CheckA2A3SortWorkspace("Ascend910B", 17, 8161, 1, 8, 1, 1, 64, 32, 22882596);
+}
+
+// A2 / needSchedule=0：NORM 不进入 BsK 扩容分支，大 bsK 也保持原 workspace。
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_a2_norm_bsk_no_expand)
+{
+    CheckA2A3SortWorkspace("Ascend910B", 3, 8161, 1, 7, 128, 0, 64, 64, 17659144);
+}
+
+// A3 / 极小 BS*K、大 A：非 BsK 多核排序区应按 sorted_ids + row_ids + ws0 + ws1 = 6T 预留。
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_a3_non_bsk_multicore_6t)
+{
+    CheckA2A3SortWorkspace("Ascend910_93", 1024, 1, 2, 64, 1, 1, 32, 32, 16982784);
+}
+
+// A3 / 极小 BS*K、小 A：单核排序区应按 sorted_ids + row_ids = 2T 预留。
+TEST_F(FfnWorkerBatchingTilingTest, ffn_wb_tiling_a3_onecore_2t)
+{
+    CheckA2A3SortWorkspace("Ascend910_93", 2, 1, 1, 1, 50003, 1, 32, 32, 16777868);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // 动态 shape 场景（skill rt2.0 加固：-1 未知维 / -2 未知秩，gert 编码为 1-D {-1}/{-2}），仅 arch35。
 // tiling 对 schedule_context 仅做"dim[0] >= 1024"下界校验：arch35 侧未知维/未知秩视为通配不误拦
 // （def 仅在 arch35 regbaseCfg 声明 dynamicRank/dynamicShape 支持；A2/A3 无此声明，GE 层即拦，

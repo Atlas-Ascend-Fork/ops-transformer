@@ -188,7 +188,7 @@ aclnnStatus aclnnFfnWorkerBatching(
     <tr>
       <td>groupList</td>
       <td>Output</td>
-      <td>Token range processed by each expert. Each row is in the format [expert_id, expert_token_num]. Unused experts are filled with [0, 0].</td>
+      <td>Token range processed by each expert. Each row is in the format [expert_id, expert_token_num]; see the note below the table for the filling rules of unused rows.</td>
       <td>-</td>
       <td>INT64</td>
       <td>ND</td>
@@ -278,6 +278,12 @@ aclnnStatus aclnnFfnWorkerBatching(
   </tbody>
   </table>
 
+  <!-- npu="A3,910b" id10 -->
+- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: `groupList` writes `[0, 0]` only in the first unused row as the terminator. The contents of rows after the terminator are undefined and callers must not rely on them. If all experts are non-empty (the number of non-empty experts equals expert_num), all rows are valid and no terminator is written; callers must not read more than expert_num rows.
+  <!-- end id10 -->
+  <!-- npu="950" id11 -->
+- <term>Ascend 950PR&950DT products</term>: All unused rows of `groupList` are filled with `[0, 0]`.
+  <!-- end id11 -->
   <!-- npu="950" id8 -->
 - <term>Ascend 950PR&950DT products</term>: The tokenDtype value range is 0 to 5. FLOAT8_E5M2, FLOAT8_E4M3FN, and FLOAT4_E2M1 are supported. Every 32 logical hidden state elements correspond to one FLOAT8_E8M0 scale.
   <!-- end id8 -->

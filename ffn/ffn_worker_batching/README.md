@@ -100,7 +100,7 @@
     <tr>
       <td>group_list</td>
       <td>输出</td>
-      <td>各非空专家的token数，shape为 [expert_num, 2]。按专家ID升序紧凑存放，每行为 [expert_id, expert_token_num]，剩余行填 [0, 0]。</td>
+      <td>各非空专家的token数，shape为[expert_num, 2]。按专家ID升序紧凑存放，每行为[expert_id, expert_token_num]。在<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上，仅在第一个未使用行写[0, 0]作为结束标记，结束标记之后各行的内容未定义，调用方不得依赖其取值。若所有专家均非空（非空专家数等于expert_num），则所有行均有效，不写结束标记，调用方读取的行数不得超过expert_num；在<term>Ascend 950PR&950DT系列产品</term>上，未使用行全部填[0, 0]。</td>
       <td>INT64</td>
       <td>ND</td>
     </tr>
@@ -160,6 +160,7 @@
 - <term>Ascend 950PR&950DT系列产品</term>：各出参shape须与「参数说明」表声明的shape一致，不一致时算子在tiling阶段拒绝执行。其他产品以对应实现为准。
 - 精度口径为二进制一致（非计算类算子：整数索引排序 + 原样字节搬运，无浮点运算）。
 - `y`、索引输出及有效的`dynamic_scale`仅保证前`actual_token_num`行有效，剩余容量不参与结果比较。
+- 在<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上，`group_list`仅在第一个未使用行写`[0, 0]`作为结束标记；结束标记之后各行的内容未定义，调用方不得依赖其取值。若所有专家均非空（非空专家数等于expert_num），则所有行均有效，不写结束标记，调用方读取的行数不得超过expert_num。在<term>Ascend 950PR&950DT系列产品</term>上，未使用行全部填`[0, 0]`。
 - <term>Ascend 950PR&950DT系列产品</term>上的`token_dtype=3、4、5`均支持`need_schedule=0、1`。每32个逻辑hidden state元素对应一个E8M0 scale，尾部不足32个元素时仍占一个scale；全部scale紧跟整行token数据。
 - <term>Ascend 950PR&950DT系列产品</term>上令`S=ceil(H/32)`，FP8行的有效数据为`H`字节token加`S`字节scale，FP4行为`H/2`字节token加`S`字节scale。FP4要求H为偶数，每字节低半字节存放前一个元素，高半字节存放后一个元素。`attn_to_ffn_token_size`记录源行的字节步长，可包含行尾padding。
 - <term>Ascend 950PR&950DT系列产品</term>异步接收（`need_schedule=1、sync_flag=true`）要求`layer_num>0`且整除`expert_num`，按`layer_id * (expert_num / layer_num) + expert_id`生成跨层专家号进行排序、token重排和`group_list`统计。同步接收与NORM仍使用原专家号。

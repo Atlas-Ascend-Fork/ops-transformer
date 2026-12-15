@@ -149,9 +149,10 @@ public:
         }
 
         int64_t curLoopElements = PER_LOOP_ROWS;
-        int64_t strideSession = contextInfo_->M * contextInfo_->BS * contextInfo_->K * contextInfo_->HS;
-        int64_t strideMicroBatch = contextInfo_->BS * contextInfo_->K * contextInfo_->HS;
-        int64_t strideBs = contextInfo_->K * contextInfo_->HS;
+        int64_t strideSession =
+            static_cast<int64_t>(contextInfo_->M) * contextInfo_->BS * contextInfo_->K * contextInfo_->HS;
+        int64_t strideMicroBatch = static_cast<int64_t>(contextInfo_->BS) * contextInfo_->K * contextInfo_->HS;
+        int64_t strideBs = static_cast<int64_t>(contextInfo_->K) * contextInfo_->HS;
         int64_t strideK = contextInfo_->HS;
 
         for (int64_t i = 0; i < rowLoops_; i++) {
@@ -189,7 +190,7 @@ public:
                     int64_t hStart = hBlock * maxBlockSize_;
                     int64_t hSize = (hBlock == hBlocks_ - 1) ? lastHBlockSize_ : maxBlockSize_;
                     int64_t globalXOffset = sessionIndices * strideSession + microbatchIndices * strideMicroBatch +
-                                            bsIndices * strideBs + kIndices * strideK + hStart;
+                                            bsIndices * strideBs + kIndices * strideK + hStart * tokenDtypeSize_;
 
                     bool isLastBlock = (hBlock == hBlocks_ - 1);
                     CopyXIn(globalXOffset, hSize, indicesIndex, outAllLocal[PER_LOOP_ROWS * VAR_NUM], isLastBlock);

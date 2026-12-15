@@ -102,7 +102,7 @@ English | [简体中文](./README.md)
     <tr>
       <td>group_list</td>
       <td>Output</td>
-      <td>Number of tokens of each non-empty expert, with shape [expert_num, 2]. Stored compactly in ascending order of expert ID, with each row being [expert_id, expert_token_num] and remaining rows filled with [0, 0].</td>
+      <td>Number of tokens of each non-empty expert, with shape [expert_num, 2]. Stored compactly in ascending order of expert ID, with each row being [expert_id, expert_token_num]. On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, [0, 0] is written only in the first unused row as the terminator; the contents of rows after the terminator are undefined and callers must not rely on them. If all experts are non-empty (the number of non-empty experts equals expert_num), all rows are valid and no terminator is written; callers must not read more than expert_num rows. On <term>Ascend 950PR&950DT products</term>, all unused rows are filled with [0, 0].</td>
       <td>INT64</td>
       <td>ND</td>
     </tr>
@@ -162,6 +162,7 @@ English | [简体中文](./README.md)
 - On <term>Ascend 950PR&950DT products</term>, output shapes must match the shapes declared in the "Parameter Description" table; mismatches are rejected at the tiling stage. For other products, refer to the corresponding implementations.
 - The precision standard is binary consistency (a non-computation operator: integer index sorting plus byte-for-byte data movement, with no floating-point operations).
 - Only the first `actual_token_num` rows of `y`, the index outputs, and the valid `dynamic_scale` are guaranteed to be valid. The remaining capacity does not participate in result comparison.
+- On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, `group_list` writes `[0, 0]` only in the first unused row as the terminator. The contents of rows after the terminator are undefined and callers must not rely on them. If all experts are non-empty (the number of non-empty experts equals expert_num), all rows are valid and no terminator is written; callers must not read more than expert_num rows. On <term>Ascend 950PR&950DT products</term>, all unused rows are filled with `[0, 0]`.
 - On <term>Ascend 950PR&950DT products</term>, `token_dtype=3, 4, 5` all support `need_schedule=0, 1`. Every 32 logical hidden state elements correspond to one E8M0 scale, and a tail with fewer than 32 elements still occupies one scale. All scales immediately follow the entire row of token data.
 - On <term>Ascend 950PR&950DT products</term>, let S=ceil(H/32). The valid data of an FP8 row is the `H`-byte token plus the `S`-byte scale, and that of an FP4 row is the `H/2`-byte token plus the `S`-byte scale. FP4 requires H to be an even number. The low nibble of each byte stores the preceding element, and the high nibble stores the following element. `attn_to_ffn_token_size` records the byte stride of the source row, which may include row-end padding.
 - Asynchronous receiving on <term>Ascend 950PR&950DT products</term> (`need_schedule=1, sync_flag=true`) requires `layer_num>0` and `layer_num` to divide `expert_num`. Cross-layer expert IDs are generated as `layer_id * (expert_num / layer_num) + expert_id` for sorting, token reordering, and `group_list` statistics. Synchronous receiving and NORM still use the original expert IDs.
